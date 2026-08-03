@@ -71,5 +71,5 @@ machine.send('done') // The watch will log "finished"
 [npm-downloads-href]: https://npmjs.com/package/@deviltea/tiny-state-machine-vue
 [bundle-src]: https://img.shields.io/bundlephobia/minzip/@deviltea/tiny-state-machine-vue?style=flat&colorA=080f12&colorB=1fa669&label=minzip
 [bundle-href]: https://bundlephobia.com/result?p=@deviltea/tiny-state-machine-vue
-[license-src]: https://img.shields.io/github/license/DevilTea/tiny-state-machine.svg?style=flat&colorA=080f12&colorB=1fa669
-[license-href]: https://github.com/DevilTea/tiny-state-machine/blob/main/LICENSE
+[license-src]: https://img.shields.io/github/license/DevilTea/deviltea-labs.svg?style=flat&colorA=080f12&colorB=1fa669
+[license-href]: https://github.com/DevilTea/deviltea-labs/blob/main/LICENSE

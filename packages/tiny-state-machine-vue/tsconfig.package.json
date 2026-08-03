@@ -1,9 +1,9 @@
 {
-	"extends": "@deviltea/tsconfig/node",
+	"extends": "@deviltea/tsconfig/browser",
 	"compilerOptions": {
 		"composite": true
 	},
 	"include": [
-		".vitepress/config.ts"
+		"./src/**/*.ts"
 	]
 }

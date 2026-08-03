@@ -1,5 +1,5 @@
 {
-	"name": "@deviltea/tiny-state-machine",
+	"name": "@deviltea/tiny-state-machine-vue",
 	"type": "module",
 	"publishConfig": {
 		"access": "public"
@@ -7,13 +7,14 @@
 	"version": "0.0.5",
 	"author": "DevilTea <ch19980814@gmail.com>",
 	"license": "MIT",
+	"homepage": "https://github.com/DevilTea/deviltea-labs/tree/main/packages/tiny-state-machine-vue#readme",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/DevilTea/tiny-state-machine.git",
-		"directory": "packages/core"
+		"url": "git+https://github.com/DevilTea/deviltea-labs.git",
+		"directory": "packages/tiny-state-machine-vue"
 	},
 	"bugs": {
-		"url": "https://github.com/DevilTea/tiny-state-machine/issues"
+		"url": "https://github.com/DevilTea/deviltea-labs/issues"
 	},
 	"keywords": [],
 	"exports": {
@@ -41,5 +42,11 @@
 		"typecheck": "pnpm typecheck:package && pnpm typecheck:test",
 		"typecheck:package": "tsc --project ./tsconfig.package.json --noEmit",
 		"typecheck:test": "tsc --project ./tsconfig.tests.json --noEmit"
+	},
+	"dependencies": {
+		"@deviltea/tiny-state-machine": "workspace:*"
+	},
+	"devDependencies": {
+		"vue": "catalog:"
 	}
 }
