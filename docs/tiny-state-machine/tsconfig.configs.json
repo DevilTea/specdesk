@@ -1,9 +1,0 @@
-{
-	"extends": "@deviltea/tsconfig/tooling",
-	"compilerOptions": {
-		"composite": true
-	},
-	"include": [
-		".vitepress/config.ts"
-	]
-}
