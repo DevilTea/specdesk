@@ -1,0 +1,77 @@
+# RFC：specdesk（Unified Specification Workbench）
+
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來
+- 狀態：**討論中**。
+  - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
+  - 還沒有授權實作。
+  - 程式碼目前仍是從 uiux `1e82b6db` 複製過來的原樣，產品名稱、CLI 和套件名稱都還沒改。
+- 更早的單檔 v1、v2 草稿只存在討論過程中，已經被這份取代。
+
+## 怎麼讀
+
+1. 先讀 [01 生命週期](01-lifecycle.md)，了解產品要帶使用者走過哪些階段、各階段之間有哪些關卡。
+2. 再讀 [02 區塊地圖](02-domain-map.md)，了解各區塊負責管理什麼、誰是權威來源。
+3. 各區塊的細節在 `domains/`，跨區塊的機制在 `cross-cutting/`。
+4. [decisions.md](decisions.md) 列出已確認的決定，[open-questions.md](open-questions.md) 列出還要討論的問題，兩份都會隨討論更新。
+
+## 狀態標記
+
+| 標記 | 意思 |
+| --- | --- |
+| 〔共識〕 | owner 已確認，附日期 |
+| 〔草案〕 | 我提出的方案，還沒討論 |
+| 〔待討論〕 | 已知要決定，但還沒有方案或有多個選項 |
+| 〔已接受〕 | 既有專案已核准的決策（spec-tool #65、widget #12、uiux `.spec/`），可以重用，但新工具可以修訂 |
+| 〔實作〕 | 既有程式碼的現況 |
+| 〔推論〕 | 由證據推導，還沒驗證 |
+
+## 章節索引
+
+### 總覽
+
+| 檔案 | 內容 | 狀態 |
+| --- | --- | --- |
+| [01-lifecycle.md](01-lifecycle.md) | 大生命週期、階段、關卡、回饋循環 | 討論中 |
+| [02-domain-map.md](02-domain-map.md) | 各區塊管理的內容、權威來源、彼此依賴 | 討論中 |
+
+### 區塊（`domains/`）
+
+| 檔案 | 區塊 | 狀態 |
+| --- | --- | --- |
+| [10-ideas.md](domains/10-ideas.md) | 想法與草稿（粗略想法、user story 草稿） | 待討論 |
+| [11-semantic-spec.md](domains/11-semantic-spec.md) | 語意規格（Story、Feature、Rule、Scenario、Contract、Clause） | 部分共識 |
+| [12-wireframes.md](domains/12-wireframes.md) | 線框草圖（Agent 畫的低保真草圖） | 部分共識 |
+| [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport） | 待討論 |
+| [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow） | 草案 |
+| [15-i18n.md](domains/15-i18n.md) | 多語系（字典與 widget 的 i18n key） | 待討論 |
+| [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） | 草案 |
+| [17-review-evidence.md](domains/17-review-evidence.md) | 審查、決策紀錄、渲染證據 | 草案 |
+| [18-handoff.md](domains/18-handoff.md) | 實作交接（Implementation Context） | 草案 |
+
+### 跨區塊機制（`cross-cutting/`）
+
+| 檔案 | 內容 | 狀態 |
+| --- | --- | --- |
+| [20-storage-identity.md](cross-cutting/20-storage-identity.md) | Workspace 配置、檔案格式、ID、儲存引擎 | 部分共識 |
+| [21-relations.md](cross-cutting/21-relations.md) | 跨區塊關聯模型 | 草案 |
+| [22-access-approval.md](cross-cutting/22-access-approval.md) | 角色、編輯權、核准 | 部分共識 |
+| [23-git-team-server.md](cross-cutting/23-git-team-server.md) | Git、團隊伺服器、commit 與 PR | 共識 |
+| [24-mcp-skills.md](cross-cutting/24-mcp-skills.md) | MCP 介面與 skills | 部分共識 |
+| [25-deployment.md](cross-cutting/25-deployment.md) | Container 部署 | 共識 |
+| [26-packaging-migration.md](cross-cutting/26-packaging-migration.md) | 新 repo、舊套件 archive、分階段 | 部分共識 |
+
+### 附錄（`research/`）
+
+| 檔案 | 內容 |
+| --- | --- |
+| [spec-tool.md](research/spec-tool.md) | spec-tool 調查摘要（2026-11-18） |
+| [uiux.md](research/uiux.md) | uiux 調查摘要（2026-11-18） |
+| [widget.md](research/widget.md) | widget 套件調查摘要（2026-11-18） |
+
+## 建議的討論順序
+
+1. 生命週期（01）和區塊地圖（02）：先對齊整體形狀。
+2. Design System（13）和 i18n（15）：這兩個會改變 widget 和 renderer 的責任分工，影響最大。
+3. 想法與草稿（10）、線框草圖（12）、語意規格（11）：前段流程。
+4. 正式 UI 規格（14）、審查（17）、交接（18）、API（16）。
+5. 跨區塊機制：多數已經有方向，最後確認。

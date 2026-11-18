@@ -1,0 +1,56 @@
+# 11 語意規格
+
+[← 索引](../README.md)
+
+## 1. 定位〔共識，2026-11-18〕
+
+- 新工具直接內建語意規格，**重用 spec-tool 的模型**，不再依賴 spec-tool 套件。
+- 新工具完成後，spec-tool 標註為已併入並 archive。
+- 語意檔案保留 spec-tool 的 Markdown + frontmatter 和 Gherkin 格式。
+
+## 2. 重用的模型〔已接受：spec-tool #65 Thread 4〕
+
+細節和證據見 [research/spec-tool.md](../research/spec-tool.md)。
+
+| 節點 | 欄位 | 存放 |
+| --- | --- | --- |
+| Story | title、actor、goal、value | 自己的檔案 |
+| Feature | title、summary | 自己的檔案；Rule 內嵌在裡面 |
+| Rule | statement | 內嵌在 Feature |
+| Scenario | title、Gherkin 步驟 | `.feature` 檔，一個檔案可以放多個 |
+| Contract | title、summary | 自己的檔案；Clause 內嵌在裡面 |
+| Clause | statement | 內嵌在 Contract |
+
+- **關係**：
+  - `motivates`：Story→Feature。
+  - `demonstrates`：Scenario→Rule、Clause、Feature、Contract。這是規格關係，不代表測試覆蓋。
+  - `constrains`：Contract／Clause→Feature／Rule。
+- **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
+- **Gherkin 限制**：只用英文關鍵字；步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。
+- **刻意排除的範圍**：實作、測試狀態、任務、生命週期、證據。
+
+## 3. 不沿用的部分〔草案〕
+
+改用新工具的儲存引擎之後，以下 spec-tool 的機制不再適用：
+- 封閉世界的 `.spec/` 目錄；
+- 整個 workspace 共用一個 revision；
+- repo 根目錄的鎖檔；
+- 不保證 crash-atomic 的跨檔寫入；
+- 「節點不能帶外部關聯」：在新工具裡，Rule 可以直接帶 `governedBy` 這類關聯，見 [21 關聯](../cross-cutting/21-relations.md)。
+
+## 4. 生命週期〔草案〕
+
+- 語意節點**沒有狀態欄位**（沿用 spec-tool 排除 lifecycle 的原則）。
+- 「已核准」就是已經進入 Git 預設分支〔待確認〕。
+- 草稿階段的內容在想法區塊（見 [10 想法與草稿](10-ideas.md)），透過 Proposal 轉成正式節點。
+
+## 5. 粒度原則〔共識：交接文件 §4.3〕
+
+- 不同的實作都能滿足同一份產品規格，而且差異不違反任何已核准的要求時，語意規格就不替實作決定細節。
+- 不把每個 Widget 狀態都轉成 Rule，也不替每個 UI Variant 都建立 Scenario。
+
+## 6. 待討論
+
+1. Gherkin 只允許英文關鍵字（spec-tool 的限制）。新工具要不要支援中文關鍵字？Gherkin 本身支援多語系關鍵字，但這會影響測試工具的相容性。
+2. 語意節點的 Markdown 內文目前不屬於規格。新工具要不要讓某些內文段落（例如 Rule 的來源說明）結構化？
+3. 語意節點的撰寫工具要怎麼設計：沿用 spec-tool CLI 的操作粒度（create、update、reparent、promote…），改成 MCP 工具？

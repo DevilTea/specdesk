@@ -1,0 +1,59 @@
+# 待討論的問題
+
+[← 索引](README.md)
+
+依建議的討論順序排列。每一題都連到所屬章節，討論有結論後移到 [decisions.md](decisions.md)。
+
+## A. 整體形狀
+
+| # | 問題 | 章節 |
+| --- | --- | --- |
+| A1 | 階段劃分和關卡（G1、G2、轉正）是否符合你的想像 | [01](01-lifecycle.md) |
+| A2 | G1 擋的是「建立正式 View」還是「草圖轉正」（建議兩者都擋） | [01](01-lifecycle.md) |
+| A3 | 區塊劃分是否正確，有沒有遺漏或多餘 | [02](02-domain-map.md) |
+
+## B. Design System 和 i18n（影響最大）
+
+| # | 問題 | 章節 |
+| --- | --- | --- |
+| B1 | tokens 的格式：CSS custom properties，還是 DTCG JSON（傾向 DTCG，要先查證現況） | [13](domains/13-design-system.md) |
+| B2 | 一個 Workspace 能有幾套 Design System（建議第一版一套，加上內建草圖） | [13](domains/13-design-system.md) |
+| B3 | viewport 和主題搬進 Design System（建議搬） | [13](domains/13-design-system.md) |
+| B4 | G1 的「可用」條件 | [13](domains/13-design-system.md) |
+| B5 | 還需要「複製元件到產品」的指令嗎 | [13](domains/13-design-system.md) |
+| B6 | i18n 字典由誰管、放在哪裡：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔） | [15](domains/15-i18n.md) |
+| B7 | renderer 要不要把框架的 missing 事件回報給工具 | [15](domains/15-i18n.md) |
+| B8 | 草圖轉正時，要不要由 Agent 把文字抽成 i18n key（建議要） | [15](domains/15-i18n.md) |
+
+## C. 前段流程
+
+| # | 問題 | 章節 |
+| --- | --- | --- |
+| C1 | 想法要不要獨立成區塊，還是和草圖主題合併 | [10](domains/10-ideas.md) |
+| C2 | 待確認問題用獨立清單，還是 Review thread | [10](domains/10-ideas.md) |
+| C3 | Gherkin 要不要支援中文關鍵字 | [11](domains/11-semantic-spec.md) |
+| C4 | 語意節點撰寫工具的粒度 | [11](domains/11-semantic-spec.md) |
+| C5 | 草圖要不要支援 Variant（建議要） | [12](domains/12-wireframes.md) |
+
+## D. 正式規格、審查、交接、API
+
+| # | 問題 | 章節 |
+| --- | --- | --- |
+| D1 | View Spec 哪些欄位屬於 UI、哪些是語意 Rule（要拿 dogfood 實際分類） | [14](domains/14-ui-spec.md) |
+| D2 | 語意節點需不需要決策紀錄 | [17](domains/17-review-evidence.md) |
+| D3 | Widget 能力描述要不要由 Design System 提供 catalog sidecar | [18](domains/18-handoff.md) |
+| D4 | 交接要保留 bundle 檔，還是只走 MCP | [18](domains/18-handoff.md) |
+| D5 | OpenAPI 文件由 MCP 寫入，還是直接編輯檔案 | [16](domains/16-api-contract.md) |
+| D6 | 其他協定（GraphQL、gRPC、事件）要不要預留位置 | [16](domains/16-api-contract.md) |
+
+## E. 跨區塊機制
+
+| # | 問題 | 章節 |
+| --- | --- | --- |
+| E1 | 關聯一律存在來源資源上、關係詞彙是否合適 | [21](cross-cutting/21-relations.md) |
+| E2 | 「已核准」等於進入預設分支是否足夠 | [22](cross-cutting/22-access-approval.md) |
+| E3 | 第一版是否只支援一個工作分支 | [23](cross-cutting/23-git-team-server.md) |
+| E4 | 要不要提供不含 Playwright 的精簡映像 | [25](cross-cutting/25-deployment.md) |
+| E5 | CLI 名稱（產品名稱已定為 specdesk） | [20](cross-cutting/20-storage-identity.md)、[26](cross-cutting/26-packaging-migration.md) |
+| E6 | ~~新 repo 的建立時機~~：已在 2026-11-18 建立（D16、D17） | [26](cross-cutting/26-packaging-migration.md) |
+| E7 | Workspace 目錄名稱（產品名稱已定為 specdesk，見 D16） | [20](cross-cutting/20-storage-identity.md) |

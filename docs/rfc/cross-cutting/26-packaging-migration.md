@@ -1,0 +1,38 @@
+# 26 新 repo、舊套件、分階段
+
+[← 索引](../README.md)
+
+## 1. 已確認〔共識，2026-11-18〕
+
+- 合併成一套新工具，取代 uiux 和 spec-tool。
+- 新工具完成後，`@deviltea/uiux` 和 `@deviltea/spec-tool` 一起標註為已併入，並 archive。
+- 新 repo 是 private，內容從 uiux 複製後修改。
+- **分階段的順序**：
+  1. 新 repo、#491 的 P2–P4；
+  2. 語意模型、關聯、交接；
+  3. 草圖和轉正；
+  4. OpenAPI；
+  5. 平台整合和 skills。
+
+## 2. 分階段（依 v3 的討論調整，待確認）
+
+| 階段 | 內容 |
+| --- | --- |
+| 0 | 建立新 repo（從 uiux 1e82b6db 之後複製）；完成 #491 P2、P3、P4；新的序列化格式和 schemaVersion 1；工作分支、commit 並 push；Dockerfile |
+| 1 | 語意模型搬入儲存引擎、語意節點的 MCP 工具、關聯、衍生索引、交接 |
+| 1.5〔新增，待討論〕 | Design System 成為獨立區塊（DESIGN.md、tokens、主題、viewport）、G1 關卡、新的 i18n 分工 |
+| 2 | 想法區塊、草圖 widget、草圖板、Proposal 和原子轉正 |
+| 3 | OpenAPI、`invokes`／`governedBy`、API diff |
+| 4 | provider adapter、開 PR、`prepare_work_items`、skills（npm 加上 SEP-2640）；archive 舊套件 |
+
+Design System 和 i18n 是這次新增的議題。轉正要先通過 G1，所以 Design System 至少要排在草圖轉正之前。
+
+## 3. 起點資料〔草案〕
+
+uiux dogfood 的 `.uiux/` 和工具自己的 `.spec/`，用一次性的轉換腳本轉成新格式，當作起點。新格式從 schemaVersion 1 開始，不承諾和舊格式相容。
+
+## 4. 待討論
+
+1. 產品名稱、CLI 名稱。
+2. 新 repo 的建立時機：所有區塊都討論完才建，還是第 0 階段的範圍確定就先建？
+3. spec-tool 的測試和 fixture 要不要搬來當作語意模型的回歸基準？我建議要。

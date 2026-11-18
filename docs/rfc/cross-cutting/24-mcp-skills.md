@@ -1,0 +1,35 @@
+# 24 MCP 介面與 skills
+
+[← 索引](../README.md)
+
+## 1. MCP 工具（候選，依 Agent 工作流程設計）
+
+| 工具 | 用途 |
+| --- | --- |
+| `get_implementation_context(scope, detail, cursor)` | 實作交接（見 [18 交接](../domains/18-handoff.md)） |
+| `sketch` / `update_sketch` | 草圖；`update_sketch` 接受 SourcePatch |
+| `create_proposal` / `update_proposal` | 起草轉正提案；套用只能由人在 Workbench 執行 |
+| 語意節點的撰寫工具 | 對應 spec-tool 原本的 CLI 操作 |
+| Design System 的撰寫工具 | DESIGN.md、tokens、主題、viewport |
+| `validate(scope?)` | 所有區塊的結構檢查 |
+| `get_changes(base?)` | 跨區塊的語意 diff |
+| `get_impact(refs \| base)` | 變更影響分析 |
+| `prepare_work_items(scope)` | Issue 草稿，不呼叫平台 |
+| 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡 |
+
+設計原則〔共識：交接文件 §7〕：從 Agent 的實際工作流程出發，不是內部有一個方法就暴露一個工具。要考慮上下文大小、分頁、摘要、精確引用、版本一致性和 token 成本。
+
+## 2. Skills〔共識，2026-11-18〕
+
+- **MCP 已經有正式做法**：SEP-2640「Skills Extension」已經是 Final（2026-09-13），extension 識別碼是 `io.modelcontextprotocol/skills`。
+  - skill 以 `skill://<path>/SKILL.md` 等 Resource 提供；
+  - 伺服器要實作 `skills/list` 和 `skills/get`。
+- **Agent 端的支援還不普及**：2026-09 的調查顯示，Claude Code、Claude Desktop、Cursor、VS Code Copilot 都還沒實作。這要再確認現況。
+- **兩條路都提供**，共用同一份 skill 原始檔：
+  1. 隨 npm 套件發布，另外提供安裝到專案 skills 目錄的指令；
+  2. 透過 MCP 實作 SEP-2640，並在 server instructions 裡列出 `skill://` URI，讓只會讀 MCP Resource 的 Agent 也能使用。
+- **涵蓋範圍**：啟用與設定、各區塊的操作、Design System 的建立、草圖、轉正、交接。
+
+## 3. 待討論
+
+- 語意節點的撰寫工具粒度（見 [11 語意規格](../domains/11-semantic-spec.md)）。

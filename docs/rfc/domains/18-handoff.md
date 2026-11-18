@@ -1,0 +1,43 @@
+# 18 實作交接
+
+[← 索引](../README.md)
+
+## 1. 定位〔共識：交接文件 §7〕
+
+- Developer Agent 能依 Feature、Scenario 或指定範圍，取得精確、完整、版本一致的規格上下文，不必自己搜尋整個 repo、猜測資源之間的關係。
+- 基礎沿用 uiux 現有的 Handoff。
+
+## 2. Implementation Context〔草案〕
+
+**輸入**：範圍，例如 Feature ID、Rule 或 Scenario ID，或 View、Flow。
+
+**展開規則**：
+1. Feature → 它的 Rule、示範它的 Scenario、約束它的 Contract 和 Clause。
+2. → 透過 `realizes`、`illustrates` 找到的**正式** View、Variant、Flow。
+3. → 從 IR 計算出的 Widget 類型、i18n key、Asset。
+4. → `invokes` 和 `governedBy` 的 API operation。
+
+**輸出**：
+
+```text
+ImplementationContext
+├── contextId, scope
+├── pinned: { gitCommit, resources[{ref, revision, digest}], designSystem }
+├── items[]: { ref, kind, title, summary, uri }        # 分頁，可選詳細程度
+├── widgets[]: { type, capability, implementationReferences }
+├── i18n: { keys[], dictionaryRefs[] }
+├── apis[]: { api, operationId, uri }
+├── readiness: { blocking[], advisory[] }             # 關卡 G2
+├── unresolved: { openThreads[], danglingLinks[] }
+└── provenance
+```
+
+- 內容透過 `uri` 按需讀取，避免一次塞進太多上下文。
+- **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
+- **G2 的阻擋條件**：範圍內有開著的 Review thread、失效的關聯、過期的正式證據，或還留著草圖 widget。
+
+## 3. 待討論
+
+1. **Widget 能力描述**：widget-core 不執行 plugin 就能取得的資訊，沒有 Method 參數和回傳型別、state／property 型別、event payload。要不要由 Design System 提供一份 catalog sidecar 來補齊（見 [13 Design System](13-design-system.md)）？
+2. **i18n 在交接裡的形式**：字典如果採用「工具直接讀寫產品的字典檔」，交接時只需要列出 key 和字典路徑（見 [15 i18n](15-i18n.md)）。
+3. 交接要不要保留 uiux 現在「匯出成 bundle 檔」的形式，還是只透過 MCP 提供？
