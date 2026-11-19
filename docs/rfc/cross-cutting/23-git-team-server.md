@@ -73,6 +73,7 @@
 | 兩個變更集改到同一個資源 | 先 merge 的成功；後一個在同步時列出衝突資源，重新撰寫 |
 | 變更集開很久，和目標分支越差越遠 | 目標分支前進時自動同步，有衝突才擋下 |
 | 主幹開發下的 hotfix | 從預設分支開一個小變更集，很快 merge，不受其他變更集影響 |
+| release 分支是舊 schema | 先在那個分支執行「升級 Workspace」的變更集（D62，見 [28](28-release-snapshot.md)） |
 | release 分支或 Git flow 下的 hotfix | 變更集以 `release/x.y` 為目標分支；之後要帶回 `develop` 時，由服務執行一次「把 release 分支同步進 `develop`」，衝突同樣以資源為單位處理 |
 | hotfix 同時要改程式碼和規格 | 拆成兩條路：規格由 specdesk merge，程式碼走平台 PR，程式碼 PR 引用規格的 commit |
 | 已 merge 的變更要 revert | 在平台上 revert，對服務來說是外部變更，fetch 之後重新驗證 |

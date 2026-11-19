@@ -39,7 +39,8 @@ exploration（草圖）──(轉正，人)──► formal ──► 審查 ─
 1. **沿用 #491**〔#491：已接受，未實作〕：每個 View 只要求一組正式渲染組合（Workspace 設定的 Locale、viewport、theme）。
 2. **證據的 i18n**〔草案〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
 3. **viewport 和主題**〔共識，D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 Partition 選用（見 [13 Design System](13-design-system.md)）。
-4. **過期判斷**〔草案〕：證據記錄擷取時使用的 Design System 版本（D30）；版本改變，就能精確判斷哪些證據過期。
+4. **儲存**〔共識，2026-11-19，D61〕：證據維持衍生資料，不進 Git；release 需要凍結時，由快照指令當場渲染（見 [28 Release 快照](../cross-cutting/28-release-snapshot.md)）。
+5. **過期判斷**〔草案〕：證據記錄擷取時使用的 Design System 版本（D30）；版本改變，就能精確判斷哪些證據過期。
 
 ## 5. 待討論
 

@@ -1,6 +1,6 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition 和儲存原則的討論更新
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則和 release 快照的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。
@@ -66,6 +66,7 @@
 | [25-deployment.md](cross-cutting/25-deployment.md) | Container 部署 | 部分共識 |
 | [26-packaging-migration.md](cross-cutting/26-packaging-migration.md) | 新 repo、舊套件 archive、分階段 | 部分共識 |
 | [27-review.md](cross-cutting/27-review.md) | 審查與決策紀錄（原本在 17，2026-11-19 拆出） | 部分共識 |
+| [28-release-snapshot.md](cross-cutting/28-release-snapshot.md) | Release 快照與 schema 升級 | 部分共識 |
 
 ### 附錄（`research/`）
 

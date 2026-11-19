@@ -72,8 +72,9 @@
 | E9 | Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論） | [27](cross-cutting/27-review.md)、[23](cross-cutting/23-git-team-server.md) |
 | E10 | merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit | [23](cross-cutting/23-git-team-server.md) |
 | E11 | 尚未 merge 的變更集要不要 push 到遠端備份（建議要，只當備份） | [23](cross-cutting/23-git-team-server.md) |
-| E13 | 已軟刪除、而且沒有任何引用的資源，要不要、何時可以永久清除（要考慮所有開著的變更集） | [20](cross-cutting/20-storage-identity.md) |
 | E12 | 要不要新增變更集層級的審查錨點 `{changeSetId}` | [27](cross-cutting/27-review.md) |
+| E13 | 已軟刪除、而且沒有任何引用的資源，要不要、何時可以永久清除（要考慮所有開著的變更集） | [20](cross-cutting/20-storage-identity.md) |
+| E14 | 快照的大小上限和截圖壓縮方式；快照輸出要不要也提供成 API；要不要提供 CI 範本 | [28](cross-cutting/28-release-snapshot.md) |
 
 ## F. 測試案例（選配模組）
 

@@ -72,6 +72,9 @@
 | D57 | specdesk 自己的資源（Partition、Design System、字典、View、Flow、語意節點、測試案例等）一律用 UUIDv7 內部 ID 建立關聯，顯示名稱可以隨時修改；名稱本身就是契約的識別（i18n key、Locale 標籤、Variant 名稱、Widget ID）保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用；Design System 套件宣告的名稱靠切換版本時的影響分析處理 | [20](cross-cutting/20-storage-identity.md) |
 | D58 | 刪除一律是軟刪除：保留內部 ID 和基本資料；指向已刪除資源的引用產生警告，在交接範圍內則列為 G2 的阻擋條件；已刪除的資源預設不出現在列表和交接裡，錨定在它上面的 Review 仍然看得到；可以在變更集裡復原；永久清除列為待討論 | [20](cross-cutting/20-storage-identity.md)、[21](cross-cutting/21-relations.md) |
 | D59 | 所有資源（包括語意節點）都用 pretty-printed JSON 儲存；Gherkin 改成透過 API 匯出；原本 Markdown 內文的備註改成 `notes` 欄位。修訂 D5 | [11](domains/11-semantic-spec.md)、[20](cross-cutting/20-storage-identity.md) |
+| D60 | release 凍結採用靜態快照：指令對指定的 ref 輸出單檔、唯讀的 HTML（語意規格、View 結構、Flow、字典、Design System 版本資訊、已定案的 Decision、當場渲染的正式證據截圖、內嵌的瀏覽介面、機器可讀的 JSON），可以用參數限制範圍，不嵌入 Design System 套件做即時渲染；由產品的 CI pipeline 保存；Workspace 記錄寫入它的 specdesk 版本，以便補產出；第一版不做向下相容的讀取、歷史模式和 release 之間的 diff；存取控制由 CI 和平台負責 | [28](cross-cutting/28-release-snapshot.md) |
+| D61 | 正式證據維持衍生資料，不進 Git；需要凍結時由快照指令當場渲染 | [28](cross-cutting/28-release-snapshot.md)、[14](domains/14-ui-spec.md) |
+| D62 | schema 升級附上單向的升級程式，不保留舊格式的讀取能力；升級本身是一個變更集，要核准並 merge，適用任何分支（包括 release 分支）；specdesk 只寫入目前格式的 Workspace | [28](cross-cutting/28-release-snapshot.md) |
 
 ## 既有、可以重用的決策
 

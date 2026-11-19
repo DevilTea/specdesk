@@ -27,6 +27,7 @@
   - **GitLab**：13.9 之後，有寫入權限的 deploy key 可以加進受保護分支的「Allowed to push」名單（[GitLab Docs: Protected branches](https://docs.gitlab.com/ee/user/project/repository/branches/protected/)）。
     - deploy key 屬於建立它的使用者，建立者被封鎖或移除時就失效（[GitLab Docs: Deploy keys](https://docs.gitlab.com/user/project/deploy_keys/)）。
     - 建立者自己對分支的權限會不會影響 key 能不能 push，不同版本的文件說法不一致，還沒查證（[issue #30769](https://gitlab.com/gitlab-org/gitlab/-/issues/30769)）。
+- **CI 用途**：release 快照的輸出指令需要 Chromium 渲染證據，CI 可以直接使用同一個映像（D60，見 [28](28-release-snapshot.md)）。
 - **健康檢查**：`/api/health`。
 
 ## 3. 待討論

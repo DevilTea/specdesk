@@ -26,6 +26,8 @@
 | 4 | `prepare_work_items`、skills（npm 加上 SEP-2640）；archive 舊套件。D22 之後不再需要 provider adapter 和開 PR |
 | 5〔新增，待討論〕 | 測試案例模組（D47） |
 
+release 快照（D60）和 schema 升級機制（D62）屬於哪個階段，待討論；schema 升級機制至少要在第一次 schema 變更之前完成。
+
 Design System 和 i18n 是這次新增的議題。轉正要先通過 G1，所以 Design System 至少要排在草圖轉正之前。
 
 ## 3. 起點資料〔草案〕
