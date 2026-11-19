@@ -1,6 +1,6 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定和 kit 的討論更新
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定和 Design System 的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。
@@ -46,7 +46,7 @@
 | [10-ideas.md](domains/10-ideas.md) | 想法與草稿（粗略想法、user story 草稿） | 待討論 |
 | [11-semantic-spec.md](domains/11-semantic-spec.md) | 語意規格（Story、Feature、Rule、Scenario、Contract、Clause） | 部分共識 |
 | [12-wireframes.md](domains/12-wireframes.md) | 線框草圖（Agent 畫的低保真草圖） | 部分共識 |
-| [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、kit 套件） | 部分共識 |
+| [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、Design System 套件） | 部分共識 |
 | [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow、渲染證據） | 草案 |
 | [15-i18n.md](domains/15-i18n.md) | 多語系（字典與 widget 的 i18n key） | 待討論 |
 | [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） | 草案 |

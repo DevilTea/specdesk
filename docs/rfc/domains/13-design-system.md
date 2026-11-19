@@ -2,22 +2,94 @@
 
 [← 索引](../README.md)
 
-## 1. 定位〔共識：方向，2026-11-18〕
+## 1. 定位〔共識〕
 
-- 畫正式 UI 之前，**必須先建立 Design System**，它是關卡 G1（見 [01 生命週期](../01-lifecycle.md)）。
-- Design System 包含五類內容：**DESIGN.md、design tokens、widgets、主題、viewport**。
+- 畫正式 UI 之前，**必須先建立 Design System**，它是關卡 G1（見 [01 生命週期](../01-lifecycle.md)）〔2026-11-18〕。
+- Design System 包含五類內容：**DESIGN.md、design tokens、widgets、主題、viewport**〔2026-11-18，D14〕。
+- **Design System 套件就是完整的 Design System**〔2026-11-19，D33〕：上面五類內容都包在套件裡。specdesk 只讀取、驗證和瀏覽套件，不撰寫 Design System。
+- **用語**〔2026-11-19，D36〕：概念叫 Design System，上傳的單檔叫 Design System 套件，以 hash 識別的版本叫 Design System 版本。本章以下簡稱「套件」。「kit」只在引用 uiux 現況時出現。
+- 內建的**草圖 widget**（見 [12 線框草圖](12-wireframes.md)）是工具內建的另一套 Design System，永遠可用，不受 G1 限制。
 
-## 1.1 kit 套件〔共識，2026-11-19，D30〕
+## 2. Design System 套件〔共識，2026-11-19，D30〕
 
-- kit 是**單檔封裝**的套件，依照 specdesk 制定的 export interface 對接。
-- kit 在 specdesk 之外產製。第一版有兩種匯入方式：人在 Workbench 手動上傳，或由 Agent 透過 MCP 工具上傳。
+- 套件是**單檔封裝**的，依照 specdesk 制定的 export interface 對接。
+- 套件在 specdesk 之外產製，例如在產品 repo 或獨立的 repo 裡，由人指揮自己的 Agent 修改和建置。
+- 第一版有兩種匯入方式：人在 Workbench 手動上傳，或由 Agent 透過 MCP 工具上傳。
 - 服務收到後，用內容的 hash 當作內部的版本識別。
-- specdesk 只負責使用 kit，以及提供 kit 內容的瀏覽。
-- kit 的規格和產製方式要有說明文件，並提供對應的 skill。
+- specdesk 只負責使用套件，以及提供套件內容的瀏覽。
+- 套件的規格和產製方式要有說明文件，並提供對應的 skill。
 
-## 2. uiux 目前的做法〔實作〕
+## 3. 套件的涵蓋範圍〔共識，2026-11-19，D34、D35〕
 
-這些東西在 uiux 裡分散在好幾個地方，沒有一個統一的區塊：
+### 3.1 第一版就要有
+
+| 內容 | 為什麼 |
+| --- | --- |
+| Metadata：export interface 版本、套件名稱、顯示用的版本號 | hash 是身分，但人需要看得懂的名稱和版本；interface 版本用來判斷 specdesk 能不能載入 |
+| 來源紀錄（provenance）：原始碼 repo、commit、建置工具版本 | 套件在 specdesk 之外建置後上傳，沒有這項就無法從 hash 追回原始碼 |
+| Widget catalog：每個 widget 的 config schema、事件和 payload 型別、Method、子元素規則、哪些欄位放 i18n key、無障礙說明 | Agent 撰寫時要知道哪些 widget 和 config 合法；驗證和交接也需要 |
+| widget、renderer、樣式 | widget 的實作本身 |
+| tokens、主題 | 格式見 §8 B1 |
+| viewport 定義 | 正式證據用哪一組由 Workspace 設定選（見 §3.4） |
+| DESIGN.md | 設計原則、版面、字體、語氣，給人和 Agent 讀的視覺規格 |
+| 套件自己的靜態資源：字型、圖示、圖片 | 必須包在檔案裡（見 §4） |
+| 每個 widget 的範例設定（類似 Storybook 的 stories） | 瀏覽套件時直接渲染給人看；給 Agent 學習用法；當作 G1 的自我檢查 |
+| 實作參照：每個 widget 對應產品裡的哪個元件（套件、import 路徑、元件名稱） | 交接的 `widgets[].implementationReferences` 需要它，Developer Agent 才知道要用哪個元件實作 |
+
+### 3.2 之後再加
+
+| 內容 | 用途 |
+| --- | --- |
+| 草圖 widget 的對應建議，例如 `sketch.Button` → `Button` | 草圖轉正時，Agent 替換 widget 有依據 |
+| 版面範本（pattern），例如表單頁、列表頁 | 讓 Agent 有現成的組合可以用 |
+| 每個 widget 的使用指南（適用與不適用的情況） | 比 DESIGN.md 更細的文件 |
+| 第三方授權清單 | 字型和套件的授權 |
+
+### 3.3 不放進套件
+
+| 內容 | 歸屬 |
+| --- | --- |
+| View、Flow、語意規格 | 產品規格，不是 Design System |
+| 產品文案的字典 | 見 [15 i18n](15-i18n.md) 和 open-questions B6 |
+| 正式證據的渲染情境（用哪個 Locale、viewport、主題） | Workspace 設定 |
+
+### 3.4 渲染情境
+
+套件宣告它支援哪些 viewport 和主題；Workspace 設定只選正式證據要用哪一組（D35）。
+
+## 4. export interface 必須規定的限制〔草案〕
+
+1. **完全自給自足**：不能從 CDN 或網路載入任何東西。這是 §5 sandbox 隔離的前提，也是證據能重現的前提。
+2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
+3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，字典來源取決於 open-questions B6。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
+
+## 5. 執行套件程式碼的隔離
+
+**現況**〔實作，uiux `1e82b6db`，2026-11-19 查證〕：uiux 沒有隔離 kit 程式碼。
+
+- Preview 的 iframe 指向 app 自己的 `preview` 路由，和 Workbench 同一個 origin，也沒有 `sandbox` 屬性（`app/components/workbench/PreviewCanvas.vue:769-776`、`app/composables/usePreviewSession.ts:503-519`）。
+- uiux kit 的 JS、CSS、JSON 由 `/api/preview/runtime/<hash>/…` 提供，這三種類型刻意不加 sandbox 的 CSP，其他類型才加（`src/server/preview-runtime-http.ts:14,48`）。
+- iframe 和 Workbench 之間用 `postMessage` 溝通，對象是 `window.location.origin`。
+
+所以 kit 程式碼能以使用者的身分呼叫 `/api/*`。在 uiux，kit 是 repo 裡受信任的原始碼；D30 之後，任何有權限的成員或 Agent 都能上傳打包好的套件，這就變成真正的安全問題。
+
+**建議**〔草案〕：第一版就把套件放到另一個 origin、加上 sandbox 的 iframe 裡執行，再加上禁止對外連線的 CSP。具體做法留到實作設計。
+
+## 6. 生命週期〔草案〕
+
+```text
+在 specdesk 之外建置 ──► 上傳到變更集 ──► 驗證 ──► 核准並 merge，成為目前使用的版本
+```
+
+- **G1 條件**（open-questions B4）：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染。
+- **審查**：切換 Design System 版本是一次變更集的變更。specdesk 比對新舊兩個 hash 的 manifest，列出 tokens、widget、主題、viewport 和 DESIGN.md 的差異，讓核准人看得懂這次切換改了什麼。
+- **演進時的影響**：切換 Design System 版本時，列出受影響的正式 View，並標記哪些證據已經過期。例如：
+  - 新版本刪掉一個 widget：用到它的 View 會違反 G1 的不變式，列在驗證報告和 G2 裡；
+  - 證據記錄擷取時使用的 Design System 版本，版本改變就能精確判斷哪些證據過期。
+
+## 7. uiux 目前的做法〔實作〕
+
+這些東西在 uiux 裡分散在好幾個地方：
 
 | 內容 | 目前位置 | 性質 |
 | --- | --- | --- |
@@ -28,58 +100,17 @@
 | viewport | `workspace.json` 的 `viewports` | Workspace 設定 |
 | 複製元件到產品 | `uiux components add` | CLI |
 
-問題〔推論〕：
-- 主題和 viewport 本質上是設計決策（品牌有哪些主題、產品支援哪些斷點），卻放在 Workspace 設定裡。
-- DESIGN.md 只是 repo 文件，不是工具管理的內容。
-- tokens 用 CSS 寫，非 CSS 的 renderer（例如原生 App）就沒辦法直接使用。
+## 8. 待討論
 
-## 3. 管理的內容〔草案〕
-
-| 內容 | 用途 | 建議格式 | 誰寫 |
-| --- | --- | --- | --- |
-| DESIGN.md | 設計原則、版面、字體、語氣，給人和 Agent 讀的視覺規格 | Markdown；token 表由工具產生 | Agent 透過 MCP |
-| tokens | 顏色、間距、字級、圓角、陰影等設計變數 | 〔待討論〕見 §5 | Agent 透過 MCP |
-| 主題 | 一組 token 的覆寫值，例如 light、dark、高對比 | 和 tokens 同格式 | Agent 透過 MCP |
-| viewport | 產品支援的畫面尺寸和斷點，Preview 和證據都依它渲染 | Design System 設定 | Agent 透過 MCP |
-| widgets | Widget plugin、renderer、元件、catalog 補充資料 | kit 套件（單檔，D30） | 在 specdesk 之外產製，再上傳 |
-
-- widgets 是程式碼，寫入方式和其他內容不同：kit 的原始碼和 build 都在 specdesk 之外，例如產品 repo 或獨立的 repo。人指揮自己的 Agent 修改、建置，再把產出的單檔上傳。uiux 原本「Agent 直接修改 Workspace 裡的 kit 原始碼」的規則不再適用。
-- 上傳新的 kit 是一次變更集內的寫入，切換使用的 kit 版本同樣要核准並 merge〔草案，存放位置見 §5 第 7 點〕。
-- 內建的**草圖 widget**（見 [12 線框草圖](12-wireframes.md)）是工具內建的另一套 Design System，永遠可用，不受 G1 限制。
-
-## 4. 生命週期〔草案〕
-
-```text
-建立中 ──(滿足 G1 條件)──► 可用 ──► 演進（每次修改都要做影響分析）
-```
-
-- **建立方式**（都在 specdesk 之外進行，依 kit 規格和 skill 產製）：
-  - 從工具提供的範本開始；
-  - 或包裝既有的元件庫（例如某個 Vue 元件庫），寫一個 Adapter。
-- **G1 條件（草案）**：
-  - 至少一個已上傳、通過 export interface 驗證的 kit；
-  - tokens 至少定義一個主題；
-  - 至少定義一個 viewport；
-  - DESIGN.md 存在。
-- **演進時的影響**：Design System 改變時，列出受影響的正式 View，並標記哪些證據已經過期。例如：
-  - 刪掉一個 widget：用到它的 View 會失效；
-  - 改一個 token：所有正式證據都要重新擷取（P4 之後只剩每個 View 一組）。
-  - 證據記錄擷取時使用的 kit hash；kit hash 改變，就能精確判斷哪些證據過期。
-
-## 5. 待討論
-
-1. **tokens 的格式**：
-   - (a) 繼續用 CSS custom properties：簡單，Web 直接可用。
-   - (b) 改用 W3C Design Tokens Community Group（DTCG）的 JSON 格式，再由工具產生 CSS 變數和 DESIGN.md 的表格：不綁定 Web，主題用覆寫表達比較自然，也有現成的工具鏈。DTCG 規格目前的穩定狀態要再查證。
-   - 我傾向 (b)，但要先確認 DTCG 的現況。
-2. **一個 Workspace 能有幾套 Design System**？uiux 的 `product-kit.json` 已經有 `designSystems[]`。第一版建議只允許一套，加上內建的草圖 widget。
-3. **viewport 和主題從 Workspace 設定搬進 Design System**：我建議搬。渲染情境（正式證據用哪個主題、哪個 viewport）仍然放在 Workspace 設定，只是引用 Design System 裡定義的值。
-4. **widget 能力描述**：Handoff 需要的 Method 型別、event payload，widget-core 拿不到（見 [research/widget.md](../research/widget.md)）。要不要由 Design System 提供一份 catalog sidecar？這和 [18 交接](18-handoff.md) 一起討論。
-5. **複製元件到產品**（`uiux components add`）在新工具裡還需要嗎？還是改由 Developer Agent 依 Handoff 的實作參照自己處理？〔推論〕D30 之後，kit 原始碼本來就在 specdesk 之外、由產品團隊管理，這個指令可能不再需要。
-6. **kit 的封裝格式和 export interface**：單一 ES module，還是封存檔（例如內含 manifest、JS、CSS 和資源檔的 `.tgz`）？export interface 要以 uiux 現有的 Adapter Contract 為基礎嗎？D15 之後，renderer 選用的 i18n 框架也包在 kit 裡。
-7. **kit 檔案存在哪裡**：
-   - (a) 存進 Workspace，以 hash 命名，例如 `kits/sha256/<hash>`，隨變更集 merge；任何人 clone 都拿得到，切換版本也經過核准。缺點是二進位檔會讓 repo 變大。
+1. **B1 tokens 在套件裡的格式**：
+   - (a) CSS custom properties：簡單，Web 直接可用。
+   - (b) W3C Design Tokens Community Group（DTCG）的 JSON：不綁定 Web，主題用覆寫表達比較自然，specdesk 也比較容易瀏覽、比對和交接。DTCG 規格目前的穩定狀態要再查證。
+   - 我傾向 manifest 裡用 (b)，套件內部要怎麼用由套件自己決定。
+2. **B2 一個 Workspace 同時能用幾個 Design System**？第一版建議只有一套，加上內建的草圖 widget。
+3. **B5 複製元件到產品**（`uiux components add`）還需要嗎？D34 的實作參照直接指向產品的元件，所以應該不再需要。
+4. **B9 封裝格式和 export interface**：單一 ES module，還是封存檔（例如內含 manifest、JS、CSS 和資源檔的 `.tgz`）？export interface 要以 uiux 現有的 Adapter Contract 為基礎嗎？
+5. **B10 套件存在哪裡**：
+   - (a) 存進 Workspace，以 hash 命名，例如 `design-systems/sha256/<hash>`，隨變更集 merge；任何人 clone 都拿得到，切換版本也經過核准。缺點是二進位檔會讓 repo 變大。
    - (b) 只存在服務端。缺點是換一台服務或重新 clone 就拿不到。
    - 我建議 (a)。
-8. **kit 包含哪些內容**：widgets、renderer、樣式一定在 kit 裡。tokens、主題、DESIGN.md、viewport 是放在 kit 裡，還是由 specdesk 管理、kit 只引用？
-9. **執行上傳程式碼的安全隔離**：kit 是會在 Workbench 和證據擷取的瀏覽器裡執行的程式碼。如果和 Workbench 同一個 origin，kit 就能讀取使用者的 session。需要用另一個 origin 的 sandbox iframe 隔離。uiux 現在怎麼隔離，要先查證。
+6. **B12 隔離的具體做法**：見 §5。

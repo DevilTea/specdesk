@@ -13,7 +13,7 @@
 | [想法與草稿](domains/10-ideas.md) | 粗略想法、user story 草稿、待確認問題 | 非權威 | open → 整理中 → 已整理／放棄 | — |
 | [語意規格](domains/11-semantic-spec.md) | Story、Feature、Rule、Scenario、Contract、Clause | 新工具（重用 spec-tool 模型） | 草稿 → 已核准（merge 進目標分支） | 想法 |
 | [線框草圖](domains/12-wireframes.md) | Agent 畫的低保真草圖 | 非權威 | 草圖 → 選定／放棄 → 轉正 | 想法、語意規格（參照） |
-| [Design System](domains/13-design-system.md) | DESIGN.md、tokens、widgets（Adapter 和元件）、主題、viewport | 新工具管理設定；widget 由上傳的 kit 提供（D30） | 建立中 → 可用 → 演進 | — |
+| [Design System](domains/13-design-system.md) | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport（D33） | Design System 套件本身；specdesk 只讀取、驗證和瀏覽（D30、D33） | 建立中 → 可用 → 演進 | — |
 | [正式 UI 規格](domains/14-ui-spec.md) | View、Variant、Flow、渲染證據 | 新工具（證據是衍生資料） | 正式 → 審查 → 已核准 | Design System、語意規格、i18n |
 | [i18n](domains/15-i18n.md) | 字典和 key（範圍待討論；可能改成跨區塊機制，見 B6） | 待討論 | 待討論 | Design System（renderer） |
 | [API 契約](domains/16-api-contract.md) | OpenAPI 文件 | OpenAPI 檔 | 草稿 → 已核准 | — |

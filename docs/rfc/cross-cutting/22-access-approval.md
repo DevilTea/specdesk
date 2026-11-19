@@ -8,7 +8,7 @@
 - **四個固定角色**〔#491 P2〕：`viewer`、`reviewer`、`editor`、`owner`。
   - Agent 最高只能是 `editor`。
   - Agent 永遠不能 resolve 或 dismiss 留言串，也不能接受 `ready`、記錄 Decision。在 D18 的前提下，這條限制的意義是：這些動作必須由人親自在 Workbench 完成，不能交給自己的 Agent 代勞。
-- **編輯權分工**〔共識，2026-11-18〕：第一版和 uiux 一樣，人只透過留言給回饋；規格的撰寫只由 Agent 透過 MCP 進行。widget 程式碼例外：原本由 Agent 直接修改 kit，2026-11-19 改成在 specdesk 之外產製、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)）；上傳可以由人在 Workbench 進行，也可以由 Agent 透過 MCP 進行。
+- **編輯權分工**〔共識，2026-11-18〕：第一版和 uiux 一樣，人只透過留言給回饋；規格的撰寫只由 Agent 透過 MCP 進行。widget 程式碼例外：原本由 Agent 直接修改 `.uiux/kit/` 的原始碼，2026-11-19 改成在 specdesk 之外產製 Design System 套件、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)）；上傳可以由人在 Workbench 進行，也可以由 Agent 透過 MCP 進行。
 - **第一個 owner**〔共識，2026-11-19，D29〕：沿用 uiux 的做法，由 CLI 建立。服務設定（G0）只能由 owner 執行（見 [23 Git](23-git-team-server.md)）。
 - **人核准 canonical 內容**〔共識：交接文件〕：Agent 可以分析、提案、協助修改，但不能擅自提升規格的權威性。
 - **核准就是 specdesk 的 merge**〔共識，2026-11-19，D22〕：內容在 Workbench 審查，由人執行「核准並 merge」，把變更集 merge 進目標分支（見 [23 Git](23-git-team-server.md)）。不經過 GitHub／GitLab 的 PR／MR。

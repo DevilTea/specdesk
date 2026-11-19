@@ -42,9 +42,13 @@
 | D27 | 認證：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App | [23](cross-cutting/23-git-team-server.md) |
 | D28 | 新增「允許的目標分支」設定，放在 Workspace 設定 | [23](cross-cutting/23-git-team-server.md) |
 | D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立 | [22](cross-cutting/22-access-approval.md) |
-| D30 | kit 是單檔封裝的套件，依 specdesk 制定的 export interface 對接；在 specdesk 之外產製，第一版由人手動上傳或由 Agent 透過 MCP 上傳；服務以內容 hash 當作內部版本識別；specdesk 只使用 kit 並提供內容瀏覽；kit 的規格和產製方式要有說明文件和對應的 skill | [13](domains/13-design-system.md) |
+| D30 | Design System 套件是單檔封裝的套件，依 specdesk 制定的 export interface 對接；在 specdesk 之外產製，第一版由人手動上傳或由 Agent 透過 MCP 上傳；服務以內容 hash 當作內部版本識別；specdesk 只使用套件並提供內容瀏覽；套件的規格和產製方式要有說明文件和對應的 skill | [13](domains/13-design-system.md) |
 | D31 | Asset 由 20 章負責，是各區塊共用的資源，不另外開區塊 | [20](cross-cutting/20-storage-identity.md) |
 | D32 | 拆開原本的 17 章：Review 和決策紀錄改成跨區塊機制（27 章），渲染證據併入 14 正式 UI 規格 | [14](domains/14-ui-spec.md)、[27](cross-cutting/27-review.md) |
+| D33 | Design System 套件就是完整的 Design System：widget、renderer、樣式、tokens、主題、viewport 定義和 DESIGN.md 都包在套件裡；specdesk 只讀取、驗證和瀏覽，不撰寫 Design System | [13](domains/13-design-system.md) |
+| D34 | Design System 套件第一版就要包含：metadata、來源紀錄、widget catalog、widget／renderer／樣式、tokens 和主題、viewport 定義、DESIGN.md、套件自己的靜態資源、每個 widget 的範例設定、實作參照。草圖 widget 的對應建議、版面範本、widget 使用指南、第三方授權清單之後再加 | [13](domains/13-design-system.md) |
+| D35 | 不放進 Design System 套件：View、Flow、語意規格；產品文案的字典；正式證據的渲染情境（由 Workspace 設定選用套件宣告的 viewport 和主題） | [13](domains/13-design-system.md) |
+| D36 | 用語：不再用「kit」。概念叫 Design System，上傳的單檔叫 Design System 套件，以 hash 識別的版本叫 Design System 版本；只有引用 uiux 現況（例如 `.uiux/kit/`、Product Kit）時保留原名。D30、D33–D35 的文字已依此更新 | [13](domains/13-design-system.md) |
 
 ## 既有、可以重用的決策
 

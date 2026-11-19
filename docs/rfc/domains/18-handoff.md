@@ -24,7 +24,7 @@ ImplementationContext
 ├── contextId, scope
 ├── pinned: { gitCommit, resources[{ref, revision, digest}], designSystem }
 ├── items[]: { ref, kind, title, summary, uri }        # 分頁，可選詳細程度
-├── widgets[]: { type, capability, implementationReferences }
+├── widgets[]: { type, capability, implementationReferences }   # 來自 Design System 套件的 widget catalog 和實作參照（D34）
 ├── i18n: { keys[], dictionaryRefs[] }
 ├── apis[]: { api, operationId, uri }
 ├── readiness: { blocking[], advisory[] }             # 關卡 G2

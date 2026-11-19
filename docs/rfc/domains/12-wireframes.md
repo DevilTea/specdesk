@@ -13,7 +13,7 @@
 
 1. **內建草圖 widget**：
    - frame、box、text、button、input、image placeholder、list、annotation，型別加上命名空間，例如 `sketch.Box`。
-   - 低保真的手繪感和灰階；不需要 Design System 或 kit build，就能渲染。
+   - 低保真的手繪感和灰階；不需要 Design System 套件，就能渲染。
    - config 寬鬆，備註放在 `meta`。
 2. **底層是 `stage: exploration` 的 View 和 Flow**：
    - 共用畫布、Widget 樹、留言 pin 和 Flow 播放器。

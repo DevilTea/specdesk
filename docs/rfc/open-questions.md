@@ -18,18 +18,18 @@
 
 | # | 問題 | 章節 |
 | --- | --- | --- |
-| B1 | tokens 的格式：CSS custom properties，還是 DTCG JSON（傾向 DTCG，要先查證現況） | [13](domains/13-design-system.md) |
+| B1 | tokens 在 Design System 套件 manifest 裡的格式：CSS custom properties，還是 DTCG JSON（傾向 DTCG，要先查證現況） | [13](domains/13-design-system.md) |
 | B2 | 一個 Workspace 能有幾套 Design System（建議第一版一套，加上內建草圖） | [13](domains/13-design-system.md) |
-| B3 | viewport 和主題搬進 Design System（建議搬） | [13](domains/13-design-system.md) |
-| B4 | G1 的「可用」條件 | [13](domains/13-design-system.md) |
-| B5 | 還需要「複製元件到產品」的指令嗎（D30 之後可能不再需要） | [13](domains/13-design-system.md) |
-| B6 | i18n 字典由誰管、放在哪裡：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3） | [15](domains/15-i18n.md) |
+| B3 | ~~viewport 和主題搬進 Design System~~：定義放進 Design System 套件（D33），正式證據的渲染情境由 Workspace 設定選用（D35） | [13](domains/13-design-system.md) |
+| B4 | G1 的「可用」條件（建議：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染） | [13](domains/13-design-system.md) |
+| B5 | 還需要「複製元件到產品」的指令嗎（D34 的實作參照直接指向產品元件，應該不再需要） | [13](domains/13-design-system.md) |
+| B6 | i18n 字典由誰管、放在哪裡：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3）。注意：讀寫產品字典檔和「變更集只能改 Workspace 目錄」衝突 | [15](domains/15-i18n.md) |
 | B7 | renderer 要不要把框架的 missing 事件回報給工具 | [15](domains/15-i18n.md) |
 | B8 | 草圖轉正時，要不要由 Agent 把文字抽成 i18n key（建議要） | [15](domains/15-i18n.md) |
-| B9 | kit 的封裝格式（單一 ES module 或封存檔）和 export interface 的基礎 | [13](domains/13-design-system.md) |
-| B10 | kit 檔案存在 Workspace 裡隨變更集 merge，還是只存在服務端（建議前者） | [13](domains/13-design-system.md) |
-| B11 | tokens、主題、DESIGN.md、viewport 放在 kit 裡，還是由 specdesk 管理 | [13](domains/13-design-system.md) |
-| B12 | 上傳的 kit 程式碼怎麼和 Workbench 隔離 | [13](domains/13-design-system.md) |
+| B9 | Design System 套件的封裝格式（單一 ES module 或封存檔）和 export interface 的基礎 | [13](domains/13-design-system.md) |
+| B10 | Design System 套件存在 Workspace 裡隨變更集 merge，還是只存在服務端（建議前者） | [13](domains/13-design-system.md) |
+| B11 | ~~tokens、主題、DESIGN.md、viewport 放在 kit 裡，還是由 specdesk 管理~~：都放在 Design System 套件裡（D33） | [13](domains/13-design-system.md) |
+| B12 | 上傳的 Design System 套件程式碼怎麼和 Workbench 隔離（已查證 uiux 目前沒有隔離；建議第一版就用另一個 origin 的 sandbox iframe） | [13](domains/13-design-system.md) |
 
 ## C. 前段流程
 
@@ -47,7 +47,7 @@
 | --- | --- | --- |
 | D1 | View Spec 哪些欄位屬於 UI、哪些是語意 Rule（要拿 dogfood 實際分類） | [14](domains/14-ui-spec.md) |
 | D2 | 語意節點需不需要決策紀錄 | [27](cross-cutting/27-review.md) |
-| D3 | Widget 能力描述要不要由 Design System 提供 catalog sidecar | [18](domains/18-handoff.md) |
+| D3 | ~~Widget 能力描述要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34） | [18](domains/18-handoff.md) |
 | D4 | 交接要保留 bundle 檔，還是只走 MCP | [18](domains/18-handoff.md) |
 | D5 | OpenAPI 文件由 MCP 寫入，還是直接編輯檔案 | [16](domains/16-api-contract.md) |
 | D6 | 其他協定（GraphQL、gRPC、事件）要不要預留位置 | [16](domains/16-api-contract.md) |

@@ -43,7 +43,7 @@
 | 1 想法 | 想法簡述、user story 草稿、待確認問題 | 非權威草稿 |
 | 2a 語意規格 | Story、Feature、Rule、Scenario、Contract、Clause | 權威（merge 進目標分支後） |
 | 2b 線框草圖 | 低保真草圖（`stage: exploration` 的 View 和 Flow） | 非權威 |
-| 3 Design System | DESIGN.md、tokens、widgets（Adapter 和元件）、主題、viewport | 權威（merge 進目標分支後） |
+| 3 Design System | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport 都包在裡面（D33），在 specdesk 之外產製後上傳 | 權威（切換 Design System 版本的變更集 merge 進目標分支後） |
 | 4 正式 UI 規格 | 正式 View、Variant、Flow，以及和語意規格的關聯 | 權威（merge 進目標分支後） |
 | 5 審查、核准並 merge | Review thread、決策紀錄、渲染證據、merge commit | 審查紀錄和證據；核准由 specdesk 的 merge 表達，記錄在 Git 歷史 |
 | 6 交接 | Implementation Context、Issue 草稿 | 衍生（不另外存權威） |
@@ -53,7 +53,7 @@
 | 關卡 | 位置 | 條件 | 為什麼 |
 | --- | --- | --- | --- |
 | G0 | 服務啟動後 | owner 設定好 repo 遠端和認證，服務 clone 完成（D25，見 [23 Git](cross-cutting/23-git-team-server.md)） | 所有寫入都要落在變更集、經過 merge，沒有 repo 就無法運作 |
-| G1 | 任何 `stage: formal` 的 View | 只能使用 Design System 的 widget；所以 Workspace 要先有可用的 Design System：至少一個已上傳的 kit（D30），加上 tokens、主題和 viewport | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
+| G1 | 任何 `stage: formal` 的 View | 只能使用 Design System 的 widget；所以 Workspace 要先有可用的 Design System 版本。〔草案，B4〕可用的條件是它通過 manifest 驗證，而且所有範例都能渲染 | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
 | 核准並 merge | 變更集 → 目標分支 | 由人執行，通過合併前的限制（見 [22 核准](cross-cutting/22-access-approval.md)） | 權威只來自 merge，確保人看過 Agent 寫的內容（D22） |
 | G2 | 交接之前 | 範圍內沒有開著的 Review、沒有失效的關聯、正式證據是最新的、沒有殘留的草圖 widget | 交給 Developer Agent 的必須是一致、完整的規格 |
 | （轉正） | 草圖 → 正式 UI | 由人套用 Proposal | 是否保留 Proposal 見 [open-questions A4](open-questions.md) |
