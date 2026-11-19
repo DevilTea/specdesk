@@ -14,7 +14,7 @@ specdesk 分成核心和選配模組（D46）。「模組」欄標示每個區�
 
 | 區塊 | 模組 | 管理的內容 | 權威來源 | 生命週期 | 依賴 |
 | --- | --- | --- | --- | --- | --- |
-| [想法與草稿](domains/10-ideas.md) | 核心 | 粗略想法、user story 草稿、待確認問題 | 非權威 | open → 整理中 → 已整理／放棄 | — |
+| [想法與主題](domains/10-ideas.md) | 核心 | 主題：粗略想法、user story 草稿、參考資料；待確認問題用 Review thread（D64、D65） | 非權威 | 進行中 → 已封存 | — |
 | [語意規格](domains/11-semantic-spec.md) | 核心 | Story、Feature、Rule、Scenario、Contract、Clause | 新工具（重用 spec-tool 模型） | 草稿 → 已核准（merge 進目標分支） | 想法 |
 | [線框草圖](domains/12-wireframes.md) | UI | Agent 畫的低保真草圖 | 非權威 | 草圖 → 選定／放棄 → 轉正 | 想法、語意規格（參照） |
 | [Design System](domains/13-design-system.md) | UI | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport（D33） | Design System 套件本身；specdesk 只讀取、驗證和瀏覽（D30、D33） | 建立中 → 可用 → 演進 | — |

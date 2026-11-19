@@ -1,6 +1,6 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則和 release 快照的討論更新
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照和前段流程的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。
@@ -44,7 +44,7 @@
 
 | 檔案 | 區塊 | 狀態 |
 | --- | --- | --- |
-| [10-ideas.md](domains/10-ideas.md) | 想法與草稿（粗略想法、user story 草稿） | 待討論 |
+| [10-ideas.md](domains/10-ideas.md) | 想法與主題（粗略想法、user story 草稿） | 部分共識 |
 | [11-semantic-spec.md](domains/11-semantic-spec.md) | 語意規格（Story、Feature、Rule、Scenario、Contract、Clause） | 部分共識 |
 | [12-wireframes.md](domains/12-wireframes.md) | 線框草圖（Agent 畫的低保真草圖） | 部分共識 |
 | [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、Design System 套件） | 部分共識 |

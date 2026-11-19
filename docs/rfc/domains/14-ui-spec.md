@@ -16,7 +16,7 @@
 
 0. **Partition**〔共識，D51〕：每個 View 屬於一個 Partition；G1、字典、正式證據的渲染情境都依所屬 Partition 決定。
 
-1. **`stage: exploration | formal`**：`formal` 的 View 必須使用 Design System 的 widget（G1）；只有人能把 `stage` 改成 `formal`（是否保留見 [open-questions A4](../open-questions.md)）。
+1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 Partition 的 Design System 的 widget（G1）。〔共識，2026-11-19，D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。
 2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、`invokes`（動作呼叫某個 API operation）。見 [21 關聯](../cross-cutting/21-relations.md)。
 3. **View Spec 自由文字的過渡**：
    - 欄位先保留，新增 `{ "rule": <參照> }` 寫法，表示「這條互動就是那條 Rule」；
@@ -29,7 +29,7 @@
 ## 3. 生命週期〔草案〕
 
 ```text
-exploration（草圖）──(轉正，人)──► formal ──► 審查 ──► 已核准（merge 進目標分支）
+exploration（草圖）──(轉正，Agent 在變更集裡執行)──► formal ──► 審查 ──► 已核准（merge 進目標分支）
 ```
 
 ## 4. 渲染證據

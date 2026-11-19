@@ -29,8 +29,7 @@
 ├── ui/
 │   ├── views/<id>.json             # 含 stage、所屬 Partition、links
 │   └── flows/<id>.json
-├── ideas/<id>/                     # 想法與草圖主題（是否合併待討論，見 10、12）
-├── proposals/<id>.json             # 是否保留見 open-questions A4
+├── topics/<id>.json                # 主題（D64）
 ├── api/<id>.yaml
 ├── reviews/<id>.json               # 是否放在這裡見 open-questions E9
 ├── assets/<id>/

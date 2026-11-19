@@ -18,9 +18,8 @@
 ## 3. 新工具的變動〔草案〕
 
 1. **錨點擴充**：原本有 `{viewId, widgetId}`（草圖也適用）和 `{scope:"workspace"}`。新增：
-   - `{proposalId, operationIndex?}`（是否保留 Proposal 見 [open-questions A4](../open-questions.md)）
    - `{node: <語意節點參照>}`
-   - 想法主題（如果想法獨立成區塊）
+   - `{topicId}`：主題，用來承載待確認問題（D65）
 2. **草圖的留言**：只有開啟和解決兩種狀態。
 3. **和核准的關係**：範圍內還有開著的阻擋性 Review 時，變更集不能 merge（見 [22 核准](22-access-approval.md) §3）。
 

@@ -26,7 +26,8 @@
   - `demonstrates`：Scenario→Rule、Clause、Feature、Contract。這是規格關係，不代表測試覆蓋。
   - `constrains`：Contract／Clause→Feature／Rule。
 - **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
-- **Gherkin 限制**：只用英文關鍵字；步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。
+- **Gherkin 限制**：步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。
+  - 〔共識，2026-11-19，D66〕D59 之後 Gherkin 只是匯出格式。內部用 JSON 儲存步驟，關鍵字是一個不帶語言的欄位（例如 `"keyword": "given"`）；匯出時可以選擇關鍵字的語言，預設英文；步驟文字不限語言。
 - **刻意排除的範圍**：實作、測試狀態、任務、生命週期、證據。
 
 ## 3. 不沿用的部分〔草案〕
@@ -42,7 +43,7 @@
 
 - 語意節點**沒有狀態欄位**（沿用 spec-tool 排除 lifecycle 的原則）。
 - 「已核准」就是已經 merge 進目標分支（D22）。
-- 草稿階段的內容在想法區塊（見 [10 想法與草稿](10-ideas.md)），透過 Proposal 轉成正式節點。
+- 草稿階段的內容在主題裡（見 [10 想法與主題](10-ideas.md)）。Agent 直接在變更集裡建立語意節點，用 `derivedFrom` 指向主題（D63）。
 
 ## 5. 粒度原則〔共識：交接文件 §4.3〕
 
@@ -51,6 +52,6 @@
 
 ## 6. 待討論
 
-1. Gherkin 只允許英文關鍵字（spec-tool 的限制）。新工具要不要支援中文關鍵字？Gherkin 本身支援多語系關鍵字，但這會影響測試工具的相容性。
-2. 語意節點的 `notes`（原本的 Markdown 內文）不屬於規格。要不要讓某些內容（例如 Rule 的來源說明）結構化？
-3. 語意節點的撰寫工具要怎麼設計：沿用 spec-tool CLI 的操作粒度（create、update、reparent、promote…），改成 MCP 工具？
+1. ~~Gherkin 要不要支援中文關鍵字~~：內部不帶語言，匯出時選擇（D66）。
+2. ~~`notes` 要不要結構化~~：維持不屬於規格。來源用 `derivedFrom` 加上 Git 歷史；實作缺口用測試案例模組的覆蓋率（D69）。
+3. ~~撰寫工具的粒度~~：一個原子的批次寫入工具，加上幾個聚焦的讀取工具（D67，見 [24 MCP](../cross-cutting/24-mcp-skills.md)）。

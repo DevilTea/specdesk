@@ -23,7 +23,7 @@
 | `illustrates` | Flow → Scenario | Flow | 這條 Flow 是該 Scenario 的互動版本 |
 | `invokes` | Flow 轉場、View 動作 → API operation | View、Flow | 這個操作會呼叫該 API（選用） |
 | `governedBy` | Rule、Clause → API operation | Rule、Clause | 這條規範約束該 API 的行為 |
-| `derivedFrom` | 正式資源 → Proposal、想法、草圖 | 正式資源 | 來源和理由 |
+| `derivedFrom` | 正式資源 → 主題、草圖 | 正式資源 | 來源和理由（D63） |
 | `verifies` | 測試案例 → Rule、Clause、Scenario | 測試案例 | 這個測試驗證該行為義務（測試案例模組，草案，見 [19](../domains/19-test-cases.md)） |
 | （衍生） | View → Widget 類型、i18n key、Asset | 不存，從 IR 計算 | 由 IR 決定 |
 

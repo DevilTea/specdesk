@@ -58,7 +58,7 @@
 | G1（UI 模組） | 任何 `stage: formal` 的 View | 只能使用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染（D38、D52） | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
 | 核准並 merge | 變更集 → 目標分支 | 由人執行，通過合併前的限制（見 [22 核准](cross-cutting/22-access-approval.md)） | 權威只來自 merge，確保人看過 Agent 寫的內容（D22） |
 | G2 | 交接之前 | 範圍內沒有開著的 Review、沒有失效的關聯、正式證據是最新的、沒有殘留的草圖 widget | 交給 Developer Agent 的必須是一致、完整的規格 |
-| （轉正） | 草圖 → 正式 UI | 由人套用 Proposal | 是否保留 Proposal 見 [open-questions A4](open-questions.md) |
+| （轉正） | 草圖 → 正式 UI | Agent 在變更集裡執行原子轉正（D63），merge 時由人審查 | 權威只來自 merge；轉正後的 View 必須遵守 G1 |
 
 〔草案〕A2 的建議：G1 寫成一條不變式「`stage: formal` 的 View 只能使用 Design System 的 widget」，「建立正式 View」和「草圖轉正」被擋住都只是它的結果。Design System 演進時移除或改名 widget，會讓既有的正式 View 違反這條不變式；這時不擋 Design System 的修改，而是在驗證報告和 G2 裡列為問題，交給影響分析處理。
 

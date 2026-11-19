@@ -75,6 +75,13 @@
 | D60 | release 凍結採用靜態快照：指令對指定的 ref 輸出單檔、唯讀的 HTML（語意規格、View 結構、Flow、字典、Design System 版本資訊、已定案的 Decision、當場渲染的正式證據截圖、內嵌的瀏覽介面、機器可讀的 JSON），可以用參數限制範圍，不嵌入 Design System 套件做即時渲染；由產品的 CI pipeline 保存；Workspace 記錄寫入它的 specdesk 版本，以便補產出；第一版不做向下相容的讀取、歷史模式和 release 之間的 diff；存取控制由 CI 和平台負責 | [28](cross-cutting/28-release-snapshot.md) |
 | D61 | 正式證據維持衍生資料，不進 Git；需要凍結時由快照指令當場渲染 | [28](cross-cutting/28-release-snapshot.md)、[14](domains/14-ui-spec.md) |
 | D62 | schema 升級附上單向的升級程式，不保留舊格式的讀取能力；升級本身是一個變更集，要核准並 merge，適用任何分支（包括 release 分支）；specdesk 只寫入目前格式的 Workspace | [28](cross-cutting/28-release-snapshot.md) |
+| D63 | 不使用 Proposal。草圖轉正是變更集裡的原子 MCP 操作，就地進行：換成所屬 Partition 的 Design System 的 widget（保留 Widget ID）、依 D49 抽出 i18n key、把 `stage` 改成 `formal`，在同一個交易裡完成；草圖板上沒被選中的版本軟刪除；想法轉成語意節點時，由 Agent 直接在變更集裡建立，用 `derivedFrom` 指向主題；不再限制只有人能把 `stage` 改成 `formal`，權威來自 merge。轉正的 edge case 之後整理 | [12](domains/12-wireframes.md)、[22](cross-cutting/22-access-approval.md) |
+| D64 | 主題是核心的獨立資源（想法簡述、user story 草稿、參考資料），不屬於任何 Partition，狀態只有進行中和已封存；草圖屬於 Partition，沒指定就屬於 `default`，轉正前可以改，轉正時使用那個 Partition 的 Design System 和字典 | [10](domains/10-ideas.md)、[12](domains/12-wireframes.md) |
+| D65 | 待確認問題用錨定在主題上的 Review thread，不另外做問題清單 | [10](domains/10-ideas.md)、[27](cross-cutting/27-review.md) |
+| D66 | Gherkin 步驟內部以 JSON 儲存，關鍵字欄位不帶語言；匯出時可以選擇關鍵字語言，預設英文；步驟文字不限語言 | [11](domains/11-semantic-spec.md) |
+| D67 | 語意節點用一個原子的批次寫入工具，加上幾個聚焦的讀取工具 | [11](domains/11-semantic-spec.md)、[24](cross-cutting/24-mcp-skills.md) |
+| D68 | 草圖支援 Variant | [12](domains/12-wireframes.md) |
+| D69 | 語意節點的 `notes` 不屬於規格；來源用 `derivedFrom` 加上 Git 歷史，實作缺口用測試案例模組的覆蓋率表達 | [11](domains/11-semantic-spec.md) |
 
 ## 既有、可以重用的決策
 

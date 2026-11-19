@@ -11,7 +11,7 @@
 | A1 | 階段劃分和關卡（G1、G2、轉正）是否符合你的想像（G0 已確認，見 D25） | [01](01-lifecycle.md) |
 | A2 | G1 擋的是「建立正式 View」還是「草圖轉正」（建議兩者都擋） | [01](01-lifecycle.md) |
 | A3 | ~~區塊劃分是否正確，有沒有遺漏或多餘~~：Asset 歸 20（D31），17 拆開（D32）；i18n 是否改成跨區塊機制待 B6，想法和草圖是否合併待 C1 | [02](02-domain-map.md) |
-| A4 | 想法轉正和草圖轉正要保留 Proposal，還是由變更集的審查和 merge 取代（建議取代） | [01](01-lifecycle.md)、[22](cross-cutting/22-access-approval.md) |
+| A4 | ~~想法轉正和草圖轉正要保留 Proposal~~：不使用 Proposal，轉正是變更集裡的原子操作（D63） | [01](01-lifecycle.md)、[22](cross-cutting/22-access-approval.md) |
 | A5 | G2 要不要加上「交接只讀目標分支上已 merge 的內容」和「需求覆蓋」（建議都加） | [01](01-lifecycle.md) |
 | A6 | 模組的預設啟用組合、模組之間的依賴，以及停用模組時既有資料怎麼處理 | [02](02-domain-map.md) |
 
@@ -40,11 +40,12 @@
 
 | # | 問題 | 章節 |
 | --- | --- | --- |
-| C1 | 想法要不要獨立成區塊，還是和草圖主題合併 | [10](domains/10-ideas.md) |
-| C2 | 待確認問題用獨立清單，還是 Review thread | [10](domains/10-ideas.md) |
-| C3 | Gherkin 要不要支援中文關鍵字 | [11](domains/11-semantic-spec.md) |
-| C4 | 語意節點撰寫工具的粒度 | [11](domains/11-semantic-spec.md) |
-| C5 | 草圖要不要支援 Variant（建議要） | [12](domains/12-wireframes.md) |
+| C1 | ~~想法要不要獨立成區塊，還是和草圖主題合併~~：主題是核心的獨立資源，草圖屬於 Partition（D64） | [10](domains/10-ideas.md) |
+| C2 | ~~待確認問題用獨立清單，還是 Review thread~~：用錨定在主題上的 Review thread（D65） | [10](domains/10-ideas.md) |
+| C3 | ~~Gherkin 要不要支援中文關鍵字~~：內部不帶語言，匯出時選擇（D66） | [11](domains/11-semantic-spec.md) |
+| C4 | ~~語意節點撰寫工具的粒度~~：批次寫入工具加上聚焦的讀取工具（D67） | [11](domains/11-semantic-spec.md) |
+| C5 | ~~草圖要不要支援 Variant（建議要）~~：支援（D68） | [12](domains/12-wireframes.md) |
+| C6 | 草圖轉正的 edge case：找不到對應 widget、部分轉正、Variant 和 Flow 一起轉正、被換掉的 widget 上的留言、抽出的 key 衝突、Partition 沒有可用的 Design System、並行修改 | [12](domains/12-wireframes.md) |
 
 ## D. 正式規格、審查、交接、API
 
