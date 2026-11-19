@@ -72,7 +72,7 @@
 | D57 | specdesk 自己的資源（Partition、Design System、字典、View、Flow、語意節點、測試案例等）一律用 UUIDv7 內部 ID 建立關聯，顯示名稱可以隨時修改；名稱本身就是契約的識別（i18n key、Locale 標籤、Variant 名稱、Widget ID）保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用；Design System 套件宣告的名稱靠切換版本時的影響分析處理 | [20](cross-cutting/20-storage-identity.md) |
 | D58 | 刪除一律是軟刪除：保留內部 ID 和基本資料；指向已刪除資源的引用產生警告，在交接範圍內則列為 G2 的阻擋條件；已刪除的資源預設不出現在列表和交接裡，錨定在它上面的 Review 仍然看得到；可以在變更集裡復原；永久清除列為待討論 | [20](cross-cutting/20-storage-identity.md)、[21](cross-cutting/21-relations.md) |
 | D59 | 所有資源（包括語意節點）都用 pretty-printed JSON 儲存；Gherkin 改成透過 API 匯出；原本 Markdown 內文的備註改成 `notes` 欄位。修訂 D5 | [11](domains/11-semantic-spec.md)、[20](cross-cutting/20-storage-identity.md) |
-| D60 | release 凍結採用靜態快照：指令對指定的 ref 輸出單檔、唯讀的 HTML（語意規格、View 結構、Flow、字典、Design System 版本資訊、已定案的 Decision、當場渲染的正式證據截圖、內嵌的瀏覽介面、機器可讀的 JSON），可以用參數限制範圍，不嵌入 Design System 套件做即時渲染；由產品的 CI pipeline 保存；Workspace 記錄寫入它的 specdesk 版本，以便補產出；第一版不做向下相容的讀取、歷史模式和 release 之間的 diff；存取控制由 CI 和平台負責 | [28](cross-cutting/28-release-snapshot.md) |
+| D60 | release 凍結採用靜態快照：指令對指定的 ref 輸出單檔、唯讀的 HTML（語意規格、View 結構、Flow、字典、Design System 版本資訊、已定案的 Decision、當場渲染的正式證據截圖、內嵌的瀏覽介面、機器可讀的 JSON），可以用參數限制範圍，不嵌入 Design System 套件做即時渲染；由產品的 CI pipeline 保存；Workspace 記錄寫入它的 specdesk 版本，以便補產出；第一版不做向下相容的讀取、歷史模式和 release 之間的 diff；存取控制由 CI 和平台負責（保存改由規格 repo 的 CI 執行，見 D71） | [28](cross-cutting/28-release-snapshot.md) |
 | D61 | 正式證據維持衍生資料，不進 Git；需要凍結時由快照指令當場渲染 | [28](cross-cutting/28-release-snapshot.md)、[14](domains/14-ui-spec.md) |
 | D62 | schema 升級附上單向的升級程式，不保留舊格式的讀取能力；升級本身是一個變更集，要核准並 merge，適用任何分支（包括 release 分支）；specdesk 只寫入目前格式的 Workspace | [28](cross-cutting/28-release-snapshot.md) |
 | D63 | 不使用 Proposal。草圖轉正是變更集裡的原子 MCP 操作，就地進行：換成所屬 Partition 的 Design System 的 widget（保留 Widget ID）、依 D49 抽出 i18n key、把 `stage` 改成 `formal`，在同一個交易裡完成；草圖板上沒被選中的版本軟刪除；想法轉成語意節點時，由 Agent 直接在變更集裡建立，用 `derivedFrom` 指向主題；不再限制只有人能把 `stage` 改成 `formal`，權威來自 merge。轉正的 edge case 之後整理 | [12](domains/12-wireframes.md)、[22](cross-cutting/22-access-approval.md) |
@@ -82,6 +82,14 @@
 | D67 | 語意節點用一個原子的批次寫入工具，加上幾個聚焦的讀取工具 | [11](domains/11-semantic-spec.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D68 | 草圖支援 Variant | [12](domains/12-wireframes.md) |
 | D69 | 語意節點的 `notes` 不屬於規格；來源用 `derivedFrom` 加上 Git 歷史，實作缺口用測試案例模組的覆蓋率表達 | [11](domains/11-semantic-spec.md) |
+| D70 | 規格放在專用的規格 repo，不含產品程式碼；repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是 repo 裡的一個資料夾，路徑在 G0 指定、有預設名稱；specdesk 只寫入、只驗證 Workspace 資料夾，其他檔案由人用一般的 Git 流程維護 | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md) |
+| D71 | 規格 repo 有自己的 release tag，由有權限的人在 Workbench 建立，可以標註對應的產品版本；由規格 repo 的 CI 輸出快照 | [28](cross-cutting/28-release-snapshot.md) |
+| D72 | 兩層儲存：Git 放規格內容和定案的協作紀錄；服務資料目錄裡的 SQLite 不進 Git、所有變更集的 worktree 共用，只能放可以重建的資料、營運用或機密的資料，以及進行中、之後會歸檔的協作狀態；資料目錄的位置依部署而定 | [20](cross-cutting/20-storage-identity.md) |
+| D73 | 進行中的 Review 留言串（`open`、`ready`）存在資料庫；resolve 或 dismiss 之後連同 Decision 歸檔進 Git；每則訊息記錄留言當下看到的版本；錨點用內部 ID | [27](cross-cutting/27-review.md) |
+| D74 | 歸檔由服務定期自動 merge 到預設分支，這是 D22 唯一的例外：只限服務產生的歸檔變更集；只新增歸檔路徑下的檔案，不修改、不刪除；內容通過 schema 驗證；批次間隔可以在 Workspace 設定；和其他 merge 序列化；trailer 標明系統歸檔；單則訊息和每次歸檔都有大小上限 | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D75 | 歸檔前的等待時間內，留言可以修改或撤回；歸檔之後只能用一筆新的紀錄標記刪除，無法從 Git 歷史中抹除，Workbench 要讓使用者知道 | [27](cross-cutting/27-review.md) |
+| D76 | Decision 是 resolve 留言串時的紀錄，跟著留言串歸檔，可以錨定在任何資源上；不再寫進 View Spec 的 `decisions` 欄位（修訂 #491 已接受的做法） | [27](cross-cutting/27-review.md)、[14](domains/14-ui-spec.md) |
+| D77 | 新增變更集層級的審查錨點 `{changeSetId}` | [27](cross-cutting/27-review.md) |
 
 ## 既有、可以重用的決策
 

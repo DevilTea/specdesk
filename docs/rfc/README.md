@@ -1,6 +1,6 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照和前段流程的討論更新
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照、前段流程、規格 repo 和 Review 儲存的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。
@@ -10,6 +10,7 @@
 ## 前提〔共識〕
 
 - specdesk 只提供 MCP 和 Workbench，本身不執行任何 AI Agent。每個 Agent 都是某個人擁有、由那個人指揮的 MCP client。本 RFC 裡的「Agent」都是這個意思（D18，2026-11-18）。
+- 規格放在專用的規格 repo，Workspace 是其中一個資料夾（D70，2026-11-19）。
 - 對外介面只有 MCP 和 API；Workspace 的檔案是 specdesk 的內部格式，不要求人看得懂（D54，2026-11-19）。
 - 這個 repo 的討論文件和程式碼註解都用台灣繁體中文；只有直接給 Agent 讀的 skills 用英文；識別名稱維持英文（D19，2026-11-19）。
 

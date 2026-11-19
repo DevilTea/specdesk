@@ -14,6 +14,7 @@
 
 ## 2. 新工具的變動〔草案〕
 
+0. **View Spec 的 `decisions` 欄位移除**〔共識，2026-11-19，D76〕：Decision 改成 resolve 留言串時的紀錄，跟著留言串歸檔（見 [27 審查](../cross-cutting/27-review.md)）。
 0. **Partition**〔共識，D51〕：每個 View 屬於一個 Partition；G1、字典、正式證據的渲染情境都依所屬 Partition 決定。
 
 1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 Partition 的 Design System 的 widget（G1）。〔共識，2026-11-19，D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。

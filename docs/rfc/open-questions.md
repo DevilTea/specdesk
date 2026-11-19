@@ -24,7 +24,7 @@
 | B3 | ~~viewport 和主題搬進 Design System~~：定義放進 Design System 套件（D33），正式證據的渲染情境由各 Partition 選用（D52） | [13](domains/13-design-system.md) |
 | B4 | ~~G1 的「可用」條件~~：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染（D38） | [13](domains/13-design-system.md) |
 | B5 | ~~還需要「複製元件到產品」的指令嗎~~：不再提供（D39） | [13](domains/13-design-system.md) |
-| B6 | ~~i18n 字典由誰管、放在哪裡~~：由 specdesk 管理，存成 `i18n/<locale>.json`（D43、D45）。原本的選項：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3）。注意：讀寫產品字典檔和「變更集只能改 Workspace 目錄」衝突 | [15](domains/15-i18n.md) |
+| B6 | ~~i18n 字典由誰管、放在哪裡~~：由 specdesk 管理（D45），資料模型見 D53。原本的選項：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3）。注意：讀寫產品字典檔和「變更集只能改 Workspace 目錄」衝突 | [15](domains/15-i18n.md) |
 | B7 | ~~renderer 要不要把框架的 missing 事件回報給工具~~：做成選用能力（D48） | [15](domains/15-i18n.md) |
 | B8 | ~~草圖轉正時，要不要由 Agent 把文字抽成 i18n key~~：要，正式 View 的 i18n 欄位必須用 key（D49） | [15](domains/15-i18n.md) |
 | B9 | ~~Design System 套件的封裝格式和 export interface 的基礎~~：npm tarball 加靜態 manifest，以 Adapter Contract 修訂（D41） | [13](domains/13-design-system.md) |
@@ -52,7 +52,7 @@
 | # | 問題 | 章節 |
 | --- | --- | --- |
 | D1 | View Spec 哪些欄位屬於 UI、哪些是語意 Rule（要拿 dogfood 實際分類） | [14](domains/14-ui-spec.md) |
-| D2 | 語意節點需不需要決策紀錄 | [27](cross-cutting/27-review.md) |
+| D2 | ~~語意節點需不需要決策紀錄~~：Decision 跟著留言串歸檔，可以錨定在任何資源上（D76） | [27](cross-cutting/27-review.md) |
 | D3 | ~~Widget 能力描述要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34） | [18](domains/18-handoff.md) |
 | D4 | 交接要保留 bundle 檔，還是只走 MCP | [18](domains/18-handoff.md) |
 | D5 | OpenAPI 文件由 MCP 寫入，還是直接編輯檔案 | [16](domains/16-api-contract.md) |
@@ -68,14 +68,15 @@
 | E4 | 要不要提供不含 Playwright 的精簡映像 | [25](cross-cutting/25-deployment.md) |
 | E5 | CLI 名稱（產品名稱已定為 specdesk） | [20](cross-cutting/20-storage-identity.md)、[26](cross-cutting/26-packaging-migration.md) |
 | E6 | ~~新 repo 的建立時機~~：已在 2026-11-18 建立（D16、D17） | [26](cross-cutting/26-packaging-migration.md) |
-| E7 | Workspace 目錄名稱（產品名稱已定為 specdesk，見 D16） | [20](cross-cutting/20-storage-identity.md) |
+| E7 | Workspace 資料夾的預設名稱（路徑在 G0 指定，D70） | [20](cross-cutting/20-storage-identity.md) |
 | E8 | Agent credential 是否綁定一位人類擁有者，權限不超過擁有者（建議要） | [22](cross-cutting/22-access-approval.md) |
-| E9 | Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論） | [27](cross-cutting/27-review.md)、[23](cross-cutting/23-git-team-server.md) |
+| E9 | ~~Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論）~~：進行中存在資料庫，定案後定期自動歸檔進 Git（D73、D74） | [27](cross-cutting/27-review.md)、[23](cross-cutting/23-git-team-server.md) |
 | E10 | merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit | [23](cross-cutting/23-git-team-server.md) |
 | E11 | 尚未 merge 的變更集要不要 push 到遠端備份（建議要，只當備份） | [23](cross-cutting/23-git-team-server.md) |
-| E12 | 要不要新增變更集層級的審查錨點 `{changeSetId}` | [27](cross-cutting/27-review.md) |
+| E12 | ~~要不要新增變更集層級的審查錨點 `{changeSetId}`~~：新增（D77） | [27](cross-cutting/27-review.md) |
 | E13 | 已軟刪除、而且沒有任何引用的資源，要不要、何時可以永久清除（要考慮所有開著的變更集） | [20](cross-cutting/20-storage-identity.md) |
 | E14 | 快照的大小上限和截圖壓縮方式；快照輸出要不要也提供成 API；要不要提供 CI 範本 | [28](cross-cutting/28-release-snapshot.md) |
+| E15 | 歸檔的預設批次間隔和等待時間 | [27](cross-cutting/27-review.md) |
 
 ## F. 測試案例（選配模組）
 

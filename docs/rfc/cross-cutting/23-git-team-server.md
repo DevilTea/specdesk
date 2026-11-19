@@ -14,12 +14,13 @@
 - **本機來源**〔共識，2026-11-19，D26〕：本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用。
 - **認證**〔共識，2026-11-19，D27〕：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App（細節見 §7）。
 - **允許的目標分支**〔共識，2026-11-19，D28〕：Workspace 設定列出可以當作目標分支的分支或樣式（例如 `main`、`release/*`），變更集只能 merge 到這些分支。
+- **專用的規格 repo**〔共識，2026-11-19，D70〕：規格放在專用的 repo，不含產品程式碼。repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是其中一個資料夾，路徑在 G0 指定。specdesk 只寫入、只驗證 Workspace 資料夾。
 - **分支保護**〔共識，2026-11-19，D24〕：伺服器的 bot 帳號必須被允許 push 到目標分支，包括繞過分支保護。第一版不提供「開 PR 由平台 merge」的退回模式；所需權限寫進部署文件（見 [25 部署](25-deployment.md)）。
 
 ## 2. 服務設定（G0）〔草案〕
 
 1. **流程**：
-   1. 設定遠端 URL 和認證；
+   1. 設定遠端 URL 和認證，以及 Workspace 資料夾在 repo 裡的路徑（D70，預設名稱見 open-questions E7）；
    2. 驗證連線：`git ls-remote` 確認讀取權限；push 一個暫時的 ref（例如 `refs/specdesk/setup-check`）確認寫入權限，之後刪掉。平台會不會接受 `refs/heads/` 以外的 ref 還沒查證，不接受就改用暫時分支；
    3. 偵測預設分支（`git ls-remote --symref <遠端> HEAD`），允許覆寫；
    4. clone 到服務的資料目錄；
@@ -41,7 +42,7 @@
 1. **生命週期**：開啟 → 撰寫中 → 送審 → 已 merge／已放棄。
 2. **worktree 由服務管理**：每個變更集在服務自己的 clone 裡有一個 worktree（D25）。部署在本機或團隊伺服器的行為完全一樣，差別只在誰能連進來。
 3. **寫入要指定變更集**：每次 MCP 寫入都落在某個變更集。MCP session 可以設定預設的變更集，避免每次呼叫都要帶參數。同一個變更集內的並行寫入，沿用各資源的 revision CAS。
-4. **只改 Workspace 目錄**：變更集只能包含 Workspace 目錄內的變更，服務拒絕 merge 其他路徑。否則產品程式碼會繞過平台的 code review 和 CI 直接進入目標分支。
+4. **只改 Workspace 資料夾**（D70）：變更集只能包含 Workspace 資料夾內的變更，服務拒絕 merge 其他路徑。repo 裡的其他檔案（文件、compose、script）由人用一般的 Git 流程維護，specdesk 不寫入，也不驗證。
 5. **變更集之間不能疊加**（第一版的限制）：主題 B 需要主題 A 尚未 merge 的內容時，要嘛等 A merge，要嘛把兩件事放進同一個變更集。
 
 ## 4. 同步與衝突〔草案〕
@@ -51,7 +52,7 @@
    - 服務絕對不在檔案裡留下 `<<<<<<<` 衝突標記；這樣的 JSON 根本載入不了。
    - 服務列出衝突的資源，由人指揮自己的 Agent 在新的基礎上重新撰寫。這就是 uiux dogfood 現在「在新 base 上重新撰寫」的做法，改由服務執行。
 3. **提早提示**：同一個資源也在另一個開著的變更集裡被修改時，Workbench 和 MCP 在 merge 之前就提示。
-4. **外部變更**：開發者、實作用的 Developer Agent、CI 仍然會直接 commit 到 repo，也可能有人繞過服務直接修改 Workspace 檔案。服務不阻擋（「Git 能做的不做」），而是在 fetch 之後重新驗證，把無效內容標出來。產品 repo 的 CI 應該跑 specdesk 的驗證，相當於 uiux 的 `dogfood:check`。
+4. **外部變更**：人會直接 commit repo 裡的其他檔案；這些路徑和 Workspace 不同，不會衝突，最多只是 push 被拒絕後重新 fetch 再試一次（§5）。也可能有人繞過服務直接修改 Workspace 檔案。服務不阻擋（「Git 能做的不做」），而是在 fetch 之後重新驗證，把無效內容標出來。規格 repo 的 CI 應該跑 specdesk 的驗證，相當於 uiux 的 `dogfood:check`。
 
 ## 5. 核准並 merge〔草案〕
 
@@ -63,6 +64,7 @@
    4. merge；
    5. push 到目標分支。push 被拒絕（例如同時有程式碼 PR merge 進來）時，重新 fetch，從步驟 2 再做一次。
 3. merge 產生的 commit 用 trailer 記錄核准人、變更集 ID 和參與者，作為核准的紀錄（格式見 [22 核准](22-access-approval.md)）。
+4. Review 歸檔的自動 merge（D74）也排進同一個序列化的佇列。
 
 ## 6. 團隊常見情境的對照〔草案〕
 
@@ -75,7 +77,7 @@
 | 主幹開發下的 hotfix | 從預設分支開一個小變更集，很快 merge，不受其他變更集影響 |
 | release 分支是舊 schema | 先在那個分支執行「升級 Workspace」的變更集（D62，見 [28](28-release-snapshot.md)） |
 | release 分支或 Git flow 下的 hotfix | 變更集以 `release/x.y` 為目標分支；之後要帶回 `develop` 時，由服務執行一次「把 release 分支同步進 `develop`」，衝突同樣以資源為單位處理 |
-| hotfix 同時要改程式碼和規格 | 拆成兩條路：規格由 specdesk merge，程式碼走平台 PR，程式碼 PR 引用規格的 commit |
+| hotfix 同時要改程式碼和規格 | 本來就在兩個 repo：規格由 specdesk merge 進規格 repo，程式碼走產品 repo 的 PR，程式碼 PR 引用規格的 commit |
 | 已 merge 的變更要 revert | 在平台上 revert，對服務來說是外部變更，fetch 之後重新驗證 |
 | 主題 B 依賴尚未 merge 的主題 A | 第一版不支援疊加，見 §3 第 5 點 |
 
@@ -111,6 +113,6 @@
 
 1. **merge 的方式**：保留 merge commit，或把每個變更集 squash 成一個 commit？squash 的歷史比較乾淨，merge commit 保留了每次寫入的細節。
 2. **尚未 merge 的變更集要不要 push 到遠端備份**：只存在伺服器上的話，容器的磁碟遺失就全部不見。我建議以 `specdesk/<變更集 ID>` 之類的分支名稱 push 到遠端，只當作備份，不在上面開 PR。
-3. **Review 留言存在哪裡**：每則留言都是一次寫入，必須落在某個分支上，見 [open-questions E9](../open-questions.md)。
+3. ~~**Review 留言存在哪裡**~~：進行中存在資料庫，定案後定期自動歸檔進 Git（D73、D74，見 [27 審查](27-review.md)）。
 4. **signed commits**：如果分支規則要求簽章，Git 支援用 SSH 金鑰簽章，可以拿同一把 deploy key 簽 merge commit。第一版不一定要做。
-5. **大型 repo**：服務只需要 Workspace 目錄，可以用 blobless clone（`--filter=blob:none`）加 sparse checkout 減少體積〔推論，未驗證〕。
+5. ~~**大型 repo**~~：規格 repo 不含產品程式碼（D70），體積不是問題。

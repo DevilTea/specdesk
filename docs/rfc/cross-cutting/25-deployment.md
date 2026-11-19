@@ -14,7 +14,7 @@
   - Node 24、`git`、`ssh`、Chromium 和 Playwright（正式證據和縮圖都要用）。
   - 建議用固定版本的 Playwright 官方映像當基底。
   - Design System 套件改成在 specdesk 之外產製、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)），映像裡不再需要 uiux kit build 用的套件管理工具。
-- **掛載**：只有一個資料目錄，也就是 `UIUX_HOME`。裡面有成員、Token、session、Git 認證、服務自己的 clone 和變更集的 worktree、操作紀錄，要持久化，而且是機密。
+- **掛載**：只有一個資料目錄，也就是 `UIUX_HOME`。裡面有 SQLite（成員、Token、session、操作紀錄、進行中的留言，D72）、Git 認證、服務自己的 clone 和變更集的 worktree，要持久化，而且是機密。用規格 repo 裡的 docker compose 啟動時，資料目錄可以是 repo 裡一個被 ignore 的資料夾（D70）。
 - **Git 的擁有者檢查**：uiux 原本掛載主機的 repo，容器內的 `git` 會以「dubious ownership」拒絕執行。改成服務自己 clone 之後，repo 的擁有者就是容器內的使用者，這個問題應該不會再出現〔推論，未驗證〕。
 - **網路**：
   - 容器內 listen `0.0.0.0`，依現有規則必須搭配 `--origin`。

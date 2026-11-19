@@ -11,9 +11,10 @@
 凍結的東西本來就應該唯讀。與其要求 specdesk 永遠讀得懂所有舊格式，不如在 release 當下就把真相輸出成一個不再依賴 specdesk 的單檔。
 
 - **指令**：對指定的 ref 輸出單檔、靜態、唯讀的 HTML，例如 `specdesk export snapshot --ref v1.2.0 --out spec-v1.2.0.html`（CLI 名稱見 open-questions E5）。
-- **保存**：由產品的 GitHub／GitLab CI pipeline 執行指令，再把產出存成 release asset、artifact 或 Pages。specdesk 不保存快照。
+- **release 的識別**〔共識，2026-11-19，D71〕：規格 repo 有自己的 release tag，由有權限的人在 Workbench 建立，可以標註對應的產品版本，例如「對應產品 v1.2.0」。產品的 release notes 引用規格的 tag；specdesk 不需要知道產品 repo。
+- **保存**：由規格 repo 的 GitHub／GitLab CI pipeline 在 tag 建立時執行指令，再把產出存成 release asset、artifact 或 Pages。specdesk 不保存快照。
 - **內容**：
-  - 語意規格、View 的結構、Flow、字典、Design System 的版本資訊（tokens、DESIGN.md）、已定案的 Decision；
+  - 語意規格、View 的結構、Flow、字典、Design System 的版本資訊（tokens、DESIGN.md）、已歸檔的 Decision（D76）；
   - 正式證據的截圖：由指令在輸出時當場渲染，以 data URI 嵌進 HTML（D61）；
   - 內嵌的唯讀瀏覽介面，可以導覽、搜尋；
   - 一份機器可讀的 JSON（對外 API 的格式），讓未來的工具可以比對兩個快照。

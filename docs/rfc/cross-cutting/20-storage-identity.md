@@ -12,6 +12,8 @@
 - **檔案格式**〔2026-11-19，D59，修訂 D5〕：所有資源（包括語意節點）都用 pretty-printed JSON，key 固定排序，拿掉 `-merge`，讓 Git 能做行層級的合併。Gherkin 改成透過 API 匯出；原本 Markdown 內文的備註改成 `notes` 欄位。
 - **Git-native**〔2026-11-18〕：所有權威內容都是 Git 管理的檔案，不用資料庫當權威來源；資料庫只能當作可重建的衍生快取。
 - **檔案是內部格式**〔2026-11-19，D54〕：Workspace 的檔案配置是 specdesk 的內部格式，不要求人看得懂。人、Agent、產品程式碼都不直接讀寫這些檔案，對外介面只有 MCP 和 API。所以本章的檔案配置可以隨實作調整，不影響任何外部使用者。
+- **專用的規格 repo**〔2026-11-19，D70〕：Workspace 是規格 repo 裡的一個資料夾，路徑在 G0 指定；repo 裡其他檔案由人維護，specdesk 不碰。
+- **兩層儲存**〔2026-11-19，D72〕：見 §2.1。
 - **內部 ID**〔2026-11-19，D57〕：見 §3。
 - **schema 升級**〔2026-11-19，D62〕：附上單向的升級程式，升級本身是一個變更集；不保留舊格式的讀取能力。Workspace 記錄寫入它的 specdesk 版本（D60）。見 [28](28-release-snapshot.md)。
 - **軟刪除**〔2026-11-19，D58〕：見 §4。
@@ -19,7 +21,7 @@
 ## 2. Workspace 檔案配置〔草案，內部格式〕
 
 ```text
-<repo>/<workspace>/                 # 目錄名稱待定
+<規格 repo>/<workspace>/            # 路徑在 G0 指定，預設名稱待定（D70、E7）
 ├── workspace.json                  # manifest、Workspace 設定、啟用的模組、Partition 和指派
 ├── semantic/
 │   ├── stories/<id>.json
@@ -31,7 +33,7 @@
 │   └── flows/<id>.json
 ├── topics/<id>.json                # 主題（D64）
 ├── api/<id>.yaml
-├── reviews/<id>.json               # 是否放在這裡見 open-questions E9
+├── reviews/                        # 已歸檔的留言串和 Decision，只新增不修改（D73、D74）
 ├── assets/<id>/
 ├── artifacts/sha256/…              # 衍生、不可變
 ├── design-systems/
@@ -39,6 +41,16 @@
 │   └── sha256/<hash>               # Design System 套件，只保留目前被引用的版本（D41、D42、D52）
 └── i18n/<字典 id>/                  # 具名字典的設定和各 Locale 的內容（D53）
 ```
+
+### 2.1 兩層儲存〔共識，2026-11-19，D72〕
+
+| | Git（權威） | 服務資料目錄裡的 SQLite（不進 Git） |
+| --- | --- | --- |
+| 放什麼 | 規格內容；已經定案的協作紀錄（例如歸檔的留言串和 Decision） | 只能是三種：可以重建的資料（快取、索引、CI 匯入的測試結果）；營運用或機密的資料（session、操作紀錄、加密的憑證）；進行中、之後會歸檔的協作狀態（例如 `open` 的留言串） |
+| 遺失時 | 不可以遺失 | 只會失去進行中的討論和操作紀錄，其他都能重建 |
+
+- SQLite 放在服務的資料目錄，不放在 repo 的 working tree 裡，因為每個變更集都有自己的 worktree，資料庫必須讓它們共用。
+- 資料目錄的位置依部署而定。例如用規格 repo 裡的 docker compose 啟動時，可以是 repo 裡一個被 ignore 的資料夾，掛載進容器。
 
 測試案例的存放位置待討論（見 [19 測試案例](../domains/19-test-cases.md)）。
 
@@ -103,5 +115,5 @@
 
 ## 9. 待討論
 
-1. Workspace 目錄的名稱。
+1. Workspace 資料夾的預設名稱（E7）。
 2. 交易日誌和鎖要放在 Workspace 內（uiux 現在的做法），還是 `.git` 底下？
