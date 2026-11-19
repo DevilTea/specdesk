@@ -6,7 +6,7 @@
 
 - 新工具直接內建語意規格，**重用 spec-tool 的模型**，不再依賴 spec-tool 套件。
 - 新工具完成後，spec-tool 標註為已併入並 archive。
-- 語意檔案保留 spec-tool 的 Markdown + frontmatter 和 Gherkin 格式。
+- ~~語意檔案保留 spec-tool 的 Markdown + frontmatter 和 Gherkin 格式~~：2026-11-19 改成和其他資源一樣用 pretty-printed JSON 儲存；Gherkin 透過 API 匯出，給需要 `.feature` 檔的測試工具使用；原本 Markdown 內文的備註改成 `notes` 欄位（D59）。
 
 ## 2. 重用的模型〔已接受：spec-tool #65 Thread 4〕
 
@@ -41,7 +41,7 @@
 ## 4. 生命週期〔草案〕
 
 - 語意節點**沒有狀態欄位**（沿用 spec-tool 排除 lifecycle 的原則）。
-- 「已核准」就是已經進入 Git 預設分支〔待確認〕。
+- 「已核准」就是已經 merge 進目標分支（D22）。
 - 草稿階段的內容在想法區塊（見 [10 想法與草稿](10-ideas.md)），透過 Proposal 轉成正式節點。
 
 ## 5. 粒度原則〔共識：交接文件 §4.3〕
@@ -52,5 +52,5 @@
 ## 6. 待討論
 
 1. Gherkin 只允許英文關鍵字（spec-tool 的限制）。新工具要不要支援中文關鍵字？Gherkin 本身支援多語系關鍵字，但這會影響測試工具的相容性。
-2. 語意節點的 Markdown 內文目前不屬於規格。新工具要不要讓某些內文段落（例如 Rule 的來源說明）結構化？
+2. 語意節點的 `notes`（原本的 Markdown 內文）不屬於規格。要不要讓某些內容（例如 Rule 的來源說明）結構化？
 3. 語意節點的撰寫工具要怎麼設計：沿用 spec-tool CLI 的操作粒度（create、update、reparent、promote…），改成 MCP 工具？

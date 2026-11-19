@@ -9,7 +9,7 @@
 - **Design System 套件就是完整的 Design System**〔2026-11-19，D33〕：上面五類內容都包在套件裡。specdesk 只讀取、驗證和瀏覽套件，不撰寫 Design System。
 - **用語**〔2026-11-19，D36〕：概念叫 Design System，上傳的單檔叫 Design System 套件，以 hash 識別的版本叫 Design System 版本。本章以下簡稱「套件」。「kit」只在引用 uiux 現況時出現。
 - 內建的**草圖 widget**（見 [12 線框草圖](12-wireframes.md)）是工具內建的另一套 Design System，永遠可用，不受 G1 限制。
-- **一次一個**〔2026-11-19，D37〕：第一版一個 Workspace 同時只用一個 Design System，加上內建的草圖 widget。
+- **多個 Design System**〔2026-11-19，D52，修訂 D37〕：Design System 是具名資源，有內部 ID，各自記錄目前使用的版本。一個 Workspace 可以有多個 Design System；每個 Partition 最多指定一個，多個 Partition 可以共用同一個（D51）。內建的草圖 widget 所有 Partition 都能用。
 - **不複製元件到產品**〔2026-11-19，D39〕：不再提供 uiux 的 `uiux components add`；Developer Agent 依套件的實作參照使用產品元件。
 
 ## 2. Design System 套件〔共識，2026-11-19，D30〕
@@ -27,8 +27,8 @@
   - 產製者用熟悉的工具就能打包；未來要支援從 npm registry 直接安裝時，格式不用改。
 - **export interface**〔2026-11-19，D41〕：以 uiux 的 Adapter Contract 修訂而來：依 D15 拿掉 RootShell 的 `t` Method 和 i18n 欄位綁定，加上 manifest 的 schema 和 §4 的限制。
 - **存放位置**〔2026-11-19，D42〕：存進 Workspace 的 `design-systems/sha256/<hash>`，隨變更集 merge。
-  - Workspace 設定記錄目前使用的版本 hash，載入時驗證檔案內容和 hash 相符。
-  - working tree 只保留目前引用的版本：切換版本的變更集同時刪掉舊檔，舊版本留在 Git 歷史裡。
+  - 每個 Design System 記錄自己目前使用的版本 hash，載入時驗證檔案內容和 hash 相符（D52）。
+  - working tree 只保留目前被任何 Design System 引用的版本：切換版本的變更集同時刪掉不再被引用的舊檔，舊版本留在 Git 歷史裡。
   - 設定大小上限，超過就警告；第一版不用 Git LFS。
 
 ## 3. 套件的涵蓋範圍〔共識，2026-11-19，D34、D35〕
@@ -67,13 +67,13 @@
 
 ### 3.4 渲染情境
 
-套件宣告它支援哪些 viewport 和主題；Workspace 設定只選正式證據要用哪一組（D35）。
+套件宣告它支援哪些 viewport 和主題；每個 Partition 從它所指定的 Design System 裡，選出正式證據要用哪一組（D52）。
 
 ## 4. export interface 必須規定的限制〔草案〕
 
 1. **完全自給自足**：不能從 CDN 或網路載入任何東西。這是 §5 sandbox 隔離的前提，也是證據能重現的前提。
 2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
-3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬使用端的原始 `Record<key, text>`（D43、D50，要不要同時給預設 Locale 見 B14）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
+3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬 Partition 那份字典的原始 `Record<key, text>`（D53，要不要同時給預設 Locale 見 B14）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
 
 ## 5. 執行套件程式碼的隔離
 
@@ -93,7 +93,8 @@
 在 specdesk 之外建置 ──► 上傳到變更集 ──► 驗證 ──► 核准並 merge，成為目前使用的版本
 ```
 
-- **G1 條件**〔共識，2026-11-19，D38〕：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染。
+- **G1 條件**〔共識，2026-11-19，D38、D52〕：以 Partition 為單位。正式 View 只能用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染。
+- **影響範圍**：切換某個 Design System 的版本，只影響指定它的 Partition 底下的 View。
 - **審查**：切換 Design System 版本是一次變更集的變更。specdesk 比對新舊兩個 hash 的 manifest，列出 tokens、widget、主題、viewport 和 DESIGN.md 的差異，讓核准人看得懂這次切換改了什麼。
 - **演進時的影響**：切換 Design System 版本時，列出受影響的正式 View，並標記哪些證據已經過期。例如：
   - 新版本刪掉一個 widget：用到它的 View 會違反 G1 的不變式，列在驗證報告和 G2 裡；

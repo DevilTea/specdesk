@@ -12,7 +12,7 @@
 | D2 | 新工具完成後，`@deviltea/uiux` 和 `@deviltea/spec-tool` 一起標註為已併入，並 archive | [26](cross-cutting/26-packaging-migration.md) |
 | D3 | 新 repo 是 private，內容從 uiux 複製後修改 | [26](cross-cutting/26-packaging-migration.md) |
 | D4 | 一個 Workspace、一套儲存引擎（沿用 uiux 的引擎） | [20](cross-cutting/20-storage-identity.md) |
-| D5 | 語意檔案保留 Markdown + frontmatter 和 Gherkin；結構化資源用 pretty-printed JSON，拿掉 `-merge` | [20](cross-cutting/20-storage-identity.md) |
+| D5 | ~~語意檔案保留 Markdown + frontmatter 和 Gherkin；結構化資源用 pretty-printed JSON，拿掉 `-merge`~~（已由 D59 修訂） | [20](cross-cutting/20-storage-identity.md) |
 | D6 | 結合 #491 精簡計畫：P1 已完成並帶入；P2–P8 都帶進新工具 | 各章 |
 | D7 | 分階段順序：新 repo 加上 #491 P2–P4 → 語意、關聯、交接 → 草圖 → OpenAPI → 平台整合和 skills | [26](cross-cutting/26-packaging-migration.md) |
 | D8 | 線框草圖是 Agent 快速畫的低保真草圖，用工具內建的通用草圖 widget（基於 widget-core） | [12](domains/12-wireframes.md) |
@@ -47,22 +47,31 @@
 | D32 | 拆開原本的 17 章：Review 和決策紀錄改成跨區塊機制（27 章），渲染證據併入 14 正式 UI 規格 | [14](domains/14-ui-spec.md)、[27](cross-cutting/27-review.md) |
 | D33 | Design System 套件就是完整的 Design System：widget、renderer、樣式、tokens、主題、viewport 定義和 DESIGN.md 都包在套件裡；specdesk 只讀取、驗證和瀏覽，不撰寫 Design System | [13](domains/13-design-system.md) |
 | D34 | Design System 套件第一版就要包含：metadata、來源紀錄、widget catalog、widget／renderer／樣式、tokens 和主題、viewport 定義、DESIGN.md、套件自己的靜態資源、每個 widget 的範例設定、實作參照。草圖 widget 的對應建議、版面範本、widget 使用指南、第三方授權清單之後再加 | [13](domains/13-design-system.md) |
-| D35 | 不放進 Design System 套件：View、Flow、語意規格；產品文案的字典；正式證據的渲染情境（由 Workspace 設定選用套件宣告的 viewport 和主題） | [13](domains/13-design-system.md) |
+| D35 | 不放進 Design System 套件：View、Flow、語意規格；產品文案的字典；正式證據的渲染情境（由 Workspace 設定選用套件宣告的 viewport 和主題）（渲染情境改由各 Partition 選用，見 D52） | [13](domains/13-design-system.md) |
 | D36 | 用語：不再用「kit」。概念叫 Design System，上傳的單檔叫 Design System 套件，以 hash 識別的版本叫 Design System 版本；只有引用 uiux 現況（例如 `.uiux/kit/`、Product Kit）時保留原名。D30、D33–D35 的文字已依此更新 | [13](domains/13-design-system.md) |
-| D37 | 第一版一個 Workspace 同時只用一個 Design System，加上內建的草圖 widget | [13](domains/13-design-system.md) |
-| D38 | G1 的「可用」條件：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染 | [01](01-lifecycle.md)、[13](domains/13-design-system.md) |
+| D37 | ~~第一版一個 Workspace 同時只用一個 Design System，加上內建的草圖 widget~~（已由 D52 修訂） | [13](domains/13-design-system.md) |
+| D38 | G1 的「可用」條件：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染（改成以 Partition 為單位，見 D52） | [01](01-lifecycle.md)、[13](domains/13-design-system.md) |
 | D39 | 不再提供「複製元件到產品」的指令（uiux 的 `uiux components add`）；Developer Agent 依 Design System 套件的實作參照使用產品元件 | [13](domains/13-design-system.md) |
 | D40 | 套件 manifest 裡的 tokens 用 W3C DTCG 2025.10 的 Format 和 Color 模組，主題用 Resolver 模組表達；套件內部怎麼使用 tokens 由套件自己決定 | [13](domains/13-design-system.md) |
 | D41 | 套件用 npm 套件的 tarball 格式（`npm pack` 產生的 `.tgz`），`package.json` 的 `specdesk` 欄位指向靜態 manifest；伺服器讀取 manifest、tokens、DESIGN.md 和範例時不執行任何上傳的程式碼；export interface 以 uiux 的 Adapter Contract 修訂而來 | [13](domains/13-design-system.md) |
-| D42 | 套件存進 Workspace（`design-systems/sha256/<hash>`），隨變更集 merge；Workspace 設定記錄目前使用的版本 hash，載入時驗證；working tree 只保留目前引用的版本，舊版本留在 Git 歷史；設定大小上限；第一版不用 Git LFS | [13](domains/13-design-system.md)、[20](cross-cutting/20-storage-identity.md) |
-| D43 | i18n 的資料模型只有 `Record<使用端, Record<locale, Record<key, text>>>`，存成 Workspace 的 `i18n/<使用端>/<locale>.json`，每個使用端宣告自己的 Locale 和預設 Locale，預設只有一個 `default` 使用端；key 和值都是不透明的字串，specdesk 不解析任何語法或註記；MCP 和對外 API 讀寫、匯出原始資料，格式轉換交給外部工具 | [15](domains/15-i18n.md) |
+| D42 | 套件存進 Workspace（`design-systems/sha256/<hash>`），隨變更集 merge；Workspace 設定記錄目前使用的版本 hash，載入時驗證；working tree 只保留目前引用的版本，舊版本留在 Git 歷史；設定大小上限；第一版不用 Git LFS（「記錄目前版本」改由各 Design System 記錄、working tree 保留所有被引用的版本，見 D52） | [13](domains/13-design-system.md)、[20](cross-cutting/20-storage-identity.md) |
+| D43 | ~~i18n 的資料模型只有 `Record<使用端, Record<locale, Record<key, text>>>`，存成 Workspace 的 `i18n/<使用端>/<locale>.json`，每個使用端宣告自己的 Locale 和預設 Locale，預設只有一個 `default` 使用端；key 和值都是不透明的字串，specdesk 不解析任何語法或註記；MCP 和對外 API 讀寫、匯出原始資料，格式轉換交給外部工具~~（已由 D53 修訂） | [15](domains/15-i18n.md) |
 | D44 | 不內嵌 x18n；把它列為建議搭配的外部工具，在產品端使用 | [15](domains/15-i18n.md) |
 | D45 | 第一階段的字典只有「由 specdesk 管理」一種；外部唯讀來源（例如公司自己的字串平台）記為未來議題 | [15](domains/15-i18n.md) |
 | D46 | specdesk 分成核心和選配模組（UI、i18n、API、測試案例），在 Workspace 設定啟用；沒啟用的模組不顯示畫面、不列 MCP 工具、不進交接，相關關卡也不適用 | [02](02-domain-map.md) |
 | D47 | 新增測試案例模組（選配），先開草案章節，細節之後討論 | [19](domains/19-test-cases.md) |
 | D48 | renderer 回報 i18n 框架的 missing 事件，是 export interface 的選用能力 | [15](domains/15-i18n.md)、[13](domains/13-design-system.md) |
 | D49 | 同時啟用 UI 和 i18n 模組時，正式 View 中 catalog 標示為 i18n 欄位的地方必須用 key；轉正時由 Agent 把文字抽成 key 並寫進字典 | [15](domains/15-i18n.md) |
-| D50 | 使用端和字典一對一，沒有共用字典；使用端由 Workspace 設定定義；每個 View 屬於一個使用端，只能引用自己使用端字典裡的 key，違反時產生錯誤並列進 G2；交給 renderer 的只有 View 所屬使用端的字典；key 的引用不帶字典名稱 | [15](domains/15-i18n.md) |
+| D50 | ~~使用端和字典一對一，沒有共用字典；使用端由 Workspace 設定定義；每個 View 屬於一個使用端，只能引用自己使用端字典裡的 key，違反時產生錯誤並列進 G2；交給 renderer 的只有 View 所屬使用端的字典；key 的引用不帶字典名稱~~（已由 D53 修訂） | [15](domains/15-i18n.md) |
+| D51 | Partition 是核心概念，代表專案內的分割單位（例如前台、後台、後端，或 monorepo 的子套件）；Workspace 初始化時自動建立 `default` Partition；每個 View 屬於一個 Partition；每個 Partition 最多指定一個 Design System（UI 模組）和一份字典（i18n 模組），多個 Partition 可以整份共用同一個 | [20](cross-cutting/20-storage-identity.md)、[13](domains/13-design-system.md)、[15](domains/15-i18n.md) |
+| D52 | Design System 是具名資源，有內部 ID，各自記錄目前使用的版本；一個 Workspace 可以有多個 Design System，內建草圖 widget 所有 Partition 都能用；G1 以 Partition 為單位：正式 View 只能用所屬 Partition 的 Design System 的 widget，該 Design System 的目前版本要通過 manifest 驗證、所有範例都能渲染；正式證據的渲染情境由各 Partition 選用；working tree 保留所有被引用的版本。修訂 D35、D37、D38、D42 | [13](domains/13-design-system.md) |
+| D53 | 字典是具名資源，有內部 ID，Locale 設定在字典上；資料模型是 `Record<字典, Record<locale, Record<key, text>>>`，key 和值都是不透明的字串；View 只能引用所屬 Partition 字典裡的 key，違反時產生錯誤並列進 G2；交給 renderer 的只有那份字典；key 的引用不帶字典名稱。修訂 D43、D50 | [15](domains/15-i18n.md) |
+| D54 | Workspace 的檔案配置是 specdesk 的內部格式，不要求人看得懂；人、Agent、產品程式碼都不直接讀寫這些檔案，對外介面只有 MCP 和 API | [20](cross-cutting/20-storage-identity.md)、[24](cross-cutting/24-mcp-skills.md) |
+| D55 | MCP 和 API 可以輸出整包資料，也可以用參數限制輸出範圍 | [24](cross-cutting/24-mcp-skills.md) |
+| D56 | 初始化流程：G0 服務設定 → Workspace 底層設定 → 啟用模組 → 定義 Partition（自動建立 `default`）→ 建立或匯入 Design System 和字典 → 指派給 Partition；G0 之後的步驟合起來是 Workspace 的第一個變更集。配置（Workspace 設定、模組、Partition 和指派）可以由 owner 在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要核准並 merge，不受 D9 限制 | [20](cross-cutting/20-storage-identity.md)、[22](cross-cutting/22-access-approval.md) |
+| D57 | specdesk 自己的資源（Partition、Design System、字典、View、Flow、語意節點、測試案例等）一律用 UUIDv7 內部 ID 建立關聯，顯示名稱可以隨時修改；名稱本身就是契約的識別（i18n key、Locale 標籤、Variant 名稱、Widget ID）保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用；Design System 套件宣告的名稱靠切換版本時的影響分析處理 | [20](cross-cutting/20-storage-identity.md) |
+| D58 | 刪除一律是軟刪除：保留內部 ID 和基本資料；指向已刪除資源的引用產生警告，在交接範圍內則列為 G2 的阻擋條件；已刪除的資源預設不出現在列表和交接裡，錨定在它上面的 Review 仍然看得到；可以在變更集裡復原；永久清除列為待討論 | [20](cross-cutting/20-storage-identity.md)、[21](cross-cutting/21-relations.md) |
+| D59 | 所有資源（包括語意節點）都用 pretty-printed JSON 儲存；Gherkin 改成透過 API 匯出；原本 Markdown 內文的備註改成 `notes` 欄位。修訂 D5 | [11](domains/11-semantic-spec.md)、[20](cross-cutting/20-storage-identity.md) |
 
 ## 既有、可以重用的決策
 

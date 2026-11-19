@@ -4,7 +4,9 @@
 
 每個區塊都要回答四件事：**管理什麼內容**、**誰是權威來源**、**有什麼生命週期**、**依賴哪些區塊**。下表是草案總覽，細節見各章。
 
-所有區塊的寫入都發生在變更集裡，經過核准並 merge 才成為權威（D21、D22，見 [23 Git](cross-cutting/23-git-team-server.md)）。各區塊共用的機制不算區塊：Review 和決策紀錄（[27](cross-cutting/27-review.md)）、Asset 和 Workspace 設定（[20](cross-cutting/20-storage-identity.md)）、關聯（[21](cross-cutting/21-relations.md)）。
+所有區塊的寫入都發生在變更集裡，經過核准並 merge 才成為權威（D21、D22，見 [23 Git](cross-cutting/23-git-team-server.md)）。各區塊共用的機制不算區塊：Partition、Asset 和 Workspace 設定（[20](cross-cutting/20-storage-identity.md)）、Review 和決策紀錄（[27](cross-cutting/27-review.md)）、關聯（[21](cross-cutting/21-relations.md)）。
+
+對外介面只有 MCP 和 API；Workspace 的檔案是 specdesk 的內部格式（D54）。
 
 ## 1. 總覽〔草案〕
 
@@ -17,7 +19,7 @@ specdesk 分成核心和選配模組（D46）。「模組」欄標示每個區�
 | [線框草圖](domains/12-wireframes.md) | UI | Agent 畫的低保真草圖 | 非權威 | 草圖 → 選定／放棄 → 轉正 | 想法、語意規格（參照） |
 | [Design System](domains/13-design-system.md) | UI | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport（D33） | Design System 套件本身；specdesk 只讀取、驗證和瀏覽（D30、D33） | 建立中 → 可用 → 演進 | — |
 | [正式 UI 規格](domains/14-ui-spec.md) | UI | View、Variant、Flow、渲染證據 | 新工具（證據是衍生資料） | 正式 → 審查 → 已核准 | Design System、語意規格、i18n |
-| [i18n](domains/15-i18n.md) | i18n | 各使用端的字典：`Record<使用端, Record<locale, Record<key, text>>>`，使用端和字典一對一（D43、D50） | specdesk（第一階段只有由 specdesk 管理的字典，D45） | 隨變更集 merge | 無；搭配 UI 模組時，key 由 View 使用、由 renderer 翻譯 |
+| [i18n](domains/15-i18n.md) | i18n | 具名字典：`Record<字典, Record<locale, Record<key, text>>>`；每個 Partition 最多指定一份，可以共用（D51、D53） | specdesk（第一階段只有由 specdesk 管理的字典，D45） | 隨變更集 merge | 無；搭配 UI 模組時，key 由 View 使用、由 renderer 翻譯 |
 | [API 契約](domains/16-api-contract.md) | API | OpenAPI 文件 | OpenAPI 檔 | 草稿 → 已核准 | — |
 | [交接](domains/18-handoff.md) | 核心 | Implementation Context、Issue 草稿 | 衍生 | 每次產生 | 所有權威區塊 |
 | [測試案例](domains/19-test-cases.md) | 測試案例 | 測試案例、執行結果（衍生） | specdesk（草案，D47） | 待討論 | 語意規格 |

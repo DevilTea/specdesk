@@ -2,63 +2,106 @@
 
 [← 索引](../README.md)
 
-## 1. 已確認〔共識，2026-11-18〕
+## 1. 已確認
 
-- **一個 Workspace、一套儲存引擎**，沿用 uiux 的引擎：
+- **一個 Workspace、一套儲存引擎**〔2026-11-18，D4〕，沿用 uiux 的引擎：
   - 每個資源一個 revision；
   - 跨程序鎖；
   - 交易日誌，崩潰後可以復原；
   - impact acknowledgement。
-- **檔案格式**：
-  - 語意檔案保留 Markdown + frontmatter 和 Gherkin；
-  - 結構化資源用 pretty-printed JSON，key 固定排序，拿掉 `-merge`，讓 Git 能做行層級的合併。
-- **Git-native**：所有權威內容都是 Git 管理的檔案，不用資料庫當權威來源；資料庫只能當作可重建的衍生快取。
+- **檔案格式**〔2026-11-19，D59，修訂 D5〕：所有資源（包括語意節點）都用 pretty-printed JSON，key 固定排序，拿掉 `-merge`，讓 Git 能做行層級的合併。Gherkin 改成透過 API 匯出；原本 Markdown 內文的備註改成 `notes` 欄位。
+- **Git-native**〔2026-11-18〕：所有權威內容都是 Git 管理的檔案，不用資料庫當權威來源；資料庫只能當作可重建的衍生快取。
+- **檔案是內部格式**〔2026-11-19，D54〕：Workspace 的檔案配置是 specdesk 的內部格式，不要求人看得懂。人、Agent、產品程式碼都不直接讀寫這些檔案，對外介面只有 MCP 和 API。所以本章的檔案配置可以隨實作調整，不影響任何外部使用者。
+- **內部 ID**〔2026-11-19，D57〕：見 §3。
+- **軟刪除**〔2026-11-19，D58〕：見 §4。
 
-## 2. Workspace 檔案配置〔草案〕
+## 2. Workspace 檔案配置〔草案，內部格式〕
 
 ```text
 <repo>/<workspace>/                 # 目錄名稱待定
-├── workspace.json                  # manifest
+├── workspace.json                  # manifest、Workspace 設定、啟用的模組、Partition 和指派
 ├── semantic/
-│   ├── stories/<uuid>.md
-│   ├── features/<uuid>.md          # Rule 內嵌
-│   ├── contracts/<uuid>.md         # Clause 內嵌
-│   └── scenarios/<uuid>.feature
+│   ├── stories/<id>.json
+│   ├── features/<id>.json          # Rule 內嵌
+│   ├── contracts/<id>.json         # Clause 內嵌
+│   └── scenarios/<id>.json
 ├── ui/
-│   ├── views/<uuid>.view.json      # 含 stage、links
-│   └── flows/<uuid>.flow.json
-├── ideas/<uuid>/                   # 想法與草圖主題（是否合併待討論，見 10、12）
-├── proposals/<uuid>.json
-├── api/<name>.yaml
-├── reviews/<uuid>.review.json      # 是否放在這裡見 open-questions E9
-├── assets/<uuid>/
+│   ├── views/<id>.json             # 含 stage、所屬 Partition、links
+│   └── flows/<id>.json
+├── ideas/<id>/                     # 想法與草圖主題（是否合併待討論，見 10、12）
+├── proposals/<id>.json             # 是否保留見 open-questions A4
+├── api/<id>.yaml
+├── reviews/<id>.json               # 是否放在這裡見 open-questions E9
+├── assets/<id>/
 ├── artifacts/sha256/…              # 衍生、不可變
-└── design-systems/sha256/<hash>    # Design System 套件，只保留目前引用的版本（D41、D42）
+├── design-systems/
+│   ├── <id>.json                   # 具名的 Design System，記錄目前使用的版本（D52）
+│   └── sha256/<hash>               # Design System 套件，只保留目前被引用的版本（D41、D42、D52）
+└── i18n/<字典 id>/                  # 具名字典的設定和各 Locale 的內容（D53）
 ```
 
-i18n 字典存成 `i18n/<使用端>/<locale>.json`（D43、D50，見 [15 i18n](../domains/15-i18n.md)）。測試案例的存放位置待討論（見 [19 測試案例](../domains/19-test-cases.md)）。Workspace 設定也記錄啟用了哪些模組（D46）。
+測試案例的存放位置待討論（見 [19 測試案例](../domains/19-test-cases.md)）。
 
-## 3. ID〔草案〕
+## 3. ID〔共識，2026-11-19，D57〕
 
-- 所有資源共用同一個 UUID 空間。新資源一律由工具配發 UUIDv7，呼叫端不能指定。
-- 從 uiux 複製過來的 v4 ID，讀取時仍然有效。
-- 非 UUID 的識別保留：Locale 用 BCP 47 標籤、Variant 用 View 內的名稱、Widget ID 是 View 內唯一的字串、viewport 和主題用 Design System 裡的 key、證據用 sha256。
-- 有固定用途的檔案保留原名，例如 `workspace.json`。DESIGN.md 改成包在 Design System 套件裡（D33）。
+- **specdesk 自己的資源一律用內部 ID 建立關聯**：Partition、Design System、字典、View、Flow、語意節點、測試案例等。顯示名稱可以隨時修改，不會破壞關聯。
+- 所有資源共用同一個 UUID 空間。新資源一律由工具配發 UUIDv7，呼叫端不能指定〔草案〕。
+- 從 uiux 複製過來的 v4 ID，讀取時仍然有效〔草案〕。
+- **名稱本身就是契約的識別**，保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用：
+  - i18n key（產品程式碼用的就是它）；
+  - Locale 的 BCP 47 標籤；
+  - Variant 名稱（View 內）、Widget ID（View 內唯一）。
+- **Design System 套件宣告的名稱**（widget 類型、viewport、主題）由外部套件定義，specdesk 改不了；切換版本時靠影響分析找出受影響的地方（見 [13](../domains/13-design-system.md) §6）。
+- 證據和 Design System 套件用 sha256 識別。
 
-## 4. 並行與一致性〔草案〕
+## 4. 軟刪除〔共識，2026-11-19，D58〕
+
+- 刪除只是加上已刪除的標記，保留內部 ID 和基本資料。
+- 指向已刪除資源的引用產生警告；在交接範圍內則列為 G2 的阻擋條件。
+- 已刪除的資源預設不出現在列表和交接裡；錨定在它上面的 Review 留言仍然看得到。
+- 可以在變更集裡復原。
+- 這也解決了變更集之間的問題：變更集 A 刪掉資源 X、變更集 B 同時新增指向 X 的引用，A 先 merge 之後，B 的引用指向的是「已刪除」的 X，驗證能清楚報出來，不會變成無法解析的懸空引用。
+- 〔待討論，E13〕已刪除而且沒有任何引用的資源，要不要、何時可以永久清除？這要考慮所有開著的變更集，第一版不做。
+
+## 5. Partition〔共識，2026-11-19，D51〕
+
+- Partition 是核心概念，代表專案內的分割單位，例如前台、後台、後端，或 monorepo 的子套件。
+- Workspace 初始化時自動建立 `default` Partition。
+- 每個 View 屬於一個 Partition。
+- 每個 Partition 最多指定一個 Design System（UI 模組啟用時）和一份字典（i18n 模組啟用時）；多個 Partition 可以整份共用同一個。
+- Partition 有內部 ID，名稱可以隨時修改（D57）。
+- 〔草案〕交接可以用 Partition 當作範圍（見 [18](../domains/18-handoff.md)）。
+
+## 6. 初始化流程〔共識，2026-11-19，D56〕
+
+| 步驟 | 內容 | 需要的模組 |
+| --- | --- | --- |
+| 0 | **G0 服務設定**：repo 遠端和認證（D25，見 [23](23-git-team-server.md)） | — |
+| 1 | **Workspace 的底層設定**：允許的目標分支（D28）、能否核准自己的變更（D23）等政策 | 核心 |
+| 2 | **啟用模組**：UI、i18n、API、測試案例（D46） | 核心 |
+| 3 | **定義 Partition**：自動建立 `default`，可以再新增 | 核心 |
+| 4 | **建立或匯入資源**：上傳 Design System 套件；建立字典，或從既有檔案匯入字典 | UI、i18n |
+| 5 | **指派**：每個 Partition 指定一個 Design System、一份字典 | UI、i18n |
+
+- 步驟 1–5 合起來就是 Workspace 的第一個變更集，要核准並 merge。
+- 每一步之後都可以回來調整。停用模組時既有資料怎麼處理，見 open-questions A6。
+- 步驟 4 的「匯入字典」是一次性的複製，匯入之後由 specdesk 管理（D45）；這和未來的外部唯讀來源（B13）不同。
+- **配置不受 D9 限制**：Workspace 設定、模組、Partition 和指派，可以由 owner 在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要核准並 merge。規格內容仍然依照 D9，只由 Agent 撰寫。
+
+## 7. 並行與一致性〔草案〕
 
 - 每個資源各自用 revision 做 CAS。
-- 跨資源寫入（例如套用一份 Proposal）走交易日誌，一次原子寫入。
+- 跨資源寫入（例如草圖轉正、原子改名）走交易日誌，一次原子寫入。
 - 語意圖的完整性（關係合法、ID 唯一）在 validate 時檢查。
 
-## 5. 共用資源：Asset
+## 8. 共用資源：Asset
 
 - **歸屬**〔共識，2026-11-19，D31〕：Asset 由本章負責，是各區塊共用的資源，不另外開區塊。
 - **誰會引用**〔草案〕：想法的參考資料、草圖的手繪稿、View 裡的圖片、交接時列出的 Asset。
 - **撰寫**〔草案〕：沿用 uiux 的 Asset 撰寫工具，和其他寫入一樣落在變更集裡。
 - 〔待討論〕沒有任何資源引用的 Asset 要不要清理？uiux 對證據有 `artifacts gc`，Asset 是否比照，留到實作前確認。
 
-## 6. 待討論
+## 9. 待討論
 
 1. Workspace 目錄的名稱。
 2. 交易日誌和鎖要放在 Workspace 內（uiux 現在的做法），還是 `.git` 底下？

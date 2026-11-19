@@ -14,6 +14,8 @@
 
 ## 2. 新工具的變動〔草案〕
 
+0. **Partition**〔共識，D51〕：每個 View 屬於一個 Partition；G1、字典、正式證據的渲染情境都依所屬 Partition 決定。
+
 1. **`stage: exploration | formal`**：`formal` 的 View 必須使用 Design System 的 widget（G1）；只有人能把 `stage` 改成 `formal`（是否保留見 [open-questions A4](../open-questions.md)）。
 2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、`invokes`（動作呼叫某個 API operation）。見 [21 關聯](../cross-cutting/21-relations.md)。
 3. **View Spec 自由文字的過渡**：
@@ -22,7 +24,7 @@
    - 刪除或重新定義欄位，要等 Authority 設計核准之後。
 4. **`feature` 標籤**：改用 `realizes` 指向 Feature，標籤只保留作顯示用途或移除。
 5. **結構修改改用 SourcePatch**：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch。
-6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；每個 View 屬於一個使用端，只能引用該使用端字典裡的 key（D50）。
+6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；每個 View 屬於一個 Partition，只能引用該 Partition 字典裡的 key（D51、D53）。
 
 ## 3. 生命週期〔草案〕
 
@@ -36,7 +38,7 @@ exploration（草圖）──(轉正，人)──► formal ──► 審查 ─
 
 1. **沿用 #491**〔#491：已接受，未實作〕：每個 View 只要求一組正式渲染組合（Workspace 設定的 Locale、viewport、theme）。
 2. **證據的 i18n**〔草案〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
-3. **viewport 和主題**〔共識，D33、D35〕：定義由 Design System 套件宣告；正式渲染組合由 Workspace 設定選用（見 [13 Design System](13-design-system.md)）。
+3. **viewport 和主題**〔共識，D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 Partition 選用（見 [13 Design System](13-design-system.md)）。
 4. **過期判斷**〔草案〕：證據記錄擷取時使用的 Design System 版本（D30）；版本改變，就能精確判斷哪些證據過期。
 
 ## 5. 待討論

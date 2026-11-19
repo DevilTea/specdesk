@@ -20,8 +20,8 @@
 | # | 問題 | 章節 |
 | --- | --- | --- |
 | B1 | ~~tokens 在 Design System 套件 manifest 裡的格式~~：DTCG 2025.10（D40） | [13](domains/13-design-system.md) |
-| B2 | ~~一個 Workspace 能有幾套 Design System~~：第一版一個，加上內建草圖 widget（D37） | [13](domains/13-design-system.md) |
-| B3 | ~~viewport 和主題搬進 Design System~~：定義放進 Design System 套件（D33），正式證據的渲染情境由 Workspace 設定選用（D35） | [13](domains/13-design-system.md) |
+| B2 | ~~一個 Workspace 能有幾套 Design System~~：可以有多個，每個 Partition 最多指定一個（D52，修訂 D37） | [13](domains/13-design-system.md) |
+| B3 | ~~viewport 和主題搬進 Design System~~：定義放進 Design System 套件（D33），正式證據的渲染情境由各 Partition 選用（D52） | [13](domains/13-design-system.md) |
 | B4 | ~~G1 的「可用」條件~~：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染（D38） | [13](domains/13-design-system.md) |
 | B5 | ~~還需要「複製元件到產品」的指令嗎~~：不再提供（D39） | [13](domains/13-design-system.md) |
 | B6 | ~~i18n 字典由誰管、放在哪裡~~：由 specdesk 管理，存成 `i18n/<locale>.json`（D43、D45）。原本的選項：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3）。注意：讀寫產品字典檔和「變更集只能改 Workspace 目錄」衝突 | [15](domains/15-i18n.md) |
@@ -34,7 +34,7 @@
 
 | B13 | 外部唯讀字串來源（例如公司自己的字串平台）：第一階段不做，流程草案見 15 §7（D45） | [15](domains/15-i18n.md) |
 | B14 | 交給 renderer 的字典只有目前的 Locale，還是同時給預設 Locale | [15](domains/15-i18n.md) |
-| B15 | 未來是否讓每個使用端指定自己的 Design System（例如前台和後台用不同的 Design System；D37 規定第一版一個 Workspace 只用一個） | [13](domains/13-design-system.md)、[15](domains/15-i18n.md) |
+| B15 | ~~未來是否讓每個使用端指定自己的 Design System~~：每個 Partition 最多指定一個 Design System（D51、D52） | [13](domains/13-design-system.md)、[15](domains/15-i18n.md) |
 
 ## C. 前段流程
 
@@ -72,6 +72,7 @@
 | E9 | Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論） | [27](cross-cutting/27-review.md)、[23](cross-cutting/23-git-team-server.md) |
 | E10 | merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit | [23](cross-cutting/23-git-team-server.md) |
 | E11 | 尚未 merge 的變更集要不要 push 到遠端備份（建議要，只當備份） | [23](cross-cutting/23-git-team-server.md) |
+| E13 | 已軟刪除、而且沒有任何引用的資源，要不要、何時可以永久清除（要考慮所有開著的變更集） | [20](cross-cutting/20-storage-identity.md) |
 | E12 | 要不要新增變更集層級的審查錨點 `{changeSetId}` | [27](cross-cutting/27-review.md) |
 
 ## F. 測試案例（選配模組）
