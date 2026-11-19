@@ -97,7 +97,7 @@
 - **影響範圍**：切換某個 Design System 的版本，只影響指定它的 Partition 底下的 View。
 - **審查**：切換 Design System 版本是一次變更集的變更。specdesk 比對新舊兩個 hash 的 manifest，列出 tokens、widget、主題、viewport 和 DESIGN.md 的差異，讓核准人看得懂這次切換改了什麼。
 - **演進時的影響**：切換 Design System 版本時，列出受影響的正式 View，並標記哪些證據已經過期。例如：
-  - 新版本刪掉一個 widget：用到它的 View 會違反 G1 的不變式，列在驗證報告和 G2 裡；
+  - 新版本刪掉一個 widget：用到它的 View 會違反 G1 的不變式，列在驗證報告裡；要在同一個變更集修好才能 merge（D81）；
   - 證據記錄擷取時使用的 Design System 版本，版本改變就能精確判斷哪些證據過期。
 
 ## 7. uiux 目前的做法〔實作〕

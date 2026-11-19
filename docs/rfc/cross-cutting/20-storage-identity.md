@@ -96,7 +96,7 @@
 | 5 | **指派**：每個 Partition 指定一個 Design System、一份字典 | UI、i18n |
 
 - 步驟 1–5 合起來就是 Workspace 的第一個變更集，要核准並 merge。
-- 每一步之後都可以回來調整。停用模組時既有資料怎麼處理，見 open-questions A6。
+- 每一步之後都可以回來調整。停用模組時資料保留但隱藏、唯讀（D82，見 [02](../02-domain-map.md)）。
 - 步驟 4 的「匯入字典」是一次性的複製，匯入之後由 specdesk 管理（D45）；這和未來的外部唯讀來源（B13）不同。
 - **配置不受 D9 限制**：Workspace 設定、模組、Partition 和指派，可以由 owner 在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要核准並 merge。規格內容仍然依照 D9，只由 Agent 撰寫。
 

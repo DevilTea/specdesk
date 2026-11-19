@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | Story | title、actor、goal、value | 自己的檔案 |
 | Feature | title、summary | 自己的檔案；Rule 內嵌在裡面 |
-| Rule | statement | 內嵌在 Feature |
+| Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用） | 內嵌在 Feature |
 | Scenario | title、Gherkin 步驟 | `.feature` 檔，一個檔案可以放多個 |
 | Contract | title、summary | 自己的檔案；Clause 內嵌在裡面 |
 | Clause | statement | 內嵌在 Contract |

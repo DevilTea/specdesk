@@ -55,17 +55,35 @@
 | 關卡 | 位置 | 條件 | 為什麼 |
 | --- | --- | --- | --- |
 | G0 | 服務啟動後 | owner 設定好 repo 遠端和認證，服務 clone 完成（D25，見 [23 Git](cross-cutting/23-git-team-server.md)）；接著完成初始化流程（D56，見 [20](cross-cutting/20-storage-identity.md)） | 所有寫入都要落在變更集、經過 merge，沒有 repo 就無法運作 |
-| G1（UI 模組） | 任何 `stage: formal` 的 View | 只能使用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染（D38、D52） | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
-| 核准並 merge | 變更集 → 目標分支 | 由人執行，通過合併前的限制（見 [22 核准](cross-cutting/22-access-approval.md)） | 權威只來自 merge，確保人看過 Agent 寫的內容（D22） |
-| G2 | 交接之前 | 範圍內沒有開著的 Review、沒有失效的關聯、正式證據是最新的、沒有殘留的草圖 widget | 交給 Developer Agent 的必須是一致、完整的規格 |
+| G1（UI 模組） | 任何 `stage: formal` 的 View | 只能使用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染（D38、D52）。寫入時只產生診斷，merge 時才擋（D81） | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
+| 核准並 merge | 變更集 → 長期分支；長期分支 → 長期分支（分支合併，D83） | 由人執行，通過合併前的限制（見 [22 核准](cross-cutting/22-access-approval.md)） | 權威只來自 merge，確保人看過 Agent 寫的內容（D22） |
+| G2 | 正式交付之前 | 見下方「G2」（D84） | 交給 Developer Agent 的必須是一致、完整的規格 |
 | （轉正） | 草圖 → 正式 UI | Agent 在變更集裡執行原子轉正（D63），merge 時由人審查 | 權威只來自 merge；轉正後的 View 必須遵守 G1 |
 
-〔草案〕A2 的建議：G1 寫成一條不變式「`stage: formal` 的 View 只能使用 Design System 的 widget」，「建立正式 View」和「草圖轉正」被擋住都只是它的結果。Design System 演進時移除或改名 widget，會讓既有的正式 View 違反這條不變式；這時不擋 Design System 的修改，而是在驗證報告和 G2 裡列為問題，交給影響分析處理。
+**G1 是不變式**〔共識，2026-11-19，D81〕：
 
-〔草案〕G2 的補充建議（見 [open-questions A5](open-questions.md)）：
+- 「建立正式 View」和「草圖轉正」會被擋，都只是這條不變式的結果，不是另外的規則。
+- **寫入時不擋**：變更集裡出現違反時，寫入照樣進行，只產生診斷。Agent 分好幾步修改時，中間狀態可以暫時違反。
+- **merge 時擋**：合併前的限制要求沒有任何 G1 違反（見 [22](cross-cutting/22-access-approval.md) §3），所以已 merge 的內容永遠符合 G1。
+- **切換 Design System 版本**：新版本刪掉或改名 widget 時，切換照樣寫入，受影響的正式 View 列在驗證報告裡；要在同一個變更集修好才能 merge。代價是大幅改版時，這個變更集會比較大。
 
-- 交接只讀目標分支上已經 merge 的內容。變更集上可以產生預覽，但要標明「未核准」。
-- 需求覆蓋：範圍內每條 Rule 都有 UI 關聯，或明確標為 `noUi`。uiux 的 `dogfood:check` 已經有這項檢查。
+**G2**〔共識，2026-11-19，D84〕：
+
+- **交接讀哪裡**：正式交接讀取呼叫時指定的長期分支或 tag，沒有預設值，因為各團隊的分支模型不同（D83）。從變更集產生的交接是預覽，標明「未核准」。
+- **檢查項目**（只檢查已啟用的模組）：
+
+  | 項目 | 適用的模組 |
+  | --- | --- |
+  | 範圍內沒有開著的阻擋性 Review | 核心 |
+  | 沒有失效的關聯，也沒有指向已軟刪除資源的關聯（D58） | 核心 |
+  | 正式證據是最新的 | UI |
+  | 沒有違反 G1 的 View | UI |
+  | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 Partition 的字典裡（D49、D53） | UI 加 i18n |
+  | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」。uiux 的 `dogfood:check` 已經有這項檢查 | UI |
+  | 測試覆蓋：是否列為阻擋條件，由 Workspace 設定決定 | 測試案例 |
+
+- **怎麼擋**：Implementation Context 一律可以產生，附上 `readiness`，讓人和 Developer Agent 看到哪些地方還沒準備好。有阻擋項目時，拒絕執行正式交付的動作，例如 `prepare_work_items` 產生 Issue 草稿。
+- **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。
 
 ## 4. 這不是瀑布〔共識：交接文件〕
 

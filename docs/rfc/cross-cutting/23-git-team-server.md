@@ -8,12 +8,13 @@
 - **「Changes since Git base」檢視**：預設比較 `HEAD`，可以切換成和預設分支的 merge base 比較〔已實作〕。
 - **uiux 目前只會讀 Git**〔實作，uiux 1e82b6db〕：只用 `rev-parse`、`symbolic-ref`、`config --get`、`merge-base`、`ls-tree`、`cat-file`、`diff`、`ls-files` 這些唯讀指令（`src/application/services/git-changes.ts:117-194`、`src/application/services/requirements-provider.ts:43`），沒有 commit、push、fetch、worktree 或開 PR 的程式碼。本章其他內容都還沒實作。
 - **Git 只是底層**〔共識，2026-11-19，D20〕：人和 Agent 都不直接操作 Git。分支、commit、同步、merge、push 都由服務執行；人透過 Workbench、Agent 透過 MCP 觸發。
-- **變更集**〔共識，2026-11-19，D21〕：變更的單位是變更集，一個變更集對應一個分支。每個變更集有自己的目標分支，預設是 repo 的預設分支；第一版就支援以 release 或 hotfix 分支為目標。
+- **變更集**〔共識，2026-11-19，D21〕：變更的單位是變更集，一個變更集對應一個分支。每個變更集有自己的目標分支；第一版就支援以 release 或 hotfix 分支為目標。新變更集的預設目標由 Workspace 設定（D83）。
 - **merge 由 specdesk 執行**〔共識，2026-11-19，D22〕：不交給 GitHub／GitLab 的 PR／MR。和平台之間只剩 `git push` 和 `git fetch`，不呼叫平台 API、不用 webhook。用 audit log 和合併前的限制取代平台的審查流程（見 [22 核准](22-access-approval.md)）。這條修訂了 D12。
 - **服務設定是第一道關卡**〔共識，2026-11-19，D25〕：啟動服務後的第一步是設定 repo（遠端 URL 和認證），完成前其他功能都不能用。不論部署在本機或團隊伺服器，服務一律自己 clone 到資料目錄，不使用、也不碰開發者現有的 checkout。
 - **本機來源**〔共識，2026-11-19，D26〕：本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用。
 - **認證**〔共識，2026-11-19，D27〕：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App（細節見 §7）。
-- **允許的目標分支**〔共識，2026-11-19，D28〕：Workspace 設定列出可以當作目標分支的分支或樣式（例如 `main`、`release/*`），變更集只能 merge 到這些分支。
+- **允許的目標分支**〔共識，2026-11-19，D28〕：Workspace 設定列出可以當作目標分支的分支或樣式（例如 `main`、`release/*`），變更集只能 merge 到這些分支。D83 擴充成兩種 merge 的允許方向。
+- **不預設分支模型**〔共識，2026-11-19，D83〕：見 §5.1。
 - **專用的規格 repo**〔共識，2026-11-19，D70〕：規格放在專用的 repo，不含產品程式碼。repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是其中一個資料夾，路徑在 G0 指定。specdesk 只寫入、只驗證 Workspace 資料夾。
 - **分支保護**〔共識，2026-11-19，D24〕：伺服器的 bot 帳號必須被允許 push 到目標分支，包括繞過分支保護。第一版不提供「開 PR 由平台 merge」的退回模式；所需權限寫進部署文件（見 [25 部署](25-deployment.md)）。
 
@@ -24,7 +25,7 @@
    2. 驗證連線：`git ls-remote` 確認讀取權限；push 一個暫時的 ref（例如 `refs/specdesk/setup-check`）確認寫入權限，之後刪掉。平台會不會接受 `refs/heads/` 以外的 ref 還沒查證，不接受就改用暫時分支；
    3. 偵測預設分支（`git ls-remote --symref <遠端> HEAD`），允許覆寫；
    4. clone 到服務的資料目錄；
-   5. 檢查 repo 裡有沒有 Workspace。沒有的話，建立 Workspace 本身就是第一個變更集，同樣要核准並 merge。這時 Workspace 設定還不存在，允許的目標分支只有預設分支。
+   5. 檢查 repo 裡有沒有 Workspace。沒有的話，建立 Workspace 本身就是第一個變更集，同樣要核准並 merge。這時 Workspace 設定還不存在，允許的目標分支只有預設分支。repo 的預設分支只用在這一步，以及當作預設目標分支和歸檔分支的初始值（D83）。
 2. **沒辦法事先驗證的部分**：能不能繞過目標分支的保護，只有第一次 merge 時才知道。失敗時要給出明確的設定指引（見 [25 部署](25-deployment.md)）。
 3. **完成前的行為**：Workbench 只顯示設定畫面，MCP 一律回應「尚未設定」。
 4. **設定的存放位置**：
@@ -32,7 +33,7 @@
    | 設定 | 存放位置 | 理由 |
    | --- | --- | --- |
    | 遠端 URL、認證、bot 的 commit 身分、fetch 間隔、預設分支的覆寫 | 主機本地，`UIUX_HOME` | 屬於這台服務；認證是機密，Workbench 只顯示指紋，log 裡不出現 |
-   | 允許的目標分支（D28）、能否核准自己的變更（D23） | Workspace 設定，進 repo | 是團隊的政策；修改政策本身也要經過核准並 merge |
+   | 長期分支和允許的 merge 方向（D28、D83）、預設目標分支、歸檔分支、能否核准自己的變更（D23） | Workspace 設定，進 repo | 是團隊的政策；修改政策本身也要經過核准並 merge |
 
 5. **誰能設定**：只有 `owner`。第一個 owner 沿用 uiux 的做法，由 CLI 建立（D29，見 [22 核准](22-access-approval.md)）。
 6. **fetch**：D22 不用 webhook，所以服務定期 fetch 才知道目標分支有沒有前進；merge 前也一定 fetch 一次。
@@ -44,6 +45,7 @@
 3. **寫入要指定變更集**：每次 MCP 寫入都落在某個變更集。MCP session 可以設定預設的變更集，避免每次呼叫都要帶參數。同一個變更集內的並行寫入，沿用各資源的 revision CAS。
 4. **只改 Workspace 資料夾**（D70）：變更集只能包含 Workspace 資料夾內的變更，服務拒絕 merge 其他路徑。repo 裡的其他檔案（文件、compose、script）由人用一般的 Git 流程維護，specdesk 不寫入，也不驗證。
 5. **變更集之間不能疊加**（第一版的限制）：主題 B 需要主題 A 尚未 merge 的內容時，要嘛等 A merge，要嘛把兩件事放進同一個變更集。
+6. **改目標分支**〔共識，2026-11-19，D83〕：例如某個功能從 `2.0` 延到 `2.1`。服務把變更集同步到新的目標，有衝突就照 §4 處理。
 
 ## 4. 同步與衝突〔草案〕
 
@@ -64,7 +66,33 @@
    4. merge；
    5. push 到目標分支。push 被拒絕（例如同時有程式碼 PR merge 進來）時，重新 fetch，從步驟 2 再做一次。
 3. merge 產生的 commit 用 trailer 記錄核准人、變更集 ID 和參與者，作為核准的紀錄（格式見 [22 核准](22-access-approval.md)）。
-4. Review 歸檔的自動 merge（D74）也排進同一個序列化的佇列。
+4. Review 歸檔的自動 merge（D74）和分支合併（§5.1）也排進同一個序列化的佇列。
+
+### 5.1 分支模型與分支合併〔共識，2026-11-19，D83〕
+
+各團隊的分支用法差很多，specdesk 不預設任何一種。
+
+1. **兩種分支**：
+   - **長期分支**：團隊在 Workspace 設定登記的分支或樣式，例如 `main`、`2.0`、`develop`、`release/*`。裡面的內容都經過人核准。
+   - **變更集分支**：由服務管理。
+2. **兩種 merge**：變更集 → 長期分支（§5）；長期分支 → 長期分支，稱為**分支合併**。Workspace 設定用樣式描述兩種 merge 允許的方向（擴充 D28）：
+
+   | 模型 | 變更集可以 merge 到 | 允許的分支合併 |
+   | --- | --- | --- |
+   | 主幹開發 | `main` | 無 |
+   | 版本分支（每個版本一條開發分支，release 時 merge 進 `main` 並打 tag） | `[0-9]*` | 版本分支 → `main` |
+   | Git flow | `develop`、`release/*`、`hotfix/*` | `release/*` → `main`、`develop`；`hotfix/*` → `main`、`develop` |
+   | GitLab flow | `main` | `main` → `staging` → `production` |
+
+3. **分支合併**：
+   - 由人在 Workbench 執行，沿用「核准並 merge」的權限；分支合併沒有作者，所以 D23 不適用（見 [22 核准](22-access-approval.md)）。
+   - 合併前的限制一樣適用：merge 之後的結果要通過全部驗證（包括 G1），方向要在允許的清單內。
+   - **有衝突時**，服務開一個**合併變更集**：以目的分支為基礎，併入來源分支，衝突照 §4 以資源為單位處理，解完一樣核准並 merge。
+   - 一律產生 merge commit，不 squash，保留兩邊的歷史，之後再合併時不會重複出現同樣的衝突。trailer 記錄執行人和來源分支。
+4. **預設目標分支**：新變更集的預設目標由 Workspace 設定，例如版本分支的流程每開一個新版本就改成新的版本分支。
+5. **建立長期分支**：可以在 Workbench 從某個長期分支或 tag 建立（例如從 `main` 開出 `2.1`）；直接在平台上建也可以，服務 fetch 之後就看得到。specdesk 不刪除長期分支。
+6. **release tag**（D71）可以建在任何長期分支上，不限 `main`（見 [28](28-release-snapshot.md)）。
+7. **歸檔分支**：Review 歸檔 merge 到 Workspace 設定的歸檔分支（修訂 D74，見 [27 審查](27-review.md) §4）。
 
 ## 6. 團隊常見情境的對照〔草案〕
 
@@ -74,9 +102,11 @@
 | 多人在同一個變更集裡同時寫 | 同一個 worktree，用各資源的 revision CAS 處理 |
 | 兩個變更集改到同一個資源 | 先 merge 的成功；後一個在同步時列出衝突資源，重新撰寫 |
 | 變更集開很久，和目標分支越差越遠 | 目標分支前進時自動同步，有衝突才擋下 |
-| 主幹開發下的 hotfix | 從預設分支開一個小變更集，很快 merge，不受其他變更集影響 |
+| 主幹開發下的 hotfix | 從 `main` 開一個小變更集，很快 merge，不受其他變更集影響 |
+| 版本分支（MR 合併進版本分支，release 時 merge 進 `main` 並打 tag） | 變更集以版本分支為目標；release 時執行分支合併，再在 `main` 上建立 tag（§5.1） |
 | release 分支是舊 schema | 先在那個分支執行「升級 Workspace」的變更集（D62，見 [28](28-release-snapshot.md)） |
-| release 分支或 Git flow 下的 hotfix | 變更集以 `release/x.y` 為目標分支；之後要帶回 `develop` 時，由服務執行一次「把 release 分支同步進 `develop`」，衝突同樣以資源為單位處理 |
+| release 分支或 Git flow 下的 hotfix | 變更集以 `release/x.y` 為目標分支；之後要帶回 `develop` 時，由人執行分支合併（§5.1），衝突同樣以資源為單位處理 |
+| 功能延到下一個版本 | 變更集改目標分支（§3 第 6 點） |
 | hotfix 同時要改程式碼和規格 | 本來就在兩個 repo：規格由 specdesk merge 進規格 repo，程式碼走產品 repo 的 PR，程式碼 PR 引用規格的 commit |
 | 已 merge 的變更要 revert | 在平台上 revert，對服務來說是外部變更，fetch 之後重新驗證 |
 | 主題 B 依賴尚未 merge 的主題 A | 第一版不支援疊加，見 §3 第 5 點 |

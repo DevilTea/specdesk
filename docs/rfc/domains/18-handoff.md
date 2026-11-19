@@ -9,7 +9,10 @@
 
 ## 2. Implementation Context〔草案〕
 
-**輸入**：範圍，例如 Feature ID、Rule 或 Scenario ID，或 View、Flow。
+**輸入**：
+
+- 來源：一個長期分支或 tag，由呼叫端指定，沒有預設值（D84）。指定變更集時產生的是預覽，標明「未核准」。
+- 範圍：例如 Feature ID、Rule 或 Scenario ID，或 View、Flow。
 
 **展開規則**：
 1. Feature → 它的 Rule、示範它的 Scenario、約束它的 Contract 和 Clause。
@@ -38,7 +41,7 @@ ImplementationContext
 - 只包含已啟用模組的內容（D46）。
 - 可以用 Partition 當作範圍，例如只產生前台的 Implementation Context（D51）；widget 資訊來自那個 Partition 的 Design System。
 - **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
-- **G2 的阻擋條件**：範圍內有開著的 Review thread、失效的關聯、過期的正式證據，或還留著草圖 widget。
+- **G2**（D84）：檢查項目見 [01 生命週期](../01-lifecycle.md) §3。Implementation Context 一律可以產生，結果放在 `readiness`；有阻擋項目時，拒絕執行正式交付的動作（例如 `prepare_work_items`）。
 
 ## 3. 待討論
 

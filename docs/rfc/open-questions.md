@@ -9,11 +9,11 @@
 | # | 問題 | 章節 |
 | --- | --- | --- |
 | A1 | 階段劃分和關卡（G1、G2、轉正）是否符合你的想像（G0 已確認，見 D25） | [01](01-lifecycle.md) |
-| A2 | G1 擋的是「建立正式 View」還是「草圖轉正」（建議兩者都擋） | [01](01-lifecycle.md) |
+| A2 | ~~G1 擋的是「建立正式 View」還是「草圖轉正」~~：G1 是不變式，寫入時只產生診斷，merge 時必須沒有違反（D81） | [01](01-lifecycle.md) |
 | A3 | ~~區塊劃分是否正確，有沒有遺漏或多餘~~：Asset 歸 20（D31），17 拆開（D32）；i18n 是否改成跨區塊機制待 B6，想法和草圖是否合併待 C1 | [02](02-domain-map.md) |
 | A4 | ~~想法轉正和草圖轉正要保留 Proposal~~：不使用 Proposal，轉正是變更集裡的原子操作（D63） | [01](01-lifecycle.md)、[22](cross-cutting/22-access-approval.md) |
-| A5 | G2 要不要加上「交接只讀目標分支上已 merge 的內容」和「需求覆蓋」（建議都加） | [01](01-lifecycle.md) |
-| A6 | 模組的預設啟用組合、模組之間的依賴，以及停用模組時既有資料怎麼處理 | [02](02-domain-map.md) |
+| A5 | ~~G2 要不要加上「交接只讀目標分支上已 merge 的內容」和「需求覆蓋」~~：正式交接讀指定的長期分支或 tag，G2 的檢查項目見 D84；分支模型見 D83 | [01](01-lifecycle.md) |
+| A6 | ~~模組的預設啟用組合、模組之間的依賴，以及停用模組時既有資料怎麼處理~~：預設只有核心，沒有硬性依賴，停用時資料保留、隱藏、唯讀（D82） | [02](02-domain-map.md) |
 
 ## B. Design System 和 i18n（影響最大）
 
@@ -72,7 +72,7 @@
 | E7 | Workspace 資料夾的預設名稱（路徑在 G0 指定，D70） | [20](cross-cutting/20-storage-identity.md) |
 | E8 | Agent credential 是否綁定一位人類擁有者，權限不超過擁有者（建議要） | [22](cross-cutting/22-access-approval.md) |
 | E9 | ~~Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論）~~：進行中存在資料庫，定案後定期自動歸檔進 Git（D73、D74） | [27](cross-cutting/27-review.md)、[23](cross-cutting/23-git-team-server.md) |
-| E10 | merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit | [23](cross-cutting/23-git-team-server.md) |
+| E10 | 變更集 merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit（分支合併一律產生 merge commit，D83） | [23](cross-cutting/23-git-team-server.md) |
 | E11 | 尚未 merge 的變更集要不要 push 到遠端備份（建議要，只當備份） | [23](cross-cutting/23-git-team-server.md) |
 | E12 | ~~要不要新增變更集層級的審查錨點 `{changeSetId}`~~：新增（D77） | [27](cross-cutting/27-review.md) |
 | E13 | 已軟刪除、而且沒有任何引用的資源，要不要、何時可以永久清除（要考慮所有開著的變更集） | [20](cross-cutting/20-storage-identity.md) |

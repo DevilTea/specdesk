@@ -33,14 +33,14 @@
 | --- | --- | --- |
 | D19 | 這個 repo 的討論文件和程式碼註解都用台灣繁體中文；只有直接給 Agent 讀的 skills 用英文；識別名稱維持英文 | [README](README.md) |
 | D20 | Git 只是底層：人和 Agent 都不直接操作 Git，分支、commit、同步、merge、push 都由服務執行，人透過 Workbench、Agent 透過 MCP 觸發 | [23](cross-cutting/23-git-team-server.md) |
-| D21 | 變更的單位是變更集，一個變更集對應一個分支；每個變更集有自己的目標分支（預設是預設分支），第一版就支援以 release 或 hotfix 分支為目標 | [23](cross-cutting/23-git-team-server.md) |
+| D21 | 變更的單位是變更集，一個變更集對應一個分支；每個變更集有自己的目標分支（預設是預設分支），第一版就支援以 release 或 hotfix 分支為目標（預設目標改由 Workspace 設定，見 D83） | [23](cross-cutting/23-git-team-server.md) |
 | D22 | merge 由 specdesk 執行，不交給 GitHub／GitLab 的 PR／MR；和平台之間只剩 push 和 fetch；用 audit log 和合併前的限制取代平台的審查流程。修訂 D12 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D23 | 能不能核准自己的變更做成 Workspace 設定：預設允許，團隊可以改成「核准人必須不是作者」 | [22](cross-cutting/22-access-approval.md) |
 | D24 | 伺服器的 bot 帳號必須被允許 push 到目標分支（包括繞過分支保護）；第一版不提供「開 PR 由平台 merge」的退回模式，所需權限寫進部署文件 | [23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
 | D25 | 服務設定（G0）是第一道必要關卡：設定 repo 遠端和認證，完成前其他功能都不能用；不論部署在本機或團隊伺服器，服務一律自己 clone，不使用開發者現有的 checkout | [01](01-lifecycle.md)、[23](cross-cutting/23-git-team-server.md) |
 | D26 | 本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用 | [23](cross-cutting/23-git-team-server.md) |
 | D27 | 認證：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App | [23](cross-cutting/23-git-team-server.md) |
-| D28 | 新增「允許的目標分支」設定，放在 Workspace 設定 | [23](cross-cutting/23-git-team-server.md) |
+| D28 | 新增「允許的目標分支」設定，放在 Workspace 設定（擴充成兩種 merge 的允許方向，見 D83） | [23](cross-cutting/23-git-team-server.md) |
 | D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立 | [22](cross-cutting/22-access-approval.md) |
 | D30 | Design System 套件是單檔封裝的套件，依 specdesk 制定的 export interface 對接；在 specdesk 之外產製，第一版由人手動上傳或由 Agent 透過 MCP 上傳；服務以內容 hash 當作內部版本識別；specdesk 只使用套件並提供內容瀏覽；套件的規格和產製方式要有說明文件和對應的 skill | [13](domains/13-design-system.md) |
 | D31 | Asset 由 20 章負責，是各區塊共用的資源，不另外開區塊 | [20](cross-cutting/20-storage-identity.md) |
@@ -83,16 +83,20 @@
 | D68 | 草圖支援 Variant | [12](domains/12-wireframes.md) |
 | D69 | 語意節點的 `notes` 不屬於規格；來源用 `derivedFrom` 加上 Git 歷史，實作缺口用測試案例模組的覆蓋率表達 | [11](domains/11-semantic-spec.md) |
 | D70 | 規格放在專用的規格 repo，不含產品程式碼；repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是 repo 裡的一個資料夾，路徑在 G0 指定、有預設名稱；specdesk 只寫入、只驗證 Workspace 資料夾，其他檔案由人用一般的 Git 流程維護 | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md) |
-| D71 | 規格 repo 有自己的 release tag，由有權限的人在 Workbench 建立，可以標註對應的產品版本；由規格 repo 的 CI 輸出快照 | [28](cross-cutting/28-release-snapshot.md) |
+| D71 | 規格 repo 有自己的 release tag，由有權限的人在 Workbench 建立，可以標註對應的產品版本；由規格 repo 的 CI 輸出快照（tag 可以建在任何長期分支上，見 D83） | [28](cross-cutting/28-release-snapshot.md) |
 | D72 | 兩層儲存：Git 放規格內容和定案的協作紀錄；服務資料目錄裡的 SQLite 不進 Git、所有變更集的 worktree 共用，只能放可以重建的資料、營運用或機密的資料，以及進行中、之後會歸檔的協作狀態；資料目錄的位置依部署而定 | [20](cross-cutting/20-storage-identity.md) |
 | D73 | 進行中的 Review 留言串（`open`、`ready`）存在資料庫；resolve 或 dismiss 之後連同 Decision 歸檔進 Git；每則訊息記錄留言當下看到的版本；錨點用內部 ID | [27](cross-cutting/27-review.md) |
-| D74 | 歸檔由服務定期自動 merge 到預設分支，這是 D22 唯一的例外：只限服務產生的歸檔變更集；只新增歸檔路徑下的檔案，不修改、不刪除；內容通過 schema 驗證；批次間隔可以在 Workspace 設定；和其他 merge 序列化；trailer 標明系統歸檔；單則訊息和每次歸檔都有大小上限 | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D74 | 歸檔由服務定期自動 merge 到預設分支，這是 D22 唯一的例外：只限服務產生的歸檔變更集；只新增歸檔路徑下的檔案，不修改、不刪除；內容通過 schema 驗證；批次間隔可以在 Workspace 設定；和其他 merge 序列化；trailer 標明系統歸檔；單則訊息和每次歸檔都有大小上限（「預設分支」改成 Workspace 設定的歸檔分支，見 D83） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D75 | 歸檔前的等待時間內，留言可以修改或撤回；歸檔之後只能用一筆新的紀錄標記刪除，無法從 Git 歷史中抹除，Workbench 要讓使用者知道 | [27](cross-cutting/27-review.md) |
 | D76 | Decision 是 resolve 留言串時的紀錄，跟著留言串歸檔，可以錨定在任何資源上；不再寫進 View Spec 的 `decisions` 欄位（修訂 #491 已接受的做法） | [27](cross-cutting/27-review.md)、[14](domains/14-ui-spec.md) |
 | D77 | 新增變更集層級的審查錨點 `{changeSetId}` | [27](cross-cutting/27-review.md) |
 | D78 | 交接不保留檔案形式的 bundle：API 可以一次輸出完整的 Implementation Context，MCP 維持分頁加上 `uri` 按需讀取 | [18](domains/18-handoff.md) |
 | D79 | OpenAPI 第一版只做規格優先：在 specdesk 裡撰寫，只透過 MCP 寫入（JSON Patch 整批原子套用並帶 `expectedRevision`，另外提供整份取代），寫入時用成熟的函式庫驗證，以 JSON 儲存；`operationId` 屬於名稱就是契約的識別，透過原子改名同時更新所有 `invokes`、`governedBy` 關聯；產品透過 API 取得整份文件；程式碼優先的外部來源記為未來議題 | [16](domains/16-api-contract.md) |
 | D80 | API 契約文件帶 `kind` 欄位，第一版只有 `openapi`；關聯用通用的寫法指向某份文件裡的某個 operation；未來可以加入 AsyncAPI、GraphQL SDL、protobuf | [16](domains/16-api-contract.md)、[21](cross-cutting/21-relations.md) |
+| D81 | G1 是不變式：`stage: formal` 的 View 只能使用所屬 Partition 的 Design System 的 widget。變更集裡違反時寫入照樣進行，只產生診斷；merge 時必須沒有任何 G1 違反。切換 Design System 版本的變更集，要在同一個變更集裡修好受影響的正式 View 才能 merge，所以已 merge 的內容永遠符合 G1 | [01](01-lifecycle.md)、[13](domains/13-design-system.md)、[22](cross-cutting/22-access-approval.md) |
+| D82 | 模組：初始化時只啟用核心，設定精靈提供常見組合（例如「有畫面的產品」是 UI 加 i18n，「library」是核心加 API）；模組之間沒有硬性依賴，只有部分規則需要兩個模組同時啟用才適用；停用模組是一次配置變更（D56），資料保留但隱藏、唯讀、不驗證、不列 MCP 工具，指向它的關聯保留並標示「模組已停用」，不算失效的關聯，重新啟用就恢復；清除停用模組的資料第一版不做 | [02](02-domain-map.md)、[20](cross-cutting/20-storage-identity.md) |
+| D83 | specdesk 不預設分支模型。只有兩種分支：長期分支（團隊在設定裡登記的分支或樣式，內容都經過人核准）和變更集分支（服務管理）；兩種 merge：變更集 → 長期分支、長期分支 → 長期分支（分支合併）。Workspace 設定用樣式描述兩種 merge 允許的方向（擴充 D28）。分支合併由人執行，沿用核准並 merge 的權限，D23 不適用；merge 後的結果要通過全部驗證；有衝突時開合併變更集處理；一律產生 merge commit。另外：新變更集的預設目標分支由 Workspace 設定；變更集可以改目標分支；長期分支可以在 Workbench 建立，也可以在平台上建立；release tag 可以建在任何長期分支上；歸檔 merge 到 Workspace 設定的歸檔分支（預設是 repo 的預設分支），讀取已歸檔的留言一律讀歸檔分支的最新狀態 | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md)、[27](cross-cutting/27-review.md)、[28](cross-cutting/28-release-snapshot.md) |
+| D84 | G2：正式交接讀取呼叫時指定的長期分支或 tag，沒有預設值；從變更集產生的交接是預覽，標明「未核准」。檢查項目只涵蓋已啟用的模組：沒有開著的阻擋性 Review；沒有失效的關聯或指向已軟刪除資源的關聯；正式證據是最新的；沒有違反 G1 的 View；正式 View 的 i18n 欄位都用 key 而且 key 在所屬 Partition 的字典裡；需求覆蓋（每條 Rule 都有 View 實現，或標示「不需要 UI」）；測試覆蓋是否阻擋由 Workspace 設定決定。Implementation Context 一律可以產生並附上 `readiness`，有阻擋項目時拒絕正式交付的動作（例如 `prepare_work_items`）。「不需要 UI」是 Rule 上的欄位，由 Agent 設定，merge 時由人審查 | [01](01-lifecycle.md)、[18](domains/18-handoff.md)、[11](domains/11-semantic-spec.md) |
 
 ## 既有、可以重用的決策
 
