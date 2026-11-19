@@ -43,6 +43,8 @@
 | D28 | 新增「允許的目標分支」設定，放在 Workspace 設定 | [23](cross-cutting/23-git-team-server.md) |
 | D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立 | [22](cross-cutting/22-access-approval.md) |
 | D30 | kit 是單檔封裝的套件，依 specdesk 制定的 export interface 對接；在 specdesk 之外產製，第一版由人手動上傳或由 Agent 透過 MCP 上傳；服務以內容 hash 當作內部版本識別；specdesk 只使用 kit 並提供內容瀏覽；kit 的規格和產製方式要有說明文件和對應的 skill | [13](domains/13-design-system.md) |
+| D31 | Asset 由 20 章負責，是各區塊共用的資源，不另外開區塊 | [20](cross-cutting/20-storage-identity.md) |
+| D32 | 拆開原本的 17 章：Review 和決策紀錄改成跨區塊機制（27 章），渲染證據併入 14 正式 UI 規格 | [14](domains/14-ui-spec.md)、[27](cross-cutting/27-review.md) |
 
 ## 既有、可以重用的決策
 

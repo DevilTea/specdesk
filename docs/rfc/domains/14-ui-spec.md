@@ -14,7 +14,7 @@
 
 ## 2. 新工具的變動〔草案〕
 
-1. **`stage: exploration | formal`**：`formal` 的 View 必須使用 Design System 的 widget（G1）；只有人能把 `stage` 改成 `formal`。
+1. **`stage: exploration | formal`**：`formal` 的 View 必須使用 Design System 的 widget（G1）；只有人能把 `stage` 改成 `formal`（是否保留見 [open-questions A4](../open-questions.md)）。
 2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、`invokes`（動作呼叫某個 API operation）。見 [21 關聯](../cross-cutting/21-relations.md)。
 3. **View Spec 自由文字的過渡**：
    - 欄位先保留，新增 `{ "rule": <參照> }` 寫法，表示「這條互動就是那條 Rule」；
@@ -27,10 +27,20 @@
 ## 3. 生命週期〔草案〕
 
 ```text
-exploration（草圖）──(轉正，人)──► formal ──► 審查 ──► 已核准（進入預設分支）
+exploration（草圖）──(轉正，人)──► formal ──► 審查 ──► 已核准（merge 進目標分支）
 ```
 
-## 4. 待討論
+## 4. 渲染證據
+
+原本在 17 章，2026-11-19 併入本章（D32）；審查和決策紀錄移到 [27 審查](../cross-cutting/27-review.md)。
+
+1. **沿用 #491**〔#491：已接受，未實作〕：每個 View 只要求一組正式渲染組合（Workspace 設定的 Locale、viewport、theme）。
+2. **證據的 i18n**〔草案〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
+3. **viewport 和主題**〔草案〕：搬進 Design System 後，正式渲染組合改成引用 Design System 定義的值（見 [13 Design System](13-design-system.md)）。
+4. **過期判斷**〔草案〕：證據記錄擷取時使用的 kit hash（D30）；kit hash 改變，就能精確判斷哪些證據過期。
+
+## 5. 待討論
 
 1. View Spec 的哪些欄位真正屬於 UI 規格（版面、互動細節、無障礙設計），哪些其實是語意 Rule？這需要拿 dogfood 的 372 條 `interactionRules` 實際分類一次再決定。
 2. `entryConditions` 和 Scenario 的 `Given` 重疊，要不要也提供引用的寫法？
+3. 證據要不要擴充到語意規格？例如 Scenario 對應的 Flow 擷取。

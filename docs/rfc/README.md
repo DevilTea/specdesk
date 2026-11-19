@@ -1,6 +1,6 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、Git 模型、服務設定和 kit 的討論更新
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定和 kit 的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。
@@ -47,23 +47,23 @@
 | [11-semantic-spec.md](domains/11-semantic-spec.md) | 語意規格（Story、Feature、Rule、Scenario、Contract、Clause） | 部分共識 |
 | [12-wireframes.md](domains/12-wireframes.md) | 線框草圖（Agent 畫的低保真草圖） | 部分共識 |
 | [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、kit 套件） | 部分共識 |
-| [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow） | 草案 |
+| [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow、渲染證據） | 草案 |
 | [15-i18n.md](domains/15-i18n.md) | 多語系（字典與 widget 的 i18n key） | 待討論 |
 | [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） | 草案 |
-| [17-review-evidence.md](domains/17-review-evidence.md) | 審查、決策紀錄、渲染證據 | 草案 |
 | [18-handoff.md](domains/18-handoff.md) | 實作交接（Implementation Context） | 草案 |
 
 ### 跨區塊機制（`cross-cutting/`）
 
 | 檔案 | 內容 | 狀態 |
 | --- | --- | --- |
-| [20-storage-identity.md](cross-cutting/20-storage-identity.md) | Workspace 配置、檔案格式、ID、儲存引擎 | 部分共識 |
+| [20-storage-identity.md](cross-cutting/20-storage-identity.md) | Workspace 配置、檔案格式、ID、儲存引擎、Asset | 部分共識 |
 | [21-relations.md](cross-cutting/21-relations.md) | 跨區塊關聯模型 | 草案 |
 | [22-access-approval.md](cross-cutting/22-access-approval.md) | 角色、編輯權、核准 | 部分共識 |
 | [23-git-team-server.md](cross-cutting/23-git-team-server.md) | Git、變更集與合併 | 部分共識 |
 | [24-mcp-skills.md](cross-cutting/24-mcp-skills.md) | MCP 介面與 skills | 部分共識 |
 | [25-deployment.md](cross-cutting/25-deployment.md) | Container 部署 | 部分共識 |
 | [26-packaging-migration.md](cross-cutting/26-packaging-migration.md) | 新 repo、舊套件 archive、分階段 | 部分共識 |
+| [27-review.md](cross-cutting/27-review.md) | 審查與決策紀錄（原本在 17，2026-11-19 拆出） | 部分共識 |
 
 ### 附錄（`research/`）
 
@@ -78,5 +78,5 @@
 1. 生命週期（01）和區塊地圖（02）：先對齊整體形狀。
 2. Design System（13）和 i18n（15）：這兩個會改變 widget 和 renderer 的責任分工，影響最大。
 3. 想法與草稿（10）、線框草圖（12）、語意規格（11）：前段流程。
-4. 正式 UI 規格（14）、審查（17）、交接（18）、API（16）。
-5. 跨區塊機制：多數已經有方向，最後確認。
+4. 正式 UI 規格（14）、交接（18）、API（16）。
+5. 跨區塊機制：多數已經有方向，最後確認；審查（27）和 E9 建議提早，和 23 一起討論。

@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | A1 | 階段劃分和關卡（G1、G2、轉正）是否符合你的想像（G0 已確認，見 D25） | [01](01-lifecycle.md) |
 | A2 | G1 擋的是「建立正式 View」還是「草圖轉正」（建議兩者都擋） | [01](01-lifecycle.md) |
-| A3 | 區塊劃分是否正確，有沒有遺漏或多餘 | [02](02-domain-map.md) |
+| A3 | ~~區塊劃分是否正確，有沒有遺漏或多餘~~：Asset 歸 20（D31），17 拆開（D32）；i18n 是否改成跨區塊機制待 B6，想法和草圖是否合併待 C1 | [02](02-domain-map.md) |
 | A4 | 想法轉正和草圖轉正要保留 Proposal，還是由變更集的審查和 merge 取代（建議取代） | [01](01-lifecycle.md)、[22](cross-cutting/22-access-approval.md) |
 | A5 | G2 要不要加上「交接只讀目標分支上已 merge 的內容」和「需求覆蓋」（建議都加） | [01](01-lifecycle.md) |
 
@@ -23,7 +23,7 @@
 | B3 | viewport 和主題搬進 Design System（建議搬） | [13](domains/13-design-system.md) |
 | B4 | G1 的「可用」條件 | [13](domains/13-design-system.md) |
 | B5 | 還需要「複製元件到產品」的指令嗎（D30 之後可能不再需要） | [13](domains/13-design-system.md) |
-| B6 | i18n 字典由誰管、放在哪裡：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔） | [15](domains/15-i18n.md) |
+| B6 | i18n 字典由誰管、放在哪裡：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3） | [15](domains/15-i18n.md) |
 | B7 | renderer 要不要把框架的 missing 事件回報給工具 | [15](domains/15-i18n.md) |
 | B8 | 草圖轉正時，要不要由 Agent 把文字抽成 i18n key（建議要） | [15](domains/15-i18n.md) |
 | B9 | kit 的封裝格式（單一 ES module 或封存檔）和 export interface 的基礎 | [13](domains/13-design-system.md) |
@@ -46,7 +46,7 @@
 | # | 問題 | 章節 |
 | --- | --- | --- |
 | D1 | View Spec 哪些欄位屬於 UI、哪些是語意 Rule（要拿 dogfood 實際分類） | [14](domains/14-ui-spec.md) |
-| D2 | 語意節點需不需要決策紀錄 | [17](domains/17-review-evidence.md) |
+| D2 | 語意節點需不需要決策紀錄 | [27](cross-cutting/27-review.md) |
 | D3 | Widget 能力描述要不要由 Design System 提供 catalog sidecar | [18](domains/18-handoff.md) |
 | D4 | 交接要保留 bundle 檔，還是只走 MCP | [18](domains/18-handoff.md) |
 | D5 | OpenAPI 文件由 MCP 寫入，還是直接編輯檔案 | [16](domains/16-api-contract.md) |
@@ -64,6 +64,7 @@
 | E6 | ~~新 repo 的建立時機~~：已在 2026-11-18 建立（D16、D17） | [26](cross-cutting/26-packaging-migration.md) |
 | E7 | Workspace 目錄名稱（產品名稱已定為 specdesk，見 D16） | [20](cross-cutting/20-storage-identity.md) |
 | E8 | Agent credential 是否綁定一位人類擁有者，權限不超過擁有者（建議要） | [22](cross-cutting/22-access-approval.md) |
-| E9 | Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論） | [17](domains/17-review-evidence.md)、[23](cross-cutting/23-git-team-server.md) |
+| E9 | Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論） | [27](cross-cutting/27-review.md)、[23](cross-cutting/23-git-team-server.md) |
 | E10 | merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit | [23](cross-cutting/23-git-team-server.md) |
 | E11 | 尚未 merge 的變更集要不要 push 到遠端備份（建議要，只當備份） | [23](cross-cutting/23-git-team-server.md) |
+| E12 | 要不要新增變更集層級的審查錨點 `{changeSetId}` | [27](cross-cutting/27-review.md) |
