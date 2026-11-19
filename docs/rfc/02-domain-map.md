@@ -9,7 +9,7 @@
 | 區塊 | 管理的內容 | 權威來源 | 生命週期 | 依賴 |
 | --- | --- | --- | --- | --- |
 | [想法與草稿](domains/10-ideas.md) | 粗略想法、user story 草稿、待確認問題 | 非權威 | open → 整理中 → 已整理／放棄 | — |
-| [語意規格](domains/11-semantic-spec.md) | Story、Feature、Rule、Scenario、Contract、Clause | 新工具（重用 spec-tool 模型） | 草稿 → 已核准（進入預設分支） | 想法 |
+| [語意規格](domains/11-semantic-spec.md) | Story、Feature、Rule、Scenario、Contract、Clause | 新工具（重用 spec-tool 模型） | 草稿 → 已核准（merge 進目標分支） | 想法 |
 | [線框草圖](domains/12-wireframes.md) | Agent 畫的低保真草圖 | 非權威 | 草圖 → 選定／放棄 → 轉正 | 想法、語意規格（參照） |
 | [Design System](domains/13-design-system.md) | DESIGN.md、tokens、widgets（Adapter 和元件）、主題、viewport | 新工具管理設定，widget 的程式碼在 kit | 建立中 → 可用 → 演進 | — |
 | [正式 UI 規格](domains/14-ui-spec.md) | View、Variant、Flow | 新工具 | 正式 → 審查 → 已核准 | Design System、語意規格、i18n |
@@ -36,13 +36,13 @@ Design System ──► 正式 UI 規格 ─────────────
 交接：從語意規格或 UI 規格出發，沿關聯讀取所有區塊
 ```
 
-## 3. 不由我們管理的東西〔共識：交接文件〕
+## 3. 不由我們管理的東西〔共識：交接文件；2026-11-19 依 D20、D22 修訂〕
 
 | 內容 | 由誰管 |
 | --- | --- |
-| 版本歷史、分支、合併、核准 | Git、PR／MR |
+| 版本歷史的儲存 | Git。分支、merge 和核准建立在 Git 上，但由 specdesk 執行（見 [23 Git](cross-cutting/23-git-team-server.md)） |
 | 工作分配、進度、CI | GitHub／GitLab |
-| 產品的實作程式碼 | 產品的 repo，由 Developer Agent 撰寫 |
+| 產品的實作程式碼 | 產品的 repo，由人指揮的 Developer Agent 撰寫，走平台的 PR／MR |
 | i18n 的 runtime 實作 | 〔待討論〕renderer 選用的 i18n 框架，見 [15-i18n.md](domains/15-i18n.md) |
 
 ## 4. 待討論

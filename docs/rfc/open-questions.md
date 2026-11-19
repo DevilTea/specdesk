@@ -8,9 +8,11 @@
 
 | # | 問題 | 章節 |
 | --- | --- | --- |
-| A1 | 階段劃分和關卡（G1、G2、轉正）是否符合你的想像 | [01](01-lifecycle.md) |
+| A1 | 階段劃分和關卡（G1、G2、轉正）是否符合你的想像（G0 已確認，見 D25） | [01](01-lifecycle.md) |
 | A2 | G1 擋的是「建立正式 View」還是「草圖轉正」（建議兩者都擋） | [01](01-lifecycle.md) |
 | A3 | 區塊劃分是否正確，有沒有遺漏或多餘 | [02](02-domain-map.md) |
+| A4 | 想法轉正和草圖轉正要保留 Proposal，還是由變更集的審查和 merge 取代（建議取代） | [01](01-lifecycle.md)、[22](cross-cutting/22-access-approval.md) |
+| A5 | G2 要不要加上「交接只讀目標分支上已 merge 的內容」和「需求覆蓋」（建議都加） | [01](01-lifecycle.md) |
 
 ## B. Design System 和 i18n（影響最大）
 
@@ -20,10 +22,14 @@
 | B2 | 一個 Workspace 能有幾套 Design System（建議第一版一套，加上內建草圖） | [13](domains/13-design-system.md) |
 | B3 | viewport 和主題搬進 Design System（建議搬） | [13](domains/13-design-system.md) |
 | B4 | G1 的「可用」條件 | [13](domains/13-design-system.md) |
-| B5 | 還需要「複製元件到產品」的指令嗎 | [13](domains/13-design-system.md) |
+| B5 | 還需要「複製元件到產品」的指令嗎（D30 之後可能不再需要） | [13](domains/13-design-system.md) |
 | B6 | i18n 字典由誰管、放在哪裡：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔） | [15](domains/15-i18n.md) |
 | B7 | renderer 要不要把框架的 missing 事件回報給工具 | [15](domains/15-i18n.md) |
 | B8 | 草圖轉正時，要不要由 Agent 把文字抽成 i18n key（建議要） | [15](domains/15-i18n.md) |
+| B9 | kit 的封裝格式（單一 ES module 或封存檔）和 export interface 的基礎 | [13](domains/13-design-system.md) |
+| B10 | kit 檔案存在 Workspace 裡隨變更集 merge，還是只存在服務端（建議前者） | [13](domains/13-design-system.md) |
+| B11 | tokens、主題、DESIGN.md、viewport 放在 kit 裡，還是由 specdesk 管理 | [13](domains/13-design-system.md) |
+| B12 | 上傳的 kit 程式碼怎麼和 Workbench 隔離 | [13](domains/13-design-system.md) |
 
 ## C. 前段流程
 
@@ -51,9 +57,13 @@
 | # | 問題 | 章節 |
 | --- | --- | --- |
 | E1 | 關聯一律存在來源資源上、關係詞彙是否合適 | [21](cross-cutting/21-relations.md) |
-| E2 | 「已核准」等於進入預設分支是否足夠 | [22](cross-cutting/22-access-approval.md) |
-| E3 | 第一版是否只支援一個工作分支 | [23](cross-cutting/23-git-team-server.md) |
+| E2 | ~~「已核准」等於進入預設分支是否足夠~~：改成由 specdesk 的 merge 表達核准（D22） | [22](cross-cutting/22-access-approval.md) |
+| E3 | ~~第一版是否只支援一個工作分支~~：改成多個變更集，各有目標分支（D21） | [23](cross-cutting/23-git-team-server.md) |
 | E4 | 要不要提供不含 Playwright 的精簡映像 | [25](cross-cutting/25-deployment.md) |
 | E5 | CLI 名稱（產品名稱已定為 specdesk） | [20](cross-cutting/20-storage-identity.md)、[26](cross-cutting/26-packaging-migration.md) |
 | E6 | ~~新 repo 的建立時機~~：已在 2026-11-18 建立（D16、D17） | [26](cross-cutting/26-packaging-migration.md) |
 | E7 | Workspace 目錄名稱（產品名稱已定為 specdesk，見 D16） | [20](cross-cutting/20-storage-identity.md) |
+| E8 | Agent credential 是否綁定一位人類擁有者，權限不超過擁有者（建議要） | [22](cross-cutting/22-access-approval.md) |
+| E9 | Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論） | [17](domains/17-review-evidence.md)、[23](cross-cutting/23-git-team-server.md) |
+| E10 | merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit | [23](cross-cutting/23-git-team-server.md) |
+| E11 | 尚未 merge 的變更集要不要 push 到遠端備份（建議要，只當備份） | [23](cross-cutting/23-git-team-server.md) |

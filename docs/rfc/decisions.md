@@ -19,12 +19,30 @@
 | D9 | 第一版和 uiux 一樣：人只透過留言給回饋，規格的撰寫只由 Agent 透過 MCP 進行 | [22](cross-cutting/22-access-approval.md) |
 | D10 | 提供官方 Dockerfile 和 compose 範例 | [25](cross-cutting/25-deployment.md) |
 | D11 | Skills 隨套件發布，同時透過 MCP 的 SEP-2640 提供 | [24](cross-cutting/24-mcp-skills.md) |
-| D12 | 團隊伺服器採用 (a)：在工作分支累積變更，由 Workbench 執行「commit 並開 PR」 | [23](cross-cutting/23-git-team-server.md) |
+| D12 | ~~團隊伺服器採用 (a)：在工作分支累積變更，由 Workbench 執行「commit 並開 PR」~~（已由 D21、D22 修訂） | [23](cross-cutting/23-git-team-server.md) |
 | D13 | 生命週期的方向：想法和 user story → 語意規格加線框草圖 → 建立 Design System（必要關卡）→ 正式 UI → 審查 → 交接 | [01](01-lifecycle.md) |
 | D14 | Design System 包含 DESIGN.md、design tokens、widgets、主題和 viewport | [13](domains/13-design-system.md) |
 | D15 | 不再自己實作 i18n 機制：widget 只帶 i18n key，翻譯由 renderer 選用的 i18n 框架處理 | [15](domains/15-i18n.md) |
 | D16 | 產品和 repo 名稱是 **specdesk**；private repo `DevilTea/specdesk` | [26](cross-cutting/26-packaging-migration.md) |
 | D17 | 從 uiux 複製時保留完整 Git 歷史；等到不再需要對照舊 commit 時，再決定要不要 squash 或改用其他方式整理 | [26](cross-cutting/26-packaging-migration.md) |
+| D18 | specdesk 只提供 MCP 和 Workbench，本身不執行任何 AI Agent；每個 Agent 都是某個人擁有、由那個人指揮的 MCP client | [README](README.md)、[22](cross-cutting/22-access-approval.md) |
+
+## 2026-11-19（owner 在 Claude Code 對話中確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D19 | 這個 repo 的討論文件和程式碼註解都用台灣繁體中文；只有直接給 Agent 讀的 skills 用英文；識別名稱維持英文 | [README](README.md) |
+| D20 | Git 只是底層：人和 Agent 都不直接操作 Git，分支、commit、同步、merge、push 都由服務執行，人透過 Workbench、Agent 透過 MCP 觸發 | [23](cross-cutting/23-git-team-server.md) |
+| D21 | 變更的單位是變更集，一個變更集對應一個分支；每個變更集有自己的目標分支（預設是預設分支），第一版就支援以 release 或 hotfix 分支為目標 | [23](cross-cutting/23-git-team-server.md) |
+| D22 | merge 由 specdesk 執行，不交給 GitHub／GitLab 的 PR／MR；和平台之間只剩 push 和 fetch；用 audit log 和合併前的限制取代平台的審查流程。修訂 D12 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D23 | 能不能核准自己的變更做成 Workspace 設定：預設允許，團隊可以改成「核准人必須不是作者」 | [22](cross-cutting/22-access-approval.md) |
+| D24 | 伺服器的 bot 帳號必須被允許 push 到目標分支（包括繞過分支保護）；第一版不提供「開 PR 由平台 merge」的退回模式，所需權限寫進部署文件 | [23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
+| D25 | 服務設定（G0）是第一道必要關卡：設定 repo 遠端和認證，完成前其他功能都不能用；不論部署在本機或團隊伺服器，服務一律自己 clone，不使用開發者現有的 checkout | [01](01-lifecycle.md)、[23](cross-cutting/23-git-team-server.md) |
+| D26 | 本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用 | [23](cross-cutting/23-git-team-server.md) |
+| D27 | 認證：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App | [23](cross-cutting/23-git-team-server.md) |
+| D28 | 新增「允許的目標分支」設定，放在 Workspace 設定 | [23](cross-cutting/23-git-team-server.md) |
+| D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立 | [22](cross-cutting/22-access-approval.md) |
+| D30 | kit 是單檔封裝的套件，依 specdesk 制定的 export interface 對接；在 specdesk 之外產製，第一版由人手動上傳或由 Agent 透過 MCP 上傳；服務以內容 hash 當作內部版本識別；specdesk 只使用 kit 並提供內容瀏覽；kit 的規格和產製方式要有說明文件和對應的 skill | [13](domains/13-design-system.md) |
 
 ## 既有、可以重用的決策
 

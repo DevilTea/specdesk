@@ -8,11 +8,14 @@
 | --- | --- |
 | `get_implementation_context(scope, detail, cursor)` | 實作交接（見 [18 交接](../domains/18-handoff.md)） |
 | `sketch` / `update_sketch` | 草圖；`update_sketch` 接受 SourcePatch |
-| `create_proposal` / `update_proposal` | 起草轉正提案；套用只能由人在 Workbench 執行 |
+| `create_proposal` / `update_proposal` | 起草轉正提案；套用只能由人在 Workbench 執行（是否保留見 [open-questions A4](../open-questions.md)） |
+| 變更集工具 | 列出、開啟變更集，設定 session 的預設變更集，查看同步狀態和衝突資源；「核准並 merge」只能由人在 Workbench 執行，不提供 MCP 工具（D22） |
 | 語意節點的撰寫工具 | 對應 spec-tool 原本的 CLI 操作 |
 | Design System 的撰寫工具 | DESIGN.md、tokens、主題、viewport |
+| `upload_kit` | 把在 specdesk 之外產製的 kit 單檔上傳；服務驗證 export interface，用 hash 識別版本（D30）。上傳後存在哪裡見 [open-questions B10](../open-questions.md) |
+| （無） | 服務設定（G0）只在 Workbench 由 owner 執行，不提供 MCP 工具；G0 完成前所有 MCP 工具都回應「尚未設定」 |
 | `validate(scope?)` | 所有區塊的結構檢查 |
-| `get_changes(base?)` | 跨區塊的語意 diff |
+| `get_changes(base?)` | 跨區塊的語意 diff，預設比較變更集和目標分支 |
 | `get_impact(refs \| base)` | 變更影響分析 |
 | `prepare_work_items(scope)` | Issue 草稿，不呼叫平台 |
 | 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡 |
@@ -28,7 +31,7 @@
 - **兩條路都提供**，共用同一份 skill 原始檔：
   1. 隨 npm 套件發布，另外提供安裝到專案 skills 目錄的指令；
   2. 透過 MCP 實作 SEP-2640，並在 server instructions 裡列出 `skill://` URI，讓只會讀 MCP Resource 的 Agent 也能使用。
-- **涵蓋範圍**：啟用與設定、各區塊的操作、Design System 的建立、草圖、轉正、交接。
+- **涵蓋範圍**：啟用與設定、各區塊的操作、Design System 的建立、kit 的規格和產製（D30）、草圖、轉正、交接。
 
 ## 3. 待討論
 

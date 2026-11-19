@@ -2,25 +2,31 @@
 
 [← 索引](../README.md)
 
-## 1. 已確認〔共識，2026-11-18〕
+## 1. 已確認
 
-這是團隊自架的 app service，要提供官方 Dockerfile 和 compose 範例。
+- 這是團隊自架的 app service，要提供官方 Dockerfile 和 compose 範例〔共識，2026-11-18〕。
+- 服務一律自己 clone repo，不掛載主機上的 repo〔共識，2026-11-19，D25，見 [23 Git](23-git-team-server.md)〕。
+- bot 必須能 push 到目標分支，包括繞過分支保護〔共識，2026-11-19，D24〕。
 
 ## 2. 要點〔草案〕
 
 - **映像內容**：
-  - Node 24、`git`、Chromium 和 Playwright（正式證據和縮圖都要用）。
+  - Node 24、`git`、`ssh`、Chromium 和 Playwright（正式證據和縮圖都要用）。
   - 建議用固定版本的 Playwright 官方映像當基底。
-  - Kit build 需要套件管理工具，在映像內啟用 corepack。
-- **掛載**：
-  - Workspace 所在的 Git repo；
-  - `UIUX_HOME`（成員、Token、session、Git 憑證），要持久化，而且是機密。
-- **Git 的擁有者檢查**：掛載進來的 repo 擁有者是主機的使用者，容器內的 `git` 會以「dubious ownership」拒絕執行，P1 的 Git 必要性檢查就會擋下啟動。
-  - 解法一：用 `--user` 對齊 uid（建議）。
-  - 解法二：在映像裡設定 `safe.directory`。
+  - kit 改成在 specdesk 之外產製、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)），映像裡不再需要 kit build 用的套件管理工具。
+- **掛載**：只有一個資料目錄，也就是 `UIUX_HOME`。裡面有成員、Token、session、Git 認證、服務自己的 clone 和變更集的 worktree、操作紀錄，要持久化，而且是機密。
+- **Git 的擁有者檢查**：uiux 原本掛載主機的 repo，容器內的 `git` 會以「dubious ownership」拒絕執行。改成服務自己 clone 之後，repo 的擁有者就是容器內的使用者，這個問題應該不會再出現〔推論，未驗證〕。
 - **網路**：
   - 容器內 listen `0.0.0.0`，依現有規則必須搭配 `--origin`。
   - 只提供 plain HTTP，TLS 由 reverse proxy 處理；compose 範例附上 proxy。
+  - 容器要能連到 Git 遠端：SSH 通常是 22 port，HTTPS 是 443 port。
+- **平台上的 Git 權限設定**（D24、D27），部署文件要寫明。公鑰可以註冊成 deploy key、掛在某人的帳號或專用機器帳號上（見 [23 Git](23-git-team-server.md) §7），以下是 deploy key 的做法；掛在帳號上時，就是讓那個帳號具有 push 到目標分支的權限：
+  - **GitHub**：deploy key 開啟寫入權限，並加進 rulesets 的 bypass 名單（[GitHub Docs: About rulesets](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)）。
+    - 傳統的 branch protection 能不能讓 deploy key 繞過，還沒查證。
+    - 有社群討論提到，必要的 status check 可能仍會擋下直接 push（[community #43460](https://redirect.github.com/orgs/community/discussions/43460)），也還沒查證。
+  - **GitLab**：13.9 之後，有寫入權限的 deploy key 可以加進受保護分支的「Allowed to push」名單（[GitLab Docs: Protected branches](https://docs.gitlab.com/ee/user/project/repository/branches/protected/)）。
+    - deploy key 屬於建立它的使用者，建立者被封鎖或移除時就失效（[GitLab Docs: Deploy keys](https://docs.gitlab.com/user/project/deploy_keys/)）。
+    - 建立者自己對分支的權限會不會影響 key 能不能 push，不同版本的文件說法不一致，還沒查證（[issue #30769](https://gitlab.com/gitlab-org/gitlab/-/issues/30769)）。
 - **健康檢查**：`/api/health`。
 
 ## 3. 待討論

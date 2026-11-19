@@ -37,7 +37,7 @@
 ├── reviews/<uuid>.review.json
 ├── assets/<uuid>/
 ├── artifacts/sha256/…              # 衍生、不可變
-└── kit/                            # widget 程式碼
+└── kits/sha256/<hash>              # 上傳的 kit 單檔（D30；存放位置待討論，見 13 §5）
 ```
 
 i18n 字典的位置待討論（見 [15 i18n](../domains/15-i18n.md)）。

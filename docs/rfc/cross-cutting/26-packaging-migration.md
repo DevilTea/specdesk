@@ -18,12 +18,12 @@
 
 | 階段 | 內容 |
 | --- | --- |
-| 0 | 建立新 repo（從 uiux 1e82b6db 之後複製）；完成 #491 P2、P3、P4；新的序列化格式和 schemaVersion 1；工作分支、commit 並 push；Dockerfile |
+| 0 | 建立新 repo（從 uiux 1e82b6db 之後複製）；完成 #491 P2、P3、P4；新的序列化格式和 schemaVersion 1；服務設定（G0）、變更集、核准並 merge、push（D21、D22、D25）；Dockerfile |
 | 1 | 語意模型搬入儲存引擎、語意節點的 MCP 工具、關聯、衍生索引、交接 |
-| 1.5〔新增，待討論〕 | Design System 成為獨立區塊（DESIGN.md、tokens、主題、viewport）、G1 關卡、新的 i18n 分工 |
+| 1.5〔新增，待討論〕 | Design System 成為獨立區塊（DESIGN.md、tokens、主題、viewport）、kit 單檔格式和上傳（D30）、G1 關卡、新的 i18n 分工 |
 | 2 | 想法區塊、草圖 widget、草圖板、Proposal 和原子轉正 |
 | 3 | OpenAPI、`invokes`／`governedBy`、API diff |
-| 4 | provider adapter、開 PR、`prepare_work_items`、skills（npm 加上 SEP-2640）；archive 舊套件 |
+| 4 | `prepare_work_items`、skills（npm 加上 SEP-2640）；archive 舊套件。D22 之後不再需要 provider adapter 和開 PR |
 
 Design System 和 i18n 是這次新增的議題。轉正要先通過 G1，所以 Design System 至少要排在草圖轉正之前。
 

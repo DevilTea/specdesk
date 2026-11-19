@@ -1,11 +1,16 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、Git 模型、服務設定和 kit 的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。
   - 程式碼目前仍是從 uiux `1e82b6db` 複製過來的原樣，產品名稱、CLI 和套件名稱都還沒改。
 - 更早的單檔 v1、v2 草稿只存在討論過程中，已經被這份取代。
+
+## 前提〔共識〕
+
+- specdesk 只提供 MCP 和 Workbench，本身不執行任何 AI Agent。每個 Agent 都是某個人擁有、由那個人指揮的 MCP client。本 RFC 裡的「Agent」都是這個意思（D18，2026-11-18）。
+- 這個 repo 的討論文件和程式碼註解都用台灣繁體中文；只有直接給 Agent 讀的 skills 用英文；識別名稱維持英文（D19，2026-11-19）。
 
 ## 怎麼讀
 
@@ -41,7 +46,7 @@
 | [10-ideas.md](domains/10-ideas.md) | 想法與草稿（粗略想法、user story 草稿） | 待討論 |
 | [11-semantic-spec.md](domains/11-semantic-spec.md) | 語意規格（Story、Feature、Rule、Scenario、Contract、Clause） | 部分共識 |
 | [12-wireframes.md](domains/12-wireframes.md) | 線框草圖（Agent 畫的低保真草圖） | 部分共識 |
-| [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport） | 待討論 |
+| [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、kit 套件） | 部分共識 |
 | [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow） | 草案 |
 | [15-i18n.md](domains/15-i18n.md) | 多語系（字典與 widget 的 i18n key） | 待討論 |
 | [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） | 草案 |
@@ -55,9 +60,9 @@
 | [20-storage-identity.md](cross-cutting/20-storage-identity.md) | Workspace 配置、檔案格式、ID、儲存引擎 | 部分共識 |
 | [21-relations.md](cross-cutting/21-relations.md) | 跨區塊關聯模型 | 草案 |
 | [22-access-approval.md](cross-cutting/22-access-approval.md) | 角色、編輯權、核准 | 部分共識 |
-| [23-git-team-server.md](cross-cutting/23-git-team-server.md) | Git、團隊伺服器、commit 與 PR | 共識 |
+| [23-git-team-server.md](cross-cutting/23-git-team-server.md) | Git、變更集與合併 | 部分共識 |
 | [24-mcp-skills.md](cross-cutting/24-mcp-skills.md) | MCP 介面與 skills | 部分共識 |
-| [25-deployment.md](cross-cutting/25-deployment.md) | Container 部署 | 共識 |
+| [25-deployment.md](cross-cutting/25-deployment.md) | Container 部署 | 部分共識 |
 | [26-packaging-migration.md](cross-cutting/26-packaging-migration.md) | 新 repo、舊套件 archive、分階段 | 部分共識 |
 
 ### 附錄（`research/`）
