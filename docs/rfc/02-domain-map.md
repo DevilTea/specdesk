@@ -8,21 +8,24 @@
 
 ## 1. 總覽〔草案〕
 
-| 區塊 | 管理的內容 | 權威來源 | 生命週期 | 依賴 |
-| --- | --- | --- | --- | --- |
-| [想法與草稿](domains/10-ideas.md) | 粗略想法、user story 草稿、待確認問題 | 非權威 | open → 整理中 → 已整理／放棄 | — |
-| [語意規格](domains/11-semantic-spec.md) | Story、Feature、Rule、Scenario、Contract、Clause | 新工具（重用 spec-tool 模型） | 草稿 → 已核准（merge 進目標分支） | 想法 |
-| [線框草圖](domains/12-wireframes.md) | Agent 畫的低保真草圖 | 非權威 | 草圖 → 選定／放棄 → 轉正 | 想法、語意規格（參照） |
-| [Design System](domains/13-design-system.md) | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport（D33） | Design System 套件本身；specdesk 只讀取、驗證和瀏覽（D30、D33） | 建立中 → 可用 → 演進 | — |
-| [正式 UI 規格](domains/14-ui-spec.md) | View、Variant、Flow、渲染證據 | 新工具（證據是衍生資料） | 正式 → 審查 → 已核准 | Design System、語意規格、i18n |
-| [i18n](domains/15-i18n.md) | 字典和 key（範圍待討論；可能改成跨區塊機制，見 B6） | 待討論 | 待討論 | Design System（renderer） |
-| [API 契約](domains/16-api-contract.md) | OpenAPI 文件 | OpenAPI 檔 | 草稿 → 已核准 | — |
-| [交接](domains/18-handoff.md) | Implementation Context、Issue 草稿 | 衍生 | 每次產生 | 所有權威區塊 |
+specdesk 分成核心和選配模組（D46）。「模組」欄標示每個區塊屬於哪一個；沒啟用的模組不顯示畫面、不列 MCP 工具、不進交接，相關關卡也不適用。
+
+| 區塊 | 模組 | 管理的內容 | 權威來源 | 生命週期 | 依賴 |
+| --- | --- | --- | --- | --- | --- |
+| [想法與草稿](domains/10-ideas.md) | 核心 | 粗略想法、user story 草稿、待確認問題 | 非權威 | open → 整理中 → 已整理／放棄 | — |
+| [語意規格](domains/11-semantic-spec.md) | 核心 | Story、Feature、Rule、Scenario、Contract、Clause | 新工具（重用 spec-tool 模型） | 草稿 → 已核准（merge 進目標分支） | 想法 |
+| [線框草圖](domains/12-wireframes.md) | UI | Agent 畫的低保真草圖 | 非權威 | 草圖 → 選定／放棄 → 轉正 | 想法、語意規格（參照） |
+| [Design System](domains/13-design-system.md) | UI | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport（D33） | Design System 套件本身；specdesk 只讀取、驗證和瀏覽（D30、D33） | 建立中 → 可用 → 演進 | — |
+| [正式 UI 規格](domains/14-ui-spec.md) | UI | View、Variant、Flow、渲染證據 | 新工具（證據是衍生資料） | 正式 → 審查 → 已核准 | Design System、語意規格、i18n |
+| [i18n](domains/15-i18n.md) | i18n | 各使用端的字典：`Record<使用端, Record<locale, Record<key, text>>>`，使用端和字典一對一（D43、D50） | specdesk（第一階段只有由 specdesk 管理的字典，D45） | 隨變更集 merge | 無；搭配 UI 模組時，key 由 View 使用、由 renderer 翻譯 |
+| [API 契約](domains/16-api-contract.md) | API | OpenAPI 文件 | OpenAPI 檔 | 草稿 → 已核准 | — |
+| [交接](domains/18-handoff.md) | 核心 | Implementation Context、Issue 草稿 | 衍生 | 每次產生 | 所有權威區塊 |
+| [測試案例](domains/19-test-cases.md) | 測試案例 | 測試案例、執行結果（衍生） | specdesk（草案，D47） | 待討論 | 語意規格 |
 
 ## 2. 依賴方向〔草案〕
 
 ```text
-           想法 ──► 語意規格 ◄──────────────┐
+           想法 ──► 語意規格 ◄──────────────┐   ◄── verifies ── 測試案例
              │         ▲                    │
              ▼         │ 參照               │
            線框草圖 ────┘                    │

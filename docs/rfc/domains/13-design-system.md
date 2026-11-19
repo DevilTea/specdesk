@@ -73,7 +73,7 @@
 
 1. **完全自給自足**：不能從 CDN 或網路載入任何東西。這是 §5 sandbox 隔離的前提，也是證據能重現的前提。
 2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
-3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，字典來源取決於 open-questions B6。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
+3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬使用端的原始 `Record<key, text>`（D43、D50，要不要同時給預設 Locale 見 B14）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
 
 ## 5. 執行套件程式碼的隔離
 

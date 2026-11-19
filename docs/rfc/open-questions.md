@@ -13,6 +13,7 @@
 | A3 | ~~區塊劃分是否正確，有沒有遺漏或多餘~~：Asset 歸 20（D31），17 拆開（D32）；i18n 是否改成跨區塊機制待 B6，想法和草圖是否合併待 C1 | [02](02-domain-map.md) |
 | A4 | 想法轉正和草圖轉正要保留 Proposal，還是由變更集的審查和 merge 取代（建議取代） | [01](01-lifecycle.md)、[22](cross-cutting/22-access-approval.md) |
 | A5 | G2 要不要加上「交接只讀目標分支上已 merge 的內容」和「需求覆蓋」（建議都加） | [01](01-lifecycle.md) |
+| A6 | 模組的預設啟用組合、模組之間的依賴，以及停用模組時既有資料怎麼處理 | [02](02-domain-map.md) |
 
 ## B. Design System 和 i18n（影響最大）
 
@@ -23,13 +24,17 @@
 | B3 | ~~viewport 和主題搬進 Design System~~：定義放進 Design System 套件（D33），正式證據的渲染情境由 Workspace 設定選用（D35） | [13](domains/13-design-system.md) |
 | B4 | ~~G1 的「可用」條件~~：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染（D38） | [13](domains/13-design-system.md) |
 | B5 | ~~還需要「複製元件到產品」的指令嗎~~：不再提供（D39） | [13](domains/13-design-system.md) |
-| B6 | i18n 字典由誰管、放在哪裡：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3）。注意：讀寫產品字典檔和「變更集只能改 Workspace 目錄」衝突 | [15](domains/15-i18n.md) |
-| B7 | renderer 要不要把框架的 missing 事件回報給工具 | [15](domains/15-i18n.md) |
-| B8 | 草圖轉正時，要不要由 Agent 把文字抽成 i18n key（建議要） | [15](domains/15-i18n.md) |
+| B6 | ~~i18n 字典由誰管、放在哪裡~~：由 specdesk 管理，存成 `i18n/<locale>.json`（D43、D45）。原本的選項：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3）。注意：讀寫產品字典檔和「變更集只能改 Workspace 目錄」衝突 | [15](domains/15-i18n.md) |
+| B7 | ~~renderer 要不要把框架的 missing 事件回報給工具~~：做成選用能力（D48） | [15](domains/15-i18n.md) |
+| B8 | ~~草圖轉正時，要不要由 Agent 把文字抽成 i18n key~~：要，正式 View 的 i18n 欄位必須用 key（D49） | [15](domains/15-i18n.md) |
 | B9 | ~~Design System 套件的封裝格式和 export interface 的基礎~~：npm tarball 加靜態 manifest，以 Adapter Contract 修訂（D41） | [13](domains/13-design-system.md) |
 | B10 | ~~Design System 套件存在哪裡~~：存進 Workspace，只保留目前引用的版本（D42） | [13](domains/13-design-system.md) |
 | B11 | ~~tokens、主題、DESIGN.md、viewport 放在 kit 裡，還是由 specdesk 管理~~：都放在 Design System 套件裡（D33） | [13](domains/13-design-system.md) |
 | B12 | 上傳的 Design System 套件程式碼怎麼和 Workbench 隔離（已查證 uiux 目前沒有隔離；建議第一版就用另一個 origin 的 sandbox iframe） | [13](domains/13-design-system.md) |
+
+| B13 | 外部唯讀字串來源（例如公司自己的字串平台）：第一階段不做，流程草案見 15 §7（D45） | [15](domains/15-i18n.md) |
+| B14 | 交給 renderer 的字典只有目前的 Locale，還是同時給預設 Locale | [15](domains/15-i18n.md) |
+| B15 | 未來是否讓每個使用端指定自己的 Design System（例如前台和後台用不同的 Design System；D37 規定第一版一個 Workspace 只用一個） | [13](domains/13-design-system.md)、[15](domains/15-i18n.md) |
 
 ## C. 前段流程
 
@@ -68,3 +73,12 @@
 | E10 | merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit | [23](cross-cutting/23-git-team-server.md) |
 | E11 | 尚未 merge 的變更集要不要 push 到遠端備份（建議要，只當備份） | [23](cross-cutting/23-git-team-server.md) |
 | E12 | 要不要新增變更集層級的審查錨點 `{changeSetId}` | [27](cross-cutting/27-review.md) |
+
+## F. 測試案例（選配模組）
+
+| # | 問題 | 章節 |
+| --- | --- | --- |
+| F1 | Scenario 和測試案例的關係，怎麼避免同一件事寫兩次 | [19](domains/19-test-cases.md) |
+| F2 | 手動測試的執行紀錄存在哪裡 | [19](domains/19-test-cases.md) |
+| F3 | 由人在 Workbench 記錄手動測試結果，是否作為 D9 的例外 | [19](domains/19-test-cases.md) |
+| F4 | 支援哪些測試報告格式、要不要標示不穩定的測試 | [19](domains/19-test-cases.md) |

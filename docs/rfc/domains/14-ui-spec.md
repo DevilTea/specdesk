@@ -22,7 +22,7 @@
    - 刪除或重新定義欄位，要等 Authority 設計核准之後。
 4. **`feature` 標籤**：改用 `realizes` 指向 Feature，標籤只保留作顯示用途或移除。
 5. **結構修改改用 SourcePatch**：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch。
-6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。
+6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；每個 View 屬於一個使用端，只能引用該使用端字典裡的 key（D50）。
 
 ## 3. 生命週期〔草案〕
 

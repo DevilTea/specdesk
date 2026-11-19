@@ -36,7 +36,7 @@
 └── design-systems/sha256/<hash>    # Design System 套件，只保留目前引用的版本（D41、D42）
 ```
 
-i18n 字典的位置待討論（見 [15 i18n](../domains/15-i18n.md)）。
+i18n 字典存成 `i18n/<使用端>/<locale>.json`（D43、D50，見 [15 i18n](../domains/15-i18n.md)）。測試案例的存放位置待討論（見 [19 測試案例](../domains/19-test-cases.md)）。Workspace 設定也記錄啟用了哪些模組（D46）。
 
 ## 3. ID〔草案〕
 

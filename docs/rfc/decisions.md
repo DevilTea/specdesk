@@ -55,6 +55,14 @@
 | D40 | 套件 manifest 裡的 tokens 用 W3C DTCG 2025.10 的 Format 和 Color 模組，主題用 Resolver 模組表達；套件內部怎麼使用 tokens 由套件自己決定 | [13](domains/13-design-system.md) |
 | D41 | 套件用 npm 套件的 tarball 格式（`npm pack` 產生的 `.tgz`），`package.json` 的 `specdesk` 欄位指向靜態 manifest；伺服器讀取 manifest、tokens、DESIGN.md 和範例時不執行任何上傳的程式碼；export interface 以 uiux 的 Adapter Contract 修訂而來 | [13](domains/13-design-system.md) |
 | D42 | 套件存進 Workspace（`design-systems/sha256/<hash>`），隨變更集 merge；Workspace 設定記錄目前使用的版本 hash，載入時驗證；working tree 只保留目前引用的版本，舊版本留在 Git 歷史；設定大小上限；第一版不用 Git LFS | [13](domains/13-design-system.md)、[20](cross-cutting/20-storage-identity.md) |
+| D43 | i18n 的資料模型只有 `Record<使用端, Record<locale, Record<key, text>>>`，存成 Workspace 的 `i18n/<使用端>/<locale>.json`，每個使用端宣告自己的 Locale 和預設 Locale，預設只有一個 `default` 使用端；key 和值都是不透明的字串，specdesk 不解析任何語法或註記；MCP 和對外 API 讀寫、匯出原始資料，格式轉換交給外部工具 | [15](domains/15-i18n.md) |
+| D44 | 不內嵌 x18n；把它列為建議搭配的外部工具，在產品端使用 | [15](domains/15-i18n.md) |
+| D45 | 第一階段的字典只有「由 specdesk 管理」一種；外部唯讀來源（例如公司自己的字串平台）記為未來議題 | [15](domains/15-i18n.md) |
+| D46 | specdesk 分成核心和選配模組（UI、i18n、API、測試案例），在 Workspace 設定啟用；沒啟用的模組不顯示畫面、不列 MCP 工具、不進交接，相關關卡也不適用 | [02](02-domain-map.md) |
+| D47 | 新增測試案例模組（選配），先開草案章節，細節之後討論 | [19](domains/19-test-cases.md) |
+| D48 | renderer 回報 i18n 框架的 missing 事件，是 export interface 的選用能力 | [15](domains/15-i18n.md)、[13](domains/13-design-system.md) |
+| D49 | 同時啟用 UI 和 i18n 模組時，正式 View 中 catalog 標示為 i18n 欄位的地方必須用 key；轉正時由 Agent 把文字抽成 key 並寫進字典 | [15](domains/15-i18n.md) |
+| D50 | 使用端和字典一對一，沒有共用字典；使用端由 Workspace 設定定義；每個 View 屬於一個使用端，只能引用自己使用端字典裡的 key，違反時產生錯誤並列進 G2；交給 renderer 的只有 View 所屬使用端的字典；key 的引用不帶字典名稱 | [15](domains/15-i18n.md) |
 
 ## 既有、可以重用的決策
 

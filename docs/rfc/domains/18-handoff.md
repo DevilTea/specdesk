@@ -25,19 +25,21 @@ ImplementationContext
 ├── pinned: { gitCommit, resources[{ref, revision, digest}], designSystem }
 ├── items[]: { ref, kind, title, summary, uri }        # 分頁，可選詳細程度
 ├── widgets[]: { type, capability, implementationReferences }   # 來自 Design System 套件的 widget catalog 和實作參照（D34）
-├── i18n: { keys[], dictionaryRefs[] }
-├── apis[]: { api, operationId, uri }
+├── i18n: { keys[], dictionaryRefs[] }                # i18n 模組；依使用端分組的原始字典（D43、D50）
+├── apis[]: { api, operationId, uri }                 # API 模組
+├── tests[]: { ref, kind, implementationReference }   # 測試案例模組（草案，見 19）
 ├── readiness: { blocking[], advisory[] }             # 關卡 G2
 ├── unresolved: { openThreads[], danglingLinks[] }
 └── provenance
 ```
 
 - 內容透過 `uri` 按需讀取，避免一次塞進太多上下文。
+- 只包含已啟用模組的內容（D46）。
 - **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
 - **G2 的阻擋條件**：範圍內有開著的 Review thread、失效的關聯、過期的正式證據，或還留著草圖 widget。
 
 ## 3. 待討論
 
-1. **Widget 能力描述**：widget-core 不執行 plugin 就能取得的資訊，沒有 Method 參數和回傳型別、state／property 型別、event payload。要不要由 Design System 提供一份 catalog sidecar 來補齊（見 [13 Design System](13-design-system.md)）？
-2. **i18n 在交接裡的形式**：字典如果採用「工具直接讀寫產品的字典檔」，交接時只需要列出 key 和字典路徑（見 [15 i18n](15-i18n.md)）。
+1. ~~**Widget 能力描述**：要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34，見 [13 Design System](13-design-system.md)）。
+2. ~~**i18n 在交接裡的形式**~~：依使用端分組，列出範圍內的 key、各 Locale 的原始值和字典檔路徑（D43、D50，見 [15 i18n](15-i18n.md)）。
 3. 交接要不要保留 uiux 現在「匯出成 bundle 檔」的形式，還是只透過 MCP 提供？
