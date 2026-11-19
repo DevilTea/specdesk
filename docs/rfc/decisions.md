@@ -90,6 +90,9 @@
 | D75 | 歸檔前的等待時間內，留言可以修改或撤回；歸檔之後只能用一筆新的紀錄標記刪除，無法從 Git 歷史中抹除，Workbench 要讓使用者知道 | [27](cross-cutting/27-review.md) |
 | D76 | Decision 是 resolve 留言串時的紀錄，跟著留言串歸檔，可以錨定在任何資源上；不再寫進 View Spec 的 `decisions` 欄位（修訂 #491 已接受的做法） | [27](cross-cutting/27-review.md)、[14](domains/14-ui-spec.md) |
 | D77 | 新增變更集層級的審查錨點 `{changeSetId}` | [27](cross-cutting/27-review.md) |
+| D78 | 交接不保留檔案形式的 bundle：API 可以一次輸出完整的 Implementation Context，MCP 維持分頁加上 `uri` 按需讀取 | [18](domains/18-handoff.md) |
+| D79 | OpenAPI 第一版只做規格優先：在 specdesk 裡撰寫，只透過 MCP 寫入（JSON Patch 整批原子套用並帶 `expectedRevision`，另外提供整份取代），寫入時用成熟的函式庫驗證，以 JSON 儲存；`operationId` 屬於名稱就是契約的識別，透過原子改名同時更新所有 `invokes`、`governedBy` 關聯；產品透過 API 取得整份文件；程式碼優先的外部來源記為未來議題 | [16](domains/16-api-contract.md) |
+| D80 | API 契約文件帶 `kind` 欄位，第一版只有 `openapi`；關聯用通用的寫法指向某份文件裡的某個 operation；未來可以加入 AsyncAPI、GraphQL SDL、protobuf | [16](domains/16-api-contract.md)、[21](cross-cutting/21-relations.md) |
 
 ## 既有、可以重用的決策
 

@@ -14,6 +14,7 @@
 | Design System 瀏覽工具 | 讀取目前 Design System 版本的 metadata、widget catalog、範例、tokens、主題、viewport、DESIGN.md 和實作參照，比對兩個版本的差異。specdesk 不撰寫 Design System（D33） |
 | `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42） |
 | （無） | 服務設定（G0）只在 Workbench 由 owner 執行，不提供 MCP 工具；G0 完成前所有 MCP 工具都回應「尚未設定」 |
+| API 契約的寫入工具 | JSON Patch 整批原子套用，另外提供整份取代；寫入時驗證；`operationId` 透過原子改名修改（D79） |
 | `validate(scope?)` | 所有區塊的結構檢查 |
 | `get_changes(base?)` | 跨區塊的語意 diff，預設比較變更集和目標分支 |
 | `get_impact(refs \| base)` | 變更影響分析 |

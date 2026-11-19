@@ -51,12 +51,13 @@
 
 | # | 問題 | 章節 |
 | --- | --- | --- |
-| D1 | View Spec 哪些欄位屬於 UI、哪些是語意 Rule（要拿 dogfood 實際分類） | [14](domains/14-ui-spec.md) |
+| D1 | View Spec 哪些欄位屬於 UI、哪些是語意 Rule（要拿 dogfood 實際分類）。延後處理：之後派 subagent（Opus，medium effort）用 dogfood 資料分類，再帶回來討論 | [14](domains/14-ui-spec.md) |
 | D2 | ~~語意節點需不需要決策紀錄~~：Decision 跟著留言串歸檔，可以錨定在任何資源上（D76） | [27](cross-cutting/27-review.md) |
 | D3 | ~~Widget 能力描述要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34） | [18](domains/18-handoff.md) |
-| D4 | 交接要保留 bundle 檔，還是只走 MCP | [18](domains/18-handoff.md) |
-| D5 | OpenAPI 文件由 MCP 寫入，還是直接編輯檔案 | [16](domains/16-api-contract.md) |
-| D6 | 其他協定（GraphQL、gRPC、事件）要不要預留位置 | [16](domains/16-api-contract.md) |
+| D4 | ~~交接要保留 bundle 檔，還是只走 MCP~~：不保留檔案形式，API 輸出整包（D78） | [18](domains/18-handoff.md) |
+| D5 | ~~OpenAPI 文件由 MCP 寫入，還是直接編輯檔案~~：只透過 MCP 寫入（D79） | [16](domains/16-api-contract.md) |
+| D6 | ~~其他協定（GraphQL、gRPC、事件）要不要預留位置~~：預留 kind 和通用引用，第一版只做 OpenAPI（D80） | [16](domains/16-api-contract.md) |
+| D7 | 程式碼優先的 OpenAPI 外部來源（未來議題，第一版不做） | [16](domains/16-api-contract.md) |
 
 ## E. 跨區塊機制
 

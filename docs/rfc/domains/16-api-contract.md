@@ -8,11 +8,16 @@
 - 語意規格只寫行為和約束，不重複 request／response schema。
 - 不假設每個 UI 動作都對應一個 HTTP API。
 
-## 2. 草案
+## 2. 撰寫和儲存〔共識，2026-11-19，D79、D80〕
 
-- **註冊**：在 manifest 列出 OpenAPI 文件，可以有多份，每份有一個 UUID。檔案本身就是權威來源。
-- **識別**：用文件的 UUID 加上 `operationId`。`operationId` 必填且唯一；改名視為「刪除加新增」，由 API diff 偵測，再提示受影響的關聯。
-- **驗證**：解析文件、解析 `$ref`。用成熟的函式庫，不自己寫 parser。
+- **規格優先**：第一版 OpenAPI 在 specdesk 裡撰寫，specdesk 是權威來源。程式碼優先（由後端程式碼產生 OpenAPI）的外部來源記為未來議題，和 i18n 的外部唯讀來源（B13）同一個模式。
+- **只透過 MCP 寫入**（D54）：寫入工具接受 JSON Patch，帶 `expectedRevision`，整批原子套用；另外提供整份取代。寫入時用成熟的函式庫驗證，包括解析 `$ref`，不自己寫 parser。
+- **儲存**：以 JSON 儲存（D59），OpenAPI 3.x 本來就支援 JSON 格式。
+- **輸出**：產品透過 API 取得整份文件，用來產生程式碼（D55）。
+- **多份文件**：一個 Workspace 可以有多份 API 契約文件，每份有內部 ID（D57），並帶 `kind` 欄位；第一版只有 `openapi`（D80）。
+- **operation 的識別**：文件的內部 ID 加上 `operationId`。`operationId` 必填且唯一，屬於「名稱就是契約」的識別，透過原子改名修改，同時更新所有指向它的 `invokes`、`governedBy` 關聯（D57）。有人繞過 specdesk 直接修改檔案時，由 API diff 偵測。
+
+## 2.1 其他草案
 - **Diff 和 Impact**：在 Git 基準兩端比較 operation 和 schema，分類出破壞性變更，列出受影響的 `invokes` 和 `governedBy` 關聯。
 - **關聯**：
   - Flow 轉場或 View 動作 `invokes` operation（選用）；
@@ -21,6 +26,7 @@
 
 ## 3. 待討論
 
-1. OpenAPI 文件的寫入：由 Agent 透過 MCP（工具負責驗證），還是讓人和 Agent 直接編輯檔案，工具只負責讀取和驗證？
-2. OpenAPI 函式庫的選型。
-3. 除了 HTTP，其他協定（GraphQL、gRPC、事件）要不要預留位置？
+1. ~~OpenAPI 文件的寫入方式~~：只透過 MCP（D79）。
+2. OpenAPI 函式庫的選型（實作階段決定）。
+3. ~~其他協定要不要預留位置~~：資料模型預留 `kind` 和通用的 operation 引用，第一版只實作 OpenAPI；未來可以加入 AsyncAPI（事件）、GraphQL SDL、protobuf（gRPC）（D80）。
+4. 程式碼優先的外部來源（未來議題，open-questions D7）。

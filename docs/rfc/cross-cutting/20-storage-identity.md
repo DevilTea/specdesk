@@ -32,7 +32,7 @@
 │   ├── views/<id>.json             # 含 stage、所屬 Partition、links
 │   └── flows/<id>.json
 ├── topics/<id>.json                # 主題（D64）
-├── api/<id>.yaml
+├── api/<id>.json                   # API 契約文件，帶 kind（D79、D80）
 ├── reviews/                        # 已歸檔的留言串和 Decision，只新增不修改（D73、D74）
 ├── assets/<id>/
 ├── artifacts/sha256/…              # 衍生、不可變

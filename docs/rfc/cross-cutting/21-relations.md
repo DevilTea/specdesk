@@ -21,7 +21,7 @@
 | `constrains` | Contract／Clause → Feature／Rule | Contract／Clause | 沿用 spec-tool |
 | `realizes` | View／Variant／Flow → Rule、Clause、Feature | View、Flow | 這個 UI 實現了該行為義務 |
 | `illustrates` | Flow → Scenario | Flow | 這條 Flow 是該 Scenario 的互動版本 |
-| `invokes` | Flow 轉場、View 動作 → API operation | View、Flow | 這個操作會呼叫該 API（選用） |
+| `invokes` | Flow 轉場、View 動作 → API operation | View、Flow | 這個操作會呼叫該 API（選用）；目標用通用的「文件內部 ID 加 operation」引用（D80） |
 | `governedBy` | Rule、Clause → API operation | Rule、Clause | 這條規範約束該 API 的行為 |
 | `derivedFrom` | 正式資源 → 主題、草圖 | 正式資源 | 來源和理由（D63） |
 | `verifies` | 測試案例 → Rule、Clause、Scenario | 測試案例 | 這個測試驗證該行為義務（測試案例模組，草案，見 [19](../domains/19-test-cases.md)） |

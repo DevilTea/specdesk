@@ -1,6 +1,6 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照、前段流程、規格 repo 和 Review 儲存的討論更新
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照、前段流程、規格 repo、Review 儲存和 API 契約的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。
@@ -51,7 +51,7 @@
 | [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、Design System 套件） | 部分共識 |
 | [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow、渲染證據） | 草案 |
 | [15-i18n.md](domains/15-i18n.md) | 多語系（選配模組；具名字典，由 Partition 指定） | 部分共識 |
-| [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） | 草案 |
+| [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） | 部分共識 |
 | [18-handoff.md](domains/18-handoff.md) | 實作交接（Implementation Context） | 草案 |
 | [19-test-cases.md](domains/19-test-cases.md) | 測試案例（選配模組） | 草案 |
 

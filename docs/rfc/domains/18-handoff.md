@@ -44,4 +44,4 @@ ImplementationContext
 
 1. ~~**Widget 能力描述**：要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34，見 [13 Design System](13-design-system.md)）。
 2. ~~**i18n 在交接裡的形式**~~：列出範圍內的 key 和各 Locale 的原始值；需要整包字典時另外透過 MCP 或 API 取得（D53、D55，見 [15 i18n](15-i18n.md)）。
-3. 交接要不要保留 uiux 現在「匯出成 bundle 檔」的形式，還是只透過 MCP 提供？
+3. ~~交接要不要保留 bundle 檔~~：不保留檔案形式；API 可以一次輸出完整的 Implementation Context，MCP 維持分頁加上 `uri`（D78）。
