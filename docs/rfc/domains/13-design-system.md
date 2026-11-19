@@ -9,6 +9,8 @@
 - **Design System 套件就是完整的 Design System**〔2026-11-19，D33〕：上面五類內容都包在套件裡。specdesk 只讀取、驗證和瀏覽套件，不撰寫 Design System。
 - **用語**〔2026-11-19，D36〕：概念叫 Design System，上傳的單檔叫 Design System 套件，以 hash 識別的版本叫 Design System 版本。本章以下簡稱「套件」。「kit」只在引用 uiux 現況時出現。
 - 內建的**草圖 widget**（見 [12 線框草圖](12-wireframes.md)）是工具內建的另一套 Design System，永遠可用，不受 G1 限制。
+- **一次一個**〔2026-11-19，D37〕：第一版一個 Workspace 同時只用一個 Design System，加上內建的草圖 widget。
+- **不複製元件到產品**〔2026-11-19，D39〕：不再提供 uiux 的 `uiux components add`；Developer Agent 依套件的實作參照使用產品元件。
 
 ## 2. Design System 套件〔共識，2026-11-19，D30〕
 
@@ -81,7 +83,7 @@
 在 specdesk 之外建置 ──► 上傳到變更集 ──► 驗證 ──► 核准並 merge，成為目前使用的版本
 ```
 
-- **G1 條件**（open-questions B4）：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染。
+- **G1 條件**〔共識，2026-11-19，D38〕：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染。
 - **審查**：切換 Design System 版本是一次變更集的變更。specdesk 比對新舊兩個 hash 的 manifest，列出 tokens、widget、主題、viewport 和 DESIGN.md 的差異，讓核准人看得懂這次切換改了什麼。
 - **演進時的影響**：切換 Design System 版本時，列出受影響的正式 View，並標記哪些證據已經過期。例如：
   - 新版本刪掉一個 widget：用到它的 View 會違反 G1 的不變式，列在驗證報告和 G2 裡；
@@ -106,11 +108,9 @@
    - (a) CSS custom properties：簡單，Web 直接可用。
    - (b) W3C Design Tokens Community Group（DTCG）的 JSON：不綁定 Web，主題用覆寫表達比較自然，specdesk 也比較容易瀏覽、比對和交接。DTCG 規格目前的穩定狀態要再查證。
    - 我傾向 manifest 裡用 (b)，套件內部要怎麼用由套件自己決定。
-2. **B2 一個 Workspace 同時能用幾個 Design System**？第一版建議只有一套，加上內建的草圖 widget。
-3. **B5 複製元件到產品**（`uiux components add`）還需要嗎？D34 的實作參照直接指向產品的元件，所以應該不再需要。
-4. **B9 封裝格式和 export interface**：單一 ES module，還是封存檔（例如內含 manifest、JS、CSS 和資源檔的 `.tgz`）？export interface 要以 uiux 現有的 Adapter Contract 為基礎嗎？
-5. **B10 套件存在哪裡**：
+2. **B9 封裝格式和 export interface**：單一 ES module，還是封存檔（例如內含 manifest、JS、CSS 和資源檔的 `.tgz`）？export interface 要以 uiux 現有的 Adapter Contract 為基礎嗎？
+3. **B10 套件存在哪裡**：
    - (a) 存進 Workspace，以 hash 命名，例如 `design-systems/sha256/<hash>`，隨變更集 merge；任何人 clone 都拿得到，切換版本也經過核准。缺點是二進位檔會讓 repo 變大。
    - (b) 只存在服務端。缺點是換一台服務或重新 clone 就拿不到。
    - 我建議 (a)。
-6. **B12 隔離的具體做法**：見 §5。
+4. **B12 隔離的具體做法**：見 §5。

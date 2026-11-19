@@ -53,7 +53,7 @@
 | 關卡 | 位置 | 條件 | 為什麼 |
 | --- | --- | --- | --- |
 | G0 | 服務啟動後 | owner 設定好 repo 遠端和認證，服務 clone 完成（D25，見 [23 Git](cross-cutting/23-git-team-server.md)） | 所有寫入都要落在變更集、經過 merge，沒有 repo 就無法運作 |
-| G1 | 任何 `stage: formal` 的 View | 只能使用 Design System 的 widget；所以 Workspace 要先有可用的 Design System 版本。〔草案，B4〕可用的條件是它通過 manifest 驗證，而且所有範例都能渲染 | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
+| G1 | 任何 `stage: formal` 的 View | 只能使用 Design System 的 widget；所以 Workspace 要先有可用的 Design System 版本。〔共識，D38〕可用的條件是它通過 manifest 驗證，而且所有範例都能渲染 | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
 | 核准並 merge | 變更集 → 目標分支 | 由人執行，通過合併前的限制（見 [22 核准](cross-cutting/22-access-approval.md)） | 權威只來自 merge，確保人看過 Agent 寫的內容（D22） |
 | G2 | 交接之前 | 範圍內沒有開著的 Review、沒有失效的關聯、正式證據是最新的、沒有殘留的草圖 widget | 交給 Developer Agent 的必須是一致、完整的規格 |
 | （轉正） | 草圖 → 正式 UI | 由人套用 Proposal | 是否保留 Proposal 見 [open-questions A4](open-questions.md) |
@@ -74,5 +74,4 @@
 ## 5. 待討論
 
 - 「想法」和「語意規格」之間的界線：user story 草稿什麼時候算正式的 Story？見 [10-ideas.md](domains/10-ideas.md)。
-- Design System 的「可用」要達到什麼程度，才算通過 G1？見 [13-design-system.md](domains/13-design-system.md)。
 - 每個階段在 Workbench 上要有什麼畫面？這部分留到各區塊確定後再談。

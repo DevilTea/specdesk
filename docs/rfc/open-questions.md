@@ -19,10 +19,10 @@
 | # | 問題 | 章節 |
 | --- | --- | --- |
 | B1 | tokens 在 Design System 套件 manifest 裡的格式：CSS custom properties，還是 DTCG JSON（傾向 DTCG，要先查證現況） | [13](domains/13-design-system.md) |
-| B2 | 一個 Workspace 能有幾套 Design System（建議第一版一套，加上內建草圖） | [13](domains/13-design-system.md) |
+| B2 | ~~一個 Workspace 能有幾套 Design System~~：第一版一個，加上內建草圖 widget（D37） | [13](domains/13-design-system.md) |
 | B3 | ~~viewport 和主題搬進 Design System~~：定義放進 Design System 套件（D33），正式證據的渲染情境由 Workspace 設定選用（D35） | [13](domains/13-design-system.md) |
-| B4 | G1 的「可用」條件（建議：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染） | [13](domains/13-design-system.md) |
-| B5 | 還需要「複製元件到產品」的指令嗎（D34 的實作參照直接指向產品元件，應該不再需要） | [13](domains/13-design-system.md) |
+| B4 | ~~G1 的「可用」條件~~：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染（D38） | [13](domains/13-design-system.md) |
+| B5 | ~~還需要「複製元件到產品」的指令嗎~~：不再提供（D39） | [13](domains/13-design-system.md) |
 | B6 | i18n 字典由誰管、放在哪裡：工具用中立格式，或直接讀寫產品的字典檔，或完全不碰（傾向後者的第二項：讀寫產品字典檔）。結論也會決定 i18n 是否改成跨區塊機制（A3）。注意：讀寫產品字典檔和「變更集只能改 Workspace 目錄」衝突 | [15](domains/15-i18n.md) |
 | B7 | renderer 要不要把框架的 missing 事件回報給工具 | [15](domains/15-i18n.md) |
 | B8 | 草圖轉正時，要不要由 Agent 把文字抽成 i18n key（建議要） | [15](domains/15-i18n.md) |

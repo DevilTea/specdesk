@@ -49,6 +49,9 @@
 | D34 | Design System 套件第一版就要包含：metadata、來源紀錄、widget catalog、widget／renderer／樣式、tokens 和主題、viewport 定義、DESIGN.md、套件自己的靜態資源、每個 widget 的範例設定、實作參照。草圖 widget 的對應建議、版面範本、widget 使用指南、第三方授權清單之後再加 | [13](domains/13-design-system.md) |
 | D35 | 不放進 Design System 套件：View、Flow、語意規格；產品文案的字典；正式證據的渲染情境（由 Workspace 設定選用套件宣告的 viewport 和主題） | [13](domains/13-design-system.md) |
 | D36 | 用語：不再用「kit」。概念叫 Design System，上傳的單檔叫 Design System 套件，以 hash 識別的版本叫 Design System 版本；只有引用 uiux 現況（例如 `.uiux/kit/`、Product Kit）時保留原名。D30、D33–D35 的文字已依此更新 | [13](domains/13-design-system.md) |
+| D37 | 第一版一個 Workspace 同時只用一個 Design System，加上內建的草圖 widget | [13](domains/13-design-system.md) |
+| D38 | G1 的「可用」條件：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染 | [01](01-lifecycle.md)、[13](domains/13-design-system.md) |
+| D39 | 不再提供「複製元件到產品」的指令（uiux 的 `uiux components add`）；Developer Agent 依 Design System 套件的實作參照使用產品元件 | [13](domains/13-design-system.md) |
 
 ## 既有、可以重用的決策
 
