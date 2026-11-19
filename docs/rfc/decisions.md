@@ -52,6 +52,9 @@
 | D37 | 第一版一個 Workspace 同時只用一個 Design System，加上內建的草圖 widget | [13](domains/13-design-system.md) |
 | D38 | G1 的「可用」條件：目前使用的 Design System 版本通過 manifest 驗證，而且所有範例都能渲染 | [01](01-lifecycle.md)、[13](domains/13-design-system.md) |
 | D39 | 不再提供「複製元件到產品」的指令（uiux 的 `uiux components add`）；Developer Agent 依 Design System 套件的實作參照使用產品元件 | [13](domains/13-design-system.md) |
+| D40 | 套件 manifest 裡的 tokens 用 W3C DTCG 2025.10 的 Format 和 Color 模組，主題用 Resolver 模組表達；套件內部怎麼使用 tokens 由套件自己決定 | [13](domains/13-design-system.md) |
+| D41 | 套件用 npm 套件的 tarball 格式（`npm pack` 產生的 `.tgz`），`package.json` 的 `specdesk` 欄位指向靜態 manifest；伺服器讀取 manifest、tokens、DESIGN.md 和範例時不執行任何上傳的程式碼；export interface 以 uiux 的 Adapter Contract 修訂而來 | [13](domains/13-design-system.md) |
+| D42 | 套件存進 Workspace（`design-systems/sha256/<hash>`），隨變更集 merge；Workspace 設定記錄目前使用的版本 hash，載入時驗證；working tree 只保留目前引用的版本，舊版本留在 Git 歷史；設定大小上限；第一版不用 Git LFS | [13](domains/13-design-system.md)、[20](cross-cutting/20-storage-identity.md) |
 
 ## 既有、可以重用的決策
 

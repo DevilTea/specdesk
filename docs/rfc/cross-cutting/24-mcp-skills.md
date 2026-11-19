@@ -12,7 +12,7 @@
 | 變更集工具 | 列出、開啟變更集，設定 session 的預設變更集，查看同步狀態和衝突資源；「核准並 merge」只能由人在 Workbench 執行，不提供 MCP 工具（D22） |
 | 語意節點的撰寫工具 | 對應 spec-tool 原本的 CLI 操作 |
 | Design System 瀏覽工具 | 讀取目前 Design System 版本的 metadata、widget catalog、範例、tokens、主題、viewport、DESIGN.md 和實作參照，比對兩個版本的差異。specdesk 不撰寫 Design System（D33） |
-| `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件上傳；服務驗證 export interface，用 hash 識別版本（D30）。上傳後存在哪裡見 [open-questions B10](../open-questions.md) |
+| `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42） |
 | （無） | 服務設定（G0）只在 Workbench 由 owner 執行，不提供 MCP 工具；G0 完成前所有 MCP 工具都回應「尚未設定」 |
 | `validate(scope?)` | 所有區塊的結構檢查 |
 | `get_changes(base?)` | 跨區塊的語意 diff，預設比較變更集和目標分支 |

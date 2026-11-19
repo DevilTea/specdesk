@@ -20,6 +20,16 @@
 - 服務收到後，用內容的 hash 當作內部的版本識別。
 - specdesk 只負責使用套件，以及提供套件內容的瀏覽。
 - 套件的規格和產製方式要有說明文件，並提供對應的 skill。
+- **封裝格式**〔2026-11-19，D41〕：npm 套件的 tarball（`npm pack` 產生的 `.tgz`）。`package.json` 的 `specdesk` 欄位指向靜態 manifest。
+  - 伺服器讀取 manifest、tokens、DESIGN.md 和範例時，絕對不執行任何上傳的程式碼，所以這些都必須是靜態檔。
+  - JS、CSS 和資源檔分開放，方便以正確的 content type 從 sandbox origin 提供（見 §5）。
+  - 解壓縮時要防範路徑穿越，並限制檔案大小。
+  - 產製者用熟悉的工具就能打包；未來要支援從 npm registry 直接安裝時，格式不用改。
+- **export interface**〔2026-11-19，D41〕：以 uiux 的 Adapter Contract 修訂而來：依 D15 拿掉 RootShell 的 `t` Method 和 i18n 欄位綁定，加上 manifest 的 schema 和 §4 的限制。
+- **存放位置**〔2026-11-19，D42〕：存進 Workspace 的 `design-systems/sha256/<hash>`，隨變更集 merge。
+  - Workspace 設定記錄目前使用的版本 hash，載入時驗證檔案內容和 hash 相符。
+  - working tree 只保留目前引用的版本：切換版本的變更集同時刪掉舊檔，舊版本留在 Git 歷史裡。
+  - 設定大小上限，超過就警告；第一版不用 Git LFS。
 
 ## 3. 套件的涵蓋範圍〔共識，2026-11-19，D34、D35〕
 
@@ -31,7 +41,7 @@
 | 來源紀錄（provenance）：原始碼 repo、commit、建置工具版本 | 套件在 specdesk 之外建置後上傳，沒有這項就無法從 hash 追回原始碼 |
 | Widget catalog：每個 widget 的 config schema、事件和 payload 型別、Method、子元素規則、哪些欄位放 i18n key、無障礙說明 | Agent 撰寫時要知道哪些 widget 和 config 合法；驗證和交接也需要 |
 | widget、renderer、樣式 | widget 的實作本身 |
-| tokens、主題 | 格式見 §8 B1 |
+| tokens、主題 | W3C DTCG 2025.10：tokens 用 Format 和 Color 模組，主題用 Resolver 模組（D40） |
 | viewport 定義 | 正式證據用哪一組由 Workspace 設定選（見 §3.4） |
 | DESIGN.md | 設計原則、版面、字體、語氣，給人和 Agent 讀的視覺規格 |
 | 套件自己的靜態資源：字型、圖示、圖片 | 必須包在檔案裡（見 §4） |
@@ -104,13 +114,12 @@
 
 ## 8. 待討論
 
-1. **B1 tokens 在套件裡的格式**：
-   - (a) CSS custom properties：簡單，Web 直接可用。
-   - (b) W3C Design Tokens Community Group（DTCG）的 JSON：不綁定 Web，主題用覆寫表達比較自然，specdesk 也比較容易瀏覽、比對和交接。DTCG 規格目前的穩定狀態要再查證。
-   - 我傾向 manifest 裡用 (b)，套件內部要怎麼用由套件自己決定。
-2. **B9 封裝格式和 export interface**：單一 ES module，還是封存檔（例如內含 manifest、JS、CSS 和資源檔的 `.tgz`）？export interface 要以 uiux 現有的 Adapter Contract 為基礎嗎？
-3. **B10 套件存在哪裡**：
-   - (a) 存進 Workspace，以 hash 命名，例如 `design-systems/sha256/<hash>`，隨變更集 merge；任何人 clone 都拿得到，切換版本也經過核准。缺點是二進位檔會讓 repo 變大。
-   - (b) 只存在服務端。缺點是換一台服務或重新 clone 就拿不到。
-   - 我建議 (a)。
-4. **B12 隔離的具體做法**：見 §5。
+1. **B12 隔離的具體做法**：見 §5。
+2. **大小上限的數值**、manifest schema 的細節：留到實作設計。
+
+## 9. 參考資料
+
+- W3C Design Tokens Community Group，Design Tokens Technical Reports 2025.10（2025-10-28 宣告穩定）：<https://www.designtokens.org/tr/2025.10/>
+  - Format Module：<https://www.w3.org/community/reports/design-tokens/CG-FINAL-format-20251028/>
+  - Resolver Module：<https://w3c.github.io/cg-reports/design-tokens/CG-FINAL-resolver-20251028/>
+  - 注意：這是 Community Group 的 Final Report，不是 W3C Recommendation。

@@ -33,7 +33,7 @@
 ├── reviews/<uuid>.review.json      # 是否放在這裡見 open-questions E9
 ├── assets/<uuid>/
 ├── artifacts/sha256/…              # 衍生、不可變
-└── design-systems/sha256/<hash>    # 上傳的 Design System 套件（D30；存放位置待討論，見 13 §8 B10）
+└── design-systems/sha256/<hash>    # Design System 套件，只保留目前引用的版本（D41、D42）
 ```
 
 i18n 字典的位置待討論（見 [15 i18n](../domains/15-i18n.md)）。
