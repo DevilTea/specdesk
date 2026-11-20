@@ -24,7 +24,8 @@
 | `invokes` | Flow 轉場、View 動作 → API operation | View、Flow | 這個操作會呼叫該 API（選用）；目標用通用的「文件內部 ID 加 operation」引用（D80） |
 | `governedBy` | Rule、Clause → API operation | Rule、Clause | 這條規範約束該 API 的行為 |
 | `derivedFrom` | 正式資源 → 主題、草圖 | 正式資源 | 來源和理由（D63） |
-| `verifies` | 測試案例 → Rule、Clause、Scenario | 測試案例 | 這個測試驗證該行為義務（測試案例模組，草案，見 [19](../domains/19-test-cases.md)） |
+| `verifies` | 測試案例 → Rule、Clause、Scenario | 測試案例 | 這個測試案例驗證該行為義務（D92，見 [19](../domains/19-test-cases.md)） |
+| `usesFixture`〔名稱草案〕 | Scenario、Variant、API operation、測試案例 → 範例資料 | 引用方 | 使用這份範例資料（D91） |
 | （衍生） | View → Widget 類型、i18n key、Asset | 不存，從 IR 計算 | 由 IR 決定 |
 
 ## 3. 驗證

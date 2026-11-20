@@ -17,7 +17,7 @@
 | Story | title、actor、goal、value | 自己的檔案 |
 | Feature | title、summary | 自己的檔案；Rule 內嵌在裡面 |
 | Rule | statement；「不需要 UI」標示（D84，UI 模組的需求覆蓋用） | 內嵌在 Feature |
-| Scenario | title、Gherkin 步驟 | `.feature` 檔，一個檔案可以放多個 |
+| Scenario | title、Gherkin 步驟；引用的範例資料（D91） | `.feature` 檔，一個檔案可以放多個 |
 | Contract | title、summary | 自己的檔案；Clause 內嵌在裡面 |
 | Clause | statement | 內嵌在 Contract |
 
@@ -53,5 +53,5 @@
 ## 6. 待討論
 
 1. ~~Gherkin 要不要支援中文關鍵字~~：內部不帶語言，匯出時選擇（D66）。
-2. ~~`notes` 要不要結構化~~：維持不屬於規格。來源用 `derivedFrom` 加上 Git 歷史；實作缺口用測試案例模組的覆蓋率（D69）。
+2. ~~`notes` 要不要結構化~~：維持不屬於規格。來源用 `derivedFrom` 加上 Git 歷史；實作缺口不由 specdesk 追蹤（D69，D90 修訂）。
 3. ~~撰寫工具的粒度~~：一個原子的批次寫入工具，加上幾個聚焦的讀取工具（D67，見 [24 MCP](../cross-cutting/24-mcp-skills.md)）。

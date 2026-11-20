@@ -14,6 +14,7 @@
 - **只透過 MCP 寫入**（D54）：寫入工具接受 JSON Patch，帶 `expectedRevision`，整批原子套用；另外提供整份取代。寫入時用成熟的函式庫驗證，包括解析 `$ref`，不自己寫 parser。
 - **儲存**：以 JSON 儲存（D59），OpenAPI 3.x 本來就支援 JSON 格式。
 - **輸出**：產品透過 API 取得整份文件，用來產生程式碼（D55）。
+- **範例**〔共識，2026-11-20，D91〕：operation 的 request 和 response 範例可以引用範例資料，匯出時展開成 `examples`，同一份資料不用寫兩次。範例資料也可以指定符合某個 schema，寫入時驗證（見 [19](19-test-cases.md) §4）。specdesk 不提供 mock server。
 - **多份文件**：一個 Workspace 可以有多份 API 契約文件，每份有內部 ID（D57），並帶 `kind` 欄位；第一版只有 `openapi`（D80）。
 - **operation 的識別**：文件的內部 ID 加上 `operationId`。`operationId` 必填且唯一，屬於「名稱就是契約」的識別，透過原子改名修改，同時更新所有指向它的 `invokes`、`governedBy` 關聯（D57）。有人繞過 specdesk 直接修改檔案時，由 API diff 偵測。
 

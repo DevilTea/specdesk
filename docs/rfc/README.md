@@ -53,7 +53,7 @@
 | [15-i18n.md](domains/15-i18n.md) | 多語系（選配模組；具名字典，由 Partition 指定） | 部分共識 |
 | [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） | 部分共識 |
 | [18-handoff.md](domains/18-handoff.md) | 實作交接（Implementation Context） | 草案 |
-| [19-test-cases.md](domains/19-test-cases.md) | 測試案例（選配模組） | 草案 |
+| [19-test-cases.md](domains/19-test-cases.md) | 測試案例（選配模組）與範例資料 | 部分共識 |
 
 ### 跨區塊機制（`cross-cutting/`）
 

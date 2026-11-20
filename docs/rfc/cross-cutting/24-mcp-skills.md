@@ -15,6 +15,9 @@
 | `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42） |
 | （無） | 服務設定（G0）只在 Workbench 由 owner 執行，不提供 MCP 工具；G0 完成前所有 MCP 工具都回應「尚未設定」 |
 | API 契約的寫入工具 | JSON Patch 整批原子套用，另外提供整份取代；寫入時驗證；`operationId` 透過原子改名修改（D79） |
+| 範例資料的寫入工具 | 建立、修改、軟刪除範例資料；指定 schema 時寫入驗證（D91） |
+| 測試案例的寫入工具 | 建立、修改測試案例的步驟、`verifies`、前置條件和範例資料；可以從 Scenario 或 Flow 建立（D92） |
+| `get_test_basis(scope)` | 只回傳和測試有關的依據：Rule、Scenario、Flow、API operation、測試案例、範例資料；範圍可以是 Feature、Flow、Partition 或 API operation（D93） |
 | `validate(scope?)` | 所有區塊的結構檢查 |
 | `get_changes(base?)` | 跨區塊的語意 diff，預設比較變更集和目標分支 |
 | `get_impact(refs \| base)` | 變更影響分析 |

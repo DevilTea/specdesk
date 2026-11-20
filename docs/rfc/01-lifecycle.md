@@ -80,7 +80,7 @@
   | 沒有違反 G1 的 View | UI |
   | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 Partition 的字典裡（D49、D53） | UI 加 i18n |
   | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」。uiux 的 `dogfood:check` 已經有這項檢查 | UI |
-  | 測試覆蓋：是否列為阻擋條件，由 Workspace 設定決定 | 測試案例 |
+  | 測試依據覆蓋：範圍內每條 Rule 都有 Scenario 示範，或有測試案例驗證；是否列為阻擋條件，由 Workspace 設定決定（D90） | 核心；測試案例模組啟用時也算入測試案例 |
 
 - **怎麼擋**：Implementation Context 一律可以產生，附上 `readiness`，讓人和 Developer Agent 看到哪些地方還沒準備好。有阻擋項目時，拒絕執行正式交付的動作，例如 `prepare_work_items` 產生 Issue 草稿。
 - **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。

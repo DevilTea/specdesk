@@ -26,6 +26,7 @@
 4. **`feature` 標籤**：改用 `realizes` 指向 Feature，標籤只保留作顯示用途或移除。
 5. **結構修改改用 SourcePatch**：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch。
 6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；每個 View 屬於一個 Partition，只能引用該 Partition 字典裡的 key（D51、D53）。
+7. **範例資料**〔共識，2026-11-20，D91〕：Variant 可以引用範例資料，作為渲染時的資料，例如列表和表格的內容；預覽和正式證據都用它（見 [19](19-test-cases.md) §4）。
 
 ## 3. 生命週期〔草案〕
 

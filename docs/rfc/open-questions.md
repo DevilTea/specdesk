@@ -79,11 +79,11 @@
 | E14 | 快照的大小上限和截圖壓縮方式；快照輸出要不要也提供成 API；要不要提供 CI 範本 | [28](cross-cutting/28-release-snapshot.md) |
 | E15 | 歸檔的預設批次間隔和等待時間 | [27](cross-cutting/27-review.md) |
 
-## F. 測試案例（選配模組）
+## F. 測試案例（選配模組）與範例資料
 
 | # | 問題 | 章節 |
 | --- | --- | --- |
-| F1 | Scenario 和測試案例的關係，怎麼避免同一件事寫兩次 | [19](domains/19-test-cases.md) |
-| F2 | 手動測試的執行紀錄存在哪裡 | [19](domains/19-test-cases.md) |
-| F3 | 由人在 Workbench 記錄手動測試結果，是否作為 D9 的例外 | [19](domains/19-test-cases.md) |
-| F4 | 支援哪些測試報告格式、要不要標示不穩定的測試 | [19](domains/19-test-cases.md) |
+| F1 | ~~Scenario 和測試案例的關係，怎麼避免同一件事寫兩次~~：測試案例只引用 Scenario 和 Flow，不複製內容（D92） | [19](domains/19-test-cases.md) |
+| F2 | ~~手動測試的執行紀錄存在哪裡~~：不做，specdesk 只提供測試依據（D90） | [19](domains/19-test-cases.md) |
+| F3 | ~~由人在 Workbench 記錄手動測試結果，是否作為 D9 的例外~~：不做（D90） | [19](domains/19-test-cases.md) |
+| F4 | ~~支援哪些測試報告格式、要不要標示不穩定的測試~~：不做（D90） | [19](domains/19-test-cases.md) |

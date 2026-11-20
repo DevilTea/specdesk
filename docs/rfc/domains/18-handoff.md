@@ -30,7 +30,8 @@ ImplementationContext
 ├── widgets[]: { type, capability, implementationReferences }   # 來自 Design System 套件的 widget catalog 和實作參照（D34）
 ├── i18n: { dictionaryId, keys[], values }           # i18n 模組；範圍內的 key 和各 Locale 的原始值（D53、D55）
 ├── apis[]: { api, operationId, uri }                 # API 模組
-├── tests[]: { ref, kind, implementationReference }   # 測試案例模組（草案，見 19）
+├── tests[]: { ref, steps[], verifies[], fixtures[] } # 測試案例模組（D92）
+├── fixtures[]: { ref, name, schema?, uri }            # 範圍內引用到的範例資料（D91、D93）
 ├── decisions[]: { ref, anchor, text }               # 範圍內的 Decision（資料庫和已歸檔的，D76）
 ├── readiness: { blocking[], advisory[] }             # 關卡 G2
 ├── unresolved: { openThreads[], danglingLinks[] }

@@ -32,6 +32,8 @@
 │   ├── views/<id>.json             # 含 stage、所屬 Partition、links
 │   └── flows/<id>.json
 ├── topics/<id>.json                # 主題（D64）
+├── fixtures/<id>.json              # 範例資料（D91）
+├── tests/<id>.json                 # 測試案例（D92）
 ├── api/<id>.json                   # API 契約文件，帶 kind（D79、D80）
 ├── reviews/                        # 已歸檔的留言串和 Decision，只新增不修改（D73、D74）
 ├── assets/<id>/
@@ -46,17 +48,16 @@
 
 | | Git（權威） | 服務資料目錄裡的 SQLite（不進 Git） |
 | --- | --- | --- |
-| 放什麼 | 規格內容；已經定案的協作紀錄（例如歸檔的留言串和 Decision） | 只能是三種：可以重建的資料（快取、索引、CI 匯入的測試結果）；營運用或機密的資料（session、操作紀錄、加密的憑證）；進行中、之後會歸檔的協作狀態（例如 `open` 的留言串） |
+| 放什麼 | 規格內容；已經定案的協作紀錄（例如歸檔的留言串和 Decision） | 只能是三種：可以重建的資料（快取、索引）；營運用或機密的資料（session、操作紀錄、加密的憑證）；進行中、之後會歸檔的協作狀態（例如 `open` 的留言串） |
 | 遺失時 | 不可以遺失 | 只會失去進行中的討論和操作紀錄，其他都能重建 |
 
 - SQLite 放在服務的資料目錄，不放在 repo 的 working tree 裡，因為每個變更集都有自己的 worktree，資料庫必須讓它們共用。
 - 資料目錄的位置依部署而定。例如用規格 repo 裡的 docker compose 啟動時，可以是 repo 裡一個被 ignore 的資料夾，掛載進容器。
 
-測試案例的存放位置待討論（見 [19 測試案例](../domains/19-test-cases.md)）。
 
 ## 3. ID〔共識，2026-11-19，D57〕
 
-- **specdesk 自己的資源一律用內部 ID 建立關聯**：Partition、Design System、字典、View、Flow、語意節點、測試案例等。顯示名稱可以隨時修改，不會破壞關聯。
+- **specdesk 自己的資源一律用內部 ID 建立關聯**：Partition、Design System、字典、View、Flow、語意節點、測試案例、範例資料等。顯示名稱可以隨時修改，不會破壞關聯。
 - 所有資源共用同一個 UUID 空間。新資源一律由工具配發 UUIDv7，呼叫端不能指定〔草案〕。
 - 從 uiux 複製過來的 v4 ID，讀取時仍然有效〔草案〕。
 - **名稱本身就是契約的識別**，保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用：
