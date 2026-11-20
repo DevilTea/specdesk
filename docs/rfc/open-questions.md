@@ -66,7 +66,7 @@
 | E1 | ~~關聯一律存在來源資源上、關係詞彙是否合適~~：原則照原案，區分關聯和結構性引用，關係詞彙固定為九種（D95） | [21](cross-cutting/21-relations.md) |
 | E2 | ~~「已核准」等於進入預設分支是否足夠~~：改成由 specdesk 的 merge 表達核准（D22） | [22](cross-cutting/22-access-approval.md) |
 | E3 | ~~第一版是否只支援一個工作分支~~：改成多個變更集，各有目標分支（D21） | [23](cross-cutting/23-git-team-server.md) |
-| E4 | 要不要提供不含 Playwright 的精簡映像 | [25](cross-cutting/25-deployment.md) |
+| E4 | ~~要不要提供不含 Playwright 的精簡映像~~：第一版只提供完整映像，精簡映像列入 backlog（D96） | [25](cross-cutting/25-deployment.md) |
 | E5 | ~~CLI 名稱~~：`specdesk`，npm 套件發佈成沒有 scope 的 `specdesk`（D88） | [20](cross-cutting/20-storage-identity.md)、[26](cross-cutting/26-packaging-migration.md) |
 | E6 | ~~新 repo 的建立時機~~：已在 2026-11-18 建立（D16、D17） | [26](cross-cutting/26-packaging-migration.md) |
 | E7 | ~~Workspace 資料夾的預設名稱~~：`.specdesk/`（D89） | [20](cross-cutting/20-storage-identity.md) |
@@ -75,9 +75,9 @@
 | E10 | ~~變更集 merge 的方式~~：squash 成一個 commit（D86）；分支合併一律產生 merge commit（D83） | [23](cross-cutting/23-git-team-server.md) |
 | E11 | ~~尚未 merge 的變更集要不要 push 到遠端備份~~：要，優先用自訂 ref，可以還原（D87） | [23](cross-cutting/23-git-team-server.md) |
 | E12 | ~~要不要新增變更集層級的審查錨點 `{changeSetId}`~~：新增（D77） | [27](cross-cutting/27-review.md) |
-| E13 | 已軟刪除、而且沒有任何引用的資源，要不要、何時可以永久清除（要考慮所有開著的變更集） | [20](cross-cutting/20-storage-identity.md) |
-| E14 | 快照的大小上限和截圖壓縮方式；快照輸出要不要也提供成 API；要不要提供 CI 範本 | [28](cross-cutting/28-release-snapshot.md) |
-| E15 | 歸檔的預設批次間隔和等待時間 | [27](cross-cutting/27-review.md) |
+| E13 | ~~已軟刪除、而且沒有任何引用的資源，要不要、何時可以永久清除~~：第一版不做，列入 backlog（D97） | [20](cross-cutting/20-storage-identity.md) |
+| E14 | ~~快照的大小上限和截圖壓縮方式；快照輸出要不要也提供成 API；要不要提供 CI 範本~~：不設硬上限、預設 WebP、提供 API 和 Workbench 下載、文件提供 CI 範例（D98） | [28](cross-cutting/28-release-snapshot.md) |
+| E15 | ~~歸檔的預設批次間隔和等待時間~~：每天一次、等待 24 小時（D99） | [27](cross-cutting/27-review.md) |
 
 ## F. 測試案例（選配模組）與範例資料
 

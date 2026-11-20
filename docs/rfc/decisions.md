@@ -108,6 +108,11 @@
 | D93 | 測試依據沿用 Implementation Context 交付（`tests[]`、新增 `fixtures[]`），另外提供 MCP 工具 `get_test_basis(scope)` | [19](domains/19-test-cases.md)、[18](domains/18-handoff.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D94 | 草圖轉正的邊界情況：轉正操作只在資料完整性出問題時拒絕，不完整的部分只產生診斷、由 merge 時的 G1 擋下（沿用 D81）；每個草圖 widget 可以換成一個 widget（保留 ID）、換成一組子樹（根節點保留 ID）、刪除，或先不指定；Variant 的覆寫和轉場的事件對應在同一次呼叫裡提供；G2 新增「範圍內的 Flow 只能連到正式 View」；被刪除的 widget 上的留言串保留，錨點顯示「widget 已移除」；變更集轉正了某張草圖時，那張草圖上還開著的留言串擋 merge（只修改草圖不擋）；抽出的 key 已存在且文字不同時拒絕整個操作，文字相同時重用；Partition 沒有指定 Design System 時拒絕；從草圖切一部分變成新 View、退回草圖，第一版不做 | [12](domains/12-wireframes.md)、[01](01-lifecycle.md)、[27](cross-cutting/27-review.md) |
 | D95 | 關聯：每個關聯存在來源資源上、用內部 ID 指向目標；關係種類固定而且少；反向關聯只靠衍生索引計算；有關聯不代表通過驗證；不假設一對一。區分「關聯」（跨區塊的語意宣告，參與覆蓋率和交接的展開）和「結構性引用」（資源內容的一部分，例如 Flow 步驟、測試案例的步驟、Partition 的指派、範例資料的引用），兩者都用內部 ID、都檢查目標、都進衍生索引。關係詞彙固定為九種：`motivates`、`demonstrates`、`constrains`、`realizes`、`illustrates`、`invokes`、`governedBy`、`derivedFrom`（目標包括主題、草圖、View）、`verifies`。影響分析納入 Design System 的變更和結構性引用 | [21](cross-cutting/21-relations.md) |
+| D96 | 第一版只提供含 Chromium 和 Playwright 的完整映像；不含 Chromium 的精簡映像列入 backlog | [25](cross-cutting/25-deployment.md)、[backlog](backlog.md) |
+| D97 | 第一版不做已軟刪除資源的永久清除，列入 backlog；之後要做時由人在變更集裡明確執行，並保留只有 ID 和「已清除」標記的墓碑 | [20](cross-cutting/20-storage-identity.md)、[backlog](backlog.md) |
+| D98 | 快照不設硬上限，輸出時顯示大小並在超過門檻時警告，門檻在實作時決定；截圖預設 WebP，可以選 PNG；快照輸出也提供成 API，Workbench 的 tag 頁面可以手動下載，在背景產生、下載後不保存、同時產生的數量有上限；文件提供 GitHub Actions 和 GitLab CI 的範例設定，不做 reusable action | [28](cross-cutting/28-release-snapshot.md) |
+| D99 | 歸檔預設每天在離峰時段執行一次，沒有東西時跳過；resolve 之後等待 24 小時才歸檔；超過單次上限就拆成多個 commit；三者都可以在 Workspace 設定調整 | [27](cross-cutting/27-review.md) |
+| D100 | 所有「第一版不做」的項目集中記錄在 backlog，每項註明來源決策；之後新的延後項目也要加進去 | [backlog](backlog.md) |
 
 ## 既有、可以重用的決策
 

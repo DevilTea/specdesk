@@ -1,0 +1,84 @@
+# Backlog：第一版不做的項目
+
+[← 索引](README.md)
+
+這裡集中記錄討論中決定「第一版不做、之後再考慮」的項目（D100）。每項註明來源決策和章節；之後新的延後項目也要加進來。最後一節另外列出已經決定不做的項目，它們不是 backlog。
+
+## 1. Design System
+
+| 項目 | 來源 |
+| --- | --- |
+| 套件之後再加的內容：草圖 widget 的對應建議、版面範本、widget 使用指南、第三方授權清單 | D34，[13](domains/13-design-system.md) §3.2 |
+| 用 Git LFS 存放 Design System 套件 | D42，[13](domains/13-design-system.md) §2 |
+
+## 2. i18n
+
+| 項目 | 來源 |
+| --- | --- |
+| 外部唯讀的字典來源，例如公司自己的字串平台 | D45，B13，[15](domains/15-i18n.md) §7 |
+| key 層級的說明或字數上限 | [15](domains/15-i18n.md) §2、§10 |
+
+## 3. API 契約
+
+| 項目 | 來源 |
+| --- | --- |
+| 程式碼優先的 OpenAPI 外部來源（由後端程式碼產生） | D79，open-questions D7，[16](domains/16-api-contract.md) |
+| 其他協定：AsyncAPI、GraphQL SDL、protobuf | D80，[16](domains/16-api-contract.md) |
+
+## 4. 草圖和正式 UI
+
+| 項目 | 來源 |
+| --- | --- |
+| 從草圖切一部分出來，變成新的正式 View | D94，[12](domains/12-wireframes.md) §3.1 |
+| 退回草圖：把正式 View 改回 `exploration` | D94，[12](domains/12-wireframes.md) §3.1 |
+
+## 5. 儲存和模組
+
+| 項目 | 來源 |
+| --- | --- |
+| 永久清除已軟刪除、沒有引用的資源（保留墓碑） | D97，[20](cross-cutting/20-storage-identity.md) §4 |
+| 清除停用模組的資料（軟刪除它的所有資源） | D82，[02](02-domain-map.md) |
+
+## 6. 變更集和 Git
+
+| 項目 | 來源 |
+| --- | --- |
+| 變更集疊加：主題 B 建立在尚未 merge 的主題 A 之上 | [23](cross-cutting/23-git-team-server.md) §3 |
+| 「開 PR 由平台 merge」的退回模式 | D24，[23](cross-cutting/23-git-team-server.md) §1 |
+| signed commits：用 SSH 金鑰簽 merge commit | [23](cross-cutting/23-git-team-server.md) §9 |
+
+## 7. 權限
+
+| 項目 | 來源 |
+| --- | --- |
+| 服務帳號（不屬於任何人的 token） | D85，[22](cross-cutting/22-access-approval.md) §1 |
+| token 移交：成員離開時把 token 轉給別人 | D85，[22](cross-cutting/22-access-approval.md) §1 |
+
+## 8. Release 快照
+
+| 項目 | 來源 |
+| --- | --- |
+| 向下相容的讀取、Workbench 的歷史模式、讀取工具的 `ref` 參數 | D60，[28](cross-cutting/28-release-snapshot.md) §2 |
+| release 之間的語意 diff | D60，[28](cross-cutting/28-release-snapshot.md) §2 |
+
+## 9. 部署和發佈
+
+| 項目 | 來源 |
+| --- | --- |
+| 不含 Chromium 的精簡映像（`-slim` tag） | D96，[25](cross-cutting/25-deployment.md) §3 |
+| 使用 `@deviltea/specdesk` 這個 scoped 套件名稱 | D88，[26](cross-cutting/26-packaging-migration.md) §4 |
+
+## 10. 已決定不做（不是 backlog）
+
+這些項目討論後決定不做，原因寫在來源章節。除非前提改變，否則不再列入規劃。
+
+| 項目 | 來源 |
+| --- | --- |
+| GitHub App | D27，[23](cross-cutting/23-git-team-server.md) §7 |
+| 呼叫平台 API、使用 webhook、交給平台的 PR／MR merge | D22，[23](cross-cutting/23-git-team-server.md) §1 |
+| Proposal | D63，[22](cross-cutting/22-access-approval.md) §5 |
+| 「複製元件到產品」的指令 | D39，[13](domains/13-design-system.md) |
+| 內嵌 x18n | D44，[15](domains/15-i18n.md) §8 |
+| 檔案形式的交接 bundle | D78，[18](domains/18-handoff.md) |
+| 測試執行管理：結果匯入、測試回合、手動執行紀錄、不穩定的測試 | D90，[19](domains/19-test-cases.md) §6 |
+| mock server | D91，[19](domains/19-test-cases.md) §4 |

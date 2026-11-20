@@ -22,7 +22,7 @@
 - **不做**：不在快照裡嵌入 Design System 套件做即時渲染，只放截圖。這樣檔案比較小，也不必在靜態檔案裡處理 sandbox。
 - **補救**：Workspace 記錄寫入它的 specdesk 版本。某次 release 忘了輸出時，用那個版本對舊 commit 補產出，例如 `npx specdesk@<當時版本> export snapshot --ref v1.1.0`。
 - **存取控制**：快照包含完整的規格內容，誰能看由 CI 和平台的權限決定，例如 private Pages 或受保護的 artifact。
-- **第一版不做**：向下相容的讀取、Workbench 的歷史模式、讀取工具的 `ref` 參數、release 之間的語意 diff。
+- **第一版不做**：向下相容的讀取、Workbench 的歷史模式、讀取工具的 `ref` 參數、release 之間的語意 diff（列入 [backlog](../backlog.md)）。
 
 ## 3. 正式證據〔共識，2026-11-19，D61〕
 
@@ -35,8 +35,9 @@
 - specdesk 只寫入目前格式的 Workspace；遇到舊格式的分支，先提示執行升級。
 - 這和 uiux「沒有 migration、直接重置」不同：uiux 只有自己在 dogfood，specdesk 是給團隊用的產品，schema 升級時不能讓現有的 Workspace 失效。
 
-## 5. 待討論
+## 5. 大小、API 和 CI 範本〔共識，2026-11-20，D98〕
 
-1. 快照的大小上限，以及截圖的壓縮方式（例如 WebP）。
-2. 快照的輸出指令要不要也提供成 API，讓 Workbench 可以手動下載？
-3. 快照輸出需要 Chromium 渲染證據。CI 可以直接使用官方容器映像（見 [25 部署](25-deployment.md)），要不要另外提供 CI 範本？
+- **大小**：不設硬上限。輸出時顯示檔案大小，超過門檻時警告，門檻在實作時決定。要控制大小，用 §2 的範圍參數。
+- **截圖格式**：預設 WebP，可以選 PNG。
+- **API**：輸出指令也提供成 API，和 CLI 走同一段程式碼。Workbench 的 tag 頁面可以手動下載；快照在背景產生，下載後就丟掉，specdesk 不保存（符合 §2）；渲染很吃資源，同時產生的數量有上限。
+- **CI 範本**：文件提供 GitHub Actions 和 GitLab CI 的範例設定：tag 建立時用官方映像（見 [25 部署](25-deployment.md)）執行輸出指令，再把產出存成 release asset。只提供範例，不做需要長期維護的 reusable action。

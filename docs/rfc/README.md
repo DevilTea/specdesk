@@ -19,7 +19,7 @@
 1. 先讀 [01 生命週期](01-lifecycle.md)，了解產品要帶使用者走過哪些階段、各階段之間有哪些關卡。
 2. 再讀 [02 區塊地圖](02-domain-map.md)，了解各區塊負責管理什麼、誰是權威來源。
 3. 各區塊的細節在 `domains/`，跨區塊的機制在 `cross-cutting/`。
-4. [decisions.md](decisions.md) 列出已確認的決定，[open-questions.md](open-questions.md) 列出還要討論的問題，兩份都會隨討論更新。
+4. [decisions.md](decisions.md) 列出已確認的決定，[open-questions.md](open-questions.md) 列出還要討論的問題，[backlog.md](backlog.md) 列出第一版不做、之後再考慮的項目，三份都會隨討論更新。
 
 ## 狀態標記
 
