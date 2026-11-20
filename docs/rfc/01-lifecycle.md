@@ -16,7 +16,7 @@
 ## 2. 階段劃分〔共識，2026-11-20，D109〕
 
 ```text
-0. 服務設定〔G0〕：repo 遠端和認證；完成前其他功能都不能用
+0. 專案的 G0：repo 遠端和認證；完成前這個專案的其他功能都不能用
                                                   │
                                                   ▼
 1. 想法 ──整理──► 2a. 語意規格 ◄──互相修正──► 2b. 線框草圖
@@ -57,7 +57,7 @@
 
 | 關卡 | 位置 | 條件 | 為什麼 |
 | --- | --- | --- | --- |
-| G0 | 服務啟動後 | owner 設定好 repo 遠端和認證，服務 clone 完成（D25，見 [23 Git](cross-cutting/23-git-team-server.md)）；接著完成初始化流程（D56，見 [20](cross-cutting/20-storage-identity.md)） | 所有寫入都要落在變更集、經過 merge，沒有 repo 就無法運作 |
+| G0 | 建立專案時 | 專案管理者設定好 repo 遠端和認證，服務 clone 完成（D25、D117，見 [23 Git](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md)）；接著完成初始化流程（D56，見 [20](cross-cutting/20-storage-identity.md)） | 所有寫入都要落在變更集、經過 merge，沒有 repo 就無法運作 |
 | G1（UI 模組） | 任何 `stage: formal` 的 View | 只能使用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染（D38、D52）。寫入時只產生診斷，merge 時才擋（D81） | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
 | 核准並 merge | 變更集 → 長期分支；長期分支 → 長期分支（分支合併，D83） | 由人執行，通過合併前的限制（見 [22 核准](cross-cutting/22-access-approval.md)） | 權威只來自 merge，確保人看過 Agent 寫的內容（D22） |
 | G2 | 正式交付之前 | 見下方「G2」（D84） | 交給 Developer Agent 的必須是一致、完整的規格 |

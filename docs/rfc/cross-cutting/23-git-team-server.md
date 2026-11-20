@@ -10,15 +10,15 @@
 - **Git 只是底層**〔共識，2026-11-19，D20〕：人和 Agent 都不直接操作 Git。分支、commit、同步、merge、push 都由服務執行；人透過 Workbench、Agent 透過 MCP 觸發。
 - **變更集**〔共識，2026-11-19，D21〕：變更的單位是變更集，一個變更集對應一個分支。每個變更集有自己的目標分支；第一版就支援以 release 或 hotfix 分支為目標。新變更集的預設目標由 Workspace 設定（D83）。
 - **merge 由 specdesk 執行**〔共識，2026-11-19，D22〕：不交給 GitHub／GitLab 的 PR／MR。和平台之間只剩 `git push` 和 `git fetch`，不呼叫平台 API、不用 webhook。用 audit log 和合併前的限制取代平台的審查流程（見 [22 核准](22-access-approval.md)）。這條修訂了 D12。
-- **服務設定是第一道關卡**〔共識，2026-11-19，D25〕：啟動服務後的第一步是設定 repo（遠端 URL 和認證），完成前其他功能都不能用。不論部署在本機或團隊伺服器，服務一律自己 clone 到資料目錄，不使用、也不碰開發者現有的 checkout。
+- **服務設定是第一道關卡**〔共識，2026-11-19，D25〕：啟動服務後的第一步是設定 repo（遠端 URL 和認證），完成前其他功能都不能用。不論部署在本機或團隊伺服器，服務一律自己 clone 到資料目錄，不使用、也不碰開發者現有的 checkout。2026-11-20 起 G0 改成每個專案建立時各自完成（D117，見 [29](29-platform-accounts.md) §6）。
 - **本機來源**〔共識，2026-11-19，D26〕：本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用。
-- **認證**〔共識，2026-11-19，D27〕：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App（細節見 §7）。
+- **認證**〔共識，2026-11-19，D27〕：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。2026-11-20 起認證屬於各專案，加密存在平台資料庫（D119、D120）；GitHub App 從「不做」改列 backlog（細節見 §7）。
 - **允許的目標分支**〔共識，2026-11-19，D28〕：Workspace 設定列出可以當作目標分支的分支或樣式（例如 `main`、`release/*`），變更集只能 merge 到這些分支。D83 擴充成兩種 merge 的允許方向。
 - **不預設分支模型**〔共識，2026-11-19，D83〕：見 §5.1。
 - **專用的規格 repo**〔共識，2026-11-19，D70〕：規格放在專用的 repo，不含產品程式碼。repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是其中一個資料夾，路徑在 G0 指定。specdesk 只寫入、只驗證 Workspace 資料夾。
 - **分支保護**〔共識，2026-11-19，D24〕：伺服器的 bot 帳號必須被允許 push 到目標分支，包括繞過分支保護。第一版不提供「開 PR 由平台 merge」的退回模式；所需權限寫進部署文件（見 [25 部署](25-deployment.md)）。
 
-## 2. 服務設定（G0）〔草案〕
+## 2. 專案的 G0〔草案；2026-11-20 改成專案層級，D117〕
 
 1. **流程**：
    1. 設定遠端 URL 和認證，以及 Workspace 資料夾在 repo 裡的路徑（D70，預設是 `.specdesk/`，D89）；
@@ -27,15 +27,15 @@
    4. clone 到服務的資料目錄；
    5. 檢查 repo 裡有沒有 Workspace。沒有的話，建立 Workspace 本身就是第一個變更集，同樣要核准並 merge。這時 Workspace 設定還不存在，允許的目標分支只有預設分支。repo 的預設分支只用在這一步，以及當作預設目標分支和歸檔分支的初始值（D83）。
 2. **沒辦法事先驗證的部分**：能不能繞過目標分支的保護，只有第一次 merge 時才知道。失敗時要給出明確的設定指引（見 [25 部署](25-deployment.md)）。
-3. **完成前的行為**：Workbench 只顯示設定畫面，MCP 一律回應「尚未設定」。
+3. **完成前的行為**：這個專案的 Workbench 只顯示設定畫面，MCP 一律回應「尚未設定」；平台上的其他專案不受影響。
 4. **設定的存放位置**：
 
    | 設定 | 存放位置 | 理由 |
    | --- | --- | --- |
-   | 遠端 URL、認證、bot 的 commit 身分、fetch 間隔、預設分支的覆寫 | 主機本地，`SPECDESK_HOME` | 屬於這台服務；認證是機密，Workbench 只顯示指紋，log 裡不出現 |
+   | 遠端 URL、認證、bot 的 commit 身分、fetch 間隔、預設分支的覆寫、認證的到期日 | 平台資料庫，認證加密保存（D120） | 屬於這個專案在這個平台上的連線；認證是機密，Workbench 只顯示指紋，log 裡不出現 |
    | 長期分支和允許的 merge 方向（D28、D83）、預設目標分支、歸檔分支、能否核准自己的變更（D23） | Workspace 設定，進 repo | 是團隊的政策；修改政策本身也要經過核准並 merge |
 
-5. **誰能設定**：只有 `owner`。第一個 owner 沿用 uiux 的做法，由 CLI 建立（D29，見 [22 核准](22-access-approval.md)）。
+5. **誰能設定**：有「專案管理」職責的成員（D122）。專案的建立者自動得到這個職責（D117，見 [29](29-platform-accounts.md) §6）。
 6. **fetch**：D22 不用 webhook，所以服務定期 fetch 才知道目標分支有沒有前進；merge 前也一定 fetch 一次。
 
 ## 3. 變更集〔草案〕
@@ -50,7 +50,7 @@
    - **推到哪裡**：優先推到 `refs/specdesk/change-sets/<id>`，不會出現在平台的分支列表，也不會觸發 CI。平台不接受時改用 `specdesk/<id>` 分支，部署文件說明怎麼讓 CI 略過它們。用哪一種由 G0 的寫入測試決定（§2）。
    - **時機**：寫入之後稍微延遲再 push，合併短時間內的多次寫入。變更集 merge 或放棄之後，刪掉遠端的備份。
    - **還原**：變更集的 ID、目標分支、建立者記在備份 commit 的 trailer，不另外寫中繼資料檔（D70）。新的服務完成 G0 後，列出遠端的備份，讓人選擇要還原成變更集。
-   - **開關**：屬於這台服務的營運設定，存在主機本地，預設開啟。
+   - **開關**：屬於這個專案在平台上的營運設定，存在平台資料庫，預設開啟（2026-11-20 修訂，D117）。
    - **涵蓋不到的部分**：資料庫裡進行中的留言串、名冊和 token 不在這個備份裡（見 [25 部署](25-deployment.md)）。
 
 ## 4. 同步與衝突〔草案〕
@@ -64,14 +64,14 @@
 
 ## 5. 核准並 merge〔草案〕
 
-1. 由符合條件的人在 Workbench 執行，或用帶有對應權限的個人 token 透過 API 執行（D85；權限和限制見 [22 核准](22-access-approval.md)）。
+1. 核准規則滿足後（D124），由有「merge 變更集」權限的人在 Workbench 執行，或用帶有對應權限的個人 token 透過 API 執行（D85；權限和限制見 [22 核准](22-access-approval.md)）。
 2. 步驟：
    1. fetch 目標分支；
    2. 把變更集同步到最新的目標分支，有衝突就停止；
    3. 檢查合併前的限制；
    4. squash 成一個 commit 寫進目標分支（D86）；
    5. push 到目標分支。push 被拒絕（例如同時有程式碼 PR merge 進來）時，重新 fetch，從步驟 2 再做一次。
-3. merge 產生的 commit 用 trailer 記錄核准人、變更集 ID 和參與者，作為核准的紀錄（格式見 [22 核准](22-access-approval.md)）。
+3. merge 產生的 commit 用 trailer 記錄所有核准人、執行 merge 的人、變更集 ID 和參與者，作為核准的紀錄（格式見 [22 核准](22-access-approval.md)）。
 4. **squash**〔共識，2026-11-20，D86〕：變更集內部的 commit 由服務自動產生，對人沒有意義；人審查和核准的單位是整個變更集。所以一次核准對應目標分支上的一個 commit，在平台上 revert 也只要 revert 一個普通 commit。每次寫入的細節留在服務的操作紀錄（D72）。分支合併仍然一律產生 merge commit（§5.1）。
 5. Review 歸檔的自動 merge（D74）和分支合併（§5.1）也排進同一個序列化的佇列。
 
@@ -125,9 +125,9 @@
 
    | 種類 | 做法 | 注意 |
    | --- | --- | --- |
-   | 服務產生的 SSH 金鑰（建議） | 服務產生 ed25519 金鑰對，私鑰存在 `SPECDESK_HOME`，從不離開服務；Workbench 顯示公鑰 | 金鑰輪替要人手動處理 |
-   | 匯入既有的 SSH 私鑰 | owner 在 Workbench 貼上或上傳私鑰；第一版只接受沒有 passphrase 的 key | Workbench 要明確警告：這把 key 可能能存取帳號下的所有 repo；服務被入侵時整個帳號都會暴露；想停用 specdesk 的存取，就得把其他地方用的同一把 key 一起換掉 |
-   | HTTPS token | 綁定 GitHub fine-grained token 或 GitLab project access token | 會過期；GitHub 的 PAT 綁定某個人的帳號 |
+   | 服務產生的 SSH 金鑰（建議） | 每個專案各產生一組 ed25519 金鑰對，私鑰加密後存在平台資料庫（D120），從不離開服務；Workbench 顯示公鑰 | 金鑰輪替要人手動處理 |
+   | 匯入既有的 SSH 私鑰 | 專案管理者在 Workbench 貼上或上傳私鑰；第一版只接受沒有 passphrase 的 key | Workbench 要明確警告：這把 key 可能能存取帳號下的所有 repo；服務被入侵時整個帳號都會暴露；想停用 specdesk 的存取，就得把其他地方用的同一把 key 一起換掉 |
+   | HTTPS token | 綁定 GitHub fine-grained token 或 GitLab project access token | 會過期，設定時由人填入到期日，快到期時提醒專案管理者；GitHub 的 PAT 綁定某個人的帳號 |
    | 主機的 Git 憑證（只限本機部署） | 直接使用 ssh-agent、`~/.ssh/config`、credential helper | 不用設定任何金鑰；服務跑在別人的機器或容器裡時不適用 |
 
 2. **公鑰在平台上怎麼註冊**：specdesk 不區分，由團隊決定。部署文件說明各自的取捨：
@@ -135,16 +135,46 @@
    | 註冊方式 | 權限範圍 | 和個人帳號的關係 |
    | --- | --- | --- |
    | repo 的 deploy key | 只有這個 repo | GitHub 不綁定個人帳號；GitLab 的 deploy key 屬於建立者，建立者被封鎖或移除時就失效（[GitLab Docs: Deploy keys](https://docs.gitlab.com/user/project/deploy_keys/)） |
-   | 掛在 owner 的個人帳號 | owner 能存取的所有 repo | 用 owner 的權限 push：owner 能 push 到受保護分支，specdesk 就能；owner 離開團隊時要換掉 |
+   | 掛在某個人的帳號 | 那個人能存取的所有 repo | 用那個人的權限 push：他能 push 到受保護分支，specdesk 就能；他離開團隊時要換掉 |
    | 掛在專用的機器帳號 | 機器帳號被授權的 repo | 不受成員異動影響，但要多管理一個帳號 |
 
 - 匯入有 passphrase 的 SSH 私鑰第一版不支援，列入 [backlog](../backlog.md)。
-- **不做 GitHub App**（D27）：D22 之後，specdesk 和平台之間只有 `git push` 和 `git fetch`，不呼叫平台 API，GitHub App 能提供的 API 權限用不到；它只適用 GitHub，GitLab 沒有對應的機制；還要另外註冊、安裝和保管 app 的私鑰。SSH 金鑰或 HTTPS token 已經足夠，而且兩個平台通用。
+- ~~**不做 GitHub App**（D27）~~：2026-11-20 改列 [backlog](../backlog.md)（D119）。平台集中管理很多 repo 時，一個 App 涵蓋多個 repo 確實比較方便；但 installation token 每小時要用 App 的私鑰呼叫一次 GitHub API 換發，違反「只用 git」的原則，而且 GitLab 沒有對應的機制。第一版維持 SSH 金鑰或 HTTPS token。
+- **認證失效**：fetch 或 push 因為認證失敗時，專案顯示「認證失效」，通知專案管理者，寫入暫停，直到重新設定。
 - 認證不進 repo，也不寫進 log。
 - Git author 用 bot 身分；參與的人用 trailer 標註（見 [22 核准](22-access-approval.md)）。
 
+### 7.1 各平台的授權機制〔共識，2026-11-20，D119；查證日 2026-11-20〕
+
+兩個平台通用、又能做到「只屬於一個 repo、不綁個人、能推受保護分支」的機制，只有 **SSH deploy key**：GitHub 沒有 HTTPS 的 deploy token，GitLab 的 deploy token 只有 `read_repository`，不能 push。
+
+| 平台 | 機制 | 傳輸 | 綁定個人 | 推受保護分支 | 要呼叫 API | 備註 |
+| --- | --- | --- | --- | --- | --- | --- |
+| GitHub | deploy key（write） | SSH | 否 | ruleset 可以把 deploy key 設為 bypass 對象；classic 分支保護未查證 | 否 | 一把 key 只能用在一個 repo；沒有到期日（[GitHub Docs: Deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)、[REST: rules](https://docs.github.com/en/rest/repos/rules)） |
+| GitHub | fine-grained PAT | HTTPS | 是 | 以那個人的身分 | 否 | 組織可以限制最長效期、要求核准（[GitHub Docs: PAT policy](https://docs.github.com/en/organizations/managing-programmatic-access-to-your-organization/setting-a-personal-access-token-policy-for-your-organization)） |
+| GitHub | GitHub App | HTTPS | 否 | ruleset 和 classic 的推送名單都能加入 | 是，每小時換發 | backlog（[GitHub Docs: installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)） |
+| GitLab | deploy key（write） | SSH | 有建立者，建立者被封鎖時 key 失效 | 可以加進「Allowed to push and merge」 | 否 | 文件建議由 service account 建立（[GitLab Docs: Deploy keys](https://docs.gitlab.com/user/project/deploy_keys/)） |
+| GitLab | deploy token | HTTPS | 否 | 不能 push | 否 | 不適用（[GitLab Docs: Deploy tokens](https://docs.gitlab.com/user/project/deploy_tokens/)） |
+| GitLab | project access token | HTTPS | 否（bot user） | 用 Maintainer 角色能推預設的保護分支 | 建立和輪替要；git 操作不需要 | 一定有到期日，預設上限 365 天；gitlab.com 需要 Premium 以上（[GitLab Docs: Project access tokens](https://docs.gitlab.com/user/project/settings/project_access_tokens/)） |
+
+**部署文件建議的設定**：
+
+- GitHub：specdesk 產生的 SSH 金鑰註冊成 deploy key（write），再加進 ruleset 的 bypass 名單。
+- GitLab 自架版：project access token（HTTPS，Maintainer），或由 service account 建立的 deploy key。
+- gitlab.com 的 Free 方案：由 service account 建立的 deploy key。
+- 企業網路擋 22 port 時，GitHub 可以用 `ssh.github.com:443`，gitlab.com 可以用 `altssh.gitlab.com:443`。
+
+**必須實測的項目**（第 0 階段）：
+
+1. 自訂 ref `refs/specdesk/...` 在 github.com、GHES、gitlab.com、GitLab 自架版會不會被接受（不接受時用 D87 的分支退回做法）。
+2. GitHub classic 分支保護下，deploy key 能不能 push 到受保護分支。
+3. github.com 的 ruleset 介面有沒有 deploy key 這個 bypass 選項（官方文件原始碼裡這一行只在 GHES 版本顯示；REST API 有列出 `DeployKey`）。
+4. 用 deploy key 或 token 推 tag，會不會觸發 GitHub Actions 和 GitLab CI 的 tag pipeline（兩邊文件都沒有逐字寫明）。
+5. GitLab 的 bot user 能不能個別加進受保護分支的推送名單。
+
 ## 8. GitHub／GitLab 的其他用途〔草案〕
 
+- **定位**〔共識，2026-11-20，D119〕：Git 平台只負責兩件事：規格 repo 的存放區，以及 release 快照的 CI。specdesk push tag 觸發 CI，快照由 CI 存成 Release asset（見 [28](28-release-snapshot.md) §5）。
 - `prepare_work_items` 只產生 Issue 草稿，內容是：目標、規格 ID、`contextId`、`gitCommit`、驗收摘要。不複製完整規格。
 - 建立 Issue：由人指揮自己的 Agent，用官方的 GitHub MCP 或 GitLab MCP 建立。specdesk 不呼叫平台 API。
 - 工作分配、進度、CI 仍然在平台上，specdesk 不管理。

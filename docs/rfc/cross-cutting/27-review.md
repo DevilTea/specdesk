@@ -13,6 +13,7 @@
 - **Review thread 四種狀態**：`open`、`ready`、`resolved`、`dismissed`。
   - Agent 只能把留言串標成 `ready`。
   - resolve、dismiss、接受 `ready` 只能由人執行。
+  - 〔共識，2026-11-20，D122、D125〕能執行的人：有錨點所屬分類「定案」權限的成員；另外，人開的留言串，發起人可以自己 resolve，例如問題得到解答之後。dismiss 和記錄 Decision 仍然需要「定案」權限。Agent 開的留言串不適用，Agent 只能標成 `ready`。
   - 不再有 submission 紀錄，也不再用 Evidence 擋送審。
 - ~~Decision 只存已定案的紀錄，寫在 View Spec 的 `decisions` 裡~~：2026-11-19 修訂，見 §4（D76）。
 
@@ -29,7 +30,7 @@
 
 ## 4. 儲存〔共識，2026-11-19，D73–D76〕
 
-1. **進行中的留言串存在資料庫**：`open`、`ready` 的留言串存在服務資料目錄的 SQLite（D72）。寫入頻繁、需要即時，也不會在 Git 裡製造雜訊。
+1. **進行中的留言串存在資料庫**：`open`、`ready` 的留言串存在平台資料庫（D72、D120）。寫入頻繁、需要即時，也不會在 Git 裡製造雜訊。
 2. **每則訊息記錄留言當下看到的版本**：哪個分支或變更集、哪個 commit。之後讀的人知道這則留言指的是舊的狀態還是新的狀態。
 3. **定案後歸檔進 Git**：resolve 或 dismiss 之後，留言、resolve 的結果和 Decision 一起寫成歸檔檔案。
 4. **Decision**（D76）：Decision 是 resolve 留言串時的紀錄，跟著留言串歸檔，可以錨定在任何資源上，所以語意節點也能有決策紀錄。不再寫進 View Spec 的 `decisions` 欄位，這修訂了 #491 已接受的做法。

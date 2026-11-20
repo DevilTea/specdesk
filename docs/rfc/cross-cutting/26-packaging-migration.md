@@ -18,7 +18,7 @@
 
 | 階段 | 內容 | 結束時可以做到 |
 | --- | --- | --- |
-| 0 基礎 | 從 uiux 1e82b6db 之後複製並改名（D88、D89）；儲存引擎：JSON、schemaVersion 1、UUIDv7、revision CAS、交易日誌、軟刪除（D58、D59）；服務資料目錄的 SQLite（D72）；服務設定（G0，D25）；變更集：squash、遠端備份、改目標（D21、D86、D87）；核准並 merge 和合併前的限制（D22）；分支模型和分支合併（D83）；名冊、四種角色、兩類 token（D85）；audit 和 trailer；模組啟用機制（D46、D82）；MCP 和 Workbench 的骨架；完整映像（D96） | 空的 Workspace 可以走完「寫入 → 核准 → merge → push」 |
+| 0 基礎 | 從 uiux 1e82b6db 之後複製並改名（D88、D89）；平台層：帳號、可以替換的登入介面加上本機帳號密碼、平台管理員、專案清單、專案的 G0、ENV 設定（D117、D118、D121）；資料庫同時支援 SQLite 和 PostgreSQL（D120）；職責和權限的框架、核准規則（D122、D124）；儲存引擎：JSON、schemaVersion 1、UUIDv7、revision CAS、交易日誌、軟刪除（D58、D59）；變更集：squash、遠端備份、改目標（D21、D86、D87）；merge 和合併前的限制（D22）；分支模型和分支合併（D83）；兩類 token，一個 token 屬於一個專案（D85、D123）；audit 和 trailer；模組啟用機制（D46、D82）；MCP 和 Workbench 的骨架；完整映像（D96） | 建立專案後，空的 Workspace 可以走完「寫入 → 核准 → merge → push」 |
 | 1 語意規格和共用機制 | 語意模型和批次寫入工具（D67）；Gherkin 匯出（D59、D66）；九種關聯和結構性引用、衍生索引、失效引用驗證（D95、D110）；Impact；主題（D63–D65）；Review：四種狀態、錨點、歸檔、Decision（D73–D77、D99）；範例資料（D91）；Asset；交接的核心部分、G2 框架、`readiness`（D84）；轉換 `.spec/` 起點資料；spec-tool 的測試和 fixture 當作回歸基準（D113） | spec-tool 的功能都有了，specdesk 可以管理自己的規格 |
 | 2 UI 模組 | Design System：套件格式、上傳、隔離、widget catalog、DESIGN.md、版本切換（D30、D101、D103）；Partition 和渲染情境（D51、D52）；i18n 模組（D53、D102）；View Spec、Variant 樹、root widget、導覽事件（D104–D108）；Flow；證據；G1（D81）、需求覆蓋；轉換 `.uiux/` 起點資料 | uiux 的功能都有了 |
 | 3 草圖和轉正 | 草圖 widget、草圖板；轉正和對應（D94）；轉正時阻擋還開著的草圖留言 | |
@@ -31,7 +31,7 @@
   - 主題、Review、範例資料在第 1 階段：它們屬於核心，語意節點用 `derivedFrom` 指向主題，待確認問題就是 Review thread（D63、D65）。
   - UI 模組排在草圖之前：轉正後的 View 要在 merge 時通過 G1（D81、D94）。
   - 第 3、4、5 階段互不依賴（D82），可以對調。測試案例排在最後，是因為它的步驟引用 Flow 和 API operation，那兩者先完成，測試案例才完整。
-- **隨各階段一起加入**：每個模組加上自己的交接欄位、G2 檢查和 skill 內容；第 6 階段只做正式交付和發佈。
+- **隨各階段一起加入**：每個模組加上自己的交接欄位、G2 檢查、skill 內容，以及權限的內容分類（D122）；第 6 階段只做正式交付和發佈。
 - **開工前先確認草案**：每個階段開工前，先確認相關章節裡標成〔草案〕的段落。這些段落大多已經被決定限制住，但還沒有逐段確認。
 - **schema 升級的時機**（D112）：在第一次公開發佈之前，schemaVersion 維持 1；格式改變時，重跑轉換腳本、重建 dogfood 資料，做法和 uiux 的「reset，不 migrate」相同。代價是發佈前不讓外部團隊長期使用。發佈之後依 D62，每次改 schema 都附上升級程式。
 - D22 之後不再需要 provider adapter 和開 PR。

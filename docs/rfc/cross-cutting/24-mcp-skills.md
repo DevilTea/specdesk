@@ -9,11 +9,12 @@
 | `get_implementation_context(scope, detail, cursor)` | 實作交接（見 [18 交接](../domains/18-handoff.md)） |
 | `sketch` / `update_sketch` | 草圖；`update_sketch` 接受 SourcePatch |
 | 轉正操作 | 在變更集裡就地把草圖轉成正式 View：換成所屬 Partition 的 Design System 的 widget（保留 Widget ID）、抽出 i18n key、把 `stage` 改成 `formal`，同一個交易（D63）；每個草圖 widget 可以換成一個 widget、換成一組子樹、刪除或先不指定，並可帶 Variant 和事件的對應（D94） |
-| 變更集工具 | 列出、開啟變更集，設定 session 的預設變更集，改目標分支，查看同步狀態和衝突資源；「核准並 merge」和分支合併不提供 MCP 工具，由人在 Workbench 執行，或用個人 token 透過 API 執行（D22、D83、D85） |
+| 變更集工具 | 列出、開啟變更集，設定 session 的預設變更集，改目標分支，查看同步狀態和衝突資源；核准、merge 和分支合併不提供 MCP 工具，由人在 Workbench 執行，或用個人 token 透過 API 執行（D22、D83、D85、D124） |
 | 語意節點的批次寫入工具 | 一次呼叫送出一組操作（例如建立 Feature 連同它的 Rule、搬移 Rule、調整關聯），在同一個交易裡完成；另外提供幾個聚焦的讀取工具（D67） |
 | Design System 瀏覽工具 | 讀取各 Design System 目前版本的 metadata、widget catalog、範例、tokens、主題、viewport、DESIGN.md 和實作參照，比對兩個版本的差異。specdesk 不撰寫 Design System（D33） |
 | `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42） |
-| （無） | 服務設定（G0）只在 Workbench 由 owner 執行，不提供 MCP 工具；G0 完成前所有 MCP 工具都回應「尚未設定」 |
+| （無） | 專案的 G0 只在 Workbench 由專案管理者執行，不提供 MCP 工具；G0 完成前這個專案的 MCP 工具都回應「尚未設定」（D117） |
+| 目前身分和範圍的讀取工具 | 回傳 token 的擁有者、職責、可用的權限，以及職責附帶的撰寫指引，讓 Agent 撰寫前就知道自己的邊界（D122） |
 | API 契約的寫入工具 | JSON Patch 整批原子套用，另外提供整份取代；寫入時驗證；`operationId` 透過原子改名修改（D79） |
 | 範例資料的寫入工具 | 建立、修改、軟刪除範例資料；指定 schema 時寫入驗證（D91） |
 | 測試案例的寫入工具 | 建立、修改測試案例的步驟、`verifies`、前置條件和範例資料；可以從 Scenario 或 Flow 建立（D92） |
@@ -23,6 +24,10 @@
 | `get_impact(refs \| base)` | 變更影響分析 |
 | `prepare_work_items(scope)` | Issue 草稿，不呼叫平台 |
 | 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡 |
+
+**依專案提供端點**〔共識，2026-11-20，D117、D123〕：每個專案有自己的 MCP 端點（例如 `/projects/<slug>/mcp`），token 只屬於一個專案。
+
+**依權限列出工具**〔共識，2026-11-20，D122〕：token 沒有撰寫權限的分類，不列出那個分類的寫入工具；寫入範圍外的資源時拒絕並回傳診斷。
 
 **依模組列出工具**〔共識，2026-11-19，D46〕：沒啟用的模組不列出它的工具，也省下 Agent 的 token。i18n 工具讀寫、匯出的都是字典的原始資料（D53）。
 

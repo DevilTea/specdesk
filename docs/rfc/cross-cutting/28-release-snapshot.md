@@ -41,4 +41,4 @@
 - **大小**：不設硬上限。輸出時顯示檔案大小，超過門檻時警告，門檻在實作時決定。要控制大小，用 §2 的範圍參數。
 - **截圖格式**：預設 WebP，可以選 PNG。
 - **API**：輸出指令也提供成 API，和 CLI 走同一段程式碼。Workbench 的 tag 頁面可以手動下載；快照在背景產生，下載後就丟掉，specdesk 不保存（符合 §2）；渲染很吃資源，同時產生的數量有上限。
-- **CI 範本**：文件提供 GitHub Actions 和 GitLab CI 的範例設定：tag 建立時用官方映像（見 [25 部署](25-deployment.md)）執行輸出指令，再把產出存成 release asset。只提供範例，不做需要長期維護的 reusable action。
+- **CI 範本**：文件提供 GitHub Actions 和 GitLab CI 的範例設定：tag 建立時用官方映像（見 [25 部署](25-deployment.md)）執行輸出指令，再把產出存成 release asset。不要只存成 CI artifact：GitHub Actions 的 artifact 最多保留 90 天（私有 repo 可以設到 400 天），GitLab 的 job artifact 也會過期；GitHub 的 Release asset 沒有總量和保留期限的限制，單檔要小於 2 GiB（D119，見 [23](23-git-team-server.md) §8）。只提供範例，不做需要長期維護的 reusable action。

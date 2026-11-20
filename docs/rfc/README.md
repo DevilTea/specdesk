@@ -1,6 +1,6 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-20 完成 open-questions 的所有討論（D1–D110），並依此重排實作階段、決定各章剩下小題的時機（D111–D116），未來的延後項目見 [backlog.md](backlog.md)；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照、前段流程、規格 repo、Review 儲存和 API 契約的討論更新
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-20 完成 open-questions 的所有討論（D1–D110），並依此重排實作階段、決定各章剩下小題的時機（D111–D116）；同日改成集中管理多個專案的平台，新增職責模型和可以替換的登入方式（D117–D125），未來的延後項目見 [backlog.md](backlog.md)；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照、前段流程、規格 repo、Review 儲存和 API 契約的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。
@@ -10,7 +10,7 @@
 ## 前提〔共識〕
 
 - specdesk 只提供 MCP 和 Workbench，本身不執行任何 AI Agent。每個 Agent 都是某個人擁有、由那個人指揮的 MCP client。本 RFC 裡的「Agent」都是這個意思（D18，2026-11-18）。
-- 規格放在專用的規格 repo，Workspace 是其中一個資料夾（D70，2026-11-19）。
+- 一個 specdesk 平台集中管理多個專案；每個專案對應一個專用的規格 repo，Workspace 是其中一個資料夾（D70，2026-11-19；D117，2026-11-20）。
 - 對外介面只有 MCP 和 API；Workspace 的檔案是 specdesk 的內部格式，不要求人看得懂（D54，2026-11-19）。
 - 這個 repo 的討論文件和程式碼註解都用台灣繁體中文；只有直接給 Agent 讀的 skills 用英文；識別名稱維持英文（D19，2026-11-19）。
 
@@ -61,13 +61,14 @@
 | --- | --- | --- |
 | [20-storage-identity.md](cross-cutting/20-storage-identity.md) | Workspace 配置、檔案格式、ID、儲存引擎、Asset | 部分共識 |
 | [21-relations.md](cross-cutting/21-relations.md) | 跨區塊關聯模型 | 部分共識 |
-| [22-access-approval.md](cross-cutting/22-access-approval.md) | 角色、編輯權、核准 | 部分共識 |
+| [22-access-approval.md](cross-cutting/22-access-approval.md) | 職責、權限與核准 | 部分共識 |
 | [23-git-team-server.md](cross-cutting/23-git-team-server.md) | Git、變更集與合併 | 部分共識 |
 | [24-mcp-skills.md](cross-cutting/24-mcp-skills.md) | MCP 介面與 skills | 部分共識 |
 | [25-deployment.md](cross-cutting/25-deployment.md) | Container 部署 | 部分共識 |
 | [26-packaging-migration.md](cross-cutting/26-packaging-migration.md) | 新 repo、舊套件 archive、分階段 | 部分共識 |
 | [27-review.md](cross-cutting/27-review.md) | 審查與決策紀錄（原本在 17，2026-11-19 拆出） | 部分共識 |
 | [28-release-snapshot.md](cross-cutting/28-release-snapshot.md) | Release 快照與 schema 升級 | 部分共識 |
+| [29-platform-accounts.md](cross-cutting/29-platform-accounts.md) | 平台、帳號與登入、平台設定、資料庫 | 部分共識 |
 
 ### 附錄（`research/`）
 

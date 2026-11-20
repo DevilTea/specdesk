@@ -34,14 +34,14 @@
 | D19 | 這個 repo 的討論文件和程式碼註解都用台灣繁體中文；只有直接給 Agent 讀的 skills 用英文；識別名稱維持英文 | [README](README.md) |
 | D20 | Git 只是底層：人和 Agent 都不直接操作 Git，分支、commit、同步、merge、push 都由服務執行，人透過 Workbench、Agent 透過 MCP 觸發 | [23](cross-cutting/23-git-team-server.md) |
 | D21 | 變更的單位是變更集，一個變更集對應一個分支；每個變更集有自己的目標分支（預設是預設分支），第一版就支援以 release 或 hotfix 分支為目標（預設目標改由 Workspace 設定，見 D83） | [23](cross-cutting/23-git-team-server.md) |
-| D22 | merge 由 specdesk 執行，不交給 GitHub／GitLab 的 PR／MR；和平台之間只剩 push 和 fetch；用 audit log 和合併前的限制取代平台的審查流程。修訂 D12 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D22 | merge 由 specdesk 執行，不交給 GitHub／GitLab 的 PR／MR；和平台之間只剩 push 和 fetch；用 audit log 和合併前的限制取代平台的審查流程。修訂 D12（核准和 merge 分成兩個動作，見 D124） | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D23 | 能不能核准自己的變更做成 Workspace 設定：預設允許，團隊可以改成「核准人必須不是作者」 | [22](cross-cutting/22-access-approval.md) |
 | D24 | 伺服器的 bot 帳號必須被允許 push 到目標分支（包括繞過分支保護）；第一版不提供「開 PR 由平台 merge」的退回模式，所需權限寫進部署文件 | [23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
-| D25 | 服務設定（G0）是第一道必要關卡：設定 repo 遠端和認證，完成前其他功能都不能用；不論部署在本機或團隊伺服器，服務一律自己 clone，不使用開發者現有的 checkout | [01](01-lifecycle.md)、[23](cross-cutting/23-git-team-server.md) |
+| D25 | 服務設定（G0）是第一道必要關卡：設定 repo 遠端和認證，完成前其他功能都不能用；不論部署在本機或團隊伺服器，服務一律自己 clone，不使用開發者現有的 checkout（G0 改成每個專案建立時各自完成，見 D117） | [01](01-lifecycle.md)、[23](cross-cutting/23-git-team-server.md) |
 | D26 | 本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用 | [23](cross-cutting/23-git-team-server.md) |
-| D27 | 認證：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App | [23](cross-cutting/23-git-team-server.md) |
+| D27 | 認證：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App（認證改成每個專案一份、加密存在平台資料庫；GitHub App 從「不做」改列 backlog，見 D119、D120） | [23](cross-cutting/23-git-team-server.md) |
 | D28 | 新增「允許的目標分支」設定，放在 Workspace 設定（擴充成兩種 merge 的允許方向，見 D83） | [23](cross-cutting/23-git-team-server.md) |
-| D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立 | [22](cross-cutting/22-access-approval.md) |
+| D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立（改成第一位平台管理員由 CLI 建立，見 D117） | [22](cross-cutting/22-access-approval.md) |
 | D30 | Design System 套件是單檔封裝的套件，依 specdesk 制定的 export interface 對接；在 specdesk 之外產製，第一版由人手動上傳或由 Agent 透過 MCP 上傳；服務以內容 hash 當作內部版本識別；specdesk 只使用套件並提供內容瀏覽；套件的規格和產製方式要有說明文件和對應的 skill | [13](domains/13-design-system.md) |
 | D31 | Asset 由 20 章負責，是各區塊共用的資源，不另外開區塊 | [20](cross-cutting/20-storage-identity.md) |
 | D32 | 拆開原本的 17 章：Review 和決策紀錄改成跨區塊機制（27 章），渲染證據併入 14 正式 UI 規格 | [14](domains/14-ui-spec.md)、[27](cross-cutting/27-review.md) |
@@ -68,7 +68,7 @@
 | D53 | 字典是具名資源，有內部 ID，Locale 設定在字典上；資料模型是 `Record<字典, Record<locale, Record<key, text>>>`，key 和值都是不透明的字串；View 只能引用所屬 Partition 字典裡的 key，違反時產生錯誤並列進 G2；交給 renderer 的只有那份字典；key 的引用不帶字典名稱。修訂 D43、D50 | [15](domains/15-i18n.md) |
 | D54 | Workspace 的檔案配置是 specdesk 的內部格式，不要求人看得懂；人、Agent、產品程式碼都不直接讀寫這些檔案，對外介面只有 MCP 和 API | [20](cross-cutting/20-storage-identity.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D55 | MCP 和 API 可以輸出整包資料，也可以用參數限制輸出範圍 | [24](cross-cutting/24-mcp-skills.md) |
-| D56 | 初始化流程：G0 服務設定 → Workspace 底層設定 → 啟用模組 → 定義 Partition（自動建立 `default`）→ 建立或匯入 Design System 和字典 → 指派給 Partition；G0 之後的步驟合起來是 Workspace 的第一個變更集。配置（Workspace 設定、模組、Partition 和指派）可以由 owner 在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要核准並 merge，不受 D9 限制 | [20](cross-cutting/20-storage-identity.md)、[22](cross-cutting/22-access-approval.md) |
+| D56 | 初始化流程：G0 服務設定 → Workspace 底層設定 → 啟用模組 → 定義 Partition（自動建立 `default`）→ 建立或匯入 Design System 和字典 → 指派給 Partition；G0 之後的步驟合起來是 Workspace 的第一個變更集。配置（Workspace 設定、模組、Partition 和指派）可以由 owner 在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要核准並 merge，不受 D9 限制（拆成平台和專案兩段，步驟 0 是專案的 G0，見 D117） | [20](cross-cutting/20-storage-identity.md)、[22](cross-cutting/22-access-approval.md) |
 | D57 | specdesk 自己的資源（Partition、Design System、字典、View、Flow、語意節點、測試案例等）一律用 UUIDv7 內部 ID 建立關聯，顯示名稱可以隨時修改；名稱本身就是契約的識別（i18n key、Locale 標籤、Variant 名稱、Widget ID）保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用；Design System 套件宣告的名稱靠切換版本時的影響分析處理（Variant 改用內部 ID，名稱可以自由修改，見 D108） | [20](cross-cutting/20-storage-identity.md) |
 | D58 | 刪除一律是軟刪除：保留內部 ID 和基本資料；指向已刪除資源的引用產生警告，在交接範圍內則列為 G2 的阻擋條件；已刪除的資源預設不出現在列表和交接裡，錨定在它上面的 Review 仍然看得到；可以在變更集裡復原；永久清除列為待討論（第一版不做，見 D97） | [20](cross-cutting/20-storage-identity.md)、[21](cross-cutting/21-relations.md) |
 | D59 | 所有資源（包括語意節點）都用 pretty-printed JSON 儲存；Gherkin 改成透過 API 匯出；原本 Markdown 內文的備註改成 `notes` 欄位。修訂 D5 | [11](domains/11-semantic-spec.md)、[20](cross-cutting/20-storage-identity.md) |
@@ -82,9 +82,9 @@
 | D67 | 語意節點用一個原子的批次寫入工具，加上幾個聚焦的讀取工具 | [11](domains/11-semantic-spec.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D68 | 草圖支援 Variant | [12](domains/12-wireframes.md) |
 | D69 | 語意節點的 `notes` 不屬於規格；來源用 `derivedFrom` 加上 Git 歷史，實作缺口用測試案例模組的覆蓋率表達（實作缺口改成不由 specdesk 追蹤，見 D90） | [11](domains/11-semantic-spec.md) |
-| D70 | 規格放在專用的規格 repo，不含產品程式碼；repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是 repo 裡的一個資料夾，路徑在 G0 指定、有預設名稱；specdesk 只寫入、只驗證 Workspace 資料夾，其他檔案由人用一般的 Git 流程維護 | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md) |
+| D70 | 規格放在專用的規格 repo，不含產品程式碼；repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是 repo 裡的一個資料夾，路徑在 G0 指定、有預設名稱；specdesk 只寫入、只驗證 Workspace 資料夾，其他檔案由人用一般的 Git 流程維護（docker compose 改成跟著平台部署，不放在規格 repo，見 D117） | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md) |
 | D71 | 規格 repo 有自己的 release tag，由有權限的人在 Workbench 建立，可以標註對應的產品版本；由規格 repo 的 CI 輸出快照（tag 可以建在任何長期分支上，見 D83） | [28](cross-cutting/28-release-snapshot.md) |
-| D72 | 兩層儲存：Git 放規格內容和定案的協作紀錄；服務資料目錄裡的 SQLite 不進 Git、所有變更集的 worktree 共用，只能放可以重建的資料、營運用或機密的資料，以及進行中、之後會歸檔的協作狀態；資料目錄的位置依部署而定 | [20](cross-cutting/20-storage-identity.md) |
+| D72 | 兩層儲存：Git 放規格內容和定案的協作紀錄；服務資料目錄裡的 SQLite 不進 Git、所有變更集的 worktree 共用，只能放可以重建的資料、營運用或機密的資料，以及進行中、之後會歸檔的協作狀態；資料目錄的位置依部署而定（整個平台共用一個資料庫，可以是 SQLite 或 PostgreSQL，見 D120） | [20](cross-cutting/20-storage-identity.md) |
 | D73 | 進行中的 Review 留言串（`open`、`ready`）存在資料庫；resolve 或 dismiss 之後連同 Decision 歸檔進 Git；每則訊息記錄留言當下看到的版本；錨點用內部 ID | [27](cross-cutting/27-review.md) |
 | D74 | 歸檔由服務定期自動 merge 到預設分支，這是 D22 唯一的例外：只限服務產生的歸檔變更集；只新增歸檔路徑下的檔案，不修改、不刪除；內容通過 schema 驗證；批次間隔可以在 Workspace 設定；和其他 merge 序列化；trailer 標明系統歸檔；單則訊息和每次歸檔都有大小上限（「預設分支」改成 Workspace 設定的歸檔分支，見 D83） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D75 | 歸檔前的等待時間內，留言可以修改或撤回；歸檔之後只能用一筆新的紀錄標記刪除，無法從 Git 歷史中抹除，Workbench 要讓使用者知道 | [27](cross-cutting/27-review.md) |
@@ -102,11 +102,11 @@
 
 | # | 決定 | 章節 |
 | --- | --- | --- |
-| D85 | 名冊上只有人，第一版不做服務帳號。每位成員可以替自己建立多個 token，各自命名、可以個別撤銷；權限上限是擁有者目前的權限，建立時可以再縮小，每次請求重新計算，所以擁有者被拔除權限或被移除時，token 跟著失去。token 在建立時選類型，之後不能改：Agent token 強制扣掉「不能授予 Agent token 的權限」（核准並 merge、分支合併、resolve、dismiss、接受 `ready` 等）；個人 token 可以帶擁有者的全部權限，勾選這些權限時 Workbench 警告風險，交給 Agent 使用由使用者自行承擔。這些操作在 Workbench 和 API 開放，MCP 不提供。Workspace 設定可以禁止個人 token 帶這些權限，預設允許，關掉後既有 token 上的這些權限立即失效。歸屬：Agent token 記成「某人的 Agent」，個人 token 記成「某人本人，透過某個 token」；D23 判斷作者時，兩種 token 寫的內容都算擁有者寫的 | [22](cross-cutting/22-access-approval.md) |
+| D85 | 名冊上只有人，第一版不做服務帳號。每位成員可以替自己建立多個 token，各自命名、可以個別撤銷；權限上限是擁有者目前的權限，建立時可以再縮小，每次請求重新計算，所以擁有者被拔除權限或被移除時，token 跟著失去。token 在建立時選類型，之後不能改：Agent token 強制扣掉「不能授予 Agent token 的權限」（核准並 merge、分支合併、resolve、dismiss、接受 `ready` 等）；個人 token 可以帶擁有者的全部權限，勾選這些權限時 Workbench 警告風險，交給 Agent 使用由使用者自行承擔。這些操作在 Workbench 和 API 開放，MCP 不提供。Workspace 設定可以禁止個人 token 帶這些權限，預設允許，關掉後既有 token 上的這些權限立即失效。歸屬：Agent token 記成「某人的 Agent」，個人 token 記成「某人本人，透過某個 token」；D23 判斷作者時，兩種 token 寫的內容都算擁有者寫的（token 只屬於一個專案、權限上限改成本人在該專案的職責，不能授予 Agent token 的權限改成各分類的核准和定案、merge、分支合併、建立 release tag、專案管理，見 D122、D123） | [22](cross-cutting/22-access-approval.md) |
 | D86 | 變更集 merge 時 squash 成一個 commit，一次核准對應一個 commit；每次寫入的細節留在服務的操作紀錄；分支合併仍然一律產生 merge commit（D83） | [23](cross-cutting/23-git-team-server.md) |
-| D87 | 還沒 merge 的變更集備份到遠端：優先推到 `refs/specdesk/change-sets/<id>`，平台不接受時改用 `specdesk/<id>` 分支（由 G0 的寫入測試決定）；寫入後延遲 push，merge 或放棄後刪除；變更集的 ID、目標分支、建立者記在備份 commit 的 trailer；新的服務完成 G0 後可以從備份還原；開關屬於主機本地設定，預設開啟；資料庫不在這個備份裡，部署文件另外建議備份資料目錄 | [23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
+| D87 | 還沒 merge 的變更集備份到遠端：優先推到 `refs/specdesk/change-sets/<id>`，平台不接受時改用 `specdesk/<id>` 分支（由 G0 的寫入測試決定）；寫入後延遲 push，merge 或放棄後刪除；變更集的 ID、目標分支、建立者記在備份 commit 的 trailer；新的服務完成 G0 後可以從備份還原；開關屬於主機本地設定，預設開啟；資料庫不在這個備份裡，部署文件另外建議備份資料目錄（備份開關改成專案設定，存在平台資料庫，見 D117） | [23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
 | D88 | 名稱：CLI 指令是 `specdesk`，不提供簡寫；npm 套件發佈成沒有 scope 的 `specdesk`，`@deviltea/specdesk` 先不使用；容器映像是 `ghcr.io/deviltea/specdesk`；服務的資料目錄環境變數是 `SPECDESK_HOME`，MCP server 名稱是 `specdesk` | [26](cross-cutting/26-packaging-migration.md)、[25](cross-cutting/25-deployment.md) |
-| D89 | Workspace 資料夾的預設名稱是 `.specdesk/`，G0 可以指定其他路徑；CLI 靠這個名稱找到 Workspace；規格 repo 的 docker compose 範本把服務的資料目錄命名為 `.specdesk-data/`，並加進 `.gitignore` | [20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md) |
+| D89 | Workspace 資料夾的預設名稱是 `.specdesk/`，G0 可以指定其他路徑；CLI 靠這個名稱找到 Workspace；規格 repo 的 docker compose 範本把服務的資料目錄命名為 `.specdesk-data/`，並加進 `.gitignore`（compose 範本改成跟著平台部署，見 D117） | [20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md) |
 | D90 | specdesk 在測試上只提供測試依據（要測什麼、用什麼資料測），不做執行結果匯入、測試回合、手動執行紀錄、不穩定的測試和報告格式；D84 的測試覆蓋改成測試依據覆蓋（每條 Rule 都有 Scenario 示範或測試案例驗證），是否阻擋仍由 Workspace 設定決定；D69 的實作缺口改成不由 specdesk 追蹤 | [19](domains/19-test-cases.md)、[01](01-lifecycle.md) |
 | D91 | 範例資料是核心共用資源：具名的 JSON 資料集，有內部 ID，不屬於任何 Partition；可以被 Scenario、API operation（匯出 OpenAPI 時展開成 `examples`）、View 的 Variant、測試案例引用；啟用 API 模組時可以用 OpenAPI 的 schema 驗證；不做 mock server | [19](domains/19-test-cases.md)、[02](02-domain-map.md)、[21](cross-cutting/21-relations.md) |
 | D92 | 測試案例是一串有順序的步驟，每個步驟指向 Flow 的步驟或轉場、API operation 或一段文字，加上 `verifies`、前置條件和範例資料；只引用 Scenario 和 Flow，不複製內容；由 Agent 撰寫（D9） | [19](domains/19-test-cases.md) |
@@ -134,6 +134,15 @@
 | D114 | 第一版不做，列入 backlog：證據擴充到語意規格（例如擷取 Scenario 對應的 Flow）；範例資料互相引用（第一版每份資料集各自獨立）；多語系的範例資料（第一版的範例資料不分語系） | [14](domains/14-ui-spec.md)、[19](domains/19-test-cases.md)、[backlog](backlog.md) |
 | D115 | 交易日誌和鎖放在服務的資料目錄，不放在 Workspace 裡，也不放在 `.git` 底下（由 D25、D72 推導）；沒有引用的 Asset 不自動清理，刪除走軟刪除，永久清除併入 D97 的 backlog 項目 | [20](cross-cutting/20-storage-identity.md) |
 | D116 | 剩下小題的決定時機：合併前限制的完整清單和 trailer 格式在第 0 階段開工前決定；Design System 套件的 manifest schema 在第 2 階段開工前決定，大小上限的數值在實作時決定；OpenAPI 函式庫在第 4 階段實作時決定；各階段的 Workbench 畫面在各區塊做 UI 時決定；key 層級的說明和字數上限已在 backlog | [26](cross-cutting/26-packaging-migration.md) |
+| D117 | 改成一個平台集中管理多個專案：層級只有平台和專案（中間層列入 backlog）；一個專案對應一個規格 repo 和一個 Workspace；MCP 和 API 端點依專案區分；平台角色是平台管理員和一般使用者，建立專案的權限由平台設定決定；平台管理員不自動看到專案內容，可以把自己或別人加進專案並給予「專案管理」，記進 audit log；第一位平台管理員由 CLI 建立；G0 改成每個專案建立時各自完成，建立者自動得到「專案管理」；compose 跟著平台部署；停用帳號時所有專案的成員關係、session 和 token 一起失效 | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
+| D118 | 帳號和登入方式分開：帳號有內部 ID，外部身分用「提供者加 subject」連結；session 和 token 由平台自己發；提供者分成輸入帳號密碼（本機、LDAP bind）和轉址（OIDC）兩類，可以同時啟用多種；第一版只有本機帳號密碼，管理員產生一次性設定連結、使用者自己設定密碼，argon2id，登入頻率限制；MFA、MCP 的 OAuth 授權、OIDC groups 對應、SCIM、閒置停用 token 列入 backlog | [29](cross-cutting/29-platform-accounts.md) |
+| D119 | GitHub／GitLab 只當規格 repo 的存放區和 release 快照的 CI（由 tag push 觸發，快照存成 Release asset）；憑證維持 specdesk 產生的 SSH 金鑰（建議）和 HTTPS token 兩種，每個專案一份；部署文件寫各平台建議的設定（GitHub：deploy key 加上 ruleset bypass；GitLab 自架版：project access token 或 service account 建立的 deploy key；gitlab.com Free：service account 建立的 deploy key）；HTTPS token 的到期日由人填入並提醒；認證失敗時專案顯示「認證失效」並暫停寫入；GitHub App 列入 backlog；自訂 ref、classic 分支保護、ruleset 選項、tag 觸發 CI、GitLab bot 推送名單在第 0 階段實測 | [23](cross-cutting/23-git-team-server.md)、[28](cross-cutting/28-release-snapshot.md) |
+| D120 | 資料庫第一版同時支援 SQLite 和 PostgreSQL，用環境變數選擇，預設 SQLite；只用共通的 SQL，資料庫 schema migration 在 CI 兩邊都跑；鎖由應用層管理；整個平台共用一個資料庫；Git 認證加密後存在資料庫；仍然是單一實例，高可用列入 backlog | [29](cross-cutting/29-platform-accounts.md)、[20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md) |
+| D121 | 平台設定第一版全部用環境變數：啟動和基礎設施、機密（支援 `_FILE`）、登入方式、很少變動的政策；帳號、專案、成員、職責、token 是資料，存在資料庫；Workbench 唯讀顯示目前生效的設定；在 Workbench 修改平台設定列入 backlog | [29](cross-cutting/29-platform-accounts.md) |
+| D122 | 職責取代 #491 P2 的四種固定角色：權限是「內容分類 × 動作（撰寫、核准、定案）」，加上流程類權限（merge 變更集、分支合併、建立 release tag、正式交付）和不含內容權限的「專案管理」；所有成員都能讀取、留言、resolve 自己開的留言串；職責是一組權限，每個專案自訂，成員可以同時擁有多個，實際權限是聯集；職責可以附上給 Agent 的撰寫指引；平台提供 PM、UX、前端、後端、QA、Release 負責人、專案管理範本（前端和後端都有 API 契約的撰寫權限）；每個專案至少一位專案管理；職責存在平台資料庫；第一版不做職責的範圍限制（目標分支、Partition），列入 backlog | [22](cross-cutting/22-access-approval.md)、[24](cross-cutting/24-mcp-skills.md) |
+| D123 | 一個 token 只屬於一個專案，在專案的設定頁建立；權限上限是本人在這個專案目前的職責，每次請求重新計算；Agent token 從本人的職責裡選，強制扣掉不能授予 Agent token 的權限 | [22](cross-cutting/22-access-approval.md) |
+| D124 | 核准和 merge 分成兩個動作：核准規則寫在 Workspace 設定，每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），預設每個被改到的分類需要 1 位，設成 0 就不需要；規則用職責的內部 ID 引用；D23 套用在每次核准上；核准後又寫入時，核准全部作廢；規則滿足後由有「merge 變更集」權限的人執行 merge；所有核准人寫進 trailer。修訂 D22 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D125 | 人開的留言串，發起人可以自己 resolve（例如問題得到解答之後）；dismiss 和記錄 Decision 仍然需要「定案」權限；Agent 開的留言串不適用 | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
 
 ## 既有、可以重用的決策
 

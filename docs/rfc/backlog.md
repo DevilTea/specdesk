@@ -55,12 +55,14 @@
 | 「開 PR 由平台 merge」的退回模式 | D24，[23](cross-cutting/23-git-team-server.md) §1 |
 | signed commits：用 SSH 金鑰簽 merge commit | [23](cross-cutting/23-git-team-server.md) §9 |
 | 匯入有 passphrase 的 SSH 私鑰 | D27，[23](cross-cutting/23-git-team-server.md) §7 |
+| GitHub App：用 installation token 存取 repo（原本決定不做，2026-11-20 改列 backlog） | D119，[23](cross-cutting/23-git-team-server.md) §7 |
 
 ## 7. 權限
 
 | 項目 | 來源 |
 | --- | --- |
 | 服務帳號（不屬於任何人的 token） | D85，[22](cross-cutting/22-access-approval.md) §1 |
+| 職責的範圍限制：限定目標分支或 Partition | D122，[22](cross-cutting/22-access-approval.md) §1.1 |
 | token 移交：成員離開時把 token 轉給別人 | [22](cross-cutting/22-access-approval.md) §1（D85 討論時決定） |
 
 ## 8. Release 快照
@@ -75,15 +77,26 @@
 | 項目 | 來源 |
 | --- | --- |
 | 不含 Chromium 的精簡映像（`-slim` tag） | D96，[25](cross-cutting/25-deployment.md) §3 |
+| 高可用：多個實例同時運作 | D120，[29](cross-cutting/29-platform-accounts.md) §5 |
 | 使用 `@deviltea/specdesk` 這個 scoped 套件名稱 | D88，[26](cross-cutting/26-packaging-migration.md) §4 |
 
-## 10. 已決定不做（不是 backlog）
+## 10. 平台和帳號
+
+| 項目 | 來源 |
+| --- | --- |
+| 平台和專案之間的中間層（部門、群組） | D117，[29](cross-cutting/29-platform-accounts.md) §1 |
+| MFA | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
+| MCP client 透過 MCP 的 OAuth 授權取得權限，不必手動貼 token | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
+| 依 OIDC 的 groups 自動對應專案成員；SCIM 帳號同步 | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
+| 多久沒有重新登入就停用 token | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
+| 在 Workbench 修改平台設定 | D121，[29](cross-cutting/29-platform-accounts.md) §4 |
+
+## 11. 已決定不做（不是 backlog）
 
 這些項目討論後決定不做，原因寫在來源章節。除非前提改變，否則不再列入規劃。
 
 | 項目 | 來源 |
 | --- | --- |
-| GitHub App | D27，[23](cross-cutting/23-git-team-server.md) §7 |
 | 呼叫平台 API、使用 webhook、交給平台的 PR／MR merge | D22，[23](cross-cutting/23-git-team-server.md) §1 |
 | Proposal | D63，[22](cross-cutting/22-access-approval.md) §5 |
 | 「複製元件到產品」的指令 | D39，[13](domains/13-design-system.md) |
