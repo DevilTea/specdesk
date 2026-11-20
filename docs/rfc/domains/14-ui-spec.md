@@ -154,4 +154,4 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 
 1. ~~View Spec 的哪些欄位真正屬於 UI 規格~~：見 §2.1（D103、D104）。
 2. ~~`entryConditions` 和 Scenario 的 `Given` 重疊~~：`entryConditions` 移除，權限前提改成 `realizes` 對應的 Rule（D104）。
-3. 證據要不要擴充到語意規格？例如 Scenario 對應的 Flow 擷取。
+3. ~~證據要不要擴充到語意規格~~：第一版不做，列入 [backlog](../backlog.md)（D114）。

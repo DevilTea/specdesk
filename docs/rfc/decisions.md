@@ -128,6 +128,12 @@
 | D108 | Variant 是可以繼承的樹：每個 Variant 有內部 ID、在兄弟節點間唯一的名稱（CLI 等用路徑表示）、`description`、只寫和父節點不同的狀態差異、可以繼承也可以換掉的範例資料、`capture` 旗標（要不要擷取正式證據，預設要）；實際狀態是從根節點一路合併下來的結果；根節點就是 View 的預設狀態，沒有狀態差異的節點只用來分組；只支援單一父節點。Flow、證據、Review 錨點用 ID 引用 Variant（修訂 D57）；同一個 View 裡的狀態轉換就是指向同 View 另一個 Variant 的導覽（D105）；Review 錨點可以帶 Variant ID | [14](domains/14-ui-spec.md)、[20](cross-cutting/20-storage-identity.md)、[27](cross-cutting/27-review.md) |
 | D109 | 生命週期的階段（0–6，新增 2c 其他規格）和關卡（G0、G1、核准並 merge、G2、轉正）維持現有架構，01 的文字依 D1–D108 更新 | [01](01-lifecycle.md) |
 | D110 | 引用和關聯的目標根本不存在（解析不到任何資源，屬於資料損壞）時擋 merge，也擋 G2；目標已被軟刪除時，merge 只警告，在交接範圍內才讓 G2 不通過（D58）；兩種情況都不擋寫入 | [22](cross-cutting/22-access-approval.md)、[21](cross-cutting/21-relations.md)、[20](cross-cutting/20-storage-identity.md) |
+| D111 | 實作分成七個階段：0 基礎（儲存引擎、G0、變更集、核准並 merge、分支模型、名冊和 token、模組啟用機制、MCP 和 Workbench 骨架、完整映像）；1 語意規格和共用機制（語意模型、關聯、衍生索引、Impact、主題、Review、範例資料、Asset、交接核心和 G2 框架）；2 UI 模組（Design System、Partition、i18n、View、Variant 樹、Flow、證據、G1）；3 草圖和轉正；4 API 模組；5 測試案例模組；6 交付和發佈（`prepare_work_items`、skills 發佈、release 快照、schema 升級、archive 舊套件）。3、4、5 互不依賴，可以對調；交接欄位、G2 檢查和 skill 內容隨各模組一起加入；每個階段開工前，先確認相關章節裡的〔草案〕段落 | [26](cross-cutting/26-packaging-migration.md) |
+| D112 | schema 升級機制（D62）在第 6 階段、第一次公開發佈之前完成；在那之前 schemaVersion 維持 1，格式改變時重跑轉換腳本、重建 dogfood 資料，不提供升級程式 | [26](cross-cutting/26-packaging-migration.md)、[28](cross-cutting/28-release-snapshot.md) |
+| D113 | spec-tool 的測試和 fixture 搬來當語意模型的回歸基準，在第 1 階段進行 | [26](cross-cutting/26-packaging-migration.md) |
+| D114 | 第一版不做，列入 backlog：證據擴充到語意規格（例如擷取 Scenario 對應的 Flow）；範例資料互相引用（第一版每份資料集各自獨立）；多語系的範例資料（第一版的範例資料不分語系） | [14](domains/14-ui-spec.md)、[19](domains/19-test-cases.md)、[backlog](backlog.md) |
+| D115 | 交易日誌和鎖放在服務的資料目錄，不放在 Workspace 裡，也不放在 `.git` 底下（由 D25、D72 推導）；沒有引用的 Asset 不自動清理，刪除走軟刪除，永久清除併入 D97 的 backlog 項目 | [20](cross-cutting/20-storage-identity.md) |
+| D116 | 剩下小題的決定時機：合併前限制的完整清單和 trailer 格式在第 0 階段開工前決定；Design System 套件的 manifest schema 在第 2 階段開工前決定，大小上限的數值在實作時決定；OpenAPI 函式庫在第 4 階段實作時決定；各階段的 Workbench 畫面在各區塊做 UI 時決定；key 層級的說明和字數上限已在 backlog | [26](cross-cutting/26-packaging-migration.md) |
 
 ## 既有、可以重用的決策
 

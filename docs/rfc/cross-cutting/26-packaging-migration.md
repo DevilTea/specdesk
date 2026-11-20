@@ -7,28 +7,34 @@
 - 合併成一套新工具，取代 uiux 和 spec-tool。
 - 新工具完成後，`@deviltea/uiux` 和 `@deviltea/spec-tool` 一起標註為已併入，並 archive。
 - 新 repo 是 private，內容從 uiux 複製後修改。
-- **分階段的順序**：
+- ~~**分階段的順序**~~：2026-11-20 依 D1–D110 重排，見 §2（D111）。原本的順序：
   1. 新 repo、#491 的 P2–P4；
   2. 語意模型、關聯、交接；
   3. 草圖和轉正；
   4. OpenAPI；
   5. 平台整合和 skills。
 
-## 2. 分階段（依 v3 的討論調整，待確認）
+## 2. 分階段〔共識，2026-11-20，D111、D112、D113〕
 
-| 階段 | 內容 |
-| --- | --- |
-| 0 | 建立新 repo（從 uiux 1e82b6db 之後複製）；完成 #491 P2、P3、P4；新的序列化格式和 schemaVersion 1；服務設定（G0）、變更集、核准並 merge、push（D21、D22、D25）；Dockerfile |
-| 1 | 語意模型搬入儲存引擎、語意節點的 MCP 工具、關聯、衍生索引、交接 |
-| 1.5〔新增，待討論〕 | 模組啟用機制（D46）；Design System 成為獨立區塊、Design System 套件的格式和上傳（D30）、G1 關卡；Partition（D51）；i18n 改成具名字典、拿掉 uiux 自建的 runtime（D53） |
-| 2 | 主題、草圖 widget、草圖板、原子轉正（D63、D64） |
-| 3 | OpenAPI、`invokes`／`governedBy`、API diff |
-| 4 | `prepare_work_items`、skills（npm 加上 SEP-2640）；archive 舊套件。D22 之後不再需要 provider adapter 和開 PR |
-| 5〔新增，待討論〕 | 測試案例模組（D47） |
+| 階段 | 內容 | 結束時可以做到 |
+| --- | --- | --- |
+| 0 基礎 | 從 uiux 1e82b6db 之後複製並改名（D88、D89）；儲存引擎：JSON、schemaVersion 1、UUIDv7、revision CAS、交易日誌、軟刪除（D58、D59）；服務資料目錄的 SQLite（D72）；服務設定（G0，D25）；變更集：squash、遠端備份、改目標（D21、D86、D87）；核准並 merge 和合併前的限制（D22）；分支模型和分支合併（D83）；名冊、四種角色、兩類 token（D85）；audit 和 trailer；模組啟用機制（D46、D82）；MCP 和 Workbench 的骨架；完整映像（D96） | 空的 Workspace 可以走完「寫入 → 核准 → merge → push」 |
+| 1 語意規格和共用機制 | 語意模型和批次寫入工具（D67）；Gherkin 匯出（D59、D66）；九種關聯和結構性引用、衍生索引、失效引用驗證（D95、D110）；Impact；主題（D63–D65）；Review：四種狀態、錨點、歸檔、Decision（D73–D77、D99）；範例資料（D91）；Asset；交接的核心部分、G2 框架、`readiness`（D84）；轉換 `.spec/` 起點資料；spec-tool 的測試和 fixture 當作回歸基準（D113） | spec-tool 的功能都有了，specdesk 可以管理自己的規格 |
+| 2 UI 模組 | Design System：套件格式、上傳、隔離、widget catalog、DESIGN.md、版本切換（D30、D101、D103）；Partition 和渲染情境（D51、D52）；i18n 模組（D53、D102）；View Spec、Variant 樹、root widget、導覽事件（D104–D108）；Flow；證據；G1（D81）、需求覆蓋；轉換 `.uiux/` 起點資料 | uiux 的功能都有了 |
+| 3 草圖和轉正 | 草圖 widget、草圖板；轉正和對應（D94）；轉正時阻擋還開著的草圖留言 | |
+| 4 API 模組 | OpenAPI 撰寫和驗證（D79、D80）；`invokes`／`governedBy`、API diff；範例資料展開成 `examples`、範例資料的 schema 驗證 | |
+| 5 測試案例模組 | 測試案例（D92）；`get_test_basis`、交接的 `tests[]`、`fixtures[]`（D93）；測試依據覆蓋 | |
+| 6 交付和發佈 | `prepare_work_items`；skills 發佈（npm 加上 SEP-2640）；release 快照（D60、D98）；schema 升級機制（D62、D112）；第一次公開發佈；archive uiux 和 spec-tool | |
 
-release 快照（D60）和 schema 升級機制（D62）屬於哪個階段，待討論；schema 升級機制至少要在第一次 schema 變更之前完成。
-
-Design System 和 i18n 是這次新增的議題。轉正後的 View 要在 merge 時通過 G1（D81、D94），所以 Design System 至少要排在草圖轉正之前。
+- **排序的理由**：
+  - 模組啟用機制、分支模型和 token 在第 0 階段：之後每個區塊都依模組決定開關，每次寫入都經過 token 和變更集。
+  - 主題、Review、範例資料在第 1 階段：它們屬於核心，語意節點用 `derivedFrom` 指向主題，待確認問題就是 Review thread（D63、D65）。
+  - UI 模組排在草圖之前：轉正後的 View 要在 merge 時通過 G1（D81、D94）。
+  - 第 3、4、5 階段互不依賴（D82），可以對調。測試案例排在最後，是因為它的步驟引用 Flow 和 API operation，那兩者先完成，測試案例才完整。
+- **隨各階段一起加入**：每個模組加上自己的交接欄位、G2 檢查和 skill 內容；第 6 階段只做正式交付和發佈。
+- **開工前先確認草案**：每個階段開工前，先確認相關章節裡標成〔草案〕的段落。這些段落大多已經被決定限制住，但還沒有逐段確認。
+- **schema 升級的時機**（D112）：在第一次公開發佈之前，schemaVersion 維持 1；格式改變時，重跑轉換腳本、重建 dogfood 資料，做法和 uiux 的「reset，不 migrate」相同。代價是發佈前不讓外部團隊長期使用。發佈之後依 D62，每次改 schema 都附上升級程式。
+- D22 之後不再需要 provider adapter 和開 PR。
 
 ## 3. 起點資料〔草案〕
 
@@ -40,4 +46,18 @@ View Spec 的轉換（D104，依據見 [14](../domains/14-ui-spec.md) §2.1）�
 
 1. ~~產品名稱、CLI 名稱~~：產品名稱是 specdesk（D16）。CLI 指令是 `specdesk`，npm 套件發佈成沒有 scope 的 `specdesk`，`@deviltea/specdesk` 先不使用；容器映像是 `ghcr.io/deviltea/specdesk`；環境變數 `SPECDESK_HOME`；MCP server 名稱 `specdesk`（D88）。程式碼裡的名稱在實作時才改。
 2. ~~新 repo 的建立時機~~：2026-11-18 已建立（D16、D17）。
-3. spec-tool 的測試和 fixture 要不要搬來當作語意模型的回歸基準？我建議要。
+3. ~~spec-tool 的測試和 fixture 要不要搬來當作語意模型的回歸基準~~：要，在第 1 階段進行（D113）。
+
+## 5. 各章剩下小題的決定時機〔共識，2026-11-20，D114、D115、D116〕
+
+| 項目 | 處理 |
+| --- | --- |
+| [01](../01-lifecycle.md) §5 各階段的 Workbench 畫面 | 各區塊做 UI 時決定 |
+| [13](../domains/13-design-system.md) §8 套件的 manifest schema、大小上限 | manifest 是外部產製的套件要遵守的契約，第 2 階段開工前決定；大小上限的數值在實作時決定 |
+| [14](../domains/14-ui-spec.md) §5 證據擴充到語意規格 | 第一版不做，列入 [backlog](../backlog.md)（D114） |
+| [15](../domains/15-i18n.md) §10 key 層級的說明和字數上限 | 已在 backlog |
+| [16](../domains/16-api-contract.md) §3 OpenAPI 函式庫 | 第 4 階段實作時決定 |
+| [19](../domains/19-test-cases.md) §7 範例資料互相引用、多語系的範例資料 | 第一版不做，列入 backlog（D114） |
+| [20](20-storage-identity.md) §8 沒有引用的 Asset | 不自動清理，比照 D97（D115） |
+| [20](20-storage-identity.md) §9 交易日誌和鎖的位置 | 服務的資料目錄（D115） |
+| [22](22-access-approval.md) §6 合併前限制的完整清單、trailer 格式 | trailer 會永久留在 Git 歷史裡，第 0 階段開工前決定 |

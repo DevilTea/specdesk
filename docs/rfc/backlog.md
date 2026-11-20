@@ -36,13 +36,16 @@
 | 退回草圖：把正式 View 改回 `exploration` | D94，[12](domains/12-wireframes.md) §3.1 |
 | 依 widget 事件的 payload 條件分流的轉場 | D105，[14](domains/14-ui-spec.md) §2.1 |
 | View 嵌入另一個 View（例如把全域指令面板嵌進每一頁） | D107，[14](domains/14-ui-spec.md) §2.2 |
+| 證據擴充到語意規格，例如擷取 Scenario 對應的 Flow 畫面 | D114，[14](domains/14-ui-spec.md) §5 |
 
-## 5. 儲存和模組
+## 5. 儲存、模組和範例資料
 
 | 項目 | 來源 |
 | --- | --- |
-| 永久清除已軟刪除、沒有引用的資源（保留墓碑） | D97，[20](cross-cutting/20-storage-identity.md) §4 |
+| 永久清除已軟刪除、沒有引用的資源（保留墓碑），包括沒有引用的 Asset | D97、D115，[20](cross-cutting/20-storage-identity.md) §4、§8 |
 | 清除停用模組的資料（軟刪除它的所有資源） | D82，[02](02-domain-map.md) |
+| 範例資料互相引用（例如訂單資料引用使用者資料） | D114，[19](domains/19-test-cases.md) §7 |
+| 多語系的範例資料 | D114，[19](domains/19-test-cases.md) §7 |
 
 ## 6. 變更集和 Git
 

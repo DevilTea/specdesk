@@ -1,6 +1,6 @@
 # RFC：specdesk（Unified Specification Workbench）
 
-- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-20 完成 open-questions 的所有討論（D1–D109），未來的延後項目見 [backlog.md](backlog.md)；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照、前段流程、規格 repo、Review 儲存和 API 契約的討論更新
+- 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-20 完成 open-questions 的所有討論（D1–D110），並依此重排實作階段、決定各章剩下小題的時機（D111–D116），未來的延後項目見 [backlog.md](backlog.md)；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照、前段流程、規格 repo、Review 儲存和 API 契約的討論更新
 - 狀態：**討論中**。
   - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
   - 還沒有授權實作。

@@ -23,11 +23,11 @@
 - **關聯**：
   - Flow 轉場或 View 動作 `invokes` operation（選用）；
   - Rule、Clause `governedBy` operation。
-- **排在第 3 階段**，等關聯模型穩定後再加入。
+- **排在第 4 階段**（D111），等關聯模型穩定後再加入。
 
 ## 3. 待討論
 
 1. ~~OpenAPI 文件的寫入方式~~：只透過 MCP（D79）。
-2. OpenAPI 函式庫的選型（實作階段決定）。
+2. OpenAPI 函式庫的選型：第 4 階段實作時決定（D116）。
 3. ~~其他協定要不要預留位置~~：資料模型預留 `kind` 和通用的 operation 引用，第一版只實作 OpenAPI；未來可以加入 AsyncAPI（事件）、GraphQL SDL、protobuf（gRPC）（D80）。
 4. ~~程式碼優先的外部來源~~：第一版不做，列入 [backlog](../backlog.md)（D79）。
