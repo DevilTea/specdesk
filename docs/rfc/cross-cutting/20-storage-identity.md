@@ -21,7 +21,7 @@
 ## 2. Workspace 檔案配置〔草案，內部格式〕
 
 ```text
-<規格 repo>/<workspace>/            # 路徑在 G0 指定，預設名稱待定（D70、E7）
+<規格 repo>/.specdesk/              # 預設名稱（D89）；路徑在 G0 指定（D70）
 ├── workspace.json                  # manifest、Workspace 設定、啟用的模組、Partition 和指派
 ├── semantic/
 │   ├── stories/<id>.json
@@ -115,5 +115,5 @@
 
 ## 9. 待討論
 
-1. Workspace 資料夾的預設名稱（E7）。
+1. ~~Workspace 資料夾的預設名稱~~：`.specdesk/`（D89）。理由：開頭的點延續 `.github/` 這類工具管理資料夾的慣例，降低手動修改的機率（D54）；頂層名稱留給人寫的內容（D70）；延續 uiux 的 `.uiux/`；CLI 不必指定 `--workspace` 就找得到。
 2. 交易日誌和鎖要放在 Workspace 內（uiux 現在的做法），還是 `.git` 底下？

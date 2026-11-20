@@ -67,9 +67,9 @@
 | E2 | ~~「已核准」等於進入預設分支是否足夠~~：改成由 specdesk 的 merge 表達核准（D22） | [22](cross-cutting/22-access-approval.md) |
 | E3 | ~~第一版是否只支援一個工作分支~~：改成多個變更集，各有目標分支（D21） | [23](cross-cutting/23-git-team-server.md) |
 | E4 | 要不要提供不含 Playwright 的精簡映像 | [25](cross-cutting/25-deployment.md) |
-| E5 | CLI 名稱（產品名稱已定為 specdesk） | [20](cross-cutting/20-storage-identity.md)、[26](cross-cutting/26-packaging-migration.md) |
+| E5 | ~~CLI 名稱~~：`specdesk`，npm 套件發佈成沒有 scope 的 `specdesk`（D88） | [20](cross-cutting/20-storage-identity.md)、[26](cross-cutting/26-packaging-migration.md) |
 | E6 | ~~新 repo 的建立時機~~：已在 2026-11-18 建立（D16、D17） | [26](cross-cutting/26-packaging-migration.md) |
-| E7 | Workspace 資料夾的預設名稱（路徑在 G0 指定，D70） | [20](cross-cutting/20-storage-identity.md) |
+| E7 | ~~Workspace 資料夾的預設名稱~~：`.specdesk/`（D89） | [20](cross-cutting/20-storage-identity.md) |
 | E8 | ~~Agent credential 是否綁定一位人類擁有者，權限不超過擁有者~~：名冊上只有人；token 掛在擁有者底下，權限最多等於擁有者，分成 Agent token 和個人 token（D85） | [22](cross-cutting/22-access-approval.md) |
 | E9 | ~~Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論）~~：進行中存在資料庫，定案後定期自動歸檔進 Git（D73、D74） | [27](cross-cutting/27-review.md)、[23](cross-cutting/23-git-team-server.md) |
 | E10 | ~~變更集 merge 的方式~~：squash 成一個 commit（D86）；分支合併一律產生 merge commit（D83） | [23](cross-cutting/23-git-team-server.md) |

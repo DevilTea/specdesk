@@ -100,6 +100,8 @@
 | D85 | 名冊上只有人，第一版不做服務帳號。每位成員可以替自己建立多個 token，各自命名、可以個別撤銷；權限上限是擁有者目前的權限，建立時可以再縮小，每次請求重新計算，所以擁有者被拔除權限或被移除時，token 跟著失去。token 在建立時選類型，之後不能改：Agent token 強制扣掉「不能授予 Agent token 的權限」（核准並 merge、分支合併、resolve、dismiss、接受 `ready` 等）；個人 token 可以帶擁有者的全部權限，勾選這些權限時 Workbench 警告風險，交給 Agent 使用由使用者自行承擔。這些操作在 Workbench 和 API 開放，MCP 不提供。Workspace 設定可以禁止個人 token 帶這些權限，預設允許，關掉後既有 token 上的這些權限立即失效。歸屬：Agent token 記成「某人的 Agent」，個人 token 記成「某人本人，透過某個 token」；D23 判斷作者時，兩種 token 寫的內容都算擁有者寫的 | [22](cross-cutting/22-access-approval.md) |
 | D86 | 變更集 merge 時 squash 成一個 commit，一次核准對應一個 commit；每次寫入的細節留在服務的操作紀錄；分支合併仍然一律產生 merge commit（D83） | [23](cross-cutting/23-git-team-server.md) |
 | D87 | 還沒 merge 的變更集備份到遠端：優先推到 `refs/specdesk/change-sets/<id>`，平台不接受時改用 `specdesk/<id>` 分支（由 G0 的寫入測試決定）；寫入後延遲 push，merge 或放棄後刪除；變更集的 ID、目標分支、建立者記在備份 commit 的 trailer；新的服務完成 G0 後可以從備份還原；開關屬於主機本地設定，預設開啟；資料庫不在這個備份裡，部署文件另外建議備份資料目錄 | [23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
+| D88 | 名稱：CLI 指令是 `specdesk`，不提供簡寫；npm 套件發佈成沒有 scope 的 `specdesk`，`@deviltea/specdesk` 先不使用；容器映像是 `ghcr.io/deviltea/specdesk`；服務的資料目錄環境變數是 `SPECDESK_HOME`，MCP server 名稱是 `specdesk` | [26](cross-cutting/26-packaging-migration.md)、[25](cross-cutting/25-deployment.md) |
+| D89 | Workspace 資料夾的預設名稱是 `.specdesk/`，G0 可以指定其他路徑；CLI 靠這個名稱找到 Workspace；規格 repo 的 docker compose 範本把服務的資料目錄命名為 `.specdesk-data/`，並加進 `.gitignore` | [20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md) |
 
 ## 既有、可以重用的決策
 

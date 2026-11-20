@@ -21,7 +21,7 @@
 ## 2. 服務設定（G0）〔草案〕
 
 1. **流程**：
-   1. 設定遠端 URL 和認證，以及 Workspace 資料夾在 repo 裡的路徑（D70，預設名稱見 open-questions E7）；
+   1. 設定遠端 URL 和認證，以及 Workspace 資料夾在 repo 裡的路徑（D70，預設是 `.specdesk/`，D89）；
    2. 驗證連線：`git ls-remote` 確認讀取權限；push 一個暫時的 ref（例如 `refs/specdesk/setup-check`）確認寫入權限，之後刪掉。平台會不會接受 `refs/heads/` 以外的 ref 還沒查證，不接受就改用暫時分支。這次測試的結果也決定變更集備份用哪一種 ref（D87，見 §3）；
    3. 偵測預設分支（`git ls-remote --symref <遠端> HEAD`），允許覆寫；
    4. clone 到服務的資料目錄；
@@ -32,7 +32,7 @@
 
    | 設定 | 存放位置 | 理由 |
    | --- | --- | --- |
-   | 遠端 URL、認證、bot 的 commit 身分、fetch 間隔、預設分支的覆寫 | 主機本地，`UIUX_HOME` | 屬於這台服務；認證是機密，Workbench 只顯示指紋，log 裡不出現 |
+   | 遠端 URL、認證、bot 的 commit 身分、fetch 間隔、預設分支的覆寫 | 主機本地，`SPECDESK_HOME` | 屬於這台服務；認證是機密，Workbench 只顯示指紋，log 裡不出現 |
    | 長期分支和允許的 merge 方向（D28、D83）、預設目標分支、歸檔分支、能否核准自己的變更（D23） | Workspace 設定，進 repo | 是團隊的政策；修改政策本身也要經過核准並 merge |
 
 5. **誰能設定**：只有 `owner`。第一個 owner 沿用 uiux 的做法，由 CLI 建立（D29，見 [22 核准](22-access-approval.md)）。
@@ -125,7 +125,7 @@
 
    | 種類 | 做法 | 注意 |
    | --- | --- | --- |
-   | 服務產生的 SSH 金鑰（建議） | 服務產生 ed25519 金鑰對，私鑰存在 `UIUX_HOME`，從不離開服務；Workbench 顯示公鑰 | 金鑰輪替要人手動處理 |
+   | 服務產生的 SSH 金鑰（建議） | 服務產生 ed25519 金鑰對，私鑰存在 `SPECDESK_HOME`，從不離開服務；Workbench 顯示公鑰 | 金鑰輪替要人手動處理 |
    | 匯入既有的 SSH 私鑰 | owner 在 Workbench 貼上或上傳私鑰；第一版只接受沒有 passphrase 的 key | Workbench 要明確警告：這把 key 可能能存取帳號下的所有 repo；服務被入侵時整個帳號都會暴露；想停用 specdesk 的存取，就得把其他地方用的同一把 key 一起換掉 |
    | HTTPS token | 綁定 GitHub fine-grained token 或 GitLab project access token | 會過期；GitHub 的 PAT 綁定某個人的帳號 |
    | 主機的 Git 憑證（只限本機部署） | 直接使用 ssh-agent、`~/.ssh/config`、credential helper | 不用設定任何金鑰；服務跑在別人的機器或容器裡時不適用 |

@@ -36,6 +36,6 @@ uiux dogfood 的 `.uiux/` 和工具自己的 `.spec/`，用一次性的轉換腳
 
 ## 4. 待討論
 
-1. 產品名稱、CLI 名稱。
+1. ~~產品名稱、CLI 名稱~~：產品名稱是 specdesk（D16）。CLI 指令是 `specdesk`，npm 套件發佈成沒有 scope 的 `specdesk`，`@deviltea/specdesk` 先不使用；容器映像是 `ghcr.io/deviltea/specdesk`；環境變數 `SPECDESK_HOME`；MCP server 名稱 `specdesk`（D88）。程式碼裡的名稱在實作時才改。
 2. 新 repo 的建立時機：所有區塊都討論完才建，還是第 0 階段的範圍確定就先建？
 3. spec-tool 的測試和 fixture 要不要搬來當作語意模型的回歸基準？我建議要。
