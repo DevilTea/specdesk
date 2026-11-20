@@ -24,7 +24,7 @@
   - 伺服器讀取 manifest、tokens、DESIGN.md 和範例時，絕對不執行任何上傳的程式碼，所以這些都必須是靜態檔。
   - JS、CSS 和資源檔分開放，方便以正確的 content type 從 sandbox origin 提供（見 §5）。
   - 解壓縮時要防範路徑穿越，並限制檔案大小。
-  - 產製者用熟悉的工具就能打包；未來要支援從 npm registry 直接安裝時，格式不用改。
+  - 產製者用熟悉的工具就能打包；未來要支援從 npm registry 直接安裝時，格式不用改（列入 [backlog](../backlog.md)）。
 - **export interface**〔2026-11-19，D41〕：以 uiux 的 Adapter Contract 修訂而來：依 D15 拿掉 RootShell 的 `t` Method 和 i18n 欄位綁定，加上 manifest 的 schema 和 §4 的限制。D107 之後，根節點改成 specdesk 內建的 `View` widget，套件不再提供 RootShell，只提供根層級的樣式（例如套用主題、背景）（見 [14](14-ui-spec.md) §2.2）。
 - **存放位置**〔2026-11-19，D42〕：存進 Workspace 的 `design-systems/sha256/<hash>`，隨變更集 merge。
   - 每個 Design System 記錄自己目前使用的版本 hash，載入時驗證檔案內容和 hash 相符（D52）。
@@ -42,7 +42,7 @@
 | Widget catalog：每個 widget 的 config schema、事件和 payload 型別、Method、子元素規則、哪些欄位放 i18n key、無障礙說明 | Agent 撰寫時要知道哪些 widget 和 config 合法；驗證和交接也需要。複合 widget 要為每個需要被引用的內部互動宣告事件，Flow 和導覽只能引用宣告過的事件（D105）；widget 類型共通的語意寫在這裡，不寫在各個 View（D103） |
 | widget、renderer、樣式 | widget 的實作本身 |
 | tokens、主題 | W3C DTCG 2025.10：tokens 用 Format 和 Color 模組，主題用 Resolver 模組（D40） |
-| viewport 定義 | 正式證據用哪一組由 Workspace 設定選（見 §3.4） |
+| viewport 定義 | 正式證據用哪一組由所屬 Partition 選用（D52，見 §3.4） |
 | DESIGN.md | 設計原則、版面、字體、語氣，給人和 Agent 讀的視覺規格；整套視覺系統的政策（字級下限、色彩語意、對比、觸控目標）寫在這裡，不寫在各個 View（D103） |
 | 套件自己的靜態資源：字型、圖示、圖片 | 必須包在檔案裡（見 §4） |
 | 每個 widget 的範例設定（類似 Storybook 的 stories） | 瀏覽套件時直接渲染給人看；給 Agent 學習用法；當作 G1 的自我檢查 |
@@ -63,7 +63,7 @@
 | --- | --- |
 | View、Flow、語意規格 | 產品規格，不是 Design System |
 | 產品文案的字典 | 見 [15 i18n](15-i18n.md) 和 open-questions B6 |
-| 正式證據的渲染情境（用哪個 Locale、viewport、主題） | Workspace 設定 |
+| 正式證據的渲染情境（用哪個 Locale、viewport、主題） | 所屬 Partition 選用（D52） |
 
 ### 3.4 渲染情境
 
@@ -73,7 +73,7 @@
 
 1. **完全自給自足**：不能從 CDN 或網路載入任何東西。這是 §5 sandbox 隔離的前提，也是證據能重現的前提。
 2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
-3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬 Partition 那份字典的原始 `Record<key, text>`（D53，要不要同時給預設 Locale 見 B14）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
+3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬 Partition 那份字典所有 Locale 的原始資料，加上目前的 Locale 和預設 Locale：`{ locale, defaultLocale, messages }`（D53、D102）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
 
 ## 5. 執行套件程式碼的隔離
 

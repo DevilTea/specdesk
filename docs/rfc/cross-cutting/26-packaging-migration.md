@@ -28,7 +28,7 @@
 
 release 快照（D60）和 schema 升級機制（D62）屬於哪個階段，待討論；schema 升級機制至少要在第一次 schema 變更之前完成。
 
-Design System 和 i18n 是這次新增的議題。轉正要先通過 G1，所以 Design System 至少要排在草圖轉正之前。
+Design System 和 i18n 是這次新增的議題。轉正後的 View 要在 merge 時通過 G1（D81、D94），所以 Design System 至少要排在草圖轉正之前。
 
 ## 3. 起點資料〔草案〕
 
@@ -39,5 +39,5 @@ View Spec 的轉換（D104，依據見 [14](../domains/14-ui-spec.md) §2.1）�
 ## 4. 待討論
 
 1. ~~產品名稱、CLI 名稱~~：產品名稱是 specdesk（D16）。CLI 指令是 `specdesk`，npm 套件發佈成沒有 scope 的 `specdesk`，`@deviltea/specdesk` 先不使用；容器映像是 `ghcr.io/deviltea/specdesk`；環境變數 `SPECDESK_HOME`；MCP server 名稱 `specdesk`（D88）。程式碼裡的名稱在實作時才改。
-2. 新 repo 的建立時機：所有區塊都討論完才建，還是第 0 階段的範圍確定就先建？
+2. ~~新 repo 的建立時機~~：2026-11-18 已建立（D16、D17）。
 3. spec-tool 的測試和 fixture 要不要搬來當作語意模型的回歸基準？我建議要。

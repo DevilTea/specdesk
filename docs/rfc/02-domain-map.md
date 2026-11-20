@@ -62,10 +62,10 @@ Review（跨區塊，見 27）：可以錨定在任何區塊
 | 版本歷史的儲存 | Git。分支、merge 和核准建立在 Git 上，但由 specdesk 執行（見 [23 Git](cross-cutting/23-git-team-server.md)） |
 | 工作分配、進度、CI | GitHub／GitLab |
 | 產品的實作程式碼 | 產品的 repo，由人指揮的 Developer Agent 撰寫，走平台的 PR／MR |
-| i18n 的 runtime 實作 | 〔待討論〕renderer 選用的 i18n 框架，見 [15-i18n.md](domains/15-i18n.md) |
+| i18n 的 runtime 實作 | renderer 選用的 i18n 框架（D15），見 [15-i18n.md](domains/15-i18n.md) |
 
 ## 4. 待討論
 
-- i18n 字典到底由誰管：我們，還是產品程式碼？見 [15-i18n.md](domains/15-i18n.md)。
-- viewport 和主題要從 Workspace 設定搬進 Design System 嗎？見 [13-design-system.md](domains/13-design-system.md)。
-- 想法草稿和線框草圖要不要合成同一個區塊？見 [10-ideas.md](domains/10-ideas.md)。
+- ~~i18n 字典到底由誰管~~：由 specdesk 管理（D45、D53），見 [15-i18n.md](domains/15-i18n.md)。
+- ~~viewport 和主題要從 Workspace 設定搬進 Design System 嗎~~：定義放進 Design System 套件，由各 Partition 選用（D33、D52），見 [13-design-system.md](domains/13-design-system.md)。
+- ~~想法草稿和線框草圖要不要合成同一個區塊~~：不合併（D64），見 [10-ideas.md](domains/10-ideas.md)。

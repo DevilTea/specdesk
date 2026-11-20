@@ -13,7 +13,7 @@
 
 **選配模組**（D46）：下面的階段 2b、3、4 屬於 UI 模組，沒啟用 UI 模組時就沒有這些階段，也沒有 G1。例如做 JS library 時，流程就是想法 → 語意規格（可以加上 API 契約、測試案例）→ 審查、核准並 merge → 交接。
 
-## 2. 階段劃分〔草案〕
+## 2. 階段劃分〔共識，2026-11-20，D109〕
 
 ```text
 0. 服務設定〔G0〕：repo 遠端和認證；完成前其他功能都不能用
@@ -27,8 +27,10 @@
                        │                          │
                        └──────────────► 4. 正式 UI 規格
                                                   │
+     2c. 其他規格（API 契約、字典、測試案例、範例資料）和 2a、4 並行
+                                                  │
                                                   ▼
-                              5. 審查、核准並 merge（變更集 → 目標分支）
+                              5. 審查、核准並 merge（變更集 → 長期分支）
                                                   │ 〔G2〕readiness
                                                   ▼
                               6. 交接 → 人指揮的 Developer Agent
@@ -42,15 +44,16 @@
 
 | 階段 | 產出 | 權威性 |
 | --- | --- | --- |
-| 1 想法 | 想法簡述、user story 草稿、待確認問題 | 非權威草稿 |
-| 2a 語意規格 | Story、Feature、Rule、Scenario、Contract、Clause | 權威（merge 進目標分支後） |
-| 2b 線框草圖 | 低保真草圖（`stage: exploration` 的 View 和 Flow） | 非權威 |
-| 3 Design System | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport 都包在裡面（D33），在 specdesk 之外產製後上傳 | 權威（切換 Design System 版本的變更集 merge 進目標分支後） |
-| 4 正式 UI 規格 | 正式 View、Variant、Flow，以及和語意規格的關聯 | 權威（merge 進目標分支後） |
-| 5 審查、核准並 merge | Review thread、決策紀錄、渲染證據、merge commit | 審查紀錄和證據；核准由 specdesk 的 merge 表達，記錄在 Git 歷史 |
-| 6 交接 | Implementation Context、Issue 草稿 | 衍生（不另外存權威） |
+| 1 想法 | 主題：想法簡述、user story 草稿、參考資料（D64）；待確認問題是錨定在主題上的 Review thread（D65） | 非權威草稿 |
+| 2a 語意規格 | Story、Feature、Rule、Scenario、Contract、Clause | 權威（merge 進長期分支後） |
+| 2b 線框草圖 | 低保真草圖：`stage: exploration` 的 View，以及連到它們的 Flow（Flow 沒有 `stage`，由 D94 推得） | 非權威 |
+| 2c 其他規格 | API 契約（API 模組，D79）、字典（i18n 模組，D53）、測試案例（測試案例模組，D92）、範例資料（核心，D91）；和 2a、4 並行撰寫 | 權威（merge 進長期分支後） |
+| 3 Design System | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport 都包在裡面（D33），在 specdesk 之外產製後上傳 | 權威（切換 Design System 版本的變更集 merge 進長期分支後） |
+| 4 正式 UI 規格 | 正式 View（`purpose`、`realizes`、`behaviors`、Variant 樹）和 Flow（D104、D108） | 權威（merge 進長期分支後） |
+| 5 審查、核准並 merge | Review thread、跟著留言串歸檔的 Decision、squash 後的 merge commit（D76、D86）；渲染證據是衍生資料，不進 Git（D61） | 審查紀錄；核准由 specdesk 的 merge 表達，記錄在 Git 歷史 |
+| 6 交接 | Implementation Context、測試依據（D93）、Issue 草稿 | 衍生（不另外存權威） |
 
-## 3. 關卡〔草案〕
+## 3. 關卡〔共識，2026-11-20，D109〕
 
 | 關卡 | 位置 | 條件 | 為什麼 |
 | --- | --- | --- | --- |
@@ -58,7 +61,7 @@
 | G1（UI 模組） | 任何 `stage: formal` 的 View | 只能使用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染（D38、D52）。寫入時只產生診斷，merge 時才擋（D81） | 正式 View 的 widget 必須來自 Design System。沒有它，畫出來的就只是草圖 |
 | 核准並 merge | 變更集 → 長期分支；長期分支 → 長期分支（分支合併，D83） | 由人執行，通過合併前的限制（見 [22 核准](cross-cutting/22-access-approval.md)） | 權威只來自 merge，確保人看過 Agent 寫的內容（D22） |
 | G2 | 正式交付之前 | 見下方「G2」（D84） | 交給 Developer Agent 的必須是一致、完整的規格 |
-| （轉正） | 草圖 → 正式 UI | Agent 在變更集裡執行原子轉正（D63），merge 時由人審查 | 權威只來自 merge；轉正後的 View 必須遵守 G1 |
+| （轉正） | 草圖 → 正式 UI | Agent 在變更集裡執行原子轉正（D63），只在資料完整性出問題時拒絕；merge 時由人審查，轉正的草圖上不能有開著的留言串（D94，見 [12](domains/12-wireframes.md) §3.1） | 權威只來自 merge；轉正後的 View 必須遵守 G1 |
 
 **G1 是不變式**〔共識，2026-11-19，D81〕：
 
@@ -75,9 +78,9 @@
   | 項目 | 適用的模組 |
   | --- | --- |
   | 範圍內沒有開著的阻擋性 Review | 核心 |
-  | 沒有失效的關聯，也沒有指向已軟刪除資源的關聯（D58） | 核心 |
+  | 沒有失效的關聯，也沒有指向已軟刪除資源的關聯（D58、D110） | 核心 |
   | 正式證據是最新的 | UI |
-  | 沒有違反 G1 的 View | UI |
+  | 沒有違反 G1 的 View（已 merge 的內容通常已由 D81 保證，只有繞過 specdesk 直接改檔案時才會出現，見 [23](cross-cutting/23-git-team-server.md) §4） | UI |
   | 範圍內的 Flow 只能連到正式 View（D94） | UI |
   | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 Partition 的字典裡（D49、D53） | UI 加 i18n |
   | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」。uiux 的 `dogfood:check` 已經有這項檢查 | UI |
@@ -94,5 +97,5 @@
 
 ## 5. 待討論
 
-- 「想法」和「語意規格」之間的界線：user story 草稿什麼時候算正式的 Story？見 [10-ideas.md](domains/10-ideas.md)。
+- ~~「想法」和「語意規格」之間的界線~~：Agent 在變更集裡建立 Story 節點，用 `derivedFrom` 指向主題，merge 後成為權威（D63，見 [10](domains/10-ideas.md) §4）。
 - 每個階段在 Workbench 上要有什麼畫面？這部分留到各區塊確定後再談。

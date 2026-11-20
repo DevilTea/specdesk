@@ -25,10 +25,10 @@
 ```text
 ImplementationContext
 ├── contextId, scope
-├── pinned: { gitCommit, resources[{ref, revision, digest}], designSystem }
+├── pinned: { gitCommit, resources[{ref, revision, digest}], designSystems[] }   # 範圍可能跨多個 Partition（D51、D52）
 ├── items[]: { ref, kind, title, summary, uri }        # 分頁，可選詳細程度
 ├── widgets[]: { type, capability, implementationReferences }   # 來自 Design System 套件的 widget catalog 和實作參照（D34）
-├── i18n: { dictionaryId, keys[], values }           # i18n 模組；範圍內的 key 和各 Locale 的原始值（D53、D55）
+├── i18n[]: { dictionaryId, keys[], values }         # i18n 模組；每份字典一筆，範圍內的 key 和各 Locale 的原始值（D53、D55）
 ├── apis[]: { api, operationId, uri }                 # API 模組
 ├── tests[]: { ref, steps[], verifies[], fixtures[] } # 測試案例模組（D92）
 ├── fixtures[]: { ref, name, schema?, uri }            # 範圍內引用到的範例資料（D91、D93）

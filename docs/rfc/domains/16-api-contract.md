@@ -30,4 +30,4 @@
 1. ~~OpenAPI 文件的寫入方式~~：只透過 MCP（D79）。
 2. OpenAPI 函式庫的選型（實作階段決定）。
 3. ~~其他協定要不要預留位置~~：資料模型預留 `kind` 和通用的 operation 引用，第一版只實作 OpenAPI；未來可以加入 AsyncAPI（事件）、GraphQL SDL、protobuf（gRPC）（D80）。
-4. 程式碼優先的外部來源（未來議題，open-questions D7）。
+4. ~~程式碼優先的外部來源~~：第一版不做，列入 [backlog](../backlog.md)（D79）。

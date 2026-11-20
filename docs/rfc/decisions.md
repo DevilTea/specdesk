@@ -59,7 +59,7 @@
 | D44 | 不內嵌 x18n；把它列為建議搭配的外部工具，在產品端使用 | [15](domains/15-i18n.md) |
 | D45 | 第一階段的字典只有「由 specdesk 管理」一種；外部唯讀來源（例如公司自己的字串平台）記為未來議題 | [15](domains/15-i18n.md) |
 | D46 | specdesk 分成核心和選配模組（UI、i18n、API、測試案例），在 Workspace 設定啟用；沒啟用的模組不顯示畫面、不列 MCP 工具、不進交接，相關關卡也不適用 | [02](02-domain-map.md) |
-| D47 | 新增測試案例模組（選配），先開草案章節，細節之後討論 | [19](domains/19-test-cases.md) |
+| D47 | 新增測試案例模組（選配），先開草案章節，細節之後討論（見 D90–D93） | [19](domains/19-test-cases.md) |
 | D48 | renderer 回報 i18n 框架的 missing 事件，是 export interface 的選用能力 | [15](domains/15-i18n.md)、[13](domains/13-design-system.md) |
 | D49 | 同時啟用 UI 和 i18n 模組時，正式 View 中 catalog 標示為 i18n 欄位的地方必須用 key；轉正時由 Agent 把文字抽成 key 並寫進字典 | [15](domains/15-i18n.md) |
 | D50 | ~~使用端和字典一對一，沒有共用字典；使用端由 Workspace 設定定義；每個 View 屬於一個使用端，只能引用自己使用端字典裡的 key，違反時產生錯誤並列進 G2；交給 renderer 的只有 View 所屬使用端的字典；key 的引用不帶字典名稱~~（已由 D53 修訂） | [15](domains/15-i18n.md) |
@@ -70,12 +70,12 @@
 | D55 | MCP 和 API 可以輸出整包資料，也可以用參數限制輸出範圍 | [24](cross-cutting/24-mcp-skills.md) |
 | D56 | 初始化流程：G0 服務設定 → Workspace 底層設定 → 啟用模組 → 定義 Partition（自動建立 `default`）→ 建立或匯入 Design System 和字典 → 指派給 Partition；G0 之後的步驟合起來是 Workspace 的第一個變更集。配置（Workspace 設定、模組、Partition 和指派）可以由 owner 在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要核准並 merge，不受 D9 限制 | [20](cross-cutting/20-storage-identity.md)、[22](cross-cutting/22-access-approval.md) |
 | D57 | specdesk 自己的資源（Partition、Design System、字典、View、Flow、語意節點、測試案例等）一律用 UUIDv7 內部 ID 建立關聯，顯示名稱可以隨時修改；名稱本身就是契約的識別（i18n key、Locale 標籤、Variant 名稱、Widget ID）保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用；Design System 套件宣告的名稱靠切換版本時的影響分析處理（Variant 改用內部 ID，名稱可以自由修改，見 D108） | [20](cross-cutting/20-storage-identity.md) |
-| D58 | 刪除一律是軟刪除：保留內部 ID 和基本資料；指向已刪除資源的引用產生警告，在交接範圍內則列為 G2 的阻擋條件；已刪除的資源預設不出現在列表和交接裡，錨定在它上面的 Review 仍然看得到；可以在變更集裡復原；永久清除列為待討論 | [20](cross-cutting/20-storage-identity.md)、[21](cross-cutting/21-relations.md) |
+| D58 | 刪除一律是軟刪除：保留內部 ID 和基本資料；指向已刪除資源的引用產生警告，在交接範圍內則列為 G2 的阻擋條件；已刪除的資源預設不出現在列表和交接裡，錨定在它上面的 Review 仍然看得到；可以在變更集裡復原；永久清除列為待討論（第一版不做，見 D97） | [20](cross-cutting/20-storage-identity.md)、[21](cross-cutting/21-relations.md) |
 | D59 | 所有資源（包括語意節點）都用 pretty-printed JSON 儲存；Gherkin 改成透過 API 匯出；原本 Markdown 內文的備註改成 `notes` 欄位。修訂 D5 | [11](domains/11-semantic-spec.md)、[20](cross-cutting/20-storage-identity.md) |
 | D60 | release 凍結採用靜態快照：指令對指定的 ref 輸出單檔、唯讀的 HTML（語意規格、View 結構、Flow、字典、Design System 版本資訊、已定案的 Decision、當場渲染的正式證據截圖、內嵌的瀏覽介面、機器可讀的 JSON），可以用參數限制範圍，不嵌入 Design System 套件做即時渲染；由產品的 CI pipeline 保存；Workspace 記錄寫入它的 specdesk 版本，以便補產出；第一版不做向下相容的讀取、歷史模式和 release 之間的 diff；存取控制由 CI 和平台負責（保存改由規格 repo 的 CI 執行，見 D71） | [28](cross-cutting/28-release-snapshot.md) |
 | D61 | 正式證據維持衍生資料，不進 Git；需要凍結時由快照指令當場渲染 | [28](cross-cutting/28-release-snapshot.md)、[14](domains/14-ui-spec.md) |
 | D62 | schema 升級附上單向的升級程式，不保留舊格式的讀取能力；升級本身是一個變更集，要核准並 merge，適用任何分支（包括 release 分支）；specdesk 只寫入目前格式的 Workspace | [28](cross-cutting/28-release-snapshot.md) |
-| D63 | 不使用 Proposal。草圖轉正是變更集裡的原子 MCP 操作，就地進行：換成所屬 Partition 的 Design System 的 widget（保留 Widget ID）、依 D49 抽出 i18n key、把 `stage` 改成 `formal`，在同一個交易裡完成；草圖板上沒被選中的版本軟刪除；想法轉成語意節點時，由 Agent 直接在變更集裡建立，用 `derivedFrom` 指向主題；不再限制只有人能把 `stage` 改成 `formal`，權威來自 merge。轉正的 edge case 之後整理 | [12](domains/12-wireframes.md)、[22](cross-cutting/22-access-approval.md) |
+| D63 | 不使用 Proposal。草圖轉正是變更集裡的原子 MCP 操作，就地進行：換成所屬 Partition 的 Design System 的 widget（保留 Widget ID）、依 D49 抽出 i18n key、把 `stage` 改成 `formal`，在同一個交易裡完成；草圖板上沒被選中的版本軟刪除；想法轉成語意節點時，由 Agent 直接在變更集裡建立，用 `derivedFrom` 指向主題；不再限制只有人能把 `stage` 改成 `formal`，權威來自 merge。轉正的 edge case 之後整理（見 D94） | [12](domains/12-wireframes.md)、[22](cross-cutting/22-access-approval.md) |
 | D64 | 主題是核心的獨立資源（想法簡述、user story 草稿、參考資料），不屬於任何 Partition，狀態只有進行中和已封存；草圖屬於 Partition，沒指定就屬於 `default`，轉正前可以改，轉正時使用那個 Partition 的 Design System 和字典 | [10](domains/10-ideas.md)、[12](domains/12-wireframes.md) |
 | D65 | 待確認問題用錨定在主題上的 Review thread，不另外做問題清單 | [10](domains/10-ideas.md)、[27](cross-cutting/27-review.md) |
 | D66 | Gherkin 步驟內部以 JSON 儲存，關鍵字欄位不帶語言；匯出時可以選擇關鍵字語言，預設英文；步驟文字不限語言 | [11](domains/11-semantic-spec.md) |
@@ -96,7 +96,12 @@
 | D81 | G1 是不變式：`stage: formal` 的 View 只能使用所屬 Partition 的 Design System 的 widget。變更集裡違反時寫入照樣進行，只產生診斷；merge 時必須沒有任何 G1 違反。切換 Design System 版本的變更集，要在同一個變更集裡修好受影響的正式 View 才能 merge，所以已 merge 的內容永遠符合 G1 | [01](01-lifecycle.md)、[13](domains/13-design-system.md)、[22](cross-cutting/22-access-approval.md) |
 | D82 | 模組：初始化時只啟用核心，設定精靈提供常見組合（例如「有畫面的產品」是 UI 加 i18n，「library」是核心加 API）；模組之間沒有硬性依賴，只有部分規則需要兩個模組同時啟用才適用；停用模組是一次配置變更（D56），資料保留但隱藏、唯讀、不驗證、不列 MCP 工具，指向它的關聯保留並標示「模組已停用」，不算失效的關聯，重新啟用就恢復；清除停用模組的資料第一版不做 | [02](02-domain-map.md)、[20](cross-cutting/20-storage-identity.md) |
 | D83 | specdesk 不預設分支模型。只有兩種分支：長期分支（團隊在設定裡登記的分支或樣式，內容都經過人核准）和變更集分支（服務管理）；兩種 merge：變更集 → 長期分支、長期分支 → 長期分支（分支合併）。Workspace 設定用樣式描述兩種 merge 允許的方向（擴充 D28）。分支合併由人執行，沿用核准並 merge 的權限，D23 不適用；merge 後的結果要通過全部驗證；有衝突時開合併變更集處理；一律產生 merge commit。另外：新變更集的預設目標分支由 Workspace 設定；變更集可以改目標分支；長期分支可以在 Workbench 建立，也可以在平台上建立；release tag 可以建在任何長期分支上；歸檔 merge 到 Workspace 設定的歸檔分支（預設是 repo 的預設分支），讀取已歸檔的留言一律讀歸檔分支的最新狀態 | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md)、[27](cross-cutting/27-review.md)、[28](cross-cutting/28-release-snapshot.md) |
-| D84 | G2：正式交接讀取呼叫時指定的長期分支或 tag，沒有預設值；從變更集產生的交接是預覽，標明「未核准」。檢查項目只涵蓋已啟用的模組：沒有開著的阻擋性 Review；沒有失效的關聯或指向已軟刪除資源的關聯；正式證據是最新的；沒有違反 G1 的 View；正式 View 的 i18n 欄位都用 key 而且 key 在所屬 Partition 的字典裡；需求覆蓋（每條 Rule 都有 View 實現，或標示「不需要 UI」）；測試覆蓋是否阻擋由 Workspace 設定決定（測試覆蓋改成測試依據覆蓋，見 D90）。Implementation Context 一律可以產生並附上 `readiness`，有阻擋項目時拒絕正式交付的動作（例如 `prepare_work_items`）。「不需要 UI」是 Rule 上的欄位，由 Agent 設定，merge 時由人審查 | [01](01-lifecycle.md)、[18](domains/18-handoff.md)、[11](domains/11-semantic-spec.md) |
+| D84 | G2：正式交接讀取呼叫時指定的長期分支或 tag，沒有預設值；從變更集產生的交接是預覽，標明「未核准」。檢查項目只涵蓋已啟用的模組：沒有開著的阻擋性 Review；沒有失效的關聯或指向已軟刪除資源的關聯；正式證據是最新的；沒有違反 G1 的 View；正式 View 的 i18n 欄位都用 key 而且 key 在所屬 Partition 的字典裡；需求覆蓋（每條 Rule 都有 View 實現，或標示「不需要 UI」）；測試覆蓋是否阻擋由 Workspace 設定決定（測試覆蓋改成測試依據覆蓋，見 D90）。Implementation Context 一律可以產生並附上 `readiness`，有阻擋項目時拒絕正式交付的動作（例如 `prepare_work_items`）。「不需要 UI」是 Rule 上的欄位，由 Agent 設定，merge 時由人審查（D94 新增「範圍內的 Flow 只能連到正式 View」） | [01](01-lifecycle.md)、[18](domains/18-handoff.md)、[11](domains/11-semantic-spec.md) |
+
+## 2026-11-20（owner 在 Claude Code 對話中確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
 | D85 | 名冊上只有人，第一版不做服務帳號。每位成員可以替自己建立多個 token，各自命名、可以個別撤銷；權限上限是擁有者目前的權限，建立時可以再縮小，每次請求重新計算，所以擁有者被拔除權限或被移除時，token 跟著失去。token 在建立時選類型，之後不能改：Agent token 強制扣掉「不能授予 Agent token 的權限」（核准並 merge、分支合併、resolve、dismiss、接受 `ready` 等）；個人 token 可以帶擁有者的全部權限，勾選這些權限時 Workbench 警告風險，交給 Agent 使用由使用者自行承擔。這些操作在 Workbench 和 API 開放，MCP 不提供。Workspace 設定可以禁止個人 token 帶這些權限，預設允許，關掉後既有 token 上的這些權限立即失效。歸屬：Agent token 記成「某人的 Agent」，個人 token 記成「某人本人，透過某個 token」；D23 判斷作者時，兩種 token 寫的內容都算擁有者寫的 | [22](cross-cutting/22-access-approval.md) |
 | D86 | 變更集 merge 時 squash 成一個 commit，一次核准對應一個 commit；每次寫入的細節留在服務的操作紀錄；分支合併仍然一律產生 merge commit（D83） | [23](cross-cutting/23-git-team-server.md) |
 | D87 | 還沒 merge 的變更集備份到遠端：優先推到 `refs/specdesk/change-sets/<id>`，平台不接受時改用 `specdesk/<id>` 分支（由 G0 的寫入測試決定）；寫入後延遲 push，merge 或放棄後刪除；變更集的 ID、目標分支、建立者記在備份 commit 的 trailer；新的服務完成 G0 後可以從備份還原；開關屬於主機本地設定，預設開啟；資料庫不在這個備份裡，部署文件另外建議備份資料目錄 | [23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
@@ -121,6 +126,8 @@
 | D106 | View 的切法：一個 View 是一個可以獨立到達的頁面或畫面，通常對應產品的一個路由或頂層畫面；對話框、側欄、選單、提示、局部的載入中或錯誤狀態，都屬於它們出現在其上的 View，用 Variant 表達；在很多地方出現又自成一體的畫面（例如全域的指令面板）可以是獨立的 View。這是撰寫指引，寫進 skill，不強制 | [14](domains/14-ui-spec.md) |
 | D107 | IR 的根節點固定是 specdesk 內建的 `View` widget，iframe 掛載的就是它：接收渲染情境（viewport、主題、Locale、所屬 Partition 的字典），套用 Variant 的狀態，把 widget 事件轉給 specdesk（導覽、Flow 轉場、Review 釘選位置）。切換 Variant、Locale、viewport、主題都透過訊息通道傳送，不重新載入 iframe 文件（沿用 uiux）。Design System 套件只透過 export interface 提供根層級的樣式，取代 Adapter 提供的 RootShell。View 嵌入另一個 View 列入 backlog | [14](domains/14-ui-spec.md)、[13](domains/13-design-system.md)、[backlog](backlog.md) |
 | D108 | Variant 是可以繼承的樹：每個 Variant 有內部 ID、在兄弟節點間唯一的名稱（CLI 等用路徑表示）、`description`、只寫和父節點不同的狀態差異、可以繼承也可以換掉的範例資料、`capture` 旗標（要不要擷取正式證據，預設要）；實際狀態是從根節點一路合併下來的結果；根節點就是 View 的預設狀態，沒有狀態差異的節點只用來分組；只支援單一父節點。Flow、證據、Review 錨點用 ID 引用 Variant（修訂 D57）；同一個 View 裡的狀態轉換就是指向同 View 另一個 Variant 的導覽（D105）；Review 錨點可以帶 Variant ID | [14](domains/14-ui-spec.md)、[20](cross-cutting/20-storage-identity.md)、[27](cross-cutting/27-review.md) |
+| D109 | 生命週期的階段（0–6，新增 2c 其他規格）和關卡（G0、G1、核准並 merge、G2、轉正）維持現有架構，01 的文字依 D1–D108 更新 | [01](01-lifecycle.md) |
+| D110 | 引用和關聯的目標根本不存在（解析不到任何資源，屬於資料損壞）時擋 merge，也擋 G2；目標已被軟刪除時，merge 只警告，在交接範圍內才讓 G2 不通過（D58）；兩種情況都不擋寫入 | [22](cross-cutting/22-access-approval.md)、[21](cross-cutting/21-relations.md)、[20](cross-cutting/20-storage-identity.md) |
 
 ## 既有、可以重用的決策
 

@@ -64,7 +64,7 @@
 
 ## 5. 核准並 merge〔草案〕
 
-1. 由符合條件的人在 Workbench 執行（權限和限制見 [22 核准](22-access-approval.md)）。
+1. 由符合條件的人在 Workbench 執行，或用帶有對應權限的個人 token 透過 API 執行（D85；權限和限制見 [22 核准](22-access-approval.md)）。
 2. 步驟：
    1. fetch 目標分支；
    2. 把變更集同步到最新的目標分支，有衝突就停止；
@@ -92,7 +92,7 @@
    | GitLab flow | `main` | `main` → `staging` → `production` |
 
 3. **分支合併**：
-   - 由人在 Workbench 執行，沿用「核准並 merge」的權限；分支合併沒有作者，所以 D23 不適用（見 [22 核准](22-access-approval.md)）。
+   - 由人在 Workbench 執行，或用個人 token 透過 API 執行（D85），沿用「核准並 merge」的權限；分支合併沒有作者，所以 D23 不適用（見 [22 核准](22-access-approval.md)）。
    - 合併前的限制一樣適用：merge 之後的結果要通過全部驗證（包括 G1），方向要在允許的清單內。
    - **有衝突時**，服務開一個**合併變更集**：以目的分支為基礎，併入來源分支，衝突照 §4 以資源為單位處理，解完一樣核准並 merge。
    - 一律產生 merge commit，不 squash，保留兩邊的歷史，之後再合併時不會重複出現同樣的衝突。trailer 記錄執行人和來源分支。
@@ -138,6 +138,8 @@
    | 掛在 owner 的個人帳號 | owner 能存取的所有 repo | 用 owner 的權限 push：owner 能 push 到受保護分支，specdesk 就能；owner 離開團隊時要換掉 |
    | 掛在專用的機器帳號 | 機器帳號被授權的 repo | 不受成員異動影響，但要多管理一個帳號 |
 
+- 匯入有 passphrase 的 SSH 私鑰第一版不支援，列入 [backlog](../backlog.md)。
+- **不做 GitHub App**（D27）：D22 之後，specdesk 和平台之間只有 `git push` 和 `git fetch`，不呼叫平台 API，GitHub App 能提供的 API 權限用不到；它只適用 GitHub，GitLab 沒有對應的機制；還要另外註冊、安裝和保管 app 的私鑰。SSH 金鑰或 HTTPS token 已經足夠，而且兩個平台通用。
 - 認證不進 repo，也不寫進 log。
 - Git author 用 bot 身分；參與的人用 trailer 標註（見 [22 核准](22-access-approval.md)）。
 
@@ -152,5 +154,5 @@
 1. ~~**merge 的方式**~~：變更集 squash 成一個 commit（D86，見 §5）。
 2. ~~**尚未 merge 的變更集要不要 push 到遠端備份**~~：要（D87，見 §3）。
 3. ~~**Review 留言存在哪裡**~~：進行中存在資料庫，定案後定期自動歸檔進 Git（D73、D74，見 [27 審查](27-review.md)）。
-4. **signed commits**：如果分支規則要求簽章，Git 支援用 SSH 金鑰簽章，可以拿同一把 deploy key 簽 merge commit。第一版不一定要做。
+4. ~~**signed commits**~~：第一版不做，列入 [backlog](../backlog.md)。如果分支規則要求簽章，Git 支援用 SSH 金鑰簽章，可以拿同一把 deploy key 簽 merge commit。
 5. ~~**大型 repo**~~：規格 repo 不含產品程式碼（D70），體積不是問題。

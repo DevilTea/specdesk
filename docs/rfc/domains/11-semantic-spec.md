@@ -12,7 +12,7 @@
 
 細節和證據見 [research/spec-tool.md](../research/spec-tool.md)。
 
-| 節點 | 欄位 | 存放 |
+| 節點 | 欄位 | 存放（spec-tool 現況；新格式一律是 JSON，見 D59、[20](../cross-cutting/20-storage-identity.md) §2） |
 | --- | --- | --- |
 | Story | title、actor、goal、value | 自己的檔案 |
 | Feature | title、summary | 自己的檔案；Rule 內嵌在裡面 |

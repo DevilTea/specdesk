@@ -11,6 +11,7 @@
 | 套件之後再加的內容：草圖 widget 的對應建議、版面範本、widget 使用指南、第三方授權清單 | D34，[13](domains/13-design-system.md) §3.2 |
 | 用 Git LFS 存放 Design System 套件 | D42，[13](domains/13-design-system.md) §2 |
 | 專用的預覽主機名稱，讓套件預覽跑在另一個 site | D101，[13](domains/13-design-system.md) §5 |
+| 從 npm registry 直接安裝 Design System 套件 | D41，[13](domains/13-design-system.md) §2 |
 
 ## 2. i18n
 
@@ -30,6 +31,7 @@
 
 | 項目 | 來源 |
 | --- | --- |
+| 人直接在草圖畫布上編輯（畫布產生 patch） | D9，[12](domains/12-wireframes.md) §2 |
 | 從草圖切一部分出來，變成新的正式 View | D94，[12](domains/12-wireframes.md) §3.1 |
 | 退回草圖：把正式 View 改回 `exploration` | D94，[12](domains/12-wireframes.md) §3.1 |
 | 依 widget 事件的 payload 條件分流的轉場 | D105，[14](domains/14-ui-spec.md) §2.1 |
@@ -49,13 +51,14 @@
 | 變更集疊加：主題 B 建立在尚未 merge 的主題 A 之上 | [23](cross-cutting/23-git-team-server.md) §3 |
 | 「開 PR 由平台 merge」的退回模式 | D24，[23](cross-cutting/23-git-team-server.md) §1 |
 | signed commits：用 SSH 金鑰簽 merge commit | [23](cross-cutting/23-git-team-server.md) §9 |
+| 匯入有 passphrase 的 SSH 私鑰 | D27，[23](cross-cutting/23-git-team-server.md) §7 |
 
 ## 7. 權限
 
 | 項目 | 來源 |
 | --- | --- |
 | 服務帳號（不屬於任何人的 token） | D85，[22](cross-cutting/22-access-approval.md) §1 |
-| token 移交：成員離開時把 token 轉給別人 | D85，[22](cross-cutting/22-access-approval.md) §1 |
+| token 移交：成員離開時把 token 轉給別人 | [22](cross-cutting/22-access-approval.md) §1（D85 討論時決定） |
 
 ## 8. Release 快照
 
@@ -85,3 +88,6 @@
 | 檔案形式的交接 bundle | D78，[18](domains/18-handoff.md) |
 | 測試執行管理：結果匯入、測試回合、手動執行紀錄、不穩定的測試 | D90，[19](domains/19-test-cases.md) §6 |
 | mock server | D91，[19](domains/19-test-cases.md) §4 |
+| 快照裡嵌入 Design System 套件做即時渲染 | D60，[28](cross-cutting/28-release-snapshot.md) §2 |
+| 需要長期維護的 reusable CI action（只提供範例設定） | D98，[28](cross-cutting/28-release-snapshot.md) §5 |
+| Variant 同時繼承多個父節點 | D108，[14](domains/14-ui-spec.md) §2.2 |

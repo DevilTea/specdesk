@@ -15,7 +15,7 @@
    - frame、box、text、button、input、image placeholder、list、annotation，型別加上命名空間，例如 `sketch.Box`。
    - 低保真的手繪感和灰階；不需要 Design System 套件，就能渲染。
    - config 寬鬆，備註放在 `meta`。
-2. **底層是 `stage: exploration` 的 View 和 Flow**：
+2. **底層是 `stage: exploration` 的 View（以及連到它們的 Flow；Flow 本身沒有 `stage`，可以同時連到草圖和正式 View，由 D94 推得）**：
    - 共用畫布、Widget 樹、留言 pin 和 Flow 播放器。
    - **草圖屬於 Partition**〔共識，2026-11-19，D64〕：依 D51，每個 View 都屬於一個 Partition，沒指定就屬於 `default`。轉正前可以改；轉正時使用那個 Partition 的 Design System 和字典。
    - **支援 Variant**〔共識，2026-11-19，D68〕：同一張草圖的幾種狀態，例如空狀態和錯誤狀態。底層就是 View，成本很低；Variant 用和正式 View 一樣的樹狀結構（D108）。
@@ -23,7 +23,7 @@
 3. **Agent 畫法**：
    - `sketch` 接受簡化的樹，ID 由伺服器配發，文字可以直接寫，不需要 i18n key。
    - `update_sketch` 接受 widget-core 的 SourcePatch（add、remove、replace、move、copy、test），在 `WidgetDocument` 上整批原子套用，帶 `expectedRevision`。
-   - 之後要加人工編輯時，畫布產生同樣的 patch，走同一條寫入路徑。
+   - 之後要加人工編輯時，畫布產生同樣的 patch，走同一條寫入路徑（第一版依 D9 不做，列入 [backlog](../backlog.md)）。
 4. **草圖板**：同一個主題的多張草圖並排顯示，方便比較。
 5. **回饋**：留言 pin，只有開啟和解決兩種狀態。
 6. **速度目標**：從 Agent 呼叫到人看到畫面，約 1 秒內。
