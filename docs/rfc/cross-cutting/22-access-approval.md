@@ -17,13 +17,28 @@
 
 ### 1.1 權限和職責〔共識，2026-11-20，D122〕
 
-- **權限是「分類 × 動作」**。內容分類：主題、語意規格、草圖、正式 UI（View、Variant、Flow、證據）、Design System、字典、API 契約、測試案例、範例資料、Workspace 配置（模組、Partition、Workspace 設定，包括分支政策）。每個內容分類都有三個動作：
+- **權限是「分類 × 動作」**。每個內容分類都有固定的 ID〔共識，2026-11-20，D130〕，會出現在 trailer、核准規則和權限 key 裡，屬於持久的識別名稱：
+
+  | 分類 | ID |
+  | --- | --- |
+  | 主題 | `topic` |
+  | 語意規格 | `semantic` |
+  | 草圖 | `sketch` |
+  | 正式 UI（View、Variant、Flow、證據） | `ui` |
+  | Design System | `design-system` |
+  | 字典 | `dictionary` |
+  | API 契約 | `api` |
+  | 測試案例 | `test` |
+  | 範例資料 | `fixture` |
+  | Workspace 配置（模組、Partition、Workspace 設定，包括分支政策） | `config` |
+
+  每個內容分類都有三個動作，權限 key 寫成 `<分類 ID>.<動作>`，例如 `api.write`、`api.approve`、`api.finalize`：
 
   | 動作 | 意思 | 能給 Agent token |
   | --- | --- | --- |
-  | 撰寫 | 透過 MCP 寫入這一類資源；Design System 包括上傳套件 | 能 |
-  | 核准 | 核准改到這一類資源的變更集（§2.1） | 不能 |
-  | 定案 | resolve、dismiss 錨定在這一類資源上的留言串，接受 `ready`，記錄 Decision | 不能 |
+  | 撰寫（`write`） | 透過 MCP 寫入這一類資源；Design System 包括上傳套件 | 能 |
+  | 核准（`approve`） | 核准改到這一類資源的變更集（§2.1） | 不能 |
+  | 定案（`finalize`） | resolve、dismiss 錨定在這一類資源上的留言串，接受 `ready`，記錄 Decision | 不能 |
 
 - **流程類權限**：merge 變更集、分支合併、建立 release tag，都不能給 Agent token；正式交付（`prepare_work_items`）可以。
 - **專案管理**：管理成員和職責、repo 連線和認證（專案的 G0）、專案設定、封存專案。不能給 Agent token，而且**不包含任何內容權限**，需要的話另外點亮其他職責。
@@ -74,7 +89,7 @@
 - **規格的「已核准」就是已經 merge 進長期分支**。長期分支不只一個時（例如 `main` 和 `2.0`），「已核准」以分支為單位（D83）。
 - **分支合併**〔共識，2026-11-19，D83〕：長期分支 → 長期分支的 merge（例如 release 時把 `2.0` merge 進 `main`）由有「分支合併」權限的人執行。分支合併沒有作者，所以 D23 不適用；也不套用 §2.1 的核准規則。
 - 不能授予 Agent token 的動作（§1.2）由人在 Workbench 執行，或用帶有對應權限的個人 token 透過 API 執行。**MCP 不提供這些工具**：MCP 是給 Agent 的介面，Agent 的工具清單裡不出現核准和 merge。這只能減少誤用，持有個人 token 的 Agent 仍然可以直接呼叫 API。
-- 用個人 token 執行核准或 merge 時，trailer 標明「透過 token」，查紀錄時分得出是本人在 Workbench 按的，還是 script 執行的。
+- 用個人 token 執行核准或 merge 時，trailer 標明 `via personal-token`（§4.1），查紀錄時分得出是本人在 Workbench 按的，還是 script 執行的。
 - **唯一的例外**〔共識，2026-11-19，D74〕：服務產生、只新增 Review 歸檔檔案的變更集，由服務定期自動 merge，不套用核准規則（見 [27 審查](27-review.md) §4）。
 
 ### 2.1 核准規則〔共識，2026-11-20，D124〕
@@ -90,21 +105,80 @@
 - **核准之後變更集又被寫入**，已經給出的核准全部作廢，要重新核准。
 - **紀錄**：進行中的核准存在資料庫；merge 時，所有核准人寫進 commit 的 trailer（§4）。
 
-## 3. 合併前的限制〔草案〕
+## 3. 合併前的限制〔共識，2026-11-20，D127〕
 
-1. 執行的人有「merge 變更集」權限，而且 §2.1 的核准規則都已滿足（D124）。
-2. 驗證全部通過，包括 G1 的不變式（D81），以及沒有目標根本不存在的引用或關聯（D110）。指向已軟刪除資源的引用只警告，不擋 merge（D58、D110）。
-3. 範圍內沒有開著的阻擋性 Review；這個變更集轉正的草圖，上面也不能有開著的留言串（D94）。
-4. merge 的方向在 Workspace 設定允許的清單內（D28、D83）。
-5. 變更集已經同步到目標分支的最新狀態，沒有未解決的衝突。
-6. 變更集只改到 Workspace 資料夾（D70，見 [23 Git](23-git-team-server.md)）。
+| 檢查 | 變更集 → 長期分支 | 分支合併 | 合併變更集（分支合併的解衝突） | 系統歸檔（D74） |
+| --- | --- | --- | --- | --- |
+| 執行的人有權限 | merge 變更集 | 分支合併 | merge 變更集 | 服務自己執行 |
+| 核准規則（§2.1） | 要 | 不適用，內容在來源分支已經核准 | 只看解衝突時重新撰寫的資源 | 不適用 |
+| 核准之後沒有新的寫入 | 要 | — | 要 | — |
+| merge 的方向在允許清單內（D28、D83） | 要 | 要 | 要 | 只能是歸檔分支 |
+| 已同步到目標分支最新狀態，沒有未解決的衝突 | 要 | 有衝突時改開合併變更集 | 要 | 要 |
+| **merge 之後的結果**通過全部驗證：schema、圖完整性、G1（D81）、沒有目標不存在的引用（D110） | 要 | 要 | 要 | 只驗證歸檔檔案的 schema |
+| 指向已軟刪除資源的引用（D58、D110） | 只警告 | 只警告 | 只警告 | — |
+| 沒有開著的阻擋性留言串（D126，見 [27](27-review.md) §3） | 要 | 不適用 | 要 | 不適用 |
+| 只改到 Workspace 資料夾（D70） | 要 | 要 | 要 | 只新增歸檔路徑下的檔案 |
+| 變更集不是空的 | 要 | — | — | 沒有內容就跳過 |
+| 專案狀態正常：G0 已完成、認證沒有失效（D117、D119） | 要 | 要 | 要 | 要 |
+| 目標分支的 Workspace 是目前的 schema 版本（D62） | 要，否則先升級 | 兩邊都要 | 要 | 要 |
 
-## 4. audit log〔草案〕
+- 同一個目標分支上的 merge 一律排隊執行。
+- 每一項沒通過的檢查都回傳診斷碼；Workbench 用清單顯示還沒達成的項目。
+
+## 4. audit log〔共識，2026-11-20，D128〕
 
 分兩層：
 
-- **核准紀錄放在 Git 裡**：每次 merge 的 commit 用 trailer 記錄所有核准人、執行 merge 的人、變更集 ID 和參與者（D124）。Agent token 記成「某人的 Agent」，個人 token 記成「某人本人，透過某個 token」（D85）。變更集 squash 成一個 commit，trailer 和內容在同一個 commit（D86）。Git 歷史不容易竄改，而且會跟著 repo 走，適合當核准紀錄。
+- **核准紀錄放在 Git 裡**：merge 產生的 commit 用 trailer 記錄寫入的人、核准的人、執行 merge 的人和變更集 ID，格式見 §4.1。變更集 squash 成一個 commit，trailer 和內容在同一個 commit（D86）。Git 歷史不容易竄改，而且會跟著 repo 走，適合當核准紀錄。
 - **操作紀錄放在服務端**：同步、衝突、退回、放棄變更集、核准和核准作廢、成員和職責的變更等不產生 commit 的事件，記在平台資料庫（D72、D120）。
+
+### 4.1 trailer 格式〔共識，2026-11-20，D128、D129〕
+
+trailer 是 commit message 最後一段的 `Key: value` 行，會永久留在 Git 歷史裡，所以帶格式版本，key 統一加上 `Specdesk-` 前綴。
+
+變更集 merge 後的 squash commit：
+
+```text
+新增訂單退款流程
+
+（變更集的說明，可以省略）
+
+Specdesk-Format: 1
+Specdesk-Kind: change-set
+Specdesk-Change-Set: 0193a1b2-…
+Specdesk-Target: main
+Specdesk-Author: 王小明 <account:0192…> via agent-token:0193…
+Specdesk-Author: 陳大華 <account:0192…> via agent-token:0193…
+Specdesk-Approved-By: 林小美 <account:0192…> for api,ui
+Specdesk-Approved-By: 張志強 <account:0192…> for semantic
+Specdesk-Merged-By: 林小美 <account:0192…>
+```
+
+分支合併：
+
+```text
+Merge branch '2.0' into main
+
+Specdesk-Format: 1
+Specdesk-Kind: branch-merge
+Specdesk-Source: 2.0
+Specdesk-Target: main
+Specdesk-Merged-By: 林小美 <account:0192…>
+```
+
+- **`Specdesk-Kind`**：
+  - `change-set`、`branch-merge`；
+  - `merge-change-set`：另外帶 `Change-Set` 和 `Approved-By`；
+  - `archive`：系統歸檔（D74），沒有人的欄位；
+  - `change-set-backup`：變更集的遠端備份（D87），帶 `Change-Set`、`Target`、`Created-By`。
+- **身分**（D129）：寫成「顯示名稱 `<account:內部 ID>`」。透過 token 時加上 `via agent-token:ID` 或 `via personal-token:ID`；在 Workbench 登入操作時不加（D85）。
+  - 寫顯示名稱，查 Git 歷史時看得懂，離開平台也看得懂。代價是名稱會永久留在歷史裡，和 D75 一樣無法抹除。
+  - 不寫 email；不寫 token 名稱，因為名稱可以改，也可能透露用途。
+- **`Approved-By … for`**：這次核准算進哪些分類（分類 ID 見 §1.1），查核准規則時對得起來。
+- **`Author`**：所有寫入過這個變更集的人；同一個人透過同一種管道只列一次。D23 判斷作者時，token 寫的內容算擁有者寫的。
+- 留言的人不寫進 trailer，已經記在 Review 的歸檔裡。
+- **commit 標題**是變更集的標題：開變更集時必填，merge 前可以修改；說明可以省略。
+- **Git 的 author 和 committer** 維持各專案在 G0 設定的 bot 身分（D27）。trailer 只由 specdesk 寫入；名稱裡的換行和 `<`、`>` 會被清掉。
 
 ## 5. 不使用 Proposal〔共識，2026-11-19，D63〕
 
@@ -119,4 +193,4 @@
 ## 6. 待討論
 
 1. ~~**Agent credential 綁定擁有者**~~：名冊上只有人，token 權限最多等於擁有者（D85，見 §1）。
-2. 合併前限制的完整清單和 trailer 的格式：第 0 階段開工前決定（D116）。trailer 會永久留在 Git 歷史裡，屬於持久格式。
+2. ~~合併前限制的完整清單和 trailer 的格式~~：見 §3、§4.1（D127、D128、D129）。

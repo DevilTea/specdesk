@@ -60,4 +60,4 @@ View Spec 的轉換（D104，依據見 [14](../domains/14-ui-spec.md) §2.1）�
 | [19](../domains/19-test-cases.md) §7 範例資料互相引用、多語系的範例資料 | 第一版不做，列入 backlog（D114） |
 | [20](20-storage-identity.md) §8 沒有引用的 Asset | 不自動清理，比照 D97（D115） |
 | [20](20-storage-identity.md) §9 交易日誌和鎖的位置 | 服務的資料目錄（D115） |
-| [22](22-access-approval.md) §6 合併前限制的完整清單、trailer 格式 | trailer 會永久留在 Git 歷史裡，第 0 階段開工前決定 |
+| [22](22-access-approval.md) §6 合併前限制的完整清單、trailer 格式 | 已決定（D127–D130） |
