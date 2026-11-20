@@ -106,6 +106,7 @@
 | D91 | 範例資料是核心共用資源：具名的 JSON 資料集，有內部 ID，不屬於任何 Partition；可以被 Scenario、API operation（匯出 OpenAPI 時展開成 `examples`）、View 的 Variant、測試案例引用；啟用 API 模組時可以用 OpenAPI 的 schema 驗證；不做 mock server | [19](domains/19-test-cases.md)、[02](02-domain-map.md)、[21](cross-cutting/21-relations.md) |
 | D92 | 測試案例是一串有順序的步驟，每個步驟指向 Flow 的步驟或轉場、API operation 或一段文字，加上 `verifies`、前置條件和範例資料；只引用 Scenario 和 Flow，不複製內容；由 Agent 撰寫（D9） | [19](domains/19-test-cases.md) |
 | D93 | 測試依據沿用 Implementation Context 交付（`tests[]`、新增 `fixtures[]`），另外提供 MCP 工具 `get_test_basis(scope)` | [19](domains/19-test-cases.md)、[18](domains/18-handoff.md)、[24](cross-cutting/24-mcp-skills.md) |
+| D94 | 草圖轉正的邊界情況：轉正操作只在資料完整性出問題時拒絕，不完整的部分只產生診斷、由 merge 時的 G1 擋下（沿用 D81）；每個草圖 widget 可以換成一個 widget（保留 ID）、換成一組子樹（根節點保留 ID）、刪除，或先不指定；Variant 的覆寫和轉場的事件對應在同一次呼叫裡提供；G2 新增「範圍內的 Flow 只能連到正式 View」；被刪除的 widget 上的留言串保留，錨點顯示「widget 已移除」；變更集轉正了某張草圖時，那張草圖上還開著的留言串擋 merge（只修改草圖不擋）；抽出的 key 已存在且文字不同時拒絕整個操作，文字相同時重用；Partition 沒有指定 Design System 時拒絕；從草圖切一部分變成新 View、退回草圖，第一版不做 | [12](domains/12-wireframes.md)、[01](01-lifecycle.md)、[27](cross-cutting/27-review.md) |
 
 ## 既有、可以重用的決策
 

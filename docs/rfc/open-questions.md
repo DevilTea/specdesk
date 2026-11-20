@@ -45,7 +45,7 @@
 | C3 | ~~Gherkin 要不要支援中文關鍵字~~：內部不帶語言，匯出時選擇（D66） | [11](domains/11-semantic-spec.md) |
 | C4 | ~~語意節點撰寫工具的粒度~~：批次寫入工具加上聚焦的讀取工具（D67） | [11](domains/11-semantic-spec.md) |
 | C5 | ~~草圖要不要支援 Variant（建議要）~~：支援（D68） | [12](domains/12-wireframes.md) |
-| C6 | 草圖轉正的 edge case：找不到對應 widget、部分轉正、Variant 和 Flow 一起轉正、被換掉的 widget 上的留言、抽出的 key 衝突、Partition 沒有可用的 Design System、並行修改 | [12](domains/12-wireframes.md) |
+| C6 | ~~草圖轉正的 edge case~~（D94）：找不到對應 widget、部分轉正、Variant 和 Flow 一起轉正、被換掉的 widget 上的留言、抽出的 key 衝突、Partition 沒有可用的 Design System、並行修改 | [12](domains/12-wireframes.md) |
 
 ## D. 正式規格、審查、交接、API
 

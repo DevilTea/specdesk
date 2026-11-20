@@ -40,13 +40,36 @@
 - 權威來自 merge：merge 時由人審查轉正的結果（D22）。
 - 轉正後的 View 必須遵守 G1 的不變式：只能使用所屬 Partition 的 Design System 的 widget（見 [13 Design System](13-design-system.md)）。
 
+### 3.1 邊界情況〔共識，2026-11-20，D94〕
+
+**原則**：沿用 D81。轉正操作只在資料完整性出問題時拒絕；轉正得不完整（例如還留著草圖 widget）只產生診斷，merge 時由 G1 擋下。
+
+**輸入**：Agent 替每個草圖 widget 指定一種處理方式：
+
+| 處理 | Widget ID | 用途 |
+| --- | --- | --- |
+| 換成一個 Design System widget | 保留 | 最常見的情況 |
+| 換成一組 Design System widget（子樹） | 根節點保留原 ID，子節點配新 ID | 一個草圖方塊對應到好幾個元件 |
+| 刪除 | 消失 | 草圖上的註記、佔位 |
+| 不指定 | 保留，仍然是草圖 widget | 產生 G1 診斷，merge 前要處理 |
+
+**各種情況**：
+
+| 情況 | 處理方式 |
+| --- | --- |
+| Design System 裡找不到對應的 widget | 先不指定，保留為草圖 widget，產生 G1 診斷。這代表 Design System 有缺口：在同一個變更集上傳新版本補上，或改設計。Agent 可以在那個 widget 上開 Review thread 說明缺口 |
+| 只想轉正一部分 | 變更集裡可以分好幾步轉正，中間狀態允許暫時違反 G1，merge 時整個 View 都要轉完。從草圖切一部分變成新的正式 View，第一版不做；需要時，Agent 直接建立正式 View，用 `derivedFrom` 指向草圖 |
+| Variant | 就地轉正，Variant 名稱保留；Widget ID 保留，所以 Variant 的覆寫跟著保留；新 widget 沒有的屬性列為診斷。Variant 的對應可以在同一次轉正呼叫裡一起提供 |
+| Flow | View 的 ID 不變，Flow 的步驟自動指向轉正後的 View。轉場由 `(widgetId, event)` 觸發，事件名稱可能不同，轉正呼叫可以帶事件對應；對不上的列為診斷 |
+| Flow 同時連到草圖和正式 View | 允許，這是探索時的正常狀態；G2 檢查範圍內的 Flow 只能連到正式 View（見 [01](../01-lifecycle.md) §3） |
+| 被刪除的 widget 上的留言串 | 留言串保留，錨點顯示「widget 已移除」，在 View 層級看得到（比照 [27](../cross-cutting/27-review.md) §4 第 7 點） |
+| 草圖的留言串 | 變更集轉正了某張草圖時，那張草圖上還開著的留言串擋 merge，迫使人在轉正前處理掉；只修改草圖、沒有轉正的變更集不受影響（見 27 §3） |
+| 抽出的 key 已經存在 | 字典裡的文字（以預設 Locale 比對）相同時重用那個 key；不同時**拒絕整個轉正操作**並列出所有衝突，避免改到其他 View 的文案。Agent 改用別的 key，或明確選擇沿用字典裡既有的文字 |
+| Partition 沒有指定 Design System | 拒絕，因為沒有可以對應的 widget。可以在同一個變更集裡先替 Partition 指定 Design System，再轉正。有指定但目前的版本沒通過 G1 的可用條件時，照 D81 只產生診斷 |
+| 另一個變更集也在改同一張草圖 | 不需要新規則：提早提示會先警告（[23](../cross-cutting/23-git-team-server.md) §4）；先 merge 的成功，後一個在同步時列出衝突，重新撰寫。被轉正操作軟刪除的其他草圖版本照 D58 處理 |
+
+**第一版不做**：退回草圖（把正式 View 改回 `exploration`）。需要大改時，開新的草圖，用 `derivedFrom` 指向原本的 View。
+
 ## 4. 待討論
 
-1. **轉正的 edge case**（open-questions C6）：例如
-   - 草圖 widget 在 Design System 裡找不到對應的 widget；
-   - 只想轉正草圖的一部分；
-   - 草圖的 Variant 和 Flow 怎麼一起轉正，Flow 同時連到草圖和正式 View 時怎麼辦；
-   - 被換掉、沒有對應的 widget 上原本的留言串；
-   - 抽出的 key 和字典裡既有的 key 衝突；
-   - 所屬 Partition 還沒有可用的 Design System（G1 不通過）；
-   - 轉正時另一個變更集也在修改同一張草圖。
+1. ~~**轉正的 edge case**（open-questions C6）~~：見 §3.1（D94）。
