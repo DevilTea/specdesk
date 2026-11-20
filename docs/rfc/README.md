@@ -60,7 +60,7 @@
 | 檔案 | 內容 | 狀態 |
 | --- | --- | --- |
 | [20-storage-identity.md](cross-cutting/20-storage-identity.md) | Workspace 配置、檔案格式、ID、儲存引擎、Asset | 部分共識 |
-| [21-relations.md](cross-cutting/21-relations.md) | 跨區塊關聯模型 | 草案 |
+| [21-relations.md](cross-cutting/21-relations.md) | 跨區塊關聯模型 | 部分共識 |
 | [22-access-approval.md](cross-cutting/22-access-approval.md) | 角色、編輯權、核准 | 部分共識 |
 | [23-git-team-server.md](cross-cutting/23-git-team-server.md) | Git、變更集與合併 | 部分共識 |
 | [24-mcp-skills.md](cross-cutting/24-mcp-skills.md) | MCP 介面與 skills | 部分共識 |

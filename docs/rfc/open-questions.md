@@ -63,7 +63,7 @@
 
 | # | 問題 | 章節 |
 | --- | --- | --- |
-| E1 | 關聯一律存在來源資源上、關係詞彙是否合適 | [21](cross-cutting/21-relations.md) |
+| E1 | ~~關聯一律存在來源資源上、關係詞彙是否合適~~：原則照原案，區分關聯和結構性引用，關係詞彙固定為九種（D95） | [21](cross-cutting/21-relations.md) |
 | E2 | ~~「已核准」等於進入預設分支是否足夠~~：改成由 specdesk 的 merge 表達核准（D22） | [22](cross-cutting/22-access-approval.md) |
 | E3 | ~~第一版是否只支援一個工作分支~~：改成多個變更集，各有目標分支（D21） | [23](cross-cutting/23-git-team-server.md) |
 | E4 | 要不要提供不含 Playwright 的精簡映像 | [25](cross-cutting/25-deployment.md) |
