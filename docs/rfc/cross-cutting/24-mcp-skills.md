@@ -9,7 +9,7 @@
 | `get_implementation_context(scope, detail, cursor)` | 實作交接（見 [18 交接](../domains/18-handoff.md)） |
 | `sketch` / `update_sketch` | 草圖；`update_sketch` 接受 SourcePatch |
 | 轉正操作 | 在變更集裡就地把草圖轉成正式 View：換成所屬 Partition 的 Design System 的 widget（保留 Widget ID）、抽出 i18n key、把 `stage` 改成 `formal`，同一個交易（D63） |
-| 變更集工具 | 列出、開啟變更集，設定 session 的預設變更集，改目標分支，查看同步狀態和衝突資源；「核准並 merge」和分支合併只能由人在 Workbench 執行，不提供 MCP 工具（D22、D83） |
+| 變更集工具 | 列出、開啟變更集，設定 session 的預設變更集，改目標分支，查看同步狀態和衝突資源；「核准並 merge」和分支合併不提供 MCP 工具，由人在 Workbench 執行，或用個人 token 透過 API 執行（D22、D83、D85） |
 | 語意節點的批次寫入工具 | 一次呼叫送出一組操作（例如建立 Feature 連同它的 Rule、搬移 Rule、調整關聯），在同一個交易裡完成；另外提供幾個聚焦的讀取工具（D67） |
 | Design System 瀏覽工具 | 讀取目前 Design System 版本的 metadata、widget catalog、範例、tokens、主題、viewport、DESIGN.md 和實作參照，比對兩個版本的差異。specdesk 不撰寫 Design System（D33） |
 | `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42） |

@@ -70,10 +70,10 @@
 | E5 | CLI 名稱（產品名稱已定為 specdesk） | [20](cross-cutting/20-storage-identity.md)、[26](cross-cutting/26-packaging-migration.md) |
 | E6 | ~~新 repo 的建立時機~~：已在 2026-11-18 建立（D16、D17） | [26](cross-cutting/26-packaging-migration.md) |
 | E7 | Workspace 資料夾的預設名稱（路徑在 G0 指定，D70） | [20](cross-cutting/20-storage-identity.md) |
-| E8 | Agent credential 是否綁定一位人類擁有者，權限不超過擁有者（建議要） | [22](cross-cutting/22-access-approval.md) |
+| E8 | ~~Agent credential 是否綁定一位人類擁有者，權限不超過擁有者~~：名冊上只有人；token 掛在擁有者底下，權限最多等於擁有者，分成 Agent token 和個人 token（D85） | [22](cross-cutting/22-access-approval.md) |
 | E9 | ~~Review 留言存在哪裡：跟著內容所在的分支、存在服務端、或存在服務管理的專用 Git ref（傾向最後一項，建議單獨討論）~~：進行中存在資料庫，定案後定期自動歸檔進 Git（D73、D74） | [27](cross-cutting/27-review.md)、[23](cross-cutting/23-git-team-server.md) |
-| E10 | 變更集 merge 的方式：保留 merge commit，或每個變更集 squash 成一個 commit（分支合併一律產生 merge commit，D83） | [23](cross-cutting/23-git-team-server.md) |
-| E11 | 尚未 merge 的變更集要不要 push 到遠端備份（建議要，只當備份） | [23](cross-cutting/23-git-team-server.md) |
+| E10 | ~~變更集 merge 的方式~~：squash 成一個 commit（D86）；分支合併一律產生 merge commit（D83） | [23](cross-cutting/23-git-team-server.md) |
+| E11 | ~~尚未 merge 的變更集要不要 push 到遠端備份~~：要，優先用自訂 ref，可以還原（D87） | [23](cross-cutting/23-git-team-server.md) |
 | E12 | ~~要不要新增變更集層級的審查錨點 `{changeSetId}`~~：新增（D77） | [27](cross-cutting/27-review.md) |
 | E13 | 已軟刪除、而且沒有任何引用的資源，要不要、何時可以永久清除（要考慮所有開著的變更集） | [20](cross-cutting/20-storage-identity.md) |
 | E14 | 快照的大小上限和截圖壓縮方式；快照輸出要不要也提供成 API；要不要提供 CI 範本 | [28](cross-cutting/28-release-snapshot.md) |
