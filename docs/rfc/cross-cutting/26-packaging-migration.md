@@ -34,6 +34,8 @@ Design System 和 i18n 是這次新增的議題。轉正要先通過 G1，所以
 
 uiux dogfood 的 `.uiux/` 和工具自己的 `.spec/`，用一次性的轉換腳本轉成新格式，當作起點。新格式從 schemaVersion 1 開始，不承諾和舊格式相容。
 
+View Spec 的轉換（D104，依據見 [14](../domains/14-ui-spec.md) §2.1）：`requirements` 轉成 `realizes`；套話直接丟掉；建模說明放進 `notes`；和 Rule 重複的文字改成 `realizes`；混合的內容和導覽要由人或 Agent 拆開，不由腳本自動處理。切得很細的 View 合併成大顆粒（D106）、平面的 Variant 整理成樹（D108），同樣由人或 Agent 處理。
+
 ## 4. 待討論
 
 1. ~~產品名稱、CLI 名稱~~：產品名稱是 specdesk（D16）。CLI 指令是 `specdesk`，npm 套件發佈成沒有 scope 的 `specdesk`，`@deviltea/specdesk` 先不使用；容器映像是 `ghcr.io/deviltea/specdesk`；環境變數 `SPECDESK_HOME`；MCP server 名稱 `specdesk`（D88）。程式碼裡的名稱在實作時才改。

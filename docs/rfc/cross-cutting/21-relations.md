@@ -17,7 +17,7 @@
 | | 關聯（§3 的關係詞彙） | 結構性引用 |
 | --- | --- | --- |
 | 性質 | 跨區塊的語意宣告，例如「這個 View 實現了這條 Rule」 | 資源內容的一部分，少了它資源就不完整 |
-| 例子 | `realizes`、`verifies`、`governedBy` | Flow 步驟 → View、Variant；轉場的 `(widgetId, event)`；測試案例的步驟 → Flow、API operation；View → Partition；Partition → Design System、字典；Scenario、Variant、API operation 的範例、測試案例 → 範例資料（D91） |
+| 例子 | `realizes`、`verifies`、`governedBy` | Flow 步驟 → View、Variant；轉場的 `(widgetId, event)`；View 的導覽：widget 事件 → View、Variant（D105）；`behaviors` 的 `elaborates` 和 widget（D104）；測試案例的步驟 → Flow、API operation；View → Partition；Partition → Design System、字典；Scenario、Variant、API operation 的範例、測試案例 → 範例資料（D91） |
 | 共通點 | 都用內部 ID；都檢查目標是否存在、是否已軟刪除；都進衍生索引，做影響分析 | 同左 |
 | 差別 | 用來算需求覆蓋和測試依據覆蓋（D84、D90），並作為交接的展開規則 | 不參與覆蓋率計算 |
 
@@ -30,7 +30,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 | `motivates` | Story → Feature | Story | 沿用 spec-tool |
 | `demonstrates` | Scenario → Rule、Clause、Feature、Contract | Scenario | 沿用 spec-tool |
 | `constrains` | Contract／Clause → Feature／Rule | Contract／Clause | 沿用 spec-tool |
-| `realizes` | View／Variant／Flow → Rule、Clause、Feature | View、Flow | 這個 UI 實現了該行為義務 |
+| `realizes` | View／Variant／Flow → Rule、Clause、Feature | View、Flow | 這個 UI 實現了該行為義務；View 上的 `realizes` 可以限定在某些 Variant 或 widget（D104） |
 | `illustrates` | Flow → Scenario | Flow | 這條 Flow 是該 Scenario 的互動版本 |
 | `invokes` | Flow 轉場、View 動作 → API operation | View、Flow | 這個操作會呼叫該 API（選用）；目標用通用的「文件內部 ID 加 operation」引用（D80） |
 | `governedBy` | Rule、Clause → API operation | Rule、Clause | 這條規範約束該 API 的行為 |

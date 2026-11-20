@@ -51,7 +51,7 @@
 
 | # | 問題 | 章節 |
 | --- | --- | --- |
-| D1 | View Spec 哪些欄位屬於 UI、哪些是語意 Rule（要拿 dogfood 實際分類）。延後處理：之後派 subagent（Opus，medium effort）用 dogfood 資料分類，再帶回來討論 | [14](domains/14-ui-spec.md) |
+| D1 | ~~View Spec 哪些欄位屬於 UI、哪些是語意 Rule~~：用 dogfood 資料分類後，訂出歸屬原則和 View Spec 的新結構（D103–D105） | [14](domains/14-ui-spec.md) |
 | D2 | ~~語意節點需不需要決策紀錄~~：Decision 跟著留言串歸檔，可以錨定在任何資源上（D76） | [27](cross-cutting/27-review.md) |
 | D3 | ~~Widget 能力描述要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34） | [18](domains/18-handoff.md) |
 | D4 | ~~交接要保留 bundle 檔，還是只走 MCP~~：不保留檔案形式，API 輸出整包（D78） | [18](domains/18-handoff.md) |

@@ -32,6 +32,8 @@
 | --- | --- |
 | 從草圖切一部分出來，變成新的正式 View | D94，[12](domains/12-wireframes.md) §3.1 |
 | 退回草圖：把正式 View 改回 `exploration` | D94，[12](domains/12-wireframes.md) §3.1 |
+| 依 widget 事件的 payload 條件分流的轉場 | D105，[14](domains/14-ui-spec.md) §2.1 |
+| View 嵌入另一個 View（例如把全域指令面板嵌進每一頁） | D107，[14](domains/14-ui-spec.md) §2.2 |
 
 ## 5. 儲存和模組
 

@@ -18,7 +18,7 @@
 
 ## 3. 錨點〔草案，部分共識〕
 
-- 原本有 `{viewId, widgetId}`（草圖也適用）和 `{scope:"workspace"}`。新增：
+- 原本有 `{viewId, widgetId}`（草圖也適用）和 `{scope:"workspace"}`。`{viewId, widgetId}` 可以再帶 Variant ID，表示留言指的是哪個狀態下的那個 widget〔共識，2026-11-20，D108〕。新增：
   - `{node: <語意節點參照>}`
   - `{topicId}`：主題，用來承載待確認問題〔共識，D65〕
   - `{changeSetId}`：對整個變更集留言，例如「這批改動方向不對」〔共識，2026-11-19，D77〕

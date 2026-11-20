@@ -16,7 +16,7 @@
 
 **展開規則**：
 1. Feature → 它的 Rule、示範它的 Scenario、約束它的 Contract 和 Clause。
-2. → 透過 `realizes`、`illustrates` 找到的**正式** View、Variant、Flow。
+2. → 透過 `realizes`、`illustrates` 找到的**正式** View、Variant、Flow；View 包含 `purpose`、`behaviors` 和導覽，不包含 `notes`（D104）。
 3. → 從 IR 計算出的 Widget 類型、i18n key、Asset。
 4. → `invokes` 和 `governedBy` 的 API operation。
 

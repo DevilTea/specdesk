@@ -25,7 +25,7 @@
   - JS、CSS 和資源檔分開放，方便以正確的 content type 從 sandbox origin 提供（見 §5）。
   - 解壓縮時要防範路徑穿越，並限制檔案大小。
   - 產製者用熟悉的工具就能打包；未來要支援從 npm registry 直接安裝時，格式不用改。
-- **export interface**〔2026-11-19，D41〕：以 uiux 的 Adapter Contract 修訂而來：依 D15 拿掉 RootShell 的 `t` Method 和 i18n 欄位綁定，加上 manifest 的 schema 和 §4 的限制。
+- **export interface**〔2026-11-19，D41〕：以 uiux 的 Adapter Contract 修訂而來：依 D15 拿掉 RootShell 的 `t` Method 和 i18n 欄位綁定，加上 manifest 的 schema 和 §4 的限制。D107 之後，根節點改成 specdesk 內建的 `View` widget，套件不再提供 RootShell，只提供根層級的樣式（例如套用主題、背景）（見 [14](14-ui-spec.md) §2.2）。
 - **存放位置**〔2026-11-19，D42〕：存進 Workspace 的 `design-systems/sha256/<hash>`，隨變更集 merge。
   - 每個 Design System 記錄自己目前使用的版本 hash，載入時驗證檔案內容和 hash 相符（D52）。
   - working tree 只保留目前被任何 Design System 引用的版本：切換版本的變更集同時刪掉不再被引用的舊檔，舊版本留在 Git 歷史裡。
@@ -39,11 +39,11 @@
 | --- | --- |
 | Metadata：export interface 版本、套件名稱、顯示用的版本號 | hash 是身分，但人需要看得懂的名稱和版本；interface 版本用來判斷 specdesk 能不能載入 |
 | 來源紀錄（provenance）：原始碼 repo、commit、建置工具版本 | 套件在 specdesk 之外建置後上傳，沒有這項就無法從 hash 追回原始碼 |
-| Widget catalog：每個 widget 的 config schema、事件和 payload 型別、Method、子元素規則、哪些欄位放 i18n key、無障礙說明 | Agent 撰寫時要知道哪些 widget 和 config 合法；驗證和交接也需要 |
+| Widget catalog：每個 widget 的 config schema、事件和 payload 型別、Method、子元素規則、哪些欄位放 i18n key、無障礙說明 | Agent 撰寫時要知道哪些 widget 和 config 合法；驗證和交接也需要。複合 widget 要為每個需要被引用的內部互動宣告事件，Flow 和導覽只能引用宣告過的事件（D105）；widget 類型共通的語意寫在這裡，不寫在各個 View（D103） |
 | widget、renderer、樣式 | widget 的實作本身 |
 | tokens、主題 | W3C DTCG 2025.10：tokens 用 Format 和 Color 模組，主題用 Resolver 模組（D40） |
 | viewport 定義 | 正式證據用哪一組由 Workspace 設定選（見 §3.4） |
-| DESIGN.md | 設計原則、版面、字體、語氣，給人和 Agent 讀的視覺規格 |
+| DESIGN.md | 設計原則、版面、字體、語氣，給人和 Agent 讀的視覺規格；整套視覺系統的政策（字級下限、色彩語意、對比、觸控目標）寫在這裡，不寫在各個 View（D103） |
 | 套件自己的靜態資源：字型、圖示、圖片 | 必須包在檔案裡（見 §4） |
 | 每個 widget 的範例設定（類似 Storybook 的 stories） | 瀏覽套件時直接渲染給人看；給 Agent 學習用法；當作 G1 的自我檢查 |
 | 實作參照：每個 widget 對應產品裡的哪個元件（套件、import 路徑、元件名稱） | 交接的 `widgets[].implementationReferences` 需要它，Developer Agent 才知道要用哪個元件實作 |

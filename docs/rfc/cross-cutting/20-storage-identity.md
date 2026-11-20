@@ -63,7 +63,8 @@
 - **名稱本身就是契約的識別**，保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用：
   - i18n key（產品程式碼用的就是它）；
   - Locale 的 BCP 47 標籤；
-  - Variant 名稱（View 內）、Widget ID（View 內唯一）。
+  - Widget ID（View 內唯一）。
+  - ~~Variant 名稱~~：Variant 改用內部 ID，名稱可以自由修改（D108）。
 - **Design System 套件宣告的名稱**（widget 類型、viewport、主題）由外部套件定義，specdesk 改不了；切換版本時靠影響分析找出受影響的地方（見 [13](../domains/13-design-system.md) §6）。
 - 證據和 Design System 套件用 sha256 識別。
 

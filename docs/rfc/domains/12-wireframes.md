@@ -18,7 +18,7 @@
 2. **底層是 `stage: exploration` 的 View 和 Flow**：
    - 共用畫布、Widget 樹、留言 pin 和 Flow 播放器。
    - **草圖屬於 Partition**〔共識，2026-11-19，D64〕：依 D51，每個 View 都屬於一個 Partition，沒指定就屬於 `default`。轉正前可以改；轉正時使用那個 Partition 的 Design System 和字典。
-   - **支援 Variant**〔共識，2026-11-19，D68〕：同一張草圖的幾種狀態，例如空狀態和錯誤狀態。底層就是 View，成本很低。
+   - **支援 Variant**〔共識，2026-11-19，D68〕：同一張草圖的幾種狀態，例如空狀態和錯誤狀態。底層就是 View，成本很低；Variant 用和正式 View 一樣的樹狀結構（D108）。
    - 草圖按鈕宣告 `press` 事件，接上 Flow 就能變成可點的原型（選用）。
 3. **Agent 畫法**：
    - `sketch` 接受簡化的樹，ID 由伺服器配發，文字可以直接寫，不需要 i18n key。
@@ -59,7 +59,7 @@
 | --- | --- |
 | Design System 裡找不到對應的 widget | 先不指定，保留為草圖 widget，產生 G1 診斷。這代表 Design System 有缺口：在同一個變更集上傳新版本補上，或改設計。Agent 可以在那個 widget 上開 Review thread 說明缺口 |
 | 只想轉正一部分 | 變更集裡可以分好幾步轉正，中間狀態允許暫時違反 G1，merge 時整個 View 都要轉完。從草圖切一部分變成新的正式 View，第一版不做；需要時，Agent 直接建立正式 View，用 `derivedFrom` 指向草圖 |
-| Variant | 就地轉正，Variant 名稱保留；Widget ID 保留，所以 Variant 的覆寫跟著保留；新 widget 沒有的屬性列為診斷。Variant 的對應可以在同一次轉正呼叫裡一起提供 |
+| Variant | 就地轉正，Variant 的 ID、名稱和樹狀結構保留；Widget ID 保留，所以 Variant 的覆寫跟著保留；新 widget 沒有的屬性列為診斷。Variant 的對應可以在同一次轉正呼叫裡一起提供 |
 | Flow | View 的 ID 不變，Flow 的步驟自動指向轉正後的 View。轉場由 `(widgetId, event)` 觸發，事件名稱可能不同，轉正呼叫可以帶事件對應；對不上的列為診斷 |
 | Flow 同時連到草圖和正式 View | 允許，這是探索時的正常狀態；G2 檢查範圍內的 Flow 只能連到正式 View（見 [01](../01-lifecycle.md) §3） |
 | 被刪除的 widget 上的留言串 | 留言串保留，錨點顯示「widget 已移除」，在 View 層級看得到（比照 [27](../cross-cutting/27-review.md) §4 第 7 點） |

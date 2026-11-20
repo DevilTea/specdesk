@@ -8,8 +8,8 @@
 
 | 資源 | 內容 |
 | --- | --- |
-| View | RootShell 加 Widget 樹（widget-core 的 IR）、Variant（View 內以名稱識別的狀態組合）、View Spec |
-| View Spec | `intent`、`entryConditions`、`interactionRules`、`constraints`、`accessibility`、`references`、`decisions`（全部是自由文字） |
+| View | RootShell 加 Widget 樹（widget-core 的 IR）、Variant（View 內以名稱識別的狀態組合）、View Spec（新的根節點、Variant 結構和切法見 §2.2，D106–D108） |
+| View Spec | `intent`、`entryConditions`、`interactionRules`、`constraints`、`accessibility`、`references`、`decisions`（全部是自由文字；新結構見 §2.1，D104） |
 | UX Flow | 步驟（指向 View 或 Variant）、轉場（由 `(widgetId, event)` 觸發） |
 
 ## 2. 新工具的變動〔草案〕
@@ -19,14 +19,120 @@
 
 1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 Partition 的 Design System 的 widget（G1）。〔共識，2026-11-19，D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。
 2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、`invokes`（動作呼叫某個 API operation）。見 [21 關聯](../cross-cutting/21-relations.md)。
-3. **View Spec 自由文字的過渡**：
-   - 欄位先保留，新增 `{ "rule": <參照> }` 寫法，表示「這條互動就是那條 Rule」；
-   - Agent 審查時找出和 Rule 重複的文字，建議改成引用；
-   - 刪除或重新定義欄位，要等 Authority 設計核准之後。
+3. **View Spec 的新結構**〔共識，2026-11-20，D103、D104〕：見 §2.1。原本「欄位先保留、加上 `{ "rule": <參照> }` 寫法」的過渡方案不再需要。
 4. **`feature` 標籤**：改用 `realizes` 指向 Feature，標籤只保留作顯示用途或移除。
 5. **結構修改改用 SourcePatch**：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch。
 6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；每個 View 屬於一個 Partition，只能引用該 Partition 字典裡的 key（D51、D53）。
 7. **範例資料**〔共識，2026-11-20，D91〕：Variant 可以引用範例資料，作為渲染時的資料，例如列表和表格的內容；預覽和正式證據都用它（見 [19](19-test-cases.md) §4）。
+
+## 2.1 View Spec〔共識，2026-11-20，D103–D105〕
+
+### 依據：dogfood 的分類結果
+
+拿 uiux dogfood 的 83 個 View、1273 條自由文字逐條分類（2026-11-20，Opus subagent，詞彙相似度比對加上人工判斷）：
+
+| 分類 | 數量 | 比例 |
+| --- | --- | --- |
+| 只屬於 UI | 429 | 34% |
+| 語意規則，而且 `.spec` 裡沒有 | 5 | 不到 1% |
+| 和既有的 Rule 或 Clause 重複 | 94 | 7% |
+| 混合（一條裡同時有 UI 和語意，語意那一半大多已在 `.spec` 裡） | 178 | 14% |
+| 雜訊：套話、和實際 app 的差異說明、範例資料說明 | 567 | 45% |
+
+- View Spec 幾乎沒有新的語意規則，語意內容幾乎都是把 `.spec` 的 Rule 再寫一次；強相似的重複有 73% 正好是同一個 View 已經列在 `requirements` 的 Rule。
+- 欄位用途混雜：`entryConditions` 混了導覽、權限前提、Variant 說明和套話；`constraints` 有 96% 是套話和建模說明；`accessibility` 混了 View、widget 類型、產品三個層級。
+- `.spec` 裡大約四分之一的 Rule 是 UI 層級，所以光是去重不夠，需要歸屬原則。
+- 限制：重複是下限（抓不到改寫過的句子）；混合類的邊界有 10–15% 靠判斷；dogfood 的產品本身是 UI 工具，UI 層級 Rule 的比例可能偏高。
+
+### 歸屬原則（D103）
+
+每件事只寫一次，依層級判斷由誰負責：
+
+| 這件事是… | 由誰負責 | 例子 |
+| --- | --- | --- |
+| 不論畫面怎麼呈現都必須成立的行為 | Rule | 衝突時保留草稿、resolve 只能由人執行、需要某個權限 |
+| 跨多個 View 的產品 UI 要求 | Rule，放在講 UI 的 Feature | 畫布至少佔視窗寬度的 60%、收件匣是頁面而不是側欄 |
+| 整套視覺系統的政策 | Design System 的 DESIGN.md | 字級下限、色彩不單獨表達意義、對比、觸控目標大小 |
+| 某種 widget 共通的語意 | Design System 的 widget catalog（無障礙說明、事件） | combobox 按 Escape 關閉 |
+| 只屬於這個 View 的呈現 | View 的 `behaviors` | 這個 View 的快捷鍵、焦點順序、按鈕文字、版面切換點 |
+
+有 Rule 時，View 只用 `realizes` 引用，不用文字重寫。共通行為（權限、衝突處理、裝置層級）各寫成一條共用的 Rule，由各個 View 引用。
+
+### 結構（D104）
+
+| 欄位 | 內容 |
+| --- | --- |
+| `purpose` | 一段畫面範圍的說明。不寫「只用 Design System 的 widget」這類套話（G1 已保證）；使用者的目標放在 Story |
+| `realizes` | 關聯（[21](../cross-cutting/21-relations.md)），可以限定在某些 Variant 或 widget，取代 `requirements` 和 Variant 上的 `requirements` |
+| `behaviors[]` | 只屬於這個 View 的呈現斷言，一條只講一件事：`{ statement, aspect, widgets?, variants?, elaborates? }`。`aspect` 是 `interaction`、`accessibility` 或 `layout`；`widgets` 可以帶事件（`(widgetId, event)`）；`elaborates` 指向它補充說明的 Rule，那條 Rule 必須已經在 `realizes` 裡 |
+| `notes` | 建模說明，例如「這裡和實際 app 不同，因為缺少某個 widget」。比照 D69，不屬於規格，不進交接 |
+
+Variant 新增 `description`：說明這個 Variant 呈現什麼狀態；資料引用範例資料（D91）。
+
+**移除的欄位**：
+
+| 舊欄位 | 去向 |
+| --- | --- |
+| `intent` | 改名為 `purpose`，拿掉套話 |
+| `interactionRules` | 語意部分改成 `realizes`，UI 部分拆成 `behaviors` |
+| `accessibility` | View 自己的部分改成 `aspect: accessibility` 的 `behaviors`；政策放 DESIGN.md；widget 類型的語意放 widget catalog |
+| `entryConditions` | 導覽改成結構性引用（見下方）；權限前提改成 `realizes` 對應的 Rule；Variant 說明搬到 `description`；渲染情境由 Partition 設定推導 |
+| `constraints` | 套話本身就是 G1 和 D49 的檢查；設計政策放 DESIGN.md 或 UI 的 Rule；建模說明放 `notes` |
+| `references` | 來源改用 `derivedFrom`；導覽改成結構性引用；分組用 Partition |
+| `requirements` | 改成 `realizes` |
+| `decisions` | 移除（D76） |
+
+### 導覽和 widget 事件（D105）
+
+- **導覽是結構性引用**：View 裡某個 widget 的事件指向目標 View 或 Variant，寫法和 Flow 的轉場一樣。「從哪裡打開這個畫面」由衍生索引反查，不用寫。不新增關係詞彙（D95）；Flow 仍然用來描述完整的使用者旅程。
+- **widget 是最小單位**：specdesk 看不到 widget 內部，所以複合 widget（例如帶有編輯、刪除按鈕的表格）必須在 widget catalog 為每個需要被引用的內部互動宣告事件和 payload，例如 `rowEdit`、`rowDelete`，payload 帶列的識別。這樣 Flow 才能把轉場綁在「表格裡的刪除按鈕」上。
+- **寫入時驗證**：Flow 的轉場、導覽和 `behaviors` 只能引用 catalog 宣告過的事件。
+- **產製 Design System 套件的 skill** 要明確教 Agent 這件事：封裝複合 widget 時，凡是 Flow 或導覽可能用到的內部操作，都要宣告成事件。
+- 依 payload 條件分流的轉場（例如「刪除第一列」和「刪除其他列」走不同步驟）第一版不做，列入 [backlog](../backlog.md)。
+
+## 2.2 View 的切法、根節點和 Variant〔共識，2026-11-20，D106–D108〕
+
+### 現況
+
+dogfood 的 83 個 View 切得很細，對話框、工具列各自是一個 View（例如「Delete dialogs」「Canvas: Tool pill」）。每個 View 平均有 9.5 個 Variant，最多 27 個，命名已經在分組（`blocked-*`、`evidence-*`、`handoff-*`）；每個 Variant 都把所有 widget 的狀態完整列一次，重複很多。改成大顆粒的 View 之後，Variant 很快會變成上百個，平面清單管不動。
+
+uiux 切換 Variant 時不重新載入 iframe：一份 iframe 文件就是一個 runtime 世代，Locale、viewport、主題、Variant 的變更都透過 context channel 傳送（`app/composables/usePreviewSession.ts:450`，uiux `1e82b6db`）。specdesk 沿用。
+
+### View 的切法（D106）
+
+- **一個 View 是一個可以獨立到達的頁面或畫面**，通常對應產品的一個路由或頂層畫面。
+- 對話框、側欄、選單、提示、局部的載入中或錯誤狀態，都屬於它們出現在其上的 View，用 Variant 表達，不另外切成 View。
+- 例外：在很多地方出現、又自成一體的畫面（例如全域的指令面板）可以是獨立的 View。
+- 這是撰寫指引，寫進 skill，specdesk 不強制。
+
+### 內建的根 widget（D107）
+
+- IR 的根節點固定是 specdesk 內建的 `View` widget，iframe 掛載的就是它。它負責：
+  - 接收渲染情境：viewport、主題、Locale、所屬 Partition 的字典（D102）；
+  - 套用 Variant 的狀態；
+  - 把 widget 事件轉給 specdesk：導覽、Flow 轉場、Review 的釘選位置。
+- 切換 Variant、Locale、viewport、主題都透過訊息通道傳送（D101），不重新載入 iframe 文件。
+- uiux 的根節點 RootShell 由 Adapter 提供、屬於 Adapter Contract。改成內建之後，Design System 套件只透過 export interface 提供根層級的樣式（例如套用主題、背景），和 D41 的 export interface 修訂一起處理（見 [13](13-design-system.md) §2）。
+- View 嵌入另一個 View（例如把指令面板嵌進每一頁）第一版不做，會牽涉巢狀的 Variant 狀態，列入 [backlog](../backlog.md)。
+
+### Variant 樹（D108）
+
+| 欄位 | 說明 |
+| --- | --- |
+| 內部 ID | Flow、證據、Review 錨點都用 ID 引用，搬移或改名都不會斷 |
+| 名稱 | 在兄弟節點之間唯一；CLI 等地方用路徑表示，例如 `edit-dialog/validation-error` |
+| `description` | 這個 Variant 呈現什麼狀態（D104） |
+| 狀態差異 | 只寫和父節點不同的部分；實際狀態是從根節點一路合併下來的結果 |
+| 範例資料 | 可以繼承，子節點可以換掉（D91） |
+| `capture` | 要不要擷取正式證據，預設要 |
+
+- 根節點就是 View 的預設狀態；沒有狀態差異的節點只用來分組，相當於資料夾。
+- 只支援單一父節點，不做「同時繼承兩個 Variant」的組合，避免合併規則變複雜。
+- **同一個 View 裡的狀態轉換**：就是 D105 的導覽指向同 View 的另一個 Variant，等於 View 內建一個狀態機；Flow 是穿過這些狀態的使用者旅程。
+- **證據數量**：正式證據的組合是 Variant × Locale × viewport × 主題，大顆粒 View 會讓數量大增。轉場中的過渡狀態、只用來分組的節點可以設成不擷取；Partition 的渲染情境選擇（D52）也能縮小範圍。
+- **Review 錨點**：`{viewId, widgetId}` 可以再帶 Variant ID，表示留言指的是哪個狀態下的那個 widget（見 [27](../cross-cutting/27-review.md) §3）。
+- **草圖**：草圖底層也是 View（D68），Variant 用同樣的結構。
+- **dogfood 轉換**：現在切得很細的 View 要合併成大顆粒，需要判斷，由人或 Agent 處理，不由腳本自動完成（見 [26](../cross-cutting/26-packaging-migration.md) §3）。
 
 ## 3. 生命週期〔草案〕
 
@@ -46,6 +152,6 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 
 ## 5. 待討論
 
-1. View Spec 的哪些欄位真正屬於 UI 規格（版面、互動細節、無障礙設計），哪些其實是語意 Rule？這需要拿 dogfood 的 372 條 `interactionRules` 實際分類一次再決定。
-2. `entryConditions` 和 Scenario 的 `Given` 重疊，要不要也提供引用的寫法？
+1. ~~View Spec 的哪些欄位真正屬於 UI 規格~~：見 §2.1（D103、D104）。
+2. ~~`entryConditions` 和 Scenario 的 `Given` 重疊~~：`entryConditions` 移除，權限前提改成 `realizes` 對應的 Rule（D104）。
 3. 證據要不要擴充到語意規格？例如 Scenario 對應的 Flow 擷取。
