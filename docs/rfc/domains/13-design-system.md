@@ -85,7 +85,19 @@
 
 所以 kit 程式碼能以使用者的身分呼叫 `/api/*`。在 uiux，kit 是 repo 裡受信任的原始碼；D30 之後，任何有權限的成員或 Agent 都能上傳打包好的套件，這就變成真正的安全問題。
 
-**建議**〔草案〕：第一版就把套件放到另一個 origin、加上 sandbox 的 iframe 裡執行，再加上禁止對外連線的 CSP。具體做法留到實作設計。
+**做法**〔共識，2026-11-20，D101〕：套件程式碼視為不可信，因為任何有權限的成員或 Agent 都能上傳，套件裡也可能帶著第三方依賴。原本的建議是「放到另一個 origin」，但同一台主機只換 port 仍然是同一個 site，cookie 照樣送出；換主機名稱又要多設定網域和 TLS。所以改成在同一個主機上隔離：
+
+| 層次 | 做法 |
+| --- | --- |
+| 伺服器不執行套件 | 只讀取靜態 manifest（D41），不在 Node 裡載入套件程式碼。解開 tarball 時不執行任何 npm 腳本，檢查路徑以免寫到解壓目錄之外，並限制大小 |
+| opaque origin | iframe 加上 `sandbox="allow-scripts"`，不給 `allow-same-origin`。預覽文件的 HTTP 回應也帶 `Content-Security-Policy: sandbox allow-scripts`，直接在分頁開啟預覽網址時同樣隔離。這種文件讀不到 Workbench 的 cookie、localStorage 和 DOM |
+| CSP 限制連線 | 只能從預覽資源路徑載入 script、樣式、圖片、字型；`connect-src 'none'`；`form-action 'none'`、`frame-src 'none'`、`base-uri 'none'` |
+| 預覽資源不靠 cookie | 套件檔案用短期的預覽憑證取得；API 拒絕 `Origin: null` 的請求，作為額外的一層防護 |
+| 訊息通道 | Workbench 只接受來自那個 iframe 的訊息（檢查 `event.source`），驗證訊息格式和大小；iframe 只能送出定義好的訊息，例如渲染完成、尺寸、i18n 事件（D48）、預覽時的 widget 事件 |
+| 伺服器端渲染 | 正式證據、G1 的範例渲染檢查、快照截圖都在 headless Chromium 裡載入同一份沙盒文件；每個工作用獨立的 browser context，沒有任何憑證，除了預覽資源以外的網路請求一律擋掉 |
+
+- **殘餘風險**：sandbox 沒辦法禁止 iframe 自己導覽到外部網址，套件仍然可能透過網址把交給它的資料傳出去。緩解方式是只交給 renderer 渲染需要的最少資料：這個 View、所屬 Partition 的字典（D102）、它引用的範例資料。部署文件要寫明這個風險。
+- **列入 backlog**：可以另外設定專用的預覽主機名稱，給要求更嚴格的部署使用（見 [backlog](../backlog.md)）。
 
 ## 6. 生命週期〔草案〕
 
@@ -115,7 +127,7 @@
 
 ## 8. 待討論
 
-1. **B12 隔離的具體做法**：見 §5。
+1. ~~**B12 隔離的具體做法**~~：見 §5（D101）。
 2. **大小上限的數值**、manifest schema 的細節：留到實作設計。
 
 ## 9. 參考資料

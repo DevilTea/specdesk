@@ -113,6 +113,8 @@
 | D98 | 快照不設硬上限，輸出時顯示大小並在超過門檻時警告，門檻在實作時決定；截圖預設 WebP，可以選 PNG；快照輸出也提供成 API，Workbench 的 tag 頁面可以手動下載，在背景產生、下載後不保存、同時產生的數量有上限；文件提供 GitHub Actions 和 GitLab CI 的範例設定，不做 reusable action | [28](cross-cutting/28-release-snapshot.md) |
 | D99 | 歸檔預設每天在離峰時段執行一次，沒有東西時跳過；resolve 之後等待 24 小時才歸檔；超過單次上限就拆成多個 commit；三者都可以在 Workspace 設定調整 | [27](cross-cutting/27-review.md) |
 | D100 | 所有「第一版不做」的項目集中記錄在 backlog，每項註明來源決策；之後新的延後項目也要加進去 | [backlog](backlog.md) |
+| D101 | Design System 套件程式碼視為不可信：伺服器只讀靜態 manifest，不在 Node 裡載入套件，解開 tarball 時不執行 npm 腳本並檢查路徑和大小；瀏覽器端在同一個主機上用 opaque origin 隔離（iframe `sandbox="allow-scripts"`，預覽文件的回應也帶 `Content-Security-Policy: sandbox allow-scripts`）；CSP 只允許從預覽資源路徑載入，`connect-src 'none'`；預覽資源用短期的預覽憑證取得，不靠 cookie，API 拒絕 `Origin: null`；訊息通道檢查來源、格式和大小；伺服器端渲染在無憑證、只放行預覽資源的獨立 browser context 裡進行；只交給 renderer 渲染需要的最少資料，iframe 自己導覽到外部的殘餘風險寫進文件；專用的預覽主機名稱列入 backlog | [13](domains/13-design-system.md)、[backlog](backlog.md) |
+| D102 | 交給 renderer 的是所屬 Partition 字典的所有 Locale，加上目前的 Locale 和預設 Locale（`{ locale, defaultLocale, messages }`），退回策略由 renderer 的 i18n 框架處理 | [15](domains/15-i18n.md) |
 
 ## 既有、可以重用的決策
 

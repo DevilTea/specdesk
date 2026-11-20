@@ -10,6 +10,7 @@
 | --- | --- |
 | 套件之後再加的內容：草圖 widget 的對應建議、版面範本、widget 使用指南、第三方授權清單 | D34，[13](domains/13-design-system.md) §3.2 |
 | 用 Git LFS 存放 Design System 套件 | D42，[13](domains/13-design-system.md) §2 |
+| 專用的預覽主機名稱，讓套件預覽跑在另一個 site | D101，[13](domains/13-design-system.md) §5 |
 
 ## 2. i18n
 

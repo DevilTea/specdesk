@@ -30,10 +30,10 @@
 | B9 | ~~Design System 套件的封裝格式和 export interface 的基礎~~：npm tarball 加靜態 manifest，以 Adapter Contract 修訂（D41） | [13](domains/13-design-system.md) |
 | B10 | ~~Design System 套件存在哪裡~~：存進 Workspace，只保留目前引用的版本（D42） | [13](domains/13-design-system.md) |
 | B11 | ~~tokens、主題、DESIGN.md、viewport 放在 kit 裡，還是由 specdesk 管理~~：都放在 Design System 套件裡（D33） | [13](domains/13-design-system.md) |
-| B12 | 上傳的 Design System 套件程式碼怎麼和 Workbench 隔離（已查證 uiux 目前沒有隔離；建議第一版就用另一個 origin 的 sandbox iframe） | [13](domains/13-design-system.md) |
+| B12 | ~~上傳的 Design System 套件程式碼怎麼和 Workbench 隔離~~：同一個主機上用 opaque origin、CSP 和不靠 cookie 的預覽資源隔離（D101） | [13](domains/13-design-system.md) |
 
 | B13 | 外部唯讀字串來源（例如公司自己的字串平台）：第一階段不做，流程草案見 15 §7（D45） | [15](domains/15-i18n.md) |
-| B14 | 交給 renderer 的字典只有目前的 Locale，還是同時給預設 Locale | [15](domains/15-i18n.md) |
+| B14 | ~~交給 renderer 的字典只有目前的 Locale，還是同時給預設 Locale~~：所屬 Partition 字典的所有 Locale（D102） | [15](domains/15-i18n.md) |
 | B15 | ~~未來是否讓每個使用端指定自己的 Design System~~：每個 Partition 最多指定一個 Design System（D51、D52） | [13](domains/13-design-system.md)、[15](domains/15-i18n.md) |
 
 ## C. 前段流程
