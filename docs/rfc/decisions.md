@@ -149,6 +149,15 @@
 | D129 | trailer 裡的身分寫成「顯示名稱 `<account:內部 ID>`」，透過 token 時加上 `via agent-token:ID` 或 `via personal-token:ID`；不寫 email 和 token 名稱；名稱會永久留在 Git 歷史裡 | [22](cross-cutting/22-access-approval.md) |
 | D130 | 內容分類的 ID 固定為 `topic`、`semantic`、`sketch`、`ui`、`design-system`、`dictionary`、`api`、`test`、`fixture`、`config`；權限 key 寫成 `<分類 ID>.<動作>`，動作是 `write`、`approve`、`finalize` | [22](cross-cutting/22-access-approval.md) |
 
+## 2026-11-21（owner 在 Claude Code 對話中確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D131 | 建立專案時，建立者預設得到「專案管理」和「專案設定」（`config.write`、`config.approve`、merge 變更集）兩個職責，可以在精靈裡取消或改指派給別人；初始化變更集走一般的核准規則，D23 預設允許核准自己的變更，不需要特例 | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md)、[20](cross-cutting/20-storage-identity.md) |
+| D132 | 變更集的狀態：開啟 → 已 merge／已放棄，加上草稿旗標取代「送審」；標成「可以審查」後才能核准，之後寫入不回到草稿但核准作廢；有任何分類撰寫權限的人或 token 可以開變更集；建立者或有 merge 權限的人可以放棄，放棄後刪除遠端備份 | [23](cross-cutting/23-git-team-server.md) |
+| D133 | 同步時沒有衝突的變更照常帶過去，不讓核准作廢；只有衝突的資源標成「衝突中」並以目標分支的版本為基礎重新撰寫，其他資源照常可寫；衝突解完前不能 merge；解決衝突算寫入，核准作廢 | [23](cross-cutting/23-git-team-server.md) |
+| D134 | 第 0 階段相關草案依既有決定修正：檔案配置拿掉 `artifacts/`（證據快取放資料目錄，D61）；跨程序鎖改成服務內的應用層鎖；UUIDv7 配發和舊 v4 ID 有效轉成共識；並行與一致性補上 worktree、交易日誌位置、merge 排隊並轉成共識；23 的資料目錄遺失情境、25 的平台權限設定、備份、網路設定依 D119–D121 更新 | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

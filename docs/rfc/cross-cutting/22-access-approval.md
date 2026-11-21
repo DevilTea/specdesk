@@ -9,7 +9,7 @@
 - ~~**四個固定角色**〔#491 P2〕：`viewer`、`reviewer`、`editor`、`owner`~~：2026-11-20 改成可以自訂、可以同時擁有多個的職責（D122，見 §1.1）。
 - **編輯權分工**〔共識，2026-11-18〕：第一版和 uiux 一樣，人只透過留言給回饋；規格的撰寫只由 Agent 透過 MCP 進行。widget 程式碼例外：原本由 Agent 直接修改 `.uiux/kit/` 的原始碼，2026-11-19 改成在 specdesk 之外產製 Design System 套件、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)）；上傳可以由人在 Workbench 進行，也可以由 Agent 透過 MCP 進行。
 - **配置不受 D9 限制**〔共識，2026-11-19，D56〕：Workspace 設定、模組、Partition 和指派屬於專案配置，不是規格內容。有「Workspace 配置：撰寫」權限的成員可以在 Workbench 完成，Agent 也可以透過 MCP 修改，都要經過核准和 merge（見 [20](20-storage-identity.md) §6）。
-- ~~**第一個 owner**〔D29〕：由 CLI 建立~~：改成第一位平台管理員由 CLI 建立；專案的建立者自動得到「專案管理」職責，專案的 G0 由有「專案管理」的成員執行（D117，見 [29](29-platform-accounts.md) §2、§6）。
+- ~~**第一個 owner**〔D29〕：由 CLI 建立~~：改成第一位平台管理員由 CLI 建立；專案的建立者預設得到「專案管理」和「專案設定」職責，專案的 G0 由有「專案管理」的成員執行（D117、D131，見 [29](29-platform-accounts.md) §2、§6）。
 - **人核准 canonical 內容**〔共識：交接文件〕：Agent 可以分析、提案、協助修改，但不能擅自提升規格的權威性。
 - **核准由 specdesk 處理**〔共識，2026-11-19，D22〕：內容在 Workbench 審查，變更集由 specdesk merge 進目標分支（見 [23 Git](23-git-team-server.md)），不經過 GitHub／GitLab 的 PR／MR。2026-11-20 起核准和 merge 分成兩個動作（D124，見 §2.1）。
 - **核准自己的變更**〔共識，2026-11-19，D23〕：做成 Workspace 設定。預設允許，團隊可以改成「核准人必須不是作者」。2026-11-20 起套用在每一次核准上（D124）。
@@ -54,6 +54,7 @@
   | 後端 | API 契約、範例資料：撰寫、核准、定案 |
   | QA | 測試案例、範例資料：撰寫、核准、定案 |
   | Release 負責人 | merge 變更集、分支合併、建立 release tag |
+  | 專案設定 | Workspace 配置：撰寫、核准；merge 變更集（建立專案時預設給建立者，D131） |
   | 專案管理 | 專案管理 |
 
   前端和後端都有 API 契約的撰寫權限：誰先提案 API 都很常見，由另一方核准或留言裁決。
