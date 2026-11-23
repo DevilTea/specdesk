@@ -158,6 +158,13 @@
 | D133 | 同步時沒有衝突的變更照常帶過去，不讓核准作廢；只有衝突的資源標成「衝突中」並以目標分支的版本為基礎重新撰寫，其他資源照常可寫；衝突解完前不能 merge；解決衝突算寫入，核准作廢 | [23](cross-cutting/23-git-team-server.md) |
 | D134 | 第 0 階段相關草案依既有決定修正：檔案配置拿掉 `artifacts/`（證據快取放資料目錄，D61）；跨程序鎖改成服務內的應用層鎖；UUIDv7 配發和舊 v4 ID 有效轉成共識；並行與一致性補上 worktree、交易日誌位置、merge 排隊並轉成共識；23 的資料目錄遺失情境、25 的平台權限設定、備份、網路設定依 D119–D121 更新 | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
 
+## 2026-11-23（owner 在 Claude Code 對話中確認）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D135 | 第 0 階段相關的其餘草案轉成共識：23 §2 專案的 G0、§3 變更集、§4 同步與衝突、§5 核准與 merge、§6 團隊常見情境，22 §2 核准的位置，25 §2 部署要點；段落內個別標成〔推論〕或待實測的項目維持原狀 | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md)、[25](cross-cutting/25-deployment.md) |
+| D136 | 專案可以封存和刪除：封存由專案管理或平台管理員執行、可以解除，專案變成唯讀、停止 fetch、凍結變更集、立刻歸檔已定案的留言串；刪除只限平台管理員、只能刪已封存的專案、要輸入名稱確認、不能復原，刪除平台上的專案資料、資料目錄、認證，盡量刪除遠端備份 ref，遠端規格 repo 不動；不設寬限期；封存和刪除記在平台層級的 audit log；同一個 repo 不能同時被兩個未刪除的專案綁定 | [29](cross-cutting/29-platform-accounts.md)、[23](cross-cutting/23-git-team-server.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |
