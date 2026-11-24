@@ -2,7 +2,7 @@
 
 - 版本：v3 骨架（2026-11-18），由單檔 v2 拆分重組而來；2026-11-20 完成 open-questions 的所有討論（D1–D110），並依此重排實作階段、決定各章剩下小題的時機（D111–D116）；同日改成集中管理多個專案的平台，新增職責模型和可以替換的登入方式（D117–D125）；並定下阻擋性留言串、合併前限制和 trailer 格式（D126–D130）；2026-11-21 確認第 0 階段的專案初始化、變更集狀態、衝突處理和相關草案（D131–D134）；2026-11-23 第 0 階段的草案全部確認，並決定專案的封存和刪除（D135–D136），2026-11-24 補上既有專案導入的流程和現況截圖（D137），並定下規格的分層、職責模板調整、步驟類資源和 Contract 的分工，以及語意規格的畫面（D138–D142），和探索性內容的核准、草稿不能 merge、QA 模板（D143–D146），以及 Impact 的範圍、影響確認串和通知（D147–D152），並確認第 1 階段相關的草案、Asset 的權限、新的錨點和交接的展開方式（D153–D156），以及第 2 階段相關的草案、證據過期的判斷、翻譯缺漏和切換 Design System 版本的影響範圍（D157–D161），以及 dogfood 只當參考資料、不轉換（D162），並確認剩下的草案，第一版範圍內的草案全部確認（D163–D164），未來的延後項目見 [backlog.md](backlog.md)；2026-11-19 依 01 生命週期、02 區塊地圖、Git 模型、服務設定、Design System、i18n、選配模組、Partition、儲存原則、release 快照、前段流程、規格 repo、Review 儲存和 API 契約的討論更新
 - 狀態：**討論中**。
-  - 只有標為〔共識〕的內容經過 owner 確認；其他都是草案或待討論。
+  - 只有標為〔共識〕的內容經過 owner 確認，〔推得〕由已確認的決定直接推得；其他標記見「狀態標記」。
   - 還沒有授權實作。
   - 程式碼目前仍是從 uiux `1e82b6db` 複製過來的原樣，產品名稱、CLI 和套件名稱都還沒改。
 - 更早的單檔 v1、v2 草稿只存在討論過程中，已經被這份取代。
@@ -19,56 +19,68 @@
 1. 先讀 [01 生命週期](01-lifecycle.md)，了解產品要帶使用者走過哪些階段、各階段之間有哪些關卡。
 2. 再讀 [02 區塊地圖](02-domain-map.md)，了解各區塊負責管理什麼、誰是權威來源。
 3. 各區塊的細節在 `domains/`，跨區塊的機制在 `cross-cutting/`。
-4. [decisions.md](decisions.md) 列出已確認的決定，[open-questions.md](open-questions.md) 列出還要討論的問題，[backlog.md](backlog.md) 列出第一版不做、之後再考慮的項目，三份都會隨討論更新。
+4. [decisions.md](decisions.md) 列出已確認的決定，[backlog.md](backlog.md) 列出第一版不做、之後再考慮的項目，兩份都會隨討論更新。[open-questions.md](open-questions.md) 的問題已經全部處理，保留作紀錄。
 
 ## 狀態標記
 
 | 標記 | 意思 |
 | --- | --- |
-| 〔共識〕 | owner 已確認，附日期 |
+| 〔共識：依據〕 | owner 已確認。依據寫決定編號（日期記在 decisions.md）；沒有編號的寫來源或日期；「見各條」表示每一條各自標記 |
+| 〔推得：Dn〕 | 由已確認的決定直接推得，不另外確認 |
+| 〔已接受：來源〕 | 既有專案已核准的決策（spec-tool #65、widget #12、uiux #491、uiux `.spec/`），可以重用，但新工具可以修訂 |
+| 〔實作：來源〕 | 既有程式碼的現況 |
+| 〔背景〕 | 依據、資料或參考，不是設計 |
+| 〔未來：Dn〕 | 第一版不做，已經決定延後 |
+| 〔時機已定：Dn〕 | 內容還沒決定，但已經決定什麼時候決定 |
 | 〔草案〕 | 我提出的方案，還沒討論 |
 | 〔待討論〕 | 已知要決定，但還沒有方案或有多個選項 |
-| 〔已接受〕 | 既有專案已核准的決策（spec-tool #65、widget #12、uiux `.spec/`），可以重用，但新工具可以修訂 |
-| 〔實作〕 | 既有程式碼的現況 |
 | 〔推論〕 | 由證據推導，還沒驗證 |
+
+規則（適用 01、02、`domains/`、`cross-cutting/`）：
+
+- 每個 `##` 章節標題都有一個標記；`###` 沒有標記時沿用上一層。
+- 條目自己的標記優先於章節的標記。章節標成〔共識：見各條〕時，每一條都要有自己的標記；有標記的段落（例如「**現況**〔實作〕」）涵蓋緊接在後的條目。
+- 「問題紀錄」裡的項目：已解決的劃掉並附結論；還沒解決的標〔待討論〕或〔時機已定：Dn〕。
+- 劃掉的文字是歷史紀錄，不算狀態。
+- `node docs/rfc/tools/check.mjs` 檢查以上規則、引用的決定編號是否存在、相對連結是否失效，並列出所有〔草案〕〔待討論〕〔推論〕。
 
 ## 章節索引
 
 ### 總覽
 
-| 檔案 | 內容 | 狀態 |
-| --- | --- | --- |
-| [01-lifecycle.md](01-lifecycle.md) | 大生命週期、階段、關卡、回饋循環 | 部分共識 |
-| [02-domain-map.md](02-domain-map.md) | 各區塊管理的內容、權威來源、彼此依賴 | 部分共識 |
+| 檔案 | 內容 |
+| --- | --- |
+| [01-lifecycle.md](01-lifecycle.md) | 大生命週期、階段、關卡、回饋循環 |
+| [02-domain-map.md](02-domain-map.md) | 各區塊管理的內容、權威來源、彼此依賴 |
 
 ### 區塊（`domains/`）
 
-| 檔案 | 區塊 | 狀態 |
-| --- | --- | --- |
-| [10-ideas.md](domains/10-ideas.md) | 想法與主題（粗略想法、user story 草稿） | 部分共識 |
-| [11-semantic-spec.md](domains/11-semantic-spec.md) | 語意規格（Story、Feature、Rule、Scenario、Contract、Clause） | 部分共識 |
-| [12-wireframes.md](domains/12-wireframes.md) | 線框草圖（Agent 畫的低保真草圖） | 部分共識 |
-| [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、Design System 套件） | 部分共識 |
-| [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow、渲染證據） | 部分共識 |
-| [15-i18n.md](domains/15-i18n.md) | 多語系（選配模組；具名字典，由 Partition 指定） | 部分共識 |
-| [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） | 部分共識 |
-| [18-handoff.md](domains/18-handoff.md) | 實作交接（Implementation Context） | 部分共識 |
-| [19-test-cases.md](domains/19-test-cases.md) | 測試案例（選配模組）與範例資料 | 部分共識 |
+| 檔案 | 區塊 |
+| --- | --- |
+| [10-ideas.md](domains/10-ideas.md) | 想法與主題（粗略想法、user story 草稿） |
+| [11-semantic-spec.md](domains/11-semantic-spec.md) | 語意規格（Story、Feature、Rule、Scenario、Contract、Clause） |
+| [12-wireframes.md](domains/12-wireframes.md) | 線框草圖（Agent 畫的低保真草圖） |
+| [13-design-system.md](domains/13-design-system.md) | Design System（DESIGN.md、tokens、widgets、主題、viewport、Design System 套件） |
+| [14-ui-spec.md](domains/14-ui-spec.md) | 正式 UI 規格（View、Variant、Flow、渲染證據） |
+| [15-i18n.md](domains/15-i18n.md) | 多語系（選配模組；具名字典，由 Partition 指定） |
+| [16-api-contract.md](domains/16-api-contract.md) | API 契約（OpenAPI） |
+| [18-handoff.md](domains/18-handoff.md) | 實作交接（Implementation Context） |
+| [19-test-cases.md](domains/19-test-cases.md) | 測試案例（選配模組）與範例資料 |
 
 ### 跨區塊機制（`cross-cutting/`）
 
-| 檔案 | 內容 | 狀態 |
-| --- | --- | --- |
-| [20-storage-identity.md](cross-cutting/20-storage-identity.md) | Workspace 配置、檔案格式、ID、儲存引擎、Asset | 部分共識 |
-| [21-relations.md](cross-cutting/21-relations.md) | 跨區塊關聯模型 | 部分共識 |
-| [22-access-approval.md](cross-cutting/22-access-approval.md) | 職責、權限與核准 | 部分共識 |
-| [23-git-team-server.md](cross-cutting/23-git-team-server.md) | Git、變更集與合併 | 部分共識 |
-| [24-mcp-skills.md](cross-cutting/24-mcp-skills.md) | MCP 介面與 skills | 部分共識 |
-| [25-deployment.md](cross-cutting/25-deployment.md) | Container 部署 | 部分共識 |
-| [26-packaging-migration.md](cross-cutting/26-packaging-migration.md) | 新 repo、舊套件 archive、分階段 | 部分共識 |
-| [27-review.md](cross-cutting/27-review.md) | 審查與決策紀錄（原本在 17，2026-11-19 拆出） | 部分共識 |
-| [28-release-snapshot.md](cross-cutting/28-release-snapshot.md) | Release 快照與 schema 升級 | 部分共識 |
-| [29-platform-accounts.md](cross-cutting/29-platform-accounts.md) | 平台、帳號與登入、平台設定、資料庫 | 部分共識 |
+| 檔案 | 內容 |
+| --- | --- |
+| [20-storage-identity.md](cross-cutting/20-storage-identity.md) | Workspace 配置、檔案格式、ID、儲存引擎、Asset |
+| [21-relations.md](cross-cutting/21-relations.md) | 跨區塊關聯模型 |
+| [22-access-approval.md](cross-cutting/22-access-approval.md) | 職責、權限與核准 |
+| [23-git-team-server.md](cross-cutting/23-git-team-server.md) | Git、變更集與合併 |
+| [24-mcp-skills.md](cross-cutting/24-mcp-skills.md) | MCP 介面與 skills |
+| [25-deployment.md](cross-cutting/25-deployment.md) | Container 部署 |
+| [26-packaging-migration.md](cross-cutting/26-packaging-migration.md) | 新 repo、舊套件 archive、分階段 |
+| [27-review.md](cross-cutting/27-review.md) | 審查與決策紀錄（原本在 17，2026-11-19 拆出） |
+| [28-release-snapshot.md](cross-cutting/28-release-snapshot.md) | Release 快照與 schema 升級 |
+| [29-platform-accounts.md](cross-cutting/29-platform-accounts.md) | 平台、帳號與登入、平台設定、資料庫 |
 
 ### 附錄（`research/`）
 

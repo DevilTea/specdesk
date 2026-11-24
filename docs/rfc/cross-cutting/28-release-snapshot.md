@@ -2,16 +2,16 @@
 
 [← 索引](../README.md)
 
-## 1. 需求〔共識，2026-11-19〕
+## 1. 需求〔共識：2026-11-19〕
 
 產品 release 時，要能把當時的規格凍結起來，未來可以瀏覽任何一個過去版本當下的真相。
 
-## 2. 做法：靜態快照〔共識，2026-11-19，D60〕
+## 2. 做法：靜態快照〔共識：D60〕
 
 凍結的東西本來就應該唯讀。與其要求 specdesk 永遠讀得懂所有舊格式，不如在 release 當下就把真相輸出成一個不再依賴 specdesk 的單檔。
 
 - **指令**：對指定的 ref 輸出單檔、靜態、唯讀的 HTML，例如 `specdesk export snapshot --ref v1.2.0 --out spec-v1.2.0.html`（CLI 名稱見 D88）。
-- **release 的識別**〔共識，2026-11-19，D71〕：規格 repo 有自己的 release tag，由有權限的人在 Workbench 建立，可以標註對應的產品版本，例如「對應產品 v1.2.0」。tag 可以建在任何長期分支上，不限 `main`（D83）。產品的 release notes 引用規格的 tag；specdesk 不需要知道產品 repo。
+- **release 的識別**〔共識：D71〕：規格 repo 有自己的 release tag，由有權限的人在 Workbench 建立，可以標註對應的產品版本，例如「對應產品 v1.2.0」。tag 可以建在任何長期分支上，不限 `main`（D83）。產品的 release notes 引用規格的 tag；specdesk 不需要知道產品 repo。
 - **保存**：由規格 repo 的 GitHub／GitLab CI pipeline 在 tag 建立時執行指令，再把產出存成 release asset、artifact 或 Pages。specdesk 不保存快照。
 - **內容**：
   - 語意規格、View 的結構、Flow、字典、Design System 的版本資訊（tokens、DESIGN.md）、已歸檔的 Decision（D76；只包含 tag 所在 ref 裡的歸檔，見 [27](27-review.md) §4）；
@@ -24,19 +24,19 @@
 - **存取控制**：快照包含完整的規格內容，誰能看由 CI 和平台的權限決定，例如 private Pages 或受保護的 artifact。
 - **第一版不做**：向下相容的讀取、Workbench 的歷史模式、讀取工具的 `ref` 參數、release 之間的語意 diff（列入 [backlog](../backlog.md)）。
 
-## 3. 正式證據〔共識，2026-11-19，D61〕
+## 3. 正式證據〔共識：D61〕
 
 正式證據維持衍生資料，不進 Git。需要凍結時，由快照指令當場渲染。
 
-## 4. schema 升級〔共識，2026-11-19，D62〕
+## 4. schema 升級〔共識：D62〕
 
 - schema 升級時附上**單向的升級程式**（舊 → 新），不保留舊格式的讀取能力。
 - 升級本身是一個變更集，要核准並 merge，適用任何分支，包括 release 分支（D21）。
 - specdesk 只寫入目前格式的 Workspace；遇到舊格式的分支，先提示執行升級。
-- **時機**〔共識，2026-11-20，D112〕：升級機制在第一次公開發佈之前完成；在那之前 schemaVersion 維持 1，格式改變時，specdesk 自己的規格由 Agent 或一次性的腳本調整（D162，見 [26](26-packaging-migration.md) §2、§3）。
+- **時機**〔共識：D112〕：升級機制在第一次公開發佈之前完成；在那之前 schemaVersion 維持 1，格式改變時，specdesk 自己的規格由 Agent 或一次性的腳本調整（D162，見 [26](26-packaging-migration.md) §2、§3）。
 - 這和 uiux「沒有 migration、直接重置」不同：uiux 只有自己在 dogfood，specdesk 是給團隊用的產品，schema 升級時不能讓現有的 Workspace 失效。
 
-## 5. 大小、API 和 CI 範本〔共識，2026-11-20，D98〕
+## 5. 大小、API 和 CI 範本〔共識：D98〕
 
 - **大小**：不設硬上限。輸出時顯示檔案大小，超過門檻時警告，門檻在實作時決定。要控制大小，用 §2 的範圍參數。
 - **截圖格式**：預設 WebP，可以選 PNG。

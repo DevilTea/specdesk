@@ -2,17 +2,17 @@
 
 [← 索引](../README.md)
 
-## 1. 定位〔共識〕
+## 1. 定位〔共識：見各條〕
 
-- 畫正式 UI 之前，**必須先建立 Design System**，它是關卡 G1（見 [01 生命週期](../01-lifecycle.md)）〔2026-11-18〕。
-- Design System 包含五類內容：**DESIGN.md、design tokens、widgets、主題、viewport**〔2026-11-18，D14〕。
-- **Design System 套件就是完整的 Design System**〔2026-11-19，D33〕：上面五類內容都包在套件裡。specdesk 只讀取、驗證和瀏覽套件，不撰寫 Design System。
-- **用語**〔2026-11-19，D36〕：概念叫 Design System，上傳的單檔叫 Design System 套件，以 hash 識別的版本叫 Design System 版本。本章以下簡稱「套件」。「kit」只在引用 uiux 現況時出現。
-- 內建的**草圖 widget**（見 [12 線框草圖](12-wireframes.md)）是工具內建的另一套 Design System，永遠可用，不受 G1 限制。
-- **多個 Design System**〔2026-11-19，D52，修訂 D37〕：Design System 是具名資源，有內部 ID，各自記錄目前使用的版本。一個 Workspace 可以有多個 Design System；每個 Partition 最多指定一個，多個 Partition 可以共用同一個（D51）。內建的草圖 widget 所有 Partition 都能用。
-- **不複製元件到產品**〔2026-11-19，D39〕：不再提供 uiux 的 `uiux components add`；Developer Agent 依套件的實作參照使用產品元件。
+- 畫正式 UI 之前，**必須先建立 Design System**，它是關卡 G1（見 [01 生命週期](../01-lifecycle.md)）〔共識：2026-11-18〕。
+- Design System 包含五類內容：**DESIGN.md、design tokens、widgets、主題、viewport**〔共識：D14〕。
+- **Design System 套件就是完整的 Design System**〔共識：D33〕：上面五類內容都包在套件裡。specdesk 只讀取、驗證和瀏覽套件，不撰寫 Design System。
+- **用語**〔共識：D36〕：概念叫 Design System，上傳的單檔叫 Design System 套件，以 hash 識別的版本叫 Design System 版本。本章以下簡稱「套件」。「kit」只在引用 uiux 現況時出現。
+- 內建的**草圖 widget**〔共識：D52〕（見 [12 線框草圖](12-wireframes.md)）是工具內建的另一套 Design System，永遠可用，不受 G1 限制。
+- **多個 Design System**〔共識：D52，修訂 D37〕：Design System 是具名資源，有內部 ID，各自記錄目前使用的版本。一個 Workspace 可以有多個 Design System；每個 Partition 最多指定一個，多個 Partition 可以共用同一個（D51）。內建的草圖 widget 所有 Partition 都能用。
+- **不複製元件到產品**〔共識：D39〕：不再提供 uiux 的 `uiux components add`；Developer Agent 依套件的實作參照使用產品元件。
 
-## 2. Design System 套件〔共識，2026-11-19，D30〕
+## 2. Design System 套件〔共識：D30〕
 
 - 套件是**單檔封裝**的，依照 specdesk 制定的 export interface 對接。
 - 套件在 specdesk 之外產製，例如在產品 repo 或獨立的 repo 裡，由人指揮自己的 Agent 修改和建置。
@@ -20,18 +20,18 @@
 - 服務收到後，用內容的 hash 當作內部的版本識別。
 - specdesk 只負責使用套件，以及提供套件內容的瀏覽。
 - 套件的規格和產製方式要有說明文件，並提供對應的 skill。
-- **封裝格式**〔2026-11-19，D41〕：npm 套件的 tarball（`npm pack` 產生的 `.tgz`）。`package.json` 的 `specdesk` 欄位指向靜態 manifest。
+- **封裝格式**〔共識：D41〕：npm 套件的 tarball（`npm pack` 產生的 `.tgz`）。`package.json` 的 `specdesk` 欄位指向靜態 manifest。
   - 伺服器讀取 manifest、tokens、DESIGN.md 和範例時，絕對不執行任何上傳的程式碼，所以這些都必須是靜態檔。
   - JS、CSS 和資源檔分開放，方便以正確的 content type 從 sandbox origin 提供（見 §5）。
   - 解壓縮時要防範路徑穿越，並限制檔案大小。
   - 產製者用熟悉的工具就能打包；未來要支援從 npm registry 直接安裝時，格式不用改（列入 [backlog](../backlog.md)）。
-- **export interface**〔2026-11-19，D41〕：以 uiux 的 Adapter Contract 修訂而來：依 D15 拿掉 RootShell 的 `t` Method 和 i18n 欄位綁定，加上 manifest 的 schema 和 §4 的限制。D107 之後，根節點改成 specdesk 內建的 `View` widget，套件不再提供 RootShell，只提供根層級的樣式（例如套用主題、背景）（見 [14](14-ui-spec.md) §2.2）。
-- **存放位置**〔2026-11-19，D42〕：存進 Workspace 的 `design-systems/sha256/<hash>`，隨變更集 merge。
+- **export interface**〔共識：D41〕：以 uiux 的 Adapter Contract 修訂而來：依 D15 拿掉 RootShell 的 `t` Method 和 i18n 欄位綁定，加上 manifest 的 schema 和 §4 的限制。D107 之後，根節點改成 specdesk 內建的 `View` widget，套件不再提供 RootShell，只提供根層級的樣式（例如套用主題、背景）（見 [14](14-ui-spec.md) §2.2）。
+- **存放位置**〔共識：D42〕：存進 Workspace 的 `design-systems/sha256/<hash>`，隨變更集 merge。
   - 每個 Design System 記錄自己目前使用的版本 hash，載入時驗證檔案內容和 hash 相符（D52）。
   - working tree 只保留目前被任何 Design System 引用的版本：切換版本的變更集同時刪掉不再被引用的舊檔，舊版本留在 Git 歷史裡。
   - 設定大小上限，超過就警告；第一版不用 Git LFS。
 
-## 3. 套件的涵蓋範圍〔共識，2026-11-19，D34、D35〕
+## 3. 套件的涵蓋範圍〔共識：D34、D35〕
 
 ### 3.1 第一版就要有
 
@@ -69,15 +69,15 @@
 
 套件宣告它支援哪些 viewport 和主題；每個 Partition 從它所指定的 Design System 裡，選出正式證據要用哪一組（D52）。
 
-## 4. export interface 必須規定的限制〔共識，2026-11-24，D157〕
+## 4. export interface 必須規定的限制〔共識：D157〕
 
 1. **完全自給自足**：不能從 CDN 或網路載入任何東西。這是 §5 sandbox 隔離的前提，也是證據能重現的前提。
 2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
 3. **i18n 的接口**：套件裡的 renderer 要能從 specdesk 收到 Locale 和字典內容，也就是 View 所屬 Partition 那份字典所有 Locale 的原始資料，加上目前的 Locale 和預設 Locale：`{ locale, defaultLocale, messages }`（D53、D102）。renderer 可以選擇回報框架的 missing 事件（D48）。套件自己元件內建的文字（例如「關閉」按鈕）由套件自己的翻譯處理。
 
-## 5. 執行套件程式碼的隔離
+## 5. 執行套件程式碼的隔離〔共識：見各條〕
 
-**現況**〔實作，uiux `1e82b6db`，2026-11-19 查證〕：uiux 沒有隔離 kit 程式碼。
+**現況**〔實作：uiux 1e82b6db，2026-11-19 查證〕：uiux 沒有隔離 kit 程式碼。
 
 - Preview 的 iframe 指向 app 自己的 `preview` 路由，和 Workbench 同一個 origin，也沒有 `sandbox` 屬性（`app/components/workbench/PreviewCanvas.vue:769-776`、`app/composables/usePreviewSession.ts:503-519`）。
 - uiux kit 的 JS、CSS、JSON 由 `/api/preview/runtime/<hash>/…` 提供，這三種類型刻意不加 sandbox 的 CSP，其他類型才加（`src/server/preview-runtime-http.ts:14,48`）。
@@ -85,7 +85,7 @@
 
 所以 kit 程式碼能以使用者的身分呼叫 `/api/*`。在 uiux，kit 是 repo 裡受信任的原始碼；D30 之後，任何有權限的成員或 Agent 都能上傳打包好的套件，這就變成真正的安全問題。
 
-**做法**〔共識，2026-11-20，D101〕：套件程式碼視為不可信，因為任何有權限的成員或 Agent 都能上傳，套件裡也可能帶著第三方依賴。原本的建議是「放到另一個 origin」，但同一台主機只換 port 仍然是同一個 site，cookie 照樣送出；換主機名稱又要多設定網域和 TLS。所以改成在同一個主機上隔離：
+**做法**〔共識：D101〕：套件程式碼視為不可信，因為任何有權限的成員或 Agent 都能上傳，套件裡也可能帶著第三方依賴。原本的建議是「放到另一個 origin」，但同一台主機只換 port 仍然是同一個 site，cookie 照樣送出；換主機名稱又要多設定網域和 TLS。所以改成在同一個主機上隔離：
 
 | 層次 | 做法 |
 | --- | --- |
@@ -99,16 +99,16 @@
 - **殘餘風險**：sandbox 沒辦法禁止 iframe 自己導覽到外部網址，套件仍然可能透過網址把交給它的資料傳出去。緩解方式是只交給 renderer 渲染需要的最少資料：這個 View、所屬 Partition 的字典（D102）、它引用的範例資料。部署文件要寫明這個風險。
 - **列入 backlog**：可以另外設定專用的預覽主機名稱，給要求更嚴格的部署使用（見 [backlog](../backlog.md)）。
 
-## 6. 生命週期〔共識，2026-11-24，D157〕
+## 6. 生命週期〔共識：D157〕
 
 ```text
 在 specdesk 之外建置 ──► 上傳到變更集 ──► 驗證 ──► 核准（D124）──► merge，成為目前使用的版本
 ```
 
-- **G1 條件**〔共識，2026-11-19，D38、D52〕：以 Partition 為單位。正式 View 只能用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染。
+- **G1 條件**〔共識：D38、D52〕：以 Partition 為單位。正式 View 只能用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染。
 - **影響範圍**：切換某個 Design System 的版本，只影響指定它的 Partition 底下的 View。
 - **審查**：切換 Design System 版本是一次變更集的變更。specdesk 比對新舊兩個 hash 的 manifest，列出 tokens、widget、主題、viewport 和 DESIGN.md 的差異，讓核准人看得懂這次切換改了什麼。
-- **演進時的影響**〔共識，2026-11-24，D161〕：套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了，所以不照 widget 逐一判斷：
+- **演進時的影響**〔共識：D161〕：套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了，所以不照 widget 逐一判斷：
   - 指定這個 Design System 的 Partition 底下，所有正式 View 都算受影響（見 [21](../cross-cutting/21-relations.md) §5），照 D148 開一串 `ui` 分類的影響確認串，由一位有 `ui` 定案權限的成員確認一次即可；
   - manifest 差異列出的 widget 變動（新增、刪除、props 改變）標在清單上，作為檢查重點的提示；
   - 新版本刪掉一個 widget 時，用到它的 View 違反 G1 的不變式，列在驗證報告裡；要在同一個變更集修好才能 merge（D81），修好的 View 照 D149 算這個變更集改到的資源；
@@ -128,12 +128,12 @@
 | viewport | `workspace.json` 的 `viewports` | Workspace 設定 |
 | 複製元件到產品 | `uiux components add` | CLI |
 
-## 8. 待討論
+## 8. 問題紀錄
 
 1. ~~**B12 隔離的具體做法**~~：見 §5（D101）。
-2. **大小上限的數值**、manifest schema 的細節：manifest schema 是外部產製的套件要遵守的契約，在第 2 階段開工前決定；大小上限的數值在實作時決定（D116）。
+2. 〔時機已定：D116〕**大小上限的數值**、manifest schema 的細節：manifest schema 是外部產製的套件要遵守的契約，在第 2 階段開工前決定；大小上限的數值在實作時決定（D116）。
 
-## 9. 參考資料
+## 9. 參考資料〔背景〕
 
 - W3C Design Tokens Community Group，Design Tokens Technical Reports 2025.10（2025-10-28 宣告穩定）：<https://www.designtokens.org/tr/2025.10/>
   - Format Module：<https://www.w3.org/community/reports/design-tokens/CG-FINAL-format-20251028/>

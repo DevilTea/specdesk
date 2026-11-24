@@ -7,7 +7,7 @@
 - Developer Agent 能依 Feature、Scenario 或指定範圍，取得精確、完整、版本一致的規格上下文，不必自己搜尋整個 repo、猜測資源之間的關係。
 - 基礎沿用 uiux 現有的 Handoff。
 
-## 2. Implementation Context〔共識，2026-11-24，D153、D156〕
+## 2. Implementation Context〔共識：D153、D156〕
 
 **輸入**：
 
@@ -15,13 +15,13 @@
 - 範圍：Feature、Rule、Scenario；或 View、Flow、Partition、API operation。
 
 **展開規則**：
-0. **起點**〔D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、Clause、Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
-1. Feature → 它的 Rule、示範它的 Scenario、約束它的 Contract 和 Clause；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔D156〕。
+0. **起點**〔共識：D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、Clause、Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
+1. Feature → 它的 Rule、示範它的 Scenario、約束它的 Contract 和 Clause；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔共識：D156〕。
 2. → 透過 `realizes`、`illustrates` 找到的**正式** View、Variant、Flow；View 包含 `purpose`、`behaviors` 和導覽，不包含 `notes`（D104）。
 3. → 從 IR 計算出的 Widget 類型、i18n key、Asset。
 4. → `invokes` 和 `governedBy` 的 API operation。
 
-**範圍外的 UI**〔D156〕：範圍是 View、Flow 或 Partition 時，UI 只展開範圍內的 View 和 Flow；範圍外、也實現同一條 Rule 的 View 只列出參照，不展開內容。只做前台時不會拉進後台的畫面，但仍然看得到這條規則在別處也有畫面。
+**範圍外的 UI**〔共識：D156〕：範圍是 View、Flow 或 Partition 時，UI 只展開範圍內的 View 和 Flow；範圍外、也實現同一條 Rule 的 View 只列出參照，不展開內容。只做前台時不會拉進後台的畫面，但仍然看得到這條規則在別處也有畫面。
 
 **輸出**：
 
@@ -47,7 +47,7 @@ ImplementationContext
 - **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
 - **G2**（D84）：檢查項目見 [01 生命週期](../01-lifecycle.md) §3。Implementation Context 一律可以產生，結果放在 `readiness`；有阻擋項目時，拒絕執行正式交付的動作（例如 `prepare_work_items`）。
 
-## 3. 待討論
+## 3. 問題紀錄
 
 1. ~~**Widget 能力描述**：要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34，見 [13 Design System](13-design-system.md)）。
 2. ~~**i18n 在交接裡的形式**~~：列出範圍內的 key 和各 Locale 的原始值；需要整包字典時另外透過 MCP 或 API 取得（D53、D55，見 [15 i18n](15-i18n.md)）。

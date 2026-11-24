@@ -2,23 +2,23 @@
 
 [← 索引](../README.md)
 
-## 1. 已確認
+## 1. 已確認〔共識：見各條〕
 
-- **Git 是必要條件**，不自建版本歷史〔#491 P1，已實作在 uiux 1e82b6db〕。
-- **「Changes since Git base」檢視**：預設比較 `HEAD`，可以切換成和預設分支的 merge base 比較〔已實作〕。
-- **uiux 目前只會讀 Git**〔實作，uiux 1e82b6db〕：只用 `rev-parse`、`symbolic-ref`、`config --get`、`merge-base`、`ls-tree`、`cat-file`、`diff`、`ls-files` 這些唯讀指令（`src/application/services/git-changes.ts:117-194`、`src/application/services/requirements-provider.ts:43`），沒有 commit、push、fetch、worktree 或開 PR 的程式碼。本章其他內容都還沒實作。
-- **Git 只是底層**〔共識，2026-11-19，D20〕：人和 Agent 都不直接操作 Git。分支、commit、同步、merge、push 都由服務執行；人透過 Workbench、Agent 透過 MCP 觸發。
-- **變更集**〔共識，2026-11-19，D21〕：變更的單位是變更集，一個變更集對應一個分支。每個變更集有自己的目標分支；第一版就支援以 release 或 hotfix 分支為目標。新變更集的預設目標由 Workspace 設定（D83）。
-- **merge 由 specdesk 執行**〔共識，2026-11-19，D22〕：不交給 GitHub／GitLab 的 PR／MR。和平台之間只剩 `git push` 和 `git fetch`，不呼叫平台 API、不用 webhook。用 audit log 和合併前的限制取代平台的審查流程（見 [22 核准](22-access-approval.md)）。這條修訂了 D12。
-- **服務設定是第一道關卡**〔共識，2026-11-19，D25〕：啟動服務後的第一步是設定 repo（遠端 URL 和認證），完成前其他功能都不能用。不論部署在本機或團隊伺服器，服務一律自己 clone 到資料目錄，不使用、也不碰開發者現有的 checkout。2026-11-20 起 G0 改成每個專案建立時各自完成（D117，見 [29](29-platform-accounts.md) §6）。
-- **本機來源**〔共識，2026-11-19，D26〕：本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用。
-- **認證**〔共識，2026-11-19，D27〕：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。2026-11-20 起認證屬於各專案，加密存在平台資料庫（D119、D120）；GitHub App 從「不做」改列 backlog（細節見 §7）。
-- **允許的目標分支**〔共識，2026-11-19，D28〕：Workspace 設定列出可以當作目標分支的分支或樣式（例如 `main`、`release/*`），變更集只能 merge 到這些分支。D83 擴充成兩種 merge 的允許方向。
-- **不預設分支模型**〔共識，2026-11-19，D83〕：見 §5.1。
-- **專用的規格 repo**〔共識，2026-11-19，D70〕：規格放在專用的 repo，不含產品程式碼。repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是其中一個資料夾，路徑在 G0 指定。specdesk 只寫入、只驗證 Workspace 資料夾。
-- **分支保護**〔共識，2026-11-19，D24〕：伺服器的 bot 帳號必須被允許 push 到目標分支，包括繞過分支保護。第一版不提供「開 PR 由平台 merge」的退回模式；所需權限寫進部署文件（見 [25 部署](25-deployment.md)）。
+- **Git 是必要條件**，不自建版本歷史〔已接受：#491 P1，已在 uiux 1e82b6db 實作〕。
+- **「Changes since Git base」檢視**：預設比較 `HEAD`，可以切換成和預設分支的 merge base 比較〔已接受：#491 P1，已在 uiux 1e82b6db 實作〕。
+- **uiux 目前只會讀 Git**〔實作：uiux 1e82b6db〕：只用 `rev-parse`、`symbolic-ref`、`config --get`、`merge-base`、`ls-tree`、`cat-file`、`diff`、`ls-files` 這些唯讀指令（`src/application/services/git-changes.ts:117-194`、`src/application/services/requirements-provider.ts:43`），沒有 commit、push、fetch、worktree 或開 PR 的程式碼。本章其他內容都還沒實作。
+- **Git 只是底層**〔共識：D20〕：人和 Agent 都不直接操作 Git。分支、commit、同步、merge、push 都由服務執行；人透過 Workbench、Agent 透過 MCP 觸發。
+- **變更集**〔共識：D21〕：變更的單位是變更集，一個變更集對應一個分支。每個變更集有自己的目標分支；第一版就支援以 release 或 hotfix 分支為目標。新變更集的預設目標由 Workspace 設定（D83）。
+- **merge 由 specdesk 執行**〔共識：D22〕：不交給 GitHub／GitLab 的 PR／MR。和平台之間只剩 `git push` 和 `git fetch`，不呼叫平台 API、不用 webhook。用 audit log 和合併前的限制取代平台的審查流程（見 [22 核准](22-access-approval.md)）。這條修訂了 D12。
+- **服務設定是第一道關卡**〔共識：D25〕：啟動服務後的第一步是設定 repo（遠端 URL 和認證），完成前其他功能都不能用。不論部署在本機或團隊伺服器，服務一律自己 clone 到資料目錄，不使用、也不碰開發者現有的 checkout。2026-11-20 起 G0 改成每個專案建立時各自完成（D117，見 [29](29-platform-accounts.md) §6）。
+- **本機來源**〔共識：D26〕：本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用。
+- **認證**〔共識：D27〕：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。2026-11-20 起認證屬於各專案，加密存在平台資料庫（D119、D120）；GitHub App 從「不做」改列 backlog（細節見 §7）。
+- **允許的目標分支**〔共識：D28〕：Workspace 設定列出可以當作目標分支的分支或樣式（例如 `main`、`release/*`），變更集只能 merge 到這些分支。D83 擴充成兩種 merge 的允許方向。
+- **不預設分支模型**〔共識：D83〕：見 §5.1。
+- **專用的規格 repo**〔共識：D70〕：規格放在專用的 repo，不含產品程式碼。repo 裡可以有人寫的文件、docker compose、script 等；Workspace 是其中一個資料夾，路徑在 G0 指定。specdesk 只寫入、只驗證 Workspace 資料夾。
+- **分支保護**〔共識：D24〕：伺服器的 bot 帳號必須被允許 push 到目標分支，包括繞過分支保護。第一版不提供「開 PR 由平台 merge」的退回模式；所需權限寫進部署文件（見 [25 部署](25-deployment.md)）。
 
-## 2. 專案的 G0〔共識，2026-11-23，D135〕
+## 2. 專案的 G0〔共識：D135〕
 
 1. **流程**：
    1. 設定遠端 URL 和認證，以及 Workspace 資料夾在 repo 裡的路徑（D70，預設是 `.specdesk/`，D89）；
@@ -39,9 +39,9 @@
 5. **誰能設定**：有「專案管理」職責的成員（D122）。專案的建立者預設得到這個職責（D117、D131，見 [29](29-platform-accounts.md) §6）。
 6. **fetch**：D22 不用 webhook，所以服務定期 fetch 才知道目標分支有沒有前進；merge 前也一定 fetch 一次。
 
-## 3. 變更集〔共識，2026-11-23，D135〕
+## 3. 變更集〔共識：D135〕
 
-1. **生命週期**〔共識，2026-11-21，D132〕：開啟 → 已 merge／已放棄，另外有草稿旗標，取代原本沒有定義的「送審」狀態。
+1. **生命週期**〔共識：D132〕：開啟 → 已 merge／已放棄，另外有草稿旗標，取代原本沒有定義的「送審」狀態。
    - 變更集一開始是草稿。作者（人或 Agent）標成「可以審查」之後，才能開始核准和 merge（D145）；之後再寫入不會回到草稿，但已經給出的核准會作廢（D124）。
    - **誰能開**：有任何一個分類「撰寫」權限的人或 token。開的時候要給標題，merge 前可以修改（D128）。
    - **誰能放棄**：建立者，或有「merge 變更集」權限的人。放棄後刪除遠端備份（D87），經過留在操作紀錄。
@@ -49,17 +49,17 @@
 3. **寫入要指定變更集**：每次 MCP 寫入都落在某個變更集。MCP session 可以設定預設的變更集，避免每次呼叫都要帶參數。同一個變更集內的並行寫入，沿用各資源的 revision CAS。
 4. **只改 Workspace 資料夾**（D70）：變更集只能包含 Workspace 資料夾內的變更，服務拒絕 merge 其他路徑。repo 裡的其他檔案（文件、compose、script）由人用一般的 Git 流程維護，specdesk 不寫入，也不驗證。
 5. **變更集之間不能疊加**（第一版的限制）：主題 B 需要主題 A 尚未 merge 的內容時，要嘛等 A merge，要嘛把兩件事放進同一個變更集。一個主題要拆成多個變更集時，先單獨 merge 主題（D144，見 [10](../domains/10-ideas.md) §4）。
-6. **改目標分支**〔共識，2026-11-19，D83〕：例如某個功能從 `2.0` 延到 `2.1`。服務把變更集同步到新的目標，有衝突就照 §4 處理。
-7. **備份到遠端**〔共識，2026-11-20，D87〕：服務的資料目錄遺失時，還沒 merge 的變更集不能跟著不見。
+6. **改目標分支**〔共識：D83〕：例如某個功能從 `2.0` 延到 `2.1`。服務把變更集同步到新的目標，有衝突就照 §4 處理。
+7. **備份到遠端**〔共識：D87〕：服務的資料目錄遺失時，還沒 merge 的變更集不能跟著不見。
    - **推到哪裡**：優先推到 `refs/specdesk/change-sets/<id>`，不會出現在平台的分支列表，也不會觸發 CI。平台不接受時改用 `specdesk/<id>` 分支，部署文件說明怎麼讓 CI 略過它們。用哪一種由 G0 的寫入測試決定（§2）。
    - **時機**：寫入之後稍微延遲再 push，合併短時間內的多次寫入。變更集 merge 或放棄之後，刪掉遠端的備份。
    - **還原**：變更集的 ID、目標分支、建立者記在備份 commit 的 trailer（`Specdesk-Kind: change-set-backup`，格式見 [22](22-access-approval.md) §4.1），不另外寫中繼資料檔（D70）。新的服務完成 G0 後，列出遠端的備份，讓人選擇要還原成變更集。
    - **開關**：屬於這個專案在平台上的營運設定，存在平台資料庫，預設開啟（2026-11-20 修訂，D117）。
    - **涵蓋不到的部分**：資料庫裡進行中的留言串、名冊和 token 不在這個備份裡（見 [25 部署](25-deployment.md)）。
 
-## 4. 同步與衝突〔共識，2026-11-23，D135〕
+## 4. 同步與衝突〔共識：D135〕
 
-1. **同步**〔共識，2026-11-21，D133〕：目標分支前進後，服務把變更集同步到新的目標分支。
+1. **同步**〔共識：D133〕：目標分支前進後，服務把變更集同步到新的目標分支。
    - 沒有衝突的變更照常帶到新的基礎上。沒有衝突的同步不會讓核准作廢：核准針對的是變更集本身的差異，merge 時還會再驗證一次合併後的結果（D127）。
    - **只擋衝突的資源**：衝突的資源標成「衝突中」，Workbench 和 MCP 可以看到雙方的版本；重新撰寫時要以目標分支上的版本為基礎（`expectedRevision`）。變更集的其他資源照常可以寫。所有衝突解完之前不能 merge（D127）。解決衝突算一次寫入，核准會作廢。
 2. **衝突以資源為單位處理**：
@@ -68,7 +68,7 @@
 3. **提早提示**：同一個資源也在另一個開著的變更集裡被修改時，Workbench 和 MCP 在 merge 之前就提示。
 4. **外部變更**：人會直接 commit repo 裡的其他檔案；這些路徑和 Workspace 不同，不會衝突，最多只是 push 被拒絕後重新 fetch 再試一次（§5）。也可能有人繞過服務直接修改 Workspace 檔案。服務不阻擋（「Git 能做的不做」），而是在 fetch 之後重新驗證，把無效內容標出來。規格 repo 的 CI 應該跑 specdesk 的驗證，相當於 uiux 的 `dogfood:check`。
 
-## 5. 核准與 merge〔共識，2026-11-23，D135〕
+## 5. 核准與 merge〔共識：D135〕
 
 1. 核准規則滿足後（D124），由有「merge 變更集」權限的人在 Workbench 執行，或用帶有對應權限的個人 token 透過 API 執行（D85；權限和限制見 [22 核准](22-access-approval.md)）。
 2. 步驟：
@@ -78,10 +78,10 @@
    4. squash 成一個 commit 寫進目標分支（D86）；
    5. push 到目標分支。push 被拒絕（例如同時有程式碼 PR merge 進來）時，重新 fetch，從步驟 2 再做一次。
 3. merge 產生的 commit 用 trailer 記錄寫入的人、所有核准人、執行 merge 的人和變更集 ID，作為核准的紀錄（格式見 [22 核准](22-access-approval.md) §4.1，D128）。
-4. **squash**〔共識，2026-11-20，D86〕：變更集內部的 commit 由服務自動產生，對人沒有意義；人審查和核准的單位是整個變更集。所以一次核准對應目標分支上的一個 commit，在平台上 revert 也只要 revert 一個普通 commit。每次寫入的細節留在服務的操作紀錄（D72）。分支合併仍然一律產生 merge commit（§5.1）。
+4. **squash**〔共識：D86〕：變更集內部的 commit 由服務自動產生，對人沒有意義；人審查和核准的單位是整個變更集。所以一次核准對應目標分支上的一個 commit，在平台上 revert 也只要 revert 一個普通 commit。每次寫入的細節留在服務的操作紀錄（D72）。分支合併仍然一律產生 merge commit（§5.1）。
 5. Review 歸檔的自動 merge（D74）和分支合併（§5.1）也排進同一個序列化的佇列。
 
-### 5.1 分支模型與分支合併〔共識，2026-11-19，D83〕
+### 5.1 分支模型與分支合併〔共識：D83〕
 
 各團隊的分支用法差很多，specdesk 不預設任何一種。
 
@@ -107,7 +107,7 @@
 6. **release tag**（D71）可以建在任何長期分支上，不限 `main`（見 [28](28-release-snapshot.md)）。
 7. **歸檔分支**：Review 歸檔 merge 到 Workspace 設定的歸檔分支（修訂 D74，見 [27 審查](27-review.md) §4）。
 
-## 6. 團隊常見情境的對照〔共識，2026-11-23，D135〕
+## 6. 團隊常見情境的對照〔共識：D135〕
 
 | 情境 | 怎麼處理 |
 | --- | --- |
@@ -126,7 +126,7 @@
 | 主題 B 依賴尚未 merge 的主題 A | 第一版不支援疊加，見 §3 第 5 點 |
 | 改了上游，影響到別人負責的下游（例如 PM 改 Rule，UX 的 View 引用它） | 改動者撰寫時就看得到 Impact；有權限就一起改下游，照核准規則；沒改的下游開影響確認串，下游需要調整時把修改寫進同一個變更集，確認結果只有「沒有影響」和「已調整完畢」（D147–D149、D151，見 [27](27-review.md) §3.1） |
 
-## 7. 認證與身分〔D27 共識，細節為草案〕
+## 7. 認證與身分〔草案：細節；D27 的部分是共識〕
 
 1. **憑證種類**：
 
@@ -151,7 +151,7 @@
 - 認證不進 repo，也不寫進 log。
 - Git author 用 bot 身分；參與的人用 trailer 標註（見 [22 核准](22-access-approval.md)）。
 
-### 7.1 各平台的授權機制〔共識，2026-11-20，D119；查證日 2026-11-20〕
+### 7.1 各平台的授權機制〔共識：D119；查證日 2026-11-20〕
 
 兩個平台通用、又能做到「只屬於一個 repo、不綁個人、能推受保護分支」的機制，只有 **SSH deploy key**：GitHub 沒有 HTTPS 的 deploy token，GitLab 的 deploy token 只有 `read_repository`，不能 push。
 
@@ -179,14 +179,14 @@
 4. 用 deploy key 或 token 推 tag，會不會觸發 GitHub Actions 和 GitLab CI 的 tag pipeline（兩邊文件都沒有逐字寫明）。
 5. GitLab 的 bot user 能不能個別加進受保護分支的推送名單。
 
-## 8. GitHub／GitLab 的其他用途〔共識，2026-11-24，D163〕
+## 8. GitHub／GitLab 的其他用途〔共識：D163〕
 
-- **定位**〔共識，2026-11-20，D119〕：Git 平台只負責兩件事：規格 repo 的存放區，以及 release 快照的 CI。specdesk push tag 觸發 CI，快照由 CI 存成 Release asset（見 [28](28-release-snapshot.md) §5）。
+- **定位**〔共識：D119〕：Git 平台只負責兩件事：規格 repo 的存放區，以及 release 快照的 CI。specdesk push tag 觸發 CI，快照由 CI 存成 Release asset（見 [28](28-release-snapshot.md) §5）。
 - `prepare_work_items` 只產生 Issue 草稿，內容是：目標、規格 ID、`contextId`、`gitCommit`、驗收摘要。不複製完整規格。
 - 建立 Issue：由人指揮自己的 Agent，用官方的 GitHub MCP 或 GitLab MCP 建立。specdesk 不呼叫平台 API。
 - 工作分配、進度、CI 仍然在平台上，specdesk 不管理。
 
-## 9. 待討論
+## 9. 問題紀錄
 
 1. ~~**merge 的方式**~~：變更集 squash 成一個 commit（D86，見 §5）。
 2. ~~**尚未 merge 的變更集要不要 push 到遠端備份**~~：要（D87，見 §3）。

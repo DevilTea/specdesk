@@ -2,7 +2,7 @@
 
 [← 索引](../README.md)
 
-## 1. 沿用 uiux 的模型〔已接受／實作〕
+## 1. 沿用 uiux 的模型〔實作〕
 
 細節見 [research/uiux.md](../research/uiux.md)。
 
@@ -12,20 +12,20 @@
 | View Spec | `intent`、`entryConditions`、`interactionRules`、`constraints`、`accessibility`、`references`、`decisions`（全部是自由文字；新結構見 §2.1，D104） |
 | UX Flow | 步驟（指向 View 或 Variant）、轉場（由 `(widgetId, event)` 觸發） |
 
-## 2. 新工具的變動〔共識，2026-11-24，D157、D158〕
+## 2. 新工具的變動〔共識：D157、D158〕
 
-0. **View Spec 的 `decisions` 欄位移除**〔共識，2026-11-19，D76〕：Decision 改成 resolve 留言串時的紀錄，跟著留言串歸檔（見 [27 審查](../cross-cutting/27-review.md)）。
-0. **Partition**〔共識，D51〕：每個 View 屬於一個 Partition；G1、字典、正式證據的渲染情境都依所屬 Partition 決定。
+0. **View Spec 的 `decisions` 欄位移除**〔共識：D76〕：Decision 改成 resolve 留言串時的紀錄，跟著留言串歸檔（見 [27 審查](../cross-cutting/27-review.md)）。
+0. **Partition**〔共識：D51〕：每個 View 屬於一個 Partition；G1、字典、正式證據的渲染情境都依所屬 Partition 決定。
 
-1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 Partition 的 Design System 的 widget（G1）。〔共識，2026-11-19，D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。
+1. **`stage: exploration | formal`**：`formal` 的 View 必須使用所屬 Partition 的 Design System 的 widget（G1）。〔共識：D63〕不再限制「只有人能把 `stage` 改成 `formal`」：權威來自 merge，`stage` 只標示這個 View 必須遵守 G1 的不變式。
 2. **關聯取代 `requirements`**：`realizes`（實現 Rule、Feature）、`illustrates`（Flow 是某個 Scenario 的互動版本，取代不透明的 `scenarioRef`）、`invokes`（動作呼叫某個 API operation）。見 [21 關聯](../cross-cutting/21-relations.md)。
-3. **View Spec 的新結構**〔共識，2026-11-20，D103、D104〕：見 §2.1。原本「欄位先保留、加上 `{ "rule": <參照> }` 寫法」的過渡方案不再需要。
-4. **`feature` 標籤移除**〔共識，2026-11-24，D158〕：對應 Feature 改用 `realizes` 指向 Feature；分組改用 Partition；要依 Feature 分組顯示時，從 `realizes` 反查。
-5. **結構修改改用 SourcePatch**〔共識，2026-11-24，D158〕：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch，和草圖的 `update_sketch` 一致。
+3. **View Spec 的新結構**〔共識：D103、D104〕：見 §2.1。原本「欄位先保留、加上 `{ "rule": <參照> }` 寫法」的過渡方案不再需要。
+4. **`feature` 標籤移除**〔共識：D158〕：對應 Feature 改用 `realizes` 指向 Feature；分組改用 Partition；要依 Feature 分組顯示時，從 `realizes` 反查。
+5. **結構修改改用 SourcePatch**〔共識：D158〕：uiux 現在的 `update_view_structure` 是整棵 IR 一起替換，新工具改成 patch，和草圖的 `update_sketch` 一致。
 6. **i18n 綁定**：只剩 `{ "$i18n": key, "params": … }`，翻譯交給 renderer（見 [15 i18n](15-i18n.md)）。同時啟用 i18n 模組時，正式 View 的 i18n 欄位必須用 key（D49）；每個 View 屬於一個 Partition，只能引用該 Partition 字典裡的 key（D51、D53）。
-7. **範例資料**〔共識，2026-11-20，D91〕：Variant 可以引用範例資料，作為渲染時的資料，例如列表和表格的內容；預覽和正式證據都用它（見 [19](19-test-cases.md) §4）。
+7. **範例資料**〔共識：D91〕：Variant 可以引用範例資料，作為渲染時的資料，例如列表和表格的內容；預覽和正式證據都用它（見 [19](19-test-cases.md) §4）。
 
-## 2.1 View Spec〔共識，2026-11-20，D103–D105〕
+## 2.1 View Spec〔共識：D103–D105〕
 
 ### 依據：dogfood 的分類結果
 
@@ -90,7 +90,7 @@ Variant 新增 `description`：說明這個 Variant 呈現什麼狀態；資料�
 - **產製 Design System 套件的 skill** 要明確教 Agent 這件事：封裝複合 widget 時，凡是 Flow 或導覽可能用到的內部操作，都要宣告成事件。
 - 依 payload 條件分流的轉場（例如「刪除第一列」和「刪除其他列」走不同步驟）第一版不做，列入 [backlog](../backlog.md)。
 
-## 2.2 View 的切法、根節點和 Variant〔共識，2026-11-20，D106–D108〕
+## 2.2 View 的切法、根節點和 Variant〔共識：D106–D108〕
 
 ### 現況
 
@@ -134,7 +134,7 @@ uiux 切換 Variant 時不重新載入 iframe：一份 iframe 文件就是一個
 - **草圖**：草圖底層也是 View（D68），Variant 用同樣的結構。
 - **dogfood 不轉換**：dogfood 只當參考資料（D162）；重寫 specdesk 自己的 UI 規格時，直接照大顆粒的切法撰寫（見 [26](../cross-cutting/26-packaging-migration.md) §3）。
 
-## 3. 生命週期〔共識，2026-11-24，D157〕
+## 3. 生命週期〔共識：D157〕
 
 ```text
 exploration（草圖）──(轉正，Agent 在變更集裡執行)──► formal ──(變更集核准、merge)──► 目標分支上的正式內容
@@ -142,15 +142,15 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 
 - 「審查」不是 View 的狀態：審查和核准發生在變更集上，權威來自 merge（D63、D124），和 [02](../02-domain-map.md) §2、[11](11-semantic-spec.md) §4 一致。
 
-## 4. 渲染證據
+## 4. 渲染證據〔共識：見各條〕
 
 原本在 17 章，2026-11-19 併入本章（D32）；審查和決策紀錄移到 [27 審查](../cross-cutting/27-review.md)。
 
-1. **沿用 #491**〔#491：已接受，未實作〕：每個 View 只要求一組正式渲染組合（Workspace 設定的 Locale、viewport、theme）（D52、D108 修訂：渲染情境由所屬 Partition 選用，Variant 可以用 `capture` 排除）。
-2. **證據的 i18n**〔共識，2026-11-24，D157〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
-3. **viewport 和主題**〔共識，D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 Partition 選用（見 [13 Design System](13-design-system.md)）。
-4. **儲存**〔共識，2026-11-19，D61〕：證據維持衍生資料，不進 Git；release 需要凍結時，由快照指令當場渲染（見 [28 Release 快照](../cross-cutting/28-release-snapshot.md)）。
-5. **過期判斷**〔共識，2026-11-24，D159〕：證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期。G2 的「正式證據是最新的」就靠這項判斷（見 [01](../01-lifecycle.md) §3）。
+1. **沿用 #491**〔已接受：#491，未實作〕：每個 View 只要求一組正式渲染組合（Workspace 設定的 Locale、viewport、theme）（D52、D108 修訂：渲染情境由所屬 Partition 選用，Variant 可以用 `capture` 排除）。
+2. **證據的 i18n**〔共識：D157〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
+3. **viewport 和主題**〔共識：D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 Partition 選用（見 [13 Design System](13-design-system.md)）。
+4. **儲存**〔共識：D61〕：證據維持衍生資料，不進 Git；release 需要凍結時，由快照指令當場渲染（見 [28 Release 快照](../cross-cutting/28-release-snapshot.md)）。
+5. **過期判斷**〔共識：D159〕：證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期。G2 的「正式證據是最新的」就靠這項判斷（見 [01](../01-lifecycle.md) §3）。
 
    | 渲染輸入 | 例子 |
    | --- | --- |
@@ -164,7 +164,7 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
    - 只比對 Design System 版本不夠：改了字典的文字、範例資料、Asset 或 View 本身，截圖一樣會變。
    - Workbench 和 MCP 顯示證據過期時，一併列出是哪一項輸入改變，方便判斷要不要重新擷取。
 
-## 5. 待討論
+## 5. 問題紀錄
 
 1. ~~View Spec 的哪些欄位真正屬於 UI 規格~~：見 §2.1（D103、D104）。
 2. ~~`entryConditions` 和 Scenario 的 `Given` 重疊~~：`entryConditions` 移除，權限前提改成 `realizes` 對應的 Rule（D104）。
