@@ -8,19 +8,18 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { runAccessCommand } from '../src/cli/access'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
-import { emptyProductKit } from '../src/domain/product-kit/schema'
-import { canonicalJsonBytes, checkWorkspaceSelection, FileNativePersistence, V5_LAYOUT, viewRelativePath } from '../src/persistence'
+import { canonicalJsonBytes, checkWorkspaceSelection, FileNativePersistence, V5_LAYOUT } from '../src/persistence'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { currentManifest, writeManifest } from './support/workspace-layout'
 
 /**
  * The entry check (Clause 01a126c7-7c2a-7bb7-b4db-c86fa04ac9e9): a selected directory whose manifest is
  * not at the current `schemaVersion`, older or newer, is refused before any lock, hold, recovery, read
- * or write, with the message of Clause 01a14928-275b-74d5-ad43-c82932e39cb3; and the
- * `product-kit.json` requirement of a root (Clause 01a11bb1-8d67-71c5-929f-138afd0c66ec).
+ * or write, with the message of Clause 01a14928-275b-74d5-ad43-c82932e39cb3. Product Kit 檔案的要求隨
+ * Product Kit 移出版控（D188）；交易日誌的測試原本以 View 為對象，改用 Access presets 檔案。
  */
 
-const VIEW_ID = '11111111-1111-4111-8111-111111111111'
+const PRESETS = V5_LAYOUT.accessPresetsPath
 const CLI = resolve(process.cwd(), 'bin/uiux.mjs')
 const SERVER = resolve(process.cwd(), '.output/server/index.mjs')
 const POLICY = PRODUCT_WORKSPACE_SCHEMA_POLICY
@@ -54,45 +53,36 @@ async function tree(root: string): Promise<Record<string, string>> {
 	return files
 }
 
-function view(name: string) {
-	return {
-		id: VIEW_ID,
-		name,
-		ir: { type: 'RootShell', id: 'root', slots: { content: [] } },
-		variants: {},
-		spec: { intent: 'Pay', entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [], requirements: [], decisions: [] },
-	}
+/** The Access presets file holding the first `count` built-in presets (every one when omitted). */
+function presets(count?: number) {
+	const file = builtInAccessPresetsFile()
+	return { ...file, presets: file.presets.slice(0, count) }
 }
 
-/** A current-schema root at `<parent>/.uiux/` with one View; `schemaVersion` rewrites its manifest's version. */
+/** A current-schema root at `<parent>/.uiux/`; `schemaVersion` rewrites its manifest's version. */
 async function workspace(schemaVersion = CURRENT_WORKSPACE_SCHEMA_VERSION): Promise<Readonly<{ parent: string; root: string }>> {
 	const parent = await makeRoot()
 	const root = join(parent, '.uiux')
 	await writeManifest(root, canonicalJsonBytes({ ...currentManifest(), schemaVersion }), V5_LAYOUT)
-	await writeFile(join(root, 'product-kit.json'), canonicalJsonBytes(emptyProductKit()))
-	await writeFile(join(root, 'access-presets.json'), canonicalJsonBytes(builtInAccessPresetsFile()))
-	await mkdir(join(root, 'views'))
-	await writeFile(join(root, viewRelativePath(VIEW_ID)), canonicalJsonBytes(view('Now')))
+	await writeFile(join(root, PRESETS), canonicalJsonBytes(presets()))
 	return { parent, root }
 }
 
-/** A Workspace an old build wrote: `<X>/.uiux/workspace.json` at schemaVersion 4, with its data directories in `<X>/`. */
+/** A Workspace an old build wrote: `<X>/.uiux/workspace.json` at schemaVersion 4. */
 async function oldBuildWorkspace(): Promise<string> {
 	const x = await makeRoot()
 	await mkdir(join(x, '.uiux'))
 	await writeFile(join(x, '.uiux', 'workspace.json'), canonicalJsonBytes({ schemaVersion: 4, i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }))
-	await mkdir(join(x, 'views'))
-	await writeFile(join(x, viewRelativePath(VIEW_ID)), canonicalJsonBytes(view('Now')))
 	return x
 }
 
-/** A pending (uncommitted) transaction whose backup restores the View to `Before`, in the format given. */
+/** A pending (uncommitted) transaction whose backup restores the Access presets file to one preset, in the format given. */
 async function pendingJournal(transactionsDir: string, journal: (entries: unknown[]) => unknown): Promise<string> {
 	const id = randomUUID()
 	const directory = join(transactionsDir, id)
-	await mkdir(join(directory, 'backup', 'views'), { recursive: true })
-	await writeFile(join(directory, 'backup', viewRelativePath(VIEW_ID)), canonicalJsonBytes(view('Before')))
-	await writeFile(join(directory, 'journal.json'), JSON.stringify(journal([{ path: viewRelativePath(VIEW_ID), existed: true }])))
+	await mkdir(join(directory, 'backup'), { recursive: true })
+	await writeFile(join(directory, 'backup', PRESETS), canonicalJsonBytes(presets(1)))
+	await writeFile(join(directory, 'journal.json'), JSON.stringify(journal([{ path: PRESETS, existed: true }])))
 	return join(directory, 'journal.json')
 }
 
@@ -144,9 +134,6 @@ describe('checkWorkspaceSelection', () => {
 		await writeFile(join(parent, 'workspace.json'), '{"version":2,"projects":{}}\n')
 		expect(checkWorkspaceSelection(parent, POLICY)).toMatchObject({ ok: false, reason: 'relocated_parent' })
 
-		const { root: withoutKit } = await workspace()
-		await rm(join(withoutKit, 'product-kit.json'))
-		expect(checkWorkspaceSelection(withoutKit, POLICY)).toEqual({ ok: false, reason: 'missing_product_kit', message: expect.stringContaining('no product-kit.json') })
 	})
 })
 
@@ -179,24 +166,13 @@ describe('recovery refuses a journal not written for the Workspace layout, and k
 				for (const id of await readdir(directory)) seen.push(JSON.parse(await readFile(join(directory, id, 'journal.json'), 'utf8')))
 			},
 		})
-		await persistence.withLock(() => persistence.applyFileTransaction([{ path: viewRelativePath(VIEW_ID), bytes: canonicalJsonBytes(view('A')) }], 'asset'))
-		expect(seen).toEqual([{ layout: 'v5', entries: [{ path: viewRelativePath(VIEW_ID), existed: true }] }])
+		await persistence.withLock(() => persistence.applyFileTransaction([{ path: PRESETS, bytes: canonicalJsonBytes(presets(2)) }], 'test'))
+		expect(seen).toEqual([{ layout: 'v5', entries: [{ path: PRESETS, existed: true }] }])
 
 		const journal = await pendingJournal(join(root, V5_LAYOUT.transactionsDir), entries => ({ layout: 'v5', entries }))
 		const own = new FileNativePersistence({ root, schemaPolicy: POLICY })
-		expect((await own.views.read(VIEW_ID))?.resource).toMatchObject({ name: 'Before' })
+		expect((await own.accessPresets.readInspected())?.resource).toEqual(presets(1))
 		expect(await exists(journal)).toBe(false)
-	})
-})
-
-describe('a current-schema root without product-kit.json', () => {
-	it('cannot be written', async () => {
-		const { root } = await workspace()
-		await rm(join(root, 'product-kit.json'))
-		const persistence = new FileNativePersistence({ root, schemaPolicy: POLICY })
-		expect((await persistence.inspectWorkspace()).inspection).toMatchObject({ state: 'unsupported', version: CURRENT_WORKSPACE_SCHEMA_VERSION })
-		const current = (await persistence.views.read(VIEW_ID))!
-		await expect(persistence.views.compareAndSwap({ key: VIEW_ID, expectedRevision: current.revision, resource: view('Changed') as never })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 	})
 })
 
@@ -207,15 +183,12 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 		const x = await oldBuildWorkspace()
 		const foreign = await makeRoot()
 		await writeFile(join(foreign, 'workspace.json'), '{"version":2,"projects":{}}\n')
-		const { parent: withoutKit } = await workspace()
-		await rm(join(withoutKit, '.uiux', 'product-kit.json'))
 		return [
 			{ name: 'a Workspace at schemaVersion 5', selected: join(older, '.uiux'), scope: older, version: 5 },
 			{ name: 'the directory above a Workspace at schemaVersion 5', selected: older, scope: older, version: 5 },
 			{ name: 'an old build\'s Workspace (schemaVersion 4)', selected: x, scope: x, version: 4 },
 			{ name: 'an old build\'s .uiux/ (schemaVersion 4)', selected: join(x, '.uiux'), scope: x, version: 4 },
 			{ name: 'a foreign workspace.json', selected: foreign, scope: foreign },
-			{ name: 'a root without product-kit.json', selected: join(withoutKit, '.uiux'), scope: withoutKit },
 		]
 	}
 

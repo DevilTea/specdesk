@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { link, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -22,8 +22,6 @@ import { AGENT_EDITOR } from './support/access'
 import { writeCurrentWorkspace, writeManifest } from './support/workspace-layout'
 
 const BOOT_ID = await currentBootId()
-const VIEW_ID = '11111111-1111-4111-8111-111111111111'
-const ASSET_ID = '55555555-5555-4555-8555-555555555555'
 const roots: string[] = []
 
 afterEach(async () => {
@@ -31,24 +29,12 @@ afterEach(async () => {
 	await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
-const view = {
-	id: VIEW_ID,
-	name: 'Checkout',
-	ir: { type: 'RootShell', id: 'root', slots: { content: [] } },
-	variants: {},
-	spec: { intent: '', entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [], requirements: [], decisions: [] },
-}
-
 async function seedWorkspace(schemaVersion: number): Promise<string> {
 	const root = await mkdtemp(join(tmpdir(), 'uiux-busy-'))
 	roots.push(root)
-	await mkdir(join(root, 'views'), { recursive: true })
-	await mkdir(join(root, 'assets', ASSET_ID), { recursive: true })
+	// 原本另外放一個 View 和一個 Asset 當讀取對象；它們隨後續階段的程式碼移出版控（D188），改讀 Workspace manifest。
 	await writeCurrentWorkspace(root)
 	if (schemaVersion !== CURRENT_WORKSPACE_SCHEMA_VERSION) await writeManifest(root, { schemaVersion, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
-	await writeFile(join(root, 'views', `${VIEW_ID}.view.json`), `${JSON.stringify(view)}\n`)
-	await writeFile(join(root, 'assets', ASSET_ID, 'asset.json'), `${JSON.stringify({ id: ASSET_ID, name: 'icon', contentFilename: 'icon.svg', mediaType: 'image/svg+xml' })}\n`)
-	await writeFile(join(root, 'assets', ASSET_ID, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
 	return root
 }
 
@@ -87,7 +73,7 @@ describe('persistence lock sharing', () => {
 		})
 		await inside.promise
 		// The first read is still inside the lock; a second read completes anyway.
-		expect((await persistence.views.read(VIEW_ID))?.resource).toMatchObject({ id: VIEW_ID })
+		expect((await persistence.workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
 		expect(await Promise.all(Array.from({ length: 25 }, () => persistence.inspectWorkspace())).then(all => all.every(item => item.inspection.state === 'current'))).toBe(true)
 		gate.resolve()
 		expect(await firstRead).toBe('first')
@@ -118,14 +104,14 @@ describe('persistence lock sharing', () => {
 		const elsewhere = await holdLockElsewhere(root)
 		try {
 			const reader = open(root, 150)
-			await expect(reader.views.read(VIEW_ID)).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+			await expect(reader.workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 			// A reader queued in-process behind the timed-out one also gives up within its own budget.
-			await expect(Promise.all([reader.inspectWorkspace(), reader.views.discoverKeys()])).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+			await expect(Promise.all([reader.inspectWorkspace(), reader.accessPresets.readRevision()])).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 		}
 		finally {
 			await elsewhere.release()
 		}
-		expect((await open(root, 150).views.read(VIEW_ID))?.resource).toMatchObject({ id: VIEW_ID })
+		expect((await open(root, 150).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
 	})
 
 	it('times out an in-process waiter queued behind a long exclusive operation', async () => {
@@ -137,10 +123,10 @@ describe('persistence lock sharing', () => {
 			await gate.promise
 		})
 		await inside.promise
-		await expect(persistence.views.read(VIEW_ID)).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+		await expect(persistence.workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 		gate.resolve()
 		await write
-		expect((await persistence.views.read(VIEW_ID))?.resource).toMatchObject({ id: VIEW_ID })
+		expect((await persistence.workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
 	})
 })
 
@@ -183,7 +169,7 @@ describe('persistence lock file (issue #321)', () => {
 		await writeFile(candidate, JSON.stringify({ pid: deadPid(), token }))
 		await link(candidate, lockPath)
 		const persistence = open(root, 500)
-		expect((await persistence.views.read(VIEW_ID))?.resource).toMatchObject({ id: VIEW_ID })
+		expect((await persistence.workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
 		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
 		await persistence.withLock(async () => undefined)
 	})
@@ -193,17 +179,17 @@ describe('persistence lock file (issue #321)', () => {
 		const lockPath = join(root, '.persistence.lock')
 		const record = JSON.stringify({ pid: process.pid, token: randomUUID() })
 		await writeFile(lockPath, record)
-		await expect(open(root, 120).views.read(VIEW_ID)).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 		expect(await readFile(lockPath, 'utf8')).toBe(record)
 		await rm(lockPath)
-		expect((await open(root, 120).views.read(VIEW_ID))?.resource).toMatchObject({ id: VIEW_ID })
+		expect((await open(root, 120).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
 	})
 
 	it('refuses, and keeps, a lock written since boot whose owner record is unreadable', async () => {
 		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
 		const lockPath = join(root, '.persistence.lock')
 		await writeFile(lockPath, '')
-		await expect(open(root, 120).views.read(VIEW_ID)).rejects.toMatchObject({ code: 'persistence.lock_busy', message: expect.stringContaining('unreadable') })
+		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy', message: expect.stringContaining('unreadable') })
 		expect(await readFile(lockPath, 'utf8')).toBe('')
 	})
 
@@ -212,7 +198,7 @@ describe('persistence lock file (issue #321)', () => {
 		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
 		const lockPath = join(root, '.persistence.lock')
 		await writeFile(lockPath, JSON.stringify({ pid: process.pid, token: randomUUID(), bootId: randomUUID() }))
-		expect((await open(root, 120).views.read(VIEW_ID))?.resource).toMatchObject({ id: VIEW_ID })
+		expect((await open(root, 120).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
 		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
 	})
 
@@ -223,7 +209,7 @@ describe('persistence lock file (issue #321)', () => {
 		await writeFile(lockPath, record)
 		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
 		await utimes(lockPath, beforeBoot, beforeBoot)
-		await expect(open(root, 120).views.read(VIEW_ID)).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 		expect(await readFile(lockPath, 'utf8')).toBe(record)
 	})
 
@@ -233,10 +219,10 @@ describe('persistence lock file (issue #321)', () => {
 		const lockPath = join(root, '.persistence.lock')
 		const record = JSON.stringify({ pid: process.pid, hostname: hostname(), token: randomUUID(), bootId: randomUUID() })
 		await writeFile(lockPath, record)
-		await expect(open(root, 120).views.read(VIEW_ID)).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
 		await utimes(lockPath, beforeBoot, beforeBoot)
-		expect((await open(root, 120).views.read(VIEW_ID))?.resource).toMatchObject({ id: VIEW_ID })
+		expect((await open(root, 120).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
 		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
 	})
 
@@ -247,7 +233,7 @@ describe('persistence lock file (issue #321)', () => {
 		await writeFile(lockPath, record)
 		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
 		await utimes(lockPath, beforeBoot, beforeBoot)
-		await expect(open(root, 120).views.read(VIEW_ID)).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 		expect(await readFile(lockPath, 'utf8')).toBe(record)
 	})
 
@@ -262,7 +248,7 @@ describe('persistence lock file (issue #321)', () => {
 		await writeFile(lockPath, record())
 		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
 		await utimes(lockPath, beforeBoot, beforeBoot)
-		expect((await open(root, 120).views.read(VIEW_ID))?.resource).toMatchObject({ id: VIEW_ID })
+		expect((await open(root, 120).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
 		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
 	})
 
@@ -272,7 +258,7 @@ describe('persistence lock file (issue #321)', () => {
 		await writeFile(lockPath, JSON.stringify({ pid: process.pid, token: randomUUID() }))
 		const nearBoot = new Date(currentBootTimeMs() - BOOT_STALENESS_TOLERANCE_MS / 2)
 		await utimes(lockPath, nearBoot, nearBoot)
-		await expect(open(root, 120).views.read(VIEW_ID)).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 		expect((await stat(lockPath)).isFile()).toBe(true)
 	})
 })
@@ -309,7 +295,7 @@ describe('persistence.busy transport mapping', () => {
 		expect(other.status).toBe(500)
 	})
 
-	it('answers MCP tools with a persistence.busy error result and resource reads with a coded JSON-RPC error', async () => {
+	it('answers MCP resource reads with a coded JSON-RPC error', async () => {
 		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
 		const app = createWorkspaceApplicationSession(open(root, 150))
 		const handler = createUiuxMcpHttpHandler(app, { leases: createLeaseManager() })
@@ -320,10 +306,8 @@ describe('persistence.busy transport mapping', () => {
 		await client.connect(transport)
 		const elsewhere = await holdLockElsewhere(root)
 		try {
-			const tool = await client.callTool({ name: 'list_resources', arguments: { kinds: ['view'], limit: 10 } })
-			expect(tool.isError).toBe(true)
-			expect(tool.structuredContent).toMatchObject({ code: 'persistence.busy', retryable: true })
-			await expect(client.readResource({ uri: `uiux://view/${VIEW_ID}` })).rejects.toMatchObject({ code: -32603, data: { code: 'persistence.busy' } })
+			// 會讀寫儲存的 Tool 隨後續階段的程式碼移出版控（D188），只剩 Resource 讀取會碰到 persistence.busy。
+			await expect(client.readResource({ uri: 'uiux://workspace' })).rejects.toMatchObject({ code: -32603, data: { code: 'persistence.busy' } })
 		}
 		finally {
 			await elsewhere.release()

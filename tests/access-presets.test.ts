@@ -126,7 +126,7 @@ describe('uiux init (Clause 01a1144e-55a3)', () => {
 		const root = join(parent, 'ws')
 		expect(await runInitCommand({ workspace: root, cwd: parent, env: { UIUX_HOME: join(parent, 'home') }, stdout: () => undefined, stderr: () => undefined })).toBe(0)
 		expect(JSON.parse(await readFile(join(root, ACCESS_PRESETS_FILENAME), 'utf8'))).toEqual(builtInAccessPresetsFile())
-		expect((await readdir(root)).sort()).toEqual(['.gitignore', 'access-presets.json', 'i18n', 'product-kit.json', 'workspace.json'])
+		expect((await readdir(root)).sort()).toEqual(['.gitignore', 'access-presets.json', 'workspace.json'])
 	})
 
 	it('refuses to initialize a directory that already holds a presets file', async () => {
@@ -303,7 +303,8 @@ describe('reading and update_access_presets over HTTP (Clauses 01a11c09-a50e, 01
 		// The rest of the Workspace stays writable.
 		const settings = await ctx.app.readPointResource('workspace', 'workspace')
 		if (settings?.kind !== 'workspace') throw new Error('workspace')
-		expect(await ctx.app.updateWorkspaceSettings({ expectedRevision: settings.revision, settings: { ...settings.resource, viewports: { desktop: { dimensions: { width: 1280, height: 800 } } } } })).toMatchObject({ status: 'updated' })
+		// Workspace 設定的寫入服務隨後續階段的程式碼移出版控（D188），直接以儲存層的 compare-and-swap 確認。
+		expect(await ctx.persistence.workspace.compareAndSwap({ key: 'workspace', expectedRevision: settings.revision, resource: { ...settings.resource, viewports: { desktop: { dimensions: { width: 1280, height: 800 } } } } })).toMatchObject({ ok: true })
 
 		// A revision names an existing file, so it finds none; a refused write creates nothing.
 		expect(await updateAccessPresetsForHttp(http(ctx.app, OWNER), { expectedRevision: 'r_missing', presets: [] })).toMatchObject({ status: 404, body: { status: 'not_found' } })

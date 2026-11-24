@@ -114,10 +114,11 @@ describe('Workspace discovery (no --workspace)', () => {
 		await writeFile(join(foreign, '.uiux', 'workspace.json'), '{"name":"not a manifest"}\n')
 		expect(selectWorkspace({ cwd: foreign }, POLICY)).toMatchObject({ ok: false, reason: 'foreign_manifest' })
 
-		const withoutKit = await makeDirectory()
-		await mkdir(join(withoutKit, '.uiux'))
-		await writeFile(join(withoutKit, '.uiux', 'workspace.json'), `${JSON.stringify({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })}\n`)
-		expect(selectWorkspace({ cwd: withoutKit }, POLICY)).toMatchObject({ ok: false, reason: 'missing_product_kit' })
+		// Product Kit 檔案的要求隨 Product Kit 移出版控（D188）：只有 manifest 的 current-schema 根目錄可以選取。
+		const manifestOnly = await makeDirectory()
+		await mkdir(join(manifestOnly, '.uiux'))
+		await writeFile(join(manifestOnly, '.uiux', 'workspace.json'), `${JSON.stringify({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })}\n`)
+		expect(selectWorkspace({ cwd: manifestOnly }, POLICY)).toMatchObject({ ok: true })
 	})
 })
 

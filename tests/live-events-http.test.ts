@@ -10,19 +10,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import mcpRoute from '../server/routes/mcp'
 import eventsRoute from '../server/api/events.get'
-import createViewRoute from '../server/api/views.post'
-import updateViewSpecRoute from '../server/api/views/[id]/spec.put'
-import createReviewRoute from '../server/api/reviews.post'
-import appendReviewMessageRoute from '../server/api/reviews/[id]/messages.post'
-import retractReviewRoute from '../server/api/reviews/[id].delete'
 import sessionDeleteRoute from '../server/api/session.delete'
 import loginRoute from '../server/api/session/login.post'
 import lockDeleteRoute from '../server/api/locks/[kind]/[key].delete'
 import memberPatchRoute from '../server/api/access/members/[id].patch'
 import accessPresetsGetRoute from '../server/api/access-presets/index.get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
-import productKitGetRoute from '../server/api/product-kit/index.get'
-import productKitSettingsRoute from '../server/api/product-kit/settings.put'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { parseCredential } from '../src/server/access/credentials'
 import { removeMember, revokeToken } from '../src/server/access/roster'
@@ -35,12 +28,9 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 /**
  * The change-event stream end to end over the real routes, the request gates and the access guard
  * (Feature "Live refresh" 01a111e4-0315-7755-b867-e3c7b50d22e6, Clause 01a114ec-e839-7b11-957c-41c88b692e12).
+ * View、Review 和 Product Kit 的寫入路由隨後續階段的程式碼移出版控（D188），它們的事件測試一併移除。
  */
 const VIEW_ID = '22222222-2222-4222-8222-222222222222'
-const MCP_VIEW_ID = '33333333-3333-4333-8333-333333333333'
-const spec = { intent: 'x', entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [] }
-const SECRET_INTENT = 'a-secret-intent-that-must-not-leak'
-const SECRET_BODY = 'a-secret-review-body-that-must-not-leak'
 
 let root: string
 let server: Server
@@ -52,7 +42,7 @@ const previous = { root: process.env.UIUX_WORKSPACE_ROOT, origin: process.env.UI
 
 beforeAll(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'uiux-live-events-')))
-	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
+	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
 	process.env.UIUX_WORKSPACE_ROOT = root
 	const app = createApp()
 	app.use(createLoopbackGuardHandler())
@@ -60,19 +50,12 @@ beforeAll(async () => {
 	const router = createRouter()
 	router.use('/mcp', mcpRoute)
 	router.get('/api/events', eventsRoute)
-	router.post('/api/views', createViewRoute)
-	router.put('/api/views/:id/spec', updateViewSpecRoute)
-	router.post('/api/reviews', createReviewRoute)
-	router.post('/api/reviews/:id/messages', appendReviewMessageRoute)
-	router.delete('/api/reviews/:id', retractReviewRoute)
 	router.delete('/api/session', sessionDeleteRoute)
 	router.post('/api/session/login', loginRoute)
 	router.delete('/api/locks/:kind/:key', lockDeleteRoute)
 	router.patch('/api/access/members/:id', memberPatchRoute)
 	router.get('/api/access-presets', accessPresetsGetRoute)
 	router.put('/api/access-presets', accessPresetsPutRoute)
-	router.get('/api/product-kit', productKitGetRoute)
-	router.put('/api/product-kit/settings', productKitSettingsRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -220,32 +203,7 @@ describe('GET /api/events (Rule 01a11485-f34a-7c7e-a69c-fba14914d62d)', () => {
 })
 
 describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5bb, 01a11485-f3bb-760b-9132-0e8c2f6bbf43, 01a11485-f382-7307-b0c1-a1947715cf03)', () => {
-	it('sends resource.changed with the new revision for an HTTP write, and no canonical content', async () => {
-		const stream = await openStream({ cookie: ownerCookie })
-		try {
-			await stream.next(isEvent('hello'))
-			const created = await fetch(`${origin}/api/views`, json('POST', { id: VIEW_ID, name: 'Live', spec: { ...spec, intent: SECRET_INTENT } }, { cookie: ownerCookie }))
-			expect(created.status).toBe(201)
-			const result = await created.json() as { revision: string }
-			const event = await stream.next(isEvent('resource.changed', { kind: 'view', key: VIEW_ID }))
-			expect(event.data).toEqual({ kind: 'view', key: VIEW_ID, revision: result.revision })
-
-			const updated = await fetch(`${origin}/api/views/${VIEW_ID}/spec`, json('PUT', { expectedRevision: result.revision, spec: { ...spec, intent: `${SECRET_INTENT}-2` } }, { cookie: ownerCookie }))
-			expect(updated.status).toBe(200)
-			const next = await updated.json() as { revision: string }
-			await stream.next(isEvent('resource.changed', { kind: 'view', key: VIEW_ID, revision: next.revision }))
-
-			// A refused write (a stale expectedRevision) commits nothing and emits nothing.
-			const stale = await fetch(`${origin}/api/views/${VIEW_ID}/spec`, json('PUT', { expectedRevision: result.revision, spec }, { cookie: ownerCookie }))
-			expect(stale.status).toBe(409)
-			await new Promise(resolve => setTimeout(resolve, 150))
-			expect(stream.frames.filter(frame => frame.event === 'resource.changed')).toHaveLength(2)
-			expect(stream.frames.map(frame => frame.raw).join('\n')).not.toContain(SECRET_INTENT)
-		}
-		finally { stream.close() }
-	})
-
-	it('sends resource.changed for an MCP write to every open stream, and lock.changed for its lease', async () => {
+	it('sends lock.changed for an MCP lease to every open stream, without naming who holds it', async () => {
 		const human = await openStream({ cookie: ownerCookie })
 		const agent = await openStream(bearer(agentToken))
 		const client = new Client({ name: 'uiux-live-events-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
@@ -253,13 +211,11 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 			await human.next(isEvent('hello'))
 			await agent.next(isEvent('hello'))
 			await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), { requestInit: { headers: bearer(agentToken) } }))
-			const created = await client.callTool({ name: 'create_view', arguments: { id: MCP_VIEW_ID, name: 'From MCP', spec: { ...spec, intent: SECRET_INTENT } } })
-			expect(created.isError).not.toBe(true)
-			const revision = (created.structuredContent as { revision: string }).revision
+			const acquired = await client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }] } })
+			expect(acquired.isError).not.toBe(true)
 			for (const stream of [human, agent]) {
-				expect((await stream.next(isEvent('resource.changed', { kind: 'view', key: MCP_VIEW_ID }))).data).toEqual({ kind: 'view', key: MCP_VIEW_ID, revision })
-				// The Agent's first write took a lease on the View (Rule 01a114ec-e706-7c39-84a6-2e4a536daed2).
-				expect((await stream.next(isEvent('lock.changed', { kind: 'view', key: MCP_VIEW_ID }))).data).toEqual({ kind: 'view', key: MCP_VIEW_ID })
+				// Rule 01a114ec-e706-7c39-84a6-2e4a536daed2.
+				expect((await stream.next(isEvent('lock.changed', { kind: 'view', key: VIEW_ID }))).data).toEqual({ kind: 'view', key: VIEW_ID })
 			}
 			const before = human.frames.filter(isEvent('lock.changed')).length
 			const released = await client.callTool({ name: 'release_lock', arguments: {} })
@@ -267,7 +223,6 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 			await human.next(frame => frame.event === 'lock.changed' && human.frames.filter(isEvent('lock.changed')).length > before)
 			// No frame names who acted or what was written.
 			const wire = human.frames.map(frame => frame.raw).join('\n')
-			expect(wire).not.toContain(SECRET_INTENT)
 			expect(wire).not.toContain('claude')
 		}
 		finally {
@@ -275,28 +230,6 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 			human.close()
 			agent.close()
 		}
-	})
-
-	it('sends Review events without the message body: a new thread, a reply, and resource.removed for a retract', async () => {
-		const stream = await openStream({ cookie: ownerCookie })
-		try {
-			await stream.next(isEvent('hello'))
-			const created = await fetch(`${origin}/api/reviews`, json('POST', { anchor: { viewId: VIEW_ID, widgetId: 'root' } }, bearer(agentToken)))
-			expect(created.status).toBe(201)
-			const thread = await created.json() as { key: string; revision: string }
-			await stream.next(isEvent('resource.changed', { kind: 'review', key: thread.key, revision: thread.revision }))
-			const replied = await fetch(`${origin}/api/reviews/${thread.key}/messages`, json('POST', { expectedRevision: thread.revision, body: SECRET_BODY }, bearer(agentToken)))
-			expect(replied.status).toBe(200)
-			const reply = await replied.json() as { revision: string }
-			await stream.next(isEvent('resource.changed', { kind: 'review', key: thread.key, revision: reply.revision }))
-
-			const unanswered = await (await fetch(`${origin}/api/reviews`, json('POST', { anchor: { scope: 'workspace' } }, bearer(agentToken)))).json() as { key: string; revision: string }
-			const retracted = await fetch(`${origin}/api/reviews/${unanswered.key}`, json('DELETE', { expectedRevision: unanswered.revision }, bearer(agentToken)))
-			expect(retracted.status).toBe(200)
-			expect((await stream.next(isEvent('resource.removed', { kind: 'review', key: unanswered.key }))).data).toEqual({ kind: 'review', key: unanswered.key })
-			expect(stream.frames.map(frame => frame.raw).join('\n')).not.toContain(SECRET_BODY)
-		}
-		finally { stream.close() }
 	})
 
 	it('sends resource.changed for the Access presets (Clause 01a114ec-e839-7b11-957c-41c88b692e12)', async () => {
@@ -308,20 +241,6 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 			expect(written.status).toBe(200)
 			const result = await written.json() as { revision: string }
 			expect((await stream.next(isEvent('resource.changed', { kind: 'access-presets' }))).data).toEqual({ kind: 'access-presets', key: 'access-presets', revision: result.revision })
-		}
-		finally { stream.close() }
-	})
-
-	it('sends resource.changed for the Product Kit file (Discussion #241 owner decision 2)', async () => {
-		const stream = await openStream({ cookie: ownerCookie })
-		try {
-			await stream.next(isEvent('hello'))
-			const read = await (await fetch(`${origin}/api/product-kit`, { headers: { cookie: ownerCookie } })).json() as { revision: string }
-			const written = await fetch(`${origin}/api/product-kit/settings`, json('PUT', { expectedRevision: read.revision, adapters: [], styles: ['./dist/kit.css'], themes: {} }, { cookie: ownerCookie }))
-			expect(written.status).toBe(200)
-			const result = await written.json() as { revision: string }
-			expect((await stream.next(isEvent('resource.changed', { kind: 'product-kit' }))).data).toEqual({ kind: 'product-kit', key: 'product-kit', revision: result.revision })
-			expect(((await (await fetch(`${origin}/api/product-kit`, { headers: { cookie: ownerCookie } })).json()) as { revision: string }).revision).toBe(result.revision)
 		}
 		finally { stream.close() }
 	})

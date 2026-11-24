@@ -19,10 +19,6 @@ import { testMember } from './support/access'
 import { createCurrentWorkspace } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
-const REVIEW_ID = '44444444-4444-4444-8444-444444444444'
-const ASSET_ID = '55555555-5555-4555-8555-555555555555'
-const PNG = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-const spec = { intent: 'x', entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [] }
 
 const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -45,48 +41,36 @@ async function fixture() {
 }
 
 describe('commits become change events (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5bb, 01a11485-f3bb-760b-9132-0e8c2f6bbf43)', () => {
-	it('emits one resource.changed per committed resource with the revision reads return, the View and the Review of a promotion both', async () => {
+	// View、Review、Asset 和 Product Kit 的寫入隨後續階段的程式碼移出版控（D188），改以留下的 Access presets
+	// 和 Workspace manifest 寫入驗證。
+	it('emits one resource.changed per committed resource with the revision reads return', async () => {
 		const ctx = await fixture()
-		const view = await ctx.app.createView({ id: VIEW_ID, name: 'A', spec })
-		const review = await ctx.app.createReviewThread({ id: REVIEW_ID, anchor: { viewId: VIEW_ID, widgetId: 'root' } })
-		if (view.status !== 'created' || review.status !== 'created') throw new Error('fixture')
+		const current = await ctx.app.readAccessPresets()
 		ctx.events.length = 0
-		const promoted = await ctx.app.promoteReviewToDecision({ reviewId: REVIEW_ID, expectedReviewRevision: review.revision, viewId: VIEW_ID, expectedViewRevision: view.revision, question: 'Keep it?' })
-		expect(promoted.status).toBe('updated')
-		const viewRevision = (await ctx.app.readPointResource('view', VIEW_ID))!.revision
-		const reviewRevision = (await ctx.app.readPointResource('review', REVIEW_ID))!.revision
-		expect([...ctx.events].sort((left, right) => ('kind' in left ? left.kind : '') < ('kind' in right ? right.kind : '') ? 1 : -1)).toEqual([
-			{ type: 'resource.changed', kind: 'view', key: VIEW_ID, revision: viewRevision },
-			{ type: 'resource.changed', kind: 'review', key: REVIEW_ID, revision: reviewRevision },
-		])
+		const updated = await ctx.app.updateAccessPresets({ expectedRevision: current.revision, presets: current.resource!.presets.slice(0, 1) })
+		expect(updated.status).toBe('updated')
+		const revision = (await ctx.app.readAccessPresets()).revision
+		expect(ctx.events).toEqual([{ type: 'resource.changed', kind: 'access-presets', key: 'access-presets', revision }])
 	})
 
-	it('reports an Asset by the revision of its whole directory, as reads do', async () => {
+	it('emits nothing for a refused write, and resource.changed for the Workspace manifest', async () => {
 		const ctx = await fixture()
-		const created = await ctx.app.createAsset({ id: ASSET_ID, name: 'Logo', contentFilename: 'logo.png', mediaType: 'image/png', contentBase64: Buffer.from([...PNG, 1]).toString('base64') })
-		expect(created.status).toBe('created')
-		const read = await ctx.app.readPointResource('asset', ASSET_ID)
-		expect(ctx.events).toEqual([{ type: 'resource.changed', kind: 'asset', key: ASSET_ID, revision: read!.revision }])
-	})
-
-	it('emits nothing for a refused write, and resource.changed for the Product Kit file (Discussion #241 owner decision 2)', async () => {
-		const ctx = await fixture()
-		const view = await ctx.app.createView({ id: VIEW_ID, name: 'A', spec })
+		const current = await ctx.app.readAccessPresets()
 		ctx.events.length = 0
 		ctx.commits.length = 0
-		expect((await ctx.app.updateViewSpec({ key: VIEW_ID, expectedRevision: 'r_stale' as never, spec })).status).toBe('conflict')
+		expect((await ctx.app.updateAccessPresets({ expectedRevision: 'r_stale', presets: current.resource!.presets })).status).toBe('conflict')
 		expect(ctx.commits).toEqual([])
-		const kit = await ctx.app.readProductKit()
-		const updated = await ctx.app.updateProductKit({ expectedRevision: kit!.revision, adapters: [], styles: ['./dist/kit.css'], themes: {} })
-		expect(updated.status).toBe('updated')
-		expect(ctx.commits.map(changes => changes.map(change => change.kind))).toEqual([['product-kit']])
-		expect(ctx.events).toEqual([{ type: 'resource.changed', kind: 'product-kit', key: 'product-kit', revision: (updated as { revision: string }).revision }])
-		expect((await ctx.app.readProductKit())!.revision).toBe((updated as { revision: string }).revision)
-		expect(view.status).toBe('created')
+		const manifest = (await ctx.app.readPointResource('workspace', 'workspace'))!
+		const swapped = await ctx.persistence.workspace.compareAndSwap({ key: 'workspace', expectedRevision: manifest.revision, resource: { ...manifest.resource, themes: { light: {} } } })
+		if (!swapped.ok) throw new Error('swap')
+		expect(ctx.commits.map(changes => changes.map(change => change.kind))).toEqual([['workspace']])
+		expect(ctx.events).toEqual([{ type: 'resource.changed', kind: 'workspace', key: 'workspace', revision: swapped.revision }])
 	})
 
 	it('maps a removal to resource.removed, and keeps only the content-free fields on the wire', () => {
-		expect(changeEventsForCommit([{ kind: 'review', key: REVIEW_ID, revision: null }])).toEqual([{ type: 'resource.removed', kind: 'review', key: REVIEW_ID }])
+		expect(changeEventsForCommit([{ kind: 'access-presets', key: 'access-presets', revision: null }])).toEqual([{ type: 'resource.removed', kind: 'access-presets', key: 'access-presets' }])
+		// A kind with no change events (such as a removed domain's) emits none.
+		expect(changeEventsForCommit([{ kind: 'review', key: VIEW_ID, revision: null }])).toEqual([])
 		const frame = changeEventFrame({ type: 'resource.changed', kind: 'view', key: VIEW_ID, revision: 'r_x' as never, body: 'secret' } as never)
 		expect(frame).toBe(`event: resource.changed\ndata: {"kind":"view","key":"${VIEW_ID}","revision":"r_x"}\n\n`)
 		expect(changeEventFrame({ type: 'access.changed', members: ['secret'] } as never)).toBe('event: access.changed\ndata: {}\n\n')
@@ -166,7 +150,7 @@ describe('the stream hub (Clause 01a114ec-e839-7b11-957c-41c88b692e12)', () => {
 		expect(response.status).toBe(200)
 		// The client never reads the body; the server keeps writing until the socket buffers fill.
 		for (let attempt = 0; attempt < 200 && hub.size > 0; attempt++) {
-			for (let index = 0; index < 2000; index++) bus.publish({ type: 'resource.changed', kind: 'view', key: `${VIEW_ID}-${index}`, revision: 'r_x' as never })
+			for (let index = 0; index < 2000; index++) bus.publish({ type: 'resource.changed', kind: 'workspace', key: `${VIEW_ID}-${index}`, revision: 'r_x' as never })
 			await new Promise(resolve => setTimeout(resolve, 5))
 		}
 		expect(hub.size).toBe(0)

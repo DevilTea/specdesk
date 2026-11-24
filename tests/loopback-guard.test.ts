@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createApp, createRouter, defineEventHandler, toNodeListener } from 'h3'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from 'node:http'
 import { connect, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import mcpRoute from '../server/routes/mcp'
-import createViewRoute from '../server/api/views.post'
+import accessPresetsPutRoute from '../server/api/access-presets/index.put'
 import {
 	createLoopbackGuardHandler,
 	evaluateLoopbackRequest,
@@ -24,7 +24,6 @@ import { provisionToken } from './support/access'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 const PORT = 4321
-const VIEW_ID = '77777777-7777-4777-8777-777777777777'
 
 function evaluate(method: string, path: string, headers: IncomingHttpHeaders, localPort: number | null = PORT) {
 	return evaluateLoopbackRequest({ method, path, headers, localPort: localPort ?? undefined, remoteAddress: '127.0.0.1' })
@@ -265,7 +264,7 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 
 	beforeAll(async () => {
 		root = await mkdtemp(join(tmpdir(), 'uiux-loopback-guard-'))
-		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
+		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
 		process.env.UIUX_WORKSPACE_ROOT = root
 		process.env.UIUX_SERVER_ORIGIN = 'http://127.0.0.1:1'
 		token = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
@@ -275,7 +274,8 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 		app.use(createAccessGuardHandler(() => getSelectedWorkspaceServerRuntime().access()))
 		const router = createRouter()
 		router.use('/mcp', mcpRoute)
-		router.post('/api/views', createViewRoute)
+		// 原本用 POST /api/views；View 路由隨後續階段的程式碼移出版控（D188），改用留下的寫入路由。
+		router.put('/api/access-presets', accessPresetsPutRoute)
 		router.get('/', defineEventHandler(event => {
 			event.node.res.setHeader('content-type', 'text/html')
 			return '<!doctype html><title>Workbench</title>'
@@ -314,7 +314,7 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 		params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'rebind', version: '1' } },
 	})
 	const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
-	const viewBody = JSON.stringify({ id: VIEW_ID, name: 'Guarded', spec: { intent: 'x', entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [] } })
+	const presetsBody = JSON.stringify({ expectedRevision: null, presets: [] })
 
 	it('blocks a DNS-rebinding Host on /mcp before the MCP handler runs', async () => {
 		const response = await send('POST', '/mcp', { ...mcpHeaders, host: `rebind.attacker.test:${port}` }, initialize)
@@ -335,30 +335,33 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 		try {
 			await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }))
 			const tools = await client.listTools()
-			expect(tools.tools.some(tool => tool.name === 'create_view')).toBe(true)
+			expect(tools.tools.some(tool => tool.name === 'acquire_lock')).toBe(true)
 		}
 		finally { await client.close() }
 	})
 
 	it('blocks cross-origin, cross-site and non-JSON /api mutations without touching the Workspace', async () => {
-		const crossOrigin = await send('POST', '/api/views', { 'content-type': 'application/json', origin: 'https://attacker.test' }, viewBody)
+		const before = await readFile(join(root, 'access-presets.json'), 'utf8')
+		const crossOrigin = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', origin: 'https://attacker.test' }, presetsBody)
 		expect(crossOrigin.status).toBe(403)
 		expect(JSON.parse(crossOrigin.body)).toMatchObject({ code: 'request.origin_rejected' })
-		const crossSite = await send('POST', '/api/views', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, viewBody)
+		const crossSite = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, presetsBody)
 		expect(crossSite.status).toBe(403)
-		const formPost = await send('POST', '/api/views', { 'content-type': 'text/plain' }, viewBody)
+		const formPost = await send('PUT', '/api/access-presets', { 'content-type': 'text/plain' }, presetsBody)
 		expect(formPost.status).toBe(415)
-		const rebind = await send('POST', '/api/views', { 'content-type': 'application/json', host: `attacker.test:${port}` }, viewBody)
+		const rebind = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', host: `attacker.test:${port}` }, presetsBody)
 		expect(rebind.status).toBe(421)
-		await expect(readdir(join(root, 'views'))).rejects.toMatchObject({ code: 'ENOENT' })
+		expect(await readFile(join(root, 'access-presets.json'), 'utf8')).toBe(before)
 	})
 
-	it('allows Origin-less and same-origin JSON /api mutations', async () => {
-		const sameOrigin = await send('POST', '/api/views', { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, viewBody)
-		expect(sameOrigin.status).toBe(201)
-		const noOrigin = await send('POST', '/api/views', { 'content-type': 'application/json', authorization: `Bearer ${token}` }, viewBody)
-		expect(noOrigin.status).toBe(409)
-		expect(JSON.parse(noOrigin.body)).toMatchObject({ status: 'already_exists' })
+	it('lets Origin-less and same-origin JSON /api mutations through the gate to the route', async () => {
+		// The Agent's token reaches the route, which refuses it by key (`presets.manage` is humanOnly), not the gate.
+		const sameOrigin = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, presetsBody)
+		expect(sameOrigin.status).toBe(403)
+		expect(JSON.parse(sameOrigin.body)).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
+		const noOrigin = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', authorization: `Bearer ${token}` }, presetsBody)
+		expect(noOrigin.status).toBe(403)
+		expect(JSON.parse(noOrigin.body)).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
 	})
 
 	it('answers 400 to a request with two Host headers, which Node would otherwise reduce to the first', async () => {

@@ -81,19 +81,8 @@ describe('zh-TW glossary', () => {
 		expect(offenders).toEqual([])
 	})
 
-	it('uses the fixed status vocabulary', () => {
-		expect(zh.get('reviews.status.open')).toBe('未解決')
-		expect(zh.get('reviews.status.readyForReview')).toBe('待審核')
-		expect(zh.get('reviews.status.resolved')).toBe('已解決')
-		expect(zh.get('decision.pending')).toBe('待定')
-		expect(zh.get('decision.decided')).toBe('已決定')
-		expect(zh.get('decision.deferred')).toBe('延後')
-	})
-
+	// Review、Decision、Checks 和 Catalog 的字串隨後續階段的程式碼移出版控（D188），只留下不准出現英文的規則。
 	it('translates Checks and Catalog (owner decision, 2026-10-06)', () => {
-		expect(zh.get('overview.tab.checks')).toBe('檢查')
-		expect(zh.get('checks.run')).toBe('執行檢查')
-		expect(zh.get('adapters.invalid')).toContain('型錄')
 		const english = [...zh].filter(([, value]) => /\bChecks?\b|\bCatalog\b/.test(value)).map(([key]) => key)
 		expect(english).toEqual([])
 	})

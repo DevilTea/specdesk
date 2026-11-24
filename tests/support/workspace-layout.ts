@@ -2,8 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { builtInAccessPresetsFile } from '../../src/domain/access-presets/schema'
-import { emptyProductKit, type ProductKit } from '../../src/domain/product-kit/schema'
-import type { WorkspaceAdapterSelection, WorkspaceManifest } from '../../src/domain/workspace/schema'
+import type { WorkspaceManifest } from '../../src/domain/workspace/schema'
 import type { FileNativePersistence } from '../../src/persistence/file-native'
 import { V5_LAYOUT, type WorkspaceLayout } from '../../src/persistence/paths'
 import type { WorkspaceSchemaPolicy } from '../../src/persistence/schema-policy'
@@ -28,16 +27,6 @@ export function manifestPath(root: string, layout: WorkspaceLayout = CURRENT_TES
 /** The absolute path of the directory that holds the manifest and the runtime files. */
 export function metadataPath(root: string, layout: WorkspaceLayout = CURRENT_TEST_LAYOUT): string {
 	return absolute(root, layout.metadataDir)
-}
-
-/** The absolute path of one stored artifact (`sha256:<hex>`). */
-export function artifactPath(root: string, identity: string, layout: WorkspaceLayout = CURRENT_TEST_LAYOUT): string {
-	return absolute(root, layout.artifactRelativePath(identity))
-}
-
-/** The absolute path of the artifact store's `sha256/` shard directory. */
-export function artifactShardsPath(root: string, layout: WorkspaceLayout = CURRENT_TEST_LAYOUT): string {
-	return absolute(root, `${layout.artifactsDir}/sha256`)
 }
 
 /** The absolute path of the persistence transaction directory. */
@@ -65,42 +54,34 @@ export function currentManifest(overrides: Readonly<Record<string, unknown>> = {
 /** UIUX's own policy; the name predates the single current schema. */
 export const V5_TEST_SCHEMA_POLICY: WorkspaceSchemaPolicy = PRODUCT_WORKSPACE_SCHEMA_POLICY
 
-/** A test's Workspace settings: the manifest settings plus an optional `adapters` list for the Product Kit file. */
-export type TestWorkspaceSettings = Readonly<Record<string, unknown> & { adapters?: readonly Readonly<{ moduleSpecifier: string; config?: unknown }>[] }>
+/** A test's Workspace manifest settings. Product Kit 檔案和 `adapters` 隨後續階段的程式碼移出版控（D188）。 */
+export type TestWorkspaceSettings = Readonly<Record<string, unknown>>
 
-/**
- * Splits a test's Workspace settings into the current-schema manifest and the Product Kit file: the
- * `adapters` list lives in `product-kit.json`, not in the manifest.
- */
-export function currentWorkspaceFiles(settings: TestWorkspaceSettings = {}): Readonly<{ manifest: WorkspaceManifest; productKit: ProductKit }> {
-	const { adapters, ...rest } = settings
+/** The current-schema manifest for a test's Workspace settings. */
+export function currentWorkspaceFiles(settings: TestWorkspaceSettings = {}): Readonly<{ manifest: WorkspaceManifest }> {
 	return {
-		manifest: currentManifest({ ...rest, schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION }) as WorkspaceManifest,
-		productKit: { ...emptyProductKit(), adapters: [...(adapters ?? [])] as WorkspaceAdapterSelection[] },
+		manifest: currentManifest({ ...settings, schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION }) as WorkspaceManifest,
 	}
 }
 
 /**
- * Creates a current-schema Workspace through persistence: the manifest, then the Product Kit file
- * holding `settings.adapters`, then the Access presets file holding the built-in presets. Resolves
- * to the manifest's revision.
+ * Creates a current-schema Workspace through persistence: the manifest, then the Access presets file
+ * holding the built-in presets. Resolves to the manifest's revision.
  */
 export async function createCurrentWorkspace(persistence: FileNativePersistence, settings: TestWorkspaceSettings = {}): Promise<string> {
-	const { manifest, productKit } = currentWorkspaceFiles(settings)
+	const { manifest } = currentWorkspaceFiles(settings)
 	const revision = await persistence.workspace.create(manifest)
-	await persistence.productKit.create(productKit)
 	await persistence.accessPresets.create(builtInAccessPresetsFile())
 	return revision
 }
 
 /**
- * Writes a current-schema Workspace's manifest, Product Kit file and Access presets file directly,
- * creating the root. Resolves to the manifest's absolute path.
+ * Writes a current-schema Workspace's manifest and Access presets file directly, creating the root.
+ * Resolves to the manifest's absolute path.
  */
 export async function writeCurrentWorkspace(root: string, settings: TestWorkspaceSettings = {}): Promise<string> {
-	const { manifest, productKit } = currentWorkspaceFiles(settings)
+	const { manifest } = currentWorkspaceFiles(settings)
 	const path = await writeManifest(root, manifest, V5_LAYOUT)
-	await writeFile(join(root, V5_LAYOUT.productKitPath), `${JSON.stringify(productKit, null, 2)}\n`)
 	await writeFile(join(root, V5_LAYOUT.accessPresetsPath), `${JSON.stringify(builtInAccessPresetsFile(), null, 2)}\n`)
 	return path
 }
