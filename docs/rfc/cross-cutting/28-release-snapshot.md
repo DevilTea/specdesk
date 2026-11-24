@@ -33,7 +33,7 @@
 - schema 升級時附上**單向的升級程式**（舊 → 新），不保留舊格式的讀取能力。
 - 升級本身是一個變更集，要核准並 merge，適用任何分支，包括 release 分支（D21）。
 - specdesk 只寫入目前格式的 Workspace；遇到舊格式的分支，先提示執行升級。
-- **時機**〔共識，2026-11-20，D112〕：升級機制在第一次公開發佈之前完成；在那之前 schemaVersion 維持 1，格式改變時重跑轉換腳本、重建 dogfood 資料（見 [26](26-packaging-migration.md) §2）。
+- **時機**〔共識，2026-11-20，D112〕：升級機制在第一次公開發佈之前完成；在那之前 schemaVersion 維持 1，格式改變時，specdesk 自己的規格由 Agent 或一次性的腳本調整（D162，見 [26](26-packaging-migration.md) §2、§3）。
 - 這和 uiux「沒有 migration、直接重置」不同：uiux 只有自己在 dogfood，specdesk 是給團隊用的產品，schema 升級時不能讓現有的 Workspace 失效。
 
 ## 5. 大小、API 和 CI 範本〔共識，2026-11-20，D98〕

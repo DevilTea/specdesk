@@ -129,7 +129,7 @@
 | D109 | 生命週期的階段（0–6，新增 2c 其他規格）和關卡（G0、G1、核准並 merge、G2、轉正）維持現有架構，01 的文字依 D1–D108 更新 | [01](01-lifecycle.md) |
 | D110 | 引用和關聯的目標根本不存在（解析不到任何資源，屬於資料損壞）時擋 merge，也擋 G2；目標已被軟刪除時，merge 只警告，在交接範圍內才讓 G2 不通過（D58）；兩種情況都不擋寫入 | [22](cross-cutting/22-access-approval.md)、[21](cross-cutting/21-relations.md)、[20](cross-cutting/20-storage-identity.md) |
 | D111 | 實作分成七個階段：0 基礎（儲存引擎、G0、變更集、核准並 merge、分支模型、名冊和 token、模組啟用機制、MCP 和 Workbench 骨架、完整映像）；1 語意規格和共用機制（語意模型、關聯、衍生索引、Impact、主題、Review、範例資料、Asset、交接核心和 G2 框架）；2 UI 模組（Design System、Partition、i18n、View、Variant 樹、Flow、證據、G1）；3 草圖和轉正；4 API 模組；5 測試案例模組；6 交付和發佈（`prepare_work_items`、skills 發佈、release 快照、schema 升級、archive 舊套件）。3、4、5 互不依賴，可以對調；交接欄位、G2 檢查和 skill 內容隨各模組一起加入；每個階段開工前，先確認相關章節裡的〔草案〕段落 | [26](cross-cutting/26-packaging-migration.md) |
-| D112 | schema 升級機制（D62）在第 6 階段、第一次公開發佈之前完成；在那之前 schemaVersion 維持 1，格式改變時重跑轉換腳本、重建 dogfood 資料，不提供升級程式 | [26](cross-cutting/26-packaging-migration.md)、[28](cross-cutting/28-release-snapshot.md) |
+| D112 | schema 升級機制（D62）在第 6 階段、第一次公開發佈之前完成；在那之前 schemaVersion 維持 1，格式改變時重跑轉換腳本、重建 dogfood 資料，不提供升級程式（不做轉換腳本，改成由 Agent 或一次性的腳本調整 specdesk 自己的規格，見 D162） | [26](cross-cutting/26-packaging-migration.md)、[28](cross-cutting/28-release-snapshot.md) |
 | D113 | spec-tool 的測試和 fixture 搬來當語意模型的回歸基準，在第 1 階段進行 | [26](cross-cutting/26-packaging-migration.md) |
 | D114 | 第一版不做，列入 backlog：證據擴充到語意規格（例如擷取 Scenario 對應的 Flow）；範例資料互相引用（第一版每份資料集各自獨立）；多語系的範例資料（第一版的範例資料不分語系） | [14](domains/14-ui-spec.md)、[19](domains/19-test-cases.md)、[backlog](backlog.md) |
 | D115 | 交易日誌和鎖放在服務的資料目錄，不放在 Workspace 裡，也不放在 `.git` 底下（由 D25、D72 推導）；沒有引用的 Asset 不自動清理，刪除走軟刪除，永久清除併入 D97 的 backlog 項目 | [20](cross-cutting/20-storage-identity.md) |
@@ -194,6 +194,7 @@
 | D159 | 證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期：View 和 Variant 的 revision、引用到的範例資料和 Asset、交給 renderer 的字典內容、Design System 版本 hash、渲染情境（viewport、主題、Locale）、specdesk 渲染外殼的版本；顯示過期時列出是哪一項改變（細化 D30 只比對 Design System 版本的做法） | [14](domains/14-ui-spec.md)、[01](01-lifecycle.md) |
 | D160 | 翻譯缺漏的處理：「key 在字典裡」指字典的預設 Locale 有這個 key，缺少時擋 G2；其他 Locale 缺少翻譯預設只提示，Workspace 設定可以改成擋 G2；沒有任何 View 用到的 key 只提示 | [15](domains/15-i18n.md)、[01](01-lifecycle.md) |
 | D161 | 切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響（套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了），開一串 `ui` 分類的影響確認串，一位有定案權限的成員確認一次即可；manifest 差異列出的 widget 變動作為檢查重點的提示；違反 G1 的 View 照 D81 在同一個變更集修好 | [13](domains/13-design-system.md)、[21](cross-cutting/21-relations.md) |
+| D162 | uiux dogfood 的 `.uiux/` 和從 uiux 複製來的 `.spec/` 只當參考資料，不轉換：範圍和格式差異大，轉換後大部分仍要重寫。specdesk 自己的規格在第 1、2 階段完成後重新撰寫，依 D70 放在專用的規格 repo，照既有專案導入的流程（D137）分批寫入；不做轉換腳本和匯入指令，archive uiux 和 spec-tool 時寫明沒有自動轉換；發佈前格式改變時，由 Agent 或一次性的腳本調整 specdesk 自己的規格（修訂 D112） | [26](cross-cutting/26-packaging-migration.md)、[28](cross-cutting/28-release-snapshot.md)、[14](domains/14-ui-spec.md) |
 
 ## 既有、可以重用的決策
 

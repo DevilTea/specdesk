@@ -132,7 +132,7 @@ uiux 切換 Variant 時不重新載入 iframe：一份 iframe 文件就是一個
 - **證據數量**：正式證據的組合是 Variant × Locale × viewport × 主題，大顆粒 View 會讓數量大增。轉場中的過渡狀態、只用來分組的節點可以設成不擷取；Partition 的渲染情境選擇（D52）也能縮小範圍。
 - **Review 錨點**：`{viewId, widgetId}` 可以再帶 Variant ID，表示留言指的是哪個狀態下的那個 widget（見 [27](../cross-cutting/27-review.md) §3）。
 - **草圖**：草圖底層也是 View（D68），Variant 用同樣的結構。
-- **dogfood 轉換**：現在切得很細的 View 要合併成大顆粒，需要判斷，由人或 Agent 處理，不由腳本自動完成（見 [26](../cross-cutting/26-packaging-migration.md) §3）。
+- **dogfood 不轉換**：dogfood 只當參考資料（D162）；重寫 specdesk 自己的 UI 規格時，直接照大顆粒的切法撰寫（見 [26](../cross-cutting/26-packaging-migration.md) §3）。
 
 ## 3. 生命週期〔共識，2026-11-24，D157〕
 
