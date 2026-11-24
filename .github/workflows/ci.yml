@@ -22,3 +22,35 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm check
+
+  # 平台資料庫（P0-04、D120）：同一套 migration 和資料庫測試在 PostgreSQL 上也跑一次。SQLite 那一份在上面的
+  # pnpm check 裡。測試在這個資料庫裡各自建立 schema，結束時刪掉（tests/support/database.ts）。
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: specdesk
+          POSTGRES_PASSWORD: specdesk-ci-only
+          POSTGRES_DB: specdesk_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U specdesk -d specdesk_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      SPECDESK_TEST_DATABASE_URL: postgres://specdesk:specdesk-ci-only@127.0.0.1:5432/specdesk_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.20.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:postgres

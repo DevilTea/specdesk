@@ -119,8 +119,13 @@ try {
 	let health
 	while (Date.now() < deadline) {
 		if (server.exitCode !== null) throw new Error(`Nitro server exited before becoming ready.\n${serverOutput}`)
-		try { health = await fetch(`http://${host}:${port}/api/health`); break }
-		catch { await new Promise(resolve => setTimeout(resolve, 150)) }
+		// 平台資料庫開啟並完成 migration 之前，/api/health 回 503（P0-04），繼續等。
+		try {
+			health = await fetch(`http://${host}:${port}/api/health`)
+			if (health.status !== 503) break
+		}
+		catch { /* not listening yet */ }
+		await new Promise(resolve => setTimeout(resolve, 150))
 	}
 	if (!health) throw new Error(`Nitro server did not become ready within 15 seconds.\n${serverOutput}`)
 	if (health.status !== 200 || JSON.stringify(await health.json()) !== JSON.stringify({ status: 'ok' }))
@@ -266,7 +271,8 @@ async function smokeLoopbackOnlyCli() {
 	cli.stderr.setEncoding('utf8').on('data', chunk => cliOutput += chunk)
 	try {
 		const deadline = Date.now() + 15_000
-		while (!cliOutput.includes('Listening on ')) {
+		// /api/health 在平台資料庫完成 migration 之後才回 200（P0-04），所以也等資料庫那一行。
+		while (!cliOutput.includes('Listening on ') || !cliOutput.includes('specdesk: platform database ')) {
 			if (cli.exitCode !== null) throw new Error(`specdesk dev exited before listening.\n${cliOutput}`)
 			if (Date.now() > deadline) throw new Error(`specdesk dev did not start within 15 seconds.\n${cliOutput}`)
 			await new Promise(resolve => setTimeout(resolve, 100))
@@ -381,7 +387,8 @@ async function smokeConfiguredOrigins() {
 	try {
 		const deadline = Date.now() + 15_000
 		// The first-run banner is printed once the roster is open, which may follow "Listening on".
-		while (!output.includes('Listening on ') || !output.includes('specdesk access copy')) {
+		// /api/health 在平台資料庫完成 migration 之後才回 200（P0-04），所以也等資料庫那一行。
+		while (!output.includes('Listening on ') || !output.includes('specdesk access copy') || !output.includes('specdesk: platform database ')) {
 			if (cli.exitCode !== null) throw new Error(`specdesk dev with configured origins exited before listening.\n${output}`)
 			if (Date.now() > deadline) throw new Error(`specdesk dev with configured origins did not start within 15 seconds.\n${output}`)
 			await new Promise(resolve => setTimeout(resolve, 100))
