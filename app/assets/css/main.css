@@ -1,7 +1,7 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
-/* Palette and semantic tokens: the Kit's one token source, copied here by `uiux components add`
-   (uiux-components.json). `--ui-*` below map Nuxt UI onto its `--kit-*` tokens. */
+/* Palette and semantic tokens (app/components/kit/tokens/tokens.css). 原本由 `uiux components add` 從 Kit 複製，
+   Kit 的複製流程移出版控（D188）後是一般的 app 檔案。`--ui-*` below map Nuxt UI onto its `--kit-*` tokens. */
 @import "../../components/kit/tokens/tokens.css";
 
 /*

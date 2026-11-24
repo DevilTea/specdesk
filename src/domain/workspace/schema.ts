@@ -1,7 +1,5 @@
-import { validateRequirementsSetting, type RequirementsSetting } from '../requirements/schema'
 import {
 	jsonPointer,
-	isCanonicalLocaleFilename,
 	isCanonicalLocaleTag,
 	isRecord,
 	type JsonValue,
@@ -16,13 +14,6 @@ export type WorkspaceManifest = {
 	i18n: { defaultLocale: string; [key: string]: JsonValue }
 	viewports: Record<string, ViewportPreset>
 	themes: Record<string, ThemeEntry>
-	/** The optional requirements setting (Clause 01a18120-f49d-7b42-bad5-69d727f6a33a). */
-	requirements?: RequirementsSetting
-}
-
-export type WorkspaceAdapterSelection = {
-	moduleSpecifier: string
-	config?: JsonValue
 }
 
 export type ViewportPreset = {
@@ -32,18 +23,6 @@ export type ViewportPreset = {
 
 /** Theme entries deliberately remain open because only registry identity is fixed. */
 export type ThemeEntry = { [key: string]: JsonValue }
-
-export function isPortableAdapterModuleSpecifier(value: unknown): value is string {
-	if (typeof value !== 'string' || value.length === 0 || /\s/u.test(value))
-		return false
-	if (value.startsWith('./'))
-		return value.length > 2 && !value.includes('\\')
-	if (value.startsWith('.') || value.startsWith('/') || value.startsWith('\\'))
-		return false
-	if (/^[A-Za-z]:/u.test(value) || /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(value))
-		return false
-	return !value.includes('\\')
-}
 
 export function validateWorkspaceManifest(input: unknown): ValidationResult<WorkspaceManifest> {
 	const v = new Validator()
@@ -64,9 +43,6 @@ export function validateWorkspaceManifest(input: unknown): ValidationResult<Work
 	if (Object.hasOwn(root, 'adapters'))
 		v.issue('schema.unknown_field', '/adapters', 'The Adapter list lives in the Product Kit file, not in the manifest.')
 
-	if (Object.hasOwn(root, 'requirements'))
-		validateRequirementsSetting(root.requirements, '/requirements', v)
-
 	validateRegistry(root.viewports, '/viewports', v, (entry, path) => {
 		const viewport = v.object(entry, path)
 		if (!viewport)
@@ -86,22 +62,6 @@ export function validateWorkspaceManifest(input: unknown): ValidationResult<Work
 	return v.finish<WorkspaceManifest>(input)
 }
 
-/**
- * An ordered Adapter list (Clause 01a1144e-538e-705f-afdc-841028c410e4), in the Product Kit file.
- */
-export function validateAdapterSelections(input: unknown, path: string, v: Validator): void {
-	v.array(input, path)?.forEach((entry, index) => {
-		const entryPath = jsonPointer(path, index)
-		const adapter = v.object(entry, entryPath)
-		if (!adapter)
-			return
-		if (!isPortableAdapterModuleSpecifier(adapter.moduleSpecifier))
-			v.issue('workspace.invalid_adapter_specifier', `${entryPath}/moduleSpecifier`, 'Adapter moduleSpecifier must be a bare package specifier or a ./ Workspace-relative specifier.')
-		if (Object.hasOwn(adapter, 'config'))
-			validateJsonValue(adapter.config, `${entryPath}/config`, v)
-	})
-}
-
 function validateRegistry(
 	input: unknown,
 	path: string,
@@ -116,12 +76,4 @@ function validateRegistry(
 			v.issue('workspace.empty_registry_key', path, 'Workspace registry keys must be non-empty strings.')
 		validateEntry(entry, jsonPointer(path, id))
 	}
-}
-
-/** Locale discovery is file based; non-canonical filenames are ignored. */
-export function discoverLocaleFiles(filenames: readonly string[]): string[] {
-	return filenames
-		.filter(isCanonicalLocaleFilename)
-		.map(filename => filename.slice(0, -'.json'.length))
-		.sort()
 }

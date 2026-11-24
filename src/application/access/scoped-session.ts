@@ -1,52 +1,8 @@
-import { randomUUID } from 'node:crypto'
-
 import type { Diagnostic } from '../../domain/validation'
-import type { ReviewResolution } from '../../domain/reviews/schema'
-import type { CurrentProductKitProvenance } from '../../domain/product-kit/provenance'
-import type { CurrentAdapterProvenance } from '../../domain/evidence/adapter-provenance'
 import type { PointResourceKind } from '../dto/point-resources'
-import type { ResourceDiscoveryOutcome } from '../dto/resource-discovery'
-import type { AssetAuthoringResult, CreateAssetCommand, DeleteAssetCommand, ReplaceAssetCommand } from '../services/asset-authoring'
-import type { CreateFlowCommand, DeleteFlowCommand, FlowAuthoringResult, UpdateFlowCommand } from '../services/flow-authoring'
-import type { GitChangesService } from '../services/git-changes'
-import type { RequirementsCoverage } from '../services/requirements'
-import type { CaptureFormalEvidenceCommand, CaptureFormalEvidenceResult, FlowInput, FormalEvidenceItem, ViewRenderInput } from '../services/formal-capture'
-import type { ProductKitChecksResult } from '../services/product-kit-checks'
-import type { AssessHandoffReadinessCommand, AssessHandoffReadinessResult, ExportHandoffCommand, ExportHandoffResult } from '../services/handoff-export'
-import type { CreateLocaleCommand, LocaleAuthoringResult, UpdateLocaleCommand } from '../services/locale-authoring'
-import type {
-	AppendReviewMessageCommand,
-	CreateReviewThreadCommand,
-	EditReviewMessageCommand,
-	CreateDecisionFromReviewCommand,
-	PromoteReviewToDecisionCommand,
-	ReanchorReviewThreadCommand,
-	ReopenReviewThreadCommand,
-	ResolveReviewThreadCommand,
-	RetractReviewThreadCommand,
-	ReviewAuthoringResult,
-	SetReviewDisplayHintCommand,
-	SubmitReadyForReviewCommand,
-} from '../services/review-authoring'
-import type { CreateViewCommand, DecideDecisionCommand, DecisionLifecycleCommand, DeleteViewCommand, UpdateViewMetadataCommand, UpdateViewSpecCommand, UpdateViewStructureCommand, ViewAuthoringResult } from '../services/view-authoring'
-import type { PointResourceRead, ValidateFlowResult, WorkspaceApplicationSession } from '../services/workspace-session'
-import type { RecordChecksRunResult } from '../services/checks-run-evidence'
-import type { CaptureFlowEvidenceCommand, CaptureFlowEvidenceResult } from '../services/flow-evidence'
-import type { CaptureInteractionEvidenceCommand, CaptureInteractionEvidenceResult } from '../services/interaction-evidence'
-import type { UpdateWorkspaceSettingsCommand, WorkspaceAuthoringResult } from '../services/workspace-authoring'
-import type {
-	ComposeProductKitCommand,
-	ProductKitAuthoringResult,
-	ProductKitGuard,
-	ProductKitRead,
-	UpdateComponentRegistryCommand,
-	UpdateProductKitCommand,
-} from '../services/product-kit-authoring'
+import type { PointResourceRead, WorkspaceApplicationSession } from '../services/workspace-session'
 import type { AccessPresetsAuthoringResult, AccessPresetsRead, UpdateAccessPresetsCommand } from '../services/access-presets-authoring'
-import type { KitBuildLogRead, KitBuildRead, RestartKitBuildResult } from '../services/kit-build'
-import type { KitSourceService } from '../services/kit-source'
-import type { ThumbnailStatus } from '../ports/thumbnails'
-import { keyRequirements, writeKeyForKind, type PermissionKey } from './keys'
+import { writeKeyForKind, type PermissionKey } from './keys'
 import {
 	LOCKABLE_KINDS,
 	MAX_ACQUIRE_RESOURCES,
@@ -62,18 +18,19 @@ import {
 	authorizeLeaseAcquire,
 	authorizeOperation,
 	effectiveKeys,
-	productKitChangeKeys,
 	type AccessOperation,
 	type ScopeDenied,
 } from './policy'
-import { principalActor, type MemberPrincipal, type Principal, type StampedActor } from './principal'
+import type { Principal } from './principal'
 
 /**
  * The principal-scoped facade over the selected-Workspace application session. Both transports
  * (`/api/*` and `/mcp`) build one per request from the authenticated principal; it authorizes
- * against the permission keys, stamps `actor` and `at` server-side, and checks or takes agent edit
- * leases before every domain write (accepted identity decisions 5, 6, 7 and 11). The domain
- * services underneath are unchanged and keep accepting in-process callers' own `actor` / `at`.
+ * against the permission keys and checks or takes agent edit leases before every domain write
+ * (accepted identity decisions 5, 6, 7 and 11).
+ *
+ * View、Flow、Review、Locale、Asset、Product Kit、證據和交接匯出的操作隨後續階段的程式碼移出版控
+ * （D188）；Review 寫入時由伺服器蓋上 actor 和時間的機制也跟著移出。
  */
 export type AccessTransport = 'http' | 'mcp'
 
@@ -95,21 +52,10 @@ export type LockedRefusal = Readonly<{
 	lock: PublicLease
 }>
 
-export type ResolveRefusal = Readonly<{
-	status: 'blocked'
-	key: string
-	code: 'review.resolve_requires_workbench' | 'review.resolve_requires_human' | 'review.direct_resolve_requires_workbench'
-	message: string
-	diagnostics: readonly Diagnostic[]
-}>
-
-/** Non-fatal diagnostics such as `auth.actor_ignored` and `auth.time_ignored`. */
+/** Non-fatal diagnostics. */
 export type AccessWarnings = Readonly<{ warnings?: readonly Diagnostic[] }>
 
 export type Scoped<R> = (R & AccessWarnings) | AccessRefusal | LockedRefusal
-
-/** Request commands: `actor` (and `at`) are optional and ignored in favour of the server stamp. */
-type Unstamped<C> = Omit<C, 'actor'> & Readonly<{ actor?: unknown }>
 
 export type AcquireLeasesOutcome =
 	| Readonly<{ status: 'acquired'; leases: readonly Readonly<{ kind: LockableKind; key: string; expiresAt: string }>[] }>
@@ -135,49 +81,6 @@ export interface ScopedWorkspaceSession {
 	assert(operation: AccessOperation): void
 	authorize(operation: AccessOperation): ScopeDenied | undefined
 	readPointResource(kind: PointResourceKind, key: string): Promise<PointResourceRead | undefined>
-	listPointResources(input: unknown): Promise<ResourceDiscoveryOutcome>
-	searchPointResources(input: unknown): Promise<ResourceDiscoveryOutcome>
-	listEvidence(viewId?: string, kinds?: readonly string[]): Promise<readonly FormalEvidenceItem[]>
-	/** The current Product Kit provenance that Evidence freshness is judged against; read with the Evidence, under its key. */
-	productKitProvenance(): Promise<CurrentProductKitProvenance>
-	/** The current Adapter provenance that Evidence freshness is judged against; read with the Evidence, under its key. */
-	adapterProvenance(): Promise<CurrentAdapterProvenance>
-	/** Each View's current render-input digest that Evidence freshness is judged against; read with the Evidence, under its key. */
-	viewRenderInputs(): Promise<readonly ViewRenderInput[]>
-	/** Each Flow's current Flow input digest that Flow trace freshness is judged against; read with the Evidence, under its key. */
-	flowInputs(): Promise<readonly FlowInput[]>
-	readArtifact(identity: string): Promise<Uint8Array | undefined>
-	/** The read-only view of the changes since a Git base (`workspace.read`; Feature 01a1ece7-8d4e-763c-8897-2c35ef129a4d). */
-	listChanges: GitChangesService['listChanges']
-	readChangeDiff: GitChangesService['readChangeDiff']
-	readChangeBlob: GitChangesService['readChangeBlob']
-	assessHandoffReadiness(command: AssessHandoffReadinessCommand): Promise<AssessHandoffReadinessResult | AccessRefusal>
-	createView(command: CreateViewCommand): Promise<Scoped<ViewAuthoringResult>>
-	updateViewSpec(command: UpdateViewSpecCommand): Promise<Scoped<ViewAuthoringResult>>
-	updateViewStructure(command: UpdateViewStructureCommand): Promise<Scoped<ViewAuthoringResult>>
-	deleteView(command: DeleteViewCommand): Promise<Scoped<ViewAuthoringResult>>
-	/** Renames a View or sets or clears its `feature` tag; `views.write` and the View's edit lease (Clause 01a15379-d8f7-7c0c-9b9a-05c07c64cc85). */
-	updateViewMetadata(command: UpdateViewMetadataCommand): Promise<Scoped<ViewAuthoringResult>>
-	/** Decision lifecycle (Clause 01a17226-fafc-7691-99ff-aa3b20f5836f): defer and reopen need `views.write`, decide the `humanOnly` `decisions.decide`; each checks the View's lease and stamps the actor. */
-	deferDecision(command: Unstamped<DecisionLifecycleCommand>): Promise<Scoped<ViewAuthoringResult>>
-	decideDecision(command: Unstamped<DecideDecisionCommand>): Promise<Scoped<ViewAuthoringResult>>
-	reopenDecision(command: Unstamped<DecisionLifecycleCommand>): Promise<Scoped<ViewAuthoringResult>>
-	updateWorkspaceSettings(command: UpdateWorkspaceSettingsCommand): Promise<Scoped<WorkspaceAuthoringResult>>
-	/** The Product Kit Resource; `workspace.read` only (Clause 01a11bb1-b3c2-7937-96fb-e139c5e566f5). */
-	readProductKit(): Promise<ProductKitRead | undefined>
-	/** The requirement coverage (Clause 01a18120-f903-…); `workspace.read`. */
-	readRequirements(): Promise<RequirementsCoverage>
-	/** View thumbnails (Clause 01a19bb9-8f1f-7482-b6fd-f131a284178e): each needs `workspace.read` and no other key. */
-	readViewThumbnail(viewId: string): Promise<Uint8Array | undefined>
-	listViewThumbnails(viewIds?: readonly string[]): Promise<readonly ThumbnailStatus[]>
-	requestViewThumbnails(viewIds: readonly string[]): Promise<readonly ThumbnailStatus[]>
-	/**
-	 * The Product Kit operations (Clause 01a11bb1-b35a-7e69-bba5-978e3f47c4fa): each needs its own key
-	 * and, checked in the service on the file the write replaces, the keys of what its change touches.
-	 */
-	composeProductKit(command: ComposeProductKitCommand): Promise<Scoped<ProductKitAuthoringResult>>
-	updateProductKit(command: UpdateProductKitCommand): Promise<Scoped<ProductKitAuthoringResult>>
-	updateComponentRegistry(command: UpdateComponentRegistryCommand): Promise<Scoped<ProductKitAuthoringResult>>
 	/** The Access presets resource; `workspace.read` only, HTTP only (Rule 01a11c09-cbea-7341-9d5a-01719e9c5d94). */
 	readAccessPresets(): Promise<AccessPresetsRead | undefined>
 	/**
@@ -185,49 +88,6 @@ export interface ScopedWorkspaceSession {
 	 * `humanOnly` key, so only a human member's Workbench session; takes no lease (no Agent writes it).
 	 */
 	updateAccessPresets(command: UpdateAccessPresetsCommand): Promise<Scoped<AccessPresetsAuthoringResult>>
-	/** The kit build state; `workspace.read` only (Clause 01a11bb1-b3c2-7937-96fb-e139c5e566f5). */
-	readKitBuild(): KitBuildRead | undefined | AccessRefusal
-	/** The kit build log, host paths masked; `product-kit.source.read` (Clause 01a11bb1-b35a-7e69-bba5-978e3f47c4fa). */
-	readKitBuildLog(): KitBuildLogRead | undefined | AccessRefusal
-	/** `restart_kit_build`; `product-kit.write` (Clauses 01a11be8-5b64-72b3-ad18-81994368a1ed and 01a11bb1-b35a-…). No edit lease: it writes no resource. */
-	restartKitBuild(): Promise<RestartKitBuildResult | AccessRefusal>
-	/**
-	 * The read-only kit source operations; each needs `product-kit.source.read` (Clause
-	 * 01a11bb1-b35a-7e69-bba5-978e3f47c4fa) and takes no lease: none writes.
-	 */
-	listKitFiles(): Promise<Awaited<ReturnType<KitSourceService['listKitFiles']>> | AccessRefusal>
-	readKitFile(path: string): Promise<Awaited<ReturnType<KitSourceService['readKitFile']>> | AccessRefusal>
-	getComponentSource(input: Parameters<KitSourceService['getComponentSource']>[0]): Promise<Awaited<ReturnType<KitSourceService['getComponentSource']>> | AccessRefusal>
-	compareComponentCopies(input: Parameters<KitSourceService['compareComponentCopies']>[0]): Promise<Awaited<ReturnType<KitSourceService['compareComponentCopies']>> | AccessRefusal>
-	createLocale(command: CreateLocaleCommand): Promise<Scoped<LocaleAuthoringResult>>
-	updateLocale(command: UpdateLocaleCommand): Promise<Scoped<LocaleAuthoringResult>>
-	createFlow(command: CreateFlowCommand): Promise<Scoped<FlowAuthoringResult>>
-	updateFlow(command: UpdateFlowCommand): Promise<Scoped<FlowAuthoringResult>>
-	deleteFlow(command: DeleteFlowCommand): Promise<Scoped<FlowAuthoringResult>>
-	createAsset(command: CreateAssetCommand): Promise<Scoped<AssetAuthoringResult>>
-	replaceAsset(command: ReplaceAssetCommand): Promise<Scoped<AssetAuthoringResult>>
-	deleteAsset(command: DeleteAssetCommand): Promise<Scoped<AssetAuthoringResult>>
-	createReviewThread(command: CreateReviewThreadCommand): Promise<Scoped<ReviewAuthoringResult>>
-	appendReviewMessage(command: Unstamped<AppendReviewMessageCommand>): Promise<Scoped<ReviewAuthoringResult>>
-	reanchorReviewThread(command: Unstamped<ReanchorReviewThreadCommand>): Promise<Scoped<ReviewAuthoringResult>>
-	submitReadyForReview(command: Unstamped<SubmitReadyForReviewCommand>): Promise<Scoped<ReviewAuthoringResult>>
-	resolveReviewThread(command: Unstamped<ResolveReviewThreadCommand>): Promise<Scoped<ReviewAuthoringResult> | ResolveRefusal>
-	reopenReviewThread(command: Unstamped<ReopenReviewThreadCommand>): Promise<Scoped<ReviewAuthoringResult>>
-	setReviewDisplayHint(command: SetReviewDisplayHintCommand): Promise<Scoped<ReviewAuthoringResult>>
-	promoteReviewToDecision(command: Unstamped<PromoteReviewToDecisionCommand>): Promise<Scoped<ReviewAuthoringResult>>
-	/** Another Decision from a promoted thread (`reviews.promote`; checks and, for an Agent, takes the View's lease like a promotion). */
-	createDecisionFromReview(command: Unstamped<CreateDecisionFromReviewCommand>): Promise<Scoped<ReviewAuthoringResult>>
-	editReviewMessage(command: Unstamped<EditReviewMessageCommand>): Promise<Scoped<ReviewAuthoringResult>>
-	retractReviewThread(command: Unstamped<RetractReviewThreadCommand>): Promise<Scoped<ReviewAuthoringResult>>
-	captureFormalEvidence(command: CaptureFormalEvidenceCommand): Promise<CaptureFormalEvidenceResult | AccessRefusal>
-	captureFlowEvidence(command: CaptureFlowEvidenceCommand): Promise<CaptureFlowEvidenceResult | AccessRefusal>
-	captureInteractionEvidence(command: CaptureInteractionEvidenceCommand): Promise<CaptureInteractionEvidenceResult | AccessRefusal>
-	validateFlow(flowId: string): Promise<ValidateFlowResult>
-	/** The Workbench's Run Checks result stored as a `checks_run` Evidence record: `evidence.capture`, refused before anything is validated or written. */
-	recordChecksRun(input: unknown): Promise<RecordChecksRunResult | AccessRefusal>
-	/** Run Checks' Product Kit part: a Workbench session with `evidence.capture`; its props and emits check also needs `product-kit.source.read`. */
-	runProductKitChecks(): Promise<ProductKitChecksResult | AccessRefusal>
-	exportHandoff(command: ExportHandoffCommand): Promise<ExportHandoffResult | AccessRefusal>
 	acquireLeases(input: unknown): AcquireLeasesOutcome
 	/** With no `resources`, an Agent releases every lease it holds. */
 	releaseLeases(input: unknown): Promise<ReleaseLeasesOutcome>
@@ -252,10 +112,6 @@ export type ScopedSessionOptions = Readonly<{
 
 const SUCCESS = new Set(['created', 'updated', 'deleted'])
 
-/** The Product Kit file's key, and its one edit lease (Rule 01a11485-efb6-7a68-a726-0f1875b8d015). */
-const PRODUCT_KIT_KEY = 'product-kit'
-const PRODUCT_KIT_LEASE: LeaseAddress = { kind: 'product-kit', key: PRODUCT_KIT_KEY }
-
 export function lockedMessage(lease: PublicLease): string {
 	return `${lease.kind} ${lease.key} is locked by ${lease.holder.nickname} until ${lease.expiresAt}.`
 }
@@ -271,60 +127,12 @@ export function refusalFromScope(key: string, denied: ScopeDenied): AccessRefusa
 	}
 }
 
-function resolveRefusal(key: string, code: ResolveRefusal['code'], message: string, path: string): ResolveRefusal {
-	return { status: 'blocked', key, code, message, diagnostics: [{ code, path, message }] }
-}
-
-/**
- * Resolution is human-only and Workbench-only. The refusal order is keyed on the principal
- * (decision 7): on `/mcp` a human gets `review.resolve_requires_workbench`, an agent asking for a
- * non-verified resolution `review.direct_resolve_requires_workbench`, any other agent
- * `review.resolve_requires_human`. On `/api/*` resolving needs `reviews.resolve` on a human
- * member's cookie session (Clause 01a11485-fa87-7cf8-8ec1-275793457228): a member that could not
- * resolve on any credential gets the permission refusal naming `reviews.resolve`, that is a human
- * without the key, or an Agent without `reviews.write`, the key `reviews.resolve` requires (an
- * Agent never holds the `humanOnly` key itself); otherwise a bearer token is refused with
- * `review.resolve_requires_workbench` and an agent's session with `review.resolve_requires_human`.
- */
-export function resolutionRefusal(
-	principal: Principal,
-	transport: AccessTransport,
-	reviewId: string,
-	resolution: ReviewResolution | undefined,
-): ResolveRefusal | AccessRefusal | undefined {
-	if (transport === 'mcp') {
-		if (principal.type === 'member' && principal.kind === 'human')
-			return resolveRefusal(reviewId, 'review.resolve_requires_workbench', 'Resolution is performed by a human in the UIUX Workbench, not through MCP.', '/')
-		if (resolution !== undefined && resolution !== 'verified')
-			return resolveRefusal(reviewId, 'review.direct_resolve_requires_workbench', 'Closing a thread without a verified change is a human decision made in the UIUX Workbench. Reply on the thread instead.', '/resolution')
-		return resolveRefusal(reviewId, 'review.resolve_requires_human', 'Only a human member may resolve a Review thread, in the UIUX Workbench. Submit the thread ready for review and a human will resolve it.', '/')
-	}
-	if (principal.type === 'system') return refusalFromScope(reviewId, authorizeOperation(principal, 'resolveReviewThread')!)
-	const eligible = principal.kind === 'human'
-		? principal.keys.includes('reviews.resolve')
-		: keyRequirements('reviews.resolve').every(key => principal.keys.includes(key))
-	if (!eligible) return refusalFromScope(reviewId, authorizeOperation(principal, 'resolveReviewThread')!)
-	if (principal.credential !== 'session')
-		return resolveRefusal(reviewId, 'review.resolve_requires_workbench', 'Resolution is performed by a signed-in human in the UIUX Workbench; bearer tokens cannot resolve.', '/')
-	if (principal.kind !== 'human')
-		return resolveRefusal(reviewId, 'review.resolve_requires_human', 'Only a human member may resolve a Review thread.', '/')
-	return undefined
-}
-
-function sameActor(supplied: unknown, stamp: StampedActor): boolean {
-	if (typeof supplied !== 'object' || supplied === null || Array.isArray(supplied)) return false
-	const record = supplied as Record<string, unknown>
-	return record.type === stamp.type && record.id === stamp.id && record.displayName === stamp.displayName
-		&& Object.keys(record).every(name => name === 'type' || name === 'id' || name === 'displayName')
-}
-
 export function createScopedWorkspaceSession(
 	app: WorkspaceApplicationSession,
 	principal: Principal,
 	options: ScopedSessionOptions,
 ): ScopedWorkspaceSession {
 	const { transport, leases } = options
-	const now = options.now ?? (() => new Date())
 	const holder: LeaseHolder | undefined = principal.type === 'member'
 		? { memberId: principal.memberId, nickname: principal.nickname, kind: principal.kind }
 		: undefined
@@ -334,45 +142,8 @@ export function createScopedWorkspaceSession(
 		if (denied) throw new AccessDeniedError(denied)
 	}
 
-	/** Authorization plus the server stamp for timeline-writing Review mutations. */
-	function stamp<C extends Readonly<{ actor?: unknown; at?: unknown }>>(command: C, options: Readonly<{ at: boolean }>): { command: Omit<C, 'actor' | 'at'> & { actor: StampedActor; at?: string }; warnings: Diagnostic[] } {
-		const member = principal as MemberPrincipal
-		const actor = principalActor(member)
-		const warnings: Diagnostic[] = []
-		if (command.actor !== undefined && !sameActor(command.actor, actor)) {
-			warnings.push({
-				code: 'auth.actor_ignored',
-				path: '/actor',
-				message: `The supplied actor was ignored; the server stamped ${actor.id} (${actor.displayName}, ${actor.type}) from the authenticated member.`,
-			})
-		}
-		if (options.at && command.at !== undefined) {
-			warnings.push({ code: 'auth.time_ignored', path: '/at', message: 'The supplied at was ignored; the server stamped its own clock.' })
-		}
-		const { actor: _actor, at: _at, ...rest } = command
-		void _actor
-		void _at
-		return {
-			command: { ...rest, actor, ...(options.at ? { at: now().toISOString() } : {}) } as Omit<C, 'actor' | 'at'> & { actor: StampedActor; at?: string },
-			warnings,
-		}
-	}
-
 	function withWarnings<R extends object>(result: R, warnings: readonly Diagnostic[]): R & AccessWarnings {
 		return warnings.length > 0 ? { ...result, warnings } : result
-	}
-
-	/**
-	 * Clause 01a11bb1-b35a-7e69-bba5-978e3f47c4fa: a Product Kit operation
-	 * needs its own key and the keys of what its change touches (`productKitChangeKeys`). The service
-	 * calls this guard after its revision check, on the file the compare-and-swap replaces, so the
-	 * keys are those of the change actually written.
-	 */
-	function productKitGuard(operation: 'composeProductKit' | 'updateProductKit' | 'updateComponentRegistry'): ProductKitGuard<AccessRefusal> {
-		return (change) => {
-			const denied = authorizeOperation(principal, operation, productKitChangeKeys(change.current, change.next))
-			return denied ? refusalFromScope(PRODUCT_KIT_KEY, denied) : undefined
-		}
 	}
 
 	/** Authorize, check or reserve the lease, run the domain write, then keep or drop the reservation. */
@@ -387,8 +158,7 @@ export function createScopedWorkspaceSession(
 		if (denied) return refusalFromScope(key, denied)
 		let ticket: { commit(): void; abort(): void; rekey(key: string): void } | undefined
 		if (target && holder) {
-			// An Agent's write takes the lease only when the Agent holds the kind's write key: promoting a
-			// Review without `views.write` only checks the View's lease (#140 owner ruling 2026-10-10, 2).
+			// An Agent's write takes the lease only when the Agent holds the kind's write key.
 			const writeKey = writeKeyForKind(target.kind)
 			const autoAcquire = holder.kind === 'agent' && writeKey !== undefined && effectiveKeys(principal).includes(writeKey)
 			const begun = leases.beginWrite(target, holder, { autoAcquire })
@@ -407,7 +177,7 @@ export function createScopedWorkspaceSession(
 			throw error
 		}
 		if (SUCCESS.has(result.status)) {
-			if (target && result.key !== target.key && target.kind !== 'workspace' && operation !== 'promoteReviewToDecision' && operation !== 'createDecisionFromReview') ticket?.rekey(result.key)
+			if (target && result.key !== target.key && target.kind !== 'workspace') ticket?.rekey(result.key)
 			ticket?.commit()
 			// A deleted resource has nothing left to lease: the Agent's reservation ends with it.
 			if (result.status === 'deleted' && target && holder) leases.release(holder, [target])
@@ -416,29 +186,6 @@ export function createScopedWorkspaceSession(
 			ticket?.abort()
 		}
 		return withWarnings(result, warnings)
-	}
-
-	function reviewer<C extends Readonly<{ reviewId: string; actor?: unknown; at?: unknown }>, R extends { status: string; key: string }>(
-		operation: AccessOperation,
-		command: C,
-		run: (stamped: Omit<C, 'actor' | 'at'> & { actor: StampedActor; at?: string }) => Promise<R>,
-	): Promise<Scoped<R>> {
-		const denied = authorizeOperation(principal, operation)
-		if (denied || principal.type !== 'member') return Promise.resolve(refusalFromScope(command.reviewId, denied ?? authorizeOperation(principal, operation)!))
-		const stamped = stamp(command, { at: true })
-		return write(operation, command.reviewId, undefined, () => run(stamped.command), stamped.warnings)
-	}
-
-	/** A Decision lifecycle action: authorize, stamp the actor and time, then write the View under its lease. */
-	function decisionLifecycle<C extends Readonly<{ key: string; actor?: unknown; at?: unknown }>, R extends { status: string; key: string }>(
-		operation: AccessOperation,
-		command: C,
-		run: (stamped: Omit<C, 'actor' | 'at'> & { actor: StampedActor; at?: string }) => Promise<R>,
-	): Promise<Scoped<R>> {
-		const denied = authorizeOperation(principal, operation)
-		if (denied || principal.type !== 'member') return Promise.resolve(refusalFromScope(command.key, denied ?? authorizeOperation(principal, operation)!))
-		const stamped = stamp(command, { at: true })
-		return write(operation, command.key, { kind: 'view', key: command.key }, () => run(stamped.command), stamped.warnings)
 	}
 
 	function parseAddresses(input: unknown, required: boolean): { ok: true; addresses: LeaseAddress[] | undefined } | { ok: false; diagnostics: Diagnostic[] } {
@@ -466,147 +213,8 @@ export function createScopedWorkspaceSession(
 		authorize: operation => authorizeOperation(principal, operation),
 
 		async readPointResource(kind, key) { assert('readPointResource'); return app.readPointResource(kind, key) },
-		async listPointResources(input) { assert('listPointResources'); return app.listPointResources(input) },
-		async searchPointResources(input) { assert('searchPointResources'); return app.searchPointResources(input) },
-		async listEvidence(viewId, kinds) { assert('listEvidence'); return app.listEvidence(viewId, kinds) },
-		async productKitProvenance() { assert('listEvidence'); return app.productKitProvenance() },
-		async adapterProvenance() { assert('listEvidence'); return app.adapterProvenance() },
-		async viewRenderInputs() { assert('listEvidence'); return app.viewRenderInputs() },
-		async flowInputs() { assert('listEvidence'); return app.flowInputs() },
-		async readArtifact(identity) { assert('readArtifact'); return app.readArtifact(identity) },
-		async listChanges(query) { assert('listChanges'); return app.listChanges(query) },
-		async readChangeDiff(query) { assert('readChangeDiff'); return app.readChangeDiff(query) },
-		async readChangeBlob(query) { assert('readChangeBlob'); return app.readChangeBlob(query) },
-		async assessHandoffReadiness(command) {
-			const denied = authorizeOperation(principal, 'assessHandoffReadiness')
-			return denied ? refusalFromScope('handoff', denied) : app.assessHandoffReadiness(command)
-		},
-		createView: command => write('createView', command.id, { kind: 'view', key: command.id }, () => app.createView(command)),
-		updateViewSpec: command => write('updateViewSpec', command.key, { kind: 'view', key: command.key }, () => app.updateViewSpec(command)),
-		updateViewStructure: command => write('updateViewStructure', command.key, { kind: 'view', key: command.key }, () => app.updateViewStructure(command)),
-		deleteView: command => write('deleteView', command.key, { kind: 'view', key: command.key }, () => app.deleteView(command)),
-		updateViewMetadata: command => write('updateViewMetadata', command.key, { kind: 'view', key: command.key }, () => app.updateViewMetadata(command)),
-		deferDecision: command => decisionLifecycle('deferDecision', command, stamped => app.deferDecision(stamped)),
-		decideDecision: command => decisionLifecycle('decideDecision', command, stamped => app.decideDecision(stamped)),
-		reopenDecision: command => decisionLifecycle('reopenDecision', command, stamped => app.reopenDecision(stamped)),
-		updateWorkspaceSettings: command => write('updateWorkspaceSettings', 'workspace', { kind: 'workspace', key: 'workspace' }, () => app.updateWorkspaceSettings(command)),
-		async readProductKit() { assert('readProductKit'); return app.readProductKit() },
-		async readRequirements() { assert('readRequirements'); return app.readRequirements() },
-		async readViewThumbnail(viewId) { assert('readViewThumbnail'); return app.readViewThumbnail(viewId) },
-		async listViewThumbnails(viewIds) { assert('listViewThumbnails'); return app.listViewThumbnails(viewIds) },
-		async requestViewThumbnails(viewIds) { assert('requestViewThumbnails'); return app.requestViewThumbnails(viewIds) },
-		composeProductKit: command => write('composeProductKit', PRODUCT_KIT_KEY, PRODUCT_KIT_LEASE, () => app.composeProductKit(command, productKitGuard('composeProductKit'))),
-		updateProductKit: command => write('updateProductKit', PRODUCT_KIT_KEY, PRODUCT_KIT_LEASE, () => app.updateProductKit(command, productKitGuard('updateProductKit'))),
-		updateComponentRegistry: command => write('updateComponentRegistry', PRODUCT_KIT_KEY, PRODUCT_KIT_LEASE, () => app.updateComponentRegistry(command, productKitGuard('updateComponentRegistry'))),
 		async readAccessPresets() { assert('readAccessPresets'); return app.readAccessPresets() },
 		updateAccessPresets: command => write('updateAccessPresets', 'access-presets', undefined, () => app.updateAccessPresets(command)),
-		createLocale: command => write('createLocale', command.locale, { kind: 'locale', key: command.locale }, () => app.createLocale(command)),
-		updateLocale: command => write('updateLocale', command.locale, { kind: 'locale', key: command.locale }, () => app.updateLocale(command)),
-		createFlow: (command) => {
-			const id = command.id ?? randomUUID()
-			return write('createFlow', id, { kind: 'flow', key: id }, () => app.createFlow({ ...command, id }))
-		},
-		updateFlow: command => write('updateFlow', command.flowId, { kind: 'flow', key: command.flowId }, () => app.updateFlow(command)),
-		deleteFlow: command => write('deleteFlow', command.flowId, { kind: 'flow', key: command.flowId }, () => app.deleteFlow(command)),
-		createAsset: (command) => {
-			const id = command.id ?? randomUUID()
-			return write('createAsset', id, { kind: 'asset', key: id }, () => app.createAsset({ ...command, id }))
-		},
-		replaceAsset: command => write('replaceAsset', command.assetId, { kind: 'asset', key: command.assetId }, () => app.replaceAsset(command)),
-		deleteAsset: command => write('deleteAsset', command.assetId, { kind: 'asset', key: command.assetId }, () => app.deleteAsset(command)),
-
-		createReviewThread: command => write('createReviewThread', command.id ?? 'review', undefined, () => app.createReviewThread(command)),
-		appendReviewMessage: command => reviewer('appendReviewMessage', command, stamped => app.appendReviewMessage(stamped)),
-		reanchorReviewThread: command => reviewer('reanchorReviewThread', command, stamped => app.reanchorReviewThread(stamped)),
-		submitReadyForReview: command => reviewer('submitReadyForReview', command, stamped => app.submitReadyForReview(stamped)),
-		reopenReviewThread: command => reviewer('reopenReviewThread', command, stamped => app.reopenReviewThread(stamped)),
-		setReviewDisplayHint: command => write('setReviewDisplayHint', command.reviewId, undefined, () => app.setReviewDisplayHint(command)),
-		async resolveReviewThread(command) {
-			const refused = resolutionRefusal(principal, transport, command.reviewId, command.resolution)
-			if (refused) return refused
-			const stamped = stamp(command, { at: true })
-			return write('resolveReviewThread', command.reviewId, undefined, () => app.resolveReviewThread(stamped.command), stamped.warnings)
-		},
-		async createDecisionFromReview(command) {
-			const denied = authorizeOperation(principal, 'createDecisionFromReview')
-			if (denied || principal.type !== 'member') return refusalFromScope(command.reviewId, denied ?? authorizeOperation(principal, 'createDecisionFromReview')!)
-			const stamped = stamp(command, { at: false })
-			return write('createDecisionFromReview', command.reviewId, { kind: 'view', key: command.viewId }, () => app.createDecisionFromReview(stamped.command), stamped.warnings)
-		},
-		async promoteReviewToDecision(command) {
-			const denied = authorizeOperation(principal, 'promoteReviewToDecision')
-			if (denied || principal.type !== 'member') return refusalFromScope(command.reviewId, denied ?? authorizeOperation(principal, 'promoteReviewToDecision')!)
-			const stamped = stamp(command, { at: false })
-			// Promotion writes the View, so it checks (and for agents takes) the View's lease.
-			return write('promoteReviewToDecision', command.reviewId, { kind: 'view', key: command.viewId }, () => app.promoteReviewToDecision(stamped.command), stamped.warnings)
-		},
-
-		// Author-only operations: the stamp is what the domain compares with the message author, so
-		// they hold on both transports (agents may edit and retract their own words over /mcp).
-		editReviewMessage: command => reviewer('editReviewMessage', command, stamped => app.editReviewMessage(stamped)),
-		async retractReviewThread(command) {
-			const denied = authorizeOperation(principal, 'retractReviewThread')
-			if (denied || principal.type !== 'member') return refusalFromScope(command.reviewId, denied ?? authorizeOperation(principal, 'retractReviewThread')!)
-			// The stamp is used only for the author check; nothing is recorded.
-			const stamped = stamp(command, { at: false })
-			return write('retractReviewThread', command.reviewId, undefined, () => app.retractReviewThread(stamped.command), stamped.warnings)
-		},
-
-		readKitBuild() {
-			const denied = authorizeOperation(principal, 'readProductKit')
-			return denied ? refusalFromScope(PRODUCT_KIT_KEY, denied) : app.readKitBuild()
-		},
-		readKitBuildLog() {
-			const denied = authorizeOperation(principal, 'readKitBuildLog')
-			return denied ? refusalFromScope(PRODUCT_KIT_KEY, denied) : app.readKitBuildLog()
-		},
-		async restartKitBuild() {
-			const denied = authorizeOperation(principal, 'restartKitBuild')
-			return denied ? refusalFromScope(PRODUCT_KIT_KEY, denied) : app.restartKitBuild()
-		},
-		async listKitFiles() {
-			const denied = authorizeOperation(principal, 'readKitSource')
-			return denied ? refusalFromScope(PRODUCT_KIT_KEY, denied) : app.listKitFiles()
-		},
-		async readKitFile(path) {
-			const denied = authorizeOperation(principal, 'readKitSource')
-			return denied ? refusalFromScope(PRODUCT_KIT_KEY, denied) : app.readKitFile(path)
-		},
-		async getComponentSource(input) {
-			const denied = authorizeOperation(principal, 'readKitSource')
-			return denied ? refusalFromScope(PRODUCT_KIT_KEY, denied) : app.getComponentSource(input)
-		},
-		async compareComponentCopies(input) {
-			const denied = authorizeOperation(principal, 'readKitSource')
-			return denied ? refusalFromScope(PRODUCT_KIT_KEY, denied) : app.compareComponentCopies(input)
-		},
-		async captureFormalEvidence(command) {
-			const denied = authorizeOperation(principal, 'captureFormalEvidence')
-			return denied ? refusalFromScope('evidence', denied) : app.captureFormalEvidence(command)
-		},
-		async captureFlowEvidence(command) {
-			const denied = authorizeOperation(principal, 'captureFlowEvidence')
-			return denied ? refusalFromScope('evidence', denied) : app.captureFlowEvidence(command)
-		},
-		async captureInteractionEvidence(command) {
-			const denied = authorizeOperation(principal, 'captureInteractionEvidence')
-			return denied ? refusalFromScope('evidence', denied) : app.captureInteractionEvidence(command)
-		},
-		async recordChecksRun(input) {
-			const denied = authorizeOperation(principal, 'recordChecksRun')
-			return denied ? refusalFromScope('evidence', denied) : app.recordChecksRun(input)
-		},
-		async validateFlow(flowId) { assert('validateFlow'); return app.validateFlow(flowId) },
-		async runProductKitChecks() {
-			const denied = authorizeOperation(principal, 'runProductKitChecks')
-			if (denied) return refusalFromScope('evidence', denied)
-			// Without `product-kit.source.read` the run goes ahead and its props and emits check is incomplete.
-			return app.runProductKitChecks({ readSource: authorizeOperation(principal, 'readKitSource') === undefined })
-		},
-		async exportHandoff(command) {
-			const denied = authorizeOperation(principal, 'exportHandoff')
-			return denied ? refusalFromScope('handoff', denied) : app.exportHandoff(command)
-		},
 
 		acquireLeases(input) {
 			if (!holder) return refusalFromScope('locks', authorizeLeaseAcquire(principal, LOCKABLE_KINDS)!)

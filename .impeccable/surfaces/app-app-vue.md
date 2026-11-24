@@ -180,22 +180,17 @@ Shortcuts are ignored while focus is in a text field, and single-key shortcuts c
 
 ## 11. Copy (key strings)
 
+View、Flow、Review 和 Workspace 設定頁的字串隨後續階段的程式碼移出版控（D188），表格只列留下的鍵。
+
 | Key | en-US | zh-TW |
 |---|---|---|
 | nav.overview | Overview | 總覽 |
-| nav.views | Views | Views |
-| nav.flows | UX Flows | UX Flows |
-| nav.reviews | Reviews | Reviews |
 | nav.workspace | Workspace | Workspace |
-| nav.settings / locales / assets / adapters | Settings / Locales / Assets / Adapters | 設定／Locale／Asset／Adapter |
 | shell.search | Search or jump to… | 搜尋或前往… |
-| shell.skipToCanvas | Skip to canvas | 跳至畫布 |
 | prefs.theme | Workbench theme | Workbench 主題 |
 | prefs.themeHint | Changes the Workbench only, not the previewed View. | 只變更 Workbench，不影響預覽中的 View。 |
 | prefs.language | Workbench language | Workbench 語言 |
 | prefs.system | Match system | 跟隨系統 |
-| identity.commentingAs | Commenting as {name} | 以 {name} 的身分留言 |
-| identity.setName | Set your name | 設定你的名稱 |
 | server.unreachable | Can't reach the UIUX server. | 無法連線到 UIUX 伺服器。 |
 
 ## 12. Constraints and open decisions

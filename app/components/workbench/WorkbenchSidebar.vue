@@ -1,46 +1,26 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { navigateTo, useI18n, useRoute } from '#imports'
+import { computed } from 'vue'
+import { useI18n, useRoute } from '#imports'
 import type { NavigationMenuItem } from '@nuxt/ui'
-import { useWorkbench } from '../../composables/useWorkbench'
-import { useMediaQuery, WORKBENCH_BREAKPOINTS } from '../../composables/useMediaQuery'
-import { flowPath, viewLocation } from '../../utils/workbench-routes'
-import KitBadge from '~/components/kit/ui/Badge.vue'
-import KitButton from '~/components/kit/ui/Button.vue'
-import KitIcon from '~/components/kit/ui/Icon.vue'
-import WidgetTree from './WidgetTree.vue'
 import WorkspaceMenu from './WorkspaceMenu.vue'
-import FlowCreateModal from '../flows/FlowCreateModal.vue'
 
 /**
- * Sidebar content: the three primary areas, the current area's navigator (brief a,
- * section 3) and the secondary Workspace entry at the foot.
+ * Sidebar content: the primary area and the secondary Workspace entry at the foot (brief a,
+ * section 3). Flows、Reviews 和 View 導覽器隨後續階段的程式碼移出版控（D188）。
  */
 const props = defineProps<{ collapsed?: boolean }>()
 
 const { t } = useI18n()
 const route = useRoute()
-const workbench = useWorkbench()
-const { views, flows, selectedView, unresolvedReviewCount, loading } = workbench
 
-function count(value: number, color: 'neutral' | 'annotation' = 'neutral') {
-	return value > 0 ? { label: String(value), color, variant: 'soft' as const, size: 'sm' as const } : undefined
-}
-
-// A View or Flow page is a sibling route of its index, so router matching alone would leave the
-// area's item unmarked (most visibly in the tablet icon rail); mark it from the path instead.
-// The Overview's Views tab is the one list of every View, so a View page marks Overview.
 const primary = computed<NavigationMenuItem[]>(() => [
-	{ label: t('nav.overview'), icon: 'i-lucide-layout-dashboard', to: '/', active: route.path === '/' || route.path.startsWith('/views'), 'aria-label': t('nav.overview') },
-	{ label: t('nav.flows'), icon: 'i-lucide-workflow', to: '/flows', active: route.path.startsWith('/flows'), badge: count(flows.value.length), 'aria-label': t('nav.countLabel', { label: t('nav.flows'), n: flows.value.length }) },
-	{ label: t('nav.reviews'), icon: 'i-lucide-inbox', to: '/reviews', badge: count(unresolvedReviewCount.value, 'annotation'), 'aria-label': t('nav.reviewsLabel', unresolvedReviewCount.value) },
+	{ label: t('nav.overview'), icon: 'i-lucide-layout-dashboard', to: '/', active: route.path === '/', 'aria-label': t('nav.overview') },
 ])
 
-// The authoring side is secondary on a review desk: one quiet entry at the foot. The Workspace
-// pages carry their own sub-navigation (Settings, Locales, Assets; Adapters are a Settings
-// section). The collapsed rail hides labels, so the item carries an aria-label.
+// The authoring side is secondary: one quiet entry at the foot. The Workspace pages carry their
+// own sub-navigation. The collapsed rail hides labels, so the item carries an aria-label.
 const secondary = computed<NavigationMenuItem[]>(() => [
-	{ label: t('nav.workspace'), icon: 'i-lucide-settings-2', to: '/workspace/settings', active: route.path.startsWith('/workspace'), 'aria-label': t('nav.workspace') },
+	{ label: t('nav.workspace'), icon: 'i-lucide-settings-2', to: '/workspace', active: route.path.startsWith('/workspace'), 'aria-label': t('nav.workspace') },
 ])
 
 const NAV_UI = {
@@ -52,44 +32,11 @@ const NAV_UI = {
 	linkTrailingBadge: 'font-medium',
 }
 const SECONDARY_NAV_UI = { ...NAV_UI, link: 'px-2 py-1.5 text-xs before:inset-x-0', linkLeadingIcon: 'size-3.5' }
-
-/**
- * The area whose navigator the sidebar shows. The `/flows` index is the list itself, so the sidebar
- * does not repeat it beside it.
- */
-const area = computed(() => {
-	const path = route.path.replace(/\/+$/, '')
-	if (path === '/flows') return undefined
-	if (path.startsWith('/views')) return 'views'
-	if (path.startsWith('/flows')) return 'flows'
-	return undefined
-})
-
-const openViewId = computed(() => typeof route.params.viewId === 'string' ? route.params.viewId : undefined)
-/** On a View page the navigator shows its Widget layers; "All Views" flips back to the list. */
-const showViewList = ref(!openViewId.value)
-watch(openViewId, (id) => { showViewList.value = !id })
-
-const viewFilter = ref('')
-const filteredViews = computed(() => {
-	const query = viewFilter.value.trim().toLowerCase()
-	return views.value.filter(view => !query
-		|| (view.summary.name ?? '').toLowerCase().includes(query)
-		|| (view.summary.feature ?? '').toLowerCase().includes(query))
-})
-
-const openFlowId = computed(() => typeof route.params.flowId === 'string' ? route.params.flowId : undefined)
-
-/** `create_flow` is desktop authoring (brief g, section 7). */
-const isDesktop = useMediaQuery(WORKBENCH_BREAKPOINTS.desktop)
-const canCreateFlow = computed(() => workbench.canWrite('flows.write') && isDesktop.value)
-const createFlowOpen = ref(false)
 </script>
 
 <template>
   <!-- A named region, not a <nav>: the two menus below are the navigation landmarks (a wrapping
-       <nav> made them nested, unnamed duplicates), and the View navigator / Flow list stay inside
-       a landmark. F6 still cycles to it. -->
+       <nav> made them nested, unnamed duplicates). F6 still cycles to it. -->
   <section
     data-landmark="navigation"
     :aria-label="t('shell.sidebar')"
@@ -116,132 +63,7 @@ const createFlowOpen = ref(false)
       />
     </div>
 
-    <USeparator class="my-2 shrink-0" />
-
-    <div
-      v-if="!props.collapsed && area === 'views'"
-      class="flex min-h-0 flex-1 flex-col"
-    >
-      <template v-if="openViewId && !showViewList">
-        <div class="shrink-0 px-2">
-          <KitButton
-            variant="ghost"
-            size="sm"
-            icon="arrow-left"
-            :label="t('shell.allViews')"
-            @click="showViewList = true"
-          />
-          <p class="truncate px-2 pt-1 text-title font-semibold text-highlighted">
-            {{ selectedView?.resource.name || t('common.unnamed') }}
-          </p>
-        </div>
-        <WidgetTree />
-      </template>
-
-      <template v-else>
-        <div class="shrink-0 px-3 pb-2">
-          <UInput
-            v-model="viewFilter"
-            icon="i-lucide-search"
-            size="sm"
-            variant="outline"
-            class="w-full"
-            :placeholder="t('workbench.views.filterPlaceholder')"
-            :aria-label="t('workbench.views.filterPlaceholder')"
-          />
-        </div>
-        <ul
-          class="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2"
-          :aria-label="t('workbench.views.listLabel')"
-        >
-          <li
-            v-for="view in filteredViews"
-            :key="view.key"
-          >
-            <ULink
-              :to="viewLocation(view.key)"
-              class="flex min-h-7 items-center gap-2 rounded-md px-2 py-1 text-sm text-default hover:bg-muted"
-              active-class="bg-selection-subtle text-selection-text"
-              @click="showViewList = false"
-            >
-              <KitIcon
-                name="app-window"
-                class="text-dimmed"
-              />
-              <span class="min-w-0 flex-1">
-                <span class="block truncate">{{ view.summary.name || t('common.unnamed') }}</span>
-                <span
-                  v-if="view.summary.feature"
-                  class="block truncate font-mono text-xs text-dimmed"
-                >{{ view.summary.feature }}</span>
-              </span>
-              <KitBadge
-                v-if="view.diagnosticCount"
-                tone="warning"
-                icon="triangle-alert"
-                :aria-label="t('workbench.views.diagnosticCount', view.diagnosticCount)"
-                :label="String(view.diagnosticCount)"
-              />
-            </ULink>
-          </li>
-          <li
-            v-if="!filteredViews.length && !loading"
-            class="px-2 py-1 text-xs text-muted"
-          >
-            {{ views.length ? t('workbench.views.noMatches', { query: viewFilter }) : t('workbench.views.emptyTitle') }}
-          </li>
-        </ul>
-      </template>
-    </div>
-
-    <ul
-      v-else-if="!props.collapsed && area === 'flows'"
-      class="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2"
-      :aria-label="t('flows.list.label')"
-    >
-      <li v-if="canCreateFlow">
-        <KitButton
-          variant="ghost"
-          size="sm"
-          icon="plus"
-          full-width
-          :label="t('flows.newFlow')"
-          data-flow-new
-          @click="createFlowOpen = true"
-        />
-        <FlowCreateModal
-          v-model:open="createFlowOpen"
-          @created="(id: string) => navigateTo(flowPath(id))"
-        />
-      </li>
-      <li
-        v-for="flow in flows"
-        :key="flow.key"
-      >
-        <ULink
-          :to="flowPath(flow.key)"
-          class="flex min-h-7 items-center gap-2 rounded-md px-2 py-1 text-sm text-default hover:bg-muted"
-          :class="openFlowId === flow.key ? 'bg-selection-subtle text-selection-text' : ''"
-        >
-          <KitIcon
-            name="workflow"
-            class="text-dimmed"
-          />
-          <span class="truncate">{{ flow.summary.name || t('flows.list.unnamed') }}</span>
-        </ULink>
-      </li>
-      <li
-        v-if="!flows.length && !loading"
-        class="px-2 py-1 text-xs text-muted"
-      >
-        {{ t('flows.list.empty') }}
-      </li>
-    </ul>
-
-    <div
-      v-else
-      class="flex-1"
-    />
+    <div class="flex-1" />
 
     <div
       class="shrink-0 border-t border-default pb-2"

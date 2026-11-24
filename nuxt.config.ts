@@ -67,13 +67,5 @@ export default defineNuxtConfig({
 	},
 	nitro: {
 		preset: 'node-server',
-		externals: {
-			external: [
-				'@deviltea/widget-core',
-				'@deviltea/widget-core/inspection',
-				'@deviltea/widget-core/integration',
-				'@deviltea/widget-vue',
-			],
-		},
 	},
 })

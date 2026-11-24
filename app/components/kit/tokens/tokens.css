@@ -4,9 +4,8 @@
  * - Palette: `--color-<name>-<step>`, defined once on every scope that shows Kit components.
  * - Semantic tokens: `--kit-*`, one set per theme: light (also the `:root` default), dark, and an
  *   OS-following `uiux-theme-auto` for a Preview whose theme id cannot be read.
- * - Components read `--kit-*` only. The app maps Nuxt UI `--ui-*` onto them (app/assets/css/main.css),
- *   the reference Adapter styles use them directly, and `pnpm design:tokens` generates the color and
- *   token sections of DESIGN.md from this file (scripts/design-tokens.mjs).
+ * - Components read `--kit-*` only. The app maps Nuxt UI `--ui-*` onto them (app/assets/css/main.css).
+ *   產生 DESIGN.md 色彩段落的 `pnpm design:tokens` 隨 Kit 流程移出版控（D188）。
  *
  * - Layout hook: `--kit-target-min` is not declared here. A product may set it (the Workbench sets its 24px /
  *   44px touch target); Button, Field, Select and Disclosure read it as `var(--kit-target-min, …)` for their minimum height.
