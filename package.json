@@ -50,6 +50,7 @@
 		"smoke:package": "node ./scripts/smoke-package.mjs",
 		"smoke:server": "node ./scripts/smoke-server.mjs",
 		"test": "pnpm run build && vitest run",
+		"test:postgres": "pnpm run build && vitest run tests/platform-database",
 		"typecheck": "nuxt typecheck && pnpm run typecheck:tests",
 		"typecheck:tests": "nuxt prepare && tsc -p tsconfig.tests.json"
 	},
@@ -63,9 +64,11 @@
 		"esbuild": "0.28.2",
 		"framer-motion": "13.4.6",
 		"h3": "1.15.11",
+		"kysely": "0.29.8",
 		"motion-dom": "13.4.5",
 		"motion-utils": "13.3.0",
 		"nuxt": "4.5.2",
+		"pg": "8.23.1",
 		"vue": "3.5.43",
 		"zod": "4.6.5"
 	},
@@ -75,6 +78,7 @@
 		"@modelcontextprotocol/client": "2.2.0",
 		"@playwright/test": "1.63.0",
 		"@types/node": "^24.13.2",
+		"@types/pg": "8.23.1",
 		"eslint": "10.6.0",
 		"eslint-plugin-vue": "10.11.1",
 		"globals": "17.3.0",

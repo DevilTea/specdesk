@@ -497,6 +497,7 @@
     "workspace": "There is a problem with the Workspace settings.",
     "reference": "A Spec reference is not valid.",
     "time": "A time is not in the expected format.",
-    "revision": "The revision record is not valid."
+    "revision": "The revision record is not valid.",
+    "database": "The platform database is not available."
   }
 }

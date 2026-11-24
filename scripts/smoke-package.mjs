@@ -147,6 +147,17 @@ try {
 		if (health.status !== 200 || JSON.stringify(await health.json()) !== JSON.stringify({ status: 'ok' }))
 			throw new Error('Packed CLI health endpoint did not return the expected response.')
 
+		// 平台資料庫（P0-04、D120）：沒有設定 SPECDESK_DATABASE_URL 時，安裝後的伺服器在 SPECDESK_HOME 建立 SQLite
+		// 並套用 migration，證明 node:sqlite 和 Kysely 在打包後的伺服器裡能用。
+		const databaseLine = /specdesk: platform database sqlite (.+) at schema version (\d+)/u
+		const databaseDeadline = Date.now() + 10_000
+		while (!databaseLine.test(serverOutput) && server.exitCode === null && Date.now() < databaseDeadline)
+			await new Promise(resolve => setTimeout(resolve, 100))
+		const database = databaseLine.exec(serverOutput)
+		if (!database || database[1] !== join(process.env.SPECDESK_HOME, 'specdesk.sqlite') || Number(database[2]) < 1)
+			throw new Error(`Packed server did not open and migrate the SQLite database in SPECDESK_HOME.\n${serverOutput}`)
+		await readFile(database[1])
+
 		const workbenchResponse = await fetch(`http://${host}:${port}/`)
 		if (workbenchResponse.status !== 200)
 			throw new Error(`Packed Workbench returned HTTP ${workbenchResponse.status}.`)

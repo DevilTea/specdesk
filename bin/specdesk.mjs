@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { join, resolve } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
 
+import { withBundled } from './bundle.mjs'
 import { SECRET_VARIABLES } from './secret-variables.mjs'
 
 const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
@@ -128,36 +128,9 @@ function parseDevArguments(args) {
 	return { workspace, host, origins }
 }
 
-/**
- * Initialization and access administration reuse the TypeScript modules shipped in `src/`. They are
- * bundled on demand with the packaged esbuild dependency into a private temporary module, so the
- * CLI applies exactly the policy the server enforces.
- */
+/** Runs a command from the TypeScript modules shipped in `src/`, bundled on demand (`bin/bundle.mjs`). */
 async function runBundled(entry, run) {
 	process.exitCode = await withBundled(entry, run)
-}
-
-async function withBundled(entry, use) {
-	const { default: esbuild } = await import('esbuild')
-	const packageRoot = fileURLToPath(new URL('..', import.meta.url))
-	const build = await esbuild.build({
-		entryPoints: [resolve(packageRoot, entry)],
-		bundle: true,
-		platform: 'node',
-		format: 'esm',
-		target: 'node24',
-		write: false,
-		logLevel: 'silent',
-	})
-	const directory = await mkdtemp(join(tmpdir(), 'specdesk-cli-'))
-	try {
-		const modulePath = join(directory, 'command.mjs')
-		await writeFile(modulePath, build.outputFiles[0].contents)
-		return await use(await import(pathToFileURL(modulePath).href))
-	}
-	finally {
-		await rm(directory, { recursive: true, force: true })
-	}
 }
 
 async function runAccess(argv) {
