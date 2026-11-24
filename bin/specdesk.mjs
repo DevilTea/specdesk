@@ -42,7 +42,13 @@ Commands:
                            plain HTTP; a TLS-terminating proxy serves https origins.
                            Every /api and /mcp request needs a credential; the first
                            start of a Workspace creates its Owner and prints a
-                           one-time sign-in link on each URL
+                           one-time sign-in link on each URL.
+                           It reads the platform configuration from SPECDESK_*
+                           environment variables first and refuses to start (exit
+                           status 2) listing every problem; SPECDESK_SECRET_KEY is
+                           always required (generate one with openssl rand -base64 32).
+                           --host and --origin override SPECDESK_LISTEN_HOST and
+                           SPECDESK_PUBLIC_URL/SPECDESK_ALLOWED_ORIGINS
 
 Workspace selection: --workspace <dir> names the Workspace root, or a directory whose
 .specdesk/ holds one. Without it, a command uses the .specdesk/ of the nearest directory, from
@@ -157,6 +163,25 @@ async function runInit(workspace) {
 }
 
 async function runDev(options) {
+	// 平台設定（P0-03）：先驗證全部的環境變數，任何問題都在選 Workspace、啟動伺服器之前一次列出。
+	// 伺服器啟動時會用同樣的環境變數再驗證一次。
+	const platform = await withBundled('src/platform/config.ts', (module) => {
+		try {
+			const config = module.loadPlatformConfig(process.env)
+			const { listenHost, publicUrl, allowedOrigins } = config.network
+			return { ok: true, listenHost, origins: [...(publicUrl === undefined ? [] : [publicUrl]), ...allowedOrigins] }
+		}
+		catch (error) {
+			if (error instanceof module.PlatformConfigError) return { ok: false, message: error.message }
+			throw error
+		}
+	})
+	if (!platform.ok) {
+		console.error(`specdesk: ${platform.message}`)
+		process.exitCode = 2
+		return
+	}
+
 	// `--workspace <dir>` or discovery, then the layout entry check, before the server starts (and so
 	// before any lock or server hold).
 	const selection = await withBundled('src/cli/workspace-selection.ts', module => module.selectCliWorkspace(options.workspace, process.cwd()))
@@ -184,7 +209,9 @@ async function runDev(options) {
 		process.exitCode = 2
 		return
 	}
-	let host = options.host
+	// 旗標優先；沒有給旗標時用平台設定的 SPECDESK_LISTEN_HOST 和 SPECDESK_PUBLIC_URL／SPECDESK_ALLOWED_ORIGINS。
+	let host = options.host ?? platform.listenHost
+	const requestedOrigins = options.origins.length > 0 ? options.origins : platform.origins
 	if (host === undefined) {
 		const fromEnv = loopbackHostFromEnv(process.env)
 		if (!fromEnv.ok) {
@@ -196,8 +223,8 @@ async function runDev(options) {
 	}
 	const network = await withBundled('src/server/network-access.ts', (module) => {
 		const port = module.resolveListenPort(process.env)
-		const resolved = module.resolveNetworkConfig({ ...(host === undefined ? {} : { host }), origins: options.origins, port })
-		return { resolved, handoff: module.encodeDevHandoff({ host, origins: options.origins }), variable: module.DEV_HANDOFF_VARIABLE }
+		const resolved = module.resolveNetworkConfig({ ...(host === undefined ? {} : { host }), origins: requestedOrigins, port })
+		return { resolved, handoff: module.encodeDevHandoff({ host, origins: requestedOrigins }), variable: module.DEV_HANDOFF_VARIABLE }
 	})
 	if (!network.resolved.ok) {
 		console.error(`specdesk: ${network.resolved.message}`)

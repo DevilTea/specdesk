@@ -59,16 +59,24 @@ export const LOOPBACK_ONLY_NETWORK: NetworkConfig = Object.freeze({ bindHost: DE
 
 export type Resolution<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; message: string }>
 
+/**
+ * 錯誤訊息裡怎麼稱呼設定的來源：`specdesk dev` 的旗標（預設），或平台設定的環境變數
+ * （`src/platform/config.ts` 的 `SPECDESK_LISTEN_HOST`、`SPECDESK_PUBLIC_URL`、`SPECDESK_ALLOWED_ORIGINS`）。
+ */
+export type NetworkSettingLabels = Readonly<{ host: string; origin: string }>
+
+export const CLI_NETWORK_LABELS: NetworkSettingLabels = Object.freeze({ host: '--host', origin: '--origin' })
+
 const ACCEPTED_HOSTS = '127.0.0.1, ::1, [::1], localhost, 0.0.0.0 or ::'
 
 /** Resolves a `--host` value: a loopback address or a wildcard address, nothing else. */
-export function parseBindHost(raw: string): Resolution<Readonly<{ host: string; wildcard: boolean }>> {
+export function parseBindHost(raw: string, labels: NetworkSettingLabels = CLI_NETWORK_LABELS): Resolution<Readonly<{ host: string; wildcard: boolean }>> {
 	const key = raw.trim().toLowerCase()
 	const loopback = LOOPBACK_BIND_HOSTS.get(key)
 	if (loopback) return { ok: true, value: { host: loopback, wildcard: false } }
 	const wildcard = WILDCARD_BIND_HOSTS.get(key)
 	if (wildcard) return { ok: true, value: { host: wildcard, wildcard: true } }
-	return { ok: false, message: `--host ${JSON.stringify(raw)} is not accepted. Use a loopback address or a wildcard address (${ACCEPTED_HOSTS}); restrict who can reach the server with --origin and the host firewall.` }
+	return { ok: false, message: `${labels.host} ${JSON.stringify(raw)} is not accepted. Use a loopback address or a wildcard address (${ACCEPTED_HOSTS}); restrict who can reach the server with ${labels.origin} and the host firewall.` }
 }
 
 /** Whether `host` (a `Host`-header host, lowercase) is a loopback host name. */
@@ -79,10 +87,10 @@ export function isLoopbackHostname(host: string): boolean {
 const ORIGIN_SHAPE = /^(https?):\/\/([^/?#\s]+)\/?$/iu
 
 /** Parses one `--origin` value (Clause 01a12500-a436-7368-8347-809e0176cfcc). */
-export function parseConfiguredOrigin(raw: string): Resolution<ConfiguredOrigin> {
+export function parseConfiguredOrigin(raw: string, labels: NetworkSettingLabels = CLI_NETWORK_LABELS): Resolution<ConfiguredOrigin> {
 	const refuse = (detail: string): Resolution<ConfiguredOrigin> => ({
 		ok: false,
-		message: `--origin ${JSON.stringify(raw)} is not an origin: ${detail} Use http:// or https:// followed by a host and an optional :<port>, such as https://specdesk.corp.example or http://10.0.0.5:3000.`,
+		message: `${labels.origin} ${JSON.stringify(raw)} is not an origin: ${detail} Use http:// or https:// followed by a host and an optional :<port>, such as https://specdesk.corp.example or http://10.0.0.5:3000.`,
 	})
 	const shape = ORIGIN_SHAPE.exec(raw.trim())
 	if (!shape) return refuse('it must have no path, query or fragment.')
@@ -115,32 +123,33 @@ export function parseConfiguredOrigin(raw: string): Resolution<ConfiguredOrigin>
  * Validates a complete bind and origin set against the bound port. Refuses a wildcard bind
  * without an origin, and every ambiguous origin set (owner ruling 1 of Discussion #174).
  */
-export function resolveNetworkConfig(input: Readonly<{ host?: string; origins: readonly string[]; port: number }>): Resolution<NetworkConfig> {
+export function resolveNetworkConfig(input: Readonly<{ host?: string; origins: readonly string[]; port: number; labels?: NetworkSettingLabels }>): Resolution<NetworkConfig> {
+	const labels = input.labels ?? CLI_NETWORK_LABELS
 	let bindHost = DEFAULT_LOOPBACK_BIND_HOST
 	let wildcard = false
 	if (input.host !== undefined) {
-		const bind = parseBindHost(input.host)
+		const bind = parseBindHost(input.host, labels)
 		if (!bind.ok) return bind
 		bindHost = bind.value.host
 		wildcard = bind.value.wildcard
 	}
 	const origins: ConfiguredOrigin[] = []
 	for (const raw of input.origins) {
-		const parsed = parseConfiguredOrigin(raw)
+		const parsed = parseConfiguredOrigin(raw, labels)
 		if (!parsed.ok) return parsed
 		const origin = parsed.value
 		const sameHostAndPort = origins.find(other => other.hostname === origin.hostname && other.port === origin.port)
 		if (sameHostAndPort)
-			return { ok: false, message: `--origin ${origin.origin} and ${sameHostAndPort.origin} share the host and port ${origin.hostname}:${origin.port}; a request's Host could not tell them apart.` }
+			return { ok: false, message: `${labels.origin} ${origin.origin} and ${sameHostAndPort.origin} share the host and port ${origin.hostname}:${origin.port}; a request's Host could not tell them apart.` }
 		const sameHostDefault = origin.defaultPort && origins.find(other => other.hostname === origin.hostname && other.defaultPort)
 		if (sameHostDefault)
-			return { ok: false, message: `--origin ${origin.origin} and ${sameHostDefault.origin} are on the same host and both use their scheme's default port; browsers send the same Host ${origin.hostname} for both.` }
+			return { ok: false, message: `${labels.origin} ${origin.origin} and ${sameHostDefault.origin} are on the same host and both use their scheme's default port; browsers send the same Host ${origin.hostname} for both.` }
 		if (origin.loopback && origin.port === input.port)
-			return { ok: false, message: `--origin ${origin.origin} is the loopback address ${origin.hostname}:${origin.port} that the server already serves; list only origins that reach it another way.` }
+			return { ok: false, message: `${labels.origin} ${origin.origin} is the loopback address ${origin.hostname}:${origin.port} that the server already serves; list only origins that reach it another way.` }
 		origins.push(origin)
 	}
 	if (wildcard && origins.length === 0)
-		return { ok: false, message: `--host ${bindHost} listens on every network interface, so it needs at least one --origin naming how people reach the server (such as --origin http://10.0.0.5:${input.port}).` }
+		return { ok: false, message: `${labels.host} ${bindHost} listens on every network interface, so it needs at least one ${labels.origin} naming how people reach the server (such as ${labels.origin === CLI_NETWORK_LABELS.origin ? '--origin ' : ''}http://10.0.0.5:${input.port}).` }
 	return { ok: true, value: Object.freeze({ bindHost, wildcard, origins: Object.freeze(origins) }) }
 }
 

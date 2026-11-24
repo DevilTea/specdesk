@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+import { CONFIG_VARIABLES } from '../../src/platform/config'
 
 /**
  * Every test run gets a private `SPECDESK_HOME`, so no test (or server a test spawns, which inherits
@@ -18,6 +21,14 @@ import { join } from 'node:path'
 export default function setup(): () => void {
 	const home = mkdtempSync(join(tmpdir(), 'specdesk-test-home-'))
 	process.env.SPECDESK_HOME = home
+	// 平台設定（P0-03、D190）：SPECDESK_SECRET_KEY 在測試裡也必填，每次執行用一把新的測試金鑰。
+	// 開發者自己環境裡的平台設定變數一律清掉，測試和它們啟動的伺服器只看到預設值。
+	for (const { name, secret } of CONFIG_VARIABLES) {
+		if (name === 'SPECDESK_HOME' || name === 'PORT') continue
+		delete process.env[name]
+		if (secret) delete process.env[`${name}_FILE`]
+	}
+	process.env.SPECDESK_SECRET_KEY = randomBytes(32).toString('base64')
 	const outside = tmpdir()
 	const workTree = mkdtempSync(join(outside, 'g-'))
 	execFileSync('git', ['init', '-q', workTree], { stdio: 'pipe' })

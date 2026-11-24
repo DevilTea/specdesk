@@ -40,7 +40,7 @@ const LOOPBACK_BIND_HOSTS: ReadonlyMap<string, string> = new Map([
 ])
 
 export const LOOPBACK_ONLY_MESSAGE
-	= 'The specdesk server run directly listens on loopback only (127.0.0.1, ::1 or localhost). To serve other machines, start it with specdesk dev --host <address> --origin <url>.'
+	= 'The specdesk server run directly listens on loopback only (127.0.0.1, ::1 or localhost) unless SPECDESK_LISTEN_HOST says otherwise. To serve other machines, set SPECDESK_LISTEN_HOST and SPECDESK_PUBLIC_URL, or start it with specdesk dev --host <address> --origin <url>.'
 
 export type LoopbackBindResolution
 	= | Readonly<{ ok: true; host: string }>
@@ -79,24 +79,34 @@ export const PLAIN_HTTP_ONLY_MESSAGE
  * - With the handoff, its bind address and origins apply; without it (run directly, Rule
  *   01a11485-ee85-7844-b82f-fd6a7cebb763) the server binds and accepts loopback only, whatever
  *   `HOST`/`NITRO_HOST` say. On a Unix domain socket no address is bound and no origin is served.
+ * - 平台設定（P0-03、D121）：沒有 handoff 時，`SPECDESK_LISTEN_HOST`、`SPECDESK_PUBLIC_URL`、
+ *   `SPECDESK_ALLOWED_ORIGINS` 驗證過的組合（`platform.configured`）取代 loopback-only 的預設；
+ *   沒有設定 `SPECDESK_LISTEN_HOST` 時，bind 位址照舊只接受 loopback 的 `HOST`/`NITRO_HOST`。
  *
  * Sets `NITRO_HOST` to the resolved bind address unless the server listens on a Unix socket.
  */
-export function configureServerNetwork(env: Record<string, string | undefined>, options: Readonly<{ localSocket: boolean }>): Resolution<NetworkConfig> {
+export function configureServerNetwork(
+	env: Record<string, string | undefined>,
+	options: Readonly<{ localSocket: boolean; platform?: Readonly<{ listenHost: string | undefined; configured: NetworkConfig | undefined }> }>,
+): Resolution<NetworkConfig> {
 	const handoff = env[DEV_HANDOFF_VARIABLE]
 	delete env[DEV_HANDOFF_VARIABLE]
 	if (env.NITRO_SSL_CERT || env.NITRO_SSL_KEY) return { ok: false, message: PLAIN_HTTP_ONLY_MESSAGE }
 	if (options.localSocket) return { ok: true, value: LOOPBACK_ONLY_NETWORK }
 	let network: NetworkConfig
+	const configured = options.platform?.configured
 	if (handoff !== undefined) {
 		const resolved = decodeDevHandoff(handoff, resolveListenPort(env))
 		if (!resolved.ok) return resolved
 		network = resolved.value
 	}
+	else if (configured && options.platform?.listenHost !== undefined) {
+		network = configured
+	}
 	else {
 		const bind = resolveLoopbackBindHost(env)
 		if (!bind.ok) return { ok: false, message: bind.message }
-		network = { ...LOOPBACK_ONLY_NETWORK, bindHost: bind.host }
+		network = { ...(configured ?? LOOPBACK_ONLY_NETWORK), bindHost: bind.host }
 	}
 	env.NITRO_HOST = network.bindHost
 	return { ok: true, value: network }

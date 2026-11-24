@@ -4,6 +4,7 @@ import { createServerInstanceHeaderHandler } from '../../src/server/instance-hea
 import { setServerNetwork, startupLines } from '../../src/server/network-access'
 import { getSelectedWorkspaceServerRuntime, resolveInternalServerOrigin } from '../../src/server/selected-workspace'
 import { diagnostics } from '../../src/logging/diagnostics'
+import { getPlatformConfig } from '../../src/platform/config'
 
 /**
  * The bind and origin policy of the live server (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4).
@@ -12,7 +13,9 @@ import { diagnostics } from '../../src/logging/diagnostics'
  *   `configureServerNetwork` settles the bind address and the configured origins here: from the
  *   internal `specdesk dev` handoff only (then removed from the environment), never from
  *   `HOST`/`NITRO_HOST`. Without the handoff the server binds and accepts loopback only (Rule
- *   01a11485-ee85-7844-b82f-fd6a7cebb763). The node-server entry reads `NITRO_SSL_CERT`/
+ *   01a11485-ee85-7844-b82f-fd6a7cebb763), unless the platform configuration
+ *   (`01-platform-config.ts`, `SPECDESK_LISTEN_HOST`/`SPECDESK_PUBLIC_URL`/`SPECDESK_ALLOWED_ORIGINS`)
+ *   names a bind address or origins. The node-server entry reads `NITRO_SSL_CERT`/
  *   `NITRO_SSL_KEY` before plugins run, so they are refused rather than dropped (Rule
  *   01a12500-bbed-7aaa-a9bf-869e5e09bd45), on a Unix domain socket too.
  * - Requests: the gate is placed ahead of every h3 layer, including Nitro's static asset
@@ -28,7 +31,7 @@ export default defineNitroPlugin((nitroApp) => {
 	// already accepts any loopback port (anyPort); it treats such connections as local too.
 	const localSocket = unixSocket || import.meta.dev
 	if (!import.meta.dev) {
-		const network = configureServerNetwork(process.env, { localSocket: unixSocket })
+		const network = configureServerNetwork(process.env, { localSocket: unixSocket, platform: import.meta.prerender ? undefined : getPlatformConfig().network })
 		if (!network.ok) {
 			diagnostics.error(`specdesk: ${network.message}`)
 			process.exit(2)
