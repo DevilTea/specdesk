@@ -53,7 +53,7 @@ A PostgreSQL password must percent-encode reserved characters such as `@`, `/`, 
 | Variable | Default | Accepted values |
 | --- | --- | --- |
 | `SPECDESK_HOME` | `~/.specdesk` | The data directory. A relative path is resolved against the current directory. |
-| `SPECDESK_DATABASE_URL` (secret) | `sqlite://$SPECDESK_HOME/specdesk.sqlite` | `sqlite:///<absolute path>`, or `postgres://` / `postgresql://` with a host and a database name. The database layer comes with a later work item; this only validates the value. |
+| `SPECDESK_DATABASE_URL` (secret) | `sqlite://$SPECDESK_HOME/specdesk.sqlite` | `sqlite:///<absolute path>`, or `postgres://` / `postgresql://` with a host and a database name. See [Platform database](#platform-database). |
 | `SPECDESK_LISTEN_HOST` | `127.0.0.1` | A loopback address (`127.0.0.1`, `::1`, `localhost`) or a wildcard address (`0.0.0.0`, `::`). A wildcard needs `SPECDESK_PUBLIC_URL` or `SPECDESK_ALLOWED_ORIGINS`. |
 | `PORT` (or `NITRO_PORT`) | `3000` | An integer from 1 to 65535. |
 | `SPECDESK_PUBLIC_URL` | unset | The origin people use to reach specdesk, such as `https://specdesk.corp.example`: `http://` or `https://`, a host and an optional port, no path. It is also an allowed origin. |
@@ -84,6 +84,22 @@ In this version a rotation changes nothing you can see yet: specdesk validates b
 - **Git credentials** (P0-09) encrypted with a listed previous key will stay readable and can be re-encrypted with the current key; remove the old key from the list only after that.
 
 So once those work items land, a rotation will sign everyone out without losing the Git credentials.
+
+### Platform database
+
+specdesk keeps its platform data (accounts, projects, tokens and the operation log, as later work items add them) in one database, SQLite or PostgreSQL (D120). Without `SPECDESK_DATABASE_URL` it is the SQLite file `specdesk.sqlite` in the data directory; specdesk creates the directory (mode 0700) and the file (mode 0600) when they do not exist.
+
+The server opens the database once at startup and brings its schema up to date before anything uses it. Each schema migration runs in its own transaction and is recorded in the `schema_migrations` table; a migration that fails is rolled back, leaves the database at the previous version and stops the server (exit status 2). Migrations only go forward: **a database that a newer specdesk has upgraded is refused** (exit status 2, `database.schema_newer`), so to go back to an older version, restore a backup taken before the upgrade. These migrations concern the platform database only; Workspace schema upgrades are separate (D62).
+
+SQLite runs with these settings, checked at every start:
+- `journal_mode=WAL`, so the data directory must be on a local disk (WAL does not work on network file systems);
+- `synchronous=FULL`, so a committed transaction survives a power loss;
+- `foreign_keys=ON`;
+- a busy timeout of 5 seconds.
+
+PostgreSQL connections come from a pool of at most 10 connections (30-second idle timeout, 10-second connection timeout, `application_name=specdesk`). TLS and other connection parameters come from the URL, for example `?sslmode=verify-full`. Errors and logs show the database only as the file path or as the URL without its password and query string.
+
+Even with PostgreSQL, run one specdesk instance per data directory: clones, worktrees and transaction logs stay on the local disk (D191).
 
 ## The Workbench
 
@@ -242,6 +258,14 @@ pnpm check
 This runs ESLint, Nuxt typechecking, the production build with Vitest, and the two smoke scripts: `smoke:package` packs the npm artifact from source, installs that tarball into an isolated temporary project, initializes a Workspace through the installed `specdesk init`, starts it through `specdesk dev --workspace <dir>` and exercises the live HTTP/MCP path; `smoke:server` runs the packaged server against a temporary Workspace and checks authentication, the request gates and network access.
 
 Vitest also drives the Workbench in Playwright Chromium for the browser suites (`tests/*-browser.test.ts`).
+
+The platform database tests (`tests/platform-database*.test.ts`) run against SQLite in `pnpm check`. To run the same migrations and tests against PostgreSQL as well, point `SPECDESK_TEST_DATABASE_URL` at a database the tests may create schemas in (each test creates its own schema and drops it afterwards):
+
+```sh
+SPECDESK_TEST_DATABASE_URL=postgres://specdesk:<password>@127.0.0.1:5432/specdesk_test pnpm test:postgres
+```
+
+CI runs this against a PostgreSQL service container.
 
 ## Domain contracts
 
