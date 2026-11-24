@@ -99,7 +99,7 @@ export function createEventStreamHub(options: EventStreamHubOptions): EventStrea
 		beating = true
 		try {
 			try { await options.onHeartbeat?.() }
-			catch (error) { diagnostics.warn(`uiux: the event stream heartbeat work failed: ${error instanceof Error ? error.message : String(error)}`) }
+			catch (error) { diagnostics.warn(`specdesk: the event stream heartbeat work failed: ${error instanceof Error ? error.message : String(error)}`) }
 			revalidate()
 			for (const stream of [...streams]) write(stream, eventFrame('heartbeat', {}))
 		}
@@ -211,7 +211,7 @@ export function changeEventFrame(change: ChangeEvent): string {
  * Closes every open stream of `hub` as soon as a shutdown signal arrives. Nitro's graceful shutdown
  * (the signals of `NITRO_SHUTDOWN_SIGNALS`, by default `SIGTERM` and `SIGINT`) first waits up to
  * `NITRO_SHUTDOWN_TIMEOUT` (30 s) for open connections to end, and only then runs the `close` hook,
- * while an event stream never ends by itself; `uiux dev` forwards the signals it receives to the
+ * while an event stream never ends by itself; `specdesk dev` forwards the signals it receives to the
  * server, so its Ctrl+C takes the same path. With `NITRO_SHUTDOWN_DISABLED` nothing is installed, so
  * the process keeps its default signal handling. Returns the removal of the listeners.
  */

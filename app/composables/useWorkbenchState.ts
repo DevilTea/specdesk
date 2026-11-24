@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from '#imports'
 import { describeFetchError } from '../utils/fetch-error'
-import { useUiuxClient } from './useUiuxClient'
+import { useSpecdeskClient } from './useSpecdeskClient'
 import type { PermissionKey } from '../../src/application/access/keys'
 import { useAccess } from './useAccess'
 import type { LiveBatch } from './useLiveEvents'
@@ -14,14 +14,14 @@ import type { WorkspaceRead } from './workbench-types'
  * View、Flow、Review、Locale、Asset 的清單、選取狀態和渲染情境隨後續階段的程式碼移出版控（D188）。
  */
 export function createWorkbenchState() {
-	const uiux = useUiuxClient()
+	const specdesk = useSpecdeskClient()
 	const { t } = useI18n()
 	// Per-key controls (Rule 01a11485-eba3-7c07-a94f-0d69e610a0b6). The server remains the authority.
 	const access = useAccess()
 	const workspace = ref<WorkspaceRead>()
 	/**
 	 * The server refuses every canonical write while the Workspace's `schemaVersion` is not the one
-	 * this UIUX reads (`unsupported`), so authoring controls step back too.
+	 * this specdesk reads (`unsupported`), so authoring controls step back too.
 	 */
 	const writeBlocked = computed(() => workspace.value?.inspection?.state === 'unsupported')
 	/**
@@ -44,7 +44,7 @@ export function createWorkbenchState() {
 		if (!batch.resync && !batch.changes.some(change => change.kind === 'workspace')) return
 		// Batches can overlap: only the newest read is applied.
 		const sequence = ++liveReadSequence
-		const value = await uiux.readResource<WorkspaceRead>('workspace', 'workspace').catch(() => undefined)
+		const value = await specdesk.readResource<WorkspaceRead>('workspace', 'workspace').catch(() => undefined)
 		if (value !== undefined && sequence === liveReadSequence) workspace.value = value
 	}
 
@@ -52,7 +52,7 @@ export function createWorkbenchState() {
 		loading.value = true
 		error.value = undefined
 		try {
-			const workspaceRead = await uiux.readResource<WorkspaceRead>('workspace', 'workspace')
+			const workspaceRead = await specdesk.readResource<WorkspaceRead>('workspace', 'workspace')
 			if (!workspaceRead) throw new Error(t('workbench.errors.workspaceUnavailable'))
 			workspace.value = workspaceRead
 		}

@@ -33,14 +33,14 @@ import {
 	type AccessFile,
 	type StoredMember,
 } from '../server/access/roster'
-import { AccessStore, assertHomeOutsideWorkspace, assertReplacementKeepsManager, realFuturePath, resolveUiuxHome, rosterExists, workspaceRealRoot, writeNewRoster } from '../server/access/store'
+import { AccessStore, assertHomeOutsideWorkspace, assertReplacementKeepsManager, realFuturePath, resolveSpecdeskHome, rosterExists, workspaceRealRoot, writeNewRoster } from '../server/access/store'
 import { writeStderrLine, writeStdoutLine } from './output'
 
 /**
- * `uiux member | token | invite | session | access copy` (accepted identity decision 9). Every
+ * `specdesk member | token | invite | session | access copy` (accepted identity decision 9). Every
  * command takes an optional `--workspace <dir>` (otherwise the Workspace is discovered from the
  * current directory) and acts only on the selected Workspace's host-local roster
- * under `$UIUX_HOME/workspaces/<sha256(realpath)>/access.json`. They work while a server runs: the
+ * under `$SPECDESK_HOME/workspaces/<sha256(realpath)>/access.json`. They work while a server runs: the
  * server re-reads the store on its next request.
  */
 export const ACCESS_COMMANDS = ['member', 'token', 'invite', 'session', 'access'] as const
@@ -52,12 +52,12 @@ export type AccessCommandOptions = Readonly<{
 	stdout?: (line: string) => void
 	stderr?: (line: string) => void
 	now?: () => Date
-	/** Test seam: the Workspace schema policy of the entry checks (UIUX's own by default). */
+	/** Test seam: the Workspace schema policy of the entry checks (specdesk's own by default). */
 	schemaPolicy?: WorkspaceSchemaPolicy
 }>
 
 export const ACCESS_HELP = `Access commands (each takes [--workspace <dir>], otherwise the Workspace is discovered from the
-current directory; the roster lives in $UIUX_HOME, default ~/.uiux):
+current directory; the roster lives in $SPECDESK_HOME, default ~/.specdesk):
   member add <nick> (--preset <name> | --keys <k,...> | --all-keys) [--kind human|agent]
   member set <nick> [--preset <name>] [--grant <k,...>] [--revoke <k,...>] [--nickname <new>]
                                              (--preset copies an Access preset's keys: Viewer, Reviewer,
@@ -160,7 +160,7 @@ function droppedKeysNote(source: string, keys: readonly string[], kind: MemberKi
 
 /**
  * The notes printed after applying a preset: the keys it applied, the `humanOnly` keys an Agent did
- * not get, and the preset's keys this UIUX version does not know, which are never applied (owner
+ * not get, and the preset's keys this specdesk version does not know, which are never applied (owner
  * ruling of 2026-10-11 on PR #189).
  */
 function presetNotes(preset: LabelPreset, kind: MemberKind): string[] {
@@ -169,7 +169,7 @@ function presetNotes(preset: LabelPreset, kind: MemberKind): string[] {
 	return [
 		`  Keys from the ${preset.name} preset: ${applied.length > 0 ? applied.join(', ') : '(none)'}`,
 		droppedKeysNote(`Applied the ${preset.name} preset`, preset.keys, kind),
-		unknown.length > 0 ? `  The ${preset.name} preset holds ${unknown.join(', ')}, unknown to this UIUX version; ${unknown.length > 1 ? 'they were' : 'it was'} not applied.` : undefined,
+		unknown.length > 0 ? `  The ${preset.name} preset holds ${unknown.join(', ')}, unknown to this specdesk version; ${unknown.length > 1 ? 'they were' : 'it was'} not applied.` : undefined,
 	].filter((note): note is string => note !== undefined)
 }
 
@@ -185,25 +185,25 @@ export async function runAccessCommand(options: AccessCommandOptions): Promise<n
 	const [command, sub, ...rest] = options.argv
 	try {
 		if (!command || !(ACCESS_COMMANDS as readonly string[]).includes(command)) throw new UsageError(`Unknown access command ${JSON.stringify(command ?? '')}.`)
-		const home = resolveUiuxHome(env)
+		const home = resolveSpecdeskHome(env)
 		const spec = commandSpec(command, sub)
-		if (!spec) throw new UsageError(`Unknown command: uiux ${[command, sub].filter(Boolean).join(' ')}.`)
+		if (!spec) throw new UsageError(`Unknown command: specdesk ${[command, sub].filter(Boolean).join(' ')}.`)
 		const parsed = parse(rest, ['workspace', ...spec.values], spec.flags)
 		const workspaceArg = parsed.values.get('workspace')
 		if (spec.positionals >= 0 && parsed.positionals.length !== spec.positionals)
-			throw new UsageError(`uiux ${command} ${sub} takes ${spec.positionals === 0 ? 'no positional arguments' : `exactly ${spec.positionals} positional argument${spec.positionals > 1 ? 's' : ''}`}.`)
+			throw new UsageError(`specdesk ${command} ${sub} takes ${spec.positionals === 0 ? 'no positional arguments' : `exactly ${spec.positionals} positional argument${spec.positionals > 1 ? 's' : ''}`}.`)
 		const workspaceRoot = await requireWorkspace(workspaceArg, cwd, schemaPolicy)
 		const context: Context = { home, workspaceRoot, parsed, out, err, now, cwd, env, schemaPolicy }
 		return await spec.run(context)
 	}
 	catch (error) {
 		if (error instanceof UsageError) {
-			err(`uiux: ${error.message}`)
+			err(`specdesk: ${error.message}`)
 			err(ACCESS_HELP)
 			return 2
 		}
 		if (error instanceof AccessError) {
-			err(`uiux: ${error.message}`)
+			err(`specdesk: ${error.message}`)
 			return error.code === 'access.workspace_invalid' || error.code === 'access.home_inside_workspace' ? 2 : 1
 		}
 		throw error
@@ -239,7 +239,7 @@ async function requireWorkspace(workspace: string | undefined, cwd: string, sche
 	const selection = selectWorkspace({ ...(workspace === undefined ? {} : { workspace }), cwd }, schemaPolicy)
 	if (!selection.ok) {
 		if (selection.reason === 'not_found' || selection.reason === 'not_a_directory')
-			throw new AccessError('access.workspace_invalid', `${resolve(cwd, workspace ?? '.')} is not an initialized UIUX Workspace (no ${V5_LAYOUT.manifestPath}). Run uiux init first.`)
+			throw new AccessError('access.workspace_invalid', `${resolve(cwd, workspace ?? '.')} is not an initialized specdesk Workspace (no ${V5_LAYOUT.manifestPath}). Run specdesk init first.`)
 		throw new AccessError('access.workspace_invalid', selection.message)
 	}
 	const manifestPath = selection.layout.manifestPath
@@ -247,7 +247,7 @@ async function requireWorkspace(workspace: string | undefined, cwd: string, sche
 		await stat(resolveWorkspacePath(selection.root, manifestPath))
 	}
 	catch {
-		throw new AccessError('access.workspace_invalid', `${selection.root} is not an initialized UIUX Workspace (no ${manifestPath}). Run uiux init first.`)
+		throw new AccessError('access.workspace_invalid', `${selection.root} is not an initialized specdesk Workspace (no ${manifestPath}). Run specdesk init first.`)
 	}
 	return workspaceRealRoot(selection.root)
 }
@@ -291,7 +291,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				const presetName = values.get('preset')
 				const keyList = values.get('keys')
 				if ([presetName !== undefined, keyList !== undefined, flags.has('all-keys')].filter(Boolean).length !== 1)
-					throw new UsageError('uiux member add needs exactly one of --preset <name>, --keys <k,...> or --all-keys.')
+					throw new UsageError('specdesk member add needs exactly one of --preset <name>, --keys <k,...> or --all-keys.')
 				const kind = values.get('kind') ?? 'human'
 				// An invalid kind is refused by addMember; meanwhile it is treated as human, which drops no key.
 				const memberKind = isMemberKind(kind) ? kind : 'human'
@@ -311,8 +311,8 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					? presetNotes(preset, member.kind)
 					: [flags.has('all-keys') ? droppedKeysNote('Gave every catalog key', PERMISSION_KEYS, member.kind) : undefined].filter(note => note !== undefined)
 				for (const note of notes) context.out(note)
-				if (member.kind === 'agent') context.out(`  Next: uiux token create --workspace ${store.data.workspaceRoot} --member ${member.nickname}`)
-				else context.out(`  Next: uiux invite create --workspace ${store.data.workspaceRoot} --member ${member.nickname}`)
+				if (member.kind === 'agent') context.out(`  Next: specdesk token create --workspace ${store.data.workspaceRoot} --member ${member.nickname}`)
+				else context.out(`  Next: specdesk invite create --workspace ${store.data.workspaceRoot} --member ${member.nickname}`)
 				return 0
 			},
 		}
@@ -321,7 +321,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 			async run(context) {
 				const store = await openStore(context, false)
 				if (!store) {
-					context.out(`No roster yet for ${context.workspaceRoot}. uiux dev creates one on first start, or add a member with uiux member add.`)
+					context.out(`No roster yet for ${context.workspaceRoot}. specdesk dev creates one on first start, or add a member with specdesk member add.`)
 					return 0
 				}
 				const file = store.data
@@ -332,7 +332,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				}
 				// Clause 01a11c09-acaf-7fd0-a180-116c667961b4: the label in ACCESS, the key count in KEYS, or
 				// with --keys the key set, last so a long set does not widen the other columns. A key unknown
-				// to this UIUX version is kept but grants nothing (Rule 01a11c09-b7ec-786f-9723-eda32404d421).
+				// to this specdesk version is kept but grants nothing (Rule 01a11c09-b7ec-786f-9723-eda32404d421).
 				const keysCell = (keys: readonly string[]) => context.parsed.flags.has('keys')
 					? keys.map(key => isCatalogKey(key) ? key : `${key} (unknown)`).join(', ') || '(none)'
 					: String(keys.length)
@@ -354,7 +354,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				const revokeList = values.get('revoke')
 				const nickname = values.get('nickname')
 				if (presetName === undefined && grantList === undefined && revokeList === undefined && nickname === undefined)
-					throw new UsageError('uiux member set needs --preset <name>, --grant <k,...>, --revoke <k,...> and/or --nickname <new>. The kind is immutable.')
+					throw new UsageError('specdesk member set needs --preset <name>, --grant <k,...>, --revoke <k,...> and/or --nickname <new>. The kind is immutable.')
 				const grant = grantList !== undefined ? keyListOption(grantList) : []
 				const revoke = revokeList !== undefined ? keyListOption(revokeList) : []
 				const both = grant.filter(key => revoke.includes(key))
@@ -382,9 +382,9 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					const keys = [...base.filter(key => !revoke.includes(key)), ...grant]
 					return setMember(file, current.nickname, { keys, ...(nickname !== undefined ? { nickname } : {}) })
 				})
-				if (notHeld.length > 0) context.err(`uiux: warning: ${member.nickname} did not hold ${notHeld.join(', ')}; nothing to revoke there.`)
+				if (notHeld.length > 0) context.err(`specdesk: warning: ${member.nickname} did not hold ${notHeld.join(', ')}; nothing to revoke there.`)
 				if (notGranted.length > 0)
-					context.err(`uiux: warning: ${notGranted.join(', ')} ${notGranted.length > 1 ? 'are humanOnly keys' : 'is a humanOnly key'}, not granted to an Agent such as ${member.nickname}; nothing to revoke there.`)
+					context.err(`specdesk: warning: ${notGranted.join(', ')} ${notGranted.length > 1 ? 'are humanOnly keys' : 'is a humanOnly key'}, not granted to an Agent such as ${member.nickname}; nothing to revoke there.`)
 				context.out(`Updated ${member.nickname}: ${member.kind}, ${accessSummary(member, presets)}.`)
 				for (const note of preset ? presetNotes(preset, member.kind) : []) context.out(note)
 				return 0
@@ -403,7 +403,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 			positionals: 0, values: ['member', 'label', 'expires'], flags: [],
 			async run(context) {
 				const nickname = context.parsed.values.get('member')
-				if (!nickname) throw new UsageError('uiux token create requires --member <nick>.')
+				if (!nickname) throw new UsageError('specdesk token create requires --member <nick>.')
 				const expiresInDays = parseExpiryDays(context.parsed.values.get('expires'))
 				const store = await requireStore(context)
 				const issued = await store.update(file => createToken(file, {
@@ -414,7 +414,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				const member = store.data.members.find(item => item.id === issued.entry.memberId)!
 				context.out(`Created token ${issued.entry.id} for ${member.nickname} (${member.kind}, ${access(member, await workspacePresets(context))}; expires ${day(issued.entry.expiresAt)}).`)
 				context.out(issued.credential)
-				context.out('Store it in an environment variable such as UIUX_MCP_TOKEN, never commit it. It is shown only once.')
+				context.out('Store it in an environment variable such as SPECDESK_MCP_TOKEN, never commit it. It is shown only once.')
 				return 0
 			},
 		}
@@ -459,7 +459,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 			positionals: 0, values: ['member', 'origin', 'expires'], flags: [],
 			async run(context) {
 				const nickname = context.parsed.values.get('member')
-				if (!nickname) throw new UsageError('uiux invite create requires --member <nick>.')
+				if (!nickname) throw new UsageError('specdesk invite create requires --member <nick>.')
 				let origin: string
 				const rawOrigin = context.parsed.values.get('origin')
 				if (rawOrigin !== undefined) {
@@ -509,7 +509,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 			positionals: 0, values: ['from'], flags: ['replace'],
 			async run(context) {
 				const from = context.parsed.values.get('from')
-				if (!from) throw new UsageError('uiux access copy requires --from <old-dir>.')
+				if (!from) throw new UsageError('specdesk access copy requires --from <old-dir>.')
 				const fromPath = resolve(context.cwd, from)
 				// The old directory may already be gone; fall back to its nearest existing ancestor's real path.
 				const sourceRoot = realFuturePath(fromPath)
@@ -531,7 +531,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					home: context.home,
 					replace,
 					file: realRoot => copyRoster(source, { workspaceRoot: realRoot, hint: generateHint() }),
-					onManagerCheckSkipped: reason => context.err(`uiux: warning: the roster being replaced is damaged (${reason}); --replace repairs it without checking that a human member keeps members.manage.`),
+					onManagerCheckSkipped: reason => context.err(`specdesk: warning: the roster being replaced is damaged (${reason}); --replace repairs it without checking that a human member keeps members.manage.`),
 				})
 				context.out(`Copied ${source.members.length} member(s) and ${source.tokens.length} token(s) from roster ${source.hint} (${sourceRoot}) to roster ${written.file.hint} (${written.file.workspaceRoot}).`)
 				context.out('Existing tokens keep working here; browsers sign in again (invites and sessions are not copied).')
@@ -547,7 +547,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 /**
  * The default `invite create` origin (Clause 01a1144e-568f-7f4b-9d37-0aa746286a3f): the loopback
  * origin on the server's port. A server running on this host for the Workspace records its loopback
- * origin in its hold; otherwise the port is the one `uiux dev` would use (`NITRO_PORT`, `PORT`, 3000).
+ * origin in its hold; otherwise the port is the one `specdesk dev` would use (`NITRO_PORT`, `PORT`, 3000).
  */
 async function defaultInviteOrigin(context: Context): Promise<string> {
 	const hold = await workspaceLayout().then(layout => readActiveServerHold(context.workspaceRoot, layout)).catch(() => undefined)
@@ -566,7 +566,7 @@ async function runSessionRevoke(context: Context): Promise<number> {
 	const member = context.parsed.values.get('member')
 	const ids = context.parsed.positionals
 	if ((member === undefined) === (ids.length === 0) || ids.length > 1)
-		throw new UsageError('uiux session revoke takes exactly one of <session-id> or --member <nick>.')
+		throw new UsageError('specdesk session revoke takes exactly one of <session-id> or --member <nick>.')
 	const store = await requireStore(context)
 	const removed = await store.update(file => revokeSessions(file, member !== undefined ? { nickname: member } : { sessionId: ids[0]! }))
 	context.out(`Revoked ${removed.length} session(s). Those browsers return to the sign-in page on their next request.`)

@@ -8,8 +8,8 @@ import { isWorkbenchLocale, saveWorkbenchLocale } from '../utils/workbench-local
  */
 export type WorkbenchShell = ReturnType<typeof createWorkbenchShell>
 
-const SHELL_KEY: InjectionKey<WorkbenchShell> = Symbol('uiux-workbench-shell')
-const SINGLE_KEY_STORAGE_KEY = 'uiux.workbench.singleKeyShortcuts'
+const SHELL_KEY: InjectionKey<WorkbenchShell> = Symbol('specdesk-workbench-shell')
+const SINGLE_KEY_STORAGE_KEY = 'specdesk.workbench.singleKeyShortcuts'
 
 function readSingleKeyPreference(): boolean {
 	try { return globalThis.localStorage?.getItem(SINGLE_KEY_STORAGE_KEY) !== 'off' }

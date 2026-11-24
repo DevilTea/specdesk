@@ -38,12 +38,12 @@ let origin: string
 let ownerToken: string
 let ownerCookie: string
 let agentToken: string
-const previous = { root: process.env.UIUX_WORKSPACE_ROOT, origin: process.env.UIUX_SERVER_ORIGIN }
+const previous = { root: process.env.SPECDESK_WORKSPACE_ROOT, origin: process.env.SPECDESK_SERVER_ORIGIN }
 
 beforeAll(async () => {
-	root = await realpath(await mkdtemp(join(tmpdir(), 'uiux-live-events-')))
+	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-live-events-')))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
-	process.env.UIUX_WORKSPACE_ROOT = root
+	process.env.SPECDESK_WORKSPACE_ROOT = root
 	const app = createApp()
 	app.use(createLoopbackGuardHandler())
 	app.use(createAccessGuardHandler(() => getSelectedWorkspaceServerRuntime().access()))
@@ -60,7 +60,7 @@ beforeAll(async () => {
 	server = createServer(toNodeListener(app))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-	process.env.UIUX_SERVER_ORIGIN = origin
+	process.env.SPECDESK_SERVER_ORIGIN = origin
 	ownerToken = await provisionToken(root, { nickname: 'lead', kind: 'human', preset: 'owner' })
 	agentToken = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
 	const cookie = await sessionCookieFor(origin, ownerToken)
@@ -71,7 +71,7 @@ afterAll(async () => {
 	await closeSelectedWorkspaceServerRuntime()
 	server.closeAllConnections()
 	await new Promise<void>(resolve => server.close(() => resolve()))
-	for (const [name, value] of [['UIUX_WORKSPACE_ROOT', previous.root], ['UIUX_SERVER_ORIGIN', previous.origin]] as const) {
+	for (const [name, value] of [['SPECDESK_WORKSPACE_ROOT', previous.root], ['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value
 	}
@@ -206,7 +206,7 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 	it('sends lock.changed for an MCP lease to every open stream, without naming who holds it', async () => {
 		const human = await openStream({ cookie: ownerCookie })
 		const agent = await openStream(bearer(agentToken))
-		const client = new Client({ name: 'uiux-live-events-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		const client = new Client({ name: 'specdesk-live-events-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		try {
 			await human.next(isEvent('hello'))
 			await agent.next(isEvent('hello'))

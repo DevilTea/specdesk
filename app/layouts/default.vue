@@ -57,7 +57,7 @@ const sidebarOpen = ref(false)
 // Desktop keeps the user's own collapse choice (persisted). Tablet (768–1279) always shows the
 // 56px icon rail; "expand" there opens the full sidebar as a slide-over above the canvas, so the
 // canvas never loses width (DESIGN.md device classes). Phones use the ☰ menu.
-const COLLAPSED_STORAGE_KEY = 'uiux.workbench.sidebarCollapsed'
+const COLLAPSED_STORAGE_KEY = 'specdesk.workbench.sidebarCollapsed'
 const desktopCollapsed = ref(false)
 try { desktopCollapsed.value = globalThis.localStorage?.getItem(COLLAPSED_STORAGE_KEY) === '1' }
 catch { /* storage unavailable */ }
@@ -92,7 +92,7 @@ onUnmounted(() => {
 <template>
   <UDashboardGroup
     storage="local"
-    storage-key="uiux-shell"
+    storage-key="specdesk-shell"
     unit="px"
     class="flex h-dvh flex-col bg-default text-default"
   >
@@ -107,7 +107,7 @@ onUnmounted(() => {
 
     <UAlert
       v-if="offline"
-      id="uiux-server-unreachable"
+      id="specdesk-server-unreachable"
       color="error"
       variant="subtle"
       icon="i-lucide-unplug"

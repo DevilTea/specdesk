@@ -8,8 +8,8 @@ import { currentBootId, isFromEarlierBoot } from './boot-staleness'
 import { resolveWorkspacePath, type WorkspaceLayout } from './paths'
 
 /**
- * A live UIUX server's claim on its selected Workspace. It is local runtime state (never a
- * canonical file, never exported) that lets operator commands such as `uiux artifacts gc` refuse
+ * A live specdesk server's claim on its selected Workspace. It is local runtime state (never a
+ * canonical file, never exported) that lets operator commands such as `specdesk artifacts gc` refuse
  * to run underneath a running server. Its path is the layout's `serverHoldPath`.
  */
 export type ServerHold = Readonly<{
@@ -19,7 +19,7 @@ export type ServerHold = Readonly<{
 	token: string
 	/** The host's boot session identifier when the server started, where the host has one. */
 	bootId?: string
-	/** The server's internal loopback origin, so host commands can name the server's port (`uiux invite create`). */
+	/** The server's internal loopback origin, so host commands can name the server's port (`specdesk invite create`). */
 	origin?: string
 }>
 

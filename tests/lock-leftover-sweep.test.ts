@@ -30,7 +30,7 @@ afterEach(async () => {
 })
 
 async function temporaryDirectory(): Promise<string> {
-	const directory = await realpath(await mkdtemp(join(tmpdir(), 'uiux-lock-sweep-')))
+	const directory = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-lock-sweep-')))
 	cleanup.push(directory)
 	return directory
 }

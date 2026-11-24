@@ -30,14 +30,14 @@ test-results/
 .impeccable/questions/
 .impeccable/component-reviews/
 .impeccable-live/
-.uiux-browser-test-*/
-.uiux-server-smoke-*/
+.specdesk-browser-test-*/
+.specdesk-server-smoke-*/
 
-# UIUX live-server Workspace hold (local runtime state, never canonical)
-**/.uiux/.server-hold.json
-**/.uiux/.server-hold-*.tmp
+# specdesk live-server Workspace hold (local runtime state, never canonical)
+**/.specdesk/.server-hold.json
+**/.specdesk/.server-hold-*.tmp
 
 # Persistence lock temp files written while a mutation holds the Workspace lock
-**/.uiux/.persistence-lock-*
-**/.uiux/.persistence.lock
+**/.specdesk/.persistence-lock-*
+**/.specdesk/.persistence.lock
 

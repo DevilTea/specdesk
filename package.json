@@ -1,29 +1,29 @@
 {
-	"name": "@deviltea/uiux",
+	"name": "specdesk",
 	"version": "0.1.0",
-	"uiuxWorkspaceSchemaVersion": 7,
+	"specdeskWorkspaceSchemaVersion": 7,
 	"description": "A local-first UI/UX specification, preview, and review workbench.",
 	"type": "module",
 	"packageManager": "pnpm@10.34.4",
 	"engines": {
 		"node": "^24.11.0"
 	},
-	"homepage": "https://github.com/DevilTea/uiux#readme",
+	"homepage": "https://github.com/DevilTea/specdesk#readme",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/DevilTea/uiux.git"
+		"url": "git+https://github.com/DevilTea/specdesk.git"
 	},
 	"bugs": {
-		"url": "https://github.com/DevilTea/uiux/issues"
+		"url": "https://github.com/DevilTea/specdesk/issues"
 	},
 	"keywords": [
-		"uiux",
+		"specdesk",
 		"design",
 		"workbench",
 		"nuxt"
 	],
 	"bin": {
-		"uiux": "./bin/uiux.mjs"
+		"specdesk": "./bin/specdesk.mjs"
 	},
 	"exports": {
 		"./package.json": "./package.json"

@@ -17,7 +17,7 @@ import { memberLabelText } from '../../utils/member-label'
  * 01a11c09-baec-71e2-b578-6efd9ee7ec98): the catalog grouped by domain, each key with its
  * identifier and description, a preset to start from, and the label the keys would get, updated as
  * they change. `humanOnly` keys are marked and disabled for an Agent; checking a key checks its
- * requirements. Keys this UIUX version does not know are listed apart, kept and granting nothing.
+ * requirements. Keys this specdesk version does not know are listed apart, kept and granting nothing.
  *
  * The Access presets page edits a preset's keys with it too (`subject: 'preset'`, kind `human`): a
  * preset has no label of its own, and one holding an unknown key labels no member (Rule

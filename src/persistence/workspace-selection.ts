@@ -12,10 +12,10 @@ const WORKSPACE_DIRECTORY = WORKSPACE_DATA_DIRECTORY.workspaceMeta
 /**
  * Why a selected directory is refused, for callers that act on the case rather than the message:
  *
- * - `relocated_parent`: the parent of a Workspace root in its `.uiux/` child (the `.uiux/` child is
+ * - `relocated_parent`: the parent of a Workspace root in its `.specdesk/` child (the `.specdesk/` child is
  *   the root, and `selectWorkspace` selects it);
  * - `foreign_manifest`: a `workspace.json` that is not a Workspace manifest;
- * - `unsupported_schema`: a manifest, its own or its `.uiux/` child's, whose `schemaVersion` is not
+ * - `unsupported_schema`: a manifest, its own or its `.specdesk/` child's, whose `schemaVersion` is not
  *   the current one, older or newer.
  */
 export type WorkspaceSelectionRefusalReason =
@@ -32,7 +32,7 @@ export type WorkspaceSelection =
  * packaged server's configured root): Clause 01a126c7-7c2a-7bb7-b4db-c86fa04ac9e9. It reads only the
  * manifest files, so a caller runs it before any lock, server hold, recovery, read or write.
  *
- * A directory whose `.uiux/workspace.json` exists is the parent of a root (`relocated_parent`),
+ * A directory whose `.specdesk/workspace.json` exists is the parent of a root (`relocated_parent`),
  * unless that child manifest's `schemaVersion` is not the policy's current version: then it is
  * refused like the child itself. Otherwise its own `workspace.json` decides: a manifest whose
  * `schemaVersion` is not the policy's current version is refused with the message of Clause
@@ -43,7 +43,7 @@ export function checkWorkspaceSelection(root: string, policy: Pick<WorkspaceSche
 	const directory = resolve(root)
 	const childManifest = join(directory, WORKSPACE_DIRECTORY, V5_LAYOUT.manifestPath)
 	if (exists(childManifest)) {
-		// A child at another `schemaVersion` (such as an old-layout Workspace's `.uiux/`) could not be
+		// A child at another `schemaVersion` (such as an old-layout Workspace's `.specdesk/`) could not be
 		// selected either, so the refusal names its version at once (issue #232).
 		const childVersion = manifestVersion(childManifest)
 		if (childVersion !== undefined && childVersion !== policy.currentVersion)
@@ -54,7 +54,7 @@ export function checkWorkspaceSelection(root: string, policy: Pick<WorkspaceSche
 	if (exists(manifest)) {
 		const version = manifestVersion(manifest)
 		if (version === undefined)
-			return refuse('foreign_manifest', `${manifest} is not a UIUX Workspace manifest, so ${directory} is not a Workspace root.`)
+			return refuse('foreign_manifest', `${manifest} is not a specdesk Workspace manifest, so ${directory} is not a Workspace root.`)
 		if (version !== policy.currentVersion)
 			return refuse('unsupported_schema', schemaRefusal(manifest, version, policy.currentVersion))
 		return { ok: true, layout: V5_LAYOUT }
@@ -91,10 +91,10 @@ export type SelectedWorkspace =
  * Selects the Workspace a command acts on, then runs the entry check on it.
  *
  * - With `--workspace <dir>` (Clause 01a1144e-5584-7101-98c0-dc3cbadbacdf), `<dir>` is the root, or
- *   the parent of a root in its `.uiux/` child, which is then selected.
- * - Without it, discovery (Clause 01a11bb1-9847-751f-a1ba-943ad111a02a) selects the `.uiux/` child of
+ *   the parent of a root in its `.specdesk/` child, which is then selected.
+ * - Without it, discovery (Clause 01a11bb1-9847-751f-a1ba-943ad111a02a) selects the `.specdesk/` child of
  *   the nearest directory, from `cwd` upward to the home directory (only `cwd` itself when it is
- *   outside the home directory), that has a `.uiux/workspace.json`, after the trust check of
+ *   outside the home directory), that has a `.specdesk/workspace.json`, after the trust check of
  *   `untrustedCandidate`.
  *
  * Either way the selected root then gets the entry check (Clause
@@ -126,8 +126,8 @@ export function selectWorkspace(input: Readonly<{ workspace?: string; cwd: strin
  *   goes upward and examines the home directory but nothing above it.
  * - From a current directory outside the home directory, only that directory is examined.
  * - Both paths are compared as real paths.
- * - A `.uiux/workspace.json` that cannot be inspected (`EACCES`, `EPERM`, a link loop) makes its
- *   directory no candidate, and the walk goes on upward: an unreadable `.uiux/` is typically
+ * - A `.specdesk/workspace.json` that cannot be inspected (`EACCES`, `EPERM`, a link loop) makes its
+ *   directory no candidate, and the walk goes on upward: an unreadable `.specdesk/` is typically
  *   another user's, and every directory further up gets the same trust check.
  * - The first candidate found is selected or refused; a refused candidate never lets the walk go on.
  */
@@ -151,16 +151,16 @@ function discoverWorkspace(cwd: string, policy: Pick<WorkspaceSchemaPolicy, 'cur
 	const searched = insideHome
 		? `no directory from ${start} upward has a ${candidateManifest} (discovery does not search above the home directory ${home})`
 		: `${start} has no ${candidateManifest}, and discovery outside the home directory ${home} examines only the current directory`
-	return refuseLocation('not_discovered', `No UIUX Workspace found: ${searched}. Pass --workspace <dir>, or create one with uiux init.`)
+	return refuseLocation('not_discovered', `No specdesk Workspace found: ${searched}. Pass --workspace <dir>, or create one with specdesk init.`)
 }
 
 /**
- * Why discovery refuses the candidate `.uiux/` in `directory`, or `undefined` when it may be used
+ * Why discovery refuses the candidate `.specdesk/` in `directory`, or `undefined` when it may be used
  * (owner ruling 1 of https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18870730).
  * Every entry is read with `lstat`, so no symbolic link is followed:
  *
- * - `.uiux` must be a real directory, not a symbolic link, and its manifest not a symbolic link;
- * - `.uiux` and its `workspace.json` must be owned by the current user, and `.uiux` must not be
+ * - `.specdesk` must be a real directory, not a symbolic link, and its manifest not a symbolic link;
+ * - `.specdesk` and its `workspace.json` must be owned by the current user, and `.specdesk` must not be
  *   writable by others (`o+w`);
  * - `directory` must not be writable by others (`o+w`) unless the current user owns it, as with
  *   `/tmp`.

@@ -26,7 +26,7 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const plainHttpOnLan = computed(() => typeof window !== 'undefined' && window.location.protocol === 'http:' && !LOOPBACK.has(window.location.hostname))
 /** A mid-session 401 sent the member here (the access plugin); say so once. */
 const expired = computed(() => route.query.expired === '1')
-const recoverCommand = 'uiux invite create --workspace <dir> --member <nick>'
+const recoverCommand = 'specdesk invite create --workspace <dir> --member <nick>'
 
 function nextPath(): string {
 	const next = typeof route.query.next === 'string' ? route.query.next : '/'
@@ -157,7 +157,7 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', onHashChange))
             autocomplete="off"
             spellcheck="false"
             class="w-full font-mono"
-            placeholder="uiux_t_…"
+            placeholder="specdesk_t_…"
           />
         </UFormField>
         <KitButton

@@ -17,7 +17,7 @@ import {
 } from './network-access'
 
 /**
- * Baseline request gate (Feature 01a111e4-02a6-7585-9bf1-5e40eb53b4cc) for the UIUX server.
+ * Baseline request gate (Feature 01a111e4-02a6-7585-9bf1-5e40eb53b4cc) for the specdesk server.
  *
  * It selects the origin a request arrived on from its `Host` (Clause 01a114ec-eb22-7acd-ae70-62f7f17fa6f2):
  * a loopback host name on the bound port, accepted only from a loopback peer (Rule
@@ -40,7 +40,7 @@ const LOOPBACK_BIND_HOSTS: ReadonlyMap<string, string> = new Map([
 ])
 
 export const LOOPBACK_ONLY_MESSAGE
-	= 'The UIUX server run directly listens on loopback only (127.0.0.1, ::1 or localhost). To serve other machines, start it with uiux dev --host <address> --origin <url>.'
+	= 'The specdesk server run directly listens on loopback only (127.0.0.1, ::1 or localhost). To serve other machines, start it with specdesk dev --host <address> --origin <url>.'
 
 export type LoopbackBindResolution
 	= | Readonly<{ ok: true; host: string }>
@@ -67,14 +67,14 @@ export function resolveLoopbackBindHost(env: Readonly<Record<string, string | un
 }
 
 export const PLAIN_HTTP_ONLY_MESSAGE
-	= 'NITRO_SSL_CERT and NITRO_SSL_KEY are not supported: UIUX serves plain HTTP only. Serve an https origin through a TLS-terminating front end and configure it with uiux dev --origin https://<host>.'
+	= 'NITRO_SSL_CERT and NITRO_SSL_KEY are not supported: specdesk serves plain HTTP only. Serve an https origin through a TLS-terminating front end and configure it with specdesk dev --origin https://<host>.'
 
 /**
  * The live server's bind and origin configuration, read once at startup from `env` (the Nitro
  * plugin passes `process.env`, before the node-server entry reads `NITRO_HOST`):
  *
  * - `NITRO_SSL_CERT`/`NITRO_SSL_KEY` are refused in every mode (Rule 01a12500-bbed-7aaa-a9bf-869e5e09bd45).
- * - The internal `uiux dev` handoff is read and then removed from `env`, so processes the server
+ * - The internal `specdesk dev` handoff is read and then removed from `env`, so processes the server
  *   starts (formal capture's browser, Kit builds) do not inherit it.
  * - With the handoff, its bind address and origins apply; without it (run directly, Rule
  *   01a11485-ee85-7844-b82f-fd6a7cebb763) the server binds and accepts loopback only, whatever
@@ -109,7 +109,7 @@ export function formatOriginHost(host: string): string {
 
 /** The origin a request's `Host` matched, which origin-specific policy follows (Rule 01a12500-ab96-73d7-83ec-707a7ab56d49). */
 export type MatchedOrigin = Readonly<{
-	/** The serialized origin (`http://127.0.0.1:3000`, `https://uiux.corp.example`). */
+	/** The serialized origin (`http://127.0.0.1:3000`, `https://specdesk.corp.example`). */
 	origin: string
 	/** `loopback`: a loopback host name on the bound port; `configured`: a configured origin. */
 	kind: 'loopback' | 'configured'
@@ -120,7 +120,7 @@ export type MatchedOrigin = Readonly<{
 
 declare module 'h3' {
 	interface H3EventContext {
-		uiuxOrigin?: MatchedOrigin
+		specdeskOrigin?: MatchedOrigin
 	}
 }
 
@@ -265,7 +265,7 @@ export function evaluateRequestGate(input: LoopbackRequestInput): RequestGateOut
 				'Misdirected Request',
 				'request.host_rejected',
 				'/headers/host',
-				`Host ${JSON.stringify(host)} is not an origin of this UIUX server. Use one of ${describeAllowlist(input)}${matched ? ' (loopback host names only from this machine)' : ''}.`,
+				`Host ${JSON.stringify(host)} is not an origin of this specdesk server. Use one of ${describeAllowlist(input)}${matched ? ' (loopback host names only from this machine)' : ''}.`,
 			),
 		}
 	}
@@ -349,7 +349,7 @@ export type LoopbackGuardOptions = Readonly<{
 
 /** The origin the request's `Host` matched; the gate attaches it before any handler runs. */
 export function requestOrigin(event: H3Event): MatchedOrigin | undefined {
-	return event.context.uiuxOrigin
+	return event.context.specdeskOrigin
 }
 
 /**
@@ -372,7 +372,7 @@ export function createLoopbackGuardHandler(options: LoopbackGuardOptions = {}): 
 			rawHeaders: event.node.req.rawHeaders,
 		})
 		if (outcome.ok) {
-			event.context.uiuxOrigin = outcome.origin
+			event.context.specdeskOrigin = outcome.origin
 			return undefined
 		}
 		const { rejection } = outcome

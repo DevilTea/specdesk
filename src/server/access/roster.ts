@@ -13,9 +13,9 @@ import {
 } from './credentials'
 
 /**
- * Host-local roster format (`$UIUX_HOME/workspaces/<wsid>/access.json`, `version: 2`, Clause
+ * Host-local roster format (`$SPECDESK_HOME/workspaces/<wsid>/access.json`, `version: 2`, Clause
  * 01a11485-f895-7a0c-94d1-ed2b9cb092a9). It is not a Workspace schema: it never lives in the
- * Workspace and holds only hashes of secrets. It is the only roster version this UIUX reads: a
+ * Workspace and holds only hashes of secrets. It is the only roster version this specdesk reads: a
  * roster at any other version is refused and never rewritten (Clause
  * 01a14917-7898-72fa-a8ad-ed737e4a9eae).
  */
@@ -23,7 +23,7 @@ export const ACCESS_FILE_VERSION = 2
 
 /**
  * Clause 01a11485-f8b6-7b96-aa48-e6ff70b3facd: `{ id, nickname, kind, keys, createdAt }`. `keys`
- * are unique permission key names; a key unknown to this UIUX version is kept and grants nothing
+ * are unique permission key names; a key unknown to this specdesk version is kept and grants nothing
  * (Rule 01a11c09-b7ec-786f-9723-eda32404d421).
  */
 export type StoredMember = Readonly<{ id: string; nickname: string; kind: MemberKind; keys: readonly string[]; createdAt: string }>
@@ -146,7 +146,7 @@ function validateStoredKeys(member: Record<string, unknown>): void {
 	if (invalid.length > 0) storeInvalid(`member ${nickname} holds ${invalid.map(key => JSON.stringify(key)).join(', ')}, which ${invalid.length > 1 ? 'are not permission key names' : 'is not a permission key name'}`)
 	if (new Set(keys).size !== keys.length) storeInvalid(`member ${nickname} lists a key more than once`)
 	// Rule 01a11485-eac6-730b-b66b-309cc9efb169: a `humanOnly` key is never stored on an Agent. A
-	// roster that says otherwise was not written by UIUX, so it is refused rather than trusted.
+	// roster that says otherwise was not written by specdesk, so it is refused rather than trusted.
 	const humanOnly = (keys as string[]).filter(isHumanOnlyKey)
 	if (member.kind === 'agent' && humanOnly.length > 0)
 		storeInvalid(`Agent member ${nickname} holds the humanOnly key${humanOnly.length > 1 ? 's' : ''} ${humanOnly.join(', ')}, which an Agent never holds; remove ${humanOnly.length > 1 ? 'them' : 'it'} from the roster file`)
@@ -162,7 +162,7 @@ export function validateAccessFile(value: unknown): AccessFile {
 	if (!isRecord(value)) fail('expected a JSON object')
 	const file = value as Record<string, unknown>
 	if (file.version !== ACCESS_FILE_VERSION)
-		fail(`it is roster version ${JSON.stringify(file.version)}, and this UIUX reads only roster version ${ACCESS_FILE_VERSION}`)
+		fail(`it is roster version ${JSON.stringify(file.version)}, and this specdesk reads only roster version ${ACCESS_FILE_VERSION}`)
 	if (typeof file.workspaceRoot !== 'string' || !file.workspaceRoot) fail('workspaceRoot is missing')
 	if (typeof file.hint !== 'string' || !HINT_PATTERN.test(file.hint)) fail('hint must be 4 base32 characters')
 	for (const name of ['members', 'tokens', 'invites', 'sessions'] as const)
@@ -270,14 +270,14 @@ export function assertStorableKeys(member: Readonly<{ nickname: string; kind: Me
 
 /**
  * Clause 01a128be-9a51-726b-b5d9-f73bace107c5: a key given to a member must be in the catalog
- * unless the member already holds it, so a key a newer UIUX stored is kept (Rule
+ * unless the member already holds it, so a key a newer specdesk stored is kept (Rule
  * 01a11c09-b7ec-786f-9723-eda32404d421) but never newly granted (Rule
  * 01a128be-99df-75ad-a1a1-6306d7c4cbc6; owner ruling 1 of 2026-10-11).
  */
 export function assertKnownKeys(nickname: string, keys: readonly string[], held: readonly string[] = []): void {
 	const unknown = keys.filter(key => !isCatalogKey(key) && !held.includes(key))
 	if (unknown.length > 0)
-		throw new AccessError('access.unknown_key', `${keyList(unknown)} ${unknown.length > 1 ? 'are not permission keys' : 'is not a permission key'} of this UIUX version, so ${nickname} cannot be given ${unknown.length > 1 ? 'them' : 'it'}.`)
+		throw new AccessError('access.unknown_key', `${keyList(unknown)} ${unknown.length > 1 ? 'are not permission keys' : 'is not a permission key'} of this specdesk version, so ${nickname} cannot be given ${unknown.length > 1 ? 'them' : 'it'}.`)
 }
 
 function sameKeys(left: readonly string[], right: readonly string[]): boolean {
@@ -311,10 +311,10 @@ export function assertRosterWrite(before: AccessFile | undefined, after: AccessF
 
 /**
  * Rule 01a11485-eae3-7080-8f02-da27fc260e09 (owner ruling 2 of 2026-10-11): a write, including a
- * replacement by `uiux access copy --replace`, that would leave no human member holding
+ * replacement by `specdesk access copy --replace`, that would leave no human member holding
  * `members.manage` where one held it before is refused with `access.last_manager` (Clause
  * 01a114ec-ea2d-7f54-97d1-f981d48795fb). A roster that has no such member yet (a new roster, or
- * one with Agents only) may still be written: `uiux dev` bootstraps its manager (Rule
+ * one with Agents only) may still be written: `specdesk dev` bootstraps its manager (Rule
  * 01a11485-eb1a-77fb-a91e-b54c505344da).
  */
 export function assertManagerKept(before: AccessFile | undefined, after: AccessFile): void {
@@ -359,7 +359,7 @@ export type KeyChanges = Readonly<{ grant?: unknown; revoke?: unknown }>
 
 /**
  * Keys to grant and to revoke, applied to the member's keys as the roster holds them now:
- * `(current ∪ grant) − revoke`, as `uiux member set --grant/--revoke` does. The Members page sends
+ * `(current ∪ grant) − revoke`, as `specdesk member set --grant/--revoke` does. The Members page sends
  * these instead of a whole key set, so a change made meanwhile through the CLI or by another manager
  * is not reverted (owner ruling 1 of 2026-10-11 on PR #191,
  * https://github.com/DevilTea/uiux/discussions/140#discussioncomment-18864075). Revoking a key the
@@ -619,7 +619,7 @@ export function applyUsage(
 }
 
 /**
- * `uiux access copy`: members and tokens (hashes included), a new hint and root, no invites or
+ * `specdesk access copy`: members and tokens (hashes included), a new hint and root, no invites or
  * sessions (Clause 01a1144e-56bd-7988-8d2a-87b23954ca49).
  */
 export function copyRoster(source: AccessFile, target: Readonly<{ workspaceRoot: string; hint: string }>): AccessFile {

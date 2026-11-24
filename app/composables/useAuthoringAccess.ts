@@ -11,7 +11,7 @@ import { useWorkbench } from './useWorkbench'
  * - `edit`: a live server on a desktop-width window (≥ 1280px), signed in with the page's write key;
  * - `tablet`: 768–1279px, read-only with an "Edit on desktop" hint;
  * - `mobile`: under 768px, read-only lists;
- * - `unsupported`: a Workspace whose `schemaVersion` this UIUX does not read, read-only;
+ * - `unsupported`: a Workspace whose `schemaVersion` this specdesk does not read, read-only;
  * - `key`: the signed-in member lacks the page's write key, read-only and naming it (`writeKey`);
  * - `locked`: someone else (an agent) holds the edit lease on the page's resource, read-only
  *   beside the Lock badge until the lease is released or expires.

@@ -8,7 +8,7 @@ import { defineEventHandler, setResponseHeader, type EventHandler } from 'h3'
  * fallback and before its first `hello` too. It is placed ahead of the access guard, so an
  * authentication refusal carries it as well. The ID is random and readable only same-origin.
  */
-export const SERVER_INSTANCE_HEADER = 'X-UIUX-Server-Instance'
+export const SERVER_INSTANCE_HEADER = 'X-Specdesk-Server-Instance'
 
 function isApiPath(path: string): boolean {
 	const pathname = (path.split('?', 1)[0] ?? '/').replace(/\/{2,}/gu, '/')

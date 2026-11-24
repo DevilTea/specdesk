@@ -15,10 +15,10 @@ import { insideGitWorkTree } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 
 /**
- * `uiux init` (Clauses 01a1144e-55a3-74c4-8bf8-3205e968e275 and 01a1144e-55be-785d-b494-7f7da834572a):
+ * `specdesk init` (Clauses 01a1144e-55a3-74c4-8bf8-3205e968e275 and 01a1144e-55be-785d-b494-7f7da834572a):
  * the default location inside and outside a Git repository, the files written, and the refusals.
  */
-const CLI = join(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'uiux.mjs')
+const CLI = join(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'specdesk.mjs')
 const roots: string[] = []
 
 afterEach(async () => {
@@ -26,7 +26,7 @@ afterEach(async () => {
 })
 
 async function makeDirectory(): Promise<string> {
-	const root = await realpath(await mkdtemp(join(tmpdir(), 'uiux-init-')))
+	const root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-init-')))
 	roots.push(root)
 	return root
 }
@@ -53,25 +53,25 @@ async function expectInitialized(root: string): Promise<void> {
 	expect((await persistence.inspectWorkspace()).inspection).toMatchObject({ state: 'current', version: CURRENT_WORKSPACE_SCHEMA_VERSION })
 }
 
-describe('uiux init', () => {
-	it('creates a schemaVersion 5 Workspace in <git toplevel>/.uiux/ from anywhere in a Git repository', async () => {
+describe('specdesk init', () => {
+	it('creates a schemaVersion 5 Workspace in <git toplevel>/.specdesk/ from anywhere in a Git repository', async () => {
 		const repository = await makeDirectory()
 		execFileSync('git', ['init', '-q', repository])
 		const nested = join(repository, 'packages', 'app')
 		await mkdir(nested, { recursive: true })
 		const result = spawnSync(process.execPath, [CLI, 'init'], { cwd: nested, encoding: 'utf8' })
 		expect(result.status, result.stderr).toBe(0)
-		expect(result.stdout).toContain(`Initialized UIUX Workspace at ${join(repository, '.uiux')}`)
-		await expectInitialized(join(repository, '.uiux'))
+		expect(result.stdout).toContain(`Initialized specdesk Workspace at ${join(repository, '.specdesk')}`)
+		await expectInitialized(join(repository, '.specdesk'))
 		expect(await readdir(nested)).toEqual([])
 	}, HEAVY_SERVER_SUITE_TIMEOUT_MS)
 
-	it('creates the Workspace in <git toplevel>/.uiux/ and prints how to start it', async () => {
+	it('creates the Workspace in <git toplevel>/.specdesk/ and prints how to start it', async () => {
 		const cwd = await makeDirectory()
 		const run = capture()
 		expect(await runInitCommand({ cwd, git: insideGitWorkTree(cwd), ...run.options })).toBe(0)
-		await expectInitialized(join(cwd, '.uiux'))
-		expect(run.stdout.join('\n')).toContain('uiux dev')
+		await expectInitialized(join(cwd, '.specdesk'))
+		expect(run.stdout.join('\n')).toContain('specdesk dev')
 	})
 
 	it('creates the Workspace in a custom --workspace directory, which holds the manifest directly', async () => {
@@ -79,7 +79,7 @@ describe('uiux init', () => {
 		const run = capture()
 		expect(await runInitCommand({ cwd, workspace: 'nested/ws', git: insideGitWorkTree(cwd), ...run.options })).toBe(0)
 		await expectInitialized(join(cwd, 'nested', 'ws'))
-		expect(run.stdout.join('\n')).toContain(`uiux dev --workspace ${join(cwd, 'nested', 'ws')}`)
+		expect(run.stdout.join('\n')).toContain(`specdesk dev --workspace ${join(cwd, 'nested', 'ws')}`)
 	})
 
 	it('refuses an initialized Workspace, of either layout, and changes nothing', async () => {
@@ -91,21 +91,21 @@ describe('uiux init', () => {
 		expect(again.stderr.join('\n')).toContain('already initialized')
 		expect(await readFile(join(cwd, 'ws', 'workspace.json'), 'utf8')).toBe(before)
 
-		// An old-layout root keeps its manifest in .uiux/: init never writes a second manifest beside it.
+		// An old-layout root keeps its manifest in .specdesk/: init never writes a second manifest beside it.
 		const old = join(cwd, 'old')
-		await mkdir(join(old, '.uiux'), { recursive: true })
-		await writeFile(join(old, '.uiux', 'workspace.json'), '{"schemaVersion":4}\n')
+		await mkdir(join(old, '.specdesk'), { recursive: true })
+		await writeFile(join(old, '.specdesk', 'workspace.json'), '{"schemaVersion":4}\n')
 		const legacy = capture()
 		expect(await runInitCommand({ cwd, workspace: 'old', ...legacy.options })).toBe(2)
 		expect(legacy.stderr.join('\n')).toContain('already initialized')
-		expect(await readdir(old)).toEqual(['.uiux'])
+		expect(await readdir(old)).toEqual(['.specdesk'])
 
 		// Nor the default location when it is an old-layout metadata directory.
 		const repository = join(cwd, 'repo')
-		await mkdir(join(repository, '.uiux'), { recursive: true })
-		await writeFile(join(repository, '.uiux', 'workspace.json'), '{"schemaVersion":4}\n')
+		await mkdir(join(repository, '.specdesk'), { recursive: true })
+		await writeFile(join(repository, '.specdesk', 'workspace.json'), '{"schemaVersion":4}\n')
 		expect(await runInitCommand({ cwd: repository, git: insideGitWorkTree(repository), ...capture().options })).toBe(2)
-		expect(await readdir(join(repository, '.uiux'))).toEqual(['workspace.json'])
+		expect(await readdir(join(repository, '.specdesk'))).toEqual(['workspace.json'])
 	})
 
 	it('keeps an existing .gitignore and appends only the missing rules', async () => {
@@ -129,39 +129,39 @@ describe('uiux init', () => {
 
 	// Owner ruling 2 of https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18870730
 	// (Clause 01a1144e-5649-7ba2-bb90-ad49658f0400).
-	it('refuses a directory that is UIUX_HOME, lies inside it or contains it, and creates nothing', async () => {
+	it('refuses a directory that is SPECDESK_HOME, lies inside it or contains it, and creates nothing', async () => {
 		const cwd = await makeDirectory()
-		const home = join(cwd, 'host', 'uiux-home')
+		const home = join(cwd, 'host', 'specdesk-home')
 		await mkdir(home, { recursive: true })
 		for (const [workspace, created] of [[home, home], [join(home, 'ws'), join(home, 'ws')], [join(cwd, 'host'), join(cwd, 'host')]] as const) {
 			const run = capture()
-			expect(await runInitCommand({ cwd, workspace, env: { UIUX_HOME: home }, ...run.options })).toBe(2)
-			expect(run.stderr.join('\n')).toContain(`overlaps UIUX_HOME (${home})`)
-			expect(run.stderr.join('\n')).toContain('--workspace <dir>, or set UIUX_HOME')
-			expect(await readdir(created).catch(() => 'absent')).toEqual(created === join(home, 'ws') ? 'absent' : created === home ? [] : ['uiux-home'])
+			expect(await runInitCommand({ cwd, workspace, env: { SPECDESK_HOME: home }, ...run.options })).toBe(2)
+			expect(run.stderr.join('\n')).toContain(`overlaps SPECDESK_HOME (${home})`)
+			expect(run.stderr.join('\n')).toContain('--workspace <dir>, or set SPECDESK_HOME')
+			expect(await readdir(created).catch(() => 'absent')).toEqual(created === join(home, 'ws') ? 'absent' : created === home ? [] : ['specdesk-home'])
 		}
 
-		// The default location: `uiux init` in the home directory would create ~/.uiux, the default UIUX_HOME.
+		// The default location: `specdesk init` in the home directory would create ~/.specdesk, the default SPECDESK_HOME.
 		const user = join(cwd, 'user')
 		await mkdir(user)
 		const run = capture()
-		expect(await runInitCommand({ cwd: user, git: insideGitWorkTree(user), env: { UIUX_HOME: join(user, '.uiux') }, ...run.options })).toBe(2)
+		expect(await runInitCommand({ cwd: user, git: insideGitWorkTree(user), env: { SPECDESK_HOME: join(user, '.specdesk') }, ...run.options })).toBe(2)
 		expect(await readdir(user)).toEqual([])
 
-		// A sibling of UIUX_HOME is fine.
-		expect(await runInitCommand({ cwd, workspace: join(cwd, 'host', 'ws'), env: { UIUX_HOME: home }, ...capture().options })).toBe(0)
+		// A sibling of SPECDESK_HOME is fine.
+		expect(await runInitCommand({ cwd, workspace: join(cwd, 'host', 'ws'), env: { SPECDESK_HOME: home }, ...capture().options })).toBe(0)
 	})
 
 	it('refuses a --workspace that is a dangling symbolic link, or lies below one, without a stack trace', async () => {
 		const cwd = await makeDirectory()
-		const home = join(cwd, 'uiux-home')
+		const home = join(cwd, 'specdesk-home')
 		await mkdir(home)
 		await symlink(join(home, 'missing'), join(cwd, 'link'))
 		const run = capture()
-		expect(await runInitCommand({ cwd, workspace: 'link', env: { UIUX_HOME: home }, ...run.options })).toBe(2)
+		expect(await runInitCommand({ cwd, workspace: 'link', env: { SPECDESK_HOME: home }, ...run.options })).toBe(2)
 		expect(run.stderr.join('\n')).toContain(`symbolic link whose target does not exist: ${join(cwd, 'link')}`)
 		const below = capture()
-		expect(await runInitCommand({ cwd, workspace: 'link/ws', env: { UIUX_HOME: home }, ...below.options })).toBe(2)
+		expect(await runInitCommand({ cwd, workspace: 'link/ws', env: { SPECDESK_HOME: home }, ...below.options })).toBe(2)
 		expect(below.stderr.join('\n')).toContain(`cannot create the Workspace directory ${join(cwd, 'link', 'ws')}`)
 		expect(await readdir(home)).toEqual([])
 	})

@@ -8,14 +8,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const host = '127.0.0.1'
-const temporaryDirectory = await mkdtemp(join(tmpdir(), 'uiux-package-smoke-'))
+const temporaryDirectory = await mkdtemp(join(tmpdir(), 'specdesk-package-smoke-'))
 // Git is required (workspace.git_required): the packed CLI and server run inside a work tree of their own.
 execFileSync('git', ['init', '-q', temporaryDirectory])
 const packDirectory = join(temporaryDirectory, 'pack')
 const installDirectory = join(temporaryDirectory, 'install')
 const workspaceDirectory = join(temporaryDirectory, 'workspace')
-// Every CLI and server process below uses a private access store, never the developer's ~/.uiux.
-process.env.UIUX_HOME = join(temporaryDirectory, 'uiux-home')
+// Every CLI and server process below uses a private access store, never the developer's ~/.specdesk.
+process.env.SPECDESK_HOME = join(temporaryDirectory, 'specdesk-home')
 
 async function selectPort() {
 	const probe = createServer()
@@ -35,11 +35,11 @@ async function waitForHealth(port, server, output) {
 	const deadline = Date.now() + 15_000
 	while (Date.now() < deadline) {
 		if (server.exitCode !== null)
-			throw new Error(`Packed UIUX CLI exited before becoming ready.\n${output()}`)
+			throw new Error(`Packed specdesk CLI exited before becoming ready.\n${output()}`)
 		try { return await fetch(`http://${host}:${port}/api/health`) }
 		catch { await new Promise(resolve => setTimeout(resolve, 150)) }
 	}
-	throw new Error(`Packed UIUX server did not become ready within 15 seconds.\n${output()}`)
+	throw new Error(`Packed specdesk server did not become ready within 15 seconds.\n${output()}`)
 }
 
 async function stopServer(server) {
@@ -51,7 +51,7 @@ async function stopServer(server) {
 	])
 	if (!exited) {
 		server.kill('SIGKILL')
-		throw new Error('Packed uiux dev did not terminate after SIGTERM; CLI signal forwarding is broken.')
+		throw new Error('Packed specdesk dev did not terminate after SIGTERM; CLI signal forwarding is broken.')
 	}
 }
 
@@ -66,44 +66,44 @@ try {
 	await writeFile(join(installDirectory, 'package.json'), JSON.stringify({ private: true }, null, 2))
 	execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath], { cwd: installDirectory, stdio: 'pipe' })
 
-	const packageRoot = join(installDirectory, 'node_modules', '@deviltea', 'uiux')
+	const packageRoot = join(installDirectory, 'node_modules', 'specdesk')
 	const installedPackage = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'))
-	// Adapter 公開進入點 `@deviltea/uiux/adapter` 和 `uiux components` 隨後續階段的程式碼移出版控（D188），不再檢查。
-	const cliPath = join(installDirectory, 'node_modules', '.bin', 'uiux')
+	// Adapter 公開進入點 `specdesk/adapter` 和 `specdesk components` 隨後續階段的程式碼移出版控（D188），不再檢查。
+	const cliPath = join(installDirectory, 'node_modules', '.bin', 'specdesk')
 	const helpOutput = execFileSync(cliPath, ['--help'], { encoding: 'utf8' })
 	if (!helpOutput.includes('dev [--workspace <dir>]'))
 		throw new Error('Packed CLI help did not expose the selected-Workspace dev command.')
 	const versionOutput = execFileSync(cliPath, ['--version'], { encoding: 'utf8' }).trim()
-	if (versionOutput !== `uiux ${installedPackage.version}`)
+	if (versionOutput !== `specdesk ${installedPackage.version}`)
 		throw new Error(`Packed CLI version mismatch: ${versionOutput}`)
 	if (!helpOutput.includes('init [--workspace <dir>]'))
 		throw new Error('Packed CLI help did not expose Workspace initialization.')
-	// Static publication was removed (issue #175): `uiux publish` is an unknown command.
+	// Static publication was removed (issue #175): `specdesk publish` is an unknown command.
 	if (/\bpublish\b/u.test(helpOutput))
 		throw new Error('Packed CLI help still lists the removed publish command.')
 	const publish = spawnSync(cliPath, ['publish', '--workspace', workspaceDirectory, '--out', join(temporaryDirectory, 'publication')], { encoding: 'utf8' })
-	if (publish.status !== 2 || !publish.stderr.includes('uiux: unknown command or option: publish') || !publish.stdout.includes('Usage: uiux <command>'))
+	if (publish.status !== 2 || !publish.stderr.includes('specdesk: unknown command or option: publish') || !publish.stdout.includes('Usage: specdesk <command>'))
 		throw new Error(`Packed CLI did not refuse the removed publish command as unknown: status ${publish.status}, stderr ${publish.stderr}`)
 	const initOutput = execFileSync(cliPath, ['init', '--workspace', workspaceDirectory], { encoding: 'utf8' })
-	if (!initOutput.includes('Initialized UIUX Workspace'))
+	if (!initOutput.includes('Initialized specdesk Workspace'))
 		throw new Error(`Packed CLI init returned an unexpected response: ${initOutput}`)
 	// --workspace <dir> names the Workspace root, which holds the manifest directly.
 	const initializedManifest = JSON.parse(await readFile(join(workspaceDirectory, 'workspace.json'), 'utf8'))
-	if (initializedManifest.schemaVersion !== installedPackage.uiuxWorkspaceSchemaVersion)
+	if (initializedManifest.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
 		throw new Error('Packed CLI init did not use the package Workspace schema authority.')
 	for (const command of ['member add <nick>', 'token create --member <nick>', 'invite create --member <nick>', 'session list', 'access copy --from <old-dir>']) {
 		if (!helpOutput.includes(command)) throw new Error(`Packed CLI help did not expose ${command}.`)
 	}
 	execFileSync(cliPath, ['member', 'add', 'package-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceDirectory], { encoding: 'utf8' })
-	const token = execFileSync(cliPath, ['token', 'create', '--member', 'package-agent', '--workspace', workspaceDirectory], { encoding: 'utf8' }).match(/uiux_t_\S+/u)?.[0]
+	const token = execFileSync(cliPath, ['token', 'create', '--member', 'package-agent', '--workspace', workspaceDirectory], { encoding: 'utf8' }).match(/specdesk_t_\S+/u)?.[0]
 	if (!token) throw new Error('Packed CLI token create printed no token.')
 	const auth = { authorization: `Bearer ${token}` }
-	// Workspace migration was removed (Discussion #231, Part 17): `uiux migrate` is an unknown command.
+	// Workspace migration was removed (Discussion #231, Part 17): `specdesk migrate` is an unknown command.
 	if (/\bmigrate\b/u.test(helpOutput))
 		throw new Error('Packed CLI help still lists the removed migrate command.')
 	for (const args of [['migrate', '--workspace', workspaceDirectory], ['migrate', '--workspace', workspaceDirectory, '--dry-run']]) {
 		const migrate = spawnSync(cliPath, args, { encoding: 'utf8' })
-		if (migrate.status !== 2 || !migrate.stderr.includes('uiux: unknown command or option: migrate') || !migrate.stdout.includes('Usage: uiux <command>'))
+		if (migrate.status !== 2 || !migrate.stderr.includes('specdesk: unknown command or option: migrate') || !migrate.stdout.includes('Usage: specdesk <command>'))
 			throw new Error(`Packed CLI did not refuse the removed migrate command as unknown: status ${migrate.status}, stderr ${migrate.stderr}`)
 	}
 	// A Workspace at another schemaVersion is refused before anything is touched (Discussion #231, Part 17).
@@ -113,7 +113,7 @@ try {
 	await writeFile(olderManifestPath, `${JSON.stringify({ ...JSON.parse(await readFile(olderManifestPath, 'utf8')), schemaVersion: 5 })}\n`)
 	const olderManifest = await readFile(olderManifestPath, 'utf8')
 	const olderDev = spawnSync(cliPath, ['dev', '--workspace', olderDirectory], { encoding: 'utf8' })
-	if (olderDev.status !== 2 || !olderDev.stderr.includes('workspace.schema_unsupported') || !olderDev.stderr.includes('schemaVersion 5 ') || !olderDev.stderr.includes('uiux init'))
+	if (olderDev.status !== 2 || !olderDev.stderr.includes('workspace.schema_unsupported') || !olderDev.stderr.includes('schemaVersion 5 ') || !olderDev.stderr.includes('specdesk init'))
 		throw new Error(`Packed CLI did not refuse a schemaVersion 5 Workspace: status ${olderDev.status}, stderr ${olderDev.stderr}`)
 	if (await readFile(olderManifestPath, 'utf8') !== olderManifest)
 		throw new Error('Packed CLI changed a Workspace it refused.')
@@ -164,19 +164,19 @@ try {
 		if (workspaceResponse.status !== 200)
 			throw new Error(`Packed selected-Workspace API returned HTTP ${workspaceResponse.status}.`)
 		const workspaceRead = await workspaceResponse.json()
-		if (workspaceRead.kind !== 'workspace' || workspaceRead.resource?.schemaVersion !== installedPackage.uiuxWorkspaceSchemaVersion || workspaceRead.inspection?.state !== 'current')
+		if (workspaceRead.kind !== 'workspace' || workspaceRead.resource?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion || workspaceRead.inspection?.state !== 'current')
 			throw new Error(`Packed selected-Workspace API returned an unexpected body: ${JSON.stringify(workspaceRead)}`)
 
-		client = new Client({ name: 'uiux-package-smoke', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		client = new Client({ name: 'specdesk-package-smoke', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		const unauthenticatedMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })
-		if (unauthenticatedMcp.status !== 401 || unauthenticatedMcp.headers.get('www-authenticate') !== 'Bearer realm="uiux"')
+		if (unauthenticatedMcp.status !== 401 || unauthenticatedMcp.headers.get('www-authenticate') !== 'Bearer realm="specdesk"')
 			throw new Error(`Packed /mcp without a token returned HTTP ${unauthenticatedMcp.status}, expected 401.`)
 		const transport = new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/mcp`), { requestInit: { headers: auth } })
 		await client.connect(transport)
-		const mcpRead = await client.readResource({ uri: 'uiux://workspace' })
+		const mcpRead = await client.readResource({ uri: 'specdesk://workspace' })
 		const content = mcpRead.contents[0]
 		const mcpWorkspace = content && 'text' in content ? JSON.parse(content.text) : undefined
-		if (mcpWorkspace?.revision !== workspaceRead.revision || mcpWorkspace?.resource?.schemaVersion !== installedPackage.uiuxWorkspaceSchemaVersion)
+		if (mcpWorkspace?.revision !== workspaceRead.revision || mcpWorkspace?.resource?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
 			throw new Error('Live MCP did not read the same selected Workspace revision as HTTP.')
 		// MCP 只剩骨架：Workspace 的 Resource 和編輯租約的 Tool（D188）。
 		const tools = (await client.listTools()).tools.map(tool => tool.name).sort()
@@ -188,7 +188,7 @@ try {
 		await stopServer(server)
 	}
 
-	console.log(`Package smoke passed: packed @deviltea/uiux@${installedPackage.version} serves styled Workbench assets and the sign-in page, initializes a Workspace, and authenticates /api and /mcp with a CLI-created token.`)
+	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, initializes a Workspace, and authenticates /api and /mcp with a CLI-created token.`)
 }
 finally {
 	await rm(temporaryDirectory, { recursive: true, force: true })

@@ -3,7 +3,7 @@ import { statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 /**
- * Running `git` (Discussion #491 P1: Git is required, and whatever Git can do, UIUX does not
+ * Running `git` (Discussion #491 P1: Git is required, and whatever Git can do, specdesk does not
  * build). Every call is a fixed argument list with no shell, run in the directory `cwd` through `-C`,
  * with the environment variables that could point Git at another repository removed,
  * `GIT_OPTIONAL_LOCKS=0` so a read never refreshes the index, `core.fsmonitor` off so no daemon
@@ -157,15 +157,15 @@ export function checkGitWorkTree(root: string): GitWorkTreeCheck {
 	if (!inside.ok) {
 		return inside.reason === 'failed'
 			? { ok: false, message: `${root} is not inside a Git work tree (git said: ${inside.message}).` }
-			: { ok: false, message: `${inside.message}, so UIUX cannot tell whether ${root} is inside a Git work tree.` }
+			: { ok: false, message: `${inside.message}, so specdesk cannot tell whether ${root} is inside a Git work tree.` }
 	}
 	if (inside.stdout.toString('utf8').trim() !== 'true') return { ok: false, message: `${root} is not inside a Git work tree.` }
 	const top = runGitSync(directory, ['rev-parse', '--show-toplevel'])
-	if (!top.ok) return { ok: false, message: `${top.message}, so UIUX cannot tell where the Git work tree of ${root} is.` }
+	if (!top.ok) return { ok: false, message: `${top.message}, so specdesk cannot tell where the Git work tree of ${root} is.` }
 	return { ok: true, toplevel: resolve(top.stdout.toString('utf8').trim()) }
 }
 
 /** The text of the refusal printed for Clause 01a1ece9-97ec-736f-99a3-80b76efc800b. */
 export function gitRequiredMessage(detail: string): string {
-	return `workspace.git_required: UIUX needs Git. ${detail} Put the Workspace in a Git repository (git init), and make sure git can be run.`
+	return `workspace.git_required: specdesk needs Git. ${detail} Put the Workspace in a Git repository (git init), and make sure git can be run.`
 }

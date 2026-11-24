@@ -112,7 +112,7 @@ const MAX_LOCK_WAIT_MS = 15_000
 /**
  * Upper bound on how long one shared read batch keeps admitting new readers in this process. After
  * it, new readers queue until the batch drains, so the cross-process persistence lock is released
- * now and then and another UIUX process waiting on it gets a turn.
+ * now and then and another specdesk process waiting on it gets a turn.
  */
 const MAX_SHARED_BATCH_MS = 1_000
 /** 版本化目錄掃描的最大深度（以路徑段數計）。 */
@@ -356,7 +356,7 @@ export class FileNativePersistence {
 		const absolutePath = resolveWorkspacePath(this.root, relativePath)
 		const parentRelative = dirname(relativePath).split('\\').join('/')
 		await ensureSafeDirectory(this.root, parentRelative)
-		const temporaryPath = resolveWorkspacePath(this.root, `${parentRelative === '.' ? '' : `${parentRelative}/`}.${basename(relativePath)}.uiux-${randomUUID()}.tmp`)
+		const temporaryPath = resolveWorkspacePath(this.root, `${parentRelative === '.' ? '' : `${parentRelative}/`}.${basename(relativePath)}.specdesk-${randomUUID()}.tmp`)
 		let renamed = false
 		try {
 			await writeSyncedFile(temporaryPath, bytes, true)
@@ -389,7 +389,7 @@ export class FileNativePersistence {
 		const parentRelative = dirname(relativePath).split('\\').join('/')
 		await ensureSafeDirectory(this.root, parentRelative)
 		if (await fileExists(absolutePath)) return false
-		const temporaryPath = resolveWorkspacePath(this.root, `${parentRelative === '.' ? '' : `${parentRelative}/`}.${basename(relativePath)}.uiux-${randomUUID()}.tmp`)
+		const temporaryPath = resolveWorkspacePath(this.root, `${parentRelative === '.' ? '' : `${parentRelative}/`}.${basename(relativePath)}.specdesk-${randomUUID()}.tmp`)
 		let linked = false
 		try {
 			await writeSyncedFile(temporaryPath, bytes, true)
@@ -803,7 +803,7 @@ type SharedLockHold = {
 }
 
 function lockBusyError(): PersistenceError {
-	return new PersistenceError('persistence.lock_busy', 'Timed out waiting for another UIUX persistence operation to finish.')
+	return new PersistenceError('persistence.lock_busy', 'Timed out waiting for another specdesk persistence operation to finish.')
 }
 
 type GateWaiter = { mode: 'shared' | 'exclusive'; grant: () => void }
@@ -1188,13 +1188,13 @@ async function notifyCommitListeners(persistence: FileNativePersistence, changes
 		}
 	}
 	catch (error) {
-		diagnostics.error(`uiux: could not describe a committed write for the change events: ${error instanceof Error ? error.message : String(error)}`)
+		diagnostics.error(`specdesk: could not describe a committed write for the change events: ${error instanceof Error ? error.message : String(error)}`)
 		return
 	}
 	if (committed.length === 0) return
 	for (const listener of listeners) {
 		try { listener(committed) }
-		catch (error) { diagnostics.error(`uiux: a commit listener failed: ${error instanceof Error ? error.message : String(error)}`) }
+		catch (error) { diagnostics.error(`specdesk: a commit listener failed: ${error instanceof Error ? error.message : String(error)}`) }
 	}
 }
 
@@ -1226,7 +1226,7 @@ export function revisionForResourceFiles(kind: string, files: ReadonlyMap<string
 }
 
 function revisionForBytes(bytes: Uint8Array): ResourceRevision {
-	return `r_${createHash('sha256').update('uiux-resource-revision\0').update(bytes).digest('base64url')}` as ResourceRevision
+	return `r_${createHash('sha256').update('specdesk-resource-revision\0').update(bytes).digest('base64url')}` as ResourceRevision
 }
 
 /** The canonical JSON bytes persistence writes: object members sorted by key, no whitespace, one trailing newline. */

@@ -42,7 +42,7 @@ export const ACCESS_OPERATIONS = {
 	subscribeEvents: { requiredKeys: ['workspace.read'] },
 	// Clause 01a11bb1-b3c2-7937-96fb-e139c5e566f5: the Product Kit file, its build state and findings need no Product Kit key.
 	readProductKit: { requiredKeys: ['workspace.read'] },
-	// Clause 01a18120-f903-7f8d-9b44-d581ab520c0d: the requirement coverage, `uiux://requirements`.
+	// Clause 01a18120-f903-7f8d-9b44-d581ab520c0d: the requirement coverage, `specdesk://requirements`.
 	readRequirements: { requiredKeys: ['workspace.read'] },
 	// Clause 01a19bb9-8f1f-7482-b6fd-f131a284178e: View thumbnails (read, list the states, request) need `workspace.read` and no other
 	// key, and no system credential gains them (a capture is server-internal).

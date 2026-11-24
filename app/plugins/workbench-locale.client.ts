@@ -3,7 +3,7 @@ import { readSavedWorkbenchLocale, resolveInitialWorkbenchLocale } from '../util
 
 /** Applies the saved or browser-derived Workbench chrome locale before the first render. */
 export default defineNuxtPlugin({
-	name: 'uiux:workbench-locale',
+	name: 'specdesk:workbench-locale',
 	dependsOn: ['i18n:plugin'],
 	async setup(nuxtApp) {
 		const i18n = nuxtApp.$i18n

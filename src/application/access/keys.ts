@@ -1,7 +1,7 @@
 import type { MemberKind } from './principal'
 
 /**
- * Permission keys (Discussion #140, Part 15): the catalog UIUX owns, each key's `humanOnly` flag
+ * Permission keys (Discussion #140, Part 15): the catalog specdesk owns, each key's `humanOnly` flag
  * and requirements, the key-name grammar, the built-in Access presets and the write key of each
  * resource kind. Authorization (`policy.ts`) checks a principal's keys against the keys each
  * operation needs. A member's keys are the ones its roster record stores (roster `version: 2`).
@@ -65,13 +65,13 @@ export function isHumanOnlyKey(key: string): boolean {
 	return (HUMAN_ONLY_PERMISSION_KEYS as readonly string[]).includes(key)
 }
 
-/** A key of the catalog this UIUX version owns. */
+/** A key of the catalog this specdesk version owns. */
 export function isCatalogKey(key: unknown): key is PermissionKey {
 	return typeof key === 'string' && (PERMISSION_KEYS as readonly string[]).includes(key)
 }
 
 /**
- * The keys a member's stored key set grants: only catalog keys, since a key unknown to this UIUX
+ * The keys a member's stored key set grants: only catalog keys, since a key unknown to this specdesk
  * version grants nothing (Rule 01a11c09-b7ec-786f-9723-eda32404d421), and never a `humanOnly` key
  * for an Agent (Rule 01a11485-eac6-730b-b66b-309cc9efb169), whatever the roster file says. A key
  * set that lacks a requirement grants exactly the keys it lists (Rule
@@ -131,8 +131,8 @@ export const BUILT_IN_ACCESS_PRESETS: readonly BuiltInAccessPreset[] = Object.fr
  * The keys that applying a preset copies to a member: the preset's keys as they are at that
  * moment (Rule 01a11c09-b8c6-741e-b3b7-97f4840985c5), without its `humanOnly` keys for an Agent
  * (Rule 01a11c74-26ef-7894-9b2c-2714f487aeb8). The member keeps no reference to the preset. Only the
- * keys this UIUX version knows are applied (owner ruling of 2026-10-11 on PR #189): a preset in the
- * Workspace's presets file may hold a key a newer UIUX wrote, which this version never grants.
+ * keys this specdesk version knows are applied (owner ruling of 2026-10-11 on PR #189): a preset in the
+ * Workspace's presets file may hold a key a newer specdesk wrote, which this version never grants.
  */
 export function keysOfPreset<Key extends string>(kind: MemberKind, presetKeys: readonly Key[]): Key[] {
 	const known = presetKeys.filter(key => isCatalogKey(key))

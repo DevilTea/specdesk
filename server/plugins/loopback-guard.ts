@@ -10,7 +10,7 @@ import { diagnostics } from '../../src/logging/diagnostics'
  *
  * - Startup: Nitro plugins run before the node-server entry reads `NITRO_HOST`, so
  *   `configureServerNetwork` settles the bind address and the configured origins here: from the
- *   internal `uiux dev` handoff only (then removed from the environment), never from
+ *   internal `specdesk dev` handoff only (then removed from the environment), never from
  *   `HOST`/`NITRO_HOST`. Without the handoff the server binds and accepts loopback only (Rule
  *   01a11485-ee85-7844-b82f-fd6a7cebb763). The node-server entry reads `NITRO_SSL_CERT`/
  *   `NITRO_SSL_KEY` before plugins run, so they are refused rather than dropped (Rule
@@ -18,7 +18,7 @@ import { diagnostics } from '../../src/logging/diagnostics'
  * - Requests: the gate is placed ahead of every h3 layer, including Nitro's static asset
  *   middleware, so `/mcp`, `/api/*` and SPA assets all pass the same Host/Origin gate.
  * - Authentication runs right after the baseline gates: every `/api/*` and `/mcp` request
- *   resolves to one principal or gets 401; every `/api/*` response carries `X-UIUX-Server-Instance`
+ *   resolves to one principal or gets 401; every `/api/*` response carries `X-Specdesk-Server-Instance`
  *   (Clause 01a175ec-c8cb-7cf3-bc94-1168ed11e3a9), set just before authentication so a 401 has it too; `/.well-known/*` is a JSON 404.
  */
 export default defineNitroPlugin((nitroApp) => {
@@ -30,7 +30,7 @@ export default defineNitroPlugin((nitroApp) => {
 	if (!import.meta.dev) {
 		const network = configureServerNetwork(process.env, { localSocket: unixSocket })
 		if (!network.ok) {
-			diagnostics.error(`uiux: ${network.message}`)
+			diagnostics.error(`specdesk: ${network.message}`)
 			process.exit(2)
 		}
 		setServerNetwork(network.value)

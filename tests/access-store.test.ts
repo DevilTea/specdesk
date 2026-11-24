@@ -49,10 +49,10 @@ async function tempDir(prefix: string): Promise<string> {
 }
 
 async function workspaceAndHome() {
-	const base = await tempDir('uiux-access-')
+	const base = await tempDir('specdesk-access-')
 	const workspace = join(base, 'ws')
-	await mkdir(join(workspace, '.uiux'), { recursive: true })
-	await writeFile(join(workspace, '.uiux', 'workspace.json'), '{}\n')
+	await mkdir(join(workspace, '.specdesk'), { recursive: true })
+	await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
 	const home = join(base, 'home')
 	return { base, workspace, home }
 }
@@ -83,26 +83,26 @@ describe('credential format', () => {
 		for (const kind of ['token', 'invite', 'session'] as const) {
 			const credential = generateCredential(kind, 'k3x7')
 			expect(credential.value).toMatch(CREDENTIAL_PATTERN)
-			expect(credential.value).toMatch(new RegExp(`^uiux_${kind[0]}_k3x7_[a-z2-7]{10}_[a-z2-7]{52}$`, 'u'))
+			expect(credential.value).toMatch(new RegExp(`^specdesk_${kind[0]}_k3x7_[a-z2-7]{10}_[a-z2-7]{52}$`, 'u'))
 			expect(parseCredential(credential.value)).toEqual({ kind, hint: 'k3x7', id: credential.id, value: credential.value })
 			expect(credential.hash).toBe(hashCredential(credential.value))
 			expect(credential.hash).toMatch(/^sha256:[0-9a-f]{64}$/u)
 			expect(credentialMatchesHash(credential.value, credential.hash)).toBe(true)
 			expect(credentialMatchesHash(`${credential.value.slice(0, -1)}a`, credential.hash)).toBe(credential.value.endsWith('a'))
 		}
-		expect(parseCredential('uiux_t_K3X7_aaaaaaaaaa_' + 'a'.repeat(52))).toBeUndefined()
-		expect(parseCredential('uiux_x_k3x7_aaaaaaaaaa_' + 'a'.repeat(52))).toBeUndefined()
-		expect(parseCredential('uiux_t_k3x7_aaaaaaaaaa_' + 'a'.repeat(51))).toBeUndefined()
-		expect(sessionCookieName('k3x7')).toBe('uiux_session_k3x7')
+		expect(parseCredential('specdesk_t_K3X7_aaaaaaaaaa_' + 'a'.repeat(52))).toBeUndefined()
+		expect(parseCredential('specdesk_x_k3x7_aaaaaaaaaa_' + 'a'.repeat(52))).toBeUndefined()
+		expect(parseCredential('specdesk_t_k3x7_aaaaaaaaaa_' + 'a'.repeat(51))).toBeUndefined()
+		expect(sessionCookieName('k3x7')).toBe('specdesk_session_k3x7')
 	})
 
 	it('redacts credentials, Authorization values and session cookies from log text', () => {
 		const token = generateCredential('token', 'k3x7').value
-		const text = `request Authorization: Bearer ${token} cookie uiux_session_k3x7=abc123; other=1 body ${token}`
+		const text = `request Authorization: Bearer ${token} cookie specdesk_session_k3x7=abc123; other=1 body ${token}`
 		const redacted = redactCredentials(text)
 		expect(redacted).not.toContain(token)
 		expect(redacted).not.toContain('abc123')
-		expect(redacted).toContain('uiux_session_k3x7=<redacted>')
+		expect(redacted).toContain('specdesk_session_k3x7=<redacted>')
 		expect(redactCredentials('{"authorization":"Bearer secret-value"}')).not.toContain('secret-value')
 	})
 })
@@ -171,13 +171,13 @@ describe('roster rules', () => {
 		const verified = verifyCredential(invite.file, invite.result.credential, now)
 		if (!verified.ok) throw new Error('invite should verify')
 		const login = loginWithCredential(invite.file, verified, { origin: 'http://127.0.0.1:3000', userAgent: 'test' }, NOW)
-		expect(login.result.cookieValue).toMatch(/^uiux_s_k3x7_/u)
+		expect(login.result.cookieValue).toMatch(/^specdesk_s_k3x7_/u)
 		expect(verifyCredential(login.file, invite.result.credential, now)).toMatchObject({ ok: false, reason: 'expired' })
 		// A token sign-in mints another fresh session and the token stays valid.
 		const ownerToken = createToken(login.file, { nickname: 'deviltea' }, NOW)
 		const byToken = verifyCredential(ownerToken.file, ownerToken.result.credential, now)
 		if (!byToken.ok) throw new Error('token should verify')
-		const second = loginWithCredential(ownerToken.file, byToken, { origin: 'https://uiux.corp.example', userAgent: 'x' }, NOW)
+		const second = loginWithCredential(ownerToken.file, byToken, { origin: 'https://specdesk.corp.example', userAgent: 'x' }, NOW)
 		expect(second.result.session.id).not.toBe(login.result.session.id)
 		expect(verifyCredential(second.file, ownerToken.result.credential, now)).toMatchObject({ ok: true, kind: 'token' })
 		expect(verifyCredential(invite.file, invite.result.credential, now + DAY_MS + 1)).toMatchObject({ ok: false, reason: 'expired' })
@@ -210,12 +210,12 @@ describe('roster rules', () => {
 })
 
 describe('host-local access store', () => {
-	it('lets Workspaces open their rosters concurrently under a fresh UIUX_HOME', async () => {
+	it('lets Workspaces open their rosters concurrently under a fresh SPECDESK_HOME', async () => {
 		const { base, home } = await workspaceAndHome()
 		const roots = await Promise.all(Array.from({ length: 6 }, async (_, index) => {
 			const root = join(base, `ws-${index}`)
-			await mkdir(join(root, '.uiux'), { recursive: true })
-			await writeFile(join(root, '.uiux', 'workspace.json'), '{}\n')
+			await mkdir(join(root, '.specdesk'), { recursive: true })
+			await writeFile(join(root, '.specdesk', 'workspace.json'), '{}\n')
 			return root
 		}))
 		const stores = await Promise.all(roots.map(workspaceRoot => AccessStore.open({ workspaceRoot, home, create: true })))
@@ -253,7 +253,7 @@ describe('host-local access store', () => {
 		const verified = verifyCredential(invite.file, invite.result.credential, NOW.getTime())
 		if (!verified.ok) throw new Error('invite should verify')
 		const login = loginWithCredential(invite.file, verified, { origin: 'http://127.0.0.1:3000', userAgent: 'old' }, NOW)
-		// The shapes a UIUX before Discussion #174 wrote: `lan` on a Token, `listener` instead of `origin` on a session.
+		// The shapes a specdesk before Discussion #174 wrote: `lan` on a Token, `listener` instead of `origin` on a session.
 		const withLan = { ...login.file, tokens: login.file.tokens.map(item => ({ ...item, lan: false })) }
 		const { origin: _origin, ...session } = login.file.sessions[0]!
 		void _origin
@@ -277,20 +277,20 @@ describe('host-local access store', () => {
 	it('binds a session to the origin it was created on, with loopback origins sharing one scope', () => {
 		const at = (origin: string) => ({ id: 'aaaaaaaaaa', memberId: '11111111-1111-4111-8111-111111111111', hash: '', origin, userAgent: '', createdAt: '', lastSeenAt: '', expiresAt: '' })
 		const loopback = { origin: 'http://127.0.0.1:3000', loopbackHost: true }
-		const proxied = { origin: 'https://uiux.corp.example', loopbackHost: false }
+		const proxied = { origin: 'https://specdesk.corp.example', loopbackHost: false }
 		const lan = { origin: 'http://10.0.0.5:3000', loopbackHost: false }
 		expect(sessionServesOrigin(at('http://127.0.0.1:3000'), loopback)).toBe(true)
 		// The browser keeps one cookie per host name, so a loopback session serves every loopback origin.
 		expect(sessionServesOrigin(at('http://localhost:4000'), loopback)).toBe(true)
 		expect(sessionServesOrigin(at('http://127.0.0.1:3000'), proxied)).toBe(false)
-		expect(sessionServesOrigin(at('https://uiux.corp.example'), proxied)).toBe(true)
-		expect(sessionServesOrigin(at('https://uiux.corp.example'), loopback)).toBe(false)
+		expect(sessionServesOrigin(at('https://specdesk.corp.example'), proxied)).toBe(true)
+		expect(sessionServesOrigin(at('https://specdesk.corp.example'), loopback)).toBe(false)
 		// A cookie captured on a plain-HTTP origin authenticates nothing on the https origin.
 		expect(sessionServesOrigin(at('http://10.0.0.5:3000'), proxied)).toBe(false)
 		expect(sessionServesOrigin(at('http://10.0.0.5:3000'), lan)).toBe(true)
 	})
 
-	it('refuses symlinked or group/other-writable stores, a mismatched root and a UIUX_HOME inside the Workspace', async () => {
+	it('refuses symlinked or group/other-writable stores, a mismatched root and a SPECDESK_HOME inside the Workspace', async () => {
 		const { base, workspace, home } = await workspaceAndHome()
 		await AccessStore.open({ workspaceRoot: workspace, home, create: true })
 		const paths = accessStorePaths(home, workspace)
@@ -312,7 +312,7 @@ describe('host-local access store', () => {
 		await symlink(home, linkedHome)
 		await expect(AccessStore.open({ workspaceRoot: workspace, home: linkedHome })).rejects.toMatchObject({ code: 'access.store_unsafe' })
 
-		await expect(AccessStore.open({ workspaceRoot: workspace, home: join(workspace, '.uiux-home'), create: true })).rejects.toMatchObject({ code: 'access.home_inside_workspace' })
+		await expect(AccessStore.open({ workspaceRoot: workspace, home: join(workspace, '.specdesk-home'), create: true })).rejects.toMatchObject({ code: 'access.home_inside_workspace' })
 		await expect(AccessStore.open({ workspaceRoot: workspace, home: workspace, create: true })).rejects.toMatchObject({ code: 'access.home_inside_workspace' })
 	})
 

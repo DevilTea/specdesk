@@ -7,7 +7,7 @@
 export const WORKBENCH_LOCALES = ['en-US', 'zh-TW'] as const
 export type WorkbenchLocale = typeof WORKBENCH_LOCALES[number]
 export const DEFAULT_WORKBENCH_LOCALE: WorkbenchLocale = 'en-US'
-export const WORKBENCH_LOCALE_STORAGE_KEY = 'uiux.workbench.locale'
+export const WORKBENCH_LOCALE_STORAGE_KEY = 'specdesk.workbench.locale'
 
 export function isWorkbenchLocale(value: unknown): value is WorkbenchLocale {
 	return typeof value === 'string' && (WORKBENCH_LOCALES as readonly string[]).includes(value)

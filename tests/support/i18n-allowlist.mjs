@@ -28,7 +28,7 @@ export const GLOSSARY_NOUNS = [
 /** Other English words a zh-TW string may carry, each a name or a literal rather than prose. */
 export const ALLOWED_WORDS = [
 	// The product's own name.
-	'UIUX', 'Workbench',
+	'specdesk', 'Workbench',
 	// Keyboard keys as printed on the keys (shortcut help and announcements).
 	'Esc', 'Escape', 'Enter', 'Shift', 'Tab', 'Command', 'Control', 'Ctrl', 'Cmd', 'Alt', 'Option',
 	// The language switcher names English in English (an endonym), as every language picker does.
@@ -45,7 +45,7 @@ export const ALLOWED_WORDS = [
 
 /**
  * Whole-text patterns that are literal by construction: no letters at all; identifiers, paths, file
- * names and code (create_view, adapter.materialization_unavailable, .uiux/workspace.json,
+ * names and code (create_view, adapter.materialization_unavailable, .specdesk/workspace.json,
  * image/svg+xml, @scope/adapter; hyphen-only forms must be lowercase so "Read-only" still fails);
  * BCP 47 tags; acronyms.
  */
@@ -69,7 +69,7 @@ const LITERAL_TOKEN = new RegExp(`^(?:${LITERAL_PATTERNS.join('|')})$`, 'u')
 
 /**
  * The English words left in a piece of UI text once names, literals and content are set aside.
- * `「…」` quotes a literal value (an example key or event name) and `uiux <command>` is a CLI
+ * `「…」` quotes a literal value (an example key or event name) and `specdesk <command>` is a CLI
  * command; neither is prose. `{param}` placeholders are values supplied at runtime.
  *
  * @param {string} text
@@ -79,7 +79,7 @@ export function untranslatedWords(text) {
 	const rest = text
 		.replace(/\{[^}]*\}/g, ' ')
 		.replace(/「[^」]*」/g, ' ')
-		.replace(/\buiux [a-z][a-z-]*/g, ' ')
+		.replace(/\bspecdesk [a-z][a-z-]*/g, ' ')
 		.replace(/Authorization: Bearer/g, ' ')
 	const prose = NOUN_PHRASES.reduce((out, phrase) => out.replace(phrase, ' '), rest)
 	const words = []

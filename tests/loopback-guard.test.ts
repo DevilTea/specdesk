@@ -42,11 +42,11 @@ describe('loopback bind resolution', () => {
 		expect(resolveLoopbackBindHost({ NITRO_HOST: '127.0.0.1', HOST: 'my-mac.local' })).toEqual({ ok: true, host: '127.0.0.1' })
 	})
 
-	it('keeps a packaged server run directly loopback-only, a wildcard HOST included, and points to uiux dev', () => {
+	it('keeps a packaged server run directly loopback-only, a wildcard HOST included, and points to specdesk dev', () => {
 		for (const env of [{ HOST: '0.0.0.0' }, { NITRO_HOST: '::' }, { HOST: '192.168.1.20' }, { NITRO_HOST: '10.0.0.2', HOST: '127.0.0.1' }]) {
 			const result = resolveLoopbackBindHost(env)
 			expect(result.ok).toBe(false)
-			if (!result.ok) expect(result.message).toMatch(/listens on loopback only .* uiux dev --host <address> --origin <url>/u)
+			if (!result.ok) expect(result.message).toMatch(/listens on loopback only .* specdesk dev --host <address> --origin <url>/u)
 		}
 	})
 
@@ -131,7 +131,7 @@ describe('loopback request policy', () => {
 })
 
 describe('request gate with configured origins', () => {
-	const network = resolveNetworkConfig({ host: '0.0.0.0', origins: ['https://uiux.corp.example', 'http://10.0.0.5:3000', 'http://uiux-lan.test:8080', 'http://localhost:8443'], port: PORT })
+	const network = resolveNetworkConfig({ host: '0.0.0.0', origins: ['https://specdesk.corp.example', 'http://10.0.0.5:3000', 'http://specdesk-lan.test:8080', 'http://localhost:8443'], port: PORT })
 	if (!network.ok) throw new Error(network.message)
 	const origins = network.value.origins
 	const gate = (method: string, path: string, headers: IncomingHttpHeaders, remoteAddress = '192.168.1.20') =>
@@ -139,22 +139,22 @@ describe('request gate with configured origins', () => {
 
 	it('keeps the loopback default when no origin is configured', () => {
 		expect(evaluateRequestGate({ method: 'GET', path: '/', headers: { host: `127.0.0.1:${PORT}` }, localPort: PORT, remoteAddress: '127.0.0.1' })).toMatchObject({ ok: true, origin: { origin: `http://127.0.0.1:${PORT}`, kind: 'loopback' } })
-		expect(evaluateRequestGate({ method: 'GET', path: '/', headers: { host: `uiux.corp.example` }, localPort: PORT, remoteAddress: '127.0.0.1' })).toMatchObject({ ok: false, rejection: { status: 421 } })
+		expect(evaluateRequestGate({ method: 'GET', path: '/', headers: { host: `specdesk.corp.example` }, localPort: PORT, remoteAddress: '127.0.0.1' })).toMatchObject({ ok: false, rejection: { status: 421 } })
 	})
 
 	it('matches a configured host and port, and a port-less Host to the one default-port origin', () => {
-		expect(gate('GET', '/', { host: 'uiux.corp.example' })).toMatchObject({ ok: true, origin: { origin: 'https://uiux.corp.example', kind: 'configured', scheme: 'https', loopbackHost: false } })
-		expect(gate('GET', '/', { host: 'UIUX.corp.example:443' })).toMatchObject({ ok: true, origin: { origin: 'https://uiux.corp.example' } })
+		expect(gate('GET', '/', { host: 'specdesk.corp.example' })).toMatchObject({ ok: true, origin: { origin: 'https://specdesk.corp.example', kind: 'configured', scheme: 'https', loopbackHost: false } })
+		expect(gate('GET', '/', { host: 'SPECDESK.corp.example:443' })).toMatchObject({ ok: true, origin: { origin: 'https://specdesk.corp.example' } })
 		expect(gate('GET', '/', { host: '10.0.0.5:3000' })).toMatchObject({ ok: true, origin: { origin: 'http://10.0.0.5:3000', scheme: 'http' } })
-		expect(gate('GET', '/', { host: 'uiux-lan.test:8080' })).toMatchObject({ ok: true, origin: { origin: 'http://uiux-lan.test:8080' } })
+		expect(gate('GET', '/', { host: 'specdesk-lan.test:8080' })).toMatchObject({ ok: true, origin: { origin: 'http://specdesk-lan.test:8080' } })
 		// A port-less Host means the scheme's default port; these origins use other ports.
-		for (const host of ['10.0.0.5', 'uiux-lan.test', 'uiux.corp.example:80', 'uiux.corp.example:3000', '10.0.0.5:8080'])
+		for (const host of ['10.0.0.5', 'specdesk-lan.test', 'specdesk.corp.example:80', 'specdesk.corp.example:3000', '10.0.0.5:8080'])
 			expect(gate('GET', '/', { host }), host).toMatchObject({ ok: false, rejection: { status: 421, body: { code: 'request.host_rejected' } } })
 	})
 
 	it('still refuses a foreign Host on every path', () => {
 		for (const path of ['/', '/mcp', '/api/views', '/_nuxt/entry.js'])
-			for (const host of ['rebind.attacker.test', `attacker.test:${PORT}`, 'uiux.corp.example.attacker.test', `0.0.0.0:${PORT}`, `192.168.1.20:${PORT}`, 'user@uiux.corp.example'])
+			for (const host of ['rebind.attacker.test', `attacker.test:${PORT}`, 'specdesk.corp.example.attacker.test', `0.0.0.0:${PORT}`, `192.168.1.20:${PORT}`, 'user@specdesk.corp.example'])
 				expect(gate('GET', path, { host }), `${host} ${path}`).toMatchObject({ ok: false, rejection: { status: 421 } })
 	})
 
@@ -175,29 +175,29 @@ describe('request gate with configured origins', () => {
 		expect(evaluateRequestGate({ ...loopbackHost, remoteAddress: '' })).toMatchObject({ ok: false, rejection: { status: 421 } })
 		expect(evaluateRequestGate({ ...loopbackHost, localSocket: true })).toMatchObject({ ok: true, origin: { kind: 'loopback' } })
 		// A configured origin does not depend on the peer.
-		expect(evaluateRequestGate({ ...loopbackHost, headers: { host: 'uiux.corp.example' } })).toMatchObject({ ok: true })
+		expect(evaluateRequestGate({ ...loopbackHost, headers: { host: 'specdesk.corp.example' } })).toMatchObject({ ok: true })
 	})
 
 	it('refuses a request with more than one Host header', () => {
-		for (const rawHeaders of [['Host', 'uiux.corp.example', 'Host', 'rebind.attacker.test'], ['host', `127.0.0.1:${PORT}`, 'HOST', `127.0.0.1:${PORT}`]]) {
+		for (const rawHeaders of [['Host', 'specdesk.corp.example', 'Host', 'rebind.attacker.test'], ['host', `127.0.0.1:${PORT}`, 'HOST', `127.0.0.1:${PORT}`]]) {
 			expect(evaluateRequestGate({ method: 'GET', path: '/', headers: { host: rawHeaders[1] }, rawHeaders, localPort: PORT, remoteAddress: '127.0.0.1', origins }))
 				.toMatchObject({ ok: false, rejection: { status: 400, body: { code: 'request.host_rejected' } } })
 		}
-		expect(evaluateRequestGate({ method: 'GET', path: '/', headers: { host: 'uiux.corp.example' }, rawHeaders: ['Host', 'uiux.corp.example', 'Accept', '*/*'], localPort: PORT, remoteAddress: '192.168.1.20', origins })).toMatchObject({ ok: true })
+		expect(evaluateRequestGate({ method: 'GET', path: '/', headers: { host: 'specdesk.corp.example' }, rawHeaders: ['Host', 'specdesk.corp.example', 'Accept', '*/*'], localPort: PORT, remoteAddress: '192.168.1.20', origins })).toMatchObject({ ok: true })
 	})
 
 	it('requires a present Origin to equal the matched origin, scheme and port included, and allows a missing one', () => {
-		expect(gate('POST', '/api/views', { host: 'uiux.corp.example', origin: 'https://uiux.corp.example', ...json })).toMatchObject({ ok: true })
-		expect(gate('POST', '/api/views', { host: 'uiux.corp.example', ...json })).toMatchObject({ ok: true })
+		expect(gate('POST', '/api/views', { host: 'specdesk.corp.example', origin: 'https://specdesk.corp.example', ...json })).toMatchObject({ ok: true })
+		expect(gate('POST', '/api/views', { host: 'specdesk.corp.example', ...json })).toMatchObject({ ok: true })
 		expect(gate('POST', '/mcp', { host: '10.0.0.5:3000', ...json })).toMatchObject({ ok: true })
 		expect(gate('GET', '/mcp', { host: '10.0.0.5:3000', origin: 'http://10.0.0.5:3000' })).toMatchObject({ ok: true })
 		for (const [host, origin] of [
-			['uiux.corp.example', 'http://uiux.corp.example'],
-			['uiux.corp.example', 'https://uiux.corp.example:8443'],
+			['specdesk.corp.example', 'http://specdesk.corp.example'],
+			['specdesk.corp.example', 'https://specdesk.corp.example:8443'],
 			['10.0.0.5:3000', 'https://10.0.0.5:3000'],
-			['10.0.0.5:3000', 'http://uiux-lan.test:8080'],
-			['uiux-lan.test:8080', 'https://uiux.corp.example'],
-			['uiux.corp.example', `http://127.0.0.1:${PORT}`],
+			['10.0.0.5:3000', 'http://specdesk-lan.test:8080'],
+			['specdesk-lan.test:8080', 'https://specdesk.corp.example'],
+			['specdesk.corp.example', `http://127.0.0.1:${PORT}`],
 		]) {
 			for (const path of ['/api/views', '/mcp'])
 				expect(gate('POST', path, { host, origin, ...json }), `${host} ${origin} ${path}`).toMatchObject({ ok: false, rejection: { status: 403, body: { code: 'request.origin_rejected' } } })
@@ -205,10 +205,10 @@ describe('request gate with configured origins', () => {
 	})
 
 	it('never takes the origin or the scheme from forwarding headers', () => {
-		const forwarded = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'uiux.corp.example', 'x-forwarded-port': '443', forwarded: 'proto=https;host=uiux.corp.example' }
+		const forwarded = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'specdesk.corp.example', 'x-forwarded-port': '443', forwarded: 'proto=https;host=specdesk.corp.example' }
 		expect(gate('GET', '/', { host: 'rebind.attacker.test', ...forwarded })).toMatchObject({ ok: false, rejection: { status: 421 } })
 		expect(gate('GET', '/', { host: '10.0.0.5:3000', ...forwarded })).toMatchObject({ ok: true, origin: { origin: 'http://10.0.0.5:3000', scheme: 'http' } })
-		expect(gate('POST', '/api/views', { host: '10.0.0.5:3000', origin: 'https://uiux.corp.example', ...forwarded, ...json })).toMatchObject({ ok: false, rejection: { status: 403 } })
+		expect(gate('POST', '/api/views', { host: '10.0.0.5:3000', origin: 'https://specdesk.corp.example', ...forwarded, ...json })).toMatchObject({ ok: false, rejection: { status: 403 } })
 	})
 })
 
@@ -217,7 +217,7 @@ describe('guard handler on a Unix domain socket (the Nuxt development worker)', 
 	const servers: Server[] = []
 
 	beforeAll(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'uiux-guard-socket-'))
+		directory = await mkdtemp(join(tmpdir(), 'specdesk-guard-socket-'))
 	})
 
 	afterAll(async () => {
@@ -259,14 +259,14 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	let server: Server
 	let port: number
 	let token: string
-	const previousRoot = process.env.UIUX_WORKSPACE_ROOT
-	const previousOrigin = process.env.UIUX_SERVER_ORIGIN
+	const previousRoot = process.env.SPECDESK_WORKSPACE_ROOT
+	const previousOrigin = process.env.SPECDESK_SERVER_ORIGIN
 
 	beforeAll(async () => {
-		root = await mkdtemp(join(tmpdir(), 'uiux-loopback-guard-'))
+		root = await mkdtemp(join(tmpdir(), 'specdesk-loopback-guard-'))
 		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
-		process.env.UIUX_WORKSPACE_ROOT = root
-		process.env.UIUX_SERVER_ORIGIN = 'http://127.0.0.1:1'
+		process.env.SPECDESK_WORKSPACE_ROOT = root
+		process.env.SPECDESK_SERVER_ORIGIN = 'http://127.0.0.1:1'
 		token = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
 
 		const app = createApp()
@@ -289,10 +289,10 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	afterAll(async () => {
 		await new Promise<void>(resolve => server.close(() => resolve()))
 		await closeSelectedWorkspaceServerRuntime()
-		if (previousRoot === undefined) delete process.env.UIUX_WORKSPACE_ROOT
-		else process.env.UIUX_WORKSPACE_ROOT = previousRoot
-		if (previousOrigin === undefined) delete process.env.UIUX_SERVER_ORIGIN
-		else process.env.UIUX_SERVER_ORIGIN = previousOrigin
+		if (previousRoot === undefined) delete process.env.SPECDESK_WORKSPACE_ROOT
+		else process.env.SPECDESK_WORKSPACE_ROOT = previousRoot
+		if (previousOrigin === undefined) delete process.env.SPECDESK_SERVER_ORIGIN
+		else process.env.SPECDESK_SERVER_ORIGIN = previousOrigin
 		await rm(root, { recursive: true, force: true })
 	})
 
@@ -331,7 +331,7 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	})
 
 	it('keeps Origin-less MCP clients working', async () => {
-		const client = new Client({ name: 'uiux-loopback-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		const client = new Client({ name: 'specdesk-loopback-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		try {
 			await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }))
 			const tools = await client.listTools()

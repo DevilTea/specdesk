@@ -33,7 +33,7 @@ async function open(path: string, signedIn = true): Promise<{ context: BrowserCo
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
 	await context.addInitScript(() => {
 		localStorage.setItem('nuxt-color-mode', 'light')
-		localStorage.setItem('uiux.workbench.locale', 'en-US')
+		localStorage.setItem('specdesk.workbench.locale', 'en-US')
 	})
 	if (signedIn) await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 	const page = await context.newPage()
@@ -172,7 +172,7 @@ describe('Members and Sign-in use the Kit components (#380)', () => {
 			expect(await hasClass(submit, 'is-full-width')).toBe(true)
 			expect(await submit.getAttribute('type')).toBe('submit')
 			expect(await submit.isDisabled()).toBe(true)
-			await page.locator('input[type="password"]').fill('uiux_t_not-a-token')
+			await page.locator('input[type="password"]').fill('specdesk_t_not-a-token')
 			expect(await submit.isDisabled()).toBe(false)
 			expect(await page.locator(UNKNOWN_KIT_TAGS).count()).toBe(0)
 		}
@@ -192,7 +192,7 @@ describe('a session that has ended (Rule 01a11544-08e0)', () => {
 		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
 		await context.addInitScript(() => {
 			localStorage.setItem('nuxt-color-mode', 'light')
-			localStorage.setItem('uiux.workbench.locale', 'en-US')
+			localStorage.setItem('specdesk.workbench.locale', 'en-US')
 		})
 		await context.addCookies([{ ...own, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 		const page = await context.newPage()
@@ -223,7 +223,7 @@ describe('a session that has ended (Rule 01a11544-08e0)', () => {
 		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
 		await context.addInitScript(() => {
 			localStorage.setItem('nuxt-color-mode', 'light')
-			localStorage.setItem('uiux.workbench.locale', 'en-US')
+			localStorage.setItem('specdesk.workbench.locale', 'en-US')
 		})
 		await context.addCookies([{ ...own, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 		const page = await context.newPage()

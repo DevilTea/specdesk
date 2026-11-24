@@ -10,7 +10,7 @@ import type { MemberKind } from '../../src/application/access/principal'
 
 /**
  * The Members page key checklist's rules (Discussion #140, decision 12), pure so they can be
- * tested without the page. Keys are permission key names; the catalog is the one this UIUX
+ * tested without the page. Keys are permission key names; the catalog is the one this specdesk
  * version owns (Clause 01a11c09-a26e-73bb-9a29-eed40aae37bd).
  */
 
@@ -65,7 +65,7 @@ export function toggleKey(keys: readonly string[], key: PermissionKey, checked: 
 /**
  * Applying a preset: its keys as they are now, without its `humanOnly` keys for an Agent (Rules
  * 01a11c09-b8c6-741e-b3b7-97f4840985c5 and 01a11c74-26ef-7894-9b2c-2714f487aeb8), plus the keys
- * this UIUX version does not know that the member holds, which a preset never replaces (owner
+ * this specdesk version does not know that the member holds, which a preset never replaces (owner
  * ruling of 2026-10-11 on PR #189, Rule 01a11c09-b7ec-786f-9723-eda32404d421). `dropped` names the
  * preset's `humanOnly` keys an Agent does not get.
  */

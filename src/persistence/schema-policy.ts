@@ -2,7 +2,7 @@ import { validateWorkspaceManifest } from '../domain/workspace/schema'
 import { isRecord } from '../domain/validation'
 
 /**
- * The Workspace schema policy: the one `schemaVersion` this UIUX reads. There is no other recognized
+ * The Workspace schema policy: the one `schemaVersion` this specdesk reads. There is no other recognized
  * version and no migration (Rules 01a1144e-4fe2-7bbe-82f2-e846e43def27 and
  * 01a1144e-5079-7c4e-99a4-912094aba0d4): a Workspace at any other version, older or newer, is
  * `unsupported`.
@@ -25,10 +25,10 @@ export function defineWorkspaceSchemaPolicy(policy: WorkspaceSchemaPolicy): Work
 /**
  * The message of every refusal of a Workspace whose `schemaVersion` is not the current one (Clause
  * 01a14928-275b-74d5-ad43-c82932e39cb3): it names the version read and the current version, and
- * suggests `uiux init` in a new directory to start over.
+ * suggests `specdesk init` in a new directory to start over.
  */
 export function unsupportedSchemaVersionMessage(version: number, currentVersion: number): string {
-	return `Workspace schemaVersion ${version} is not supported: this UIUX reads only schemaVersion ${currentVersion}. To start over, run uiux init in a new directory.`
+	return `Workspace schemaVersion ${version} is not supported: this specdesk reads only schemaVersion ${currentVersion}. To start over, run specdesk init in a new directory.`
 }
 
 /**

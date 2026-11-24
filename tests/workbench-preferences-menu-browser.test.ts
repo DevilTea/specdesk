@@ -34,7 +34,7 @@ describe('Workbench preferences menu (issue #408)', () => {
 			const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
 			await context.addInitScript((chosen) => {
 				localStorage.setItem('nuxt-color-mode', 'dark')
-				localStorage.setItem('uiux.workbench.locale', chosen)
+				localStorage.setItem('specdesk.workbench.locale', chosen)
 			}, locale)
 			await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 			const page = await context.newPage()

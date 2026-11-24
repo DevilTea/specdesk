@@ -7,13 +7,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join, resolve } from 'node:path'
 
 const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-const workspaceSchemaVersion = packageJson.uiuxWorkspaceSchemaVersion
+const workspaceSchemaVersion = packageJson.specdeskWorkspaceSchemaVersion
 
 if (!Number.isInteger(workspaceSchemaVersion) || workspaceSchemaVersion < 1)
-	throw new Error('package.json uiuxWorkspaceSchemaVersion must be a positive integer.')
+	throw new Error('package.json specdeskWorkspaceSchemaVersion must be a positive integer.')
 
 function showHelp() {
-	console.log(`Usage: uiux <command>
+	console.log(`Usage: specdesk <command>
 
 Options:
   -h, --help     Show help
@@ -21,14 +21,14 @@ Options:
 
 Commands:
   init [--workspace <dir>]
-                           Initialize a Workspace in <dir>, by default in .uiux/ of the
+                           Initialize a Workspace in <dir>, by default in .specdesk/ of the
                            Git repository's top level: workspace.json,
                            access-presets.json (the built-in Access presets) and a
                            .gitignore for the runtime files. Git is required: outside a
                            Git work tree, or when git cannot be run, it refuses
                            (workspace.git_required, exit status 2) and creates nothing
   dev [--workspace <dir>] [--host <address>] [--origin <url>]...
-                           Start the unified UIUX Workbench/Nitro server for a Workspace
+                           Start the unified specdesk Workbench/Nitro server for a Workspace
                            inside a Git work tree (otherwise it refuses with
                            workspace.git_required, exit status 2). By default
                            it listens on loopback only (127.0.0.1; PORT selects the
@@ -37,21 +37,21 @@ Commands:
                            or a wildcard address (0.0.0.0, ::), which needs an origin.
                            Each --origin (repeatable) is an http:// or https:// origin
                            people use to reach the server, such as a reverse proxy's
-                           https://uiux.corp.example or http://10.0.0.5:3000 on a LAN;
-                           an http origin sends credentials in clear text. UIUX serves
+                           https://specdesk.corp.example or http://10.0.0.5:3000 on a LAN;
+                           an http origin sends credentials in clear text. specdesk serves
                            plain HTTP; a TLS-terminating proxy serves https origins.
                            Every /api and /mcp request needs a credential; the first
                            start of a Workspace creates its Owner and prints a
                            one-time sign-in link on each URL
 
 Workspace selection: --workspace <dir> names the Workspace root, or a directory whose
-.uiux/ holds one. Without it, a command uses the .uiux/ of the nearest directory, from
+.specdesk/ holds one. Without it, a command uses the .specdesk/ of the nearest directory, from
 the current one upward to your home directory (outside it, only the current directory),
-that has a .uiux/workspace.json. A Workspace at another schemaVersion than this UIUX
-reads is refused. A .uiux/ that another user owns or others can
+that has a .specdesk/workspace.json. A Workspace at another schemaVersion than this specdesk
+reads is refused. A .specdesk/ that another user owns or others can
 write, or in a directory others can write, is refused.
 
-Access (each takes [--workspace <dir>]; rosters live in $UIUX_HOME, default ~/.uiux):
+Access (each takes [--workspace <dir>]; rosters live in $SPECDESK_HOME, default ~/.specdesk):
   member add <nick> (--preset <name> | --keys <k,...> | --all-keys) [--kind human|agent]
   member set <nick> [--preset <name>] [--grant <k,...>] [--revoke <k,...>] [--nickname <new>]
   member list [--keys] | member remove <nick>
@@ -66,11 +66,11 @@ Access (each takes [--workspace <dir>]; rosters live in $UIUX_HOME, default ~/.u
   access copy --from <old-dir> [--replace]
                            Copy members and tokens from another Workspace path, once,
                            such as after moving a Workspace or for a worktree; run it
-                           before the first uiux dev there. --replace discards the
+                           before the first specdesk dev there. --replace discards the
                            target's roster`)
 }
 
-// `uiux dev` takes its bind address only from --host. For compatibility, a loopback HOST or
+// `specdesk dev` takes its bind address only from --host. For compatibility, a loopback HOST or
 // NITRO_HOST still selects the loopback address when --host is absent; any other value is refused.
 // The server it spawns gets the bind address and the origins through an internal handoff, never
 // through HOST/NITRO_HOST, so a packaged server run directly stays loopback-only
@@ -85,7 +85,7 @@ function loopbackHostFromEnv(env) {
 		if (!LOOPBACK_ENV_HOSTS.has(raw.trim().toLowerCase())) {
 			return {
 				ok: false,
-				message: `Refusing to listen on ${variable}=${raw}. uiux dev takes its bind address from --host only: a loopback address, or a wildcard address (0.0.0.0, ::) together with --origin <url>.`,
+				message: `Refusing to listen on ${variable}=${raw}. specdesk dev takes its bind address from --host only: a loopback address, or a wildcard address (0.0.0.0, ::) together with --origin <url>.`,
 			}
 		}
 		selected ??= raw.trim()
@@ -137,7 +137,7 @@ async function withBundled(entry, use) {
 		write: false,
 		logLevel: 'silent',
 	})
-	const directory = await mkdtemp(join(tmpdir(), 'uiux-cli-'))
+	const directory = await mkdtemp(join(tmpdir(), 'specdesk-cli-'))
 	try {
 		const modulePath = join(directory, 'command.mjs')
 		await writeFile(modulePath, build.outputFiles[0].contents)
@@ -161,7 +161,7 @@ async function runDev(options) {
 	// before any lock or server hold).
 	const selection = await withBundled('src/cli/workspace-selection.ts', module => module.selectCliWorkspace(options.workspace, process.cwd()))
 	if (!selection.ok) {
-		console.error(`uiux: ${selection.message}`)
+		console.error(`specdesk: ${selection.message}`)
 		process.exitCode = 2
 		return
 	}
@@ -173,14 +173,14 @@ async function runDev(options) {
 		return check.ok ? check : { ...check, message: module.gitRequiredMessage(check.message) }
 	})
 	if (!git.ok) {
-		console.error(`uiux: ${git.message}`)
+		console.error(`specdesk: ${git.message}`)
 		process.exitCode = 2
 		return
 	}
 
-	// UIUX serves plain HTTP only; an https origin is served by a TLS-terminating front end.
+	// specdesk serves plain HTTP only; an https origin is served by a TLS-terminating front end.
 	if (process.env.NITRO_SSL_CERT || process.env.NITRO_SSL_KEY) {
-		console.error('uiux: NITRO_SSL_CERT and NITRO_SSL_KEY are not supported: UIUX serves plain HTTP only. Serve an https origin through a TLS-terminating front end and list it with --origin https://<host>.')
+		console.error('specdesk: NITRO_SSL_CERT and NITRO_SSL_KEY are not supported: specdesk serves plain HTTP only. Serve an https origin through a TLS-terminating front end and list it with --origin https://<host>.')
 		process.exitCode = 2
 		return
 	}
@@ -188,7 +188,7 @@ async function runDev(options) {
 	if (host === undefined) {
 		const fromEnv = loopbackHostFromEnv(process.env)
 		if (!fromEnv.ok) {
-			console.error(`uiux: ${fromEnv.message}`)
+			console.error(`specdesk: ${fromEnv.message}`)
 			process.exitCode = 2
 			return
 		}
@@ -200,7 +200,7 @@ async function runDev(options) {
 		return { resolved, handoff: module.encodeDevHandoff({ host, origins: options.origins }), variable: module.DEV_HANDOFF_VARIABLE }
 	})
 	if (!network.resolved.ok) {
-		console.error(`uiux: ${network.resolved.message}`)
+		console.error(`specdesk: ${network.resolved.message}`)
 		process.exitCode = 2
 		return
 	}
@@ -209,8 +209,8 @@ async function runDev(options) {
 	const serverEntry = resolve(packageRoot, '.output/server/index.mjs')
 	const env = {
 		...process.env,
-		UIUX_WORKSPACE_ROOT: workspaceRoot,
-		UIUX_PACKAGE_ROOT: packageRoot,
+		SPECDESK_WORKSPACE_ROOT: workspaceRoot,
+		SPECDESK_PACKAGE_ROOT: packageRoot,
 		[network.variable]: network.handoff,
 	}
 	// The server takes its bind address from the handoff only.
@@ -219,7 +219,7 @@ async function runDev(options) {
 	delete env.NITRO_UNIX_SOCKET
 	const { bindHost, origins } = network.resolved.value
 	const reach = origins.length === 0 ? 'loopback only' : `loopback and ${origins.length} configured origin${origins.length === 1 ? '' : 's'}`
-	console.log(`uiux: serving Workspace ${workspaceRoot} on ${bindHost} (${reach}).`)
+	console.log(`specdesk: serving Workspace ${workspaceRoot} on ${bindHost} (${reach}).`)
 	const child = spawn(process.execPath, [serverEntry], { stdio: 'inherit', env })
 	const forwardSignal = signal => {
 		if (child.exitCode === null && child.signalCode === null) child.kill(signal)
@@ -235,7 +235,7 @@ async function runDev(options) {
 	process.removeListener('SIGINT', forwardSigint)
 	process.removeListener('SIGTERM', forwardSigterm)
 	if (result.error) {
-		console.error(`uiux: failed to start server: ${result.error.message}`)
+		console.error(`specdesk: failed to start server: ${result.error.message}`)
 		process.exitCode = 1
 	} else if (result.signal) {
 		process.exitCode = result.signal === 'SIGINT' || result.signal === 'SIGTERM' ? 0 : 1
@@ -249,11 +249,11 @@ const [command, ...extraArgs] = process.argv.slice(2)
 if (extraArgs.length === 0 && (command === undefined || command === '--help' || command === '-h')) {
 	showHelp()
 } else if (extraArgs.length === 0 && (command === '--version' || command === '-v')) {
-	console.log(`uiux ${packageJson.version}`)
+	console.log(`specdesk ${packageJson.version}`)
 } else if (command === 'init') {
 	const options = parseOptionalWorkspaceArgument(extraArgs)
 	if (!options) {
-		console.error('uiux: init accepts only --workspace <dir>.')
+		console.error('specdesk: init accepts only --workspace <dir>.')
 		process.exitCode = 2
 	} else {
 		await runInit(options.workspace)
@@ -261,7 +261,7 @@ if (extraArgs.length === 0 && (command === undefined || command === '--help' || 
 } else if (command === 'dev') {
 	const options = parseDevArguments(extraArgs)
 	if (!options) {
-		console.error('uiux: dev accepts --workspace <dir>, --host <address> and repeated --origin <url>.')
+		console.error('specdesk: dev accepts --workspace <dir>, --host <address> and repeated --origin <url>.')
 		process.exitCode = 2
 	} else {
 		await runDev(options)
@@ -271,11 +271,11 @@ if (extraArgs.length === 0 && (command === undefined || command === '--help' || 
 		await runAccess([command, ...extraArgs])
 	}
 	catch (error) {
-		console.error(`uiux: ${command} failed: ` + (error instanceof Error ? error.message : String(error)))
+		console.error(`specdesk: ${command} failed: ` + (error instanceof Error ? error.message : String(error)))
 		process.exitCode = 1
 	}
 } else {
-	console.error(`uiux: unknown command or option: ${[command, ...extraArgs].filter(Boolean).join(' ')}`)
+	console.error(`specdesk: unknown command or option: ${[command, ...extraArgs].filter(Boolean).join(' ')}`)
 	showHelp()
 	process.exitCode = 2
 }

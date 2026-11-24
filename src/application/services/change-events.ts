@@ -49,7 +49,7 @@ export function createChangeEventBus(options: Readonly<{ serverInstanceId?: stri
 		publish(event) {
 			for (const listener of [...listeners]) {
 				try { listener(event) }
-				catch (error) { diagnostics.error(`uiux: a change-event listener failed: ${error instanceof Error ? error.message : String(error)}`) }
+				catch (error) { diagnostics.error(`specdesk: a change-event listener failed: ${error instanceof Error ? error.message : String(error)}`) }
 			}
 		},
 		subscribe(listener) {

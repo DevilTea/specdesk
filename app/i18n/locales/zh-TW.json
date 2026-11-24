@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "UIUX Workbench"
+    "title": "specdesk Workbench"
   },
   "common": {
     "cancel": "取消",
@@ -51,14 +51,14 @@
     "traditionalChinese": "繁體中文"
   },
   "server": {
-    "unreachable": "無法連線到 UIUX 伺服器。",
-    "unreachableHint": "請確認 uiux dev 仍在執行。尚未儲存的編輯會保留在此頁。",
+    "unreachable": "無法連線到 specdesk 伺服器。",
+    "unreachableHint": "請確認 specdesk dev 仍在執行。尚未儲存的編輯會保留在此頁。",
     "reconnecting": "正在重新連線…"
   },
   "authoring": {
     "access": {
       "device": "編輯需要至少 1280px 寬的視窗。",
-      "unsupported": "此版本的 UIUX 不支援這個 Workspace 的格式，因此無法編輯。"
+      "unsupported": "此版本的 specdesk 不支援這個 Workspace 的格式，因此無法編輯。"
     }
   },
   "overview": {
@@ -91,8 +91,8 @@
   },
   "access": {
     "login": {
-      "title": "登入 UIUX",
-      "description": "開啟 uiux dev 或 Owner 提供的登入連結，或貼上成員 Token。",
+      "title": "登入 specdesk",
+      "description": "開啟 specdesk dev 或 Owner 提供的登入連結，或貼上成員 Token。",
       "signingIn": "正在登入…",
       "tokenLabel": "成員 Token",
       "tokenHelp": "登入後 Token 仍然有效。請只貼到這個 Workbench。",
@@ -203,7 +203,7 @@
         "error": "無法讀取這台主機的成員名單。"
       },
       "unknownKeys": "未知的權限鍵",
-      "unknownKeysHelp": "持有這個版本的 UIUX 不認得的 {keys}，因此不會標示任何成員。",
+      "unknownKeysHelp": "持有這個版本的 specdesk 不認得的 {keys}，因此不會標示任何成員。",
       "actionsLabel": "{name} 的操作",
       "edit": "編輯",
       "moveUp": "上移",
@@ -252,7 +252,7 @@
       "expires30": "30 天後",
       "expiresNever": "永不",
       "revealTitle": "請立即複製此 Token",
-      "revealDescription": "它只會顯示一次。請存放在 UIUX_MCP_TOKEN 等環境變數中，切勿提交到版本庫。",
+      "revealDescription": "它只會顯示一次。請存放在 SPECDESK_MCP_TOKEN 等環境變數中，切勿提交到版本庫。",
       "mcpHint": "在 MCP 用戶端設定中，傳送標頭 Authorization: Bearer 加上這個 Token。",
       "copy": "複製",
       "copied": "已複製。",
@@ -309,7 +309,7 @@
       "humanOnly": "僅限人員",
       "humanOnlyAgent": "Agent 不能持有這個權限鍵。",
       "missing": "還需要 {keys}",
-      "unknownTitle": "這個版本的 UIUX 不認得的權限鍵",
+      "unknownTitle": "這個版本的 specdesk 不認得的權限鍵",
       "unknownHelp": "它們會原樣保留，但不授予任何權限。從預設集開始時也會保留。",
       "unknownHelpPreset": "它們會原樣保留。預設集持有這類權限鍵時，不會標示任何成員。",
       "gap": "{key} 需要 {keys}。",
@@ -393,7 +393,7 @@
       "nickname_taken": "這個暱稱已在此 Workspace 中使用。",
       "session_not_found": "這個工作階段不存在或已結束。",
       "token_not_found": "這個 Token 不存在或已撤銷。",
-      "unknown_key": "這個版本的 UIUX 沒有這個權限鍵。",
+      "unknown_key": "這個版本的 specdesk 沒有這個權限鍵。",
       "preset_duplicate": "兩個存取預設集的權限鍵會完全相同，每個預設集都需要不同的權限鍵組合。",
       "preset_name_taken": "已有另一個存取預設集使用這個名稱。",
       "preset_name_invalid": "預設集名稱需為 1 到 40 個字元，不能含控制字元或不可見的格式字元，且不能與「自訂」標籤同名。",
@@ -402,7 +402,7 @@
       "presets_missing": "這個 Workspace 沒有存取預設集檔案，因此所有成員都標示為「自訂」。儲存預設集即會建立此檔案。",
       "roster_missing": "這個 Workspace 還沒有成員名單。",
       "store_invalid": "成員名單檔案已損壞。",
-      "admin_origin_rejected": "成員、Token、登入連結與工作階段只能在伺服器主機的本機迴路網址或 HTTPS 網址上管理，不會透過網路上未加密的 HTTP 進行。請改用上述網址，或在主機上使用 uiux member、uiux token、uiux invite 與 uiux session 指令。"
+      "admin_origin_rejected": "成員、Token、登入連結與工作階段只能在伺服器主機的本機迴路網址或 HTTPS 網址上管理，不會透過網路上未加密的 HTTP 進行。請改用上述網址，或在主機上使用 specdesk member、specdesk token、specdesk invite 與 specdesk session 指令。"
     },
     "auth": {
       "invalid_credential": "此連結或 Token 對這個 Workspace 無效。",
@@ -462,7 +462,7 @@
       "invalid_schema_version": "Workspace 格式版本無效。",
       "invalid_theme_entry": "每個主題都必須是物件。",
       "manifest_missing": "Workspace 設定檔不存在或無法讀取。",
-      "schema_unsupported": "此版本的 UIUX 不支援這個 Workspace 的格式。"
+      "schema_unsupported": "此版本的 specdesk 不支援這個 Workspace 的格式。"
     },
     "events": {
       "stream_limit": "這個瀏覽器的即時更新連線數已達上限。此分頁改為定期檢查變更。"

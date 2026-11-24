@@ -1,7 +1,7 @@
 import { readonly, shallowRef } from 'vue'
 
 /**
- * Whether the UIUX server answers (brief h, "Server unreachable"). The access plugin reports
+ * Whether the specdesk server answers (brief h, "Server unreachable"). The access plugin reports
  * every request that got no HTTP response at all (the server stopped, the port closed, the
  * network went away) and every response that did arrive. While unreachable, `GET /api/health`
  * (public, no credential) is polled with a backoff; the first answer marks the server reachable

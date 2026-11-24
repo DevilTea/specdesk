@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createLeaseManager } from '../src/application/access/leases'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
 import { isFullUuid } from '../src/domain/validation'
-import { createUiuxMcpHttpHandler, principalAuthInfo } from '../src/mcp/server'
+import { createSpecdeskMcpHttpHandler, principalAuthInfo } from '../src/mcp/server'
 import { FileNativePersistence, PersistenceError, isPersistenceBusyError, persistenceBusyResult } from '../src/persistence'
 import { BOOT_STALENESS_TOLERANCE_MS, currentBootId, currentBootTimeMs, resetBootIdForTests } from '../src/persistence/boot-staleness'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
@@ -30,7 +30,7 @@ afterEach(async () => {
 })
 
 async function seedWorkspace(schemaVersion: number): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), 'uiux-busy-'))
+	const root = await mkdtemp(join(tmpdir(), 'specdesk-busy-'))
 	roots.push(root)
 	// 原本另外放一個 View 和一個 Asset 當讀取對象；它們隨後續階段的程式碼移出版控（D188），改讀 Workspace manifest。
 	await writeCurrentWorkspace(root)
@@ -264,7 +264,7 @@ describe('persistence lock file (issue #321)', () => {
 })
 
 describe('persistence.busy transport mapping', () => {
-	const busy = () => new PersistenceError('persistence.lock_busy', 'Timed out waiting for another UIUX persistence operation to finish.')
+	const busy = () => new PersistenceError('persistence.lock_busy', 'Timed out waiting for another specdesk persistence operation to finish.')
 
 	it('recognizes the lock timeout directly and through h3 error wrapping, and nothing else', () => {
 		expect(isPersistenceBusyError(busy())).toBe(true)
@@ -284,30 +284,30 @@ describe('persistence.busy transport mapping', () => {
 			.get('/other', defineEventHandler(() => { throw new Error('boom') }))
 		app.use(router)
 		const handler = toWebHandler(app)
-		const response = await handler(new Request('http://uiux.test/busy'))
+		const response = await handler(new Request('http://specdesk.test/busy'))
 		expect(response.status).toBe(503)
 		expect(response.headers.get('retry-after')).toBe('1')
 		expect(response.headers.get('cache-control')).toBe('no-store')
 		const body = await response.json()
 		expect(body).toEqual(persistenceBusyResult())
 		expect(body).toMatchObject({ status: 'unavailable', code: 'persistence.busy', retryable: true, diagnostics: [{ code: 'persistence.busy', path: '/' }] })
-		const other = await handler(new Request('http://uiux.test/other'))
+		const other = await handler(new Request('http://specdesk.test/other'))
 		expect(other.status).toBe(500)
 	})
 
 	it('answers MCP resource reads with a coded JSON-RPC error', async () => {
 		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
 		const app = createWorkspaceApplicationSession(open(root, 150))
-		const handler = createUiuxMcpHttpHandler(app, { leases: createLeaseManager() })
-		const client = new Client({ name: 'uiux-busy-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
-		const transport = new StreamableHTTPClientTransport(new URL('http://uiux.test/mcp'), {
+		const handler = createSpecdeskMcpHttpHandler(app, { leases: createLeaseManager() })
+		const client = new Client({ name: 'specdesk-busy-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		const transport = new StreamableHTTPClientTransport(new URL('http://specdesk.test/mcp'), {
 			fetch: async (input, init) => handler.fetch(new Request(input, init), { authInfo: principalAuthInfo(AGENT_EDITOR) }),
 		})
 		await client.connect(transport)
 		const elsewhere = await holdLockElsewhere(root)
 		try {
 			// 會讀寫儲存的 Tool 隨後續階段的程式碼移出版控（D188），只剩 Resource 讀取會碰到 persistence.busy。
-			await expect(client.readResource({ uri: 'uiux://workspace' })).rejects.toMatchObject({ code: -32603, data: { code: 'persistence.busy' } })
+			await expect(client.readResource({ uri: 'specdesk://workspace' })).rejects.toMatchObject({ code: -32603, data: { code: 'persistence.busy' } })
 		}
 		finally {
 			await elsewhere.release()

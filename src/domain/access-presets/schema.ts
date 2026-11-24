@@ -25,7 +25,7 @@ import { jsonPointer, rejectUnknownKeys, Validator, type Diagnostic, type Valida
  *   (`access.preset_name_taken`), every requirement of each key present (`access.key_requires`)
  *   and, for a file on disk, no key outside the catalog (`access.unknown_key`).
  *
- * A key unknown to this UIUX version (one a newer version wrote) is kept on every write and ignored
+ * A key unknown to this specdesk version (one a newer version wrote) is kept on every write and ignored
  * by the requirement check; a preset holding one labels nobody (Rule 01a11c09-ca9b-7c86-9277-22b0397bee03).
  */
 
@@ -46,7 +46,7 @@ const PRESET_ID_MAX_LENGTH = 64
 export type AccessPreset = { id: string; name: string; keys: string[] }
 export type AccessPresetsFile = { presets: AccessPreset[] }
 
-/** The content of a new presets file (`uiux init`): the built-in presets (Clause 01a11c09-a930-7e31-bb0a-9e2bee79490c). */
+/** The content of a new presets file (`specdesk init`): the built-in presets (Clause 01a11c09-a930-7e31-bb0a-9e2bee79490c). */
 export function builtInAccessPresetsFile(): AccessPresetsFile {
 	return { presets: BUILT_IN_ACCESS_PRESETS.map(preset => ({ id: preset.id, name: preset.name, keys: [...preset.keys] })) }
 }
@@ -178,7 +178,7 @@ export function accessPresetsRuleDiagnostics(presets: readonly AccessPreset[], o
 		if (options.unknownKeys === 'report') {
 			const unknown = preset.keys.filter(key => !isCatalogKey(key))
 			if (unknown.length > 0)
-				diagnostics.push({ code: 'access.unknown_key', path: `${path}/keys`, message: `Preset ${quote(preset.name)} holds ${keyList(unknown)}, ${unknown.length > 1 ? 'which are not permission keys' : 'which is not a permission key'} of this UIUX version; it labels no member.` })
+				diagnostics.push({ code: 'access.unknown_key', path: `${path}/keys`, message: `Preset ${quote(preset.name)} holds ${keyList(unknown)}, ${unknown.length > 1 ? 'which are not permission keys' : 'which is not a permission key'} of this specdesk version; it labels no member.` })
 		}
 	})
 	return diagnostics

@@ -27,8 +27,8 @@ import { validateResourceRevision } from '../dto/revisions'
  * keep the rules of Clause 01a11c09-a57d-7d3d-a46f-1e9512200f74: a write that would make two
  * presets equal (`access.preset_duplicate`, Rule 01a11c09-c7ff-72bb-8afe-2a7d1dc1024d), give two
  * presets one name ignoring case (`access.preset_name_taken`) or leave a requirement of a key out
- * (`access.key_requires`) is refused, and nothing is written. A key unknown to this UIUX version is
- * kept on a preset whose `id` already holds it in the current file, as a newer UIUX wrote it, and
+ * (`access.key_requires`) is refused, and nothing is written. A key unknown to this specdesk version is
+ * kept on a preset whose `id` already holds it in the current file, as a newer specdesk wrote it, and
  * refused with `access.unknown_key` otherwise, also when another preset holds it (#140 owner ruling 1
  * of 2026-10-11: a key newly supplied over HTTP must be in the catalog). Editing presets never changes a member's keys (Rule
  * 01a11c09-ca2d-7b0e-b428-e2d66f5252dd): it writes only this file.
@@ -116,7 +116,7 @@ export function accessPresetsWriteDiagnostics(next: unknown, current: unknown): 
 		const held = stored.get(preset.id)
 		const added = preset.keys.filter(key => !isCatalogKey(key) && !held?.has(key))
 		if (added.length > 0)
-			unknown.push({ code: 'access.unknown_key', path: jsonPointer('/presets', index), message: `${added.map(key => `\`${key}\``).join(', ')} ${added.length > 1 ? 'are not permission keys' : 'is not a permission key'} of this UIUX version, so preset ${JSON.stringify(preset.name)} cannot be given ${added.length > 1 ? 'them' : 'it'}.` })
+			unknown.push({ code: 'access.unknown_key', path: jsonPointer('/presets', index), message: `${added.map(key => `\`${key}\``).join(', ')} ${added.length > 1 ? 'are not permission keys' : 'is not a permission key'} of this specdesk version, so preset ${JSON.stringify(preset.name)} cannot be given ${added.length > 1 ? 'them' : 'it'}.` })
 	})
 	return [...rules, ...unknown]
 }
@@ -148,7 +148,7 @@ export function createAccessPresetsAuthoringService(persistence: FileNativePersi
 		try {
 			const workspace = await persistence.workspace.readInspected()
 			if (workspace.inspection.state !== 'current')
-				return blocked('workspace.schema_unsupported', workspaceRefusalMessage(workspace.inspection, 'This UIUX build cannot change the Access presets of this Workspace.'), workspace.diagnostics)
+				return blocked('workspace.schema_unsupported', workspaceRefusalMessage(workspace.inspection, 'This specdesk build cannot change the Access presets of this Workspace.'), workspace.diagnostics)
 
 			const current = await persistence.accessPresets.readInspected()
 			if (!current && !creating) return { status: 'not_found', key: KEY }

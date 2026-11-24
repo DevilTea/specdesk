@@ -15,7 +15,7 @@ export type RequestClass = 'public' | 'well-known' | 'mcp' | 'api'
 
 declare module 'h3' {
 	interface H3EventContext {
-		uiuxPrincipal?: Principal
+		specdeskPrincipal?: Principal
 	}
 }
 
@@ -35,7 +35,7 @@ export function classifyRequest(method: string, path: string): RequestClass {
 	return 'public'
 }
 
-export const WWW_AUTHENTICATE = 'Bearer realm="uiux"'
+export const WWW_AUTHENTICATE = 'Bearer realm="specdesk"'
 
 function json(event: H3Event, status: number, body: unknown) {
 	setResponseStatus(event, status)
@@ -70,11 +70,11 @@ export function clearedCookie(name: string, secure = false): string {
 
 /**
  * `Secure` follows the configured scheme of the origin the request's `Host` matched (Clause
- * 01a11485-f916-7e0c-b6c3-19c0c0b199d2), never the socket or a forwarding header: UIUX serves
+ * 01a11485-f916-7e0c-b6c3-19c0c0b199d2), never the socket or a forwarding header: specdesk serves
  * plain HTTP, and an `https` origin is served by a TLS-terminating front end.
  */
 export function secureCookieFor(event: H3Event): boolean {
-	return event.context.uiuxOrigin?.scheme === 'https'
+	return event.context.specdeskOrigin?.scheme === 'https'
 }
 
 function headerValue(event: H3Event, name: string): string | undefined {
@@ -92,7 +92,7 @@ export function createAccessGuardHandler(resolveAccess: () => Promise<AccessServ
 		const kind = classifyRequest(event.method, event.path)
 		if (kind === 'public') return undefined
 		if (kind === 'well-known') {
-			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'UIUX advertises no OAuth or other well-known metadata. /mcp takes a static bearer token created with uiux token create.' })
+			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /mcp takes a static bearer token created with specdesk token create.' })
 		}
 		const access = await resolveAccess()
 		const result = await access.authenticate({
@@ -101,10 +101,10 @@ export function createAccessGuardHandler(resolveAccess: () => Promise<AccessServ
 			cookieHeader: kind === 'mcp' ? undefined : headerValue(event, 'cookie'),
 			remoteAddress: event.node.req.socket?.remoteAddress,
 			userAgent: headerValue(event, 'user-agent'),
-			...(event.context.uiuxOrigin ? { origin: event.context.uiuxOrigin } : {}),
+			...(event.context.specdeskOrigin ? { origin: event.context.specdeskOrigin } : {}),
 		})
 		if (!result.ok) return sendAuthFailure(event, result, { mcp: kind === 'mcp', cookieName: access.cookieName })
-		event.context.uiuxPrincipal = result.principal
+		event.context.specdeskPrincipal = result.principal
 		return undefined
 	})
 }
@@ -117,7 +117,7 @@ export class MissingPrincipalError extends Error {
 }
 
 export function requestPrincipal(event: H3Event): Principal {
-	const principal = event.context.uiuxPrincipal
+	const principal = event.context.specdeskPrincipal
 	if (!principal) throw new MissingPrincipalError()
 	return principal
 }

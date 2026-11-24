@@ -9,7 +9,7 @@ import { DEFAULT_WORKBENCH_LOCALE } from '../utils/workbench-locale'
  * so existence is checked against en-US; `te` is true only for a message, never for a key prefix.
  */
 export default defineNuxtPlugin({
-	name: 'uiux:diagnostic-copy',
+	name: 'specdesk:diagnostic-copy',
 	dependsOn: ['i18n:plugin'],
 	setup(nuxtApp) {
 		const i18n = nuxtApp.$i18n

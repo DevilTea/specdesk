@@ -145,7 +145,7 @@ export class AccessService {
 		this.rosterSignature = signature
 		for (const listener of [...this.changeListeners]) {
 			try { listener(change) }
-			catch (error) { diagnostics.error(`uiux: an access change listener failed: ${error instanceof Error ? error.message : String(error)}`) }
+			catch (error) { diagnostics.error(`specdesk: an access change listener failed: ${error instanceof Error ? error.message : String(error)}`) }
 		}
 	}
 
@@ -244,9 +244,9 @@ export class AccessService {
 		const parsed = parseCredential(presented)
 		const foreign = parsed && parsed.hint !== this.hint && !this.isKnownId(parsed.id)
 		const message = foreign
-			? `This credential belongs to roster ${parsed.hint}; this server serves roster ${this.hint}. Create a ${surface === 'mcp' ? 'token' : 'credential'} for this Workspace, or run uiux access copy.`
+			? `This credential belongs to roster ${parsed.hint}; this server serves roster ${this.hint}. Create a ${surface === 'mcp' ? 'token' : 'credential'} for this Workspace, or run specdesk access copy.`
 			: surface === 'mcp'
-				? `The bearer token is malformed, unknown, expired or revoked. Create a token with \`uiux token create --workspace ${this.workspaceRoot} --member <agent>\` and send it as \`Authorization: Bearer <token>\`.`
+				? `The bearer token is malformed, unknown, expired or revoked. Create a token with \`specdesk token create --workspace ${this.workspaceRoot} --member <agent>\` and send it as \`Authorization: Bearer <token>\`.`
 				: 'The credential is malformed, unknown, expired or revoked. Sign in again.'
 		return { ok: false, status: 401, code: 'auth.invalid_credential', message, ...(clearCookie ? { clearCookie } : {}) }
 	}
@@ -262,8 +262,8 @@ export class AccessService {
 			status: 401,
 			code: 'auth.required',
 			message: surface === 'mcp'
-				? `/mcp requires a bearer token. Create a token with \`uiux token create --workspace ${this.workspaceRoot} --member <agent>\` and send it as \`Authorization: Bearer <token>\`.`
-				: 'Sign in to the UIUX Workbench, or send Authorization: Bearer <token>.',
+				? `/mcp requires a bearer token. Create a token with \`specdesk token create --workspace ${this.workspaceRoot} --member <agent>\` and send it as \`Authorization: Bearer <token>\`.`
+				: 'Sign in to the specdesk Workbench, or send Authorization: Bearer <token>.',
 		}
 	}
 
@@ -345,7 +345,7 @@ export class AccessService {
 		const tokens = new Map(this.tokenUsage)
 		const sessions = new Map(this.sessionUsage)
 		this.flushing = this.store.update(file => ({ file: applyUsage(file, { tokens, sessions }), result: undefined }))
-			.catch((error: unknown) => { diagnostics.warn(`uiux: could not record credential usage: ${error instanceof Error ? error.message : String(error)}`) })
+			.catch((error: unknown) => { diagnostics.warn(`specdesk: could not record credential usage: ${error instanceof Error ? error.message : String(error)}`) })
 			.finally(() => { this.flushing = undefined })
 		return this.flushing
 	}
@@ -417,17 +417,17 @@ export class AccessService {
 		if (!outcome.created) return undefined
 		const root = this.workspaceRoot
 		return [
-			`UIUX access: created member "${outcome.nickname}" with every permission key for ${root} (roster ${this.hint}, first run).`,
+			`specdesk access: created member "${outcome.nickname}" with every permission key for ${root} (roster ${this.hint}, first run).`,
 			// One single-use invite, offered on the loopback URL and on each configured origin (Rule 01a12515-9c61-7916-a0d0-4bcf2537dfc9).
 			origins.length > 1
 				? '  Sign in on any one of these (one single-use invite, expires in 24 h):'
 				: '  Sign in (single use, expires in 24 h):',
 			...origins.map(origin => `    ${origin}/login#${outcome.invite}`),
 			'/mcp requires a token. For an agent:',
-			`  uiux member add claude --workspace ${root} --kind agent ${agentAccessOption(await this.presets())}`,
-			`  uiux token create --workspace ${root} --member claude`,
+			`  specdesk member add claude --workspace ${root} --kind agent ${agentAccessOption(await this.presets())}`,
+			`  specdesk token create --workspace ${root} --member claude`,
 			'Moved, renamed, or a git worktree? Reuse the old roster instead:',
-			`  uiux access copy --from <old-dir> --workspace ${root} --replace`,
+			`  specdesk access copy --from <old-dir> --workspace ${root} --replace`,
 		]
 	}
 

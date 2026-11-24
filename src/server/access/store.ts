@@ -20,7 +20,7 @@ import {
 
 /**
  * Host-local access store, one roster per Workspace (accepted identity decision 2, owner's Q1):
- * `$UIUX_HOME/workspaces/<sha256(realpath)>/access.json`. `UIUX_HOME` defaults to `~/.uiux`.
+ * `$SPECDESK_HOME/workspaces/<sha256(realpath)>/access.json`. `SPECDESK_HOME` defaults to `~/.specdesk`.
  * Directories are 0700 and the file 0600; symlinked or group/other-writable paths are refused.
  * Writes are atomic (temporary file, fsync, rename) under `<wsid>/.access.lock`, and readers
  * re-read the file when its size, mtime or inode changes.
@@ -32,15 +32,15 @@ import {
 export const ACCESS_FILE_NAME = 'access.json'
 export const ACCESS_LOCK_NAME = '.access.lock'
 /** Where a refused roster's message points for recovery (README, "Recovering a roster"). */
-const RECOVERY_HINT = 'See "Recovering a roster" in the UIUX README.'
+const RECOVERY_HINT = 'See "Recovering a roster" in the specdesk README.'
 /** A temporary file of `writeAtomically` for the roster. */
 const ROSTER_TEMPORARY = /^access\.json\.[0-9a-f]{12}\.tmp$/u
 const RELOAD_INTERVAL_MS = 1000
 const LOCK_WAIT_MS = 5000
 
-export function resolveUiuxHome(env: Readonly<Record<string, string | undefined>> = process.env): string {
-	const configured = env.UIUX_HOME?.trim()
-	return resolve(configured ? configured : join(homedir(), '.uiux'))
+export function resolveSpecdeskHome(env: Readonly<Record<string, string | undefined>> = process.env): string {
+	const configured = env.SPECDESK_HOME?.trim()
+	return resolve(configured ? configured : join(homedir(), '.specdesk'))
 }
 
 /** The Workspace root's real path: a symlink and its target share one roster. */
@@ -86,7 +86,7 @@ export function isSameOrInside(parent: string, candidate: string): boolean {
 /** Collision guard: the store must never live inside the Workspace, or it would travel with copies. */
 export function assertHomeOutsideWorkspace(home: string, realRoot: string): void {
 	if (isSameOrInside(realRoot, realFuturePath(home)))
-		throw new AccessError('access.home_inside_workspace', `UIUX_HOME (${home}) resolves inside the Workspace ${realRoot}; the access store would travel with copies of the Workspace. Set UIUX_HOME to a directory outside it.`)
+		throw new AccessError('access.home_inside_workspace', `SPECDESK_HOME (${home}) resolves inside the Workspace ${realRoot}; the access store would travel with copies of the Workspace. Set SPECDESK_HOME to a directory outside it.`)
 }
 
 function isNotFound(error: unknown): boolean {
@@ -114,7 +114,7 @@ async function ensureSafeDirectory(path: string, create: boolean): Promise<boole
 			await chmod(path, 0o700)
 		}
 		catch (error) {
-			// Another UIUX process (or a concurrent open in this one) created it first: fall through
+			// Another specdesk process (or a concurrent open in this one) created it first: fall through
 			// to the same safety checks instead of failing; never chmod a directory this call did not make.
 			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
 		}
@@ -200,7 +200,7 @@ export async function acquireLock(lockPath: string, waitMs: number = LOCK_WAIT_M
 			}
 		}
 		if (Date.now() - started > waitMs)
-			throw new AccessError('access.lock_busy', `Timed out waiting for another UIUX process holding ${lockPath}.`)
+			throw new AccessError('access.lock_busy', `Timed out waiting for another specdesk process holding ${lockPath}.`)
 		await new Promise(resolveDelay => setTimeout(resolveDelay, 15))
 	}
 }
@@ -309,7 +309,7 @@ export class AccessStore {
 	/** Opens the Workspace's roster. Returns `undefined` when none exists and `create` is false. */
 	static async open(options: OpenAccessStoreOptions): Promise<AccessStore | undefined> {
 		const realRoot = workspaceRealRoot(options.workspaceRoot)
-		const home = options.home ?? resolveUiuxHome()
+		const home = options.home ?? resolveSpecdeskHome()
 		assertHomeOutsideWorkspace(home, realRoot)
 		const paths = accessStorePaths(home, realRoot)
 		const create = options.create === true
@@ -480,7 +480,7 @@ export async function rosterExists(home: string, realRoot: string): Promise<bool
 }
 
 /**
- * A refused roster's message, naming the file: `$UIUX_HOME/workspaces/<sha256>/access.json`.
+ * A refused roster's message, naming the file: `$SPECDESK_HOME/workspaces/<sha256>/access.json`.
  * Errors other than an invalid store pass through unchanged.
  */
 function withStorePath(paths: AccessStorePaths, error: unknown): unknown {
@@ -492,10 +492,10 @@ function withStorePath(paths: AccessStorePaths, error: unknown): unknown {
  * The roster `access copy --replace` is about to replace, for the last-manager check (Clause
  * 01a12928-61ba-7191-b94d-cf3e0f0ffdda; owner ruling of 2026-10-11,
  * https://github.com/DevilTea/uiux/discussions/140#discussioncomment-18858540):
- * - a roster written by a newer UIUX (a roster version above this one's) is refused, so its data
- *   is never discarded by an older UIUX;
+ * - a roster written by a newer specdesk (a roster version above this one's) is refused, so its data
+ *   is never discarded by an older specdesk;
  * - a roster at any other version, or whose Token or session record carries `lan` or `listener`,
- *   is refused as well: UIUX never rewrites a refused roster file (Clause
+ *   is refused as well: specdesk never rewrites a refused roster file (Clause
  *   01a14917-7898-72fa-a8ad-ed737e4a9eae), so `--replace` does not either;
  * - any other damaged roster may be replaced, which is how it is repaired: `damaged` says why the
  *   last-manager check is skipped.
@@ -512,7 +512,7 @@ async function readReplacedRoster(paths: AccessStorePaths, realRoot: string): Pr
 	}
 	const version = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>).version : undefined
 	if (Number.isInteger(version) && (version as number) > ACCESS_FILE_VERSION)
-		throw new AccessError('access.store_invalid', `The roster ${paths.file} is roster version ${String(version)}, written by a newer UIUX; this UIUX will not replace it. Run uiux access copy with that newer UIUX.`)
+		throw new AccessError('access.store_invalid', `The roster ${paths.file} is roster version ${String(version)}, written by a newer specdesk; this specdesk will not replace it. Run specdesk access copy with that newer specdesk.`)
 	try {
 		const file = validateAccessFile(parsed)
 		return file.workspaceRoot === realRoot ? { file } : { damaged: `${paths.file} records Workspace ${file.workspaceRoot}` }
@@ -523,7 +523,7 @@ async function readReplacedRoster(paths: AccessStorePaths, realRoot: string): Pr
 		const isObject = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
 		if (isObject && (version !== ACCESS_FILE_VERSION || carriesRetiredField(parsed))) {
 			const detail = error.message.replace(/^The access store is invalid: /u, '').replace(/\.$/u, '')
-			throw new AccessError('access.store_invalid', `The roster ${paths.file} is refused: ${detail}; uiux access copy --replace never rewrites a refused roster. ${RECOVERY_HINT}`)
+			throw new AccessError('access.store_invalid', `The roster ${paths.file} is refused: ${detail}; specdesk access copy --replace never rewrites a refused roster. ${RECOVERY_HINT}`)
 		}
 		return { damaged: `${paths.file}: ${error.message}` }
 	}

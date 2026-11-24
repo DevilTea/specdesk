@@ -57,7 +57,7 @@ describe('raw console and stdio restriction', () => {
 		'src/logging/diagnostics.ts',
 		'src/cli/output.ts',
 		'src/server/access/redaction.ts',
-		'bin/uiux.mjs',
+		'bin/specdesk.mjs',
 	])('allows the sanctioned writer %s', async (file) => {
 		expect(await lint(file, 'import fs from \'node:fs\'\nconsole.log(\'x\')\nprocess.stdout.write(\'x\')\nfs.writeSync(1, \'x\')\n')).toEqual([])
 	})

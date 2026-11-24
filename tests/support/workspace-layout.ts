@@ -10,7 +10,7 @@ import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } fro
 
 /**
  * Test helpers that place Workspace files through the layout seam (`src/persistence/paths.ts`)
- * instead of hard-coding `.uiux/` paths, so test Workspaces follow the layout the product uses.
+ * instead of hard-coding `.specdesk/` paths, so test Workspaces follow the layout the product uses.
  * Each helper takes an optional layout; it defaults to the layout of a current-schema Workspace.
  */
 export const CURRENT_TEST_LAYOUT: WorkspaceLayout = V5_LAYOUT
@@ -51,7 +51,7 @@ export function currentManifest(overrides: Readonly<Record<string, unknown>> = {
 	return { schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {}, ...overrides }
 }
 
-/** UIUX's own policy; the name predates the single current schema. */
+/** specdesk's own policy; the name predates the single current schema. */
 export const V5_TEST_SCHEMA_POLICY: WorkspaceSchemaPolicy = PRODUCT_WORKSPACE_SCHEMA_POLICY
 
 /** A test's Workspace manifest settings. Product Kit 檔案和 `adapters` 隨後續階段的程式碼移出版控（D188）。 */
@@ -86,7 +86,7 @@ export async function writeCurrentWorkspace(root: string, settings: TestWorkspac
 	return path
 }
 
-/** A minimal `schemaVersion` 5 manifest (no `adapters`), with `overrides` merged over it: a Workspace this UIUX refuses. */
+/** A minimal `schemaVersion` 5 manifest (no `adapters`), with `overrides` merged over it: a Workspace this specdesk refuses. */
 export function v5Manifest(overrides: Readonly<Record<string, unknown>> = {}): WorkspaceManifest {
 	return { schemaVersion: 5, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {}, ...overrides } as WorkspaceManifest
 }
