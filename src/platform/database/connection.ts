@@ -1,7 +1,7 @@
 import { closeSync, constants, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-import { Kysely, PostgresDialect, sql, SqliteDialect, type SqliteDatabase, type SqliteStatement } from 'kysely'
+import { CompiledQuery, Kysely, PostgresDialect, sql, SqliteDialect, SqliteDriver, type DatabaseConnection, type Driver, type SqliteDatabase, type SqliteDialectConfig, type SqliteStatement } from 'kysely'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 
 import { diagnostics } from '../../logging/diagnostics'
@@ -33,10 +33,20 @@ import type { PlatformSchema } from './schema'
  * - `like` 在 SQLite 不分英文大小寫、在 PostgreSQL 分；文字欄位的排序依 PostgreSQL 資料庫的 collation
  *   而定，可能和 SQLite 的位元組順序不同。需要穩定的順序時用整數或 ID 排序。
  * - `bytea` 在 SQLite 讀回 Uint8Array，PostgreSQL 讀回 Buffer（Uint8Array 的子類別）。
+ * - 參數只能是 {@link SqlValue}：null、number、bigint、string、Uint8Array 這類 binary。Date、boolean、物件要
+ *   先自己轉換；SQLite 遇到其他型別時查詢失敗（{@link checkSqliteParameters}）。
+ * - `sum()`、`avg()` 在 PostgreSQL 回傳 numeric（pg 讀成字串，例如 `sum(bigint)`、整數的 `avg`），SQLite
+ *   回傳數字。一律在 SQL 裡明確轉型：`sum` 轉成 `bigint`、`avg` 轉成 `double precision`（Kysely 寫成
+ *   `eb.cast(eb.fn.sum(...), 'bigint')`），兩邊都讀回 number。
  *
- * 鎖由應用層管理（D120），這裡不依賴 SQLite 的檔案鎖做並行控制。同一個資料目錄只有一個實例（D191，
- * 實例守衛是 P0-08）；SQLite 的 busy timeout 只是讓同一台機器上短暫的其他連線（例如之後的 CLI 指令）
- * 等一下，而不是立刻失敗。
+ * 並行控制：
+ * - 鎖由應用層管理（D120），並行控制不依賴 SQLite 的檔案鎖。同一個資料目錄只有一個實例（D191，實例守衛是
+ *   P0-08）；程序內 SQLite 只有一條連線，Kysely 依序執行每個查詢和交易。
+ * - SQLite 的交易用 `BEGIN IMMEDIATE`，開始時就取得寫入鎖（{@link ImmediateSqliteDialect}）。預設的 deferred
+ *   交易先讀後寫時，只要中間有其他連線 commit，寫入就立刻以 SQLITE_BUSY_SNAPSHOT 失敗，不會等 busy timeout。
+ * - busy timeout 只在同一個資料庫檔案有其他程序的連線時才有作用：最多等 {@link SQLITE_BUSY_TIMEOUT_MS}，
+ *   超過就失敗。`node:sqlite` 是同步 API，等待期間整個伺服器的事件迴圈也會停住。
+ * - 伺服器執行時，CLI 等其他程序能不能寫入同一個資料庫，由 P0-05、P0-08 決定，這裡不預設答案。
  */
 
 export type DatabaseKind = DatabaseConfig['kind']
@@ -94,14 +104,56 @@ export function parseInt8(value: string): number {
 	return parsed
 }
 
+/** 兩種資料庫都能原樣存取的參數值（見開頭的慣例）。 */
+export type SqlValue = string | number | bigint | Uint8Array | null
+
+function describeParameterType(value: unknown): string {
+	if (value === null || typeof value !== 'object') return typeof value
+	return (value as object).constructor?.name ?? 'object'
+}
+
+/**
+ * `node:sqlite` 只接受 null、number、bigint、string 和 binary（ArrayBufferView）。其他值不能直接交給它：
+ * 第一個參數是物件（例如 Date）時，會被當成具名參數的對照表，後面的值整個往前移一格，寫進錯的欄位卻不報錯。
+ * 所以交給 `node:sqlite` 之前逐一檢查，不合法就丟出錯誤。
+ */
+export function checkSqliteParameters(parameters: ReadonlyArray<unknown>): SQLInputValue[] {
+	parameters.forEach((value, index) => {
+		if (value === null || typeof value === 'number' || typeof value === 'bigint' || typeof value === 'string' || ArrayBuffer.isView(value)) return
+		throw new TypeError(`SQL parameter ${index + 1} is a ${describeParameterType(value)}, which the platform database does not store as is; pass null, a number, a bigint, a string or a Uint8Array (store a Date as an ISO 8601 string or epoch milliseconds, a boolean as 0 or 1, JSON as text).`)
+	})
+	return parameters as SQLInputValue[]
+}
+
+/** SQLite 的交易用 `BEGIN IMMEDIATE`（見開頭的「並行控制」）。 */
+class ImmediateSqliteDriver extends SqliteDriver {
+	override async beginTransaction(connection: DatabaseConnection): Promise<void> {
+		await connection.executeQuery(CompiledQuery.raw('begin immediate'))
+	}
+}
+
+export class ImmediateSqliteDialect extends SqliteDialect {
+	readonly #config: SqliteDialectConfig
+
+	constructor(config: SqliteDialectConfig) {
+		super(config)
+		this.#config = config
+	}
+
+	override createDriver(): Driver {
+		return new ImmediateSqliteDriver(this.#config)
+	}
+}
+
 /** 依設定開啟平台資料庫，並確認連得上、設定正確。還不會執行 migration（`migrator.ts`）。 */
 export async function openDatabase(config: DatabaseConfig): Promise<PlatformDatabase> {
 	return config.kind === 'sqlite' ? await openSqlite(config.path) : await openPostgres(config)
 }
 
 /**
- * Kysely 的 SqliteDialect 需要 better-sqlite3 形狀的物件；`node:sqlite` 的差別只在參數用展開的方式傳，
- * 以及沒有 `reader` 屬性（改用 `columns()` 判斷這個敘述會不會回傳資料列，`RETURNING` 也算）。
+ * Kysely 的 SqliteDialect 需要 better-sqlite3 形狀的物件；`node:sqlite` 的差別在參數用展開的方式傳（先經過
+ * {@link checkSqliteParameters}），以及沒有 `reader` 屬性（改用 `columns()` 判斷這個敘述會不會回傳資料列，
+ * `RETURNING` 也算）。
  */
 export function adaptNodeSqlite(database: DatabaseSync): SqliteDatabase {
 	return {
@@ -110,14 +162,13 @@ export function adaptNodeSqlite(database: DatabaseSync): SqliteDatabase {
 		},
 		prepare: (text: string): SqliteStatement => {
 			const statement = database.prepare(text)
-			const values = (parameters: ReadonlyArray<unknown>) => parameters as SQLInputValue[]
 			return {
 				get reader() {
 					return statement.columns().length > 0
 				},
-				all: parameters => statement.all(...values(parameters)),
-				run: parameters => statement.run(...values(parameters)),
-				iterate: parameters => statement.iterate(...values(parameters)),
+				all: parameters => statement.all(...checkSqliteParameters(parameters)),
+				run: parameters => statement.run(...checkSqliteParameters(parameters)),
+				iterate: parameters => statement.iterate(...checkSqliteParameters(parameters)),
 			}
 		},
 	}
@@ -159,7 +210,7 @@ async function openSqlite(path: string): Promise<PlatformDatabase> {
 		if (error instanceof DatabaseError) throw error
 		throw new DatabaseError('database.unavailable', `Could not open the SQLite database ${path}: ${describeError(error)}`)
 	}
-	const db = new Kysely<PlatformSchema>({ dialect: new SqliteDialect({ database: adaptNodeSqlite(database) }) })
+	const db = new Kysely<PlatformSchema>({ dialect: new ImmediateSqliteDialect({ database: adaptNodeSqlite(database) }) })
 	return Object.freeze({ kind: 'sqlite', display: path, db, close: once(() => db.destroy()) })
 }
 
@@ -219,8 +270,14 @@ async function openPostgres(config: Extract<DatabaseConfig, { kind: 'postgres' }
 			getTypeParser: ((oid: number, format?: 'text' | 'binary') => oid === POSTGRES_INT8_OID && format !== 'binary' ? parseInt8 : pg.types.getTypeParser(oid, format)) as typeof pg.types.getTypeParser,
 		},
 	})
-	// 閒置的連線斷掉時，pg 會在連線池上發出 error；沒有人接的話整個程序會結束。
-	pool.on('error', error => diagnostics.warn(`specdesk: an idle PostgreSQL connection to ${config.display} failed: ${scrub(describeError(error))}`))
+	// 連線斷掉（資料庫重新啟動、連線被終止）時，pg 在 client 上發出 error 事件；沒有人接的話整個程序會結束。
+	// pg-pool 只替閒置的 client 接這個事件，借出去的沒有，所以每條新連線都自己接：記一筆 log，進行中的查詢照樣
+	// 以錯誤結束，壞掉的連線歸還時由 pg-pool 丟掉。閒置的 client 出錯時，pg-pool 另外在連線池上發出同一個錯誤；
+	// 那邊已經記過 log，只要接住，不讓程序結束。
+	pool.on('connect', (client) => {
+		client.on('error', error => diagnostics.warn(`specdesk: a PostgreSQL connection to ${config.display} failed: ${scrub(describeError(error))}`))
+	})
+	pool.on('error', () => {})
 	const db = new Kysely<PlatformSchema>({ dialect: new PostgresDialect({ pool }) })
 	try {
 		await sql`select 1`.execute(db)

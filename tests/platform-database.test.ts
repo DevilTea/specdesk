@@ -5,13 +5,17 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 
-import { sql } from 'kysely'
-import { afterEach, describe, expect, it } from 'vitest'
+import { createApp, createRouter, toWebHandler } from 'h3'
+import { sql, type Kysely } from 'kysely'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import healthRoute from '../server/api/health.get'
+import { diagnostics } from '../src/logging/diagnostics'
 import { DEFAULT_SQLITE_FILE_NAME, loadPlatformConfig, type DatabaseConfig } from '../src/platform/config'
-import { DatabaseError, openDatabase, scrubDatabaseSecrets, SQLITE_BUSY_TIMEOUT_MS, type PlatformDatabase } from '../src/platform/database/connection'
+import { checkSqliteParameters, DatabaseError, openDatabase, scrubDatabaseSecrets, SQLITE_BUSY_TIMEOUT_MS, type PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest, readSchemaState } from '../src/platform/database/migrator'
+import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createTestDatabase, TEST_DATABASE_URL, type TestDatabaseTarget } from './support/database'
 import { freePort } from './support/workbench-server'
 
@@ -93,6 +97,134 @@ describe('SQLite', () => {
 		const failure = await openDatabase(config).catch((error: unknown) => error)
 		expect(failure).toMatchObject({ name: 'DatabaseError', code: 'database.unavailable' })
 		expect((failure as Error).message).toContain(`Could not open the SQLite database ${directory}: `)
+	})
+
+	it('refuses parameters that node:sqlite would misread, instead of shifting values into other columns', async () => {
+		const database = await open(configFor({ SPECDESK_HOME: temporaryHome() }))
+		await sql`create table stamped (at text, id text)`.execute(database.db)
+		const db = database.db as unknown as Kysely<{ stamped: { at: unknown; id: string | null } }>
+		// 第一個參數是物件時，node:sqlite 把它當成具名參數，後面的值整個往前移（at 變成 'a'、id 變成 null）。
+		for (const [value, type] of [[new Date('2026-11-24T00:00:00.000Z'), 'Date'], [true, 'boolean'], [{ nested: 1 }, 'Object']] as const) {
+			await expect(db.insertInto('stamped').values({ at: value, id: 'a' }).execute()).rejects.toThrow(`SQL parameter 1 is a ${type}`)
+		}
+		await expect(db.insertInto('stamped').values({ at: 'x', id: new Date() as unknown as string }).execute()).rejects.toThrow('SQL parameter 2 is a Date')
+		expect(await db.selectFrom('stamped').selectAll().execute()).toEqual([])
+		// 合法的值照樣寫入。
+		await db.insertInto('stamped').values([{ at: '2026-11-24T00:00:00.000Z', id: 'a' }, { at: null, id: 'b' }, { at: 1n, id: 'c' }, { at: new Uint8Array([1, 2]), id: 'd' }]).execute()
+		const rows = await db.selectFrom('stamped').selectAll().orderBy('id').execute()
+		expect(rows.map(row => ({ ...row, at: row.at instanceof Uint8Array ? [...row.at] : row.at }))).toEqual([
+			{ at: '2026-11-24T00:00:00.000Z', id: 'a' },
+			{ at: null, id: 'b' },
+			{ at: '1', id: 'c' },
+			{ at: [1, 2], id: 'd' },
+		])
+	})
+
+	it('accepts only null, numbers, bigints, strings and binary values as parameters', () => {
+		expect(checkSqliteParameters([null, 1, 2n, 'x', new Uint8Array(1), Buffer.from('y')])).toHaveLength(6)
+		expect(() => checkSqliteParameters(['x', 1, new Date(0)])).toThrow(/^SQL parameter 3 is a Date, .*ISO 8601/u)
+		expect(() => checkSqliteParameters([false])).toThrow('SQL parameter 1 is a boolean')
+		expect(() => checkSqliteParameters(['x', undefined])).toThrow('SQL parameter 2 is a undefined')
+	})
+
+	// 交易用 BEGIN IMMEDIATE：開始時就拿到寫入鎖，另一個程序的寫入要等這個交易結束。預設的 deferred 交易先讀後寫時，
+	// 中間只要另一個程序 commit，寫入就立刻以 SQLITE_BUSY_SNAPSHOT 失敗，不會等 busy timeout。
+	it('lets a transaction that reads and then writes finish while another process wants to write', async () => {
+		const home = temporaryHome()
+		const database = await open(configFor({ SPECDESK_HOME: home }))
+		await sql`create table entries (id text primary key)`.execute(database.db)
+		const writer = `
+			const { DatabaseSync } = require('node:sqlite')
+			const database = new DatabaseSync(process.argv[1], { timeout: 5000 })
+			database.prepare("insert into entries (id) values ('external')").run()
+			database.close()
+		`
+		let external: Promise<{ status: number | null; stderr: string }> | undefined
+		await database.db.transaction().execute(async (transaction) => {
+			expect((await sql<{ total: number }>`select count(*) as total from entries`.execute(transaction)).rows).toEqual([{ total: 0 }])
+			external = new Promise((resolve) => {
+				const child = spawn(process.execPath, ['-e', writer, join(home, DEFAULT_SQLITE_FILE_NAME)], { stdio: ['ignore', 'ignore', 'pipe'] })
+				let stderr = ''
+				child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk })
+				child.once('exit', status => resolve({ status, stderr }))
+			})
+			// 給另一個程序足夠的時間寫入（deferred 交易時它會直接 commit）或開始等待（IMMEDIATE 時）。
+			await Promise.race([external, new Promise(resolve => setTimeout(resolve, 1_500))])
+			await sql`insert into entries (id) values ('ours')`.execute(transaction)
+		})
+		const result = await external!
+		expect(result.status, result.stderr).toBe(0)
+		expect((await sql<{ id: string }>`select id from entries order by id`.execute(database.db)).rows).toEqual([{ id: 'external' }, { id: 'ours' }])
+	}, 20_000)
+})
+
+describe('PostgreSQL connections', () => {
+	// pg-pool 只替閒置的 client 接 error 事件；借出去的 client 斷線時沒有人接的話，整個程序會結束。
+	it.runIf(TEST_DATABASE_URL)('survives a connection that is terminated while it is checked out', async () => {
+		const target = await createTestDatabase('postgres')
+		targets.push(target)
+		if (target.config.kind !== 'postgres') throw new Error('expected a PostgreSQL target')
+		const database = await target.open()
+		const admin = await target.open()
+		const warn = vi.spyOn(diagnostics, 'warn').mockImplementation(() => {})
+		try {
+			const failure = await database.db.transaction().execute(async (transaction) => {
+				const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(transaction)
+				await sql`select pg_terminate_backend(${rows[0]!.pid})`.execute(admin.db)
+				await new Promise(resolve => setTimeout(resolve, 1_000))
+				await sql`select 1`.execute(transaction)
+			}).catch((error: unknown) => error)
+			expect(failure).toBeInstanceOf(Error)
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining(`specdesk: a PostgreSQL connection to ${target.config.display} failed: `))
+			for (const [message] of warn.mock.calls) expect(String(message)).not.toContain(target.config.url.reveal())
+			// 壞掉的連線被丟掉，連線池照常可以用。
+			expect((await sql<{ one: number }>`select 1 as one`.execute(database.db)).rows).toEqual([{ one: 1 }])
+		}
+		finally {
+			warn.mockRestore()
+		}
+	}, 20_000)
+})
+
+describe('health', () => {
+	function healthApp() {
+		const app = createApp()
+		const router = createRouter()
+		router.get('/api/health', healthRoute)
+		app.use(router)
+		const handle = toWebHandler(app)
+		return async () => {
+			const response = await handle(new Request('http://127.0.0.1/api/health'))
+			return { status: response.status, retryAfter: response.headers.get('retry-after'), body: await response.json() as unknown }
+		}
+	}
+
+	afterEach(async () => {
+		await closePlatformDatabase()
+	})
+
+	it('answers 503 with a code until the platform database is open and migrated', async () => {
+		const health = healthApp()
+		expect(await health()).toEqual({ status: 503, retryAfter: '1', body: { status: 'starting', code: 'database.starting' } })
+		const target = await createTestDatabase('sqlite')
+		targets.push(target)
+		const starting = startPlatformDatabase(target.config)
+		expect(await health()).toEqual({ status: 503, retryAfter: '1', body: { status: 'starting', code: 'database.starting' } })
+		await starting
+		expect(await health()).toEqual({ status: 200, retryAfter: null, body: { status: 'ok' } })
+		await closePlatformDatabase()
+		expect((await health()).status).toBe(503)
+	})
+
+	it('answers 503 unavailable when the platform database failed to start', async () => {
+		const health = healthApp()
+		const target = await createTestDatabase('sqlite')
+		targets.push(target)
+		const database = await target.open()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		// 程式不認得資料庫的版本（較新的 specdesk 升級過）。
+		await expect(startPlatformDatabase(target.config, { migrations: [] })).rejects.toMatchObject({ code: 'database.schema_newer' })
+		expect(await health()).toEqual({ status: 503, retryAfter: '1', body: { status: 'unavailable', code: 'database.unavailable' } })
 	})
 })
 

@@ -1,7 +1,7 @@
 import type { DatabaseConfig } from '../config'
 import { openDatabase, type PlatformDatabase } from './connection'
 import { PLATFORM_MIGRATIONS } from './migrations'
-import { migrateToLatest, type DatabaseMigration, type MigrationResult } from './migrator'
+import { migrateToLatest, type DatabaseMigration, type MigrateOptions, type MigrationResult } from './migrator'
 
 /**
  * 伺服器程序共用的平台資料庫：啟動時開啟一次並執行 migration（`server/plugins/02-database.ts`），
@@ -10,11 +10,17 @@ import { migrateToLatest, type DatabaseMigration, type MigrationResult } from '.
 
 export type StartedPlatformDatabase = Readonly<{ database: PlatformDatabase; migration: MigrationResult }>
 
+/** {@link platformDatabaseReadiness} 的結果：還沒啟動、開啟或 migration 中、可以使用、啟動失敗。 */
+export type PlatformDatabaseReadiness = 'not_started' | 'starting' | 'ready' | 'failed'
+
 let started: Promise<StartedPlatformDatabase> | undefined
+let readiness: PlatformDatabaseReadiness = 'not_started'
 
 export type StartOptions = Readonly<{
 	/** 測試可以換成自己的 migration 清單；預設是 {@link PLATFORM_MIGRATIONS}。 */
 	migrations?: readonly DatabaseMigration[]
+	/** 交給 {@link migrateToLatest} 的選項。 */
+	migrate?: MigrateOptions
 }>
 
 /**
@@ -23,10 +29,11 @@ export type StartOptions = Readonly<{
  */
 export function startPlatformDatabase(config: DatabaseConfig, options: StartOptions = {}): Promise<StartedPlatformDatabase> {
 	if (started) throw new Error('The platform database has already been started.')
+	readiness = 'starting'
 	const starting = (async () => {
 		const database = await openDatabase(config)
 		try {
-			const migration = await migrateToLatest(database, options.migrations ?? PLATFORM_MIGRATIONS)
+			const migration = await migrateToLatest(database, options.migrations ?? PLATFORM_MIGRATIONS, options.migrate)
 			return Object.freeze({ database, migration })
 		}
 		catch (error) {
@@ -35,7 +42,20 @@ export function startPlatformDatabase(config: DatabaseConfig, options: StartOpti
 		}
 	})()
 	started = starting
+	starting.then(
+		() => {
+			if (started === starting) readiness = 'ready'
+		},
+		() => {
+			if (started === starting) readiness = 'failed'
+		},
+	)
 	return starting
+}
+
+/** 平台資料庫目前的狀態，不必等待；`/api/health` 用它回報伺服器是否已經可以使用。 */
+export function platformDatabaseReadiness(): PlatformDatabaseReadiness {
+	return readiness
 }
 
 /**
@@ -51,6 +71,7 @@ export async function getPlatformDatabase(): Promise<PlatformDatabase> {
 export async function closePlatformDatabase(): Promise<void> {
 	const current = started
 	started = undefined
+	readiness = 'not_started'
 	if (!current) return
 	const result = await current.catch(() => undefined)
 	await result?.database.close()

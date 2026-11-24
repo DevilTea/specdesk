@@ -36,7 +36,9 @@ import { AccessStore, accessStorePaths, resolveSpecdeskHome } from '../src/serve
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { LOOPBACK_ONLY_NETWORK, resolveNetworkConfig, setServerNetwork, type NetworkConfig } from '../src/server/network-access'
 import { closeSelectedWorkspaceServerRuntime, getSelectedWorkspaceServerRuntime } from '../src/server/selected-workspace'
+import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { presetKeys, provisionToken } from './support/access'
+import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { BUILT_IN_ACCESS_PRESETS, PERMISSION_KEYS } from '../src/application/access/keys'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -50,12 +52,16 @@ let origin: string
 let agentToken: string
 let ownerCookie: string
 let inviteLink: string | undefined
+let database: TestDatabaseTarget
 const previous = { root: process.env.SPECDESK_WORKSPACE_ROOT, origin: process.env.SPECDESK_SERVER_ORIGIN }
 
 beforeAll(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-access-http-')))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
 	process.env.SPECDESK_WORKSPACE_ROOT = root
+	// /api/health 在平台資料庫開啟並完成 migration 之後才回 200（P0-04），和實際的伺服器一樣先啟動資料庫。
+	database = await createTestDatabase('sqlite')
+	await startPlatformDatabase(database.config)
 
 	server = createServer(toNodeListener(buildApp()))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -102,6 +108,8 @@ function buildApp(network?: () => NetworkConfig) {
 afterAll(async () => {
 	await new Promise<void>(resolve => server.close(() => resolve()))
 	await closeSelectedWorkspaceServerRuntime()
+	await closePlatformDatabase()
+	await database.dispose()
 	for (const [name, value] of [['SPECDESK_WORKSPACE_ROOT', previous.root], ['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value

@@ -39,8 +39,13 @@ async function waitForHealth(port, server, output) {
 	while (Date.now() < deadline) {
 		if (server.exitCode !== null)
 			throw new Error(`Packed specdesk CLI exited before becoming ready.\n${output()}`)
-		try { return await fetch(`http://${host}:${port}/api/health`) }
-		catch { await new Promise(resolve => setTimeout(resolve, 150)) }
+		// 平台資料庫開啟並完成 migration 之前，/api/health 回 503（P0-04），繼續等。
+		try {
+			const response = await fetch(`http://${host}:${port}/api/health`)
+			if (response.status !== 503) return response
+		}
+		catch { /* not listening yet */ }
+		await new Promise(resolve => setTimeout(resolve, 150))
 	}
 	throw new Error(`Packed specdesk server did not become ready within 15 seconds.\n${output()}`)
 }

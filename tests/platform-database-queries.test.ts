@@ -100,6 +100,26 @@ describe.each(TEST_DATABASE_KINDS)('the same queries give the same results on %s
 		expect(await db.selectFrom('test_items').select('id').orderBy('position').limit(1).offset(1).execute()).toEqual([{ id: 'i1' }])
 	})
 
+	// sum() 和 avg() 在 PostgreSQL 回傳 numeric（pg 讀成字串）；慣例是在 SQL 裡把 sum 轉成 bigint、avg 轉成
+	// double precision（`connection.ts` 開頭）。
+	it('sums and averages to the same numbers when the result is cast as the convention says', async () => {
+		const row = await db.selectFrom('test_items').select(eb => [
+			eb.cast<number>(eb.fn.sum('created_ms'), 'bigint').as('total_ms'),
+			eb.cast<number>(eb.fn.sum('position'), 'bigint').as('total_position'),
+			eb.cast<number>(eb.fn.avg('position'), 'double precision').as('mean_position'),
+			eb.cast<number>(eb.fn.avg('weight'), 'double precision').as('mean_weight'),
+		]).executeTakeFirstOrThrow()
+		expect(row).toEqual({ total_ms: 3 * CREATED_MS + 3, total_position: 6, mean_position: 2, mean_weight: 0.625 })
+		const empty = await db.selectFrom('test_items').where('id', '=', 'nothing').select(eb => [
+			eb.cast<number | null>(eb.fn.sum('position'), 'bigint').as('total'),
+			eb.cast<number | null>(eb.fn.avg('position'), 'double precision').as('mean'),
+		]).executeTakeFirstOrThrow()
+		expect(empty).toEqual({ total: null, mean: null })
+		// 不轉型時兩邊就不一樣：這正是需要這條慣例的原因。
+		const uncast = await db.selectFrom('test_items').select(eb => [eb.fn.sum<string | number>('created_ms').as('total_ms'), eb.fn.avg<string | number>('position').as('mean_position')]).executeTakeFirstOrThrow()
+		expect([typeof uncast.total_ms, typeof uncast.mean_position]).toEqual(kind === 'postgres' ? ['string', 'string'] : ['number', 'number'])
+	})
+
 	it('updates, upserts and returns rows the same way', async () => {
 		await db.transaction().execute(async (transaction) => {
 			const updated = await transaction.updateTable('test_items').set({ archived: 1 }).where('owner_id', '=', 'o2').returning(['id', 'archived']).execute()

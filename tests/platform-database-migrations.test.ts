@@ -5,8 +5,9 @@ import { join } from 'node:path'
 
 import { build } from 'esbuild'
 import { sql } from 'kysely'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { diagnostics } from '../src/logging/diagnostics'
 import { DatabaseError, type PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest, readSchemaState, validateMigrations, type DatabaseMigration, type MigrationDatabase } from '../src/platform/database/migrator'
@@ -53,6 +54,18 @@ describe('validateMigrations', () => {
 		expect(() => validateMigrations([{ version: 1, name: 'a', up }, { version: 3, name: 'b', up }])).toThrow(/consecutive from 1/u)
 		expect(() => validateMigrations([{ version: 1, name: 'a', up }, { version: 2, name: 'a', up }])).toThrow(/used twice/u)
 		expect(() => validateMigrations([{ version: 1, name: 'Not Valid', up }])).toThrow(/invalid name/u)
+	})
+
+	it('types migration values as the values both databases store as is', () => {
+		// `pnpm typecheck` 檢查這裡的 @ts-expect-error：migration 寫入 Date 或 boolean 在型別檢查時就被擋下。
+		const writes = async (db: MigrationDatabase) => {
+			await db.insertInto('t').values({ id: 'a', at: '2026-11-24T00:00:00.000Z', size: 1, data: new Uint8Array(1), note: null }).execute()
+			// @ts-expect-error Date 不是 SqlValue
+			await db.insertInto('t').values({ at: new Date() }).execute()
+			// @ts-expect-error boolean 不是 SqlValue
+			await db.insertInto('t').values({ archived: true }).execute()
+		}
+		expect(typeof writes).toBe('function')
 	})
 })
 
@@ -201,6 +214,49 @@ describe.each(TEST_DATABASE_KINDS)('schema migrations on %s', (kind) => {
 		// 關閉後可以再啟動，資料庫已經是最新版本。
 		const restarted = await startPlatformDatabase(target.config)
 		expect(restarted.migration).toEqual({ from: BASE, to: BASE, applied: [] })
+	})
+
+	// 其他連線（例如 pg_dump 或沒結束的 psql 交易）拿著表格的鎖時，migration 不會無限期等下去。
+	it.runIf(kind === 'postgres')('gives up after the lock timeout when another connection holds a lock', async () => {
+		await fresh()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		const holder = await target.open()
+		await holder.db.transaction().execute(async (transaction) => {
+			await sql`lock table schema_migrations in access exclusive mode`.execute(transaction)
+			const startedAt = Date.now()
+			const failure = await migrateToLatest(database, withTestMigrations({ name: 'test-a', up: createTable('test_a') }), { lockTimeoutMs: 300 }).catch((error: unknown) => error)
+			expect(failure).toMatchObject({ name: 'DatabaseError', code: 'database.unavailable' })
+			expect((failure as Error).message).toMatch(/lock timeout/u)
+			expect(Date.now() - startedAt).toBeLessThan(5_000)
+		})
+		// 鎖放掉之後照常升級。
+		expect(await migrateToLatest(database, withTestMigrations({ name: 'test-a', up: createTable('test_a') }))).toMatchObject({ applied: [BASE + 1] })
+	})
+
+	// Kysely 在 rollback 失敗時丟出的是 rollback 的錯誤；migration 自己的錯誤不能因此不見。
+	it.runIf(kind === 'postgres')('keeps the migration error when rolling back fails too', async () => {
+		await fresh()
+		const admin = await target.open()
+		const warn = vi.spyOn(diagnostics, 'warn').mockImplementation(() => {})
+		try {
+			const dies = withTestMigrations({
+				name: 'test-dies',
+				up: async (db) => {
+					const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db)
+					await sql`select pg_terminate_backend(${rows[0]!.pid})`.execute(admin.db)
+					await new Promise(resolve => setTimeout(resolve, 500))
+					throw new Error('the original migration failure')
+				},
+			})
+			const failure = await migrateToLatest(database, dies).catch((error: unknown) => error)
+			expect(failure).toMatchObject({ name: 'DatabaseError', code: 'database.migration_failed' })
+			expect((failure as Error).message).toContain(`Database migration ${BASE + 1} (test-dies) failed, and rolling it back also failed (`)
+			expect((failure as Error).message).toContain(`stays at schema version ${BASE}: the original migration failure`)
+			expect(((failure as Error).cause as Error).message).toBe('the original migration failure')
+		}
+		finally {
+			warn.mockRestore()
+		}
 	})
 })
 
