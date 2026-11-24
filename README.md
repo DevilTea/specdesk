@@ -13,6 +13,7 @@ The package provides a Nuxt SPA and a unified Nitro server. `specdesk init` crea
 
 ```sh
 pnpm install
+export SPECDESK_SECRET_KEY="$(openssl rand -base64 32)"   # required in every mode; see Platform configuration
 pnpm dev
 ```
 
@@ -28,6 +29,53 @@ specdesk dev    # from anywhere in the repository
 **Git is required.** `specdesk init` and `specdesk dev`, and the packaged server however it is started, refuse a Workspace root that is not inside a Git work tree, or when `git` cannot be run to tell: they print `workspace.git_required`, exit with status 2 and write, lock and listen to nothing. A root that does not exist yet is checked in its nearest existing ancestor, and `specdesk init` outside a work tree creates no `./.specdesk/`. A Workspace copied without its `.git` therefore cannot start until it is in a work tree again. specdesk keeps no version history of its own: Git is the history. Discovery and every other command never need Git.
 
 Every command that acts on a Workspace (`dev` and the access commands) takes an optional `--workspace <dir>`: the Workspace root, or a directory whose `.specdesk/` holds one. Without it, the command uses the `.specdesk/` of the nearest directory, from the current one upward to your home directory, that has a `.specdesk/workspace.json`; outside your home directory it looks only in the current directory. When that is a Workspace from before `schemaVersion` 5, whose `.specdesk/` held only its metadata, its parent directory is the Workspace. The search refuses a `.specdesk/` that is a symbolic link, that another user owns or others can write, or that sits in a directory others can write (such as `/tmp`) and you do not own; pass `--workspace` to select such a Workspace explicitly. Where the platform has no user id (Windows), only these bounds and the symbolic link check apply.
+
+## Platform configuration
+
+The platform is configured with environment variables only (RFC 29 §4, D121). The server and `specdesk dev` read them once at startup and validate all of them before anything else happens. When any variable is missing or invalid, they print one error that lists every problem, and exit with status 2 without selecting a Workspace, locking or listening. Changing a setting needs a restart. A variable set to an empty string counts as unset.
+
+**`SPECDESK_SECRET_KEY` is required in every mode**, local development and tests included (D190). specdesk never generates it, so the key never sits in the data directory next to the SQLite database. Generate one and keep it somewhere safe, apart from the backups of the data directory or database:
+
+```sh
+openssl rand -base64 32
+# or, without OpenSSL:
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
+```
+
+The key is base64 (standard or URL-safe alphabet, padding optional) that decodes to at least 32 bytes. specdesk derives two independent subkeys from it with HKDF-SHA256: one signs sessions, the other encrypts the Git credentials stored in the database. **If you lose the key, the stored Git credentials cannot be decrypted** and every project's credential must be set again.
+
+Secrets can be passed as files instead, for Docker secrets: set `<NAME>_FILE` to a path, and specdesk reads the file and removes one trailing newline. Setting both `<NAME>` and `<NAME>_FILE` is an error. This works for `SPECDESK_SECRET_KEY`, `SPECDESK_SECRET_KEY_PREVIOUS` and `SPECDESK_DATABASE_URL`. Secret values never appear in logs or errors. The server removes them from its environment after reading them, so the processes it starts (such as `git`) do not inherit them. The read-only view of the effective settings shows a secret only as set or unset, and a database URL without its password and query string.
+
+| Variable | Default | Accepted values |
+| --- | --- | --- |
+| `SPECDESK_HOME` | `~/.specdesk` | The data directory. A relative path is resolved against the current directory. |
+| `SPECDESK_DATABASE_URL` (secret) | `sqlite://$SPECDESK_HOME/specdesk.sqlite` | `sqlite:///<absolute path>`, or `postgres://` / `postgresql://` with a host and a database name. The database layer comes with a later work item; this only validates the value. |
+| `SPECDESK_LISTEN_HOST` | `127.0.0.1` | A loopback address (`127.0.0.1`, `::1`, `localhost`) or a wildcard address (`0.0.0.0`, `::`). A wildcard needs `SPECDESK_PUBLIC_URL` or `SPECDESK_ALLOWED_ORIGINS`. |
+| `PORT` (or `NITRO_PORT`) | `3000` | An integer from 0 to 65535. |
+| `SPECDESK_PUBLIC_URL` | unset | The origin people use to reach specdesk, such as `https://specdesk.corp.example`: `http://` or `https://`, a host and an optional port, no path. It is also an allowed origin. |
+| `SPECDESK_ALLOWED_ORIGINS` | unset | More origins in the same form, separated by commas or spaces. |
+| `SPECDESK_TRUST_PROXY` | `false` | `true` or `false`. Reserved for sign-in rate limiting behind a reverse proxy; specdesk reads no forwarding header yet, whatever the value. |
+| `SPECDESK_LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` (`debug` logs the same as `info` for now). |
+| `SPECDESK_SECRET_KEY` (secret) | none, required | Base64 that decodes to at least 32 bytes. |
+| `SPECDESK_SECRET_KEY_PREVIOUS` (secret) | unset | Keys replaced by rotation, separated by commas or newlines, in the same format. |
+| `SPECDESK_AUTH_PROVIDERS` | `local` | Sign-in providers, separated by commas. This version supports only `local` (username and password). |
+| `SPECDESK_PROJECT_CREATORS` | `admins` | Who may create projects: `admins` (platform administrators) or `everyone` (every account). |
+| `SPECDESK_TOKEN_MAX_LIFETIME_DAYS` | `365` | The longest lifetime of a token, in days: 1 to 3650. |
+| `SPECDESK_PERSONAL_TOKEN_ELEVATED_PERMISSIONS` | `allow` | Whether personal tokens may carry the permissions that Agent tokens can never get (D85): `allow` or `deny`. A Workspace setting can also deny them; either one denying wins. |
+| `SPECDESK_PASSWORD_MIN_LENGTH` | `12` | The shortest password: 8 to 128 characters. |
+| `SPECDESK_SIGN_IN_MAX_ATTEMPTS` | `10` | Failed sign-in attempts allowed per window: 1 to 1000. |
+| `SPECDESK_SIGN_IN_WINDOW_SECONDS` | `60` | The sign-in rate limit window, in seconds: 1 to 86400. |
+
+The policies (who may create projects, token lifetime, personal tokens, password length and the sign-in rate limit) are validated now and take effect with the accounts, projects and tokens of later work items.
+
+**Rotating the key.** Generate a new key, move the old one to `SPECDESK_SECRET_KEY_PREVIOUS` and restart:
+
+```sh
+SPECDESK_SECRET_KEY=<new key>
+SPECDESK_SECRET_KEY_PREVIOUS=<old key>
+```
+
+Sessions are signed with the current key only, so a rotation signs everyone out. Git credentials encrypted with a listed previous key stay readable, and can be re-encrypted with the current key; remove the old key from the list only after that. To sign everyone out without losing the Git credentials, this rotation is the whole procedure. (Sessions and the Git credential storage arrive with later work items; this version provides the keys they use.)
 
 ## The Workbench
 
@@ -119,6 +167,8 @@ A Workspace records its format in `workspace.json` `schemaVersion`. This specdes
 ### Network access
 
 By default `specdesk dev` listens on loopback only: `127.0.0.1`, with the port taken from the standard Nitro `PORT` / `NITRO_PORT` variables (default `3000`). It accepts only the loopback host names, and it prints its loopback URL at startup. `--host` picks the bind address. It takes a loopback address (`127.0.0.1`, `::1` or `localhost`), or a wildcard address (`0.0.0.0` or `::`) that listens on every interface. A loopback `HOST` or `NITRO_HOST` still works when `--host` is absent; any other value makes `specdesk dev` refuse to start.
+
+The same settings come from the platform configuration: `SPECDESK_LISTEN_HOST` is the bind address, and `SPECDESK_PUBLIC_URL` plus `SPECDESK_ALLOWED_ORIGINS` are the configured origins (see [Platform configuration](#platform-configuration)). They follow the same rules, apply to the packaged server run directly too (as in a container, which listens on `0.0.0.0`), and `--host` / `--origin` override them for one `specdesk dev`. Without `SPECDESK_LISTEN_HOST`, the packaged server run directly still listens on loopback only and refuses a non-loopback `HOST` or `NITRO_HOST`.
 
 Other machines reach the server only through origins you configure with `--origin`, which may repeat:
 
