@@ -76,7 +76,11 @@ export type PlatformNetworkConfig = Readonly<{
 	listenHost: string | undefined
 	/** `NITRO_PORT || PORT`，預設 3000。 */
 	port: number
-	/** `SPECDESK_PUBLIC_URL` 的 origin；用來產生給人開的連結，同時也是允許的 origin。 */
+	/**
+	 * `SPECDESK_PUBLIC_URL` 的 origin，同時也是允許的 origin。這只是環境變數本身的值：`specdesk dev --origin`
+	 * 會取代它，所以之後產生給人開的連結（例如 P0-05 的設定連結）時，origin 要取自實際生效的網路設定
+	 * （`getServerNetwork()`），不要直接用這個欄位。
+	 */
 	publicUrl: string | undefined
 	/** `SPECDESK_ALLOWED_ORIGINS`：公開網址以外，另外允許的 origin。 */
 	allowedOrigins: readonly string[]

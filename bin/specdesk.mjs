@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join, resolve } from 'node:path'
 
+import { SECRET_VARIABLES } from './secret-variables.mjs'
+
 const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 const workspaceSchemaVersion = packageJson.specdeskWorkspaceSchemaVersion
 
@@ -167,13 +169,21 @@ async function runInit(workspace) {
 }
 
 async function runDev(options) {
+	// 機密只交給伺服器：在啟動任何子程序（esbuild 的 service、git）之前，先留一份完整的環境給
+	// 平台設定和伺服器，再從這個程序的環境移除機密和 `_FILE` 變數。
+	const serverBaseEnv = { ...process.env }
+	for (const name of SECRET_VARIABLES) {
+		delete process.env[name]
+		delete process.env[`${name}_FILE`]
+	}
+
 	// 平台設定（P0-03）：先驗證全部的環境變數，任何問題都在選 Workspace、啟動伺服器之前一次列出。
 	// 伺服器啟動時會用同樣的環境變數再驗證一次。
 	const platform = await withBundled('src/platform/config.ts', (module) => {
 		try {
-			const config = module.loadPlatformConfig(process.env)
+			const config = module.loadPlatformConfig(serverBaseEnv)
 			const { listenHost, publicUrl, allowedOrigins } = config.network
-			return { ok: true, listenHost, origins: [...(publicUrl === undefined ? [] : [publicUrl]), ...allowedOrigins], secretVariables: [...module.SECRET_VARIABLES] }
+			return { ok: true, listenHost, origins: [...(publicUrl === undefined ? [] : [publicUrl]), ...allowedOrigins] }
 		}
 		catch (error) {
 			if (error instanceof module.PlatformConfigError) return { ok: false, message: error.message }
@@ -184,13 +194,6 @@ async function runDev(options) {
 		console.error(`specdesk: ${platform.message}`)
 		process.exitCode = 2
 		return
-	}
-	// 機密只交給伺服器：先留一份完整的環境給伺服器，再從這個程序的環境移除機密，
-	// 之後的檢查（例如 git rev-parse）啟動的子程序就不會繼承到。
-	const serverBaseEnv = { ...process.env }
-	for (const name of platform.secretVariables) {
-		delete process.env[name]
-		delete process.env[`${name}_FILE`]
 	}
 
 	// `--workspace <dir>` or discovery, then the layout entry check, before the server starts (and so

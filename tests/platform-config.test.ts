@@ -16,6 +16,7 @@ import {
 	recordEffectiveNetwork,
 	PlatformConfigError,
 	scrubSecretEnvironment,
+	SECRET_VARIABLES,
 	secretLiteralsForRedaction,
 	setPlatformConfig,
 	trimOneTrailingNewline,
@@ -578,8 +579,16 @@ describe('specdesk dev', () => {
 		const init = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'init', '--workspace', root], { encoding: 'utf8', env, timeout: 60_000 })
 		expect(init.status, init.stderr).toBe(0)
 		writeFileSync(log, '')
+		// CLI 本身的每一個子程序（esbuild 的 service、git 等）都記下來：預先載入的模組包住 child_process。
+		const childLog = join(shimDirectory, 'children.log')
+		writeFileSync(childLog, '')
+		const recorder = resolve('tests/support/record-child-env.mjs')
 		// NITRO_SSL_CERT 讓 specdesk dev 在 git 檢查之後、啟動伺服器之前拒絕。
-		const dev = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'dev', '--workspace', root], { encoding: 'utf8', env: { ...env, NITRO_SSL_CERT: 'cert' }, timeout: 60_000 })
+		const dev = spawnSync(process.execPath, ['--import', recorder, resolve('bin/specdesk.mjs'), 'dev', '--workspace', root], {
+			encoding: 'utf8',
+			env: { ...env, NITRO_SSL_CERT: 'cert', SPECDESK_TEST_CHILD_ENV_LOG: childLog, SPECDESK_SECRET_KEY_PREVIOUS_FILE: secretFile(`${newKey()}\n`) },
+			timeout: 60_000,
+		})
 		expect(dev.status, dev.stderr).toBe(2)
 		expect(dev.stderr).toContain('NITRO_SSL_CERT and NITRO_SSL_KEY are not supported')
 		const recorded = readFileSync(log, 'utf8')
@@ -587,5 +596,15 @@ describe('specdesk dev', () => {
 		expect(recorded).not.toContain('SPECDESK_SECRET_KEY')
 		expect(recorded).not.toContain(key)
 		expect(recorded).not.toContain('db-pass-0123456789')
+		const children = readFileSync(childLog, 'utf8').trim().split('\n').filter(line => line !== '').map(line => JSON.parse(line) as { command: string; secrets: string[] })
+		// 前提：第一次打包就啟動了 esbuild 的 service，之後也跑了 git。
+		expect(children.some(child => /esbuild/u.test(child.command)), JSON.stringify(children)).toBe(true)
+		expect(children.some(child => /(^|\/)git$/u.test(child.command)), JSON.stringify(children)).toBe(true)
+		expect(children.filter(child => child.secrets.length > 0)).toEqual([])
+	})
+
+	it('strips the same secret variables as the platform configuration', async () => {
+		const { SECRET_VARIABLES: cliList } = await import('../bin/secret-variables.mjs') as { SECRET_VARIABLES: readonly string[] }
+		expect([...cliList]).toEqual([...SECRET_VARIABLES])
 	})
 })
