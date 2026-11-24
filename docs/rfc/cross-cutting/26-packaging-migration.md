@@ -49,7 +49,7 @@
   - 本機放在 gitignored 的 `.reference/` 裡，內容是 uiux `1e82b6db` 的完整快照，Agent 需要時可以讀。
   - 快照可以隨時從 Git 歷史重建（`git archive 1e82b6db`），新的 clone 和 worktree 照同一個指令取得，不依賴某一台機器上的檔案。
   - 第 0 階段因此不必維持這些程式碼能編譯、測試能過，也不跑依賴 `.spec/`、`.uiux/` 的檢查。之後各階段照 RFC 重寫，需要時參考快照。
-- `.uiux/kit/` 是 Workbench 元件的原始碼，屬於程式碼，不在這個範圍內；specdesk 自己的 UI 規格要用它時，依 D30 建置成套件後上傳。
+- `.uiux/kit/` 是 Kit 元件的原始碼，屬於程式碼，不是要重寫的規格資料；它跟著 `.uiux/` 一起移出版控〔推得：D188〕。Workbench 已經複製進 `app/` 的元件留在版控，當一般程式碼維護。specdesk 自己的 UI 規格要用 Kit 時，依 D30 建置成套件後上傳。
 
 ## 4. 問題紀錄
 
