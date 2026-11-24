@@ -1,43 +1,42 @@
 # Repository guidance
 
-- Keep this repository as the single public package `@deviltea/uiux`.
-- Preserve the Nuxt SPA (`ssr: false`) and Nitro server runtime.
-- Keep the CLI help and version commands honest; `uiux init [--workspace <dir>]` initializes a minimal current-schema Workspace (by default `<git toplevel>/.uiux/`: `workspace.json`, `product-kit.json`, `access-presets.json`, an empty default-Locale file `i18n/en-US.json` and a `.gitignore`) and `uiux dev [--workspace <dir>] [--host <address>] [--origin <url>]...` starts the unified packaged Nitro server for one selected Workspace. Git is required: `uiux init`, `uiux dev` and the packaged server refuse a Workspace root outside a Git work tree, or when `git` cannot be run, with `workspace.git_required` and exit status 2, before writing, locking or listening. It listens and accepts loopback only unless `--origin` configures origins; `--host` takes a loopback or wildcard address (`0.0.0.0`, `::`), and a wildcard needs an `--origin`. The packaged server run directly stays loopback-only, and UIUX serves plain HTTP only.
-- UIUX reads only the current Workspace schema, `schemaVersion` 7, and has no migration (Discussion #231, Part 17, https://github.com/DevilTea/uiux/discussions/231#discussioncomment-18992111): `uiux migrate` no longer exists and is an unknown command, and no command, MCP tool or HTTP route upgrades a Workspace. An older Workspace is refused (`workspace.schema_unsupported`); to start over, run `uiux init` in a new directory.
-- `uiux evidence capture (--all | --view <id>...) [--variant <name>...] [--locale <tag>...] [--viewport <id>...] [--theme <id>...] [--workspace <dir>] [--origin <url>] [--token-file <path|->] [--json]` captures formal Evidence through a running `uiux dev` server as the member whose Token it reads from `--token-file` or `UIUX_TOKEN` (never from an option; the member needs `evidence.capture`); the server is `--origin`, else the loopback origin in the Workspace's server hold. Like every uiux command it needs an explicit `--workspace` (and a temporary `UIUX_HOME`) in this repository; use it only against the server of a worktree, never the owner's checkout.
-- Every command that acts on a Workspace takes an optional `--workspace <dir>` (the root, or a directory whose `.uiux/` holds one); without it, the CLI discovers the `.uiux/` of the nearest directory upward that has a `.uiux/workspace.json`; a Workspace at another `schemaVersion` is refused before anything is touched. In this repository, always pass an explicit temporary `--workspace` (and a temporary `UIUX_HOME`): discovery from inside this checkout usually selects the dogfood Workspace in `<repo>/.uiux/` (when the checkout is inside `$HOME` and the trust checks pass; outside `$HOME` only the current directory is examined).
-- `uiux member|token|invite|session ... [--workspace <dir>]` manage the selected Workspace's host-local roster under `$UIUX_HOME` (default `~/.uiux`). Members hold permission keys: `member add <nick> (--preset <name> | --keys <k,…> | --all-keys) [--kind human|agent]`, `member set <nick> [--preset <name>] [--grant <k,…>] [--revoke <k,…>] [--nickname <new>]` and `member list [--keys]` (an `ACCESS` label and a `KEYS` count); `--role` is refused, and a preset or `--all-keys` gives an Agent no `humanOnly` key. `token create` has no `--lan`: every Token works on every accepted origin. `invite create` without `--origin` names the loopback origin on the server's port. Separately, `uiux access copy --from <old-dir> --workspace <dir>` copies another path's roster there once. Every `/api/*` and `/mcp` request needs a credential; agents send `Authorization: Bearer <token>`. Tests and smoke runs must use a temporary `UIUX_HOME`.
-- Do not introduce Workspace schemas, domain semantics, or external protocol contracts without an accepted architecture decision (defined under "Repository specification" below) and a scoped task.
-- Do not edit `.uiux/` canonical files directly; author canonical resources (Views, Workspace settings, Locales, UX Flows, Review threads, Assets) through domain-specific authoring operations (`create_view`, `update_view_spec`, `update_view_structure`, `update_workspace_settings`, `create_locale`, `update_locale`, `create_flow`, `update_flow`, review lifecycle tools, and asset authoring). Two exceptions. (a) The `.uiux/kit/` sources are code and may be edited directly: the Adapters (owner ruling 2026-10-05, the reference Adapter `.uiux/kit/adapters/reference.ts`), `.uiux/kit/src/` and `.uiux/kit/package.json` (Discussion #379, https://github.com/DevilTea/uiux/discussions/379#discussioncomment-19234465). (b) Worktree authoring (owner ruling of https://github.com/DevilTea/uiux/discussions/379#discussioncomment-19236211): author canonical resources in a `git worktree` of this repository, never in the owner's checkout. Run `uiux dev --workspace <worktree>/.uiux` with a temporary `UIUX_HOME`, author through MCP, then commit only the canonical resources and the Evidence artifact blobs those resources reach, and open a PR; Git provides the base, diff, merge and conflict detection (`.uiux/**/*.json` is `-merge` in `.gitattributes`, so concurrent edits of one file conflict at file level and are re-authored on the new base). The procedure is `docs/dogfood-worktree.md`: `pnpm dogfood:worktree prepare` readies the worktree and `pnpm dogfood:worktree select` prints the exact `git add` list; `pnpm dogfood:guard` (also a CI job on pull requests) fails a PR that adds an Evidence blob that `uiux artifacts gc --dry-run` with an empty `UIUX_HOME` would collect. `pnpm dogfood:check` (the `dogfood-check` CI job; a finding fails the workflow since 2026-11-03, owner ruling of that day, without a branch-protection required check) serves a temporary copy of `.uiux/` and fails on stale or missing formal Evidence for any View x Locale x viewport x theme, on Kit import-scan findings, on `components diff` drift, on DESIGN.md token drift and on any change to the checked-out `.uiux/`, on requirement coverage that is unresolved, unverified, both referenced and `noUi`, or has more unreferenced UI Rules than the merge base (a ratchet), and on an `app/pages/` page without an entry in `scripts/dogfood-routes.json` (a View mapping, an `exempt` reason or a `todo` that names an issue: update that file in the PR that adds, renames or removes a page); it recaptures nothing, so a PR that changes the app or the Kit recaptures in the worktree first (`docs/dogfood-worktree.md`).
-- Stage only files you produced; never `git add -A` or `git add .`.
-- The dogfood `.uiux/` is reset, not migrated: the owner runs the reset of Discussion #231 section 9 (https://github.com/DevilTea/uiux/discussions/231) on the owner's host, and agents only prepare the PRs and a command script for it, never running it (owner ruling 4 of 2026-10-10, https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18851627).
-- The dogfood Kit (`.uiux/kit/`, Discussion #379 D1, issue #380) is the one source of the Workbench's shared components and tokens. `kit/src/ui/*.vue` are app-context-independent Kit components: they import only `vue` and kit-relative files, take text through props or slots (no `useI18n`, router or store), and are registered in `product-kit.json` `components`. `kit/src/tokens/tokens.css` is the only place palette and semantic tokens are defined; change it, then run `pnpm design:tokens` (it regenerates the `colors:` front matter and the generated token table of `DESIGN.md`; `pnpm check` runs it with `--check`). The reference Adapter `kit/adapters/reference.ts` wraps the components as Widgets, and `kit/build.mjs` (`kit/package.json` `uiux.build`) builds it into `kit/dist/` (gitignored; `pnpm kit:build`, and every `pnpm test` run builds it); the Adapter entry in `product-kit.json` is `./dist/uiux.js` and its `styles` entry `./dist/uiux.css`, authored through `compose_product_kit` and `update_product_kit` like any canonical edit. The app consumes the components through `uiux components add <names> --to app/components/kit --workspace .uiux` (recorded in `uiux-components.json`). `uiux components list|add|diff --workspace .uiux` read `.uiux/` only, start no server and need no roster or credential, so an agent may run them in its worktree (still with a temporary `UIUX_HOME` exported, as for every uiux command); `add` writes only into the product project. Never edit `app/components/kit/` by hand, edit the Kit source and copy it again (`pnpm kit:diff` fails on drift). Every Kit change stales all dogfood Evidence, so batch Kit changes and recapture through the worktree authoring procedure above.
-- Review anchors are `{ viewId, widgetId }` or `{ scope: "workspace" }` (product-wide feedback). Agents may fix their own Review messages with `edit_review_message` (until a later submission or resolution) and withdraw their own unanswered threads with `retract_review_thread`; resolving stays human-only in the Workbench.
-- Use pnpm and Node 24.11 or later in the Node 24 line. Run `pnpm check` for the repository baseline.
+## 專案現況
 
-## Repository specification (`.spec/`)
+- 這個 repo 是 specdesk：取代 `@deviltea/uiux` 和 `@deviltea/spec-tool` 的團隊自架規格平台。
+- 程式碼是從 uiux `1e82b6db` 複製來的，正在依實作計畫改造。第 0 階段的改名（D88、D89）完成前，套件名稱、CLI 和環境變數仍然是 uiux 的。
+- **目前授權的範圍**：第 0 階段，工作項目見 [docs/plan/phase-0.md](docs/plan/phase-0.md)。超出已授權階段的實作不要做。
 
-- `.spec/` (`@deviltea/spec-tool`, format v1) is the authority for UIUX behavioral requirements and external contracts: Stories, Features with their Rules, Contracts with their Clauses, and Scenarios. It is the repository's own specification, not UIUX product data; do not confuse it with the `.uiux/` dogfood Workspace.
-- GitHub Discussions #1–#10 are frozen: they keep the rationale and history of the decisions imported into `.spec/`, and are no longer the authority. Where a Discussion and `.spec/` disagree, `.spec/` wins.
-- Decision flow: propose a change in a Discussion (a new comment or a new Discussion) → the owner (@DevilTea) explicitly accepts the proposal in that Discussion → a `.spec/` PR records it → implementation PRs cite the spec unit IDs they implement or change (UUIDs such as `01a1144e-50dd-…`; the former `R.x.y` import refs no longer resolve). An "accepted architecture decision" means exactly this: a merged `.spec/` change backed by a proposal the owner accepted in a Discussion.
-- Change `.spec/` semantic content only through the `spec` CLI (`pnpm exec spec ...`, JSON request on stdin) or `createSpecClient` from `@deviltea/spec-tool`, always with the current `expectedRevision`. Never hand-edit frontmatter, Rule or Clause records, Scenario tags or steps. Markdown bodies and Gherkin `#` comments are noncanonical and carry only provenance and notes; edit them only while no `spec` process is running.
-- `.spec/` is closed-world: add no files or directories other than the ones the tool writes. The tool's coordination files (`.spec-tool-v1.lock`, `.spec-tool-v1.readers`) are ignored in `.gitignore`.
-- Commands that take no request (for example `workspace validate`, `graph export`) wait on stdin; run them with `</dev/null`. Run `pnpm spec:validate` after changes; `pnpm check` runs it too.
-- Follow the shipped skills `node_modules/@deviltea/spec-tool/skills/maintain-spec-workspace/SKILL.md` for changes and `node_modules/@deviltea/spec-tool/skills/review-spec-workspace/SKILL.md` for read-only review.
+## 權威來源
 
-### Authoring policies
+- **設計**：[docs/rfc/](docs/rfc/README.md)。決定在 `decisions.md`（D 編號），延後的項目在 `backlog.md`。
+  - 只有標成〔共識〕〔推得〕的內容是定案；`node docs/rfc/tools/check.mjs` 檢查狀態標記、決定編號和相對連結。
+  - RFC 的內容由 owner 在對話中確認後才寫進去；不要把自己的提案寫成〔共識〕。
+- **實作遇到 RFC 沒寫、寫得不清楚或互相矛盾的地方**：停下來回報，提出 RFC 的修改，由 owner 確認、記進 `decisions.md` 之後再實作。不要自己發明規則。
+- **工作項目和驗收條件**：`docs/plan/`。PR 說明引用它實作的工作項目編號和 D 編號。
+- **參考資料 `.reference/`**（D188）：uiux `1e82b6db` 的完整快照，包括 `.spec/`、`.uiux/` 和後續階段才需要的程式碼。這個資料夾在 `.gitignore` 裡，不進版控，只供參考，不要修改裡面的檔案；從裡面取用程式碼時，要照 RFC 改寫後才放回版控。
+  - 沒有這個資料夾時（新的 clone 或 worktree）在 repo 根目錄執行：`mkdir -p .reference/uiux-1e82b6db && git archive 1e82b6db | tar -x -C .reference/uiux-1e82b6db`。
+  - specdesk 自己的規格之後在 specdesk 上重新撰寫，放在專用的規格 repo（D70、D162）。
 
-- Clauses own every exact persisted or wire shape (paths, fields, formats) and every value set (event names and payload fields, lifetimes, file modes, limits, diagnostic codes, status codes). Diagnostic codes appear only in Clauses.
-- Rules state behavior only and name the Contract or Clause instead of restating a value. Keep a Rule to about 45 words and one testable assertion; split a longer or compound Rule, and fold a Rule that adds nothing testable on its own into a neighbor.
-- One owner per assertion: a fact appears once across Rules, Clauses and Feature summaries. A Feature summary describes the Feature's scope only.
-- Provenance is per Rule and Clause, in the owner body's `## Rule sources` table (Discussion permalinks, owner rulings, `code@`/`doc@` citations pinned to one commit per change). Record unbuilt or partly built behavior in the owner body's `## Implementation gaps` list (`Not built` or `Partly built as of <commit>`, with its tracking issue).
-- Scenarios use Spec Tool's restricted Gherkin in English (Given* → When+ → Then+, single-line steps) and show one observable behavior. They demonstrate only the Rules or Clauses whose assertion a step exercises (`demonstrates` is a specification relation, not a coverage claim). Their `#` comments record `Source:`, each `Test:` that exercises the behavior (file, line, title at a pinned commit), and `Status:`, which must agree with the Implementation gaps of the units they demonstrate.
-- Write the glossary's domain nouns (`GLOSSARY_NOUNS` in `tests/support/i18n-allowlist.mjs`) capitalized, such as View, Variant, Widget, Review, Flow, Spec, Decision, Evidence, Handoff, Workspace, Locale, Asset, Adapter, Agent, Token and Checkpoint, in US spelling. A View's `feature` tag is product data that groups Views for display, unrelated to the Features of `.spec/`.
-- Standing owner rulings: there is no HTTP Contract, and the RootShell `t` Method belongs to the Adapter Contract; `DESIGN.md` (visual spec) and the `.uiux/` dogfood Workspace stay out of `.spec/`; `@deviltea/spec-tool` is pinned to an exact version and its skills are used from `node_modules`.
+## 語言
 
-## Source layout
+- 討論文件、規劃文件、程式碼註解和這份 AGENTS.md 都用台灣繁體中文；只有直接給 Agent 讀的 skills 用英文；識別名稱維持英文（D19）。
+- commit message 用台灣繁體中文，前面加英文的 conventional prefix，例如 `feat:`、`fix:`、`docs:`。
+- PR 的標題和說明用台灣繁體中文。
 
-- `app/` contains the Nuxt SPA.
-- `server/` contains Nitro routes.
-- `src/server/` contains server helpers shared by routes and tests.
-- `bin/` contains the executable CLI entrypoint.
+## 開發流程
+
+- 每個工作在自己的分支和 git worktree 進行，不在 owner 的 checkout 裡改。
+- 開 PR 到 `main`，CI 通過、review 之後 merge；merge 時刪除分支，之後清掉 worktree。
+- 只 stage 自己產生的檔案，不用 `git add -A` 或 `git add .`。
+- 改到行為的變更要附上測試；驗收條件來自 RFC 和工作項目，不是只從實作反推。
+- 測試和 smoke 一律用暫時的資料目錄（改名前是 `UIUX_HOME`，改名後是 `SPECDESK_HOME`）和暫時的 repo，不碰 owner 的資料。
+- `pnpm check` 是 repo 的基線。
+
+## 工具和結構
+
+- 使用 pnpm，以及 Node 24 系列 24.11 以上的版本。
+- `app/`：Nuxt SPA（`ssr: false`）。
+- `server/`：Nitro 路由。
+- `src/server/`：路由和測試共用的伺服器程式碼。
+- `bin/`：CLI 進入點。
+- `docs/rfc/`：架構 RFC；`docs/plan/`：實作計畫。
