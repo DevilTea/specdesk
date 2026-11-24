@@ -196,7 +196,7 @@
 | D161 | 切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響（套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了），開一串 `ui` 分類的影響確認串，一位有定案權限的成員確認一次即可；manifest 差異列出的 widget 變動作為檢查重點的提示；違反 G1 的 View 照 D81 在同一個變更集修好（Partition 本身另外開 `config` 確認串，見 D172） | [13](domains/13-design-system.md)、[21](cross-cutting/21-relations.md) |
 | D162 | uiux dogfood 的 `.uiux/` 和從 uiux 複製來的 `.spec/` 只當參考資料，不轉換：範圍和格式差異大，轉換後大部分仍要重寫。specdesk 自己的規格在第 1、2 階段完成後重新撰寫，依 D70 放在專用的規格 repo，照既有專案導入的流程（D137）分批寫入；不做轉換腳本和匯入指令，archive uiux 和 spec-tool 時寫明沒有自動轉換；發佈前格式改變時，由 Agent 或一次性的腳本調整 specdesk 自己的規格（修訂 D112） | [26](cross-cutting/26-packaging-migration.md)、[28](cross-cutting/28-release-snapshot.md)、[14](domains/14-ui-spec.md) |
 | D163 | 剩下的草案轉成共識：12 §2 草圖的細節（約 1 秒的速度目標是效能目標，不是 G 檢查或驗收門檻）；23 §8 GitHub／GitLab 的其他用途（`prepare_work_items` 只產生 Issue 草稿，建立 Issue 由人的 Agent 用官方 MCP 執行）。第一版範圍內的〔草案〕段落全部確認，只剩 15 §7 第一版不做的未來議題 | [12](domains/12-wireframes.md)、[23](cross-cutting/23-git-team-server.md) |
-| D164 | 程式碼 repo 裡從 uiux 複製來的 `.spec/` 和 `.uiux/` 先保留，目前的開發流程仍然依賴它們；開始在 specdesk 撰寫自己的規格時，再另外處理移除（需要另外授權）；參考來源是 uiux repo 和 Git 歷史 | [26](cross-cutting/26-packaging-migration.md) |
+| D164 | 程式碼 repo 裡從 uiux 複製來的 `.spec/` 和 `.uiux/` 先保留，目前的開發流程仍然依賴它們；開始在 specdesk 撰寫自己的規格時，再另外處理移除（需要另外授權）；參考來源是 uiux repo 和 Git 歷史（第 0 階段一開始就移出版控，改放在 gitignored 的 `.reference/`，見 D188） | [26](cross-cutting/26-packaging-migration.md) |
 | D165 | 全文審查後的修正：16 §2.1（API 的 diff、Impact 和關聯）、21 §4 驗證和 §5 Impact、11 §2 重用的語意模型、27 §2 Review 的四種狀態轉成共識；24 §1 的工具分組是共識，名稱在實作時決定，補上主題、字典、Workspace 配置、Asset、通用原子改名、變更集生命週期、影響確認和通知、證據擷取的工具；SEP-2640 在 Agent 端的支援第 6 階段發佈前再查證；26 §2 階段表補上漏排的決定；backlog 補上 OIDC、LDAP；「核准並 merge」改成兩個動作的寫法；因為 D162 不轉換資料，拿掉「v4 ID 仍然有效」（修訂 D134 的這一點） | [16](domains/16-api-contract.md)、[21](cross-cutting/21-relations.md)、[24](cross-cutting/24-mcp-skills.md)、[26](cross-cutting/26-packaging-migration.md)、[20](cross-cutting/20-storage-identity.md) |
 | D166 | Workspace 設定以哪個分支的版本為準：跟著變更集判斷的（核准規則、能否核准自己的變更、merge 方向）以目標分支為準；整個專案共用的（長期分支清單、預設目標分支、歸檔分支、歸檔設定、個人 token 政策）以專案預設分支為準，也就是遠端 HEAD，資料庫有覆寫時以覆寫為準；修改都走變更集 | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md) |
 | D167 | 沒有內容分類的錨點由誰定案：`{changeSetId}` 看變更集改到的任一分類的定案權限，還沒改到任何資源時看「merge 變更集」權限；`{scope:"workspace"}` 看 `config.finalize`；錨定在 Asset 上的看任一內容分類的定案權限 | [27](cross-cutting/27-review.md) |
@@ -220,6 +220,7 @@
 | D185 | 封存的順序：停止接受新 merge → 等佇列清空 → 歸檔 merge（失敗時留言串留在資料庫並告知）→ 設成唯讀；封存中的專案不能 merge | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md) |
 | D186 | 各介面接受的憑證：Workbench 用 session cookie；API 接受 Bearer token，或 cookie 加上 Origin 檢查；MCP 只接受 Bearer token；預覽用專用憑證。token 建立時帶到期日，平台的最長效期在每次請求時檢查 | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md) |
 | D187 | 其他第 0 階段的補充：停用帳號只是旗標、可以恢復，造成專案沒有管理者時標成「沒有人管理」；重新產生密碼設定連結記進平台 audit log 並讓既有 session 失效；`SPECDESK_SECRET_KEY` 用 HKDF 導出兩把子金鑰並支援輪替；分支樣式的語法在第 0 階段開工前決定；第 0 階段的驗收情境擴充，並寫明合併前限制在各階段生效的範圍 | [29](cross-cutting/29-platform-accounts.md)、[23](cross-cutting/23-git-team-server.md)、[26](cross-cutting/26-packaging-migration.md)、[22](cross-cutting/22-access-approval.md) |
+| D188 | 後續階段才需要的 uiux 程式碼，以及 `.spec/`、`.uiux/`，在第 0 階段一開始移出版控；本機放在 gitignored 的 `.reference/`，內容是 uiux `1e82b6db` 的完整快照，可以用 `git archive 1e82b6db` 隨時重建，供 Agent 參考（修訂 D164） | [26](cross-cutting/26-packaging-migration.md) |
 
 ## 既有、可以重用的決策
 

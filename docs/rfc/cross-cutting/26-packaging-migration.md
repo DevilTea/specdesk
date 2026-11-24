@@ -45,7 +45,10 @@
   - 流程就是既有專案導入（[01](../01-lifecycle.md) §5，D137）：Agent 參考舊資料，用一般的寫入工具分批寫進變更集。
   - 14 §2.1 的分類結果（套話、建模說明、和 Rule 重複、混合內容，D104）是重寫時判斷內容要不要留、要放在哪裡的依據；View 直接照大顆粒的切法撰寫（D106），Variant 直接寫成樹（D108）。
 - **不做轉換腳本，也不做匯入指令**：archive uiux 和 spec-tool 時，說明裡寫明沒有自動轉換，要在 specdesk 重新建立。
-- **程式碼 repo 裡的複本**〔共識：D164〕：從 uiux 複製來的 `.spec/` 和 `.uiux/` 先留在程式碼 repo，目前的 AGENTS.md 和 `pnpm check` 仍然依賴它們；開始在 specdesk 撰寫自己的規格時，再另外處理移除（屬於程式碼 repo 的變更，到時另外授權）。之後的參考來源是 uiux repo（archive 後仍然可以讀）和 Git 歷史。
+- **程式碼 repo 裡的複本**〔共識：D188，修訂 D164〕：從 uiux 複製來的 `.spec/`、`.uiux/`，以及後續階段才需要的 uiux 程式碼（預覽、證據、Kit、Adapter、View／Flow／Review 的領域和頁面、交接匯出，連同對應的測試、script 和文件），在第 0 階段一開始（P0-01）全部移出版控。
+  - 本機放在 gitignored 的 `.reference/` 裡，內容是 uiux `1e82b6db` 的完整快照，Agent 需要時可以讀。
+  - 快照可以隨時從 Git 歷史重建（`git archive 1e82b6db`），新的 clone 和 worktree 照同一個指令取得，不依賴某一台機器上的檔案。
+  - 第 0 階段因此不必維持這些程式碼能編譯、測試能過，也不跑依賴 `.spec/`、`.uiux/` 的檢查。之後各階段照 RFC 重寫，需要時參考快照。
 - `.uiux/kit/` 是 Workbench 元件的原始碼，屬於程式碼，不在這個範圍內；specdesk 自己的 UI 規格要用它時，依 D30 建置成套件後上傳。
 
 ## 4. 問題紀錄
