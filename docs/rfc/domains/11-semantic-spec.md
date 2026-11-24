@@ -8,7 +8,7 @@
 - 新工具完成後，spec-tool 標註為已併入並 archive。
 - ~~語意檔案保留 spec-tool 的 Markdown + frontmatter 和 Gherkin 格式~~：2026-11-19 改成和其他資源一樣用 pretty-printed JSON 儲存；Gherkin 透過 API 匯出，給需要 `.feature` 檔的測試工具使用；原本 Markdown 內文的備註改成 `notes` 欄位（D59）。
 
-## 2. 重用的模型〔已接受：spec-tool #65 Thread 4〕
+## 2. 重用的模型〔共識：D165；沿用 spec-tool #65 Thread 4〕
 
 細節和證據見 [research/spec-tool.md](../research/spec-tool.md)。
 

@@ -70,7 +70,7 @@
 | 啟動和基礎設施 | `SPECDESK_HOME`、`SPECDESK_DATABASE_URL`、對外網址和允許的 origin、listen 位址、是否信任 reverse proxy、log 等級 |
 | 機密 | `SPECDESK_SECRET_KEY`（簽 session、加密資料庫裡的 Git 認證）；之後 OIDC 的 client secret |
 | 登入方式 | `SPECDESK_AUTH_PROVIDERS=local`，之後加上 OIDC、LDAP 的設定 |
-| 政策（很少變動） | 誰能建立專案、token 最長效期、個人 token 預設能不能帶不能授予 Agent token 的權限（D85）、密碼最短長度、登入頻率限制 |
+| 政策（很少變動） | 誰能建立專案、token 最長效期、個人 token 能不能帶不能授予 Agent token 的權限（D85；和 Workspace 設定任何一邊禁止就生效，預設允許）、密碼最短長度、登入頻率限制 |
 
 - 機密都支援 `_FILE` 寫法（例如 `SPECDESK_SECRET_KEY_FILE`），方便搭配 Docker secrets。
 - 實際的變數名稱在實作時決定；上表只是例子。

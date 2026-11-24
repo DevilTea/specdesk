@@ -38,6 +38,7 @@
 | View 嵌入另一個 View（例如把全域指令面板嵌進每一頁） | D107，[14](domains/14-ui-spec.md) §2.2 |
 | 證據擴充到語意規格，例如擷取 Scenario 對應的 Flow 畫面 | D114，[14](domains/14-ui-spec.md) §5 |
 | 自動比對渲染證據和 View 引用的實際產品截圖 | D137，[20](cross-cutting/20-storage-identity.md) §8 |
+| 自動擷取正式證據，例如變更集標成可以審查時補齊缺少的證據 | D170，[14](domains/14-ui-spec.md) §4 |
 
 ## 5. 儲存、模組和範例資料
 
@@ -86,6 +87,7 @@
 | 項目 | 來源 |
 | --- | --- |
 | 平台和專案之間的中間層（部門、群組） | D117，[29](cross-cutting/29-platform-accounts.md) §1 |
+| OIDC、LDAP 登入 | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
 | MFA | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
 | MCP client 透過 MCP 的 OAuth 授權取得權限，不必手動貼 token | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
 | 依 OIDC 的 groups 自動對應專案成員；SCIM 帳號同步 | D118，[29](cross-cutting/29-platform-accounts.md) §3 |

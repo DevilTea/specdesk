@@ -40,7 +40,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 
 這九種之外不再新增，除非有新的跨區塊語意無法用既有的關係表達。引用範例資料是結構性引用，不是關聯（§2）。
 
-## 4. 驗證〔草案〕
+## 4. 驗證〔共識：D95、D110、D165〕
 
 - **確定性的結構檢查**：目標存在、種類符合關係的允許範圍、沒有重複。
   - 兩種情況都產生診斷，不擋寫入〔共識：D110〕：
@@ -56,14 +56,14 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 ## 5. Semantic Diff 和 Change Impact〔共識：見各條〕
 
 - 擴充 P1 的「Changes since Git base」〔已接受：#491 P1〕：語意檔案、View、Flow、OpenAPI、Design System 都用語意層級呈現差異。
-- **Impact**〔草案〕：從變更的資源出發，沿衍生索引列出受影響的關聯和結構性引用的另一端。
+- **Impact**〔共識：D95、D165〕：從變更的資源出發，沿衍生索引列出受影響的關聯和結構性引用的另一端。
 - **誰算受影響**〔共識：D147〕：
   - 原則是「引用被改資源的一方受影響」。例如改了 Rule，用 `realizes`、`demonstrates`、`verifies` 指向它的 View、Flow、Scenario、測試案例受影響；改了 API operation，`invokes` 它的 View、Flow 受影響；改了 widget、範例資料或 Asset，用到它的資源受影響（Asset 見 D154）。
   - `governedBy` 兩個方向都算：Rule 改了，後端也要知道。
   - 不算：`derivedFrom`（只記來源）；主題和草圖（不是權威內容）。
   - 只改 `notes` 不讓引用方受影響；其他任何修改都算，改動者不能宣告「不影響下游」。
 - **事先知道**〔共識：D147〕：變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact。skill 教 Agent 改上游前先查 Impact，再決定一起修改下游，或開影響確認串（見 [27](27-review.md) §3.1）。
-- **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
+- **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。Partition 指定 Design System 和字典是結構性引用，照 D147 一樣算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串（D172）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
 
 ## 6. 問題紀錄
 

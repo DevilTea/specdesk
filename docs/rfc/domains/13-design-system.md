@@ -67,7 +67,7 @@
 
 ### 3.4 渲染情境
 
-套件宣告它支援哪些 viewport 和主題；每個 Partition 從它所指定的 Design System 裡，選出正式證據要用哪一組（D52）。
+套件宣告它支援哪些 viewport 和主題；每個 Partition 從它所指定的 Design System 裡，選出正式證據要用的 viewport 集合和主題集合（D52），並從它所指定的字典裡選出 Locale 集合，預設只有預設 Locale（D170，見 [14](14-ui-spec.md) §4 第 1 點）。
 
 ## 4. export interface 必須規定的限制〔共識：D157〕
 
@@ -113,6 +113,7 @@
   - manifest 差異列出的 widget 變動（新增、刪除、props 改變）標在清單上，作為檢查重點的提示；
   - 新版本刪掉一個 widget 時，用到它的 View 違反 G1 的不變式，列在驗證報告裡；要在同一個變更集修好才能 merge（D81），修好的 View 照 D149 算這個變更集改到的資源；
   - 這些 View 的證據都會過期（[14](14-ui-spec.md) §4 第 5 點，D159），確認的人可以對照重新擷取的證據檢查；
+  - 指定這個 Design System 的 Partition 本身也算受影響（結構性引用，D147），另外開一串 `config` 分類的影響確認串（D172）；
   - 代價是範圍比較粗，好處是只需要確認一次。
 
 ## 7. uiux 目前的做法〔實作〕

@@ -146,7 +146,12 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 
 原本在 17 章，2026-11-19 併入本章（D32）；審查和決策紀錄移到 [27 審查](../cross-cutting/27-review.md)。
 
-1. **沿用 #491**〔已接受：#491，未實作〕：每個 View 只要求一組正式渲染組合（Workspace 設定的 Locale、viewport、theme）（D52、D108 修訂：渲染情境由所屬 Partition 選用，Variant 可以用 `capture` 排除）。
+1. **必須擷取的組合**〔共識：D170；修訂 #491 的「每個 View 只要求一組」〕：每個正式 View 的 `capture` 沒有關掉的 Variant（D108）× 所屬 Partition 選用的 viewport 集合 × 主題集合 × Locale 集合。
+   - Locale 預設只有字典的預設 Locale，Partition 可以加選字典裡的其他 Locale；Partition 沒有指定字典時，只用一個不帶 Locale 的情境。
+   - G2 的「正式證據是最新的」檢查的就是這個集合裡每一張都存在而且沒有過期（第 5 點）。
+   - **擷取**：有 `ui.write` 的人或 Agent token，可以對變更集、長期分支或 tag 觸發擷取。擷取不算內容寫入，不進變更集。
+   - **重用**：證據以渲染輸入的摘要（第 5 點）為鍵；merge 之後輸入沒有改變，就直接沿用變更集裡擷取的結果。
+   - 自動擷取列入 [backlog](../backlog.md)。
 2. **證據的 i18n**〔共識：D157〕：Locale 切換交給 renderer 後，截圖本身就是翻譯後的畫面，不再另外存翻譯內容（見 [15 i18n](15-i18n.md)）。
 3. **viewport 和主題**〔共識：D33、D52〕：定義由 Design System 套件宣告；正式渲染組合由 View 所屬的 Partition 選用（見 [13 Design System](13-design-system.md)）。
 4. **儲存**〔共識：D61〕：證據維持衍生資料，不進 Git；release 需要凍結時，由快照指令當場渲染（見 [28 Release 快照](../cross-cutting/28-release-snapshot.md)）。
@@ -154,12 +159,12 @@ exploration（草圖）──(轉正，Agent 在變更集裡執行)──► for
 
    | 渲染輸入 | 例子 |
    | --- | --- |
-   | View 本身 | View 和 Variant 的 revision（含 Variant 繼承來的部分，D107） |
+   | View 本身 | View 和 Variant 的 revision（含 Variant 繼承來的部分，D108） |
    | 引用的資料 | 引用到的範例資料、Asset 的 revision |
    | 文字 | 所屬 Partition 字典裡，渲染時交給 renderer 的內容（D102） |
    | Design System | 所屬 Partition 指定的 Design System 版本 hash（D30） |
    | 渲染情境 | viewport、主題、Locale |
-   | specdesk 自己的部分 | 渲染外殼的版本，例如 RootShell 等內建部分 |
+   | specdesk 自己的部分 | 內建的 `View` widget 等 specdesk 提供的渲染部分的版本（D107） |
 
    - 只比對 Design System 版本不夠：改了字典的文字、範例資料、Asset 或 View 本身，截圖一樣會變。
    - Workbench 和 MCP 顯示證據過期時，一併列出是哪一項輸入改變，方便判斷要不要重新擷取。

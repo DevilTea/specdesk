@@ -2,7 +2,7 @@
 
 [← 索引](../README.md)
 
-## 1. MCP 工具〔草案〕
+## 1. MCP 工具〔共識：D165；工具分組是共識，名稱在實作時決定〕
 
 | 工具 | 用途 |
 | --- | --- |
@@ -23,6 +23,14 @@
 | `get_changes(base?)` | 跨區塊的語意 diff，預設比較變更集和目標分支 |
 | `get_impact(refs \| base)` | 變更影響分析 |
 | `prepare_work_items(scope)` | Issue 草稿，不呼叫平台 |
+| 主題的寫入工具 | 建立、修改、軟刪除主題（D63–D65） |
+| 字典的寫入工具 | 建立字典、管理 Locale、寫入 key 和翻譯；key 透過原子改名修改（D53、D57） |
+| Workspace 配置的寫入工具 | 模組、Partition、Workspace 設定，包括核准規則和分支政策（D46、D51、D124） |
+| Asset 的寫入工具 | 上傳、替換、軟刪除 Asset（D154） |
+| 通用的原子改名 | 「名稱就是契約」的識別名稱都透過原子改名修改，同時更新所有引用（D57） |
+| 變更集的生命週期 | 標成可以審查、改標題、放棄變更集（D132、D145） |
+| 影響確認和通知 | 開影響確認串、mention 成員或職責、讀取收件匣（D148、D150）；確認只能由人在 Workbench 執行 |
+| 證據擷取 | 對變更集、長期分支或 tag 觸發正式證據的擷取（D170） |
 | 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡 |
 
 **依專案提供端點**〔共識：D117、D123〕：每個專案有自己的 MCP 端點（例如 `/projects/<slug>/mcp`），token 只屬於一個專案。
@@ -40,7 +48,7 @@
 - **MCP 已經有正式做法**：SEP-2640「Skills Extension」已經是 Final（2026-09-13），extension 識別碼是 `io.modelcontextprotocol/skills`。
   - skill 以 `skill://<path>/SKILL.md` 等 Resource 提供；
   - 伺服器要實作 `skills/list` 和 `skills/get`。
-- **Agent 端的支援還不普及**：2026-09 的調查顯示，Claude Code、Claude Desktop、Cursor、VS Code Copilot 都還沒實作。這要再確認現況。
+- **Agent 端的支援還不普及**：2026-09 的調查顯示，Claude Code、Claude Desktop、Cursor、VS Code Copilot 都還沒實作。第 6 階段發佈前再查證（D165）。
 - **兩條路都提供**，共用同一份 skill 原始檔：
   1. 隨 npm 套件發布，另外提供安裝到專案 skills 目錄的指令；
   2. 透過 MCP 實作 SEP-2640，並在 server instructions 裡列出 `skill://` URI，讓只會讀 MCP Resource 的 Agent 也能使用。

@@ -5,15 +5,22 @@
 ## 1. 定位〔共識：D32〕
 
 - Review 和決策紀錄是**跨區塊機制**，可以錨定在任何區塊上。原本和渲染證據一起放在 17 章，現在拆開；證據併入 [14 正式 UI 規格](../domains/14-ui-spec.md)。
-- D22 之後，「在 Workbench 審查 → 人核准並 merge」是同一條流程：Review thread 負責內容審查，核准並 merge 負責核准（見 [22 核准](22-access-approval.md)、[23 Git](23-git-team-server.md)）。
+- D22 之後，「在 Workbench 審查 → 人核准並 merge」是同一條流程：Review thread 負責內容審查，核准和 merge（D124）負責核准（見 [22 核准](22-access-approval.md)、[23 Git](23-git-team-server.md)）。
 - Review thread 是**協作紀錄，不是規格內容**。它的生命週期跨越分支和變更集，例如：人對預設分支上已核准的 View 留言 → Agent 開變更集修正 → merge → 人確認後 resolve。所以留言不綁在任何分支上。
 
-## 2. 沿用 #491 的精簡結果〔已接受：#491，未實作〕
+## 2. 沿用 #491 的精簡結果〔共識：D165；沿用 #491，未實作〕
 
 - **Review thread 四種狀態**：`open`、`ready`、`resolved`、`dismissed`。
   - Agent 只能把留言串標成 `ready`。
   - resolve、dismiss、接受 `ready` 只能由人執行。
   - 〔共識：D122、D125〕能執行的人：有錨點所屬分類「定案」權限的成員；另外，人開的留言串，發起人可以自己 resolve，例如問題得到解答之後。dismiss 和記錄 Decision 仍然需要「定案」權限。Agent 開的留言串不適用，Agent 只能標成 `ready`。影響確認串另有規則（§3.1，D148）。
+  - **沒有內容分類的錨點**〔共識：D167〕：
+
+    | 錨點 | 誰有定案權限 |
+    | --- | --- |
+    | `{changeSetId}` | 有變更集改到的任一分類定案權限的人；變更集還沒改到任何資源時，有「merge 變更集」權限的人 |
+    | `{scope:"workspace"}` | `config.finalize` |
+    | 錨定在 Asset 上的 `{resourceId}` | 任一內容分類的定案權限，比照 D154 的撰寫規則 |
   - 不再有 submission 紀錄，也不再用 Evidence 擋送審。
 - ~~Decision 只存已定案的紀錄，寫在 View Spec 的 `decisions` 裡~~：2026-11-19 修訂，見 §4（D76）。
 

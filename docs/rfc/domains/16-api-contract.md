@@ -18,7 +18,7 @@
 - **多份文件**：一個 Workspace 可以有多份 API 契約文件，每份有內部 ID（D57），並帶 `kind` 欄位；第一版只有 `openapi`（D80）。
 - **operation 的識別**：文件的內部 ID 加上 `operationId`。`operationId` 必填且唯一，屬於「名稱就是契約」的識別，透過原子改名修改，同時更新所有指向它的 `invokes`、`governedBy` 關聯（D57）。有人繞過 specdesk 直接修改檔案時，由 API diff 偵測。
 
-## 2.1 其他草案〔草案〕
+## 2.1 Diff、Impact 和關聯〔共識：D165；由 D80、D95、D147 推得〕
 - **Diff 和 Impact**：在 Git 基準兩端比較 operation 和 schema，分類出破壞性變更，列出受影響的 `invokes` 和 `governedBy` 關聯。
 - **關聯**：
   - Flow 轉場或 View 動作 `invokes` operation（選用）；

@@ -39,7 +39,7 @@
 | D24 | 伺服器的 bot 帳號必須被允許 push 到目標分支（包括繞過分支保護）；第一版不提供「開 PR 由平台 merge」的退回模式，所需權限寫進部署文件 | [23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
 | D25 | 服務設定（G0）是第一道必要關卡：設定 repo 遠端和認證，完成前其他功能都不能用；不論部署在本機或團隊伺服器，服務一律自己 clone，不使用開發者現有的 checkout（G0 改成每個專案建立時各自完成，見 D117） | [01](01-lifecycle.md)、[23](cross-cutting/23-git-team-server.md) |
 | D26 | 本機的 bare repo 路徑或 `file://` URL 也可以當作遠端，給試用和自動化測試使用 | [23](cross-cutting/23-git-team-server.md) |
-| D27 | 認證：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App（認證改成每個專案一份、加密存在平台資料庫；GitHub App 從「不做」改列 backlog，見 D119、D120） | [23](cross-cutting/23-git-team-server.md) |
+| D27 | 認證：specdesk 只需要一把 SSH 私鑰或一個 HTTPS token。SSH 私鑰可以由服務產生（建議），也可以匯入既有的私鑰（Workbench 要明確警告風險）；公鑰在平台上要註冊成 repo 的 deploy key、掛在某人的帳號或專用機器帳號上，由團隊決定，specdesk 不區分。本機部署另外可以直接使用主機的 Git 憑證。不做 GitHub App（認證改成每個專案一份、加密存在平台資料庫；GitHub App 從「不做」改列 backlog，見 D119、D120）（主機的 Git 憑證不使用，見 D171） | [23](cross-cutting/23-git-team-server.md) |
 | D28 | 新增「允許的目標分支」設定，放在 Workspace 設定（擴充成兩種 merge 的允許方向，見 D83） | [23](cross-cutting/23-git-team-server.md) |
 | D29 | 第一個 owner 沿用 uiux 的做法，由 CLI 建立（改成第一位平台管理員由 CLI 建立，見 D117） | [22](cross-cutting/22-access-approval.md) |
 | D30 | Design System 套件是單檔封裝的套件，依 specdesk 制定的 export interface 對接；在 specdesk 之外產製，第一版由人手動上傳或由 Agent 透過 MCP 上傳；服務以內容 hash 當作內部版本識別；specdesk 只使用套件並提供內容瀏覽；套件的規格和產製方式要有說明文件和對應的 skill | [13](domains/13-design-system.md) |
@@ -141,7 +141,7 @@
 | D121 | 平台設定第一版全部用環境變數：啟動和基礎設施、機密（支援 `_FILE`）、登入方式、很少變動的政策；帳號、專案、成員、職責、token 是資料，存在資料庫；Workbench 唯讀顯示目前生效的設定；在 Workbench 修改平台設定列入 backlog | [29](cross-cutting/29-platform-accounts.md) |
 | D122 | 職責取代 #491 P2 的四種固定角色：權限是「內容分類 × 動作（撰寫、核准、定案）」，加上流程類權限（merge 變更集、分支合併、建立 release tag、正式交付）和不含內容權限的「專案管理」；所有成員都能讀取、留言、resolve 自己開的留言串；職責是一組權限，每個專案自訂，成員可以同時擁有多個，實際權限是聯集；職責可以附上給 Agent 的撰寫指引；平台提供 PM、UX、前端、後端、QA、Release 負責人、專案管理範本（前端和後端都有 API 契約的撰寫權限）；每個專案至少一位專案管理；職責存在平台資料庫；第一版不做職責的範圍限制（目標分支、Partition），列入 backlog（UX、後端、QA 模板調整見 D139、D146） | [22](cross-cutting/22-access-approval.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D123 | 一個 token 只屬於一個專案，在專案的設定頁建立；權限上限是本人在這個專案目前的職責，每次請求重新計算；Agent token 從本人的職責裡選，強制扣掉不能授予 Agent token 的權限 | [22](cross-cutting/22-access-approval.md) |
-| D124 | 核准和 merge 分成兩個動作：核准規則寫在 Workspace 設定，每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），預設每個被改到的分類需要 1 位，設成 0 就不需要；規則用職責的內部 ID 引用；D23 套用在每次核准上；核准後又寫入時，核准全部作廢；規則滿足後由有「merge 變更集」權限的人執行 merge；所有核准人寫進 trailer。修訂 D22（主題和草圖的預設改成 0，見 D143） | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D124 | 核准和 merge 分成兩個動作：核准規則寫在 Workspace 設定，每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），預設每個被改到的分類需要 1 位，設成 0 就不需要；規則用職責的內部 ID 引用；D23 套用在每次核准上；核准後又寫入時，核准全部作廢；規則滿足後由有「merge 變更集」權限的人執行 merge；所有核准人寫進 trailer。修訂 D22（主題和草圖的預設改成 0，見 D143）（解析不到的職責條件改成依分類核准權限計算，見 D173） | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D125 | 人開的留言串，發起人可以自己 resolve（例如問題得到解答之後）；dismiss 和記錄 Decision 仍然需要「定案」權限；Agent 開的留言串不適用（影響確認串不適用，見 D148） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
 | D126 | 阻擋性是留言串的屬性：人開的預設是阻擋性，可以改成「只是建議」；Agent 開的不是阻擋性。擋 merge 的只有屬於這個變更集的阻擋性留言串（在變更集的版本上開的，或錨定在 `{changeSetId}`），加上被轉正的草圖上的留言串（D94），`open` 和 `ready` 都擋；長期分支內容上的留言串不擋 merge，改成擋 G2（交接範圍內的）（影響確認串一律是阻擋性，見 D148） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md)、[01](01-lifecycle.md) |
 | D127 | 合併前限制的完整清單，分成變更集、分支合併、合併變更集、系統歸檔四種 merge：權限、核准規則、核准後沒有新寫入、merge 方向、同步和衝突、merge 之後結果的完整驗證、軟刪除引用只警告、阻擋性留言串、只改 Workspace 資料夾、變更集不是空的、專案狀態正常、目標分支的 schema 版本；同一個目標分支的 merge 排隊執行；每項檢查回傳診斷碼 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
@@ -156,7 +156,7 @@
 | D131 | 建立專案時，建立者預設得到「專案管理」和「專案設定」（`config.write`、`config.approve`、merge 變更集）兩個職責，可以在精靈裡取消或改指派給別人；初始化變更集走一般的核准規則，D23 預設允許核准自己的變更，不需要特例 | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md)、[20](cross-cutting/20-storage-identity.md) |
 | D132 | 變更集的狀態：開啟 → 已 merge／已放棄，加上草稿旗標取代「送審」；標成「可以審查」後才能核准，之後寫入不回到草稿但核准作廢；有任何分類撰寫權限的人或 token 可以開變更集；建立者或有 merge 權限的人可以放棄，放棄後刪除遠端備份（merge 前必須不是草稿，見 D145） | [23](cross-cutting/23-git-team-server.md) |
 | D133 | 同步時沒有衝突的變更照常帶過去，不讓核准作廢；只有衝突的資源標成「衝突中」並以目標分支的版本為基礎重新撰寫，其他資源照常可寫；衝突解完前不能 merge；解決衝突算寫入，核准作廢 | [23](cross-cutting/23-git-team-server.md) |
-| D134 | 第 0 階段相關草案依既有決定修正：檔案配置拿掉 `artifacts/`（證據快取放資料目錄，D61）；跨程序鎖改成服務內的應用層鎖；UUIDv7 配發和舊 v4 ID 有效轉成共識；並行與一致性補上 worktree、交易日誌位置、merge 排隊並轉成共識；23 的資料目錄遺失情境、25 的平台權限設定、備份、網路設定依 D119–D121 更新 | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
+| D134 | 第 0 階段相關草案依既有決定修正：檔案配置拿掉 `artifacts/`（證據快取放資料目錄，D61）；跨程序鎖改成服務內的應用層鎖；UUIDv7 配發和舊 v4 ID 有效轉成共識（v4 ID 這一點因為 D162 不轉換資料而拿掉，見 D165）；並行與一致性補上 worktree、交易日誌位置、merge 排隊並轉成共識；23 的資料目錄遺失情境、25 的平台權限設定、備份、網路設定依 D119–D121 更新 | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
 
 ## 2026-11-23（owner 在 Claude Code 對話中確認）
 
@@ -193,10 +193,20 @@
 | D158 | View 的 `feature` 標籤移除：對應 Feature 改用 `realizes`，分組改用 Partition，要依 Feature 分組顯示時從 `realizes` 反查；14 §2 其餘各點確認，View 的結構修改改用 SourcePatch，和草圖的 `update_sketch` 一致 | [14](domains/14-ui-spec.md) |
 | D159 | 證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期：View 和 Variant 的 revision、引用到的範例資料和 Asset、交給 renderer 的字典內容、Design System 版本 hash、渲染情境（viewport、主題、Locale）、specdesk 渲染外殼的版本；顯示過期時列出是哪一項改變（細化 D30 只比對 Design System 版本的做法） | [14](domains/14-ui-spec.md)、[01](01-lifecycle.md) |
 | D160 | 翻譯缺漏的處理：「key 在字典裡」指字典的預設 Locale 有這個 key，缺少時擋 G2；其他 Locale 缺少翻譯預設只提示，Workspace 設定可以改成擋 G2；沒有任何 View 用到的 key 只提示 | [15](domains/15-i18n.md)、[01](01-lifecycle.md) |
-| D161 | 切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響（套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了），開一串 `ui` 分類的影響確認串，一位有定案權限的成員確認一次即可；manifest 差異列出的 widget 變動作為檢查重點的提示；違反 G1 的 View 照 D81 在同一個變更集修好 | [13](domains/13-design-system.md)、[21](cross-cutting/21-relations.md) |
+| D161 | 切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響（套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了），開一串 `ui` 分類的影響確認串，一位有定案權限的成員確認一次即可；manifest 差異列出的 widget 變動作為檢查重點的提示；違反 G1 的 View 照 D81 在同一個變更集修好（Partition 本身另外開 `config` 確認串，見 D172） | [13](domains/13-design-system.md)、[21](cross-cutting/21-relations.md) |
 | D162 | uiux dogfood 的 `.uiux/` 和從 uiux 複製來的 `.spec/` 只當參考資料，不轉換：範圍和格式差異大，轉換後大部分仍要重寫。specdesk 自己的規格在第 1、2 階段完成後重新撰寫，依 D70 放在專用的規格 repo，照既有專案導入的流程（D137）分批寫入；不做轉換腳本和匯入指令，archive uiux 和 spec-tool 時寫明沒有自動轉換；發佈前格式改變時，由 Agent 或一次性的腳本調整 specdesk 自己的規格（修訂 D112） | [26](cross-cutting/26-packaging-migration.md)、[28](cross-cutting/28-release-snapshot.md)、[14](domains/14-ui-spec.md) |
 | D163 | 剩下的草案轉成共識：12 §2 草圖的細節（約 1 秒的速度目標是效能目標，不是 G 檢查或驗收門檻）；23 §8 GitHub／GitLab 的其他用途（`prepare_work_items` 只產生 Issue 草稿，建立 Issue 由人的 Agent 用官方 MCP 執行）。第一版範圍內的〔草案〕段落全部確認，只剩 15 §7 第一版不做的未來議題 | [12](domains/12-wireframes.md)、[23](cross-cutting/23-git-team-server.md) |
 | D164 | 程式碼 repo 裡從 uiux 複製來的 `.spec/` 和 `.uiux/` 先保留，目前的開發流程仍然依賴它們；開始在 specdesk 撰寫自己的規格時，再另外處理移除（需要另外授權）；參考來源是 uiux repo 和 Git 歷史 | [26](cross-cutting/26-packaging-migration.md) |
+| D165 | 全文審查後的修正：16 §2.1（API 的 diff、Impact 和關聯）、21 §4 驗證和 §5 Impact、11 §2 重用的語意模型、27 §2 Review 的四種狀態轉成共識；24 §1 的工具分組是共識，名稱在實作時決定，補上主題、字典、Workspace 配置、Asset、通用原子改名、變更集生命週期、影響確認和通知、證據擷取的工具；SEP-2640 在 Agent 端的支援第 6 階段發佈前再查證；26 §2 階段表補上漏排的決定；backlog 補上 OIDC、LDAP；「核准並 merge」改成兩個動作的寫法；因為 D162 不轉換資料，拿掉「v4 ID 仍然有效」（修訂 D134 的這一點） | [16](domains/16-api-contract.md)、[21](cross-cutting/21-relations.md)、[24](cross-cutting/24-mcp-skills.md)、[26](cross-cutting/26-packaging-migration.md)、[20](cross-cutting/20-storage-identity.md) |
+| D166 | Workspace 設定以哪個分支的版本為準：跟著變更集判斷的（核准規則、能否核准自己的變更、merge 方向）以目標分支為準；整個專案共用的（長期分支清單、預設目標分支、歸檔分支、歸檔設定、個人 token 政策）以專案預設分支為準，也就是遠端 HEAD，資料庫有覆寫時以覆寫為準；修改都走變更集 | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md) |
+| D167 | 沒有內容分類的錨點由誰定案：`{changeSetId}` 看變更集改到的任一分類的定案權限，還沒改到任何資源時看「merge 變更集」權限；`{scope:"workspace"}` 看 `config.finalize`；錨定在 Asset 上的看任一內容分類的定案權限 | [27](cross-cutting/27-review.md) |
+| D168 | 職責範本補上：正式交付給 PM 和 Release 負責人；`config.finalize` 給專案設定；`design-system.finalize` 給 UX | [22](cross-cutting/22-access-approval.md) |
+| D169 | 流程類和專案管理的權限 key：`changeset.merge`、`branch.merge`、`release.tag`、`handoff.deliver`、`project.admin` | [22](cross-cutting/22-access-approval.md) |
+| D170 | 必須擷取的正式證據：每個正式 View 的 `capture` 沒有關掉的 Variant × Partition 選用的 viewport、主題、Locale 集合；Locale 預設只有字典的預設 Locale，沒有字典時只用一個不帶 Locale 的情境。有 `ui.write` 的人或 Agent token 可以對變更集、長期分支或 tag 觸發擷取，擷取不算內容寫入；證據以渲染輸入的摘要為鍵，輸入沒變就沿用；自動擷取列入 backlog（修訂 #491 的「每個 View 只要求一組」） | [14](domains/14-ui-spec.md)、[13](domains/13-design-system.md) |
+| D171 | 不使用主機的 Git 憑證，本機部署也用服務產生的 SSH 金鑰或 HTTPS token，認證每個專案一份、加密存在資料庫；23 §7 的其餘細節轉成共識（修訂 D27 的這一點） | [23](cross-cutting/23-git-team-server.md) |
+| D172 | Partition 指定 Design System 和字典是結構性引用，照 D147 算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串；切換 Design System 版本時另外照 D161 開 `ui` 分類的影響確認串 | [21](cross-cutting/21-relations.md)、[13](domains/13-design-system.md) |
+| D173 | 核准規則裡解析不到的職責條件（職責被刪除，或資料庫遺失、在同一個 repo 重建專案）自動改成「N 位有這個分類核准權限的人」，Workbench 提示規則需要修改（修訂 D124 的這一點） | [22](cross-cutting/22-access-approval.md) |
+| D174 | 不沿用 uiux 儲存引擎的 impact acknowledgement（刪除或改名時呼叫端要帶確認旗標），改用事先查詢 Impact 和影響確認串 | [20](cross-cutting/20-storage-identity.md) |
 
 ## 既有、可以重用的決策
 
