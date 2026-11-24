@@ -18,23 +18,26 @@ import {
 	type WorkspaceInspection,
 	type WorkspaceSchemaPolicy,
 } from './schema-policy'
-import { resolveStorageStatePlacement, STATE_OWNER_FILENAME, TRANSACTIONS_DIRECTORY } from './state-directory'
+import { assertWorkspacePath, resolveStorageStatePlacement, STATE_OWNER_FILENAME, TRANSACTIONS_DIRECTORY } from './state-directory'
 import { diagnostics } from '../logging/diagnostics'
 
 /**
  * 測試用的中斷點。單檔寫入：`file.*`。跨資源交易依序經過：
- * `transaction.before_journal`（備份已寫、日誌未寫）→ 每個檔案的 `transaction.before_apply`／
- * `transaction.after_apply` → `transaction.before_commit`（全部套用、還沒有 COMMITTED）→
- * `transaction.after_commit`（COMMITTED 已寫、還沒清理）。
+ * `transaction.before_journal`（備份已寫、日誌未寫）→ `transaction.journal_temporary_written`（日誌的
+ * 暫存檔已寫、還沒改名）→ 每個檔案的 `transaction.before_apply`／`transaction.after_apply` →
+ * `transaction.before_commit`（全部套用、還沒有 COMMITTED）→ `transaction.after_commit`（COMMITTED 已寫、
+ * 還沒清理）。崩潰復原時，每還原一個檔案經過一次 `recovery.after_restore`。
  */
 export type PersistenceFaultPoint =
 	| 'file.before_rename'
 	| 'file.after_rename'
 	| 'transaction.before_journal'
+	| 'transaction.journal_temporary_written'
 	| 'transaction.before_apply'
 	| 'transaction.after_apply'
 	| 'transaction.before_commit'
 	| 'transaction.after_commit'
+	| 'recovery.after_restore'
 
 /** 多檔交易的名稱，只用在錯誤訊息和 fault hook。 */
 export type TransactionOperation = string
@@ -106,6 +109,18 @@ export type StoredResource<Data extends JsonObject = JsonObject> = Readonly<{
 	revision: ResourceRevision
 }>
 
+/**
+ * {@link FileNativePersistence.recover} 的結果：還原了幾筆未完成的交易、清理了幾筆已提交的交易、丟掉了
+ * 幾筆還沒開始套用的交易、刪掉幾個暫存檔。`changed` 表示 Workspace 或狀態目錄有沒有被動過。
+ */
+export type RecoveryReport = Readonly<{
+	rolledBack: number
+	committed: number
+	discarded: number
+	temporaryFilesRemoved: number
+	changed: boolean
+}>
+
 export type ResourceWriteResult =
 	| Readonly<{ ok: true; id: string; revision: ResourceRevision }>
 	| Readonly<{ ok: false; conflict: RevisionConflict }>
@@ -126,6 +141,9 @@ type TransactionJournal = Readonly<{ changes: readonly JournalEntry[] }>
 
 /** `journal.json` 的格式標記；其他格式的日誌在復原時拒絕並保留。 */
 const JOURNAL_FORMAT = 'specdesk-storage-journal/1'
+const JOURNAL_FILENAME = 'journal.json'
+/** 交易開始動 Workspace 之前建立的標記；見 `applyFileTransaction` 的復原規則。 */
+const APPLYING_FILENAME = 'APPLYING'
 /** 引擎管理、資源內容不能使用的欄位。 */
 const RESERVED_RESOURCE_FIELDS = Object.freeze(['id', 'deleted'])
 const COLLECTION_KIND_PATTERN = /^[a-z][a-z0-9-]*$/u
@@ -231,7 +249,10 @@ export class FileNativePersistence {
 		for (;;) {
 			const leave = await gateFor(this.stateDirectory).enter('shared', deadline)
 			let needsRecovery: boolean
-			try { needsRecovery = !sweptStateDirectories.has(this.stateDirectory) || await this.hasPendingTransactions() }
+			try {
+				await assertWorkspacePath(this.worktreeRoot, this.workspacePath)
+				needsRecovery = !sweptStateDirectories.has(this.stateDirectory) || await this.hasPendingTransactions()
+			}
 			catch (error) {
 				leave()
 				throw error
@@ -245,16 +266,24 @@ export class FileNativePersistence {
 		}
 	}
 
+	/**
+	 * 明確執行崩潰復原：依交易日誌還原或清理未完成的交易，並清掉 Workspace 裡的原子寫入暫存檔，回報做了
+	 * 什麼。一般的讀寫在取得鎖時也會自動復原；這個方法給需要「先復原、再做別的事」的呼叫端：
+	 *
+	 * - **對 worktree 做任何 Git 操作之前必須先呼叫**（P0-11 的同步、merge、還原等）。否則一筆還沒復原的
+	 *   交易會在之後第一次取得鎖時才還原，可能把 Git 帶進來的內容蓋回交易前的備份。
+	 * - 23 §5.5「交易日誌復原之後補一次 commit」：`changed` 為 true 時，呼叫端在 commit 前先呼叫它。
+	 */
+	async recover(): Promise<RecoveryReport> {
+		const leave = await gateFor(this.stateDirectory).enter('exclusive', Date.now() + this.lockWaitMilliseconds)
+		try { return await this.recoverUnlocked(true) }
+		finally { leave() }
+	}
+
 	private async exclusive<Result>(deadline: number, operation: () => Promise<Result>): Promise<Result> {
 		const leave = await gateFor(this.stateDirectory).enter('exclusive', deadline)
 		try {
-			await this.recoverPendingTransactionsUnlocked()
-			if (!sweptStateDirectories.has(this.stateDirectory)) {
-				// 先復原（復原會檢查狀態目錄屬於這個 worktree），再建立狀態目錄和 `worktree.json`。
-				await this.ensureStateDirectoryUnlocked()
-				await this.sweepTemporaryFilesUnlocked()
-				sweptStateDirectories.add(this.stateDirectory)
-			}
+			await this.recoverUnlocked(false)
 			return await operation()
 		}
 		finally {
@@ -262,14 +291,31 @@ export class FileNativePersistence {
 		}
 	}
 
-	/** 目前的 schema 才能寫入。 */
+	private async recoverUnlocked(forceSweep: boolean): Promise<RecoveryReport> {
+		await assertWorkspacePath(this.worktreeRoot, this.workspacePath)
+		const report = await this.recoverPendingTransactionsUnlocked()
+		let temporaryFilesRemoved = 0
+		if (forceSweep || !sweptStateDirectories.has(this.stateDirectory)) {
+			// 先復原（復原會檢查狀態目錄屬於這個 worktree），再建立狀態目錄和 `worktree.json`。
+			await this.ensureStateDirectoryUnlocked()
+			temporaryFilesRemoved = await this.sweepTemporaryFilesUnlocked()
+			sweptStateDirectories.add(this.stateDirectory)
+		}
+		const changed = report.rolledBack + report.committed + report.discarded + temporaryFilesRemoved > 0
+		return { ...report, temporaryFilesRemoved, changed }
+	}
+
+	/**
+	 * 目前的 schema 才能讀寫集合資源和寫入單檔資源（D62：只讀寫目前格式）。manifest 本身的檢視
+	 * （`inspectWorkspace`）不受限，照樣回報它宣告的版本。
+	 */
 	async assertWritableUnlocked(): Promise<void> {
 		const inspection = (await this.inspectWorkspaceUnlocked()).inspection
 		if (inspection.state === 'current')
 			return
 		if (inspection.state === 'missing_manifest')
-			throw new PersistenceError('workspace.manifest_missing', 'Create a current-policy Workspace manifest before mutating Workspace resources.', { diagnostics: inspection.diagnostics })
-		throw new PersistenceError('workspace.schema_unsupported', workspaceRefusalMessage(inspection, 'Normal canonical mutations are blocked for an unsupported Workspace schema.'), { diagnostics: inspection.diagnostics })
+			throw new PersistenceError('workspace.manifest_missing', 'Create a current-policy Workspace manifest before reading or writing Workspace resources.', { diagnostics: inspection.diagnostics })
+		throw new PersistenceError('workspace.schema_unsupported', workspaceRefusalMessage(inspection, 'Workspace resources are not read or written in an unsupported Workspace schema.'), { diagnostics: inspection.diagnostics })
 	}
 
 	async inspectWorkspaceUnlocked(): Promise<WorkspaceReadInspection> {
@@ -404,12 +450,17 @@ export class FileNativePersistence {
 	 * 原子地套用多個檔案的變更（呼叫端持有獨占鎖）。日誌放在狀態目錄：
 	 *
 	 * 1. 每個檔案的原內容備份到 `backup/`；
-	 * 2. 寫 `journal.json`，列出每個路徑原本存不存在；
-	 * 3. 依序套用；
-	 * 4. 寫 `COMMITTED`，再清掉交易目錄。
+	 * 2. 原子地寫 `journal.json`（暫存檔、fsync、rename、fsync 目錄），列出每個路徑原本存不存在；
+	 * 3. 建立 `APPLYING` 標記，之後才開始動 Workspace；
+	 * 4. 依序套用；
+	 * 5. 寫 `COMMITTED`，再清掉交易目錄。
 	 *
-	 * 崩潰後的復原：沒有 `journal.json` 的交易直接丟掉（還沒動到 Workspace）；有日誌、沒有 `COMMITTED` 的
-	 * 交易依備份還原；有 `COMMITTED` 的交易保留結果、清掉目錄。
+	 * 崩潰後的復原規則（{@link recoverPendingTransactionsUnlocked}）：
+	 * - 沒有 `journal.json`（包括只留下日誌暫存檔）：還沒動到 Workspace，丟掉；
+	 * - 有 `COMMITTED`：保留結果，清掉目錄；
+	 * - 日誌讀得懂：依備份還原（還沒套用的檔案還原後內容不變）；
+	 * - 日誌讀不懂（空的、截斷、不是 JSON）、沒有 `APPLYING`：一定還沒開始套用，丟掉；
+	 * - 日誌讀不懂、有 `APPLYING`：無法判斷哪些檔案被改過，保留並擋下讀寫（`persistence.recovery_failed`）。
 	 */
 	async applyFileTransaction(changes: readonly FileChange[], operation: TransactionOperation): Promise<void> {
 		const ordered = [...changes].sort((left, right) => compareCodeUnits(left.path, right.path))
@@ -432,8 +483,9 @@ export class FileNativePersistence {
 					await writeSyncedFile(join(transactionDirectory, 'backup', ...change.path.split('/')), prior, true)
 			}
 			await this.hitFault('transaction.before_journal', { operation })
-			await writeSyncedFile(join(transactionDirectory, 'journal.json'), encodeTransactionJournal(this.layout, this.workspacePath, records), true)
+			await writeFileAtomically(join(transactionDirectory, JOURNAL_FILENAME), encodeTransactionJournal(this.layout, this.workspacePath, records), () => this.hitFault('transaction.journal_temporary_written', { operation }))
 			journalWritten = true
+			await writeSyncedFile(join(transactionDirectory, APPLYING_FILENAME), new Uint8Array(), false)
 			for (let index = 0; index < ordered.length; index++) {
 				const change = ordered[index]!
 				await this.hitFault('transaction.before_apply', { path: change.path, index, operation })
@@ -460,7 +512,7 @@ export class FileNativePersistence {
 						await cleanupTransaction(transactionDirectory)
 						return
 					}
-					await this.rollbackTransaction(transactionDirectory, { changes: records })
+					await this.rollbackTransaction(transactionDirectory, { changes: records }, false)
 					await cleanupTransaction(transactionDirectory)
 				}
 				catch (rollbackCause) {
@@ -535,9 +587,11 @@ export class FileNativePersistence {
 	/**
 	 * 建立（或檢查）狀態目錄和它的 `worktree.json`，回傳交易目錄。`worktree.json` 記錄這個目錄屬於哪個
 	 * worktree 和 Workspace 路徑；記錄不符時拒絕，不讓別的 worktree 的日誌被套用到這裡。
+	 * `storage/`、狀態目錄和 `transactions/` 都不能是符號連結。
 	 */
 	private async ensureStateDirectoryUnlocked(): Promise<string> {
 		await makeDirectorySynced(this.stateDirectory, 0o700)
+		await assertRealDirectory(dirname(this.stateDirectory))
 		await assertRealDirectory(this.stateDirectory)
 		await this.assertStateOwnerUnlocked(true)
 		const transactions = join(this.stateDirectory, TRANSACTIONS_DIRECTORY)
@@ -546,14 +600,20 @@ export class FileNativePersistence {
 		return transactions
 	}
 
+	/**
+	 * 檢查 `worktree.json`。不存在時（`create`）原子地寫入。內容讀不懂（空的或截斷，例如舊版在寫到一半時
+	 * 崩潰）時：沒有未完成的交易就原子地重寫，因為沒有東西依賴它；有未完成的交易就拒絕，因為無法確認
+	 * 那些日誌屬於這個 worktree。讀得懂但記錄的是別的 worktree 時一律拒絕。
+	 */
 	private async assertStateOwnerUnlocked(create: boolean): Promise<void> {
 		const ownerPath = join(this.stateDirectory, STATE_OWNER_FILENAME)
 		const expected = { worktreeRoot: this.worktreeRoot, workspacePath: this.workspacePath }
-		let recorded: unknown
+		const write = () => writeFileAtomically(ownerPath, Buffer.from(`${JSON.stringify(expected, null, 2)}\n`, 'utf8'))
+		let text: string
 		try {
 			const stat = await fs.lstat(ownerPath)
 			if (!stat.isFile()) throw stateRejected(`${ownerPath} is not a regular file.`)
-			recorded = JSON.parse(await fs.readFile(ownerPath, 'utf8')) as unknown
+			text = await fs.readFile(ownerPath, 'utf8')
 		}
 		catch (error) {
 			if (!isNotFound(error)) {
@@ -561,8 +621,17 @@ export class FileNativePersistence {
 				throw stateRejected(`${ownerPath} is unreadable.`, error)
 			}
 			if (!create) throw stateRejected(`The storage state directory ${this.stateDirectory} has no ${STATE_OWNER_FILENAME}; pending transactions there are not this worktree's.`)
-			await writeSyncedFile(ownerPath, Buffer.from(`${JSON.stringify(expected, null, 2)}\n`, 'utf8'), false)
+			await write()
 			return
+		}
+		let recorded: unknown
+		try { recorded = JSON.parse(text) as unknown }
+		catch (cause) {
+			if (create && !await this.hasPendingTransactions()) {
+				await write()
+				return
+			}
+			throw stateRejected(`${ownerPath} is not readable JSON and pending transactions cannot be attributed to this worktree.`, cause)
 		}
 		if (!isRecord(recorded) || recorded.worktreeRoot !== expected.worktreeRoot || recorded.workspacePath !== expected.workspacePath)
 			throw stateRejected(`The storage state directory ${this.stateDirectory} belongs to another worktree or Workspace path.`)
@@ -578,18 +647,21 @@ export class FileNativePersistence {
 		}
 	}
 
-	private async recoverPendingTransactionsUnlocked(): Promise<void> {
+	/** 依 {@link applyFileTransaction} 寫明的規則處理每一筆未完成的交易，回報各處理了幾筆。 */
+	private async recoverPendingTransactionsUnlocked(): Promise<Readonly<{ rolledBack: number; committed: number; discarded: number }>> {
+		const report = { rolledBack: 0, committed: 0, discarded: 0 }
 		const transactionsPath = join(this.stateDirectory, TRANSACTIONS_DIRECTORY)
 		let entries: import('node:fs').Dirent[]
 		try {
 			entries = await fs.readdir(transactionsPath, { withFileTypes: true })
 		}
 		catch (error) {
-			if (isNotFound(error)) return
+			if (isNotFound(error)) return report
 			throw new PersistenceError('persistence.recovery_failed', 'The storage transaction directory cannot be read.', { cause: error })
 		}
-		if (entries.length === 0) return
+		if (entries.length === 0) return report
 		try {
+			await assertRealDirectory(dirname(this.stateDirectory))
 			await assertRealDirectory(this.stateDirectory)
 			await assertRealDirectory(transactionsPath)
 			await this.assertStateOwnerUnlocked(false)
@@ -601,30 +673,51 @@ export class FileNativePersistence {
 			const transactionDirectory = join(transactionsPath, entry.name)
 			if (entry.isDirectory() && entry.name.startsWith('.cleanup-') && isFullUuid(entry.name.slice('.cleanup-'.length))) {
 				await fs.rm(transactionDirectory, { recursive: true, force: true })
+				report.discarded += 1
 				continue
 			}
 			if (!entry.isDirectory() || !isFullUuid(entry.name))
 				throw new PersistenceError('persistence.recovery_failed', `Unrecognized storage transaction entry ${entry.name}.`)
-			const journalPath = join(transactionDirectory, 'journal.json')
-			if (!await fileExists(journalPath)) {
-				await fs.rm(transactionDirectory, { recursive: true, force: true })
-				continue
-			}
-			if (await fileExists(join(transactionDirectory, 'COMMITTED'))) {
-				await cleanupTransaction(transactionDirectory)
-				continue
-			}
+			const journalPath = join(transactionDirectory, JOURNAL_FILENAME)
 			try {
-				const journal = this.validateTransactionJournal(JSON.parse(await fs.readFile(journalPath, 'utf8')) as unknown)
-				await this.rollbackTransaction(transactionDirectory, journal)
+				// 沒有日誌（包括只剩日誌的暫存檔）：還沒動到 Workspace。
+				if (!await fileExists(journalPath)) {
+					await fs.rm(transactionDirectory, { recursive: true, force: true })
+					report.discarded += 1
+					continue
+				}
+				if (await fileExists(join(transactionDirectory, 'COMMITTED'))) {
+					await cleanupTransaction(transactionDirectory)
+					report.committed += 1
+					continue
+				}
+				let parsed: unknown
+				try { parsed = JSON.parse(await fs.readFile(journalPath, 'utf8')) as unknown }
+				catch (cause) {
+					if (!(cause instanceof SyntaxError) || await fileExists(join(transactionDirectory, APPLYING_FILENAME))) throw cause
+					// 讀不懂的日誌、沒有 APPLYING：一定還沒開始套用，Workspace 沒有被動過。
+					diagnostics.warn(`specdesk: discarded storage transaction ${entry.name}: its journal is unreadable and it never started applying.`)
+					await fs.rm(transactionDirectory, { recursive: true, force: true })
+					report.discarded += 1
+					continue
+				}
+				const journal = this.validateTransactionJournal(parsed)
+				await this.rollbackTransaction(transactionDirectory, journal, true)
 				await cleanupTransaction(transactionDirectory)
+				report.rolledBack += 1
 			}
 			catch (cause) {
 				throw new PersistenceError('persistence.recovery_failed', `Could not safely recover pending transaction ${entry.name}; it was kept, and canonical reads and writes are blocked.`, { cause })
 			}
 		}
+		return report
 	}
 
+	/**
+	 * 日誌的檢查不依賴這個實例登記了哪些集合（寫下日誌的可能是登記了別的集合的實例）：路徑只要在結構上
+	 * 安全就接受，也就是 Workspace 根目錄底下的相對路徑、沒有空的或 `.`、`..`、`.git` 段落；符號連結在
+	 * 還原時由 `assertSafePath` 拒絕。
+	 */
 	private validateTransactionJournal(value: unknown): TransactionJournal {
 		if (!isRecord(value) || value.format !== JOURNAL_FORMAT)
 			throw new TypeError('Storage transaction journal has an unknown format.')
@@ -637,7 +730,9 @@ export class FileNativePersistence {
 		for (const change of recorded) {
 			if (!isRecord(change) || typeof change.path !== 'string' || typeof change.existed !== 'boolean')
 				throw new TypeError('Storage transaction journal contains an invalid entry.')
-			this.assertTransactionalPath(change.path)
+			resolveWorkspacePath(this.root, change.path)
+			if (change.path.split('/').includes('.git'))
+				throw new TypeError(`Storage transaction journal names a path under .git: ${change.path}.`)
 			changes.push({ path: change.path, existed: change.existed })
 		}
 		if (new Set(changes.map(change => change.path)).size !== changes.length)
@@ -645,55 +740,55 @@ export class FileNativePersistence {
 		return { changes }
 	}
 
-	private async rollbackTransaction(transactionDirectory: string, journal: TransactionJournal): Promise<void> {
-		for (const change of [...journal.changes].reverse()) {
+	private async rollbackTransaction(transactionDirectory: string, journal: TransactionJournal, fromRecovery: boolean): Promise<void> {
+		for (const [index, change] of [...journal.changes].reverse().entries()) {
 			const target = resolveWorkspacePath(this.root, change.path)
 			if (!change.existed) {
 				await assertSafePath(this.root, change.path, true)
 				await fs.rm(target, { force: true })
 				await syncDirectory(dirname(target)).catch(error => { if (!isNotFound(error)) throw error })
-				continue
 			}
-			let backupBytes: Buffer
-			try {
-				backupBytes = await fs.readFile(join(transactionDirectory, 'backup', ...change.path.split('/')))
+			else {
+				let backupBytes: Buffer
+				try {
+					backupBytes = await fs.readFile(join(transactionDirectory, 'backup', ...change.path.split('/')))
+				}
+				catch (cause) {
+					throw new Error(`Transaction backup for ${change.path} is missing or unreadable.`, { cause })
+				}
+				await assertSafePath(this.root, change.path, true)
+				await atomicWriteWithoutFault(this.root, change.path, backupBytes)
 			}
-			catch (cause) {
-				throw new Error(`Transaction backup for ${change.path} is missing or unreadable.`, { cause })
-			}
-			await atomicWriteWithoutFault(this.root, change.path, backupBytes)
+			if (fromRecovery) await this.hitFault('recovery.after_restore', { path: change.path, index })
 		}
 	}
 
 	/**
 	 * 清掉崩潰時留在 Workspace 裡的原子寫入暫存檔（只認 `.<檔名>.specdesk-<uuid>.tmp`），讓 worktree
-	 * 不留下不屬於任何資源的檔案。每個程序對每個狀態目錄做一次，在獨占鎖下執行。
+	 * 不留下不屬於任何資源的檔案。走訪整個 Workspace（不跟隨符號連結），不依賴這個實例登記了哪些集合。
+	 * 每個程序對每個狀態目錄做一次（{@link recover} 每次都做），在獨占鎖下執行。回傳刪掉的檔案數。
 	 */
-	private async sweepTemporaryFilesUnlocked(): Promise<void> {
-		const directories = ['', ...[...this.collections.values()].map(collection => collection.directory)]
-		for (const directory of directories) {
-			let entries: import('node:fs').Dirent[] | undefined
-			try {
-				entries = directory === '' ? await readRootEntries(this.root) : await this.listDirectoryUnlocked(directory)
-			}
+	private async sweepTemporaryFilesUnlocked(): Promise<number> {
+		let removed = 0
+		const walk = async (directory: string): Promise<void> => {
+			let entries: import('node:fs').Dirent[]
+			try { entries = await fs.readdir(directory, { withFileTypes: true }) }
 			catch (error) {
-				if (error instanceof PersistenceError) throw error
-				continue
+				const code = (error as NodeJS.ErrnoException).code
+				if (code === 'ENOENT' || code === 'ENOTDIR') return
+				throw error
 			}
-			for (const entry of entries ?? []) {
-				if (!entry.isFile() || !TEMPORARY_FILE_PATTERN.test(entry.name)) continue
-				await fs.rm(join(directory === '' ? this.root : resolveWorkspacePath(this.root, directory), entry.name), { force: true })
+			for (const entry of entries) {
+				const path = join(directory, entry.name)
+				if (entry.isDirectory()) await walk(path)
+				else if (entry.isFile() && TEMPORARY_FILE_PATTERN.test(entry.name)) {
+					await fs.rm(path, { force: true })
+					removed += 1
+				}
 			}
 		}
-	}
-}
-
-/** Workspace 根目錄的項目；根目錄不存在時是 `undefined`。 */
-async function readRootEntries(root: string): Promise<import('node:fs').Dirent[] | undefined> {
-	try { return await fs.readdir(root, { withFileTypes: true }) }
-	catch (error) {
-		if (isNotFound(error) || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined
-		throw error
+		await walk(this.root)
+		return removed
 	}
 }
 
@@ -844,6 +939,8 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	/** 讀取一個資源，包括已刪除的；不存在時是 `undefined`。 */
 	async read(id: string): Promise<StoredResource<Data> | undefined> {
 		return this.persistence.withReadLock(async () => {
+			// D62：只讀目前格式；manifest 宣告別的版本時不把集合當成目前格式解讀。
+			await this.persistence.assertWritableUnlocked()
 			const path = this.pathFor(id)
 			const bytes = await this.persistence.readOptionalBytesUnlocked(path)
 			return bytes && this.decode(id, bytes, path)
@@ -853,6 +950,7 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	/** 依 ID（也就是建立順序）列出資源；已刪除的預設不列出（D58）。 */
 	async list(options: Readonly<{ includeDeleted?: boolean }> = {}): Promise<readonly StoredResource<Data>[]> {
 		return this.persistence.withReadLock(async () => {
+			await this.persistence.assertWritableUnlocked()
 			const entries = await this.persistence.listDirectoryUnlocked(this.directory) ?? []
 			const ids = entries
 				.filter(entry => entry.isFile() && entry.name.endsWith('.json'))
@@ -1134,7 +1232,7 @@ function assertCollectionDefinition(definition: ResourceCollectionDefinition, la
 }
 
 /** 一個資源的 revision：檔案位元組的 sha256，不寫進檔案；內容相同的位元組 revision 相同。 */
-function revisionForBytes(bytes: Uint8Array): ResourceRevision {
+export function revisionForBytes(bytes: Uint8Array): ResourceRevision {
 	return `r_${createHash('sha256').update('specdesk-resource-revision\0').update(bytes).digest('base64url')}` as ResourceRevision
 }
 
@@ -1258,6 +1356,23 @@ async function writeSyncedFile(absolutePath: string, bytes: Uint8Array, createPa
 		await handle.close()
 	}
 	await syncDirectory(dirname(absolutePath))
+}
+
+/**
+ * 狀態目錄裡的檔案（日誌、`worktree.json`）的原子寫入：同一個目錄裡的暫存檔、fsync、rename、fsync
+ * 目錄。崩潰後檔案不是不存在就是完整的；留下的暫存檔不影響復原。`beforeRename` 只給測試的中斷點用。
+ */
+async function writeFileAtomically(absolutePath: string, bytes: Uint8Array, beforeRename?: () => Promise<void>): Promise<void> {
+	const temporary = join(dirname(absolutePath), `.${basename(absolutePath)}.specdesk-${randomUUID()}.tmp`)
+	try {
+		await writeSyncedFile(temporary, bytes, false)
+		await beforeRename?.()
+		await fs.rename(temporary, absolutePath)
+		await syncDirectory(dirname(absolutePath))
+	}
+	finally {
+		await fs.rm(temporary, { force: true }).catch(() => undefined)
+	}
 }
 
 async function atomicWriteWithoutFault(root: string, relativePath: string, bytes: Uint8Array): Promise<void> {

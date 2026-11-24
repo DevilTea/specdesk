@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { PersistenceError } from './errors'
@@ -13,8 +14,10 @@ import { PersistenceError } from './errors'
  * ```text
  * <資料目錄>/storage/<key>/
  * ├── worktree.json          # 這個狀態目錄屬於哪個 worktree 和 Workspace 路徑
- * └── transactions/<uuid>/   # 進行中的跨資源交易：journal.json、staged/、backup/、COMMITTED
+ * └── transactions/<uuid>/   # 進行中的跨資源交易：backup/、journal.json、APPLYING、COMMITTED
  * ```
+ *
+ * `storage/`、`<key>/` 和 `transactions/` 都必須是真的目錄，不能是符號連結。
  *
  * `<key>` 由 worktree 根目錄的實際路徑和 Workspace 路徑推導，同一個 worktree 每次開啟都對到同一個目錄，
  * 崩潰後重新開啟才找得到日誌；不同的 worktree（例如同一個專案的不同變更集）各自一個目錄，互不影響。
@@ -44,10 +47,12 @@ export function storageStateKey(realWorktreeRoot: string, workspacePath: string)
 /**
  * 算出一個 worktree 的狀態目錄並檢查位置。worktree 根目錄必須存在；資料目錄可以還不存在。
  *
- * 拒絕（`persistence.state_directory_rejected`），照 D115 的字面：
- * - Workspace 路徑不是安全的相對路徑；
- * - 狀態目錄在 Workspace 裡（日誌會被 commit）；
- * - 狀態目錄的任何一層是 `.git`。
+ * 拒絕：
+ * - Workspace 路徑不是安全的相對路徑（`persistence.state_directory_rejected`）；
+ * - Workspace 路徑的任何一層是符號連結或不是目錄，或 Workspace 的實際路徑不在 worktree 裡
+ *   （`persistence.path_rejected`）；
+ * - 照 D115 的字面（`persistence.state_directory_rejected`，以實際路徑比較）：狀態目錄在 Workspace 裡
+ *   （日誌會被 commit），或任何一層是 `.git`。
  *
  * 資料目錄可以包含 worktree（25 §1：clone 和變更集的 worktree 都在資料目錄裡）。D115 沒有禁止狀態目錄
  * 在 worktree 裡、Workspace 外（目前單一 Workspace 的本機模式，`SPECDESK_HOME` 可能在 repo 裡），變更集
@@ -60,14 +65,68 @@ export function resolveStorageStatePlacement(input: Readonly<{ worktreeRoot: str
 	catch (cause) {
 		throw new PersistenceError('persistence.state_directory_rejected', `Worktree root does not exist: ${resolve(input.worktreeRoot)}`, { cause })
 	}
+	assertWorkspacePathSync(worktreeRoot, workspacePath)
+	const workspaceRoot = workspacePath === '' ? worktreeRoot : join(worktreeRoot, ...workspacePath.split('/'))
+	// 每一層都不是符號連結，實際路徑仍要在 worktree 裡（防範檢查之後才出現的連結）。
+	const realWorkspaceRoot = realFuturePath(workspaceRoot)
+	if (!isSameOrInside(worktreeRoot, realWorkspaceRoot))
+		throw new PersistenceError('persistence.path_rejected', `The Workspace ${workspaceRoot} resolves to ${realWorkspaceRoot}, outside the worktree ${worktreeRoot}.`)
 	const dataDirectory = realFuturePath(resolve(input.dataDirectory))
 	const stateDirectory = join(dataDirectory, STORAGE_STATE_ROOT, storageStateKey(worktreeRoot, workspacePath))
-	const workspaceRoot = workspacePath === '' ? worktreeRoot : join(worktreeRoot, ...workspacePath.split('/'))
-	if (isSameOrInside(workspaceRoot, stateDirectory))
+	const realStateDirectory = realFuturePath(stateDirectory)
+	if (isSameOrInside(realWorkspaceRoot, realStateDirectory) || isSameOrInside(workspaceRoot, stateDirectory))
 		throw new PersistenceError('persistence.state_directory_rejected', `The storage state directory ${stateDirectory} is inside the Workspace ${workspaceRoot}; journals must stay out of the Workspace so they are never committed (D115).`)
-	if (stateDirectory.split(sep).includes('.git'))
+	if (stateDirectory.split(sep).includes('.git') || realStateDirectory.split(sep).includes('.git'))
 		throw new PersistenceError('persistence.state_directory_rejected', `The storage state directory ${stateDirectory} is under a .git directory (D115).`)
 	return Object.freeze({ worktreeRoot, workspacePath, workspaceRoot, stateDirectory })
+}
+
+/**
+ * Workspace 路徑從 worktree 根目錄開始的每一層都必須是真的目錄，不能是符號連結（否則寫入會落到 worktree
+ * 外面，或讓狀態目錄繞過 D115 的位置檢查）。還不存在的部分略過：Workspace 可以還沒建立。
+ * 拒絕時是 `persistence.path_rejected`。建構時和每次取得鎖時都檢查。
+ */
+export function assertWorkspacePathSync(worktreeRoot: string, workspacePath: string): void {
+	for (const partial of workspacePathPrefixes(worktreeRoot, workspacePath)) {
+		let stat: import('node:fs').Stats
+		try { stat = lstatSync(partial) }
+		catch (error) {
+			if (isMissing(error)) return
+			throw error
+		}
+		assertWorkspaceSegment(partial, stat)
+	}
+}
+
+/** {@link assertWorkspacePathSync} 的非同步版本。 */
+export async function assertWorkspacePath(worktreeRoot: string, workspacePath: string): Promise<void> {
+	for (const partial of workspacePathPrefixes(worktreeRoot, workspacePath)) {
+		let stat: import('node:fs').Stats
+		try { stat = await lstat(partial) }
+		catch (error) {
+			if (isMissing(error)) return
+			throw error
+		}
+		assertWorkspaceSegment(partial, stat)
+	}
+}
+
+function workspacePathPrefixes(worktreeRoot: string, workspacePath: string): string[] {
+	if (workspacePath === '') return []
+	const segments = workspacePath.split('/')
+	return segments.map((_, index) => join(worktreeRoot, ...segments.slice(0, index + 1)))
+}
+
+function assertWorkspaceSegment(partial: string, stat: import('node:fs').Stats): void {
+	if (stat.isSymbolicLink())
+		throw new PersistenceError('persistence.path_rejected', `The Workspace path crosses a symbolic link at ${partial}.`)
+	if (!stat.isDirectory())
+		throw new PersistenceError('persistence.path_rejected', `The Workspace path component ${partial} is not a directory.`)
+}
+
+function isMissing(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException | undefined)?.code
+	return code === 'ENOENT' || code === 'ENOTDIR'
 }
 
 function normalizeWorkspacePath(path: string): string {

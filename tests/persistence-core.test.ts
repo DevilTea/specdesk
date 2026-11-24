@@ -1,20 +1,19 @@
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join, relative } from 'node:path'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { createUuidV7Generator, isUuidV7, uuidV7Timestamp } from '../src/domain/uuid-v7'
 import {
-	FileNativePersistence,
 	storageStateKey,
+	type FileNativePersistence,
 	type FileNativePersistenceOptions,
 	type PersistenceFaultPoint,
-	type ResourceCollectionDefinition,
 } from '../src/persistence'
-import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
-import { commitAll, git, initGit, makeDirectoryOutsideGit } from './support/git'
-import { createCurrentWorkspace, currentManifest, writeManifest } from './support/workspace-layout'
+import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../src/product/workspace-schema'
+import { deferred, listFiles, makeStorageProject } from './support/storage-project'
+import { currentManifest, writeManifest } from './support/workspace-layout'
 
 /**
  * P0-10 儲存引擎（D4、D57、D58、D59、D62、D115、D120、D134）。驗收條件來自 RFC 20 §1–§4、§7 和
@@ -31,69 +30,13 @@ import { createCurrentWorkspace, currentManifest, writeManifest } from './suppor
  * 檢查，因為已經沒有鎖檔（D134）。
  */
 
-const NOTES: ResourceCollectionDefinition = { kind: 'note', directory: 'notes' }
 const cleanup: string[] = []
 
 afterEach(async () => {
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
-type Project = Readonly<{
-	base: string
-	/** P0-08 會傳給引擎的專案資料目錄；clone 和 worktree 都在它底下（25 §1）。 */
-	dataDirectory: string
-	repo: string
-	worktree(name: string): Promise<string>
-	open(worktreeRoot: string, options?: Partial<FileNativePersistenceOptions>): FileNativePersistence
-}>
-
-/**
- * 一個專案：資料目錄底下有一份 clone（含初始化好的 Workspace，已 commit），可以再加 worktree。
- * 全部放在任何 Git work tree 外面的暫存目錄。
- */
-async function makeProject(): Promise<Project> {
-	const base = await makeDirectoryOutsideGit('specdesk-engine-')
-	cleanup.push(base)
-	const dataDirectory = join(base, 'data', 'projects', 'p1')
-	const repo = join(dataDirectory, 'repo')
-	await mkdir(repo, { recursive: true })
-	initGit(repo)
-	const open = (worktreeRoot: string, options: Partial<FileNativePersistenceOptions> = {}): FileNativePersistence => new FileNativePersistence({
-		worktreeRoot,
-		dataDirectory,
-		schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
-		collections: [NOTES],
-		...options,
-	})
-	await createCurrentWorkspace(open(repo))
-	commitAll(repo, 'init')
-	return {
-		base,
-		dataDirectory,
-		repo,
-		async worktree(name) {
-			const path = join(dataDirectory, 'worktrees', name)
-			git(repo, 'worktree', 'add', '-q', '-b', `cs-${name}`, path)
-			return path
-		},
-		open,
-	}
-}
-
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-	let resolve!: () => void
-	const promise = new Promise<void>(done => resolve = done)
-	return { promise, resolve }
-}
-
-/** 目錄底下所有檔案的相對路徑（排序），符號連結不跟隨。 */
-async function listFiles(directory: string): Promise<string[]> {
-	const entries = await readdir(directory, { recursive: true, withFileTypes: true }).catch(() => [])
-	return entries
-		.filter(entry => !entry.isDirectory())
-		.map(entry => relative(directory, join(entry.parentPath, entry.name)))
-		.sort()
-}
+const makeProject = () => makeStorageProject(cleanup)
 
 describe('resource format (D57, D59)', () => {
 	it('writes a new resource as pretty-printed JSON with sorted keys and an engine-assigned UUIDv7 id', async () => {
@@ -302,10 +245,14 @@ describe('schemaVersion 1 (D62, D112)', () => {
 		await expect(project.open(project.repo).workspace.create(currentManifest({ schemaVersion: 2 }) as never)).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 	})
 
-	it.each([2, 5, 7])('refuses every write to a Workspace at schemaVersion %i and changes nothing', async (schemaVersion) => {
+	it.each([2, 5, 7])('refuses every collection read and every write in a Workspace at schemaVersion %i and changes nothing', async (schemaVersion) => {
 		const project = await makeProject()
+		const existing = await project.open(project.repo).collection('note').create({ title: 'written at schemaVersion 1' })
 		await writeManifest(join(project.repo, '.specdesk'), currentManifest({ schemaVersion }))
 		const engine = project.open(project.repo)
+		// D62：不把別的版本的資源當成目前格式解讀；manifest 本身照樣回報它宣告的版本。
+		await expect(engine.collection('note').read(existing.id)).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(engine.collection('note').list()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 		expect((await engine.inspectWorkspace()).inspection).toMatchObject({ state: 'unsupported', version: schemaVersion })
 		const before = await listFiles(join(project.repo, '.specdesk'))
 		await expect(engine.collection('note').create({ title: 'x' })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
