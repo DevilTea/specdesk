@@ -222,6 +222,7 @@
 | D187 | 其他第 0 階段的補充：停用帳號只是旗標、可以恢復，造成專案沒有管理者時標成「沒有人管理」；重新產生密碼設定連結記進平台 audit log 並讓既有 session 失效；`SPECDESK_SECRET_KEY` 用 HKDF 導出兩把子金鑰並支援輪替；分支樣式的語法在第 0 階段開工前決定；第 0 階段的驗收情境擴充，並寫明合併前限制在各階段生效的範圍（分支樣式的語法見 D189） | [29](cross-cutting/29-platform-accounts.md)、[23](cross-cutting/23-git-team-server.md)、[26](cross-cutting/26-packaging-migration.md)、[22](cross-cutting/22-access-approval.md) |
 | D188 | 後續階段才需要的 uiux 程式碼，以及 `.spec/`、`.uiux/`，在第 0 階段一開始移出版控；本機放在 gitignored 的 `.reference/`，內容是 uiux `1e82b6db` 的完整快照，可以用 `git archive 1e82b6db` 隨時重建，供 Agent 參考（修訂 D164） | [26](cross-cutting/26-packaging-migration.md) |
 | D189 | 分支樣式的語法比照 GitHub ruleset 的 fnmatch：`*` 不跨 `/`，`**` 可以跨 `/`，`?` 是單一字元，`[...]` 是字元類別，其餘照字面比對；大小寫有別；比對分支的短名稱 | [23](cross-cutting/23-git-team-server.md) |
+| D190 | `SPECDESK_SECRET_KEY` 在所有模式都必填，包括本機開發和測試；沒有設定時啟動失敗，錯誤訊息附上產生金鑰的方法；不自動產生，金鑰不和 SQLite 資料庫一起放在資料目錄 | [29](cross-cutting/29-platform-accounts.md) |
 
 ## 既有、可以重用的決策
 
