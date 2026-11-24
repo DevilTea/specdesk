@@ -10,6 +10,9 @@ test-results/
 .env.*
 !.env.example
 
+# uiux 1e82b6db 的本機快照，供參考（D188）；用 git archive 1e82b6db 重建，不進版控
+.reference/
+
 # Claude Code: per-machine state and agent worktrees (skills and agents stay tracked)
 .claude/worktrees/
 .claude/settings.local.json
@@ -38,6 +41,3 @@ test-results/
 **/.uiux/.persistence-lock-*
 **/.uiux/.persistence.lock
 
-# Spec Tool transient reader/writer coordination files (never canonical)
-.spec-tool-v1.lock
-.spec-tool-v1.readers
