@@ -3,8 +3,11 @@
  * was momentarily busy; nothing was read). Writes are never retried automatically.
  */
 
-/** Read-only POST endpoints (a JSON query body, no side effects), safe to send twice. */
-const READ_ONLY_POSTS: ReadonlySet<string> = new Set(['/api/resources/list', '/api/resources/search', '/api/handoff/assess'])
+/**
+ * Read-only POST endpoints (a JSON query body, no side effects), safe to send twice. 原本的
+ * resources list／search 和 handoff assess 隨後續階段的程式碼移出版控（D188），目前沒有這種端點。
+ */
+const READ_ONLY_POSTS: ReadonlySet<string> = new Set()
 const MAX_RETRY_DELAY_MS = 3000
 const JITTER_MS = 250
 

@@ -324,11 +324,11 @@ describe('persistence.busy transport mapping', () => {
 	})
 
 	it('retries only reads, once, after the capped Retry-After', () => {
-		expect(isRetryableRead('/api/resources/view/x', '/api/resources/view/x')).toBe(true)
-		expect(isRetryableRead('/api/resources/list', '/api/resources/list', { method: 'POST', body: '{}' })).toBe(true)
-		expect(isRetryableRead('/api/handoff/assess', '/api/handoff/assess', { method: 'POST', body: '{}' })).toBe(true)
-		expect(isRetryableRead('/api/handoff/export', '/api/handoff/export', { method: 'POST', body: '{}' })).toBe(false)
-		expect(isRetryableRead('/api/views/x/spec', '/api/views/x/spec', { method: 'PUT', body: '{}' })).toBe(false)
+		expect(isRetryableRead('/api/resources/workspace/workspace', '/api/resources/workspace/workspace')).toBe(true)
+		expect(isRetryableRead('/api/access-presets', '/api/access-presets')).toBe(true)
+		// A write is never retried: no POST is listed as read-only now, and PUT never is.
+		expect(isRetryableRead('/api/session/login', '/api/session/login', { method: 'POST', body: '{}' })).toBe(false)
+		expect(isRetryableRead('/api/access-presets', '/api/access-presets', { method: 'PUT', body: '{}' })).toBe(false)
 		const busy = new Response('{}', { status: 503, headers: { 'retry-after': '1' } })
 		expect(shouldRetryRead(busy)).toBe(true)
 		expect(shouldRetryRead(new Response('{}', { status: 503 }))).toBe(false)

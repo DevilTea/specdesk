@@ -76,7 +76,7 @@
     "actions": "Actions",
     "toggleTheme": "Switch Workbench theme",
     "switchLanguage": "Switch Workbench language",
-    "description": "Search Views, Flows and threads, or run an action."
+    "description": "Go to a page, or run an action."
   },
   "shortcuts": {
     "title": "Keyboard shortcuts",

@@ -25,7 +25,7 @@ const leaseResourcesSchema = z.array(z.object({
 const acquireLockSchema = z.object({ resources: leaseResourcesSchema }).strict()
 const releaseLockSchema = z.object({ resources: leaseResourcesSchema.optional() }).strict()
 
-export const LEASE_RECIPE = 'Edit leases: your first successful write to a View, Flow, Locale, Asset, the Workspace settings or the Product Kit takes a 5-minute lease on it, renewed by each of your writes; other writers get status "locked" (resource.locked) with your nickname and expiry. For a multi-step task, call acquire_lock up front for every resource you will write, call acquire_lock again as a heartbeat before a long pause (a build, a capture), and finish with release_lock and no arguments. Leases never replace expectedRevision: a conflict still means re-read. Review threads are never locked.'
+export const LEASE_RECIPE = 'Edit leases: acquire_lock takes (or renews) a 5-minute lease on each resource you name; another agent asking for it gets status "locked" (resource.locked) with your nickname and expiry. Call acquire_lock again as a heartbeat before a long pause, and finish with release_lock and no arguments. Leases never replace expectedRevision: a conflict still means re-read.'
 
 /**
  * Per-request server instructions (Clause 01a11485-f6ea-7918-bd58-0cdca6d0c432): the Agent learns
@@ -53,7 +53,7 @@ export function createUiuxMcpServer(app: ScopedWorkspaceSession): McpServer {
 		'acquire_lock',
 		{
 			title: 'Acquire UIUX edit leases',
-			description: `Take (or renew) 5-minute edit leases on 1-${MAX_ACQUIRE_RESOURCES} resources, all or nothing. Lockable kinds: view, flow, locale, asset, workspace (key "workspace"), product-kit (key "product-kit"); Review threads are never locked. Returns { status: "acquired", leases } or { status: "locked", locks } naming each conflicting holder and expiry. ${LEASE_RECIPE}`,
+			description: `Take (or renew) 5-minute edit leases on 1-${MAX_ACQUIRE_RESOURCES} resources, all or nothing. Lockable kinds: view, flow, locale, asset, workspace (key "workspace"), product-kit (key "product-kit"). Returns { status: "acquired", leases } or { status: "locked", locks } naming each conflicting holder and expiry. ${LEASE_RECIPE}`,
 			inputSchema: acquireLockSchema,
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},

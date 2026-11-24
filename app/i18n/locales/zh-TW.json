@@ -76,7 +76,7 @@
     "actions": "動作",
     "toggleTheme": "切換 Workbench 主題",
     "switchLanguage": "切換 Workbench 語言",
-    "description": "搜尋 View、Flow 與討論串，或執行動作。"
+    "description": "前往頁面，或執行動作。"
   },
   "shortcuts": {
     "title": "鍵盤快捷鍵",
