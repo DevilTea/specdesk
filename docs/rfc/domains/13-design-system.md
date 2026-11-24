@@ -69,7 +69,7 @@
 
 套件宣告它支援哪些 viewport 和主題；每個 Partition 從它所指定的 Design System 裡，選出正式證據要用哪一組（D52）。
 
-## 4. export interface 必須規定的限制〔草案〕
+## 4. export interface 必須規定的限制〔共識，2026-11-24，D157〕
 
 1. **完全自給自足**：不能從 CDN 或網路載入任何東西。這是 §5 sandbox 隔離的前提，也是證據能重現的前提。
 2. **渲染要穩定**：提供關閉動畫的方式；接受 specdesk 指定的 Locale、主題和 viewport，讓正式證據每次擷取的結果都一樣。
@@ -99,18 +99,21 @@
 - **殘餘風險**：sandbox 沒辦法禁止 iframe 自己導覽到外部網址，套件仍然可能透過網址把交給它的資料傳出去。緩解方式是只交給 renderer 渲染需要的最少資料：這個 View、所屬 Partition 的字典（D102）、它引用的範例資料。部署文件要寫明這個風險。
 - **列入 backlog**：可以另外設定專用的預覽主機名稱，給要求更嚴格的部署使用（見 [backlog](../backlog.md)）。
 
-## 6. 生命週期〔草案〕
+## 6. 生命週期〔共識，2026-11-24，D157〕
 
 ```text
-在 specdesk 之外建置 ──► 上傳到變更集 ──► 驗證 ──► 核准並 merge，成為目前使用的版本
+在 specdesk 之外建置 ──► 上傳到變更集 ──► 驗證 ──► 核准（D124）──► merge，成為目前使用的版本
 ```
 
 - **G1 條件**〔共識，2026-11-19，D38、D52〕：以 Partition 為單位。正式 View 只能用所屬 Partition 的 Design System 的 widget；那個 Design System 的目前版本要通過 manifest 驗證，而且所有範例都能渲染。
 - **影響範圍**：切換某個 Design System 的版本，只影響指定它的 Partition 底下的 View。
 - **審查**：切換 Design System 版本是一次變更集的變更。specdesk 比對新舊兩個 hash 的 manifest，列出 tokens、widget、主題、viewport 和 DESIGN.md 的差異，讓核准人看得懂這次切換改了什麼。
-- **演進時的影響**：切換 Design System 版本時，列出受影響的正式 View，並標記哪些證據已經過期。例如：
-  - 新版本刪掉一個 widget：用到它的 View 會違反 G1 的不變式，列在驗證報告裡；要在同一個變更集修好才能 merge（D81）；
-  - 證據記錄擷取時使用的 Design System 版本，版本改變就能精確判斷哪些證據過期。
+- **演進時的影響**〔共識，2026-11-24，D161〕：套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了，所以不照 widget 逐一判斷：
+  - 指定這個 Design System 的 Partition 底下，所有正式 View 都算受影響（見 [21](../cross-cutting/21-relations.md) §5），照 D148 開一串 `ui` 分類的影響確認串，由一位有 `ui` 定案權限的成員確認一次即可；
+  - manifest 差異列出的 widget 變動（新增、刪除、props 改變）標在清單上，作為檢查重點的提示；
+  - 新版本刪掉一個 widget 時，用到它的 View 違反 G1 的不變式，列在驗證報告裡；要在同一個變更集修好才能 merge（D81），修好的 View 照 D149 算這個變更集改到的資源；
+  - 這些 View 的證據都會過期（[14](14-ui-spec.md) §4 第 5 點，D159），確認的人可以對照重新擷取的證據檢查；
+  - 代價是範圍比較粗，好處是只需要確認一次。
 
 ## 7. uiux 目前的做法〔實作〕
 

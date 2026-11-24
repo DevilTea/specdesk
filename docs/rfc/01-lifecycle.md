@@ -79,10 +79,11 @@
   | --- | --- |
   | 範圍內沒有開著的阻擋性留言串：錨定在交接範圍內資源上的（定義見 [27](cross-cutting/27-review.md) §3，D126） | 核心 |
   | 沒有失效的關聯，也沒有指向已軟刪除資源的關聯（D58、D110） | 核心 |
-  | 正式證據是最新的 | UI |
+  | 正式證據是最新的：擷取時的渲染輸入都沒有改變（D159，見 [14](domains/14-ui-spec.md) §4） | UI |
   | 沒有違反 G1 的 View（已 merge 的內容通常已由 D81 保證，只有繞過 specdesk 直接改檔案時才會出現，見 [23](cross-cutting/23-git-team-server.md) §4） | UI |
   | 範圍內的 Flow 只能連到正式 View（D94） | UI |
-  | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 Partition 的字典裡（D49、D53） | UI 加 i18n |
+  | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 Partition 字典的預設 Locale 裡（D49、D53、D160） | UI 加 i18n |
+  | 其他 Locale 沒有缺少翻譯；是否列為阻擋條件，由 Workspace 設定決定，預設只提示（D160，見 [15](domains/15-i18n.md) §4） | UI 加 i18n |
   | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」。uiux 的 `dogfood:check` 已經有這項檢查 | UI |
   | 測試依據覆蓋：範圍內每條 Rule 都有 Scenario 示範，或有測試案例驗證；是否列為阻擋條件，由 Workspace 設定決定（D90） | 核心；測試案例模組啟用時也算入測試案例 |
 

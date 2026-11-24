@@ -189,6 +189,11 @@
 | D154 | Asset 不另外設權限分類，有任何一個內容分類撰寫權限就能上傳和替換；沿用 uiux，同一個 ID 可以替換內容；替換後引用它的資源算受影響（D147），照影響確認串處理，Asset 本身不另外套用核准規則 | [20](cross-cutting/20-storage-identity.md)、[22](cross-cutting/22-access-approval.md) |
 | D155 | Review 錨點新增 `{apiId, operationId}`（寫法和 D80 的 operation 引用相同）和 `{dictionaryId, key}` | [27](cross-cutting/27-review.md) |
 | D156 | 交接的展開：Feature 另外用 `motivates` 反查，加上動機 Story 的摘要；範圍可以是 View、Flow、Partition、API operation，這時先反查一步找到連到的 Rule、Clause、Feature，再照既有規則展開；UI 只展開範圍內的 View 和 Flow，範圍外、也實現同一條 Rule 的 View 只列出參照 | [18](domains/18-handoff.md)、[20](cross-cutting/20-storage-identity.md) |
+| D157 | 第 2 階段相關的草案轉成共識：13 §4 export interface 的限制（manifest schema 照 D116 在第 2 階段開工前決定）；15 §2 第一版不存 key 層級的說明和字數上限（已在 backlog）；15 §3 責任分工；14 §4 第 2 點和 15 §6 證據的 i18n（截圖就是翻譯後的畫面，不另外存翻譯內容）；14 §3 和 13 §6 的生命週期圖和 02 對齊：「審查」不是狀態，核准和 merge 分開寫（D124） | [13](domains/13-design-system.md)、[14](domains/14-ui-spec.md)、[15](domains/15-i18n.md) |
+| D158 | View 的 `feature` 標籤移除：對應 Feature 改用 `realizes`，分組改用 Partition，要依 Feature 分組顯示時從 `realizes` 反查；14 §2 其餘各點確認，View 的結構修改改用 SourcePatch，和草圖的 `update_sketch` 一致 | [14](domains/14-ui-spec.md) |
+| D159 | 證據記錄擷取時所有渲染輸入的摘要，任何一項改變就算過期：View 和 Variant 的 revision、引用到的範例資料和 Asset、交給 renderer 的字典內容、Design System 版本 hash、渲染情境（viewport、主題、Locale）、specdesk 渲染外殼的版本；顯示過期時列出是哪一項改變（細化 D30 只比對 Design System 版本的做法） | [14](domains/14-ui-spec.md)、[01](01-lifecycle.md) |
+| D160 | 翻譯缺漏的處理：「key 在字典裡」指字典的預設 Locale 有這個 key，缺少時擋 G2；其他 Locale 缺少翻譯預設只提示，Workspace 設定可以改成擋 G2；沒有任何 View 用到的 key 只提示 | [15](domains/15-i18n.md)、[01](01-lifecycle.md) |
+| D161 | 切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響（套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了），開一串 `ui` 分類的影響確認串，一位有定案權限的成員確認一次即可；manifest 差異列出的 widget 變動作為檢查重點的提示；違反 G1 的 View 照 D81 在同一個變更集修好 | [13](domains/13-design-system.md)、[21](cross-cutting/21-relations.md) |
 
 ## 既有、可以重用的決策
 
