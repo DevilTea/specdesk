@@ -2,6 +2,8 @@
 
 <!-- impeccable:product-schema 1 -->
 
+> **Status (phase 0, D188).** This file describes the UIUX product this code was copied from. The design authority for specdesk is the RFC in `docs/rfc/` (decisions in `docs/rfc/decisions.md`), and the work items are in `docs/plan/`; where this file and the RFC differ, the RFC wins. The View, UX Flow, Review, Preview, Evidence, Handoff, Product Kit, Locale and Asset surfaces described below were removed from version control at the start of phase 0 and are rebuilt in later phases. The **Built today** list below names what the code holds now.
+
 ## Platform
 
 web
@@ -9,7 +11,7 @@ web
 ## Users
 
 - **A small product team reviewing what AI agents author.** Designers and PMs read Views, comment on the canvas, and judge readiness. Developers author the Workspace with AI agents (for example Claude Code) through MCP, then implement production code from Handoff. Several named humans review in parallel. Each person is a member of the Workspace's host-local roster (under `$UIUX_HOME`, default `~/.uiux`) with one role, Owner, Editor, Reviewer or Viewer, and signs in to the Workbench with a one-time link; Review actions record the member (`member:<id>`) as actor provenance.
-- **AI agents (non-human authors).** They are agent members of the roster and authenticate with a bearer token (`Authorization: Bearer <token>`). They write the canonical `.uiux/` Workspace only through domain-specific MCP operations (`create_view`, `update_view_spec`, `update_view_structure`, `update_workspace_settings`, `create_locale`, `update_locale`, `create_flow`, `update_flow`, review lifecycle tools, asset authoring, and so on) under per-resource `expectedRevision` concurrency. They never use the Workbench UI, but every change they make must become legible there. Agents can create threads (on a Widget or on the Workspace as a whole), reply, edit their own messages (`edit_review_message`, until a later submission or resolution), withdraw their own unanswered threads (`retract_review_thread`), and submit threads to `ready-for-review` with an evidence bundle. They cannot resolve.
+- **AI agents (non-human authors).** They are agent members of the roster and authenticate with a bearer token (`Authorization: Bearer <token>`). They write the canonical Workspace only through domain-specific MCP operations under per-resource `expectedRevision` concurrency. Today the MCP surface is a skeleton (the Resource `uiux://workspace` and the edit lease tools `acquire_lock` and `release_lock`); the authoring tools are rebuilt with their domains in later phases. They never use the Workbench UI, but every change they make must become legible there. Agents can create threads (on a Widget or on the Workspace as a whole), reply, edit their own messages (`edit_review_message`, until a later submission or resolution), withdraw their own unanswered threads (`retract_review_thread`), and submit threads to `ready-for-review` with an evidence bundle. They cannot resolve.
 - **Downstream implementers (developers on the team or their agents).** They consume the Handoff export, which is a manifest-first, read-only reference contract.
 
 ## Product Purpose
@@ -47,14 +49,14 @@ Figma comments sit on pixels of a drawing. Here, a Figma-like comment sits on a 
 
 - **Local, single process.** `uiux init` creates a Workspace at the current schema (`schemaVersion` 7), by default in `.uiux/` at the top of the Git repository, and `uiux dev` starts one Nitro process for the Workspace it is given (`--workspace <dir>`) or discovers from the current directory, on loopback only (`127.0.0.1`) unless the operator configures origins with `--origin`. It serves the Workbench SPA (`ssr: false`), `/api/*`, `/mcp` and the Preview host for one selected Workspace. There is no cloud and no network dependency. The Workspace may or may not be in Git.
 - **Access.** Every `/api/*` and `/mcp` request needs a credential: a Workbench session (from a one-time sign-in link) or a bearer token. Each Workspace has a host-local roster of members, tokens, invites and sessions under `$UIUX_HOME`, managed with `uiux member|token|invite|session ... [--workspace <dir>]` (`uiux access copy` carries a roster to a moved Workspace) or, for Owners, on the Workbench Members page. The first start of a Workspace creates its Owner and prints a sign-in link. Roles are cumulative: Viewer ⊂ Reviewer ⊂ Editor ⊂ Owner; agents are capped at Editor.
-- **One Workspace format.** UIUX reads only the current `schemaVersion` (6) and has no migration (Discussion #231). A Workspace at another version cannot be changed; `uiux init` starts a new one.
+- **One Workspace format.** UIUX reads only the current `schemaVersion` (7) and has no migration (Discussion #231). A Workspace at another version cannot be changed; `uiux init` starts a new one.
 - **Side by side with an agent session.** A developer usually has an agent authoring through MCP in another window. An open Workbench follows the agent's writes on its own: the server pushes change notifications over `GET /api/events`, and the Workbench re-reads what changed (polling only when the stream cannot connect).
 - **Team sharing happens through one host's roster and the Workspace files** (typically Git). Several members can use the same server, each signed in with their own credential. Other machines reach it only through origins the operator configures (`uiux dev --origin`), typically an `https` origin behind the company's reverse proxy or an `http` origin on a trusted LAN.
 - **Devices.**
   - **Desktop** (FHD 1920×1080 is primary) gets everything: authoring, review, evidence, Handoff.
   - **Tablet** (1024×768) gets review: canvas, comments, resolve and reopen, UX Flows and the Prototype player, plus Handoff export. Structural editing stays on desktop.
   - **Mobile** (390×844) gets reading the Spec plus triaging and replying to comments. There is no structural editing, and new canvas comments are not started on a phone.
-  - The normative device Rules are in `.spec/`; finer tier details (for example where formal capture or Handoff export is offered) and the breakpoint values follow the code and are not normative.
+  - The normative device rules are in the RFC (`docs/rfc/`); the breakpoint values follow the code and are not normative.
 - **Two independent sets of context.**
   - The Workbench chrome has its own UI language and its own light/dark theme. The UI language follows the browser and can be switched manually between en-US and zh-TW.
   - The previewed View has its own render context: Variant, plus the Workspace-defined locale, viewport and theme keys.
@@ -67,20 +69,17 @@ Figma comments sit on pixels of a drawing. Here, a Figma-like comment sits on a 
 
 ## Capabilities and Constraints
 
-The normative domain behavior and external contracts live in `.spec/` (Stories, Features and Rules, Contracts and Clauses, Scenarios); this section summarizes them, and `.spec/` wins where they differ.
+The normative domain behavior and external contracts live in the RFC (`docs/rfc/`); this section summarizes the product, and the RFC wins where they differ.
 
 **Built today (from `app/`):**
 
-- primary navigation of **Overview / UX Flows / Reviews**, with Workspace pages as a secondary entry, and a `⌘K` command palette;
-- an Overview with an attention line, the list of every View with its Reviews, Checks, Evidence and readiness, a Checks tab of findings only (no Review queues), an Activity tab, and Handoff export;
-- a View page: the Preview iframe at the canonical logical viewport size, Variant / Locale / Viewport / Theme selectors, a Widget tree, and Comments / Inspect / Spec / Readiness panels (formal Evidence capture and Handoff readiness live in Readiness);
-- comment pins, composers and thread bubbles drawn by the Workbench in an overlay above the iframe from iframe-reported geometry, with a click-to-comment mode exited with Escape, inline notices for missing or stale anchors, and a toast when a navigation target View is gone;
-- a Reviews inbox: `ready-for-review` before `open`, resolved and dismissed threads in their own tabs, filters by View (or Workspace), anchor state, Variant scope, change domain and author, one chronological timeline per thread, and reply, resolve or dismiss, reopen, re-anchor, promote to Decision, submit for review, edit own message and delete own new thread;
-- a node/edge UX Flow graph editor and a Prototype player;
-- Workspace pages for Settings (including Adapters), Locales and Assets, and a Members page for Owners;
-- the Component Catalog as a secondary, read-only block of the Product Kit page's Components section (one row per Widget type of the active Adapters, the Views that use each, and the Catalog problems of entries no View uses), reached from the `⌘K` palette;
-- live refresh: one change-event stream per Workbench session, so writes made elsewhere (an agent through MCP, another member) appear without a reload, with polling as the fallback;
-- a Preview session indicator, Workbench chrome i18n (en-US / zh-TW) and light/dark themes on Nuxt UI semantic color tokens.
+- a sign-in page, and a shell with the primary **Overview** entry, a secondary **Workspace** entry and a `⌘K` command palette;
+- an Overview that shows how to connect an agent through MCP;
+- the Workspace **Access presets** page, and a **Members** page for Owners (members, tokens, invites and sessions);
+- live refresh: one change-event stream per Workbench session, so writes made elsewhere appear without a reload, with polling as the fallback;
+- Workbench chrome i18n (en-US / zh-TW) and light/dark themes on Nuxt UI semantic color tokens.
+
+**Removed at the start of phase 0 (D188), rebuilt in later phases:** the Overview's View list, Checks and Activity, the View page and Preview, canvas comments and the Reviews inbox, the UX Flow editor and Prototype player, the Workspace Settings, Product Kit, Locales and Assets pages, the Component Catalog, formal Evidence and Handoff export.
 
 **Accepted in architecture, not yet built:**
 
@@ -95,7 +94,7 @@ The normative domain behavior and external contracts live in `.spec/` (Stories, 
 - A message's author may edit it until a later submission or resolution; every earlier version is kept on the message. An author may delete their own brand-new thread until someone engages; after that it can only be dismissed.
 - Only a human, signed in to the Workbench, may resolve. Resolving as `verified` must reference the thread's current `ready-for-review` submission. An `open` thread can be resolved directly only without a verified change: Answered, or dismissed as Won't do, Duplicate (with a reason) or No longer relevant.
 - Mutations go through the shared domain services: the same semantics as MCP and HTTP, with `expectedRevision` conflicts surfaced to the user.
-- Stack: Nuxt 4 SPA, Nuxt UI 4, Tailwind CSS 4, a Nitro server, Lucide icons through Iconify, `@nuxtjs/i18n` for chrome strings, Node 24, pnpm. One public package. Nuxt UI components are used wherever one exists. No new Workspace schemas or external contracts without an accepted architecture decision, that is, a merged `.spec/` change backed by an accepted Discussion decision.
+- Stack: Nuxt 4 SPA, Nuxt UI 4, Tailwind CSS 4, a Nitro server, Lucide icons through Iconify, `@nuxtjs/i18n` for chrome strings, Node 24, pnpm. One public package. Nuxt UI components are used wherever one exists. No new Workspace schemas or external contracts without an accepted architecture decision, that is, a decision recorded in `docs/rfc/decisions.md`.
 
 **Terminology** (canonical): Workspace, View, Variant, Widget, RootShell (`root`), View IR, View Spec, Decision (`pending` / `decided` / `deferred`), Review thread (`open` / `ready-for-review` / `resolved`), anchor, re-anchor, UX Flow, step, transition, Prototype, render context (Variant × locale × viewport × theme), Checks, formal Evidence, capture, artifact, Assets, Adapter, Catalog, Handoff, `implementation-ready`.
 
@@ -110,9 +109,8 @@ The normative domain behavior and external contracts live in `.spec/` (Stories, 
 
 ## Evidence on Hand
 
-- Dogfood Workspace `.uiux/` (`schemaVersion` 7, rebuilt fresh in phase 3 of Discussion #379, with a `spec` requirement provider and a few requirement references): 4 Views ("UIUX Workbench — Workspace browser", "Overview & readiness", "Reviews inbox", "Sign-in"), 2 UX Flows, no Review threads yet, 1 Asset, locales `en-US` and `zh-TW`, themes `dark` and `light`, viewport presets `desktop` (1920×1080), `tablet` (1024×768) and `mobile` (390×844), reference adapter `.uiux/kit/adapters/reference.ts`.
-- Screenshots of an earlier Workbench: `docs/pr-48/01-workbench-overview.png` to `05-handoff-export.png`.
-- Behavioral requirements and external contracts: `.spec/` in this repository, the authority (Stories, Features and Rules, Contracts and Clauses, Scenarios). Decision rationale and history: GitHub Discussions #1–#10, frozen. Implementation workstreams: Issues #11–#29.
+- Design authority: the RFC in `docs/rfc/`, with its decisions in `docs/rfc/decisions.md`; work items in `docs/plan/`.
+- Reference material, not authority: the uiux dogfood Workspace `.uiux/` and its `.spec/`, kept out of version control in `.reference/` (a snapshot of uiux `1e82b6db`, D188).
 - **Absent, so future work must not fabricate:** users, customers, testimonials, usage metrics, pricing or licensing claims, and a logo or wordmark.
 
 ## Product Principles
