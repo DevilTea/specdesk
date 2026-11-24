@@ -32,6 +32,8 @@
   | 範例資料 | `fixture` |
   | Workspace 配置（模組、Partition、Workspace 設定，包括分支政策） | `config` |
 
+  Asset 不另外設分類：有任何一個內容分類撰寫權限就能上傳和替換（D154，見 [20](20-storage-identity.md) §8）。
+
   每個內容分類都有三個動作，權限 key 寫成 `<分類 ID>.<動作>`，例如 `api.write`、`api.approve`、`api.finalize`：
 
   | 動作 | 意思 | 能給 Agent token |

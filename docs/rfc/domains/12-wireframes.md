@@ -24,7 +24,7 @@
    - `sketch` 接受簡化的樹，ID 由伺服器配發，文字可以直接寫，不需要 i18n key。
    - `update_sketch` 接受 widget-core 的 SourcePatch（add、remove、replace、move、copy、test），在 `WidgetDocument` 上整批原子套用，帶 `expectedRevision`。
    - 之後要加人工編輯時，畫布產生同樣的 patch，走同一條寫入路徑（第一版依 D9 不做，列入 [backlog](../backlog.md)）。
-4. **草圖板**：同一個主題的多張草圖並排顯示，方便比較。
+4. **草圖板**：同一個主題的多張草圖並排顯示，方便比較；屬於哪個主題，由草圖 View 的 `derivedFrom` 反查（D153）。
 5. **回饋**：留言 pin，只有開啟和解決兩種狀態。
 6. **速度目標**：從 Agent 呼叫到人看到畫面，約 1 秒內。
 7. **限制**：適合有結構的線框圖，不適合自由手繪；手繪稿可以先用圖片 Asset 放進來。

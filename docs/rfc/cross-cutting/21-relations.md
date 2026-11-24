@@ -58,7 +58,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 - 擴充 P1 的「Changes since Git base」：語意檔案、View、Flow、OpenAPI、Design System 都用語意層級呈現差異。
 - **Impact**：從變更的資源出發，沿衍生索引列出受影響的關聯和結構性引用的另一端。
 - **誰算受影響**〔共識，2026-11-24，D147〕：
-  - 原則是「引用被改資源的一方受影響」。例如改了 Rule，用 `realizes`、`demonstrates`、`verifies` 指向它的 View、Flow、Scenario、測試案例受影響；改了 API operation，`invokes` 它的 View、Flow 受影響；改了 widget 或範例資料，用到它的資源受影響。
+  - 原則是「引用被改資源的一方受影響」。例如改了 Rule，用 `realizes`、`demonstrates`、`verifies` 指向它的 View、Flow、Scenario、測試案例受影響；改了 API operation，`invokes` 它的 View、Flow 受影響；改了 widget、範例資料或 Asset，用到它的資源受影響（Asset 見 D154）。
   - `governedBy` 兩個方向都算：Rule 改了，後端也要知道。
   - 不算：`derivedFrom`（只記來源）；主題和草圖（不是權威內容）。
   - 只改 `notes` 不讓引用方受影響；其他任何修改都算，改動者不能宣告「不影響下游」。

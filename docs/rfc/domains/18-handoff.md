@@ -7,18 +7,21 @@
 - Developer Agent 能依 Feature、Scenario 或指定範圍，取得精確、完整、版本一致的規格上下文，不必自己搜尋整個 repo、猜測資源之間的關係。
 - 基礎沿用 uiux 現有的 Handoff。
 
-## 2. Implementation Context〔草案〕
+## 2. Implementation Context〔共識，2026-11-24，D153、D156〕
 
 **輸入**：
 
 - 來源：一個長期分支或 tag，由呼叫端指定，沒有預設值（D84）。指定變更集時產生的是預覽，標明「未核准」。
-- 範圍：例如 Feature ID、Rule 或 Scenario ID，或 View、Flow。
+- 範圍：Feature、Rule、Scenario；或 View、Flow、Partition、API operation。
 
 **展開規則**：
-1. Feature → 它的 Rule、示範它的 Scenario、約束它的 Contract 和 Clause。
+0. **起點**〔D156〕：範圍是語意節點時直接從它開始。範圍是 View、Flow、Partition 或 API operation 時，先反查一步，找到它連到的 Rule、Clause、Feature（View、Flow 用 `realizes`；API operation 用 `governedBy` 和 `invokes` 的另一端），再從這些節點照下面的規則展開。
+1. Feature → 它的 Rule、示範它的 Scenario、約束它的 Contract 和 Clause；另外用 `motivates` 反查，加上動機 Story 的摘要（actor、goal、value）〔D156〕。
 2. → 透過 `realizes`、`illustrates` 找到的**正式** View、Variant、Flow；View 包含 `purpose`、`behaviors` 和導覽，不包含 `notes`（D104）。
 3. → 從 IR 計算出的 Widget 類型、i18n key、Asset。
 4. → `invokes` 和 `governedBy` 的 API operation。
+
+**範圍外的 UI**〔D156〕：範圍是 View、Flow 或 Partition 時，UI 只展開範圍內的 View 和 Flow；範圍外、也實現同一條 Rule 的 View 只列出參照，不展開內容。只做前台時不會拉進後台的畫面，但仍然看得到這條規則在別處也有畫面。
 
 **輸出**：
 

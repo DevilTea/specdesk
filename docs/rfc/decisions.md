@@ -185,6 +185,10 @@
 | D150 | 留言可以 mention 成員或職責，mention 職責時通知所有擁有它的成員；第一版的通知只有 Workbench 收件匣和未讀數量；Email、webhook、Slack 等管道列入 backlog | [27](cross-cutting/27-review.md) |
 | D151 | 影響確認串的確認只有兩種結果：「已知道，沒有影響」「已知道，已調整完畢」，沒有「需要改但還沒改」就 resolve 的情況。調整只能在同一個變更集裡完成（上游還沒 merge，變更集不能疊加），下游的人讓自己的 Agent 寫進這個變更集；結果不讓人選，由系統依實際修改判斷：這個變更集裡改過的受影響資源記為已調整，其餘記為沒有影響，確認的人看過清單後送出；影響確認串不能 dismiss（修訂 D148、D149） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
 | D152 | 確認之後，造成影響的上游資源在同一個變更集裡又被修改（只改 `notes` 不算）時，系統自動開一串新的影響確認串，只列出受這次修改影響的資源，寫明「上游的哪個資源在上次確認之後又被修改」，附上自上次確認以來的差異和舊確認串的連結，並通知上次確認的人和該分類的職責；舊確認串維持已 resolve，但對這些資源的確認在 Workbench 標示「已被之後的修改取代」，merge 前只看最新的確認；改到其他資源時，已做的確認維持有效（修訂 D148 的再寫入規則） | [27](cross-cutting/27-review.md) |
+| D153 | 第 1 階段相關的草案轉成共識：11 §3 不沿用的部分、§4 生命週期；20 §2 檔案配置（方向，檔名細節在實作時決定）；27 §3 錨點和草圖留言的兩種狀態；10 §2 主題的內容（補上標題，草圖用 `derivedFrom` 指向主題，草圖板依此反查）；02 §2 總覽（生命週期欄和 11 §4 一致）、§3 依賴方向（補上範例資料，分層以 §1 為準） | [11](domains/11-semantic-spec.md)、[20](cross-cutting/20-storage-identity.md)、[27](cross-cutting/27-review.md)、[10](domains/10-ideas.md)、[02](02-domain-map.md) |
+| D154 | Asset 不另外設權限分類，有任何一個內容分類撰寫權限就能上傳和替換；沿用 uiux，同一個 ID 可以替換內容；替換後引用它的資源算受影響（D147），照影響確認串處理，Asset 本身不另外套用核准規則 | [20](cross-cutting/20-storage-identity.md)、[22](cross-cutting/22-access-approval.md) |
+| D155 | Review 錨點新增 `{apiId, operationId}`（寫法和 D80 的 operation 引用相同）和 `{dictionaryId, key}` | [27](cross-cutting/27-review.md) |
+| D156 | 交接的展開：Feature 另外用 `motivates` 反查，加上動機 Story 的摘要；範圍可以是 View、Flow、Partition、API operation，這時先反查一步找到連到的 Rule、Clause、Feature，再照既有規則展開；UI 只展開範圍內的 View 和 Flow，範圍外、也實現同一條 Rule 的 View 只列出參照 | [18](domains/18-handoff.md)、[20](cross-cutting/20-storage-identity.md) |
 
 ## 既有、可以重用的決策
 
