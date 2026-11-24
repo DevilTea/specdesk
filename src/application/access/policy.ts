@@ -76,7 +76,7 @@ export const ACCESS_OPERATIONS = {
 	deferDecision: { requiredKeys: ['views.write'] },
 	reopenDecision: { requiredKeys: ['views.write'] },
 	decideDecision: { requiredKeys: ['decisions.decide'] },
-	// Clause 01a11485-fa87-7cf8-8ec1-275793457228; the HTTP refusal order is `resolutionRefusal`.
+	// Clause 01a11485-fa87-7cf8-8ec1-275793457228. 解決 Review 的路由和拒絕順序隨 Review 領域移出版控（D188）。
 	resolveReviewThread: { requiredKeys: ['reviews.resolve'] },
 	// Authoring, capture and Handoff export.
 	createView: { requiredKeys: ['views.write'] },
@@ -84,7 +84,7 @@ export const ACCESS_OPERATIONS = {
 	updateViewStructure: { requiredKeys: ['views.write'] },
 	// Clause 01a11485-fa44-7b6a-99f8-de4e1e8edcfc: the delete operations need the kind's write key; an Agent may delete, but acknowledges a non-empty impact like anyone.
 	deleteView: { requiredKeys: ['views.write'] },
-	// Clause 01a11485-fa44-7b6a-99f8-de4e1e8edcfc: `update_view_metadata` and `PUT /api/views/:id/metadata`.
+	// Clause 01a11485-fa44-7b6a-99f8-de4e1e8edcfc: `update_view_metadata`（它的 MCP tool 和 HTTP 路由隨 View 領域移出版控，D188）。
 	updateViewMetadata: { requiredKeys: ['views.write'] },
 	updateWorkspaceSettings: { requiredKeys: ['settings.write'] },
 	createLocale: { requiredKeys: ['locales.write'] },
@@ -111,7 +111,7 @@ export const ACCESS_OPERATIONS = {
 	captureFlowEvidence: { requiredKeys: ['evidence.capture'] },
 	// Clause 01a17762-b85b-77d6-a399-e26843475501: replayable interaction Evidence takes the key of Flow Evidence.
 	captureInteractionEvidence: { requiredKeys: ['evidence.capture'] },
-	// Clause 01a17671-11bf-7711-887b-121a02602cf4: recording a Run Checks result (`record_checks_run`, `POST /api/checks/runs`), by a Workbench or an Agent.
+	// Clause 01a17671-11bf-7711-887b-121a02602cf4: recording a Run Checks result, by a Workbench or an Agent（它的 tool 和路由隨證據移出版控，D188）。
 	recordChecksRun: { requiredKeys: ['evidence.capture'] },
 	// Clause 01a172cc-de18-79ea-a611-c8ea5a34e250: validating a Flow only reads it.
 	validateFlow: { requiredKeys: ['workspace.read'] },
@@ -119,7 +119,7 @@ export const ACCESS_OPERATIONS = {
 	// only. It launches the capture browser, so it needs `evidence.capture` as formal capture does
 	// (Clause 01a11485-fa44-7b6a-99f8-de4e1e8edcfc; owner ruling 1 of
 	// https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18945630). Its props and emits
-	// check also needs `product-kit.source.read` (`readKitSource`): see `runProductKitChecks` in `scoped-session.ts`.
+	// check also needs `product-kit.source.read` (`readKitSource`)（執行它的 session 方法隨 Product Kit 移出版控，D188）。
 	runProductKitChecks: { requiredKeys: ['evidence.capture'], sessionOnly: true },
 	exportHandoff: { requiredKeys: ['handoff.export'] },
 	// Acquiring needs each requested kind's write key (Rule 01a11c09-c125-752e-aa98-b4c063b2b7fb): see

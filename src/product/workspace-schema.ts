@@ -13,7 +13,7 @@ export const CURRENT_WORKSPACE_SCHEMA_VERSION = packageJson.uiuxWorkspaceSchemaV
 /**
  * The `.gitignore` rules for a Workspace root (Clause 01a1144e-55a3-74c4-8bf8-3205e968e275): the
  * runtime files (with the temporary files written next to the server hold and the persistence
- * lock), `kit/node_modules/` and `kit/dist/`. `uiux init` writes them.
+ * lock). `uiux init` writes them.
  */
 export const WORKSPACE_GITIGNORE_RULES: readonly string[] = Object.freeze([
 	V5_LAYOUT.serverHoldPath,
@@ -21,8 +21,6 @@ export const WORKSPACE_GITIGNORE_RULES: readonly string[] = Object.freeze([
 	V5_LAYOUT.lockPath,
 	V5_LAYOUT.metadataFilePath('.persistence-lock-*'),
 	`${V5_LAYOUT.transactionsDir}/`,
-	`${V5_LAYOUT.codeDir}/node_modules/`,
-	`${V5_LAYOUT.codeDir}/dist/`,
 ])
 
 /**

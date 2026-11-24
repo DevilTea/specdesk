@@ -1,9 +1,7 @@
 /** Shared, dependency-free validation primitives for canonical domain resources. */
 
-import type { JsonValue } from '../adapter-entry'
-
-// `JsonValue` is defined once, by the public Adapter authoring entry.
-export type { JsonValue }
+/** JSON 值。原本定義在 Adapter 的公開進入點，進入點移出版控後改在這裡定義。 */
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
 export type Diagnostic = Readonly<{
 	code: string

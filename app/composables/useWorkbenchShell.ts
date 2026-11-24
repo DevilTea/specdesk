@@ -1,28 +1,12 @@
-import { computed, inject, provide, ref, shallowRef, type InjectionKey } from 'vue'
+import { computed, inject, provide, ref, type InjectionKey } from 'vue'
 import { defineShortcuts, navigateTo, useColorMode, useI18n } from '#imports'
 import { isWorkbenchLocale, saveWorkbenchLocale } from '../utils/workbench-locale'
-import { VIEWS_LOCATION } from '../utils/workbench-routes'
 
 /**
  * Shell-level UI state shared by the navbar, sidebar, pages, command palette and keyboard
  * shortcuts (brief a, sections 7 and 9). Nothing here is canonical Workspace data.
  */
 export type WorkbenchShell = ReturnType<typeof createWorkbenchShell>
-
-/** What the open View canvas offers the command palette (brief b, section 9). */
-export type CanvasCommands = Readonly<{
-	fit: () => void
-	zoomIn: () => void
-	zoomOut: () => void
-	actualSize: () => void
-	selectTool: (tool: 'select' | 'comment' | 'interact') => void
-	/** Why the Comment tool can't start (role, unsupported schema, phone, no live Preview…); undefined when it can. */
-	commentBlockedReason: () => string | undefined
-	/** Why "Comment on this View" can't start; undefined when it can. */
-	viewCommentBlockedReason: () => string | undefined
-	/** Opens the composer on the View as a whole (the RootShell anchor). */
-	commentOnView: () => void
-}>
 
 const SHELL_KEY: InjectionKey<WorkbenchShell> = Symbol('uiux-workbench-shell')
 const SINGLE_KEY_STORAGE_KEY = 'uiux.workbench.singleKeyShortcuts'
@@ -43,8 +27,6 @@ function createWorkbenchShell() {
 	const shortcutsOpen = ref(false)
 	const singleKeyShortcuts = ref(readSingleKeyPreference())
 	let toggleSidebarHandler: (() => void) | undefined
-	let toggleRightPanelHandler: (() => void) | undefined
-	const canvasCommands = shallowRef<CanvasCommands>()
 
 	function setSingleKeyShortcuts(enabled: boolean): void {
 		singleKeyShortcuts.value = enabled
@@ -83,11 +65,7 @@ function createWorkbenchShell() {
 		...(singleKeyShortcuts.value
 			? {
 					'g-o': () => navigateTo('/'),
-					'g-v': () => navigateTo(VIEWS_LOCATION),
-					'g-f': () => navigateTo('/flows'),
-					'g-r': () => navigateTo('/reviews'),
 					'[': () => toggleSidebarHandler?.(),
-					']': () => toggleRightPanelHandler?.(),
 					'?': () => { shortcutsOpen.value = true },
 				}
 			: {}),
@@ -101,24 +79,6 @@ function createWorkbenchShell() {
 		toggleWorkbenchTheme,
 		switchWorkbenchLanguage,
 		onToggleSidebar: (handler: () => void) => { toggleSidebarHandler = handler },
-		/**
-		 * Pages with a right panel register how `]` toggles it and get the unregister function. It
-		 * clears only its own handler: the next page registers before the previous one unmounts.
-		 */
-		onToggleRightPanel: (handler: () => void) => {
-			toggleRightPanelHandler = handler
-			return () => {
-				if (toggleRightPanelHandler === handler) toggleRightPanelHandler = undefined
-			}
-		},
-		/** The mounted canvas registers its zoom and tool commands; the returned function unregisters them (its own only). */
-		onCanvasCommands: (commands: CanvasCommands) => {
-			canvasCommands.value = commands
-			return () => {
-				if (canvasCommands.value === commands) canvasCommands.value = undefined
-			}
-		},
-		canvasCommands,
 		toggleSidebar: () => toggleSidebarHandler?.(),
 	}
 }

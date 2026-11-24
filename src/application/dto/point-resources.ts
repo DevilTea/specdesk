@@ -1,19 +1,11 @@
-import { isCanonicalLocaleTag, isFullUuid } from '../../domain/validation'
-
-export type PointResourceKind = 'workspace' | 'view' | 'flow' | 'locale' | 'review' | 'asset'
+/** 目前只剩 Workspace manifest 一種點讀取資源；其他種類隨後續階段的程式碼移出版控（D188）。 */
+export type PointResourceKind = 'workspace'
 export type PointResourceAddress = Readonly<{ kind: PointResourceKind; key: string }>
 
 export function isPointResourceKind(value: string): value is PointResourceKind {
-	return value === 'workspace' || value === 'view' || value === 'flow' || value === 'locale' || value === 'review' || value === 'asset'
+	return value === 'workspace'
 }
 
 export function isValidPointResourceAddress(address: PointResourceAddress): boolean {
-	switch (address.kind) {
-		case 'workspace': return address.key === 'workspace'
-		case 'view':
-		case 'flow':
-		case 'review':
-		case 'asset': return isFullUuid(address.key)
-		case 'locale': return isCanonicalLocaleTag(address.key)
-	}
+	return address.kind === 'workspace' && address.key === 'workspace'
 }

@@ -1,45 +1,27 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { navigateTo, useI18n, useRoute } from '#imports'
+import { useI18n } from '#imports'
 import { provideWorkbench } from '../composables/useWorkbench'
 import { useMediaQuery, WORKBENCH_BREAKPOINTS } from '../composables/useMediaQuery'
 import { provideWorkbenchShell } from '../composables/useWorkbenchShell'
 import { useConnectivity } from '../composables/useConnectivity'
-import { useKitBuild } from '../composables/useKitBuild'
 import { accessEpoch, useAccess } from '../composables/useAccess'
 import { useLiveEvents } from '../composables/useLiveEvents'
-import { PRODUCT_KIT_PATH } from '../utils/workbench-routes'
 import WorkbenchNavbar from '../components/workbench/WorkbenchNavbar.vue'
 import WorkbenchSidebar from '../components/workbench/WorkbenchSidebar.vue'
 import WorkbenchCommandPalette from '../components/workbench/WorkbenchCommandPalette.vue'
 import WorkbenchShortcuts from '../components/workbench/WorkbenchShortcuts.vue'
-import WorkbenchBottomNav from '../components/workbench/WorkbenchBottomNav.vue'
 
 /**
  * The Workbench application shell (brief a): a global 48px navbar, a collapsible and
- * resizable left sidebar carrying the IA plus the current area's navigator, and the page
- * panels. The shell state survives navigation between areas.
+ * resizable left sidebar carrying the IA, and the page panels. The shell state survives
+ * navigation between areas. Kit 建置的提示、預覽 session 和手機底部導覽隨後續階段的程式碼
+ * 移出版控（D188）。
  */
 const { t } = useI18n()
-const route = useRoute()
 const workbench = provideWorkbench()
 const shell = provideWorkbenchShell()
-const { error, workspace } = workbench
-
-// Rule 01a11be8-6147-7e6e-a288-689144151a0b: while the last kit build run has failed, a banner says
-// so; UIUX keeps using the last good output meanwhile. Only a current Workspace has a kit project
-// this UIUX builds, so only then is the build state polled.
-const kitBuild = useKitBuild()
-const kitBuildFailed = computed(() => kitBuild.build.value.state === 'failed')
-const hasKitProject = computed(() => workspace.value?.inspection?.state === 'current')
-let stopKitBuild: (() => void) | undefined
-watch(hasKitProject, (present) => {
-	if (present && !stopKitBuild) stopKitBuild = kitBuild.watch()
-	else if (!present && stopKitBuild) {
-		stopKitBuild()
-		stopKitBuild = undefined
-	}
-}, { immediate: true })
+const { error } = workbench
 
 // Server unreachable (brief h): one persistent alert under the navbar with Retry. It replaces the
 // generic load error, which would only repeat the same cause in transport words.
@@ -63,8 +45,6 @@ watch(() => !!access.session.value, (signedIn) => {
 	else live.stop()
 }, { immediate: true })
 live.onResources((batch) => { void workbench.applyLiveChanges(batch) })
-// A restarted server ends the Preview session: the canvas starts a new one before geometry resumes.
-live.onServerRestart(() => { workbench.preview.renewSession() })
 live.onLocks(() => { void access.refreshLocks() })
 live.onAccess(() => {
 	accessEpoch.value += 1
@@ -72,12 +52,11 @@ live.onAccess(() => {
 })
 
 const isDesktop = useMediaQuery(WORKBENCH_BREAKPOINTS.desktop)
-const isPhone = useMediaQuery(WORKBENCH_BREAKPOINTS.phone)
 const sidebarOpen = ref(false)
 
 // Desktop keeps the user's own collapse choice (persisted). Tablet (768–1279) always shows the
 // 56px icon rail; "expand" there opens the full sidebar as a slide-over above the canvas, so the
-// canvas never loses width (DESIGN.md device classes). Phones use the bottom bar and the ☰ menu.
+// canvas never loses width (DESIGN.md device classes). Phones use the ☰ menu.
 const COLLAPSED_STORAGE_KEY = 'uiux.workbench.sidebarCollapsed'
 const desktopCollapsed = ref(false)
 try { desktopCollapsed.value = globalThis.localStorage?.getItem(COLLAPSED_STORAGE_KEY) === '1' }
@@ -100,22 +79,13 @@ shell.onToggleSidebar(() => {
 	else sidebarOpen.value = !sidebarOpen.value
 })
 
-const isViewPage = computed(() => route.path.startsWith('/views/'))
-
 onMounted(() => {
-	// On a phone the review desk opens on its triage queue (brief a, section 6): a cold load of the
-	// Overview lands on Reviews; Overview stays one tap away in the bottom bar.
-	// The real address bar decides: during the first render the route can still read `/`.
-	if (isPhone.value && window.location.pathname === '/' && !window.location.search && !globalThis.history?.state?.back) void navigateTo('/reviews', { replace: true })
-	workbench.preview.mount()
 	void workbench.refreshAll()
 })
 
 onUnmounted(() => {
 	live.stop()
 	stopRecover()
-	stopKitBuild?.()
-	workbench.preview.unmount()
 })
 </script>
 
@@ -127,27 +97,13 @@ onUnmounted(() => {
     class="flex h-dvh flex-col bg-default text-default"
   >
     <a
-      :href="isViewPage ? '#canvas' : '#main'"
+      href="#main"
       class="sr-only z-50 rounded-md bg-default px-3 py-2 text-sm font-medium text-highlighted shadow-overlay focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
     >
-      {{ isViewPage ? t('shell.skipToCanvas') : t('shell.skipToContent') }}
+      {{ t('shell.skipToContent') }}
     </a>
 
     <WorkbenchNavbar />
-
-    <UAlert
-      v-if="kitBuildFailed"
-      id="uiux-kit-build-failed"
-      color="error"
-      variant="subtle"
-      icon="i-lucide-hammer"
-      role="alert"
-      :title="t('workbench.kitBuild.failedTitle')"
-      :description="t('workbench.kitBuild.failedDescription')"
-      :actions="route.path === PRODUCT_KIT_PATH ? undefined : [{ label: t('workbench.kitBuild.open'), color: 'neutral', variant: 'outline', to: PRODUCT_KIT_PATH }]"
-      :ui="{ root: 'rounded-none border-b border-default' }"
-      data-kit-build-failed
-    />
 
     <UAlert
       v-if="offline"
@@ -199,7 +155,6 @@ onUnmounted(() => {
       <slot />
     </div>
 
-    <WorkbenchBottomNav />
 
     <WorkbenchCommandPalette />
     <WorkbenchShortcuts />

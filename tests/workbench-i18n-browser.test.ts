@@ -13,24 +13,12 @@ import { untranslatedWords } from './support/i18n-allowlist.mjs'
  * the session's user agent) is English in the fixture and is set aside by matching it against the
  * Workspace files and the access API; `translate="no"`, `lang="en"`, code and keyboard keys are
  * literal by markup. The static half of this guard is tests/workbench-i18n-guard.test.ts.
+ * View、Flow、Review 和 Workspace 設定頁隨後續階段的程式碼移出版控（D188），只走留下的畫面。
  */
-
-const VIEW_ID = '7f3d7780-3cb9-4e57-8f0b-2e8d569905c1'
-const THREAD_ID = '140f4e87-cc50-4768-a82b-56b663609321'
-
-/** Stands for the open thread seeded in `beforeAll` in a step's path. */
-const OPEN_THREAD = '{open-thread}'
 
 let server: WorkbenchServer
 let browser: Browser
 let corpus: string[] = []
-let openThread = ''
-
-async function post<T>(path: string, body: unknown): Promise<T> {
-	const response = await fetch(`${server.origin}${path}`, { method: 'POST', headers: { ...server.headers, 'content-type': 'application/json' }, body: JSON.stringify(body) })
-	if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`)
-	return await response.json() as T
-}
 
 function walk(dir: string): string[] {
 	return readdirSync(dir).flatMap((entry) => {
@@ -123,42 +111,16 @@ function refuse(pattern: string, status: number, body: Record<string, unknown>) 
 const pause = (page: Page, ms = 600) => page.waitForTimeout(ms)
 
 const STEPS: readonly Step[] = [
-	{ name: 'Overview · Views', path: '/' },
-	{ name: 'Overview · Checks', path: '/', act: async (page) => { await page.getByRole('tab').nth(1).click(); await page.locator('[data-run-checks]').click(); await page.waitForSelector('[data-run-checks]:not([disabled])', { timeout: 20_000 }) } },
-	{ name: 'Overview · Activity', path: '/', act: async (page) => { await page.getByRole('tab').nth(2).click() } },
-	{ name: 'Activity · changes since Git base', path: '/?tab=activity', act: async (page) => { await page.locator('[data-changes-since]').waitFor({ timeout: 15_000 }) } },
-	{ name: 'View · Comments', path: `/views/${VIEW_ID}?panel=comments` },
-	{ name: 'View · Inspect', path: `/views/${VIEW_ID}?panel=inspect&widget=root` },
-	{ name: 'View · Spec', path: `/views/${VIEW_ID}?panel=spec` },
-	{ name: 'View · Readiness', path: `/views/${VIEW_ID}?panel=readiness` },
-	{ name: 'View · History', path: `/views/${VIEW_ID}?panel=history`, act: async (page) => { await page.locator('[data-view-history] [data-changes-since]').waitFor({ timeout: 15_000 }) } },
-	{ name: 'View · thread bubble', path: `/views/${VIEW_ID}?thread=${THREAD_ID}`, act: async (page) => { await page.waitForSelector('[data-thread-bubble]', { timeout: 15_000 }) } },
-	{ name: 'UX Flows', path: '/flows' },
-	{ name: 'Reviews', path: '/reviews' },
-	{ name: 'Reviews · thread', path: `/reviews?thread=${THREAD_ID}`, act: async (page) => { await page.waitForSelector('[data-review-detail]', { timeout: 15_000 }) } },
-	{ name: 'Reviews · filters', path: '/reviews', act: async (page) => { await page.locator('[data-review-filters-toggle]').click() } },
-	{ name: 'Reviews · open thread', path: `/reviews?thread=${OPEN_THREAD}`, act: async (page) => { await page.waitForSelector('[data-review-detail]', { timeout: 15_000 }) } },
-	{ name: 'Reviews · resolve menu', path: `/reviews?thread=${OPEN_THREAD}`, act: async (page) => { await page.locator('[data-review-resolve-menu]').click() } },
-	{ name: 'Reviews · message menu', path: `/reviews?thread=${OPEN_THREAD}`, act: async (page) => { await page.locator('[data-message-menu]').first().click() } },
-	{ name: 'Reviews · submit for review', path: `/reviews?thread=${OPEN_THREAD}`, act: async (page) => { await page.locator('[data-review-submit]').first().click(); await page.locator('[data-submit-domains]').waitFor() } },
-	{ name: 'Workspace settings', path: '/workspace/settings' },
-	{ name: 'Product Kit', path: '/workspace/product-kit' },
+	{ name: 'Overview', path: '/' },
 	{ name: 'Access presets', path: '/workspace/access-presets' },
-	{ name: 'Locales', path: '/workspace/locales' },
-	{ name: 'Assets', path: '/workspace/assets' },
 	{ name: 'Members', path: '/members' },
 	{ name: 'Command palette', path: '/', act: async (page) => { await page.keyboard.press('ControlOrMeta+k') } },
 	{ name: 'Keyboard shortcuts', path: '/', act: async (page) => { await page.keyboard.press('Shift+?'); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Unknown page', path: '/no-such-page' },
 	{
-		name: 'View · load failure',
-		path: `/views/${VIEW_ID}`,
-		before: refuse('**/api/resources/view/**', 500, { status: 'failed', message: 'The View file is not valid JSON.', diagnostics: [{ code: 'persistence.invalid_json', path: '/views/x.view.json', message: 'Unexpected token in JSON at position 12.' }] }),
-	},
-	{
-		name: 'Assets · load failure',
-		path: '/workspace/assets',
-		before: refuse('**/api/resources/list', 500, { status: 'failed', message: 'Assets could not be listed.', code: 'persistence.lock_busy' }),
+		name: 'Access presets · load failure',
+		path: '/workspace/access-presets',
+		before: refuse('**/api/access-presets', 500, { status: 'failed', message: 'The Access presets file is not valid JSON.', diagnostics: [{ code: 'persistence.invalid_json', path: '/access-presets.json', message: 'Unexpected token in JSON at position 12.' }] }),
 	},
 	{ name: 'Sign-in', path: '/login', signedOut: true },
 ]
@@ -166,10 +128,6 @@ const STEPS: readonly Step[] = [
 beforeAll(async () => {
 	server = await startWorkbenchServer()
 	browser = await chromium.launch({ headless: true })
-	// One open thread by the signed-in Owner, so its menus and the submit form can be walked.
-	const created = await post<{ key: string; revision: string }>('/api/reviews', { anchor: { viewId: VIEW_ID, widgetId: 'root' } })
-	await post(`/api/reviews/${created.key}/messages`, { expectedRevision: created.revision, body: 'Seeded for the zh-TW walk.' })
-	openThread = created.key
 	corpus = await buildCorpus()
 }, 60_000)
 
@@ -188,7 +146,7 @@ describe('Workbench in zh-TW', () => {
 			const page = await context.newPage()
 			try {
 				await step.before?.(page)
-				await page.goto(`${server.origin}${step.path.replace(OPEN_THREAD, openThread)}`, { waitUntil: 'networkidle' })
+				await page.goto(`${server.origin}${step.path}`, { waitUntil: 'networkidle' })
 				await pause(page)
 				if (step.act) { await step.act(page); await pause(page) }
 				expect(await page.evaluate(() => document.documentElement.lang), step.name).toBe('zh-TW')
@@ -214,28 +172,17 @@ describe('Workbench links and the chrome (Rule 01a116f0-934e)', () => {
 		return { path: url.pathname, query: [...url.searchParams.entries()], hash: url.hash }
 	}))
 
-	it('never puts the chrome language or theme in a link, a copied link included', async () => {
-		// The chrome is zh-TW and dark; the View's own render context is en-US and light, so a chrome value in a link cannot be mistaken for the render context's.
+	it('never puts the chrome language or theme in a link', async () => {
+		// The chrome is zh-TW and dark, so a chrome value in a link would show.
 		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
 		await context.addInitScript(() => {
 			localStorage.setItem('uiux.workbench.locale', 'zh-TW')
 			localStorage.setItem('nuxt-color-mode', 'dark')
 		})
-		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.origin })
 		await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 		const page = await context.newPage()
 		try {
-			const routes = [
-				'/',
-				`/views/${VIEW_ID}?locale=en-US&theme=light&panel=comments`,
-				`/views/${VIEW_ID}?locale=en-US&theme=light&panel=history`,
-				'/flows',
-				'/reviews',
-				`/reviews?thread=${THREAD_ID}`,
-				'/workspace/settings',
-				'/workspace/locales',
-				'/members',
-			]
+			const routes = ['/', '/workspace/access-presets', '/members']
 			let seen = 0
 			for (const route of routes) {
 				await page.goto(`${server.origin}${route}`, { waitUntil: 'networkidle' })
@@ -250,19 +197,7 @@ describe('Workbench links and the chrome (Rule 01a116f0-934e)', () => {
 					expect(link.query.map(([, value]) => value).filter(value => value === 'zh-TW' || value === 'dark'), where).toEqual([])
 				}
 			}
-			expect(seen).toBeGreaterThan(30)
-
-			// A copied link of a thread: the chrome is zh-TW and dark, and the link names neither.
-			await page.goto(`${server.origin}/views/${VIEW_ID}?locale=en-US&theme=light&thread=${THREAD_ID}`, { waitUntil: 'networkidle' })
-			const bubble = page.locator('[data-thread-bubble]')
-			await bubble.waitFor({ timeout: 15_000 })
-			await bubble.locator('[data-thread-more], button[aria-haspopup="menu"]').first().click()
-			await page.getByRole('menuitem').filter({ hasText: '複製連結' }).click()
-			const copied = await page.evaluate(() => navigator.clipboard.readText())
-			const url = new URL(copied)
-			expect(url.searchParams.get('thread')).toBe(THREAD_ID)
-			expect([...url.searchParams.entries()].filter(([, value]) => value === 'zh-TW' || value === 'dark')).toEqual([])
-			expect([...url.searchParams.keys()].filter(key => /^(lang|chrome|colorMode|color-mode|mode|uiLocale)/iu.test(key))).toEqual([])
+			expect(seen).toBeGreaterThan(3)
 		}
 		finally { await context.close() }
 	}, 120_000)

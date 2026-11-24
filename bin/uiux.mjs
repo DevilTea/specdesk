@@ -22,13 +22,11 @@ Options:
 Commands:
   init [--workspace <dir>]
                            Initialize a Workspace in <dir>, by default in .uiux/ of the
-                           Git repository's top level: workspace.json, product-kit.json,
-                           access-presets.json (the built-in Access presets), an empty
-                           default-Locale file i18n/en-US.json and a .gitignore for
-                           the runtime files, kit/node_modules/ and kit/dist/. Git is
-                           required: outside a Git work tree, or when git cannot be run,
-                           it refuses (workspace.git_required, exit status 2) and creates
-                           nothing
+                           Git repository's top level: workspace.json,
+                           access-presets.json (the built-in Access presets) and a
+                           .gitignore for the runtime files. Git is required: outside a
+                           Git work tree, or when git cannot be run, it refuses
+                           (workspace.git_required, exit status 2) and creates nothing
   dev [--workspace <dir>] [--host <address>] [--origin <url>]...
                            Start the unified UIUX Workbench/Nitro server for a Workspace
                            inside a Git work tree (otherwise it refuses with
@@ -45,56 +43,6 @@ Commands:
                            Every /api and /mcp request needs a credential; the first
                            start of a Workspace creates its Owner and prints a
                            one-time sign-in link on each URL
-  components list [--workspace <dir>]
-                           List the components of the Workspace's Product Kit registry
-  components add <name...> --to <dir> [--project <dir>] [--force] [--workspace <dir>]
-                           Copy the named components and the components they require
-                           from the Workspace's kit/src/ into <dir> of a product project,
-                           keeping their paths below kit/src/, record them in the
-                           project's uiux-components.json, and print the packages, with
-                           their version ranges, they need. The product project is
-                           --project, else the nearest directory at or above <dir> with
-                           a package.json, else the Git top level; <dir> lies strictly
-                           inside it. A changed copy, an unrecorded file in the way, or
-                           a component already copied to another directory refuses the
-                           copy; --force overwrites and moves, but still refuses a move
-                           that would break a recorded component requiring a moved one
-                           (name that component too to move it). Needs no credential
-  components diff [--project <dir>] [--workspace <dir>] [--check]
-                           Report the drift state of every file in the product
-                           project's uiux-components.json (the project defaults to the
-                           current directory's); --check exits 1 when any file is not
-                           unchanged
-  evidence capture (--all | --view <id>...) [--variant <name>...] [--locale <tag>...]
-                           [--viewport <id>...] [--theme <id>...] [--workspace <dir>]
-                           [--origin <url>] [--token-file <path|->] [--json]
-                           Capture formal Evidence through a running uiux dev server,
-                           as the member whose Token it reads from --token-file (- is
-                           standard input) or the UIUX_TOKEN environment variable
-                           (never from an option; the member needs evidence.capture).
-                           --all captures every View in every Locale, viewport preset
-                           and theme at its base context; --view captures the named
-                           Views, in the Workspace default Locale, viewport and theme
-                           unless --locale, --viewport or --theme (each repeatable)
-                           name others, and --variant adds the named Variants. The
-                           server is --origin, else the loopback origin of the uiux dev
-                           server running on this host for the Workspace. Prints one
-                           tab-separated line per context (captured|failed, View id,
-                           Variant or -, Locale, viewport, theme, evidence digest) and a
-                           count; --json prints the result as one JSON object. Exits 1
-                           when any context fails or the server refuses or is not found
-  artifacts gc [--workspace <dir>] [--dry-run]
-                           Delete the blobs of the Workspace's derived-artifact store
-                           (artifacts/) that nothing still needs: the Evidence a Review
-                           submission references and the latest Evidence of each View
-                           and render context (the records naming the View's current
-                           revision, or every record of a group whose order cannot be
-                           decided) are kept, with what they reference; Handoff blobs
-                           are not. Prints each
-                           deleted blob's sha256: identity, then their count and total
-                           bytes; --dry-run prints the same and deletes nothing. Refused
-                           while a uiux dev server serves the Workspace. No other
-                           command deletes artifacts
 
 Workspace selection: --workspace <dir> names the Workspace root, or a directory whose
 .uiux/ holds one. Without it, a command uses the .uiux/ of the nearest directory, from
@@ -169,7 +117,7 @@ function parseDevArguments(args) {
 }
 
 /**
- * Initialization, components, Evidence capture, artifact cleanup and access administration reuse the TypeScript modules shipped in `src/`. They are
+ * Initialization and access administration reuse the TypeScript modules shipped in `src/`. They are
  * bundled on demand with the packaged esbuild dependency into a private temporary module, so the
  * CLI applies exactly the policy the server enforces.
  */
@@ -317,30 +265,6 @@ if (extraArgs.length === 0 && (command === undefined || command === '--help' || 
 		process.exitCode = 2
 	} else {
 		await runDev(options)
-	}
-} else if (command === 'components') {
-	try {
-		await runBundled('src/cli/components.ts', ({ runComponentsCommand }) => runComponentsCommand({ argv: extraArgs, cwd: process.cwd() }))
-	}
-	catch (error) {
-		console.error('uiux: components failed: ' + (error instanceof Error ? error.message : String(error)))
-		process.exitCode = 1
-	}
-} else if (command === 'evidence') {
-	try {
-		await runBundled('src/cli/evidence.ts', ({ runEvidenceCommand }) => runEvidenceCommand({ argv: extraArgs, cwd: process.cwd() }))
-	}
-	catch (error) {
-		console.error('uiux: evidence failed: ' + (error instanceof Error ? error.message : String(error)))
-		process.exitCode = 1
-	}
-} else if (command === 'artifacts') {
-	try {
-		await runBundled('src/cli/artifacts.ts', ({ runArtifactsCommand }) => runArtifactsCommand({ argv: extraArgs, cwd: process.cwd() }))
-	}
-	catch (error) {
-		console.error('uiux: artifacts failed: ' + (error instanceof Error ? error.message : String(error)))
-		process.exitCode = 1
 	}
 } else if (['member', 'token', 'invite', 'session', 'access'].includes(command)) {
 	try {

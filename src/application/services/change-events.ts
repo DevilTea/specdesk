@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto'
 import type { LeaseManager } from '../access/leases'
 import type { ResourceRevision } from '../dto/revisions'
 import { ACCESS_PRESETS_RESOURCE_KIND } from '../../domain/access-presets/schema'
-import { PRODUCT_KIT_RESOURCE_KIND } from '../../domain/product-kit/schema'
 import type { CommittedResourceChange } from '../../persistence/file-native'
 import { diagnostics } from '../../logging/diagnostics'
 
@@ -19,16 +18,13 @@ export type ChangeEvent =
 	| Readonly<{ type: 'resource.removed'; kind: ChangeEventResourceKind; key: string }>
 	| Readonly<{ type: 'lock.changed'; kind: string; key: string }>
 	| Readonly<{ type: 'access.changed' }>
-	/** Clause 01a19b99-cf3c-7a6b-8a2b-492c36c22cc7: a View's stored thumbnail or its refreshing state changed; `key` is the View's key. */
-	| Readonly<{ type: 'thumbnail.changed'; key: string }>
 
 /**
  * The resources whose commits emit (Rule 01a11485-f365-70ce-82d9-43ea3f5ea5bb, with the Access
- * presets and the Product Kit file of Clause 01a114ec-e839-7b11-957c-41c88b692e12; Discussion #241,
- * https://github.com/DevilTea/uiux/discussions/241#discussioncomment-19070362). History adds no kind
- * (Rule 01a11a5e-08c7-73c1-bc66-3af814a454d6).
+ * presets of Clause 01a114ec-e839-7b11-957c-41c88b692e12). View、Flow、Locale、Review、Asset 和
+ * Product Kit 隨後續階段的程式碼移出版控（D188）。
  */
-export const CHANGE_EVENT_RESOURCE_KINDS = ['view', 'flow', 'locale', 'review', 'asset', 'workspace', ACCESS_PRESETS_RESOURCE_KIND, PRODUCT_KIT_RESOURCE_KIND] as const
+export const CHANGE_EVENT_RESOURCE_KINDS = ['workspace', ACCESS_PRESETS_RESOURCE_KIND] as const
 export type ChangeEventResourceKind = typeof CHANGE_EVENT_RESOURCE_KINDS[number]
 
 export function isChangeEventResourceKind(kind: string): kind is ChangeEventResourceKind {

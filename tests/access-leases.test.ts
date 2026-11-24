@@ -4,32 +4,22 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { PERMISSION_KEYS } from '../src/application/access/keys'
 import { createLeaseManager, LEASE_TTL_MS, type LeaseHolder } from '../src/application/access/leases'
-import type { MemberPrincipal } from '../src/application/access/principal'
-import type { ViewSpecContent } from '../src/application/services/view-authoring'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
 import { FileNativePersistence } from '../src/persistence'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { setMember } from '../src/server/access/roster'
 import { AccessService } from '../src/server/access/service'
 import { AccessStore } from '../src/server/access/store'
-import { appendReviewMessageForHttp, mapAuthoringResultToHttpStatus, updateViewSpecForHttp } from '../src/server/authoring-http'
 import { connectMcp, presetKeys, scoped, testMember } from './support/access'
 import { createCurrentWorkspace } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
-const NEW_VIEW_ID = '22222222-2222-4222-8222-222222222222'
 const FLOW_KEY = '33333333-3333-4333-8333-333333333333'
-const REVIEW_ID = '44444444-4444-4444-8444-444444444444'
 const roots: string[] = []
 afterEach(async () => {
 	await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
-
-function spec(intent: string): ViewSpecContent {
-	return { intent, entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [] }
-}
 
 const A: LeaseHolder = { memberId: 'a', nickname: 'claude-main', kind: 'agent' }
 const B: LeaseHolder = { memberId: 'b', nickname: 'claude-wt-a', kind: 'agent' }
@@ -117,75 +107,14 @@ async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'uiux-leases-'))
 	roots.push(root)
 	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
-	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
+	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
+	// View 和 Review thread 隨後續階段的程式碼移出版控（D188）；租約只看位址，不需要資源存在。
 	const app = createWorkspaceApplicationSession(persistence)
-	const view = await app.createView({ id: VIEW_ID, name: 'Checkout', spec: spec('Pay') })
-	const review = await app.createReviewThread({ id: REVIEW_ID, anchor: { viewId: VIEW_ID, widgetId: 'root' } })
-	if (view.status !== 'created' || review.status !== 'created') throw new Error('fixture')
-	return { app, viewRevision: view.revision, reviewRevision: review.revision }
+	return { app }
 }
 
-describe('leases through MCP and HTTP', () => {
-	it('locks a View for other writers with 423 resource.locked, complements CAS, and yields to an Owner force-release', async () => {
-		const ctx = await fixture()
-		const leases = createLeaseManager()
-		const claude = testMember({ nickname: 'claude', kind: 'agent', preset: 'editor', credential: 'token' })
-		const other = testMember({ nickname: 'claude-wt-a', kind: 'agent', preset: 'editor', credential: 'token' })
-		const owner = testMember({ nickname: 'deviltea', kind: 'human', preset: 'owner', credential: 'session' })
-		const agent = await connectMcp(ctx.app, claude, { leases })
-		const second = await connectMcp(ctx.app, other, { leases })
-		try {
-			// A failed agent write (stale revision) takes no lease.
-			const stale = await agent.client.callTool({ name: 'update_view_spec', arguments: { viewId: VIEW_ID, expectedRevision: 'sha256:' + '0'.repeat(64), spec: spec('stale') } })
-			expect(stale.structuredContent).toMatchObject({ status: 'conflict' })
-			expect(leases.list()).toEqual([])
-
-			const write = await agent.client.callTool({ name: 'update_view_spec', arguments: { viewId: VIEW_ID, expectedRevision: ctx.viewRevision, spec: spec('agent step 1') } })
-			expect(write.isError).not.toBe(true)
-			const agentRevision = (write.structuredContent as { revision: string }).revision
-			expect(leases.list()).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude', kind: 'agent' } }])
-
-			// A human write only checks: it gets 423 with the holder and expiry and changes nothing.
-			const human = await updateViewSpecForHttp(scoped(ctx.app, owner, { leases }), VIEW_ID, { expectedRevision: agentRevision, spec: spec('human edit') })
-			expect(human.status).toBe(423)
-			expect(human.body).toMatchObject({
-				status: 'locked',
-				key: VIEW_ID,
-				code: 'resource.locked',
-				message: expect.stringMatching(new RegExp(`^view ${VIEW_ID} is locked by claude until .+Z\\.$`, 'u')),
-				lock: { kind: 'view', key: VIEW_ID, holder: { nickname: 'claude', kind: 'agent' }, expiresAt: leases.list()[0]!.expiresAt },
-			})
-			expect(mapAuthoringResultToHttpStatus('locked')).toBe(423)
-			const otherAgent = await second.client.callTool({ name: 'update_view_spec', arguments: { viewId: VIEW_ID, expectedRevision: agentRevision, spec: spec('other agent') } })
-			expect(otherAgent.isError).toBe(true)
-			expect(otherAgent.structuredContent).toMatchObject({ status: 'locked', code: 'resource.locked' })
-			expect((await ctx.app.readPointResource('view', VIEW_ID))?.revision).toBe(agentRevision)
-			// Promotion writes the View, so it checks the View's lease too; Review threads are never locked.
-			const promote = await second.client.callTool({ name: 'promote_review_to_decision', arguments: { reviewId: REVIEW_ID, expectedReviewRevision: ctx.reviewRevision, viewId: VIEW_ID, expectedViewRevision: agentRevision, question: 'Keep it?' } })
-			expect(promote.structuredContent).toMatchObject({ status: 'locked', lock: { kind: 'view' } })
-			const reply = await appendReviewMessageForHttp(scoped(ctx.app, owner, { leases }), REVIEW_ID, { expectedRevision: ctx.reviewRevision, body: 'Replying while the View is leased.' })
-			expect(reply.status).toBe(200)
-			const lockReview = await agent.client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'review', key: REVIEW_ID }] } })
-			expect(lockReview.isError).toBe(true)
-
-			// The Owner is not exempt: force-release first, then write; the agent's next write fails CAS.
-			const session = scoped(ctx.app, owner, { leases })
-			expect(session.listLeases()).toHaveLength(1)
-			expect(session.forceReleaseLease({ kind: 'view', key: VIEW_ID })).toMatchObject({ status: 'released', lease: { holder: { nickname: 'claude' } } })
-			const humanAfter = await updateViewSpecForHttp(session, VIEW_ID, { expectedRevision: agentRevision, spec: spec('human edit') })
-			expect(humanAfter.status).toBe(200)
-			expect(leases.list()).toEqual([])
-			const agentAgain = await agent.client.callTool({ name: 'update_view_spec', arguments: { viewId: VIEW_ID, expectedRevision: agentRevision, spec: spec('agent step 2') } })
-			expect(agentAgain.structuredContent).toMatchObject({ status: 'conflict' })
-			expect(leases.list()).toEqual([])
-		}
-		finally {
-			await agent.close()
-			await second.close()
-		}
-	})
-
-	it('serves acquire_lock / release_lock: all-or-nothing, renewing, idempotent and covering creates', async () => {
+describe('leases through MCP', () => {
+	it('serves acquire_lock / release_lock: all-or-nothing, renewing and idempotent', async () => {
 		const ctx = await fixture()
 		const leases = createLeaseManager()
 		const agent = await connectMcp(ctx.app, testMember({ nickname: 'claude', kind: 'agent', preset: 'editor', credential: 'token' }), { leases })
@@ -202,16 +131,11 @@ describe('leases through MCP and HTTP', () => {
 			const badKey = await agent.client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'workspace', key: 'other' }] } })
 			expect(badKey.structuredContent).toMatchObject({ status: 'invalid', code: 'lease.invalid_resources' })
 
-			// A create takes the new resource's lease for the agent.
-			const created = await other.client.callTool({ name: 'create_view', arguments: { id: NEW_VIEW_ID, name: 'New', spec: spec('n') } })
-			expect(created.isError).not.toBe(true)
-			expect(leases.find({ kind: 'view', key: NEW_VIEW_ID })?.holder.nickname).toBe('other')
-
 			expect((await other.client.callTool({ name: 'release_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }] } })).structuredContent).toMatchObject({ status: 'released', released: [] })
 			const released = await agent.client.callTool({ name: 'release_lock', arguments: {} })
 			expect(released.structuredContent).toMatchObject({ status: 'released', released: [{ kind: 'view' }, { kind: 'workspace' }] })
 			expect((await agent.client.callTool({ name: 'release_lock', arguments: {} })).structuredContent).toMatchObject({ released: [] })
-			expect(leases.list().map(lease => lease.key)).toEqual([NEW_VIEW_ID])
+			expect(leases.list()).toEqual([])
 		}
 		finally {
 			await agent.close()
@@ -238,44 +162,6 @@ describe('leases by write key (Rules 01a11c09-c125, 01a11485-f074, 01a11485-f08f
 		expect(leases.list()).toHaveLength(1)
 		expect(await translator.releaseLeases({})).toMatchObject({ status: 'released', released: [{ kind: 'locale', key: 'en-US' }] })
 		expect(leases.list()).toEqual([])
-	})
-
-	it('exempts no key holder from another member\'s lease: even every catalog key needs a force-release first', async () => {
-		const ctx = await fixture()
-		const leases = createLeaseManager()
-		const claude = testMember({ nickname: 'claude', kind: 'agent', preset: 'editor', credential: 'token' })
-		expect(scoped(ctx.app, claude, { leases }).acquireLeases({ resources: [{ kind: 'view', key: VIEW_ID }] })).toMatchObject({ status: 'acquired' })
-		const everyKey = scoped(ctx.app, testMember({ nickname: 'root', kind: 'human', credential: 'session', keys: PERMISSION_KEYS }), { leases })
-		expect(await everyKey.updateViewSpec({ key: VIEW_ID, expectedRevision: ctx.viewRevision, spec: spec('mine') })).toMatchObject({ status: 'locked', code: 'resource.locked' })
-		expect(everyKey.forceReleaseLease({ kind: 'view', key: VIEW_ID })).toMatchObject({ status: 'released' })
-		expect(await everyKey.updateViewSpec({ key: VIEW_ID, expectedRevision: ctx.viewRevision, spec: spec('mine') })).toMatchObject({ status: 'updated' })
-	})
-
-	it('takes no View lease when an Agent without views.write promotes a Review, but still honors another holder\'s lease (#140 owner ruling 2026-10-10, 2)', async () => {
-		const ctx = await fixture()
-		const leases = createLeaseManager()
-		const promote = (principal: MemberPrincipal, viewRevision: string, reviewRevision: string) => scoped(ctx.app, principal, { leases })
-			.promoteReviewToDecision({ reviewId: REVIEW_ID, expectedReviewRevision: reviewRevision, viewId: VIEW_ID, expectedViewRevision: viewRevision, question: 'Keep it?' })
-		const critic = testMember({ nickname: 'critic', kind: 'agent', preset: 'reviewer', credential: 'token' })
-		const holder = testMember({ nickname: 'claude', kind: 'agent', preset: 'editor', credential: 'token' })
-
-		// Another member's lease blocks the promotion, which writes the View.
-		expect(scoped(ctx.app, holder, { leases }).acquireLeases({ resources: [{ kind: 'view', key: VIEW_ID }] })).toMatchObject({ status: 'acquired' })
-		expect(await promote(critic, ctx.viewRevision, ctx.reviewRevision)).toMatchObject({ status: 'locked', code: 'resource.locked', lock: { holder: { nickname: 'claude' } } })
-		await scoped(ctx.app, holder, { leases }).releaseLeases({})
-
-		// Without the lease the promotion succeeds and leaves no lease behind.
-		const promoted = await promote(critic, ctx.viewRevision, ctx.reviewRevision)
-		expect(promoted, JSON.stringify(promoted)).toMatchObject({ status: 'updated' })
-		expect(leases.list()).toEqual([])
-
-		// An Agent holding views.write still takes the View lease when it promotes.
-		const view = await ctx.app.readPointResource('view', VIEW_ID)
-		const review = await ctx.app.createReviewThread({ anchor: { viewId: VIEW_ID, widgetId: 'root' } })
-		if (review.status !== 'created' || !view) throw new Error('fixture')
-		const second = await scoped(ctx.app, holder, { leases }).promoteReviewToDecision({ reviewId: review.key, expectedReviewRevision: review.revision, viewId: VIEW_ID, expectedViewRevision: view.revision, question: 'And this?' })
-		expect(second, JSON.stringify(second)).toMatchObject({ status: 'updated' })
-		expect(leases.list()).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude' } }])
 	})
 
 	it('ends a lease when its holder loses the write key of the leased kind or is removed, and keeps it otherwise', async () => {

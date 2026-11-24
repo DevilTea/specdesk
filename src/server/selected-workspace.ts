@@ -2,12 +2,7 @@ import { resolve } from 'node:path'
 
 import type { McpHttpHandler } from '@modelcontextprotocol/server'
 import { createLeaseManager, type LeaseManager } from '../application/access/leases'
-import type { ThumbnailCapturer } from '../application/ports/thumbnails'
-import { createThumbnailService, type ThumbnailService, type ThumbnailTiming } from '../application/services/thumbnails'
-import { createThumbnailCapturer } from '../application/services/thumbnail-capture'
-import { createThumbnailInputs } from '../application/services/thumbnail-inputs'
 import { createChangeEventBus, publishCommits, publishLeaseChanges, type ChangeEventBus } from '../application/services/change-events'
-import type { AdapterProvenanceSource } from '../application/services/adapter-provenance'
 import type { WorkspaceApplicationSession } from '../application/services/workspace-session'
 import { createWorkspaceApplicationSession } from '../application/services/workspace-session'
 import { createUiuxMcpHttpHandler } from '../mcp/server'
@@ -18,9 +13,6 @@ import { AccessService } from './access/service'
 import { AccessStore, resolveUiuxHome } from './access/store'
 import { createWorkspaceAccessPresetsReader } from './access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from './event-stream'
-import { createThumbnailStore } from './thumbnail-store'
-import { createKitBuildRunner, registerKitBuildRunner, type KitBuildRunner } from './kit-build'
-import { checkAdapterSetRuntime, getSelectedWorkspacePreviewBundle, isSelectionOnlyAdapterEntry, pinnedAdapterContentDigest, resolveSelectedWorkspaceAdapterList, selectedWorkspaceThemeSupport } from './workspace-adapters'
 
 export type SelectedWorkspaceServerRuntime = Readonly<{
 	root: string
@@ -37,16 +29,6 @@ export type SelectedWorkspaceServerRuntime = Readonly<{
 	 */
 	events: ChangeEventBus
 	eventStreams: EventStreamHub
-	/**
-	 * The kit build runner (Feature 01a11bb1-8534-7f0f-b8d0-de7efabe31f7). The Nitro plugin starts it
-	 * under `uiux dev`; `close()` stops its process.
-	 */
-	kitBuild: KitBuildRunner
-	/**
-	 * The View thumbnail worker (Feature 01a19b99-c9ee-7dcb-ae96-bbe31f12591c). The Nitro plugin starts
-	 * it under `uiux dev`; `close()` stops it. Formal capture and the CLI never start it.
-	 */
-	thumbnails: ThumbnailService
 	close(): Promise<void>
 }>
 
@@ -56,10 +38,6 @@ let configuredServerOrigin: string | undefined
 export type SelectedWorkspaceRuntimeOptions = Readonly<{
 	serverOrigin?: string
 	uiuxHome?: string
-	/** Test-only: the thumbnail timing values (Clause 01a19b99-ce21-7b2c-b039-f9afa8f95a97), shortened so a test need not wait. */
-	thumbnailTiming?: Partial<ThumbnailTiming>
-	/** Test-only: a capturer in place of the Chromium one. */
-	thumbnailCapturer?: ThumbnailCapturer
 }>
 
 let configuredRuntimeOptions: SelectedWorkspaceRuntimeOptions | undefined
@@ -94,54 +72,8 @@ export function createSelectedWorkspaceServerRuntime(
 	const serverOrigin = options?.serverOrigin ?? resolveInternalServerOrigin()
 	const leases = createLeaseManager()
 	let accessService: AccessService | undefined
-	// The Adapter provenance of Evidence and thumbnails follows the server's resolution and kit build (Rule 01a167bf-1f93-78b7-9045-6562c20f5a42); set once the kit build runner exists.
-	const adapterProvenanceHolder: { source?: AdapterProvenanceSource } = {}
-	const kitBuild = createKitBuildRunner({
-		root: selectedRoot,
-		codeDirectoryName: persistence.layout.codeDir,
-		// Each output generation is resolved and bundled as it settles, before a later build can change
-		// its files (Rules 01a11bb1-9df8-762d-b5e5-306f9898aae2 and 01a11bb1-9e5e-79ab-841e-c953e8b44bbf).
-		captureOutput: () => getSelectedWorkspacePreviewBundle(selectedRoot, persistence.layout),
-	})
-	const unregisterKitBuild = registerKitBuildRunner(selectedRoot, kitBuild)
-	const adapterResolution = {
-		resolve: (adapters: Parameters<typeof resolveSelectedWorkspaceAdapterList>[2]) => resolveSelectedWorkspaceAdapterList(selectedRoot, persistence.layout, adapters),
-		pinnedContentDigest: pinnedAdapterContentDigest,
-		isSelectionOnly: isSelectionOnlyAdapterEntry,
-		outputGeneration: () => kitBuild.outputVersion(),
-	}
-	adapterProvenanceHolder.source = { ...adapterResolution, kitBuild: () => kitBuild.status() }
 	const events = createChangeEventBus()
-	// Formal capture loads Preview as the in-memory `system:capture` principal (cookie-scoped to the internal origin).
-	const captureCookie = () => accessService ? { name: accessService.cookieName, value: accessService.captureCredential } : undefined
-	// Formal capture refuses a theme the current Adapter resolution does not support (Rule 01a11add-f46d-7e92-8f5a-9d10dba6473d).
-	const adapterThemeSupport = () => selectedWorkspaceThemeSupport(selectedRoot, persistence.layout)
-	// View thumbnails (Feature 01a19b99-c9ee-…): a host-local cache under `$UIUX_HOME`, captured on the shared capture engine after a quiet period.
-	const thumbnails = createThumbnailService({
-		inputs: createThumbnailInputs(persistence, { adapterProvenance: adapterProvenanceHolder.source }),
-		store: createThumbnailStore({ workspaceRoot: selectedRoot, home: () => options?.uiuxHome ?? resolveUiuxHome() }),
-		capturer: options?.thumbnailCapturer ?? createThumbnailCapturer(persistence, { serverOrigin, captureCookie, themeSupport: adapterThemeSupport, adapterProvenance: adapterProvenanceHolder.source }),
-		events,
-		kitBuild: () => kitBuild.status(),
-		...(options?.thumbnailTiming ? { timing: options.thumbnailTiming } : {}),
-	})
-	const app = createWorkspaceApplicationSession(persistence, {
-		serverOrigin,
-		captureCookie,
-		thumbnails,
-		kitBuild,
-		// Handoff refuses an Adapter set the Preview refuses (Clause 01a116f0-cae2-7c64-9c76-d472f252789a).
-		checkAdapterSet: set => checkAdapterSetRuntime(selectedRoot, persistence.layout, set),
-		adapterThemeSupport,
-		// Formal capture, Evidence freshness and Handoff export resolve the Adapters as the Preview does (Rule 01a167bf-1f93-78b7-9045-6562c20f5a42).
-		adapterResolution,
-		// Review reads mark an actor whose member left the roster (Rule 01a11485-f185-7c23-8f2a-e045a279cd27).
-		memberIds: async () => {
-			const service = await access()
-			await service.refresh()
-			return new Set(service.roster().members.map(member => member.id))
-		},
-	})
+	const app = createWorkspaceApplicationSession(persistence)
 	// Every committed write (HTTP and MCP alike) and every lease change becomes a change event.
 	const stopCommitEvents = publishCommits(events, persistence)
 	const stopLeaseEvents = publishLeaseChanges(events, leases)
@@ -180,15 +112,10 @@ export function createSelectedWorkspaceServerRuntime(
 		mcp,
 		events,
 		eventStreams,
-		kitBuild,
-		thumbnails,
 		async close() {
-			await thumbnails.stop()
 			eventStreams.close()
 			stopCommitEvents()
 			stopLeaseEvents()
-			unregisterKitBuild()
-			await kitBuild.stop()
 			await accessService?.flushUsage()
 			await mcp.close()
 		},

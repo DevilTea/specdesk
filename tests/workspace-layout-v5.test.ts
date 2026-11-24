@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
-import { emptyProductKit, validateProductKit, type ProductKit } from '../src/domain/product-kit/schema'
 import { validateWorkspaceManifest } from '../src/domain/workspace/schema'
 import {
 	acquireServerHold,
@@ -13,23 +12,19 @@ import {
 	FileNativePersistence,
 	readActiveServerHold,
 	V5_LAYOUT,
-	viewRelativePath,
 } from '../src/persistence'
-import { resourcesFromSnapshot } from '../src/persistence/resource-files'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { currentManifest, transactionsPath, v5Manifest, writeManifest } from './support/workspace-layout'
 
 /**
- * The `schemaVersion` 5 layout (issue #141, units K2 and K6): Clauses 01a1144e-531c-…, 01a11bb1-8d67-…,
- * 01a11bb1-8dcc-…, 01a11bb1-8e31-…, 01a11bb1-8e98-…, 01a11bb1-8efc-…, 01a1144e-5336-…, 01a1144e-538e-…,
- * 01a1144e-5508-…, 01a1144e-551f-…, 01a11a5e-1e0e-…, 01a11a5e-1eba-… and 01a11a5e-1fc4-…, Rule
- * 01a11bb1-9585-…. The layout, the only one, is exercised on a current-schema Workspace (schemaVersion 6
- * keeps every path of 5) under UIUX's own policy; a schemaVersion 5 Workspace only to show it is refused.
+ * The `schemaVersion` 5 layout (issue #141, units K2 and K6): Clauses 01a1144e-531c-…, 01a1144e-5336-…,
+ * 01a1144e-5508-…, 01a1144e-551f-…, 01a11a5e-1e0e-… and 01a11a5e-1eba-…. The layout, the only one, is
+ * exercised on a current-schema Workspace under UIUX's own policy; a schemaVersion 5 Workspace only to
+ * show it is refused.
+ *
+ * Product Kit 檔案、資料目錄、`artifacts/` 和 `kit/` 隨後續階段的程式碼移出版控（D188），版面只剩 manifest、
+ * Access presets 檔案和執行期檔案；這裡驗證留下的部分。
  */
-
-const VIEW_ID = '11111111-1111-4111-8111-111111111111'
-const CHECKPOINT_ID = '22222222-2222-4222-8222-222222222222'
-const HEX = 'cd'.repeat(32)
 
 const roots: string[] = []
 afterEach(async () => {
@@ -46,132 +41,47 @@ async function exists(path: string): Promise<boolean> {
 	return lstat(path).then(() => true, () => false)
 }
 
-function view(name = 'Checkout') {
-	return {
-		id: VIEW_ID,
-		name,
-		ir: { type: 'RootShell', id: 'root', slots: { content: [] } },
-		variants: {},
-		spec: { intent: 'Pay', entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [], requirements: [], decisions: [] },
-	}
-}
-
-const KIT: ProductKit = {
-	designSystems: ['@acme/design-system'],
-	adapters: [{ moduleSpecifier: './dist/uiux.js' }, { moduleSpecifier: '@acme/uiux-adapter', config: { density: 'compact' } }],
-	styles: ['./dist/kit.css', '@acme/design-system/styles.css'],
-	themes: { dark: { 'data-theme': 'dark' }, light: {} },
-	components: {
-		'button': { files: ['src/components/button.vue'], layer: 'design-system', packages: ['@acme/design-system'] },
-		'order-summary-card': { files: ['src/components/order-summary-card.vue', 'src/components/money.ts'], requires: ['button'], layer: 'product' },
-	},
-	widgets: { Button: { component: 'button' }, DatePicker: { import: '@acme/design-system', export: 'DatePicker' } },
-}
-
-/** A fresh current-schema Workspace root: the manifest at `workspace.json`, a Product Kit file and the built-in Access presets. */
-async function currentWorkspace(kit: ProductKit = emptyProductKit()): Promise<Readonly<{ root: string; persistence: FileNativePersistence }>> {
+/** A fresh current-schema Workspace root: the manifest at `workspace.json` and the built-in Access presets. */
+async function currentWorkspace(): Promise<Readonly<{ root: string; persistence: FileNativePersistence }>> {
 	const root = await makeRoot()
 	await writeManifest(root, canonicalJsonBytes(currentManifest()), V5_LAYOUT)
-	await writeFile(join(root, 'product-kit.json'), canonicalJsonBytes(kit))
 	await writeFile(join(root, 'access-presets.json'), canonicalJsonBytes(builtInAccessPresetsFile()))
 	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
 	return { root, persistence }
 }
 
-/** A schemaVersion 5 Workspace root (the manifest at `workspace.json` and an empty Product Kit file), which UIUX refuses. */
-async function v5Workspace(kit: ProductKit = emptyProductKit()): Promise<Readonly<{ root: string; persistence: FileNativePersistence }>> {
-	const root = await makeRoot()
-	await writeManifest(root, canonicalJsonBytes(v5Manifest()), V5_LAYOUT)
-	await writeFile(join(root, 'product-kit.json'), canonicalJsonBytes(kit))
-	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
-	return { root, persistence }
-}
-
 describe('the schemaVersion 5 layout', () => {
-	it('keeps the manifest, Product Kit file, artifacts and runtime files directly under the root', () => {
+	it('keeps the manifest, the Access presets file and the runtime files directly under the root', () => {
 		expect(V5_LAYOUT.metadataDir).toBe('')
 		expect(V5_LAYOUT.manifestPath).toBe('workspace.json')
-		expect(V5_LAYOUT.productKitPath).toBe('product-kit.json')
-		expect(V5_LAYOUT.codeDir).toBe('kit')
-		expect(V5_LAYOUT.artifactsDir).toBe('artifacts')
+		expect(V5_LAYOUT.accessPresetsPath).toBe('access-presets.json')
 		expect(V5_LAYOUT.transactionsDir).toBe('.transactions')
 		expect(V5_LAYOUT.lockPath).toBe('.persistence.lock')
 		expect(V5_LAYOUT.serverHoldPath).toBe('.server-hold.json')
 		expect(V5_LAYOUT.metadataFilePath('.server-hold-x.tmp')).toBe('.server-hold-x.tmp')
-		expect(V5_LAYOUT.artifactRelativePath(`sha256:${HEX}`)).toBe(`artifacts/sha256/cd/${HEX}`)
-		expect(V5_LAYOUT.canonicalFiles).toEqual(['workspace.json', 'product-kit.json', 'access-presets.json'])
-		expect(V5_LAYOUT.versionedRoots).toEqual(['workspace.json', 'product-kit.json', 'access-presets.json', 'views/', 'flows/', 'i18n/', 'assets/'])
-		expect(V5_LAYOUT.excluded).toEqual(['reviews/', 'artifacts/', '.transactions/', 'kit/'])
+		expect(V5_LAYOUT.canonicalFiles).toEqual(['workspace.json', 'access-presets.json'])
+		expect(V5_LAYOUT.versionedRoots).toEqual(['workspace.json', 'access-presets.json'])
+		expect(V5_LAYOUT.excluded).toEqual(['.transactions/'])
 	})
 
-	it('classifies the manifest and the Product Kit file as their resources, and nothing in kit/ or the runtime directories', () => {
+	it('classifies the manifest and the Access presets file as their resources, and nothing else', () => {
 		const classify = V5_LAYOUT.classifyVersionedPath
 		expect(classify('workspace.json')).toEqual({ kind: 'workspace', key: 'workspace' })
-		expect(classify('product-kit.json')).toEqual({ kind: 'product-kit', key: 'product-kit' })
-		expect(classify(viewRelativePath(VIEW_ID))).toEqual({ kind: 'view', key: VIEW_ID })
-		expect(classify('i18n/en-US.json')).toEqual({ kind: 'locale', key: 'en-US' })
-		for (const path of ['.uiux/workspace.json', 'kit/package.json', 'kit/src/button.vue', `kit/views/${VIEW_ID}.view.json`, `reviews/${VIEW_ID}.review.json`, `artifacts/sha256/cd/${HEX}`, '.server-hold.json'])
+		expect(classify('access-presets.json')).toEqual({ kind: 'access-presets', key: 'access-presets' })
+		for (const path of ['.uiux/workspace.json', 'product-kit.json', 'kit/package.json', 'views/x.view.json', 'i18n/en-US.json', '.server-hold.json'])
 			expect(classify(path), path).toBeUndefined()
 	})
 
-	it('allows canonical writes only to the root files and the data directories (never kit/)', () => {
-		for (const path of ['workspace.json', 'product-kit.json', viewRelativePath(VIEW_ID), `reviews/${VIEW_ID}.review.json`, 'i18n/zh-TW.json', `assets/${VIEW_ID}/asset.json`, `assets/${VIEW_ID}/logo.png`])
+	it('allows canonical writes only to the root files', () => {
+		for (const path of ['workspace.json', 'access-presets.json'])
 			expect(V5_LAYOUT.isCanonicalPath(path), path).toBe(true)
-		for (const path of ['.uiux/workspace.json', 'kit/package.json', 'kit/product-kit.json', `kit/views/${VIEW_ID}.view.json`, 'artifacts/x', '.persistence.lock', 'notes.txt'])
+		for (const path of ['.uiux/workspace.json', 'product-kit.json', 'kit/package.json', 'views/x.view.json', 'artifacts/x', '.persistence.lock', 'notes.txt'])
 			expect(V5_LAYOUT.isCanonicalPath(path), path).toBe(false)
 	})
 
-	it('is current: UIUX\'s own policy is schemaVersion 6, which keeps the schemaVersion 5 layout a new Workspace gets', () => {
+	it('is current: UIUX\'s own policy keeps the schemaVersion 5 layout a new Workspace gets', () => {
 		expect(CURRENT_WORKSPACE_SCHEMA_VERSION).toBe(7)
 		expect(new FileNativePersistence({ root: tmpdir(), schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY }).layout).toBe(V5_LAYOUT)
-		// Clause 01a11c09-a855-7d7e-93ec-cd9a85fdb65e: the Access presets file is a canonical, versioned root file.
-		expect(V5_LAYOUT.accessPresetsPath).toBe('access-presets.json')
-		expect(V5_LAYOUT.canonicalFiles).toContain('access-presets.json')
-		expect(V5_LAYOUT.classifyVersionedPath('access-presets.json')).toEqual({ kind: 'access-presets', key: 'access-presets' })
-	})
-})
-
-describe('the Product Kit file and the versioned manifest shape', () => {
-	it('accepts the six members, any of them empty', () => {
-		expect(validateProductKit(KIT).diagnostics).toEqual([])
-		expect(validateProductKit(emptyProductKit()).ok).toBe(true)
-	})
-
-	it('requires every member and refuses unknown ones', () => {
-		const missing: Partial<ProductKit> = { ...KIT }
-		delete missing.widgets
-		expect(validateProductKit(missing).diagnostics).toEqual([expect.objectContaining({ code: 'schema.required_field', path: '/widgets' })])
-		expect(validateProductKit({ ...KIT, tokens: {} }).diagnostics).toEqual([expect.objectContaining({ code: 'schema.unknown_field', path: '/tokens' })])
-		expect(validateProductKit([]).ok).toBe(false)
-	})
-
-	it('reports each malformed member at its path', () => {
-		const codes = (value: unknown) => validateProductKit(value).diagnostics.map(item => `${item.code} ${item.path}`)
-		expect(codes({ ...KIT, designSystems: ['Not A Package', '@acme/design-system', '@acme/design-system'] })).toEqual(['product_kit.invalid_package_name /designSystems/0', 'identity.duplicate /designSystems/2'])
-		expect(codes({ ...KIT, adapters: [{ moduleSpecifier: '/abs/adapter.js' }] })).toEqual(['workspace.invalid_adapter_specifier /adapters/0/moduleSpecifier'])
-		expect(codes({ ...KIT, styles: ['../outside.css', './../outside.css', './dist/../../x.css', './dist//x.css', '@acme/ds/../../x.css', './dist/./x.css'] })).toEqual([0, 1, 2, 3, 4, 5].map(index => `product_kit.invalid_style_specifier /styles/${index}`))
-		expect(codes({ ...KIT, styles: ['./dist/kit.css', '@acme/design-system/styles.css', 'normalize.css'] })).toEqual([])
-		expect(codes({ ...KIT, themes: { dark: { 'data theme': 'dark', 'data-mode': 1 } } })).toEqual(['product_kit.invalid_theme_attribute /themes/dark/data theme', 'schema.expected_string /themes/dark/data-mode'])
-		// Theme root attributes are allow-listed to class and data-* (Clause 01a11bb1-8efc-77df-a0bb-78033bb35d56).
-		expect(codes({ ...KIT, themes: { dark: { onclick: 'alert(1)', style: 'color: red', href: 'javascript:alert(1)', 'data-': 'x', 'DATA-theme': 'x', 'data-X': 'x' } } })).toEqual(
-			['onclick', 'style', 'href', 'data-', 'DATA-theme', 'data-X'].map(name => `product_kit.theme_attribute_not_allowed /themes/dark/${name}`),
-		)
-		expect(codes({ ...KIT, themes: { dark: { 'class': 'dark', 'data-theme': 'dark' } } })).toEqual([])
-		expect(codes({ ...KIT, widgets: {}, components: { Button: { files: ['components/button.vue', 'src/../x.ts'], requires: ['ghost', 'Button'], layer: 'ui', extra: true } } })).toEqual([
-			'product_kit.invalid_component_name /components/Button',
-			'schema.unknown_field /components/Button/extra',
-			'product_kit.invalid_component_file /components/Button/files/0',
-			'product_kit.invalid_component_file /components/Button/files/1',
-			'product_kit.unknown_component /components/Button/requires/0',
-			'product_kit.unknown_component /components/Button/requires/1',
-			'product_kit.invalid_component_layer /components/Button/layer',
-		])
-		expect(codes({ ...KIT, widgets: { Card: { component: 'card' }, Chart: { import: './local.js', export: '' }, Both: { component: 'button', import: 'x' } } })).toEqual([
-			'product_kit.unknown_component /widgets/Card/component',
-			'product_kit.invalid_widget_import /widgets/Chart/import',
-			'product_kit.invalid_widget_import /widgets/Chart/export',
-			'schema.unknown_field /widgets/Both/import',
-		])
 	})
 
 	it('refuses adapters in the manifest at every schemaVersion', () => {
@@ -184,7 +94,7 @@ describe('the Product Kit file and the versioned manifest shape', () => {
 })
 
 describe('persistence on a schemaVersion 5 root', () => {
-	it('reads and writes the manifest, Product Kit file, data, lock, transactions, artifacts and server hold at the v5 paths', async () => {
+	it('reads and writes the manifest, the Access presets file, lock, transactions and server hold at the v5 paths', async () => {
 		const root = await makeRoot()
 		const seen: string[] = []
 		const persistence = new FileNativePersistence({
@@ -199,40 +109,26 @@ describe('persistence on a schemaVersion 5 root', () => {
 		await persistence.workspace.create(currentManifest() as never)
 		expect(JSON.parse(await readFile(join(root, 'workspace.json'), 'utf8'))).toEqual(currentManifest())
 		expect(await exists(join(root, '.uiux'))).toBe(false)
-		// Until product-kit.json exists the root cannot be written (Clause 01a11bb1-8d67); creating that file is the one exception.
-		const withoutKit = (await persistence.workspace.readInspected()).inspection
-		expect(withoutKit).toMatchObject({ state: 'unsupported', version: CURRENT_WORKSPACE_SCHEMA_VERSION })
-		expect(withoutKit.diagnostics).toContainEqual(expect.objectContaining({ code: 'workspace.schema_unsupported', path: '/product-kit.json' }))
-		await expect(persistence.views.create(VIEW_ID, view() as never)).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
-
-		const created = await persistence.productKit.create(KIT)
 		expect((await persistence.workspace.readInspected()).inspection).toMatchObject({ state: 'current', version: CURRENT_WORKSPACE_SCHEMA_VERSION })
-		expect(await readFile(join(root, 'product-kit.json'))).toEqual(canonicalJsonBytes(KIT))
-		expect(await persistence.productKit.read()).toEqual({ resource: KIT, revision: created })
-		expect(await persistence.productKit.readRevision()).toBe(created)
-		expect((await persistence.productKit.readInspected())?.diagnostics).toEqual([])
-		const changed = { ...KIT, styles: [] }
-		expect(await persistence.productKit.compareAndSwap({ key: 'product-kit', expectedRevision: 'r_stale' as never, resource: changed })).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: created } })
-		const swapped = await persistence.productKit.compareAndSwap({ key: 'product-kit', expectedRevision: created, resource: changed })
-		expect(swapped.ok).toBe(true)
-		await expect(persistence.productKit.create(KIT)).rejects.toMatchObject({ code: 'persistence.resource_exists' })
 
-		await persistence.views.create(VIEW_ID, view() as never)
-		expect(await exists(join(root, viewRelativePath(VIEW_ID)))).toBe(true)
+		const created = await persistence.accessPresets.create(builtInAccessPresetsFile())
+		expect(await readFile(join(root, 'access-presets.json'))).toEqual(canonicalJsonBytes(builtInAccessPresetsFile()))
+		expect(await persistence.accessPresets.readRevision()).toBe(created)
+		const changed = { presets: builtInAccessPresetsFile().presets.slice(0, 1) }
+		expect(await persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: 'r_stale' as never, resource: changed })).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: created } })
+		expect((await persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: created, resource: changed })).ok).toBe(true)
+		await expect(persistence.accessPresets.create(builtInAccessPresetsFile())).rejects.toMatchObject({ code: 'persistence.resource_exists' })
 
 		await persistence.withLock(async () => {
 			expect((await lstat(join(root, '.persistence.lock'))).isFile()).toBe(true)
 		})
 		expect(await exists(join(root, '.persistence.lock'))).toBe(false)
 
-		await persistence.withLock(() => persistence.applyFileTransaction([{ path: `flows/${CHECKPOINT_ID}.flow.json`, bytes: new TextEncoder().encode('{}') }], 'asset'))
+		await persistence.withLock(() => persistence.applyFileTransaction([{ path: 'access-presets.json', bytes: canonicalJsonBytes(builtInAccessPresetsFile()) }], 'test'))
 		expect(seen).toHaveLength(1)
 		expect(await readdir(join(root, '.transactions'))).toEqual([])
-
-		const stored = await persistence.artifacts.put(new TextEncoder().encode('v5 artifact'))
-		const hex = stored.identity.slice('sha256:'.length)
-		expect(await exists(join(root, 'artifacts', 'sha256', hex.slice(0, 2), hex))).toBe(true)
-		expect(await persistence.artifacts.listIdentities()).toEqual([stored.identity])
+		// A transaction touches only canonical paths.
+		await expect(persistence.withLock(() => persistence.applyFileTransaction([{ path: 'notes.txt', bytes: new TextEncoder().encode('x') }], 'test'))).rejects.toMatchObject({ code: 'persistence.path_rejected' })
 
 		const hold = await acquireServerHold(root, { layout: persistence.layout })
 		expect(hold).toBeDefined()
@@ -248,59 +144,27 @@ describe('persistence on a schemaVersion 5 root', () => {
 		expect(await readdir(root)).toEqual([])
 	})
 
-	it('scans the Product Kit file with the versioned and canonical files, and never kit/, reviews/ or artifacts/', async () => {
-		const { root, persistence } = await currentWorkspace(KIT)
-		await persistence.views.create(VIEW_ID, view() as never)
-		await mkdir(join(root, 'kit', 'src'), { recursive: true })
-		await writeFile(join(root, 'kit', 'package.json'), '{"name":"kit"}\n')
-		await writeFile(join(root, 'kit', 'src', 'button.vue'), '<template />\n')
-		await mkdir(join(root, 'kit', 'views'), { recursive: true })
-		await writeFile(join(root, 'kit', 'views', `${VIEW_ID}.view.json`), '{}\n')
-		await persistence.artifacts.put(new TextEncoder().encode('blob'))
+	it('scans the manifest and the Access presets file as the versioned and canonical files, and nothing else', async () => {
+		const { root, persistence } = await currentWorkspace()
+		await writeFile(join(root, 'product-kit.json'), '{}\n')
+		await mkdir(join(root, 'views'), { recursive: true })
+		await writeFile(join(root, 'views', 'x.view.json'), '{}\n')
 
 		const versioned = await persistence.withReadLock(() => persistence.scanVersionedSnapshotUnlocked())
-		expect([...versioned.keys()]).toEqual(['access-presets.json', 'product-kit.json', viewRelativePath(VIEW_ID), 'workspace.json'])
+		expect([...versioned.keys()]).toEqual(['access-presets.json', 'workspace.json'])
 		const canonical = await persistence.withReadLock(() => persistence.scanCanonicalSnapshotUnlocked())
-		expect([...canonical.keys()].sort()).toEqual(['access-presets.json', 'product-kit.json', viewRelativePath(VIEW_ID), 'workspace.json'])
-
-		const resources = resourcesFromSnapshot(versioned, persistence.layout)
-		expect(resources.map(resource => [resource.kind, resource.key, [...resource.files.keys()]])).toEqual([
-			['access-presets', 'access-presets', ['access-presets.json']],
-			['product-kit', 'product-kit', ['product-kit.json']],
-			['view', VIEW_ID, [viewRelativePath(VIEW_ID)]],
-			['workspace', 'workspace', ['workspace.json']],
-		])
-		expect(resources[0]!.revision).toBe(await persistence.accessPresets.readRevision())
-		expect(resources[1]!.revision).toBe(await persistence.productKit.readRevision())
-	})
-
-	it('never creates, changes or deletes anything in kit/ (Rule 01a11bb1-9585)', async () => {
-		const { root, persistence } = await currentWorkspace()
-		await mkdir(join(root, 'kit', 'src'), { recursive: true })
-		await writeFile(join(root, 'kit', 'src', 'button.vue'), 'original\n')
-		const bytes = new TextEncoder().encode('changed\n')
-		const refused = { code: 'persistence.path_rejected' }
-		await persistence.withLock(async () => {
-			await expect(persistence.atomicWriteUnlocked('kit/src/button.vue', bytes)).rejects.toMatchObject(refused)
-			await expect(persistence.atomicCreateUnlocked('kit/src/new.vue', bytes)).rejects.toMatchObject(refused)
-			await expect(persistence.atomicCreateImmutableUnlocked('kit/blob', bytes)).rejects.toMatchObject(refused)
-			await expect(persistence.removeUnlocked('kit/src/button.vue')).rejects.toMatchObject(refused)
-			// A differently cased spelling cannot reach it on a case-insensitive volume either.
-			await expect(persistence.atomicWriteUnlocked('KIT/src/button.vue', bytes)).rejects.toMatchObject(refused)
-			await expect(persistence.applyFileTransaction([{ path: 'kit/src/button.vue', bytes }], 'asset')).rejects.toMatchObject(refused)
-			await expect(persistence.applyFileTransaction([{ path: `kit/views/${VIEW_ID}.view.json`, bytes }], 'asset')).rejects.toMatchObject(refused)
-		})
-		expect(await readFile(join(root, 'kit', 'src', 'button.vue'), 'utf8')).toBe('original\n')
-		expect(await readdir(join(root, 'kit', 'src'))).toEqual(['button.vue'])
+		expect([...canonical.keys()].sort()).toEqual(['access-presets.json', 'workspace.json'])
 	})
 
 	it('is unsupported at schemaVersion 5, so nothing is written there', async () => {
-		const { persistence } = await v5Workspace()
+		const root = await makeRoot()
+		await writeManifest(root, canonicalJsonBytes(v5Manifest()), V5_LAYOUT)
+		await writeFile(join(root, 'access-presets.json'), canonicalJsonBytes(builtInAccessPresetsFile()))
+		const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
 		const inspection = (await persistence.workspace.readInspected()).inspection
 		expect(inspection).toMatchObject({ state: 'unsupported', version: 5 })
 		expect(inspection.diagnostics).toContainEqual(expect.objectContaining({ code: 'workspace.schema_unsupported', message: expect.stringMatching(/schemaVersion 5 .*uiux init/u) }))
-		await expect(persistence.views.create(VIEW_ID, view() as never)).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
-		await expect(persistence.productKit.compareAndSwap({ key: 'product-kit', expectedRevision: (await persistence.productKit.readRevision())!, resource: KIT })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: (await persistence.accessPresets.readRevision())!, resource: builtInAccessPresetsFile() })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 	})
 
 	it('refuses an old build\'s .uiux/ opened as a root, naming its schemaVersion', async () => {
@@ -311,6 +175,6 @@ describe('persistence on a schemaVersion 5 root', () => {
 		const inspected = (await metadataDir.workspace.readInspected()).inspection
 		expect(inspected).toMatchObject({ state: 'unsupported', version: 4 })
 		expect(inspected.diagnostics).toContainEqual(expect.objectContaining({ code: 'workspace.schema_unsupported', message: expect.stringMatching(/schemaVersion 4 .*uiux init/u) }))
-		await expect(metadataDir.views.create(VIEW_ID, view() as never)).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(metadataDir.accessPresets.create(builtInAccessPresetsFile())).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 	})
 })

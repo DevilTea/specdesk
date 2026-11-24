@@ -269,7 +269,7 @@ The palette is restrained: graphite neutrals carry everything, Iris violet marks
 <!-- generated:tokens -->
 ### Semantic tokens (generated)
 
-Generated from `.uiux/kit/src/tokens/tokens.css` by `pnpm design:tokens`; change the CSS and regenerate, never edit this block. `--kit-*` are the tokens Kit components read. A palette reference shows its step and sRGB hex; `color-mix` tints and shadows are shown as written.
+Generated from the Kit token source by `pnpm design:tokens`, which was removed with the Kit pipeline at the start of phase 0 (D188); the tokens now live in `app/components/kit/tokens/tokens.css`. `--kit-*` are the tokens Kit components read. A palette reference shows its step and sRGB hex; `color-mix` tints and shadows are shown as written.
 
 | Token | Light | Dark |
 |---|---|---|

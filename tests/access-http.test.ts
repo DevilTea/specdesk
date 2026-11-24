@@ -9,11 +9,8 @@ import { createApp, createRouter, toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import mcpRoute from '../server/routes/mcp'
-import createViewRoute from '../server/api/views.post'
-import updateViewSpecRoute from '../server/api/views/[id]/spec.put'
 import readResourceRoute from '../server/api/resources/[kind]/[key].get'
-import createReviewRoute from '../server/api/reviews.post'
-import resolveReviewRoute from '../server/api/reviews/[id]/resolve.post'
+import accessPresetsPutRoute from '../server/api/access-presets/index.put'
 import healthRoute from '../server/api/health.get'
 import loginRoute from '../server/api/session/login.post'
 import sessionGetRoute from '../server/api/session.get'
@@ -44,7 +41,8 @@ import { BUILT_IN_ACCESS_PRESETS, PERMISSION_KEYS } from '../src/application/acc
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
-const spec = { intent: 'x', entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [] }
+// View 和 Review 的路由隨後續階段的程式碼移出版控（D188）；寫入路由改用 PUT /api/access-presets。
+const presetsBody = { expectedRevision: null, presets: [] }
 
 let root: string
 let server: Server
@@ -78,11 +76,8 @@ function buildApp(network?: () => NetworkConfig) {
 	const router = createRouter()
 	router.use('/mcp', mcpRoute)
 	router.get('/api/health', healthRoute)
-	router.post('/api/views', createViewRoute)
-	router.put('/api/views/:id/spec', updateViewSpecRoute)
 	router.get('/api/resources/:kind/:key', readResourceRoute)
-	router.post('/api/reviews', createReviewRoute)
-	router.post('/api/reviews/:id/resolve', resolveReviewRoute)
+	router.put('/api/access-presets', accessPresetsPutRoute)
 	router.post('/api/session/login', loginRoute)
 	router.get('/api/session', sessionGetRoute)
 	router.delete('/api/session', sessionDeleteRoute)
@@ -260,10 +255,10 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 	})
 
 	it('checks Origin against the matched origin, scheme included, and records the origin of rejected /mcp attempts', async () => {
-		const mismatched = await send('uiux.corp.example', 'POST', '/api/views', { ...bearer(agentToken), origin: 'http://uiux.corp.example' }, { name: 'x', spec })
+		const mismatched = await send('uiux.corp.example', 'PUT', '/api/access-presets', { ...bearer(agentToken), origin: 'http://uiux.corp.example' }, presetsBody)
 		expect(mismatched.status).toBe(403)
 		expect(mismatched.json()).toMatchObject({ code: 'request.origin_rejected' })
-		expect((await send('uiux-lan.test:8080', 'POST', '/api/views', { ...bearer(agentToken), origin: PROXIED }, { name: 'x', spec })).status).toBe(403)
+		expect((await send('uiux-lan.test:8080', 'PUT', '/api/access-presets', { ...bearer(agentToken), origin: PROXIED }, presetsBody)).json()).toMatchObject({ code: 'request.origin_rejected' })
 		const mcpHeaders = { accept: 'application/json, text/event-stream', 'user-agent': 'lan-agent/1.0' }
 		const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }
 		expect((await send('uiux-lan.test:8080', 'POST', '/mcp', mcpHeaders, initialize)).status).toBe(401)
@@ -320,8 +315,8 @@ describe('authentication on every surface', () => {
 		try {
 			await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), { requestInit: { headers: bearer(agentToken) } }))
 			expect(client.getInstructions()).toMatch(/^Authenticated as claude \(agent, Editor\)\. Your effective permission keys: workspace\.read, product-kit\.source\.read, /u)
-			const created = await client.callTool({ name: 'create_view', arguments: { id: VIEW_ID, name: 'Leased', spec } })
-			expect(created.isError).not.toBe(true)
+			const acquired = await client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }] } })
+			expect(acquired.isError).not.toBe(true)
 		}
 		finally { await client.close() }
 
@@ -331,27 +326,17 @@ describe('authentication on every surface', () => {
 		expect(attempts.recent.some(item => item.userAgent === 'unconfigured-agent/1.0' && item.code === 'auth.required')).toBe(true)
 	})
 
-	it('maps the agent lease to 423 for a human write and lets the Owner force-release it over HTTP', async () => {
-		const read = await (await fetch(`${origin}/api/resources/view/${VIEW_ID}`, { headers: { cookie: ownerCookie } })).json() as { revision: string }
+	it('lists the agent lease and lets only the Owner force-release it over HTTP', async () => {
 		const locks = await (await fetch(`${origin}/api/locks`, { headers: { cookie: ownerCookie } })).json() as { locks: { kind: string; key: string; holder: { nickname: string } }[] }
 		expect(locks.locks).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude', kind: 'agent' } }])
-		const put = (headers: Record<string, string>) => fetch(`${origin}/api/views/${VIEW_ID}/spec`, { method: 'PUT', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ expectedRevision: read.revision, spec: { ...spec, intent: 'human' } }) })
-		const locked = await put({ cookie: ownerCookie })
-		expect(locked.status).toBe(423)
-		expect(await locked.json()).toMatchObject({ status: 'locked', code: 'resource.locked', lock: { holder: { nickname: 'claude' } } })
 		// Force-release needs a human Owner on a cookie session: the agent's bearer token is refused.
 		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(agentToken) })).status).toBe(403)
 		const released = await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: { cookie: ownerCookie } })
 		expect(released.status).toBe(200)
-		expect((await put({ cookie: ownerCookie })).status).toBe(200)
+		expect(((await (await fetch(`${origin}/api/locks`, { headers: { cookie: ownerCookie } })).json()) as { locks: unknown[] }).locks).toEqual([])
 	})
 
-	it('refuses bearer tokens on resolve and on Owner administration', async () => {
-		const review = await (await fetch(`${origin}/api/reviews`, json({ anchor: { viewId: VIEW_ID, widgetId: 'root' } }, bearer(agentToken)))).json() as { key: string; revision: string }
-		const resolve = await fetch(`${origin}/api/reviews/${review.key}/resolve`, json({ expectedRevision: review.revision, resolution: 'answered' }, bearer(agentToken)))
-		expect(await resolve.json()).toMatchObject({ code: 'review.resolve_requires_workbench' })
-		const viaCookie = await fetch(`${origin}/api/reviews/${review.key}/resolve`, json({ expectedRevision: review.revision, resolution: 'answered' }, { cookie: ownerCookie }))
-		expect(viaCookie.status).toBe(200)
+	it('refuses bearer tokens on Owner administration', async () => {
 		const admin = await fetch(`${origin}/api/access/members`, { headers: bearer(agentToken) })
 		expect(admin.status).toBe(403)
 		expect(await admin.json()).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['members.manage'] })
@@ -636,7 +621,7 @@ describe('system principals', () => {
 		const access = await getSelectedWorkspaceServerRuntime().access()
 		const cookie = `${access.cookieName}=${access.captureCredential}`
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(200)
-		const write = await fetch(`${origin}/api/views`, json({ name: 'x', spec }, { cookie }))
+		const write = await fetch(`${origin}/api/access-presets`, { ...json(presetsBody, { cookie }), method: 'PUT' })
 		expect(write.status).toBe(403)
 		const mcp = await fetch(`${origin}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...bearer(access.captureCredential) }, body: '{}' })
 		expect(mcp.status).toBe(401)

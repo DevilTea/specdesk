@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -24,41 +24,28 @@ import {
 	type AccessOperation,
 	type ScopeDenied,
 } from '../src/application/access/policy'
-import { MEMBER_KINDS, principalActor, type MemberPrincipal, type Principal, type SystemPrincipal } from '../src/application/access/principal'
-import { resolutionRefusal } from '../src/application/access/scoped-session'
+import { MEMBER_KINDS, type MemberPrincipal, type Principal, type SystemPrincipal } from '../src/application/access/principal'
 import { uiuxMcpInstructions } from '../src/mcp/server'
-import type { ViewSpecContent } from '../src/application/services/view-authoring'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
 import { FileNativePersistence } from '../src/persistence'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
-import { appendReviewMessageForHttp, createViewForHttp, resolveReviewThreadForHttp, submitReadyForReviewForHttp, updateViewSpecForHttp } from '../src/server/authoring-http'
 import { connectMcp, presetKeys, scoped, testMember } from './support/access'
-import { putEvidenceRecord } from './support/evidence-record'
 import { createCurrentWorkspace } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
-const NEW_VIEW_ID = '22222222-2222-4222-8222-222222222222'
-const REVIEW_ID = '44444444-4444-4444-8444-444444444444'
 const roots: string[] = []
 afterEach(async () => {
 	await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
-function spec(intent: string): ViewSpecContent {
-	return { intent, entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [] }
-}
-
-/** A Workspace with one View and one Review thread. */
+/** A current-schema Workspace. View 和 Review thread 隨後續階段的程式碼移出版控（D188）。 */
 async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'uiux-access-policy-'))
 	roots.push(root)
 	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
 	const app = createWorkspaceApplicationSession(persistence)
-	const view = await app.createView({ id: VIEW_ID, name: 'Checkout', spec: spec('Pay') })
-	const review = await app.createReviewThread({ id: REVIEW_ID, anchor: { viewId: VIEW_ID, widgetId: 'root' } })
-	if (view.status !== 'created' || review.status !== 'created') throw new Error('fixture')
-	return { root, persistence, app, viewRevision: view.revision, reviewRevision: review.revision }
+	return { root, persistence, app }
 }
 
 const CAPTURE: SystemPrincipal = { type: 'system', id: 'system:capture', credential: 'system' }
@@ -225,21 +212,7 @@ describe('parity: role-derived keys decide as the role matrix did', () => {
 		expect(changed.sort()).toEqual([...INTENDED_CHANGES].sort())
 	})
 
-	it('keeps the HTTP resolve refusals: scope_denied without the key, resolve_requires_workbench for a bearer Token, resolve_requires_human for an Agent session', () => {
-		const legacy = (principal: Principal): string | undefined => {
-			if (principal.type === 'system') return 'auth.scope_denied'
-			const effective = legacyRole(principal)
-			if (ACCESS_ROLES.indexOf(effective) < ACCESS_ROLES.indexOf('reviewer')) return 'auth.scope_denied'
-			if (principal.credential !== 'session') return 'review.resolve_requires_workbench'
-			if (principal.kind !== 'human') return 'review.resolve_requires_human'
-			return undefined
-		}
-		for (const principal of PRINCIPALS) {
-			const refused = resolutionRefusal(principal, 'http', REVIEW_ID, 'verified')
-			expect(refused?.code, describePrincipal(principal)).toBe(legacy(principal))
-			if (refused?.code === 'auth.scope_denied') expect(refused).toMatchObject({ requiredKeys: ['reviews.resolve'] })
-		}
-	})
+
 })
 
 /**
@@ -416,62 +389,14 @@ describe('authorization by permission keys', () => {
 })
 
 describe('authorization in the shared application layer', () => {
-	it('refuses every write without its key before touching the Workspace', async () => {
+	it('refuses a lease or a write without its key, and reads with workspace.read', async () => {
 		const ctx = await fixture()
 		const viewer = scoped(ctx.app, testMember({ nickname: 'vera', preset: 'viewer' }))
-		const reviewer = scoped(ctx.app, testMember({ nickname: 'rui', preset: 'reviewer' }))
-		const before = await readdir(join(ctx.root, 'views'))
-
-		const create = await createViewForHttp(reviewer, { id: NEW_VIEW_ID, name: 'Nope', spec: spec('x') })
-		expect(create.status).toBe(403)
-		expect(create.body).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['views.write'] })
-		const append = await appendReviewMessageForHttp(viewer, REVIEW_ID, { expectedRevision: ctx.reviewRevision, body: 'hi' })
-		expect(append.status).toBe(403)
-		expect(append.body).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['reviews.write'] })
-		expect(await viewer.captureFormalEvidence({ contexts: [] })).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['evidence.capture'] })
-		expect(await reviewer.exportHandoff({ roots: [{ type: 'workspace' }] })).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['handoff.export'] })
+		expect(await viewer.updateAccessPresets({ expectedRevision: null, presets: [] })).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
 		expect(viewer.acquireLeases({ resources: [{ kind: 'view', key: VIEW_ID }] })).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['views.write'] })
 		expect(scoped(ctx.app, testMember({ preset: 'editor' })).forceReleaseLease({ kind: 'view', key: VIEW_ID })).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['locks.force-release'] })
 		// Reads need only `workspace.read`, which every role holds.
-		expect((await viewer.readPointResource('view', VIEW_ID))?.kind).toBe('view')
-		expect(await readdir(join(ctx.root, 'views'))).toEqual(before)
-	})
-
-	it('keeps every tool listed whatever the keys and refuses one the keys do not allow, naming the missing key (Scenario 01a118a1-cecf)', async () => {
-		const ctx = await fixture()
-		const before = await readdir(join(ctx.root, 'views'))
-		const full = await connectMcp(ctx.app, testMember({ nickname: 'full', kind: 'agent', preset: 'editor', credential: 'token' }))
-		const everyTool = await (async () => {
-			try { return (await full.client.listTools()).tools.map(tool => tool.name) }
-			finally { await full.close() }
-		})()
-		const mcp = await connectMcp(ctx.app, testMember({ nickname: 'watcher', kind: 'agent', credential: 'token', keys: ['workspace.read'] }))
-		try {
-			const names = (await mcp.client.listTools()).tools.map(tool => tool.name)
-			expect(names).toEqual(everyTool)
-			expect(names).toEqual(expect.arrayContaining(['create_view', 'acquire_lock', 'resolve_review_thread']))
-			const denied = await mcp.client.callTool({ name: 'create_view', arguments: { id: NEW_VIEW_ID, name: 'Nope', spec: spec('x') } })
-			expect(denied.isError).toBe(true)
-			expect(denied.structuredContent).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['views.write'] })
-			const reply = await mcp.client.callTool({ name: 'append_review_message', arguments: { reviewId: REVIEW_ID, expectedRevision: ctx.reviewRevision, body: 'x' } })
-			expect(reply.structuredContent).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['reviews.write'] })
-			const listed = await mcp.client.callTool({ name: 'list_resources', arguments: { kinds: ['view'], limit: 5 } })
-			expect(listed.isError).not.toBe(true)
-		}
-		finally { await mcp.close() }
-		expect(await readdir(join(ctx.root, 'views'))).toEqual(before)
-	})
-
-	it('lets a translator update a Locale but refuses a View Spec, naming views.write (Scenario 01a11c09-d5ab)', async () => {
-		const ctx = await fixture()
-		const locale = await ctx.app.createLocale({ locale: 'en-US', messages: { title: 'Pay' } })
-		if (locale.status !== 'created') throw new Error('locale')
-		const translator = scoped(ctx.app, testMember({ nickname: 'tran', kind: 'human', credential: 'session', keys: ['workspace.read', 'reviews.write', 'locales.write'] }))
-		expect(await translator.updateLocale({ locale: 'en-US', expectedRevision: locale.revision, messages: { title: 'Bezahlen' } })).toMatchObject({ status: 'updated' })
-		const view = await updateViewSpecForHttp(translator, VIEW_ID, { expectedRevision: ctx.viewRevision, spec: spec('Changed') })
-		expect(view.status).toBe(403)
-		expect(view.body).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['views.write'] })
-		expect((await ctx.app.readPointResource('view', VIEW_ID))?.revision).toBe(ctx.viewRevision)
+		expect((await viewer.readPointResource('workspace', 'workspace'))?.kind).toBe('workspace')
 	})
 
 	it('tells the agent its identity, label and effective keys in the per-request instructions (Clause 01a11485-f6ea)', async () => {
@@ -495,86 +420,11 @@ describe('authorization in the shared application layer', () => {
 		expect(uiuxMcpInstructions(translator).startsWith('Authenticated as tina (agent, Custom). Your effective permission keys: workspace.read, reviews.write, locales.write.')).toBe(true)
 		// A human Owner's Token: labeled Owner from the stored keys, but humanOnly keys take effect only on a cookie session.
 		const owner = testMember({ nickname: 'mei', kind: 'human', preset: 'owner', credential: 'token' })
-		const listed = /Your effective permission keys: (.+?)\. Actors/u.exec(uiuxMcpInstructions(owner))![1]!.split(', ')
+		const listed = /Your effective permission keys: (.+?)\. Tools/u.exec(uiuxMcpInstructions(owner))![1]!.split(', ')
 		expect(uiuxMcpInstructions(owner).startsWith('Authenticated as mei (human, Owner).')).toBe(true)
 		expect(listed).toEqual(PERMISSION_KEYS.filter(key => !HUMAN_ONLY_PERMISSION_KEYS.includes(key)))
 		const none = testMember({ nickname: 'nobody', kind: 'human', credential: 'token', keys: [] })
 		expect(uiuxMcpInstructions(none).startsWith('Authenticated as nobody (human, Custom). Your effective permission keys: none.')).toBe(true)
-	})
-})
-
-describe('server-side actor and time stamping', () => {
-	it('stamps actor and at from the principal on HTTP, ignoring a supplied actor with auth.actor_ignored and at with auth.time_ignored', async () => {
-		const ctx = await fixture()
-		const mei = testMember({ nickname: 'mei', preset: 'reviewer' })
-		const result = await appendReviewMessageForHttp(scoped(ctx.app, mei), REVIEW_ID, {
-			expectedRevision: ctx.reviewRevision,
-			actor: { type: 'human', id: 'member:spoof', displayName: 'Somebody Else' },
-			at: '2001-01-01T00:00:00Z',
-			body: 'Padding looks off.',
-		})
-		expect(result.status).toBe(200)
-		const warnings = (result.body as { warnings: { code: string }[] }).warnings.map(item => item.code)
-		expect(warnings).toEqual(['auth.actor_ignored', 'auth.time_ignored'])
-		const read = await ctx.app.readPointResource('review', REVIEW_ID)
-		if (read?.kind !== 'review') throw new Error('review')
-		const message = read.resource.messages[0]!
-		expect(message.actor).toEqual({ type: 'human', id: `member:${mei.memberId}`, displayName: 'mei' })
-		expect(message.at).not.toBe('2001-01-01T00:00:00.000Z')
-		expect(Math.abs(Date.parse(message.at) - Date.now())).toBeLessThan(60_000)
-
-		// An omitted actor, or one equal to the stamp, yields no warning.
-		const quiet = await appendReviewMessageForHttp(scoped(ctx.app, mei), REVIEW_ID, { expectedRevision: read.revision, actor: principalActor(mei), body: 'Follow-up.' })
-		expect(quiet.status).toBe(200)
-		expect(quiet.body).not.toHaveProperty('warnings')
-	})
-
-	it('stamps agents on /mcp too, so existing prompts that send actor keep working', async () => {
-		const ctx = await fixture()
-		const claude = testMember({ nickname: 'claude', kind: 'agent', preset: 'editor', credential: 'token' })
-		const mcp = await connectMcp(ctx.app, claude)
-		try {
-			const result = await mcp.client.callTool({ name: 'append_review_message', arguments: { reviewId: REVIEW_ID, expectedRevision: ctx.reviewRevision, actor: { type: 'agent', id: 'agent:claude' }, body: 'On it.' } })
-			expect(result.isError).not.toBe(true)
-			expect((result.structuredContent as { warnings: { code: string }[] }).warnings.map(item => item.code)).toEqual(['auth.actor_ignored'])
-			const read = await ctx.app.readPointResource('review', REVIEW_ID)
-			expect(read?.kind === 'review' ? read.resource.messages[0]?.actor : undefined).toEqual({ type: 'agent', id: `member:${claude.memberId}`, displayName: 'claude' })
-		}
-		finally { await mcp.close() }
-	})
-})
-
-describe('resolve requires reviews.resolve on a human member\'s Workbench cookie session', () => {
-	it('refuses bearer tokens with review.resolve_requires_workbench and agent sessions with review.resolve_requires_human', async () => {
-		const ctx = await fixture()
-		const evidence = { identity: await putEvidenceRecord(ctx.persistence, 'screenshot') }
-		const ready = await submitReadyForReviewForHttp(scoped(ctx.app, testMember({ kind: 'agent', preset: 'editor', credential: 'token' })), REVIEW_ID, {
-			expectedRevision: ctx.reviewRevision,
-			changeDomains: ['ir'],
-			resources: [{ identity: { type: 'view', id: VIEW_ID }, revision: ctx.viewRevision }],
-			evidenceRefs: [{ kind: 'screenshot', evidence: evidence.identity }],
-		})
-		expect(ready.status).toBe(200)
-		const revision = (ready.body as { revision: string }).revision
-		const attempt = (principal: MemberPrincipal) => resolveReviewThreadForHttp(scoped(ctx.app, principal), REVIEW_ID, { expectedRevision: revision, actor: { type: 'human' } })
-
-		expect((await attempt(testMember({ kind: 'human', preset: 'owner', credential: 'token' }))).body).toMatchObject({ status: 'blocked', code: 'review.resolve_requires_workbench' })
-		expect((await attempt(testMember({ kind: 'agent', preset: 'editor', credential: 'token' }))).body).toMatchObject({ code: 'review.resolve_requires_workbench' })
-		expect((await attempt(testMember({ kind: 'agent', preset: 'editor', credential: 'session' }))).body).toMatchObject({ code: 'review.resolve_requires_human' })
-		const viewer = await attempt(testMember({ kind: 'human', preset: 'viewer', credential: 'session' }))
-		expect(viewer.status).toBe(403)
-		expect(viewer.body).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['reviews.resolve'] })
-		// A human session holding every other Review key still needs `reviews.resolve` itself.
-		const noResolve = await attempt(testMember({ kind: 'human', credential: 'session', keys: ['workspace.read', 'reviews.write', 'reviews.submit', 'reviews.promote'] }))
-		expect(noResolve.status).toBe(403)
-		expect(noResolve.body).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['reviews.resolve'] })
-		expect((await ctx.app.readPointResource('review', REVIEW_ID))?.revision).toBe(revision)
-
-		const lead = testMember({ nickname: 'lead', kind: 'human', credential: 'session', keys: ['reviews.write', 'reviews.resolve'] })
-		const resolved = await attempt(lead)
-		expect(resolved.status).toBe(200)
-		const read = await ctx.app.readPointResource('review', REVIEW_ID)
-		expect(read?.kind === 'review' ? read.resource.history.at(-1) : undefined).toMatchObject({ to: 'resolved', resolution: 'verified', actor: principalActor(lead) })
 	})
 })
 
@@ -583,15 +433,10 @@ describe('system principals', () => {
 		const ctx = await fixture()
 		const { createScopedWorkspaceSession } = await import('../src/application/access/scoped-session')
 		const session = createScopedWorkspaceSession(ctx.app, CAPTURE, { transport: 'http', leases: createLeaseManager() })
-		expect((await session.readPointResource('view', VIEW_ID))?.kind).toBe('view')
-		expect((await session.listEvidence()).length).toBe(0)
-		expect(await session.updateViewSpec({ key: VIEW_ID, expectedRevision: ctx.viewRevision, spec: spec('x') })).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['views.write'] })
-		expect(await session.appendReviewMessage({ reviewId: REVIEW_ID, expectedRevision: ctx.reviewRevision, body: 'x' })).toMatchObject({ code: 'auth.scope_denied' })
-		expect(await session.resolveReviewThread({ reviewId: REVIEW_ID, expectedRevision: ctx.reviewRevision, resolution: 'answered' })).toMatchObject({ code: 'auth.scope_denied' })
-		expect(await session.assessHandoffReadiness({ roots: [{ type: 'workspace' }] })).toMatchObject({ code: 'auth.scope_denied' })
+		expect((await session.readPointResource('workspace', 'workspace'))?.kind).toBe('workspace')
+		expect(await session.updateAccessPresets({ expectedRevision: null, presets: [] })).toMatchObject({ status: 'blocked', code: 'auth.scope_denied' })
 		expect(session.acquireLeases({ resources: [{ kind: 'view', key: VIEW_ID }] })).toMatchObject({ code: 'auth.scope_denied' })
 		expect(await session.releaseLeases({})).toMatchObject({ code: 'auth.scope_denied' })
 		expect(session.listLeases).toThrow()
-		expect((await updateViewSpecForHttp(session, VIEW_ID, { expectedRevision: ctx.viewRevision, spec: spec('x') })).status).toBe(403)
 	})
 })

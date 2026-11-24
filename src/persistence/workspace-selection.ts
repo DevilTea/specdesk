@@ -15,14 +15,12 @@ const WORKSPACE_DIRECTORY = WORKSPACE_DATA_DIRECTORY.workspaceMeta
  * - `relocated_parent`: the parent of a Workspace root in its `.uiux/` child (the `.uiux/` child is
  *   the root, and `selectWorkspace` selects it);
  * - `foreign_manifest`: a `workspace.json` that is not a Workspace manifest;
- * - `missing_product_kit`: a root without `product-kit.json`;
  * - `unsupported_schema`: a manifest, its own or its `.uiux/` child's, whose `schemaVersion` is not
  *   the current one, older or newer.
  */
 export type WorkspaceSelectionRefusalReason =
 	| 'relocated_parent'
 	| 'foreign_manifest'
-	| 'missing_product_kit'
 	| 'unsupported_schema'
 
 export type WorkspaceSelection =
@@ -59,9 +57,6 @@ export function checkWorkspaceSelection(root: string, policy: Pick<WorkspaceSche
 			return refuse('foreign_manifest', `${manifest} is not a UIUX Workspace manifest, so ${directory} is not a Workspace root.`)
 		if (version !== policy.currentVersion)
 			return refuse('unsupported_schema', schemaRefusal(manifest, version, policy.currentVersion))
-		const productKit = join(directory, V5_LAYOUT.productKitPath)
-		if (!isRegularFile(productKit))
-			return refuse('missing_product_kit', `${directory} has a schemaVersion ${version} manifest but no ${V5_LAYOUT.productKitPath}, which a Workspace requires.`)
 		return { ok: true, layout: V5_LAYOUT }
 	}
 	return { ok: true, layout: V5_LAYOUT }
@@ -252,9 +247,4 @@ function exists(path: string): boolean {
 		if (code === 'ENOENT' || code === 'ENOTDIR') return false
 		throw error
 	}
-}
-
-function isRegularFile(path: string): boolean {
-	try { return lstatSync(path).isFile() }
-	catch { return false }
 }

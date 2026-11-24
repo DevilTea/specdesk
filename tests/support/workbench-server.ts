@@ -21,9 +21,8 @@ export type WorkbenchServer = Readonly<{
 
 const REPOSITORY_ROOT = join(import.meta.dirname, '..', '..')
 /**
- * Frozen snapshot of the dogfood Workspace the browser tests were written against (the
- * pre-Quiet-Canvas Workbench View, its Review threads, evidence and reference adapter). The live
- * `.uiux/` Workspace is authored freely through MCP, so tests must not depend on its contents.
+ * The fixture Workspace the browser tests run against: a current-schema manifest and the Access
+ * presets file. 原本的 dogfood 快照（View、Review thread、證據和參考 Adapter）隨後續階段的程式碼移出版控（D188）。
  */
 export const WORKBENCH_FIXTURE_WORKSPACE = join(REPOSITORY_ROOT, 'tests', 'fixtures', 'workbench-workspace')
 
@@ -41,17 +40,16 @@ async function freePort(): Promise<number> {
 
 /**
  * Starts the built Nitro server (`.output/server/index.mjs`, produced by `pnpm build`)
- * against a private copy of the frozen fixture Workspace. The copy lives under the
- * repository so its adapter resolves the repository's `@deviltea/widget-core`. `prepare`, when
- * given, changes the private copy before the server starts (a kit project for one test, say).
+ * against a private copy of the fixture Workspace. The copy lives under the repository, a Git work
+ * tree, which the server requires. `prepare`, when given, changes the private copy before the
+ * server starts.
  */
 export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void> }> = {}): Promise<WorkbenchServer> {
 	const workspaceRoot = await mkdtemp(join(REPOSITORY_ROOT, '.uiux-browser-test-'))
 	let token: string
 	try {
-		// The frozen fixture is a current-schema Workspace (schemaVersion 7): its root holds
-		// workspace.json, product-kit.json and access-presets.json, and its Adapter is in kit/. The
-		// private copy is served as copied.
+		// The fixture is a current-schema Workspace (schemaVersion 7): its root holds workspace.json and
+		// access-presets.json. The private copy is served as copied.
 		await cp(WORKBENCH_FIXTURE_WORKSPACE, workspaceRoot, { recursive: true })
 		await options.prepare?.(workspaceRoot)
 		token = await provisionToken(workspaceRoot, { nickname: 'tester', kind: 'human', preset: 'owner' })

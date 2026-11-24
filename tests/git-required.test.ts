@@ -191,8 +191,7 @@ describe('other commands never need Git', () => {
 		await writeFile(join(directory, 'note.txt'), 'x')
 		const result = spawnSync(process.execPath, [CLI, 'member', 'list', '--workspace', root], { cwd: directory, encoding: 'utf8', env: { ...process.env, UIUX_HOME: join(await outsideGit(), 'home') }, timeout: 60_000 })
 		expect(result.stderr).not.toContain('workspace.git_required')
-		const gc = spawnSync(process.execPath, [CLI, 'artifacts', 'gc', '--dry-run', '--workspace', root], { cwd: directory, encoding: 'utf8', timeout: 60_000 })
-		expect(gc.status, gc.stderr).toBe(0)
+		expect(result.status, result.stderr).toBe(0)
 	}, 120_000)
 
 	it('discovers the .uiux/ of the current directory without --workspace, outside a work tree, for a command that starts nothing', async () => {
@@ -203,8 +202,5 @@ describe('other commands never need Git', () => {
 		expect(listed.stderr).not.toContain('workspace.git_required')
 		expect(listed.status, listed.stderr).toBe(0)
 		expect(listed.stdout).toContain('No roster yet')
-		const gc = spawnSync(process.execPath, [CLI, 'artifacts', 'gc', '--dry-run'], { cwd: directory, encoding: 'utf8', env: { ...process.env, UIUX_HOME: home }, timeout: 60_000 })
-		expect(gc.stderr).not.toContain('workspace.git_required')
-		expect(gc.status, gc.stderr).toBe(0)
 	}, 120_000)
 })

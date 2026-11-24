@@ -6,31 +6,16 @@ import { basename, dirname, resolve } from 'node:path'
 
 import type { ResourceRevision, RevisionedResourceRead, RevisionConflict } from '../application/dto/revisions'
 import type { MutableResourceRepository } from '../application/ports/resources'
-import { validateAssetContentFiles, validateAssetContentMetadata, validateAssetMetadata, type AuthoredAsset, type AuthoredAssetResource } from '../domain/assets/schema'
-import { validateFlowResource, type FlowResource } from '../domain/flows/schema'
-import { validateI18nResource, type I18nResource } from '../domain/i18n/schema'
 import { ACCESS_PRESETS_RESOURCE_KIND, validateAccessPresetsFile, type AccessPresetsFile } from '../domain/access-presets/schema'
-import { PRODUCT_KIT_RESOURCE_KEY, PRODUCT_KIT_RESOURCE_KIND, validateProductKit, type ProductKit } from '../domain/product-kit/schema'
-import { isCanonicalLocaleFilename, isFullUuid, isJsonValue, isRecord, type Diagnostic } from '../domain/validation'
-import { validateReviewThread, type ReviewThread } from '../domain/reviews/schema'
-import { validateViewResource, type ViewResource } from '../domain/views/schema'
+import { isFullUuid, isJsonValue, isRecord, type Diagnostic } from '../domain/validation'
 import { validateWorkspaceManifest, type WorkspaceManifest } from '../domain/workspace/schema'
 import { currentBootId, isFromEarlierBoot, recordedOnAnotherHost } from './boot-staleness'
 import { PersistenceError } from './errors'
 import { readJudgedLock, removeJudgedLock, sweepLockLeftoversOccasionally, type JudgedLock } from './stale-lock'
 import {
-	assetMetadataRelativePath,
-	assetDirectoryRelativePath,
-	flowRelativePath,
-	localeRelativePath,
-	reviewRelativePath,
 	resolveWorkspacePath,
-	viewRelativePath,
-	isSafeAssetContentFilename,
-	isInCodeDirectory,
 	classifyCanonicalResourcePath,
 	V5_LAYOUT,
-	type VersionedResourceIdentity,
 	type WorkspaceLayout,
 } from './paths'
 import {
@@ -47,13 +32,14 @@ export type PersistenceFaultPoint =
 	| 'file.after_rename'
 	| 'file.before_remove'
 	| 'file.after_remove'
-	| 'artifact.before_publish'
-	| 'artifact.after_publish'
 	| 'transaction.before_apply'
 	| 'transaction.after_apply'
-	| 'asset.before_apply'
 
-export type TransactionOperation = 'asset' | 'decision-promotion'
+/**
+ * 多檔交易的名稱，只用在錯誤訊息和 fault hook。原本的 `asset`、`decision-promotion` 交易隨 Asset 和
+ * Review 領域移出版控（D188），交易日誌的機制保留給之後的儲存引擎。
+ */
+export type TransactionOperation = string
 
 export type PersistenceFaultHook = (point: PersistenceFaultPoint, details: Readonly<{ path?: string; index?: number; operation?: TransactionOperation }>) => void | Promise<void>
 
@@ -95,48 +81,6 @@ export type WorkspaceReadInspection = Readonly<{
 	diagnostics: readonly Diagnostic[]
 }>
 
-export type AuthoredAssetInspection = Readonly<{
-	resource: AuthoredAssetResource
-	revision: ResourceRevision
-	actualContentFilenames: readonly string[]
-	diagnostics: readonly Diagnostic[]
-}>
-
-export type ArtifactWriteResult = Readonly<{ identity: `sha256:${string}`; created: boolean }>
-
-export type AtomicReviewViewPromotionCasInput = Readonly<{
-	reviewId: string
-	expectedReviewRevision: ResourceRevision
-	reviewResource: ReviewThread
-	viewId: string
-	expectedViewRevision: ResourceRevision
-	viewResource: ViewResource
-}>
-
-export type AtomicReviewViewConflictDetail = Readonly<{
-	resource: 'review' | 'view'
-	key: string
-	expectedRevision: ResourceRevision
-	currentRevision: ResourceRevision
-}>
-
-export type AtomicReviewViewPromotionConflict = Readonly<{
-	code: 'revision_conflict'
-	resource: 'review' | 'view' | 'both'
-	conflicts: readonly AtomicReviewViewConflictDetail[]
-}>
-
-export type AtomicReviewViewPromotionResult =
-	| Readonly<{
-			ok: true
-			reviewRevision: ResourceRevision
-			viewRevision: ResourceRevision
-	  }>
-	| Readonly<{
-			ok: false
-			conflict: AtomicReviewViewPromotionConflict
-	  }>
-
 type FileChange = Readonly<{ path: string; bytes?: Uint8Array }>
 
 /** Reads available to a delete guard while the exclusive persistence lock is held. */
@@ -171,7 +115,7 @@ const MAX_LOCK_WAIT_MS = 15_000
  * now and then and another UIUX process waiting on it gets a turn.
  */
 const MAX_SHARED_BATCH_MS = 1_000
-/** The deepest versioned file is `assets/<uuid>/<file>`: three path segments. */
+/** 版本化目錄掃描的最大深度（以路徑段數計）。 */
 const VERSIONED_SCAN_MAX_SEGMENTS = 3
 
 /** File-native persistence implementation. The schema policy is deliberately injected. */
@@ -181,16 +125,8 @@ export class FileNativePersistence {
 	readonly layout: WorkspaceLayout
 	readonly schemaPolicy: WorkspaceSchemaPolicy
 	readonly workspace: WorkspaceFileRepository
-	/** The Product Kit file. */
-	readonly productKit: ProductKitFileRepository
 	/** The Access presets file. */
 	readonly accessPresets: AccessPresetsFileRepository
-	readonly views: JsonResourceRepository<string, ViewResource>
-	readonly flows: JsonResourceRepository<string, FlowResource>
-	readonly reviews: JsonResourceRepository<string, ReviewThread>
-	readonly locales: LocaleFileRepository
-	readonly assets: AuthoredAssetFileRepository
-	readonly artifacts: ImmutableArtifactStore
 	private readonly fault?: PersistenceFaultHook
 	private readonly lockWaitMilliseconds: number
 	/** In-process admission: readers share one hold of the cross-process lock; writers are exclusive. */
@@ -207,14 +143,7 @@ export class FileNativePersistence {
 		this.fault = options.fault
 		this.lockWaitMilliseconds = options.lockWaitMilliseconds ?? MAX_LOCK_WAIT_MS
 		this.workspace = new WorkspaceFileRepository(this)
-		this.productKit = new ProductKitFileRepository(this)
 		this.accessPresets = new AccessPresetsFileRepository(this)
-		this.views = new JsonResourceRepository(this, viewRelativePath, 'id', (resource, filename) => validateViewResource(resource, filename).diagnostics, { directory: 'views', suffix: '.view.json' })
-		this.flows = new JsonResourceRepository(this, flowRelativePath, 'id', (resource, filename) => validateFlowResource(resource, filename).diagnostics, { directory: 'flows', suffix: '.flow.json' })
-		this.reviews = new JsonResourceRepository(this, reviewRelativePath, 'id', (resource, filename) => validateReviewThread(resource, { filename }).diagnostics, { directory: 'reviews', suffix: '.review.json' })
-		this.locales = new LocaleFileRepository(this)
-		this.assets = new AuthoredAssetFileRepository(this)
-		this.artifacts = new ImmutableArtifactStore(this)
 		commitListeners.set(this, new Set())
 	}
 
@@ -228,86 +157,6 @@ export class FileNativePersistence {
 	/** Reports policy state without changing the Workspace or its authored files. */
 	async inspectWorkspace(): Promise<WorkspaceReadInspection> {
 		return this.withReadLock(async () => this.inspectWorkspaceUnlocked())
-	}
-
-	/**
-	 * Domain primitive for atomic CAS across Review and View resources.
-	 * Executes under one persistence lock, validates both revisions and complete resources,
-	 * and commits changes atomically via applyFileTransaction journal.
-	 */
-	async atomicReviewViewPromotionCas(input: AtomicReviewViewPromotionCasInput): Promise<AtomicReviewViewPromotionResult> {
-		return this.withLock(async () => {
-			await this.assertWritableUnlocked()
-			const reviewPath = reviewRelativePath(input.reviewId)
-			const viewPath = viewRelativePath(input.viewId)
-
-			const reviewBytes = await this.readOptionalBytesUnlocked(reviewPath)
-			if (!reviewBytes)
-				throw new PersistenceError('persistence.resource_not_found', `Review resource ${reviewPath} does not exist.`)
-			const currentReviewRevision = revisionForBytes(reviewBytes)
-
-			const viewBytes = await this.readOptionalBytesUnlocked(viewPath)
-			if (!viewBytes)
-				throw new PersistenceError('persistence.resource_not_found', `View resource ${viewPath} does not exist.`)
-			const currentViewRevision = revisionForBytes(viewBytes)
-
-			const conflicts: AtomicReviewViewConflictDetail[] = []
-			if (input.expectedReviewRevision !== currentReviewRevision) {
-				conflicts.push({
-					resource: 'review',
-					key: input.reviewId,
-					expectedRevision: input.expectedReviewRevision,
-					currentRevision: currentReviewRevision,
-				})
-			}
-			if (input.expectedViewRevision !== currentViewRevision) {
-				conflicts.push({
-					resource: 'view',
-					key: input.viewId,
-					expectedRevision: input.expectedViewRevision,
-					currentRevision: currentViewRevision,
-				})
-			}
-			if (conflicts.length > 0) {
-				return {
-					ok: false,
-					conflict: {
-						code: 'revision_conflict',
-						resource: conflicts.length === 2 ? 'both' : conflicts[0]!.resource,
-						conflicts,
-					},
-				}
-			}
-
-			const reviewValidation = validateReviewThread(input.reviewResource, { filename: `${input.reviewId}.review.json` })
-			if (!reviewValidation.ok) {
-				throw new PersistenceError('persistence.invalid_resource', 'ReviewThread resource failed schema validation before atomic promotion write.', { diagnostics: reviewValidation.diagnostics })
-			}
-
-			const viewValidation = validateViewResource(input.viewResource, `${input.viewId}.view.json`)
-			if (!viewValidation.ok) {
-				throw new PersistenceError('persistence.invalid_resource', 'ViewResource resource failed schema validation before atomic promotion write.', { diagnostics: viewValidation.diagnostics })
-			}
-
-			assertEmbeddedIdentity(input.reviewId, input.reviewResource, 'id', `${input.reviewId}.review.json`)
-			assertEmbeddedIdentity(input.viewId, input.viewResource, 'id', `${input.viewId}.view.json`)
-
-			const serializedReview = this.serializeJson(input.reviewResource, reviewPath)
-			const serializedView = this.serializeJson(input.viewResource, viewPath)
-
-			const changes: FileChange[] = [
-				{ path: reviewPath, bytes: serializedReview },
-				{ path: viewPath, bytes: serializedView },
-			]
-			// One transaction commits the Review file and the View file together.
-			await commitCanonicalWrite(this, changes, () => this.applyFileTransaction(changes, 'decision-promotion'))
-
-			return {
-				ok: true,
-				reviewRevision: revisionForBytes(serializedReview),
-				viewRevision: revisionForBytes(serializedView),
-			}
-		})
 	}
 
 	/**
@@ -336,7 +185,7 @@ export class FileNativePersistence {
 
 	/**
 	 * Shared access for read-only operations. Reads still hold the cross-process lock, so they never
-	 * observe a multi-file transaction (Asset replace, Decision promotion) half applied and
+	 * observe a multi-file transaction half applied and
 	 * pending transactions are recovered before anything is read. Concurrent readers in this process
 	 * share one acquisition of that lock instead of queueing on it one by one; a waiting writer stops
 	 * new readers from joining, so writes are not starved. The operation must not write.
@@ -409,12 +258,9 @@ export class FileNativePersistence {
 		await releasing
 	}
 
-	/**
-	 * Refuses a mutation unless the Workspace is at the current schema. `productKitMayBeMissing` is
-	 * for creating the Product Kit file itself, the one write a root may make before that file exists.
-	 */
-	async assertWritableUnlocked(options: Readonly<{ productKitMayBeMissing?: boolean }> = {}): Promise<void> {
-		const inspection = (await this.inspectWorkspaceUnlocked(options)).inspection
+	/** Refuses a mutation unless the Workspace is at the current schema. */
+	async assertWritableUnlocked(): Promise<void> {
+		const inspection = (await this.inspectWorkspaceUnlocked()).inspection
 		if (inspection.state === 'current')
 			return
 		if (inspection.state === 'missing_manifest')
@@ -423,7 +269,7 @@ export class FileNativePersistence {
 		throw new PersistenceError('workspace.schema_unsupported', workspaceRefusalMessage(inspection, 'Normal canonical mutations are blocked for an unsupported Workspace schema.'), { diagnostics: inspection.diagnostics })
 	}
 
-	async inspectWorkspaceUnlocked(options: Readonly<{ productKitMayBeMissing?: boolean }> = {}): Promise<WorkspaceReadInspection> {
+	async inspectWorkspaceUnlocked(): Promise<WorkspaceReadInspection> {
 		const relativePath = this.layout.manifestPath
 		let bytes: Buffer
 		try {
@@ -441,17 +287,7 @@ export class FileNativePersistence {
 			throw error
 		}
 		const resource = parseJsonBytes(bytes, relativePath)
-		let inspection = inspectWorkspaceManifest(resource, this.schemaPolicy)
-		// Clause 01a11bb1-8d67-71c5-929f-138afd0c66ec: a Workspace root holds product-kit.json.
-		if (!options.productKitMayBeMissing && inspection.state === 'current'
-			&& !await this.readOptionalBytesUnlocked(this.layout.productKitPath)) {
-			inspection = {
-				state: 'unsupported',
-				version: inspection.version,
-				targetVersion: inspection.targetVersion,
-				diagnostics: [...inspection.diagnostics, { code: 'workspace.schema_unsupported', path: `/${this.layout.productKitPath}`, message: `A schemaVersion ${inspection.version} Workspace requires ${this.layout.productKitPath}, which does not exist.` }],
-			}
-		}
+		const inspection = inspectWorkspaceManifest(resource, this.schemaPolicy)
 		const validationDiagnostics = validateWorkspaceManifest(resource).diagnostics
 		const extraDiagnostics = inspection.state === 'unsupported'
 			? inspection.diagnostics.filter(item => !validationDiagnostics.some(existing => existing.code === item.code && existing.path === item.path))
@@ -516,17 +352,7 @@ export class FileNativePersistence {
 		return Buffer.from(`${stableStringify(resource)}\n`, 'utf8')
 	}
 
-	/**
-	 * Rule 01a11bb1-9585-7239-b371-0ac4032f2d5d: no persistence write creates, changes or deletes
-	 * anything in the Workspace's code directory (`kit/`), whatever path a caller derives.
-	 */
-	assertOutsideCodeDirectory(relativePath: string): void {
-		if (isInCodeDirectory(this.layout, relativePath))
-			throw new PersistenceError('persistence.path_rejected', `Path ${relativePath} lies in the Workspace code directory ${this.layout.codeDir}/, which authoring never writes.`)
-	}
-
 	async atomicWriteUnlocked(relativePath: string, bytes: Uint8Array, oldBytes?: Uint8Array): Promise<void> {
-		this.assertOutsideCodeDirectory(relativePath)
 		const absolutePath = resolveWorkspacePath(this.root, relativePath)
 		const parentRelative = dirname(relativePath).split('\\').join('/')
 		await ensureSafeDirectory(this.root, parentRelative)
@@ -559,7 +385,6 @@ export class FileNativePersistence {
 
 	/** Stages, flushes, and renames a new canonical single-file resource into place. */
 	async atomicCreateUnlocked(relativePath: string, bytes: Uint8Array): Promise<boolean> {
-		this.assertOutsideCodeDirectory(relativePath)
 		const absolutePath = resolveWorkspacePath(this.root, relativePath)
 		const parentRelative = dirname(relativePath).split('\\').join('/')
 		await ensureSafeDirectory(this.root, parentRelative)
@@ -598,7 +423,6 @@ export class FileNativePersistence {
 
 	/** Removes one canonical file with a single atomic unlink, then fsyncs its directory. */
 	async removeUnlocked(relativePath: string): Promise<void> {
-		this.assertOutsideCodeDirectory(relativePath)
 		const absolutePath = resolveWorkspacePath(this.root, relativePath)
 		await assertSafePath(this.root, relativePath, false)
 		await this.hitFault('file.before_remove', { path: relativePath })
@@ -612,47 +436,11 @@ export class FileNativePersistence {
 		await syncDirectory(dirname(absolutePath))
 	}
 
-	/** Content-addressed blobs use an atomic no-replace link so identities stay immutable. */
-	async atomicCreateImmutableUnlocked(relativePath: string, bytes: Uint8Array): Promise<boolean> {
-		this.assertOutsideCodeDirectory(relativePath)
-		const absolutePath = resolveWorkspacePath(this.root, relativePath)
-		const parentRelative = dirname(relativePath).split('\\').join('/')
-		await ensureSafeDirectory(this.root, parentRelative)
-		const temporaryPath = resolveWorkspacePath(this.root, `${parentRelative === '.' ? '' : `${parentRelative}/`}.${basename(relativePath)}.uiux-${randomUUID()}.tmp`)
-		let linked = false
-		try {
-			await writeSyncedFile(temporaryPath, bytes, true)
-			await this.hitFault('artifact.before_publish', { path: relativePath })
-			try { await fs.link(temporaryPath, absolutePath) }
-			catch (error) {
-				if (isAlreadyExists(error)) return false
-				throw error
-			}
-			linked = true
-			await this.hitFault('artifact.after_publish', { path: relativePath })
-			await syncDirectory(dirname(absolutePath))
-			return true
-		}
-		catch (cause) {
-			if (linked) {
-				try { await fs.rm(absolutePath, { force: true }) }
-				catch (rollbackCause) {
-					throw new PersistenceError('persistence.recovery_failed', `Failed to remove ${relativePath} after an interrupted immutable artifact create.`, { cause: new AggregateError([cause, rollbackCause]) })
-				}
-			}
-			throw new PersistenceError('persistence.write_failed', `Atomic artifact create failed for ${relativePath}; no partial canonical file was retained.`, { cause })
-		}
-		finally {
-			await fs.rm(temporaryPath, { force: true }).catch(() => undefined)
-		}
-	}
-
 	async applyFileTransaction(changes: readonly FileChange[], operation: TransactionOperation): Promise<void> {
 		const ordered = [...changes].sort((left, right) => left.path.localeCompare(right.path))
 		if (new Set(ordered.map(change => change.path)).size !== ordered.length)
 			throw new PersistenceError('persistence.path_rejected', 'A file transaction contains duplicate paths.')
 		for (const change of ordered) {
-			this.assertOutsideCodeDirectory(change.path)
 			assertTransactionalPath(this.layout, change.path)
 		}
 		const transactionId = randomUUID()
@@ -683,8 +471,6 @@ export class FileNativePersistence {
 			for (let index = 0; index < ordered.length; index++) {
 				const change = ordered[index]!
 				await this.hitFault('transaction.before_apply', { path: change.path, index, operation })
-				if (operation === 'asset')
-					await this.hitFault('asset.before_apply', { path: change.path, index, operation })
 				const target = resolveWorkspacePath(this.root, change.path)
 				if (change.bytes === undefined)
 					await fs.rm(target, { force: true })
@@ -731,22 +517,19 @@ export class FileNativePersistence {
 
 	async scanCanonicalSnapshotUnlocked(): Promise<Map<string, Uint8Array>> {
 		const snapshot = new Map<string, Uint8Array>()
-		// The manifest, the Product Kit file and the Access presets file; `kit/` is never part of it.
+		// The manifest and the Access presets file.
 		for (const path of this.layout.canonicalFiles) {
 			const bytes = await this.readOptionalBytesUnlocked(path)
 			if (bytes)
 				snapshot.set(path, Uint8Array.from(bytes))
 		}
-		for (const directory of ['views', 'flows', 'reviews', 'i18n'] as const)
-			await this.scanFlatDirectoryUnlocked(directory, snapshot)
-		await this.scanAssetsUnlocked(snapshot)
 		return snapshot
 	}
 
 	/**
 	 * The versioned files (Clause 01a11a5e-1eba-78ae-a204-52e286a95ddb) and their current bytes, keyed
 	 * by Workspace-relative path in code unit order. Unlike the canonical scan it tolerates files the
-	 * layout does not classify (such as `views/notes.txt`): they are not versioned, so they are left
+	 * layout does not classify: they are not versioned, so they are left
 	 * out instead of refused. Symbolic links are never followed: a linked versioned directory is
 	 * refused, and a linked entry inside one is skipped. The caller holds the persistence lock.
 	 */
@@ -785,59 +568,6 @@ export class FileNativePersistence {
 			}
 			if (!entry.isFile() || !this.layout.classifyVersionedPath(relativePath)) continue
 			snapshot.set(relativePath, Uint8Array.from(await this.readBytesUnlocked(relativePath)))
-		}
-	}
-
-	private async scanFlatDirectoryUnlocked(directory: string, snapshot: Map<string, Uint8Array>): Promise<void> {
-		const absoluteDirectory = resolveWorkspacePath(this.root, directory)
-		let entries: import('node:fs').Dirent[]
-		await assertSafePath(this.root, `${directory}/.placeholder`, true)
-		try {
-			entries = await fs.readdir(absoluteDirectory, { withFileTypes: true })
-		}
-		catch (error) {
-			if (isNotFound(error)) return
-			throw error
-		}
-		if (await isSymlink(absoluteDirectory))
-			throw pathRejected(`Canonical directory ${directory} is a symbolic link.`)
-		for (const entry of entries) {
-			if (!entry.isFile())
-				throw pathRejected(`Canonical directory ${directory} contains a non-file entry ${entry.name}.`)
-			const relativePath = `${directory}/${entry.name}`
-			assertTransactionalPath(this.layout, relativePath)
-			snapshot.set(relativePath, Uint8Array.from(await this.readBytesUnlocked(relativePath)))
-		}
-	}
-
-	private async scanAssetsUnlocked(snapshot: Map<string, Uint8Array>): Promise<void> {
-		const assetsPath = resolveWorkspacePath(this.root, 'assets')
-		let directories: import('node:fs').Dirent[]
-		await assertSafePath(this.root, 'assets/.placeholder', true)
-		try {
-			directories = await fs.readdir(assetsPath, { withFileTypes: true })
-		}
-		catch (error) {
-			if (isNotFound(error)) return
-			throw error
-		}
-		if (await isSymlink(assetsPath))
-			throw pathRejected('Canonical assets directory is a symbolic link.')
-		for (const directory of directories) {
-			if (!directory.isDirectory())
-				throw pathRejected(`Canonical assets directory contains non-directory entry ${directory.name}.`)
-			if (!isFullUuid(directory.name))
-				throw pathRejected(`Authored Asset directory ${directory.name} is not a full UUID.`)
-			const relativeDirectory = `assets/${directory.name}`
-			const absoluteDirectory = resolveWorkspacePath(this.root, relativeDirectory)
-			const files = await fs.readdir(absoluteDirectory, { withFileTypes: true })
-			for (const file of files) {
-				if (!file.isFile())
-					throw pathRejected(`Authored Asset ${directory.name} contains a non-file entry ${file.name}.`)
-				const relativePath = `${relativeDirectory}/${file.name}`
-				assertTransactionalPath(this.layout, relativePath)
-				snapshot.set(relativePath, Uint8Array.from(await this.readBytesUnlocked(relativePath)))
-			}
 		}
 	}
 
@@ -1347,73 +1077,7 @@ export class WorkspaceFileRepository implements MutableResourceRepository<'works
 	}
 }
 
-/**
- * The Product Kit file `product-kit.json` (Clause 01a11bb1-8e31-7b25-b6b8-da667b201670), one
- * single-file resource of kind and key `product-kit`. Validating the content is the
- * authoring operation's job, as for the other repositories.
- */
-export class ProductKitFileRepository implements MutableResourceRepository<'product-kit', ProductKit> {
-	constructor(private readonly persistence: FileNativePersistence) {}
-
-	async read(_key: 'product-kit' = PRODUCT_KIT_RESOURCE_KEY): Promise<RevisionedResourceRead<ProductKit> | undefined> {
-		void _key
-		const inspected = await this.readInspected()
-		return inspected && { resource: inspected.resource, revision: inspected.revision }
-	}
-
-	async readRevision(): Promise<ResourceRevision | undefined> {
-		return this.persistence.withReadLock(async () => {
-			const bytes = await this.persistence.readOptionalBytesUnlocked(this.persistence.layout.productKitPath)
-			return bytes ? revisionForBytes(bytes) : undefined
-		})
-	}
-
-	async readInspected(): Promise<InspectedResource<ProductKit> | undefined> {
-		return this.persistence.withReadLock(async () => {
-			const path = this.persistence.layout.productKitPath
-			const bytes = await this.persistence.readOptionalBytesUnlocked(path)
-			if (!bytes) return undefined
-			const resource = parseJsonBytes(bytes, path)
-			return { resource: resource as ProductKit, revision: revisionForBytes(bytes), diagnostics: validateProductKit(resource).diagnostics }
-		})
-	}
-
-	async create(resource: ProductKit): Promise<ResourceRevision> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked({ productKitMayBeMissing: true })
-			const path = this.persistence.layout.productKitPath
-			if (await this.persistence.readOptionalBytesUnlocked(path))
-				throw new PersistenceError('persistence.resource_exists', 'The Product Kit file already exists.')
-			const bytes = this.persistence.serializeJson(resource, path)
-			if (!await commitCanonicalWrite(this.persistence, [{ path, bytes }], () => this.persistence.atomicCreateUnlocked(path, bytes)))
-				throw new PersistenceError('persistence.resource_exists', 'The Product Kit file already exists.')
-			return revisionForBytes(bytes)
-		})
-	}
-
-	async compareAndSwap(input: Readonly<{ key: 'product-kit'; expectedRevision: ResourceRevision; resource: ProductKit }>): Promise<Readonly<{ ok: true; revision: ResourceRevision } | { ok: false; conflict: RevisionConflict }>> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const path = this.persistence.layout.productKitPath
-			const currentBytes = await this.persistence.readOptionalBytesUnlocked(path)
-			if (!currentBytes)
-				throw new PersistenceError('persistence.resource_not_found', 'The Product Kit file does not exist.')
-			const currentRevision = revisionForBytes(currentBytes)
-			if (input.expectedRevision !== currentRevision)
-				return { ok: false, conflict: { code: 'revision_conflict', currentRevision } }
-			const bytes = this.persistence.serializeJson(input.resource, path)
-			await commitCanonicalWrite(this.persistence, [{ path, bytes }], () => this.persistence.atomicWriteUnlocked(path, bytes, currentBytes))
-			return { ok: true, revision: revisionForBytes(bytes) }
-		})
-	}
-}
-
-/**
- * The Access presets file `access-presets.json` (Clause 01a11c09-a855-7d7e-93ec-cd9a85fdb65e), one
- * single-file resource of kind and key `access-presets`. Writes need the current schema like every
- * mutation. Reads report the file's diagnostics on
- * disk (Rule 01a11c09-cb08-7007-bcdd-8a04e54d02b5); refusing a write is the authoring operation's job.
- */
+/** The Access presets file `access-presets.json`, one single-file resource of kind and key `access-presets`. */
 export class AccessPresetsFileRepository {
 	constructor(private readonly persistence: FileNativePersistence) {}
 
@@ -1478,527 +1142,6 @@ export class AccessPresetsFileRepository {
 	}
 }
 
-/**
- * How the `i18n/` directory holds one canonical locale filename. Locale identity is the exact,
- * case-sensitive canonical tag (discovery accepts only exactly cased canonical filenames), but a
- * case-insensitive volume resolves `i18n/zh-TW.json` to a case variant such as `zh-tw.json`.
- * Every locale read and write therefore checks the directory entry, not just the path.
- */
-type LocaleEntryState =
-	| Readonly<{ kind: 'exact' }>
-	| Readonly<{ kind: 'absent' }>
-	/** Only a case variant exists and the volume aliases the canonical path to it. */
-	| Readonly<{ kind: 'aliased_variant'; entryName: string }>
-
-export class LocaleFileRepository implements MutableResourceRepository<string, I18nResource> {
-	constructor(private readonly persistence: FileNativePersistence) {}
-
-	async read(locale: string): Promise<RevisionedResourceRead<I18nResource> | undefined> {
-		const result = await this.readInspected(locale)
-		return result && { resource: result.resource, revision: result.revision }
-	}
-
-	async readRevision(locale: string): Promise<ResourceRevision | undefined> {
-		return this.persistence.withReadLock(async () => {
-			const bytes = await this.readExactBytesUnlocked(locale)
-			return bytes ? revisionForBytes(bytes) : undefined
-		})
-	}
-
-
-	async readInspected(locale: string): Promise<InspectedResource<I18nResource> | undefined> {
-		return this.persistence.withReadLock(async () => this.readInspectedUnlocked(locale))
-	}
-
-	/** Reads the given Locales under ONE shared lock, in the given order, each with its own outcome (issue #322). */
-	async readManyInspected(locales: readonly string[]): Promise<readonly SettledRead<InspectedResource<I18nResource> | undefined>[]> {
-		return this.persistence.withReadLock(async () => settleEach(locales, locale => this.readInspectedUnlocked(locale)))
-	}
-
-	private async readInspectedUnlocked(locale: string): Promise<InspectedResource<I18nResource> | undefined> {
-		const path = localeRelativePath(locale)
-		const bytes = await this.readExactBytesUnlocked(locale)
-		if (!bytes) return undefined
-		const resource = parseJsonBytes(bytes, path)
-		return { resource: resource as I18nResource, revision: revisionForBytes(bytes), diagnostics: validateI18nResource(resource, basename(path)).diagnostics }
-	}
-
-	async discover(): Promise<readonly string[]> {
-		return (await this.discoverInspected()).locales
-	}
-
-	async discoverInspected(): Promise<Readonly<{ locales: readonly string[]; diagnostics: readonly Diagnostic[] }>> {
-		return this.persistence.withReadLock(async () => {
-			const entries = await this.readLocaleDirectoryUnlocked()
-			const locales: string[] = []
-			const diagnostics: Diagnostic[] = []
-			for (const entry of entries) {
-				if (entry.isFile() && isCanonicalLocaleFilename(entry.name)) {
-					locales.push(entry.name.slice(0, -'.json'.length))
-					continue
-				}
-				diagnostics.push({ code: 'i18n.invalid_locale_filename', path: `/i18n/${entry.name}`, message: 'Locale discovery accepts only flat files named by canonical BCP 47 tags.' })
-			}
-			return { locales: locales.sort(), diagnostics }
-		})
-	}
-
-	async create(locale: string, resource: I18nResource): Promise<ResourceRevision> {
-		return this.writeNew(locale, resource)
-	}
-
-	private async writeNew(locale: string, resource: I18nResource): Promise<ResourceRevision> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const path = localeRelativePath(locale)
-			const entry = await this.localeEntryUnlocked(locale)
-			if (entry.kind === 'exact')
-				throw new PersistenceError('persistence.resource_exists', `Locale resource ${path} already exists.`)
-			if (entry.kind === 'aliased_variant')
-				throw caseVariantCollision(locale, entry.entryName)
-			const bytes = this.persistence.serializeJson(resource, path)
-			if (!await commitCanonicalWrite(this.persistence, [{ path, bytes }], () => this.persistence.atomicCreateUnlocked(path, bytes))) {
-				// Lost a race to a writer outside this process; re-check which name now holds the slot.
-				const after = await this.localeEntryUnlocked(locale)
-				if (after.kind === 'aliased_variant') throw caseVariantCollision(locale, after.entryName)
-				throw new PersistenceError('persistence.resource_exists', `Locale resource ${path} already exists.`)
-			}
-			return revisionForBytes(bytes)
-		})
-	}
-
-	async compareAndSwap(input: Readonly<{ key: string; expectedRevision: ResourceRevision; resource: I18nResource }>): Promise<Readonly<{ ok: true; revision: ResourceRevision } | { ok: false; conflict: RevisionConflict }>> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const path = localeRelativePath(input.key)
-			const currentBytes = await this.readExactBytesUnlocked(input.key)
-			if (!currentBytes)
-				throw new PersistenceError('persistence.resource_not_found', `Locale resource ${path} does not exist.`)
-			const currentRevision = revisionForBytes(currentBytes)
-			if (input.expectedRevision !== currentRevision)
-				return { ok: false, conflict: { code: 'revision_conflict', currentRevision } }
-			const bytes = this.persistence.serializeJson(input.resource, path)
-			await commitCanonicalWrite(this.persistence, [{ path, bytes }], () => this.persistence.atomicWriteUnlocked(path, bytes, currentBytes))
-			return { ok: true, revision: revisionForBytes(bytes) }
-		})
-	}
-
-	private async readLocaleDirectoryUnlocked(): Promise<import('node:fs').Dirent[]> {
-		const absolute = resolveWorkspacePath(this.persistence.root, 'i18n')
-		await assertSafePath(this.persistence.root, 'i18n/.placeholder', true)
-		try { return await fs.readdir(absolute, { withFileTypes: true }) }
-		catch (error) {
-			if (isNotFound(error)) return []
-			throw error
-		}
-	}
-
-	private async localeEntryUnlocked(locale: string): Promise<LocaleEntryState> {
-		const expected = basename(localeRelativePath(locale))
-		const entries = await this.readLocaleDirectoryUnlocked()
-		if (entries.some(entry => entry.name === expected)) return { kind: 'exact' }
-		const folded = expected.toLowerCase()
-		const variant = entries.find(entry => entry.name.toLowerCase() === folded)
-		// On a case-sensitive volume a variant is just another (invalid) file and does not occupy the slot.
-		if (variant && await fileExists(resolveWorkspacePath(this.persistence.root, localeRelativePath(locale))))
-			return { kind: 'aliased_variant', entryName: variant.name }
-		return { kind: 'absent' }
-	}
-
-	/** Reads the canonical locale file only when the directory entry carries the exact canonical casing. */
-	private async readExactBytesUnlocked(locale: string): Promise<Buffer | undefined> {
-		const path = localeRelativePath(locale)
-		if ((await this.localeEntryUnlocked(locale)).kind !== 'exact') return undefined
-		return this.persistence.readOptionalBytesUnlocked(path)
-	}
-}
-
-function caseVariantCollision(locale: string, entryName: string): PersistenceError {
-	return new PersistenceError(
-		'persistence.path_rejected',
-		`Locale ${locale} cannot be created: this volume is case-insensitive and i18n/${entryName} already occupies i18n/${locale}.json.`,
-		{
-			diagnostics: [{
-				code: 'i18n.invalid_locale_filename',
-				path: `/i18n/${entryName}`,
-				message: `This noncanonically cased file occupies the path of locale ${locale} on a case-insensitive volume. Rename it to ${locale}.json or remove it before creating ${locale}.`,
-			}],
-		},
-	)
-}
-
-export class AuthoredAssetFileRepository implements MutableResourceRepository<string, AuthoredAssetResource> {
-	constructor(private readonly persistence: FileNativePersistence) {}
-
-	async discoverKeys(): Promise<readonly string[]> {
-		return this.persistence.withReadLock(async () => {
-			const absolute = resolveWorkspacePath(this.persistence.root, 'assets')
-			await assertSafePath(this.persistence.root, 'assets/.placeholder', true)
-			let entries: import('node:fs').Dirent[]
-			try { entries = await fs.readdir(absolute, { withFileTypes: true }) }
-			catch (error) { if (isNotFound(error)) return []; throw error }
-			const keys: string[] = []
-			for (const entry of entries) {
-				if (!isFullUuid(entry.name)) continue
-				if (entry.isSymbolicLink()) continue
-				const entryAbsolute = resolve(absolute, entry.name)
-				try {
-					const stat = await fs.lstat(entryAbsolute)
-					if (!stat.isDirectory() || stat.isSymbolicLink()) continue
-					keys.push(entry.name)
-				}
-				catch {
-					continue
-				}
-			}
-			return keys.sort()
-		})
-	}
-
-	async readRevision(id: string): Promise<ResourceRevision | undefined> {
-		return this.persistence.withReadLock(async () => {
-			const metadataPath = assetMetadataRelativePath(id)
-			const metadataBytes = await this.persistence.readOptionalBytesUnlocked(metadataPath)
-			if (!metadataBytes) return undefined
-			try {
-				const inspected = await this.readAssetUnlocked(id)
-				return inspected?.revision
-			}
-			catch {
-				return revisionForBytes(metadataBytes)
-			}
-		})
-	}
-
-	async read(id: string): Promise<RevisionedResourceRead<AuthoredAssetResource> | undefined> {
-		const inspected = await this.readInspected(id)
-		return inspected && { resource: inspected.resource, revision: inspected.revision }
-	}
-
-	async readInspected(id: string): Promise<AuthoredAssetInspection | undefined> {
-		return this.persistence.withReadLock(async () => this.readAssetUnlocked(id))
-	}
-
-	async create(id: string, resource: AuthoredAssetResource): Promise<ResourceRevision> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const directory = assetDirectoryRelativePath(id)
-			const metadataPath = assetMetadataRelativePath(id)
-			if (await this.persistence.readOptionalBytesUnlocked(metadataPath))
-				throw new PersistenceError('persistence.resource_exists', `Authored Asset ${id} already exists.`)
-			const directoryAbsolute = resolveWorkspacePath(this.persistence.root, directory)
-			let existingEntries: import('node:fs').Dirent[]
-			try {
-				await assertSafePath(this.persistence.root, `${directory}/.placeholder`, true)
-				existingEntries = await fs.readdir(directoryAbsolute, { withFileTypes: true })
-			}
-			catch (error) {
-				if (!isNotFound(error)) throw error
-				existingEntries = []
-			}
-			if (existingEntries.length > 0)
-				throw new PersistenceError('persistence.asset_shape_invalid', `Cannot create Authored Asset ${id} over existing unowned files.`)
-			const candidate = this.prepareCandidate(id, resource)
-			const changes: FileChange[] = [
-				{ path: metadataPath, bytes: candidate.metadataBytes },
-				{ path: `${directory}/${resource.metadata.contentFilename}`, bytes: resource.content },
-			]
-			// applyFileTransaction returns only once its journal is committed, so the commit listeners see a committed Asset.
-			await commitCanonicalWrite(this.persistence, changes, () => this.persistence.applyFileTransaction(changes, 'asset'))
-			return assetRevision(candidate.metadataBytes, [{ filename: resource.metadata.contentFilename, bytes: resource.content }])
-		})
-	}
-
-	async compareAndSwap(input: Readonly<{ key: string; expectedRevision: ResourceRevision; resource: AuthoredAssetResource }>): Promise<Readonly<{ ok: true; revision: ResourceRevision } | { ok: false; conflict: RevisionConflict }>> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const current = await this.readAssetUnlocked(input.key)
-			if (!current)
-				throw new PersistenceError('persistence.resource_not_found', `Authored Asset ${input.key} does not exist.`)
-			if (input.expectedRevision !== current.revision)
-				return { ok: false, conflict: { code: 'revision_conflict', currentRevision: current.revision } }
-			if (current.diagnostics.some(item => [
-				'identity.directory_id_mismatch',
-				'identity.invalid_uuid',
-				'asset.invalid_content_file_count',
-				'asset.content_filename_mismatch',
-				'asset.invalid_content_entry',
-				'asset.invalid_content_filename',
-				'schema.expected_object',
-			].includes(item.code)))
-				throw new PersistenceError('persistence.identity_mismatch', 'Cannot authoritatively update an Asset whose on-disk identity or source-file set is mismatched.', { diagnostics: current.diagnostics })
-			const candidate = this.prepareCandidate(input.key, input.resource)
-			const directory = assetDirectoryRelativePath(input.key)
-			const metadataPath = assetMetadataRelativePath(input.key)
-			const changes: FileChange[] = [{ path: metadataPath, bytes: candidate.metadataBytes }]
-			for (const filename of current.actualContentFilenames) {
-				if (filename !== input.resource.metadata.contentFilename)
-					changes.push({ path: `${directory}/${filename}` })
-			}
-			changes.push({ path: `${directory}/${input.resource.metadata.contentFilename}`, bytes: input.resource.content })
-			await commitCanonicalWrite(this.persistence, changes, () => this.persistence.applyFileTransaction(changes, 'asset'))
-			return {
-				ok: true,
-				revision: assetRevision(candidate.metadataBytes, [{ filename: input.resource.metadata.contentFilename, bytes: input.resource.content }]),
-			}
-		})
-	}
-
-	/**
-	 * Deletes the whole authored Asset (issue #75): its `asset.json` and its content file, in one
-	 * journaled transaction under the exclusive lock, after the revision check. An Asset whose directory
-	 * holds anything else (an invalid entry) loses only its regular files, and the directory is removed
-	 * when that leaves it empty.
-	 */
-	async deleteIfRevision<Refusal>(input: Readonly<{
-		key: string
-		expectedRevision: ResourceRevision
-		/** Runs inside the exclusive lock after the revision check; a returned refusal is answered and nothing is deleted. */
-		guard?: () => Refusal | undefined | Promise<Refusal | undefined>
-	}>): Promise<DeleteIfRevisionResult<Refusal>> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const current = await this.readAssetUnlocked(input.key)
-			if (!current) return { status: 'not_found' }
-			if (input.expectedRevision !== current.revision) return { status: 'conflict', currentRevision: current.revision }
-			const refusal = await input.guard?.()
-			if (refusal !== undefined) return { status: 'refused', refusal }
-			const directory = assetDirectoryRelativePath(input.key)
-			const changes: FileChange[] = [{ path: assetMetadataRelativePath(input.key) }]
-			for (const filename of current.actualContentFilenames) changes.push({ path: `${directory}/${filename}` })
-			await commitCanonicalWrite(this.persistence, changes, () => this.persistence.applyFileTransaction(changes, 'asset'))
-			await fs.rmdir(resolveWorkspacePath(this.persistence.root, directory)).catch(() => undefined)
-			return { status: 'deleted' }
-		})
-	}
-
-	private prepareCandidate(id: string, resource: AuthoredAssetResource): Readonly<{ metadataBytes: Buffer }> {
-		assetDirectoryRelativePath(id)
-		if (!isRecord(resource) || !isRecord(resource.metadata) || resource.metadata.id !== id)
-			throw new PersistenceError('persistence.identity_mismatch', 'Authored Asset metadata.id must exactly match the immutable directory UUID.')
-		if (!isSafeAssetContentFilename(resource.metadata.contentFilename))
-			throw new PersistenceError('persistence.path_rejected', 'Authored Asset contentFilename must be a safe single filename.')
-		if (!(resource.content instanceof Uint8Array))
-			throw new PersistenceError('persistence.invalid_resource', 'Authored Asset source content must be supplied as bytes.')
-		const metadataBytes = this.persistence.serializeJson(resource.metadata, assetMetadataRelativePath(id))
-		return { metadataBytes }
-	}
-
-	private async readAssetUnlocked(id: string): Promise<AuthoredAssetInspection | undefined> {
-		const directory = assetDirectoryRelativePath(id)
-		const metadataPath = assetMetadataRelativePath(id)
-		const metadataBytes = await this.persistence.readOptionalBytesUnlocked(metadataPath)
-		if (!metadataBytes) return undefined
-		const metadataValue = parseJsonBytes(metadataBytes, metadataPath)
-		const metadata = metadataValue as AuthoredAsset
-		const diagnostics: Diagnostic[] = [...validateAssetMetadata(metadataValue, id).diagnostics]
-		const directoryAbsolute = resolveWorkspacePath(this.persistence.root, directory)
-		let entries: import('node:fs').Dirent[]
-		await assertSafePath(this.persistence.root, `${directory}/.placeholder`, true)
-		try { entries = await fs.readdir(directoryAbsolute, { withFileTypes: true }) }
-		catch (error) {
-			if (isNotFound(error))
-				return undefined
-			throw error
-		}
-		const contentEntries: import('node:fs').Dirent[] = []
-		for (const entry of entries) {
-			if (entry.name === 'asset.json') continue
-			if (!entry.isFile()) {
-				diagnostics.push({ code: 'asset.invalid_content_entry', path: `/assets/${id}/${entry.name}`, message: 'Authored Asset source content must be a regular file.' })
-				continue
-			}
-			contentEntries.push(entry)
-		}
-		const contentFilenames = contentEntries.map(entry => entry.name).sort()
-		if (isRecord(metadataValue))
-			diagnostics.push(...validateAssetContentFiles(metadata, contentFilenames).diagnostics)
-		const contentFiles: { filename: string; bytes: Buffer }[] = []
-		for (const entry of contentEntries) {
-			if (!isSafeAssetContentFilename(entry.name)) {
-				diagnostics.push({ code: 'asset.invalid_content_filename', path: `/assets/${id}/${entry.name}`, message: 'Asset content filename is not a safe basename.' })
-				continue
-			}
-			contentFiles.push({ filename: entry.name, bytes: await this.persistence.readBytesUnlocked(`${directory}/${entry.name}`) })
-		}
-		const matchingFile = contentFiles.find(file => file.filename === metadata?.contentFilename)
-		if (isRecord(metadataValue) && contentFiles.length === 1 && isSafeAssetContentFilename(metadata.contentFilename) && matchingFile)
-			diagnostics.push(...validateAssetContentMetadata(metadata, metadata.contentFilename, matchingFile.bytes).diagnostics)
-		const selected = matchingFile?.bytes ?? Buffer.alloc(0)
-		const revision = assetRevision(metadataBytes, contentFiles)
-		return {
-			resource: { metadata, content: Uint8Array.from(selected) },
-			revision,
-			actualContentFilenames: contentFiles.map(file => file.filename),
-			diagnostics,
-		}
-	}
-}
-
-export class ImmutableArtifactStore {
-	constructor(private readonly persistence: FileNativePersistence) {}
-
-	async put(bytes: Uint8Array): Promise<ArtifactWriteResult> {
-		if (!(bytes instanceof Uint8Array))
-			throw new PersistenceError('persistence.invalid_resource', 'Artifact content must be supplied as bytes.')
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			return this.putUnlocked(bytes)
-		})
-	}
-
-	/**
-	 * `put` for a producer that already holds the exclusive persistence lock and has decided whether
-	 * the Workspace state allows it (the transaction machinery).
-	 */
-	async putUnlocked(bytes: Uint8Array): Promise<ArtifactWriteResult> {
-		if (!(bytes instanceof Uint8Array))
-			throw new PersistenceError('persistence.invalid_resource', 'Artifact content must be supplied as bytes.')
-		const identity = digestBytes(bytes)
-		const relativePath = this.persistence.layout.artifactRelativePath(identity)
-		const existing = await this.persistence.readOptionalBytesUnlocked(relativePath)
-		if (existing) {
-			if (digestBytes(existing) !== identity)
-				throw new PersistenceError('persistence.artifact_corrupt', `Existing immutable artifact ${identity} does not match its content identity.`)
-			return { identity, created: false }
-		}
-		const created = await this.persistence.atomicCreateImmutableUnlocked(relativePath, bytes)
-		if (!created) {
-			const racedExisting = await this.persistence.readBytesUnlocked(relativePath)
-			if (digestBytes(racedExisting) !== identity)
-				throw new PersistenceError('persistence.artifact_corrupt', `Existing immutable artifact ${identity} does not match its content identity.`)
-			return { identity, created: false }
-		}
-		return { identity, created }
-	}
-
-	async read(identity: string): Promise<Uint8Array | undefined> {
-		return this.persistence.withReadLock(async () => {
-			const relativePath = this.persistence.layout.artifactRelativePath(identity)
-			const bytes = await this.persistence.readOptionalBytesUnlocked(relativePath)
-			if (!bytes) return undefined
-			if (digestBytes(bytes) !== identity)
-				throw new PersistenceError('persistence.artifact_corrupt', `Existing immutable artifact ${identity} does not match its content identity.`)
-			return Uint8Array.from(bytes)
-		})
-	}
-
-	async readCandidateJson<T = unknown>(identity: string, maxBytes = 512 * 1024): Promise<T | undefined> {
-		return this.persistence.withReadLock(async () => this.readCandidateJsonUnlocked<T>(identity, maxBytes))
-	}
-
-	/**
-	 * Every artifact that is a JSON object or array within `maxBytes`, read under ONE shared lock so
-	 * the listing is a single snapshot and the cross-process lock is taken once, not once per artifact
-	 * (issue #318). Sorted by identity. `select` maps each parsed value to what the caller keeps (`undefined` drops it), so unwanted artifacts are not held until the loop ends. With `tolerateErrors`, an artifact that cannot be read is
-	 * skipped; otherwise its error is thrown, as `readCandidateJson` does.
-	 */
-	async readAllCandidateJson<T = unknown, R = T>(options: Readonly<{ maxBytes?: number; tolerateErrors?: boolean; select?: (value: T) => R | undefined }> = {}): Promise<readonly Readonly<{ identity: string; value: R }>[]> {
-		return this.persistence.withReadLock(async () => {
-			const found: { identity: string; value: R }[] = []
-			for (const identity of await this.listIdentitiesUnlocked()) {
-				let value: R | undefined
-				try {
-					const parsed = await this.readCandidateJsonUnlocked<T>(identity, options.maxBytes ?? 512 * 1024)
-					value = parsed === undefined || parsed === null ? undefined : options.select ? options.select(parsed) : parsed as unknown as R
-				}
-				catch (error) {
-					if (options.tolerateErrors) continue
-					throw error
-				}
-				if (value !== undefined && value !== null) found.push({ identity, value })
-			}
-			return found
-		})
-	}
-
-	private async readCandidateJsonUnlocked<T>(identity: string, maxBytes: number): Promise<T | undefined> {
-		const relativePath = this.persistence.layout.artifactRelativePath(identity)
-		const absolutePath = resolveWorkspacePath(this.persistence.root, relativePath)
-		let stats: import('node:fs').Stats
-		try {
-			stats = await fs.stat(absolutePath)
-		}
-		catch (error) {
-			if (isNotFound(error)) return undefined
-			throw error
-		}
-		if (stats.size === 0 || stats.size > maxBytes) {
-			return undefined
-		}
-		const bytes = await this.persistence.readOptionalBytesUnlocked(relativePath)
-		if (!bytes) return undefined
-		if (digestBytes(bytes) !== identity)
-			throw new PersistenceError('persistence.artifact_corrupt', `Existing immutable artifact ${identity} does not match its content identity.`)
-
-		// Quick binary magic / prefix check: JSON object/array must begin with whitespace or { / [
-		let firstNonWhitespace = -1
-		for (let i = 0; i < Math.min(bytes.length, 64); i++) {
-			const b = bytes[i]!
-			if (b !== 0x20 && b !== 0x09 && b !== 0x0A && b !== 0x0D) {
-				firstNonWhitespace = b
-				break
-			}
-		}
-		if (firstNonWhitespace !== 0x7B && firstNonWhitespace !== 0x5B) {
-			return undefined
-		}
-
-		let text: string
-		try {
-			const decoder = new TextDecoder('utf8', { fatal: true })
-			text = decoder.decode(bytes)
-		}
-		catch {
-			return undefined
-		}
-
-		try {
-			return JSON.parse(text) as T
-		}
-		catch {
-			return undefined
-		}
-	}
-
-	async listIdentities(): Promise<readonly string[]> {
-		return this.persistence.withReadLock(async () => this.listIdentitiesUnlocked())
-	}
-
-	private async listIdentitiesUnlocked(): Promise<readonly string[]> {
-		const artifactsRelative = `${this.persistence.layout.artifactsDir}/sha256`
-		const artifactsAbsolute = resolveWorkspacePath(this.persistence.root, artifactsRelative)
-		let shards: import('node:fs').Dirent[]
-		try {
-			await assertSafePath(this.persistence.root, `${artifactsRelative}/.placeholder`, true)
-			shards = await fs.readdir(artifactsAbsolute, { withFileTypes: true })
-		}
-		catch (error) {
-			if (isNotFound(error)) return []
-			throw error
-		}
-		const identities: string[] = []
-		for (const shard of shards) {
-			if (!shard.isDirectory() || shard.isSymbolicLink() || shard.name.length !== 2) continue
-			const shardRelative = `${artifactsRelative}/${shard.name}`
-			const shardAbsolute = resolveWorkspacePath(this.persistence.root, shardRelative)
-			let entries: import('node:fs').Dirent[]
-			try {
-				entries = await fs.readdir(shardAbsolute, { withFileTypes: true })
-			}
-			catch (error) {
-				if (isNotFound(error)) continue
-				throw error
-			}
-			for (const entry of entries) {
-				if (!entry.isFile() || entry.isSymbolicLink() || entry.name.length !== 64) continue
-				identities.push(`sha256:${entry.name}`)
-			}
-		}
-		return identities.sort()
-	}
-}
-
 /** Per-instance commit listeners, private to this module so only `commitCanonicalWrite` calls them. */
 const commitListeners = new WeakMap<FileNativePersistence, Set<CanonicalCommitListener>>()
 
@@ -2026,8 +1169,7 @@ async function commitCanonicalWrite<Written extends boolean | void>(
 
 /**
  * Tells the commit listeners which resources a committed write changed, with their revision now.
- * A single-file resource's revision is that of the bytes just written; an Asset's covers its whole
- * directory, so it is read back (still under the lock) only when someone listens.
+ * A single-file resource's revision is that of the bytes just written.
  */
 async function notifyCommitListeners(persistence: FileNativePersistence, changes: readonly FileChange[]): Promise<void> {
 	const listeners = commitListenersOf(persistence)
@@ -2041,9 +1183,7 @@ async function notifyCommitListeners(persistence: FileNativePersistence, changes
 			const identity = `${resource.kind}\0${resource.key}`
 			if (seen.has(identity)) continue
 			seen.add(identity)
-			const revision = resource.kind === 'asset'
-				? revisionForResourceFiles('asset', await readVersionedResourceFilesUnlocked(persistence, resource, change.path)) ?? null
-				: change.bytes === undefined ? null : revisionForBytes(change.bytes)
+			const revision = change.bytes === undefined ? null : revisionForBytes(change.bytes)
 			committed.push({ kind: resource.kind, key: resource.key, revision })
 		}
 	}
@@ -2056,30 +1196,6 @@ async function notifyCommitListeners(persistence: FileNativePersistence, changes
 		try { listener(committed) }
 		catch (error) { diagnostics.error(`uiux: a commit listener failed: ${error instanceof Error ? error.message : String(error)}`) }
 	}
-}
-
-/** Every current file of one versioned resource: an Asset's whole directory, otherwise its one file. */
-async function readVersionedResourceFilesUnlocked(persistence: FileNativePersistence, resource: VersionedResourceIdentity, path: string): Promise<Map<string, Uint8Array>> {
-	const files = new Map<string, Uint8Array>()
-	if (resource.kind !== 'asset') {
-		const bytes = await persistence.readOptionalBytesUnlocked(path)
-		if (bytes) files.set(path, Uint8Array.from(bytes))
-		return files
-	}
-	const directory = assetDirectoryRelativePath(resource.key)
-	await assertSafePath(persistence.root, `${directory}/.placeholder`, true)
-	let entries: import('node:fs').Dirent[]
-	try { entries = await fs.readdir(resolveWorkspacePath(persistence.root, directory), { withFileTypes: true }) }
-	catch (error) {
-		if (isNotFound(error)) return files
-		throw error
-	}
-	for (const entry of entries) {
-		const relativePath = `${directory}/${entry.name}`
-		if (entry.isFile() && persistence.layout.classifyVersionedPath(relativePath))
-			files.set(relativePath, Uint8Array.from(await persistence.readBytesUnlocked(relativePath)))
-	}
-	return files
 }
 
 function compareCodeUnits(left: string, right: string): number {
@@ -2097,27 +1213,12 @@ function assertEmbeddedIdentity(key: string, resource: unknown, identityField: s
 /**
  * The revision persistence reports for one versioned resource, computed from that resource's files
  * alone (`files` maps each Workspace-relative path of the resource to its bytes). It is the value
- * `readRevision` returns for the same bytes: the manifest, a View, a Flow and a Locale hash their
- * single file; an Asset hashes its metadata and every content file, and falls back to the metadata
- * bytes alone when `asset.json` is not UTF-8 JSON. Returns `undefined` when the files hold no
- * resource (no file, or an Asset without `asset.json`) or when this build has no revision rule for
- * `kind` (seam 3: the resource-kind set is open).
+ * `readRevision` returns for the same bytes: the manifest and the Access presets file hash their
+ * single file. Returns `undefined` when the files hold no resource (no file) or when this build has
+ * no revision rule for `kind` (seam 3: the resource-kind set is open).
  */
 export function revisionForResourceFiles(kind: string, files: ReadonlyMap<string, Uint8Array>): ResourceRevision | undefined {
-	if (kind === 'asset') {
-		let metadataBytes: Uint8Array | undefined
-		const contentFiles: { filename: string; bytes: Uint8Array }[] = []
-		for (const [path, bytes] of files) {
-			const filename = path.slice(path.lastIndexOf('/') + 1)
-			if (filename === 'asset.json') metadataBytes = bytes
-			else if (isSafeAssetContentFilename(filename)) contentFiles.push({ filename, bytes })
-		}
-		if (!metadataBytes) return undefined
-		try { parseJsonBytes(metadataBytes, 'asset.json') }
-		catch { return revisionForBytes(metadataBytes) }
-		return assetRevision(metadataBytes, contentFiles)
-	}
-	if (kind !== 'workspace' && kind !== PRODUCT_KIT_RESOURCE_KIND && kind !== ACCESS_PRESETS_RESOURCE_KIND && kind !== 'view' && kind !== 'flow' && kind !== 'locale') return undefined
+	if (kind !== 'workspace' && kind !== ACCESS_PRESETS_RESOURCE_KIND) return undefined
 	if (files.size === 0) return undefined
 	if (files.size > 1)
 		throw new TypeError(`A ${kind} resource is exactly one file; received ${files.size}.`)
@@ -2126,26 +1227,6 @@ export function revisionForResourceFiles(kind: string, files: ReadonlyMap<string
 
 function revisionForBytes(bytes: Uint8Array): ResourceRevision {
 	return `r_${createHash('sha256').update('uiux-resource-revision\0').update(bytes).digest('base64url')}` as ResourceRevision
-}
-
-function assetRevision(metadataBytes: Uint8Array, contentFiles: readonly Readonly<{ filename: string; bytes: Uint8Array }>[]): ResourceRevision {
-	const hash = createHash('sha256').update('uiux-authored-asset-revision\0')
-	updateLengthFramed(hash, metadataBytes)
-	for (const file of [...contentFiles].sort((left, right) => left.filename.localeCompare(right.filename))) {
-		updateLengthFramed(hash, Buffer.from(file.filename, 'utf8'))
-		updateLengthFramed(hash, file.bytes)
-	}
-	return `r_${hash.digest('base64url')}` as ResourceRevision
-}
-
-function updateLengthFramed(hash: ReturnType<typeof createHash>, bytes: Uint8Array): void {
-	const length = Buffer.alloc(8)
-	length.writeBigUInt64BE(BigInt(bytes.byteLength))
-	hash.update(length).update(bytes)
-}
-
-function digestBytes(bytes: Uint8Array): `sha256:${string}` {
-	return `sha256:${createHash('sha256').update(bytes).digest('hex')}`
 }
 
 /** The canonical JSON bytes persistence writes: object members sorted by key, no whitespace, one trailing newline. */
@@ -2222,7 +1303,7 @@ function validateTransactionJournal(value: unknown, layout: WorkspaceLayout): Tr
 
 function assertTransactionalPath(layout: WorkspaceLayout, relativePath: string): void {
 	resolveWorkspacePath('/', relativePath)
-	if (!isInCodeDirectory(layout, relativePath) && layout.isCanonicalPath(relativePath)) return
+	if (layout.isCanonicalPath(relativePath)) return
 	throw new PersistenceError('persistence.path_rejected', `Path ${relativePath} is outside the allowed canonical Workspace layout.`)
 }
 

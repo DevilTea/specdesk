@@ -16,9 +16,8 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
  * never swept.
  */
 
-const VIEW_ID = '7f3d7780-3cb9-4e57-8f0b-2e8d569905c1'
-/** Overview, a View page, Flows, Reviews, Members and the Workspace pages. */
-const ROUTES = ['/', `/views/${VIEW_ID}`, '/flows', '/reviews', '/members', '/workspace/settings', '/workspace/access-presets', '/workspace/locales', '/workspace/assets', '/workspace/product-kit']
+/** Overview, Members and the Workspace pages. View、Flow、Review 和其他 Workspace 頁面隨後續階段的程式碼移出版控（D188）。 */
+const ROUTES = ['/', '/members', '/workspace/access-presets']
 
 const DESKTOP = { width: 1440, height: 900, touch: false }
 const TABLET = { width: 1024, height: 768, touch: false }
@@ -106,20 +105,6 @@ describe('On touch, no action or information depends on hover (Rule 01a116f0-952
 		}, INTERACTIVE))
 		expect(offenders).toEqual([])
 	}, 180_000)
-
-	it('keeps the Locales row action, hover-revealed on desktop, visible on touch', async () => {
-		const { context, page } = await open('/workspace/locales', PHONE, 'en-US')
-		try {
-			const remove = page.locator('button[aria-label]').filter({ has: page.locator('svg, [class*="i-"]') }).first()
-			await remove.waitFor({ state: 'attached' })
-			expect(await remove.evaluate((element) => {
-				let opacity = 1
-				for (let node: Element | null = element; node; node = node.parentElement) opacity *= Number.parseFloat(getComputedStyle(node).opacity)
-				return opacity
-			})).toBe(1)
-		}
-		finally { await context.close() }
-	}, 60_000)
 })
 
 /**
@@ -173,9 +158,6 @@ describe('zh-TW label length tolerance (Rule 01a116f0-93d4-7787-a451-9613c16592f
 					const box = element.getBoundingClientRect()
 					if (box.width <= 1 || box.height <= 1) continue
 					if (!(element.textContent ?? '').trim()) continue
-					// Allowlist: an Asset tile truncates Asset data (the file name and media type) by design; its
-					// accessible name and the detail panel carry the full text, and it clips in English as well.
-					if (element.matches('[data-asset-tile]')) continue
 					// Cut off: text clipped by the element or by a descendant that carries it.
 					for (const node of [element, ...Array.from(element.querySelectorAll<HTMLElement>('*'))]) {
 						const nodeStyle = getComputedStyle(node)

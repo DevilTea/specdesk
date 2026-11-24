@@ -15,8 +15,8 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
  * that goes out keeps the page from reaching idle, and is also recorded by URL.
  */
 
-const VIEW_ID = '7f3d7780-3cb9-4e57-8f0b-2e8d569905c1'
-const ROUTES = ['/', `/views/${VIEW_ID}`, `/views/${VIEW_ID}?panel=history`, '/flows', '/reviews', '/workspace/settings', '/workspace/product-kit', '/workspace/access-presets', '/workspace/locales', '/workspace/assets']
+// View、Flow、Review 和其他 Workspace 頁面隨後續階段的程式碼移出版控（D188）。
+const ROUTES = ['/', '/members', '/workspace/access-presets']
 
 let server: WorkbenchServer
 let browser: Browser

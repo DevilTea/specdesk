@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
 import { connect, createServer } from 'node:net'
@@ -9,12 +9,9 @@ import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const host = '127.0.0.1'
-const KIT_BUILD_LOG_LINE = 'smoke kit build: copied the Adapter into dist/'
 let workspaceRoot
 let uiuxHome
 let otherWorkspace
-// The product project `uiux components add` copies into, outside the Workspace and any Git repository.
-let productProject
 // The configured-origin run: a fresh roster home (first run), and the self-signed TLS material of its proxy.
 let originsHome
 let tlsDir
@@ -33,7 +30,7 @@ function cleanup() {
 	cleanupPromise ??= (async () => {
 		await Promise.all([...children.keys()].map(stopChild))
 		await Promise.all([...proxies].map(proxy => new Promise((resolve) => { proxy.closeAllConnections(); proxy.close(() => resolve()) })))
-		const dirs = [workspaceRoot, otherWorkspace, productProject, uiuxHome, originsHome, tlsDir].filter(dir => dir !== undefined)
+		const dirs = [workspaceRoot, otherWorkspace, uiuxHome, originsHome, tlsDir].filter(dir => dir !== undefined)
 		const removed = await Promise.allSettled(dirs.map(dir => rm(dir, { recursive: true, force: true, maxRetries: 5 })))
 		const failures = removed.filter(result => result.status === 'rejected').map(result => result.reason)
 		if (failures.length > 0) throw new AggregateError(failures, 'Server smoke cleanup could not remove its temporary directories.')
@@ -59,10 +56,8 @@ let port
 let auth
 let failed = false
 try {
-	// Keep the temporary Workspace under the repository so its Adapter resolves the
-	// repository's widget-core copy, while Nitro resolves its external from
-	// .output/server/node_modules. This deliberately exercises the production-only
-	// duplicate-module boundary that unit tests cannot reproduce.
+	// The temporary Workspace stays under the repository (a Git work tree, which the server requires).
+	// 原本放在這裡是為了讓 Adapter 解析到 repository 的 widget-core；Adapter 移出版控後（D188）只剩 Git 的理由。
 	workspaceRoot = await mkdtemp(join(process.cwd(), '.uiux-server-smoke-'))
 	// Access rosters live in a private UIUX_HOME, never the developer's ~/.uiux.
 	uiuxHome = await mkdtemp(join(tmpdir(), 'uiux-smoke-home-'))
@@ -74,63 +69,13 @@ try {
 	const cliBaseEnv = { ...process.env, UIUX_HOME: uiuxHome }
 	const uiuxCli = (...args) => execFileSync(process.execPath, ['bin/uiux.mjs', ...args], { encoding: 'utf8', env: cliBaseEnv })
 
-	// A current-schema Workspace from uiux init (the manifest and the Access presets file at the root),
-	// with the Adapter list in product-kit.json and a ./ Adapter resolved from the output of a
-	// node-script kit build (Feature 01a11bb1-8534-7f0f-b8d0-de7efabe31f7): kit/package.json declares
-	// `node build.mjs`, which copies the Adapter source into kit/dist/. kit/src/ holds one component
-	// for `uiux components add|diff`.
+	// A current-schema Workspace from uiux init (the manifest and the Access presets file at the root).
+	// Kit 建置、Adapter 和 `uiux components` 的部分隨後續階段的程式碼移出版控（D188）。
 	uiuxCli('init', '--workspace', workspaceRoot)
-	await mkdir(join(workspaceRoot, 'kit', 'adapters'), { recursive: true })
-	await mkdir(join(workspaceRoot, 'kit', 'src', 'ds'), { recursive: true })
-	await writeFile(join(workspaceRoot, 'kit', 'package.json'), `${JSON.stringify({
-		name: 'smoke-kit',
-		private: true,
-		type: 'module',
-		uiux: { output: 'dist', build: { command: [process.execPath, 'build.mjs'], timeoutSeconds: 30 } },
-	}, null, 2)}\n`)
-	await writeFile(join(workspaceRoot, 'kit', 'build.mjs'), [
-		"import { cpSync, mkdirSync } from 'node:fs'",
-		"mkdirSync('dist/adapters', { recursive: true })",
-		"cpSync('adapters/smoke.mjs', 'dist/adapters/smoke.mjs')",
-		`console.log(${JSON.stringify(KIT_BUILD_LOG_LINE)})`,
-		'',
-	].join('\n'))
-	await writeFile(join(workspaceRoot, 'kit', 'src', 'ds', 'SmokeBadge.vue'), '<template><span class="smoke-badge"><slot /></span></template>\n')
-	await writeFile(join(workspaceRoot, 'kit', 'adapters', 'smoke.mjs'), [
-		"import { createWidgetPlugin } from '@deviltea/widget-core'",
-		'',
-		"export const smokePlugin = createWidgetPlugin('SmokeWidget')",
-		"  .description('Production Nitro adapter identity smoke plugin.')",
-		'  .interfaces()',
-		'  .done()',
-		'',
-		'export const manifest = {',
-		"  id: 'production-identity-smoke',",
-		"  apiVersion: '1',",
-		'  widgetPlugins: [smokePlugin],',
-		'  catalog: { widgets: { SmokeWidget: {} } },',
-		'  renderers: [],',
-		'  providers: [],',
-		'}',
-		'',
-		'export default manifest',
-		'',
-	].join('\n'))
 	// The current product schema, from the package (the server opens it as `current`).
 	const { uiuxWorkspaceSchemaVersion } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 	if (JSON.parse(await readFile(join(workspaceRoot, 'workspace.json'), 'utf8')).schemaVersion !== uiuxWorkspaceSchemaVersion)
 		throw new Error('uiux init did not write the current schemaVersion.')
-	// The empty default-Locale file, so a new Workspace renders a Preview right away (issue #94).
-	if (await readFile(join(workspaceRoot, 'i18n', 'en-US.json'), 'utf8') !== '{}\n')
-		throw new Error('uiux init did not write the empty default-Locale file i18n/en-US.json.')
-	await writeFile(join(workspaceRoot, 'product-kit.json'), `${JSON.stringify({
-		designSystems: [],
-		adapters: [{ moduleSpecifier: './dist/adapters/smoke.mjs' }],
-		styles: [],
-		themes: {},
-		components: { 'smoke-badge': { files: ['src/ds/SmokeBadge.vue'], layer: 'design-system' } },
-		widgets: {},
-	}, null, 2)}\n`)
 
 	uiuxCli('member', 'add', 'smoke-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceRoot)
 	const token = uiuxCli('token', 'create', '--member', 'smoke-agent', '--workspace', workspaceRoot).match(/uiux_t_\S+/u)?.[0]
@@ -198,39 +143,7 @@ try {
 	if (body.resource?.schemaVersion !== uiuxWorkspaceSchemaVersion || body.inspection?.state !== 'current')
 		throw new Error(`Selected Workspace route returned an unexpected body: ${JSON.stringify(body)}`)
 
-	// The server starts the declared kit build; its output, not kit/adapters/, provides the Adapter.
-	const buildDeadline = Date.now() + 15_000
-	let build
-	for (;;) {
-		const read = await fetch(`http://${host}:${port}/api/product-kit/build`, { headers: auth })
-		if (read.status !== 200) throw new Error(`GET /api/product-kit/build returned HTTP ${read.status}.`)
-		build = (await read.json()).build
-		if (build?.state === 'ready') break
-		if (build?.state !== 'building' || Date.now() > buildDeadline)
-			throw new Error(`The node-script kit build did not become ready: ${JSON.stringify(build)}\n${serverOutput}`)
-		await new Promise(resolve => setTimeout(resolve, 100))
-	}
-	const buildLog = await fetch(`http://${host}:${port}/api/product-kit/build/log`, { headers: auth })
-	if (buildLog.status !== 200 || !(await buildLog.json()).log?.includes(KIT_BUILD_LOG_LINE))
-		throw new Error(`The kit build log does not hold the build's output (HTTP ${buildLog.status}).`)
-
-	const adapters = await fetch(`http://${host}:${port}/api/preview/adapters`, { headers: auth })
-	if (adapters.status !== 200) throw new Error(`Preview adapters route returned HTTP ${adapters.status}.`)
-	const adapterBody = await adapters.json()
-	if (adapterBody.state !== 'valid' || adapterBody.summaries?.[0]?.adapterId !== 'production-identity-smoke' || !adapterBody.bundleUrl)
-		throw new Error(`Production Nitro failed to resolve a Workspace Adapter created by the repository widget-core runtime: ${JSON.stringify(adapterBody)}`)
-
-	const runtime = await fetch(new URL(adapterBody.bundleUrl, `http://${host}:${port}/`), { headers: auth })
-	if (!runtime.ok || !(await runtime.text()).includes('mountPreviewRuntime'))
-		throw new Error('Preview runtime bundle was not materialized for the production identity smoke Adapter.')
-
-	console.log(`Nitro smoke passed: health, 401 without a token and for another Workspace's token, a CLI-created token on /api and /mcp, selected Workspace API, a node-script kit build reaching ready with its log, and cross-module Workspace Adapter preview resolution from the build output against schemaVersion ${uiuxWorkspaceSchemaVersion}.`)
-
-	await smokeComponents()
-
-	const changesStarted = Date.now()
-	await smokeChanges({ origin: `http://${host}:${port}`, auth, mcpHeaders })
-	console.log(`Changes smoke passed in ${Date.now() - changesStarted} ms: the read-only changes since the Git base list nothing at the base, an Agent's MCP create_view adds its View, a resource's semantic diff reads, and the base toggle answers.`)
+	console.log(`Nitro smoke passed: health, 401 without a token and for another Workspace's token, a CLI-created token on /api and /mcp, and the selected Workspace API against schemaVersion ${uiuxWorkspaceSchemaVersion}.`)
 
 	await smokeAccessPresets(uiuxCli)
 
@@ -352,17 +265,19 @@ async function smokeLoopbackOnlyCli() {
 			['GET', '/api/health', { host: `rebind.attacker.test:${port}` }, 421],
 			['GET', asset ?? '/_nuxt/missing.js', { host: `rebind.attacker.test:${port}` }, 421],
 			['POST', '/mcp', { 'host': `rebind.attacker.test:${port}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, 421],
-			['POST', '/api/resources/list', { 'content-type': 'application/json', 'origin': 'https://attacker.test' }, 403],
-			['POST', '/api/resources/list', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, 403],
-			['POST', '/api/resources/list', { 'content-type': 'text/plain' }, 415],
-			['POST', '/api/resources/list', { 'content-type': 'application/json' }, 401],
-			['POST', '/api/resources/list', { 'content-type': 'application/json', ...auth }, 200],
-			['POST', '/api/resources/list', { 'content-type': 'application/json', ...auth, 'origin': `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, 200],
+			// 原本用 POST /api/resources/list，它隨後續階段的程式碼移出版控（D188）；改用留下的寫入路由
+			// PUT /api/access-presets。Agent token 通過 gate 後由路由以 auth.scope_denied 拒絕（presets.manage 是 humanOnly）。
+			['PUT', '/api/access-presets', { 'content-type': 'application/json', 'origin': 'https://attacker.test' }, 403],
+			['PUT', '/api/access-presets', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, 403],
+			['PUT', '/api/access-presets', { 'content-type': 'text/plain' }, 415],
+			['PUT', '/api/access-presets', { 'content-type': 'application/json' }, 401],
+			['PUT', '/api/access-presets', { 'content-type': 'application/json', ...auth }, 403, 'auth.scope_denied'],
+			['PUT', '/api/access-presets', { 'content-type': 'application/json', ...auth, 'origin': `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, 403, 'auth.scope_denied'],
 		]
-		for (const [method, path, headers, expected] of checks) {
-			const response = await request(method, path, headers, method === 'POST' ? JSON.stringify({ kinds: ['view'], limit: 1 }) : undefined)
-			if (response.status !== expected)
-				throw new Error(`${method} ${path} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}: ${response.body}`)
+		for (const [method, path, headers, expected, expectedCode] of checks) {
+			const response = await request(method, path, headers, method === 'PUT' ? JSON.stringify({ expectedRevision: null, presets: [] }) : undefined)
+			if (response.status !== expected || (expectedCode !== undefined) !== response.body.includes('"auth.scope_denied"'))
+				throw new Error(`${method} ${path} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}${expectedCode ? ` ${expectedCode}` : ''}: ${response.body}`)
 			if (Object.keys(response.headers).some(name => name.startsWith('access-control-')))
 				throw new Error(`${method} ${path} sent CORS headers: ${JSON.stringify(response.headers)}`)
 		}
@@ -465,21 +380,22 @@ async function smokeConfiguredOrigins() {
 		const token = uiuxCli('token', 'create', '--member', 'origin-agent', '--workspace', workspaceRoot).match(/uiux_t_\S+/u)?.[0]
 		if (!token) throw new Error('uiux token create printed no token.')
 		const bearer = { authorization: `Bearer ${token}` }
-		const list = JSON.stringify({ kinds: ['view'], limit: 1 })
+		// 寫入路由改用 PUT /api/access-presets（見 smokeLoopbackOnlyCli）：通過 gate 的請求由路由以 auth.scope_denied 拒絕。
+		const presetsBody = JSON.stringify({ expectedRevision: null, presets: [] })
 		const checks = [
 			[lanOrigin, 'GET', '/api/health', {}, 200],
 			[lanOrigin, 'GET', '/', { host: `rebind.attacker.test:${lanPort}` }, 421],
-			[lanOrigin, 'POST', '/api/resources/list', { 'content-type': 'application/json', ...bearer }, 200],
-			[lanOrigin, 'POST', '/api/resources/list', { 'content-type': 'application/json', ...bearer, origin: lanOrigin, 'sec-fetch-site': 'same-origin' }, 200],
-			[lanOrigin, 'POST', '/api/resources/list', { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403],
-			[lanOrigin, 'POST', '/api/resources/list', { 'content-type': 'application/json', ...bearer, origin: 'https://attacker.test' }, 403],
-			[secureOrigin, 'POST', '/api/resources/list', { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 200],
-			[secureOrigin, 'POST', '/api/resources/list', { 'content-type': 'application/json', ...bearer, origin: `http://uiux-secure.test:${securePort}` }, 403],
+			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer }, 403, 'auth.scope_denied'],
+			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: lanOrigin, 'sec-fetch-site': 'same-origin' }, 403, 'auth.scope_denied'],
+			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403],
+			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: 'https://attacker.test' }, 403],
+			[secureOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403, 'auth.scope_denied'],
+			[secureOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: `http://uiux-secure.test:${securePort}` }, 403],
 		]
-		for (const [target, method, path, headers, expected] of checks) {
-			const response = await viaProxy(target, method, path, headers, method === 'POST' ? list : undefined)
-			if (response.status !== expected)
-				throw new Error(`${method} ${path} through ${target} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}: ${response.body}`)
+		for (const [target, method, path, headers, expected, expectedCode] of checks) {
+			const response = await viaProxy(target, method, path, headers, method === 'PUT' ? presetsBody : undefined)
+			if (response.status !== expected || (expectedCode !== undefined) !== response.body.includes('"auth.scope_denied"'))
+				throw new Error(`${method} ${path} through ${target} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}${expectedCode ? ` ${expectedCode}` : ''}: ${response.body}`)
 		}
 
 		// /mcp streams its event-stream answer through the proxy. (`GET /api/events` is not built
@@ -555,92 +471,9 @@ function ownerNickname(output) {
 	return nickname
 }
 
-// The changes since the Git base end to end, through the public HTTP and MCP surfaces only: a
-// committed base, then a View an Agent creates over MCP.
-async function smokeChanges({ origin, auth, mcpHeaders }) {
-	const VIEW_ID = '0b11e2e0-0000-4000-8000-00000000b011'
-	const viewSpec = intent => ({ intent, entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [] })
-	async function callTool(name, args) {
-		const response = await fetch(`${origin}/mcp`, {
-			method: 'POST',
-			headers: { ...mcpHeaders, ...auth, 'mcp-protocol-version': '2025-06-18' },
-			body: JSON.stringify({ jsonrpc: '2.0', id: 101, method: 'tools/call', params: { name, arguments: args } }),
-		})
-		const text = await response.text()
-		if (response.status !== 200) throw new Error(`MCP ${name} returned HTTP ${response.status}: ${text}`)
-		// A stateless Streamable HTTP response is either JSON or one SSE event carrying the JSON-RPC answer.
-		const payload = response.headers.get('content-type')?.includes('text/event-stream')
-			? text.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).at(-1)
-			: text
-		const message = JSON.parse(payload ?? 'null')
-		if (!message?.result || message.result.isError) throw new Error(`MCP ${name} failed: ${payload}`)
-		return message.result.structuredContent
-	}
-	async function api(path) {
-		const response = await fetch(`${origin}${path}`, { headers: auth })
-		return { status: response.status, body: await response.json() }
-	}
-
-	// The repository ignores the smoke directory, so it becomes a work tree of its own with one commit as the base.
-	const git = (...args) => execFileSync('git', ['-C', workspaceRoot, '-c', 'user.name=smoke', '-c', 'user.email=smoke@example.com', ...args], { encoding: 'utf8' })
-	git('init', '-q')
-	git('add', '-A')
-	git('commit', '-q', '-m', 'base')
-	const before = await api('/api/changes')
-	if (before.status !== 200 || before.body.status !== 'listed' || before.body.changes.length !== 0)
-		throw new Error(`GET /api/changes returned HTTP ${before.status}, expected nothing changed since the base: ${JSON.stringify(before.body)}`)
-
-	await callTool('create_view', { id: VIEW_ID, name: 'Changes smoke', spec: viewSpec('first') })
-	const after = await api('/api/changes?base=head')
-	if (!after.body.changes?.some(change => change.kind === 'view' && change.key === VIEW_ID && change.status === 'added'))
-		throw new Error(`The new View is not listed as added: ${JSON.stringify(after.body)}`)
-	const diff = await api(`/api/changes/diff?kind=view&key=${VIEW_ID}`)
-	if (diff.status !== 200 || diff.body.status !== 'compared' || diff.body.changeStatus !== 'added' || diff.body.diff?.type !== 'view')
-		throw new Error(`GET /api/changes/diff returned HTTP ${diff.status}: ${JSON.stringify(diff.body)}`)
-	// The toggle never fails: with no default branch it keeps HEAD, and with one it answers a merge base or says why not.
-	const toggled = await api('/api/changes?base=merge-base')
-	if (toggled.status !== 200 || !['listed', 'unavailable'].includes(toggled.body.status))
-		throw new Error(`GET /api/changes?base=merge-base returned HTTP ${toggled.status}: ${JSON.stringify(toggled.body)}`)
-	if ((await fetch(`${origin}/api/changes`)).status !== 401) throw new Error('GET /api/changes answered without a credential.')
-}
-
-// `uiux components add|diff` through the binary (Clauses 01a11bb1-9b89-… and 01a11bb1-9bef-…): a
-// copy of the kit's component into a product project with its copy record, a clean `diff --check`,
-// and a hand-edited copy reported as `modified` with exit 1. The commands need no credential.
-async function smokeComponents() {
-	productProject = await realpath(await mkdtemp(join(tmpdir(), 'uiux-smoke-product-')))
-	await writeFile(join(productProject, 'package.json'), '{ "name": "smoke-product" }\n')
-	const cli = join(process.cwd(), 'bin', 'uiux.mjs')
-	const components = (...args) => spawnSync(process.execPath, [cli, 'components', ...args, '--project', productProject, '--workspace', workspaceRoot], {
-		// --to names a directory relative to the working directory, here the product project.
-		cwd: productProject,
-		encoding: 'utf8',
-		env: { ...process.env, UIUX_HOME: uiuxHome },
-		timeout: 15_000,
-	})
-	const add = components('add', 'smoke-badge', '--to', 'src/ui')
-	if (add.status !== 0) throw new Error(`uiux components add exited ${add.status}.\n${add.stdout}${add.stderr}`)
-	const copyPath = join(productProject, 'src', 'ui', 'ds', 'SmokeBadge.vue')
-	if (await readFile(copyPath, 'utf8') !== await readFile(join(workspaceRoot, 'kit', 'src', 'ds', 'SmokeBadge.vue'), 'utf8'))
-		throw new Error('uiux components add did not copy the kit source unchanged.')
-	const record = JSON.parse(await readFile(join(productProject, 'uiux-components.json'), 'utf8'))
-	if (record.components?.['smoke-badge']?.files?.['src/ui/ds/SmokeBadge.vue']?.source !== 'src/ds/SmokeBadge.vue')
-		throw new Error(`uiux components add wrote an unexpected copy record: ${JSON.stringify(record)}`)
-
-	const clean = components('diff', '--check')
-	if (clean.status !== 0 || !clean.stdout.includes('unchanged src/ui/ds/SmokeBadge.vue (smoke-badge)'))
-		throw new Error(`uiux components diff --check on an untouched copy exited ${clean.status}.\n${clean.stdout}${clean.stderr}`)
-	await writeFile(copyPath, '<template><span class="smoke-badge edited"><slot /></span></template>\n')
-	const drifted = components('diff', '--check')
-	if (drifted.status !== 1 || !drifted.stdout.includes('modified  src/ui/ds/SmokeBadge.vue (smoke-badge)'))
-		throw new Error(`uiux components diff --check on an edited copy exited ${drifted.status}, expected 1 naming it modified.\n${drifted.stdout}${drifted.stderr}`)
-	console.log('Components smoke passed: uiux components add copied the kit component with its copy record, and diff --check reported it unchanged (exit 0), then modified after an edit (exit 1).')
-}
-
 // The Access presets on HTTP (Clause 01a11c09-a50e-7531-b16e-74ba685c6bad) and the permission keys: a human Owner's
 // Workbench session edits the Workspace's presets file; an Agent's token is refused that edit
-// (`presets.manage` is humanOnly); the CLI applies the new preset from the Workspace file; and the
-// member it made, holding `workspace.read` only, is refused a View write naming `views.write`.
+// (`presets.manage` is humanOnly); and the CLI applies the new preset from the Workspace file.
 async function smokeAccessPresets(uiuxCli) {
 	const origin = `http://${host}:${port}`
 	uiuxCli('member', 'add', 'smoke-owner', '--kind', 'human', '--preset', 'Owner', '--workspace', workspaceRoot)
@@ -671,14 +504,7 @@ async function smokeAccessPresets(uiuxCli) {
 	uiuxCli('member', 'add', 'smoke-reader', '--kind', 'agent', '--preset', 'Smoke reader', '--workspace', workspaceRoot)
 	const listed = uiuxCli('member', 'list', '--workspace', workspaceRoot).split('\n').find(line => line.includes('smoke-reader'))
 	if (!listed?.includes('Smoke reader')) throw new Error(`uiux member list does not label smoke-reader with the edited preset: ${listed}`)
-	const token = uiuxCli('token', 'create', '--member', 'smoke-reader', '--workspace', workspaceRoot).match(/uiux_t_\S+/u)?.[0]
-	if (!token) throw new Error('uiux token create printed no token.')
-	const viewSpec = { intent: 'refused', entryConditions: [], interactionRules: [], constraints: [], accessibility: [], references: [] }
-	const write = await request('POST', '/api/views', { 'content-type': 'application/json', authorization: `Bearer ${token}` }, JSON.stringify({ name: 'Refused', spec: viewSpec }))
-	const writeRefusal = JSON.parse(write.body)
-	if (write.status !== 403 || writeRefusal.code !== 'auth.scope_denied' || JSON.stringify(writeRefusal.requiredKeys) !== JSON.stringify(['views.write']))
-		throw new Error(`A workspace.read-only token's POST /api/views returned HTTP ${write.status}, expected 403 auth.scope_denied naming views.write: ${write.body}`)
-	console.log('Access presets smoke passed: an Owner session edited access-presets.json over HTTP, an Agent token was refused that edit naming presets.manage, uiux member add applied the new preset from the Workspace file, and its workspace.read-only member was refused a View write naming views.write.')
+	console.log('Access presets smoke passed: an Owner session edited access-presets.json over HTTP, an Agent token was refused that edit naming presets.manage, and uiux member add applied the new preset from the Workspace file.')
 }
 
 function canConnect(address, targetPort) {

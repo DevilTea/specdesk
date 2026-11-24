@@ -198,10 +198,13 @@ describe('Workbench i18n guard', () => {
 	})
 })
 
-/** Diagnostic codes the server and domain emit: `code: '<ns>.<name>'` and `fn('<ns>.<name>', …)`. */
+/**
+ * Diagnostic codes the server and domain emit: `code: '<ns>.<name>'`, `fn('<ns>.<name>', …)`, and a code passed
+ * on before its JSON Pointer path, such as `reject(status, text, '<ns>.<name>', '/headers/host', …)`.
+ */
 function emittedCodes(): Map<string, string> {
 	const codes = new Map<string, string>()
-	const patterns = [/code:\s*'([a-z_]+\.[a-z0-9_.]+)'/g, /\(\s*'([a-z_]+\.[a-z0-9_]+)'\s*,\s*[`'"a-zA-Z$]/g]
+	const patterns = [/code:\s*'([a-z_]+\.[a-z0-9_.]+)'/g, /\(\s*'([a-z_]+\.[a-z0-9_]+)'\s*,\s*[`'"a-zA-Z$]/g, /'([a-z_]+\.[a-z0-9_]+)'\s*,\s*['`]\//g]
 	for (const path of [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'server'))].filter(file => file.endsWith('.ts'))) {
 		const source = readFileSync(path, 'utf8')
 		for (const pattern of patterns) for (const match of source.matchAll(pattern)) if (!codes.has(match[1]!)) codes.set(match[1]!, relative(ROOT, path))
@@ -220,8 +223,9 @@ describe('Workbench copy for server diagnostics', () => {
 	const codes = emittedCodes()
 
 	it('finds the codes it guards', () => {
-		expect(codes.size).toBeGreaterThan(200)
-		expect(codes.has('review.message_body_empty')).toBe(true)
+		// 後續階段的領域移出版控後（D188）剩下存取、儲存和請求 gate 的代碼。
+		expect(codes.size).toBeGreaterThan(50)
+		expect(codes.has('auth.scope_denied')).toBe(true)
 	})
 
 	it('has a namespace sentence in both catalogs for every code the server can send', () => {

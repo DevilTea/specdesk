@@ -36,7 +36,7 @@ describe('raw console and stdio restriction', () => {
 		['src/server/example.ts', 'import { log } from \'node:console\'\nlog(\'x\')\n'],
 		['src/server/example.ts', 'import { log } from \'console\'\nlog(\'x\')\n'],
 		['src/server/example.ts', 'await import(\'node:console\')\n'],
-		['src/adapter-entry/index.js', 'require(\'node:console\').log(\'x\')\n'],
+		['src/domain/example.js', 'require(\'node:console\').log(\'x\')\n'],
 		['src/server/example.ts', 'import p from \'node:process\'\np.stdout.write(\'x\')\n'],
 		['src/server/example.ts', 'import * as p from \'node:process\'\np.stdout.write(\'x\')\n'],
 		['src/server/example.ts', 'import { stderr } from \'node:process\'\nstderr.write(\'x\')\n'],

@@ -33,8 +33,7 @@ export default defineNitroPlugin((nitroApp) => {
 			process.exit(2)
 		}
 		const runtime = getSelectedWorkspaceServerRuntime()
-		// A live server holds its selected Workspace so `uiux artifacts gc` refuses to run underneath
-		// it, and `uiux invite create` can name its port.
+		// A live server holds its selected Workspace so `uiux invite create` can name its port.
 		if (!import.meta.prerender) {
 			// The graceful shutdown waits for open connections before the `close` hook runs, and an
 			// event stream never ends by itself: close the streams as soon as the signal arrives.
@@ -63,14 +62,6 @@ export default defineNitroPlugin((nitroApp) => {
 					return undefined
 				})
 			process.once('exit', () => acquiredHold?.releaseSync())
-			// The kit build (Rule 01a11bb1-9d90-79c0-a51d-44382359bb6b): one process for the Workspace, the
-			// declared watch command or else the build command once. Its argument array is printed first.
-			void runtime.kitBuild.start().catch((error: unknown) => {
-				diagnostics.warn(`uiux: could not start the kit build: ${error instanceof Error ? error.message : String(error)}`)
-			})
-			process.once('exit', () => runtime.kitBuild.stopSync())
-			// View thumbnails (Feature 01a19b99-c9ee-…): the worker runs with the server only, never in a formal capture or a CLI-only command.
-			runtime.thumbnails.start()
 		}
 	}
 	nitroApp.hooks.hook('close', async () => {
