@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { createUuidV7Generator, isUuidV7, uuidV7Timestamp } from '../src/domain/uuid-v7'
 import {
+	revisionForBytes,
 	storageStateKey,
 	type FileNativePersistence,
 	type FileNativePersistenceOptions,
@@ -256,7 +257,11 @@ describe('schemaVersion 1 (D62, D112)', () => {
 		expect((await engine.inspectWorkspace()).inspection).toMatchObject({ state: 'unsupported', version: schemaVersion })
 		const before = await listFiles(join(project.repo, '.specdesk'))
 		await expect(engine.collection('note').create({ title: 'x' })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
-		await expect(engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: (await engine.accessPresets.readRevision())!, resource: builtInAccessPresetsFile() })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		const presetsBytes = await readFile(join(project.repo, '.specdesk', 'access-presets.json'))
+		await expect(engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: revisionForBytes(presetsBytes), resource: builtInAccessPresetsFile() })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		// 單檔資源的讀取也拒絕（D62：沒有舊格式的讀取能力）。
+		await expect(engine.accessPresets.readInspected()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(engine.accessPresets.readRevision()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 		await expect(engine.writeBatch([{ action: 'create', kind: 'note', data: {} }])).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 		expect(await listFiles(join(project.repo, '.specdesk'))).toEqual(before)
 	})

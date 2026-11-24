@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -357,5 +357,89 @@ describe('crash during recovery, and recover()', () => {
 		await writeFile(path, '{"half":"applied"}\n')
 		expect(await engine.recover()).toEqual({ rolledBack: 1, committed: 0, discarded: 0, temporaryFilesRemoved: 0, changed: true })
 		expect(await engine.recover()).toEqual({ rolledBack: 0, committed: 0, discarded: 0, temporaryFilesRemoved: 0, changed: false })
+	})
+})
+
+describe('temporary-file sweep and recovery bookkeeping (review round 2)', () => {
+	it.skipIf(process.getuid?.() === 0)('skips an unreadable directory with a warning instead of blocking reads, writes and recover()', async () => {
+		const project = await makeProject()
+		const worktree = await project.worktree('unreadable')
+		const junk = join(worktree, '.specdesk', 'junk')
+		await mkdir(junk)
+		await chmod(junk, 0o000)
+		try {
+			const engine = project.open(worktree)
+			expect((await engine.inspectWorkspace()).inspection.state).toBe('current')
+			expect((await engine.collection('note').create({ title: 'x' })).id).toBeTruthy()
+			expect(await engine.recover()).toMatchObject({ rolledBack: 0 })
+		}
+		finally {
+			await chmod(junk, 0o755)
+		}
+	})
+
+	it('reports an implicit recovery done by an earlier read on the next recover(), once', async () => {
+		const project = await makeProject()
+		const worktree = await project.worktree('implicit')
+		const engine = project.open(worktree)
+		const note = await engine.collection('note').create({ title: 'A1' })
+		const path = await notePath(project, note.id, worktree)
+		const original = await readFile(path)
+		await plantTransaction(engine, { ...project, repo: worktree }, note.id, journalFor(note.id), { applying: true })
+		await writeFile(path, '{"half":"applied"}\n')
+		// 例如 Workbench 的讀取比啟動程式的 recover() 先到。
+		await project.open(worktree).inspectWorkspace()
+		expect(await readFile(path)).toEqual(original)
+		expect(await project.open(worktree).recover()).toMatchObject({ rolledBack: 1, changed: true })
+		expect(await project.open(worktree).recover()).toMatchObject({ rolledBack: 0, changed: false })
+	})
+
+	it('never descends into .git when the Workspace is the worktree root', async () => {
+		const project = await makeProject()
+		const temporary = '.x.json.specdesk-11111111-1111-4111-8111-111111111111.tmp'
+		await writeFile(join(project.repo, '.git', temporary), 'not the engine')
+		await writeFile(join(project.repo, temporary), 'engine leftover')
+		expect(await project.open(project.repo, { workspacePath: '' }).recover()).toMatchObject({ temporaryFilesRemoved: 1 })
+		expect(await listFiles(join(project.repo, '.git'))).toContain(temporary)
+		expect(await listFiles(project.repo)).not.toContain(temporary)
+	})
+
+	it('never descends into a nested repository or worktree, so another engine\'s in-flight temporary files survive', async () => {
+		const project = await makeProject()
+		const workspace = join(project.repo, '.specdesk')
+		const temporary = '.y.json.specdesk-22222222-2222-4222-8222-222222222222.tmp'
+		await mkdir(join(workspace, 'nested-worktree'), { recursive: true })
+		await writeFile(join(workspace, 'nested-worktree', '.git'), 'gitdir: elsewhere\n')
+		await writeFile(join(workspace, 'nested-worktree', temporary), 'inner engine')
+		await mkdir(join(workspace, 'nested-repo', '.git'), { recursive: true })
+		await writeFile(join(workspace, 'nested-repo', temporary), 'inner engine')
+		expect(await project.open(project.repo).recover()).toMatchObject({ temporaryFilesRemoved: 0 })
+		expect(await listFiles(workspace)).toEqual(expect.arrayContaining([`nested-worktree/${temporary}`, `nested-repo/${temporary}`]))
+	})
+
+	it('does not count a leftover .cleanup-* directory as a pending transaction', async () => {
+		const project = await makeProject()
+		const worktree = await project.worktree('cleanup-left')
+		const engine = project.open(worktree)
+		await engine.recover()
+		await mkdir(join(engine.stateDirectory, 'transactions', '.cleanup-0190a000-0000-4000-8000-00000000000a'))
+		await writeFile(join(engine.stateDirectory, 'worktree.json'), '')
+		await project.open(worktree).recover()
+		expect(JSON.parse(await readFile(join(engine.stateDirectory, 'worktree.json'), 'utf8'))).toMatchObject({ workspacePath: '.specdesk' })
+		expect(await listFiles(join(engine.stateDirectory, 'transactions'))).toEqual([])
+	})
+
+	it('blocks, and keeps the transaction, when APPLYING exists but the journal is missing', async () => {
+		const project = await makeProject()
+		const engine = project.open(project.repo)
+		const note = await engine.collection('note').create({ title: 'A1' })
+		const path = await notePath(project, note.id)
+		const transaction = await plantTransaction(engine, project, note.id, '', { applying: true })
+		await rm(join(transaction, 'journal.json'))
+		await writeFile(path, '{"half":"applied"}\n')
+		await expect(project.open(project.repo).recover()).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
+		await expect(project.open(project.repo).collection('note').read(note.id)).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
+		expect(await listFiles(transaction)).toContain('APPLYING')
+		expect(await readFile(path, 'utf8')).toBe('{"half":"applied"}\n')
 	})
 })

@@ -152,6 +152,10 @@ describe('reading and update_access_presets over HTTP (Clauses 01a11c09-a50e, 01
 		const refused = await updateAccessPresetsForHttp(http(oldApp, OWNER), { expectedRevision: null, presets: [] })
 		expect(refused).toMatchObject({ status: 422, body: { status: 'blocked', code: 'workspace.schema_unsupported' } })
 		expect((refused.body as { message: string }).message).toMatch(/schemaVersion 5 .*specdesk init/u)
+		// D62：讀取也不以舊格式解讀，和寫入一樣回 422 blocked。
+		await writeFile(join(old, 'access-presets.json'), resourceJsonBytes(builtInAccessPresetsFile()))
+		expect(await readAccessPresetsForHttp(http(oldApp, OWNER))).toMatchObject({ status: 422, body: { status: 'blocked', code: 'workspace.schema_unsupported' } })
+		await rm(join(old, 'access-presets.json'))
 		expect(await readdir(old)).toEqual(['product-kit.json', 'workspace.json'])
 	})
 

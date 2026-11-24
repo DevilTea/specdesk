@@ -10,6 +10,7 @@ import {
 	acquireServerHold,
 	readActiveServerHold,
 	resourceJsonBytes,
+	revisionForBytes,
 	WORKSPACE_LAYOUT,
 	type FileNativePersistence,
 } from '../src/persistence'
@@ -135,7 +136,11 @@ describe('persistence on a schemaVersion 1 root', () => {
 		const inspection = (await persistence.workspace.readInspected()).inspection
 		expect(inspection).toMatchObject({ state: 'unsupported', version: 5 })
 		expect(inspection.diagnostics).toContainEqual(expect.objectContaining({ code: 'workspace.schema_unsupported', message: expect.stringMatching(/schemaVersion 5 .*schemaVersion 1.*specdesk init/u) }))
-		await expect(persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: (await persistence.accessPresets.readRevision())!, resource: builtInAccessPresetsFile() })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		const presetsBytes = await readFile(join(root, 'access-presets.json'))
+		await expect(persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: revisionForBytes(presetsBytes), resource: builtInAccessPresetsFile() })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		// D62：沒有舊格式的讀取能力，單檔資源的讀取也拒絕。
+		await expect(persistence.accessPresets.readInspected()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(persistence.accessPresets.readRevision()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 	})
 
 	it('refuses an old build\'s .specdesk/ opened as a root, naming its schemaVersion', async () => {

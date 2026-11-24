@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import type { ScopedWorkspaceSession } from '../application/access/scoped-session'
+import { PersistenceError } from '../persistence/errors'
 import { mapAuthoringResultToHttpStatus, parseHttpPayload, type AuthoringHttpResult } from './authoring-http'
 
 /**
@@ -31,7 +32,14 @@ function resultCode(result: { status: string }): string | undefined {
 export async function readAccessPresetsForHttp(app: ScopedWorkspaceSession): Promise<AuthoringHttpResult> {
 	const denied = app.authorize('readAccessPresets')
 	if (denied) return { status: 403, body: { status: 'blocked', key: 'access-presets', code: denied.code, requiredKeys: denied.requiredKeys, message: denied.message, diagnostics: [{ code: denied.code, path: '/', message: denied.message }] } }
-	const read = await app.readAccessPresets()
+	let read: Awaited<ReturnType<ScopedWorkspaceSession['readAccessPresets']>>
+	try { read = await app.readAccessPresets() }
+	catch (error) {
+		// D62：manifest 不是目前的 schemaVersion（或不存在）時不讀舊格式，和寫入一樣回 422 blocked。
+		if (!(error instanceof PersistenceError) || (error.code !== 'workspace.schema_unsupported' && error.code !== 'workspace.manifest_missing')) throw error
+		const diagnostics = error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/schemaVersion', message: error.message }]
+		return { status: mapAuthoringResultToHttpStatus('blocked', error.code), body: { status: 'blocked', key: 'access-presets', code: error.code, message: error.message, diagnostics } }
+	}
 	if (!read) return { status: 404, body: { status: 'not_found', key: 'access-presets' } }
 	return { status: 200, body: read }
 }
