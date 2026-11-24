@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, realpathSync, type Stats } from 'node:fs'
 import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
-import { homedir, hostname } from 'node:os'
+import { hostname } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { currentBootId, isFromEarlierBoot, recordedOnAnotherHost } from '../../persistence/boot-staleness'
+import { resolveSpecdeskHome } from '../../platform/config'
 import { HardLinkUnsupportedError, isLinkUnsupported, readJudgedLock, removeJudgedLock, sweepLockLeftoversOccasionally, type JudgedLock } from '../../persistence/stale-lock'
 import { generateHint } from './credentials'
 import {
@@ -38,10 +39,8 @@ const ROSTER_TEMPORARY = /^access\.json\.[0-9a-f]{12}\.tmp$/u
 const RELOAD_INTERVAL_MS = 1000
 const LOCK_WAIT_MS = 5000
 
-export function resolveSpecdeskHome(env: Readonly<Record<string, string | undefined>> = process.env): string {
-	const configured = env.SPECDESK_HOME?.trim()
-	return resolve(configured ? configured : join(homedir(), '.specdesk'))
-}
+// `SPECDESK_HOME` 的解析屬於平台設定（P0-03），這裡轉出去給既有的呼叫端使用。
+export { resolveSpecdeskHome }
 
 /** The Workspace root's real path: a symlink and its target share one roster. */
 export function workspaceRealRoot(root: string): string {

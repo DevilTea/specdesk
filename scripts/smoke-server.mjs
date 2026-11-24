@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
@@ -9,6 +10,9 @@ import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const host = '127.0.0.1'
+// 平台設定（P0-03、D190）：SPECDESK_SECRET_KEY 每一種模式都必填；用一把只在這次 smoke 使用的金鑰，
+// 下面每個子程序都從 process.env 繼承。
+process.env.SPECDESK_SECRET_KEY = randomBytes(32).toString('base64')
 let workspaceRoot
 let specdeskHome
 let otherWorkspace
@@ -103,6 +107,8 @@ try {
 			NITRO_HOST: host,
 			NITRO_PORT: String(port),
 			SPECDESK_WORKSPACE_ROOT: workspaceRoot,
+			// 平台設定的對外網址（P0-03）：直接啟動的伺服器也接受這個 origin。
+			SPECDESK_PUBLIC_URL: 'https://specdesk-env.test',
 		},
 	})
 	let serverOutput = ''
@@ -119,6 +125,11 @@ try {
 	if (!health) throw new Error(`Nitro server did not become ready within 15 seconds.\n${serverOutput}`)
 	if (health.status !== 200 || JSON.stringify(await health.json()) !== JSON.stringify({ status: 'ok' }))
 		throw new Error('GET /api/health returned an unexpected response.')
+	const viaPublicUrl = await request('GET', '/api/health', { host: 'specdesk-env.test' })
+	if (viaPublicUrl.status !== 200 || !serverOutput.includes('configured origin https://specdesk-env.test'))
+		throw new Error(`SPECDESK_PUBLIC_URL was not served as a configured origin (HTTP ${viaPublicUrl.status}).\n${serverOutput}`)
+	if (serverOutput.includes(process.env.SPECDESK_SECRET_KEY))
+		throw new Error('The server printed SPECDESK_SECRET_KEY.')
 
 	const anonymous = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)
 	if (anonymous.status !== 401 || (await anonymous.json()).code !== 'auth.required')
@@ -226,6 +237,22 @@ async function smokeLoopbackOnlyCli() {
 		if (direct.status !== 2 || !direct.stderr.includes(expected))
 			throw new Error(`The packaged server run directly did not refuse ${label} (exit ${direct.status}).\n${direct.stdout}${direct.stderr}`)
 	}
+	// 平台設定（P0-03、D190）：沒有金鑰時拒絕並說明怎麼產生；多個問題一次列出，訊息裡不含金鑰本身。
+	const keylessEnv = { ...cliEnv, PORT: String(port) }
+	delete keylessEnv.SPECDESK_SECRET_KEY
+	const keyless = spawnSync(process.execPath, ['.output/server/index.mjs'], { encoding: 'utf8', env: keylessEnv, timeout: 15_000 })
+	if (keyless.status !== 2 || !keyless.stderr.includes('SPECDESK_SECRET_KEY is not set') || !keyless.stderr.includes('openssl rand -base64 32'))
+		throw new Error(`The packaged server did not refuse to start without SPECDESK_SECRET_KEY (exit ${keyless.status}).\n${keyless.stdout}${keyless.stderr}`)
+	const shortKey = Buffer.from('a twenty byte secret').toString('base64')
+	const invalid = spawnSync(process.execPath, ['.output/server/index.mjs'], {
+		encoding: 'utf8',
+		env: { ...cliEnv, PORT: String(port), SPECDESK_SECRET_KEY: shortKey, SPECDESK_LISTEN_HOST: '0.0.0.0', SPECDESK_LOG_LEVEL: 'verbose' },
+		timeout: 15_000,
+	})
+	const invalidOutput = `${invalid.stdout}${invalid.stderr}`
+	if (invalid.status !== 2 || !invalidOutput.includes('(3 problems)') || !invalidOutput.includes('decodes to 20 bytes') || !invalidOutput.includes('SPECDESK_LISTEN_HOST 0.0.0.0 listens on every network interface') || !invalidOutput.includes('SPECDESK_LOG_LEVEL "verbose"'))
+		throw new Error(`The packaged server did not list every platform configuration problem (exit ${invalid.status}).\n${invalidOutput}`)
+	if (invalidOutput.includes(shortKey)) throw new Error('The platform configuration error printed SPECDESK_SECRET_KEY.')
 
 	// Detached, so stopChild can kill the CLI and its Nitro server together as one process group.
 	// It then no longer receives a terminal's SIGINT; the signal handlers above stop it instead.

@@ -2,6 +2,7 @@
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -16,6 +17,8 @@ const installDirectory = join(temporaryDirectory, 'install')
 const workspaceDirectory = join(temporaryDirectory, 'workspace')
 // Every CLI and server process below uses a private access store, never the developer's ~/.specdesk.
 process.env.SPECDESK_HOME = join(temporaryDirectory, 'specdesk-home')
+// 平台設定（P0-03、D190）：SPECDESK_SECRET_KEY 每一種模式都必填；用一把只在這次 smoke 使用的金鑰。
+process.env.SPECDESK_SECRET_KEY = randomBytes(32).toString('base64')
 
 async function selectPort() {
 	const probe = createServer()
@@ -117,6 +120,12 @@ try {
 		throw new Error(`Packed CLI did not refuse a schemaVersion 5 Workspace: status ${olderDev.status}, stderr ${olderDev.stderr}`)
 	if (await readFile(olderManifestPath, 'utf8') !== olderManifest)
 		throw new Error('Packed CLI changed a Workspace it refused.')
+	// 沒有 SPECDESK_SECRET_KEY 時，安裝後的 specdesk dev 在啟動前拒絕，並說明怎麼產生金鑰（P0-03、D190）。
+	const withoutKey = { ...process.env }
+	delete withoutKey.SPECDESK_SECRET_KEY
+	const keyless = spawnSync(cliPath, ['dev', '--workspace', workspaceDirectory], { encoding: 'utf8', env: withoutKey, timeout: 30_000 })
+	if (keyless.status !== 2 || !keyless.stderr.includes('SPECDESK_SECRET_KEY is not set') || !keyless.stderr.includes('openssl rand -base64 32'))
+		throw new Error(`Packed CLI did not refuse to start without SPECDESK_SECRET_KEY: status ${keyless.status}, stderr ${keyless.stderr}`)
 	const port = await selectPort()
 	const server = spawn(cliPath, ['dev', '--workspace', workspaceDirectory], {
 		stdio: ['ignore', 'pipe', 'pipe'],

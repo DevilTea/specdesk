@@ -2,7 +2,6 @@ import type { IncomingHttpHeaders } from 'node:http'
 import { defineEventHandler, setResponseHeader, setResponseHeaders, setResponseStatus, type EventHandler, type H3Event } from 'h3'
 
 import {
-	decodeDevHandoff,
 	DEFAULT_LOOPBACK_BIND_HOST,
 	DEV_HANDOFF_VARIABLE,
 	getServerNetwork,
@@ -10,10 +9,12 @@ import {
 	isLoopbackPeer,
 	LOOPBACK_HOSTNAMES,
 	LOOPBACK_ONLY_NETWORK,
+	parseDevHandoff,
+	resolveDevHandoff,
 	resolveListenPort,
 	type ConfiguredOrigin,
 	type NetworkConfig,
-	type Resolution,
+	type NetworkProvenance,
 } from './network-access'
 
 /**
@@ -40,7 +41,7 @@ const LOOPBACK_BIND_HOSTS: ReadonlyMap<string, string> = new Map([
 ])
 
 export const LOOPBACK_ONLY_MESSAGE
-	= 'The specdesk server run directly listens on loopback only (127.0.0.1, ::1 or localhost). To serve other machines, start it with specdesk dev --host <address> --origin <url>.'
+	= 'The specdesk server run directly listens on loopback only (127.0.0.1, ::1 or localhost) unless SPECDESK_LISTEN_HOST says otherwise. To serve other machines, set SPECDESK_LISTEN_HOST and SPECDESK_PUBLIC_URL, or start it with specdesk dev --host <address> --origin <url>.'
 
 export type LoopbackBindResolution
 	= | Readonly<{ ok: true; host: string }>
@@ -79,28 +80,69 @@ export const PLAIN_HTTP_ONLY_MESSAGE
  * - With the handoff, its bind address and origins apply; without it (run directly, Rule
  *   01a11485-ee85-7844-b82f-fd6a7cebb763) the server binds and accepts loopback only, whatever
  *   `HOST`/`NITRO_HOST` say. On a Unix domain socket no address is bound and no origin is served.
+ * - 平台設定（P0-03、D121）：沒有 handoff 時，`SPECDESK_LISTEN_HOST`、`SPECDESK_PUBLIC_URL`、
+ *   `SPECDESK_ALLOWED_ORIGINS` 驗證過的組合（`platform.configured`）取代 loopback-only 的預設；
+ *   沒有設定 `SPECDESK_LISTEN_HOST` 時，bind 位址照舊只接受 loopback 的 `HOST`/`NITRO_HOST`。
+ *   handoff 只帶命令列給的值，沒有給的部分一樣用平台設定。
+ * - Unix domain socket 上不 bind 位址、不服務任何 configured origin，所以和平台設定的網路變數
+ *   同時設定時拒絕啟動，不默默忽略（和拒絕 `NITRO_SSL_CERT` 的做法一致）。
  *
  * Sets `NITRO_HOST` to the resolved bind address unless the server listens on a Unix socket.
+ * 成功時一併回傳每個設定實際的來源（`provenance`），給唯讀設定頁顯示。
  */
-export function configureServerNetwork(env: Record<string, string | undefined>, options: Readonly<{ localSocket: boolean }>): Resolution<NetworkConfig> {
+export function configureServerNetwork(
+	env: Record<string, string | undefined>,
+	options: Readonly<{ localSocket: boolean; platform?: ServerPlatformNetwork }>,
+): ServerNetworkResolution {
 	const handoff = env[DEV_HANDOFF_VARIABLE]
 	delete env[DEV_HANDOFF_VARIABLE]
 	if (env.NITRO_SSL_CERT || env.NITRO_SSL_KEY) return { ok: false, message: PLAIN_HTTP_ONLY_MESSAGE }
-	if (options.localSocket) return { ok: true, value: LOOPBACK_ONLY_NETWORK }
+	const platform = options.platform
+	if (options.localSocket) {
+		if (platform?.configured) return { ok: false, message: UNIX_SOCKET_NETWORK_MESSAGE }
+		return { ok: true, value: LOOPBACK_ONLY_NETWORK, provenance: { host: 'NITRO_UNIX_SOCKET', origins: 'default' } }
+	}
 	let network: NetworkConfig
+	let provenance: NetworkProvenance
+	const configured = platform?.configured
 	if (handoff !== undefined) {
-		const resolved = decodeDevHandoff(handoff, resolveListenPort(env))
+		const parsed = parseDevHandoff(handoff)
+		if (!parsed.ok) return parsed
+		const platformOrigins = platform ? [...(platform.publicUrl === undefined ? [] : [platform.publicUrl]), ...platform.allowedOrigins] : []
+		const resolved = resolveDevHandoff(parsed.value, resolveListenPort(env), platform ? { listenHost: platform.listenHost, origins: platformOrigins } : undefined)
 		if (!resolved.ok) return resolved
-		network = resolved.value
+		network = resolved.value.network
+		provenance = resolved.value.provenance
+	}
+	else if (configured && platform?.listenHost !== undefined) {
+		network = configured
+		provenance = { host: 'environment', origins: configured.origins.length > 0 ? 'environment' : 'default' }
 	}
 	else {
 		const bind = resolveLoopbackBindHost(env)
 		if (!bind.ok) return { ok: false, message: bind.message }
-		network = { ...LOOPBACK_ONLY_NETWORK, bindHost: bind.host }
+		network = { ...(configured ?? LOOPBACK_ONLY_NETWORK), bindHost: bind.host }
+		const hostSource = env.NITRO_HOST?.trim() ? 'NITRO_HOST' : env.HOST?.trim() ? 'HOST' : 'default'
+		provenance = { host: hostSource, origins: network.origins.length > 0 ? 'environment' : 'default' }
 	}
 	env.NITRO_HOST = network.bindHost
-	return { ok: true, value: network }
+	return { ok: true, value: network, provenance }
 }
+
+/** 平台設定裡和伺服器網路有關的部分（`PlatformConfig['network']`）。 */
+export type ServerPlatformNetwork = Readonly<{
+	listenHost: string | undefined
+	publicUrl: string | undefined
+	allowedOrigins: readonly string[]
+	configured: NetworkConfig | undefined
+}>
+
+export type ServerNetworkResolution
+	= | Readonly<{ ok: true; value: NetworkConfig; provenance: NetworkProvenance }>
+		| Readonly<{ ok: false; message: string }>
+
+export const UNIX_SOCKET_NETWORK_MESSAGE
+	= 'NITRO_UNIX_SOCKET cannot be combined with SPECDESK_LISTEN_HOST, SPECDESK_PUBLIC_URL or SPECDESK_ALLOWED_ORIGINS: on a Unix domain socket specdesk binds no address and serves no configured origin. Unset one of them.'
 
 /** Formats a bind host as an origin host component (IPv6 literals are bracketed). */
 export function formatOriginHost(host: string): string {

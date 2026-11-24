@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join, resolve } from 'node:path'
 
+import { SECRET_VARIABLES } from './secret-variables.mjs'
+
 const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 const workspaceSchemaVersion = packageJson.specdeskWorkspaceSchemaVersion
 
@@ -42,7 +44,13 @@ Commands:
                            plain HTTP; a TLS-terminating proxy serves https origins.
                            Every /api and /mcp request needs a credential; the first
                            start of a Workspace creates its Owner and prints a
-                           one-time sign-in link on each URL
+                           one-time sign-in link on each URL.
+                           It reads the platform configuration from SPECDESK_*
+                           environment variables first and refuses to start (exit
+                           status 2) listing every problem; SPECDESK_SECRET_KEY is
+                           always required (generate one with openssl rand -base64 32).
+                           --host and --origin override SPECDESK_LISTEN_HOST and
+                           SPECDESK_PUBLIC_URL/SPECDESK_ALLOWED_ORIGINS
 
 Workspace selection: --workspace <dir> names the Workspace root, or a directory whose
 .specdesk/ holds one. Without it, a command uses the .specdesk/ of the nearest directory, from
@@ -79,6 +87,7 @@ const LOOPBACK_ENV_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
 function loopbackHostFromEnv(env) {
 	let selected
+	let selectedVariable
 	for (const variable of ['NITRO_HOST', 'HOST']) {
 		const raw = env[variable]
 		if (raw === undefined || raw.trim() === '') continue
@@ -88,9 +97,12 @@ function loopbackHostFromEnv(env) {
 				message: `Refusing to listen on ${variable}=${raw}. specdesk dev takes its bind address from --host only: a loopback address, or a wildcard address (0.0.0.0, ::) together with --origin <url>.`,
 			}
 		}
-		selected ??= raw.trim()
+		if (selected === undefined) {
+			selected = raw.trim()
+			selectedVariable = variable
+		}
 	}
-	return { ok: true, host: selected }
+	return { ok: true, host: selected, variable: selectedVariable }
 }
 
 /** `[--workspace <dir>]`: `{ workspace }` (undefined when omitted), or undefined for invalid usage. */
@@ -157,6 +169,33 @@ async function runInit(workspace) {
 }
 
 async function runDev(options) {
+	// 機密只交給伺服器：在啟動任何子程序（esbuild 的 service、git）之前，先留一份完整的環境給
+	// 平台設定和伺服器，再從這個程序的環境移除機密和 `_FILE` 變數。
+	const serverBaseEnv = { ...process.env }
+	for (const name of SECRET_VARIABLES) {
+		delete process.env[name]
+		delete process.env[`${name}_FILE`]
+	}
+
+	// 平台設定（P0-03）：先驗證全部的環境變數，任何問題都在選 Workspace、啟動伺服器之前一次列出。
+	// 伺服器啟動時會用同樣的環境變數再驗證一次。
+	const platform = await withBundled('src/platform/config.ts', (module) => {
+		try {
+			const config = module.loadPlatformConfig(serverBaseEnv)
+			const { listenHost, publicUrl, allowedOrigins } = config.network
+			return { ok: true, listenHost, origins: [...(publicUrl === undefined ? [] : [publicUrl]), ...allowedOrigins] }
+		}
+		catch (error) {
+			if (error instanceof module.PlatformConfigError) return { ok: false, message: error.message }
+			throw error
+		}
+	})
+	if (!platform.ok) {
+		console.error(`specdesk: ${platform.message}`)
+		process.exitCode = 2
+		return
+	}
+
 	// `--workspace <dir>` or discovery, then the layout entry check, before the server starts (and so
 	// before any lock or server hold).
 	const selection = await withBundled('src/cli/workspace-selection.ts', module => module.selectCliWorkspace(options.workspace, process.cwd()))
@@ -184,20 +223,27 @@ async function runDev(options) {
 		process.exitCode = 2
 		return
 	}
-	let host = options.host
-	if (host === undefined) {
+	// 旗標優先；沒有給旗標時用平台設定的 SPECDESK_LISTEN_HOST 和 SPECDESK_PUBLIC_URL／SPECDESK_ALLOWED_ORIGINS。
+	// handoff 只帶命令列給的值（和相容用的 loopback HOST），其餘由伺服器從平台設定取得，
+	// 所以伺服器知道每個值實際的來源。
+	let handoffHost = options.host
+	let hostSource = 'command-line'
+	if (handoffHost === undefined && platform.listenHost === undefined) {
 		const fromEnv = loopbackHostFromEnv(process.env)
 		if (!fromEnv.ok) {
 			console.error(`specdesk: ${fromEnv.message}`)
 			process.exitCode = 2
 			return
 		}
-		host = fromEnv.host
+		handoffHost = fromEnv.host
+		hostSource = fromEnv.variable ?? 'command-line'
 	}
+	const handoffOrigins = options.origins.length > 0 ? options.origins : null
 	const network = await withBundled('src/server/network-access.ts', (module) => {
 		const port = module.resolveListenPort(process.env)
-		const resolved = module.resolveNetworkConfig({ ...(host === undefined ? {} : { host }), origins: options.origins, port })
-		return { resolved, handoff: module.encodeDevHandoff({ host, origins: options.origins }), variable: module.DEV_HANDOFF_VARIABLE }
+		const handoff = { host: handoffHost ?? null, hostSource, origins: handoffOrigins }
+		const resolved = module.resolveDevHandoff(handoff, port, { listenHost: platform.listenHost, origins: platform.origins })
+		return { resolved, handoff: module.encodeDevHandoff({ ...(handoffHost === undefined ? {} : { host: handoffHost }), hostSource, origins: handoffOrigins }), variable: module.DEV_HANDOFF_VARIABLE }
 	})
 	if (!network.resolved.ok) {
 		console.error(`specdesk: ${network.resolved.message}`)
@@ -208,7 +254,7 @@ async function runDev(options) {
 	const packageRoot = fileURLToPath(new URL('..', import.meta.url))
 	const serverEntry = resolve(packageRoot, '.output/server/index.mjs')
 	const env = {
-		...process.env,
+		...serverBaseEnv,
 		SPECDESK_WORKSPACE_ROOT: workspaceRoot,
 		SPECDESK_PACKAGE_ROOT: packageRoot,
 		[network.variable]: network.handoff,
@@ -217,7 +263,7 @@ async function runDev(options) {
 	delete env.HOST
 	delete env.NITRO_HOST
 	delete env.NITRO_UNIX_SOCKET
-	const { bindHost, origins } = network.resolved.value
+	const { bindHost, origins } = network.resolved.value.network
 	const reach = origins.length === 0 ? 'loopback only' : `loopback and ${origins.length} configured origin${origins.length === 1 ? '' : 's'}`
 	console.log(`specdesk: serving Workspace ${workspaceRoot} on ${bindHost} (${reach}).`)
 	const child = spawn(process.execPath, [serverEntry], { stdio: 'inherit', env })
