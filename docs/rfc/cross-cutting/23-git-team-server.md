@@ -101,7 +101,7 @@
 1. **兩種分支**：
    - **長期分支**：團隊在 Workspace 設定登記的分支或樣式，例如 `main`、`2.0`、`develop`、`release/*`。裡面的內容都經過人核准。
    - **變更集分支**：由服務管理。
-2. **兩種 merge**（分支樣式的語法〔時機已定：D187〕，第 0 階段開工前決定）：變更集 → 長期分支（§5）；長期分支 → 長期分支，稱為**分支合併**。Workspace 設定用樣式描述兩種 merge 允許的方向（擴充 D28）：
+2. **兩種 merge**：變更集 → 長期分支（§5）；長期分支 → 長期分支，稱為**分支合併**。Workspace 設定用樣式描述兩種 merge 允許的方向（擴充 D28）：
 
    | 模型 | 變更集可以 merge 到 | 允許的分支合併 |
    | --- | --- | --- |
@@ -110,6 +110,7 @@
    | Git flow | `develop`、`release/*`、`hotfix/*` | `release/*` → `main`、`develop`；`hotfix/*` → `main`、`develop` |
    | GitLab flow | `main` | `main` → `staging` → `production` |
 
+   - **分支樣式的語法**〔共識：D189〕：比照 GitHub ruleset 的 fnmatch 寫法。`*` 符合任意字元但不跨 `/`，`**` 可以跨 `/`，`?` 符合單一字元，`[0-9]` 是字元類別，其餘照字面比對；大小寫有別；比對分支的短名稱（不含 `refs/heads/`）。例如 `[0-9]*` 符合 `2.0`、`10.1`，`release/*` 符合 `release/2.0` 但不符合 `release/2.0/rc`。
 3. **分支合併**：
    - 由有「分支合併」權限的人在 Workbench 執行，或用個人 token 透過 API 執行（D85、D122）；分支合併沒有作者，所以 D23 不適用，也不套用核准規則（見 [22 核准](22-access-approval.md)）。
    - **外部 commit**〔共識：D180〕：長期分支允許有人直接 push，所以「內容在來源分支已經核准」不一定成立。分支合併時，服務找出來源分支上自 merge base 以來、不是 specdesk 產生（沒有 `Specdesk-Kind` trailer）而且改到 Workspace 資料夾的 commit。有的話改成開合併變更集，這些 commit 改到的資源照核准規則核准，和解衝突時重新撰寫的資源一樣處理。部署文件建議長期分支只開放 bot push。
