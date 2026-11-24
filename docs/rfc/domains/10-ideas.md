@@ -27,3 +27,4 @@
 
 - 不使用 Proposal。Agent 直接在變更集裡建立 Story、Feature 等語意節點，用 `derivedFrom` 以內部 ID 指向主題（D57）。
 - user story 草稿是自由文字；正式 Story 是有 actor、goal、value 欄位的語意節點。草稿在 Agent 建立 Story 節點時成為語意規格的一部分，在變更集 merge 後成為權威。
+- **先保留主題**〔共識，2026-11-24，D143、D144〕：主題的核准規則預設是 0。主題要拆成多個變更集，或想先保留下來時，先開一個只含主題的變更集 merge 掉，之後各變更集再用 `derivedFrom` 指向它；只存在變更集裡的主題，會跟著被放棄的變更集一起刪除（D132）。這條指引寫進 skill。

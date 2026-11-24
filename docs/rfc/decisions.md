@@ -139,9 +139,9 @@
 | D119 | GitHub／GitLab 只當規格 repo 的存放區和 release 快照的 CI（由 tag push 觸發，快照存成 Release asset）；憑證維持 specdesk 產生的 SSH 金鑰（建議）和 HTTPS token 兩種，每個專案一份；部署文件寫各平台建議的設定（GitHub：deploy key 加上 ruleset bypass；GitLab 自架版：project access token 或 service account 建立的 deploy key；gitlab.com Free：service account 建立的 deploy key）；HTTPS token 的到期日由人填入並提醒；認證失敗時專案顯示「認證失效」並暫停寫入；GitHub App 列入 backlog；自訂 ref、classic 分支保護、ruleset 選項、tag 觸發 CI、GitLab bot 推送名單在第 0 階段實測 | [23](cross-cutting/23-git-team-server.md)、[28](cross-cutting/28-release-snapshot.md) |
 | D120 | 資料庫第一版同時支援 SQLite 和 PostgreSQL，用環境變數選擇，預設 SQLite；只用共通的 SQL，資料庫 schema migration 在 CI 兩邊都跑；鎖由應用層管理；整個平台共用一個資料庫；Git 認證加密後存在資料庫；仍然是單一實例，高可用列入 backlog | [29](cross-cutting/29-platform-accounts.md)、[20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md) |
 | D121 | 平台設定第一版全部用環境變數：啟動和基礎設施、機密（支援 `_FILE`）、登入方式、很少變動的政策；帳號、專案、成員、職責、token 是資料，存在資料庫；Workbench 唯讀顯示目前生效的設定；在 Workbench 修改平台設定列入 backlog | [29](cross-cutting/29-platform-accounts.md) |
-| D122 | 職責取代 #491 P2 的四種固定角色：權限是「內容分類 × 動作（撰寫、核准、定案）」，加上流程類權限（merge 變更集、分支合併、建立 release tag、正式交付）和不含內容權限的「專案管理」；所有成員都能讀取、留言、resolve 自己開的留言串；職責是一組權限，每個專案自訂，成員可以同時擁有多個，實際權限是聯集；職責可以附上給 Agent 的撰寫指引；平台提供 PM、UX、前端、後端、QA、Release 負責人、專案管理範本（前端和後端都有 API 契約的撰寫權限）；每個專案至少一位專案管理；職責存在平台資料庫；第一版不做職責的範圍限制（目標分支、Partition），列入 backlog（UX、後端模板調整見 D139） | [22](cross-cutting/22-access-approval.md)、[24](cross-cutting/24-mcp-skills.md) |
+| D122 | 職責取代 #491 P2 的四種固定角色：權限是「內容分類 × 動作（撰寫、核准、定案）」，加上流程類權限（merge 變更集、分支合併、建立 release tag、正式交付）和不含內容權限的「專案管理」；所有成員都能讀取、留言、resolve 自己開的留言串；職責是一組權限，每個專案自訂，成員可以同時擁有多個，實際權限是聯集；職責可以附上給 Agent 的撰寫指引；平台提供 PM、UX、前端、後端、QA、Release 負責人、專案管理範本（前端和後端都有 API 契約的撰寫權限）；每個專案至少一位專案管理；職責存在平台資料庫；第一版不做職責的範圍限制（目標分支、Partition），列入 backlog（UX、後端、QA 模板調整見 D139、D146） | [22](cross-cutting/22-access-approval.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D123 | 一個 token 只屬於一個專案，在專案的設定頁建立；權限上限是本人在這個專案目前的職責，每次請求重新計算；Agent token 從本人的職責裡選，強制扣掉不能授予 Agent token 的權限 | [22](cross-cutting/22-access-approval.md) |
-| D124 | 核准和 merge 分成兩個動作：核准規則寫在 Workspace 設定，每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），預設每個被改到的分類需要 1 位，設成 0 就不需要；規則用職責的內部 ID 引用；D23 套用在每次核准上；核准後又寫入時，核准全部作廢；規則滿足後由有「merge 變更集」權限的人執行 merge；所有核准人寫進 trailer。修訂 D22 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D124 | 核准和 merge 分成兩個動作：核准規則寫在 Workspace 設定，每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），預設每個被改到的分類需要 1 位，設成 0 就不需要；規則用職責的內部 ID 引用；D23 套用在每次核准上；核准後又寫入時，核准全部作廢；規則滿足後由有「merge 變更集」權限的人執行 merge；所有核准人寫進 trailer。修訂 D22（主題和草圖的預設改成 0，見 D143） | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D125 | 人開的留言串，發起人可以自己 resolve（例如問題得到解答之後）；dismiss 和記錄 Decision 仍然需要「定案」權限；Agent 開的留言串不適用 | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
 | D126 | 阻擋性是留言串的屬性：人開的預設是阻擋性，可以改成「只是建議」；Agent 開的不是阻擋性。擋 merge 的只有屬於這個變更集的阻擋性留言串（在變更集的版本上開的，或錨定在 `{changeSetId}`），加上被轉正的草圖上的留言串（D94），`open` 和 `ready` 都擋；長期分支內容上的留言串不擋 merge，改成擋 G2（交接範圍內的） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md)、[01](01-lifecycle.md) |
 | D127 | 合併前限制的完整清單，分成變更集、分支合併、合併變更集、系統歸檔四種 merge：權限、核准規則、核准後沒有新寫入、merge 方向、同步和衝突、merge 之後結果的完整驗證、軟刪除引用只警告、阻擋性留言串、只改 Workspace 資料夾、變更集不是空的、專案狀態正常、目標分支的 schema 版本；同一個目標分支的 merge 排隊執行；每項檢查回傳診斷碼 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
@@ -154,7 +154,7 @@
 | # | 決定 | 章節 |
 | --- | --- | --- |
 | D131 | 建立專案時，建立者預設得到「專案管理」和「專案設定」（`config.write`、`config.approve`、merge 變更集）兩個職責，可以在精靈裡取消或改指派給別人；初始化變更集走一般的核准規則，D23 預設允許核准自己的變更，不需要特例 | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md)、[20](cross-cutting/20-storage-identity.md) |
-| D132 | 變更集的狀態：開啟 → 已 merge／已放棄，加上草稿旗標取代「送審」；標成「可以審查」後才能核准，之後寫入不回到草稿但核准作廢；有任何分類撰寫權限的人或 token 可以開變更集；建立者或有 merge 權限的人可以放棄，放棄後刪除遠端備份 | [23](cross-cutting/23-git-team-server.md) |
+| D132 | 變更集的狀態：開啟 → 已 merge／已放棄，加上草稿旗標取代「送審」；標成「可以審查」後才能核准，之後寫入不回到草稿但核准作廢；有任何分類撰寫權限的人或 token 可以開變更集；建立者或有 merge 權限的人可以放棄，放棄後刪除遠端備份（merge 前必須不是草稿，見 D145） | [23](cross-cutting/23-git-team-server.md) |
 | D133 | 同步時沒有衝突的變更照常帶過去，不讓核准作廢；只有衝突的資源標成「衝突中」並以目標分支的版本為基礎重新撰寫，其他資源照常可寫；衝突解完前不能 merge；解決衝突算寫入，核准作廢 | [23](cross-cutting/23-git-team-server.md) |
 | D134 | 第 0 階段相關草案依既有決定修正：檔案配置拿掉 `artifacts/`（證據快取放資料目錄，D61）；跨程序鎖改成服務內的應用層鎖；UUIDv7 配發和舊 v4 ID 有效轉成共識；並行與一致性補上 worktree、交易日誌位置、merge 排隊並轉成共識；23 的資料目錄遺失情境、25 的平台權限設定、備份、網路設定依 D119–D121 更新 | [20](cross-cutting/20-storage-identity.md)、[23](cross-cutting/23-git-team-server.md)、[25](cross-cutting/25-deployment.md) |
 
@@ -175,6 +175,10 @@
 | D140 | 三種描述步驟的資源分工：Scenario 寫規則在什麼情境下成立，和介面無關；Flow 寫在畫面上怎麼走，用 `illustrates` 對應 Scenario；測試案例只在需要把 Flow、API 和文字步驟串起來時建立，只引用不複製（D92） | [02](02-domain-map.md)、[19](domains/19-test-cases.md) |
 | D141 | Contract 的使用時機：HTTP 介面一律寫在 OpenAPI；Contract 只用在 OpenAPI 表達不了的外部契約（CLI、檔案格式、SDK 介面、事件等）；Clause 寫 schema 表達不了的行為約束，HTTP 相關的用 `governedBy` 指向 operation | [11](domains/11-semantic-spec.md)、[16](domains/16-api-contract.md) |
 | D142 | 語意規格的畫面提前決定（不等 D116）：大綱樹、追溯矩陣（每條 Rule 一列，欄位是 Scenario、實現它的 UI、約束它的 API、驗證它的測試案例，資料來自關聯和 D84 的覆蓋計算）、以一個節點為中心的局部關聯圖，不做全域關聯圖。其他層的方向：OpenAPI 用現成的文件渲染器；字典用 key × Locale 表格；範例資料顯示 JSON 和被誰引用；測試案例顯示步驟清單並連到引用的資源；細節仍在各區塊做 UI 時決定 | [11](domains/11-semantic-spec.md)、[02](02-domain-map.md) |
+| D143 | 主題（`topic`）和草圖（`sketch`）的核准規則預設是 0，團隊可以調高；merge 仍然需要「merge 變更集」權限，其他合併前限制照常適用；草圖轉正會改到正式 UI，照正式 UI 的規則核准（修訂 D124 的預設） | [22](cross-cutting/22-access-approval.md)、[02](02-domain-map.md) |
+| D144 | 撰寫指引：主題要拆成多個變更集，或想先保留下來時，先開一個只含主題的變更集 merge 掉，之後各變更集再用 `derivedFrom` 指向它；避免主題跟著被放棄的變更集一起刪除。寫進 skill | [10](domains/10-ideas.md)、[23](cross-cutting/23-git-team-server.md) |
+| D145 | 合併前限制加上「變更集不是草稿」：變更集和合併變更集都要先標成「可以審查」才能 merge，不再只靠「核准只能在可以審查之後給」間接限制 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D146 | QA 模板加上 `semantic.write`，用來補 Scenario（D140：只驗證規則邏輯時直接用 Scenario）；語意規格的核准仍然只在 PM 模板 | [22](cross-cutting/22-access-approval.md)、[02](02-domain-map.md) |
 
 ## 既有、可以重用的決策
 

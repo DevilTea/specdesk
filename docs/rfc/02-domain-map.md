@@ -14,9 +14,9 @@
 
 | 層 | 負責什麼 | 不寫什麼 | 資源 | 模組 | 預設撰寫 | 預設核准 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 0 意圖 | 為什麼做、想做什麼；粗略、可以丟棄 | 已經確定的行為（寫進第 1 層） | 主題、待確認問題（留言串） | 核心 | PM | PM |
-| 1 行為 | 不論介面怎麼呈現都必須成立的行為和約束，以及跨多個 View 的產品 UI 要求 | 畫面細節、API 的 schema、實作方式（[11](domains/11-semantic-spec.md) §5） | Story、Feature、Rule、Scenario、Contract、Clause | 核心 | PM；UX（UI 層級的 Rule）；後端（`governedBy`） | PM |
-| 2 介面：UI | 畫面結構、狀態、只屬於某個 View 的呈現、使用者旅程 | 已經有 Rule 的行為（用 `realizes` 引用）；整套視覺政策 | 草圖、View、Variant、Flow | UI | UX | UX、前端 |
+| 0 意圖 | 為什麼做、想做什麼；粗略、可以丟棄 | 已經確定的行為（寫進第 1 層） | 主題、待確認問題（留言串） | 核心 | PM | 預設不需要（D143） |
+| 1 行為 | 不論介面怎麼呈現都必須成立的行為和約束，以及跨多個 View 的產品 UI 要求 | 畫面細節、API 的 schema、實作方式（[11](domains/11-semantic-spec.md) §5） | Story、Feature、Rule、Scenario、Contract、Clause | 核心 | PM；UX（UI 層級的 Rule）；後端（`governedBy`）；QA（Scenario） | PM |
+| 2 介面：UI | 畫面結構、狀態、只屬於某個 View 的呈現、使用者旅程 | 已經有 Rule 的行為（用 `realizes` 引用）；整套視覺政策 | 草圖、View、Variant、Flow | UI | UX | UX、前端；草圖預設不需要（D143） |
 | 2 介面：API | HTTP 介面的形狀 | 行為約束（寫成 Clause，用 `governedBy` 指向 operation，D141） | OpenAPI 文件 | API | 前端、後端 | 前端、後端 |
 | 2 介面：文案 | 畫面上的文字 | 翻譯怎麼執行（交給 renderer） | 字典 | i18n | UX | UX、前端 |
 | 基礎 | 元件、tokens、主題、整套視覺政策、widget 共通的語意 | 只屬於某個畫面的事 | Design System 套件（在 specdesk 之外產製） | UI | UX（上傳） | UX |
@@ -25,7 +25,7 @@
 | 衍生 | 交接、渲染證據、Impact、覆蓋率 | — | 不存，由 specdesk 計算 | — | — | — |
 
 - 「撰寫」都是人指揮自己的 Agent 透過 MCP 寫入（D9）；Design System 套件也可以由人在 Workbench 上傳。
-- 「預設撰寫」「預設核准」來自平台的職責模板（[22](cross-cutting/22-access-approval.md) §1.1，D139），各專案可以修改。
+- 「預設撰寫」「預設核准」來自平台的職責模板（[22](cross-cutting/22-access-approval.md) §1.1、§2.1，D139、D143、D146），各專案可以修改。
 - 關聯存在來源資源上（D95），所以寫一個關聯需要來源資源那一類的撰寫權限：例如 `realizes` 存在 View 上，需要 `ui.write`；`governedBy` 存在 Rule、Clause 上，需要 `semantic.write`。
 
 ### 1.1 三種描述步驟的資源〔共識，2026-11-24，D140〕
