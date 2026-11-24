@@ -180,9 +180,10 @@
 | D145 | 合併前限制加上「變更集不是草稿」：變更集和合併變更集都要先標成「可以審查」才能 merge，不再只靠「核准只能在可以審查之後給」間接限制 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D146 | QA 模板加上 `semantic.write`，用來補 Scenario（D140：只驗證規則邏輯時直接用 Scenario）；語意規格的核准仍然只在 PM 模板 | [22](cross-cutting/22-access-approval.md)、[02](02-domain-map.md) |
 | D147 | Impact 的範圍：引用被改資源的一方受影響（關聯和結構性引用都算），`governedBy` 兩個方向都算；`derivedFrom` 不算；主題和草圖不算受影響；只改 `notes` 不讓引用方受影響，其他任何修改都算，不讓改動者宣告「不影響下游」。變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact；skill 教 Agent 改上游前先查 Impact | [21](cross-cutting/21-relations.md) |
-| D148 | 影響確認串：錨定在變更集上，每個受影響的分類一串，系統帶入受影響資源清單，也顯示在每個受影響資源上；系統自動 mention 有該分類「定案」權限的職責，改動者可以再加；人和 Agent 都能開，一律是阻擋性（D126 的例外）；有受影響分類「定案」權限的一位 resolve 或 dismiss 即可，代表已經知道，不論有沒有修改；D125 不適用；改動者本人確認算不算照 D23 的設定；resolve 之後再寫入，已確認的仍然有效，只有新出現、還沒涵蓋的受影響資源要補確認 | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
-| D149 | 合併前限制新增：Impact 裡每個受影響資源，要嘛這個變更集也改到它（照核准規則），要嘛列在已 resolve 或 dismiss 的影響確認串裡；某個受影響分類沒有任何成員有定案權限時擋 merge，Workbench 提示專案管理者補上職責；分支合併不檢查，合併變更集只看重新撰寫的資源 | [22](cross-cutting/22-access-approval.md) |
+| D148 | 影響確認串：錨定在變更集上，每個受影響的分類一串，系統帶入受影響資源清單，也顯示在每個受影響資源上；系統自動 mention 有該分類「定案」權限的職責，改動者可以再加；人和 Agent 都能開，一律是阻擋性（D126 的例外）；有受影響分類「定案」權限的一位 resolve 或 dismiss 即可，代表已經知道，不論有沒有修改；D125 不適用；改動者本人確認算不算照 D23 的設定；resolve 之後再寫入，已確認的仍然有效，只有新出現、還沒涵蓋的受影響資源要補確認（確認結果改成兩種、不能 dismiss，見 D151） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
+| D149 | 合併前限制新增：Impact 裡每個受影響資源，要嘛這個變更集也改到它（照核准規則），要嘛列在已 resolve 或 dismiss 的影響確認串裡（改成只有 resolve，見 D151）；某個受影響分類沒有任何成員有定案權限時擋 merge，Workbench 提示專案管理者補上職責；分支合併不檢查，合併變更集只看重新撰寫的資源 | [22](cross-cutting/22-access-approval.md) |
 | D150 | 留言可以 mention 成員或職責，mention 職責時通知所有擁有它的成員；第一版的通知只有 Workbench 收件匣和未讀數量；Email、webhook、Slack 等管道列入 backlog | [27](cross-cutting/27-review.md) |
+| D151 | 影響確認串的確認只有兩種結果：「已知道，沒有影響」「已知道，已調整完畢」，沒有「需要改但還沒改」就 resolve 的情況。調整只能在同一個變更集裡完成（上游還沒 merge，變更集不能疊加），下游的人讓自己的 Agent 寫進這個變更集；結果不讓人選，由系統依實際修改判斷：這個變更集裡改過的受影響資源記為已調整，其餘記為沒有影響，確認的人看過清單後送出；影響確認串不能 dismiss（修訂 D148、D149） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
 
 ## 既有、可以重用的決策
 
