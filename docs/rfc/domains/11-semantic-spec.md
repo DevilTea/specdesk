@@ -26,6 +26,7 @@
   - `demonstrates`：Scenario→Rule、Clause、Feature、Contract。這是規格關係，不代表測試覆蓋。
   - `constrains`：Contract／Clause→Feature／Rule。
 - **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
+- **Contract 的使用時機**〔共識，2026-11-24，D141〕：HTTP 介面一律寫在 OpenAPI（見 [16](16-api-contract.md)）；Contract 只用在 OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件。Clause 寫 schema 表達不了的行為約束，HTTP 相關的用 `governedBy` 指向 operation。
 - **Gherkin 限制**：步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。
   - 〔共識，2026-11-19，D66〕D59 之後 Gherkin 只是匯出格式。內部用 JSON 儲存步驟，關鍵字是一個不帶語言的欄位（例如 `"keyword": "given"`）；匯出時可以選擇關鍵字的語言，預設英文；步驟文字不限語言。
 - **刻意排除的範圍**：實作、測試狀態、任務、生命週期、證據。
@@ -51,7 +52,20 @@
 - 不把每個 Widget 狀態都轉成 Rule，也不替每個 UI Variant 都建立 Scenario。
 - **歸屬原則**〔共識，2026-11-20，D103〕：不論畫面怎麼呈現都必須成立的行為，以及跨多個 View 的產品 UI 要求，才寫成 Rule；只屬於某個 View 的呈現寫在 View 的 `behaviors`。每件事只寫一次，見 [14 正式 UI 規格](14-ui-spec.md) §2.1。
 
-## 6. 待討論
+## 6. 視覺化〔共識，2026-11-24，D142〕
+
+語意規格是核心，畫面提前決定，不等 D116。三種畫面都從語意圖和衍生索引計算，不另外存資料：
+
+| 畫面 | 內容 | 用途 |
+| --- | --- | --- |
+| 大綱樹 | Story → Feature → Rule；Contract → Clause；Scenario 列在它 `demonstrates` 的節點底下 | 瀏覽和撰寫時掌握整體結構 |
+| 追溯矩陣 | 每條 Rule（和 Clause）一列，欄位是 `demonstrates` 它的 Scenario、`realizes` 它的 View 或 Flow、`governedBy` 的 API operation、`verifies` 它的測試案例；空格就是缺口，和 D84 的需求覆蓋、測試依據覆蓋用同一份計算 | 審查和 G2 前找缺口；可以用 Feature、Partition 篩選 |
+| 局部關聯圖 | 以一個節點為中心，畫出一到兩層的關聯和結構性引用 | 看某條 Rule 或某個 View 牽動哪些資源；和 Impact（[21](../cross-cutting/21-relations.md) §5）共用衍生索引 |
+
+- 不做全域關聯圖：節點一多就無法閱讀。
+- 沒啟用的模組，追溯矩陣不顯示對應的欄位（D46）。
+
+## 7. 待討論
 
 1. ~~Gherkin 要不要支援中文關鍵字~~：內部不帶語言，匯出時選擇（D66）。
 2. ~~`notes` 要不要結構化~~：維持不屬於規格。來源用 `derivedFrom` 加上 Git 歷史；實作缺口不由 specdesk 追蹤（D69，D90 修訂）。

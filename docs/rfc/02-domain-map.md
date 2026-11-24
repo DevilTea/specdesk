@@ -8,7 +8,50 @@
 
 對外介面只有 MCP 和 API；Workspace 的檔案是 specdesk 的內部格式（D54）。
 
-## 1. 總覽〔草案〕
+## 1. 分層〔共識，2026-11-24，D138〕
+
+區塊依照「回答什麼問題」分層。上層不重寫下層已經寫過的事，改用關聯引用（D95、D103）。
+
+| 層 | 負責什麼 | 不寫什麼 | 資源 | 模組 | 預設撰寫 | 預設核准 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 意圖 | 為什麼做、想做什麼；粗略、可以丟棄 | 已經確定的行為（寫進第 1 層） | 主題、待確認問題（留言串） | 核心 | PM | PM |
+| 1 行為 | 不論介面怎麼呈現都必須成立的行為和約束，以及跨多個 View 的產品 UI 要求 | 畫面細節、API 的 schema、實作方式（[11](domains/11-semantic-spec.md) §5） | Story、Feature、Rule、Scenario、Contract、Clause | 核心 | PM；UX（UI 層級的 Rule）；後端（`governedBy`） | PM |
+| 2 介面：UI | 畫面結構、狀態、只屬於某個 View 的呈現、使用者旅程 | 已經有 Rule 的行為（用 `realizes` 引用）；整套視覺政策 | 草圖、View、Variant、Flow | UI | UX | UX、前端 |
+| 2 介面：API | HTTP 介面的形狀 | 行為約束（寫成 Clause，用 `governedBy` 指向 operation，D141） | OpenAPI 文件 | API | 前端、後端 | 前端、後端 |
+| 2 介面：文案 | 畫面上的文字 | 翻譯怎麼執行（交給 renderer） | 字典 | i18n | UX | UX、前端 |
+| 基礎 | 元件、tokens、主題、整套視覺政策、widget 共通的語意 | 只屬於某個畫面的事 | Design System 套件（在 specdesk 之外產製） | UI | UX（上傳） | UX |
+| 共用 | 被各層引用的具名資料 | mock 的行為 | 範例資料 | 核心 | 前端、後端、QA | 後端、QA |
+| 3 驗證依據 | 需要把多個步驟串起來的測試 | 執行結果 | 測試案例 | 測試案例 | QA | QA |
+| 衍生 | 交接、渲染證據、Impact、覆蓋率 | — | 不存，由 specdesk 計算 | — | — | — |
+
+- 「撰寫」都是人指揮自己的 Agent 透過 MCP 寫入（D9）；Design System 套件也可以由人在 Workbench 上傳。
+- 「預設撰寫」「預設核准」來自平台的職責模板（[22](cross-cutting/22-access-approval.md) §1.1，D139），各專案可以修改。
+- 關聯存在來源資源上（D95），所以寫一個關聯需要來源資源那一類的撰寫權限：例如 `realizes` 存在 View 上，需要 `ui.write`；`governedBy` 存在 Rule、Clause 上，需要 `semantic.write`。
+
+### 1.1 三種描述步驟的資源〔共識，2026-11-24，D140〕
+
+| 資源 | 寫什麼 | 和介面的關係 |
+| --- | --- | --- |
+| Scenario | 規則在什麼情境下成立：Given、When、Then | 無關；換一套畫面或 API 也成立 |
+| Flow | 使用者在畫面上怎麼走：步驟和轉場 | 綁在 View 和 widget 事件上；用 `illustrates` 對應 Scenario |
+| 測試案例 | 把 Flow、API operation 和文字步驟串成一條要測的路徑 | 只引用，不複製（D92）；只驗證規則邏輯時直接用 Scenario，不必建立 |
+
+### 1.2 各層的視覺化〔共識，2026-11-24，D142〕
+
+| 層 | Workbench 的呈現 |
+| --- | --- |
+| 1 行為 | 大綱樹、追溯矩陣、局部關聯圖（見 [11](domains/11-semantic-spec.md) §6） |
+| 2 介面：UI | 畫布、Variant 切換、草圖板、Flow 播放器、渲染證據（沿用 uiux） |
+| 2 介面：API | 現成的 OpenAPI 文件渲染器 |
+| 2 介面：文案 | key × Locale 的表格 |
+| 基礎 | 套件瀏覽，直接渲染 widget 的範例設定 |
+| 共用 | 顯示 JSON，列出引用它的 Scenario、operation、Variant、測試案例 |
+| 3 驗證依據 | 步驟清單，每一步連到引用的 Flow、operation 或 Scenario |
+| 衍生 | readiness、Impact 清單 |
+
+第 1 層以外的畫面細節，以及意圖層的畫面，仍然在各區塊做 UI 時決定（D116）。
+
+## 2. 總覽〔草案〕
 
 specdesk 分成核心和選配模組（D46）。「模組」欄標示每個區塊屬於哪一個；沒啟用的模組不顯示畫面、不列 MCP 工具、不進交接，相關關卡也不適用。
 
@@ -36,7 +79,7 @@ specdesk 分成核心和選配模組（D46）。「模組」欄標示每個區�
 | [測試案例](domains/19-test-cases.md) | 測試案例 | 測試案例：引用 Flow、API operation、Scenario 的步驟，加上 `verifies` 和範例資料；只提供測試依據，不管執行結果（D90、D92） | specdesk | 隨變更集 merge | 語意規格；UI、API（參照，選用） |
 | [範例資料](domains/19-test-cases.md) | 核心 | 具名的 JSON 資料集，被 Scenario、API operation、Variant、測試案例引用（D91） | specdesk | 隨變更集 merge | — |
 
-## 2. 依賴方向〔草案〕
+## 3. 依賴方向〔草案〕
 
 ```text
            想法 ──► 語意規格 ◄──────────────┐   ◄── verifies ── 測試案例
@@ -55,7 +98,7 @@ Review（跨區塊，見 27）：可以錨定在任何區塊
 交接：從語意規格或 UI 規格出發，沿關聯讀取所有區塊
 ```
 
-## 3. 不由我們管理的東西〔共識：交接文件；2026-11-19 依 D20、D22 修訂〕
+## 4. 不由我們管理的東西〔共識：交接文件；2026-11-19 依 D20、D22 修訂〕
 
 | 內容 | 由誰管 |
 | --- | --- |
@@ -64,7 +107,7 @@ Review（跨區塊，見 27）：可以錨定在任何區塊
 | 產品的實作程式碼 | 產品的 repo，由人指揮的 Developer Agent 撰寫，走平台的 PR／MR |
 | i18n 的 runtime 實作 | renderer 選用的 i18n 框架（D15），見 [15-i18n.md](domains/15-i18n.md) |
 
-## 4. 待討論
+## 5. 待討論
 
 - ~~i18n 字典到底由誰管~~：由 specdesk 管理（D45、D53），見 [15-i18n.md](domains/15-i18n.md)。
 - ~~viewport 和主題要從 Workspace 設定搬進 Design System 嗎~~：定義放進 Design System 套件，由各 Partition 選用（D33、D52），見 [13-design-system.md](domains/13-design-system.md)。

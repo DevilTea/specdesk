@@ -111,4 +111,4 @@
 ## 6. 待討論
 
 - ~~「想法」和「語意規格」之間的界線~~：Agent 在變更集裡建立 Story 節點，用 `derivedFrom` 指向主題，merge 後成為權威（D63，見 [10](domains/10-ideas.md) §4）。
-- 每個階段在 Workbench 上要有什麼畫面？各區塊做 UI 時決定（D116）。
+- 每個階段在 Workbench 上要有什麼畫面？各區塊做 UI 時決定（D116）；語意規格的畫面已經先決定（D142，見 [11](domains/11-semantic-spec.md) §6）。
