@@ -18,7 +18,25 @@ function leaks(text: string, ...secrets: Uint8Array[]): boolean {
 	})
 }
 
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+
+/** 把最後一個字元的 padding 位元設成 1：解碼結果不變，但不是標準編碼。 */
+function withPaddingBitsSet(text: string): string {
+	const paddingBits = (text.length * 6) % 8
+	if (paddingBits === 0) throw new Error(`${text} has no padding bits.`)
+	const last = BASE64URL_ALPHABET.indexOf(text.at(-1)!)
+	return `${text.slice(0, -1)}${BASE64URL_ALPHABET[last | ((1 << paddingBits) - 1)]}`
+}
+
 describe('SPECDESK_SECRET_KEY format', () => {
+	it('rarely rejects randomly generated keys as weak', () => {
+		// 誤拒率約 3.7e-10；1,000 把隨機金鑰一把都不該被拒。
+		for (let index = 0; index < 1000; index++) {
+			const bytes = randomBytes(32)
+			for (const text of [bytes.toString('base64'), bytes.toString('base64url')]) expect(decodeSecretKey(text).ok, text).toBe(true)
+		}
+	})
+
 	it('accepts standard and URL-safe base64, padded or not, of at least 32 bytes', () => {
 		const bytes = randomBytes(48)
 		for (const text of [bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('base64').replace(/=+$/u, '')]) {
@@ -39,6 +57,11 @@ describe('SPECDESK_SECRET_KEY format', () => {
 			[`${randomBytes(33).toString('base64url')}B`, 'is not'],
 			[Buffer.alloc(32).toString('base64'), 'placeholder'],
 			['', 'is not base64'],
+			// 弱金鑰：字元都在 base64 字母表裡、長度也夠，但不是隨機產生的。
+			['your-secret-key-here-change-me-please-123456', 'does not look randomly generated'],
+			['thisismysupersecretpasswordforspecdeskserver', 'does not look randomly generated'],
+			[randomBytes(32).toString('hex'), 'does not look randomly generated'],
+			['THISISMYSUPERSECRETPASSWORDFORSPECDESKSERVER', 'does not look randomly generated'],
 		]
 		for (const [text, reason] of cases) {
 			const decoded = decodeSecretKey(text)
@@ -101,10 +124,24 @@ describe('session signing', () => {
 		expect(signature).toMatch(/^[A-Za-z0-9_-]{43}$/u)
 		expect(keyring.sessions.verify('session-123', signature)).toBe(true)
 		expect(keyring.sessions.verify('session-124', signature)).toBe(false)
-		const flipped = `${signature.slice(0, -1)}${signature.endsWith('A') ? 'B' : 'A'}`
-		expect(keyring.sessions.verify('session-123', flipped)).toBe(false)
+		// 改解碼後的位元組，不改字元：最後一個字元的低位元是 padding，改字元可能解出一樣的位元組。
+		for (const index of [0, 15, 31]) {
+			const bytes = Buffer.from(signature, 'base64url')
+			bytes[index]! ^= 1
+			expect(keyring.sessions.verify('session-123', bytes.toString('base64url')), String(index)).toBe(false)
+		}
 		for (const malformed of ['', 'short', `${signature}A`, signature.replace(/./u, '+')])
 			expect(keyring.sessions.verify('session-123', malformed), malformed).toBe(false)
+	})
+
+	it('accepts only the canonical encoding of a signature', () => {
+		const keyring = SecretKeyring.fromKeys(master())
+		const signature = keyring.sessions.sign('session-123')
+		const variant = withPaddingBitsSet(signature)
+		// 前提：這個變體解碼後和原本的簽章是同樣的位元組。
+		expect(Buffer.from(variant, 'base64url').equals(Buffer.from(signature, 'base64url'))).toBe(true)
+		expect(keyring.sessions.verify('session-123', variant)).toBe(false)
+		expect(keyring.sessions.verify('session-123', `${signature}=`)).toBe(false)
 	})
 
 	it('verifies again after a restart with the same key', () => {
@@ -157,6 +194,27 @@ describe('Git credential encryption', () => {
 			expect((caught as CredentialDecryptionError).code).toBe(code)
 			expect((caught as Error).message).not.toContain(plaintext)
 		}
+	})
+
+	it('refuses non-canonical encodings of a sealed credential, and reencrypt never returns one unchanged', () => {
+		const keyring = SecretKeyring.fromKeys(master())
+		// 11 bytes 的明文編成 15 個字元，最後一個字元有 2 個 padding 位元；12 bytes 編成 16 個字元，沒有。
+		const sealed = keyring.gitCredentials.encrypt('https-token', 'ctx')
+		const aligned = keyring.gitCredentials.encrypt('https-token!', 'ctx')
+		const replace = (input: string, index: number, value: string) => input.split('.').map((part, at) => at === index ? value : part).join('.')
+		const variants: [variant: string, source: string, index: number][] = [
+			[replace(sealed, 3, withPaddingBitsSet(sealed.split('.')[3]!)), sealed, 3],
+			[replace(sealed, 4, withPaddingBitsSet(sealed.split('.')[4]!)), sealed, 4],
+			// 長度除以 4 餘 1 的結尾字元會被 Buffer 忽略。
+			[replace(aligned, 3, `${aligned.split('.')[3]!}A`), aligned, 3],
+		]
+		for (const [variant, source, index] of variants) {
+			// 前提：變體解碼後的位元組和原本相同，只是寫法不同。
+			expect(Buffer.from(variant.split('.')[index]!, 'base64url').equals(Buffer.from(source.split('.')[index]!, 'base64url'))).toBe(true)
+			expect(() => keyring.gitCredentials.decrypt(variant, 'ctx'), variant).toThrow(expect.objectContaining({ code: 'malformed' }))
+			expect(() => keyring.gitCredentials.reencrypt(variant, 'ctx'), variant).toThrow(expect.objectContaining({ code: 'malformed' }))
+		}
+		expect(keyring.gitCredentials.reencrypt(sealed, 'ctx')).toEqual({ sealed, changed: false })
 	})
 
 	it('decrypts with a previous key after rotation and re-encrypts with the current key', () => {

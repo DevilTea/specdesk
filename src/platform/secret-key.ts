@@ -46,7 +46,25 @@ export function decodeSecretKey(text: string): SecretKeyDecoding {
 	if (bytes.toString('base64').replace(/=+$/u, '') !== standard) return { ok: false, reason: 'is not canonical base64' }
 	if (bytes.length < SECRET_KEY_MIN_BYTES) return { ok: false, reason: `decodes to ${bytes.length} bytes; at least ${SECRET_KEY_MIN_BYTES} are required` }
 	if (bytes.every(byte => byte === bytes[0])) return { ok: false, reason: 'repeats a single byte value, which looks like a placeholder' }
+	// 弱金鑰的經驗法則：隨機產生的 base64 幾乎一定同時有大寫和小寫字母；只用小寫、數字和 `-` 拼成的
+	// 句子（`your-secret-key-here-change-me-please-123456`）或十六進位字串則沒有。
+	// 誤拒率：32 bytes 的隨機金鑰編碼成 43 個有效字元，缺大寫或缺小寫的機率約 3.7e-10（更長的金鑰更低）。
+	// 不另外要求數字：43 個字元裡沒有數字的機率約 6.5e-4，等於每 1,500 把 `openssl rand` 產生的金鑰就會
+	// 誤拒一把，不算可以忽略。
+	if (!/[A-Z]/u.test(text) || !/[a-z]/u.test(text)) return { ok: false, reason: 'lacks uppercase or lowercase letters, so it does not look randomly generated (hex and passphrases are not accepted)' }
 	return { ok: true, bytes }
+}
+
+/**
+ * 嚴格解碼 base64url（不帶 padding）：重新編碼後要和輸入完全相同，所以 padding 位元不為 0、
+ * 多一個字元這類「解出來一樣」的變體都會被拒絕。`length` 指定時，解碼後的長度也要相符。
+ */
+function decodeCanonicalBase64url(text: string, length?: number): Buffer | undefined {
+	if (!/^[A-Za-z0-9_-]*$/u.test(text)) return undefined
+	const bytes = Buffer.from(text, 'base64url')
+	if (bytes.toString('base64url') !== text) return undefined
+	if (length !== undefined && bytes.length !== length) return undefined
+	return bytes
 }
 
 export type DerivedSubkeys = Readonly<{
@@ -191,9 +209,10 @@ export class SecretKeyring {
 	}
 
 	#verifySession(payload: string, signature: string): boolean {
-		if (typeof signature !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(signature)) return false
-		const presented = Buffer.from(signature, 'base64url')
-		if (presented.length !== SESSION_SIGNATURE_BYTES) return false
+		if (typeof signature !== 'string') return false
+		// 只接受標準編碼：同一個簽章不能有第二種寫法。
+		const presented = decodeCanonicalBase64url(signature, SESSION_SIGNATURE_BYTES)
+		if (!presented) return false
 		const expected = createHmac('sha256', this.#current.session).update(sessionMessage(payload)).digest()
 		return timingSafeEqual(presented, expected)
 	}
@@ -212,7 +231,11 @@ export class SecretKeyring {
 	#decrypt(sealed: string, context: string): CredentialDecryption {
 		requireContext(context)
 		const match = typeof sealed === 'string' ? SEALED_PATTERN.exec(sealed) : null
-		if (!match) throw new CredentialDecryptionError('malformed', 'The encrypted Git credential is malformed.')
+		// 每一段都要是標準的 base64url，所以同一份密文只有一種寫法，`reencrypt` 原樣回傳的也一定是標準寫法。
+		const nonce = match ? decodeCanonicalBase64url(match[2]!, NONCE_BYTES) : undefined
+		const ciphertext = match ? decodeCanonicalBase64url(match[3]!) : undefined
+		const tag = match ? decodeCanonicalBase64url(match[4]!, TAG_BYTES) : undefined
+		if (!match || !nonce || !ciphertext || !tag) throw new CredentialDecryptionError('malformed', 'The encrypted Git credential is malformed.')
 		const keyId = match[1]!
 		const generation = this.#byKeyId.get(keyId)
 		if (!generation) {
@@ -223,10 +246,10 @@ export class SecretKeyring {
 			)
 		}
 		try {
-			const decipher = createDecipheriv('aes-256-gcm', generation.credential, Buffer.from(match[2]!, 'base64url'), { authTagLength: TAG_BYTES })
+			const decipher = createDecipheriv('aes-256-gcm', generation.credential, nonce, { authTagLength: TAG_BYTES })
 			decipher.setAAD(credentialAad(keyId, context))
-			decipher.setAuthTag(Buffer.from(match[4]!, 'base64url'))
-			const plaintext = Buffer.concat([decipher.update(Buffer.from(match[3]!, 'base64url')), decipher.final()])
+			decipher.setAuthTag(tag)
+			const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()])
 			return { plaintext, keyId, stale: keyId !== this.#current.keyId }
 		}
 		catch {
