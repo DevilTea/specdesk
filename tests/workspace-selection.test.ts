@@ -10,6 +10,7 @@ import { runAccessCommand } from '../src/cli/access'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { checkWorkspaceSelection, resourceJsonBytes, WORKSPACE_LAYOUT } from '../src/persistence'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
+import { freePort } from './support/workbench-server'
 import { currentManifest, openTestPersistence, writeManifest } from './support/workspace-layout'
 
 /**
@@ -249,9 +250,11 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 		const { parent: older } = await workspace(5)
 		const before = await tree(older)
 		const home = join(await makeRoot('specdesk-selection-home-'), 'home')
+		// 平台設定不接受 PORT=0（P0-03）；用一個空著的 port，拒絕時本來就不會 listen。
+		const port = await freePort()
 		const server = spawn(process.execPath, [SERVER], {
 			stdio: ['ignore', 'pipe', 'pipe'],
-			env: { ...process.env, HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', PORT: '0', NITRO_PORT: '0', SPECDESK_WORKSPACE_ROOT: join(older, '.specdesk'), SPECDESK_PACKAGE_ROOT: process.cwd(), SPECDESK_HOME: home },
+			env: { ...process.env, HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', PORT: String(port), NITRO_PORT: String(port), SPECDESK_WORKSPACE_ROOT: join(older, '.specdesk'), SPECDESK_PACKAGE_ROOT: process.cwd(), SPECDESK_HOME: home },
 		})
 		let output = ''
 		server.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })

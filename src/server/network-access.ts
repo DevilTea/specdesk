@@ -153,20 +153,60 @@ export function resolveNetworkConfig(input: Readonly<{ host?: string; origins: r
 	return { ok: true, value: Object.freeze({ bindHost, wildcard, origins: Object.freeze(origins) }) }
 }
 
+/**
+ * 網路設定實際的來源（P0-03），給唯讀設定頁顯示：平台設定的環境變數、`specdesk dev` 的旗標、
+ * 相容用的 loopback `HOST`/`NITRO_HOST`、Unix domain socket，或預設值。
+ */
+export type NetworkSettingSource = 'environment' | 'command-line' | 'HOST' | 'NITRO_HOST' | 'NITRO_UNIX_SOCKET' | 'default'
+
+export type NetworkProvenance = Readonly<{ host: NetworkSettingSource; origins: NetworkSettingSource }>
+
+/** 平台設定裡的網路變數（`SPECDESK_LISTEN_HOST`、`SPECDESK_PUBLIC_URL`、`SPECDESK_ALLOWED_ORIGINS`）。 */
+export type PlatformNetworkSettings = Readonly<{ listenHost: string | undefined; origins: readonly string[] }>
+
+/**
+ * `specdesk dev` 交給伺服器的 handoff：只帶命令列上給的值（和相容用的 loopback `HOST`），
+ * `null` 表示沒有給，伺服器改用平台設定。
+ */
+export type DevHandoff = Readonly<{ host: string | null; hostSource: 'command-line' | 'HOST' | 'NITRO_HOST'; origins: readonly string[] | null }>
+
 /** The handoff value `specdesk dev` passes to the server it spawns. */
-export function encodeDevHandoff(input: Readonly<{ host?: string; origins: readonly string[] }>): string {
-	return JSON.stringify({ host: input.host ?? null, origins: input.origins })
+export function encodeDevHandoff(input: Readonly<{ host?: string; hostSource?: DevHandoff['hostSource']; origins: readonly string[] | null }>): string {
+	return JSON.stringify({ host: input.host ?? null, hostSource: input.hostSource ?? 'command-line', origins: input.origins })
 }
 
-/** Reads the handoff back (the server validates it again, against its own port). */
-export function decodeDevHandoff(raw: string, port: number): Resolution<NetworkConfig> {
+/** 解析 handoff 的格式，不驗證內容。 */
+export function parseDevHandoff(raw: string): Resolution<DevHandoff> {
 	let value: unknown
 	try { value = JSON.parse(raw) }
 	catch { return { ok: false, message: `${DEV_HANDOFF_VARIABLE} is not valid JSON.` } }
-	const record = value as { host?: unknown; origins?: unknown } | null
-	if (typeof record !== 'object' || record === null || (record.host !== null && typeof record.host !== 'string') || !Array.isArray(record.origins) || !record.origins.every(item => typeof item === 'string'))
+	const record = value as { host?: unknown; hostSource?: unknown; origins?: unknown } | null
+	if (typeof record !== 'object' || record === null || (record.host !== null && typeof record.host !== 'string')
+		|| (record.origins !== null && (!Array.isArray(record.origins) || !record.origins.every(item => typeof item === 'string')))
+		|| !['command-line', 'HOST', 'NITRO_HOST', undefined].includes(record.hostSource as string | undefined))
 		return { ok: false, message: `${DEV_HANDOFF_VARIABLE} is malformed.` }
-	return resolveNetworkConfig({ ...(typeof record.host === 'string' ? { host: record.host } : {}), origins: record.origins as string[], port })
+	return { ok: true, value: { host: record.host as string | null, hostSource: (record.hostSource as DevHandoff['hostSource'] | undefined) ?? 'command-line', origins: record.origins as string[] | null } }
+}
+
+/**
+ * handoff 和平台設定合起來的網路設定和來源：命令列給的值優先，沒有給的部分用平台設定。
+ */
+export function resolveDevHandoff(handoff: DevHandoff, port: number, platform?: PlatformNetworkSettings): Resolution<Readonly<{ network: NetworkConfig; provenance: NetworkProvenance }>> {
+	const host = handoff.host ?? platform?.listenHost
+	const origins = handoff.origins ?? platform?.origins ?? []
+	const resolved = resolveNetworkConfig({ ...(host === undefined ? {} : { host }), origins, port })
+	if (!resolved.ok) return resolved
+	const hostSource: NetworkSettingSource = handoff.host !== null ? handoff.hostSource : platform?.listenHost !== undefined ? 'environment' : 'default'
+	const originsSource: NetworkSettingSource = handoff.origins !== null ? 'command-line' : (platform?.origins.length ?? 0) > 0 ? 'environment' : 'default'
+	return { ok: true, value: { network: resolved.value, provenance: { host: hostSource, origins: originsSource } } }
+}
+
+/** Reads the handoff back (the server validates it again, against its own port). */
+export function decodeDevHandoff(raw: string, port: number, platform?: PlatformNetworkSettings): Resolution<NetworkConfig> {
+	const parsed = parseDevHandoff(raw)
+	if (!parsed.ok) return parsed
+	const resolved = resolveDevHandoff(parsed.value, port, platform)
+	return resolved.ok ? { ok: true, value: resolved.value.network } : resolved
 }
 
 /** The port Nitro's node-server entry binds: `NITRO_PORT || PORT`, default 3000. */
@@ -196,6 +236,18 @@ export function startupLines(loopbackUrl: string, network: NetworkConfig): reado
 		lines.push(`specdesk: warning: listening on ${network.bindHost} with only https origins, so the plain HTTP port ${port} is also reachable from the network. Keep the loopback bind behind the TLS-terminating proxy, or block port ${port} with a firewall.`)
 	}
 	return lines
+}
+
+/**
+ * {@link startupLines} 分成一般訊息和安全警告：警告要用 warn 等級輸出，`SPECDESK_LOG_LEVEL=warn`
+ * 或 `error` 時一般訊息不印，警告照樣看得到（P0-03）。
+ */
+export function startupDiagnostics(loopbackUrl: string, network: NetworkConfig): Readonly<{ notices: readonly string[]; warnings: readonly string[] }> {
+	const lines = startupLines(loopbackUrl, network)
+	return {
+		notices: lines.filter(line => !line.startsWith('specdesk: warning:')),
+		warnings: lines.filter(line => line.startsWith('specdesk: warning:')),
+	}
 }
 
 /**

@@ -114,7 +114,7 @@ describe('server startup configuration (Rule 01a11485-ee85-7844-b82f-fd6a7cebb76
 
 	it('binds and accepts loopback only without the handoff, whatever HOST says', () => {
 		const env: Record<string, string | undefined> = { HOST: '::1' }
-		expect(configureServerNetwork(env, { localSocket: false })).toEqual({ ok: true, value: { bindHost: '::1', wildcard: false, origins: [] } })
+		expect(configureServerNetwork(env, { localSocket: false })).toEqual({ ok: true, value: { bindHost: '::1', wildcard: false, origins: [] }, provenance: { host: 'HOST', origins: 'default' } })
 		expect(env.NITRO_HOST).toBe('::1')
 		expect(configureServerNetwork({ HOST: '0.0.0.0' }, { localSocket: false })).toMatchObject({ ok: false, message: expect.stringContaining('listens on loopback only') })
 	})
@@ -126,7 +126,7 @@ describe('server startup configuration (Rule 01a11485-ee85-7844-b82f-fd6a7cebb76
 			expect(env).not.toHaveProperty(DEV_HANDOFF_VARIABLE)
 		}
 		const socketEnv: Record<string, string | undefined> = { [DEV_HANDOFF_VARIABLE]: handoff, NITRO_UNIX_SOCKET: '/tmp/specdesk.sock' }
-		expect(configureServerNetwork(socketEnv, { localSocket: true })).toEqual({ ok: true, value: { bindHost: '127.0.0.1', wildcard: false, origins: [] } })
+		expect(configureServerNetwork(socketEnv, { localSocket: true })).toEqual({ ok: true, value: { bindHost: '127.0.0.1', wildcard: false, origins: [] }, provenance: { host: 'NITRO_UNIX_SOCKET', origins: 'default' } })
 		expect(socketEnv).not.toHaveProperty(DEV_HANDOFF_VARIABLE)
 		expect(socketEnv).not.toHaveProperty('NITRO_HOST')
 	})

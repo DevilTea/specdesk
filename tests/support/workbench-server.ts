@@ -26,7 +26,8 @@ const REPOSITORY_ROOT = join(import.meta.dirname, '..', '..')
  */
 export const WORKBENCH_FIXTURE_WORKSPACE = join(REPOSITORY_ROOT, 'tests', 'fixtures', 'workbench-workspace')
 
-async function freePort(): Promise<number> {
+/** 一個目前沒人用的 loopback port。 */
+export async function freePort(): Promise<number> {
 	const probe = createServer()
 	await new Promise<void>((resolve, reject) => {
 		probe.once('error', reject)

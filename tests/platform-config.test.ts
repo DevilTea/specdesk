@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { inspect } from 'node:util'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 
 import { diagnostics, setDiagnosticsLevel } from '../src/logging/diagnostics'
 import {
@@ -13,6 +13,7 @@ import {
 	describePlatformConfig,
 	getPlatformConfig,
 	loadPlatformConfig,
+	recordEffectiveNetwork,
 	PlatformConfigError,
 	scrubSecretEnvironment,
 	secretLiteralsForRedaction,
@@ -22,15 +23,27 @@ import {
 } from '../src/platform/config'
 import { clearSecretLiterals, redactCredentials, registerSecretLiterals } from '../src/server/access/credentials'
 import { installLogRedaction } from '../src/server/access/redaction'
-import { configureServerNetwork } from '../src/server/loopback-guard'
+import { configureServerNetwork, UNIX_SOCKET_NETWORK_MESSAGE } from '../src/server/loopback-guard'
+import { encodeDevHandoff, startupDiagnostics } from '../src/server/network-access'
 
 // 驗收依據：29 §4（四個類別、機密支援 `_FILE`、HKDF 和輪替、Workbench 唯讀顯示生效的設定）、
 // D121、D187、D190（SPECDESK_SECRET_KEY 每種模式必填、不自動產生），以及 P0-03 的驗收條件
 // 「缺少或不合法的設定在啟動時明確失敗；機密不出現在 log」。
 
 const newKey = () => randomBytes(32).toString('base64')
-const home = mkdtempSync(join(tmpdir(), 'specdesk-config-home-'))
+/** 這個檔案建立的暫存目錄（放測試金鑰和密碼），跑完全部刪掉。 */
+const temporaryDirectories: string[] = []
+function temporaryDirectory(prefix: string): string {
+	const directory = mkdtempSync(join(tmpdir(), prefix))
+	temporaryDirectories.push(directory)
+	return directory
+}
+const home = temporaryDirectory('specdesk-config-home-')
 const base = (extra: Record<string, string | undefined> = {}) => ({ SPECDESK_HOME: home, SPECDESK_SECRET_KEY: newKey(), ...extra })
+
+afterAll(() => {
+	for (const directory of temporaryDirectories) rmSync(directory, { recursive: true, force: true })
+})
 
 /** 載入設定，預期失敗，回傳錯誤。 */
 function problemsOf(env: Record<string, string | undefined>, readFile?: (path: string) => string): PlatformConfigError {
@@ -45,7 +58,7 @@ function problemsOf(env: Record<string, string | undefined>, readFile?: (path: s
 }
 
 function secretFile(content: string): string {
-	const directory = mkdtempSync(join(tmpdir(), 'specdesk-config-secret-'))
+	const directory = temporaryDirectory('specdesk-config-secret-')
 	const path = join(directory, 'secret')
 	writeFileSync(path, content, { mode: 0o600 })
 	return path
@@ -241,7 +254,7 @@ describe('invalid settings fail together, in one readable error', () => {
 			SPECDESK_PUBLIC_URL: 'https://specdesk.corp.example/app',
 		})
 		expect(error.problems).toEqual([
-			'PORT "eighty" is not an integer from 0 to 65535.',
+			'PORT "eighty" is not an integer from 1 to 65535.',
 			'SPECDESK_TRUST_PROXY "yes" is not true or false.',
 			expect.stringContaining('SPECDESK_PUBLIC_URL "https://specdesk.corp.example/app" is not an origin: it must have no path'),
 			'SPECDESK_LOG_LEVEL "verbose" is not one of error, warn, info, debug.',
@@ -286,6 +299,26 @@ describe('database URL', () => {
 			expect(error.message).not.toContain(url)
 		}
 	})
+
+	it('refuses a password with unencoded reserved characters, which URL parsing would turn into the host or path', () => {
+		// `new URL` 把這個網址的 host 解成 alice、port 123，密碼的後半段變成路徑，遮蔽後的顯示就會帶出密碼。
+		const cases = [
+			'postgres://alice:123/secret@db.internal/specdesk',
+			'postgres://alice:p@ss@db.internal/specdesk',
+			'postgres://alice:12?secret@db.internal/specdesk',
+			'postgres://alice:pa ss@db.internal/specdesk',
+			'postgres://alice@db.internal/specdesk/extra',
+			'postgres://alice@db.internal/specdesk#fragment',
+		]
+		for (const url of cases) {
+			const error = problemsOf(base({ SPECDESK_DATABASE_URL: url }))
+			expect(error.problems, url).toEqual([expect.stringContaining('SPECDESK_DATABASE_URL is not a valid PostgreSQL URL; percent-encode @ / : ? #')])
+			expect(error.message).not.toContain('secret')
+			expect(error.message).not.toContain(url)
+		}
+		const encoded = loadPlatformConfig(base({ SPECDESK_DATABASE_URL: 'postgres://alice:123%2Fsecret%40x@db.internal:5432/specdesk' })).database
+		expect(encoded).toMatchObject({ kind: 'postgres', display: 'postgres://alice:<redacted>@db.internal:5432/specdesk' })
+	})
 })
 
 describe('network settings', () => {
@@ -321,9 +354,86 @@ describe('network settings', () => {
 		expect(configureServerNetwork({ HOST: '::1' }, { localSocket: false, platform: originsOnly })).toMatchObject({ ok: true, value: { bindHost: '::1', origins: [{ origin: 'https://specdesk.corp.example' }] } })
 		expect(configureServerNetwork({ HOST: '0.0.0.0' }, { localSocket: false, platform: originsOnly })).toMatchObject({ ok: false, message: expect.stringContaining('listens on loopback only') })
 
-		// specdesk dev 的 handoff 優先於環境變數。
-		const handoff = { SPECDESK_INTERNAL_DEV_NETWORK: JSON.stringify({ host: null, origins: [] }) }
-		expect(configureServerNetwork(handoff, { localSocket: false, platform: wildcard })).toMatchObject({ ok: true, value: { bindHost: '127.0.0.1', origins: [] } })
+		// specdesk dev 的旗標優先於環境變數；沒有給的部分照樣用環境變數。
+		const flags = { SPECDESK_INTERNAL_DEV_NETWORK: encodeDevHandoff({ host: '127.0.0.1', origins: [] }) }
+		expect(configureServerNetwork(flags, { localSocket: false, platform: wildcard })).toMatchObject({ ok: true, value: { bindHost: '127.0.0.1', origins: [] }, provenance: { host: 'command-line', origins: 'command-line' } })
+		const noFlags = { SPECDESK_INTERNAL_DEV_NETWORK: encodeDevHandoff({ origins: null }) }
+		expect(configureServerNetwork(noFlags, { localSocket: false, platform: wildcard })).toMatchObject({ ok: true, value: { bindHost: '::', origins: [{ origin: 'https://specdesk.corp.example' }] }, provenance: { host: 'environment', origins: 'environment' } })
+	})
+
+	it('refuses PORT=0, which Nitro would turn into 3000 behind the duplicate loopback origin check', () => {
+		expect(problemsOf(base({ PORT: '0' })).problems).toEqual(['PORT "0" is not an integer from 1 to 65535.'])
+		expect(problemsOf(base({ NITRO_PORT: '0', PORT: '4000' })).problems).toEqual(['NITRO_PORT "0" is not an integer from 1 to 65535.'])
+	})
+
+	it('refuses a Unix domain socket combined with the network settings instead of ignoring them', () => {
+		for (const extra of [{ SPECDESK_PUBLIC_URL: 'https://specdesk.corp.example' }, { SPECDESK_LISTEN_HOST: '127.0.0.1' }, { SPECDESK_ALLOWED_ORIGINS: 'http://10.0.0.5:3000' }]) {
+			const platform = loadPlatformConfig(base(extra)).network
+			expect(configureServerNetwork({ NITRO_UNIX_SOCKET: '/tmp/specdesk.sock' }, { localSocket: true, platform }), JSON.stringify(extra)).toEqual({ ok: false, message: UNIX_SOCKET_NETWORK_MESSAGE })
+		}
+		const plain = loadPlatformConfig(base()).network
+		expect(configureServerNetwork({ NITRO_UNIX_SOCKET: '/tmp/specdesk.sock' }, { localSocket: true, platform: plain })).toMatchObject({ ok: true, provenance: { host: 'NITRO_UNIX_SOCKET' } })
+	})
+})
+
+describe('the effective settings view reflects what the server actually uses', () => {
+	/** 照伺服器 plugin 的順序：載入設定、決定網路設定、記下實際生效的值。 */
+	function effectiveView(env: Record<string, string | undefined>, options: Readonly<{ localSocket?: boolean }> = {}) {
+		const config = loadPlatformConfig(base(env))
+		const resolved = configureServerNetwork({ ...env }, { localSocket: options.localSocket ?? false, platform: config.network })
+		if (!resolved.ok) throw new Error(resolved.message)
+		recordEffectiveNetwork(config, { network: resolved.value, provenance: resolved.provenance })
+		return Object.fromEntries(describePlatformConfig(config).map(entry => [entry.name, entry]))
+	}
+
+	it('shows the specdesk dev --host and --origin values', () => {
+		const view = effectiveView({
+			SPECDESK_PUBLIC_URL: 'https://specdesk.corp.example',
+			SPECDESK_INTERNAL_DEV_NETWORK: encodeDevHandoff({ host: '0.0.0.0', origins: ['http://10.0.0.5:3000'] }),
+		})
+		expect(view.SPECDESK_LISTEN_HOST).toMatchObject({ source: 'command-line', value: '0.0.0.0' })
+		expect(view.SPECDESK_PUBLIC_URL).toMatchObject({ source: 'command-line', value: '' })
+		expect(view.SPECDESK_ALLOWED_ORIGINS).toMatchObject({ source: 'command-line', value: 'http://10.0.0.5:3000' })
+	})
+
+	it('shows a loopback HOST or NITRO_HOST that chose the bind address', () => {
+		expect(effectiveView({ HOST: 'localhost' }).SPECDESK_LISTEN_HOST).toMatchObject({ source: 'HOST', value: 'localhost' })
+		expect(effectiveView({ NITRO_HOST: '::1' }).SPECDESK_LISTEN_HOST).toMatchObject({ source: 'NITRO_HOST', value: '::1' })
+		expect(effectiveView({ SPECDESK_INTERNAL_DEV_NETWORK: encodeDevHandoff({ host: 'localhost', hostSource: 'HOST', origins: null }) }).SPECDESK_LISTEN_HOST).toMatchObject({ source: 'HOST', value: 'localhost' })
+		expect(effectiveView({}).SPECDESK_LISTEN_HOST).toMatchObject({ source: 'default', value: '127.0.0.1' })
+	})
+
+	it('shows the environment values when nothing overrides them', () => {
+		const view = effectiveView({ SPECDESK_LISTEN_HOST: '::', SPECDESK_PUBLIC_URL: 'https://specdesk.corp.example' })
+		expect(view.SPECDESK_LISTEN_HOST).toMatchObject({ source: 'environment', value: '::' })
+		expect(view.SPECDESK_PUBLIC_URL).toMatchObject({ source: 'environment', value: 'https://specdesk.corp.example' })
+		expect(effectiveView({ NITRO_UNIX_SOCKET: '/tmp/s.sock' }, { localSocket: true }).SPECDESK_LISTEN_HOST).toMatchObject({ source: 'NITRO_UNIX_SOCKET', value: 'unix socket' })
+	})
+})
+
+describe('security warnings at startup', () => {
+	it('are emitted at warn level, so SPECDESK_LOG_LEVEL=warn still shows them', () => {
+		const config = loadPlatformConfig(base({ SPECDESK_LISTEN_HOST: '0.0.0.0', SPECDESK_PUBLIC_URL: 'http://10.0.0.5:3000', SPECDESK_LOG_LEVEL: 'warn' }))
+		const { notices, warnings } = startupDiagnostics('http://127.0.0.1:3000', config.network.configured!)
+		expect(notices).toEqual(['specdesk: loopback URL http://127.0.0.1:3000', 'specdesk: configured origin http://10.0.0.5:3000'])
+		expect(warnings).toEqual([expect.stringContaining('specdesk: warning: http://10.0.0.5:3000 is plain HTTP')])
+		const httpsOnly = loadPlatformConfig(base({ SPECDESK_LISTEN_HOST: '::', SPECDESK_PUBLIC_URL: 'https://specdesk.corp.example' })).network.configured!
+		expect(startupDiagnostics('http://127.0.0.1:3000', httpsOnly).warnings).toEqual([expect.stringContaining('the plain HTTP port 3000 is also reachable')])
+
+		const written: string[] = []
+		const original = { log: console.log, warn: console.warn }
+		console.log = (...args: unknown[]) => written.push(`info ${args.join(' ')}`)
+		console.warn = (...args: unknown[]) => written.push(`warn ${args.join(' ')}`)
+		try {
+			setDiagnosticsLevel(config.logLevel)
+			// 和 server/plugins/loopback-guard.ts 相同的輸出方式。
+			diagnostics.info(notices.join('\n'))
+			for (const warning of warnings) diagnostics.warn(warning)
+		}
+		finally {
+			Object.assign(console, original)
+		}
+		expect(written).toEqual([expect.stringContaining('warn specdesk: warning: http://10.0.0.5:3000 is plain HTTP')])
 	})
 })
 
@@ -391,6 +501,19 @@ describe('secrets never appear in errors, logs or serialized config', () => {
 		expect(redactCredentials(`x ${key} y`)).toBe('x <redacted> y')
 	})
 
+	it('registers the URL and its user:password@ segment, never a bare password that may be a common word', () => {
+		const url = 'postgres://specdesk:specdesk@db.internal/specdesk'
+		const config = loadPlatformConfig(base({ SPECDESK_DATABASE_URL: url }))
+		const literals = secretLiteralsForRedaction(config)
+		expect(literals).toContain(url)
+		expect(literals).toContain('specdesk:specdesk@')
+		expect(literals).not.toContain('specdesk')
+		registerSecretLiterals(literals)
+		expect(redactCredentials('specdesk: serving Workspace /srv/specdesk')).toBe('specdesk: serving Workspace /srv/specdesk')
+		expect(redactCredentials(`connecting to ${url}`)).toBe('connecting to <redacted>')
+		expect(redactCredentials('auth specdesk:specdesk@db.internal')).toBe('auth <redacted>db.internal')
+	})
+
 	it('removes secrets from the environment the server hands to child processes', () => {
 		const env: Record<string, string | undefined> = { SPECDESK_SECRET_KEY: key, SPECDESK_SECRET_KEY_FILE: '/run/secrets/k', SPECDESK_SECRET_KEY_PREVIOUS: previous, SPECDESK_DATABASE_URL: 'postgres://x', SPECDESK_HOME: home, PATH: '/bin' }
 		scrubSecretEnvironment(env)
@@ -438,5 +561,31 @@ describe('specdesk dev', () => {
 		expect(result.stderr).toContain('openssl rand -base64 32')
 		expect(result.stderr).toContain('SPECDESK_LOG_LEVEL "loud"')
 		expect(result.stderr).not.toContain('no-such-workspace')
+	})
+
+	it('passes the secrets only to the server it starts, never to git', () => {
+		// git 的替身：記下自己拿到的環境變數，再交給真的 git。
+		const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+		const shimDirectory = temporaryDirectory('specdesk-config-git-shim-')
+		const log = join(shimDirectory, 'git-env.log')
+		writeFileSync(join(shimDirectory, 'git'), `#!/bin/sh\nenv >> "${log}"\nexec "${realGit}" "$@"\n`)
+		chmodSync(join(shimDirectory, 'git'), 0o755)
+		// Workspace 放在 TMPDIR（測試設定讓它是一個 Git work tree）底下。
+		const root = join(mkdtempSync(join(tmpdir(), 'specdesk-config-ws-')), 'design')
+		temporaryDirectories.push(join(root, '..'))
+		const key = newKey()
+		const env = { ...process.env, PATH: `${shimDirectory}:${process.env.PATH}`, SPECDESK_SECRET_KEY: key, SPECDESK_DATABASE_URL: 'postgres://specdesk:db-pass-0123456789@db.internal/specdesk' }
+		const init = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'init', '--workspace', root], { encoding: 'utf8', env, timeout: 60_000 })
+		expect(init.status, init.stderr).toBe(0)
+		writeFileSync(log, '')
+		// NITRO_SSL_CERT 讓 specdesk dev 在 git 檢查之後、啟動伺服器之前拒絕。
+		const dev = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'dev', '--workspace', root], { encoding: 'utf8', env: { ...env, NITRO_SSL_CERT: 'cert' }, timeout: 60_000 })
+		expect(dev.status, dev.stderr).toBe(2)
+		expect(dev.stderr).toContain('NITRO_SSL_CERT and NITRO_SSL_KEY are not supported')
+		const recorded = readFileSync(log, 'utf8')
+		expect(recorded, 'git was not run').toContain('PATH=')
+		expect(recorded).not.toContain('SPECDESK_SECRET_KEY')
+		expect(recorded).not.toContain(key)
+		expect(recorded).not.toContain('db-pass-0123456789')
 	})
 })

@@ -1,10 +1,10 @@
 import { configureServerNetwork, createLoopbackGuardHandler } from '../../src/server/loopback-guard'
 import { createAccessGuardHandler } from '../../src/server/access/http'
 import { createServerInstanceHeaderHandler } from '../../src/server/instance-header'
-import { setServerNetwork, startupLines } from '../../src/server/network-access'
+import { setServerNetwork, startupDiagnostics } from '../../src/server/network-access'
 import { getSelectedWorkspaceServerRuntime, resolveInternalServerOrigin } from '../../src/server/selected-workspace'
 import { diagnostics } from '../../src/logging/diagnostics'
-import { getPlatformConfig } from '../../src/platform/config'
+import { getPlatformConfig, recordEffectiveNetwork } from '../../src/platform/config'
 
 /**
  * The bind and origin policy of the live server (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4).
@@ -31,13 +31,21 @@ export default defineNitroPlugin((nitroApp) => {
 	// already accepts any loopback port (anyPort); it treats such connections as local too.
 	const localSocket = unixSocket || import.meta.dev
 	if (!import.meta.dev) {
-		const network = configureServerNetwork(process.env, { localSocket: unixSocket, platform: import.meta.prerender ? undefined : getPlatformConfig().network })
+		const platform = import.meta.prerender ? undefined : getPlatformConfig()
+		const network = configureServerNetwork(process.env, { localSocket: unixSocket, platform: platform?.network })
 		if (!network.ok) {
 			diagnostics.error(`specdesk: ${network.message}`)
 			process.exit(2)
 		}
 		setServerNetwork(network.value)
-		if (!unixSocket) diagnostics.info(startupLines(resolveInternalServerOrigin(), network.value).join('\n'))
+		// 唯讀設定頁顯示實際生效的 bind 位址和 origin，包括 specdesk dev 的旗標和相容用的 HOST。
+		if (platform) recordEffectiveNetwork(platform, { network: network.value, provenance: network.provenance })
+		if (!unixSocket) {
+			// 安全警告用 warn 等級輸出，SPECDESK_LOG_LEVEL=warn 時也看得到。
+			const { notices, warnings } = startupDiagnostics(resolveInternalServerOrigin(), network.value)
+			if (notices.length > 0) diagnostics.info(notices.join('\n'))
+			for (const warning of warnings) diagnostics.warn(warning)
+		}
 	}
 
 	nitroApp.h3App.stack.unshift(

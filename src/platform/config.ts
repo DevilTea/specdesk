@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { inspect } from 'node:util'
 
-import { parseBindHost, parseConfiguredOrigin, resolveNetworkConfig, type NetworkConfig, type NetworkSettingLabels } from '../server/network-access'
+import { parseBindHost, parseConfiguredOrigin, resolveNetworkConfig, type NetworkConfig, type NetworkProvenance, type NetworkSettingLabels, type NetworkSettingSource } from '../server/network-access'
 import { decodeSecretKey, SECRET_KEY_GENERATE_HINT, SecretKeyring } from './secret-key'
 
 /**
@@ -24,7 +24,11 @@ import { decodeSecretKey, SECRET_KEY_GENERATE_HINT, SecretKeyring } from './secr
 
 type Env = Readonly<Record<string, string | undefined>>
 
-export type ConfigSource = 'environment' | 'file' | 'default'
+/**
+ * 設定值的來源。網路設定另外可能來自 `specdesk dev` 的旗標（`command-line`）、相容用的 loopback
+ * `HOST`/`NITRO_HOST`，或 Unix domain socket（`NITRO_UNIX_SOCKET`）。
+ */
+export type ConfigSource = 'file' | NetworkSettingSource
 
 export type ConfigCategory = 'infrastructure' | 'secrets' | 'sign-in' | 'policy'
 
@@ -324,7 +328,15 @@ function readSecretKeyring(reader: Reader): SecretKeyring | undefined {
 	return SecretKeyring.fromKeys(currentBytes, previousBytes)
 }
 
-const DATABASE_URL_HINT = 'Use sqlite:///<absolute path>, or postgres://<user>:<password>@<host>[:<port>]/<database>.'
+/**
+ * PostgreSQL 網址的嚴格形狀：`scheme://[userinfo@]host[:port]/database[?query]`。userinfo、host、
+ * 資料庫名稱和查詢參數裡都不能有沒編碼的 `@`；資料庫名稱只有一段；不接受 fragment。
+ */
+const POSTGRES_URL_SHAPE = /^(?<scheme>postgres(?:ql)?):\/\/(?:(?<userinfo>[^@/?#]*)@)?(?<authority>[^@/?#]+)(?<database>\/[^@/?#]*)?(?:\?(?<query>[^@#]*))?$/iu
+/** RFC 3986 的 userinfo：unreserved、sub-delims、`:` 和合法的百分比編碼。 */
+const USERINFO_SHAPE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*$/u
+
+const DATABASE_URL_HINT ='Use sqlite:///<absolute path>, or postgres://<user>:<password>@<host>[:<port>]/<database>.'
 
 function readDatabase(reader: Reader, home: string): DatabaseConfig {
 	const fallback: DatabaseConfig = { kind: 'sqlite', path: join(home, DEFAULT_SQLITE_FILE_NAME) }
@@ -349,6 +361,14 @@ function readDatabase(reader: Reader, home: string): DatabaseConfig {
 		return { kind: 'sqlite', path: resolve(path) }
 	}
 	if (/^postgres(?:ql)?:\/\//iu.test(raw)) {
+		// 先用嚴格的寫法拆開，再交給 URL 檢查 host 和 port。沒有百分比編碼的 `@`、`/`、`?`、`#` 會讓
+		// URL 把密碼的一部分當成 host 或路徑（`postgres://alice:123/secret@db/specdesk` 的 host 是 alice），
+		// 遮蔽後的顯示就會帶出密碼，所以一律拒絕。
+		const strict = POSTGRES_URL_SHAPE.exec(raw)
+		if (!strict || (strict.groups!.userinfo !== undefined && !USERINFO_SHAPE.test(strict.groups!.userinfo))) {
+			reader.problems.push(`${read.via} is not a valid PostgreSQL URL; percent-encode @ / : ? # and other reserved characters in the user name and password. ${DATABASE_URL_HINT}`)
+			return fallback
+		}
 		let url: URL
 		try {
 			url = new URL(raw)
@@ -357,23 +377,19 @@ function readDatabase(reader: Reader, home: string): DatabaseConfig {
 			reader.problems.push(`${read.via} is not a valid PostgreSQL URL. ${DATABASE_URL_HINT}`)
 			return fallback
 		}
-		if (!url.hostname || url.pathname.length <= 1) {
+		const { scheme, userinfo, authority, database, query } = strict.groups as Record<string, string | undefined>
+		if (!url.hostname || !authority || !database || database === '/') {
 			reader.problems.push(`${read.via} needs a host and a database name. ${DATABASE_URL_HINT}`)
 			return fallback
 		}
+		// 登記給 log 遮蔽的是整個網址、`user:password@` 這一段和帶密碼的查詢參數；不登記單獨的密碼，
+		// 否則像 `specdesk` 這樣的常見字會讓 log 裡每一個同樣的字都被遮掉，反而洩漏密碼是什麼。
 		reader.secretLiterals.push(raw)
-		const passwords = [url.password, ...[...url.searchParams].filter(([key]) => /pass/iu.test(key)).map(([, value]) => value)]
-		for (const password of passwords.filter(value => value !== '')) {
-			reader.secretLiterals.push(password)
-			try {
-				reader.secretLiterals.push(decodeURIComponent(password))
-			}
-			catch {
-				// 解不開的百分比編碼：原樣的字串已經記下了。
-			}
-		}
-		const user = url.username ? `${url.username}${url.password ? ':<redacted>' : ''}@` : ''
-		const display = `${url.protocol}//${user}${url.host}${url.pathname}${url.search ? '?<redacted>' : ''}`
+		const hasPassword = userinfo?.includes(':') === true
+		if (hasPassword) reader.secretLiterals.push(`${userinfo}@`)
+		for (const pair of (query ?? '').split('&').filter(item => /^[^=]*pass[^=]*=./iu.test(item))) reader.secretLiterals.push(pair)
+		const user = userinfo === undefined ? '' : `${userinfo.split(':')[0]}${hasPassword ? ':<redacted>' : ''}@`
+		const display = `${scheme!.toLowerCase()}://${user}${authority}${database}${query === undefined ? '' : '?<redacted>'}`
 		return { kind: 'postgres', url: new SecretValue(raw), display }
 	}
 	reader.problems.push(`${read.via} uses an unsupported scheme. ${DATABASE_URL_HINT}`)
@@ -386,7 +402,7 @@ function readNetwork(reader: Reader, env: Env): PlatformNetworkConfig {
 	const listenHostRaw = reader.plain('SPECDESK_LISTEN_HOST')
 	// Nitro 的 node-server 用 `NITRO_PORT || PORT` 決定 port；這裡只驗證，不另外取名字。
 	const portVariable = env.NITRO_PORT?.trim() ? 'NITRO_PORT' : 'PORT'
-	const port = reader.integer(portVariable, DEFAULT_PORT, 0, 65535)
+	const port = reader.integer(portVariable, DEFAULT_PORT, 1, 65535)
 	if (portVariable === 'NITRO_PORT') reader.sources.set('PORT', 'environment')
 	const publicUrlRaw = reader.plain('SPECDESK_PUBLIC_URL')
 	const allowedRaw = reader.list('SPECDESK_ALLOWED_ORIGINS') ?? []
@@ -521,13 +537,45 @@ function displayValue(config: PlatformConfig, name: string): string {
  */
 export function describePlatformConfig(config: PlatformConfig): readonly PlatformConfigEntry[] {
 	const sources = metadata.get(config)?.sources
-	return Object.freeze(CONFIG_VARIABLES.map(variable => Object.freeze({
-		name: variable.name,
-		category: variable.category,
-		source: sources?.get(variable.name) ?? 'default',
-		secret: variable.secret,
-		value: displayValue(config, variable.name),
-	})))
+	const effective = effectiveNetworks.get(config)
+	return Object.freeze(CONFIG_VARIABLES.map((variable) => {
+		const entry = {
+			name: variable.name,
+			category: variable.category,
+			source: sources?.get(variable.name) ?? 'default' as ConfigSource,
+			secret: variable.secret,
+			value: displayValue(config, variable.name),
+		}
+		if (effective) Object.assign(entry, effectiveNetworkEntry(variable.name, effective) ?? {})
+		return Object.freeze(entry)
+	}))
+}
+
+/**
+ * 伺服器決定網路設定之後的實際值（{@link recordEffectiveNetwork}）：`specdesk dev` 的旗標、
+ * 相容用的 loopback `HOST`/`NITRO_HOST` 和 Unix socket 都會蓋過環境變數本身的值。
+ */
+function effectiveNetworkEntry(name: string, effective: EffectiveNetwork): Pick<PlatformConfigEntry, 'source' | 'value'> | undefined {
+	const { network, provenance } = effective
+	switch (name) {
+		case 'SPECDESK_LISTEN_HOST':
+			return { source: provenance.host, value: provenance.host === 'NITRO_UNIX_SOCKET' ? 'unix socket' : network.bindHost }
+		case 'SPECDESK_PUBLIC_URL':
+			// 命令列的 --origin 取代了公開網址和允許的 origin，公開網址這一列就不再生效。
+			return provenance.origins === 'command-line' ? { source: 'command-line', value: '' } : undefined
+		case 'SPECDESK_ALLOWED_ORIGINS':
+			return provenance.origins === 'command-line' ? { source: 'command-line', value: network.origins.map(origin => origin.origin).join(', ') } : undefined
+		default:
+			return undefined
+	}
+}
+
+export type EffectiveNetwork = Readonly<{ network: NetworkConfig; provenance: NetworkProvenance }>
+const effectiveNetworks = new WeakMap<object, EffectiveNetwork>()
+
+/** 伺服器啟動時記下實際生效的網路設定（`server/plugins/loopback-guard.ts`），讓遮蔽後的檢視反映它。 */
+export function recordEffectiveNetwork(config: PlatformConfig, effective: EffectiveNetwork): void {
+	effectiveNetworks.set(config, effective)
 }
 
 /**

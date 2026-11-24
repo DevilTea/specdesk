@@ -85,6 +85,7 @@ const LOOPBACK_ENV_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 
 function loopbackHostFromEnv(env) {
 	let selected
+	let selectedVariable
 	for (const variable of ['NITRO_HOST', 'HOST']) {
 		const raw = env[variable]
 		if (raw === undefined || raw.trim() === '') continue
@@ -94,9 +95,12 @@ function loopbackHostFromEnv(env) {
 				message: `Refusing to listen on ${variable}=${raw}. specdesk dev takes its bind address from --host only: a loopback address, or a wildcard address (0.0.0.0, ::) together with --origin <url>.`,
 			}
 		}
-		selected ??= raw.trim()
+		if (selected === undefined) {
+			selected = raw.trim()
+			selectedVariable = variable
+		}
 	}
-	return { ok: true, host: selected }
+	return { ok: true, host: selected, variable: selectedVariable }
 }
 
 /** `[--workspace <dir>]`: `{ workspace }` (undefined when omitted), or undefined for invalid usage. */
@@ -169,7 +173,7 @@ async function runDev(options) {
 		try {
 			const config = module.loadPlatformConfig(process.env)
 			const { listenHost, publicUrl, allowedOrigins } = config.network
-			return { ok: true, listenHost, origins: [...(publicUrl === undefined ? [] : [publicUrl]), ...allowedOrigins] }
+			return { ok: true, listenHost, origins: [...(publicUrl === undefined ? [] : [publicUrl]), ...allowedOrigins], secretVariables: [...module.SECRET_VARIABLES] }
 		}
 		catch (error) {
 			if (error instanceof module.PlatformConfigError) return { ok: false, message: error.message }
@@ -180,6 +184,13 @@ async function runDev(options) {
 		console.error(`specdesk: ${platform.message}`)
 		process.exitCode = 2
 		return
+	}
+	// 機密只交給伺服器：先留一份完整的環境給伺服器，再從這個程序的環境移除機密，
+	// 之後的檢查（例如 git rev-parse）啟動的子程序就不會繼承到。
+	const serverBaseEnv = { ...process.env }
+	for (const name of platform.secretVariables) {
+		delete process.env[name]
+		delete process.env[`${name}_FILE`]
 	}
 
 	// `--workspace <dir>` or discovery, then the layout entry check, before the server starts (and so
@@ -210,21 +221,26 @@ async function runDev(options) {
 		return
 	}
 	// 旗標優先；沒有給旗標時用平台設定的 SPECDESK_LISTEN_HOST 和 SPECDESK_PUBLIC_URL／SPECDESK_ALLOWED_ORIGINS。
-	let host = options.host ?? platform.listenHost
-	const requestedOrigins = options.origins.length > 0 ? options.origins : platform.origins
-	if (host === undefined) {
+	// handoff 只帶命令列給的值（和相容用的 loopback HOST），其餘由伺服器從平台設定取得，
+	// 所以伺服器知道每個值實際的來源。
+	let handoffHost = options.host
+	let hostSource = 'command-line'
+	if (handoffHost === undefined && platform.listenHost === undefined) {
 		const fromEnv = loopbackHostFromEnv(process.env)
 		if (!fromEnv.ok) {
 			console.error(`specdesk: ${fromEnv.message}`)
 			process.exitCode = 2
 			return
 		}
-		host = fromEnv.host
+		handoffHost = fromEnv.host
+		hostSource = fromEnv.variable ?? 'command-line'
 	}
+	const handoffOrigins = options.origins.length > 0 ? options.origins : null
 	const network = await withBundled('src/server/network-access.ts', (module) => {
 		const port = module.resolveListenPort(process.env)
-		const resolved = module.resolveNetworkConfig({ ...(host === undefined ? {} : { host }), origins: requestedOrigins, port })
-		return { resolved, handoff: module.encodeDevHandoff({ host, origins: requestedOrigins }), variable: module.DEV_HANDOFF_VARIABLE }
+		const handoff = { host: handoffHost ?? null, hostSource, origins: handoffOrigins }
+		const resolved = module.resolveDevHandoff(handoff, port, { listenHost: platform.listenHost, origins: platform.origins })
+		return { resolved, handoff: module.encodeDevHandoff({ ...(handoffHost === undefined ? {} : { host: handoffHost }), hostSource, origins: handoffOrigins }), variable: module.DEV_HANDOFF_VARIABLE }
 	})
 	if (!network.resolved.ok) {
 		console.error(`specdesk: ${network.resolved.message}`)
@@ -235,7 +251,7 @@ async function runDev(options) {
 	const packageRoot = fileURLToPath(new URL('..', import.meta.url))
 	const serverEntry = resolve(packageRoot, '.output/server/index.mjs')
 	const env = {
-		...process.env,
+		...serverBaseEnv,
 		SPECDESK_WORKSPACE_ROOT: workspaceRoot,
 		SPECDESK_PACKAGE_ROOT: packageRoot,
 		[network.variable]: network.handoff,
@@ -244,7 +260,7 @@ async function runDev(options) {
 	delete env.HOST
 	delete env.NITRO_HOST
 	delete env.NITRO_UNIX_SOCKET
-	const { bindHost, origins } = network.resolved.value
+	const { bindHost, origins } = network.resolved.value.network
 	const reach = origins.length === 0 ? 'loopback only' : `loopback and ${origins.length} configured origin${origins.length === 1 ? '' : 's'}`
 	console.log(`specdesk: serving Workspace ${workspaceRoot} on ${bindHost} (${reach}).`)
 	const child = spawn(process.execPath, [serverEntry], { stdio: 'inherit', env })

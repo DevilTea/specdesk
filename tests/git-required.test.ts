@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { runInitCommand } from '../src/cli/init'
 import { checkGitWorkTree, runGit } from '../src/persistence/git'
 import { initGit, makeDirectoryOutsideGit } from './support/git'
+import { freePort } from './support/workbench-server'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 /**
@@ -157,7 +158,7 @@ describe('specdesk dev and the packaged server need Git', () => {
 		await writeCurrentWorkspace(root)
 		const home = join(await outsideGit(), 'home')
 		const before = await readdir(root)
-		const result = spawnSync(process.execPath, [CLI, 'dev', '--workspace', root], { cwd: directory, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: home, PORT: '0' }, timeout: 60_000 })
+		const result = spawnSync(process.execPath, [CLI, 'dev', '--workspace', root], { cwd: directory, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: home, PORT: String(await freePort()) }, timeout: 60_000 })
 		expect(result.status, result.stdout + result.stderr).toBe(2)
 		expect(result.stderr).toContain('workspace.git_required')
 		expect(result.stdout).not.toContain('serving Workspace')
@@ -171,7 +172,9 @@ describe('specdesk dev and the packaged server need Git', () => {
 		const directory = await outsideGit()
 		const root = join(directory, 'design')
 		await writeCurrentWorkspace(root)
-		const child = spawn(process.execPath, [SERVER], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SPECDESK_WORKSPACE_ROOT: root, SPECDESK_HOME: join(await outsideGit(), 'home'), PORT: '0', NITRO_PORT: '0', HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' } })
+		// 平台設定不接受 PORT=0（P0-03）；用一個空著的 port，拒絕時本來就不會 listen。
+		const port = await freePort()
+		const child = spawn(process.execPath, [SERVER], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SPECDESK_WORKSPACE_ROOT: root, SPECDESK_HOME: join(await outsideGit(), 'home'), PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' } })
 		let output = ''
 		child.stdout.on('data', chunk => { output += String(chunk) })
 		child.stderr.on('data', chunk => { output += String(chunk) })
