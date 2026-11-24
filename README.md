@@ -91,13 +91,18 @@ specdesk keeps its platform data (accounts, projects, tokens and the operation l
 
 The server opens the database once at startup and brings its schema up to date before anything uses it. Each schema migration runs in its own transaction and is recorded in the `schema_migrations` table; a migration that fails is rolled back, leaves the database at the previous version and stops the server (exit status 2). Migrations only go forward: **a database that a newer specdesk has upgraded is refused** (exit status 2, `database.schema_newer`), so to go back to an older version, restore a backup taken before the upgrade. These migrations concern the platform database only; Workspace schema upgrades are separate (D62).
 
+Until the database is open and migrated, `GET /api/health` answers 503 with `{"status":"starting","code":"database.starting"}` and `Retry-After: 1`; after that it answers 200 with `{"status":"ok"}`. Point container and load balancer health checks at it.
+
+A migration step waits at most 30 seconds for a lock held by another PostgreSQL connection (such as a running `pg_dump`); after that the server stops (exit status 2) instead of hanging at startup. On SQLite the busy timeout plays this role.
+
 SQLite runs with these settings, checked at every start:
 - `journal_mode=WAL`, so the data directory must be on a local disk (WAL does not work on network file systems);
 - `synchronous=FULL`, so a committed transaction survives a power loss;
 - `foreign_keys=ON`;
-- a busy timeout of 5 seconds.
+- a busy timeout of 5 seconds: when another process holds the write lock, a write waits up to 5 seconds and then fails;
+- transactions start with `BEGIN IMMEDIATE`, so a transaction holds the write lock from its start and does not fail halfway because another process wrote in between.
 
-PostgreSQL connections come from a pool of at most 10 connections (30-second idle timeout, 10-second connection timeout, `application_name=specdesk`). TLS and other connection parameters come from the URL, for example `?sslmode=verify-full`. Errors and logs show the database only as the file path or as the URL without its password and query string.
+PostgreSQL connections come from a pool of at most 10 connections (30-second idle timeout, 10-second connection timeout, `application_name=specdesk`). TLS and other connection parameters come from the URL, for example `?sslmode=verify-full`. A connection that drops (a database restart, a terminated backend) is logged and discarded; the query using it fails, and the server keeps running. Errors and logs show the database only as the file path or as the URL without its password and query string.
 
 Even with PostgreSQL, run one specdesk instance per data directory: clones, worktrees and transaction logs stay on the local disk (D191).
 
@@ -266,6 +271,10 @@ SPECDESK_TEST_DATABASE_URL=postgres://specdesk:<password>@127.0.0.1:5432/specdes
 ```
 
 CI runs this against a PostgreSQL service container.
+
+**Rule for database tests:** `pnpm test:postgres` runs only the files under its path filter (`tests/platform-database`). A test file that can use PostgreSQL (it refers to `TEST_DATABASE_KINDS` or `TEST_DATABASE_URL`, or calls `createTestDatabase` with anything but `'sqlite'`) must be named under that filter, or the filter in `package.json` must be extended; `tests/database-test-coverage.test.ts` fails otherwise. A test that only needs a SQLite platform database, such as one that starts the server routes, may call `createTestDatabase('sqlite')` from anywhere.
+
+Database code and queries follow the cross-dialect conventions at the top of `src/platform/database/connection.ts`: only `text`, `integer`, `bigint`, `double precision` and `bytea` columns; parameters only null, numbers, bigints, strings and binary values (SQLite refuses anything else); `sum()` cast to `bigint` and `avg()` cast to `double precision`.
 
 ## Domain contracts
 
