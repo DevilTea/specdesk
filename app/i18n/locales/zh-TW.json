@@ -427,6 +427,10 @@
       "write_failed": "無法將變更寫入磁碟。"
     },
     "request": {
+      "content_type_rejected": "請求必須以 JSON 傳送。",
+      "cross_site_rejected": "拒絕來自其他網站的請求。",
+      "host_rejected": "此伺服器只回應自己的位址。",
+      "origin_rejected": "拒絕來自其他來源的請求。",
       "not_found": "這個位址沒有內容。"
     },
     "transport": {

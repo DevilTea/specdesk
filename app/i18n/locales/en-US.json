@@ -427,6 +427,10 @@
       "write_failed": "The change could not be written to disk."
     },
     "request": {
+      "content_type_rejected": "The request must be sent as JSON.",
+      "cross_site_rejected": "Requests from other sites are refused.",
+      "host_rejected": "This server only answers on its own address.",
+      "origin_rejected": "Requests from other origins are refused.",
       "not_found": "There is nothing at this address."
     },
     "transport": {
