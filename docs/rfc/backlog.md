@@ -91,6 +91,7 @@
 | 依 OIDC 的 groups 自動對應專案成員；SCIM 帳號同步 | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
 | 多久沒有重新登入就停用 token | D118，[29](cross-cutting/29-platform-accounts.md) §3 |
 | 在 Workbench 修改平台設定 | D121，[29](cross-cutting/29-platform-accounts.md) §4 |
+| Workbench 收件匣以外的通知管道：Email、webhook、Slack | D150，[27](cross-cutting/27-review.md) §5 |
 
 ## 11. 已決定不做（不是 backlog）
 

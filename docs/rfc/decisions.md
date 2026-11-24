@@ -142,8 +142,8 @@
 | D122 | 職責取代 #491 P2 的四種固定角色：權限是「內容分類 × 動作（撰寫、核准、定案）」，加上流程類權限（merge 變更集、分支合併、建立 release tag、正式交付）和不含內容權限的「專案管理」；所有成員都能讀取、留言、resolve 自己開的留言串；職責是一組權限，每個專案自訂，成員可以同時擁有多個，實際權限是聯集；職責可以附上給 Agent 的撰寫指引；平台提供 PM、UX、前端、後端、QA、Release 負責人、專案管理範本（前端和後端都有 API 契約的撰寫權限）；每個專案至少一位專案管理；職責存在平台資料庫；第一版不做職責的範圍限制（目標分支、Partition），列入 backlog（UX、後端、QA 模板調整見 D139、D146） | [22](cross-cutting/22-access-approval.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D123 | 一個 token 只屬於一個專案，在專案的設定頁建立；權限上限是本人在這個專案目前的職責，每次請求重新計算；Agent token 從本人的職責裡選，強制扣掉不能授予 Agent token 的權限 | [22](cross-cutting/22-access-approval.md) |
 | D124 | 核准和 merge 分成兩個動作：核准規則寫在 Workspace 設定，每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），預設每個被改到的分類需要 1 位，設成 0 就不需要；規則用職責的內部 ID 引用；D23 套用在每次核准上；核准後又寫入時，核准全部作廢；規則滿足後由有「merge 變更集」權限的人執行 merge；所有核准人寫進 trailer。修訂 D22（主題和草圖的預設改成 0，見 D143） | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
-| D125 | 人開的留言串，發起人可以自己 resolve（例如問題得到解答之後）；dismiss 和記錄 Decision 仍然需要「定案」權限；Agent 開的留言串不適用 | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
-| D126 | 阻擋性是留言串的屬性：人開的預設是阻擋性，可以改成「只是建議」；Agent 開的不是阻擋性。擋 merge 的只有屬於這個變更集的阻擋性留言串（在變更集的版本上開的，或錨定在 `{changeSetId}`），加上被轉正的草圖上的留言串（D94），`open` 和 `ready` 都擋；長期分支內容上的留言串不擋 merge，改成擋 G2（交接範圍內的） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md)、[01](01-lifecycle.md) |
+| D125 | 人開的留言串，發起人可以自己 resolve（例如問題得到解答之後）；dismiss 和記錄 Decision 仍然需要「定案」權限；Agent 開的留言串不適用（影響確認串不適用，見 D148） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
+| D126 | 阻擋性是留言串的屬性：人開的預設是阻擋性，可以改成「只是建議」；Agent 開的不是阻擋性。擋 merge 的只有屬於這個變更集的阻擋性留言串（在變更集的版本上開的，或錨定在 `{changeSetId}`），加上被轉正的草圖上的留言串（D94），`open` 和 `ready` 都擋；長期分支內容上的留言串不擋 merge，改成擋 G2（交接範圍內的）（影響確認串一律是阻擋性，見 D148） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md)、[01](01-lifecycle.md) |
 | D127 | 合併前限制的完整清單，分成變更集、分支合併、合併變更集、系統歸檔四種 merge：權限、核准規則、核准後沒有新寫入、merge 方向、同步和衝突、merge 之後結果的完整驗證、軟刪除引用只警告、阻擋性留言串、只改 Workspace 資料夾、變更集不是空的、專案狀態正常、目標分支的 schema 版本；同一個目標分支的 merge 排隊執行；每項檢查回傳診斷碼 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D128 | trailer 格式：`Specdesk-` 前綴加上 `Specdesk-Format: 1`；`Specdesk-Kind` 分成 `change-set`、`branch-merge`、`merge-change-set`、`archive`、`change-set-backup`；欄位有 `Change-Set`、`Target`、`Source`、`Author`、`Approved-By … for <分類>`、`Merged-By`、`Created-By`；留言的人不寫進 trailer；commit 標題是變更集的標題，開變更集時必填；Git author 和 committer 維持 bot 身分 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D129 | trailer 裡的身分寫成「顯示名稱 `<account:內部 ID>`」，透過 token 時加上 `via agent-token:ID` 或 `via personal-token:ID`；不寫 email 和 token 名稱；名稱會永久留在 Git 歷史裡 | [22](cross-cutting/22-access-approval.md) |
@@ -179,6 +179,10 @@
 | D144 | 撰寫指引：主題要拆成多個變更集，或想先保留下來時，先開一個只含主題的變更集 merge 掉，之後各變更集再用 `derivedFrom` 指向它；避免主題跟著被放棄的變更集一起刪除。寫進 skill | [10](domains/10-ideas.md)、[23](cross-cutting/23-git-team-server.md) |
 | D145 | 合併前限制加上「變更集不是草稿」：變更集和合併變更集都要先標成「可以審查」才能 merge，不再只靠「核准只能在可以審查之後給」間接限制 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D146 | QA 模板加上 `semantic.write`，用來補 Scenario（D140：只驗證規則邏輯時直接用 Scenario）；語意規格的核准仍然只在 PM 模板 | [22](cross-cutting/22-access-approval.md)、[02](02-domain-map.md) |
+| D147 | Impact 的範圍：引用被改資源的一方受影響（關聯和結構性引用都算），`governedBy` 兩個方向都算；`derivedFrom` 不算；主題和草圖不算受影響；只改 `notes` 不讓引用方受影響，其他任何修改都算，不讓改動者宣告「不影響下游」。變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact；skill 教 Agent 改上游前先查 Impact | [21](cross-cutting/21-relations.md) |
+| D148 | 影響確認串：錨定在變更集上，每個受影響的分類一串，系統帶入受影響資源清單，也顯示在每個受影響資源上；系統自動 mention 有該分類「定案」權限的職責，改動者可以再加；人和 Agent 都能開，一律是阻擋性（D126 的例外）；有受影響分類「定案」權限的一位 resolve 或 dismiss 即可，代表已經知道，不論有沒有修改；D125 不適用；改動者本人確認算不算照 D23 的設定；resolve 之後再寫入，已確認的仍然有效，只有新出現、還沒涵蓋的受影響資源要補確認 | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
+| D149 | 合併前限制新增：Impact 裡每個受影響資源，要嘛這個變更集也改到它（照核准規則），要嘛列在已 resolve 或 dismiss 的影響確認串裡；某個受影響分類沒有任何成員有定案權限時擋 merge，Workbench 提示專案管理者補上職責；分支合併不檢查，合併變更集只看重新撰寫的資源 | [22](cross-cutting/22-access-approval.md) |
+| D150 | 留言可以 mention 成員或職責，mention 職責時通知所有擁有它的成員；第一版的通知只有 Workbench 收件匣和未讀數量；Email、webhook、Slack 等管道列入 backlog | [27](cross-cutting/27-review.md) |
 
 ## 既有、可以重用的決策
 
