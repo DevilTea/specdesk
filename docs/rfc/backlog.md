@@ -37,6 +37,7 @@
 | 依 widget 事件的 payload 條件分流的轉場 | D105，[14](domains/14-ui-spec.md) §2.1 |
 | View 嵌入另一個 View（例如把全域指令面板嵌進每一頁） | D107，[14](domains/14-ui-spec.md) §2.2 |
 | 證據擴充到語意規格，例如擷取 Scenario 對應的 Flow 畫面 | D114，[14](domains/14-ui-spec.md) §5 |
+| 自動比對渲染證據和 View 引用的實際產品截圖 | D137，[20](cross-cutting/20-storage-identity.md) §8 |
 
 ## 5. 儲存、模組和範例資料
 
