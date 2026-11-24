@@ -104,7 +104,7 @@ describe('lease manager', () => {
 })
 
 async function fixture() {
-	const root = await mkdtemp(join(tmpdir(), 'uiux-leases-'))
+	const root = await mkdtemp(join(tmpdir(), 'specdesk-leases-'))
 	roots.push(root)
 	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
@@ -165,7 +165,7 @@ describe('leases by write key (Rules 01a11c09-c125, 01a11485-f074, 01a11485-f08f
 	})
 
 	it('ends a lease when its holder loses the write key of the leased kind or is removed, and keeps it otherwise', async () => {
-		const base = await mkdtemp(join(tmpdir(), 'uiux-leases-roster-'))
+		const base = await mkdtemp(join(tmpdir(), 'specdesk-leases-roster-'))
 		roots.push(base)
 		const workspaceRoot = join(base, 'design')
 		await mkdir(workspaceRoot, { recursive: true })
@@ -203,7 +203,7 @@ describe('leases by write key (Rules 01a11c09-c125, 01a11485-f074, 01a11485-f08f
 	})
 
 	it('lets no lease of a holder that lost the kind\'s write key block another member, even before a reconcile', async () => {
-		const base = await mkdtemp(join(tmpdir(), 'uiux-leases-lazy-'))
+		const base = await mkdtemp(join(tmpdir(), 'specdesk-leases-lazy-'))
 		roots.push(base)
 		const workspaceRoot = join(base, 'design')
 		const home = join(base, 'home')

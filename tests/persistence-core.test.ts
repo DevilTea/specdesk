@@ -25,7 +25,7 @@ afterEach(async () => {
 })
 
 async function makeRoot(): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), 'uiux-persistence-core-'))
+	const root = await mkdtemp(join(tmpdir(), 'specdesk-persistence-core-'))
 	roots.push(root)
 	return root
 }
@@ -104,7 +104,7 @@ describe('file-native persistence core', () => {
 		const { root, persistence } = await newWorkspace()
 		const outside = await makeRoot()
 		const target = join(outside, 'lock-target.json')
-		const targetBytes = Buffer.from(JSON.stringify({ pid: process.pid, token: 'not-a-uiux-lock' }))
+		const targetBytes = Buffer.from(JSON.stringify({ pid: process.pid, token: 'not-a-specdesk-lock' }))
 		await writeFile(target, targetBytes)
 		const lockPath = join(root, persistence.layout.lockPath)
 		await symlink(target, lockPath)

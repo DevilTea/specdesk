@@ -13,7 +13,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
  * Shutting the server down while a Workbench holds the change-event stream open (issue #69 review):
  * Nitro's graceful shutdown waits up to `NITRO_SHUTDOWN_TIMEOUT` (30 s) for open connections, and a
  * stream never ends by itself, so the server closes every stream as soon as the signal arrives. The
- * packaged server run directly (SIGTERM) and `uiux dev` (Ctrl+C, SIGINT, which it forwards) both
+ * packaged server run directly (SIGTERM) and `specdesk dev` (Ctrl+C, SIGINT, which it forwards) both
  * stop within about 2 seconds. Needs `pnpm build`.
  */
 const REPOSITORY_ROOT = join(import.meta.dirname, '..')
@@ -37,15 +37,15 @@ async function freePort(): Promise<number> {
 }
 
 async function start(mode: 'server' | 'cli'): Promise<{ child: ChildProcess; origin: string; token: string; output: () => string }> {
-	const root = await realpath(await mkdtemp(join(tmpdir(), 'uiux-shutdown-')))
+	const root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-shutdown-')))
 	cleanups.push(() => rm(root, { recursive: true, force: true }))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
 	const token = await provisionToken(root, { nickname: 'lead', kind: 'human', preset: 'owner' })
 	const port = await freePort()
 	const args = mode === 'server'
 		? [join(REPOSITORY_ROOT, '.output', 'server', 'index.mjs')]
-		: [join(REPOSITORY_ROOT, 'bin', 'uiux.mjs'), 'dev', '--workspace', root]
-	const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(port), NITRO_PORT: String(port), ...(mode === 'server' ? { HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', UIUX_WORKSPACE_ROOT: root } : {}) }
+		: [join(REPOSITORY_ROOT, 'bin', 'specdesk.mjs'), 'dev', '--workspace', root]
+	const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(port), NITRO_PORT: String(port), ...(mode === 'server' ? { HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', SPECDESK_WORKSPACE_ROOT: root } : {}) }
 	delete env.NITRO_SHUTDOWN_TIMEOUT
 	delete env.NITRO_SHUTDOWN_DISABLED
 	const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env })
@@ -115,7 +115,7 @@ describe('shutdown with an open change-event stream', () => {
 		finally { stream.close() }
 	}, 60_000)
 
-	it('uiux dev stops within about 2 s of Ctrl+C (SIGINT), which it forwards to the server', async () => {
+	it('specdesk dev stops within about 2 s of Ctrl+C (SIGINT), which it forwards to the server', async () => {
 		const cli = await start('cli')
 		const stream = await openStream(cli.origin, cli.token)
 		try {

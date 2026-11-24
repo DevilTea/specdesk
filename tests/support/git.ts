@@ -45,5 +45,5 @@ export const parentOf = (path: string): string => dirname(path)
  * (`tests/support/global-setup.ts`), so the system temporary directory it started from is the one to use.
  */
 export async function makeDirectoryOutsideGit(prefix: string): Promise<string> {
-	return await realpath(await mkdtemp(join(process.env.UIUX_TEST_OUTSIDE_GIT_TMPDIR ?? tmpdir(), prefix)))
+	return await realpath(await mkdtemp(join(process.env.SPECDESK_TEST_OUTSIDE_GIT_TMPDIR ?? tmpdir(), prefix)))
 }

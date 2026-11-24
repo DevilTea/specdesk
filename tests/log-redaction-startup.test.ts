@@ -36,7 +36,7 @@ describe('log redaction at startup', () => {
 			const { diagnostics } = await import('../src/logging/diagnostics')
 			await import(/* @vite-ignore */ pluginPath)
 			run?.()
-			diagnostics.error('uiux: startup failed with Authorization: Bearer abcdef0123456789abcdef0123456789')
+			diagnostics.error('specdesk: startup failed with Authorization: Bearer abcdef0123456789abcdef0123456789')
 		}
 		finally {
 			installLogRedaction()()

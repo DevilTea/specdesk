@@ -1,5 +1,5 @@
 ---
-name: UIUX Workbench
+name: specdesk Workbench
 description: Quiet-canvas review desk for executable UI specifications. Neutral graphite chrome, one violet accent, a magenta annotation layer, and the View as the only colorful thing on screen.
 colors:
   graphite-0: "oklch(100% 0 286)"
@@ -220,7 +220,7 @@ components:
 
 <!-- SCAN: regenerated from the shipped Workbench (Roadmap R14, `/impeccable document` scan mode). Tokens are read from `app/assets/css/main.css` and `app/app.config.ts`; components and device behavior from `app/`. Where the shipped design differs from the original target, this file follows the code; the differences are listed under "Recorded drift" at the end. -->
 
-# Design System: UIUX Workbench
+# Design System: specdesk Workbench
 
 ## Overview
 
@@ -498,7 +498,7 @@ Every component below is a Nuxt UI 4 component themed through `app.config.ts` an
 - Selected: Iris tint fill with iris-700 / iris-300 text. Keyboard: arrows, Home/End, type-ahead, Enter to select, `C` to comment on the focused Widget.
 
 ### Canvas tool palette (signature)
-A floating, centered pill at the bottom of the canvas (`bg-default`, a 10px radius concentric with its 6px buttons and 4px padding, Overlay shadow): a roving-tabindex toolbar of ghost buttons. The tools are Select (`V`), Comment (`C`) and Interact (`I`), followed by a separator, "Comment on this View" (`i-lucide-message-square-plus`, a thread on the RootShell without picking a Widget) and the pin visibility toggle (`Shift+C`). Key hints are hidden on phones and coarse pointers, and whenever single-key shortcuts are off. Where comments can't be started (the Viewer role, a Workspace whose schema this UIUX does not support, a phone, a Preview that is not live yet) the Comment tool stays in place, `aria-disabled` and dimmed, and its tooltip gives the reason ("Reconnecting to the preview…", "Read-only: commenting requires the Reviewer role…", "Not available on phones…"). Using it anyway shows the same reason in a toast: a control never silently does nothing. Select and Comment clicks hand keyboard focus back to the Workbench, so `C` keeps working after a click in the View; Interact leaves the View its keys. The active tool uses an Iris fill. Comment mode instead tints the active button with the Marker subtle fill and ring, and shows a 2px Marker inset line along the top edge of the canvas, so the mode is unmistakable without a modal. The comment status filter (Open / Ready for review / Resolved, each a toggle chip with its status icon and count) lives at the top of the Comments tab.
+A floating, centered pill at the bottom of the canvas (`bg-default`, a 10px radius concentric with its 6px buttons and 4px padding, Overlay shadow): a roving-tabindex toolbar of ghost buttons. The tools are Select (`V`), Comment (`C`) and Interact (`I`), followed by a separator, "Comment on this View" (`i-lucide-message-square-plus`, a thread on the RootShell without picking a Widget) and the pin visibility toggle (`Shift+C`). Key hints are hidden on phones and coarse pointers, and whenever single-key shortcuts are off. Where comments can't be started (the Viewer role, a Workspace whose schema this specdesk does not support, a phone, a Preview that is not live yet) the Comment tool stays in place, `aria-disabled` and dimmed, and its tooltip gives the reason ("Reconnecting to the preview…", "Read-only: commenting requires the Reviewer role…", "Not available on phones…"). Using it anyway shows the same reason in a toast: a control never silently does nothing. Select and Comment clicks hand keyboard focus back to the Workbench, so `C` keeps working after a click in the View; Interact leaves the View its keys. The active tool uses an Iris fill. Comment mode instead tints the active button with the Marker subtle fill and ring, and shows a 2px Marker inset line along the top edge of the canvas, so the mode is unmistakable without a modal. The comment status filter (Open / Ready for review / Resolved, each a toggle chip with its status icon and count) lives at the top of the Comments tab.
 
 ### Canvas toolbar
 A 40px bar above the canvas. On desktop it shows the four render-context selects (Variant, Locale, Viewport, Theme: icon, muted dimension word, highlighted value, and the viewport's mono size). The bar is a container query: as the canvas narrows it drops the dimension words, then the viewport size, then truncates the values, so it never runs under the zoom controls. Below desktop it collapses to one summary button ("Base state · en-US · desktop · dark") that opens the same controls stacked in a popover. The right side holds the session status (a neutral dot for Live; warning for Reconnecting, error for Stopped), zoom out / percentage menu / zoom in, Fit, and the right-panel toggle.

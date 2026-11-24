@@ -31,7 +31,7 @@ describe('product Workspace schema authority', () => {
 			const inspection = inspectWorkspaceManifest(workspaceFixture(version), PRODUCT_WORKSPACE_SCHEMA_POLICY)
 			expect(inspection, String(version)).toMatchObject({ state: 'unsupported', version, targetVersion: 7 })
 			const diagnostic = inspection.diagnostics.find(item => item.code === 'workspace.schema_unsupported')
-			expect(diagnostic?.message, String(version)).toBe(`Workspace schemaVersion ${version} is not supported: this UIUX reads only schemaVersion 7. To start over, run uiux init in a new directory.`)
+			expect(diagnostic?.message, String(version)).toBe(`Workspace schemaVersion ${version} is not supported: this specdesk reads only schemaVersion 7. To start over, run specdesk init in a new directory.`)
 		}
 	})
 
@@ -76,7 +76,7 @@ describe('product Workspace schema authority', () => {
 })
 
 async function makeRoot(): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), 'uiux-product-workspace-schema-'))
+	const root = await mkdtemp(join(tmpdir(), 'specdesk-product-workspace-schema-'))
 	temporaryRoots.push(root)
 	return root
 }

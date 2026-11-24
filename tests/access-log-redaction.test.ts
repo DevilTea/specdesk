@@ -50,7 +50,7 @@ describe('log redaction', () => {
 		for (const method of SIMPLE_METHODS) {
 			console[method](
 				`${method} Authorization: Bearer ${token}`,
-				{ headers: { authorization: `Bearer ${token}` }, cookie: 'uiux_session_k3x7=abc123' },
+				{ headers: { authorization: `Bearer ${token}` }, cookie: 'specdesk_session_k3x7=abc123' },
 				new Error(`rejected ${token}`),
 				'plain text',
 			)
@@ -64,7 +64,7 @@ describe('log redaction', () => {
 			expect(object).toEqual(expect.any(String))
 			expect(object).not.toContain(token)
 			expect(object).not.toContain('abc123')
-			expect(object).toContain('uiux_session_k3x7=<redacted>')
+			expect(object).toContain('specdesk_session_k3x7=<redacted>')
 			expect(error).toEqual(expect.any(String))
 			expect(error).not.toContain(token)
 			expect(error).toContain('rejected <redacted>')
@@ -136,10 +136,10 @@ describe('log redaction', () => {
 		const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
 		install()
 
-		writeUnredacted(['uiux: sign in as the Owner', `http://127.0.0.1:3000/login#${token}`])
+		writeUnredacted(['specdesk: sign in as the Owner', `http://127.0.0.1:3000/login#${token}`])
 
 		expect(write).toHaveBeenCalledTimes(1)
-		expect(write).toHaveBeenCalledWith(`uiux: sign in as the Owner\nhttp://127.0.0.1:3000/login#${token}\n`)
+		expect(write).toHaveBeenCalledWith(`specdesk: sign in as the Owner\nhttp://127.0.0.1:3000/login#${token}\n`)
 		for (const method of SIMPLE_METHODS) expect(calls.get(method)).toHaveLength(0)
 	})
 })

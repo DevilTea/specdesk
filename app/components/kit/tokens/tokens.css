@@ -3,7 +3,7 @@
  *
  * - Palette: `--color-<name>-<step>`, defined once on every scope that shows Kit components.
  * - Semantic tokens: `--kit-*`, one set per theme: light (also the `:root` default), dark, and an
- *   OS-following `uiux-theme-auto` for a Preview whose theme id cannot be read.
+ *   OS-following `specdesk-theme-auto` for a Preview whose theme id cannot be read.
  * - Components read `--kit-*` only. The app maps Nuxt UI `--ui-*` onto them (app/assets/css/main.css).
  *   產生 DESIGN.md 色彩段落的 `pnpm design:tokens` 隨 Kit 流程移出版控（D188）。
  *
@@ -15,7 +15,7 @@
  */
 
 /* @tokens palette */
-:root, .uiux-theme-light, .uiux-theme-dark, .uiux-theme-auto {
+:root, .specdesk-theme-light, .specdesk-theme-dark, .specdesk-theme-auto {
   --color-graphite-0: oklch(100% 0 286);
   --color-graphite-50: oklch(98.5% 0.002 286);
   --color-graphite-100: oklch(96.7% 0.003 286);
@@ -84,7 +84,7 @@
 }
 
 /* @tokens light */
-:root, .light, .uiux-theme-light, .uiux-theme-auto {
+:root, .light, .specdesk-theme-light, .specdesk-theme-auto {
   --kit-bg-app: var(--color-graphite-0);
   --kit-bg-surface: var(--color-graphite-0);
   --kit-bg-muted: var(--color-graphite-50);
@@ -141,7 +141,7 @@
 }
 
 /* @tokens dark */
-.dark, .uiux-theme-dark {
+.dark, .specdesk-theme-dark {
   --kit-bg-app: var(--color-graphite-900);
   --kit-bg-surface: var(--color-graphite-900);
   --kit-bg-muted: var(--color-graphite-850);
@@ -199,7 +199,7 @@
 
 /* @tokens dark-auto */
 @media (prefers-color-scheme: dark) {
-  .uiux-theme-auto {
+  .specdesk-theme-auto {
     --kit-bg-app: var(--color-graphite-900);
     --kit-bg-surface: var(--color-graphite-900);
     --kit-bg-muted: var(--color-graphite-850);

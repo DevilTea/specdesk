@@ -39,11 +39,11 @@ afterEach(async () => {
 })
 
 async function workspaceAndHome() {
-	const base = await realpath(await mkdtemp(join(tmpdir(), 'uiux-roster-v2-')))
+	const base = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-roster-v2-')))
 	cleanup.push(base)
 	const workspace = join(base, 'ws')
-	await mkdir(join(workspace, '.uiux'), { recursive: true })
-	await writeFile(join(workspace, '.uiux', 'workspace.json'), '{}\n')
+	await mkdir(join(workspace, '.specdesk'), { recursive: true })
+	await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
 	const home = join(base, 'home')
 	return { base, workspace, home, paths: accessStorePaths(home, workspace) }
 }
@@ -76,8 +76,8 @@ const iso = (offset = 0) => new Date(NOW + offset).toISOString()
 const withoutHumanOnly = (keys: readonly string[]) => keys.filter(key => !(HUMAN_ONLY_PERMISSION_KEYS as readonly string[]).includes(key))
 
 /**
- * A roster as an earlier UIUX wrote it: `version: 1`, members with `role`, a Token with the
- * retired `lan` flag and a session with `listener` instead of `origin`. This UIUX refuses it.
+ * A roster as an earlier specdesk wrote it: `version: 1`, members with `role`, a Token with the
+ * retired `lan` flag and a session with `listener` instead of `origin`. This specdesk refuses it.
  */
 function versionOneRoster(workspaceRoot: string, members: readonly Readonly<{ nickname: string; kind: 'human' | 'agent'; role: string }>[]) {
 	const hint = generateHint()
@@ -110,7 +110,7 @@ describe('only roster version 2 is read (Clause 01a14917-7898)', () => {
 	it('refuses a version 1 roster on open, naming the file and its version, and never rewrites it or backs it up (Scenario 01a14917-8c6c)', async () => {
 		const { workspace, home, paths } = await workspaceAndHome()
 		const original = await writeRoster(workspace, home, versionOneRoster(workspace, [{ nickname: 'deviltea', kind: 'human', role: 'owner' }, { nickname: 'claude', kind: 'agent', role: 'editor' }]).file)
-		const refusal = expect.objectContaining({ code: 'access.store_invalid', message: expect.stringContaining(`The access store ${paths.file} is invalid: it is roster version 1, and this UIUX reads only roster version 2`) })
+		const refusal = expect.objectContaining({ code: 'access.store_invalid', message: expect.stringContaining(`The access store ${paths.file} is invalid: it is roster version 1, and this specdesk reads only roster version 2`) })
 		await expect(AccessStore.open({ workspaceRoot: workspace, home })).rejects.toEqual(refusal)
 		await expect(AccessStore.open({ workspaceRoot: workspace, home, create: true })).rejects.toEqual(refusal)
 		// `access copy --from` reads the source the same way.
@@ -130,11 +130,11 @@ describe('only roster version 2 is read (Clause 01a14917-7898)', () => {
 		expect(await readdir(paths.dir)).not.toContain('access.v1.json')
 	})
 
-	it('refuses a roster written by a newer UIUX, and writes nothing (an older UIUX refuses version 2 the same way)', async () => {
+	it('refuses a roster written by a newer specdesk, and writes nothing (an older specdesk refuses version 2 the same way)', async () => {
 		const { workspace, home, paths } = await workspaceAndHome()
 		const future = { ...v2Roster(workspace, []), version: 3 }
 		const text = await writeRoster(workspace, home, future)
-		await expect(AccessStore.open({ workspaceRoot: workspace, home })).rejects.toMatchObject({ code: 'access.store_invalid', message: expect.stringContaining(`The access store ${paths.file} is invalid: it is roster version 3, and this UIUX reads only roster version 2`) })
+		await expect(AccessStore.open({ workspaceRoot: workspace, home })).rejects.toMatchObject({ code: 'access.store_invalid', message: expect.stringContaining(`The access store ${paths.file} is invalid: it is roster version 3, and this specdesk reads only roster version 2`) })
 		expect(await readFile(paths.file, 'utf8')).toBe(text)
 	})
 
@@ -156,9 +156,9 @@ describe('recovery from a refused roster', () => {
 		await writeRoster(workspace, home, v2Roster(workspace, [v2Member('claude', 'agent', ['workspace.read', 'members.manage'])]))
 		const refusal = await AccessStore.open({ workspaceRoot: workspace, home }).catch((error: AccessError) => error)
 		expect(refusal).toMatchObject({ code: 'access.store_invalid' })
-		expect((refusal as AccessError).message).toBe(`The access store ${paths.file} is invalid: Agent member "claude" holds the humanOnly key members.manage, which an Agent never holds; remove it from the roster file. See "Recovering a roster" in the UIUX README.`)
+		expect((refusal as AccessError).message).toBe(`The access store ${paths.file} is invalid: Agent member "claude" holds the humanOnly key members.manage, which an Agent never holds; remove it from the roster file. See "Recovering a roster" in the specdesk README.`)
 		await writeFile(paths.file, '{ broken')
-		await expect(AccessStore.open({ workspaceRoot: workspace, home })).rejects.toThrow(`The access store ${paths.file} is not valid JSON. See "Recovering a roster" in the UIUX README.`)
+		await expect(AccessStore.open({ workspaceRoot: workspace, home })).rejects.toThrow(`The access store ${paths.file} is not valid JSON. See "Recovering a roster" in the specdesk README.`)
 	})
 
 	it('removes the temporary files a killed writer left, and nothing else', async () => {
@@ -218,11 +218,11 @@ describe('roster invariants on write', () => {
 		expect(skipped).toHaveLength(2)
 	})
 
-	it('refuses to replace a roster written by a newer UIUX, asking for it (owner ruling of 2026-10-11)', async () => {
+	it('refuses to replace a roster written by a newer specdesk, asking for it (owner ruling of 2026-10-11)', async () => {
 		const { workspace, home, paths } = await workspaceAndHome()
 		const newer = await writeRoster(workspace, home, { ...v2Roster(workspace, []), version: 3 })
 		const replacement = (root: string) => v2Roster(root, [v2Member('mei', 'human', presetKeys('owner'))])
-		const message = `The roster ${paths.file} is roster version 3, written by a newer UIUX; this UIUX will not replace it. Run uiux access copy with that newer UIUX.`
+		const message = `The roster ${paths.file} is roster version 3, written by a newer specdesk; this specdesk will not replace it. Run specdesk access copy with that newer specdesk.`
 		await expect(writeNewRoster({ workspaceRoot: workspace, home, replace: true, file: replacement })).rejects.toMatchObject({ code: 'access.store_invalid', message })
 		await expect(assertReplacementKeepsManager(home, workspace, replacement(workspace))).rejects.toMatchObject({ code: 'access.store_invalid', message })
 		expect(await readFile(paths.file, 'utf8')).toBe(newer)
@@ -272,7 +272,7 @@ describe('roster invariants on write', () => {
 		expectAccessError(() => setMember(file, 'bot', { keys: ['workspace.read', 'members.manage'] }), 'access.key_human_only')
 		expectAccessError(() => setMember(file, 'bot', { kind: 'human' }), 'access.kind_immutable')
 		// A key outside the catalog is never newly given (owner ruling 1 of 2026-10-11).
-		expectAccessError(() => setMember(file, 'mei', { keys: ['future.capability', 'workspace.read'] }), 'access.unknown_key', /`future\.capability` is not a permission key of this UIUX version/u)
+		expectAccessError(() => setMember(file, 'mei', { keys: ['future.capability', 'workspace.read'] }), 'access.unknown_key', /`future\.capability` is not a permission key of this specdesk version/u)
 		expectAccessError(() => addMember(file, { nickname: 'rui', keys: ['workspace.read', 'future.capability', 'other.thing'] }), 'access.unknown_key', /`future\.capability`, `other\.thing` are not permission keys/u)
 	})
 
@@ -386,7 +386,7 @@ describe('a roster file edited by hand never grants more than the rules allow', 
 		const service = new AccessService({ store, leases: createLeaseManager() })
 		const banner = await service.bootstrap(['http://127.0.0.1:3000'])
 		expect(banner?.join('\n')).toMatch(/created member ".+" with every permission key/u)
-		expect(banner?.join('\n')).toMatch(/\/login#uiux_i_/u)
+		expect(banner?.join('\n')).toMatch(/\/login#specdesk_i_/u)
 		const created = store.data.members.find(member => !['claude', 'mei', 'rui'].includes(member.nickname))!
 		expect(created).toMatchObject({ kind: 'human', keys: [...PERMISSION_KEYS] })
 		// Later starts print nothing.

@@ -41,7 +41,7 @@ function redactStructure(value: unknown, seen = new WeakSet<object>()): unknown 
 /**
  * Secrets never appear in logs (decision 3): every console method of the server process that
  * writes output passes it through credential redaction (credential-shaped strings, `Authorization`
- * values and `uiux_session_*` cookies); {@link EXEMPT_CONSOLE_METHODS} write no caller data. The
+ * values and `specdesk_session_*` cookies); {@link EXEMPT_CONSOLE_METHODS} write no caller data. The
  * one-time first-run sign-in link is written to stdout directly.
  *
  * Installing is idempotent per target. Returns a function that restores the original methods.

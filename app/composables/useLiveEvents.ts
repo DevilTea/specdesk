@@ -50,7 +50,7 @@ const accessListeners = new Set<() => void>()
 const restartListeners = new Set<() => void>()
 /**
  * The server instance ID last seen by this page, from any `/api/*` response (the
- * `X-UIUX-Server-Instance` header) or a `hello`'s `serverInstanceId`. It outlives `stop()`, so a
+ * `X-Specdesk-Server-Instance` header) or a `hello`'s `serverInstanceId`. It outlives `stop()`, so a
  * page that signs in again after the server restarted still tells the new instance apart.
  */
 let serverInstanceId: string | undefined

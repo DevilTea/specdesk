@@ -5,7 +5,7 @@ export type Workbench = WorkbenchState & Readonly<{
 	refreshAll: () => Promise<void>
 }>
 
-const WORKBENCH_KEY: InjectionKey<Workbench> = Symbol('uiux-workbench')
+const WORKBENCH_KEY: InjectionKey<Workbench> = Symbol('specdesk-workbench')
 
 /** Creates the Workbench state for the shell and provides it to every Workbench component below. */
 export function provideWorkbench(): Workbench {

@@ -25,7 +25,7 @@ import {
 	type ScopeDenied,
 } from '../src/application/access/policy'
 import { MEMBER_KINDS, type MemberPrincipal, type Principal, type SystemPrincipal } from '../src/application/access/principal'
-import { uiuxMcpInstructions } from '../src/mcp/server'
+import { specdeskMcpInstructions } from '../src/mcp/server'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
 import { FileNativePersistence } from '../src/persistence'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
@@ -40,7 +40,7 @@ afterEach(async () => {
 
 /** A current-schema Workspace. View 和 Review thread 隨後續階段的程式碼移出版控（D188）。 */
 async function fixture() {
-	const root = await mkdtemp(join(tmpdir(), 'uiux-access-policy-'))
+	const root = await mkdtemp(join(tmpdir(), 'specdesk-access-policy-'))
 	roots.push(root)
 	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
@@ -417,14 +417,14 @@ describe('authorization in the shared application layer', () => {
 
 	it('names Custom for a key set no preset matches, and lists only the keys a bearer Token makes effective', () => {
 		const translator = testMember({ nickname: 'tina', kind: 'agent', credential: 'token', keys: ['workspace.read', 'reviews.write', 'locales.write'] })
-		expect(uiuxMcpInstructions(translator).startsWith('Authenticated as tina (agent, Custom). Your effective permission keys: workspace.read, reviews.write, locales.write.')).toBe(true)
+		expect(specdeskMcpInstructions(translator).startsWith('Authenticated as tina (agent, Custom). Your effective permission keys: workspace.read, reviews.write, locales.write.')).toBe(true)
 		// A human Owner's Token: labeled Owner from the stored keys, but humanOnly keys take effect only on a cookie session.
 		const owner = testMember({ nickname: 'mei', kind: 'human', preset: 'owner', credential: 'token' })
-		const listed = /Your effective permission keys: (.+?)\. Tools/u.exec(uiuxMcpInstructions(owner))![1]!.split(', ')
-		expect(uiuxMcpInstructions(owner).startsWith('Authenticated as mei (human, Owner).')).toBe(true)
+		const listed = /Your effective permission keys: (.+?)\. Tools/u.exec(specdeskMcpInstructions(owner))![1]!.split(', ')
+		expect(specdeskMcpInstructions(owner).startsWith('Authenticated as mei (human, Owner).')).toBe(true)
 		expect(listed).toEqual(PERMISSION_KEYS.filter(key => !HUMAN_ONLY_PERMISSION_KEYS.includes(key)))
 		const none = testMember({ nickname: 'nobody', kind: 'human', credential: 'token', keys: [] })
-		expect(uiuxMcpInstructions(none).startsWith('Authenticated as nobody (human, Custom). Your effective permission keys: none.')).toBe(true)
+		expect(specdeskMcpInstructions(none).startsWith('Authenticated as nobody (human, Custom). Your effective permission keys: none.')).toBe(true)
 	})
 })
 

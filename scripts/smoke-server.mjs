@@ -10,7 +10,7 @@ import { join } from 'node:path'
 
 const host = '127.0.0.1'
 let workspaceRoot
-let uiuxHome
+let specdeskHome
 let otherWorkspace
 // The configured-origin run: a fresh roster home (first run), and the self-signed TLS material of its proxy.
 let originsHome
@@ -30,7 +30,7 @@ function cleanup() {
 	cleanupPromise ??= (async () => {
 		await Promise.all([...children.keys()].map(stopChild))
 		await Promise.all([...proxies].map(proxy => new Promise((resolve) => { proxy.closeAllConnections(); proxy.close(() => resolve()) })))
-		const dirs = [workspaceRoot, otherWorkspace, uiuxHome, originsHome, tlsDir].filter(dir => dir !== undefined)
+		const dirs = [workspaceRoot, otherWorkspace, specdeskHome, originsHome, tlsDir].filter(dir => dir !== undefined)
 		const removed = await Promise.allSettled(dirs.map(dir => rm(dir, { recursive: true, force: true, maxRetries: 5 })))
 		const failures = removed.filter(result => result.status === 'rejected').map(result => result.reason)
 		if (failures.length > 0) throw new AggregateError(failures, 'Server smoke cleanup could not remove its temporary directories.')
@@ -58,33 +58,33 @@ let failed = false
 try {
 	// The temporary Workspace stays under the repository (a Git work tree, which the server requires).
 	// 原本放在這裡是為了讓 Adapter 解析到 repository 的 widget-core；Adapter 移出版控後（D188）只剩 Git 的理由。
-	workspaceRoot = await mkdtemp(join(process.cwd(), '.uiux-server-smoke-'))
-	// Access rosters live in a private UIUX_HOME, never the developer's ~/.uiux.
-	uiuxHome = await mkdtemp(join(tmpdir(), 'uiux-smoke-home-'))
-	otherWorkspace = await mkdtemp(join(tmpdir(), 'uiux-smoke-other-'))
+	workspaceRoot = await mkdtemp(join(process.cwd(), '.specdesk-server-smoke-'))
+	// Access rosters live in a private SPECDESK_HOME, never the developer's ~/.specdesk.
+	specdeskHome = await mkdtemp(join(tmpdir(), 'specdesk-smoke-home-'))
+	otherWorkspace = await mkdtemp(join(tmpdir(), 'specdesk-smoke-other-'))
 	// Git is required: the other Workspace sits in its own work tree (the main one is under the repository).
 	execFileSync('git', ['init', '-q', otherWorkspace])
 
 	// Tokens are created through the CLI exactly as a user would (accepted identity decision D17).
-	const cliBaseEnv = { ...process.env, UIUX_HOME: uiuxHome }
-	const uiuxCli = (...args) => execFileSync(process.execPath, ['bin/uiux.mjs', ...args], { encoding: 'utf8', env: cliBaseEnv })
+	const cliBaseEnv = { ...process.env, SPECDESK_HOME: specdeskHome }
+	const specdeskCli = (...args) => execFileSync(process.execPath, ['bin/specdesk.mjs', ...args], { encoding: 'utf8', env: cliBaseEnv })
 
-	// A current-schema Workspace from uiux init (the manifest and the Access presets file at the root).
-	// Kit 建置、Adapter 和 `uiux components` 的部分隨後續階段的程式碼移出版控（D188）。
-	uiuxCli('init', '--workspace', workspaceRoot)
+	// A current-schema Workspace from specdesk init (the manifest and the Access presets file at the root).
+	// Kit 建置、Adapter 和 `specdesk components` 的部分隨後續階段的程式碼移出版控（D188）。
+	specdeskCli('init', '--workspace', workspaceRoot)
 	// The current product schema, from the package (the server opens it as `current`).
-	const { uiuxWorkspaceSchemaVersion } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-	if (JSON.parse(await readFile(join(workspaceRoot, 'workspace.json'), 'utf8')).schemaVersion !== uiuxWorkspaceSchemaVersion)
-		throw new Error('uiux init did not write the current schemaVersion.')
+	const { specdeskWorkspaceSchemaVersion } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+	if (JSON.parse(await readFile(join(workspaceRoot, 'workspace.json'), 'utf8')).schemaVersion !== specdeskWorkspaceSchemaVersion)
+		throw new Error('specdesk init did not write the current schemaVersion.')
 
-	uiuxCli('member', 'add', 'smoke-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceRoot)
-	const token = uiuxCli('token', 'create', '--member', 'smoke-agent', '--workspace', workspaceRoot).match(/uiux_t_\S+/u)?.[0]
-	if (!token) throw new Error('uiux token create printed no token.')
+	specdeskCli('member', 'add', 'smoke-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceRoot)
+	const token = specdeskCli('token', 'create', '--member', 'smoke-agent', '--workspace', workspaceRoot).match(/specdesk_t_\S+/u)?.[0]
+	if (!token) throw new Error('specdesk token create printed no token.')
 	auth = { authorization: `Bearer ${token}` }
 	// A token from another Workspace's roster must be refused.
-	uiuxCli('init', '--workspace', otherWorkspace)
-	uiuxCli('member', 'add', 'other-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', otherWorkspace)
-	const foreignToken = uiuxCli('token', 'create', '--member', 'other-agent', '--workspace', otherWorkspace).match(/uiux_t_\S+/u)?.[0]
+	specdeskCli('init', '--workspace', otherWorkspace)
+	specdeskCli('member', 'add', 'other-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', otherWorkspace)
+	const foreignToken = specdeskCli('token', 'create', '--member', 'other-agent', '--workspace', otherWorkspace).match(/specdesk_t_\S+/u)?.[0]
 
 	const probe = createServer()
 	await new Promise((resolve, reject) => { probe.once('error', reject); probe.listen(0, host, resolve) })
@@ -97,12 +97,12 @@ try {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: {
 			...process.env,
-			UIUX_HOME: uiuxHome,
+			SPECDESK_HOME: specdeskHome,
 			HOST: host,
 			PORT: String(port),
 			NITRO_HOST: host,
 			NITRO_PORT: String(port),
-			UIUX_WORKSPACE_ROOT: workspaceRoot,
+			SPECDESK_WORKSPACE_ROOT: workspaceRoot,
 		},
 	})
 	let serverOutput = ''
@@ -126,7 +126,7 @@ try {
 	const mcpInit = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } } })
 	const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
 	const anonymousMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: mcpHeaders, body: mcpInit })
-	if (anonymousMcp.status !== 401 || anonymousMcp.headers.get('www-authenticate') !== 'Bearer realm="uiux"')
+	if (anonymousMcp.status !== 401 || anonymousMcp.headers.get('www-authenticate') !== 'Bearer realm="specdesk"')
 		throw new Error(`/mcp without a token returned HTTP ${anonymousMcp.status}, expected 401 with WWW-Authenticate.`)
 	const foreignMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, authorization: `Bearer ${foreignToken}` }, body: mcpInit })
 	if (foreignMcp.status !== 401 || !(await foreignMcp.json()).message?.includes('belongs to roster'))
@@ -140,14 +140,14 @@ try {
 	const workspace = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`, { headers: auth })
 	if (workspace.status !== 200) throw new Error(`Selected Workspace route returned HTTP ${workspace.status}.`)
 	const body = await workspace.json()
-	if (body.resource?.schemaVersion !== uiuxWorkspaceSchemaVersion || body.inspection?.state !== 'current')
+	if (body.resource?.schemaVersion !== specdeskWorkspaceSchemaVersion || body.inspection?.state !== 'current')
 		throw new Error(`Selected Workspace route returned an unexpected body: ${JSON.stringify(body)}`)
 
-	console.log(`Nitro smoke passed: health, 401 without a token and for another Workspace's token, a CLI-created token on /api and /mcp, and the selected Workspace API against schemaVersion ${uiuxWorkspaceSchemaVersion}.`)
+	console.log(`Nitro smoke passed: health, 401 without a token and for another Workspace's token, a CLI-created token on /api and /mcp, and the selected Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
 
-	await smokeAccessPresets(uiuxCli)
+	await smokeAccessPresets(specdeskCli)
 
-	// `uiux dev` below reuses the port, so this server must have exited first.
+	// `specdesk dev` below reuses the port, so this server must have exited first.
 	await stopChild(server)
 	await smokeLoopbackOnlyCli()
 	const originsStarted = Date.now()
@@ -168,7 +168,7 @@ finally {
 
 /**
  * Sends SIGTERM and resolves once the child has exited, with SIGKILL after a 10 s grace period.
- * A detached child leads its own process group: `uiux dev` forwards SIGTERM to the Nitro server it
+ * A detached child leads its own process group: `specdesk dev` forwards SIGTERM to the Nitro server it
  * spawns and exits after it, but SIGKILL cannot be forwarded, so the fallback kills the whole group,
  * and once the leader has exited the group is swept for a server it may have left behind.
  */
@@ -194,33 +194,33 @@ async function stopChild(child) {
 	if (group) kill('SIGKILL')
 }
 
-// Without --host and --origin, `uiux dev` must bind and accept loopback only (Rule
+// Without --host and --origin, `specdesk dev` must bind and accept loopback only (Rule
 // 01a12500-a7f3-7da3-b330-f5451f74a2f8), and must refuse a non-loopback HOST and a wildcard bind
 // without an origin.
 async function smokeLoopbackOnlyCli() {
-	const cliEnv = { ...process.env, UIUX_HOME: uiuxHome }
+	const cliEnv = { ...process.env, SPECDESK_HOME: specdeskHome }
 	for (const name of ['HOST', 'NITRO_HOST', 'NITRO_PORT', 'NITRO_UNIX_SOCKET']) delete cliEnv[name]
 
-	const refused = spawnSync(process.execPath, ['bin/uiux.mjs', 'dev', '--workspace', workspaceRoot], {
+	const refused = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--workspace', workspaceRoot], {
 		encoding: 'utf8',
 		env: { ...cliEnv, HOST: '0.0.0.0', PORT: String(port) },
 		timeout: 15_000,
 	})
 	if (refused.status !== 2 || !refused.stderr.includes('takes its bind address from --host only'))
-		throw new Error(`uiux dev did not refuse HOST=0.0.0.0 (exit ${refused.status}).\n${refused.stdout}${refused.stderr}`)
+		throw new Error(`specdesk dev did not refuse HOST=0.0.0.0 (exit ${refused.status}).\n${refused.stdout}${refused.stderr}`)
 	// A wildcard bind needs at least one configured origin (Rule 01a12500-a9c5-74e6-868a-2a6f4a5f3315).
-	const wildcard = spawnSync(process.execPath, ['bin/uiux.mjs', 'dev', '--workspace', workspaceRoot, '--host', '0.0.0.0'], {
+	const wildcard = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--workspace', workspaceRoot, '--host', '0.0.0.0'], {
 		encoding: 'utf8',
 		env: { ...cliEnv, PORT: String(port) },
 		timeout: 15_000,
 	})
 	if (wildcard.status !== 2 || !wildcard.stderr.includes('needs at least one --origin'))
-		throw new Error(`uiux dev did not refuse --host 0.0.0.0 without an origin (exit ${wildcard.status}).\n${wildcard.stdout}${wildcard.stderr}`)
+		throw new Error(`specdesk dev did not refuse --host 0.0.0.0 without an origin (exit ${wildcard.status}).\n${wildcard.stdout}${wildcard.stderr}`)
 	// The packaged server run directly stays loopback-only (Rule 01a11485-ee85-7844-b82f-fd6a7cebb763),
-	// and UIUX serves plain HTTP only (Rule 01a12500-bbed-7aaa-a9bf-869e5e09bd45).
+	// and specdesk serves plain HTTP only (Rule 01a12500-bbed-7aaa-a9bf-869e5e09bd45).
 	for (const [label, env, expected] of [
 		['HOST=0.0.0.0', { HOST: '0.0.0.0' }, 'listens on loopback only'],
-		['NITRO_SSL_CERT/NITRO_SSL_KEY', { NITRO_SSL_CERT: 'cert', NITRO_SSL_KEY: 'key' }, 'UIUX serves plain HTTP only'],
+		['NITRO_SSL_CERT/NITRO_SSL_KEY', { NITRO_SSL_CERT: 'cert', NITRO_SSL_KEY: 'key' }, 'specdesk serves plain HTTP only'],
 	]) {
 		const direct = spawnSync(process.execPath, ['.output/server/index.mjs'], { encoding: 'utf8', env: { ...cliEnv, PORT: String(port), ...env }, timeout: 15_000 })
 		if (direct.status !== 2 || !direct.stderr.includes(expected))
@@ -229,7 +229,7 @@ async function smokeLoopbackOnlyCli() {
 
 	// Detached, so stopChild can kill the CLI and its Nitro server together as one process group.
 	// It then no longer receives a terminal's SIGINT; the signal handlers above stop it instead.
-	const cli = spawnTracked(process.execPath, ['bin/uiux.mjs', 'dev', '--workspace', workspaceRoot], {
+	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--workspace', workspaceRoot], {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: { ...cliEnv, PORT: String(port) },
 		detached: true,
@@ -240,12 +240,12 @@ async function smokeLoopbackOnlyCli() {
 	try {
 		const deadline = Date.now() + 15_000
 		while (!cliOutput.includes('Listening on ')) {
-			if (cli.exitCode !== null) throw new Error(`uiux dev exited before listening.\n${cliOutput}`)
-			if (Date.now() > deadline) throw new Error(`uiux dev did not start within 15 seconds.\n${cliOutput}`)
+			if (cli.exitCode !== null) throw new Error(`specdesk dev exited before listening.\n${cliOutput}`)
+			if (Date.now() > deadline) throw new Error(`specdesk dev did not start within 15 seconds.\n${cliOutput}`)
 			await new Promise(resolve => setTimeout(resolve, 100))
 		}
 		if (!cliOutput.includes(`Listening on http://127.0.0.1:${port}`))
-			throw new Error(`uiux dev did not report a loopback listener.\n${cliOutput}`)
+			throw new Error(`specdesk dev did not report a loopback listener.\n${cliOutput}`)
 
 		const exposed = []
 		const addresses = Object.values(networkInterfaces()).flat().filter(item => item && !item.internal)
@@ -254,7 +254,7 @@ async function smokeLoopbackOnlyCli() {
 			if (await canConnect(item.address, port)) exposed.push(item.address)
 		}
 		if (exposed.length > 0)
-			throw new Error(`uiux dev accepted connections on non-loopback addresses: ${exposed.join(', ')}`)
+			throw new Error(`specdesk dev accepted connections on non-loopback addresses: ${exposed.join(', ')}`)
 
 		const allowed = await request('GET', '/', {})
 		if (allowed.status !== 200 || allowed.headers['x-frame-options'] !== 'SAMEORIGIN' || allowed.headers['content-security-policy'] !== 'frame-ancestors \'self\'')
@@ -281,30 +281,30 @@ async function smokeLoopbackOnlyCli() {
 			if (Object.keys(response.headers).some(name => name.startsWith('access-control-')))
 				throw new Error(`${method} ${path} sent CORS headers: ${JSON.stringify(response.headers)}`)
 		}
-		console.log(`Loopback smoke passed: uiux dev listens on 127.0.0.1 only (${addresses.length} non-loopback address(es) refused), refuses HOST=0.0.0.0, gates Host, Origin, Sec-Fetch-Site and Content-Type, and requires a credential.`)
+		console.log(`Loopback smoke passed: specdesk dev listens on 127.0.0.1 only (${addresses.length} non-loopback address(es) refused), refuses HOST=0.0.0.0, gates Host, Origin, Sec-Fetch-Site and Content-Type, and requires a credential.`)
 	}
 	finally {
 		await stopChild(cli)
 	}
 }
 
-// Network access (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4): `uiux dev --host 0.0.0.0` with two
+// Network access (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4): `specdesk dev --host 0.0.0.0` with two
 // configured origins, each reached through a minimal local reverse proxy that forwards the client's
 // `Host` and streams responses unbuffered, as the README asks of nginx. One proxy is plain HTTP (a
 // LAN origin); the other terminates TLS with a self-signed certificate (an https origin), which
 // needs openssl. Every wait polls with a deadline; nothing sleeps for a fixed time.
 async function smokeConfiguredOrigins() {
-	originsHome = await mkdtemp(join(tmpdir(), 'uiux-smoke-origins-home-'))
-	const cliEnv = { ...process.env, UIUX_HOME: originsHome, PORT: String(port) }
+	originsHome = await mkdtemp(join(tmpdir(), 'specdesk-smoke-origins-home-'))
+	const cliEnv = { ...process.env, SPECDESK_HOME: originsHome, PORT: String(port) }
 	for (const name of ['HOST', 'NITRO_HOST', 'NITRO_PORT', 'NITRO_UNIX_SOCKET', 'NITRO_SSL_CERT', 'NITRO_SSL_KEY']) delete cliEnv[name]
-	const uiuxCli = (...args) => execFileSync(process.execPath, ['bin/uiux.mjs', ...args], { encoding: 'utf8', env: cliEnv })
+	const specdeskCli = (...args) => execFileSync(process.execPath, ['bin/specdesk.mjs', ...args], { encoding: 'utf8', env: cliEnv })
 
 	// The TLS proxy's certificate; without openssl the https origin is reached over plain HTTP,
 	// which the server cannot tell apart: it never looks at the transport or forwarding headers.
 	let tls
 	try {
-		tlsDir = await mkdtemp(join(tmpdir(), 'uiux-smoke-tls-'))
-		execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=uiux-secure.test', '-keyout', join(tlsDir, 'key.pem'), '-out', join(tlsDir, 'cert.pem')], { stdio: 'ignore' })
+		tlsDir = await mkdtemp(join(tmpdir(), 'specdesk-smoke-tls-'))
+		execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=specdesk-secure.test', '-keyout', join(tlsDir, 'key.pem'), '-out', join(tlsDir, 'cert.pem')], { stdio: 'ignore' })
 		tls = { key: await readFile(join(tlsDir, 'key.pem')), cert: await readFile(join(tlsDir, 'cert.pem')) }
 	}
 	catch {
@@ -328,13 +328,13 @@ async function smokeConfiguredOrigins() {
 	}
 	const lanPort = await listen(createHttpServer(forward('http')))
 	const securePort = await listen(tls ? createHttpsServer(tls, forward('https')) : createHttpServer(forward('https')))
-	const lanOrigin = `http://uiux-lan.test:${lanPort}`
-	const secureOrigin = `https://uiux-secure.test:${securePort}`
+	const lanOrigin = `http://specdesk-lan.test:${lanPort}`
+	const secureOrigin = `https://specdesk-secure.test:${securePort}`
 
 	// Through a proxy: connect to it on 127.0.0.1 and name the configured origin in `Host`.
 	const viaProxy = (target, method, path, headers = {}, body) => new Promise((resolve, reject) => {
 		const secure = target === secureOrigin && tls
-		const options = { host, port: target === lanOrigin ? lanPort : securePort, method, path, headers: { host: new URL(target).host, ...headers }, ...(secure ? { rejectUnauthorized: false, servername: 'uiux-secure.test' } : {}) }
+		const options = { host, port: target === lanOrigin ? lanPort : securePort, method, path, headers: { host: new URL(target).host, ...headers }, ...(secure ? { rejectUnauthorized: false, servername: 'specdesk-secure.test' } : {}) }
 		const req = (secure ? httpsRequest : httpRequest)(options, (res) => {
 			let text = ''
 			res.setEncoding('utf8').on('data', chunk => text += chunk).on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: text }))
@@ -343,7 +343,7 @@ async function smokeConfiguredOrigins() {
 		req.end(body)
 	})
 
-	const cli = spawnTracked(process.execPath, ['bin/uiux.mjs', 'dev', '--workspace', workspaceRoot, '--host', '0.0.0.0', '--origin', lanOrigin, '--origin', secureOrigin], {
+	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--workspace', workspaceRoot, '--host', '0.0.0.0', '--origin', lanOrigin, '--origin', secureOrigin], {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: cliEnv,
 		detached: true,
@@ -354,20 +354,20 @@ async function smokeConfiguredOrigins() {
 	try {
 		const deadline = Date.now() + 15_000
 		// The first-run banner is printed once the roster is open, which may follow "Listening on".
-		while (!output.includes('Listening on ') || !output.includes('uiux access copy')) {
-			if (cli.exitCode !== null) throw new Error(`uiux dev with configured origins exited before listening.\n${output}`)
-			if (Date.now() > deadline) throw new Error(`uiux dev with configured origins did not start within 15 seconds.\n${output}`)
+		while (!output.includes('Listening on ') || !output.includes('specdesk access copy')) {
+			if (cli.exitCode !== null) throw new Error(`specdesk dev with configured origins exited before listening.\n${output}`)
+			if (Date.now() > deadline) throw new Error(`specdesk dev with configured origins did not start within 15 seconds.\n${output}`)
 			await new Promise(resolve => setTimeout(resolve, 100))
 		}
 
 		// Startup output (Rules 01a12500-b4af-7446-a66e-40de3db3dac2, 01a12500-b2db-7083-973d-1bf90a859a5b, 01a12515-9c61-7916-a0d0-4bcf2537dfc9).
-		for (const line of [`uiux: loopback URL http://127.0.0.1:${port}`, `uiux: configured origin ${lanOrigin}`, `uiux: configured origin ${secureOrigin}`, `uiux: warning: ${lanOrigin} is plain HTTP.`]) {
-			if (!output.includes(line)) throw new Error(`uiux dev did not print ${JSON.stringify(line)}.\n${output}`)
+		for (const line of [`specdesk: loopback URL http://127.0.0.1:${port}`, `specdesk: configured origin ${lanOrigin}`, `specdesk: configured origin ${secureOrigin}`, `specdesk: warning: ${lanOrigin} is plain HTTP.`]) {
+			if (!output.includes(line)) throw new Error(`specdesk dev did not print ${JSON.stringify(line)}.\n${output}`)
 		}
-		if (output.includes(`warning: ${secureOrigin}`)) throw new Error(`uiux dev warned about the https origin.\n${output}`)
+		if (output.includes(`warning: ${secureOrigin}`)) throw new Error(`specdesk dev warned about the https origin.\n${output}`)
 		// An http origin is listed, so the wildcard bind does not get the https-only warning.
-		if (output.includes('only https origins')) throw new Error(`uiux dev printed the https-only warning with an http origin listed.\n${output}`)
-		const links = [...output.matchAll(/(\S+)\/login#(uiux_i_\S+)/gu)].map(match => ({ origin: match[1], invite: match[2] }))
+		if (output.includes('only https origins')) throw new Error(`specdesk dev printed the https-only warning with an http origin listed.\n${output}`)
+		const links = [...output.matchAll(/(\S+)\/login#(specdesk_i_\S+)/gu)].map(match => ({ origin: match[1], invite: match[2] }))
 		if (JSON.stringify(links.map(link => link.origin)) !== JSON.stringify([`http://127.0.0.1:${port}`, lanOrigin, secureOrigin]) || new Set(links.map(link => link.invite)).size !== 1)
 			throw new Error(`The first-run sign-in links are not one invite on the loopback URL and each origin: ${JSON.stringify(links)}\n${output}`)
 		const invite = links[0].invite
@@ -376,9 +376,9 @@ async function smokeConfiguredOrigins() {
 		if ((await request('GET', '/api/health', {})).status !== 200) throw new Error('The loopback URL stopped answering with configured origins.')
 
 		// Host and Origin acceptance through the LAN proxy.
-		uiuxCli('member', 'add', 'origin-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceRoot)
-		const token = uiuxCli('token', 'create', '--member', 'origin-agent', '--workspace', workspaceRoot).match(/uiux_t_\S+/u)?.[0]
-		if (!token) throw new Error('uiux token create printed no token.')
+		specdeskCli('member', 'add', 'origin-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceRoot)
+		const token = specdeskCli('token', 'create', '--member', 'origin-agent', '--workspace', workspaceRoot).match(/specdesk_t_\S+/u)?.[0]
+		if (!token) throw new Error('specdesk token create printed no token.')
 		const bearer = { authorization: `Bearer ${token}` }
 		// 寫入路由改用 PUT /api/access-presets（見 smokeLoopbackOnlyCli）：通過 gate 的請求由路由以 auth.scope_denied 拒絕。
 		const presetsBody = JSON.stringify({ expectedRevision: null, presets: [] })
@@ -390,7 +390,7 @@ async function smokeConfiguredOrigins() {
 			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403],
 			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: 'https://attacker.test' }, 403],
 			[secureOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403, 'auth.scope_denied'],
-			[secureOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: `http://uiux-secure.test:${securePort}` }, 403],
+			[secureOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: `http://specdesk-secure.test:${securePort}` }, 403],
 		]
 		for (const [target, method, path, headers, expected, expectedCode] of checks) {
 			const response = await viaProxy(target, method, path, headers, method === 'PUT' ? presetsBody : undefined)
@@ -422,8 +422,8 @@ async function smokeConfiguredOrigins() {
 		if ((await viaProxy(lanOrigin, 'GET', '/api/session', lanSession)).status !== 200) throw new Error(`The session on ${lanOrigin} does not work there.`)
 
 		// The https origin: a CLI invite for it signs in with Secure, and administration works there.
-		const secureLink = uiuxCli('invite', 'create', '--member', ownerNickname(output), '--origin', secureOrigin, '--workspace', workspaceRoot).match(/(\S+)\/login#(uiux_i_\S+)/u)
-		if (secureLink?.[1] !== secureOrigin) throw new Error(`uiux invite create --origin did not name ${secureOrigin}.`)
+		const secureLink = specdeskCli('invite', 'create', '--member', ownerNickname(output), '--origin', secureOrigin, '--workspace', workspaceRoot).match(/(\S+)\/login#(specdesk_i_\S+)/u)
+		if (secureLink?.[1] !== secureOrigin) throw new Error(`specdesk invite create --origin did not name ${secureOrigin}.`)
 		const secureLogin = await viaProxy(secureOrigin, 'POST', '/api/session/login', { 'content-type': 'application/json', origin: secureOrigin }, JSON.stringify({ credential: secureLink[2] }))
 		const secureCookie = String(secureLogin.headers['set-cookie'] ?? '')
 		if (secureLogin.status !== 200 || !/; Secure$/u.test(secureCookie)) throw new Error(`Sign-in on ${secureOrigin} returned HTTP ${secureLogin.status} with ${secureCookie}.`)
@@ -437,9 +437,9 @@ async function smokeConfiguredOrigins() {
 		// A session belongs to its origin: the LAN cookie authenticates nothing on the https origin.
 		if ((await viaProxy(secureOrigin, 'GET', '/api/access/members', lanSession)).status !== 401) throw new Error('A LAN session cookie was accepted on the https origin.')
 
-		// `uiux invite create` without --origin names the loopback origin on the running server's port.
-		const defaultLink = uiuxCli('invite', 'create', '--member', owner.nickname, '--workspace', workspaceRoot).match(/(\S+)\/login#/u)?.[1]
-		if (defaultLink !== `http://127.0.0.1:${port}`) throw new Error(`uiux invite create named ${defaultLink}, expected the server's loopback origin http://127.0.0.1:${port}.`)
+		// `specdesk invite create` without --origin names the loopback origin on the running server's port.
+		const defaultLink = specdeskCli('invite', 'create', '--member', owner.nickname, '--workspace', workspaceRoot).match(/(\S+)\/login#/u)?.[1]
+		if (defaultLink !== `http://127.0.0.1:${port}`) throw new Error(`specdesk invite create named ${defaultLink}, expected the server's loopback origin http://127.0.0.1:${port}.`)
 
 		// Bound to a wildcard address, the server is reachable from other machines, but a loopback
 		// Host from a non-loopback peer is refused (Rule 01a12500-ad67-7e14-b375-78a59f822687).
@@ -457,7 +457,7 @@ async function smokeConfiguredOrigins() {
 		else {
 			console.log('Configured-origin smoke: no non-loopback IPv4 interface, so the loopback-Host-from-a-network-peer check was skipped.')
 		}
-		console.log(`Configured-origin smoke: uiux dev --host 0.0.0.0 printed the loopback URL, both origins, the plaintext warning and one invite on each; Host and Origin gating, /mcp event streams and sign-in work through a Host-forwarding proxy${tls ? ' (TLS-terminating for the https origin)' : ''}; the http origin refuses roster administration, the https origin sets Secure and serves it; sessions stay on their origin.`)
+		console.log(`Configured-origin smoke: specdesk dev --host 0.0.0.0 printed the loopback URL, both origins, the plaintext warning and one invite on each; Host and Origin gating, /mcp event streams and sign-in work through a Host-forwarding proxy${tls ? ' (TLS-terminating for the https origin)' : ''}; the http origin refuses roster administration, the https origin sets Secure and serves it; sessions stay on their origin.`)
 	}
 	finally {
 		await stopChild(cli)
@@ -474,11 +474,11 @@ function ownerNickname(output) {
 // The Access presets on HTTP (Clause 01a11c09-a50e-7531-b16e-74ba685c6bad) and the permission keys: a human Owner's
 // Workbench session edits the Workspace's presets file; an Agent's token is refused that edit
 // (`presets.manage` is humanOnly); and the CLI applies the new preset from the Workspace file.
-async function smokeAccessPresets(uiuxCli) {
+async function smokeAccessPresets(specdeskCli) {
 	const origin = `http://${host}:${port}`
-	uiuxCli('member', 'add', 'smoke-owner', '--kind', 'human', '--preset', 'Owner', '--workspace', workspaceRoot)
-	const invite = uiuxCli('invite', 'create', '--member', 'smoke-owner', '--workspace', workspaceRoot).match(/uiux_i_\S+/u)?.[0]
-	if (!invite) throw new Error('uiux invite create printed no invite.')
+	specdeskCli('member', 'add', 'smoke-owner', '--kind', 'human', '--preset', 'Owner', '--workspace', workspaceRoot)
+	const invite = specdeskCli('invite', 'create', '--member', 'smoke-owner', '--workspace', workspaceRoot).match(/specdesk_i_\S+/u)?.[0]
+	if (!invite) throw new Error('specdesk invite create printed no invite.')
 	const login = await request('POST', '/api/session/login', { 'content-type': 'application/json', origin }, JSON.stringify({ credential: invite }))
 	const cookie = String(login.headers['set-cookie'] ?? '').split(';', 1)[0]
 	if (login.status !== 200 || !cookie) throw new Error(`Signing in with the Owner's invite returned HTTP ${login.status}: ${login.body}`)
@@ -501,10 +501,10 @@ async function smokeAccessPresets(uiuxCli) {
 	if (!onDisk.presets?.some(preset => preset.id === 'smoke-reader'))
 		throw new Error(`access-presets.json does not hold the edited preset: ${JSON.stringify(onDisk)}`)
 
-	uiuxCli('member', 'add', 'smoke-reader', '--kind', 'agent', '--preset', 'Smoke reader', '--workspace', workspaceRoot)
-	const listed = uiuxCli('member', 'list', '--workspace', workspaceRoot).split('\n').find(line => line.includes('smoke-reader'))
-	if (!listed?.includes('Smoke reader')) throw new Error(`uiux member list does not label smoke-reader with the edited preset: ${listed}`)
-	console.log('Access presets smoke passed: an Owner session edited access-presets.json over HTTP, an Agent token was refused that edit naming presets.manage, and uiux member add applied the new preset from the Workspace file.')
+	specdeskCli('member', 'add', 'smoke-reader', '--kind', 'agent', '--preset', 'Smoke reader', '--workspace', workspaceRoot)
+	const listed = specdeskCli('member', 'list', '--workspace', workspaceRoot).split('\n').find(line => line.includes('smoke-reader'))
+	if (!listed?.includes('Smoke reader')) throw new Error(`specdesk member list does not label smoke-reader with the edited preset: ${listed}`)
+	console.log('Access presets smoke passed: an Owner session edited access-presets.json over HTTP, an Agent token was refused that edit naming presets.manage, and specdesk member add applied the new preset from the Workspace file.')
 }
 
 function canConnect(address, targetPort) {

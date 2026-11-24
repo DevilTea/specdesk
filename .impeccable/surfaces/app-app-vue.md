@@ -137,7 +137,7 @@ On mobile the default landing is **Reviews**: the triage job. Overview is one ta
 
 | Region | Components |
 |---|---|
-| Shell | `UDashboardGroup` (storage `local`, key `uiux-shell`), `UDashboardSidebar` (`collapsible`, `resizable`, `:min-size`/`:max-size` per DESIGN.md, `mode="slideover"` below `lg`), `UDashboardPanel` for canvas and right panel (`resizable`), `UDashboardResizeHandle` |
+| Shell | `UDashboardGroup` (storage `local`, key `specdesk-shell`), `UDashboardSidebar` (`collapsible`, `resizable`, `:min-size`/`:max-size` per DESIGN.md, `mode="slideover"` below `lg`), `UDashboardPanel` for canvas and right panel (`resizable`), `UDashboardResizeHandle` |
 | Top bar | `UDashboardNavbar` holding `UDashboardSidebarCollapse` / `UDashboardSidebarToggle`, `UBreadcrumb`, `UDashboardSearchButton`, and `UDropdownMenu` for reviewer identity and preferences |
 | Primary nav | `UNavigationMenu orientation="vertical"` (`collapsed` bound to the sidebar), with items carrying `badge` counts |
 | Workspace switcher (header) | `UDropdownMenu` showing the Workspace name and root path (mono) plus "Copy path". Switching Workspace is out of scope; one Workspace per server |
@@ -151,7 +151,7 @@ On mobile the default landing is **Reviews**: the triage job. Overview is one ta
 |---|---|
 | Loading Workspace | Sidebar and canvas skeletons (`USkeleton`). The navbar renders immediately |
 | Workspace invalid / unreadable | Full-panel `UEmpty` with an error icon, the diagnostics list, and "Reload". The IA stays visible (brief h) |
-| Server unreachable | Persistent `UAlert` (error, subtle) under the navbar: "Can't reach the UIUX server." with Retry. Mutations are disabled |
+| Server unreachable | Persistent `UAlert` (error, subtle) under the navbar: "Can't reach the specdesk server." with Retry. Mutations are disabled |
 | No reviewer identity yet | The identity menu shows "Set your name". The first comment attempt prompts inline (brief c) |
 | Sidebar collapsed | Icon rail with tooltips. Counts become 8px dots with an `aria-label` carrying the count |
 | Very narrow desktop window (< 1280) | Falls back to the tablet rules regardless of pointer type |
@@ -191,7 +191,7 @@ View、Flow、Review 和 Workspace 設定頁的字串隨後續階段的程式碼
 | prefs.themeHint | Changes the Workbench only, not the previewed View. | 只變更 Workbench，不影響預覽中的 View。 |
 | prefs.language | Workbench language | Workbench 語言 |
 | prefs.system | Match system | 跟隨系統 |
-| server.unreachable | Can't reach the UIUX server. | 無法連線到 UIUX 伺服器。 |
+| server.unreachable | Can't reach the specdesk server. | 無法連線到 specdesk 伺服器。 |
 
 ## 12. Constraints and open decisions
 

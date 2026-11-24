@@ -68,7 +68,7 @@ export function newPresetId(name: string, presets: readonly AccessPreset[]): str
 	}
 }
 
-/** The keys of a preset that this UIUX version does not know (Rule 01a11c09-ca9b-7c86-9277-22b0397bee03). */
+/** The keys of a preset that this specdesk version does not know (Rule 01a11c09-ca9b-7c86-9277-22b0397bee03). */
 export function unknownPresetKeys(preset: Readonly<{ keys: readonly string[] }>): string[] {
 	return preset.keys.filter(key => !isCatalogKey(key))
 }

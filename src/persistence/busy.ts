@@ -31,7 +31,7 @@ export function isPersistenceBusyError(error: unknown): boolean {
 }
 
 export function persistenceBusyResult(): PersistenceBusyResult {
-	const message = 'The Workspace is busy with other UIUX operations. Nothing was changed; retry shortly.'
+	const message = 'The Workspace is busy with other specdesk operations. Nothing was changed; retry shortly.'
 	return {
 		status: 'unavailable',
 		code: 'persistence.busy',

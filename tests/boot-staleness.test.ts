@@ -128,10 +128,10 @@ describe('isFromEarlierBoot', () => {
 
 describe('roster lock staleness by boot', () => {
 	async function rosterWithLeftover() {
-		const base = await temporaryDirectory('uiux-boot-roster-')
+		const base = await temporaryDirectory('specdesk-boot-roster-')
 		const workspace = join(base, 'ws')
-		await mkdir(join(workspace, '.uiux'), { recursive: true })
-		await writeFile(join(workspace, '.uiux', 'workspace.json'), '{}\n')
+		await mkdir(join(workspace, '.specdesk'), { recursive: true })
+		await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
 		const home = join(base, 'home')
 		const paths = accessStorePaths(home, workspace)
 		await AccessStore.open({ workspaceRoot: workspace, home, create: true })
@@ -197,7 +197,7 @@ describe('roster lock staleness by boot', () => {
 
 describe('server hold staleness by boot', () => {
 	async function holdOf(pid: number, options: Readonly<{ host?: string; bootId?: string }> = {}) {
-		const root = await temporaryDirectory('uiux-boot-hold-')
+		const root = await temporaryDirectory('specdesk-boot-hold-')
 		const path = join(root, CURRENT_TEST_LAYOUT.serverHoldPath)
 		const token = randomUUID()
 		const bootId = options.bootId ? { bootId: options.bootId } : {}
@@ -215,7 +215,7 @@ describe('server hold staleness by boot', () => {
 	})
 
 	it('records the current boot identifier in the hold it acquires', async () => {
-		const root = await temporaryDirectory('uiux-boot-hold-')
+		const root = await temporaryDirectory('specdesk-boot-hold-')
 		await writeFile(join(root, CURRENT_TEST_LAYOUT.manifestPath), '{}\n')
 		const acquired = await acquireServerHold(root, { layout: CURRENT_TEST_LAYOUT })
 		try {

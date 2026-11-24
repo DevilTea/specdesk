@@ -5,12 +5,12 @@ import { createLeaseManager, type LeaseManager } from '../application/access/lea
 import { createChangeEventBus, publishCommits, publishLeaseChanges, type ChangeEventBus } from '../application/services/change-events'
 import type { WorkspaceApplicationSession } from '../application/services/workspace-session'
 import { createWorkspaceApplicationSession } from '../application/services/workspace-session'
-import { createUiuxMcpHttpHandler } from '../mcp/server'
+import { createSpecdeskMcpHttpHandler } from '../mcp/server'
 import { formatOriginHost } from './loopback-guard'
 import { FileNativePersistence } from '../persistence/file-native'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../product/workspace-schema'
 import { AccessService } from './access/service'
-import { AccessStore, resolveUiuxHome } from './access/store'
+import { AccessStore, resolveSpecdeskHome } from './access/store'
 import { createWorkspaceAccessPresetsReader } from './access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from './event-stream'
 
@@ -37,7 +37,7 @@ let configuredServerOrigin: string | undefined
 
 export type SelectedWorkspaceRuntimeOptions = Readonly<{
 	serverOrigin?: string
-	uiuxHome?: string
+	specdeskHome?: string
 }>
 
 let configuredRuntimeOptions: SelectedWorkspaceRuntimeOptions | undefined
@@ -53,7 +53,7 @@ export function setInternalServerOrigin(origin: string): void {
 
 export function resolveInternalServerOrigin(): string {
 	if (configuredServerOrigin) return configuredServerOrigin
-	if (process.env.UIUX_SERVER_ORIGIN) return process.env.UIUX_SERVER_ORIGIN
+	if (process.env.SPECDESK_SERVER_ORIGIN) return process.env.SPECDESK_SERVER_ORIGIN
 	const port = process.env.NITRO_PORT || process.env.PORT || '3000'
 	const host = process.env.NITRO_HOST || process.env.HOST || '127.0.0.1'
 	const normalizedHost = (host === '0.0.0.0' || host === '::' || host === '') ? '127.0.0.1' : host
@@ -90,7 +90,7 @@ export function createSelectedWorkspaceServerRuntime(
 	let pending: Promise<AccessService> | undefined
 	function access(): Promise<AccessService> {
 		pending ??= (async () => {
-			const store = (await AccessStore.open({ workspaceRoot: selectedRoot, home: options?.uiuxHome ?? resolveUiuxHome(), create: true }))!
+			const store = (await AccessStore.open({ workspaceRoot: selectedRoot, home: options?.specdeskHome ?? resolveSpecdeskHome(), create: true }))!
 			accessService = new AccessService({ store, leases, presets: createWorkspaceAccessPresetsReader(selectedRoot, persistence.layout) })
 			// A roster change emits `access.changed`; any access change re-checks the open streams.
 			accessService.onChange((change) => {
@@ -101,7 +101,7 @@ export function createSelectedWorkspaceServerRuntime(
 		})()
 		return pending
 	}
-	const mcp = createUiuxMcpHttpHandler(app, { leases })
+	const mcp = createSpecdeskMcpHttpHandler(app, { leases })
 	return Object.freeze({
 		root: selectedRoot,
 		serverOrigin,
@@ -127,12 +127,12 @@ export function createSelectedWorkspaceServerRuntime(
  * The environment variable is internal CLI-to-Nitro plumbing, not persisted configuration.
  */
 export function getSelectedWorkspaceServerRuntime(): SelectedWorkspaceServerRuntime {
-	const configuredRoot = process.env.UIUX_WORKSPACE_ROOT
+	const configuredRoot = process.env.SPECDESK_WORKSPACE_ROOT
 	if (!configuredRoot)
-		throw new Error('UIUX_WORKSPACE_ROOT is required for selected-Workspace server routes. Start the server with uiux dev --workspace <dir>.')
+		throw new Error('SPECDESK_WORKSPACE_ROOT is required for selected-Workspace server routes. Start the server with specdesk dev --workspace <dir>.')
 	const selectedRoot = resolve(configuredRoot)
 	if (selectedRuntime && selectedRuntime.root !== selectedRoot)
-		throw new Error('A UIUX server process cannot switch its selected Workspace root after startup.')
+		throw new Error('A specdesk server process cannot switch its selected Workspace root after startup.')
 	selectedRuntime ??= createSelectedWorkspaceServerRuntime(selectedRoot, configuredRuntimeOptions)
 	return selectedRuntime
 }

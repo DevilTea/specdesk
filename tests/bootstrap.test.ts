@@ -10,27 +10,27 @@ import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../src/product/workspace-schem
 import { manifestPath } from './support/workspace-layout'
 
 const rootDirectory = fileURLToPath(new URL('..', import.meta.url))
-const cliPath = `${rootDirectory}/bin/uiux.mjs`
+const cliPath = `${rootDirectory}/bin/specdesk.mjs`
 
 describe('bootstrap', () => {
 	it('declares the canonical public package and CLI binary', () => {
 		const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
-		expect(packageJson.name).toBe('@deviltea/uiux')
+		expect(packageJson.name).toBe('specdesk')
 		expect(packageJson.private).toBeUndefined()
-		expect(packageJson.bin).toEqual({ uiux: './bin/uiux.mjs' })
+		expect(packageJson.bin).toEqual({ specdesk: './bin/specdesk.mjs' })
 	})
 
 	it('prints useful CLI help and exposes the canonical selected-Workspace dev command', () => {
 		const output = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' })
 
-		expect(output).toContain('Usage: uiux <command>')
+		expect(output).toContain('Usage: specdesk <command>')
 		expect(output).toContain('init [--workspace <dir>]')
 		expect(output).toContain('Initialize a Workspace in <dir>')
 		expect(output).toContain('dev [--workspace <dir>] [--host <address>] [--origin <url>]...')
 		expect(output).not.toMatch(/\bmigrate\b/u)
 		expect(output).not.toMatch(/copy before/iu)
-		expect(output).toContain('Start the unified UIUX Workbench/Nitro server')
+		expect(output).toContain('Start the unified specdesk Workbench/Nitro server')
 		expect(output).not.toContain('publish')
 	})
 
@@ -38,9 +38,9 @@ describe('bootstrap', () => {
 		for (const args of [['publish'], ['publish', '--workspace', '.', '--out', 'site']]) {
 			const result = spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8' })
 			expect(result.status).toBe(2)
-			expect(result.stderr).toContain(`uiux: unknown command or option: ${args.join(' ')}`)
+			expect(result.stderr).toContain(`specdesk: unknown command or option: ${args.join(' ')}`)
 			// Usage follows, with no removal notice.
-			expect(result.stdout).toContain('Usage: uiux <command>')
+			expect(result.stdout).toContain('Usage: specdesk <command>')
 			expect(`${result.stdout}${result.stderr}`).not.toMatch(/removed|no longer/iu)
 		}
 	})
@@ -49,19 +49,19 @@ describe('bootstrap', () => {
 		for (const args of [['migrate'], ['migrate', '--workspace', '.'], ['migrate', '--workspace', '.', '--dry-run']]) {
 			const result = spawnSync(process.execPath, [cliPath, ...args], { encoding: 'utf8' })
 			expect(result.status).toBe(2)
-			expect(result.stderr).toContain(`uiux: unknown command or option: ${args.join(' ')}`)
+			expect(result.stderr).toContain(`specdesk: unknown command or option: ${args.join(' ')}`)
 			// Usage follows, with no removal notice.
-			expect(result.stdout).toContain('Usage: uiux <command>')
+			expect(result.stdout).toContain('Usage: specdesk <command>')
 			expect(`${result.stdout}${result.stderr}`).not.toMatch(/removed|no longer/iu)
 		}
 	})
 
 	it('initializes a minimal current-schema Workspace without overwriting an existing manifest', () => {
-		const parent = mkdtempSync(join(tmpdir(), 'uiux-bootstrap-'))
+		const parent = mkdtempSync(join(tmpdir(), 'specdesk-bootstrap-'))
 		const workspace = join(parent, 'design')
 		try {
 			const output = execFileSync(process.execPath, [cliPath, 'init', '--workspace', workspace], { encoding: 'utf8' })
-			expect(output).toContain('Initialized UIUX Workspace')
+			expect(output).toContain('Initialized specdesk Workspace')
 			const manifest = JSON.parse(readFileSync(manifestPath(workspace), 'utf8'))
 			expect(manifest).toEqual({
 				schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION,
@@ -80,29 +80,29 @@ describe('bootstrap', () => {
 
 	it('rejects malformed init and dev Workspace selection before side effects', () => {
 		// Outside the repository, so a run that got past the usage check could discover nothing here.
-		const cwd = mkdtempSync(join(tmpdir(), 'uiux-bootstrap-usage-'))
+		const cwd = mkdtempSync(join(tmpdir(), 'specdesk-bootstrap-usage-'))
 		try {
 			for (const args of [['init', '--workspace'], ['init', '--workspace', '.', 'extra'], ['init', '--other', '.']]) {
 				const result = spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8' })
 				expect(result.status).toBe(2)
-				expect(result.stderr).toContain('uiux: init accepts only --workspace <dir>.')
+				expect(result.stderr).toContain('specdesk: init accepts only --workspace <dir>.')
 			}
 			for (const args of [['dev', '--workspace'], ['dev', '--workspace', '.', 'extra'], ['dev', '--other', '.'], ['dev', '--workspace', '.', '--host', '::1', '--host', '127.0.0.1'], ['dev', '--workspace', '.', '--origin']]) {
 				const result = spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8' })
 				expect(result.status).toBe(2)
-				expect(result.stderr).toContain('uiux: dev accepts --workspace <dir>, --host <address> and repeated --origin <url>.')
+				expect(result.stderr).toContain('specdesk: dev accepts --workspace <dir>, --host <address> and repeated --origin <url>.')
 			}
 			// Without --workspace, dev discovers the Workspace, and refuses when there is none.
 			const undiscovered = spawnSync(process.execPath, [cliPath, 'dev'], { cwd, encoding: 'utf8', timeout: 20_000 })
 			expect(undiscovered.status).toBe(2)
-			expect(undiscovered.stderr).toContain('No UIUX Workspace found')
+			expect(undiscovered.stderr).toContain('No specdesk Workspace found')
 			expect(readdirSync(cwd)).toEqual([])
 		}
 		finally { rmSync(cwd, { recursive: true, force: true }) }
 	})
 
 	it('rejects a dev Workspace root that does not exist instead of silently creating it', () => {
-		const result = spawnSync(process.execPath, [cliPath, 'dev', '--workspace', './definitely-missing-uiux-workspace'], { encoding: 'utf8' })
+		const result = spawnSync(process.execPath, [cliPath, 'dev', '--workspace', './definitely-missing-specdesk-workspace'], { encoding: 'utf8' })
 		expect(result.status).toBe(2)
 		expect(result.stderr).toContain('Workspace root does not exist')
 	})
@@ -110,7 +110,7 @@ describe('bootstrap', () => {
 	it('prints the package version through the CLI', () => {
 		const output = execFileSync(process.execPath, [cliPath, '--version'], { encoding: 'utf8' })
 
-		expect(output.trim()).toBe('uiux 0.1.0')
+		expect(output.trim()).toBe('specdesk 0.1.0')
 	})
 
 	it('loads the Tailwind and Nuxt UI stylesheet entry for the Workbench', () => {

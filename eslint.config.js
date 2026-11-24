@@ -77,7 +77,7 @@ const restrictedRawOutput = [
 
 export default tseslint.config(
 	{
-		ignores: ['.claude/**', '.reference/**', '.impeccable/**', '.uiux-server-smoke-*/**', '.nuxt/**', '.output/**', 'coverage/**', 'node_modules/**', 'playwright-report/**', 'test-results/**'],
+		ignores: ['.claude/**', '.reference/**', '.impeccable/**', '.specdesk-server-smoke-*/**', '.nuxt/**', '.output/**', 'coverage/**', 'node_modules/**', 'playwright-report/**', 'test-results/**'],
 	},
 	js.configs.recommended,
 	...tseslint.configs.recommended,
@@ -123,7 +123,7 @@ export default tseslint.config(
 	{
 		// Sanctioned writers: the redacting logger, the log-redaction installer and unredacted
 		// bootstrap banner, the CLI output helpers (a command's own requested output) and the CLI entrypoint.
-		files: ['src/logging/diagnostics.ts', 'src/server/access/redaction.ts', 'src/cli/output.ts', 'bin/uiux.mjs'],
+		files: ['src/logging/diagnostics.ts', 'src/server/access/redaction.ts', 'src/cli/output.ts', 'bin/specdesk.mjs'],
 		rules: {
 			'no-console': 'off',
 			'no-restricted-syntax': 'off',

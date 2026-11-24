@@ -12,7 +12,7 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
  *   English and Chinese labels without overlapping or cutting off essential text.
  *
  * The sweeps run on the built Workbench against a private copy of the frozen fixture Workspace
- * (temporary workspace and UIUX_HOME). The Preview iframe holds product content, not chrome, and is
+ * (temporary workspace and SPECDESK_HOME). The Preview iframe holds product content, not chrome, and is
  * never swept.
  */
 
@@ -46,7 +46,7 @@ async function open(path: string, viewport: Viewport, locale: 'en-US' | 'zh-TW')
 	})
 	await context.addInitScript(([mode, chromeLocale]) => {
 		localStorage.setItem('nuxt-color-mode', mode)
-		localStorage.setItem('uiux.workbench.locale', chromeLocale)
+		localStorage.setItem('specdesk.workbench.locale', chromeLocale)
 	}, ['light', locale] as const)
 	await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 	const page = await context.newPage()

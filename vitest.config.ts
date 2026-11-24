@@ -5,6 +5,6 @@ export default defineConfig({
 		environment: 'node',
 		include: ['tests/**/*.test.ts'],
 		globalSetup: ['tests/support/global-setup.ts'],
-		setupFiles: ['tests/support/uiux-home-guard.ts'],
+		setupFiles: ['tests/support/specdesk-home-guard.ts'],
 	},
 })

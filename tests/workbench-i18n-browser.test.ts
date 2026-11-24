@@ -141,7 +141,7 @@ describe('Workbench in zh-TW', () => {
 		const findings: string[] = []
 		for (const step of STEPS) {
 			const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-			await context.addInitScript(() => { localStorage.setItem('uiux.workbench.locale', 'zh-TW') })
+			await context.addInitScript(() => { localStorage.setItem('specdesk.workbench.locale', 'zh-TW') })
 			if (!step.signedOut) await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 			const page = await context.newPage()
 			try {
@@ -176,7 +176,7 @@ describe('Workbench links and the chrome (Rule 01a116f0-934e)', () => {
 		// The chrome is zh-TW and dark, so a chrome value in a link would show.
 		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
 		await context.addInitScript(() => {
-			localStorage.setItem('uiux.workbench.locale', 'zh-TW')
+			localStorage.setItem('specdesk.workbench.locale', 'zh-TW')
 			localStorage.setItem('nuxt-color-mode', 'dark')
 		})
 		await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])

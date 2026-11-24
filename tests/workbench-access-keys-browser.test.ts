@@ -48,7 +48,7 @@ async function open(path: string, cookie: Cookie): Promise<{ context: BrowserCon
 	const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, colorScheme: 'light' })
 	await context.addInitScript(() => {
 		localStorage.setItem('nuxt-color-mode', 'light')
-		localStorage.setItem('uiux.workbench.locale', 'en-US')
+		localStorage.setItem('specdesk.workbench.locale', 'en-US')
 	})
 	await context.addCookies([{ ...cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 	const page = await context.newPage()

@@ -36,7 +36,7 @@ async function tree(root: string): Promise<Readonly<Record<string, string>>> {
 
 /** A running session over a current Workspace, then a manifest downgraded to 5. */
 async function downgradedWhileRunning() {
-	const root = await mkdtemp(join(tmpdir(), 'uiux-schema-downgrade-'))
+	const root = await mkdtemp(join(tmpdir(), 'specdesk-schema-downgrade-'))
 	roots.push(root)
 	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: { desktop: { dimensions: { width: 1280, height: 800 } } }, themes: { light: {} } })

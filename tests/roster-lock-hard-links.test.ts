@@ -30,11 +30,11 @@ afterEach(async () => {
 })
 
 async function rosterPaths() {
-	const base = await realpath(await mkdtemp(join(tmpdir(), 'uiux-roster-links-')))
+	const base = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-roster-links-')))
 	cleanup.push(base)
 	const workspace = join(base, 'ws')
-	await mkdir(join(workspace, '.uiux'), { recursive: true })
-	await writeFile(join(workspace, '.uiux', 'workspace.json'), '{}\n')
+	await mkdir(join(workspace, '.specdesk'), { recursive: true })
+	await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
 	const home = join(base, 'home')
 	await AccessStore.open({ workspaceRoot: workspace, home, create: true })
 	return accessStorePaths(home, workspace)

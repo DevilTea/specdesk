@@ -18,22 +18,22 @@ import { diagnostics } from '../../src/logging/diagnostics'
 export default defineNitroPlugin((nitroApp) => {
 	let pendingHold: Promise<AcquiredServerHold | undefined> | undefined
 	let acquiredHold: AcquiredServerHold | undefined
-	if (process.env.UIUX_WORKSPACE_ROOT) {
+	if (process.env.SPECDESK_WORKSPACE_ROOT) {
 		// The layout entry check runs before the runtime opens anything: no lock, hold or recovery yet.
-		const selection = checkWorkspaceSelection(resolve(process.env.UIUX_WORKSPACE_ROOT), PRODUCT_WORKSPACE_SCHEMA_POLICY)
+		const selection = checkWorkspaceSelection(resolve(process.env.SPECDESK_WORKSPACE_ROOT), PRODUCT_WORKSPACE_SCHEMA_POLICY)
 		if (!selection.ok) {
-			diagnostics.error(`uiux: ${selection.message}`)
+			diagnostics.error(`specdesk: ${selection.message}`)
 			process.exit(2)
 		}
 		// Git is required however the server was started (Clause 01a1ece9-97ec-736f-99a3-80b76efc800b): refused
 		// before the runtime opens anything, so before any lock, hold or listener.
-		const git = checkGitWorkTree(resolve(process.env.UIUX_WORKSPACE_ROOT))
+		const git = checkGitWorkTree(resolve(process.env.SPECDESK_WORKSPACE_ROOT))
 		if (!git.ok) {
-			diagnostics.error(`uiux: ${gitRequiredMessage(git.message)}`)
+			diagnostics.error(`specdesk: ${gitRequiredMessage(git.message)}`)
 			process.exit(2)
 		}
 		const runtime = getSelectedWorkspaceServerRuntime()
-		// A live server holds its selected Workspace so `uiux invite create` can name its port.
+		// A live server holds its selected Workspace so `specdesk invite create` can name its port.
 		if (!import.meta.prerender) {
 			// The graceful shutdown waits for open connections before the `close` hook runs, and an
 			// event stream never ends by itself: close the streams as soon as the signal arrives.
@@ -46,19 +46,19 @@ export default defineNitroPlugin((nitroApp) => {
 				.then(async (access) => {
 					const banner = await access.bootstrap([resolveInternalServerOrigin(), ...getServerNetwork().origins.map(origin => origin.origin)])
 					if (banner) writeUnredacted(banner)
-					if (access.store.paths) diagnostics.info(`uiux: access roster ${access.hint} for ${access.workspaceRoot} (${access.store.paths.file}).`)
+					if (access.store.paths) diagnostics.info(`specdesk: access roster ${access.hint} for ${access.workspaceRoot} (${access.store.paths.file}).`)
 				})
 				.catch((error: unknown) => {
-					diagnostics.error(`uiux: ${error instanceof AccessError ? error.message : `could not open the access store: ${error instanceof Error ? error.message : String(error)}`}`)
+					diagnostics.error(`specdesk: ${error instanceof AccessError ? error.message : `could not open the access store: ${error instanceof Error ? error.message : String(error)}`}`)
 					process.exit(2)
 				})
-			pendingHold = acquireServerHold(resolve(process.env.UIUX_WORKSPACE_ROOT), { origin: resolveInternalServerOrigin(), layout: runtime.persistence.layout })
+			pendingHold = acquireServerHold(resolve(process.env.SPECDESK_WORKSPACE_ROOT), { origin: resolveInternalServerOrigin(), layout: runtime.persistence.layout })
 				.then((hold) => {
 					acquiredHold = hold
 					return hold
 				})
 				.catch((error: unknown) => {
-					diagnostics.warn(`uiux: could not record the Workspace server hold: ${error instanceof Error ? error.message : String(error)}`)
+					diagnostics.warn(`specdesk: could not record the Workspace server hold: ${error instanceof Error ? error.message : String(error)}`)
 					return undefined
 				})
 			process.once('exit', () => acquiredHold?.releaseSync())

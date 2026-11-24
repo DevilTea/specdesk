@@ -17,14 +17,14 @@ import { AccessStore, accessStorePaths } from '../src/server/access/store'
 import { presetKeys } from './support/access'
 import { CURRENT_TEST_LAYOUT, writeCurrentWorkspace } from './support/workspace-layout'
 
-const CLI = join(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'uiux.mjs')
+const CLI = join(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'specdesk.mjs')
 const cleanup: string[] = []
 afterEach(async () => {
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
 async function setup() {
-	const base = await realpath(await mkdtemp(join(tmpdir(), 'uiux-access-cli-')))
+	const base = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-access-cli-')))
 	cleanup.push(base)
 	const home = join(base, 'home')
 	const workspace = join(base, 'design')
@@ -32,7 +32,7 @@ async function setup() {
 	async function runWithEnv(env: Readonly<Record<string, string>>, ...argv: string[]) {
 		const out: string[] = []
 		const err: string[] = []
-		const code = await runAccessCommand({ argv, env: { UIUX_HOME: home, ...env }, cwd: base, stdout: line => out.push(line), stderr: line => err.push(line) })
+		const code = await runAccessCommand({ argv, env: { SPECDESK_HOME: home, ...env }, cwd: base, stdout: line => out.push(line), stderr: line => err.push(line) })
 		return { code, out: out.join('\n'), err: err.join('\n') }
 	}
 	const run = (...argv: string[]) => runWithEnv({}, ...argv)
@@ -45,12 +45,12 @@ async function initWorkspace(base: string, name: string): Promise<string> {
 	return root
 }
 
-describe('uiux access commands', () => {
+describe('specdesk access commands', () => {
 	it('adds, lists, changes and removes members of one Workspace roster', async () => {
 		const { workspace, run } = await setup()
 		expect((await run('member', 'list', '--workspace', workspace)).out).toContain('No roster yet')
 		expect(await run('member', 'add', 'deviltea', '--preset', 'Owner', '--workspace', workspace)).toMatchObject({ code: 0 })
-		expect(await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('uiux token create') })
+		expect(await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('specdesk token create') })
 		const list = await run('member', 'list', '--workspace', workspace)
 		expect(list.out).toMatch(/Roster [a-z2-7]{4} for /u)
 		expect(list.out).toContain(workspace)
@@ -68,7 +68,7 @@ describe('uiux access commands', () => {
 		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
 		const created = await run('token', 'create', '--member', 'claude', '--label', 'laptop', '--workspace', workspace)
 		expect(created.code).toBe(0)
-		const token = created.out.match(/uiux_t_[a-z2-7]{4}_[a-z2-7]{10}_[a-z2-7]{52}/u)?.[0]
+		const token = created.out.match(/specdesk_t_[a-z2-7]{4}_[a-z2-7]{10}_[a-z2-7]{52}/u)?.[0]
 		expect(token).toBeDefined()
 		expect(created.out).toContain('never commit it')
 		const id = token!.split('_')[3]!
@@ -96,12 +96,12 @@ describe('uiux access commands', () => {
 		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
 		expect(await run('invite', 'create', '--member', 'claude', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('human members only') })
 		const invite = await run('invite', 'create', '--member', 'mei', '--origin', 'http://127.0.0.1:3700/x', '--workspace', workspace)
-		expect(invite.out).toMatch(/http:\/\/127\.0\.0\.1:3700\/login#uiux_i_[a-z2-7]{4}_/u)
+		expect(invite.out).toMatch(/http:\/\/127\.0\.0\.1:3700\/login#specdesk_i_[a-z2-7]{4}_/u)
 		expect((await run('session', 'list', '--workspace', workspace)).out).toContain('(no sessions)')
 		// Sign a browser in through the store, as POST /api/session/login does.
 		const { loginWithCredential } = await import('../src/server/access/roster')
 		const store = (await AccessStore.open({ workspaceRoot: workspace, home }))!
-		const credential = invite.out.match(/uiux_i_\S+/u)![0]
+		const credential = invite.out.match(/specdesk_i_\S+/u)![0]
 		await store.update((file) => {
 			const verified = verifyCredential(file, credential, Date.now())
 			if (!verified.ok) throw new Error('invite')
@@ -115,9 +115,9 @@ describe('uiux access commands', () => {
 	it('names the loopback origin on the server\'s port when invite create has no --origin', async () => {
 		const { workspace, run, runWithEnv } = await setup()
 		await run('member', 'add', 'mei', '--preset', 'Reviewer', '--workspace', workspace)
-		const link = (output: string) => output.match(/(\S+)\/login#uiux_i_/u)?.[1]
+		const link = (output: string) => output.match(/(\S+)\/login#specdesk_i_/u)?.[1]
 		expect(link((await run('invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:3000')
-		// The port uiux dev would use, as Nitro reads it.
+		// The port specdesk dev would use, as Nitro reads it.
 		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
 		expect(link((await runWithEnv({ PORT: '4555', NITRO_PORT: '4666' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4666')
 		// A server running for this Workspace records its loopback origin; that port wins.
@@ -127,18 +127,18 @@ describe('uiux access commands', () => {
 		}
 		finally { await hold.release() }
 		// An explicit --origin still wins.
-		expect(link((await run('invite', 'create', '--member', 'mei', '--origin', 'https://uiux.corp.example', '--workspace', workspace)).out)).toBe('https://uiux.corp.example')
+		expect(link((await run('invite', 'create', '--member', 'mei', '--origin', 'https://specdesk.corp.example', '--workspace', workspace)).out)).toBe('https://specdesk.corp.example')
 	})
 
 	it('copies a roster to a new Workspace path once, keeping tokens and dropping sessions', async () => {
 		const { base, workspace, home, run } = await setup()
 		await run('member', 'add', 'deviltea', '--preset', 'Owner', '--workspace', workspace)
 		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
-		const token = (await run('token', 'create', '--member', 'claude', '--workspace', workspace)).out.match(/uiux_t_\S+/u)![0]
+		const token = (await run('token', 'create', '--member', 'claude', '--workspace', workspace)).out.match(/specdesk_t_\S+/u)![0]
 		await run('invite', 'create', '--member', 'deviltea', '--workspace', workspace)
 		const worktree = join(base, 'worktree', 'design')
 		await writeCurrentWorkspace(worktree)
-		// The target already has a roster (for example one uiux dev bootstrapped): --replace is required.
+		// The target already has a roster (for example one specdesk dev bootstrapped): --replace is required.
 		await run('member', 'add', 'someone', '--preset', 'Owner', '--workspace', worktree)
 		expect(await run('access', 'copy', '--from', workspace, '--workspace', worktree)).toMatchObject({ code: 1, err: expect.stringContaining('--replace') })
 		const copied = await run('access', 'copy', '--from', workspace, '--workspace', worktree, '--replace')
@@ -164,7 +164,7 @@ describe('uiux access commands', () => {
 		expect(await run('access', 'copy', '--from', join(base, 'never-existed'), '--workspace', join(base, 'third'), '--replace')).toMatchObject({ code: 1, err: expect.stringContaining('No roster recorded') })
 	})
 
-	it('refuses a version 1 roster in uiux member list and as an access copy source, leaving it unchanged (Clause 01a14917-7898, Scenario 01a14917-8c6c)', async () => {
+	it('refuses a version 1 roster in specdesk member list and as an access copy source, leaving it unchanged (Clause 01a14917-7898, Scenario 01a14917-8c6c)', async () => {
 		const { base, workspace, home, run } = await setup()
 		await run('member', 'add', 'deviltea', '--preset', 'Owner', '--workspace', workspace)
 		const paths = accessStorePaths(home, workspace)
@@ -180,7 +180,7 @@ describe('uiux access commands', () => {
 		}
 		const legacyText = `${JSON.stringify(legacy, null, 2)}\n`
 		await writeFile(paths.file, legacyText)
-		const refusal = `The access store ${paths.file} is invalid: it is roster version 1, and this UIUX reads only roster version 2.`
+		const refusal = `The access store ${paths.file} is invalid: it is roster version 1, and this specdesk reads only roster version 2.`
 		expect(await run('member', 'list', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining(refusal) })
 		const target = await initWorkspace(base, 'moved')
 		expect(await run('access', 'copy', '--from', workspace, '--workspace', target)).toMatchObject({ code: 1, err: expect.stringContaining(refusal) })
@@ -209,7 +209,7 @@ describe('uiux access commands', () => {
 		const memberId = current.members[0]!.id
 		const at = new Date().toISOString()
 		for (const [name, refused, detail] of [
-			['a version 1 roster', { ...current, version: 1 }, 'it is roster version 1, and this UIUX reads only roster version 2'],
+			['a version 1 roster', { ...current, version: 1 }, 'it is roster version 1, and this specdesk reads only roster version 2'],
 			['a Token with lan', { ...current, tokens: [{ id: 'tok_abcdefghijkl', memberId, label: 'old', hash: `sha256:${'0'.repeat(64)}`, createdAt: at, expiresAt: null, lastUsedAt: null, revokedAt: null, lan: true }] }, 'carries `lan`'],
 		] as const) {
 			const text = `${JSON.stringify(refused, null, 2)}\n`
@@ -222,7 +222,7 @@ describe('uiux access commands', () => {
 		}
 	})
 
-	it('refuses to replace a roster written by a newer UIUX, and replaces a damaged one with a warning (owner ruling of 2026-10-11)', async () => {
+	it('refuses to replace a roster written by a newer specdesk, and replaces a damaged one with a warning (owner ruling of 2026-10-11)', async () => {
 		const { base, workspace, home, run } = await setup()
 		await run('member', 'add', 'deviltea', '--preset', 'Owner', '--workspace', workspace)
 		const target = await initWorkspace(base, 'moved')
@@ -230,30 +230,30 @@ describe('uiux access commands', () => {
 		const targetFile = accessStorePaths(home, target).file
 		const newer = JSON.stringify({ ...JSON.parse(await readFile(targetFile, 'utf8')), version: 3 })
 		await writeFile(targetFile, newer)
-		expect(await run('access', 'copy', '--from', workspace, '--workspace', target, '--replace')).toMatchObject({ code: 1, err: expect.stringContaining('written by a newer UIUX; this UIUX will not replace it. Run uiux access copy with that newer UIUX.') })
+		expect(await run('access', 'copy', '--from', workspace, '--workspace', target, '--replace')).toMatchObject({ code: 1, err: expect.stringContaining('written by a newer specdesk; this specdesk will not replace it. Run specdesk access copy with that newer specdesk.') })
 		expect(await readFile(targetFile, 'utf8')).toBe(newer)
 
 		await writeFile(targetFile, '{ damaged')
 		const repaired = await run('access', 'copy', '--from', workspace, '--workspace', target, '--replace')
-		expect(repaired).toMatchObject({ code: 0, err: expect.stringContaining(`uiux: warning: the roster being replaced is damaged (${targetFile} is not valid JSON); --replace repairs it without checking that a human member keeps members.manage.`) })
+		expect(repaired).toMatchObject({ code: 0, err: expect.stringContaining(`specdesk: warning: the roster being replaced is damaged (${targetFile} is not valid JSON); --replace repairs it without checking that a human member keeps members.manage.`) })
 		expect(JSON.parse(await readFile(targetFile, 'utf8')).members).toMatchObject([{ nickname: 'deviltea' }])
 	})
 
-	it('refuses an uninitialized Workspace, a missing --workspace and a UIUX_HOME inside the Workspace', async () => {
+	it('refuses an uninitialized Workspace, a missing --workspace and a SPECDESK_HOME inside the Workspace', async () => {
 		const { base, workspace, run } = await setup()
-		expect(await run('member', 'list', '--workspace', join(base, 'typo'))).toMatchObject({ code: 2, err: expect.stringContaining('not an initialized UIUX Workspace') })
+		expect(await run('member', 'list', '--workspace', join(base, 'typo'))).toMatchObject({ code: 2, err: expect.stringContaining('not an initialized specdesk Workspace') })
 		// Without --workspace nothing is discovered from a directory outside every Workspace.
-		expect(await run('member', 'list')).toMatchObject({ code: 2, err: expect.stringContaining('No UIUX Workspace found') })
+		expect(await run('member', 'list')).toMatchObject({ code: 2, err: expect.stringContaining('No specdesk Workspace found') })
 		expect(await run('member', 'frobnicate', '--workspace', workspace)).toMatchObject({ code: 2 })
 		const out: string[] = []
-		const inside = await runAccessCommand({ argv: ['member', 'add', 'x', '--preset', 'Owner', '--workspace', workspace], env: { UIUX_HOME: join(workspace, 'home') }, stdout: () => {}, stderr: line => out.push(line) })
+		const inside = await runAccessCommand({ argv: ['member', 'add', 'x', '--preset', 'Owner', '--workspace', workspace], env: { SPECDESK_HOME: join(workspace, 'home') }, stdout: () => {}, stderr: line => out.push(line) })
 		expect(inside).toBe(2)
 		expect(out.join('\n')).toContain('resolves inside the Workspace')
 	})
 
 	it('dispatches the access commands from the installed CLI and lists them in --help', async () => {
 		const { home, workspace } = await setup()
-		const result = spawnSync(process.execPath, [CLI, 'member', 'add', 'mei', '--preset', 'Viewer', '--workspace', workspace], { encoding: 'utf8', env: { ...process.env, UIUX_HOME: home } })
+		const result = spawnSync(process.execPath, [CLI, 'member', 'add', 'mei', '--preset', 'Viewer', '--workspace', workspace], { encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: home } })
 		expect(result.status).toBe(0)
 		expect(result.stdout).toContain('Added human member mei (Viewer, 2 keys)')
 		const help = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' }).stdout
@@ -265,7 +265,7 @@ describe('uiux access commands', () => {
 	}, 30_000)
 })
 
-describe('uiux member on permission keys and Access presets (issue #142)', () => {
+describe('specdesk member on permission keys and Access presets (issue #142)', () => {
 	async function storedMembers(home: string, workspace: string) {
 		const store = (await AccessStore.open({ workspaceRoot: workspace, home, create: false }))!
 		return store.data.members
@@ -329,7 +329,7 @@ describe('uiux member on permission keys and Access presets (issue #142)', () =>
 		expect(await run('member', 'add', 'x1', '--keys', 'views.write', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('`views.write` requires `workspace.read`') })
 		expect(await run('member', 'add', 'x2', '--kind', 'agent', '--keys', 'workspace.read,members.manage', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('is an Agent and cannot hold `members.manage`') })
 		// A key outside this version's catalog is refused on input (owner ruling 1 of 2026-10-11).
-		expect(await run('member', 'add', 'x3', '--keys', 'workspace.read,widgets.paint', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('`widgets.paint` is not a permission key of this UIUX version') })
+		expect(await run('member', 'add', 'x3', '--keys', 'workspace.read,widgets.paint', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('`widgets.paint` is not a permission key of this specdesk version') })
 		expect(await run('member', 'add', 'x4', '--keys', 'Views', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('is not a permission key name') })
 		expect((await storedMembers(home, workspace)).map(member => member.nickname)).toEqual(['root', 'bot', 'lin'])
 	})
@@ -345,11 +345,11 @@ describe('uiux member on permission keys and Access presets (issue #142)', () =>
 		expect(await run('member', 'set', 'mei', '--revoke', 'members.manage', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('last human holder of `members.manage`') })
 		expect(await run('member', 'set', 'claude', '--grant', 'reviews.resolve', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('humanOnly') })
 		expect(await run('member', 'set', 'claude', '--revoke', 'reviews.write', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('`reviews.submit` requires `reviews.write`') })
-		expect(await run('member', 'set', 'claude', '--grant', 'widgets.paint', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('`widgets.paint` is not a permission key of this UIUX version') })
+		expect(await run('member', 'set', 'claude', '--grant', 'widgets.paint', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('`widgets.paint` is not a permission key of this specdesk version') })
 		expect(await run('member', 'set', 'claude', '--grant', 'views.write', '--revoke', 'views.write', '--workspace', workspace)).toMatchObject({ code: 2, err: expect.stringContaining('--grant and --revoke both name views.write') })
 		// A preset, then an adjustment, in one write; a revoke of a key not held only warns.
 		const adjusted = await run('member', 'set', 'claude', '--preset', 'Reviewer', '--grant', 'locales.write', '--revoke', 'reviews.promote,flows.write', '--nickname', 'claude-l10n', '--workspace', workspace)
-		expect(adjusted).toMatchObject({ code: 0, err: 'uiux: warning: claude-l10n did not hold flows.write; nothing to revoke there.' })
+		expect(adjusted).toMatchObject({ code: 0, err: 'specdesk: warning: claude-l10n did not hold flows.write; nothing to revoke there.' })
 		expect((await storedMembers(home, workspace))[2]).toMatchObject({ nickname: 'claude-l10n', keys: ['workspace.read', 'product-kit.source.read', 'reviews.write', 'reviews.submit', 'locales.write'] })
 	})
 
@@ -375,7 +375,7 @@ describe('uiux member on permission keys and Access presets (issue #142)', () =>
 		const { home, workspace, run } = await setup()
 		await run('member', 'add', 'deviltea', '--preset', 'Owner', '--workspace', workspace)
 		await run('member', 'add', 'mei', '--preset', 'Viewer', '--workspace', workspace)
-		// A newer UIUX stored a key this version does not know (written by hand: this version refuses to give it).
+		// A newer specdesk stored a key this version does not know (written by hand: this version refuses to give it).
 		const rosterFile = accessStorePaths(home, workspace).file
 		const roster = JSON.parse(await readFile(rosterFile, 'utf8')) as { members: { nickname: string; keys: string[] }[] }
 		roster.members.find(member => member.nickname === 'mei')!.keys.push('future.capability')
@@ -416,7 +416,7 @@ describe('uiux member on permission keys and Access presets (issue #142)', () =>
 		const added = await run('member', 'add', 'mei', '--preset', 'Old editor', '--workspace', workspace)
 		expect(added.code).toBe(0)
 		// The preset applies its known keys; the removed ones are named as not applied and grant nothing.
-		expect(added.out + added.err).toContain(`The Old editor preset holds ${removed.join(', ')}, unknown to this UIUX version; they were not applied.`)
+		expect(added.out + added.err).toContain(`The Old editor preset holds ${removed.join(', ')}, unknown to this specdesk version; they were not applied.`)
 		expect((await storedMembers(home, workspace))[0]!.keys).toEqual(['workspace.read', 'reviews.write'])
 		// A member made from it is labeled Custom, since no preset equals its keys.
 		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+0\s+0\s+2$/mu)
@@ -427,12 +427,12 @@ describe('uiux member on permission keys and Access presets (issue #142)', () =>
 		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
 		const revoked = await run('member', 'set', 'claude', '--preset', 'Owner', '--revoke', 'members.manage,handoff.export', '--workspace', workspace)
 		expect(revoked.code).toBe(0)
-		expect(revoked.err).toBe('uiux: warning: members.manage is a humanOnly key, not granted to an Agent such as claude; nothing to revoke there.')
+		expect(revoked.err).toBe('specdesk: warning: members.manage is a humanOnly key, not granted to an Agent such as claude; nothing to revoke there.')
 		expect(revoked.out).not.toContain('did not hold')
 		const notHeld = await run('member', 'set', 'claude', '--revoke', 'handoff.export,reviews.resolve', '--workspace', workspace)
 		expect(notHeld.err).toBe([
-			'uiux: warning: claude did not hold handoff.export; nothing to revoke there.',
-			'uiux: warning: reviews.resolve is a humanOnly key, not granted to an Agent such as claude; nothing to revoke there.',
+			'specdesk: warning: claude did not hold handoff.export; nothing to revoke there.',
+			'specdesk: warning: reviews.resolve is a humanOnly key, not granted to an Agent such as claude; nothing to revoke there.',
 		].join('\n'))
 	})
 
@@ -440,8 +440,8 @@ describe('uiux member on permission keys and Access presets (issue #142)', () =>
 		const { home, workspace, run } = await setup()
 		const store = (await AccessStore.open({ workspaceRoot: workspace, home, create: true }))!
 		const banner = await new AccessService({ store, leases: createLeaseManager() }).bootstrap(['http://127.0.0.1:3000'])
-		const command = banner!.find(line => line.includes('uiux member add claude'))!.trim()
-		expect(command).toBe(`uiux member add claude --workspace ${workspace} --kind agent --preset Editor`)
+		const command = banner!.find(line => line.includes('specdesk member add claude'))!.trim()
+		expect(command).toBe(`specdesk member add claude --workspace ${workspace} --kind agent --preset Editor`)
 		expect(await run(...command.split(' ').slice(1))).toMatchObject({ code: 0, out: expect.stringContaining('Added agent member claude (Editor,') })
 		// A Workspace without presets gets --keys instead, which works too.
 		const fallback = agentAccessOption([])

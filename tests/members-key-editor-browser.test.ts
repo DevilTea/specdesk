@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright'
 import { PERMISSION_KEYS } from '../src/application/access/keys'
 import type { MemberKind } from '../src/application/access/principal'
-import { accessStorePaths, resolveUiuxHome, workspaceRealRoot } from '../src/server/access/store'
+import { accessStorePaths, resolveSpecdeskHome, workspaceRealRoot } from '../src/server/access/store'
 import { orderedKeys } from '../app/utils/member-keys'
 import { runAccessCommand } from '../src/cli/access'
 import { presetKeys, provisionToken } from './support/access'
@@ -52,9 +52,9 @@ async function member(kind: MemberKind, keys: readonly string[], prefix = 'p5'):
 	return nickname
 }
 
-/** Rewrites a member's stored keys in the roster file, as a person or a newer UIUX might. */
+/** Rewrites a member's stored keys in the roster file, as a person or a newer specdesk might. */
 async function writeStoredKeys(nickname: string, keys: readonly string[]): Promise<void> {
-	const { file } = accessStorePaths(resolveUiuxHome(), workspaceRealRoot(server.workspaceRoot))
+	const { file } = accessStorePaths(resolveSpecdeskHome(), workspaceRealRoot(server.workspaceRoot))
 	const roster = JSON.parse(await readFile(file, 'utf8')) as { members: { nickname: string; keys: string[] }[] }
 	for (const item of roster.members) if (item.nickname === nickname) item.keys = [...keys]
 	await writeFile(file, `${JSON.stringify(roster, null, 2)}\n`)
@@ -70,7 +70,7 @@ async function openMembers(locale: 'en-US' | 'zh-TW' = 'en-US'): Promise<{ conte
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
 	await context.addInitScript((value) => {
 		localStorage.setItem('nuxt-color-mode', 'light')
-		localStorage.setItem('uiux.workbench.locale', value)
+		localStorage.setItem('specdesk.workbench.locale', value)
 	}, locale)
 	await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 	const page = await context.newPage()
@@ -248,9 +248,9 @@ describe('Edit access', () => {
 		try {
 			const editor = await editAccess(page, nickname)
 			expect(await checkedKeys(editor)).toEqual([...EDITOR, 'members.manage'])
-			// Meanwhile `uiux member set` takes members.manage away.
+			// Meanwhile `specdesk member set` takes members.manage away.
 			const err: string[] = []
-			const code = await runAccessCommand({ argv: ['member', 'set', nickname, '--revoke', 'members.manage', '--workspace', server.workspaceRoot], env: { UIUX_HOME: resolveUiuxHome() }, stdout: () => {}, stderr: line => err.push(line) })
+			const code = await runAccessCommand({ argv: ['member', 'set', nickname, '--revoke', 'members.manage', '--workspace', server.workspaceRoot], env: { SPECDESK_HOME: resolveSpecdeskHome() }, stdout: () => {}, stderr: line => err.push(line) })
 			expect(code, err.join('\n')).toBe(0)
 			// The page, still showing members.manage checked, unchecks an unrelated key and saves.
 			await checkbox(editor, 'handoff.export').click()
@@ -317,7 +317,7 @@ describe('refusals shown in place', () => {
 	it('explains access.admin_origin_rejected in zh-TW', async () => {
 		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
 		try {
-			await context.addInitScript(() => localStorage.setItem('uiux.workbench.locale', 'zh-TW'))
+			await context.addInitScript(() => localStorage.setItem('specdesk.workbench.locale', 'zh-TW'))
 			await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 			const page = await context.newPage()
 			// The packaged server serves loopback only, so the refusal of a plain-HTTP network origin is simulated.

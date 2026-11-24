@@ -20,7 +20,7 @@ import { currentManifest, writeManifest } from './support/workspace-layout'
  */
 
 const PRESETS = V5_LAYOUT.accessPresetsPath
-const CLI = resolve(process.cwd(), 'bin/uiux.mjs')
+const CLI = resolve(process.cwd(), 'bin/specdesk.mjs')
 const SERVER = resolve(process.cwd(), '.output/server/index.mjs')
 const POLICY = PRODUCT_WORKSPACE_SCHEMA_POLICY
 
@@ -29,7 +29,7 @@ afterEach(async () => {
 	await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
-async function makeRoot(prefix = 'uiux-selection-'): Promise<string> {
+async function makeRoot(prefix = 'specdesk-selection-'): Promise<string> {
 	const root = await realpath(await mkdtemp(join(tmpdir(), prefix)))
 	roots.push(root)
 	return root
@@ -59,20 +59,20 @@ function presets(count?: number) {
 	return { ...file, presets: file.presets.slice(0, count) }
 }
 
-/** A current-schema root at `<parent>/.uiux/`; `schemaVersion` rewrites its manifest's version. */
+/** A current-schema root at `<parent>/.specdesk/`; `schemaVersion` rewrites its manifest's version. */
 async function workspace(schemaVersion = CURRENT_WORKSPACE_SCHEMA_VERSION): Promise<Readonly<{ parent: string; root: string }>> {
 	const parent = await makeRoot()
-	const root = join(parent, '.uiux')
+	const root = join(parent, '.specdesk')
 	await writeManifest(root, canonicalJsonBytes({ ...currentManifest(), schemaVersion }), V5_LAYOUT)
 	await writeFile(join(root, PRESETS), canonicalJsonBytes(presets()))
 	return { parent, root }
 }
 
-/** A Workspace an old build wrote: `<X>/.uiux/workspace.json` at schemaVersion 4. */
+/** A Workspace an old build wrote: `<X>/.specdesk/workspace.json` at schemaVersion 4. */
 async function oldBuildWorkspace(): Promise<string> {
 	const x = await makeRoot()
-	await mkdir(join(x, '.uiux'))
-	await writeFile(join(x, '.uiux', 'workspace.json'), canonicalJsonBytes({ schemaVersion: 4, i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }))
+	await mkdir(join(x, '.specdesk'))
+	await writeFile(join(x, '.specdesk', 'workspace.json'), canonicalJsonBytes({ schemaVersion: 4, i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }))
 	return x
 }
 
@@ -91,7 +91,7 @@ function expectSchemaRefusal(message: string, version: number): void {
 	expect(message).toContain('workspace.schema_unsupported')
 	expect(message).toContain(`schemaVersion ${version} `)
 	expect(message).toContain(`schemaVersion ${CURRENT_WORKSPACE_SCHEMA_VERSION}`)
-	expect(message).toContain('uiux init')
+	expect(message).toContain('specdesk init')
 	expect(message).not.toContain('migrat')
 }
 
@@ -101,7 +101,7 @@ describe('checkWorkspaceSelection', () => {
 		expect(checkWorkspaceSelection(await makeRoot(), POLICY)).toEqual({ ok: true, layout: V5_LAYOUT })
 	})
 
-	it('refuses a manifest at any other schemaVersion, older or newer, naming it, the current one and uiux init', async () => {
+	it('refuses a manifest at any other schemaVersion, older or newer, naming it, the current one and specdesk init', async () => {
 		for (const version of [1, 2, 3, 4, 5, 6, CURRENT_WORKSPACE_SCHEMA_VERSION + 1]) {
 			const { root } = await workspace(version)
 			const refused = checkWorkspaceSelection(root, POLICY)
@@ -126,11 +126,11 @@ describe('checkWorkspaceSelection', () => {
 	it('refuses each other selection with a reason a caller can act on', async () => {
 		const foreign = await makeRoot()
 		await writeFile(join(foreign, 'workspace.json'), '{"version":2,"projects":{}}\n')
-		expect(checkWorkspaceSelection(foreign, POLICY)).toEqual({ ok: false, reason: 'foreign_manifest', message: expect.stringContaining('is not a UIUX Workspace manifest') })
+		expect(checkWorkspaceSelection(foreign, POLICY)).toEqual({ ok: false, reason: 'foreign_manifest', message: expect.stringContaining('is not a specdesk Workspace manifest') })
 
 		const { parent } = await workspace()
-		expect(checkWorkspaceSelection(parent, POLICY)).toEqual({ ok: false, reason: 'relocated_parent', message: expect.stringContaining(`its Workspace root is ${join(parent, '.uiux')}`) })
-		// The `.uiux/` child decides when another tool's workspace.json sits beside it.
+		expect(checkWorkspaceSelection(parent, POLICY)).toEqual({ ok: false, reason: 'relocated_parent', message: expect.stringContaining(`its Workspace root is ${join(parent, '.specdesk')}`) })
+		// The `.specdesk/` child decides when another tool's workspace.json sits beside it.
 		await writeFile(join(parent, 'workspace.json'), '{"version":2,"projects":{}}\n')
 		expect(checkWorkspaceSelection(parent, POLICY)).toMatchObject({ ok: false, reason: 'relocated_parent' })
 
@@ -184,10 +184,10 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 		const foreign = await makeRoot()
 		await writeFile(join(foreign, 'workspace.json'), '{"version":2,"projects":{}}\n')
 		return [
-			{ name: 'a Workspace at schemaVersion 5', selected: join(older, '.uiux'), scope: older, version: 5 },
+			{ name: 'a Workspace at schemaVersion 5', selected: join(older, '.specdesk'), scope: older, version: 5 },
 			{ name: 'the directory above a Workspace at schemaVersion 5', selected: older, scope: older, version: 5 },
 			{ name: 'an old build\'s Workspace (schemaVersion 4)', selected: x, scope: x, version: 4 },
-			{ name: 'an old build\'s .uiux/ (schemaVersion 4)', selected: join(x, '.uiux'), scope: x, version: 4 },
+			{ name: 'an old build\'s .specdesk/ (schemaVersion 4)', selected: join(x, '.specdesk'), scope: x, version: 4 },
 			{ name: 'a foreign workspace.json', selected: foreign, scope: foreign },
 		]
 	}
@@ -197,10 +197,10 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 		for (const { name, selected, scope, version } of await refusedSelections()) {
 			const before = await tree(scope)
 			const currentBefore = await tree(current)
-			const home = join(await makeRoot('uiux-selection-home-'), 'home')
+			const home = join(await makeRoot('specdesk-selection-home-'), 'home')
 			const run = async (argv: readonly string[]) => {
 				const errors: string[] = []
-				const status = await runAccessCommand({ argv, env: { UIUX_HOME: home }, stdout: () => undefined, stderr: line => errors.push(line) })
+				const status = await runAccessCommand({ argv, env: { SPECDESK_HOME: home }, stdout: () => undefined, stderr: line => errors.push(line) })
 				const text = errors.join('\n')
 				expect(text, `${name}: ${argv.join(' ')}`).not.toMatch(/at .*\(/)
 				if (version !== undefined) expectSchemaRefusal(text, version)
@@ -209,7 +209,7 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 			for (const command of [['member', 'list'], ['token', 'list'], ['session', 'list'], ['invite', 'create', '--member', 'someone']])
 				expect(await run([...command, '--workspace', selected]), `${name}: ${command.join(' ')}`).toBe(2)
 			expect(await run(['access', 'copy', '--from', current, '--workspace', selected]), name).toBe(2)
-			// A copy from a Workspace this UIUX cannot read is refused too, naming its version, whether --from
+			// A copy from a Workspace this specdesk cannot read is refused too, naming its version, whether --from
 			// names the root or the directory above it, such as an old build's Workspace (issue #232); the
 			// target is current.
 			if (version !== undefined) expect(await run(['access', 'copy', '--from', selected, '--workspace', current]), name).toBe(2)
@@ -219,17 +219,17 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 		}
 	})
 
-	it('uiux dev, with --workspace and by discovery from inside the old directory', async () => {
+	it('specdesk dev, with --workspace and by discovery from inside the old directory', async () => {
 		const x = await oldBuildWorkspace()
 		const { parent: older } = await workspace(5)
 		for (const [args, cwd, scope, version] of [
 			[['--workspace', x], process.cwd(), x, 4],
 			[[], x, x, 4],
-			[['--workspace', join(older, '.uiux')], process.cwd(), older, 5],
+			[['--workspace', join(older, '.specdesk')], process.cwd(), older, 5],
 		] as const) {
 			const before = await tree(scope)
-			const home = join(await makeRoot('uiux-selection-home-'), 'home')
-			const result = spawnSync(process.execPath, [CLI, 'dev', ...args], { cwd, encoding: 'utf8', env: { ...process.env, UIUX_HOME: home } })
+			const home = join(await makeRoot('specdesk-selection-home-'), 'home')
+			const result = spawnSync(process.execPath, [CLI, 'dev', ...args], { cwd, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: home } })
 			expect(result.status, result.stderr).toBe(2)
 			expectSchemaRefusal(result.stderr, version)
 			expect(await tree(scope)).toEqual(before)
@@ -240,10 +240,10 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 	it('the packaged server', async () => {
 		const { parent: older } = await workspace(5)
 		const before = await tree(older)
-		const home = join(await makeRoot('uiux-selection-home-'), 'home')
+		const home = join(await makeRoot('specdesk-selection-home-'), 'home')
 		const server = spawn(process.execPath, [SERVER], {
 			stdio: ['ignore', 'pipe', 'pipe'],
-			env: { ...process.env, HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', PORT: '0', NITRO_PORT: '0', UIUX_WORKSPACE_ROOT: join(older, '.uiux'), UIUX_PACKAGE_ROOT: process.cwd(), UIUX_HOME: home },
+			env: { ...process.env, HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', PORT: '0', NITRO_PORT: '0', SPECDESK_WORKSPACE_ROOT: join(older, '.specdesk'), SPECDESK_PACKAGE_ROOT: process.cwd(), SPECDESK_HOME: home },
 		})
 		let output = ''
 		server.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })

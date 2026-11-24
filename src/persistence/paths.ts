@@ -4,11 +4,11 @@ import { ACCESS_PRESETS_FILENAME, ACCESS_PRESETS_RESOURCE_KEY, ACCESS_PRESETS_RE
 import { PersistenceError } from './errors'
 
 /**
- * `.uiux` is the directory a Workspace root usually lives in. View、Flow、Review、Locale、Asset
+ * `.specdesk` is the directory a Workspace root usually lives in. View、Flow、Review、Locale、Asset
  * 的資料目錄已經隨後續階段的程式碼移出版控（D188）。
  */
 export const WORKSPACE_DATA_DIRECTORY = Object.freeze({
-	workspaceMeta: '.uiux',
+	workspaceMeta: '.specdesk',
 } as const)
 
 /** The identity of one canonical resource: its kind and key. */
@@ -63,7 +63,7 @@ const ACCESS_PRESETS_RESOURCE: VersionedResourceIdentity = Object.freeze({ kind:
 /**
  * The Workspace layout, the only one (Clauses 01a1144e-531c-…, 01a1144e-5508-…, 01a1144e-551f-…,
  * 01a11a5e-1e0e-… and 01a11c09-a855-…); its name records the `schemaVersion` that introduced it.
- * The Workspace root, usually a `.uiux/` directory, holds the manifest `workspace.json`, the Access
+ * The Workspace root, usually a `.specdesk/` directory, holds the manifest `workspace.json`, the Access
  * presets file `access-presets.json` and the runtime files, all directly under the root.
  *
  * Product Kit 檔案、資料目錄、`artifacts/` 和 `kit/` 隨後續階段的程式碼移出版控（D188），版面裡不再有它們；

@@ -30,7 +30,7 @@ function requestPath(input: RequestInfo | URL): string {
 }
 
 export default defineNuxtPlugin({
-	name: 'uiux:access',
+	name: 'specdesk:access',
 	setup() {
 		const router = useRouter()
 		const connectivity = useConnectivity()
@@ -71,7 +71,7 @@ export default defineNuxtPlugin({
 				connectivity.markReachable()
 				// Any `/api/*` response, an error included, names the server instance: a restart shows up
 				// in polling fallback and before the first `hello` too (Clause 01a175ec-c8cb-7cf3-bc94-1168ed11e3a9).
-				observeServerInstance(response.headers.get('x-uiux-server-instance'))
+				observeServerInstance(response.headers.get('x-specdesk-server-instance'))
 				if (response.status === 401) sessionEnded(path)
 				// A refusal may mean the member's keys changed since the session was read: re-read it,
 				// so the Workbench stops offering what the server now refuses (Rule 01a116f0-963f).

@@ -26,7 +26,7 @@ afterEach(async () => {
 })
 
 async function fixture() {
-	const root = await mkdtemp(join(tmpdir(), 'uiux-live-events-unit-'))
+	const root = await mkdtemp(join(tmpdir(), 'specdesk-live-events-unit-'))
 	cleanups.push(() => rm(root, { recursive: true, force: true }))
 	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
@@ -95,7 +95,7 @@ describe('the stream hub (Clause 01a114ec-e839-7b11-957c-41c88b692e12)', () => {
 		})
 		const app = createApp()
 		app.use(defineEventHandler((event) => {
-			event.context.uiuxPrincipal = principal
+			event.context.specdeskPrincipal = principal
 			return hub.serve(event)
 		}))
 		const server: Server = createServer(toNodeListener(app))

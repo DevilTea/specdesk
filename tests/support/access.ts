@@ -8,7 +8,7 @@ import { createLeaseManager, type LeaseManager } from '../../src/application/acc
 import type { MemberKind, MemberPrincipal } from '../../src/application/access/principal'
 import { createScopedWorkspaceSession, type AccessTransport, type ScopedWorkspaceSession } from '../../src/application/access/scoped-session'
 import type { WorkspaceApplicationSession } from '../../src/application/services/workspace-session'
-import { createUiuxMcpHttpHandler, principalAuthInfo } from '../../src/mcp/server'
+import { createSpecdeskMcpHttpHandler, principalAuthInfo } from '../../src/mcp/server'
 import { addMember, createToken, findMemberByNickname } from '../../src/server/access/roster'
 import { AccessStore } from '../../src/server/access/store'
 
@@ -61,9 +61,9 @@ export async function connectMcp(
 	principal: MemberPrincipal = AGENT_EDITOR,
 	options: Readonly<{ leases?: LeaseManager }> = {},
 ) {
-	const handler = createUiuxMcpHttpHandler(app, { leases: options.leases ?? createLeaseManager() })
-	const client = new Client({ name: 'uiux-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
-	const transport = new StreamableHTTPClientTransport(new URL('http://uiux.test/mcp'), {
+	const handler = createSpecdeskMcpHttpHandler(app, { leases: options.leases ?? createLeaseManager() })
+	const client = new Client({ name: 'specdesk-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+	const transport = new StreamableHTTPClientTransport(new URL('http://specdesk.test/mcp'), {
 		fetch: async (input, init) => handler.fetch(new Request(input, init), { authInfo: principalAuthInfo(principal) }),
 	})
 	await client.connect(transport)
@@ -79,7 +79,7 @@ export async function connectMcp(
 
 /**
  * Provisions a member and a bearer token in a Workspace's host-local roster under the test
- * `UIUX_HOME`, before (or while) a server for that Workspace runs. `keys` gives the member exactly
+ * `SPECDESK_HOME`, before (or while) a server for that Workspace runs. `keys` gives the member exactly
  * that key set; otherwise it gets the keys of the built-in preset `preset` (`presetKeys`).
  */
 export async function provisionToken(

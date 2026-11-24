@@ -33,7 +33,7 @@ export const LEASE_RECIPE = 'Edit leases: acquire_lock takes (or renews) a 5-min
  * 12). The keys are the ones that take effect on this credential (`effectiveKeys`), so a bearer
  * Token never lists a `humanOnly` key.
  */
-export function uiuxMcpInstructions(principal: Principal): string {
+export function specdeskMcpInstructions(principal: Principal): string {
 	const keys = effectiveKeys(principal)
 	const identity = principal.type === 'member'
 		? `Authenticated as ${principal.nickname} (${principal.kind}, ${memberLabelName(principal.label)}). Your effective permission keys: ${keys.length > 0 ? keys.join(', ') : 'none'}.`
@@ -41,18 +41,18 @@ export function uiuxMcpInstructions(principal: Principal): string {
 	return `${identity} Tools your permission keys do not allow refuse with auth.scope_denied naming the missing keys (requiredKeys). ${LEASE_RECIPE}`
 }
 
-export function createUiuxMcpServer(app: ScopedWorkspaceSession): McpServer {
-	const server = mapPersistenceBusy(new McpServer({ name: '@deviltea/uiux', version: packageJson.version }, { instructions: uiuxMcpInstructions(app.principal) }))
+export function createSpecdeskMcpServer(app: ScopedWorkspaceSession): McpServer {
+	const server = mapPersistenceBusy(new McpServer({ name: 'specdesk', version: packageJson.version }, { instructions: specdeskMcpInstructions(app.principal) }))
 	server.registerResource(
 		'workspace',
 		pointResourceUri({ kind: 'workspace', key: 'workspace' }),
-		{ title: 'Selected UIUX Workspace', mimeType: 'application/json' },
+		{ title: 'Selected specdesk Workspace', mimeType: 'application/json' },
 		async uri => resourceResult(app, uri),
 	)
 	server.registerTool(
 		'acquire_lock',
 		{
-			title: 'Acquire UIUX edit leases',
+			title: 'Acquire specdesk edit leases',
 			description: `Take (or renew) 5-minute edit leases on 1-${MAX_ACQUIRE_RESOURCES} resources, all or nothing. Lockable kinds: view, flow, locale, asset, workspace (key "workspace"), product-kit (key "product-kit"). Returns { status: "acquired", leases } or { status: "locked", locks } naming each conflicting holder and expiry. ${LEASE_RECIPE}`,
 			inputSchema: acquireLockSchema,
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -70,7 +70,7 @@ export function createUiuxMcpServer(app: ScopedWorkspaceSession): McpServer {
 	server.registerTool(
 		'release_lock',
 		{
-			title: 'Release UIUX edit leases',
+			title: 'Release specdesk edit leases',
 			description: 'Release your edit leases on the listed resources, or all of them when resources is omitted. Idempotent: releasing what you do not hold is a no-op. Returns the released list.',
 			inputSchema: releaseLockSchema,
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -125,7 +125,7 @@ function mapPersistenceBusy(server: McpServer): McpServer {
 }
 
 /** The `authInfo.extra` key carrying the verified principal from the route into the per-request factory. */
-export const PRINCIPAL_AUTH_INFO_KEY = 'uiuxPrincipal'
+export const PRINCIPAL_AUTH_INFO_KEY = 'specdeskPrincipal'
 
 export function principalFromAuthInfo(authInfo: AuthInfo | undefined): Principal | undefined {
 	const candidate = authInfo?.extra?.[PRINCIPAL_AUTH_INFO_KEY] as Principal | undefined
@@ -147,21 +147,21 @@ export function principalAuthInfo(principal: Principal): AuthInfo {
  * principal through `fetch(request, { authInfo })`; a request without one is answered 401 here
  * too, so no code path can reach a tool unauthenticated.
  */
-export function createUiuxMcpHttpHandler(app: WorkspaceApplicationSession, options: Readonly<{ leases: LeaseManager }>): McpHttpHandler {
+export function createSpecdeskMcpHttpHandler(app: WorkspaceApplicationSession, options: Readonly<{ leases: LeaseManager }>): McpHttpHandler {
 	const inner = createMcpHandler((ctx) => {
 		const principal = principalFromAuthInfo(ctx.authInfo)
 		if (!principal || principal.type !== 'member') throw new Error('MCP request reached the server factory without an authenticated member.')
-		return createUiuxMcpServer(createScopedWorkspaceSession(app, principal, { transport: 'mcp', leases: options.leases }))
+		return createSpecdeskMcpServer(createScopedWorkspaceSession(app, principal, { transport: 'mcp', leases: options.leases }))
 	})
 	return {
 		...inner,
 		fetch: async (request, requestOptions) => {
 			const principal = principalFromAuthInfo(requestOptions?.authInfo)
 			if (!principal || principal.type !== 'member') {
-				const message = 'MCP requires a member bearer token. Create a token with `uiux token create --workspace <dir> --member <agent>` and send it as `Authorization: Bearer <token>`.'
+				const message = 'MCP requires a member bearer token. Create a token with `specdesk token create --workspace <dir> --member <agent>` and send it as `Authorization: Bearer <token>`.'
 				return new Response(JSON.stringify({ status: 'rejected', code: 'auth.required', message, diagnostics: [{ code: 'auth.required', path: '/headers/authorization', message }] }), {
 					status: 401,
-					headers: { 'content-type': 'application/json', 'www-authenticate': 'Bearer realm="uiux"', 'cache-control': 'no-store' },
+					headers: { 'content-type': 'application/json', 'www-authenticate': 'Bearer realm="specdesk"', 'cache-control': 'no-store' },
 				})
 			}
 			return inner.fetch(request, requestOptions)
@@ -171,9 +171,9 @@ export function createUiuxMcpHttpHandler(app: WorkspaceApplicationSession, optio
 
 async function resourceResult(app: ScopedWorkspaceSession, uri: URL): Promise<ReadResourceResult> {
 	const address = parsePointResourceUri(uri)
-	if (!address) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unsupported UIUX resource URI: ${uri.href}`)
+	if (!address) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unsupported specdesk resource URI: ${uri.href}`)
 	const read = await app.readPointResource(address.kind, address.key)
-	if (!read) throw new ResourceNotFoundError(uri.href, `UIUX resource not found: ${uri.href}`)
+	if (!read) throw new ResourceNotFoundError(uri.href, `specdesk resource not found: ${uri.href}`)
 	return {
 		contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(read) }],
 	}

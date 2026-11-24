@@ -70,7 +70,7 @@ function pauseFirstRemover(pauseAt: Stage) {
 }
 
 async function persistenceRoot(): Promise<string> {
-	const root = await temporaryDirectory('uiux-stale-lock-')
+	const root = await temporaryDirectory('specdesk-stale-lock-')
 	await writeCurrentWorkspace(root)
 	return root
 }
@@ -171,10 +171,10 @@ describe('persistence lock: stale-lock removal race (issue #325)', () => {
 
 describe('roster lock: stale-lock removal race (issue #325)', () => {
 	async function rosterLock() {
-		const base = await temporaryDirectory('uiux-stale-roster-')
+		const base = await temporaryDirectory('specdesk-stale-roster-')
 		const workspace = join(base, 'ws')
-		await mkdir(join(workspace, '.uiux'), { recursive: true })
-		await writeFile(join(workspace, '.uiux', 'workspace.json'), '{}\n')
+		await mkdir(join(workspace, '.specdesk'), { recursive: true })
+		await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
 		const home = join(base, 'home')
 		await AccessStore.open({ workspaceRoot: workspace, home, create: true })
 		const paths = accessStorePaths(home, workspace)
@@ -227,10 +227,10 @@ describe('roster lock: stale-lock removal race (issue #325)', () => {
 
 describe('roster lock publication (issue #325 review)', () => {
 	async function rosterDirectory() {
-		const base = await temporaryDirectory('uiux-roster-publish-')
+		const base = await temporaryDirectory('specdesk-roster-publish-')
 		const workspace = join(base, 'ws')
-		await mkdir(join(workspace, '.uiux'), { recursive: true })
-		await writeFile(join(workspace, '.uiux', 'workspace.json'), '{}\n')
+		await mkdir(join(workspace, '.specdesk'), { recursive: true })
+		await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
 		const home = join(base, 'home')
 		await AccessStore.open({ workspaceRoot: workspace, home, create: true })
 		return accessStorePaths(home, workspace)

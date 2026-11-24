@@ -6,7 +6,7 @@ import type { AuthoringAccess } from '../../composables/useAuthoringAccess'
 
 /**
  * Why a Workspace authoring page is read-only. Tablet and mobile get "Edit on desktop";
- * a Workspace this UIUX cannot write names the reason, and a member without the page's write key
+ * a Workspace this specdesk cannot write names the reason, and a member without the page's write key
  * names that key (Discussion #140, decision 12). A held edit lock already has its Lock badge, so
  * it shows nothing here.
  */

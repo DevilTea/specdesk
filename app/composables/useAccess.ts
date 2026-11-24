@@ -45,7 +45,7 @@ export const LOCK_POLL_MS = 5000
  * the browser would log as a failed resource load. Cookie-only clients still probe from the route
  * middleware, so a session established elsewhere is found there.
  */
-const SESSION_HINT_KEY = 'uiux.workbench.signedIn'
+const SESSION_HINT_KEY = 'specdesk.workbench.signedIn'
 
 function writeSessionHint(present: boolean): void {
 	try {

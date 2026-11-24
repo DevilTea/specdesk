@@ -1,4 +1,4 @@
-export function useUiuxClient() {
+export function useSpecdeskClient() {
 	async function readResource<T>(kind: string, key: string): Promise<T | undefined> {
 		try {
 			// The Access presets file has its own route, read over HTTP only.

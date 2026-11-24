@@ -77,7 +77,7 @@ async function open(options: Readonly<{ cookie?: { name: string; value: string }
 	const context = await browser.newContext({ viewport: { width: options.width ?? 1440, height: 900 }, colorScheme: 'light' })
 	await context.addInitScript((value) => {
 		localStorage.setItem('nuxt-color-mode', 'light')
-		localStorage.setItem('uiux.workbench.locale', value)
+		localStorage.setItem('specdesk.workbench.locale', value)
 	}, options.locale ?? 'en-US')
 	await context.addCookies([{ ...(options.cookie ?? server.cookie), url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 	const page = await context.newPage()
@@ -107,7 +107,7 @@ describe('the list', () => {
 	it('lists the presets in file order with key counts, members on this host and unknown keys flagged', async () => {
 		const qaKeys = [...VIEWER, 'reviews.write'] as PermissionKey[]
 		await setPresets([...BUILT_IN, { id: 'qa', name: 'QA · 測試', keys: qaKeys }])
-		// A key a newer UIUX wrote, which this version does not know; a write over HTTP cannot add one.
+		// A key a newer specdesk wrote, which this version does not know; a write over HTTP cannot add one.
 		const file = join(server.workspaceRoot, ACCESS_PRESETS_FILENAME)
 		const current = (await readPresets()).resource!
 		await writeFile(file, `${JSON.stringify({ presets: [...current.presets, { id: 'future', name: 'Future', keys: [...VIEWER, 'future.key'] }] }, null, 2)}\n`)
@@ -122,7 +122,7 @@ describe('the list', () => {
 			expect((await row(page, 'qa').locator('[data-preset-key-count]').innerText()).trim()).toBe(`${qaKeys.length} keys`)
 			expect((await row(page, 'qa').locator('[data-preset-member-count]').innerText()).trim()).toBe('3 members')
 			expect((await row(page, 'future').locator('[data-preset-member-count]').innerText()).trim()).toBe('No members')
-			expect(await row(page, 'future').locator('[data-preset-unknown-keys]').getAttribute('aria-description')).toBe('Holds future.key, which this version of UIUX doesn’t know, so it labels no member.')
+			expect(await row(page, 'future').locator('[data-preset-unknown-keys]').getAttribute('aria-description')).toBe('Holds future.key, which this version of specdesk doesn’t know, so it labels no member.')
 			expect(await page.locator('[data-preset-unknown-keys]').count()).toBe(1)
 		}
 		finally { await context.close() }
@@ -345,7 +345,7 @@ describe('a concurrent change', () => {
 		const { context, page } = await open()
 		try {
 			await expect.poll(async () => (await row(page, 'qa').locator('[data-preset-member-count]').innerText()).trim()).toBe('2 members')
-			// Meanwhile Ann's keys change elsewhere, as `uiux member set <ann> --preset viewer` would.
+			// Meanwhile Ann's keys change elsewhere, as `specdesk member set <ann> --preset viewer` would.
 			await request(`/api/access/members/${(await rosterMember(ann)).id}`, 'PATCH', { revoke: ['views.write'] })
 			const editor = await editPreset(page, 'qa')
 			await checkbox(editor, 'flows.write').click()

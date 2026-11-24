@@ -21,7 +21,7 @@ import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
  * 01a11bb1-9847-751f-a1ba-943ad111a02a; Scenario 01a11bb1-bf1b-7e2f-9256-170e5d400195), then the
  * entry check (Clause 01a126c7-7c2a-7bb7-b4db-c86fa04ac9e9).
  */
-const CLI = join(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'uiux.mjs')
+const CLI = join(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'specdesk.mjs')
 const POLICY = PRODUCT_WORKSPACE_SCHEMA_POLICY
 const roots: string[] = []
 
@@ -55,69 +55,69 @@ function host(homeDirectory: string, foreignOwned: readonly string[] = []): Disc
 }
 
 async function makeDirectory(): Promise<string> {
-	const root = await realpath(await mkdtemp(join(tmpdir(), 'uiux-discovery-')))
+	const root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-discovery-')))
 	roots.push(root)
 	return root
 }
 
-/** A repository holding a schemaVersion 5 Workspace in `.uiux/`, with a nested subdirectory. */
+/** A repository holding a schemaVersion 5 Workspace in `.specdesk/`, with a nested subdirectory. */
 async function repositoryWithWorkspace(): Promise<Readonly<{ repository: string; root: string; nested: string }>> {
 	const repository = await makeDirectory()
 	expect(await runInitCommand({ cwd: repository, git: insideGitWorkTree(repository), stdout: () => undefined })).toBe(0)
 	const nested = join(repository, 'packages', 'app', 'src')
 	await mkdir(nested, { recursive: true })
-	return { repository, root: join(repository, '.uiux'), nested }
+	return { repository, root: join(repository, '.specdesk'), nested }
 }
 
-/** A repository holding a Workspace from an old build in `design/` (manifest `design/.uiux/workspace.json`). */
+/** A repository holding a Workspace from an old build in `design/` (manifest `design/.specdesk/workspace.json`). */
 async function repositoryWithOldLayout(version = 4): Promise<Readonly<{ repository: string; root: string; nested: string }>> {
 	const repository = await makeDirectory()
 	const root = join(repository, 'design')
-	await mkdir(join(root, '.uiux'), { recursive: true })
-	await writeFile(join(root, '.uiux', 'workspace.json'), `${JSON.stringify({ schemaVersion: version, i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })}\n`)
+	await mkdir(join(root, '.specdesk'), { recursive: true })
+	await writeFile(join(root, '.specdesk', 'workspace.json'), `${JSON.stringify({ schemaVersion: version, i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })}\n`)
 	const nested = join(root, 'views')
 	await mkdir(nested, { recursive: true })
 	return { repository, root, nested }
 }
 
 describe('Workspace discovery (no --workspace)', () => {
-	it('selects the .uiux/ child of the nearest directory upward that has .uiux/workspace.json', async () => {
+	it('selects the .specdesk/ child of the nearest directory upward that has .specdesk/workspace.json', async () => {
 		const { repository, root, nested } = await repositoryWithWorkspace()
 		for (const cwd of [nested, repository, root, join(root, 'kit')])
 			expect(selectWorkspace({ cwd, discoveryHost: host(repository) }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: true })
 	})
 
-	it('selects a found .uiux/ at an older schemaVersion as the root, which the entry check refuses', async () => {
+	it('selects a found .specdesk/ at an older schemaVersion as the root, which the entry check refuses', async () => {
 		const { repository, root, nested } = await repositoryWithOldLayout()
-		for (const cwd of [nested, root, join(root, '.uiux')]) {
+		for (const cwd of [nested, root, join(root, '.specdesk')]) {
 			const selected = selectWorkspace({ cwd, discoveryHost: host(repository) }, POLICY)
-			expect(selected).toMatchObject({ ok: false, reason: 'unsupported_schema', message: expect.stringContaining(join(root, '.uiux', 'workspace.json')) })
-			expect(selected).toMatchObject({ message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*schemaVersion 7.*uiux init/u) })
+			expect(selected).toMatchObject({ ok: false, reason: 'unsupported_schema', message: expect.stringContaining(join(root, '.specdesk', 'workspace.json')) })
+			expect(selected).toMatchObject({ message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*schemaVersion 7.*specdesk init/u) })
 		}
 	})
 
 	it('picks the nearest Workspace when Workspaces nest', async () => {
 		const { repository, root } = await repositoryWithWorkspace()
 		const inner = join(repository, 'packages', 'inner')
-		expect(await runInitCommand({ cwd: repository, workspace: join(inner, '.uiux'), stdout: () => undefined })).toBe(0)
-		expect(selectWorkspace({ cwd: join(inner, '.uiux', 'views'), discoveryHost: host(repository) }, POLICY)).toMatchObject({ ok: true, root: join(inner, '.uiux') })
+		expect(await runInitCommand({ cwd: repository, workspace: join(inner, '.specdesk'), stdout: () => undefined })).toBe(0)
+		expect(selectWorkspace({ cwd: join(inner, '.specdesk', 'views'), discoveryHost: host(repository) }, POLICY)).toMatchObject({ ok: true, root: join(inner, '.specdesk') })
 		expect(selectWorkspace({ cwd: join(repository, 'packages'), discoveryHost: host(repository) }, POLICY)).toMatchObject({ ok: true, root })
 	})
 
 	it('refuses when no Workspace is found, and runs the entry check on what it finds', async () => {
 		const empty = await makeDirectory()
 		// The temporary directory's ancestors hold no Workspace.
-		expect(selectWorkspace({ cwd: empty }, POLICY)).toMatchObject({ ok: false, reason: 'not_discovered', message: expect.stringContaining('No UIUX Workspace found') })
+		expect(selectWorkspace({ cwd: empty }, POLICY)).toMatchObject({ ok: false, reason: 'not_discovered', message: expect.stringContaining('No specdesk Workspace found') })
 
 		const foreign = await makeDirectory()
-		await mkdir(join(foreign, '.uiux'))
-		await writeFile(join(foreign, '.uiux', 'workspace.json'), '{"name":"not a manifest"}\n')
+		await mkdir(join(foreign, '.specdesk'))
+		await writeFile(join(foreign, '.specdesk', 'workspace.json'), '{"name":"not a manifest"}\n')
 		expect(selectWorkspace({ cwd: foreign }, POLICY)).toMatchObject({ ok: false, reason: 'foreign_manifest' })
 
 		// Product Kit 檔案的要求隨 Product Kit 移出版控（D188）：只有 manifest 的 current-schema 根目錄可以選取。
 		const manifestOnly = await makeDirectory()
-		await mkdir(join(manifestOnly, '.uiux'))
-		await writeFile(join(manifestOnly, '.uiux', 'workspace.json'), `${JSON.stringify({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })}\n`)
+		await mkdir(join(manifestOnly, '.specdesk'))
+		await writeFile(join(manifestOnly, '.specdesk', 'workspace.json'), `${JSON.stringify({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })}\n`)
 		expect(selectWorkspace({ cwd: manifestOnly }, POLICY)).toMatchObject({ ok: true })
 	})
 })
@@ -125,7 +125,7 @@ describe('Workspace discovery (no --workspace)', () => {
 /**
  * The trust boundary of discovery (owner ruling 1 of
  * https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18870730): the walk ends at the
- * home directory, and a candidate `.uiux/` that another user owns, or that sits in a directory
+ * home directory, and a candidate `.specdesk/` that another user owns, or that sits in a directory
  * others can write and the current user does not own, is refused. Tests cannot chown, so they stub
  * the owner that `lstat` reports through the discovery host seam.
  */
@@ -138,7 +138,7 @@ describe('discovery trust boundary', () => {
 		await mkdir(project, { recursive: true })
 
 		// With the home directory higher up, the walk from the project finds the Workspace in base/.
-		expect(selectWorkspace({ cwd: project, discoveryHost: host(base) }, POLICY)).toMatchObject({ ok: true, root: join(base, '.uiux') })
+		expect(selectWorkspace({ cwd: project, discoveryHost: host(base) }, POLICY)).toMatchObject({ ok: true, root: join(base, '.specdesk') })
 		for (const cwd of [project, home]) {
 			expect(selectWorkspace({ cwd, discoveryHost: host(home) }, POLICY)).toMatchObject({
 				ok: false,
@@ -148,7 +148,7 @@ describe('discovery trust boundary', () => {
 		}
 
 		expect(await runInitCommand({ cwd: home, git: insideGitWorkTree(home), stdout: () => undefined })).toBe(0)
-		expect(selectWorkspace({ cwd: project, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(home, '.uiux'), layout: V5_LAYOUT, discovered: true })
+		expect(selectWorkspace({ cwd: project, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(home, '.specdesk'), layout: V5_LAYOUT, discovered: true })
 	})
 
 	// Owner ruling https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18871377.
@@ -167,9 +167,9 @@ describe('discovery trust boundary', () => {
 			message: expect.stringContaining(`discovery outside the home directory ${home} examines only the current directory`),
 		})
 		// One in the current directory itself is, also when that directory is above the home directory.
-		expect(selectWorkspace({ cwd: base, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(base, '.uiux'), layout: V5_LAYOUT, discovered: true })
+		expect(selectWorkspace({ cwd: base, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(base, '.specdesk'), layout: V5_LAYOUT, discovered: true })
 		if (posix) {
-			expect(selectWorkspace({ cwd: base, discoveryHost: host(home, [join(base, '.uiux')]) }, POLICY)).toMatchObject({
+			expect(selectWorkspace({ cwd: base, discoveryHost: host(home, [join(base, '.specdesk')]) }, POLICY)).toMatchObject({
 				ok: false,
 				reason: 'untrusted_candidate',
 				message: expect.stringContaining('Pass --workspace <dir>'),
@@ -177,12 +177,12 @@ describe('discovery trust boundary', () => {
 		}
 	})
 
-	it.skipIf(!posix)('refuses a schemaVersion 5 .uiux/ in a mode 1777 directory that another user owns', async () => {
+	it.skipIf(!posix)('refuses a schemaVersion 5 .specdesk/ in a mode 1777 directory that another user owns', async () => {
 		const base = await makeDirectory()
 		const shared = join(base, 'shared')
 		await mkdir(shared)
 		await chmod(shared, 0o1777)
-		expect(await runInitCommand({ cwd: base, workspace: join(shared, '.uiux'), stdout: () => undefined })).toBe(0)
+		expect(await runInitCommand({ cwd: base, workspace: join(shared, '.specdesk'), stdout: () => undefined })).toBe(0)
 		const nested = join(shared, 'project')
 		await mkdir(nested)
 
@@ -190,12 +190,12 @@ describe('discovery trust boundary', () => {
 		expect(refused).toMatchObject({ ok: false, reason: 'untrusted_candidate', message: expect.stringContaining('Pass --workspace <dir>') })
 		expect(refused.ok ? '' : refused.message).toContain(`${shared} is writable by other users and not owned by the current user`)
 		// The same directory is trusted when the current user owns it.
-		expect(selectWorkspace({ cwd: nested, discoveryHost: host(base) }, POLICY)).toMatchObject({ ok: true, root: join(shared, '.uiux') })
+		expect(selectWorkspace({ cwd: nested, discoveryHost: host(base) }, POLICY)).toMatchObject({ ok: true, root: join(shared, '.specdesk') })
 		// An explicit --workspace is unaffected.
-		expect(selectWorkspace({ cwd: nested, workspace: join(shared, '.uiux'), discoveryHost: host(base, [shared]) }, POLICY)).toMatchObject({ ok: true, root: join(shared, '.uiux'), discovered: false })
+		expect(selectWorkspace({ cwd: nested, workspace: join(shared, '.specdesk'), discoveryHost: host(base, [shared]) }, POLICY)).toMatchObject({ ok: true, root: join(shared, '.specdesk'), discovered: false })
 	})
 
-	it.skipIf(!posix)('refuses a .uiux/ or a manifest that another user owns, and an explicit --workspace still selects it', async () => {
+	it.skipIf(!posix)('refuses a .specdesk/ or a manifest that another user owns, and an explicit --workspace still selects it', async () => {
 		const { repository, root, nested } = await repositoryWithWorkspace()
 		for (const foreign of [root, join(root, 'workspace.json')]) {
 			expect(selectWorkspace({ cwd: nested, discoveryHost: host(repository, [foreign]) }, POLICY)).toMatchObject({
@@ -207,7 +207,7 @@ describe('discovery trust boundary', () => {
 		}
 	})
 
-	it.skipIf(!posix)('refuses a .uiux/ that others can write, even one the current user owns', async () => {
+	it.skipIf(!posix)('refuses a .specdesk/ that others can write, even one the current user owns', async () => {
 		const { repository, root, nested } = await repositoryWithWorkspace()
 		await chmod(root, 0o777)
 		expect(selectWorkspace({ cwd: nested, discoveryHost: host(repository) }, POLICY)).toMatchObject({
@@ -217,10 +217,10 @@ describe('discovery trust boundary', () => {
 		})
 	})
 
-	it('refuses a .uiux that is a symbolic link, without following it', async () => {
+	it('refuses a .specdesk that is a symbolic link, without following it', async () => {
 		const { root } = await repositoryWithWorkspace()
 		const elsewhere = await makeDirectory()
-		await symlink(root, join(elsewhere, '.uiux'), 'dir')
+		await symlink(root, join(elsewhere, '.specdesk'), 'dir')
 		expect(selectWorkspace({ cwd: elsewhere, discoveryHost: host(elsewhere) }, POLICY)).toMatchObject({
 			ok: false,
 			reason: 'untrusted_candidate',
@@ -228,37 +228,37 @@ describe('discovery trust boundary', () => {
 		})
 	})
 
-	it.skipIf(!posix || uid === 0)('passes over a .uiux/ it cannot read and goes on upward', async () => {
+	it.skipIf(!posix || uid === 0)('passes over a .specdesk/ it cannot read and goes on upward', async () => {
 		const { repository, root } = await repositoryWithWorkspace()
 		const inner = join(repository, 'packages', 'locked')
-		await mkdir(join(inner, '.uiux'), { recursive: true })
-		await writeFile(join(inner, '.uiux', 'workspace.json'), '{}\n')
-		await chmod(join(inner, '.uiux'), 0o000)
+		await mkdir(join(inner, '.specdesk'), { recursive: true })
+		await writeFile(join(inner, '.specdesk', 'workspace.json'), '{}\n')
+		await chmod(join(inner, '.specdesk'), 0o000)
 		try {
 			expect(selectWorkspace({ cwd: inner, discoveryHost: host(repository) }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: true })
 		}
 		finally {
-			await chmod(join(inner, '.uiux'), 0o755)
+			await chmod(join(inner, '.specdesk'), 0o755)
 		}
 	})
 })
 
 describe('explicit --workspace', () => {
-	it('selects the root, or the schemaVersion 5 root in the .uiux/ child of the given directory', async () => {
+	it('selects the root, or the schemaVersion 5 root in the .specdesk/ child of the given directory', async () => {
 		const { repository, root } = await repositoryWithWorkspace()
-		expect(selectWorkspace({ cwd: repository, workspace: '.uiux' }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: false })
+		expect(selectWorkspace({ cwd: repository, workspace: '.specdesk' }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: false })
 		expect(selectWorkspace({ cwd: repository, workspace: '.' }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: false })
 	})
 
-	it('refuses a Workspace at an older schemaVersion, given as its .uiux/ or as the directory above it', async () => {
+	it('refuses a Workspace at an older schemaVersion, given as its .specdesk/ or as the directory above it', async () => {
 		const { repository, root } = await repositoryWithOldLayout()
-		for (const workspace of ['design', 'design/.uiux']) {
+		for (const workspace of ['design', 'design/.specdesk']) {
 			expect(selectWorkspace({ cwd: repository, workspace }, POLICY), workspace).toMatchObject({
 				ok: false,
 				reason: 'unsupported_schema',
-				message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*uiux init/u),
+				message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*specdesk init/u),
 			})
-			expect(selectWorkspace({ cwd: repository, workspace }, POLICY)).toMatchObject({ message: expect.stringContaining(join(root, '.uiux')) })
+			expect(selectWorkspace({ cwd: repository, workspace }, POLICY)).toMatchObject({ message: expect.stringContaining(join(root, '.specdesk')) })
 		}
 	})
 
@@ -276,28 +276,28 @@ describe('commands without --workspace', () => {
 		vi.stubEnv('HOME', repository)
 		const home = join(await makeDirectory(), 'home')
 		const access: string[] = []
-		expect(await runAccessCommand({ argv: ['member', 'add', 'ada', '--preset', 'Owner'], cwd: nested, env: { UIUX_HOME: home }, stdout: line => access.push(line), stderr: line => access.push(line) })).toBe(0)
+		expect(await runAccessCommand({ argv: ['member', 'add', 'ada', '--preset', 'Owner'], cwd: nested, env: { SPECDESK_HOME: home }, stdout: line => access.push(line), stderr: line => access.push(line) })).toBe(0)
 		expect(access.join('\n')).toContain(`for ${root}`)
 	})
 
 	it('the access commands refuse when nothing is discovered, so no stray roster is created', async () => {
 		const empty = await makeDirectory()
 		const errors: string[] = []
-		expect(await runAccessCommand({ argv: ['member', 'list'], cwd: empty, env: { UIUX_HOME: join(empty, 'home') }, stdout: () => undefined, stderr: line => errors.push(line) })).toBe(2)
-		expect(errors.join('\n')).toContain('No UIUX Workspace found')
+		expect(await runAccessCommand({ argv: ['member', 'list'], cwd: empty, env: { SPECDESK_HOME: join(empty, 'home') }, stdout: () => undefined, stderr: line => errors.push(line) })).toBe(2)
+		expect(errors.join('\n')).toContain('No specdesk Workspace found')
 	})
 
-	it('uiux dev without --workspace from a subdirectory serves the repository Workspace in .uiux/', async () => {
+	it('specdesk dev without --workspace from a subdirectory serves the repository Workspace in .specdesk/', async () => {
 		const { repository, root, nested } = await repositoryWithWorkspace()
 		const port = await freePort()
-		const child = spawn(process.execPath, [CLI, 'dev'], { cwd: nested, env: { ...process.env, HOME: repository, UIUX_HOME: join(await makeDirectory(), 'home'), PORT: String(port), HOST: '', NITRO_HOST: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
+		const child = spawn(process.execPath, [CLI, 'dev'], { cwd: nested, env: { ...process.env, HOME: repository, SPECDESK_HOME: join(await makeDirectory(), 'home'), PORT: String(port), HOST: '', NITRO_HOST: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
 		let output = ''
 		try {
 			const healthy = await new Promise<boolean>((resolve) => {
 				const timer = setTimeout(() => resolve(false), 30_000)
 				child.stdout.on('data', (chunk: Buffer) => {
 					output += chunk.toString('utf8')
-					if (output.includes('uiux: access roster')) {
+					if (output.includes('specdesk: access roster')) {
 						clearTimeout(timer)
 						resolve(true)
 					}
@@ -306,7 +306,7 @@ describe('commands without --workspace', () => {
 				child.once('exit', () => { clearTimeout(timer); resolve(false) })
 			})
 			expect(healthy, output).toBe(true)
-			expect(output).toContain(`uiux: serving Workspace ${root} on 127.0.0.1`)
+			expect(output).toContain(`specdesk: serving Workspace ${root} on 127.0.0.1`)
 			expect(output).toContain(`for ${root} (`)
 		}
 		finally {

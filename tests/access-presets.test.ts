@@ -39,7 +39,7 @@ afterEach(async () => {
 	await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
-async function makeRoot(prefix = 'uiux-access-presets-'): Promise<string> {
+async function makeRoot(prefix = 'specdesk-access-presets-'): Promise<string> {
 	const root = await realpath(await mkdtemp(join(tmpdir(), prefix)))
 	roots.push(root)
 	return root
@@ -120,11 +120,11 @@ describe('the Access presets file (Clauses 01a11c09-a855, 01a11c09-a8c3 and 01a1
 	})
 })
 
-describe('uiux init (Clause 01a1144e-55a3)', () => {
+describe('specdesk init (Clause 01a1144e-55a3)', () => {
 	it('writes the presets file in a new Workspace', async () => {
 		const parent = await makeRoot()
 		const root = join(parent, 'ws')
-		expect(await runInitCommand({ workspace: root, cwd: parent, env: { UIUX_HOME: join(parent, 'home') }, stdout: () => undefined, stderr: () => undefined })).toBe(0)
+		expect(await runInitCommand({ workspace: root, cwd: parent, env: { SPECDESK_HOME: join(parent, 'home') }, stdout: () => undefined, stderr: () => undefined })).toBe(0)
 		expect(JSON.parse(await readFile(join(root, ACCESS_PRESETS_FILENAME), 'utf8'))).toEqual(builtInAccessPresetsFile())
 		expect((await readdir(root)).sort()).toEqual(['.gitignore', 'access-presets.json', 'workspace.json'])
 	})
@@ -133,7 +133,7 @@ describe('uiux init (Clause 01a1144e-55a3)', () => {
 		const root = await makeRoot()
 		await writeFile(join(root, ACCESS_PRESETS_FILENAME), '{}')
 		const errors: string[] = []
-		expect(await runInitCommand({ workspace: root, cwd: root, env: { UIUX_HOME: `${root}-home` }, stdout: () => undefined, stderr: line => errors.push(line) })).toBe(2)
+		expect(await runInitCommand({ workspace: root, cwd: root, env: { SPECDESK_HOME: `${root}-home` }, stdout: () => undefined, stderr: line => errors.push(line) })).toBe(2)
 		expect(errors.join('\n')).toContain('already holds access-presets.json')
 	})
 })
@@ -152,7 +152,7 @@ describe('reading and update_access_presets over HTTP (Clauses 01a11c09-a50e, 01
 		const oldApp = createWorkspaceApplicationSession(new FileNativePersistence({ root: old, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY }))
 		const refused = await updateAccessPresetsForHttp(http(oldApp, OWNER), { expectedRevision: null, presets: [] })
 		expect(refused).toMatchObject({ status: 422, body: { status: 'blocked', code: 'workspace.schema_unsupported' } })
-		expect((refused.body as { message: string }).message).toMatch(/schemaVersion 5 .*uiux init/u)
+		expect((refused.body as { message: string }).message).toMatch(/schemaVersion 5 .*specdesk init/u)
 		expect(await readdir(old)).toEqual(['product-kit.json', 'workspace.json'])
 	})
 
@@ -345,7 +345,7 @@ describe('the Access presets Scenarios', () => {
 	/** A Workspace with a host roster holding `members`, labeled through the server's presets reader. */
 	async function withRoster(members: readonly Readonly<{ nickname: string; kind: 'human' | 'agent'; preset: string }>[]) {
 		const ctx = await workspace()
-		const home = join(await makeRoot('uiux-access-presets-home-'), 'home')
+		const home = join(await makeRoot('specdesk-access-presets-home-'), 'home')
 		const store = (await AccessStore.open({ workspaceRoot: ctx.root, home, create: true }))!
 		for (const member of members)
 			await store.update(file => addMember(file, { nickname: member.nickname, kind: member.kind, keys: keysOfPreset(member.kind, builtIns().find(preset => preset.id === member.preset)!.keys) }))
@@ -362,7 +362,7 @@ describe('the Access presets Scenarios', () => {
 		const ctx = await withRoster([{ nickname: 'erin', kind: 'human', preset: 'editor' }])
 		expect(await ctx.labels()).toEqual({ erin: { preset: { id: 'editor', name: 'Editor' } } })
 		const keys = ctx.keys()
-		// A pulled commit is a change of the file on disk, outside any UIUX operation.
+		// A pulled commit is a change of the file on disk, outside any specdesk operation.
 		await writeFile(ctx.presetsPath, `${JSON.stringify({ presets: builtIns().map(preset => preset.id === 'editor' ? { ...preset, name: 'Author' } : preset) }, null, 2)}\n`)
 		expect(await ctx.labels()).toEqual({ erin: { preset: { id: 'editor', name: 'Author' } } })
 		await ctx.service.refresh(true)
@@ -441,7 +441,7 @@ describe('labels and --preset from the Workspace\'s presets (Rules 01a11c09-c724
 
 	it('labels sessions and Tokens from the presets file, so editing a preset changes labels only, never keys', async () => {
 		const ctx = await workspace()
-		const home = join(await makeRoot('uiux-access-presets-home-'), 'home')
+		const home = join(await makeRoot('specdesk-access-presets-home-'), 'home')
 		const store = (await AccessStore.open({ workspaceRoot: ctx.root, home, create: true }))!
 		await store.update(file => addMember(file, { nickname: 'mei', keys: keysOfPreset('human', builtIns()[1]!.keys), kind: 'human' }))
 		const service = new AccessService({ store, leases: createLeaseManager(), presets: () => readWorkspaceAccessPresets(ctx.root) })
@@ -467,7 +467,7 @@ describe('labels and --preset from the Workspace\'s presets (Rules 01a11c09-c724
 		const run = async (...argv: string[]) => {
 			const out: string[] = []
 			const err: string[] = []
-			const code = await runAccessCommand({ argv, env: { UIUX_HOME: home }, cwd: base, stdout: line => out.push(line), stderr: line => err.push(line) })
+			const code = await runAccessCommand({ argv, env: { SPECDESK_HOME: home }, cwd: base, stdout: line => out.push(line), stderr: line => err.push(line) })
 			return { code, out: out.join('\n'), err: err.join('\n') }
 		}
 		const lead = { id: 'lead', name: 'Lead', keys: ['workspace.read', 'product-kit.source.read', 'views.write', 'future.capability'] }
@@ -480,7 +480,7 @@ describe('labels and --preset from the Workspace\'s presets (Rules 01a11c09-c724
 		expect(added).toMatchObject({ code: 0, out: expect.stringContaining('(Custom, 3 keys)') })
 		// The keys it applied are printed, not only their count.
 		expect(added.out).toContain('Keys from the Lead preset: workspace.read, product-kit.source.read, views.write')
-		expect(added.out).toContain('The Lead preset holds future.capability, unknown to this UIUX version; it was not applied.')
+		expect(added.out).toContain('The Lead preset holds future.capability, unknown to this specdesk version; it was not applied.')
 		const agent = await run('member', 'add', 'bot', '--kind', 'agent', '--preset', 'Owner', '--workspace', root)
 		expect(agent.out).toContain(`Keys from the Owner preset: ${keysOfPreset('agent', PERMISSION_KEYS).join(', ')}`)
 		await writeFile(join(root, ACCESS_PRESETS_FILENAME), JSON.stringify({ presets: [...builtIns(), { ...lead, keys: lead.keys.slice(0, 3) }] }))
@@ -492,7 +492,7 @@ describe('labels and --preset from the Workspace\'s presets (Rules 01a11c09-c724
 	})
 })
 
-describe('a key a new UIUX version adds (Rule 01a11c09-cf7d)', () => {
+describe('a key a new specdesk version adds (Rule 01a11c09-cf7d)', () => {
 	it('is in no preset and held by no member of a Workspace an older version wrote, until someone grants it', async () => {
 		// An older version's Workspace: its presets file and roster predate the key, so the key is absent from both.
 		const NEW_KEY = 'product-kit.compose'
@@ -504,7 +504,7 @@ describe('a key a new UIUX version adds (Rule 01a11c09-cf7d)', () => {
 		const run = async (...argv: string[]) => {
 			const out: string[] = []
 			const err: string[] = []
-			const code = await runAccessCommand({ argv, env: { UIUX_HOME: home }, cwd: base, stdout: line => out.push(line), stderr: line => err.push(line) })
+			const code = await runAccessCommand({ argv, env: { SPECDESK_HOME: home }, cwd: base, stdout: line => out.push(line), stderr: line => err.push(line) })
 			return { code, out: out.join('\n'), err: err.join('\n') }
 		}
 		const olderPresets = builtIns().map(preset => ({ ...preset, keys: preset.keys.filter(key => key !== NEW_KEY) }))

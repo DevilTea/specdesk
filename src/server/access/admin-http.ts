@@ -31,7 +31,7 @@ const addMemberSchema = z.object({
 
 /**
  * An edit sends the keys to grant and the keys to revoke, never the whole set: the server applies
- * them to the member's keys under the store lock, as `uiux member set` does, so a change made
+ * them to the member's keys under the store lock, as `specdesk member set` does, so a change made
  * meanwhile through the CLI or by another manager is not reverted (owner ruling 1 of 2026-10-11 on
  * PR #191, https://github.com/DevilTea/uiux/discussions/140#discussioncomment-18864075). `kind` is
  * accepted so that a change of it is refused with `access.kind_immutable` (Clause
@@ -162,7 +162,7 @@ export function forceReleaseLockForHttp(event: H3Event) {
 function refuseAdminOrigin(event: H3Event) {
 	if (servesRosterAdministration(requestOrigin(event))) return undefined
 	const code = 'access.admin_origin_rejected'
-	const message = 'Roster administration (members, Tokens, invites and sessions) is not served on a plain-HTTP network origin. Use the loopback URL on the server host, an https origin, or the uiux member, token, invite and session commands.'
+	const message = 'Roster administration (members, Tokens, invites and sessions) is not served on a plain-HTTP network origin. Use the loopback URL on the server host, an https origin, or the specdesk member, token, invite and session commands.'
 	return respond(event, 403, { status: 'blocked', code, message, diagnostics: [{ code, path: '/', message }] })
 }
 

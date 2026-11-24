@@ -32,7 +32,7 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { generateCredential } from '../src/server/access/credentials'
 import { runAccessCommand } from '../src/cli/access'
 import { createInvite, removeMember, revokeToken } from '../src/server/access/roster'
-import { AccessStore, accessStorePaths, resolveUiuxHome } from '../src/server/access/store'
+import { AccessStore, accessStorePaths, resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { LOOPBACK_ONLY_NETWORK, resolveNetworkConfig, setServerNetwork, type NetworkConfig } from '../src/server/network-access'
 import { closeSelectedWorkspaceServerRuntime, getSelectedWorkspaceServerRuntime } from '../src/server/selected-workspace'
@@ -50,17 +50,17 @@ let origin: string
 let agentToken: string
 let ownerCookie: string
 let inviteLink: string | undefined
-const previous = { root: process.env.UIUX_WORKSPACE_ROOT, origin: process.env.UIUX_SERVER_ORIGIN }
+const previous = { root: process.env.SPECDESK_WORKSPACE_ROOT, origin: process.env.SPECDESK_SERVER_ORIGIN }
 
 beforeAll(async () => {
-	root = await realpath(await mkdtemp(join(tmpdir(), 'uiux-access-http-')))
+	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-access-http-')))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
-	process.env.UIUX_WORKSPACE_ROOT = root
+	process.env.SPECDESK_WORKSPACE_ROOT = root
 
 	server = createServer(toNodeListener(buildApp()))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-	process.env.UIUX_SERVER_ORIGIN = origin
+	process.env.SPECDESK_SERVER_ORIGIN = origin
 
 	// First run: no human Owner yet, so the server creates one and mints a single-use invite.
 	const banner = await (await getSelectedWorkspaceServerRuntime().access()).bootstrap([origin])
@@ -102,7 +102,7 @@ function buildApp(network?: () => NetworkConfig) {
 afterAll(async () => {
 	await new Promise<void>(resolve => server.close(() => resolve()))
 	await closeSelectedWorkspaceServerRuntime()
-	for (const [name, value] of [['UIUX_WORKSPACE_ROOT', previous.root], ['UIUX_SERVER_ORIGIN', previous.origin]] as const) {
+	for (const [name, value] of [['SPECDESK_WORKSPACE_ROOT', previous.root], ['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value
 	}
@@ -115,7 +115,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 describe('first-run bootstrap and sign-in', () => {
 	it('prints a one-time Owner sign-in link only once, and signs a browser in through the fragment invite', async () => {
-		expect(inviteLink).toMatch(new RegExp(`^${origin}/login#uiux_i_[a-z2-7]{4}_`, 'u'))
+		expect(inviteLink).toMatch(new RegExp(`^${origin}/login#specdesk_i_[a-z2-7]{4}_`, 'u'))
 		expect(await (await getSelectedWorkspaceServerRuntime().access()).bootstrap([origin])).toBeUndefined()
 		const invite = inviteLink!.split('#')[1]!
 		const login = await fetch(`${origin}/api/session/login`, json({ credential: invite }))
@@ -124,7 +124,7 @@ describe('first-run bootstrap and sign-in', () => {
 		const signedIn = await login.json() as { member: Record<string, unknown> }
 		expect(signedIn).toEqual({ member: { id: expect.any(String), nickname: expect.any(String), kind: 'human', keys: [...PERMISSION_KEYS], label: { preset: { id: 'owner', name: 'Owner' } } } })
 		const cookie = login.headers.get('set-cookie')!
-		expect(cookie).toMatch(/^uiux_session_[a-z2-7]{4}=uiux_s_[a-z2-7]{4}_/u)
+		expect(cookie).toMatch(/^specdesk_session_[a-z2-7]{4}=specdesk_s_[a-z2-7]{4}_/u)
 		expect(cookie).toContain('HttpOnly')
 		expect(cookie).toContain('SameSite=Strict')
 		expect(cookie).toContain('Path=/')
@@ -145,8 +145,8 @@ describe('first-run bootstrap and sign-in', () => {
 })
 
 describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', () => {
-	const LAN = 'http://uiux-lan.test:8080'
-	const PROXIED = 'https://uiux.corp.example'
+	const LAN = 'http://specdesk-lan.test:8080'
+	const PROXIED = 'https://specdesk.corp.example'
 	let proxyServer: Server
 	let proxyPort: number
 
@@ -192,88 +192,88 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 	}
 
 	it('sets Secure on the session cookie only for an https origin, whatever X-Forwarded-Proto says', async () => {
-		const secure = await signIn('uiux.corp.example', { 'x-forwarded-proto': 'http' })
+		const secure = await signIn('specdesk.corp.example', { 'x-forwarded-proto': 'http' })
 		expect(secure.setCookie).toMatch(/; Secure$/u)
 		expect(secure.setCookie).toContain('SameSite=Strict')
-		const plain = await signIn('uiux-lan.test:8080', { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'uiux.corp.example' })
+		const plain = await signIn('specdesk-lan.test:8080', { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'specdesk.corp.example' })
 		expect(plain.setCookie).not.toContain('Secure')
 		// Sign-out clears the cookie with the same attribute.
-		const out = await send('uiux.corp.example', 'DELETE', '/api/session', { cookie: secure.cookie })
+		const out = await send('specdesk.corp.example', 'DELETE', '/api/session', { cookie: secure.cookie })
 		expect(out.status).toBe(200)
 		expect(String(out.headers['set-cookie'])).toMatch(/Max-Age=0; Secure$/u)
 	})
 
 	it('refuses roster administration on an http origin with access.admin_origin_rejected, before the permission check', async () => {
-		const { cookie } = await signIn('uiux-lan.test:8080')
+		const { cookie } = await signIn('specdesk-lan.test:8080')
 		// The member holds members.manage and is signed in on that origin, yet no Token is created.
 		const store = (await AccessStore.open({ workspaceRoot: root }))!
 		const before = store.data.tokens.length
 		const claude = store.data.members.find(member => member.nickname === 'claude')!
-		const created = await send('uiux-lan.test:8080', 'POST', '/api/access/tokens', { cookie, origin: LAN }, { memberId: claude.id })
+		const created = await send('specdesk-lan.test:8080', 'POST', '/api/access/tokens', { cookie, origin: LAN }, { memberId: claude.id })
 		expect(created.status).toBe(403)
 		expect(created.json()).toMatchObject({ code: 'access.admin_origin_rejected' })
 		await store.refresh({ force: true })
 		expect(store.data.tokens.length).toBe(before)
 		for (const [method, path, body] of [['GET', '/api/access/members'], ['GET', '/api/access/tokens'], ['GET', '/api/access/sessions'], ['GET', '/api/access/mcp-attempts'], ['POST', '/api/access/invites', { memberId: claude.id }], ['POST', '/api/access/members', { nickname: 'x' }]] as const) {
-			const refused = await send('uiux-lan.test:8080', method, path, { cookie, ...(method === 'POST' ? { origin: LAN } : {}) }, body)
+			const refused = await send('specdesk-lan.test:8080', method, path, { cookie, ...(method === 'POST' ? { origin: LAN } : {}) }, body)
 			expect(refused.status, `${method} ${path}`).toBe(403)
 			expect(refused.json()).toMatchObject({ code: 'access.admin_origin_rejected' })
 		}
 		// Precedence (Clause 01a12500-a619-7fa5-b7f6-797adaf52f34): an Agent's Token lacks members.manage
 		// and would get auth.scope_denied anywhere else.
-		const agent = await send('uiux-lan.test:8080', 'GET', '/api/access/members', bearer(agentToken))
+		const agent = await send('specdesk-lan.test:8080', 'GET', '/api/access/members', bearer(agentToken))
 		expect(agent.status).toBe(403)
 		expect(agent.json()).toMatchObject({ code: 'access.admin_origin_rejected' })
-		expect((await send('uiux.corp.example', 'GET', '/api/access/members', bearer(agentToken))).json()).toMatchObject({ code: 'auth.scope_denied' })
+		expect((await send('specdesk.corp.example', 'GET', '/api/access/members', bearer(agentToken))).json()).toMatchObject({ code: 'auth.scope_denied' })
 		// Everything else works there like on loopback (Rule 01a12500-af31-7c3e-b619-78c128f18a1d).
-		expect((await send('uiux-lan.test:8080', 'GET', '/api/session', { cookie })).status).toBe(200)
-		expect((await send('uiux-lan.test:8080', 'GET', '/api/resources/workspace/workspace', bearer(agentToken))).status).toBe(200)
+		expect((await send('specdesk-lan.test:8080', 'GET', '/api/session', { cookie })).status).toBe(200)
+		expect((await send('specdesk-lan.test:8080', 'GET', '/api/resources/workspace/workspace', bearer(agentToken))).status).toBe(200)
 	})
 
 	it('serves roster administration on an https origin and names the matched origin in sign-in links', async () => {
-		const { cookie } = await signIn('uiux.corp.example')
-		expect((await send('uiux.corp.example', 'GET', '/api/access/members', { cookie })).status).toBe(200)
+		const { cookie } = await signIn('specdesk.corp.example')
+		expect((await send('specdesk.corp.example', 'GET', '/api/access/members', { cookie })).status).toBe(200)
 		const store = (await AccessStore.open({ workspaceRoot: root }))!
 		const owner = store.data.members.find(member => member.kind === 'human' && member.keys.includes('members.manage'))!
-		const invite = await send('uiux.corp.example', 'POST', '/api/access/invites', { cookie, origin: PROXIED, 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' }, { memberId: owner.id })
+		const invite = await send('specdesk.corp.example', 'POST', '/api/access/invites', { cookie, origin: PROXIED, 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' }, { memberId: owner.id })
 		expect(invite.status).toBe(201)
-		expect(invite.json().url).toMatch(/^https:\/\/uiux\.corp\.example\/login#uiux_i_/u)
+		expect(invite.json().url).toMatch(/^https:\/\/specdesk\.corp\.example\/login#specdesk_i_/u)
 		// The link's origin is the server's choice, never the client's.
-		const chosen = await send('uiux.corp.example', 'POST', '/api/access/invites', { cookie, origin: PROXIED }, { memberId: owner.id, origin: 'https://attacker.test' })
+		const chosen = await send('specdesk.corp.example', 'POST', '/api/access/invites', { cookie, origin: PROXIED }, { memberId: owner.id, origin: 'https://attacker.test' })
 		expect(chosen.status).toBe(400)
 	})
 
 	it('binds a session to its origin: a cookie replayed on another origin authenticates nothing', async () => {
-		const lan = await signIn('uiux-lan.test:8080')
-		const replayed = await send('uiux.corp.example', 'GET', '/api/access/members', { cookie: lan.cookie })
+		const lan = await signIn('specdesk-lan.test:8080')
+		const replayed = await send('specdesk.corp.example', 'GET', '/api/access/members', { cookie: lan.cookie })
 		expect(replayed.status).toBe(401)
 		expect(replayed.json()).toMatchObject({ code: 'auth.invalid_credential' })
 		// The cookie stays valid on its own origin.
-		expect((await send('uiux-lan.test:8080', 'GET', '/api/session', { cookie: lan.cookie })).status).toBe(200)
+		expect((await send('specdesk-lan.test:8080', 'GET', '/api/session', { cookie: lan.cookie })).status).toBe(200)
 		// A loopback session does not reach a configured origin either.
-		expect((await send('uiux.corp.example', 'GET', '/api/session', { cookie: ownerCookie })).status).toBe(401)
+		expect((await send('specdesk.corp.example', 'GET', '/api/session', { cookie: ownerCookie })).status).toBe(401)
 	})
 
 	it('checks Origin against the matched origin, scheme included, and records the origin of rejected /mcp attempts', async () => {
-		const mismatched = await send('uiux.corp.example', 'PUT', '/api/access-presets', { ...bearer(agentToken), origin: 'http://uiux.corp.example' }, presetsBody)
+		const mismatched = await send('specdesk.corp.example', 'PUT', '/api/access-presets', { ...bearer(agentToken), origin: 'http://specdesk.corp.example' }, presetsBody)
 		expect(mismatched.status).toBe(403)
 		expect(mismatched.json()).toMatchObject({ code: 'request.origin_rejected' })
-		expect((await send('uiux-lan.test:8080', 'PUT', '/api/access-presets', { ...bearer(agentToken), origin: PROXIED }, presetsBody)).json()).toMatchObject({ code: 'request.origin_rejected' })
+		expect((await send('specdesk-lan.test:8080', 'PUT', '/api/access-presets', { ...bearer(agentToken), origin: PROXIED }, presetsBody)).json()).toMatchObject({ code: 'request.origin_rejected' })
 		const mcpHeaders = { accept: 'application/json, text/event-stream', 'user-agent': 'lan-agent/1.0' }
 		const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }
-		expect((await send('uiux-lan.test:8080', 'POST', '/mcp', mcpHeaders, initialize)).status).toBe(401)
-		expect((await send('uiux-lan.test:8080', 'POST', '/mcp', { ...mcpHeaders, origin: PROXIED }, initialize)).status).toBe(403)
-		expect((await send('uiux-lan.test:8080', 'POST', '/mcp', { ...mcpHeaders, ...bearer(agentToken), origin: LAN }, initialize)).status).toBe(200)
-		const { cookie } = await signIn('uiux.corp.example')
-		const attempts = (await send('uiux.corp.example', 'GET', '/api/access/mcp-attempts', { cookie })).json() as { recent: { userAgent: string; origin: string }[] }
+		expect((await send('specdesk-lan.test:8080', 'POST', '/mcp', mcpHeaders, initialize)).status).toBe(401)
+		expect((await send('specdesk-lan.test:8080', 'POST', '/mcp', { ...mcpHeaders, origin: PROXIED }, initialize)).status).toBe(403)
+		expect((await send('specdesk-lan.test:8080', 'POST', '/mcp', { ...mcpHeaders, ...bearer(agentToken), origin: LAN }, initialize)).status).toBe(200)
+		const { cookie } = await signIn('specdesk.corp.example')
+		const attempts = (await send('specdesk.corp.example', 'GET', '/api/access/mcp-attempts', { cookie })).json() as { recent: { userAgent: string; origin: string }[] }
 		expect(attempts.recent.find(item => item.userAgent === 'lan-agent/1.0')).toMatchObject({ origin: LAN })
 	})
 
 	it('refuses a foreign Host and a configured host name on another port', async () => {
 		expect((await send('rebind.attacker.test', 'GET', '/api/health')).status).toBe(421)
-		expect((await send('uiux-lan.test', 'GET', '/api/health')).status).toBe(421)
-		expect((await send('uiux.corp.example:8443', 'GET', '/api/health')).status).toBe(421)
-		expect((await send('uiux.corp.example:443', 'GET', '/api/health')).status).toBe(200)
+		expect((await send('specdesk-lan.test', 'GET', '/api/health')).status).toBe(421)
+		expect((await send('specdesk.corp.example:8443', 'GET', '/api/health')).status).toBe(421)
+		expect((await send('specdesk.corp.example:443', 'GET', '/api/health')).status).toBe(200)
 	})
 })
 
@@ -298,10 +298,10 @@ describe('authentication on every surface', () => {
 		const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'unconfigured-agent/1.0' }
 		const none = await fetch(`${origin}/mcp`, { method: 'POST', headers, body: initialize })
 		expect(none.status).toBe(401)
-		expect(none.headers.get('www-authenticate')).toBe('Bearer realm="uiux"')
+		expect(none.headers.get('www-authenticate')).toBe('Bearer realm="specdesk"')
 		const body = await none.json() as { code: string; message: string }
 		expect(body.code).toBe('auth.required')
-		expect(body.message).toContain('uiux token create --workspace')
+		expect(body.message).toContain('specdesk token create --workspace')
 		expect(body.message).toContain('Authorization: Bearer <token>')
 		const cookieOnly = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...headers, cookie: ownerCookie }, body: initialize })
 		expect(cookieOnly.status).toBe(401)
@@ -311,7 +311,7 @@ describe('authentication on every surface', () => {
 		expect(foreignBody.code).toBe('auth.invalid_credential')
 		expect(foreignBody.message).toMatch(/belongs to roster zzzz; this server serves roster [a-z2-7]{4}/u)
 
-		const client = new Client({ name: 'uiux-access-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		const client = new Client({ name: 'specdesk-access-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		try {
 			await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), { requestInit: { headers: bearer(agentToken) } }))
 			expect(client.getInstructions()).toMatch(/^Authenticated as claude \(agent, Editor\)\. Your effective permission keys: workspace\.read, product-kit\.source\.read, /u)
@@ -371,9 +371,9 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 	async function add(body: unknown): Promise<Response> {
 		return await fetch(`${origin}/api/access/members`, json(body, headers()))
 	}
-	/** Hand-edits a member's stored keys in the roster file, as a newer UIUX or a person might. */
+	/** Hand-edits a member's stored keys in the roster file, as a newer specdesk or a person might. */
 	async function writeStoredKeys(nickname: string, keys: readonly string[]): Promise<void> {
-		const { file } = accessStorePaths(resolveUiuxHome(), root)
+		const { file } = accessStorePaths(resolveSpecdeskHome(), root)
 		const roster = JSON.parse(await readFile(file, 'utf8')) as { members: { nickname: string; keys: string[] }[] }
 		for (const member of roster.members) if (member.nickname === nickname) member.keys = [...keys]
 		await writeFile(file, `${JSON.stringify(roster, null, 2)}\n`)
@@ -415,7 +415,7 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 
 	it('answers an edit that changes nothing with the member and leaves the roster unwritten', async () => {
 		const owner = (await listed()).members.find(item => item.kind === 'human')!
-		const { file } = accessStorePaths(resolveUiuxHome(), root)
+		const { file } = accessStorePaths(resolveSpecdeskHome(), root)
 		const before = await stat(file, { bigint: true })
 		const text = await readFile(file, 'utf8')
 		for (const body of [{}, { nickname: owner.nickname }, { kind: owner.kind }]) {
@@ -493,10 +493,10 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 		expect((await fetch(`${origin}/api/access/members/${lead.id}`, { method: 'DELETE', headers: headers() })).status).toBe(200)
 	})
 
-	/** `uiux member set` run in-process against the same Workspace and `UIUX_HOME` as the server. */
+	/** `specdesk member set` run in-process against the same Workspace and `SPECDESK_HOME` as the server. */
 	async function cliMemberSet(...args: string[]): Promise<void> {
 		const err: string[] = []
-		const code = await runAccessCommand({ argv: ['member', 'set', ...args, '--workspace', root], env: { UIUX_HOME: resolveUiuxHome() }, stdout: () => {}, stderr: line => err.push(line) })
+		const code = await runAccessCommand({ argv: ['member', 'set', ...args, '--workspace', root], env: { SPECDESK_HOME: resolveSpecdeskHome() }, stdout: () => {}, stderr: line => err.push(line) })
 		expect(code, err.join('\n')).toBe(0)
 	}
 
@@ -524,7 +524,7 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 		const renamed = await patch(member.id, { nickname: 'gap-2' })
 		expect(renamed.status).toBe(200)
 		expect((await renamed.json() as { member: WireMember }).member).toMatchObject({ nickname: 'gap-2', keys: ['views.write'] })
-		// Any key change stores the set anew, so it is checked, as `uiux member set --grant` checks it.
+		// Any key change stores the set anew, so it is checked, as `specdesk member set --grant` checks it.
 		expect(await (await patch(member.id, { grant: ['views.write'] })).json()).toMatchObject({ code: 'access.key_requires' })
 		expect((await fetch(`${origin}/api/access/members/${member.id}`, { method: 'DELETE', headers: headers() })).status).toBe(200)
 	})
@@ -566,14 +566,14 @@ describe('Owner administration over the loopback cookie session', () => {
 		expect(await demote.json()).toMatchObject({ code: 'access.last_manager' })
 
 		const token = await (await fetch(`${origin}/api/access/tokens`, json({ memberId: mei.id, label: 'browser' }, headers))).json() as { credential: string; token: { id: string; hash?: string } }
-		expect(token.credential).toMatch(/^uiux_t_/u)
+		expect(token.credential).toMatch(/^specdesk_t_/u)
 		expect(token.token).not.toHaveProperty('hash')
 		const listed = await (await fetch(`${origin}/api/access/tokens`, { headers })).text()
 		expect(listed).not.toContain(token.credential)
 		expect(listed).not.toContain('sha256:')
 
 		const invite = await (await fetch(`${origin}/api/access/invites`, json({ memberId: mei.id }, headers))).json() as { url: string }
-		expect(invite.url).toMatch(new RegExp(`^${origin}/login#uiux_i_`, 'u'))
+		expect(invite.url).toMatch(new RegExp(`^${origin}/login#specdesk_i_`, 'u'))
 		const meiLogin = await fetch(`${origin}/api/session/login`, json({ credential: invite.url.split('#')[1] }))
 		expect(await meiLogin.json()).toMatchObject({ member: { nickname: 'mei', kind: 'human', keys: presetKeys('reviewer'), label: { preset: { id: 'reviewer', name: 'Reviewer' } } } })
 		const meiCookie = meiLogin.headers.get('set-cookie')!.split(';', 1)[0]!

@@ -1,7 +1,7 @@
 /**
  * Network access (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4): the bind address, the origins an
- * operator configures, and the startup output that names them. Shared by `uiux dev` (bundled on
- * demand, see `bin/uiux.mjs`), the Nitro plugin and the request gate, so the CLI refuses exactly
+ * operator configures, and the startup output that names them. Shared by `specdesk dev` (bundled on
+ * demand, see `bin/specdesk.mjs`), the Nitro plugin and the request gate, so the CLI refuses exactly
  * what the server would refuse.
  *
  * - Clause 01a12500-a26d-744c-a5ef-4e05fea5c060: `--host` takes a loopback or a wildcard address.
@@ -28,15 +28,15 @@ const WILDCARD_BIND_HOSTS: ReadonlyMap<string, string> = new Map([
 export const DEFAULT_LOOPBACK_BIND_HOST = '127.0.0.1'
 
 /**
- * Internal `uiux dev` → server handoff. It is not configuration: a packaged server started
+ * Internal `specdesk dev` → server handoff. It is not configuration: a packaged server started
  * without it (run directly) binds and accepts loopback only and serves no configured origin
  * (Rule 01a11485-ee85-7844-b82f-fd6a7cebb763), whatever `HOST` or `NITRO_HOST` say.
  */
-export const DEV_HANDOFF_VARIABLE = 'UIUX_INTERNAL_DEV_NETWORK'
+export const DEV_HANDOFF_VARIABLE = 'SPECDESK_INTERNAL_DEV_NETWORK'
 
 /** One configured origin, as `--origin` gave it and normalized. */
 export type ConfiguredOrigin = Readonly<{
-	/** The serialized origin, as a browser sends it in `Origin` (`https://uiux.corp.example`). */
+	/** The serialized origin, as a browser sends it in `Origin` (`https://specdesk.corp.example`). */
 	origin: string
 	scheme: 'http' | 'https'
 	/** The host as it appears in a `Host` header: lowercase, IPv6 literals bracketed. */
@@ -82,7 +82,7 @@ const ORIGIN_SHAPE = /^(https?):\/\/([^/?#\s]+)\/?$/iu
 export function parseConfiguredOrigin(raw: string): Resolution<ConfiguredOrigin> {
 	const refuse = (detail: string): Resolution<ConfiguredOrigin> => ({
 		ok: false,
-		message: `--origin ${JSON.stringify(raw)} is not an origin: ${detail} Use http:// or https:// followed by a host and an optional :<port>, such as https://uiux.corp.example or http://10.0.0.5:3000.`,
+		message: `--origin ${JSON.stringify(raw)} is not an origin: ${detail} Use http:// or https:// followed by a host and an optional :<port>, such as https://specdesk.corp.example or http://10.0.0.5:3000.`,
 	})
 	const shape = ORIGIN_SHAPE.exec(raw.trim())
 	if (!shape) return refuse('it must have no path, query or fragment.')
@@ -144,7 +144,7 @@ export function resolveNetworkConfig(input: Readonly<{ host?: string; origins: r
 	return { ok: true, value: Object.freeze({ bindHost, wildcard, origins: Object.freeze(origins) }) }
 }
 
-/** The handoff value `uiux dev` passes to the server it spawns. */
+/** The handoff value `specdesk dev` passes to the server it spawns. */
 export function encodeDevHandoff(input: Readonly<{ host?: string; origins: readonly string[] }>): string {
 	return JSON.stringify({ host: input.host ?? null, origins: input.origins })
 }
@@ -178,13 +178,13 @@ export function isPlaintextNetworkOrigin(origin: ConfiguredOrigin): boolean {
  * plaintext warning for each `http` origin that is not a loopback origin.
  */
 export function startupLines(loopbackUrl: string, network: NetworkConfig): readonly string[] {
-	const lines = [`uiux: loopback URL ${loopbackUrl}`]
-	for (const origin of network.origins) lines.push(`uiux: configured origin ${origin.origin}`)
+	const lines = [`specdesk: loopback URL ${loopbackUrl}`]
+	for (const origin of network.origins) lines.push(`specdesk: configured origin ${origin.origin}`)
 	for (const origin of network.origins.filter(isPlaintextNetworkOrigin))
-		lines.push(`uiux: warning: ${origin.origin} is plain HTTP. Sign-in links, session cookies and Tokens cross the network in clear text there, and roster administration is refused on it. Prefer an https origin served by a TLS-terminating proxy.`)
+		lines.push(`specdesk: warning: ${origin.origin} is plain HTTP. Sign-in links, session cookies and Tokens cross the network in clear text there, and roster administration is refused on it. Prefer an https origin served by a TLS-terminating proxy.`)
 	if (exposesPlainPortBehindHttpsOnly(network)) {
 		const port = new URL(loopbackUrl).port || '80'
-		lines.push(`uiux: warning: listening on ${network.bindHost} with only https origins, so the plain HTTP port ${port} is also reachable from the network. Keep the loopback bind behind the TLS-terminating proxy, or block port ${port} with a firewall.`)
+		lines.push(`specdesk: warning: listening on ${network.bindHost} with only https origins, so the plain HTTP port ${port} is also reachable from the network. Keep the loopback bind behind the TLS-terminating proxy, or block port ${port} with a firewall.`)
 	}
 	return lines
 }

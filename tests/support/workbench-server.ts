@@ -8,14 +8,14 @@ import { provisionToken, sessionCookieFor } from './access'
 export type WorkbenchServer = Readonly<{
 	origin: string
 	workspaceRoot: string
-	/** A human Owner's bearer token in the private Workspace copy's roster (test UIUX_HOME). */
+	/** A human Owner's bearer token in the private Workspace copy's roster (test SPECDESK_HOME). */
 	token: string
 	/** That Owner's Workbench session cookie, for browsers and Workbench-only routes such as resolve. */
 	cookie: Readonly<{ name: string; value: string }>
 	/** `cookie` header value for `fetch`. */
 	headers: Readonly<Record<string, string>>
 	close: () => Promise<void>
-	/** Stops the server process and starts a new one on the same port, Workspace and `UIUX_HOME`. */
+	/** Stops the server process and starts a new one on the same port, Workspace and `SPECDESK_HOME`. */
 	restart: () => Promise<void>
 }>
 
@@ -45,7 +45,7 @@ async function freePort(): Promise<number> {
  * server starts.
  */
 export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void> }> = {}): Promise<WorkbenchServer> {
-	const workspaceRoot = await mkdtemp(join(REPOSITORY_ROOT, '.uiux-browser-test-'))
+	const workspaceRoot = await mkdtemp(join(REPOSITORY_ROOT, '.specdesk-browser-test-'))
 	let token: string
 	try {
 		// The fixture is a current-schema Workspace (schemaVersion 7): its root holds workspace.json and
@@ -73,7 +73,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 				PORT: String(port),
 				NITRO_HOST: '127.0.0.1',
 				NITRO_PORT: String(port),
-				UIUX_WORKSPACE_ROOT: workspaceRoot,
+				SPECDESK_WORKSPACE_ROOT: workspaceRoot,
 			},
 		})
 		serverProcess.stdout?.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })

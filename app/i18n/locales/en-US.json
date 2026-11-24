@@ -1,6 +1,6 @@
 {
   "app": {
-    "title": "UIUX Workbench"
+    "title": "specdesk Workbench"
   },
   "common": {
     "cancel": "Cancel",
@@ -51,14 +51,14 @@
     "traditionalChinese": "繁體中文"
   },
   "server": {
-    "unreachable": "Can't reach the UIUX server.",
-    "unreachableHint": "Check that uiux dev is still running. Unsaved edits stay on this page.",
+    "unreachable": "Can't reach the specdesk server.",
+    "unreachableHint": "Check that specdesk dev is still running. Unsaved edits stay on this page.",
     "reconnecting": "Reconnecting…"
   },
   "authoring": {
     "access": {
       "device": "Editing needs a window at least 1280px wide.",
-      "unsupported": "This version of UIUX doesn't support this Workspace's schema, so it can't be edited."
+      "unsupported": "This version of specdesk doesn't support this Workspace's schema, so it can't be edited."
     }
   },
   "overview": {
@@ -91,8 +91,8 @@
   },
   "access": {
     "login": {
-      "title": "Sign in to UIUX",
-      "description": "Open the sign-in link that uiux dev or your Owner gave you, or paste a member token.",
+      "title": "Sign in to specdesk",
+      "description": "Open the sign-in link that specdesk dev or your Owner gave you, or paste a member token.",
       "signingIn": "Signing you in…",
       "tokenLabel": "Member token",
       "tokenHelp": "A token stays valid after you sign in. Paste it only into this Workbench.",
@@ -203,7 +203,7 @@
         "error": "The member list of this host couldn’t be read."
       },
       "unknownKeys": "Unknown keys",
-      "unknownKeysHelp": "Holds {keys}, which this version of UIUX doesn’t know, so it labels no member.",
+      "unknownKeysHelp": "Holds {keys}, which this version of specdesk doesn’t know, so it labels no member.",
       "actionsLabel": "Actions for {name}",
       "edit": "Edit",
       "moveUp": "Move up",
@@ -252,7 +252,7 @@
       "expires30": "In 30 days",
       "expiresNever": "Never",
       "revealTitle": "Copy this token now",
-      "revealDescription": "It is shown only once. Keep it in an environment variable such as UIUX_MCP_TOKEN and never commit it.",
+      "revealDescription": "It is shown only once. Keep it in an environment variable such as SPECDESK_MCP_TOKEN and never commit it.",
       "mcpHint": "In the MCP client config, send the header Authorization: Bearer followed by this token.",
       "copy": "Copy",
       "copied": "Copied.",
@@ -309,7 +309,7 @@
       "humanOnly": "People only",
       "humanOnlyAgent": "An Agent can’t hold this key.",
       "missing": "Also needs {keys}",
-      "unknownTitle": "Keys this version of UIUX doesn’t know",
+      "unknownTitle": "Keys this version of specdesk doesn’t know",
       "unknownHelp": "They are kept and grant nothing. Starting from a preset keeps them too.",
       "unknownHelpPreset": "They are kept. While the preset holds one, it labels no member.",
       "gap": "{key} needs {keys}.",
@@ -393,7 +393,7 @@
       "nickname_taken": "That nickname is already used in this Workspace.",
       "session_not_found": "That session does not exist or has already ended.",
       "token_not_found": "That token does not exist or was already revoked.",
-      "unknown_key": "That permission key does not exist in this version of UIUX.",
+      "unknown_key": "That permission key does not exist in this version of specdesk.",
       "preset_duplicate": "Two Access presets would have the same keys. Each preset needs its own key set.",
       "preset_name_taken": "Another Access preset already uses this name.",
       "preset_name_invalid": "A preset name needs 1 to 40 characters, no control or invisible formatting characters, and cannot be Custom.",
@@ -402,7 +402,7 @@
       "presets_missing": "This Workspace has no Access presets file, so every member is Custom. Saving the presets creates it.",
       "roster_missing": "This Workspace has no member list yet.",
       "store_invalid": "The member list file is damaged.",
-      "admin_origin_rejected": "Members, Tokens, sign-in links and sessions are managed only on the server host’s loopback URL or on an https address, never over plain HTTP on the network. Use one of those, or the uiux member, token, invite and session commands on the host."
+      "admin_origin_rejected": "Members, Tokens, sign-in links and sessions are managed only on the server host’s loopback URL or on an https address, never over plain HTTP on the network. Use one of those, or the specdesk member, token, invite and session commands on the host."
     },
     "auth": {
       "invalid_credential": "This link or token is not valid for this Workspace.",
@@ -462,7 +462,7 @@
       "invalid_schema_version": "The Workspace format version is not valid.",
       "invalid_theme_entry": "Each theme must be an object.",
       "manifest_missing": "The Workspace settings file is missing or unreadable.",
-      "schema_unsupported": "This version of UIUX does not support this Workspace’s format."
+      "schema_unsupported": "This version of specdesk does not support this Workspace’s format."
     },
     "events": {
       "stream_limit": "This browser already has the most live-update connections allowed. This tab checks for changes regularly instead."

@@ -5,7 +5,7 @@ import { builtInAccessPresetsFile } from '../domain/access-presets/schema'
 import { checkGitWorkTree, gitRequiredMessage, type GitWorkTreeCheck } from '../persistence/git'
 import { V5_LAYOUT, WORKSPACE_DATA_DIRECTORY } from '../persistence/paths'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, WORKSPACE_GITIGNORE_RULES } from '../product/workspace-schema'
-import { isSameOrInside, realFuturePath, resolveUiuxHome } from '../server/access/store'
+import { isSameOrInside, realFuturePath, resolveSpecdeskHome } from '../server/access/store'
 import { writeStderrLine, writeStdoutLine } from './output'
 
 export type InitCommandOptions = Readonly<{
@@ -16,17 +16,17 @@ export type InitCommandOptions = Readonly<{
 	stderr?: (line: string) => void
 	/** Test seam: whether a directory is inside a Git work tree (`checkGitWorkTree`, which runs `git`). */
 	git?: (path: string) => GitWorkTreeCheck
-	/** The environment that names `UIUX_HOME`; `process.env` by default. */
+	/** The environment that names `SPECDESK_HOME`; `process.env` by default. */
 	env?: Readonly<Record<string, string | undefined>>
 }>
 
 /**
- * `uiux init [--workspace <dir>]` (Clauses 01a1144e-55a3-74c4-8bf8-3205e968e275 and
+ * `specdesk init [--workspace <dir>]` (Clauses 01a1144e-55a3-74c4-8bf8-3205e968e275 and
  * 01a1144e-55be-785d-b494-7f7da834572a): creates a minimal current-schema Workspace in `<dir>`, by
- * default `<git toplevel>/.uiux/`. Git is required (Clause 01a1ece9-97ec-736f-99a3-80b76efc800b): a
+ * default `<git toplevel>/.specdesk/`. Git is required (Clause 01a1ece9-97ec-736f-99a3-80b76efc800b): a
  * directory outside a Git work tree, `git` that cannot be run to tell, and a default location with no
  * work tree to take the top level of, are refused with `workspace.git_required` and status 2 before
- * anything is written, so no `<cwd>/.uiux/` is created. A directory that does not exist yet is checked in
+ * anything is written, so no `<cwd>/.specdesk/` is created. A directory that does not exist yet is checked in
  * its nearest existing ancestor. `<dir>`
  * holds the manifest directly. It writes `workspace.json` (a `defaultLocale`, empty viewport and
  * theme registries), an `access-presets.json` holding the built-in Access presets (Clause
@@ -36,7 +36,7 @@ export type InitCommandOptions = Readonly<{
  * leaves a directory that looks initialized.
  *
  * It refuses, changing nothing, a directory whose manifest already exists, including the parent of a
- * Workspace root whose manifest is in `.uiux/`, and a directory that is `UIUX_HOME`, lies inside it
+ * Workspace root whose manifest is in `.specdesk/`, and a directory that is `SPECDESK_HOME`, lies inside it
  * or contains it, by real path (Clause 01a1144e-5649-7ba2-bb90-ad49658f0400, owner ruling 2 of
  * https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18870730). Every check runs
  * before the first write. Returns 0 on success, 2 when refused.
@@ -50,7 +50,7 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 	if (options.workspace === undefined) {
 		const found = probe(cwd)
 		if (!found.ok) {
-			err(`uiux: ${gitRequiredMessage(found.message)}`)
+			err(`specdesk: ${gitRequiredMessage(found.message)}`)
 			return 2
 		}
 		root = join(found.toplevel, WORKSPACE_DATA_DIRECTORY.workspaceMeta)
@@ -59,23 +59,23 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 		root = resolve(cwd, options.workspace)
 		const found = probe(root)
 		if (!found.ok) {
-			err(`uiux: ${gitRequiredMessage(found.message)}`)
+			err(`specdesk: ${gitRequiredMessage(found.message)}`)
 			return 2
 		}
 	}
 
-	const home = resolveUiuxHome(options.env ?? process.env)
+	const home = resolveSpecdeskHome(options.env ?? process.env)
 	const realRoot = realFuturePath(root)
 	const realHome = realFuturePath(home)
 	if (isSameOrInside(realHome, realRoot) || isSameOrInside(realRoot, realHome)) {
-		err(`uiux: the Workspace directory ${root} overlaps UIUX_HOME (${home}), which holds host-local rosters and history. Choose another directory with --workspace <dir>, or set UIUX_HOME to a directory outside it.`)
+		err(`specdesk: the Workspace directory ${root} overlaps SPECDESK_HOME (${home}), which holds host-local rosters and history. Choose another directory with --workspace <dir>, or set SPECDESK_HOME to a directory outside it.`)
 		return 2
 	}
 
 	let rootExists: boolean
 	try {
 		if (!(await stat(root)).isDirectory()) {
-			err(`uiux: Workspace root is not a directory: ${root}`)
+			err(`specdesk: Workspace root is not a directory: ${root}`)
 			return 2
 		}
 		rootExists = true
@@ -83,7 +83,7 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 	catch (error) {
 		const code = (error as NodeJS.ErrnoException | undefined)?.code
 		if (code === 'ENOTDIR') {
-			err(`uiux: Workspace root is not a directory: ${root}`)
+			err(`specdesk: Workspace root is not a directory: ${root}`)
 			return 2
 		}
 		if (code !== 'ENOENT') throw error
@@ -97,29 +97,29 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 		for (const manifest of [V5_LAYOUT.manifestPath, `${WORKSPACE_DATA_DIRECTORY.workspaceMeta}/${V5_LAYOUT.manifestPath}`]) {
 			const path = join(root, ...manifest.split('/'))
 			if (await exists(path)) {
-				err(`uiux: Workspace is already initialized: ${path}`)
+				err(`specdesk: Workspace is already initialized: ${path}`)
 				return 2
 			}
 		}
 		if (await exists(accessPresetsPath)) {
-			err(`uiux: ${root} already holds ${V5_LAYOUT.accessPresetsPath}; remove it or choose another directory.`)
+			err(`specdesk: ${root} already holds ${V5_LAYOUT.accessPresetsPath}; remove it or choose another directory.`)
 			return 2
 		}
 		if (await exists(gitignorePath) && !(await lstat(gitignorePath)).isFile()) {
-			err(`uiux: ${gitignorePath} is not a regular file; remove it or choose another directory.`)
+			err(`specdesk: ${gitignorePath} is not a regular file; remove it or choose another directory.`)
 			return 2
 		}
 	}
 	else {
-		// A symbolic link whose target is missing: its target is not checked against UIUX_HOME above,
+		// A symbolic link whose target is missing: its target is not checked against SPECDESK_HOME above,
 		// and mkdir cannot create through it.
 		if ((await lstat(root).catch(() => undefined))?.isSymbolicLink()) {
-			err(`uiux: Workspace root is a symbolic link whose target does not exist: ${root}. Pass --workspace <dir> naming a real directory.`)
+			err(`specdesk: Workspace root is a symbolic link whose target does not exist: ${root}. Pass --workspace <dir> naming a real directory.`)
 			return 2
 		}
 		try { await mkdir(root, { recursive: true }) }
 		catch (error) {
-			err(`uiux: cannot create the Workspace directory ${root}: ${error instanceof Error ? error.message : String(error)}`)
+			err(`specdesk: cannot create the Workspace directory ${root}: ${error instanceof Error ? error.message : String(error)}`)
 			return 2
 		}
 	}
@@ -137,14 +137,14 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 	}
 	catch (error) {
 		if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw error
-		err(`uiux: Workspace is already initialized: ${join(root, V5_LAYOUT.manifestPath)}`)
+		err(`specdesk: Workspace is already initialized: ${join(root, V5_LAYOUT.manifestPath)}`)
 		return 2
 	}
 
-	out(`Initialized UIUX Workspace at ${root}`)
+	out(`Initialized specdesk Workspace at ${root}`)
 	out(basename(root) === WORKSPACE_DATA_DIRECTORY.workspaceMeta
-		? `  Start it with: uiux dev (from ${resolve(root, '..')} or below), or uiux dev --workspace ${root}`
-		: `  Start it with: uiux dev --workspace ${root}`)
+		? `  Start it with: specdesk dev (from ${resolve(root, '..')} or below), or specdesk dev --workspace ${root}`
+		: `  Start it with: specdesk dev --workspace ${root}`)
 	return 0
 }
 

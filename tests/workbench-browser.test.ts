@@ -45,7 +45,7 @@ async function openWorkbench(path: string, setup: ChromeSetup): Promise<{ contex
 	})
 	await context.addInitScript(([mode, locale]) => {
 		localStorage.setItem('nuxt-color-mode', mode)
-		localStorage.setItem('uiux.workbench.locale', locale)
+		localStorage.setItem('specdesk.workbench.locale', locale)
 	}, [setup.mode, setup.locale ?? 'en-US'] as const)
 	await context.addCookies([{ ...(setup.cookie ?? server.cookie), url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 	const page = await context.newPage()
