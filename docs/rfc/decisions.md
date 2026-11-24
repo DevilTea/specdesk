@@ -224,6 +224,7 @@
 | D189 | 分支樣式的語法比照 GitHub ruleset 的 fnmatch：`*` 不跨 `/`，`**` 可以跨 `/`，`?` 是單一字元，`[...]` 是字元類別，其餘照字面比對；大小寫有別；比對分支的短名稱 | [23](cross-cutting/23-git-team-server.md) |
 | D190 | `SPECDESK_SECRET_KEY` 在所有模式都必填，包括本機開發和測試；沒有設定時啟動失敗，錯誤訊息附上產生金鑰的方法；不自動產生，金鑰不和 SQLite 資料庫一起放在資料目錄 | [29](cross-cutting/29-platform-accounts.md) |
 | D191 | 同一個資料目錄同時只能有一個 specdesk 實例：服務啟動時獨占資料目錄，已經有實例在執行就拒絕啟動，程序結束時釋放；這個實例守衛和並行控制用的應用層鎖分開，不改變 D134；部署文件要求更新時先停掉舊的實例，不使用新舊重疊的 rolling update | [20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md) |
+| D192 | 平台政策的預設值：只有平台管理員能建立專案、token 最長效期 365 天、密碼最短 12 個字元、登入頻率限制每 60 秒 10 次；都可以用環境變數調整 | [29](cross-cutting/29-platform-accounts.md) |
 
 ## 既有、可以重用的決策
 
