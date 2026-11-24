@@ -1,4 +1,5 @@
-import { resolve } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 
 import type { McpHttpHandler } from '@modelcontextprotocol/server'
 import { createLeaseManager, type LeaseManager } from '../application/access/leases'
@@ -8,6 +9,7 @@ import { createWorkspaceApplicationSession } from '../application/services/works
 import { createSpecdeskMcpHttpHandler } from '../mcp/server'
 import { formatOriginHost } from './loopback-guard'
 import { FileNativePersistence } from '../persistence/file-native'
+import { checkGitWorkTree, gitRequiredMessage } from '../persistence/git'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../product/workspace-schema'
 import { AccessService } from './access/service'
 import { AccessStore, resolveSpecdeskHome } from './access/store'
@@ -66,7 +68,9 @@ export function createSelectedWorkspaceServerRuntime(
 ): SelectedWorkspaceServerRuntime {
 	const selectedRoot = resolve(root)
 	const persistence = new FileNativePersistence({
-		root: selectedRoot,
+		...selectedWorkspacePlacement(selectedRoot),
+		// 交易日誌放在服務資料目錄（D115）；P0-08 改成傳專案的子目錄。
+		dataDirectory: options?.specdeskHome ?? resolveSpecdeskHome(),
 		schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
 	})
 	const serverOrigin = options?.serverOrigin ?? resolveInternalServerOrigin()
@@ -120,6 +124,26 @@ export function createSelectedWorkspaceServerRuntime(
 			await mcp.close()
 		},
 	})
+}
+
+/**
+ * 選定的 Workspace 在哪個 worktree：Git 的 top level 是 worktree 根目錄，Workspace 路徑是相對於它的
+ * 路徑（Git 是必要條件，server plugin 啟動前已經檢查）。這是單一 Workspace server 的過渡做法，P0-08
+ * 改成由專案的 runtime 直接給 worktree 和 G0 指定的 Workspace 路徑。
+ */
+function selectedWorkspacePlacement(selectedRoot: string): Readonly<{ worktreeRoot: string; workspacePath: string }> {
+	const git = checkGitWorkTree(selectedRoot)
+	if (!git.ok) throw new Error(`specdesk: ${gitRequiredMessage(git.message)}`)
+	const worktreeRoot = realOrResolved(git.toplevel)
+	const workspacePath = relative(worktreeRoot, realOrResolved(selectedRoot)).split(sep).join('/')
+	if (workspacePath === '..' || workspacePath.startsWith('../') || isAbsolute(workspacePath))
+		throw new Error(`specdesk: the selected Workspace ${selectedRoot} is not inside its Git work tree ${worktreeRoot}.`)
+	return { worktreeRoot, workspacePath }
+}
+
+function realOrResolved(path: string): string {
+	try { return realpathSync.native(path) }
+	catch { return resolve(path) }
 }
 
 /**

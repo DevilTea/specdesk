@@ -1,262 +1,493 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { builtInAccessPresetsFile, type AccessPresetsFile } from '../src/domain/access-presets/schema'
-import { canonicalJsonBytes, FileNativePersistence, type PersistenceFaultPoint } from '../src/persistence'
-import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
-import { createCurrentWorkspace } from './support/workspace-layout'
+import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
+import { createUuidV7Generator, isUuidV7, uuidV7Timestamp } from '../src/domain/uuid-v7'
+import {
+	revisionForBytes,
+	storageStateKey,
+	type FileNativePersistence,
+	type FileNativePersistenceOptions,
+	type PersistenceFaultPoint,
+} from '../src/persistence'
+import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../src/product/workspace-schema'
+import { deferred, listFiles, makeStorageProject } from './support/storage-project'
+import { currentManifest, writeManifest } from './support/workspace-layout'
 
 /**
- * 儲存引擎核心的行為（src/persistence/file-native.ts）。原本在 tests/persistence.test.ts 以 View、Review
- * 為對象；那些領域隨後續階段的程式碼移出版控（D188）後，改用還存在的 Workspace manifest 和 Access presets
- * 檔案驗證同樣的保證：跨實例的 CAS 序列化、符號連結的鎖、建立時不覆寫外部檔案、改名前失敗保留原內容、
- * 多檔交易的回復，以及有 COMMITTED 標記的未完成交易的清理。
+ * P0-10 儲存引擎（D4、D57、D58、D59、D62、D115、D120、D134）。驗收條件來自 RFC 20 §1–§4、§7 和
+ * phase-0 的 P0-10 列：
+ *
+ * - 資源是 pretty-printed、key 排序的 JSON（D59），新資源由引擎配發 UUIDv7（D57、D134）；
+ * - 並行寫入照 revision CAS 拒絕；同一個專案不同 worktree 的實例互不影響（20 §7、D134）；
+ * - 軟刪除保留 ID 和資料、預設不列出、可以明確讀取和復原（D58）；
+ * - 跨資源寫入走交易日誌，崩潰在任何階段後都能復原（20 §1、§7）；
+ * - 日誌和鎖不出現在 Workspace 或 `.git` 裡（D115），鎖是程序內的應用層鎖（D134）；
+ * - 只寫 schemaVersion 1，其他版本拒絕（D62、D112）。
+ *
+ * 這個檔案取代原本 uiux 的 persistence-core 測試；原本「符號連結的跨程序鎖檔」那一條改成狀態目錄位置的
+ * 檢查，因為已經沒有鎖檔（D134）。
  */
 
-const PRESETS = 'access-presets.json'
-const MANIFEST = 'workspace.json'
-const roots: string[] = []
+const cleanup: string[] = []
 
 afterEach(async () => {
-	await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
-async function makeRoot(): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), 'specdesk-persistence-core-'))
-	roots.push(root)
-	return root
-}
+const makeProject = () => makeStorageProject(cleanup)
 
-async function newWorkspace(): Promise<{ root: string; persistence: FileNativePersistence }> {
-	const root = await makeRoot()
-	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
-	await createCurrentWorkspace(persistence)
-	return { root, persistence }
-}
-
-/** The built-in presets with only the first `count` of them, a distinct, valid Access presets file. */
-function presets(count: number): AccessPresetsFile {
-	const file = builtInAccessPresetsFile()
-	return { ...file, presets: file.presets.slice(0, count) }
-}
-
-async function readPresets(persistence: FileNativePersistence): Promise<Readonly<{ resource: AccessPresetsFile; revision: string }>> {
-	const read = await persistence.accessPresets.readInspected()
-	if (!read?.resource) throw new Error('Access presets missing')
-	return { resource: read.resource, revision: read.revision }
-}
-
-describe('file-native persistence core', () => {
-	it('keeps a byte-derived revision stable across instances and detects out-of-band edits in CAS', async () => {
-		const { root, persistence } = await newWorkspace()
-		const initial = await readPresets(persistence)
-		const second = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
-		expect((await readPresets(second)).revision).toBe(initial.revision)
-
-		const external = Buffer.concat([await readFile(join(root, PRESETS)), Buffer.from('  \n')])
-		await writeFile(join(root, PRESETS), external)
-		const result = await persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: initial.revision as never, resource: presets(1) })
-		expect(result.ok).toBe(false)
-		if (!result.ok) {
-			expect(result.conflict.code).toBe('revision_conflict')
-			expect(result.conflict.currentRevision).not.toBe(initial.revision)
-		}
-		expect(await readFile(join(root, PRESETS))).toEqual(external)
+describe('resource format (D57, D59)', () => {
+	it('writes a new resource as pretty-printed JSON with sorted keys and an engine-assigned UUIDv7 id', async () => {
+		const project = await makeProject()
+		const engine = project.open(project.repo)
+		const { id, revision } = await engine.collection('note').create({ title: 'A', meta: { zeta: 1, alpha: [2, 1] }, '10': 'ten', '2': 'two' })
+		expect(isUuidV7(id)).toBe(true)
+		const bytes = await readFile(join(project.repo, '.specdesk', 'notes', `${id}.json`), 'utf8')
+		// 物件成員依 key 的 code unit 排序（"10" 在 "2" 前面），陣列保留順序，縮排兩格，最後一個換行。
+		expect(bytes).toBe([
+			'{',
+			'  "10": "ten",',
+			'  "2": "two",',
+			`  "id": "${id}",`,
+			'  "meta": {',
+			'    "alpha": [',
+			'      2,',
+			'      1',
+			'    ],',
+			'    "zeta": 1',
+			'  },',
+			'  "title": "A"',
+			'}',
+			'',
+		].join('\n'))
+		expect(await engine.collection('note').read(id)).toEqual({ id, deleted: false, data: { title: 'A', meta: { zeta: 1, alpha: [2, 1] }, '10': 'ten', '2': 'two' }, revision })
 	})
 
-	it('serializes competing CAS operations across persistence instances sharing one Workspace', async () => {
-		const { root, persistence } = await newWorkspace()
-		const initial = await readPresets(persistence)
-		let entered!: () => void
-		let release!: () => void
-		const enteredFault = new Promise<void>(resolve => entered = resolve)
-		const gate = new Promise<void>(resolve => release = resolve)
+	it('writes the manifest and the Access presets file in the same pretty, sorted format', async () => {
+		const project = await makeProject()
+		const manifest = await readFile(join(project.repo, '.specdesk', 'workspace.json'), 'utf8')
+		expect(manifest).toBe(`${JSON.stringify({ i18n: { defaultLocale: 'en-US' }, schemaVersion: 1, themes: {}, viewports: {} }, null, 2)}\n`)
+		expect(JSON.parse(await readFile(join(project.repo, '.specdesk', 'access-presets.json'), 'utf8'))).toEqual(builtInAccessPresetsFile())
+	})
+
+	it('refuses resource data that sets the engine-managed id or deleted fields', async () => {
+		const project = await makeProject()
+		const notes = project.open(project.repo).collection('note')
+		await expect(notes.create({ id: '0190a000-0000-7000-8000-000000000000', title: 'x' })).rejects.toMatchObject({ code: 'persistence.invalid_resource' })
+		await expect(notes.create({ deleted: true })).rejects.toMatchObject({ code: 'persistence.invalid_resource' })
+		const { id, revision } = await notes.create({ title: 'x' })
+		await expect(notes.update({ id, expectedRevision: revision, data: { deleted: true } })).rejects.toMatchObject({ code: 'persistence.invalid_resource' })
+		expect(await listFiles(join(project.repo, '.specdesk', 'notes'))).toEqual([`${id}.json`])
+	})
+
+	it('lists resources in creation order because UUIDv7 ids sort by time', async () => {
+		const project = await makeProject()
+		const notes = project.open(project.repo).collection('note')
+		const created: string[] = []
+		for (let index = 0; index < 20; index += 1) created.push((await notes.create({ index })).id)
+		expect([...created].sort()).toEqual(created)
+		expect((await notes.list()).map(resource => resource.id)).toEqual(created)
+	})
+})
+
+describe('UUIDv7 generation (D57)', () => {
+	it('sets version 7, the RFC 9562 variant and the current millisecond', () => {
+		const before = Date.now()
+		const id = createUuidV7Generator()()
+		expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
+		expect(uuidV7Timestamp(id)).toBeGreaterThanOrEqual(before)
+		expect(uuidV7Timestamp(id)).toBeLessThanOrEqual(Date.now())
+	})
+
+	it('stays strictly increasing within one millisecond, past counter overflow, and when the clock goes back', () => {
+		let now = 1_700_000_000_000
+		const next = createUuidV7Generator({ now: () => now, random: bytes => bytes.fill(0xFF) })
+		const ids: string[] = []
+		for (let index = 0; index < 5_000; index += 1) ids.push(next())
+		now -= 10_000
+		for (let index = 0; index < 10; index += 1) ids.push(next())
+		expect(ids.every(isUuidV7)).toBe(true)
+		expect(new Set(ids).size).toBe(ids.length)
+		expect([...ids].sort()).toEqual(ids)
+	})
+})
+
+describe('revision CAS (20 §7)', () => {
+	it('rejects a write with a stale revision and leaves the file unchanged', async () => {
+		const project = await makeProject()
+		const notes = project.open(project.repo).collection('note')
+		const { id, revision } = await notes.create({ title: 'v1' })
+		const second = await notes.update({ id, expectedRevision: revision, data: { title: 'v2' } })
+		expect(second.ok).toBe(true)
+		const path = join(project.repo, '.specdesk', 'notes', `${id}.json`)
+		const before = await readFile(path)
+		const stale = await notes.update({ id, expectedRevision: revision, data: { title: 'v3' } })
+		expect(stale).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: second.ok ? second.revision : undefined } })
+		expect(await readFile(path)).toEqual(before)
+	})
+
+	it('derives the revision from the bytes, so an out-of-band edit makes the old revision stale', async () => {
+		const project = await makeProject()
+		const notes = project.open(project.repo).collection('note')
+		const { id, revision } = await notes.create({ title: 'v1' })
+		const path = join(project.repo, '.specdesk', 'notes', `${id}.json`)
+		await writeFile(path, `${JSON.stringify({ id, title: 'edited' })}\n`)
+		const result = await notes.update({ id, expectedRevision: revision, data: { title: 'v2' } })
+		expect(result.ok).toBe(false)
+		expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ id, title: 'edited' })
+		// 另一個實例讀到同一個 revision。
+		expect((await project.open(project.repo).collection('note').read(id))?.revision).toBe((await notes.read(id))?.revision)
+	})
+
+	it('lets exactly one of two concurrent writers with the same revision win, across two instances of one worktree', async () => {
+		const project = await makeProject()
+		const entered = deferred()
+		const gate = deferred()
 		let held = false
-		const first = new FileNativePersistence({
-			root,
-			schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
+		const first = project.open(project.repo, {
 			async fault(point) {
 				if (point === 'file.before_rename' && !held) {
 					held = true
-					entered()
-					await gate
+					entered.resolve()
+					await gate.promise
 				}
 			},
 		})
-		const second = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, lockWaitMilliseconds: 2_000 })
-		const firstWrite = first.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: initial.revision as never, resource: presets(1) })
-		await enteredFault
-		const secondWrite = second.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: initial.revision as never, resource: presets(2) })
+		const notes = first.collection('note')
+		const { id, revision } = await project.open(project.repo).collection('note').create({ title: 'v1' })
+		const second = project.open(project.repo, { lockWaitMilliseconds: 2_000 })
+		const firstWrite = notes.update({ id, expectedRevision: revision, data: { title: 'first' } })
+		await entered.promise
+		const secondWrite = second.collection('note').update({ id, expectedRevision: revision, data: { title: 'second' } })
 		await new Promise(resolve => setTimeout(resolve, 30))
-		release()
+		gate.resolve()
 		const [firstResult, secondResult] = await Promise.all([firstWrite, secondWrite])
 		expect(firstResult.ok).toBe(true)
-		expect(secondResult.ok).toBe(false)
-		if (firstResult.ok && !secondResult.ok)
-			expect(secondResult.conflict.currentRevision).toBe(firstResult.revision)
-		expect((await readPresets(persistence)).resource).toEqual(presets(1))
+		expect(secondResult).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: firstResult.ok ? firstResult.revision : undefined } })
+		expect((await second.collection('note').read(id))?.data).toEqual({ title: 'first' })
 	})
 
-	it('rejects a symbolic-link persistence lock without following or deleting its target', async () => {
-		const { root, persistence } = await newWorkspace()
-		const outside = await makeRoot()
-		const target = join(outside, 'lock-target.json')
-		const targetBytes = Buffer.from(JSON.stringify({ pid: process.pid, token: 'not-a-specdesk-lock' }))
-		await writeFile(target, targetBytes)
-		const lockPath = join(root, persistence.layout.lockPath)
-		await symlink(target, lockPath)
-		await expect(persistence.inspectWorkspace()).rejects.toMatchObject({ code: 'persistence.path_rejected' })
-		expect(await readFile(target)).toEqual(targetBytes)
-		expect((await lstat(lockPath)).isSymbolicLink()).toBe(true)
-	})
-
-	it('does not overwrite an out-of-band file that appears during canonical create', async () => {
-		const root = await makeRoot()
-		const external = Buffer.from('external canonical bytes')
-		let armed = false
-		const persistence = new FileNativePersistence({
-			root,
-			schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
-			async fault(point, details) {
-				if (armed && point === 'file.before_rename' && details.path === PRESETS) {
-					armed = false
-					await writeFile(join(root, PRESETS), external)
+	it('keeps two worktrees of one project independent: a held lock on one never blocks the other', async () => {
+		const project = await makeProject()
+		const worktreeA = await project.worktree('a')
+		const worktreeB = await project.worktree('b')
+		const entered = deferred()
+		const gate = deferred()
+		const engineA = project.open(worktreeA, {
+			async fault(point) {
+				if (point === 'file.before_rename') {
+					entered.resolve()
+					await gate.promise
 				}
 			},
 		})
-		await persistence.workspace.create(JSON.parse(JSON.stringify({ schemaVersion: PRODUCT_WORKSPACE_SCHEMA_POLICY.currentVersion, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })))
-		armed = true
-		await expect(persistence.accessPresets.create(builtInAccessPresetsFile())).rejects.toMatchObject({ code: 'persistence.resource_exists' })
-		expect(await readFile(join(root, PRESETS))).toEqual(external)
+		const engineB = project.open(worktreeB, { lockWaitMilliseconds: 200 })
+		expect(engineA.stateDirectory).not.toBe(engineB.stateDirectory)
+		const writeA = engineA.collection('note').create({ title: 'in a' })
+		await entered.promise
+		// worktree A 的寫入停在鎖裡；worktree B 的讀寫照常完成，不會等到 200 ms 的上限。
+		const created = await engineB.collection('note').create({ title: 'in b' })
+		expect((await engineB.collection('note').list()).map(note => note.id)).toEqual([created.id])
+		// 同一個 worktree 的另一個實例要排隊，等超過上限就是 persistence.lock_busy。
+		await expect(project.open(worktreeA, { lockWaitMilliseconds: 100 }).collection('note').list()).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+		gate.resolve()
+		const a = await writeA
+		expect((await engineA.collection('note').list()).map(note => note.id)).toEqual([a.id])
+		expect(await listFiles(join(worktreeA, '.specdesk', 'notes'))).toEqual([`${a.id}.json`])
+		expect(await listFiles(join(worktreeB, '.specdesk', 'notes'))).toEqual([`${created.id}.json`])
+	})
+})
+
+describe('soft delete (D58)', () => {
+	it('marks a resource deleted, keeps its id and data, hides it from listing, reads it explicitly, and restores it', async () => {
+		const project = await makeProject()
+		const notes = project.open(project.repo).collection('note')
+		const kept = await notes.create({ title: 'kept' })
+		const removed = await notes.create({ title: 'removed', body: { text: 'x' } })
+		const path = join(project.repo, '.specdesk', 'notes', `${removed.id}.json`)
+
+		const deleted = await notes.delete({ id: removed.id, expectedRevision: removed.revision })
+		expect(deleted.ok).toBe(true)
+		expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ id: removed.id, title: 'removed', body: { text: 'x' }, deleted: true })
+		expect((await notes.list()).map(note => note.id)).toEqual([kept.id])
+		expect((await notes.list({ includeDeleted: true })).map(note => [note.id, note.deleted])).toEqual([[kept.id, false], [removed.id, true]])
+		const read = await notes.read(removed.id)
+		expect(read).toMatchObject({ id: removed.id, deleted: true, data: { title: 'removed', body: { text: 'x' } } })
+
+		// 已刪除的資源不能改寫或再刪除，要先復原；復原也照 revision CAS。
+		await expect(notes.update({ id: removed.id, expectedRevision: read!.revision, data: { title: 'edited' } })).rejects.toMatchObject({ code: 'persistence.resource_deleted' })
+		await expect(notes.delete({ id: removed.id, expectedRevision: read!.revision })).rejects.toMatchObject({ code: 'persistence.resource_deleted' })
+		expect(await notes.restore({ id: removed.id, expectedRevision: removed.revision })).toMatchObject({ ok: false, conflict: { code: 'revision_conflict' } })
+		const restored = await notes.restore({ id: removed.id, expectedRevision: read!.revision })
+		expect(restored.ok).toBe(true)
+		expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ id: removed.id, title: 'removed', body: { text: 'x' } })
+		expect((await notes.list()).map(note => note.id)).toEqual([kept.id, removed.id])
+		await expect(notes.restore({ id: removed.id, expectedRevision: (await notes.read(removed.id))!.revision })).rejects.toMatchObject({ code: 'persistence.resource_not_deleted' })
 	})
 
-	it('leaves prior single-file bytes intact when an atomic write fails before or right after rename', async () => {
-		const root = await makeRoot()
+	it('rejects a delete with a stale revision', async () => {
+		const project = await makeProject()
+		const notes = project.open(project.repo).collection('note')
+		const { id, revision } = await notes.create({ title: 'v1' })
+		await notes.update({ id, expectedRevision: revision, data: { title: 'v2' } })
+		expect(await notes.delete({ id, expectedRevision: revision })).toMatchObject({ ok: false, conflict: { code: 'revision_conflict' } })
+		expect((await notes.read(id))?.deleted).toBe(false)
+	})
+})
+
+describe('schemaVersion 1 (D62, D112)', () => {
+	it('is the current version and the one a new Workspace is written at', async () => {
+		expect(CURRENT_WORKSPACE_SCHEMA_VERSION).toBe(1)
+		const project = await makeProject()
+		expect(JSON.parse(await readFile(join(project.repo, '.specdesk', 'workspace.json'), 'utf8')).schemaVersion).toBe(1)
+		await expect(project.open(project.repo).workspace.create(currentManifest({ schemaVersion: 2 }) as never)).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+	})
+
+	it.each([2, 5, 7])('refuses every collection read and every write in a Workspace at schemaVersion %i and changes nothing', async (schemaVersion) => {
+		const project = await makeProject()
+		const existing = await project.open(project.repo).collection('note').create({ title: 'written at schemaVersion 1' })
+		await writeManifest(join(project.repo, '.specdesk'), currentManifest({ schemaVersion }))
+		const engine = project.open(project.repo)
+		// D62：不把別的版本的資源當成目前格式解讀；manifest 本身照樣回報它宣告的版本。
+		await expect(engine.collection('note').read(existing.id)).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(engine.collection('note').list()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		expect((await engine.inspectWorkspace()).inspection).toMatchObject({ state: 'unsupported', version: schemaVersion })
+		const before = await listFiles(join(project.repo, '.specdesk'))
+		await expect(engine.collection('note').create({ title: 'x' })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		const presetsBytes = await readFile(join(project.repo, '.specdesk', 'access-presets.json'))
+		await expect(engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: revisionForBytes(presetsBytes), resource: builtInAccessPresetsFile() })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		// 單檔資源的讀取也拒絕（D62：沒有舊格式的讀取能力）。
+		await expect(engine.accessPresets.readInspected()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(engine.accessPresets.readRevision()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(engine.writeBatch([{ action: 'create', kind: 'note', data: {} }])).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		expect(await listFiles(join(project.repo, '.specdesk'))).toEqual(before)
+	})
+})
+
+describe('transaction journal (20 §7, D115)', () => {
+	/** 三個資源：改寫 A、軟刪除 C、新增一個；回傳原本和預期的檔案內容。 */
+	async function seedBatch(engine: FileNativePersistence) {
+		const notes = engine.collection('note')
+		const a = await notes.create({ title: 'A1' })
+		const c = await notes.create({ title: 'C1' })
+		return {
+			a,
+			c,
+			operations: [
+				{ action: 'update', kind: 'note', id: a.id, expectedRevision: a.revision, data: { title: 'A2' } },
+				{ action: 'create', kind: 'note', data: { title: 'B1' } },
+				{ action: 'delete', kind: 'note', id: c.id, expectedRevision: c.revision },
+			] as const,
+		}
+	}
+
+	it('applies every operation of a batch at once and leaves no transaction behind', async () => {
+		const project = await makeProject()
+		const engine = project.open(project.repo)
+		const { a, c, operations } = await seedBatch(engine)
+		const result = await engine.writeBatch(operations)
+		expect(result.ok).toBe(true)
+		const created = result.ok ? result.results[1]!.id : ''
+		expect((await engine.collection('note').list()).map(note => [note.id, note.data.title])).toEqual([[a.id, 'A2'], [created, 'B1']].sort(([left], [right]) => left! < right! ? -1 : 1))
+		expect((await engine.collection('note').read(c.id))?.deleted).toBe(true)
+		expect(await listFiles(join(engine.stateDirectory, 'transactions'))).toEqual([])
+	})
+
+	it('writes nothing when any operation of a batch has a stale revision', async () => {
+		const project = await makeProject()
+		const engine = project.open(project.repo)
+		const { a, operations } = await seedBatch(engine)
+		const before = await listFiles(join(project.repo, '.specdesk', 'notes'))
+		const stale = [operations[0], operations[1], { ...operations[2], expectedRevision: a.revision }] as const
+		const result = await engine.writeBatch(stale)
+		expect(result).toMatchObject({ ok: false, conflicts: [{ index: 2, conflict: { code: 'revision_conflict' } }] })
+		expect(await listFiles(join(project.repo, '.specdesk', 'notes'))).toEqual(before)
+		expect((await engine.collection('note').read(a.id))?.data).toEqual({ title: 'A1' })
+	})
+
+	it('rolls back at once when a batch fails in this process', async () => {
+		const project = await makeProject()
 		let armed = false
-		let targetPoint: PersistenceFaultPoint = 'file.before_rename'
-		const persistence = new FileNativePersistence({
-			root,
-			schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
-			fault(point) {
-				if (armed && point === targetPoint) {
-					armed = false
-					throw new Error('injected interruption')
-				}
-			},
-		})
-		await createCurrentWorkspace(persistence)
-		const path = join(root, PRESETS)
-		const original = await readFile(path)
-		const files = (await readdir(root)).sort()
-		const read = await readPresets(persistence)
-
-		armed = true
-		await expect(persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: read.revision as never, resource: presets(1) }))
-			.rejects.toMatchObject({ code: 'persistence.write_failed' })
-		expect(await readFile(path)).toEqual(original)
-		expect((await readdir(root)).sort()).toEqual(files)
-
-		targetPoint = 'file.after_rename'
-		armed = true
-		await expect(persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: read.revision as never, resource: presets(1) }))
-			.rejects.toMatchObject({ code: 'persistence.write_failed' })
-		expect(await readFile(path)).toEqual(original)
-		expect((await readdir(root)).sort()).toEqual(files)
-	})
-
-	it('commits a multi-file transaction to every file it names', async () => {
-		const { root, persistence } = await newWorkspace()
-		const manifest = { schemaVersion: PRODUCT_WORKSPACE_SCHEMA_POLICY.currentVersion, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: { light: {} } }
-		await persistence.withLock(() => persistence.applyFileTransaction([
-			{ path: MANIFEST, bytes: canonicalJsonBytes(manifest) },
-			{ path: PRESETS, bytes: canonicalJsonBytes(presets(1)) },
-		], 'test'))
-		expect(JSON.parse(await readFile(join(root, MANIFEST), 'utf8'))).toEqual(manifest)
-		expect(JSON.parse(await readFile(join(root, PRESETS), 'utf8'))).toEqual(presets(1))
-		expect(await readdir(join(root, persistence.layout.transactionsDir))).toEqual([])
-	})
-
-	it('rolls back BOTH files of a transaction on transaction.before_apply and transaction.after_apply fault injection', async () => {
-		const root = await makeRoot()
-		let injected: { point: PersistenceFaultPoint; index: number } | undefined
-		const persistence = new FileNativePersistence({
-			root,
-			schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
+		const engine = project.open(project.repo, {
 			fault(point, details) {
-				if (injected && point === injected.point && details.index === injected.index && details.operation === 'test') {
-					injected = undefined
-					throw new Error(`Injected fault at ${point} index ${details.index}`)
-				}
+				if (armed && point === 'transaction.after_apply' && details.index === 1) throw new Error('injected')
 			},
 		})
-		await createCurrentWorkspace(persistence)
-		const manifestPath = join(root, MANIFEST)
-		const presetsPath = join(root, PRESETS)
-		const originalManifest = await readFile(manifestPath)
-		const originalPresets = await readFile(presetsPath)
-		const changes = [
-			{ path: MANIFEST, bytes: canonicalJsonBytes({ ...JSON.parse(originalManifest.toString('utf8')), themes: { dark: {} } }) },
-			{ path: PRESETS, bytes: canonicalJsonBytes(presets(1)) },
+		const { a, c, operations } = await seedBatch(engine)
+		const notesDirectory = join(project.repo, '.specdesk', 'notes')
+		const before = new Map(await Promise.all((await listFiles(notesDirectory)).map(async name => [name, await readFile(join(notesDirectory, name), 'utf8')] as const)))
+		armed = true
+		await expect(engine.writeBatch(operations)).rejects.toMatchObject({ code: 'persistence.write_failed' })
+		armed = false
+		expect(await listFiles(notesDirectory)).toEqual([...before.keys()].sort())
+		expect(await readFile(join(notesDirectory, `${a.id}.json`), 'utf8')).toBe(before.get(`${a.id}.json`))
+		expect(await readFile(join(notesDirectory, `${c.id}.json`), 'utf8')).toBe(before.get(`${c.id}.json`))
+		expect(await listFiles(join(engine.stateDirectory, 'transactions'))).toEqual([])
+	})
+
+	/**
+	 * 模擬崩潰：在中斷點把 Workspace 和狀態目錄複製一份（崩潰當下磁碟上的樣子），讓程序內的操作中止，
+	 * 再把複本放回去，用新的實例開啟。復原必須讓 Workspace 回到交易前（沒有 COMMITTED）或交易後
+	 * （有 COMMITTED）的完整狀態，不留下交易目錄或暫存檔。
+	 */
+	const phases: readonly (readonly [string, PersistenceFaultPoint, number | undefined, 'before' | 'after'])[] = [
+		['after backups, before the journal', 'transaction.before_journal', undefined, 'before'],
+		['after the journal, before the first apply', 'transaction.before_apply', 0, 'before'],
+		['after the first file', 'transaction.after_apply', 0, 'before'],
+		['before the second file', 'transaction.before_apply', 1, 'before'],
+		['after the second file', 'transaction.after_apply', 1, 'before'],
+		['after every file, before COMMITTED', 'transaction.before_commit', undefined, 'before'],
+		['after COMMITTED, before cleanup', 'transaction.after_commit', undefined, 'after'],
+	]
+
+	it.each(phases)('recovers a crash %s', async (_label, point, index, expected) => {
+		const project = await makeProject()
+		const workspace = join(project.repo, '.specdesk')
+		const crashImage = join(project.base, 'crash-image')
+		let armed = false
+		let journalSeen: string[] = []
+		const engine = project.open(project.repo, {
+			async fault(hit, details) {
+				if (!armed || hit !== point || (index !== undefined && details.index !== index)) return
+				armed = false
+				await cp(workspace, join(crashImage, 'workspace'), { recursive: true })
+				await cp(engine.stateDirectory, join(crashImage, 'state'), { recursive: true })
+				journalSeen = await listFiles(join(engine.stateDirectory, 'transactions'))
+				throw new Error('simulated crash')
+			},
+		})
+		const { a, c, operations } = await seedBatch(engine)
+		const notesBefore = await listFiles(join(workspace, 'notes'))
+		const aBefore = await readFile(join(workspace, 'notes', `${a.id}.json`), 'utf8')
+		const cBefore = await readFile(join(workspace, 'notes', `${c.id}.json`), 'utf8')
+		armed = true
+		await engine.writeBatch(operations).catch(() => undefined)
+		expect(armed).toBe(false)
+		// 崩潰當下，交易只在資料目錄的狀態目錄裡，Workspace 裡沒有任何日誌。
+		expect(journalSeen.length).toBeGreaterThan(0)
+		expect(await listFiles(join(crashImage, 'workspace'))).not.toContainEqual(expect.stringMatching(/journal|COMMITTED|backup|transaction/u))
+
+		// 放回崩潰當下的磁碟內容，用新的實例開啟。
+		await rm(workspace, { recursive: true, force: true })
+		await rm(engine.stateDirectory, { recursive: true, force: true })
+		await cp(join(crashImage, 'workspace'), workspace, { recursive: true })
+		await cp(join(crashImage, 'state'), engine.stateDirectory, { recursive: true })
+		const reopened = project.open(project.repo)
+		const listed = await reopened.collection('note').list({ includeDeleted: true })
+
+		if (expected === 'before') {
+			expect(await listFiles(join(workspace, 'notes'))).toEqual(notesBefore)
+			expect(await readFile(join(workspace, 'notes', `${a.id}.json`), 'utf8')).toBe(aBefore)
+			expect(await readFile(join(workspace, 'notes', `${c.id}.json`), 'utf8')).toBe(cBefore)
+		}
+		else {
+			expect(listed).toHaveLength(3)
+			expect(listed.find(note => note.id === a.id)?.data).toEqual({ title: 'A2' })
+			expect(listed.find(note => note.id === c.id)?.deleted).toBe(true)
+			expect(listed.filter(note => note.id !== a.id && note.id !== c.id).map(note => note.data)).toEqual([{ title: 'B1' }])
+		}
+		expect(await listFiles(join(reopened.stateDirectory, 'transactions'))).toEqual([])
+		expect((await listFiles(workspace)).filter(name => name.endsWith('.tmp'))).toEqual([])
+	})
+
+	it('blocks reads and keeps a pending journal it cannot verify', async () => {
+		const project = await makeProject()
+		const engine = project.open(project.repo)
+		const { a } = await seedBatch(engine)
+		const transaction = join(engine.stateDirectory, 'transactions', '66666666-6666-4666-8666-666666666666')
+		await mkdir(transaction, { recursive: true })
+		// 別的版面或別的 Workspace 路徑寫下的日誌：不套用、保留，讀寫都擋下。
+		await writeFile(join(transaction, 'journal.json'), JSON.stringify({ format: 'specdesk-storage-journal/1', layout: 'v1', workspacePath: 'elsewhere', entries: [{ path: `notes/${a.id}.json`, existed: false }] }))
+		await expect(engine.collection('note').read(a.id)).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
+		await expect(engine.collection('note').create({ title: 'x' })).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
+		expect(await listFiles(transaction)).toEqual(['journal.json'])
+		expect(await readFile(join(project.repo, '.specdesk', 'notes', `${a.id}.json`), 'utf8')).toContain('"A1"')
+	})
+
+	it('removes the atomic-write temporary files a crash left in the Workspace, and nothing else', async () => {
+		const project = await makeProject()
+		// 新的 worktree：這個程序還沒開過它，第一次取得鎖時清理。
+		const worktree = await project.worktree('crashed')
+		const workspace = join(worktree, '.specdesk')
+		await mkdir(join(workspace, 'notes'), { recursive: true })
+		const leftovers = ['.workspace.json.specdesk-11111111-1111-4111-8111-111111111111.tmp', 'notes/.x.json.specdesk-22222222-2222-4222-8222-222222222222.tmp']
+		for (const leftover of leftovers) await writeFile(join(workspace, leftover), 'partial')
+		await writeFile(join(workspace, 'notes', 'keep.tmp'), 'not ours')
+		await project.open(worktree).inspectWorkspace()
+		const files = await listFiles(workspace)
+		for (const leftover of leftovers) expect(files).not.toContain(leftover)
+		expect(files).toContain('notes/keep.tmp')
+	})
+})
+
+describe('journal and lock placement (D115, D134)', () => {
+	it('never writes a journal or lock file into the Workspace, the worktree or .git, during or after writes', async () => {
+		const project = await makeProject()
+		const worktree = await project.worktree('a')
+		const gitDirectory = join(project.repo, '.git')
+		const gitBefore = await listFiles(gitDirectory)
+		const worktreeBefore = await listFiles(worktree)
+		let during: Readonly<{ worktree: string[]; git: string[]; state: string[] }> | undefined
+		const engine = project.open(worktree, {
+			async fault(point) {
+				if (point === 'transaction.before_commit') during = { worktree: await listFiles(worktree), git: await listFiles(gitDirectory), state: await listFiles(engine.stateDirectory) }
+			},
+		})
+		const notes = engine.collection('note')
+		const one = await notes.create({ title: 'one' })
+		await engine.writeBatch([
+			{ action: 'update', kind: 'note', id: one.id, expectedRevision: one.revision, data: { title: 'two' } },
+			{ action: 'create', kind: 'note', data: { title: 'three' } },
+		])
+		const created = (await notes.list()).map(note => `.specdesk/notes/${note.id}.json`)
+		// 交易進行中：worktree 只多了資源檔，`.git` 沒有變；日誌在資料目錄的狀態目錄裡。
+		expect(during).toBeDefined()
+		expect(during!.worktree).toEqual([...worktreeBefore, ...created].sort())
+		expect(during!.git).toEqual(gitBefore)
+		expect(during!.state).toEqual(expect.arrayContaining(['worktree.json', expect.stringMatching(/^transactions\/[0-9a-f-]{36}\/journal\.json$/u)]))
+		// 結束後：只剩資源檔，沒有鎖檔。
+		expect(await listFiles(worktree)).toEqual([...worktreeBefore, ...created].sort())
+		expect(await listFiles(gitDirectory)).toEqual(gitBefore)
+		expect(await listFiles(engine.stateDirectory)).toEqual(['worktree.json'])
+		expect(engine.stateDirectory).toBe(join(project.dataDirectory, 'storage', storageStateKey(engine.worktreeRoot, '.specdesk')))
+	})
+
+	it('refuses a data directory inside the Workspace or under .git (D115)', async () => {
+		const project = await makeProject()
+		const refusal = (options: Partial<FileNativePersistenceOptions>): unknown => {
+			try { project.open(project.repo, options) }
+			catch (error) { return (error as { code?: unknown }).code }
+			return 'opened'
+		}
+		for (const dataDirectory of [join(project.repo, '.specdesk'), join(project.repo, '.specdesk', 'data'), join(project.repo, '.git', 'specdesk'), join(project.base, 'elsewhere', '.git')])
+			expect(refusal({ dataDirectory }), dataDirectory).toBe('persistence.state_directory_rejected')
+		// Workspace 是 worktree 根目錄本身時，worktree 裡的任何地方都在 Workspace 裡。
+		expect(refusal({ workspacePath: '', dataDirectory: join(project.repo, 'data') })).toBe('persistence.state_directory_rejected')
+		expect(refusal({ workspacePath: '../outside' })).toBe('persistence.state_directory_rejected')
+		expect(refusal({ workspacePath: '.git' })).toBe('persistence.state_directory_rejected')
+		expect(refusal({})).toBe('opened')
+	})
+
+	it('refuses a state directory that records another worktree, so its journals are never applied here', async () => {
+		const project = await makeProject()
+		const engine = project.open(project.repo)
+		await engine.writeBatch([{ action: 'create', kind: 'note', data: {} }])
+		await writeFile(join(engine.stateDirectory, 'worktree.json'), JSON.stringify({ worktreeRoot: '/somewhere/else', workspacePath: '.specdesk' }))
+		await expect(engine.writeBatch([{ action: 'create', kind: 'note', data: {} }])).rejects.toMatchObject({ code: 'persistence.state_directory_rejected' })
+	})
+
+	it('maps each worktree and Workspace path to its own state directory, the same one every time', async () => {
+		const project = await makeProject()
+		const worktree = await project.worktree('a')
+		const keys = [
+			project.open(project.repo).stateDirectory,
+			project.open(worktree).stateDirectory,
+			project.open(project.repo, { workspacePath: 'other' }).stateDirectory,
 		]
-
-		// Before the second file is applied: the first one already moved.
-		injected = { point: 'transaction.before_apply', index: 1 }
-		await expect(persistence.withLock(() => persistence.applyFileTransaction(changes, 'test'))).rejects.toMatchObject({ code: 'persistence.write_failed' })
-		expect(await readFile(manifestPath)).toEqual(originalManifest)
-		expect(await readFile(presetsPath)).toEqual(originalPresets)
-
-		// Right after the first file is applied, before the second.
-		injected = { point: 'transaction.after_apply', index: 0 }
-		await expect(persistence.withLock(() => persistence.applyFileTransaction(changes, 'test'))).rejects.toMatchObject({ code: 'persistence.write_failed' })
-		expect(await readFile(manifestPath)).toEqual(originalManifest)
-		expect(await readFile(presetsPath)).toEqual(originalPresets)
-		expect(await readdir(join(root, persistence.layout.transactionsDir))).toEqual([])
-	})
-
-	it('refuses a transaction path outside the canonical layout before touching anything', async () => {
-		const { root, persistence } = await newWorkspace()
-		const before = (await readdir(root)).sort()
-		await expect(persistence.withLock(() => persistence.applyFileTransaction([{ path: 'notes.txt', bytes: Buffer.from('x') }], 'test'))).rejects.toMatchObject({ code: 'persistence.path_rejected' })
-		await expect(persistence.withLock(() => persistence.applyFileTransaction([{ path: PRESETS, bytes: Buffer.from('{}') }, { path: PRESETS }], 'test'))).rejects.toMatchObject({ code: 'persistence.path_rejected' })
-		expect((await readdir(root)).sort()).toEqual(before)
-	})
-
-	it('recovers an interrupted transaction before exposing canonical reads', async () => {
-		const { root, persistence } = await newWorkspace()
-		const oldPresets = await readFile(join(root, PRESETS))
-		await writeFile(join(root, PRESETS), JSON.stringify(presets(1), null, 2))
-
-		const transactionId = '66666666-6666-4666-8666-666666666666'
-		const transactionRoot = join(root, persistence.layout.transactionsDir, transactionId)
-		await mkdir(join(transactionRoot, 'backup'), { recursive: true })
-		await writeFile(join(transactionRoot, 'backup', PRESETS), oldPresets)
-		await writeFile(join(transactionRoot, 'journal.json'), JSON.stringify({ layout: persistence.layout.id, entries: [{ path: PRESETS, existed: true }] }))
-		await writeFile(join(root, persistence.layout.lockPath), JSON.stringify({ pid: 2_000_000_000, token: '66666666-6666-4666-8666-666666666667' }))
-
-		expect((await persistence.inspectWorkspace()).inspection.state).toBe('current')
-		expect(await readFile(join(root, PRESETS))).toEqual(oldPresets)
-		expect(await readdir(join(root, persistence.layout.transactionsDir))).toEqual([])
-	})
-
-	it('cleans up and keeps the result of a pending transaction whose COMMITTED marker exists', async () => {
-		const { root, persistence } = await newWorkspace()
-		const committedBytes = canonicalJsonBytes(presets(1))
-		await writeFile(join(root, PRESETS), committedBytes)
-		const transactionId = '77777777-7777-4777-8777-777777777777'
-		const transactionDir = join(root, persistence.layout.transactionsDir, transactionId)
-		await mkdir(join(transactionDir, 'backup'), { recursive: true })
-		await writeFile(join(transactionDir, 'backup', PRESETS), canonicalJsonBytes(builtInAccessPresetsFile()))
-		await writeFile(join(transactionDir, 'journal.json'), JSON.stringify({ layout: persistence.layout.id, entries: [{ path: PRESETS, existed: true }] }))
-		await writeFile(join(transactionDir, 'COMMITTED'), 'committed')
-
-		// Any locked operation recovers pending transactions.
-		await persistence.withLock(async () => {})
-
-		expect(await readdir(join(root, persistence.layout.transactionsDir))).not.toContain(transactionId)
-		// A committed transaction is finished, never rolled back.
-		expect(await readFile(join(root, PRESETS))).toEqual(committedBytes)
+		expect(new Set(keys).size).toBe(3)
+		expect(project.open(worktree).stateDirectory).toBe(keys[1])
 	})
 })

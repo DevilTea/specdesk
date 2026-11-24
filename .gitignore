@@ -37,7 +37,3 @@ test-results/
 **/.specdesk/.server-hold.json
 **/.specdesk/.server-hold-*.tmp
 
-# Persistence lock temp files written while a mutation holds the Workspace lock
-**/.specdesk/.persistence-lock-*
-**/.specdesk/.persistence.lock
-

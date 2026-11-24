@@ -6,15 +6,15 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { FileNativePersistence } from '../src/persistence'
 import { setStaleLockHookForTests } from '../src/persistence/stale-lock'
-import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { AccessStore, accessStorePaths, acquireLock } from '../src/server/access/store'
-import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // Issue #325: two processes that judge the same lock stale must not let the slower one delete the
 // lock the faster one took after removing the stale file. Each test pauses one remover between its
 // judgment and its removal, the window in which a removal by path deleted the newer lock.
+//
+// 原本還有一組「persistence lock」的同樣測試，針對儲存引擎的跨程序鎖檔 `.persistence.lock`。D134 把它改成
+// 程序內的應用層鎖，沒有鎖檔可以判斷是否過期，那一組移除；名冊的鎖檔（P0-05 改成平台資料庫前仍然存在）保留。
 
 const cleanup: string[] = []
 
@@ -68,106 +68,6 @@ function pauseFirstRemover(pauseAt: Stage) {
 	})
 	return { paused: paused.promise, resume: () => gate.resolve(), settled: settled.map(entry => entry.promise) }
 }
-
-async function persistenceRoot(): Promise<string> {
-	const root = await temporaryDirectory('specdesk-stale-lock-')
-	await writeCurrentWorkspace(root)
-	return root
-}
-
-function openPersistence(root: string): FileNativePersistence {
-	return new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, lockWaitMilliseconds: 5_000 })
-}
-
-async function plantDeadPersistenceLock(root: string): Promise<string> {
-	const lockPath = join(root, '.persistence.lock')
-	await writeFile(lockPath, JSON.stringify({ pid: deadPid(), token: randomUUID() }))
-	return lockPath
-}
-
-async function persistenceLockFiles(root: string): Promise<string[]> {
-	return (await readdir(root)).filter(name => name === '.persistence.lock' || name.startsWith('.persistence-lock-'))
-}
-
-describe('persistence lock: stale-lock removal race (issue #325)', () => {
-	it('keeps the lock that the faster remover took when the slower remover resumes', async () => {
-		const root = await persistenceRoot()
-		const lockPath = await plantDeadPersistenceLock(root)
-		const race = pauseFirstRemover('judged')
-		const slower = openPersistence(root).withLock(async () => 'slower')
-		await race.paused
-		const faster = await openPersistence(root).withLock(async () => {
-			const held = await readFile(lockPath, 'utf8')
-			race.resume()
-			// The faster remover's attempt settled first; this is the slower one's.
-			await race.settled[1]
-			expect(await readFile(lockPath, 'utf8')).toBe(held)
-			return 'faster'
-		})
-		expect(faster).toBe('faster')
-		expect(await slower).toBe('slower')
-		expect(await persistenceLockFiles(root)).toEqual([])
-	})
-
-	it('lets one remover at a time remove a stale lock: another waits while the claim\'s owner runs', async () => {
-		const root = await persistenceRoot()
-		const lockPath = await plantDeadPersistenceLock(root)
-		const stale = await readFile(lockPath, 'utf8')
-		const race = pauseFirstRemover('claimed')
-		const first = openPersistence(root).withLock(async () => 'first')
-		await race.paused
-		const waiting = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, lockWaitMilliseconds: 120 })
-		await expect(waiting.withLock(async () => 'second')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
-		expect(await readFile(lockPath, 'utf8')).toBe(stale)
-		race.resume()
-		expect(await first).toBe('first')
-		expect(await persistenceLockFiles(root)).toEqual([])
-	})
-
-	it('passes over the claim of a remover that died mid-removal and clears its claims', async () => {
-		const root = await persistenceRoot()
-		await plantDeadPersistenceLock(root)
-		const race = pauseFirstRemover('claimed')
-		const first = openPersistence(root).withLock(async () => 'first')
-		await race.paused
-		// Make the paused remover's claim look like one a killed process left behind.
-		const claims = (await readdir(root)).filter(name => /^\.persistence-lock-break-[\da-f]{32}-0$/u.test(name))
-		expect(claims).toHaveLength(1)
-		await writeFile(join(root, claims[0]!), JSON.stringify({ pid: deadPid(), token: randomUUID() }))
-		expect(await openPersistence(root).withLock(async () => 'second')).toBe('second')
-		race.resume()
-		expect(await first).toBe('first')
-		expect(await persistenceLockFiles(root)).toEqual([])
-	})
-
-	it('has no cap on the claims of dead removers: a lock with many of them is still removed', async () => {
-		const root = await persistenceRoot()
-		await plantDeadPersistenceLock(root)
-		const race = pauseFirstRemover('claimed')
-		const first = openPersistence(root).withLock(async () => 'first')
-		await race.paused
-		const [claim] = (await readdir(root)).filter(name => /^\.persistence-lock-break-[\da-f]{32}-0$/u.test(name))
-		const dead = JSON.stringify({ pid: deadPid(), token: randomUUID() })
-		for (let level = 0; level < 12; level += 1) await writeFile(join(root, claim!.replace(/-0$/u, `-${level}`)), dead)
-		expect(await openPersistence(root).withLock(async () => 'second')).toBe('second')
-		race.resume()
-		expect(await first).toBe('first')
-		expect(await persistenceLockFiles(root)).toEqual([])
-	})
-
-	it('still ends at the wait budget when every removal finds the lock replaced by another stale one', async () => {
-		const root = await persistenceRoot()
-		const lockPath = await plantDeadPersistenceLock(root)
-		setStaleLockHookForTests(async (stage) => {
-			if (stage === 'claimed') {
-				await rm(lockPath)
-				await writeFile(lockPath, JSON.stringify({ pid: deadPid(), token: randomUUID() }))
-			}
-		})
-		const waiting = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, lockWaitMilliseconds: 120 })
-		await expect(waiting.withLock(async () => undefined)).rejects.toMatchObject({ code: 'persistence.lock_busy' })
-	})
-})
 
 describe('roster lock: stale-lock removal race (issue #325)', () => {
 	async function rosterLock() {

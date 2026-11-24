@@ -5,13 +5,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
-import { FileNativePersistence } from '../src/persistence/file-native'
 import { inspectWorkspaceManifest } from '../src/persistence/schema-policy'
 import {
 	CURRENT_WORKSPACE_SCHEMA_VERSION,
 	PRODUCT_WORKSPACE_SCHEMA_POLICY,
 } from '../src/product/workspace-schema'
-import { createCurrentWorkspace, manifestPath, writeManifest } from './support/workspace-layout'
+import { createCurrentWorkspace, manifestPath, openTestPersistence, writeManifest } from './support/workspace-layout'
 
 const temporaryRoots: string[] = []
 
@@ -20,27 +19,24 @@ afterEach(async () => {
 })
 
 describe('product Workspace schema authority', () => {
-	it('defines the product format as version 7, the only version it reads (Clause 01a1144e-534c, Rule 01a1144e-5079)', () => {
-		expect(CURRENT_WORKSPACE_SCHEMA_VERSION).toBe(7)
-		expect(PRODUCT_WORKSPACE_SCHEMA_POLICY).toEqual({ currentVersion: 7 })
+	it('defines the product format as version 1 (D62, D112), the only version it reads (Clause 01a1144e-534c, Rule 01a1144e-5079)', () => {
+		expect(CURRENT_WORKSPACE_SCHEMA_VERSION).toBe(1)
+		expect(PRODUCT_WORKSPACE_SCHEMA_POLICY).toEqual({ currentVersion: 1 })
 	})
 
-	it('inspects a manifest at 7 as current and one at any other version as unsupported (Rule 01a1144e-4fe2, Clause 01a14928-275b)', () => {
-		expect(inspectWorkspaceManifest(workspaceFixture(7), PRODUCT_WORKSPACE_SCHEMA_POLICY)).toMatchObject({ state: 'current', version: 7, diagnostics: [] })
-		for (const version of [1, 2, 3, 4, 5, 6, 8]) {
+	it('inspects a manifest at 1 as current and one at any other version as unsupported (Rule 01a1144e-4fe2, Clause 01a14928-275b)', () => {
+		expect(inspectWorkspaceManifest(workspaceFixture(1), PRODUCT_WORKSPACE_SCHEMA_POLICY)).toMatchObject({ state: 'current', version: 1, diagnostics: [] })
+		for (const version of [2, 3, 4, 5, 6, 7, 8]) {
 			const inspection = inspectWorkspaceManifest(workspaceFixture(version), PRODUCT_WORKSPACE_SCHEMA_POLICY)
-			expect(inspection, String(version)).toMatchObject({ state: 'unsupported', version, targetVersion: 7 })
+			expect(inspection, String(version)).toMatchObject({ state: 'unsupported', version, targetVersion: 1 })
 			const diagnostic = inspection.diagnostics.find(item => item.code === 'workspace.schema_unsupported')
-			expect(diagnostic?.message, String(version)).toBe(`Workspace schemaVersion ${version} is not supported: this specdesk reads only schemaVersion 7. To start over, run specdesk init in a new directory.`)
+			expect(diagnostic?.message, String(version)).toBe(`Workspace schemaVersion ${version} is not supported: this specdesk reads only schemaVersion 1. To start over, run specdesk init in a new directory.`)
 		}
 	})
 
 	it('treats the current schemaVersion as current through the real file-native persistence boundary', async () => {
 		const root = await makeRoot()
-		const persistence = new FileNativePersistence({
-			root,
-			schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
-		})
+		const persistence = openTestPersistence(root)
 
 		await createCurrentWorkspace(persistence, workspaceFixture(CURRENT_WORKSPACE_SCHEMA_VERSION))
 
@@ -59,10 +55,7 @@ describe('product Workspace schema authority', () => {
 		const originalBytes = JSON.stringify(future, null, 2) + '\n'
 		await writeManifest(root, originalBytes)
 
-		const persistence = new FileNativePersistence({
-			root,
-			schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
-		})
+		const persistence = openTestPersistence(root)
 		const inspected = await persistence.inspectWorkspace()
 
 		expect(inspected.inspection).toMatchObject({

@@ -2,7 +2,7 @@ import { lstat, readFile } from 'node:fs/promises'
 
 import type { LabelPreset } from '../../application/access/labels'
 import { labelPresetsOf } from '../../domain/access-presets/schema'
-import { resolveWorkspacePath, V5_LAYOUT, type WorkspaceLayout } from '../../persistence/paths'
+import { resolveWorkspacePath, WORKSPACE_LAYOUT, type WorkspaceLayout } from '../../persistence/paths'
 
 /**
  * The Access presets that label members and that `--preset` and the Members page apply, read from
@@ -19,7 +19,7 @@ import { resolveWorkspacePath, V5_LAYOUT, type WorkspaceLayout } from '../../per
  * replaced atomically, so a read sees one whole version of it.
  */
 export async function readWorkspaceAccessPresets(workspaceRoot: string, givenLayout?: WorkspaceLayout): Promise<readonly LabelPreset[]> {
-	const layout = givenLayout ?? V5_LAYOUT
+	const layout = givenLayout ?? WORKSPACE_LAYOUT
 	return labelPresetsOf(await readJson(workspaceRoot, layout.accessPresetsPath))
 }
 

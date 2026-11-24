@@ -1,7 +1,5 @@
-import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { link, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
-import { hostname, tmpdir } from 'node:os'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -10,22 +8,25 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createLeaseManager } from '../src/application/access/leases'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
-import { isFullUuid } from '../src/domain/validation'
 import { createSpecdeskMcpHttpHandler, principalAuthInfo } from '../src/mcp/server'
-import { FileNativePersistence, PersistenceError, isPersistenceBusyError, persistenceBusyResult } from '../src/persistence'
-import { BOOT_STALENESS_TOLERANCE_MS, currentBootId, currentBootTimeMs, resetBootIdForTests } from '../src/persistence/boot-staleness'
-import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
+import { PersistenceError, isPersistenceBusyError, persistenceBusyResult, type FileNativePersistence } from '../src/persistence'
+import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../src/product/workspace-schema'
 import { sendPersistenceBusyError } from '../src/server/persistence-busy'
 import { describeFetchError, isTransientError } from '../app/utils/fetch-error'
 import { isRetryableRead, shouldRetryRead, transientRetryDelay } from '../app/utils/fetch-retry'
 import { AGENT_EDITOR } from './support/access'
-import { writeCurrentWorkspace, writeManifest } from './support/workspace-layout'
+import { openTestPersistence, writeCurrentWorkspace, writeManifest } from './support/workspace-layout'
 
-const BOOT_ID = await currentBootId()
+/**
+ * 儲存引擎的鎖（D120、D134：程序內的應用層讀寫鎖）和 `persistence.busy` 的傳輸對應。原本 uiux 的
+ * 「persistence lock file (issue #321)」一組測試驗證跨程序鎖檔的擁有者紀錄、崩潰後清除、boot 判斷；
+ * 鎖檔已經不存在，那一組整個移除，改由「writes no lock file anywhere」和 tests/persistence-core.test.ts
+ * 的鎖位置測試涵蓋。
+ */
+
 const roots: string[] = []
 
 afterEach(async () => {
-	resetBootIdForTests()
 	await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
@@ -39,7 +40,7 @@ async function seedWorkspace(schemaVersion: number): Promise<string> {
 }
 
 function open(root: string, lockWaitMilliseconds?: number): FileNativePersistence {
-	return new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, ...(lockWaitMilliseconds ? { lockWaitMilliseconds } : {}) })
+	return openTestPersistence(root, lockWaitMilliseconds ? { lockWaitMilliseconds } : {})
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -48,7 +49,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 	return { promise, resolve }
 }
 
-/** Holds the cross-process persistence lock from a second instance until `release` is called. */
+/** 用同一個 worktree 的另一個實例持有鎖，直到呼叫 `release`。 */
 async function holdLockElsewhere(root: string): Promise<{ release: () => Promise<void> }> {
 	const holder = open(root)
 	const entered = deferred()
@@ -99,7 +100,9 @@ describe('persistence lock sharing', () => {
 		expect(events).toEqual(['read-1', 'write', 'read-2'])
 	})
 
-	it('still excludes another process: reads wait for its lock and time out as persistence.lock_busy', async () => {
+	// 原本這一條驗證「另一個程序持有跨程序鎖檔時，讀取會等待並逾時」。D134 把跨程序鎖改成程序內的應用層鎖，
+	// 所以改成驗證：同一個 worktree 的另一個實例共用同一把鎖，讀取照樣等待並在上限逾時。
+	it('shares one lock between every instance of a worktree: reads wait for another instance and time out as persistence.lock_busy', async () => {
 		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
 		const elsewhere = await holdLockElsewhere(root)
 		try {
@@ -112,6 +115,17 @@ describe('persistence lock sharing', () => {
 			await elsewhere.release()
 		}
 		expect((await open(root, 150).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
+	})
+
+	it('writes no lock file anywhere: not in the Workspace and not in the data directory', async () => {
+		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
+		const persistence = open(root)
+		const before = (await readdir(root)).sort()
+		await persistence.withLock(async () => {
+			expect((await readdir(root)).sort()).toEqual(before)
+			expect(await readdir(persistence.stateDirectory, { recursive: true })).not.toContainEqual(expect.stringMatching(/lock/u))
+		})
+		expect((await readdir(root)).sort()).toEqual(before)
 	})
 
 	it('times out an in-process waiter queued behind a long exclusive operation', async () => {
@@ -127,139 +141,6 @@ describe('persistence lock sharing', () => {
 		gate.resolve()
 		await write
 		expect((await persistence.workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
-	})
-})
-
-/** The pid of a process that has exited, as a crashed lock holder leaves it behind. */
-function deadPid(): number {
-	const child = spawnSync(process.execPath, ['-e', ''])
-	if (child.error || typeof child.pid !== 'number') throw new Error('Could not spawn a short-lived process.', { cause: child.error })
-	return child.pid
-}
-
-async function lockCandidates(root: string): Promise<string[]> {
-	return (await readdir(root)).filter(name => name.startsWith('.persistence-lock-'))
-}
-
-describe('persistence lock file (issue #321)', () => {
-	it('publishes the owner record while held and leaves neither the lock nor a candidate behind', async () => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const persistence = open(root)
-		const lockPath = join(root, persistence.layout.lockPath)
-		await persistence.withLock(async () => {
-			const owner = JSON.parse(await readFile(lockPath, 'utf8')) as { pid: unknown; token: unknown; bootId?: unknown }
-			expect(owner.pid).toBe(process.pid)
-			expect(owner.bootId).toBe(BOOT_ID)
-			expect((owner as { hostname?: unknown }).hostname).toBe(hostname())
-			expect(typeof owner.token === 'string' && isFullUuid(owner.token)).toBe(true)
-			expect(await lockCandidates(root)).toEqual([])
-		})
-		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
-		await persistence.withReadLock(async () => undefined)
-		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
-		expect(await lockCandidates(root)).toEqual([])
-	})
-
-	it('clears the lock of a holder that crashed while holding it, and the operation goes on', async () => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		// What a holder killed between publishing and removing its candidate leaves on disk.
-		const token = randomUUID()
-		const candidate = join(root, `.persistence-lock-${token}-${randomUUID()}.tmp`)
-		await writeFile(candidate, JSON.stringify({ pid: deadPid(), token }))
-		await link(candidate, lockPath)
-		const persistence = open(root, 500)
-		expect((await persistence.workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
-		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
-		await persistence.withLock(async () => undefined)
-	})
-
-	it('waits for a live holder in another process until the wait budget, then refuses as persistence.lock_busy', async () => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		const record = JSON.stringify({ pid: process.pid, token: randomUUID() })
-		await writeFile(lockPath, record)
-		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
-		expect(await readFile(lockPath, 'utf8')).toBe(record)
-		await rm(lockPath)
-		expect((await open(root, 120).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
-	})
-
-	it('refuses, and keeps, a lock written since boot whose owner record is unreadable', async () => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		await writeFile(lockPath, '')
-		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy', message: expect.stringContaining('unreadable') })
-		expect(await readFile(lockPath, 'utf8')).toBe('')
-	})
-
-	// Owner ruling 2026-10-23 (Discussion #241): a lock from an earlier boot is stale whatever it records.
-	it.skipIf(BOOT_ID === undefined)('clears a lock that records another boot, even with a live pid and a fresh time', async () => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		await writeFile(lockPath, JSON.stringify({ pid: process.pid, token: randomUUID(), bootId: randomUUID() }))
-		expect((await open(root, 120).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
-		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
-	})
-
-	it('keeps the lock of another host, whatever boot or pid it records', async () => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		const record = JSON.stringify({ pid: deadPid(), hostname: `${hostname()}-elsewhere`, token: randomUUID(), bootId: randomUUID() })
-		await writeFile(lockPath, record)
-		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
-		await utimes(lockPath, beforeBoot, beforeBoot)
-		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
-		expect(await readFile(lockPath, 'utf8')).toBe(record)
-	})
-
-	it('judges a lock by its time when this process has no boot identifier, although the lock records one', async () => {
-		resetBootIdForTests({ read: async () => { throw new Error('sysctl unavailable') } })
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		const record = JSON.stringify({ pid: process.pid, hostname: hostname(), token: randomUUID(), bootId: randomUUID() })
-		await writeFile(lockPath, record)
-		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
-		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
-		await utimes(lockPath, beforeBoot, beforeBoot)
-		expect((await open(root, 120).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
-		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
-	})
-
-	it.skipIf(BOOT_ID === undefined)('keeps a live lock that records the current boot although its time lies before boot (a clock step)', async () => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		const record = JSON.stringify({ pid: process.pid, token: randomUUID(), bootId: BOOT_ID })
-		await writeFile(lockPath, record)
-		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
-		await utimes(lockPath, beforeBoot, beforeBoot)
-		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
-		expect(await readFile(lockPath, 'utf8')).toBe(record)
-	})
-
-	it.each([
-		['the pid of this live process', () => JSON.stringify({ pid: process.pid, token: randomUUID() })],
-		['pid 1, which answers EPERM or is alive', () => JSON.stringify({ pid: 1, token: randomUUID() })],
-		['no bytes at all', () => ''],
-		['a partial record', () => '{"pid":'],
-	])('clears a lock without a boot identifier written before the current boot that records %s', async (_label, record) => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		await writeFile(lockPath, record())
-		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
-		await utimes(lockPath, beforeBoot, beforeBoot)
-		expect((await open(root, 120).workspace.read('workspace'))?.resource).toMatchObject({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION })
-		expect(await readFile(lockPath).catch(error => error.code)).toBe('ENOENT')
-	})
-
-	it('keeps a live lock whose time lies within the tolerance before boot', async () => {
-		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const lockPath = join(root, '.persistence.lock')
-		await writeFile(lockPath, JSON.stringify({ pid: process.pid, token: randomUUID() }))
-		const nearBoot = new Date(currentBootTimeMs() - BOOT_STALENESS_TOLERANCE_MS / 2)
-		await utimes(lockPath, nearBoot, nearBoot)
-		await expect(open(root, 120).workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
-		expect((await stat(lockPath)).isFile()).toBe(true)
 	})
 })
 

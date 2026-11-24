@@ -1,1 +1,37 @@
-{"i18n":{"defaultLocale":"en-US"},"schemaVersion":7,"themes":{"dark":{"label":"Dark"},"light":{"label":"Light"}},"viewports":{"desktop":{"dimensions":{"height":1080,"width":1920},"label":"FHD Desktop"},"mobile":{"dimensions":{"height":844,"width":390},"label":"Mobile"},"tablet":{"dimensions":{"height":768,"width":1024},"label":"Tablet"}}}
+{
+  "i18n": {
+    "defaultLocale": "en-US"
+  },
+  "schemaVersion": 1,
+  "themes": {
+    "dark": {
+      "label": "Dark"
+    },
+    "light": {
+      "label": "Light"
+    }
+  },
+  "viewports": {
+    "desktop": {
+      "dimensions": {
+        "height": 1080,
+        "width": 1920
+      },
+      "label": "FHD Desktop"
+    },
+    "mobile": {
+      "dimensions": {
+        "height": 844,
+        "width": 390
+      },
+      "label": "Mobile"
+    },
+    "tablet": {
+      "dimensions": {
+        "height": 768,
+        "width": 1024
+      },
+      "label": "Tablet"
+    }
+  }
+}

@@ -3,7 +3,8 @@ import { basename, join, resolve } from 'node:path'
 
 import { builtInAccessPresetsFile } from '../domain/access-presets/schema'
 import { checkGitWorkTree, gitRequiredMessage, type GitWorkTreeCheck } from '../persistence/git'
-import { V5_LAYOUT, WORKSPACE_DATA_DIRECTORY } from '../persistence/paths'
+import { resourceJsonBytes } from '../persistence/file-native'
+import { DEFAULT_WORKSPACE_DIRECTORY, WORKSPACE_LAYOUT } from '../persistence/paths'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, WORKSPACE_GITIGNORE_RULES } from '../product/workspace-schema'
 import { isSameOrInside, realFuturePath, resolveSpecdeskHome } from '../server/access/store'
 import { writeStderrLine, writeStdoutLine } from './output'
@@ -32,7 +33,8 @@ export type InitCommandOptions = Readonly<{
  * theme registries), an `access-presets.json` holding the built-in Access presets (Clause
  * 01a11c09-a930-7e31-bb0a-9e2bee79490c) and a `.gitignore` listing the runtime files; an existing
  * `.gitignore` keeps its lines and gains only the missing rules. Product Kit 檔案和預設 Locale 檔案
- * 隨後續階段的程式碼移出版控（D188），不再建立。 The manifest is written last, so an interrupted run never
+ * 隨後續階段的程式碼移出版控（D188），不再建立。JSON 檔案和儲存引擎寫的一樣是 pretty-printed、key 排序
+ * （D59）；交易日誌和鎖不在 Workspace 裡（D115），`.gitignore` 只列 server hold。 The manifest is written last, so an interrupted run never
  * leaves a directory that looks initialized.
  *
  * It refuses, changing nothing, a directory whose manifest already exists, including the parent of a
@@ -53,7 +55,7 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 			err(`specdesk: ${gitRequiredMessage(found.message)}`)
 			return 2
 		}
-		root = join(found.toplevel, WORKSPACE_DATA_DIRECTORY.workspaceMeta)
+		root = join(found.toplevel, DEFAULT_WORKSPACE_DIRECTORY)
 	}
 	else {
 		root = resolve(cwd, options.workspace)
@@ -90,11 +92,11 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 		rootExists = false
 	}
 
-	const accessPresetsPath = join(root, V5_LAYOUT.accessPresetsPath)
+	const accessPresetsPath = join(root, WORKSPACE_LAYOUT.accessPresetsPath)
 	const gitignorePath = join(root, '.gitignore')
 	const defaultLocale = 'en-US'
 	if (rootExists) {
-		for (const manifest of [V5_LAYOUT.manifestPath, `${WORKSPACE_DATA_DIRECTORY.workspaceMeta}/${V5_LAYOUT.manifestPath}`]) {
+		for (const manifest of [WORKSPACE_LAYOUT.manifestPath, `${DEFAULT_WORKSPACE_DIRECTORY}/${WORKSPACE_LAYOUT.manifestPath}`]) {
 			const path = join(root, ...manifest.split('/'))
 			if (await exists(path)) {
 				err(`specdesk: Workspace is already initialized: ${path}`)
@@ -102,7 +104,7 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 			}
 		}
 		if (await exists(accessPresetsPath)) {
-			err(`specdesk: ${root} already holds ${V5_LAYOUT.accessPresetsPath}; remove it or choose another directory.`)
+			err(`specdesk: ${root} already holds ${WORKSPACE_LAYOUT.accessPresetsPath}; remove it or choose another directory.`)
 			return 2
 		}
 		if (await exists(gitignorePath) && !(await lstat(gitignorePath)).isFile()) {
@@ -130,19 +132,19 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 		viewports: {},
 		themes: {},
 	}
-	await writeFile(accessPresetsPath, json(builtInAccessPresetsFile()), { encoding: 'utf8', flag: 'wx' })
+	await writeFile(accessPresetsPath, json(builtInAccessPresetsFile()), { flag: 'wx' })
 	await writeGitignore(gitignorePath)
 	try {
-		await writeFile(join(root, V5_LAYOUT.manifestPath), json(manifest), { encoding: 'utf8', flag: 'wx' })
+		await writeFile(join(root, WORKSPACE_LAYOUT.manifestPath), json(manifest), { flag: 'wx' })
 	}
 	catch (error) {
 		if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw error
-		err(`specdesk: Workspace is already initialized: ${join(root, V5_LAYOUT.manifestPath)}`)
+		err(`specdesk: Workspace is already initialized: ${join(root, WORKSPACE_LAYOUT.manifestPath)}`)
 		return 2
 	}
 
 	out(`Initialized specdesk Workspace at ${root}`)
-	out(basename(root) === WORKSPACE_DATA_DIRECTORY.workspaceMeta
+	out(basename(root) === DEFAULT_WORKSPACE_DIRECTORY
 		? `  Start it with: specdesk dev (from ${resolve(root, '..')} or below), or specdesk dev --workspace ${root}`
 		: `  Start it with: specdesk dev --workspace ${root}`)
 	return 0
@@ -182,6 +184,7 @@ async function exists(path: string): Promise<boolean> {
 	}
 }
 
-function json(value: unknown): string {
-	return `${JSON.stringify(value, null, 2)}\n`
+/** 和儲存引擎寫入的位元組相同：pretty-printed、key 排序（D59）。 */
+function json(value: unknown): Buffer {
+	return resourceJsonBytes(value)
 }

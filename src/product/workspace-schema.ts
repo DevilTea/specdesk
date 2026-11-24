@@ -1,32 +1,25 @@
-import { V5_LAYOUT } from '../persistence/paths'
+import { WORKSPACE_LAYOUT } from '../persistence/paths'
 import { defineWorkspaceSchemaPolicy } from '../persistence/schema-policy'
 import packageJson from '../../package.json' with { type: 'json' }
 
 /**
- * Product-owned authority for the canonical Workspace persisted format.
+ * Workspace 檔案格式的版本，由產品決定（D62、D112：第一次公開發佈前維持 schemaVersion 1）。
  *
- * Persistence deliberately accepts an injected policy; runtime composition and init entrypoints
- * must import this module instead of inferring a version from an opened Workspace.
+ * 儲存引擎接受注入的 policy；runtime 和 init 一律從這裡取得版本，不從開啟的 Workspace 推測。
  */
 export const CURRENT_WORKSPACE_SCHEMA_VERSION = packageJson.specdeskWorkspaceSchemaVersion
 
 /**
- * The `.gitignore` rules for a Workspace root (Clause 01a1144e-55a3-74c4-8bf8-3205e968e275): the
- * runtime files (with the temporary files written next to the server hold and the persistence
- * lock). `specdesk init` writes them.
+ * `specdesk init` 寫進 Workspace `.gitignore` 的規則：server hold 和它的暫存檔。交易日誌和鎖不在
+ * Workspace 裡（D115），不需要規則。
  */
 export const WORKSPACE_GITIGNORE_RULES: readonly string[] = Object.freeze([
-	V5_LAYOUT.serverHoldPath,
-	V5_LAYOUT.metadataFilePath('.server-hold-*.tmp'),
-	V5_LAYOUT.lockPath,
-	V5_LAYOUT.metadataFilePath('.persistence-lock-*'),
-	`${V5_LAYOUT.transactionsDir}/`,
+	WORKSPACE_LAYOUT.serverHoldPath,
+	WORKSPACE_LAYOUT.metadataFilePath('.server-hold-*.tmp'),
 ])
 
 /**
- * specdesk has no Workspace migration (Rule 01a1144e-5079-7c4e-99a4-912094aba0d4): the policy
- * recognizes only the current `schemaVersion` and has no steps, so a Workspace at any other
- * version is unsupported.
+ * 沒有 Workspace 升級程式（D62、D112）：policy 只認得目前的 `schemaVersion`，其他版本一律不支援。
  */
 export const PRODUCT_WORKSPACE_SCHEMA_POLICY = defineWorkspaceSchemaPolicy({
 	currentVersion: CURRENT_WORKSPACE_SCHEMA_VERSION,

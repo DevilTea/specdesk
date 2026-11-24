@@ -6,7 +6,7 @@ import { isCatalogKey, isHumanOnlyKey, keysOfPreset, PERMISSION_KEYS } from '../
 import { memberLabel, memberLabelName, type LabelPreset } from '../application/access/labels'
 import { presetNameKey } from '../domain/access-presets/schema'
 import { isMemberKind, type MemberKind } from '../application/access/principal'
-import { resolveWorkspacePath, V5_LAYOUT, type WorkspaceLayout } from '../persistence/paths'
+import { resolveWorkspacePath, WORKSPACE_LAYOUT, type WorkspaceLayout } from '../persistence/paths'
 import type { WorkspaceSchemaPolicy } from '../persistence/schema-policy'
 import { checkWorkspaceSelection, selectWorkspace } from '../persistence/workspace-selection'
 import { readActiveServerHold } from '../persistence/server-hold'
@@ -239,7 +239,7 @@ async function requireWorkspace(workspace: string | undefined, cwd: string, sche
 	const selection = selectWorkspace({ ...(workspace === undefined ? {} : { workspace }), cwd }, schemaPolicy)
 	if (!selection.ok) {
 		if (selection.reason === 'not_found' || selection.reason === 'not_a_directory')
-			throw new AccessError('access.workspace_invalid', `${resolve(cwd, workspace ?? '.')} is not an initialized specdesk Workspace (no ${V5_LAYOUT.manifestPath}). Run specdesk init first.`)
+			throw new AccessError('access.workspace_invalid', `${resolve(cwd, workspace ?? '.')} is not an initialized specdesk Workspace (no ${WORKSPACE_LAYOUT.manifestPath}). Run specdesk init first.`)
 		throw new AccessError('access.workspace_invalid', selection.message)
 	}
 	const manifestPath = selection.layout.manifestPath
@@ -254,7 +254,7 @@ async function requireWorkspace(workspace: string | undefined, cwd: string, sche
 
 /** The layout of a Workspace: the only one. */
 function workspaceLayout(): Promise<WorkspaceLayout> {
-	return Promise.resolve(V5_LAYOUT)
+	return Promise.resolve(WORKSPACE_LAYOUT)
 }
 
 async function openStore(context: Context, create: boolean): Promise<AccessStore | undefined> {
