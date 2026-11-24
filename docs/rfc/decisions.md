@@ -195,6 +195,8 @@
 | D160 | 翻譯缺漏的處理：「key 在字典裡」指字典的預設 Locale 有這個 key，缺少時擋 G2；其他 Locale 缺少翻譯預設只提示，Workspace 設定可以改成擋 G2；沒有任何 View 用到的 key 只提示 | [15](domains/15-i18n.md)、[01](01-lifecycle.md) |
 | D161 | 切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響（套件是整包程式碼，從 manifest 看不出哪個 widget 的實作改了），開一串 `ui` 分類的影響確認串，一位有定案權限的成員確認一次即可；manifest 差異列出的 widget 變動作為檢查重點的提示；違反 G1 的 View 照 D81 在同一個變更集修好 | [13](domains/13-design-system.md)、[21](cross-cutting/21-relations.md) |
 | D162 | uiux dogfood 的 `.uiux/` 和從 uiux 複製來的 `.spec/` 只當參考資料，不轉換：範圍和格式差異大，轉換後大部分仍要重寫。specdesk 自己的規格在第 1、2 階段完成後重新撰寫，依 D70 放在專用的規格 repo，照既有專案導入的流程（D137）分批寫入；不做轉換腳本和匯入指令，archive uiux 和 spec-tool 時寫明沒有自動轉換；發佈前格式改變時，由 Agent 或一次性的腳本調整 specdesk 自己的規格（修訂 D112） | [26](cross-cutting/26-packaging-migration.md)、[28](cross-cutting/28-release-snapshot.md)、[14](domains/14-ui-spec.md) |
+| D163 | 剩下的草案轉成共識：12 §2 草圖的細節（約 1 秒的速度目標是效能目標，不是 G 檢查或驗收門檻）；23 §8 GitHub／GitLab 的其他用途（`prepare_work_items` 只產生 Issue 草稿，建立 Issue 由人的 Agent 用官方 MCP 執行）。第一版範圍內的〔草案〕段落全部確認，只剩 15 §7 第一版不做的未來議題 | [12](domains/12-wireframes.md)、[23](cross-cutting/23-git-team-server.md) |
+| D164 | 程式碼 repo 裡從 uiux 複製來的 `.spec/` 和 `.uiux/` 先保留，目前的開發流程仍然依賴它們；開始在 specdesk 撰寫自己的規格時，再另外處理移除（需要另外授權）；參考來源是 uiux repo 和 Git 歷史 | [26](cross-cutting/26-packaging-migration.md) |
 
 ## 既有、可以重用的決策
 

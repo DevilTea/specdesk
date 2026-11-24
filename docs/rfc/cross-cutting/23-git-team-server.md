@@ -179,7 +179,7 @@
 4. 用 deploy key 或 token 推 tag，會不會觸發 GitHub Actions 和 GitLab CI 的 tag pipeline（兩邊文件都沒有逐字寫明）。
 5. GitLab 的 bot user 能不能個別加進受保護分支的推送名單。
 
-## 8. GitHub／GitLab 的其他用途〔草案〕
+## 8. GitHub／GitLab 的其他用途〔共識，2026-11-24，D163〕
 
 - **定位**〔共識，2026-11-20，D119〕：Git 平台只負責兩件事：規格 repo 的存放區，以及 release 快照的 CI。specdesk push tag 觸發 CI，快照由 CI 存成 Release asset（見 [28](28-release-snapshot.md) §5）。
 - `prepare_work_items` 只產生 Issue 草稿，內容是：目標、規格 ID、`contextId`、`gitCommit`、驗收摘要。不複製完整規格。
