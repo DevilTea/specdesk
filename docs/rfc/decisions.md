@@ -207,6 +207,19 @@
 | D172 | Partition 指定 Design System 和字典是結構性引用，照 D147 算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串；切換 Design System 版本時另外照 D161 開 `ui` 分類的影響確認串 | [21](cross-cutting/21-relations.md)、[13](domains/13-design-system.md) |
 | D173 | 核准規則裡解析不到的職責條件（職責被刪除，或資料庫遺失、在同一個 repo 重建專案）自動改成「N 位有這個分類核准權限的人」，Workbench 提示規則需要修改（修訂 D124 的這一點） | [22](cross-cutting/22-access-approval.md) |
 | D174 | 不沿用 uiux 儲存引擎的 impact acknowledgement（刪除或改名時呼叫端要帶確認旗標），改用事先查詢 Impact 和影響確認串 | [20](cross-cutting/20-storage-identity.md) |
+| D175 | G0 偵測到空的 repo（沒有任何 commit）就拒絕，提示先在平台上建立第一個 commit | [23](cross-cutting/23-git-team-server.md) |
+| D176 | 同步以資源為單位判斷衝突：雙方改到同一個資源就是衝突，不使用行層級合併；同步把變更集相對原本 base 的差異 replay 到新 base，改目標也一樣；衝突時同步前的 head 保留成 Git ref。D59 的 JSON 格式不變，理由改成 diff 好讀、外部工具好處理（修訂 D59 的理由） | [23](cross-cutting/23-git-team-server.md)、[20](cross-cutting/20-storage-identity.md) |
+| D177 | 以職責身分核准：核准時勾選代表哪些職責，一次可以勾多個；核准算進這些職責涵蓋、變更集有改到的分類；一個人可以用不同職責滿足同一分類的不同條件，「N 位有核准權限的人」同一人只算一次；Workspace 設定可以要求同一分類的多個條件由不同的人滿足，預設關閉；merge 時用當下的權限重新計算；trailer 的 `Approved-By` 加上 `as <職責>`（修訂 D124、D128） | [22](cross-cutting/22-access-approval.md) |
+| D178 | D23 依分類判斷作者：在某個分類寫過資源的人，才算那個分類的作者（修訂 D23） | [22](cross-cutting/22-access-approval.md) |
+| D179 | Agent token 可以限定代表哪些職責：權限上限是這些職責的聯集扣掉不能授予 Agent token 的權限，MCP 只回傳這些職責的撰寫指引（修訂 D85） | [22](cross-cutting/22-access-approval.md)、[24](cross-cutting/24-mcp-skills.md) |
+| D180 | 分支合併時，來源分支上不是 specdesk 產生、改到 Workspace 的 commit，改成開合併變更集照核准規則核准；部署文件建議長期分支只開放 bot push；新增權限 key `branch.create`（建立長期分支），放進 Release 負責人範本（修訂 D83 的分支合併不套用核准規則） | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md) |
+| D181 | 專案狀態：設定中、未初始化、正常、認證失效、封存、已刪除，各自開放的介面寫在 29 §8；G0 在 clone 成功時就算完成；目標分支上還沒有 Workspace 時，merge 的 schema 檢查視為通過 | [29](cross-cutting/29-platform-accounts.md)、[23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md) |
+| D182 | 變更集有寫入序號（內容寫入和解衝突加一，沒有衝突的同步不加），核准要帶審查人看到的序號；merge 期間持有變更集的寫入鎖；改目標讓核准全部作廢，權限和開變更集相同 | [23](cross-cutting/23-git-team-server.md) |
+| D183 | merge 的失敗路徑：push 被拒分成 non-fast-forward（重試，有上限）和權限或保護造成的拒絕（停止並回傳診斷）；資料庫和 Git 不一致時以遠端 Git 為準，依 trailer 自動把已 merge 的變更集標好，本機目標分支 ref 重設成遠端，交易日誌復原後補 commit | [23](cross-cutting/23-git-team-server.md) |
+| D184 | 變更集備份的 trailer 補上 `Title`、`Author`、`Base`；還原後一律是草稿、沒有核准，對應不到帳號的寫入者用顯示名稱顯示 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
+| D185 | 封存的順序：停止接受新 merge → 等佇列清空 → 歸檔 merge（失敗時留言串留在資料庫並告知）→ 設成唯讀；封存中的專案不能 merge | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md) |
+| D186 | 各介面接受的憑證：Workbench 用 session cookie；API 接受 Bearer token，或 cookie 加上 Origin 檢查；MCP 只接受 Bearer token；預覽用專用憑證。token 建立時帶到期日，平台的最長效期在每次請求時檢查 | [29](cross-cutting/29-platform-accounts.md)、[22](cross-cutting/22-access-approval.md) |
+| D187 | 其他第 0 階段的補充：停用帳號只是旗標、可以恢復，造成專案沒有管理者時標成「沒有人管理」；重新產生密碼設定連結記進平台 audit log 並讓既有 session 失效；`SPECDESK_SECRET_KEY` 用 HKDF 導出兩把子金鑰並支援輪替；分支樣式的語法在第 0 階段開工前決定；第 0 階段的驗收情境擴充，並寫明合併前限制在各階段生效的範圍 | [29](cross-cutting/29-platform-accounts.md)、[23](cross-cutting/23-git-team-server.md)、[26](cross-cutting/26-packaging-migration.md)、[22](cross-cutting/22-access-approval.md) |
 
 ## 既有、可以重用的決策
 

@@ -8,6 +8,7 @@
 - **一個平台集中管理多個專案**〔共識：D117〕：部署的是平台，不是某一個專案。compose 範例跟著平台部署，不放在任何一個規格 repo 裡（修訂 D70、D89 的 compose 部分）。平台設定全部用環境變數（D121），資料庫可以是 SQLite 或 PostgreSQL（D120），見 [29 平台、帳號與登入](29-platform-accounts.md)。
 - 服務一律自己 clone repo，不掛載主機上的 repo〔共識：D25〕（見 [23 Git](23-git-team-server.md)）。
 - bot 必須能 push 到目標分支，包括繞過分支保護〔共識：D24〕。
+- 部署文件建議長期分支只開放 bot push；有人直接 push 改到 Workspace 的 commit，分支合併時要另外核准〔共識：D180，見 [23](23-git-team-server.md) §5.1〕。
 
 ## 2. 要點〔共識：D135〕
 

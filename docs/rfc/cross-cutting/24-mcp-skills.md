@@ -14,7 +14,7 @@
 | Design System 瀏覽工具 | 讀取各 Design System 目前版本的 metadata、widget catalog、範例、tokens、主題、viewport、DESIGN.md 和實作參照，比對兩個版本的差異。specdesk 不撰寫 Design System（D33） |
 | `upload_design_system` | 把在 specdesk 之外產製的 Design System 套件（npm tarball，D41）上傳到變更集；服務驗證靜態 manifest 和 export interface，用 hash 識別版本（D30、D42） |
 | （無） | 專案的 G0 只在 Workbench 由專案管理者執行，不提供 MCP 工具；G0 完成前這個專案的 MCP 工具都回應「尚未設定」（D117） |
-| 目前身分和範圍的讀取工具 | 回傳 token 的擁有者、職責、可用的權限，以及職責附帶的撰寫指引，讓 Agent 撰寫前就知道自己的邊界（D122） |
+| 目前身分和範圍的讀取工具 | 回傳 token 的擁有者、token 代表的職責（D179）、可用的權限，以及這些職責附帶的撰寫指引，讓 Agent 撰寫前就知道自己的邊界（D122） |
 | API 契約的寫入工具 | JSON Patch 整批原子套用，另外提供整份取代；寫入時驗證；`operationId` 透過原子改名修改（D79） |
 | 範例資料的寫入工具 | 建立、修改、軟刪除範例資料；指定 schema 時寫入驗證（D91） |
 | 測試案例的寫入工具 | 建立、修改測試案例的步驟、`verifies`、前置條件和範例資料；可以從 Scenario 或 Flow 建立（D92） |
