@@ -8,9 +8,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { runAccessCommand } from '../src/cli/access'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
-import { canonicalJsonBytes, checkWorkspaceSelection, FileNativePersistence, V5_LAYOUT } from '../src/persistence'
+import { checkWorkspaceSelection, resourceJsonBytes, WORKSPACE_LAYOUT } from '../src/persistence'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
-import { currentManifest, writeManifest } from './support/workspace-layout'
+import { currentManifest, openTestPersistence, writeManifest } from './support/workspace-layout'
 
 /**
  * The entry check (Clause 01a126c7-7c2a-7bb7-b4db-c86fa04ac9e9): a selected directory whose manifest is
@@ -19,7 +19,7 @@ import { currentManifest, writeManifest } from './support/workspace-layout'
  * Product Kit 移出版控（D188）；交易日誌的測試原本以 View 為對象，改用 Access presets 檔案。
  */
 
-const PRESETS = V5_LAYOUT.accessPresetsPath
+const PRESETS = WORKSPACE_LAYOUT.accessPresetsPath
 const CLI = resolve(process.cwd(), 'bin/specdesk.mjs')
 const SERVER = resolve(process.cwd(), '.output/server/index.mjs')
 const POLICY = PRODUCT_WORKSPACE_SCHEMA_POLICY
@@ -63,8 +63,8 @@ function presets(count?: number) {
 async function workspace(schemaVersion = CURRENT_WORKSPACE_SCHEMA_VERSION): Promise<Readonly<{ parent: string; root: string }>> {
 	const parent = await makeRoot()
 	const root = join(parent, '.specdesk')
-	await writeManifest(root, canonicalJsonBytes({ ...currentManifest(), schemaVersion }), V5_LAYOUT)
-	await writeFile(join(root, PRESETS), canonicalJsonBytes(presets()))
+	await writeManifest(root, resourceJsonBytes({ ...currentManifest(), schemaVersion }), WORKSPACE_LAYOUT)
+	await writeFile(join(root, PRESETS), resourceJsonBytes(presets()))
 	return { parent, root }
 }
 
@@ -72,7 +72,7 @@ async function workspace(schemaVersion = CURRENT_WORKSPACE_SCHEMA_VERSION): Prom
 async function oldBuildWorkspace(): Promise<string> {
 	const x = await makeRoot()
 	await mkdir(join(x, '.specdesk'))
-	await writeFile(join(x, '.specdesk', 'workspace.json'), canonicalJsonBytes({ schemaVersion: 4, i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }))
+	await writeFile(join(x, '.specdesk', 'workspace.json'), resourceJsonBytes({ schemaVersion: 4, i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }))
 	return x
 }
 
@@ -81,7 +81,7 @@ async function pendingJournal(transactionsDir: string, journal: (entries: unknow
 	const id = randomUUID()
 	const directory = join(transactionsDir, id)
 	await mkdir(join(directory, 'backup'), { recursive: true })
-	await writeFile(join(directory, 'backup', PRESETS), canonicalJsonBytes(presets(1)))
+	await writeFile(join(directory, 'backup', PRESETS), resourceJsonBytes(presets(1)))
 	await writeFile(join(directory, 'journal.json'), JSON.stringify(journal([{ path: PRESETS, existed: true }])))
 	return join(directory, 'journal.json')
 }
@@ -97,12 +97,12 @@ function expectSchemaRefusal(message: string, version: number): void {
 
 describe('checkWorkspaceSelection', () => {
 	it('accepts a current root and an uninitialized directory', async () => {
-		expect(checkWorkspaceSelection((await workspace()).root, POLICY)).toEqual({ ok: true, layout: V5_LAYOUT })
-		expect(checkWorkspaceSelection(await makeRoot(), POLICY)).toEqual({ ok: true, layout: V5_LAYOUT })
+		expect(checkWorkspaceSelection((await workspace()).root, POLICY)).toEqual({ ok: true, layout: WORKSPACE_LAYOUT })
+		expect(checkWorkspaceSelection(await makeRoot(), POLICY)).toEqual({ ok: true, layout: WORKSPACE_LAYOUT })
 	})
 
 	it('refuses a manifest at any other schemaVersion, older or newer, naming it, the current one and specdesk init', async () => {
-		for (const version of [1, 2, 3, 4, 5, 6, CURRENT_WORKSPACE_SCHEMA_VERSION + 1]) {
+		for (const version of [2, 3, 4, 5, 6, 7, CURRENT_WORKSPACE_SCHEMA_VERSION + 1]) {
 			const { root } = await workspace(version)
 			const refused = checkWorkspaceSelection(root, POLICY)
 			expect(refused, String(version)).toMatchObject({ ok: false, reason: 'unsupported_schema' })
@@ -138,15 +138,23 @@ describe('checkWorkspaceSelection', () => {
 })
 
 describe('recovery refuses a journal not written for the Workspace layout, and keeps it', () => {
+	/** 和 server 一樣開啟：worktree 是 `parent`，Workspace 路徑是 `.specdesk`；日誌在資料目錄（D115）。 */
+	function open(parent: string, options: Parameters<typeof openTestPersistence>[1] = {}) {
+		return openTestPersistence(parent, { workspacePath: '.specdesk', ...options })
+	}
+
 	for (const [name, format] of [
-		['the { changes } format of the removed old layout', (entries: unknown[]) => ({ changes: entries })],
-		['another layout', (entries: unknown[]) => ({ layout: 'legacy', entries })],
+		['the { layout, entries } format of the uiux engine', (entries: unknown[]) => ({ layout: 'v5', entries })],
+		['the { changes } format of an older uiux layout', (entries: unknown[]) => ({ changes: entries })],
+		['another layout', (entries: unknown[]) => ({ format: 'specdesk-storage-journal/1', layout: 'legacy', workspacePath: '.specdesk', entries })],
 	] as const) {
 		it(name, async () => {
-			const { root } = await workspace()
-			const journal = await pendingJournal(join(root, V5_LAYOUT.transactionsDir), format)
+			const { parent, root } = await workspace()
+			const persistence = open(parent)
+			// 第一次操作建立狀態目錄和它的 worktree.json。
+			await persistence.inspectWorkspace()
+			const journal = await pendingJournal(join(persistence.stateDirectory, 'transactions'), format)
 			const before = await tree(root)
-			const persistence = new FileNativePersistence({ root, schemaPolicy: POLICY })
 			await expect(persistence.inspectWorkspace()).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
 			await expect(persistence.withLock(async () => undefined)).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
 			expect(await exists(journal)).toBe(true)
@@ -155,22 +163,22 @@ describe('recovery refuses a journal not written for the Workspace layout, and k
 	}
 
 	it('recovers a journal of its own layout, which is what it writes', async () => {
-		const { root } = await workspace()
+		const { parent, root } = await workspace()
 		const seen: unknown[] = []
-		const persistence = new FileNativePersistence({
-			root,
-			schemaPolicy: POLICY,
+		const persistence = open(parent, {
 			async fault(point) {
 				if (point !== 'transaction.before_apply') return
-				const directory = join(root, V5_LAYOUT.transactionsDir)
+				const directory = join(persistence.stateDirectory, 'transactions')
 				for (const id of await readdir(directory)) seen.push(JSON.parse(await readFile(join(directory, id, 'journal.json'), 'utf8')))
 			},
 		})
-		await persistence.withLock(() => persistence.applyFileTransaction([{ path: PRESETS, bytes: canonicalJsonBytes(presets(2)) }], 'test'))
-		expect(seen).toEqual([{ layout: 'v5', entries: [{ path: PRESETS, existed: true }] }])
+		await persistence.withLock(() => persistence.applyFileTransaction([{ path: PRESETS, bytes: resourceJsonBytes(presets(2)) }], 'test'))
+		expect(seen).toEqual([{ format: 'specdesk-storage-journal/1', layout: 'v1', workspacePath: '.specdesk', entries: [{ path: PRESETS, existed: true }] }])
+		// 日誌從來不在 Workspace 裡。
+		expect(Object.keys(await tree(root)).sort()).toEqual([PRESETS, 'workspace.json'])
 
-		const journal = await pendingJournal(join(root, V5_LAYOUT.transactionsDir), entries => ({ layout: 'v5', entries }))
-		const own = new FileNativePersistence({ root, schemaPolicy: POLICY })
+		const journal = await pendingJournal(join(persistence.stateDirectory, 'transactions'), entries => ({ format: 'specdesk-storage-journal/1', layout: 'v1', workspacePath: '.specdesk', entries }))
+		const own = open(parent)
 		expect((await own.accessPresets.readInspected())?.resource).toEqual(presets(1))
 		expect(await exists(journal)).toBe(false)
 	})

@@ -8,11 +8,15 @@ export type PersistenceErrorCode =
 	| 'persistence.identity_mismatch'
 	| 'persistence.resource_not_found'
 	| 'persistence.resource_exists'
+	/** 資源已軟刪除（D58），要先復原才能改寫或再刪除。 */
+	| 'persistence.resource_deleted'
+	/** 復原一個沒有被刪除的資源。 */
+	| 'persistence.resource_not_deleted'
 	| 'persistence.write_failed'
 	| 'persistence.lock_busy'
 	| 'persistence.recovery_failed'
-	| 'persistence.asset_shape_invalid'
-	| 'persistence.artifact_corrupt'
+	/** 儲存引擎的狀態目錄位置或內容不安全（在 worktree 或 `.git` 裡、屬於別的 worktree、是符號連結）。 */
+	| 'persistence.state_directory_rejected'
 	| 'workspace.manifest_missing'
 	| 'workspace.schema_unsupported'
 

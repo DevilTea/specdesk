@@ -5,11 +5,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
-import { FileNativePersistence } from '../src/persistence'
-import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { updateAccessPresetsForHttp } from '../src/server/access-presets-http'
 import { scoped, testMember } from './support/access'
-import { createCurrentWorkspace, writeManifest } from './support/workspace-layout'
+import { createCurrentWorkspace, openTestPersistence, writeManifest } from './support/workspace-layout'
 
 /**
  * Discussion #231 (Part 17), Change 1.2: a Workspace whose manifest changes to an older
@@ -38,7 +36,7 @@ async function tree(root: string): Promise<Readonly<Record<string, string>>> {
 async function downgradedWhileRunning() {
 	const root = await mkdtemp(join(tmpdir(), 'specdesk-schema-downgrade-'))
 	roots.push(root)
-	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
+	const persistence = openTestPersistence(root)
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: { desktop: { dimensions: { width: 1280, height: 800 } } }, themes: { light: {} } })
 	const app = createWorkspaceApplicationSession(persistence)
 	const presets = await app.readAccessPresets()

@@ -11,12 +11,10 @@ import { createLeaseManager } from '../src/application/access/leases'
 import type { MemberPrincipal } from '../src/application/access/principal'
 import { changeEventsForCommit, createChangeEventBus, publishCommits, publishLeaseChanges, type ChangeEvent } from '../src/application/services/change-events'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
-import { FileNativePersistence } from '../src/persistence'
 import type { CommittedResourceChange } from '../src/persistence/file-native'
-import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { changeEventFrame, closeEventStreamsOnShutdown, createEventStreamHub, EVENT_STREAM_RETRY_MS, type EventStreamHub } from '../src/server/event-stream'
 import { testMember } from './support/access'
-import { createCurrentWorkspace } from './support/workspace-layout'
+import { createCurrentWorkspace, openTestPersistence } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -28,7 +26,7 @@ afterEach(async () => {
 async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'specdesk-live-events-unit-'))
 	cleanups.push(() => rm(root, { recursive: true, force: true }))
-	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
+	const persistence = openTestPersistence(root)
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
 	const app = createWorkspaceApplicationSession(persistence)
 	const commits: CommittedResourceChange[][] = []

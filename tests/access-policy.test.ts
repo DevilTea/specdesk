@@ -27,10 +27,8 @@ import {
 import { MEMBER_KINDS, type MemberPrincipal, type Principal, type SystemPrincipal } from '../src/application/access/principal'
 import { specdeskMcpInstructions } from '../src/mcp/server'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
-import { FileNativePersistence } from '../src/persistence'
-import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { connectMcp, presetKeys, scoped, testMember } from './support/access'
-import { createCurrentWorkspace } from './support/workspace-layout'
+import { createCurrentWorkspace, openTestPersistence } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
 const roots: string[] = []
@@ -42,7 +40,7 @@ afterEach(async () => {
 async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'specdesk-access-policy-'))
 	roots.push(root)
-	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
+	const persistence = openTestPersistence(root)
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
 	const app = createWorkspaceApplicationSession(persistence)
 	return { root, persistence, app }

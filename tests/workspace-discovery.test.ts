@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { runAccessCommand } from '../src/cli/access'
 import { runInitCommand } from '../src/cli/init'
-import { V5_LAYOUT } from '../src/persistence/paths'
+import { WORKSPACE_LAYOUT } from '../src/persistence/paths'
 import { type DiscoveryHost, selectWorkspace } from '../src/persistence/workspace-selection'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { insideGitWorkTree } from './support/git'
@@ -84,7 +84,7 @@ describe('Workspace discovery (no --workspace)', () => {
 	it('selects the .specdesk/ child of the nearest directory upward that has .specdesk/workspace.json', async () => {
 		const { repository, root, nested } = await repositoryWithWorkspace()
 		for (const cwd of [nested, repository, root, join(root, 'kit')])
-			expect(selectWorkspace({ cwd, discoveryHost: host(repository) }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: true })
+			expect(selectWorkspace({ cwd, discoveryHost: host(repository) }, POLICY)).toEqual({ ok: true, root, layout: WORKSPACE_LAYOUT, discovered: true })
 	})
 
 	it('selects a found .specdesk/ at an older schemaVersion as the root, which the entry check refuses', async () => {
@@ -92,7 +92,7 @@ describe('Workspace discovery (no --workspace)', () => {
 		for (const cwd of [nested, root, join(root, '.specdesk')]) {
 			const selected = selectWorkspace({ cwd, discoveryHost: host(repository) }, POLICY)
 			expect(selected).toMatchObject({ ok: false, reason: 'unsupported_schema', message: expect.stringContaining(join(root, '.specdesk', 'workspace.json')) })
-			expect(selected).toMatchObject({ message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*schemaVersion 7.*specdesk init/u) })
+			expect(selected).toMatchObject({ message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*schemaVersion 1.*specdesk init/u) })
 		}
 	})
 
@@ -148,7 +148,7 @@ describe('discovery trust boundary', () => {
 		}
 
 		expect(await runInitCommand({ cwd: home, git: insideGitWorkTree(home), stdout: () => undefined })).toBe(0)
-		expect(selectWorkspace({ cwd: project, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(home, '.specdesk'), layout: V5_LAYOUT, discovered: true })
+		expect(selectWorkspace({ cwd: project, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(home, '.specdesk'), layout: WORKSPACE_LAYOUT, discovered: true })
 	})
 
 	// Owner ruling https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18871377.
@@ -167,7 +167,7 @@ describe('discovery trust boundary', () => {
 			message: expect.stringContaining(`discovery outside the home directory ${home} examines only the current directory`),
 		})
 		// One in the current directory itself is, also when that directory is above the home directory.
-		expect(selectWorkspace({ cwd: base, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(base, '.specdesk'), layout: V5_LAYOUT, discovered: true })
+		expect(selectWorkspace({ cwd: base, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(base, '.specdesk'), layout: WORKSPACE_LAYOUT, discovered: true })
 		if (posix) {
 			expect(selectWorkspace({ cwd: base, discoveryHost: host(home, [join(base, '.specdesk')]) }, POLICY)).toMatchObject({
 				ok: false,
@@ -203,7 +203,7 @@ describe('discovery trust boundary', () => {
 				reason: 'untrusted_candidate',
 				message: expect.stringContaining(`${foreign} is not owned by the current user`),
 			})
-			expect(selectWorkspace({ cwd: nested, workspace: root, discoveryHost: host(repository, [foreign]) }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: false })
+			expect(selectWorkspace({ cwd: nested, workspace: root, discoveryHost: host(repository, [foreign]) }, POLICY)).toEqual({ ok: true, root, layout: WORKSPACE_LAYOUT, discovered: false })
 		}
 	})
 
@@ -235,7 +235,7 @@ describe('discovery trust boundary', () => {
 		await writeFile(join(inner, '.specdesk', 'workspace.json'), '{}\n')
 		await chmod(join(inner, '.specdesk'), 0o000)
 		try {
-			expect(selectWorkspace({ cwd: inner, discoveryHost: host(repository) }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: true })
+			expect(selectWorkspace({ cwd: inner, discoveryHost: host(repository) }, POLICY)).toEqual({ ok: true, root, layout: WORKSPACE_LAYOUT, discovered: true })
 		}
 		finally {
 			await chmod(join(inner, '.specdesk'), 0o755)
@@ -246,8 +246,8 @@ describe('discovery trust boundary', () => {
 describe('explicit --workspace', () => {
 	it('selects the root, or the schemaVersion 5 root in the .specdesk/ child of the given directory', async () => {
 		const { repository, root } = await repositoryWithWorkspace()
-		expect(selectWorkspace({ cwd: repository, workspace: '.specdesk' }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: false })
-		expect(selectWorkspace({ cwd: repository, workspace: '.' }, POLICY)).toEqual({ ok: true, root, layout: V5_LAYOUT, discovered: false })
+		expect(selectWorkspace({ cwd: repository, workspace: '.specdesk' }, POLICY)).toEqual({ ok: true, root, layout: WORKSPACE_LAYOUT, discovered: false })
+		expect(selectWorkspace({ cwd: repository, workspace: '.' }, POLICY)).toEqual({ ok: true, root, layout: WORKSPACE_LAYOUT, discovered: false })
 	})
 
 	it('refuses a Workspace at an older schemaVersion, given as its .specdesk/ or as the directory above it', async () => {

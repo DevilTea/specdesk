@@ -1,7 +1,7 @@
 {
 	"name": "specdesk",
 	"version": "0.1.0",
-	"specdeskWorkspaceSchemaVersion": 7,
+	"specdeskWorkspaceSchemaVersion": 1,
 	"description": "A local-first UI/UX specification, preview, and review workbench.",
 	"type": "module",
 	"packageManager": "pnpm@10.34.4",

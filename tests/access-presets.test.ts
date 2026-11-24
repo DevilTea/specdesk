@@ -17,15 +17,14 @@ import {
 	validateAccessPresetsFile,
 	type AccessPreset,
 } from '../src/domain/access-presets/schema'
-import { canonicalJsonBytes, FileNativePersistence, V5_LAYOUT } from '../src/persistence'
-import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
+import { resourceJsonBytes, WORKSPACE_LAYOUT } from '../src/persistence'
 import { readAccessPresetsForHttp, updateAccessPresetsForHttp } from '../src/server/access-presets-http'
 import { addMember } from '../src/server/access/roster'
 import { AccessService, memberPrincipal } from '../src/server/access/service'
 import { AccessStore } from '../src/server/access/store'
 import { createWorkspaceAccessPresetsReader, readWorkspaceAccessPresets } from '../src/server/access/workspace-presets'
 import { connectMcp, scoped, testMember } from './support/access'
-import { createCurrentWorkspace, v5Manifest, writeCurrentWorkspace, writeManifest } from './support/workspace-layout'
+import { createCurrentWorkspace, openTestPersistence, v5Manifest, writeCurrentWorkspace, writeManifest } from './support/workspace-layout'
 
 /**
  * The Access presets file and `update_access_presets` (issue #142, unit P6):
@@ -47,7 +46,7 @@ async function makeRoot(prefix = 'specdesk-access-presets-'): Promise<string> {
 
 async function workspace() {
 	const root = await makeRoot()
-	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
+	const persistence = openTestPersistence(root)
 	await createCurrentWorkspace(persistence)
 	const app = createWorkspaceApplicationSession(persistence)
 	return { root, persistence, app, presetsPath: join(root, ACCESS_PRESETS_FILENAME) }
@@ -147,9 +146,9 @@ describe('reading and update_access_presets over HTTP (Clauses 01a11c09-a50e, 01
 		expect(await readAccessPresetsForHttp(http(ctx.app, none))).toMatchObject({ status: 403, body: { code: 'auth.scope_denied', requiredKeys: ['workspace.read'] } })
 
 		const old = await makeRoot()
-		await writeManifest(old, canonicalJsonBytes(v5Manifest()), V5_LAYOUT)
-		await writeFile(join(old, 'product-kit.json'), canonicalJsonBytes({ designSystems: [], adapters: [], styles: [], themes: {}, components: {}, widgets: {} }))
-		const oldApp = createWorkspaceApplicationSession(new FileNativePersistence({ root: old, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY }))
+		await writeManifest(old, resourceJsonBytes(v5Manifest()), WORKSPACE_LAYOUT)
+		await writeFile(join(old, 'product-kit.json'), resourceJsonBytes({ designSystems: [], adapters: [], styles: [], themes: {}, components: {}, widgets: {} }))
+		const oldApp = createWorkspaceApplicationSession(openTestPersistence(old))
 		const refused = await updateAccessPresetsForHttp(http(oldApp, OWNER), { expectedRevision: null, presets: [] })
 		expect(refused).toMatchObject({ status: 422, body: { status: 'blocked', code: 'workspace.schema_unsupported' } })
 		expect((refused.body as { message: string }).message).toMatch(/schemaVersion 5 .*specdesk init/u)

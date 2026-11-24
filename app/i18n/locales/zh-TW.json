@@ -416,14 +416,18 @@
     "persistence": {
       "busy": "Workspace 正忙碌中，沒有任何變更，請再試一次。",
       "identity_mismatch": "檔案名稱與其中的識別碼不一致。",
+      "invalid_identity": "這個資源 ID 不正確。",
       "invalid_json": "有 Workspace 檔案不是有效的 JSON。",
       "invalid_resource": "有 Workspace 檔案的內容不符合預期。",
       "invalid_utf8": "有 Workspace 檔案不是有效的 UTF-8 文字。",
       "lock_busy": "Workspace 正在處理另一項變更，請稍後再試。",
       "path_rejected": "不允許使用這個檔案路徑。",
       "recovery_failed": "無法復原先前中斷的變更。",
+      "resource_deleted": "這項資源已經刪除，要先復原才能修改。",
       "resource_exists": "已經有同名的項目。",
+      "resource_not_deleted": "這項資源沒有被刪除，不需要復原。",
       "resource_not_found": "這個 Workspace 中沒有這項資源。",
+      "state_directory_rejected": "伺服器的資料目錄不能用在這個 Workspace。",
       "write_failed": "無法將變更寫入磁碟。"
     },
     "request": {

@@ -416,14 +416,18 @@
     "persistence": {
       "busy": "The Workspace was busy. Nothing changed; try again.",
       "identity_mismatch": "A file’s name does not match the identity inside it.",
+      "invalid_identity": "That resource ID is not valid.",
       "invalid_json": "A Workspace file is not valid JSON.",
       "invalid_resource": "A Workspace file does not have the expected content.",
       "invalid_utf8": "A Workspace file is not valid UTF-8 text.",
       "lock_busy": "The Workspace is busy with another change. Try again in a moment.",
       "path_rejected": "That file path is not allowed.",
       "recovery_failed": "An interrupted change could not be recovered.",
+      "resource_deleted": "That resource is deleted. Restore it before changing it.",
       "resource_exists": "Something with that name already exists.",
+      "resource_not_deleted": "That resource is not deleted, so there is nothing to restore.",
       "resource_not_found": "That resource does not exist in this Workspace.",
+      "state_directory_rejected": "The server’s data directory cannot be used for this Workspace.",
       "write_failed": "The change could not be written to disk."
     },
     "request": {

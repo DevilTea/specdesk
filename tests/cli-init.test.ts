@@ -7,12 +7,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { runInitCommand } from '../src/cli/init'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
-import { FileNativePersistence } from '../src/persistence/file-native'
+import { resourceJsonBytes } from '../src/persistence/file-native'
 import { checkWorkspaceSelection } from '../src/persistence/workspace-selection'
-import { V5_LAYOUT } from '../src/persistence/paths'
+import { WORKSPACE_LAYOUT } from '../src/persistence/paths'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY, WORKSPACE_GITIGNORE_RULES } from '../src/product/workspace-schema'
 import { insideGitWorkTree } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { openTestPersistence } from './support/workspace-layout'
 
 /**
  * `specdesk init` (Clauses 01a1144e-55a3-74c4-8bf8-3205e968e275 and 01a1144e-55be-785d-b494-7f7da834572a):
@@ -38,23 +39,22 @@ function capture() {
 }
 
 async function expectInitialized(root: string): Promise<void> {
-	expect(JSON.parse(await readFile(join(root, 'workspace.json'), 'utf8'))).toEqual({
-		schemaVersion: 7,
-		i18n: { defaultLocale: 'en-US' },
-		viewports: {},
-		themes: {},
-	})
+	const manifest = { schemaVersion: 1, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} }
+	expect(JSON.parse(await readFile(join(root, 'workspace.json'), 'utf8'))).toEqual(manifest)
 	expect(JSON.parse(await readFile(join(root, 'access-presets.json'), 'utf8'))).toEqual(builtInAccessPresetsFile())
+	// 和儲存引擎寫的位元組相同：pretty-printed、key 排序（D59）。
+	expect(await readFile(join(root, 'workspace.json'))).toEqual(resourceJsonBytes(manifest))
+	expect(await readFile(join(root, 'access-presets.json'))).toEqual(resourceJsonBytes(builtInAccessPresetsFile()))
 	// Product Kit 檔案和預設 Locale 檔案隨後續階段的程式碼移出版控（D188），init 不再建立。
 	expect((await readdir(root)).sort()).toEqual(['.gitignore', 'access-presets.json', 'workspace.json'])
 	expect((await readFile(join(root, '.gitignore'), 'utf8')).split('\n').filter(Boolean)).toEqual([...WORKSPACE_GITIGNORE_RULES])
-	expect(checkWorkspaceSelection(root, PRODUCT_WORKSPACE_SCHEMA_POLICY)).toEqual({ ok: true, layout: V5_LAYOUT })
-	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
+	expect(checkWorkspaceSelection(root, PRODUCT_WORKSPACE_SCHEMA_POLICY)).toEqual({ ok: true, layout: WORKSPACE_LAYOUT })
+	const persistence = openTestPersistence(root)
 	expect((await persistence.inspectWorkspace()).inspection).toMatchObject({ state: 'current', version: CURRENT_WORKSPACE_SCHEMA_VERSION })
 }
 
 describe('specdesk init', () => {
-	it('creates a schemaVersion 5 Workspace in <git toplevel>/.specdesk/ from anywhere in a Git repository', async () => {
+	it('creates a current-schema Workspace in <git toplevel>/.specdesk/ from anywhere in a Git repository', async () => {
 		const repository = await makeDirectory()
 		execFileSync('git', ['init', '-q', repository])
 		const nested = join(repository, 'packages', 'app')

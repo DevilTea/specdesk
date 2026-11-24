@@ -6,13 +6,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createLeaseManager, LEASE_TTL_MS, type LeaseHolder } from '../src/application/access/leases'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
-import { FileNativePersistence } from '../src/persistence'
-import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { setMember } from '../src/server/access/roster'
 import { AccessService } from '../src/server/access/service'
 import { AccessStore } from '../src/server/access/store'
 import { connectMcp, presetKeys, scoped, testMember } from './support/access'
-import { createCurrentWorkspace } from './support/workspace-layout'
+import { createCurrentWorkspace, openTestPersistence } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
 const FLOW_KEY = '33333333-3333-4333-8333-333333333333'
@@ -106,7 +104,7 @@ describe('lease manager', () => {
 async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'specdesk-leases-'))
 	roots.push(root)
-	const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY })
+	const persistence = openTestPersistence(root)
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
 	// View 和 Review thread 隨後續階段的程式碼移出版控（D188）；租約只看位址，不需要資源存在。
 	const app = createWorkspaceApplicationSession(persistence)

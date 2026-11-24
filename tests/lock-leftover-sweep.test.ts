@@ -14,13 +14,13 @@ import {
 	sweepLockLeftovers,
 	UNREADABLE_LEFTOVER_MS,
 } from '../src/persistence/stale-lock'
-import { FileNativePersistence } from '../src/persistence'
-import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { acquireLock } from '../src/server/access/store'
-import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // Issue #328: the holder of a lock sweeps the candidates and claims that killed processes left,
 // and never a live process's file nor a claim whose judged file could still be at the lock path.
+//
+// 原本的「is run by the persistence lock holder」移除：儲存引擎的鎖改成程序內的應用層鎖（D134），
+// 不再產生鎖的候選檔，也就沒有殘留可以清。
 
 const cleanup: string[] = []
 
@@ -142,20 +142,5 @@ describe('lock leftover sweep', () => {
 		const release = await acquireLock(join(directory, '.access.lock'))
 		try { expect(await readdir(directory)).not.toContain('.access-lock-dead-1.tmp') }
 		finally { await release() }
-	})
-
-	it('is run by the persistence lock holder', async () => {
-		const root = await temporaryDirectory()
-		await writeCurrentWorkspace(root)
-		const bootId = await currentBootId()
-		await writeFile(join(root, '.persistence-lock-dead-1.tmp'), record({ pid: deadPid(), ...(bootId ? { bootId } : {}) }))
-		await writeFile(join(root, '.persistence-lock-live-1.tmp'), record({ pid: process.pid, ...(bootId ? { bootId } : {}) }))
-
-		const persistence = new FileNativePersistence({ root, schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY, lockWaitMilliseconds: 5_000 })
-		await persistence.withLock(async () => {
-			const names = await readdir(root)
-			expect(names).not.toContain('.persistence-lock-dead-1.tmp')
-			expect(names).toContain('.persistence-lock-live-1.tmp')
-		})
 	})
 })

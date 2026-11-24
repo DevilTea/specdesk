@@ -3,11 +3,11 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 
 import { isRecord } from '../domain/validation'
-import { V5_LAYOUT, WORKSPACE_DATA_DIRECTORY, type WorkspaceLayout } from './paths'
+import { DEFAULT_WORKSPACE_DIRECTORY, WORKSPACE_LAYOUT, type WorkspaceLayout } from './paths'
 import { unsupportedSchemaVersionMessage, type WorkspaceSchemaPolicy } from './schema-policy'
 
 /** The directory a Workspace root usually is, and the one discovery looks for. */
-const WORKSPACE_DIRECTORY = WORKSPACE_DATA_DIRECTORY.workspaceMeta
+const WORKSPACE_DIRECTORY = DEFAULT_WORKSPACE_DIRECTORY
 
 /**
  * Why a selected directory is refused, for callers that act on the case rather than the message:
@@ -41,7 +41,7 @@ export type WorkspaceSelection =
  */
 export function checkWorkspaceSelection(root: string, policy: Pick<WorkspaceSchemaPolicy, 'currentVersion'>): WorkspaceSelection {
 	const directory = resolve(root)
-	const childManifest = join(directory, WORKSPACE_DIRECTORY, V5_LAYOUT.manifestPath)
+	const childManifest = join(directory, WORKSPACE_DIRECTORY, WORKSPACE_LAYOUT.manifestPath)
 	if (exists(childManifest)) {
 		// A child at another `schemaVersion` (such as an old-layout Workspace's `.specdesk/`) could not be
 		// selected either, so the refusal names its version at once (issue #232).
@@ -50,16 +50,16 @@ export function checkWorkspaceSelection(root: string, policy: Pick<WorkspaceSche
 			return refuse('unsupported_schema', schemaRefusal(childManifest, childVersion, policy.currentVersion))
 		return refuse('relocated_parent', `${directory} is not a Workspace root: its Workspace root is ${join(directory, WORKSPACE_DIRECTORY)}; select that directory instead.`)
 	}
-	const manifest = join(directory, V5_LAYOUT.manifestPath)
+	const manifest = join(directory, WORKSPACE_LAYOUT.manifestPath)
 	if (exists(manifest)) {
 		const version = manifestVersion(manifest)
 		if (version === undefined)
 			return refuse('foreign_manifest', `${manifest} is not a specdesk Workspace manifest, so ${directory} is not a Workspace root.`)
 		if (version !== policy.currentVersion)
 			return refuse('unsupported_schema', schemaRefusal(manifest, version, policy.currentVersion))
-		return { ok: true, layout: V5_LAYOUT }
+		return { ok: true, layout: WORKSPACE_LAYOUT }
 	}
-	return { ok: true, layout: V5_LAYOUT }
+	return { ok: true, layout: WORKSPACE_LAYOUT }
 }
 
 /** Why no Workspace directory could be selected at all, before the entry check. */
@@ -136,10 +136,10 @@ function discoverWorkspace(cwd: string, policy: Pick<WorkspaceSchemaPolicy, 'cur
 	const home = realOrResolved(host.homeDirectory)
 	const insideHome = start === home || isProperAncestor(home, start)
 	const last = insideHome ? home : start
-	const candidateManifest = `${WORKSPACE_DIRECTORY}/${V5_LAYOUT.manifestPath}`
+	const candidateManifest = `${WORKSPACE_DIRECTORY}/${WORKSPACE_LAYOUT.manifestPath}`
 	for (let directory = start; ; directory = dirname(directory)) {
 		const root = join(directory, WORKSPACE_DIRECTORY)
-		const manifest = join(root, V5_LAYOUT.manifestPath)
+		const manifest = join(root, WORKSPACE_LAYOUT.manifestPath)
 		if (inspect(manifest) !== undefined) {
 			const untrusted = untrustedCandidate(directory, host)
 			if (untrusted !== undefined)
@@ -174,7 +174,7 @@ function discoverWorkspace(cwd: string, policy: Pick<WorkspaceSchemaPolicy, 'cur
  */
 function untrustedCandidate(directory: string, host: DiscoveryHost): string | undefined {
 	const metadata = join(directory, WORKSPACE_DIRECTORY)
-	const manifest = join(metadata, V5_LAYOUT.manifestPath)
+	const manifest = join(metadata, WORKSPACE_LAYOUT.manifestPath)
 	const metadataEntry = host.lstat(metadata)
 	if (metadataEntry.isSymbolicLink() || !metadataEntry.isDirectory()) return `${metadata} is a symbolic link or not a directory`
 	const manifestEntry = host.lstat(manifest)

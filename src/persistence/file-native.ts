@@ -1,23 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
-import { hostname } from 'node:os'
-import { basename, dirname, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import type { ResourceRevision, RevisionedResourceRead, RevisionConflict } from '../application/dto/revisions'
 import type { MutableResourceRepository } from '../application/ports/resources'
-import { ACCESS_PRESETS_RESOURCE_KIND, validateAccessPresetsFile, type AccessPresetsFile } from '../domain/access-presets/schema'
-import { isFullUuid, isJsonValue, isRecord, type Diagnostic } from '../domain/validation'
+import { validateAccessPresetsFile, type AccessPresetsFile } from '../domain/access-presets/schema'
+import { generateUuidV7, isUuidV7 } from '../domain/uuid-v7'
+import { isFullUuid, isJsonObject, isJsonValue, isRecord, type Diagnostic, type JsonObject } from '../domain/validation'
 import { validateWorkspaceManifest, type WorkspaceManifest } from '../domain/workspace/schema'
-import { currentBootId, isFromEarlierBoot, recordedOnAnotherHost } from './boot-staleness'
 import { PersistenceError } from './errors'
-import { readJudgedLock, removeJudgedLock, sweepLockLeftoversOccasionally, type JudgedLock } from './stale-lock'
-import {
-	resolveWorkspacePath,
-	classifyCanonicalResourcePath,
-	V5_LAYOUT,
-	type WorkspaceLayout,
-} from './paths'
+import { DEFAULT_WORKSPACE_DIRECTORY, resolveWorkspacePath, WORKSPACE_LAYOUT, type VersionedResourceIdentity, type WorkspaceLayout } from './paths'
 import {
 	defineWorkspaceSchemaPolicy,
 	inspectWorkspaceManifest,
@@ -25,46 +18,67 @@ import {
 	type WorkspaceInspection,
 	type WorkspaceSchemaPolicy,
 } from './schema-policy'
+import { resolveStorageStatePlacement, STATE_OWNER_FILENAME, TRANSACTIONS_DIRECTORY } from './state-directory'
 import { diagnostics } from '../logging/diagnostics'
 
+/**
+ * 測試用的中斷點。單檔寫入：`file.*`。跨資源交易依序經過：
+ * `transaction.before_journal`（備份已寫、日誌未寫）→ 每個檔案的 `transaction.before_apply`／
+ * `transaction.after_apply` → `transaction.before_commit`（全部套用、還沒有 COMMITTED）→
+ * `transaction.after_commit`（COMMITTED 已寫、還沒清理）。
+ */
 export type PersistenceFaultPoint =
 	| 'file.before_rename'
 	| 'file.after_rename'
-	| 'file.before_remove'
-	| 'file.after_remove'
+	| 'transaction.before_journal'
 	| 'transaction.before_apply'
 	| 'transaction.after_apply'
+	| 'transaction.before_commit'
+	| 'transaction.after_commit'
 
-/**
- * 多檔交易的名稱，只用在錯誤訊息和 fault hook。原本的 `asset`、`decision-promotion` 交易隨 Asset 和
- * Review 領域移出版控（D188），交易日誌的機制保留給之後的儲存引擎。
- */
+/** 多檔交易的名稱，只用在錯誤訊息和 fault hook。 */
 export type TransactionOperation = string
 
 export type PersistenceFaultHook = (point: PersistenceFaultPoint, details: Readonly<{ path?: string; index?: number; operation?: TransactionOperation }>) => void | Promise<void>
 
+/**
+ * 一種以 ID 定址的資源：每個資源一個檔案 `<directory>/<id>.json`，ID 是工具配發的 UUIDv7（D57）。
+ * 第 0 階段還沒有領域登記集合；之後的領域（語意節點、View 等）建立引擎時登記自己的目錄（20 §2）。
+ */
+export type ResourceCollectionDefinition = Readonly<{
+	/** 資源種類，小寫英數字和 `-`。 */
+	kind: string
+	/** 相對於 Workspace 根目錄的目錄，例如 `semantic/stories`。 */
+	directory: string
+}>
+
 export type FileNativePersistenceOptions = Readonly<{
-	root: string
+	/** worktree 根目錄（20 §7：每個變更集一個 worktree，每個 worktree 一個引擎實例，D134）。 */
+	worktreeRoot: string
+	/** Workspace 相對於 worktree 根目錄的路徑（G0 指定，D70）；預設 `.specdesk`，`''` 是 worktree 根目錄本身。 */
+	workspacePath?: string
+	/**
+	 * 服務的資料目錄（D115）：交易日誌放在它底下的 `storage/<key>/`。目前單一 Workspace 的 server 傳
+	 * `SPECDESK_HOME`；P0-08 傳專案的子目錄。必須在 worktree 外面，也不能在 `.git` 底下。
+	 */
+	dataDirectory: string
 	schemaPolicy: WorkspaceSchemaPolicy
+	collections?: readonly ResourceCollectionDefinition[]
 	fault?: PersistenceFaultHook
 	lockWaitMilliseconds?: number
-	/** The Workspace layout; omitted, it is {@link V5_LAYOUT}, the only one. */
-	layout?: WorkspaceLayout
+	/** 配發新資源 ID；預設 {@link generateUuidV7}。只給測試替換。 */
+	generateId?: () => string
 }>
 
 /**
- * One canonical resource a committed write changed, as the change-event stream reports it (Clause
- * 01a114ec-e839-7b11-957c-41c88b692e12): its kind and key, and its revision after the commit, or
- * `null` when the commit removed it. It carries no content.
+ * 一次已提交的寫入改到的一個資源（變更事件用）：種類、key，以及提交後的 revision。不帶內容；
+ * 軟刪除和復原都是內容寫入，revision 一定有值。
  */
 export type CommittedResourceChange = Readonly<{ kind: string; key: string; revision: ResourceRevision | null }>
 
 /**
- * Called once after every committed canonical write, from every transport alike (Rule
- * 01a11485-f3bb-760b-9132-0e8c2f6bbf43), with the resources it changed, Review threads included.
- * It runs synchronously while the exclusive lock is still held, so it must only hand the changes
- * on (it must not read through this instance); a listener that throws is logged and never fails
- * the write.
+ * 每次提交後呼叫一次，所有傳輸方式都一樣。它在獨占鎖還沒放開時同步執行，所以只能把變更轉交出去，
+ * 不能透過這個實例讀取；拋出例外只記 log，不讓寫入失敗。
  */
 export type CanonicalCommitListener = (changes: readonly CommittedResourceChange[]) => void
 
@@ -81,191 +95,180 @@ export type WorkspaceReadInspection = Readonly<{
 	diagnostics: readonly Diagnostic[]
 }>
 
-type FileChange = Readonly<{ path: string; bytes?: Uint8Array }>
-
-/** Reads available to a delete guard while the exclusive persistence lock is held. */
-export type DeleteGuardContext = Readonly<{
-	/** Parsed JSON of another canonical file, or undefined when it does not exist. */
-	readJsonUnlocked(relativePath: string): Promise<unknown>
+/**
+ * 讀到的一個集合資源。`deleted` 是軟刪除標記（D58）：已刪除的資源保留 ID 和資料，預設不出現在列表裡，
+ * 但可以明確讀取和復原。`data` 是資源內容，不含引擎管理的 `id`、`deleted`。
+ */
+export type StoredResource<Data extends JsonObject = JsonObject> = Readonly<{
+	id: string
+	deleted: boolean
+	data: Data
+	revision: ResourceRevision
 }>
 
-export type DeleteIfRevisionResult<Refusal> =
-	| Readonly<{ status: 'deleted' }>
-	| Readonly<{ status: 'not_found' }>
-	| Readonly<{ status: 'conflict'; currentRevision: ResourceRevision }>
-	| Readonly<{ status: 'refused'; refusal: Refusal }>
+export type ResourceWriteResult =
+	| Readonly<{ ok: true; id: string; revision: ResourceRevision }>
+	| Readonly<{ ok: false; conflict: RevisionConflict }>
+
+/** 跨資源原子寫入的一個操作（20 §7：跨資源寫入走交易日誌）。 */
+export type BatchOperation =
+	| Readonly<{ action: 'create'; kind: string; data: JsonObject }>
+	| Readonly<{ action: 'update'; kind: string; id: string; expectedRevision: ResourceRevision; data: JsonObject }>
+	| Readonly<{ action: 'delete' | 'restore'; kind: string; id: string; expectedRevision: ResourceRevision }>
+
+export type BatchResult =
+	| Readonly<{ ok: true; results: readonly Readonly<{ kind: string; id: string; revision: ResourceRevision }>[] }>
+	| Readonly<{ ok: false; conflicts: readonly Readonly<{ index: number; id: string; conflict: RevisionConflict }>[] }>
+
+type FileChange = Readonly<{ path: string; bytes?: Uint8Array }>
 type JournalEntry = Readonly<{ path: string; existed: boolean }>
-/** A pending multi-file write, as recovery reads it back. */
 type TransactionJournal = Readonly<{ changes: readonly JournalEntry[] }>
 
-/**
- * The bytes of `journal.json`: `{ layout, entries }`. A journal in any other format, such as the
- * `{ changes }` of the removed old layout, is refused at recovery and kept. The file keeps its name:
- * a transaction directory without `journal.json` is discarded as never started.
- */
-function encodeTransactionJournal(layout: WorkspaceLayout, entries: readonly JournalEntry[]): Buffer {
-	return Buffer.from(JSON.stringify({ layout: layout.id, entries }), 'utf8')
-}
-type JsonValidator = (resource: unknown, filename: string) => readonly Diagnostic[]
+/** `journal.json` 的格式標記；其他格式的日誌在復原時拒絕並保留。 */
+const JOURNAL_FORMAT = 'specdesk-storage-journal/1'
+/** 引擎管理、資源內容不能使用的欄位。 */
+const RESERVED_RESOURCE_FIELDS = Object.freeze(['id', 'deleted'])
+const COLLECTION_KIND_PATTERN = /^[a-z][a-z0-9-]*$/u
+const COLLECTION_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9-]*$/u
+/** 原子寫入在目標旁邊留下的暫存檔：`.<檔名>.specdesk-<uuid>.tmp`。 */
+const TEMPORARY_FILE_PATTERN = /^\..+\.specdesk-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/u
 
 const MAX_LOCK_WAIT_MS = 15_000
 /**
- * Upper bound on how long one shared read batch keeps admitting new readers in this process. After
- * it, new readers queue until the batch drains, so the cross-process persistence lock is released
- * now and then and another specdesk process waiting on it gets a turn.
+ * 一批共用的讀取最多持續收新讀者的時間；超過之後新讀者排隊，讓等待中的寫入有機會進去。
  */
 const MAX_SHARED_BATCH_MS = 1_000
-/** 版本化目錄掃描的最大深度（以路徑段數計）。 */
-const VERSIONED_SCAN_MAX_SEGMENTS = 3
 
-/** File-native persistence implementation. The schema policy is deliberately injected. */
+/**
+ * 檔案式儲存引擎（D4，沿用 uiux 的引擎）：每個 worktree 一個實例（D134）。
+ *
+ * - 每個資源一個 revision，由檔案內容推導（不寫進檔案），寫入時做 CAS；
+ * - 資源以 pretty-printed、key 排序的 JSON 儲存（D59）；
+ * - 鎖是程序內的應用層讀寫鎖（D120、D134），以狀態目錄區分：同一個 worktree 的所有實例共用一把，
+ *   不同 worktree 互不影響；沒有鎖檔，也不防其他程序（服務是單一實例，D120）；
+ * - 跨資源寫入走交易日誌，日誌放在資料目錄（D115）；每次取得鎖之前先依日誌復原，讀取看不到寫到一半的交易。
+ */
 export class FileNativePersistence {
+	/** Workspace 根目錄。 */
 	readonly root: string
-	/** Where this Workspace keeps its manifest, runtime files and versioned files. */
+	readonly worktreeRoot: string
+	/** Workspace 相對於 worktree 根目錄的路徑。 */
+	readonly workspacePath: string
+	/** 這個 worktree 在資料目錄裡的狀態目錄（交易日誌在這裡）。 */
+	readonly stateDirectory: string
 	readonly layout: WorkspaceLayout
 	readonly schemaPolicy: WorkspaceSchemaPolicy
 	readonly workspace: WorkspaceFileRepository
-	/** The Access presets file. */
 	readonly accessPresets: AccessPresetsFileRepository
+	private readonly collections = new Map<string, ResourceCollection>()
 	private readonly fault?: PersistenceFaultHook
 	private readonly lockWaitMilliseconds: number
-	/** In-process admission: readers share one hold of the cross-process lock; writers are exclusive. */
-	private readonly gate = new ProcessLockGate()
-	/** The current shared read hold of the cross-process lock, if any reader is inside it. */
-	private sharedHold?: SharedLockHold
-	/** Settles once the previous shared hold has released the cross-process lock. */
-	private sharedReleasing: Promise<void> = Promise.resolve()
+	readonly generateId: () => string
 
 	constructor(options: FileNativePersistenceOptions) {
-		this.root = resolve(options.root)
+		const placement = resolveStorageStatePlacement({
+			worktreeRoot: options.worktreeRoot,
+			workspacePath: options.workspacePath ?? DEFAULT_WORKSPACE_DIRECTORY,
+			dataDirectory: options.dataDirectory,
+		})
+		this.worktreeRoot = placement.worktreeRoot
+		this.workspacePath = placement.workspacePath
+		this.root = placement.workspaceRoot
+		this.stateDirectory = placement.stateDirectory
 		this.schemaPolicy = defineWorkspaceSchemaPolicy(options.schemaPolicy)
-		this.layout = options.layout ?? V5_LAYOUT
+		this.layout = WORKSPACE_LAYOUT
 		this.fault = options.fault
 		this.lockWaitMilliseconds = options.lockWaitMilliseconds ?? MAX_LOCK_WAIT_MS
+		this.generateId = options.generateId ?? generateUuidV7
 		this.workspace = new WorkspaceFileRepository(this)
 		this.accessPresets = new AccessPresetsFileRepository(this)
+		const directories = new Set<string>()
+		for (const definition of options.collections ?? []) {
+			assertCollectionDefinition(definition, this.layout)
+			if (this.collections.has(definition.kind))
+				throw new TypeError(`Resource collection kind ${definition.kind} is registered twice.`)
+			if (directories.has(definition.directory))
+				throw new TypeError(`Resource collection directory ${definition.directory} is registered twice.`)
+			directories.add(definition.directory)
+			this.collections.set(definition.kind, new ResourceCollection(this, definition))
+		}
 		commitListeners.set(this, new Set())
 	}
 
-	/** Adds a listener for committed canonical writes; returns its removal. */
+	/** 登記過的集合；沒有登記的種類拋出 `TypeError`。 */
+	collection<Data extends JsonObject = JsonObject>(kind: string): ResourceCollection<Data> {
+		const collection = this.collections.get(kind)
+		if (!collection) throw new TypeError(`Resource collection ${kind} is not registered.`)
+		return collection as unknown as ResourceCollection<Data>
+	}
+
+	/** 加上提交後的監聽；回傳移除它的函式。 */
 	onCanonicalCommit(listener: CanonicalCommitListener): () => void {
 		const listeners = commitListenersOf(this)
 		listeners.add(listener)
 		return () => { listeners.delete(listener) }
 	}
 
-	/** Reports policy state without changing the Workspace or its authored files. */
+	/** 回報 schema 狀態，不改動 Workspace。 */
 	async inspectWorkspace(): Promise<WorkspaceReadInspection> {
 		return this.withReadLock(async () => this.inspectWorkspaceUnlocked())
 	}
 
 	/**
-	 * Exclusive access for mutations: locking serializes CAS across repository instances and
-	 * processes. Waiting longer than the lock wait budget throws `persistence.lock_busy`.
+	 * 獨占存取，給寫入用：同一個 worktree 的 CAS 在這裡序列化。等超過等待上限拋出
+	 * `persistence.lock_busy`（傳輸層回 `persistence.busy`）。進入後先依交易日誌復原。
 	 */
 	async withLock<Result>(operation: () => Promise<Result>): Promise<Result> {
-		// Read before the wait budget starts: the first read of a process may take a moment.
-		const bootId = await currentBootId()
+		return this.exclusive(Date.now() + this.lockWaitMilliseconds, operation)
+	}
+
+	/**
+	 * 共用存取，給唯讀操作用：同一個 worktree 的讀取可以同時進行；有寫入在等時新讀者排在它後面。
+	 * 有未完成的交易（或這個程序還沒清過暫存檔）時，先升級成獨占存取復原，再回來讀。操作不能寫入。
+	 */
+	async withReadLock<Result>(operation: () => Promise<Result>): Promise<Result> {
 		const deadline = Date.now() + this.lockWaitMilliseconds
-		const leave = await this.gate.enter('exclusive', deadline)
+		for (;;) {
+			const leave = await gateFor(this.stateDirectory).enter('shared', deadline)
+			let needsRecovery: boolean
+			try { needsRecovery = !sweptStateDirectories.has(this.stateDirectory) || await this.hasPendingTransactions() }
+			catch (error) {
+				leave()
+				throw error
+			}
+			if (!needsRecovery) {
+				try { return await operation() }
+				finally { leave() }
+			}
+			leave()
+			await this.exclusive(deadline, async () => undefined)
+		}
+	}
+
+	private async exclusive<Result>(deadline: number, operation: () => Promise<Result>): Promise<Result> {
+		const leave = await gateFor(this.stateDirectory).enter('exclusive', deadline)
 		try {
-			const release = await this.acquireLock(deadline, bootId)
-			try {
-				await this.recoverPendingTransactionsUnlocked()
-				return await operation()
+			await this.recoverPendingTransactionsUnlocked()
+			if (!sweptStateDirectories.has(this.stateDirectory)) {
+				// 先復原（復原會檢查狀態目錄屬於這個 worktree），再建立狀態目錄和 `worktree.json`。
+				await this.ensureStateDirectoryUnlocked()
+				await this.sweepTemporaryFilesUnlocked()
+				sweptStateDirectories.add(this.stateDirectory)
 			}
-			finally {
-				await release()
-			}
+			return await operation()
 		}
 		finally {
 			leave()
 		}
 	}
 
-	/**
-	 * Shared access for read-only operations. Reads still hold the cross-process lock, so they never
-	 * observe a multi-file transaction half applied and
-	 * pending transactions are recovered before anything is read. Concurrent readers in this process
-	 * share one acquisition of that lock instead of queueing on it one by one; a waiting writer stops
-	 * new readers from joining, so writes are not starved. The operation must not write.
-	 */
-	async withReadLock<Result>(operation: () => Promise<Result>): Promise<Result> {
-		// Read before the wait budget starts: the first read of a process may take a moment.
-		const bootId = await currentBootId()
-		const deadline = Date.now() + this.lockWaitMilliseconds
-		const leave = await this.gate.enter('shared', deadline)
-		let hold: SharedLockHold | undefined
-		try {
-			hold = await this.joinSharedHold(deadline, bootId)
-			return await operation()
-		}
-		finally {
-			try {
-				if (hold) await this.leaveSharedHold(hold)
-			}
-			finally {
-				leave()
-			}
-		}
-	}
-
-	private async joinSharedHold(deadline: number, bootId: string | undefined): Promise<SharedLockHold> {
-		let hold = this.sharedHold
-		if (!hold) {
-			const previousRelease = this.sharedReleasing
-			const created: SharedLockHold = {
-				holders: 0,
-				ready: (async () => {
-					await previousRelease
-					const release = await this.acquireLock(deadline, bootId)
-					try {
-						await this.recoverPendingTransactionsUnlocked()
-					}
-					catch (error) {
-						await release()
-						throw error
-					}
-					return release
-				})(),
-			}
-			// A failed acquisition is reported to every joined reader, never left unhandled.
-			created.ready.catch(() => undefined)
-			this.sharedHold = created
-			hold = created
-		}
-		hold.holders += 1
-		try {
-			await hold.ready
-			return hold
-		}
-		catch (error) {
-			hold.holders -= 1
-			if (this.sharedHold === hold) this.sharedHold = undefined
-			throw error
-		}
-	}
-
-	private async leaveSharedHold(hold: SharedLockHold): Promise<void> {
-		hold.holders -= 1
-		if (hold.holders > 0) return
-		if (this.sharedHold === hold) this.sharedHold = undefined
-		const releasing = (async () => {
-			const release = await hold.ready
-			await release()
-		})()
-		this.sharedReleasing = releasing.catch(() => undefined)
-		await releasing
-	}
-
-	/** Refuses a mutation unless the Workspace is at the current schema. */
+	/** 目前的 schema 才能寫入。 */
 	async assertWritableUnlocked(): Promise<void> {
 		const inspection = (await this.inspectWorkspaceUnlocked()).inspection
 		if (inspection.state === 'current')
 			return
 		if (inspection.state === 'missing_manifest')
 			throw new PersistenceError('workspace.manifest_missing', 'Create a current-policy Workspace manifest before mutating Workspace resources.', { diagnostics: inspection.diagnostics })
-		// Clause 01a14928-275b-74d5-ad43-c82932e39cb3: another version is named with the current one.
 		throw new PersistenceError('workspace.schema_unsupported', workspaceRefusalMessage(inspection, 'Normal canonical mutations are blocked for an unsupported Workspace schema.'), { diagnostics: inspection.diagnostics })
 	}
 
@@ -296,23 +299,6 @@ export class FileNativePersistence {
 		return { resource: resource as WorkspaceManifest, revision: revisionForBytes(bytes), inspection, diagnostics }
 	}
 
-	/**
-	 * The schemaVersion canonical files are decoded under: the selected manifest's integer version,
-	 * or the policy currentVersion when the manifest is missing or has no usable version.
-	 */
-	async readDecodeSchemaVersionUnlocked(): Promise<number> {
-		const bytes = await this.readOptionalBytesUnlocked(this.layout.manifestPath)
-		if (!bytes) return this.schemaPolicy.currentVersion
-		try {
-			const manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown
-			const version = isRecord(manifest) ? manifest.schemaVersion : undefined
-			return typeof version === 'number' && Number.isInteger(version) && version >= 1 ? version : this.schemaPolicy.currentVersion
-		}
-		catch {
-			return this.schemaPolicy.currentVersion
-		}
-	}
-
 	async readBytesUnlocked(relativePath: string): Promise<Buffer> {
 		const absolutePath = resolveWorkspacePath(this.root, relativePath)
 		await assertSafePath(this.root, relativePath, false)
@@ -330,10 +316,7 @@ export class FileNativePersistence {
 		}
 	}
 
-	/**
-	 * The entries of a Workspace directory, or `undefined` when it does not exist. The directory
-	 * and every ancestor must be real directories, never symbolic links.
-	 */
+	/** Workspace 目錄裡的項目，目錄不存在時是 `undefined`；目錄和每一層祖先都不能是符號連結。 */
 	async listDirectoryUnlocked(relativeDirectory: string): Promise<import('node:fs').Dirent[] | undefined> {
 		const absolute = resolveWorkspacePath(this.root, relativeDirectory)
 		await assertSafePath(this.root, `${relativeDirectory}/.placeholder`, true)
@@ -347,16 +330,13 @@ export class FileNativePersistence {
 	}
 
 	serializeJson(resource: unknown, relativePath: string): Buffer {
-		if (!isJsonValue(resource))
-			throw new PersistenceError('persistence.invalid_resource', `Resource for ${relativePath} is not a JSON-compatible value.`)
-		return Buffer.from(`${stableStringify(resource)}\n`, 'utf8')
+		return resourceJsonBytes(resource, relativePath)
 	}
 
 	async atomicWriteUnlocked(relativePath: string, bytes: Uint8Array, oldBytes?: Uint8Array): Promise<void> {
 		const absolutePath = resolveWorkspacePath(this.root, relativePath)
-		const parentRelative = dirname(relativePath).split('\\').join('/')
-		await ensureSafeDirectory(this.root, parentRelative)
-		const temporaryPath = resolveWorkspacePath(this.root, `${parentRelative === '.' ? '' : `${parentRelative}/`}.${basename(relativePath)}.specdesk-${randomUUID()}.tmp`)
+		await ensureSafeDirectory(this.root, parentOf(relativePath))
+		const temporaryPath = temporaryPathFor(this.root, relativePath)
 		let renamed = false
 		try {
 			await writeSyncedFile(temporaryPath, bytes, true)
@@ -383,13 +363,12 @@ export class FileNativePersistence {
 		}
 	}
 
-	/** Stages, flushes, and renames a new canonical single-file resource into place. */
+	/** 寫好暫存檔、fsync，再用 `link` 放到位置：目標已經存在時不覆寫，回傳 `false`。 */
 	async atomicCreateUnlocked(relativePath: string, bytes: Uint8Array): Promise<boolean> {
 		const absolutePath = resolveWorkspacePath(this.root, relativePath)
-		const parentRelative = dirname(relativePath).split('\\').join('/')
-		await ensureSafeDirectory(this.root, parentRelative)
+		await ensureSafeDirectory(this.root, parentOf(relativePath))
 		if (await fileExists(absolutePath)) return false
-		const temporaryPath = resolveWorkspacePath(this.root, `${parentRelative === '.' ? '' : `${parentRelative}/`}.${basename(relativePath)}.specdesk-${randomUUID()}.tmp`)
+		const temporaryPath = temporaryPathFor(this.root, relativePath)
 		let linked = false
 		try {
 			await writeSyncedFile(temporaryPath, bytes, true)
@@ -421,223 +400,263 @@ export class FileNativePersistence {
 		}
 	}
 
-	/** Removes one canonical file with a single atomic unlink, then fsyncs its directory. */
-	async removeUnlocked(relativePath: string): Promise<void> {
-		const absolutePath = resolveWorkspacePath(this.root, relativePath)
-		await assertSafePath(this.root, relativePath, false)
-		await this.hitFault('file.before_remove', { path: relativePath })
-		try {
-			await fs.unlink(absolutePath)
-		}
-		catch (cause) {
-			throw new PersistenceError('persistence.write_failed', `Removing ${relativePath} failed; the canonical file was left in place.`, { cause })
-		}
-		await this.hitFault('file.after_remove', { path: relativePath })
-		await syncDirectory(dirname(absolutePath))
-	}
-
+	/**
+	 * 原子地套用多個檔案的變更（呼叫端持有獨占鎖）。日誌放在狀態目錄：
+	 *
+	 * 1. 每個檔案的原內容備份到 `backup/`；
+	 * 2. 寫 `journal.json`，列出每個路徑原本存不存在；
+	 * 3. 依序套用；
+	 * 4. 寫 `COMMITTED`，再清掉交易目錄。
+	 *
+	 * 崩潰後的復原：沒有 `journal.json` 的交易直接丟掉（還沒動到 Workspace）；有日誌、沒有 `COMMITTED` 的
+	 * 交易依備份還原；有 `COMMITTED` 的交易保留結果、清掉目錄。
+	 */
 	async applyFileTransaction(changes: readonly FileChange[], operation: TransactionOperation): Promise<void> {
-		const ordered = [...changes].sort((left, right) => left.path.localeCompare(right.path))
+		const ordered = [...changes].sort((left, right) => compareCodeUnits(left.path, right.path))
 		if (new Set(ordered.map(change => change.path)).size !== ordered.length)
 			throw new PersistenceError('persistence.path_rejected', 'A file transaction contains duplicate paths.')
-		for (const change of ordered) {
-			assertTransactionalPath(this.layout, change.path)
-		}
-		const transactionId = randomUUID()
-		const transactionRelative = `${this.layout.transactionsDir}/${transactionId}`
-		const transactionAbsolute = resolveWorkspacePath(this.root, transactionRelative)
-		await ensureSafeDirectory(this.root, this.layout.transactionsDir)
-		await fs.mkdir(transactionAbsolute)
-		await syncDirectory(dirname(transactionAbsolute))
-		const records: { path: string; existed: boolean }[] = []
+		for (const change of ordered)
+			this.assertTransactionalPath(change.path)
+		const transactionsDirectory = await this.ensureStateDirectoryUnlocked()
+		const transactionDirectory = join(transactionsDirectory, randomUUID())
+		await fs.mkdir(transactionDirectory, { mode: 0o700 })
+		await syncDirectory(transactionsDirectory)
+		const records: JournalEntry[] = []
 		let journalWritten = false
 		let applied = false
 		try {
 			for (const change of ordered) {
 				const prior = await this.readOptionalBytesUnlocked(change.path)
 				records.push({ path: change.path, existed: prior !== undefined })
-				if (change.bytes !== undefined) {
-					const staged = resolveWorkspacePath(this.root, `${transactionRelative}/staged/${change.path}`)
-					await writeSyncedFile(staged, change.bytes, true)
-				}
-				if (prior !== undefined) {
-					const backup = resolveWorkspacePath(this.root, `${transactionRelative}/backup/${change.path}`)
-					await writeSyncedFile(backup, prior, true)
-				}
+				if (prior !== undefined)
+					await writeSyncedFile(join(transactionDirectory, 'backup', ...change.path.split('/')), prior, true)
 			}
-			await writeSyncedFile(resolveWorkspacePath(this.root, `${transactionRelative}/journal.json`), encodeTransactionJournal(this.layout, records), true)
+			await this.hitFault('transaction.before_journal', { operation })
+			await writeSyncedFile(join(transactionDirectory, 'journal.json'), encodeTransactionJournal(this.layout, this.workspacePath, records), true)
 			journalWritten = true
-			await syncDirectory(transactionAbsolute)
 			for (let index = 0; index < ordered.length; index++) {
 				const change = ordered[index]!
 				await this.hitFault('transaction.before_apply', { path: change.path, index, operation })
 				const target = resolveWorkspacePath(this.root, change.path)
-				if (change.bytes === undefined)
+				if (change.bytes === undefined) {
+					await assertSafePath(this.root, change.path, true)
 					await fs.rm(target, { force: true })
-				else {
-					const staged = resolveWorkspacePath(this.root, `${transactionRelative}/staged/${change.path}`)
-					await ensureSafeDirectory(this.root, dirname(change.path).split('\\').join('/'))
-					await fs.rename(staged, target)
+					await syncDirectory(dirname(target)).catch(error => { if (!isNotFound(error)) throw error })
 				}
-				await syncDirectory(dirname(target))
+				else {
+					await atomicWriteWithoutFault(this.root, change.path, change.bytes)
+				}
 				applied = true
 				await this.hitFault('transaction.after_apply', { path: change.path, index, operation })
 			}
-			await writeSyncedFile(resolveWorkspacePath(this.root, `${transactionRelative}/COMMITTED`), Buffer.from('committed', 'utf8'), true)
-			await syncDirectory(transactionAbsolute)
+			await this.hitFault('transaction.before_commit', { operation })
+			await writeSyncedFile(join(transactionDirectory, 'COMMITTED'), Buffer.from('committed', 'utf8'), false)
+			await this.hitFault('transaction.after_commit', { operation })
 		}
 		catch (cause) {
 			if (journalWritten) {
 				try {
-					if (await fileExists(resolveWorkspacePath(this.root, `${transactionRelative}/COMMITTED`))) {
-						await this.cleanupTransaction(transactionRelative)
+					if (await fileExists(join(transactionDirectory, 'COMMITTED'))) {
+						await cleanupTransaction(transactionDirectory)
 						return
 					}
-					await this.rollbackTransaction(transactionRelative, { changes: records })
-					await this.cleanupTransaction(transactionRelative)
+					await this.rollbackTransaction(transactionDirectory, { changes: records })
+					await cleanupTransaction(transactionDirectory)
 				}
 				catch (rollbackCause) {
 					throw new PersistenceError('persistence.recovery_failed', 'A canonical multi-file write failed and rollback remains pending for recovery.', { cause: new AggregateError([cause, rollbackCause]) })
 				}
 			}
 			else {
-				await fs.rm(transactionAbsolute, { recursive: true, force: true }).catch(() => undefined)
+				await fs.rm(transactionDirectory, { recursive: true, force: true }).catch(() => undefined)
 			}
 			if (cause instanceof PersistenceError)
 				throw cause
 			const label = applied ? 'failed during apply and the original canonical files were restored' : 'failed before canonical apply began'
 			throw new PersistenceError('persistence.write_failed', `Atomic ${operation} transaction ${label}.`, { cause })
 		}
-		await this.cleanupTransaction(transactionRelative).catch(() => undefined)
+		await cleanupTransaction(transactionDirectory).catch(() => undefined)
+	}
+
+	/**
+	 * 跨資源的原子寫入：所有操作在同一把獨占鎖下檢查 revision，任何一個衝突就什麼都不寫，回傳全部衝突；
+	 * 否則透過交易日誌一次套用（20 §7）。新資源的 ID 由引擎配發。
+	 */
+	async writeBatch(operations: readonly BatchOperation[]): Promise<BatchResult> {
+		return this.withLock(async () => {
+			await this.assertWritableUnlocked()
+			const changes: FileChange[] = []
+			const results: { kind: string; id: string; revision: ResourceRevision }[] = []
+			const conflicts: { index: number; id: string; conflict: RevisionConflict }[] = []
+			for (const [index, operation] of operations.entries()) {
+				const collection = this.collection(operation.kind)
+				const planned = await collection.planUnlocked(operation)
+				if (!planned.ok) {
+					conflicts.push({ index, id: planned.id, conflict: planned.conflict })
+					continue
+				}
+				changes.push({ path: planned.path, bytes: planned.bytes })
+				results.push({ kind: operation.kind, id: planned.id, revision: revisionForBytes(planned.bytes) })
+			}
+			if (conflicts.length > 0) return { ok: false, conflicts }
+			if (changes.length === 0) return { ok: true, results }
+			await commitCanonicalWrite(this, changes, () => this.applyFileTransaction(changes, 'batch'))
+			return { ok: true, results }
+		})
 	}
 
 	async hitFault(point: PersistenceFaultPoint, details: Readonly<{ path?: string; index?: number; operation?: TransactionOperation }>): Promise<void> {
 		await this.fault?.(point, details)
 	}
 
-	async scanCanonicalSnapshotUnlocked(): Promise<Map<string, Uint8Array>> {
-		const snapshot = new Map<string, Uint8Array>()
-		// The manifest and the Access presets file.
-		for (const path of this.layout.canonicalFiles) {
-			const bytes = await this.readOptionalBytesUnlocked(path)
-			if (bytes)
-				snapshot.set(path, Uint8Array.from(bytes))
+	/** 一個 Workspace 相對路徑對應的資源：單檔資源，或登記過的集合裡的 `<id>.json`。 */
+	classifyResourcePath(path: string): VersionedResourceIdentity | undefined {
+		const singleton = this.layout.classifySingletonPath(path)
+		if (singleton) return singleton
+		const slash = path.lastIndexOf('/')
+		if (slash < 0) return undefined
+		const directory = path.slice(0, slash)
+		const filename = path.slice(slash + 1)
+		if (!filename.endsWith('.json')) return undefined
+		const id = filename.slice(0, -'.json'.length)
+		if (!isUuidV7(id)) return undefined
+		for (const collection of this.collections.values()) {
+			if (collection.directory === directory) return { kind: collection.kind, key: id }
 		}
-		return snapshot
+		return undefined
+	}
+
+	private assertTransactionalPath(relativePath: string): void {
+		resolveWorkspacePath('/', relativePath)
+		if (this.classifyResourcePath(relativePath)) return
+		throw new PersistenceError('persistence.path_rejected', `Path ${relativePath} is outside the allowed canonical Workspace layout.`)
 	}
 
 	/**
-	 * The versioned files (Clause 01a11a5e-1eba-78ae-a204-52e286a95ddb) and their current bytes, keyed
-	 * by Workspace-relative path in code unit order. Unlike the canonical scan it tolerates files the
-	 * layout does not classify: they are not versioned, so they are left
-	 * out instead of refused. Symbolic links are never followed: a linked versioned directory is
-	 * refused, and a linked entry inside one is skipped. The caller holds the persistence lock.
+	 * 建立（或檢查）狀態目錄和它的 `worktree.json`，回傳交易目錄。`worktree.json` 記錄這個目錄屬於哪個
+	 * worktree 和 Workspace 路徑；記錄不符時拒絕，不讓別的 worktree 的日誌被套用到這裡。
 	 */
-	async scanVersionedSnapshotUnlocked(): Promise<Map<string, Uint8Array>> {
-		const snapshot = new Map<string, Uint8Array>()
-		for (const root of this.layout.versionedRoots) {
-			if (root.endsWith('/')) {
-				await this.scanVersionedDirectoryUnlocked(root.slice(0, -1), snapshot)
-				continue
-			}
-			const bytes = await this.readOptionalBytesUnlocked(root)
-			if (bytes && this.layout.classifyVersionedPath(root)) snapshot.set(root, Uint8Array.from(bytes))
-		}
-		return new Map([...snapshot].sort(([left], [right]) => compareCodeUnits(left, right)))
+	private async ensureStateDirectoryUnlocked(): Promise<string> {
+		await makeDirectorySynced(this.stateDirectory, 0o700)
+		await assertRealDirectory(this.stateDirectory)
+		await this.assertStateOwnerUnlocked(true)
+		const transactions = join(this.stateDirectory, TRANSACTIONS_DIRECTORY)
+		await makeDirectorySynced(transactions, 0o700)
+		await assertRealDirectory(transactions)
+		return transactions
 	}
 
-	private async scanVersionedDirectoryUnlocked(directory: string, snapshot: Map<string, Uint8Array>): Promise<void> {
-		const absoluteDirectory = resolveWorkspacePath(this.root, directory)
-		await assertSafePath(this.root, `${directory}/.placeholder`, true)
-		let entries: import('node:fs').Dirent[]
+	private async assertStateOwnerUnlocked(create: boolean): Promise<void> {
+		const ownerPath = join(this.stateDirectory, STATE_OWNER_FILENAME)
+		const expected = { worktreeRoot: this.worktreeRoot, workspacePath: this.workspacePath }
+		let recorded: unknown
 		try {
-			entries = await fs.readdir(absoluteDirectory, { withFileTypes: true })
+			const stat = await fs.lstat(ownerPath)
+			if (!stat.isFile()) throw stateRejected(`${ownerPath} is not a regular file.`)
+			recorded = JSON.parse(await fs.readFile(ownerPath, 'utf8')) as unknown
 		}
 		catch (error) {
-			if (isNotFound(error)) return
-			throw error
-		}
-		if (await isSymlink(absoluteDirectory))
-			throw pathRejected(`Versioned directory ${directory} is a symbolic link.`)
-		for (const entry of entries) {
-			const relativePath = `${directory}/${entry.name}`
-			if (entry.isDirectory()) {
-				if (relativePath.split('/').length < VERSIONED_SCAN_MAX_SEGMENTS)
-					await this.scanVersionedDirectoryUnlocked(relativePath, snapshot)
-				continue
+			if (!isNotFound(error)) {
+				if (error instanceof PersistenceError) throw error
+				throw stateRejected(`${ownerPath} is unreadable.`, error)
 			}
-			if (!entry.isFile() || !this.layout.classifyVersionedPath(relativePath)) continue
-			snapshot.set(relativePath, Uint8Array.from(await this.readBytesUnlocked(relativePath)))
+			if (!create) throw stateRejected(`The storage state directory ${this.stateDirectory} has no ${STATE_OWNER_FILENAME}; pending transactions there are not this worktree's.`)
+			await writeSyncedFile(ownerPath, Buffer.from(`${JSON.stringify(expected, null, 2)}\n`, 'utf8'), false)
+			return
+		}
+		if (!isRecord(recorded) || recorded.worktreeRoot !== expected.worktreeRoot || recorded.workspacePath !== expected.workspacePath)
+			throw stateRejected(`The storage state directory ${this.stateDirectory} belongs to another worktree or Workspace path.`)
+	}
+
+	private async hasPendingTransactions(): Promise<boolean> {
+		try {
+			return (await fs.readdir(join(this.stateDirectory, TRANSACTIONS_DIRECTORY))).length > 0
+		}
+		catch (error) {
+			// 讀不到交易目錄時交給復原處理（復原會明確失敗），不在共用鎖下猜測。
+			return !isNotFound(error)
 		}
 	}
 
 	private async recoverPendingTransactionsUnlocked(): Promise<void> {
-		const transactionsPath = resolveWorkspacePath(this.root, this.layout.transactionsDir)
+		const transactionsPath = join(this.stateDirectory, TRANSACTIONS_DIRECTORY)
 		let entries: import('node:fs').Dirent[]
-		await assertSafePath(this.root, `${this.layout.transactionsDir}/.placeholder`, true)
 		try {
 			entries = await fs.readdir(transactionsPath, { withFileTypes: true })
 		}
 		catch (error) {
 			if (isNotFound(error)) return
-			throw error
+			throw new PersistenceError('persistence.recovery_failed', 'The storage transaction directory cannot be read.', { cause: error })
 		}
-		if (await isSymlink(transactionsPath))
-			throw new PersistenceError('persistence.recovery_failed', 'Persistence transaction directory is a symbolic link.')
+		if (entries.length === 0) return
+		try {
+			await assertRealDirectory(this.stateDirectory)
+			await assertRealDirectory(transactionsPath)
+			await this.assertStateOwnerUnlocked(false)
+		}
+		catch (cause) {
+			throw new PersistenceError('persistence.recovery_failed', `Pending transactions in ${transactionsPath} cannot be recovered safely; canonical reads and writes are blocked.`, { cause })
+		}
 		for (const entry of entries) {
+			const transactionDirectory = join(transactionsPath, entry.name)
 			if (entry.isDirectory() && entry.name.startsWith('.cleanup-') && isFullUuid(entry.name.slice('.cleanup-'.length))) {
-				await fs.rm(resolveWorkspacePath(this.root, `${this.layout.transactionsDir}/${entry.name}`), { recursive: true, force: true })
+				await fs.rm(transactionDirectory, { recursive: true, force: true })
 				continue
 			}
 			if (!entry.isDirectory() || !isFullUuid(entry.name))
-				throw new PersistenceError('persistence.recovery_failed', `Unrecognized persistence transaction entry ${entry.name}.`)
-			const transactionRelative = `${this.layout.transactionsDir}/${entry.name}`
-			const transactionAbsolute = resolveWorkspacePath(this.root, transactionRelative)
-			const journalPath = resolveWorkspacePath(this.root, `${transactionRelative}/journal.json`)
-			await assertSafePath(this.root, `${transactionRelative}/journal.json`, false).catch(error => {
-				if (!isNotFound(error)) throw error
-			})
+				throw new PersistenceError('persistence.recovery_failed', `Unrecognized storage transaction entry ${entry.name}.`)
+			const journalPath = join(transactionDirectory, 'journal.json')
 			if (!await fileExists(journalPath)) {
-				await fs.rm(transactionAbsolute, { recursive: true, force: true })
+				await fs.rm(transactionDirectory, { recursive: true, force: true })
 				continue
 			}
-			// A journal not written for this layout (another layout, or the removed old layout's `{ changes }`
-			// format, which names none) belongs to other files: keep it and stop.
-			const recordedLayout = await readJournalLayout(journalPath)
-			if (recordedLayout !== undefined && recordedLayout !== this.layout.id)
-				throw new PersistenceError('persistence.recovery_failed', `Pending transaction ${entry.name} was not written for the ${this.layout.id} Workspace layout this root was opened with (${recordedLayout === null ? 'it names no layout' : `it names the ${recordedLayout} layout`}); it was kept, and canonical reads and writes are blocked.`)
-			const committedPath = resolveWorkspacePath(this.root, `${transactionRelative}/COMMITTED`)
-			await assertSafePath(this.root, `${transactionRelative}/COMMITTED`, false).catch(error => {
-				if (!isNotFound(error)) throw error
-			})
-			if (await fileExists(committedPath)) {
-				await fs.rm(transactionAbsolute, { recursive: true, force: true })
+			if (await fileExists(join(transactionDirectory, 'COMMITTED'))) {
+				await cleanupTransaction(transactionDirectory)
 				continue
 			}
 			try {
-				const journalValue = JSON.parse(await fs.readFile(journalPath, 'utf8')) as unknown
-				const journal = validateTransactionJournal(journalValue, this.layout)
-				await this.rollbackTransaction(transactionRelative, journal)
-				await fs.rm(transactionAbsolute, { recursive: true, force: true })
+				const journal = this.validateTransactionJournal(JSON.parse(await fs.readFile(journalPath, 'utf8')) as unknown)
+				await this.rollbackTransaction(transactionDirectory, journal)
+				await cleanupTransaction(transactionDirectory)
 			}
 			catch (cause) {
-				throw new PersistenceError('persistence.recovery_failed', `Could not safely recover pending transaction ${entry.name}; canonical reads and writes are blocked.`, { cause })
+				throw new PersistenceError('persistence.recovery_failed', `Could not safely recover pending transaction ${entry.name}; it was kept, and canonical reads and writes are blocked.`, { cause })
 			}
 		}
 	}
 
-	private async rollbackTransaction(transactionRelative: string, journal: TransactionJournal): Promise<void> {
+	private validateTransactionJournal(value: unknown): TransactionJournal {
+		if (!isRecord(value) || value.format !== JOURNAL_FORMAT)
+			throw new TypeError('Storage transaction journal has an unknown format.')
+		if (value.layout !== this.layout.id || value.workspacePath !== this.workspacePath)
+			throw new TypeError(`Storage transaction journal was not written for the ${this.layout.id} layout of this Workspace path.`)
+		const recorded = value.entries
+		if (!Array.isArray(recorded))
+			throw new TypeError('Storage transaction journal has an invalid shape.')
+		const changes: JournalEntry[] = []
+		for (const change of recorded) {
+			if (!isRecord(change) || typeof change.path !== 'string' || typeof change.existed !== 'boolean')
+				throw new TypeError('Storage transaction journal contains an invalid entry.')
+			this.assertTransactionalPath(change.path)
+			changes.push({ path: change.path, existed: change.existed })
+		}
+		if (new Set(changes.map(change => change.path)).size !== changes.length)
+			throw new TypeError('Storage transaction journal repeats a path.')
+		return { changes }
+	}
+
+	private async rollbackTransaction(transactionDirectory: string, journal: TransactionJournal): Promise<void> {
 		for (const change of [...journal.changes].reverse()) {
 			const target = resolveWorkspacePath(this.root, change.path)
 			if (!change.existed) {
+				await assertSafePath(this.root, change.path, true)
 				await fs.rm(target, { force: true })
-				await syncDirectory(dirname(target))
+				await syncDirectory(dirname(target)).catch(error => { if (!isNotFound(error)) throw error })
 				continue
 			}
-			const backup = resolveWorkspacePath(this.root, `${transactionRelative}/backup/${change.path}`)
 			let backupBytes: Buffer
 			try {
-				backupBytes = await fs.readFile(backup)
+				backupBytes = await fs.readFile(join(transactionDirectory, 'backup', ...change.path.split('/')))
 			}
 			catch (cause) {
 				throw new Error(`Transaction backup for ${change.path} is missing or unreadable.`, { cause })
@@ -646,178 +665,70 @@ export class FileNativePersistence {
 		}
 	}
 
-	private async cleanupTransaction(transactionRelative: string): Promise<void> {
-		const transactionId = transactionRelative.split('/').at(-1)
-		if (!transactionId || !isFullUuid(transactionId))
-			throw new PersistenceError('persistence.path_rejected', 'Cannot clean a transaction without its internal UUID identity.')
-		const tombstoneRelative = `${this.layout.transactionsDir}/.cleanup-${transactionId}`
-		const transactionAbsolute = resolveWorkspacePath(this.root, transactionRelative)
-		const tombstoneAbsolute = resolveWorkspacePath(this.root, tombstoneRelative)
-		try { await fs.rename(transactionAbsolute, tombstoneAbsolute) }
-		catch (error) {
-			if (!isNotFound(error)) throw error
-			return
-		}
-		await syncDirectory(resolveWorkspacePath(this.root, this.layout.transactionsDir))
-		await fs.rm(tombstoneAbsolute, { recursive: true, force: true })
-	}
-
 	/**
-	 * Takes the cross-process persistence lock: the owner record `{ pid, hostname, token, bootId? }`
-	 * (`bootId` where this process has the host's boot session identifier) is written to a unique
-	 * candidate file and published with an atomic `link` to the lock path, which fails while another
-	 * owner holds it; the returned release removes the lock only while it still names this token.
-	 *
-	 * The lock is a mutual-exclusion marker, not data, so nothing about it is fsynced (issue #321;
-	 * owner ruling 2026-10-23, https://github.com/DevilTea/uiux/discussions/241#discussioncomment-19145490).
-	 * A lock lost in a crash is released, which is right because its owner died in the crash. A lock
-	 * file that does survive a crash, complete, empty or partial, is from an earlier boot, and
-	 * `removeStaleLock` clears it whatever pid it records (see `boot-staleness.ts`). Canonical
-	 * writes and transactions keep all their fsyncs.
-	 *
-	 * The trade-off of the unsynced bytes: after a power loss the lock can survive empty, with no
-	 * boot identifier to compare. It is then judged by its modification time, and if the clock is
-	 * behind at boot (a lagging real-time clock) that time does not lie before the computed boot, so
-	 * the lock is refused as unreadable (`persistence.lock_busy`) until the clock is corrected and it
-	 * falls before the boot time, or someone removes it.
+	 * 清掉崩潰時留在 Workspace 裡的原子寫入暫存檔（只認 `.<檔名>.specdesk-<uuid>.tmp`），讓 worktree
+	 * 不留下不屬於任何資源的檔案。每個程序對每個狀態目錄做一次，在獨占鎖下執行。
 	 */
-	private async acquireLock(deadline: number, bootId: string | undefined): Promise<() => Promise<void>> {
-		await ensureSafeDirectory(this.root, this.layout.metadataDir)
-		const lockAbsolute = resolveWorkspacePath(this.root, this.layout.lockPath)
-		const token = randomUUID()
-		const record = Buffer.from(JSON.stringify({ pid: process.pid, hostname: hostname(), token, ...(bootId ? { bootId } : {}) }), 'utf8')
-		let retriedPastDeadline = false
-		while (true) {
-			const candidateRelative = this.layout.metadataFilePath(`.persistence-lock-${token}-${randomUUID()}.tmp`)
-			const candidateAbsolute = resolveWorkspacePath(this.root, candidateRelative)
-			let published = false
+	private async sweepTemporaryFilesUnlocked(): Promise<void> {
+		const directories = ['', ...[...this.collections.values()].map(collection => collection.directory)]
+		for (const directory of directories) {
+			let entries: import('node:fs').Dirent[] | undefined
 			try {
-				await writeLockCandidate(candidateAbsolute, record)
-				try {
-					await fs.link(candidateAbsolute, lockAbsolute)
-					published = true
-				}
-				catch (error) {
-					if (!isAlreadyExists(error)) throw error
-					await fs.rm(candidateAbsolute, { force: true }).catch(() => undefined)
-					if (await this.removeStaleLock(lockAbsolute, bootId)) {
-						// Try again at once after a stale lock went, but past the deadline only once, so a
-						// lock that keeps being replaced or re-judged cannot hold this loop forever.
-						if (Date.now() < deadline) continue
-						if (!retriedPastDeadline) {
-							retriedPastDeadline = true
-							continue
-						}
-					}
-					if (Date.now() >= deadline)
-						throw lockBusyError()
-					await delay(10)
-					continue
-				}
-				await fs.rm(candidateAbsolute, { force: true }).catch(() => undefined)
-				await sweepLockLeftoversOccasionally({
-					directory: dirname(lockAbsolute),
-					lockName: basename(lockAbsolute),
-					prefix: '.persistence-lock-',
-					bootId,
-				})
-				return async () => {
-					let owner: { token?: unknown }
-					try {
-						const stat = await fs.lstat(lockAbsolute)
-						if (!stat.isFile() || stat.isSymbolicLink()) return
-						owner = JSON.parse(await fs.readFile(lockAbsolute, 'utf8')) as { token?: unknown }
-					}
-					catch (error) {
-						if (isNotFound(error)) return
-						throw error
-					}
-					if (owner.token !== token) return
-					await fs.rm(lockAbsolute, { force: true })
-				}
+				entries = directory === '' ? await readRootEntries(this.root) : await this.listDirectoryUnlocked(directory)
 			}
 			catch (error) {
-				await fs.rm(candidateAbsolute, { force: true }).catch(() => undefined)
-				if (published) {
-					try {
-						const owner = JSON.parse(await fs.readFile(lockAbsolute, 'utf8')) as { token?: unknown }
-						if (owner.token === token) {
-							await fs.rm(lockAbsolute, { force: true })
-						}
-					}
-					catch { /* preserve the original acquisition failure */ }
-				}
-				throw error
+				if (error instanceof PersistenceError) throw error
+				continue
+			}
+			for (const entry of entries ?? []) {
+				if (!entry.isFile() || !TEMPORARY_FILE_PATTERN.test(entry.name)) continue
+				await fs.rm(join(directory === '' ? this.root : resolveWorkspacePath(this.root, directory), entry.name), { force: true })
 			}
 		}
 	}
+}
 
-	private async removeStaleLock(lockAbsolute: string, bootId: string | undefined): Promise<boolean> {
-		let stat: import('node:fs').Stats
-		try { stat = await fs.lstat(lockAbsolute) }
-		catch (error) {
-			if (isNotFound(error)) return true
-			throw error
-		}
-		if (!stat.isFile() || stat.isSymbolicLink())
-			throw pathRejected('Persistence lock must be a regular file and must not be a symbolic link.')
-		// The record, the modification time and the identity of the removed file come from one open file.
-		let judged: JudgedLock
-		try { judged = await readJudgedLock(lockAbsolute) }
-		catch (cause) {
-			if (isNotFound(cause)) return true
-			throw new PersistenceError('persistence.lock_busy', 'Persistence lock owner record is unreadable; refusing to remove it automatically.', { cause })
-		}
-		const remove = () => removeJudgedLock(lockAbsolute, judged, {
-			bootId,
-			claimPath: suffix => resolveWorkspacePath(this.root, this.layout.metadataFilePath(`.persistence-lock-break-${suffix}`)),
-		})
-		let owner: { pid?: unknown; token?: unknown } | undefined
-		let unparsable: unknown
-		try { owner = JSON.parse(judged.bytes.toString('utf8')) as { pid?: unknown; token?: unknown } }
-		catch (cause) { unparsable = cause }
-		// Neither the boot nor the pid of another host can be checked here: its lock stays held.
-		if (recordedOnAnotherHost(owner)) return false
-		// No process from an earlier boot still runs, so its lock is stale whatever pid or bytes it records.
-		if (isFromEarlierBoot(owner, judged, bootId)) return remove()
-		if (owner === undefined || typeof owner !== 'object' || owner === null)
-			throw new PersistenceError('persistence.lock_busy', 'Persistence lock owner record is unreadable; refusing to remove it automatically.', { cause: unparsable })
-		if (typeof owner.pid !== 'number' || !Number.isInteger(owner.pid) || typeof owner.token !== 'string' || !isFullUuid(owner.token))
-			throw new PersistenceError('persistence.lock_busy', 'Persistence lock owner record is invalid; refusing to remove it automatically.')
-		try {
-			process.kill(owner.pid, 0)
-			return false
-		}
-		catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false
-			return remove()
-		}
+/** Workspace 根目錄的項目；根目錄不存在時是 `undefined`。 */
+async function readRootEntries(root: string): Promise<import('node:fs').Dirent[] | undefined> {
+	try { return await fs.readdir(root, { withFileTypes: true }) }
+	catch (error) {
+		if (isNotFound(error) || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined
+		throw error
 	}
-
 }
 
-type SharedLockHold = {
-	holders: number
-	/** Resolves to the release of the cross-process lock once it is held and recovery has run. */
-	ready: Promise<() => Promise<void>>
+/** 把交易目錄改名成 `.cleanup-<uuid>` 再刪除，讓刪到一半的目錄不會被當成未完成的交易。 */
+async function cleanupTransaction(transactionDirectory: string): Promise<void> {
+	const transactionId = basename(transactionDirectory)
+	if (!isFullUuid(transactionId))
+		throw new PersistenceError('persistence.path_rejected', 'Cannot clean a transaction without its internal UUID identity.')
+	const tombstone = join(dirname(transactionDirectory), `.cleanup-${transactionId}`)
+	try { await fs.rename(transactionDirectory, tombstone) }
+	catch (error) {
+		if (!isNotFound(error)) throw error
+		return
+	}
+	await syncDirectory(dirname(transactionDirectory))
+	await fs.rm(tombstone, { recursive: true, force: true })
 }
 
-function lockBusyError(): PersistenceError {
-	return new PersistenceError('persistence.lock_busy', 'Timed out waiting for another specdesk persistence operation to finish.')
+function encodeTransactionJournal(layout: WorkspaceLayout, workspacePath: string, entries: readonly JournalEntry[]): Buffer {
+	return Buffer.from(`${JSON.stringify({ format: JOURNAL_FORMAT, layout: layout.id, workspacePath, entries }, null, 2)}\n`, 'utf8')
 }
 
 type GateWaiter = { mode: 'shared' | 'exclusive'; grant: () => void }
 
 /**
- * In-process admission to the persistence lock, first come first served: any number of shared
- * holders at once, or one exclusive holder. A shared request queues behind a waiting exclusive one
- * (no writer starvation) and once the running shared batch is older than MAX_SHARED_BATCH_MS.
+ * 程序內的讀寫鎖，先到先服務：同時可以有任意多個共用持有者，或一個獨占持有者。共用請求排在等待中的
+ * 獨占請求後面（寫入不會餓死），共用批次超過 MAX_SHARED_BATCH_MS 後新讀者也要排隊。
  */
 class ProcessLockGate {
 	private shared = 0
 	private exclusive = false
 	private batchStartedAt = 0
 	private readonly queue: GateWaiter[] = []
+
+	constructor(private readonly onIdle: () => void) {}
 
 	async enter(mode: 'shared' | 'exclusive', deadline: number): Promise<() => void> {
 		if (this.queue.length === 0 && this.admits(mode)) {
@@ -872,161 +783,181 @@ class ProcessLockGate {
 			this.admit(head.mode)
 			head.grant()
 		}
+		if (!this.exclusive && this.shared === 0) this.onIdle()
 	}
 }
 
-/** The outcome of one read in a batch: its value, or the error that read threw. */
-export type SettledRead<Value> = Readonly<{ ok: true; value: Value } | { ok: false; error: unknown }>
+/**
+ * 每個狀態目錄（也就是每個 worktree）一把鎖，整個程序共用：同一個 worktree 開了兩個實例也會互相排隊。
+ * 閒置的鎖從表裡移除，下一次操作再建立。
+ */
+const lockGates = new Map<string, ProcessLockGate>()
 
-/** Runs the reads one after another (the order of the files read stays that of the keys) and captures each outcome. */
-async function settleEach<Key, Value>(keys: readonly Key[], read: (key: Key) => Promise<Value>): Promise<SettledRead<Value>[]> {
-	const settled: SettledRead<Value>[] = []
-	for (const key of keys) {
-		try { settled.push({ ok: true, value: await read(key) }) }
-		catch (error) { settled.push({ ok: false, error }) }
-	}
-	return settled
-}
-
-/** The value of a batched read, or the error that read threw (what a separate read would have thrown). */
-export function settledValue<Value>(settled: SettledRead<Value>): Value {
-	if (!settled.ok) throw settled.error
-	return settled.value
-}
-
-export class JsonResourceRepository<Key extends string, Resource> implements MutableResourceRepository<Key, Resource> {
-	constructor(
-		private readonly persistence: FileNativePersistence,
-		private readonly pathFor: (key: Key) => string,
-		private readonly identityField: string,
-		private readonly validate: JsonValidator,
-		private readonly discovery: Readonly<{ directory: string; suffix: string }>,
-	) {}
-
-	async discoverKeys(): Promise<readonly Key[]> {
-		return this.persistence.withReadLock(async () => this.discoverKeysUnlocked())
-	}
-
-	private async discoverKeysUnlocked(): Promise<readonly Key[]> {
-		const absolute = resolveWorkspacePath(this.persistence.root, this.discovery.directory)
-		await assertSafePath(this.persistence.root, `${this.discovery.directory}/.placeholder`, true)
-		let entries: import('node:fs').Dirent[]
-		try { entries = await fs.readdir(absolute, { withFileTypes: true }) }
-		catch (error) { if (isNotFound(error)) return []; throw error }
-		return entries
-			.filter(entry => entry.isFile() && entry.name.endsWith(this.discovery.suffix))
-			.map(entry => entry.name.slice(0, -this.discovery.suffix.length))
-			.filter(isFullUuid)
-			.sort() as Key[]
-	}
-
-	async read(key: Key): Promise<RevisionedResourceRead<Resource> | undefined> {
-		const inspected = await this.readInspected(key)
-		return inspected && { resource: inspected.resource, revision: inspected.revision }
-	}
-
-	async readRevision(key: Key): Promise<ResourceRevision | undefined> {
-		return this.persistence.withReadLock(async () => {
-			const bytes = await this.persistence.readOptionalBytesUnlocked(this.pathFor(key))
-			return bytes ? revisionForBytes(bytes) : undefined
+function gateFor(stateDirectory: string): ProcessLockGate {
+	let gate = lockGates.get(stateDirectory)
+	if (!gate) {
+		const created: ProcessLockGate = new ProcessLockGate(() => {
+			if (lockGates.get(stateDirectory) === created) lockGates.delete(stateDirectory)
 		})
+		lockGates.set(stateDirectory, created)
+		gate = created
+	}
+	return gate
+}
+
+/** 這個程序已經清過 Workspace 暫存檔的狀態目錄。 */
+const sweptStateDirectories = new Set<string>()
+
+function lockBusyError(): PersistenceError {
+	return new PersistenceError('persistence.lock_busy', 'Timed out waiting for another specdesk persistence operation to finish.')
+}
+
+type PlannedWrite =
+	| Readonly<{ ok: true; id: string; path: string; bytes: Buffer; previous?: Buffer }>
+	| Readonly<{ ok: false; id: string; conflict: RevisionConflict }>
+
+/**
+ * 一種以 UUIDv7 定址的資源（D57）。檔案內容是資源資料加上引擎管理的 `id` 和軟刪除標記 `deleted`
+ * （只在已刪除時出現，值是 `true`，D58），pretty-printed、key 排序（D59）。
+ */
+export class ResourceCollection<Data extends JsonObject = JsonObject> {
+	readonly kind: string
+	readonly directory: string
+
+	constructor(private readonly persistence: FileNativePersistence, definition: ResourceCollectionDefinition) {
+		this.kind = definition.kind
+		this.directory = definition.directory
 	}
 
-
-	async readInspected(key: Key): Promise<InspectedResource<Resource> | undefined> {
-		return this.persistence.withReadLock(async () => this.readInspectedUnlocked(key))
-	}
-
-	/**
-	 * Reads the given keys under ONE shared lock, in the given order (issue #322): one lock acquisition
-	 * instead of one per key. A key whose read throws (for example invalid JSON) is reported in its own
-	 * entry, so the caller decides per key what an error means, exactly as a separate `readInspected` did.
-	 */
-	async readManyInspected(keys: readonly Key[]): Promise<readonly SettledRead<InspectedResource<Resource> | undefined>[]> {
-		return this.persistence.withReadLock(async () => settleEach(keys, key => this.readInspectedUnlocked(key)))
-	}
-
-	/** Discovers every key and reads each, under ONE shared lock, in key order (see {@link readManyInspected}). */
-	async readAllInspected(): Promise<readonly Readonly<{ key: Key; read: SettledRead<InspectedResource<Resource> | undefined> }>[]> {
-		return this.persistence.withReadLock(async () => {
-			const keys = await this.discoverKeysUnlocked()
-			const reads = await settleEach(keys, key => this.readInspectedUnlocked(key))
-			return keys.map((key, index) => ({ key, read: reads[index]! }))
-		})
-	}
-
-	private async readInspectedUnlocked(key: Key): Promise<InspectedResource<Resource> | undefined> {
-		const path = this.pathFor(key)
-		const bytes = await this.persistence.readOptionalBytesUnlocked(path)
-		if (!bytes) return undefined
-		const resource = parseJsonBytes(bytes, path)
-		return { resource: resource as Resource, revision: revisionForBytes(bytes), diagnostics: this.validate(resource, basename(path)) }
-	}
-
-	async create(key: Key, resource: Resource): Promise<ResourceRevision> {
+	/** 建立新資源，ID 由引擎配發（呼叫端不能指定，D134）。 */
+	async create(data: Data): Promise<Readonly<{ id: string; revision: ResourceRevision }>> {
 		return this.persistence.withLock(async () => {
 			await this.persistence.assertWritableUnlocked()
-			const path = this.pathFor(key)
-			assertEmbeddedIdentity(key, resource, this.identityField, basename(path))
+			const planned = await this.planUnlocked({ action: 'create', kind: this.kind, data })
+			if (!planned.ok) throw new TypeError('A create cannot conflict.')
+			if (!await commitCanonicalWrite(this.persistence, [{ path: planned.path, bytes: planned.bytes }], () => this.persistence.atomicCreateUnlocked(planned.path, planned.bytes)))
+				throw new PersistenceError('persistence.resource_exists', `Resource ${planned.path} already exists.`)
+			return { id: planned.id, revision: revisionForBytes(planned.bytes) }
+		})
+	}
+
+	/** 讀取一個資源，包括已刪除的；不存在時是 `undefined`。 */
+	async read(id: string): Promise<StoredResource<Data> | undefined> {
+		return this.persistence.withReadLock(async () => {
+			const path = this.pathFor(id)
+			const bytes = await this.persistence.readOptionalBytesUnlocked(path)
+			return bytes && this.decode(id, bytes, path)
+		})
+	}
+
+	/** 依 ID（也就是建立順序）列出資源；已刪除的預設不列出（D58）。 */
+	async list(options: Readonly<{ includeDeleted?: boolean }> = {}): Promise<readonly StoredResource<Data>[]> {
+		return this.persistence.withReadLock(async () => {
+			const entries = await this.persistence.listDirectoryUnlocked(this.directory) ?? []
+			const ids = entries
+				.filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+				.map(entry => entry.name.slice(0, -'.json'.length))
+				.filter(isUuidV7)
+				.sort(compareCodeUnits)
+			const resources: StoredResource<Data>[] = []
+			for (const id of ids) {
+				const path = this.pathFor(id)
+				const resource = this.decode(id, await this.persistence.readBytesUnlocked(path), path)
+				if (options.includeDeleted === true || !resource.deleted) resources.push(resource)
+			}
+			return resources
+		})
+	}
+
+	/** 以 revision CAS 改寫資源內容；已刪除的資源要先復原才能改。 */
+	async update(input: Readonly<{ id: string; expectedRevision: ResourceRevision; data: Data }>): Promise<ResourceWriteResult> {
+		return this.writeOne({ action: 'update', kind: this.kind, ...input })
+	}
+
+	/** 軟刪除（D58）：保留 ID 和資料，加上已刪除的標記。 */
+	async delete(input: Readonly<{ id: string; expectedRevision: ResourceRevision }>): Promise<ResourceWriteResult> {
+		return this.writeOne({ action: 'delete', kind: this.kind, ...input })
+	}
+
+	/** 復原已軟刪除的資源（D58）。 */
+	async restore(input: Readonly<{ id: string; expectedRevision: ResourceRevision }>): Promise<ResourceWriteResult> {
+		return this.writeOne({ action: 'restore', kind: this.kind, ...input })
+	}
+
+	private async writeOne(operation: Exclude<BatchOperation, { action: 'create' }>): Promise<ResourceWriteResult> {
+		return this.persistence.withLock(async () => {
+			await this.persistence.assertWritableUnlocked()
+			const planned = await this.planUnlocked(operation)
+			if (!planned.ok) return { ok: false, conflict: planned.conflict }
+			await commitCanonicalWrite(this.persistence, [{ path: planned.path, bytes: planned.bytes }], () => this.persistence.atomicWriteUnlocked(planned.path, planned.bytes, planned.previous))
+			return { ok: true, id: planned.id, revision: revisionForBytes(planned.bytes) }
+		})
+	}
+
+	/** 算出一個操作要寫的內容（呼叫端持有獨占鎖）；revision 不符時回傳衝突，不寫入。 */
+	async planUnlocked(operation: BatchOperation): Promise<PlannedWrite> {
+		if (operation.action === 'create') {
+			const id = this.persistence.generateId()
+			if (!isUuidV7(id)) throw new TypeError('The ID generator must return a UUIDv7.')
+			const path = this.pathFor(id)
 			if (await this.persistence.readOptionalBytesUnlocked(path))
-				throw new PersistenceError('persistence.resource_exists', `Canonical resource ${path} already exists.`)
-			const bytes = this.persistence.serializeJson(resource, path)
-			if (!await commitCanonicalWrite(this.persistence, [{ path, bytes }], () => this.persistence.atomicCreateUnlocked(path, bytes)))
-				throw new PersistenceError('persistence.resource_exists', `Canonical resource ${path} already exists.`)
-			return revisionForBytes(bytes)
-		})
+				throw new PersistenceError('persistence.resource_exists', `Resource ${path} already exists.`)
+			return { ok: true, id, path, bytes: this.encode(id, operation.data, false, path) }
+		}
+		const path = this.pathFor(operation.id)
+		const currentBytes = await this.persistence.readOptionalBytesUnlocked(path)
+		if (!currentBytes)
+			throw new PersistenceError('persistence.resource_not_found', `Resource ${path} does not exist.`)
+		const currentRevision = revisionForBytes(currentBytes)
+		if (operation.expectedRevision !== currentRevision)
+			return { ok: false, id: operation.id, conflict: { code: 'revision_conflict', currentRevision } }
+		const current = this.decode(operation.id, currentBytes, path)
+		const write = (data: unknown, deleted: boolean): PlannedWrite => ({ ok: true, id: operation.id, path, bytes: this.encode(operation.id, data, deleted, path), previous: currentBytes })
+		switch (operation.action) {
+			case 'update':
+				if (current.deleted) throw resourceDeleted(path)
+				return write(operation.data, false)
+			case 'delete':
+				if (current.deleted) throw resourceDeleted(path)
+				return write(current.data, true)
+			case 'restore':
+				if (!current.deleted)
+					throw new PersistenceError('persistence.resource_not_deleted', `Resource ${path} is not deleted.`)
+				return write(current.data, false)
+		}
 	}
 
-	async compareAndSwap(input: Readonly<{ key: Key; expectedRevision: ResourceRevision; resource: Resource }>): Promise<Readonly<{ ok: true; revision: ResourceRevision } | { ok: false; conflict: RevisionConflict }>> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const path = this.pathFor(input.key)
-			const currentBytes = await this.persistence.readOptionalBytesUnlocked(path)
-			if (!currentBytes)
-				throw new PersistenceError('persistence.resource_not_found', `Canonical resource ${path} does not exist.`)
-			const currentRevision = revisionForBytes(currentBytes)
-			if (input.expectedRevision !== currentRevision)
-				return { ok: false, conflict: { code: 'revision_conflict', currentRevision } }
-			const current = parseJsonBytes(currentBytes, path)
-			assertEmbeddedIdentity(input.key, current, this.identityField, basename(path))
-			assertEmbeddedIdentity(input.key, input.resource, this.identityField, basename(path))
-			const bytes = this.persistence.serializeJson(input.resource, path)
-			await commitCanonicalWrite(this.persistence, [{ path, bytes }], () => this.persistence.atomicWriteUnlocked(path, bytes, currentBytes))
-			return { ok: true, revision: revisionForBytes(bytes) }
-		})
+	private pathFor(id: string): string {
+		if (!isUuidV7(id))
+			throw new PersistenceError('persistence.invalid_identity', `Resource ID ${String(id)} is not a lowercase UUIDv7.`)
+		return `${this.directory}/${id}.json`
 	}
 
-	/**
-	 * The store's only whole-resource delete (accepted Review retract decision 7, used for Reviews).
-	 * Under the cross-process exclusive lock it checks writability, compares the content-derived
-	 * revision, checks embedded identity and runs the domain `guard` on exactly those bytes, then
-	 * unlinks the file and fsyncs its directory. One unlink is atomic: a crash leaves the old file or
-	 * no file, so there is no journal and no backup copy of the withdrawn content.
-	 */
-	async deleteIfRevision<Refusal>(input: Readonly<{
-		key: Key
-		expectedRevision: ResourceRevision
-		guard?: (resource: Resource, context: DeleteGuardContext) => Refusal | undefined | Promise<Refusal | undefined>
-	}>): Promise<DeleteIfRevisionResult<Refusal>> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const path = this.pathFor(input.key)
-			const currentBytes = await this.persistence.readOptionalBytesUnlocked(path)
-			if (!currentBytes) return { status: 'not_found' }
-			const currentRevision = revisionForBytes(currentBytes)
-			if (input.expectedRevision !== currentRevision) return { status: 'conflict', currentRevision }
-			const current = parseJsonBytes(currentBytes, path)
-			assertEmbeddedIdentity(input.key, current, this.identityField, basename(path))
-			const refusal = await input.guard?.(current as Resource, {
-				readJsonUnlocked: async (relativePath) => {
-					const bytes = await this.persistence.readOptionalBytesUnlocked(relativePath)
-					return bytes ? parseJsonBytes(bytes, relativePath) : undefined
-				},
+	private encode(id: string, data: unknown, deleted: boolean, path: string): Buffer {
+		if (!isJsonObject(data))
+			throw new PersistenceError('persistence.invalid_resource', `Resource data for ${path} must be a JSON object.`)
+		for (const field of RESERVED_RESOURCE_FIELDS) {
+			if (Object.hasOwn(data, field))
+				throw new PersistenceError('persistence.invalid_resource', `Resource data for ${path} must not set the engine-managed field ${field}.`)
+		}
+		return resourceJsonBytes({ ...data, id, ...(deleted ? { deleted: true } : {}) }, path)
+	}
+
+	private decode(id: string, bytes: Buffer, path: string): StoredResource<Data> {
+		const value = parseJsonBytes(bytes, path)
+		if (!isJsonObject(value))
+			throw new PersistenceError('persistence.invalid_resource', `Resource ${path} is not a JSON object.`)
+		if (value.id !== id) {
+			throw new PersistenceError('persistence.identity_mismatch', `Resource ${path} must keep id exactly equal to its filename identity.`, {
+				diagnostics: [{ code: 'identity.filename_id_mismatch', path: '/id', message: `Resource identity must exactly match ${basename(path)}.` }],
 			})
-			if (refusal !== undefined) return { status: 'refused', refusal }
-			await commitCanonicalWrite(this.persistence, [{ path }], () => this.persistence.removeUnlocked(path))
-			return { status: 'deleted' }
-		})
+		}
+		if (Object.hasOwn(value, 'deleted') && value.deleted !== true)
+			throw new PersistenceError('persistence.invalid_resource', `Resource ${path} has a deleted marker that is not true.`)
+		const { id: _id, deleted: _deleted, ...data } = value
+		void _id
+		void _deleted
+		return { id, deleted: value.deleted === true, data: data as Data, revision: revisionForBytes(bytes) }
 	}
 }
 
@@ -1077,7 +1008,7 @@ export class WorkspaceFileRepository implements MutableResourceRepository<'works
 	}
 }
 
-/** The Access presets file `access-presets.json`, one single-file resource of kind and key `access-presets`. */
+/** Access presets 檔案 `access-presets.json`：種類和 key 都是 `access-presets` 的單檔資源。 */
 export class AccessPresetsFileRepository {
 	constructor(private readonly persistence: FileNativePersistence) {}
 
@@ -1089,10 +1020,8 @@ export class AccessPresetsFileRepository {
 	}
 
 	/**
-	 * The file with its diagnostics on disk. A file that is not JSON, such as one a Git merge left
-	 * conflict markers in, reads as no resource with the revision of its bytes and
-	 * `persistence.invalid_json` (Clause 01a12f98-f466-7c86-af94-5887f1d1b50d), so a write naming that
-	 * revision can replace it (Rule 01a12f9c-3dab-7391-bef5-168f684187e7).
+	 * 檔案和它在磁碟上的診斷。不是 JSON 的檔案讀成沒有資源、帶這些位元組的 revision 和
+	 * `persistence.invalid_json`，所以帶這個 revision 的寫入可以整個取代它。
 	 */
 	async readInspected(): Promise<InspectedResource<AccessPresetsFile | null> | undefined> {
 		return this.persistence.withReadLock(async () => {
@@ -1111,7 +1040,7 @@ export class AccessPresetsFileRepository {
 		})
 	}
 
-	/** Creates the file in a current-schema Workspace that has none (a Workspace set up file by file). */
+	/** 在沒有這個檔案的目前 schema Workspace 裡建立它。 */
 	async create(resource: AccessPresetsFile): Promise<ResourceRevision> {
 		return this.persistence.withLock(async () => {
 			await this.persistence.assertWritableUnlocked()
@@ -1142,7 +1071,7 @@ export class AccessPresetsFileRepository {
 	}
 }
 
-/** Per-instance commit listeners, private to this module so only `commitCanonicalWrite` calls them. */
+/** 每個實例的提交監聽，只有 `commitCanonicalWrite` 會呼叫。 */
 const commitListeners = new WeakMap<FileNativePersistence, Set<CanonicalCommitListener>>()
 
 function commitListenersOf(persistence: FileNativePersistence): Set<CanonicalCommitListener> {
@@ -1152,10 +1081,8 @@ function commitListenersOf(persistence: FileNativePersistence): Set<CanonicalCom
 }
 
 /**
- * The one funnel every canonical write commits through. `changes` are the files `write` changes;
- * `write` resolves `false` when it decided not to write after all (a lost create race). Once it
- * has written, the commit listeners hear which resources changed. Called with the exclusive
- * persistence lock held.
+ * 所有寫入都從這裡提交。`write` 回傳 `false` 表示最後決定不寫（輸掉建立的競爭）；寫入之後通知監聽者
+ * 改到哪些資源。呼叫端持有獨占鎖。
  */
 async function commitCanonicalWrite<Written extends boolean | void>(
 	persistence: FileNativePersistence,
@@ -1163,28 +1090,23 @@ async function commitCanonicalWrite<Written extends boolean | void>(
 	write: () => Promise<Written>,
 ): Promise<Written> {
 	const written = await write()
-	if (written !== false) await notifyCommitListeners(persistence, changes)
+	if (written !== false) notifyCommitListeners(persistence, changes)
 	return written
 }
 
-/**
- * Tells the commit listeners which resources a committed write changed, with their revision now.
- * A single-file resource's revision is that of the bytes just written.
- */
-async function notifyCommitListeners(persistence: FileNativePersistence, changes: readonly FileChange[]): Promise<void> {
+function notifyCommitListeners(persistence: FileNativePersistence, changes: readonly FileChange[]): void {
 	const listeners = commitListenersOf(persistence)
 	if (listeners.size === 0) return
 	const committed: CommittedResourceChange[] = []
 	try {
 		const seen = new Set<string>()
 		for (const change of changes) {
-			const resource = classifyCanonicalResourcePath(persistence.layout, change.path)
+			const resource = persistence.classifyResourcePath(change.path)
 			if (!resource) continue
 			const identity = `${resource.kind}\0${resource.key}`
 			if (seen.has(identity)) continue
 			seen.add(identity)
-			const revision = change.bytes === undefined ? null : revisionForBytes(change.bytes)
-			committed.push({ kind: resource.kind, key: resource.key, revision })
+			committed.push({ kind: resource.kind, key: resource.key, revision: change.bytes === undefined ? null : revisionForBytes(change.bytes) })
 		}
 	}
 	catch (error) {
@@ -1202,46 +1124,40 @@ function compareCodeUnits(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0
 }
 
-function assertEmbeddedIdentity(key: string, resource: unknown, identityField: string, filename: string): void {
-	if (!isRecord(resource) || resource[identityField] !== key) {
-		throw new PersistenceError('persistence.identity_mismatch', `Resource ${filename} must retain ${identityField} exactly equal to its canonical filename identity.`, {
-			diagnostics: [{ code: 'identity.filename_id_mismatch', path: `/${identityField}`, message: `Resource identity must exactly match canonical filename ${filename}.` }],
-		})
-	}
+function assertCollectionDefinition(definition: ResourceCollectionDefinition, layout: WorkspaceLayout): void {
+	const singletonKinds = layout.singletonFiles.map(path => layout.classifySingletonPath(path)?.kind)
+	if (!COLLECTION_KIND_PATTERN.test(definition.kind) || singletonKinds.includes(definition.kind))
+		throw new TypeError(`Resource collection kind ${definition.kind} is not a lowercase identifier free for collections.`)
+	const segments = definition.directory.split('/')
+	if (segments.length === 0 || segments.some(segment => !COLLECTION_SEGMENT_PATTERN.test(segment)))
+		throw new TypeError(`Resource collection directory ${definition.directory} must be lowercase relative path segments.`)
 }
 
-/**
- * The revision persistence reports for one versioned resource, computed from that resource's files
- * alone (`files` maps each Workspace-relative path of the resource to its bytes). It is the value
- * `readRevision` returns for the same bytes: the manifest and the Access presets file hash their
- * single file. Returns `undefined` when the files hold no resource (no file) or when this build has
- * no revision rule for `kind` (seam 3: the resource-kind set is open).
- */
-export function revisionForResourceFiles(kind: string, files: ReadonlyMap<string, Uint8Array>): ResourceRevision | undefined {
-	if (kind !== 'workspace' && kind !== ACCESS_PRESETS_RESOURCE_KIND) return undefined
-	if (files.size === 0) return undefined
-	if (files.size > 1)
-		throw new TypeError(`A ${kind} resource is exactly one file; received ${files.size}.`)
-	return revisionForBytes([...files.values()][0]!)
-}
-
+/** 一個資源的 revision：檔案位元組的 sha256，不寫進檔案；內容相同的位元組 revision 相同。 */
 function revisionForBytes(bytes: Uint8Array): ResourceRevision {
 	return `r_${createHash('sha256').update('specdesk-resource-revision\0').update(bytes).digest('base64url')}` as ResourceRevision
 }
 
-/** The canonical JSON bytes persistence writes: object members sorted by key, no whitespace, one trailing newline. */
-export function canonicalJsonBytes(value: unknown, label = 'value'): Buffer {
+/**
+ * 資源檔案的位元組（D59）：pretty-printed JSON，縮排兩個空白，物件成員依 key 的 UTF-16 code unit
+ * 排序，最後一個換行。陣列保留順序。
+ */
+export function resourceJsonBytes(value: unknown, label = 'value'): Buffer {
 	if (!isJsonValue(value))
 		throw new PersistenceError('persistence.invalid_resource', `The ${label} is not a JSON-compatible value.`)
-	return Buffer.from(`${stableStringify(value)}\n`, 'utf8')
+	return Buffer.from(`${prettyStableStringify(value, '')}\n`, 'utf8')
 }
 
-function stableStringify(value: unknown): string {
-	if (Array.isArray(value))
-		return `[${value.map(item => stableStringify(item)).join(',')}]`
+function prettyStableStringify(value: unknown, indent: string): string {
+	const inner = `${indent}  `
+	if (Array.isArray(value)) {
+		if (value.length === 0) return '[]'
+		return `[\n${value.map(item => `${inner}${prettyStableStringify(item, inner)}`).join(',\n')}\n${indent}]`
+	}
 	if (isRecord(value)) {
-		const members = Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
-		return `{${members.join(',')}}`
+		const keys = Object.keys(value).sort(compareCodeUnits)
+		if (keys.length === 0) return '{}'
+		return `{\n${keys.map(key => `${inner}${JSON.stringify(key)}: ${prettyStableStringify(value[key], inner)}`).join(',\n')}\n${indent}}`
 	}
 	return JSON.stringify(value)
 }
@@ -1268,47 +1184,21 @@ function parseJsonBytes(bytes: Uint8Array, relativePath: string): unknown {
 	}
 }
 
-/**
- * The layout a journal was written for: `null` when it names none, `undefined` when the journal
- * cannot be read as a JSON object (recovery then handles it as before).
- */
-async function readJournalLayout(journalPath: string): Promise<string | null | undefined> {
-	let value: unknown
-	try { value = JSON.parse(await fs.readFile(journalPath, 'utf8')) as unknown }
-	catch { return undefined }
-	if (!isRecord(value)) return undefined
-	return value.layout === undefined ? null : String(value.layout)
+function parentOf(relativePath: string): string {
+	const parent = dirname(relativePath).split('\\').join('/')
+	return parent === '.' ? '' : parent
 }
 
-function validateTransactionJournal(value: unknown, layout: WorkspaceLayout): TransactionJournal {
-	if (!isRecord(value))
-		throw new TypeError('Persistence transaction journal has an invalid shape.')
-	if (value.layout !== layout.id)
-		throw new TypeError(`Persistence transaction journal was not written for the ${layout.id} layout.`)
-	// The format is `{ layout, entries }` (`encodeTransactionJournal`).
-	const recorded = value.entries
-	if (!Array.isArray(recorded) || Object.hasOwn(value, 'changes'))
-		throw new TypeError('Persistence transaction journal has an invalid shape.')
-	const changes: JournalEntry[] = []
-	for (const change of recorded) {
-		if (!isRecord(change) || typeof change.path !== 'string' || typeof change.existed !== 'boolean')
-			throw new TypeError('Persistence transaction journal contains an invalid entry.')
-		assertTransactionalPath(layout, change.path)
-		changes.push({ path: change.path, existed: change.existed })
-	}
-	if (new Set(changes.map(change => change.path)).size !== changes.length)
-		throw new TypeError('Persistence transaction journal repeats a path.')
-	return { changes }
-}
-
-function assertTransactionalPath(layout: WorkspaceLayout, relativePath: string): void {
-	resolveWorkspacePath('/', relativePath)
-	if (layout.isCanonicalPath(relativePath)) return
-	throw new PersistenceError('persistence.path_rejected', `Path ${relativePath} is outside the allowed canonical Workspace layout.`)
+function temporaryPathFor(root: string, relativePath: string): string {
+	const parent = parentOf(relativePath)
+	return resolveWorkspacePath(root, `${parent === '' ? '' : `${parent}/`}.${basename(relativePath)}.specdesk-${randomUUID()}.tmp`)
 }
 
 async function ensureSafeDirectory(root: string, relativeDirectory: string): Promise<void> {
-	if (relativeDirectory === '.' || relativeDirectory.length === 0) return
+	if (relativeDirectory === '.' || relativeDirectory.length === 0) {
+		await makeDirectorySynced(resolve(root))
+		return
+	}
 	const absolute = resolveWorkspacePath(root, relativeDirectory)
 	await assertSafePath(root, `${relativeDirectory}/.placeholder`, true)
 	await makeDirectorySynced(absolute)
@@ -1335,34 +1225,25 @@ async function assertSafePath(root: string, relativePath: string, allowMissingFi
 	}
 }
 
+/** 狀態目錄的一層必須是真的目錄，不能是符號連結。 */
+async function assertRealDirectory(absolute: string): Promise<void> {
+	const stat = await fs.lstat(absolute)
+	if (stat.isSymbolicLink() || !stat.isDirectory())
+		throw stateRejected(`${absolute} must be a real directory, not a symbolic link.`)
+}
+
 /**
- * Creates `absoluteDirectory` and any missing ancestor, then syncs the parent of every directory it
- * created, so a crash cannot lose a directory entry (a transaction directory, or a `staged/` or
- * `backup/` directory) that a synced file inside it relies on.
+ * 建立 `absoluteDirectory` 和缺少的祖先，再 fsync 每個新建目錄的上一層，崩潰時不會遺失一個裡面已經有
+ * fsync 過檔案的目錄項目。
  */
-async function makeDirectorySynced(absoluteDirectory: string): Promise<void> {
-	const first = await fs.mkdir(absoluteDirectory, { recursive: true })
+async function makeDirectorySynced(absoluteDirectory: string, mode?: number): Promise<void> {
+	const first = await fs.mkdir(absoluteDirectory, { recursive: true, ...(mode === undefined ? {} : { mode }) })
 	if (first === undefined) return
 	const top = dirname(resolve(first))
 	for (let directory = resolve(absoluteDirectory); ; directory = dirname(directory)) {
 		const parent = dirname(directory)
 		await syncDirectory(parent)
 		if (parent === top || parent === directory) break
-	}
-}
-
-/**
- * Writes a persistence lock candidate exclusively, like {@link writeSyncedFile} but with no fsync of
- * the file or its directory (see `acquireLock`). A missing Workspace root is still created durably.
- */
-async function writeLockCandidate(absolutePath: string, bytes: Uint8Array): Promise<void> {
-	await makeDirectorySynced(dirname(absolutePath))
-	const handle = await fs.open(absolutePath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
-	try {
-		await handle.writeFile(bytes)
-	}
-	finally {
-		await handle.close()
 	}
 }
 
@@ -1381,16 +1262,15 @@ async function writeSyncedFile(absolutePath: string, bytes: Uint8Array, createPa
 
 async function atomicWriteWithoutFault(root: string, relativePath: string, bytes: Uint8Array): Promise<void> {
 	const target = resolveWorkspacePath(root, relativePath)
-	const parentRelative = dirname(relativePath).split('\\').join('/')
-	await ensureSafeDirectory(root, parentRelative)
-	const temp = resolveWorkspacePath(root, `${parentRelative === '.' ? '' : `${parentRelative}/`}.${basename(relativePath)}.rollback-${randomUUID()}.tmp`)
+	await ensureSafeDirectory(root, parentOf(relativePath))
+	const temporary = temporaryPathFor(root, relativePath)
 	try {
-		await writeSyncedFile(temp, bytes, true)
-		await fs.rename(temp, target)
+		await writeSyncedFile(temporary, bytes, true)
+		await fs.rename(temporary, target)
 		await syncDirectory(dirname(target))
 	}
 	finally {
-		await fs.rm(temp, { force: true }).catch(() => undefined)
+		await fs.rm(temporary, { force: true }).catch(() => undefined)
 	}
 }
 
@@ -1413,11 +1293,6 @@ async function fileExists(absolutePath: string): Promise<boolean> {
 	}
 }
 
-async function isSymlink(absolutePath: string): Promise<boolean> {
-	try { return (await fs.lstat(absolutePath)).isSymbolicLink() }
-	catch (error) { if (isNotFound(error)) return false; throw error }
-}
-
 function isNotFound(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
 }
@@ -1426,10 +1301,14 @@ function isAlreadyExists(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST'
 }
 
-function delay(milliseconds: number): Promise<void> {
-	return new Promise(resolveDelay => setTimeout(resolveDelay, milliseconds))
-}
-
 function pathRejected(message: string): PersistenceError {
 	return new PersistenceError('persistence.path_rejected', message)
+}
+
+function stateRejected(message: string, cause?: unknown): PersistenceError {
+	return new PersistenceError('persistence.state_directory_rejected', message, cause === undefined ? {} : { cause })
+}
+
+function resourceDeleted(path: string): PersistenceError {
+	return new PersistenceError('persistence.resource_deleted', `Resource ${path} is deleted; restore it first.`)
 }
