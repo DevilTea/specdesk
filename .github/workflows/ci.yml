@@ -8,60 +8,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  # Dogfood guards (docs/dogfood-worktree.md): a PR adds no Evidence blob that `uiux artifacts gc
-  # --dry-run` (empty UIUX_HOME) would collect and nothing at .uiux/kit/node_modules; neither check has
-  # an escape hatch.
-  dogfood-guard:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.34.4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.20.0
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Dogfood guard
-        run: pnpm dogfood:guard --base origin/${{ github.base_ref }}
-
-  # Dogfood drift check (issue #383, Discussion #379 P4, docs/dogfood-worktree.md): on a copy of .uiux/
-  # with a temporary UIUX_HOME it builds the kit, serves the copy on loopback and fails on any required
-  # render context without fresh formal Evidence, then runs the Kit import scan, `uiux components diff
-  # --check` and `design:tokens --check`, judges requirement coverage (a ratchet against the merge base)
-  # and the route map of app/pages/, and asserts it changed nothing under the checked-out .uiux/.
-  # It recaptures nothing and writes its report to the step summary.
-  #
-  # A finding fails the workflow. It was report-only from 2026-10-28 (owner ruling 8 of
-  # https://github.com/DevilTea/uiux/discussions/379#discussioncomment-19234465) while the cross-OS risk
-  # (Evidence captured on macOS, checked on Linux) was read off the report; every run since was green, and
-  # the owner made it failing on 2026-11-03. main has no branch protection, so it is not a required check.
-  # It runs beside `check`, not after it: it needs nothing from `pnpm check` (it builds for itself).
-  dogfood-check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      # Full history: the requirement coverage ratchet compares with the merge base's own .uiux/ and .spec/.
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.34.4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.20.0
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Build the packaged server
-        run: pnpm build
-      - name: Dogfood check
-        run: pnpm dogfood:check
-
   check:
     runs-on: ubuntu-latest
     steps:
@@ -76,10 +22,3 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm check
-      - name: Upload screenshot diffs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: screenshot-diff
-          path: test-results/screenshot-diff
-          if-no-files-found: ignore

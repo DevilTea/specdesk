@@ -26,10 +26,6 @@
 		"uiux": "./bin/uiux.mjs"
 	},
 	"exports": {
-		"./adapter": {
-			"types": "./src/adapter-entry/index.d.ts",
-			"import": "./src/adapter-entry/index.js"
-		},
 		"./package.json": "./package.json"
 	},
 	"files": [
@@ -46,46 +42,31 @@
 	},
 	"scripts": {
 		"build": "nuxt build",
-		"check": "pnpm run spec:validate && pnpm run design:tokens --check && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run kit:diff && pnpm run smoke:package && pnpm run smoke:server",
-		"design:tokens": "node scripts/design-tokens.mjs",
+		"check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run smoke:package && pnpm run smoke:server",
 		"dev": "nuxt dev --host 127.0.0.1",
-		"dogfood:check": "node ./scripts/dogfood-check.mjs",
-		"dogfood:guard":"node ./scripts/dogfood-guard.mjs",
-		"dogfood:worktree": "node ./scripts/dogfood-worktree.mjs",
-		"kit:build": "node .uiux/kit/build.mjs",
-		"kit:diff": "node bin/uiux.mjs components diff --check --workspace .uiux",
 		"lint": "eslint . --max-warnings=0",
-		"perf": "pnpm run build && UIUX_PERF_BUDGETS=1 vitest run --reporter=verbose tests/geometry-perf.test.ts tests/comment-pins-browser.test.ts",
 		"prepack": "pnpm run build",
 		"preview": "node .output/server/index.mjs",
 		"smoke:package": "node ./scripts/smoke-package.mjs",
 		"smoke:server": "node ./scripts/smoke-server.mjs",
-		"spec:validate": "spec workspace validate --root . </dev/null",
 		"test": "pnpm run build && vitest run",
-		"typecheck": "nuxt typecheck && pnpm run typecheck:adapters && pnpm run typecheck:tests",
-		"typecheck:adapters": "vue-tsc -p tsconfig.adapters.json",
+		"typecheck": "nuxt typecheck && pnpm run typecheck:tests",
 		"typecheck:tests": "nuxt prepare && tsc -p tsconfig.tests.json"
 	},
 	"dependencies": {
-		"@deviltea/spec-tool": "0.1.0",
-		"@deviltea/widget-core": "0.2.0",
-		"@deviltea/widget-vue": "0.2.0",
 		"@fontsource-variable/inter": "5.3.0",
 		"@fontsource/jetbrains-mono": "5.3.0",
 		"@iconify-json/lucide": "1.2.139",
 		"@modelcontextprotocol/server": "2.2.0",
 		"@nuxt/ui": "4.11.2",
 		"@nuxtjs/i18n": "10.6.0",
-		"ajv": "8.20.0",
 		"esbuild": "0.28.2",
 		"framer-motion": "13.4.6",
 		"h3": "1.15.11",
-		"import-meta-resolve": "4.2.0",
 		"motion-dom": "13.4.5",
 		"motion-utils": "13.3.0",
 		"nuxt": "4.5.2",
 		"playwright": "1.63.0",
-		"polygon-clipping": "0.15.7",
 		"vue": "3.5.43",
 		"zod": "4.6.5"
 	},
@@ -98,7 +79,6 @@
 		"eslint": "10.6.0",
 		"eslint-plugin-vue": "10.11.1",
 		"globals": "17.3.0",
-		"happy-dom": "^20.14.5",
 		"jsonc-eslint-parser": "3.3.0",
 		"typescript": "6.0.3",
 		"typescript-eslint": "8.71.0",

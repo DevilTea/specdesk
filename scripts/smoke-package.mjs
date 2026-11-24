@@ -6,7 +6,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const host = '127.0.0.1'
 const temporaryDirectory = await mkdtemp(join(tmpdir(), 'uiux-package-smoke-'))
@@ -59,7 +58,6 @@ async function stopServer(server) {
 try {
 	await mkdir(packDirectory, { recursive: true })
 	await mkdir(installDirectory, { recursive: true })
-	const viewId = '11111111-1111-4111-8111-111111111111'
 
 	const packedFilename = execFileSync('npm', ['pack', '--pack-destination', packDirectory, '--silent'], { encoding: 'utf8' }).trim().split('\n').at(-1)
 	if (!packedFilename) throw new Error('npm pack did not report a tarball filename.')
@@ -70,38 +68,7 @@ try {
 
 	const packageRoot = join(installDirectory, 'node_modules', '@deviltea', 'uiux')
 	const installedPackage = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'))
-	// The public Adapter authoring entry `@deviltea/uiux/adapter` (Clauses 01a11a5a-462c-7f59-af78-6d01787a275f,
-	// 01a11a5a-46ac-75d1-99a4-1b06c8480028, 01a11a5a-472a-74f0-9d70-81a3b7f477a6, 01a11a5a-47bf-7a84-acc5-5ac420b500b1):
-	// a minimal Adapter that imports only the entry and the peer packages type-checks against the installed
-	// tarball, the entry's runtime module yields only the three constants, and other subpaths are not exported.
-	const consumerDirectory = join(installDirectory, 'consumer')
-	await mkdir(consumerDirectory, { recursive: true })
-	await writeFile(join(consumerDirectory, 'package.json'), JSON.stringify({ private: true, type: 'module' }))
-	await writeFile(join(consumerDirectory, 'adapter.ts'), await readFile(new URL('../tests/fixtures/adapter-consumer/adapter.ts', import.meta.url), 'utf8'))
-	await writeFile(join(consumerDirectory, 'tsconfig.json'), JSON.stringify({
-		compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', lib: ['ES2022', 'DOM'], strict: true, noEmit: true, skipLibCheck: false, types: [] },
-		files: ['adapter.ts'],
-	}))
-	const typescriptCli = fileURLToPath(new URL('../node_modules/typescript/bin/tsc', import.meta.url))
-	const consumerCheck = spawnSync(process.execPath, [typescriptCli, '-p', join(consumerDirectory, 'tsconfig.json')], { cwd: consumerDirectory, encoding: 'utf8' })
-	if (consumerCheck.status !== 0)
-		throw new Error(`A minimal Adapter did not type-check against the packed @deviltea/uiux/adapter:\n${consumerCheck.stdout}${consumerCheck.stderr}`)
-	const entryRead = spawnSync(process.execPath, ['--input-type=module', '-e', `
-		const results = { entry: { ...await import('@deviltea/uiux/adapter') } }
-		for (const specifier of ['@deviltea/uiux', '@deviltea/uiux/src/domain/adapters/schema.ts']) {
-			try { await import(specifier); results[specifier] = 'resolved' }
-			catch (error) { results[specifier] = error.code }
-		}
-		console.log(JSON.stringify(results))
-	`], { cwd: consumerDirectory, encoding: 'utf8' })
-	const expectedEntryRead = {
-		entry: { STRING_VALUE_CONTRACT_ID: 'deviltea.uiux/string@1', TRANSLATION_RESULT_VALUE_CONTRACT_ID: 'deviltea.uiux/translation-result@1', WIDGET_ID_ATTRIBUTE: 'data-widget-id' },
-		'@deviltea/uiux': 'ERR_PACKAGE_PATH_NOT_EXPORTED',
-		'@deviltea/uiux/src/domain/adapters/schema.ts': 'ERR_PACKAGE_PATH_NOT_EXPORTED',
-	}
-	if (entryRead.status !== 0 || entryRead.stdout.trim() !== JSON.stringify(expectedEntryRead))
-		throw new Error(`The packed @deviltea/uiux/adapter runtime module or exports map is not as expected: status ${entryRead.status}, stdout ${entryRead.stdout}, stderr ${entryRead.stderr}`)
-
+	// Adapter 公開進入點 `@deviltea/uiux/adapter` 和 `uiux components` 隨後續階段的程式碼移出版控（D188），不再檢查。
 	const cliPath = join(installDirectory, 'node_modules', '.bin', 'uiux')
 	const helpOutput = execFileSync(cliPath, ['--help'], { encoding: 'utf8' })
 	if (!helpOutput.includes('dev [--workspace <dir>]'))
@@ -150,13 +117,6 @@ try {
 		throw new Error(`Packed CLI did not refuse a schemaVersion 5 Workspace: status ${olderDev.status}, stderr ${olderDev.stderr}`)
 	if (await readFile(olderManifestPath, 'utf8') !== olderManifest)
 		throw new Error('Packed CLI changed a Workspace it refused.')
-	for (const usage of ['components list [--workspace <dir>]', 'components add <name...> --to <dir>', 'components diff [--project <dir>]']) {
-		if (!helpOutput.includes(usage)) throw new Error(`Packed CLI help did not expose ${usage}.`)
-	}
-	const componentsList = execFileSync(cliPath, ['components', 'list', '--workspace', workspaceDirectory], { encoding: 'utf8' })
-	if (!componentsList.includes('The Product Kit registry has no components.'))
-		throw new Error(`Packed CLI components list did not read the new Workspace's empty registry: ${componentsList}`)
-
 	const port = await selectPort()
 	const server = spawn(cliPath, ['dev', '--workspace', workspaceDirectory], {
 		stdio: ['ignore', 'pipe', 'pipe'],
@@ -191,8 +151,12 @@ try {
 			return await response.text()
 		}))
 		const combinedStyles = stylesheetBodies.join('\n')
-		if (!combinedStyles.includes('--ui-bg:') || !combinedStyles.includes('.min-h-screen'))
+		// Tailwind 只產生來源用到的 utility；原本檢查的 .min-h-screen 只有移出的預覽頁用到（D188），改用登入頁的 .min-h-dvh。
+		if (!combinedStyles.includes('--ui-bg:') || !combinedStyles.includes('.min-h-dvh'))
 			throw new Error('Packed Workbench stylesheets are missing Nuxt UI theme tokens or Tailwind utilities.')
+		const loginResponse = await fetch(`http://${host}:${port}/login`)
+		if (loginResponse.status !== 200 || !(await loginResponse.text()).includes('/_nuxt/'))
+			throw new Error(`Packed Workbench /login returned HTTP ${loginResponse.status} without the app shell.`)
 
 		if ((await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)).status !== 401)
 			throw new Error('Packed selected-Workspace API answered without a credential.')
@@ -209,248 +173,22 @@ try {
 			throw new Error(`Packed /mcp without a token returned HTTP ${unauthenticatedMcp.status}, expected 401.`)
 		const transport = new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/mcp`), { requestInit: { headers: auth } })
 		await client.connect(transport)
-		const created = await client.callTool({
-			name: 'create_view',
-			arguments: {
-				id: viewId,
-				name: 'Package smoke view',
-				feature: 'dogfood',
-				spec: {
-					intent: 'Exercise the installed UIUX authoring path.',
-					entryConditions: [],
-					interactionRules: [],
-					constraints: [],
-					accessibility: [],
-					references: [],
-				},
-			},
-		})
-		if (created.isError || created.structuredContent?.status !== 'created')
-			throw new Error(`Packed MCP create_view failed: ${JSON.stringify(created.structuredContent)}`)
-		const createdRevision = created.structuredContent.revision
-		const authoredIr = {
-			id: 'root',
-			slots: {
-				content: [
-					{
-						id: 'box-1',
-						props: { title: 'Smoke content' },
-						type: 'WorkbenchBox',
-					},
-				],
-			},
-			type: 'RootShell',
-		}
-		const authoredVariants = {
-			compact: {
-				state: {
-					'box-1': {
-						collapsed: true,
-					},
-				},
-			},
-		}
-		const structured = await client.callTool({
-			name: 'update_view_structure',
-			arguments: {
-				viewId,
-				expectedRevision: createdRevision,
-				ir: authoredIr,
-				variants: authoredVariants,
-			},
-		})
-		if (structured.isError || structured.structuredContent?.status !== 'updated')
-			throw new Error(`Packed MCP update_view_structure failed: ${JSON.stringify(structured.structuredContent)}`)
-		const structureRevision = structured.structuredContent.revision
-
-		const updated = await client.callTool({
-			name: 'update_view_spec',
-			arguments: {
-				viewId,
-				expectedRevision: structureRevision,
-				spec: {
-					intent: 'Exercise installed UIUX init, MCP authoring, and Workbench reads.',
-					entryConditions: ['The packed server is running.'],
-					interactionRules: [],
-					constraints: ['Writes use observed revisions.'],
-					accessibility: [],
-					references: [],
-				},
-			},
-		})
-		if (updated.isError || updated.structuredContent?.status !== 'updated')
-			throw new Error(`Packed MCP update_view_spec failed: ${JSON.stringify(updated.structuredContent)}`)
-
-		const listResponse = await fetch(`http://${host}:${port}/api/resources/list`, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json', ...auth },
-			body: JSON.stringify({ kinds: ['view'], limit: 10 }),
-		})
-		if (listResponse.status !== 200) throw new Error(`Packed resource-list API returned HTTP ${listResponse.status}.`)
-		const listPage = await listResponse.json()
-		if (listPage.items?.length !== 1 || listPage.items[0]?.key !== viewId)
-			throw new Error(`Packed resource-list API returned an unexpected page: ${JSON.stringify(listPage)}`)
-
-		const searchResponse = await fetch(`http://${host}:${port}/api/resources/search`, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json', ...auth },
-			body: JSON.stringify({ query: 'package smoke', kinds: ['view'], limit: 10 }),
-		})
-		if (searchResponse.status !== 200) throw new Error(`Packed resource-search API returned HTTP ${searchResponse.status}.`)
-		const searchPage = await searchResponse.json()
-		if (searchPage.items?.length !== 1 || searchPage.items[0]?.key !== viewId)
-			throw new Error(`Packed resource-search API returned an unexpected page: ${JSON.stringify(searchPage)}`)
-
-		const viewResponse = await fetch(`http://${host}:${port}/api/resources/view/${viewId}`, { headers: auth })
-		if (viewResponse.status !== 200) throw new Error(`Packed authored View read returned HTTP ${viewResponse.status}.`)
-		const viewRead = await viewResponse.json()
-		if (viewRead.resource?.spec?.intent !== 'Exercise installed UIUX init, MCP authoring, and Workbench reads.')
-			throw new Error(`Packed authored View did not preserve the MCP update: ${JSON.stringify(viewRead)}`)
-		if (JSON.stringify(viewRead.resource?.ir) !== JSON.stringify(authoredIr))
-			throw new Error(`Packed authored View HTTP read did not match authored IR: ${JSON.stringify(viewRead.resource?.ir)}`)
-		if (JSON.stringify(viewRead.resource?.variants) !== JSON.stringify(authoredVariants))
-			throw new Error(`Packed authored View HTTP read did not match authored variants: ${JSON.stringify(viewRead.resource?.variants)}`)
-
-		const mcpViewRead = await client.readResource({ uri: `uiux://view/${viewId}` })
-		const mcpViewContent = mcpViewRead.contents[0]
-		const mcpView = mcpViewContent && 'text' in mcpViewContent ? JSON.parse(mcpViewContent.text) : undefined
-		if (JSON.stringify(mcpView?.resource?.ir) !== JSON.stringify(authoredIr))
-			throw new Error(`Packed authored View MCP read did not match authored IR: ${JSON.stringify(mcpView?.resource?.ir)}`)
-		if (JSON.stringify(mcpView?.resource?.variants) !== JSON.stringify(authoredVariants))
-			throw new Error(`Packed authored View MCP read did not match authored variants: ${JSON.stringify(mcpView?.resource?.variants)}`)
-
 		const mcpRead = await client.readResource({ uri: 'uiux://workspace' })
 		const content = mcpRead.contents[0]
 		const mcpWorkspace = content && 'text' in content ? JSON.parse(content.text) : undefined
 		if (mcpWorkspace?.revision !== workspaceRead.revision || mcpWorkspace?.resource?.schemaVersion !== installedPackage.uiuxWorkspaceSchemaVersion)
 			throw new Error('Live MCP did not read the same selected Workspace revision as HTTP.')
-		const mcpList = await client.callTool({ name: 'list_resources', arguments: { kinds: ['view'], limit: 10 } })
-		const mcpListPage = mcpList.structuredContent
-		if (!mcpListPage || !Array.isArray(mcpListPage.items) || mcpListPage.items.length !== 1 || mcpListPage.items[0]?.key !== viewId)
-			throw new Error('Live MCP discovery did not expose the selected Workspace View.')
-
-		// Configure workspace viewports and themes via MCP
-		const wsUpdate = await client.callTool({
-			name: 'update_workspace_settings',
-			arguments: {
-				expectedRevision: workspaceRead.revision,
-				settings: {
-					i18n: { defaultLocale: 'en-US' },
-					viewports: {
-						desktop: { label: 'Desktop', dimensions: { width: 1280, height: 800 } },
-					},
-					themes: {
-						light: { label: 'Light' },
-					},
-				},
-			},
-		})
-		if (wsUpdate.isError || wsUpdate.structuredContent?.status !== 'updated')
-			throw new Error(`Packed MCP update_workspace_settings failed: ${JSON.stringify(wsUpdate.structuredContent)}`)
-
-		// uiux init wrote the empty default Locale (issue #94); fill it via MCP.
-		const locRead = await client.readResource({ uri: 'uiux://locale/en-US' })
-		const locContent = locRead.contents[0]
-		const initialLocale = locContent && 'text' in locContent ? JSON.parse(locContent.text) : undefined
-		if (JSON.stringify(initialLocale?.resource) !== '{}' || typeof initialLocale?.revision !== 'string')
-			throw new Error(`Packed CLI init did not write the empty default Locale: ${JSON.stringify(initialLocale)}`)
-		const locUpdate = await client.callTool({
-			name: 'update_locale',
-			arguments: {
-				locale: 'en-US',
-				expectedRevision: initialLocale.revision,
-				messages: { 'smoke.hello': 'Hello' },
-			},
-		})
-		if (locUpdate.isError || locUpdate.structuredContent?.status !== 'updated')
-			throw new Error(`Packed MCP update_locale failed: ${JSON.stringify(locUpdate.structuredContent)}`)
-
-		// Create a view with RootShell for formal capture & handoff
-		const captureViewId = '22222222-2222-4222-8222-222222222222'
-		const captureViewCreate = await client.callTool({
-			name: 'create_view',
-			arguments: {
-				id: captureViewId,
-				name: 'Package smoke capture view',
-				feature: 'dogfood',
-				spec: {
-					intent: 'Test formal capture and handoff in package smoke.',
-					entryConditions: [],
-					interactionRules: [],
-					constraints: [],
-					accessibility: [],
-					references: [],
-				},
-			},
-		})
-		if (captureViewCreate.isError || captureViewCreate.structuredContent?.status !== 'created')
-			throw new Error(`Packed MCP create_view for capture failed: ${JSON.stringify(captureViewCreate.structuredContent)}`)
-
-		// Exercise capture & handoff semantics on the installed package
-		const captureCall = await client.callTool({
-			name: 'capture_formal_evidence',
-			arguments: {
-				contexts: [{
-					viewId: captureViewId,
-					locale: 'en-US',
-					viewportId: 'desktop',
-					viewport: { width: 1280, height: 800 },
-					themeId: 'light',
-				}],
-			},
-		})
-
-		const captureData = captureCall.structuredContent
-		let capturedEvidence = false
-		if (captureData?.status === 'ok' && captureData?.results?.[0]?.status === 'captured') {
-			capturedEvidence = true
-		} else if (captureData?.results?.[0]?.diagnostics?.some(d => d.code === 'capture.browser_launch_failed')) {
-			// Gracefully handled missing browser executable
-		} else {
-			throw new Error(`Packed MCP capture_formal_evidence returned unexpected output: ${JSON.stringify(captureData)}`)
-		}
-
-		const assessCall = await client.callTool({
-			name: 'assess_handoff_readiness',
-			arguments: {
-				roots: [{ type: 'view', viewId: captureViewId }],
-			},
-		})
-		const assessData = assessCall.structuredContent
-		if (assessData?.status !== 'ok')
-			throw new Error(`Packed MCP assess_handoff_readiness failed: ${JSON.stringify(assessData)}`)
-
-		if (capturedEvidence) {
-			if (assessData.readiness?.implementationReady !== true)
-				throw new Error(`Packed MCP assess_handoff_readiness expected ready when evidence captured: ${JSON.stringify(assessData)}`)
-		} else {
-			if (assessData.readiness?.implementationReady === true)
-				throw new Error('Packed MCP assess_handoff_readiness claimed ready without evidence.')
-		}
-
-		const exportCall = await client.callTool({
-			name: 'export_handoff',
-			arguments: {
-				roots: [{ type: 'view', viewId: captureViewId }],
-			},
-		})
-		const exportData = exportCall.structuredContent
-		if (exportData?.status !== 'exported' || !exportData.manifestArtifactDigest || !exportData.bundleIdentity)
-			throw new Error(`Packed MCP export_handoff failed: ${JSON.stringify(exportData)}`)
-
-		const manifestRes = await fetch(`http://${host}:${port}/api/artifacts/${exportData.manifestArtifactDigest}`, { headers: auth })
-		if (!manifestRes.ok)
-			throw new Error(`Failed to download exported handoff manifest artifact: HTTP ${manifestRes.status}`)
-		const manifestJson = await manifestRes.json()
-		if (manifestJson.bundleIdentity !== exportData.bundleIdentity)
-			throw new Error('Exported manifest bundleIdentity does not match export tool response.')
+		// MCP 只剩骨架：Workspace 的 Resource 和編輯租約的 Tool（D188）。
+		const tools = (await client.listTools()).tools.map(tool => tool.name).sort()
+		if (JSON.stringify(tools) !== JSON.stringify(['acquire_lock', 'release_lock']))
+			throw new Error(`Live MCP listed unexpected tools: ${JSON.stringify(tools)}`)
 	}
 	finally {
 		if (client) await client.close().catch(() => undefined)
 		await stopServer(server)
 	}
 
-	console.log(`Package smoke passed: packed @deviltea/uiux@${installedPackage.version} exposes the Adapter authoring entry, serves styled Workbench assets, initializes a Workspace, authenticates /api and /mcp with a CLI-created token, authors through MCP, and captures/evaluates evidence and handoff.`)
+	console.log(`Package smoke passed: packed @deviltea/uiux@${installedPackage.version} serves styled Workbench assets and the sign-in page, initializes a Workspace, and authenticates /api and /mcp with a CLI-created token.`)
 }
 finally {
 	await rm(temporaryDirectory, { recursive: true, force: true })
