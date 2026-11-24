@@ -42,21 +42,25 @@ openssl rand -base64 32
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
-The key is base64 (standard or URL-safe alphabet, padding optional) that decodes to at least 32 bytes. specdesk derives two independent subkeys from it with HKDF-SHA256: one signs sessions, the other encrypts the Git credentials stored in the database. **If you lose the key, the stored Git credentials cannot be decrypted** and every project's credential must be set again.
+The key is base64 (standard or URL-safe alphabet, padding optional) that decodes to at least 32 bytes, and it must contain both uppercase and lowercase letters. That last check rejects passphrases and hex strings that happen to fit the base64 alphabet, such as `your-secret-key-here-change-me-please-123456`; a randomly generated key fails it with a probability of about 4 in 10 billion. specdesk derives two independent subkeys from it with HKDF-SHA256: one signs sessions, the other encrypts the Git credentials stored in the database. **If you lose the key, the stored Git credentials cannot be decrypted** and every project's credential must be set again.
 
-Secrets can be passed as files instead, for Docker secrets: set `<NAME>_FILE` to a path, and specdesk reads the file and removes one trailing newline. Setting both `<NAME>` and `<NAME>_FILE` is an error. This works for `SPECDESK_SECRET_KEY`, `SPECDESK_SECRET_KEY_PREVIOUS` and `SPECDESK_DATABASE_URL`. Secret values never appear in logs or errors. The server removes them from its environment after reading them, so the processes it starts (such as `git`) do not inherit them. The read-only view of the effective settings shows a secret only as set or unset, and a database URL without its password and query string.
+Secrets can be passed as files instead, for Docker secrets: set `<NAME>_FILE` to a path, and specdesk reads the file and removes one trailing newline. Setting both `<NAME>` and `<NAME>_FILE` is an error. This works for `SPECDESK_SECRET_KEY`, `SPECDESK_SECRET_KEY_PREVIOUS` and `SPECDESK_DATABASE_URL`. Secret values never appear in configuration errors, and the server's logs redact them where they appear verbatim. The read-only view of the effective settings shows a secret only as set or unset, and a database URL without its password and query string.
+
+Child processes do not inherit the secrets: `specdesk dev` passes them only to the server it starts, and the packaged server (outside `nuxt dev`) removes them from its own environment after reading them, so `git` and the other processes it starts do not see them. This does not erase them from the operating system: on Linux, `/proc/<pid>/environ` of the server process still shows the environment it was started with, to the same user and to root. To keep a secret out of the environment entirely, pass it with `<NAME>_FILE`.
+
+A PostgreSQL password must percent-encode reserved characters such as `@`, `/`, `:`, `?` and `#` (for example `p%40ss` for `p@ss`); a URL with an unencoded `@` in its host, database name or query is refused, because the password would otherwise end up in the host or path.
 
 | Variable | Default | Accepted values |
 | --- | --- | --- |
 | `SPECDESK_HOME` | `~/.specdesk` | The data directory. A relative path is resolved against the current directory. |
 | `SPECDESK_DATABASE_URL` (secret) | `sqlite://$SPECDESK_HOME/specdesk.sqlite` | `sqlite:///<absolute path>`, or `postgres://` / `postgresql://` with a host and a database name. The database layer comes with a later work item; this only validates the value. |
 | `SPECDESK_LISTEN_HOST` | `127.0.0.1` | A loopback address (`127.0.0.1`, `::1`, `localhost`) or a wildcard address (`0.0.0.0`, `::`). A wildcard needs `SPECDESK_PUBLIC_URL` or `SPECDESK_ALLOWED_ORIGINS`. |
-| `PORT` (or `NITRO_PORT`) | `3000` | An integer from 0 to 65535. |
+| `PORT` (or `NITRO_PORT`) | `3000` | An integer from 1 to 65535. |
 | `SPECDESK_PUBLIC_URL` | unset | The origin people use to reach specdesk, such as `https://specdesk.corp.example`: `http://` or `https://`, a host and an optional port, no path. It is also an allowed origin. |
 | `SPECDESK_ALLOWED_ORIGINS` | unset | More origins in the same form, separated by commas or spaces. |
 | `SPECDESK_TRUST_PROXY` | `false` | `true` or `false`. Reserved for sign-in rate limiting behind a reverse proxy; specdesk reads no forwarding header yet, whatever the value. |
-| `SPECDESK_LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` (`debug` logs the same as `info` for now). |
-| `SPECDESK_SECRET_KEY` (secret) | none, required | Base64 that decodes to at least 32 bytes. |
+| `SPECDESK_LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` (`debug` logs the same as `info` for now). Security warnings at startup, such as a plain HTTP origin, are logged at `warn`. |
+| `SPECDESK_SECRET_KEY` (secret) | none, required | Base64 that decodes to at least 32 bytes and contains uppercase and lowercase letters. |
 | `SPECDESK_SECRET_KEY_PREVIOUS` (secret) | unset | Keys replaced by rotation, separated by commas or newlines, in the same format. |
 | `SPECDESK_AUTH_PROVIDERS` | `local` | Sign-in providers, separated by commas. This version supports only `local` (username and password). |
 | `SPECDESK_PROJECT_CREATORS` | `admins` | Who may create projects: `admins` (platform administrators) or `everyone` (every account). |
@@ -75,7 +79,11 @@ SPECDESK_SECRET_KEY=<new key>
 SPECDESK_SECRET_KEY_PREVIOUS=<old key>
 ```
 
-Sessions are signed with the current key only, so a rotation signs everyone out. Git credentials encrypted with a listed previous key stay readable, and can be re-encrypted with the current key; remove the old key from the list only after that. To sign everyone out without losing the Git credentials, this rotation is the whole procedure. (Sessions and the Git credential storage arrive with later work items; this version provides the keys they use.)
+In this version a rotation changes nothing you can see yet: specdesk validates both lists and derives the subkeys from them, but no session or stored credential uses them so far. The keys are built for the following behavior:
+- **Sessions** (platform sign-in, P0-05) will be signed with the current key only, so a rotation will sign everyone out. The existing Workspace roster sessions do not use the key.
+- **Git credentials** (P0-09) encrypted with a listed previous key will stay readable and can be re-encrypted with the current key; remove the old key from the list only after that.
+
+So once those work items land, a rotation will sign everyone out without losing the Git credentials.
 
 ## The Workbench
 
@@ -168,7 +176,7 @@ A Workspace records its format in `workspace.json` `schemaVersion`. This specdes
 
 By default `specdesk dev` listens on loopback only: `127.0.0.1`, with the port taken from the standard Nitro `PORT` / `NITRO_PORT` variables (default `3000`). It accepts only the loopback host names, and it prints its loopback URL at startup. `--host` picks the bind address. It takes a loopback address (`127.0.0.1`, `::1` or `localhost`), or a wildcard address (`0.0.0.0` or `::`) that listens on every interface. A loopback `HOST` or `NITRO_HOST` still works when `--host` is absent; any other value makes `specdesk dev` refuse to start.
 
-The same settings come from the platform configuration: `SPECDESK_LISTEN_HOST` is the bind address, and `SPECDESK_PUBLIC_URL` plus `SPECDESK_ALLOWED_ORIGINS` are the configured origins (see [Platform configuration](#platform-configuration)). They follow the same rules, apply to the packaged server run directly too (as in a container, which listens on `0.0.0.0`), and `--host` / `--origin` override them for one `specdesk dev`. Without `SPECDESK_LISTEN_HOST`, the packaged server run directly still listens on loopback only and refuses a non-loopback `HOST` or `NITRO_HOST`.
+The same settings come from the platform configuration: `SPECDESK_LISTEN_HOST` is the bind address, and `SPECDESK_PUBLIC_URL` plus `SPECDESK_ALLOWED_ORIGINS` are the configured origins (see [Platform configuration](#platform-configuration)). They follow the same rules, apply to the packaged server run directly too (as in a container, which listens on `0.0.0.0`), and `--host` / `--origin` override them for one `specdesk dev`. Without `SPECDESK_LISTEN_HOST`, the packaged server run directly still listens on loopback only and refuses a non-loopback `HOST` or `NITRO_HOST`. On a Unix domain socket (`NITRO_UNIX_SOCKET`) specdesk binds no address and serves no configured origin, so the server refuses to start when `NITRO_UNIX_SOCKET` is combined with any of these three variables. The read-only view of the effective settings shows the bind address and origins actually in use, and where each came from: the environment, `--host` / `--origin`, a loopback `HOST` / `NITRO_HOST`, or the Unix socket.
 
 Other machines reach the server only through origins you configure with `--origin`, which may repeat:
 
