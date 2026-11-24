@@ -3,7 +3,7 @@
 ## 專案現況
 
 - 這個 repo 是 specdesk：取代 `@deviltea/uiux` 和 `@deviltea/spec-tool` 的團隊自架規格平台。
-- 程式碼是從 uiux `1e82b6db` 複製來的，正在依實作計畫改造。第 0 階段的改名（D88、D89）完成前，套件名稱、CLI 和環境變數仍然是 uiux 的。
+- 程式碼是從 uiux `1e82b6db` 複製來的，正在依實作計畫改造。第 0 階段的改名（D88、D89）已完成：套件和 CLI 是 `specdesk`，環境變數是 `SPECDESK_*`，Workspace 資料夾是 `.specdesk/`。
 - **目前授權的範圍**：第 0 階段，工作項目見 [docs/plan/phase-0.md](docs/plan/phase-0.md)。超出已授權階段的實作不要做。
 
 ## 權威來源
@@ -29,7 +29,7 @@
 - 開 PR 到 `main`，CI 通過、review 之後 merge；merge 時刪除分支，之後清掉 worktree。
 - 只 stage 自己產生的檔案，不用 `git add -A` 或 `git add .`。
 - 改到行為的變更要附上測試；驗收條件來自 RFC 和工作項目，不是只從實作反推。
-- 測試和 smoke 一律用暫時的資料目錄（改名前是 `UIUX_HOME`，改名後是 `SPECDESK_HOME`）和暫時的 repo，不碰 owner 的資料。
+- 測試和 smoke 一律用暫時的資料目錄（`SPECDESK_HOME`）和暫時的 repo，不碰 owner 的資料。
 - `pnpm check` 是 repo 的基線。
 
 ## 工具和結構

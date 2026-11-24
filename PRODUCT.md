@@ -2,7 +2,7 @@
 
 <!-- impeccable:product-schema 1 -->
 
-> **Status (phase 0, D188).** This file describes the UIUX product this code was copied from. The design authority for specdesk is the RFC in `docs/rfc/` (decisions in `docs/rfc/decisions.md`), and the work items are in `docs/plan/`; where this file and the RFC differ, the RFC wins. The View, UX Flow, Review, Preview, Evidence, Handoff, Product Kit, Locale and Asset surfaces described below were removed from version control at the start of phase 0 and are rebuilt in later phases. The **Built today** list below names what the code holds now.
+> **Status (phase 0, D188).** This file describes the UIUX product this code was copied from, with its names changed to specdesk (D88, D89). The design authority for specdesk is the RFC in `docs/rfc/` (decisions in `docs/rfc/decisions.md`), and the work items are in `docs/plan/`; where this file and the RFC differ, the RFC wins. The View, UX Flow, Review, Preview, Evidence, Handoff, Product Kit, Locale and Asset surfaces described below were removed from version control at the start of phase 0 and are rebuilt in later phases. The **Built today** list below names what the code holds now.
 
 ## Platform
 
@@ -10,13 +10,13 @@ web
 
 ## Users
 
-- **A small product team reviewing what AI agents author.** Designers and PMs read Views, comment on the canvas, and judge readiness. Developers author the Workspace with AI agents (for example Claude Code) through MCP, then implement production code from Handoff. Several named humans review in parallel. Each person is a member of the Workspace's host-local roster (under `$UIUX_HOME`, default `~/.uiux`) with one role, Owner, Editor, Reviewer or Viewer, and signs in to the Workbench with a one-time link; Review actions record the member (`member:<id>`) as actor provenance.
-- **AI agents (non-human authors).** They are agent members of the roster and authenticate with a bearer token (`Authorization: Bearer <token>`). They write the canonical Workspace only through domain-specific MCP operations under per-resource `expectedRevision` concurrency. Today the MCP surface is a skeleton (the Resource `uiux://workspace` and the edit lease tools `acquire_lock` and `release_lock`); the authoring tools are rebuilt with their domains in later phases. They never use the Workbench UI, but every change they make must become legible there. Agents can create threads (on a Widget or on the Workspace as a whole), reply, edit their own messages (`edit_review_message`, until a later submission or resolution), withdraw their own unanswered threads (`retract_review_thread`), and submit threads to `ready-for-review` with an evidence bundle. They cannot resolve.
+- **A small product team reviewing what AI agents author.** Designers and PMs read Views, comment on the canvas, and judge readiness. Developers author the Workspace with AI agents (for example Claude Code) through MCP, then implement production code from Handoff. Several named humans review in parallel. Each person is a member of the Workspace's host-local roster (under `$SPECDESK_HOME`, default `~/.specdesk`) with one role, Owner, Editor, Reviewer or Viewer, and signs in to the Workbench with a one-time link; Review actions record the member (`member:<id>`) as actor provenance.
+- **AI agents (non-human authors).** They are agent members of the roster and authenticate with a bearer token (`Authorization: Bearer <token>`). They write the canonical Workspace only through domain-specific MCP operations under per-resource `expectedRevision` concurrency. Today the MCP surface is a skeleton (the Resource `specdesk://workspace` and the edit lease tools `acquire_lock` and `release_lock`); the authoring tools are rebuilt with their domains in later phases. They never use the Workbench UI, but every change they make must become legible there. Agents can create threads (on a Widget or on the Workspace as a whole), reply, edit their own messages (`edit_review_message`, until a later submission or resolution), withdraw their own unanswered threads (`retract_review_thread`), and submit threads to `ready-for-review` with an evidence bundle. They cannot resolve.
 - **Downstream implementers (developers on the team or their agents).** They consume the Handoff export, which is a manifest-first, read-only reference contract.
 
 ## Product Purpose
 
-UIUX (`@deviltea/uiux`) is a local-first UI/UX specification, preview and review workbench for human–agent collaboration. A file-native Workspace holds executable mockups. Views are made of Widget IR, rendered by the real Design System through Workspace adapters. Alongside them live named Variants (initial State presets: a Variant varies presentation only through author-writable State, never by patching Widget config), a structured View Spec (intent, entry conditions, interaction rules, constraints, accessibility, references, decisions), UX Flows, Review threads, Locales and authored Assets.
+specdesk (npm package `specdesk`) is a local-first UI/UX specification, preview and review workbench for human–agent collaboration. A file-native Workspace holds executable mockups. Views are made of Widget IR, rendered by the real Design System through Workspace adapters. Alongside them live named Variants (initial State presets: a Variant varies presentation only through author-writable State, never by patching Widget config), a structured View Spec (intent, entry conditions, interaction rules, constraints, accessibility, references, decisions), UX Flows, Review threads, Locales and authored Assets.
 
 The Workbench is a **review desk**. Its core loop:
 
@@ -35,7 +35,7 @@ Success means:
 
 ## Positioning
 
-Mockups in UIUX are **executable specifications, not drawings**. They render the shared production Design System inside an isolated iframe and live as plain files in the product's repository. Agents author them through a typed, revision-checked MCP surface. Humans own judgment:
+Mockups in specdesk are **executable specifications, not drawings**. They render the shared production Design System inside an isolated iframe and live as plain files in the product's repository. Agents author them through a typed, revision-checked MCP surface. Humans own judgment:
 
 - comments anchor to stable semantic `{ viewId, widgetId }` identity, not to pixels (or to `{ scope: "workspace" }` for feedback about the product as a whole);
 - the Review lifecycle runs `open` → `ready-for-review` → `resolved`, and only a human may resolve;
@@ -47,11 +47,11 @@ Figma comments sit on pixels of a drawing. Here, a Figma-like comment sits on a 
 
 ## Operating Context
 
-- **Local, single process.** `uiux init` creates a Workspace at the current schema (`schemaVersion` 7), by default in `.uiux/` at the top of the Git repository, and `uiux dev` starts one Nitro process for the Workspace it is given (`--workspace <dir>`) or discovers from the current directory, on loopback only (`127.0.0.1`) unless the operator configures origins with `--origin`. It serves the Workbench SPA (`ssr: false`), `/api/*`, `/mcp` and the Preview host for one selected Workspace. There is no cloud and no network dependency. The Workspace may or may not be in Git.
-- **Access.** Every `/api/*` and `/mcp` request needs a credential: a Workbench session (from a one-time sign-in link) or a bearer token. Each Workspace has a host-local roster of members, tokens, invites and sessions under `$UIUX_HOME`, managed with `uiux member|token|invite|session ... [--workspace <dir>]` (`uiux access copy` carries a roster to a moved Workspace) or, for Owners, on the Workbench Members page. The first start of a Workspace creates its Owner and prints a sign-in link. Roles are cumulative: Viewer ⊂ Reviewer ⊂ Editor ⊂ Owner; agents are capped at Editor.
-- **One Workspace format.** UIUX reads only the current `schemaVersion` (7) and has no migration (Discussion #231). A Workspace at another version cannot be changed; `uiux init` starts a new one.
+- **Local, single process.** `specdesk init` creates a Workspace at the current schema (`schemaVersion` 7), by default in `.specdesk/` at the top of the Git repository, and `specdesk dev` starts one Nitro process for the Workspace it is given (`--workspace <dir>`) or discovers from the current directory, on loopback only (`127.0.0.1`) unless the operator configures origins with `--origin`. It serves the Workbench SPA (`ssr: false`), `/api/*`, `/mcp` and the Preview host for one selected Workspace. There is no cloud and no network dependency. The Workspace may or may not be in Git.
+- **Access.** Every `/api/*` and `/mcp` request needs a credential: a Workbench session (from a one-time sign-in link) or a bearer token. Each Workspace has a host-local roster of members, tokens, invites and sessions under `$SPECDESK_HOME`, managed with `specdesk member|token|invite|session ... [--workspace <dir>]` (`specdesk access copy` carries a roster to a moved Workspace) or, for Owners, on the Workbench Members page. The first start of a Workspace creates its Owner and prints a sign-in link. Roles are cumulative: Viewer ⊂ Reviewer ⊂ Editor ⊂ Owner; agents are capped at Editor.
+- **One Workspace format.** specdesk reads only the current `schemaVersion` (7) and has no migration (Discussion #231). A Workspace at another version cannot be changed; `specdesk init` starts a new one.
 - **Side by side with an agent session.** A developer usually has an agent authoring through MCP in another window. An open Workbench follows the agent's writes on its own: the server pushes change notifications over `GET /api/events`, and the Workbench re-reads what changed (polling only when the stream cannot connect).
-- **Team sharing happens through one host's roster and the Workspace files** (typically Git). Several members can use the same server, each signed in with their own credential. Other machines reach it only through origins the operator configures (`uiux dev --origin`), typically an `https` origin behind the company's reverse proxy or an `http` origin on a trusted LAN.
+- **Team sharing happens through one host's roster and the Workspace files** (typically Git). Several members can use the same server, each signed in with their own credential. Other machines reach it only through origins the operator configures (`specdesk dev --origin`), typically an `https` origin behind the company's reverse proxy or an `http` origin on a trusted LAN.
 - **Devices.**
   - **Desktop** (FHD 1920×1080 is primary) gets everything: authoring, review, evidence, Handoff.
   - **Tablet** (1024×768) gets review: canvas, comments, resolve and reopen, UX Flows and the Prototype player, plus Handoff export. Structural editing stays on desktop.
@@ -102,7 +102,7 @@ The normative domain behavior and external contracts live in the RFC (`docs/rfc/
 
 ## Brand Commitments
 
-- Product name **UIUX**, package `@deviltea/uiux`, CLI `uiux`. The Workbench is titled "UIUX Workbench".
+- Product name **specdesk**, package `specdesk`, CLI `specdesk`. The Workbench is titled "specdesk Workbench".
 - The favicon (near-black `#171717` rounded square with two violet `#a78bfa` bars) is the only identity asset. Its violet is the committed source of the Workbench accent. There is no logo or wordmark.
 - **Voice: a precise instrument** (Figma / Linear register). Calm, terse and exact, with verbs before nouns. Protocol internals stay hidden unless something is wrong. IDs, revisions and evidence are one click away and never in the default view. No engineering-literal headings ("Real Iframe Boundary", "Atomic CAS promotion"), and no emoji as icons.
 - Reference: Figma (canvas plus in-canvas comment threads). Rejected: the default Nuxt UI admin-template look, neon "hacker" dev-tool styling, AI-product gloss (gradients, glassmorphism, sparkles), and emoji used as icons.

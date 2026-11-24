@@ -80,9 +80,9 @@ Quiet, specific and repairable. Empty states use a 20px Lucide icon in `text-dim
 | Locales | None | **No locales yet** / Add the primary locale to start translating. | Add locale |
 | Assets | None | **No assets yet** / Upload images or icons your Views reference. | Upload |
 | Flows | None | **No UX Flows yet** / A Flow connects Views into a playable path. | New Flow (desktop) |
-| Global | Workspace unreadable | **Can't open this Workspace** / {n} problems in `.uiux/workspace.json`. | Reload · Details |
+| Global | Workspace unreadable | **Can't open this Workspace** / {n} problems in `.specdesk/workspace.json`. | Reload · Details |
 | Global | Workspace schema older | **This Workspace uses an older format** / It's read-only until it's migrated. | Details (migration is explicit, outside the UI unless decided) |
-| Global | Server unreachable | **Can't reach the UIUX server.** | Retry |
+| Global | Server unreachable | **Can't reach the specdesk server.** | Retry |
 | Any form | Revision conflict | **This changed since you opened it.** / Your edits are kept. | Reload theirs · Compare |
 | Any mutation | Validation rejected | **Couldn't save** / {first diagnostic message} (+ list) | Fix fields (focus first invalid) |
 | Deep link | View gone | (toast) **View not found. Stayed on the current page.** | none |
@@ -131,9 +131,9 @@ Skeletons appear after a 150ms delay, so fast loads don't flash. They respect `p
 | Precise highlight paused / The preview can't be measured right now. | 已暫停精確標示／目前無法量測預覽畫面。 |
 | {n} comments can't be placed / Their Widgets are no longer in this View. | {n} 則留言無法定位／對應的 Widget 已不在這個 View 中。 |
 | No findings / Every View validates and no reminders are open. | 沒有問題／所有 View 皆通過驗證，也沒有待處理的提醒。 |
-| Can't open this Workspace / {n} problems in `.uiux/workspace.json`. | 無法開啟這個 Workspace／`.uiux/workspace.json` 中有 {n} 個問題。 |
+| Can't open this Workspace / {n} problems in `.specdesk/workspace.json`. | 無法開啟這個 Workspace／`.specdesk/workspace.json` 中有 {n} 個問題。 |
 | This Workspace uses an older format / It's read-only until it's migrated. | 這個 Workspace 使用舊版格式／完成遷移前為唯讀。 |
-| Can't reach the UIUX server. | 無法連線到 UIUX 伺服器。 |
+| Can't reach the specdesk server. | 無法連線到 specdesk 伺服器。 |
 | This changed since you opened it. / Your edits are kept. | 開啟後內容已有變更。／你的編輯內容已保留。 |
 | Reload theirs / Compare | 載入對方版本／比較 |
 | Couldn't save | 無法儲存 |

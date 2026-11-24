@@ -1,8 +1,8 @@
-# UIUX
+# specdesk
 
-`@deviltea/uiux` is the single-package home for the UIUX local-first UI/UX specification, preview, and review workbench.
+The `specdesk` package is the single-package home for the specdesk local-first UI/UX specification, preview, and review workbench.
 
-The package provides a Nuxt SPA and a unified Nitro server. `uiux init` creates a minimal current-schema file-native Workspace, by default in `.uiux/` at the top of your Git repository, and `uiux dev` selects one Workspace and starts the Workbench/API/MCP process against it.
+The package provides a Nuxt SPA and a unified Nitro server. `specdesk init` creates a minimal current-schema file-native Workspace, by default in `.specdesk/` at the top of your Git repository, and `specdesk dev` selects one Workspace and starts the Workbench/API/MCP process against it.
 
 ## Requirements
 
@@ -19,63 +19,63 @@ pnpm dev
 For product use, initialize a Workspace once and then start the unified server:
 
 ```sh
-uiux init   # creates <git toplevel>/.uiux/, or --workspace <dir>; refuses outside a Git work tree
-uiux dev    # from anywhere in the repository
+specdesk init   # creates <git toplevel>/.specdesk/, or --workspace <dir>; refuses outside a Git work tree
+specdesk dev    # from anywhere in the repository
 ```
 
-`uiux init` writes `workspace.json`, an `access-presets.json` holding the built-in Access presets (Viewer, Reviewer, Editor and Owner) and a `.gitignore` for the runtime files. It refuses a directory that is `$UIUX_HOME` (default `~/.uiux`), lies inside it or contains it, since that directory holds host-local rosters.
+`specdesk init` writes `workspace.json`, an `access-presets.json` holding the built-in Access presets (Viewer, Reviewer, Editor and Owner) and a `.gitignore` for the runtime files. It refuses a directory that is `$SPECDESK_HOME` (default `~/.specdesk`), lies inside it or contains it, since that directory holds host-local rosters.
 
-**Git is required.** `uiux init` and `uiux dev`, and the packaged server however it is started, refuse a Workspace root that is not inside a Git work tree, or when `git` cannot be run to tell: they print `workspace.git_required`, exit with status 2 and write, lock and listen to nothing. A root that does not exist yet is checked in its nearest existing ancestor, and `uiux init` outside a work tree creates no `./.uiux/`. A Workspace copied without its `.git` therefore cannot start until it is in a work tree again. UIUX keeps no version history of its own: Git is the history. Discovery and every other command never need Git.
+**Git is required.** `specdesk init` and `specdesk dev`, and the packaged server however it is started, refuse a Workspace root that is not inside a Git work tree, or when `git` cannot be run to tell: they print `workspace.git_required`, exit with status 2 and write, lock and listen to nothing. A root that does not exist yet is checked in its nearest existing ancestor, and `specdesk init` outside a work tree creates no `./.specdesk/`. A Workspace copied without its `.git` therefore cannot start until it is in a work tree again. specdesk keeps no version history of its own: Git is the history. Discovery and every other command never need Git.
 
-Every command that acts on a Workspace (`dev` and the access commands) takes an optional `--workspace <dir>`: the Workspace root, or a directory whose `.uiux/` holds one. Without it, the command uses the `.uiux/` of the nearest directory, from the current one upward to your home directory, that has a `.uiux/workspace.json`; outside your home directory it looks only in the current directory. When that is a Workspace from before `schemaVersion` 5, whose `.uiux/` held only its metadata, its parent directory is the Workspace. The search refuses a `.uiux/` that is a symbolic link, that another user owns or others can write, or that sits in a directory others can write (such as `/tmp`) and you do not own; pass `--workspace` to select such a Workspace explicitly. Where the platform has no user id (Windows), only these bounds and the symbolic link check apply.
+Every command that acts on a Workspace (`dev` and the access commands) takes an optional `--workspace <dir>`: the Workspace root, or a directory whose `.specdesk/` holds one. Without it, the command uses the `.specdesk/` of the nearest directory, from the current one upward to your home directory, that has a `.specdesk/workspace.json`; outside your home directory it looks only in the current directory. When that is a Workspace from before `schemaVersion` 5, whose `.specdesk/` held only its metadata, its parent directory is the Workspace. The search refuses a `.specdesk/` that is a symbolic link, that another user owns or others can write, or that sits in a directory others can write (such as `/tmp`) and you do not own; pass `--workspace` to select such a Workspace explicitly. Where the platform has no user id (Windows), only these bounds and the symbolic link check apply.
 
 ## The Workbench
 
-Sign in with the link `uiux dev` prints. The sidebar holds **Overview**, which shows how to connect an agent through MCP, and **Workspace**, one quieter entry at its foot, which holds the **Access presets** page; **Members** (Owners, from the member menu at the top right) manages the roster, tokens and sessions. `⌘K` / `Ctrl+K` searches and jumps, `?` lists the keyboard shortcuts, and Workbench preferences switch the UI language (English, 繁體中文) and theme.
+Sign in with the link `specdesk dev` prints. The sidebar holds **Overview**, which shows how to connect an agent through MCP, and **Workspace**, one quieter entry at its foot, which holds the **Access presets** page; **Members** (Owners, from the member menu at the top right) manages the roster, tokens and sessions. `⌘K` / `Ctrl+K` searches and jumps, `?` lists the keyboard shortcuts, and Workbench preferences switch the UI language (English, 繁體中文) and theme.
 
 The View, UX Flow, Review, Product Kit, Locale and Asset surfaces, the Preview, formal Evidence, Handoff export and requirement coverage were removed from version control at the start of phase 0 (D188); later phases rebuild them as the RFC in `docs/rfc/` describes.
 
 ## Server surfaces
 
-Nitro serves `GET /api/health`, the Workspace manifest read `GET /api/resources/workspace/workspace`, the Access presets at `/api/access-presets`, sessions, edit leases and roster administration under `/api/session`, `/api/locks` and `/api/access/*`, the change-event stream `GET /api/events` (server-sent events), and MCP at `/mcp`. Every committed write, from HTTP or MCP, emits a content-free `resource.changed` / `resource.removed` event (`lock.changed` for edit leases, `access.changed` for the roster), so an open Workbench re-reads what changed without a reload; edits made to Workspace files outside UIUX are not detected.
+Nitro serves `GET /api/health`, the Workspace manifest read `GET /api/resources/workspace/workspace`, the Access presets at `/api/access-presets`, sessions, edit leases and roster administration under `/api/session`, `/api/locks` and `/api/access/*`, the change-event stream `GET /api/events` (server-sent events), and MCP at `/mcp`. Every committed write, from HTTP or MCP, emits a content-free `resource.changed` / `resource.removed` event (`lock.changed` for edit leases, `access.changed` for the roster), so an open Workbench re-reads what changed without a reload; edits made to Workspace files outside specdesk are not detected.
 
-MCP is a skeleton for now: the Resource `uiux://workspace` (the manifest) and the edit lease tools `acquire_lock` and `release_lock`.
+MCP is a skeleton for now: the Resource `specdesk://workspace` (the manifest) and the edit lease tools `acquire_lock` and `release_lock`.
 
-When the Workspace is momentarily busy (another UIUX operation holds the persistence lock past its wait budget), `/api/*` answers `503` with `Retry-After` and the retryable code `persistence.busy`; on `/mcp` a tool returns the same code as an error result and a resource read as a JSON-RPC error. Nothing was read or written, so the same request can be retried. The Workbench retries reads once on its own.
+When the Workspace is momentarily busy (another specdesk operation holds the persistence lock past its wait budget), `/api/*` answers `503` with `Retry-After` and the retryable code `persistence.busy`; on `/mcp` a tool returns the same code as an error result and a resource read as a JSON-RPC error. Nothing was read or written, so the same request can be retried. The Workbench retries reads once on its own.
 
 ### Members, roles and tokens
 
-Every `/api/*` and `/mcp` request needs a credential. Each Workspace has its own roster of members on this host, at `$UIUX_HOME/workspaces/<sha256(realpath)>/access.json` (`UIUX_HOME` defaults to `~/.uiux`). The roster never lives in the Workspace or in Git, and it stores only hashes of secrets. A member has a nickname, a kind (`human` or `agent`, fixed at creation) and a set of permission keys, such as `views.write` or `members.manage`. The roster stores each member's keys, and a member's label names the built-in preset (Viewer, Reviewer, Editor or Owner) whose keys match, or Custom. Keys for people only, such as `reviews.resolve` and `members.manage`, are never stored on an Agent, and at least one human member always keeps `members.manage`. `uiux member add` takes `--preset <name>` (Viewer, Reviewer, Editor or Owner), which copies that preset's keys, `--keys <k,…>` or `--all-keys`; `uiux member set` takes `--preset`, `--grant <k,…>` and `--revoke <k,…>`. An Agent given a preset or `--all-keys` gets the keys without the ones for people only. A key this version does not know is refused.
+Every `/api/*` and `/mcp` request needs a credential. Each Workspace has its own roster of members on this host, at `$SPECDESK_HOME/workspaces/<sha256(realpath)>/access.json` (`SPECDESK_HOME` defaults to `~/.specdesk`). The roster never lives in the Workspace or in Git, and it stores only hashes of secrets. A member has a nickname, a kind (`human` or `agent`, fixed at creation) and a set of permission keys, such as `views.write` or `members.manage`. The roster stores each member's keys, and a member's label names the built-in preset (Viewer, Reviewer, Editor or Owner) whose keys match, or Custom. Keys for people only, such as `reviews.resolve` and `members.manage`, are never stored on an Agent, and at least one human member always keeps `members.manage`. `specdesk member add` takes `--preset <name>` (Viewer, Reviewer, Editor or Owner), which copies that preset's keys, `--keys <k,…>` or `--all-keys`; `specdesk member set` takes `--preset`, `--grant <k,…>` and `--revoke <k,…>`. An Agent given a preset or `--all-keys` gets the keys without the ones for people only. A key this version does not know is refused.
 
-Deciding a Decision needs the human-only key `decisions.decide`, which only the Owner preset has. Members store their keys in the roster, so an existing Owner does not gain it from this version, and `--preset owner` in an older Workspace uses that Workspace's old Owner preset: grant it with `uiux member set <nick> --grant decisions.decide --workspace <dir>`.
+Deciding a Decision needs the human-only key `decisions.decide`, which only the Owner preset has. Members store their keys in the roster, so an existing Owner does not gain it from this version, and `--preset owner` in an older Workspace uses that Workspace's old Owner preset: grant it with `specdesk member set <nick> --grant decisions.decide --workspace <dir>`.
 
-The first `uiux dev` of a Workspace with no human holder of `members.manage` creates one with every key, named after your OS user, and prints a single-use sign-in link (valid for 24 hours). Open it in the browser to sign in. The session lasts 14 days idle and 30 days at most, and it survives restarts. Lost the link? Run `uiux invite create --workspace <dir> --member <nick>` for a new one.
+The first `specdesk dev` of a Workspace with no human holder of `members.manage` creates one with every key, named after your OS user, and prints a single-use sign-in link (valid for 24 hours). Open it in the browser to sign in. The session lasts 14 days idle and 30 days at most, and it survives restarts. Lost the link? Run `specdesk invite create --workspace <dir> --member <nick>` for a new one.
 
-Manage the roster with the CLI (each command selects the Workspace like `uiux dev` and works while the server runs), or as the Owner on the Workbench **Members** page (on a loopback URL or an `https` origin, see Network access):
+Manage the roster with the CLI (each command selects the Workspace like `specdesk dev` and works while the server runs), or as the Owner on the Workbench **Members** page (on a loopback URL or an `https` origin, see Network access):
 
 ```sh
-uiux member add <nick> --preset Editor  # or --keys workspace.read,reviews.write, or --all-keys
-uiux member set <nick> --grant members.manage   # --preset, --grant, --revoke, --nickname
-uiux member list [--keys]              # ACCESS: the preset label or Custom; KEYS: the key count
-uiux member remove <nick>
-uiux token create|list|revoke ...      # tokens print once; 90 days by default, --expires never to opt out
-uiux invite create --member <nick>     # a single-use browser sign-in link
-uiux session list|revoke ...
-uiux access copy --from <old-dir> --workspace <new-dir> [--replace]
+specdesk member add <nick> --preset Editor  # or --keys workspace.read,reviews.write, or --all-keys
+specdesk member set <nick> --grant members.manage   # --preset, --grant, --revoke, --nickname
+specdesk member list [--keys]              # ACCESS: the preset label or Custom; KEYS: the key count
+specdesk member remove <nick>
+specdesk token create|list|revoke ...      # tokens print once; 90 days by default, --expires never to opt out
+specdesk invite create --member <nick>     # a single-use browser sign-in link
+specdesk session list|revoke ...
+specdesk access copy --from <old-dir> --workspace <new-dir> [--replace]
 ```
 
-UIUX reads one roster format, `version: 2`, whose members hold keys ([Discussion #231](https://github.com/DevilTea/uiux/discussions/231)). A roster at any other version, or one whose Token or session record carries a field from before Discussion #174 (`lan`, `listener`), is refused with `access.store_invalid` and is never rewritten.
+specdesk reads one roster format, `version: 2`, whose members hold keys ([Discussion #231](https://github.com/DevilTea/uiux/discussions/231)). A roster at any other version, or one whose Token or session record carries a field from before Discussion #174 (`lan`, `listener`), is refused with `access.store_invalid` and is never rewritten.
 
-A moved or renamed Workspace, and every git worktree, starts with an empty roster. `uiux access copy` carries members and tokens over once, so existing agent tokens keep working. The target must have no roster, and `--replace` discards the target's roster.
+A moved or renamed Workspace, and every git worktree, starts with an empty roster. `specdesk access copy` carries members and tokens over once, so existing agent tokens keep working. The target must have no roster, and `--replace` discards the target's roster.
 
 Each operation needs permission keys; a refusal is `403 auth.scope_denied` whose `requiredKeys` names the keys the request lacks.
 
 #### Recovering a roster
 
-When UIUX refuses a roster (`access.store_invalid`), the message names the file, `$UIUX_HOME/workspaces/<sha256 of the Workspace root's real path>/access.json`, and what is wrong with it. Stop every `uiux dev` for that Workspace before you touch the file, and keep it mode 0600.
+When specdesk refuses a roster (`access.store_invalid`), the message names the file, `$SPECDESK_HOME/workspaces/<sha256 of the Workspace root's real path>/access.json`, and what is wrong with it. Stop every `specdesk dev` for that Workspace before you touch the file, and keep it mode 0600.
 
-- **A hand-edited roster.** Fix what the message names. Each member's `keys` must be an array of distinct permission key names. An Agent must not hold `reviews.resolve`, `locks.force-release`, `presets.manage` or `members.manage`, so remove them or the member. When no human member holds `members.manage` after your fix, the next `uiux dev` creates one and prints its sign-in link.
-- **A roster at another version** (a `version` other than 2): one above 2 was written by a newer UIUX, so use that UIUX. An older roster is not upgraded: move its directory aside and start again; the next `uiux dev` creates a roster and prints a manager's sign-in link.
+- **A hand-edited roster.** Fix what the message names. Each member's `keys` must be an array of distinct permission key names. An Agent must not hold `reviews.resolve`, `locks.force-release`, `presets.manage` or `members.manage`, so remove them or the member. When no human member holds `members.manage` after your fix, the next `specdesk dev` creates one and prints its sign-in link.
+- **A roster at another version** (a `version` other than 2): one above 2 was written by a newer specdesk, so use that specdesk. An older roster is not upgraded: move its directory aside and start again; the next `specdesk dev` creates a roster and prints a manager's sign-in link.
 - **A Token with `lan` or a session with `listener`.** These fields come from before Discussion #174. Delete the named field from the record, or revoke the session by removing its record.
 
 ### Connect an agent
@@ -83,58 +83,58 @@ When UIUX refuses a roster (`access.store_invalid`), the message names the file,
 `/mcp` always requires `Authorization: Bearer <token>`, loopback included. Give every concurrently running agent its own member:
 
 ```sh
-uiux member add claude --workspace ./.uiux --kind agent --preset Editor
-uiux token create --workspace ./.uiux --member claude
-export UIUX_MCP_TOKEN=uiux_t_...   # in your shell profile or a gitignored .envrc, never in Git
+specdesk member add claude --workspace ./.specdesk --kind agent --preset Editor
+specdesk token create --workspace ./.specdesk --member claude
+export SPECDESK_MCP_TOKEN=specdesk_t_...   # in your shell profile or a gitignored .envrc, never in Git
 ```
 
-Then point the MCP client at the server. For Claude Code, this project-scope `.mcp.json` carries no secret and is safe to commit, because Claude Code expands `${UIUX_MCP_TOKEN}` from the environment:
+Then point the MCP client at the server. For Claude Code, this project-scope `.mcp.json` carries no secret and is safe to commit, because Claude Code expands `${SPECDESK_MCP_TOKEN}` from the environment:
 
 ```json
 {
   "mcpServers": {
-    "uiux": {
+    "specdesk": {
       "type": "http",
       "url": "http://127.0.0.1:3000/mcp",
       "headers": {
-        "Authorization": "Bearer ${UIUX_MCP_TOKEN}"
+        "Authorization": "Bearer ${SPECDESK_MCP_TOKEN}"
       }
     }
   }
 }
 ```
 
-The CLI equivalent is `claude mcp add --transport http uiux http://127.0.0.1:3000/mcp --header "Authorization: Bearer $UIUX_MCP_TOKEN"`. With `--scope project`, single-quote the header so `${UIUX_MCP_TOKEN}` stays literal. MCP clients read their config at startup, so restart the agent session after changing it.
+The CLI equivalent is `claude mcp add --transport http specdesk http://127.0.0.1:3000/mcp --header "Authorization: Bearer $SPECDESK_MCP_TOKEN"`. With `--scope project`, single-quote the header so `${SPECDESK_MCP_TOKEN}` stays literal. MCP clients read their config at startup, so restart the agent session after changing it.
 
-Without a valid token `/mcp` answers `401` with `WWW-Authenticate: Bearer realm="uiux"` and a body that names the fix, and the Owner sees "MCP clients without a token" on the Members page. UIUX advertises no OAuth metadata (`/.well-known/*` is a JSON `404`). The per-request MCP instructions tell the agent its nickname and role.
+Without a valid token `/mcp` answers `401` with `WWW-Authenticate: Bearer realm="specdesk"` and a body that names the fix, and the Owner sees "MCP clients without a token" on the Members page. specdesk advertises no OAuth metadata (`/.well-known/*` is a JSON `404`). The per-request MCP instructions tell the agent its nickname and role.
 
 An agent takes 5-minute edit leases with `acquire_lock` and gives them back with `release_lock`; other agents get `resource.locked` with the holder's nickname and the expiry. Leases complement `expectedRevision`; they never replace it. An Owner can release a lock over HTTP (`DELETE /api/locks/:kind/:key`).
 
-Consider denying `uiux member`, `token`, `invite`, `session` and `access` in your agent's permission settings: shell access as the host user is Owner-equivalent.
+Consider denying `specdesk member`, `token`, `invite`, `session` and `access` in your agent's permission settings: shell access as the host user is Owner-equivalent.
 
 ### Workspace format
 
-A Workspace records its format in `workspace.json` `schemaVersion`. This UIUX reads only `schemaVersion` 7, which `uiux init` writes. There is no migration: no command, MCP tool or HTTP route upgrades a Workspace. `uiux dev`, the packaged server and every roster command refuse a Workspace at any other `schemaVersion` before touching it (exit status 2, `workspace.schema_unsupported`, naming the version found), and a Workspace whose manifest changes to another version under a running server cannot be changed. To start over, run `uiux init` in a new directory ([Discussion #231](https://github.com/DevilTea/uiux/discussions/231)).
+A Workspace records its format in `workspace.json` `schemaVersion`. This specdesk reads only `schemaVersion` 7, which `specdesk init` writes. There is no migration: no command, MCP tool or HTTP route upgrades a Workspace. `specdesk dev`, the packaged server and every roster command refuse a Workspace at any other `schemaVersion` before touching it (exit status 2, `workspace.schema_unsupported`, naming the version found), and a Workspace whose manifest changes to another version under a running server cannot be changed. To start over, run `specdesk init` in a new directory ([Discussion #231](https://github.com/DevilTea/uiux/discussions/231)).
 
 ### Network access
 
-By default `uiux dev` listens on loopback only: `127.0.0.1`, with the port taken from the standard Nitro `PORT` / `NITRO_PORT` variables (default `3000`). It accepts only the loopback host names, and it prints its loopback URL at startup. `--host` picks the bind address. It takes a loopback address (`127.0.0.1`, `::1` or `localhost`), or a wildcard address (`0.0.0.0` or `::`) that listens on every interface. A loopback `HOST` or `NITRO_HOST` still works when `--host` is absent; any other value makes `uiux dev` refuse to start.
+By default `specdesk dev` listens on loopback only: `127.0.0.1`, with the port taken from the standard Nitro `PORT` / `NITRO_PORT` variables (default `3000`). It accepts only the loopback host names, and it prints its loopback URL at startup. `--host` picks the bind address. It takes a loopback address (`127.0.0.1`, `::1` or `localhost`), or a wildcard address (`0.0.0.0` or `::`) that listens on every interface. A loopback `HOST` or `NITRO_HOST` still works when `--host` is absent; any other value makes `specdesk dev` refuse to start.
 
 Other machines reach the server only through origins you configure with `--origin`, which may repeat:
 
 ```sh
 # Behind a reverse proxy on the same host: keep the loopback bind and list the public origin.
-uiux dev --workspace ./.uiux --origin https://uiux.corp.example
+specdesk dev --workspace ./.specdesk --origin https://specdesk.corp.example
 
 # Directly on a LAN: listen on every interface and list the origin people type.
-uiux dev --workspace ./.uiux --host 0.0.0.0 --origin http://10.0.0.5:3000
+specdesk dev --workspace ./.specdesk --host 0.0.0.0 --origin http://10.0.0.5:3000
 ```
 
-An origin is `http://` or `https://`, a host and an optional `:<port>`, with no path: UIUX is served on a dedicated hostname, never under a path prefix. `uiux dev` refuses to start in these cases:
+An origin is `http://` or `https://`, a host and an optional `:<port>`, with no path: specdesk is served on a dedicated hostname, never under a path prefix. `specdesk dev` refuses to start in these cases:
 - a wildcard bind without any `--origin`;
 - an invalid origin;
 - two origins that share a host and port;
-- two origins on one host that both use their scheme's default port, such as `http://uiux.corp` and `https://uiux.corp`;
+- two origins on one host that both use their scheme's default port, such as `http://specdesk.corp` and `https://specdesk.corp`;
 - an origin that is one of the loopback addresses it already serves.
 
 At startup the server prints its loopback URL and each configured origin. On the first run it also prints the Owner's sign-in link on each of them. The links share one single-use invite, so use only one.
@@ -144,19 +144,19 @@ Every request, including `/mcp`, `/api/*` and Workbench assets, must name the se
 On a configured origin, members sign in and work as they do on loopback, with the same credentials and roles, with these differences:
 - **Sessions.** A browser session belongs to the origin it signed in on, so each origin needs its own sign-in.
 - **Cookies and links.** The session cookie carries `Secure` on an `https` origin. Sign-in links the Workbench creates name the origin it is open on.
-- **One host, two schemes.** The cookie name is the same on every origin (`uiux_session_<hint>`), and a browser keeps one cookie per name and host whatever the scheme or port. After someone signs in on `https://uiux.corp.example`, the browser holds a `Secure` cookie for that host and ignores the cookie that a sign-in on `http://uiux.corp.example:8080` sets, so that origin keeps returning to the sign-in page. Give an `http` origin its own host name, or use only the `https` origin for people who use both.
-- **Roster administration.** Managing members, Tokens, invites and sessions works only on a loopback URL or an `https` origin. Elsewhere it is refused with `403 access.admin_origin_rejected`. The `uiux member|token|invite|session` commands on the host always work.
+- **One host, two schemes.** The cookie name is the same on every origin (`specdesk_session_<hint>`), and a browser keeps one cookie per name and host whatever the scheme or port. After someone signs in on `https://specdesk.corp.example`, the browser holds a `Secure` cookie for that host and ignores the cookie that a sign-in on `http://specdesk.corp.example:8080` sets, so that origin keeps returning to the sign-in page. Give an `http` origin its own host name, or use only the `https` origin for people who use both.
+- **Roster administration.** Managing members, Tokens, invites and sessions works only on a loopback URL or an `https` origin. Elsewhere it is refused with `403 access.admin_origin_rejected`. The `specdesk member|token|invite|session` commands on the host always work.
 
-`uiux invite create` without `--origin` names the loopback origin on the running server's port. Pass `--origin https://uiux.corp.example` for a link that people on the network can open.
+`specdesk invite create` without `--origin` names the loopback origin on the running server's port. Pass `--origin https://specdesk.corp.example` for a link that people on the network can open.
 
-**Plain HTTP on a network.** UIUX itself serves plain HTTP only. It refuses `NITRO_SSL_CERT` / `NITRO_SSL_KEY`, and it never reads `X-Forwarded-Proto` or other forwarding headers. An `https` origin is served by a front end that terminates TLS. On an `http` origin other than loopback, sign-in links, session cookies and Tokens cross the network in clear text, and anyone on that network can capture and reuse them. UIUX warns about each such origin at startup and on its sign-in page. Prefer an `https` origin behind a TLS-terminating reverse proxy; use a plain `http` LAN origin only on a network you trust.
+**Plain HTTP on a network.** specdesk itself serves plain HTTP only. It refuses `NITRO_SSL_CERT` / `NITRO_SSL_KEY`, and it never reads `X-Forwarded-Proto` or other forwarding headers. An `https` origin is served by a front end that terminates TLS. On an `http` origin other than loopback, sign-in links, session cookies and Tokens cross the network in clear text, and anyone on that network can capture and reuse them. specdesk warns about each such origin at startup and on its sign-in page. Prefer an `https` origin behind a TLS-terminating reverse proxy; use a plain `http` LAN origin only on a network you trust.
 
 **Reverse proxy.** The proxy must forward the client's `Host` unchanged, with its port, and must not buffer the response streams (`/mcp` answers and `/api/events` are server-sent events). For nginx:
 
 ```nginx
 server {
     listen 443 ssl;
-    server_name uiux.corp.example;
+    server_name specdesk.corp.example;
     # ssl_certificate / ssl_certificate_key ...
 
     location / {
@@ -171,7 +171,7 @@ server {
 }
 ```
 
-With a proxy on the same host, keep the default loopback bind: the proxy is then the only way in. A wildcard bind (`--host 0.0.0.0` or `::`) also serves the plain port to the network, so with only `https` origins `uiux dev` prints a warning at startup; keep the loopback bind, or block the raw port with a firewall.
+With a proxy on the same host, keep the default loopback bind: the proxy is then the only way in. A wildcard bind (`--host 0.0.0.0` or `::`) also serves the plain port to the network, so with only `https` origins `specdesk dev` prints a warning at startup; keep the loopback bind, or block the raw port with a firewall.
 
 A proxy that rewrites `Host` to the loopback address makes its requests look local. State-changing requests then fail the `Origin` check, but reads and roster administration would be treated as local, so always forward `Host`. Failed sign-in attempts are rate-limited per connecting address. Every client behind one proxy therefore shares a single limit of 10 failures a minute.
 
@@ -181,12 +181,12 @@ A proxy that rewrites `Host` to the loopback address makes its requests look loc
 pnpm check
 ```
 
-This runs ESLint, Nuxt typechecking, the production build with Vitest, and the two smoke scripts: `smoke:package` packs the npm artifact from source, installs that tarball into an isolated temporary project, initializes a Workspace through the installed `uiux init`, starts it through `uiux dev --workspace <dir>` and exercises the live HTTP/MCP path; `smoke:server` runs the packaged server against a temporary Workspace and checks authentication, the request gates and network access.
+This runs ESLint, Nuxt typechecking, the production build with Vitest, and the two smoke scripts: `smoke:package` packs the npm artifact from source, installs that tarball into an isolated temporary project, initializes a Workspace through the installed `specdesk init`, starts it through `specdesk dev --workspace <dir>` and exercises the live HTTP/MCP path; `smoke:server` runs the packaged server against a temporary Workspace and checks authentication, the request gates and network access.
 
 Vitest also drives the Workbench in Playwright Chromium for the browser suites (`tests/*-browser.test.ts`).
 
 ## Domain contracts
 
-The design authority is the RFC in `docs/rfc/` (decisions in `docs/rfc/decisions.md`), and the work items are in `docs/plan/`; see `AGENTS.md`. The `.spec/` and `.uiux/` this code was copied with are reference material only, kept out of version control in `.reference/` (D188).
+The design authority is the RFC in `docs/rfc/` (decisions in `docs/rfc/decisions.md`), and the work items are in `docs/plan/`; see `AGENTS.md`. The `.spec/` and `.uiux/` this code was copied with (from uiux `1e82b6db`) are reference material only, kept out of version control in `.reference/` (D188).
 
 In code, canonical Workspace resources and their validators live under `src/domain/`, and application revision envelopes are separate from persisted resources.
