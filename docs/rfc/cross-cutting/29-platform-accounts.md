@@ -76,7 +76,7 @@
 
 | 類別 | 例子 |
 | --- | --- |
-| 啟動和基礎設施 | `SPECDESK_HOME`、`SPECDESK_DATABASE_URL`、對外網址和允許的 origin、listen 位址、是否信任 reverse proxy、log 等級 |
+| 啟動和基礎設施 | `SPECDESK_HOME`、`SPECDESK_DATABASE_URL`、對外網址和允許的 origin、listen 位址、是否信任 reverse proxy、log 等級、是否允許本機路徑當遠端（預設關閉，[23](23-git-team-server.md) §2〔推得：D26〕） |
 | 機密 | `SPECDESK_SECRET_KEY`（簽 session、加密資料庫裡的 Git 認證）；之後 OIDC 的 client secret |
 | 登入方式 | `SPECDESK_AUTH_PROVIDERS=local`，之後加上 OIDC、LDAP 的設定 |
 | 政策（很少變動） | 誰能建立專案、token 最長效期、個人 token 能不能帶不能授予 Agent token 的權限（D85；和 Workspace 設定任何一邊禁止就生效，預設允許）、密碼最短長度、登入頻率限制 |
