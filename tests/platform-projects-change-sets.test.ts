@@ -1128,6 +1128,22 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBeUndefined()
 	})
 
+	it('records change set events only while the project lives, locking the project row first (P0-16 lock order and orphan rule)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'deleting' }, h.admin)
+		await database.db.updateTable('projects').set({ deleting_at: Date.now() }).where('id', '=', h.projectId).execute()
+		try {
+			const before = (await database.db.selectFrom('audit_log').select('id').where('project_id', '=', h.projectId).execute()).length
+			expect(await refusal(store.setTitle(h.projectId, opened.id, 'late', { kind: 'system' }))).toMatchObject({ code: 'project.not_found' })
+			expect(await refusal(store.note(h.projectId, opened.id, 'change_set.backup_diverged', { remoteRef: 'x' }))).toMatchObject({ code: 'project.not_found' })
+			expect((await database.db.selectFrom('audit_log').select('id').where('project_id', '=', h.projectId).execute()).length).toBe(before)
+			expect((await store.get(h.projectId, opened.id))?.title).toBe('deleting')
+		}
+		finally {
+			await database.db.updateTable('projects').set({ deleting_at: null }).where('id', '=', h.projectId).execute()
+		}
+	})
+
 	it('refuses HEAD and other non-branch names as targets (review L7)', async () => {
 		const h = await harness()
 		expect(await refusal(h.service.open(h.projectId, { title: 'x', targetBranch: 'HEAD' }, h.admin))).toMatchObject({ code: 'change_set.invalid_target' })

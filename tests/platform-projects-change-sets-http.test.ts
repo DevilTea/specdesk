@@ -21,7 +21,8 @@ import backupsGetRoute from '../server/api/projects/[slug]/change-sets/backups.g
 import restoreRoute from '../server/api/projects/[slug]/change-sets/backups/[changeSetId]/restore.post'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
-import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { listAudit } from '../src/platform/accounts/audit'
+import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
@@ -162,6 +163,12 @@ describe('change sets over HTTP', () => {
 		const detail = await call('GET', `${base}/${id}`, bearer)
 		expect(detail.body.changeSet.authors).toEqual([{ accountId: adminId, displayName: expect.any(String), via: `agent-token:${tokenId}`, categories: ['config'] }])
 		expect((await call('POST', `${base}/${id}/ready`, bearer)).body.changeSet.draft).toBe(false)
+		// 操作紀錄（P0-16）記下是擁有者透過哪一個 Agent token、當時叫什麼（D129、22 §4）。
+		const events = await listAudit((await getPlatformDatabase()).db, { scope: 'project', projectId: g0.projectId })
+		expect(events.find(event => event.action === 'change_set.opened' && event.target?.id === id)?.actor).toMatchObject({ accountId: adminId, token: { id: tokenId, type: 'agent' } })
+		const row = await (await getPlatformDatabase()).db.selectFrom('audit_log').select(['actor_token_name']).where('action', '=', 'change_set.opened').where('target_id', '=', id).executeTakeFirstOrThrow()
+		expect(row.actor_token_name).toBe('Agent')
+		expect(events.find(event => event.action === 'change_set.written' && event.target?.id === id)?.details).toMatchObject({ categories: ['config'], sequence: 1 })
 		// Agent token 永遠拿不到 merge 權限，但建立者本人（透過他的 token）可以放棄自己的變更集。
 		expect((await call('POST', `${base}/${id}/abandon`, bearer)).body.changeSet.state).toBe('abandoned')
 		// 別的專案的 token 一律 401（不能拿來探測）。

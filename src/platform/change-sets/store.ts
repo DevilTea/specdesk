@@ -1,7 +1,9 @@
 import type { Kysely, Transaction } from 'kysely'
 
-import { recordAudit, type AuditActor, type AuditAction, type AuditEventInput } from '../accounts/audit'
+import { recordProjectOperation, type AuditActor, type AuditAction, type AuditEventInput } from '../accounts/audit'
 import type { ChangeSetAuthorsTable, ChangeSetConflictsTable, ChangeSetsTable, PlatformSchema } from '../database/schema'
+import { lockLiveProject } from '../projects/operation-log'
+import { ProjectError } from '../projects/service'
 import type { TrailerIdentity, Via } from './trailers'
 
 /**
@@ -187,12 +189,22 @@ export class ChangeSetStore {
 		return this.#db.transaction().execute(run)
 	}
 
+	/** 專案的操作紀錄（P0-16），和造成它的資料變更在同一個交易裡。呼叫端已經鎖住專案那一列（{@link #lockProject}）。 */
 	async #audit(trx: Executor, record: Readonly<{ projectId: string; id: string }>, actor: AuditActor, action: AuditAction, details: AuditEventInput['details'], now: number): Promise<void> {
-		await recordAudit(trx, { actor, action, scope: 'project', projectId: record.projectId, target: { kind: 'change_set', id: record.id }, ...(details ? { details } : {}) }, now)
+		await recordProjectOperation(trx, { actor, action, projectId: record.projectId, target: { kind: 'change_set', id: record.id }, ...(details ? { details } : {}) }, now)
+	}
+
+	/**
+	 * 先鎖住專案那一列，再鎖變更集（P0-16 的上鎖順序：帳號 → 專案 → token；變更集的列排在專案之後）。專案已經刪除或正在
+	 * 刪除時丟出 `project.not_found`：刪除專案的交易不會留下對不到專案的紀錄。
+	 */
+	async #lockProject(trx: Executor, projectId: string): Promise<void> {
+		if (!await lockLiveProject(trx, projectId)) throw new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
 	}
 
 	/** 鎖住那一列再讀（不改值的 UPDATE，兩種資料庫都會鎖住）。 */
 	async #locked(trx: Executor, projectId: string, id: string): Promise<ChangeSetRecord> {
+		await this.#lockProject(trx, projectId)
 		await trx.updateTable('change_sets').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', id).where('project_id', '=', projectId).execute()
 		const row = await trx.selectFrom('change_sets').selectAll().where('id', '=', id).where('project_id', '=', projectId).executeTakeFirst()
 		if (!row) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
@@ -227,6 +239,7 @@ export class ChangeSetStore {
 	async create(input: NewChangeSet, actor: AuditActor): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
+			await this.#lockProject(trx, input.projectId)
 			await trx.insertInto('change_sets').values({
 				id: input.id,
 				project_id: input.projectId,
@@ -485,7 +498,10 @@ export class ChangeSetStore {
 
 	/** 只記一筆操作紀錄、不改變更集（例如遠端的備份和這裡的不一致，沒有覆蓋）。 */
 	async note(projectId: string, id: string, action: Extract<AuditAction, 'change_set.backup_diverged'>, details: AuditEventInput['details']): Promise<void> {
-		await this.#audit(this.#db, { projectId, id }, { kind: 'system' }, action, details, this.#now())
+		await this.#transaction(async (trx) => {
+			await this.#lockProject(trx, projectId)
+			await this.#audit(trx, { projectId, id }, { kind: 'system' }, action, details, this.#now())
+		})
 	}
 
 	/** 推上去的備份（D87）；`digest` 是 null 時是遠端的備份已經刪掉。 */
