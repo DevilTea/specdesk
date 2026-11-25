@@ -431,8 +431,11 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			const archivedRow = await database.db.selectFrom('projects').select('archived_at').where('id', '=', p.id).executeTakeFirstOrThrow()
 			expect(archivedRow.archived_at).not.toBeNull()
 			if ('token' in (outcome as object)) {
-				const row = await database.db.selectFrom('project_tokens').select('created_at').where('id', '=', (outcome as { token: { id: string } }).token.id).executeTakeFirstOrThrow()
-				expect(Number(row.created_at)).toBeLessThanOrEqual(Number(archivedRow.archived_at))
+				// 建立一定在封存之前 commit：兩筆紀錄的 ID（UUIDv7，依配發順序遞增）照寫入的先後排列。
+				const events = await listAudit(database.db, { scope: 'project', projectId: p.id, limit: 1000 })
+				const created = events.find(event => event.action === 'project.token_created')!
+				const archived = events.find(event => event.action === 'project.state_changed' && JSON.stringify(event.details).includes('archived'))!
+				expect(created.id < archived.id).toBe(true)
 			}
 			else {
 				expect(outcome).toMatchObject({ code: 'project.archived' })

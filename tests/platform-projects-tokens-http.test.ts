@@ -201,7 +201,15 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			const createdDateOnly = await createToken(ux, { type: 'agent', expiresAt: dateOnly })
 			expect(createdDateOnly.token).toMatchObject({ status: 'active' })
 			expect((createdDateOnly.token as unknown as { expiresAt: string }).expiresAt).toBe(`${dateOnly}T00:00:00.000Z`)
-			for (const expiresAt of ['tomorrow', `${dateOnly} 10:00`, '2026-13-01', '2026-02-30T00:00:00Z', iso(day(-1)), iso(day(400)), '', '1764000000000']) {
+			// 未來一年內某個只有 30 天的月份的 31 日：不存在的日期（`Date.parse` 會把它當成下個月 1 日）。
+			const impossible = (() => {
+				const now = new Date()
+				for (let offset = 1; ; offset++) {
+					const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1))
+					if (new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate() === 30) return `${first.toISOString().slice(0, 7)}-31`
+				}
+			})()
+			for (const expiresAt of ['tomorrow', `${dateOnly} 10:00`, '2026-13-01', impossible, `${impossible}T00:00:00Z`, `${dateOnly}T24:00:00Z`, `${dateOnly}T10:00:00+25:00`, iso(day(-1)), iso(day(400)), '', '1764000000000']) {
 				const refused = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(ux), { name: 'x', type: 'agent', expiresAt })
 				expect(refused.status, expiresAt).toBe(400)
 				expect(['token.invalid_expiry', 'token.expiry_too_long']).toContain(((await refused.json()) as { code: string }).code)
