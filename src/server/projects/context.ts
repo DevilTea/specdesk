@@ -42,7 +42,8 @@ export type ProjectContext = Readonly<{
 	access(): Promise<AccessService>
 	/**
 	 * 同一個專案的另一個 worktree（例如 P0-11 變更集的 worktree）的儲存引擎實例：同樣的 `dataDirectory`、
-	 * Workspace 路徑和 schema policy。呼叫端負責在第一次 Git 操作之前呼叫它的 `recover()`（PR #7 的說明）。
+	 * Workspace 路徑和 schema policy。呼叫端負責在第一次 Git 操作之前呼叫它的 `recover()`（PR #7 的說明），
+	 * 也負責在擴充的 teardown 裡呼叫它的 `close()`，`unload` 才能等到這些 worktree 的讀寫也結束。
 	 */
 	openWorktreeEngine(worktreeRoot: string): FileNativePersistence
 }>
@@ -145,6 +146,8 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	async function close(): Promise<void> {
 		if (closed) return
 		closed = true
+		// 屏障：先拒絕新的讀寫、等進行中的讀寫結束，之後舊的 context 一律回 `persistence.closed`。
+		await persistence.close()
 		for (const teardown of teardowns.splice(0).reverse()) await teardown()
 		eventStreams.close()
 		stopCommitEvents()

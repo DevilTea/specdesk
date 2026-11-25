@@ -17,6 +17,8 @@ export type PersistenceErrorCode =
 	| 'persistence.recovery_failed'
 	/** 儲存引擎的狀態目錄位置或內容不安全（在 worktree 或 `.git` 裡、屬於別的 worktree、是符號連結）。 */
 	| 'persistence.state_directory_rejected'
+	/** 這個儲存引擎實例已經關閉（專案封存或刪除時卸載，P0-06）。 */
+	| 'persistence.closed'
 	| 'workspace.manifest_missing'
 	| 'workspace.schema_unsupported'
 

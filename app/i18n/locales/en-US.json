@@ -415,6 +415,7 @@
     },
     "persistence": {
       "busy": "The Workspace was busy. Nothing changed; try again.",
+      "closed": "This project is no longer open on the server. Reload the page.",
       "identity_mismatch": "A file’s name does not match the identity inside it.",
       "invalid_identity": "That resource ID is not valid.",
       "invalid_json": "A Workspace file is not valid JSON.",

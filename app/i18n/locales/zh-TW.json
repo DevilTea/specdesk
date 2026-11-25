@@ -415,6 +415,7 @@
     },
     "persistence": {
       "busy": "Workspace 正忙碌中，沒有任何變更，請再試一次。",
+      "closed": "伺服器已經不再開啟這個專案，請重新載入頁面。",
       "identity_mismatch": "檔案名稱與其中的識別碼不一致。",
       "invalid_identity": "這個資源 ID 不正確。",
       "invalid_json": "有 Workspace 檔案不是有效的 JSON。",

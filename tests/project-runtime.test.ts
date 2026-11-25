@@ -226,6 +226,42 @@ describe('the registry', () => {
 	})
 })
 
+describe('unload as a barrier (P0-06 deletes projects/<id>/ after it)', () => {
+	it('waits for in-flight reads and writes, refuses new ones at once, and leaves the old context unusable', async () => {
+		const base = await makeBase()
+		const alpha = await makeRepo(base, 'alpha')
+		const registry = registryFor({ dataDirectory: join(base, 'home'), serverInstanceId: 's', lookup: lookupOf([record('alpha', alpha)]) })
+		const context = await registry.open('alpha')
+		const release = deferred()
+		const entered = deferred()
+		let writeFinished = false
+		const writing = context.persistence.withLock(async () => {
+			entered.resolve()
+			await release.promise
+			writeFinished = true
+		})
+		await entered.promise
+
+		let unloaded = false
+		const unloading = registry.unload('alpha').then(() => { unloaded = true })
+		await new Promise(resolve => setTimeout(resolve, 100))
+		// 進行中的寫入還沒結束，unload 不能 resolve；新的讀寫已經被拒絕。
+		expect(unloaded).toBe(false)
+		await expect(context.persistence.withReadLock(async () => 'read')).rejects.toMatchObject({ code: 'persistence.closed' })
+		release.resolve()
+		await writing
+		await unloading
+		expect(writeFinished).toBe(true)
+		// 舊的 context 之後一律拒絕。
+		await expect(context.persistence.withLock(async () => 'write')).rejects.toMatchObject({ code: 'persistence.closed' })
+		await expect(context.persistence.recover()).rejects.toMatchObject({ code: 'persistence.closed' })
+		await expect(context.app.readAccessPresets()).rejects.toMatchObject({ code: 'persistence.closed' })
+		// 重新開啟得到新的、可以使用的 context。
+		const reopened = await registry.open('alpha')
+		expect(await reopened.persistence.withLock(async () => 'ok')).toBe('ok')
+	})
+})
+
 describe('the transitional project (until P0-06 and P0-09)', () => {
 	it('exposes the selected Workspace as one project with a stable ID, its Git top level as the main worktree and its data in projects/<id>/', async () => {
 		const base = await makeBase()

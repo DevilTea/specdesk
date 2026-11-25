@@ -10,7 +10,9 @@ import type { ProjectLookup } from './lookup'
  *   交易日誌。
  * - 同時要求同一個專案時共用同一次開啟；開啟失敗時不留下紀錄，下次再要求會重新開啟。
  * - 專案封存或刪除時（29 §7，P0-06）呼叫 {@link ProjectRuntimeRegistry.unload}：關掉 context，之後再要求會重新
- *   查詢和開啟。刪除資料目錄裡的專案子目錄由 P0-06 在 `unload` 之後進行。
+ *   查詢和開啟。`unload` 是屏障：它先讓舊的 context 拒絕新的讀寫（`persistence.closed`），等主要 worktree 進行中
+ *   的讀寫結束、擴充的 teardown 跑完才 resolve，所以 P0-06 在它 resolve 之後才能刪除資料目錄裡的專案子目錄。
+ *   還拿著舊 context 的呼叫端（例如進行到一半的請求）之後的讀寫會被拒絕。
  */
 export interface ProjectRuntimeRegistry {
 	/** 取得專案的 context，必要時開啟。找不到專案時以 `project.not_found` reject。 */
@@ -19,7 +21,10 @@ export interface ProjectRuntimeRegistry {
 	peek(projectId: string): ProjectContext | undefined
 	/** 目前開好的 context。 */
 	loaded(): readonly ProjectContext[]
-	/** 關掉一個專案的 context（正在開啟時等它開完再關）。沒有開啟時什麼都不做。 */
+	/**
+	 * 關掉一個專案的 context（正在開啟時等它開完再關），等進行中的讀寫結束才 resolve；之後舊的 context 拒絕任何
+	 * 讀寫。沒有開啟時什麼都不做。
+	 */
 	unload(projectId: string): Promise<void>
 	/** 關掉全部，之後 `open` 一律 reject。 */
 	close(): Promise<void>
