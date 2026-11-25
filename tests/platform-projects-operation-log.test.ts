@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto'
 
+import type { KyselyPlugin, PluginTransformQueryArgs, PluginTransformResultArgs } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { AuditQueryError, queryAudit, recordAudit, sanitizeAuditDetails, type AuditEvent, type AuditScope } from '../src/platform/accounts/audit'
+import { auditErrorSummary, AuditQueryError, queryAudit, recordAudit, sanitizeAuditDetails, type AuditEvent, type AuditScope } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
@@ -10,7 +11,7 @@ import { migrateToLatest } from '../src/platform/database/migrator'
 import { parseRemoteUrl } from '../src/platform/git/remote-url'
 import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
 import { DAY_MS, deleteProjectTokens, TokenService, type TokenPolicy } from '../src/platform/projects/tokens'
-import { ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { ProjectRepositoryStore, RepositoryError } from '../src/platform/repositories/store'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 
@@ -59,6 +60,9 @@ describe.each(TEST_DATABASE_KINDS)('the operation log and the platform audit log
 	}
 
 	const actionsOf = (events: readonly AuditEvent[]) => new Set(events.map(event => event.action))
+
+	/** 平台把 token 最長效期調成 1 天，撤銷這個專案超過的 token（D199）。 */
+	const lowerMaxLifetime = (projectId: string) => new TokenService({ db: database.db, projects, policy: () => ({ ...policy, tokenMaxLifetimeDays: 1 }), workspacePersonalTokenPolicy: async () => 'allow' }).revokeOverLifetime(projectId)
 
 	it('records every non-commit event of the features that exist, each at its level, and drops the project log with the project (22 §4, 29 §2, §3, §7, §8)', async () => {
 		const admin = await account({ admin: true })
@@ -178,6 +182,37 @@ describe.each(TEST_DATABASE_KINDS)('the operation log and the platform audit log
 		expect((await all('project', project.id)).length).toBe(before)
 	})
 
+	it('records nothing for a project being deleted when its member is deactivated, and keeps no record whose project is gone (29 §7)', async () => {
+		const admin = await account({ admin: true })
+		const member = await account()
+		const { project } = await projects.createProject({ name: 'Leaving', slug: `leaving-${unique()}`, assignments: [{ accountId: member.id, templates: ['project-admin'] }] }, admin.actor)
+		await tokens.create(project.slug, { name: 'Agent', type: 'agent', expiresAt: Date.now() + 30 * DAY_MS }, member.actor)
+		await projects.archive(project.slug, admin.actor)
+		await projects.beginDelete(project.slug, { confirmName: 'Leaving' }, admin.actor)
+		const before = (await all('project', project.id)).length
+		await accounts.deactivate(member.id, admin.actor)
+		await lowerMaxLifetime(project.id)
+		expect((await all('project', project.id)).length).toBe(before)
+		await projects.finishDelete(project.id, admin.actor, {}, [deleteProjectTokens])
+		expect(await database.db.selectFrom('audit_log').select('id').where('scope', '=', 'project').where('project_id', '=', project.id).execute()).toEqual([])
+	})
+
+	it('reads the default branch first and writes nothing when the fetch saw no change', async () => {
+		const statements: string[] = []
+		const counter: KyselyPlugin = {
+			transformQuery: (args: PluginTransformQueryArgs) => { statements.push(args.node.kind); return args.node },
+			transformResult: async (args: PluginTransformResultArgs) => args.result,
+		}
+		const admin = await account({ admin: true })
+		const { project } = await projects.createProject({ name: 'Quiet', slug: `quiet-${unique()}` }, admin.actor)
+		const repositories = new ProjectRepositoryStore({ db: database.db })
+		await repositories.saveRepository(project.id, { remote: parseRemoteUrl('https://example.test/team/quiet.git') }, CLI)
+		await database.db.updateTable('project_repositories').set({ default_branch: 'main' }).where('project_id', '=', project.id).execute()
+		const counted = new ProjectRepositoryStore({ db: database.db.withPlugin(counter) })
+		expect(await counted.updateDetectedDefaultBranch(project.id, 'main')).toBe(false)
+		expect(statements).toEqual(['SelectQueryNode'])
+	})
+
 	it('does not record sign-ins (D195)', async () => {
 		const user = await account()
 		await accounts.setPasswordWithLink(user.setupToken, 'correct horse battery staple', { clientAddress: '127.0.0.1' })
@@ -198,10 +233,15 @@ describe.each(TEST_DATABASE_KINDS)('the operation log and the platform audit log
 		await projects.archive(project.slug, viaToken)
 
 		const [created] = (await queryAudit(database.db, { scope: 'project', projectId: project.id, targetId: role.id, includeTokenNames: true })).events
-		expect(created!.actor).toEqual({ kind: 'account', accountId: owner.id, label: `token:${personal.token.id}`, username: owner.username, displayName: owner.displayName, token: { id: personal.token.id, type: 'personal', name: 'Release script' } })
+		expect(created!.actor).toEqual({ kind: 'account', accountId: owner.id, label: `token:${personal.token.id}`, username: owner.username, displayName: owner.displayName, token: { id: personal.token.id, type: 'personal', name: 'Release script', recordedName: 'Release script' } })
 		// 名稱是目前的名稱（D198 可以改名）。
 		await tokens.update(project.slug, personal.token.id, { name: 'Release bot' }, owner.actor)
-		expect((await queryAudit(database.db, { scope: 'project', projectId: project.id, targetId: role.id, includeTokenNames: true })).events[0]!.actor.token).toEqual({ id: personal.token.id, type: 'personal', name: 'Release bot' })
+		expect((await queryAudit(database.db, { scope: 'project', projectId: project.id, targetId: role.id, includeTokenNames: true })).events[0]!.actor.token).toEqual({ id: personal.token.id, type: 'personal', name: 'Release bot', recordedName: 'Release script' })
+		// 建立和調整記下當時的名稱，改名另外記舊的名稱（22 §4〔推得：§1.2〕）。
+		const lifecycle = (await queryAudit(database.db, { scope: 'project', projectId: project.id, targetId: personal.token.id })).events.map(event => [event.action, event.details?.name, event.details?.previousName ?? null])
+		expect(lifecycle).toEqual([['project.token_updated', 'Release bot', 'Release script'], ['project.token_created', 'Release script', null]])
+		// 平台層級的紀錄不記 token 的名稱（名稱是專案的資料）。
+		expect((await database.db.selectFrom('audit_log').select('actor_token_name').where('scope', '=', 'platform').where('project_id', '=', project.id).where('actor_token_id', '=', personal.token.id).execute()).map(row => row.actor_token_name)).toEqual([null])
 		// 依 token、依帳號篩選。
 		expect((await queryAudit(database.db, { scope: 'project', projectId: project.id, actorTokenId: personal.token.id })).events.map(event => event.action)).toEqual(['project.state_changed', 'project.role_created'])
 		expect((await queryAudit(database.db, { scope: 'project', projectId: project.id, actorAccountId: owner.id })).events.map(event => event.action)).toEqual(['project.token_updated', 'project.state_changed', 'project.role_created', 'project.token_created'])
@@ -258,15 +298,83 @@ describe.each(TEST_DATABASE_KINDS)('the operation log and the platform audit log
 			list: ['<redacted>', 'plain'],
 			count: 3,
 		})
-		for (const key of ['token', 'password', 'privateKey', 'secretHash', 'Secret'])
-			expect(() => sanitizeAuditDetails({ [key]: 'x' })).toThrow(/names a secret/u)
+		for (const key of ['token', 'password', 'privateKey', 'secretHash', 'Secret', 'apiKey', 'api_key', 'accessToken', 'refreshToken', 'sessionCookie', 'setupToken', 'secretValue', 'credentialData', 'PASSWORD'])
+			expect(() => sanitizeAuditDetails({ [key]: 'x' }), key).toThrow(/names a secret/u)
+		// 布林和數字帶不了機密：`passwordCleared: true` 這種旗標照樣記。
+		expect(sanitizeAuditDetails({ passwordCleared: true, secretCount: 0 })).toEqual({ passwordCleared: true, secretCount: 0 })
+	})
 
-		// 使用者輸入的名稱貼了 token：照樣建立專案，紀錄裡遮掉。
+	it('summarizes an error by its code and failure class whenever the error carries them, never by its message (D205)', () => {
+		const raw = 'fatal: unable to access https://git.internal.example/: Could not resolve host'
+		expect(auditErrorSummary(new RepositoryError('repository.write_failed', raw, { failure: 'auth', detail: raw }))).toBe('repository.write_failed (auth)')
+		expect(auditErrorSummary(Object.assign(new Error(raw), { code: 'ENOENT' }))).toBe('ENOENT')
+		class UnopenableThingError extends Error { override name = 'UnopenableThingError' }
+		expect(auditErrorSummary(new UnopenableThingError(raw))).toBe('UnopenableThingError')
+		expect(auditErrorSummary(Object.assign(new Error(raw), { failure: 'network' }))).toBe('unexpected_error (network)')
+		expect(auditErrorSummary(Object.assign(new Error(raw), { reason: 'timeout' }))).toBe('unexpected_error (timeout)')
+		expect(auditErrorSummary(new Error(raw))).toBe('unexpected_error')
+		expect(auditErrorSummary(Object.assign(new Error(raw), { code: raw, failure: raw }))).toBe('unexpected_error')
+	})
+
+	it('masks credentials in credential positions and leaves ordinary text alone (no over- or under-redaction)', () => {
+		const hex40 = '0123456789abcdef0123456789abcdef01234567'
+		const jwtish = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+		// 一般的文字不遮。
+		const ordinary = {
+			team: 'Bearer Analytics Platform',
+			review: 'Bearer instruments review',
+			ssh: 'ssh://git@github.com:2222/team/spec.git',
+			scp: 'git@github.com:team/spec.git',
+			port: 'https://git.example.com:8443/team/spec.git',
+			userOnly: 'https://bot@github.com/team/spec.git',
+			plainHex: `commit ${hex40}`,
+			sentence: 'The token rotation is next week',
+		}
+		expect(sanitizeAuditDetails(ordinary)).toEqual(ordinary)
+		// 憑證的位置和長得像憑證的值要遮。
+		expect(sanitizeAuditDetails({
+			bearer: `Bearer ${jwtish}`,
+			authBasic: 'Authorization: Basic Ym90Omh1bnRlcjI=',
+			authToken: `authorization: token ${hex40}`,
+			query: 'https://example.com/repo.git?password=hunter2hunter2&ref=main',
+			queryAccess: 'https://example.com/api?access_token=abc123def456&page=2',
+			privateToken: `PRIVATE-TOKEN: ${hex40}`,
+			gitea: `token=${hex40}`,
+			keyLine: 'api_key: sk-live-0123456789',
+			pemNoEnd: '-----BEGIN RSA PRIVATE KEY-----\nMIIabc',
+			gitlab: 'glpat-abcdefghij0123456789',
+		})).toEqual({
+			bearer: 'Bearer <redacted>',
+			authBasic: 'Authorization: Basic <redacted>',
+			authToken: 'authorization: token <redacted>',
+			query: 'https://example.com/repo.git?password=<redacted>&ref=main',
+			queryAccess: 'https://example.com/api?access_token=<redacted>&page=2',
+			privateToken: 'PRIVATE-TOKEN: <redacted>',
+			gitea: 'token=<redacted>',
+			keyLine: 'api_key: <redacted>',
+			pemNoEnd: '<redacted>',
+			gitlab: '<redacted>',
+		})
+	})
+
+	it('masks secret-shaped text at every write point: project and role names, token names, the token name recorded with an action', async () => {
+		const tokenText = `specdesk_tk_${'a'.repeat(10)}_${'b'.repeat(52)}`
+		const pat = 'ghp_abcdefghijklmnopqrstuvwxyz0123'
 		const admin = await account({ admin: true })
-		const { project } = await projects.createProject({ name: `Oops ${tokenText}`.slice(0, 90), slug: `oops-${unique()}` }, admin.actor)
-		const everything = JSON.stringify([await all('platform'), await all('project', project.id)])
-		expect(everything).not.toContain(tokenText.slice(0, 70))
-		expect(everything).not.toContain(admin.setupToken)
+		const owner = await account()
+		// 專案名稱貼了 token：照樣建立專案，紀錄裡遮掉。
+		const { project } = await projects.createProject({ name: `Oops ${tokenText}`.slice(0, 90), slug: `oops-${unique()}`, assignments: [{ accountId: owner.id, templates: ['project-admin'] }] }, admin.actor)
+		const role = await projects.createRole(project.slug, { name: `R ${pat}`.slice(0, 50), permissions: [] }, owner.actor)
+		await projects.updateRole(project.slug, role.id, { name: 'Renamed' }, owner.actor)
+		const created = await tokens.create(project.slug, { name: `CI ${pat}`, type: 'personal', expiresAt: Date.now() + 30 * DAY_MS, permissions: ['project.admin'] }, owner.actor)
+		await tokens.update(project.slug, created.token.id, { name: `CI2 ${pat}` }, owner.actor)
+		const viaToken: ProjectActor = { kind: 'account', accountId: owner.id, via: { tokenId: created.token.id, projectId: project.id, permissions: ['project.admin'] } }
+		await projects.createRole(project.slug, { name: 'Scripted', permissions: [] }, viaToken)
+		const stored = JSON.stringify(await database.db.selectFrom('audit_log').selectAll().where('project_id', '=', project.id).execute())
+		expect(stored).not.toContain(tokenText.slice(0, 70))
+		expect(stored).not.toContain(pat)
+		expect(stored).not.toContain(admin.setupToken)
+		expect(stored).toContain('<redacted>')
 	})
 
 	it('migration 7 fills in the token of earlier entries made through a token, and leaves the type empty when the token is gone', async () => {

@@ -5,7 +5,12 @@ import type { PlatformSchema } from '../database/schema'
 
 /**
  * 專案操作紀錄的共用寫法（P0-16、22 §4）：不經過 `ProjectService` 的交易、但要記進專案操作紀錄的地方用（帳號的停用和
- * 恢復、定期 fetch）。這個模組不依賴專案和帳號的服務，兩邊都能在自己的交易裡用。
+ * 恢復、token 的撤銷、定期 fetch）。這個模組不依賴專案和帳號的服務，兩邊都能在自己的交易裡用。
+ *
+ * **上鎖的順序**（PostgreSQL 的列鎖；SQLite 的 `BEGIN IMMEDIATE` 本來就讓寫入依序執行）：同一個交易要鎖好幾種列時，
+ * 一律照「帳號 → 專案（多個時依專案 ID 的順序）→ token」。停用帳號（帳號 → 專案 → token）、建立 token（帳號 → 專案）、
+ * 專案服務的成員和職責變更（專案 → token）、撤銷 token（專案 → token）、刪除專案（專案 → token）都照這個順序，所以
+ * 兩個交易不會各拿一半、互相等待。
  */
 
 /**
@@ -22,7 +27,7 @@ export async function lockLiveProject(trx: Kysely<PlatformSchema>, projectId: st
  * `project.member_deactivated` 或 `project.member_reactivated`。成員關係的資料本身不動（查詢時排除停用中的帳號），
  * 所以專案的成員從操作紀錄才看得出那個人為什麼不見了、專案為什麼變成「沒有人管理」（D187）。
  *
- * 依專案 ID 的順序鎖住專案，而且在撤銷 token 之前呼叫：和專案服務「先鎖專案、再改 token」的順序一致，不會互相等待。
+ * 呼叫端已經鎖住帳號那一列；這裡依專案 ID 的順序鎖住專案，所以要在撤銷 token 之前呼叫（帳號 → 專案 → token）。
  */
 export async function recordMembershipActivity(
 	trx: Kysely<PlatformSchema>,

@@ -1068,6 +1068,9 @@ export class ProjectService {
 	 */
 	async finishDelete(projectId: string, actor: ProjectActor, details: AuditEventInput['details'] = {}, extraTables: readonly ((trx: Executor, projectId: string) => Promise<void>)[] = []): Promise<void> {
 		await this.#transaction(async (trx) => {
+			// 先鎖住專案那一列：同時在記這個專案紀錄的交易（停用帳號、撤銷 token、定期 fetch 都先鎖專案，`operation-log.ts`）
+			// 要嘛先 commit、這裡連同它記的一起刪掉，要嘛等這裡 commit 之後發現專案不在了、什麼都不記。
+			await trx.updateTable('projects').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', projectId).execute()
 			const row = await this.#findRow(trx, projectId)
 			if (!row || row.id !== projectId) return
 			if (row.deleting_at === null) throw new ProjectError('project.invalid_transition', 'Start deleting the project first.')

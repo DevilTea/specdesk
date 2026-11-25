@@ -18,7 +18,7 @@ import { resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
-import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
+import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { createG0Project, type G0Project } from './support/g0'
@@ -158,6 +158,61 @@ describe.each(TEST_DATABASE_KINDS)('querying the logs over HTTP on %s', (kind: D
 		})
 	})
 
+	describe('which project a token reads, and projects that are archived or being deleted', () => {
+		const ownerActor = () => ({ kind: 'account', accountId: owner.id }) as const
+
+		it('refuses another project\'s token with 401, as if the project did not exist (22 §1.2, D123)', async () => {
+			const projects = await getProjectService()
+			const other = await projects.createProject({ name: 'Other', slug: `other-${kind}`, assignments: [{ accountId: owner.id, templates: ['project-admin'] }] }, { kind: 'cli', label: 'test' })
+			const otherToken = await (await getTokenService()).create(other.project.slug, { name: 'Other agent', type: 'agent', expiresAt: Date.now() + 86_400_000 }, ownerActor())
+			const refused = await get(`/api/projects/${slug}/audit`, bearer(otherToken.secret))
+			expect(refused.status).toBe(401)
+			expect(await refused.json()).toMatchObject({ code: 'auth.invalid_credential' })
+			// 它自己的專案照樣讀得到。
+			expect((await get(`/api/projects/${other.project.slug}/audit`, bearer(otherToken.secret))).status).toBe(200)
+		})
+
+		it('lets a token read the log of an archived project, which is read-only, not gone (29 §7)', async () => {
+			const projects = await getProjectService()
+			await projects.archive(slug, ownerActor())
+			try {
+				const response = await get(`/api/projects/${slug}/audit?action=project.state_changed&limit=1`, bearer(agentSecret))
+				expect(response.status).toBe(200)
+				expect((await response.json() as Page).events).toEqual([expect.objectContaining({ action: 'project.state_changed' })])
+			}
+			finally {
+				await projects.unarchive(slug, ownerActor())
+			}
+		})
+
+		it('answers a project being deleted as gone, to its members and to its tokens (29 §7)', async () => {
+			const projects = await getProjectService()
+			const leaving = await projects.createProject({ name: 'Leaving', slug: `leaving-${kind}`, assignments: [{ accountId: owner.id, templates: ['project-admin'] }] }, { kind: 'cli', label: 'test' })
+			const leavingToken = await (await getTokenService()).create(leaving.project.slug, { name: 'Leaving agent', type: 'agent', expiresAt: Date.now() + 86_400_000 }, ownerActor())
+			expect((await get(`/api/projects/${leaving.project.slug}/audit`, { cookie: owner.cookie })).status).toBe(200)
+			await projects.archive(leaving.project.slug, ownerActor())
+			await projects.beginDelete(leaving.project.slug, { confirmName: 'Leaving' }, { kind: 'account', accountId: admin.id })
+			const asMember = await get(`/api/projects/${leaving.project.slug}/audit`, { cookie: owner.cookie })
+			expect(asMember.status).toBe(404)
+			expect(await asMember.json()).toMatchObject({ code: 'project.not_found' })
+			// token：端點已經消失，和不存在的專案一樣回應（不能拿來探測專案）。
+			const asToken = await get(`/api/projects/${leaving.project.slug}/audit`, bearer(leavingToken.secret))
+			expect(asToken.status).toBe((await get('/api/projects/no-such-project/audit', bearer(leavingToken.secret))).status)
+			expect([401, 404]).toContain(asToken.status)
+		})
+
+		it('clamps limit instead of refusing it, as before P0-16: below 1 is 1, above 1000 is 1000, not a number is the default 100', async () => {
+			const count = async (limit: string) => (await (await get(`/api/projects/${slug}/audit?limit=${limit}`, { cookie: owner.cookie })).json() as Page).events.length
+			const total = (await (await get(`/api/projects/${slug}/audit?limit=1000`, { cookie: owner.cookie })).json() as Page).events.length
+			expect(total).toBeGreaterThan(2)
+			expect(await count('0')).toBe(1)
+			expect(await count('1')).toBe(1)
+			expect(await count('99999')).toBe(Math.min(total, 1000))
+			expect(await count('abc')).toBe(Math.min(total, 100))
+			expect(await count('-5')).toBe(Math.min(total, 100))
+		})
+	})
+
 	describe('the platform audit log', () => {
 		it('is for platform administrators only, holds only platform-level entries, and keeps the events contract (29 §2, §3)', async () => {
 			const response = await get(`/api/platform/audit?limit=1000`, { cookie: admin.cookie })
@@ -168,7 +223,9 @@ describe.each(TEST_DATABASE_KINDS)('querying the logs over HTTP on %s', (kind: D
 			expect(page).toHaveProperty('nextCursor', null)
 			// 一般帳號和 token 都不能讀；token 只屬於一個專案（29 §3）。
 			expect((await get('/api/platform/audit', { cookie: owner.cookie })).status).toBe(403)
-			expect((await get('/api/platform/audit', bearer(agentSecret))).status).toBe(403)
+			const viaToken = await get('/api/platform/audit', bearer(agentSecret))
+			expect(viaToken.status).toBe(403)
+			expect(await viaToken.json()).toMatchObject({ code: 'auth.scope_denied' })
 			expect((await get('/api/platform/audit', {})).status).toBe(401)
 			// 權限先檢查：不是平台管理員的人帶不合法的參數也是 403。
 			expect((await get('/api/platform/audit?since=nope', { cookie: owner.cookie })).status).toBe(403)
@@ -176,7 +233,8 @@ describe.each(TEST_DATABASE_KINDS)('querying the logs over HTTP on %s', (kind: D
 
 		it('filters by project, event and target, and refuses an invalid query after the administrator check', async () => {
 			const projectEvents = await (await get(`/api/platform/audit?project=${g0.projectId}`, { cookie: admin.cookie })).json() as Page
-			expect(projectEvents.events.map(event => event.action)).toEqual(['project.created'])
+			expect(projectEvents.events.map(event => event.action)).toEqual(['project.unarchived', 'project.archived', 'project.created'])
+			expect(projectEvents.events.every(event => event.scope === 'platform')).toBe(true)
 			const accountEvents = await (await get(`/api/platform/audit?action=account.created&targetKind=account&targetId=${owner.id}`, { cookie: admin.cookie })).json() as Page
 			expect(accountEvents.events).toEqual([expect.objectContaining({ action: 'account.created', target: { kind: 'account', id: owner.id } })])
 			const refused = await get('/api/platform/audit?since=nope', { cookie: admin.cookie })

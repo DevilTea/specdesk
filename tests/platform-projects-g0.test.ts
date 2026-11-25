@@ -620,6 +620,11 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 				// 給成員看的狀態只有分類（D205）；git 的輸出只寫進伺服器的 log。
 				expect(Object.keys(fetcher.status(p.id)!).sort()).toEqual(['at', 'failure', 'ok'])
 				expect(warn.mock.calls.flat().join('\n')).toContain('unable to access')
+				// 操作紀錄只記開始失敗（帶分類），重試不再記（22 §4〔推得：D202〕）。
+				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+				const health = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action.startsWith('project.fetch_'))
+				expect(health.map(event => [event.action, event.details])).toEqual([['project.fetch_failing', { failure: 'network' }]])
+				expect(JSON.stringify(health)).not.toContain('unable to access')
 			}
 			finally {
 				warn.mockRestore()
@@ -725,6 +730,32 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
 		const changes = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action === 'project.default_branch_changed')
 		expect(changes).toEqual([expect.objectContaining({ actor: expect.objectContaining({ kind: 'system' }), details: { from: 'main', to: 'develop' } })])
+	})
+
+	it('records when fetching starts failing and when it recovers, once each, across a restart of the fetcher (22 §4, derived from D202)', async () => {
+		const { p } = await connected()
+		const refusing = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: false })
+		cleanups.push(() => refusing.close())
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			expect(await refusing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await refusing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			// 重新啟動（新的 fetcher，程序裡沒有狀態）：資料庫已經記了開始失敗，不再記。
+			const restarted = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: false })
+			cleanups.push(() => restarted.close())
+			expect(await restarted.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+		}
+		finally {
+			warn.mockRestore()
+		}
+		const healthy = fetcher(p)
+		expect(await healthy.fetchNow(p.id)).toEqual({ fetched: true })
+		expect(await healthy.fetchNow(p.id)).toEqual({ fetched: true })
+		const events = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action.startsWith('project.fetch_')).reverse()
+		expect(events.map(event => [event.action, event.details, event.actor.kind])).toEqual([
+			['project.fetch_failing', { failure: 'configuration' }, 'system'],
+			['project.fetch_recovered', null, 'system'],
+		])
 	})
 
 	it('clones a ready project again when its clone directory is missing (23 §6)', async () => {

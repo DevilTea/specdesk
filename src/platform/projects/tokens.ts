@@ -472,11 +472,13 @@ export class TokenService {
 		const id = generateUuidV7()
 		const generated = generateProjectToken()
 		await this.#db.transaction().execute(async (trx) => {
+			// 先鎖住擁有者的帳號那一列：停用帳號鎖同一列、在同一個交易裡撤銷他的 token（29 §2），所以兩邊依序執行。不鎖的話，
+			// PostgreSQL（read committed）上停用的交易還沒 commit 時建立的 token 會漏掉撤銷，恢復帳號之後又能用。
+			// 上鎖的順序全平台一致：帳號 → 專案 → token（停用帳號也是先鎖帳號、再鎖他所屬的專案，`operation-log.ts`），
+			// 反過來鎖的話兩邊會互相等待（PostgreSQL 的 deadlock）。
+			await trx.updateTable('accounts').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', accountId).execute()
 			// 封存時不能發 token（D197）：狀態在鎖住專案之後、同一個交易裡讀。
 			await this.#lockedProject(trx, projectId, 'project.admin')
-			// 也鎖住擁有者的帳號那一列：停用帳號鎖同一列、在同一個交易裡撤銷他的 token（29 §2），所以兩邊依序執行。不鎖的話，
-			// PostgreSQL（read committed）上停用的交易還沒 commit 時建立的 token 會漏掉撤銷，恢復帳號之後又能用。
-			await trx.updateTable('accounts').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', accountId).execute()
 			const member = await this.#requireMember(trx, projectId, accountId)
 			const now = this.#now()
 			const maxDays = this.#policy().tokenMaxLifetimeDays
@@ -515,7 +517,7 @@ export class TokenService {
 				scope: 'project',
 				projectId,
 				target: { kind: 'token', id },
-				details: { type, owner: accountId, roleIds: roleIds ?? null, permissions: selected, expiresAt: iso(expiresAt) },
+				details: { type, name, owner: accountId, roleIds: roleIds ?? null, permissions: selected, expiresAt: iso(expiresAt) },
 			}, now)
 		})
 		this.#emit({ projectId, tokenIds: [id] })
@@ -581,7 +583,7 @@ export class TokenService {
 				scope: 'project',
 				projectId,
 				target: { kind: 'token', id: row.id },
-				details: { type, owner: accountId, fields, permissions: selected, previousPermissions: previous, roleIds: roles ?? null, previousRoleIds: previousRoles ?? null },
+				details: { type, name: name ?? row.name, ...(name !== undefined && name !== row.name ? { previousName: row.name } : {}), owner: accountId, fields, permissions: selected, previousPermissions: previous, roleIds: roles ?? null, previousRoleIds: previousRoles ?? null },
 			}, now)
 			return true
 		})

@@ -193,6 +193,8 @@ export interface AuditLogTable {
 	actor_token_id: string | null
 	/** 透過 token 操作時 token 的類型（`agent`、`personal`）；寫入當時記下，token 刪掉之後照樣保留。 */
 	actor_token_type: string | null
+	/** 專案層級的紀錄透過 token 時，token 當時的名稱（22 §4〔推得：§1.2〕）；平台層級的紀錄不記。 */
+	actor_token_name: string | null
 	/** 事件，例如 `account.created`。 */
 	action: string
 	target_kind: string | null

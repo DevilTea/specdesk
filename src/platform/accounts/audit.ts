@@ -5,10 +5,12 @@ import type { PlatformSchema } from '../database/schema'
 import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SCAN_PATTERN } from './secrets'
 
 /**
- * 平台層級的 audit log 和專案的操作紀錄（P0-05、P0-16；22 §4、29 §2、§3、§7、§8；D72、D128、D187、D195）：同一個
- * `audit_log` 表格，和造成它的資料變更在同一個交易裡 commit。`scope` 是 `platform` 或 `project`。
+ * 平台層級的 audit log 和專案的操作紀錄（P0-05、P0-16；22 §4、29 §2、§3、§7、§8；D72、D128、D187、D195、D206、D207）：
+ * 同一個 `audit_log` 表格，和造成它的資料變更在同一個交易裡 commit。`scope` 是 `platform` 或 `project`。第一版不清理
+ * （D207）：專案的紀錄留到專案刪除，平台的紀錄一直保留。
  *
- * **平台層級**（`scope` 是 `platform`；平台管理員在 `GET /api/platform/audit` 讀，CLI 的 `specdesk account audit`）：
+ * **平台層級**（`scope` 是 `platform`；平台管理員在 `GET /api/platform/audit` 讀，CLI 的 `specdesk account audit`，
+ * 22 §4〔推得：D117、D122〕）：
  * - 帳號（P0-05）：`account.created`（同時產生第一個設定連結）、`account.setup_link_regenerated`（舊連結、密碼和既有
  *   session 一起作廢，D187）、`account.password_set`（拿著設定連結的人）、`account.deactivated`、`account.restored`
  *   （D187）、`account.admin_granted`、`account.admin_revoked`、`account.updated`（顯示名稱或 email，只記改了哪些欄位）。
@@ -16,7 +18,8 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  *   專案管理）、`project.archived`、`project.unarchived`、`project.delete_started`（刪除可能停在中途，開始時先記）、
  *   `project.deleted`。專案自己的操作紀錄在刪除時跟著刪掉，所以刪除記在這一層（29 §7）。
  *
- * **專案層級**（`scope` 是 `project`；專案的成員在 `GET /api/projects/:slug/audit` 讀；刪除專案時跟著刪掉）：
+ * **專案層級**（`scope` 是 `project`；所有成員和這個專案的 token 在 `GET /api/projects/:slug/audit` 讀，平台管理員要先
+ * 加進專案，22 §4〔推得：D117、D122〕；刪除專案時跟著刪掉）：
  * - 成員和職責（22 §1.1、§4）：`project.member_added`、`project.member_removed`、`project.member_roles_changed`、
  *   `project.role_created`、`project.role_updated`、`project.role_deleted`。平台管理員指派專案管理（29 §2）在平台這一層
  *   記 `project.admin_assigned`，在專案這一層也記成員的變更（`details.adminAssignment`），專案的成員看得到誰
@@ -27,26 +30,38 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  *   封存和解除封存另外記在平台這一層。
  * - token（22 §1.2，P0-07）：`project.token_created`、`project.token_updated`（D198）、`project.token_revoked`
  *   （`details.reason`：`owner`、`project_admin`（D200）、`cli`、`max_lifetime`（D199）、`member_removed`、
- *   `account_deactivated`）。`details` 只有 token 的內部 ID、類型、擁有者、職責、範圍和到期時間。
- * - G0（23 §2，P0-09）：`project.repository_configured`、`project.credential_set`（只有種類和指紋）、
+ *   `account_deactivated`）。`details` 有 token 的內部 ID、當時的名稱（`name`；改名時另外有 `previousName`，22 §4
+ *   〔推得：§1.2〕）、類型、擁有者、職責、範圍和到期時間，沒有 token 字串或雜湊。
+ * - G0 和 fetch（23 §2、§6，P0-09）：`project.repository_configured`、`project.credential_set`（只有種類和指紋）、
  *   `project.repository_verified`；定期 fetch 讀到遠端換了預設分支（23 §2〔推得：D166〕）記
- *   `project.default_branch_changed`；資料目錄裡的 clone 遺失、重新 clone（23 §6）記 `project.recloned`。
+ *   `project.default_branch_changed`；資料目錄裡的 clone 遺失、重新 clone（23 §6）記 `project.recloned`。定期 fetch 的
+ *   暫時性錯誤（D202）只記轉換：開始失敗記 `project.fetch_failing`（`details.failure` 是分類），恢復記
+ *   `project.fetch_recovered`，不是每次重試都記（22 §4〔推得：D202〕）。
  *
- * **之後的工作項目要記的事件**（{@link RESERVED_OPERATION_ACTIONS}，用 {@link recordProjectOperation} 寫）：見那個常數
- * 的說明。實作那些工作項目時可以調整名稱和 `details`，同時更新這份清單。
+ * **之後的工作項目要記的事件**：名稱由各工作項目自己定，加進 {@link AuditAction}，用 {@link recordProjectOperation} 在造成
+ * 它的交易裡寫，錯誤用 {@link auditErrorSummary}。22 §4 和 23 要求的有：
+ * - 變更集（P0-11）：開啟、每次內容寫入（D86；D178 要記得每個人寫過哪些分類）、改標題、標成可以審查（D145）、同步
+ *   （D133）、衝突（D176）、改目標（D182）、放棄（23 §3）、從遠端備份還原（D184）、備份不在時內容丟失（D208）。
+ * - 核准（P0-12）：核准和核准作廢（D124、D177、D182）。
+ * - merge（P0-13）：merge 本身產生 commit，核准紀錄在 trailer（D128）。「退回」要記：push 被遠端拒絕，或合併前的限制
+ *   擋下，變更集維持開啟（D206；只帶診斷碼和分類，D205）；以遠端 Git 為準的復原把變更集標成已 merge（D183）；認證失敗
+ *   時用 `ProjectService.markCredentialsFailedIf` 進入「認證失效」（`details.failure`）。
+ * - 封存流程的歸檔 merge（27 §4、D185）：commit 的 trailer 標明系統歸檔，操作紀錄也要記。
+ * - 分支模型（P0-14）：建立長期分支（推一個 ref，不產生 commit，D180）、分支合併被擋下。
+ * - P0-15 初始化變更集 merge 之後的「未初始化」→「正常」由 `ProjectService.markInitialized` 記成 `project.state_changed`。
  *
  * **不記的**：登入成功或失敗（D195，失敗交給頻率限制）；登出和 session 到期；平台設定的修改（29 §4：環境變數，改了
- * 要重新啟動，不進 audit log）；暫時性的 fetch 失敗（D202：只記在 fetch 的狀態和伺服器的 log，下一輪重試；寫進資料庫
- * 只會灌滿紀錄）。
+ * 要重新啟動，不進 audit log）；fetch 每一次的重試（只記失敗和恢復的轉換）。
  *
  * **身分**：`actor_kind` 是 `account`、`cli`（主機上的 CLI，`actor_label` 是作業系統的使用者名稱，D193）、`anonymous`
  * （拿著設定連結的人）或 `system`（服務自己，例如定期 fetch、最長效期的撤銷）。透過專案的 token 操作時是 token 的擁有者
- * （`actor_account_id`），另外記下 token 的 ID 和類型（`actor_token_id`、`actor_token_type`；`actor_label` 照舊是
- * `token:<id>`），查詢時照 D129、22 §1.2 分成「某人的 Agent（token 名稱）」和「某人本人，透過 token 名稱」。
+ * （`actor_account_id`），另外記下 token 的 ID、類型和（專案層級的紀錄）當時的名稱（`actor_token_id`、
+ * `actor_token_type`、`actor_token_name`；`actor_label` 照舊是 `token:<id>`），查詢時照 D129、22 §1.2 分成「某人的
+ * Agent（token 名稱）」和「某人本人，透過 token 名稱」。
  *
- * **不放機密**：`details` 不放權杖、密碼、私鑰、雜湊、Git 認證，也不放 git 的原始輸出（D205；錯誤只記分類，見
+ * **不放機密**：`details` 不放權杖、密碼、私鑰、雜湊、Git 認證，也不放 git 的原始輸出（D205；錯誤只記代碼和分類，見
  * {@link auditErrorSummary}）。寫入時另外把看起來像機密的字串遮掉（{@link sanitizeAuditDetails}），名稱這類使用者
- * 輸入的文字萬一貼了 token 也不會落地；欄位名稱是機密的（例如 `token`、`password`）一律拒絕，那是程式的錯誤。
+ * 輸入的文字萬一貼了 token 也不會落地；欄位名稱是機密的（例如 `token`、`password`、`apiKey`）一律拒絕，那是程式的錯誤。
  */
 export type AuditActor
 	= | Readonly<{
@@ -54,59 +69,13 @@ export type AuditActor
 		accountId: string
 		/**
 		 * 透過專案的 token 操作時（P0-07，22 §1.2 的〔推得：D123〕）：token 和它這次請求有效的權限。專案服務的授權用這組
-		 * 權限（不是帳號的全部權限），audit log 記下 token 的 ID 和類型（`actor_token_id`、`actor_token_type`）。
+		 * 權限（不是帳號的全部權限），audit log 記下 token 的 ID、類型和當時的名稱。
 		 */
 		via?: Readonly<{ tokenId: string; projectId: string; permissions: readonly string[] }>
 	}>
 		| Readonly<{ kind: 'cli'; label: string }>
 		| Readonly<{ kind: 'anonymous' }>
 		| Readonly<{ kind: 'system' }>
-
-/**
- * 之後的工作項目要記進專案操作紀錄的事件（22 §4、23 §3–§5、27 §4；P0-16 先保留名稱）。全部是專案層級，用
- * {@link recordProjectOperation} 在造成它的交易裡寫：
- *
- * - P0-11 變更集（23 §3、§4，D86、D132、D133、D176、D182、D184）：
- *   - `change_set.opened`：開變更集（`target` 是 `change_set`；`details`：標題、目標分支）。
- *   - `change_set.written`：每次內容寫入（D86：每次寫入的細節留在操作紀錄；D178：記得每個人寫過哪些分類，`details`
- *     帶寫入序號和 `categories`）。解衝突的寫入也用它，另外帶 `resolvesConflict: true`。
- *   - `change_set.updated`：改標題。`change_set.marked_ready`：標成「可以審查」（D145）。
- *   - `change_set.synced`：同步到新的 base（D133；沒有衝突的同步不加寫入序號）。`change_set.conflicted`：同步時有衝突
- *     （`details`：衝突的資源、保留同步前 head 的 ref）。
- *   - `change_set.retargeted`：改目標分支（D182，核准作廢另外記）。
- *   - `change_set.abandoned`：放棄（23 §3：經過留在操作紀錄；`details`：遠端備份刪掉了沒有）。
- *   - `change_set.restored`：從遠端備份還原（D184，還原的是草稿、沒有核准）。
- * - P0-12 核准（22 §2.1，D124、D177、D178、D182）：`change_set.approved`（`details`：勾選的職責、算進的分類、審查人
- *   看到的寫入序號）、`change_set.approvals_invalidated`（`details.reason`：`written`、`retargeted`、`conflict_resolved`）。
- * - P0-13 merge（23 §5，D183、D185）：merge 本身產生 commit，核准紀錄在 trailer（D128），所以不必另外記；沒有產生
- *   commit 的結果要記：`change_set.merge_failed`（`details`：診斷碼和 push 被拒的分類，不帶 git 的原始輸出，D205）、
- *   `change_set.merge_reconciled`（以遠端 Git 為準的復原把變更集標成已 merge，D183）。認證失敗時另外用
- *   `ProjectService.markCredentialsFailedIf` 進入「認證失效」（`details.failure`）。
- * - 封存流程的歸檔 merge（27 §4、D185）：`project.archive_merged`（commit 的 trailer 標明系統歸檔，27 §4 要求操作紀錄也
- *   記）。
- * - P0-14 分支模型：`branch.created`（建立長期分支是推一個 ref，不產生 commit，D180）、`branch.merge_failed`。
- * - P0-15 初始化變更集 merge 之後的「未初始化」→「正常」由 `ProjectService.markInitialized` 記成
- *   `project.state_changed`，不必另外記。
- */
-export const RESERVED_OPERATION_ACTIONS = Object.freeze([
-	'change_set.opened',
-	'change_set.written',
-	'change_set.updated',
-	'change_set.marked_ready',
-	'change_set.synced',
-	'change_set.conflicted',
-	'change_set.retargeted',
-	'change_set.abandoned',
-	'change_set.restored',
-	'change_set.approved',
-	'change_set.approvals_invalidated',
-	'change_set.merge_failed',
-	'change_set.merge_reconciled',
-	'project.archive_merged',
-	'branch.created',
-	'branch.merge_failed',
-] as const)
-export type ReservedOperationAction = typeof RESERVED_OPERATION_ACTIONS[number]
 
 export type AuditAction
 	= | 'account.created'
@@ -140,7 +109,8 @@ export type AuditAction
 		| 'project.repository_verified'
 		| 'project.default_branch_changed'
 		| 'project.recloned'
-		| ReservedOperationAction
+		| 'project.fetch_failing'
+		| 'project.fetch_recovered'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'
@@ -170,9 +140,10 @@ export type AuditEventActor = Readonly<{
 	/**
 	 * 透過專案的 token 操作時（D129、22 §1.2）：`type` 是 `agent`（「某人的 Agent（名稱）」）或 `personal`（「某人本人，
 	 * 透過名稱」）；`name` 是 token 目前的名稱，只在專案的操作紀錄裡給（名稱是專案的資料，也可能透露用途，平台的
-	 * audit log 不給），token 已經刪掉時是 null。
+	 * audit log 不給），token 已經刪掉時是 null；`recordedName` 是這筆紀錄寫入當時的名稱（22 §4〔推得：§1.2〕），P0-16 之前的
+	 * 紀錄是 null。
 	 */
-	token: Readonly<{ id: string; type: string | null; name?: string | null }> | null
+	token: Readonly<{ id: string; type: string | null; name?: string | null; recordedName?: string | null }> | null
 }>
 
 export type AuditEvent = Readonly<{
@@ -188,10 +159,19 @@ export type AuditEvent = Readonly<{
 
 // ---- 寫入 ----
 
-/** 欄位名稱本身就是機密的：這些名稱不能出現在 `details`（程式的錯誤）。 */
-const SECRET_DETAIL_KEY = /^(?:secret|secrets|password|passwordhash|secrethash|token|tokenvalue|privatekey|sealedsecret|cookie|authorization|credential)$/iu
+/**
+ * 欄位名稱本身就是機密的：這些名稱不能出現在 `details`（程式的錯誤）。比對前轉小寫、去掉 `_` 和 `-`，所以 `api_key`、
+ * `apiKey`、`API-KEY` 一樣。`secret`、`credential`、`password` 開頭的一律算。
+ */
+const SECRET_DETAIL_KEY = /^(?:secret.*|credential.*|password.*|passwd|passphrase|privatekey|token|tokenvalue|apikey|accesstoken|refreshtoken|sessioncookie|setuptoken|sealedsecret|cookie|authorization)$/u
 
-/** 看起來像機密的字串（{@link sanitizeAuditDetails}），換成 `<redacted>`。 */
+/** {@link SECRET_DETAIL_KEY} 比對用的欄位名稱。 */
+const normalizedKey = (key: string) => key.toLowerCase().replace(/[_-]/gu, '')
+
+/**
+ * 看起來像機密的字串（{@link sanitizeAuditDetails}），換成 `<redacted>`。只遮「長得像憑證」或「出現在憑證的位置」的文字，
+ * 一般的名稱和說明照樣記下（例如 `Bearer Analytics Platform` 這種名稱不遮）。
+ */
 const SECRET_TEXT_PATTERNS: readonly (readonly [RegExp, string])[] = Object.freeze([
 	[PROJECT_TOKEN_SCAN_PATTERN, '<redacted>'],
 	[SETUP_TOKEN_SCAN_PATTERN, '<redacted>'],
@@ -200,8 +180,13 @@ const SECRET_TEXT_PATTERNS: readonly (readonly [RegExp, string])[] = Object.free
 	[/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gu, '<redacted>'],
 	// URL 裡的帳號密碼（`https://user:token@host`）。
 	[/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]*:[^\s/@]*@/giu, '$1<redacted>@'],
-	// `Authorization: Bearer …` 和常見平台 token 的形狀（GitHub、GitLab）。
-	[/\b(bearer\s+)[\w.~+/=-]{8,}/giu, '$1<redacted>'],
+	// `Authorization:` 後面的值，不論是哪一種 scheme（`Bearer`、`Basic`、`token`）。
+	[/\b(authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"',;}]+/giu, '$1<redacted>'],
+	// 憑證的位置：`password=`、`token:`、URL 查詢的 `access_token=` 這類 key 後面的值（包括 Gitea 的 40 個十六進位字元）。
+	[/\b((?:access[_-]?token|refresh[_-]?token|private[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|secret|token|password|passwd|pwd)["']?\s*[=:]\s*["']?)[^\s&"',;}<]+/giu, '$1<redacted>'],
+	// 單獨出現的 `Bearer <值>`：只有值長得像憑證（20 個字元以上、沒有空白、同時有數字和字母）才遮。
+	[/\b(bearer\s+)(?=[\w.~+/=-]*\d)(?=[\w.~+/=-]*[A-Za-z])[\w.~+/=-]{20,}/giu, '$1<redacted>'],
+	// 常見平台 token 的形狀（GitHub、GitLab）。
 	[/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{20,})/gu, '<redacted>'],
 ])
 
@@ -212,29 +197,36 @@ function redactSecretText(text: string): string {
 }
 
 /**
- * 寫入前檢查 `details`：欄位名稱是機密的（{@link SECRET_DETAIL_KEY}）時丟出錯誤，字串裡看起來像機密的部分換成
+ * 寫入前檢查 `details`：欄位名稱是機密的（{@link SECRET_DETAIL_KEY}）而且值是文字時丟出錯誤，字串裡看起來像機密的部分換成
  * `<redacted>`。名稱、標題這類使用者輸入的文字照樣記下，只有像機密的那一段被遮掉。
  */
 export function sanitizeAuditDetails(details: AuditDetails): AuditDetails {
 	const sanitized: Record<string, AuditDetailValue> = {}
 	for (const [key, value] of Object.entries(details)) {
-		if (SECRET_DETAIL_KEY.test(key)) throw new Error(`The audit detail ${JSON.stringify(key)} names a secret; audit details never carry secrets.`)
+		// 只看文字的值：布林和數字（例如 `passwordCleared: true`）帶不了機密。
+		if ((typeof value === 'string' || Array.isArray(value)) && SECRET_DETAIL_KEY.test(normalizedKey(key))) throw new Error(`The audit detail ${JSON.stringify(key)} names a secret; audit details never carry secrets.`)
 		sanitized[key] = typeof value === 'string' ? redactSecretText(value) : Array.isArray(value) ? (value as readonly string[]).map(item => redactSecretText(item)) : value
 	}
 	return sanitized
 }
 
 /**
- * 錯誤在 audit log 和回應裡的樣子（D205）：只有錯誤代碼和失敗的分類，例如 `repository.write_failed (auth)`；沒有代碼的
- * 錯誤記成 `unexpected_error`。錯誤訊息可能帶 git 的原始輸出（主機、路徑、內網的資訊），只寫進伺服器的 log。
+ * 錯誤在 audit log 和回應裡的樣子（D205）：錯誤代碼和失敗的分類，例如 `repository.write_failed (auth)`。代碼是錯誤的
+ * `code`（沒有的話是自訂錯誤類別的名稱），分類是 `failure`（git 的失敗分類）或 `reason`（git 執行結果的原因）；兩者都
+ * 沒有時記成 `unexpected_error`。錯誤訊息可能帶 git 的原始輸出（主機、路徑、內網的資訊），只寫進伺服器的 log。
  */
 export function auditErrorSummary(error: unknown): string {
-	if (typeof error === 'object' && error !== null) {
-		const { code, failure } = error as { code?: unknown; failure?: unknown }
-		if (typeof code === 'string' && /^[\w.-]{1,80}$/u.test(code))
-			return typeof failure === 'string' && /^\w{1,40}$/u.test(failure) ? `${code} (${failure})` : code
-	}
-	return 'unexpected_error'
+	if (typeof error !== 'object' || error === null) return 'unexpected_error'
+	const { code, failure, reason, name } = error as { code?: unknown; failure?: unknown; reason?: unknown; name?: unknown }
+	// 代碼：錯誤的 `code`（例如 `repository.write_failed`、Node 的 `ENOENT`）；沒有的話用自訂錯誤類別的名稱。
+	const label = typeof code === 'string' && /^[\w.-]{1,80}$/u.test(code)
+		? code
+		: typeof name === 'string' && name !== 'Error' && /^[A-Z]\w{0,60}Error$/u.test(name) ? name : undefined
+	// 分類：git 的失敗分類（`failure`，例如 `auth`、`network`），或 git 執行結果的原因（`reason`，例如 `timeout`）。
+	const classValue = typeof failure === 'string' ? failure : typeof reason === 'string' ? reason : undefined
+	const kind = classValue !== undefined && /^\w{1,40}$/u.test(classValue) ? classValue : undefined
+	const summary = label ?? 'unexpected_error'
+	return kind !== undefined ? `${summary} (${kind})` : summary
 }
 
 /** 在 `executor`（通常是一個交易）裡記一筆事件。 */
@@ -243,17 +235,19 @@ export async function recordAudit(executor: Kysely<PlatformSchema>, event: Audit
 	const details = event.details ? sanitizeAuditDetails(event.details) : undefined
 	const via = event.actor.kind === 'account' ? event.actor.via : undefined
 	// token 的類型建立後不能改，寫入當時記下（D129）：專案刪掉、token 那一列不在之後，平台層級的紀錄照樣分得出來。
-	const tokenType = via ? (await executor.selectFrom('project_tokens').select('type').where('id', '=', via.tokenId).executeTakeFirst())?.type ?? null : null
+	// 專案層級的紀錄另外記下當時的名稱（22 §4〔推得：§1.2〕）；名稱是專案的資料，平台層級的紀錄不記。
+	const token = via ? await executor.selectFrom('project_tokens').select(['type', 'name']).where('id', '=', via.tokenId).executeTakeFirst() : undefined
+	const scope = event.scope ?? 'platform'
 	await executor.insertInto('audit_log').values({
 		id: generateUuidV7(),
 		occurred_at: now,
-		scope: event.scope ?? 'platform',
+		scope,
 		project_id: event.projectId ?? null,
 		actor_kind: event.actor.kind,
 		actor_account_id: event.actor.kind === 'account' ? event.actor.accountId : null,
 		actor_label: event.actor.kind === 'cli' ? event.actor.label : via ? `token:${via.tokenId}` : null,
-		// 只有透過 token 時才寫這兩欄（沒寫的就是 null）。
-		...(via ? { actor_token_id: via.tokenId, actor_token_type: tokenType } : {}),
+		// 只有透過 token 時才寫這幾欄（沒寫的就是 null）。
+		...(via ? { actor_token_id: via.tokenId, actor_token_type: token?.type ?? null, actor_token_name: scope === 'project' && token ? redactSecretText(token.name) : null } : {}),
 		action: event.action,
 		target_kind: event.target?.kind ?? null,
 		target_id: event.target?.id ?? null,
@@ -262,7 +256,7 @@ export async function recordAudit(executor: Kysely<PlatformSchema>, event: Audit
 }
 
 /**
- * 記一筆專案的操作紀錄（P0-11 之後的工作項目用，{@link RESERVED_OPERATION_ACTIONS}）：在造成它的交易裡呼叫，和資料
+ * 記一筆專案的操作紀錄（P0-11 之後的工作項目用，事件名稱加進 {@link AuditAction}）：在造成它的交易裡呼叫，和資料
  * 變更一起 commit。等於 `scope: 'project'` 的 {@link recordAudit}。
  */
 export function recordProjectOperation(executor: Kysely<PlatformSchema>, event: Omit<AuditEventInput, 'scope' | 'projectId'> & Readonly<{ projectId: string }>, now: number): Promise<void> {
@@ -354,7 +348,7 @@ export async function queryAudit(db: Kysely<PlatformSchema>, query: AuditQuery =
 		.leftJoin('accounts as a', 'a.id', 'l.actor_account_id')
 		.leftJoin('project_tokens as t', 't.id', 'l.actor_token_id')
 		.select([
-			'l.id', 'l.occurred_at', 'l.scope', 'l.project_id', 'l.actor_kind', 'l.actor_account_id', 'l.actor_label', 'l.actor_token_id', 'l.actor_token_type',
+			'l.id', 'l.occurred_at', 'l.scope', 'l.project_id', 'l.actor_kind', 'l.actor_account_id', 'l.actor_label', 'l.actor_token_id', 'l.actor_token_type', 'l.actor_token_name as actor_token_recorded_name',
 			'l.action', 'l.target_kind', 'l.target_id', 'l.details', 'a.username as actor_username', 'a.display_name as actor_display_name', 't.name as actor_token_name',
 		])
 		.where(L.scope, '=', query.scope ?? 'platform')
@@ -387,7 +381,7 @@ export async function queryAudit(db: Kysely<PlatformSchema>, query: AuditQuery =
 				displayName: row.actor_display_name ?? null,
 				token: row.actor_token_id === null
 					? null
-					: Object.freeze({ id: row.actor_token_id, type: row.actor_token_type, ...(query.includeTokenNames ? { name: row.actor_token_name ?? null } : {}) }),
+					: Object.freeze({ id: row.actor_token_id, type: row.actor_token_type, ...(query.includeTokenNames ? { name: row.actor_token_name ?? null, recordedName: row.actor_token_recorded_name } : {}) }),
 			}),
 			action: row.action,
 			target: row.target_kind !== null && row.target_id !== null ? Object.freeze({ kind: row.target_kind, id: row.target_id }) : null,
