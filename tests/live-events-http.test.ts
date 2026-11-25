@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import mcpRoute from '../server/routes/mcp'
 import eventsRoute from '../server/api/events.get'
 import sessionDeleteRoute from '../server/api/session.delete'
-import loginRoute from '../server/api/session/login.post'
+import signInRoute from '../server/api/auth/sign-in.post'
 import lockDeleteRoute from '../server/api/locks/[kind]/[key].delete'
 import memberPatchRoute from '../server/api/access/members/[id].patch'
 import accessPresetsGetRoute from '../server/api/access-presets/index.get'
@@ -22,7 +22,12 @@ import { removeMember, revokeToken } from '../src/server/access/roster'
 import { AccessStore } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { bearer, provisionToken, sessionCookieFor } from './support/access'
+import { bearer, provisionToken } from './support/access'
+import { provisionAccount, signIn } from './support/accounts'
+import { createTestDatabase, type TestDatabaseTarget } from './support/database'
+import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 /**
@@ -35,15 +40,19 @@ const VIEW_ID = '22222222-2222-4222-8222-222222222222'
 let root: string
 let server: Server
 let origin: string
-let ownerToken: string
 let ownerCookie: string
 let agentToken: string
+let database: TestDatabaseTarget
 const previous = { origin: process.env.SPECDESK_SERVER_ORIGIN }
 
 beforeAll(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-live-events-')))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
 	startServerRuntime({ transitionalWorkspaceRoot: root })
+	// 人在 Workbench 用平台帳號登入（P0-05）：平台設定和平台資料庫跟實際的伺服器一樣先準備好。
+	database = await createTestDatabase('sqlite')
+	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
+	await startPlatformDatabase(database.config)
 	const app = createApp()
 	app.use(createLoopbackGuardHandler())
 	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
@@ -51,7 +60,7 @@ beforeAll(async () => {
 	router.use('/mcp', mcpRoute)
 	router.get('/api/events', eventsRoute)
 	router.delete('/api/session', sessionDeleteRoute)
-	router.post('/api/session/login', loginRoute)
+	router.post('/api/auth/sign-in', signInRoute)
 	router.delete('/api/locks/:kind/:key', lockDeleteRoute)
 	router.patch('/api/access/members/:id', memberPatchRoute)
 	router.get('/api/access-presets', accessPresetsGetRoute)
@@ -61,9 +70,8 @@ beforeAll(async () => {
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 	process.env.SPECDESK_SERVER_ORIGIN = origin
-	ownerToken = await provisionToken(root, { nickname: 'lead', kind: 'human', preset: 'owner' })
 	agentToken = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
-	const cookie = await sessionCookieFor(origin, ownerToken)
+	const cookie = await signIn(origin, await provisionAccount(root, { nickname: 'lead', preset: 'owner', accounts: await getAccountService() }))
 	ownerCookie = `${cookie.name}=${cookie.value}`
 })
 
@@ -71,6 +79,10 @@ afterAll(async () => {
 	await closeServerRuntime()
 	server.closeAllConnections()
 	await new Promise<void>(resolve => server.close(() => resolve()))
+	await closePlatformDatabase()
+	resetAccountService()
+	setPlatformConfig(undefined)
+	await database.dispose()
 	for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value
@@ -157,7 +169,8 @@ function parseFrame(raw: string): Frame {
 	return { raw, ...(event ? { event } : {}), ...(data !== undefined ? { data } : {}), ...(comment !== undefined ? { comment } : {}), ...(retry !== undefined ? { retry } : {}), ...(id !== undefined ? { id } : {}) }
 }
 
-const json = (method: string, body: unknown, headers: Record<string, string>) => ({ method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
+/** A state-changing request as the Workbench sends it: JSON, with the page's `Origin` (cookie requests need it, D186). */
+const json = (method: string, body: unknown, headers: Record<string, string>) => ({ method, headers: { 'content-type': 'application/json', origin, ...headers }, body: JSON.stringify(body) })
 const isEvent = (name: string, data?: Record<string, unknown>) => (frame: Frame) => frame.event === name && (!data || Object.entries(data).every(([key, value]) => (frame.data as Record<string, unknown> | undefined)?.[key] === value))
 
 describe('GET /api/events (Rule 01a11485-f34a-7c7e-a69c-fba14914d62d)', () => {
@@ -252,7 +265,7 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 		const stream = await openStream({ cookie: ownerCookie })
 		try {
 			await stream.next(isEvent('hello'))
-			expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: { cookie: ownerCookie } })).status).toBe(200)
+			expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: { cookie: ownerCookie, origin } })).status).toBe(200)
 			await stream.next(isEvent('lock.changed', { kind: 'view', key: VIEW_ID }))
 		}
 		finally { stream.close() }
@@ -283,7 +296,7 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 
 	it('closes a session\'s stream when the session ends, and a Token\'s when it is revoked or its member removed', async () => {
 		const token = await provisionToken(root, { nickname: 'leaving', kind: 'human', preset: 'reviewer' })
-		const cookie = await sessionCookieFor(origin, token)
+		const cookie = await signIn(origin, await provisionAccount(root, { nickname: 'leaving', accounts: await getAccountService() }))
 		const sessionStream = await openStream({ cookie: `${cookie.name}=${cookie.value}` })
 		const tokenStream = await openStream(bearer(token))
 		const second = await provisionToken(root, { nickname: 'leaving' })
@@ -292,7 +305,7 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 			await sessionStream.next(isEvent('hello'))
 			await tokenStream.next(isEvent('hello'))
 			await secondStream.next(isEvent('hello'))
-			expect((await fetch(`${origin}/api/session`, { method: 'DELETE', headers: { cookie: `${cookie.name}=${cookie.value}` } })).status).toBe(200)
+			expect((await fetch(`${origin}/api/session`, { method: 'DELETE', headers: { cookie: `${cookie.name}=${cookie.value}`, origin } })).status).toBe(200)
 			await sessionStream.waitEnded()
 			expect(tokenStream.ended).toBe(false)
 
@@ -312,6 +325,65 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 			sessionStream.close()
 			tokenStream.close()
 			secondStream.close()
+		}
+	})
+
+	it('closes the stream of a deactivated account at once, and of one deactivated by another process on the next heartbeat (P0-05, D193)', async () => {
+		const accounts = await getAccountService()
+		const here = await provisionAccount(root, { nickname: 'here', preset: 'viewer', accounts })
+		const there = await provisionAccount(root, { nickname: 'there', preset: 'viewer', accounts })
+		const hereCookie = await signIn(origin, here)
+		const thereCookie = await signIn(origin, there)
+		const hereStream = await openStream({ cookie: `${hereCookie.name}=${hereCookie.value}` })
+		const thereStream = await openStream({ cookie: `${thereCookie.name}=${thereCookie.value}` })
+		try {
+			await hereStream.next(isEvent('hello'))
+			await thereStream.next(isEvent('hello'))
+			// This server deactivates the account (the Workbench's platform administration): the stream ends now.
+			await accounts.deactivate(here.id, { kind: 'system' })
+			await hereStream.waitEnded()
+			expect(thereStream.ended).toBe(false)
+			// The CLI deactivates the other one in its own process; the heartbeat re-reads the sessions.
+			const { withPlatformAccounts } = await import('../src/cli/platform-database')
+			await withPlatformAccounts({ ...process.env, SPECDESK_DATABASE_URL: `sqlite://${(database.config as { path: string }).path}` }, cli => cli.deactivate(there.id, { kind: 'cli', label: 'test' }).then(() => undefined))
+			expect(thereStream.ended).toBe(false)
+			await accounts.refreshSessions()
+			const project = await transitionalProject()
+			project.eventStreams.revalidate()
+			await thereStream.waitEnded()
+		}
+		finally {
+			hereStream.close()
+			thereStream.close()
+		}
+	})
+
+	it('closes the token stream of a member whose account is deactivated, here at once and from another process on the next heartbeat (29 §2)', async () => {
+		const accounts = await getAccountService()
+		const here = await provisionAccount(root, { nickname: 'token-here', preset: 'viewer', accounts })
+		const there = await provisionAccount(root, { nickname: 'token-there', preset: 'viewer', accounts })
+		const hereStream = await openStream(bearer(await provisionToken(root, { nickname: 'token-here' })))
+		const thereStream = await openStream(bearer(await provisionToken(root, { nickname: 'token-there' })))
+		try {
+			await hereStream.next(isEvent('hello'))
+			await thereStream.next(isEvent('hello'))
+			await accounts.deactivate(here.id, { kind: 'system' })
+			await hereStream.waitEnded()
+			expect(thereStream.ended).toBe(false)
+			const { withPlatformAccounts } = await import('../src/cli/platform-database')
+			await withPlatformAccounts({ ...process.env, SPECDESK_DATABASE_URL: `sqlite://${(database.config as { path: string }).path}` }, async (cli) => {
+				await cli.deactivate(there.id, { kind: 'cli', label: 'test' })
+				// Restoring at once does not keep the token alive.
+				await cli.restore(there.id, { kind: 'cli', label: 'test' })
+			})
+			expect(thereStream.ended).toBe(false)
+			// What the heartbeat does: re-read the accounts behind linked tokens and revoke the ones that ended.
+			await (await transitionalProject().then(project => project.access())).reconcileAccountTokens()
+			await thereStream.waitEnded()
+		}
+		finally {
+			hereStream.close()
+			thereStream.close()
 		}
 	})
 

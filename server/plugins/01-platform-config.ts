@@ -1,3 +1,4 @@
+import { assertArgon2Available } from '../../src/platform/accounts/password'
 import { loadPlatformConfig, PlatformConfigError, scrubSecretEnvironment, secretLiteralsForRedaction, setPlatformConfig } from '../../src/platform/config'
 import { registerSecretLiterals } from '../../src/server/access/credentials'
 import { diagnostics, setDiagnosticsLevel } from '../../src/logging/diagnostics'
@@ -14,6 +15,8 @@ export default defineNitroPlugin(() => {
 	if (import.meta.prerender) return
 	try {
 		const config = loadPlatformConfig(process.env)
+		// 密碼雜湊需要 Node.js 內建的 crypto.argon2（P0-05）；沒有的話現在就失敗，不等到第一次登入。
+		assertArgon2Available()
 		registerSecretLiterals(secretLiteralsForRedaction(config))
 		if (!import.meta.dev) scrubSecretEnvironment(process.env)
 		setDiagnosticsLevel(config.logLevel)

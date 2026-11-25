@@ -24,14 +24,17 @@ import KitLinkButton from '~/components/KitLinkButton.vue'
 /**
  * Members (accepted identity decision 12): the served Workspace's roster, for a holder of `members.manage` on a
  * loopback origin or an `https` configured origin (Rule 01a11485-eb86-7a69-bf1b-70d492ee3be4).
- * Each member is listed with its kind, label, key count, Tokens and sessions (Rule
+ * Each member is listed with its kind, label, key count, Tokens and linked platform account (Rule
  * 01a11c09-ba13-71f1-8194-898b221f6c8a), and its keys are edited in the key checklist (Rule
- * 01a11c09-ba80-7bef-96fe-4a4bae3ab528). Tokens are revealed once at creation; invites are single-use links.
+ * 01a11c09-ba80-7bef-96fe-4a4bae3ab528). Tokens are revealed once at creation.
+ *
+ * P0-05：人改用平台帳號登入，名冊的邀請連結和 session 清單拿掉了；人類成員可以連結一個平台帳號（帳號名稱），
+ * 那個帳號登入後就以這個成員的 key 操作。帳號本身的管理（建立、設定連結、停用）是平台管理員的事（P0-18）。
  */
-type MemberRow = Readonly<{ id: string; nickname: string; kind: MemberKind; createdAt: string; activeTokens: number; activeSessions: number; keys: readonly string[]; label: MemberLabel }>
+type MemberAccount = Readonly<{ id: string; username: string; displayName: string; active: boolean }>
+type MemberRow = Readonly<{ id: string; nickname: string; kind: MemberKind; createdAt: string; activeTokens: number; keys: readonly string[]; label: MemberLabel; account: MemberAccount | null }>
 type Roster = Readonly<{ workspaceRoot: string; hint: string; members: MemberRow[]; presets: LabelPreset[] }>
 type TokenRow = Readonly<{ id: string; member: string; memberId: string; label: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null; active: boolean }>
-type SessionRow = Readonly<{ id: string; member: string; userAgent: string; lastSeenAt: string; expiresAt: string; current: boolean }>
 type Attempts = Readonly<{ total: number; recent: readonly Readonly<{ at: string; userAgent: string }>[] }>
 
 // Untyped request helper: Nitro's typed-route inference overflows on this many access routes.
@@ -44,7 +47,6 @@ const fmt = useWorkbenchFormat()
 
 const roster = ref<Roster>()
 const tokens = ref<TokenRow[]>([])
-const sessions = ref<SessionRow[]>([])
 const attempts = ref<Attempts>({ total: 0, recent: [] })
 const loading = ref(true)
 const loadError = ref('')
@@ -58,15 +60,13 @@ async function load(): Promise<void> {
 	loadError.value = ''
 	adminOriginRefused.value = false
 	try {
-		const [members, tokenList, sessionList, attemptList] = await Promise.all([
+		const [members, tokenList, attemptList] = await Promise.all([
 			api<Roster>('/api/access/members'),
 			api<{ tokens: TokenRow[] }>('/api/access/tokens'),
-			api<{ sessions: SessionRow[] }>('/api/access/sessions'),
 			api<Attempts>('/api/access/mcp-attempts'),
 		])
 		roster.value = members
 		tokens.value = tokenList.tokens.filter(token => token.active)
-		sessions.value = sessionList.sessions
 		attempts.value = attemptList
 	}
 	catch (cause) {
@@ -99,9 +99,10 @@ async function mutate(run: () => Promise<unknown>, success?: string): Promise<bo
 const isSelf = (row: MemberRow) => row.id === access.member.value?.id
 
 // ---- Add a member, or edit one's nickname and keys ("Edit access") ----
-type Editor = { member?: MemberRow; nickname: string; kind: MemberKind; keys: string[] }
+/** `account`：連結的平台帳號的帳號名稱（只有人類成員），空字串表示不連結。 */
+type Editor = { member?: MemberRow; nickname: string; kind: MemberKind; keys: string[]; account: string }
 const editorOpen = ref(false)
-const editor = reactive<Editor>({ nickname: '', kind: 'human', keys: [] })
+const editor = reactive<Editor>({ nickname: '', kind: 'human', keys: [], account: '' })
 const saving = ref(false)
 const editorError = shallowRef<FetchErrorDetails>()
 const presets = computed(() => roster.value?.presets ?? [])
@@ -113,13 +114,13 @@ function presetKeys(id: string, kind: MemberKind): string[] {
 }
 
 function openAdd(kind: MemberKind = 'human'): void {
-	Object.assign(editor, { member: undefined, nickname: '', kind, keys: presetKeys(kind === 'agent' ? 'editor' : 'reviewer', kind) })
+	Object.assign(editor, { member: undefined, nickname: '', kind, keys: presetKeys(kind === 'agent' ? 'editor' : 'reviewer', kind), account: '' })
 	editorError.value = undefined
 	editorOpen.value = true
 }
 
 function openEdit(row: MemberRow): void {
-	Object.assign(editor, { member: row, nickname: row.nickname, kind: row.kind, keys: [...row.keys] })
+	Object.assign(editor, { member: row, nickname: row.nickname, kind: row.kind, keys: [...row.keys], account: row.account?.username ?? '' })
 	editorError.value = undefined
 	editorOpen.value = true
 }
@@ -133,12 +134,13 @@ function setNewKind(kind: MemberKind): void {
 async function saveEditor(): Promise<void> {
 	if (saving.value) return
 	const nickname = editor.nickname.trim()
+	const account = editor.kind === 'human' ? editor.account.trim().toLowerCase() : ''
 	const member = editor.member
 	saving.value = true
 	editorError.value = undefined
 	try {
 		if (!member) {
-			await api('/api/access/members', { method: 'POST', body: { nickname, kind: editor.kind, keys: editor.keys } })
+			await api('/api/access/members', { method: 'POST', body: { nickname, kind: editor.kind, keys: editor.keys, ...(account ? { account } : {}) } })
 			feedback.success(t('access.members.added', { nickname }))
 		}
 		else {
@@ -151,6 +153,7 @@ async function saveEditor(): Promise<void> {
 				...(grant.length > 0 ? { grant } : {}),
 				...(revoke.length > 0 ? { revoke } : {}),
 				...(nickname !== member.nickname ? { nickname } : {}),
+				...(member.kind === 'human' && account !== (member.account?.username ?? '') ? { account: account || null } : {}),
 			}
 			if (Object.keys(body).length > 0) {
 				await api(`/api/access/members/${member.id}`, { method: 'PATCH', body })
@@ -233,27 +236,9 @@ async function revokeToken(row: TokenRow): Promise<void> {
 	await mutate(() => api(`/api/access/tokens/${row.id}`, { method: 'DELETE' }), t('access.tokens.revoked', { id: row.id }))
 }
 
-// ---- Invites ----
-const invite = ref<Readonly<{ nickname: string; url: string; expiresAt: string }>>()
-async function createInvite(row: MemberRow): Promise<void> {
-	try {
-		// The link names the origin this page was loaded from: the one the request's Host matched.
-		const result = await api<{ url: string; expiresAt: string }>('/api/access/invites', { method: 'POST', body: { memberId: row.id } })
-		invite.value = { nickname: row.nickname, ...result }
-	}
-	catch (cause) {
-		feedback.error(cause, t('access.members.errorTitle'))
-	}
-}
-
 async function copy(value: string): Promise<void> {
 	if (await copyText(value)) feedback.success(t('access.tokens.copied'))
 	else feedback.error(undefined, t('access.tokens.copyFailed'))
-}
-
-// ---- Sessions ----
-async function endSession(row: SessionRow): Promise<void> {
-	await mutate(() => api(`/api/access/sessions/${row.id}`, { method: 'DELETE' }), t('access.sessions.revoked'))
 }
 
 // ---- MCP clients without a token ----
@@ -269,7 +254,6 @@ function memberActions(row: MemberRow): DropdownMenuItem[][] {
 		{ label: t('access.members.editAccess'), icon: 'i-lucide-shield-check', onSelect: () => openEdit(row) },
 		{ label: t('access.members.createToken'), icon: 'i-lucide-key-round', onSelect: () => openToken(row) },
 	]
-	if (row.kind === 'human') first.push({ label: t('access.members.invite'), icon: 'i-lucide-link', onSelect: () => { void createInvite(row) } })
 	return [first, [{ label: t('access.members.remove'), icon: 'i-lucide-user-minus', color: 'error', disabled: isSelf(row), onSelect: () => { removing.value = row } }]]
 }
 
@@ -279,7 +263,7 @@ const memberColumns = computed<TableColumn<MemberRow>[]>(() => [
 	{ id: 'label', header: t('access.members.columns.label') },
 	{ id: 'keys', header: t('access.members.columns.keys') },
 	{ accessorKey: 'activeTokens', header: t('access.members.columns.tokens') },
-	{ accessorKey: 'activeSessions', header: t('access.members.columns.sessions') },
+	{ id: 'account', header: t('access.members.columns.account') },
 	{ id: 'actions', header: () => h('span', { class: 'sr-only' }, t('access.members.actionsColumn')) },
 ])
 const tokenColumns = computed<TableColumn<TokenRow>[]>(() => [
@@ -288,13 +272,6 @@ const tokenColumns = computed<TableColumn<TokenRow>[]>(() => [
 	{ accessorKey: 'label', header: t('access.tokens.columns.label') },
 	{ accessorKey: 'expiresAt', header: t('access.tokens.columns.expires') },
 	{ accessorKey: 'lastUsedAt', header: t('access.tokens.columns.lastUsed') },
-	{ id: 'actions', header: () => h('span', { class: 'sr-only' }, t('access.members.actionsColumn')) },
-])
-const sessionColumns = computed<TableColumn<SessionRow>[]>(() => [
-	{ accessorKey: 'member', header: t('access.sessions.columns.member') },
-	{ accessorKey: 'userAgent', header: t('access.sessions.columns.device') },
-	{ accessorKey: 'lastSeenAt', header: t('access.sessions.columns.lastSeen') },
-	{ accessorKey: 'expiresAt', header: t('access.sessions.columns.expires') },
 	{ id: 'actions', header: () => h('span', { class: 'sr-only' }, t('access.members.actionsColumn')) },
 ])
 const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 'text-sm' }
@@ -452,6 +429,29 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
           <template #kind-cell="{ row }">
             <span class="text-muted">{{ t(`access.kind.${row.original.kind}`) }}</span>
           </template>
+          <template #account-cell="{ row }">
+            <span
+              v-if="row.original.account"
+              class="inline-flex items-center gap-1.5"
+              data-member-account
+            >
+              <span
+                class="font-mono text-default"
+                translate="no"
+              >{{ row.original.account.username }}</span>
+              <KitBadge
+                v-if="!row.original.account.active"
+                tone="warning"
+                variant="subtle"
+              >
+                {{ t('access.members.accountDeactivated') }}
+              </KitBadge>
+            </span>
+            <span
+              v-else
+              class="text-muted"
+            >{{ row.original.kind === 'human' ? t('access.members.accountNone') : '—' }}</span>
+          </template>
           <template #label-cell="{ row }">
             <div class="flex flex-wrap items-center gap-1.5">
               <KitBadge
@@ -547,55 +547,6 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
           </template>
         </UTable>
       </section>
-
-      <section class="space-y-2 px-4 py-3">
-        <h2 class="text-sm font-semibold text-highlighted">
-          {{ t('access.sessions.title') }}
-        </h2>
-        <UTable
-          :data="sessions"
-          :columns="sessionColumns"
-          :loading="loading"
-          :empty="t('access.sessions.empty')"
-          :ui="tableUi"
-        >
-          <template #member-cell="{ row }">
-            <span class="font-medium text-highlighted">{{ row.original.member }}</span>
-            <KitBadge
-              v-if="row.original.current"
-              tone="neutral"
-              variant="soft"
-              class="ms-1.5"
-            >
-              {{ t('access.sessions.current') }}
-            </KitBadge>
-          </template>
-          <template #userAgent-cell="{ row }">
-            <span
-              class="block max-w-56 truncate text-muted"
-              translate="no"
-            >{{ row.original.userAgent || '—' }}</span>
-          </template>
-          <template #lastSeenAt-cell="{ row }">
-            {{ fmt.dateTime(row.original.lastSeenAt) }}
-          </template>
-          <template #expiresAt-cell="{ row }">
-            {{ fmt.date(row.original.expiresAt) }}
-          </template>
-          <template #actions-cell="{ row }">
-            <div class="flex justify-end">
-              <KitButton
-                variant="outline"
-                size="xs"
-                :aria-label="t('access.sessions.revokeLabel', { member: row.original.member, device: row.original.userAgent || '—' })"
-                @click="endSession(row.original)"
-              >
-                {{ t('access.sessions.revoke') }}
-              </KitButton>
-            </div>
-          </template>
-        </UTable>
-      </section>
     </div>
 
     <USlideover
@@ -647,6 +598,20 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
             >
               {{ t(`access.kind.${editor.kind}`) }}
             </p>
+          </UFormField>
+          <UFormField
+            v-if="editor.kind === 'human'"
+            :label="t('access.members.accountLabel')"
+            :help="t('access.members.accountHelp')"
+            name="account"
+          >
+            <UInput
+              v-model="editor.account"
+              autocomplete="off"
+              spellcheck="false"
+              class="w-full font-mono"
+              data-member-editor-account
+            />
           </UFormField>
           <MemberKeyEditor
             v-model:keys="editor.keys"
@@ -773,34 +738,6 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
             </KitButton>
           </div>
         </UForm>
-      </template>
-    </UModal>
-
-    <UModal
-      :open="Boolean(invite)"
-      :title="invite ? t('access.invites.title', { nickname: invite.nickname }) : ''"
-      :description="invite ? t('access.invites.description', { nickname: invite.nickname, time: fmt.dateTime(invite.expiresAt) }) : ''"
-      @update:open="(open: boolean) => { if (!open) invite = undefined }"
-    >
-      <template #body>
-        <div
-          v-if="invite"
-          class="flex items-center gap-2"
-        >
-          <UInput
-            :model-value="invite.url"
-            readonly
-            class="w-full font-mono"
-            @focus="($event.target as HTMLInputElement).select()"
-          />
-          <KitButton
-            variant="outline"
-            icon="copy"
-            @click="copy(invite.url)"
-          >
-            {{ t('access.tokens.copy') }}
-          </KitButton>
-        </div>
       </template>
     </UModal>
 

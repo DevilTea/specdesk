@@ -4,7 +4,8 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { provisionToken, sessionCookieFor } from './access'
+import { provisionToken } from './access'
+import { provisionAccount, signIn, type TestAccount } from './accounts'
 
 export type WorkbenchServer = Readonly<{
 	origin: string
@@ -16,9 +17,11 @@ export type WorkbenchServer = Readonly<{
 	home: string
 	/** A human Owner's bearer token in the private Workspace copy's roster (this server's SPECDESK_HOME). */
 	token: string
+	/** 這位 Owner 連結的平台帳號（P0-05），可以再登入一次拿新的 session。 */
+	account: TestAccount
 	/** That Owner's Workbench session cookie, for browsers and Workbench-only routes such as resolve. */
 	cookie: Readonly<{ name: string; value: string }>
-	/** `cookie` header value for `fetch`. */
+	/** `cookie` 和 `origin` header，給 `fetch` 用（改變狀態的 cookie 請求要帶 Origin）。 */
 	headers: Readonly<Record<string, string>>
 	close: () => Promise<void>
 	/** Stops the server process and starts a new one on the same port, Workspace and `SPECDESK_HOME`. */
@@ -55,12 +58,15 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 	const workspaceRoot = await mkdtemp(join(REPOSITORY_ROOT, '.specdesk-browser-test-'))
 	const home = await mkdtemp(join(tmpdir(), 'specdesk-browser-home-'))
 	let token: string
+	let account: TestAccount
 	try {
 		// The fixture is a current-schema Workspace (schemaVersion 1): its root holds workspace.json and
 		// access-presets.json. The private copy is served as copied.
 		await cp(WORKBENCH_FIXTURE_WORKSPACE, workspaceRoot, { recursive: true })
 		await options.prepare?.(workspaceRoot)
 		token = await provisionToken(workspaceRoot, { nickname: 'tester', kind: 'human', preset: 'owner' }, { home })
+		// 平台帳號建在這個伺服器的 SPECDESK_HOME 裡的平台資料庫，伺服器子程序開的是同一個（P0-05）。
+		account = await provisionAccount(workspaceRoot, { nickname: 'tester', preset: 'owner', home })
 	}
 	catch (error) {
 		// A copy that never served leaves nothing behind in the repository.
@@ -132,8 +138,8 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 
 	const state = await ready()
 	if (state === 'ready') {
-		const cookie = await sessionCookieFor(origin, token)
-		return { origin, workspaceRoot, home, token, cookie, headers: { cookie: `${cookie.name}=${cookie.value}` }, close, restart }
+		const cookie = await signIn(origin, account)
+		return { origin, workspaceRoot, home, token, account, cookie, headers: { cookie: `${cookie.name}=${cookie.value}`, origin }, close, restart }
 	}
 	await close()
 	throw new Error(state === 'exited'

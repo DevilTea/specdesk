@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import { type PermissionKey } from '../src/application/access/keys'
-import { presetKeys, provisionToken, sessionCookieFor } from './support/access'
+import { presetKeys } from './support/access'
+import { provisionAccount, signIn } from './support/accounts'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
 
 /**
@@ -41,7 +42,7 @@ type Cookie = Readonly<{ name: string; value: string }>
 
 /** A human member holding exactly `keys`, signed in to the Workbench. */
 async function memberCookie(keys: readonly PermissionKey[], nickname = `p4-${unique()}`): Promise<Cookie> {
-	return await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname, kind: 'human', keys }, { home: server.home }))
+	return await signIn(server.origin, await provisionAccount(server.workspaceRoot, { nickname, keys, home: server.home }))
 }
 
 async function open(path: string, cookie: Cookie): Promise<{ context: BrowserContext; page: Page }> {

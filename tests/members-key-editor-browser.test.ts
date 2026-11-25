@@ -330,7 +330,7 @@ describe('refusals shown in place', () => {
 			const refused = page.locator('[data-testid="admin-origin-refused"]')
 			await refused.waitFor({ timeout: 15_000 })
 			expect(await refused.innerText()).toContain('這個網址無法管理名冊')
-			expect(await refused.innerText()).toContain('成員、Token、登入連結與工作階段只能在伺服器主機的本機迴路網址或 HTTPS 網址上管理')
+			expect(await refused.innerText()).toContain('成員與 Token 只能在伺服器主機的本機迴路網址或 HTTPS 網址上管理')
 		}
 		finally { await context.close() }
 	}, 60_000)

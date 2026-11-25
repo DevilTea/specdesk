@@ -62,7 +62,11 @@
     }
   },
   "overview": {
-    "title": "總覽"
+    "title": "總覽",
+    "notMember": {
+      "title": "你還不是這個 Workspace 的成員",
+      "description": "你已經以 {username} 登入，但這個帳號還沒有連結到這個 Workspace 的成員，所以看不到內容。請名冊管理者執行 {command}。"
+    }
   },
   "workspaceMenu": {
     "label": "Workspace",
@@ -92,21 +96,48 @@
   "access": {
     "login": {
       "title": "登入 specdesk",
-      "description": "開啟 specdesk dev 或 Owner 提供的登入連結，或貼上成員 Token。",
-      "signingIn": "正在登入…",
-      "tokenLabel": "成員 Token",
-      "tokenHelp": "登入後 Token 仍然有效。請只貼到這個 Workbench。",
+      "description": "用你的平台帳號登入。",
+      "identifierLabel": "帳號名稱或電子郵件",
+      "passwordLabel": "密碼",
       "submit": "登入",
-      "recoverTitle": "沒有連結？",
-      "recover": "在主機上執行 {command} 以取得新的單次登入連結。",
-      "plainHttp": "此頁面使用未加密的 HTTP。同一網路上的任何人都能擷取並重複使用登入連結、工作階段 Cookie 與 Token。",
+      "recoverTitle": "忘記密碼？",
+      "recover": "請平台管理員給你新的設定連結：管理員在主機上執行 {command}。",
+      "plainHttp": "此頁面使用未加密的 HTTP。同一網路上的任何人都能擷取並重複使用密碼、工作階段 Cookie 與 Token。",
       "errors": {
-        "invalid": "此連結或 Token 對這個 Workspace 無效。登入連結只能使用一次，並於 24 小時後失效。",
-        "rateLimited": "此位址的失敗嘗試過多，請稍候一分鐘再試。",
-        "failed": "登入失敗，請再試一次。"
+        "invalid": "帳號名稱或密碼不正確。",
+        "rateLimited": "登入失敗的次數過多，請稍候再試。",
+        "failed": "登入失敗，請再試一次。",
+        "rateLimitedFor": "登入失敗的次數過多，請在 {n} 秒後再試。 | 登入失敗的次數過多，請在 {n} 秒後再試。",
+        "busy": "伺服器正忙著驗證密碼，請稍後再試。"
       },
       "expiredTitle": "你的工作階段已結束",
-      "expiredDescription": "請重新登入，即可回到剛才的頁面。"
+      "expiredDescription": "請重新登入，即可回到剛才的頁面。",
+      "passwordSetTitle": "密碼已設定",
+      "passwordSetDescription": "請用新密碼登入。"
+    },
+    "setup": {
+      "title": "設定密碼",
+      "description": "替 {username} 設定密碼，之後用它登入。",
+      "checking": "正在檢查設定連結…",
+      "passwordLabel": "新密碼",
+      "passwordHelp": "至少 {count} 個字元。",
+      "confirmLabel": "再輸入一次密碼",
+      "submit": "設定密碼",
+      "mismatch": "兩次輸入的密碼不一樣。",
+      "tooShort": "密碼至少要 {count} 個字元。",
+      "expires": "這個連結在 {time} 失效。",
+      "signInLink": "前往登入",
+      "errors": {
+        "missing": "這個頁面需要平台管理員給你的設定連結，請開啟完整的連結。",
+        "invalid": "這個設定連結無效，可能輸入錯誤，或已經被新的連結取代。請向平台管理員索取新的連結。",
+        "expired": "這個設定連結已經失效，請向平台管理員索取新的連結。",
+        "used": "這個設定連結已經用過了。請用你的密碼登入，或向平台管理員索取新的連結。",
+        "deactivated": "這個帳號已停用，請洽平台管理員。",
+        "rateLimited": "這個位址送出的無效設定連結過多，請稍候再試。",
+        "failed": "無法檢查設定連結，請再試一次。",
+        "busy": "伺服器正忙著驗證密碼，請稍後再試。"
+      },
+      "tooLong": "密碼最多 {count} 個字元。"
     },
     "kind": {
       "human": "人員",
@@ -116,7 +147,9 @@
       "label": "已以 {nickname}（{kind}，{label}）登入",
       "members": "成員",
       "signOut": "登出",
-      "signedOut": "已登出。"
+      "signedOut": "已登出。",
+      "notMember": "不是成員",
+      "accountLabel": "已以 {username} 登入，不是這個 Workspace 的成員"
     },
     "members": {
       "title": "成員",
@@ -126,7 +159,7 @@
       "rosterHelp": "儲存在這台主機上，不會進入 Workspace 或 Git。",
       "add": "新增成員",
       "addTitle": "新增成員",
-      "addDescription": "之後可以給人員登入連結，或給 Agent 一個 Token。",
+      "addDescription": "把人員連結到他的平台帳號，對方就能登入；Agent 則給一個 Token。",
       "nicknameLabel": "暱稱",
       "nicknameHelp": "小寫英文字母、數字、句點、底線與連字號，最多 32 個字元。",
       "kindLabel": "類型",
@@ -135,18 +168,17 @@
       "you": "你",
       "remove": "移除",
       "removeTitle": "要移除 {nickname} 嗎？",
-      "removeDescription": "其 Token、登入連結與工作階段會立即失效。其寫下的紀錄會保留原名稱。",
+      "removeDescription": "對方的 Token 會立即失效。對方寫下的紀錄仍保留名稱。",
       "removed": "已移除 {nickname}。",
       "actionsLabel": "{nickname} 的操作",
       "createToken": "建立 Token",
-      "invite": "登入連結",
       "columns": {
         "member": "成員",
         "kind": "類型",
         "label": "權限",
         "keys": "權限鍵",
         "tokens": "Token",
-        "sessions": "工作階段"
+        "account": "帳號"
       },
       "errorTitle": "無法更新名冊",
       "adminOriginTitle": "這個網址無法管理名冊",
@@ -159,7 +191,11 @@
       "unheldTitle": "有 {n} 個權限鍵沒有任何人員持有 | 有 {n} 個權限鍵沒有任何人員持有",
       "unheldDescription": "目前沒有任何人員持有這些權限鍵，在有人獲得之前，沒有人能在 Workbench 中使用它們。",
       "unheldAction": "開啟你的權限鍵清單",
-      "unheldPresetsAction": "開啟存取預設集"
+      "unheldPresetsAction": "開啟存取預設集",
+      "accountLabel": "平台帳號",
+      "accountHelp": "這個人登入用的帳號名稱，登入後以這個成員的權限鍵操作。可以先留空，之後再連結。",
+      "accountNone": "未連結",
+      "accountDeactivated": "已停用"
     },
     "presets": {
       "title": "存取預設集",
@@ -270,24 +306,6 @@
         "lastUsed": "最後使用"
       }
     },
-    "invites": {
-      "title": "{nickname} 的登入連結",
-      "description": "只能使用一次，於 {time} 失效。它會讓一個瀏覽器以 {nickname} 登入。"
-    },
-    "sessions": {
-      "title": "工作階段",
-      "empty": "沒有有效的工作階段。",
-      "current": "此瀏覽器",
-      "revoke": "結束工作階段",
-      "revokeLabel": "結束 {member} 在 {device} 的工作階段",
-      "revoked": "已結束工作階段。",
-      "columns": {
-        "member": "成員",
-        "lastSeen": "最後活動",
-        "expires": "到期",
-        "device": "瀏覽器"
-      }
-    },
     "mcpAttempts": {
       "title": "沒有 Token 的 MCP 用戶端",
       "description": "{n} 個 /mcp 請求沒有有效的 Token。最近一次在 {time}，來自 {agent}。 | {n} 個 /mcp 請求沒有有效的 Token。最近一次在 {time}，來自 {agent}。",
@@ -349,7 +367,7 @@
         "handoff_export": "匯出 Handoff。",
         "locks_force_release": "解除其他成員的編輯鎖定。",
         "presets_manage": "編輯存取預設集。",
-        "members_manage": "管理成員、Token、登入連結與工作階段。"
+        "members_manage": "管理成員、成員的 Token 和平台帳號的連結。"
       }
     },
     "requiresKey": "需要權限鍵 {key}。"
@@ -383,7 +401,6 @@
       "invalid_label": "標籤無效。",
       "invalid_nickname": "暱稱只能使用小寫字母、數字與連字號。",
       "invalid_keys": "這些權限鍵無效。",
-      "invite_human_only": "登入連結只能給人員使用。請改為 Agent 建立 Token。",
       "key_human_only": "Agent 不能持有僅限人員的權限鍵。",
       "key_requires": "這些權限鍵需要成員尚未持有的其他權限鍵。",
       "kind_immutable": "成員類型建立後無法變更。",
@@ -391,7 +408,6 @@
       "lock_busy": "成員名單正忙碌中，請稍後再試。",
       "member_not_found": "沒有這位成員。",
       "nickname_taken": "這個暱稱已在此 Workspace 中使用。",
-      "session_not_found": "這個工作階段不存在或已結束。",
       "token_not_found": "這個 Token 不存在或已撤銷。",
       "unknown_key": "這個版本的 specdesk 沒有這個權限鍵。",
       "preset_duplicate": "兩個存取預設集的權限鍵會完全相同，每個預設集都需要不同的權限鍵組合。",
@@ -402,13 +418,21 @@
       "presets_missing": "這個 Workspace 沒有存取預設集檔案，因此所有成員都標示為「自訂」。儲存預設集即會建立此檔案。",
       "roster_missing": "這個 Workspace 還沒有成員名單。",
       "store_invalid": "成員名單檔案已損壞。",
-      "admin_origin_rejected": "成員、Token、登入連結與工作階段只能在伺服器主機的本機迴路網址或 HTTPS 網址上管理，不會透過網路上未加密的 HTTP 進行。請改用上述網址，或在主機上使用 specdesk member、specdesk token、specdesk invite 與 specdesk session 指令。"
+      "admin_origin_rejected": "成員與 Token 只能在伺服器主機的本機迴路網址或 HTTPS 網址上管理，不會透過網路上未加密的 HTTP 進行。請改用上述網址，或在主機上使用 specdesk member 與 specdesk token 指令。",
+      "account_linked": "這個平台帳號已經連結到這個 Workspace 的另一位成員。",
+      "account_human_only": "只有人員可以連結平台帳號，Agent 使用 Token。",
+      "account_not_found": "沒有這個帳號名稱的平台帳號。",
+      "invite_human_only": "登入連結只能給人員使用。請改為 Agent 建立 Token。",
+      "session_not_found": "這個工作階段不存在或已結束。"
     },
     "auth": {
-      "invalid_credential": "此連結或 Token 對這個 Workspace 無效。",
-      "rate_limited": "登入嘗試次數過多，請稍候一分鐘再試。",
+      "invalid_credential": "你的登入或 Token 無效，請重新登入。",
+      "rate_limited": "登入嘗試次數過多，請稍候再試。",
       "required": "請登入以繼續。",
-      "scope_denied": "你的權限鍵無法執行此操作。"
+      "scope_denied": "你的權限鍵無法執行此操作。",
+      "invalid_credentials": "帳號名稱或密碼不正確。",
+      "provider_unavailable": "這台伺服器沒有啟用這種登入方式。",
+      "busy": "伺服器正忙著驗證密碼，請稍後再試。"
     },
     "resource": {
       "locked": "目前有其他人正在編輯這項內容。"
@@ -436,7 +460,8 @@
       "cross_site_rejected": "拒絕來自其他網站的請求。",
       "host_rejected": "此伺服器只回應自己的位址。",
       "origin_rejected": "拒絕來自其他來源的請求。",
-      "not_found": "這個位址沒有內容。"
+      "not_found": "這個位址沒有內容。",
+      "origin_required": "請求沒有標明來自哪個網站，所以被拒絕。"
     },
     "transport": {
       "malformed_payload": "請求內容必須是 JSON 物件。"
@@ -480,6 +505,25 @@
     },
     "reference": {
       "invalid_absolute_uri": "請使用完整網址，例如 https://example.com/spec。"
+    },
+    "account": {
+      "invalid_username": "帳號名稱使用小寫英文字母、數字、句點、底線和連字號，最多 32 個字元。",
+      "username_taken": "另一個帳號已經使用這個帳號名稱。",
+      "invalid_email": "這不是電子郵件地址。",
+      "email_taken": "另一個帳號已經使用這個電子郵件。",
+      "invalid_display_name": "顯示名稱是一行文字，最多 100 個字元。",
+      "not_found": "沒有這個平台帳號。",
+      "deactivated": "這個帳號已停用。",
+      "invalid_expiry": "設定連結的有效時間是 1 到 720 小時。",
+      "setup_link_invalid": "這個設定連結無效。",
+      "setup_link_expired": "這個設定連結已經失效。",
+      "setup_link_used": "這個設定連結已經用過了。",
+      "password_too_short": "密碼太短。",
+      "password_too_long": "密碼太長。"
+    },
+    "platform": {
+      "admin_origin_rejected": "平台管理只能在伺服器主機的本機迴路網址或 HTTPS 網址上進行，不會透過網路上未加密的 HTTP 進行。",
+      "admin_required": "只有平台管理員可以執行這個操作。"
     }
   },
   "diagnosticFallback": {
@@ -501,6 +545,8 @@
     "revision": "修訂紀錄無效。",
     "database": "平台資料庫目前無法使用。",
     "instance": "另一個 specdesk 實例正在使用這個資料目錄或資料庫。",
-    "project": "這個專案目前無法使用。"
+    "project": "這個專案目前無法使用。",
+    "account": "無法變更平台帳號。",
+    "platform": "平台管理拒絕了這個請求。"
   }
 }

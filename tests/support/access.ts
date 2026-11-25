@@ -101,17 +101,3 @@ export async function provisionToken(
 export function bearer(token: string): Record<string, string> {
 	return { authorization: `Bearer ${token}` }
 }
-
-/** Exchanges a token for a Workbench session cookie (`name=value`). */
-export async function sessionCookieFor(origin: string, token: string): Promise<{ name: string; value: string }> {
-	const response = await fetch(`${origin}/api/session/login`, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ credential: token }),
-	})
-	if (!response.ok) throw new Error(`Sign-in failed: ${response.status} ${await response.text()}`)
-	const setCookie = response.headers.get('set-cookie') ?? ''
-	const pair = setCookie.split(';', 1)[0] ?? ''
-	const index = pair.indexOf('=')
-	return { name: pair.slice(0, index), value: pair.slice(index + 1) }
-}

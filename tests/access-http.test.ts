@@ -12,7 +12,7 @@ import mcpRoute from '../server/routes/mcp'
 import readResourceRoute from '../server/api/resources/[kind]/[key].get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
 import healthRoute from '../server/api/health.get'
-import loginRoute from '../server/api/session/login.post'
+import signInRoute from '../server/api/auth/sign-in.post'
 import sessionGetRoute from '../server/api/session.get'
 import sessionDeleteRoute from '../server/api/session.delete'
 import locksRoute from '../server/api/locks.get'
@@ -24,20 +24,22 @@ import memberDeleteRoute from '../server/api/access/members/[id].delete'
 import tokensGetRoute from '../server/api/access/tokens.get'
 import tokensPostRoute from '../server/api/access/tokens.post'
 import tokenDeleteRoute from '../server/api/access/tokens/[id].delete'
-import invitesPostRoute from '../server/api/access/invites.post'
-import sessionsGetRoute from '../server/api/access/sessions.get'
-import sessionDeleteByIdRoute from '../server/api/access/sessions/[id].delete'
 import mcpAttemptsRoute from '../server/api/access/mcp-attempts.get'
+import platformAccountsPostRoute from '../server/api/platform/accounts.post'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { generateCredential } from '../src/server/access/credentials'
 import { runAccessCommand } from '../src/cli/access'
-import { createInvite, removeMember, revokeToken } from '../src/server/access/roster'
+import { addMember, removeMember, revokeToken } from '../src/server/access/roster'
 import { AccessStore, accessStorePaths, resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { LOOPBACK_ONLY_NETWORK, resolveNetworkConfig, setServerNetwork, type NetworkConfig } from '../src/server/network-access'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
+import { getPlatformConfig, loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { AccountService } from '../src/platform/accounts/service'
+import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { presetKeys, provisionToken } from './support/access'
+import { createPasswordAccount, provisionAccount, type TestAccount } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { BUILT_IN_ACCESS_PRESETS, PERMISSION_KEYS } from '../src/application/access/keys'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -51,7 +53,8 @@ let server: Server
 let origin: string
 let agentToken: string
 let ownerCookie: string
-let inviteLink: string | undefined
+let owner: TestAccount
+let startupNotice: readonly string[] | undefined
 let database: TestDatabaseTarget
 const previous = { origin: process.env.SPECDESK_SERVER_ORIGIN }
 
@@ -60,7 +63,9 @@ beforeAll(async () => {
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
 	startServerRuntime({ transitionalWorkspaceRoot: root })
 	// /api/health 在平台資料庫開啟並完成 migration 之後才回 200（P0-04），和實際的伺服器一樣先啟動資料庫。
+	// 平台帳號（P0-05）用平台設定的 session 子金鑰和政策。
 	database = await createTestDatabase('sqlite')
+	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 	await startPlatformDatabase(database.config)
 
 	server = createServer(toNodeListener(buildApp()))
@@ -68,9 +73,9 @@ beforeAll(async () => {
 	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 	process.env.SPECDESK_SERVER_ORIGIN = origin
 
-	// First run: no human Owner yet, so the server creates one and mints a single-use invite.
-	const banner = await (await transitionalProject().then(project => project.access())).bootstrap([origin])
-	inviteLink = banner?.find(line => line.includes('/login#'))?.trim().split(' ').at(-1)
+	// 名冊裡還沒有連結到平台帳號的管理者：啟動時印出怎麼建立帳號、怎麼連結（P0-05 取代第一次啟動的邀請連結）。
+	startupNotice = await (await transitionalProject().then(project => project.access())).startupNotice()
+	owner = await provisionAccount(root, { nickname: 'owner', preset: 'owner', admin: true, accounts: await getAccountService() })
 	agentToken = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
 })
 
@@ -84,7 +89,7 @@ function buildApp(network?: () => NetworkConfig) {
 	router.get('/api/health', healthRoute)
 	router.get('/api/resources/:kind/:key', readResourceRoute)
 	router.put('/api/access-presets', accessPresetsPutRoute)
-	router.post('/api/session/login', loginRoute)
+	router.post('/api/auth/sign-in', signInRoute)
 	router.get('/api/session', sessionGetRoute)
 	router.delete('/api/session', sessionDeleteRoute)
 	router.get('/api/locks', locksRoute)
@@ -96,10 +101,8 @@ function buildApp(network?: () => NetworkConfig) {
 	router.get('/api/access/tokens', tokensGetRoute)
 	router.post('/api/access/tokens', tokensPostRoute)
 	router.delete('/api/access/tokens/:id', tokenDeleteRoute)
-	router.post('/api/access/invites', invitesPostRoute)
-	router.get('/api/access/sessions', sessionsGetRoute)
-	router.delete('/api/access/sessions/:id', sessionDeleteByIdRoute)
 	router.get('/api/access/mcp-attempts', mcpAttemptsRoute)
+	router.post('/api/platform/accounts', platformAccountsPostRoute)
 	router.get('/login', () => '<!doctype html><title>Sign in</title>')
 	app.use(router)
 	return app
@@ -109,6 +112,8 @@ afterAll(async () => {
 	await new Promise<void>(resolve => server.close(() => resolve()))
 	await closeServerRuntime()
 	await closePlatformDatabase()
+	resetAccountService()
+	setPlatformConfig(undefined)
 	await database.dispose()
 	for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
@@ -120,37 +125,67 @@ afterAll(async () => {
 const json = (body: unknown, headers: Record<string, string> = {}) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+/** The Owner's cookie session; state-changing cookie requests carry the browser's `Origin` (D186). */
+const ownerHeaders = (): Record<string, string> => ({ cookie: ownerCookie, origin })
 
-describe('first-run bootstrap and sign-in', () => {
-	it('prints a one-time Owner sign-in link only once, and signs a browser in through the fragment invite', async () => {
-		expect(inviteLink).toMatch(new RegExp(`^${origin}/login#specdesk_i_[a-z2-7]{4}_`, 'u'))
-		expect(await (await transitionalProject().then(project => project.access())).bootstrap([origin])).toBeUndefined()
-		const invite = inviteLink!.split('#')[1]!
-		const login = await fetch(`${origin}/api/session/login`, json({ credential: invite }))
+describe('platform account sign-in on the roster (P0-05)', () => {
+	it('prints how to create and link a platform account while no linked member manages the roster, then nothing', async () => {
+		expect(startupNotice?.join('\n')).toContain('specdesk account create <username> --admin')
+		expect(startupNotice?.join('\n')).toContain('--account <username>')
+		expect(await (await transitionalProject().then(project => project.access())).startupNotice()).toBeUndefined()
+	})
+
+	it('signs the linked Owner in with a password and answers the session with the account and the member', async () => {
+		const login = await fetch(`${origin}/api/auth/sign-in`, json({ identifier: owner.username, password: owner.password }, { origin }))
 		expect(login.status).toBe(200)
-		// Clause 01a11485-faa9: the session wire carries the keys and the label, not a role.
-		const signedIn = await login.json() as { member: Record<string, unknown> }
-		expect(signedIn).toEqual({ member: { id: expect.any(String), nickname: expect.any(String), kind: 'human', keys: [...PERMISSION_KEYS], label: { preset: { id: 'owner', name: 'Owner' } } } })
 		const cookie = login.headers.get('set-cookie')!
-		expect(cookie).toMatch(/^specdesk_session_[a-z2-7]{4}=specdesk_s_[a-z2-7]{4}_/u)
+		expect(cookie).toMatch(/^specdesk_session=[0-9a-f-]{36}\.\d+\./u)
 		expect(cookie).toContain('HttpOnly')
-		expect(cookie).toContain('SameSite=Strict')
+		expect(cookie).toContain('SameSite=Lax')
 		expect(cookie).toContain('Path=/')
 		expect(cookie).not.toContain('Secure')
 		ownerCookie = cookie.split(';', 1)[0]!
 
-		// Single use.
-		const reused = await fetch(`${origin}/api/session/login`, json({ credential: invite }))
-		expect(reused.status).toBe(401)
-		expect(await reused.json()).toMatchObject({ code: 'auth.invalid_credential' })
-
 		const me = await fetch(`${origin}/api/session`, { headers: { cookie: ownerCookie } })
-		const current = await me.json() as { member: Record<string, unknown> }
-		expect(current).toMatchObject({ member: { kind: 'human', keys: [...PERMISSION_KEYS], label: { preset: { id: 'owner', name: 'Owner' } } }, credential: 'session', workspaceRoot: root })
+		const current = await me.json() as { member: Record<string, unknown>; account: Record<string, unknown> }
+		// Clause 01a11485-faa9: the session wire carries the keys and the label, not a role.
+		expect(current).toMatchObject({ account: { username: owner.username, admin: true }, member: { nickname: 'owner', kind: 'human', keys: [...PERMISSION_KEYS], label: { preset: { id: 'owner', name: 'Owner' } } }, credential: 'session', workspaceRoot: root })
 		expect(current.member).not.toHaveProperty('role')
-		expect(current.member).toEqual(signedIn.member)
+	})
+
+	it('refuses a state-changing cookie request without Origin, and one with another Origin at the gate', async () => {
+		const missing = await fetch(`${origin}/api/access/members`, json({ nickname: 'no-origin', keys: ['workspace.read'] }, { cookie: ownerCookie }))
+		expect(missing.status).toBe(403)
+		expect(await missing.json()).toMatchObject({ code: 'request.origin_required' })
+		const foreign = await fetch(`${origin}/api/access/members`, json({ nickname: 'no-origin', keys: ['workspace.read'] }, { cookie: ownerCookie, origin: 'http://evil.test' }))
+		expect(foreign.status).toBe(403)
+		expect(await foreign.json()).toMatchObject({ code: 'request.origin_rejected' })
+		// A bearer token from a script needs no Origin.
+		expect(await (await fetch(`${origin}/api/access-presets`, { ...json(presetsBody, bearer(agentToken)), method: 'PUT' })).json()).not.toMatchObject({ code: 'request.origin_required' })
+		expect((await AccessStore.open({ workspaceRoot: root }))!.data.members.some(member => member.nickname === 'no-origin')).toBe(false)
+	})
+
+	it('gives a signed-in account that no member links no keys, and a session that shows it', async () => {
+		const stranger = await provisionAccountWithoutMember()
+		const login = await fetch(`${origin}/api/auth/sign-in`, json({ identifier: stranger.username, password: stranger.password }, { origin }))
+		const cookie = login.headers.get('set-cookie')!.split(';', 1)[0]!
+		const me = await (await fetch(`${origin}/api/session`, { headers: { cookie } })).json() as Record<string, unknown>
+		expect(me).toMatchObject({ account: { username: stranger.username, admin: false }, member: null, credential: 'session' })
+		const read = await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })
+		expect(read.status).toBe(403)
+		expect(await read.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['workspace.read'] })
+		// Linking it to a member gives it that member's keys on the very next request.
+		const store = (await AccessStore.open({ workspaceRoot: root }))!
+		await store.update(file => addMember(file, { nickname: 'stranger', keys: ['workspace.read'], kind: 'human', accountId: stranger.id }))
+		await (await transitionalProject().then(project => project.access())).refresh(true)
+		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(200)
+		await store.update(file => removeMember(file, 'stranger'))
 	})
 })
+
+async function provisionAccountWithoutMember() {
+	return createPasswordAccount({ accounts: await getAccountService() })
+}
 
 describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', () => {
 	const LAN = 'http://specdesk-lan.test:8080'
@@ -186,14 +221,11 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 		})
 	}
 
-	async function ownerInvite(): Promise<string> {
-		const store = (await AccessStore.open({ workspaceRoot: root }))!
-		const owner = store.data.members.find(member => member.kind === 'human' && member.keys.includes('members.manage'))!
-		return (await store.update(file => createInvite(file, { nickname: owner.nickname }))).credential
-	}
+	const ORIGIN_OF: Readonly<Record<string, string>> = { 'specdesk.corp.example': PROXIED, 'specdesk-lan.test:8080': LAN }
 
+	/** The Owner signs in with the password on the origin `host` names, as a browser there would (with its `Origin`). */
 	async function signIn(host: string, headers: OutgoingHttpHeaders = {}) {
-		const response = await send(host, 'POST', '/api/session/login', headers, { credential: await ownerInvite() })
+		const response = await send(host, 'POST', '/api/auth/sign-in', { origin: ORIGIN_OF[host]!, ...headers }, { identifier: owner.username, password: owner.password })
 		expect(response.status).toBe(200)
 		const setCookie = String(response.headers['set-cookie'])
 		return { setCookie, cookie: setCookie.split(';', 1)[0]! }
@@ -202,11 +234,11 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 	it('sets Secure on the session cookie only for an https origin, whatever X-Forwarded-Proto says', async () => {
 		const secure = await signIn('specdesk.corp.example', { 'x-forwarded-proto': 'http' })
 		expect(secure.setCookie).toMatch(/; Secure$/u)
-		expect(secure.setCookie).toContain('SameSite=Strict')
+		expect(secure.setCookie).toContain('SameSite=Lax')
 		const plain = await signIn('specdesk-lan.test:8080', { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'specdesk.corp.example' })
 		expect(plain.setCookie).not.toContain('Secure')
 		// Sign-out clears the cookie with the same attribute.
-		const out = await send('specdesk.corp.example', 'DELETE', '/api/session', { cookie: secure.cookie })
+		const out = await send('specdesk.corp.example', 'DELETE', '/api/session', { cookie: secure.cookie, origin: PROXIED })
 		expect(out.status).toBe(200)
 		expect(String(out.headers['set-cookie'])).toMatch(/Max-Age=0; Secure$/u)
 	})
@@ -222,11 +254,15 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 		expect(created.json()).toMatchObject({ code: 'access.admin_origin_rejected' })
 		await store.refresh({ force: true })
 		expect(store.data.tokens.length).toBe(before)
-		for (const [method, path, body] of [['GET', '/api/access/members'], ['GET', '/api/access/tokens'], ['GET', '/api/access/sessions'], ['GET', '/api/access/mcp-attempts'], ['POST', '/api/access/invites', { memberId: claude.id }], ['POST', '/api/access/members', { nickname: 'x' }]] as const) {
+		for (const [method, path, body] of [['GET', '/api/access/members'], ['GET', '/api/access/tokens'], ['GET', '/api/access/mcp-attempts'], ['POST', '/api/access/members', { nickname: 'x' }]] as const) {
 			const refused = await send('specdesk-lan.test:8080', method, path, { cookie, ...(method === 'POST' ? { origin: LAN } : {}) }, body)
 			expect(refused.status, `${method} ${path}`).toBe(403)
 			expect(refused.json()).toMatchObject({ code: 'access.admin_origin_rejected' })
 		}
+		// Platform administration is refused there too, because its answers carry one-time setup links.
+		const account = await send('specdesk-lan.test:8080', 'POST', '/api/platform/accounts', { cookie, origin: LAN }, { username: 'lan-made' })
+		expect(account.status).toBe(403)
+		expect(account.json()).toMatchObject({ code: 'platform.admin_origin_rejected' })
 		// Precedence (Clause 01a12500-a619-7fa5-b7f6-797adaf52f34): an Agent's Token lacks members.manage
 		// and would get auth.scope_denied anywhere else.
 		const agent = await send('specdesk-lan.test:8080', 'GET', '/api/access/members', bearer(agentToken))
@@ -238,16 +274,14 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 		expect((await send('specdesk-lan.test:8080', 'GET', '/api/resources/workspace/workspace', bearer(agentToken))).status).toBe(200)
 	})
 
-	it('serves roster administration on an https origin and names the matched origin in sign-in links', async () => {
+	it('serves roster and platform administration on an https origin and names the matched origin in setup links', async () => {
 		const { cookie } = await signIn('specdesk.corp.example')
 		expect((await send('specdesk.corp.example', 'GET', '/api/access/members', { cookie })).status).toBe(200)
-		const store = (await AccessStore.open({ workspaceRoot: root }))!
-		const owner = store.data.members.find(member => member.kind === 'human' && member.keys.includes('members.manage'))!
-		const invite = await send('specdesk.corp.example', 'POST', '/api/access/invites', { cookie, origin: PROXIED, 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' }, { memberId: owner.id })
-		expect(invite.status).toBe(201)
-		expect(invite.json().url).toMatch(/^https:\/\/specdesk\.corp\.example\/login#specdesk_i_/u)
+		const created = await send('specdesk.corp.example', 'POST', '/api/platform/accounts', { cookie, origin: PROXIED, 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' }, { username: `proxied-${Date.now()}` })
+		expect(created.status).toBe(201)
+		expect((created.json().setupLink as { url: string }).url).toMatch(/^https:\/\/specdesk\.corp\.example\/setup-password#specdesk_setup_[a-z2-7]{52}$/u)
 		// The link's origin is the server's choice, never the client's.
-		const chosen = await send('specdesk.corp.example', 'POST', '/api/access/invites', { cookie, origin: PROXIED }, { memberId: owner.id, origin: 'https://attacker.test' })
+		const chosen = await send('specdesk.corp.example', 'POST', '/api/platform/accounts', { cookie, origin: PROXIED }, { username: 'chosen-origin', origin: 'https://attacker.test' })
 		expect(chosen.status).toBe(400)
 	})
 
@@ -339,7 +373,7 @@ describe('authentication on every surface', () => {
 		expect(locks.locks).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude', kind: 'agent' } }])
 		// Force-release needs a human Owner on a cookie session: the agent's bearer token is refused.
 		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(agentToken) })).status).toBe(403)
-		const released = await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: { cookie: ownerCookie } })
+		const released = await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: ownerHeaders() })
 		expect(released.status).toBe(200)
 		expect(((await (await fetch(`${origin}/api/locks`, { headers: { cookie: ownerCookie } })).json()) as { locks: unknown[] }).locks).toEqual([])
 	})
@@ -366,14 +400,14 @@ describe('authentication on every surface', () => {
 		expect(body.message).toContain('signed-in Workbench session')
 		expect(runtime.leases.list()).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude' } }])
 		// The same Owner on a cookie session releases it.
-		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: { cookie: ownerCookie } })).status).toBe(200)
+		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: ownerHeaders() })).status).toBe(200)
 		expect(runtime.leases.list()).toEqual([])
 	})
 })
 
 describe('member keys over the administration wire (issue #142, P5)', () => {
 	type WireMember = { id: string; nickname: string; kind: string; keys: string[]; label: unknown; role?: unknown }
-	const headers = () => ({ cookie: ownerCookie })
+	const headers = () => ownerHeaders()
 	const patch = (id: string, body: unknown) => fetch(`${origin}/api/access/members/${id}`, { method: 'PATCH', headers: { ...headers(), 'content-type': 'application/json' }, body: JSON.stringify(body) })
 	const listed = async () => await (await fetch(`${origin}/api/access/members`, { headers: headers() })).json() as { members: WireMember[]; presets: { id: string; name: string; keys: string[] }[] }
 	async function add(body: unknown): Promise<Response> {
@@ -553,9 +587,45 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 	})
 })
 
+describe('roster tokens of a deactivated account (29 §2: they do not come back after a restore)', () => {
+	const read = (token: string) => fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(token) })
+	const tokenRecord = async (token: string) => (await AccessStore.open({ workspaceRoot: root }))!.data.tokens.find(item => item.id === token.split('_')[3])
+
+	it('revokes them when this server deactivates the account, and a restore brings none back', async () => {
+		const accounts = await getAccountService()
+		const linked = await provisionAccount(root, { nickname: 'restored-human', preset: 'viewer', accounts })
+		const token = await provisionToken(root, { nickname: 'restored-human' })
+		expect((await read(token)).status).toBe(200)
+		await accounts.deactivate(linked.id, { kind: 'system' })
+		// The server revokes the linked member's tokens in its roster as the account is deactivated.
+		await expect.poll(async () => (await tokenRecord(token))?.revokedAt ?? null).not.toBeNull()
+		expect((await read(token)).status).toBe(401)
+		await accounts.restore(linked.id, { kind: 'system' })
+		expect((await read(token)).status).toBe(401)
+		// A token the restored person creates afterwards works.
+		const fresh = await provisionToken(root, { nickname: 'restored-human' })
+		expect((await read(fresh)).status).toBe(200)
+	})
+
+	it('refuses and revokes them after a deactivation made in another process (the CLI), even once restored', async () => {
+		const accounts = await getAccountService()
+		const linked = await provisionAccount(root, { nickname: 'cli-restored', preset: 'viewer', accounts })
+		const token = await provisionToken(root, { nickname: 'cli-restored' })
+		expect((await read(token)).status).toBe(200)
+		// Another AccountService on the same database plays the CLI: this server hears nothing about it.
+		const cli = new AccountService({ db: (await getPlatformDatabase()).db, signer: getPlatformConfig().secretKey.sessions, policy: getPlatformConfig().policy })
+		await cli.deactivate(linked.id, { kind: 'cli', label: 'test' })
+		await cli.restore(linked.id, { kind: 'cli', label: 'test' })
+		const refused = await read(token)
+		expect(refused.status).toBe(401)
+		expect(await refused.json()).toMatchObject({ code: 'auth.invalid_credential' })
+		expect((await tokenRecord(token))?.revokedAt).not.toBeNull()
+	})
+})
+
 describe('Owner administration over the loopback cookie session', () => {
-	it('adds members, reveals a token once, creates invites, lists and revokes sessions', async () => {
-		const headers = { cookie: ownerCookie }
+	it('adds members, reveals a token once, links a member to a platform account and unlinks it', async () => {
+		const headers = ownerHeaders()
 		const roster = await (await fetch(`${origin}/api/access/members`, { headers })).json() as { workspaceRoot: string; hint: string; members: { nickname: string; id: string; kind: string; keys: string[]; label: unknown }[] }
 		expect(roster.workspaceRoot).toBe(root)
 		// Each listed member carries its stored keys and a label computed now (Clause 01a11c09-a49b). An Agent
@@ -580,17 +650,22 @@ describe('Owner administration over the loopback cookie session', () => {
 		expect(listed).not.toContain(token.credential)
 		expect(listed).not.toContain('sha256:')
 
-		const invite = await (await fetch(`${origin}/api/access/invites`, json({ memberId: mei.id }, headers))).json() as { url: string }
-		expect(invite.url).toMatch(new RegExp(`^${origin}/login#specdesk_i_`, 'u'))
-		const meiLogin = await fetch(`${origin}/api/session/login`, json({ credential: invite.url.split('#')[1] }))
-		expect(await meiLogin.json()).toMatchObject({ member: { nickname: 'mei', kind: 'human', keys: presetKeys('reviewer'), label: { preset: { id: 'reviewer', name: 'Reviewer' } } } })
+		// A human member signs in through the platform account a manager links to it (P0-05).
+		const meiAccount = await createPasswordAccount({ accounts: await getAccountService() })
+		const linked = await fetch(`${origin}/api/access/members/${mei.id}`, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ account: meiAccount.username }) })
+		expect(linked.status).toBe(200)
+		expect(await linked.json()).toMatchObject({ member: { nickname: 'mei', account: { username: meiAccount.username, active: true } } })
+		expect((await fetch(`${origin}/api/access/members/${claude.id}`, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ account: meiAccount.username }) })).status).toBe(400)
+		expect(await (await fetch(`${origin}/api/access/members/${owner.id}`, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ account: meiAccount.username }) })).json()).toMatchObject({ code: 'access.account_linked' })
+		expect(await (await fetch(`${origin}/api/access/members/${mei.id}`, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ account: 'nobody-here' }) })).json()).toMatchObject({ code: 'access.account_not_found' })
+		const meiLogin = await fetch(`${origin}/api/auth/sign-in`, json({ identifier: meiAccount.username, password: meiAccount.password }, { origin }))
+		expect(meiLogin.status).toBe(200)
 		const meiCookie = meiLogin.headers.get('set-cookie')!.split(';', 1)[0]!
+		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: { nickname: 'mei', kind: 'human', keys: presetKeys('reviewer'), label: { preset: { id: 'reviewer', name: 'Reviewer' } } } })
 		expect((await fetch(`${origin}/api/access/members`, { headers: { cookie: meiCookie } })).status).toBe(403)
-		const sessions = await (await fetch(`${origin}/api/access/sessions`, { headers })).json() as { sessions: { id: string; member: string; current: boolean }[] }
-		const meiSession = sessions.sessions.find(item => item.member === 'mei')!
-		expect(sessions.sessions.some(item => item.current)).toBe(true)
-		expect((await fetch(`${origin}/api/access/sessions/${meiSession.id}`, { method: 'DELETE', headers })).status).toBe(200)
-		expect((await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).status).toBe(401)
+		// Unlinking takes the member's keys away from that session at once; the account stays signed in.
+		expect((await fetch(`${origin}/api/access/members/${mei.id}`, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ account: null }) })).status).toBe(200)
+		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: null, account: { username: meiAccount.username } })
 
 		expect((await fetch(`${origin}/api/access/tokens/${token.token.id}`, { method: 'DELETE', headers })).status).toBe(200)
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(token.credential) })).status).toBe(401)
@@ -610,14 +685,16 @@ describe('Owner administration over the loopback cookie session', () => {
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(agentToken) })).status).toBe(401)
 	})
 
-	it('signs out and rate-limits repeated failures per address', async () => {
-		const out = await fetch(`${origin}/api/session`, { method: 'DELETE', headers: { cookie: ownerCookie } })
+	it('signs out, ending the platform session, and rate-limits repeated bearer failures per address', async () => {
+		const out = await fetch(`${origin}/api/session`, { method: 'DELETE', headers: ownerHeaders() })
 		expect(out.status).toBe(200)
 		expect(out.headers.get('set-cookie')).toContain('Max-Age=0')
-		expect((await fetch(`${origin}/api/session`, { headers: { cookie: ownerCookie } })).status).toBe(401)
-		// A stale credential retried does not count twice; ten distinct failures do.
-		for (let index = 0; index < 12; index += 1) await fetch(`${origin}/api/session/login`, json({ credential: generateCredential('token', 'qqqq').value }))
-		const limited = await fetch(`${origin}/api/session/login`, json({ credential: generateCredential('token', 'qqqq').value }))
+		const ended = await fetch(`${origin}/api/session`, { headers: { cookie: ownerCookie } })
+		expect(ended.status).toBe(401)
+		expect(ended.headers.get('set-cookie')).toMatch(/^specdesk_session=; .*Max-Age=0/u)
+		// A stale token retried does not count twice; ten distinct failures do.
+		for (let index = 0; index < 12; index += 1) await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(generateCredential('token', 'qqqq').value) })
+		const limited = await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(generateCredential('token', 'qqqq').value) })
 		expect(limited.status).toBe(429)
 		expect(limited.headers.get('retry-after')).toBe('60')
 		expect(await limited.json()).toMatchObject({ code: 'auth.rate_limited' })

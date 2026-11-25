@@ -75,7 +75,7 @@ function legacyRole(principal: MemberPrincipal): AccessRole {
 }
 
 function describePrincipal(principal: Principal): string {
-	return principal.type === 'system' ? principal.id : principal.nickname
+	return principal.type === 'system' ? principal.id : principal.type === 'account' ? principal.account.username : principal.nickname
 }
 
 /**
@@ -163,6 +163,8 @@ const ROLE_MATRIX: Readonly<Record<AccessOperation, Readonly<{ min: AccessRole; 
 function roleMatrixAllows(principal: Principal, operation: AccessOperation): boolean {
 	const rule = ROLE_MATRIX[operation]
 	if (principal.type === 'system') return rule.system === true
+	// 還不是名冊成員的平台帳號（P0-05）不在舊的角色矩陣裡；這份對照只產生成員和系統憑證。
+	if (principal.type === 'account') return false
 	const effective = legacyRole(principal)
 	return ACCESS_ROLES.indexOf(effective) >= ACCESS_ROLES.indexOf(rule.min) && (!rule.H || principal.kind === 'human') && (!rule.S || principal.credential === 'session')
 }

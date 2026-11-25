@@ -26,7 +26,19 @@ export const ACCESS_FILE_VERSION = 2
  * are unique permission key names; a key unknown to this specdesk version is kept and grants nothing
  * (Rule 01a11c09-b7ec-786f-9723-eda32404d421).
  */
-export type StoredMember = Readonly<{ id: string; nickname: string; kind: MemberKind; keys: readonly string[]; createdAt: string }>
+export type StoredMember = Readonly<{
+	id: string
+	nickname: string
+	kind: MemberKind
+	keys: readonly string[]
+	createdAt: string
+	/**
+	 * 連結的平台帳號 ID（P0-05 的過渡做法，P0-06 改成專案成員之前）：用這個帳號的 cookie session 登入的人，
+	 * 以這個成員的身分和 key 操作。只有人類成員有；一個帳號在同一份名冊最多連結一個成員。沒有這個欄位的
+	 * 人類成員沒辦法在 Workbench 登入（舊的邀請連結和名冊 session 已經不能用）。
+	 */
+	accountId?: string
+}>
 export type StoredToken = Readonly<{
 	id: string
 	memberId: string
@@ -92,14 +104,19 @@ export type AccessErrorCode =
 	| 'access.workspace_invalid'
 	| 'access.last_manager'
 	| 'access.preset_not_found'
+	| 'access.account_linked'
+	| 'access.account_human_only'
+	| 'access.account_not_found'
 
 /** Status codes used when an AccessError reaches HTTP (Clause 01a114ec-ea2d-7f54-97d1-f981d48795fb: `access.last_manager` is 409). */
 export const ACCESS_ERROR_HTTP_STATUS: Readonly<Partial<Record<AccessErrorCode, number>>> = {
 	'access.member_not_found': 404,
 	'access.token_not_found': 404,
 	'access.session_not_found': 404,
+	'access.account_not_found': 404,
 	'access.nickname_taken': 409,
 	'access.last_manager': 409,
+	'access.account_linked': 409,
 }
 
 export class AccessError extends Error {
@@ -175,8 +192,14 @@ export function validateAccessFile(value: unknown): AccessFile {
 		if (!isMemberKind(member.kind)) fail('member kind is invalid')
 		validateStoredKeys(member)
 		if (!iso(member.createdAt)) fail('member createdAt is invalid')
+		if (member.accountId !== undefined) {
+			if (!isFullUuid(member.accountId)) fail(`member ${JSON.stringify(member.nickname)} has an accountId that is not a full UUID`)
+			if (member.kind !== 'human') fail(`Agent member ${JSON.stringify(member.nickname)} is linked to a platform account; only human members are`)
+		}
 	}
 	if (new Set(members.map(member => member.id)).size !== members.length) fail('a member id is duplicated')
+	const linked = members.filter(member => member.accountId !== undefined).map(member => member.accountId)
+	if (new Set(linked).size !== linked.length) fail('a platform account is linked to more than one member')
 	for (const token of file.tokens as Record<string, unknown>[]) {
 		if (typeof token !== 'object' || token === null) fail('token entry is not an object')
 		refuseRetiredField('Token', token, 'lan')
@@ -337,9 +360,20 @@ export type Mutation<T> = Readonly<{ file: AccessFile; result: T }>
 
 export type MemberAccessInput = Readonly<{ keys?: unknown }>
 
+/**
+ * 名冊成員和平台帳號的連結（P0-05 的過渡做法）：只有人類成員可以連結，一個帳號在同一份名冊最多連結
+ * 一個成員。帳號是否存在由呼叫端先查平台資料庫（名冊不知道資料庫）。
+ */
+export function assertAccountLink(file: AccessFile, member: Readonly<{ id?: string; nickname: string; kind: MemberKind }>, accountId: string): void {
+	if (!isFullUuid(accountId)) throw new AccessError('access.account_not_found', `${JSON.stringify(accountId)} is not a platform account id.`)
+	if (member.kind !== 'human') throw new AccessError('access.account_human_only', `${member.nickname} is an Agent; only human members are linked to a platform account. Agents keep using tokens.`)
+	const holder = file.members.find(item => item.accountId === accountId && item.id !== member.id)
+	if (holder) throw new AccessError('access.account_linked', `That platform account is already linked to ${holder.nickname} in this roster; unlink it there first.`)
+}
+
 export function addMember(
 	file: AccessFile,
-	input: Readonly<{ nickname: string; kind?: unknown } & MemberAccessInput>,
+	input: Readonly<{ nickname: string; kind?: unknown; accountId?: string } & MemberAccessInput>,
 	now: Date = new Date(),
 ): Mutation<StoredMember> {
 	const nickname = assertNickname(input.nickname)
@@ -348,7 +382,8 @@ export function addMember(
 	const keys = requestedKeys(nickname, input)
 	if (keys === undefined) throw new AccessError('access.invalid_keys', `A new member needs its keys (received none for ${nickname}).`)
 	if (findMemberByNickname(file, nickname)) throw new AccessError('access.nickname_taken', `Nickname ${JSON.stringify(nickname)} is already used in this roster.`)
-	const member: StoredMember = { id: randomUUID(), nickname, kind, keys, createdAt: now.toISOString() }
+	if (input.accountId !== undefined) assertAccountLink(file, { nickname, kind }, input.accountId)
+	const member: StoredMember = { id: randomUUID(), nickname, kind, keys, createdAt: now.toISOString(), ...(input.accountId !== undefined ? { accountId: input.accountId } : {}) }
 	const next: AccessFile = { ...file, members: [...file.members, member] }
 	assertRosterWrite(file, next)
 	return { file: next, result: member }
@@ -381,7 +416,7 @@ function adjustedKeys(member: StoredMember, changes: KeyChanges & MemberAccessIn
 export function setMember(
 	file: AccessFile,
 	nickname: string,
-	changes: Readonly<{ nickname?: string; kind?: unknown } & MemberAccessInput & KeyChanges>,
+	changes: Readonly<{ nickname?: string; kind?: unknown; accountId?: string | null } & MemberAccessInput & KeyChanges>,
 ): Mutation<StoredMember> {
 	const member = requireMember(file, nickname)
 	// Rule 01a11485-ea75-7964-bc21-29aa78049abf: the kind is fixed at creation.
@@ -399,6 +434,18 @@ export function setMember(
 		const clash = findMemberByNickname(file, renamed)
 		if (clash && clash.id !== member.id) throw new AccessError('access.nickname_taken', `Nickname ${JSON.stringify(renamed)} is already used in this roster.`)
 		next = { ...next, nickname: renamed }
+	}
+	// `null` 解除連結；字串連結到那個平台帳號（P0-05 的過渡做法）。
+	if (changes.accountId !== undefined && changes.accountId !== (member.accountId ?? null)) {
+		if (changes.accountId === null) {
+			const { accountId: _unlinked, ...rest } = next
+			void _unlinked
+			next = rest
+		}
+		else {
+			assertAccountLink(file, member, changes.accountId)
+			next = { ...next, accountId: changes.accountId }
+		}
 	}
 	// An edit that changes nothing (`{}`, or the current nickname or kind) leaves the roster unwritten.
 	if (next === member) return { file, result: member }
@@ -641,7 +688,8 @@ export type MemberSummary = Readonly<{
 	kind: MemberKind
 	createdAt: string
 	activeTokens: number
-	activeSessions: number
+	/** 連結的平台帳號 ID（P0-05）；沒有時為 null。 */
+	accountId: string | null
 }>
 
 export function summarizeMembers(file: AccessFile, now: number): readonly MemberSummary[] {
@@ -651,6 +699,6 @@ export function summarizeMembers(file: AccessFile, now: number): readonly Member
 		kind: member.kind,
 		createdAt: member.createdAt,
 		activeTokens: file.tokens.filter(token => token.memberId === member.id && isTokenActive(token, now)).length,
-		activeSessions: file.sessions.filter(session => session.memberId === member.id && isSessionActive(session, now)).length,
+		accountId: member.accountId ?? null,
 	}))
 }

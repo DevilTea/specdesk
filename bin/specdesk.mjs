@@ -42,9 +42,9 @@ Commands:
                            https://specdesk.corp.example or http://10.0.0.5:3000 on a LAN;
                            an http origin sends credentials in clear text. specdesk serves
                            plain HTTP; a TLS-terminating proxy serves https origins.
-                           Every /api and /mcp request needs a credential; the first
-                           start of a Workspace creates its Owner and prints a
-                           one-time sign-in link on each URL.
+                           Every /api and /mcp request needs a credential. People
+                           sign in with platform accounts (see account below);
+                           agents use tokens.
                            It reads the platform configuration from SPECDESK_*
                            environment variables first and refuses to start (exit
                            status 2) listing every problem; SPECDESK_SECRET_KEY is
@@ -59,23 +59,48 @@ that has a .specdesk/workspace.json. A Workspace at another schemaVersion than t
 reads is refused. A .specdesk/ that another user owns or others can
 write, or in a directory others can write, is refused.
 
+Platform accounts (the platform database; same SPECDESK_* configuration as the server,
+SPECDESK_SECRET_KEY included; they work while the server runs):
+  account create <username> [--admin] [--name <display name>] [--email <address>]
+                 [--origin <url>] [--expires <hours>]
+                           Create an account and print its one-time setup link. The
+                           first platform administrator: account create <username> --admin
+  account setup-link <username> [--origin <url>] [--expires <hours>]
+                           A new setup link (password reset): the old link, the password
+                           and every session of the account stop working
+  account list | account set <username> [--admin | --no-admin] [--name <n>] [--email <e> | --no-email]
+  account deactivate <username> | account restore <username> | account audit [--limit <n>]
+
 Access (each takes [--workspace <dir>]; rosters live in $SPECDESK_HOME, default ~/.specdesk):
-  member add <nick> (--preset <name> | --keys <k,...> | --all-keys) [--kind human|agent]
+  member add <nick> (--preset <name> | --keys <k,...> | --all-keys) [--kind human|agent] [--account <username>]
   member set <nick> [--preset <name>] [--grant <k,...>] [--revoke <k,...>] [--nickname <new>]
+                    [--account <username> | --no-account]
   member list [--keys] | member remove <nick>
                            --preset copies an Access preset's keys (Viewer, Reviewer,
                            Editor or Owner); an Agent never gets humanOnly keys such
                            as members.manage. Keys are comma-separated, such as
-                           views.write,flows.write
+                           views.write,flows.write. --account links a human member to a
+                           platform account, who signs in to the Workbench with its keys
   token create --member <nick> [--label <text>] [--expires <days>|never]
   token list [--member <nick>] [--all] | token revoke <token-id>
-  invite create --member <nick> [--origin <url>] [--expires <hours>]
-  session list | session revoke <session-id> | session revoke --member <nick>
   access copy --from <old-dir> [--replace]
                            Copy members and tokens from another Workspace path, once,
                            such as after moving a Workspace or for a worktree; run it
                            before the first specdesk dev there. --replace discards the
                            target's roster`)
+}
+
+/**
+ * 機密只交給打包後的指令本身（P0-03）：先留一份完整的環境給指令，再從這個程序的環境移除機密和 `_FILE`
+ * 變數，之後打包時啟動的 esbuild service 和指令啟動的 git 都不會繼承到。
+ */
+function takeSecretEnvironment() {
+	const commandEnv = { ...process.env }
+	for (const name of SECRET_VARIABLES) {
+		delete process.env[name]
+		delete process.env[`${name}_FILE`]
+	}
+	return commandEnv
 }
 
 // `specdesk dev` takes its bind address only from --host. For compatibility, a loopback HOST or
@@ -134,7 +159,13 @@ async function runBundled(entry, run) {
 }
 
 async function runAccess(argv) {
-	await runBundled('src/cli/access.ts', ({ runAccessCommand }) => runAccessCommand({ argv }))
+	const env = takeSecretEnvironment()
+	await runBundled('src/cli/access.ts', ({ runAccessCommand }) => runAccessCommand({ argv, env }))
+}
+
+async function runAccount(argv) {
+	const env = takeSecretEnvironment()
+	await runBundled('src/cli/accounts.ts', ({ runAccountCommand }) => runAccountCommand({ argv, env }))
 }
 
 async function runInit(workspace) {
@@ -144,11 +175,7 @@ async function runInit(workspace) {
 async function runDev(options) {
 	// 機密只交給伺服器：在啟動任何子程序（esbuild 的 service、git）之前，先留一份完整的環境給
 	// 平台設定和伺服器，再從這個程序的環境移除機密和 `_FILE` 變數。
-	const serverBaseEnv = { ...process.env }
-	for (const name of SECRET_VARIABLES) {
-		delete process.env[name]
-		delete process.env[`${name}_FILE`]
-	}
+	const serverBaseEnv = takeSecretEnvironment()
 
 	// 平台設定（P0-03）：先驗證全部的環境變數，任何問題都在選 Workspace、啟動伺服器之前一次列出。
 	// 伺服器啟動時會用同樣的環境變數再驗證一次。
@@ -286,8 +313,17 @@ if (extraArgs.length === 0 && (command === undefined || command === '--help' || 
 		await runDev(options)
 	}
 } else if (['member', 'token', 'invite', 'session', 'access'].includes(command)) {
+	// invite 和 session 在 P0-05 拿掉了，由 runAccessCommand 說明改用什麼。
 	try {
 		await runAccess([command, ...extraArgs])
+	}
+	catch (error) {
+		console.error(`specdesk: ${command} failed: ` + (error instanceof Error ? error.message : String(error)))
+		process.exitCode = 1
+	}
+} else if (command === 'account') {
+	try {
+		await runAccount([command, ...extraArgs])
 	}
 	catch (error) {
 		console.error(`specdesk: ${command} failed: ` + (error instanceof Error ? error.message : String(error)))

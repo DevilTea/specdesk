@@ -33,7 +33,7 @@ import {
 	SESSION_IDLE_MS,
 	type AccessFile,
 } from '../src/server/access/roster'
-import { sessionServesOrigin } from '../src/server/access/service'
+import { sessionServesOrigin } from '../src/platform/accounts/service'
 import { AccessStore, accessStorePaths, workspaceStoreId } from '../src/server/access/store'
 import { presetKeys } from './support/access'
 
@@ -275,7 +275,8 @@ describe('host-local access store', () => {
 	})
 
 	it('binds a session to the origin it was created on, with loopback origins sharing one scope', () => {
-		const at = (origin: string) => ({ id: 'aaaaaaaaaa', memberId: '11111111-1111-4111-8111-111111111111', hash: '', origin, userAgent: '', createdAt: '', lastSeenAt: '', expiresAt: '' })
+		// P0-05：session 改成平台帳號的 session，這條規則照舊（`src/platform/accounts/service.ts`）。
+		const at = (origin: string) => origin
 		const loopback = { origin: 'http://127.0.0.1:3000', loopbackHost: true }
 		const proxied = { origin: 'https://specdesk.corp.example', loopbackHost: false }
 		const lan = { origin: 'http://10.0.0.5:3000', loopbackHost: false }

@@ -7,7 +7,8 @@ import { BUILT_IN_ACCESS_PRESETS, keysOfPreset, type PermissionKey } from '../sr
 import type { MemberKind } from '../src/application/access/principal'
 import { ACCESS_PRESETS_FILENAME, type AccessPreset } from '../src/domain/access-presets/schema'
 import { orderedKeys } from '../app/utils/member-keys'
-import { presetKeys, provisionToken, sessionCookieFor } from './support/access'
+import { presetKeys, provisionToken } from './support/access'
+import { provisionAccount, signIn } from './support/accounts'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
 
 /**
@@ -427,7 +428,7 @@ describe('a concurrent change', () => {
 describe('read-only', () => {
 	it('is read-only without presets.manage, naming it, and cannot count members without members.manage', async () => {
 		await setPresets(BUILT_IN)
-		const cookie = await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname: `p7-${unique()}`, kind: 'human', keys: ['workspace.read'] }, { home: server.home }))
+		const cookie = await signIn(server.origin, await provisionAccount(server.workspaceRoot, { nickname: `p7-${unique()}`, keys: ['workspace.read'], home: server.home }))
 		const { context, page } = await open({ cookie })
 		try {
 			expect(await names(page)).toEqual(['Viewer', 'Reviewer', 'Editor', 'Owner'])
@@ -447,7 +448,7 @@ describe('read-only', () => {
 		const old = [...VIEWER, 'settings.write'] as PermissionKey[]
 		await setPresets([...BUILT_IN, { id: 'qa', name: 'QA', keys: old }])
 		const holder = await member('human', old)
-		const cookie = await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname: `p7-${unique()}`, kind: 'human', keys: [...VIEWER, 'presets.manage'] }, { home: server.home }))
+		const cookie = await signIn(server.origin, await provisionAccount(server.workspaceRoot, { nickname: `p7-${unique()}`, keys: [...VIEWER, 'presets.manage'], home: server.home }))
 		const { context, page } = await open({ cookie })
 		try {
 			const patches: string[] = []

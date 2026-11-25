@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright'
-import { provisionToken, sessionCookieFor } from './support/access'
+import { withPlatformAccounts } from '../src/cli/platform-database'
+import { provisionToken } from './support/access'
+import { signIn, uniqueUsername } from './support/accounts'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
 
 /**
- * The Members page (list, add/edit drawer with its key checklist, token and invite dialogs, remove
+ * The Members page (list, add/edit drawer with its key checklist, token dialogs, remove
  * dialog) and the Sign-in page build their buttons, badges and icons from the Kit components in
  * `app/components/kit/` instead of Nuxt UI primitives (Discussion #379 D1, issue #380). The test guards
  * that the Kit renders them with the state the area relied on: one primary action per region, the danger
@@ -35,7 +37,7 @@ async function open(path: string, signedIn = true): Promise<{ context: BrowserCo
 		localStorage.setItem('nuxt-color-mode', 'light')
 		localStorage.setItem('specdesk.workbench.locale', 'en-US')
 	})
-	if (signedIn) await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
+	if (signedIn) await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
 	const page = await context.newPage()
 	await page.goto(`${server.origin}${path}`, { waitUntil: 'networkidle' })
 	return { context, page }
@@ -73,7 +75,6 @@ describe('Members and Sign-in use the Kit components (#380)', () => {
 
 			const revoke = page.getByRole('button', { name: /^Revoke token / }).first()
 			expect(await hasClass(revoke, 'kit-btn--xs')).toBe(true)
-			expect(await hasClass(page.getByRole('button', { name: /^End the session of / }).first(), 'kit-btn--xs')).toBe(true)
 			expect(await page.locator(UNKNOWN_KIT_TAGS).count()).toBe(0)
 		}
 		finally { await context.close() }
@@ -139,19 +140,12 @@ describe('Members and Sign-in use the Kit components (#380)', () => {
 		finally { await context.close() }
 	}, 90_000)
 
-	it('Invite and remove dialogs: Kit copy button, and a danger Remove confirm with its icon', async () => {
+	it('Remove dialog: a danger Remove confirm with its icon', async () => {
 		const { context, page, alice } = await openMembers()
 		try {
 			await alice.getByRole('button', { name: 'Actions for alice' }).click()
-			await page.getByRole('menuitem', { name: 'Sign-in link' }).click()
-			const invite = page.getByRole('dialog')
-			await invite.getByRole('button', { name: 'Copy' }).waitFor()
-			expect(await hasClass(invite.getByRole('button', { name: 'Copy' }), 'kit-btn')).toBe(true)
-			expect(await invite.getByRole('button', { name: 'Copy' }).locator('svg.kit-icon').count()).toBe(1)
-			await page.keyboard.press('Escape')
-			await invite.waitFor({ state: 'detached' })
-
-			await alice.getByRole('button', { name: 'Actions for alice' }).click()
+			// Sign-in links are gone from the member menu (P0-05): people sign in with platform accounts.
+			expect(await page.getByRole('menuitem', { name: 'Sign-in link' }).count()).toBe(0)
 			await page.getByRole('menuitem', { name: 'Remove' }).click()
 			const dialog = page.getByRole('dialog')
 			await dialog.waitFor()
@@ -163,7 +157,7 @@ describe('Members and Sign-in use the Kit components (#380)', () => {
 		finally { await context.close() }
 	}, 90_000)
 
-	it('Sign-in: a full-width Kit primary submit that stays disabled until a token is typed', async () => {
+	it('Sign-in: a full-width Kit primary submit that stays disabled until a username and a password are typed', async () => {
 		const { context, page } = await open('/login', false)
 		try {
 			const submit = page.getByRole('button', { name: 'Sign in' })
@@ -172,7 +166,9 @@ describe('Members and Sign-in use the Kit components (#380)', () => {
 			expect(await hasClass(submit, 'is-full-width')).toBe(true)
 			expect(await submit.getAttribute('type')).toBe('submit')
 			expect(await submit.isDisabled()).toBe(true)
-			await page.locator('input[type="password"]').fill('specdesk_t_not-a-token')
+			await page.locator('[data-login-identifier]').fill('someone')
+			expect(await submit.isDisabled()).toBe(true)
+			await page.locator('[data-login-password]').fill('a password')
 			expect(await submit.isDisabled()).toBe(false)
 			expect(await page.locator(UNKNOWN_KIT_TAGS).count()).toBe(0)
 		}
@@ -180,29 +176,85 @@ describe('Members and Sign-in use the Kit components (#380)', () => {
 	}, 90_000)
 })
 
-describe('a session that has ended (Rule 01a11544-08e0)', () => {
-	it('returns the Workbench to /login with the page to come back to when its next request is refused', async () => {
-		const listSessions = async () => (await (await fetch(`${server.origin}/api/access/sessions`, { headers: server.headers })).json() as { sessions: { id: string }[] }).sessions
-		const known = new Set((await listSessions()).map(session => session.id))
-		// The Workbench under test signs in with a session of its own, which the Owner's session then ends.
-		const own = await sessionCookieFor(server.origin, server.token)
-		const ended = (await listSessions()).filter(session => !known.has(session.id))
-		expect(ended).toHaveLength(1)
-
+describe('signing in and setting a password in the browser (P0-05)', () => {
+	it('sets a password through a one-time setup link, then signs in with it and lands on the page asked for', async () => {
+		const account = await createSetupLinkAccount()
 		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
 		await context.addInitScript(() => {
 			localStorage.setItem('nuxt-color-mode', 'light')
 			localStorage.setItem('specdesk.workbench.locale', 'en-US')
 		})
-		await context.addCookies([{ ...own, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
+		const page = await context.newPage()
+		try {
+			await page.goto(`${server.origin}/setup-password#${account.token}`, { waitUntil: 'networkidle' })
+			// The secret leaves the address bar before anything else happens.
+			expect(new URL(page.url()).hash).toBe('')
+			await page.locator('[data-setup-new-password]').waitFor()
+			expect(await page.locator('[data-setup-password]').textContent()).toContain(account.username)
+			await page.locator('[data-setup-new-password]').fill('a fresh long password')
+			await page.locator('[data-setup-confirm-password]').fill('a fresh long password')
+			await page.getByRole('button', { name: 'Set password' }).click()
+			await page.waitForURL(url => url.pathname === '/login', { timeout: 15_000 })
+			await page.locator('[data-login-password-set]').waitFor()
+			expect(await page.locator('[data-login-identifier]').inputValue()).toBe(account.username)
+			// The used link is refused when opened again.
+			const reopened = await context.newPage()
+			await reopened.goto(`${server.origin}/setup-password#${account.token}`, { waitUntil: 'networkidle' })
+			await reopened.locator('[data-setup-error]').waitFor()
+			expect(await reopened.locator('[data-setup-error]').textContent()).toContain('already used')
+			await reopened.close()
+			// Signing in lands on the overview, which tells an account that no member links how to get linked.
+			await page.locator('[data-login-password]').fill('a fresh long password')
+			await page.getByRole('button', { name: 'Sign in' }).click()
+			await page.waitForURL(url => url.pathname === '/', { timeout: 15_000 })
+			await page.locator('[data-not-member]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-not-member]').textContent()).toContain(`--account ${account.username}`)
+		}
+		finally { await context.close() }
+	}, 90_000)
+
+	it('says why a wrong password is refused', async () => {
+		const { context, page } = await open('/login', false)
+		try {
+			await page.locator('[data-login-identifier]').fill(server.account.username)
+			await page.locator('[data-login-password]').fill('not the password')
+			await page.getByRole('button', { name: 'Sign in' }).click()
+			await page.getByRole('alert').filter({ hasText: 'The username or password is incorrect.' }).waitFor({ timeout: 15_000 })
+			expect(new URL(page.url()).pathname).toBe('/login')
+		}
+		finally { await context.close() }
+	}, 90_000)
+})
+
+describe('a session that has ended (Rule 01a11544-08e0)', () => {
+	/** A Workbench with a session of its own (the Owner's account signs in again), which a platform administrator then ends. */
+	async function ownSession(): Promise<Readonly<{ name: string; value: string }>> {
+		return signIn(server.origin, server.account)
+	}
+
+	async function endSessionsOfOwner(): Promise<void> {
+		// Regenerating the setup link ends every session of the account (D187); the CLI and the Workbench do the same.
+		await withPlatformAccounts({ ...process.env, SPECDESK_HOME: server.home }, async (accounts) => {
+			const regenerated = await accounts.regenerateSetupLink(server.account.id, { kind: 'cli', label: 'test' })
+			await accounts.setPasswordWithLink(regenerated.setupLink.token, server.account.password, { clientAddress: 'test' })
+		})
+	}
+
+	it('returns the Workbench to /login with the page to come back to when its next request is refused', async () => {
+		const own = await ownSession()
+		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
+		await context.addInitScript(() => {
+			localStorage.setItem('nuxt-color-mode', 'light')
+			localStorage.setItem('specdesk.workbench.locale', 'en-US')
+		})
+		await context.addCookies([{ ...own, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
 		const page = await context.newPage()
 		try {
 			await page.goto(`${server.origin}/members`, { waitUntil: 'networkidle' })
 			await page.locator('[data-members-table] tbody tr').first().waitFor({ timeout: 15_000 })
 			expect(new URL(page.url()).pathname).toBe('/members')
 
-			const revoked = await fetch(`${server.origin}/api/access/sessions/${encodeURIComponent(ended[0]!.id)}`, { method: 'DELETE', headers: { ...server.headers, origin: server.origin } })
-			expect(revoked.status).toBe(200)
+			await endSessionsOfOwner()
 
 			// The next request the Workbench makes is answered 401; it returns to the sign-in page, keeping the page it was on.
 			await page.reload({ waitUntil: 'networkidle' })
@@ -214,24 +266,18 @@ describe('a session that has ended (Rule 01a11544-08e0)', () => {
 	}, 90_000)
 
 	it('returns to /login without a reload when a request of the open page is refused', async () => {
-		const listSessions = async () => (await (await fetch(`${server.origin}/api/access/sessions`, { headers: server.headers })).json() as { sessions: { id: string }[] }).sessions
-		const known = new Set((await listSessions()).map(session => session.id))
-		const own = await sessionCookieFor(server.origin, server.token)
-		const ended = (await listSessions()).filter(session => !known.has(session.id))
-		expect(ended).toHaveLength(1)
-
+		const own = await ownSession()
 		const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
 		await context.addInitScript(() => {
 			localStorage.setItem('nuxt-color-mode', 'light')
 			localStorage.setItem('specdesk.workbench.locale', 'en-US')
 		})
-		await context.addCookies([{ ...own, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
+		await context.addCookies([{ ...own, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
 		const page = await context.newPage()
 		try {
 			await page.goto(`${server.origin}/members`, { waitUntil: 'networkidle' })
 			await page.locator('[data-members-table] tbody tr').first().waitFor({ timeout: 15_000 })
-			const revoked = await fetch(`${server.origin}/api/access/sessions/${encodeURIComponent(ended[0]!.id)}`, { method: 'DELETE', headers: { ...server.headers, origin: server.origin } })
-			expect(revoked.status).toBe(200)
+			await endSessionsOfOwner()
 
 			// A request of the open page (here the Workbench's own read of the roster), not a navigation.
 			await page.evaluate(() => fetch('/api/access/members'))
@@ -242,3 +288,12 @@ describe('a session that has ended (Rule 01a11544-08e0)', () => {
 		finally { await context.close() }
 	}, 90_000)
 })
+
+/** A platform account that has only its setup link yet (as an administrator creates one). */
+async function createSetupLinkAccount(): Promise<Readonly<{ username: string; token: string }>> {
+	const username = uniqueUsername('browser')
+	return withPlatformAccounts({ ...process.env, SPECDESK_HOME: server.home }, async (accounts) => {
+		const created = await accounts.createAccount({ username }, { kind: 'cli', label: 'test' })
+		return { username, token: created.setupLink.token }
+	})
+}

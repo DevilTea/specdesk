@@ -62,7 +62,11 @@
     }
   },
   "overview": {
-    "title": "Overview"
+    "title": "Overview",
+    "notMember": {
+      "title": "Not a member of this Workspace yet",
+      "description": "You are signed in as {username}, but this account is not linked to a member of this Workspace, so you cannot see its content. Ask a member manager to run {command}."
+    }
   },
   "workspaceMenu": {
     "label": "Workspace",
@@ -92,21 +96,48 @@
   "access": {
     "login": {
       "title": "Sign in to specdesk",
-      "description": "Open the sign-in link that specdesk dev or your Owner gave you, or paste a member token.",
-      "signingIn": "Signing you in…",
-      "tokenLabel": "Member token",
-      "tokenHelp": "A token stays valid after you sign in. Paste it only into this Workbench.",
+      "description": "Sign in with your platform account.",
+      "identifierLabel": "Username or email",
+      "passwordLabel": "Password",
       "submit": "Sign in",
-      "recoverTitle": "No link?",
-      "recover": "On the host, run {command} for a fresh single-use link.",
-      "plainHttp": "This page uses plain HTTP. Anyone on this network can capture sign-in links, session cookies and Tokens and reuse them.",
+      "recoverTitle": "Forgot your password?",
+      "recover": "Ask a platform administrator for a new setup link. On the host they run {command}.",
+      "plainHttp": "This page uses plain HTTP. Anyone on this network can capture passwords, session cookies and Tokens and reuse them.",
       "errors": {
-        "invalid": "That link or token is not valid for this Workspace. Sign-in links work once and expire after 24 hours.",
-        "rateLimited": "Too many failed attempts from this address. Wait a minute and try again.",
-        "failed": "Sign-in failed. Try again."
+        "invalid": "The username or password is incorrect.",
+        "rateLimited": "Too many failed sign-in attempts. Wait a while and try again.",
+        "failed": "Sign-in failed. Try again.",
+        "rateLimitedFor": "Too many failed sign-in attempts. Try again in {n} second. | Too many failed sign-in attempts. Try again in {n} seconds.",
+        "busy": "The server is busy checking passwords. Try again in a moment."
       },
       "expiredTitle": "Your session ended",
-      "expiredDescription": "Sign in again to go back to where you were."
+      "expiredDescription": "Sign in again to go back to where you were.",
+      "passwordSetTitle": "Password set",
+      "passwordSetDescription": "Sign in with your new password."
+    },
+    "setup": {
+      "title": "Set your password",
+      "description": "Choose a password for {username}. You sign in with it from now on.",
+      "checking": "Checking your setup link…",
+      "passwordLabel": "New password",
+      "passwordHelp": "At least {count} characters.",
+      "confirmLabel": "Repeat the password",
+      "submit": "Set password",
+      "mismatch": "The passwords do not match.",
+      "tooShort": "Use at least {count} characters.",
+      "expires": "This link expires {time}.",
+      "signInLink": "Go to sign in",
+      "errors": {
+        "missing": "This page needs the setup link a platform administrator gave you. Open the whole link.",
+        "invalid": "This setup link is not valid. It may be mistyped or replaced by a newer one. Ask a platform administrator for a new link.",
+        "expired": "This setup link has expired. Ask a platform administrator for a new link.",
+        "used": "This setup link was already used. Sign in with your password, or ask a platform administrator for a new link.",
+        "deactivated": "This account is deactivated. Ask a platform administrator.",
+        "rateLimited": "Too many invalid setup links from this address. Wait a while and try again.",
+        "failed": "The setup link could not be checked. Try again.",
+        "busy": "The server is busy checking passwords. Try again in a moment."
+      },
+      "tooLong": "Use at most {count} characters."
     },
     "kind": {
       "human": "Human",
@@ -116,7 +147,9 @@
       "label": "Signed in as {nickname}, {kind}, {label}",
       "members": "Members",
       "signOut": "Sign out",
-      "signedOut": "Signed out."
+      "signedOut": "Signed out.",
+      "notMember": "Not a member",
+      "accountLabel": "Signed in as {username}, not a member of this Workspace"
     },
     "members": {
       "title": "Members",
@@ -126,7 +159,7 @@
       "rosterHelp": "Stored on this host, never in the Workspace or Git.",
       "add": "Add member",
       "addTitle": "Add a member",
-      "addDescription": "Give a person a sign-in link afterwards, or an agent a token.",
+      "addDescription": "Link a person to their platform account so they can sign in, or give an agent a token.",
       "nicknameLabel": "Nickname",
       "nicknameHelp": "Lowercase letters, digits, dot, underscore and hyphen. Up to 32 characters.",
       "kindLabel": "Kind",
@@ -135,18 +168,17 @@
       "you": "You",
       "remove": "Remove",
       "removeTitle": "Remove {nickname}?",
-      "removeDescription": "Their tokens, sign-in links and sessions stop working at once. Records they wrote keep their name.",
+      "removeDescription": "Their tokens stop working at once. Records they wrote keep their name.",
       "removed": "{nickname} removed.",
       "actionsLabel": "Actions for {nickname}",
       "createToken": "Create token",
-      "invite": "Sign-in link",
       "columns": {
         "member": "Member",
         "kind": "Kind",
         "label": "Access",
         "keys": "Keys",
         "tokens": "Tokens",
-        "sessions": "Sessions"
+        "account": "Account"
       },
       "errorTitle": "Couldn't update the roster",
       "adminOriginTitle": "Roster administration isn’t available on this address",
@@ -159,7 +191,11 @@
       "unheldTitle": "{n} permission key no person holds | {n} permission keys no person holds",
       "unheldDescription": "No human member holds these keys yet, so nobody can use them in the Workbench until someone is given them.",
       "unheldAction": "Open your key checklist",
-      "unheldPresetsAction": "Open Access presets"
+      "unheldPresetsAction": "Open Access presets",
+      "accountLabel": "Platform account",
+      "accountHelp": "The username this person signs in with. They act with this member’s keys. Leave it empty to link later.",
+      "accountNone": "Not linked",
+      "accountDeactivated": "Deactivated"
     },
     "presets": {
       "title": "Access presets",
@@ -270,24 +306,6 @@
         "lastUsed": "Last used"
       }
     },
-    "invites": {
-      "title": "Sign-in link for {nickname}",
-      "description": "Single use, expires {time}. It signs one browser in as {nickname}."
-    },
-    "sessions": {
-      "title": "Sessions",
-      "empty": "No active sessions.",
-      "current": "This browser",
-      "revoke": "End session",
-      "revokeLabel": "End the session of {member} on {device}",
-      "revoked": "Session ended.",
-      "columns": {
-        "member": "Member",
-        "lastSeen": "Last seen",
-        "expires": "Expires",
-        "device": "Browser"
-      }
-    },
     "mcpAttempts": {
       "title": "MCP clients without a token",
       "description": "{n} request to /mcp had no valid token. The latest came {time} from {agent}. | {n} requests to /mcp had no valid token. The latest came {time} from {agent}.",
@@ -349,7 +367,7 @@
         "handoff_export": "Export a Handoff.",
         "locks_force_release": "Release another member’s edit lock.",
         "presets_manage": "Edit the Access presets.",
-        "members_manage": "Manage members, Tokens, sign-in links and sessions."
+        "members_manage": "Manage members, their Tokens and their platform account links."
       }
     },
     "requiresKey": "Requires the permission key {key}."
@@ -383,7 +401,6 @@
       "invalid_label": "The label is not valid.",
       "invalid_nickname": "Nicknames use lowercase letters, digits and hyphens.",
       "invalid_keys": "Those permission keys are not valid.",
-      "invite_human_only": "Sign-in links are for people. Give an agent a token instead.",
       "key_human_only": "An Agent cannot hold keys that are for people only.",
       "key_requires": "These keys need other keys that the member does not hold.",
       "kind_immutable": "A member’s kind cannot change after it is created.",
@@ -391,7 +408,6 @@
       "lock_busy": "The member list is busy. Try again in a moment.",
       "member_not_found": "That member does not exist.",
       "nickname_taken": "That nickname is already used in this Workspace.",
-      "session_not_found": "That session does not exist or has already ended.",
       "token_not_found": "That token does not exist or was already revoked.",
       "unknown_key": "That permission key does not exist in this version of specdesk.",
       "preset_duplicate": "Two Access presets would have the same keys. Each preset needs its own key set.",
@@ -402,13 +418,21 @@
       "presets_missing": "This Workspace has no Access presets file, so every member is Custom. Saving the presets creates it.",
       "roster_missing": "This Workspace has no member list yet.",
       "store_invalid": "The member list file is damaged.",
-      "admin_origin_rejected": "Members, Tokens, sign-in links and sessions are managed only on the server host’s loopback URL or on an https address, never over plain HTTP on the network. Use one of those, or the specdesk member, token, invite and session commands on the host."
+      "admin_origin_rejected": "Members and Tokens are managed only on the server host’s loopback URL or on an https address, never over plain HTTP on the network. Use one of those, or the specdesk member and token commands on the host.",
+      "account_linked": "That platform account is already linked to another member of this Workspace.",
+      "account_human_only": "Only people are linked to a platform account. Agents use tokens.",
+      "account_not_found": "There is no platform account with that username.",
+      "invite_human_only": "Sign-in links are for people. Give an agent a token instead.",
+      "session_not_found": "That session does not exist or has already ended."
     },
     "auth": {
-      "invalid_credential": "This link or token is not valid for this Workspace.",
-      "rate_limited": "Too many sign-in attempts. Wait a minute and try again.",
+      "invalid_credential": "Your sign-in or token is not valid. Sign in again.",
+      "rate_limited": "Too many sign-in attempts. Wait a while and try again.",
       "required": "Sign in to continue.",
-      "scope_denied": "Your permission keys don’t allow this."
+      "scope_denied": "Your permission keys don’t allow this.",
+      "invalid_credentials": "The username or password is incorrect.",
+      "provider_unavailable": "This sign-in method is not enabled on this server.",
+      "busy": "The server is busy checking passwords. Try again in a moment."
     },
     "resource": {
       "locked": "Someone else is editing this right now."
@@ -436,7 +460,8 @@
       "cross_site_rejected": "Requests from other sites are refused.",
       "host_rejected": "This server only answers on its own address.",
       "origin_rejected": "Requests from other origins are refused.",
-      "not_found": "There is nothing at this address."
+      "not_found": "There is nothing at this address.",
+      "origin_required": "The request did not say which site sent it, so it was refused."
     },
     "transport": {
       "malformed_payload": "The request body must be a JSON object."
@@ -480,6 +505,25 @@
     },
     "reference": {
       "invalid_absolute_uri": "Use a full address, such as https://example.com/spec."
+    },
+    "account": {
+      "invalid_username": "Usernames use lowercase letters, digits, dots, underscores and hyphens, up to 32 characters.",
+      "username_taken": "Another account already uses that username.",
+      "invalid_email": "That is not an email address.",
+      "email_taken": "Another account already uses that email.",
+      "invalid_display_name": "A display name is one line of at most 100 characters.",
+      "not_found": "That platform account does not exist.",
+      "deactivated": "This account is deactivated.",
+      "invalid_expiry": "A setup link expires after 1 to 720 hours.",
+      "setup_link_invalid": "This setup link is not valid.",
+      "setup_link_expired": "This setup link has expired.",
+      "setup_link_used": "This setup link was already used.",
+      "password_too_short": "The password is too short.",
+      "password_too_long": "The password is too long."
+    },
+    "platform": {
+      "admin_origin_rejected": "Platform administration is available only on the server host’s loopback URL or on an https address, never over plain HTTP on the network.",
+      "admin_required": "Only a platform administrator can do this."
     }
   },
   "diagnosticFallback": {
@@ -501,6 +545,8 @@
     "revision": "The revision record is not valid.",
     "database": "The platform database is not available.",
     "instance": "Another specdesk instance is using this data directory or database.",
-    "project": "This project is not available right now."
+    "project": "This project is not available right now.",
+    "account": "The platform account could not be changed.",
+    "platform": "Platform administration refused this request."
   }
 }

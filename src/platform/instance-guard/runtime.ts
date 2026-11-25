@@ -210,7 +210,7 @@ export function currentInstanceHolder(): InstanceHolder | undefined {
 }
 
 /**
- * 把伺服器內部的 origin（網路設定決定之後才知道）和開機識別記進 `instance.json`，給 `specdesk invite create`
+ * 把伺服器內部的 origin（網路設定決定之後才知道）和開機識別記進 `instance.json`，給 `specdesk account create|setup-link`
  * 判斷記錄是不是這次開機、這個伺服器的。資料目錄還沒取得時，取得之後才寫入。
  */
 export function recordInstanceDetails(details: InstanceDetails): void {

@@ -7,7 +7,7 @@ import { isRecord } from '../../domain/validation'
 
 /**
  * 實例守衛的持有者（D191、D194）：哪一個程序持有資料目錄和資料庫租約。只用來寫進拒絕訊息、資料庫租約
- * 的紀錄，以及讓 CLI 找到伺服器的 port（`specdesk invite create` 的預設 origin），不用來判斷守衛是否
+ * 的紀錄，以及讓 CLI 找到伺服器的 port（`specdesk account create|setup-link` 的預設 origin），不用來判斷守衛是否
  * 有效：資料目錄靠作業系統的檔案鎖，資料庫靠租約的到期時間。
  */
 export type InstanceHolder = Readonly<{

@@ -12,7 +12,8 @@ import { createLeaseManager } from '../src/application/access/leases'
 import { runAccessCommand } from '../src/cli/access'
 import { currentBootTimeMs, resetBootIdForTests } from '../src/persistence/boot-staleness'
 import { acquireDataDirectoryGuard, createInstanceHolder, INSTANCE_HOLDER_FILE } from '../src/platform/instance-guard'
-import { verifyCredential } from '../src/server/access/roster'
+import { runAccountCommand } from '../src/cli/accounts'
+import { setMember, verifyCredential } from '../src/server/access/roster'
 import { AccessService, agentAccessOption } from '../src/server/access/service'
 import { AccessStore, accessStorePaths } from '../src/server/access/store'
 import { presetKeys } from './support/access'
@@ -56,8 +57,8 @@ describe('specdesk access commands', () => {
 		const list = await run('member', 'list', '--workspace', workspace)
 		expect(list.out).toMatch(/Roster [a-z2-7]{4} for /u)
 		expect(list.out).toContain(workspace)
-		expect(list.out).toMatch(/NICKNAME\s+KIND\s+ACCESS\s+TOKENS\s+SESSIONS\s+KEYS/u)
-		expect(list.out).toMatch(new RegExp(`claude\\s+agent\\s+Editor\\s+0\\s+0\\s+${presetKeys('editor', 'agent').length}$`, 'mu'))
+		expect(list.out).toMatch(/NICKNAME\s+KIND\s+ACCESS\s+TOKENS\s+ACCOUNT\s+KEYS/u)
+		expect(list.out).toMatch(new RegExp(`claude\\s+agent\\s+Editor\\s+0\\s+-\\s+${presetKeys('editor', 'agent').length}$`, 'mu'))
 		expect(await run('member', 'set', 'deviltea', '--preset', 'Editor', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('last human holder of `members.manage`') })
 		expect(await run('member', 'set', 'claude', '--nickname', 'claude-main', '--workspace', workspace)).toMatchObject({ code: 0 })
 		expect(await run('member', 'set', 'claude-main', '--workspace', workspace)).toMatchObject({ code: 2 })
@@ -92,78 +93,104 @@ describe('specdesk access commands', () => {
 		expect((await run('token', 'list', '--all', '--workspace', workspace)).out).toMatch(new RegExp(`${id}.*revoked`, 'u'))
 	})
 
-	it('creates human-only sign-in links and lists and revokes sessions', async () => {
-		const { workspace, home, run } = await setup()
-		await run('member', 'add', 'mei', '--preset', 'Reviewer', '--workspace', workspace)
+	it('links a human member to a platform account with --account, refusing an Agent, a missing account and a second link (P0-05)', async () => {
+		const { workspace, home, run, runWithEnv } = await setup()
+		const platform = { SPECDESK_SECRET_KEY: process.env.SPECDESK_SECRET_KEY! }
+		const account = async (...argv: string[]) => {
+			const out: string[] = []
+			const err: string[] = []
+			const code = await runAccountCommand({ argv: ['account', ...argv], env: { SPECDESK_HOME: home, ...platform }, stdout: line => out.push(line), stderr: line => err.push(line) })
+			return { code, out: out.join('\n'), err: err.join('\n') }
+		}
+		expect(await account('create', 'mei-account')).toMatchObject({ code: 0 })
+		expect(await account('create', 'kai-account')).toMatchObject({ code: 0 })
 		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
-		expect(await run('invite', 'create', '--member', 'claude', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('human members only') })
-		const invite = await run('invite', 'create', '--member', 'mei', '--origin', 'http://127.0.0.1:3700/x', '--workspace', workspace)
-		expect(invite.out).toMatch(/http:\/\/127\.0\.0\.1:3700\/login#specdesk_i_[a-z2-7]{4}_/u)
-		expect((await run('session', 'list', '--workspace', workspace)).out).toContain('(no sessions)')
-		// Sign a browser in through the store, as POST /api/session/login does.
-		const { loginWithCredential } = await import('../src/server/access/roster')
+		const added = await runWithEnv(platform, 'member', 'add', 'mei', '--preset', 'Reviewer', '--account', 'mei-account', '--workspace', workspace)
+		expect(added).toMatchObject({ code: 0, out: expect.stringContaining('linked to the platform account mei-account') })
+		expect(await runWithEnv(platform, 'member', 'set', 'claude', '--account', 'kai-account', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('only human members are linked') })
+		expect(await runWithEnv(platform, 'member', 'add', 'kai', '--preset', 'Viewer', '--account', 'mei-account', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('already linked to mei') })
+		expect(await runWithEnv(platform, 'member', 'add', 'kai', '--preset', 'Viewer', '--account', 'nobody', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('No platform account named "nobody"') })
+		// A refused link writes nothing.
 		const store = (await AccessStore.open({ workspaceRoot: workspace, home }))!
-		const credential = invite.out.match(/specdesk_i_\S+/u)![0]
-		await store.update((file) => {
-			const verified = verifyCredential(file, credential, Date.now())
-			if (!verified.ok) throw new Error('invite')
-			return loginWithCredential(file, verified, { origin: 'http://127.0.0.1:3700', userAgent: 'Playwright' })
-		})
-		expect((await run('session', 'list', '--workspace', workspace)).out).toMatch(/ORIGIN[\s\S]*mei\s+http:\/\/127\.0\.0\.1:3700/u)
-		expect(await run('session', 'revoke', '--workspace', workspace)).toMatchObject({ code: 2 })
-		expect(await run('session', 'revoke', '--member', 'mei', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('Revoked 1 session') })
+		expect(store.data.members.map(member => member.nickname)).toEqual(['claude', 'mei'])
+		// --account reads the platform configuration, so it needs SPECDESK_SECRET_KEY like the server.
+		expect(await run('member', 'set', 'mei', '--account', 'kai-account', '--workspace', workspace)).toMatchObject({ code: 2, err: expect.stringContaining('SPECDESK_SECRET_KEY is not set') })
+		const list = await runWithEnv(platform, 'member', 'list', '--workspace', workspace)
+		expect(list.out).toMatch(/NICKNAME\s+KIND\s+ACCESS\s+TOKENS\s+ACCOUNT\s+KEYS/u)
+		expect(list.out).toMatch(/mei\s+human\s+Reviewer\s+0\s+mei-account\s+/u)
+		expect(list.out).toMatch(/claude\s+agent\s+Editor\s+0\s+-\s+/u)
+		expect(await runWithEnv(platform, 'member', 'set', 'mei', '--no-account', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('not linked to a platform account') })
+		await store.refresh({ force: true })
+		expect(store.data.members.find(member => member.nickname === 'mei')).not.toHaveProperty('accountId')
 	})
 
-	it('names the loopback origin on the server\'s port when invite create has no --origin', async () => {
-		const { workspace, home, run, runWithEnv } = await setup()
-		await run('member', 'add', 'mei', '--preset', 'Reviewer', '--workspace', workspace)
-		const link = (output: string) => output.match(/(\S+)\/login#specdesk_i_/u)?.[1]
-		expect(link((await run('invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:3000')
+	it('explains that specdesk invite and specdesk session were replaced by platform accounts', async () => {
+		const { workspace, run } = await setup()
+		expect(await run('invite', 'create', '--member', 'mei', '--workspace', workspace)).toMatchObject({ code: 2, err: expect.stringContaining('specdesk account create <username>') })
+		expect(await run('session', 'list', '--workspace', workspace)).toMatchObject({ code: 2, err: expect.stringContaining('specdesk account deactivate <username>') })
+	})
+
+	/** `specdesk account` against this test's SPECDESK_HOME, with SPECDESK_SECRET_KEY and the given variables. */
+	async function accountCommand(home: string, env: Readonly<Record<string, string>>, ...argv: string[]) {
+		const out: string[] = []
+		const err: string[] = []
+		const code = await runAccountCommand({ argv: ['account', ...argv], env: { SPECDESK_HOME: home, SPECDESK_SECRET_KEY: process.env.SPECDESK_SECRET_KEY!, ...env }, stdout: line => out.push(line), stderr: line => err.push(line) })
+		return { code, out: out.join('\n'), err: err.join('\n') }
+	}
+	const setupLinkOrigin = (output: string) => output.match(/(\S+)\/setup-password#specdesk_setup_/u)?.[1]
+
+	it('names the loopback origin on the server\'s port when account create has no --origin', async () => {
+		const { home } = await setup()
+		let index = 0
+		const create = async (env: Readonly<Record<string, string>> = {}, ...extra: string[]) => setupLinkOrigin((await accountCommand(home, env, 'create', `origin-${index++}`, ...extra)).out)
+		expect(await create()).toBe('http://127.0.0.1:3000')
 		// The port specdesk dev would use, as Nitro reads it.
-		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
-		expect(link((await runWithEnv({ PORT: '4555', NITRO_PORT: '4666' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4666')
+		expect(await create({ PORT: '4555' })).toBe('http://127.0.0.1:4555')
+		expect(await create({ PORT: '4555', NITRO_PORT: '4666' })).toBe('http://127.0.0.1:4666')
 		// 執行中的伺服器把內部 origin 記在資料目錄的 instance.json（實例守衛，P0-08）；那個 port 優先。CLI 只讀那個
 		// 檔案，不取得守衛（D193），所以守衛被持有時照樣執行。
 		const guard = acquireDataDirectoryGuard({ dataDirectory: home, holder: createInstanceHolder({ dataDirectory: home }) })
 		try {
 			guard.annotate({ origin: 'http://[::1]:4777' })
-			expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://[::1]:4777')
+			expect(await create({ PORT: '4555' })).toBe('http://[::1]:4777')
 		}
 		finally { guard.release() }
 		// 正常釋放後沒有記錄，回到設定的 port。
-		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
-		// An explicit --origin still wins.
-		expect(link((await run('invite', 'create', '--member', 'mei', '--origin', 'https://specdesk.corp.example', '--workspace', workspace)).out)).toBe('https://specdesk.corp.example')
+		expect(await create({ PORT: '4555' })).toBe('http://127.0.0.1:4555')
+		// SPECDESK_PUBLIC_URL, and an explicit --origin, win.
+		expect(await create({ SPECDESK_PUBLIC_URL: 'https://specdesk-env.test' })).toBe('https://specdesk-env.test')
+		expect(await create({}, '--origin', 'https://specdesk.corp.example')).toBe('https://specdesk.corp.example')
 	})
 
 	it('does not trust an instance.json from an earlier boot, even when its pid is alive again', async () => {
-		const { workspace, home, run, runWithEnv } = await setup()
-		await run('member', 'add', 'mei', '--preset', 'Reviewer', '--workspace', workspace)
-		const link = (output: string) => output.match(/(\S+)\/login#specdesk_i_/u)?.[1]
+		const { home } = await setup()
+		let index = 0
+		const create = async () => setupLinkOrigin((await accountCommand(home, { PORT: '4555' }, 'create', `boot-${index++}`)).out)
 		const bootId = '11111111-2222-4333-8444-555555555555'
 		resetBootIdForTests({ read: async () => bootId })
 		const record = (extra: Record<string, unknown>) => writeFile(join(home, INSTANCE_HOLDER_FILE), JSON.stringify({ instanceId: 'x', pid: process.pid, hostname: hostname(), startedAt: '2026-01-01T00:00:00.000Z', dataDirectory: home, origin: 'http://127.0.0.1:4888', ...extra }))
 		await mkdir(home, { recursive: true })
 		// 這次開機寫的、程序還在：採用。
 		await record({ bootId })
-		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4888')
+		expect(await create()).toBe('http://127.0.0.1:4888')
 		// 上一次開機寫的（開機識別不同），pid 剛好又是活的：不採用。
 		await record({ bootId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' })
-		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
+		expect(await create()).toBe('http://127.0.0.1:4555')
 		// 沒有開機識別、修改時間在開機之前：不採用。
 		resetBootIdForTests({ read: async () => undefined })
 		await record({})
 		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
 		await utimes(join(home, INSTANCE_HOLDER_FILE), beforeBoot, beforeBoot)
-		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
+		expect(await create()).toBe('http://127.0.0.1:4555')
 	})
 
-	it('copies a roster to a new Workspace path once, keeping tokens and dropping sessions', async () => {
+	it('copies a roster to a new Workspace path once, keeping tokens and account links', async () => {
 		const { base, workspace, home, run } = await setup()
 		await run('member', 'add', 'deviltea', '--preset', 'Owner', '--workspace', workspace)
 		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
+		const accountId = randomUUID()
+		await (await AccessStore.open({ workspaceRoot: workspace, home }))!.update(file => setMember(file, 'deviltea', { accountId }))
 		const token = (await run('token', 'create', '--member', 'claude', '--workspace', workspace)).out.match(/specdesk_t_\S+/u)![0]
-		await run('invite', 'create', '--member', 'deviltea', '--workspace', workspace)
 		const worktree = join(base, 'worktree', 'design')
 		await writeCurrentWorkspace(worktree)
 		// The target already has a roster (for example one specdesk dev bootstrapped): --replace is required.
@@ -177,6 +204,7 @@ describe('specdesk access commands', () => {
 		expect(target.data.hint).not.toBe(source.data.hint)
 		expect(target.data.workspaceRoot).toBe(worktree)
 		expect(target.data.members.map(member => member.nickname)).toEqual(['deviltea', 'claude'])
+		expect(target.data.members[0]).toMatchObject({ accountId })
 		expect(target.data.invites).toEqual([])
 		expect(target.data.sessions).toEqual([])
 		expect(verifyCredential(target.data, token, Date.now())).toMatchObject({ ok: true, member: { nickname: 'claude' } })
@@ -285,7 +313,7 @@ describe('specdesk access commands', () => {
 		expect(result.status).toBe(0)
 		expect(result.stdout).toContain('Added human member mei (Viewer, 2 keys)')
 		const help = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' }).stdout
-		for (const command of ['member add', '--preset <name>', '--all-keys', '--grant <k,...>', 'member list [--keys]', 'token create', 'invite create', 'session list', 'access copy'])
+		for (const command of ['member add', '--preset <name>', '--all-keys', '--grant <k,...>', '--account <username>', 'member list [--keys]', 'token create', 'access copy', 'account create <username> [--admin]', 'account setup-link <username>'])
 			expect(help).toContain(command)
 		expect(help).toMatch(/Copy members and tokens from another Workspace path,\s+once/u)
 		expect(help).not.toContain('--lan')
@@ -411,11 +439,11 @@ describe('specdesk member on permission keys and Access presets (issue #142)', (
 		expect(await run('member', 'set', 'mei', '--grant', 'reviews.write,future.capability', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('Updated mei: human, Custom, 4 keys.') })
 		expect((await storedMembers(home, workspace))[1]!.keys).toEqual([...presetKeys('viewer'), 'reviews.write', 'future.capability'])
 		const list = await run('member', 'list', '--workspace', workspace)
-		expect(list.out).toMatch(/deviltea\s+human\s+Owner\s+0\s+0\s+19$/mu)
-		expect(list.out).toMatch(/mei\s+human\s+Custom\s+0\s+0\s+4$/mu)
+		expect(list.out).toMatch(/deviltea\s+human\s+Owner\s+0\s+-\s+19$/mu)
+		expect(list.out).toMatch(/mei\s+human\s+Custom\s+0\s+-\s+4$/mu)
 		const full = await run('member', 'list', '--keys', '--workspace', workspace)
-		expect(full.out).toMatch(/mei\s+human\s+Custom\s+0\s+0\s+workspace\.read, product-kit\.source\.read, reviews\.write, future\.capability \(unknown\)$/mu)
-		expect(full.out).toMatch(new RegExp(`deviltea\\s+human\\s+Owner\\s+0\\s+0\\s+${PERMISSION_KEYS.join(', ').replaceAll('.', '\\.')}$`, 'mu'))
+		expect(full.out).toMatch(/mei\s+human\s+Custom\s+0\s+-\s+workspace\.read, product-kit\.source\.read, reviews\.write, future\.capability \(unknown\)$/mu)
+		expect(full.out).toMatch(new RegExp(`deviltea\\s+human\\s+Owner\\s+0\\s+-\\s+${PERMISSION_KEYS.join(', ').replaceAll('.', '\\.')}$`, 'mu'))
 	})
 
 	it('keeps a stored key unknown to this version when a preset is applied, so the label is Custom (owner ruling of 2026-10-11 on PR #189)', async () => {
@@ -429,7 +457,7 @@ describe('specdesk member on permission keys and Access presets (issue #142)', (
 		// The preset replaces only the keys this version knows.
 		expect(await run('member', 'set', 'mei', '--preset', 'Viewer', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('Updated mei: human, Custom, 3 keys.') })
 		expect((await storedMembers(home, workspace))[1]!.keys).toEqual([...presetKeys('viewer'), 'future.key'])
-		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+0\s+0\s+3$/mu)
+		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+0\s+-\s+3$/mu)
 		// --grant and --revoke of known keys keep it too.
 		expect(await run('member', 'set', 'mei', '--grant', 'reviews.write', '--revoke', 'product-kit.source.read', '--workspace', workspace)).toMatchObject({ code: 0 })
 		expect((await storedMembers(home, workspace))[1]!.keys).toEqual(['workspace.read', 'reviews.write', 'future.key'])
@@ -447,7 +475,7 @@ describe('specdesk member on permission keys and Access presets (issue #142)', (
 		expect(added.out + added.err).toContain(`The Old editor preset holds ${removed.join(', ')}, unknown to this specdesk version; they were not applied.`)
 		expect((await storedMembers(home, workspace))[0]!.keys).toEqual(['workspace.read', 'reviews.write'])
 		// A member made from it is labeled Custom, since no preset equals its keys.
-		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+0\s+0\s+2$/mu)
+		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+0\s+-\s+2$/mu)
 	})
 
 	it('says a humanOnly key revoked from an Agent was never granted to it, not that it was not held', async () => {
@@ -464,10 +492,10 @@ describe('specdesk member on permission keys and Access presets (issue #142)', (
 		].join('\n'))
 	})
 
-	it('prints a bootstrap command for an Agent that works as printed (Rule 01a11c09-b9a6)', async () => {
+	it('prints a startup command for an Agent that works as printed (Rule 01a11c09-b9a6)', async () => {
 		const { home, workspace, run } = await setup()
 		const store = (await AccessStore.open({ workspaceRoot: workspace, home, create: true }))!
-		const banner = await new AccessService({ store, leases: createLeaseManager() }).bootstrap(['http://127.0.0.1:3000'])
+		const banner = await new AccessService({ store, leases: createLeaseManager() }).startupNotice()
 		const command = banner!.find(line => line.includes('specdesk member add claude'))!.trim()
 		expect(command).toBe(`specdesk member add claude --workspace ${workspace} --kind agent --preset Editor`)
 		expect(await run(...command.split(' ').slice(1))).toMatchObject({ code: 0, out: expect.stringContaining('Added agent member claude (Editor,') })

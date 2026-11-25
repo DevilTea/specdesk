@@ -65,6 +65,7 @@ export type DatabaseErrorCode
 	= | 'database.unavailable'
 		| 'database.unsuitable_sqlite'
 		| 'database.schema_newer'
+		| 'database.schema_older'
 		| 'database.schema_mismatch'
 		| 'database.migration_failed'
 

@@ -86,7 +86,10 @@ export type PlatformNetworkConfig = Readonly<{
 	allowedOrigins: readonly string[]
 	/** 三個網路變數有任何一個設定時，驗證過的 bind 位址和 origin 組合；否則 undefined。 */
 	configured: NetworkConfig | undefined
-	/** `SPECDESK_TRUST_PROXY`。目前沒有程式讀轉送 header；P0-05 的登入頻率限制會用它。 */
+	/**
+	 * `SPECDESK_TRUST_PROXY`：登入頻率限制要不要用 `X-Forwarded-For` 最右邊的位址當連線來源（P0-05，
+	 * 見 `src/platform/accounts/rate-limit.ts` 的 `clientAddress`）。只影響頻率限制。
+	 */
 	trustProxy: boolean
 }>
 

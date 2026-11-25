@@ -155,7 +155,8 @@ export type ScopeDenied = Readonly<{
  * cookie session (Rule 01a11c09-bec8-7dee-971a-4c10eaf83eef).
  */
 export function effectiveKeys(principal: Principal): readonly PermissionKey[] {
-	if (principal.type === 'system') return []
+	// 系統憑證和還不是名冊成員的平台帳號（P0-05 的過渡做法）都沒有任何 key。
+	if (principal.type !== 'member') return []
 	if (principal.kind === 'human' && principal.credential === 'session') return principal.keys
 	return principal.keys.filter(key => !isHumanOnlyKey(key))
 }
@@ -196,8 +197,11 @@ export function authorizeOperation(principal: Principal, operation: AccessOperat
 	}
 	const held = new Set(effectiveKeys(principal))
 	const missing = needed.filter(key => !held.has(key))
-	if (missing.length > 0)
+	if (missing.length > 0) {
+		if (principal.type === 'account')
+			return { code: 'auth.scope_denied', requiredKeys: missing, message: `${operation} requires the permission key${missing.length > 1 ? 's' : ''} ${list(missing)}. The platform account ${principal.account.username} is signed in but is not a member of this Workspace; a member manager links it with specdesk member add|set --account ${principal.account.username}.` }
 		return { code: 'auth.scope_denied', requiredKeys: missing, message: missingKeysMessage(principal, operation, missing) }
+	}
 	if (rule.sessionOnly && principal.credential !== 'session')
 		return { code: 'auth.scope_denied', requiredKeys: [], message: `${operation} requires a signed-in Workbench session; bearer tokens cannot perform it.` }
 	return undefined

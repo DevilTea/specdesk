@@ -40,7 +40,8 @@ const stopRecover = connectivity.onRecover(() => { void workbench.refreshAll() }
 // or a restarted server re-reads everything shown; without the stream the Workbench polls.
 const access = useAccess()
 const live = useLiveEvents()
-watch(() => !!access.session.value, (signedIn) => {
+// 已經登入、但還不是這個 Workspace 成員的帳號（P0-05）沒有 workspace.read，不開串流。
+watch(() => !!access.member.value, (signedIn) => {
 	if (signedIn) live.start()
 	else live.stop()
 }, { immediate: true })

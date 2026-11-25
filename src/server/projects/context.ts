@@ -6,10 +6,13 @@ import { createWorkspaceApplicationSession, type WorkspaceApplicationSession } f
 import { createSpecdeskMcpHttpHandler } from '../../mcp/server'
 import { FileNativePersistence, type FileNativePersistenceOptions, type RecoveryReport } from '../../persistence/file-native'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../product/workspace-schema'
+import type { AccountService } from '../../platform/accounts/service'
 import { AccessService } from '../access/service'
 import { AccessStore } from '../access/store'
 import { createWorkspaceAccessPresetsReader } from '../access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from '../event-stream'
+import { getAccountService } from '../platform-accounts'
+import { diagnostics } from '../../logging/diagnostics'
 import { projectDataLayout, type ProjectDataLayout } from './layout'
 import type { ProjectRuntimeRecord } from './lookup'
 
@@ -36,8 +39,8 @@ export type ProjectContext = Readonly<{
 	eventStreams: EventStreamHub
 	mcp: McpHttpHandler
 	/**
-	 * 過渡期：這個 Workspace 在 `$SPECDESK_HOME` 的檔案名冊和登入（uiux 沿用）。P0-05 改成平台帳號、P0-06
-	 * 改成專案成員之後移除。
+	 * 過渡期：這個 Workspace 在 `$SPECDESK_HOME` 的檔案名冊（uiux 沿用）。人的登入已經改成平台帳號（P0-05），
+	 * 名冊的人類成員用 `accountId` 連結帳號；P0-06 改成專案成員之後移除。
 	 */
 	access(): Promise<AccessService>
 	/**
@@ -69,6 +72,8 @@ export type ProjectContextOptions = Readonly<{
 	dataDirectory: string
 	/** 整個伺服器程序共用的實例 ID（`X-Specdesk-Server-Instance`、`hello`）。 */
 	serverInstanceId: string
+	/** 平台帳號服務；預設是伺服器共用的那一份（`getAccountService`，P0-05）。 */
+	accounts?: () => Promise<AccountService>
 	/** 儲存引擎的額外選項；只給測試（例如 `fault`、`lockWaitMilliseconds`）。 */
 	engine?: Partial<Pick<FileNativePersistenceOptions, 'fault' | 'lockWaitMilliseconds'>>
 }>
@@ -102,21 +107,51 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	const stopCommitEvents = publishCommits(events, persistence)
 	const stopLeaseEvents = publishLeaseChanges(events, leases)
 	let accessService: AccessService | undefined
+	let accountService: AccountService | undefined
+	/** 對平台帳號服務的訂閱；context 關閉時取消。 */
+	let unsubscribeAccounts: (() => void) | undefined
+	let closed = false
+	const resolveAccounts = options.accounts ?? getAccountService
 	const eventStreams = createEventStreamHub({
 		bus: events,
-		credentialKeys: principal => accessService?.credentialKeys(principal),
-		// 租約是在讀取時才結束，CLI 也會直接改磁碟上的名冊：每次心跳都看一次，讓到期的租約和伺服器外的
-		// 名冊變更一樣會發出事件。
+		// 平台 session（P0-05）先看平台帳號那邊記得的 session 狀態，再看名冊成員是否還連結到這個帳號。
+		credentialKeys: (principal) => {
+			if (principal.credential === 'session' && !accountService?.sessionActive(principal.credentialId)) return undefined
+			return accessService?.credentialKeys(principal)
+		},
+		// 租約是在讀取時才結束，CLI 也會直接改磁碟上的名冊和平台資料庫：每次心跳都看一次，讓到期的租約、伺服器外的
+		// 名冊變更，以及在別的程序結束的 session 或停用的帳號一樣生效（停用帳號的名冊 token 會被撤銷，它們的串流
+		// 跟著關閉）。
 		onHeartbeat: async () => {
 			leases.list()
 			await accessService?.refresh()
+			await accountService?.refreshSessions()
+			await accessService?.reconcileAccountTokens()
 		},
 	})
 	let pendingAccess: Promise<AccessService> | undefined
 	function access(): Promise<AccessService> {
 		pendingAccess ??= (async () => {
 			const store = (await AccessStore.open({ workspaceRoot: persistence.root, home: options.dataDirectory, create: true }))!
-			accessService = new AccessService({ store, leases, presets: createWorkspaceAccessPresetsReader(persistence.root, persistence.layout) })
+			accessService = new AccessService({
+				store,
+				leases,
+				presets: createWorkspaceAccessPresetsReader(persistence.root, persistence.layout),
+				accountCredentials: async accountIds => (await resolveAccounts()).credentialStates(accountIds),
+			})
+			// 平台帳號的 session 或狀態被這個程序改變（登出、停用、重新產生連結）時，立刻重新檢查開著的串流；
+			// 停用時同時撤銷連結成員的名冊 token（29 §2，恢復後不會回來）。
+			void resolveAccounts().then((accounts) => {
+				// context 已經關閉（例如開啟途中就 unload）時不訂閱，否則關閉的 context 還會被停用帳號喚起。
+				if (closed) return
+				accountService = accounts
+				unsubscribeAccounts = accounts.onChange((change) => {
+					eventStreams.revalidate()
+					if (change.kind === 'deactivated') {
+						void accessService?.reconcileAccountTokens().catch((error: unknown) => diagnostics.warn(`specdesk: could not revoke the roster tokens of a deactivated account: ${error instanceof Error ? error.message : String(error)}`))
+					}
+				})
+			}).catch(() => { /* 平台資料庫沒有開：沒有平台 session 可以檢查 */ })
 			// 名冊變更發出 `access.changed`；任何存取變更都重新檢查開著的串流。
 			accessService.onChange((change) => {
 				if (change.roster) events.publish({ type: 'access.changed' })
@@ -142,10 +177,11 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	})
 
 	const teardowns: (() => void | Promise<void>)[] = []
-	let closed = false
 	async function close(): Promise<void> {
 		if (closed) return
 		closed = true
+		unsubscribeAccounts?.()
+		unsubscribeAccounts = undefined
 		// 屏障：先拒絕新的讀寫、等進行中的讀寫結束，之後舊的 context 一律回 `persistence.closed`。
 		await persistence.close()
 		for (const teardown of teardowns.splice(0).reverse()) await teardown()

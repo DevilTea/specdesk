@@ -33,6 +33,26 @@ export type MemberPrincipal = Readonly<{
 	credential: 'session' | 'token'
 	/** Public id of the token or session that authenticated the request. */
 	credentialId: string
+	/**
+	 * 用平台帳號的 cookie session 登入時，那個帳號（P0-05）。過渡期（P0-06 之前）名冊的人類成員透過
+	 * `accountId` 連結到平台帳號，session 的權限仍然是名冊成員的 key。bearer token 沒有這個欄位。
+	 */
+	account?: SessionAccount
+}>
+
+/** cookie session 登入的平台帳號（P0-05、D118）。 */
+export type SessionAccount = Readonly<{ id: string; username: string; displayName: string; admin: boolean }>
+
+/**
+ * 已經用平台帳號登入、但還不是這個 Workspace 名冊成員的人（P0-05 的過渡做法）。沒有任何權限 key，
+ * 只能讀自己的 session 和登出；名冊管理者用 `specdesk member add|set --account` 把帳號連結到成員。
+ */
+export type AccountPrincipal = Readonly<{
+	type: 'account'
+	account: SessionAccount
+	credential: 'session'
+	/** 平台 session 的 ID。 */
+	credentialId: string
 }>
 
 export const SYSTEM_PRINCIPAL_IDS = ['system:capture'] as const
@@ -49,7 +69,7 @@ export type SystemPrincipal = Readonly<{
 	credential: 'system'
 }>
 
-export type Principal = MemberPrincipal | SystemPrincipal
+export type Principal = MemberPrincipal | SystemPrincipal | AccountPrincipal
 
 export function isMemberKind(value: unknown): value is MemberKind {
 	return typeof value === 'string' && (MEMBER_KINDS as readonly string[]).includes(value)
