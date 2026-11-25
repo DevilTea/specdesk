@@ -34,10 +34,11 @@ import { getServerRuntime, peekServerRuntime } from './runtime'
  *   permissions? }`，回傳 `{ token, secret }`；`secret` 只在這個回應出現一次。封存中拒絕（D197）。
  * - `PATCH /api/projects/:slug/tokens/:tokenId`：`{ name?, permissions?, roleIds? }` 調整自己的 token（D198）；類型不能改，
  *   封存中只能改名和縮小（D197）。
- * - `DELETE /api/projects/:slug/tokens/:tokenId`：撤銷自己的 token，或專案管理者撤銷成員的 token（D200）；封存中也可以（D197）。
+ * - `DELETE /api/projects/:slug/tokens/:tokenId`：撤銷自己的 token（只限 session），或專案管理者撤銷成員的 token（D200；session
+ *   或這個專案帶 `project.admin` 的 token）；封存中也可以（D197）。
  * - 建立和調整在專案的寫入閘門裡執行（`projects/write-gate.ts`），和封存依序進行。
- * - 這四個 token 端點只接受 Workbench 的 session cookie（不能用 token 管理 token，22 §1.2）；其他 `/api/projects/:slug/*`
- *   也接受那個專案的 Bearer token（存取守衛的 `projectTokenPrincipal`）。
+ * - 建立、調整、列出自己的 token 只接受 Workbench 的 session cookie（不能用 token 管理 token，22 §1.2）；撤銷和其他
+ *   `/api/projects/:slug/*` 也接受那個專案的 Bearer token（存取守衛的 `projectTokenPrincipal`），權限照 token 判斷。
  * - `GET /api/projects/:slug/members/:accountId/tokens`：那位成員目前有效的 token，移除成員之前列出受影響的 token
  *   （專案管理）。
  *

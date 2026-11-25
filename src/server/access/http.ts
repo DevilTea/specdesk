@@ -210,7 +210,9 @@ export function createAccessGuardHandler(
  * `/api/projects/:slug/*` 上的 Bearer token（22 §1.2 的〔推得：D123〕）：只接受那個專案的 token，權限照 token 這次請求
  * 有效的權限判斷（`ProjectService` 用 `actor.via`）。下面這些只接受 Workbench 的 session cookie，帶 token 一律 403：
  * - `/api/projects`（我的專案、建立專案）和 `/api/platform/*`：平台層級，token 只屬於一個專案；
- * - `/api/projects/:slug/tokens*`：不能用 token 建立、調整、列出或撤銷 token（22 §1.2）。
+ * - `/api/projects/:slug/tokens*`：不能用 token 建立、調整或列出 token（22 §1.2）。撤銷（`DELETE …/tokens/:id`）例外：
+ *   專案管理者撤銷成員的 token（D200）和其他專案 API 一樣，接受帶 `project.admin` 的 token，由 `TokenService` 判斷；擁有者
+ *   撤銷自己的 token 仍然只給 session。
  * 移除成員之前列出受影響的 token（`/api/projects/:slug/members/:accountId/tokens`）是成員管理，接受帶專案管理的 token。
  */
 async function projectTokenPrincipal(event: H3Event, authorization: string): Promise<unknown> {
@@ -219,7 +221,9 @@ async function projectTokenPrincipal(event: H3Event, authorization: string): Pro
 	const refuse = (message: string) => json(event, 403, { status: 'blocked', code: 'auth.scope_denied', requiredKeys: [], message, diagnostics: [{ code: 'auth.scope_denied', path: '/headers/authorization', message }] })
 	if (!match) return refuse('Platform management and the list of your projects need a person signed in to the Workbench; a project token belongs to one project.')
 	const rest = match[2] ?? ''
-	if (rest === '/tokens' || rest.startsWith('/tokens/')) return refuse('Tokens are created, changed, listed and revoked by a person signed in to the Workbench; a token cannot manage tokens (22 §1.2).')
+	// 撤銷可以用帶專案管理的 token（D200，和其他專案 API 一樣由服務判斷權限）；建立、調整和列出自己的 token 只給 session。
+	const revoking = event.method.toUpperCase() === 'DELETE' && /^\/tokens\/[^/]+$/u.test(rest)
+	if ((rest === '/tokens' || rest.startsWith('/tokens/')) && !revoking) return refuse('Tokens are created, changed and listed by a person signed in to the Workbench; a token cannot manage tokens (22 §1.2). A token carrying project.admin can only revoke tokens.')
 	const bearer = /^Bearer\s+(\S+)\s*$/iu.exec(authorization.trim())?.[1] ?? ''
 	let slug: string
 	try { slug = decodeURIComponent(match[1]!) }

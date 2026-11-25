@@ -103,6 +103,8 @@ export type AccessServiceOptions = Readonly<{
 }>
 
 const MAX_MCP_ATTEMPTS = 50
+/** 記住的 token 超過這個數量時，整批重新檢查一次（清掉過期和失效的）。 */
+export const MAX_TRACKED_TOKENS = 1000
 
 /** 建立 token 的說明（MCP 和 API 的 401 訊息）。 */
 export const CREATE_TOKEN_HINT = 'Create a token for this project in the Workbench (or POST /api/projects/<slug>/tokens while signed in) and send it as `Authorization: Bearer <token>`.'
@@ -115,6 +117,7 @@ export class AccessService {
 	private readonly system = new Map<string, SystemPrincipal>()
 	/** 驗證過的 token 現在的名冊 key（開著的事件串流和編輯租約用）；token 失效時刪掉。 */
 	private readonly tokenKeys = new Map<string, readonly PermissionKey[]>()
+	private pruning = false
 	private readonly attempts: McpAttempt[] = []
 	private attemptCount = 0
 	readonly captureCredential: string
@@ -195,6 +198,11 @@ export class AccessService {
 			this.reconcileLeases()
 			this.noticeChange(false)
 		}
+	}
+
+	/** 目前記住的 token（測試和診斷用）。 */
+	get trackedTokenIds(): readonly string[] {
+		return [...this.tokenKeys.keys()]
 	}
 
 	/**
@@ -345,6 +353,14 @@ export class AccessService {
 		}
 		const principal = this.tokenAuth.principal(result.identity, await this.presets())
 		this.tokenKeys.set(result.identity.tokenId, principal.keys)
+		// 撤銷、移出成員、停用帳號的事件會清掉失效的 token（{@link refreshTokens}）；過期這種沒有事件的情況，記住的 token 太多時
+		// 也整批重新檢查一次，失效的會被清掉，記憶體不會一直長大。
+		if (this.tokenKeys.size > MAX_TRACKED_TOKENS && !this.pruning) {
+			this.pruning = true
+			void this.refreshTokens()
+				.catch((error: unknown) => diagnostics.warn(`specdesk: could not re-check the remembered tokens: ${error instanceof Error ? error.message : String(error)}`))
+				.finally(() => { this.pruning = false })
+		}
 		return { ok: true, principal }
 	}
 

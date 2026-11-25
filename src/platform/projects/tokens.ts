@@ -26,8 +26,8 @@ import { revokeTokens, type RevokedToken, type TokenRevocationReason } from './t
  *   token 再扣掉不能授予 Agent token 的權限。被移出專案、帳號停用、失去職責都立刻生效。
  * - **調整**（D198）：擁有者可以調整自己 token 的名稱、權限和限定的職責，新加的部分要在目前的上限裡；類型不能改。封存中
  *   只能改名和縮小（D197）。
- * - **撤銷**：擁有者、專案管理者（D200）、主機上的 CLI；移出專案和停用帳號時在同一個交易裡撤銷那個人的 token
- *   （`token-revocation.ts`）；平台調低最長效期時，有效期間超過新上限的 token 撤銷（D199，啟動時和用到時檢查）。撤銷
+ * - **撤銷**：擁有者、專案管理者（D200，也可以用帶專案管理的 token）、主機上的 CLI；移出專案和停用帳號時在同一個交易裡撤銷那個人的 token
+ *   （`token-revocation.ts`）；平台調低最長效期時，有效期間超過新上限的 token 撤銷（D199，只在伺服器的啟動和驗證時做，列出時只顯示）。撤銷
  *   之後不會回來。時間的檢查（帳號停用過、重新加入專案）另外保留，當作第二道防線。
  * - **建立和調整只限 Workbench 的登入 session**（22 §1.2：不能用 token 建立或調整 token，CLI 也不發 token）。
  * - **紀錄**：建立、調整和撤銷記進專案層級的操作紀錄。token 字串只在建立的回應裡出現一次，之後只顯示遮罩。
@@ -103,7 +103,11 @@ export type TokenServiceOptions = Readonly<{
 	beforeWrite?: () => Promise<void>
 }>
 
-export type TokenStatus = 'active' | 'expired' | 'revoked' | 'inactive'
+/**
+ * token 的狀態。`over_lifetime` 是有效期間超過這個程序讀到的最長效期（D199）：伺服器在啟動和驗證時撤銷它；列出時只顯示，
+ * 不寫入（CLI 讀到的最長效期可能和伺服器不同）。
+ */
+export type TokenStatus = 'active' | 'expired' | 'revoked' | 'inactive' | 'over_lifetime'
 
 /** 列出 token 時看到的樣子：沒有 token 字串、沒有雜湊。 */
 export type TokenView = Readonly<{
@@ -334,7 +338,7 @@ export class TokenService {
 		if (row.revoked_at !== null) return 'revoked'
 		const createdAt = Number(row.created_at)
 		if (now >= Number(row.expires_at)) return 'expired'
-		if (this.#overLifetime(row)) return 'revoked'
+		if (this.#overLifetime(row)) return 'over_lifetime'
 		if (!member || !member.active || member.joinedAt > createdAt) return 'inactive'
 		if (!credentialSurvives({ active: member.active, credentialsRevokedAt: member.credentialsRevokedAt }, createdAt)) return 'inactive'
 		return 'active'
@@ -391,6 +395,16 @@ export class TokenService {
 	}
 
 	/**
+	 * 專案 ID，而且帳號是那個專案啟用中的成員。專案不存在和不是成員都是同一個 `project.not_found`：先做這個檢查，再檢查輸入
+	 * 和專案狀態，不是成員的人才不能從錯誤分辨專案存不存在、有沒有封存。
+	 */
+	async #memberProjectId(idOrSlug: string, accountId: string): Promise<string> {
+		const id = typeof idOrSlug === 'string' && idOrSlug !== '' ? await this.#projects.resolveProjectId(idOrSlug) : undefined
+		if (id === undefined || !(await this.#projects.membership(id, accountId))) throw new ProjectError('project.not_found', NOT_FOUND)
+		return id
+	}
+
+	/**
 	 * 在交易裡先鎖住專案那一列（`ProjectService` 的 `#lockedRow` 同一種做法），讀它目前的狀態，檢查 `operation` 開不開放。
 	 * 封存和刪除也鎖同一列，所以兩邊依序執行。
 	 */
@@ -443,7 +457,8 @@ export class TokenService {
 		actor: ProjectActor,
 	): Promise<Readonly<{ token: TokenView; secret: string }>> {
 		const accountId = sessionAccount(actor, 'Creating a token')
-		const projectId = await this.#projectId(idOrSlug)
+		// 先確認是成員，再檢查輸入和專案狀態（{@link #memberProjectId}）。
+		const projectId = await this.#memberProjectId(idOrSlug, accountId)
 		const name = normalizeName(input.name)
 		if (typeof input.type !== 'string' || !(TOKEN_TYPES as readonly string[]).includes(input.type))
 			throw new TokenError('token.invalid_type', 'A token is an Agent token (type "agent", for your MCP client) or a personal token (type "personal", for your own scripts and CI). The type cannot change later.')
@@ -459,6 +474,9 @@ export class TokenService {
 		await this.#db.transaction().execute(async (trx) => {
 			// 封存時不能發 token（D197）：狀態在鎖住專案之後、同一個交易裡讀。
 			await this.#lockedProject(trx, projectId, 'project.admin')
+			// 也鎖住擁有者的帳號那一列：停用帳號鎖同一列、在同一個交易裡撤銷他的 token（29 §2），所以兩邊依序執行。不鎖的話，
+			// PostgreSQL（read committed）上停用的交易還沒 commit 時建立的 token 會漏掉撤銷，恢復帳號之後又能用。
+			await trx.updateTable('accounts').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', accountId).execute()
 			const member = await this.#requireMember(trx, projectId, accountId)
 			const now = this.#now()
 			const maxDays = this.#policy().tokenMaxLifetimeDays
@@ -515,7 +533,7 @@ export class TokenService {
 		actor: ProjectActor,
 	): Promise<TokenView> {
 		const accountId = sessionAccount(actor, 'Changing a token')
-		const projectId = await this.#projectId(idOrSlug)
+		const projectId = await this.#memberProjectId(idOrSlug, accountId)
 		const name = changes.name === undefined ? undefined : normalizeName(changes.name)
 		const requested = changes.permissions === undefined ? undefined : normalizePermissions(changes.permissions)
 		const changed = await this.#db.transaction().execute(async (trx) => {
@@ -541,8 +559,9 @@ export class TokenService {
 			const added = selected.filter(key => !previous.includes(key))
 			const { ceiling, elevatedAllowed } = await this.#ceiling(projectId, type, member, roles)
 			this.#assertGrantable(type, added, ceiling, elevatedAllowed, roles !== undefined)
-			// 加權限、加職責或拿掉限定是增加存取：封存中拒絕（D197）。改名和縮小可以。
-			const grows = added.length > 0 || addedRoles.length > 0 || (previousRoles !== undefined && roles === undefined)
+			// 只有可能讓實際權限變大的變動是增加存取，封存中拒絕（D197）：加權限、在已經限定的職責上加職責、拿掉限定。改名、
+			// 縮小權限、拿掉職責，以及把沒有限定的 token 改成限定職責（上限只會變小）都可以。
+			const grows = added.length > 0 || (previousRoles !== undefined && (roles === undefined || addedRoles.length > 0))
 			if (grows) assertProjectAllows(flags, 'project.admin')
 			await this.#beforeWrite?.()
 			const fields: string[] = []
@@ -570,16 +589,21 @@ export class TokenService {
 		return this.#view(this.#db, await this.#readRow(this.#db, tokenId), this.#now())
 	}
 
-	/** 自己在這個專案的 token（新的在前）；CLI 給 `accountId` 時列那個帳號的，沒給時列全部。 */
+	/**
+	 * 自己在這個專案的 token（新的在前）；CLI 給 `accountId` 時列那個帳號的，沒給時列全部。只讀：不撤銷任何 token，最長效期
+	 * 的撤銷只在伺服器的啟動和驗證時做（{@link revokeOverLifetime}）。
+	 */
 	async list(idOrSlug: string, actor: ProjectActor, options: Readonly<{ accountId?: string }> = {}): Promise<readonly TokenView[]> {
-		const projectId = await this.#projectId(idOrSlug)
+		let projectId: string
 		let accountId: string | undefined
-		if (actor.kind === 'cli') accountId = options.accountId
+		if (actor.kind === 'cli') {
+			projectId = await this.#projectId(idOrSlug)
+			accountId = options.accountId
+		}
 		else {
 			accountId = sessionAccount(actor, 'Listing your tokens')
-			await this.#requireMember(this.#db, projectId, accountId)
+			projectId = await this.#memberProjectId(idOrSlug, accountId)
 		}
-		await this.revokeOverLifetime(projectId)
 		return this.#listRows(projectId, accountId)
 	}
 
@@ -598,36 +622,45 @@ export class TokenService {
 	}
 
 	/**
-	 * 某位成員目前有效的 token（22 §1.2：移除成員之前 Workbench 列出受影響的 token）：專案管理（`project.admin`，帶專案
-	 * 管理的個人 token 也可以）或 CLI。只有中繼資料，沒有 token 字串。
+	 * 某位成員目前有效的 token（22 §1.2：移除成員之前 Workbench 列出受影響的 token）：專案管理（`project.admin`；Workbench 的
+	 * session，或這個專案帶專案管理的 token，比照專案的 API）或 CLI。只有中繼資料，沒有 token 字串。只讀，不撤銷任何 token。
 	 */
 	async listForMember(idOrSlug: string, accountId: string, actor: ProjectActor): Promise<readonly TokenView[]> {
-		const projectId = await this.#projectId(idOrSlug)
+		let projectId: string
 		if (actor.kind === 'account') {
-			if (!actor.via && !(await this.#projects.membership(projectId, actor.accountId))) throw new ProjectError('project.not_found', NOT_FOUND)
+			projectId = await this.#memberProjectId(idOrSlug, actor.accountId)
 			if (!await this.#isProjectAdmin(projectId, actor))
 				throw new ProjectError('auth.scope_denied', 'Listing another member\'s tokens requires the permission key `project.admin` in that project.', { requiredKeys: [PROJECT_ADMIN_KEY] })
 		}
-		else if (actor.kind !== 'cli') {
+		else if (actor.kind === 'cli') {
+			projectId = await this.#projectId(idOrSlug)
+		}
+		else {
 			throw new TokenError('token.session_required', 'Listing a member\'s tokens needs a project administrator or the host CLI.')
 		}
-		await this.revokeOverLifetime(projectId)
 		return (await this.#listRows(projectId, accountId)).filter(token => token.status === 'active')
 	}
 
 	/**
-	 * 撤銷 token：擁有者自己（22 §1.2）、專案管理者撤銷成員的 token（D200），或主機上的 CLI。封存中也可以（D197）。
-	 * 已經撤銷的 token 不再記一次。登入的成員看不到別人的 token（除非是專案管理者）。只接受 Workbench 的 session，不接受
-	 * token。
+	 * 撤銷 token。封存中也可以（D197）；已經撤銷的 token 不再記一次。
+	 * - 擁有者撤銷自己的 token（22 §1.2）：只限 Workbench 的 session，不能用 token 管理自己的 token；
+	 * - 專案管理者撤銷成員的 token（D200）：Workbench 的 session，或這個專案帶 `project.admin` 的 token（和專案的 API 一樣，
+	 *   22 §1.2 的〔推得：D123〕）；
+	 * - 主機上的 CLI。
+	 * 登入的成員看不到別人的 token（除非是專案管理者）。
 	 */
 	async revoke(idOrSlug: string, tokenId: string, actor: ProjectActor): Promise<TokenView> {
-		const projectId = await this.#projectId(idOrSlug)
+		let projectId: string
 		let reason: TokenRevocationReason = 'cli'
 		if (actor.kind === 'account') {
-			const accountId = sessionAccount(actor, 'Revoking a token')
-			await this.#requireMember(this.#db, projectId, accountId)
+			projectId = await this.#memberProjectId(idOrSlug, actor.accountId)
+			if (actor.via && !await this.#isProjectAdmin(projectId, actor))
+				throw new ProjectError('auth.scope_denied', 'Revoking a token with a token needs the permission key `project.admin` in this project (D200); revoke your own tokens signed in to the Workbench.', { requiredKeys: [PROJECT_ADMIN_KEY] })
 		}
-		else if (actor.kind !== 'cli') {
+		else if (actor.kind === 'cli') {
+			projectId = await this.#projectId(idOrSlug)
+		}
+		else {
 			throw new TokenError('token.session_required', 'Revoking a token needs its owner, a project administrator or the host CLI.')
 		}
 		const notFound = () => new TokenError('token.not_found', `No token ${JSON.stringify(tokenId)} of yours in this project.`)
@@ -638,7 +671,7 @@ export class TokenService {
 			const current = await trx.selectFrom('project_tokens').selectAll().where('id', '=', tokenId).where('project_id', '=', projectId).executeTakeFirst()
 			if (!current) throw notFound()
 			if (actor.kind === 'account') {
-				if (current.account_id === actor.accountId) reason = 'owner'
+				if (current.account_id === actor.accountId && !actor.via) reason = 'owner'
 				else if (isAdmin) reason = 'project_admin'
 				else throw notFound()
 			}
@@ -649,8 +682,9 @@ export class TokenService {
 	}
 
 	/**
-	 * 撤銷有效期間超過平台目前最長效期的 token（D199）：伺服器啟動時檢查全部，列出和驗證時檢查用到的那些。撤銷之後把
-	 * 最長效期調回去也不會恢復。回傳撤銷的 token。
+	 * 撤銷有效期間超過平台目前最長效期的 token（D199）：只在伺服器裡做，啟動時檢查全部、驗證時檢查用到的那個。CLI 和列出 token
+	 * 的路徑都不呼叫它：CLI 讀到的 `SPECDESK_TOKEN_MAX_LIFETIME_DAYS` 可能和伺服器不同，列出時只顯示 `over_lifetime`。撤銷之後
+	 * 把最長效期調回去也不會恢復。回傳撤銷的 token。
 	 */
 	async revokeOverLifetime(projectId?: string, tokenIds?: readonly string[]): Promise<readonly RevokedToken[]> {
 		const actor: AuditActor = { kind: 'system' }

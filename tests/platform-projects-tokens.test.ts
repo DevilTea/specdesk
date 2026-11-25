@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
+import type { KyselyPlugin, PluginTransformQueryArgs, PluginTransformResultArgs, QueryResult, RootOperationNode, UnknownRow } from 'kysely'
+
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { listAudit } from '../src/platform/accounts/audit'
@@ -341,11 +343,12 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			expect((await tokens.revoke(p.id, mine.token.id, member.actor)).status).toBe('revoked')
 			expect(await tokens.authenticate(mine.secret, p.id)).toEqual({ ok: false, reason: 'revoked', tokenId: mine.token.id })
 			expect(await tokens.listForMember(p.id, member.id, CLI)).toEqual([])
-			// 透過 token 不能建立、調整、列出或撤銷 token（22 §1.2）。
+			// 透過 token 不能建立、調整或列出自己的 token（22 §1.2）。
 			const via = { kind: 'account' as const, accountId: member.id, via: { tokenId: mine.token.id, projectId: p.id, permissions: [] } }
 			await expect(tokens.create(p.id, { name: 'x', type: 'agent', expiresAt: inDays(1) }, via)).rejects.toMatchObject({ code: 'token.session_required' })
 			await expect(tokens.list(p.id, via)).rejects.toMatchObject({ code: 'token.session_required' })
-			await expect(tokens.revoke(p.id, mine.token.id, via)).rejects.toMatchObject({ code: 'token.session_required' })
+			// 撤銷用 token 要有專案管理（D200）；自己的 token 只能用 session 撤銷。
+			await expect(tokens.revoke(p.id, mine.token.id, via)).rejects.toMatchObject({ code: 'auth.scope_denied' })
 		})
 
 		it('lets a project administrator revoke, but not create or change, a member\'s token, also while archived (D200)', async () => {
@@ -407,6 +410,122 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			await projects.addMember(p.id, { accountId: removed.id, roleIds: [p.roleId('後端')] }, CLI)
 			expect(await permissionsOf(a.secret, p.id)).toBe('revoked')
 			expect(await permissionsOf(b.secret, p.id)).toBe('revoked')
+		})
+
+		it('answers a non-member the same not_found for a missing slug, an existing one, bad input and an archived project (no probing)', async () => {
+			const p = await project()
+			const outsider = await account()
+			const codeOf = (promise: Promise<unknown>) => promise.then(() => 'ok', (error: { code?: string }) => error.code ?? String(error))
+			const bad = { name: '', type: 'agent', expiresAt: inDays(1) }
+			const good = { name: 'x', type: 'agent', expiresAt: inDays(1) }
+			const outcomes = [
+				await codeOf(tokens.create(`nope-${unique()}`, bad, outsider.actor)),
+				await codeOf(tokens.create(p.slug, bad, outsider.actor)),
+				await codeOf(tokens.create(p.slug, good, outsider.actor)),
+				await codeOf(tokens.update(p.slug, 'x', { permissions: ['nope'] }, outsider.actor)),
+				await codeOf(tokens.update(`nope-${unique()}`, 'x', { name: '' }, outsider.actor)),
+				await codeOf(tokens.list(p.slug, outsider.actor)),
+				await codeOf(tokens.revoke(p.slug, 'x', outsider.actor)),
+				await codeOf(tokens.listForMember(p.slug, p.owner.id, outsider.actor)),
+			]
+			await projects.archive(p.id, CLI)
+			outcomes.push(await codeOf(tokens.create(p.slug, good, outsider.actor)), await codeOf(tokens.create(p.slug, bad, outsider.actor)))
+			expect(outcomes).toEqual(outcomes.map(() => 'project.not_found'))
+		})
+
+		it('only displays over-lifetime tokens when listing: a CLI with another maximum never revokes the server\'s tokens (D199)', async () => {
+			const p = await project()
+			const created = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(300) })
+			// 主機上的 CLI 沒有設定最長效期（預設 365），伺服器這邊設成 365 以上；這裡用 CLI 讀到 100 天重現「設定不同」。
+			const cli = new TokenService({ db: database.db, projects: new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } }), policy: () => ({ tokenMaxLifetimeDays: 100, personalTokenElevatedPermissions: 'allow' }) })
+			expect((await cli.list(p.slug, CLI)).find(token => token.id === created.token.id)).toMatchObject({ status: 'over_lifetime', revokedAt: null })
+			expect(await cli.listForMember(p.slug, p.owner.id, CLI)).not.toContainEqual(expect.objectContaining({ id: created.token.id }))
+			expect((await database.db.selectFrom('project_tokens').select('revoked_at').where('id', '=', created.token.id).executeTakeFirstOrThrow()).revoked_at).toBeNull()
+			expect(await permissionsOf(created.secret, p.id)).toContain('api.write')
+			// 伺服器自己的列出也只顯示。
+			expect((await tokens.list(p.id, p.owner.actor)).find(token => token.id === created.token.id)).toMatchObject({ status: 'active' })
+		})
+
+		it('lets an archived project narrow an unscoped Agent token down to some of its roles (a reduction, D197)', async () => {
+			const p = await project()
+			const created = await create(p.id, p.owner.actor, { type: 'agent' })
+			await projects.archive(p.id, CLI)
+			const narrowed = await tokens.update(p.id, created.token.id, { roleIds: [p.roleId('UX')] }, p.owner.actor)
+			expect(narrowed).toMatchObject({ roleIds: [p.roleId('UX')], permissions: ['semantic.write', 'sketch.write', 'ui.write', 'design-system.write', 'dictionary.write'] })
+			// 拿掉限定（可能變大）仍然拒絕。
+			await expect(tokens.update(p.id, created.token.id, { roleIds: null }, p.owner.actor)).rejects.toMatchObject({ code: 'project.archived' })
+		})
+
+		it('revokes with a token only for a project administrator token, and never manages one\'s own tokens through a token (D200, 22 §1.2)', async () => {
+			const p = await project()
+			const member = await account()
+			await projects.addMember(p.id, { accountId: member.id, roleIds: [p.roleId('後端')] }, CLI)
+			const victim = await create(p.id, member.actor, { type: 'agent' })
+			const own = await create(p.id, member.actor, { type: 'agent' })
+			const ownerVia = (permissions: readonly string[], tokenId = 't') => ({ kind: 'account' as const, accountId: p.owner.id, via: { tokenId, projectId: p.id, permissions } })
+			const memberVia = { kind: 'account' as const, accountId: member.id, via: { tokenId: own.token.id, projectId: p.id, permissions: ['api.write'] } }
+			// 一般成員的 token 不能撤銷，連自己的 token 也不行；也不能列出成員的 token。
+			await expect(tokens.revoke(p.id, own.token.id, memberVia)).rejects.toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['project.admin'] })
+			await expect(tokens.listForMember(p.id, member.id, memberVia)).rejects.toMatchObject({ code: 'auth.scope_denied' })
+			await expect(tokens.revoke(p.id, victim.token.id, ownerVia(['api.write']))).rejects.toMatchObject({ code: 'auth.scope_denied' })
+			// 帶專案管理的 token：可以列出、撤銷成員的 token。
+			expect((await tokens.listForMember(p.id, member.id, ownerVia(['project.admin']))).map(token => token.id)).toEqual(expect.arrayContaining([victim.token.id]))
+			expect(await tokens.revoke(p.id, victim.token.id, ownerVia(['project.admin']))).toMatchObject({ status: 'revoked', revokedReason: 'project_admin' })
+			// 別的專案的 token：和不是成員一樣。
+			await expect(tokens.revoke(p.id, own.token.id, { ...ownerVia(['project.admin']), via: { tokenId: 't', projectId: 'other', permissions: ['project.admin'] } })).rejects.toMatchObject({ code: 'auth.scope_denied' })
+		})
+
+		it('refuses token adjustments through a token, and a token of another project in the project service (22 §1.2)', async () => {
+			const p = await project()
+			const q = await project()
+			const created = await create(p.id, p.owner.actor, { type: 'agent' })
+			const via = { kind: 'account' as const, accountId: p.owner.id, via: { tokenId: created.token.id, projectId: p.id, permissions: [...PROJECT_PERMISSION_KEYS] } }
+			await expect(tokens.update(p.id, created.token.id, { name: 'via token' }, via)).rejects.toMatchObject({ code: 'token.session_required' })
+			// 擁有者也是 q 的專案管理，但 p 的 token 在 q 一律不算：和不是成員一樣。
+			await projects.addMember(q.id, { accountId: p.owner.id, roleIds: [] }, CLI)
+			await projects.setMemberRoles(q.id, p.owner.id, [(await projects.listRoles(q.id, CLI)).find(role => role.name === '專案管理')!.id], CLI)
+			await expect(projects.listMembers(q.id, via)).rejects.toMatchObject({ code: 'project.not_found' })
+			expect((await projects.listMembers(p.id, via)).length).toBeGreaterThan(0)
+		})
+
+		it.runIf(kind === 'postgres')('never lets a token created during the owner\'s deactivation escape the revocation (PostgreSQL)', async () => {
+			const p = await project()
+			const user = await account()
+			await projects.addMember(p.id, { accountId: user.id, roleIds: [p.roleId('UX')] }, CLI)
+			// 停用帳號的交易在撤銷 token 的查詢之後暫停（交易還沒 commit），這時候建立 token。
+			let armed = true
+			let release!: () => void
+			let paused!: () => void
+			const pausedAt = new Promise<void>((resolve) => { paused = resolve })
+			const resume = new Promise<void>((resolve) => { release = resolve })
+			const watched = new WeakSet<object>()
+			const plugin: KyselyPlugin = {
+				transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
+					const node = args.node as { kind: string; from?: { froms: { table?: { identifier?: { name?: string } } }[] } }
+					if (node.kind === 'SelectQueryNode' && node.from?.froms.some(from => from.table?.identifier?.name === 'project_tokens')) watched.add(args.queryId)
+					return args.node
+				},
+				async transformResult(args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
+					if (armed && watched.has(args.queryId)) {
+						armed = false
+						paused()
+						await resume
+					}
+					return args.result
+				},
+			}
+			const pausing = new AccountService({ db: database.db.withPlugin(plugin), signer: SecretKeyring.fromKeys(randomBytes(32)).sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
+			const deactivation = pausing.deactivate(user.id, { kind: 'system' })
+			await pausedAt
+			const creation = tokens.create(p.id, { name: 'raced', type: 'agent', expiresAt: inDays(1) }, user.actor).then(created => created, (error: unknown) => error)
+			// 建立要等停用 commit（鎖住帳號那一列）；給它一點時間，確認它不會先完成。
+			await new Promise(resolve => setTimeout(resolve, 200))
+			release()
+			await deactivation
+			const outcome = await creation
+			await accounts.restore(user.id, { kind: 'system' })
+			if (outcome && typeof outcome === 'object' && 'secret' in outcome) expect(await permissionsOf((outcome as { secret: string }).secret, p.id)).not.toEqual(expect.arrayContaining(['ui.write']))
+			else expect(outcome).toMatchObject({ code: 'project.not_found' })
 		})
 
 		it('creates no token once the archive commits, even when the archive starts while the creation is in flight (D197)', async () => {

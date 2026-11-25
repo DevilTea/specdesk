@@ -25,12 +25,13 @@ import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
 import tokenPatchRoute from '../server/api/projects/[slug]/tokens/[tokenId].patch'
 import tokenDeleteRoute from '../server/api/projects/[slug]/tokens/[tokenId].delete'
 import memberTokensRoute from '../server/api/projects/[slug]/members/[accountId]/tokens.get'
+import archiveRoute from '../server/api/projects/[slug]/archive.post'
 import { missingProjectKeys, transitionalKeysOf } from '../src/application/access/transitional-keys'
 import { cliActor } from '../src/cli/platform-database'
 import { PROJECT_PERMISSION_KEYS } from '../src/platform/projects/permissions'
 import type { DatabaseKind } from '../src/platform/database/connection'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
-import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { redactCredentials } from '../src/server/access/credentials'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
@@ -95,6 +96,7 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		router.patch('/api/projects/:slug/tokens/:tokenId', tokenPatchRoute)
 		router.delete('/api/projects/:slug/tokens/:tokenId', tokenDeleteRoute)
 		router.get('/api/projects/:slug/members/:accountId/tokens', memberTokensRoute)
+		router.post('/api/projects/:slug/archive', archiveRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
 		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -247,19 +249,85 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 	})
 
 	describe('credentials per interface (29 §3, D186, 22 §1.2)', () => {
-		it('manages tokens only with the Workbench session, never with a bearer token', async () => {
+		it('creates, adjusts and lists tokens only with the Workbench session, never with a bearer token', async () => {
 			const admin = await member(['project-admin', 'ux'])
 			const created = await createToken(admin, { type: 'personal', permissions: ['ui.write', 'project.admin'] })
 			for (const [method, path, body] of [
 				['GET', `/api/projects/${slug}/tokens`, undefined],
 				['POST', `/api/projects/${slug}/tokens`, { name: 'x', type: 'agent', expiresInDays: 1 }],
 				['PATCH', `/api/projects/${slug}/tokens/${created.token.id}`, { name: 'x' }],
-				['DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, undefined],
 			] as const) {
 				const response = await send(method, path, bearer(created.secret), body)
 				expect(response.status, `${method} ${path}`).toBe(403)
 				expect(await response.json()).toMatchObject({ code: 'auth.scope_denied' })
 			}
+		})
+
+		it('revokes and lists a member\'s tokens with a project-admin token, never one\'s own tokens with a plain token (D200, 22 §1.2)', async () => {
+			const admin = await member(['project-admin', 'ux'])
+			const worker = await member(['backend'])
+			const adminToken = await createToken(admin, { type: 'personal', permissions: ['ui.write', 'project.admin'] })
+			const plain = await createToken(admin, { type: 'agent' })
+			const victim = await createToken(worker, { type: 'agent' })
+			const workerToken = await createToken(worker, { type: 'agent' })
+			// 沒有專案管理的 token：不能撤銷別人的，也不能撤銷自己的、列出成員的 token。
+			for (const [token, target] of [[plain.secret, victim.token.id], [workerToken.secret, workerToken.token.id], [plain.secret, plain.token.id]] as const) {
+				const refused = await send('DELETE', `/api/projects/${slug}/tokens/${target}`, bearer(token))
+				expect(refused.status).toBe(403)
+				expect(await refused.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['project.admin'] })
+			}
+			expect((await send('GET', `/api/projects/${slug}/members/${worker.id}/tokens`, bearer(plain.secret))).status).toBe(403)
+			// 帶專案管理的 token：列出、撤銷成員的 token（記成專案管理者撤銷）。
+			const listed = await (await send('GET', `/api/projects/${slug}/members/${worker.id}/tokens`, bearer(adminToken.secret))).json() as { tokens: { id: string }[] }
+			expect(listed.tokens.map(token => token.id)).toEqual(expect.arrayContaining([victim.token.id, workerToken.token.id]))
+			const revoked = await send('DELETE', `/api/projects/${slug}/tokens/${victim.token.id}`, bearer(adminToken.secret))
+			expect(revoked.status).toBe(200)
+			expect(await revoked.json()).toMatchObject({ token: { status: 'revoked', revokedReason: 'project_admin' } })
+			expect((await read(bearer(victim.secret))).status).toBe(401)
+		})
+
+		it('answers a non-member the same 404 for a missing slug, bad input and an archived project (no probing)', async () => {
+			const outsider = await createPasswordAccount({ accounts: await getAccountService() })
+			const cookie = await signIn(origin, outsider)
+			const headers = { cookie: `${cookie.name}=${cookie.value}`, origin }
+			const answers = []
+			for (const [path, body] of [
+				['/api/projects/no-such-project/tokens', { name: 'x', type: 'agent', expiresInDays: 1 }],
+				[`/api/projects/${slug}/tokens`, { name: '', type: 'agent', expiresInDays: 1 }],
+				[`/api/projects/${slug}/tokens`, { name: 'x', type: 'agent', expiresInDays: 1 }],
+			] as const) {
+				const response = await send('POST', path, headers, body)
+				answers.push([response.status, ((await response.json()) as { code: string }).code])
+			}
+			const patch = await send('PATCH', `/api/projects/${slug}/tokens/x`, headers, { permissions: ['nope'] })
+			answers.push([patch.status, ((await patch.json()) as { code: string }).code])
+			expect(answers).toEqual(answers.map(() => [404, 'project.not_found']))
+		})
+
+		it('never gives a platform administrator\'s token the platform role: archiving needs project.admin in the token (22 §1.2)', async () => {
+			const accounts = await getAccountService()
+			const platformAdmin = await createPasswordAccount({ accounts, admin: true })
+			await addTransitionalProjectMember(root, platformAdmin.id, { accounts, templates: ['ux'] })
+			const cookie = await signIn(origin, platformAdmin)
+			const token = await createToken({ id: platformAdmin.id, cookie: `${cookie.name}=${cookie.value}` }, { type: 'personal', permissions: ['ui.write'] })
+			const refused = await send('POST', `/api/projects/${slug}/archive`, bearer(token.secret))
+			expect(refused.status).toBe(403)
+			expect(await refused.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['project.admin'] })
+			expect((await (await getProjectService()).findProject(slug))?.archived).toBe(false)
+		})
+
+		it('answers 429 to guesses on /api/projects/:slug/* once the address reaches the limit, and still accepts a valid token', async () => {
+			const ux = await member(['ux'])
+			const created = await createToken(ux, { type: 'agent' })
+			try {
+				for (let index = 0; index < 12; index += 1) await send('GET', `/api/projects/${slug}/members`, bearer(`specdesk_tk_aaaaaaaaaa_${'b'.repeat(52)}`))
+				const limited = await send('GET', `/api/projects/${slug}/members`, bearer(`specdesk_tk_aaaaaaaaaa_${'c'.repeat(52)}`))
+				expect(limited.status).toBe(429)
+				expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0)
+				expect(await limited.json()).toMatchObject({ code: 'auth.rate_limited' })
+				expect((await send('GET', `/api/projects/${slug}/members`, bearer(created.secret))).status).toBe(200)
+			}
+			finally { resetTokenFailureLimiter() }
 		})
 
 		it('accepts the project\'s bearer token on /api/projects/:slug/*, by the token\'s permissions; never on /api/projects or /api/platform/*', async () => {
@@ -368,6 +436,8 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 					// 不手動重新檢查：撤銷的事件馬上讓伺服器重新計算記住的 token。
 					expect(await stream.waitEnded(), how).toBe(true)
 					expect(runtime.leases.list().some(lease => lease.holder.memberId === `token:${created.token.id}`), how).toBe(false)
+					// 記住的 token 也清掉，不會一直留在記憶體裡。
+					expect((await runtime.access()).trackedTokenIds, how).not.toContain(created.token.id)
 				}
 				finally { stream.close() }
 			}
@@ -392,6 +462,29 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			finally {
 				await getServerRuntime().lifecycle.unarchive(slug, { kind: 'account', accountId: admin.id })
 			}
+		})
+
+		it('deletes an archived project that has tokens through the server runtime: the tokens go with it (29 §7)', async () => {
+			const accounts = await getAccountService()
+			const platformAdmin = await createPasswordAccount({ accounts, admin: true })
+			const owner = await member(['ux'])
+			const projects = await getProjectService()
+			const doomed = await projects.createProject({ name: `Doomed ${kind}`, slug: `doomed-${kind}`, assignments: [{ accountId: owner.id, templates: ['project-admin', 'ux'] }] }, cliActor())
+			const tokenIds: string[] = []
+			for (const type of ['agent', 'personal'] as const) {
+				const created = await send('POST', `/api/projects/${doomed.project.slug}/tokens`, withOrigin(owner), { name: type, type, expiresInDays: 5, ...(type === 'personal' ? { permissions: ['ui.write', 'project.admin'] } : {}) })
+				expect(created.status).toBe(201)
+				const body = await created.json() as Created
+				tokenIds.push(body.token.id)
+				if (type === 'personal') expect((await send('GET', `/api/projects/${doomed.project.slug}/members`, bearer(body.secret))).status).toBe(200)
+			}
+			const admin = { kind: 'account' as const, accountId: platformAdmin.id }
+			await getServerRuntime().lifecycle.archive(doomed.project.id, admin)
+			await getServerRuntime().lifecycle.delete(doomed.project.id, { confirmName: doomed.project.name }, admin)
+			const database_ = await getPlatformDatabase()
+			expect(await database_.db.selectFrom('project_tokens').select('id').where('id', 'in', tokenIds).execute()).toEqual([])
+			expect(await database_.db.selectFrom('project_token_permissions').select('token_id').where('token_id', 'in', tokenIds).execute()).toEqual([])
+			expect(await projects.findProject(doomed.project.id)).toBeUndefined()
 		})
 
 		it('re-checks the operation\'s project permission from the database just before writing', async () => {
