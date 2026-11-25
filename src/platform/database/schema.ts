@@ -273,8 +273,13 @@ export interface ProjectRepositoriesTable {
 	project_id: string
 	/** 使用者填的遠端 URL（去掉前後空白），也是交給 git 的 URL。不含機密：帶密碼的 URL 一律拒絕。 */
 	remote_url: string
-	/** 正規化後的遠端 URL（`src/platform/git/remote-url.ts`），不重複（D136）。 */
+	/** 正規化後的遠端 URL（`src/platform/git/remote-url.ts`）。 */
 	normalized_url: string
+	/**
+	 * 綁定（D136）：讀寫驗證通過時寫入 `normalized_url` 的 SHA-256（hex），唯一索引；還沒有證明有權限時是 null，
+	 * 只填 URL 不佔住 repo（23 §2〔推得：D136〕）。
+	 */
+	bound_key: string | null
 	/** Workspace 資料夾在 repo 裡的路徑（D70），`/` 分隔、不含結尾的 `/`，預設 `.specdesk`（D89）。 */
 	workspace_path: string
 	/** SSH 遠端信任的主機金鑰（known_hosts 格式，專案管理者在 G0 填入）；不是機密。 */
@@ -300,7 +305,7 @@ export interface ProjectRepositoriesTable {
  *   `none`（本機的 repo 不需要認證，D26）。
  * - `sealed_secret`：私鑰或 token，用 `SPECDESK_SECRET_KEY` 導出的子金鑰以 AES-256-GCM 加密（`secret-key.ts`），
  *   context 綁定專案 ID 和認證種類，所以搬到別的列或改種類都解不開。`none` 時為 null。
- * - `public_key`、`fingerprint`：SSH 的公鑰和指紋，可以顯示；token 的指紋是 token 的 SHA-256，只用來辨認。
+ * - `public_key`、`fingerprint`：SSH 的公鑰和指紋，可以顯示；token 的指紋是以 `SPECDESK_SECRET_KEY` 導出的子金鑰做的 HMAC，只用來辨認。
  * - `username`：HTTPS token 搭配的使用者名稱。`expires_at`：token 的到期日，由人填入（23 §7）。
  */
 export interface ProjectGitCredentialsTable {

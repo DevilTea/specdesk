@@ -116,6 +116,11 @@ export type PlatformConfig = Readonly<{
 	secretKey: SecretKeyring
 	auth: Readonly<{ providers: readonly AuthProvider[] }>
 	policy: PlatformPolicy
+	/**
+	 * `SPECDESK_ALLOW_LOCAL_REMOTES`：專案的 G0 能不能用本機路徑或 `file://` 當遠端（23 §2〔推得：D26〕，只給試用和
+	 * 自動化測試）。預設關閉，`specdesk dev` 也一樣；打開時也不接受資料目錄底下的路徑。
+	 */
+	git: Readonly<{ allowLocalRemotes: boolean }>
 }>
 
 /** 一個變數在唯讀設定頁上的一列（P0-18）。 */
@@ -141,6 +146,7 @@ export const CONFIG_VARIABLES: readonly Readonly<{ name: string; category: Confi
 	{ name: 'SPECDESK_ALLOWED_ORIGINS', category: 'infrastructure', secret: false },
 	{ name: 'SPECDESK_TRUST_PROXY', category: 'infrastructure', secret: false },
 	{ name: 'SPECDESK_LOG_LEVEL', category: 'infrastructure', secret: false },
+	{ name: 'SPECDESK_ALLOW_LOCAL_REMOTES', category: 'infrastructure', secret: false },
 	{ name: 'SPECDESK_SECRET_KEY', category: 'secrets', secret: true },
 	{ name: 'SPECDESK_SECRET_KEY_PREVIOUS', category: 'secrets', secret: true },
 	{ name: 'SPECDESK_AUTH_PROVIDERS', category: 'sign-in', secret: false },
@@ -480,6 +486,7 @@ export function loadPlatformConfig(env: Env = process.env, options: LoadOptions 
 	const logLevel = reader.choice('SPECDESK_LOG_LEVEL', LOG_LEVELS, 'info')
 	const secretKey = readSecretKeyring(reader)
 	const providers = readAuthProviders(reader)
+	const allowLocalRemotes = reader.boolean('SPECDESK_ALLOW_LOCAL_REMOTES', false)
 	const policy: PlatformPolicy = Object.freeze({
 		projectCreators: reader.choice<ProjectCreators>('SPECDESK_PROJECT_CREATORS', ['admins', 'everyone'], 'admins'),
 		tokenMaxLifetimeDays: reader.integer('SPECDESK_TOKEN_MAX_LIFETIME_DAYS', 365, 1, 3650),
@@ -502,6 +509,7 @@ export function loadPlatformConfig(env: Env = process.env, options: LoadOptions 
 		secretKey,
 		auth: Object.freeze({ providers }),
 		policy,
+		git: Object.freeze({ allowLocalRemotes }),
 	} as PlatformConfig
 	metadata.set(config, { sources: reader.sources, secretLiterals: Object.freeze(reader.secretLiterals.filter(literal => literal.length >= 8)) })
 	Object.defineProperties(config, {
@@ -522,6 +530,7 @@ function displayValue(config: PlatformConfig, name: string): string {
 		case 'SPECDESK_ALLOWED_ORIGINS': return config.network.allowedOrigins.join(', ')
 		case 'SPECDESK_TRUST_PROXY': return String(config.network.trustProxy)
 		case 'SPECDESK_LOG_LEVEL': return config.logLevel
+		case 'SPECDESK_ALLOW_LOCAL_REMOTES': return String(config.git.allowLocalRemotes)
 		case 'SPECDESK_SECRET_KEY': return 'set'
 		case 'SPECDESK_SECRET_KEY_PREVIOUS': {
 			const count = config.secretKey.previousKeyIds.length

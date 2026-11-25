@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { devNull, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 
 import { sshPublicKeyFingerprint } from './ssh-key'
 
@@ -21,14 +21,17 @@ import { sshPublicKeyFingerprint } from './ssh-key'
  *   操作都在暫存目錄裡一個新建的空 bare repo 執行（`scratchGitDir`）。
  * - **允許的傳輸方式**（`GIT_ALLOW_PROTOCOL`）：SSH 認證只開 `ssh`，HTTPS token 只開 `https`，本機 repo 只開
  *   `file`；`ext::` 這類會執行指令的傳輸一律不開。
- * - **認證輔助程式**：先用 `-c credential.helper=` 清空，HTTPS 時再加一個只回答 `get` 的 shell 函式，帳號和
- *   token 從這個 git 程序的環境變數讀（命令列只有變數名稱，`ps` 看不到 token）。
+ * - **認證輔助程式**：先用 `-c credential.helper=` 清空，HTTPS 時再用 `credential.<origin>.helper` 加一個只回答
+ *   `get` 的 shell 函式，只給遠端所在的 origin；帳號和 token 從這個 git 程序的環境變數讀（命令列只有變數名稱，
+ *   `ps` 看不到 token）。`http.followRedirects=false`：不跟著轉址把請求送到別的主機（23 §2〔推得：D171〕）。
+ * - **`PATH` 只留絕對路徑**：相對路徑的項目（例如 `.`）會讓 git 或 ssh 執行到工作目錄裡的程式。
+ * - **暫存目錄**在資料目錄底下的 `tmp/`（{@link gitTemporaryDirectory}），伺服器啟動時清掉崩潰留下的私鑰
+ *   （{@link removeLeftoverGitSessions}）。
  * - **SSH**：`GIT_SSH_COMMAND` 是固定的 `ssh -F /dev/null ...`：不讀 `~/.ssh/config` 和 `/etc/ssh/ssh_config`；
  *   只用這次寫到暫存目錄的私鑰（`IdentitiesOnly`、`IdentityAgent=none`，不用 ssh-agent）；主機金鑰只信任專案
  *   設定的 known_hosts（`UserKnownHostsFile` 指到暫存檔、`GlobalKnownHostsFile=/dev/null`、
  *   `StrictHostKeyChecking=yes`、`UpdateHostKeys=no`）；`BatchMode` 不會停下來問密碼或確認主機金鑰。
- *   23 §7 沒有規定主機金鑰怎麼取得；這裡不自動信任第一次連線（TOFU），known_hosts 由專案管理者在 G0 填入
- *   （見 PR 說明的 RFC 缺口）。
+ *   主機金鑰只信任專案管理者確認過的（D201，{@link scanHostKeys}）或貼上的 known_hosts；不自動信任第一次連線。
  * - **hook**：`core.hooksPath` 指到暫存目錄裡空的目錄，clone 裡的 `.git/hooks` 不會被執行。
  *
  * 輸出裡的 token、私鑰和 URL 裡的帳號密碼一律遮掉（{@link redactGitOutput}），錯誤訊息只留最後幾行。
@@ -37,7 +40,8 @@ import { sshPublicKeyFingerprint } from './ssh-key'
 export type GitCredentialMaterial =
 	| Readonly<{ kind: 'none' }>
 	| Readonly<{ kind: 'ssh'; privateKey: string; knownHosts: string }>
-	| Readonly<{ kind: 'https'; username: string; token: string }>
+	/** `origin` 是遠端的 `<scheme>://<host>[:port]`：token 只回應給這個 origin（23 §2〔推得：D171〕）。 */
+	| Readonly<{ kind: 'https'; username: string; token: string; origin: string }>
 
 export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
 
@@ -49,7 +53,7 @@ export type GitSessionOptions = Readonly<{
 	allowInsecureHttp?: boolean
 	/** 一次 git 呼叫的逾時；預設 {@link GIT_NETWORK_TIMEOUT_MS}。 */
 	timeoutMs?: number
-	/** 暫存目錄的上層；預設是系統的暫存目錄。 */
+	/** 暫存目錄的上層；伺服器給資料目錄裡的 `tmp/`（{@link gitTemporaryDirectory}），預設是系統的暫存目錄。 */
 	temporaryDirectory?: string
 }>
 
@@ -67,14 +71,51 @@ function shellQuote(value: string): string {
 	return `'${value.replaceAll('\'', '\'\\\'\'')}'`
 }
 
+/** 交給 git、ssh 的 `PATH`：只留絕對路徑的項目。 */
+export function absoluteSearchPath(raw: string | undefined): string {
+	const entries = (raw ?? '').split(delimiter).filter(entry => entry !== '' && isAbsolute(entry))
+	return entries.length > 0 ? entries.join(delimiter) : '/usr/local/bin:/usr/bin:/bin'
+}
+
+/** 隔離 git 的暫存目錄的前綴；啟動時依前綴清掉崩潰留下的目錄。 */
+const SESSION_PREFIXES = ['specdesk-git-', 'specdesk-key-', 'specdesk-scan-'] as const
+
+/** 資料目錄裡給隔離 git 用的暫存目錄（`<SPECDESK_HOME>/tmp`，0700），不存在時建立。 */
+export async function gitTemporaryDirectory(dataDirectory: string): Promise<string> {
+	const directory = join(dataDirectory, 'tmp')
+	await mkdir(directory, { recursive: true, mode: 0o700 })
+	await chmod(directory, 0o700)
+	return directory
+}
+
+/**
+ * 伺服器啟動時（實例守衛之後）刪掉 `<SPECDESK_HOME>/tmp` 裡崩潰留下的 session 目錄，裡面可能還有私鑰。只刪名稱
+ * 符合前綴、而且在 `before`（這個程序啟動的時間）之前建立的項目，不會刪到剛開始的操作。回傳刪掉的數量。
+ */
+export async function removeLeftoverGitSessions(dataDirectory: string, before: number): Promise<number> {
+	let entries: string[]
+	try { entries = await readdir(join(dataDirectory, 'tmp')) }
+	catch { return 0 }
+	let removed = 0
+	for (const entry of entries) {
+		if (!SESSION_PREFIXES.some(prefix => entry.startsWith(prefix))) continue
+		try { if ((await lstat(join(dataDirectory, 'tmp', entry))).mtimeMs >= before) continue }
+		catch { continue }
+		await rm(join(dataDirectory, 'tmp', entry), { recursive: true, force: true, maxRetries: 3 })
+		removed += 1
+	}
+	return removed
+}
+
 /** 遮掉 git 輸出裡的機密：給定的字串、PEM 私鑰區塊，以及 URL 裡的 `user:password@`。 */
 export function redactGitOutput(text: string, secrets: readonly string[] = []): string {
 	let result = text
 	for (const secret of secrets) {
 		if (secret.length >= 4) result = result.split(secret).join('[redacted]')
 	}
-	result = result.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu, '[redacted private key]')
-	result = result.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s:]*:[^/@\s]*@/giu, '$1[redacted]@')
+	// 量詞都有上限：遠端送回來的輸出可能很長（例如一長串字母），沒有上限的回溯會讓遮蔽花上平方級的時間、卡住伺服器。
+	result = result.replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/gu, '[redacted private key]')
+	result = result.replace(/([a-z][a-z0-9+.-]{0,31}:\/\/)[^/@\s:]{0,256}:[^/@\s]{0,1024}@/giu, '$1[redacted]@')
 	return result
 }
 
@@ -120,7 +161,7 @@ export async function withGitSession<T>(credential: GitCredentialMaterial, work:
 		await mkdir(hooks, { mode: 0o700 })
 		const secrets: string[] = []
 		const env: Record<string, string> = {
-			PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+			PATH: absoluteSearchPath(process.env.PATH),
 			HOME: home,
 			XDG_CONFIG_HOME: join(home, '.config'),
 			TMPDIR: directory,
@@ -147,11 +188,12 @@ export async function withGitSession<T>(credential: GitCredentialMaterial, work:
 			// 沒有 SSH 認證時也不讓 git 找主機的 ssh 設定（`ssh` 傳輸本來就沒開）。
 			env.GIT_SSH_COMMAND = 'false'
 		}
-		const baseConfig = ['-c', 'credential.helper=', '-c', `core.hooksPath=${hooks}`, '-c', 'core.fsmonitor=false', '-c', 'submodule.recurse=false']
+		const baseConfig = ['-c', 'credential.helper=', '-c', `core.hooksPath=${hooks}`, '-c', 'core.fsmonitor=false', '-c', 'submodule.recurse=false', '-c', 'http.followRedirects=false']
 		if (credential.kind === 'https') {
 			env[USERNAME_VARIABLE] = credential.username
 			env[PASSWORD_VARIABLE] = credential.token
-			baseConfig.push('-c', `credential.helper=${CREDENTIAL_HELPER}`)
+			// 只給遠端所在的 origin（scheme、主機和 port 都要相同）。
+			baseConfig.push('-c', `credential.${credential.origin}.helper=${CREDENTIAL_HELPER}`)
 			secrets.push(credential.token)
 		}
 		const redact = (text: string) => redactGitOutput(text, secrets)
@@ -225,6 +267,43 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 	})
 }
 
+export type ScannedHostKey = Readonly<{
+	/** 金鑰種類，例如 `ssh-ed25519`。 */
+	keyType: string
+	/** `SHA256:<base64>`，和 `ssh-keygen -l`、GitHub／GitLab 公布的指紋同一種寫法。 */
+	fingerprint: string
+	/** known_hosts 的一行（`<host>` 或 `[<host>]:<port>`、種類、金鑰）。 */
+	line: string
+}>
+
+/**
+ * 連到遠端取得 SSH 主機金鑰（D201：精靈顯示指紋，專案管理者確認後才儲存）。用 `ssh-keyscan`，環境變數從零開始
+ * （它不讀 ssh 的設定檔）；回傳去重之後的金鑰，不儲存任何東西。連不上或沒有金鑰時回傳空陣列。
+ */
+export async function scanHostKeys(host: string, port: number | undefined, options: Readonly<{ timeoutSeconds?: number; temporaryDirectory?: string }> = {}): Promise<readonly ScannedHostKey[]> {
+	if (host.startsWith('-')) return []
+	const directory = await mkdtemp(join(options.temporaryDirectory ?? tmpdir(), 'specdesk-scan-'))
+	try {
+		const args = ['-T', String(options.timeoutSeconds ?? 10), ...(port !== undefined && port !== 22 ? ['-p', String(port)] : []), host]
+		const output = await new Promise<string>((resolve) => {
+			execFile('ssh-keyscan', args, { env: { PATH: absoluteSearchPath(process.env.PATH), HOME: directory, LC_ALL: 'C' }, cwd: directory, timeout: ((options.timeoutSeconds ?? 10) + 5) * 1000, encoding: 'utf8', maxBuffer: 1024 * 1024 }, (_error, stdout) => resolve(stdout ?? ''))
+		})
+		const keys = new Map<string, ScannedHostKey>()
+		for (const raw of output.split('\n')) {
+			const line = raw.trim()
+			if (line === '' || line.startsWith('#')) continue
+			const fields = line.split(/\s+/u)
+			const fingerprint = fields.length >= 3 ? sshPublicKeyFingerprint(`${fields[1]} ${fields[2]}`) : undefined
+			if (!fingerprint || !/^(?:ssh-|ecdsa-|sk-)[\w@.-]+$/u.test(fields[1]!)) continue
+			keys.set(fingerprint, { keyType: fields[1]!, fingerprint, line: `${fields[0]} ${fields[1]} ${fields[2]}` })
+		}
+		return [...keys.values()]
+	}
+	finally {
+		await rm(directory, { recursive: true, force: true, maxRetries: 3 })
+	}
+}
+
 /**
  * 匯入的私鑰的公鑰和指紋：寫到暫存檔（0600），用 `ssh-keygen -y -P ''` 讀出公鑰，結束就刪掉。有 passphrase、
  * 格式不對時回傳 undefined（第一版只接受沒有 passphrase 的 key，23 §7）。
@@ -236,7 +315,7 @@ export async function inspectPrivateKey(privateKey: string, options: Pick<GitSes
 		const keyFile = join(directory, 'id_key')
 		await writeFile(keyFile, privateKey, { mode: 0o600, flag: 'wx' })
 		const publicKey = await new Promise<string | undefined>((resolve) => {
-			execFile('ssh-keygen', ['-y', '-P', '', '-f', keyFile], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: directory, LC_ALL: 'C' }, timeout: 10_000, encoding: 'utf8' }, (error, stdout) => {
+			execFile('ssh-keygen', ['-y', '-P', '', '-f', keyFile], { env: { PATH: absoluteSearchPath(process.env.PATH), HOME: directory, LC_ALL: 'C' }, timeout: 10_000, encoding: 'utf8' }, (error, stdout) => {
 				resolve(error ? undefined : stdout.trim())
 			})
 		})

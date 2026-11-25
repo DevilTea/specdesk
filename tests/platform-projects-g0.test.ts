@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -24,7 +24,8 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
-import { startGitHttpServer, type GitHttpServer } from './support/git-http-server'
+import { startGitHttpServer, startRedirectServer, type GitHttpServer } from './support/git-http-server'
+import { deferred } from './support/storage-project'
 import { startSshServer, type SshServer } from './support/ssh-server'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -84,14 +85,14 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 	}
 
 	/** 一個「設定中」的專案和它的專案管理，加上 G0 流程。 */
-	async function project(options: Partial<Pick<ProjectSetupOptions, 'git' | 'onCredentialsRecovered'>> = {}) {
+	async function project(options: Partial<Pick<ProjectSetupOptions, 'git' | 'onCredentialsRecovered' | 'allowLocalRemotes' | 'beforeClone'>> = {}) {
 		const admin = await account()
 		const slug = `g0-${randomBytes(4).toString('hex')}`
 		const created = await projects.createProject({ name: slug, slug, assignments: [{ accountId: admin.accountId, templates: ['project-admin', 'project-settings'] }] }, { kind: 'cli', label: 'test' })
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const writeGate = createProjectWriteGate()
-		const setup = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home, writeGate, ...options })
+		const setup = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home, writeGate, allowLocalRemotes: true, ...options })
 		return { id: created.project.id, slug, admin, home, setup, writeGate, layout: projectDataLayout(home, created.project.id) }
 	}
 
@@ -191,26 +192,161 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		expect(git(p.layout.clone, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('develop')
 	})
 
-	it('refuses binding a repository another undeleted project holds, archived included, and allows it again after deletion (D136)', async () => {
+	it('binds a repository only once verify proves read and write access, refuses it to others while bound (archived included), and frees it after deletion (D136)', async () => {
 		const origin = await remote({ prepare: WORKSPACE })
 		const first = await project()
-		await first.setup.configure(first.id, { remoteUrl: `file://${origin.path}/` }, first.admin)
 		const second = await project()
-		// 同一個 repo 的另一種寫法也算。
-		expect(await refusal(second.setup.configure(second.id, { remoteUrl: origin.path }, second.admin))).toMatchObject({ code: 'repository.bound' })
-		// 唯一限制本身也擋（例如兩個請求同時通過檢查）。
-		const raced = await refusal(repositories.saveRepository(second.id, { remote: { url: origin.path, transport: 'file', local: true, normalized: (await repositories.repository(first.id))!.normalizedUrl } }, { kind: 'system' }))
-		expect(raced).toMatchObject({ code: 'repository.bound' })
+		// 只填 URL 不佔住 repo：兩個設定中的專案都可以填同一個 repo（23 §2〔推得：D136〕）。
+		await first.setup.configure(first.id, { remoteUrl: `file://${origin.path}/` }, first.admin)
+		await second.setup.configure(second.id, { remoteUrl: origin.path }, second.admin)
+		for (const p of [first, second]) await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
+		expect((await repositories.repository(first.id))?.bound).toBe(false)
+		// 先驗證通過的佔住；同一個 repo 的另一種寫法也算。
+		await first.setup.verify(first.id, first.admin)
+		expect((await repositories.repository(first.id))?.bound).toBe(true)
+		expect(await refusal(second.setup.verify(second.id, second.admin))).toMatchObject({ code: 'repository.bound' })
+		expect(await refusal(second.setup.complete(second.id, second.admin))).toMatchObject({ code: 'repository.not_verified' })
+		// 佔住之後，填同一個 repo 一開始就被拒絕。
+		const third = await project()
+		expect(await refusal(third.setup.configure(third.id, { remoteUrl: origin.url }, third.admin))).toMatchObject({ code: 'repository.bound' })
 
 		const platformAdmin = await account(true)
 		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: createProjectRuntimeRegistry({ dataDirectory: first.home, serverInstanceId: 's', lookup: { find: async () => undefined } }), dataDirectory: first.home, writeGate: first.writeGate, hooks: { deleteTables: [deleteProjectRepositoryRows] } })
 		await lifecycle.archive(first.id, platformAdmin)
-		expect(await refusal(second.setup.configure(second.id, { remoteUrl: origin.url }, second.admin))).toMatchObject({ code: 'repository.bound' })
+		expect(await refusal(third.setup.configure(third.id, { remoteUrl: origin.url }, third.admin))).toMatchObject({ code: 'repository.bound' })
 		// 封存中的專案不能改 G0 設定（D197）。
 		expect(await refusal(first.setup.configure(first.id, { workspacePath: 'x' }, first.admin))).toMatchObject({ code: 'project.archived' })
 		await lifecycle.delete(first.id, { confirmName: first.slug }, platformAdmin)
-		await second.setup.configure(second.id, { remoteUrl: origin.url }, second.admin)
-		expect((await repositories.repository(second.id))?.remoteUrl).toBe(origin.url)
+		await second.setup.verify(second.id, second.admin)
+		expect((await repositories.repository(second.id))?.bound).toBe(true)
+	})
+
+	it('binds a long normalized URL through its hash index the same way on both databases (L2)', async () => {
+		const first = await project()
+		const second = await project()
+		const normalized = `git.example.com/${'a'.repeat(3000)}`
+		const remote = { url: 'git@git.example.com:long.git', transport: 'ssh' as const, local: false, normalized }
+		for (const p of [first, second]) await repositories.saveRepository(p.id, { remote }, { kind: 'system' })
+		await repositories.markVerified(first.id, { defaultBranch: 'main', backupRefKind: 'ref', normalizedUrl: normalized }, { kind: 'system' })
+		expect(await refusal(repositories.markVerified(second.id, { defaultBranch: 'main', backupRefKind: 'ref', normalizedUrl: normalized }, { kind: 'system' }))).toMatchObject({ code: 'repository.bound' })
+		// 唯一索引本身也擋（不經過前面的檢查，兩個請求同時通過檢查的情況）。
+		const bindingKey = (await database.db.selectFrom('project_repositories').select('bound_key').where('project_id', '=', first.id).executeTakeFirstOrThrow()).bound_key
+		expect(bindingKey).toMatch(/^[0-9a-f]{64}$/u)
+		await expect(database.db.updateTable('project_repositories').set({ bound_key: bindingKey }).where('project_id', '=', second.id).execute()).rejects.toThrow()
+	})
+
+	it('clears the stored credential when the remote URL changes during setup, and locks the remote after the clone with "create a new project" (D171, D203)', async () => {
+		const origin = await remote({ prepare: WORKSPACE })
+		const p = await project()
+		await p.setup.configure(p.id, { remoteUrl: 'https://git.example.com/group/first.git' }, p.admin)
+		await p.setup.setCredential(p.id, { kind: 'https_token', token: 'tok-first-123456' }, p.admin)
+		await p.setup.configure(p.id, { remoteUrl: 'https://other.example.com/group/first.git' }, p.admin)
+		expect((await p.setup.view(p.id, p.admin)).repository?.credential).toBeNull()
+		expect(await refusal(p.setup.verify(p.id, p.admin))).toMatchObject({ code: 'repository.no_credential' })
+		await p.setup.configure(p.id, { remoteUrl: origin.url }, p.admin)
+		await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
+		await p.setup.verify(p.id, p.admin)
+		await p.setup.complete(p.id, p.admin)
+		const locked = await refusal(p.setup.configure(p.id, { remoteUrl: (await remote({ prepare: WORKSPACE })).url }, p.admin))
+		expect(locked).toMatchObject({ code: 'repository.locked' })
+		expect(locked.message).toContain('create a new project')
+	})
+
+	it('accepts local remotes only when the platform allows them, never inside the data directory, and never reveals host paths (D26)', async () => {
+		const origin = await remote({ prepare: WORKSPACE })
+		const off = await project({ allowLocalRemotes: false })
+		for (const url of [origin.path, origin.url]) {
+			const error = await refusal(off.setup.configure(off.id, { remoteUrl: url }, off.admin))
+			expect(error).toMatchObject({ code: 'repository.invalid_remote' })
+			expect(error.message).toContain('SPECDESK_ALLOW_LOCAL_REMOTES')
+			expect(error.message).not.toContain(origin.path)
+		}
+		const on = await project()
+		await mkdir(join(on.home, 'projects', 'someone', 'clone'), { recursive: true })
+		const inside = await refusal(on.setup.configure(on.id, { remoteUrl: join(on.home, 'projects', 'someone', 'clone') }, on.admin))
+		expect(inside).toMatchObject({ code: 'repository.invalid_remote' })
+		expect(inside.message).not.toContain(on.home)
+		// 不存在的路徑：失敗的訊息不帶 git 的輸出（裡面有主機上的路徑），也看不出路徑存不存在。
+		const missing = join(base, `missing-${randomBytes(4).toString('hex')}.git`)
+		await on.setup.configure(on.id, { remoteUrl: missing }, on.admin)
+		await on.setup.setCredential(on.id, { kind: 'none' }, on.admin)
+		const failed = await refusal(on.setup.verify(on.id, on.admin))
+		expect(failed).toMatchObject({ code: 'repository.read_failed' })
+		expect(JSON.stringify({ message: failed.message, detail: (failed as RepositoryError).detail })).not.toContain(missing)
+		expect((failed as RepositoryError).detail).toBeUndefined()
+	})
+
+	it('falls back to a temporary branch with a random suffix when the host refuses refs/specdesk, without touching an existing branch (D87)', async () => {
+		const origin = await remote({ prepare: WORKSPACE })
+		// 遠端拒絕 refs/heads 以外的 ref（像某些平台的設定），已經有一個舊名稱的分支。
+		await writeFile(join(origin.path, 'hooks', 'pre-receive'), '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/heads/*) ;; *) echo "refusing $ref" >&2; exit 1 ;; esac; done\n', { mode: 0o755 })
+		const before = git(origin.workTree, 'rev-parse', 'HEAD').trim()
+		git(origin.workTree, 'push', '-q', 'origin', `${before}:refs/heads/specdesk/setup-check`)
+		const p = await project()
+		await p.setup.configure(p.id, { remoteUrl: origin.url }, p.admin)
+		await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
+		expect(await p.setup.verify(p.id, p.admin)).toMatchObject({ backupRefKind: 'branch', warnings: [] })
+		const refs = git(origin.path, 'for-each-ref', '--format=%(refname) %(objectname)').trim().split('\n')
+		// 只剩 main 和原本就有的分支（內容沒變）；暫時分支已經刪掉。
+		expect(refs.sort()).toEqual([`refs/heads/main ${before}`, `refs/heads/specdesk/setup-check ${before}`].sort())
+	})
+
+	describe('reading a Workspace from the repository (H1)', () => {
+		const cases: readonly [string, (workTree: string) => Promise<void>][] = [
+			['a symbolic link to /dev/zero as workspace.json', async (workTree) => {
+				await mkdir(join(workTree, '.specdesk'))
+				await symlink('/dev/zero', join(workTree, '.specdesk', 'workspace.json'))
+			}],
+			['a symbolic link whose target text looks like a manifest', async (workTree) => {
+				await mkdir(join(workTree, '.specdesk'))
+				await symlink('{"schemaVersion":1}', join(workTree, '.specdesk', 'workspace.json'))
+			}],
+			['a symbolic link as the Workspace folder', async (workTree) => {
+				await mkdir(join(workTree, 'elsewhere'))
+				await writeCurrentWorkspace(join(workTree, 'elsewhere'))
+				await symlink('elsewhere', join(workTree, '.specdesk'))
+			}],
+			['a workspace.json larger than the limit', async (workTree) => {
+				await mkdir(join(workTree, '.specdesk'))
+				await writeFile(join(workTree, '.specdesk', 'workspace.json'), `{ "schemaVersion": 1, "pad": "${'x'.repeat(2 * 1024 * 1024)}" }`)
+			}],
+		]
+		it.each(cases)('refuses %s without reading outside the clone, and leaves no clone', async (_name, prepare) => {
+			const origin = await remote({ prepare })
+			const p = await project()
+			await p.setup.configure(p.id, { remoteUrl: origin.url }, p.admin)
+			await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
+			expect((await p.setup.verify(p.id, p.admin)).workspaceFound).toBe(false)
+			const error = await refusal(p.setup.complete(p.id, p.admin))
+			expect(error).toMatchObject({ code: 'repository.workspace_unsupported' })
+			expect((await projects.projectState(p.id))?.phase).toBe('setup')
+			expect(existsSync(p.layout.clone)).toBe(false)
+		}, 15_000)
+	})
+
+	it('waits for an in-progress clone before deleting the project, and leaves nothing behind (L8)', async () => {
+		const origin = await remote({ prepare: WORKSPACE })
+		let releaseClone!: () => void
+		const cloneStarted = deferred()
+		const p = await project({ beforeClone: async () => { cloneStarted.resolve(); await new Promise<void>((resolve) => { releaseClone = resolve }) } })
+		await p.setup.configure(p.id, { remoteUrl: origin.url }, p.admin)
+		await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
+		await p.setup.verify(p.id, p.admin)
+		const platformAdmin = await account(true)
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: createProjectRuntimeRegistry({ dataDirectory: p.home, serverInstanceId: 's', lookup: { find: async () => undefined } }), dataDirectory: p.home, writeGate: p.writeGate, hooks: { deleteTables: [deleteProjectRepositoryRows], holdSetup: (id, run) => p.setup.lock(id, run) } })
+		const order: string[] = []
+		const completing = p.setup.complete(p.id, p.admin).then(() => order.push('complete'), () => order.push('complete refused'))
+		await cloneStarted.promise
+		await lifecycle.archive(p.id, platformAdmin)
+		const deleting = lifecycle.delete(p.id, { confirmName: p.slug }, platformAdmin).then(() => order.push('deleted'))
+		await new Promise(resolve => setTimeout(resolve, 100))
+		expect(order).toEqual([])
+		releaseClone()
+		await Promise.all([completing, deleting])
+		expect(order).toEqual(['complete refused', 'deleted'])
+		expect(existsSync(p.layout.root)).toBe(false)
+		expect(await projects.projectState(p.id)).toBeUndefined()
+		expect(await database.db.selectFrom('project_repositories').selectAll().where('project_id', '=', p.id).execute()).toEqual([])
 	})
 
 	it('lets only project administrators set up G0; other members and non-members are refused', async () => {
@@ -265,12 +401,15 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		await p.setup.configure(p.id, { remoteUrl: 'https://gitlab.example.com/group/token.git' }, p.admin)
 		const { credential } = await p.setup.setCredential(p.id, { kind: 'https_token', token, expiresAt: '2099-01-31' }, p.admin)
 		expect(credential).toMatchObject({ kind: 'https_token', username: 'oauth2', expiresAt: '2099-01-31T00:00:00.000Z', publicKey: null })
-		expect(credential.fingerprint).toMatch(/^SHA256:/u)
+		// 指紋是用平台金鑰導出的子金鑰做的 HMAC，不是 token 的 SHA-256，拿不到金鑰就不能離線猜 token（L7）。
+		expect(credential.fingerprint).toMatch(/^HMAC-SHA256:/u)
+		expect(credential.fingerprint).not.toContain(createHash('sha256').update(token).digest('base64').replace(/=+$/u, ''))
+		expect(SecretKeyring.fromKeys(randomBytes(32)).gitCredentials.fingerprint(token, `project-git-credential:${p.id}:https_token`)).not.toBe(credential.fingerprint)
 		const row = await database.db.selectFrom('project_git_credentials').selectAll().where('project_id', '=', p.id).executeTakeFirstOrThrow()
 		expect(JSON.stringify(row)).not.toContain(token)
 		expect(JSON.stringify(await p.setup.view(p.id, p.admin))).not.toContain(token)
 		expect(JSON.stringify(await listAudit(database.db, { scope: 'project', projectId: p.id }))).not.toContain(token)
-		expect(await repositories.credentialMaterial(p.id, (await repositories.repository(p.id))!)).toEqual({ kind: 'https', username: 'oauth2', token })
+		expect(await repositories.credentialMaterial(p.id, (await repositories.repository(p.id))!)).toEqual({ kind: 'https', username: 'oauth2', token, origin: 'https://gitlab.example.com' })
 		expect(await refusal(p.setup.setCredential(p.id, { kind: 'https_token', token, expiresAt: '2001-01-01' }, p.admin))).toMatchObject({ code: 'repository.invalid_credential' })
 	})
 
@@ -387,7 +526,8 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 				expect(outcome.project).toMatchObject({ phase: 'ready', credentialsFailed: false, states: ['ready'] })
 				expect(recovered).toEqual([p.id])
 				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
-				expect(fetched).toEqual([p.id, p.id])
+				// 同一個資料庫裡其他測試的專案也會被這一輪 fetch 到（它們的 clone 在別的資料目錄），只看這個專案。
+				expect(fetched.filter(id => id === p.id)).toEqual([p.id, p.id])
 				const states = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action === 'project.state_changed').map(event => event.details)
 				expect(states).toEqual(expect.arrayContaining([{ from: ['ready'], to: ['credentials_failed'] }, { from: ['credentials_failed'], to: ['ready'] }]))
 				// 沒有任何 log 帶 token。
@@ -400,6 +540,146 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 				log.mockRestore()
 			}
 		})
+
+		it('does not re-mark credentials failed for a fetch that began with the old credentials and failed after the administrator fixed them (L3)', async () => {
+			const own = await remote({ prepare: WORKSPACE })
+			const server = await startGitHttpServer(own.path, { token })
+			cleanups.push(() => server.close())
+			const p = await project({ git: { allowInsecureHttp: true } })
+			await p.setup.configure(p.id, { remoteUrl: server.url }, p.admin)
+			await p.setup.setCredential(p.id, { kind: 'https_token', token }, p.admin)
+			await p.setup.verify(p.id, p.admin)
+			await p.setup.complete(p.id, p.admin)
+			const fetcher = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, git: { allowInsecureHttp: true } })
+			cleanups.push(() => fetcher.close())
+			const newToken = `ghp_${randomBytes(12).toString('hex')}`
+			server.setToken(newToken)
+			// fetch 帶著舊 token 出發，停在伺服器那一端。
+			const release = server.holdNext()
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+			const info = vi.spyOn(console, 'log').mockImplementation(() => {})
+			try {
+				const fetching = fetcher.fetchNow(p.id)
+				await new Promise(resolve => setTimeout(resolve, 300))
+				// 這段時間裡，專案管理者換了 token 並驗證通過（還沒進入認證失效，也就不必解除）。
+				await p.setup.setCredential(p.id, { kind: 'https_token', token: newToken }, p.admin)
+				await p.setup.verify(p.id, p.admin)
+				release()
+				expect(await fetching).toEqual({ fetched: false, reason: 'failed' })
+			}
+			finally {
+				warn.mockRestore()
+				info.mockRestore()
+			}
+			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
+		})
+
+		it('only records and retries a transient network failure, without marking the credentials failed (D202)', async () => {
+			const own = await remote({ prepare: WORKSPACE })
+			const server = await startGitHttpServer(own.path, { token })
+			const p = await project({ git: { allowInsecureHttp: true } })
+			await p.setup.configure(p.id, { remoteUrl: server.url }, p.admin)
+			await p.setup.setCredential(p.id, { kind: 'https_token', token }, p.admin)
+			await p.setup.verify(p.id, p.admin)
+			await p.setup.complete(p.id, p.admin)
+			const fetcher = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, git: { allowInsecureHttp: true } })
+			cleanups.push(() => fetcher.close())
+			await server.close()
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+				expect(fetcher.status(p.id)).toMatchObject({ ok: false, failure: 'network' })
+			}
+			finally {
+				warn.mockRestore()
+			}
+			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+			expect(await repositories.fetchableProjectIds()).toContain(p.id)
+		})
+
+		it('sends the token only to the remote\'s own origin and never follows a redirect (L1)', async () => {
+			const own = await remote({ prepare: WORKSPACE })
+			const target = await startGitHttpServer(own.path, { token })
+			const redirect = await startRedirectServer(target.url)
+			cleanups.push(() => target.close(), () => redirect.close())
+			const p = await project({ git: { allowInsecureHttp: true } })
+			await p.setup.configure(p.id, { remoteUrl: redirect.url }, p.admin)
+			await p.setup.setCredential(p.id, { kind: 'https_token', token }, p.admin)
+			expect(await refusal(p.setup.verify(p.id, p.admin))).toMatchObject({ code: 'repository.read_failed' })
+			expect(redirect.requests.length).toBeGreaterThan(0)
+			// 轉址的目標（另一個 origin）沒有收到任何請求，也就沒有拿到 token。
+			expect(target.requests).toEqual([])
+		})
+	})
+
+	/** 一個完成 G0 的本機專案和它的 fetcher。 */
+	async function connected(prepare = WORKSPACE) {
+		const origin = await remote({ prepare })
+		const p = await project()
+		await p.setup.configure(p.id, { remoteUrl: origin.url }, p.admin)
+		await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
+		await p.setup.verify(p.id, p.admin)
+		await p.setup.complete(p.id, p.admin)
+		const recloned: string[] = []
+		const fetcher = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: true, onRecloned: (id) => { recloned.push(id) } })
+		cleanups.push(() => fetcher.close())
+		return { origin, p, fetcher, recloned }
+	}
+
+	it('marks the credentials failed when the repository is gone after the clone (D202)', async () => {
+		const { origin, p, fetcher } = await connected()
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			// 遠端的 repo 不見了（GitHub 對撤銷的 token 也常回 404）：認證失效。
+			await rename(origin.path, `${origin.path}.moved`)
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'credentials_failed' })
+			expect(fetcher.status(p.id)).toMatchObject({ ok: false, failure: 'not_found' })
+		}
+		finally {
+			warn.mockRestore()
+			await rename(`${origin.path}.moved`, origin.path)
+		}
+		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(true)
+	})
+
+	it('marks the credentials failed when the stored credential cannot be decrypted (derived from D119, D187)', async () => {
+		const { p, fetcher } = await connected()
+		await database.db.updateTable('project_git_credentials').set({ kind: 'https_token', sealed_secret: 'v1.0000000000000000.AAAAAAAAAAAAAAAA.AA.AAAAAAAAAAAAAAAAAAAAAA' }).where('project_id', '=', p.id).execute()
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'credentials_failed' })
+		}
+		finally {
+			warn.mockRestore()
+		}
+		expect(fetcher.status(p.id)).toMatchObject({ failure: 'credential' })
+		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(true)
+	})
+
+	it('refreshes the detected default branch from the remote HEAD on each fetch (D166)', async () => {
+		const { origin, p, fetcher } = await connected()
+		git(origin.workTree, 'push', '-q', 'origin', 'HEAD:refs/heads/develop')
+		git(origin.path, 'symbolic-ref', 'HEAD', 'refs/heads/develop')
+		expect((await repositories.repository(p.id))?.defaultBranch).toBe('main')
+		expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
+		expect((await repositories.repository(p.id))?.defaultBranch).toBe('develop')
+	})
+
+	it('clones a ready project again when its clone directory is missing (23 §6)', async () => {
+		const { p, fetcher, recloned } = await connected()
+		await rm(p.layout.clone, { recursive: true, force: true })
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true, recloned: true })
+		}
+		finally {
+			warn.mockRestore()
+		}
+		expect(existsSync(join(p.layout.clone, '.specdesk', 'workspace.json'))).toBe(true)
+		expect(fetcher.status(p.id)).toMatchObject({ ok: true, recloned: true })
+		expect(recloned).toEqual([p.id])
+		expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
 	})
 
 	it('does not fetch archived projects, waits for an in-flight fetch when archiving, and resumes after unarchiving', async () => {
@@ -419,7 +699,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		git(origin.workTree, 'add', '-A')
 		git(origin.workTree, 'commit', '-q', '-m', 'more')
 		git(origin.workTree, 'push', '-q', 'origin', 'main')
-		await fetcher.runOnce()
+		await fetcher.fetchNow(p.id)
 		expect(git(p.layout.clone, 'rev-parse', 'origin/main').trim()).toBe(git(origin.workTree, 'rev-parse', 'HEAD').trim())
 
 		await lifecycle.archive(p.id, p.admin)
@@ -453,44 +733,54 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		const ssh: SshServer | undefined = await startSshServer()
 		afterAll(async () => { await ssh?.close() })
 
-		it.skipIf(ssh === undefined)('trusts only the configured host keys and authenticates with the generated key, never the host\'s SSH setup', async () => {
+		it.skipIf(ssh === undefined)('confirms the host key from a scan, authenticates with the generated key through the isolated ssh, and stops on a host key change (D201, D202)', async () => {
 			const origin = await remote({ prepare: WORKSPACE })
 			const p = await project()
 			await p.setup.configure(p.id, { remoteUrl: ssh!.urlFor(origin.path) }, p.admin)
 			const { credential } = await p.setup.setCredential(p.id, { kind: 'ssh_generate' }, p.admin)
 			await ssh!.authorize(credential.publicKey!)
-			// 沒有設定主機金鑰：不連線就拒絕（不自動信任第一次連線）。
+			// 沒有確認過的主機金鑰：不連線就拒絕（不自動信任第一次連線）。
 			expect(await refusal(p.setup.verify(p.id, p.admin))).toMatchObject({ code: 'repository.read_failed', failure: 'host_key' })
-			// 主機金鑰不符：ssh 拒絕。
-			await p.setup.configure(p.id, { knownHosts: ssh!.wrongKnownHosts }, p.admin)
-			expect(await refusal(p.setup.verify(p.id, p.admin))).toMatchObject({ code: 'repository.read_failed', failure: 'host_key' })
-			// 主機的 ssh-agent 和 ~/.ssh/config 不會被用到：指到不存在的 agent、會留下記號的 ProxyCommand。
-			const host = join(base, `ssh-host-${randomBytes(4).toString('hex')}`)
-			await mkdir(join(host, '.ssh'), { recursive: true })
-			const marker = join(host, 'proxy-was-used')
-			await writeFile(join(host, '.ssh', 'config'), `Host *\n  ProxyCommand sh -c 'touch ${marker}; exit 1'\n`)
-			const saved = { ...process.env }
-			Object.assign(process.env, { HOME: host, SSH_AUTH_SOCK: join(host, 'agent.sock'), GIT_SSH_COMMAND: `sh -c 'touch ${marker}; exit 1' --` })
-			try {
-				await p.setup.configure(p.id, { knownHosts: ssh!.knownHosts }, p.admin)
-				expect(await p.setup.verify(p.id, p.admin)).toMatchObject({ backupRefKind: 'ref', workspaceFound: true })
-				expect((await p.setup.complete(p.id, p.admin)).project.phase).toBe('ready')
-			}
-			finally {
-				for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]
-				Object.assign(process.env, saved)
-			}
-			expect(existsSync(marker)).toBe(false)
-			// 金鑰從平台上拿掉之後，fetch 認證失敗 → 認證失效。
-			await ssh!.authorize('')
+			// 掃描：回傳指紋，不儲存。
+			const scanned = await p.setup.scanHostKeys(p.id, p.admin)
+			expect(scanned.host).toBe(`[127.0.0.1]:${ssh!.port}`)
+			expect(scanned.keys.map(key => key.fingerprint)).toContain(ssh!.hostFingerprint)
+			expect((await repositories.repository(p.id))?.knownHosts).toBeNull()
+			// 確認的指紋不是伺服器現在提供的：拒絕，不儲存。
+			expect(await refusal(p.setup.confirmHostKeys(p.id, { fingerprints: ['SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'] }, p.admin))).toMatchObject({ code: 'repository.host_key_mismatch' })
+			expect((await repositories.repository(p.id))?.knownHosts).toBeNull()
+			// 確認正確的指紋：只存那一把。
+			const confirmed = await p.setup.confirmHostKeys(p.id, { fingerprints: [ssh!.hostFingerprint] }, p.admin)
+			expect(confirmed.knownHosts?.trim().split('\n')).toHaveLength(1)
+			expect(confirmed.knownHosts).toContain(`[127.0.0.1]:${ssh!.port} `)
+			expect(await p.setup.verify(p.id, p.admin)).toMatchObject({ backupRefKind: 'ref', workspaceFound: true })
+			expect((await p.setup.complete(p.id, p.admin)).project.phase).toBe('ready')
+
 			const fetcher = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home })
 			cleanups.push(() => fetcher.close())
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
+			// 主機金鑰改變（這裡用不相干的金鑰模擬）：停止連線，專案進入認證失效（D202）。
+			await database.db.updateTable('project_repositories').set({ known_hosts: ssh!.wrongKnownHosts }).where('project_id', '=', p.id).execute()
 			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'credentials_failed' })
+				expect(fetcher.status(p.id)).toMatchObject({ failure: 'host_key' })
+			}
+			finally {
+				warn.mockRestore()
+			}
+			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(true)
+			// 重新確認主機金鑰並驗證通過：解除認證失效。
+			await p.setup.confirmHostKeys(p.id, { fingerprints: [ssh!.hostFingerprint] }, p.admin)
+			expect((await p.setup.verify(p.id, p.admin)).credentialsRecovered).toBe(true)
+			// 金鑰從平台上拿掉之後，fetch 認證失敗 → 認證失效。
+			await ssh!.authorize('')
+			const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {})
 			try {
 				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'credentials_failed' })
 			}
 			finally {
-				warn.mockRestore()
+				quiet.mockRestore()
 			}
 			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(true)
 		})

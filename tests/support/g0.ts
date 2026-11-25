@@ -93,7 +93,7 @@ export async function createG0Project(services: G0Services, options: Readonly<{
 	const slug = options.slug ?? `g0-${randomBytes(4).toString('hex')}`
 	const remote = options.remote ?? await createBareRepository({ ...(options.prepare ? { prepare: options.prepare } : {}) })
 	const created = await services.projects.createProject({ name: options.name ?? slug, slug, assignments: [{ accountId: adminAccountId, templates: options.templates ?? ['project-admin', 'project-settings'] }] }, actor)
-	const setup = createProjectSetup({ projects: async () => services.projects, repositories: async () => services.repositories, dataDirectory, writeGate: createProjectWriteGate() })
+	const setup = createProjectSetup({ projects: async () => services.projects, repositories: async () => services.repositories, dataDirectory, writeGate: createProjectWriteGate(), allowLocalRemotes: true })
 	await setup.configure(created.project.id, { remoteUrl: remote.path, ...(options.workspacePath ? { workspacePath: options.workspacePath } : {}) }, actor)
 	await setup.setCredential(created.project.id, { kind: 'none' }, actor)
 	await setup.verify(created.project.id, actor)

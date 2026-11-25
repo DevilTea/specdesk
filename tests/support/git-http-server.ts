@@ -12,10 +12,28 @@ export type GitHttpServer = Readonly<{
 	/** `http://127.0.0.1:<port>/remote.git` */
 	url: string
 	setToken(token: string): void
+	/** 下一個帶了認證的請求先停住，直到呼叫回傳的函式（測試讓 fetch 停在半路）。 */
+	holdNext(): () => void
 	/** 收到的 Basic 認證（帳號、密碼）。 */
 	readonly requests: readonly Readonly<{ username: string | undefined; password: string | undefined; path: string }>[]
 	close(): Promise<void>
 }>
+
+/**
+ * 一律回 302 轉址到 `target` 的 HTTP 伺服器（測試 `http.followRedirects=false`：token 不會跟著轉址送到別的主機）。
+ * `requests` 記下收到的請求有沒有帶認證。
+ */
+export async function startRedirectServer(target: string): Promise<Readonly<{ url: string; requests: readonly Readonly<{ authorization: boolean }>[]; close(): Promise<void> }>> {
+	const requests: { authorization: boolean }[] = []
+	const server = createServer((request, response) => {
+		requests.push({ authorization: request.headers.authorization !== undefined })
+		const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+		response.writeHead(302, { Location: `${target}${url.pathname.replace(/^\/[^/]+/u, '')}${url.search}` })
+		response.end()
+	})
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/redirected.git`, requests, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
+}
 
 export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string }>): Promise<GitHttpServer> {
 	let token = options.token
@@ -23,7 +41,22 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 	const projectRoot = dirname(bareRepository)
 	const repositoryName = bareRepository.slice(projectRoot.length + 1)
 
+	let hold: Promise<void> | undefined
+	let held = false
+
 	function handle(request: IncomingMessage, response: ServerResponse): void {
+		if (hold && !held && request.headers.authorization) {
+			held = true
+			const waiting = hold
+			hold = undefined
+			// 等的時候先不讀 body，再處理。
+			void waiting.then(() => serve(request, response))
+			return
+		}
+		serve(request, response)
+	}
+
+	function serve(request: IncomingMessage, response: ServerResponse): void {
 		const url = new URL(request.url ?? '/', 'http://127.0.0.1')
 		const header = request.headers.authorization
 		const decoded = header?.startsWith('Basic ') ? Buffer.from(header.slice(6), 'base64').toString('utf8') : undefined
@@ -90,6 +123,12 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 	return {
 		url: `http://127.0.0.1:${port}/${repositoryName}`,
 		setToken(next: string) { token = next },
+		holdNext() {
+			let release!: () => void
+			hold = new Promise<void>((resolve) => { release = resolve })
+			held = false
+			return () => release()
+		},
 		requests,
 		close: () => new Promise<void>(resolve => server.close(() => resolve())),
 	}

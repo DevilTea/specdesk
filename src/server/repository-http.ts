@@ -1,7 +1,7 @@
 import type { H3Event } from 'h3'
 import { z } from 'zod'
 
-import { REMOTE_URL_MAX_LENGTH } from '../platform/git/remote-url'
+import { REMOTE_URL_MAX_BYTES } from '../platform/git/remote-url'
 import { PRIVATE_KEY_MAX_LENGTH } from '../platform/git/ssh-key'
 import { TOKEN_MAX_LENGTH } from '../platform/repositories/store'
 import { projectPayload, routeParam, runProjectRoute } from './projects-http'
@@ -22,6 +22,7 @@ import { getServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/repository/verify`：讀寫驗證、偵測預設分支、空 repo 拒絕（D175）；認證失效的專案
  *   通過時解除。
  * - `POST /api/projects/:slug/repository/clone`：clone，完成 G0（D181）。
+ * - `POST /api/projects/:slug/repository/host-keys/scan`、`…/host-keys/confirm`：SSH 主機金鑰的確認（D201）。
  */
 
 export type HttpRepositoryServices = Readonly<{ setup: () => ProjectSetup; fetcher: () => ProjectFetcher }>
@@ -29,7 +30,7 @@ export type HttpRepositoryServices = Readonly<{ setup: () => ProjectSetup; fetch
 const defaults: HttpRepositoryServices = { setup: () => getServerRuntime().setup, fetcher: () => getServerRuntime().fetcher }
 
 const configureSchema = z.object({
-	remoteUrl: z.string().max(REMOTE_URL_MAX_LENGTH * 2).optional(),
+	remoteUrl: z.string().max(REMOTE_URL_MAX_BYTES * 2).optional(),
 	workspacePath: z.string().max(1000).optional(),
 	knownHosts: z.string().max(128 * 1024).nullable().optional(),
 	defaultBranchOverride: z.string().max(1000).nullable().optional(),
@@ -67,4 +68,18 @@ export function verifyRepositoryForHttp(event: H3Event, services: HttpRepository
 
 export function cloneRepositoryForHttp(event: H3Event, services: HttpRepositoryServices = defaults) {
 	return runProjectRoute(event, actor => services.setup().complete(routeParam(event, 'slug'), actor))
+}
+
+const confirmHostKeysSchema = z.object({ fingerprints: z.array(z.string().max(200)).min(1).max(16) }).strict()
+
+/** `POST /api/projects/:slug/repository/host-keys/scan`：連線取得主機金鑰，回傳指紋，不儲存（D201）。 */
+export function scanHostKeysForHttp(event: H3Event, services: HttpRepositoryServices = defaults) {
+	return runProjectRoute(event, actor => services.setup().scanHostKeys(routeParam(event, 'slug'), actor))
+}
+
+/** `POST /api/projects/:slug/repository/host-keys/confirm`：`{ fingerprints }`，再連線一次，只存相符的金鑰（D201）。 */
+export async function confirmHostKeysForHttp(event: H3Event, services: HttpRepositoryServices = defaults) {
+	const body = await projectPayload(event, confirmHostKeysSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => ({ repository: await services.setup().confirmHostKeys(routeParam(event, 'slug'), body.data, actor) }))
 }

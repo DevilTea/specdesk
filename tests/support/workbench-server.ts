@@ -103,6 +103,8 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 				NITRO_HOST: '127.0.0.1',
 				NITRO_PORT: String(port),
 				SPECDESK_DEV_PROJECT: g0.slug,
+				// 測試的遠端是本機的 bare repo（D26）；這個設定預設關閉。
+				SPECDESK_ALLOW_LOCAL_REMOTES: 'true',
 				SPECDESK_HOME: home,
 			},
 		})

@@ -15,6 +15,8 @@ import repositoryPutRoute from '../server/api/projects/[slug]/repository.put'
 import credentialPutRoute from '../server/api/projects/[slug]/repository/credential.put'
 import verifyPostRoute from '../server/api/projects/[slug]/repository/verify.post'
 import clonePostRoute from '../server/api/projects/[slug]/repository/clone.post'
+import scanPostRoute from '../server/api/projects/[slug]/repository/host-keys/scan.post'
+import confirmPostRoute from '../server/api/projects/[slug]/repository/host-keys/confirm.post'
 import mcpRoute from '../server/routes/mcp'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
@@ -46,7 +48,7 @@ beforeAll(async () => {
 	database = await createTestDatabase('sqlite')
 	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 	await startPlatformDatabase(database.config)
-	startServerRuntime({ projects: getProjectService, devProject: 'wizard' })
+	startServerRuntime({ projects: getProjectService, devProject: 'wizard', allowLocalRemotes: true })
 	const app = createApp()
 	app.use(createLoopbackGuardHandler({}))
 	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
@@ -60,6 +62,8 @@ beforeAll(async () => {
 	router.put('/api/projects/:slug/repository/credential', credentialPutRoute)
 	router.post('/api/projects/:slug/repository/verify', verifyPostRoute)
 	router.post('/api/projects/:slug/repository/clone', clonePostRoute)
+	router.post('/api/projects/:slug/repository/host-keys/scan', scanPostRoute)
+	router.post('/api/projects/:slug/repository/host-keys/confirm', confirmPostRoute)
 	router.use('/mcp', mcpRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
@@ -114,6 +118,9 @@ describe('the G0 routes (P0-09)', () => {
 		expect((await call('GET', '/api/projects/wizard/repository', adminHeaders)).json).toMatchObject({ project: { slug: 'wizard', phase: 'setup' }, repository: null, fetch: null })
 		expect((await call('PUT', '/api/projects/wizard/repository', adminHeaders, { remoteUrl: remote.url })).status).toBe(200)
 		expect((await call('PUT', '/api/projects/wizard/repository/credential', adminHeaders, { kind: 'none' })).status).toBe(200)
+		// 主機金鑰只給 SSH 遠端（D201）；確認的請求要有指紋。
+		expect((await call('POST', '/api/projects/wizard/repository/host-keys/scan', adminHeaders)).json).toMatchObject({ code: 'repository.not_ssh' })
+		expect((await call('POST', '/api/projects/wizard/repository/host-keys/confirm', adminHeaders, { fingerprints: [] })).status).toBe(400)
 		const verified = await call('POST', '/api/projects/wizard/repository/verify', adminHeaders)
 		expect(verified.status, verified.text).toBe(200)
 		expect(verified.json).toMatchObject({ effectiveDefaultBranch: 'main', workspaceFound: true, backupRefKind: 'ref' })

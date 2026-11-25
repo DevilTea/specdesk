@@ -56,6 +56,11 @@ export type ProjectLifecycleHooks = Readonly<{
 	/** 刪除專案在資料目錄裡 `projects/<id>/` 以外的檔案（在 `registry.unload` 之後）。 */
 	removeProjectFiles?: (projectId: string) => Promise<void>
 	deleteTables?: readonly ((trx: Kysely<PlatformSchema>, projectId: string) => Promise<void>)[]
+	/**
+	 * 刪除專案時，在標成刪除進行中之後、刪遠端備份和資料目錄之前拿的鎖（P0-09：G0 的步驟鎖，`setup.ts` 的
+	 * `lock`）：進行中的驗證、clone 先結束，之後才刪目錄，不會留下刪除之後才 clone 好的目錄。
+	 */
+	holdSetup?: <T>(projectId: string, run: () => Promise<T>) => Promise<T>
 }>
 
 export type ArchiveOutcome = Readonly<{
@@ -172,6 +177,11 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 		// 回傳的是專案 ID（閘門以 ID 為單位，請求可能帶 slug）。獨占區段裡 beginDelete 會再檢查一次。
 		const projectId = await projects.checkDelete(idOrSlug, input, actor)
 		const target = await gate.exclusive(projectId, () => projects.beginDelete(idOrSlug, input, actor))
+		const hold = hooks.holdSetup ?? (<T>(_id: string, run: () => Promise<T>) => run())
+		return hold(target.id, () => removeData(projects, target, actor))
+	}
+
+	async function removeData(projects: ProjectService, target: Readonly<{ id: string; slug: string; name: string }>, actor: ProjectActor): Promise<DeleteOutcome> {
 		let remainingBackupRefs: readonly string[] = []
 		if (hooks.deleteRemoteBackups) {
 			try {

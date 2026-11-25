@@ -204,14 +204,15 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 		version: 6,
 		name: 'project-repositories',
 		// 專案的 G0（P0-09、D25、D27、D119、D120、D136、D171）：遠端、Workspace 路徑和加密的 Git 認證。欄位的意思見
-		// `schema.ts`。`normalized_url` 不重複：同一個 repo 不能同時被兩個未刪除的專案綁定（封存中的也算），專案刪除時
-		// 這一列跟著刪掉，之後可以重新綁定（29 §7）。外鍵不設 ON DELETE，刪除專案時由程式先刪（`lifecycle.ts` 的
-		// `deleteTables`）。
+		// `schema.ts`。`bound_key`（正規化遠端 URL 的雜湊）不重複：讀寫驗證通過時才寫入，同一個 repo 不能同時被兩個
+		// 未刪除的專案綁定（封存中的也算），專案刪除時這一列跟著刪掉，之後可以重新綁定（29 §7、23 §2〔推得：D136〕）。
+		// 外鍵不設 ON DELETE，刪除專案時由程式先刪（`lifecycle.ts` 的 `deleteTables`）。
 		up: async (db) => {
 			await db.schema.createTable('project_repositories')
 				.addColumn('project_id', 'text', column => column.primaryKey().references('projects.id'))
 				.addColumn('remote_url', 'text', column => column.notNull())
-				.addColumn('normalized_url', 'text', column => column.notNull().unique())
+				.addColumn('normalized_url', 'text', column => column.notNull())
+				.addColumn('bound_key', 'text', column => column.unique())
 				.addColumn('workspace_path', 'text', column => column.notNull())
 				.addColumn('known_hosts', 'text')
 				.addColumn('default_branch', 'text')

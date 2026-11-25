@@ -4,6 +4,7 @@ import { currentBootId } from '../../src/persistence/boot-staleness'
 import { closeEventStreamsOnShutdown } from '../../src/server/event-stream'
 import { resolveInternalServerOrigin } from '../../src/server/internal-origin'
 import { getProjectService } from '../../src/server/platform-projects'
+import { removeStartupLeftovers, transitionalLeftovers } from '../../src/server/projects/leftovers'
 import { closeServerRuntime, startServerRuntime } from '../../src/server/runtime'
 import { onServerShutdown } from '../../src/server/shutdown'
 import { diagnostics } from '../../src/logging/diagnostics'
@@ -23,6 +24,7 @@ import { diagnostics } from '../../src/logging/diagnostics'
  */
 export default defineNitroPlugin(() => {
 	if (import.meta.prerender) return
+	const startedAt = Date.now()
 	const devProject = process.env.SPECDESK_DEV_PROJECT?.trim() || undefined
 	const origin = resolveInternalServerOrigin()
 	recordInstanceDetails({ origin })
@@ -35,7 +37,17 @@ export default defineNitroPlugin(() => {
 		projects: getProjectService,
 		...(devProject ? { devProject } : {}),
 	})
-	runtime.fetcher.start(ready)
+	// 實例守衛完成後（沒有其他實例、還沒有任何 git 操作）先清掉崩潰留下的暫存，再開始定期 fetch。
+	void ready.then(async () => {
+		const removed = await removeStartupLeftovers(runtime.dataDirectory, startedAt)
+		if (removed.sessions + removed.partialClones > 0)
+			diagnostics.info(`specdesk: removed ${removed.sessions} leftover Git session director${removed.sessions === 1 ? 'y' : 'ies'} and ${removed.partialClones} unfinished clone(s) from ${runtime.dataDirectory}.`)
+		const leftovers = await transitionalLeftovers(runtime.dataDirectory)
+		if (leftovers.length > 0)
+			diagnostics.info([`specdesk: these paths were left by the single-Workspace server of earlier versions; no project uses them, and you can remove them once you no longer need them:`, ...leftovers.map(path => `  ${path}`)].join('\n'))
+	}).catch((error: unknown) => {
+		if (!instanceGuardFailed()) diagnostics.warn(`specdesk: could not tidy the data directory: ${error instanceof Error ? error.message : String(error)}`)
+	}).finally(() => runtime.fetcher.start(ready))
 	onServerShutdown('the project runtime', () => closeServerRuntime())
 	// 正常關閉會等開著的連線結束才執行 `close` hook，而事件串流不會自己結束：收到訊號就關掉所有專案的串流。
 	// `nuxt dev` 沒有正常關閉的流程，在那裡註冊訊號會讓 Node 的預設結束失效。

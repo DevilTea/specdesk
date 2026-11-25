@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { existsSync, realpathSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
-import { classifyGitFailure, inspectPrivateKey, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
+import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, inspectPrivateKey, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
+import { removeStartupLeftovers, transitionalLeftovers } from '../src/server/projects/leftovers'
 import { parseLsRemote } from '../src/platform/git/operations'
 import { parseRemoteUrl, RemoteUrlError } from '../src/platform/git/remote-url'
 import { generateEd25519SshKey, normalizeImportedPrivateKey, sshPublicKeyFingerprint } from '../src/platform/git/ssh-key'
@@ -63,8 +65,8 @@ describe('remote URL normalization (D136)', () => {
 	it('resolves local repositories (D26) by real path, as file:// or a plain absolute path', async () => {
 		const directory = await temporary('specdesk-url-')
 		execFileSync('git', ['init', '-q', '--bare', join(directory, 'remote.git')])
-		const viaPath = parseRemoteUrl(join(directory, 'remote.git'))
-		const viaFile = parseRemoteUrl(`file://${join(directory, 'remote.git')}/`)
+		const viaPath = parseRemoteUrl(join(directory, 'remote.git'), { allowLocal: true })
+		const viaFile = parseRemoteUrl(`file://${join(directory, 'remote.git')}/`, { allowLocal: true })
 		expect(viaPath.local).toBe(true)
 		expect(viaPath.transport).toBe('file')
 		expect(viaFile.normalized).toBe(viaPath.normalized)
@@ -94,6 +96,40 @@ describe('remote URL normalization (D136)', () => {
 		expect((caught as RemoteUrlError).code).toBe(code)
 		// 拒絕的訊息不帶 URL 裡的密碼。
 		expect((caught as Error).message).not.toContain('secret-token')
+	})
+
+	it('maps the published alternative hosts back to the host (23 §2, derived from D136)', () => {
+		expect(normalized('ssh://git@ssh.github.com:443/Org/Repo.git')).toBe('github.com/org/repo')
+		expect(normalized('ssh://git@altssh.gitlab.com:443/group/repo.git')).toBe('gitlab.com/group/repo')
+		// 連線仍然用填的主機。
+		expect(parseRemoteUrl('ssh://git@ssh.github.com:443/org/repo.git')).toMatchObject({ host: 'ssh.github.com', port: 443 })
+		expect(parseRemoteUrl('https://127.0.0.1:8443/x.git')).toMatchObject({ origin: 'https://127.0.0.1:8443' })
+		expect(parseRemoteUrl('https://github.com/org/repo.git')).toMatchObject({ origin: 'https://github.com' })
+	})
+
+	it('caps the remote URL in bytes, not characters', () => {
+		const multibyte = `https://git.example.com/${'倉'.repeat(700)}`
+		expect(multibyte.length).toBeLessThan(2048)
+		expect(() => parseRemoteUrl(multibyte)).toThrow(/2048 bytes/u)
+	})
+
+	it('refuses local paths unless the platform allows them, and paths inside the data directory even then, naming no path (D26)', async () => {
+		const directory = await temporary('specdesk-local-')
+		const repo = join(directory, 'remote.git')
+		for (const url of [repo, `file://${repo}`]) {
+			let caught: unknown
+			try { parseRemoteUrl(url) }
+			catch (error) { caught = error }
+			expect(caught).toMatchObject({ code: 'remote.local_not_allowed' })
+			expect((caught as Error).message).not.toContain(directory)
+		}
+		const home = join(directory, 'home')
+		let inside: unknown
+		try { parseRemoteUrl(join(home, 'projects', 'x', 'clone'), { allowLocal: true, dataDirectory: home }) }
+		catch (error) { inside = error }
+		expect(inside).toMatchObject({ code: 'remote.local_not_allowed' })
+		expect((inside as Error).message).not.toContain(home)
+		expect(parseRemoteUrl(repo, { allowLocal: true, dataDirectory: home }).local).toBe(true)
 	})
 
 	it('accepts http:// only with the test option', () => {
@@ -188,12 +224,13 @@ describe('the environment of the isolated git', () => {
 		const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
 		const shim = await temporary('specdesk-git-shim-')
 		const log = join(shim, 'env.log')
-		await writeFile(join(shim, 'git'), `#!/bin/sh\nenv >> "${log}"\necho ---- >> "${log}"\nexec "${realGit}" "$@"\n`, { mode: 0o755 })
+		await writeFile(join(shim, 'git'), `#!/bin/sh\nenv >> "${log}"\nfor a in "$@"; do echo "ARG $a" >> "${log}"; done\necho ---- >> "${log}"\nexec "${realGit}" "$@"\n`, { mode: 0o755 })
 		const saved = { ...process.env }
 		const hostVariables = { SPECDESK_SECRET_KEY: 'platform-secret-key-value', SPECDESK_DATABASE_URL: 'postgres://u:db-password@h/d', SSH_AUTH_SOCK: '/tmp/agent', GIT_ASKPASS: '/bin/askpass', SSH_ASKPASS: '/bin/askpass', GIT_SSH: '/bin/ssh-wrapper', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.sshCommand', GIT_CONFIG_VALUE_0: 'injected-ssh-command', GIT_DIR: '/tmp/elsewhere', GIT_TRACE: '1' }
-		Object.assign(process.env, { ...hostVariables, PATH: `${shim}:${process.env.PATH}` })
+		// PATH 裡的相對路徑（L4）會讓 git 執行工作目錄裡的程式，只留絕對路徑。
+		Object.assign(process.env, { ...hostVariables, PATH: `.:relative/bin:${shim}:${process.env.PATH}` })
 		try {
-			await withGitSession({ kind: 'https', username: 'oauth2', token: 'tok-session-123456' }, async session => session.run(['--version']))
+			await withGitSession({ kind: 'https', username: 'oauth2', token: 'tok-session-123456', origin: 'https://git.example.com' }, async session => session.run(['--version']))
 			await withGitSession({ kind: 'ssh', privateKey: generateEd25519SshKey('env').privateKey, knownHosts: '' }, async session => session.run(['--version']))
 		}
 		finally {
@@ -210,11 +247,96 @@ describe('the environment of the isolated git', () => {
 		expect(recorded).toContain('GIT_TERMINAL_PROMPT=0')
 		expect(recorded).toMatch(/GIT_SSH_COMMAND=ssh -F \/dev\/null -i '[^']+id_key' .*'IdentityAgent=none'.*'StrictHostKeyChecking=yes'.*'GlobalKnownHostsFile=\/dev\/null'/u)
 		expect(recorded).toContain('GIT_ALLOW_PROTOCOL=https\n')
+		for (const line of recorded.split('\n').filter(item => item.startsWith('PATH='))) {
+			for (const entry of line.slice(5).split(':')) expect(entry.startsWith('/'), line).toBe(true)
+		}
+		// token 只給遠端所在的 origin，不跟著轉址（L1）：helper 掛在 credential.<origin>，沒有不分主機的 helper。
+		const httpsArgs = recorded.split('----')[1]!
+		expect(httpsArgs).toContain('ARG credential.https://git.example.com.helper=!f()')
+		expect(httpsArgs).not.toMatch(/ARG credential\.helper=!/u)
+		expect(httpsArgs).toContain('ARG http.followRedirects=false')
 		expect(recorded).toContain('GIT_ALLOW_PROTOCOL=ssh\n')
 		// token 只在 HTTPS 那一次、給認證輔助程式的變數裡。
 		expect(recorded.split('----')[0]).toContain('SPECDESK_GIT_PASSWORD=tok-session-123456')
 		// 每個 session 先建立 scratch repo、再執行指令，所以各有兩筆；SSH 那一個 session 沒有 token。
 		expect(recorded.split('----').slice(2).join('')).not.toContain('tok-session-123456')
+	})
+})
+
+describe('the ssh command of the isolated git (item 19)', () => {
+	it('runs ssh with -F /dev/null, only the session key, no agent and only the session known_hosts, whatever the host environment says', async () => {
+		// ssh 的替身：記下 git 交給它的參數和環境變數，再交給真的 ssh（連不上也沒關係，要看的是 argv）。
+		const realSsh = execFileSync('sh', ['-c', 'command -v ssh'], { encoding: 'utf8' }).trim()
+		const shim = await temporary('specdesk-ssh-shim-')
+		const log = join(shim, 'ssh.log')
+		await writeFile(join(shim, 'ssh'), `#!/bin/sh\nfor a in "$@"; do echo "ARG $a" >> "${log}"; done\nenv | sed 's/^/ENV /' >> "${log}"\nexec "${realSsh}" "$@"\n`, { mode: 0o755 })
+		const saved = { ...process.env }
+		Object.assign(process.env, { PATH: `${shim}:${process.env.PATH}`, SSH_AUTH_SOCK: '/tmp/host-agent.sock', GIT_SSH_COMMAND: 'host-ssh-wrapper', GIT_SSH: '/bin/host-ssh' })
+		let sessionDirectory = ''
+		try {
+			await withGitSession({ kind: 'ssh', privateKey: generateEd25519SshKey('argv').privateKey, knownHosts: 'example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' }, async (session) => {
+				sessionDirectory = session.directory
+				await session.run([`--git-dir=${session.scratchGitDir}`, 'ls-remote', '--', 'ssh://git@127.0.0.1:1/repo.git'], { timeoutMs: 20_000 })
+			})
+		}
+		finally {
+			for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name]
+			Object.assign(process.env, saved)
+		}
+		const recorded = await readFile(log, 'utf8')
+		const args = recorded.split('\n').filter(line => line.startsWith('ARG ')).map(line => line.slice(4))
+		// -F /dev/null：不讀使用者和系統的 ssh_config（ProxyCommand、IdentityFile、Host 別名都不會生效）。
+		expect(args.slice(0, 2)).toEqual(['-F', '/dev/null'])
+		expect(args[args.indexOf('-i') + 1]).toBe(join(sessionDirectory, 'id_key'))
+		for (const option of ['IdentitiesOnly=yes', 'IdentityAgent=none', 'BatchMode=yes', 'StrictHostKeyChecking=yes', `UserKnownHostsFile=${join(sessionDirectory, 'known_hosts')}`, 'GlobalKnownHostsFile=/dev/null', 'UpdateHostKeys=no', 'PasswordAuthentication=no', 'ControlPath=none', 'ForwardAgent=no'])
+			expect(args, option).toContain(option)
+		const env = recorded.split('\n').filter(line => line.startsWith('ENV ')).map(line => line.slice(4))
+		expect(env.some(line => line.startsWith('SSH_AUTH_SOCK='))).toBe(false)
+		expect(env.some(line => line.startsWith('GIT_SSH='))).toBe(false)
+	})
+})
+
+describe('the temporary files of the isolated git (L5)', () => {
+	it('keeps sessions under the data directory and removes only leftovers from before the server started', async () => {
+		const home = await temporary('specdesk-tmp-home-')
+		const directory = await gitTemporaryDirectory(home)
+		expect(directory).toBe(join(home, 'tmp'))
+		expect((await stat(directory)).mode & 0o777).toBe(0o700)
+		let inside = ''
+		await withGitSession({ kind: 'none' }, async (session) => { inside = session.directory }, { temporaryDirectory: directory })
+		expect(inside.startsWith(`${directory}/specdesk-git-`)).toBe(true)
+		// 崩潰留下的 session 和沒完成的 clone。
+		await mkdir(join(directory, 'specdesk-git-old'), { recursive: true })
+		await writeFile(join(directory, 'specdesk-git-old', 'id_key'), 'secret', { mode: 0o600 })
+		await mkdir(join(directory, 'unrelated'))
+		await mkdir(join(home, 'projects', 'p1', 'clone.partial-abc'), { recursive: true })
+		await mkdir(join(home, 'projects', 'p1', 'clone'), { recursive: true })
+		const startedAt = Date.now() + 1000
+		expect(await removeStartupLeftovers(home, startedAt)).toEqual({ sessions: 1, partialClones: 1 })
+		expect(existsSync(join(directory, 'specdesk-git-old'))).toBe(false)
+		expect(existsSync(join(directory, 'unrelated'))).toBe(true)
+		expect(existsSync(join(home, 'projects', 'p1', 'clone'))).toBe(true)
+		// 這個程序啟動之後才建立的不動。
+		await mkdir(join(directory, 'specdesk-git-new'))
+		expect(await removeStartupLeftovers(home, Date.now() - 60_000)).toEqual({ sessions: 0, partialClones: 0 })
+		expect(existsSync(join(directory, 'specdesk-git-new'))).toBe(true)
+	})
+
+	it('lists, without deleting, what the single-Workspace server of earlier versions left (L6)', async () => {
+		const home = await temporary('specdesk-leftover-home-')
+		await mkdir(join(home, 'projects', 'local-aaaaaaaaaaaaaaaaaaaaaaaa', 'storage'), { recursive: true })
+		await mkdir(join(home, 'projects', '0193abcd-0000-7000-8000-000000000001', 'clone', '.specdesk'), { recursive: true })
+		await mkdir(join(home, 'workspaces', 'old'), { recursive: true })
+		await writeFile(join(home, 'workspaces', 'old', 'access.json'), JSON.stringify({ workspaceRoot: '/Users/someone/repo/.specdesk' }))
+		await mkdir(join(home, 'workspaces', 'current'), { recursive: true })
+		await writeFile(join(home, 'workspaces', 'current', 'access.json'), JSON.stringify({ workspaceRoot: join(realpathSync(home), 'projects', '0193abcd-0000-7000-8000-000000000001', 'clone', '.specdesk') }))
+		expect([...await transitionalLeftovers(home)].sort()).toEqual([join(home, 'projects', 'local-aaaaaaaaaaaaaaaaaaaaaaaa'), join(home, 'workspaces', 'old')].sort())
+		expect(existsSync(join(home, 'projects', 'local-aaaaaaaaaaaaaaaaaaaaaaaa'))).toBe(true)
+	})
+
+	it('keeps only absolute PATH entries (L4)', () => {
+		expect(absoluteSearchPath('.:bin:/usr/bin::/opt/x/bin')).toBe('/usr/bin:/opt/x/bin')
+		expect(absoluteSearchPath('relative')).toBe('/usr/local/bin:/usr/bin:/bin')
 	})
 })
 
@@ -237,6 +359,14 @@ describe('git failures', () => {
 		expect(redacted).not.toContain('tok-abcdef')
 		expect(redacted).not.toContain('OPENSSH PRIVATE KEY-----\nb3Bl')
 		expect(redacted).toContain('[redacted]')
+	})
+
+	it('redacts long output in linear time, so a remote cannot stall the server with a long message', () => {
+		const long = `remote: ${'x'.repeat(2 * 1024 * 1024)} https://oauth2:tok-abcdef@host/repo ${'A'.repeat(100_000)}`
+		const started = performance.now()
+		const redacted = redactGitOutput(long, [])
+		expect(performance.now() - started).toBeLessThan(2000)
+		expect(redacted).not.toContain('tok-abcdef')
 	})
 
 	it('parses ls-remote with the HEAD symref', () => {

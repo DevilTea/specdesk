@@ -26,6 +26,8 @@ const HKDF_SALT = Buffer.from('specdesk platform secret key', 'utf8')
 const INFO_SESSION_SIGNING = 'specdesk/session-signing/v1'
 const INFO_GIT_CREDENTIAL_ENCRYPTION = 'specdesk/git-credential-encryption/v1'
 const INFO_KEY_ID = 'specdesk/key-id/v1'
+/** Git 認證的指紋（HMAC，P0-09）：只用來辨認是哪一個 token，不讓人拿資料庫或畫面上的指紋離線猜 token。 */
+const INFO_GIT_CREDENTIAL_FINGERPRINT = 'specdesk/git-credential-fingerprint/v1'
 const SUBKEY_BYTES = 32
 const KEY_ID_BYTES = 8
 
@@ -84,11 +86,13 @@ export function deriveSubkeys(master: Uint8Array): DerivedSubkeys {
 	}
 }
 
-type KeyGeneration = Readonly<{ keyId: string; session: KeyObject; credential: KeyObject }>
+type KeyGeneration = Readonly<{ keyId: string; session: KeyObject; credential: KeyObject; fingerprint: KeyObject }>
 
 function generationOf(master: Uint8Array): KeyGeneration {
 	const subkeys = deriveSubkeys(master)
-	const generation = { keyId: subkeys.keyId, session: createSecretKey(subkeys.sessionSigning), credential: createSecretKey(subkeys.gitCredentialEncryption) }
+	const fingerprintKey = Buffer.from(hkdfSync('sha256', master, HKDF_SALT, Buffer.from(INFO_GIT_CREDENTIAL_FINGERPRINT, 'utf8'), SUBKEY_BYTES))
+	const generation = { keyId: subkeys.keyId, session: createSecretKey(subkeys.sessionSigning), credential: createSecretKey(subkeys.gitCredentialEncryption), fingerprint: createSecretKey(fingerprintKey) }
+	fingerprintKey.fill(0)
 	subkeys.sessionSigning.fill(0)
 	subkeys.gitCredentialEncryption.fill(0)
 	return generation
@@ -123,6 +127,11 @@ export interface CredentialCipher {
 	decrypt(sealed: string, context: string): CredentialDecryption
 	/** 解密後用目前的金鑰重新加密；已經是目前的金鑰時 `changed` 為 false，`sealed` 原樣回傳。 */
 	reencrypt(sealed: string, context: string): Readonly<{ sealed: string; changed: boolean }>
+	/**
+	 * 機密的指紋：用目前的金鑰導出的子金鑰做 HMAC-SHA256（`HMAC-SHA256:<base64>`）。可以顯示和比對，但不能離線
+	 * 驗證猜測的值；換掉主金鑰之後指紋跟著改變。
+	 */
+	fingerprint(plaintext: string, context: string): string
 }
 
 export type CredentialDecryptionFailure = 'malformed' | 'unknown_key' | 'authentication_failed'
@@ -185,6 +194,10 @@ export class SecretKeyring {
 			encrypt: (plaintext: string | Uint8Array, context: string) => this.#encrypt(plaintext, context),
 			decrypt: (sealed: string, context: string) => this.#decrypt(sealed, context),
 			reencrypt: (sealed: string, context: string) => this.#reencrypt(sealed, context),
+			fingerprint: (plaintext: string, context: string) => {
+				requireContext(context)
+				return `HMAC-SHA256:${createHmac('sha256', this.#current.fingerprint).update(`${context}\0${plaintext}`, 'utf8').digest('base64').replace(/=+$/u, '')}`
+			},
 			toJSON: () => REDACTED,
 			[inspect.custom]: () => '[CredentialCipher]',
 		})

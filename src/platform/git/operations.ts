@@ -1,8 +1,14 @@
+import { randomBytes } from 'node:crypto'
+
 import { classifyGitFailure, errorTail, type GitFailureClass, type GitResult, type GitSession } from './isolated-git'
 
 /**
- * 專案 G0 和定期 fetch 用到的 git 操作（23 §2 第 3–5 點、§2 第 6 點、D87、D175），都在隔離的 git session 裡執行
- * （`isolated-git.ts`）。這裡只組指令和解析輸出；狀態和資料庫在呼叫端。
+ * 專案 G0 和定期 fetch 用到的 git 操作（23 §2 第 3–5 點、§2 第 6 點、D87、D166、D175），都在隔離的 git session 裡
+ * 執行（`isolated-git.ts`）。這裡只組指令和解析輸出；狀態和資料庫在呼叫端。
+ *
+ * 讀 repo 裡的檔案一律從 Git 物件讀（`ls-tree`、`cat-file`），不從工作目錄讀：repo 的內容由能 push 的人決定，
+ * 裡面的符號連結（例如指到 `/dev/zero` 或 clone 外面的檔案）不能讓服務讀到 clone 以外的東西，或卡住、吃光記憶體。
+ * 只接受一般檔案（mode 100644、100755），路徑上的每一層都要是目錄（040000），大小有上限。
  */
 
 export type GitFailure = Readonly<{ ok: false; failure: GitFailureClass; detail: string }>
@@ -40,10 +46,60 @@ export async function listRemoteRefs(session: GitSession, url: string): Promise<
 	return result.ok ? { ok: true, refs: parseLsRemote(result.stdout) } : failureOf(result)
 }
 
+/** clone 的遠端 HEAD 目前指向的分支（D166：每次 fetch 重新讀取）。 */
+export async function remoteHeadBranch(session: GitSession, clone: string): Promise<Readonly<{ ok: true; branch: string | undefined }> | GitFailure> {
+	const result = await session.run(['ls-remote', '--symref', 'origin', 'HEAD'], { cwd: clone })
+	return result.ok ? { ok: true, branch: parseLsRemote(result.stdout).headBranch } : failureOf(result)
+}
+
+/** Workspace manifest 最多幾個位元組。 */
+export const MANIFEST_MAX_BYTES = 1024 * 1024
+
+export type WorkspaceInTree =
+	| Readonly<{ state: 'absent' }>
+	| Readonly<{ state: 'present'; schemaVersion: unknown }>
+	| Readonly<{ state: 'invalid'; reason: string }>
+
+/**
+ * 某個 commit 的 `<workspacePath>/workspace.json`：路徑上每一層都要是目錄、manifest 要是一般檔案而且不超過
+ * {@link MANIFEST_MAX_BYTES}；從 Git 物件讀，不碰工作目錄。`gitArgs` 選 repo（`--git-dir=…` 或空陣列配 `cwd`）。
+ */
+export async function inspectWorkspaceInTree(session: GitSession, input: Readonly<{ gitArgs: readonly string[]; cwd?: string; revision: string; workspacePath: string }>): Promise<WorkspaceInTree> {
+	const run = (args: readonly string[]) => session.run([...input.gitArgs, ...args], input.cwd === undefined ? {} : { cwd: input.cwd })
+	const segments = [...input.workspacePath.split('/'), 'workspace.json']
+	for (let index = 0; index < segments.length; index++) {
+		const partial = segments.slice(0, index + 1).join('/')
+		const listed = await run(['ls-tree', '-l', '-z', input.revision, '--', partial])
+		if (!listed.ok) return { state: 'invalid', reason: 'the repository tree could not be read' }
+		const entry = listed.stdout.split('\0').find(item => item.endsWith(`\t${partial}`))
+		if (!entry) return { state: 'absent' }
+		const [meta] = entry.split('\t')
+		const [mode, type, oid, size] = (meta ?? '').trim().split(/\s+/u)
+		const last = index === segments.length - 1
+		if (!last) {
+			if (mode !== '040000' || type !== 'tree') return { state: 'invalid', reason: `${partial} is not a folder (a symbolic link or a submodule)` }
+			continue
+		}
+		if ((mode !== '100644' && mode !== '100755') || type !== 'blob' || !oid) return { state: 'invalid', reason: `${partial} is not a regular file (a symbolic link or a submodule)` }
+		if (Number(size) > MANIFEST_MAX_BYTES) return { state: 'invalid', reason: `${partial} is larger than ${MANIFEST_MAX_BYTES} bytes` }
+		const blob = await run(['cat-file', 'blob', oid])
+		if (!blob.ok) return { state: 'invalid', reason: `${partial} could not be read` }
+		try {
+			const manifest = JSON.parse(blob.stdout) as unknown
+			if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) return { state: 'invalid', reason: `${partial} is not a JSON object` }
+			return { state: 'present', schemaVersion: (manifest as Record<string, unknown>).schemaVersion }
+		}
+		catch {
+			return { state: 'invalid', reason: `${partial} is not valid JSON` }
+		}
+	}
+	return { state: 'absent' }
+}
+
 /** 寫入測試用的暫時 ref（23 §2 第 3 點）。 */
 export const SETUP_CHECK_REF = 'refs/specdesk/setup-check'
-/** 平台不接受 `refs/heads/` 以外的 ref 時改用的暫時分支（D87 的退回做法）。 */
-export const SETUP_CHECK_BRANCH_REF = 'refs/heads/specdesk/setup-check'
+/** 平台不接受 `refs/heads/` 以外的 ref 時改用的暫時分支的前綴，後面接隨機字尾（23 §2〔推得：D87〕）。 */
+export const SETUP_CHECK_BRANCH_PREFIX = 'refs/heads/specdesk/setup-check-'
 
 export type WriteCheck = Readonly<{
 	ok: true
@@ -51,16 +107,16 @@ export type WriteCheck = Readonly<{
 	backupRefKind: 'ref' | 'branch'
 	/** 寫入測試的 ref 沒有刪掉時的提醒（要人手動清理）。 */
 	warnings: readonly string[]
-	/** 預設分支的 commit 裡有沒有 Workspace 的 manifest。 */
-	workspaceFound: boolean
+	/** 預設分支的 commit 裡的 Workspace。 */
+	workspace: WorkspaceInTree
 }>
 
 /**
  * 寫入權限的驗證（23 §2 第 3 點）：把預設分支目前的 commit 推到 `refs/specdesk/setup-check`，成功就刪掉；
- * 平台拒絕這個 ref（不是認證失敗）時改推 `specdesk/setup-check` 分支。結果決定變更集備份用哪一種 ref（D87）。
- * 推的是遠端已經有的 commit，不會送出新的物件，也不會動到任何既有的分支。
+ * 平台拒絕這個 ref（不是認證失敗）時改推一個名稱帶隨機字尾的暫時分支，不用 force push，所以不會蓋掉既有的分支
+ * （23 §2〔推得：D87〕）。結果決定變更集備份用哪一種 ref（D87）。推的是遠端已經有的 commit，不會送出新的物件。
  *
- * 順便用拿到的 commit 判斷預設分支上有沒有 Workspace（`<workspacePath>/workspace.json`）。
+ * 順便用拿到的 commit 判斷預設分支上有沒有 Workspace（{@link inspectWorkspaceInTree}）。
  */
 export async function checkWriteAccess(session: GitSession, input: Readonly<{ url: string; branch: string; workspacePath: string }>): Promise<WriteCheck | GitFailure> {
 	const gitDir = `--git-dir=${session.scratchGitDir}`
@@ -69,8 +125,7 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 	const head = await session.run([gitDir, 'rev-parse', '--verify', 'refs/specdesk-scratch/head^{commit}'])
 	if (!head.ok) return failureOf(head)
 	const commit = head.stdout.trim()
-	const manifest = await session.run([gitDir, 'cat-file', '-e', `${commit}:${input.workspacePath}/workspace.json`])
-	const workspaceFound = manifest.ok
+	const workspace = await inspectWorkspaceInTree(session, { gitArgs: [gitDir], revision: commit, workspacePath: input.workspacePath })
 
 	const warnings: string[] = []
 	let backupRefKind: 'ref' | 'branch' = 'ref'
@@ -81,8 +136,8 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 		// 認證或連線的問題：改推分支也一樣會失敗。
 		if (failure.failure !== 'rejected' && failure.failure !== 'other') return failure
 		backupRefKind = 'branch'
-		ref = SETUP_CHECK_BRANCH_REF
-		pushed = await session.run([gitDir, 'push', '--quiet', '--no-verify', '--', input.url, `+${commit}:${SETUP_CHECK_BRANCH_REF}`])
+		ref = `${SETUP_CHECK_BRANCH_PREFIX}${randomBytes(6).toString('hex')}`
+		pushed = await session.run([gitDir, 'push', '--quiet', '--no-verify', '--', input.url, `${commit}:${ref}`])
 		if (!pushed.ok) {
 			const second = failureOf(pushed)
 			return { ok: false, failure: second.failure, detail: `${failure.detail}\n${second.detail}`.trim() }
@@ -90,18 +145,13 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 	}
 	const removed = await session.run([gitDir, 'push', '--quiet', '--no-verify', '--', input.url, `:${ref}`])
 	if (!removed.ok) warnings.push(`The write check pushed ${ref} but could not delete it; delete it on the Git host by hand. (${errorTail(removed.stderr)})`)
-	return { ok: true, backupRefKind, warnings, workspaceFound }
+	return { ok: true, backupRefKind, warnings, workspace }
 }
 
 /** clone 到 `target`，checkout `branch`（23 §2 第 5 點）。本機的 repo 也走一般的傳輸（`--no-local`），不用 hard link。 */
 export async function cloneRepository(session: GitSession, input: Readonly<{ url: string; branch: string; target: string; timeoutMs?: number }>): Promise<Readonly<{ ok: true }> | GitFailure> {
 	const result = await session.run(['clone', '--quiet', '--no-local', '--origin', 'origin', '--branch', input.branch, '--', input.url, input.target], input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
 	return result.ok ? { ok: true } : failureOf(result)
-}
-
-/** clone 裡的 commit 有沒有 Workspace 的 manifest。 */
-export async function hasWorkspaceManifest(session: GitSession, clone: string, revision: string, workspacePath: string): Promise<boolean> {
-	return (await session.run(['cat-file', '-e', `${revision}:${workspacePath}/workspace.json`], { cwd: clone })).ok
 }
 
 /** 定期 fetch（23 §2 第 6 點）：更新 clone 的遠端追蹤分支，刪掉遠端已經不存在的。 */

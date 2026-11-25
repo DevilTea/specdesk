@@ -19,6 +19,8 @@ let workspaceDirectory = join(temporaryDirectory, 'workspace')
 process.env.SPECDESK_HOME = join(temporaryDirectory, 'specdesk-home')
 // 平台設定（P0-03、D190）：SPECDESK_SECRET_KEY 每一種模式都必填；用一把只在這次 smoke 使用的金鑰。
 process.env.SPECDESK_SECRET_KEY = randomBytes(32).toString('base64')
+// 專案的遠端是本機的 bare repo（D26）：本機路徑當遠端預設關閉（23 §2〔推得：D26〕），smoke 明確打開。
+process.env.SPECDESK_ALLOW_LOCAL_REMOTES = 'true'
 
 async function selectPort() {
 	const probe = createServer()

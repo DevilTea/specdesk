@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { resolveSpecdeskHome } from '../platform/config'
+import { getPlatformConfig, resolveSpecdeskHome } from '../platform/config'
 import type { GitSessionOptions } from '../platform/git/isolated-git'
 import type { ProjectService } from '../platform/projects/service'
 import { deleteProjectTokens } from '../platform/projects/tokens'
@@ -79,6 +79,10 @@ export type ServerRuntimeOptions = Readonly<{
 	fetchIntervalMs?: number
 	/** fetch 成功之後（P0-11、P0-13 的擴充點）。 */
 	onFetched?: (projectId: string) => void | Promise<void>
+	/** 接受本機路徑當遠端（`SPECDESK_ALLOW_LOCAL_REMOTES`）；沒給時讀平台設定，沒有平台設定時關閉。 */
+	allowLocalRemotes?: boolean
+	/** 測試用：G0 clone 之前（`setup.ts` 的 `beforeClone`）。 */
+	beforeClone?: (projectId: string) => Promise<void>
 }>
 
 let current: ServerRuntime | undefined
@@ -101,10 +105,14 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		...(options.ready ? { ready: options.ready } : {}),
 		...(options.extensions ? { extensions: options.extensions } : {}),
 	})
+	const allowLocalRemotes = options.allowLocalRemotes ?? configuredLocalRemotes()
 	const fetcher = createProjectFetcher({
 		projects: projectService,
 		repositories,
 		dataDirectory,
+		allowLocalRemotes,
+		// 重新 clone 之後關掉舊的 context，下一次使用時開新的（23 §6）。P0-11 在這裡從遠端備份還原變更集。
+		onRecloned: projectId => projects.unload(projectId),
 		...(options.fetchIntervalMs !== undefined ? { intervalMs: options.fetchIntervalMs } : {}),
 		...(options.git ? { git: options.git } : {}),
 		...(options.onFetched ? { onFetched: options.onFetched } : {}),
@@ -133,13 +141,17 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		},
 		// 刪除專案時刪掉它的 token（P0-07），以及 repo 設定和 Git 認證（P0-09，之後同一個 repo 可以重新綁定，D136），29 §7。
 		deleteTables: [deleteProjectTokens, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
+		// 刪除專案先等進行中的 G0 步驟（驗證、clone）結束。
+		holdSetup: (projectId, run) => setup.lock(projectId, run),
 	}
 	const lifecycle = createProjectLifecycle({ projects: projectService, registry: projects, dataDirectory, writeGate, hooks })
-	const setup = createProjectSetup({
+	const setup: ProjectSetup = createProjectSetup({
 		projects: projectService,
 		repositories,
 		dataDirectory,
 		writeGate,
+		allowLocalRemotes,
+		...(options.beforeClone ? { beforeClone: options.beforeClone } : {}),
 		onCredentialsRecovered: projectId => hooks.resumeFetch?.(projectId),
 		...(options.git ? { git: options.git } : {}),
 	})
@@ -156,6 +168,11 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		...(options.devProject ? { devProject: options.devProject } : {}),
 	})
 	return current
+}
+
+function configuredLocalRemotes(): boolean {
+	try { return getPlatformConfig().git.allowLocalRemotes }
+	catch { return false }
 }
 
 /** 伺服器的 runtime；還沒啟動時丟出錯誤。 */

@@ -17,6 +17,8 @@ export type SshServer = Readonly<{
 	urlFor(path: string): string
 	/** 這台伺服器的主機金鑰，known_hosts 格式（`[127.0.0.1]:<port> ssh-ed25519 ...`）。 */
 	knownHosts: string
+	/** 主機金鑰的指紋（`ssh-keygen -l`）。 */
+	hostFingerprint: string
 	/** 另一把不相干的主機金鑰（測試主機金鑰不符）。 */
 	wrongKnownHosts: string
 	authorize(publicKey: string): Promise<void>
@@ -24,6 +26,17 @@ export type SshServer = Readonly<{
 }>
 
 const SSHD = '/usr/sbin/sshd'
+
+/** 這個 sshd 認不認得某個設定（`sshd -t -o`）。 */
+function supportsOption(option: string): boolean {
+	try {
+		execFileSync(SSHD, ['-t', '-f', '/dev/null', '-o', option, '-o', 'HostKey=/nonexistent'], { stdio: 'pipe' })
+		return true
+	}
+	catch (error) {
+		return !String((error as { stderr?: unknown }).stderr ?? '').includes('Bad configuration option')
+	}
+}
 
 export async function startSshServer(): Promise<SshServer | undefined> {
 	if (!existsSync(SSHD)) return undefined
@@ -44,6 +57,8 @@ export async function startSshServer(): Promise<SshServer | undefined> {
 		'PasswordAuthentication no',
 		'KbdInteractiveAuthentication no',
 		'UsePAM no',
+		// OpenSSH 9.8 起，主機金鑰或認證失敗的來源會被暫時擋下；測試故意製造這些失敗，再用同一個位址連線。
+		...(supportsOption('PerSourcePenalties no') ? ['PerSourcePenalties no'] : []),
 		'',
 	].join('\n'))
 	const child: ChildProcess = spawn(SSHD, ['-D', '-e', '-f', join(directory, 'sshd_config')], { stdio: ['ignore', 'ignore', 'pipe'] })
@@ -79,6 +94,7 @@ export async function startSshServer(): Promise<SshServer | undefined> {
 		port,
 		urlFor: path => `ssh://${userInfo().username}@127.0.0.1:${port}${path}`,
 		knownHosts: await hostLine('host_key'),
+		hostFingerprint: execFileSync('ssh-keygen', ['-l', '-f', join(directory, 'host_key.pub')], { encoding: 'utf8' }).split(/\s+/u)[1]!,
 		wrongKnownHosts: await hostLine('other_host_key'),
 		authorize: async (publicKey: string) => { await writeFile(authorized, `${publicKey.trim()}\n`, { mode: 0o600 }) },
 		close,

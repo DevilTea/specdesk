@@ -13,8 +13,11 @@ import { CredentialDecryptionError, type CredentialCipher } from '../secret-key'
  * 專案 G0 的資料（23 §2、§7，29 §7；P0-09）：綁定的 repo 和加密的 Git 認證，存在平台資料庫（D120）。這裡只管
  * 資料庫；權限、狀態和 git 操作在伺服器的 `src/server/projects/setup.ts`。
  *
- * - **綁定**：`project_repositories.normalized_url` 不重複，所以同一個 repo 不能同時被兩個未刪除的專案綁定
- *   （D136）；封存中的專案那一列還在，仍然算綁定；專案刪除時刪掉那一列（`deleteProjectRows`），之後可以重新綁定。
+ * - **綁定**（D136）：讀寫驗證通過時（`markVerified`）才寫入 `bound_key`（正規化遠端 URL 的 SHA-256，唯一索引），
+ *   所以同一個 repo 不能同時被兩個未刪除的專案綁定；只填 URL 不佔住 repo（23 §2〔推得：D136〕），兩個設定中的專案
+ *   同時驗證時，後到的被唯一索引擋下。封存中的專案那一列還在，仍然算綁定；專案刪除時刪掉那一列
+ *   （`deleteProjectRepositoryRows`），之後可以重新綁定。用雜湊建索引，正規化的值再長，兩種資料庫的行為都一樣。
+ * - **換遠端**：設定中的專案改了遠端 URL，已存的認證一併刪掉，綁定也解除（23 §2〔推得：D171〕）。
  * - **認證**：私鑰和 token 用 `SPECDESK_SECRET_KEY` 導出的子金鑰加密（`secret-key.ts`），context 是
  *   `project-git-credential:<專案 ID>:<種類>`。解密時發現是舊金鑰加密的（輪替後，D187），改用目前的金鑰重新加密存回；
  *   解不開（金鑰遺失，29 §4）時回報 `repository.credential_unreadable`，請專案管理者重新設定。
@@ -47,6 +50,9 @@ export type RepositoryErrorCode
 		| 'repository.default_branch_unknown'
 		| 'repository.workspace_unsupported'
 		| 'repository.clone_failed'
+		| 'repository.not_ssh'
+		| 'repository.host_key_unavailable'
+		| 'repository.host_key_mismatch'
 
 export const REPOSITORY_ERROR_HTTP_STATUS: Readonly<Partial<Record<RepositoryErrorCode, number>>> = {
 	'repository.not_configured': 409,
@@ -61,6 +67,8 @@ export const REPOSITORY_ERROR_HTTP_STATUS: Readonly<Partial<Record<RepositoryErr
 	'repository.default_branch_unknown': 422,
 	'repository.workspace_unsupported': 422,
 	'repository.clone_failed': 502,
+	'repository.host_key_unavailable': 502,
+	'repository.host_key_mismatch': 422,
 }
 
 export class RepositoryError extends Error {
@@ -176,6 +184,8 @@ export type RepositoryRecord = Readonly<{
 	defaultBranchOverride: string | null
 	backupRefKind: BackupRefKind | null
 	verifiedAt: number | null
+	/** 讀寫驗證通過、佔住這個 repo（`bound_key`）。 */
+	bound: boolean
 }>
 
 /** 要存的認證（明文只在這裡經過，存進去之前加密）。 */
@@ -193,6 +203,10 @@ const PROJECT_ARCHIVED = 'p.archived_at' as const
 const PROJECT_CREDENTIALS_FAILED = 'p.credentials_failed_at' as const
 const PROJECT_DELETING = 'p.deleting_at' as const
 
+function boundError(): RepositoryError {
+	return new RepositoryError('repository.bound', 'This repository is already bound to another project on this platform (archived projects still hold their repository). A repository can be bound again after that project is deleted.')
+}
+
 const iso = (ms: number | null) => ms === null ? null : new Date(Number(ms)).toISOString()
 
 function credentialContext(projectId: string, kind: CredentialKind): string {
@@ -203,9 +217,9 @@ function isCredentialKind(value: string): value is CredentialKind {
 	return (CREDENTIAL_KINDS as readonly string[]).includes(value)
 }
 
-/** token 的指紋：SHA-256（只用來辨認是哪一個 token，token 本身是高熵的隨機值）。 */
-export function tokenFingerprint(token: string): string {
-	return `SHA256:${createHash('sha256').update(token, 'utf8').digest('base64').replace(/=+$/u, '')}`
+/** 綁定用的 key：正規化遠端 URL 的 SHA-256（hex），固定 64 個字元，唯一索引不受 URL 長度影響。 */
+export function bindingKey(normalizedUrl: string): string {
+	return createHash('sha256').update(normalizedUrl, 'utf8').digest('hex')
 }
 
 export function normalizeToken(raw: unknown): string {
@@ -228,6 +242,7 @@ function recordOf(row: ProjectRepositoriesTable): RepositoryRecord {
 		projectId: row.project_id,
 		remoteUrl: row.remote_url,
 		normalizedUrl: row.normalized_url,
+		bound: row.bound_key !== null && row.bound_key === bindingKey(row.normalized_url),
 		workspacePath: row.workspace_path,
 		knownHosts: row.known_hosts,
 		defaultBranch: row.default_branch,
@@ -316,22 +331,22 @@ export class ProjectRepositoryStore {
 
 	/** 綁定這個遠端的其他專案（未刪除的，包括封存中的）。 */
 	async boundBy(normalizedUrl: string, exceptProjectId: string): Promise<string | undefined> {
-		const row = await this.#db.selectFrom('project_repositories').select('project_id').where('normalized_url', '=', normalizedUrl).where('project_id', '!=', exceptProjectId).executeTakeFirst()
+		const row = await this.#db.selectFrom('project_repositories').select('project_id').where('bound_key', '=', bindingKey(normalizedUrl)).where('project_id', '!=', exceptProjectId).executeTakeFirst()
 		return row?.project_id
 	}
 
 	/**
-	 * 建立或修改專案的 repo 設定。遠端、主機金鑰或預設分支的覆寫改變時清掉驗證結果（要重新驗證）。遠端已經被
-	 * 其他未刪除的專案綁定時丟出 `repository.bound`（包括並行的請求被唯一限制擋下）。
+	 * 建立或修改專案的 repo 設定。遠端、主機金鑰或預設分支的覆寫改變時清掉驗證結果（要重新驗證）；遠端改變時另外
+	 * 刪掉認證、解除綁定。遠端已經被其他未刪除的專案綁定時丟出 `repository.bound`（這裡只檢查，不佔住）。
 	 */
 	async saveRepository(projectId: string, changes: RepositoryChanges, actor: AuditActor): Promise<RepositoryRecord> {
 		const now = this.#now()
-		const bound = () => new RepositoryError('repository.bound', 'This repository is already bound to another project on this platform (archived projects still hold their repository). A repository can be bound again after that project is deleted.')
+		const bound = boundError
 		try {
 			return await this.#db.transaction().execute(async (trx) => {
 				const existing = await trx.selectFrom('project_repositories').selectAll().where('project_id', '=', projectId).executeTakeFirst()
 				if (changes.remote) {
-					const other = await trx.selectFrom('project_repositories').select('project_id').where('normalized_url', '=', changes.remote.normalized).where('project_id', '!=', projectId).executeTakeFirst()
+					const other = await trx.selectFrom('project_repositories').select('project_id').where('bound_key', '=', bindingKey(changes.remote.normalized)).where('project_id', '!=', projectId).executeTakeFirst()
 					if (other) throw bound()
 				}
 				if (!existing) {
@@ -340,6 +355,7 @@ export class ProjectRepositoryStore {
 						project_id: projectId,
 						remote_url: changes.remote.url,
 						normalized_url: changes.remote.normalized,
+						bound_key: null,
 						workspace_path: changes.workspacePath ?? DEFAULT_WORKSPACE_PATH,
 						known_hosts: changes.knownHosts ?? null,
 						default_branch: null,
@@ -360,10 +376,12 @@ export class ProjectRepositoryStore {
 						...(changes.workspacePath !== undefined ? { workspace_path: changes.workspacePath } : {}),
 						...(changes.knownHosts !== undefined ? { known_hosts: changes.knownHosts } : {}),
 						...(changes.defaultBranchOverride !== undefined ? { default_branch_override: changes.defaultBranchOverride } : {}),
-						...(remoteChanged ? { default_branch: null, backup_ref_kind: null } : {}),
+						...(remoteChanged ? { default_branch: null, backup_ref_kind: null, bound_key: null } : {}),
 						...(remoteChanged || hostsChanged || overrideChanged || workspaceChanged ? { verified_at: null } : {}),
 						updated_at: now,
 					}).where('project_id', '=', projectId).execute()
+					// 換了遠端：舊的認證不送到新的主機（23 §2〔推得：D171〕）。
+					if (remoteChanged) await trx.deleteFrom('project_git_credentials').where('project_id', '=', projectId).execute()
 				}
 				const saved = recordOf((await trx.selectFrom('project_repositories').selectAll().where('project_id', '=', projectId).executeTakeFirst())!)
 				await recordAudit(trx, {
@@ -392,7 +410,7 @@ export class ProjectRepositoryStore {
 			kind: input.kind,
 			sealed_secret: sealed,
 			public_key: input.kind === 'ssh_generated' || input.kind === 'ssh_imported' ? input.publicKey : null,
-			fingerprint: input.kind === 'ssh_generated' || input.kind === 'ssh_imported' ? input.fingerprint : input.kind === 'https_token' ? tokenFingerprint(input.token) : null,
+			fingerprint: input.kind === 'ssh_generated' || input.kind === 'ssh_imported' ? input.fingerprint : input.kind === 'https_token' ? this.#requireCipher().fingerprint(input.token, credentialContext(projectId, input.kind)) : null,
 			username: input.kind === 'https_token' ? input.username : null,
 			expires_at: input.kind === 'https_token' ? input.expiresAt : null,
 			updated_at: now,
@@ -440,17 +458,57 @@ export class ProjectRepositoryStore {
 		}
 		const secret = plaintext.toString('utf8')
 		plaintext.fill(0)
-		if (row.kind === 'https_token') return { kind: 'https', username: row.username ?? 'oauth2', token: secret }
+		if (row.kind === 'https_token') {
+			let origin: string | undefined
+			try { origin = parseRemoteUrl(record.remoteUrl, { allowInsecureHttp: true, allowLocal: true }).origin }
+			catch { origin = undefined }
+			if (!origin) throw new RepositoryError('repository.credential_mismatch', 'The credential does not match the remote: an HTTPS remote needs a token.')
+			return { kind: 'https', username: row.username ?? 'oauth2', token: secret, origin }
+		}
 		return { kind: 'ssh', privateKey: secret, knownHosts: record.knownHosts ?? '' }
 	}
 
 	/** 讀寫驗證通過：記下偵測到的預設分支和備份方式。 */
-	async markVerified(projectId: string, result: Readonly<{ defaultBranch: string | null; backupRefKind: BackupRefKind }>, actor: AuditActor): Promise<void> {
+	/**
+	 * 讀寫驗證通過：記下偵測到的預設分支和備份方式，並佔住這個 repo（`bound_key`，D136）。另一個專案已經佔住時丟出
+	 * `repository.bound`（兩個設定中的專案同時驗證時，唯一索引擋下後到的）。
+	 */
+	async markVerified(projectId: string, result: Readonly<{ defaultBranch: string | null; backupRefKind: BackupRefKind; normalizedUrl: string }>, actor: AuditActor): Promise<void> {
 		const now = this.#now()
+		const key = bindingKey(result.normalizedUrl)
+		try {
+			await this.#markVerified(projectId, result, key, now, actor)
+		}
+		catch (error) {
+			if (isUniqueViolation(error)) throw boundError()
+			throw error
+		}
+	}
+
+	async #markVerified(projectId: string, result: Readonly<{ defaultBranch: string | null; backupRefKind: BackupRefKind; normalizedUrl: string }>, key: string, now: number, actor: AuditActor): Promise<void> {
 		await this.#db.transaction().execute(async (trx) => {
-			await trx.updateTable('project_repositories').set({ default_branch: result.defaultBranch, backup_ref_kind: result.backupRefKind, verified_at: now, updated_at: now }).where('project_id', '=', projectId).execute()
+			const other = await trx.selectFrom('project_repositories').select('project_id').where('bound_key', '=', key).where('project_id', '!=', projectId).executeTakeFirst()
+			if (other) throw boundError()
+			const updated = await trx.updateTable('project_repositories').set({ default_branch: result.defaultBranch, backup_ref_kind: result.backupRefKind, verified_at: now, bound_key: key, updated_at: now }).where('project_id', '=', projectId).where('normalized_url', '=', result.normalizedUrl).executeTakeFirst()
+			if (Number(updated.numUpdatedRows) === 0) throw new RepositoryError('repository.not_verified', 'The repository settings changed during the verification; verify again.')
 			await recordAudit(trx, { actor, action: 'project.repository_verified', scope: 'project', projectId, target: { kind: 'project', id: projectId }, details: { defaultBranch: result.defaultBranch, backupRefKind: result.backupRefKind } }, now)
 		})
+	}
+
+	/**
+	 * 這個專案連線設定的版本：repo 設定或認證有任何改變（包括重新驗證）就不同。定期 fetch 在開始時記下它，失敗時
+	 * 比對：專案管理者在 fetch 進行中已經換了認證並重新驗證，舊認證的失敗不會再把專案標成認證失效。
+	 */
+	async connectionStamp(projectId: string): Promise<string> {
+		const repository = await this.#db.selectFrom('project_repositories').select(['updated_at', 'verified_at']).where('project_id', '=', projectId).executeTakeFirst()
+		const credential = await this.#db.selectFrom('project_git_credentials').select('updated_at').where('project_id', '=', projectId).executeTakeFirst()
+		return `${repository?.updated_at ?? '-'}:${repository?.verified_at ?? '-'}:${credential?.updated_at ?? '-'}`
+	}
+
+	/** 定期 fetch 讀到遠端 HEAD 改指另一個分支時，更新偵測到的預設分支（D166）。回傳有沒有改變。 */
+	async updateDetectedDefaultBranch(projectId: string, branch: string): Promise<boolean> {
+		const updated = await this.#db.updateTable('project_repositories').set({ default_branch: branch }).where('project_id', '=', projectId).where(eb => eb.or([eb('default_branch', 'is', null), eb('default_branch', '!=', branch)])).executeTakeFirst()
+		return Number(updated.numUpdatedRows) > 0
 	}
 
 	/** 定期 fetch 的對象：已經 clone（不在設定中）、沒有封存、沒有認證失效、沒有在刪除的專案。 */
