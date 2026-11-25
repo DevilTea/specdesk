@@ -544,7 +544,9 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 	/** `specdesk member set` run in-process against the same Workspace and `SPECDESK_HOME` as the server. */
 	async function cliMemberSet(...args: string[]): Promise<void> {
 		const err: string[] = []
-		const code = await runAccessCommand({ argv: ['member', 'set', ...args, '--workspace', root], env: { SPECDESK_HOME: resolveSpecdeskHome() }, stdout: () => {}, stderr: line => err.push(line) })
+		// 給 key 是增加名冊存取：CLI 要讀伺服器的平台資料庫確認專案狀態（P0-06），所以帶同樣的平台設定。
+		const env = { SPECDESK_HOME: resolveSpecdeskHome(), SPECDESK_SECRET_KEY: process.env.SPECDESK_SECRET_KEY, SPECDESK_DATABASE_URL: `sqlite://${(database.config as { path: string }).path}` }
+		const code = await runAccessCommand({ argv: ['member', 'set', ...args, '--workspace', root], env, stdout: () => {}, stderr: line => err.push(line) })
 		expect(code, err.join('\n')).toBe(0)
 	}
 
