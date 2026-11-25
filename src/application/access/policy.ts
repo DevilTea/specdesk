@@ -216,8 +216,8 @@ export const PROJECT_OPERATION_OF_ACCESS: Readonly<Record<AccessOperation, Proje
 	acquireLeases: WRITE,
 	releaseLeases: null,
 	forceReleaseLease: WRITE,
-	// 名冊管理（成員和 token）是專案管理的一部分，封存時一樣唯讀。
-	administerAccess: 'project.admin',
+	// 名冊管理（成員和 token）依每個路由是增加還是縮減存取分別檢查（D197，`src/server/access/admin-http.ts`）。
+	administerAccess: null,
 	updateAccessPresets: WRITE,
 } satisfies Record<AccessOperation, ProjectOperation | null>)
 

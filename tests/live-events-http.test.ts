@@ -185,7 +185,7 @@ describe('GET /api/events (Rule 01a11485-f34a-7c7e-a69c-fba14914d62d)', () => {
 	})
 
 	it('refuses a member without workspace.read with 403 naming the key', async () => {
-		const noRead = await provisionToken(root, { nickname: 'no-read', kind: 'human', keys: [] })
+		const noRead = await provisionToken(root, { nickname: 'no-read', kind: 'agent', keys: [] })
 		const response = await fetch(`${origin}/api/events`, { headers: bearer(noRead) })
 		expect(response.status).toBe(403)
 		expect(await response.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['workspace.read'] })
@@ -278,7 +278,7 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 
 describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a536daed2, 01a11485-f3f6-72df-b43a-91905eb4970c)', () => {
 	it('sends access.changed {} when a member\'s keys change, and closes the stream of a member who lost workspace.read', async () => {
-		const reader = await provisionToken(root, { nickname: 'reader', kind: 'human', keys: ['workspace.read'] })
+		const reader = await provisionToken(root, { nickname: 'reader', kind: 'agent', keys: ['workspace.read'] })
 		const owner = await openStream({ cookie: ownerCookie })
 		const readerStream = await openStream(bearer(reader))
 		try {
@@ -415,7 +415,7 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 	})
 
 	it('caps the open streams per credential with 429, and frees a place when a stream closes', async () => {
-		const token = await provisionToken(root, { nickname: 'many-tabs', kind: 'human', preset: 'viewer' })
+		const token = await provisionToken(root, { nickname: 'many-tabs', kind: 'agent', preset: 'viewer' })
 		const open = []
 		try {
 			for (let index = 0; index < 4; index++) {

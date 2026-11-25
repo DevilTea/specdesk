@@ -176,13 +176,15 @@ describe('platform account sign-in on the roster (P0-05)', () => {
 		expect(await read.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['workspace.read'] })
 		// P0-05 的名冊連結不再讓人成為成員：只連結名冊、不加進專案，照樣沒有任何 key。
 		const store = (await AccessStore.open({ workspaceRoot: root }))!
-		await store.update(file => addMember(file, { nickname: 'stranger', keys: ['workspace.read', 'presets.manage'], kind: 'human', accountId: stranger.id }))
+		await store.update(file => addMember(file, { nickname: 'stranger', keys: ['workspace.read', 'presets.manage', 'members.manage'], kind: 'human', accountId: stranger.id }))
 		await (await transitionalProject().then(project => project.access())).refresh(true)
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(403)
 		// 加進專案的成員（平台資料庫）之後，下一個請求就能讀（D122），名冊連結的 key 也跟著生效。
 		await addTransitionalProjectMember(root, stranger.id, { accounts: await getAccountService() })
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(200)
+		// 名冊的 members.manage（名冊管理、發 token）只在也有資料庫的 project.admin 時生效：沒有職責的成員拿不到。
 		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie } })).json()).toMatchObject({ member: { nickname: 'stranger', keys: ['workspace.read', 'product-kit.source.read', 'presets.manage'] }, project: { roleIds: [], permissions: [] } })
+		expect((await fetch(`${origin}/api/access/members`, { headers: { cookie } })).status).toBe(403)
 		await store.update(file => removeMember(file, 'stranger'))
 	})
 })

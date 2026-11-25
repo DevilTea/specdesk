@@ -76,7 +76,7 @@ export async function addTransitionalProjectMember(
 
 /**
  * 名冊裡的人類成員（沒有就建立，keys 照 `preset` 或 `keys`）連結到一個新的平台帳號，回傳帳號名稱和密碼。帳號同時
- * 加進過渡期專案的成員（P0-06）；名冊是 Owner 時也給「專案管理」，`project: false` 時不加。
+ * 加進過渡期專案的成員（P0-06）；名冊是 Owner 或有 members.manage 時也給「專案管理」，`project: false` 時不加。
  */
 export async function provisionAccount(
 	workspaceRoot: string,
@@ -90,7 +90,8 @@ export async function provisionAccount(
 	if (findMemberByNickname(store.data, nickname)) await store.update(file => setMember(file, nickname, { accountId: account.id }))
 	else await store.update(file => addMember(file, { nickname, keys, kind, accountId: account.id }))
 	if (member.project !== false) {
-		const owner = (member.preset ?? (member.keys ? undefined : 'owner')) === 'owner'
+		// 名冊管理者（Owner 或有 members.manage）在專案裡也是專案管理：members.manage 只在有 project.admin 時生效。
+		const owner = (member.preset ?? (member.keys ? undefined : 'owner')) === 'owner' || member.keys?.includes('members.manage') === true
 		await addTransitionalProjectMember(workspaceRoot, account.id, { templates: owner ? ['project-admin'] : [], ...(member.accounts ? { accounts: member.accounts } : {}), ...(member.home ? { home: member.home } : {}) })
 	}
 	return { ...account, nickname }

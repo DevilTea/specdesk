@@ -97,7 +97,7 @@ export type AccessServiceOptions = Readonly<{
 	/**
 	 * 帳號現在是不是這個專案的成員（P0-06，平台資料庫）：連結到帳號的人類成員的名冊 token，在帳號被移出專案時
 	 * 失效（22 §1.2）。只在請求時拒絕，不寫回名冊；重新加回專案後 token 又能用，P0-07 的資料庫 token 會跟著成員
-	 * 關係一起刪除。沒有給時不檢查。
+	 * 關係一起刪除。給了的時候，沒有連結帳號的人類成員的 token 一律拒絕。沒有給時不檢查（沒有平台資料庫的測試）。
 	 */
 	projectMember?: (accountId: string) => Promise<boolean>
 }>
@@ -359,7 +359,10 @@ export class AccessService {
 				return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to was deactivated, so the tokens issued before that no longer work.' }
 			}
 		}
-		// 連結到平台帳號的成員：帳號不是這個專案的成員時，它的 token 也不能用（22 §1.2）。不算猜測。
+		// P0-06：人類成員的 token 只在成員連結到平台帳號、而且帳號是這個專案的成員時有效（22 §1.2）；沒有連結的
+		// 人類成員不算專案成員，它的 token 一律拒絕。Agent 成員的 token 是 P0-07 之前的過渡期例外。不算猜測。
+		if (this.projectMember && verification.member.kind === 'human' && accountId === undefined)
+			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'This token belongs to a human roster member who is not linked to a platform account, so it does not work: people are project members through their platform accounts. Link the member (specdesk member set <nick> --account <username>) to an account that is a member of this project.' }
 		if (accountId !== undefined && this.projectMember && !await this.projectMember(accountId))
 			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to is not a member of this project, so the token does not work here.' }
 		this.recordUsage(this.tokenUsage, verification.token!.id, now)
