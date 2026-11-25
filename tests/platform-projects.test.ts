@@ -352,11 +352,11 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		expect((await projects.createProject({ name: 'Again', slug: project.slug }, platformAdmin.actor)).project.id).not.toBe(project.id)
 	})
 
-	it('migration 5 removes the transitional local- projects of P0-08 with their members, roles and project log, and keeps the others (P0-09)', async () => {
+	it('migration 6 removes the transitional local- projects of P0-08 with their tokens, members, roles and project log, and keeps the others (P0-09)', async () => {
 		const scratch = await createTestDatabase(kind)
 		try {
 			const db = await scratch.open()
-			await migrateToLatest(db, PLATFORM_MIGRATIONS.slice(0, 4))
+			await migrateToLatest(db, PLATFORM_MIGRATIONS.slice(0, 5))
 			const before = new ProjectService({ db: db.db, policy: ADMINS_ONLY })
 			const keeperAdmin = (await new AccountService({ db: db.db, signer: SecretKeyring.fromKeys(randomBytes(32)).sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } }).createAccount({ username: 'keeper', admin: true }, { kind: 'system' })).account
 			const kept = await before.createProject({ name: 'Kept', slug: 'kept' }, { kind: 'account', accountId: keeperAdmin.id })
@@ -368,6 +368,10 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 			await db.db.insertInto('project_role_permissions').values({ role_id: `${id}-role`, permission: 'project.admin' }).execute()
 			await db.db.insertInto('project_members').values({ project_id: id, account_id: keeperAdmin.id, created_at: now }).execute()
 			await db.db.insertInto('project_member_roles').values({ project_id: id, account_id: keeperAdmin.id, role_id: `${id}-role` }).execute()
+			// P0-07 的 token：過渡期專案的成員替自己發的，帶限定的職責和選定的權限。
+			await db.db.insertInto('project_tokens').values({ id: `${id}-token`, public_id: `${id}-public`, project_id: id, account_id: keeperAdmin.id, type: 'personal', name: 'old', secret_hash: 'x', role_scoped: 1, created_at: now, expires_at: now + 86_400_000, last_used_at: null, revoked_at: null, revoked_by: null, revoked_reason: null }).execute()
+			await db.db.insertInto('project_token_roles').values({ token_id: `${id}-token`, role_id: `${id}-role` }).execute()
+			await db.db.insertInto('project_token_permissions').values({ token_id: `${id}-token`, permission: 'project.admin' }).execute()
 			await db.db.insertInto('audit_log').values({ id: `${id}-log`, occurred_at: now, scope: 'project', project_id: id, actor_kind: 'system', actor_account_id: null, actor_label: null, action: 'project.state_changed', target_kind: null, target_id: null, details: null }).execute()
 			await migrateToLatest(db, PLATFORM_MIGRATIONS)
 			const after = new ProjectService({ db: db.db, policy: ADMINS_ONLY })
@@ -375,6 +379,9 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 			expect(await db.db.selectFrom('project_roles').selectAll().where('project_id', '=', id).execute()).toEqual([])
 			expect(await db.db.selectFrom('project_role_permissions').selectAll().where('role_id', '=', `${id}-role`).execute()).toEqual([])
 			expect(await db.db.selectFrom('project_members').selectAll().where('project_id', '=', id).execute()).toEqual([])
+			expect(await db.db.selectFrom('project_tokens').selectAll().where('project_id', '=', id).execute()).toEqual([])
+			expect(await db.db.selectFrom('project_token_roles').selectAll().where('token_id', '=', `${id}-token`).execute()).toEqual([])
+			expect(await db.db.selectFrom('project_token_permissions').selectAll().where('token_id', '=', `${id}-token`).execute()).toEqual([])
 			expect(await db.db.selectFrom('audit_log').selectAll().where('project_id', '=', id).execute()).toEqual([])
 			expect(await after.findProject(kept.project.id)).toMatchObject({ slug: 'kept', phase: 'setup' })
 		}

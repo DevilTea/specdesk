@@ -234,9 +234,15 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('updated_at', 'bigint', column => column.notNull())
 				.execute()
 			// P0-08 到 P0-09 之間的過渡期專案（`specdesk dev --workspace` 登記的 `local-` 加雜湊）沒有 G0 的 repo，
-			// P0-09 起沒有辦法再開啟，連同它的成員、職責和專案層級的紀錄一起刪掉（平台層級的 audit log 保留）。
+			// P0-09 起沒有辦法再開啟，連同它的 token（P0-07）、成員、職責和專案層級的紀錄一起刪掉（平台層級的 audit log 保留）。
 			const transitional = (await db.selectFrom('projects').select('id').where('id', 'like', 'local-%').execute()).map(row => row.id)
 			if (transitional.length > 0) {
+				const tokens = (await db.selectFrom('project_tokens').select('id').where('project_id', 'in', transitional).execute()).map(row => row.id)
+				if (tokens.length > 0) {
+					await db.deleteFrom('project_token_roles').where('token_id', 'in', tokens).execute()
+					await db.deleteFrom('project_token_permissions').where('token_id', 'in', tokens).execute()
+					await db.deleteFrom('project_tokens').where('id', 'in', tokens).execute()
+				}
 				await db.deleteFrom('project_member_roles').where('project_id', 'in', transitional).execute()
 				await db.deleteFrom('project_members').where('project_id', 'in', transitional).execute()
 				const roles = (await db.selectFrom('project_roles').select('id').where('project_id', 'in', transitional).execute()).map(row => row.id)
