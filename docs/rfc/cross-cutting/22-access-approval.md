@@ -96,7 +96,7 @@
   | 歸屬 | 「某人的 Agent（token 名稱）」 | 「某人本人，透過 token 名稱」 |
   | D23 判斷作者 | 算擁有者寫的 | 算擁有者寫的 |
 
-- **不能授予 Agent token 的權限**：各分類的核准和定案、merge 變更集、分支合併、建立 release tag、專案管理。能使用這些權限的是人類登入 session，以及帶有這些權限的個人 token。
+- **不能授予 Agent token 的權限**：各分類的核准和定案、merge 變更集、分支合併、建立長期分支、建立 release tag、專案管理。（「建立長期分支」依 §1.1 的流程類權限補上〔推得：D180〕）能使用這些權限的是人類登入 session，以及帶有這些權限的個人 token。
 - **責任**：使用者把個人 token 交給 Agent 使用，specdesk 擋不住，也不嘗試擋，由使用者自行承擔。
 - **政策**：平台設定（[29](29-platform-accounts.md) §4）和 Workspace 設定都可以禁止個人 token 帶不能授予 Agent token 的權限，任何一邊禁止就生效，預設允許；Workspace 設定以專案預設分支上的版本為準（D166，見 [23](23-git-team-server.md) §2）。關掉之後，既有 token 上的這些權限立即失效。
 - **代價**：CI 這類自動化也掛在某個人底下，那個人離開時要重新建立。第一版不做 token 移交。
