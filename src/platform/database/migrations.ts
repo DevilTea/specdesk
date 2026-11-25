@@ -163,4 +163,41 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.createIndex('audit_log_project').on('audit_log').columns(['project_id', 'scope']).execute()
 		},
 	},
+	{
+		version: 5,
+		name: 'project-tokens',
+		// 專案的 token（P0-07、22 §1.2；D85、D123、D179、D186）：Agent token 和個人 token。只存秘密的 SHA-256；
+		// 限定的職責和縮小後的權限各一個表格。欄位的意思見 `schema.ts`。外鍵不設 ON DELETE：刪除專案時由
+		// `hooks.deleteTables` 依序刪掉（`src/platform/projects/tokens.ts`）。限定的職責不設外鍵：職責被刪掉時那一列
+		// 只是對不到任何職責，token 不會因此拿到更多權限。
+		up: async (db) => {
+			await db.schema.createTable('project_tokens')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('public_id', 'text', column => column.notNull().unique())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('account_id', 'text', column => column.notNull().references('accounts.id'))
+				.addColumn('type', 'text', column => column.notNull())
+				.addColumn('name', 'text', column => column.notNull())
+				.addColumn('secret_hash', 'text', column => column.notNull())
+				.addColumn('role_scoped', 'integer', column => column.notNull())
+				.addColumn('narrowed', 'integer', column => column.notNull())
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('expires_at', 'bigint', column => column.notNull())
+				.addColumn('last_used_at', 'bigint')
+				.addColumn('revoked_at', 'bigint')
+				.addColumn('revoked_by', 'text')
+				.execute()
+			await db.schema.createIndex('project_tokens_project_account').on('project_tokens').columns(['project_id', 'account_id']).execute()
+			await db.schema.createTable('project_token_roles')
+				.addColumn('token_id', 'text', column => column.notNull().references('project_tokens.id'))
+				.addColumn('role_id', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('project_token_roles_pk', ['token_id', 'role_id'])
+				.execute()
+			await db.schema.createTable('project_token_permissions')
+				.addColumn('token_id', 'text', column => column.notNull().references('project_tokens.id'))
+				.addColumn('permission', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('project_token_permissions_pk', ['token_id', 'permission'])
+				.execute()
+		},
+	},
 ])

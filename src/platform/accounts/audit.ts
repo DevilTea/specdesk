@@ -23,6 +23,9 @@ import type { PlatformSchema } from '../database/schema'
  *   `project.member_removed`、`project.member_roles_changed`、`project.role_created`、`project.role_updated`、
  *   `project.role_deleted`、`project.state_changed`。P0-16 的操作紀錄沿用這些紀錄。
  *
+ * P0-07 記下的事件（專案層級）：`project.token_created`、`project.token_revoked`（22 §1.2）。`details` 只有 token 的
+ * 內部 ID、類型、擁有者、職責、範圍和到期時間，不放 token 字串或雜湊。
+ *
  * 登入成功或失敗不記：RFC 沒有要求，失敗交給頻率限制處理，也不讓猜密碼的人灌爆資料庫。
  * `details` 不放機密（權杖、密碼、雜湊都不放）。
  */
@@ -54,6 +57,8 @@ export type AuditAction
 		| 'project.role_updated'
 		| 'project.role_deleted'
 		| 'project.state_changed'
+		| 'project.token_created'
+		| 'project.token_revoked'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'

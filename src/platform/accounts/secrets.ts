@@ -51,6 +51,34 @@ export function generateSetupToken(): string {
 	return `specdesk_setup_${base32(randomBytes(32))}`
 }
 
+// ---- 專案的 token（P0-07）----
+
+/**
+ * 專案的 token（22 §1.2）：`specdesk_tk_<查詢 ID>_<秘密>`。查詢 ID 是 10 個小寫 base32 字元（公開，遮罩後的顯示和
+ * 查詢用），秘密是 32 個隨機 bytes 的小寫 base32（52 個字元）。資料庫只存整個字串的 SHA-256。固定的前綴讓 log
+ * 遮蔽和 secret scanner 認得出來。
+ */
+export const PROJECT_TOKEN_PATTERN = /^specdesk_tk_([a-z2-7]{10})_([a-z2-7]{52})$/u
+/** log 遮蔽用的形狀（全域、不錨定）。 */
+export const PROJECT_TOKEN_SCAN_PATTERN = /specdesk_tk_[a-z2-7]{10}_[a-z2-7]{52}/gu
+export const PROJECT_TOKEN_PREFIX = 'specdesk_tk_'
+
+export function generateProjectToken(): Readonly<{ publicId: string; value: string }> {
+	const publicId = base32(randomBytes(7)).slice(0, 10)
+	return { publicId, value: `${PROJECT_TOKEN_PREFIX}${publicId}_${base32(randomBytes(32))}` }
+}
+
+/** token 字串的查詢 ID；形狀不對時回傳 undefined。 */
+export function parseProjectToken(value: unknown): string | undefined {
+	if (typeof value !== 'string') return undefined
+	return PROJECT_TOKEN_PATTERN.exec(value)?.[1]
+}
+
+/** 遮罩後的顯示：前綴和查詢 ID，秘密的部分完全不顯示。 */
+export function maskProjectToken(publicId: string): string {
+	return `${PROJECT_TOKEN_PREFIX}${publicId}_${'*'.repeat(8)}`
+}
+
 /** 設定連結的網址：權杖放在 fragment，不會進伺服器 log 或 Referer。 */
 export function setupLinkUrl(origin: string, token: string): string {
 	return `${origin}/setup-password#${token}`

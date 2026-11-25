@@ -550,6 +550,20 @@
       "credentials_invalid": "This project’s Git credentials failed, so writes and merges are paused. A project administrator updates the credentials to resume.",
       "archived": "This project is archived and read-only.",
       "not_archived": "Archive the project first."
+    },
+    "token": {
+      "invalid_name": "A token name is one line of at most 80 characters.",
+      "invalid_type": "Choose an Agent token or a personal token.",
+      "invalid_expiry": "Choose an expiry date in the future.",
+      "expiry_too_long": "The expiry date is later than this platform allows.",
+      "invalid_roles": "Only an Agent token represents chosen roles, given as a non-empty list.",
+      "role_not_held": "An Agent token represents only roles you hold in this project.",
+      "unknown_permission": "One of the permissions is not a known permission key.",
+      "permission_exceeds_cap": "A token carries at most the permissions you hold now.",
+      "agent_ungrantable": "An Agent token can never hold approve, finalize, merge, branch, release or project administration permissions.",
+      "policy_forbids": "This project or platform does not allow personal tokens to hold those permissions.",
+      "not_found": "That token does not exist or is not yours.",
+      "session_required": "Sign in to the Workbench to manage your tokens."
     }
   },
   "diagnosticFallback": {
@@ -573,6 +587,7 @@
     "instance": "Another specdesk instance is using this data directory or database.",
     "project": "This project is not available right now.",
     "account": "The platform account could not be changed.",
-    "platform": "Platform administration refused this request."
+    "platform": "Platform administration refused this request.",
+    "token": "The token could not be changed."
   }
 }
