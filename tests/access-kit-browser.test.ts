@@ -234,7 +234,7 @@ describe('a session that has ended (Rule 01a11544-08e0)', () => {
 
 	async function endSessionsOfOwner(): Promise<void> {
 		// Regenerating the setup link ends every session of the account (D187); the CLI and the Workbench do the same.
-		await withPlatformAccounts(process.env, async (accounts) => {
+		await withPlatformAccounts({ ...process.env, SPECDESK_HOME: server.home }, async (accounts) => {
 			const regenerated = await accounts.regenerateSetupLink(server.account.id, { kind: 'cli', label: 'test' })
 			await accounts.setPasswordWithLink(regenerated.setupLink.token, server.account.password, { clientAddress: 'test' })
 		})
@@ -292,7 +292,7 @@ describe('a session that has ended (Rule 01a11544-08e0)', () => {
 /** A platform account that has only its setup link yet (as an administrator creates one). */
 async function createSetupLinkAccount(): Promise<Readonly<{ username: string; token: string }>> {
 	const username = uniqueUsername('browser')
-	return withPlatformAccounts(process.env, async (accounts) => {
+	return withPlatformAccounts({ ...process.env, SPECDESK_HOME: server.home }, async (accounts) => {
 		const created = await accounts.createAccount({ username }, { kind: 'cli', label: 'test' })
 		return { username, token: created.setupLink.token }
 	})

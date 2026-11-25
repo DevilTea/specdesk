@@ -25,7 +25,8 @@ afterAll(async () => {
 })
 
 function specdesk(args: readonly string[], env: Readonly<Record<string, string | undefined>> = process.env) {
-	const result = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: { ...env } })
+	// 伺服器有自己的 SPECDESK_HOME（P0-08）：CLI 要對同一個資料目錄和平台資料庫。
+	const result = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: { ...env, SPECDESK_HOME: server.home } })
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr, output: `${result.stdout}\n${result.stderr}` }
 }
 
