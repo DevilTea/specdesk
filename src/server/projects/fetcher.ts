@@ -4,11 +4,11 @@ import { join } from 'node:path'
 import { diagnostics } from '../../logging/diagnostics'
 import type { GitFailureClass, GitSessionOptions } from '../../platform/git/isolated-git'
 import { gitTemporaryDirectory, withGitSession } from '../../platform/git/isolated-git'
-import { fetchOrigin, remoteHeadBranch } from '../../platform/git/operations'
+import { fetchOrigin, isUsableClone, remoteHeadBranch } from '../../platform/git/operations'
 import type { ParsedRemote } from '../../platform/git/remote-url'
 import type { ProjectService } from '../../platform/projects/service'
 import { projectRefusal } from '../../platform/projects/state'
-import { RepositoryError, type ProjectRepositoryStore } from '../../platform/repositories/store'
+import { holdsConnectionStamp, RepositoryError, type ConnectionStamp, type ProjectRepositoryStore } from '../../platform/repositories/store'
 import { projectDataLayout } from './layout'
 import { parseStoredRemote, replaceClone, UnopenableWorkspaceError, type RemoteParseContext } from './setup'
 
@@ -38,7 +38,14 @@ import { parseStoredRemote, replaceClone, UnopenableWorkspaceError, type RemoteP
  *   schemaVersion）時記成 `workspace`，之後只用 `ls-remote` 比對預設分支的 commit：commit 沒變、連線設定也沒變時
  *   不再整個 clone，commit 改變或專案管理者改了設定、重新驗證後才重試。
  * - 同一個專案的 fetch 一次一個；P0-13 merge 前的 fetch 用 {@link ProjectFetcher.fetchNow}，和定期的那一次排隊。
+ *   定期 fetch 最多同時跑 {@link FETCH_CONCURRENCY} 個專案，排程不等它們跑完：一個很慢的 fetch 或重新 clone 不會
+ *   拖住其他專案的間隔；還在跑的專案到期時不再排進去。
+ * - 標認證失效是條件寫入（`markCredentialsFailedIf` 加 `holdsConnectionStamp`）：在同一個交易裡比對 fetch 開始時的
+ *   連線設定版本，不是先比對再寫入。
  */
+
+/** 定期 fetch 同時跑幾個專案。 */
+export const FETCH_CONCURRENCY = 4
 
 /** 定期 fetch 的排程多久看一次到期的專案。 */
 export const DEFAULT_FETCH_TICK_MS = 15_000
@@ -78,6 +85,10 @@ export type ProjectFetcherOptions = Readonly<{
 	onRecloned?: (projectId: string) => void | Promise<void>
 	/** 測試用：真的要重新 clone 之前（讓刪除專案和進行中的重新 clone 交錯、數 clone 的次數）。 */
 	beforeReclone?: (projectId: string) => Promise<void>
+	/** 測試用：fetch 之前（讓某個專案的 fetch 停住）。 */
+	beforeFetch?: (projectId: string) => Promise<void>
+	/** 測試用：要標認證失效、寫入之前（讓設定在這時候改掉）。 */
+	beforeMarkCredentialsFailed?: (projectId: string) => Promise<void>
 	now?: () => number
 }>
 
@@ -92,13 +103,13 @@ export interface ProjectFetcher {
 	resumeFetch(projectId: string): void
 	/** 現在 fetch 一次（和定期的排隊）。 */
 	fetchNow(projectId: string): Promise<FetchOutcome>
-	/** 跑一輪：fetch 所有到期的專案（`force` 時不管間隔，全部 fetch；測試用）。 */
+	/** 跑一輪：fetch 所有到期的專案，等它們跑完（`force` 時不管間隔，全部 fetch；測試用）。 */
 	runOnce(options?: Readonly<{ force?: boolean }>): Promise<void>
 	status(projectId: string): FetchStatus | undefined
 }
 
-/** clone 目錄裡有沒有可以用的 Git repo（只有資料夾、沒有 `.git` 的不算）。 */
-function hasUsableClone(clone: string): boolean {
+/** clone 目錄裡看起來有 Git repo（只有資料夾、沒有 `.git` 的不算）；能不能真的用，在 git session 裡再確認（`isUsableClone`）。 */
+function hasCloneDirectory(clone: string): boolean {
 	return existsSync(join(clone, '.git', 'HEAD'))
 }
 
@@ -113,6 +124,10 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 	const lastAttempt = new Map<string, number>()
 	/** 重新 clone 時 Workspace 開不了的 commit 和當時的連線設定版本：兩者都沒變就不再 clone。 */
 	const unopenable = new Map<string, string>()
+	/** 定期 fetch 排隊中和進行中的專案。 */
+	const scheduled = new Set<string>()
+	const queue: (() => void)[] = []
+	let active = 0
 	const startedAt = now()
 	let timer: NodeJS.Timeout | undefined
 	let closed = false
@@ -129,21 +144,24 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 			diagnostics.info(`specdesk: fetching project ${projectId} works again.`)
 	}
 
-	/** 認證失效；fetch 進行中連線設定已經改了（專案管理者換了認證或重新驗證）時不標。 */
-	async function markCredentialsFailed(projectId: string, stampAtStart: string): Promise<boolean> {
-		const repositories = await options.repositories()
-		if (await repositories.connectionStamp(projectId) !== stampAtStart) {
-			diagnostics.info(`specdesk: a fetch of project ${projectId} with its previous settings failed after they were replaced; the project stays as it is.`)
-			return false
-		}
+	/**
+	 * 認證失效；fetch 進行中連線設定已經改了（專案管理者換了認證或重新驗證）時不標。比對和寫入在同一個交易裡
+	 * （條件寫入），不是先比對再寫。
+	 */
+	async function markCredentialsFailed(projectId: string, stampAtStart: ConnectionStamp | undefined): Promise<boolean> {
+		if (!stampAtStart) return false
+		await options.beforeMarkCredentialsFailed?.(projectId)
+		let marked
 		try {
-			await (await options.projects()).setCredentialsFailed(projectId, true, { kind: 'system' })
+			marked = await (await options.projects()).markCredentialsFailedIf(projectId, { kind: 'system' }, (trx, id) => holdsConnectionStamp(trx, id, stampAtStart))
 		}
 		catch (error) {
 			// 已經是認證失效，或專案剛好被刪除：不必再標。
 			diagnostics.warn(`specdesk: could not mark the credentials of project ${projectId} as failed: ${error instanceof Error ? error.message : String(error)}`)
+			return true
 		}
-		return true
+		if (!marked) diagnostics.info(`specdesk: a fetch of project ${projectId} with its previous settings failed after they were replaced; the project stays as it is.`)
+		return marked !== undefined
 	}
 
 	async function fetchProject(projectId: string): Promise<FetchOutcome> {
@@ -177,7 +195,30 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 		}
 		const git = { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
 
-		if (!hasUsableClone(clone)) {
+		const stampKey = `${stamp?.connectionVersion ?? '-'}:${stamp?.verifiedAt ?? '-'}`
+
+		if (hasCloneDirectory(clone)) {
+			await options.beforeFetch?.(projectId)
+			const target = { url: remote.gitUrl, local: remote.local }
+			const result = await withGitSession(material, async (session) => {
+				// `.git` 壞了（沒有 config、沒有 origin）：當成 clone 遺失，下面重新 clone。
+				if (!await isUsableClone(session, clone)) return { unusable: true as const }
+				const fetched = await fetchOrigin(session, clone, target)
+				if (!fetched.ok) return fetched
+				const head = await remoteHeadBranch(session, clone, target)
+				return head.ok ? { ok: true as const, branch: head.branch } : { ok: true as const, branch: undefined }
+			}, git)
+			if (!('unusable' in result)) {
+				if (!result.ok) return failed(result.failure, result.detail)
+				if (result.branch !== undefined && await repositories.updateDetectedDefaultBranch(projectId, result.branch))
+					diagnostics.info(`specdesk: the default branch of project ${projectId}'s remote is now ${result.branch}.`)
+				record(projectId, { at: new Date(now()).toISOString(), ok: true })
+				await notify(options.onFetched, projectId, 'a step after fetching')
+				return { fetched: true }
+			}
+		}
+
+		{
 			// 23 §6：資料目錄遺失時，連線設定和認證都在資料庫裡，重新 clone。
 			const blocked = unopenable.get(projectId)
 			let cloned
@@ -191,13 +232,13 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 					workspacePath: repository.workspacePath,
 					git,
 					// 上次這個 commit 的 Workspace 就開不了，連線設定也沒變：不再整個 clone。
-					shouldClone: commit => blocked !== `${stamp}:${commit}`,
+					shouldClone: commit => blocked !== `${stampKey}:${commit}`,
 					...(options.beforeReclone ? { beforeClone: () => options.beforeReclone!(projectId) } : {}),
 				})
 			}
 			catch (error) {
 				if (error instanceof UnopenableWorkspaceError) {
-					unopenable.set(projectId, `${stamp}:${error.commit}`)
+					unopenable.set(projectId, `${stampKey}:${error.commit}`)
 					return failed('workspace', error.message)
 				}
 				if (error instanceof RepositoryError && error.failure !== undefined) return failed(error.failure as GitFailureClass, error.detail)
@@ -210,19 +251,6 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 			await notify(options.onFetched, projectId, 'a step after fetching')
 			return { fetched: true, recloned: true }
 		}
-
-		const result = await withGitSession(material, async (session) => {
-			const fetched = await fetchOrigin(session, clone)
-			if (!fetched.ok) return fetched
-			const head = await remoteHeadBranch(session, clone)
-			return head.ok ? { ok: true as const, branch: head.branch } : { ok: true as const, branch: undefined }
-		}, git)
-		if (!result.ok) return failed(result.failure, result.detail)
-		if (result.branch !== undefined && await repositories.updateDetectedDefaultBranch(projectId, result.branch))
-			diagnostics.info(`specdesk: the default branch of project ${projectId}'s remote is now ${result.branch}.`)
-		record(projectId, { at: new Date(now()).toISOString(), ok: true })
-		await notify(options.onFetched, projectId, 'a step after fetching')
-		return { fetched: true }
 	}
 
 	async function notify(hook: ((projectId: string) => void | Promise<void>) | undefined, projectId: string, what: string): Promise<void> {
@@ -243,25 +271,46 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 		return current
 	}
 
-	async function runOnce(runOptions: Readonly<{ force?: boolean }> = {}): Promise<void> {
-		const schedule = await (await options.repositories()).fetchSchedule()
-		for (const { projectId, intervalSeconds } of schedule) {
-			if (closed) return
-			if (!runOptions.force && now() - (lastAttempt.get(projectId) ?? startedAt) < intervalSeconds * 1000) continue
-			try {
-				await fetchNow(projectId)
-			}
-			catch (error) {
-				diagnostics.warn(`specdesk: fetching project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`)
-			}
+	/** 有空位時才開始（最多 {@link FETCH_CONCURRENCY} 個同時跑）。 */
+	async function withSlot<T>(work: () => Promise<T>): Promise<T> {
+		if (active >= FETCH_CONCURRENCY) await new Promise<void>(resolve => queue.push(resolve))
+		active += 1
+		try {
+			return await work()
 		}
+		finally {
+			active -= 1
+			queue.shift()?.()
+		}
+	}
+
+	/** 排進到期的專案，回傳它們跑完的 promise；還在排隊或進行中的專案不再排。 */
+	async function dispatchDue(force: boolean): Promise<readonly Promise<void>[]> {
+		const due = await (await options.repositories()).fetchSchedule()
+		const started: Promise<void>[] = []
+		for (const { projectId, intervalSeconds } of due) {
+			if (closed) break
+			if (scheduled.has(projectId)) continue
+			if (!force && now() - (lastAttempt.get(projectId) ?? startedAt) < intervalSeconds * 1000) continue
+			scheduled.add(projectId)
+			lastAttempt.set(projectId, now())
+			started.push(withSlot(() => fetchNow(projectId))
+				.then(() => undefined, (error: unknown) => diagnostics.warn(`specdesk: fetching project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`))
+				.finally(() => { scheduled.delete(projectId) }))
+		}
+		return started
+	}
+
+	async function runOnce(runOptions: Readonly<{ force?: boolean }> = {}): Promise<void> {
+		await Promise.all(await dispatchDue(runOptions.force === true))
 	}
 
 	function schedule(): void {
 		if (closed) return
 		timer = setTimeout(() => {
 			timer = undefined
-			pass = runOnce().catch((error: unknown) => diagnostics.warn(`specdesk: the periodic fetch failed: ${error instanceof Error ? error.message : String(error)}`)).finally(() => {
+			// 只等排程本身，不等 fetch 跑完：很慢的專案不會讓下一次排程延後。
+			pass = dispatchDue(false).then(() => undefined, (error: unknown) => diagnostics.warn(`specdesk: the periodic fetch failed: ${error instanceof Error ? error.message : String(error)}`)).finally(() => {
 				pass = undefined
 				schedule()
 			})

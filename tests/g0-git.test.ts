@@ -8,8 +8,8 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, inspectPrivateKey, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
 import { removeStartupLeftovers, transitionalLeftovers } from '../src/server/projects/leftovers'
-import { inspectWorkspaceInTree, parseLsRemote } from '../src/platform/git/operations'
-import { parseRemoteUrl, RemoteUrlError } from '../src/platform/git/remote-url'
+import { inspectWorkspaceInTree, listRemoteRefs, parseLsRemote } from '../src/platform/git/operations'
+import { parseRemoteUrl, RemoteUrlError, resolveLocalGitDir } from '../src/platform/git/remote-url'
 import { generateEd25519SshKey, normalizeImportedPrivateKey, sshPublicKeyFingerprint } from '../src/platform/git/ssh-key'
 import { normalizeBranchName, normalizeKnownHosts, normalizeWorkspacePath, RepositoryError } from '../src/platform/repositories/store'
 
@@ -99,6 +99,10 @@ describe('remote URL normalization (D136)', () => {
 		['relative/path', 'remote.invalid'],
 		['https://github.com/', 'remote.invalid'],
 		['git@github.com:org/repo with space', 'remote.invalid'],
+		// git 把 \ 之後的 @ 讀成帳號的結尾，主機變成 evil.example（F2）。
+		['https://github.com\\@evil.example/org/repo', 'remote.invalid'],
+		['ssh://git@github.com\\@evil.example/org/repo', 'remote.invalid'],
+		['git@github.com:org\\repo', 'remote.invalid'],
 		['', 'remote.invalid'],
 	])('refuses %s (%s)', (url, code) => {
 		let caught: unknown
@@ -154,6 +158,57 @@ describe('remote URL normalization (D136)', () => {
 			expect(linked, url).toMatchObject({ code: 'remote.local_not_allowed' })
 			expect((linked as Error).message).not.toContain(directory)
 		}
+	})
+
+	it('resolves a local remote to its Git directory the way git does, and refuses one that resolves into the data directory (F1)', async () => {
+		const directory = realpathSync(await temporary('specdesk-gitdir-'))
+		const home = join(directory, 'home')
+		const clone = join(home, 'projects', 'a', 'clone')
+		await mkdir(clone, { recursive: true })
+		execFileSync('git', ['init', '-q', clone])
+		const outside = join(directory, 'outside')
+		await mkdir(join(outside, 'y'), { recursive: true })
+		await mkdir(join(outside, 'z'), { recursive: true })
+		// git 找 repo 時試 <p>/.git、<p>、<p>.git/.git、<p>.git，也跟著 gitdir: 檔案。
+		await symlink(join(clone, '.git'), join(outside, 'x.git'))
+		await symlink(join(clone, '.git'), join(outside, 'y', '.git'))
+		await writeFile(join(outside, 'z', '.git'), `gitdir: ${join(clone, '.git')}\n`)
+		// 還不存在的路徑，上層是指進資料目錄的符號連結。
+		await symlink(join(home, 'projects'), join(outside, 'link'))
+		for (const url of [join(outside, 'x'), `file://${join(outside, 'x')}`, join(outside, 'y'), join(outside, 'z'), join(outside, 'link', 'new.git')]) {
+			let caught: unknown
+			try { parseRemoteUrl(url, { allowLocal: true, dataDirectory: home }) }
+			catch (error) { caught = error }
+			expect(caught, url).toMatchObject({ code: 'remote.local_not_allowed' })
+		}
+		// 資料目錄外面的 repo：交給 git 的是解析出來的 Git 目錄，兩種寫法綁定時是同一個 repo。
+		const bare = join(directory, 'repo.git')
+		execFileSync('git', ['init', '-q', '--bare', bare])
+		const short = parseRemoteUrl(join(directory, 'repo'), { allowLocal: true, dataDirectory: home })
+		const full = parseRemoteUrl(bare, { allowLocal: true, dataDirectory: home })
+		expect(short).toMatchObject({ url: join(directory, 'repo'), gitUrl: bare, local: true })
+		expect(short.normalized).toBe(full.normalized)
+		expect(resolveLocalGitDir(join(outside, 'z'))).toBe(realpathSync(join(clone, '.git')))
+	})
+
+	it('runs upload-pack with --strict for a local remote, so git does not search for the repository itself (F1)', async () => {
+		const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+		const shim = await temporary('specdesk-strict-shim-')
+		const log = join(shim, 'args.log')
+		await writeFile(join(shim, 'git'), `#!/bin/sh\nfor a in "$@"; do echo "ARG $a" >> "${log}"; done\nexec "${realGit}" "$@"\n`, { mode: 0o755 })
+		const bare = join(realpathSync(await temporary('specdesk-strict-')), 'repo.git')
+		execFileSync('git', ['init', '-q', '--bare', bare])
+		const saved = process.env.PATH
+		process.env.PATH = `${shim}:${saved}`
+		try {
+			await withGitSession({ kind: 'none' }, async (session) => {
+				expect((await listRemoteRefs(session, { url: bare, local: true })).ok).toBe(true)
+			})
+		}
+		finally {
+			process.env.PATH = saved
+		}
+		expect(await readFile(log, 'utf8')).toContain('ARG --upload-pack=git-upload-pack --strict')
 	})
 
 	it('reads a file:// path the way git does and refuses "." and ".." segments, so a symbolic link plus ".." cannot reach the data directory (D1)', async () => {
@@ -443,6 +498,25 @@ describe('git failures', () => {
 		expect(classifyGitFailure({ stderr: 'fatal: not a git repository (or any of the parent directories): .git' })).toBe('local')
 		expect(classifyGitFailure({ stderr: 'error: cannot run ssh: No such file or directory\nfatal: unable to fork' })).toBe('local')
 		expect(classifyGitFailure({ stderr: 'error: unable to create file x: No such file or directory' })).toBe('local')
+		expect(classifyGitFailure({ stderr: 'fatal: \'origin\' does not appear to be a git repository\nfatal: Could not read from remote repository.' })).toBe('local')
+	})
+
+	it('classifies a missing ssh, with the message the shell really prints, as a local problem (F5)', async () => {
+		const onlyGit = await temporary('specdesk-only-git-')
+		await symlink(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), join(onlyGit, 'git'))
+		const saved = process.env.PATH
+		process.env.PATH = onlyGit
+		let failure: unknown
+		try {
+			await withGitSession({ kind: 'ssh', privateKey: generateEd25519SshKey('no-ssh').privateKey, knownHosts: 'example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' }, async (session) => {
+				failure = await listRemoteRefs(session, { url: 'ssh://git@127.0.0.1:1/repo.git', local: false })
+			})
+		}
+		finally {
+			process.env.PATH = saved
+		}
+		expect(failure).toMatchObject({ ok: false, failure: 'local' })
+		expect((failure as { detail: string }).detail).toMatch(/command not found|not found/u)
 	})
 
 	it('redacts tokens, private keys and passwords in URLs', () => {

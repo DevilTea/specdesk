@@ -423,10 +423,12 @@ export class ProjectRepositoryStore {
 						...(changes.defaultBranchOverride !== undefined ? { default_branch_override: changes.defaultBranchOverride } : {}),
 						...(changes.fetchIntervalSeconds !== undefined ? { fetch_interval_seconds: changes.fetchIntervalSeconds } : {}),
 						...(remoteChanged ? { default_branch: null, backup_ref_kind: null, bound_key: null } : {}),
-						// 連線設定改了：驗證結果作廢，進行中的驗證也不算數（`markVerified` 比對版本）。
-						...(remoteChanged || hostsChanged || overrideChanged || workspaceChanged ? { verified_at: null, connection_version: Number(existing.connection_version) + 1 } : {}),
 						updated_at: now,
 					}).where('project_id', '=', projectId).execute()
+					// 連線設定改了：驗證結果作廢，進行中的驗證也不算數（`markVerified` 比對版本）。版本在 SQL 裡加一，不先讀再寫，
+					// 同時改設定的兩個請求各加一次。
+					if (remoteChanged || hostsChanged || overrideChanged || workspaceChanged)
+						await trx.updateTable('project_repositories').set(eb => ({ verified_at: null, connection_version: eb('connection_version', '+', 1) })).where('project_id', '=', projectId).execute()
 					// 換了遠端：舊的認證不送到新的主機（23 §2〔推得：D171〕）。
 					if (remoteChanged) await trx.deleteFrom('project_git_credentials').where('project_id', '=', projectId).execute()
 				}
@@ -545,10 +547,11 @@ export class ProjectRepositoryStore {
 			const existing = await trx.selectFrom('project_repositories').select('backup_ref_kind').where('project_id', '=', projectId).executeTakeFirst()
 			const kept = result.keepBackupRefKind === true && (existing?.backup_ref_kind === 'ref' || existing?.backup_ref_kind === 'branch') ? existing.backup_ref_kind : undefined
 			const backupRefKind: BackupRefKind = kept ?? result.backupRefKind
+			// 正規化的值以這次驗證時重新解析的為準（本機 repo 用解析出來的 Git 目錄，可能和設定時不同）；設定有沒有被改過
+			// 由版本判斷。
 			const updated = await trx.updateTable('project_repositories')
-				.set({ default_branch: result.defaultBranch, backup_ref_kind: backupRefKind, verified_at: now, bound_key: key, updated_at: now })
+				.set({ default_branch: result.defaultBranch, backup_ref_kind: backupRefKind, verified_at: now, normalized_url: result.normalizedUrl, bound_key: key, updated_at: now })
 				.where('project_id', '=', projectId)
-				.where('normalized_url', '=', result.normalizedUrl)
 				.where('connection_version', '=', result.connectionVersion)
 				.executeTakeFirst()
 			if (Number(updated.numUpdatedRows) === 0) throw new RepositoryError('repository.not_verified', 'The repository settings or the credential changed during the verification; verify again.')
@@ -561,9 +564,9 @@ export class ProjectRepositoryStore {
 	 * 這個專案連線設定的版本：repo 的連線設定或認證有任何改變、或重新驗證通過時就不同。定期 fetch 在開始時記下它，
 	 * 失敗時比對：專案管理者在 fetch 進行中已經換了認證或重新驗證，舊設定的失敗不會再把專案標成認證失效。
 	 */
-	async connectionStamp(projectId: string): Promise<string> {
+	async connectionStamp(projectId: string): Promise<ConnectionStamp | undefined> {
 		const repository = await this.#db.selectFrom('project_repositories').select(['connection_version', 'verified_at']).where('project_id', '=', projectId).executeTakeFirst()
-		return `${repository?.connection_version ?? '-'}:${repository?.verified_at ?? '-'}`
+		return repository ? { connectionVersion: Number(repository.connection_version), verifiedAt: repository.verified_at === null ? null : Number(repository.verified_at) } : undefined
 	}
 
 	/** 定期 fetch 讀到遠端 HEAD 改指另一個分支時，更新偵測到的預設分支（D166）。回傳有沒有改變。 */
@@ -590,6 +593,23 @@ export class ProjectRepositoryStore {
 			.execute()
 		return rows.map(row => ({ projectId: row.project_id, intervalSeconds: row.fetch_interval_seconds === null ? DEFAULT_FETCH_INTERVAL_SECONDS : Number(row.fetch_interval_seconds) }))
 	}
+}
+
+/** 連線設定的版本和最近一次驗證的時間（{@link ProjectRepositoryStore.connectionStamp}）。 */
+export type ConnectionStamp = Readonly<{ connectionVersion: number; verifiedAt: number | null }>
+
+/**
+ * 條件寫入：專案的連線設定還是 `stamp` 那一份時回傳 true。用一個不改值的 UPDATE 比對版本，鎖住那一列、讀最新的
+ * 值，所以和同時改設定的交易不會交錯（不是先讀再寫）。給 `ProjectService.markCredentialsFailedIf` 在同一個交易裡用。
+ */
+export async function holdsConnectionStamp(trx: Kysely<PlatformSchema>, projectId: string, stamp: ConnectionStamp): Promise<boolean> {
+	const updated = await trx.updateTable('project_repositories')
+		.set(eb => ({ connection_version: eb.ref('connection_version') }))
+		.where('project_id', '=', projectId)
+		.where('connection_version', '=', stamp.connectionVersion)
+		.where(eb => stamp.verifiedAt === null ? eb('verified_at', 'is', null) : eb('verified_at', '=', stamp.verifiedAt))
+		.executeTakeFirst()
+	return Number(updated.numUpdatedRows) > 0
 }
 
 /** 刪除專案時刪掉它的 repo 設定和 Git 認證（29 §7，`lifecycle.ts` 的 `deleteTables`）。 */

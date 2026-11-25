@@ -40,16 +40,38 @@ export function parseLsRemote(stdout: string): RemoteRefs {
 	return { heads, headBranch }
 }
 
+/**
+ * 要連的遠端：`url` 是交給 git 的位址（`ParsedRemote.gitUrl`）；`local` 時 git 用 `git-upload-pack --strict`，
+ * 只打開給它的那一個目錄，不自己再試 `.git` 這些寫法（23 §2〔推得：D26〕，`remote-url.ts` 已經解析過）。
+ */
+export type RemoteTarget = Readonly<{ url: string; local: boolean }>
+
+/** 本機 repo 時加上 `--upload-pack=git-upload-pack --strict`。 */
+function uploadPackArgs(target: RemoteTarget): readonly string[] {
+	return target.local ? ['--upload-pack=git-upload-pack --strict'] : []
+}
+
 /** 讀取權限的驗證：`git ls-remote --symref`（23 §2 第 3、4 點）。 */
-export async function listRemoteRefs(session: GitSession, url: string): Promise<Readonly<{ ok: true; refs: RemoteRefs }> | GitFailure> {
-	const result = await session.run([`--git-dir=${session.scratchGitDir}`, 'ls-remote', '--symref', '--', url])
+export async function listRemoteRefs(session: GitSession, target: RemoteTarget): Promise<Readonly<{ ok: true; refs: RemoteRefs }> | GitFailure> {
+	const result = await session.run([`--git-dir=${session.scratchGitDir}`, 'ls-remote', '--symref', ...uploadPackArgs(target), '--', target.url])
 	return result.ok ? { ok: true, refs: parseLsRemote(result.stdout) } : failureOf(result)
 }
 
-/** clone 的遠端 HEAD 目前指向的分支（D166：每次 fetch 重新讀取）。 */
-export async function remoteHeadBranch(session: GitSession, clone: string): Promise<Readonly<{ ok: true; branch: string | undefined }> | GitFailure> {
-	const result = await session.run(['ls-remote', '--symref', 'origin', 'HEAD'], { cwd: clone })
+/** 遠端 HEAD 目前指向的分支（D166：每次 fetch 重新讀取）。 */
+export async function remoteHeadBranch(session: GitSession, clone: string, target: RemoteTarget): Promise<Readonly<{ ok: true; branch: string | undefined }> | GitFailure> {
+	const result = await session.run(['ls-remote', '--symref', ...uploadPackArgs(target), '--', target.url, 'HEAD'], { cwd: clone })
 	return result.ok ? { ok: true, branch: parseLsRemote(result.stdout).headBranch } : failureOf(result)
+}
+
+/**
+ * clone 能不能用：`git rev-parse --git-dir` 是 `.git`、而且有 `origin` 遠端。`.git` 不見、`config` 壞掉這類
+ * 本機的問題都算不能用，由呼叫端重新 clone（23 §6），不當成遠端的失敗。
+ */
+export async function isUsableClone(session: GitSession, clone: string): Promise<boolean> {
+	const gitDir = await session.run(['rev-parse', '--git-dir'], { cwd: clone })
+	if (!gitDir.ok || gitDir.stdout.trim() !== '.git') return false
+	const origin = await session.run(['config', '--get', 'remote.origin.url'], { cwd: clone })
+	return origin.ok && origin.stdout.trim() !== ''
 }
 
 /** Workspace manifest 最多幾個位元組。 */
@@ -120,9 +142,9 @@ export type WriteCheck = Readonly<{
  *
  * 順便用拿到的 commit 判斷預設分支上有沒有 Workspace（{@link inspectWorkspaceInTree}）。
  */
-export async function checkWriteAccess(session: GitSession, input: Readonly<{ url: string; branch: string; workspacePath: string }>): Promise<WriteCheck | GitFailure> {
+export async function checkWriteAccess(session: GitSession, input: Readonly<{ url: string; local: boolean; branch: string; workspacePath: string }>): Promise<WriteCheck | GitFailure> {
 	const gitDir = `--git-dir=${session.scratchGitDir}`
-	const fetched = await session.run([gitDir, 'fetch', '--quiet', '--no-tags', '--depth=1', '--', input.url, `+refs/heads/${input.branch}:refs/specdesk-scratch/head`])
+	const fetched = await session.run([gitDir, 'fetch', '--quiet', '--no-tags', '--depth=1', ...uploadPackArgs(input), '--', input.url, `+refs/heads/${input.branch}:refs/specdesk-scratch/head`])
 	if (!fetched.ok) return failureOf(fetched)
 	const head = await session.run([gitDir, 'rev-parse', '--verify', 'refs/specdesk-scratch/head^{commit}'])
 	if (!head.ok) return failureOf(head)
@@ -155,13 +177,16 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 }
 
 /** clone 到 `target`，checkout `branch`（23 §2 第 5 點）。本機的 repo 也走一般的傳輸（`--no-local`），不用 hard link。 */
-export async function cloneRepository(session: GitSession, input: Readonly<{ url: string; branch: string; target: string; timeoutMs?: number }>): Promise<Readonly<{ ok: true }> | GitFailure> {
-	const result = await session.run(['clone', '--quiet', '--no-local', '--origin', 'origin', '--branch', input.branch, '--', input.url, input.target], input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
+export async function cloneRepository(session: GitSession, input: Readonly<{ url: string; local: boolean; branch: string; target: string; timeoutMs?: number }>): Promise<Readonly<{ ok: true }> | GitFailure> {
+	const result = await session.run(['clone', '--quiet', '--no-local', ...uploadPackArgs(input), '--origin', 'origin', '--branch', input.branch, '--', input.url, input.target], input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
 	return result.ok ? { ok: true } : failureOf(result)
 }
 
-/** 定期 fetch（23 §2 第 6 點）：更新 clone 的遠端追蹤分支，刪掉遠端已經不存在的。 */
-export async function fetchOrigin(session: GitSession, clone: string): Promise<Readonly<{ ok: true }> | GitFailure> {
-	const result = await session.run(['fetch', '--quiet', '--prune', 'origin'], { cwd: clone })
+/**
+ * 定期 fetch（23 §2 第 6 點）：更新 clone 的遠端追蹤分支（`refs/remotes/origin/*`），刪掉遠端已經不存在的。位址用
+ * 這次重新解析的 `target`，不用 clone 裡記的 `origin`。
+ */
+export async function fetchOrigin(session: GitSession, clone: string, target: RemoteTarget): Promise<Readonly<{ ok: true }> | GitFailure> {
+	const result = await session.run(['fetch', '--quiet', '--prune', ...uploadPackArgs(target), '--', target.url, '+refs/heads/*:refs/remotes/origin/*'], { cwd: clone })
 	return result.ok ? { ok: true } : failureOf(result)
 }

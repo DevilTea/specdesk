@@ -218,13 +218,13 @@ export async function replaceClone(input: Readonly<{
 	try {
 		return await withGitSession(input.material, async (session) => {
 			// 驗證之後遠端可能變了（例如分支被刪掉）：再讀一次。
-			const listed = await listRemoteRefs(session, input.remote.url)
+			const listed = await listRemoteRefs(session, { url: input.remote.gitUrl, local: input.remote.local })
 			if (!listed.ok) throw connectionError('read', listed, input.remote)
 			const branch = chooseDefaultBranch(listed.refs, input.overrideBranch)
 			const commit = listed.refs.heads.get(branch)!
 			if (input.shouldClone && !input.shouldClone(commit)) return { skipped: true as const, commit }
 			await input.beforeClone?.()
-			const cloned = await cloneRepository(session, { url: input.remote.url, branch, target: partial, timeoutMs: input.timeoutMs ?? CLONE_TIMEOUT_MS })
+			const cloned = await cloneRepository(session, { url: input.remote.gitUrl, local: input.remote.local, branch, target: partial, timeoutMs: input.timeoutMs ?? CLONE_TIMEOUT_MS })
 			if (!cloned.ok) throw new RepositoryError('repository.clone_failed', `Cloning the repository failed. ${connectionMessage('read', cloned.failure)}`, { failure: cloned.failure, ...(input.remote.local ? {} : { detail: cloned.detail }) })
 			const workspace = await inspectWorkspaceInTree(session, { gitArgs: [], cwd: partial, revision: 'HEAD', workspacePath: input.workspacePath })
 			try { assertWorkspaceOpenable(workspace, input.workspacePath) }
@@ -413,10 +413,10 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 			const remote = parseStoredRemote(record, remoteContext)
 			const material = await credentialFor(project.id, record, remote)
 			const checked = await withGitSession(material, async (session) => {
-				const listed = await listRemoteRefs(session, remote.url)
+				const listed = await listRemoteRefs(session, { url: remote.gitUrl, local: remote.local })
 				if (!listed.ok) throw connectionError('read', listed, remote)
 				const branch = chooseDefaultBranch(listed.refs, record.defaultBranchOverride)
-				const write = await checkWriteAccess(session, { url: remote.url, branch, workspacePath: record.workspacePath })
+				const write = await checkWriteAccess(session, { url: remote.gitUrl, local: remote.local, branch, workspacePath: record.workspacePath })
 				if (!write.ok) throw connectionError('write', write, remote)
 				// 刪不掉寫入測試 ref 的 git 輸出只寫進 log（D205：回應只帶分類）。
 				for (const detail of write.cleanupDetails) diagnostics.warn(`specdesk: the write check of project ${project.id} could not delete its test ref: ${detail}`)

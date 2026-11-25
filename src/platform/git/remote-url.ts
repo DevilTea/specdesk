@@ -1,5 +1,5 @@
-import { realpathSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { domainToASCII } from 'node:url'
 
 /**
@@ -15,8 +15,15 @@ import { domainToASCII } from 'node:url'
  *   （23 §2〔推得：D26〕，給試用和自動化測試），而且不接受資料目錄底下的路徑（會讀到其他專案的 clone）：
  *   - `file://` 的路徑照 git 的讀法，取 URL 裡的原始路徑、解開 percent-encoding；不用 WHATWG 的正規化，它會在
  *     解開符號連結之前先消掉 `..`，和 git 實際打開的路徑不同；
- *   - 在不在資料目錄底下，除了比對實際路徑（realpath），也用 (dev, inode) 比對路徑的每一層上層，所以 macOS 的
- *     firmlink（`/System/Volumes/Data/...`）、bind mount 和指進資料目錄的符號連結都算在裡面。
+ *   - 照 git 找 repo 的方式解析出實際的 Git 目錄（{@link resolveLocalGitDir}：`<p>/.git`、`<p>`、`<p>.git/.git`、
+ *     `<p>.git` 四種寫法，加上 `gitdir:` 檔案），解開符號連結之後再檢查；交給 git 的是解析出來的目錄
+ *     （{@link ParsedRemote.gitUrl}），git 這邊再用 `git-upload-pack --strict`，不會自己再找一次。路徑還不存在時，
+ *     解開存在的那一段上層的符號連結再接上其餘的部分。
+ *   - 在不在資料目錄底下，除了比對實際路徑，也用 (dev, inode) 比對每一層上層，所以 macOS 的 firmlink
+ *     （`/System/Volumes/Data/...`）和 bind mount 都算在裡面。
+ *   - 每次使用（驗證、clone、fetch）都重新解析，縮短檢查和使用之間的空檔。這道檢查只防誤用：本機遠端假設主機的
+ *     檔案系統可信任，外部 repo 用 alternates 或符號連結的 ref 指進資料目錄這類情況擋不住，團隊伺服器不要打開
+ *     這個設定（23 §2〔推得：D26〕）。
  *
  * 任何寫法的路徑都不能有 `.` 或 `..` 這一層：git、ssh 和平台對它們的解讀不一定和這裡相同，同一個 repo 的不同寫法
  * 也就不一定正規化成同一個值，乾脆拒絕。
@@ -36,8 +43,10 @@ import { domainToASCII } from 'node:url'
 export type RemoteTransport = 'ssh' | 'https' | 'http' | 'file'
 
 export type ParsedRemote = Readonly<{
-	/** 去掉前後空白的輸入，也是交給 git 的 URL（已經驗證過，不含機密）。 */
+	/** 去掉前後空白的輸入（已經驗證過，不含機密），存進資料庫、顯示給人看。 */
 	url: string
+	/** 交給 git 的位址：遠端就是 {@link url}；本機 repo 是解析出來的實際 Git 目錄（還不是 repo 時是原本的路徑）。 */
+	gitUrl: string
 	transport: RemoteTransport
 	/** 本機的 repo（D26）：不需要認證。 */
 	local: boolean
@@ -162,15 +171,92 @@ function isSameOrInsideByIdentity(directory: string, path: string): boolean {
 	}
 }
 
+/**
+ * 還不存在的路徑：解開存在的那一段上層的符號連結，再接上其餘的部分（`/outside/link/new.git`，`link` 指進資料目錄
+ * 時，結果在資料目錄裡）。
+ */
+function realFuturePath(path: string): string {
+	let current = resolve(path)
+	const rest: string[] = []
+	for (;;) {
+		try { return join(realpathSync.native(current), ...rest) }
+		catch {
+			const parent = dirname(current)
+			if (parent === current) return resolve(path)
+			rest.unshift(basename(current))
+			current = parent
+		}
+	}
+}
+
+/** git 的 `is_git_directory`：有 `HEAD`、`objects/` 和 `refs/`。 */
+function isGitDirectory(directory: string): boolean {
+	try {
+		return statSync(join(directory, 'HEAD')).isFile() && statSync(join(directory, 'objects')).isDirectory() && statSync(join(directory, 'refs')).isDirectory()
+	}
+	catch {
+		return false
+	}
+}
+
+/** `gitdir: <路徑>` 檔案指向的目錄（相對路徑以檔案所在的目錄為準）；不是這種檔案時是 undefined。 */
+function gitfileTarget(file: string): string | undefined {
+	let text: string
+	try { text = readFileSync(file, 'utf8').slice(0, 4096) }
+	catch { return undefined }
+	const match = /^gitdir: (.+?)\r?\n?$/u.exec(text.split('\n')[0] ?? '')
+	return match ? resolve(dirname(file), match[1]!) : undefined
+}
+
+/** git 找 repo 時依序試的寫法（`enter_repo`）。 */
+const GIT_DIR_SUFFIXES = ['/.git', '', '.git/.git', '.git'] as const
+
+/** 一步：照 git 的順序找 `path` 對應的 Git 目錄，回傳實際路徑；找不到時是 undefined。 */
+function gitDirStep(path: string): string | undefined {
+	for (const suffix of GIT_DIR_SUFFIXES) {
+		const candidate = `${path}${suffix}`
+		let stats
+		try { stats = statSync(candidate) }
+		catch { continue }
+		if (stats.isFile()) {
+			// git 讀到一般檔案就當成 gitdir 檔案，不再試下一種寫法。
+			const target = gitfileTarget(candidate)
+			return target !== undefined && isGitDirectory(target) ? realpathSync.native(target) : undefined
+		}
+		if (stats.isDirectory() && isGitDirectory(candidate)) return realpathSync.native(candidate)
+	}
+	return undefined
+}
+
+/**
+ * 本機路徑實際的 Git 目錄（解開符號連結和 `gitdir:` 檔案），照 git 找 repo 的方式（23 §2〔推得：D26〕）。重複解析到
+ * 結果不再改變為止，所以把結果交給 git，git 不論用哪一種寫法去找，找到的都是同一個目錄。還不是 repo 時是 undefined。
+ */
+export function resolveLocalGitDir(path: string): string | undefined {
+	let current = gitDirStep(path)
+	for (let round = 0; current !== undefined && round < 8; round++) {
+		const next = gitDirStep(current)
+		if (next === undefined || next === current) return current
+		current = next
+	}
+	return undefined
+}
+
 /** 本機路徑：設定要打開，不能在資料目錄底下。拒絕的訊息不帶路徑。 */
 function localRemote(url: string, path: string, options: ParseRemoteOptions): ParsedRemote {
 	if (!options.allowLocal) throw new RemoteUrlError('remote.local_not_allowed', 'Local paths and file:// remotes are turned off on this platform (SPECDESK_ALLOW_LOCAL_REMOTES); use an ssh:// or https:// URL.')
 	rejectDotSegments(path)
-	const real = realOrResolved(path)
+	const gitDir = resolveLocalGitDir(path)
+	const target = gitDir ?? realFuturePath(path)
 	const data = options.dataDirectory
-	if (data !== undefined && (isSameOrInside(realOrResolved(data), real) || isSameOrInsideByIdentity(data, resolve(path)) || isSameOrInsideByIdentity(data, real)))
-		throw new RemoteUrlError('remote.local_not_allowed', 'A local remote cannot be inside the server\'s data directory.')
-	return { url, transport: 'file', local: true, normalized: `file://${real.length > 1 ? real.replace(/\/+$/u, '') : real}` }
+	if (data !== undefined) {
+		const realData = realOrResolved(data)
+		const candidates = [target, realFuturePath(path), resolve(path)]
+		if (candidates.some(candidate => isSameOrInside(realData, candidate) || isSameOrInsideByIdentity(data, candidate)))
+			throw new RemoteUrlError('remote.local_not_allowed', 'A local remote cannot be inside the server\'s data directory.')
+	}
+	// 綁定用解析出來的 Git 目錄：`/srv/repo` 和 `/srv/repo.git` 指到同一個 repo 時是同一個值。
+	return { url, gitUrl: gitDir ?? path, transport: 'file', local: true, normalized: `file://${target.length > 1 ? target.replace(/\/+$/u, '') : target}` }
 }
 
 function checkUsername(raw: string | undefined): string | undefined {
@@ -188,6 +274,8 @@ export function parseRemoteUrl(input: unknown, options: ParseRemoteOptions = {})
 	if (Buffer.byteLength(url, 'utf8') > REMOTE_URL_MAX_BYTES) throw invalid(`The remote URL is longer than ${REMOTE_URL_MAX_BYTES} bytes.`)
 	if (/\s|\p{Cc}/u.test(url)) throw invalid('The remote URL cannot contain spaces or control characters.')
 	if (url.startsWith('-')) throw invalid('The remote URL cannot start with "-".')
+	// `\` 只在本機路徑接受：git 把 `https://github.com\@evil.example/` 的主機讀成 evil.example。
+	if (url.includes('\\') && !/^file:\/\//iu.test(url) && !isAbsolute(url)) throw invalid('The remote URL cannot contain a backslash.')
 
 	const scheme = SCHEME.exec(url)?.[1]?.toLowerCase()
 	if (scheme !== undefined) return parseSchemeUrl(url, scheme, options)
@@ -200,7 +288,7 @@ export function parseRemoteUrl(input: unknown, options: ParseRemoteOptions = {})
 		rejectDotSegments(scp[3]!)
 		const host = normalizeHost(scp[2]!)
 		const username = checkUsername(scp[1])
-		return { url, transport: 'ssh', local: false, host, ...(username ? { username } : {}), normalized: `${bindingHost(host)}/${normalizeRemotePath(scp[3]!)}` }
+		return { url, gitUrl: url, transport: 'ssh', local: false, host, ...(username ? { username } : {}), normalized: `${bindingHost(host)}/${normalizeRemotePath(scp[3]!)}` }
 	}
 	throw invalid('The remote URL must be an ssh:// or https:// URL, an scp-like address (git@host:org/repo.git), or, when the platform allows it, a local repository.')
 }
@@ -233,6 +321,7 @@ function parseSchemeUrl(url: string, scheme: string, options: ParseRemoteOptions
 	const origin = transport === 'ssh' ? undefined : `${transport}://${host}${port === undefined ? '' : `:${port}`}`
 	return {
 		url,
+		gitUrl: url,
 		transport,
 		local: false,
 		host,

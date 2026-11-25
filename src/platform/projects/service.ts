@@ -667,20 +667,22 @@ export class ProjectService {
 
 	// ---- 狀態轉換（29 §8；P0-09、P0-15 呼叫）----
 
-	async #transition(idOrSlug: string, actor: ProjectActor, change: (row: ProjectRow) => Partial<Pick<ProjectRow, 'phase' | 'credentials_failed_at'>> | string): Promise<ProjectView> {
+	async #transition(idOrSlug: string, actor: ProjectActor, change: (row: ProjectRow) => Partial<Pick<ProjectRow, 'phase' | 'credentials_failed_at'>> | string, guard?: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
 		let projectId = ''
 		const view = await this.#transaction(async (trx) => {
 			const row = await this.#lockedRow(trx, idOrSlug)
 			projectId = row.id
 			const fields = change(row)
 			if (typeof fields === 'string') throw new ProjectError('project.invalid_transition', fields)
+			// 條件寫入：條件不成立時什麼都不改（同一個交易裡，P0-09 的認證失效用它比對連線設定的版本）。
+			if (guard && !await guard(trx, row.id)) return undefined
 			const now = this.#now()
 			await trx.updateTable('projects').set({ ...fields, updated_at: now }).where('id', '=', row.id).execute()
 			const next = await this.#row(trx, row.id)
 			await recordAudit(trx, { actor, action: 'project.state_changed', scope: 'project', projectId: row.id, target: { kind: 'project', id: row.id }, details: { from: projectStateNames(flagsOf(row)), to: projectStateNames(flagsOf(next)) } }, now)
 			return this.#viewOf(trx, next)
 		})
-		this.#emit({ projectId, kind: 'state' })
+		if (view) this.#emit({ projectId, kind: 'state' })
 		return view
 	}
 
@@ -688,25 +690,37 @@ export class ProjectService {
 	 * 專案的 G0 完成（clone 成功，D181，P0-09）：repo 的預設分支上已經有 Workspace 就進入「正常」，否則進入
 	 * 「未初始化」。只能從「設定中」轉換。
 	 */
-	completeSetup(idOrSlug: string, input: Readonly<{ workspaceFound: boolean }>, actor: ProjectActor): Promise<ProjectView> {
-		return this.#transition(idOrSlug, actor, row => row.phase === 'setup' ? { phase: input.workspaceFound ? 'ready' : 'uninitialized' } : `The project is ${row.phase}; only a project being set up completes its setup.`)
+	async completeSetup(idOrSlug: string, input: Readonly<{ workspaceFound: boolean }>, actor: ProjectActor): Promise<ProjectView> {
+		return (await this.#transition(idOrSlug, actor, row => row.phase === 'setup' ? { phase: input.workspaceFound ? 'ready' : 'uninitialized' } : `The project is ${row.phase}; only a project being set up completes its setup.`))!
 	}
 
 	/** 初始化變更集 merge 之後（P0-15）：「未初始化」→「正常」。 */
-	markInitialized(idOrSlug: string, actor: ProjectActor): Promise<ProjectView> {
-		return this.#transition(idOrSlug, actor, row => row.phase === 'uninitialized' ? { phase: 'ready' } : `The project is ${row.phase}; only an uninitialized project becomes ready.`)
+	async markInitialized(idOrSlug: string, actor: ProjectActor): Promise<ProjectView> {
+		return (await this.#transition(idOrSlug, actor, row => row.phase === 'uninitialized' ? { phase: 'ready' } : `The project is ${row.phase}; only an uninitialized project becomes ready.`))!
 	}
 
 	/**
 	 * 認證失效成立或解除（D119，P0-09）：fetch 或 push 因為認證失敗時成立；專案管理者更新認證後解除，回到原本的
 	 * 階段。設定中的專案還沒有 clone，不會認證失效。
 	 */
-	setCredentialsFailed(idOrSlug: string, failed: boolean, actor: ProjectActor): Promise<ProjectView> {
+	async setCredentialsFailed(idOrSlug: string, failed: boolean, actor: ProjectActor): Promise<ProjectView> {
+		return (await this.#credentialsTransition(idOrSlug, failed, actor))!
+	}
+
+	/**
+	 * 只在 `condition` 成立時把專案標成認證失效（定期 fetch 用，`fetcher.ts`）：`condition` 在同一個交易裡、鎖住專案
+	 * 之後執行，通常是比對連線設定版本的條件寫入（`holdsConnectionStamp`）。條件不成立時不改，回傳 undefined。
+	 */
+	markCredentialsFailedIf(idOrSlug: string, actor: ProjectActor, condition: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
+		return this.#credentialsTransition(idOrSlug, true, actor, condition)
+	}
+
+	#credentialsTransition(idOrSlug: string, failed: boolean, actor: ProjectActor, guard?: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
 		return this.#transition(idOrSlug, actor, (row) => {
 			if (failed && row.phase === 'setup') return 'A project being set up has no clone, so its credentials cannot fail.'
 			if (failed === (row.credentials_failed_at !== null)) return failed ? 'The project\'s credentials are already marked as failed.' : 'The project\'s credentials are not marked as failed.'
 			return { credentials_failed_at: failed ? this.#now() : null }
-		})
+		}, guard)
 	}
 
 	// ---- 職責 ----

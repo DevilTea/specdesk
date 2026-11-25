@@ -225,7 +225,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		const first = await project()
 		const second = await project()
 		const normalized = `git.example.com/${'a'.repeat(3000)}`
-		const remote = { url: 'git@git.example.com:long.git', transport: 'ssh' as const, local: false, normalized }
+		const remote = { url: 'git@git.example.com:long.git', gitUrl: 'git@git.example.com:long.git', transport: 'ssh' as const, local: false, normalized }
 		for (const p of [first, second]) await repositories.saveRepository(p.id, { remote }, { kind: 'system' })
 		const version = async (id: string) => (await repositories.repository(id))!.connectionVersion
 		await repositories.markVerified(first.id, { defaultBranch: 'main', backupRefKind: 'ref', normalizedUrl: normalized, connectionVersion: await version(first.id) }, { kind: 'system' })
@@ -826,7 +826,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 	})
 
 	it('does not record a verification when the credential or known hosts change while it runs, even through another process (version check)', async () => {
-		for (const change of ['credential', 'known_hosts'] as const) {
+		for (const change of ['credential', 'known_hosts', 'workspace_path', 'default_branch_override'] as const) {
 			const origin = await remote({ prepare: WORKSPACE })
 			const signal = join(base, `signal-${randomBytes(4).toString('hex')}`)
 			const started = `${signal}.started`
@@ -840,13 +840,98 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			// 另一個程序（不共用這個程序的鎖）改了設定。
 			const other = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, writeGate: createProjectWriteGate(), allowLocalRemotes: true })
 			if (change === 'credential') await other.setCredential(p.id, { kind: 'none' }, p.admin)
-			else await other.configure(p.id, { knownHosts: 'git.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' }, p.admin)
+			else if (change === 'known_hosts') await other.configure(p.id, { knownHosts: 'git.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' }, p.admin)
+			else if (change === 'workspace_path') await other.configure(p.id, { workspacePath: 'docs/spec' }, p.admin)
+			else await other.configure(p.id, { defaultBranchOverride: 'release' }, p.admin)
 			await writeFile(signal, '')
 			expect(await verifying, change).toMatchObject({ code: 'repository.not_verified' })
 			const record = (await repositories.repository(p.id))!
 			expect(record.verifiedAt, change).toBeNull()
 			expect(record.bound, change).toBe(false)
 		}
+	}, 30_000)
+
+	it('saves concurrent settings changes as separate versions: the version is incremented in SQL, not read and written back (F3)', async () => {
+		// 只在 PostgreSQL 上做得到可重現的交錯：另一個交易先改了版本、還沒 commit，saveRepository 讀到的是舊的值。
+		if (kind !== 'postgres') return
+		const origin = await remote({ prepare: WORKSPACE })
+		const p = await project()
+		await p.setup.configure(p.id, { remoteUrl: origin.url }, p.admin)
+		const before = (await repositories.repository(p.id))!.connectionVersion
+		let saving: Promise<unknown> | undefined
+		await database.db.transaction().execute(async (trx) => {
+			await trx.updateTable('project_repositories').set(eb => ({ connection_version: eb('connection_version', '+', 1) })).where('project_id', '=', p.id).execute()
+			saving = repositories.saveRepository(p.id, { knownHosts: 'git.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n' }, { kind: 'system' })
+			await new Promise(resolve => setTimeout(resolve, 300))
+		})
+		await saving
+		expect((await repositories.repository(p.id))!.connectionVersion).toBe(before + 2)
+	})
+
+	it('marks the credentials failed only if the settings are still the ones the fetch started with, in the same write (F4)', async () => {
+		const { origin, p } = await connected()
+		await rename(origin.path, `${origin.path}.moved`)
+		const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			// fetch 失敗之後、寫入之前，專案管理者換了認證。
+			const racing = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: true, beforeMarkCredentialsFailed: async (id) => { await repositories.saveCredential(id, { kind: 'none' }, { kind: 'system' }) } })
+			cleanups.push(() => racing.close())
+			expect(await racing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+			// 設定沒有變：照樣標。
+			expect(await fetcher(p).fetchNow(p.id)).toEqual({ fetched: false, reason: 'credentials_failed' })
+		}
+		finally {
+			quiet.mockRestore()
+			await rename(`${origin.path}.moved`, origin.path)
+		}
+		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(true)
+	})
+
+	it('clones again when the clone has no usable Git configuration, instead of failing as not_found (F5)', async () => {
+		const { p } = await connected()
+		await rm(join(p.layout.clone, '.git', 'config'))
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			expect(await fetcher(p).fetchNow(p.id)).toEqual({ fetched: true, recloned: true })
+		}
+		finally {
+			warn.mockRestore()
+		}
+		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+		expect(git(p.layout.clone, 'config', '--get', 'remote.origin.url').trim()).not.toBe('')
+	})
+
+	it('keeps fetching the other projects on their intervals while one fetch is slow (bounded concurrency, one at a time per project)', async () => {
+		const slow = await connected()
+		const quick = await connected()
+		for (const item of [slow, quick]) await item.p.setup.configure(item.p.id, { fetchIntervalSeconds: 60 }, item.p.admin)
+		let clock = 5_000_000
+		let slowCalls = 0
+		const release = deferred()
+		const scheduler = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: quick.p.home, allowLocalRemotes: true, tickMs: 5, now: () => clock, beforeFetch: async (id) => { if (id === slow.p.id) { slowCalls += 1; await release.promise } } })
+		cleanups.push(async () => { release.resolve(); await scheduler.close() })
+		// slow 的 clone 在 quick 的資料目錄裡沒有，會走重新 clone：先在這個資料目錄 clone 一份，讓兩邊都走 fetch。
+		await createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: quick.p.home, allowLocalRemotes: true }).fetchNow(slow.p.id)
+		scheduler.start()
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			for (let round = 1; round <= 4; round++) {
+				clock += 61_000
+				const expected = new Date(clock).toISOString()
+				const deadline = Date.now() + 10_000
+				while (scheduler.status(quick.p.id)?.at !== expected) {
+					if (Date.now() > deadline) throw new Error(`round ${round}: the quick project was not fetched while the slow one was running`)
+					await new Promise(resolve => setTimeout(resolve, 10))
+				}
+			}
+		}
+		finally {
+			warn.mockRestore()
+		}
+		// slow 的 fetch 還在跑：沒有再排進去第二次。
+		expect(slowCalls).toBe(1)
+		release.resolve()
 	}, 30_000)
 
 	it('stops fetching and waits for an in-flight re-clone before deleting the project, whatever archived it (stopFetch on delete)', async () => {
