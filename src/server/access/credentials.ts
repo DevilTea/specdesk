@@ -1,5 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 
+import { SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SCAN_PATTERN } from '../../platform/accounts/secrets'
+
 /**
  * Credential format (accepted identity decision 3):
  *
@@ -102,15 +104,18 @@ export function clearSecretLiterals(): void {
 }
 
 /**
- * Replaces every credential-shaped string, `Authorization` header value and `specdesk_session_*`
- * cookie value with `<redacted>` (decision 3: secrets never appear in logs), and every registered
- * platform secret ({@link registerSecretLiterals}).
+ * Replaces every credential-shaped string, `Authorization` header value and `specdesk_session`
+ * / `specdesk_session_*` cookie value with `<redacted>` (decision 3: secrets never appear in logs),
+ * and every registered platform secret ({@link registerSecretLiterals}). 平台帳號的設定連結權杖和
+ * session cookie 的值（P0-05）有固定的形狀，出現在任何地方都會遮掉。
  */
 export function redactCredentials(text: string): string {
 	let redacted = text
 	for (const literal of secretLiterals) redacted = redacted.split(literal).join('<redacted>')
 	return redacted
 		.replace(CREDENTIAL_SCAN_PATTERN, '<redacted>')
+		.replace(SETUP_TOKEN_SCAN_PATTERN, '<redacted>')
+		.replace(SESSION_COOKIE_SCAN_PATTERN, '<redacted>')
 		.replace(/(authorization["']?\s*[:=]\s*["']?)(bearer\s+)?[^\s"',;}]+/giu, (_match, prefix: string, scheme: string | undefined) => `${prefix}${scheme ?? ''}<redacted>`)
-		.replace(/(specdesk_session_[a-z2-7]{4}=)[^\s;"',}]+/gu, '$1<redacted>')
+		.replace(/(specdesk_session(?:_[a-z2-7]{4})?=)[^\s;"',}]+/gu, '$1<redacted>')
 }

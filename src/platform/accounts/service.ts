@@ -1,0 +1,729 @@
+import type { Kysely, Transaction } from 'kysely'
+
+import { generateUuidV7 } from '../../domain/uuid-v7'
+import { diagnostics } from '../../logging/diagnostics'
+import type { PlatformPolicy } from '../config'
+import type { PlatformSchema } from '../database/schema'
+import type { SessionSigner } from '../secret-key'
+import { listAudit, recordAudit, type AuditActor, type AuditEvent } from './audit'
+import { hashPassword, PASSWORD_MAX_LENGTH, passwordLength, verifyAgainstDummy, verifyPassword } from './password'
+import type { CredentialsProvider, ProviderOutcome, SignInProvider } from './providers'
+import { FailureRateLimiter } from './rate-limit'
+import { generateSetupToken, hashSecret, issueSessionCookie, parseSessionCookie, secretMatchesHash, SETUP_TOKEN_PATTERN } from './secrets'
+
+/**
+ * 平台帳號和登入（29 §2、§3，D117、D118、D186、D187、D192）。伺服器和 CLI 共用這一份規則：伺服器透過
+ * `src/server/platform-accounts.ts` 取得共用的實例，CLI（D193）直接對平台資料庫建立一個。
+ *
+ * - 帳號：內部 ID（UUIDv7）、登入名稱、顯示名稱、email（可以沒有）、平台管理員旗標、停用旗標。
+ * - 第一版只有本機密碼。管理員建立帳號或重新產生連結時得到一次性的設定連結，使用者自己設定密碼。
+ * - 重新產生連結（管理員的「重設密碼」）讓舊連結、目前的密碼和既有的 session 一起作廢，並記進 audit log：
+ *   平台管理員可以藉此接管帳號，所以要留下紀錄（D187）。
+ * - session 由平台自己發（D118）：資料庫裡有 session 的狀態，所以停用帳號、重新產生連結、登出都能立刻讓
+ *   它失效；cookie 用 `SPECDESK_SECRET_KEY` 導出的 session 子金鑰簽章（`secrets.ts`）。
+ * - 停用只是旗標，可以恢復；停用時 session 和還沒用的設定連結一起作廢，恢復後不會回來（D117、D187）。
+ *   「停用讓某個專案沒有專案管理時標成沒有人管理」屬於 P0-06 的專案：那邊從資料判斷（專案裡還有沒有啟用中
+ *   的專案管理），不依賴這裡的事件，所以 CLI 在別的程序停用帳號時也一樣成立。
+ */
+
+export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/u
+export const DISPLAY_NAME_MAX_LENGTH = 100
+export const EMAIL_MAX_LENGTH = 254
+
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
+/** 設定連結的有效時間：預設 24 小時，可以指定 1 到 720 小時（沿用 uiux 邀請連結的範圍）。 */
+export const DEFAULT_SETUP_LINK_HOURS = 24
+export const MAX_SETUP_LINK_HOURS = 720
+/** session 閒置 14 天或登入滿 30 天失效（沿用 uiux 的 session 期限）。 */
+export const SESSION_IDLE_MS = 14 * DAY_MS
+export const SESSION_ABSOLUTE_MS = 30 * DAY_MS
+export const SESSION_MAX_AGE_SECONDS = Math.floor(SESSION_ABSOLUTE_MS / 1000)
+/** `last_seen_at` 最多每分鐘寫一次。 */
+const SESSION_TOUCH_MS = 60_000
+/** 兩個表格 join 時的 session ID 欄位。 */
+const SESSION_ID_COLUMN = 'account_sessions.id' as const
+
+export type AccountErrorCode
+	= | 'account.invalid_username'
+		| 'account.username_taken'
+		| 'account.invalid_email'
+		| 'account.email_taken'
+		| 'account.invalid_display_name'
+		| 'account.not_found'
+		| 'account.deactivated'
+		| 'account.invalid_expiry'
+		| 'account.setup_link_invalid'
+		| 'account.setup_link_expired'
+		| 'account.setup_link_used'
+		| 'account.password_too_short'
+		| 'account.password_too_long'
+		| 'auth.invalid_credentials'
+		| 'auth.provider_unavailable'
+		| 'auth.rate_limited'
+
+/** 錯誤代碼對應的 HTTP 狀態碼（沒有列出的是 400）。 */
+export const ACCOUNT_ERROR_HTTP_STATUS: Readonly<Partial<Record<AccountErrorCode, number>>> = {
+	'account.username_taken': 409,
+	'account.email_taken': 409,
+	'account.not_found': 404,
+	'account.deactivated': 409,
+	'account.setup_link_invalid': 404,
+	'account.setup_link_expired': 410,
+	'account.setup_link_used': 410,
+	'auth.invalid_credentials': 401,
+	'auth.rate_limited': 429,
+}
+
+/** 帳號相關的錯誤。訊息不包含密碼、權杖或雜湊。 */
+export class AccountError extends Error {
+	readonly code: AccountErrorCode
+	readonly retryAfterSeconds: number | undefined
+
+	constructor(code: AccountErrorCode, message: string, options: Readonly<{ retryAfterSeconds?: number }> = {}) {
+		super(message)
+		this.name = 'AccountError'
+		this.code = code
+		this.retryAfterSeconds = options.retryAfterSeconds
+	}
+}
+
+/** 帳號對外的樣子：沒有任何雜湊或權杖。 */
+export type AccountView = Readonly<{
+	id: string
+	username: string
+	displayName: string
+	email: string | null
+	admin: boolean
+	active: boolean
+	deactivatedAt: string | null
+	createdAt: string
+	/** 已經設定過本機密碼。 */
+	passwordSet: boolean
+	/** 還沒用、還沒過期的設定連結的到期時間；沒有時為 null。 */
+	setupLinkExpiresAt: string | null
+}>
+
+/** 已經產生的設定連結：權杖只在這裡出現一次。 */
+export type IssuedSetupLink = Readonly<{ token: string; expiresAt: string }>
+
+/** 請求的 origin（見 `src/server/loopback-guard.ts` 的 `MatchedOrigin`）。 */
+export type SessionOrigin = Readonly<{ origin: string; loopbackHost: boolean }>
+
+export type SessionView = Readonly<{ id: string; provider: string; origin: string; createdAt: string; expiresAt: string }>
+
+export type SignInResult = Readonly<{ account: AccountView; session: SessionView; cookieValue: string; maxAgeSeconds: number }>
+
+export type SessionAuthentication
+	= | Readonly<{ ok: true; account: AccountView; session: SessionView }>
+		| Readonly<{ ok: false; reason: 'malformed' | 'expired' | 'revoked' | 'deactivated' | 'other_origin' }>
+
+/** 改變了誰的 session 或帳號狀態（給伺服器重新檢查開著的事件串流）。 */
+export type AccountChange = Readonly<{ accountId: string; kind: 'sessions_revoked' | 'deactivated' | 'restored' | 'admin_changed' | 'updated' }>
+
+/** 雜湊和驗證密碼的實作；測試可以替換（例如數一數跑了幾次）。 */
+export type PasswordHasher = Readonly<{
+	hash: (password: string) => Promise<string>
+	verify: (password: string, phc: string) => Promise<Readonly<{ ok: boolean; needsRehash: boolean }>>
+	verifyDummy: (password: string) => Promise<void>
+}>
+
+export const DEFAULT_PASSWORD_HASHER: PasswordHasher = Object.freeze({ hash: (password: string) => hashPassword(password), verify: verifyPassword, verifyDummy: verifyAgainstDummy })
+
+export type AccountServiceOptions = Readonly<{
+	db: Kysely<PlatformSchema>
+	signer: SessionSigner
+	/** 目前的政策（密碼最短長度、登入頻率限制）；平台設定（D192）。 */
+	policy: Pick<PlatformPolicy, 'passwordMinLength' | 'signInRateLimit'>
+	/** 啟用的登入提供者（`SPECDESK_AUTH_PROVIDERS`）；預設只有 `local`。 */
+	providers?: readonly string[]
+	now?: () => number
+	passwords?: PasswordHasher
+}>
+
+type AccountRow = Readonly<{
+	id: string
+	username: string
+	display_name: string
+	email: string | null
+	is_admin: number
+	deactivated_at: number | null
+	created_at: number
+	updated_at: number
+}>
+
+const iso = (ms: number | null) => ms === null ? null : new Date(Number(ms)).toISOString()
+
+function isUniqueViolation(error: unknown): boolean {
+	const record = error as { code?: unknown; errcode?: unknown; message?: unknown } | undefined
+	if (record?.code === '23505') return true
+	if (typeof record?.errcode === 'number' && [1555, 2067].includes(record.errcode)) return true
+	return typeof record?.message === 'string' && /UNIQUE constraint failed/u.test(record.message)
+}
+
+export function normalizeUsername(raw: string): string {
+	const username = raw.trim().toLowerCase()
+	if (!USERNAME_PATTERN.test(username))
+		throw new AccountError('account.invalid_username', `Username ${JSON.stringify(raw)} must match ^[a-z0-9][a-z0-9._-]{0,31}$ (lowercase letters, digits, ".", "_" and "-", up to 32 characters).`)
+	return username
+}
+
+export function normalizeEmail(raw: string | null | undefined): string | null {
+	if (raw === undefined || raw === null || raw.trim() === '') return null
+	const email = raw.trim().toLowerCase()
+	if (email.length > EMAIL_MAX_LENGTH || !/^[^\s@]+@[^\s@]+$/u.test(email))
+		throw new AccountError('account.invalid_email', `${JSON.stringify(raw)} is not an email address.`)
+	return email
+}
+
+export function normalizeDisplayName(raw: string | undefined, fallback: string): string {
+	const name = (raw ?? '').trim() || fallback
+	if ([...name].length > DISPLAY_NAME_MAX_LENGTH || /\p{Cc}/u.test(name))
+		throw new AccountError('account.invalid_display_name', `A display name is one line of at most ${DISPLAY_NAME_MAX_LENGTH} characters.`)
+	return name
+}
+
+function setupLinkHours(raw: number | undefined): number {
+	const hours = raw ?? DEFAULT_SETUP_LINK_HOURS
+	if (!Number.isInteger(hours) || hours < 1 || hours > MAX_SETUP_LINK_HOURS)
+		throw new AccountError('account.invalid_expiry', `A setup link expires after a whole number of hours from 1 to ${MAX_SETUP_LINK_HOURS}.`)
+	return hours
+}
+
+/** 一個 session 是否服務某個 origin：loopback 的 origin 彼此通用，其他 origin 只服務建立它的那一個。 */
+export function sessionServesOrigin(sessionOrigin: string, request: SessionOrigin): boolean {
+	if (sessionOrigin === request.origin) return true
+	if (!request.loopbackHost) return false
+	try {
+		return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(sessionOrigin).hostname)
+	}
+	catch {
+		return false
+	}
+}
+
+export class AccountService {
+	readonly #db: Kysely<PlatformSchema>
+	readonly #signer: SessionSigner
+	readonly #policy: AccountServiceOptions['policy']
+	readonly #now: () => number
+	readonly #passwords: PasswordHasher
+	readonly #providers: ReadonlyMap<string, SignInProvider>
+	readonly #limiter: FailureRateLimiter
+	/** 這個程序驗證過的 session：ID → 帳號 ID 和目前是否有效（給沒辦法等資料庫的同步檢查用）。 */
+	readonly #sessions = new Map<string, { accountId: string; active: boolean }>()
+	readonly #touched = new Map<string, number>()
+	readonly #listeners = new Set<(change: AccountChange) => void>()
+
+	constructor(options: AccountServiceOptions) {
+		this.#db = options.db
+		this.#signer = options.signer
+		this.#policy = options.policy
+		this.#now = options.now ?? Date.now
+		this.#passwords = options.passwords ?? DEFAULT_PASSWORD_HASHER
+		this.#limiter = new FailureRateLimiter(() => this.#policy.signInRateLimit, this.#now)
+		const local = this.#localProvider()
+		const available = new Map<string, SignInProvider>([[local.id, local]])
+		this.#providers = new Map((options.providers ?? ['local']).flatMap(id => available.has(id) ? [[id, available.get(id)!] as const] : []))
+	}
+
+	/** 啟用的登入提供者。 */
+	providers(): readonly SignInProvider[] {
+		return [...this.#providers.values()]
+	}
+
+	get passwordMinLength(): number {
+		return this.#policy.passwordMinLength
+	}
+
+	/** 帳號或 session 的狀態被這個程序改變時呼叫 `listener`。 */
+	onChange(listener: (change: AccountChange) => void): () => void {
+		this.#listeners.add(listener)
+		return () => { this.#listeners.delete(listener) }
+	}
+
+	#emit(change: AccountChange): void {
+		for (const listener of [...this.#listeners]) {
+			try { listener(change) }
+			catch (error) { diagnostics.error(`specdesk: an account change listener failed: ${error instanceof Error ? error.message : String(error)}`) }
+		}
+	}
+
+	// ---- 帳號 ----
+
+	async #view(executor: Kysely<PlatformSchema>, row: AccountRow): Promise<AccountView> {
+		const now = this.#now()
+		const password = await executor.selectFrom('account_passwords').select('account_id').where('account_id', '=', row.id).executeTakeFirst()
+		const link = await executor.selectFrom('account_setup_links').select('expires_at')
+			.where('account_id', '=', row.id).where('used_at', 'is', null).where('revoked_at', 'is', null).where('expires_at', '>', now)
+			.orderBy('expires_at', 'desc').executeTakeFirst()
+		return Object.freeze({
+			id: row.id,
+			username: row.username,
+			displayName: row.display_name,
+			email: row.email,
+			admin: Number(row.is_admin) === 1,
+			active: row.deactivated_at === null,
+			deactivatedAt: iso(row.deactivated_at),
+			createdAt: iso(row.created_at)!,
+			passwordSet: password !== undefined,
+			setupLinkExpiresAt: link ? iso(link.expires_at) : null,
+		})
+	}
+
+	async #row(executor: Kysely<PlatformSchema>, accountId: string): Promise<AccountRow> {
+		const row = await executor.selectFrom('accounts').selectAll().where('id', '=', accountId).executeTakeFirst()
+		if (!row) throw new AccountError('account.not_found', `No platform account with id ${JSON.stringify(accountId)}.`)
+		return row
+	}
+
+	async listAccounts(): Promise<readonly AccountView[]> {
+		const rows = await this.#db.selectFrom('accounts').selectAll().orderBy('created_at').orderBy('id').execute()
+		return Promise.all(rows.map(row => this.#view(this.#db, row)))
+	}
+
+	async getAccount(accountId: string): Promise<AccountView> {
+		return this.#view(this.#db, await this.#row(this.#db, accountId))
+	}
+
+	/** 依登入名稱找帳號（CLI 和名冊的連結用）；找不到時丟出 `account.not_found`。 */
+	async findByUsername(raw: string): Promise<AccountView> {
+		const username = raw.trim().toLowerCase()
+		const row = await this.#db.selectFrom('accounts').selectAll().where('username', '=', username).executeTakeFirst()
+		if (!row) throw new AccountError('account.not_found', `No platform account named ${JSON.stringify(raw)}. List them with specdesk account list.`)
+		return this.#view(this.#db, row)
+	}
+
+	/** 依 ID 找多個帳號（名冊列出成員時用）；不存在的 ID 不會出現在結果裡。 */
+	async accountsById(ids: readonly string[]): Promise<ReadonlyMap<string, AccountView>> {
+		if (ids.length === 0) return new Map()
+		const rows = await this.#db.selectFrom('accounts').selectAll().where('id', 'in', [...new Set(ids)]).execute()
+		return new Map(await Promise.all(rows.map(async row => [row.id, await this.#view(this.#db, row)] as const)))
+	}
+
+	async #transaction<T>(run: (trx: Transaction<PlatformSchema>) => Promise<T>): Promise<T> {
+		return this.#db.transaction().execute(run)
+	}
+
+	async #insertSetupLink(trx: Kysely<PlatformSchema>, accountId: string, hours: number, now: number): Promise<IssuedSetupLink> {
+		const token = generateSetupToken()
+		const expiresAt = now + hours * HOUR_MS
+		await trx.insertInto('account_setup_links').values({ id: generateUuidV7(), account_id: accountId, token_hash: hashSecret(token), created_at: now, expires_at: expiresAt, used_at: null, revoked_at: null }).execute()
+		return { token, expiresAt: iso(expiresAt)! }
+	}
+
+	async #revokeSessions(trx: Kysely<PlatformSchema>, accountId: string, now: number): Promise<number> {
+		const result = await trx.updateTable('account_sessions').set({ revoked_at: now }).where('account_id', '=', accountId).where('revoked_at', 'is', null).executeTakeFirst()
+		return Number(result.numUpdatedRows)
+	}
+
+	async #revokeOpenLinks(trx: Kysely<PlatformSchema>, accountId: string, now: number): Promise<number> {
+		const result = await trx.updateTable('account_setup_links').set({ revoked_at: now }).where('account_id', '=', accountId).where('used_at', 'is', null).where('revoked_at', 'is', null).executeTakeFirst()
+		return Number(result.numUpdatedRows)
+	}
+
+	#forgetSessions(accountId: string): void {
+		for (const state of this.#sessions.values()) if (state.accountId === accountId) state.active = false
+		for (const id of [...this.#touched.keys()]) if (this.#sessions.get(id)?.accountId === accountId) this.#touched.delete(id)
+	}
+
+	/**
+	 * 建立帳號，同時產生第一個設定連結。`admin` 時是平台管理員（第一位平台管理員由 CLI 建立，D117）。
+	 */
+	async createAccount(input: Readonly<{ username: string; displayName?: string; email?: string | null; admin?: boolean; setupLinkHours?: number }>, actor: AuditActor): Promise<Readonly<{ account: AccountView; setupLink: IssuedSetupLink }>> {
+		const username = normalizeUsername(input.username)
+		const email = normalizeEmail(input.email)
+		const displayName = normalizeDisplayName(input.displayName, username)
+		const hours = setupLinkHours(input.setupLinkHours)
+		const admin = input.admin === true
+		try {
+			return await this.#transaction(async (trx) => {
+				await this.#assertUnique(trx, { username, email })
+				const now = this.#now()
+				const id = generateUuidV7()
+				await trx.insertInto('accounts').values({ id, username, display_name: displayName, email, is_admin: admin ? 1 : 0, deactivated_at: null, created_at: now, updated_at: now }).execute()
+				const setupLink = await this.#insertSetupLink(trx, id, hours, now)
+				await recordAudit(trx, { actor, action: 'account.created', target: { kind: 'account', id }, details: { username, admin, setupLinkExpiresAt: setupLink.expiresAt } }, now)
+				return { account: await this.#view(trx, await this.#row(trx, id)), setupLink }
+			})
+		}
+		catch (error) {
+			if (isUniqueViolation(error)) await this.#assertUnique(this.#db, { username, email })
+			throw error
+		}
+	}
+
+	async #assertUnique(executor: Kysely<PlatformSchema>, values: Readonly<{ username?: string; email?: string | null }>, exceptId?: string): Promise<void> {
+		if (values.username !== undefined) {
+			const taken = await executor.selectFrom('accounts').select('id').where('username', '=', values.username).executeTakeFirst()
+			if (taken && taken.id !== exceptId) throw new AccountError('account.username_taken', `The username ${JSON.stringify(values.username)} is already used by another account.`)
+		}
+		if (values.email) {
+			const taken = await executor.selectFrom('accounts').select('id').where('email', '=', values.email).executeTakeFirst()
+			if (taken && taken.id !== exceptId) throw new AccountError('account.email_taken', `The email ${JSON.stringify(values.email)} is already used by another account.`)
+		}
+	}
+
+	/**
+	 * 重新產生設定連結（管理員的「重設密碼」，29 §3、D187）：舊連結、目前的密碼和既有的 session 一起作廢，
+	 * 記進 audit log。停用中的帳號要先恢復。
+	 */
+	async regenerateSetupLink(accountId: string, actor: AuditActor, options: Readonly<{ setupLinkHours?: number }> = {}): Promise<Readonly<{ account: AccountView; setupLink: IssuedSetupLink; revokedSessions: number }>> {
+		const hours = setupLinkHours(options.setupLinkHours)
+		const outcome = await this.#transaction(async (trx) => {
+			const row = await this.#row(trx, accountId)
+			if (row.deactivated_at !== null) throw new AccountError('account.deactivated', `The account ${row.username} is deactivated; restore it before giving it a new setup link.`)
+			const now = this.#now()
+			const revokedLinks = await this.#revokeOpenLinks(trx, accountId, now)
+			const password = await trx.deleteFrom('account_passwords').where('account_id', '=', accountId).executeTakeFirst()
+			const revokedSessions = await this.#revokeSessions(trx, accountId, now)
+			const setupLink = await this.#insertSetupLink(trx, accountId, hours, now)
+			await recordAudit(trx, {
+				actor,
+				action: 'account.setup_link_regenerated',
+				target: { kind: 'account', id: accountId },
+				details: { username: row.username, revokedSessions, revokedSetupLinks: revokedLinks, passwordCleared: Number(password.numDeletedRows) > 0, setupLinkExpiresAt: setupLink.expiresAt },
+			}, now)
+			return { account: await this.#view(trx, row), setupLink, revokedSessions }
+		})
+		this.#forgetSessions(accountId)
+		this.#emit({ accountId, kind: 'sessions_revoked' })
+		return outcome
+	}
+
+	async #findLink(executor: Kysely<PlatformSchema>, token: string) {
+		if (typeof token !== 'string' || !SETUP_TOKEN_PATTERN.test(token)) return undefined
+		return executor.selectFrom('account_setup_links').selectAll().where('token_hash', '=', hashSecret(token)).executeTakeFirst()
+	}
+
+	#linkFailure(link: { used_at: number | null; revoked_at: number | null; expires_at: number } | undefined, now: number): AccountError | undefined {
+		if (!link || link.revoked_at !== null) return new AccountError('account.setup_link_invalid', 'This setup link is not valid: it was mistyped or replaced by a newer one. Ask a platform administrator for a new link.')
+		if (link.used_at !== null) return new AccountError('account.setup_link_used', 'This setup link was already used. Sign in with your password, or ask a platform administrator for a new link.')
+		if (Number(link.expires_at) <= now) return new AccountError('account.setup_link_expired', 'This setup link has expired. Ask a platform administrator for a new link.')
+		return undefined
+	}
+
+	#setupLimitKeys(clientAddress: string): string[] {
+		return [`setup-ip:${clientAddress}`]
+	}
+
+	#checkSetupLimit(clientAddress: string): void {
+		const wait = this.#limiter.blocked(this.#setupLimitKeys(clientAddress))
+		if (wait !== undefined) throw new AccountError('auth.rate_limited', `Too many invalid setup links from this address. Try again in ${wait} seconds.`, { retryAfterSeconds: wait })
+	}
+
+	/** 設定密碼的頁面先看一下連結：帳號名稱、顯示名稱、到期時間和密碼最短長度。 */
+	async inspectSetupLink(token: string, meta: Readonly<{ clientAddress: string }>): Promise<Readonly<{ username: string; displayName: string; expiresAt: string; passwordMinLength: number }>> {
+		this.#checkSetupLimit(meta.clientAddress)
+		const now = this.#now()
+		const link = await this.#findLink(this.#db, token)
+		const failure = this.#linkFailure(link, now)
+		if (failure) {
+			if (failure.code === 'account.setup_link_invalid') this.#limiter.fail(this.#setupLimitKeys(meta.clientAddress))
+			throw failure
+		}
+		const row = await this.#row(this.#db, link!.account_id)
+		if (row.deactivated_at !== null) throw new AccountError('account.deactivated', 'This account is deactivated. Ask a platform administrator.')
+		return { username: row.username, displayName: row.display_name, expiresAt: iso(link!.expires_at)!, passwordMinLength: this.#policy.passwordMinLength }
+	}
+
+	#checkPassword(password: unknown): string {
+		if (typeof password !== 'string') throw new AccountError('account.password_too_short', `A password needs at least ${this.#policy.passwordMinLength} characters.`)
+		const length = passwordLength(password)
+		if (length < this.#policy.passwordMinLength) throw new AccountError('account.password_too_short', `A password needs at least ${this.#policy.passwordMinLength} characters.`)
+		if (length > PASSWORD_MAX_LENGTH) throw new AccountError('account.password_too_long', `A password has at most ${PASSWORD_MAX_LENGTH} characters.`)
+		return password
+	}
+
+	/**
+	 * 用設定連結設定密碼。連結只能用一次；同時作廢這個帳號既有的 session。密碼太短時連結不會被用掉。
+	 */
+	async setPasswordWithLink(token: string, password: unknown, meta: Readonly<{ clientAddress: string }>): Promise<AccountView> {
+		this.#checkSetupLimit(meta.clientAddress)
+		const checked = this.#checkPassword(password)
+		const preview = this.#linkFailure(await this.#findLink(this.#db, token), this.#now())
+		if (preview) {
+			if (preview.code === 'account.setup_link_invalid') this.#limiter.fail(this.#setupLimitKeys(meta.clientAddress))
+			throw preview
+		}
+		const passwordHash = await this.#passwords.hash(checked)
+		const outcome = await this.#transaction(async (trx) => {
+			const now = this.#now()
+			const link = await this.#findLink(trx, token)
+			const failure = this.#linkFailure(link, now)
+			if (failure) throw failure
+			const row = await this.#row(trx, link!.account_id)
+			if (row.deactivated_at !== null) throw new AccountError('account.deactivated', 'This account is deactivated. Ask a platform administrator.')
+			// 同時有兩個請求用同一個連結時，只有一個能把它標成已使用。
+			const used = await trx.updateTable('account_setup_links').set({ used_at: now })
+				.where('id', '=', link!.id).where('used_at', 'is', null).where('revoked_at', 'is', null).executeTakeFirst()
+			if (Number(used.numUpdatedRows) !== 1) throw new AccountError('account.setup_link_used', 'This setup link was already used. Sign in with your password, or ask a platform administrator for a new link.')
+			await trx.deleteFrom('account_passwords').where('account_id', '=', row.id).execute()
+			await trx.insertInto('account_passwords').values({ account_id: row.id, password_hash: passwordHash, set_at: now }).execute()
+			const revokedSessions = await this.#revokeSessions(trx, row.id, now)
+			await recordAudit(trx, { actor: { kind: 'anonymous' }, action: 'account.password_set', target: { kind: 'account', id: row.id }, details: { username: row.username, via: 'setup_link', revokedSessions } }, now)
+			return { view: await this.#view(trx, row), accountId: row.id }
+		})
+		this.#forgetSessions(outcome.accountId)
+		this.#emit({ accountId: outcome.accountId, kind: 'sessions_revoked' })
+		return outcome.view
+	}
+
+	/** 停用帳號（只是旗標）：session 和還沒用的設定連結一起作廢。已經停用時什麼都不做。 */
+	async deactivate(accountId: string, actor: AuditActor): Promise<Readonly<{ account: AccountView; changed: boolean; revokedSessions: number }>> {
+		const outcome = await this.#transaction(async (trx) => {
+			const row = await this.#row(trx, accountId)
+			if (row.deactivated_at !== null) return { account: await this.#view(trx, row), changed: false, revokedSessions: 0 }
+			const now = this.#now()
+			await trx.updateTable('accounts').set({ deactivated_at: now, updated_at: now }).where('id', '=', accountId).execute()
+			const revokedSessions = await this.#revokeSessions(trx, accountId, now)
+			const revokedLinks = await this.#revokeOpenLinks(trx, accountId, now)
+			await recordAudit(trx, { actor, action: 'account.deactivated', target: { kind: 'account', id: accountId }, details: { username: row.username, revokedSessions, revokedSetupLinks: revokedLinks } }, now)
+			return { account: await this.#view(trx, await this.#row(trx, accountId)), changed: true, revokedSessions }
+		})
+		if (outcome.changed) {
+			this.#forgetSessions(accountId)
+			this.#emit({ accountId, kind: 'deactivated' })
+		}
+		return outcome
+	}
+
+	/** 恢復帳號。session 和設定連結不會回來；需要的話另外產生新的連結。 */
+	async restore(accountId: string, actor: AuditActor): Promise<Readonly<{ account: AccountView; changed: boolean }>> {
+		const outcome = await this.#transaction(async (trx) => {
+			const row = await this.#row(trx, accountId)
+			if (row.deactivated_at === null) return { account: await this.#view(trx, row), changed: false }
+			const now = this.#now()
+			await trx.updateTable('accounts').set({ deactivated_at: null, updated_at: now }).where('id', '=', accountId).execute()
+			await recordAudit(trx, { actor, action: 'account.restored', target: { kind: 'account', id: accountId }, details: { username: row.username } }, now)
+			return { account: await this.#view(trx, await this.#row(trx, accountId)), changed: true }
+		})
+		if (outcome.changed) this.#emit({ accountId, kind: 'restored' })
+		return outcome
+	}
+
+	/** 給予或拿掉平台管理員。沒有改變時不記 audit log。 */
+	async setAdmin(accountId: string, admin: boolean, actor: AuditActor): Promise<Readonly<{ account: AccountView; changed: boolean }>> {
+		const outcome = await this.#transaction(async (trx) => {
+			const row = await this.#row(trx, accountId)
+			if ((Number(row.is_admin) === 1) === admin) return { account: await this.#view(trx, row), changed: false }
+			const now = this.#now()
+			await trx.updateTable('accounts').set({ is_admin: admin ? 1 : 0, updated_at: now }).where('id', '=', accountId).execute()
+			await recordAudit(trx, { actor, action: admin ? 'account.admin_granted' : 'account.admin_revoked', target: { kind: 'account', id: accountId }, details: { username: row.username } }, now)
+			return { account: await this.#view(trx, await this.#row(trx, accountId)), changed: true }
+		})
+		if (outcome.changed) this.#emit({ accountId, kind: 'admin_changed' })
+		return outcome
+	}
+
+	/** 改顯示名稱或 email（`null` 清掉 email）。 */
+	async updateProfile(accountId: string, changes: Readonly<{ displayName?: string; email?: string | null }>, actor: AuditActor): Promise<Readonly<{ account: AccountView; changed: boolean }>> {
+		const email = changes.email === undefined ? undefined : normalizeEmail(changes.email)
+		try {
+			const outcome = await this.#transaction(async (trx) => {
+				const row = await this.#row(trx, accountId)
+				const displayName = changes.displayName === undefined ? row.display_name : normalizeDisplayName(changes.displayName, row.username)
+				const fields: string[] = []
+				if (displayName !== row.display_name) fields.push('displayName')
+				if (email !== undefined && email !== row.email) fields.push('email')
+				if (fields.length === 0) return { account: await this.#view(trx, row), changed: false }
+				if (email !== undefined) await this.#assertUnique(trx, { email }, accountId)
+				const now = this.#now()
+				await trx.updateTable('accounts').set({ display_name: displayName, ...(email !== undefined ? { email } : {}), updated_at: now }).where('id', '=', accountId).execute()
+				await recordAudit(trx, { actor, action: 'account.updated', target: { kind: 'account', id: accountId }, details: { username: row.username, fields } }, now)
+				return { account: await this.#view(trx, await this.#row(trx, accountId)), changed: true }
+			})
+			if (outcome.changed) this.#emit({ accountId, kind: 'updated' })
+			return outcome
+		}
+		catch (error) {
+			if (isUniqueViolation(error) && email) await this.#assertUnique(this.#db, { email }, accountId)
+			throw error
+		}
+	}
+
+	/** 平台的 audit log，新的在前。 */
+	audit(options: Readonly<{ limit?: number; targetId?: string }> = {}): Promise<readonly AuditEvent[]> {
+		return listAudit(this.#db, options)
+	}
+
+	// ---- 登入 ----
+
+	/** 本機帳號密碼提供者：帳號名稱或 email 加密碼。 */
+	#localProvider(): CredentialsProvider {
+		return {
+			id: 'local',
+			kind: 'credentials',
+			authenticate: async ({ identifier, password }): Promise<ProviderOutcome> => {
+				const key = identifier.trim().toLowerCase()
+				const row = key === '' ? undefined : await this.#db.selectFrom('accounts')
+					.leftJoin('account_passwords', 'account_passwords.account_id', 'accounts.id')
+					.select(['accounts.id', 'accounts.deactivated_at', 'account_passwords.password_hash'])
+					.where(key.includes('@') ? 'accounts.email' : 'accounts.username', '=', key)
+					.executeTakeFirst()
+				// 帳號不存在、停用或沒有密碼：一樣跑一次同樣成本的驗證，不讓回應時間透露是哪一種情況。
+				if (!row || row.deactivated_at !== null || !row.password_hash) {
+					await this.#passwords.verifyDummy(password)
+					return { ok: false }
+				}
+				const verification = await this.#passwords.verify(password, row.password_hash)
+				if (!verification.ok) return { ok: false }
+				if (verification.needsRehash) {
+					// 參數換過了：用目前的參數重新雜湊。失敗不影響這次登入。
+					await this.#passwords.hash(password)
+						.then(hash => this.#db.updateTable('account_passwords').set({ password_hash: hash }).where('account_id', '=', row.id).where('password_hash', '=', row.password_hash!).execute())
+						.catch((error: unknown) => diagnostics.warn(`specdesk: could not rehash a password with the current parameters: ${error instanceof Error ? error.message : String(error)}`))
+				}
+				return { ok: true, identity: { type: 'account', accountId: row.id } }
+			},
+		}
+	}
+
+	/** 外部身分對應到的帳號（之後的 OIDC、LDAP 提供者用）。 */
+	async #accountForIdentity(provider: string, subject: string): Promise<string | undefined> {
+		const row = await this.#db.selectFrom('account_identities').select('account_id').where('provider', '=', provider).where('subject', '=', subject).executeTakeFirst()
+		return row?.account_id
+	}
+
+	/**
+	 * 用輸入帳號密碼的提供者登入，成功時建立 session。失敗一律是 `auth.invalid_credentials`，不區分帳號不存在、
+	 * 停用、沒有密碼或密碼錯誤。頻率限制見 `rate-limit.ts`：連線來源和輸入的帳號名稱各算一份。
+	 */
+	async signIn(input: Readonly<{ provider?: string; identifier: string; password: string }>, meta: Readonly<{ clientAddress: string; origin: string; userAgent?: string }>): Promise<SignInResult> {
+		const providerId = input.provider ?? 'local'
+		const provider = this.#providers.get(providerId)
+		if (!provider || provider.kind !== 'credentials') throw new AccountError('auth.provider_unavailable', `The sign-in provider ${JSON.stringify(providerId)} is not enabled for username and password sign-in.`)
+		const identifierKey = `id:${providerId}:${input.identifier.trim().toLowerCase()}`
+		const keys = [`ip:${meta.clientAddress}`, identifierKey]
+		const wait = this.#limiter.blocked(keys)
+		if (wait !== undefined) throw new AccountError('auth.rate_limited', `Too many failed sign-in attempts. Try again in ${wait} seconds.`, { retryAfterSeconds: wait })
+		const outcome = await provider.authenticate({ identifier: input.identifier, password: input.password })
+		const accountId = outcome.ok
+			? outcome.identity.type === 'account' ? outcome.identity.accountId : await this.#accountForIdentity(outcome.identity.provider, outcome.identity.subject)
+			: undefined
+		const row = accountId === undefined ? undefined : await this.#db.selectFrom('accounts').selectAll().where('id', '=', accountId).executeTakeFirst()
+		if (!row || row.deactivated_at !== null) {
+			this.#limiter.fail(keys)
+			throw new AccountError('auth.invalid_credentials', 'The username or password is incorrect.')
+		}
+		this.#limiter.clear(identifierKey)
+		const now = this.#now()
+		const sessionId = generateUuidV7()
+		const expiresAt = now + SESSION_ABSOLUTE_MS
+		const cookie = issueSessionCookie(this.#signer, sessionId, expiresAt)
+		const origin = meta.origin
+		await this.#db.insertInto('account_sessions').values({
+			id: sessionId,
+			account_id: row.id,
+			secret_hash: cookie.secretHash,
+			provider: providerId,
+			origin,
+			user_agent: (meta.userAgent ?? '').slice(0, 200),
+			created_at: now,
+			last_seen_at: now,
+			expires_at: expiresAt,
+			revoked_at: null,
+		}).execute()
+		this.#sessions.set(sessionId, { accountId: row.id, active: true })
+		return {
+			account: await this.#view(this.#db, row),
+			session: { id: sessionId, provider: providerId, origin, createdAt: iso(now)!, expiresAt: iso(expiresAt)! },
+			cookieValue: cookie.value,
+			maxAgeSeconds: SESSION_MAX_AGE_SECONDS,
+		}
+	}
+
+	/**
+	 * 驗證 session cookie：簽章（只認目前的金鑰）、cookie 裡的到期時間、資料庫裡的狀態（作廢、到期、閒置）、
+	 * 帳號是否停用，以及 origin。
+	 */
+	async authenticateSession(cookieValue: string | undefined, request: SessionOrigin | undefined): Promise<SessionAuthentication> {
+		const parsed = parseSessionCookie(this.#signer, cookieValue)
+		if (!parsed) return { ok: false, reason: 'malformed' }
+		const now = this.#now()
+		if (parsed.expiresAtMs <= now) return { ok: false, reason: 'expired' }
+		const row = await this.#db.selectFrom('account_sessions')
+			.innerJoin('accounts', 'accounts.id', 'account_sessions.account_id')
+			.select(['account_sessions.id as session_id', 'account_sessions.secret_hash', 'account_sessions.provider', 'account_sessions.origin', 'account_sessions.created_at as session_created_at', 'account_sessions.last_seen_at', 'account_sessions.expires_at', 'account_sessions.revoked_at', 'accounts.id', 'accounts.username', 'accounts.display_name', 'accounts.email', 'accounts.is_admin', 'accounts.deactivated_at', 'accounts.created_at', 'accounts.updated_at'])
+			.where(SESSION_ID_COLUMN, '=', parsed.sessionId)
+			.executeTakeFirst()
+		if (!row || !secretMatchesHash(parsed.secret, row.secret_hash)) return { ok: false, reason: 'malformed' }
+		const lastSeen = Math.max(Number(row.last_seen_at), this.#touched.get(row.session_id) ?? 0)
+		const failure = row.revoked_at !== null ? 'revoked'
+			: Number(row.expires_at) <= now || lastSeen + SESSION_IDLE_MS <= now ? 'expired'
+				: row.deactivated_at !== null ? 'deactivated'
+					: undefined
+		if (failure) {
+			this.#sessions.set(row.session_id, { accountId: row.id, active: false })
+			return { ok: false, reason: failure }
+		}
+		// 不是這個 origin 的 session：不算猜測，也不清掉 cookie（它在自己的 origin 還有效）。
+		if (!request || !sessionServesOrigin(row.origin, request)) return { ok: false, reason: 'other_origin' }
+		this.#sessions.set(row.session_id, { accountId: row.id, active: true })
+		this.#touch(row.session_id, now, Number(row.last_seen_at))
+		return {
+			ok: true,
+			account: await this.#view(this.#db, row),
+			session: { id: row.session_id, provider: row.provider, origin: row.origin, createdAt: iso(row.session_created_at)!, expiresAt: iso(row.expires_at)! },
+		}
+	}
+
+	#touch(sessionId: string, now: number, stored: number): void {
+		const last = Math.max(stored, this.#touched.get(sessionId) ?? 0)
+		this.#touched.set(sessionId, now)
+		if (now - last < SESSION_TOUCH_MS) return
+		void this.#db.updateTable('account_sessions').set({ last_seen_at: now }).where('id', '=', sessionId).where('last_seen_at', '<', now).execute()
+			.catch((error: unknown) => diagnostics.warn(`specdesk: could not record session activity: ${error instanceof Error ? error.message : String(error)}`))
+	}
+
+	/** 登出：作廢這個 session。 */
+	async signOut(sessionId: string): Promise<void> {
+		const row = await this.#db.selectFrom('account_sessions').select('account_id').where('id', '=', sessionId).executeTakeFirst()
+		await this.#db.updateTable('account_sessions').set({ revoked_at: this.#now() }).where('id', '=', sessionId).where('revoked_at', 'is', null).execute()
+		const state = this.#sessions.get(sessionId)
+		if (state) state.active = false
+		this.#touched.delete(sessionId)
+		if (row) this.#emit({ accountId: row.account_id, kind: 'sessions_revoked' })
+	}
+
+	/**
+	 * 這個程序最後一次看到的 session 狀態（同步，給開著的事件串流檢查用）：驗證過、之後沒有被這個程序作廢。
+	 * 別的程序（CLI）造成的作廢由 {@link refreshSessions} 定期讀回來。
+	 */
+	sessionActive(sessionId: string): boolean {
+		return this.#sessions.get(sessionId)?.active === true
+	}
+
+	/** 重新從資料庫讀這個程序記得的 session 狀態（事件串流的 heartbeat 呼叫）。 */
+	async refreshSessions(): Promise<void> {
+		const ids = [...this.#sessions.entries()].filter(([, state]) => state.active).map(([id]) => id)
+		if (ids.length === 0) return
+		const now = this.#now()
+		const rows = await this.#db.selectFrom('account_sessions')
+			.innerJoin('accounts', 'accounts.id', 'account_sessions.account_id')
+			.select(['account_sessions.id', 'account_sessions.revoked_at', 'account_sessions.expires_at', 'account_sessions.last_seen_at', 'accounts.deactivated_at'])
+			.where(SESSION_ID_COLUMN, 'in', ids)
+			.execute()
+		const alive = new Set(rows.filter(row => row.revoked_at === null && row.deactivated_at === null && Number(row.expires_at) > now
+			&& Math.max(Number(row.last_seen_at), this.#touched.get(row.id) ?? 0) + SESSION_IDLE_MS > now).map(row => row.id))
+		for (const id of ids) {
+			if (alive.has(id)) continue
+			const state = this.#sessions.get(id)
+			if (state) state.active = false
+		}
+		// 已經失效的不必再記。
+		for (const [id, state] of this.#sessions) if (!state.active) this.#sessions.delete(id)
+	}
+
+	/** 這個帳號是不是啟用中的平台管理員（每次都讀資料庫，不用快取）。 */
+	async isActiveAdmin(accountId: string): Promise<boolean> {
+		const row = await this.#db.selectFrom('accounts').select(['is_admin', 'deactivated_at']).where('id', '=', accountId).executeTakeFirst()
+		return row !== undefined && Number(row.is_admin) === 1 && row.deactivated_at === null
+	}
+
+	/** 這個帳號目前是否啟用（名冊 token 的過渡檢查用）。不存在的帳號回傳 false。 */
+	async isActive(accountId: string): Promise<boolean> {
+		const row = await this.#db.selectFrom('accounts').select('deactivated_at').where('id', '=', accountId).executeTakeFirst()
+		return row !== undefined && row.deactivated_at === null
+	}
+}

@@ -6,7 +6,7 @@ import type { DatabaseMigration } from './migrator'
  * - 新的 migration 加在最後，版本是上一個加 1；已經發布的 migration 不能修改或刪除，要改就再加一個。
  * - 只用兩種資料庫共通的 SQL 和型別（`connection.ts` 開頭的慣例）；CI 在 SQLite 和 PostgreSQL 兩邊
  *   都跑同一份清單（D120）。
- * - 帳號、專案、token、操作紀錄的表格由各自的工作項目（P0-05、P0-06、P0-07、P0-16）加入。
+ * - 專案、token、操作紀錄的表格由各自的工作項目（P0-06、P0-07、P0-16）加入。
  */
 export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 	{
@@ -35,6 +35,77 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('heartbeat_at', 'bigint', column => column.notNull())
 				.addColumn('expires_at', 'bigint', column => column.notNull())
 				.execute()
+		},
+	},
+	{
+		version: 3,
+		name: 'accounts',
+		// 平台帳號和登入（P0-05、D117、D118、D186、D187）：帳號、本機密碼、外部身分連結、一次性設定連結、
+		// session 和平台 audit log。欄位的意思見 `schema.ts`。
+		up: async (db) => {
+			await db.schema.createTable('accounts')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('username', 'text', column => column.notNull().unique())
+				.addColumn('display_name', 'text', column => column.notNull())
+				.addColumn('email', 'text', column => column.unique())
+				.addColumn('is_admin', 'integer', column => column.notNull().defaultTo(0))
+				.addColumn('deactivated_at', 'bigint')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('updated_at', 'bigint', column => column.notNull())
+				.execute()
+			await db.schema.createTable('account_passwords')
+				.addColumn('account_id', 'text', column => column.primaryKey().references('accounts.id'))
+				.addColumn('password_hash', 'text', column => column.notNull())
+				.addColumn('set_at', 'bigint', column => column.notNull())
+				.execute()
+			await db.schema.createTable('account_identities')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('account_id', 'text', column => column.notNull().references('accounts.id'))
+				.addColumn('provider', 'text', column => column.notNull())
+				.addColumn('subject', 'text', column => column.notNull())
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addUniqueConstraint('account_identities_provider_subject', ['provider', 'subject'])
+				.execute()
+			await db.schema.createIndex('account_identities_account').on('account_identities').column('account_id').execute()
+			await db.schema.createTable('account_setup_links')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('account_id', 'text', column => column.notNull().references('accounts.id'))
+				.addColumn('token_hash', 'text', column => column.notNull().unique())
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('expires_at', 'bigint', column => column.notNull())
+				.addColumn('used_at', 'bigint')
+				.addColumn('revoked_at', 'bigint')
+				.execute()
+			await db.schema.createIndex('account_setup_links_account').on('account_setup_links').column('account_id').execute()
+			await db.schema.createTable('account_sessions')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('account_id', 'text', column => column.notNull().references('accounts.id'))
+				.addColumn('secret_hash', 'text', column => column.notNull())
+				.addColumn('provider', 'text', column => column.notNull())
+				.addColumn('origin', 'text', column => column.notNull())
+				.addColumn('user_agent', 'text', column => column.notNull())
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('last_seen_at', 'bigint', column => column.notNull())
+				.addColumn('expires_at', 'bigint', column => column.notNull())
+				.addColumn('revoked_at', 'bigint')
+				.execute()
+			await db.schema.createIndex('account_sessions_account').on('account_sessions').column('account_id').execute()
+			// audit log 不設外鍵：紀錄要比它提到的帳號、專案活得久（P0-16 的專案刪除也一樣）。
+			await db.schema.createTable('audit_log')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('occurred_at', 'bigint', column => column.notNull())
+				.addColumn('scope', 'text', column => column.notNull())
+				.addColumn('project_id', 'text')
+				.addColumn('actor_kind', 'text', column => column.notNull())
+				.addColumn('actor_account_id', 'text')
+				.addColumn('actor_label', 'text')
+				.addColumn('action', 'text', column => column.notNull())
+				.addColumn('target_kind', 'text')
+				.addColumn('target_id', 'text')
+				.addColumn('details', 'text')
+				.execute()
+			await db.schema.createIndex('audit_log_scope_occurred').on('audit_log').columns(['scope', 'occurred_at']).execute()
+			await db.schema.createIndex('audit_log_target').on('audit_log').columns(['target_kind', 'target_id']).execute()
 		},
 	},
 ])
