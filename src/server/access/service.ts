@@ -368,10 +368,11 @@ export class AccessService {
 		if (candidates.length === 0) return 0
 		const accountOf = (file: AccessFile, memberId: string) => file.members.find(item => item.id === memberId)?.accountId
 		const states = known ?? await this.accountCredentials([...new Set(candidates.map(token => accountOf(this.store.data, token.memberId)!))])
+		// 只撤銷真的查到、而且停用過（token 早於最近一次停用）的帳號的 token。查不到的帳號（資料庫設定錯、從舊的
+		// 備份還原、名冊連結到不存在的帳號、查詢期間名冊剛被改過）一律不撤銷：請求時照樣拒絕，但不永久寫進名冊。
 		const doomed = (file: AccessFile) => linked(file).filter((token) => {
 			const accountId = accountOf(file, token.memberId)!
-			// 還沒查過的帳號（例如名冊剛被別人改過）留給下一次。
-			return states.has(accountId) || known === undefined ? !credentialSurvives(states.get(accountId), Date.parse(token.createdAt)) : false
+			return states.has(accountId) ? !credentialSurvives(states.get(accountId), Date.parse(token.createdAt)) : false
 		})
 		if (doomed(this.store.data).length === 0) return 0
 		return this.mutate<number>((file) => {

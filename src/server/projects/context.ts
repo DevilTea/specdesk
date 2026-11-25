@@ -108,6 +108,9 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	const stopLeaseEvents = publishLeaseChanges(events, leases)
 	let accessService: AccessService | undefined
 	let accountService: AccountService | undefined
+	/** 對平台帳號服務的訂閱；context 關閉時取消。 */
+	let unsubscribeAccounts: (() => void) | undefined
+	let closed = false
 	const resolveAccounts = options.accounts ?? getAccountService
 	const eventStreams = createEventStreamHub({
 		bus: events,
@@ -139,8 +142,10 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 			// 平台帳號的 session 或狀態被這個程序改變（登出、停用、重新產生連結）時，立刻重新檢查開著的串流；
 			// 停用時同時撤銷連結成員的名冊 token（29 §2，恢復後不會回來）。
 			void resolveAccounts().then((accounts) => {
+				// context 已經關閉（例如開啟途中就 unload）時不訂閱，否則關閉的 context 還會被停用帳號喚起。
+				if (closed) return
 				accountService = accounts
-				accounts.onChange((change) => {
+				unsubscribeAccounts = accounts.onChange((change) => {
 					eventStreams.revalidate()
 					if (change.kind === 'deactivated') {
 						void accessService?.reconcileAccountTokens().catch((error: unknown) => diagnostics.warn(`specdesk: could not revoke the roster tokens of a deactivated account: ${error instanceof Error ? error.message : String(error)}`))
@@ -172,10 +177,11 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	})
 
 	const teardowns: (() => void | Promise<void>)[] = []
-	let closed = false
 	async function close(): Promise<void> {
 		if (closed) return
 		closed = true
+		unsubscribeAccounts?.()
+		unsubscribeAccounts = undefined
 		// 屏障：先拒絕新的讀寫、等進行中的讀寫結束，之後舊的 context 一律回 `persistence.closed`。
 		await persistence.close()
 		for (const teardown of teardowns.splice(0).reverse()) await teardown()
