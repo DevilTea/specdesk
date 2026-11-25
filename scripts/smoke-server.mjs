@@ -386,7 +386,7 @@ async function smokeConfiguredOrigins() {
 	cli.stderr.setEncoding('utf8').on('data', chunk => output += chunk)
 	try {
 		const deadline = Date.now() + 15_000
-		// The first-run banner is printed once the roster is open, which may follow "Listening on".
+		// The first-run notice is printed once the roster is open, which may follow "Listening on".
 		// /api/health 在平台資料庫完成 migration 之後才回 200（P0-04），所以也等資料庫那一行。
 		while (!output.includes('Listening on ') || !output.includes('specdesk access copy') || !output.includes('specdesk: platform database ')) {
 			if (cli.exitCode !== null) throw new Error(`specdesk dev with configured origins exited before listening.\n${output}`)
@@ -401,10 +401,9 @@ async function smokeConfiguredOrigins() {
 		if (output.includes(`warning: ${secureOrigin}`)) throw new Error(`specdesk dev warned about the https origin.\n${output}`)
 		// An http origin is listed, so the wildcard bind does not get the https-only warning.
 		if (output.includes('only https origins')) throw new Error(`specdesk dev printed the https-only warning with an http origin listed.\n${output}`)
-		const links = [...output.matchAll(/(\S+)\/login#(specdesk_i_\S+)/gu)].map(match => ({ origin: match[1], invite: match[2] }))
-		if (JSON.stringify(links.map(link => link.origin)) !== JSON.stringify([`http://127.0.0.1:${port}`, lanOrigin, secureOrigin]) || new Set(links.map(link => link.invite)).size !== 1)
-			throw new Error(`The first-run sign-in links are not one invite on the loopback URL and each origin: ${JSON.stringify(links)}\n${output}`)
-		const invite = links[0].invite
+		// People sign in with platform accounts (P0-05): the first run prints how to create and link one, and no sign-in link.
+		if (!output.includes('specdesk account create <username> --admin') || output.includes('/login#'))
+			throw new Error(`The first-run output does not say how to create the first platform administrator, or still prints a sign-in link.\n${output}`)
 
 		// The loopback default still holds.
 		if ((await request('GET', '/api/health', {})).status !== 200) throw new Error('The loopback URL stopped answering with configured origins.')
@@ -445,35 +444,44 @@ async function smokeConfiguredOrigins() {
 				throw new Error(`/mcp through ${target} did not stream an initialize answer (HTTP ${mcp.status}, ${mcp.headers['content-type']}): ${mcp.body}`)
 		}
 
-		// The LAN origin: the first-run invite signs in without Secure, and roster administration is refused.
-		const lanLogin = await viaProxy(lanOrigin, 'POST', '/api/session/login', { 'content-type': 'application/json', origin: lanOrigin }, JSON.stringify({ credential: invite }))
+		// The LAN origin: the first platform administrator, created by the CLI while the server runs (D193), sets a
+		// password through its link and signs in without Secure; roster administration is refused there.
+		const ownerLink = specdeskCli('account', 'create', 'smoke-owner', '--admin', '--origin', lanOrigin).match(/(\S+)\/setup-password#(specdesk_setup_[a-z2-7]{52})/u)
+		if (ownerLink?.[1] !== lanOrigin) throw new Error(`specdesk account create --origin did not name ${lanOrigin}.`)
+		const password = 'smoke test passphrase'
+		const set = await viaProxy(lanOrigin, 'POST', '/api/auth/set-password', { 'content-type': 'application/json', origin: lanOrigin }, JSON.stringify({ token: ownerLink[2], password }))
+		if (set.status !== 200) throw new Error(`Setting the password on ${lanOrigin} returned HTTP ${set.status}: ${set.body}`)
+		specdeskCli('member', 'add', 'smoke-owner', '--all-keys', '--account', 'smoke-owner', '--workspace', workspaceRoot)
+		const signIn = target => viaProxy(target, 'POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin: target }, JSON.stringify({ identifier: 'smoke-owner', password }))
+		const lanLogin = await signIn(lanOrigin)
 		const lanCookie = String(lanLogin.headers['set-cookie'] ?? '')
-		if (lanLogin.status !== 200 || lanCookie.includes('Secure')) throw new Error(`Sign-in on ${lanOrigin} returned HTTP ${lanLogin.status} with ${lanCookie}.`)
+		if (lanLogin.status !== 200 || lanCookie.includes('Secure') || !lanCookie.includes('SameSite=Lax')) throw new Error(`Sign-in on ${lanOrigin} returned HTTP ${lanLogin.status} with ${lanCookie}.`)
 		const lanSession = { cookie: lanCookie.split(';', 1)[0] }
 		const refused = await viaProxy(lanOrigin, 'GET', '/api/access/members', lanSession)
 		if (refused.status !== 403 || JSON.parse(refused.body).code !== 'access.admin_origin_rejected')
 			throw new Error(`Roster administration on ${lanOrigin} returned HTTP ${refused.status}: ${refused.body}`)
 		if ((await viaProxy(lanOrigin, 'GET', '/api/session', lanSession)).status !== 200) throw new Error(`The session on ${lanOrigin} does not work there.`)
 
-		// The https origin: a CLI invite for it signs in with Secure, and administration works there.
-		const secureLink = specdeskCli('invite', 'create', '--member', ownerNickname(output), '--origin', secureOrigin, '--workspace', workspaceRoot).match(/(\S+)\/login#(specdesk_i_\S+)/u)
-		if (secureLink?.[1] !== secureOrigin) throw new Error(`specdesk invite create --origin did not name ${secureOrigin}.`)
-		const secureLogin = await viaProxy(secureOrigin, 'POST', '/api/session/login', { 'content-type': 'application/json', origin: secureOrigin }, JSON.stringify({ credential: secureLink[2] }))
+		// The https origin: sign-in sets Secure, and roster and platform administration work there.
+		const secureLogin = await signIn(secureOrigin)
 		const secureCookie = String(secureLogin.headers['set-cookie'] ?? '')
 		if (secureLogin.status !== 200 || !/; Secure$/u.test(secureCookie)) throw new Error(`Sign-in on ${secureOrigin} returned HTTP ${secureLogin.status} with ${secureCookie}.`)
 		const secureSession = { cookie: secureCookie.split(';', 1)[0] }
 		const members = await viaProxy(secureOrigin, 'GET', '/api/access/members', secureSession)
 		if (members.status !== 200) throw new Error(`Roster administration on ${secureOrigin} returned HTTP ${members.status}: ${members.body}`)
-		const owner = JSON.parse(members.body).members.find(member => member.kind === 'human')
-		const created = await viaProxy(secureOrigin, 'POST', '/api/access/invites', { 'content-type': 'application/json', origin: secureOrigin, ...secureSession }, JSON.stringify({ memberId: owner.id }))
-		if (created.status !== 201 || !JSON.parse(created.body).url.startsWith(`${secureOrigin}/login#`))
-			throw new Error(`An invite created on ${secureOrigin} does not name it: ${created.body}`)
+		const created = await viaProxy(secureOrigin, 'POST', '/api/platform/accounts', { 'content-type': 'application/json', origin: secureOrigin, ...secureSession }, JSON.stringify({ username: 'smoke-colleague' }))
+		if (created.status !== 201 || !JSON.parse(created.body).setupLink.url.startsWith(`${secureOrigin}/setup-password#specdesk_setup_`))
+			throw new Error(`A setup link created on ${secureOrigin} does not name it: ${created.body}`)
 		// A session belongs to its origin: the LAN cookie authenticates nothing on the https origin.
 		if ((await viaProxy(secureOrigin, 'GET', '/api/access/members', lanSession)).status !== 401) throw new Error('A LAN session cookie was accepted on the https origin.')
 
-		// `specdesk invite create` without --origin names the loopback origin on the running server's port.
-		const defaultLink = specdeskCli('invite', 'create', '--member', owner.nickname, '--workspace', workspaceRoot).match(/(\S+)\/login#/u)?.[1]
-		if (defaultLink !== `http://127.0.0.1:${port}`) throw new Error(`specdesk invite create named ${defaultLink}, expected the server's loopback origin http://127.0.0.1:${port}.`)
+		// `specdesk account setup-link` without --origin names the loopback origin on the server's port, and ends
+		// the account's sessions on the running server at once.
+		const defaultLink = specdeskCli('account', 'setup-link', 'smoke-colleague').match(/(\S+)\/setup-password#/u)?.[1]
+		if (defaultLink !== `http://127.0.0.1:${port}`) throw new Error(`specdesk account setup-link named ${defaultLink}, expected http://127.0.0.1:${port}.`)
+		specdeskCli('account', 'deactivate', 'smoke-owner')
+		if ((await viaProxy(secureOrigin, 'GET', '/api/session', secureSession)).status !== 401) throw new Error('A session of an account the CLI deactivated still works on the running server.')
+		if (!specdeskCli('account', 'audit').includes('account.deactivated')) throw new Error('specdesk account audit does not list the deactivation.')
 
 		// Bound to a wildcard address, the server is reachable from other machines, but a loopback
 		// Host from a non-loopback peer is refused (Rule 01a12500-ad67-7e14-b375-78a59f822687).
@@ -491,18 +499,11 @@ async function smokeConfiguredOrigins() {
 		else {
 			console.log('Configured-origin smoke: no non-loopback IPv4 interface, so the loopback-Host-from-a-network-peer check was skipped.')
 		}
-		console.log(`Configured-origin smoke: specdesk dev --host 0.0.0.0 printed the loopback URL, both origins, the plaintext warning and one invite on each; Host and Origin gating, /mcp event streams and sign-in work through a Host-forwarding proxy${tls ? ' (TLS-terminating for the https origin)' : ''}; the http origin refuses roster administration, the https origin sets Secure and serves it; sessions stay on their origin.`)
+		console.log(`Configured-origin smoke: specdesk dev --host 0.0.0.0 printed the loopback URL, both origins, the plaintext warning and how to create the first platform administrator; Host and Origin gating, /mcp event streams and password sign-in work through a Host-forwarding proxy${tls ? ' (TLS-terminating for the https origin)' : ''}; the http origin refuses roster administration, the https origin sets Secure and serves it and platform administration; sessions stay on their origin; the account CLI works while the server runs.`)
 	}
 	finally {
 		await stopChild(cli)
 	}
-}
-
-/** The first-run manager's nickname, from `created member "<nick>" with every permission key` in the startup banner. */
-function ownerNickname(output) {
-	const nickname = output.match(/created member "([^"]+)" with every permission key/u)?.[1]
-	if (!nickname) throw new Error(`The startup output names no first-run manager.\n${output}`)
-	return nickname
 }
 
 // The Access presets on HTTP (Clause 01a11c09-a50e-7531-b16e-74ba685c6bad) and the permission keys: a human Owner's
@@ -510,12 +511,17 @@ function ownerNickname(output) {
 // (`presets.manage` is humanOnly); and the CLI applies the new preset from the Workspace file.
 async function smokeAccessPresets(specdeskCli) {
 	const origin = `http://${host}:${port}`
-	specdeskCli('member', 'add', 'smoke-owner', '--kind', 'human', '--preset', 'Owner', '--workspace', workspaceRoot)
-	const invite = specdeskCli('invite', 'create', '--member', 'smoke-owner', '--workspace', workspaceRoot).match(/specdesk_i_\S+/u)?.[0]
-	if (!invite) throw new Error('specdesk invite create printed no invite.')
-	const login = await request('POST', '/api/session/login', { 'content-type': 'application/json', origin }, JSON.stringify({ credential: invite }))
+	// The Owner is a platform account (P0-05): the CLI creates it, its owner sets a password through the link, and
+	// a member manager links it to the roster member.
+	const link = specdeskCli('account', 'create', 'presets-owner').match(/specdesk_setup_[a-z2-7]{52}/u)?.[0]
+	if (!link) throw new Error('specdesk account create printed no setup link.')
+	const password = 'presets smoke passphrase'
+	const set = await request('POST', '/api/auth/set-password', { 'content-type': 'application/json', origin }, JSON.stringify({ token: link, password }))
+	if (set.status !== 200) throw new Error(`Setting the Owner's password returned HTTP ${set.status}: ${set.body}`)
+	specdeskCli('member', 'add', 'smoke-owner', '--kind', 'human', '--preset', 'Owner', '--account', 'presets-owner', '--workspace', workspaceRoot)
+	const login = await request('POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin }, JSON.stringify({ identifier: 'presets-owner', password }))
 	const cookie = String(login.headers['set-cookie'] ?? '').split(';', 1)[0]
-	if (login.status !== 200 || !cookie) throw new Error(`Signing in with the Owner's invite returned HTTP ${login.status}: ${login.body}`)
+	if (login.status !== 200 || !cookie) throw new Error(`Signing the Owner in returned HTTP ${login.status}: ${login.body}`)
 	const session = { cookie, origin, 'sec-fetch-site': 'same-origin' }
 
 	const read = await request('GET', '/api/access-presets', session)

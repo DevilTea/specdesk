@@ -1,17 +1,34 @@
 import { defineEventHandler, setResponseHeader, setResponseStatus, type EventHandler, type H3Event } from 'h3'
 
-import type { Principal } from '../../application/access/principal'
+import type { Principal, SessionAccount } from '../../application/access/principal'
 import { authorizeOperation, type AccessOperation } from '../../application/access/policy'
 import { createScopedWorkspaceSession, type ScopedWorkspaceSession } from '../../application/access/scoped-session'
-import type { AccessService, AuthFailure } from './service'
+import type { AccountService, AccountView } from '../../platform/accounts/service'
+import { SESSION_COOKIE_NAME } from '../../platform/accounts/secrets'
+import { getAccountService } from '../platform-accounts'
+import { memberPrincipal, readCookie, type AccessService, type AuthFailure } from './service'
 import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
 
 /**
  * Authentication on every surface (accepted identity decision 4). It runs after the
  * baseline gates (Host, Origin, Sec-Fetch-Site, Content-Type, framing) and attaches the request's
  * principal to `event.context`; authorization happens in the shared application layer.
+ *
+ * 各介面接受的憑證（29 §3、D186）：
+ * - `/mcp` 只接受 Bearer token。
+ * - `/api/*` 接受 Bearer token（名冊 token，P0-07 之前），或平台帳號的 session cookie（P0-05）。用 cookie 的
+ *   改變狀態請求（POST、PUT、PATCH、DELETE）一定要帶 `Origin`，而且等於請求的 `Host` 對到的 origin：
+ *   前面的請求閘門已經拒絕不相符的 `Origin`，這裡再拒絕沒有帶的。
  */
 export type RequestClass = 'public' | 'well-known' | 'mcp' | 'api'
+
+/** 不需要登入的平台帳號路由：登入、提供者清單和設定密碼（P0-05）。 */
+const PUBLIC_AUTH_ROUTES: ReadonlySet<string> = new Set([
+	'GET /api/auth/providers',
+	'POST /api/auth/sign-in',
+	'POST /api/auth/setup-link',
+	'POST /api/auth/set-password',
+])
 
 declare module 'h3' {
 	interface H3EventContext {
@@ -26,7 +43,7 @@ export function classifyRequest(method: string, path: string): RequestClass {
 	if (pathname === '/api' || pathname.startsWith('/api/')) {
 		const upper = method.toUpperCase()
 		if (pathname === '/api/health' && (upper === 'GET' || upper === 'HEAD')) return 'public'
-		if (pathname === '/api/session/login' && upper === 'POST') return 'public'
+		if (PUBLIC_AUTH_ROUTES.has(`${upper === 'HEAD' ? 'GET' : upper} ${pathname}`)) return 'public'
 		// Nuxt Icon's collection endpoint serves static icon data, never Workspace data.
 		if (pathname.startsWith('/api/_nuxt_icon/')) return 'public'
 		return 'api'
@@ -60,12 +77,23 @@ export function sendAuthFailure(event: H3Event, failure: AuthFailure, options: R
 	return json(event, failure.status, authFailureBody(failure))
 }
 
+/**
+ * 平台 session 的 cookie（29 §3、D186）：`HttpOnly`、`SameSite=Lax`、`Path=/`，https 的 origin 加上 `Secure`
+ * （{@link secureCookieFor}）。`Max-Age` 是 session 的最長期限；閒置期限和作廢由伺服器的 session 狀態判斷。
+ */
 export function sessionCookie(name: string, value: string, maxAgeSeconds: number, secure: boolean): string {
-	return `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
+	return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
 }
 
 export function clearedCookie(name: string, secure = false): string {
-	return `${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`
+	return `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`
+}
+
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+/** 平台帳號在 principal 上的樣子。 */
+export function sessionAccountOf(account: AccountView): SessionAccount {
+	return { id: account.id, username: account.username, displayName: account.displayName, admin: account.admin }
 }
 
 /**
@@ -87,13 +115,18 @@ function headerValue(event: H3Event, name: string): string | undefined {
  * through; `/.well-known/*` answers a JSON 404 so MCP clients probing for OAuth metadata get a
  * clean "not found" instead of the SPA fallback.
  */
-export function createAccessGuardHandler(resolveAccess: () => Promise<AccessService>): EventHandler {
+export function createAccessGuardHandler(resolveAccess: () => Promise<AccessService>, resolveAccounts: () => Promise<AccountService> = getAccountService): EventHandler {
 	return defineEventHandler(async (event) => {
 		const kind = classifyRequest(event.method, event.path)
 		if (kind === 'public') return undefined
 		if (kind === 'well-known') {
 			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /mcp takes a static bearer token created with specdesk token create.' })
 		}
+		const authorization = headerValue(event, 'authorization')
+		const platformCookie = kind === 'api' && (authorization === undefined || authorization.trim() === '')
+			? readCookie(headerValue(event, 'cookie'), SESSION_COOKIE_NAME)
+			: undefined
+		if (platformCookie !== undefined) return authenticatePlatformSession(event, platformCookie, resolveAccess, resolveAccounts)
 		const access = await resolveAccess()
 		const result = await access.authenticate({
 			surface: kind === 'mcp' ? 'mcp' : 'api',
@@ -107,6 +140,33 @@ export function createAccessGuardHandler(resolveAccess: () => Promise<AccessServ
 		event.context.specdeskPrincipal = result.principal
 		return undefined
 	})
+}
+
+/**
+ * 平台帳號的 session cookie（P0-05）。cookie 有效時，principal 是連結到這個帳號的名冊成員（權限是成員的 key）；
+ * 還沒有連結時是沒有任何 key 的帳號 principal。
+ */
+async function authenticatePlatformSession(event: H3Event, cookie: string, resolveAccess: () => Promise<AccessService>, resolveAccounts: () => Promise<AccountService>) {
+	const accounts = await resolveAccounts()
+	const result = await accounts.authenticateSession(cookie, event.context.specdeskOrigin)
+	if (!result.ok) {
+		// 別的 origin 的 session：不清掉 cookie，它在自己的 origin 還有效。
+		const failure: AuthFailure = result.reason === 'other_origin'
+			? { ok: false, status: 401, code: 'auth.invalid_credential', message: 'This session was created on another origin of this server. Sign in again here.' }
+			: { ok: false, status: 401, code: 'auth.invalid_credential', message: 'Your session has ended or is not valid. Sign in again.', clearCookie: true }
+		return sendAuthFailure(event, failure, { mcp: false, cookieName: SESSION_COOKIE_NAME })
+	}
+	if (STATE_CHANGING_METHODS.has(event.method.toUpperCase()) && !headerValue(event, 'origin')?.trim()) {
+		const message = 'A state-changing request authenticated with the session cookie must send the Origin header. Browsers send it; scripts authenticate with Authorization: Bearer <token>.'
+		return json(event, 403, { status: 'rejected', code: 'request.origin_required', message, diagnostics: [{ code: 'request.origin_required', path: '/headers/origin', message }] })
+	}
+	const access = await resolveAccess()
+	const account = sessionAccountOf(result.account)
+	const member = await access.memberForAccount(account.id)
+	event.context.specdeskPrincipal = member
+		? memberPrincipal(member, 'session', result.session.id, await access.presets(), account)
+		: { type: 'account', account, credential: 'session', credentialId: result.session.id }
+	return undefined
 }
 
 export class MissingPrincipalError extends Error {

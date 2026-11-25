@@ -5,9 +5,7 @@ import { instanceGuardFailed, instanceGuardReady, recordInstanceDetails } from '
 import { currentBootId } from '../../src/persistence/boot-staleness'
 import { AccessError } from '../../src/server/access/roster'
 import { closeEventStreamsOnShutdown } from '../../src/server/event-stream'
-import { writeUnredacted } from '../../src/server/access/redaction'
 import { resolveInternalServerOrigin } from '../../src/server/internal-origin'
-import { getServerNetwork } from '../../src/server/network-access'
 import { closeServerRuntime, startServerRuntime } from '../../src/server/runtime'
 import { exitOnStartupFailure, onServerShutdown } from '../../src/server/shutdown'
 import { diagnostics } from '../../src/logging/diagnostics'
@@ -19,7 +17,7 @@ import { diagnostics } from '../../src/logging/diagnostics'
  * - 過渡期：`SPECDESK_WORKSPACE_ROOT`（`specdesk dev` 交給伺服器的內部變數）選定的 Workspace 當作唯一的專案
  *   （`src/server/projects/transitional.ts`，P0-09 移除）。Workspace 的版面和 Git 在實例守衛之前檢查
  *   （`01-transitional-workspace.ts`）。
- * - 過渡專案在啟動時就打開：實例守衛完成後先 `recover()`，再開名冊、印出第一次的登入連結。打不開時以狀態碼 2
+ * - 過渡專案在啟動時就打開：實例守衛完成後先 `recover()`，再開名冊、必要時印出怎麼連結平台帳號。打不開時以狀態碼 2
  *   結束。
  * - 原本的 server hold（`.server-hold.json`）拿掉了：同一個資料目錄只有一個實例由實例守衛負責；CLI 需要的
  *   內部 origin 記在實例守衛的 `instance.json`。
@@ -31,7 +29,7 @@ export default defineNitroPlugin(() => {
 	const workspaceRoot = configuredRoot ? resolve(configuredRoot) : undefined
 	const origin = resolveInternalServerOrigin()
 	recordInstanceDetails({ origin })
-	// 開機識別讓 `specdesk invite create` 不相信上一次開機留下、pid 剛好被重複使用的 `instance.json`。
+	// 開機識別讓 `specdesk account create` 等 CLI 不相信上一次開機留下、pid 剛好被重複使用的 `instance.json`。
 	void currentBootId().then((bootId) => { if (bootId) recordInstanceDetails({ bootId }) })
 	const runtime = startServerRuntime({
 		dataDirectory: getPlatformConfig().home,
@@ -49,11 +47,11 @@ export default defineNitroPlugin(() => {
 			const recovery = project.startupRecovery
 			if (recovery.changed)
 				diagnostics.info(`specdesk: recovered the storage of ${project.persistence.root}: ${recovery.rolledBack} rolled back, ${recovery.committed} committed, ${recovery.discarded} discarded, ${recovery.temporaryFilesRemoved} temporary file(s) removed.`)
-			// 現在就打開（必要時建立）這個 Workspace 的名冊：不安全或不符的名冊讓伺服器停下，而不是每個請求都失敗；
-			// 沒有人類 Owner 的名冊建立一位，並印出一次性的登入連結（decision 8）。
+			// 現在就打開（必要時建立）這個 Workspace 的名冊：不安全或不符的名冊讓伺服器停下，而不是每個請求都失敗。
+			// P0-05：名冊裡沒有連結到平台帳號的管理者時，印出怎麼建立平台帳號、怎麼連結；不再自動建立成員或登入連結。
 			const access = await project.access()
-			const banner = await access.bootstrap([origin, ...getServerNetwork().origins.map(entry => entry.origin)])
-			if (banner) writeUnredacted(banner)
+			const notice = await access.startupNotice()
+			if (notice) diagnostics.info(notice.join('\n'))
 			if (access.store.paths) diagnostics.info(`specdesk: access roster ${access.hint} for ${access.workspaceRoot} (${access.store.paths.file}).`)
 		})
 		.catch((error: unknown) => {

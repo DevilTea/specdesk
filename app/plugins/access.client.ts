@@ -11,8 +11,9 @@ import { isRetryableRead, shouldRetryRead, transientRetryDelay } from '../utils/
  *
  * - When a session ends mid-use (sign-out elsewhere, Owner revoke, expiry), the next request gets
  *   `401 auth.required` or `auth.invalid_credential`; the Workbench returns to `/login`, keeping
- *   the page to come back to. The session probe itself (`GET /api/session`) and the sign-in
- *   request own their 401: for them it is the expected signed-out answer, handled by their callers.
+ *   the page to come back to. The session probe itself (`GET /api/session`) and the sign-in and
+ *   password setup requests (`/api/auth/*`) own their 401: for them it is the expected answer,
+ *   handled by their callers.
  * - A request refused with `403` re-reads the session (`useAccess().reload()`), so changed keys
  *   apply to what the Workbench offers even before (or without) the stream's `access.changed`.
  * - A request that gets no response at all reports the server unreachable (brief h); any response
@@ -38,9 +39,9 @@ export default defineNuxtPlugin({
 		let redirecting = false
 
 		function sessionEnded(path: string): void {
-			if (redirecting || path === '/api/session' || path === '/api/session/login') return
+			if (redirecting || path === '/api/session' || path.startsWith('/api/auth/')) return
 			const current = router.currentRoute.value
-			if (current.path === '/login' || current.path.startsWith('/preview')) return
+			if (current.path === '/login' || current.path === '/setup-password' || current.path.startsWith('/preview')) return
 			redirecting = true
 			// Forget the member locally; asking the server again would only repeat the 401.
 			useAccess().expire()

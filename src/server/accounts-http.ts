@@ -1,0 +1,244 @@
+import { getQuery, getRouterParam, readBody, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
+import { z } from 'zod'
+
+import { describeProvider } from '../platform/accounts/providers'
+import { clientAddress } from '../platform/accounts/rate-limit'
+import { SESSION_COOKIE_NAME, setupLinkUrl } from '../platform/accounts/secrets'
+import { AccountError, ACCOUNT_ERROR_HTTP_STATUS, MAX_SETUP_LINK_HOURS, type AccountService, type AccountView, type IssuedSetupLink } from '../platform/accounts/service'
+import { getPlatformConfig } from '../platform/config'
+import { parseHttpPayload } from './authoring-http'
+import { clearedCookie, requestPrincipal, secureCookieFor, sessionCookie } from './access/http'
+import { requestOrigin, servesRosterAdministration } from './loopback-guard'
+import { getAccountService } from './platform-accounts'
+
+/**
+ * 平台帳號和登入的 HTTP 介面（P0-05、29 §3、D118、D186、D187）。
+ *
+ * 不需要登入的（`classifyRequest` 列為 public）：
+ * - `GET /api/auth/providers`：啟用的登入提供者和密碼最短長度，登入頁照這個畫。
+ * - `POST /api/auth/sign-in`：`{ identifier, password, provider? }`，成功時設定 session cookie。
+ * - `POST /api/auth/setup-link`：`{ token }`，設定密碼的頁面先查連結是誰的、什麼時候到期。
+ * - `POST /api/auth/set-password`：`{ token, password }`，用一次性的設定連結設定密碼。
+ *
+ * 平台管理員（啟用中的帳號、cookie session，只在 loopback 或 https 的 origin 提供，和名冊管理一樣，因為回應帶
+ * 一次性的設定連結）：
+ * - `GET /api/platform/accounts`、`POST /api/platform/accounts`、`PATCH /api/platform/accounts/:id`
+ *   （`displayName`、`email`、`admin`、`active`）、`POST /api/platform/accounts/:id/setup-link`；
+ * - `GET /api/platform/audit`：平台 audit log。
+ *
+ * 權杖只放在設定連結網址的 fragment 和請求的 body 裡，不放在路徑或查詢參數，不會進 log。
+ */
+
+function respond(event: H3Event, status: number, body: unknown) {
+	setResponseStatus(event, status)
+	setResponseHeader(event, 'Cache-Control', 'no-store')
+	return body
+}
+
+function refusal(event: H3Event, status: number, code: string, message: string, path = '/') {
+	return respond(event, status, { status: status === 403 ? 'blocked' : 'rejected', code, message, diagnostics: [{ code, path, message }] })
+}
+
+function accountErrorResponse(event: H3Event, error: unknown) {
+	if (!(error instanceof AccountError)) throw error
+	if (error.retryAfterSeconds) setResponseHeader(event, 'Retry-After', error.retryAfterSeconds)
+	const status = ACCOUNT_ERROR_HTTP_STATUS[error.code] ?? 400
+	return respond(event, status, { status: status === 429 || status === 401 ? 'rejected' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
+}
+
+function matchedOrigin(event: H3Event): string {
+	const origin = requestOrigin(event)
+	if (!origin) throw new Error('No matched origin is attached to this request; the request gate must run first.')
+	return origin.origin
+}
+
+function header(event: H3Event, name: string): string | undefined {
+	const value = event.node.req.headers[name]
+	return Array.isArray(value) ? value.join(', ') : value
+}
+
+/** 頻率限制用的連線來源（`SPECDESK_TRUST_PROXY`，見 `rate-limit.ts` 的 `clientAddress`）。 */
+export function requestClientAddress(event: H3Event, trustProxy: boolean = getPlatformConfig().network.trustProxy): string {
+	return clientAddress({ remoteAddress: event.node.req.socket?.remoteAddress, forwardedFor: header(event, 'x-forwarded-for'), trustProxy })
+}
+
+const MAX_SECRET_FIELD = 2048
+const signInSchema = z.object({ identifier: z.string().max(320), password: z.string().max(MAX_SECRET_FIELD * 4), provider: z.string().max(64).optional() }).strict()
+const tokenSchema = z.object({ token: z.string().max(MAX_SECRET_FIELD) }).strict()
+const setPasswordSchema = z.object({ token: z.string().max(MAX_SECRET_FIELD), password: z.string().max(MAX_SECRET_FIELD * 4) }).strict()
+const hoursSchema = z.number().int().min(1).max(MAX_SETUP_LINK_HOURS)
+const createAccountSchema = z.object({
+	username: z.string().max(64),
+	displayName: z.string().max(400).optional(),
+	email: z.union([z.string().max(320), z.null()]).optional(),
+	admin: z.boolean().optional(),
+	setupLinkHours: hoursSchema.optional(),
+}).strict()
+const updateAccountSchema = z.object({
+	displayName: z.string().max(400).optional(),
+	email: z.union([z.string().max(320), z.null()]).optional(),
+	admin: z.boolean().optional(),
+	active: z.boolean().optional(),
+}).strict()
+const regenerateSchema = z.object({ setupLinkHours: hoursSchema.optional() }).strict()
+
+export type HttpAccountServices = Readonly<{ accounts: () => Promise<AccountService>; trustProxy?: () => boolean }>
+
+const defaults: HttpAccountServices = { accounts: getAccountService }
+
+async function body(event: H3Event): Promise<unknown> {
+	return (await readBody(event)) ?? {}
+}
+
+export async function providersForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const accounts = await services.accounts()
+	return respond(event, 200, { providers: accounts.providers().map(describeProvider), passwordMinLength: accounts.passwordMinLength })
+}
+
+export async function signInForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const parsed = parseHttpPayload(signInSchema, await body(event))
+	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	const accounts = await services.accounts()
+	try {
+		const result = await accounts.signIn(parsed.data, {
+			clientAddress: requestClientAddress(event, services.trustProxy?.()),
+			origin: matchedOrigin(event),
+			userAgent: header(event, 'user-agent'),
+		})
+		setResponseHeader(event, 'Set-Cookie', sessionCookie(SESSION_COOKIE_NAME, result.cookieValue, result.maxAgeSeconds, secureCookieFor(event)))
+		return respond(event, 200, { account: publicAccount(result.account), session: { id: result.session.id, expiresAt: result.session.expiresAt } })
+	}
+	catch (error) {
+		return accountErrorResponse(event, error)
+	}
+}
+
+export async function inspectSetupLinkForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const parsed = parseHttpPayload(tokenSchema, await body(event))
+	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	const accounts = await services.accounts()
+	try {
+		return respond(event, 200, await accounts.inspectSetupLink(parsed.data.token, { clientAddress: requestClientAddress(event, services.trustProxy?.()) }))
+	}
+	catch (error) {
+		return accountErrorResponse(event, error)
+	}
+}
+
+export async function setPasswordForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const parsed = parseHttpPayload(setPasswordSchema, await body(event))
+	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	const accounts = await services.accounts()
+	try {
+		const account = await accounts.setPasswordWithLink(parsed.data.token, parsed.data.password, { clientAddress: requestClientAddress(event, services.trustProxy?.()) })
+		return respond(event, 200, { status: 'password_set', username: account.username })
+	}
+	catch (error) {
+		return accountErrorResponse(event, error)
+	}
+}
+
+/** 登入的人看得到的帳號欄位。 */
+function publicAccount(account: AccountView) {
+	return { id: account.id, username: account.username, displayName: account.displayName, email: account.email, admin: account.admin }
+}
+
+/** 登出：作廢這個 session，清掉 cookie。 */
+export async function signOutForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const principal = requestPrincipal(event)
+	if (principal.type !== 'system' && principal.credential === 'session') await (await services.accounts()).signOut(principal.credentialId)
+	setResponseHeader(event, 'Set-Cookie', clearedCookie(SESSION_COOKIE_NAME, secureCookieFor(event)))
+	return respond(event, 200, { status: 'signed_out' })
+}
+
+// ---- 平台管理員 ----
+
+/** origin 的拒絕和是誰無關，所以在讀 body、查權限之前。 */
+function refuseAdminOrigin(event: H3Event): unknown | undefined {
+	if (servesRosterAdministration(requestOrigin(event))) return undefined
+	return refusal(event, 403, 'platform.admin_origin_rejected', 'Platform administration is not served on a plain-HTTP network origin, because its answers carry one-time setup links. Use the loopback URL on the server host, an https origin, or the specdesk account commands.')
+}
+
+/**
+ * 平台管理員的前置檢查：origin（loopback 或 https，和名冊管理一樣）、cookie session 的帳號，以及那個帳號
+ * 現在是不是啟用中的平台管理員（每次讀資料庫）。通過時回傳管理員的帳號 ID。
+ */
+async function requireAdmin(event: H3Event, accounts: AccountService): Promise<Readonly<{ ok: true; accountId: string }> | Readonly<{ ok: false; response: unknown }>> {
+	const refused = refuseAdminOrigin(event)
+	if (refused) return { ok: false, response: refused }
+	const principal = requestPrincipal(event)
+	const accountId = principal.type === 'account' ? principal.account.id : principal.type === 'member' ? principal.account?.id : undefined
+	if (accountId === undefined || principal.credential !== 'session')
+		return { ok: false, response: refusal(event, 403, 'platform.admin_required', 'Platform administration needs a platform administrator signed in to the Workbench; bearer tokens cannot perform it.') }
+	if (!await accounts.isActiveAdmin(accountId))
+		return { ok: false, response: refusal(event, 403, 'platform.admin_required', 'Only a platform administrator can manage accounts.') }
+	return { ok: true, accountId }
+}
+
+async function admin(event: H3Event, services: HttpAccountServices, run: (accounts: AccountService, adminId: string) => Promise<unknown>, status = 200) {
+	const accounts = await services.accounts()
+	const allowed = await requireAdmin(event, accounts)
+	if (!allowed.ok) return allowed.response
+	try {
+		return respond(event, status, await run(accounts, allowed.accountId))
+	}
+	catch (error) {
+		return accountErrorResponse(event, error)
+	}
+}
+
+/** 設定連結在回應裡的樣子：網址用請求的 origin（Workbench 開在哪個 origin，連結就指向哪裡）。 */
+function linkBody(event: H3Event, link: IssuedSetupLink) {
+	return { url: setupLinkUrl(matchedOrigin(event), link.token), expiresAt: link.expiresAt }
+}
+
+export function listAccountsForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	return admin(event, services, async accounts => ({ accounts: await accounts.listAccounts() }))
+}
+
+export async function createAccountForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const refused = refuseAdminOrigin(event)
+	if (refused) return refused
+	const parsed = parseHttpPayload(createAccountSchema, await body(event))
+	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	return admin(event, services, async (accounts, adminId) => {
+		const created = await accounts.createAccount(parsed.data, { kind: 'account', accountId: adminId })
+		return { account: created.account, setupLink: linkBody(event, created.setupLink) }
+	}, 201)
+}
+
+export async function updateAccountForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const id = getRouterParam(event, 'id', { decode: true }) ?? ''
+	const refused = refuseAdminOrigin(event)
+	if (refused) return refused
+	const parsed = parseHttpPayload(updateAccountSchema, await body(event))
+	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	return admin(event, services, async (accounts, adminId) => {
+		const actor = { kind: 'account', accountId: adminId } as const
+		const { displayName, email, admin: makeAdmin, active } = parsed.data
+		let account = await accounts.getAccount(id)
+		if (displayName !== undefined || email !== undefined) account = (await accounts.updateProfile(id, { ...(displayName !== undefined ? { displayName } : {}), ...(email !== undefined ? { email } : {}) }, actor)).account
+		if (makeAdmin !== undefined) account = (await accounts.setAdmin(id, makeAdmin, actor)).account
+		if (active === false) account = (await accounts.deactivate(id, actor)).account
+		if (active === true) account = (await accounts.restore(id, actor)).account
+		return { account }
+	})
+}
+
+export async function regenerateSetupLinkForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const id = getRouterParam(event, 'id', { decode: true }) ?? ''
+	const refused = refuseAdminOrigin(event)
+	if (refused) return refused
+	const parsed = parseHttpPayload(regenerateSchema, await body(event))
+	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	return admin(event, services, async (accounts, adminId) => {
+		const issued = await accounts.regenerateSetupLink(id, { kind: 'account', accountId: adminId }, parsed.data)
+		return { account: issued.account, setupLink: linkBody(event, issued.setupLink), revokedSessions: issued.revokedSessions }
+	}, 201)
+}
+
+export function listAuditForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const query = getQuery(event)
+	const limit = typeof query.limit === 'string' && /^\d{1,4}$/u.test(query.limit) ? Number(query.limit) : 100
+	return admin(event, services, async accounts => ({ events: await accounts.audit({ limit }) }))
+}

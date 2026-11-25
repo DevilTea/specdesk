@@ -6,10 +6,12 @@ import { createWorkspaceApplicationSession, type WorkspaceApplicationSession } f
 import { createSpecdeskMcpHttpHandler } from '../../mcp/server'
 import { FileNativePersistence, type FileNativePersistenceOptions, type RecoveryReport } from '../../persistence/file-native'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../product/workspace-schema'
+import type { AccountService } from '../../platform/accounts/service'
 import { AccessService } from '../access/service'
 import { AccessStore } from '../access/store'
 import { createWorkspaceAccessPresetsReader } from '../access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from '../event-stream'
+import { getAccountService } from '../platform-accounts'
 import { projectDataLayout, type ProjectDataLayout } from './layout'
 import type { ProjectRuntimeRecord } from './lookup'
 
@@ -36,8 +38,8 @@ export type ProjectContext = Readonly<{
 	eventStreams: EventStreamHub
 	mcp: McpHttpHandler
 	/**
-	 * 過渡期：這個 Workspace 在 `$SPECDESK_HOME` 的檔案名冊和登入（uiux 沿用）。P0-05 改成平台帳號、P0-06
-	 * 改成專案成員之後移除。
+	 * 過渡期：這個 Workspace 在 `$SPECDESK_HOME` 的檔案名冊（uiux 沿用）。人的登入已經改成平台帳號（P0-05），
+	 * 名冊的人類成員用 `accountId` 連結帳號；P0-06 改成專案成員之後移除。
 	 */
 	access(): Promise<AccessService>
 	/**
@@ -69,6 +71,8 @@ export type ProjectContextOptions = Readonly<{
 	dataDirectory: string
 	/** 整個伺服器程序共用的實例 ID（`X-Specdesk-Server-Instance`、`hello`）。 */
 	serverInstanceId: string
+	/** 平台帳號服務；預設是伺服器共用的那一份（`getAccountService`，P0-05）。 */
+	accounts?: () => Promise<AccountService>
 	/** 儲存引擎的額外選項；只給測試（例如 `fault`、`lockWaitMilliseconds`）。 */
 	engine?: Partial<Pick<FileNativePersistenceOptions, 'fault' | 'lockWaitMilliseconds'>>
 }>
@@ -102,21 +106,38 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	const stopCommitEvents = publishCommits(events, persistence)
 	const stopLeaseEvents = publishLeaseChanges(events, leases)
 	let accessService: AccessService | undefined
+	let accountService: AccountService | undefined
+	const resolveAccounts = options.accounts ?? getAccountService
 	const eventStreams = createEventStreamHub({
 		bus: events,
-		credentialKeys: principal => accessService?.credentialKeys(principal),
-		// 租約是在讀取時才結束，CLI 也會直接改磁碟上的名冊：每次心跳都看一次，讓到期的租約和伺服器外的
-		// 名冊變更一樣會發出事件。
+		// 平台 session（P0-05）先看平台帳號那邊記得的 session 狀態，再看名冊成員是否還連結到這個帳號。
+		credentialKeys: (principal) => {
+			if (principal.credential === 'session' && !accountService?.sessionActive(principal.credentialId)) return undefined
+			return accessService?.credentialKeys(principal)
+		},
+		// 租約是在讀取時才結束，CLI 也會直接改磁碟上的名冊和平台資料庫：每次心跳都看一次，讓到期的租約、伺服器外的
+		// 名冊變更和在別的程序結束的 session 一樣生效。
 		onHeartbeat: async () => {
 			leases.list()
 			await accessService?.refresh()
+			await accountService?.refreshSessions()
 		},
 	})
 	let pendingAccess: Promise<AccessService> | undefined
 	function access(): Promise<AccessService> {
 		pendingAccess ??= (async () => {
 			const store = (await AccessStore.open({ workspaceRoot: persistence.root, home: options.dataDirectory, create: true }))!
-			accessService = new AccessService({ store, leases, presets: createWorkspaceAccessPresetsReader(persistence.root, persistence.layout) })
+			accessService = new AccessService({
+				store,
+				leases,
+				presets: createWorkspaceAccessPresetsReader(persistence.root, persistence.layout),
+				accountActive: async accountId => (await resolveAccounts()).isActive(accountId),
+			})
+			// 平台帳號的 session 或狀態被這個程序改變（登出、停用、重新產生連結）時，立刻重新檢查開著的串流。
+			void resolveAccounts().then((accounts) => {
+				accountService = accounts
+				accounts.onChange(() => eventStreams.revalidate())
+			}).catch(() => { /* 平台資料庫沒有開：沒有平台 session 可以檢查 */ })
 			// 名冊變更發出 `access.changed`；任何存取變更都重新檢查開著的串流。
 			accessService.onChange((change) => {
 				if (change.roster) events.publish({ type: 'access.changed' })

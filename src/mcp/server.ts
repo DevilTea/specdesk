@@ -37,7 +37,7 @@ export function specdeskMcpInstructions(principal: Principal): string {
 	const keys = effectiveKeys(principal)
 	const identity = principal.type === 'member'
 		? `Authenticated as ${principal.nickname} (${principal.kind}, ${memberLabelName(principal.label)}). Your effective permission keys: ${keys.length > 0 ? keys.join(', ') : 'none'}.`
-		: `Authenticated as ${principal.id}.`
+		: principal.type === 'system' ? `Authenticated as ${principal.id}.` : `Authenticated as the platform account ${principal.account.username}, not a member of this Workspace.`
 	return `${identity} Tools your permission keys do not allow refuse with auth.scope_denied naming the missing keys (requiredKeys). ${LEASE_RECIPE}`
 }
 
@@ -136,7 +136,7 @@ export function principalFromAuthInfo(authInfo: AuthInfo | undefined): Principal
 export function principalAuthInfo(principal: Principal): AuthInfo {
 	return {
 		token: '<redacted>',
-		clientId: principal.type === 'member' ? principal.memberId : principal.id,
+		clientId: principal.type === 'member' ? principal.memberId : principal.type === 'system' ? principal.id : `account:${principal.account.id}`,
 		scopes: [...effectiveKeys(principal)],
 		extra: { [PRINCIPAL_AUTH_INFO_KEY]: principal },
 	}

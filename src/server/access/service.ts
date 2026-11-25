@@ -1,49 +1,43 @@
 import { createHash } from 'node:crypto'
-import { userInfo } from 'node:os'
 
-import { BUILT_IN_ACCESS_PRESETS, grantedKeys, keysOfPreset, PERMISSION_KEYS, writeKeyForKind, type PermissionKey } from '../../application/access/keys'
+import { BUILT_IN_ACCESS_PRESETS, grantedKeys, keysOfPreset, writeKeyForKind, type PermissionKey } from '../../application/access/keys'
 import { memberLabel, type LabelPreset } from '../../application/access/labels'
 import type { Lease, LeaseManager } from '../../application/access/leases'
 import {
 	type MemberPrincipal,
-	type Principal,
+	type SessionAccount,
 	type SystemPrincipal,
 	type SystemPrincipalId,
 } from '../../application/access/principal'
-import { isLoopbackHostname } from '../network-access'
 import { generateCredential, parseCredential, sessionCookieName } from './credentials'
 import {
 	AccessError,
 	addMember,
 	applyUsage,
-	createInvite,
 	createToken,
-	hasHumanManager,
-	isSessionActive,
 	isTokenActive,
-	loginWithCredential,
 	removeMember,
-	revokeSessions,
 	revokeToken,
-	sanitizeNickname,
 	setMember,
 	summarizeMembers,
 	verifyCredential,
-	SESSION_ABSOLUTE_MS,
 	type AccessFile,
 	type MemberSummary,
 	type Mutation,
 	type StoredMember,
-	type StoredSession,
 	type StoredToken,
 } from './roster'
 import type { AccessStore } from './store'
 import { diagnostics } from '../../logging/diagnostics'
 
 /**
- * The live server's view of its Workspace roster: authentication of every request, sign-in,
- * the in-memory system principals, rate limiting, the "MCP clients without a token" notice and
- * Owner administration (accepted identity decisions 1-4, 8, 10 and 12).
+ * The live server's view of its Workspace roster: bearer token authentication, the in-memory
+ * system principals, rate limiting of token guesses, the "MCP clients without a token" notice and
+ * Owner administration (accepted identity decisions 1-4, 10 and 12).
+ *
+ * P0-05：人在 Workbench 登入改用平台帳號（`src/platform/accounts/`），名冊的邀請連結和名冊 session 不再
+ * 能登入。名冊留下的部分（成員的權限 key、Agent 和人的 token）在 P0-06、P0-07 取代它之前照常運作；人類成員
+ * 透過 `accountId` 連結到平台帳號，平台 session 的權限就是那個成員的 key（{@link AccessService.memberForAccount}）。
  */
 export type AuthSurface = 'api' | 'mcp'
 
@@ -72,7 +66,7 @@ export type AuthFailure = Readonly<{
 	retryAfterSeconds?: number
 }>
 
-export type AuthResult = Readonly<{ ok: true; principal: Principal }> | AuthFailure
+export type AuthResult = Readonly<{ ok: true; principal: MemberPrincipal | SystemPrincipal }> | AuthFailure
 
 /** What an access change touched: `roster` when members, their kinds or their keys changed. */
 export type AccessChange = Readonly<{ roster: boolean }>
@@ -91,6 +85,11 @@ export type AccessServiceOptions = Readonly<{
 	 * hint names (`readWorkspaceAccessPresets`); the built-in presets when omitted.
 	 */
 	presets?: () => Promise<readonly LabelPreset[]>
+	/**
+	 * 平台帳號是否啟用（P0-05 的過渡檢查）：連結到停用帳號的人類成員，它的名冊 token 在帳號停用期間
+	 * 不能用（29 §2：停用帳號時 token 一起失效）。沒有給時不檢查。
+	 */
+	accountActive?: (accountId: string) => Promise<boolean>
 }>
 
 const RATE_WINDOW_MS = 60_000
@@ -98,16 +97,14 @@ const RATE_LIMIT = 10
 const USAGE_FLUSH_MS = 60_000
 const MAX_MCP_ATTEMPTS = 50
 
-export const SESSION_COOKIE_MAX_AGE_SECONDS = Math.floor(SESSION_ABSOLUTE_MS / 1000)
-
 export class AccessService {
 	readonly store: AccessStore
 	private readonly leases: LeaseManager
 	private readonly now: () => number
+	private readonly accountActive: ((accountId: string) => Promise<boolean>) | undefined
 	private readonly system = new Map<string, SystemPrincipal>()
 	private readonly failures = new Map<string, Map<string, number>>()
 	private readonly tokenUsage = new Map<string, number>()
-	private readonly sessionUsage = new Map<string, number>()
 	private readonly flushedAt = new Map<string, number>()
 	private flushing: Promise<void> | undefined
 	private readonly attempts: McpAttempt[] = []
@@ -121,6 +118,7 @@ export class AccessService {
 		this.store = options.store
 		this.leases = options.leases
 		this.now = options.now ?? (() => Date.now())
+		this.accountActive = options.accountActive
 		this.readPresets = options.presets ?? (async () => BUILT_IN_ACCESS_PRESETS)
 		this.captureCredential = generateCredential('session', this.store.data.hint).value
 		this.system.set(this.captureCredential, systemPrincipal('system:capture'))
@@ -151,22 +149,38 @@ export class AccessService {
 
 	/**
 	 * The keys a member principal's credential grants now, by the roster this server last read, or
-	 * `undefined` once the credential (Token or session) or its member has ended. An open event
-	 * stream is checked with it, so ending a session closes it (Rule 01a11485-f3f6-72df-b43a-91905eb4970c).
+	 * `undefined` once the Token or its member has ended. An open event stream is checked with it, so
+	 * ending a credential closes it (Rule 01a11485-f3f6-72df-b43a-91905eb4970c).
+	 *
+	 * 平台 session（P0-05）：這裡只檢查名冊那一半，也就是成員還在、仍然連結到同一個帳號；session 本身是否
+	 * 有效由平台帳號那邊檢查（`src/server/projects/context.ts`）。
 	 */
 	credentialKeys(principal: MemberPrincipal): readonly PermissionKey[] | undefined {
 		const file = this.store.data
 		const now = this.now()
+		const member = file.members.find(item => item.id === principal.memberId)
+		if (!member) return undefined
 		if (principal.credential === 'token') {
 			const token = file.tokens.find(item => item.id === principal.credentialId)
 			if (!token || token.memberId !== principal.memberId || !isTokenActive(token, now)) return undefined
 		}
-		else {
-			const session = file.sessions.find(item => item.id === principal.credentialId)
-			if (!session || session.memberId !== principal.memberId || !isSessionActive(session, now, this.sessionUsage.get(session.id))) return undefined
+		else if (!principal.account || member.accountId !== principal.account.id) {
+			return undefined
 		}
-		const member = file.members.find(item => item.id === principal.memberId)
-		return member ? memberKeys(member) : undefined
+		return memberKeys(member)
+	}
+
+	/**
+	 * 連結到這個平台帳號的名冊成員；沒有時回傳 undefined。名冊的重新讀取最多每秒一次，找不到時再強制讀一次
+	 * （名冊沒變時只是一次 stat），所以 CLI 剛連結的帳號下一個請求就生效，和剛建立的 token 一樣。
+	 */
+	async memberForAccount(accountId: string): Promise<StoredMember | undefined> {
+		const find = () => this.store.data.members.find(member => member.kind === 'human' && member.accountId === accountId)
+		await this.refresh()
+		const member = find()
+		if (member) return member
+		await this.refresh(true)
+		return find()
 	}
 
 	get hint(): string {
@@ -287,14 +301,20 @@ export class AccessService {
 		await this.refresh()
 		const address = input.remoteAddress ?? 'unknown'
 		const bearer = parseBearer(input.authorization)
-		const cookie = input.surface === 'api' ? readCookie(input.cookieHeader, this.cookieName) : undefined
-		const presented = bearer.value ?? cookie
 		if (bearer.malformed) {
 			if (this.rateLimited(address)) return this.rateLimitFailure()
 			this.recordFailure(address, input.authorization ?? '')
 			return this.invalid('', input.surface)
 		}
-		if (presented === undefined) return this.required(input.surface)
+		if (bearer.value === undefined) {
+			// 名冊的 cookie 只剩程序內的系統憑證會用；舊的名冊 session（P0-05 之前）不再能登入，回應時清掉它。
+			const cookie = input.surface === 'api' ? readCookie(input.cookieHeader, this.cookieName) : undefined
+			if (cookie === undefined) return this.required(input.surface)
+			const system = this.system.get(cookie)
+			if (system) return { ok: true, principal: system }
+			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'Workspace roster sessions were replaced by platform accounts. Sign in again.', clearCookie: true }
+		}
+		const presented = bearer.value
 
 		// System credentials: in-memory, read routes only, never on /mcp. They are exact in-process
 		// secrets, so the per-address limiter (shared by every loopback client) never blocks them.
@@ -306,29 +326,23 @@ export class AccessService {
 		if (this.rateLimited(address)) return this.rateLimitFailure()
 
 		const now = this.now()
-		let verification = verifyCredential(this.store.data, presented, now, { lastSeen: id => this.sessionUsage.get(id) })
+		let verification = verifyCredential(this.store.data, presented, now)
 		// A credential of this roster that is not known yet was usually just created by the CLI
 		// (reloads are throttled to once a second): re-read the store once before refusing it.
 		if (!verification.ok && verification.reason === 'unknown' && parseCredential(presented)?.hint === this.hint) {
 			await this.refresh(true)
-			verification = verifyCredential(this.store.data, presented, now, { lastSeen: id => this.sessionUsage.get(id) })
+			verification = verifyCredential(this.store.data, presented, now)
 		}
-		const expectedKind = bearer.value !== undefined ? 'token' : 'session'
-		if (!verification.ok || verification.kind !== expectedKind) {
+		if (!verification.ok || verification.kind !== 'token') {
 			this.recordFailure(address, presented)
-			return this.invalid(presented, input.surface, bearer.value === undefined)
+			return this.invalid(presented, input.surface)
 		}
-		if (verification.kind === 'token') {
-			this.recordUsage(this.tokenUsage, verification.token!.id, now)
-			return { ok: true, principal: memberPrincipal(verification.member, 'token', verification.token!.id, await this.presets()) }
-		}
-		// A session belongs to the origin where it was created (Rule 01a11485-ed4a-766b-a51c-af2b9ffb1fcb):
-		// a cookie presented on another origin, or with no matched origin, authenticates nothing. It is
-		// not a guess, so it does not count toward the rate limit, and the cookie is kept for its own origin.
-		if (!input.origin || !sessionServesOrigin(verification.session!, input.origin))
-			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'This session was created on another origin of this server. Sign in again here.' }
-		this.recordUsage(this.sessionUsage, verification.session!.id, now)
-		return { ok: true, principal: memberPrincipal(verification.member, 'session', verification.session!.id, await this.presets()) }
+		// 連結到停用帳號的成員：帳號停用期間，它的 token 一起失效（29 §2）。不算猜測，不計入頻率限制。
+		const accountId = verification.member.accountId
+		if (accountId !== undefined && this.accountActive && !await this.accountActive(accountId))
+			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to is deactivated, so its tokens do not work.' }
+		this.recordUsage(this.tokenUsage, verification.token!.id, now)
+		return { ok: true, principal: memberPrincipal(verification.member, 'token', verification.token!.id, await this.presets()) }
 	}
 
 	private recordUsage(map: Map<string, number>, id: string, now: number): void {
@@ -338,91 +352,35 @@ export class AccessService {
 		void this.flushUsage()
 	}
 
-	/** Writes buffered `lastUsedAt` / `lastSeenAt` (at most once a minute per credential). */
+	/** Writes buffered `lastUsedAt` (at most once a minute per Token). */
 	async flushUsage(): Promise<void> {
 		if (!this.store.persistent) return
 		if (this.flushing) return this.flushing
 		const tokens = new Map(this.tokenUsage)
-		const sessions = new Map(this.sessionUsage)
-		this.flushing = this.store.update(file => ({ file: applyUsage(file, { tokens, sessions }), result: undefined }))
+		this.flushing = this.store.update(file => ({ file: applyUsage(file, { tokens, sessions: new Map() }), result: undefined }))
 			.catch((error: unknown) => { diagnostics.warn(`specdesk: could not record credential usage: ${error instanceof Error ? error.message : String(error)}`) })
 			.finally(() => { this.flushing = undefined })
 		return this.flushing
 	}
 
-	/** `POST /api/session/login`: an invite (single use) or a member token becomes a fresh session. */
-	async login(credential: unknown, meta: Readonly<{ remoteAddress?: string; userAgent?: string; origin: string }>): Promise<
-		| Readonly<{ ok: true; member: StoredMember; cookieValue: string; cookieName: string; maxAgeSeconds: number }>
-		| AuthFailure
-	> {
-		await this.refresh()
-		const address = meta.remoteAddress ?? 'unknown'
-		if (typeof credential !== 'string' || credential.trim() === '') return this.required('api')
-		const presented = credential.trim()
-		if (this.rateLimited(address)) return this.rateLimitFailure()
-		let check = verifyCredential(this.store.data, presented, this.now())
-		if (!check.ok && check.reason === 'unknown' && parseCredential(presented)?.hint === this.hint) {
-			await this.refresh(true)
-			check = verifyCredential(this.store.data, presented, this.now())
-		}
-		if (!check.ok || check.kind === 'session') {
-			this.recordFailure(address, presented)
-			return this.invalid(presented, 'api')
-		}
-		try {
-			const outcome = await this.mutate<Readonly<{ member: StoredMember; cookieValue: string }>>((file) => {
-				const fresh = verifyCredential(file, presented, this.now())
-				if (!fresh.ok || fresh.kind === 'session') throw new AccessError('access.store_invalid', 'credential no longer valid')
-				return loginWithCredential(file, fresh, { origin: meta.origin, userAgent: meta.userAgent ?? '' }, new Date(this.now()))
-			})
-			return { ok: true, member: outcome.member, cookieValue: outcome.cookieValue, cookieName: this.cookieName, maxAgeSeconds: SESSION_COOKIE_MAX_AGE_SECONDS }
-		}
-		catch (error) {
-			if (error instanceof AccessError && error.code === 'access.store_invalid') {
-				this.recordFailure(address, presented)
-				return this.invalid(presented, 'api')
-			}
-			throw error
-		}
-	}
-
-	async logout(principal: Principal): Promise<void> {
-		if (principal.type !== 'member' || principal.credential !== 'session') return
-		await this.mutate(file => {
-			try { return revokeSessions(file, { sessionId: principal.credentialId }) }
-			catch { return { file, result: [] } }
-		})
-		this.sessionUsage.delete(principal.credentialId)
-	}
-
 	/**
-	 * First-run bootstrap (Rule 01a11485-eb1a-77fb-a91e-b54c505344da): when no human member holds
-	 * `members.manage`, create a human member with every catalog key, named after the OS user, and
-	 * mint a 24-hour single-use invite. Returns the banner lines, or undefined.
+	 * 啟動時的提示（P0-05 取代 uiux 的第一次啟動）：名冊裡沒有任何「持有 `members.manage`、而且連結到平台
+	 * 帳號」的人類成員時，沒有人能在 Workbench 管理這個 Workspace，回傳說明怎麼建立平台帳號、怎麼連結的幾行字；
+	 * 否則回傳 undefined。不再自動建立成員或登入連結：平台帳號由 CLI 建立（D117），成員由名冊管理者連結。
 	 */
-	async bootstrap(origins: readonly string[]): Promise<readonly string[] | undefined> {
+	async startupNotice(): Promise<readonly string[] | undefined> {
 		await this.refresh(true)
-		if (hasHumanManager(this.store.data)) return undefined
-		let username: string | undefined
-		try { username = userInfo().username }
-		catch { username = undefined }
-		const outcome = await this.mutate<Readonly<{ nickname: string; invite: string; created: boolean }>>((file) => {
-			if (hasHumanManager(file)) return { file, result: { nickname: '', invite: '', created: false } }
-			let nickname = sanitizeNickname(username)
-			if (file.members.some(member => member.nickname === nickname)) nickname = uniqueNickname(file, nickname)
-			const added = addMember(file, { nickname, keys: [...PERMISSION_KEYS], kind: 'human' }, new Date(this.now()))
-			const invite = createInvite(added.file, { nickname }, new Date(this.now()))
-			return { file: invite.file, result: { nickname, invite: invite.result.credential, created: true } }
-		})
-		if (!outcome.created) return undefined
+		const file = this.store.data
+		if (file.members.some(member => member.kind === 'human' && member.accountId !== undefined && member.keys.includes('members.manage'))) return undefined
 		const root = this.workspaceRoot
+		const unlinked = file.members.filter(member => member.kind === 'human' && member.accountId === undefined && member.keys.includes('members.manage'))
 		return [
-			`specdesk access: created member "${outcome.nickname}" with every permission key for ${root} (roster ${this.hint}, first run).`,
-			// One single-use invite, offered on the loopback URL and on each configured origin (Rule 01a12515-9c61-7916-a0d0-4bcf2537dfc9).
-			origins.length > 1
-				? '  Sign in on any one of these (one single-use invite, expires in 24 h):'
-				: '  Sign in (single use, expires in 24 h):',
-			...origins.map(origin => `    ${origin}/login#${outcome.invite}`),
+			`specdesk access: no member of roster ${this.hint} for ${root} who holds members.manage is linked to a platform account, so nobody can manage it in the Workbench.`,
+			'  1. Create a platform account (the first one as a platform administrator); it prints a one-time setup link:',
+			'       specdesk account create <username> --admin',
+			unlinked.length > 0
+				? `  2. Link it to the existing manager: specdesk member set ${unlinked[0]!.nickname} --account <username> --workspace ${root}`
+				: `  2. Give it every key in this Workspace: specdesk member add <nick> --account <username> --all-keys --workspace ${root}`,
 			'/mcp requires a token. For an agent:',
 			`  specdesk member add claude --workspace ${root} --kind agent ${agentAccessOption(await this.presets())}`,
 			`  specdesk token create --workspace ${root} --member claude`,
@@ -452,32 +410,17 @@ export class AccessService {
 		})
 	}
 
-	sessions(currentSessionId?: string) {
-		const file = this.store.data
-		const now = this.now()
-		return file.sessions
-			.filter(session => isSessionActive(session, now, this.sessionUsage.get(session.id)))
-			.map(({ hash: _hash, ...session }) => {
-				void _hash
-				const seen = this.sessionUsage.get(session.id)
-				return {
-					...session,
-					lastSeenAt: seen && Date.parse(session.lastSeenAt) < seen ? new Date(seen).toISOString() : session.lastSeenAt,
-					member: file.members.find(member => member.id === session.memberId)?.nickname ?? '(removed)',
-					current: session.id === currentSessionId,
-				}
-			})
-	}
-
-	addMember(input: Readonly<{ nickname: string; keys?: unknown; kind?: unknown }>) {
+	/** `accountId` 連結平台帳號（P0-05）；帳號是否存在由呼叫端先查。 */
+	addMember(input: Readonly<{ nickname: string; keys?: unknown; kind?: unknown; accountId?: string }>) {
 		return this.mutate<StoredMember>(file => addMember(file, input, new Date(this.now())))
 	}
 
 	/**
 	 * `grant` and `revoke` apply to the member's keys as read under the store's lock, so a concurrent
 	 * writer's change is kept. `keys` replaces them; no surface sends it (in-process only).
+	 * `accountId` 連結（字串）或解除連結（`null`）平台帳號。
 	 */
-	setMember(memberId: string, changes: Readonly<{ keys?: unknown; grant?: unknown; revoke?: unknown; nickname?: string; kind?: unknown }>) {
+	setMember(memberId: string, changes: Readonly<{ keys?: unknown; grant?: unknown; revoke?: unknown; nickname?: string; kind?: unknown; accountId?: string | null }>) {
 		return this.mutate<StoredMember>(file => setMember(file, nicknameOf(file, memberId), changes))
 	}
 
@@ -493,35 +436,23 @@ export class AccessService {
 		return this.mutate<StoredToken>(file => revokeToken(file, tokenId, new Date(this.now())))
 	}
 
-	createInvite(input: Readonly<{ memberId: string; expiresInHours?: number }>) {
-		return this.mutate<Readonly<{ credential: string; entry: { expiresAt: string } }>>(file => createInvite(file, { ...input, nickname: nicknameOf(file, input.memberId) }, new Date(this.now())))
-	}
-
-	revokeSession(sessionId: string) {
-		return this.mutate(file => revokeSessions(file, { sessionId }))
-	}
-
 	member(memberId: string): StoredMember | undefined {
 		return this.store.data.members.find(member => member.id === memberId)
 	}
 }
 
-/** The members as the change events see them: identity, nickname, kind and keys, never credentials. */
+/**
+ * The members as the change events see them: identity, nickname, kind, keys and the linked platform
+ * account (who acts with those keys), never credentials.
+ */
 function rosterSignatureOf(file: AccessFile): string {
-	return JSON.stringify(file.members.map(member => [member.id, member.nickname, member.kind, [...member.keys].sort()]).sort((left, right) => String(left[0]) < String(right[0]) ? -1 : 1))
+	return JSON.stringify(file.members.map(member => [member.id, member.nickname, member.kind, [...member.keys].sort(), member.accountId ?? null]).sort((left, right) => String(left[0]) < String(right[0]) ? -1 : 1))
 }
 
 function nicknameOf(file: AccessFile, memberId: string): string {
 	const member = file.members.find(item => item.id === memberId)
 	if (!member) throw new AccessError('access.member_not_found', `No member with id ${JSON.stringify(memberId)} in this Workspace's roster.`)
 	return member.nickname
-}
-
-function uniqueNickname(file: AccessFile, base: string): string {
-	for (let index = 2; ; index += 1) {
-		const candidate = `${base.slice(0, 28)}-${index}`
-		if (!file.members.some(member => member.nickname === candidate)) return candidate
-	}
 }
 
 /**
@@ -555,7 +486,7 @@ export function memberKeys(member: Pick<StoredMember, 'kind' | 'keys'>) {
  * 01a11c09-c9be-736b-95a4-0b39d6f64cf0) among the Workspace's presets, so a stored key unknown to
  * this version makes it Custom.
  */
-export function memberPrincipal(member: StoredMember, credential: 'session' | 'token', credentialId: string, presets: readonly LabelPreset[] = BUILT_IN_ACCESS_PRESETS): MemberPrincipal {
+export function memberPrincipal(member: StoredMember, credential: 'session' | 'token', credentialId: string, presets: readonly LabelPreset[] = BUILT_IN_ACCESS_PRESETS, account?: SessionAccount): MemberPrincipal {
 	return {
 		type: 'member',
 		memberId: member.id,
@@ -565,22 +496,8 @@ export function memberPrincipal(member: StoredMember, credential: 'session' | 't
 		label: memberLabel(member, presets),
 		credential,
 		credentialId,
+		...(account ? { account } : {}),
 	}
-}
-
-function isLoopbackOrigin(origin: string): boolean {
-	try { return isLoopbackHostname(new URL(origin).hostname) }
-	catch { return false }
-}
-
-/**
- * Whether a session serves a request on `origin`. A session created on a loopback host name serves
- * every loopback origin, where the browser already keeps one cookie per host name; a session
- * created on any other origin serves only that origin.
- */
-export function sessionServesOrigin(session: StoredSession, origin: RequestOrigin): boolean {
-	if (origin.loopbackHost && isLoopbackOrigin(session.origin)) return true
-	return session.origin === origin.origin
 }
 
 function parseBearer(header: string | undefined): { value?: string; malformed: boolean } {

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createLeaseManager } from '../src/application/access/leases'
+import { generateCredential } from '../src/server/access/credentials'
 import { AccessService } from '../src/server/access/service'
 import { AccessStore } from '../src/server/access/store'
 import { configureServerNetwork } from '../src/server/loopback-guard'
@@ -166,35 +167,27 @@ describe('startup output (Rules 01a12500-b4af-7446-a66e-40de3db3dac2, 01a12500-b
 		expect(lines('0.0.0.0', ['https://specdesk.corp.example', 'http://10.0.0.5:3000'])).toEqual([])
 	})
 
-	describe('first-run sign-in links', () => {
+	describe('first-run sign-in (P0-05: platform accounts)', () => {
 		let base: string
 		beforeAll(async () => {
 			base = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-network-bootstrap-')))
 		})
 		afterAll(async () => { await rm(base, { recursive: true, force: true }) })
 
-		it('prints one link per origin, all carrying the same single-use invite, and binds the session to its origin', async () => {
+		it('prints no sign-in link, and refuses and clears a roster session cookie from before platform accounts (P0-05)', async () => {
 			const workspace = join(base, 'design')
 			await mkdir(join(workspace, '.specdesk'), { recursive: true })
 			await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
 			const store = (await AccessStore.open({ workspaceRoot: workspace, home: join(base, 'home'), create: true }))!
 			const service = new AccessService({ store, leases: createLeaseManager() })
-			const origins = ['http://127.0.0.1:3000', 'https://specdesk.corp.example', 'http://10.0.0.5:3000']
-			const banner = await service.bootstrap(origins)
-			const links = (banner ?? []).map(line => line.trim()).filter(line => line.includes('/login#'))
-			expect(links.map(link => link.split('/login#')[0])).toEqual(origins)
-			expect(new Set(links.map(link => link.split('#')[1])).size).toBe(1)
-			expect(banner?.join('\n')).toContain('one single-use invite')
-
-			// A session cookie authenticates only with a matched origin it serves, never without one.
-			const login = await service.login(links[1]!.split('#')[1], { origin: 'https://specdesk.corp.example' })
-			if (!login.ok) throw new Error(login.message)
-			const cookieHeader = `${login.cookieName}=${login.cookieValue}`
-			expect(await service.authenticate({ surface: 'api', cookieHeader, origin: { origin: 'https://specdesk.corp.example', loopbackHost: false } })).toMatchObject({ ok: true })
-			expect(await service.authenticate({ surface: 'api', cookieHeader })).toMatchObject({ ok: false, status: 401, code: 'auth.invalid_credential' })
-			expect(await service.authenticate({ surface: 'api', cookieHeader, origin: { origin: 'http://10.0.0.5:3000', loopbackHost: false } })).toMatchObject({ ok: false, status: 401 })
-			// The accepted request recorded its usage; let that write finish before the directory goes.
-			await service.flushUsage()
+			// People sign in with platform accounts now: the startup notice says how to create and link one.
+			const notice = (await service.startupNotice())?.join('\n')
+			expect(notice).toContain('specdesk account create <username> --admin')
+			expect(notice).not.toContain('/login#')
+			// A roster session cookie authenticates nothing on any origin, and the answer clears it.
+			const cookieHeader = `${service.cookieName}=${generateCredential('session', service.hint).value}`
+			for (const origin of [undefined, { origin: 'https://specdesk.corp.example', loopbackHost: false }, { origin: 'http://127.0.0.1:3000', loopbackHost: true }])
+				expect(await service.authenticate({ surface: 'api', cookieHeader, ...(origin ? { origin } : {}) })).toMatchObject({ ok: false, status: 401, code: 'auth.invalid_credential', clearCookie: true })
 		})
 	})
 })

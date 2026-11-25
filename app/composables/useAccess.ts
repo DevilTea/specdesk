@@ -15,8 +15,16 @@ import { useLiveEvents } from './useLiveEvents'
  */
 export type SessionMember = Readonly<{ id: string; nickname: string; kind: MemberKind; keys: readonly string[]; label: MemberLabel }>
 
+/** 登入的平台帳號（P0-05）。 */
+export type SessionAccount = Readonly<{ id: string; username: string; displayName: string; admin: boolean }>
+
+/**
+ * `GET /api/session`：`account` 是 cookie session 的平台帳號；`member` 是它在這個 Workspace 名冊裡連結的成員，
+ * 還沒連結時是 `null`（P0-05 的過渡做法，帳號登入了但沒有任何權限 key）。
+ */
 export type AccessSession = Readonly<{
-	member: SessionMember
+	account: SessionAccount | null
+	member: SessionMember | null
 	credential: 'session' | 'token'
 	workspaceRoot: string
 	hint: string
@@ -109,7 +117,7 @@ function expire(): void {
 	writeSessionHint(false)
 }
 
-const heldKeys = computed(() => new Set(session.value?.member.keys ?? []))
+const heldKeys = computed(() => new Set(session.value?.member?.keys ?? []))
 const live = useLiveEvents()
 
 /**
@@ -132,7 +140,8 @@ async function reloadSession(): Promise<AccessSession | undefined> {
 }
 
 export function useAccess() {
-	const member = computed(() => session.value?.member)
+	const member = computed(() => session.value?.member ?? undefined)
+	const account = computed(() => session.value?.account ?? undefined)
 
 	async function signOut(): Promise<void> {
 		try {
@@ -179,6 +188,7 @@ export function useAccess() {
 		session: readonly(session),
 		loaded: readonly(loaded),
 		member,
+		account,
 		can,
 		load: loadSession,
 		reload: reloadSession,

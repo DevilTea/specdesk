@@ -374,7 +374,7 @@ describe('a roster file edited by hand never grants more than the rules allow', 
 		await expect(store.update(file => setMember(file, 'claude', { keys: ['views.write'] }))).rejects.toMatchObject({ code: 'access.key_requires' })
 	})
 
-	it('loads a roster with no human manager, grants nobody more than its keys, and bootstraps a manager with every key (Scenario 01a118a1-d172)', async () => {
+	it('loads a roster with no human manager, grants nobody more than its keys, and says how to link a platform account as its manager (Scenario 01a118a1-d172, P0-05)', async () => {
 		const { workspace, home } = await workspaceAndHome()
 		// Agents only, plus a human without `members.manage`.
 		await writeRoster(workspace, home, v2Roster(workspace, [v2Member('claude', 'agent', presetKeys('editor', 'agent')), v2Member('mei', 'human', presetKeys('editor'))]))
@@ -383,14 +383,19 @@ describe('a roster file edited by hand never grants more than the rules allow', 
 		// Writes that do not concern a manager are not refused: there was none to lose.
 		await store.update(file => addMember(file, { nickname: 'rui', keys: presetKeys('reviewer') }))
 
+		// P0-05：不再自動建立管理者和登入連結；平台帳號由 CLI 建立（D117），名冊管理者連結它。
 		const service = new AccessService({ store, leases: createLeaseManager() })
-		const banner = await service.bootstrap(['http://127.0.0.1:3000'])
-		expect(banner?.join('\n')).toMatch(/created member ".+" with every permission key/u)
-		expect(banner?.join('\n')).toMatch(/\/login#specdesk_i_/u)
-		const created = store.data.members.find(member => !['claude', 'mei', 'rui'].includes(member.nickname))!
-		expect(created).toMatchObject({ kind: 'human', keys: [...PERMISSION_KEYS] })
-		// Later starts print nothing.
-		expect(await service.bootstrap(['http://127.0.0.1:3000'])).toBeUndefined()
+		const notice = (await service.startupNotice())?.join('\n')
+		expect(notice).toContain('specdesk account create <username> --admin')
+		expect(notice).toContain(`specdesk member add <nick> --account <username> --all-keys --workspace ${store.data.workspaceRoot}`)
+		expect(notice).not.toMatch(/\/login#|specdesk_i_/u)
+		expect(store.data.members.map(member => member.nickname)).toEqual(['claude', 'mei', 'rui'])
+		// A human manager who is not linked yet is named in the hint.
+		await store.update(file => addMember(file, { nickname: 'lead', keys: [...PERMISSION_KEYS] }))
+		expect((await service.startupNotice())?.join('\n')).toContain('specdesk member set lead --account <username>')
+		// Once a linked human holds members.manage, starts print nothing.
+		await store.update(file => setMember(file, 'lead', { accountId: '01a21046-ed97-75e2-a862-f9f1c9c3337f' }))
+		expect(await service.startupNotice()).toBeUndefined()
 	})
 })
 

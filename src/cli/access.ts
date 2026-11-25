@@ -1,33 +1,29 @@
 import { stat } from 'node:fs/promises'
-import { hostname } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 import { isCatalogKey, isHumanOnlyKey, keysOfPreset, PERMISSION_KEYS } from '../application/access/keys'
 import { memberLabel, memberLabelName, type LabelPreset } from '../application/access/labels'
 import { presetNameKey } from '../domain/access-presets/schema'
 import { isMemberKind, type MemberKind } from '../application/access/principal'
+import { AccountError } from '../platform/accounts/service'
+import { PlatformConfigError } from '../platform/config'
+import { DatabaseError } from '../platform/database/connection'
 import { resolveWorkspacePath, WORKSPACE_LAYOUT } from '../persistence/paths'
 import type { WorkspaceSchemaPolicy } from '../persistence/schema-policy'
 import { checkWorkspaceSelection, selectWorkspace } from '../persistence/workspace-selection'
-import { currentBootId, isFromEarlierBoot } from '../persistence/boot-staleness'
-import { INSTANCE_HOLDER_FILE, readInstanceHolder } from '../platform/instance-guard/holder'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../product/workspace-schema'
 import { generateHint } from '../server/access/credentials'
 import { readWorkspaceAccessPresets } from '../server/access/workspace-presets'
-import { DEFAULT_LOOPBACK_BIND_HOST, isLoopbackHostname, resolveListenPort } from '../server/network-access'
 import {
 	AccessError,
 	addMember,
 	copyRoster,
-	createInvite,
 	createToken,
 	findMemberByNickname,
-	isSessionActive,
 	isTokenActive,
 	normalizeKeys,
 	removeMember,
 	requireMember,
-	revokeSessions,
 	revokeToken,
 	setMember,
 	summarizeMembers,
@@ -36,15 +32,25 @@ import {
 } from '../server/access/roster'
 import { AccessStore, assertHomeOutsideWorkspace, assertReplacementKeepsManager, realFuturePath, resolveSpecdeskHome, rosterExists, workspaceRealRoot, writeNewRoster } from '../server/access/store'
 import { writeStderrLine, writeStdoutLine } from './output'
+import { withPlatformAccounts } from './platform-database'
 
 /**
- * `specdesk member | token | invite | session | access copy` (accepted identity decision 9). Every
- * command takes an optional `--workspace <dir>` (otherwise the Workspace is discovered from the
- * current directory) and acts only on the selected Workspace's host-local roster
- * under `$SPECDESK_HOME/workspaces/<sha256(realpath)>/access.json`. They work while a server runs: the
+ * `specdesk member | token | access copy` (accepted identity decision 9). Every command takes an
+ * optional `--workspace <dir>` (otherwise the Workspace is discovered from the current directory)
+ * and acts only on the selected Workspace's host-local roster under
+ * `$SPECDESK_HOME/workspaces/<sha256(realpath)>/access.json`. They work while a server runs: the
  * server re-reads the store on its next request.
+ *
+ * P0-05：`specdesk invite` 和 `specdesk session` 拿掉了，人改用平台帳號登入（`specdesk account`）。
+ * `member add|set --account <username>` 把人類成員連結到平台帳號（要讀平台設定、開平台資料庫）。
  */
-export const ACCESS_COMMANDS = ['member', 'token', 'invite', 'session', 'access'] as const
+export const ACCESS_COMMANDS = ['member', 'token', 'access'] as const
+
+/** P0-05 拿掉的指令，執行時說明改用什麼。 */
+export const RETIRED_ACCESS_COMMANDS: Readonly<Record<string, string>> = Object.freeze({
+	invite: 'specdesk invite was removed: people sign in with platform accounts. Create one with specdesk account create <username> (it prints a one-time setup link), then link it to a member with specdesk member set <nick> --account <username>.',
+	session: 'specdesk session was removed: people sign in with platform accounts, whose sessions end with specdesk account setup-link <username> (a password reset) or specdesk account deactivate <username>.',
+})
 
 export type AccessCommandOptions = Readonly<{
 	argv: readonly string[]
@@ -59,25 +65,25 @@ export type AccessCommandOptions = Readonly<{
 
 export const ACCESS_HELP = `Access commands (each takes [--workspace <dir>], otherwise the Workspace is discovered from the
 current directory; the roster lives in $SPECDESK_HOME, default ~/.specdesk):
-  member add <nick> (--preset <name> | --keys <k,...> | --all-keys) [--kind human|agent]
+  member add <nick> (--preset <name> | --keys <k,...> | --all-keys) [--kind human|agent] [--account <username>]
   member set <nick> [--preset <name>] [--grant <k,...>] [--revoke <k,...>] [--nickname <new>]
+                    [--account <username> | --no-account]
                                              (--preset copies an Access preset's keys: Viewer, Reviewer,
                                              Editor or Owner; --all-keys gives every key. An Agent never
                                              gets humanOnly keys such as members.manage. Keys are
-                                             comma-separated, such as views.write,flows.write)
+                                             comma-separated, such as views.write,flows.write.
+                                             --account links a human member to a platform account, who
+                                             then signs in to the Workbench with these keys)
   member list [--keys]                       (ACCESS: the preset label or Custom; KEYS: the key count,
-                                             or with --keys the keys)
+                                             or with --keys the keys; ACCOUNT: the linked platform account)
   member remove <nick>
   token create --member <nick> [--label <text>] [--expires <days>|never]
   token list [--member <nick>] [--all]
   token revoke <token-id>
-  invite create --member <nick> [--origin <url>] [--expires <hours>]
-                                             (--origin defaults to the loopback origin on the server's port)
-  session list
-  session revoke <session-id> | --member <nick>
   access copy --from <old-dir> [--replace]   (the roster from another Workspace path, once, such as
                                              after moving a Workspace; --replace discards the target's
-                                             roster)`
+                                             roster)
+--account reads the same SPECDESK_* configuration as the server, SPECDESK_SECRET_KEY included.`
 
 class UsageError extends Error {}
 
@@ -184,6 +190,10 @@ export async function runAccessCommand(options: AccessCommandOptions): Promise<n
 	const now = options.now ?? (() => new Date())
 	const schemaPolicy = options.schemaPolicy ?? PRODUCT_WORKSPACE_SCHEMA_POLICY
 	const [command, sub, ...rest] = options.argv
+	if (command !== undefined && Object.hasOwn(RETIRED_ACCESS_COMMANDS, command)) {
+		err(`specdesk: ${RETIRED_ACCESS_COMMANDS[command]}`)
+		return 2
+	}
 	try {
 		if (!command || !(ACCESS_COMMANDS as readonly string[]).includes(command)) throw new UsageError(`Unknown access command ${JSON.stringify(command ?? '')}.`)
 		const home = resolveSpecdeskHome(env)
@@ -206,6 +216,15 @@ export async function runAccessCommand(options: AccessCommandOptions): Promise<n
 		if (error instanceof AccessError) {
 			err(`specdesk: ${error.message}`)
 			return error.code === 'access.workspace_invalid' || error.code === 'access.home_inside_workspace' ? 2 : 1
+		}
+		// --account 讀平台設定、開平台資料庫（P0-05）。
+		if (error instanceof PlatformConfigError || error instanceof DatabaseError) {
+			err(`specdesk: ${error.message}`)
+			return 2
+		}
+		if (error instanceof AccountError) {
+			err(`specdesk: ${error.message}`)
+			return 1
 		}
 		throw error
 	}
@@ -272,16 +291,43 @@ function parseExpiryDays(raw: string | undefined): number | null | undefined {
 	return Number(raw)
 }
 
-function parseHours(raw: string | undefined): number | undefined {
-	if (raw === undefined) return undefined
-	if (!/^\d+$/u.test(raw)) throw new UsageError('--expires takes a whole number of hours.')
-	return Number(raw)
+/**
+ * `--account <username>` 對應的平台帳號 ID（P0-05）：讀平台設定、開平台資料庫查帳號。在名冊寫入之前查，
+ * 所以帳號不存在時名冊不變。
+ */
+async function resolveAccountOption(context: Context, username: string): Promise<Readonly<{ id: string; username: string }>> {
+	return withPlatformAccounts(context.env, async (accounts) => {
+		try {
+			const account = await accounts.findByUsername(username)
+			return { id: account.id, username: account.username }
+		}
+		catch (error) {
+			if (error instanceof AccountError && error.code === 'account.not_found') throw new AccessError('access.account_not_found', error.message)
+			throw error
+		}
+	})
+}
+
+/** 名冊裡連結的平台帳號 ID 對應的帳號名稱（`member list`）；讀不到平台設定或資料庫時回傳 undefined。 */
+async function linkedUsernames(context: Context, file: AccessFile): Promise<ReadonlyMap<string, string> | undefined> {
+	const ids = file.members.flatMap(member => member.accountId === undefined ? [] : [member.accountId])
+	if (ids.length === 0) return new Map()
+	try {
+		return await withPlatformAccounts(context.env, async accounts => new Map([...(await accounts.accountsById(ids)).values()].map(account => [account.id, account.username])))
+	}
+	catch (error) {
+		if (error instanceof PlatformConfigError || error instanceof DatabaseError) {
+			context.err('specdesk: warning: could not read the platform accounts (set the same SPECDESK_* configuration as the server), so ACCOUNT shows account ids.')
+			return undefined
+		}
+		throw error
+	}
 }
 
 function commandSpec(command: string, sub: string | undefined): CommandSpec | undefined {
 	switch (`${command} ${sub ?? ''}`) {
 		case 'member add': return {
-			positionals: 1, values: ['preset', 'keys', 'kind'], flags: ['all-keys'],
+			positionals: 1, values: ['preset', 'keys', 'kind', 'account'], flags: ['all-keys'],
 			async run(context) {
 				const { values, flags } = context.parsed
 				const presetName = values.get('preset')
@@ -300,15 +346,17 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 						// Clause 01a1144e-5660-7944-8946-079fe3065a47: every catalog key, without the humanOnly keys for an Agent.
 						? keysOfPreset(memberKind, PERMISSION_KEYS)
 						: keyListOption(keyList!)
+				const accountName = values.get('account')
+				const account = accountName === undefined ? undefined : await resolveAccountOption(context, accountName)
 				const store = await requireStore(context)
-				const member = await store.update(file => addMember(file, { nickname: context.parsed.positionals[0]!, keys, kind }, context.now()))
-				context.out(`Added ${member.kind} member ${member.nickname} (${accessSummary(member, presets)}) to roster ${store.data.hint} for ${store.data.workspaceRoot}.`)
+				const member = await store.update(file => addMember(file, { nickname: context.parsed.positionals[0]!, keys, kind, ...(account ? { accountId: account.id } : {}) }, context.now()))
+				context.out(`Added ${member.kind} member ${member.nickname} (${accessSummary(member, presets)}) to roster ${store.data.hint} for ${store.data.workspaceRoot}${account ? `, linked to the platform account ${account.username}` : ''}.`)
 				const notes = preset
 					? presetNotes(preset, member.kind)
 					: [flags.has('all-keys') ? droppedKeysNote('Gave every catalog key', PERMISSION_KEYS, member.kind) : undefined].filter(note => note !== undefined)
 				for (const note of notes) context.out(note)
 				if (member.kind === 'agent') context.out(`  Next: specdesk token create --workspace ${store.data.workspaceRoot} --member ${member.nickname}`)
-				else context.out(`  Next: specdesk invite create --workspace ${store.data.workspaceRoot} --member ${member.nickname}`)
+				else if (!account) context.out(`  Next: link a platform account so they can sign in: specdesk member set ${member.nickname} --account <username> --workspace ${store.data.workspaceRoot}`)
 				return 0
 			},
 		}
@@ -334,23 +382,29 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					: String(keys.length)
 				const presets = await workspacePresets(context)
 				const members = summarizeMembers(file, context.now().getTime())
+				const usernames = await linkedUsernames(context, file)
+				const accountCell = (accountId: string | null) => accountId === null ? '-' : usernames?.get(accountId) ?? (usernames ? `(missing ${accountId})` : accountId)
 				context.out(table([
-					['NICKNAME', 'KIND', 'ACCESS', 'TOKENS', 'SESSIONS', 'KEYS'],
-					...members.map((member, index) => [member.nickname, member.kind, access(file.members[index]!, presets), String(member.activeTokens), String(member.activeSessions), keysCell(file.members[index]!.keys)]),
+					['NICKNAME', 'KIND', 'ACCESS', 'TOKENS', 'ACCOUNT', 'KEYS'],
+					...members.map((member, index) => [member.nickname, member.kind, access(file.members[index]!, presets), String(member.activeTokens), accountCell(member.accountId), keysCell(file.members[index]!.keys)]),
 				]).join('\n'))
 				return 0
 			},
 		}
 		case 'member set': return {
-			positionals: 1, values: ['preset', 'grant', 'revoke', 'nickname'], flags: [],
+			positionals: 1, values: ['preset', 'grant', 'revoke', 'nickname', 'account'], flags: ['no-account'],
 			async run(context) {
-				const { values } = context.parsed
+				const { values, flags } = context.parsed
 				const presetName = values.get('preset')
 				const grantList = values.get('grant')
 				const revokeList = values.get('revoke')
 				const nickname = values.get('nickname')
-				if (presetName === undefined && grantList === undefined && revokeList === undefined && nickname === undefined)
-					throw new UsageError('specdesk member set needs --preset <name>, --grant <k,...>, --revoke <k,...> and/or --nickname <new>. The kind is immutable.')
+				const accountName = values.get('account')
+				if (accountName !== undefined && flags.has('no-account')) throw new UsageError('Give --account <username> or --no-account, not both.')
+				if (presetName === undefined && grantList === undefined && revokeList === undefined && nickname === undefined && accountName === undefined && !flags.has('no-account'))
+					throw new UsageError('specdesk member set needs --preset <name>, --grant <k,...>, --revoke <k,...>, --nickname <new>, --account <username> and/or --no-account. The kind is immutable.')
+				const account = accountName === undefined ? undefined : await resolveAccountOption(context, accountName)
+				const link = account ? { accountId: account.id } : flags.has('no-account') ? { accountId: null } : {}
 				const grant = grantList !== undefined ? keyListOption(grantList) : []
 				const revoke = revokeList !== undefined ? keyListOption(revokeList) : []
 				const both = grant.filter(key => revoke.includes(key))
@@ -364,7 +418,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				// The keys are computed from the roster read under the store's lock, so a concurrent writer's change is not lost.
 				const member = await store.update((file) => {
 					const current = requireMember(file, context.parsed.positionals[0]!)
-					if (!changesKeys) return setMember(file, current.nickname, { ...(nickname !== undefined ? { nickname } : {}) })
+					if (!changesKeys) return setMember(file, current.nickname, { ...(nickname !== undefined ? { nickname } : {}), ...link })
 					// A preset replaces the member's known keys with its own (Rule 01a11c09-b8c6-741e-b3b7-97f4840985c5)
 					// and keeps the keys this version does not know (Rule 01a11c09-b7ec-786f-9723-eda32404d421; owner
 					// ruling of 2026-10-11 on PR #189); --grant and --revoke then adjust it.
@@ -376,12 +430,13 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					notGranted = current.kind === 'agent' ? absent.filter(isHumanOnlyKey) : []
 					notHeld = absent.filter(key => !notGranted.includes(key))
 					const keys = [...base.filter(key => !revoke.includes(key)), ...grant]
-					return setMember(file, current.nickname, { keys, ...(nickname !== undefined ? { nickname } : {}) })
+					return setMember(file, current.nickname, { keys, ...(nickname !== undefined ? { nickname } : {}), ...link })
 				})
 				if (notHeld.length > 0) context.err(`specdesk: warning: ${member.nickname} did not hold ${notHeld.join(', ')}; nothing to revoke there.`)
 				if (notGranted.length > 0)
 					context.err(`specdesk: warning: ${notGranted.join(', ')} ${notGranted.length > 1 ? 'are humanOnly keys' : 'is a humanOnly key'}, not granted to an Agent such as ${member.nickname}; nothing to revoke there.`)
-				context.out(`Updated ${member.nickname}: ${member.kind}, ${accessSummary(member, presets)}.`)
+				const linked = account ? `, linked to the platform account ${account.username}` : flags.has('no-account') ? ', not linked to a platform account' : ''
+				context.out(`Updated ${member.nickname}: ${member.kind}, ${accessSummary(member, presets)}${linked}.`)
 				for (const note of preset ? presetNotes(preset, member.kind) : []) context.out(note)
 				return 0
 			},
@@ -391,7 +446,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 			async run(context) {
 				const store = await requireStore(context)
 				const member = await store.update(file => removeMember(file, context.parsed.positionals[0]!))
-				context.out(`Removed ${member.nickname} and its tokens, invites and sessions. A running server drops its edit leases on its next request.`)
+				context.out(`Removed ${member.nickname} and its tokens. A running server drops its edit leases on its next request.`)
 				return 0
 			},
 		}
@@ -451,56 +506,6 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				return 0
 			},
 		}
-		case 'invite create': return {
-			positionals: 0, values: ['member', 'origin', 'expires'], flags: [],
-			async run(context) {
-				const nickname = context.parsed.values.get('member')
-				if (!nickname) throw new UsageError('specdesk invite create requires --member <nick>.')
-				let origin: string
-				const rawOrigin = context.parsed.values.get('origin')
-				if (rawOrigin !== undefined) {
-					try { origin = new URL(rawOrigin).origin }
-					catch { throw new UsageError('--origin must be a URL such as http://127.0.0.1:3000.') }
-				}
-				else {
-					origin = await defaultInviteOrigin(context)
-				}
-				const hours = parseHours(context.parsed.values.get('expires'))
-				const store = await requireStore(context)
-				const issued = await store.update(file => createInvite(file, { nickname, ...(hours !== undefined ? { expiresInHours: hours } : {}) }, context.now()))
-				context.out(`Sign-in link for ${nickname} (single use, expires ${when(issued.entry.expiresAt)} UTC):`)
-				context.out(`  ${origin}/login#${issued.credential}`)
-				return 0
-			},
-		}
-		case 'session list': return {
-			positionals: 0, values: [], flags: [],
-			async run(context) {
-				const store = await openStore(context, false)
-				if (!store) {
-					context.out(`No roster yet for ${context.workspaceRoot}.`)
-					return 0
-				}
-				const file = store.data
-				const nowMs = context.now().getTime()
-				const sessions = file.sessions.filter(session => isSessionActive(session, nowMs))
-				header(context, file)
-				if (sessions.length === 0) {
-					context.out('  (no sessions)')
-					return 0
-				}
-				const nick = (id: string) => file.members.find(item => item.id === id)?.nickname ?? '(removed)'
-				context.out(table([
-					['ID', 'MEMBER', 'ORIGIN', 'CREATED', 'LAST SEEN', 'EXPIRES', 'USER AGENT'],
-					...sessions.map(session => [session.id, nick(session.memberId), session.origin, when(session.createdAt), when(session.lastSeenAt), day(session.expiresAt), session.userAgent.slice(0, 60) || '-']),
-				]).join('\n'))
-				return 0
-			},
-		}
-		case 'session revoke': return {
-			positionals: -1, values: ['member'], flags: [],
-			run: runSessionRevoke,
-		}
 		case 'access copy': return {
 			positionals: 0, values: ['from'], flags: ['replace'],
 			async run(context) {
@@ -530,7 +535,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					onManagerCheckSkipped: reason => context.err(`specdesk: warning: the roster being replaced is damaged (${reason}); --replace repairs it without checking that a human member keeps members.manage.`),
 				})
 				context.out(`Copied ${source.members.length} member(s) and ${source.tokens.length} token(s) from roster ${source.hint} (${sourceRoot}) to roster ${written.file.hint} (${written.file.workspaceRoot}).`)
-				context.out('Existing tokens keep working here; browsers sign in again (invites and sessions are not copied).')
+				context.out('Existing tokens keep working here, and members keep their platform account links.')
 				context.out('This is a one-time copy: revoking a token in one roster does not revoke it in the other.')
 				context.out(`Source roster: ${source.workspaceRoot} — delete it by hand when it is stale.`)
 				return 0
@@ -538,47 +543,4 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 		}
 		default: return undefined
 	}
-}
-
-/**
- * The default `invite create` origin (Clause 01a1144e-568f-7f4b-9d37-0aa746286a3f): the loopback
- * origin on the server's port. 執行中的伺服器把內部 origin 記在資料目錄的 `instance.json`（實例守衛，P0-08；
- * 取代原本 Workspace 裡的 server hold）。這裡只讀那個檔案，不取得實例守衛（D193）；檔案是同一台主機、這次開機
- * （`boot-staleness.ts`：記錄的開機識別相同，沒有識別時看修改時間是否在開機之後）、程序還在的伺服器寫的才採用，
- * 所以上一次開機留下、pid 剛好被重複使用的記錄不算數；否則用 `specdesk dev` 會用的 port（`NITRO_PORT`、`PORT`、3000）。
- * 一個資料目錄只有一個伺服器，過渡期它服務的是 `specdesk dev --workspace` 選定的 Workspace。
- */
-async function defaultInviteOrigin(context: Context): Promise<string> {
-	const holder = readInstanceHolder(context.home)
-	const writtenAt = await stat(join(context.home, INSTANCE_HOLDER_FILE)).catch(() => undefined)
-	if (holder?.origin && writtenAt && holder.hostname === hostname() && !isFromEarlierBoot(holder, writtenAt, await currentBootId()) && isProcessAlive(holder.pid)) {
-		try {
-			const recorded = new URL(holder.origin)
-			if (recorded.protocol === 'http:' && isLoopbackHostname(recorded.hostname)) return recorded.origin
-		}
-		catch { /* fall back to the configured port */ }
-	}
-	return `http://${DEFAULT_LOOPBACK_BIND_HOST}:${resolveListenPort(context.env)}`
-}
-
-function isProcessAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0)
-		return true
-	}
-	catch (error) {
-		return (error as NodeJS.ErrnoException)?.code === 'EPERM'
-	}
-}
-
-/** `session revoke` takes either one positional session id or `--member <nick>`. */
-async function runSessionRevoke(context: Context): Promise<number> {
-	const member = context.parsed.values.get('member')
-	const ids = context.parsed.positionals
-	if ((member === undefined) === (ids.length === 0) || ids.length > 1)
-		throw new UsageError('specdesk session revoke takes exactly one of <session-id> or --member <nick>.')
-	const store = await requireStore(context)
-	const removed = await store.update(file => revokeSessions(file, member !== undefined ? { nickname: member } : { sessionId: ids[0]! }))
-	context.out(`Revoked ${removed.length} session(s). Those browsers return to the sign-in page on their next request.`)
-	return 0
 }

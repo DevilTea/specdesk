@@ -4,18 +4,23 @@ import { z } from 'zod'
 import { memberLabel, type LabelPreset } from '../../application/access/labels'
 import { effectiveKeys } from '../../application/access/policy'
 import { MEMBER_KINDS } from '../../application/access/principal'
+import { AccountError, type AccountService } from '../../platform/accounts/service'
 import { transitionalProject } from '../runtime'
 import { requestOrigin, servesRosterAdministration } from '../loopback-guard'
 import { requestSession } from '../request-session'
-import { accessErrorResponse, clearedCookie, denyUnlessAllowed, requestPrincipal, secureCookieFor, sessionCookie } from './http'
+import { getAccountService } from '../platform-accounts'
+import { signOutForHttp } from '../accounts-http'
+import { accessErrorResponse, denyUnlessAllowed, requestPrincipal } from './http'
 import { parseHttpPayload } from '../authoring-http'
-import type { StoredMember } from './roster'
-import { memberKeys } from './service'
+import { AccessError, type StoredMember } from './roster'
 
 /**
  * HTTP surface for sessions, edit leases and Owner administration (accepted identity decisions
  * 5, 11 and 12, *Session model*). Administration is a human Owner's cookie session on a loopback
  * origin or an `https` configured origin (Rule 01a12500-b105-7773-822f-359d4dcbd1da).
+ *
+ * P0-05：登入改用平台帳號（`src/server/accounts-http.ts`），名冊的邀請連結、名冊 session 的清單和撤銷都拿掉了。
+ * 名冊管理多了一件事：把人類成員連結到平台帳號（`account`，帳號名稱；`null` 解除連結）。
  */
 /**
  * Permission key names (Rule 01a11c09-b85c-7d0b-a390-ca3dcd2e4a10). The roster checks each name and
@@ -23,10 +28,14 @@ import { memberKeys } from './service'
  */
 const keysSchema = z.array(z.string())
 
+/** 平台帳號的帳號名稱；`null` 解除連結（只有修改時）。 */
+const accountSchema = z.string().max(64)
+
 const addMemberSchema = z.object({
 	nickname: z.string(),
 	keys: keysSchema,
 	kind: z.enum(MEMBER_KINDS).optional(),
+	account: accountSchema.optional(),
 }).strict()
 
 /**
@@ -44,6 +53,7 @@ const setMemberSchema = z.object({
 	revoke: keysSchema.max(MAX_KEY_CHANGES).optional(),
 	nickname: z.string().optional(),
 	kind: z.enum(MEMBER_KINDS).optional(),
+	account: z.union([accountSchema, z.null()]).optional(),
 }).strict()
 
 const createTokenSchema = z.object({
@@ -52,22 +62,8 @@ const createTokenSchema = z.object({
 	expiresInDays: z.union([z.number().int().min(1).max(3650), z.null()]).optional(),
 }).strict()
 
-const createInviteSchema = z.object({
-	memberId: z.string(),
-	expiresInHours: z.number().int().min(1).max(720).optional(),
-}).strict()
-
-const loginSchema = z.object({ credential: z.string() }).strict()
-
 function noStore(event: H3Event) {
 	setResponseHeader(event, 'Cache-Control', 'no-store')
-}
-
-/** The origin the gate matched; a sign-in link names it (Rule 01a12500-bdc9-7f2d-9e29-4a0c4a6d1277). */
-function matchedOrigin(event: H3Event): string {
-	const origin = requestOrigin(event)
-	if (!origin) throw new Error('No matched origin is attached to this request; the request gate must run first.')
-	return origin.origin
 }
 
 function respond(event: H3Event, status: number, body: unknown) {
@@ -78,64 +74,66 @@ function respond(event: H3Event, status: number, body: unknown) {
 
 const access = () => transitionalProject().then(project => project.access())
 
+/** 成員在管理介面上看到的平台帳號（P0-05）。 */
+type MemberAccount = Readonly<{ id: string; username: string; displayName: string; active: boolean }> | null
+
 /**
  * A stored member on the administration wire: its stored keys, unknown ones included, and its
  * label (Clause 01a11c09-a49b-78c7-9304-7b8239f8a8cf, computed now and never stored) among the
- * Workspace's Access presets (`AccessService.presets`, the presets file).
+ * Workspace's Access presets (`AccessService.presets`, the presets file), and its linked platform account.
  */
-function memberBody(member: StoredMember, presets: readonly LabelPreset[]) {
-	return { ...member, label: memberLabel(member, presets) }
+function memberBody(member: StoredMember, presets: readonly LabelPreset[], account: MemberAccount) {
+	const { accountId: _accountId, ...stored } = member
+	void _accountId
+	return { ...stored, label: memberLabel(member, presets), account }
+}
+
+async function memberAccounts(accounts: AccountService, members: readonly StoredMember[]): Promise<(member: StoredMember) => MemberAccount> {
+	const byId = await accounts.accountsById(members.flatMap(member => member.accountId === undefined ? [] : [member.accountId]))
+	return (member) => {
+		const account = member.accountId === undefined ? undefined : byId.get(member.accountId)
+		return account ? { id: account.id, username: account.username, displayName: account.displayName, active: account.active } : null
+	}
+}
+
+/** 帳號名稱對應的平台帳號 ID；找不到時是名冊的 `access.account_not_found`。 */
+async function resolveAccountId(username: string): Promise<string> {
+	try {
+		return (await (await getAccountService()).findByUsername(username)).id
+	}
+	catch (error) {
+		if (error instanceof AccountError && error.code === 'account.not_found') throw new AccessError('access.account_not_found', error.message)
+		throw error
+	}
 }
 
 /**
- * The member on the session wire (Clause 01a11485-faa9-74fe-8e0a-068cd770ff1c):
- * `{ id, nickname, kind, keys, label }`. `keys` are the keys that take effect on this cookie
- * session (`effectiveKeys`): catalog keys only, never a `humanOnly` key for an Agent, so the
- * Workbench offers exactly what the server allows. The label comes from the stored keys.
+ * `GET /api/session`: who is signed in (Clause 01a11485-faa9-74fe-8e0a-068cd770ff1c). `account` is
+ * the platform account of the cookie session (P0-05); `member` is the roster member it is linked
+ * to, with the keys that take effect on this session (`effectiveKeys`), or `null` while the account
+ * is not a member of this Workspace.
  */
-function sessionMemberBody(member: StoredMember, keys: readonly string[], presets: readonly LabelPreset[]) {
-	return { id: member.id, nickname: member.nickname, kind: member.kind, keys, label: memberLabel(member, presets) }
-}
-
-export async function loginForHttp(event: H3Event) {
-	const parsed = parseHttpPayload(loginSchema, await readBody(event))
-	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
-	const service = await access()
-	const outcome = await service.login(parsed.data.credential, {
-		remoteAddress: event.node.req.socket?.remoteAddress,
-		userAgent: event.node.req.headers['user-agent'],
-		origin: matchedOrigin(event),
-	})
-	if (!outcome.ok) {
-		if (outcome.retryAfterSeconds) setResponseHeader(event, 'Retry-After', outcome.retryAfterSeconds)
-		return respond(event, outcome.status, { status: 'rejected', code: outcome.code, message: outcome.message, diagnostics: [{ code: outcome.code, path: '/credential', message: outcome.message }] })
-	}
-	setResponseHeader(event, 'Set-Cookie', sessionCookie(outcome.cookieName, outcome.cookieValue, outcome.maxAgeSeconds, secureCookieFor(event)))
-	// A fresh cookie session: every granted key takes effect (`memberKeys` already drops `humanOnly` keys for an Agent).
-	return respond(event, 200, { member: sessionMemberBody(outcome.member, memberKeys(outcome.member), await service.presets()) })
-}
-
 export async function readSessionForHttp(event: H3Event) {
 	const denied = denyUnlessAllowed(event, 'readSession')
 	if (denied) return denied
 	const principal = requestPrincipal(event)
-	if (principal.type !== 'member') return respond(event, 403, { status: 'blocked', code: 'auth.scope_denied', message: 'Not a member session.' })
+	if (principal.type === 'system') return respond(event, 403, { status: 'blocked', code: 'auth.scope_denied', message: 'Not a member session.' })
 	const service = await access()
 	return respond(event, 200, {
-		member: { id: principal.memberId, nickname: principal.nickname, kind: principal.kind, keys: effectiveKeys(principal), label: principal.label },
+		account: principal.type === 'account' ? principal.account : principal.account ?? null,
+		member: principal.type === 'member'
+			? { id: principal.memberId, nickname: principal.nickname, kind: principal.kind, keys: effectiveKeys(principal), label: principal.label }
+			: null,
 		credential: principal.credential,
 		workspaceRoot: service.workspaceRoot,
 		hint: service.hint,
 	})
 }
 
-export async function endSessionForHttp(event: H3Event) {
+export function endSessionForHttp(event: H3Event) {
 	const denied = denyUnlessAllowed(event, 'endSession')
 	if (denied) return denied
-	const service = await access()
-	await service.logout(requestPrincipal(event))
-	setResponseHeader(event, 'Set-Cookie', clearedCookie(service.cookieName, secureCookieFor(event)))
-	return respond(event, 200, { status: 'signed_out' })
+	return signOutForHttp(event)
 }
 
 export async function listLocksForHttp(event: H3Event) {
@@ -162,7 +160,7 @@ export async function forceReleaseLockForHttp(event: H3Event) {
 function refuseAdminOrigin(event: H3Event) {
 	if (servesRosterAdministration(requestOrigin(event))) return undefined
 	const code = 'access.admin_origin_rejected'
-	const message = 'Roster administration (members, Tokens, invites and sessions) is not served on a plain-HTTP network origin. Use the loopback URL on the server host, an https origin, or the specdesk member, token, invite and session commands.'
+	const message = 'Roster administration (members and Tokens) is not served on a plain-HTTP network origin. Use the loopback URL on the server host, an https origin, or the specdesk member and token commands.'
 	return respond(event, 403, { status: 'blocked', code, message, diagnostics: [{ code, path: '/', message }] })
 }
 
@@ -183,18 +181,23 @@ async function admin<T>(event: H3Event, run: (service: Awaited<ReturnType<typeof
 }
 
 /**
- * The roster's members, each with its stored keys and its label (Scenario 01a11c09-d61f), and the
- * presets the Members page starts a key set from (Rule 01a11c09-ba80-7bef-96fe-4a4bae3ab528), each
- * with its keys as they are now.
+ * The roster's members, each with its stored keys, its label (Scenario 01a11c09-d61f) and its
+ * linked platform account, and the presets the Members page starts a key set from (Rule
+ * 01a11c09-ba80-7bef-96fe-4a4bae3ab528), each with its keys as they are now.
  */
 export const listMembersForHttp = (event: H3Event) => admin(event, async (service) => {
 	const roster = service.roster()
 	const presets = await service.presets()
+	const stored = roster.members.map(summary => service.member(summary.id)).filter((member): member is StoredMember => member !== undefined)
+	const accountOf = await memberAccounts(await getAccountService(), stored)
 	return {
-		...roster,
+		workspaceRoot: roster.workspaceRoot,
+		hint: roster.hint,
 		members: roster.members.map((summary) => {
-			const stored = service.member(summary.id)
-			return stored ? { ...summary, keys: stored.keys, label: memberLabel(stored, presets) } : summary
+			const member = service.member(summary.id)
+			const { accountId: _accountId, ...rest } = summary
+			void _accountId
+			return member ? { ...rest, keys: member.keys, label: memberLabel(member, presets), account: accountOf(member) } : { ...rest, account: null }
 		}),
 		presets: presets.map(preset => ({ id: preset.id, name: preset.name, keys: preset.keys })),
 	}
@@ -206,7 +209,12 @@ export async function addMemberForHttp(event: H3Event) {
 	const body = await readBody(event)
 	const parsed = parseHttpPayload(addMemberSchema, body)
 	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
-	return admin(event, async service => ({ member: memberBody(await service.addMember(parsed.data), await service.presets()) }), 201)
+	return admin(event, async (service) => {
+		const { account, ...input } = parsed.data
+		const accountId = account === undefined ? undefined : await resolveAccountId(account)
+		const member = await service.addMember({ ...input, ...(accountId !== undefined ? { accountId } : {}) })
+		return { member: memberBody(member, await service.presets(), (await memberAccounts(await getAccountService(), [member]))(member)) }
+	}, 201)
 }
 
 export async function setMemberForHttp(event: H3Event) {
@@ -215,12 +223,20 @@ export async function setMemberForHttp(event: H3Event) {
 	const id = getRouterParam(event, 'id', { decode: true }) ?? ''
 	const parsed = parseHttpPayload(setMemberSchema, await readBody(event))
 	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
-	return admin(event, async service => ({ member: memberBody(await service.setMember(id, parsed.data), await service.presets()) }))
+	return admin(event, async (service) => {
+		const { account, ...changes } = parsed.data
+		const accountId = account === undefined ? undefined : account === null ? null : await resolveAccountId(account)
+		const member = await service.setMember(id, { ...changes, ...(accountId !== undefined ? { accountId } : {}) })
+		return { member: memberBody(member, await service.presets(), (await memberAccounts(await getAccountService(), [member]))(member)) }
+	})
 }
 
 export function removeMemberForHttp(event: H3Event) {
 	const id = getRouterParam(event, 'id', { decode: true }) ?? ''
-	return admin(event, async service => ({ member: memberBody(await service.removeMember(id), await service.presets()) }))
+	return admin(event, async (service) => {
+		const member = await service.removeMember(id)
+		return { member: memberBody(member, await service.presets(), null) }
+	})
 }
 
 export const listTokensForHttp = (event: H3Event) => admin(event, service => ({ tokens: service.tokens() }))
@@ -246,29 +262,6 @@ export function revokeTokenForHttp(event: H3Event) {
 		void _hash
 		return { token }
 	})
-}
-
-export async function createInviteForHttp(event: H3Event) {
-	const refused = refuseAdminOrigin(event)
-	if (refused) return refused
-	const parsed = parseHttpPayload(createInviteSchema, await readBody(event))
-	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
-	return admin(event, async (service) => {
-		const issued = await service.createInvite(parsed.data)
-		const origin = matchedOrigin(event)
-		// Invites travel in the URL fragment, so they never reach server logs or Referer headers.
-		return { url: `${origin}/login#${issued.credential}`, expiresAt: issued.entry.expiresAt }
-	}, 201)
-}
-
-export const listSessionsForHttp = (event: H3Event) => admin(event, (service) => {
-	const principal = requestPrincipal(event)
-	return { sessions: service.sessions(principal.type === 'member' ? principal.credentialId : undefined) }
-})
-
-export function revokeSessionForHttp(event: H3Event) {
-	const id = getRouterParam(event, 'id', { decode: true }) ?? ''
-	return admin(event, async service => ({ revoked: (await service.revokeSession(id)).map(session => session.id) }))
 }
 
 export const mcpAttemptsForHttp = (event: H3Event) => admin(event, service => service.mcpAttempts())
