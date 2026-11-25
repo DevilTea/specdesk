@@ -17,6 +17,7 @@ import tokensPostRoute from '../server/api/access/tokens.post'
 import tokenDeleteRoute from '../server/api/access/tokens/[id].delete'
 import accessPresetsGetRoute from '../server/api/access-presets/index.get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
+import mcpRoute from '../server/routes/mcp'
 import { cliActor } from '../src/cli/platform-database'
 import { runAccessCommand } from '../src/cli/access'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
@@ -58,6 +59,7 @@ function buildApp() {
 	router.delete('/api/access/tokens/:id', tokenDeleteRoute)
 	router.get('/api/access-presets', accessPresetsGetRoute)
 	router.put('/api/access-presets', accessPresetsPutRoute)
+	router.use('/mcp', mcpRoute)
 	app.use(router)
 	return app
 }
@@ -198,6 +200,51 @@ describe('no write lands once the project is archived (D185, D197)', () => {
 		await getServerRuntime().lifecycle.unarchive(projectId, actorOf(owner.id))
 		expect(await run('member', 'add', 'cli-bot', '--kind', 'agent', '--preset', 'Viewer')).toBe(0)
 		expect(await run('member', 'remove', 'cli-bot')).toBe(0)
+	})
+})
+
+describe('the roster CLI fails closed when it cannot read the project state (D197)', () => {
+	it('refuses commands that add access without the server\'s platform database, and still revokes', async () => {
+		const accounts = await getAccountService()
+		const owner = await provisionAccount(root, { nickname: 'cli-owner', preset: 'owner', admin: true, accounts })
+		const agent = await provisionToken(root, { nickname: 'cli-agent', kind: 'agent', preset: 'viewer' })
+		await getServerRuntime().lifecycle.archive(projectId, actorOf(owner.id))
+		const lines: string[] = []
+		const run = (env: Record<string, string | undefined>, ...argv: string[]) => runAccessCommand({ argv: [...argv, '--workspace', root], env: { SPECDESK_HOME: resolveSpecdeskHome(), ...env }, stdout: () => {}, stderr: line => lines.push(line) })
+		// 伺服器用 PostgreSQL 時，操作者的 shell 少了資料庫的設定：預設的 SQLite 不存在。以前會跳過檢查、在封存中的專案發 token。
+		expect(await run({ SPECDESK_SECRET_KEY: process.env.SPECDESK_SECRET_KEY }, 'token', 'create', '--member', 'cli-agent')).toBe(2)
+		expect(lines.join('\n')).toContain('SPECDESK_DATABASE_URL')
+		// 連平台設定都沒有時也一樣拒絕。
+		expect(await run({}, 'member', 'add', 'cli-bot', '--kind', 'agent', '--preset', 'Viewer')).toBe(2)
+		// 縮減存取不需要資料庫。
+		expect(await run({}, 'token', 'revoke', await tokenIdOf(agent))).toBe(0)
+		expect(await run({}, 'member', 'remove', 'cli-agent')).toBe(0)
+		await getServerRuntime().lifecycle.unarchive(projectId, actorOf(owner.id))
+	})
+})
+
+describe('MCP writes after the archive (D185)', () => {
+	it('answers a tool call whose body arrives after the archive with the project-state refusal', async () => {
+		const accounts = await getAccountService()
+		const owner = await provisionAccount(root, { nickname: 'mcp-owner', preset: 'owner', admin: true, accounts })
+		const agent = await provisionToken(root, { nickname: 'mcp-agent', kind: 'agent', preset: 'editor' })
+		const url = new URL(`${origin}/mcp`)
+		const body = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'acquire_lock', arguments: { resources: [{ kind: 'workspace', key: 'workspace' }] } } })
+		const outcome = await new Promise<Readonly<{ status: number; text: string }>>((resolve, reject) => {
+			const req = httpRequest({ host: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: { 'authorization': `Bearer ${agent}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream', 'transfer-encoding': 'chunked' } }, (res) => {
+				let text = ''
+				res.on('data', (chunk: Buffer) => { text += chunk.toString() })
+				res.on('end', () => resolve({ status: res.statusCode ?? 0, text }))
+			})
+			req.on('error', reject)
+			req.flushHeaders()
+			setTimeout(() => {
+				getServerRuntime().lifecycle.archive(projectId, actorOf(owner.id)).then(() => req.end(body), reject)
+			}, 300)
+		})
+		expect(outcome.status, outcome.text).toBe(200)
+		expect(JSON.parse(outcome.text)).toMatchObject({ jsonrpc: '2.0', id: 7, result: { isError: true, structuredContent: { code: 'project.archived' } } })
+		await getServerRuntime().lifecycle.unarchive(projectId, actorOf(owner.id))
 	})
 })
 

@@ -6,7 +6,7 @@ import type { WorkspaceApplicationSession } from '../application/services/worksp
 import { LOCKABLE_KINDS, MAX_ACQUIRE_RESOURCES, type LeaseManager } from '../application/access/leases'
 import { memberLabelName } from '../application/access/labels'
 import type { Principal } from '../application/access/principal'
-import { effectiveKeys } from '../application/access/policy'
+import { effectiveKeys, type AccessOperation } from '../application/access/policy'
 import { createScopedWorkspaceSession, type ScopedWorkspaceSession, type ScopedWriteGuard } from '../application/access/scoped-session'
 import { isPersistenceBusyError, persistenceBusyResult } from '../persistence/busy'
 import { projectAllows, type ProjectStateFlags } from '../platform/projects/state'
@@ -137,6 +137,12 @@ function mapPersistenceBusy(server: McpServer): McpServer {
 	}) as typeof server.registerResource
 	return server
 }
+
+/**
+ * 會改變狀態的 tool 和它對應的過渡期操作（P0-06）。路由在 body 讀完之後重新讀專案狀態：專案已經封存時，這些 tool 的
+ * 呼叫直接回傳專案狀態的拒絕（`project.archived` 等），不交給已經沒有這個 tool 的 context（`server/routes/mcp.ts`）。
+ */
+export const MCP_WRITE_TOOLS: Readonly<Record<string, AccessOperation>> = Object.freeze({ acquire_lock: 'acquireLeases' })
 
 /** The `authInfo.extra` key carrying the verified principal from the route into the per-request factory. */
 export const PRINCIPAL_AUTH_INFO_KEY = 'specdeskPrincipal'

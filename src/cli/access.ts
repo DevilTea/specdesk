@@ -36,6 +36,8 @@ import { writeStderrLine, writeStdoutLine } from './output'
 import { withPlatformAccounts, withPlatformProjects } from './platform-database'
 import { projectRefusal, ProjectStateError } from '../platform/projects/state'
 import { transitionalProjectId } from '../server/projects/transitional'
+import { projectDataLayout } from '../server/projects/layout'
+import type { ProjectService } from '../platform/projects/service'
 
 /**
  * `specdesk member | token | access copy` (accepted identity decision 9). Every command takes an
@@ -225,6 +227,10 @@ export async function runAccessCommand(options: AccessCommandOptions): Promise<n
 			err(`specdesk: ${error.message}`)
 			return 2
 		}
+		if (error instanceof ProjectCheckUnavailableError) {
+			err(`specdesk: ${error.message}`)
+			return 2
+		}
 		if (error instanceof ProjectStateError) {
 			err(`specdesk: ${error.message}`)
 			return 1
@@ -305,22 +311,42 @@ function parseExpiryDays(raw: string | undefined): number | null | undefined {
 /**
  * 名冊的改變在 Workspace 登記成的過渡期專案（P0-06）的狀態下開不開放（29 §8、D197）：封存中的專案不能新增名冊
  * 成員、給 key、發 token（`grow`），可以移除成員、拿掉 key、撤銷 token（`reduce`）；刪除進行中的專案只能縮減。
- * 專案還沒登記（伺服器還沒用這個 Workspace 啟動過，或平台資料庫還不存在）時不擋。只讀平台資料庫（D193）。
+ * 只讀平台資料庫（D193）。縮減存取不必讀資料庫，什麼設定都不需要。
+ *
+ * 增加存取時一定要讀到伺服器用的那個平台資料庫（fail closed）：
+ * - 伺服器已經用這個資料目錄開過這個 Workspace 的專案（`projects/<id>/` 存在）時，讀不到平台設定、平台資料庫不存在，
+ *   或資料庫裡沒有這個專案，都拒絕，請操作者帶伺服器的 `SPECDESK_*` 設定（例如 PostgreSQL 的 `SPECDESK_DATABASE_URL`）。
+ *   否則 shell 裡少了資料庫的設定，就會在封存中的專案發 token。
+ * - 伺服器從來沒有用這個資料目錄開過這個專案時，不會有登記過的專案：有平台資料庫就照樣檢查，沒有就不擋（伺服器第一次
+ *   啟動之前也能準備名冊）。
  */
 async function assertRosterChangeAllowed(context: Context, change: 'grow' | 'reduce'): Promise<void> {
 	if (change === 'reduce') return
 	const projectId = transitionalProjectId(context.workspaceRoot)
-	// 沒有設定資料庫網址、資料目錄裡也還沒有平台資料庫時，不可能有登記過的專案，不必讀平台設定（名冊指令原本不需要
-	// SPECDESK_SECRET_KEY）。
+	const served = existsSync(projectDataLayout(context.home, projectId).root)
 	const configured = context.env.SPECDESK_DATABASE_URL !== undefined || context.env.SPECDESK_DATABASE_URL_FILE !== undefined
-	if (!configured && !existsSync(join(context.home, DEFAULT_SQLITE_FILE_NAME))) return
-	const state = await withPlatformProjects(context.env, ({ projects }) => projects.projectState(projectId), { readOnly: { empty: () => undefined } })
-	if (!state) return
+	if (!served && !configured && !existsSync(join(context.home, DEFAULT_SQLITE_FILE_NAME))) return
+	const unavailable = (reason: string) => new ProjectCheckUnavailableError(`A specdesk server serves this Workspace as the project ${projectId} from ${context.home}, so adding roster members, keys or tokens first checks the project's state in the platform database, and ${reason}. Run the command with the server's SPECDESK_* configuration (SPECDESK_SECRET_KEY and, for PostgreSQL, SPECDESK_DATABASE_URL). Removing members and revoking keys or tokens need no database.`)
+	let state: Awaited<ReturnType<ProjectService['projectState']>>
+	try {
+		state = await withPlatformProjects(context.env, ({ projects }) => projects.projectState(projectId), { readOnly: { empty: () => undefined } })
+	}
+	catch (error) {
+		if (served && (error instanceof PlatformConfigError || error instanceof DatabaseError)) throw unavailable(`that database could not be read: ${error.message}`)
+		throw error
+	}
+	if (!state) {
+		if (served) throw unavailable('the platform database this command reached has no such project')
+		return
+	}
 	const refusal = state.deleted
 		? { code: 'project.not_found' as const, operation: 'project.admin' as const, message: 'The project of this Workspace is being deleted, so its roster takes no new members, keys or tokens.' }
 		: projectRefusal(state, 'project.admin')
 	if (refusal) throw new ProjectStateError(refusal)
 }
+
+/** 增加名冊存取時讀不到伺服器的平台資料庫（fail closed）。 */
+class ProjectCheckUnavailableError extends Error {}
 
 async function resolveAccountOption(context: Context, username: string): Promise<Readonly<{ id: string; username: string }>> {
 	return withPlatformAccounts(context.env, async (accounts) => {
