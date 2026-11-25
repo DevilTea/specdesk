@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { hostname } from 'node:os'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { isCatalogKey, isHumanOnlyKey, keysOfPreset, PERMISSION_KEYS } from '../application/access/keys'
 import { memberLabel, memberLabelName, type LabelPreset } from '../application/access/labels'
@@ -9,7 +9,8 @@ import { isMemberKind, type MemberKind } from '../application/access/principal'
 import { resolveWorkspacePath, WORKSPACE_LAYOUT } from '../persistence/paths'
 import type { WorkspaceSchemaPolicy } from '../persistence/schema-policy'
 import { checkWorkspaceSelection, selectWorkspace } from '../persistence/workspace-selection'
-import { readInstanceHolder } from '../platform/instance-guard/holder'
+import { currentBootId, isFromEarlierBoot } from '../persistence/boot-staleness'
+import { INSTANCE_HOLDER_FILE, readInstanceHolder } from '../platform/instance-guard/holder'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../product/workspace-schema'
 import { generateHint } from '../server/access/credentials'
 import { readWorkspaceAccessPresets } from '../server/access/workspace-presets'
@@ -542,13 +543,15 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 /**
  * The default `invite create` origin (Clause 01a1144e-568f-7f4b-9d37-0aa746286a3f): the loopback
  * origin on the server's port. 執行中的伺服器把內部 origin 記在資料目錄的 `instance.json`（實例守衛，P0-08；
- * 取代原本 Workspace 裡的 server hold）。這裡只讀那個檔案，不取得實例守衛（D193）；檔案是同一台主機上、
- * 程序還在的伺服器寫的才採用，否則用 `specdesk dev` 會用的 port（`NITRO_PORT`、`PORT`、3000）。
+ * 取代原本 Workspace 裡的 server hold）。這裡只讀那個檔案，不取得實例守衛（D193）；檔案是同一台主機、這次開機
+ * （`boot-staleness.ts`：記錄的開機識別相同，沒有識別時看修改時間是否在開機之後）、程序還在的伺服器寫的才採用，
+ * 所以上一次開機留下、pid 剛好被重複使用的記錄不算數；否則用 `specdesk dev` 會用的 port（`NITRO_PORT`、`PORT`、3000）。
  * 一個資料目錄只有一個伺服器，過渡期它服務的是 `specdesk dev --workspace` 選定的 Workspace。
  */
 async function defaultInviteOrigin(context: Context): Promise<string> {
 	const holder = readInstanceHolder(context.home)
-	if (holder?.origin && holder.hostname === hostname() && isProcessAlive(holder.pid)) {
+	const writtenAt = await stat(join(context.home, INSTANCE_HOLDER_FILE)).catch(() => undefined)
+	if (holder?.origin && writtenAt && holder.hostname === hostname() && !isFromEarlierBoot(holder, writtenAt, await currentBootId()) && isProcessAlive(holder.pid)) {
 		try {
 			const recorded = new URL(holder.origin)
 			if (recorded.protocol === 'http:' && isLoopbackHostname(recorded.hostname)) return recorded.origin

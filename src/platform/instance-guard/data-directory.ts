@@ -30,18 +30,27 @@ import { describeInstanceHolder, INSTANCE_HOLDER_FILE, parseInstanceHolder, read
  * 本機磁碟上（`connection.ts` 的 SQLite WAL、clone 和 worktree 都一樣）。資料庫租約（`database-lease.ts`，
  * D194）以心跳時間判斷，是另一道防線。有人在執行期間刪掉 `instance.lock` 也是一樣的情況。
  *
- * `instance.json` 只是說明（持有者的 pid、主機、啟動時間、內部 origin），取得鎖之後才寫入，正常結束時在放掉
- * 鎖之前刪除；崩潰後留下的舊檔案由下一個取得鎖的實例覆寫。
+ * `instance.json` 只是說明（持有者的 pid、主機、啟動時間、內部 origin、開機識別），取得鎖之後才寫入，正常結束時
+ * 在放掉鎖之前刪除；崩潰後留下的舊檔案由下一個取得鎖的實例覆寫。
+ *
+ * **注意 POSIX `fcntl` 鎖的語意**：鎖屬於程序，不屬於檔案描述子。持有的程序只要用任何方式開啟再關閉
+ * `instance.lock`（例如備份、複製、`readFileSync`、另一個不經過 SQLite 的連線），關閉的那一刻就會放掉整個程序對
+ * 這個檔案的鎖，第二個實例就能進來。SQLite 自己會避開這個問題（同一個程序裡的連線共用鎖、延後關閉描述子），
+ * 所以伺服器程序裡除了這個模組的 SQLite 連線，**任何程式都不能開啟 `instance.lock`**；備份資料目錄要在伺服器
+ * 程序外面做。這個模組自己只在檔案還不存在時以 `O_EXCL` 建立它（那時還沒有鎖），存在時只用 `lstat`。
  */
 export const INSTANCE_LOCK_FILE = 'instance.lock'
+
+/** 取得之後才補進 `instance.json` 的內容。 */
+export type InstanceDetails = Readonly<{ origin?: string; bootId?: string }>
 
 export type DataDirectoryGuard = Readonly<{
 	dataDirectory: string
 	readonly holder: InstanceHolder
 	/** 是否仍然持有。 */
 	readonly held: boolean
-	/** 補上伺服器內部的 origin（網路設定決定之後才知道），重新寫入 `instance.json`。 */
-	recordOrigin(origin: string): void
+	/** 補上伺服器內部的 origin（網路設定決定之後才知道）和開機識別，重新寫入 `instance.json`。 */
+	annotate(details: InstanceDetails): void
 	/** 刪除 `instance.json`（只在它仍是自己的時候），然後放掉鎖。重複呼叫沒有作用。 */
 	release(): void
 }>
@@ -94,9 +103,9 @@ export function acquireDataDirectoryGuard(input: Readonly<{ dataDirectory: strin
 		dataDirectory,
 		get holder() { return current },
 		get held() { return held },
-		recordOrigin(origin: string) {
+		annotate(details: InstanceDetails) {
 			if (!held) return
-			current = Object.freeze({ ...current, origin })
+			current = Object.freeze({ ...current, ...(details.origin === undefined ? {} : { origin: details.origin }), ...(details.bootId === undefined ? {} : { bootId: details.bootId }) })
 			writeHolderFile(dataDirectory, current)
 		},
 		release() {

@@ -177,6 +177,41 @@ describe.skipIf(!existsSync(SERVER))('the instance guard on the packaged server'
 	}, 60_000)
 })
 
+describe.skipIf(!existsSync(SERVER))('startup failures on the packaged server', () => {
+	it('releases the lease it took when the migration refuses a newer database, so the next start is not held back by it', async () => {
+		const base = await makeBase()
+		const home = join(base, 'home')
+		const first = await startServer({ SPECDESK_HOME: home })
+		expect(await first.ready(), first.output()).toBe('ready')
+		expect(await stop(first, 'SIGTERM')).toEqual({ code: 0, signal: null })
+		const database = await openFor({ kind: 'sqlite', path: join(home, DEFAULT_SQLITE_FILE_NAME) })
+		await database.db.insertInto('schema_migrations').values({ version: 99, name: 'from-a-newer-specdesk', applied_at: new Date().toISOString() }).execute()
+
+		const refused = await startServer({ SPECDESK_HOME: home })
+		expect((await refused.exited).code, refused.output()).toBe(2)
+		expect(refused.output()).toContain('newer than this specdesk knows')
+		expect(await readDatabaseLease(database)).toBeUndefined()
+		// 再啟動一次：拒絕的原因仍然是資料庫比程式新，不是剛才那個程序留下的租約。
+		const again = await startServer({ SPECDESK_HOME: home })
+		expect((await again.exited).code, again.output()).toBe(2)
+		expect(again.output()).toContain('newer than this specdesk knows')
+		expect(again.output()).not.toContain('lease is valid until')
+	}, 60_000)
+
+	it('exits promptly when the database cannot be reached while a Workspace is selected', async () => {
+		const base = await makeBase()
+		const workspace = await makeWorkspace(base)
+		const port = await freePort()
+		const started = performance.now()
+		const server = await startServer({ SPECDESK_HOME: join(base, 'home'), SPECDESK_WORKSPACE_ROOT: workspace, SPECDESK_DATABASE_URL: `postgres://specdesk:unused@127.0.0.1:${port}/specdesk` })
+		expect((await server.exited).code, server.output()).toBe(2)
+		expect(server.output()).toContain('Could not connect to the PostgreSQL database')
+		expect(server.output()).not.toContain('could not open the Workspace')
+		// 專案 runtime 等的實例守衛立刻失敗，關閉不必等 5 秒的逾時。
+		expect(performance.now() - started).toBeLessThan(4000)
+	}, 60_000)
+})
+
 describe.skipIf(!existsSync(SERVER)).each(TEST_DATABASE_KINDS)('two data directories sharing one %s platform database (D194)', (kind) => {
 	it('refuses the second server while the first holds the lease, and starts it once the first shuts down', async () => {
 		const base = await makeBase()

@@ -5,7 +5,7 @@
  * - 平台資料庫：`database-lease.ts`（一列有心跳的租約，到期才能接手）。
  * - 伺服器程序的啟動和釋放順序：`runtime.ts`。
  */
-export { acquireDataDirectoryGuard, INSTANCE_LOCK_FILE, type DataDirectoryGuard } from './data-directory'
+export { acquireDataDirectoryGuard, INSTANCE_LOCK_FILE, type DataDirectoryGuard, type InstanceDetails } from './data-directory'
 export {
 	acquireDatabaseLease,
 	databaseClock,
@@ -22,13 +22,15 @@ export {
 export { InstanceGuardError, type InstanceGuardErrorCode } from './errors'
 export { createInstanceHolder, describeInstanceHolder, INSTANCE_HOLDER_FILE, readInstanceHolder, type InstanceHolder } from './holder'
 export {
+	abortInstanceGuard,
 	acquireInstanceLease,
 	currentInstanceHolder,
+	instanceGuardFailed,
 	instanceGuardReady,
-	recordInstanceOrigin,
+	recordInstanceDetails,
 	releaseDataDirectoryGuard,
 	releaseInstanceLease,
-	skipInstanceGuard,
 	startInstanceGuard,
+	startInstanceGuardRetrying,
 	type InstanceGuardStartOptions,
 } from './runtime'

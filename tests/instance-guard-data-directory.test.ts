@@ -190,7 +190,7 @@ describe('the data directory guard (D191)', () => {
 		const home = await makeHome()
 		const guard = acquire(home)
 		try {
-			guard.recordOrigin('http://127.0.0.1:4100')
+			guard.annotate({ origin: 'http://127.0.0.1:4100' })
 			expect(JSON.parse(await readFile(join(home, INSTANCE_HOLDER_FILE), 'utf8'))).toMatchObject({ instanceId: guard.holder.instanceId, origin: 'http://127.0.0.1:4100' })
 			expect(readdirSync(home).filter(name => name.endsWith('.tmp'))).toEqual([])
 		}

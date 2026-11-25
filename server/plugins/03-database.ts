@@ -1,7 +1,7 @@
 import { getPlatformConfig } from '../../src/platform/config'
 import { DatabaseError } from '../../src/platform/database/connection'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../../src/platform/database/runtime'
-import { acquireInstanceLease, InstanceGuardError, releaseInstanceLease } from '../../src/platform/instance-guard'
+import { abortInstanceGuard, acquireInstanceLease, InstanceGuardError, releaseInstanceLease } from '../../src/platform/instance-guard'
 import { exitOnStartupFailure, onServerShutdown } from '../../src/server/shutdown'
 import { diagnostics } from '../../src/logging/diagnostics'
 
@@ -15,6 +15,7 @@ import { diagnostics } from '../../src/logging/diagnostics'
  *   `getPlatformDatabase()` 等 migration 完成，不會讀到還沒升級的資料庫。專案的 runtime 等實例守衛完成
  *   （`instanceGuardReady()`）才開始復原和讀寫。
  * - 訊息只帶遮蔽過的位置（SQLite 的檔案路徑或遮蔽密碼後的網址）；log 遮蔽另外會擋掉設定裡的機密。
+ * - 啟動途中失敗時（migration 失敗、資料庫比程式新），`startPlatformDatabase` 先釋放已經取得的租約再關連線。
  * - 關閉時（`src/server/shutdown.ts`）先釋放租約，再關掉連線。建置時的 prerender 不開資料庫。
  */
 export default defineNitroPlugin(() => {
@@ -26,12 +27,14 @@ export default defineNitroPlugin(() => {
 		await getPlatformDatabase().catch(() => undefined)
 		await releaseInstanceLease()
 	})
-	startPlatformDatabase(config.database, import.meta.dev ? {} : { guard: acquireInstanceLease })
+	startPlatformDatabase(config.database, { guard: acquireInstanceLease })
 		.then(({ database, migration }) => {
 			const upgraded = migration.applied.length > 0 ? `, upgraded from schema version ${migration.from}` : ''
 			diagnostics.info(`specdesk: platform database ${database.kind} ${database.display} at schema version ${migration.to}${upgraded}.`)
 		})
 		.catch((error: unknown) => {
+			// 等實例守衛的專案 runtime 立刻停下（例如選定了 Workspace、資料庫卻連不上），關閉不必等逾時。
+			abortInstanceGuard(error)
 			const message = error instanceof DatabaseError || error instanceof InstanceGuardError ? error.message : `could not open the platform database: ${error instanceof Error ? error.message : String(error)}`
 			exitOnStartupFailure(`specdesk: ${message}`)
 		})

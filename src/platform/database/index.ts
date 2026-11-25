@@ -5,5 +5,5 @@
 export { DatabaseError, openDatabase, type DatabaseErrorCode, type DatabaseKind, type PlatformDatabase, type SqlValue } from './connection'
 export { PLATFORM_MIGRATIONS } from './migrations'
 export { checkSchemaState, migrateToLatest, readSchemaState, type DatabaseMigration, type MigrationDatabase, type MigrationResult, type SchemaState } from './migrator'
-export { closePlatformDatabase, getPlatformDatabase, platformDatabaseReadiness, startPlatformDatabase, type PlatformDatabaseReadiness } from './runtime'
+export { closePlatformDatabase, getPlatformDatabase, platformDatabaseReadiness, startPlatformDatabase, type DatabaseGuardResult, type PlatformDatabaseReadiness } from './runtime'
 export type { PlatformSchema } from './schema'

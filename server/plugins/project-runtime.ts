@@ -1,7 +1,8 @@
 import { resolve } from 'node:path'
 
 import { getPlatformConfig } from '../../src/platform/config'
-import { instanceGuardReady, recordInstanceOrigin } from '../../src/platform/instance-guard'
+import { instanceGuardFailed, instanceGuardReady, recordInstanceDetails } from '../../src/platform/instance-guard'
+import { currentBootId } from '../../src/persistence/boot-staleness'
 import { AccessError } from '../../src/server/access/roster'
 import { closeEventStreamsOnShutdown } from '../../src/server/event-stream'
 import { writeUnredacted } from '../../src/server/access/redaction'
@@ -29,7 +30,9 @@ export default defineNitroPlugin(() => {
 	// Workspace 的版面和 Git 已經在 `01-transitional-workspace.ts` 檢查過。
 	const workspaceRoot = configuredRoot ? resolve(configuredRoot) : undefined
 	const origin = resolveInternalServerOrigin()
-	recordInstanceOrigin(origin)
+	recordInstanceDetails({ origin })
+	// 開機識別讓 `specdesk invite create` 不相信上一次開機留下、pid 剛好被重複使用的 `instance.json`。
+	void currentBootId().then((bootId) => { if (bootId) recordInstanceDetails({ bootId }) })
 	const runtime = startServerRuntime({
 		dataDirectory: getPlatformConfig().home,
 		ready: instanceGuardReady(),
@@ -54,6 +57,8 @@ export default defineNitroPlugin(() => {
 			if (access.store.paths) diagnostics.info(`specdesk: access roster ${access.hint} for ${access.workspaceRoot} (${access.store.paths.file}).`)
 		})
 		.catch((error: unknown) => {
+			// 實例守衛或資料庫啟動失敗時，`03-database.ts` 已經回報並結束。
+			if (instanceGuardFailed()) return
 			const message = error instanceof AccessError ? error.message : `could not open the Workspace ${workspaceRoot}: ${error instanceof Error ? error.message : String(error)}`
 			exitOnStartupFailure(`specdesk: ${message}`)
 		})

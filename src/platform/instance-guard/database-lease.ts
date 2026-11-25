@@ -15,11 +15,16 @@ import { describeInstanceHolder, parseInstanceHolder, type InstanceHolder } from
  *
  * - 租約效期 60 秒：崩潰後重新啟動最多等這麼久。太短的話，資料庫短暫斷線、PostgreSQL 重新啟動、事件迴圈被
  *   同步的 SQLite busy 等待（最多 5 秒，`connection.ts`）卡住，都可能讓執行中的實例失去租約。
- * - 每 10 秒續約一次：到期前可以連續失敗 5 次。
- * - 執行中的實例從最後一次成功續約「開始」的時間算起，超過「效期減一次心跳」（50 秒）還沒續約成功，就認定
- *   自己失去租約並停止（{@link DatabaseLeaseOptions.onLost}），比其他實例能接手的時間早一次心跳。這段時間用
- *   程序自己的單調時鐘量，不受系統時間調整影響；續約寫下的到期時間是資料庫時鐘的「讀取當下 + 效期」，不早於
- *   續約開始的時間加上效期，所以停止一定發生在別人能接手之前。
+ * - 每 10 秒續約一次：到期前可以連續失敗 5 次。每次續約最多等一次心跳的時間，超過就當作失敗，下一次心跳
+ *   照常再試，卡住的查詢不會擋住之後的續約。
+ * - **看門狗**：每次成功取得或續約之後，排定在「這次續約開始的時間 + 效期 − 一次心跳」（50 秒）觸發；期間沒有
+ *   再續約成功，看門狗就認定失去租約並停止（{@link DatabaseLeaseOptions.onLost}）。看門狗和續約的結果無關：
+ *   續約卡住不回應、或是慢慢地失敗，都一樣在這個時間停止。比其他實例能接手的時間早一次心跳。這段時間用程序自己
+ *   的單調時鐘量，不受系統時間調整影響；續約寫下的到期時間是資料庫時鐘的「讀取當下 + 效期」，不早於續約開始的
+ *   時間加上效期，所以停止一定發生在別人能接手之前。事件迴圈被卡住時看門狗會晚觸發，一次心跳的餘裕涵蓋同步
+ *   SQLite 最多 5 秒的 busy 等待。
+ * - PostgreSQL 上，伺服器的租約用自己的連線（`runtime.ts`：連線池只有一條、TCP keepAlive、查詢逾時一次心跳），
+ *   一般查詢塞滿連線池時也能續約；資料庫沒有回應時查詢會逾時，不會一直等。
  *
  * 時鐘：到期時間的寫入和比較都用資料庫的時鐘（PostgreSQL 的 `clock_timestamp()`），不同主機的實例之間有時鐘
  * 誤差也不影響判斷。SQLite 在本機，資料庫的時鐘就是本機時鐘。
@@ -56,8 +61,10 @@ export type DatabaseLeaseOptions = Readonly<{
 	clock?: (database: PlatformDatabase) => Promise<number>
 	/** 單調時鐘（毫秒）；只給測試替換。 */
 	monotonic?: () => number
-	/** false 時不自動續約，由呼叫端呼叫 `renew()`；只給測試用。 */
+	/** false 時不自動續約、也不啟動看門狗，由呼叫端呼叫 `renew()`；只給測試用。 */
 	autoRenew?: boolean
+	/** 每次續約最多等多久（毫秒），預設一次心跳。 */
+	attemptTimeoutMs?: number
 }>
 
 export type DatabaseLease = Readonly<{
@@ -136,7 +143,7 @@ export async function acquireDatabaseLease(database: PlatformDatabase, options: 
 				.values({ id: PLATFORM_LEASE_ID, instance_id: holder.instanceId, holder: holderText, acquired_at: now, heartbeat_at: now, expires_at: expiresAt })
 				.onConflict(conflict => conflict.column('id').doNothing())
 				.executeTakeFirst()
-			if (Number(inserted.numInsertedOrUpdatedRows ?? 0n) === 1) {
+			if (inserted.numInsertedOrUpdatedRows !== undefined && Number(inserted.numInsertedOrUpdatedRows) === 1) {
 				acquiredExpiresAt = expiresAt
 				renewalStartedAt = startedAt
 			}
@@ -167,22 +174,51 @@ export async function acquireDatabaseLease(database: PlatformDatabase, options: 
 		throw new InstanceGuardError('instance.database_lease_held', `The platform database ${database.display} lease kept changing while this instance tried to take it; another specdesk instance is starting at the same time: ${describeInstanceHolder(current?.holder)}. Only one instance may use a platform database (D194).`)
 	}
 
+	const attemptTimeoutMs = options.attemptTimeoutMs ?? heartbeatMs
+	const automatic = options.autoRenew !== false
 	let held = true
 	let expiresAt = acquiredExpiresAt
 	let renewing: Promise<void> | undefined
 	let timer: ReturnType<typeof setInterval> | undefined
+	let watchdog: ReturnType<typeof setTimeout> | undefined
+
+	const stopTimers = (): void => {
+		if (timer) clearInterval(timer)
+		if (watchdog) clearTimeout(watchdog)
+		timer = undefined
+		watchdog = undefined
+	}
 
 	const lose = (error: InstanceGuardError): void => {
 		if (!held) return
 		held = false
-		if (timer) clearInterval(timer)
-		timer = undefined
+		stopTimers()
 		options.onLost(error)
+	}
+
+	const silenceError = (silentFor: number, cause?: unknown): InstanceGuardError => new InstanceGuardError(
+		'instance.database_lease_lost',
+		`This specdesk instance could not renew its platform database lease on ${database.display} for ${Math.round(silentFor / 1000)} s${cause === undefined ? '' : ` (${describeError(cause)})`}; another instance may take the lease over, so this instance stops (D194).`,
+	)
+
+	/** 看門狗：排定在最後一次成功續約開始的時間 + 效期 − 一次心跳，期間沒有再成功就停止。 */
+	const armWatchdog = (): void => {
+		if (!automatic || !held) return
+		if (watchdog) clearTimeout(watchdog)
+		const delay = Math.max(0, renewalStartedAt + ttlMs - heartbeatMs - monotonic())
+		watchdog = setTimeout(() => {
+			watchdog = undefined
+			const silentFor = monotonic() - renewalStartedAt
+			// 計時器可能比單調時鐘早一點點觸發；還沒到就重新排定。
+			if (silentFor < ttlMs - heartbeatMs) armWatchdog()
+			else lose(silenceError(silentFor))
+		}, delay)
+		watchdog.unref?.()
 	}
 
 	const renewOnce = async (): Promise<void> => {
 		const startedAt = monotonic()
-		try {
+		const attempt = (async () => {
 			const now = await clock(database)
 			const next = now + ttlMs
 			const updated = await db.updateTable(INSTANCE_LEASE_TABLE)
@@ -196,14 +232,21 @@ export async function acquireDatabaseLease(database: PlatformDatabase, options: 
 				lose(new InstanceGuardError('instance.database_lease_lost', `This specdesk instance lost the platform database lease on ${database.display}: it is now held by ${describeInstanceHolder(current?.holder)}. Two instances must never run against one platform database (D194); this instance stops.`))
 				return
 			}
-			expiresAt = next
-			renewalStartedAt = startedAt
+			// 逾時之後才完成的續約也算數（寫下的到期時間不早於它開始的時間加上效期），但不倒退。
+			if (startedAt > renewalStartedAt) {
+				expiresAt = next
+				renewalStartedAt = startedAt
+				armWatchdog()
+			}
+		})()
+		try {
+			await withTimeout(attempt, attemptTimeoutMs)
 		}
 		catch (error) {
 			if (!held) return
 			const silentFor = monotonic() - renewalStartedAt
 			if (silentFor >= ttlMs - heartbeatMs) {
-				lose(new InstanceGuardError('instance.database_lease_lost', `This specdesk instance could not renew its platform database lease on ${database.display} for ${Math.round(silentFor / 1000)} s (${describeError(error)}); another instance may take the lease over, so this instance stops (D194).`))
+				lose(silenceError(silentFor, error))
 				return
 			}
 			diagnostics.warn(`specdesk: could not renew the platform database lease on ${database.display}: ${describeError(error)}; retrying.`)
@@ -216,9 +259,10 @@ export async function acquireDatabaseLease(database: PlatformDatabase, options: 
 		return renewing
 	}
 
-	if (options.autoRenew !== false) {
+	if (automatic) {
 		timer = setInterval(() => { void renew() }, heartbeatMs)
 		timer.unref?.()
+		armWatchdog()
 	}
 
 	return Object.freeze({
@@ -229,13 +273,25 @@ export async function acquireDatabaseLease(database: PlatformDatabase, options: 
 		async release() {
 			if (!held) return
 			held = false
-			if (timer) clearInterval(timer)
-			timer = undefined
+			stopTimers()
+			// 進行中的續約最多等一次逾時的時間（`renewOnce` 有上限），不會被卡住的查詢擋住。
 			await renewing?.catch(() => {})
 			await db.deleteFrom(INSTANCE_LEASE_TABLE)
 				.where('id', '=', PLATFORM_LEASE_ID)
 				.where('instance_id', '=', holder.instanceId)
 				.execute()
 		},
+	})
+}
+
+/** `promise` 在 `ms` 毫秒內沒有結束就以錯誤 reject（原本的工作照樣在背景進行）。 */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timeout = setTimeout(() => reject(new Error(`the lease query did not finish within ${ms} ms`)), ms)
+		timeout.unref?.()
+		promise.then(
+			(value) => { clearTimeout(timeout); resolve(value) },
+			(error: unknown) => { clearTimeout(timeout); reject(error) },
+		)
 	})
 }

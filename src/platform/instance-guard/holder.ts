@@ -21,6 +21,8 @@ export type InstanceHolder = Readonly<{
 	dataDirectory: string
 	/** 伺服器內部的 loopback origin，給同一台主機上的 CLI 用。 */
 	origin?: string
+	/** 主機的開機識別（`boot-staleness.ts`），讓 CLI 不相信上一次開機留下、pid 剛好被重複使用的記錄。 */
+	bootId?: string
 }>
 
 /** 資料目錄裡記錄目前持有者的檔案（`instance.lock` 旁邊）；只是說明，鎖本身在 `instance.lock`。 */
@@ -40,11 +42,11 @@ export function createInstanceHolder(input: Readonly<{ dataDirectory: string; or
 /** 讀回 JSON 形式的持有者；格式不對時回傳 undefined。 */
 export function parseInstanceHolder(value: unknown): InstanceHolder | undefined {
 	if (!isRecord(value)) return undefined
-	const { instanceId, pid, hostname: host, startedAt, dataDirectory, origin } = value
+	const { instanceId, pid, hostname: host, startedAt, dataDirectory, origin, bootId } = value
 	if (typeof instanceId !== 'string' || typeof pid !== 'number' || !Number.isInteger(pid) || typeof host !== 'string'
 		|| typeof startedAt !== 'string' || typeof dataDirectory !== 'string')
 		return undefined
-	return Object.freeze({ instanceId, pid, hostname: host, startedAt, dataDirectory, ...(typeof origin === 'string' ? { origin } : {}) })
+	return Object.freeze({ instanceId, pid, hostname: host, startedAt, dataDirectory, ...(typeof origin === 'string' ? { origin } : {}), ...(typeof bootId === 'string' ? { bootId } : {}) })
 }
 
 /**

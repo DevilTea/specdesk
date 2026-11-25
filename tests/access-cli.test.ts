@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { HUMAN_ONLY_PERMISSION_KEYS, PERMISSION_KEYS } from '../src/application/access/keys'
 import { createLeaseManager } from '../src/application/access/leases'
 import { runAccessCommand } from '../src/cli/access'
-import { acquireDataDirectoryGuard, createInstanceHolder } from '../src/platform/instance-guard'
+import { currentBootTimeMs, resetBootIdForTests } from '../src/persistence/boot-staleness'
+import { acquireDataDirectoryGuard, createInstanceHolder, INSTANCE_HOLDER_FILE } from '../src/platform/instance-guard'
 import { verifyCredential } from '../src/server/access/roster'
 import { AccessService, agentAccessOption } from '../src/server/access/service'
 import { AccessStore, accessStorePaths } from '../src/server/access/store'
@@ -20,6 +21,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 const CLI = join(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'specdesk.mjs')
 const cleanup: string[] = []
 afterEach(async () => {
+	resetBootIdForTests()
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
@@ -124,7 +126,7 @@ describe('specdesk access commands', () => {
 		// 檔案，不取得守衛（D193），所以守衛被持有時照樣執行。
 		const guard = acquireDataDirectoryGuard({ dataDirectory: home, holder: createInstanceHolder({ dataDirectory: home }) })
 		try {
-			guard.recordOrigin('http://[::1]:4777')
+			guard.annotate({ origin: 'http://[::1]:4777' })
 			expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://[::1]:4777')
 		}
 		finally { guard.release() }
@@ -132,6 +134,28 @@ describe('specdesk access commands', () => {
 		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
 		// An explicit --origin still wins.
 		expect(link((await run('invite', 'create', '--member', 'mei', '--origin', 'https://specdesk.corp.example', '--workspace', workspace)).out)).toBe('https://specdesk.corp.example')
+	})
+
+	it('does not trust an instance.json from an earlier boot, even when its pid is alive again', async () => {
+		const { workspace, home, run, runWithEnv } = await setup()
+		await run('member', 'add', 'mei', '--preset', 'Reviewer', '--workspace', workspace)
+		const link = (output: string) => output.match(/(\S+)\/login#specdesk_i_/u)?.[1]
+		const bootId = '11111111-2222-4333-8444-555555555555'
+		resetBootIdForTests({ read: async () => bootId })
+		const record = (extra: Record<string, unknown>) => writeFile(join(home, INSTANCE_HOLDER_FILE), JSON.stringify({ instanceId: 'x', pid: process.pid, hostname: hostname(), startedAt: '2026-01-01T00:00:00.000Z', dataDirectory: home, origin: 'http://127.0.0.1:4888', ...extra }))
+		await mkdir(home, { recursive: true })
+		// 這次開機寫的、程序還在：採用。
+		await record({ bootId })
+		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4888')
+		// 上一次開機寫的（開機識別不同），pid 剛好又是活的：不採用。
+		await record({ bootId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' })
+		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
+		// 沒有開機識別、修改時間在開機之前：不採用。
+		resetBootIdForTests({ read: async () => undefined })
+		await record({})
+		const beforeBoot = new Date(currentBootTimeMs() - 60_000)
+		await utimes(join(home, INSTANCE_HOLDER_FILE), beforeBoot, beforeBoot)
+		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
 	})
 
 	it('copies a roster to a new Workspace path once, keeping tokens and dropping sessions', async () => {

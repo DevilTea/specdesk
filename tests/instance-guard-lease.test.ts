@@ -1,12 +1,14 @@
+import { sql } from 'kysely'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { PlatformDatabase } from '../src/platform/database/connection'
+import { openDatabase, type PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest, readSchemaState, type DatabaseMigration } from '../src/platform/database/migrator'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import {
 	acquireDatabaseLease,
 	createInstanceHolder,
+	databaseClock,
 	INSTANCE_LEASE_HEARTBEAT_MS,
 	INSTANCE_LEASE_TTL_MS,
 	InstanceGuardError,
@@ -188,11 +190,12 @@ describe.each(TEST_DATABASE_KINDS)('server startup with the lease (D194) on %s',
 			guard: async (database) => {
 				if (!await leaseTableExists(database)) {
 					calls.push('table_missing')
-					return 'table_missing'
+					return { status: 'table_missing' }
 				}
 				calls.push('acquired')
-				lease = await acquireDatabaseLease(database, { holder: holderFor('/data/a'), autoRenew: false, onLost: noLoss })
-				return 'acquired'
+				const acquired = await acquireDatabaseLease(database, { holder: holderFor('/data/a'), autoRenew: false, onLost: noLoss })
+				lease = acquired
+				return { status: 'acquired', release: () => acquired.release() }
 			},
 		})
 		expect(calls).toEqual(['table_missing', 'acquired'])
@@ -211,12 +214,143 @@ describe.each(TEST_DATABASE_KINDS)('server startup with the lease (D194) on %s',
 		const started = startPlatformDatabase(target.config, {
 			migrations: [...PLATFORM_MIGRATIONS, newer],
 			guard: async (database) => {
-				await acquireDatabaseLease(database, { holder: holderFor('/data/new'), autoRenew: false, onLost: noLoss })
-				return 'acquired'
+				const acquired = await acquireDatabaseLease(database, { holder: holderFor('/data/new'), autoRenew: false, onLost: noLoss })
+				return { status: 'acquired', release: () => acquired.release() }
 			},
 		})
 		await expect(started).rejects.toMatchObject({ code: 'instance.database_lease_held' })
 		expect((await readSchemaState(other)).version).toBe(PLATFORM_MIGRATIONS.length)
 		expect((await readDatabaseLease(other))?.instanceId).toBe(held.holder.instanceId)
+	})
+})
+
+describe.each(TEST_DATABASE_KINDS)('startup failures after the lease was taken (D194) on %s', (kind) => {
+	it.each([
+		['a migration fails', 'failing'],
+		['the database is newer than this specdesk', 'newer'],
+	] as const)('releases the lease before closing the database when %s', async (_label, failure) => {
+		const target = await createTestDatabase(kind)
+		targets.push(target)
+		const probe = await target.open()
+		await migrateToLatest(probe, PLATFORM_MIGRATIONS)
+		if (failure === 'newer')
+			await probe.db.insertInto('schema_migrations').values({ version: 99, name: 'from-a-newer-specdesk', applied_at: new Date().toISOString() }).execute()
+		const failing: DatabaseMigration = { version: PLATFORM_MIGRATIONS.length + 1, name: 'failing', up: async () => { throw new Error('the migration failed') } }
+		let taken: string | undefined
+		const started = startPlatformDatabase(target.config, {
+			migrations: failure === 'failing' ? [...PLATFORM_MIGRATIONS, failing] : PLATFORM_MIGRATIONS,
+			guard: async (database) => {
+				const acquired = await acquireDatabaseLease(database, { holder: holderFor('/data/a'), autoRenew: false, onLost: noLoss })
+				taken = acquired.holder.instanceId
+				return { status: 'acquired', release: () => acquired.release() }
+			},
+		})
+		await expect(started).rejects.toMatchObject({ code: failure === 'failing' ? 'database.migration_failed' : 'database.schema_newer' })
+		expect(taken).toBeDefined()
+		// 租約已經釋放：重新啟動不必等 60 秒，也不會被自己剛才的租約擋住。
+		expect(await readDatabaseLease(probe)).toBeUndefined()
+	})
+})
+
+/** 等 `condition` 成立，最多 `ms` 毫秒。 */
+async function waitFor(condition: () => boolean, ms: number): Promise<void> {
+	const deadline = performance.now() + ms
+	while (!condition() && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+}
+
+describe.each(TEST_DATABASE_KINDS)('a renewal that hangs or fails slowly (D194) on %s', (kind) => {
+	const ttlMs = 600
+	const heartbeatMs = 100
+
+	/**
+	 * A 取得租約之後，續約的資料庫時鐘查詢依 `behavior` 卡住或慢慢失敗；B 用真正的資料庫時鐘每 10 毫秒試一次。
+	 * 回傳 A 停止和 B 接手的時間（單調時鐘）。
+	 */
+	async function race(behavior: (database: PlatformDatabase) => Promise<number>, extra: Partial<DatabaseLeaseOptions> = {}): Promise<{ acquiredAt: number; lostAt: number | undefined; tookOverAt: number }> {
+		const { first, second } = await migratedDatabase(kind)
+		let renewing = false
+		let lostAt: number | undefined
+		const lease = await acquireDatabaseLease(first, {
+			holder: holderFor('/data/a'),
+			ttlMs,
+			heartbeatMs,
+			clock: database => renewing ? behavior(database) : databaseClock(database),
+			onLost: () => { lostAt = performance.now() },
+			...extra,
+		})
+		const acquiredAt = performance.now()
+		renewing = true
+		let tookOverAt: number | undefined
+		const b = holderFor('/data/b')
+		while (tookOverAt === undefined && performance.now() - acquiredAt < ttlMs * 3) {
+			try {
+				const taken = await acquireDatabaseLease(second, { holder: b, ttlMs, heartbeatMs, autoRenew: false, onLost: noLoss })
+				tookOverAt = performance.now()
+				await taken.release()
+			}
+			catch (error) {
+				if ((error as { code?: string }).code !== 'instance.database_lease_held') throw error
+				await new Promise(resolve => setTimeout(resolve, 10))
+			}
+		}
+		await waitFor(() => lostAt !== undefined, 50)
+		expect(lease.held).toBe(lostAt === undefined)
+		return { acquiredAt, lostAt, tookOverAt: tookOverAt! }
+	}
+
+	it('stops before another instance can take over when renewals never answer', async () => {
+		const result = await race(() => new Promise<number>(() => {}))
+		expect(result.tookOverAt).toBeDefined()
+		expect(result.lostAt, 'A never stopped although B took the lease over').toBeDefined()
+		expect(result.lostAt!).toBeLessThan(result.tookOverAt)
+		// 看門狗在最後一次成功（取得）之後「效期 − 一次心跳」觸發。
+		expect(result.lostAt! - result.acquiredAt).toBeLessThan(ttlMs)
+	})
+
+	it('stops through the watchdog alone, even when one renewal attempt may hang longer than the lease', async () => {
+		const result = await race(() => new Promise<number>(() => {}), { attemptTimeoutMs: ttlMs * 10 })
+		expect(result.lostAt, 'A never stopped although B took the lease over').toBeDefined()
+		expect(result.lostAt!).toBeLessThan(result.tookOverAt)
+	})
+
+	it('stops before another instance can take over when renewals fail slowly', async () => {
+		const slowFailure = () => new Promise<number>((_resolve, reject) => setTimeout(() => reject(new Error('connection reset')), heartbeatMs * 2.5))
+		const result = await race(slowFailure)
+		expect(result.lostAt, 'A never stopped although B took the lease over').toBeDefined()
+		expect(result.lostAt!).toBeLessThan(result.tookOverAt)
+	})
+
+	it('releases promptly even while a renewal hangs', async () => {
+		const { first } = await migratedDatabase(kind)
+		let hang = false
+		const lease = await acquireDatabaseLease(first, {
+			holder: holderFor('/data/a'),
+			ttlMs,
+			heartbeatMs,
+			clock: database => hang ? new Promise<number>(() => {}) : databaseClock(database),
+			onLost: () => {},
+		})
+		hang = true
+		await new Promise(resolve => setTimeout(resolve, heartbeatMs + 20))
+		const started = performance.now()
+		await lease.release()
+		expect(performance.now() - started).toBeLessThan(heartbeatMs * 3)
+		expect(await readDatabaseLease(first)).toBeUndefined()
+	})
+})
+
+describe.runIf(TEST_DATABASE_KINDS.includes('postgres'))('the lease connection on PostgreSQL', () => {
+	it('times out a query the database does not answer in time', async () => {
+		const target = await createTestDatabase('postgres')
+		targets.push(target)
+		const lease = await openDatabase(target.config, { max: 1, queryTimeoutMs: 200, keepAlive: true })
+		try {
+			const started = performance.now()
+			await expect(sql`select pg_sleep(2)`.execute(lease.db)).rejects.toThrow(/timeout/iu)
+			expect(performance.now() - started).toBeLessThan(1500)
+		}
+		finally {
+			await lease.close()
+		}
 	})
 })
