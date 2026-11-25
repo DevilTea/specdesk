@@ -9,6 +9,7 @@ import type { ParsedRemote } from '../../platform/git/remote-url'
 import type { ProjectService } from '../../platform/projects/service'
 import { projectRefusal } from '../../platform/projects/state'
 import { holdsConnectionStamp, RepositoryError, type ConnectionStamp, type ProjectRepositoryStore } from '../../platform/repositories/store'
+import { createProjectGitLock, type ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import { parseStoredRemote, replaceClone, UnopenableWorkspaceError, type RemoteParseContext } from './setup'
 
@@ -40,6 +41,8 @@ import { parseStoredRemote, replaceClone, UnopenableWorkspaceError, type RemoteP
  * - 同一個專案的 fetch 一次一個；P0-13 merge 前的 fetch 用 {@link ProjectFetcher.fetchNow}，和定期的那一次排隊。
  *   定期 fetch 最多同時跑 {@link FETCH_CONCURRENCY} 個專案，排程不等它們跑完：一個很慢的 fetch 或重新 clone 不會
  *   拖住其他專案的間隔；還在跑的專案到期時不再排進去。
+ * - fetch 在專案 git 鎖的共用區段、重新 clone 在獨占區段（P0-11，`git-lock.ts`）：和變更集的 commit、同步、worktree
+ *   操作協調，重新 clone 不會在變更集操作進行到一半時換掉 clone。
  * - 標認證失效是條件寫入（`markCredentialsFailedIf` 加 `holdsConnectionStamp`）：在同一個交易裡比對 fetch 開始時的
  *   連線設定版本，不是先比對再寫入。
  */
@@ -90,6 +93,11 @@ export type ProjectFetcherOptions = Readonly<{
 	/** 測試用：要標認證失效、寫入之前（讓設定在這時候改掉）。 */
 	beforeMarkCredentialsFailed?: (projectId: string) => Promise<void>
 	now?: () => number
+	/**
+	 * 專案 clone 的 git 鎖（P0-11，`git-lock.ts`）：fetch 在共用區段、重新 clone 在獨占區段，和變更集的 git 操作協調。
+	 * 沒給時自己建一個（只給測試）。
+	 */
+	gitLock?: ProjectGitLock
 }>
 
 export interface ProjectFetcher {
@@ -115,6 +123,7 @@ function hasCloneDirectory(clone: string): boolean {
 
 export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFetcher {
 	const tickMs = options.tickMs ?? DEFAULT_FETCH_TICK_MS
+	const gitLock = options.gitLock ?? createProjectGitLock()
 	const now = options.now ?? Date.now
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
 	const stopped = new Set<string>()
@@ -223,14 +232,14 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 		if (hasCloneDirectory(clone)) {
 			await options.beforeFetch?.(projectId)
 			const target = { url: remote.gitUrl, local: remote.local }
-			const result = await withGitSession(material, async (session) => {
+			const result = await gitLock.shared(projectId, () => withGitSession(material, async (session) => {
 				// `.git` 壞了（沒有 config、沒有 origin）：當成 clone 遺失，下面重新 clone。
 				if (!await isUsableClone(session, clone)) return { unusable: true as const }
 				const fetched = await fetchOrigin(session, clone, target)
 				if (!fetched.ok) return fetched
 				const head = await remoteHeadBranch(session, clone, target)
 				return head.ok ? { ok: true as const, branch: head.branch } : { ok: true as const, branch: undefined }
-			}, git)
+			}, git))
 			if (!('unusable' in result)) {
 				if (!result.ok) return failed(result.failure, result.detail)
 				if (result.branch !== undefined && await repositories.updateDetectedDefaultBranch(projectId, result.branch))
@@ -246,7 +255,8 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 			const blocked = unopenable.get(projectId)
 			let cloned
 			try {
-				cloned = await replaceClone({
+				// 整個 clone 換掉：等進行中的變更集 git 操作結束（git 鎖的獨占區段，`git-lock.ts`）。
+				cloned = await gitLock.exclusive(projectId, () => replaceClone({
 					dataDirectory: options.dataDirectory,
 					projectId,
 					remote,
@@ -257,7 +267,7 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 					// 上次這個 commit 的 Workspace 就開不了，連線設定也沒變：不再整個 clone。
 					shouldClone: commit => blocked !== `${stampKey}:${commit}`,
 					...(options.beforeReclone ? { beforeClone: () => options.beforeReclone!(projectId) } : {}),
-				})
+				}))
 			}
 			catch (error) {
 				if (error instanceof UnopenableWorkspaceError) {

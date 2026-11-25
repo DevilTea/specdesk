@@ -50,7 +50,8 @@ export function projectStateNames(flags: ProjectStateFlags): readonly ProjectSta
 /**
  * 依專案狀態開放或關閉的介面。內容和流程類對應 22 §1.1 的權限（權限另外檢查），專案管理類對應 29 §6–§8。
  * 這是介面的分類，不是權限 key：例如 `content.read` 是所有成員都有的讀取（D122），`changeset.manage` 是開、
- * 改標題、標成可以審查、放棄、同步和改目標。`project.admin` 是增加或調整存取（新增成員、給職責、新增或改職責、
+ * 改標題、標成可以審查、放棄、同步和改目標，`changeset.read` 是讀變更集（P0-11：未初始化的專案也要看得到初始化
+ * 變更集，29 §8；封存中唯讀、認證失效時讀取照常，所以兩者都開放，和 `content.read` 只在正常階段開放不同）。`project.admin` 是增加或調整存取（新增成員、給職責、新增或改職責、
  * 發 token），`project.access_reduce` 是縮減存取（移除成員、拿掉職責、刪除職責或拿掉職責的權限、撤銷 token，D197）。
  */
 export const PROJECT_OPERATIONS = Object.freeze([
@@ -58,6 +59,7 @@ export const PROJECT_OPERATIONS = Object.freeze([
 	'content.comment',
 	'content.write',
 	'config.write',
+	'changeset.read',
 	'changeset.manage',
 	'changeset.approve',
 	'changeset.merge',
@@ -112,6 +114,7 @@ export const PROJECT_OPERATION_RULES: Readonly<Record<ProjectOperation, ProjectO
 	'content.comment': { phases: READY, archived: 'refuse', credentialsFailed: 'refuse' },
 	'content.write': { phases: READY, archived: 'refuse', credentialsFailed: 'refuse' },
 	'config.write': { phases: AFTER_SETUP, archived: 'refuse', credentialsFailed: 'refuse' },
+	'changeset.read': { phases: AFTER_SETUP, archived: 'allow', credentialsFailed: 'allow' },
 	'changeset.manage': { phases: AFTER_SETUP, archived: 'refuse', credentialsFailed: 'refuse' },
 	'changeset.approve': { phases: AFTER_SETUP, archived: 'refuse', credentialsFailed: 'refuse' },
 	'changeset.merge': { phases: AFTER_SETUP, archived: 'refuse', credentialsFailed: 'refuse' },

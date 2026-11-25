@@ -158,8 +158,12 @@ export type GitSession = Readonly<{
 	directory: string
 	/** 空的 bare repo，給 clone 之前的操作（`ls-remote`、驗證寫入權限）用。 */
 	scratchGitDir: string
-	/** 執行 `git <args>`；`cwd` 預設是暫存目錄。 */
-	run(args: readonly string[], options?: Readonly<{ cwd?: string; timeoutMs?: number }>): Promise<GitResult>
+	/**
+	 * 執行 `git <args>`；`cwd` 預設是暫存目錄。`indexFile` 讓這次呼叫用另一個 index 檔（`GIT_INDEX_FILE`），變更集
+	 * 同步時在暫時的 index 組出新的樹，不動 worktree 的 index 和檔案（P0-11）。`input` 寫進 git 的標準輸入（例如
+	 * `update-ref --stdin` 一次原子地改好幾個 ref）。
+	 */
+	run(args: readonly string[], options?: Readonly<{ cwd?: string; timeoutMs?: number; indexFile?: string; input?: string }>): Promise<GitResult>
 	/** 遮掉這次認證的機密。 */
 	redact(text: string): string
 }>
@@ -221,9 +225,9 @@ export async function withGitSession<T>(credential: GitCredentialMaterial, work:
 		}
 		const redact = (text: string) => redactGitOutput(text, secrets)
 		const scratchGitDir = join(directory, 'scratch.git')
-		const run = (args: readonly string[], runOptions: Readonly<{ cwd?: string; timeoutMs?: number }> = {}) => {
+		const run = (args: readonly string[], runOptions: Readonly<{ cwd?: string; timeoutMs?: number; indexFile?: string; input?: string }> = {}) => {
 			const cwd = runOptions.cwd ?? directory
-			return execGit([...baseConfig, ...args], { cwd, env: { ...env, GIT_CEILING_DIRECTORIES: dirname(cwd) }, timeoutMs: runOptions.timeoutMs ?? options.timeoutMs ?? GIT_NETWORK_TIMEOUT_MS, redact })
+			return execGit([...baseConfig, ...args], { cwd, env: { ...env, GIT_CEILING_DIRECTORIES: dirname(cwd), ...(runOptions.indexFile !== undefined ? { GIT_INDEX_FILE: runOptions.indexFile } : {}) }, timeoutMs: runOptions.timeoutMs ?? options.timeoutMs ?? GIT_NETWORK_TIMEOUT_MS, redact, ...(runOptions.input !== undefined ? { input: runOptions.input } : {}) })
 		}
 		const init = await run(['init', '--quiet', '--bare', scratchGitDir])
 		if (!init.ok) throw new Error(`git could not create a scratch repository: ${errorTail(init.stderr)}`)
@@ -267,9 +271,9 @@ function sshCommand(keyFile: string, knownHostsFile: string): string {
 	return ['ssh', '-F', devNull, '-i', shellQuote(keyFile), ...options.flatMap(option => ['-o', shellQuote(option)])].join(' ')
 }
 
-function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string }>): Promise<GitResult> {
+function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string; input?: string }>): Promise<GitResult> {
 	return new Promise((resolve) => {
-		execFile('git', [...args], { cwd: options.cwd, env: options.env, timeout: options.timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8', killSignal: 'SIGKILL', windowsHide: true }, (error, stdout, stderr) => {
+		const child = execFile('git', [...args], { cwd: options.cwd, env: options.env, timeout: options.timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8', killSignal: 'SIGKILL', windowsHide: true }, (error, stdout, stderr) => {
 			const out = options.redact(stdout ?? '')
 			const err = options.redact(stderr ?? '')
 			if (!error) {
@@ -287,6 +291,11 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 				timedOut,
 			})
 		})
+		if (options.input !== undefined) {
+			// 程序已經結束（例如執行檔不存在）時寫入會失敗，結果由上面的回呼回報。
+			child.stdin?.on('error', () => {})
+			child.stdin?.end(options.input)
+		}
 	})
 }
 

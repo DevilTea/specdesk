@@ -62,7 +62,7 @@ export type CredentialRequest =
 	| Readonly<{ kind: 'https_token'; token: unknown; username?: unknown; expiresAt?: unknown }>
 	| Readonly<{ kind: 'none' }>
 
-export type ConfigureRequest = Readonly<{ remoteUrl?: unknown; workspacePath?: unknown; knownHosts?: unknown; defaultBranchOverride?: unknown; fetchIntervalSeconds?: unknown }>
+export type ConfigureRequest = Readonly<{ remoteUrl?: unknown; workspacePath?: unknown; knownHosts?: unknown; defaultBranchOverride?: unknown; fetchIntervalSeconds?: unknown; changeSetBackups?: unknown }>
 
 export type VerifyOutcome = Readonly<{
 	project: ProjectView
@@ -327,6 +327,10 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 			if (input.knownHosts !== undefined) changes.knownHosts = normalizeKnownHosts(input.knownHosts)
 			if (input.defaultBranchOverride !== undefined) changes.defaultBranchOverride = normalizeBranchName(input.defaultBranchOverride)
 			if (input.fetchIntervalSeconds !== undefined) changes.fetchIntervalSeconds = normalizeFetchInterval(input.fetchIntervalSeconds)
+			if (input.changeSetBackups !== undefined) {
+				if (typeof input.changeSetBackups !== 'boolean') throw new RepositoryError('repository.invalid_change_set_backups', 'changeSetBackups is true or false.')
+				changes.changeSetBackups = input.changeSetBackups
+			}
 			if (!record && !changes.remote) throw new RepositoryError('repository.not_configured', 'Set the repository\'s remote URL first.')
 			await commit(project.id, actor, async (current) => {
 				if (current.phase !== 'setup' && (changes.remote || changes.workspacePath !== undefined))

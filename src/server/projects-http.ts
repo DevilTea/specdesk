@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { diagnostics } from '../logging/diagnostics'
 import { AuditQueryError } from '../platform/accounts/audit'
 import { AccountError, type AccountService } from '../platform/accounts/service'
+import { CHANGE_SET_ERROR_HTTP_STATUS, ChangeSetError } from '../platform/change-sets/store'
 import { PROJECT_PERMISSION_KEYS, ROLE_TEMPLATES } from '../platform/projects/permissions'
 import { PROJECT_ERROR_HTTP_STATUS, ProjectError, type ProjectActor, type ProjectService } from '../platform/projects/service'
 import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projects/state'
@@ -120,6 +121,11 @@ function errorResponse(event: H3Event, error: unknown) {
 	if (error instanceof AuditQueryError) return respond(event, 400, auditQueryErrorBody(error))
 	if (error instanceof AccountError && error.code === 'account.not_found')
 		return respond(event, 404, { status: 'invalid', code: 'project.account_not_found', message: error.message, diagnostics: [{ code: 'project.account_not_found', path: '/account', message: error.message }] })
+	if (error instanceof ChangeSetError) {
+		// 變更集（P0-11）的錯誤：git 的輸出已經寫進 log，不進回應。
+		const status = CHANGE_SET_ERROR_HTTP_STATUS[error.code]
+		return respond(event, status, { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
+	}
 	if (error instanceof TokenError) {
 		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400
 		return respond(event, status, { status: status === 403 ? 'blocked' : status === 404 ? 'not_found' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
