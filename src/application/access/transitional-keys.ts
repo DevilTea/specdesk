@@ -17,13 +17,15 @@ import { inCatalogOrder, type PermissionKey } from './keys'
  *   （`design-system.write`）；Asset 有任何一個內容分類的撰寫權限就能寫（D154）。
  * - 交接匯出對應正式交付（`handoff.deliver`）。
  * - 名冊管理、Access presets 和強制放掉別人的租約是管理動作，對應專案管理（`project.admin`；P0-06 已經讓
- *   `members.manage` 只在有 `project.admin` 時生效）。
- * - 留言串的 resolve、Decision 都是定案（22 §1.1 的「定案」），對應任何一個分類的 `finalize`；這些路由已經隨 Review
- *   領域移出版控（D188），表格只是讓 key 的來源完整。
+ *   `members.manage` 只在有 `project.admin` 時生效）。這三個名冊 key 是 humanOnly，只在 cookie session 生效
+ *   （`policy.ts` 的 `effectiveKeys`）：任何 token（包括帶專案管理的個人 token）都拿不到，對照表只用在寫入閘門檢查
+ *   cookie session 的人。帶專案管理的個人 token 管理成員和職責要用專案的 API（`/api/projects/:slug/*`）。
+ * - 留言串的 resolve、Decision 的提升和決定（`reviews.resolve`、`reviews.promote`、`decisions.decide`）是定案，
+ *   而定案以分類為單位（22 §1.1）；過渡期的 key 不分分類，對不到任何一個專案權限，所以不在表裡：一律拒絕。這些路由
+ *   已經隨 Review 領域移出版控（D188）。
  * 這張表只給過渡期路由用，不是 RFC 的規則；不在表裡的名冊 key，token 一律拿不到，寫入閘門一律拒絕（fail closed）。
  */
 const ANY_CONTENT_WRITE: readonly ProjectPermissionKey[] = CONTENT_CATEGORIES.map(category => `${category}.write` as const)
-const ANY_FINALIZE: readonly ProjectPermissionKey[] = CONTENT_CATEGORIES.map(category => `${category}.finalize` as const)
 
 /** 名冊 key → 給它的專案權限（任何一個就算）；`member` 是所有成員都有。 */
 export const TRANSITIONAL_KEY_SOURCES: Readonly<Partial<Record<PermissionKey, 'member' | readonly ProjectPermissionKey[]>>> = Object.freeze<Partial<Record<PermissionKey, 'member' | readonly ProjectPermissionKey[]>>>({
@@ -31,9 +33,6 @@ export const TRANSITIONAL_KEY_SOURCES: Readonly<Partial<Record<PermissionKey, 'm
 	'product-kit.source.read': 'member',
 	'reviews.write': 'member',
 	'reviews.submit': ANY_CONTENT_WRITE,
-	'reviews.promote': ANY_FINALIZE,
-	'reviews.resolve': ANY_FINALIZE,
-	'decisions.decide': ANY_FINALIZE,
 	'views.write': ['ui.write'],
 	'flows.write': ['ui.write'],
 	'evidence.capture': ['ui.write'],

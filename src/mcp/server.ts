@@ -36,7 +36,8 @@ export const LEASE_RECIPE = 'Edit leases: acquire_lock takes (or renews) a 5-min
  * Per-request server instructions (Clause 01a11485-f6ea-7918-bd58-0cdca6d0c432): the Agent learns
  * its identity, label and effective permission keys without a new tool (Discussion #140, decision
  * 12). The keys are the ones that take effect on this credential (`effectiveKeys`), so a bearer
- * Token never lists a `humanOnly` key.
+ * Token never lists a `humanOnly` key. P0-07：MCP 只接受專案的 token（D186）；Agent token 和個人 token 都不帶 humanOnly 的
+ * 過渡期 key，Agent token 另外永遠拿不到不能授予 Agent token 的專案權限（22 §1.2）。
  */
 export function specdeskMcpInstructions(principal: Principal): string {
 	const keys = effectiveKeys(principal)

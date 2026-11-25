@@ -33,7 +33,9 @@ export type PermissionKey = typeof PERMISSION_KEYS[number]
 
 /**
  * The catalog's `humanOnly` keys (same Clause). A `humanOnly` key takes effect only on a human
- * member's Workbench cookie session (Rule 01a11c09-bec8-7dee-971a-4c10eaf83eef).
+ * member's Workbench cookie session (Rule 01a11c09-bec8-7dee-971a-4c10eaf83eef). P0-07：專案的 token 一律不帶這些 key，
+ * 個人 token 也一樣（`policy.ts` 的 `effectiveKeys`）；22 §1.2 允許個人 token 帶的「不能授予 Agent token 的權限」是
+ * 專案權限（`src/platform/projects/permissions.ts`），用在專案的 API，不是這些過渡期的名冊 key。
  */
 export const HUMAN_ONLY_PERMISSION_KEYS: readonly PermissionKey[] = Object.freeze(['reviews.resolve', 'decisions.decide', 'locks.force-release', 'presets.manage', 'members.manage'])
 

@@ -6,6 +6,9 @@ import { PROJECT_STATE_HTTP_STATUS, type ProjectStateFlags, type ProjectStateRef
 import type { AccountService, AccountView } from '../../platform/accounts/service'
 import { clientAddress } from '../../platform/accounts/rate-limit'
 import { getPlatformConfig } from '../../platform/config'
+import { BUILT_IN_ACCESS_PRESETS } from '../../application/access/keys'
+import { getProjectService } from '../platform-projects'
+import { tokenPrincipal, verifyProjectToken } from '../platform-tokens'
 import { SESSION_COOKIE_NAME } from '../../platform/accounts/secrets'
 import { getAccountService } from '../platform-accounts'
 import { transitionalProjectGate, type TransitionalProjectGate } from '../runtime'
@@ -27,9 +30,11 @@ import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
  *
  * P0-06：
  * - 專案和平台的專案管理路由（`/api/projects`、`/api/projects/*`、`/api/platform/projects*`，類別 `platform`）
- *   只接受平台帳號的 session cookie，principal 是帳號本身，權限由專案服務判斷。它們和過渡期的專案無關，沒有選定
- *   Workspace 的伺服器也能用。P0-07 仍然不接受 token：token 的建立、列出和撤銷只在 Workbench（22 §1.2「在專案的
- *   設定頁建立」）；個人 token 帶專案管理權限透過 API 管理成員（22 §2）留給之後的工作項目（PR 說明列出）。
+ *   接受平台帳號的 session cookie，principal 是帳號本身，權限由專案服務判斷。它們和過渡期的專案無關，沒有選定
+ *   Workspace 的伺服器也能用。P0-07：`/api/projects/:slug/*` 也接受那個專案的 Bearer token（22 §1.2 的〔推得：D123〕，
+ *   {@link projectTokenPrincipal}），token 的管理和平台層級的路由除外。
+ * - 過渡期的名冊管理（`/api/access/members*`）、Access presets 和強制放掉租約用 humanOnly 的名冊 key，只給 cookie
+ *   session（`policy.ts` 的 `effectiveKeys`）；token（包括帶專案管理的個人 token）一律拒絕。
  * - 其他 `/api/*` 和 `/mcp` 是過渡期專案的路由：先讀專案目前的狀態（`event.context.specdeskProject`，
  *   29 §8），cookie session 的帳號要是平台資料庫裡的專案成員才有權限（`project-members.ts`）。專案不存在或已
  *   刪除時，帶憑證的請求回 404 `project.not_found`（端點消失），自己的 session 和登出照常。
@@ -162,10 +167,8 @@ export function createAccessGuardHandler(
 		const bearerless = authorization === undefined || authorization.trim() === ''
 		const platformCookie = kind !== 'mcp' && bearerless ? readCookie(headerValue(event, 'cookie'), SESSION_COOKIE_NAME) : undefined
 		if (kind === 'platform') {
-			if (!bearerless) {
-				const message = 'Project and platform management needs a person signed in to the Workbench; bearer tokens cannot perform it yet.'
-				return json(event, 403, { status: 'blocked', code: 'auth.scope_denied', requiredKeys: [], message, diagnostics: [{ code: 'auth.scope_denied', path: '/headers/authorization', message }] })
-			}
+			if (!bearerless) return projectTokenPrincipal(event, authorization)
+
 			if (platformCookie === undefined)
 				return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.required', message: 'Sign in to the specdesk Workbench.' }, { mcp: false })
 			const session = await authenticatePlatformSession(event, platformCookie, resolveAccounts)
@@ -201,6 +204,37 @@ export function createAccessGuardHandler(
 		event.context.specdeskPrincipal = result.principal
 		return undefined
 	})
+}
+
+/**
+ * `/api/projects/:slug/*` 上的 Bearer token（22 §1.2 的〔推得：D123〕）：只接受那個專案的 token，權限照 token 這次請求
+ * 有效的權限判斷（`ProjectService` 用 `actor.via`）。下面這些只接受 Workbench 的 session cookie，帶 token 一律 403：
+ * - `/api/projects`（我的專案、建立專案）和 `/api/platform/*`：平台層級，token 只屬於一個專案；
+ * - `/api/projects/:slug/tokens*`：不能用 token 建立、調整、列出或撤銷 token（22 §1.2）。
+ * 移除成員之前列出受影響的 token（`/api/projects/:slug/members/:accountId/tokens`）是成員管理，接受帶專案管理的 token。
+ */
+async function projectTokenPrincipal(event: H3Event, authorization: string): Promise<unknown> {
+	const pathname = (event.path.split('?', 1)[0] ?? '/').replace(/\/{2,}/gu, '/')
+	const match = /^\/api\/projects\/([^/]+)(\/.*)?$/u.exec(pathname)
+	const refuse = (message: string) => json(event, 403, { status: 'blocked', code: 'auth.scope_denied', requiredKeys: [], message, diagnostics: [{ code: 'auth.scope_denied', path: '/headers/authorization', message }] })
+	if (!match) return refuse('Platform management and the list of your projects need a person signed in to the Workbench; a project token belongs to one project.')
+	const rest = match[2] ?? ''
+	if (rest === '/tokens' || rest.startsWith('/tokens/')) return refuse('Tokens are created, changed, listed and revoked by a person signed in to the Workbench; a token cannot manage tokens (22 §1.2).')
+	const bearer = /^Bearer\s+(\S+)\s*$/iu.exec(authorization.trim())?.[1] ?? ''
+	let slug: string
+	try { slug = decodeURIComponent(match[1]!) }
+	catch { slug = '' }
+	const projects = await getProjectService()
+	const projectId = slug === '' ? undefined : await projects.resolveProjectId(slug)
+	const verified = await verifyProjectToken(bearer, projectId, requestClientAddressOf(event))
+	if (!verified.ok) {
+		if (verified.reason === 'rate_limited')
+			return sendAuthFailure(event, { ok: false, status: 429, code: 'auth.rate_limited', message: 'Too many failed token attempts from this address. Wait and try again.', retryAfterSeconds: verified.retryAfterSeconds }, { mcp: false })
+		// 別的專案的 token 和不存在的 slug 得到同樣的回應，不能拿來探測專案。
+		return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The bearer token is malformed, unknown, expired, revoked, or belongs to another project.' }, { mcp: false })
+	}
+	event.context.specdeskPrincipal = tokenPrincipal(verified.identity, BUILT_IN_ACCESS_PRESETS)
+	return undefined
 }
 
 /**

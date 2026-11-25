@@ -8,8 +8,8 @@ import {
 	type SystemPrincipalId,
 } from '../../application/access/principal'
 import { transitionalKeysOf } from '../../application/access/transitional-keys'
-import type { FailureRateLimiter } from '../../platform/accounts/rate-limit'
-import { isTokenGuess, type TokenAuthResult, type TokenFailureReason, type TokenIdentity } from '../../platform/projects/tokens'
+import type { TokenAuthResult, TokenFailureReason, TokenIdentity } from '../../platform/projects/tokens'
+import type { TokenVerification } from '../platform-tokens'
 import { generateCredential, sessionCookieName } from './credentials'
 import {
 	AccessError,
@@ -76,15 +76,15 @@ export type AccessChange = Readonly<{ roster: boolean }>
 /** A rejected `/mcp` attempt, with the origin its `Host` matched (Rule 01a11485-ed7e-7866-bec2-6deca0ec6cb1). */
 export type McpAttempt = Readonly<{ at: string; userAgent: string; origin: string; code: AuthFailureCode }>
 
-/** 這個專案的 token 驗證（P0-07），已經綁定專案 ID（`TokenService` 的 `authenticate`、`recheck`）。 */
+/**
+ * 這個專案的 token 驗證（P0-07），已經綁定專案 ID：`verify` 是 `platform-tokens.ts` 的 `verifyProjectToken`（先驗證，只有
+ * 猜測才算進頻率限制，有效的 token 永遠不會被擋），`recheck` 是 `TokenService.recheck`。
+ */
 export type ProjectTokenAuthenticator = Readonly<{
-	authenticate: (presented: string) => Promise<TokenAuthResult>
+	verify: (presented: string, clientAddress: string) => Promise<TokenVerification>
 	recheck: (tokenId: string) => Promise<TokenAuthResult>
 	/** 驗證成功的 token 變成過渡期路由的 principal（`platform-tokens.ts` 的 `tokenPrincipal`）。 */
 	principal: (identity: TokenIdentity, presets: readonly LabelPreset[]) => MemberPrincipal
-	/** token 猜測的頻率限制（`FailureRateLimiter`）和連線來源的 key。 */
-	limiter: () => FailureRateLimiter
-	limiterKey: (clientAddress: string) => string
 }>
 
 export type AccessServiceOptions = Readonly<{
@@ -308,13 +308,11 @@ export class AccessService {
 	private async authenticateInner(input: AuthenticateInput): Promise<AuthResult> {
 		await this.refresh()
 		const bearer = parseBearer(input.authorization)
-		const limiterKey = this.tokenAuth?.limiterKey(input.clientAddress ?? 'unknown')
+		const clientAddress = input.clientAddress ?? 'unknown'
 		if (bearer.malformed) {
-			if (this.tokenAuth && limiterKey !== undefined) {
-				const attempt = this.tokenAuth.limiter().attempt([limiterKey])
-				if (attempt.blocked !== undefined) return this.rateLimited(attempt.blocked)
-				attempt.settle(true)
-			}
+			// 形狀不對的 Authorization 也算一次猜測。
+			const verified = this.tokenAuth ? await this.tokenAuth.verify('', clientAddress) : undefined
+			if (verified && !verified.ok && verified.reason === 'rate_limited') return this.rateLimited(verified.retryAfterSeconds)
 			return this.invalid(input.surface)
 		}
 		if (bearer.value === undefined) {
@@ -334,21 +332,10 @@ export class AccessService {
 			if (input.surface === 'mcp') return this.invalid(input.surface)
 			return { ok: true, principal: system }
 		}
-		if (!this.tokenAuth || limiterKey === undefined) return this.invalid(input.surface)
-		// 先記成一次失敗再驗（`FailureRateLimiter.attempt`）：同時送出很多個猜測時，超過上限的在第一次 await 之前就被擋下。
-		const attempt = this.tokenAuth.limiter().attempt([limiterKey])
-		if (attempt.blocked !== undefined) return this.rateLimited(attempt.blocked)
-		let result: TokenAuthResult
-		try {
-			result = await this.tokenAuth.authenticate(presented)
-		}
-		catch (error) {
-			attempt.settle(false)
-			throw error
-		}
+		if (!this.tokenAuth) return this.invalid(input.surface)
+		const result = await this.tokenAuth.verify(presented, clientAddress)
 		if (!result.ok) {
-			// 只有猜測（形狀不對、查不到、秘密不符）算進頻率限制。
-			attempt.settle(isTokenGuess(result.reason))
+			if (result.reason === 'rate_limited') return this.rateLimited(result.retryAfterSeconds)
 			// 拿著已經失效的 token：馬上清掉記住的 key，它的編輯租約和開著的串流跟著結束。
 			if (result.tokenId !== undefined && this.tokenKeys.delete(result.tokenId)) {
 				this.reconcileLeases()
@@ -356,7 +343,6 @@ export class AccessService {
 			}
 			return this.invalid(input.surface, tokenFailureMessage(result.reason))
 		}
-		attempt.settle(false)
 		const principal = this.tokenAuth.principal(result.identity, await this.presets())
 		this.tokenKeys.set(result.identity.tokenId, principal.keys)
 		return { ok: true, principal }

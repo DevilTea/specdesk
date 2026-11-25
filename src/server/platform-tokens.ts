@@ -1,3 +1,4 @@
+import { isHumanOnlyKey } from '../application/access/keys'
 import { memberLabel, type LabelPreset } from '../application/access/labels'
 import type { MemberPrincipal } from '../application/access/principal'
 import { transitionalKeysOf } from '../application/access/transitional-keys'
@@ -5,7 +6,7 @@ import { FailureRateLimiter, rateLimitAddressKey } from '../platform/accounts/ra
 import { getPlatformConfig } from '../platform/config'
 import type { PlatformDatabase } from '../platform/database/connection'
 import { getPlatformDatabase } from '../platform/database/runtime'
-import { TokenService, type TokenIdentity, type WorkspacePersonalTokenPolicy } from '../platform/projects/tokens'
+import { isTokenGuess, TokenService, type TokenAuthResult, type TokenFailureReason, type TokenIdentity, type WorkspacePersonalTokenPolicy } from '../platform/projects/tokens'
 import { getProjectService } from './platform-projects'
 
 /**
@@ -48,8 +49,13 @@ export function resetTokenService(): void {
 }
 
 /**
- * token 驗證失敗的頻率限制（29 §3 的登入頻率限制，D192：預設每 60 秒 10 次），依連線來源（IPv6 以 /64 為單位）。只算
- * 猜測（形狀不對、查不到、秘密不符）；拿著真的但已經過期或撤銷的 token 不算，舊的 CI 設定不會把同一個來源鎖住。
+ * token 驗證失敗的頻率限制（29 §3 的登入頻率限制，D192：預設每 60 秒 10 次），依連線來源（IPv6 以 /64 為單位）。
+ *
+ * - **先驗證再計數**（{@link verifyProjectToken}）：驗證只是一次 SHA-256 和一次查詢，所以每個請求都先驗證；有效的 token
+ *   永遠不會被擋，同一個來源（例如共用一個 reverse proxy 的人）裡有人一直重試錯的 token，也擋不到別人的有效 token。
+ * - 只有猜測（形狀不對、查不到、秘密不符）算一次失敗；拿著真的但已經過期、撤銷的 token 不算。
+ * - 到上限之後，同一個來源的猜測回 `429 auth.rate_limited`，直到最早那次失敗離開視窗。token 的秘密有 256 bit，限制的
+ *   用意是擋住大量的猜測請求，不是保護秘密本身。
  */
 let limiter: FailureRateLimiter | undefined
 
@@ -73,7 +79,8 @@ export function resetTokenFailureLimiter(): void {
  */
 export function tokenPrincipal(identity: TokenIdentity, presets: readonly LabelPreset[]): MemberPrincipal {
 	const kind = identity.type === 'agent' ? 'agent' : 'human'
-	const keys = transitionalKeysOf(identity.permissions)
+	// humanOnly 的過渡期 key 只在 cookie session 生效（`policy.ts` 的 `effectiveKeys`），這裡也不放進 token 的 key。
+	const keys = transitionalKeysOf(identity.permissions).filter(key => !isHumanOnlyKey(key))
 	return {
 		type: 'member',
 		memberId: tokenMemberId(identity.tokenId),
@@ -91,4 +98,25 @@ export function tokenPrincipal(identity: TokenIdentity, presets: readonly LabelP
 /** token principal 的 `memberId`（編輯租約的持有者）：不會和名冊成員或 `account:` 撞在一起。 */
 export function tokenMemberId(tokenId: string): string {
 	return `token:${tokenId}`
+}
+
+/** {@link verifyProjectToken} 的結果：成功、驗證失敗的原因，或這個來源的猜測太多（`rate_limited`）。 */
+export type TokenVerification
+	= | Readonly<{ ok: true; identity: TokenIdentity }>
+		| Readonly<{ ok: false; reason: TokenFailureReason; tokenId?: string }>
+		| Readonly<{ ok: false; reason: 'rate_limited'; retryAfterSeconds: number }>
+
+/**
+ * 驗證 `presented` 能不能用在 `projectId`（空字串是形狀不對的 Authorization）。先驗證：有效的 token 一律通過；猜測才看
+ * 這個來源是不是已經到上限，沒到的話記一次失敗。
+ */
+export async function verifyProjectToken(presented: string, projectId: string | undefined, clientAddress: string, services: Readonly<{ tokens?: () => Promise<TokenService>; limiter?: () => FailureRateLimiter }> = {}): Promise<TokenVerification> {
+	const result: TokenAuthResult = presented === '' ? { ok: false, reason: 'malformed' } : await (await (services.tokens ?? getTokenService)()).authenticate(presented, projectId)
+	if (result.ok || !isTokenGuess(result.reason)) return result
+	const limit = (services.limiter ?? tokenFailureLimiter)()
+	const key = tokenRateLimitKey(clientAddress)
+	const wait = limit.blocked([key])
+	if (wait !== undefined) return { ok: false, reason: 'rate_limited', retryAfterSeconds: wait }
+	limit.fail([key])
+	return result
 }

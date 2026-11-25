@@ -8,255 +8,393 @@ import { createApp, createRouter, toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import mcpRoute from '../server/routes/mcp'
+import eventsRoute from '../server/api/events.get'
 import readResourceRoute from '../server/api/resources/[kind]/[key].get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
+import rosterMembersGetRoute from '../server/api/access/members.get'
+import lockDeleteRoute from '../server/api/locks/[kind]/[key].delete'
 import signInRoute from '../server/api/auth/sign-in.post'
+import projectsGetRoute from '../server/api/projects.get'
+import projectGetRoute from '../server/api/projects/[slug].get'
+import membersGetRoute from '../server/api/projects/[slug]/members.get'
+import membersPostRoute from '../server/api/projects/[slug]/members.post'
+import platformProjectsGetRoute from '../server/api/platform/projects.get'
+import platformAccountsGetRoute from '../server/api/platform/accounts.get'
 import tokensGetRoute from '../server/api/projects/[slug]/tokens.get'
 import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
+import tokenPatchRoute from '../server/api/projects/[slug]/tokens/[tokenId].patch'
 import tokenDeleteRoute from '../server/api/projects/[slug]/tokens/[tokenId].delete'
 import memberTokensRoute from '../server/api/projects/[slug]/members/[accountId]/tokens.get'
 import { cliActor } from '../src/cli/platform-database'
+import type { DatabaseKind } from '../src/platform/database/connection'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { redactCredentials } from '../src/server/access/credentials'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectService } from '../src/server/platform-projects'
+import { getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { createProjectWriteGate, guardProjectWrite } from '../src/server/projects/write-gate'
 import { transitionalProjectId } from '../src/server/projects/transitional'
 import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { addTransitionalProjectMember, createPasswordAccount, signIn } from './support/accounts'
-import { createTestDatabase, type TestDatabaseTarget } from './support/database'
+import { addTransitionalProjectMember, createPasswordAccount, provisionAccount, signIn } from './support/accounts'
+import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-07）：29 §3 與 D186（Workbench 用 session cookie；API 接受 Bearer token，或 cookie 加上 Origin 檢查；
-// MCP 只接受 Bearer token）、22 §1.2（成員自己建立、列出、撤銷 token，不必經過專案管理；token 字串只顯示一次；移除
-// 成員之前列出受影響的 token；Agent token 拿不到專案管理）、29 §8 與 D197（封存時不能發 token、可以撤銷），以及 P0-06
-// 寫入閘門的說明（寫入之前用當下的專案權限重新檢查）。
-
-let root: string
-let server: Server
-let origin: string
-let database: TestDatabaseTarget
-let slug: string
-
-beforeAll(async () => {
-	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-tokens-http-')))
-	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
-	startServerRuntime({ transitionalWorkspaceRoot: root, projects: getProjectService })
-	database = await createTestDatabase('sqlite')
-	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
-	await startPlatformDatabase(database.config)
-	const app = createApp()
-	app.use(createLoopbackGuardHandler({}))
-	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
-	const router = createRouter()
-	router.use('/mcp', mcpRoute)
-	router.get('/api/resources/:kind/:key', readResourceRoute)
-	router.put('/api/access-presets', accessPresetsPutRoute)
-	router.post('/api/auth/sign-in', signInRoute)
-	router.get('/api/projects/:slug/tokens', tokensGetRoute)
-	router.post('/api/projects/:slug/tokens', tokensPostRoute)
-	router.delete('/api/projects/:slug/tokens/:tokenId', tokenDeleteRoute)
-	router.get('/api/projects/:slug/members/:accountId/tokens', memberTokensRoute)
-	app.use(router)
-	server = createServer(toNodeListener(app))
-	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-	slug = transitionalProjectId(root)
-})
-
-afterAll(async () => {
-	await new Promise<void>(resolve => server.close(() => resolve()))
-	await closeServerRuntime()
-	await closePlatformDatabase()
-	resetAccountService()
-	resetTokenService()
-	resetTokenFailureLimiter()
-	setPlatformConfig(undefined)
-	await database.dispose()
-	await rm(root, { recursive: true, force: true })
-})
+// MCP 只接受 Bearer token）、22 §1.2（成員自己建立、調整、列出、撤銷 token；token 字串只顯示一次；移除成員之前列出受影響
+// 的 token；Agent token 拿不到專案管理；專案的 API 接受那個專案的 token〔推得：D123〕；不能用 token 管理 token）、D198
+// （調整）、D200（專案管理者撤銷成員的 token）、29 §8 與 D197（封存時不能發 token、可以撤銷），以及 P0-06 寫入閘門的
+// 說明（寫入之前用當下的專案權限重新檢查）。SQLite 和 PostgreSQL 跑同一份。
 
 type Member = Readonly<{ id: string; cookie: string }>
-
-/** 專案成員：登入的帳號，給它這些範本的職責。 */
-async function member(templates: Parameters<typeof addTransitionalProjectMember>[2] extends infer O ? O extends { templates?: infer T } ? T : never : never): Promise<Member> {
-	const accounts = await getAccountService()
-	const account = await createPasswordAccount({ accounts })
-	await addTransitionalProjectMember(root, account.id, { accounts, ...(templates ? { templates } : {}) })
-	const cookie = await signIn(origin, account)
-	return { id: account.id, cookie: `${cookie.name}=${cookie.value}` }
-}
-
-const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString()
-const send = (method: string, path: string, headers: Record<string, string>, body?: unknown) => fetch(`${origin}${path}`, {
-	method,
-	headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-	...(body === undefined ? {} : { body: JSON.stringify(body) }),
-})
-const withOrigin = (who: Member) => ({ cookie: who.cookie, origin })
-const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
-const read = (headers: Record<string, string>) => fetch(`${origin}/api/resources/workspace/workspace`, { headers })
-type Created = { token: { id: string; display: string; type: string; permissions: string[]; status: string }; secret: string }
-
-async function createToken(who: Member, body: Readonly<Record<string, unknown>>): Promise<Created> {
-	const response = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(who), { name: 'Claude Code', ...('expiresInDays' in body ? {} : { expiresAt: inDays(30) }), ...body })
-	expect(response.status, await response.clone().text()).toBe(201)
-	expect(response.headers.get('cache-control')).toBe('no-store')
-	return await response.json() as Created
-}
+type Created = { token: { id: string; display: string; type: string; selected: string[]; permissions: string[]; status: string; name: string }; secret: string }
 
 const initialize = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
 const mcpHeaders = { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
+const day = (days: number) => new Date(Date.now() + days * 86_400_000)
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-describe('managing one\'s own tokens over HTTP (22 §1.2)', () => {
-	it('creates a token with the session cookie, reveals it once, lists it masked and revokes it', async () => {
-		const ux = await member(['ux'])
-		const created = await createToken(ux, { type: 'agent' })
-		expect(created.secret).toMatch(/^specdesk_tk_[a-z2-7]{10}_[a-z2-7]{52}$/u)
-		expect(created.token).toMatchObject({ type: 'agent', status: 'active' })
-		expect(created.token.permissions).toEqual(['semantic.write', 'sketch.write', 'ui.write', 'design-system.write', 'dictionary.write'])
-		const listed = await (await send('GET', `/api/projects/${slug}/tokens`, { cookie: ux.cookie })).text()
-		expect(listed).toContain(created.token.display)
-		expect(listed).not.toContain(created.secret)
-		expect(listed).not.toContain('sha256:')
-		expect((await read(bearer(created.secret))).status).toBe(200)
-		const revoked = await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux))
-		expect(revoked.status).toBe(200)
-		expect(await revoked.json()).toMatchObject({ token: { id: created.token.id, status: 'revoked' } })
-		expect((await read(bearer(created.secret))).status).toBe(401)
+describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: DatabaseKind) => {
+	let root: string
+	let server: Server
+	let origin: string
+	let database: TestDatabaseTarget
+	let slug: string
+
+	beforeAll(async () => {
+		root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-tokens-http-')))
+		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
+		startServerRuntime({ transitionalWorkspaceRoot: root, projects: getProjectService })
+		database = await createTestDatabase(kind)
+		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
+		await startPlatformDatabase(database.config)
+		const app = createApp()
+		app.use(createLoopbackGuardHandler({}))
+		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+		const router = createRouter()
+		router.use('/mcp', mcpRoute)
+		router.get('/api/events', eventsRoute)
+		router.get('/api/resources/:kind/:key', readResourceRoute)
+		router.put('/api/access-presets', accessPresetsPutRoute)
+		router.get('/api/access/members', rosterMembersGetRoute)
+		router.delete('/api/locks/:kind/:key', lockDeleteRoute)
+		router.post('/api/auth/sign-in', signInRoute)
+		router.get('/api/projects', projectsGetRoute)
+		router.get('/api/projects/:slug', projectGetRoute)
+		router.get('/api/projects/:slug/members', membersGetRoute)
+		router.post('/api/projects/:slug/members', membersPostRoute)
+		router.get('/api/platform/projects', platformProjectsGetRoute)
+		router.get('/api/platform/accounts', platformAccountsGetRoute)
+		router.get('/api/projects/:slug/tokens', tokensGetRoute)
+		router.post('/api/projects/:slug/tokens', tokensPostRoute)
+		router.patch('/api/projects/:slug/tokens/:tokenId', tokenPatchRoute)
+		router.delete('/api/projects/:slug/tokens/:tokenId', tokenDeleteRoute)
+		router.get('/api/projects/:slug/members/:accountId/tokens', memberTokensRoute)
+		app.use(router)
+		server = createServer(toNodeListener(app))
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+		origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+		slug = transitionalProjectId(root)
 	})
 
-	it('needs the expiry, refuses ungrantable keys on an Agent token, and roles on a personal token', async () => {
-		const admin = await member(['project-admin', 'backend'])
-		const missing = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(admin), { name: 'x', type: 'agent' })
-		expect(await missing.json()).toMatchObject({ code: 'token.invalid_expiry' })
-		const tooLong = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(admin), { name: 'x', type: 'agent', expiresInDays: 366 })
-		expect(await tooLong.json()).toMatchObject({ code: 'token.expiry_too_long' })
-		const elevated = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(admin), { name: 'x', type: 'agent', expiresInDays: 7, permissions: ['api.write', 'project.admin'] })
-		expect(elevated.status).toBe(400)
-		expect(await elevated.json()).toMatchObject({ code: 'token.agent_ungrantable' })
-		const rolesOnPersonal = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(admin), { name: 'x', type: 'personal', expiresInDays: 7, roleIds: ['whatever'] })
-		expect(await rolesOnPersonal.json()).toMatchObject({ code: 'token.invalid_roles' })
-		// 個人 token 可以帶專案管理（平台設定預設允許，D85）。
-		const personal = await createToken(admin, { type: 'personal', expiresInDays: 7, permissions: ['api.write', 'project.admin'] })
-		expect(personal.token.permissions).toEqual(['api.write', 'project.admin'])
-		// Agent token 的權限從來不包含專案管理，所以也拿不到對應的名冊 key（presets.manage）。
-		const agent = await createToken(admin, { type: 'agent' })
-		expect(agent.token.permissions).not.toContain('project.admin')
-		const presets = await send('PUT', '/api/access-presets', bearer(agent.secret), { expectedRevision: null, presets: [] })
-		expect(presets.status).toBe(403)
-		expect(await presets.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
+	afterAll(async () => {
+		await new Promise<void>(resolve => server.close(() => resolve()))
+		await closeServerRuntime()
+		await closePlatformDatabase()
+		resetAccountService()
+		resetProjectService()
+		resetTokenService()
+		resetTokenFailureLimiter()
+		setPlatformConfig(undefined)
+		await database.dispose()
+		await rm(root, { recursive: true, force: true })
 	})
 
-	it('lists another member\'s active tokens only for a project administrator, before removing that member', async () => {
-		const admin = await member(['project-admin'])
-		const leaver = await member(['qa'])
-		const created = await createToken(leaver, { type: 'personal' })
-		const refused = await send('GET', `/api/projects/${slug}/members/${admin.id}/tokens`, { cookie: leaver.cookie })
-		expect(refused.status).toBe(403)
-		const affected = await (await send('GET', `/api/projects/${slug}/members/${leaver.id}/tokens`, { cookie: admin.cookie })).json() as { tokens: { id: string }[] }
-		expect(affected.tokens.map(token => token.id)).toEqual([created.token.id])
-		expect(JSON.stringify(affected)).not.toContain(created.secret)
-		await (await getProjectService()).removeMember(slug, leaver.id, cliActor())
-		expect((await read(bearer(created.secret))).status).toBe(401)
-	})
-})
+	/** 專案成員：登入的帳號，給它這些範本的職責。 */
+	async function member(templates: NonNullable<Parameters<typeof addTransitionalProjectMember>[2]>['templates']): Promise<Member> {
+		const accounts = await getAccountService()
+		const account = await createPasswordAccount({ accounts })
+		await addTransitionalProjectMember(root, account.id, { accounts, ...(templates ? { templates } : {}) })
+		const cookie = await signIn(origin, account)
+		return { id: account.id, cookie: `${cookie.name}=${cookie.value}` }
+	}
 
-describe('credentials per interface (29 §3, D186)', () => {
-	it('manages tokens only with the Workbench session, never with a bearer token', async () => {
-		const ux = await member(['ux'])
-		const created = await createToken(ux, { type: 'personal' })
-		for (const [method, path] of [['GET', `/api/projects/${slug}/tokens`], ['POST', `/api/projects/${slug}/tokens`], ['DELETE', `/api/projects/${slug}/tokens/${created.token.id}`]] as const) {
-			const response = await send(method, path, bearer(created.secret), method === 'POST' ? { name: 'x', type: 'agent', expiresInDays: 1 } : undefined)
-			expect(response.status, `${method} ${path}`).toBe(403)
-			expect(await response.json()).toMatchObject({ code: 'auth.scope_denied' })
+	const send = (method: string, path: string, headers: Record<string, string>, body?: unknown) => fetch(`${origin}${path}`, {
+		method,
+		headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+		...(body === undefined ? {} : { body: JSON.stringify(body) }),
+	})
+	const withOrigin = (who: Member) => ({ cookie: who.cookie, origin })
+	const read = (headers: Record<string, string>) => fetch(`${origin}/api/resources/workspace/workspace`, { headers })
+
+	async function createToken(who: Member, body: Readonly<Record<string, unknown>>): Promise<Created> {
+		const response = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(who), { name: 'Claude Code', ...('expiresInDays' in body || 'expiresAt' in body ? {} : { expiresInDays: 30 }), ...body })
+		expect(response.status, await response.clone().text()).toBe(201)
+		expect(response.headers.get('cache-control')).toBe('no-store')
+		return await response.json() as Created
+	}
+
+	/** `GET /api/events` 的串流：等到第一個 frame，之後可以等它結束。 */
+	async function openStream(headers: Record<string, string>) {
+		const controller = new AbortController()
+		const response = await fetch(`${origin}/api/events`, { headers: { accept: 'text/event-stream', ...headers }, signal: controller.signal })
+		expect(response.status).toBe(200)
+		const reader = response.body!.getReader()
+		await reader.read()
+		let ended = false
+		const done = (async () => {
+			try {
+				for (;;) if ((await reader.read()).done) break
+			}
+			catch { /* aborted */ }
+			ended = true
+		})()
+		return {
+			get ended() { return ended },
+			async waitEnded(timeoutMs = 3000) {
+				await Promise.race([done, sleep(timeoutMs)])
+				return ended
+			},
+			close: () => controller.abort(),
 		}
-	})
+	}
 
-	it('requires Origin on state-changing cookie requests, but not on bearer requests', async () => {
-		const ux = await member(['ux'])
-		const created = await createToken(ux, { type: 'agent' })
-		for (const [method, path, body] of [['POST', `/api/projects/${slug}/tokens`, { name: 'x', type: 'agent', expiresInDays: 1 }], ['DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, undefined], ['PUT', '/api/access-presets', { expectedRevision: null, presets: [] }]] as const) {
-			const response = await send(method, path, { cookie: ux.cookie }, body)
-			expect(response.status, `${method} ${path}`).toBe(403)
-			expect(await response.json()).toMatchObject({ code: 'request.origin_required' })
-		}
-		// 讀取不需要 Origin；bearer token 的請求也不需要（script 不會送 Origin）。
-		expect((await read({ cookie: ux.cookie })).status).toBe(200)
-		const scripted = await send('PUT', '/api/access-presets', bearer(created.secret), { expectedRevision: null, presets: [] })
-		expect(await scripted.json()).not.toMatchObject({ code: 'request.origin_required' })
-		// 撤銷還在：沒有 Origin 的 DELETE 沒有生效。
-		expect((await read(bearer(created.secret))).status).toBe(200)
-	})
+	async function mcpCall(token: string, name: string, args: unknown): Promise<string> {
+		const response = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(token) }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }) })
+		return response.text()
+	}
 
-	it('takes only a bearer token on /mcp: a session cookie is refused there', async () => {
-		const ux = await member(['ux'])
-		const created = await createToken(ux, { type: 'agent' })
-		const cookieOnly = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, cookie: ux.cookie, origin }, body: initialize })
-		expect(cookieOnly.status).toBe(401)
-		expect(cookieOnly.headers.get('www-authenticate')).toBe('Bearer realm="specdesk"')
-		expect(await cookieOnly.json()).toMatchObject({ code: 'auth.required' })
-		const withToken = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })
-		expect(withToken.status).toBe(200)
-		// 撤銷之後 MCP 也拒絕。
-		await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux))
-		expect((await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(401)
-	})
-
-	it('never writes a token into the log text', () => {
-		const token = `specdesk_tk_abcdefghij_${'a'.repeat(52)}`
-		expect(redactCredentials(`created ${token} for CI; header Authorization: Bearer ${token}`)).toBe('created <redacted> for CI; header Authorization: Bearer <redacted>')
-	})
-})
-
-describe('archived projects (D197) and the write gate (P0-06 note)', () => {
-	it('refuses issuing a token in an archived project, and still revokes', async () => {
-		const admin = await member(['project-admin', 'ux'])
-		const created = await createToken(admin, { type: 'agent' })
-		await getServerRuntime().lifecycle.archive(slug, { kind: 'account', accountId: admin.id })
-		try {
-			const refused = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(admin), { name: 'late', type: 'agent', expiresInDays: 1 })
-			expect(refused.status).toBe(409)
-			expect(await refused.json()).toMatchObject({ code: 'project.archived' })
-			// token 仍然能讀（29 §7）。
+	describe('managing one\'s own tokens (22 §1.2, D198)', () => {
+		it('creates a token with the session cookie, reveals it once, lists it masked, adjusts and revokes it', async () => {
+			const ux = await member(['ux'])
+			const created = await createToken(ux, { type: 'agent' })
+			expect(created.secret).toMatch(/^specdesk_tk_[a-z2-7]{10}_[a-z2-7]{52}$/u)
+			expect(created.token).toMatchObject({ type: 'agent', status: 'active' })
+			expect(created.token.permissions).toEqual(['semantic.write', 'sketch.write', 'ui.write', 'design-system.write', 'dictionary.write'])
+			const listed = await (await send('GET', `/api/projects/${slug}/tokens`, { cookie: ux.cookie })).text()
+			expect(listed).toContain(created.token.display)
+			expect(listed).not.toContain(created.secret)
+			expect(listed).not.toContain('sha256:')
+			const adjusted = await send('PATCH', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux), { name: 'UX Agent', permissions: ['ui.write'] })
+			expect(adjusted.status).toBe(200)
+			expect(await adjusted.json()).toMatchObject({ token: { name: 'UX Agent', selected: ['ui.write'], permissions: ['ui.write'] } })
+			expect(await (await send('PATCH', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux), { type: 'personal' })).json()).toMatchObject({ code: 'token.type_immutable' })
 			expect((await read(bearer(created.secret))).status).toBe(200)
-			expect((await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(admin))).status).toBe(200)
+			const revoked = await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux))
+			expect(revoked.status).toBe(200)
+			expect(await revoked.json()).toMatchObject({ token: { id: created.token.id, status: 'revoked', revokedReason: 'owner' } })
 			expect((await read(bearer(created.secret))).status).toBe(401)
-		}
-		finally {
-			await getServerRuntime().lifecycle.unarchive(slug, { kind: 'account', accountId: admin.id })
-		}
+		})
+
+		it('parses expiresAt as an ISO date, with or without a time and offset, and refuses anything else', async () => {
+			const ux = await member(['ux'])
+			const iso = (date: Date) => date.toISOString()
+			const dateOnly = iso(day(30)).slice(0, 10)
+			const withOffset = iso(day(30)).replace('Z', '+00:00')
+			for (const expiresAt of [iso(day(30)), dateOnly, withOffset, `${iso(day(30)).slice(0, 19)}+08:00`])
+				expect((await createToken(ux, { type: 'agent', expiresAt })).token.status, expiresAt).toBe('active')
+			const createdDateOnly = await createToken(ux, { type: 'agent', expiresAt: dateOnly })
+			expect(createdDateOnly.token).toMatchObject({ status: 'active' })
+			expect((createdDateOnly.token as unknown as { expiresAt: string }).expiresAt).toBe(`${dateOnly}T00:00:00.000Z`)
+			for (const expiresAt of ['tomorrow', `${dateOnly} 10:00`, '2026-13-01', '2026-02-30T00:00:00Z', iso(day(-1)), iso(day(400)), '', '1764000000000']) {
+				const refused = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(ux), { name: 'x', type: 'agent', expiresAt })
+				expect(refused.status, expiresAt).toBe(400)
+				expect(['token.invalid_expiry', 'token.expiry_too_long']).toContain(((await refused.json()) as { code: string }).code)
+			}
+			const both = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(ux), { name: 'x', type: 'agent', expiresAt: iso(day(3)), expiresInDays: 3 })
+			expect(await both.json()).toMatchObject({ code: 'token.invalid_expiry' })
+			const numeric = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(ux), { name: 'x', type: 'agent', expiresAt: Date.now() + 86_400_000 })
+			expect(numeric.status).toBe(400)
+		})
+
+		it('refuses ungrantable keys on an Agent token and roles on a personal token; elevated keys only when chosen', async () => {
+			const admin = await member(['project-admin', 'backend'])
+			const elevated = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(admin), { name: 'x', type: 'agent', expiresInDays: 7, permissions: ['api.write', 'project.admin'] })
+			expect(elevated.status).toBe(400)
+			expect(await elevated.json()).toMatchObject({ code: 'token.agent_ungrantable' })
+			const rolesOnPersonal = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(admin), { name: 'x', type: 'personal', expiresInDays: 7, roleIds: ['whatever'] })
+			expect(await rolesOnPersonal.json()).toMatchObject({ code: 'token.invalid_roles' })
+			expect((await createToken(admin, { type: 'personal' })).token.permissions).not.toContain('project.admin')
+			expect((await createToken(admin, { type: 'personal', permissions: ['api.write', 'project.admin'] })).token.permissions).toEqual(['api.write', 'project.admin'])
+		})
+
+		it('lists another member\'s active tokens and revokes them only for a project administrator (D200)', async () => {
+			const admin = await member(['project-admin'])
+			const leaver = await member(['qa'])
+			const created = await createToken(leaver, { type: 'personal' })
+			expect((await send('GET', `/api/projects/${slug}/members/${admin.id}/tokens`, { cookie: leaver.cookie })).status).toBe(403)
+			expect((await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(await member(['qa'])))).status).toBe(404)
+			const affected = await (await send('GET', `/api/projects/${slug}/members/${leaver.id}/tokens`, { cookie: admin.cookie })).json() as { tokens: { id: string }[] }
+			expect(affected.tokens.map(token => token.id)).toEqual([created.token.id])
+			expect(JSON.stringify(affected)).not.toContain(created.secret)
+			const revoked = await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(admin))
+			expect(await revoked.json()).toMatchObject({ token: { status: 'revoked', revokedReason: 'project_admin' } })
+			expect((await read(bearer(created.secret))).status).toBe(401)
+		})
 	})
 
-	it('re-checks the operation\'s project permission from the database just before writing', async () => {
-		let permissions: readonly string[] | undefined = ['config.write']
-		const guard = guardProjectWrite({ gate: createProjectWriteGate(), projects: getProjectService, projectId: slug, permissionsOf: async () => permissions })
-		const write = () => guard('content.write', async () => 'written', { rosterKeys: ['settings.write'] })
-		expect(await write()).toEqual({ ok: true, value: 'written' })
-		// 權限在請求開始之後被拿掉：寫入前的檢查拒絕，指出缺少的專案權限。
-		permissions = ['api.write']
-		expect(await write()).toMatchObject({ ok: false, refusal: { code: 'auth.scope_denied', requiredKeys: ['config.write'] } })
-		permissions = undefined
-		expect(await write()).toMatchObject({ ok: false, refusal: { code: 'auth.scope_denied' } })
-		// 不在對照表裡的名冊 key 一律拒絕（fail closed）。
-		permissions = ['config.write']
-		expect(await guard('content.write', async () => 'written', { rosterKeys: ['not.a-key' as never] })).toMatchObject({ ok: false })
+	describe('credentials per interface (29 §3, D186, 22 §1.2)', () => {
+		it('manages tokens only with the Workbench session, never with a bearer token', async () => {
+			const admin = await member(['project-admin', 'ux'])
+			const created = await createToken(admin, { type: 'personal', permissions: ['ui.write', 'project.admin'] })
+			for (const [method, path, body] of [
+				['GET', `/api/projects/${slug}/tokens`, undefined],
+				['POST', `/api/projects/${slug}/tokens`, { name: 'x', type: 'agent', expiresInDays: 1 }],
+				['PATCH', `/api/projects/${slug}/tokens/${created.token.id}`, { name: 'x' }],
+				['DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, undefined],
+			] as const) {
+				const response = await send(method, path, bearer(created.secret), body)
+				expect(response.status, `${method} ${path}`).toBe(403)
+				expect(await response.json()).toMatchObject({ code: 'auth.scope_denied' })
+			}
+		})
+
+		it('accepts the project\'s bearer token on /api/projects/:slug/*, by the token\'s permissions; never on /api/projects or /api/platform/*', async () => {
+			const admin = await member(['project-admin', 'ux'])
+			const newcomer = await createPasswordAccount({ accounts: await getAccountService() })
+			const personal = await createToken(admin, { type: 'personal', permissions: ['ui.write', 'project.admin'] })
+			const agent = await createToken(admin, { type: 'agent' })
+			expect((await send('GET', `/api/projects/${slug}`, bearer(agent.secret))).status).toBe(200)
+			expect((await send('GET', `/api/projects/${slug}/members`, bearer(agent.secret))).status).toBe(200)
+			// 加成員要 project.admin：Agent token 永遠拿不到；帶專案管理的個人 token 可以（22 §2）。
+			const refused = await send('POST', `/api/projects/${slug}/members`, bearer(agent.secret), { account: newcomer.username })
+			expect(refused.status).toBe(403)
+			expect(await refused.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['project.admin'] })
+			const added = await send('POST', `/api/projects/${slug}/members`, bearer(personal.secret), { account: newcomer.username })
+			expect(added.status).toBe(201)
+			expect((await send('GET', `/api/projects/${slug}/members/${admin.id}/tokens`, bearer(personal.secret))).status).toBe(200)
+			const audit = await (await getProjectService()).projectAudit(slug, cliActor(), { limit: 5 })
+			expect(audit.find(event => event.action === 'project.member_added')).toMatchObject({ actor: { accountId: admin.id, label: `token:${personal.token.id}` } })
+			// 平台層級的路由一律只接受 session：token 只屬於一個專案。
+			for (const path of ['/api/projects', '/api/platform/projects', '/api/platform/accounts'])
+				expect((await send('GET', path, bearer(personal.secret))).status, path).toBe(403)
+			// 別的專案、不存在的 slug：同樣的 401。
+			const other = await (await getProjectService()).createProject({ name: 'Other', slug: `other-${kind}`, assignments: [{ accountId: admin.id, templates: ['project-admin'] }] }, cliActor())
+			expect((await send('GET', `/api/projects/${other.project.slug}/members`, bearer(personal.secret))).status).toBe(401)
+			expect((await send('GET', '/api/projects/no-such-project/members', bearer(personal.secret))).status).toBe(401)
+		})
+
+		it('keeps transitional roster management to the cookie session, both ways (P0-07)', async () => {
+			// 名冊上是 Owner（members.manage）、在專案裡有專案管理的人：cookie session 可以管名冊。
+			const owner = await provisionAccount(root, { nickname: `roster-${kind}`, preset: 'owner', accounts: await getAccountService() })
+			const cookie = await signIn(origin, owner)
+			const session = { cookie: `${cookie.name}=${cookie.value}`, origin }
+			expect((await send('GET', '/api/access/members', session)).status).toBe(200)
+			// 同一個人帶專案管理的個人 token：名冊管理、強制放掉租約、Access presets 一律拒絕（humanOnly 的過渡期 key）。
+			const personal = await createToken({ id: owner.id, cookie: session.cookie }, { type: 'personal', permissions: ['project.admin'] })
+			const roster = await send('GET', '/api/access/members', bearer(personal.secret))
+			expect(roster.status).toBe(403)
+			expect(await roster.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['members.manage'] })
+			expect((await send('DELETE', '/api/locks/view/x', bearer(personal.secret))).status).toBe(403)
+			expect(await (await send('PUT', '/api/access-presets', bearer(personal.secret), { expectedRevision: null, presets: [] })).json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
+			// 反過來：名冊連結給 cookie session 的 key（views.write 這類）不會給同一個人的 token。
+			const plain = await createToken({ id: owner.id, cookie: session.cookie }, { type: 'agent', permissions: [] })
+			const call = await mcpCall(plain.secret, 'acquire_lock', { resources: [{ kind: 'view', key: 'x' }] })
+			expect(call).toContain('auth.scope_denied')
+		})
+
+		it('requires Origin on state-changing cookie requests, but not on bearer requests', async () => {
+			const ux = await member(['ux'])
+			const created = await createToken(ux, { type: 'agent' })
+			for (const [method, path, body] of [
+				['POST', `/api/projects/${slug}/tokens`, { name: 'x', type: 'agent', expiresInDays: 1 }],
+				['PATCH', `/api/projects/${slug}/tokens/${created.token.id}`, { name: 'x' }],
+				['DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, undefined],
+				['PUT', '/api/access-presets', { expectedRevision: null, presets: [] }],
+			] as const) {
+				const response = await send(method, path, { cookie: ux.cookie }, body)
+				expect(response.status, `${method} ${path}`).toBe(403)
+				expect(await response.json()).toMatchObject({ code: 'request.origin_required' })
+			}
+			expect((await read({ cookie: ux.cookie })).status).toBe(200)
+			const scripted = await send('PUT', '/api/access-presets', bearer(created.secret), { expectedRevision: null, presets: [] })
+			expect(await scripted.json()).not.toMatchObject({ code: 'request.origin_required' })
+			expect((await read(bearer(created.secret))).status).toBe(200)
+		})
+
+		it('takes only a bearer token on /mcp: a session cookie is refused there', async () => {
+			const ux = await member(['ux'])
+			const created = await createToken(ux, { type: 'agent' })
+			const cookieOnly = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, cookie: ux.cookie, origin }, body: initialize })
+			expect(cookieOnly.status).toBe(401)
+			expect(cookieOnly.headers.get('www-authenticate')).toBe('Bearer realm="specdesk"')
+			expect(await cookieOnly.json()).toMatchObject({ code: 'auth.required' })
+			expect((await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(200)
+			await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux))
+			expect((await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(401)
+		})
+
+		it('never writes a token into the log text', () => {
+			const token = `specdesk_tk_abcdefghij_${'a'.repeat(52)}`
+			expect(redactCredentials(`created ${token} for CI; header Authorization: Bearer ${token}`)).toBe('created <redacted> for CI; header Authorization: Bearer <redacted>')
+		})
 	})
 
-	it('refuses an MCP lease whose project permission is gone by the time it is written', async () => {
-		const settings = await member(['project-settings'])
-		const created = await createToken(settings, { type: 'agent' })
-		const call = (name: string, args: unknown) => fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }) })
-		const taken = await call('acquire_lock', { resources: [{ kind: 'workspace', key: 'workspace' }] })
-		expect(await taken.text()).toContain('acquired')
-		await call('release_lock', {})
-		// 拿掉專案設定之後，同一個 token 的租約在請求開始時就被拒絕（權限每次請求重新計算）。
-		await (await getProjectService()).setMemberRoles(slug, settings.id, [], cliActor())
-		const refused = await call('acquire_lock', { resources: [{ kind: 'workspace', key: 'workspace' }] })
-		expect(await refused.text()).toContain('auth.scope_denied')
+	describe('revocation ends leases and streams at once (P0-07)', () => {
+		it('ends the edit lease and the open stream of a token revoked over HTTP, by a removed member and by a deactivated account', async () => {
+			const runtime = await transitionalProject()
+			for (const how of ['revoke', 'remove', 'deactivate'] as const) {
+				const settings = await member(['project-settings'])
+				const created = await createToken(settings, { type: 'agent' })
+				expect(await mcpCall(created.secret, 'acquire_lock', { resources: [{ kind: 'workspace', key: 'workspace' }] })).toContain('acquired')
+				expect(runtime.leases.list().some(lease => lease.holder.memberId === `token:${created.token.id}`), how).toBe(true)
+				const stream = await openStream(bearer(created.secret))
+				try {
+					if (how === 'revoke') expect((await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(settings))).status).toBe(200)
+					else if (how === 'remove') await (await getProjectService()).removeMember(slug, settings.id, cliActor())
+					else await (await getAccountService()).deactivate(settings.id, { kind: 'system' })
+					// 不手動重新檢查：撤銷的事件馬上讓伺服器重新計算記住的 token。
+					expect(await stream.waitEnded(), how).toBe(true)
+					expect(runtime.leases.list().some(lease => lease.holder.memberId === `token:${created.token.id}`), how).toBe(false)
+				}
+				finally { stream.close() }
+			}
+		})
+	})
+
+	describe('archived projects (D197) and the write gate (P0-06 note)', () => {
+		it('refuses issuing a token in an archived project, and still revokes', async () => {
+			const admin = await member(['project-admin', 'ux'])
+			const created = await createToken(admin, { type: 'agent', permissions: ['ui.write'] })
+			await getServerRuntime().lifecycle.archive(slug, { kind: 'account', accountId: admin.id })
+			try {
+				const refused = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(admin), { name: 'late', type: 'agent', expiresInDays: 1 })
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toMatchObject({ code: 'project.archived' })
+				expect(await (await send('PATCH', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(admin), { permissions: ['ui.write', 'dictionary.write'] })).json()).toMatchObject({ code: 'project.archived' })
+				expect((await send('PATCH', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(admin), { name: 'renamed' })).status).toBe(200)
+				expect((await read(bearer(created.secret))).status).toBe(200)
+				expect((await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(admin))).status).toBe(200)
+				expect((await read(bearer(created.secret))).status).toBe(401)
+			}
+			finally {
+				await getServerRuntime().lifecycle.unarchive(slug, { kind: 'account', accountId: admin.id })
+			}
+		})
+
+		it('re-checks the operation\'s project permission from the database just before writing', async () => {
+			let permissions: readonly string[] | undefined = ['config.write']
+			const guard = guardProjectWrite({ gate: createProjectWriteGate(), projects: getProjectService, projectId: slug, permissionsOf: async () => permissions })
+			const write = () => guard('content.write', async () => 'written', { rosterKeys: ['settings.write'] })
+			expect(await write()).toEqual({ ok: true, value: 'written' })
+			permissions = ['api.write']
+			expect(await write()).toMatchObject({ ok: false, refusal: { code: 'auth.scope_denied', requiredKeys: ['config.write'] } })
+			permissions = undefined
+			expect(await write()).toMatchObject({ ok: false, refusal: { code: 'auth.scope_denied' } })
+			permissions = ['config.write']
+			expect(await guard('content.write', async () => 'written', { rosterKeys: ['not.a-key' as never] })).toMatchObject({ ok: false })
+		})
+
+		it('refuses an MCP lease whose project permission is gone', async () => {
+			const settings = await member(['project-settings'])
+			const created = await createToken(settings, { type: 'agent' })
+			expect(await mcpCall(created.secret, 'acquire_lock', { resources: [{ kind: 'workspace', key: 'workspace' }] })).toContain('acquired')
+			await mcpCall(created.secret, 'release_lock', {})
+			await (await getProjectService()).setMemberRoles(slug, settings.id, [], cliActor())
+			expect(await mcpCall(created.secret, 'acquire_lock', { resources: [{ kind: 'workspace', key: 'workspace' }] })).toContain('auth.scope_denied')
+		})
 	})
 })

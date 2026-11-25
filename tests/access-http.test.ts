@@ -387,7 +387,7 @@ describe('authentication on every surface', () => {
 		expect((await fetch(`${origin}/api/session`, { headers: bearer(agentToken) })).status).toBe(403)
 	})
 
-	it('refuses an Agent token a force-release, and lets a personal token carrying project.admin do it over the API (22 §1.2, P0-07)', async () => {
+	it('refuses every token a force-release: locks.force-release is a transitional humanOnly key for the cookie session (P0-07)', async () => {
 		const runtime = await transitionalProject()
 		// 舊名冊的 Agent 成員 claude 持有 views.write，它的租約不會被持有者的檢查清掉。
 		const claude = (await AccessStore.open({ workspaceRoot: root }))!.data.members.find(member => member.nickname === 'claude')!
@@ -398,9 +398,12 @@ describe('authentication on every surface', () => {
 		expect(agentRefused.status).toBe(403)
 		expect(await agentRefused.json()).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['locks.force-release'] })
 		expect(runtime.leases.list()).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'someone' } }])
-		// 帶著專案管理的個人 token：不能授予 Agent token 的權限，個人 token 可以帶，透過 API 執行（22 §1.2、§2）。
+		// 帶著專案管理的個人 token 也一樣：過渡期的 humanOnly key 只給 Workbench 的 cookie session。
 		const personal = await provisionToken(root, { nickname: 'lead', kind: 'human', preset: 'owner' })
-		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(personal) })).status).toBe(200)
+		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(personal) })).status).toBe(403)
+		expect(runtime.leases.list()).toHaveLength(1)
+		// Owner 的 cookie session 可以。
+		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: ownerHeaders() })).status).toBe(200)
 		expect(runtime.leases.list()).toEqual([])
 	})
 })
@@ -601,7 +604,8 @@ describe('project tokens of a deactivated account (29 §2: they do not come back
 		await accounts.restore(issued.accountId, { kind: 'system' })
 		const refused = await read(issued.token)
 		expect(refused.status).toBe(401)
-		expect(await refused.json()).toMatchObject({ code: 'auth.invalid_credential', message: expect.stringContaining('no longer an active member') })
+		// 停用帳號時，他的 token 在同一個交易裡撤銷（P0-07），恢復也不會回來。
+		expect(await refused.json()).toMatchObject({ code: 'auth.invalid_credential', message: expect.stringContaining('revoked') })
 		// A token the restored person creates afterwards works.
 		const fresh = await provisionToken(root, { nickname: 'restored-human', preset: 'viewer' })
 		expect((await read(fresh)).status).toBe(200)
@@ -692,8 +696,9 @@ describe('Owner administration over the loopback cookie session', () => {
 		expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0)
 		expect(Number(limited.headers.get('retry-after'))).toBeLessThanOrEqual(60)
 		expect(await limited.json()).toMatchObject({ code: 'auth.rate_limited' })
-		// 被擋的時候，連真的 token 也先不驗（先記再驗，同一個來源）。
-		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(agentToken) })).status).toBe(429)
+		// 有效的 token 永遠不會被擋：先驗證，只有猜測才看頻率限制（同一個來源有人一直重試錯的 token，也擋不到別人）。
+		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(agentToken) })).status).toBe(200)
+		// 已經撤銷或過期的真 token 不算猜測，也不會被當成猜測擋下：回 401 說明原因。
 	})
 })
 

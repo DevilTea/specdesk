@@ -16,7 +16,7 @@ import { AccessStore } from '../access/store'
 import { createWorkspaceAccessPresetsReader } from '../access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from '../event-stream'
 import { getAccountService } from '../platform-accounts'
-import { getTokenService, tokenFailureLimiter, tokenPrincipal, tokenRateLimitKey } from '../platform-tokens'
+import { getTokenService, tokenPrincipal, verifyProjectToken } from '../platform-tokens'
 import type { TokenService } from '../../platform/projects/tokens'
 import { diagnostics } from '../../logging/diagnostics'
 import { projectDataLayout, type ProjectDataLayout } from './layout'
@@ -133,6 +133,7 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	 */
 	let activeMembers: ReadonlySet<string> | undefined
 	let unsubscribeProjects: (() => void) | undefined
+	let unsubscribeTokens: (() => void) | undefined
 	async function refreshMembers(): Promise<void> {
 		if (!options.projectService || closed) return
 		activeMembers = await (await options.projectService()).activeMemberAccountIds(record.id)
@@ -179,18 +180,23 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 				store,
 				leases,
 				presets: createWorkspaceAccessPresetsReader(persistence.root, persistence.layout),
-				...(resolveTokens
-					? {
-							tokens: {
-								authenticate: async (presented: string) => (await resolveTokens()).authenticate(presented, record.id),
-								recheck: async (tokenId: string) => (await resolveTokens()).recheck(tokenId, record.id),
-								principal: tokenPrincipal,
-								limiter: tokenFailureLimiter,
-								limiterKey: tokenRateLimitKey,
-							},
-						}
-					: {}),
+				tokens: {
+					verify: (presented: string, clientAddress: string) => verifyProjectToken(presented, record.id, clientAddress, { tokens: resolveTokens }),
+					recheck: async (tokenId: string) => (await resolveTokens()).recheck(tokenId, record.id),
+					principal: tokenPrincipal,
+				},
 			})
+			// token 被撤銷或調整、專案的成員或職責有變動（P0-07）：馬上重新計算記住的 token，失效的 token 的編輯租約和開著的
+			// 串流跟著結束，不必等 heartbeat。
+			void resolveTokens().then((tokens) => {
+				if (closed) return
+				unsubscribeTokens = tokens.onChange((change) => {
+					if (change.projectId !== record.id) return
+					void accessService?.refreshTokens()
+						.then(() => eventStreams.revalidate())
+						.catch((error: unknown) => diagnostics.warn(`specdesk: could not re-check the tokens of project ${record.id}: ${error instanceof Error ? error.message : String(error)}`))
+				})
+			}).catch(() => { /* 平台資料庫沒有開：沒有 token 可以檢查 */ })
 			// 平台帳號的 session 或狀態被這個程序改變（登出、停用、重新產生連結）時，立刻重新檢查開著的串流；
 			// 停用時重新計算記住的 token（29 §2，恢復後也不會回來）。
 			void resolveAccounts().then((accounts) => {
@@ -220,7 +226,7 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	const mcp = createSpecdeskMcpHttpHandler(app, {
 		leases,
 		...(writeGate && projectService
-			? { writeGuard: (principal: Principal) => scopedWriteGuard(guardProjectWrite({ gate: writeGate, projects: projectService, projectId: record.id, permissionsOf: principalPermissions(principal, { projects: projectService, ...(resolveTokens ? { tokens: resolveTokens } : {}), projectId: record.id }) })) }
+			? { writeGuard: (principal: Principal) => scopedWriteGuard(guardProjectWrite({ gate: writeGate, projects: projectService, projectId: record.id, permissionsOf: principalPermissions(principal, { projects: projectService, tokens: resolveTokens, projectId: record.id }) })) }
 			: {}),
 	})
 	const context: ProjectContext = Object.freeze({
@@ -259,6 +265,8 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		unsubscribeAccounts = undefined
 		unsubscribeProjects?.()
 		unsubscribeProjects = undefined
+		unsubscribeTokens?.()
+		unsubscribeTokens = undefined
 		// 屏障：先拒絕新的讀寫、等進行中的讀寫結束，之後舊的 context 一律回 `persistence.closed`。
 		await persistence.close()
 		for (const teardown of teardowns.splice(0).reverse()) await teardown()
