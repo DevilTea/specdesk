@@ -21,4 +21,20 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 2,
+		name: 'instance-lease',
+		// 實例守衛的資料庫租約（D194，P0-08）。伺服器在 migration 之前就讀寫這個表格，所以之後的 migration
+		// 不能修改它（`src/platform/instance-guard/database-lease.ts`）。和其他表格沒有關聯，可以獨立調整版本號。
+		up: async (db) => {
+			await db.schema.createTable('instance_lease')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('instance_id', 'text', column => column.notNull())
+				.addColumn('holder', 'text', column => column.notNull())
+				.addColumn('acquired_at', 'bigint', column => column.notNull())
+				.addColumn('heartbeat_at', 'bigint', column => column.notNull())
+				.addColumn('expires_at', 'bigint', column => column.notNull())
+				.execute()
+		},
+	},
 ])

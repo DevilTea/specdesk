@@ -21,11 +21,18 @@ export type StartOptions = Readonly<{
 	migrations?: readonly DatabaseMigration[]
 	/** 交給 {@link migrateToLatest} 的選項。 */
 	migrate?: MigrateOptions
+	/**
+	 * 實例守衛的資料庫租約（D194，`src/platform/instance-guard/`）。開啟連線之後、migration 之前呼叫：
+	 * migration 會寫入資料庫，必須先確認沒有其他實例在用。回傳 `'table_missing'` 表示租約表格還不存在
+	 * （全新的資料庫，或比租約更早的版本），這時先 migration 再呼叫一次，第二次必須回傳 `'acquired'`。
+	 * 拒絕時丟出錯誤，連線關閉，什麼都不改。
+	 */
+	guard?: (database: PlatformDatabase) => Promise<'acquired' | 'table_missing'>
 }>
 
 /**
  * 開啟平台資料庫並升到最新版本。一個程序只能啟動一次（關閉之後可以再啟動）。失敗時連線已經關閉，
- * 回傳的 promise 以 `DatabaseError` reject。
+ * 回傳的 promise 以 `DatabaseError`（或 `guard` 丟出的錯誤）reject。
  */
 export function startPlatformDatabase(config: DatabaseConfig, options: StartOptions = {}): Promise<StartedPlatformDatabase> {
 	if (started) throw new Error('The platform database has already been started.')
@@ -33,7 +40,10 @@ export function startPlatformDatabase(config: DatabaseConfig, options: StartOpti
 	const starting = (async () => {
 		const database = await openDatabase(config)
 		try {
+			const guarded = await options.guard?.(database)
 			const migration = await migrateToLatest(database, options.migrations ?? PLATFORM_MIGRATIONS, options.migrate)
+			if (guarded === 'table_missing' && await options.guard!(database) !== 'acquired')
+				throw new Error('The instance lease table is still missing after the database migration.')
 			return Object.freeze({ database, migration })
 		}
 		catch (error) {

@@ -216,9 +216,10 @@ function emittedCodes(): Map<string, string> {
  * Codes the Workbench never shows, so they need only their namespace sentence: the preview wire
  * protocol (browser-to-browser validation), MCP-only discovery and lease requests, the
  * CLI-only access store and `--preset`, and internal sentinels.
- * 平台資料庫的代碼（P0-04）只出現在伺服器啟動失敗的 log 裡，伺服器隨即結束，Workbench 不會收到。
+ * 平台資料庫的代碼（P0-04）和實例守衛的代碼（P0-08）只出現在伺服器啟動失敗或停止前的 log 裡，伺服器隨即結束，
+ * Workbench 不會收到。專案 runtime 的代碼（P0-08）目前只在伺服器內部使用，依專案區分的路由（P0-17）才會送出。
  */
-const NAMESPACE_ONLY = /^(?:protocol|discovery|lease|time|revision|database)\.|^access\.(?:home_inside_workspace|preset_not_found|roster_exists|store_root_mismatch|store_unsafe|workspace_invalid)$/
+const NAMESPACE_ONLY = /^(?:protocol|discovery|lease|time|revision|database|instance|project)\.|^access\.(?:home_inside_workspace|preset_not_found|roster_exists|store_root_mismatch|store_unsafe|workspace_invalid)$/
 
 describe('Workbench copy for server diagnostics', () => {
 	const codes = emittedCodes()

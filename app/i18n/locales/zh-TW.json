@@ -498,6 +498,8 @@
     "reference": "Spec 參照無效。",
     "time": "時間格式不正確。",
     "revision": "修訂紀錄無效。",
-    "database": "平台資料庫目前無法使用。"
+    "database": "平台資料庫目前無法使用。",
+    "instance": "另一個 specdesk 實例正在使用這個資料目錄或資料庫。",
+    "project": "這個專案目前無法使用。"
   }
 }
