@@ -56,6 +56,11 @@ export interface AccountsTable {
 	is_admin: number
 	/** 停用的時間；啟用中為 null。 */
 	deactivated_at: number | null
+	/**
+	 * 最近一次停用的時間，恢復後也保留：這個時間以前發出的憑證一律失效，恢復後也不會回來（29 §2）。
+	 * session 另外直接作廢；過渡期的名冊 token（P0-07 之前）靠這個欄位判斷。從來沒停用過時為 null。
+	 */
+	credentials_revoked_at: number | null
 	created_at: number
 	updated_at: number
 }

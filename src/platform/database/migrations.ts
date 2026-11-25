@@ -50,6 +50,7 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('email', 'text', column => column.unique())
 				.addColumn('is_admin', 'integer', column => column.notNull().defaultTo(0))
 				.addColumn('deactivated_at', 'bigint')
+				.addColumn('credentials_revoked_at', 'bigint')
 				.addColumn('created_at', 'bigint', column => column.notNull())
 				.addColumn('updated_at', 'bigint', column => column.notNull())
 				.execute()

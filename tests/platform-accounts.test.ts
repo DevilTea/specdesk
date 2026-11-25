@@ -2,10 +2,10 @@ import { argon2Sync, randomBytes } from 'node:crypto'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { ARGON2ID_PARAMETERS, hashPassword, parsePasswordHash, verifyAgainstDummy, verifyPassword } from '../src/platform/accounts/password'
-import { clientAddress, FailureRateLimiter } from '../src/platform/accounts/rate-limit'
+import { ARGON2_MAX_CONCURRENCY, ARGON2ID_PARAMETERS, hashPassword, parsePasswordHash, takeArgon2Peak, verifyAgainstDummy, verifyPassword } from '../src/platform/accounts/password'
+import { clientAddress, FailureRateLimiter, rateLimitAddressKey } from '../src/platform/accounts/rate-limit'
 import { parseSessionCookie, SETUP_TOKEN_PATTERN } from '../src/platform/accounts/secrets'
-import { AccountError, AccountService, SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, type PasswordHasher } from '../src/platform/accounts/service'
+import { AccountError, AccountService, credentialSurvives, SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, type PasswordHasher } from '../src/platform/accounts/service'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest } from '../src/platform/database/migrator'
@@ -99,6 +99,37 @@ describe('sign-in rate limiting (D192)', () => {
 		expect(clientAddress({ remoteAddress: '::ffff:127.0.0.1', forwardedFor: 'not-an-ip', trustProxy: true })).toBe('127.0.0.1')
 		expect(clientAddress({ remoteAddress: '::ffff:10.1.2.3', forwardedFor: undefined, trustProxy: true })).toBe('10.1.2.3')
 		expect(clientAddress({ remoteAddress: undefined, forwardedFor: undefined, trustProxy: false })).toBe('unknown')
+	})
+
+	it('counts an IPv6 address by its /64 and an IPv4 address whole', () => {
+		expect(rateLimitAddressKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:1:2::/64')
+		expect(rateLimitAddressKey('2001:db8:1:2::1')).toBe('2001:db8:1:2::/64')
+		expect(rateLimitAddressKey('2001:db8::1')).toBe('2001:db8:0:0::/64')
+		expect(rateLimitAddressKey('::1')).toBe('0:0:0:0::/64')
+		expect(rateLimitAddressKey('64:ff9b::192.0.2.1')).toBe('64:ff9b:0:0::/64')
+		expect(rateLimitAddressKey('203.0.113.9')).toBe('203.0.113.9')
+		expect(rateLimitAddressKey('unknown')).toBe('unknown')
+	})
+
+	it('takes back the failure an attempt charged in advance only when it succeeds', () => {
+		const limiter = new FailureRateLimiter({ maxAttempts: 2, windowSeconds: 60 }, () => 1_000)
+		const first = limiter.attempt(['k'])
+		const second = limiter.attempt(['k'])
+		// Both are charged before either is settled, so a third is refused while they are still running.
+		expect(limiter.attempt(['k'])).toEqual({ blocked: 60 })
+		if (first.blocked === undefined) first.settle(false)
+		expect(limiter.blocked(['k'])).toBeUndefined()
+		if (second.blocked === undefined) second.settle(true)
+		expect(limiter.attempt(['k']).blocked).toBeUndefined()
+		expect(limiter.blocked(['k'])).toBe(60)
+	})
+
+	it('never evicts a blocked key when new keys crowd the memory cap', () => {
+		const limiter = new FailureRateLimiter({ maxAttempts: 3, windowSeconds: 60 }, () => 1_000, { maxKeys: 5 })
+		for (let attempt = 0; attempt < 3; attempt += 1) limiter.fail(['account:victim'])
+		for (let index = 0; index < 50; index += 1) limiter.fail([`id:local:flood-${index}`])
+		expect(limiter.blocked(['account:victim'])).toBe(60)
+		expect(limiter.size).toBeLessThanOrEqual(5)
 	})
 })
 
@@ -396,5 +427,86 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		for (const secret of [created.setupLink.token, PASSWORD, signedIn.cookieValue, '$argon2id$', 'sha256:']) expect(audit).not.toContain(secret)
 		const line = `link ${created.setupLink.token} cookie specdesk_session=${signedIn.cookieValue}; raw ${signedIn.cookieValue}`
 		expect(redactCredentials(line)).toBe('link <redacted> cookie specdesk_session=<redacted>; raw <redacted>')
+	})
+
+	it('lets no more simultaneous wrong passwords through than the limit, and caps argon2id work across the process (D192)', async () => {
+		const user = await setUp()
+		counting.counts.verify = 0
+		counting.counts.dummy = 0
+		takeArgon2Peak()
+		const results = await Promise.allSettled(Array.from({ length: 40 }, (_, index) => accounts.signIn({ identifier: user.username, password: `wrong guess ${index}` }, META)))
+		const codes = results.map(result => result.status === 'rejected' ? (result.reason as AccountError).code : 'signed-in')
+		expect(codes.filter(code => code === 'auth.invalid_credentials')).toHaveLength(10)
+		expect(codes.filter(code => code === 'auth.rate_limited')).toHaveLength(30)
+		// Only the attempts within the limit ran argon2id, and never more of them at once than the cap.
+		expect(counting.counts.verify + counting.counts.dummy).toBe(10)
+		expect(takeArgon2Peak()).toBeLessThanOrEqual(ARGON2_MAX_CONCURRENCY)
+	})
+
+	it('counts the username and the email of one account together, and an IPv6 /64 as one address (D192)', async () => {
+		const username = unique('both')
+		const created = await accounts.createAccount({ username, email: `${username}@example.test` }, CLI)
+		await accounts.setPasswordWithLink(created.setupLink.token, PASSWORD, META)
+		for (let attempt = 0; attempt < 10; attempt += 1) {
+			const identifier = attempt % 2 === 0 ? username : `${username.toUpperCase()}@example.test`
+			await expect(accounts.signIn({ identifier, password: 'wrong' }, { ...META, clientAddress: `10.2.0.${attempt}` })).rejects.toMatchObject({ code: 'auth.invalid_credentials' })
+		}
+		await expect(accounts.signIn({ identifier: username, password: PASSWORD }, { ...META, clientAddress: '10.3.0.1' })).rejects.toMatchObject({ code: 'auth.rate_limited' })
+		await expect(accounts.signIn({ identifier: `${username}@example.test`, password: PASSWORD }, { ...META, clientAddress: '10.3.0.2' })).rejects.toMatchObject({ code: 'auth.rate_limited' })
+		for (let attempt = 0; attempt < 10; attempt += 1)
+			await expect(accounts.signIn({ identifier: unique('v6'), password: 'wrong' }, { ...META, clientAddress: `2001:db8:7:7::${attempt + 1}` })).rejects.toMatchObject({ code: 'auth.invalid_credentials' })
+		const other = await setUp()
+		await expect(accounts.signIn({ identifier: other.username, password: PASSWORD }, { ...META, clientAddress: '2001:db8:7:7:ffff::1' })).rejects.toMatchObject({ code: 'auth.rate_limited' })
+		expect((await accounts.signIn({ identifier: other.username, password: PASSWORD }, { ...META, clientAddress: '2001:db8:7:8::1' })).account.id).toBe(other.account.id)
+	})
+
+	it('refuses a sign-in whose password check overlapped a link regeneration, so no session survives the reset (D187)', async () => {
+		const user = await setUp()
+		let entered!: () => void
+		let release!: () => void
+		const inVerify = new Promise<void>((resolve) => { entered = resolve })
+		const gate = new Promise<void>((resolve) => { release = resolve })
+		const gated = service({
+			passwords: {
+				...counting.hasher,
+				verify: async (password, phc) => {
+					const result = await verifyPassword(password, phc)
+					entered()
+					await gate
+					return result
+				},
+			},
+		})
+		const signingIn = gated.signIn({ identifier: user.username, password: PASSWORD }, META)
+		await inVerify
+		// The administrator resets the password while the right password is being checked.
+		await gated.regenerateSetupLink(user.account.id, CLI)
+		release()
+		await expect(signingIn).rejects.toMatchObject({ code: 'auth.invalid_credentials' })
+		const live = await database.db.selectFrom('account_sessions').select('id').where('account_id', '=', user.account.id).where('revoked_at', 'is', null).execute()
+		expect(live).toEqual([])
+	})
+
+	it('leaves exactly one valid setup link when regenerations run at the same time', async () => {
+		const user = await setUp()
+		const issued = await Promise.all(Array.from({ length: 6 }, () => service().regenerateSetupLink(user.account.id, CLI)))
+		const open = await database.db.selectFrom('account_setup_links').select('id').where('account_id', '=', user.account.id).where('used_at', 'is', null).where('revoked_at', 'is', null).execute()
+		expect(open).toHaveLength(1)
+		const valid = await Promise.all(issued.map(item => accounts.inspectSetupLink(item.setupLink.token, { clientAddress: unique('ip') }).then(() => true, () => false)))
+		expect(valid.filter(Boolean)).toHaveLength(1)
+	})
+
+	it('keeps the time of the last deactivation, so credentials issued before it stay dead after a restore (29 §2)', async () => {
+		const user = await setUp()
+		const before = now
+		expect(await accounts.credentialStates([user.account.id])).toEqual(new Map([[user.account.id, { active: true, credentialsRevokedAt: null }]]))
+		now += 1000
+		await accounts.deactivate(user.account.id, CLI)
+		now += 1000
+		await accounts.restore(user.account.id, CLI)
+		const state = (await accounts.credentialStates([user.account.id])).get(user.account.id)!
+		expect(state).toEqual({ active: true, credentialsRevokedAt: before + 1000 })
+		expect(credentialSurvives(state, before)).toBe(false)
+		expect(credentialSurvives(state, now)).toBe(true)
 	})
 })

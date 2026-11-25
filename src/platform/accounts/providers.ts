@@ -15,7 +15,15 @@
 /** 提供者驗證通過時回答的身分。 */
 export type ProviderIdentity
 	/** 提供者直接認得的平台帳號（本機密碼）。 */
-	= | Readonly<{ type: 'account'; accountId: string }>
+	= | Readonly<{
+		type: 'account'
+		accountId: string
+		/**
+		 * 驗證時用到的憑證狀態（本機密碼是那時的雜湊）。平台建立 session 的交易裡再比對一次，驗證期間密碼被
+		 * 重設（重新產生設定連結）的話，這次登入不算數。
+		 */
+		credential?: string
+	}>
 	/** 外部身分，平台透過 `account_identities` 對應到帳號。 */
 		| Readonly<{ type: 'external'; provider: string; subject: string }>
 

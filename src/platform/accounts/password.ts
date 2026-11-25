@@ -62,12 +62,45 @@ export function assertArgon2Available(): void {
 		throw new Error(`This Node.js (${process.version}, OpenSSL ${process.versions.openssl ?? 'unknown'}) has no crypto.argon2, which specdesk needs for password hashing. Use Node.js 24.11 or later built with its bundled OpenSSL (the official builds and container images are).`)
 }
 
+/**
+ * 同時進行的 argon2id 運算上限（整個程序共用）。argon2id 在 libuv 的 thread pool 上執行（預設 4 條），
+ * 檔案系統、DNS 和其他 crypto 也用同一個 pool；最多佔一半，大量的登入請求不會讓其他工作排不上。
+ * 超過的運算依序排隊。
+ */
+export const ARGON2_MAX_CONCURRENCY = Math.max(1, Math.floor((Number(process.env.UV_THREADPOOL_SIZE) || 4) / 2))
+
+let running = 0
+const waiting: (() => void)[] = []
+let peak = 0
+
+/** 測試用：開始以來同時進行的 argon2id 運算最多幾個，並歸零。 */
+export function takeArgon2Peak(): number {
+	const value = peak
+	peak = running
+	return value
+}
+
+async function withArgon2Slot<T>(run: () => Promise<T>): Promise<T> {
+	// 排隊的運算直接接手前一個釋放的名額，名額數不會在交接的空檔被別人插隊超過上限。
+	if (running >= ARGON2_MAX_CONCURRENCY) await new Promise<void>(resolve => waiting.push(resolve))
+	else running += 1
+	peak = Math.max(peak, running)
+	try {
+		return await run()
+	}
+	finally {
+		const next = waiting.shift()
+		if (next) next()
+		else running -= 1
+	}
+}
+
 function derive(password: string, salt: Uint8Array, parameters: Argon2idParameters): Promise<Buffer> {
 	const argon2 = argon2Function()
 	if (!argon2) return Promise.reject(new Error('crypto.argon2 is not available in this Node.js.'))
-	return new Promise((resolve, reject) => {
+	return withArgon2Slot(() => new Promise((resolve, reject) => {
 		argon2('argon2id', { message: Buffer.from(password, 'utf8'), nonce: salt, ...parameters }, (error, key) => error ? reject(error) : resolve(key))
-	})
+	}))
 }
 
 /** 雜湊前的正規化：NFKC。 */

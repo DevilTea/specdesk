@@ -8,7 +8,7 @@ import type { SessionSigner } from '../secret-key'
 import { listAudit, recordAudit, type AuditActor, type AuditEvent } from './audit'
 import { hashPassword, PASSWORD_MAX_LENGTH, passwordLength, verifyAgainstDummy, verifyPassword } from './password'
 import type { CredentialsProvider, ProviderOutcome, SignInProvider } from './providers'
-import { FailureRateLimiter } from './rate-limit'
+import { FailureRateLimiter, rateLimitAddressKey } from './rate-limit'
 import { generateSetupToken, hashSecret, issueSessionCookie, parseSessionCookie, secretMatchesHash, SETUP_TOKEN_PATTERN } from './secrets'
 
 /**
@@ -277,6 +277,16 @@ export class AccountService {
 		return row
 	}
 
+	/**
+	 * 在交易裡先鎖住帳號那一列，再讀它。改帳號狀態的交易（重新產生連結、設定密碼、停用、恢復、改旗標）和
+	 * 建立 session 的交易都從這裡開始，所以同一個帳號上的這些動作依序進行：PostgreSQL 用列鎖（一個不改值的
+	 * UPDATE），SQLite 的 `BEGIN IMMEDIATE` 本來就讓寫入交易依序執行。
+	 */
+	async #lockedRow(trx: Kysely<PlatformSchema>, accountId: string): Promise<AccountRow> {
+		await trx.updateTable('accounts').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', accountId).execute()
+		return this.#row(trx, accountId)
+	}
+
 	async listAccounts(): Promise<readonly AccountView[]> {
 		const rows = await this.#db.selectFrom('accounts').selectAll().orderBy('created_at').orderBy('id').execute()
 		return Promise.all(rows.map(row => this.#view(this.#db, row)))
@@ -341,7 +351,7 @@ export class AccountService {
 				await this.#assertUnique(trx, { username, email })
 				const now = this.#now()
 				const id = generateUuidV7()
-				await trx.insertInto('accounts').values({ id, username, display_name: displayName, email, is_admin: admin ? 1 : 0, deactivated_at: null, created_at: now, updated_at: now }).execute()
+				await trx.insertInto('accounts').values({ id, username, display_name: displayName, email, is_admin: admin ? 1 : 0, deactivated_at: null, credentials_revoked_at: null, created_at: now, updated_at: now }).execute()
 				const setupLink = await this.#insertSetupLink(trx, id, hours, now)
 				await recordAudit(trx, { actor, action: 'account.created', target: { kind: 'account', id }, details: { username, admin, setupLinkExpiresAt: setupLink.expiresAt } }, now)
 				return { account: await this.#view(trx, await this.#row(trx, id)), setupLink }
@@ -371,7 +381,7 @@ export class AccountService {
 	async regenerateSetupLink(accountId: string, actor: AuditActor, options: Readonly<{ setupLinkHours?: number }> = {}): Promise<Readonly<{ account: AccountView; setupLink: IssuedSetupLink; revokedSessions: number }>> {
 		const hours = setupLinkHours(options.setupLinkHours)
 		const outcome = await this.#transaction(async (trx) => {
-			const row = await this.#row(trx, accountId)
+			const row = await this.#lockedRow(trx, accountId)
 			if (row.deactivated_at !== null) throw new AccountError('account.deactivated', `The account ${row.username} is deactivated; restore it before giving it a new setup link.`)
 			const now = this.#now()
 			const revokedLinks = await this.#revokeOpenLinks(trx, accountId, now)
@@ -404,7 +414,7 @@ export class AccountService {
 	}
 
 	#setupLimitKeys(clientAddress: string): string[] {
-		return [`setup-ip:${clientAddress}`]
+		return [`setup-ip:${rateLimitAddressKey(clientAddress)}`]
 	}
 
 	#checkSetupLimit(clientAddress: string): void {
@@ -452,7 +462,7 @@ export class AccountService {
 			const link = await this.#findLink(trx, token)
 			const failure = this.#linkFailure(link, now)
 			if (failure) throw failure
-			const row = await this.#row(trx, link!.account_id)
+			const row = await this.#lockedRow(trx, link!.account_id)
 			if (row.deactivated_at !== null) throw new AccountError('account.deactivated', 'This account is deactivated. Ask a platform administrator.')
 			// 同時有兩個請求用同一個連結時，只有一個能把它標成已使用。
 			const used = await trx.updateTable('account_setup_links').set({ used_at: now })
@@ -472,10 +482,10 @@ export class AccountService {
 	/** 停用帳號（只是旗標）：session 和還沒用的設定連結一起作廢。已經停用時什麼都不做。 */
 	async deactivate(accountId: string, actor: AuditActor): Promise<Readonly<{ account: AccountView; changed: boolean; revokedSessions: number }>> {
 		const outcome = await this.#transaction(async (trx) => {
-			const row = await this.#row(trx, accountId)
+			const row = await this.#lockedRow(trx, accountId)
 			if (row.deactivated_at !== null) return { account: await this.#view(trx, row), changed: false, revokedSessions: 0 }
 			const now = this.#now()
-			await trx.updateTable('accounts').set({ deactivated_at: now, updated_at: now }).where('id', '=', accountId).execute()
+			await trx.updateTable('accounts').set({ deactivated_at: now, credentials_revoked_at: now, updated_at: now }).where('id', '=', accountId).execute()
 			const revokedSessions = await this.#revokeSessions(trx, accountId, now)
 			const revokedLinks = await this.#revokeOpenLinks(trx, accountId, now)
 			await recordAudit(trx, { actor, action: 'account.deactivated', target: { kind: 'account', id: accountId }, details: { username: row.username, revokedSessions, revokedSetupLinks: revokedLinks } }, now)
@@ -491,7 +501,7 @@ export class AccountService {
 	/** 恢復帳號。session 和設定連結不會回來；需要的話另外產生新的連結。 */
 	async restore(accountId: string, actor: AuditActor): Promise<Readonly<{ account: AccountView; changed: boolean }>> {
 		const outcome = await this.#transaction(async (trx) => {
-			const row = await this.#row(trx, accountId)
+			const row = await this.#lockedRow(trx, accountId)
 			if (row.deactivated_at === null) return { account: await this.#view(trx, row), changed: false }
 			const now = this.#now()
 			await trx.updateTable('accounts').set({ deactivated_at: null, updated_at: now }).where('id', '=', accountId).execute()
@@ -505,7 +515,7 @@ export class AccountService {
 	/** 給予或拿掉平台管理員。沒有改變時不記 audit log。 */
 	async setAdmin(accountId: string, admin: boolean, actor: AuditActor): Promise<Readonly<{ account: AccountView; changed: boolean }>> {
 		const outcome = await this.#transaction(async (trx) => {
-			const row = await this.#row(trx, accountId)
+			const row = await this.#lockedRow(trx, accountId)
 			if ((Number(row.is_admin) === 1) === admin) return { account: await this.#view(trx, row), changed: false }
 			const now = this.#now()
 			await trx.updateTable('accounts').set({ is_admin: admin ? 1 : 0, updated_at: now }).where('id', '=', accountId).execute()
@@ -521,7 +531,7 @@ export class AccountService {
 		const email = changes.email === undefined ? undefined : normalizeEmail(changes.email)
 		try {
 			const outcome = await this.#transaction(async (trx) => {
-				const row = await this.#row(trx, accountId)
+				const row = await this.#lockedRow(trx, accountId)
 				const displayName = changes.displayName === undefined ? row.display_name : normalizeDisplayName(changes.displayName, row.username)
 				const fields: string[] = []
 				if (displayName !== row.display_name) fields.push('displayName')
@@ -568,13 +578,17 @@ export class AccountService {
 				}
 				const verification = await this.#passwords.verify(password, row.password_hash)
 				if (!verification.ok) return { ok: false }
+				let credential = row.password_hash
 				if (verification.needsRehash) {
 					// 參數換過了：用目前的參數重新雜湊。失敗不影響這次登入。
 					await this.#passwords.hash(password)
-						.then(hash => this.#db.updateTable('account_passwords').set({ password_hash: hash }).where('account_id', '=', row.id).where('password_hash', '=', row.password_hash!).execute())
+						.then(async (hash) => {
+							const updated = await this.#db.updateTable('account_passwords').set({ password_hash: hash }).where('account_id', '=', row.id).where('password_hash', '=', credential).executeTakeFirst()
+							if (Number(updated.numUpdatedRows) === 1) credential = hash
+						})
 						.catch((error: unknown) => diagnostics.warn(`specdesk: could not rehash a password with the current parameters: ${error instanceof Error ? error.message : String(error)}`))
 				}
-				return { ok: true, identity: { type: 'account', accountId: row.id } }
+				return { ok: true, identity: { type: 'account', accountId: row.id, credential } }
 			},
 		}
 	}
@@ -585,46 +599,85 @@ export class AccountService {
 		return row?.account_id
 	}
 
+	/** 輸入的帳號名稱或 email 對到的帳號 ID（頻率限制的帳號 key 用）；對不到時回傳 undefined。 */
+	async #accountIdForIdentifier(identifier: string): Promise<string | undefined> {
+		if (identifier === '') return undefined
+		const row = await this.#db.selectFrom('accounts').select('id').where(identifier.includes('@') ? 'email' : 'username', '=', identifier).executeTakeFirst()
+		return row?.id
+	}
+
 	/**
 	 * 用輸入帳號密碼的提供者登入，成功時建立 session。失敗一律是 `auth.invalid_credentials`，不區分帳號不存在、
-	 * 停用、沒有密碼或密碼錯誤。頻率限制見 `rate-limit.ts`：連線來源和輸入的帳號名稱各算一份。
+	 * 停用、沒有密碼或密碼錯誤。
+	 *
+	 * 頻率限制見 `rate-limit.ts`：連線來源（IPv6 以 /64 為單位）和帳號各算一份。帳號那一份在輸入對得到帳號時用
+	 * 帳號 ID，所以用帳號名稱和 email 輪流猜也算同一份；對不到時用正規化後的輸入。每次嘗試在驗證密碼之前就先記成
+	 * 失敗，驗證成功才撤回，同時送出的請求也不會超過上限。
 	 */
 	async signIn(input: Readonly<{ provider?: string; identifier: string; password: string }>, meta: Readonly<{ clientAddress: string; origin: string; userAgent?: string }>): Promise<SignInResult> {
 		const providerId = input.provider ?? 'local'
 		const provider = this.#providers.get(providerId)
 		if (!provider || provider.kind !== 'credentials') throw new AccountError('auth.provider_unavailable', `The sign-in provider ${JSON.stringify(providerId)} is not enabled for username and password sign-in.`)
-		const identifierKey = `id:${providerId}:${input.identifier.trim().toLowerCase()}`
-		const keys = [`ip:${meta.clientAddress}`, identifierKey]
-		const wait = this.#limiter.blocked(keys)
-		if (wait !== undefined) throw new AccountError('auth.rate_limited', `Too many failed sign-in attempts. Try again in ${wait} seconds.`, { retryAfterSeconds: wait })
-		const outcome = await provider.authenticate({ identifier: input.identifier, password: input.password })
-		const accountId = outcome.ok
-			? outcome.identity.type === 'account' ? outcome.identity.accountId : await this.#accountForIdentity(outcome.identity.provider, outcome.identity.subject)
-			: undefined
-		const row = accountId === undefined ? undefined : await this.#db.selectFrom('accounts').selectAll().where('id', '=', accountId).executeTakeFirst()
-		if (!row || row.deactivated_at !== null) {
-			this.#limiter.fail(keys)
-			throw new AccountError('auth.invalid_credentials', 'The username or password is incorrect.')
+		const identifier = input.identifier.trim().toLowerCase()
+		const resolved = await this.#accountIdForIdentifier(identifier)
+		const accountKey = resolved === undefined ? `id:${providerId}:${identifier}` : `account:${resolved}`
+		// 從這裡到 attempt() 之間沒有 await：檢查和先記失敗是同一步。
+		const attempt = this.#limiter.attempt([`ip:${rateLimitAddressKey(meta.clientAddress)}`, accountKey])
+		if (attempt.blocked !== undefined) throw new AccountError('auth.rate_limited', `Too many failed sign-in attempts. Try again in ${attempt.blocked} seconds.`, { retryAfterSeconds: attempt.blocked })
+		let failed = true
+		try {
+			const outcome = await provider.authenticate({ identifier: input.identifier, password: input.password })
+			const accountId = outcome.ok
+				? outcome.identity.type === 'account' ? outcome.identity.accountId : await this.#accountForIdentity(outcome.identity.provider, outcome.identity.subject)
+				: undefined
+			const credential = outcome.ok && outcome.identity.type === 'account' ? outcome.identity.credential : undefined
+			const session = accountId === undefined ? undefined : await this.#createSession(accountId, credential, providerId, meta)
+			if (!session) throw new AccountError('auth.invalid_credentials', 'The username or password is incorrect.')
+			failed = false
+			this.#limiter.clear(accountKey)
+			return session
 		}
-		this.#limiter.clear(identifierKey)
+		finally {
+			attempt.settle(failed)
+		}
+	}
+
+	/**
+	 * 在一個交易裡建立 session：先鎖住帳號那一列（和重新產生連結、設定密碼、停用互斥），確認帳號仍然啟用，而且
+	 * 提供者驗證時用的憑證（本機密碼的雜湊）沒有在驗證期間被換掉或清掉。任何一項不符時回傳 undefined。
+	 */
+	async #createSession(accountId: string, credential: string | undefined, providerId: string, meta: Readonly<{ origin: string; userAgent?: string }>): Promise<SignInResult | undefined> {
 		const now = this.#now()
 		const sessionId = generateUuidV7()
 		const expiresAt = now + SESSION_ABSOLUTE_MS
 		const cookie = issueSessionCookie(this.#signer, sessionId, expiresAt)
 		const origin = meta.origin
-		await this.#db.insertInto('account_sessions').values({
-			id: sessionId,
-			account_id: row.id,
-			secret_hash: cookie.secretHash,
-			provider: providerId,
-			origin,
-			user_agent: (meta.userAgent ?? '').slice(0, 200),
-			created_at: now,
-			last_seen_at: now,
-			expires_at: expiresAt,
-			revoked_at: null,
-		}).execute()
-		this.#sessions.set(sessionId, { accountId: row.id, active: true })
+		const row = await this.#transaction(async (trx) => {
+			const current = await this.#lockedRow(trx, accountId).catch((error: unknown) => {
+				if (error instanceof AccountError && error.code === 'account.not_found') return undefined
+				throw error
+			})
+			if (!current || current.deactivated_at !== null) return undefined
+			if (credential !== undefined) {
+				const stored = await trx.selectFrom('account_passwords').select('password_hash').where('account_id', '=', accountId).executeTakeFirst()
+				if (stored?.password_hash !== credential) return undefined
+			}
+			await trx.insertInto('account_sessions').values({
+				id: sessionId,
+				account_id: accountId,
+				secret_hash: cookie.secretHash,
+				provider: providerId,
+				origin,
+				user_agent: (meta.userAgent ?? '').slice(0, 200),
+				created_at: now,
+				last_seen_at: now,
+				expires_at: expiresAt,
+				revoked_at: null,
+			}).execute()
+			return current
+		})
+		if (!row) return undefined
+		this.#sessions.set(sessionId, { accountId, active: true })
 		return {
 			account: await this.#view(this.#db, row),
 			session: { id: sessionId, provider: providerId, origin, createdAt: iso(now)!, expiresAt: iso(expiresAt)! },
@@ -726,4 +779,22 @@ export class AccountService {
 		const row = await this.#db.selectFrom('accounts').select('deactivated_at').where('id', '=', accountId).executeTakeFirst()
 		return row !== undefined && row.deactivated_at === null
 	}
+
+	/**
+	 * 帳號的憑證狀態（名冊 token 的過渡檢查，P0-07 之前）：是否啟用，以及最近一次停用的時間（這個時間以前發出的
+	 * 憑證一律失效，恢復後也不會回來）。不存在的帳號不會出現在結果裡。
+	 */
+	async credentialStates(accountIds: readonly string[]): Promise<ReadonlyMap<string, AccountCredentialState>> {
+		if (accountIds.length === 0) return new Map()
+		const rows = await this.#db.selectFrom('accounts').select(['id', 'deactivated_at', 'credentials_revoked_at']).where('id', 'in', [...new Set(accountIds)]).execute()
+		return new Map(rows.map(row => [row.id, { active: row.deactivated_at === null, credentialsRevokedAt: row.credentials_revoked_at === null ? null : Number(row.credentials_revoked_at) }]))
+	}
+}
+
+/** {@link AccountService.credentialStates} 的一項。 */
+export type AccountCredentialState = Readonly<{ active: boolean; credentialsRevokedAt: number | null }>
+
+/** 帳號的憑證狀態下，`issuedAt`（毫秒）發出的憑證是否還有效：帳號要啟用，而且憑證是最近一次停用之後才發的。 */
+export function credentialSurvives(state: AccountCredentialState | undefined, issuedAt: number): boolean {
+	return state !== undefined && state.active && (state.credentialsRevokedAt === null || issuedAt > state.credentialsRevokedAt)
 }
