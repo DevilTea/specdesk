@@ -508,6 +508,16 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(await refusal(h.service.retarget(h.projectId, opened.id, { targetBranch: 'missing' }, h.admin))).toMatchObject({ code: 'change_set.target_missing' })
 		const actions = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).map(item => item.action)
 		expect(actions).toEqual(expect.arrayContaining(['change_set.retargeted', 'change_set.synced']))
+		// 權限在寫入閘門裡用當下的權限再判斷一次：開始之後被拿掉職責就拒絕。
+		const hold = deferred()
+		const blocker = h.writeGate.exclusive(h.projectId, () => hold.promise)
+		const pending = h.service.retarget(h.projectId, opened.id, { targetBranch: 'main' }, pm)
+		await new Promise(resolve => setTimeout(resolve, 200))
+		await projects.setMemberRoles(h.projectId, pm.accountId, [], CLI)
+		hold.resolve()
+		await blocker
+		expect(await refusal(pending)).toMatchObject({ code: 'auth.scope_denied' })
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).targetBranch).toBe('release/2.1')
 	})
 
 	it('restores a remote backup in a new project as a draft with no approvals, keeping the writers by account ID (acceptance; D87, D184)', async () => {
