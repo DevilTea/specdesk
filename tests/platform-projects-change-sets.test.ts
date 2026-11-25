@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -150,13 +150,13 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	type Harness = Awaited<ReturnType<typeof harness>>
 
 	/** 一個走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集服務、runtime 登記表和定期 fetch。 */
-	async function harness(options: Readonly<{ remote?: BareRepository; prepare?: (workTree: string) => Promise<unknown>; service?: Partial<ChangeSetServiceOptions>; home?: string; projectId?: string; git?: { allowInsecureHttp?: boolean } }> = {}) {
+	async function harness(options: Readonly<{ remote?: BareRepository; prepare?: (workTree: string) => Promise<unknown>; service?: Partial<ChangeSetServiceOptions>; home?: string; projectId?: string; admin?: Extract<ProjectActor, { kind: 'account' }>; git?: { allowInsecureHttp?: boolean } }> = {}) {
 		const home = options.home ?? join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		let admin: Extract<ProjectActor, { kind: 'account' }>
 		let g0: Readonly<{ projectId: string; slug: string; clone: string; remote: BareRepository }>
 		if (options.projectId) {
-			admin = { kind: 'account', accountId: '' }
+			admin = options.admin ?? { kind: 'account', accountId: '' }
 			g0 = { projectId: options.projectId, slug: options.projectId, clone: projectDataLayout(home, options.projectId).clone, remote: options.remote! }
 		}
 		else {
@@ -538,6 +538,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 			await deleteProjectRepositoryRows(trx, h.projectId)
 		})
 		const fresh = await harness({ remote: h.remote })
+		// 備份裡的建立者也是新專案的成員：照樣是建立者（不是成員時由還原的人當建立者，另一個測試）。
+		await projects.addMember(fresh.projectId, { accountId: pm.accountId, roleIds: [] }, CLI)
 		const backups = await fresh.service.listBackups(fresh.projectId, fresh.admin)
 		expect(backups).toEqual([expect.objectContaining({ id: opened.id, status: 'restorable', title: '要還原的', targetBranch: 'main', createdBy: expect.objectContaining({ accountId: pm.accountId }) })])
 		const restored = await fresh.service.restoreBackup(fresh.projectId, opened.id, fresh.admin)
@@ -692,36 +694,90 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(await refusal(h.service.write(h.projectId, opened.id, ux, { categories: ['ui'], run: async () => {} }))).toMatchObject({ code: 'project.uninitialized' })
 	})
 
-	it('repairs a write interrupted after its commit: the ref moves and the write sequence goes up (23 §5.5, D182)', async () => {
+	/** 同一個資料目錄和資料庫再開一次服務（模擬伺服器重新啟動）。 */
+	function reopen(h: Harness, service: Partial<ChangeSetServiceOptions> = {}) {
+		return harness({ home: h.home, projectId: h.projectId, remote: h.remote, admin: h.admin, service })
+	}
+
+	it('repairs a write that crashed after its commit: the ref moves and the write sequence goes up (23 §5.5, D182)', async () => {
 		const crash = { on: false }
-		const h = await harness({ service: { afterWriteCommit: async () => { if (crash.on) throw new Error('simulated crash') } } })
+		const h = await harness({ service: { afterWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })
 		const opened = await h.service.open(h.projectId, { title: 'crash' }, h.admin)
 		crash.on = true
-		await expect(writeLocale(h, opened.id, 'zh-TW')).rejects.toThrow('simulated crash')
-		crash.on = false
-		const stale = await store.get(h.projectId, opened.id)
-		expect(stale?.writeSequence).toBe(0)
-		// 重新開啟（例如伺服器重新啟動）：照 Git 補上沒有記到的寫入。
-		await h.registry.unload(h.projectId)
-		const next = await writeLocale(h, opened.id, 'ja-JP')
+		void writeLocale(h, opened.id, 'zh-TW').catch(() => {})
+		await eventually(() => git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim() !== opened.headCommit, 'the commit')
+		// 程序在這裡死掉（資料庫還沒記到這次寫入）。
+		await h.close()
+		expect((await store.get(h.projectId, opened.id))?.writeSequence).toBe(0)
+		const h2 = await reopen(h)
+		const next = await writeLocale(h2, opened.id, 'ja-JP')
 		expect(next.changeSet.writeSequence).toBe(2)
 		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId })).map(item => item.action)).toContain('change_set.recovered')
 	})
 
-	it('commits writes left uncommitted in the worktree before anything else touches it (23 §5.5)', async () => {
+	it('reconciles a change set whose ref is ahead of the database at the next fetch, so its backup catches up (review L2)', async () => {
+		const crash = { on: false }
+		const h = await harness({ service: { afterWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })
+		const opened = await h.service.open(h.projectId, { title: 'stall' }, h.admin)
+		const first = await backedUp(h, opened.id)
+		crash.on = true
+		void writeLocale(h, opened.id, 'zh-TW').catch(() => {})
+		await eventually(() => git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim() !== opened.headCommit, 'the commit')
+		await h.close()
+		const h2 = await reopen(h)
+		// 沒有人碰這個變更集、目標分支也沒前進：定期 fetch 照樣照 Git 補齊，備份跟上。
+		expect(await h2.fetcher.fetchNow(h2.projectId)).toEqual({ fetched: true })
+		expect((await store.get(h.projectId, opened.id))?.writeSequence).toBe(1)
+		const next = await backedUp(h2, opened.id)
+		expect(next).not.toBe(first)
+		expect(manifestAt(h.remote.path, next)).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
+	})
+
+	it('discards uncommitted worktree changes nobody can be found to have written, and records it (23 §5.5, review L1)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'leftover' }, h.admin)
 		await writeLocale(h, opened.id, 'zh-TW')
 		await h.registry.unload(h.projectId)
-		// 引擎寫完、commit 之前就崩潰：worktree 留下還沒 commit 的變更。
-		const path = join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json')
-		editJson(path, (value) => { value.i18n = { defaultLocale: 'fr-FR' } })
-		const detail = await h.service.read(h.projectId, opened.id, h.admin, async engine => (await engine.workspace.read('workspace'))!.resource.i18n.defaultLocale)
-		expect(detail).toBe('fr-FR')
-		const record = await store.get(h.projectId, opened.id)
-		expect(record?.writeSequence).toBe(2)
-		expect(manifestAt(h.clone, record!.headCommit)).toMatchObject({ i18n: { defaultLocale: 'fr-FR' } })
+		editJson(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'fr-FR' } })
+		const seen = await h.service.read(h.projectId, opened.id, h.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)
+		expect(seen).toBe('zh-TW')
+		expect((await store.get(h.projectId, opened.id))?.writeSequence).toBe(1)
 		expect(git(join(h.layout.worktrees, opened.id), 'status', '--porcelain')).toBe('')
+		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.recovered')
+		expect(event?.details).toMatchObject({ discarded: true, reason: 'unknown_writer', paths: ['workspace.json'] })
+	})
+
+	it('recovers an interrupted write only when its writer may write what it changed: commits it with the derived categories, otherwise rolls it back (review L1)', async () => {
+		const h = await harness()
+		const ux = await member(h.projectId, ['ux'])
+		const denied = await h.service.open(h.projectId, { title: 'ux crash' }, ux)
+		const allowed = await h.service.open(h.projectId, { title: 'admin crash' }, h.admin)
+		const started: string[] = []
+		// UX 沒有 config.write，宣告 ui、卻寫了 manifest（config），程序在 run() 回來之前死掉。
+		void h.service.write(h.projectId, denied.id, ux, { categories: ['ui'], run: async (engine) => {
+			await setLocale(engine, 'zh-TW')
+			started.push('denied')
+			await new Promise(() => {})
+		} }).catch(() => {})
+		void h.service.write(h.projectId, allowed.id, h.admin, { categories: ['semantic', 'config'].filter(category => category === 'config'), run: async (engine) => {
+			await setLocale(engine, 'ja-JP')
+			started.push('allowed')
+			await new Promise(() => {})
+		} }).catch(() => {})
+		await eventually(() => started.length === 2, 'both engine writes')
+		await h.close()
+		const h2 = await reopen(h)
+		const read = (id: string) => h2.service.read(h2.projectId, id, h2.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)
+		expect(await read(denied.id)).toBe('en-US')
+		const deniedDetail = await h2.service.get(h2.projectId, denied.id, h2.admin)
+		expect(deniedDetail).toMatchObject({ writeSequence: 0, authors: [] })
+		expect(await read(allowed.id)).toBe('ja-JP')
+		const allowedDetail = await h2.service.get(h2.projectId, allowed.id, h2.admin)
+		expect(allowedDetail.writeSequence).toBe(1)
+		expect(allowedDetail.authors).toEqual([expect.objectContaining({ accountId: h.admin.accountId, categories: ['config'] })])
+		expect(manifestAt(h2.layout.clone, allowedDetail.headCommit)).toMatchObject({ i18n: { defaultLocale: 'ja-JP' } })
+		const discarded = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.recovered' && item.target?.id === denied.id)
+		expect(discarded?.details).toMatchObject({ discarded: true, reason: 'permission' })
 	})
 
 	it('repairs a sync interrupted after its refs moved: resets the worktree and recovers the conflicts from the kept refs (D176)', async () => {
@@ -903,11 +959,13 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect((await h.service.get(h.projectId, opened.id, h.admin)).authors.map(author => author.accountId)).toEqual([other.accountId])
 	})
 
-	it('commits uncommitted worktree changes before a sync resets the worktree instead of discarding them (review M1)', async () => {
+	it('commits an interrupted write found in the worktree before a sync resets it, instead of discarding it (review M1)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'dirty sync' }, h.admin)
 		await writeLocale(h, opened.id, 'zh-TW')
-		// 引擎已經開著，worktree 卻出現沒有 commit 的變更（例如程序在 commit 前被殺掉、之後同一個程序繼續用快取的引擎）。
+		// 引擎已經開著，worktree 卻出現進行中的寫入留下、沒有 commit 的變更（例如 commit 之前程序被殺掉、之後同一個程序繼續用快取的引擎）。
+		const displayName = (await store.accountDisplayName(h.admin.accountId))!
+		await store.recordAuthors(opened.id, { accountId: h.admin.accountId, via: '', displayName }, ['config'], true)
 		editJson(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'fr-FR' } })
 		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'README.md'), 'upstream\n'))
 		await h.fetcher.fetchNow(h.projectId)
@@ -940,8 +998,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const after = await h.service.get(h.projectId, opened.id, h.admin)
 		expect(after).toMatchObject({ changedPaths: ['workspace.json'], draft: true, contentLostAt: null })
 		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
-		expect(after.salvagedPath).not.toBeNull()
-		expect(JSON.parse(await readFile(join(after.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
+		expect(after.salvagedPath).toMatch(/^salvage\//u)
+		expect(JSON.parse(await readFile(join(h.layout.root, after.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.restored')
 		expect(event?.details).toMatchObject({ source: 'salvage', salvaged: true })
 	})
@@ -1023,7 +1081,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(git(h.clone, 'ls-tree', '--name-only', recreated.changeSet.headCommit, '.specdesk/')).toContain('access-presets.json')
 	})
 
-	it('lets the database catch up when recording a committed write fails, without a restart (review M5)', async () => {
+	it('rolls a write back when recording it fails, so a write reported as failed never becomes content (review M2, M5)', async () => {
 		const failNext = { on: false }
 		const flaky = new Proxy(store, {
 			get(target, key, receiver) {
@@ -1044,8 +1102,12 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const opened = await h.service.open(h.projectId, { title: 'db failure' }, h.admin)
 		failNext.on = true
 		await expect(writeLocale(h, opened.id, 'zh-TW')).rejects.toThrow('database went away')
+		expect(git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim()).toBe(opened.headCommit)
+		expect(await h.service.read(h.projectId, opened.id, h.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)).toBe('en-US')
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).authors).toEqual([])
 		const next = await writeLocale(h, opened.id, 'ja-JP')
-		expect(next.changeSet.writeSequence).toBe(2)
+		expect(next.changeSet.writeSequence).toBe(1)
+		expect(git(h.clone, 'log', '--format=%H', next.changeSet.headCommit).trim().split('\n')).toHaveLength(2)
 		expect(next.changeSet.headCommit).toBe(git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim())
 	})
 
@@ -1151,7 +1213,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		try {
 			const before = (await database.db.selectFrom('audit_log').select('id').where('project_id', '=', h.projectId).execute()).length
 			expect(await refusal(store.setTitle(h.projectId, opened.id, 'late', { kind: 'system' }))).toMatchObject({ code: 'project.not_found' })
-			expect(await refusal(store.note(h.projectId, opened.id, 'change_set.backup_diverged', { remoteRef: 'x' }))).toMatchObject({ code: 'project.not_found' })
+			expect(await refusal(store.note(h.projectId, opened.id, 'change_set.worktree_kept', { reason: 'x' }))).toMatchObject({ code: 'project.not_found' })
 			expect((await database.db.selectFrom('audit_log').select('id').where('project_id', '=', h.projectId).execute()).length).toBe(before)
 			expect((await store.get(h.projectId, opened.id))?.title).toBe('deleting')
 		}
@@ -1164,5 +1226,338 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const h = await harness()
 		expect(await refusal(h.service.open(h.projectId, { title: 'x', targetBranch: 'HEAD' }, h.admin))).toMatchObject({ code: 'change_set.invalid_target' })
 		expect(await refusal(h.service.open(h.projectId, { title: 'x', targetBranch: 'refs/remotes/origin/main' }, h.admin))).toMatchObject({ code: 'change_set.invalid_target' })
+	})
+
+	// ---- 第三輪：第二次獨立審查（23 §3 第 7、8 點、§6 的新〔推得〕，review-p011 的 probes） ----
+
+	/** 在遠端放一個自己做的「備份」：從 `base` 開始改 `mutate`，帶上 `trailers`，推到這個 ID 的備份 ref（有 push 權限的人都做得到）。 */
+	function pushCraftedBackup(remote: BareRepository, id: string, base: string, mutate: (workTree: string) => void, trailers: readonly string[]): string {
+		const work = remote.workTree
+		git(work, 'checkout', '-q', '--detach', base)
+		mutate(work)
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', ['crafted', '', 'Specdesk-Format: 1', 'Specdesk-Kind: change-set-backup', `Specdesk-Change-Set: ${id}`, 'Specdesk-Target: main', `Specdesk-Base: ${base}`, ...trailers, ''].join('\n'))
+		git(work, 'push', '-q', '-f', 'origin', `HEAD:refs/specdesk/change-sets/${id}`)
+		const commit = git(work, 'rev-parse', 'HEAD').trim()
+		git(work, 'checkout', '-q', 'main')
+		return commit
+	}
+
+	it('replays a kept worktree against its own base, not onto a stale backup base (23 §6, review M1)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'salvage base' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		// 目標分支改了變更集沒碰的檔案，變更集同步過去（這次沒有備份）；之後目標分支又 revert 了。
+		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'access-presets.json'), (value) => { (value.presets as { name: string }[])[0]!.name = 'Upstream B2' }))
+		await h.fetcher.fetchNow(h.projectId)
+		git(h.remote.workTree, 'revert', '--no-edit', 'HEAD')
+		git(h.remote.workTree, 'push', '-q', 'origin', 'main')
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(after.changedPaths).toEqual(['workspace.json'])
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
+		const presets = JSON.parse(git(h.layout.clone, 'show', `${after.headCommit}:.specdesk/access-presets.json`)) as { presets: { name: string }[] }
+		expect(presets.presets[0]!.name).not.toBe('Upstream B2')
+	})
+
+	it('keeps writes working after recording a sync fails, and a failed write never shows up (review M2)', async () => {
+		const failNext = { on: false }
+		const flaky = new Proxy(store, {
+			get(target, key, receiver) {
+				if (key === 'recordSync') {
+					return async (...args: Parameters<ChangeSetStore['recordSync']>) => {
+						if (failNext.on) {
+							failNext.on = false
+							throw new Error('database went away')
+						}
+						return target.recordSync(...args)
+					}
+				}
+				const value = Reflect.get(target, key, receiver) as unknown
+				return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+			},
+		})
+		const h = await harness({ service: { changeSets: async () => flaky } })
+		const opened = await h.service.open(h.projectId, { title: 'sync db failure' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const upstream = pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'README.md'), 'moved\n'))
+		failNext.on = true
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const written = await writeLocale(h, opened.id, 'ja-JP')
+		expect(written.written).toBe(true)
+		expect(written.changeSet.baseCommit).toBe(upstream)
+		expect(written.changeSet.headCommit).toBe(git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim())
+		expect(manifestAt(h.clone, written.changeSet.headCommit)).toMatchObject({ i18n: { defaultLocale: 'ja-JP' } })
+	})
+
+	it('fails a write queued across a re-clone cleanly, leaving nothing in the kept worktree (review M2)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'queued' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		let queued: Promise<string> | undefined
+		const fetcher = createProjectFetcher({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			dataDirectory: h.home,
+			allowLocalRemotes: true,
+			gitLock: h.gitLock,
+			beforeReclone: async () => {
+				queued = writeLocale(h, opened.id, 'ja-JP').then(() => 'written', (error: unknown) => error instanceof ChangeSetError ? error.code : String(error))
+				await new Promise(resolve => setTimeout(resolve, 200))
+			},
+			onRecloned: async (id) => {
+				await h.registry.unload(id)
+				await h.service.afterReclone(id)
+			},
+		})
+		cleanups.push(() => fetcher.close())
+		await rm(join(h.clone, '.git'), { recursive: true, force: true })
+		await quietly(async () => { await fetcher.fetchNow(h.projectId) })
+		expect(await queued).toBe('change_set.unavailable')
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
+		if (after.salvagedPath) expect(JSON.parse(await readFile(join(h.layout.root, after.salvagedPath, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
+	})
+
+	it('marks the newer content lost when the backup is older than the database\'s head (D208 partial loss, review M6)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'stale backup' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		await writeLocale(h, opened.id, 'ja-JP')
+		await rm(h.layout.root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
+		expect(after.contentLostAt).not.toBeNull()
+		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.content_lost')
+		expect(event?.details).toMatchObject({ source: 'backup', lostReason: 'stale_backup' })
+	})
+
+	it('marks content lost when a salvage-only rebuild cannot recreate the unresolved conflicts (D208, review M6)', async () => {
+		const h = await harness()
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const opened = await h.service.open(h.projectId, { title: 'conflict, no backup' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'de-DE' } }))
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).conflicts).toHaveLength(1)
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(after.conflicts).toEqual([])
+		expect(after.contentLostAt).not.toBeNull()
+		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.content_lost')
+		expect(event?.details).toMatchObject({ source: 'salvage', lostConflicts: ['workspace.json'] })
+	})
+
+	it('treats one unreadable backup ref as invalid without blocking the others (review M5)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'victim' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		// 有 push 權限的人推一個訊息超大（超過 git 輸出的上限）的「備份」。
+		const messageFile = join(h.remote.workTree, '..', `huge-${randomBytes(4).toString('hex')}.txt`)
+		writeFileSync(messageFile, `${'x'.repeat(65 * 1024 * 1024)}\n`)
+		const junk = git(h.remote.path, 'commit-tree', git(h.remote.path, 'rev-parse', 'main^{tree}').trim(), '-F', messageFile).trim()
+		await rm(messageFile, { force: true })
+		const junkId = '019a0000-0000-7000-8000-0000000000ff'
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${junkId}`, junk)
+		await rm(h.layout.root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const victim = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(victim).toMatchObject({ available: true })
+		expect(manifestAt(h.layout.clone, victim.headCommit)).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
+		const backups = await quietly(() => h.service.listBackups(h.projectId, h.admin))
+		expect(backups.find(item => item.id === junkId)).toMatchObject({ status: 'invalid' })
+		expect(backups.find(item => item.id === opened.id)).toMatchObject({ status: 'open' })
+		// 列完之後暫時 fetch 下來的 ref 刪掉。
+		expect(git(h.layout.clone, 'for-each-ref', 'refs/specdesk/remote-backups/')).toBe('')
+	}, 120_000)
+
+	it('does not roll the database back when the data directory comes from an older snapshot; rebuilds from the backup instead (23 §6, review M3)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'snapshot' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await h.close()
+		const snapshot = join(base, `snap-${randomBytes(4).toString('hex')}`)
+		await cp(h.home, snapshot, { recursive: true, verbatimSymlinks: true })
+		const h2 = await reopen(h)
+		const newer = await writeLocale(h2, opened.id, 'ja-JP')
+		const newerBackup = await backedUp(h2, opened.id)
+		await h2.close()
+		await rm(h.home, { recursive: true, force: true })
+		await cp(snapshot, h.home, { recursive: true, verbatimSymlinks: true })
+		const h3 = await reopen(h)
+		expect(await quietly(() => refusal(h3.service.read(h3.projectId, opened.id, h3.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)))).toMatchObject({ code: 'change_set.unavailable' })
+		expect((await store.get(h.projectId, opened.id))?.headCommit).toBe(newer.changeSet.headCommit)
+		await quietly(async () => { await h3.fetcher.fetchNow(h3.projectId) })
+		const rebuilt = await h3.service.get(h3.projectId, opened.id, h3.admin)
+		expect(rebuilt).toMatchObject({ available: true, contentLostAt: null })
+		expect(manifestAt(h3.layout.clone, rebuilt.headCommit)).toMatchObject({ i18n: { defaultLocale: 'ja-JP' } })
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId })).map(item => item.action)).toContain('change_set.local_stale')
+		// 之後的備份是新備份的後代，沒有分歧。
+		await writeLocale(h3, opened.id, 'ko-KR')
+		const next = await backedUp(h3, opened.id)
+		git(h.remote.path, 'merge-base', '--is-ancestor', newerBackup, next)
+		expect(rebuilt.backup.divergedAt).toBeNull()
+	}, 60_000)
+
+	it('lets a fetch inside the change set lock finish, skipping the locked change set until later (P0-13, review M7)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'merge lock' }, h.admin)
+		const upstream = pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'README.md'), 'moved\n'))
+		const outcome = await Promise.race([
+			h.service.withChangeSetLock(h.projectId, opened.id, async () => {
+				await h.fetcher.fetchNow(h.projectId)
+				// 鎖裡同步用 syncHeld。
+				return (await h.service.syncHeld(h.projectId, opened.id, { kind: 'system' })).baseCommit
+			}),
+			new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 5000)),
+		])
+		expect(outcome).toBe(upstream)
+		// 鎖外的 fetch 也照常同步被跳過的變更集。
+		const second = pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'README.md'), 'moved again\n'))
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).baseCommit).toBe(second)
+	})
+
+	it('keeps the Git data of change sets missing from the database aside instead of deleting it (23 §6, review L3)', async () => {
+		const h = await harness()
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const opened = await h.service.open(h.projectId, { title: 'newer than the db' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const head = git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim()
+		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', opened.id).execute()
+		await database.db.deleteFrom('change_sets').where('id', '=', opened.id).execute()
+		await h.fetcher.fetchNow(h.projectId)
+		expect(existsSync(join(h.layout.worktrees, opened.id))).toBe(false)
+		expect(git(h.clone, 'for-each-ref', '--format=%(objectname)', `refs/specdesk/orphans/${opened.id}/`).trim()).toBe(head)
+		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.worktree_kept')
+		expect(event?.details).toMatchObject({ reason: 'not in the database', head })
+		const keptAt = event!.details!.keptAt as string
+		expect(keptAt).toMatch(/^salvage\/orphan-/u)
+		expect(JSON.parse(await readFile(join(h.layout.root, keptAt, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
+	})
+
+	it('does not adopt a remote backup this server never pushed: flags it, marks the content lost, and lets a person back up again (23 §3.7, review M4)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'hijack' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		const hijack = pushCraftedBackup(h.remote, opened.id, opened.baseCommit, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'fr-FR' } }), ['Specdesk-Created-By: X <account:x>', 'Specdesk-Title: hijack'])
+		await rm(h.layout.root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(manifestAt(h.layout.clone, after.headCommit)).not.toMatchObject({ i18n: { defaultLocale: 'fr-FR' } })
+		expect(after.contentLostAt).not.toBeNull()
+		expect(after.backup.divergedAt).not.toBeNull()
+		const actions = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).filter(item => item.action === 'change_set.backup_diverged')
+		expect(actions[0]?.details).toMatchObject({ reason: 'foreign', remoteCommit: hijack })
+		// 備份停住：寫入之後不推。
+		await writeLocale(h, opened.id, 'ja-JP')
+		await new Promise(resolve => setTimeout(resolve, 300))
+		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(hijack)
+		// 由建立者決定用本機的內容重新備份（明確覆蓋）。
+		const rebacked = await h.service.rebackup(h.projectId, opened.id, h.admin)
+		expect(rebacked.backup.divergedAt).toBeNull()
+		const pushed = remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]!
+		expect(pushed).not.toBe(hijack)
+		expect(manifestAt(h.remote.path, pushed)).toMatchObject({ i18n: { defaultLocale: 'ja-JP' } })
+	})
+
+	it('stops backing up after a divergence until the creator or changeset.merge decides to back up again (23 §3.7)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'diverged' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		const foreign = git(h.remote.path, 'commit-tree', `${git(h.remote.path, 'rev-parse', 'main').trim()}^{tree}`, '-m', 'foreign').trim()
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, foreign)
+		await quietly(async () => {
+			await writeLocale(h, opened.id, 'ja-JP')
+			await eventually(async () => (await h.service.get(h.projectId, opened.id, h.admin)).backup.divergedAt !== null, 'the divergence to be flagged')
+		})
+		await writeLocale(h, opened.id, 'ko-KR')
+		await new Promise(resolve => setTimeout(resolve, 300))
+		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(foreign)
+		const ux = await member(h.projectId, ['ux'])
+		expect(await refusal(h.service.rebackup(h.projectId, opened.id, ux))).toMatchObject({ code: 'auth.scope_denied' })
+		const release = await member(h.projectId, ['release'])
+		expect((await h.service.rebackup(h.projectId, opened.id, release)).backup.divergedAt).toBeNull()
+		expect(manifestAt(h.remote.path, remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]!)).toMatchObject({ i18n: { defaultLocale: 'ko-KR' } })
+		expect(await refusal(h.service.rebackup(h.projectId, opened.id, h.admin))).toMatchObject({ code: 'change_set.backup_not_diverged' })
+		// 之後照常備份。
+		await writeLocale(h, opened.id, 'fr-FR')
+		await backedUp(h, opened.id)
+	})
+
+	it('restores only conflicts whose ours commit is a parent of the backup, records the dropped ones, and lets file conflicts accept the target (23 §3.7, §4.2)', async () => {
+		const h = await harness()
+		const id = '019a0000-0000-7000-8000-0000000000c1'
+		const baseCommit = git(h.clone, 'rev-parse', 'refs/remotes/origin/main').trim()
+		// 衝突的我方版本指向不是這個備份 parent 的 commit，而且備份帶一個引擎不認得的檔案。
+		const unrelated = git(h.remote.path, 'commit-tree', `${baseCommit}^{tree}`, '-m', 'unrelated').trim()
+		pushCraftedBackup(h.remote, id, baseCommit, workTree => writeFileSync(join(workTree, '.specdesk', 'notes.txt'), 'mine\n'), [`Specdesk-Created-By: Person <account:${h.admin.accountId}>`, 'Specdesk-Title: crafted', `Specdesk-Conflict: ${unrelated} workspace.json`])
+		const restored = await h.service.restoreBackup(h.projectId, id, h.admin)
+		expect(restored.conflicts).toEqual([])
+		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.restored' && item.target?.id === id)
+		expect(event?.details).toMatchObject({ droppedConflicts: ['workspace.json'] })
+		// 目標分支也改了那個檔案：衝突的資源是 `file`，照樣能採用目標的版本。
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'notes.txt'), 'theirs\n'))
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.service.get(h.projectId, id, h.admin)).conflicts).toEqual([{ path: 'notes.txt', kind: 'file', key: 'notes.txt' }])
+		const accepted = await h.service.acceptTarget(h.projectId, id, { path: 'notes.txt' }, h.admin)
+		expect(accepted.conflicts).toEqual([])
+		expect(git(h.clone, 'show', `${accepted.headCommit}:.specdesk/notes.txt`)).toBe('theirs\n')
+	})
+
+	it('lists the backup of an abandoned change set as closed and never restores it (D87)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'abandoned' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const backup = await backedUp(h, opened.id)
+		await h.service.abandon(h.projectId, opened.id, h.admin)
+		// 遠端的備份又出現（例如刪除失敗之後有人推回去）。
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, backup)
+		const listed = await h.service.listBackups(h.projectId, h.admin)
+		expect(listed.find(item => item.id === opened.id)).toMatchObject({ status: 'closed' })
+		expect(await refusal(h.service.restoreBackup(h.projectId, opened.id, h.admin))).toMatchObject({ code: 'change_set.exists' })
+	})
+
+	it('never resurrects an abandoned change set from a rebuild, and keeps an invalid worktree aside with a record (review lows)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'race' }, h.admin)
+		await h.service.abandon(h.projectId, opened.id, h.admin)
+		expect(await refusal(store.recordRebuilt(h.projectId, opened.id, { baseCommit: opened.baseCommit, headCommit: opened.headCommit, source: 'none', contentLost: true, lostReason: 'no_backup', conflicts: [], syncCount: 0, ignoredPaths: [], droppedConflicts: [], salvagedPath: null, salvaged: false, backupCommit: null, foreignBackup: null }))).toMatchObject({ code: 'change_set.closed' })
+		expect((await store.get(h.projectId, opened.id))?.state).toBe('abandoned')
+
+		const live = await h.service.open(h.projectId, { title: 'invalid worktree' }, h.admin)
+		await writeLocale(h, live.id, 'zh-TW')
+		await h.registry.unload(h.projectId)
+		// worktree 目錄還在，但已經不是有效的 worktree（`.git` 指向的地方不見了）。
+		await writeFile(join(h.layout.worktrees, live.id, '.git'), 'gitdir: /nonexistent\n')
+		await writeLocale(h, live.id, 'ja-JP')
+		const detail = await h.service.get(h.projectId, live.id, h.admin)
+		expect(detail.salvagedPath).toMatch(/^salvage\//u)
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId })).map(item => item.action)).toContain('change_set.worktree_kept')
+	})
+
+	it('does not rebuild change sets after a re-clone while the project is archived (29 §8, review lows)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'archived reclone' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: h.registry, dataDirectory: h.home, writeGate: h.writeGate })
+		await lifecycle.archive(h.projectId, await member(h.projectId, ['project-admin']))
+		await rm(join(h.clone, '.git'), { recursive: true, force: true })
+		await rm(h.layout.worktrees, { recursive: true, force: true })
+		await h.service.afterReclone(h.projectId)
+		expect(existsSync(join(h.layout.worktrees, opened.id))).toBe(false)
 	})
 })

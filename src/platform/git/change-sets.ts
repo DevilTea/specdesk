@@ -146,6 +146,12 @@ export async function worktreeStatus(session: GitSession, worktree: string, work
 	return { head, dirty: status.split('\0').some(entry => entry !== '') }
 }
 
+/** worktree 裡 Workspace 資料夾還沒 commit 的檔案（repo 裡的相對路徑，包括沒有追蹤的和被忽略的）。 */
+export async function dirtyPaths(session: GitSession, worktree: string, workspacePath: string): Promise<readonly string[]> {
+	const status = check('read the worktree status', await session.run(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignored=matching', '--', workspacePath], { cwd: worktree }))
+	return status.split('\0').filter(entry => entry.length > 3).map(entry => entry.slice(3))
+}
+
 /**
  * 把 Workspace 資料夾的變更 commit 起來（23 §3 第 4 點：變更集只包含 Workspace 資料夾）。`.gitignore` 不擋服務
  * 寫的檔案（`--force`）。沒有變更時回傳 undefined，不產生 commit。HEAD 是 detached，commit 只移動 worktree 的 HEAD，
@@ -227,6 +233,24 @@ export async function readCommittedFile(session: GitSession, cwd: string, commit
 	return { size: Number(size), content: check('read a file', await session.run(['cat-file', 'blob', oid], { cwd })) }
 }
 
+/**
+ * 以 `base` 為基礎、把 `directory` 裡的 `<workspacePath>` 當成 Workspace 的內容做一個 commit（在暫時的 index 裡組，不動任何
+ * worktree）：保留下來的舊 worktree 照它自己的 base 算出差異用（23 §6）。`directory` 的配置和 repo 相同。
+ */
+export async function commitDirectoryOnto(session: GitSession, cwd: string, input: Readonly<{ base: string; directory: string; workspacePath: string; message: string }>): Promise<string> {
+	const indexFile = join(session.directory, `salvage-${Date.now()}-${Math.random().toString(16).slice(2)}.index`)
+	check('read the base tree', await session.run(['read-tree', input.base], { cwd, indexFile }))
+	check('stage the kept Workspace', await session.run([...WRITE_CONFIG, '--work-tree', input.directory, 'add', '--all', '--force', '--', input.workspacePath], { cwd, indexFile }))
+	const tree = check('write the tree', await session.run(['write-tree'], { cwd, indexFile })).trim()
+	return check('commit the kept Workspace', await session.run([...WRITE_CONFIG, 'commit-tree', tree, '-p', input.base, '-m', input.message], { cwd })).trim()
+}
+
+/** 一個 Git 物件的大小（位元組）；讀不到時是 undefined。 */
+export async function objectSize(session: GitSession, cwd: string, object: string): Promise<number | undefined> {
+	const result = await session.run(['cat-file', '-s', object], { cwd })
+	return result.ok ? Number(result.stdout.trim()) : undefined
+}
+
 /** 一個 commit 的訊息。 */
 export async function commitMessage(session: GitSession, cwd: string, commit: string): Promise<string> {
 	return check('read a commit', await session.run(['show', '-s', '--format=%B', commit], { cwd }))
@@ -253,6 +277,16 @@ export async function pushRef(session: GitSession, cwd: string, target: RemoteTa
 	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', '--', target.url, `${commit}:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
 	return { ...failureOf(result), diverged: /non-fast-forward|\(fetch first\)|\(stale info\)|Updates were rejected because/iu.test(result.stderr) }
+}
+
+/**
+ * 由人決定覆蓋分歧的遠端備份（23 §3 第 7 點）：強制更新，但只在遠端還是 `expected`（`null` 是遠端沒有這個 ref）時
+ * （`--force-with-lease`）；這段時間又被換掉時拒絕（`diverged`）。
+ */
+export async function overwriteRemoteRef(session: GitSession, cwd: string, target: RemoteTarget, commit: string, remoteRef: string, expected: string | null): Promise<Readonly<{ ok: true }> | PushFailure> {
+	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${remoteRef}:${expected ?? ''}`, '--', target.url, `+${commit}:${remoteRef}`], { cwd })
+	if (result.ok) return { ok: true }
+	return { ...failureOf(result), diverged: /stale info|non-fast-forward|\(fetch first\)/iu.test(result.stderr) }
 }
 
 /**

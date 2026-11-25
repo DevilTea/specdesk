@@ -355,6 +355,25 @@ export interface ChangeSetsTable {
 	/** 最近一次推上去的備份內容（head 和 trailer）的雜湊；null 是遠端沒有備份（或已經刪掉）。 */
 	backup_digest: string | null
 	backed_up_at: number | null
+	/**
+	 * 這個服務最後推上去（或還原時採用）的備份 commit（23 §3 第 7 點「備份的來源」）：重建時遠端的備份不是它（也不是
+	 * `backup_pending_commit`）就當成外來的備份，不默默採用。
+	 */
+	backup_commit: string | null
+	/** 正要推的備份 commit（推之前記下）：推了但還沒記下就崩潰時，重建照樣認得它。 */
+	backup_pending_commit: string | null
+	/**
+	 * 遠端的備份和本機分歧（不是這次要推的 commit 的祖先，或重建時是外來的備份）的時間：停止備份，Workbench 標出來，由
+	 * 建立者或有 `changeset.merge` 的人決定用本機的內容重新備份（23 §3 第 7 點）。
+	 */
+	backup_diverged_at: number | null
+	/** 分歧時遠端備份 ref 指向的 commit（重新備份時只覆蓋它，`--force-with-lease`）。 */
+	backup_diverged_commit: string | null
+	/**
+	 * 進行中的寫入（JSON：寫入者的身分和這次新記下的作者分類）：寫入完成或放棄時清掉。崩潰後 worktree 留下沒有 commit 的
+	 * 變更時，照它判斷是誰寫的、重新檢查權限（P0-11）；沒有它的變更不知道是誰寫的，丟掉不 commit。
+	 */
+	pending_writer: string | null
 	ready_at: number | null
 	/** 從遠端備份還原的時間（D87、D184）。 */
 	restored_at: number | null
@@ -364,8 +383,8 @@ export interface ChangeSetsTable {
 	 */
 	content_lost_at: number | null
 	/**
-	 * clone 壞掉重新 clone 時，原本的 worktree 搬到這裡保留（資料目錄裡的路徑），不刪掉；裡面的 Workspace 和重建的內容
-	 * 不同時，已經搬進重建的變更集（P0-11 的內部做法）。
+	 * clone 壞掉重新 clone 時，原本的 worktree 搬到這裡保留，不刪掉（專案資料目錄裡的相對路徑，例如
+	 * `salvage/<id>-<時間>`；不對外顯示絕對路徑）。裡面的 Workspace 照它自己的 base 算出差異，replay 進重建的變更集（23 §6）。
 	 */
 	salvaged_path: string | null
 	closed_at: number | null

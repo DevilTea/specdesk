@@ -24,6 +24,8 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/change-sets/:changeSetId/conflicts`：衝突的資源和雙方的版本（23 §4 第 1 點）。
  * - `POST /api/projects/:slug/change-sets/:changeSetId/conflicts/accept-target`：`{ path }` 採用目標分支的版本解決一個衝突
  *   （包括目標分支刪掉了那個資源），算一次寫入（23 §4 第 2 點）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/backup/overwrite`：遠端的備份分歧（`backup.divergedAt`）時，由建立者或
+ *   有 `changeset.merge` 的人決定用本機的內容重新備份，明確覆蓋遠端的備份（23 §3 第 7 點）。
  * - `GET /api/projects/:slug/change-sets/backups`：遠端的變更集備份（D87），標出能不能還原。
  * - `POST /api/projects/:slug/change-sets/backups/:changeSetId/restore`：還原成變更集（草稿、沒有核准，D184）。
  */
@@ -91,6 +93,10 @@ export async function acceptTargetForHttp(event: H3Event, services: HttpChangeSe
 	const body = await projectPayload(event, acceptTargetSchema)
 	if (!body.ok) return body.response
 	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().acceptTarget(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data, actor) }))
+}
+
+export function rebackupChangeSetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().rebackup(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
 }
 
 export function listChangeSetBackupsForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
