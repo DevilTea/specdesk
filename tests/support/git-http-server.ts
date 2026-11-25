@@ -11,6 +11,8 @@ import { dirname } from 'node:path'
 export type GitHttpServer = Readonly<{
 	/** `http://127.0.0.1:<port>/remote.git` */
 	url: string
+	/** 給了 `renamedFrom` 時，舊名稱的 URL（同一台伺服器，301 轉址到 {@link url}，像 GitHub 改名的 repo）。 */
+	renamedUrl: string | undefined
 	setToken(token: string): void
 	/** 下一個帶了認證的請求先停住，直到呼叫回傳的函式（測試讓 fetch 停在半路）。 */
 	holdNext(): () => void
@@ -20,7 +22,7 @@ export type GitHttpServer = Readonly<{
 }>
 
 /**
- * 一律回 302 轉址到 `target` 的 HTTP 伺服器（測試 `http.followRedirects=false`：token 不會跟著轉址送到別的主機）。
+ * 一律回 302 轉址到 `target` 的 HTTP 伺服器（測試轉到其他主機時 token 不會跟著送過去）。
  * `requests` 記下收到的請求有沒有帶認證。
  */
 export async function startRedirectServer(target: string): Promise<Readonly<{ url: string; requests: readonly Readonly<{ authorization: boolean }>[]; close(): Promise<void> }>> {
@@ -35,7 +37,7 @@ export async function startRedirectServer(target: string): Promise<Readonly<{ ur
 	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/redirected.git`, requests, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
 }
 
-export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string }>): Promise<GitHttpServer> {
+export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string; renamedFrom?: string }>): Promise<GitHttpServer> {
 	let token = options.token
 	const requests: { username: string | undefined; password: string | undefined; path: string }[] = []
 	const projectRoot = dirname(bareRepository)
@@ -58,6 +60,14 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 
 	function serve(request: IncomingMessage, response: ServerResponse): void {
 		const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+		const old = options.renamedFrom === undefined ? undefined : `/${options.renamedFrom}`
+		if (old !== undefined && (url.pathname === old || url.pathname.startsWith(`${old}/`))) {
+			// 改名的 repo：舊的路徑一律 301 到新的路徑（認證之前，像 GitHub）。
+			requests.push({ username: undefined, password: undefined, path: url.pathname })
+			response.writeHead(301, { Location: `/${repositoryName}${url.pathname.slice(old.length)}${url.search}` })
+			response.end()
+			return
+		}
 		const header = request.headers.authorization
 		const decoded = header?.startsWith('Basic ') ? Buffer.from(header.slice(6), 'base64').toString('utf8') : undefined
 		const separator = decoded?.indexOf(':') ?? -1
@@ -122,6 +132,7 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 	const port = (server.address() as AddressInfo).port
 	return {
 		url: `http://127.0.0.1:${port}/${repositoryName}`,
+		renamedUrl: options.renamedFrom === undefined ? undefined : `http://127.0.0.1:${port}/${options.renamedFrom}`,
 		setToken(next: string) { token = next },
 		holdNext() {
 			let release!: () => void

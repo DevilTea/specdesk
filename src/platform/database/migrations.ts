@@ -219,6 +219,8 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('default_branch_override', 'text')
 				.addColumn('backup_ref_kind', 'text')
 				.addColumn('verified_at', 'bigint')
+				.addColumn('connection_version', 'integer', column => column.notNull().defaultTo(0))
+				.addColumn('fetch_interval_seconds', 'integer')
 				.addColumn('created_at', 'bigint', column => column.notNull())
 				.addColumn('updated_at', 'bigint', column => column.notNull())
 				.execute()

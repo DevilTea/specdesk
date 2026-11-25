@@ -1,6 +1,7 @@
 import { getQuery, getRouterParam, readBody, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
 import { z } from 'zod'
 
+import { diagnostics } from '../logging/diagnostics'
 import { AccountError, type AccountService } from '../platform/accounts/service'
 import { PROJECT_PERMISSION_KEYS, ROLE_TEMPLATES } from '../platform/projects/permissions'
 import { PROJECT_ERROR_HTTP_STATUS, ProjectError, type ProjectActor, type ProjectService } from '../platform/projects/service'
@@ -95,14 +96,15 @@ function respond(event: H3Event, status: number, body: unknown) {
 
 function errorResponse(event: H3Event, error: unknown) {
 	if (error instanceof RepositoryError) {
-		// G0 的錯誤（P0-09）：連線失敗時帶分類和已經遮掉機密的 git 輸出（`isolated-git.ts`）。
+		// G0 的錯誤（P0-09）：連線失敗時只帶分類，不帶 git 的原始輸出（D205：減少能拿來探測內網的資訊）；已經遮掉機密的
+		// 輸出只寫進伺服器的 log。
 		const status = REPOSITORY_ERROR_HTTP_STATUS[error.code] ?? 400
+		if (error.detail !== undefined) diagnostics.warn(`specdesk: ${error.code} (${error.failure ?? 'unknown'}): ${error.detail}`)
 		return respond(event, status, {
 			status: status === 409 ? 'blocked' : 'invalid',
 			code: error.code,
 			message: error.message,
 			...(error.failure !== undefined ? { failure: error.failure } : {}),
-			...(error.detail !== undefined ? { detail: error.detail } : {}),
 			diagnostics: [{ code: error.code, path: '/', message: error.message }],
 		})
 	}

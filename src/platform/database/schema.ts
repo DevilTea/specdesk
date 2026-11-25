@@ -288,12 +288,22 @@ export interface ProjectRepositoriesTable {
 	default_branch: string | null
 	/** 預設分支的覆寫（23 §2 第 4 點、D166）；有的話以它為準。 */
 	default_branch_override: string | null
-	/** G0 的寫入測試決定的變更集備份方式（D87）：`ref`（`refs/specdesk/...`）或 `branch`（`specdesk/...` 分支）。 */
+	/**
+	 * G0 的寫入測試決定的變更集備份方式（D87）：`ref`（`refs/specdesk/...`）或 `branch`（`specdesk/...` 分支）。
+	 * clone 時定下，之後重新驗證不會改（23 §2〔推得：D87〕）。
+	 */
 	backup_ref_kind: string | null
 	/**
 	 * 最近一次用目前的遠端、認證和主機金鑰通過讀寫驗證的時間；任何一項改變時清掉。G0 的 clone 要求它不是 null。
 	 */
 	verified_at: number | null
+	/**
+	 * 連線設定的版本：遠端、Workspace 路徑、主機金鑰、預設分支的覆寫或認證有任何改變就加一。驗證開始時記下，寫入
+	 * 驗證結果時比對，驗證進行中設定被改過就不算通過；定期 fetch 也用它判斷失敗是不是舊設定造成的。
+	 */
+	connection_version: number
+	/** 定期 fetch 的間隔（秒）；null 時用預設的 5 分鐘（D204）。 */
+	fetch_interval_seconds: number | null
 	created_at: number
 	updated_at: number
 }

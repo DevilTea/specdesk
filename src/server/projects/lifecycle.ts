@@ -30,7 +30,7 @@ import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
  *
  * 刪除的順序（29 §7）：
  * 1. 權限、已封存、輸入的名稱先檢查（不進閘門），通過後在寫入閘門的獨占區段裡再檢查一次、標成刪除進行中：端點從這時起
- *    消失，runtime 也不會再開啟它；
+ *    消失，runtime 也不會再開啟它；接著停止 fetch（`hooks.stopFetch`），等進行中的 fetch 和 G0 步驟結束；
  * 2. 盡量刪除遠端的備份 ref（`hooks.deleteRemoteBackups`，P0-11；要用到 Git 認證，所以在刪認證之前），刪不掉的
  *    列在結果和 audit log 裡讓人手動清理；
  * 3. `registry.unload`：等進行中的讀寫結束、關掉 context；
@@ -177,6 +177,9 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 		// 回傳的是專案 ID（閘門以 ID 為單位，請求可能帶 slug）。獨占區段裡 beginDelete 會再檢查一次。
 		const projectId = await projects.checkDelete(idOrSlug, input, actor)
 		const target = await gate.exclusive(projectId, () => projects.beginDelete(idOrSlug, input, actor))
+		// 停止 fetch、等進行中的 fetch（包括重新 clone）結束：不靠「封存時已經停了」，封存可能不是經過這個程序的
+		// lifecycle（例如重新啟動之後），刪掉的目錄也就不會被進行中的重新 clone 再建出來。
+		await hooks.stopFetch?.(target.id)
 		const hold = hooks.holdSetup ?? (<T>(_id: string, run: () => Promise<T>) => run())
 		return hold(target.id, () => removeData(projects, target, actor))
 	}

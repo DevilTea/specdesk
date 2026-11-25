@@ -23,7 +23,12 @@ import { sshPublicKeyFingerprint } from './ssh-key'
  *   `file`；`ext::` 這類會執行指令的傳輸一律不開。
  * - **認證輔助程式**：先用 `-c credential.helper=` 清空，HTTPS 時再用 `credential.<origin>.helper` 加一個只回答
  *   `get` 的 shell 函式，只給遠端所在的 origin；帳號和 token 從這個 git 程序的環境變數讀（命令列只有變數名稱，
- *   `ps` 看不到 token）。`http.followRedirects=false`：不跟著轉址把請求送到別的主機（23 §2〔推得：D171〕）。
+ *   `ps` 看不到 token）。`http.followRedirects=initial`：照樣跟著第一個請求的轉址，所以改名的 repo 照樣能用
+ *   （D203）；轉到其他 origin 時 git 用新的 URL 向認證輔助程式要帳號密碼，而輔助程式只給原本的 origin，token
+ *   不會送到其他主機（23 §2〔推得：D171、D203〕）。
+ * - **proxy 和 CA**：伺服器環境的 `HTTPS_PROXY`、`NO_PROXY`、`SSL_CERT_FILE`、`GIT_SSL_CAINFO` 這類變數
+ *   （{@link PASSED_THROUGH_VARIABLES}）照樣交給 git，它們是部署的設定（23 §2〔推得：D171〕）。
+ * - **`GIT_LITERAL_PATHSPECS=1`**：路徑參數不會被當成 pathspec 的特殊語法。
  * - **`PATH` 只留絕對路徑**：相對路徑的項目（例如 `.`）會讓 git 或 ssh 執行到工作目錄裡的程式。
  * - **暫存目錄**在資料目錄底下的 `tmp/`（{@link gitTemporaryDirectory}），伺服器啟動時清掉崩潰留下的私鑰
  *   （{@link removeLeftoverGitSessions}）。
@@ -45,8 +50,8 @@ export type GitCredentialMaterial =
 
 export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
 
-/** 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒、其他。 */
-export type GitFailureClass = 'auth' | 'host_key' | 'not_found' | 'network' | 'rejected' | 'other'
+/** 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒、本機的狀態（clone 壞掉、缺執行檔）、其他。 */
+export type GitFailureClass = 'auth' | 'host_key' | 'not_found' | 'network' | 'rejected' | 'local' | 'other'
 
 export type GitSessionOptions = Readonly<{
 	/** 允許 `http://`（只給測試）。 */
@@ -61,6 +66,15 @@ export const GIT_NETWORK_TIMEOUT_MS = 120_000
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 const ERROR_TAIL_LINES = 8
 const ERROR_TAIL_CHARACTERS = 2000
+
+/**
+ * 從伺服器環境交給 git 的變數（23 §2〔推得：D171〕）：proxy 和 CA。只有這些，主機的其他 Git 設定一律不帶。
+ * curl 對大小寫兩種寫法都讀（`http_proxy` 只有小寫有效），所以兩種都傳。
+ */
+export const PASSED_THROUGH_VARIABLES: readonly string[] = Object.freeze([
+	'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
+	'SSL_CERT_FILE', 'SSL_CERT_DIR', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH',
+])
 
 /** 帳號和 token 交給認證輔助程式的環境變數名稱（不是設定，只存在這次 git 程序的環境）。 */
 const USERNAME_VARIABLE = 'SPECDESK_GIT_USERNAME'
@@ -131,7 +145,9 @@ export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?:
 	const text = result.stderr
 	if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key is known for|No [A-Z0-9]+ host key is known/iu.test(text)) return 'host_key'
 	if (/Permission denied \(|Authentication failed|HTTP Basic: Access denied|could not read (?:Username|Password)|terminal prompts disabled|returned error: 40[13]\b|Invalid username or (?:password|token)|Write access to repository not granted|Permission to \S+ denied|You are not allowed to (?:push|download)|access denied|Bad credentials|invalid credentials|The provided password or token is incorrect|marked as read only|does not have write access/iu.test(text)) return 'auth'
-	if (/Repository not found|does not appear to be a git repository|returned error: 404\b|could not be found|No such file or directory|not a git repository/iu.test(text)) return 'not_found'
+	// 本機的狀態（clone 的 `.git` 不見、找不到 ssh 執行檔）不是遠端找不到 repo，不能算認證失效。
+	if (/not a git repository \(or any|cannot run \S+: No such file|unable to (?:create|write|open) |could not (?:create|lock) /iu.test(text)) return 'local'
+	if (/Repository not found|repository '[^']*' not found|does not appear to be a git repository|returned error: 404\b|could not be found/iu.test(text)) return 'not_found'
 	if (/\[remote rejected\]|\[rejected\]|pre-receive hook declined|protected branch|refusing to (?:update|delete)|deny(?:ing)? (?:updating|deleting)|failed to push some refs/iu.test(text)) return 'rejected'
 	if (result.timedOut || /Could not resolve host|Connection refused|Connection timed out|Operation timed out|Network is unreachable|Failed to connect|Connection reset|Connection closed|unable to access|kex_exchange_identification|Could not read from remote repository/iu.test(text)) return 'network'
 	return 'other'
@@ -173,8 +189,15 @@ export async function withGitSession<T>(credential: GitCredentialMaterial, work:
 			GIT_TERMINAL_PROMPT: '0',
 			GIT_OPTIONAL_LOCKS: '0',
 			GIT_ALLOW_PROTOCOL: allowedProtocols(credential, options.allowInsecureHttp === true),
+			// 路徑參數一律照字面：Workspace 路徑像 `:(top)…` 時不會被當成 pathspec 的特殊語法。
+			GIT_LITERAL_PATHSPECS: '1',
 		}
 		if (process.env.SYSTEMROOT) env.SYSTEMROOT = process.env.SYSTEMROOT
+		// 部署的 proxy 和 CA 設定照樣交給 git（23 §2〔推得：D171〕）：它們不是主機的 Git 憑證。
+		for (const name of PASSED_THROUGH_VARIABLES) {
+			const value = process.env[name]
+			if (value !== undefined && value !== '') env[name] = value
+		}
 		if (credential.kind === 'ssh') {
 			const keyFile = join(directory, 'id_key')
 			const knownHosts = join(directory, 'known_hosts')
@@ -188,7 +211,7 @@ export async function withGitSession<T>(credential: GitCredentialMaterial, work:
 			// 沒有 SSH 認證時也不讓 git 找主機的 ssh 設定（`ssh` 傳輸本來就沒開）。
 			env.GIT_SSH_COMMAND = 'false'
 		}
-		const baseConfig = ['-c', 'credential.helper=', '-c', `core.hooksPath=${hooks}`, '-c', 'core.fsmonitor=false', '-c', 'submodule.recurse=false', '-c', 'http.followRedirects=false']
+		const baseConfig = ['-c', 'credential.helper=', '-c', `core.hooksPath=${hooks}`, '-c', 'core.fsmonitor=false', '-c', 'submodule.recurse=false', '-c', 'http.followRedirects=initial']
 		if (credential.kind === 'https') {
 			env[USERNAME_VARIABLE] = credential.username
 			env[PASSWORD_VARIABLE] = credential.token

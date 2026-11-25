@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { domainToASCII } from 'node:url'
 
 /**
@@ -7,10 +7,19 @@ import { domainToASCII } from 'node:url'
  * URL」，用來檢查同一個 repo 沒有被兩個未刪除的專案綁定（29 §7）。
  *
  * 接受的寫法：
- * - SSH：`ssh://[user@]host[:port]/path`（`git+ssh://`、`ssh+git://` 視同），以及 scp 寫法 `[user@]host:path`；
- * - HTTPS：`https://[user@]host[:port]/path`，不能帶密碼（token 另外設定，不放進 URL）、query 或 fragment；
+ * - SSH：`ssh://[user@]host[:port]/path`（`git+ssh://`、`ssh+git://` 視同），以及 scp 寫法 `[user@]host:path`
+ *   （主機可以是 `[IPv6]`，例如 `git@[::1]:org/repo`）；
+ * - HTTPS：`https://host[:port]/path`，不能帶使用者名稱或密碼（token 和它的使用者名稱在認證另外設定，所以 token
+ *   不會出現在存下來的遠端 URL、回應、audit log 或 clone 的 `.git/config`）、query 或 fragment；
  * - 本機（D26）：`file:///絕對路徑`，或絕對路徑本身。只有平台設定 `SPECDESK_ALLOW_LOCAL_REMOTES=true` 時接受
- *   （23 §2〔推得：D26〕，給試用和自動化測試），而且不接受資料目錄底下的路徑（會讀到其他專案的 clone）。
+ *   （23 §2〔推得：D26〕，給試用和自動化測試），而且不接受資料目錄底下的路徑（會讀到其他專案的 clone）：
+ *   - `file://` 的路徑照 git 的讀法，取 URL 裡的原始路徑、解開 percent-encoding；不用 WHATWG 的正規化，它會在
+ *     解開符號連結之前先消掉 `..`，和 git 實際打開的路徑不同；
+ *   - 在不在資料目錄底下，除了比對實際路徑（realpath），也用 (dev, inode) 比對路徑的每一層上層，所以 macOS 的
+ *     firmlink（`/System/Volumes/Data/...`）、bind mount 和指進資料目錄的符號連結都算在裡面。
+ *
+ * 任何寫法的路徑都不能有 `.` 或 `..` 這一層：git、ssh 和平台對它們的解讀不一定和這裡相同，同一個 repo 的不同寫法
+ * 也就不一定正規化成同一個值，乾脆拒絕。
  *
  * 拒絕的寫法：`http://`（token 會以明文送出；測試用 `allowInsecureHttp` 才接受）、`git://`（沒有認證、不能 push）、
  * `<transport>::<address>` 的 remote helper 寫法（例如 `ext::`，可以執行任意指令）、相對路徑，以及開頭是 `-` 的
@@ -38,7 +47,7 @@ export type ParsedRemote = Readonly<{
 	port?: number
 	/** HTTPS 的 `<scheme>://<host>[:port]`，token 只回應給它。 */
 	origin?: string
-	/** URL 裡的使用者名稱（SSH 的 `git@`、HTTPS 的 `user@`）。 */
+	/** SSH URL 裡的使用者名稱（`git@`）。HTTPS 不接受使用者名稱。 */
 	username?: string
 	/** 綁定檢查用的 key（見上面的規則）。 */
 	normalized: string
@@ -108,6 +117,12 @@ function decodePath(raw: string): string {
 	}
 }
 
+/** 路徑（解開 percent-encoding 之後）有 `.` 或 `..` 這一層時丟出錯誤。 */
+function rejectDotSegments(rawPath: string): void {
+	if (decodePath(rawPath).split(/[/\\]/u).some(segment => segment === '.' || segment === '..'))
+		throw invalid('The repository path cannot contain "." or ".." segments.')
+}
+
 /** 遠端 repo 的路徑轉成比對用的寫法。 */
 function normalizeRemotePath(raw: string): string {
 	let path = decodePath(raw).replace(/\/{2,}/gu, '/').replace(/^\/+/u, '').replace(/\/+$/u, '')
@@ -126,11 +141,34 @@ function isSameOrInside(directory: string, path: string): boolean {
 	return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
+/**
+ * `path` 本身或它的某一層上層是不是 `directory`：比對 (dev, inode)，不比字串，所以 firmlink、bind mount 和符號連結
+ * 指過去的路徑都算。不存在的層跳過，從存在的上層繼續比。
+ */
+function isSameOrInsideByIdentity(directory: string, path: string): boolean {
+	let target: ReturnType<typeof statSync>
+	try { target = statSync(directory) }
+	catch { return false }
+	let current = path
+	for (;;) {
+		try {
+			const stats = statSync(current)
+			if (stats.dev === target.dev && stats.ino === target.ino) return true
+		}
+		catch { /* 不存在：往上一層 */ }
+		const parent = dirname(current)
+		if (parent === current) return false
+		current = parent
+	}
+}
+
 /** 本機路徑：設定要打開，不能在資料目錄底下。拒絕的訊息不帶路徑。 */
 function localRemote(url: string, path: string, options: ParseRemoteOptions): ParsedRemote {
 	if (!options.allowLocal) throw new RemoteUrlError('remote.local_not_allowed', 'Local paths and file:// remotes are turned off on this platform (SPECDESK_ALLOW_LOCAL_REMOTES); use an ssh:// or https:// URL.')
+	rejectDotSegments(path)
 	const real = realOrResolved(path)
-	if (options.dataDirectory !== undefined && isSameOrInside(realOrResolved(options.dataDirectory), real))
+	const data = options.dataDirectory
+	if (data !== undefined && (isSameOrInside(realOrResolved(data), real) || isSameOrInsideByIdentity(data, resolve(path)) || isSameOrInsideByIdentity(data, real)))
 		throw new RemoteUrlError('remote.local_not_allowed', 'A local remote cannot be inside the server\'s data directory.')
 	return { url, transport: 'file', local: true, normalized: `file://${real.length > 1 ? real.replace(/\/+$/u, '') : real}` }
 }
@@ -153,10 +191,13 @@ export function parseRemoteUrl(input: unknown, options: ParseRemoteOptions = {})
 
 	const scheme = SCHEME.exec(url)?.[1]?.toLowerCase()
 	if (scheme !== undefined) return parseSchemeUrl(url, scheme, options)
-	if (url.includes('::')) throw new RemoteUrlError('remote.unsupported_scheme', 'Remote helper addresses (<transport>::<address>) are not accepted; use an ssh://, https:// or file:// URL.')
+	// git 的判斷：開頭是英數字和 `+.-` 接著 `::` 才是 remote helper（`git@[::1]:repo` 不是）。
+	if (/^[A-Za-z0-9+.-]*::/u.test(url)) throw new RemoteUrlError('remote.unsupported_scheme', 'Remote helper addresses (<transport>::<address>) are not accepted; use an ssh://, https:// or file:// URL.')
+	// 絕對路徑本身：git 照字面讀，不解 percent-encoding。
 	if (isAbsolute(url)) return localRemote(url, url, options)
 	const scp = SCP_LIKE.exec(url)
 	if (scp) {
+		rejectDotSegments(scp[3]!)
 		const host = normalizeHost(scp[2]!)
 		const username = checkUsername(scp[1])
 		return { url, transport: 'ssh', local: false, host, ...(username ? { username } : {}), normalized: `${bindingHost(host)}/${normalizeRemotePath(scp[3]!)}` }
@@ -169,24 +210,25 @@ function parseSchemeUrl(url: string, scheme: string, options: ParseRemoteOptions
 	if (scheme === 'http' && !options.allowInsecureHttp) throw new RemoteUrlError('remote.insecure_http', 'http:// would send the token in clear text; use an https:// or ssh:// URL.')
 	const transport: RemoteTransport | undefined = scheme === 'ssh' || scheme === 'git+ssh' || scheme === 'ssh+git' ? 'ssh' : scheme === 'https' ? 'https' : scheme === 'http' ? 'http' : scheme === 'file' ? 'file' : undefined
 	if (!transport) throw new RemoteUrlError('remote.unsupported_scheme', `${scheme}:// remotes are not supported; use an ssh:// or https:// URL.`)
+	const rest = url.slice(url.indexOf('://') + 3)
+	if (transport === 'file') return parseFileUrl(rest, url, options)
+	// WHATWG 的解析會消掉 `.`、`..`：先檢查原始的路徑。
+	const slash = rest.indexOf('/')
+	if (slash >= 0) rejectDotSegments(rest.slice(slash).replace(/[?#].*$/u, ''))
 	let parsed: URL
 	try {
-		parsed = new URL(transport === 'ssh' ? `ssh://${url.slice(url.indexOf('://') + 3)}` : url)
+		parsed = new URL(transport === 'ssh' ? `ssh://${rest}` : url)
 	}
 	catch {
 		throw invalid('The remote URL is not a valid URL.')
 	}
 	if (parsed.password !== '') throw new RemoteUrlError('remote.credentials_in_url', 'The remote URL cannot contain a password or token; set the credential separately.')
+	// HTTPS 的使用者名稱也不行：token 常被貼在這個位置，而遠端 URL 會被存下來、顯示出來、寫進 clone 的 .git/config。
+	if (transport !== 'ssh' && parsed.username !== '') throw new RemoteUrlError('remote.credentials_in_url', 'An https:// remote URL cannot contain a user name, password or token; set the token and its user name with the credential.')
 	if (parsed.search !== '' || parsed.hash !== '') throw invalid('The remote URL cannot have a query or a fragment.')
-	if (transport === 'file') {
-		if (parsed.host !== '' && parsed.hostname.toLowerCase() !== 'localhost') throw invalid('A file:// remote must be on this machine (file:///absolute/path).')
-		const path = decodePath(parsed.pathname)
-		if (!isAbsolute(path)) throw invalid('A file:// remote needs an absolute path.')
-		return localRemote(url, path, options)
-	}
 	if (parsed.hostname === '') throw invalid('The remote URL has no host.')
 	const host = normalizeHost(parsed.hostname)
-	const username = checkUsername(parsed.username)
+	const username = transport === 'ssh' ? checkUsername(parsed.username) : undefined
 	const port = parsed.port === '' ? undefined : Number(parsed.port)
 	const origin = transport === 'ssh' ? undefined : `${transport}://${host}${port === undefined ? '' : `:${port}`}`
 	return {
@@ -199,4 +241,20 @@ function parseSchemeUrl(url: string, scheme: string, options: ParseRemoteOptions
 		...(username ? { username } : {}),
 		normalized: `${bindingHost(host)}/${normalizeRemotePath(parsed.pathname)}`,
 	}
+}
+
+/**
+ * `file://` URL：照 git 的讀法，取 `file://`（可以接 `localhost`）之後的原始路徑、解開 percent-encoding。不接受
+ * query 和 fragment 的字元（git 會把它們當成路徑的一部分，容易誤會）。
+ */
+function parseFileUrl(rest: string, url: string, options: ParseRemoteOptions): ParsedRemote {
+	const slash = rest.indexOf('/')
+	const host = slash < 0 ? rest : rest.slice(0, slash)
+	if (host !== '' && host.toLowerCase() !== 'localhost') throw invalid('A file:// remote must be on this machine (file:///absolute/path).')
+	if (slash < 0) throw invalid('A file:// remote needs an absolute path.')
+	const raw = rest.slice(slash)
+	if (/[?#]/u.test(raw)) throw invalid('The remote URL cannot have a query or a fragment.')
+	const path = decodePath(raw)
+	if (!isAbsolute(path) || path.includes('\0')) throw invalid('A file:// remote needs an absolute path.')
+	return localRemote(url, path, options)
 }

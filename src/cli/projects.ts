@@ -155,7 +155,7 @@ const COMMANDS: Readonly<Record<string, Command>> = {
 			const repository = await repositories.view(project.id)
 			if (!repository) out('Repository: not connected yet (G0 in the Workbench).')
 			else {
-				out(`Repository: ${repository.remoteUrl} (Workspace ${repository.workspacePath}${repository.effectiveDefaultBranch ? `, default branch ${repository.effectiveDefaultBranch}` : ''}${repository.verifiedAt ? `, verified ${repository.verifiedAt}` : ', not verified'}).`)
+				out(`Repository: ${repository.remoteUrl} (Workspace ${repository.workspacePath}${repository.effectiveDefaultBranch ? `, default branch ${repository.effectiveDefaultBranch}` : ''}${repository.verifiedAt ? `, verified ${repository.verifiedAt}` : ', not verified'}, fetched every ${repository.fetchIntervalSeconds} s${repository.fetchIntervalOverride === null ? ' (default)' : ''}).`)
 				const credential = repository.credential
 				out(credential === null
 					? 'Credential: none set.'

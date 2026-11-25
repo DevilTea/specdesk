@@ -105,8 +105,10 @@ export type WriteCheck = Readonly<{
 	ok: true
 	/** 變更集備份用哪一種 ref（D87）。 */
 	backupRefKind: 'ref' | 'branch'
-	/** 寫入測試的 ref 沒有刪掉時的提醒（要人手動清理）。 */
+	/** 寫入測試的 ref 沒有刪掉時的提醒（要人手動清理）。不帶 git 的輸出（D205）。 */
 	warnings: readonly string[]
+	/** 刪不掉時 git 的輸出（已經遮掉機密），只給伺服器的 log。 */
+	cleanupDetails: readonly string[]
 	/** 預設分支的 commit 裡的 Workspace。 */
 	workspace: WorkspaceInTree
 }>
@@ -143,9 +145,13 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 			return { ok: false, failure: second.failure, detail: `${failure.detail}\n${second.detail}`.trim() }
 		}
 	}
+	const cleanupDetails: string[] = []
 	const removed = await session.run([gitDir, 'push', '--quiet', '--no-verify', '--', input.url, `:${ref}`])
-	if (!removed.ok) warnings.push(`The write check pushed ${ref} but could not delete it; delete it on the Git host by hand. (${errorTail(removed.stderr)})`)
-	return { ok: true, backupRefKind, warnings, workspace }
+	if (!removed.ok) {
+		warnings.push(`The write check pushed ${ref} but could not delete it; delete it on the Git host by hand.`)
+		cleanupDetails.push(errorTail(removed.stderr))
+	}
+	return { ok: true, backupRefKind, warnings, cleanupDetails, workspace }
 }
 
 /** clone 到 `target`，checkout `branch`（23 §2 第 5 點）。本機的 repo 也走一般的傳輸（`--no-local`），不用 hard link。 */

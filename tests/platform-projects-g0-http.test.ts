@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 
 import { createApp, createRouter, toNodeListener } from 'h3'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import readResourceRoute from '../server/api/resources/[kind]/[key].get'
 import signInRoute from '../server/api/auth/sign-in.post'
@@ -18,6 +18,7 @@ import clonePostRoute from '../server/api/projects/[slug]/repository/clone.post'
 import scanPostRoute from '../server/api/projects/[slug]/repository/host-keys/scan.post'
 import confirmPostRoute from '../server/api/projects/[slug]/repository/host-keys/confirm.post'
 import mcpRoute from '../server/routes/mcp'
+import { diagnostics } from '../src/logging/diagnostics'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
@@ -176,10 +177,51 @@ describe('the G0 routes (P0-09)', () => {
 		const inUrl = await call('PUT', '/api/projects/secrets/repository', adminHeaders, { remoteUrl: `https://oauth2:${token}@git.example.invalid/group/secrets.git` })
 		expect(inUrl.json.code).toBe('repository.invalid_remote')
 		expect(inUrl.text).not.toContain(token)
+		// token 貼在使用者名稱的位置也一樣（D2）：不會存進遠端 URL。
+		const asUser = await call('PUT', '/api/projects/secrets/repository', adminHeaders, { remoteUrl: `https://${token}@git.example.invalid/group/secrets.git` })
+		expect(asUser.json.code).toBe('repository.invalid_remote')
+		expect(asUser.text).not.toContain(token)
+		expect((await call('GET', '/api/projects/secrets/repository', adminHeaders)).text).not.toContain(token)
 		// 產生的 SSH 金鑰：回應只有公鑰和指紋。
 		expect((await call('PUT', '/api/projects/secrets/repository', adminHeaders, { remoteUrl: 'git@git.example.invalid:group/secrets-ssh.git' })).status).toBe(200)
 		const generated = await call('PUT', '/api/projects/secrets/repository/credential', adminHeaders, { kind: 'ssh_generate' })
 		expect(generated.json.credential.publicKey).toMatch(/^ssh-ed25519 /u)
 		expect(generated.text).not.toContain('PRIVATE KEY')
+	})
+
+	it('answer a failed connection with its category only, never git\'s output (D205)', async () => {
+		await project('probe')
+		// 連到內網的某個 port：回應不能透露 git 看到了什麼。
+		expect((await call('PUT', '/api/projects/probe/repository', adminHeaders, { remoteUrl: 'https://127.0.0.1:1/internal/repo.git' })).status).toBe(200)
+		expect((await call('PUT', '/api/projects/probe/repository/credential', adminHeaders, { kind: 'https_token', token: 'tok-probe-123456' })).status).toBe(200)
+		const warn = vi.spyOn(diagnostics, 'warn').mockImplementation(() => {})
+		let failed
+		let logged: string
+		try {
+			failed = await call('POST', '/api/projects/probe/repository/verify', adminHeaders)
+			logged = warn.mock.calls.flat().join('\n')
+		}
+		finally {
+			warn.mockRestore()
+		}
+		expect(failed.status).toBe(422)
+		expect(failed.json).toMatchObject({ code: 'repository.read_failed', failure: 'network' })
+		expect(failed.json).not.toHaveProperty('detail')
+		expect(failed.text).not.toMatch(/unable to access|Failed to connect|Could not connect|port 1\b/u)
+		// git 的輸出只寫進伺服器的 log（已經遮掉機密）。
+		expect(logged).toContain('unable to access')
+	})
+
+	it('set the fetch interval: 1 minute to 24 hours, null for the default 5 minutes, also after the clone (D204)', async () => {
+		await project('interval')
+		expect((await call('PUT', '/api/projects/interval/repository', adminHeaders, { remoteUrl: 'https://git.example.invalid/group/interval.git' })).status).toBe(200)
+		expect((await call('GET', '/api/projects/interval/repository', adminHeaders)).json.repository).toMatchObject({ fetchIntervalSeconds: 300, fetchIntervalOverride: null })
+		const tooShort = await call('PUT', '/api/projects/interval/repository', adminHeaders, { fetchIntervalSeconds: 59 })
+		expect(tooShort.status).toBe(400)
+		expect(tooShort.json.code).toBe('repository.invalid_fetch_interval')
+		const set = await call('PUT', '/api/projects/interval/repository', adminHeaders, { fetchIntervalSeconds: 900 })
+		expect(set.status, set.text).toBe(200)
+		expect(set.json.repository).toMatchObject({ fetchIntervalSeconds: 900, fetchIntervalOverride: 900 })
+		expect((await call('PUT', '/api/projects/interval/repository', adminHeaders, { fetchIntervalSeconds: null })).json.repository).toMatchObject({ fetchIntervalSeconds: 300 })
 	})
 })

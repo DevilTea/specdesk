@@ -5,7 +5,8 @@ import { inspect } from 'node:util'
  * `SPECDESK_SECRET_KEY` 和它導出的子金鑰（29 §4、D121、D187、D190）。
  *
  * - 主金鑰是 base64（標準或 URL-safe 字母表，padding 可有可無），解碼後至少 32 bytes。
- * - 用 HKDF-SHA256 導出兩把互相獨立的子金鑰，`info` 標籤不同：一把簽 session，一把加密 Git 認證。
+ * - 用 HKDF-SHA256 導出兩把互相獨立的子金鑰，`info` 標籤不同：一把簽 session，一把加密 Git 認證；另外導出一把
+ *   只用來計算 Git 認證指紋（HMAC）的子金鑰，指紋不能拿來離線猜 token（29 §4〔推得：D187〕）。
  *   另外導出一個公開的 key id，讓密文記得自己是哪一把主金鑰加密的；key id 是 HKDF 的輸出，
  *   不能反推主金鑰。
  * - 輪替（D187）：目前的金鑰加上一份舊金鑰清單。Git 認證解密時依密文的 key id 找目前或舊的金鑰，
@@ -26,7 +27,7 @@ const HKDF_SALT = Buffer.from('specdesk platform secret key', 'utf8')
 const INFO_SESSION_SIGNING = 'specdesk/session-signing/v1'
 const INFO_GIT_CREDENTIAL_ENCRYPTION = 'specdesk/git-credential-encryption/v1'
 const INFO_KEY_ID = 'specdesk/key-id/v1'
-/** Git 認證的指紋（HMAC，P0-09）：只用來辨認是哪一個 token，不讓人拿資料庫或畫面上的指紋離線猜 token。 */
+/** Git 認證指紋的子金鑰（HMAC，29 §4〔推得：D187〕）：只用來辨認是哪一個 token，不讓人拿資料庫或畫面上的指紋離線猜 token。 */
 const INFO_GIT_CREDENTIAL_FINGERPRINT = 'specdesk/git-credential-fingerprint/v1'
 const SUBKEY_BYTES = 32
 const KEY_ID_BYTES = 8

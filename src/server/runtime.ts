@@ -75,8 +75,8 @@ export type ServerRuntimeOptions = Readonly<{
 	lifecycleHooks?: ProjectLifecycleHooks
 	/** 隔離 git 的選項（測試用的 `allowInsecureHttp`、逾時）。 */
 	git?: GitSessionOptions
-	/** 定期 fetch 的間隔（測試用）。 */
-	fetchIntervalMs?: number
+	/** 定期 fetch 的排程多久看一次到期的專案（測試用；間隔本身是各專案的設定，D204）。 */
+	fetchTickMs?: number
 	/** fetch 成功之後（P0-11、P0-13 的擴充點）。 */
 	onFetched?: (projectId: string) => void | Promise<void>
 	/** 接受本機路徑當遠端（`SPECDESK_ALLOW_LOCAL_REMOTES`）；沒給時讀平台設定，沒有平台設定時關閉。 */
@@ -113,7 +113,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		allowLocalRemotes,
 		// 重新 clone 之後關掉舊的 context，下一次使用時開新的（23 §6）。P0-11 在這裡從遠端備份還原變更集。
 		onRecloned: projectId => projects.unload(projectId),
-		...(options.fetchIntervalMs !== undefined ? { intervalMs: options.fetchIntervalMs } : {}),
+		...(options.fetchTickMs !== undefined ? { tickMs: options.fetchTickMs } : {}),
 		...(options.git ? { git: options.git } : {}),
 		...(options.onFetched ? { onFetched: options.onFetched } : {}),
 	})

@@ -7,9 +7,11 @@ import { gitTemporaryDirectory, inspectPrivateKey, scanHostKeys, withGitSession 
 import { checkWriteAccess, cloneRepository, inspectWorkspaceInTree, listRemoteRefs, type GitFailure, type RemoteRefs, type WorkspaceInTree } from '../../platform/git/operations'
 import { parseRemoteUrl, RemoteUrlError, type ParsedRemote } from '../../platform/git/remote-url'
 import { generateEd25519SshKey, normalizeImportedPrivateKey } from '../../platform/git/ssh-key'
+import { diagnostics } from '../../logging/diagnostics'
 import type { ProjectActor, ProjectService, ProjectView } from '../../platform/projects/service'
 import {
 	normalizeBranchName,
+	normalizeFetchInterval,
 	normalizeKnownHosts,
 	normalizeToken,
 	normalizeTokenUsername,
@@ -40,15 +42,18 @@ import type { ProjectWriteGate } from './write-gate'
  * 3. **設定認證**（{@link ProjectSetup.setCredential}）：服務產生 ed25519 金鑰、匯入沒有 passphrase 的私鑰（D27 的
  *    警告）、HTTPS token，或本機 repo 不需要認證（D26）。都加密存在資料庫（`store.ts`）。
  * 4. **驗證連線**（{@link ProjectSetup.verify}）：`ls-remote` 確認讀取權限、偵測預設分支（允許覆寫）、空的 repo
- *    拒絕（D175），再推暫時的 ref 確認寫入權限（D87）。通過時才佔住 repo（D136）。認證失效的專案驗證通過時解除、
- *    恢復定期 fetch（29 §8、D202）。
+ *    拒絕（D175），再推暫時的 ref 確認寫入權限（D87）。通過時才佔住 repo（D136）。驗證進行中連線設定或認證被改過
+ *    （`connection_version` 不同，別的程序改的也算）時不算通過。已經 clone 的專案重新驗證，備份 ref 的種類不變
+ *    （23 §2〔推得：D87〕）。認證失效的專案驗證通過時解除、恢復定期 fetch（29 §8、D202）。
  * 5. **clone**（{@link ProjectSetup.complete}）：再確認一次綁定，clone 到資料目錄，預設分支上有 Workspace 就進入
  *    「正常」，沒有就進入「未初始化」（D181）。Workspace 從 Git 物件判斷，符號連結、超過大小的 manifest 一律拒絕。
  *
+ * - fetch 間隔（D204）也在步驟 1 設定，clone 之後也可以改。
  * - 權限：有 `project.admin` 的成員（23 §2 第 5 點），狀態要開放 `project.setup`（封存中不能改，D197）。
  * - 同一個專案的步驟一次一個（{@link ProjectSetup.lock}；刪除專案也先拿這個鎖，不會和進行中的驗證、clone 打架）。
  *   網路操作在寫入閘門外面做，寫入資料庫時才進閘門、重新檢查權限和狀態。
- * - 錯誤訊息只帶分類和已經遮掉機密的 git 輸出（`isolated-git.ts`）；本機 repo 不帶 git 的輸出（裡面有主機上的路徑）。
+ * - 錯誤帶分類；已經遮掉機密的 git 輸出（`isolated-git.ts`）放在 `detail`，只寫進 log、不進回應（D205）。本機 repo
+ *   連 `detail` 都不帶（裡面有主機上的路徑）。
  */
 
 export type CredentialRequest =
@@ -57,7 +62,7 @@ export type CredentialRequest =
 	| Readonly<{ kind: 'https_token'; token: unknown; username?: unknown; expiresAt?: unknown }>
 	| Readonly<{ kind: 'none' }>
 
-export type ConfigureRequest = Readonly<{ remoteUrl?: unknown; workspacePath?: unknown; knownHosts?: unknown; defaultBranchOverride?: unknown }>
+export type ConfigureRequest = Readonly<{ remoteUrl?: unknown; workspacePath?: unknown; knownHosts?: unknown; defaultBranchOverride?: unknown; fetchIntervalSeconds?: unknown }>
 
 export type VerifyOutcome = Readonly<{
 	project: ProjectView
@@ -179,6 +184,16 @@ export function assertWorkspaceOpenable(workspace: WorkspaceInTree, workspacePat
 	return true
 }
 
+/** clone 下來的 Workspace 開不了（`repository.workspace_unsupported`）；`commit` 是 clone 的那個 commit。 */
+export class UnopenableWorkspaceError extends RepositoryError {
+	readonly commit: string
+
+	constructor(message: string, commit: string) {
+		super('repository.workspace_unsupported', message)
+		this.commit = commit
+	}
+}
+
 /**
  * clone 到 `projects/<id>/clone.partial-<隨機>`，成功後才換成 `clone`（舊的先刪掉），所以 `clone` 只會是完整的
  * clone。G0 和定期 fetch 的重新 clone（23 §6）共用。回傳 HEAD 的 Workspace。
@@ -194,7 +209,9 @@ export async function replaceClone(input: Readonly<{
 	git: GitSessionOptions
 	timeoutMs?: number
 	beforeClone?: () => Promise<void>
-}>): Promise<Readonly<{ branch: string; workspace: WorkspaceInTree }>> {
+	/** 讀到要 clone 的 commit 時呼叫；回傳 false 就不 clone（定期 fetch 重新 clone 時，同一個 commit 已經確定開不了）。 */
+	shouldClone?: (commit: string) => boolean
+}>): Promise<Readonly<{ skipped: true; commit: string }> | Readonly<{ skipped?: undefined; branch: string; commit: string; workspace: WorkspaceInTree }>> {
 	const layout = projectDataLayout(input.dataDirectory, input.projectId)
 	await mkdir(layout.root, { recursive: true })
 	const partial = join(layout.root, `clone.partial-${randomBytes(6).toString('hex')}`)
@@ -204,14 +221,20 @@ export async function replaceClone(input: Readonly<{
 			const listed = await listRemoteRefs(session, input.remote.url)
 			if (!listed.ok) throw connectionError('read', listed, input.remote)
 			const branch = chooseDefaultBranch(listed.refs, input.overrideBranch)
+			const commit = listed.refs.heads.get(branch)!
+			if (input.shouldClone && !input.shouldClone(commit)) return { skipped: true as const, commit }
 			await input.beforeClone?.()
 			const cloned = await cloneRepository(session, { url: input.remote.url, branch, target: partial, timeoutMs: input.timeoutMs ?? CLONE_TIMEOUT_MS })
 			if (!cloned.ok) throw new RepositoryError('repository.clone_failed', `Cloning the repository failed. ${connectionMessage('read', cloned.failure)}`, { failure: cloned.failure, ...(input.remote.local ? {} : { detail: cloned.detail }) })
 			const workspace = await inspectWorkspaceInTree(session, { gitArgs: [], cwd: partial, revision: 'HEAD', workspacePath: input.workspacePath })
-			assertWorkspaceOpenable(workspace, input.workspacePath)
+			try { assertWorkspaceOpenable(workspace, input.workspacePath) }
+			catch (error) {
+				if (error instanceof RepositoryError) throw new UnopenableWorkspaceError(error.message, commit)
+				throw error
+			}
 			await rm(layout.clone, { recursive: true, force: true, maxRetries: 3 })
 			await rename(partial, layout.clone)
-			return { branch, workspace }
+			return { branch, commit, workspace }
 		}, input.git)
 	}
 	finally {
@@ -303,6 +326,7 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 			}
 			if (input.knownHosts !== undefined) changes.knownHosts = normalizeKnownHosts(input.knownHosts)
 			if (input.defaultBranchOverride !== undefined) changes.defaultBranchOverride = normalizeBranchName(input.defaultBranchOverride)
+			if (input.fetchIntervalSeconds !== undefined) changes.fetchIntervalSeconds = normalizeFetchInterval(input.fetchIntervalSeconds)
 			if (!record && !changes.remote) throw new RepositoryError('repository.not_configured', 'Set the repository\'s remote URL first.')
 			await commit(project.id, actor, async (current) => {
 				if (current.phase !== 'setup' && (changes.remote || changes.workspacePath !== undefined))
@@ -364,7 +388,8 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 					credential = {
 						kind: 'https_token',
 						token: normalizeToken(input.token),
-						username: normalizeTokenUsername(input.username) ?? remote.username ?? 'oauth2',
+						// HTTPS 的遠端 URL 不帶使用者名稱（`remote-url.ts`），由這裡填；沒填時用 `oauth2`（GitHub、GitLab 都接受）。
+						username: normalizeTokenUsername(input.username) ?? 'oauth2',
 						expiresAt: parseExpiry(input.expiresAt, Date.now()),
 					}
 					break
@@ -393,12 +418,22 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 				const branch = chooseDefaultBranch(listed.refs, record.defaultBranchOverride)
 				const write = await checkWriteAccess(session, { url: remote.url, branch, workspacePath: record.workspacePath })
 				if (!write.ok) throw connectionError('write', write, remote)
+				// 刪不掉寫入測試 ref 的 git 輸出只寫進 log（D205：回應只帶分類）。
+				for (const detail of write.cleanupDetails) diagnostics.warn(`specdesk: the write check of project ${project.id} could not delete its test ref: ${detail}`)
 				return { detected: listed.refs.headBranch ?? null, branch, write }
 			}, await gitOptions())
 			let credentialsRecovered = false
+			let backupRefKind: BackupRefKind = checked.write.backupRefKind
 			const current = await commit(project.id, actor, async (now) => {
-				// 讀寫都通過才佔住這個 repo（D136）；另一個專案先佔住時丟出 repository.bound。
-				await (await options.repositories()).markVerified(project.id, { defaultBranch: checked.detected, backupRefKind: checked.write.backupRefKind, normalizedUrl: remote.normalized }, actor)
+				// 讀寫都通過才佔住這個 repo（D136）；另一個專案先佔住時丟出 repository.bound。驗證進行中連線設定或認證被
+				// 改過（版本不同）時不算通過。已經 clone 的專案，備份 ref 的種類不變（23 §2〔推得：D87〕）。
+				backupRefKind = await (await options.repositories()).markVerified(project.id, {
+					defaultBranch: checked.detected,
+					backupRefKind: checked.write.backupRefKind,
+					normalizedUrl: remote.normalized,
+					connectionVersion: record.connectionVersion,
+					keepBackupRefKind: now.phase !== 'setup',
+				}, actor)
 				if (!now.credentialsFailed) return now
 				credentialsRecovered = true
 				return (await options.projects()).setCredentialsFailed(project.id, false, actor)
@@ -408,7 +443,7 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 				project: current,
 				defaultBranch: checked.detected,
 				effectiveDefaultBranch: checked.branch,
-				backupRefKind: checked.write.backupRefKind,
+				backupRefKind,
 				workspaceFound: checked.write.workspace.state === 'present',
 				warnings: checked.write.warnings,
 				credentialsRecovered,
@@ -445,8 +480,8 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 				const completed = await commit(project.id, actor, async (current) => {
 					if (current.phase !== 'setup') throw new RepositoryError('repository.locked', 'The project\'s G0 is already complete: its repository is cloned.')
 					const still = await (await options.repositories()).repository(project.id)
-					if (!still?.bound || still.normalizedUrl !== record.normalizedUrl) throw new RepositoryError('repository.not_verified', 'The repository settings changed during the clone; verify again.')
-					return (await options.projects()).completeSetup(project.id, { workspaceFound: cloned.workspace.state === 'present' }, actor)
+					if (!still?.bound || still.normalizedUrl !== record.normalizedUrl || still.connectionVersion !== record.connectionVersion) throw new RepositoryError('repository.not_verified', 'The repository settings changed during the clone; verify again.')
+					return (await options.projects()).completeSetup(project.id, { workspaceFound: !cloned.skipped && cloned.workspace.state === 'present' }, actor)
 				})
 				return { project: completed, repository: await viewOf(project.id) }
 			}

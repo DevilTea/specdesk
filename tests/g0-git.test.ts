@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, inspectPrivateKey, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
 import { removeStartupLeftovers, transitionalLeftovers } from '../src/server/projects/leftovers'
-import { parseLsRemote } from '../src/platform/git/operations'
+import { inspectWorkspaceInTree, parseLsRemote } from '../src/platform/git/operations'
 import { parseRemoteUrl, RemoteUrlError } from '../src/platform/git/remote-url'
 import { generateEd25519SshKey, normalizeImportedPrivateKey, sshPublicKeyFingerprint } from '../src/platform/git/ssh-key'
 import { normalizeBranchName, normalizeKnownHosts, normalizeWorkspacePath, RepositoryError } from '../src/platform/repositories/store'
@@ -42,7 +42,7 @@ describe('remote URL normalization (D136)', () => {
 			'git+ssh://git@github.com/org/repo.git',
 			'https://github.com/org/repo.git',
 			'https://github.com/org/repo/',
-			'https://user@github.com:443/Org/Repo.git/',
+			'https://github.com:443/Org/Repo.git/',
 			'https://github.com//org//repo',
 			'https://github.com/org/%72epo',
 		]
@@ -60,6 +60,8 @@ describe('remote URL normalization (D136)', () => {
 		expect(normalized('https://bücher.example/org/repo')).toBe('xn--bcher-kva.example/org/repo')
 		expect(normalized('https://git.example.com./org/repo')).toBe('git.example.com/org/repo')
 		expect(normalized('ssh://git@[::1]:2222/srv/repo.git')).toBe('[::1]/srv/repo')
+		// scp 寫法的 IPv6 主機（git 也接受，D10）。
+		expect(parseRemoteUrl('git@[::1]:srv/repo.git')).toMatchObject({ transport: 'ssh', host: '[::1]', username: 'git', normalized: '[::1]/srv/repo' })
 	})
 
 	it('resolves local repositories (D26) by real path, as file:// or a plain absolute path', async () => {
@@ -80,6 +82,16 @@ describe('remote URL normalization (D136)', () => {
 		['fd::17/repo', 'remote.unsupported_scheme'],
 		['ftp://example.com/repo', 'remote.unsupported_scheme'],
 		['https://user:secret-token@github.com/org/repo', 'remote.credentials_in_url'],
+		// HTTPS 的使用者名稱也不行：token 常被貼在這裡（D2）。
+		['https://secret-token@github.com/org/repo', 'remote.credentials_in_url'],
+		['https://ghp_secret-token@github.com/org/repo.git', 'remote.credentials_in_url'],
+		['https://oauth2@gitlab.com/group/repo.git', 'remote.credentials_in_url'],
+		// 任何寫法的路徑都不能有 . 或 ..（D9）。
+		['git@git.example.com:org/x/../repo', 'remote.invalid'],
+		['git@git.example.com:org/./repo', 'remote.invalid'],
+		['ssh://git@git.example.com/org/x/../repo', 'remote.invalid'],
+		['https://git.example.com/org/x/../repo', 'remote.invalid'],
+		['https://git.example.com/org/%2e%2e/repo', 'remote.invalid'],
 		['https://github.com/org/repo?x=1', 'remote.invalid'],
 		['--upload-pack=touch /tmp/pwned', 'remote.invalid'],
 		['ssh://-oProxyCommand=touch/x/repo', 'remote.invalid'],
@@ -144,8 +156,65 @@ describe('remote URL normalization (D136)', () => {
 		}
 	})
 
+	it('reads a file:// path the way git does and refuses "." and ".." segments, so a symbolic link plus ".." cannot reach the data directory (D1)', async () => {
+		const directory = realpathSync(await temporary('specdesk-dotdot-'))
+		const home = join(directory, 'home')
+		const clone = join(home, 'projects', 'a', 'clone')
+		await mkdir(clone, { recursive: true })
+		execFileSync('git', ['init', '-q', '--bare', clone])
+		await mkdir(join(directory, 'outside'))
+		await symlink(join(home, 'projects', 'a'), join(directory, 'outside', 'link'))
+		// git 會經過符號連結打開 home/projects/a/clone；WHATWG 的正規化會先把 link/.. 消掉。
+		for (const url of [`file://${directory}/outside/link/../a/clone`, `${directory}/outside/link/../a/clone`, `file://${directory}/outside/link/%2e%2e/a/clone`, `file://${directory}/outside/./link/clone`]) {
+			let caught: unknown
+			try { parseRemoteUrl(url, { allowLocal: true, dataDirectory: home }) }
+			catch (error) { caught = error }
+			expect(caught, url).toMatchObject({ code: 'remote.invalid' })
+		}
+		// git 會解開 file:// 的 percent-encoding：這裡也照解，才比對得到同一個路徑。
+		let encoded: unknown
+		try { parseRemoteUrl(`file://${home.replace(/home$/u, '%68ome')}/projects/a/clone`, { allowLocal: true, dataDirectory: home }) }
+		catch (error) { encoded = error }
+		expect(encoded).toMatchObject({ code: 'remote.local_not_allowed' })
+	})
+
+	it.skipIf(process.platform !== 'darwin' || !existsSync('/System/Volumes/Data'))('compares the data directory by device and inode, so the macOS firmlink /System/Volumes/Data/... is inside it too (D1)', async () => {
+		const home = realpathSync(await temporary('specdesk-firmlink-'))
+		const clone = join(home, 'projects', 'a', 'clone')
+		await mkdir(clone, { recursive: true })
+		const firm = `/System/Volumes/Data${clone}`
+		expect(existsSync(firm)).toBe(true)
+		for (const url of [firm, `file://${firm}`, `/System/Volumes/Data${home}/projects/new.git`]) {
+			let caught: unknown
+			try { parseRemoteUrl(url, { allowLocal: true, dataDirectory: home }) }
+			catch (error) { caught = error }
+			expect(caught, url).toMatchObject({ code: 'remote.local_not_allowed' })
+		}
+	})
+
 	it('accepts http:// only with the test option', () => {
 		expect(parseRemoteUrl('http://127.0.0.1:8080/remote.git', { allowInsecureHttp: true }).transport).toBe('http')
+	})
+})
+
+describe('reading the Workspace from Git objects', () => {
+	it('takes the Workspace path literally, never as pathspec magic (GIT_LITERAL_PATHSPECS, D6)', async () => {
+		const work = await temporary('specdesk-pathspec-')
+		execFileSync('git', ['init', '-q', '-b', 'main', work])
+		await mkdir(join(work, ':ws'))
+		await writeFile(join(work, ':ws', 'workspace.json'), '{"schemaVersion":7}\n')
+		await mkdir(join(work, 'real'))
+		await writeFile(join(work, 'real', 'workspace.json'), '{"schemaVersion":7}\n')
+		await symlink('real', join(work, ':link'))
+		execFileSync('git', ['-C', work, 'add', '-A'])
+		execFileSync('git', ['-C', work, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'x'])
+		await withGitSession({ kind: 'none' }, async (session) => {
+			const read = (workspacePath: string) => inspectWorkspaceInTree(session, { gitArgs: [`--git-dir=${join(work, '.git')}`], revision: 'HEAD', workspacePath })
+			expect(await read(':ws')).toEqual({ state: 'present', schemaVersion: 7 })
+			// `:link` 是符號連結，照字面讀到的就是它，不會變成別的路徑。
+			expect(await read(':link')).toMatchObject({ state: 'invalid' })
+			expect(await read(':(top)real')).toEqual({ state: 'absent' })
+		})
 	})
 })
 
@@ -238,9 +307,11 @@ describe('the environment of the isolated git', () => {
 		const log = join(shim, 'env.log')
 		await writeFile(join(shim, 'git'), `#!/bin/sh\nenv >> "${log}"\nfor a in "$@"; do echo "ARG $a" >> "${log}"; done\necho ---- >> "${log}"\nexec "${realGit}" "$@"\n`, { mode: 0o755 })
 		const saved = { ...process.env }
-		const hostVariables = { SPECDESK_SECRET_KEY: 'platform-secret-key-value', SPECDESK_DATABASE_URL: 'postgres://u:db-password@h/d', SSH_AUTH_SOCK: '/tmp/agent', GIT_ASKPASS: '/bin/askpass', SSH_ASKPASS: '/bin/askpass', GIT_SSH: '/bin/ssh-wrapper', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.sshCommand', GIT_CONFIG_VALUE_0: 'injected-ssh-command', GIT_DIR: '/tmp/elsewhere', GIT_TRACE: '1' }
+		const hostVariables = { SPECDESK_SECRET_KEY: 'platform-secret-key-value', SPECDESK_DATABASE_URL: 'postgres://u:db-password@h/d', SSH_AUTH_SOCK: '/tmp/agent', GIT_ASKPASS: '/bin/askpass', SSH_ASKPASS: '/bin/askpass', GIT_SSH: '/bin/ssh-wrapper', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.sshCommand', GIT_CONFIG_VALUE_0: 'injected-ssh-command', GIT_DIR: '/tmp/elsewhere', GIT_TRACE: '1', GIT_SSL_NO_VERIFY: '1', GIT_PROXY_COMMAND: '/bin/proxy-wrapper' }
+		// 部署的 proxy 和 CA 設定照樣交給 git（23 §2〔推得：D171〕）。
+		const deployment = { HTTPS_PROXY: 'http://proxy.internal:3128', https_proxy: 'http://proxy.internal:3128', HTTP_PROXY: 'http://proxy.internal:3129', ALL_PROXY: 'socks5://proxy.internal:1080', NO_PROXY: 'localhost,.internal', no_proxy: 'localhost,.internal', SSL_CERT_FILE: '/etc/ssl/corp.pem', SSL_CERT_DIR: '/etc/ssl/corp', GIT_SSL_CAINFO: '/etc/ssl/git-ca.pem', GIT_SSL_CAPATH: '/etc/ssl/git-ca' }
 		// PATH 裡的相對路徑（L4）會讓 git 執行工作目錄裡的程式，只留絕對路徑。
-		Object.assign(process.env, { ...hostVariables, PATH: `.:relative/bin:${shim}:${process.env.PATH}` })
+		Object.assign(process.env, { ...hostVariables, ...deployment, PATH: `.:relative/bin:${shim}:${process.env.PATH}` })
 		try {
 			await withGitSession({ kind: 'https', username: 'oauth2', token: 'tok-session-123456', origin: 'https://git.example.com' }, async session => session.run(['--version']))
 			await withGitSession({ kind: 'ssh', privateKey: generateEd25519SshKey('env').privateKey, knownHosts: '' }, async session => session.run(['--version']))
@@ -259,14 +330,17 @@ describe('the environment of the isolated git', () => {
 		expect(recorded).toContain('GIT_TERMINAL_PROMPT=0')
 		expect(recorded).toMatch(/GIT_SSH_COMMAND=ssh -F \/dev\/null -i '[^']+id_key' .*'IdentityAgent=none'.*'StrictHostKeyChecking=yes'.*'GlobalKnownHostsFile=\/dev\/null'/u)
 		expect(recorded).toContain('GIT_ALLOW_PROTOCOL=https\n')
+		expect(recorded).toContain('GIT_LITERAL_PATHSPECS=1\n')
+		for (const [name, value] of Object.entries(deployment)) expect(recorded, name).toContain(`\n${name}=${value}\n`)
 		for (const line of recorded.split('\n').filter(item => item.startsWith('PATH='))) {
 			for (const entry of line.slice(5).split(':')) expect(entry.startsWith('/'), line).toBe(true)
 		}
-		// token 只給遠端所在的 origin，不跟著轉址（L1）：helper 掛在 credential.<origin>，沒有不分主機的 helper。
+		// token 只給遠端所在的 origin（L1）：helper 掛在 credential.<origin>，沒有不分主機的 helper；轉址只跟著第一個請求
+		// （改名的 repo 照樣能用，23 §2〔推得：D171、D203〕）。
 		const httpsArgs = recorded.split('----')[1]!
 		expect(httpsArgs).toContain('ARG credential.https://git.example.com.helper=!f()')
 		expect(httpsArgs).not.toMatch(/ARG credential\.helper=!/u)
-		expect(httpsArgs).toContain('ARG http.followRedirects=false')
+		expect(httpsArgs).toContain('ARG http.followRedirects=initial')
 		expect(recorded).toContain('GIT_ALLOW_PROTOCOL=ssh\n')
 		// token 只在 HTTPS 那一次、給認證輔助程式的變數裡。
 		expect(recorded.split('----')[0]).toContain('SPECDESK_GIT_PASSWORD=tok-session-123456')
@@ -362,6 +436,13 @@ describe('git failures', () => {
 		expect(classifyGitFailure({ stderr: 'ERROR: Repository not found.\nfatal: Could not read from remote repository.' })).toBe('not_found')
 		expect(classifyGitFailure({ stderr: 'ssh: Could not resolve hostname nowhere: nodename nor servname provided' })).toBe('network')
 		expect(classifyGitFailure({ stderr: ' ! [remote rejected] HEAD -> refs/specdesk/setup-check (deny updating a hidden ref)' })).toBe('rejected')
+		// 一般 Git 伺服器的 404（D202）。
+		expect(classifyGitFailure({ stderr: 'fatal: repository \'https://git.example.com/org/repo/\' not found' })).toBe('not_found')
+		expect(classifyGitFailure({ stderr: 'fatal: \'/srv/gone.git\' does not appear to be a git repository\nfatal: Could not read from remote repository.' })).toBe('not_found')
+		// 本機的狀態不是遠端找不到 repo，不能算認證失效（D5）。
+		expect(classifyGitFailure({ stderr: 'fatal: not a git repository (or any of the parent directories): .git' })).toBe('local')
+		expect(classifyGitFailure({ stderr: 'error: cannot run ssh: No such file or directory\nfatal: unable to fork' })).toBe('local')
+		expect(classifyGitFailure({ stderr: 'error: unable to create file x: No such file or directory' })).toBe('local')
 	})
 
 	it('redacts tokens, private keys and passwords in URLs', () => {

@@ -53,6 +53,7 @@ export type RepositoryErrorCode
 		| 'repository.not_ssh'
 		| 'repository.host_key_unavailable'
 		| 'repository.host_key_mismatch'
+		| 'repository.invalid_fetch_interval'
 
 export const REPOSITORY_ERROR_HTTP_STATUS: Readonly<Partial<Record<RepositoryErrorCode, number>>> = {
 	'repository.not_configured': 409,
@@ -93,6 +94,20 @@ const KNOWN_HOSTS_MAX_LENGTH = 64 * 1024
 const BRANCH_MAX_LENGTH = 255
 export const TOKEN_MAX_LENGTH = 4096
 const USERNAME_MAX_LENGTH = 100
+
+/** 定期 fetch 的預設間隔：5 分鐘（D204）。 */
+export const DEFAULT_FETCH_INTERVAL_SECONDS = 300
+/** 專案可以設定的 fetch 間隔：1 分鐘到 24 小時。 */
+export const FETCH_INTERVAL_MIN_SECONDS = 60
+export const FETCH_INTERVAL_MAX_SECONDS = 86_400
+
+/** 專案的 fetch 間隔（秒，整數，1 分鐘到 24 小時）；null 表示用預設的 5 分鐘（D204）。 */
+export function normalizeFetchInterval(raw: unknown): number | null {
+	if (raw === null) return null
+	if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < FETCH_INTERVAL_MIN_SECONDS || raw > FETCH_INTERVAL_MAX_SECONDS)
+		throw new RepositoryError('repository.invalid_fetch_interval', `The fetch interval is a whole number of seconds from ${FETCH_INTERVAL_MIN_SECONDS} (1 minute) to ${FETCH_INTERVAL_MAX_SECONDS} (24 hours), or null for the default of ${DEFAULT_FETCH_INTERVAL_SECONDS} seconds.`)
+	return raw
+}
 
 /**
  * Workspace 資料夾的路徑（D70、D89）：repo 裡的相對路徑，`/` 分隔；每一層不能是空的、`.`、`..` 或 `.git`，
@@ -171,6 +186,10 @@ export type RepositoryView = Readonly<{
 	effectiveDefaultBranch: string | null
 	backupRefKind: BackupRefKind | null
 	verifiedAt: string | null
+	/** 實際的定期 fetch 間隔（秒，D204）。 */
+	fetchIntervalSeconds: number
+	/** 專案設定的 fetch 間隔；null 時用預設的 5 分鐘。 */
+	fetchIntervalOverride: number | null
 	credential: CredentialView | null
 }>
 
@@ -186,6 +205,12 @@ export type RepositoryRecord = Readonly<{
 	verifiedAt: number | null
 	/** 讀寫驗證通過、佔住這個 repo（`bound_key`）。 */
 	bound: boolean
+	/** 連線設定的版本（`connection_version`）：驗證開始時記下，寫入結果時比對。 */
+	connectionVersion: number
+	/** 實際的定期 fetch 間隔（秒）：專案設定的值，沒有設定時是 {@link DEFAULT_FETCH_INTERVAL_SECONDS}（D204）。 */
+	fetchIntervalSeconds: number
+	/** 專案設定的 fetch 間隔；null 時用預設值。 */
+	fetchIntervalOverride: number | null
 }>
 
 /** 要存的認證（明文只在這裡經過，存進去之前加密）。 */
@@ -249,6 +274,9 @@ function recordOf(row: ProjectRepositoriesTable): RepositoryRecord {
 		defaultBranchOverride: row.default_branch_override,
 		backupRefKind: row.backup_ref_kind === 'ref' || row.backup_ref_kind === 'branch' ? row.backup_ref_kind : null,
 		verifiedAt: row.verified_at === null ? null : Number(row.verified_at),
+		connectionVersion: Number(row.connection_version),
+		fetchIntervalSeconds: row.fetch_interval_seconds === null ? DEFAULT_FETCH_INTERVAL_SECONDS : Number(row.fetch_interval_seconds),
+		fetchIntervalOverride: row.fetch_interval_seconds === null ? null : Number(row.fetch_interval_seconds),
 	})
 }
 
@@ -268,6 +296,19 @@ export type RepositoryChanges = Readonly<{
 	workspacePath?: string
 	knownHosts?: string | null
 	defaultBranchOverride?: string | null
+	/** 定期 fetch 的間隔（秒）；null 改回預設值。不影響驗證結果。 */
+	fetchIntervalSeconds?: number | null
+}>
+
+/** 讀寫驗證的結果（`markVerified`）。 */
+export type VerifiedResult = Readonly<{
+	defaultBranch: string | null
+	backupRefKind: BackupRefKind
+	normalizedUrl: string
+	/** 驗證開始時讀到的連線設定版本（`RepositoryRecord.connectionVersion`）。 */
+	connectionVersion: number
+	/** 已經 clone：備份 ref 的種類不變（23 §2〔推得：D87〕）。 */
+	keepBackupRefKind?: boolean
 }>
 
 export type ProjectRepositoryStoreOptions = Readonly<{
@@ -313,7 +354,7 @@ export class ProjectRepositoryStore {
 		if (!record) return undefined
 		const credential = await this.credentialView(projectId)
 		let transport = 'unknown'
-		try { transport = parseRemoteUrl(record.remoteUrl, { allowInsecureHttp: true }).transport }
+		try { transport = parseRemoteUrl(record.remoteUrl, { allowInsecureHttp: true, allowLocal: true }).transport }
 		catch { /* 存進去時驗證過；之後規則變嚴時顯示 unknown */ }
 		return Object.freeze({
 			remoteUrl: record.remoteUrl,
@@ -325,6 +366,8 @@ export class ProjectRepositoryStore {
 			effectiveDefaultBranch: record.defaultBranchOverride ?? record.defaultBranch,
 			backupRefKind: record.backupRefKind,
 			verifiedAt: iso(record.verifiedAt),
+			fetchIntervalSeconds: record.fetchIntervalSeconds,
+			fetchIntervalOverride: record.fetchIntervalOverride,
 			credential: credential ?? null,
 		})
 	}
@@ -362,6 +405,8 @@ export class ProjectRepositoryStore {
 						default_branch_override: changes.defaultBranchOverride ?? null,
 						backup_ref_kind: null,
 						verified_at: null,
+						connection_version: 1,
+						fetch_interval_seconds: changes.fetchIntervalSeconds ?? null,
 						created_at: now,
 						updated_at: now,
 					}).execute()
@@ -376,8 +421,10 @@ export class ProjectRepositoryStore {
 						...(changes.workspacePath !== undefined ? { workspace_path: changes.workspacePath } : {}),
 						...(changes.knownHosts !== undefined ? { known_hosts: changes.knownHosts } : {}),
 						...(changes.defaultBranchOverride !== undefined ? { default_branch_override: changes.defaultBranchOverride } : {}),
+						...(changes.fetchIntervalSeconds !== undefined ? { fetch_interval_seconds: changes.fetchIntervalSeconds } : {}),
 						...(remoteChanged ? { default_branch: null, backup_ref_kind: null, bound_key: null } : {}),
-						...(remoteChanged || hostsChanged || overrideChanged || workspaceChanged ? { verified_at: null } : {}),
+						// 連線設定改了：驗證結果作廢，進行中的驗證也不算數（`markVerified` 比對版本）。
+						...(remoteChanged || hostsChanged || overrideChanged || workspaceChanged ? { verified_at: null, connection_version: Number(existing.connection_version) + 1 } : {}),
 						updated_at: now,
 					}).where('project_id', '=', projectId).execute()
 					// 換了遠端：舊的認證不送到新的主機（23 §2〔推得：D171〕）。
@@ -390,7 +437,7 @@ export class ProjectRepositoryStore {
 					scope: 'project',
 					projectId,
 					target: { kind: 'project', id: projectId },
-					details: { remoteUrl: saved.remoteUrl, workspacePath: saved.workspacePath, knownHosts: saved.knownHosts !== null, defaultBranchOverride: saved.defaultBranchOverride },
+					details: { remoteUrl: saved.remoteUrl, workspacePath: saved.workspacePath, knownHosts: saved.knownHosts !== null, defaultBranchOverride: saved.defaultBranchOverride, fetchIntervalSeconds: saved.fetchIntervalOverride },
 				}, now)
 				return saved
 			})
@@ -419,7 +466,8 @@ export class ProjectRepositoryStore {
 			const existing = await trx.selectFrom('project_git_credentials').select('project_id').where('project_id', '=', projectId).executeTakeFirst()
 			if (existing) await trx.updateTable('project_git_credentials').set(values).where('project_id', '=', projectId).execute()
 			else await trx.insertInto('project_git_credentials').values({ project_id: projectId, ...values, created_at: now }).execute()
-			await trx.updateTable('project_repositories').set({ verified_at: null, updated_at: now }).where('project_id', '=', projectId).execute()
+			// 換了認證：驗證結果作廢，進行中的驗證也不算數（`markVerified` 比對版本）。
+			await trx.updateTable('project_repositories').set(eb => ({ verified_at: null, connection_version: eb('connection_version', '+', 1), updated_at: now })).where('project_id', '=', projectId).execute()
 			// 只記種類和指紋，不記機密。
 			await recordAudit(trx, { actor, action: 'project.credential_set', scope: 'project', projectId, target: { kind: 'project', id: projectId }, details: { kind: input.kind, fingerprint: values.fingerprint } }, now)
 		})
@@ -471,12 +519,18 @@ export class ProjectRepositoryStore {
 	/**
 	 * 讀寫驗證通過：記下偵測到的預設分支和備份方式，並佔住這個 repo（`bound_key`，D136）。另一個專案已經佔住時丟出
 	 * `repository.bound`（兩個設定中的專案同時驗證時，唯一索引擋下後到的）。
+	 *
+	 * - `connectionVersion` 是驗證開始時讀到的連線設定版本：驗證進行中遠端、主機金鑰、預設分支的覆寫或認證被改過
+	 *   （版本不同）時不寫入，丟出 `repository.not_verified`。不靠程序裡的鎖，別的程序改的也算。
+	 * - `keepBackupRefKind`：已經 clone 的專案重新驗證時，備份 ref 的種類不變（23 §2〔推得：D87〕）。
+	 *
+	 * 回傳存下來的備份 ref 種類。
 	 */
-	async markVerified(projectId: string, result: Readonly<{ defaultBranch: string | null; backupRefKind: BackupRefKind; normalizedUrl: string }>, actor: AuditActor): Promise<void> {
+	async markVerified(projectId: string, result: VerifiedResult, actor: AuditActor): Promise<BackupRefKind> {
 		const now = this.#now()
 		const key = bindingKey(result.normalizedUrl)
 		try {
-			await this.#markVerified(projectId, result, key, now, actor)
+			return await this.#markVerified(projectId, result, key, now, actor)
 		}
 		catch (error) {
 			if (isUniqueViolation(error)) throw boundError()
@@ -484,24 +538,32 @@ export class ProjectRepositoryStore {
 		}
 	}
 
-	async #markVerified(projectId: string, result: Readonly<{ defaultBranch: string | null; backupRefKind: BackupRefKind; normalizedUrl: string }>, key: string, now: number, actor: AuditActor): Promise<void> {
-		await this.#db.transaction().execute(async (trx) => {
+	async #markVerified(projectId: string, result: VerifiedResult, key: string, now: number, actor: AuditActor): Promise<BackupRefKind> {
+		return this.#db.transaction().execute(async (trx) => {
 			const other = await trx.selectFrom('project_repositories').select('project_id').where('bound_key', '=', key).where('project_id', '!=', projectId).executeTakeFirst()
 			if (other) throw boundError()
-			const updated = await trx.updateTable('project_repositories').set({ default_branch: result.defaultBranch, backup_ref_kind: result.backupRefKind, verified_at: now, bound_key: key, updated_at: now }).where('project_id', '=', projectId).where('normalized_url', '=', result.normalizedUrl).executeTakeFirst()
-			if (Number(updated.numUpdatedRows) === 0) throw new RepositoryError('repository.not_verified', 'The repository settings changed during the verification; verify again.')
-			await recordAudit(trx, { actor, action: 'project.repository_verified', scope: 'project', projectId, target: { kind: 'project', id: projectId }, details: { defaultBranch: result.defaultBranch, backupRefKind: result.backupRefKind } }, now)
+			const existing = await trx.selectFrom('project_repositories').select('backup_ref_kind').where('project_id', '=', projectId).executeTakeFirst()
+			const kept = result.keepBackupRefKind === true && (existing?.backup_ref_kind === 'ref' || existing?.backup_ref_kind === 'branch') ? existing.backup_ref_kind : undefined
+			const backupRefKind: BackupRefKind = kept ?? result.backupRefKind
+			const updated = await trx.updateTable('project_repositories')
+				.set({ default_branch: result.defaultBranch, backup_ref_kind: backupRefKind, verified_at: now, bound_key: key, updated_at: now })
+				.where('project_id', '=', projectId)
+				.where('normalized_url', '=', result.normalizedUrl)
+				.where('connection_version', '=', result.connectionVersion)
+				.executeTakeFirst()
+			if (Number(updated.numUpdatedRows) === 0) throw new RepositoryError('repository.not_verified', 'The repository settings or the credential changed during the verification; verify again.')
+			await recordAudit(trx, { actor, action: 'project.repository_verified', scope: 'project', projectId, target: { kind: 'project', id: projectId }, details: { defaultBranch: result.defaultBranch, backupRefKind } }, now)
+			return backupRefKind
 		})
 	}
 
 	/**
-	 * 這個專案連線設定的版本：repo 設定或認證有任何改變（包括重新驗證）就不同。定期 fetch 在開始時記下它，失敗時
-	 * 比對：專案管理者在 fetch 進行中已經換了認證並重新驗證，舊認證的失敗不會再把專案標成認證失效。
+	 * 這個專案連線設定的版本：repo 的連線設定或認證有任何改變、或重新驗證通過時就不同。定期 fetch 在開始時記下它，
+	 * 失敗時比對：專案管理者在 fetch 進行中已經換了認證或重新驗證，舊設定的失敗不會再把專案標成認證失效。
 	 */
 	async connectionStamp(projectId: string): Promise<string> {
-		const repository = await this.#db.selectFrom('project_repositories').select(['updated_at', 'verified_at']).where('project_id', '=', projectId).executeTakeFirst()
-		const credential = await this.#db.selectFrom('project_git_credentials').select('updated_at').where('project_id', '=', projectId).executeTakeFirst()
-		return `${repository?.updated_at ?? '-'}:${repository?.verified_at ?? '-'}:${credential?.updated_at ?? '-'}`
+		const repository = await this.#db.selectFrom('project_repositories').select(['connection_version', 'verified_at']).where('project_id', '=', projectId).executeTakeFirst()
+		return `${repository?.connection_version ?? '-'}:${repository?.verified_at ?? '-'}`
 	}
 
 	/** 定期 fetch 讀到遠端 HEAD 改指另一個分支時，更新偵測到的預設分支（D166）。回傳有沒有改變。 */
@@ -512,16 +574,21 @@ export class ProjectRepositoryStore {
 
 	/** 定期 fetch 的對象：已經 clone（不在設定中）、沒有封存、沒有認證失效、沒有在刪除的專案。 */
 	async fetchableProjectIds(): Promise<readonly string[]> {
+		return (await this.fetchSchedule()).map(item => item.projectId)
+	}
+
+	/** 定期 fetch 的對象（同 {@link fetchableProjectIds}）和各自的間隔（秒，D204）。 */
+	async fetchSchedule(): Promise<readonly Readonly<{ projectId: string; intervalSeconds: number }>[]> {
 		const rows = await this.#db.selectFrom('project_repositories as r')
 			.innerJoin('projects as p', 'p.id', 'r.project_id')
-			.select('r.project_id')
+			.select(['r.project_id', 'r.fetch_interval_seconds'])
 			.where(PROJECT_PHASE, '!=', 'setup')
 			.where(PROJECT_ARCHIVED, 'is', null)
 			.where(PROJECT_CREDENTIALS_FAILED, 'is', null)
 			.where(PROJECT_DELETING, 'is', null)
 			.orderBy('r.project_id')
 			.execute()
-		return rows.map(row => row.project_id)
+		return rows.map(row => ({ projectId: row.project_id, intervalSeconds: row.fetch_interval_seconds === null ? DEFAULT_FETCH_INTERVAL_SECONDS : Number(row.fetch_interval_seconds) }))
 	}
 }
 
