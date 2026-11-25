@@ -7,20 +7,20 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { validateWorkspaceManifest } from '../src/domain/workspace/schema'
 import {
-	acquireServerHold,
-	readActiveServerHold,
 	resourceJsonBytes,
 	revisionForBytes,
 	WORKSPACE_LAYOUT,
 	type FileNativePersistence,
 } from '../src/persistence'
-import { CURRENT_WORKSPACE_SCHEMA_VERSION, WORKSPACE_GITIGNORE_RULES } from '../src/product/workspace-schema'
+import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../src/product/workspace-schema'
 import { currentManifest, openTestPersistence, v5Manifest, writeManifest } from './support/workspace-layout'
 
 /**
  * schemaVersion 1 的 Workspace 版面（D62、D112、20 §2）：manifest 和 Access presets 檔案直接放在
  * Workspace 根目錄。交易日誌和鎖不在 Workspace 裡（D115），由 tests/persistence-core.test.ts 驗證。
  * 原本 uiux 的 schemaVersion 5 版面測試（`.transactions/`、`.persistence.lock` 的位置）改寫成這裡。
+ * 原本的 server hold（`.server-hold.json`）和 `.gitignore` 規則隨 P0-08 移除：Workspace 裡不再有執行期檔案，
+ * 同一個資料目錄只有一個實例改由實例守衛負責（D191）。
  */
 
 const roots: string[] = []
@@ -47,15 +47,12 @@ async function currentWorkspace(): Promise<Readonly<{ root: string; persistence:
 }
 
 describe('the schemaVersion 1 layout', () => {
-	it('keeps the manifest, the Access presets file and the server hold directly under the root', () => {
+	it('keeps the manifest and the Access presets file directly under the root, with no runtime files', () => {
 		expect(WORKSPACE_LAYOUT.id).toBe('v1')
 		expect(WORKSPACE_LAYOUT.manifestPath).toBe('workspace.json')
 		expect(WORKSPACE_LAYOUT.accessPresetsPath).toBe('access-presets.json')
-		expect(WORKSPACE_LAYOUT.serverHoldPath).toBe('.server-hold.json')
-		expect(WORKSPACE_LAYOUT.metadataFilePath('.server-hold-x.tmp')).toBe('.server-hold-x.tmp')
 		expect(WORKSPACE_LAYOUT.singletonFiles).toEqual(['workspace.json', 'access-presets.json'])
-		// 交易日誌和鎖不在 Workspace 裡，`.gitignore` 也不需要它們的規則（D115）。
-		expect(WORKSPACE_GITIGNORE_RULES).toEqual(['.server-hold.json', '.server-hold-*.tmp'])
+		expect(Object.keys(WORKSPACE_LAYOUT).sort()).toEqual(['accessPresetsPath', 'classifySingletonPath', 'id', 'manifestPath', 'singletonFiles'])
 	})
 
 	it('classifies the manifest and the Access presets file as their resources, and nothing else', () => {
@@ -104,18 +101,6 @@ describe('persistence on a schemaVersion 1 root', () => {
 		// 交易只碰資源檔。
 		await expect(persistence.withLock(() => persistence.applyFileTransaction([{ path: 'notes.txt', bytes: new TextEncoder().encode('x') }], 'test'))).rejects.toMatchObject({ code: 'persistence.path_rejected' })
 
-		const hold = await acquireServerHold(root, { layout: persistence.layout })
-		expect(hold).toBeDefined()
-		expect((await lstat(join(root, '.server-hold.json'))).isFile()).toBe(true)
-		expect((await readActiveServerHold(root, persistence.layout))?.token).toBe(hold!.hold.token)
-		await hold!.release()
-		expect((await readdir(root)).filter(name => name.endsWith('.tmp'))).toEqual([])
-	})
-
-	it('does not hold a root that has no manifest yet', async () => {
-		const root = await makeRoot()
-		expect(await acquireServerHold(root, { layout: WORKSPACE_LAYOUT })).toBeUndefined()
-		expect(await readdir(root)).toEqual([])
 	})
 
 	it('ignores files that are not resources of the layout', async () => {

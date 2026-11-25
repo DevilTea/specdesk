@@ -32,8 +32,3 @@ test-results/
 .impeccable-live/
 .specdesk-browser-test-*/
 .specdesk-server-smoke-*/
-
-# specdesk live-server Workspace hold (local runtime state, never canonical)
-**/.specdesk/.server-hold.json
-**/.specdesk/.server-hold-*.tmp
-

@@ -10,7 +10,7 @@ import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { checkWorkspaceSelection } from '../src/persistence/workspace-selection'
 import { WORKSPACE_LAYOUT } from '../src/persistence/paths'
-import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY, WORKSPACE_GITIGNORE_RULES } from '../src/product/workspace-schema'
+import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { insideGitWorkTree } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { openTestPersistence } from './support/workspace-layout'
@@ -45,9 +45,9 @@ async function expectInitialized(root: string): Promise<void> {
 	// 和儲存引擎寫的位元組相同：pretty-printed、key 排序（D59）。
 	expect(await readFile(join(root, 'workspace.json'))).toEqual(resourceJsonBytes(manifest))
 	expect(await readFile(join(root, 'access-presets.json'))).toEqual(resourceJsonBytes(builtInAccessPresetsFile()))
-	// Product Kit 檔案和預設 Locale 檔案隨後續階段的程式碼移出版控（D188），init 不再建立。
-	expect((await readdir(root)).sort()).toEqual(['.gitignore', 'access-presets.json', 'workspace.json'])
-	expect((await readFile(join(root, '.gitignore'), 'utf8')).split('\n').filter(Boolean)).toEqual([...WORKSPACE_GITIGNORE_RULES])
+	// Product Kit 檔案和預設 Locale 檔案隨後續階段的程式碼移出版控（D188），init 不再建立。Workspace 裡沒有執行期
+	// 檔案（server hold 由實例守衛取代，P0-08），所以也不寫 .gitignore。
+	expect((await readdir(root)).sort()).toEqual(['access-presets.json', 'workspace.json'])
 	expect(checkWorkspaceSelection(root, PRODUCT_WORKSPACE_SCHEMA_POLICY)).toEqual({ ok: true, layout: WORKSPACE_LAYOUT })
 	const persistence = openTestPersistence(root)
 	expect((await persistence.inspectWorkspace()).inspection).toMatchObject({ state: 'current', version: CURRENT_WORKSPACE_SCHEMA_VERSION })
@@ -108,23 +108,13 @@ describe('specdesk init', () => {
 		expect(await readdir(join(repository, '.specdesk'))).toEqual(['workspace.json'])
 	})
 
-	it('keeps an existing .gitignore and appends only the missing rules', async () => {
+	it('leaves an existing .gitignore as it is', async () => {
 		const cwd = await makeDirectory()
 		const root = join(cwd, 'ws')
 		await mkdir(root)
-		await writeFile(join(root, '.gitignore'), `# mine\n${WORKSPACE_GITIGNORE_RULES[0]}`)
+		await writeFile(join(root, '.gitignore'), '# mine\n')
 		expect(await runInitCommand({ cwd, workspace: 'ws', ...capture().options })).toBe(0)
-		expect(await readFile(join(root, '.gitignore'), 'utf8')).toBe(`# mine\n${WORKSPACE_GITIGNORE_RULES.join('\n')}\n`)
-	})
-
-	it('refuses a .gitignore that is not a regular file before writing anything', async () => {
-		const cwd = await makeDirectory()
-		const root = join(cwd, 'ws')
-		await mkdir(join(root, '.gitignore'), { recursive: true })
-		const run = capture()
-		expect(await runInitCommand({ cwd, workspace: 'ws', ...run.options })).toBe(2)
-		expect(run.stderr.join('\n')).toContain('.gitignore is not a regular file')
-		expect(await readdir(root)).toEqual(['.gitignore'])
+		expect(await readFile(join(root, '.gitignore'), 'utf8')).toBe('# mine\n')
 	})
 
 	// Owner ruling 2 of https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18870730

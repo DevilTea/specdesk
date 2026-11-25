@@ -6,10 +6,10 @@ import { isCatalogKey, isHumanOnlyKey, keysOfPreset, PERMISSION_KEYS } from '../
 import { memberLabel, memberLabelName, type LabelPreset } from '../application/access/labels'
 import { presetNameKey } from '../domain/access-presets/schema'
 import { isMemberKind, type MemberKind } from '../application/access/principal'
-import { resolveWorkspacePath, WORKSPACE_LAYOUT, type WorkspaceLayout } from '../persistence/paths'
+import { resolveWorkspacePath, WORKSPACE_LAYOUT } from '../persistence/paths'
 import type { WorkspaceSchemaPolicy } from '../persistence/schema-policy'
 import { checkWorkspaceSelection, selectWorkspace } from '../persistence/workspace-selection'
-import { readActiveServerHold } from '../persistence/server-hold'
+import { readInstanceHolder } from '../platform/instance-guard/holder'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../product/workspace-schema'
 import { generateHint } from '../server/access/credentials'
 import { readWorkspaceAccessPresets } from '../server/access/workspace-presets'
@@ -250,11 +250,6 @@ async function requireWorkspace(workspace: string | undefined, cwd: string, sche
 		throw new AccessError('access.workspace_invalid', `${selection.root} is not an initialized specdesk Workspace (no ${manifestPath}). Run specdesk init first.`)
 	}
 	return workspaceRealRoot(selection.root)
-}
-
-/** The layout of a Workspace: the only one. */
-function workspaceLayout(): Promise<WorkspaceLayout> {
-	return Promise.resolve(WORKSPACE_LAYOUT)
 }
 
 async function openStore(context: Context, create: boolean): Promise<AccessStore | undefined> {
@@ -546,19 +541,31 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 
 /**
  * The default `invite create` origin (Clause 01a1144e-568f-7f4b-9d37-0aa746286a3f): the loopback
- * origin on the server's port. A server running on this host for the Workspace records its loopback
- * origin in its hold; otherwise the port is the one `specdesk dev` would use (`NITRO_PORT`, `PORT`, 3000).
+ * origin on the server's port. 執行中的伺服器把內部 origin 記在資料目錄的 `instance.json`（實例守衛，P0-08；
+ * 取代原本 Workspace 裡的 server hold）。這裡只讀那個檔案，不取得實例守衛（D193）；檔案是同一台主機上、
+ * 程序還在的伺服器寫的才採用，否則用 `specdesk dev` 會用的 port（`NITRO_PORT`、`PORT`、3000）。
+ * 一個資料目錄只有一個伺服器，過渡期它服務的是 `specdesk dev --workspace` 選定的 Workspace。
  */
 async function defaultInviteOrigin(context: Context): Promise<string> {
-	const hold = await workspaceLayout().then(layout => readActiveServerHold(context.workspaceRoot, layout)).catch(() => undefined)
-	if (hold?.origin && hold.hostname === hostname()) {
+	const holder = readInstanceHolder(context.home)
+	if (holder?.origin && holder.hostname === hostname() && isProcessAlive(holder.pid)) {
 		try {
-			const recorded = new URL(hold.origin)
+			const recorded = new URL(holder.origin)
 			if (recorded.protocol === 'http:' && isLoopbackHostname(recorded.hostname)) return recorded.origin
 		}
 		catch { /* fall back to the configured port */ }
 	}
 	return `http://${DEFAULT_LOOPBACK_BIND_HOST}:${resolveListenPort(context.env)}`
+}
+
+function isProcessAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0)
+		return true
+	}
+	catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === 'EPERM'
+	}
 }
 
 /** `session revoke` takes either one positional session id or `--member <nick>`. */

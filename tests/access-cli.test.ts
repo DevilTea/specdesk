@@ -10,12 +10,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { HUMAN_ONLY_PERMISSION_KEYS, PERMISSION_KEYS } from '../src/application/access/keys'
 import { createLeaseManager } from '../src/application/access/leases'
 import { runAccessCommand } from '../src/cli/access'
-import { acquireServerHold } from '../src/persistence/server-hold'
+import { acquireDataDirectoryGuard, createInstanceHolder } from '../src/platform/instance-guard'
 import { verifyCredential } from '../src/server/access/roster'
 import { AccessService, agentAccessOption } from '../src/server/access/service'
 import { AccessStore, accessStorePaths } from '../src/server/access/store'
 import { presetKeys } from './support/access'
-import { CURRENT_TEST_LAYOUT, writeCurrentWorkspace } from './support/workspace-layout'
+import { writeCurrentWorkspace } from './support/workspace-layout'
 
 const CLI = join(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'specdesk.mjs')
 const cleanup: string[] = []
@@ -113,19 +113,23 @@ describe('specdesk access commands', () => {
 	})
 
 	it('names the loopback origin on the server\'s port when invite create has no --origin', async () => {
-		const { workspace, run, runWithEnv } = await setup()
+		const { workspace, home, run, runWithEnv } = await setup()
 		await run('member', 'add', 'mei', '--preset', 'Reviewer', '--workspace', workspace)
 		const link = (output: string) => output.match(/(\S+)\/login#specdesk_i_/u)?.[1]
 		expect(link((await run('invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:3000')
 		// The port specdesk dev would use, as Nitro reads it.
 		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
 		expect(link((await runWithEnv({ PORT: '4555', NITRO_PORT: '4666' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4666')
-		// A server running for this Workspace records its loopback origin; that port wins.
-		const hold = (await acquireServerHold(workspace, { origin: 'http://[::1]:4777', layout: CURRENT_TEST_LAYOUT }))!
+		// 執行中的伺服器把內部 origin 記在資料目錄的 instance.json（實例守衛，P0-08）；那個 port 優先。CLI 只讀那個
+		// 檔案，不取得守衛（D193），所以守衛被持有時照樣執行。
+		const guard = acquireDataDirectoryGuard({ dataDirectory: home, holder: createInstanceHolder({ dataDirectory: home }) })
 		try {
+			guard.recordOrigin('http://[::1]:4777')
 			expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://[::1]:4777')
 		}
-		finally { await hold.release() }
+		finally { guard.release() }
+		// 正常釋放後沒有記錄，回到設定的 port。
+		expect(link((await runWithEnv({ PORT: '4555' }, 'invite', 'create', '--member', 'mei', '--workspace', workspace)).out)).toBe('http://127.0.0.1:4555')
 		// An explicit --origin still wins.
 		expect(link((await run('invite', 'create', '--member', 'mei', '--origin', 'https://specdesk.corp.example', '--workspace', workspace)).out)).toBe('https://specdesk.corp.example')
 	})

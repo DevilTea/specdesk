@@ -125,7 +125,7 @@ describe('specdesk init (Clause 01a1144e-55a3)', () => {
 		const root = join(parent, 'ws')
 		expect(await runInitCommand({ workspace: root, cwd: parent, env: { SPECDESK_HOME: join(parent, 'home') }, stdout: () => undefined, stderr: () => undefined })).toBe(0)
 		expect(JSON.parse(await readFile(join(root, ACCESS_PRESETS_FILENAME), 'utf8'))).toEqual(builtInAccessPresetsFile())
-		expect((await readdir(root)).sort()).toEqual(['.gitignore', 'access-presets.json', 'workspace.json'])
+		expect((await readdir(root)).sort()).toEqual(['access-presets.json', 'workspace.json'])
 	})
 
 	it('refuses to initialize a directory that already holds a presets file', async () => {

@@ -30,7 +30,7 @@ export type WorkspaceSelection =
 /**
  * The entry check for a selected Workspace directory (`--workspace`, a discovered one, or the
  * packaged server's configured root): Clause 01a126c7-7c2a-7bb7-b4db-c86fa04ac9e9. It reads only the
- * manifest files, so a caller runs it before any lock, server hold, recovery, read or write.
+ * manifest files, so a caller runs it before any lock, recovery, read or write.
  *
  * A directory whose `.specdesk/workspace.json` exists is the parent of a root (`relocated_parent`),
  * unless that child manifest's `schemaVersion` is not the policy's current version: then it is
