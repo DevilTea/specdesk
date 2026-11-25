@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises'
 import type { Kysely } from 'kysely'
 
 import { diagnostics } from '../../logging/diagnostics'
+import { auditErrorSummary } from '../../platform/accounts/audit'
 import type { PlatformSchema } from '../../platform/database/schema'
 import type { ProjectActor, ProjectService, ProjectView } from '../../platform/projects/service'
 import { projectDataLayout } from './layout'
@@ -65,7 +66,10 @@ export type ProjectLifecycleHooks = Readonly<{
 
 export type ArchiveOutcome = Readonly<{
 	project: ProjectView
-	/** 還沒歸檔進 Git 的留言串（D185）；歸檔 merge 失敗時 `archiveMergeError` 有原因。 */
+	/**
+	 * 還沒歸檔進 Git 的留言串（D185）；歸檔 merge 失敗時 `archiveMergeError` 是錯誤代碼和失敗的分類（`auditErrorSummary`，
+	 * 例如 `repository.write_failed (auth)`；沒有代碼的錯誤是 `unexpected_error`），不帶錯誤訊息（D205）。
+	 */
 	unarchivedThreads: readonly string[]
 	archiveMergeError: string | null
 }>
@@ -137,8 +141,9 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 					unarchivedThreads = (await hooks.archiveFinalizedThreads?.(target.id))?.unarchived ?? []
 				}
 				catch (error) {
-					archiveMergeError = errorMessage(error)
-					diagnostics.warn(`specdesk: the archive merge of project ${target.slug} failed; its finalized threads stay in the database: ${archiveMergeError}`)
+					// 回應和 audit log 只帶錯誤代碼和分類，完整的訊息（可能有 git 的輸出）只寫進伺服器的 log（D205）。
+					archiveMergeError = auditErrorSummary(error)
+					diagnostics.warn(`specdesk: the archive merge of project ${target.slug} failed; its finalized threads stay in the database: ${errorMessage(error)}`)
 				}
 				project = await gate.exclusive(target.id, () => projects.archive(target.id, actor, { unarchivedThreads, archiveMergeError }))
 			}
@@ -191,8 +196,9 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 				remainingBackupRefs = (await hooks.deleteRemoteBackups(target.id)).remaining
 			}
 			catch (error) {
-				// 盡量刪除：刪不掉照樣繼續，留下紀錄讓人手動清理（29 §7）。
-				remainingBackupRefs = [`(could not list or delete the backup refs: ${errorMessage(error)})`]
+				// 盡量刪除：刪不掉照樣繼續，留下紀錄讓人手動清理（29 §7）。紀錄只帶錯誤代碼和分類（D205）。
+				diagnostics.warn(`specdesk: could not list or delete the remote backup refs of project ${target.slug}: ${errorMessage(error)}`)
+				remainingBackupRefs = [`(could not list or delete the backup refs: ${auditErrorSummary(error)})`]
 			}
 		}
 		// 屏障：等進行中的讀寫結束、關掉 context，之後才刪目錄。

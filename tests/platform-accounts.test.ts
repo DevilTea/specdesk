@@ -222,7 +222,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		}
 		expect(await auditOf(created.account.id)).toEqual(['account.created', 'account.password_set'])
 		const createdEvent = (await accounts.audit({ targetId: created.account.id })).find(event => event.action === 'account.created')!
-		expect(createdEvent.actor).toEqual({ kind: 'account', accountId: admin.account.id, label: null })
+		expect(createdEvent.actor).toEqual({ kind: 'account', accountId: admin.account.id, label: null, username: admin.account.username, displayName: admin.account.displayName, token: null })
 	})
 
 	it('refuses an expired link, a used link, a mistyped link and a too short password without spending the link', async () => {
@@ -323,7 +323,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		expect((await accounts.updateProfile(user.account.id, { displayName: '新名字' }, CLI)).changed).toBe(false)
 		expect(await auditOf(user.account.id)).toEqual(['account.created', 'account.password_set', 'account.admin_granted', 'account.admin_revoked', 'account.updated'])
 		const cli = (await accounts.audit({ targetId: user.account.id }))[0]!
-		expect(cli.actor).toEqual({ kind: 'cli', accountId: null, label: 'tester' })
+		expect(cli.actor).toEqual({ kind: 'cli', accountId: null, label: 'tester', username: null, displayName: null, token: null })
 	})
 
 	it('keeps usernames and emails unique, ignoring case, and validates them', async () => {

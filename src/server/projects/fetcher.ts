@@ -148,12 +148,13 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 	 * 認證失效；fetch 進行中連線設定已經改了（專案管理者換了認證或重新驗證）時不標。比對和寫入在同一個交易裡
 	 * （條件寫入），不是先比對再寫。
 	 */
-	async function markCredentialsFailed(projectId: string, stampAtStart: ConnectionStamp | undefined): Promise<boolean> {
+	async function markCredentialsFailed(projectId: string, stampAtStart: ConnectionStamp | undefined, failure: FetchFailure): Promise<boolean> {
 		if (!stampAtStart) return false
 		await options.beforeMarkCredentialsFailed?.(projectId)
 		let marked
 		try {
-			marked = await (await options.projects()).markCredentialsFailedIf(projectId, { kind: 'system' }, (trx, id) => holdsConnectionStamp(trx, id, stampAtStart))
+			// 操作紀錄只記失敗的分類（D202、D205）。
+			marked = await (await options.projects()).markCredentialsFailedIf(projectId, { kind: 'system' }, (trx, id) => holdsConnectionStamp(trx, id, stampAtStart), failure)
 		}
 		catch (error) {
 			// 已經是認證失效，或專案剛好被刪除：不必再標。
@@ -177,7 +178,7 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 		const failed = async (failure: FetchFailure, detail: string | undefined): Promise<FetchOutcome> => {
 			record(projectId, { at: new Date(now()).toISOString(), ok: false, failure }, detail)
 			if (failure !== 'credential' && !(CREDENTIAL_FAILURES as readonly string[]).includes(failure)) return { fetched: false, reason: 'failed' }
-			return await markCredentialsFailed(projectId, stamp) ? { fetched: false, reason: 'credentials_failed' } : { fetched: false, reason: 'failed' }
+			return await markCredentialsFailed(projectId, stamp, failure) ?{ fetched: false, reason: 'credentials_failed' } : { fetched: false, reason: 'failed' }
 		}
 		// 遠端 URL 每次都照目前的平台設定重新檢查（本機路徑可能已經關掉，D26）。
 		let remote: ParsedRemote
@@ -247,6 +248,12 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 			if (cloned.skipped) return { fetched: false, reason: 'failed' }
 			unopenable.delete(projectId)
 			record(projectId, { at: new Date(now()).toISOString(), ok: true, recloned: true })
+			try {
+				await repositories.recordRecloned(projectId)
+			}
+			catch (error) {
+				diagnostics.warn(`specdesk: could not record the new clone of project ${projectId} in its operation log: ${error instanceof Error ? error.message : String(error)}`)
+			}
 			await notify(options.onRecloned, projectId, 'reloading the project after a new clone')
 			await notify(options.onFetched, projectId, 'a step after fetching')
 			return { fetched: true, recloned: true }

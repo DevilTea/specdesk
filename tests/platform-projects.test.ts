@@ -232,7 +232,9 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		expect(await refusal(projects.assignProjectAdmin(project.slug, { accountId: user.id }, user.actor))).toBe('platform.admin_required')
 		const assigned = await projects.assignProjectAdmin(project.slug, { accountId: platformAdmin.id }, platformAdmin.actor)
 		expect(assigned.permissions).toContain('project.admin')
-		expect(await projects.projectAudit(project.slug, platformAdmin.actor)).toEqual([])
+		// 專案的操作紀錄也記下成員的變更（22 §4），專案的成員看得到平台管理員加進了專案。
+		expect((await projects.projectAudit(project.slug, platformAdmin.actor)).map(item => [item.action, item.target?.id, item.details?.adminAssignment ?? null]))
+			.toEqual([['project.member_added', platformAdmin.id, true], ['project.created', project.id, null]])
 		const [event] = await listAudit(database.db, { targetId: platformAdmin.id })
 		expect(event).toMatchObject({ scope: 'platform', projectId: project.id, action: 'project.admin_assigned', actor: { kind: 'account', accountId: platformAdmin.id }, details: { self: true, addedAsMember: true, roleName: '專案管理' } })
 		// 指派別人也記進平台 audit log。
@@ -250,7 +252,7 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		await projects.deleteRole(project.slug, role.id, admin.actor)
 		await projects.removeMember(project.slug, member.id, admin.actor)
 		const events = await projects.projectAudit(project.slug, admin.actor)
-		expect(events.map(event => event.action)).toEqual(['project.member_removed', 'project.role_deleted', 'project.member_roles_changed', 'project.role_created', 'project.member_added'])
+		expect(events.map(event => event.action)).toEqual(['project.member_removed', 'project.role_deleted', 'project.member_roles_changed', 'project.role_created', 'project.member_added', 'project.created'])
 		expect(events.every(event => event.scope === 'project' && event.projectId === project.id && event.actor.accountId === admin.id)).toBe(true)
 		// 平台的 audit log 不列專案層級的紀錄。
 		expect((await listAudit(database.db, { projectId: project.id })).map(event => event.action)).toEqual(['project.created'])

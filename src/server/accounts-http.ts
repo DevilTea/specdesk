@@ -1,11 +1,13 @@
 import { getQuery, getRouterParam, readBody, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
 import { z } from 'zod'
 
+import { AuditQueryError } from '../platform/accounts/audit'
 import { describeProvider } from '../platform/accounts/providers'
 import { clientAddress } from '../platform/accounts/rate-limit'
 import { SESSION_COOKIE_NAME, setupLinkUrl } from '../platform/accounts/secrets'
 import { AccountError, ACCOUNT_ERROR_HTTP_STATUS, MAX_SETUP_LINK_HOURS, type AccountService, type AccountView, type IssuedSetupLink } from '../platform/accounts/service'
 import { getPlatformConfig } from '../platform/config'
+import { auditQueryErrorBody, parseAuditQuery } from './audit-http'
 import { parseHttpPayload } from './authoring-http'
 import { clearedCookie, requestPrincipal, secureCookieFor, sessionCookie } from './access/http'
 import { requestOrigin, servesRosterAdministration } from './loopback-guard'
@@ -24,7 +26,7 @@ import { getAccountService } from './platform-accounts'
  * 一次性的設定連結）：
  * - `GET /api/platform/accounts`、`POST /api/platform/accounts`、`PATCH /api/platform/accounts/:id`
  *   （`displayName`、`email`、`admin`、`active`）、`POST /api/platform/accounts/:id/setup-link`；
- * - `GET /api/platform/audit`：平台 audit log。
+ * - `GET /api/platform/audit`：平台 audit log，`{ events, nextCursor }`（篩選和分頁見 `audit-http.ts`）。
  *
  * 權杖只放在設定連結網址的 fragment 和請求的 body 裡，不放在路徑或查詢參數，不會進 log。
  */
@@ -237,8 +239,21 @@ export async function regenerateSetupLinkForHttp(event: H3Event, services: HttpA
 	}, 201)
 }
 
-export function listAuditForHttp(event: H3Event, services: HttpAccountServices = defaults) {
-	const query = getQuery(event)
-	const limit = typeof query.limit === 'string' && /^\d{1,4}$/u.test(query.limit) ? Number(query.limit) : 100
-	return admin(event, services, async accounts => ({ events: await accounts.audit({ limit }) }))
+/**
+ * 平台 audit log（P0-16）：只給啟用中的平台管理員（cookie session、loopback 或 https 的 origin，和其他平台管理一樣）。
+ * `{ events, nextCursor }`，篩選和分頁的參數見 `audit-http.ts`；只有平台層級的紀錄，不含任何專案的操作紀錄（29 §2）。
+ * 權限先檢查，參數之後才看：不是平台管理員的人一律得到 403。
+ */
+export async function listAuditForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const accounts = await services.accounts()
+	const allowed = await requireAdmin(event, accounts)
+	if (!allowed.ok) return allowed.response
+	try {
+		const page = await accounts.auditLog(parseAuditQuery(getQuery(event), { allowProject: true }))
+		return respond(event, 200, { events: page.events, nextCursor: page.nextCursor })
+	}
+	catch (error) {
+		if (error instanceof AuditQueryError) return respond(event, 400, auditQueryErrorBody(error))
+		throw error
+	}
 }

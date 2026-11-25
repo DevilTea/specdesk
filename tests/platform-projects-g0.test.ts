@@ -556,7 +556,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 				// 同一個資料庫裡其他測試的專案也會被這一輪 fetch 到（它們的 clone 在別的資料目錄），只看這個專案。
 				expect(fetched.filter(id => id === p.id)).toEqual([p.id, p.id])
 				const states = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action === 'project.state_changed').map(event => event.details)
-				expect(states).toEqual(expect.arrayContaining([{ from: ['ready'], to: ['credentials_failed'] }, { from: ['credentials_failed'], to: ['ready'] }]))
+				expect(states).toEqual(expect.arrayContaining([{ failure: 'auth', from: ['ready'], to: ['credentials_failed'] }, { from: ['credentials_failed'], to: ['ready'] }]))
 				// 沒有任何 log 帶 token。
 				expect(logged.join('\n')).not.toMatch(new RegExp(`${token}|${newToken}|wrong-token-123456`, 'u'))
 			}
@@ -721,6 +721,10 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		expect((await repositories.repository(p.id))?.defaultBranch).toBe('main')
 		expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
 		expect((await repositories.repository(p.id))?.defaultBranch).toBe('develop')
+		// 專案共用的設定以預設分支上的版本為準（D166），所以改變記進操作紀錄（P0-16）；沒有改變的 fetch 不記。
+		expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
+		const changes = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action === 'project.default_branch_changed')
+		expect(changes).toEqual([expect.objectContaining({ actor: expect.objectContaining({ kind: 'system' }), details: { from: 'main', to: 'develop' } })])
 	})
 
 	it('clones a ready project again when its clone directory is missing (23 §6)', async () => {
@@ -737,6 +741,8 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		expect(fetcher.status(p.id)).toMatchObject({ ok: true, recloned: true })
 		expect(recloned).toEqual([p.id])
 		expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true })
+		// 重新 clone 記進操作紀錄（P0-16），只記一次。
+		expect((await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action === 'project.recloned').map(event => event.actor.kind)).toEqual(['system'])
 	})
 
 	it('does not fetch archived projects, waits for an in-flight fetch when archiving, and resumes after unarchiving', async () => {
