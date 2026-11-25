@@ -23,7 +23,7 @@
 1. **流程**：
    1. 設定遠端 URL 和認證，以及 Workspace 資料夾在 repo 裡的路徑（D70，預設是 `.specdesk/`，D89）；
    2. 檢查這個 repo 沒有被平台上其他使用中的專案綁定：比對正規化後的遠端 URL，已經被綁定就拒絕；綁定它的專案已經刪除時可以重新綁定（D117、D136）。
-   3. 驗證連線：`git ls-remote` 確認讀取權限；push 一個暫時的 ref（例如 `refs/specdesk/setup-check`）確認寫入權限，之後刪掉。平台會不會接受 `refs/heads/` 以外的 ref 還沒查證，不接受就改用暫時分支。這次測試的結果也決定變更集備份用哪一種 ref（D87，見 §3）；
+   3. 驗證連線。SSH 先確認主機金鑰〔共識：D201〕：精靈連線取得主機金鑰並顯示指紋，專案管理者對照平台公布的指紋確認後才儲存，也可以直接貼上 known_hosts；不自動信任第一次連線。之後主機金鑰改變時停止連線，專案進入認證失效，要重新確認（D202）。接著 `git ls-remote` 確認讀取權限；push 一個暫時的 ref（例如 `refs/specdesk/setup-check`）確認寫入權限，之後刪掉。平台會不會接受 `refs/heads/` 以外的 ref 還沒查證，不接受就改用暫時分支。這次測試的結果也決定變更集備份用哪一種 ref（D87，見 §3）；
    4. 偵測預設分支（`git ls-remote --symref <遠端> HEAD`），允許覆寫。repo 是空的（沒有任何 commit）時拒絕，提示先在平台上建立第一個 commit，例如勾選「加上 README」；merge 流程因此不必處理沒有父 commit 的情況〔共識：D175〕；
    5. clone 到服務的資料目錄；
    6. 檢查 repo 裡有沒有 Workspace。沒有的話，建立 Workspace 本身就是第一個變更集，同樣要核准並 merge。這時 Workspace 設定還不存在，允許的目標分支只有預設分支。repo 的預設分支只用在這一步，以及當作預設目標分支和歸檔分支的初始值（D83）。
@@ -39,6 +39,7 @@
    - **以哪個分支的版本為準**〔共識：D166〕：核准規則、能否核准自己的變更、merge 方向這類跟著變更集判斷的設定，以目標分支上的版本為準（D124）；長期分支清單、預設目標分支、歸檔分支、歸檔設定（D99）、個人 token 政策（D85）這類整個專案共用的設定，以專案預設分支上的版本為準（遠端的 HEAD，資料庫有「預設分支的覆寫」時以覆寫為準）。修改都走變更集。
 5. **誰能設定**：有「專案管理」職責的成員（D122）。專案的建立者預設得到這個職責（D117、D131，見 [29](29-platform-accounts.md) §6）。
 6. **fetch**：D22 不用 webhook，所以服務定期 fetch 才知道目標分支有沒有前進；merge 前也一定 fetch 一次。
+7. **遠端 URL 在 clone 之後不能改**〔共識：D203〕：要換 repo 就建立新專案。GitHub、GitLab 上改名的 repo 會轉址，原本的 URL 照樣能用。clone 之後更換遠端 URL 列入 [backlog](../backlog.md)。
 
 ## 3. 變更集〔共識：D135〕
 
@@ -162,6 +163,7 @@
 - 匯入有 passphrase 的 SSH 私鑰第一版不支援，列入 [backlog](../backlog.md)。
 - ~~**不做 GitHub App**（D27）~~：2026-11-20 改列 [backlog](../backlog.md)（D119）。平台集中管理很多 repo 時，一個 App 涵蓋多個 repo 確實比較方便；但 installation token 每小時要用 App 的私鑰呼叫一次 GitHub API 換發，違反「只用 git」的原則，而且 GitLab 沒有對應的機制。第一版維持 SSH 金鑰或 HTTPS token。
 - **認證失效**：fetch 或 push 因為認證失敗時，專案顯示「認證失效」，通知專案管理者，寫入暫停，直到重新設定。
+  - 已經 clone 的專案，fetch 或 push 回應找不到 repo（GitHub 對撤銷的 token 常回 404），或主機金鑰改變，也算認證失效；網路斷線這類暫時性錯誤只記錄、繼續重試〔共識：D202〕。
 - 認證不進 repo，也不寫進 log。
 - Git author 用 bot 身分；參與的人用 trailer 標註（見 [22 核准](22-access-approval.md)）。
 

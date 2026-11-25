@@ -230,6 +230,12 @@
 | D195 | 本機帳號的細節：重新產生設定連結就是重設密碼，同時清掉目前的密碼；設定連結預設 24 小時有效；session 閒置 14 天或登入滿 30 天失效；停用或拿掉最後一位平台管理員不擋，由 CLI 補救；平台 audit log 不記登入成功或失敗（失敗由頻率限制處理） | [29](cross-cutting/29-platform-accounts.md) |
 | D196 | 專案 slug：1–40 個小寫英數字和 `-`，開頭和結尾是英數字；平台內不重複；建立後不能改；不能長得像專案 ID；專案刪除後可以重新使用 | [29](cross-cutting/29-platform-accounts.md) |
 | D197 | 專案狀態表沒寫明的格子：認證失效時留言、核准、定案也暫停；封存時不能新增成員、加職責、發 token 或改 G0 設定，但可以縮減存取（移除成員、拿掉職責、撤銷 token，仍受最後一位專案管理的限制）；設定中的專案可以封存 | [29](cross-cutting/29-platform-accounts.md) |
+| D198 | token 的權限在建立時明確選定，本人之後拿到新職責不會跟著變大；本人可以在 Workbench 調整自己 token 的權限、限定的職責和名稱，仍受上限限制、類型不能改；實際權限是選定權限和目前上限的交集，每次請求重新計算；token 名稱是它和擁有者一起顯示的身分 | [22](cross-cutting/22-access-approval.md) |
+| D199 | 平台調低 token 最長效期時，超過的既有 token 撤銷並記進操作紀錄，調回來也不會恢復 | [22](cross-cutting/22-access-approval.md)、[29](cross-cutting/29-platform-accounts.md) |
+| D200 | 專案管理者可以撤銷成員的 token（不能建立或調整），記進操作紀錄，封存中也可以 | [22](cross-cutting/22-access-approval.md) |
+| D201 | SSH 主機金鑰：G0 精靈取得後顯示指紋，由專案管理者確認才儲存，也可以貼上 known_hosts；不自動信任第一次連線；之後改變時停止連線、要重新確認 | [23](cross-cutting/23-git-team-server.md) |
+| D202 | 已經 clone 的專案，fetch 或 push 找不到 repo、主機金鑰改變，也算認證失效；暫時性錯誤只記錄並重試 | [23](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md) |
+| D203 | 遠端 URL 在 clone 之後不能改，要換 repo 就建立新專案；更換遠端 URL 列入 backlog | [23](cross-cutting/23-git-team-server.md) |
 
 ## 既有、可以重用的決策
 
