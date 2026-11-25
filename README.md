@@ -2,7 +2,7 @@
 
 The `specdesk` package is the single-package home for the specdesk local-first UI/UX specification, preview, and review workbench.
 
-The package provides a Nuxt SPA and a unified Nitro server. `specdesk init` creates a minimal current-schema file-native Workspace, by default in `.specdesk/` at the top of your Git repository, and `specdesk dev` selects one Workspace and starts the Workbench/API/MCP process against it.
+The package provides a Nuxt SPA and a unified Nitro server. `specdesk dev` starts the platform: projects are created on it, and each project connects its spec repository (G0), which the server clones into its data directory itself; it never serves a local checkout (D25). `specdesk init` creates a minimal current-schema file-native Workspace, by default in `.specdesk/` at the top of your Git repository, ready to commit and push.
 
 ## Requirements
 
@@ -17,18 +17,22 @@ export SPECDESK_SECRET_KEY="$(openssl rand -base64 32)"   # required in every mo
 pnpm dev
 ```
 
-For product use, initialize a Workspace once and then start the unified server:
+For product use, start the platform, create a project and connect its repository:
 
 ```sh
-specdesk init   # creates <git toplevel>/.specdesk/, or --workspace <dir>; refuses outside a Git work tree
-specdesk dev    # from anywhere in the repository
+specdesk account create alice --admin                       # the first platform administrator (a one-time setup link)
+specdesk dev --project spec                                 # the platform; --project names the project of the routes not yet scoped per project
+specdesk project create spec --name "Spec" --admin alice    # or in the Workbench
+# then connect the repository (G0) in the Workbench or over HTTP: see "Connecting the repository (G0)"
 ```
+
+`specdesk init` (`<git toplevel>/.specdesk/`, or `--workspace <dir>`; refuses outside a Git work tree) still writes a Workspace into a checkout of your own, for example to commit it before G0. A repository without a Workspace connects too: the project is then **uninitialized** until its initialization change set is merged.
 
 `specdesk init` writes `workspace.json`, an `access-presets.json` holding the built-in Access presets (Viewer, Reviewer, Editor and Owner). The Workspace holds no runtime files: transaction logs and locks live in the data directory. It refuses a directory that is `$SPECDESK_HOME` (default `~/.specdesk`), lies inside it or contains it, since that directory holds host-local rosters.
 
-**Git is required.** `specdesk init` and `specdesk dev`, and the packaged server however it is started, refuse a Workspace root that is not inside a Git work tree, or when `git` cannot be run to tell: they print `workspace.git_required`, exit with status 2 and write, lock and listen to nothing. A root that does not exist yet is checked in its nearest existing ancestor, and `specdesk init` outside a work tree creates no `./.specdesk/`. A Workspace copied without its `.git` therefore cannot start until it is in a work tree again. specdesk keeps no version history of its own: Git is the history. Discovery and every other command never need Git.
+**Git is required.** `specdesk init` refuses a Workspace root that is not inside a Git work tree, or when `git` cannot be run to tell: it prints `workspace.git_required`, exits with status 2 and writes nothing. A root that does not exist yet is checked in its nearest existing ancestor, and `specdesk init` outside a work tree creates no `./.specdesk/`. The server runs `git` (and `ssh` for SSH remotes) to connect, clone and fetch each project's repository. specdesk keeps no version history of its own: Git is the history. Discovery and every other command never need Git.
 
-Every command that acts on a Workspace (`dev` and the access commands) takes an optional `--workspace <dir>`: the Workspace root, or a directory whose `.specdesk/` holds one. Without it, the command uses the `.specdesk/` of the nearest directory, from the current one upward to your home directory, that has a `.specdesk/workspace.json`; outside your home directory it looks only in the current directory. When that is a Workspace from before `schemaVersion` 5, whose `.specdesk/` held only its metadata, its parent directory is the Workspace. The search refuses a `.specdesk/` that is a symbolic link, that another user owns or others can write, or that sits in a directory others can write (such as `/tmp`) and you do not own; pass `--workspace` to select such a Workspace explicitly. Where the platform has no user id (Windows), only these bounds and the symbolic link check apply.
+Every command that acts on a Workspace (`init` and the access commands) takes an optional `--workspace <dir>`: the Workspace root, or a directory whose `.specdesk/` holds one. Without it, the command uses the `.specdesk/` of the nearest directory, from the current one upward to your home directory, that has a `.specdesk/workspace.json`; outside your home directory it looks only in the current directory. When that is a Workspace from before `schemaVersion` 5, whose `.specdesk/` held only its metadata, its parent directory is the Workspace. The search refuses a `.specdesk/` that is a symbolic link, that another user owns or others can write, or that sits in a directory others can write (such as `/tmp`) and you do not own; pass `--workspace` to select such a Workspace explicitly. Where the platform has no user id (Windows), only these bounds and the symbolic link check apply.
 
 ## Platform configuration
 
@@ -46,7 +50,7 @@ The key is base64 (standard or URL-safe alphabet, padding optional) that decodes
 
 Secrets can be passed as files instead, for Docker secrets: set `<NAME>_FILE` to a path, and specdesk reads the file and removes one trailing newline. Setting both `<NAME>` and `<NAME>_FILE` is an error. This works for `SPECDESK_SECRET_KEY`, `SPECDESK_SECRET_KEY_PREVIOUS` and `SPECDESK_DATABASE_URL`. Secret values never appear in configuration errors, and the server's logs redact them where they appear verbatim. The read-only view of the effective settings shows a secret only as set or unset, and a database URL without its password and query string.
 
-Child processes do not inherit the secrets: `specdesk dev` removes them from its own environment before it starts any helper process (such as esbuild or `git`) and passes them only to the server it starts, and the packaged server (outside `nuxt dev`) removes them from its own environment after reading them, so `git` and the other processes it starts do not see them. This does not erase them from the operating system: on Linux, `/proc/<pid>/environ` of the server process still shows the environment it was started with, to the same user and to root, and on macOS the same user can see a process's initial environment with `ps -E`. To keep a secret out of the environment entirely, pass it with `<NAME>_FILE`.
+Child processes do not inherit the secrets: `specdesk dev` removes them from its own environment before it starts any helper process (such as esbuild) and passes them only to the server it starts, and the packaged server (outside `nuxt dev`) removes them from its own environment after reading them; besides, the server runs `git` with an environment built from scratch (see [Connecting the repository (G0)](#connecting-the-repository-g0)). This does not erase them from the operating system: on Linux, `/proc/<pid>/environ` of the server process still shows the environment it was started with, to the same user and to root, and on macOS the same user can see a process's initial environment with `ps -E`. To keep a secret out of the environment entirely, pass it with `<NAME>_FILE`.
 
 A PostgreSQL password must percent-encode reserved characters such as `@`, `/`, `:`, `?` and `#` (for example `p%40ss` for `p@ss`); a URL with an unencoded `@` in its host, database name or query is refused, because the password would otherwise end up in the host or path.
 
@@ -112,7 +116,7 @@ Clones, worktrees and transaction logs stay on the local disk, so even with Post
 
 A clean shutdown (`SIGTERM`, `SIGINT`) releases both. When updating, stop the old instance before starting the new one; never overlap them (for example, use Kubernetes' `Recreate` strategy, not a rolling update). The access, account and project commands (`specdesk member`, `access`, `account`, `project`) do not take the guard and run while the server runs (D193). `nuxt dev` takes the guard too. When it reloads, the new worker waits for the old one to release the guard; stopping `nuxt dev` with Ctrl+C ends its workers without a clean shutdown, so the next `nuxt dev` waits for the old lease to expire. In both cases it waits at most 70 seconds, says what it is waiting for, and then refuses like any other server.
 
-Inside the data directory each project has its own subdirectory, `projects/<project id>/`, for its clone, its change-set worktrees and its transaction logs. Until projects exist (P0-06), the Workspace that `specdesk dev` serves is the one project.
+Inside the data directory each project has its own subdirectory, `projects/<project id>/`, for its clone (made by G0), its change-set worktrees and its transaction logs.
 
 ## Platform accounts and sign-in
 
@@ -162,7 +166,7 @@ The client address is the connection's peer address, unless `SPECDESK_TRUST_PROX
 
 A **project** is one spec repository and its Workspace (29 §1). It has an internal id (UUIDv7), a **slug** used in its endpoints (1 to 40 lowercase letters, digits and `-`, starting and ending with a letter or digit, unique, never changed, never shaped like a project id), a name and a state. Projects, their members and their roles live in the platform database, never in Git.
 
-- **Creating a project** (29 §6): only platform administrators by default (`SPECDESK_PROJECT_CREATORS=admins`; `everyone` lets any active account). Every platform role template is copied into the project as a role, and the creator gets the 專案管理 (project administration) and 專案設定 (project settings) roles; the request can give them to other accounts instead, as long as someone active gets 專案管理. A new project is **being set up** until its repository is connected (G0, a later work item).
+- **Creating a project** (29 §6): only platform administrators by default (`SPECDESK_PROJECT_CREATORS=admins`; `everyone` lets any active account). Every platform role template is copied into the project as a role, and the creator gets the 專案管理 (project administration) and 專案設定 (project settings) roles; the request can give them to other accounts instead, as long as someone active gets 專案管理. A new project is **being set up** until its repository is connected (G0, below).
 - **Members**: an account is a member of a project with any number of roles; its permissions are the union of its roles' permission keys. Every member reads the whole project, comments and resolves their own threads (D122); those need no key. A deactivated account's memberships stop working and come back when it is restored.
 - **Permission keys** (22 §1.1): `<category>.<write|approve|finalize>` for the categories `topic`, `semantic`, `sketch`, `ui`, `design-system`, `dictionary`, `api`, `test`, `fixture` and `config`, plus `changeset.merge`, `branch.merge`, `branch.create`, `release.tag`, `handoff.deliver` and `project.admin`. A role also carries guidance text for the member's Agents.
 - **At least one project administrator**: a change to members or roles that would leave no active member holding `project.admin` is refused (`project.last_admin`). Deactivating that account is allowed; the project is then flagged **unmanaged**, and a platform administrator assigns someone.
@@ -180,7 +184,27 @@ specdesk project member remove <slug> <username>
 
 The `specdesk project` commands work like `specdesk account` (same configuration, the platform database, while the server runs). They manage the members and roles of any project: that is the host operator's privilege (29 §5, derived from D193), and every change is recorded with `cli:<OS user>` as the actor. Archiving and deleting happen on the Workbench (`POST /api/projects/<slug>/archive`, `POST /api/platform/projects/<slug>/delete`), since they wait for the server's merges and close the project's runtime first. The project routes are under `/api/projects` and `/api/platform/projects` and take a signed-in session only.
 
-**The served Workspace is a project** until projects connect their own repositories: `specdesk dev --workspace` registers it in the platform database (its slug is its `local-…` id, printed at start) with the template roles and no member. Until someone holds 專案管理, the server prints how to assign one, for example `specdesk project admin add <slug> <username>`. A signed-in account that is not a member of it can read its own session and sign out, nothing else. A member reads the Workspace; the roster still adds the keys of the human roster member linked to the account (`specdesk member add|set <nick> --account <username>`) for the routes that still use roster keys, such as the Access presets. Roster administration (the Members page: roster members and roster keys) also needs `project.admin` in the project, and the roster key `members.manage` counts only then. The writes these routes still have (the Access presets, MCP edit leases, roster administration) are also checked, right before they are applied, against the writer's current project permissions: for example an edit lease on the Workspace settings needs `config.write`, and the Access presets need `project.admin`. So for those writes a linked roster key can only narrow what a person may do, never widen it. The roster commands (`specdesk member`, `specdesk access copy`) follow the project's state: an archived project's roster takes no new member or key, while removing members and revoking keys still work. Deleting the served project also deletes its roster and its tokens, so a restart registers a new project with an empty roster.
+**The routes not yet scoped per project** (`/mcp`, `/api/events`, `/api/access/*`, `/api/resources/*`, `/api/locks`, `/api/access-presets`; they move under `/projects/<slug>/` with a later work item) serve the project that `specdesk dev --project <slug>` names (the packaged server reads it from the internal variable `SPECDESK_DEV_PROJECT`). Without one, or for a project that does not exist, they answer `404 project.not_found`; for a project being set up, `409 project.not_configured`. When it starts, the server opens that project if it is connected, and prints how to assign a project administrator when nobody holds 專案管理, for example `specdesk project admin add <slug> <username>`. A signed-in account that is not a member of it can read its own session and sign out, nothing else. A member reads the Workspace; the roster still adds the keys of the human roster member linked to the account (`specdesk member add|set <nick> --account <username>`) for the routes that still use roster keys, such as the Access presets. Roster administration (the Members page: roster members and roster keys) also needs `project.admin` in the project, and the roster key `members.manage` counts only then. The writes these routes still have (the Access presets, MCP edit leases, roster administration) are also checked, right before they are applied, against the writer's current project permissions: for example an edit lease on the Workspace settings needs `config.write`, and the Access presets need `project.admin`. So for those writes a linked roster key can only narrow what a person may do, never widen it. The roster commands (`specdesk member`, `specdesk access copy`) follow the project's state: an archived project's roster takes no new member or key, while removing members and revoking keys still work. Deleting the project also deletes its clone, its roster and its tokens.
+
+### Connecting the repository (G0)
+
+A project connects one spec repository (23 §2, D25, D117). Until then it is **being set up**: the Workbench shows only its setup and the routes not yet scoped per project answer `409 project.not_configured`. Only a member holding `project.admin` sets it up, never while the project is archived; members read it. The steps, which the Workbench wizard calls in order, take a signed-in session (`/api/projects/<slug>/repository…`):
+
+1. `PUT /api/projects/<slug>/repository` with `remoteUrl` (an `ssh://` or `https://` URL, a `git@host:org/repo.git` address, or a local bare repository's path or `file://` URL for trials and tests, D26) and optionally `workspacePath` (the Workspace folder in the repository, `.specdesk` by default, D89), `knownHosts` and `defaultBranchOverride`. A repository cannot be bound by two projects that are not deleted, archived ones included (D136): remote URLs are compared normalized (host in lowercase, no user, port, scheme or trailing `.git` and `/`, the path in lowercase), so `git@github.com:Org/Repo.git` and `https://github.com/org/repo` are the same repository. A URL with a password, `http://`, `git://` and `<transport>::` helpers are refused.
+2. `PUT /api/projects/<slug>/repository/credential` with one of:
+   - `{ "kind": "ssh_generate" }` (recommended): the server generates an ed25519 key pair for the project and answers its **public key**, to register as a deploy key with write access (on GitHub also allowed to bypass the branch rules that protect the target branches, 23 §7.1);
+   - `{ "kind": "ssh_import", "privateKey": "…" }`: an existing key without a passphrase; the answer carries a warning, since such a key may reach every repository its account can;
+   - `{ "kind": "https_token", "token": "…", "username"?, "expiresAt"? }`: a GitHub fine-grained token or a GitLab project access token, with its expiry date;
+   - `{ "kind": "none" }` for a local repository.
+   The private key or token is encrypted in the platform database with a subkey of `SPECDESK_SECRET_KEY` (re-encrypted with the current key after a rotation); no response, log or audit entry carries it, only the public key and a fingerprint. If `SPECDESK_SECRET_KEY` is lost, set the credential again.
+3. `POST /api/projects/<slug>/repository/verify`: `git ls-remote` checks reading and detects the default branch (the remote's `HEAD`, unless overridden); an **empty repository is refused** with `repository.empty`: create its first commit on the Git host, for example by adding a README (D175); pushing and deleting `refs/specdesk/setup-check` (or, when the host refuses such refs, a `specdesk/setup-check` branch) checks writing and decides where change sets are backed up (D87).
+4. `POST /api/projects/<slug>/repository/clone`: the server clones the repository into `projects/<project id>/clone/`. G0 is complete: the project is **ready** when the default branch holds a Workspace, otherwise **uninitialized** (D181). A Workspace at another `schemaVersion` is refused (`repository.workspace_unsupported`) and nothing is kept.
+
+`GET /api/projects/<slug>/repository` shows the settings and the last periodic fetch; `specdesk project show <slug>` prints them too. The remote URL and the Workspace path cannot change after the clone; known hosts, the default branch override and the credential can.
+
+**No host credentials** (D171): the server runs `git` with an environment built from scratch (only `PATH`, an empty `HOME`, no user or system Git configuration, no credential helpers, askpass or `ssh-agent`), allows only the transport the credential is for, and runs `ssh -F /dev/null` with only the project's key. **SSH host keys are trusted only from the project's `knownHosts`** (`StrictHostKeyChecking=yes`, the host's `known_hosts` is not read): paste the lines the Git host publishes, or `ssh-keyscan <host>` output you have checked against its published fingerprints. Without them an SSH remote is refused before connecting. The RFC does not yet say how host keys are obtained; this is the conservative choice until it does.
+
+**Periodic fetch** (23 §2): every 60 seconds the server fetches every connected project that is not archived and whose credentials have not failed. A fetch refused for authentication marks the project **credentials failed** (29 §8): writes, comments, approvals and merges pause, reading continues and periodic fetches stop. A project administrator sets a new credential and verifies again, which clears the state and resumes fetching.
 
 The roster is a transitional remainder: it issues and accepts no credential. Its Agent members, if an older roster has any, authenticate as nothing; agents use project tokens.
 
@@ -223,7 +247,7 @@ Deciding a Decision needs the human-only key `decisions.decide`, which only the 
 
 People sign in with platform accounts and are members of the served project (see [Projects, members and roles](#projects-members-and-roles)). While no human member who holds `members.manage` is linked to an account, `specdesk dev` prints at every start how to create the first platform administrator and link it, for example `specdesk member add <nick> --account <username> --all-keys --workspace <dir>`. It no longer creates a member or a sign-in link by itself, and the invite links and roster sessions of earlier versions no longer sign anyone in.
 
-Manage the roster with the CLI (each command selects the Workspace like `specdesk dev` and works while the server runs), or as the Owner on the Workbench **Members** page (on a loopback URL or an `https` origin, see Network access):
+Manage the roster with the CLI (each command selects the Workspace with `--workspace`, a project's being `$SPECDESK_HOME/projects/<project id>/clone/<Workspace path>`, and works while the server runs), or as the Owner on the Workbench **Members** page (on a loopback URL or an `https` origin, see Network access):
 
 ```sh
 specdesk member add <nick> --preset Editor  # or --keys workspace.read,reviews.write, or --all-keys; --account <username>
@@ -286,7 +310,7 @@ Consider denying `specdesk member`, `access`, `account` and `project` in your ag
 
 ### Workspace format
 
-A Workspace records its format in `workspace.json` `schemaVersion`. This specdesk reads only `schemaVersion` 7, which `specdesk init` writes. There is no migration: no command, MCP tool or HTTP route upgrades a Workspace. `specdesk dev`, the packaged server and every roster command refuse a Workspace at any other `schemaVersion` before touching it (exit status 2, `workspace.schema_unsupported`, naming the version found), and a Workspace whose manifest changes to another version under a running server cannot be changed. To start over, run `specdesk init` in a new directory ([Discussion #231](https://github.com/DevilTea/uiux/discussions/231)).
+A Workspace records its format in `workspace.json` `schemaVersion`. This specdesk reads only `schemaVersion` 7, which `specdesk init` writes. There is no migration: no command, MCP tool or HTTP route upgrades a Workspace. G0 refuses to connect a repository whose Workspace is at any other `schemaVersion`, and every roster command refuses such a Workspace before touching it (exit status 2, `workspace.schema_unsupported`, naming the version found), and a Workspace whose manifest changes to another version under a running server cannot be changed. To start over, run `specdesk init` in a new directory ([Discussion #231](https://github.com/DevilTea/uiux/discussions/231)).
 
 ### Network access
 
@@ -298,10 +322,10 @@ Other machines reach the server only through origins you configure with `--origi
 
 ```sh
 # Behind a reverse proxy on the same host: keep the loopback bind and list the public origin.
-specdesk dev --workspace ./.specdesk --origin https://specdesk.corp.example
+specdesk dev --project spec --origin https://specdesk.corp.example
 
 # Directly on a LAN: listen on every interface and list the origin people type.
-specdesk dev --workspace ./.specdesk --host 0.0.0.0 --origin http://10.0.0.5:3000
+specdesk dev --project spec --host 0.0.0.0 --origin http://10.0.0.5:3000
 ```
 
 An origin is `http://` or `https://`, a host and an optional `:<port>`, with no path: specdesk is served on a dedicated hostname, never under a path prefix. `specdesk dev` refuses to start in these cases:
@@ -356,7 +380,7 @@ A proxy that rewrites `Host` to the loopback address makes its requests look loc
 pnpm check
 ```
 
-This runs ESLint, Nuxt typechecking, the production build with Vitest, and the two smoke scripts: `smoke:package` packs the npm artifact from source, installs that tarball into an isolated temporary project, initializes a Workspace through the installed `specdesk init`, starts it through `specdesk dev --workspace <dir>` and exercises the live HTTP/MCP path; `smoke:server` runs the packaged server against a temporary Workspace and checks authentication, the request gates and network access.
+This runs ESLint, Nuxt typechecking, the production build with Vitest, and the two smoke scripts: `smoke:package` packs the npm artifact from source, installs that tarball into an isolated temporary project, initializes a Workspace through the installed `specdesk init` in a local bare repository, starts the platform through `specdesk dev --project <slug>`, connects a project through G0 and exercises the live HTTP/MCP path; `smoke:server` runs the packaged server, creates a project through G0 against a local bare repository (including an empty repository and a bound repository refused) and checks authentication, the request gates and network access.
 
 Vitest also drives the Workbench in Playwright Chromium for the browser suites (`tests/*-browser.test.ts`).
 
