@@ -589,11 +589,27 @@
       "not_ssh": "只有 SSH 遠端需要主機金鑰。",
       "host_key_unavailable": "讀不到 Git 平台的 SSH 主機金鑰，請檢查遠端 URL、網路和連接埠。",
       "host_key_mismatch": "確認的指紋和 Git 平台現在提供的主機金鑰都不相符。請重新掃描，並和 Git 平台公布的指紋比對。",
-      "invalid_fetch_interval": "從遠端更新的間隔要在 1 分鐘到 24 小時之間；不填就用預設的 5 分鐘。"
+      "invalid_fetch_interval": "從遠端更新的間隔要在 1 分鐘到 24 小時之間；不填就用預設的 5 分鐘。",
+      "invalid_change_set_backups": "變更集的遠端備份只能開啟或關閉。"
     },
     "audit": {
       "invalid_query": "紀錄的篩選條件不正確。",
       "invalid_cursor": "無法接著讀取這一頁紀錄，請從最新的紀錄重新開始。"
+    },
+    "change_set": {
+      "not_found": "這個專案裡沒有這個變更集。",
+      "closed": "這個變更集已經 merge 或放棄，不能再修改。",
+      "invalid_title": "變更集的標題是一行文字，最多 200 個字元。",
+      "invalid_target": "這個分支不能當作變更集的目標分支。",
+      "target_missing": "repo 裡沒有這個目標分支。請重新從遠端更新，或選擇其他分支。",
+      "same_target": "變更集的目標已經是這個分支。",
+      "invalid_categories": "寫入要指明改到哪些內容分類。",
+      "already_ready": "這個變更集已經不是草稿。",
+      "backup_not_found": "遠端沒有這個變更集的備份。",
+      "backup_invalid": "這份備份無法還原：紀錄不完整，或目標分支不允許。",
+      "exists": "這個變更集已經在平台上，不再從備份還原。",
+      "git_failed": "Git 操作失敗，變更集沒有改變，請再試一次。",
+      "unavailable": "變更集在 Git 裡的資料不見了，下次從遠端更新後會從遠端備份還原。"
     }
   },
   "diagnosticFallback": {
@@ -621,6 +637,7 @@
     "token": "token 無法變更。",
     "repository": "無法完成 repo 連線設定（G0）。",
     "remote": "遠端 URL 不正確。",
-    "audit": "無法讀取紀錄。"
+    "audit": "無法讀取紀錄。",
+    "change_set": "無法變更這個變更集。"
   }
 }
