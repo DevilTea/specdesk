@@ -60,6 +60,7 @@
 | GitHub App：用 installation token 存取 repo（原本決定不做，2026-11-20 改列 backlog） | D119，[23](cross-cutting/23-git-team-server.md) §7 |
 | 專案 clone 之後更換遠端 URL | D203，[23](cross-cutting/23-git-team-server.md) §2 |
 | 限制 G0 和 fetch 可以連線的主機（平台設定的允許清單） | D205，[23](cross-cutting/23-git-team-server.md) §2 |
+| 操作紀錄和平台 audit log 的保存期限 | D207，[22](cross-cutting/22-access-approval.md) §4 |
 
 ## 7. 權限
 

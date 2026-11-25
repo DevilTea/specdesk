@@ -238,6 +238,8 @@
 | D203 | 遠端 URL 在 clone 之後不能改，要換 repo 就建立新專案；更換遠端 URL 列入 backlog | [23](cross-cutting/23-git-team-server.md) |
 | D204 | 定期 fetch 的間隔預設 5 分鐘，各專案可以調整 | [23](cross-cutting/23-git-team-server.md) |
 | D205 | G0 和 fetch 可以連線的主機第一版不限制，列入 backlog；連線失敗的回應只帶分類，不帶 git 的原始輸出 | [23](cross-cutting/23-git-team-server.md) |
+| D206 | 操作紀錄裡的「退回」指 merge 被擋下：push 被遠端拒絕，或合併前的限制擋下 | [22](cross-cutting/22-access-approval.md) |
+| D207 | 操作紀錄和平台 audit log 第一版不清理，保存期限列入 backlog | [22](cross-cutting/22-access-approval.md) |
 
 ## 既有、可以重用的決策
 
