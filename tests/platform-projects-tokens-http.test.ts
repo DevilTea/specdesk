@@ -25,7 +25,9 @@ import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
 import tokenPatchRoute from '../server/api/projects/[slug]/tokens/[tokenId].patch'
 import tokenDeleteRoute from '../server/api/projects/[slug]/tokens/[tokenId].delete'
 import memberTokensRoute from '../server/api/projects/[slug]/members/[accountId]/tokens.get'
+import { missingProjectKeys, transitionalKeysOf } from '../src/application/access/transitional-keys'
 import { cliActor } from '../src/cli/platform-database'
+import { PROJECT_PERMISSION_KEYS } from '../src/platform/projects/permissions'
 import type { DatabaseKind } from '../src/platform/database/connection'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
@@ -325,6 +327,15 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect((await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(200)
 			await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux))
 			expect((await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(401)
+		})
+
+		it('maps no finalize permission to the category-less transitional resolve and decide keys', () => {
+			// 定案以分類為單位（22 §1.1）：一個分類的定案不能變成不分分類的 resolve 或 decide。
+			const allFinalize = PROJECT_PERMISSION_KEYS.filter(key => key.endsWith('.finalize'))
+			for (const key of ['reviews.resolve', 'reviews.promote', 'decisions.decide'] as const) {
+				expect(transitionalKeysOf([...PROJECT_PERMISSION_KEYS])).not.toContain(key)
+				expect(missingProjectKeys([key], allFinalize)).toHaveLength(1)
+			}
 		})
 
 		it('never writes a token into the log text', () => {
