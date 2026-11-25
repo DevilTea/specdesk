@@ -317,7 +317,10 @@ describe('specdesk access commands', () => {
 			expect(help).toContain(command)
 		expect(help).toMatch(/Copy members and tokens from another Workspace path,\s+once/u)
 		expect(help).not.toContain('--lan')
-		expect(help).not.toContain('--role')
+		// 名冊的 member 指令沒有 --role（Clause 01a1144e-5660）；專案成員的指令（P0-06）才用職責。
+		const memberLines = help.split('\n').filter(item => /^\s+member (?:add|set) <nick>/u.test(item))
+		expect(memberLines).toHaveLength(2)
+		for (const line of memberLines) expect(line).not.toContain('--role')
 	}, 30_000)
 })
 

@@ -158,16 +158,29 @@ Failed sign-ins are limited to `SPECDESK_SIGN_IN_MAX_ATTEMPTS` (10) per `SPECDES
 
 The client address is the connection's peer address, unless `SPECDESK_TRUST_PROXY=true`: then it is the rightmost address in `X-Forwarded-For`, which the reverse proxy appends (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). Turn it on only when every connection comes through that proxy (specdesk listens on loopback, or a firewall blocks its port); otherwise a client that connects directly can put any address there. Without it, every client behind one proxy shares one address count; the per-account count still applies.
 
-### Workspace access until projects arrive
+### Projects, members and roles
 
-Projects and their members come with a later work item. Until then the served Workspace's roster still decides what a person may do: a human roster member can be **linked to a platform account**, and a signed-in account acts as its linked member, with that member's keys. A member manager links them:
+A **project** is one spec repository and its Workspace (29 §1). It has an internal id (UUIDv7), a **slug** used in its endpoints (1 to 40 lowercase letters, digits and `-`, starting and ending with a letter or digit, unique, never changed, never shaped like a project id), a name and a state. Projects, their members and their roles live in the platform database, never in Git.
+
+- **Creating a project** (29 §6): only platform administrators by default (`SPECDESK_PROJECT_CREATORS=admins`; `everyone` lets any active account). Every platform role template is copied into the project as a role, and the creator gets the 專案管理 (project administration) and 專案設定 (project settings) roles; the request can give them to other accounts instead, as long as someone active gets 專案管理. A new project is **being set up** until its repository is connected (G0, a later work item).
+- **Members**: an account is a member of a project with any number of roles; its permissions are the union of its roles' permission keys. Every member reads the whole project, comments and resolves their own threads (D122); those need no key. A deactivated account's memberships stop working and come back when it is restored.
+- **Permission keys** (22 §1.1): `<category>.<write|approve|finalize>` for the categories `topic`, `semantic`, `sketch`, `ui`, `design-system`, `dictionary`, `api`, `test`, `fixture` and `config`, plus `changeset.merge`, `branch.merge`, `branch.create`, `release.tag`, `handoff.deliver` and `project.admin`. A role also carries guidance text for the member's Agents.
+- **At least one project administrator**: a change to members or roles that would leave no active member holding `project.admin` is refused (`project.last_admin`). Deactivating that account is allowed; the project is then flagged **unmanaged**, and a platform administrator assigns someone.
+- **Platform administrators** see no project content by being one. They list every project with its state and administrators, add themselves or anyone as a project administrator (recorded in the platform audit log), archive, unarchive and delete projects.
+- **States** (29 §8): being set up, uninitialized, ready, credentials failed and archived; each opens only its interfaces (for example, an archived project only reads: writes answer `409 project.archived` and MCP lists only read tools). **Archive** is by a project administrator or a platform administrator and can be undone. **Delete** is by a platform administrator, only for an archived project, after typing its name: its endpoints disappear, then its data directory and its rows in the platform database are deleted. The spec repository is never touched.
 
 ```sh
-specdesk member add <nick> --account <username> --preset Reviewer   # or --keys, --all-keys
-specdesk member set <nick> --account <username>                     # --no-account unlinks
+specdesk project create <slug> --name <name> --admin <username>[,...] [--settings <username>[,...]]
+specdesk project list | specdesk project show <slug>
+specdesk project admin add <slug> <username>     # a project administrator, recorded in the platform audit log
+specdesk project member add <slug> <username> [--role PM,UX]
+specdesk project member set <slug> <username> (--role <names> | --no-roles)
+specdesk project member remove <slug> <username>
 ```
 
-The Workbench **Members** page does the same with the member's Platform account field. One account is linked to at most one member of a roster, only human members are linked, and a platform administrator gets no Workspace access by being one. A signed-in account that no member links can read its own session and sign out, nothing else; the Overview says how to get linked. Deactivating an account also revokes the roster tokens of the member linked to it, and they stay revoked after the account is restored (29 §2): the owner creates new tokens. The tokens of Agent members are not affected by any person's deactivation until tokens move to the platform with a later work item.
+The `specdesk project` commands work like `specdesk account` (same configuration, the platform database, while the server runs). Archiving and deleting happen on the Workbench (`POST /api/projects/<slug>/archive`, `POST /api/platform/projects/<slug>/delete`), since they wait for the server's merges and close the project's runtime first. The project routes are under `/api/projects` and `/api/platform/projects` and take a signed-in session only.
+
+**The served Workspace is a project** until projects connect their own repositories: `specdesk dev --workspace` registers it in the platform database (its slug is its `local-…` id, printed at start) with the template roles and no member. Until someone holds 專案管理, the server prints how to assign one, for example `specdesk project admin add <slug> <username>`. A signed-in account that is not a member of it can read its own session and sign out, nothing else. A member reads the Workspace; the roster still adds the keys of the human roster member linked to the account (`specdesk member add|set <nick> --account <username>`) for the routes that still use roster keys, such as the Members page and the Access presets. The roster tokens of a linked member stop working while the account is deactivated or not a member of the project; the tokens of Agent members are not affected until tokens move to the platform with a later work item.
 
 ## The Workbench
 
@@ -189,7 +202,7 @@ Every `/api/*` and `/mcp` request needs a credential. Each Workspace has its own
 
 Deciding a Decision needs the human-only key `decisions.decide`, which only the Owner preset has. Members store their keys in the roster, so an existing Owner does not gain it from this version, and `--preset owner` in an older Workspace uses that Workspace's old Owner preset: grant it with `specdesk member set <nick> --grant decisions.decide --workspace <dir>`.
 
-People sign in with platform accounts linked to human members (see [Workspace access until projects arrive](#workspace-access-until-projects-arrive)). While no human member who holds `members.manage` is linked to an account, `specdesk dev` prints at every start how to create the first platform administrator and link it, for example `specdesk member add <nick> --account <username> --all-keys --workspace <dir>`. It no longer creates a member or a sign-in link by itself, and the invite links and roster sessions of earlier versions no longer sign anyone in.
+People sign in with platform accounts and are members of the served project (see [Projects, members and roles](#projects-members-and-roles)). While no human member who holds `members.manage` is linked to an account, `specdesk dev` prints at every start how to create the first platform administrator and link it, for example `specdesk member add <nick> --account <username> --all-keys --workspace <dir>`. It no longer creates a member or a sign-in link by itself, and the invite links and roster sessions of earlier versions no longer sign anyone in.
 
 Manage the roster with the CLI (each command selects the Workspace like `specdesk dev` and works while the server runs), or as the Owner on the Workbench **Members** page (on a loopback URL or an `https` origin, see Network access):
 
