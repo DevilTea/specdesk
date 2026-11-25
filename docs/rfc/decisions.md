@@ -228,6 +228,8 @@
 | D193 | 平台管理的 CLI 指令（例如建立第一位平台管理員）可以在伺服器執行時使用；它們只寫平台資料庫，不碰 clone、worktree 和交易日誌，也不取得實例守衛 | [29](cross-cutting/29-platform-accounts.md) |
 | D194 | 實例守衛也記在資料庫：資料庫裡放一筆實例租約（實例 ID 加心跳時間），另一個實例的租約還有效就拒絕啟動，過期後才能接手；防止不同資料目錄的實例共用同一個 PostgreSQL（補充 D191） | [20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md)、[29](cross-cutting/29-platform-accounts.md) |
 | D195 | 本機帳號的細節：重新產生設定連結就是重設密碼，同時清掉目前的密碼；設定連結預設 24 小時有效；session 閒置 14 天或登入滿 30 天失效；停用或拿掉最後一位平台管理員不擋，由 CLI 補救；平台 audit log 不記登入成功或失敗（失敗由頻率限制處理） | [29](cross-cutting/29-platform-accounts.md) |
+| D196 | 專案 slug：1–40 個小寫英數字和 `-`，開頭和結尾是英數字；平台內不重複；建立後不能改；不能長得像專案 ID；專案刪除後可以重新使用 | [29](cross-cutting/29-platform-accounts.md) |
+| D197 | 專案狀態表沒寫明的格子：認證失效時留言、核准、定案也暫停；封存時不能新增成員、加職責、發 token 或改 G0 設定，但可以縮減存取（移除成員、拿掉職責、撤銷 token，仍受最後一位專案管理的限制）；設定中的專案可以封存 | [29](cross-cutting/29-platform-accounts.md) |
 
 ## 既有、可以重用的決策
 
