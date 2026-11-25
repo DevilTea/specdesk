@@ -305,6 +305,9 @@ async function resolveAccountOption(context: Context, username: string): Promise
 			if (error instanceof AccountError && error.code === 'account.not_found') throw new AccessError('access.account_not_found', error.message)
 			throw error
 		}
+	}, {
+		// 只查帳號：不建立資料庫、不套用 migration（D193）。
+		readOnly: { empty: () => { throw new AccessError('access.account_not_found', `No platform account named ${JSON.stringify(username)}: there are no platform accounts yet. Create one with specdesk account create <username>.`) } },
 	})
 }
 
@@ -313,7 +316,7 @@ async function linkedUsernames(context: Context, file: AccessFile): Promise<Read
 	const ids = file.members.flatMap(member => member.accountId === undefined ? [] : [member.accountId])
 	if (ids.length === 0) return new Map()
 	try {
-		return await withPlatformAccounts(context.env, async accounts => new Map([...(await accounts.accountsById(ids)).values()].map(account => [account.id, account.username])))
+		return await withPlatformAccounts(context.env, async accounts => new Map([...(await accounts.accountsById(ids)).values()].map(account => [account.id, account.username])), { readOnly: { empty: () => new Map<string, string>() } })
 	}
 	catch (error) {
 		if (error instanceof PlatformConfigError || error instanceof DatabaseError) {

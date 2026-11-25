@@ -108,6 +108,8 @@ type Command = Readonly<{
 	values: readonly string[]
 	flags: readonly string[]
 	run: (accounts: AccountService, parsed: Parsed, config: PlatformConfig, out: (line: string) => void, err: (line: string) => void) => Promise<number>
+	/** 唯讀的指令：不建立資料庫、不套用 migration；還沒有資料庫時印出這一行（見 `platform-database.ts`）。 */
+	empty?: string
 }>
 
 const COMMANDS: Readonly<Record<string, Command>> = {
@@ -142,6 +144,7 @@ const COMMANDS: Readonly<Record<string, Command>> = {
 	},
 	list: {
 		positionals: 0, values: [], flags: [],
+		empty: 'No platform accounts yet. Create the first platform administrator with specdesk account create <username> --admin.',
 		async run(accounts, _parsed, _config, out) {
 			const list = await accounts.listAccounts()
 			if (list.length === 0) {
@@ -204,6 +207,7 @@ const COMMANDS: Readonly<Record<string, Command>> = {
 	},
 	audit: {
 		positionals: 0, values: ['limit'], flags: [],
+		empty: 'The platform audit log is empty.',
 		async run(accounts, parsed, _config, out) {
 			const raw = parsed.values.get('limit')
 			if (raw !== undefined && !/^\d{1,4}$/u.test(raw)) throw new UsageError('--limit takes a number from 1 to 1000.')
@@ -234,7 +238,8 @@ export async function runAccountCommand(options: AccountCommandOptions): Promise
 		const parsed = parse(rest, command.values, command.flags)
 		if (parsed.positionals.length !== command.positionals)
 			throw new UsageError(`specdesk account ${sub} takes ${command.positionals === 0 ? 'no positional arguments' : `exactly ${command.positionals} positional argument`}.`)
-		return await withPlatformAccounts(env, (accounts, config) => command.run(accounts, parsed, config, out, err))
+		const empty = command.empty
+		return await withPlatformAccounts(env, (accounts, config) => command.run(accounts, parsed, config, out, err), empty === undefined ? {} : { readOnly: { empty: () => { out(empty); return 0 } } })
 	}
 	catch (error) {
 		if (error instanceof UsageError) {
