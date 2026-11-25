@@ -151,7 +151,7 @@ export async function provisionTokenDetails(
 		const existing = members.find(item => item.accountId === accountId)
 		if (existing) await projects.setMemberRoles(projectId, accountId, [...new Set([...existing.roleIds, role.id])], cli)
 		else await projects.addMember(projectId, { accountId, roleIds: [role.id] }, cli)
-		const created = await tokens.create(projectId, { name: `test ${nickname}`, type: kind === 'agent' ? 'agent' : 'personal', expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000 }, { kind: 'account', accountId })
+		const created = await tokens.create(projectId, { name: `test ${nickname}`, type: kind === 'agent' ? 'agent' : 'personal', expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000, permissions }, { kind: 'account', accountId })
 		return { token: created.secret, tokenId: created.token.id, accountId, username, projectId }
 	})
 }

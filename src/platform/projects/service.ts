@@ -17,6 +17,7 @@ import {
 	type ProjectPermissionKey,
 	type RoleTemplateId,
 } from './permissions'
+import { revokeTokens } from './token-revocation'
 import { assertProjectAllows, isProjectPhase, projectStateNames, type ProjectOperation, type ProjectPhase, type ProjectStateFlags, type ProjectStateName } from './state'
 
 /**
@@ -486,10 +487,27 @@ export class ProjectService {
 		return row !== undefined && Number(row.is_admin) === 1 && row.deactivated_at === null
 	}
 
+	/** 操作的人是不是啟用中的平台管理員；透過專案 token 操作時一律不是（token 只屬於一個專案，不帶平台的身分）。 */
+	async #actorIsPlatformAdmin(executor: Executor, actor: ProjectActor): Promise<boolean> {
+		return actor.kind === 'account' && !actor.via && await this.#isActiveAdmin(executor, actor.accountId)
+	}
+
+	/**
+	 * 操作的人在專案裡的成員資格（P0-07）：透過專案 token 操作時，權限是 token 這次請求有效的權限（已經和成員資格取過
+	 * 交集，22 §1.2 的〔推得：D123〕），而且 token 一定要屬於這個專案。
+	 */
+	async #actorMembership(executor: Executor, projectId: string, actor: ProjectActor): Promise<Membership | undefined> {
+		if (actor.kind !== 'account') return undefined
+		const membership = await this.#membership(executor, projectId, actor.accountId)
+		if (!membership || !actor.via) return membership
+		if (actor.via.projectId !== projectId) return undefined
+		const allowed = new Set(actor.via.permissions)
+		return Object.freeze({ ...membership, permissions: membership.permissions.filter(key => allowed.has(key)) })
+	}
+
 	async #requirePlatformAdmin(executor: Executor, actor: ProjectActor): Promise<void> {
-		const accountId = actorAccountId(actor)
-		if (accountId === undefined) return
-		if (!await this.#isActiveAdmin(executor, accountId)) throw new ProjectError('platform.admin_required', 'Only a platform administrator can do this.')
+		if (actorAccountId(actor) === undefined) return
+		if (!await this.#actorIsPlatformAdmin(executor, actor)) throw new ProjectError('platform.admin_required', 'Only a platform administrator can do this.')
 	}
 
 	/**
@@ -497,19 +515,17 @@ export class ProjectService {
 	 * 路由探測專案是否存在；平台管理員本來就看得到專案清單，得到權限的拒絕。
 	 */
 	async #requireProjectAdmin(executor: Executor, projectId: string, actor: ProjectActor): Promise<void> {
-		const accountId = actorAccountId(actor)
-		if (accountId === undefined) return
-		const membership = await this.#membership(executor, projectId, accountId)
-		if (!membership && !await this.#isActiveAdmin(executor, accountId)) throw notFound()
+		if (actorAccountId(actor) === undefined) return
+		const membership = await this.#actorMembership(executor, projectId, actor)
+		if (!membership && !await this.#actorIsPlatformAdmin(executor, actor)) throw notFound()
 		if (!membership?.permissions.includes(PROJECT_ADMIN_KEY))
 			throw new ProjectError('auth.scope_denied', 'Managing a project\'s members and roles requires the permission key `project.admin` in that project.', { requiredKeys: [PROJECT_ADMIN_KEY] })
 	}
 
 	/** 專案管理或平台管理員（封存、解除封存，29 §7）。 */
 	async #requireProjectOrPlatformAdmin(executor: Executor, projectId: string, actor: ProjectActor): Promise<void> {
-		const accountId = actorAccountId(actor)
-		if (accountId === undefined || await this.#isActiveAdmin(executor, accountId)) return
-		const membership = await this.#membership(executor, projectId, accountId)
+		if (actorAccountId(actor) === undefined || await this.#actorIsPlatformAdmin(executor, actor)) return
+		const membership = await this.#actorMembership(executor, projectId, actor)
 		if (!membership) throw notFound()
 		if (!membership.permissions.includes(PROJECT_ADMIN_KEY))
 			throw new ProjectError('auth.scope_denied', 'Archiving or unarchiving a project requires the permission key `project.admin` in that project, or a platform administrator.', { requiredKeys: [PROJECT_ADMIN_KEY] })
@@ -517,11 +533,10 @@ export class ProjectService {
 
 	/** 讀取專案的成員和職責：成員、平台管理員或 CLI；其他人得到 `project.not_found`。回傳讀者自己的成員資格。 */
 	async #requireReader(executor: Executor, projectId: string, actor: ProjectActor): Promise<Membership | undefined> {
-		const accountId = actorAccountId(actor)
-		if (accountId === undefined) return undefined
-		const membership = await this.#membership(executor, projectId, accountId)
+		if (actorAccountId(actor) === undefined) return undefined
+		const membership = await this.#actorMembership(executor, projectId, actor)
 		if (membership) return membership
-		if (await this.#isActiveAdmin(executor, accountId)) return undefined
+		if (await this.#actorIsPlatformAdmin(executor, actor)) return undefined
 		throw notFound()
 	}
 
@@ -568,6 +583,8 @@ export class ProjectService {
 	): Promise<Readonly<{ project: ProjectView; roles: readonly RoleView[]; members: readonly MemberView[] }>> {
 		const name = normalizeProjectName(input.name)
 		const slug = normalizeSlug(input.slug)
+		// 建立專案是平台層級的動作，專案的 token 不行（token 只屬於一個專案）。
+		if (actor.kind === 'account' && actor.via) throw new ProjectError('project.creation_not_allowed', 'A project token cannot create projects; sign in to the Workbench.')
 		const creator = actorAccountId(actor)
 		const requested = input.assignments ?? (creator !== undefined ? [{ accountId: creator, templates: CREATOR_DEFAULT_TEMPLATES }] : [])
 		const assignments = new Map<string, Set<RoleTemplateId>>()
@@ -901,7 +918,9 @@ export class ProjectService {
 			const current = await this.#member(trx, project.id, accountId)
 			await trx.deleteFrom('project_member_roles').where('project_id', '=', project.id).where('account_id', '=', accountId).execute()
 			await trx.deleteFrom('project_members').where('project_id', '=', project.id).where('account_id', '=', accountId).execute()
-			await recordAudit(trx, { actor, action: 'project.member_removed', scope: 'project', projectId: project.id, target: { kind: 'account', id: accountId }, details: { username: current.username, roleIds: current.roleIds } }, now)
+			// 他在這個專案的 token 一併撤銷，重新加入也不會回來（22 §1.2，P0-07）。
+			const revoked = await revokeTokens(trx, { projectId: project.id, accountId }, { actor, reason: 'member_removed', now })
+			await recordAudit(trx, { actor, action: 'project.member_removed', scope: 'project', projectId: project.id, target: { kind: 'account', id: accountId }, details: { username: current.username, roleIds: current.roleIds, revokedTokens: revoked.map(token => token.id) } }, now)
 			return current
 		})
 	}
@@ -1012,7 +1031,7 @@ export class ProjectService {
 
 	/** 刪除只限平台管理員（29 §7）；CLI 也不行（刪除要伺服器的 runtime，`lifecycle.ts`）。 */
 	async #requireDeleter(executor: Executor, actor: ProjectActor): Promise<void> {
-		if (actor.kind !== 'account' || !await this.#isActiveAdmin(executor, actor.accountId)) throw new ProjectError('platform.admin_required', 'Only a platform administrator can delete a project.')
+		if (actor.kind !== 'account' || !await this.#actorIsPlatformAdmin(executor, actor)) throw new ProjectError('platform.admin_required', 'Only a platform administrator can delete a project.')
 	}
 
 	/** 已封存（或已經在刪除中，重試），而且輸入的名稱相符。 */
@@ -1063,8 +1082,7 @@ export class ProjectService {
 	 */
 	async projectAudit(idOrSlug: string, actor: ProjectActor, options: Readonly<{ limit?: number }> = {}): Promise<readonly AuditEvent[]> {
 		const row = await this.#row(this.#db, idOrSlug)
-		const accountId = actorAccountId(actor)
-		if (accountId !== undefined && !await this.#membership(this.#db, row.id, accountId)) throw notFound()
+		if (actorAccountId(actor) !== undefined && !await this.#actorMembership(this.#db, row.id, actor)) throw notFound()
 		return listAudit(this.#db, { scope: 'project', projectId: row.id, ...(options.limit !== undefined ? { limit: options.limit } : {}) })
 	}
 }

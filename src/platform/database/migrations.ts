@@ -167,7 +167,7 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 		version: 5,
 		name: 'project-tokens',
 		// 專案的 token（P0-07、22 §1.2；D85、D123、D179、D186）：Agent token 和個人 token。只存秘密的 SHA-256；
-		// 限定的職責和縮小後的權限各一個表格。欄位的意思見 `schema.ts`。外鍵不設 ON DELETE：刪除專案時由
+		// 限定的職責和選定的權限（D198）各一個表格。欄位的意思見 `schema.ts`。外鍵不設 ON DELETE：刪除專案時由
 		// `hooks.deleteTables` 依序刪掉（`src/platform/projects/tokens.ts`）。限定的職責不設外鍵：職責被刪掉時那一列
 		// 只是對不到任何職責，token 不會因此拿到更多權限。
 		up: async (db) => {
@@ -180,12 +180,12 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('name', 'text', column => column.notNull())
 				.addColumn('secret_hash', 'text', column => column.notNull())
 				.addColumn('role_scoped', 'integer', column => column.notNull())
-				.addColumn('narrowed', 'integer', column => column.notNull())
 				.addColumn('created_at', 'bigint', column => column.notNull())
 				.addColumn('expires_at', 'bigint', column => column.notNull())
 				.addColumn('last_used_at', 'bigint')
 				.addColumn('revoked_at', 'bigint')
 				.addColumn('revoked_by', 'text')
+				.addColumn('revoked_reason', 'text')
 				.execute()
 			await db.schema.createIndex('project_tokens_project_account').on('project_tokens').columns(['project_id', 'account_id']).execute()
 			await db.schema.createTable('project_token_roles')

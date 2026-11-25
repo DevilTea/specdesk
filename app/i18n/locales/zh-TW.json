@@ -563,7 +563,9 @@
       "agent_ungrantable": "Agent token 永遠不能帶核准、定案、merge、分支、release 或專案管理的權限。",
       "policy_forbids": "這個專案或平台不允許個人 token 帶這些權限。",
       "not_found": "找不到這個 token，或它不是你的。",
-      "session_required": "請登入 Workbench 管理自己的 token。"
+      "session_required": "請登入 Workbench 管理自己的 token。",
+      "type_immutable": "token 的類型不能改，請另外建立一個 token。",
+      "not_active": "這個 token 已經撤銷或過期，不能再調整。"
     }
   },
   "diagnosticFallback": {

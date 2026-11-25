@@ -26,8 +26,8 @@ export interface PlatformSchema {
 }
 
 /**
- * 專案的 token（P0-07、22 §1.2；D85、D123、D179、D186）。一個 token 只屬於一個專案和一個帳號；權限不存在這裡，
- * 每次請求從擁有者目前的成員資格和職責重新計算，再和 token 自己的範圍取交集（`src/platform/projects/tokens.ts`）。
+ * 專案的 token（P0-07、22 §1.2；D85、D123、D179、D186、D198–D200）。一個 token 只屬於一個專案和一個帳號；選定的權限
+ * 在 `project_token_permissions`，每次請求和擁有者目前的上限取交集重新計算（`src/platform/projects/tokens.ts`）。
  */
 export interface ProjectTokensTable {
 	/** UUIDv7：內部 ID，audit log 和 D23、D178 的作者紀錄用它。 */
@@ -45,16 +45,16 @@ export interface ProjectTokensTable {
 	secret_hash: string
 	/** 1：Agent token 限定了職責（D179），權限上限是 `project_token_roles` 裡、擁有者目前仍然擁有的職責的聯集。 */
 	role_scoped: number
-	/** 1：建立時縮小了權限，範圍是 `project_token_permissions`；0：範圍就是權限上限。 */
-	narrowed: number
 	created_at: number
 	/** 建立時指定的到期時間；平台的最長效期另外在每次請求時檢查（D186）。 */
 	expires_at: number
 	/** 最近一次驗證成功的時間（最多每分鐘寫一次）。 */
 	last_used_at: number | null
 	revoked_at: number | null
-	/** 撤銷的人：帳號 ID，或 `cli:<作業系統使用者>`。 */
+	/** 撤銷的人：帳號 ID、`cli:<作業系統使用者>` 或 `system`（最長效期調低，D199）。 */
 	revoked_by: string | null
+	/** 撤銷的原因（`TokenRevocationReason`）：`owner`、`project_admin`（D200）、`cli`、`max_lifetime`（D199）、`member_removed`、`account_deactivated`。 */
+	revoked_reason: string | null
 }
 
 /** 限定職責的 Agent token 代表的職責（D179）。 */
@@ -63,7 +63,7 @@ export interface ProjectTokenRolesTable {
 	role_id: string
 }
 
-/** 建立時縮小後的權限範圍（22 §1.2），一個 key 一列。 */
+/** token 選定的權限（D198）：建立時明確選定、之後由擁有者調整；實際權限是它和擁有者目前上限的交集。一個 key 一列。 */
 export interface ProjectTokenPermissionsTable {
 	token_id: string
 	permission: string

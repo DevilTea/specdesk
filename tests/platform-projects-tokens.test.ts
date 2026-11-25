@@ -8,16 +8,17 @@ import { AccountService } from '../src/platform/accounts/service'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest } from '../src/platform/database/migrator'
-import { AGENT_TOKEN_UNGRANTABLE_KEYS, PROJECT_PERMISSION_KEYS } from '../src/platform/projects/permissions'
+import { AGENT_TOKEN_UNGRANTABLE_KEYS, PROJECT_PERMISSION_KEYS, ROLE_TEMPLATES } from '../src/platform/projects/permissions'
 import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
 import { DAY_MS, deleteProjectTokens, TokenService, tokenPermissions, type TokenPolicy } from '../src/platform/projects/tokens'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 
 // 驗收依據（P0-07）：22 §1.2（token 只屬於一個專案和一個帳號；兩種類型建立時決定；Agent token 強制扣掉不能授予
-// Agent token 的權限；個人 token 可以帶，政策可以禁止、關掉之後既有 token 立即失效；權限上限是本人目前的職責，建立時
-// 可以縮小，每次請求重新計算；被移出專案或帳號停用時失效；限定職責 D179；到期日 D186），29 §2（停用後恢復，token 不會
-// 回來）、§4（最長效期，D192 預設 365 天）、§8 與 D197（封存時不能發 token、可以撤銷），D85、D123、D166。
+// Agent token 的權限；個人 token 可以帶，政策可以禁止、關掉之後既有 token 立即失效；權限上限是本人目前的職責，每次請求
+// 重新計算；被移出專案或帳號停用時撤銷、不會回來；限定職責 D179；到期日 D186），D198（權限建立時選定、之後可以調整，
+// 本人拿到新職責不會變大）、D199（調低最長效期時撤銷，調回來也不會恢復）、D200（專案管理者撤銷成員的 token），29 §2、
+// §4（最長效期，D192 預設 365 天）、§8 與 D197（封存時不能發 token、只能縮小和撤銷），D85、D123、D166。
 // SQLite 和 PostgreSQL 跑同一份。
 
 const CLI: ProjectActor = { kind: 'cli', label: 'tester' }
@@ -90,9 +91,11 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			expect(held).toContain('api.write')
 			expect(held).toContain('handoff.deliver')
 			expect(created.token.permissions).toEqual(held)
-			// 同一個人的個人 token 帶得到（政策允許時）。
+			// 個人 token 沒有明確選時也不帶那些權限（D198）；明確選了才有（政策允許時）。
 			const personal = await create(p.id, p.owner.actor, { type: 'personal' })
-			expect(await permissionsOf(personal.secret, p.id)).toEqual(PROJECT_PERMISSION_KEYS)
+			expect(ungrantable(await permissionsOf(personal.secret, p.id))).toEqual([])
+			const elevated = await create(p.id, p.owner.actor, { type: 'personal', permissions: [...PROJECT_PERMISSION_KEYS] })
+			expect(await permissionsOf(elevated.secret, p.id)).toEqual(PROJECT_PERMISSION_KEYS)
 		})
 
 		it('refuses them at creation, by narrowing or through roles, and a role edited later still cannot give them', async () => {
@@ -105,17 +108,39 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			// 限定成 UX：只有 UX 的撰寫，沒有 UX 範本裡的核准和定案。
 			const ux = await create(p.id, p.owner.actor, { type: 'agent', roleIds: [p.roleId('UX')] })
 			expect(await permissionsOf(ux.secret, p.id)).toEqual(['semantic.write', 'sketch.write', 'ui.write', 'design-system.write', 'dictionary.write'])
-			// 建立之後把核准、merge、專案管理加進 UX 職責：Agent token 照樣拿不到。
+			// 建立之後把核准、merge、專案管理和別的撰寫權限加進 UX 職責：限定職責的 token 不會跟著變（D198）。
 			await projects.updateRole(p.id, p.roleId('UX'), { permissions: [...PROJECT_PERMISSION_KEYS] }, CLI)
-			const after = await permissionsOf(ux.secret, p.id)
-			expect(ungrantable(after)).toEqual([])
-			expect(after).toContain('api.write')
+			expect(await permissionsOf(ux.secret, p.id)).toEqual(['semantic.write', 'sketch.write', 'ui.write', 'design-system.write', 'dictionary.write'])
+			// 調整時也加不進去。
+			await expect(tokens.update(p.id, ux.token.id, { permissions: ['ui.write', 'ui.approve'] }, p.owner.actor)).rejects.toMatchObject({ code: 'token.agent_ungrantable' })
+			expect(await permissionsOf(ux.secret, p.id)).toEqual(['semantic.write', 'sketch.write', 'ui.write', 'design-system.write', 'dictionary.write'])
+		})
+
+		it('classifies every permission key explicitly as grantable or not to an Agent token, so a new key needs a decision (22 §1.1, §1.2)', () => {
+			// 新增權限 key 時，這張表要一起更新：不能授予 Agent token 的 key 不會因為忘記加進清單就變成可以授予。
+			const classification: Readonly<Record<string, 'grantable' | 'ungrantable'>> = {
+				...Object.fromEntries(['topic', 'semantic', 'sketch', 'ui', 'design-system', 'dictionary', 'api', 'test', 'fixture', 'config'].flatMap(category => [
+					[`${category}.write`, 'grantable'],
+					[`${category}.approve`, 'ungrantable'],
+					[`${category}.finalize`, 'ungrantable'],
+				])),
+				'changeset.merge': 'ungrantable',
+				'branch.merge': 'ungrantable',
+				'branch.create': 'ungrantable',
+				'release.tag': 'ungrantable',
+				'handoff.deliver': 'grantable',
+				'project.admin': 'ungrantable',
+			}
+			expect([...PROJECT_PERMISSION_KEYS].sort()).toEqual(Object.keys(classification).sort())
+			expect([...AGENT_TOKEN_UNGRANTABLE_KEYS].sort()).toEqual(Object.keys(classification).filter(key => classification[key] === 'ungrantable').sort())
+			// 範本裡出現的 key 也都分類過。
+			for (const template of ROLE_TEMPLATES) for (const key of template.permissions) expect(classification[key], key).toBeDefined()
 		})
 
 		it('computes the cap with tokenPermissions for any input', () => {
 			const all = [...PROJECT_PERMISSION_KEYS]
 			expect(ungrantable(tokenPermissions({ type: 'agent', memberPermissions: all, elevatedAllowed: true }))).toEqual([])
-			expect(ungrantable(tokenPermissions({ type: 'agent', memberPermissions: all, scopedRolePermissions: all, scope: all, elevatedAllowed: true }))).toEqual([])
+			expect(ungrantable(tokenPermissions({ type: 'agent', memberPermissions: all, scopedRolePermissions: all, selected: all, elevatedAllowed: true }))).toEqual([])
 			expect(tokenPermissions({ type: 'personal', memberPermissions: all, elevatedAllowed: true })).toEqual(all)
 			expect(ungrantable(tokenPermissions({ type: 'personal', memberPermissions: all, elevatedAllowed: false }))).toEqual([])
 		})
@@ -147,23 +172,25 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			await expect(create(p.id, member.actor, { type: 'agent', roleIds: [] })).rejects.toMatchObject({ code: 'token.invalid_roles' })
 		})
 
-		it('narrows a token at creation to part of its cap, never beyond it, and keeps it narrowed', async () => {
+		it('stores an explicit permission set: never beyond the ceiling, never growing with new roles (D198)', async () => {
 			const p = await project()
 			const member = await account()
 			await projects.addMember(p.id, { accountId: member.id, roleIds: [p.roleId('後端')] }, CLI)
 			await expect(create(p.id, member.actor, { type: 'agent', permissions: ['api.write', 'ui.write'] })).rejects.toMatchObject({ code: 'token.permission_exceeds_cap' })
 			await expect(create(p.id, member.actor, { type: 'agent', permissions: ['nope.write'] })).rejects.toMatchObject({ code: 'token.unknown_permission' })
 			const narrowed = await create(p.id, member.actor, { type: 'agent', permissions: ['api.write'] })
-			expect(narrowed.token.scope).toEqual(['api.write'])
+			expect(narrowed.token.selected).toEqual(['api.write'])
 			expect(await permissionsOf(narrowed.secret, p.id)).toEqual(['api.write'])
-			// 擁有者多拿到 UX：縮小過的 token 不會跟著變多；沒有縮小的會。
+			// 沒有明確選的 token 也存下當時的上限（能授予 Agent token 的部分），本人多拿到 UX 不會變大。
 			const full = await create(p.id, member.actor, { type: 'agent' })
+			expect(full.token.selected).toEqual(['semantic.write', 'api.write', 'fixture.write'])
 			await projects.setMemberRoles(p.id, member.id, [p.roleId('後端'), p.roleId('UX')], CLI)
 			expect(await permissionsOf(narrowed.secret, p.id)).toEqual(['api.write'])
-			expect(await permissionsOf(full.secret, p.id)).toContain('ui.write')
-			// 擁有者失去後端：縮小的範圍也跟著上限消失。
+			expect(await permissionsOf(full.secret, p.id)).toEqual(['semantic.write', 'api.write', 'fixture.write'])
+			// 擁有者失去後端：交集跟著上限縮小（選定的權限照舊存著）。
 			await projects.setMemberRoles(p.id, member.id, [p.roleId('UX')], CLI)
 			expect(await permissionsOf(narrowed.secret, p.id)).toEqual([])
+			expect(await permissionsOf(full.secret, p.id)).toEqual(['semantic.write'])
 		})
 	})
 
@@ -175,11 +202,14 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			const created = await create(p.id, member.actor, { type: 'agent' })
 			expect(await permissionsOf(created.secret, p.id)).toContain('api.write')
 			await projects.removeMember(p.id, member.id, CLI)
-			expect(await permissionsOf(created.secret, p.id)).toBe('inactive')
+			expect(await permissionsOf(created.secret, p.id)).toBe('revoked')
 			await new Promise(resolve => setTimeout(resolve, 2))
 			await projects.addMember(p.id, { accountId: member.id, roleIds: [p.roleId('後端')] }, CLI)
+			expect(await permissionsOf(created.secret, p.id)).toBe('revoked')
+			expect((await tokens.list(p.id, member.actor))[0]).toMatchObject({ id: created.token.id, status: 'revoked', revokedReason: 'member_removed', permissions: [] })
+			// 第二道防線：就算撤銷沒有寫進去（例如資料被手動改過），重新加入之前發的 token 也不能用。
+			await database.db.updateTable('project_tokens').set({ revoked_at: null, revoked_by: null, revoked_reason: null }).where('id', '=', created.token.id).execute()
 			expect(await permissionsOf(created.secret, p.id)).toBe('inactive')
-			expect((await tokens.list(p.id, member.actor))[0]).toMatchObject({ id: created.token.id, status: 'inactive', permissions: [] })
 			const fresh = await create(p.id, member.actor, { type: 'agent' })
 			expect(await permissionsOf(fresh.secret, p.id)).toContain('api.write')
 		})
@@ -190,12 +220,15 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			await projects.addMember(p.id, { accountId: member.id, roleIds: [p.roleId('後端')] }, CLI)
 			const created = await create(p.id, member.actor, { type: 'personal' })
 			await accounts.deactivate(member.id, { kind: 'system' })
-			expect(await permissionsOf(created.secret, p.id)).toBe('inactive')
+			expect(await permissionsOf(created.secret, p.id)).toBe('revoked')
 			await accounts.restore(member.id, { kind: 'system' })
+			expect(await permissionsOf(created.secret, p.id)).toBe('revoked')
+			// 第二道防線：撤銷的紀錄不見了，停用之前發的 token 照樣不能用。
+			await database.db.updateTable('project_tokens').set({ revoked_at: null, revoked_by: null, revoked_reason: null }).where('id', '=', created.token.id).execute()
 			expect(await permissionsOf(created.secret, p.id)).toBe('inactive')
 			await new Promise(resolve => setTimeout(resolve, 2))
-			const fresh = await create(p.id, member.actor, { type: 'personal' })
-			expect(await permissionsOf(fresh.secret, p.id)).toEqual(['semantic.write', 'api.write', 'api.approve', 'api.finalize', 'fixture.write', 'fixture.approve', 'fixture.finalize'])
+			const fresh = await create(p.id, member.actor, { type: 'personal', permissions: ['api.write', 'api.approve'] })
+			expect(await permissionsOf(fresh.secret, p.id)).toEqual(['api.write', 'api.approve'])
 		})
 
 		it('loses a key with the role that gave it', async () => {
@@ -218,22 +251,46 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			expect((await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(365) })).token.status).toBe('active')
 		})
 
-		it('refuses an expired token, and lowering the maximum ends the over-long ones at once', async () => {
+		it('refuses an expired token, and lowering the maximum revokes the over-long ones for good (D199)', async () => {
 			const p = await project()
 			const short = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(2) })
 			const long = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(300) })
+			const fits = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(20) })
 			try {
 				shift = 2 * DAY_MS
 				expect(await permissionsOf(short.secret, p.id)).toBe('expired')
-				expect(await permissionsOf(long.secret, p.id)).not.toBe('expired')
-				// 平台把最長效期調成 1 天：建立滿 1 天的 token 立即失效。
-				policy.tokenMaxLifetimeDays = 1
-				expect(await permissionsOf(long.secret, p.id)).toBe('expired')
+				expect(await permissionsOf(long.secret, p.id)).toContain('api.write')
+				// 平台把最長效期調成 30 天：有效期間 300 天的 token 在用到時撤銷，記進操作紀錄；20 天的照常。
+				policy.tokenMaxLifetimeDays = 30
+				expect(await permissionsOf(long.secret, p.id)).toBe('revoked')
+				expect(await permissionsOf(fits.secret, p.id)).toContain('api.write')
+				const row = await database.db.selectFrom('project_tokens').select(['revoked_at', 'revoked_by', 'revoked_reason']).where('id', '=', long.token.id).executeTakeFirstOrThrow()
+				expect(row).toMatchObject({ revoked_by: 'system', revoked_reason: 'max_lifetime' })
+				expect((await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: long.token.id }))[0]).toMatchObject({ action: 'project.token_revoked', actor: { kind: 'system' }, details: { reason: 'max_lifetime' } })
+				// 調回 365 天也不會恢復。
 				policy.tokenMaxLifetimeDays = 365
-				expect(await permissionsOf(long.secret, p.id)).not.toBe('expired')
+				expect(await permissionsOf(long.secret, p.id)).toBe('revoked')
 			}
 			finally {
 				shift = 0
+				policy.tokenMaxLifetimeDays = 365
+			}
+		})
+
+		it('revokes every over-long token at startup, across projects, without waiting for it to be used (D199)', async () => {
+			const p = await project()
+			const q = await project()
+			const a = await create(p.id, p.owner.actor, { type: 'agent', expiresAt: inDays(200) })
+			const b = await create(q.id, q.owner.actor, { type: 'personal', expiresAt: inDays(200) })
+			const kept = await create(q.id, q.owner.actor, { type: 'personal', expiresAt: inDays(10) })
+			try {
+				policy.tokenMaxLifetimeDays = 100
+				const revoked = await tokens.revokeOverLifetime()
+				expect(revoked.map(token => token.id)).toEqual(expect.arrayContaining([a.token.id, b.token.id]))
+				expect(revoked.map(token => token.id)).not.toContain(kept.token.id)
+				expect((await tokens.list(q.id, q.owner.actor)).find(token => token.id === b.token.id)).toMatchObject({ status: 'revoked', revokedReason: 'max_lifetime' })
+			}
+			finally {
 				policy.tokenMaxLifetimeDays = 365
 			}
 		})
@@ -249,9 +306,8 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 					forbid()
 					expect(await permissionsOf(elevated.secret, p.id)).toEqual(['api.write'])
 					await expect(create(p.id, p.owner.actor, { type: 'personal', permissions: ['project.admin'] })).rejects.toMatchObject({ code: 'token.policy_forbids' })
-					// 沒有縮小的個人 token 也扣掉那些權限。
-					const plain = await create(p.id, p.owner.actor, { type: 'personal' })
-					expect(ungrantable(await permissionsOf(plain.secret, p.id))).toEqual([])
+					// 調整時也加不進去。
+					await expect(tokens.update(p.id, elevated.token.id, { permissions: ['api.write', 'api.approve', 'changeset.merge', 'project.admin'] }, p.owner.actor)).rejects.toMatchObject({ code: 'token.policy_forbids' })
 				}
 				finally {
 					policy.personalTokenElevatedPermissions = 'allow'
@@ -285,6 +341,102 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			expect((await tokens.revoke(p.id, mine.token.id, member.actor)).status).toBe('revoked')
 			expect(await tokens.authenticate(mine.secret, p.id)).toEqual({ ok: false, reason: 'revoked', tokenId: mine.token.id })
 			expect(await tokens.listForMember(p.id, member.id, CLI)).toEqual([])
+			// 透過 token 不能建立、調整、列出或撤銷 token（22 §1.2）。
+			const via = { kind: 'account' as const, accountId: member.id, via: { tokenId: mine.token.id, projectId: p.id, permissions: [] } }
+			await expect(tokens.create(p.id, { name: 'x', type: 'agent', expiresAt: inDays(1) }, via)).rejects.toMatchObject({ code: 'token.session_required' })
+			await expect(tokens.list(p.id, via)).rejects.toMatchObject({ code: 'token.session_required' })
+			await expect(tokens.revoke(p.id, mine.token.id, via)).rejects.toMatchObject({ code: 'token.session_required' })
+		})
+
+		it('lets a project administrator revoke, but not create or change, a member\'s token, also while archived (D200)', async () => {
+			const p = await project()
+			const member = await account()
+			await projects.addMember(p.id, { accountId: member.id, roleIds: [p.roleId('後端')] }, CLI)
+			const leaked = await create(p.id, member.actor, { type: 'agent' })
+			const second = await create(p.id, member.actor, { type: 'agent' })
+			await expect(tokens.update(p.id, leaked.token.id, { name: 'renamed by admin' }, p.owner.actor)).rejects.toMatchObject({ code: 'token.not_found' })
+			expect(await tokens.revoke(p.id, leaked.token.id, p.owner.actor)).toMatchObject({ status: 'revoked', revokedReason: 'project_admin' })
+			expect((await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: leaked.token.id }))[0]).toMatchObject({ action: 'project.token_revoked', actor: { accountId: p.owner.id }, details: { reason: 'project_admin', owner: member.id } })
+			await projects.archive(p.id, CLI)
+			expect(await tokens.revoke(p.id, second.token.id, p.owner.actor)).toMatchObject({ status: 'revoked' })
+		})
+
+		it('lets the owner adjust the name, permissions and roles within the ceiling; the type never changes; archived: rename and shrink only (D198, D197)', async () => {
+			const p = await project()
+			const member = await account()
+			await projects.addMember(p.id, { accountId: member.id, roleIds: [p.roleId('後端'), p.roleId('UX')] }, CLI)
+			const created = await create(p.id, member.actor, { type: 'agent', roleIds: [p.roleId('後端')], permissions: ['api.write'] })
+			// 範圍內加權限、改名稱。
+			expect(await tokens.update(p.id, created.token.id, { name: 'Backend agent', permissions: ['api.write', 'fixture.write'] }, member.actor)).toMatchObject({ name: 'Backend agent', selected: ['api.write', 'fixture.write'], permissions: ['api.write', 'fixture.write'] })
+			// 超出限定職責的上限：拒絕；把 UX 加進限定的職責之後可以。
+			await expect(tokens.update(p.id, created.token.id, { permissions: ['api.write', 'ui.write'] }, member.actor)).rejects.toMatchObject({ code: 'token.permission_exceeds_cap' })
+			expect(await tokens.update(p.id, created.token.id, { roleIds: [p.roleId('後端'), p.roleId('UX')], permissions: ['api.write', 'ui.write'] }, member.actor)).toMatchObject({ permissions: ['ui.write', 'api.write'] })
+			await expect(tokens.update(p.id, created.token.id, { type: 'personal' }, member.actor)).rejects.toMatchObject({ code: 'token.type_immutable' })
+			await expect(tokens.update(p.id, created.token.id, { roleIds: [p.roleId('QA')] }, member.actor)).rejects.toMatchObject({ code: 'token.role_not_held' })
+			const audit = await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: created.token.id })
+			expect(audit[0]).toMatchObject({ action: 'project.token_updated', details: { fields: ['permissions', 'roles'] } })
+			// 封存中：改名和縮小可以，加權限、加職責、拿掉限定都拒絕。
+			await projects.archive(p.id, CLI)
+			expect(await tokens.update(p.id, created.token.id, { name: 'Archived agent', permissions: ['ui.write'] }, member.actor)).toMatchObject({ name: 'Archived agent', selected: ['ui.write'] })
+			expect(await tokens.update(p.id, created.token.id, { roleIds: [p.roleId('UX')] }, member.actor)).toMatchObject({ roleIds: [p.roleId('UX')] })
+			await expect(tokens.update(p.id, created.token.id, { permissions: ['ui.write', 'dictionary.write'] }, member.actor)).rejects.toMatchObject({ code: 'project.archived' })
+			await expect(tokens.update(p.id, created.token.id, { roleIds: null }, member.actor)).rejects.toMatchObject({ code: 'project.archived' })
+			await expect(tokens.update(p.id, created.token.id, { roleIds: [p.roleId('UX'), p.roleId('後端')] }, member.actor)).rejects.toMatchObject({ code: 'project.archived' })
+			// 撤銷的 token 不能再調整。
+			await tokens.revoke(p.id, created.token.id, member.actor)
+			await expect(tokens.update(p.id, created.token.id, { name: 'again' }, member.actor)).rejects.toMatchObject({ code: 'token.not_active' })
+		})
+
+		it('revokes a member\'s tokens when they are removed or their account is deactivated, in the same transaction and logged (22 §1.2, 29 §2)', async () => {
+			const p = await project()
+			const removed = await account()
+			const disabled = await account()
+			await projects.addMember(p.id, { accountId: removed.id, roleIds: [p.roleId('後端')] }, CLI)
+			await projects.addMember(p.id, { accountId: disabled.id, roleIds: [p.roleId('後端')] }, CLI)
+			const a = await create(p.id, removed.actor, { type: 'agent' })
+			const b = await create(p.id, disabled.actor, { type: 'personal' })
+			await projects.removeMember(p.id, removed.id, p.owner.actor)
+			await accounts.deactivate(disabled.id, { kind: 'cli', label: 'ops' })
+			const rows = await database.db.selectFrom('project_tokens').select(['id', 'revoked_at', 'revoked_by', 'revoked_reason']).where('id', 'in', [a.token.id, b.token.id]).execute()
+			expect(rows.find(row => row.id === a.token.id)).toMatchObject({ revoked_by: p.owner.id, revoked_reason: 'member_removed' })
+			expect(rows.find(row => row.id === b.token.id)).toMatchObject({ revoked_by: 'cli:ops', revoked_reason: 'account_deactivated' })
+			for (const row of rows) expect(row.revoked_at).not.toBeNull()
+			expect((await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: b.token.id }))[0]).toMatchObject({ action: 'project.token_revoked', details: { reason: 'account_deactivated' } })
+			// 重新加入、恢復帳號：撤銷的 token 不會回來。
+			await accounts.restore(disabled.id, { kind: 'system' })
+			await projects.addMember(p.id, { accountId: removed.id, roleIds: [p.roleId('後端')] }, CLI)
+			expect(await permissionsOf(a.secret, p.id)).toBe('revoked')
+			expect(await permissionsOf(b.secret, p.id)).toBe('revoked')
+		})
+
+		it('creates no token once the archive commits, even when the archive starts while the creation is in flight (D197)', async () => {
+			const p = await project()
+			let armed = true
+			let archiving: Promise<unknown> | undefined
+			const racing = new TokenService({
+				db: database.db,
+				projects,
+				policy: () => policy,
+				now: clock,
+				beforeWrite: async () => {
+					if (!armed) return
+					armed = false
+					archiving = projects.archive(p.id, CLI)
+					// 讓封存有機會先 commit：鎖住專案那一列的時候，它會等這次建立結束。
+					await Promise.race([archiving, new Promise(resolve => setTimeout(resolve, 300))])
+				},
+			})
+			const outcome = await racing.create(p.id, { name: 'race', type: 'agent', expiresAt: inDays(5) }, p.owner.actor).then(created => created, (error: unknown) => error)
+			await archiving
+			const archivedRow = await database.db.selectFrom('projects').select('archived_at').where('id', '=', p.id).executeTakeFirstOrThrow()
+			expect(archivedRow.archived_at).not.toBeNull()
+			if ('token' in (outcome as object)) {
+				const row = await database.db.selectFrom('project_tokens').select('created_at').where('id', '=', (outcome as { token: { id: string } }).token.id).executeTakeFirstOrThrow()
+				expect(Number(row.created_at)).toBeLessThanOrEqual(Number(archivedRow.archived_at))
+			}
+			else {
+				expect(outcome).toMatchObject({ code: 'project.archived' })
+			}
 		})
 
 		it('refuses issuing tokens in an archived project but lets owners and the CLI revoke them (D197)', async () => {

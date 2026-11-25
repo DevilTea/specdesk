@@ -4,6 +4,7 @@ import { generateUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics } from '../../logging/diagnostics'
 import type { PlatformPolicy } from '../config'
 import type { PlatformSchema } from '../database/schema'
+import { revokeTokens } from '../projects/token-revocation'
 import type { SessionSigner } from '../secret-key'
 import { listAudit, recordAudit, type AuditActor, type AuditEvent } from './audit'
 import { Argon2BusyError, hashPassword, PASSWORD_MAX_LENGTH, passwordLength, verifyAgainstDummy, verifyPassword } from './password'
@@ -510,7 +511,9 @@ export class AccountService {
 			await trx.updateTable('accounts').set({ deactivated_at: now, credentials_revoked_at: now, updated_at: now }).where('id', '=', accountId).execute()
 			const revokedSessions = await this.#revokeSessions(trx, accountId, now)
 			const revokedLinks = await this.#revokeOpenLinks(trx, accountId, now)
-			await recordAudit(trx, { actor, action: 'account.deactivated', target: { kind: 'account', id: accountId }, details: { username: row.username, revokedSessions, revokedSetupLinks: revokedLinks } }, now)
+			// 這個人在所有專案的 token 一併撤銷，恢復後也不會回來（29 §2、P0-07）；每個 token 記在它的專案。
+			const revokedTokens = await revokeTokens(trx, { accountId }, { actor, reason: 'account_deactivated', now })
+			await recordAudit(trx, { actor, action: 'account.deactivated', target: { kind: 'account', id: accountId }, details: { username: row.username, revokedSessions, revokedSetupLinks: revokedLinks, revokedTokens: revokedTokens.length } }, now)
 			return { account: await this.#view(trx, await this.#row(trx, accountId)), changed: true, revokedSessions }
 		})
 		if (outcome.changed) {

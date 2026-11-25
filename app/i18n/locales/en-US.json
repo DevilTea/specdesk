@@ -563,7 +563,9 @@
       "agent_ungrantable": "An Agent token can never hold approve, finalize, merge, branch, release or project administration permissions.",
       "policy_forbids": "This project or platform does not allow personal tokens to hold those permissions.",
       "not_found": "That token does not exist or is not yours.",
-      "session_required": "Sign in to the Workbench to manage your tokens."
+      "session_required": "Sign in to the Workbench to manage your tokens.",
+      "type_immutable": "A token’s type cannot change. Create another token instead.",
+      "not_active": "This token is revoked or expired, so it cannot be changed."
     }
   },
   "diagnosticFallback": {
