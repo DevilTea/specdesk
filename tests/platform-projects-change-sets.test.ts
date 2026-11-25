@@ -1483,9 +1483,12 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 			await writeLocale(h, opened.id, 'ja-JP')
 			await eventually(async () => (await h.service.get(h.projectId, opened.id, h.admin)).backup.divergedAt !== null, 'the divergence to be flagged')
 		})
+		// 分歧之後不再嘗試推（不只是推了被拒絕）：正要推的備份不變。
+		const pendingAtDivergence = (await store.get(h.projectId, opened.id))?.backupPendingCommit
 		await writeLocale(h, opened.id, 'ko-KR')
 		await new Promise(resolve => setTimeout(resolve, 300))
 		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(foreign)
+		expect((await store.get(h.projectId, opened.id))?.backupPendingCommit).toBe(pendingAtDivergence)
 		const ux = await member(h.projectId, ['ux'])
 		expect(await refusal(h.service.rebackup(h.projectId, opened.id, ux))).toMatchObject({ code: 'auth.scope_denied' })
 		const release = await member(h.projectId, ['release'])
@@ -1565,9 +1568,21 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		await backedUp(h, opened.id)
 		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: h.registry, dataDirectory: h.home, writeGate: h.writeGate })
 		await lifecycle.archive(h.projectId, await member(h.projectId, ['project-admin']))
-		await rm(join(h.clone, '.git'), { recursive: true, force: true })
+		// 變更集在 clone 裡的 Git 資料不見了（例如資料目錄遺失後重新 clone），但專案封存中。
+		git(h.clone, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
 		await rm(h.layout.worktrees, { recursive: true, force: true })
 		await h.service.afterReclone(h.projectId)
 		expect(existsSync(join(h.layout.worktrees, opened.id))).toBe(false)
+		expect(git(h.clone, 'for-each-ref', `refs/specdesk/change-sets/${opened.id}`)).toBe('')
+	})
+
+	it('refuses a write whose cached worktree was replaced underneath, without leaving content in it (review M2)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'replaced worktree' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		// 引擎還快取著，worktree 在 clone 裡的紀錄卻不見了（例如 clone 在排隊時被換掉）。
+		await rm(join(h.clone, '.git', 'worktrees', opened.id), { recursive: true, force: true })
+		expect(await quietly(() => refusal(writeLocale(h, opened.id, 'ja-JP')))).toMatchObject({ code: 'change_set.unavailable' })
+		expect(JSON.parse(await readFile(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
 	})
 })
