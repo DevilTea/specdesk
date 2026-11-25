@@ -3,7 +3,6 @@ import { defineEventHandler, setResponseHeader, setResponseStatus, type EventHan
 import type { AccountPrincipal, Principal, SessionAccount } from '../../application/access/principal'
 import { authorizeOperation, projectStateRefusal, type AccessOperation } from '../../application/access/policy'
 import { PROJECT_STATE_HTTP_STATUS, type ProjectStateFlags, type ProjectStateRefusal } from '../../platform/projects/state'
-import { createScopedWorkspaceSession, type ScopedWorkspaceSession } from '../../application/access/scoped-session'
 import type { AccountService, AccountView } from '../../platform/accounts/service'
 import { SESSION_COOKIE_NAME } from '../../platform/accounts/secrets'
 import { getAccountService } from '../platform-accounts'
@@ -285,12 +284,4 @@ export function denyUnlessAllowed(event: H3Event, operation: AccessOperation): u
 export function accessErrorResponse(event: H3Event, error: unknown) {
 	if (!(error instanceof AccessError)) throw error
 	return json(event, ACCESS_ERROR_HTTP_STATUS[error.code] ?? 400, { status: 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
-}
-
-export function createRequestSession(
-	event: H3Event,
-	runtime: Readonly<{ app: Parameters<typeof createScopedWorkspaceSession>[0]; leases: Parameters<typeof createScopedWorkspaceSession>[2]['leases'] }>,
-): ScopedWorkspaceSession {
-	const state = requestProjectState(event)
-	return createScopedWorkspaceSession(runtime.app, requestPrincipal(event), { transport: 'http', leases: runtime.leases, ...(state !== undefined ? { project: state } : {}) })
 }

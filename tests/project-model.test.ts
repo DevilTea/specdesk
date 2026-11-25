@@ -102,8 +102,7 @@ describe('project states (29 §8, D181)', () => {
 		expect(projectStateNames(flags({ archived: true, deleted: true }))).toEqual(['deleted'])
 	})
 
-	// 每個狀態開放的介面。`R` 是 29 §8、§7 逐字寫明的格子，`D197` 是 owner 補定的格子，`I` 是從狀態的用意推得、RFC
-	// 沒有逐格寫明的格子。
+	// 每個狀態開放的介面。`R` 是 29 §8、§7 逐字寫明的格子，`D197` 是 owner 補定的格子，`推得` 是 29 §8 標成〔推得〕的格子。
 	type Cell = 'open' | 'closed'
 	const STATES = {
 		setup: flags({ phase: 'setup' }),
@@ -138,7 +137,7 @@ describe('project states (29 §8, D181)', () => {
 		'release.tag': [x, x, o, x, x, x],
 		// MCP：設定中一律「尚未設定」（R），封存只列讀取工具（R，連線本身開放）。
 		'mcp.connect': [x, o, o, o, o, x],
-		// 封存停止定期 fetch（R）；認證失效時 fetch 沒有意義，由更新認證解除（I）。
+		// 封存停止定期 fetch（R）；認證失效時不做定期 fetch，認證更新後恢復（29 §8〔推得：D119、D181〕）。
 		'project.fetch': [x, o, o, x, x, x],
 		// G0 在設定中進行（R）；認證失效由專案管理者更新認證（R）；封存時不能改 G0 設定（D197）。
 		'project.setup': [o, o, o, o, x, x],

@@ -12,6 +12,10 @@ import { projectRefusal, type ProjectOperation, type ProjectStateRefusalCode } f
  *   （{@link guardProjectWrite}）；
  * - 封存和開始刪除在 {@link ProjectWriteGate.exclusive} 裡寫入資料庫：先等進行中的寫入結束、擋住新的寫入，commit
  *   之後才放行。所以閘門裡的寫入不是在封存之前完成，就是在之後重新讀到封存的狀態而被拒絕。
+ * - 移出專案、拿掉職責不在獨占區段裡：檢查之後才開始的寫入會被拒絕，但已經在 `run()` 裡的寫入仍然可能落地。
+ *
+ * P0-07：寫入的權限目前由名冊 key 在請求開始時判斷（過渡期）。改成資料庫的權限之後，閘門裡也要用當下的成員資格重新
+ * 檢查這個操作需要的權限 key（例如 `config.write`），不只是成員資格和 `project.admin`。
  *
  * 閘門在程序內（以專案為單位的讀寫鎖，寫者優先）；伺服器是單一實例（D191、D194），CLI 不寫 Workspace 內容
  * （D193）。

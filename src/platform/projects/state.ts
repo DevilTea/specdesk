@@ -104,6 +104,8 @@ const READY: readonly ProjectPhase[] = ['ready']
  * - 封存時不能新增成員、給職責、發 token 或改 G0 設定，但可以縮減存取（移除成員、拿掉職責、撤銷 token），
  *   仍受「最後一位專案管理」的限制；
  * - 設定中的專案可以封存。
+ *
+ * 29 §8 標成〔推得：D119、D181〕的格子：認證失效時不做定期 fetch（`project.fetch`），認證更新後恢復。
  */
 export const PROJECT_OPERATION_RULES: Readonly<Record<ProjectOperation, ProjectOperationRule>> = Object.freeze({
 	'content.read': { phases: READY, archived: 'allow', credentialsFailed: 'allow' },

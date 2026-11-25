@@ -204,7 +204,8 @@ function blocked(event: H3Event, status: number, code: string, message: string, 
  *   名冊（P0-07 改成資料庫的 token 之前的過渡期）；
  * - 依改變的種類檢查專案狀態（D197）；
  * - 改變在專案的寫入閘門裡執行，執行之前重新讀專案狀態、成員資格和 `project.admin`（`projects/write-gate.ts`），
- *   所以封存或被移出專案之後不會落地。
+ *   所以封存（在閘門的獨占區段 commit）之後不會落地。移出專案或拿掉職責不是獨占的：已經在執行的改變仍然可能落地，
+ *   之後開始的改變才會被拒絕。
  */
 async function admin<T>(event: H3Event, run: (service: Awaited<ReturnType<typeof access>>) => Promise<T> | T, status = 200, change: RosterChange = 'read') {
 	const refused = refuseAdminOrigin(event)
