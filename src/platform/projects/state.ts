@@ -50,7 +50,8 @@ export function projectStateNames(flags: ProjectStateFlags): readonly ProjectSta
 /**
  * 依專案狀態開放或關閉的介面。內容和流程類對應 22 §1.1 的權限（權限另外檢查），專案管理類對應 29 §6–§8。
  * 這是介面的分類，不是權限 key：例如 `content.read` 是所有成員都有的讀取（D122），`changeset.manage` 是開、
- * 改標題、標成可以審查、放棄、同步和改目標。
+ * 改標題、標成可以審查、放棄、同步和改目標。`project.admin` 是增加或調整存取（新增成員、給職責、新增或改職責、
+ * 發 token），`project.access_reduce` 是縮減存取（移除成員、拿掉職責、刪除職責或拿掉職責的權限、撤銷 token，D197）。
  */
 export const PROJECT_OPERATIONS = Object.freeze([
 	'content.read',
@@ -68,6 +69,7 @@ export const PROJECT_OPERATIONS = Object.freeze([
 	'project.fetch',
 	'project.setup',
 	'project.admin',
+	'project.access_reduce',
 	'project.archive',
 	'project.unarchive',
 	'project.delete',
@@ -97,10 +99,11 @@ const READY: readonly ProjectPhase[] = ['ready']
  * - 封存：唯讀，MCP 只列讀取工具，停止定期 fetch（29 §7、§8）；封存中的專案不能 merge（D185）。
  * - 已刪除：端點消失（29 §7、§8）。
  *
- * RFC 沒有逐格寫明、這裡採保守解讀的格子（PR 說明列出，等 owner 確認）：
- * - 認證失效時留言、核准、定案也算「寫入」，一併暫停；
- * - 封存時不能改成員、職責和 G0 設定（「唯讀」），要改先解除封存；
- * - 設定中可以封存（卡在設定中的專案才刪得掉，刪除只限已封存的專案）。
+ * 表格沒寫明的格子由 D197 定下：
+ * - 認證失效時留言、核准、定案也暫停；
+ * - 封存時不能新增成員、給職責、發 token 或改 G0 設定，但可以縮減存取（移除成員、拿掉職責、撤銷 token），
+ *   仍受「最後一位專案管理」的限制；
+ * - 設定中的專案可以封存。
  */
 export const PROJECT_OPERATION_RULES: Readonly<Record<ProjectOperation, ProjectOperationRule>> = Object.freeze({
 	'content.read': { phases: READY, archived: 'allow', credentialsFailed: 'allow' },
@@ -118,6 +121,7 @@ export const PROJECT_OPERATION_RULES: Readonly<Record<ProjectOperation, ProjectO
 	'project.fetch': { phases: AFTER_SETUP, archived: 'refuse', credentialsFailed: 'refuse' },
 	'project.setup': { phases: ALL_PHASES, archived: 'refuse', credentialsFailed: 'allow' },
 	'project.admin': { phases: ALL_PHASES, archived: 'refuse', credentialsFailed: 'allow' },
+	'project.access_reduce': { phases: ALL_PHASES, archived: 'allow', credentialsFailed: 'allow' },
 	'project.archive': { phases: ALL_PHASES, archived: 'refuse', credentialsFailed: 'allow' },
 	'project.unarchive': { phases: ALL_PHASES, archived: 'require', credentialsFailed: 'allow' },
 	'project.delete': { phases: ALL_PHASES, archived: 'require', credentialsFailed: 'allow' },

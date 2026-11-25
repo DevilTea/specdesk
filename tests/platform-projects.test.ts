@@ -182,7 +182,8 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		await elsewhere.deactivate(lead.id, { kind: 'cli', label: 'ops' })
 		expect((await projects.findProject(project.slug))!.unmanaged).toBe(true)
 		expect(await projects.membership(project.id, lead.id)).toBeUndefined()
-		expect(await refusal(projects.addMember(project.slug, { accountId: admin.id }, lead.actor))).toBe('auth.scope_denied')
+		// 停用中的帳號不是成員：和專案不存在一樣。
+		expect(await refusal(projects.addMember(project.slug, { accountId: admin.id }, lead.actor))).toBe('project.not_found')
 		const listed = (await projects.listAllProjects(admin.actor)).find(item => item.id === project.id)!
 		expect(listed).toMatchObject({ unmanaged: true, memberCount: 1, admins: [{ accountId: lead.id, active: false }] })
 		expect((await projects.listMembers(project.slug, CLI)).find(member => member.accountId === lead.id)).toMatchObject({ active: false, permissions: [] })
@@ -207,11 +208,17 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		expect(await projects.membership(project.id, platformAdmin.id)).toBeUndefined()
 		expect((await projects.getProject(project.slug, platformAdmin.actor)).membership).toBeNull()
 		expect(await refusal(projects.addMember(project.slug, { accountId: user.id }, platformAdmin.actor))).toBe('auth.scope_denied')
-		expect(await refusal(projects.getProject(project.slug, user.actor))).toBe('project.not_member')
+		// 不是成員的人看到的是 404，和專案不存在一樣，不能拿 slug 探測（D196）。
+		expect(await refusal(projects.getProject(project.slug, user.actor))).toBe('project.not_found')
+		expect(await refusal(projects.getProject('no-such-project', user.actor))).toBe('project.not_found')
+		expect(await refusal(projects.addMember(project.slug, { accountId: user.id }, user.actor))).toBe('project.not_found')
+		// 專案層級的紀錄只給成員：平台管理員把自己加進專案之後才看得到（29 §2）。
+		expect(await refusal(projects.projectAudit(project.slug, platformAdmin.actor))).toBe('project.not_found')
 		// 一般使用者不能指派專案管理。
 		expect(await refusal(projects.assignProjectAdmin(project.slug, { accountId: user.id }, user.actor))).toBe('platform.admin_required')
 		const assigned = await projects.assignProjectAdmin(project.slug, { accountId: platformAdmin.id }, platformAdmin.actor)
 		expect(assigned.permissions).toContain('project.admin')
+		expect(await projects.projectAudit(project.slug, platformAdmin.actor)).toEqual([])
 		const [event] = await listAudit(database.db, { targetId: platformAdmin.id })
 		expect(event).toMatchObject({ scope: 'platform', projectId: project.id, action: 'project.admin_assigned', actor: { kind: 'account', accountId: platformAdmin.id }, details: { self: true, addedAsMember: true, roleName: '專案管理' } })
 		// 指派別人也記進平台 audit log。
@@ -267,18 +274,34 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		const archived = await projects.archive(project.slug, creator.actor)
 		expect(archived).toMatchObject({ archived: true, states: ['archived'] })
 		expect(await refusal(projects.archive(project.slug, creator.actor))).toBe('project.archived')
-		// 唯讀：成員和職責也不能改（CLI 一樣）。
+		// 封存時不能增加存取：新增成員、給職責、新增或擴大職責（CLI 一樣，D197）。
+		const ux = await roleId(project.slug, 'UX')
+		const adminRole = await roleId(project.slug, '專案管理')
 		expect(await refusal(projects.addMember(project.slug, { accountId: platformAdmin.id }, creator.actor))).toBe('project.archived')
 		expect(await refusal(projects.createRole(project.slug, { name: 'Late' }, CLI))).toBe('project.archived')
 		expect(await refusal(projects.assignProjectAdmin(project.slug, { accountId: platformAdmin.id }, platformAdmin.actor))).toBe('project.archived')
+		expect(await refusal(projects.setMemberRoles(project.slug, member.id, [ux], creator.actor))).toBe('project.archived')
+		expect(await refusal(projects.updateRole(project.slug, ux, { permissions: ['api.write'] }, creator.actor))).toBe('project.archived')
+		expect(await refusal(projects.updateRole(project.slug, ux, { name: 'UX 2' }, creator.actor))).toBe('project.archived')
+		// 但可以縮減存取（D197），仍受最後一位專案管理的限制。
+		expect(await refusal(projects.setMemberRoles(project.slug, creator.id, [], creator.actor))).toBe('project.last_admin')
+		expect(await refusal(projects.removeMember(project.slug, creator.id, creator.actor))).toBe('project.last_admin')
+		expect(await refusal(projects.deleteRole(project.slug, adminRole, creator.actor))).toBe('project.last_admin')
+		await projects.updateRole(project.slug, ux, { permissions: ['ui.write'] }, creator.actor)
+		await projects.deleteRole(project.slug, await roleId(project.slug, 'QA'), creator.actor)
 		// 讀取照常。
 		expect(await projects.listMembers(project.slug, member.actor)).toHaveLength(2)
+		await projects.removeMember(project.slug, member.id, creator.actor)
+		expect(await projects.membership(project.id, member.id)).toBeUndefined()
 		// 不是成員的平台管理員可以解除封存。
 		expect(await projects.unarchive(project.slug, platformAdmin.actor)).toMatchObject({ archived: false, states: ['setup'] })
 		expect(await refusal(projects.unarchive(project.slug, platformAdmin.actor))).toBe('project.not_archived')
 		await projects.addMember(project.slug, { accountId: platformAdmin.id }, creator.actor)
 		const events = (await listAudit(database.db, { projectId: project.id })).map(event => [event.action, event.actor.accountId])
 		expect(events.slice(0, 2)).toEqual([['project.unarchived', platformAdmin.id], ['project.archived', creator.id]])
+		// 封存和解除封存也記進專案的操作紀錄（29 §8）。
+		const transitions = (await projects.projectAudit(project.slug, creator.actor)).filter(event => event.action === 'project.state_changed').map(event => event.details)
+		expect(transitions.slice(0, 2)).toEqual([{ from: ['archived'], to: ['setup'] }, { from: ['setup'], to: ['archived'] }])
 	})
 
 	it('deletes only an archived project, only for a platform administrator who types its name (29 §7, D136)', async () => {
@@ -300,14 +323,17 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		expect(await projects.membership(project.id, creator.id)).toBeUndefined()
 		expect(await projects.projectState(project.id)).toMatchObject({ deleted: true })
 		expect(await refusal(projects.listMembers(project.slug, creator.actor))).toBe('project.not_found')
-		// 中斷之後可以再開始一次。
+		// 平台管理員的清單照樣列出刪除中的專案，可以再刪一次；slug 還被佔著。
+		expect((await projects.listAllProjects(platformAdmin.actor)).find(item => item.id === project.id)).toMatchObject({ deleting: true, states: ['deleted'] })
+		expect(await refusal(projects.createProject({ name: 'Taken', slug: project.slug }, platformAdmin.actor))).toBe('project.slug_taken')
+		// 中斷之後可以再開始一次（開始刪除只記一次）。
 		await projects.beginDelete(project.slug, { confirmName: '要刪掉的專案' }, platformAdmin.actor)
 		await projects.finishDelete(project.id, platformAdmin.actor, { remainingBackupRefs: [] })
 		expect(await projects.projectState(project.id)).toBeUndefined()
 		for (const table of ['project_members', 'project_roles', 'project_member_roles'] as const) expect(await rows(table, project.id), table).toBe(0)
 		expect(await listAudit(database.db, { scope: 'project', projectId: project.id })).toEqual([])
 		const platformEvents = (await listAudit(database.db, { projectId: project.id })).map(event => event.action)
-		expect(platformEvents).toEqual(['project.deleted', 'project.archived', 'project.created'])
+		expect(platformEvents).toEqual(['project.deleted', 'project.delete_started', 'project.archived', 'project.created'])
 		// 刪除之後 slug 可以重新使用。
 		expect((await projects.createProject({ name: 'Again', slug: project.slug }, platformAdmin.actor)).project.id).not.toBe(project.id)
 	})
@@ -339,7 +365,8 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		])
 		expect(outcomes.filter(outcome => outcome.status === 'fulfilled')).toHaveLength(1)
 		const failure = outcomes.find(outcome => outcome.status === 'rejected') as PromiseRejectedResult
-		expect(['auth.scope_denied', 'project.last_admin']).toContain(code(failure.reason))
+		// 輸的那一方：被對方先移出（不是成員了，404）或成了最後一位。
+		expect(['project.not_found', 'project.last_admin']).toContain(code(failure.reason))
 		const remaining = (await projects.listMembers(project.slug, CLI)).filter(member => member.permissions.includes('project.admin'))
 		expect(remaining).toHaveLength(1)
 	})

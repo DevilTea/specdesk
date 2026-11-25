@@ -57,7 +57,6 @@ export type ProjectErrorCode
 		| 'project.invalid_name'
 		| 'project.not_found'
 		| 'project.creation_not_allowed'
-		| 'project.not_member'
 		| 'project.no_admin'
 		| 'project.last_admin'
 		| 'project.member_not_found'
@@ -84,7 +83,6 @@ export const PROJECT_ERROR_HTTP_STATUS: Readonly<Partial<Record<ProjectErrorCode
 	'project.slug_taken': 409,
 	'project.not_found': 404,
 	'project.creation_not_allowed': 403,
-	'project.not_member': 403,
 	'project.last_admin': 409,
 	'project.member_not_found': 404,
 	'project.member_exists': 409,
@@ -167,6 +165,8 @@ export type Membership = Readonly<{
 export type PlatformProjectView = ProjectView & Readonly<{
 	admins: readonly Readonly<{ accountId: string; username: string; displayName: string; active: boolean }>[]
 	memberCount: number
+	/** 刪除進行中（`states` 是 `deleted`）：端點已經消失，平台管理員可以再刪一次。 */
+	deleting: boolean
 }>
 
 /** 被這個程序改變的專案（伺服器重新檢查開著的事件串流用）。 */
@@ -258,6 +258,13 @@ function flagsOf(row: ProjectRow): ProjectStateFlags {
 	return { phase: row.phase, archived: row.archived_at !== null, credentialsFailed: row.credentials_failed_at !== null, deleted: row.deleting_at !== null }
 }
 
+/** 不是成員的人看到的樣子：和專案不存在一樣（不能探測 slug）。 */
+function notFound(): ProjectError {
+	return new ProjectError('project.not_found', NOT_FOUND_MESSAGE)
+}
+
+const NOT_FOUND_MESSAGE = 'No such project, or you are not a member of it.'
+
 function actorAccountId(actor: ProjectActor): string | undefined {
 	return actor.kind === 'account' ? actor.accountId : undefined
 }
@@ -301,7 +308,7 @@ export class ProjectService {
 	/** 專案那一列；不存在或刪除進行中時丟出 `project.not_found`（端點已經消失）。 */
 	async #row(executor: Executor, idOrSlug: string): Promise<ProjectRow> {
 		const row = await this.#findRow(executor, idOrSlug)
-		if (!row || row.deleting_at !== null) throw new ProjectError('project.not_found', `No project ${JSON.stringify(idOrSlug)}.`)
+		if (!row || row.deleting_at !== null) throw notFound()
 		return row
 	}
 
@@ -366,6 +373,11 @@ export class ProjectService {
 		const row = await this.#findRow(this.#db, idOrSlug)
 		if (!row || row.deleting_at !== null) return undefined
 		return this.#viewOf(this.#db, row)
+	}
+
+	/** ID 或 slug 對應的專案 ID，刪除進行中的也算；不存在時回傳 undefined。 */
+	async resolveProjectId(idOrSlug: string): Promise<string | undefined> {
+		return (await this.#findRow(this.#db, idOrSlug))?.id
 	}
 
 	/** 專案目前的狀態；不存在時回傳 undefined，刪除進行中時 `deleted` 是 true。 */
@@ -433,7 +445,8 @@ export class ProjectService {
 	/** 全部的專案（平台管理員和 CLI）：狀態、是不是沒有人管理、現在的專案管理和成員人數，不含任何規格內容。 */
 	async listAllProjects(actor: ProjectActor): Promise<readonly PlatformProjectView[]> {
 		await this.#requirePlatformAdmin(this.#db, actor)
-		const rows = await this.#db.selectFrom('projects').selectAll().where('deleting_at', 'is', null).orderBy('created_at').orderBy('id').execute()
+		// 刪除進行中的專案也列出來（`deleting: true`），平台管理員才看得到卡住的刪除、可以重試。
+		const rows = await this.#db.selectFrom('projects').selectAll().orderBy('created_at').orderBy('id').execute()
 		const managed = await this.#managedProjectIds(this.#db)
 		const admins = await this.#db.selectFrom('project_members as m')
 			.innerJoin('accounts as a', 'a.id', 'm.account_id')
@@ -455,6 +468,7 @@ export class ProjectService {
 			...this.#view(row, managed.has(row.id)),
 			admins: admins.filter(admin => admin.project_id === row.id).map(admin => Object.freeze({ accountId: admin.id, username: admin.username, displayName: admin.display_name, active: admin.deactivated_at === null })),
 			memberCount: memberCount.get(row.id) ?? 0,
+			deleting: row.deleting_at !== null,
 		}))
 	}
 
@@ -478,11 +492,15 @@ export class ProjectService {
 		if (!await this.#isActiveAdmin(executor, accountId)) throw new ProjectError('platform.admin_required', 'Only a platform administrator can do this.')
 	}
 
-	/** 專案管理（`project.admin`）；CLI 不檢查。 */
+	/**
+	 * 專案管理（`project.admin`）；CLI 不檢查。不是成員、也不是平台管理員的人得到 `project.not_found`，不能拿這些
+	 * 路由探測專案是否存在；平台管理員本來就看得到專案清單，得到權限的拒絕。
+	 */
 	async #requireProjectAdmin(executor: Executor, projectId: string, actor: ProjectActor): Promise<void> {
 		const accountId = actorAccountId(actor)
 		if (accountId === undefined) return
 		const membership = await this.#membership(executor, projectId, accountId)
+		if (!membership && !await this.#isActiveAdmin(executor, accountId)) throw notFound()
 		if (!membership?.permissions.includes(PROJECT_ADMIN_KEY))
 			throw new ProjectError('auth.scope_denied', 'Managing a project\'s members and roles requires the permission key `project.admin` in that project.', { requiredKeys: [PROJECT_ADMIN_KEY] })
 	}
@@ -492,18 +510,19 @@ export class ProjectService {
 		const accountId = actorAccountId(actor)
 		if (accountId === undefined || await this.#isActiveAdmin(executor, accountId)) return
 		const membership = await this.#membership(executor, projectId, accountId)
-		if (!membership?.permissions.includes(PROJECT_ADMIN_KEY))
+		if (!membership) throw notFound()
+		if (!membership.permissions.includes(PROJECT_ADMIN_KEY))
 			throw new ProjectError('auth.scope_denied', 'Archiving or unarchiving a project requires the permission key `project.admin` in that project, or a platform administrator.', { requiredKeys: [PROJECT_ADMIN_KEY] })
 	}
 
-	/** 讀取專案的成員和職責：成員、平台管理員或 CLI。回傳讀者自己的成員資格。 */
+	/** 讀取專案的成員和職責：成員、平台管理員或 CLI；其他人得到 `project.not_found`。回傳讀者自己的成員資格。 */
 	async #requireReader(executor: Executor, projectId: string, actor: ProjectActor): Promise<Membership | undefined> {
 		const accountId = actorAccountId(actor)
 		if (accountId === undefined) return undefined
 		const membership = await this.#membership(executor, projectId, accountId)
 		if (membership) return membership
 		if (await this.#isActiveAdmin(executor, accountId)) return undefined
-		throw new ProjectError('project.not_member', 'Only members of this project can see it.')
+		throw notFound()
 	}
 
 	/**
@@ -749,13 +768,19 @@ export class ProjectService {
 		})
 	}
 
-	/** 改職責的名稱、權限或撰寫指引（專案管理）。拿掉 `project.admin` 讓專案失去最後一位專案管理時拒絕。 */
+	/**
+	 * 改職責的名稱、權限或撰寫指引（專案管理）。拿掉 `project.admin` 讓專案失去最後一位專案管理時拒絕；封存時只能拿掉
+	 * 權限（D197）。
+	 */
 	async updateRole(idOrSlug: string, roleId: string, changes: Readonly<{ name?: unknown; permissions?: unknown; guidance?: unknown }>, actor: ProjectActor): Promise<RoleView> {
 		const name = changes.name === undefined ? undefined : normalizeRoleName(changes.name)
 		const permissions = changes.permissions === undefined ? undefined : normalizePermissions(changes.permissions)
 		const guidance = changes.guidance === undefined ? undefined : normalizeGuidance(changes.guidance)
-		return this.#mutate(idOrSlug, actor, { operation: 'project.admin', change: 'roles', authorize: (trx, project) => this.#requireProjectAdmin(trx, project.id, actor) }, async (trx, project, now) => {
+		return this.#mutate(idOrSlug, actor, { operation: 'project.access_reduce', change: 'roles', authorize: (trx, project) => this.#requireProjectAdmin(trx, project.id, actor) }, async (trx, project, now) => {
 			const current = await this.#role(trx, project.id, roleId)
+			// 只拿掉權限是縮減存取，封存時也可以（D197）；改名、改指引或加權限要專案狀態開放 `project.admin`。
+			const grows = (name !== undefined && name !== current.name) || (guidance !== undefined && guidance !== current.guidance) || (permissions?.some(key => !current.permissions.includes(key)) ?? false)
+			if (grows) assertProjectAllows(flagsOf(project), 'project.admin')
 			if (name !== undefined && name !== current.name) await this.#assertRoleNameFree(trx, project.id, name, roleId)
 			const fields: string[] = []
 			if (name !== undefined && name !== current.name) fields.push('name')
@@ -776,9 +801,9 @@ export class ProjectService {
 		})
 	}
 
-	/** 刪除職責（專案管理），擁有它的成員一併失去它。讓專案失去最後一位專案管理時拒絕。 */
+	/** 刪除職責（專案管理），擁有它的成員一併失去它。讓專案失去最後一位專案管理時拒絕；封存時也可以（D197）。 */
 	deleteRole(idOrSlug: string, roleId: string, actor: ProjectActor): Promise<RoleView> {
-		return this.#mutate(idOrSlug, actor, { operation: 'project.admin', change: 'roles', authorize: (trx, project) => this.#requireProjectAdmin(trx, project.id, actor) }, async (trx, project, now) => {
+		return this.#mutate(idOrSlug, actor, { operation: 'project.access_reduce', change: 'roles', authorize: (trx, project) => this.#requireProjectAdmin(trx, project.id, actor) }, async (trx, project, now) => {
 			const current = await this.#role(trx, project.id, roleId)
 			const holders = await trx.selectFrom('project_member_roles').select('account_id').where('project_id', '=', project.id).where('role_id', '=', roleId).execute()
 			await trx.deleteFrom('project_member_roles').where('project_id', '=', project.id).where('role_id', '=', roleId).execute()
@@ -856,21 +881,23 @@ export class ProjectService {
 		})
 	}
 
-	/** 換掉成員的職責（專案管理）。讓專案失去最後一位專案管理時拒絕。 */
+	/** 換掉成員的職責（專案管理）。讓專案失去最後一位專案管理時拒絕；封存時只能拿掉職責（D197）。 */
 	setMemberRoles(idOrSlug: string, accountId: string, roleIds: readonly string[], actor: ProjectActor): Promise<MemberView> {
-		return this.#mutate(idOrSlug, actor, { operation: 'project.admin', change: 'members', authorize: (trx, project) => this.#requireProjectAdmin(trx, project.id, actor) }, async (trx, project, now) => {
+		return this.#mutate(idOrSlug, actor, { operation: 'project.access_reduce', change: 'members', authorize: (trx, project) => this.#requireProjectAdmin(trx, project.id, actor) }, async (trx, project, now) => {
 			const current = await this.#member(trx, project.id, accountId)
 			const next = await this.#checkRoleIds(trx, project.id, roleIds)
 			if ([...next].sort().join(',') === [...current.roleIds].sort().join(',')) return current
+			// 只拿掉職責是縮減存取，封存時也可以（D197）；多給職責要專案狀態開放 `project.admin`。
+			if (next.some(id => !current.roleIds.includes(id))) assertProjectAllows(flagsOf(project), 'project.admin')
 			await this.#setRoles(trx, project.id, accountId, next)
 			await recordAudit(trx, { actor, action: 'project.member_roles_changed', scope: 'project', projectId: project.id, target: { kind: 'account', id: accountId }, details: { username: current.username, roleIds: next, previousRoleIds: current.roleIds } }, now)
 			return this.#member(trx, project.id, accountId)
 		})
 	}
 
-	/** 移除成員（專案管理）。最後一位啟用中的專案管理不能移除（22 §1.1）。 */
+	/** 移除成員（專案管理）。最後一位啟用中的專案管理不能移除（22 §1.1）；封存時也可以（D197）。 */
 	removeMember(idOrSlug: string, accountId: string, actor: ProjectActor): Promise<MemberView> {
-		return this.#mutate(idOrSlug, actor, { operation: 'project.admin', change: 'members', authorize: (trx, project) => this.#requireProjectAdmin(trx, project.id, actor) }, async (trx, project, now) => {
+		return this.#mutate(idOrSlug, actor, { operation: 'project.access_reduce', change: 'members', authorize: (trx, project) => this.#requireProjectAdmin(trx, project.id, actor) }, async (trx, project, now) => {
 			const current = await this.#member(trx, project.id, accountId)
 			await trx.deleteFrom('project_member_roles').where('project_id', '=', project.id).where('account_id', '=', accountId).execute()
 			await trx.deleteFrom('project_members').where('project_id', '=', project.id).where('account_id', '=', accountId).execute()
@@ -943,7 +970,10 @@ export class ProjectService {
 			const now = this.#now()
 			await trx.updateTable('projects').set({ archived_at: archive ? now : null, updated_at: now }).where('id', '=', row.id).execute()
 			await recordAudit(trx, { actor, action: archive ? 'project.archived' : 'project.unarchived', projectId: row.id, target: { kind: 'project', id: row.id }, details: { slug: row.slug, name: row.name, ...details } }, now)
-			return this.#viewOf(trx, await this.#row(trx, row.id))
+			const next = await this.#row(trx, row.id)
+			// 每個狀態轉換都記進專案的操作紀錄（29 §8），封存和解除封存另外記在平台這一層。
+			await recordAudit(trx, { actor, action: 'project.state_changed', scope: 'project', projectId: row.id, target: { kind: 'project', id: row.id }, details: { from: projectStateNames(flagsOf(row)), to: projectStateNames(flagsOf(next)) } }, now)
+			return this.#viewOf(trx, next)
 		})
 		this.#emit({ projectId, kind: 'state' })
 		return view
@@ -965,7 +995,12 @@ export class ProjectService {
 			if (row.deleting_at === null) assertProjectAllows(flagsOf(row), 'project.delete')
 			const typed = typeof input.confirmName === 'string' ? input.confirmName.trim().normalize('NFC') : ''
 			if (typed !== row.name) throw new ProjectError('project.name_mismatch', 'Type the project\'s name exactly to confirm deleting it.')
-			if (row.deleting_at === null) await trx.updateTable('projects').set({ deleting_at: this.#now() }).where('id', '=', row.id).execute()
+			if (row.deleting_at === null) {
+				const now = this.#now()
+				await trx.updateTable('projects').set({ deleting_at: now }).where('id', '=', row.id).execute()
+				// 刪除可能停在中途：開始刪除就先記一筆，平台上看得出是誰在什麼時候開始的。
+				await recordAudit(trx, { actor, action: 'project.delete_started', projectId: row.id, target: { kind: 'project', id: row.id }, details: { slug: row.slug, name: row.name } }, now)
+			}
 			return { id: row.id, slug: row.slug, name: row.name }
 		})
 		this.#emit({ projectId, kind: 'deleted' })
@@ -995,10 +1030,14 @@ export class ProjectService {
 		this.#emit({ projectId, kind: 'deleted' })
 	}
 
-	/** 專案層級的紀錄（成員、職責、狀態轉換），新的在前：成員、平台管理員或 CLI 看得到。 */
+	/**
+	 * 專案層級的紀錄（成員、職責、狀態轉換），新的在前：只給成員和 CLI。平台管理員不會自動看到專案內容（29 §2），
+	 * 把自己加進專案之後才看得到；平台層級的紀錄另外在平台 audit log。
+	 */
 	async projectAudit(idOrSlug: string, actor: ProjectActor, options: Readonly<{ limit?: number }> = {}): Promise<readonly AuditEvent[]> {
 		const row = await this.#row(this.#db, idOrSlug)
-		await this.#requireReader(this.#db, row.id, actor)
+		const accountId = actorAccountId(actor)
+		if (accountId !== undefined && !await this.#membership(this.#db, row.id, accountId)) throw notFound()
 		return listAudit(this.#db, { scope: 'project', projectId: row.id, ...(options.limit !== undefined ? { limit: options.limit } : {}) })
 	}
 }

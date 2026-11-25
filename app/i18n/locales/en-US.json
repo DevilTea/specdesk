@@ -532,7 +532,6 @@
       "not_found": "That project does not exist or was deleted.",
       "runtime_closed": "The server is shutting down. Try again in a moment.",
       "creation_not_allowed": "You cannot create projects on this platform.",
-      "not_member": "Only members of this project can see it.",
       "no_admin": "A project needs at least one project administrator.",
       "last_admin": "This would leave the project without an active project administrator. Give the role to someone else first.",
       "member_not_found": "That account is not a member of this project.",

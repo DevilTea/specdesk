@@ -532,7 +532,6 @@
       "not_found": "這個專案不存在或已經刪除。",
       "runtime_closed": "伺服器正在關閉，請稍後再試。",
       "creation_not_allowed": "你不能在這個平台建立專案。",
-      "not_member": "只有這個專案的成員看得到它。",
       "no_admin": "專案至少要有一位專案管理。",
       "last_admin": "這樣專案就沒有啟用中的專案管理了，請先把這個職責交給其他人。",
       "member_not_found": "這個帳號不是這個專案的成員。",

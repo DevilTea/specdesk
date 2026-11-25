@@ -102,7 +102,8 @@ describe('project states (29 §8, D181)', () => {
 		expect(projectStateNames(flags({ archived: true, deleted: true }))).toEqual(['deleted'])
 	})
 
-	// 每個狀態開放的介面。`R` 是 RFC 逐字寫明的格子，`C` 是 RFC 沒有逐格寫明、採保守解讀的格子（PR 說明列出）。
+	// 每個狀態開放的介面。`R` 是 29 §8、§7 逐字寫明的格子，`D197` 是 owner 補定的格子，`I` 是從狀態的用意推得、RFC
+	// 沒有逐格寫明的格子。
 	type Cell = 'open' | 'closed'
 	const STATES = {
 		setup: flags({ phase: 'setup' }),
@@ -120,15 +121,16 @@ describe('project states (29 §8, D181)', () => {
 		// 設定中：只顯示設定畫面、MCP「尚未設定」（R）；未初始化：沒有 Workspace 可讀（R：只開放初始化變更集的工具）；
 		// 認證失效：讀取照常（R）；封存：唯讀（R）；已刪除：端點消失（R）。
 		'content.read': [x, x, o, o, o, x],
-		// 認證失效時暫停（C：留言也算寫入）；封存唯讀（R）。
+		// 認證失效時暫停（D197）；封存唯讀（R）。
 		'content.comment': [x, x, o, x, x, x],
 		'content.write': [x, x, o, x, x, x],
 		// 未初始化只開放 Workspace 配置的寫入、變更集、核准和 merge（R）。
 		'config.write': [x, o, o, x, x, x],
 		'changeset.manage': [x, o, o, x, x, x],
-		// 認證失效時核准也暫停（C）；封存中不能 merge（R：D185、22 §3）。
+		// 認證失效時核准也暫停（D197）；封存中不能 merge（R：D185、22 §3）。
 		'changeset.approve': [x, o, o, x, x, x],
 		'changeset.merge': [x, o, o, x, x, x],
+		// 認證失效時定案也暫停（D197）。
 		'thread.finalize': [x, x, o, x, x, x],
 		// 22 §3：分支合併要專案狀態正常。
 		'branch.merge': [x, x, o, x, x, x],
@@ -136,13 +138,15 @@ describe('project states (29 §8, D181)', () => {
 		'release.tag': [x, x, o, x, x, x],
 		// MCP：設定中一律「尚未設定」（R），封存只列讀取工具（R，連線本身開放）。
 		'mcp.connect': [x, o, o, o, o, x],
-		// 封存停止定期 fetch（R）；認證失效時 fetch 沒有意義，由更新認證解除（C）。
+		// 封存停止定期 fetch（R）；認證失效時 fetch 沒有意義，由更新認證解除（I）。
 		'project.fetch': [x, o, o, x, x, x],
-		// G0 在設定中進行（R）；認證失效由專案管理者更新認證（R）；封存時不改（C）。
+		// G0 在設定中進行（R）；認證失效由專案管理者更新認證（R）；封存時不能改 G0 設定（D197）。
 		'project.setup': [o, o, o, o, x, x],
-		// 精靈裡指派職責（R：D131）；封存時唯讀，要改先解除封存（C）。
+		// 新增成員、給職責、發 token：精靈裡指派職責（R：D131）；封存時不行（D197）。
 		'project.admin': [o, o, o, o, x, x],
-		// 設定中也能封存（C：卡在設定中的專案才刪得掉）。
+		// 縮減存取（移除成員、拿掉職責、撤銷 token）：封存時也可以（D197）。
+		'project.access_reduce': [o, o, o, o, o, x],
+		// 設定中的專案可以封存（D197）。
 		'project.archive': [o, o, o, o, x, x],
 		'project.unarchive': [x, x, x, x, o, x],
 		// 只能刪除已封存的專案（R：29 §7）。
@@ -193,7 +197,8 @@ describe('project states (29 §8, D181)', () => {
 		expect(projectStateRefusal('exportHandoff', archived)).toBeUndefined()
 		expect(projectStateRefusal('updateAccessPresets', archived)?.code).toBe('project.archived')
 		expect(projectStateRefusal('acquireLeases', archived)?.code).toBe('project.archived')
-		expect(projectStateRefusal('administerAccess', archived)?.code).toBe('project.archived')
+		// 名冊管理依路由分成增加和縮減存取，各自檢查（D197，admin-http.ts）。
+		expect(projectStateRefusal('administerAccess', archived)).toBeUndefined()
 		expect(projectStateRefusal('releaseLeases', archived)).toBeUndefined()
 		expect(projectStateRefusal('readSession', undefined)).toBeUndefined()
 		expect(projectStateRefusal('readPointResource', undefined)?.code).toBe('project.not_found')

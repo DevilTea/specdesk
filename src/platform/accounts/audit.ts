@@ -17,7 +17,8 @@ import type { PlatformSchema } from '../database/schema'
  *
  * P0-06 記下的事件：
  * - 平台層級（`scope` 是 `platform`，帶 `project_id`，29 §2、§7）：`project.created`、`project.admin_assigned`
- *   （平台管理員把自己或別人加成專案管理）、`project.archived`、`project.unarchived`、`project.deleted`。
+ *   （平台管理員把自己或別人加成專案管理）、`project.archived`、`project.unarchived`、`project.delete_started`（刪除
+ *   可能停在中途，開始時先記）、`project.deleted`。封存和解除封存同時記一筆專案層級的 `project.state_changed`。
  * - 專案層級（`scope` 是 `project`，22 §1.1、§4，29 §8；刪除專案時跟著刪掉）：`project.member_added`、
  *   `project.member_removed`、`project.member_roles_changed`、`project.role_created`、`project.role_updated`、
  *   `project.role_deleted`、`project.state_changed`。P0-16 的操作紀錄沿用這些紀錄。
@@ -44,6 +45,7 @@ export type AuditAction
 		| 'project.admin_assigned'
 		| 'project.archived'
 		| 'project.unarchived'
+		| 'project.delete_started'
 		| 'project.deleted'
 		| 'project.member_added'
 		| 'project.member_removed'

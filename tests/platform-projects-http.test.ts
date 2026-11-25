@@ -69,10 +69,14 @@ describe('projects, members and states on the built server (P0-06)', () => {
 	it('gives an account that is not a member nothing, reads once a project administrator adds it, and nothing again once removed (D122)', async () => {
 		const { account, headers } = await signedIn()
 		expect((await readWorkspace(headers)).status).toBe(403)
-		expect(await (await fetch(url(`/api/projects/${slug}`), { headers })).json()).toMatchObject({ code: 'project.not_member' })
+		// 不是成員：和專案不存在一樣是 404。
+		const hidden = await fetch(url(`/api/projects/${slug}`), { headers })
+		expect(hidden.status).toBe(404)
+		expect(await hidden.json()).toMatchObject({ code: 'project.not_found' })
+		expect((await fetch(url('/api/projects/no-such-project'), { headers })).status).toBe(404)
 		expect(await (await fetch(url('/api/projects'), { headers })).json()).toEqual({ projects: [] })
 		// 不是專案管理不能加成員；沒有權限時也看不出帳號名稱存不存在。
-		expect(await (await send(`/api/projects/${slug}/members`, 'POST', headers, { account: 'nobody-at-all' })).json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['project.admin'] })
+		expect(await (await send(`/api/projects/${slug}/members`, 'POST', headers, { account: 'nobody-at-all' })).json()).toMatchObject({ code: 'project.not_found' })
 		const added = await send(`/api/projects/${slug}/members`, 'POST', server.headers, { account: account.username })
 		expect(added.status).toBe(201)
 		expect((await readWorkspace(headers)).status).toBe(200)

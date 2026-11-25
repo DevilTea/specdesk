@@ -78,8 +78,7 @@ export function unionOfPermissions(roles: Iterable<Readonly<{ permissions: reado
  * 不能授予 Agent token 的權限（22 §1.1、§1.2，D85、D123），給 P0-07 使用：各分類的核准和定案、merge 變更集、
  * 分支合併、建立長期分支、建立 release tag、專案管理。正式交付和各分類的撰寫可以。
  *
- * 22 §1.2 的清單沒有列「建立長期分支」（`branch.create` 是之後 D180 加的），但 22 §1.1 明確寫「merge 變更集、
- * 分支合併、建立長期分支、建立 release tag，都不能給 Agent token」，這裡照 §1.1 列入。
+ * 「建立長期分支」（`branch.create`，D180）也在內：22 §1.1 和 §1.2 都列了它。
  */
 export const AGENT_TOKEN_UNGRANTABLE_KEYS: readonly ProjectPermissionKey[] = Object.freeze(inPermissionOrder([
 	...CONTENT_CATEGORIES.flatMap(category => [`${category}.approve`, `${category}.finalize`]),
