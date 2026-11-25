@@ -2,10 +2,13 @@ import type { H3Event } from 'h3'
 
 import { createScopedWorkspaceSession, type ScopedWorkspaceSession } from '../application/access/scoped-session'
 import { requestPrincipal } from './access/http'
-import { getSelectedWorkspaceServerRuntime } from './selected-workspace'
+import { transitionalProject } from './runtime'
 
-/** The selected Workspace's application session, scoped to the request's authenticated principal. */
-export function requestSession(event: H3Event): ScopedWorkspaceSession {
-	const runtime = getSelectedWorkspaceServerRuntime()
-	return createScopedWorkspaceSession(runtime.app, requestPrincipal(event), { transport: 'http', leases: runtime.leases })
+/**
+ * 請求的專案的 application session，限定在請求已驗證的身分。路由還沒有依專案區分（P0-17），過渡期一律是
+ * 選定的 Workspace（`runtime.ts` 的 `transitionalProject`）；專案的 runtime 開啟（含復原）之後才回傳。
+ */
+export async function requestSession(event: H3Event): Promise<ScopedWorkspaceSession> {
+	const project = await transitionalProject()
+	return createScopedWorkspaceSession(project.app, requestPrincipal(event), { transport: 'http', leases: project.leases })
 }

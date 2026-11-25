@@ -40,12 +40,15 @@ async function start(mode: 'server' | 'cli'): Promise<{ child: ChildProcess; ori
 	const root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-shutdown-')))
 	cleanups.push(() => rm(root, { recursive: true, force: true }))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
-	const token = await provisionToken(root, { nickname: 'lead', kind: 'human', preset: 'owner' })
+	// 每個伺服器自己的資料目錄：同一個資料目錄只能有一個實例（D191），並行的測試不能共用測試的 SPECDESK_HOME。
+	const home = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-shutdown-home-')))
+	cleanups.push(() => rm(home, { recursive: true, force: true }))
+	const token = await provisionToken(root, { nickname: 'lead', kind: 'human', preset: 'owner' }, { home })
 	const port = await freePort()
 	const args = mode === 'server'
 		? [join(REPOSITORY_ROOT, '.output', 'server', 'index.mjs')]
 		: [join(REPOSITORY_ROOT, 'bin', 'specdesk.mjs'), 'dev', '--workspace', root]
-	const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(port), NITRO_PORT: String(port), ...(mode === 'server' ? { HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', SPECDESK_WORKSPACE_ROOT: root } : {}) }
+	const env: NodeJS.ProcessEnv = { ...process.env, SPECDESK_HOME: home, PORT: String(port), NITRO_PORT: String(port), ...(mode === 'server' ? { HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', SPECDESK_WORKSPACE_ROOT: root } : {}) }
 	delete env.NITRO_SHUTDOWN_TIMEOUT
 	delete env.NITRO_SHUTDOWN_DISABLED
 	const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env })

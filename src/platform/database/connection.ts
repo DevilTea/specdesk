@@ -145,9 +145,15 @@ export class ImmediateSqliteDialect extends SqliteDialect {
 	}
 }
 
+/**
+ * PostgreSQL 連線池的額外設定，給需要和一般查詢分開的連線（實例守衛的租約，`instance-guard/runtime.ts`）：
+ * 連線數上限、查詢逾時（pg 在 client 端計時，資料庫沒有回應時也會結束）、TCP keepAlive。SQLite 不使用。
+ */
+export type PostgresConnectionOptions = Readonly<{ max?: number; queryTimeoutMs?: number; keepAlive?: boolean }>
+
 /** 依設定開啟平台資料庫，並確認連得上、設定正確。還不會執行 migration（`migrator.ts`）。 */
-export async function openDatabase(config: DatabaseConfig): Promise<PlatformDatabase> {
-	return config.kind === 'sqlite' ? await openSqlite(config.path) : await openPostgres(config)
+export async function openDatabase(config: DatabaseConfig, postgres: PostgresConnectionOptions = {}): Promise<PlatformDatabase> {
+	return config.kind === 'sqlite' ? await openSqlite(config.path) : await openPostgres(config, postgres)
 }
 
 /**
@@ -259,13 +265,16 @@ async function configureSqlite(database: DatabaseSync, path: string): Promise<vo
 	if (problems.length > 0) throw new DatabaseError('database.unsuitable_sqlite', `The SQLite database ${path} cannot be used: ${problems.join('; ')}.`)
 }
 
-async function openPostgres(config: Extract<DatabaseConfig, { kind: 'postgres' }>): Promise<PlatformDatabase> {
+async function openPostgres(config: Extract<DatabaseConfig, { kind: 'postgres' }>, extra: PostgresConnectionOptions): Promise<PlatformDatabase> {
 	const { default: pg } = await import('pg')
 	const scrub = (text: string) => scrubDatabaseSecrets(text, config.url.reveal())
 	const pool = new pg.Pool({
 		connectionString: config.url.reveal(),
 		application_name: 'specdesk',
 		...POSTGRES_POOL_OPTIONS,
+		...(extra.max === undefined ? {} : { max: extra.max }),
+		...(extra.queryTimeoutMs === undefined ? {} : { query_timeout: extra.queryTimeoutMs }),
+		...(extra.keepAlive ? { keepAlive: true } : {}),
 		types: {
 			getTypeParser: ((oid: number, format?: 'text' | 'binary') => oid === POSTGRES_INT8_OID && format !== 'binary' ? parseInt8 : pg.types.getTypeParser(oid, format)) as typeof pg.types.getTypeParser,
 		},

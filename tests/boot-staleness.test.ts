@@ -5,14 +5,15 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { acquireServerHold, readActiveServerHold } from '../src/persistence'
 import { BOOT_ID_RETRY_COOLDOWN_MS, BOOT_STALENESS_TOLERANCE_MS, currentBootId, currentBootTimeMs, isFromEarlierBoot, predatesCurrentBoot, recordedOnAnotherHost, resetBootIdForTests } from '../src/persistence/boot-staleness'
 import { AccessStore, accessStorePaths } from '../src/server/access/store'
-import { CURRENT_TEST_LAYOUT } from './support/workspace-layout'
 
 // Owner ruling 2026-10-23 (https://github.com/DevilTea/uiux/discussions/241#discussioncomment-19145490):
 // a host lock or hold file from an earlier boot is stale whatever it records. A recorded boot
 // session identifier decides; only a record without one falls back to the modification time.
+//
+// 原本這裡也測 server hold（`.server-hold.json`）的殘留判斷；P0-08 以實例守衛（作業系統的檔案鎖，不需要判斷
+// 殘留，見 `src/platform/instance-guard/data-directory.ts`）取代 server hold，那些測試一起移除。
 
 const BOOT_ID = await currentBootId()
 
@@ -192,59 +193,5 @@ describe('roster lock staleness by boot', () => {
 		await AccessStore.open({ workspaceRoot: workspace, home })
 		expect(await readdir(paths.dir)).toContain(leftover)
 		expect(await readFile(paths.lock, 'utf8')).toBe(record())
-	})
-})
-
-describe('server hold staleness by boot', () => {
-	async function holdOf(pid: number, options: Readonly<{ host?: string; bootId?: string }> = {}) {
-		const root = await temporaryDirectory('specdesk-boot-hold-')
-		const path = join(root, CURRENT_TEST_LAYOUT.serverHoldPath)
-		const token = randomUUID()
-		const bootId = options.bootId ? { bootId: options.bootId } : {}
-		await writeFile(path, `${JSON.stringify({ pid, hostname: options.host ?? hostname(), startedAt: new Date().toISOString(), token, ...bootId })}\n`)
-		return { root, path, token }
-	}
-
-	it.each([
-		['the pid of this live process', process.pid],
-		['pid 1, which answers EPERM or is alive', 1],
-	])('ignores a hold of this host without a boot identifier written before the current boot that records %s', async (_label, pid) => {
-		const { root, path } = await holdOf(pid)
-		await setWrittenBeforeBoot(path)
-		expect(await readActiveServerHold(root, CURRENT_TEST_LAYOUT)).toBeUndefined()
-	})
-
-	it('records the current boot identifier in the hold it acquires', async () => {
-		const root = await temporaryDirectory('specdesk-boot-hold-')
-		await writeFile(join(root, CURRENT_TEST_LAYOUT.manifestPath), '{}\n')
-		const acquired = await acquireServerHold(root, { layout: CURRENT_TEST_LAYOUT })
-		try {
-			expect(acquired?.hold.bootId).toBe(BOOT_ID)
-			expect(JSON.parse(await readFile(join(root, CURRENT_TEST_LAYOUT.serverHoldPath), 'utf8')).bootId).toBe(BOOT_ID)
-			expect((await readActiveServerHold(root, CURRENT_TEST_LAYOUT))?.token).toBe(acquired?.hold.token)
-		}
-		finally { await acquired?.release() }
-	})
-
-	it.skipIf(BOOT_ID === undefined)('ignores a hold of this host that records another boot, even with a live pid and a fresh time', async () => {
-		const { root } = await holdOf(process.pid, { bootId: randomUUID() })
-		expect(await readActiveServerHold(root, CURRENT_TEST_LAYOUT)).toBeUndefined()
-	})
-
-	it.skipIf(BOOT_ID === undefined)('keeps a live hold that records the current boot although its time lies before boot (a clock step)', async () => {
-		const { root, path, token } = await holdOf(process.pid, { bootId: BOOT_ID })
-		await setWrittenBeforeBoot(path)
-		expect((await readActiveServerHold(root, CURRENT_TEST_LAYOUT))?.token).toBe(token)
-	})
-
-	it('keeps a live hold of this host written since boot', async () => {
-		const { root, token } = await holdOf(process.pid)
-		expect((await readActiveServerHold(root, CURRENT_TEST_LAYOUT))?.token).toBe(token)
-	})
-
-	it('keeps a hold recorded by another host, whose boot this host cannot know', async () => {
-		const { root, path, token } = await holdOf(process.pid, { host: `${hostname()}-elsewhere` })
-		await setWrittenBeforeBoot(path)
-		expect((await readActiveServerHold(root, CURRENT_TEST_LAYOUT))?.token).toBe(token)
 	})
 })

@@ -4,7 +4,7 @@ import { defineEventHandler, getRequestURL, getRequestWebStream, sendWebResponse
 import { sendAuthFailure } from '../../src/server/access/http'
 import { getServerNetwork, LOOPBACK_HOSTNAMES } from '../../src/server/network-access'
 import { principalAuthInfo } from '../../src/mcp/server'
-import { getSelectedWorkspaceServerRuntime } from '../../src/server/selected-workspace'
+import { transitionalProject } from '../../src/server/runtime'
 
 /**
  * The Web Request handed to the SDK. Its URL is built on the origin the request gate matched,
@@ -32,7 +32,7 @@ export default defineEventHandler(async (event) => {
 	// attached the member principal; it reaches the per-request server factory through authInfo.
 	const principal = event.context.specdeskPrincipal
 	if (!principal || principal.type !== 'member' || principal.credential !== 'token') {
-		const access = await getSelectedWorkspaceServerRuntime().access()
+		const access = await (await transitionalProject()).access()
 		const result = await access.authenticate({
 			surface: 'mcp',
 			authorization: event.node.req.headers.authorization,
@@ -43,6 +43,6 @@ export default defineEventHandler(async (event) => {
 		if (!result.ok) return sendAuthFailure(event, result, { mcp: true })
 		event.context.specdeskPrincipal = result.principal
 	}
-	const response = await getSelectedWorkspaceServerRuntime().mcp.fetch(request, { authInfo: principalAuthInfo(event.context.specdeskPrincipal!) })
+	const response = await (await transitionalProject()).mcp.fetch(request, { authInfo: principalAuthInfo(event.context.specdeskPrincipal!) })
 	return sendWebResponse(event, response)
 })

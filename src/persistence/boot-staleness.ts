@@ -7,7 +7,7 @@ import { hostname, uptime } from 'node:os'
  * https://github.com/DevilTea/uiux/discussions/241#discussioncomment-19145490): no process from an
  * earlier boot of this host still runs, so a lock or hold it left is stale whatever pid or bytes it
  * records. This clears a lock whose recorded pid now belongs to another process and an empty or
- * partial lock left by a crash. The persistence lock, the roster lock and the server hold use it.
+ * partial lock left by a crash. The roster lock uses it (the server hold that also did was replaced by the instance guard in P0-08).
  *
  * Boot identity belongs to a kernel, so it only applies to a record of this host: a record naming
  * another `hostname` (a Workspace bind-mounted into a container, or shared over NFS) is never stale

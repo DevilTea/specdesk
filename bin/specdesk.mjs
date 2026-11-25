@@ -24,9 +24,9 @@ Options:
 Commands:
   init [--workspace <dir>]
                            Initialize a Workspace in <dir>, by default in .specdesk/ of the
-                           Git repository's top level: workspace.json,
-                           access-presets.json (the built-in Access presets) and a
-                           .gitignore for the runtime files. Git is required: outside a
+                           Git repository's top level: workspace.json and
+                           access-presets.json (the built-in Access presets).
+                           Git is required: outside a
                            Git work tree, or when git cannot be run, it refuses
                            (workspace.git_required, exit status 2) and creates nothing
   dev [--workspace <dir>] [--host <address>] [--origin <url>]...
@@ -170,7 +170,7 @@ async function runDev(options) {
 	}
 
 	// `--workspace <dir>` or discovery, then the layout entry check, before the server starts (and so
-	// before any lock or server hold).
+	// before any lock).
 	const selection = await withBundled('src/cli/workspace-selection.ts', module => module.selectCliWorkspace(options.workspace, process.cwd()))
 	if (!selection.ok) {
 		console.error(`specdesk: ${selection.message}`)

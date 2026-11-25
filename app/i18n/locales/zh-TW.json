@@ -415,6 +415,7 @@
     },
     "persistence": {
       "busy": "Workspace 正忙碌中，沒有任何變更，請再試一次。",
+      "closed": "伺服器已經不再開啟這個專案，請重新載入頁面。",
       "identity_mismatch": "檔案名稱與其中的識別碼不一致。",
       "invalid_identity": "這個資源 ID 不正確。",
       "invalid_json": "有 Workspace 檔案不是有效的 JSON。",
@@ -498,6 +499,8 @@
     "reference": "Spec 參照無效。",
     "time": "時間格式不正確。",
     "revision": "修訂紀錄無效。",
-    "database": "平台資料庫目前無法使用。"
+    "database": "平台資料庫目前無法使用。",
+    "instance": "另一個 specdesk 實例正在使用這個資料目錄或資料庫。",
+    "project": "這個專案目前無法使用。"
   }
 }

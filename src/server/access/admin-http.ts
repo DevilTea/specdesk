@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { memberLabel, type LabelPreset } from '../../application/access/labels'
 import { effectiveKeys } from '../../application/access/policy'
 import { MEMBER_KINDS } from '../../application/access/principal'
-import { getSelectedWorkspaceServerRuntime } from '../selected-workspace'
+import { transitionalProject } from '../runtime'
 import { requestOrigin, servesRosterAdministration } from '../loopback-guard'
 import { requestSession } from '../request-session'
 import { accessErrorResponse, clearedCookie, denyUnlessAllowed, requestPrincipal, secureCookieFor, sessionCookie } from './http'
@@ -76,7 +76,7 @@ function respond(event: H3Event, status: number, body: unknown) {
 	return body
 }
 
-const access = () => getSelectedWorkspaceServerRuntime().access()
+const access = () => transitionalProject().then(project => project.access())
 
 /**
  * A stored member on the administration wire: its stored keys, unknown ones included, and its
@@ -138,16 +138,16 @@ export async function endSessionForHttp(event: H3Event) {
 	return respond(event, 200, { status: 'signed_out' })
 }
 
-export function listLocksForHttp(event: H3Event) {
+export async function listLocksForHttp(event: H3Event) {
 	const denied = denyUnlessAllowed(event, 'listLeases')
 	if (denied) return denied
-	return respond(event, 200, { locks: requestSession(event).listLeases() })
+	return respond(event, 200, { locks: (await requestSession(event)).listLeases() })
 }
 
-export function forceReleaseLockForHttp(event: H3Event) {
+export async function forceReleaseLockForHttp(event: H3Event) {
 	const kind = getRouterParam(event, 'kind', { decode: true }) ?? ''
 	const key = getRouterParam(event, 'key', { decode: true }) ?? ''
-	const outcome = requestSession(event).forceReleaseLease({ kind, key })
+	const outcome = (await requestSession(event)).forceReleaseLease({ kind, key })
 	const status = outcome.status === 'released' ? 200
 		: outcome.status === 'not_found' ? 404
 			: outcome.status === 'invalid' ? 400

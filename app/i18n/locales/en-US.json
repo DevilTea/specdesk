@@ -415,6 +415,7 @@
     },
     "persistence": {
       "busy": "The Workspace was busy. Nothing changed; try again.",
+      "closed": "This project is no longer open on the server. Reload the page.",
       "identity_mismatch": "A file’s name does not match the identity inside it.",
       "invalid_identity": "That resource ID is not valid.",
       "invalid_json": "A Workspace file is not valid JSON.",
@@ -498,6 +499,8 @@
     "reference": "A Spec reference is not valid.",
     "time": "A time is not in the expected format.",
     "revision": "The revision record is not valid.",
-    "database": "The platform database is not available."
+    "database": "The platform database is not available.",
+    "instance": "Another specdesk instance is using this data directory or database.",
+    "project": "This project is not available right now."
   }
 }

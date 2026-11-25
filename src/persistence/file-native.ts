@@ -182,6 +182,8 @@ export class FileNativePersistence {
 	private readonly collections = new Map<string, ResourceCollection>()
 	private readonly fault?: PersistenceFaultHook
 	private readonly lockWaitMilliseconds: number
+	/** `close()` 開始之後為 true：新的讀寫一律拒絕。 */
+	private closed = false
 	readonly generateId: () => string
 
 	constructor(options: FileNativePersistenceOptions) {
@@ -248,9 +250,11 @@ export class FileNativePersistence {
 	async withReadLock<Result>(operation: () => Promise<Result>): Promise<Result> {
 		const deadline = Date.now() + this.lockWaitMilliseconds
 		for (;;) {
+			this.assertOpen()
 			const leave = await gateFor(this.stateDirectory).enter('shared', deadline)
 			let needsRecovery: boolean
 			try {
+				this.assertOpen()
 				await assertWorkspacePath(this.worktreeRoot, this.workspacePath)
 				needsRecovery = !sweptStateDirectories.has(this.stateDirectory) || await this.hasPendingTransactions()
 			}
@@ -281,8 +285,10 @@ export class FileNativePersistence {
 	 * 交易一定由這一次呼叫還原並回報，不會被先到的讀寫默默還原。
 	 */
 	async recover(): Promise<RecoveryReport> {
+		this.assertOpen()
 		const leave = await gateFor(this.stateDirectory).enter('exclusive', Date.now() + this.lockWaitMilliseconds)
 		try {
+			this.assertOpen()
 			await this.recoverUnlocked(true)
 			const counts = pendingRecoveryReports.get(this.stateDirectory) ?? emptyRecoveryCounts()
 			pendingRecoveryReports.delete(this.stateDirectory)
@@ -292,14 +298,45 @@ export class FileNativePersistence {
 	}
 
 	private async exclusive<Result>(deadline: number, operation: () => Promise<Result>): Promise<Result> {
+		this.assertOpen()
 		const leave = await gateFor(this.stateDirectory).enter('exclusive', deadline)
 		try {
+			this.assertOpen()
 			await this.recoverUnlocked(false)
 			return await operation()
 		}
 		finally {
 			leave()
 		}
+	}
+
+	/**
+	 * 關閉這個實例（專案封存或刪除前的屏障，P0-06）：馬上拒絕新的讀寫（`persistence.closed`），再等這個
+	 * worktree 進行中的讀寫全部結束（取得一次獨占存取）才 resolve。之後這個實例的讀寫、`recover()` 一律拒絕；
+	 * 同一個 worktree 的其他實例不受影響。重複呼叫等同一次。
+	 */
+	close(): Promise<void> {
+		this.closed = true
+		this.closing ??= (async () => {
+			for (;;) {
+				try {
+					const leave = await gateFor(this.stateDirectory).enter('exclusive', Date.now() + this.lockWaitMilliseconds)
+					leave()
+					return
+				}
+				catch (error) {
+					// 進行中的寫入比等待上限還久：繼續等，關閉一定要等它結束。
+					if (!(error instanceof PersistenceError && error.code === 'persistence.lock_busy')) throw error
+				}
+			}
+		})()
+		return this.closing
+	}
+
+	private closing: Promise<void> | undefined
+
+	private assertOpen(): void {
+		if (this.closed) throw new PersistenceError('persistence.closed', `The storage of ${this.root} is closed: its project was unloaded (archived or deleted).`)
 	}
 
 	/** 復原和清理；做了什麼累積到這個狀態目錄的 {@link pendingRecoveryReports}，由 {@link recover} 取走。 */

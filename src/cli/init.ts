@@ -1,11 +1,11 @@
-import { lstat, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 
 import { builtInAccessPresetsFile } from '../domain/access-presets/schema'
 import { checkGitWorkTree, gitRequiredMessage, type GitWorkTreeCheck } from '../persistence/git'
 import { resourceJsonBytes } from '../persistence/file-native'
 import { DEFAULT_WORKSPACE_DIRECTORY, WORKSPACE_LAYOUT } from '../persistence/paths'
-import { CURRENT_WORKSPACE_SCHEMA_VERSION, WORKSPACE_GITIGNORE_RULES } from '../product/workspace-schema'
+import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../product/workspace-schema'
 import { isSameOrInside, realFuturePath, resolveSpecdeskHome } from '../server/access/store'
 import { writeStderrLine, writeStdoutLine } from './output'
 
@@ -31,10 +31,10 @@ export type InitCommandOptions = Readonly<{
  * its nearest existing ancestor. `<dir>`
  * holds the manifest directly. It writes `workspace.json` (a `defaultLocale`, empty viewport and
  * theme registries), an `access-presets.json` holding the built-in Access presets (Clause
- * 01a11c09-a930-7e31-bb0a-9e2bee79490c) and a `.gitignore` listing the runtime files; an existing
- * `.gitignore` keeps its lines and gains only the missing rules. Product Kit 檔案和預設 Locale 檔案
+ * 01a11c09-a930-7e31-bb0a-9e2bee79490c). Product Kit 檔案和預設 Locale 檔案
  * 隨後續階段的程式碼移出版控（D188），不再建立。JSON 檔案和儲存引擎寫的一樣是 pretty-printed、key 排序
- * （D59）；交易日誌和鎖不在 Workspace 裡（D115），`.gitignore` 只列 server hold。 The manifest is written last, so an interrupted run never
+ * （D59）。Workspace 裡沒有執行期檔案：交易日誌和鎖在資料目錄（D115），原本的 server hold 由實例守衛取代
+ * （P0-08、D191），所以不再寫 `.gitignore`。 The manifest is written last, so an interrupted run never
  * leaves a directory that looks initialized.
  *
  * It refuses, changing nothing, a directory whose manifest already exists, including the parent of a
@@ -93,7 +93,6 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 	}
 
 	const accessPresetsPath = join(root, WORKSPACE_LAYOUT.accessPresetsPath)
-	const gitignorePath = join(root, '.gitignore')
 	const defaultLocale = 'en-US'
 	if (rootExists) {
 		for (const manifest of [WORKSPACE_LAYOUT.manifestPath, `${DEFAULT_WORKSPACE_DIRECTORY}/${WORKSPACE_LAYOUT.manifestPath}`]) {
@@ -105,10 +104,6 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 		}
 		if (await exists(accessPresetsPath)) {
 			err(`specdesk: ${root} already holds ${WORKSPACE_LAYOUT.accessPresetsPath}; remove it or choose another directory.`)
-			return 2
-		}
-		if (await exists(gitignorePath) && !(await lstat(gitignorePath)).isFile()) {
-			err(`specdesk: ${gitignorePath} is not a regular file; remove it or choose another directory.`)
 			return 2
 		}
 	}
@@ -133,7 +128,6 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 		themes: {},
 	}
 	await writeFile(accessPresetsPath, json(builtInAccessPresetsFile()), { flag: 'wx' })
-	await writeGitignore(gitignorePath)
 	try {
 		await writeFile(join(root, WORKSPACE_LAYOUT.manifestPath), json(manifest), { flag: 'wx' })
 	}
@@ -148,28 +142,6 @@ export async function runInitCommand(options: InitCommandOptions = {}): Promise<
 		? `  Start it with: specdesk dev (from ${resolve(root, '..')} or below), or specdesk dev --workspace ${root}`
 		: `  Start it with: specdesk dev --workspace ${root}`)
 	return 0
-}
-
-/** Writes the rules into a new `.gitignore`, or appends the missing ones to an existing file. */
-async function writeGitignore(path: string): Promise<void> {
-	let existing: string | undefined
-	try {
-		const entry = await lstat(path)
-		if (!entry.isFile()) throw new Error(`${path} is not a regular file.`)
-		existing = await readFile(path, 'utf8')
-	}
-	catch (error) {
-		if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw error
-	}
-	if (existing === undefined) {
-		await writeFile(path, `${WORKSPACE_GITIGNORE_RULES.join('\n')}\n`, { encoding: 'utf8', flag: 'wx' })
-		return
-	}
-	const present = new Set(existing.split(/\r?\n/u).map(line => line.trim()))
-	const missing = WORKSPACE_GITIGNORE_RULES.filter(rule => !present.has(rule))
-	if (missing.length === 0) return
-	const separator = existing === '' || existing.endsWith('\n') ? '' : '\n'
-	await writeFile(path, `${existing}${separator}${missing.join('\n')}\n`, 'utf8')
 }
 
 async function exists(path: string): Promise<boolean> {

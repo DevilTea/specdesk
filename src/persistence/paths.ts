@@ -10,11 +10,12 @@ export const DEFAULT_WORKSPACE_DIRECTORY = '.specdesk'
 export type VersionedResourceIdentity = Readonly<{ kind: string; key: string }>
 
 /**
- * Workspace 裡的固定檔案在哪裡：所有依賴 Workspace 版面的路徑都經過這裡（manifest、Access presets、
- * server hold），呼叫端不自己組路徑字串。版面只有一個，{@link WORKSPACE_LAYOUT}。
+ * Workspace 裡的固定檔案在哪裡：所有依賴 Workspace 版面的路徑都經過這裡（manifest、Access presets），
+ * 呼叫端不自己組路徑字串。版面只有一個，{@link WORKSPACE_LAYOUT}。
  *
  * 路徑都是相對於 Workspace 根目錄、以 `/` 分隔。交易日誌和鎖不在 Workspace 裡，放在服務資料目錄
- * （D115，見 `state-directory.ts`）。集合資源（`<目錄>/<id>.json`）的目錄由建立引擎的呼叫端登記，
+ * （D115，見 `state-directory.ts`）；原本的 server hold 由實例守衛取代（P0-08、D191），Workspace 裡沒有
+ * 執行期檔案。集合資源（`<目錄>/<id>.json`）的目錄由建立引擎的呼叫端登記，
  * 不屬於這個固定版面。
  */
 export type WorkspaceLayout = Readonly<{
@@ -22,15 +23,8 @@ export type WorkspaceLayout = Readonly<{
 	id: 'v1'
 	manifestPath: string
 	accessPresetsPath: string
-	/**
-	 * 執行中的 server 宣告自己持有這個 Workspace 的檔案（`specdesk invite create` 靠它找到 port）。它是
-	 * 單一 Workspace server 的執行期檔案，不是儲存引擎的鎖；P0-08 以專案為單位的 runtime 取代它。
-	 */
-	serverHoldPath: string
 	/** 只有一個檔案、沒有 ID 的資源（manifest 和 Access presets 檔案）。 */
 	singletonFiles: readonly string[]
-	/** Workspace 根目錄下的執行期檔案（server hold 的暫存檔）。 */
-	metadataFilePath(filename: string): string
 	/** 單檔資源的路徑對應的資源；其他路徑是 `undefined`。 */
 	classifySingletonPath(path: string): VersionedResourceIdentity | undefined
 }>
@@ -48,11 +42,7 @@ export const WORKSPACE_LAYOUT: WorkspaceLayout = Object.freeze({
 	id: 'v1',
 	manifestPath: MANIFEST_PATH,
 	accessPresetsPath: ACCESS_PRESETS_FILENAME,
-	serverHoldPath: '.server-hold.json',
 	singletonFiles: Object.freeze([MANIFEST_PATH, ACCESS_PRESETS_FILENAME]),
-	metadataFilePath(filename: string): string {
-		return filename
-	},
 	classifySingletonPath(path: string): VersionedResourceIdentity | undefined {
 		if (path === MANIFEST_PATH) return WORKSPACE_RESOURCE
 		if (path === ACCESS_PRESETS_FILENAME) return ACCESS_PRESETS_RESOURCE

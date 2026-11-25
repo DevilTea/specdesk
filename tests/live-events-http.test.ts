@@ -21,7 +21,7 @@ import { parseCredential } from '../src/server/access/credentials'
 import { removeMember, revokeToken } from '../src/server/access/roster'
 import { AccessStore } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
-import { closeSelectedWorkspaceServerRuntime, getSelectedWorkspaceServerRuntime } from '../src/server/selected-workspace'
+import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { bearer, provisionToken, sessionCookieFor } from './support/access'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -38,15 +38,15 @@ let origin: string
 let ownerToken: string
 let ownerCookie: string
 let agentToken: string
-const previous = { root: process.env.SPECDESK_WORKSPACE_ROOT, origin: process.env.SPECDESK_SERVER_ORIGIN }
+const previous = { origin: process.env.SPECDESK_SERVER_ORIGIN }
 
 beforeAll(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-live-events-')))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
-	process.env.SPECDESK_WORKSPACE_ROOT = root
+	startServerRuntime({ transitionalWorkspaceRoot: root })
 	const app = createApp()
 	app.use(createLoopbackGuardHandler())
-	app.use(createAccessGuardHandler(() => getSelectedWorkspaceServerRuntime().access()))
+	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
 	const router = createRouter()
 	router.use('/mcp', mcpRoute)
 	router.get('/api/events', eventsRoute)
@@ -68,10 +68,10 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-	await closeSelectedWorkspaceServerRuntime()
+	await closeServerRuntime()
 	server.closeAllConnections()
 	await new Promise<void>(resolve => server.close(() => resolve()))
-	for (const [name, value] of [['SPECDESK_WORKSPACE_ROOT', previous.root], ['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
+	for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value
 	}
@@ -175,7 +175,7 @@ describe('GET /api/events (Rule 01a11485-f34a-7c7e-a69c-fba14914d62d)', () => {
 	})
 
 	it('opens text/event-stream for a cookie session and a bearer Token, sends hello with the server instance ID, and no event id', async () => {
-		const runtime = getSelectedWorkspaceServerRuntime()
+		const runtime = await transitionalProject()
 		for (const headers of [{ cookie: ownerCookie }, bearer(agentToken)]) {
 			const stream = await openStream(headers)
 			try {
@@ -246,7 +246,7 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 	})
 
 	it('sends lock.changed when the Owner force-releases a lease', async () => {
-		const runtime = getSelectedWorkspaceServerRuntime()
+		const runtime = await transitionalProject()
 		const claude = (await AccessStore.open({ workspaceRoot: root }))!.data.members.find(member => member.nickname === 'claude')!
 		runtime.leases.acquire([{ kind: 'view', key: VIEW_ID }], { memberId: claude.id, nickname: 'claude', kind: 'agent' })
 		const stream = await openStream({ cookie: ownerCookie })
@@ -299,7 +299,7 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 			// A revoke made outside this server (the CLI writes the roster on disk) is found on the next heartbeat or access check.
 			const store = (await AccessStore.open({ workspaceRoot: root }))!
 			await store.update(file => revokeToken(file, parseCredential(token)!.id))
-			const access = await getSelectedWorkspaceServerRuntime().access()
+			const access = await transitionalProject().then(project => project.access())
 			await access.refresh(true)
 			await tokenStream.waitEnded()
 			expect(secondStream.ended).toBe(false)

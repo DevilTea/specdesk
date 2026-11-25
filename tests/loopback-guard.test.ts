@@ -18,7 +18,7 @@ import {
 	SECURITY_HEADERS,
 } from '../src/server/loopback-guard'
 import { resolveNetworkConfig } from '../src/server/network-access'
-import { closeSelectedWorkspaceServerRuntime, getSelectedWorkspaceServerRuntime } from '../src/server/selected-workspace'
+import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { provisionToken } from './support/access'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -259,19 +259,18 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	let server: Server
 	let port: number
 	let token: string
-	const previousRoot = process.env.SPECDESK_WORKSPACE_ROOT
 	const previousOrigin = process.env.SPECDESK_SERVER_ORIGIN
 
 	beforeAll(async () => {
 		root = await mkdtemp(join(tmpdir(), 'specdesk-loopback-guard-'))
 		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
-		process.env.SPECDESK_WORKSPACE_ROOT = root
+		startServerRuntime({ transitionalWorkspaceRoot: root })
 		process.env.SPECDESK_SERVER_ORIGIN = 'http://127.0.0.1:1'
 		token = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
 
 		const app = createApp()
 		app.use(createLoopbackGuardHandler())
-		app.use(createAccessGuardHandler(() => getSelectedWorkspaceServerRuntime().access()))
+		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
 		const router = createRouter()
 		router.use('/mcp', mcpRoute)
 		// 原本用 POST /api/views；View 路由隨後續階段的程式碼移出版控（D188），改用留下的寫入路由。
@@ -288,9 +287,7 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 
 	afterAll(async () => {
 		await new Promise<void>(resolve => server.close(() => resolve()))
-		await closeSelectedWorkspaceServerRuntime()
-		if (previousRoot === undefined) delete process.env.SPECDESK_WORKSPACE_ROOT
-		else process.env.SPECDESK_WORKSPACE_ROOT = previousRoot
+		await closeServerRuntime()
 		if (previousOrigin === undefined) delete process.env.SPECDESK_SERVER_ORIGIN
 		else process.env.SPECDESK_SERVER_ORIGIN = previousOrigin
 		await rm(root, { recursive: true, force: true })

@@ -20,7 +20,7 @@ describe('log redaction at startup', () => {
 		const plugins = readdirSync(pluginsDir).sort()
 		expect(plugins[0]).toBe('00-log-redaction.ts')
 		expect(plugins).toContain('loopback-guard.ts')
-		expect(plugins).toContain('selected-workspace.ts')
+		expect(plugins).toContain('project-runtime.ts')
 	})
 
 	it('redacts a message logged right after the first plugin has run', async () => {

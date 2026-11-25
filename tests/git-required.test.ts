@@ -152,7 +152,7 @@ describe('specdesk init needs Git', () => {
 })
 
 describe('specdesk dev and the packaged server need Git', () => {
-	it('refuses a Workspace copied outside a work tree, before any server hold, lock or listener', async () => {
+	it('refuses a Workspace copied outside a work tree, before any lock or listener', async () => {
 		const directory = await outsideGit()
 		const root = join(directory, 'design')
 		await writeCurrentWorkspace(root)
@@ -163,7 +163,6 @@ describe('specdesk dev and the packaged server need Git', () => {
 		expect(result.stderr).toContain('workspace.git_required')
 		expect(result.stdout).not.toContain('serving Workspace')
 		expect(await readdir(root)).toEqual(before)
-		expect(existsSync(join(root, '.server-hold.json'))).toBe(false)
 		expect(existsSync(home)).toBe(false)
 	}, 90_000)
 
@@ -172,6 +171,7 @@ describe('specdesk dev and the packaged server need Git', () => {
 		const directory = await outsideGit()
 		const root = join(directory, 'design')
 		await writeCurrentWorkspace(root)
+		const before = await readdir(root)
 		// 平台設定不接受 PORT=0（P0-03）；用一個空著的 port，拒絕時本來就不會 listen。
 		const port = await freePort()
 		const child = spawn(process.execPath, [SERVER], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SPECDESK_WORKSPACE_ROOT: root, SPECDESK_HOME: join(await outsideGit(), 'home'), PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' } })
@@ -182,7 +182,7 @@ describe('specdesk dev and the packaged server need Git', () => {
 		expect(status, output).toBe(2)
 		expect(output).toContain('workspace.git_required')
 		expect(output).not.toMatch(/Listening on/iu)
-		expect(existsSync(join(root, '.server-hold.json'))).toBe(false)
+		expect(await readdir(root)).toEqual(before)
 	}, 60_000)
 })
 

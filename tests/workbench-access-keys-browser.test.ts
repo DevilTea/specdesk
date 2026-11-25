@@ -41,7 +41,7 @@ type Cookie = Readonly<{ name: string; value: string }>
 
 /** A human member holding exactly `keys`, signed in to the Workbench. */
 async function memberCookie(keys: readonly PermissionKey[], nickname = `p4-${unique()}`): Promise<Cookie> {
-	return await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname, kind: 'human', keys }))
+	return await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname, kind: 'human', keys }, { home: server.home }))
 }
 
 async function open(path: string, cookie: Cookie): Promise<{ context: BrowserContext; page: Page }> {

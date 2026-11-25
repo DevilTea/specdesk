@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { provisionToken, sessionCookieFor } from './access'
@@ -8,7 +9,12 @@ import { provisionToken, sessionCookieFor } from './access'
 export type WorkbenchServer = Readonly<{
 	origin: string
 	workspaceRoot: string
-	/** A human Owner's bearer token in the private Workspace copy's roster (test SPECDESK_HOME). */
+	/**
+	 * 這個伺服器自己的 `SPECDESK_HOME`（名冊、平台資料庫、實例守衛）。每個伺服器各用一個：同一個資料目錄只能有
+	 * 一個實例（D191），並行的測試檔不能共用測試的 `SPECDESK_HOME`。
+	 */
+	home: string
+	/** A human Owner's bearer token in the private Workspace copy's roster (this server's SPECDESK_HOME). */
 	token: string
 	/** That Owner's Workbench session cookie, for browsers and Workbench-only routes such as resolve. */
 	cookie: Readonly<{ name: string; value: string }>
@@ -47,17 +53,19 @@ export async function freePort(): Promise<number> {
  */
 export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void> }> = {}): Promise<WorkbenchServer> {
 	const workspaceRoot = await mkdtemp(join(REPOSITORY_ROOT, '.specdesk-browser-test-'))
+	const home = await mkdtemp(join(tmpdir(), 'specdesk-browser-home-'))
 	let token: string
 	try {
 		// The fixture is a current-schema Workspace (schemaVersion 1): its root holds workspace.json and
 		// access-presets.json. The private copy is served as copied.
 		await cp(WORKBENCH_FIXTURE_WORKSPACE, workspaceRoot, { recursive: true })
 		await options.prepare?.(workspaceRoot)
-		token = await provisionToken(workspaceRoot, { nickname: 'tester', kind: 'human', preset: 'owner' })
+		token = await provisionToken(workspaceRoot, { nickname: 'tester', kind: 'human', preset: 'owner' }, { home })
 	}
 	catch (error) {
 		// A copy that never served leaves nothing behind in the repository.
 		await rm(workspaceRoot, { recursive: true, force: true })
+		await rm(home, { recursive: true, force: true })
 		throw error
 	}
 	const port = await freePort()
@@ -75,6 +83,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 				NITRO_HOST: '127.0.0.1',
 				NITRO_PORT: String(port),
 				SPECDESK_WORKSPACE_ROOT: workspaceRoot,
+				SPECDESK_HOME: home,
 			},
 		})
 		serverProcess.stdout?.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })
@@ -94,6 +103,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 	async function close(): Promise<void> {
 		await stop()
 		await rm(workspaceRoot, { recursive: true, force: true })
+		await rm(home, { recursive: true, force: true })
 	}
 
 	/** Waits until the current server process answers `/api/health`. */
@@ -123,7 +133,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 	const state = await ready()
 	if (state === 'ready') {
 		const cookie = await sessionCookieFor(origin, token)
-		return { origin, workspaceRoot, token, cookie, headers: { cookie: `${cookie.name}=${cookie.value}` }, close, restart }
+		return { origin, workspaceRoot, home, token, cookie, headers: { cookie: `${cookie.name}=${cookie.value}` }, close, restart }
 	}
 	await close()
 	throw new Error(state === 'exited'
