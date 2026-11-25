@@ -5,7 +5,8 @@ import { assertArgon2Available } from '../platform/accounts/password'
 import { AccountService } from '../platform/accounts/service'
 import type { AuditActor } from '../platform/accounts/audit'
 import { loadPlatformConfig, type PlatformConfig } from '../platform/config'
-import { DatabaseError, openDatabase } from '../platform/database/connection'
+import { DatabaseError, openDatabase, type PlatformDatabase } from '../platform/database/connection'
+import { ProjectService } from '../platform/projects/service'
 import { PLATFORM_MIGRATIONS } from '../platform/database/migrations'
 import { checkSchemaState, migrateToLatest, readSchemaState } from '../platform/database/migrator'
 
@@ -31,6 +32,29 @@ export async function withPlatformAccounts<T>(
 	run: (accounts: AccountService, config: PlatformConfig) => Promise<T>,
 	options: PlatformAccountsOptions<T> = {},
 ): Promise<T> {
+	return withPlatformDatabase(env, (database, config) => run(new AccountService({ db: database.db, signer: config.secretKey.sessions, policy: config.policy, providers: config.auth.providers }), config), options)
+}
+
+/**
+ * 平台帳號和專案（P0-06）一起用：同一條連線上的 {@link AccountService} 和 {@link ProjectService}。schema 的規則和
+ * {@link withPlatformAccounts} 相同。
+ */
+export async function withPlatformProjects<T>(
+	env: Readonly<Record<string, string | undefined>>,
+	run: (services: Readonly<{ accounts: AccountService; projects: ProjectService }>, config: PlatformConfig) => Promise<T>,
+	options: PlatformAccountsOptions<T> = {},
+): Promise<T> {
+	return withPlatformDatabase(env, (database, config) => run({
+		accounts: new AccountService({ db: database.db, signer: config.secretKey.sessions, policy: config.policy, providers: config.auth.providers }),
+		projects: new ProjectService({ db: database.db, policy: config.policy }),
+	}, config), options)
+}
+
+async function withPlatformDatabase<T>(
+	env: Readonly<Record<string, string | undefined>>,
+	run: (database: PlatformDatabase, config: PlatformConfig) => Promise<T>,
+	options: PlatformAccountsOptions<T>,
+): Promise<T> {
 	const config = loadPlatformConfig(env)
 	assertArgon2Available()
 	if (options.readOnly && config.database.kind === 'sqlite' && !existsSync(config.database.path)) return options.readOnly.empty()
@@ -45,8 +69,7 @@ export async function withPlatformAccounts<T>(
 		else if (state.version < PLATFORM_MIGRATIONS.length) {
 			throw new DatabaseError('database.schema_older', `The platform database ${database.display} is at schema version ${state.version}, older than this specdesk (version ${PLATFORM_MIGRATIONS.length}). Start the matching specdesk server first: it upgrades the database when it starts, and the CLI never upgrades it under a running server.`)
 		}
-		const accounts = new AccountService({ db: database.db, signer: config.secretKey.sessions, policy: config.policy, providers: config.auth.providers })
-		return await run(accounts, config)
+		return await run(database, config)
 	}
 	finally {
 		await database.close()
@@ -54,7 +77,7 @@ export async function withPlatformAccounts<T>(
 }
 
 /** CLI 動作在 audit log 裡的身分：主機上的作業系統使用者。 */
-export function cliActor(): AuditActor {
+export function cliActor(): Extract<AuditActor, Readonly<{ kind: 'cli' }>> {
 	let label = 'unknown'
 	try { label = userInfo().username || label }
 	catch { /* 沒有使用者名稱（例如容器裡的任意 uid）時記成 unknown */ }

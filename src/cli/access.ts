@@ -1,12 +1,13 @@
+import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { isCatalogKey, isHumanOnlyKey, keysOfPreset, PERMISSION_KEYS } from '../application/access/keys'
 import { memberLabel, memberLabelName, type LabelPreset } from '../application/access/labels'
 import { presetNameKey } from '../domain/access-presets/schema'
 import { isMemberKind, type MemberKind } from '../application/access/principal'
 import { AccountError } from '../platform/accounts/service'
-import { PlatformConfigError } from '../platform/config'
+import { DEFAULT_SQLITE_FILE_NAME, PlatformConfigError } from '../platform/config'
 import { DatabaseError } from '../platform/database/connection'
 import { resolveWorkspacePath, WORKSPACE_LAYOUT } from '../persistence/paths'
 import type { WorkspaceSchemaPolicy } from '../persistence/schema-policy'
@@ -32,7 +33,11 @@ import {
 } from '../server/access/roster'
 import { AccessStore, assertHomeOutsideWorkspace, assertReplacementKeepsManager, realFuturePath, resolveSpecdeskHome, rosterExists, workspaceRealRoot, writeNewRoster } from '../server/access/store'
 import { writeStderrLine, writeStdoutLine } from './output'
-import { withPlatformAccounts } from './platform-database'
+import { withPlatformAccounts, withPlatformProjects } from './platform-database'
+import { projectRefusal, ProjectStateError } from '../platform/projects/state'
+import { transitionalProjectId } from '../server/projects/transitional'
+import { projectDataLayout } from '../server/projects/layout'
+import type { ProjectService } from '../platform/projects/service'
 
 /**
  * `specdesk member | token | access copy` (accepted identity decision 9). Every command takes an
@@ -222,6 +227,14 @@ export async function runAccessCommand(options: AccessCommandOptions): Promise<n
 			err(`specdesk: ${error.message}`)
 			return 2
 		}
+		if (error instanceof ProjectCheckUnavailableError) {
+			err(`specdesk: ${error.message}`)
+			return 2
+		}
+		if (error instanceof ProjectStateError) {
+			err(`specdesk: ${error.message}`)
+			return 1
+		}
 		if (error instanceof AccountError) {
 			err(`specdesk: ${error.message}`)
 			return 1
@@ -295,6 +308,46 @@ function parseExpiryDays(raw: string | undefined): number | null | undefined {
  * `--account <username>` 對應的平台帳號 ID（P0-05）：讀平台設定、開平台資料庫查帳號。在名冊寫入之前查，
  * 所以帳號不存在時名冊不變。
  */
+/**
+ * 名冊的改變在 Workspace 登記成的過渡期專案（P0-06）的狀態下開不開放（29 §8、D197）：封存中的專案不能新增名冊
+ * 成員、給 key、發 token（`grow`），可以移除成員、拿掉 key、撤銷 token（`reduce`）；刪除進行中的專案只能縮減。
+ * 只讀平台資料庫（D193）。縮減存取不必讀資料庫，什麼設定都不需要。
+ *
+ * 增加存取時一定要讀到伺服器用的那個平台資料庫（fail closed）：
+ * - 伺服器已經用這個資料目錄開過這個 Workspace 的專案（`projects/<id>/` 存在）時，讀不到平台設定、平台資料庫不存在，
+ *   或資料庫裡沒有這個專案，都拒絕，請操作者帶伺服器的 `SPECDESK_*` 設定（例如 PostgreSQL 的 `SPECDESK_DATABASE_URL`）。
+ *   否則 shell 裡少了資料庫的設定，就會在封存中的專案發 token。
+ * - 伺服器從來沒有用這個資料目錄開過這個專案時，不會有登記過的專案：有平台資料庫就照樣檢查，沒有就不擋（伺服器第一次
+ *   啟動之前也能準備名冊）。
+ */
+async function assertRosterChangeAllowed(context: Context, change: 'grow' | 'reduce'): Promise<void> {
+	if (change === 'reduce') return
+	const projectId = transitionalProjectId(context.workspaceRoot)
+	const served = existsSync(projectDataLayout(context.home, projectId).root)
+	const configured = context.env.SPECDESK_DATABASE_URL !== undefined || context.env.SPECDESK_DATABASE_URL_FILE !== undefined
+	if (!served && !configured && !existsSync(join(context.home, DEFAULT_SQLITE_FILE_NAME))) return
+	const unavailable = (reason: string) => new ProjectCheckUnavailableError(`A specdesk server serves this Workspace as the project ${projectId} from ${context.home}, so adding roster members, keys or tokens first checks the project's state in the platform database, and ${reason}. Run the command with the server's SPECDESK_* configuration (SPECDESK_SECRET_KEY and, for PostgreSQL, SPECDESK_DATABASE_URL). Removing members and revoking keys or tokens need no database.`)
+	let state: Awaited<ReturnType<ProjectService['projectState']>>
+	try {
+		state = await withPlatformProjects(context.env, ({ projects }) => projects.projectState(projectId), { readOnly: { empty: () => undefined } })
+	}
+	catch (error) {
+		if (served && (error instanceof PlatformConfigError || error instanceof DatabaseError)) throw unavailable(`that database could not be read: ${error.message}`)
+		throw error
+	}
+	if (!state) {
+		if (served) throw unavailable('the platform database this command reached has no such project')
+		return
+	}
+	const refusal = state.deleted
+		? { code: 'project.not_found' as const, operation: 'project.admin' as const, message: 'The project of this Workspace is being deleted, so its roster takes no new members, keys or tokens.' }
+		: projectRefusal(state, 'project.admin')
+	if (refusal) throw new ProjectStateError(refusal)
+}
+
+/** 增加名冊存取時讀不到伺服器的平台資料庫（fail closed）。 */
+class ProjectCheckUnavailableError extends Error {}
+
 async function resolveAccountOption(context: Context, username: string): Promise<Readonly<{ id: string; username: string }>> {
 	return withPlatformAccounts(context.env, async (accounts) => {
 		try {
@@ -337,6 +390,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				const keyList = values.get('keys')
 				if ([presetName !== undefined, keyList !== undefined, flags.has('all-keys')].filter(Boolean).length !== 1)
 					throw new UsageError('specdesk member add needs exactly one of --preset <name>, --keys <k,...> or --all-keys.')
+				await assertRosterChangeAllowed(context, 'grow')
 				const kind = values.get('kind') ?? 'human'
 				// An invalid kind is refused by addMember; meanwhile it is treated as human, which drops no key.
 				const memberKind = isMemberKind(kind) ? kind : 'human'
@@ -406,6 +460,8 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				if (accountName !== undefined && flags.has('no-account')) throw new UsageError('Give --account <username> or --no-account, not both.')
 				if (presetName === undefined && grantList === undefined && revokeList === undefined && nickname === undefined && accountName === undefined && !flags.has('no-account'))
 					throw new UsageError('specdesk member set needs --preset <name>, --grant <k,...>, --revoke <k,...>, --nickname <new>, --account <username> and/or --no-account. The kind is immutable.')
+				// 只拿掉 key 或解除帳號連結是縮減存取（D197）。
+				await assertRosterChangeAllowed(context, presetName === undefined && grantList === undefined && nickname === undefined && accountName === undefined ? 'reduce' : 'grow')
 				const account = accountName === undefined ? undefined : await resolveAccountOption(context, accountName)
 				const link = account ? { accountId: account.id } : flags.has('no-account') ? { accountId: null } : {}
 				const grant = grantList !== undefined ? keyListOption(grantList) : []
@@ -459,6 +515,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 				const nickname = context.parsed.values.get('member')
 				if (!nickname) throw new UsageError('specdesk token create requires --member <nick>.')
 				const expiresInDays = parseExpiryDays(context.parsed.values.get('expires'))
+				await assertRosterChangeAllowed(context, 'grow')
 				const store = await requireStore(context)
 				const issued = await store.update(file => createToken(file, {
 					nickname,
@@ -514,6 +571,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 			async run(context) {
 				const from = context.parsed.values.get('from')
 				if (!from) throw new UsageError('specdesk access copy requires --from <old-dir>.')
+				await assertRosterChangeAllowed(context, 'grow')
 				const fromPath = resolve(context.cwd, from)
 				// The old directory may already be gone; fall back to its nearest existing ancestor's real path.
 				const sourceRoot = realFuturePath(fromPath)

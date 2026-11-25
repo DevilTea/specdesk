@@ -1,0 +1,250 @@
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+
+import { listAudit } from '../src/platform/accounts/audit'
+import { AccountService } from '../src/platform/accounts/service'
+import type { PlatformDatabase } from '../src/platform/database/connection'
+import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
+import { migrateToLatest } from '../src/platform/database/migrator'
+import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
+import { SecretKeyring } from '../src/platform/secret-key'
+import type { ProjectContextExtension } from '../src/server/projects/context'
+import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { createProjectLifecycle, type ProjectLifecycleHooks } from '../src/server/projects/lifecycle'
+import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createProjectWriteGate, type ProjectWriteGate } from '../src/server/projects/write-gate'
+import { transitionalProject } from '../src/server/projects/transitional'
+import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { commitAll, initGit, makeDirectoryOutsideGit } from './support/git'
+import { deferred } from './support/storage-project'
+import { writeCurrentWorkspace } from './support/workspace-layout'
+
+// 驗收依據：29 §7（封存唯讀、可以解除；刪除只限已封存的專案和平台管理員、要輸入名稱、刪除資料庫裡的專案資料、資料
+// 目錄和認證，盡量刪除遠端備份 ref、刪不掉就列出來；兩者都記進平台 audit log）、D136、D185（封存的順序：停止 merge →
+// 等佇列清空 → 歸檔 merge，失敗時照常封存並告知 → 設成唯讀）、29 §8（已刪除：端點消失）；P0-08 的 `registry.unload`
+// 是刪目錄之前的屏障。SQLite 和 PostgreSQL 跑同一份。
+
+describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the server on %s', (kind) => {
+	let target: TestDatabaseTarget
+	let database: PlatformDatabase
+	let accounts: AccountService
+	let projects: ProjectService
+	let base: string
+	const registries: ProjectRuntimeRegistry[] = []
+
+	beforeAll(async () => {
+		target = await createTestDatabase(kind)
+		database = await target.open()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		accounts = new AccountService({ db: database.db, signer: SecretKeyring.fromKeys(randomBytes(32)).sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
+		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
+		base = await makeDirectoryOutsideGit('specdesk-lifecycle-')
+	})
+
+	afterEach(async () => {
+		await Promise.all(registries.splice(0).map(registry => registry.close()))
+	})
+
+	afterAll(async () => {
+		await target.dispose()
+		await rm(base, { recursive: true, force: true })
+	})
+
+	async function admin(): Promise<ProjectActor> {
+		const created = await accounts.createAccount({ username: `a-${randomBytes(4).toString('hex')}`, admin: true }, { kind: 'system' })
+		return { kind: 'account', accountId: created.account.id }
+	}
+
+	/** 一個已經登記的過渡期專案（Git repo 裡的 `.specdesk/`），runtime 從資料庫查它。 */
+	async function setup(options: Readonly<{ hooks?: ProjectLifecycleHooks; extensions?: readonly ProjectContextExtension[]; removeDirectory?: (path: string) => Promise<void>; writeGate?: ProjectWriteGate }> = {}) {
+		const repo = join(base, `repo-${randomBytes(4).toString('hex')}`)
+		await mkdir(repo, { recursive: true })
+		initGit(repo)
+		await writeCurrentWorkspace(join(repo, '.specdesk'))
+		commitAll(repo, 'init')
+		const transitional = transitionalProject(join(repo, '.specdesk'))
+		const project = (await projects.ensureTransitionalProject({ id: transitional.projectId, name: 'Lifecycle' }))!
+		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
+		const registry = createProjectRuntimeRegistry({ dataDirectory: home, serverInstanceId: 'server', lookup: createDatabaseProjectLookup({ projects: async () => projects, transitional }), ...(options.extensions ? { extensions: options.extensions } : {}) })
+		registries.push(registry)
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, ...(options.hooks ? { hooks: options.hooks } : {}), ...(options.removeDirectory ? { removeDirectory: options.removeDirectory } : {}), ...(options.writeGate ? { writeGate: options.writeGate } : {}) })
+		const actor = await admin()
+		await projects.assignProjectAdmin(project.id, { accountId: actor.kind === 'account' ? actor.accountId : '' }, actor)
+		return { project, registry, lifecycle, actor, home, repo, layout: projectDataLayout(home, project.id) }
+	}
+
+	it('archives in the D185 order, read-only afterwards, and unarchives', async () => {
+		const order: string[] = []
+		const ref: { lifecycle?: ReturnType<typeof createProjectLifecycle> } = {}
+		let projectId = ''
+		const hooks: ProjectLifecycleHooks = {
+			stopMerges: () => { order.push('stopMerges') },
+			drainMergeQueue: async () => { order.push(`drain:${ref.lifecycle!.mergesStopped(projectId) ? 'merges stopped' : 'merges running'}`) },
+			archiveFinalizedThreads: async () => {
+				order.push(`archiveMerge:${(await projects.projectState(projectId))!.archived ? 'archived' : 'writable'}`)
+				return { unarchived: [] }
+			},
+			stopFetch: async () => { order.push(`stopFetch:${(await projects.projectState(projectId))!.archived ? 'archived' : 'writable'}`) },
+			resumeFetch: () => { order.push('resumeFetch') },
+		}
+		const unloads: string[] = []
+		const { project, registry, lifecycle, actor } = await setup({ hooks, extensions: [{ name: 'probe', open: async () => () => { unloads.push('teardown') } }] })
+		ref.lifecycle = lifecycle
+		projectId = project.id
+		await registry.open(project.id)
+		const outcome = await lifecycle.archive(project.slug, actor)
+		expect(order).toEqual(['stopMerges', 'drain:merges stopped', 'archiveMerge:writable', 'stopFetch:archived'])
+		expect(unloads).toEqual(['teardown'])
+		expect(outcome).toMatchObject({ project: { archived: true }, unarchivedThreads: [], archiveMergeError: null })
+		expect(lifecycle.mergesStopped(project.id)).toBe(false)
+		// 封存的專案照樣能讀：runtime 重新開啟。
+		expect((await registry.open(project.id)).projectId).toBe(project.id)
+		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.archived', details: { unarchivedThreads: [], archiveMergeError: null } })
+		expect(await lifecycle.unarchive(project.slug, actor)).toMatchObject({ archived: false })
+		expect(order.at(-1)).toBe('resumeFetch')
+	})
+
+	it('still archives when the archive merge fails, and says which threads stayed in the database (D185)', async () => {
+		const { project, lifecycle, actor } = await setup({ hooks: { archiveFinalizedThreads: async () => { throw new Error('authentication failed') } } })
+		const outcome = await lifecycle.archive(project.slug, actor)
+		expect(outcome).toMatchObject({ project: { archived: true }, archiveMergeError: 'authentication failed' })
+		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.archived', details: { archiveMergeError: 'authentication failed' } })
+	})
+
+	it('refuses an unfit delete before the write gate: it neither waits behind writes nor blocks them', async () => {
+		const gate = createProjectWriteGate()
+		const { project, lifecycle, actor } = await setup({ writeGate: gate })
+		const created = await accounts.createAccount({ username: `u-${randomBytes(4).toString('hex')}` }, { kind: 'system' })
+		const user: ProjectActor = { kind: 'account', accountId: created.account.id }
+		await lifecycle.archive(project.slug, actor)
+		// 一個進行中的寫入佔著共享區段。
+		const writing = deferred()
+		const write = gate.shared(project.id, () => writing.promise)
+		const within = <T>(promise: Promise<T>) => Promise.race([promise.then(() => 'settled', () => 'settled'), new Promise(resolve => setTimeout(() => resolve('waiting'), 200))])
+		// 不是平台管理員、名稱不符：都不排在寫入後面，馬上被拒絕。
+		const notAdmin = lifecycle.delete(project.slug, { confirmName: 'Lifecycle' }, user)
+		expect(await within(notAdmin)).toBe('settled')
+		await expect(notAdmin).rejects.toMatchObject({ code: 'platform.admin_required' })
+		const wrongName = lifecycle.delete(project.slug, { confirmName: 'nope' }, actor)
+		expect(await within(wrongName)).toBe('settled')
+		await expect(wrongName).rejects.toMatchObject({ code: 'project.name_mismatch' })
+		// 也沒有擋住之後的寫入。
+		expect(await within(gate.shared(project.id, async () => 'written'))).toBe('settled')
+		writing.resolve()
+		await write
+		expect(await projects.projectState(project.id)).toMatchObject({ deleted: false })
+	})
+
+	it('stops nothing when the caller may not archive, and resumes merges when archiving fails', async () => {
+		const stopped: string[] = []
+		const { project, lifecycle } = await setup({ hooks: { stopMerges: () => { stopped.push('stop') }, resumeMerges: () => { stopped.push('resume') }, drainMergeQueue: async () => { throw new Error('queue stuck') } } })
+		const created = await accounts.createAccount({ username: `u-${randomBytes(4).toString('hex')}` }, { kind: 'system' })
+		// 不是成員：和專案不存在一樣。
+		await expect(lifecycle.archive(project.slug, { kind: 'account', accountId: created.account.id })).rejects.toMatchObject({ code: 'project.not_found' })
+		expect(stopped).toEqual([])
+		const actor = await admin()
+		await expect(lifecycle.archive(project.slug, actor)).rejects.toThrow('queue stuck')
+		expect(stopped).toEqual(['stop', 'resume'])
+		expect((await projects.projectState(project.id))!.archived).toBe(false)
+		expect(lifecycle.mergesStopped(project.id)).toBe(false)
+	})
+
+	it('runs one archive at a time per project, keeping merges stopped until the first one finishes', async () => {
+		const drained = deferred()
+		const calls: string[] = []
+		const { project, lifecycle, actor } = await setup({ hooks: {
+			stopMerges: () => { calls.push('stop') },
+			resumeMerges: () => { calls.push('resume') },
+			drainMergeQueue: async () => { calls.push('drain'); await drained.promise },
+		} })
+		const first = lifecycle.archive(project.slug, actor)
+		const second = lifecycle.archive(project.slug, actor)
+		await new Promise(resolve => setTimeout(resolve, 30))
+		expect(lifecycle.mergesStopped(project.id)).toBe(true)
+		drained.resolve()
+		await expect(first).resolves.toMatchObject({ project: { archived: true } })
+		// 後到的封存在前一個結束之後才檢查：已經封存，什麼都不停、也不恢復 merge。
+		await expect(second).rejects.toMatchObject({ code: 'project.archived' })
+		expect(calls).toEqual(['stop', 'drain'])
+		expect(lifecycle.mergesStopped(project.id)).toBe(false)
+	})
+
+	it('keeps merges stopped and still stops fetching when the unload fails after the project is archived', async () => {
+		const calls: string[] = []
+		let failTeardown = false
+		const { project, registry, lifecycle, actor } = await setup({
+			hooks: { resumeMerges: () => { calls.push('resume') }, stopFetch: () => { calls.push('stopFetch') } },
+			extensions: [{ name: 'broken-teardown', open: async () => () => { if (failTeardown) throw new Error('teardown failed') } }],
+		})
+		await registry.open(project.id)
+		failTeardown = true
+		await expect(lifecycle.archive(project.slug, actor)).rejects.toThrow('teardown failed')
+		expect((await projects.projectState(project.id))!.archived).toBe(true)
+		expect(calls).toEqual(['stopFetch'])
+	})
+
+	it('deletes an archived project: backup refs, then the unload barrier, then the data directory, then the database rows', async () => {
+		const teardown = deferred()
+		let gated = false
+		const order: string[] = []
+		const { project, registry, lifecycle, actor, layout, repo } = await setup({
+			hooks: { deleteRemoteBackups: async () => { order.push('backups'); return { remaining: ['refs/specdesk/change-sets/0193'] } } },
+			extensions: [{ name: 'slow-teardown', open: async () => async () => {
+				if (!gated) return
+				order.push('teardown started')
+				await teardown.promise
+				order.push('teardown done')
+			} }],
+			removeDirectory: async (path) => {
+				order.push(`remove:${(await projects.projectState(project.id))!.deleted ? 'deleting' : 'live'}`)
+				await rm(path, { recursive: true, force: true })
+			},
+		})
+		await registry.open(project.id)
+		expect(existsSync(layout.root)).toBe(true)
+		await expect(lifecycle.delete(project.slug, { confirmName: 'Lifecycle' }, actor)).rejects.toMatchObject({ code: 'project.not_archived' })
+		await lifecycle.archive(project.slug, actor)
+		await registry.open(project.id)
+		await expect(lifecycle.delete(project.slug, { confirmName: 'lifecycle' }, actor)).rejects.toMatchObject({ code: 'project.name_mismatch' })
+		gated = true
+		const deleting = lifecycle.delete(project.slug, { confirmName: 'Lifecycle' }, actor)
+		await new Promise(resolve => setTimeout(resolve, 50))
+		// 屏障：context 的 teardown 還沒結束，目錄還在。
+		expect(order).toEqual(['backups', 'teardown started'])
+		expect(existsSync(layout.root)).toBe(true)
+		teardown.resolve()
+		const outcome = await deleting
+		expect(order).toEqual(['backups', 'teardown started', 'teardown done', 'remove:deleting'])
+		expect(outcome).toEqual({ project: { id: project.id, slug: project.slug, name: 'Lifecycle' }, remainingBackupRefs: ['refs/specdesk/change-sets/0193'] })
+		expect(existsSync(layout.root)).toBe(false)
+		// 過渡期專案的 Workspace 在使用者自己的 checkout 裡，不受影響。
+		expect(existsSync(join(repo, '.specdesk', 'workspace.json'))).toBe(true)
+		expect(await projects.projectState(project.id)).toBeUndefined()
+		await expect(registry.open(project.id)).rejects.toMatchObject({ code: 'project.not_found' })
+		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.deleted', details: { remainingBackupRefs: ['refs/specdesk/change-sets/0193'] } })
+	})
+
+	it('leaves a project being deleted when removing its directory fails, and deletes it on the next try', async () => {
+		let failures = 1
+		const { project, lifecycle, actor, layout, registry } = await setup({
+			removeDirectory: async (path) => {
+				if (failures-- > 0) throw new Error('EBUSY')
+				await rm(path, { recursive: true, force: true })
+			},
+		})
+		await registry.open(project.id)
+		await lifecycle.archive(project.slug, actor)
+		await expect(lifecycle.delete(project.slug, { confirmName: 'Lifecycle' }, actor)).rejects.toThrow('EBUSY')
+		expect(await projects.projectState(project.id)).toMatchObject({ deleted: true })
+		// 端點已經消失：runtime 不再開啟它。
+		await expect(registry.open(project.id)).rejects.toMatchObject({ code: 'project.not_found' })
+		await lifecycle.delete(project.id, { confirmName: 'Lifecycle' }, actor)
+		expect(await projects.projectState(project.id)).toBeUndefined()
+		expect(existsSync(layout.root)).toBe(false)
+	})
+})

@@ -64,8 +64,8 @@
   "overview": {
     "title": "Overview",
     "notMember": {
-      "title": "Not a member of this Workspace yet",
-      "description": "You are signed in as {username}, but this account is not linked to a member of this Workspace, so you cannot see its content. Ask a member manager to run {command}."
+      "title": "Not a member of this project yet",
+      "description": "You are signed in as {username}, but this account is not a member of this project, so you cannot see its content. Ask a project administrator to add you, for example with {command}."
     }
   },
   "workspaceMenu": {
@@ -149,7 +149,7 @@
       "signOut": "Sign out",
       "signedOut": "Signed out.",
       "notMember": "Not a member",
-      "accountLabel": "Signed in as {username}, not a member of this Workspace"
+      "accountLabel": "Signed in as {username}, not a member of this project"
     },
     "members": {
       "title": "Members",
@@ -524,6 +524,32 @@
     "platform": {
       "admin_origin_rejected": "Platform administration is available only on the server host’s loopback URL or on an https address, never over plain HTTP on the network.",
       "admin_required": "Only a platform administrator can do this."
+    },
+    "project": {
+      "invalid_slug": "A slug is 1 to 40 lowercase letters, digits and hyphens, starting and ending with a letter or digit.",
+      "slug_taken": "Another project already uses that slug.",
+      "invalid_name": "A project name is one line of at most 100 characters.",
+      "not_found": "That project does not exist or was deleted.",
+      "runtime_closed": "The server is shutting down. Try again in a moment.",
+      "creation_not_allowed": "You cannot create projects on this platform.",
+      "no_admin": "A project needs at least one project administrator.",
+      "last_admin": "This would leave the project without an active project administrator. Give the role to someone else first.",
+      "member_not_found": "That account is not a member of this project.",
+      "member_exists": "That account is already a member of this project.",
+      "role_not_found": "That role does not exist in this project.",
+      "invalid_role": "The role is not valid: check its name, permissions and guidance.",
+      "role_name_taken": "This project already has a role with that name.",
+      "unknown_permission": "One of the permissions is not a known permission key.",
+      "name_mismatch": "The name you typed does not match the project’s name.",
+      "invalid_transition": "The project cannot move to that state from its current state.",
+      "account_not_found": "That platform account does not exist.",
+      "account_deactivated": "That account is deactivated. Restore it first.",
+      "no_admin_role": "This project has no role that holds project administration.",
+      "not_configured": "This project is not set up yet: connect its repository first.",
+      "uninitialized": "This project has no Workspace yet. Only the initialization change set is available.",
+      "credentials_invalid": "This project’s Git credentials failed, so writes and merges are paused. A project administrator updates the credentials to resume.",
+      "archived": "This project is archived and read-only.",
+      "not_archived": "Archive the project first."
     }
   },
   "diagnosticFallback": {

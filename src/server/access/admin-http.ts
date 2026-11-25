@@ -10,7 +10,12 @@ import { requestOrigin, servesRosterAdministration } from '../loopback-guard'
 import { requestSession } from '../request-session'
 import { getAccountService } from '../platform-accounts'
 import { signOutForHttp } from '../accounts-http'
-import { accessErrorResponse, denyUnlessAllowed, requestPrincipal } from './http'
+import { getProjectService } from '../platform-projects'
+import { ProjectRuntimeError } from '../projects/registry'
+import { accessErrorResponse, denyUnlessAllowed, denyUnlessProjectAllows, requestPrincipal, requestProjectState } from './http'
+import { PROJECT_ADMIN_KEY } from '../../platform/projects/permissions'
+import { projectRefusal, PROJECT_STATE_HTTP_STATUS, type ProjectOperation } from '../../platform/projects/state'
+import { requestWriteGuard } from '../request-session'
 import { parseHttpPayload } from '../authoring-http'
 import { AccessError, type StoredMember } from './roster'
 
@@ -109,25 +114,40 @@ async function resolveAccountId(username: string): Promise<string> {
 
 /**
  * `GET /api/session`: who is signed in (Clause 01a11485-faa9-74fe-8e0a-068cd770ff1c). `account` is
- * the platform account of the cookie session (P0-05); `member` is the roster member it is linked
- * to, with the keys that take effect on this session (`effectiveKeys`), or `null` while the account
- * is not a member of this Workspace.
+ * the platform account of the cookie session (P0-05); `member` is the account as a member of the
+ * transitional project, with the roster keys that take effect on this session (`effectiveKeys`), or
+ * `null` while the account is not a member of the project.
+ *
+ * P0-06：`project` 是過渡期的專案和這個人在專案裡的職責、專案權限（22 §1.1 的 key），不是成員時是 `null`。
+ * 專案不存在或已刪除時 `workspaceRoot`、`hint` 是 `null`。
  */
 export async function readSessionForHttp(event: H3Event) {
 	const denied = denyUnlessAllowed(event, 'readSession')
 	if (denied) return denied
 	const principal = requestPrincipal(event)
 	if (principal.type === 'system') return respond(event, 403, { status: 'blocked', code: 'auth.scope_denied', message: 'Not a member session.' })
-	const service = await access()
+	const service = await access().catch((error: unknown) => {
+		if (error instanceof ProjectRuntimeError && error.code === 'project.not_found') return undefined
+		throw error
+	})
 	return respond(event, 200, {
 		account: principal.type === 'account' ? principal.account : principal.account ?? null,
 		member: principal.type === 'member'
 			? { id: principal.memberId, nickname: principal.nickname, kind: principal.kind, keys: effectiveKeys(principal), label: principal.label }
 			: null,
+		project: principal.type === 'member' ? await sessionProject(principal.project) : null,
 		credential: principal.credential,
-		workspaceRoot: service.workspaceRoot,
-		hint: service.hint,
+		workspaceRoot: service?.workspaceRoot ?? null,
+		hint: service?.hint ?? null,
 	})
+}
+
+/** 專案成員在 `GET /api/session` 上看到的專案（P0-06）。 */
+async function sessionProject(membership: Readonly<{ id: string; roleIds: readonly string[]; permissions: readonly string[] }> | undefined) {
+	if (!membership) return null
+	const project = await (await getProjectService()).findProject(membership.id)
+	if (!project) return null
+	return { id: project.id, slug: project.slug, name: project.name, states: project.states, unmanaged: project.unmanaged, roleIds: membership.roleIds, permissions: membership.permissions }
 }
 
 export function endSessionForHttp(event: H3Event) {
@@ -143,6 +163,9 @@ export async function listLocksForHttp(event: H3Event) {
 }
 
 export async function forceReleaseLockForHttp(event: H3Event) {
+	// 專案的狀態（P0-06）：例如封存中的專案不能動租約。
+	const stateRefused = denyUnlessProjectAllows(event, 'forceReleaseLease')
+	if (stateRefused) return stateRefused
 	const kind = getRouterParam(event, 'kind', { decode: true }) ?? ''
 	const key = getRouterParam(event, 'key', { decode: true }) ?? ''
 	const outcome = (await requestSession(event)).forceReleaseLease({ kind, key })
@@ -164,15 +187,50 @@ function refuseAdminOrigin(event: H3Event) {
 	return respond(event, 403, { status: 'blocked', code, message, diagnostics: [{ code, path: '/', message }] })
 }
 
-async function admin<T>(event: H3Event, run: (service: Awaited<ReturnType<typeof access>>) => Promise<T> | T, status = 200) {
+/**
+ * 名冊管理的改變是增加還是縮減存取（D197）：封存中的專案只能縮減（移除名冊成員、拿掉名冊 key、撤銷 token、解除
+ * 帳號連結），不能新增成員、給 key、發 token。
+ */
+type RosterChange = 'read' | 'grow' | 'reduce'
+
+function blocked(event: H3Event, status: number, code: string, message: string, requiredKeys?: readonly string[]) {
+	return respond(event, status, { status: 'blocked', code, ...(requiredKeys ? { requiredKeys } : {}), message, diagnostics: [{ code, path: '/', message }] })
+}
+
+/**
+ * 名冊管理的共同流程（P0-06）：
+ * - origin、`administerAccess`（名冊的 `members.manage`，只在人的 cookie session 生效）；
+ * - 呼叫的人在平台資料庫有過渡期專案的 `project.admin`：名冊管理能發出帶任何名冊 key 的 Agent token，所以不能只看
+ *   名冊（P0-07 改成資料庫的 token 之前的過渡期）；
+ * - 依改變的種類檢查專案狀態（D197）；
+ * - 改變在專案的寫入閘門裡執行，執行之前重新讀專案狀態、成員資格和 `project.admin`（`projects/write-gate.ts`），
+ *   所以封存（在閘門的獨占區段 commit）之後不會落地。移出專案或拿掉職責不是獨占的：已經在執行的改變仍然可能落地，
+ *   之後開始的改變才會被拒絕。
+ */
+async function admin<T>(event: H3Event, run: (service: Awaited<ReturnType<typeof access>>) => Promise<T> | T, status = 200, change: RosterChange = 'read') {
 	const refused = refuseAdminOrigin(event)
 	if (refused) return refused
 	const denied = denyUnlessAllowed(event, 'administerAccess')
 	if (denied) return denied
+	const state = requestProjectState(event)
+	const operation: ProjectOperation | null = change === 'grow' ? 'project.admin' : change === 'reduce' ? 'project.access_reduce' : null
+	if (state !== undefined) {
+		const refusal = state === null ? { code: 'project.not_found' as const, message: 'This project does not exist or was deleted.' } : operation ? projectRefusal(state, operation) : undefined
+		if (refusal) return blocked(event, PROJECT_STATE_HTTP_STATUS[refusal.code], refusal.code, refusal.message)
+		const principal = requestPrincipal(event)
+		if (principal.type !== 'member' || !principal.project?.permissions.includes(PROJECT_ADMIN_KEY))
+			return blocked(event, 403, 'auth.scope_denied', 'Roster administration (members and tokens) requires the permission key `project.admin` in this project, besides the roster key `members.manage`.', [PROJECT_ADMIN_KEY])
+	}
 	try {
 		const service = await access()
 		await service.refresh(true)
-		return respond(event, status, await run(service))
+		if (state === undefined || change === 'read') return respond(event, status, await run(service))
+		const guarded = await requestWriteGuard(event, await transitionalProject())(operation, async () => run(service), { requireAdmin: true })
+		if (!guarded.ok) {
+			const code = guarded.refusal.code
+			return blocked(event, code === 'auth.scope_denied' ? 403 : PROJECT_STATE_HTTP_STATUS[code], code, guarded.refusal.message, code === 'auth.scope_denied' ? [PROJECT_ADMIN_KEY] : undefined)
+		}
+		return respond(event, status, guarded.value)
 	}
 	catch (error) {
 		noStore(event)
@@ -214,7 +272,7 @@ export async function addMemberForHttp(event: H3Event) {
 		const accountId = account === undefined ? undefined : await resolveAccountId(account)
 		const member = await service.addMember({ ...input, ...(accountId !== undefined ? { accountId } : {}) })
 		return { member: memberBody(member, await service.presets(), (await memberAccounts(await getAccountService(), [member]))(member)) }
-	}, 201)
+	}, 201, 'grow')
 }
 
 export async function setMemberForHttp(event: H3Event) {
@@ -223,12 +281,15 @@ export async function setMemberForHttp(event: H3Event) {
 	const id = getRouterParam(event, 'id', { decode: true }) ?? ''
 	const parsed = parseHttpPayload(setMemberSchema, await readBody(event))
 	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
+	// 只拿掉 key 或解除帳號連結是縮減存取（D197）；其他（給 key、改暱稱、連結帳號）是增加或調整。
+	const { grant, nickname, kind, account: link } = parsed.data
+	const reduces = (grant === undefined || grant.length === 0) && nickname === undefined && kind === undefined && (link === undefined || link === null)
 	return admin(event, async (service) => {
 		const { account, ...changes } = parsed.data
 		const accountId = account === undefined ? undefined : account === null ? null : await resolveAccountId(account)
 		const member = await service.setMember(id, { ...changes, ...(accountId !== undefined ? { accountId } : {}) })
 		return { member: memberBody(member, await service.presets(), (await memberAccounts(await getAccountService(), [member]))(member)) }
-	})
+	}, 200, reduces ? 'reduce' : 'grow')
 }
 
 export function removeMemberForHttp(event: H3Event) {
@@ -236,7 +297,7 @@ export function removeMemberForHttp(event: H3Event) {
 	return admin(event, async (service) => {
 		const member = await service.removeMember(id)
 		return { member: memberBody(member, await service.presets(), null) }
-	})
+	}, 200, 'reduce')
 }
 
 export const listTokensForHttp = (event: H3Event) => admin(event, service => ({ tokens: service.tokens() }))
@@ -252,7 +313,7 @@ export async function createTokenForHttp(event: H3Event) {
 		void _hash
 		// The plaintext is shown once, here; only its hash is stored.
 		return { token, credential: issued.credential }
-	}, 201)
+	}, 201, 'grow')
 }
 
 export function revokeTokenForHttp(event: H3Event) {
@@ -261,7 +322,7 @@ export function revokeTokenForHttp(event: H3Event) {
 		const { hash: _hash, ...token } = await service.revokeToken(id)
 		void _hash
 		return { token }
-	})
+	}, 200, 'reduce')
 }
 
 export const mcpAttemptsForHttp = (event: H3Event) => admin(event, service => service.mcpAttempts())

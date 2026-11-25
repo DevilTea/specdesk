@@ -14,7 +14,7 @@ import { useAccess } from '../composables/useAccess'
 const { t } = useI18n()
 const access = useAccess()
 const notMember = computed(() => access.account.value && !access.member.value ? access.account.value : undefined)
-const linkCommand = computed(() => `specdesk member set <nick> --account ${notMember.value?.username ?? '<username>'}`)
+const linkCommand = computed(() => `specdesk project member add <project> ${notMember.value?.username ?? '<username>'}`)
 </script>
 
 <template>

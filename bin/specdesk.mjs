@@ -71,6 +71,14 @@ SPECDESK_SECRET_KEY included; they work while the server runs):
   account list | account set <username> [--admin | --no-admin] [--name <n>] [--email <e> | --no-email]
   account deactivate <username> | account restore <username> | account audit [--limit <n>]
 
+Projects (the platform database, like account; archive and delete in the Workbench):
+  project create <slug> --name <name> --admin <username>[,...] [--settings <username>[,...]]
+  project list | project show <slug>
+  project admin add <slug> <username>
+                           Add an account as a project administrator (platform audit log)
+  project member add <slug> <username> [--role <name>,...] | project member remove <slug> <username>
+  project member set <slug> <username> (--role <name>,... | --no-roles)
+
 Access (each takes [--workspace <dir>]; rosters live in $SPECDESK_HOME, default ~/.specdesk):
   member add <nick> (--preset <name> | --keys <k,...> | --all-keys) [--kind human|agent] [--account <username>]
   member set <nick> [--preset <name>] [--grant <k,...>] [--revoke <k,...>] [--nickname <new>]
@@ -80,7 +88,8 @@ Access (each takes [--workspace <dir>]; rosters live in $SPECDESK_HOME, default 
                            Editor or Owner); an Agent never gets humanOnly keys such
                            as members.manage. Keys are comma-separated, such as
                            views.write,flows.write. --account links a human member to a
-                           platform account, who signs in to the Workbench with its keys
+                           platform account: while that account is a member of the
+                           project, its Workbench session also gets the member's keys
   token create --member <nick> [--label <text>] [--expires <days>|never]
   token list [--member <nick>] [--all] | token revoke <token-id>
   access copy --from <old-dir> [--replace]
@@ -166,6 +175,11 @@ async function runAccess(argv) {
 async function runAccount(argv) {
 	const env = takeSecretEnvironment()
 	await runBundled('src/cli/accounts.ts', ({ runAccountCommand }) => runAccountCommand({ argv, env }))
+}
+
+async function runProject(argv) {
+	const env = takeSecretEnvironment()
+	await runBundled('src/cli/projects.ts', ({ runProjectCommand }) => runProjectCommand({ argv, env }))
 }
 
 async function runInit(workspace) {
@@ -324,6 +338,14 @@ if (extraArgs.length === 0 && (command === undefined || command === '--help' || 
 } else if (command === 'account') {
 	try {
 		await runAccount([command, ...extraArgs])
+	}
+	catch (error) {
+		console.error(`specdesk: ${command} failed: ` + (error instanceof Error ? error.message : String(error)))
+		process.exitCode = 1
+	}
+} else if (command === 'project') {
+	try {
+		await runProject([command, ...extraArgs])
 	}
 	catch (error) {
 		console.error(`specdesk: ${command} failed: ` + (error instanceof Error ? error.message : String(error)))

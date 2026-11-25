@@ -43,7 +43,7 @@ async function start(mode: 'server' | 'cli'): Promise<{ child: ChildProcess; ori
 	// 每個伺服器自己的資料目錄：同一個資料目錄只能有一個實例（D191），並行的測試不能共用測試的 SPECDESK_HOME。
 	const home = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-shutdown-home-')))
 	cleanups.push(() => rm(home, { recursive: true, force: true }))
-	const token = await provisionToken(root, { nickname: 'lead', kind: 'human', preset: 'owner' }, { home })
+	const token = await provisionToken(root, { nickname: 'lead', kind: 'agent', preset: 'editor' }, { home })
 	const port = await freePort()
 	const args = mode === 'server'
 		? [join(REPOSITORY_ROOT, '.output', 'server', 'index.mjs')]

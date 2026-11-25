@@ -104,7 +104,8 @@ describe('specdesk access commands', () => {
 		}
 		expect(await account('create', 'mei-account')).toMatchObject({ code: 0 })
 		expect(await account('create', 'kai-account')).toMatchObject({ code: 0 })
-		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
+		// 平台資料庫已經存在：增加名冊存取的指令要讀過渡期專案的狀態（P0-06），所以也要平台設定。
+		await runWithEnv(platform, 'member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
 		const added = await runWithEnv(platform, 'member', 'add', 'mei', '--preset', 'Reviewer', '--account', 'mei-account', '--workspace', workspace)
 		expect(added).toMatchObject({ code: 0, out: expect.stringContaining('linked to the platform account mei-account') })
 		expect(await runWithEnv(platform, 'member', 'set', 'claude', '--account', 'kai-account', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('only human members are linked') })
@@ -317,7 +318,10 @@ describe('specdesk access commands', () => {
 			expect(help).toContain(command)
 		expect(help).toMatch(/Copy members and tokens from another Workspace path,\s+once/u)
 		expect(help).not.toContain('--lan')
-		expect(help).not.toContain('--role')
+		// 名冊的 member 指令沒有 --role（Clause 01a1144e-5660）；專案成員的指令（P0-06）才用職責。
+		const memberLines = help.split('\n').filter(item => /^\s+member (?:add|set) <nick>/u.test(item))
+		expect(memberLines).toHaveLength(2)
+		for (const line of memberLines) expect(line).not.toContain('--role')
 	}, 30_000)
 })
 

@@ -39,7 +39,7 @@ import { getPlatformConfig, loadPlatformConfig, setPlatformConfig } from '../src
 import { AccountService } from '../src/platform/accounts/service'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { presetKeys, provisionToken } from './support/access'
-import { createPasswordAccount, provisionAccount, type TestAccount } from './support/accounts'
+import { addTransitionalProjectMember, createPasswordAccount, provisionAccount, type TestAccount } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { BUILT_IN_ACCESS_PRESETS, PERMISSION_KEYS } from '../src/application/access/keys'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -165,20 +165,26 @@ describe('platform account sign-in on the roster (P0-05)', () => {
 		expect((await AccessStore.open({ workspaceRoot: root }))!.data.members.some(member => member.nickname === 'no-origin')).toBe(false)
 	})
 
-	it('gives a signed-in account that no member links no keys, and a session that shows it', async () => {
+	it('gives a signed-in account that is not a project member no keys, whatever the roster links (P0-06)', async () => {
 		const stranger = await provisionAccountWithoutMember()
 		const login = await fetch(`${origin}/api/auth/sign-in`, json({ identifier: stranger.username, password: stranger.password }, { origin }))
 		const cookie = login.headers.get('set-cookie')!.split(';', 1)[0]!
 		const me = await (await fetch(`${origin}/api/session`, { headers: { cookie } })).json() as Record<string, unknown>
-		expect(me).toMatchObject({ account: { username: stranger.username, admin: false }, member: null, credential: 'session' })
+		expect(me).toMatchObject({ account: { username: stranger.username, admin: false }, member: null, project: null, credential: 'session' })
 		const read = await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })
 		expect(read.status).toBe(403)
 		expect(await read.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['workspace.read'] })
-		// Linking it to a member gives it that member's keys on the very next request.
+		// P0-05 的名冊連結不再讓人成為成員：只連結名冊、不加進專案，照樣沒有任何 key。
 		const store = (await AccessStore.open({ workspaceRoot: root }))!
-		await store.update(file => addMember(file, { nickname: 'stranger', keys: ['workspace.read'], kind: 'human', accountId: stranger.id }))
+		await store.update(file => addMember(file, { nickname: 'stranger', keys: ['workspace.read', 'presets.manage', 'members.manage'], kind: 'human', accountId: stranger.id }))
 		await (await transitionalProject().then(project => project.access())).refresh(true)
+		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(403)
+		// 加進專案的成員（平台資料庫）之後，下一個請求就能讀（D122），名冊連結的 key 也跟著生效。
+		await addTransitionalProjectMember(root, stranger.id, { accounts: await getAccountService() })
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(200)
+		// 名冊的 members.manage（名冊管理、發 token）只在也有資料庫的 project.admin 時生效：沒有職責的成員拿不到。
+		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie } })).json()).toMatchObject({ member: { nickname: 'stranger', keys: ['workspace.read', 'product-kit.source.read', 'presets.manage'] }, project: { roleIds: [], permissions: [] } })
+		expect((await fetch(`${origin}/api/access/members`, { headers: { cookie } })).status).toBe(403)
 		await store.update(file => removeMember(file, 'stranger'))
 	})
 })
@@ -538,7 +544,9 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 	/** `specdesk member set` run in-process against the same Workspace and `SPECDESK_HOME` as the server. */
 	async function cliMemberSet(...args: string[]): Promise<void> {
 		const err: string[] = []
-		const code = await runAccessCommand({ argv: ['member', 'set', ...args, '--workspace', root], env: { SPECDESK_HOME: resolveSpecdeskHome() }, stdout: () => {}, stderr: line => err.push(line) })
+		// 給 key 是增加名冊存取：CLI 要讀伺服器的平台資料庫確認專案狀態（P0-06），所以帶同樣的平台設定。
+		const env = { SPECDESK_HOME: resolveSpecdeskHome(), SPECDESK_SECRET_KEY: process.env.SPECDESK_SECRET_KEY, SPECDESK_DATABASE_URL: `sqlite://${(database.config as { path: string }).path}` }
+		const code = await runAccessCommand({ argv: ['member', 'set', ...args, '--workspace', root], env, stdout: () => {}, stderr: line => err.push(line) })
 		expect(code, err.join('\n')).toBe(0)
 	}
 
@@ -661,11 +669,14 @@ describe('Owner administration over the loopback cookie session', () => {
 		const meiLogin = await fetch(`${origin}/api/auth/sign-in`, json({ identifier: meiAccount.username, password: meiAccount.password }, { origin }))
 		expect(meiLogin.status).toBe(200)
 		const meiCookie = meiLogin.headers.get('set-cookie')!.split(';', 1)[0]!
+		// P0-06：名冊連結只在帳號是專案成員時才多給名冊的 key；還不是成員時沒有任何權限。
+		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: null, account: { username: meiAccount.username } })
+		await addTransitionalProjectMember(root, meiAccount.id, { accounts: await getAccountService() })
 		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: { nickname: 'mei', kind: 'human', keys: presetKeys('reviewer'), label: { preset: { id: 'reviewer', name: 'Reviewer' } } } })
 		expect((await fetch(`${origin}/api/access/members`, { headers: { cookie: meiCookie } })).status).toBe(403)
-		// Unlinking takes the member's keys away from that session at once; the account stays signed in.
+		// Unlinking takes the roster keys away from that session at once; the account stays a project member who reads (D122).
 		expect((await fetch(`${origin}/api/access/members/${mei.id}`, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ account: null }) })).status).toBe(200)
-		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: null, account: { username: meiAccount.username } })
+		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: { nickname: meiAccount.username, keys: presetKeys('viewer'), label: { preset: { id: 'viewer' } } }, account: { username: meiAccount.username } })
 
 		expect((await fetch(`${origin}/api/access/tokens/${token.token.id}`, { method: 'DELETE', headers })).status).toBe(200)
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(token.credential) })).status).toBe(401)

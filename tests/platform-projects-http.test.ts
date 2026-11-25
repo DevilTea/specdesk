@@ -1,0 +1,171 @@
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import { projectDataLayout } from '../src/server/projects/layout'
+import { transitionalProjectId } from '../src/server/projects/transitional'
+import { provisionToken } from './support/access'
+import { createPasswordAccount, signIn, type TestAccount } from './support/accounts'
+import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
+
+// 驗收依據：29 §2（平台管理員不自動看到專案內容、把自己加成專案管理記進 audit log）、§6（建立專案和政策 D192）、
+// §7（封存唯讀、刪除只限已封存的專案和平台管理員、要輸入名稱、端點消失、資料目錄刪除）、§8（每個狀態開放的介面）；
+// 22 §1.1（至少一位專案管理）、§1.2（被移出專案時 token 失效）；D122（所有成員都能讀取）。對 build 出來的伺服器跑，
+// 過渡期的單一 Workspace 專案（P0-09 移除）也走同一套規則。
+
+describe('projects, members and states on the built server (P0-06)', () => {
+	let server: WorkbenchServer
+	let slug: string
+	let agentToken: string
+
+	beforeAll(async () => {
+		server = await startWorkbenchServer()
+		slug = transitionalProjectId(server.workspaceRoot)
+		agentToken = await provisionToken(server.workspaceRoot, { nickname: 'agent-p06', kind: 'agent', preset: 'editor' }, { home: server.home })
+	}, 60_000)
+
+	afterAll(async () => {
+		await server?.close()
+	})
+
+	const url = (path: string) => `${server.origin}${path}`
+	const cookieHeaders = (cookie: Readonly<{ name: string; value: string }>) => ({ cookie: `${cookie.name}=${cookie.value}`, origin: server.origin })
+	const send = (path: string, method: string, headers: Record<string, string>, body?: unknown) => fetch(url(path), {
+		method,
+		headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+		...(body === undefined ? {} : { body: JSON.stringify(body) }),
+	})
+	const readWorkspace = (headers: Record<string, string>) => fetch(url('/api/resources/workspace/workspace'), { headers })
+	const putPresets = (headers: Record<string, string>) => send('/api/access-presets', 'PUT', headers, { expectedRevision: null, presets: [] })
+
+	async function signedIn(options: Readonly<{ admin?: boolean }> = {}): Promise<Readonly<{ account: Omit<TestAccount, 'nickname'>; headers: Record<string, string> }>> {
+		const account = await createPasswordAccount({ home: server.home, ...(options.admin ? { admin: true } : {}) })
+		return { account, headers: cookieHeaders(await signIn(server.origin, account)) }
+	}
+
+	async function mcpTools(token: string): Promise<readonly string[]> {
+		const client = new Client({ name: 'specdesk-p06-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		try {
+			await client.connect(new StreamableHTTPClientTransport(new URL(url('/mcp')), { requestInit: { headers: { authorization: `Bearer ${token}` } } }))
+			return (await client.listTools().catch(() => ({ tools: [] }))).tools.map(tool => tool.name)
+		}
+		finally { await client.close() }
+	}
+
+	it('registers the transitional Workspace as a project whose members come from the platform database', async () => {
+		const session = await (await fetch(url('/api/session'), { headers: server.headers })).json() as Record<string, unknown>
+		expect(session).toMatchObject({ account: { username: server.account.username }, member: { nickname: 'tester' }, project: { slug, states: ['ready'], unmanaged: false, permissions: ['project.admin'] } })
+		expect(await (await fetch(url('/api/projects'), { headers: server.headers })).json()).toMatchObject({ projects: [{ slug, states: ['ready'] }] })
+		const members = await (await fetch(url(`/api/projects/${slug}/members`), { headers: server.headers })).json() as { members: { username: string; permissions: string[] }[] }
+		expect(members.members).toEqual([expect.objectContaining({ username: server.account.username, permissions: ['project.admin'] })])
+		const roles = await (await fetch(url(`/api/projects/${slug}/roles`), { headers: server.headers })).json() as { roles: { name: string }[]; permissionKeys: string[]; templates: unknown[] }
+		expect(roles.roles.map(role => role.name)).toEqual(['PM', 'UX', '前端', '後端', 'QA', 'Release 負責人', '專案設定', '專案管理'])
+		expect(roles.permissionKeys).toHaveLength(36)
+		expect(roles.templates).toHaveLength(8)
+	})
+
+	it('gives an account that is not a member nothing, reads once a project administrator adds it, and nothing again once removed (D122)', async () => {
+		const { account, headers } = await signedIn()
+		expect((await readWorkspace(headers)).status).toBe(403)
+		// 不是成員：和專案不存在一樣是 404。
+		const hidden = await fetch(url(`/api/projects/${slug}`), { headers })
+		expect(hidden.status).toBe(404)
+		expect(await hidden.json()).toMatchObject({ code: 'project.not_found' })
+		expect((await fetch(url('/api/projects/no-such-project'), { headers })).status).toBe(404)
+		expect(await (await fetch(url('/api/projects'), { headers })).json()).toEqual({ projects: [] })
+		// 不是專案管理不能加成員；沒有權限時也看不出帳號名稱存不存在。
+		expect(await (await send(`/api/projects/${slug}/members`, 'POST', headers, { account: 'nobody-at-all' })).json()).toMatchObject({ code: 'project.not_found' })
+		const added = await send(`/api/projects/${slug}/members`, 'POST', server.headers, { account: account.username })
+		expect(added.status).toBe(201)
+		expect((await readWorkspace(headers)).status).toBe(200)
+		// 基本能力只有讀取：沒有寫入的名冊 key。
+		expect((await putPresets(headers)).status).toBe(403)
+		expect((await send(`/api/projects/${slug}/members/${account.id}`, 'DELETE', server.headers)).status).toBe(200)
+		expect((await readWorkspace(headers)).status).toBe(403)
+	})
+
+	it('refuses project management with a bearer token, and refuses removing the last project administrator', async () => {
+		expect(await (await fetch(url('/api/projects'), { headers: { authorization: `Bearer ${server.token}` } })).json()).toMatchObject({ code: 'auth.scope_denied' })
+		const removed = await send(`/api/projects/${slug}/members/${server.account.id}`, 'DELETE', server.headers)
+		expect(removed.status).toBe(409)
+		expect(await removed.json()).toMatchObject({ code: 'project.last_admin' })
+		const adminRole = ((await (await fetch(url(`/api/projects/${slug}/roles`), { headers: server.headers })).json()) as { roles: { id: string; name: string }[] }).roles.find(role => role.name === '專案管理')!
+		expect(await (await send(`/api/projects/${slug}/roles/${adminRole.id}`, 'PATCH', server.headers, { permissions: [] })).json()).toMatchObject({ code: 'project.last_admin' })
+	})
+
+	it('makes an archived project read-only on every surface, and unarchives it (29 §7, §8)', async () => {
+		expect(await mcpTools(agentToken)).toEqual(expect.arrayContaining(['acquire_lock', 'release_lock']))
+		const archived = await send(`/api/projects/${slug}/archive`, 'POST', server.headers)
+		expect(archived.status).toBe(200)
+		expect(await archived.json()).toMatchObject({ project: { archived: true, states: ['archived'] }, archiveMergeError: null })
+		// 讀取照常（人和 token）。
+		expect((await readWorkspace(server.headers)).status).toBe(200)
+		expect((await readWorkspace({ authorization: `Bearer ${agentToken}` })).status).toBe(200)
+		// 寫入一律拒絕。
+		const write = await putPresets(server.headers)
+		expect(write.status).toBe(409)
+		expect(await write.json()).toMatchObject({ code: 'project.archived' })
+		expect(await (await send('/api/locks/workspace/workspace', 'DELETE', server.headers)).json()).toMatchObject({ code: 'project.archived' })
+		expect(await (await send(`/api/projects/${slug}/members`, 'POST', server.headers, { account: server.account.username })).json()).toMatchObject({ code: 'project.archived' })
+		// MCP 只列讀取工具。
+		expect(await mcpTools(agentToken)).toEqual([])
+		const unarchived = await send(`/api/projects/${slug}/unarchive`, 'POST', server.headers)
+		expect(unarchived.status).toBe(200)
+		expect(await (await putPresets(server.headers)).json()).not.toMatchObject({ code: 'project.archived' })
+		expect(await mcpTools(agentToken)).toEqual(expect.arrayContaining(['acquire_lock', 'release_lock']))
+	})
+
+	it('creates projects as the platform policy allows (D192), and lets a platform administrator add themselves as 專案管理 (29 §2)', async () => {
+		const user = await signedIn()
+		expect(await (await send('/api/projects', 'POST', user.headers, { name: 'Mine', slug: 'mine-p06' })).json()).toMatchObject({ code: 'project.creation_not_allowed' })
+		const admin = await signedIn({ admin: true })
+		const created = await send('/api/projects', 'POST', admin.headers, { name: '新專案', slug: 'new-p06' })
+		expect(created.status).toBe(201)
+		expect(await created.json()).toMatchObject({ project: { slug: 'new-p06', states: ['setup'] }, members: [{ username: admin.account.username, permissions: expect.arrayContaining(['project.admin', 'config.write', 'changeset.merge']) }] })
+		// 平台管理員不是成員時看不到內容（沒有成員資格），但看得到平台上的專案清單，並且可以把自己加成專案管理。
+		const rescuer = await signedIn({ admin: true })
+		expect((await readWorkspace(rescuer.headers)).status).toBe(403)
+		const listed = await (await fetch(url('/api/platform/projects'), { headers: rescuer.headers })).json() as { projects: { slug: string; unmanaged: boolean }[] }
+		expect(listed.projects.map(project => project.slug)).toEqual(expect.arrayContaining([slug, 'new-p06']))
+		expect(await (await fetch(url('/api/platform/projects'), { headers: user.headers })).json()).toMatchObject({ code: 'platform.admin_required' })
+		// 平台管理員的專案路由：一般帳號不管 slug 存不存在都得到同樣的 403，不能探測。
+		for (const target of [slug, 'no-such-project']) {
+			const assign = await send(`/api/platform/projects/${target}/admins`, 'POST', user.headers, { account: user.account.username })
+			expect(assign.status, target).toBe(403)
+			expect(await assign.json()).toMatchObject({ code: 'platform.admin_required' })
+			const remove = await send(`/api/platform/projects/${target}/delete`, 'POST', user.headers, { confirmName: 'x' })
+			expect(remove.status, target).toBe(403)
+			expect(await remove.json()).toMatchObject({ code: 'platform.admin_required' })
+		}
+		const assigned = await send(`/api/platform/projects/${slug}/admins`, 'POST', rescuer.headers, { account: rescuer.account.username })
+		expect(assigned.status).toBe(200)
+		expect((await readWorkspace(rescuer.headers)).status).toBe(200)
+		const audit = await (await fetch(url('/api/platform/audit'), { headers: rescuer.headers })).json() as { events: { action: string; target: { id: string } | null; details: Record<string, unknown> }[] }
+		expect(audit.events.find(event => event.action === 'project.admin_assigned' && event.target?.id === rescuer.account.id)).toMatchObject({ details: { self: true } })
+	})
+
+	it('deletes only an archived project, for a platform administrator who types its name; its endpoints and data directory go away (29 §7)', async () => {
+		const admin = await signedIn({ admin: true })
+		const layout = projectDataLayout(server.home, slug)
+		expect(existsSync(layout.root)).toBe(true)
+		expect(await (await send(`/api/platform/projects/${slug}/delete`, 'POST', admin.headers, { confirmName: 'x' })).json()).toMatchObject({ code: 'project.not_archived' })
+		// 專案管理（不是平台管理員）不能刪除。
+		expect((await send(`/api/projects/${slug}/archive`, 'POST', server.headers)).status).toBe(200)
+		expect(await (await send(`/api/platform/projects/${slug}/delete`, 'POST', server.headers, { confirmName: 'x' })).json()).toMatchObject({ code: 'platform.admin_required' })
+		const project = await (await fetch(url(`/api/projects/${slug}`), { headers: server.headers })).json() as { project: { name: string } }
+		expect(await (await send(`/api/platform/projects/${slug}/delete`, 'POST', admin.headers, { confirmName: `${project.project.name}!` })).json()).toMatchObject({ code: 'project.name_mismatch' })
+		const deleted = await send(`/api/platform/projects/${slug}/delete`, 'POST', admin.headers, { confirmName: project.project.name })
+		expect(deleted.status).toBe(200)
+		expect(await deleted.json()).toMatchObject({ project: { slug }, remainingBackupRefs: [] })
+		// 端點消失、資料目錄刪除；使用者自己的 Workspace 不受影響。
+		expect(await (await readWorkspace(server.headers)).json()).toMatchObject({ code: 'project.not_found' })
+		expect((await readWorkspace({ authorization: `Bearer ${agentToken}` })).status).toBe(404)
+		expect((await fetch(url('/mcp'), { method: 'POST', headers: { authorization: `Bearer ${agentToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' })).status).toBe(404)
+		expect(await (await fetch(url('/api/session'), { headers: server.headers })).json()).toMatchObject({ member: null, project: null, workspaceRoot: null })
+		expect(existsSync(layout.root)).toBe(false)
+		expect(existsSync(join(server.workspaceRoot, 'workspace.json'))).toBe(true)
+		expect((await fetch(url(`/api/projects/${slug}`), { headers: admin.headers })).status).toBe(404)
+	})
+})

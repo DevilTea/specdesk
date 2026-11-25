@@ -452,6 +452,8 @@ async function smokeConfiguredOrigins() {
 		const set = await viaProxy(lanOrigin, 'POST', '/api/auth/set-password', { 'content-type': 'application/json', origin: lanOrigin }, JSON.stringify({ token: ownerLink[2], password }))
 		if (set.status !== 200) throw new Error(`Setting the password on ${lanOrigin} returned HTTP ${set.status}: ${set.body}`)
 		specdeskCli('member', 'add', 'smoke-owner', '--all-keys', '--account', 'smoke-owner', '--workspace', workspaceRoot)
+		// P0-06：誰是成員由平台資料庫決定；選定的 Workspace 登記成專案，平台管理員用 CLI 把帳號加成專案管理。
+		specdeskCli('project', 'admin', 'add', transitionalSlug(specdeskCli), 'smoke-owner')
 		const signIn = target => viaProxy(target, 'POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin: target }, JSON.stringify({ identifier: 'smoke-owner', password }))
 		const lanLogin = await signIn(lanOrigin)
 		const lanCookie = String(lanLogin.headers['set-cookie'] ?? '')
@@ -509,6 +511,13 @@ async function smokeConfiguredOrigins() {
 // The Access presets on HTTP (Clause 01a11c09-a50e-7531-b16e-74ba685c6bad) and the permission keys: a human Owner's
 // Workbench session edits the Workspace's presets file; an Agent's token is refused that edit
 // (`presets.manage` is humanOnly); and the CLI applies the new preset from the Workspace file.
+/** 選定的 Workspace 登記成的專案（P0-06）的 slug：`local-` 加雜湊，`specdesk project list` 列得出來。 */
+function transitionalSlug(specdeskCli) {
+	const slug = specdeskCli('project', 'list').match(/local-[0-9a-f]{24}/u)?.[0]
+	if (!slug) throw new Error('specdesk project list did not list the selected Workspace as a project.')
+	return slug
+}
+
 async function smokeAccessPresets(specdeskCli) {
 	const origin = `http://${host}:${port}`
 	// The Owner is a platform account (P0-05): the CLI creates it, its owner sets a password through the link, and
@@ -519,6 +528,7 @@ async function smokeAccessPresets(specdeskCli) {
 	const set = await request('POST', '/api/auth/set-password', { 'content-type': 'application/json', origin }, JSON.stringify({ token: link, password }))
 	if (set.status !== 200) throw new Error(`Setting the Owner's password returned HTTP ${set.status}: ${set.body}`)
 	specdeskCli('member', 'add', 'smoke-owner', '--kind', 'human', '--preset', 'Owner', '--account', 'presets-owner', '--workspace', workspaceRoot)
+	specdeskCli('project', 'admin', 'add', transitionalSlug(specdeskCli), 'presets-owner')
 	const login = await request('POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin }, JSON.stringify({ identifier: 'presets-owner', password }))
 	const cookie = String(login.headers['set-cookie'] ?? '').split(';', 1)[0]
 	if (login.status !== 200 || !cookie) throw new Error(`Signing the Owner in returned HTTP ${login.status}: ${login.body}`)

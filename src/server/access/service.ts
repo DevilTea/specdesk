@@ -37,8 +37,11 @@ import { diagnostics } from '../../logging/diagnostics'
  * Owner administration (accepted identity decisions 1-4, 10 and 12).
  *
  * P0-05：人在 Workbench 登入改用平台帳號（`src/platform/accounts/`），名冊的邀請連結和名冊 session 不再
- * 能登入。名冊留下的部分（成員的權限 key、Agent 和人的 token）在 P0-06、P0-07 取代它之前照常運作；人類成員
- * 透過 `accountId` 連結到平台帳號，平台 session 的權限就是那個成員的 key（{@link AccessService.memberForAccount}）。
+ * 能登入。名冊留下的部分（成員的權限 key、Agent 和人的 token）在 P0-07 取代它之前照常運作。
+ *
+ * P0-06：誰是專案成員改由平台資料庫決定（`project-members.ts`）。名冊人類成員的 `accountId` 連結只剩兩個用途：
+ * 過渡期路由上多給那個人名冊的 key（{@link AccessService.memberForAccount}），以及那個人的名冊 token 在帳號停用、
+ * 或帳號不是專案成員時一併失效（`projectMember`，22 §1.2）。
  */
 export type AuthSurface = 'api' | 'mcp'
 
@@ -91,6 +94,12 @@ export type AccessServiceOptions = Readonly<{
 	 * token 在帳號停用時一起失效，恢復後也不會回來（29 §2）。沒有給時不檢查。
 	 */
 	accountCredentials?: (accountIds: readonly string[]) => Promise<ReadonlyMap<string, AccountCredentialState>>
+	/**
+	 * 帳號現在是不是這個專案的成員（P0-06，平台資料庫）：連結到帳號的人類成員的名冊 token，在帳號被移出專案時
+	 * 失效（22 §1.2）。只在請求時拒絕，不寫回名冊；重新加回專案後 token 又能用，P0-07 的資料庫 token 會跟著成員
+	 * 關係一起刪除。給了的時候，沒有連結帳號的人類成員的 token 一律拒絕。沒有給時不檢查（沒有平台資料庫的測試）。
+	 */
+	projectMember?: (accountId: string) => Promise<boolean>
 }>
 
 const RATE_WINDOW_MS = 60_000
@@ -103,6 +112,7 @@ export class AccessService {
 	private readonly leases: LeaseManager
 	private readonly now: () => number
 	private readonly accountCredentials: AccessServiceOptions['accountCredentials']
+	private readonly projectMember: AccessServiceOptions['projectMember']
 	private readonly system = new Map<string, SystemPrincipal>()
 	private readonly failures = new Map<string, Map<string, number>>()
 	private readonly tokenUsage = new Map<string, number>()
@@ -120,6 +130,7 @@ export class AccessService {
 		this.leases = options.leases
 		this.now = options.now ?? (() => Date.now())
 		this.accountCredentials = options.accountCredentials
+		this.projectMember = options.projectMember
 		this.readPresets = options.presets ?? (async () => BUILT_IN_ACCESS_PRESETS)
 		this.captureCredential = generateCredential('session', this.store.data.hint).value
 		this.system.set(this.captureCredential, systemPrincipal('system:capture'))
@@ -348,6 +359,12 @@ export class AccessService {
 				return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to was deactivated, so the tokens issued before that no longer work.' }
 			}
 		}
+		// P0-06：人類成員的 token 只在成員連結到平台帳號、而且帳號是這個專案的成員時有效（22 §1.2）；沒有連結的
+		// 人類成員不算專案成員，它的 token 一律拒絕。Agent 成員的 token 是 P0-07 之前的過渡期例外。不算猜測。
+		if (this.projectMember && verification.member.kind === 'human' && accountId === undefined)
+			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'This token belongs to a human roster member who is not linked to a platform account, so it does not work: people are project members through their platform accounts. Link the member (specdesk member set <nick> --account <username>) to an account that is a member of this project.' }
+		if (accountId !== undefined && this.projectMember && !await this.projectMember(accountId))
+			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to is not a member of this project, so the token does not work here.' }
 		this.recordUsage(this.tokenUsage, verification.token!.id, now)
 		return { ok: true, principal: memberPrincipal(verification.member, 'token', verification.token!.id, await this.presets()) }
 	}
