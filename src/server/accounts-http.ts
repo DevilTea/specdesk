@@ -43,7 +43,7 @@ function accountErrorResponse(event: H3Event, error: unknown) {
 	if (!(error instanceof AccountError)) throw error
 	if (error.retryAfterSeconds) setResponseHeader(event, 'Retry-After', error.retryAfterSeconds)
 	const status = ACCOUNT_ERROR_HTTP_STATUS[error.code] ?? 400
-	return respond(event, status, { status: status === 429 || status === 401 ? 'rejected' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
+	return respond(event, status, { status: status === 503 ? 'unavailable' : status === 429 || status === 401 ? 'rejected' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
 }
 
 function matchedOrigin(event: H3Event): string {

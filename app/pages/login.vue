@@ -52,7 +52,7 @@ async function signIn(): Promise<void> {
 		const retryAfter = Number((cause as { response?: { headers?: Headers } }).response?.headers?.get('retry-after'))
 		errorMessage.value = status === 429
 			? Number.isInteger(retryAfter) && retryAfter > 0 ? t('access.login.errors.rateLimitedFor', { n: retryAfter }, retryAfter) : t('access.login.errors.rateLimited')
-			: status === 401 ? t('access.login.errors.invalid') : t('access.login.errors.failed')
+			: status === 401 ? t('access.login.errors.invalid') : status === 503 ? t('access.login.errors.busy') : t('access.login.errors.failed')
 	}
 	finally {
 		submitting.value = false

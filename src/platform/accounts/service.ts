@@ -6,7 +6,7 @@ import type { PlatformPolicy } from '../config'
 import type { PlatformSchema } from '../database/schema'
 import type { SessionSigner } from '../secret-key'
 import { listAudit, recordAudit, type AuditActor, type AuditEvent } from './audit'
-import { hashPassword, PASSWORD_MAX_LENGTH, passwordLength, verifyAgainstDummy, verifyPassword } from './password'
+import { Argon2BusyError, hashPassword, PASSWORD_MAX_LENGTH, passwordLength, verifyAgainstDummy, verifyPassword } from './password'
 import type { CredentialsProvider, ProviderOutcome, SignInProvider } from './providers'
 import { FailureRateLimiter, rateLimitAddressKey } from './rate-limit'
 import { generateSetupToken, hashSecret, issueSessionCookie, parseSessionCookie, secretMatchesHash, SETUP_TOKEN_PATTERN } from './secrets'
@@ -61,6 +61,13 @@ export type AccountErrorCode
 		| 'auth.invalid_credentials'
 		| 'auth.provider_unavailable'
 		| 'auth.rate_limited'
+		| 'auth.busy'
+
+/** 排隊的 argon2id 運算滿了（`password.ts`）時對外的錯誤：`503 auth.busy`，一秒後再試。其他錯誤原樣回傳。 */
+function busyOr(error: unknown): unknown {
+	if (!(error instanceof Argon2BusyError)) return error
+	return new AccountError('auth.busy', 'The server is checking too many passwords right now. Try again in a moment.', { retryAfterSeconds: 1 })
+}
 
 /** 錯誤代碼對應的 HTTP 狀態碼（沒有列出的是 400）。 */
 export const ACCOUNT_ERROR_HTTP_STATUS: Readonly<Partial<Record<AccountErrorCode, number>>> = {
@@ -73,6 +80,7 @@ export const ACCOUNT_ERROR_HTTP_STATUS: Readonly<Partial<Record<AccountErrorCode
 	'account.setup_link_used': 410,
 	'auth.invalid_credentials': 401,
 	'auth.rate_limited': 429,
+	'auth.busy': 503,
 }
 
 /** 帳號相關的錯誤。訊息不包含密碼、權杖或雜湊。 */
@@ -417,24 +425,37 @@ export class AccountService {
 		return [`setup-ip:${rateLimitAddressKey(clientAddress)}`]
 	}
 
-	#checkSetupLimit(clientAddress: string): void {
-		const wait = this.#limiter.blocked(this.#setupLimitKeys(clientAddress))
-		if (wait !== undefined) throw new AccountError('auth.rate_limited', `Too many invalid setup links from this address. Try again in ${wait} seconds.`, { retryAfterSeconds: wait })
+	/**
+	 * 設定連結的頻率限制，和登入一樣先記再驗：開始時（第一次 `await` 之前）就先記成一次失敗，結果不是
+	 * 「連結無效」（打錯或已被取代）時撤回。所以同時送出很多猜測也不會超過上限。
+	 */
+	async #withSetupLimit<T>(clientAddress: string, run: () => Promise<T>): Promise<T> {
+		const attempt = this.#limiter.attempt(this.#setupLimitKeys(clientAddress))
+		if (attempt.blocked !== undefined) throw new AccountError('auth.rate_limited', `Too many invalid setup links from this address. Try again in ${attempt.blocked} seconds.`, { retryAfterSeconds: attempt.blocked })
+		let invalid = false
+		try {
+			return await run()
+		}
+		catch (error) {
+			invalid = error instanceof AccountError && error.code === 'account.setup_link_invalid'
+			throw error
+		}
+		finally {
+			attempt.settle(invalid)
+		}
 	}
 
 	/** 設定密碼的頁面先看一下連結：帳號名稱、顯示名稱、到期時間和密碼最短長度。 */
 	async inspectSetupLink(token: string, meta: Readonly<{ clientAddress: string }>): Promise<Readonly<{ username: string; displayName: string; expiresAt: string; passwordMinLength: number }>> {
-		this.#checkSetupLimit(meta.clientAddress)
-		const now = this.#now()
-		const link = await this.#findLink(this.#db, token)
-		const failure = this.#linkFailure(link, now)
-		if (failure) {
-			if (failure.code === 'account.setup_link_invalid') this.#limiter.fail(this.#setupLimitKeys(meta.clientAddress))
-			throw failure
-		}
-		const row = await this.#row(this.#db, link!.account_id)
-		if (row.deactivated_at !== null) throw new AccountError('account.deactivated', 'This account is deactivated. Ask a platform administrator.')
-		return { username: row.username, displayName: row.display_name, expiresAt: iso(link!.expires_at)!, passwordMinLength: this.#policy.passwordMinLength }
+		return this.#withSetupLimit(meta.clientAddress, async () => {
+			const now = this.#now()
+			const link = await this.#findLink(this.#db, token)
+			const failure = this.#linkFailure(link, now)
+			if (failure) throw failure
+			const row = await this.#row(this.#db, link!.account_id)
+			if (row.deactivated_at !== null) throw new AccountError('account.deactivated', 'This account is deactivated. Ask a platform administrator.')
+			return { username: row.username, displayName: row.display_name, expiresAt: iso(link!.expires_at)!, passwordMinLength: this.#policy.passwordMinLength }
+		})
 	}
 
 	#checkPassword(password: unknown): string {
@@ -449,14 +470,14 @@ export class AccountService {
 	 * 用設定連結設定密碼。連結只能用一次；同時作廢這個帳號既有的 session。密碼太短時連結不會被用掉。
 	 */
 	async setPasswordWithLink(token: string, password: unknown, meta: Readonly<{ clientAddress: string }>): Promise<AccountView> {
-		this.#checkSetupLimit(meta.clientAddress)
+		return this.#withSetupLimit(meta.clientAddress, () => this.#setPasswordWithLink(token, password))
+	}
+
+	async #setPasswordWithLink(token: string, password: unknown): Promise<AccountView> {
 		const checked = this.#checkPassword(password)
 		const preview = this.#linkFailure(await this.#findLink(this.#db, token), this.#now())
-		if (preview) {
-			if (preview.code === 'account.setup_link_invalid') this.#limiter.fail(this.#setupLimitKeys(meta.clientAddress))
-			throw preview
-		}
-		const passwordHash = await this.#passwords.hash(checked)
+		if (preview) throw preview
+		const passwordHash = await this.#passwords.hash(checked).catch((error: unknown) => { throw busyOr(error) })
 		const outcome = await this.#transaction(async (trx) => {
 			const now = this.#now()
 			const link = await this.#findLink(trx, token)
@@ -626,7 +647,11 @@ export class AccountService {
 		if (attempt.blocked !== undefined) throw new AccountError('auth.rate_limited', `Too many failed sign-in attempts. Try again in ${attempt.blocked} seconds.`, { retryAfterSeconds: attempt.blocked })
 		let failed = true
 		try {
-			const outcome = await provider.authenticate({ identifier: input.identifier, password: input.password })
+			const outcome = await provider.authenticate({ identifier: input.identifier, password: input.password }).catch((error: unknown) => {
+				// 排隊的密碼驗證滿了：這次沒有驗證，不算失敗。
+				if (error instanceof Argon2BusyError) failed = false
+				throw busyOr(error)
+			})
 			const accountId = outcome.ok
 				? outcome.identity.type === 'account' ? outcome.identity.accountId : await this.#accountForIdentity(outcome.identity.provider, outcome.identity.subject)
 				: undefined

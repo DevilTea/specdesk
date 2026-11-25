@@ -2,7 +2,7 @@ import { argon2Sync, randomBytes } from 'node:crypto'
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { ARGON2_MAX_CONCURRENCY, ARGON2ID_PARAMETERS, hashPassword, parsePasswordHash, takeArgon2Peak, verifyAgainstDummy, verifyPassword } from '../src/platform/accounts/password'
+import { Argon2BusyError, ARGON2_MAX_CONCURRENCY, ARGON2ID_PARAMETERS, hashPassword, parsePasswordHash, setArgon2QueueLimitForTests, takeArgon2Peak, verifyAgainstDummy, verifyPassword } from '../src/platform/accounts/password'
 import { clientAddress, FailureRateLimiter, rateLimitAddressKey } from '../src/platform/accounts/rate-limit'
 import { parseSessionCookie, SETUP_TOKEN_PATTERN } from '../src/platform/accounts/secrets'
 import { AccountError, AccountService, credentialSurvives, SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, type PasswordHasher } from '../src/platform/accounts/service'
@@ -508,5 +508,41 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		expect(state).toEqual({ active: true, credentialsRevokedAt: before + 1000 })
 		expect(credentialSurvives(state, before)).toBe(false)
 		expect(credentialSurvives(state, now)).toBe(true)
+	})
+
+	it('refuses password work with auth.busy once the argon2id queue is full, without counting it as a failure', async () => {
+		const user = await setUp()
+		setArgon2QueueLimitForTests(0)
+		try {
+			const results = await Promise.allSettled(Array.from({ length: 6 }, (_, index) => accounts.signIn({ identifier: user.username, password: `wrong ${index}` }, { ...META, clientAddress: '10.8.0.1' })))
+			const failures = results.map(result => result.status === 'rejected' ? result.reason as AccountError : undefined)
+			expect(failures.filter(error => error?.code === 'auth.invalid_credentials')).toHaveLength(ARGON2_MAX_CONCURRENCY)
+			const busy = failures.filter(error => error?.code === 'auth.busy')
+			expect(busy).toHaveLength(6 - ARGON2_MAX_CONCURRENCY)
+			expect(busy[0]).toMatchObject({ retryAfterSeconds: 1 })
+			// A full queue during a password setup is the same answer, and the link stays usable.
+			const pending = await accounts.createAccount({ username: unique('busy') }, CLI)
+			const crowd = Array.from({ length: ARGON2_MAX_CONCURRENCY }, () => hashPassword('fill the slots'))
+			await expect(hashPassword('one more')).rejects.toBeInstanceOf(Argon2BusyError)
+			await expect(accounts.setPasswordWithLink(pending.setupLink.token, PASSWORD, META)).rejects.toMatchObject({ code: 'auth.busy' })
+			await Promise.all(crowd)
+			await accounts.setPasswordWithLink(pending.setupLink.token, PASSWORD, META)
+		}
+		finally {
+			setArgon2QueueLimitForTests()
+		}
+		// Only the attempts that were checked counted: the remaining allowance still lets the right password in.
+		expect((await accounts.signIn({ identifier: user.username, password: PASSWORD }, { ...META, clientAddress: '10.8.0.1' })).account.id).toBe(user.account.id)
+	})
+
+	it('counts invalid setup links before looking them up, so a burst cannot get past the limit', async () => {
+		const results = await Promise.allSettled(Array.from({ length: 25 }, (_, index) => accounts.inspectSetupLink(`specdesk_setup_${'a'.repeat(50)}${String(index).padStart(2, 'a').replace(/\d/gu, 'b')}`, { clientAddress: '10.9.0.1' })))
+		const codes = results.map(result => result.status === 'rejected' ? (result.reason as AccountError).code : 'ok')
+		expect(codes.filter(code => code === 'account.setup_link_invalid')).toHaveLength(10)
+		expect(codes.filter(code => code === 'auth.rate_limited')).toHaveLength(15)
+		// A real link is refused from that address until the window passes, and a valid link does not count.
+		const created = await accounts.createAccount({ username: unique('burst') }, CLI)
+		await expect(accounts.inspectSetupLink(created.setupLink.token, { clientAddress: '10.9.0.1' })).rejects.toMatchObject({ code: 'auth.rate_limited' })
+		for (let attempt = 0; attempt < 12; attempt += 1) await accounts.inspectSetupLink(created.setupLink.token, { clientAddress: '10.9.0.2' })
 	})
 })

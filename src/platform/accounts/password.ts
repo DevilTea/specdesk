@@ -80,8 +80,30 @@ export function takeArgon2Peak(): number {
 	return value
 }
 
+/**
+ * 排隊等 argon2id 的運算最多幾個。超過時馬上拒絕（{@link Argon2BusyError}），不讓大量請求在記憶體裡越排越長；
+ * 呼叫端回 `503 auth.busy` 加 `Retry-After`。
+ */
+export const ARGON2_MAX_QUEUE = 64
+
+let maxQueue = ARGON2_MAX_QUEUE
+
+/** 測試用：改變排隊上限；不給值時回到預設。 */
+export function setArgon2QueueLimitForTests(limit?: number): void {
+	maxQueue = limit ?? ARGON2_MAX_QUEUE
+}
+
+/** 排隊的 argon2id 運算已經滿了：這次不做，請稍後再試。 */
+export class Argon2BusyError extends Error {
+	constructor() {
+		super('Too many password checks are waiting; try again in a moment.')
+		this.name = 'Argon2BusyError'
+	}
+}
+
 async function withArgon2Slot<T>(run: () => Promise<T>): Promise<T> {
 	// 排隊的運算直接接手前一個釋放的名額，名額數不會在交接的空檔被別人插隊超過上限。
+	if (running >= ARGON2_MAX_CONCURRENCY && waiting.length >= maxQueue) throw new Argon2BusyError()
 	if (running >= ARGON2_MAX_CONCURRENCY) await new Promise<void>(resolve => waiting.push(resolve))
 	else running += 1
 	peak = Math.max(peak, running)

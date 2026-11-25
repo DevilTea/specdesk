@@ -50,7 +50,6 @@
 		"smoke:package": "node ./scripts/smoke-package.mjs",
 		"smoke:server": "node ./scripts/smoke-server.mjs",
 		"test": "pnpm run build && vitest run",
-
 		"test:postgres": "pnpm run build && vitest run tests/platform-database tests/instance-guard tests/platform-accounts",
 		"typecheck": "nuxt typecheck && pnpm run typecheck:tests",
 		"typecheck:tests": "nuxt prepare && tsc -p tsconfig.tests.json"

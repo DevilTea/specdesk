@@ -107,7 +107,8 @@
         "invalid": "The username or password is incorrect.",
         "rateLimited": "Too many failed sign-in attempts. Wait a while and try again.",
         "failed": "Sign-in failed. Try again.",
-        "rateLimitedFor": "Too many failed sign-in attempts. Try again in {n} second. | Too many failed sign-in attempts. Try again in {n} seconds."
+        "rateLimitedFor": "Too many failed sign-in attempts. Try again in {n} second. | Too many failed sign-in attempts. Try again in {n} seconds.",
+        "busy": "The server is busy checking passwords. Try again in a moment."
       },
       "expiredTitle": "Your session ended",
       "expiredDescription": "Sign in again to go back to where you were.",
@@ -133,7 +134,8 @@
         "used": "This setup link was already used. Sign in with your password, or ask a platform administrator for a new link.",
         "deactivated": "This account is deactivated. Ask a platform administrator.",
         "rateLimited": "Too many invalid setup links from this address. Wait a while and try again.",
-        "failed": "The setup link could not be checked. Try again."
+        "failed": "The setup link could not be checked. Try again.",
+        "busy": "The server is busy checking passwords. Try again in a moment."
       },
       "tooLong": "Use at most {count} characters."
     },
@@ -429,7 +431,8 @@
       "required": "Sign in to continue.",
       "scope_denied": "Your permission keys don’t allow this.",
       "invalid_credentials": "The username or password is incorrect.",
-      "provider_unavailable": "This sign-in method is not enabled on this server."
+      "provider_unavailable": "This sign-in method is not enabled on this server.",
+      "busy": "The server is busy checking passwords. Try again in a moment."
     },
     "resource": {
       "locked": "Someone else is editing this right now."

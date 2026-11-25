@@ -18,7 +18,7 @@ const { t } = useI18n()
 const fmt = useWorkbenchFormat()
 
 type LinkInfo = Readonly<{ username: string; displayName: string; expiresAt: string; passwordMinLength: number }>
-type State = 'checking' | 'ready' | 'missing' | 'invalid' | 'expired' | 'used' | 'deactivated' | 'rateLimited' | 'failed'
+type State = 'checking' | 'ready' | 'missing' | 'invalid' | 'expired' | 'used' | 'deactivated' | 'rateLimited' | 'busy' | 'failed'
 
 const token = ref('')
 const info = ref<LinkInfo>()
@@ -49,6 +49,7 @@ function stateFor(cause: unknown): State {
 		case 'account.setup_link_used': return 'used'
 		case 'account.deactivated': return 'deactivated'
 		case 'auth.rate_limited': return 'rateLimited'
+		case 'auth.busy': return 'busy'
 		default: return 'failed'
 	}
 }
