@@ -34,18 +34,26 @@ export type MemberPrincipal = Readonly<{
 	/** Public id of the token or session that authenticated the request. */
 	credentialId: string
 	/**
-	 * 用平台帳號的 cookie session 登入時，那個帳號（P0-05）。過渡期（P0-06 之前）名冊的人類成員透過
-	 * `accountId` 連結到平台帳號，session 的權限仍然是名冊成員的 key。bearer token 沒有這個欄位。
+	 * 用平台帳號的 cookie session 登入時，那個帳號（P0-05）。bearer token 沒有這個欄位。
 	 */
 	account?: SessionAccount
+	/**
+	 * cookie session 的帳號在這個專案的成員資格（P0-06，平台資料庫）：職責和實際的專案權限（22 §1.1 的 key）。
+	 * 過渡期路由的 `keys` 另外計算（`src/server/access/project-members.ts`）。bearer token 沒有這個欄位。
+	 */
+	project?: ProjectMembershipSummary
 }>
+
+/** 專案成員資格的摘要（P0-06）：權限 key 是 22 §1.1 的那一套（`src/platform/projects/permissions.ts`）。 */
+export type ProjectMembershipSummary = Readonly<{ id: string; roleIds: readonly string[]; permissions: readonly string[] }>
 
 /** cookie session 登入的平台帳號（P0-05、D118）。 */
 export type SessionAccount = Readonly<{ id: string; username: string; displayName: string; admin: boolean }>
 
 /**
- * 已經用平台帳號登入、但還不是這個 Workspace 名冊成員的人（P0-05 的過渡做法）。沒有任何權限 key，
- * 只能讀自己的 session 和登出；名冊管理者用 `specdesk member add|set --account` 把帳號連結到成員。
+ * 已經用平台帳號登入、但不是這個專案成員的人（P0-06 起依平台資料庫的專案成員判斷）。沒有任何權限 key，只能讀
+ * 自己的 session 和登出；專案管理把帳號加進專案，或平台管理員把帳號加成專案管理（29 §2）。平台和專案管理的路由
+ * （`/api/platform/*`、`/api/projects/*`）也用這個 principal，由各自的服務判斷權限。
  */
 export type AccountPrincipal = Readonly<{
 	type: 'account'

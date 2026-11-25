@@ -203,12 +203,12 @@ describe('signing in and setting a password in the browser (P0-05)', () => {
 			await reopened.locator('[data-setup-error]').waitFor()
 			expect(await reopened.locator('[data-setup-error]').textContent()).toContain('already used')
 			await reopened.close()
-			// Signing in lands on the overview, which tells an account that no member links how to get linked.
+			// Signing in lands on the overview, which tells an account that is not a project member how to be added (P0-06).
 			await page.locator('[data-login-password]').fill('a fresh long password')
 			await page.getByRole('button', { name: 'Sign in' }).click()
 			await page.waitForURL(url => url.pathname === '/', { timeout: 15_000 })
 			await page.locator('[data-not-member]').waitFor({ timeout: 15_000 })
-			expect(await page.locator('[data-not-member]').textContent()).toContain(`--account ${account.username}`)
+			expect(await page.locator('[data-not-member]').textContent()).toContain(`specdesk project member add <project> ${account.username}`)
 		}
 		finally { await context.close() }
 	}, 90_000)

@@ -7,7 +7,9 @@ import { createSpecdeskMcpHttpHandler } from '../../mcp/server'
 import { FileNativePersistence, type FileNativePersistenceOptions, type RecoveryReport } from '../../persistence/file-native'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../product/workspace-schema'
 import type { AccountService } from '../../platform/accounts/service'
+import type { ProjectService } from '../../platform/projects/service'
 import { AccessService } from '../access/service'
+import { accountMemberId, projectMemberKeys } from '../access/project-members'
 import { AccessStore } from '../access/store'
 import { createWorkspaceAccessPresetsReader } from '../access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from '../event-stream'
@@ -40,7 +42,7 @@ export type ProjectContext = Readonly<{
 	mcp: McpHttpHandler
 	/**
 	 * 過渡期：這個 Workspace 在 `$SPECDESK_HOME` 的檔案名冊（uiux 沿用）。人的登入已經改成平台帳號（P0-05），
-	 * 名冊的人類成員用 `accountId` 連結帳號；P0-06 改成專案成員之後移除。
+	 * 誰是成員改由平台資料庫決定（P0-06）；名冊只剩過渡期路由的 key 和名冊 token，P0-07、P0-17 之後移除。
 	 */
 	access(): Promise<AccessService>
 	/**
@@ -74,6 +76,11 @@ export type ProjectContextOptions = Readonly<{
 	serverInstanceId: string
 	/** 平台帳號服務；預設是伺服器共用的那一份（`getAccountService`，P0-05）。 */
 	accounts?: () => Promise<AccountService>
+	/**
+	 * 專案服務（P0-06）：開著的事件串流和名冊 token 依平台資料庫的專案成員檢查。沒有給時不檢查成員資格（沒有開
+	 * 平台資料庫的測試）。
+	 */
+	projectService?: () => Promise<ProjectService>
 	/** 儲存引擎的額外選項；只給測試（例如 `fault`、`lockWaitMilliseconds`）。 */
 	engine?: Partial<Pick<FileNativePersistenceOptions, 'fault' | 'lockWaitMilliseconds'>>
 }>
@@ -108,6 +115,17 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	const stopLeaseEvents = publishLeaseChanges(events, leases)
 	let accessService: AccessService | undefined
 	let accountService: AccountService | undefined
+	/**
+	 * 這個專案啟用中的成員（帳號 ID），給同步的串流檢查用：每次心跳和這個程序改變專案時從資料庫重新讀
+	 * （P0-06）。還沒讀到時是 undefined，這時不擋（請求剛通過驗證）。
+	 */
+	let activeMembers: ReadonlySet<string> | undefined
+	let unsubscribeProjects: (() => void) | undefined
+	async function refreshMembers(): Promise<void> {
+		if (!options.projectService || closed) return
+		activeMembers = await (await options.projectService()).activeMemberAccountIds(record.id)
+	}
+	const memberAllowed = (accountId: string | undefined) => accountId === undefined || activeMembers === undefined || activeMembers.has(accountId)
 	/** 對平台帳號服務的訂閱；context 關閉時取消。 */
 	let unsubscribeAccounts: (() => void) | undefined
 	let closed = false
@@ -116,7 +134,17 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		bus: events,
 		// 平台 session（P0-05）先看平台帳號那邊記得的 session 狀態，再看名冊成員是否還連結到這個帳號。
 		credentialKeys: (principal) => {
-			if (principal.credential === 'session' && !accountService?.sessionActive(principal.credentialId)) return undefined
+			if (principal.credential === 'session') {
+				if (!accountService?.sessionActive(principal.credentialId)) return undefined
+				// 專案成員（P0-06）：被移出專案或帳號停用時，開著的串流關閉。
+				if (!memberAllowed(principal.account?.id)) return undefined
+				// 沒有連結名冊成員的專案成員：只有基本的讀取 key（`project-members.ts`）。
+				if (principal.account && principal.memberId === accountMemberId(principal.account.id)) return projectMemberKeys(undefined)
+				const rosterKeys = accessService?.credentialKeys(principal)
+				return rosterKeys === undefined ? undefined : projectMemberKeys({ kind: 'human', keys: rosterKeys })
+			}
+			// 名冊 token：連結到帳號的成員，帳號不是專案成員時一併失效（22 §1.2）。
+			if (!memberAllowed(accessService?.member(principal.memberId)?.accountId)) return undefined
 			return accessService?.credentialKeys(principal)
 		},
 		// 租約是在讀取時才結束，CLI 也會直接改磁碟上的名冊和平台資料庫：每次心跳都看一次，讓到期的租約、伺服器外的
@@ -127,6 +155,7 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 			await accessService?.refresh()
 			await accountService?.refreshSessions()
 			await accessService?.reconcileAccountTokens()
+			await refreshMembers()
 		},
 	})
 	let pendingAccess: Promise<AccessService> | undefined
@@ -138,6 +167,7 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 				leases,
 				presets: createWorkspaceAccessPresetsReader(persistence.root, persistence.layout),
 				accountCredentials: async accountIds => (await resolveAccounts()).credentialStates(accountIds),
+				...(options.projectService ? { projectMember: async (accountId: string) => (await (await options.projectService!()).membership(record.id, accountId)) !== undefined } : {}),
 			})
 			// 平台帳號的 session 或狀態被這個程序改變（登出、停用、重新產生連結）時，立刻重新檢查開著的串流；
 			// 停用時同時撤銷連結成員的名冊 token（29 §2，恢復後不會回來）。
@@ -176,12 +206,27 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		openWorktreeEngine: engineFor,
 	})
 
+	// 這個程序改變了專案的成員、職責或狀態（P0-06）：重新讀成員，馬上重新檢查開著的串流。
+	if (options.projectService) {
+		void options.projectService().then((projects) => {
+			if (closed) return
+			unsubscribeProjects = projects.onChange((change) => {
+				if (change.projectId !== record.id) return
+				void refreshMembers()
+					.then(() => eventStreams.revalidate())
+					.catch((error: unknown) => diagnostics.warn(`specdesk: could not re-read the members of project ${record.id}: ${error instanceof Error ? error.message : String(error)}`))
+			})
+		}).catch(() => { /* 平台資料庫沒有開：沒有成員可以檢查 */ })
+	}
+
 	const teardowns: (() => void | Promise<void>)[] = []
 	async function close(): Promise<void> {
 		if (closed) return
 		closed = true
 		unsubscribeAccounts?.()
 		unsubscribeAccounts = undefined
+		unsubscribeProjects?.()
+		unsubscribeProjects = undefined
 		// 屏障：先拒絕新的讀寫、等進行中的讀寫結束，之後舊的 context 一律回 `persistence.closed`。
 		await persistence.close()
 		for (const teardown of teardowns.splice(0).reverse()) await teardown()

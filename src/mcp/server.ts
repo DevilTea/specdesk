@@ -9,12 +9,16 @@ import type { Principal } from '../application/access/principal'
 import { effectiveKeys } from '../application/access/policy'
 import { createScopedWorkspaceSession, type ScopedWorkspaceSession } from '../application/access/scoped-session'
 import { isPersistenceBusyError, persistenceBusyResult } from '../persistence/busy'
+import { projectAllows, type ProjectStateFlags } from '../platform/projects/state'
 import { parsePointResourceUri, pointResourceUri } from './resource-uri'
 
 /*
  * MCP 伺服器骨架。View、Flow、Review、Locale、Asset、Product Kit、證據、交接匯出和需求覆蓋的
  * Tool 與 Resource 隨後續階段的程式碼移出版控（D188）；留下 Workspace manifest 的 Resource 和
  * 編輯租約的 Tool，P0-17 依 RFC 重建。
+ *
+ * P0-06：只列專案目前的狀態開放的工具（29 §8）：例如封存中的專案只列讀取的 Resource，租約的 Tool 不出現。
+ * 「設定中」的專案在路由就回應「尚未設定」（`server/routes/mcp.ts`），不會到這裡。
  */
 
 const leaseResourcesSchema = z.array(z.object({
@@ -37,18 +41,29 @@ export function specdeskMcpInstructions(principal: Principal): string {
 	const keys = effectiveKeys(principal)
 	const identity = principal.type === 'member'
 		? `Authenticated as ${principal.nickname} (${principal.kind}, ${memberLabelName(principal.label)}). Your effective permission keys: ${keys.length > 0 ? keys.join(', ') : 'none'}.`
-		: principal.type === 'system' ? `Authenticated as ${principal.id}.` : `Authenticated as the platform account ${principal.account.username}, not a member of this Workspace.`
+		: principal.type === 'system' ? `Authenticated as ${principal.id}.` : `Authenticated as the platform account ${principal.account.username}, not a member of this project.`
 	return `${identity} Tools your permission keys do not allow refuse with auth.scope_denied naming the missing keys (requiredKeys). ${LEASE_RECIPE}`
 }
 
-export function createSpecdeskMcpServer(app: ScopedWorkspaceSession): McpServer {
+export function createSpecdeskMcpServer(app: ScopedWorkspaceSession, options: Readonly<{ project?: ProjectStateFlags }> = {}): McpServer {
 	const server = mapPersistenceBusy(new McpServer({ name: 'specdesk', version: packageJson.version }, { instructions: specdeskMcpInstructions(app.principal) }))
+	// 沒有給專案狀態時（沒有平台資料庫的測試）全部列出。
+	const open = (operation: Parameters<typeof projectAllows>[1]) => options.project === undefined || projectAllows(options.project, operation)
+	if (open('content.read')) registerReadSurface(server, app)
+	if (open('content.write')) registerLeaseTools(server, app)
+	return server
+}
+
+function registerReadSurface(server: McpServer, app: ScopedWorkspaceSession): void {
 	server.registerResource(
 		'workspace',
 		pointResourceUri({ kind: 'workspace', key: 'workspace' }),
 		{ title: 'Selected specdesk Workspace', mimeType: 'application/json' },
 		async uri => resourceResult(app, uri),
 	)
+}
+
+function registerLeaseTools(server: McpServer, app: ScopedWorkspaceSession): void {
 	server.registerTool(
 		'acquire_lock',
 		{
@@ -84,8 +99,6 @@ export function createSpecdeskMcpServer(app: ScopedWorkspaceSession): McpServer 
 			}
 		},
 	)
-
-	return server
 }
 
 /**
@@ -126,6 +139,12 @@ function mapPersistenceBusy(server: McpServer): McpServer {
 
 /** The `authInfo.extra` key carrying the verified principal from the route into the per-request factory. */
 export const PRINCIPAL_AUTH_INFO_KEY = 'specdeskPrincipal'
+/** 專案目前的狀態（P0-06）跟著 principal 一起交給每個請求的 factory。 */
+export const PROJECT_STATE_AUTH_INFO_KEY = 'specdeskProjectState'
+
+export function projectStateFromAuthInfo(authInfo: AuthInfo | undefined): ProjectStateFlags | undefined {
+	return authInfo?.extra?.[PROJECT_STATE_AUTH_INFO_KEY] as ProjectStateFlags | undefined
+}
 
 export function principalFromAuthInfo(authInfo: AuthInfo | undefined): Principal | undefined {
 	const candidate = authInfo?.extra?.[PRINCIPAL_AUTH_INFO_KEY] as Principal | undefined
@@ -133,12 +152,12 @@ export function principalFromAuthInfo(authInfo: AuthInfo | undefined): Principal
 }
 
 /** `authInfo` for a verified principal: the plaintext token is never handed to the SDK (`token: "<redacted>"`). */
-export function principalAuthInfo(principal: Principal): AuthInfo {
+export function principalAuthInfo(principal: Principal, project?: ProjectStateFlags): AuthInfo {
 	return {
 		token: '<redacted>',
 		clientId: principal.type === 'member' ? principal.memberId : principal.type === 'system' ? principal.id : `account:${principal.account.id}`,
 		scopes: [...effectiveKeys(principal)],
-		extra: { [PRINCIPAL_AUTH_INFO_KEY]: principal },
+		extra: { [PRINCIPAL_AUTH_INFO_KEY]: principal, ...(project ? { [PROJECT_STATE_AUTH_INFO_KEY]: project } : {}) },
 	}
 }
 
@@ -151,7 +170,8 @@ export function createSpecdeskMcpHttpHandler(app: WorkspaceApplicationSession, o
 	const inner = createMcpHandler((ctx) => {
 		const principal = principalFromAuthInfo(ctx.authInfo)
 		if (!principal || principal.type !== 'member') throw new Error('MCP request reached the server factory without an authenticated member.')
-		return createSpecdeskMcpServer(createScopedWorkspaceSession(app, principal, { transport: 'mcp', leases: options.leases }))
+		const project = projectStateFromAuthInfo(ctx.authInfo)
+		return createSpecdeskMcpServer(createScopedWorkspaceSession(app, principal, { transport: 'mcp', leases: options.leases, ...(project ? { project } : {}) }), project ? { project } : {})
 	})
 	return {
 		...inner,

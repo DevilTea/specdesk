@@ -1,4 +1,5 @@
 import { canonicalJsonStringify } from '../../domain/canonical-json'
+import { projectRefusal, type ProjectOperation, type ProjectStateFlags, type ProjectStateRefusal } from '../../platform/projects/state'
 import { inCatalogOrder, isHumanOnlyKey, writeKeyForKind, type PermissionKey } from './keys'
 import type { MemberPrincipal, Principal } from './principal'
 
@@ -138,6 +139,99 @@ export const ACCESS_OPERATIONS = {
 
 export type AccessOperation = keyof typeof ACCESS_OPERATIONS
 
+const READ: ProjectOperation = 'content.read'
+const COMMENT: ProjectOperation = 'content.comment'
+const WRITE: ProjectOperation = 'content.write'
+const FINALIZE: ProjectOperation = 'thread.finalize'
+
+/**
+ * 每個過渡期操作對應的專案介面（29 §8，`src/platform/projects/state.ts`），`null` 是和專案狀態無關（自己的 session、
+ * 放掉自己的租約）。專案狀態不開放時，操作在檢查權限之前就被拒絕（{@link projectStateRefusal}）：例如封存中的
+ * 專案只能讀（29 §7）。P0-17 依 RFC 重建這些操作時一併重寫這張表。
+ */
+export const PROJECT_OPERATION_OF_ACCESS: Readonly<Record<AccessOperation, ProjectOperation | null>> = Object.freeze({
+	readPointResource: READ,
+	listPointResources: READ,
+	searchPointResources: READ,
+	listEvidence: READ,
+	readArtifact: READ,
+	readAssetContent: READ,
+	readPreview: READ,
+	assessHandoffReadiness: READ,
+	listLeases: READ,
+	subscribeEvents: READ,
+	readProductKit: READ,
+	readRequirements: READ,
+	readViewThumbnail: READ,
+	listViewThumbnails: READ,
+	requestViewThumbnails: READ,
+	readAccessPresets: READ,
+	listChanges: READ,
+	readChangeDiff: READ,
+	readChangeBlob: READ,
+	readSession: null,
+	endSession: null,
+	createReviewThread: COMMENT,
+	appendReviewMessage: COMMENT,
+	reanchorReviewThread: COMMENT,
+	setReviewDisplayHint: COMMENT,
+	editReviewMessage: COMMENT,
+	retractReviewThread: COMMENT,
+	submitReadyForReview: COMMENT,
+	reopenReviewThread: COMMENT,
+	promoteReviewToDecision: COMMENT,
+	createDecisionFromReview: COMMENT,
+	deferDecision: FINALIZE,
+	reopenDecision: FINALIZE,
+	decideDecision: FINALIZE,
+	resolveReviewThread: FINALIZE,
+	createView: WRITE,
+	updateViewSpec: WRITE,
+	updateViewStructure: WRITE,
+	deleteView: WRITE,
+	updateViewMetadata: WRITE,
+	updateWorkspaceSettings: 'config.write',
+	createLocale: WRITE,
+	updateLocale: WRITE,
+	createFlow: WRITE,
+	updateFlow: WRITE,
+	deleteFlow: WRITE,
+	createAsset: WRITE,
+	replaceAsset: WRITE,
+	deleteAsset: WRITE,
+	composeProductKit: WRITE,
+	updateProductKit: WRITE,
+	updateComponentRegistry: WRITE,
+	restartKitBuild: WRITE,
+	readKitBuildLog: READ,
+	readKitSource: READ,
+	captureFormalEvidence: WRITE,
+	captureFlowEvidence: WRITE,
+	captureInteractionEvidence: WRITE,
+	recordChecksRun: WRITE,
+	validateFlow: READ,
+	runProductKitChecks: WRITE,
+	// 產生交接資料只是讀取：封存中的專案 token 仍然能讀，例如拿來產生交接資料（29 §7）。
+	exportHandoff: READ,
+	acquireLeases: WRITE,
+	releaseLeases: null,
+	forceReleaseLease: WRITE,
+	// 名冊管理（成員和 token）是專案管理的一部分，封存時一樣唯讀。
+	administerAccess: 'project.admin',
+	updateAccessPresets: WRITE,
+} satisfies Record<AccessOperation, ProjectOperation | null>)
+
+/**
+ * 專案目前的狀態不開放這個操作時回傳拒絕（`project.archived` 等）；`state` 是 undefined（專案不存在或已刪除）時
+ * 一律回 `project.not_found`，和狀態無關的操作除外。
+ */
+export function projectStateRefusal(operation: AccessOperation, state: ProjectStateFlags | undefined): ProjectStateRefusal | undefined {
+	const projectOperation = Object.hasOwn(PROJECT_OPERATION_OF_ACCESS, operation) ? PROJECT_OPERATION_OF_ACCESS[operation] : 'content.write'
+	if (projectOperation === null) return undefined
+	if (!state) return { code: 'project.not_found', operation: projectOperation, message: 'The project does not exist or was deleted.' }
+	return projectRefusal(state, projectOperation)
+}
+
 /**
  * Clause 01a11485-f9bd-78a3-a1d0-1b4f64e9883e: a permission refusal names the keys the request
  * lacks. A system credential lacks every key the operation needs; a refusal for the credential
@@ -199,7 +293,7 @@ export function authorizeOperation(principal: Principal, operation: AccessOperat
 	const missing = needed.filter(key => !held.has(key))
 	if (missing.length > 0) {
 		if (principal.type === 'account')
-			return { code: 'auth.scope_denied', requiredKeys: missing, message: `${operation} requires the permission key${missing.length > 1 ? 's' : ''} ${list(missing)}. The platform account ${principal.account.username} is signed in but is not a member of this Workspace; a member manager links it with specdesk member add|set --account ${principal.account.username}.` }
+			return { code: 'auth.scope_denied', requiredKeys: missing, message: `${operation} requires the permission key${missing.length > 1 ? 's' : ''} ${list(missing)}. The platform account ${principal.account.username} is signed in but is not a member of this project; a project administrator adds it to the project's members.` }
 		return { code: 'auth.scope_denied', requiredKeys: missing, message: missingKeysMessage(principal, operation, missing) }
 	}
 	if (rule.sessionOnly && principal.credential !== 'session')

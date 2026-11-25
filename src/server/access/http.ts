@@ -1,12 +1,15 @@
 import { defineEventHandler, setResponseHeader, setResponseStatus, type EventHandler, type H3Event } from 'h3'
 
-import type { Principal, SessionAccount } from '../../application/access/principal'
-import { authorizeOperation, type AccessOperation } from '../../application/access/policy'
+import type { AccountPrincipal, Principal, SessionAccount } from '../../application/access/principal'
+import { authorizeOperation, projectStateRefusal, type AccessOperation } from '../../application/access/policy'
+import { PROJECT_STATE_HTTP_STATUS, type ProjectStateFlags, type ProjectStateRefusal } from '../../platform/projects/state'
 import { createScopedWorkspaceSession, type ScopedWorkspaceSession } from '../../application/access/scoped-session'
 import type { AccountService, AccountView } from '../../platform/accounts/service'
 import { SESSION_COOKIE_NAME } from '../../platform/accounts/secrets'
 import { getAccountService } from '../platform-accounts'
-import { memberPrincipal, readCookie, type AccessService, type AuthFailure } from './service'
+import { transitionalProjectGate, type TransitionalProjectGate } from '../runtime'
+import { projectMemberPrincipal } from './project-members'
+import { readCookie, type AccessService, type AuthFailure } from './service'
 import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
 
 /**
@@ -19,8 +22,16 @@ import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
  * - `/api/*` 接受 Bearer token（名冊 token，P0-07 之前），或平台帳號的 session cookie（P0-05）。用 cookie 的
  *   改變狀態請求（POST、PUT、PATCH、DELETE）一定要帶 `Origin`，而且等於請求的 `Host` 對到的 origin：
  *   前面的請求閘門已經拒絕不相符的 `Origin`，這裡再拒絕沒有帶的。
+ *
+ * P0-06：
+ * - 專案和平台的專案管理路由（`/api/projects`、`/api/projects/*`、`/api/platform/projects*`，類別 `platform`）
+ *   只接受平台帳號的 session cookie，principal 是帳號本身，權限由專案服務判斷；token 要等 P0-07。它們和過渡期
+ *   的專案無關，沒有選定 Workspace 的伺服器也能用。
+ * - 其他 `/api/*` 和 `/mcp` 是過渡期專案的路由：先讀專案目前的狀態（`event.context.specdeskProject`，
+ *   29 §8），cookie session 的帳號要是平台資料庫裡的專案成員才有權限（`project-members.ts`）。專案不存在或已
+ *   刪除時，帶憑證的請求回 404 `project.not_found`（端點消失），自己的 session 和登出照常。
  */
-export type RequestClass = 'public' | 'well-known' | 'mcp' | 'api'
+export type RequestClass = 'public' | 'well-known' | 'mcp' | 'api' | 'platform'
 
 /** 不需要登入的平台帳號路由：登入、提供者清單和設定密碼（P0-05）。 */
 const PUBLIC_AUTH_ROUTES: ReadonlySet<string> = new Set([
@@ -30,10 +41,19 @@ const PUBLIC_AUTH_ROUTES: ReadonlySet<string> = new Set([
 	'POST /api/auth/set-password',
 ])
 
+/** 請求的專案（過渡期路由一律是選定的 Workspace）和它目前的狀態；`state` 是 null 時專案不存在或已刪除。 */
+export type RequestProject = Readonly<{ id: string; state: ProjectStateFlags | null }>
+
 declare module 'h3' {
 	interface H3EventContext {
 		specdeskPrincipal?: Principal
+		specdeskProject?: RequestProject
 	}
+}
+
+/** 不經過過渡期專案的路由：專案和平台的專案管理（P0-06）。 */
+function isPlatformRoute(pathname: string): boolean {
+	return pathname === '/api/projects' || pathname.startsWith('/api/projects/') || pathname === '/api/platform/projects' || pathname.startsWith('/api/platform/projects/')
 }
 
 export function classifyRequest(method: string, path: string): RequestClass {
@@ -46,6 +66,7 @@ export function classifyRequest(method: string, path: string): RequestClass {
 		if (PUBLIC_AUTH_ROUTES.has(`${upper === 'HEAD' ? 'GET' : upper} ${pathname}`)) return 'public'
 		// Nuxt Icon's collection endpoint serves static icon data, never Workspace data.
 		if (pathname.startsWith('/api/_nuxt_icon/')) return 'public'
+		if (isPlatformRoute(pathname)) return 'platform'
 		return 'api'
 	}
 	// SPA documents, `/_nuxt/*` assets and `/login`: static code with no Workspace data.
@@ -115,7 +136,11 @@ function headerValue(event: H3Event, name: string): string | undefined {
  * through; `/.well-known/*` answers a JSON 404 so MCP clients probing for OAuth metadata get a
  * clean "not found" instead of the SPA fallback.
  */
-export function createAccessGuardHandler(resolveAccess: () => Promise<AccessService>, resolveAccounts: () => Promise<AccountService> = getAccountService): EventHandler {
+export function createAccessGuardHandler(
+	resolveAccess: () => Promise<AccessService>,
+	resolveAccounts: () => Promise<AccountService> = getAccountService,
+	resolveProject: () => Promise<TransitionalProjectGate | undefined> = transitionalProjectGate,
+): EventHandler {
 	return defineEventHandler(async (event) => {
 		const kind = classifyRequest(event.method, event.path)
 		if (kind === 'public') return undefined
@@ -123,10 +148,35 @@ export function createAccessGuardHandler(resolveAccess: () => Promise<AccessServ
 			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /mcp takes a static bearer token created with specdesk token create.' })
 		}
 		const authorization = headerValue(event, 'authorization')
-		const platformCookie = kind === 'api' && (authorization === undefined || authorization.trim() === '')
-			? readCookie(headerValue(event, 'cookie'), SESSION_COOKIE_NAME)
-			: undefined
-		if (platformCookie !== undefined) return authenticatePlatformSession(event, platformCookie, resolveAccess, resolveAccounts)
+		const bearerless = authorization === undefined || authorization.trim() === ''
+		const platformCookie = kind !== 'mcp' && bearerless ? readCookie(headerValue(event, 'cookie'), SESSION_COOKIE_NAME) : undefined
+		if (kind === 'platform') {
+			if (!bearerless) {
+				const message = 'Project and platform management needs a person signed in to the Workbench; bearer tokens cannot perform it yet.'
+				return json(event, 403, { status: 'blocked', code: 'auth.scope_denied', requiredKeys: [], message, diagnostics: [{ code: 'auth.scope_denied', path: '/headers/authorization', message }] })
+			}
+			if (platformCookie === undefined)
+				return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.required', message: 'Sign in to the specdesk Workbench.' }, { mcp: false })
+			const session = await authenticatePlatformSession(event, platformCookie, resolveAccounts)
+			if (!session.ok) return session.response
+			event.context.specdeskPrincipal = session.principal
+			return undefined
+		}
+		// 過渡期專案的路由：先讀專案目前的狀態（每次讀資料庫）。
+		const gate = await resolveProject()
+		const state = gate?.state && !gate.state.deleted ? gate.state : null
+		event.context.specdeskProject = { id: gate?.projectId ?? '', state }
+		if (platformCookie !== undefined) {
+			const session = await authenticatePlatformSession(event, platformCookie, resolveAccounts)
+			if (!session.ok) return session.response
+			event.context.specdeskPrincipal = await projectPrincipal(session.principal, gate, state, resolveAccess)
+			return undefined
+		}
+		if (state === null) {
+			return bearerless
+				? sendAuthFailure(event, { ok: false, status: 401, code: 'auth.required', message: 'Sign in to the specdesk Workbench, or send Authorization: Bearer <token>.' }, { mcp: kind === 'mcp' })
+				: projectGone(event)
+		}
 		const access = await resolveAccess()
 		const result = await access.authenticate({
 			surface: kind === 'mcp' ? 'mcp' : 'api',
@@ -143,10 +193,10 @@ export function createAccessGuardHandler(resolveAccess: () => Promise<AccessServ
 }
 
 /**
- * 平台帳號的 session cookie（P0-05）。cookie 有效時，principal 是連結到這個帳號的名冊成員（權限是成員的 key）；
- * 還沒有連結時是沒有任何 key 的帳號 principal。
+ * 平台帳號的 session cookie（P0-05）：有效時回傳帳號本身的 principal（還沒有任何專案權限），否則回傳要送出的
+ * 401 或 403。
  */
-async function authenticatePlatformSession(event: H3Event, cookie: string, resolveAccess: () => Promise<AccessService>, resolveAccounts: () => Promise<AccountService>) {
+async function authenticatePlatformSession(event: H3Event, cookie: string, resolveAccounts: () => Promise<AccountService>): Promise<Readonly<{ ok: true; principal: AccountPrincipal }> | Readonly<{ ok: false; response: unknown }>> {
 	const accounts = await resolveAccounts()
 	const result = await accounts.authenticateSession(cookie, event.context.specdeskOrigin)
 	if (!result.ok) {
@@ -154,19 +204,36 @@ async function authenticatePlatformSession(event: H3Event, cookie: string, resol
 		const failure: AuthFailure = result.reason === 'other_origin'
 			? { ok: false, status: 401, code: 'auth.invalid_credential', message: 'This session was created on another origin of this server. Sign in again here.' }
 			: { ok: false, status: 401, code: 'auth.invalid_credential', message: 'Your session has ended or is not valid. Sign in again.', clearCookie: true }
-		return sendAuthFailure(event, failure, { mcp: false, cookieName: SESSION_COOKIE_NAME })
+		return { ok: false, response: sendAuthFailure(event, failure, { mcp: false, cookieName: SESSION_COOKIE_NAME }) }
 	}
 	if (STATE_CHANGING_METHODS.has(event.method.toUpperCase()) && !headerValue(event, 'origin')?.trim()) {
 		const message = 'A state-changing request authenticated with the session cookie must send the Origin header. Browsers send it; scripts authenticate with Authorization: Bearer <token>.'
-		return json(event, 403, { status: 'rejected', code: 'request.origin_required', message, diagnostics: [{ code: 'request.origin_required', path: '/headers/origin', message }] })
+		return { ok: false, response: json(event, 403, { status: 'rejected', code: 'request.origin_required', message, diagnostics: [{ code: 'request.origin_required', path: '/headers/origin', message }] }) }
 	}
+	return { ok: true, principal: { type: 'account', account: sessionAccountOf(result.account), credential: 'session', credentialId: result.session.id } }
+}
+
+/**
+ * 過渡期路由上 cookie session 的 principal（P0-06）：帳號是平台資料庫裡過渡期專案的成員時，是專案成員的
+ * principal（`project-members.ts`）；不是成員、或專案不存在時，是沒有任何權限的帳號 principal。
+ */
+async function projectPrincipal(principal: AccountPrincipal, gate: TransitionalProjectGate | undefined, state: ProjectStateFlags | null, resolveAccess: () => Promise<AccessService>): Promise<Principal> {
+	if (!gate || state === null) return principal
+	const membership = await gate.projects.membership(gate.projectId, principal.account.id)
+	if (!membership) return principal
 	const access = await resolveAccess()
-	const account = sessionAccountOf(result.account)
-	const member = await access.memberForAccount(account.id)
-	event.context.specdeskPrincipal = member
-		? memberPrincipal(member, 'session', result.session.id, await access.presets(), account)
-		: { type: 'account', account, credential: 'session', credentialId: result.session.id }
-	return undefined
+	return projectMemberPrincipal({
+		account: principal.account,
+		sessionId: principal.credentialId,
+		membership,
+		rosterMember: await access.memberForAccount(principal.account.id),
+		presets: await access.presets(),
+	})
+}
+
+function projectGone(event: H3Event) {
+	const message = 'This project does not exist or was deleted, so its endpoints are gone.'
+	return json(event, 404, { status: 'not_found', code: 'project.not_found', message, diagnostics: [{ code: 'project.not_found', path: '/', message }] })
 }
 
 export class MissingPrincipalError extends Error {
@@ -182,8 +249,34 @@ export function requestPrincipal(event: H3Event): Principal {
 	return principal
 }
 
-/** Returns a JSON `403 auth.scope_denied` body naming the missing keys when the principal may not perform the operation. */
+/**
+ * 請求的專案目前的狀態（P0-06）：過渡期路由才有；`null` 是專案不存在或已刪除，`undefined` 是這個請求沒有經過
+ * 專案的狀態檢查（平台路由，或沒有平台資料庫的測試）。
+ */
+export function requestProjectState(event: H3Event): ProjectStateFlags | null | undefined {
+	const project = event.context.specdeskProject
+	return project === undefined ? undefined : project.state
+}
+
+function projectStateBody(event: H3Event, refusal: ProjectStateRefusal) {
+	return json(event, PROJECT_STATE_HTTP_STATUS[refusal.code], { status: 'blocked', code: refusal.code, message: refusal.message, diagnostics: [{ code: refusal.code, path: '/', message: refusal.message }] })
+}
+
+/** 專案目前的狀態不開放這個操作時（29 §8）回傳 JSON 的拒絕（404 或 409），否則 undefined。 */
+export function denyUnlessProjectAllows(event: H3Event, operation: AccessOperation): unknown | undefined {
+	const project = event.context.specdeskProject
+	if (project === undefined) return undefined
+	const refusal = projectStateRefusal(operation, project.state ?? undefined)
+	return refusal ? projectStateBody(event, refusal) : undefined
+}
+
+/**
+ * Returns a JSON refusal when the request may not perform the operation: first the project's state (29 §8, a 404
+ * or 409 `project.*`), then a `403 auth.scope_denied` body naming the missing keys.
+ */
 export function denyUnlessAllowed(event: H3Event, operation: AccessOperation): unknown | undefined {
+	const stateRefused = denyUnlessProjectAllows(event, operation)
+	if (stateRefused !== undefined) return stateRefused
 	const denied = authorizeOperation(requestPrincipal(event), operation)
 	if (!denied) return undefined
 	return json(event, 403, { status: 'blocked', code: denied.code, requiredKeys: denied.requiredKeys, message: denied.message, diagnostics: [{ code: denied.code, path: '/', message: denied.message }] })
@@ -198,5 +291,6 @@ export function createRequestSession(
 	event: H3Event,
 	runtime: Readonly<{ app: Parameters<typeof createScopedWorkspaceSession>[0]; leases: Parameters<typeof createScopedWorkspaceSession>[2]['leases'] }>,
 ): ScopedWorkspaceSession {
-	return createScopedWorkspaceSession(runtime.app, requestPrincipal(event), { transport: 'http', leases: runtime.leases })
+	const state = requestProjectState(event)
+	return createScopedWorkspaceSession(runtime.app, requestPrincipal(event), { transport: 'http', leases: runtime.leases, ...(state !== undefined ? { project: state } : {}) })
 }

@@ -28,6 +28,9 @@ import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
+import { getProjectService } from '../src/server/platform-projects'
+import { transitionalProjectId } from '../src/server/projects/transitional'
+import { cliActor } from '../src/cli/platform-database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 /**
@@ -48,7 +51,8 @@ const previous = { origin: process.env.SPECDESK_SERVER_ORIGIN }
 beforeAll(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-live-events-')))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
-	startServerRuntime({ transitionalWorkspaceRoot: root })
+	// P0-06：和實際的伺服器一樣用平台資料庫查專案，開著的串流依專案成員檢查。
+	startServerRuntime({ transitionalWorkspaceRoot: root, projects: getProjectService })
 	// 人在 Workbench 用平台帳號登入（P0-05）：平台設定和平台資料庫跟實際的伺服器一樣先準備好。
 	database = await createTestDatabase('sqlite')
 	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
@@ -384,6 +388,29 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 		finally {
 			hereStream.close()
 			thereStream.close()
+		}
+	})
+
+	it('closes a project member\'s session and roster-token streams when they are removed from the project (P0-06, 22 §1.2)', async () => {
+		const accounts = await getAccountService()
+		const removed = await provisionAccount(root, { nickname: 'removed', preset: 'viewer', accounts })
+		const cookie = await signIn(origin, removed)
+		const token = await provisionToken(root, { nickname: 'removed' })
+		const sessionStream = await openStream({ cookie: `${cookie.name}=${cookie.value}` })
+		const tokenStream = await openStream(bearer(token))
+		try {
+			await sessionStream.next(isEvent('hello'))
+			await tokenStream.next(isEvent('hello'))
+			await (await getProjectService()).removeMember(transitionalProjectId(root), removed.id, cliActor())
+			await sessionStream.waitEnded()
+			await tokenStream.waitEnded()
+			// 不是成員了：session 沒有任何權限，連結的名冊 token 也不能用。
+			expect((await fetch(`${origin}/api/events`, { headers: { cookie: `${cookie.name}=${cookie.value}` } })).status).toBe(403)
+			expect((await fetch(`${origin}/api/events`, { headers: bearer(token) })).status).toBe(401)
+		}
+		finally {
+			sessionStream.close()
+			tokenStream.close()
 		}
 	})
 

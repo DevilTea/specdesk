@@ -6,7 +6,8 @@ import { currentBootId } from '../../src/persistence/boot-staleness'
 import { AccessError } from '../../src/server/access/roster'
 import { closeEventStreamsOnShutdown } from '../../src/server/event-stream'
 import { resolveInternalServerOrigin } from '../../src/server/internal-origin'
-import { closeServerRuntime, startServerRuntime } from '../../src/server/runtime'
+import { getProjectService } from '../../src/server/platform-projects'
+import { closeServerRuntime, ensureTransitionalProjectRegistered, startServerRuntime } from '../../src/server/runtime'
 import { exitOnStartupFailure, onServerShutdown } from '../../src/server/shutdown'
 import { diagnostics } from '../../src/logging/diagnostics'
 
@@ -21,6 +22,8 @@ import { diagnostics } from '../../src/logging/diagnostics'
  *   結束。
  * - 原本的 server hold（`.server-hold.json`）拿掉了：同一個資料目錄只有一個實例由實例守衛負責；CLI 需要的
  *   內部 origin 記在實例守衛的 `instance.json`。
+ * - P0-06：專案的查詢改用平台資料庫的專案表格，過渡專案在打開之前先登記成一列（第一次登記時沒有成員）。專案
+ *   沒有啟用中的專案管理時，印出怎麼用 CLI 指派（29 §2、D187）。
  */
 export default defineNitroPlugin(() => {
 	if (import.meta.prerender) return
@@ -34,6 +37,7 @@ export default defineNitroPlugin(() => {
 	const runtime = startServerRuntime({
 		dataDirectory: getPlatformConfig().home,
 		ready: instanceGuardReady(),
+		projects: getProjectService,
 		...(workspaceRoot ? { transitionalWorkspaceRoot: workspaceRoot } : {}),
 	})
 	onServerShutdown('the project runtime', () => closeServerRuntime())
@@ -42,7 +46,9 @@ export default defineNitroPlugin(() => {
 	if (!import.meta.dev) closeEventStreamsOnShutdown({ close: () => { for (const project of runtime.projects.loaded()) project.eventStreams.close() } })
 	const projectId = runtime.transitionalProjectId
 	if (projectId === undefined) return
-	void runtime.projects.open(projectId)
+	void instanceGuardReady()
+		.then(() => ensureTransitionalProjectRegistered(runtime))
+		.then(() => runtime.projects.open(projectId))
 		.then(async (project) => {
 			const recovery = project.startupRecovery
 			if (recovery.changed)
@@ -53,6 +59,14 @@ export default defineNitroPlugin(() => {
 			const notice = await access.startupNotice()
 			if (notice) diagnostics.info(notice.join('\n'))
 			if (access.store.paths) diagnostics.info(`specdesk: access roster ${access.hint} for ${access.workspaceRoot} (${access.store.paths.file}).`)
+			const registered = await (await getProjectService()).findProject(projectId)
+			if (registered?.unmanaged) {
+				diagnostics.info([
+					`specdesk: the project ${registered.slug} (${workspaceRoot}) has no active project administrator, so nobody can manage its members and roles.`,
+					'  A platform administrator assigns one (the account signs in to the Workbench as a member of the project):',
+					`       specdesk project admin add ${registered.slug} <username>`,
+				].join('\n'))
+			}
 		})
 		.catch((error: unknown) => {
 			// 實例守衛或資料庫啟動失敗時，`03-database.ts` 已經回報並結束。

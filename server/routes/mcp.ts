@@ -1,9 +1,10 @@
 import { hostHeaderValidationResponse, originValidationResponse } from '@modelcontextprotocol/server'
-import { defineEventHandler, getRequestURL, getRequestWebStream, sendWebResponse, type H3Event } from 'h3'
+import { defineEventHandler, getRequestURL, getRequestWebStream, sendWebResponse, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
 
-import { sendAuthFailure } from '../../src/server/access/http'
+import { requestProjectState, sendAuthFailure } from '../../src/server/access/http'
 import { getServerNetwork, LOOPBACK_HOSTNAMES } from '../../src/server/network-access'
 import { principalAuthInfo } from '../../src/mcp/server'
+import { projectRefusal, PROJECT_STATE_HTTP_STATUS } from '../../src/platform/projects/state'
 import { transitionalProject } from '../../src/server/runtime'
 
 /**
@@ -28,6 +29,17 @@ export default defineEventHandler(async (event) => {
 	const rejected = hostHeaderValidationResponse(request, hostnames)
 		?? originValidationResponse(request, hostnames)
 	if (rejected) return sendWebResponse(event, rejected)
+	// 專案的狀態（P0-06，29 §8）：「設定中」一律回應「尚未設定」，已刪除時端點消失。其他狀態照常連線，工具清單
+	// 只列這個狀態開放的工具（`src/mcp/server.ts`）。
+	const state = requestProjectState(event)
+	if (state !== undefined) {
+		const refusal = state === null ? { code: 'project.not_found' as const, message: 'This project does not exist or was deleted, so its endpoints are gone.' } : projectRefusal(state, 'mcp.connect')
+		if (refusal) {
+			setResponseStatus(event, PROJECT_STATE_HTTP_STATUS[refusal.code])
+			setResponseHeader(event, 'Cache-Control', 'no-store')
+			return { status: 'blocked', code: refusal.code, message: refusal.message, diagnostics: [{ code: refusal.code, path: '/', message: refusal.message }] }
+		}
+	}
 	// The access guard verified `Authorization: Bearer <token>` (cookies are ignored on /mcp) and
 	// attached the member principal; it reaches the per-request server factory through authInfo.
 	const principal = event.context.specdeskPrincipal
@@ -43,6 +55,6 @@ export default defineEventHandler(async (event) => {
 		if (!result.ok) return sendAuthFailure(event, result, { mcp: true })
 		event.context.specdeskPrincipal = result.principal
 	}
-	const response = await (await transitionalProject()).mcp.fetch(request, { authInfo: principalAuthInfo(event.context.specdeskPrincipal!) })
+	const response = await (await transitionalProject()).mcp.fetch(request, { authInfo: principalAuthInfo(event.context.specdeskPrincipal!, state ?? undefined) })
 	return sendWebResponse(event, response)
 })

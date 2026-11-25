@@ -18,10 +18,12 @@ import {
 	authorizeLeaseAcquire,
 	authorizeOperation,
 	effectiveKeys,
+	projectStateRefusal,
 	type AccessOperation,
 	type ScopeDenied,
 } from './policy'
 import type { Principal } from './principal'
+import { ProjectStateError, type ProjectStateFlags, type ProjectStateRefusalCode } from '../../platform/projects/state'
 
 /**
  * The principal-scoped facade over the selected-Workspace application session. Both transports
@@ -31,13 +33,17 @@ import type { Principal } from './principal'
  *
  * View、Flow、Review、Locale、Asset、Product Kit、證據和交接匯出的操作隨後續階段的程式碼移出版控
  * （D188）；Review 寫入時由伺服器蓋上 actor 和時間的機制也跟著移出。
+ *
+ * P0-06：給了專案的狀態（`project`）時，每個操作先依專案狀態（29 §8）判斷開不開放，再檢查權限：例如封存中的
+ * 專案只能讀（`project.archived`）。
  */
 export type AccessTransport = 'http' | 'mcp'
 
 export type AccessRefusal = Readonly<{
 	status: 'blocked'
 	key: string
-	code: 'auth.scope_denied'
+	/** `auth.scope_denied`，或專案狀態不開放這個操作時的 `project.*`（P0-06）。 */
+	code: 'auth.scope_denied' | ProjectStateRefusalCode
 	/** The permission keys the request lacks (Clause 01a11485-f9bd-78a3-a1d0-1b4f64e9883e). */
 	requiredKeys: readonly PermissionKey[]
 	message: string
@@ -79,7 +85,7 @@ export interface ScopedWorkspaceSession {
 	readonly transport: AccessTransport
 	/** Throws {@link AccessDeniedError} if the principal cannot perform the operation. */
 	assert(operation: AccessOperation): void
-	authorize(operation: AccessOperation): ScopeDenied | undefined
+	authorize(operation: AccessOperation): ScopeDenied | ProjectStateDenied | undefined
 	readPointResource(kind: PointResourceKind, key: string): Promise<PointResourceRead | undefined>
 	/** The Access presets resource; `workspace.read` only, HTTP only (Rule 01a11c09-cbea-7341-9d5a-01719e9c5d94). */
 	readAccessPresets(): Promise<AccessPresetsRead | undefined>
@@ -95,6 +101,9 @@ export interface ScopedWorkspaceSession {
 	forceReleaseLease(address: unknown): ForceReleaseOutcome
 }
 
+/** 專案狀態不開放這個操作（P0-06）：沒有缺少的權限 key。 */
+export type ProjectStateDenied = Readonly<{ code: ProjectStateRefusalCode; requiredKeys: readonly PermissionKey[]; message: string }>
+
 export class AccessDeniedError extends Error {
 	readonly refusal: ScopeDenied
 	constructor(refusal: ScopeDenied) {
@@ -108,6 +117,11 @@ export type ScopedSessionOptions = Readonly<{
 	transport: AccessTransport
 	leases: LeaseManager
 	now?: () => Date
+	/**
+	 * 請求的專案目前的狀態（P0-06）；`null` 是專案不存在或已刪除。沒有給時不檢查專案狀態（沒有平台資料庫的
+	 * 測試）。
+	 */
+	project?: ProjectStateFlags | null
 }>
 
 const SUCCESS = new Set(['created', 'updated', 'deleted'])
@@ -116,7 +130,7 @@ export function lockedMessage(lease: PublicLease): string {
 	return `${lease.kind} ${lease.key} is locked by ${lease.holder.nickname} until ${lease.expiresAt}.`
 }
 
-export function refusalFromScope(key: string, denied: ScopeDenied): AccessRefusal {
+export function refusalFromScope(key: string, denied: ScopeDenied | ProjectStateDenied): AccessRefusal {
 	return {
 		status: 'blocked',
 		key,
@@ -137,9 +151,22 @@ export function createScopedWorkspaceSession(
 		? { memberId: principal.memberId, nickname: principal.nickname, kind: principal.kind }
 		: undefined
 
+	/** 專案狀態不開放這個操作時的拒絕；沒有給專案狀態時不檢查。 */
+	function stateDenied(operation: AccessOperation): ProjectStateDenied | undefined {
+		if (options.project === undefined) return undefined
+		const refusal = projectStateRefusal(operation, options.project ?? undefined)
+		return refusal ? { code: refusal.code, requiredKeys: [], message: refusal.message } : undefined
+	}
+
+	function denied(operation: AccessOperation): ScopeDenied | ProjectStateDenied | undefined {
+		return stateDenied(operation) ?? authorizeOperation(principal, operation)
+	}
+
 	function assert(operation: AccessOperation): void {
-		const denied = authorizeOperation(principal, operation)
-		if (denied) throw new AccessDeniedError(denied)
+		const state = options.project === undefined ? undefined : projectStateRefusal(operation, options.project ?? undefined)
+		if (state) throw new ProjectStateError(state)
+		const refusal = authorizeOperation(principal, operation)
+		if (refusal) throw new AccessDeniedError(refusal)
 	}
 
 	function withWarnings<R extends object>(result: R, warnings: readonly Diagnostic[]): R & AccessWarnings {
@@ -154,8 +181,8 @@ export function createScopedWorkspaceSession(
 		run: () => Promise<R>,
 		warnings: readonly Diagnostic[] = [],
 	): Promise<Scoped<R>> {
-		const denied = authorizeOperation(principal, operation)
-		if (denied) return refusalFromScope(key, denied)
+		const refusal = denied(operation)
+		if (refusal) return refusalFromScope(key, refusal)
 		let ticket: { commit(): void; abort(): void; rekey(key: string): void } | undefined
 		if (target && holder) {
 			// An Agent's write takes the lease only when the Agent holds the kind's write key.
@@ -210,13 +237,15 @@ export function createScopedWorkspaceSession(
 		principal,
 		transport,
 		assert,
-		authorize: operation => authorizeOperation(principal, operation),
+		authorize: operation => denied(operation),
 
 		async readPointResource(kind, key) { assert('readPointResource'); return app.readPointResource(kind, key) },
 		async readAccessPresets() { assert('readAccessPresets'); return app.readAccessPresets() },
 		updateAccessPresets: command => write('updateAccessPresets', 'access-presets', undefined, () => app.updateAccessPresets(command)),
 
 		acquireLeases(input) {
+			const state = stateDenied('acquireLeases')
+			if (state) return refusalFromScope('locks', state)
 			if (!holder) return refusalFromScope('locks', authorizeLeaseAcquire(principal, LOCKABLE_KINDS)!)
 			const parsed = parseAddresses(input, true)
 			if (!parsed.ok) {
@@ -235,8 +264,8 @@ export function createScopedWorkspaceSession(
 			return { status: 'acquired', leases: outcome.leases.map(lease => ({ kind: lease.kind, key: lease.key, expiresAt: lease.expiresAt })) }
 		},
 		async releaseLeases(input) {
-			const denied = authorizeOperation(principal, 'releaseLeases')
-			if (denied || !holder) return refusalFromScope('locks', denied ?? authorizeOperation(principal, 'releaseLeases')!)
+			const refusal = authorizeOperation(principal, 'releaseLeases')
+			if (refusal || !holder) return refusalFromScope('locks', refusal ?? authorizeOperation(principal, 'releaseLeases')!)
 			const parsed = parseAddresses(input, false)
 			if (!parsed.ok) return invalidLeases(parsed.diagnostics)
 			const released = leases.release(holder, parsed.addresses)
@@ -247,8 +276,8 @@ export function createScopedWorkspaceSession(
 			return leases.list().map(publicLease)
 		},
 		forceReleaseLease(address) {
-			const denied = authorizeOperation(principal, 'forceReleaseLease')
-			if (denied) return refusalFromScope('locks', denied)
+			const refusal = denied('forceReleaseLease')
+			if (refusal) return refusalFromScope('locks', refusal)
 			if (!isValidLeaseAddress(address))
 				return invalidLeases([{ code: 'lease.invalid_resources', path: '/', message: 'Lease address must be { kind: view | flow | locale | asset | workspace | product-kit, key }.' }])
 			const released = leases.forceRelease(address)

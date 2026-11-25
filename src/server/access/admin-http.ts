@@ -10,7 +10,9 @@ import { requestOrigin, servesRosterAdministration } from '../loopback-guard'
 import { requestSession } from '../request-session'
 import { getAccountService } from '../platform-accounts'
 import { signOutForHttp } from '../accounts-http'
-import { accessErrorResponse, denyUnlessAllowed, requestPrincipal } from './http'
+import { getProjectService } from '../platform-projects'
+import { ProjectRuntimeError } from '../projects/registry'
+import { accessErrorResponse, denyUnlessAllowed, denyUnlessProjectAllows, requestPrincipal } from './http'
 import { parseHttpPayload } from '../authoring-http'
 import { AccessError, type StoredMember } from './roster'
 
@@ -109,25 +111,40 @@ async function resolveAccountId(username: string): Promise<string> {
 
 /**
  * `GET /api/session`: who is signed in (Clause 01a11485-faa9-74fe-8e0a-068cd770ff1c). `account` is
- * the platform account of the cookie session (P0-05); `member` is the roster member it is linked
- * to, with the keys that take effect on this session (`effectiveKeys`), or `null` while the account
- * is not a member of this Workspace.
+ * the platform account of the cookie session (P0-05); `member` is the account as a member of the
+ * transitional project, with the roster keys that take effect on this session (`effectiveKeys`), or
+ * `null` while the account is not a member of the project.
+ *
+ * P0-06：`project` 是過渡期的專案和這個人在專案裡的職責、專案權限（22 §1.1 的 key），不是成員時是 `null`。
+ * 專案不存在或已刪除時 `workspaceRoot`、`hint` 是 `null`。
  */
 export async function readSessionForHttp(event: H3Event) {
 	const denied = denyUnlessAllowed(event, 'readSession')
 	if (denied) return denied
 	const principal = requestPrincipal(event)
 	if (principal.type === 'system') return respond(event, 403, { status: 'blocked', code: 'auth.scope_denied', message: 'Not a member session.' })
-	const service = await access()
+	const service = await access().catch((error: unknown) => {
+		if (error instanceof ProjectRuntimeError && error.code === 'project.not_found') return undefined
+		throw error
+	})
 	return respond(event, 200, {
 		account: principal.type === 'account' ? principal.account : principal.account ?? null,
 		member: principal.type === 'member'
 			? { id: principal.memberId, nickname: principal.nickname, kind: principal.kind, keys: effectiveKeys(principal), label: principal.label }
 			: null,
+		project: principal.type === 'member' ? await sessionProject(principal.project) : null,
 		credential: principal.credential,
-		workspaceRoot: service.workspaceRoot,
-		hint: service.hint,
+		workspaceRoot: service?.workspaceRoot ?? null,
+		hint: service?.hint ?? null,
 	})
+}
+
+/** 專案成員在 `GET /api/session` 上看到的專案（P0-06）。 */
+async function sessionProject(membership: Readonly<{ id: string; roleIds: readonly string[]; permissions: readonly string[] }> | undefined) {
+	if (!membership) return null
+	const project = await (await getProjectService()).findProject(membership.id)
+	if (!project) return null
+	return { id: project.id, slug: project.slug, name: project.name, states: project.states, unmanaged: project.unmanaged, roleIds: membership.roleIds, permissions: membership.permissions }
 }
 
 export function endSessionForHttp(event: H3Event) {
@@ -143,6 +160,9 @@ export async function listLocksForHttp(event: H3Event) {
 }
 
 export async function forceReleaseLockForHttp(event: H3Event) {
+	// 專案的狀態（P0-06）：例如封存中的專案不能動租約。
+	const stateRefused = denyUnlessProjectAllows(event, 'forceReleaseLease')
+	if (stateRefused) return stateRefused
 	const kind = getRouterParam(event, 'kind', { decode: true }) ?? ''
 	const key = getRouterParam(event, 'key', { decode: true }) ?? ''
 	const outcome = (await requestSession(event)).forceReleaseLease({ kind, key })

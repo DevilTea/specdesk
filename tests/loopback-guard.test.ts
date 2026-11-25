@@ -20,7 +20,10 @@ import {
 import { resolveNetworkConfig } from '../src/server/network-access'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
+import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { provisionToken } from './support/access'
+import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 const PORT = 4321
@@ -259,12 +262,17 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	let server: Server
 	let port: number
 	let token: string
+	let database: TestDatabaseTarget
 	const previousOrigin = process.env.SPECDESK_SERVER_ORIGIN
 
 	beforeAll(async () => {
 		root = await mkdtemp(join(tmpdir(), 'specdesk-loopback-guard-'))
 		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
 		startServerRuntime({ transitionalWorkspaceRoot: root })
+		// 過渡期的路由先讀專案的狀態（P0-06），和實際的伺服器一樣要有平台資料庫。
+		database = await createTestDatabase('sqlite')
+		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
+		await startPlatformDatabase(database.config)
 		process.env.SPECDESK_SERVER_ORIGIN = 'http://127.0.0.1:1'
 		token = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
 
@@ -288,6 +296,9 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	afterAll(async () => {
 		await new Promise<void>(resolve => server.close(() => resolve()))
 		await closeServerRuntime()
+		await closePlatformDatabase()
+		setPlatformConfig(undefined)
+		await database.dispose()
 		if (previousOrigin === undefined) delete process.env.SPECDESK_SERVER_ORIGIN
 		else process.env.SPECDESK_SERVER_ORIGIN = previousOrigin
 		await rm(root, { recursive: true, force: true })
