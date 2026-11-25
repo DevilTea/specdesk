@@ -66,6 +66,8 @@ describe('revoking the roster tokens of deactivated accounts', () => {
 		const restored = store.data.members.find(member => member.nickname === 'orphan')!.accountId!
 		const healed = new AccessService({ store, leases: createLeaseManager(), accountCredentials: async () => new Map([[restored, active]]) })
 		expect(await healed.authenticate({ surface: 'api', authorization: `Bearer ${token}` })).toMatchObject({ ok: true })
+		// The accepted request records its usage; let that write finish before the directory goes.
+		await healed.flushUsage()
 	})
 
 	it('leaves alone a token whose member was linked while the accounts were being looked up', async () => {
