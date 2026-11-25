@@ -252,6 +252,9 @@ export function effectiveKeys(principal: Principal): readonly PermissionKey[] {
 	// 系統憑證和還不是名冊成員的平台帳號（P0-05 的過渡做法）都沒有任何 key。
 	if (principal.type !== 'member') return []
 	if (principal.kind === 'human' && principal.credential === 'session') return principal.keys
+	// 個人 token（P0-07）：帶著不能授予 Agent token 的權限時，那些權限照樣生效（22 §1.2）。它的 key 已經依 token 的範圍、
+	// 擁有者目前的職責和個人 token 政策算過（`transitional-keys.ts`），這裡不再扣掉 humanOnly 的 key。
+	if (principal.token?.type === 'personal') return principal.keys
 	return principal.keys.filter(key => !isHumanOnlyKey(key))
 }
 

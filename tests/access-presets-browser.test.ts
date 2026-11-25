@@ -7,8 +7,8 @@ import { BUILT_IN_ACCESS_PRESETS, keysOfPreset, type PermissionKey } from '../sr
 import type { MemberKind } from '../src/application/access/principal'
 import { ACCESS_PRESETS_FILENAME, type AccessPreset } from '../src/domain/access-presets/schema'
 import { orderedKeys } from '../app/utils/member-keys'
-import { presetKeys, provisionToken } from './support/access'
-import { provisionAccount, signIn } from './support/accounts'
+import { presetKeys, provisionRosterMember } from './support/access'
+import { addTransitionalProjectMember, provisionAccount, signIn } from './support/accounts'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
 
 /**
@@ -65,7 +65,7 @@ async function setPresets(presets: readonly AccessPreset[]): Promise<void> {
 
 async function member(kind: MemberKind, keys: readonly string[]): Promise<string> {
 	const nickname = `p7-${unique()}`
-	await provisionToken(server.workspaceRoot, { nickname, kind, keys }, { home: server.home })
+	await provisionRosterMember(server.workspaceRoot, { nickname, kind, keys }, { home: server.home })
 	return nickname
 }
 
@@ -448,7 +448,10 @@ describe('read-only', () => {
 		const old = [...VIEWER, 'settings.write'] as PermissionKey[]
 		await setPresets([...BUILT_IN, { id: 'qa', name: 'QA', keys: old }])
 		const holder = await member('human', old)
-		const cookie = await signIn(server.origin, await provisionAccount(server.workspaceRoot, { nickname: `p7-${unique()}`, keys: [...VIEWER, 'presets.manage'], home: server.home }))
+		const editorAccount = await provisionAccount(server.workspaceRoot, { nickname: `p7-${unique()}`, keys: [...VIEWER, 'presets.manage'], home: server.home })
+		// P0-07：寫入閘門另外用專案權限檢查，presets.manage 對應專案管理（`transitional-keys.ts`）；名冊沒有 members.manage。
+		await addTransitionalProjectMember(server.workspaceRoot, editorAccount.id, { templates: ['project-admin'], home: server.home })
+		const cookie = await signIn(server.origin, editorAccount)
 		const { context, page } = await open({ cookie })
 		try {
 			const patches: string[] = []

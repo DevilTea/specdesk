@@ -9,7 +9,6 @@ import { useLiveEvents } from '../composables/useLiveEvents'
 import { useAccess } from '../composables/useAccess'
 import { useWorkbenchFeedback } from '../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../composables/useWorkbenchFormat'
-import { copyText } from '../utils/copy-text'
 import { describeFetchError, type FetchErrorDetails } from '../utils/fetch-error'
 import { memberInitials } from '../utils/member-initials'
 import { keyChanges, keysNoHumanHolds } from '../utils/member-keys'
@@ -24,17 +23,19 @@ import KitLinkButton from '~/components/KitLinkButton.vue'
 /**
  * Members (accepted identity decision 12): the served Workspace's roster, for a holder of `members.manage` on a
  * loopback origin or an `https` configured origin (Rule 01a11485-eb86-7a69-bf1b-70d492ee3be4).
- * Each member is listed with its kind, label, key count, Tokens and linked platform account (Rule
+ * Each member is listed with its kind, label, key count and linked platform account (Rule
  * 01a11c09-ba13-71f1-8194-898b221f6c8a), and its keys are edited in the key checklist (Rule
- * 01a11c09-ba80-7bef-96fe-4a4bae3ab528). Tokens are revealed once at creation.
+ * 01a11c09-ba80-7bef-96fe-4a4bae3ab528).
  *
  * P0-05：人改用平台帳號登入，名冊的邀請連結和 session 清單拿掉了；人類成員可以連結一個平台帳號（帳號名稱），
  * 那個帳號登入後就以這個成員的 key 操作。帳號本身的管理（建立、設定連結、停用）是平台管理員的事（P0-18）。
+ *
+ * P0-07：名冊不再發 token，也不再能新增 Agent 成員；token 改成成員自己在專案建立的 token
+ * （`/api/projects/:slug/tokens`），Workbench 的 token 頁面由 P0-18 做。這一頁只剩過渡期的名冊成員和 key。
  */
 type MemberAccount = Readonly<{ id: string; username: string; displayName: string; active: boolean }>
-type MemberRow = Readonly<{ id: string; nickname: string; kind: MemberKind; createdAt: string; activeTokens: number; keys: readonly string[]; label: MemberLabel; account: MemberAccount | null }>
+type MemberRow = Readonly<{ id: string; nickname: string; kind: MemberKind; createdAt: string; keys: readonly string[]; label: MemberLabel; account: MemberAccount | null }>
 type Roster = Readonly<{ workspaceRoot: string; hint: string; members: MemberRow[]; presets: LabelPreset[] }>
-type TokenRow = Readonly<{ id: string; member: string; memberId: string; label: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null; active: boolean }>
 type Attempts = Readonly<{ total: number; recent: readonly Readonly<{ at: string; userAgent: string }>[] }>
 
 // Untyped request helper: Nitro's typed-route inference overflows on this many access routes.
@@ -46,27 +47,23 @@ const feedback = useWorkbenchFeedback()
 const fmt = useWorkbenchFormat()
 
 const roster = ref<Roster>()
-const tokens = ref<TokenRow[]>([])
 const attempts = ref<Attempts>({ total: 0, recent: [] })
 const loading = ref(true)
 const loadError = ref('')
 /** This origin does not serve roster administration (an `http` network origin, Rule 01a12500-b105-7773-822f-359d4dcbd1da). */
 const adminOriginRefused = ref(false)
 
-const kindItems = computed(() => (['human', 'agent'] as const).map(kind => ({ label: t(`access.kind.${kind}`), value: kind })))
 const labelText = (label: MemberLabel) => memberLabelText(label, t('access.label.custom'))
 
 async function load(): Promise<void> {
 	loadError.value = ''
 	adminOriginRefused.value = false
 	try {
-		const [members, tokenList, attemptList] = await Promise.all([
+		const [members, attemptList] = await Promise.all([
 			api<Roster>('/api/access/members'),
-			api<{ tokens: TokenRow[] }>('/api/access/tokens'),
 			api<Attempts>('/api/access/mcp-attempts'),
 		])
 		roster.value = members
-		tokens.value = tokenList.tokens.filter(token => token.active)
 		attempts.value = attemptList
 	}
 	catch (cause) {
@@ -113,8 +110,9 @@ function presetKeys(id: string, kind: MemberKind): string[] {
 	return preset ? keysOfPreset(kind, preset.keys) : []
 }
 
-function openAdd(kind: MemberKind = 'human'): void {
-	Object.assign(editor, { member: undefined, nickname: '', kind, keys: presetKeys(kind === 'agent' ? 'editor' : 'reviewer', kind), account: '' })
+/** 新成員一律是人（P0-07：Agent 改用專案的 Agent token，不再是名冊成員）。 */
+function openAdd(): void {
+	Object.assign(editor, { member: undefined, nickname: '', kind: 'human', keys: presetKeys('reviewer', 'human'), account: '' })
 	editorError.value = undefined
 	editorOpen.value = true
 }
@@ -123,12 +121,6 @@ function openEdit(row: MemberRow): void {
 	Object.assign(editor, { member: row, nickname: row.nickname, kind: row.kind, keys: [...row.keys], account: row.account?.username ?? '' })
 	editorError.value = undefined
 	editorOpen.value = true
-}
-
-/** A new member's kind decides its keys: an Agent never gets a `humanOnly` key (Rule 01a11485-eac6-730b-b66b-309cc9efb169). */
-function setNewKind(kind: MemberKind): void {
-	editor.kind = kind
-	editor.keys = keysOfPreset(kind, editor.keys)
 }
 
 async function saveEditor(): Promise<void> {
@@ -198,61 +190,12 @@ async function removeMember(): Promise<void> {
 		removing.value = undefined
 }
 
-// ---- Tokens (create once, reveal once) ----
-const tokenFor = ref<MemberRow>()
-const tokenForm = reactive<{ label: string; expires: '90' | '30' | 'never' }>({ label: '', expires: '90' })
-const revealed = ref('')
-const expiryItems = computed(() => [
-	{ label: t('access.tokens.expires90'), value: '90' },
-	{ label: t('access.tokens.expires30'), value: '30' },
-	{ label: t('access.tokens.expiresNever'), value: 'never' },
-])
-function openToken(row: MemberRow): void {
-	tokenFor.value = row
-	tokenForm.label = ''
-	tokenForm.expires = '90'
-	revealed.value = ''
-}
-async function createToken(): Promise<void> {
-	const row = tokenFor.value
-	if (!row) return
-	try {
-		const result = await api<{ credential: string }>('/api/access/tokens', {
-			method: 'POST',
-			body: { memberId: row.id, ...(tokenForm.label.trim() ? { label: tokenForm.label.trim() } : {}), expiresInDays: tokenForm.expires === 'never' ? null : Number(tokenForm.expires) },
-		})
-		revealed.value = result.credential
-		await load()
-	}
-	catch (cause) {
-		feedback.error(cause, t('access.members.errorTitle'))
-	}
-}
-function closeToken(): void {
-	tokenFor.value = undefined
-	revealed.value = ''
-}
-async function revokeToken(row: TokenRow): Promise<void> {
-	await mutate(() => api(`/api/access/tokens/${row.id}`, { method: 'DELETE' }), t('access.tokens.revoked', { id: row.id }))
-}
-
-async function copy(value: string): Promise<void> {
-	if (await copyText(value)) feedback.success(t('access.tokens.copied'))
-	else feedback.error(undefined, t('access.tokens.copyFailed'))
-}
-
 // ---- MCP clients without a token ----
 const latestAttempt = computed(() => attempts.value.recent[0])
-function createAgentToken(): void {
-	const agent = roster.value?.members.find(member => member.kind === 'agent')
-	if (agent) openToken(agent)
-	else openAdd('agent')
-}
 
 function memberActions(row: MemberRow): DropdownMenuItem[][] {
 	const first: DropdownMenuItem[] = [
 		{ label: t('access.members.editAccess'), icon: 'i-lucide-shield-check', onSelect: () => openEdit(row) },
-		{ label: t('access.members.createToken'), icon: 'i-lucide-key-round', onSelect: () => openToken(row) },
 	]
 	return [first, [{ label: t('access.members.remove'), icon: 'i-lucide-user-minus', color: 'error', disabled: isSelf(row), onSelect: () => { removing.value = row } }]]
 }
@@ -262,16 +205,7 @@ const memberColumns = computed<TableColumn<MemberRow>[]>(() => [
 	{ accessorKey: 'kind', header: t('access.members.columns.kind') },
 	{ id: 'label', header: t('access.members.columns.label') },
 	{ id: 'keys', header: t('access.members.columns.keys') },
-	{ accessorKey: 'activeTokens', header: t('access.members.columns.tokens') },
 	{ id: 'account', header: t('access.members.columns.account') },
-	{ id: 'actions', header: () => h('span', { class: 'sr-only' }, t('access.members.actionsColumn')) },
-])
-const tokenColumns = computed<TableColumn<TokenRow>[]>(() => [
-	{ accessorKey: 'id', header: t('access.tokens.columns.token') },
-	{ accessorKey: 'member', header: t('access.tokens.columns.member') },
-	{ accessorKey: 'label', header: t('access.tokens.columns.label') },
-	{ accessorKey: 'expiresAt', header: t('access.tokens.columns.expires') },
-	{ accessorKey: 'lastUsedAt', header: t('access.tokens.columns.lastUsed') },
 	{ id: 'actions', header: () => h('span', { class: 'sr-only' }, t('access.members.actionsColumn')) },
 ])
 const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 'text-sm' }
@@ -353,7 +287,6 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
         icon="i-lucide-plug-zap"
         :title="t('access.mcpAttempts.title')"
         :description="t('access.mcpAttempts.description', { n: attempts.total, time: fmt.dateTime(latestAttempt?.at), agent: latestAttempt?.userAgent || t('access.mcpAttempts.unknownAgent') }, attempts.total)"
-        :actions="[{ label: t('access.mcpAttempts.action'), color: 'neutral', variant: 'outline', icon: 'i-lucide-key-round', onClick: createAgentToken }]"
         :ui="{ root: 'rounded-none border-b border-default' }"
       />
 
@@ -506,47 +439,6 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
           </template>
         </UTable>
       </section>
-
-      <section class="space-y-2 border-b border-default px-4 py-3">
-        <h2 class="text-sm font-semibold text-highlighted">
-          {{ t('access.tokens.title') }}
-        </h2>
-        <UTable
-          :data="tokens"
-          :columns="tokenColumns"
-          :loading="loading"
-          :empty="t('access.tokens.empty')"
-          :ui="tableUi"
-        >
-          <template #id-cell="{ row }">
-            <span
-              class="font-mono text-xs"
-              translate="no"
-            >{{ row.original.id }}</span>
-          </template>
-          <template #label-cell="{ row }">
-            <span class="text-muted">{{ row.original.label || '—' }}</span>
-          </template>
-          <template #expiresAt-cell="{ row }">
-            {{ row.original.expiresAt ? fmt.date(row.original.expiresAt) : t('access.tokens.never') }}
-          </template>
-          <template #lastUsedAt-cell="{ row }">
-            <span class="text-muted">{{ row.original.lastUsedAt ? fmt.dateTime(row.original.lastUsedAt) : t('access.tokens.unused') }}</span>
-          </template>
-          <template #actions-cell="{ row }">
-            <div class="flex justify-end">
-              <KitButton
-                variant="outline"
-                size="xs"
-                :aria-label="t('access.tokens.revokeLabel', { id: row.original.id })"
-                @click="revokeToken(row.original)"
-              >
-                {{ t('access.tokens.revoke') }}
-              </KitButton>
-            </div>
-          </template>
-        </UTable>
-      </section>
     </div>
 
     <USlideover
@@ -583,16 +475,7 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
             :help="t('access.members.kindHelp')"
             name="kind"
           >
-            <USelect
-              v-if="!editor.member"
-              :model-value="editor.kind"
-              :items="kindItems"
-              class="w-full"
-              data-member-editor-kind
-              @update:model-value="(value: MemberKind) => setNewKind(value)"
-            />
             <p
-              v-else
               class="text-sm text-default"
               data-member-editor-kind
             >
@@ -657,89 +540,6 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
         </UForm>
       </template>
     </USlideover>
-
-    <UModal
-      :open="Boolean(tokenFor)"
-      :title="tokenFor ? (revealed ? t('access.tokens.revealTitle') : t('access.tokens.createTitle', { nickname: tokenFor.nickname })) : ''"
-      :description="revealed ? t('access.tokens.revealDescription') : t('access.tokens.createDescription')"
-      @update:open="(open: boolean) => { if (!open) closeToken() }"
-    >
-      <template #body>
-        <div
-          v-if="revealed"
-          class="space-y-3"
-        >
-          <div class="flex items-center gap-2">
-            <UInput
-              :model-value="revealed"
-              readonly
-              class="w-full font-mono"
-              data-testid="revealed-token"
-              @focus="($event.target as HTMLInputElement).select()"
-            />
-            <KitButton
-              variant="outline"
-              icon="copy"
-              @click="copy(revealed)"
-            >
-              {{ t('access.tokens.copy') }}
-            </KitButton>
-          </div>
-          <p class="text-xs text-muted">
-            {{ t('access.tokens.mcpHint') }}
-          </p>
-          <div class="flex justify-end">
-            <KitButton
-              variant="outline"
-              @click="closeToken"
-            >
-              {{ t('common.close') }}
-            </KitButton>
-          </div>
-        </div>
-        <UForm
-          v-else
-          :state="tokenForm"
-          class="space-y-4"
-          @submit="createToken"
-        >
-          <UFormField
-            :label="t('access.tokens.labelLabel')"
-            name="label"
-          >
-            <UInput
-              v-model="tokenForm.label"
-              :placeholder="t('access.tokens.labelPlaceholder')"
-              class="w-full"
-            />
-          </UFormField>
-          <UFormField
-            :label="t('access.tokens.expiresLabel')"
-            name="expires"
-          >
-            <USelect
-              v-model="tokenForm.expires"
-              :items="expiryItems"
-              class="w-full"
-            />
-          </UFormField>
-          <div class="flex justify-end gap-2">
-            <KitButton
-              variant="outline"
-              @click="closeToken"
-            >
-              {{ t('common.cancel') }}
-            </KitButton>
-            <KitButton
-              type="submit"
-              variant="primary"
-            >
-              {{ t('access.members.createToken') }}
-            </KitButton>
-          </div>
-        </UForm>
-      </template>
-    </UModal>
 
     <UModal
       :open="Boolean(removing)"

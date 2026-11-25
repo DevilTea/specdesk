@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright'
 import { withPlatformAccounts } from '../src/cli/platform-database'
-import { provisionToken } from './support/access'
+import { provisionRosterMember } from './support/access'
 import { signIn, uniqueUsername } from './support/accounts'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
 
@@ -19,7 +19,7 @@ let browser: Browser
 
 beforeAll(async () => {
 	server = await startWorkbenchServer()
-	await provisionToken(server.workspaceRoot, { nickname: 'alice', kind: 'human', preset: 'reviewer' }, { home: server.home })
+	await provisionRosterMember(server.workspaceRoot, { nickname: 'alice', kind: 'human', preset: 'reviewer' }, { home: server.home })
 	browser = await chromium.launch({ headless: true })
 }, 60_000)
 
@@ -51,7 +51,7 @@ async function openMembers(): Promise<{ context: BrowserContext; page: Page; ali
 }
 
 describe('Members and Sign-in use the Kit components (#380)', () => {
-	it('Members list: Kit primary Add member, soft badges, link-muted key count, icon-only actions and xs revoke', async () => {
+	it('Members list: Kit primary Add member, soft badges, link-muted key count and icon-only actions', async () => {
 		const { context, page, alice } = await openMembers()
 		try {
 			const add = page.locator('header').getByRole('button', { name: 'Add member' })
@@ -73,8 +73,8 @@ describe('Members and Sign-in use the Kit components (#380)', () => {
 			expect(await hasClass(actions, 'kit-btn--ghost')).toBe(true)
 			expect(await actions.locator('svg.kit-icon').count()).toBe(1)
 
-			const revoke = page.getByRole('button', { name: /^Revoke token / }).first()
-			expect(await hasClass(revoke, 'kit-btn--xs')).toBe(true)
+			// 名冊不再有 token（P0-07）：成員頁沒有 token 的清單和建立按鈕。
+			expect(await page.getByRole('button', { name: /^Revoke token / }).count()).toBe(0)
 			expect(await page.locator(UNKNOWN_KIT_TAGS).count()).toBe(0)
 		}
 		finally { await context.close() }
@@ -119,33 +119,13 @@ describe('Members and Sign-in use the Kit components (#380)', () => {
 		finally { await context.close() }
 	}, 90_000)
 
-	it('Token dialogs: Kit primary create, then Kit copy with an icon after the secret is shown once', async () => {
-		const { context, page, alice } = await openMembers()
-		try {
-			await alice.getByRole('button', { name: 'Actions for alice' }).click()
-			await page.getByRole('menuitem', { name: 'Create token' }).click()
-			const dialog = page.getByRole('dialog')
-			await dialog.waitFor()
-			expect(await hasClass(dialog.getByRole('button', { name: 'Cancel' }), 'kit-btn--outline')).toBe(true)
-			const create = dialog.getByRole('button', { name: 'Create token' })
-			expect(await hasClass(create, 'kit-btn--primary')).toBe(true)
-			await create.click()
-			await dialog.locator('[data-testid="revealed-token"]').waitFor()
-			const copy = dialog.getByRole('button', { name: 'Copy' })
-			expect(await hasClass(copy, 'kit-btn')).toBe(true)
-			expect(await copy.locator('svg.kit-icon').count()).toBe(1)
-			expect(await hasClass(dialog.getByRole('button', { name: 'Close' }).last(), 'kit-btn--outline')).toBe(true)
-			expect(await page.locator(UNKNOWN_KIT_TAGS).count()).toBe(0)
-		}
-		finally { await context.close() }
-	}, 90_000)
-
 	it('Remove dialog: a danger Remove confirm with its icon', async () => {
 		const { context, page, alice } = await openMembers()
 		try {
 			await alice.getByRole('button', { name: 'Actions for alice' }).click()
-			// Sign-in links are gone from the member menu (P0-05): people sign in with platform accounts.
+			// Sign-in links are gone from the member menu (P0-05): people sign in with platform accounts. Roster tokens too (P0-07).
 			expect(await page.getByRole('menuitem', { name: 'Sign-in link' }).count()).toBe(0)
+			expect(await page.getByRole('menuitem', { name: 'Create token' }).count()).toBe(0)
 			await page.getByRole('menuitem', { name: 'Remove' }).click()
 			const dialog = page.getByRole('dialog')
 			await dialog.waitFor()

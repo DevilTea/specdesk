@@ -16,14 +16,11 @@ import { memberKeys } from './service'
  *   - 其他名冊 key（例如 `presets.manage`、`views.write`）沒有對應的 RFC 權限，這裡不翻譯：名冊裡連結到這個帳號的
  *     成員有的話照樣生效（「只在過渡期專案保留名冊銜接」），沒有連結就沒有。所以成員資格由資料庫決定，名冊只決定
  *     過渡期路由還能多做什麼；
- *   - 例外是 `members.manage`（名冊管理：新增名冊成員、改名冊 key、發和撤銷名冊 token）：它能發出帶任何名冊 key
- *     的 Agent token，所以只在這個人也有資料庫的 `project.admin` 時生效（名冊管理的路由另外檢查一次，
- *     `admin-http.ts`）。
- * - 名冊 token 留給 P0-07：
- *   - 人類成員的 token 只在成員連結到帳號、而且帳號是專案成員時有效（22 §1.2）；沒有連結帳號的人類成員的 token
- *     一律拒絕。權限仍然是名冊的 key。
- *   - Agent 成員（沒有連結帳號）的 token 不受任何人的成員資格影響，是過渡期已知的例外：發 token 要專案管理，
- *     但發出去的 token 在發的人被移出專案後照樣有效，要撤銷（README 和 PR 說明列出）。
+ *   - 例外是 `members.manage`（名冊管理：新增名冊成員、改名冊 key）：它是專案管理的動作，只在這個人也有資料庫的
+ *     `project.admin` 時生效（名冊管理的路由另外檢查一次，`admin-http.ts`）。
+ * - P0-07：名冊不再有 token。token 是平台資料庫裡的專案 token（`src/platform/projects/tokens.ts`），它的名冊 key 從
+ *   token 的專案權限推出來（`transitional-keys.ts`）。寫入閘門在寫入之前另外用當下的專案權限檢查（cookie session
+ *   也一樣），所以名冊連結的 key 只能讓過渡期路由多擋，不能讓人做到專案權限不允許的寫入。
  */
 
 /** 專案成員在過渡期路由上一定有的名冊 key：讀取（D122）。 */

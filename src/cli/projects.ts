@@ -3,6 +3,7 @@ import { PlatformConfigError } from '../platform/config'
 import { DatabaseError } from '../platform/database/connection'
 import { ProjectError, type ProjectService, type RoleView } from '../platform/projects/service'
 import { ProjectStateError } from '../platform/projects/state'
+import { TokenError, type TokenService } from '../platform/projects/tokens'
 import { writeStderrLine, writeStdoutLine } from './output'
 import { cliActor, withPlatformProjects } from './platform-database'
 
@@ -29,6 +30,10 @@ directly and work while the server runs; archiving and deleting a project happen
   project member add <slug> <username> [--role <name>[,<name>...]]
   project member set <slug> <username> --role <name>[,<name>...] | --no-roles
   project member remove <slug> <username>    (the last active project administrator stays)
+  project token list <slug> [--account <username>]
+                                             The project's tokens (masked; never the token itself)
+  project token revoke <slug> <token-id>     Revoke a token (also in an archived project). Members create
+                                             their own tokens in the Workbench; the CLI issues none
 Role names are the project's own, such as PM, UX, 前端, 後端, QA, Release 負責人, 專案設定 and 專案管理.`
 
 export type ProjectCommandOptions = Readonly<{
@@ -75,7 +80,7 @@ function table(rows: readonly (readonly string[])[]): string[] {
 	return rows.map(row => `  ${row.map((cell, column) => column === row.length - 1 ? cell : cell.padEnd(widths[column]!)).join('  ')}`.trimEnd())
 }
 
-type Services = Readonly<{ accounts: AccountService; projects: ProjectService }>
+type Services = Readonly<{ accounts: AccountService; projects: ProjectService; tokens: TokenService }>
 
 type Command = Readonly<{
 	positionals: number
@@ -187,6 +192,34 @@ const COMMANDS: Readonly<Record<string, Command>> = {
 			return 0
 		},
 	},
+	'token list': {
+		positionals: 1, values: ['account'], flags: [],
+		async run({ accounts, tokens }, parsed, out) {
+			const slug = parsed.positionals[0]!
+			const username = parsed.values.get('account')
+			const account = username === undefined ? undefined : await accounts.findByUsername(username)
+			const listed = await tokens.list(slug, cliActor(), account ? { accountId: account.id } : {})
+			if (listed.length === 0) {
+				out('  (no tokens)')
+				return 0
+			}
+			const usernames = await accounts.accountsById([...new Set(listed.map(token => token.accountId))])
+			out(table([
+				['ID', 'OWNER', 'TYPE', 'NAME', 'TOKEN', 'EXPIRES', 'LAST USED', 'STATE'],
+				...listed.map(token => [token.id, usernames.get(token.accountId)?.username ?? token.accountId, token.type, token.name, token.display, token.expiresAt.slice(0, 10), token.lastUsedAt?.replace('T', ' ').slice(0, 16) ?? '-', token.status]),
+			]).join('\n'))
+			return 0
+		},
+	},
+	'token revoke': {
+		positionals: 2, values: [], flags: [],
+		async run({ tokens }, parsed, out) {
+			const [slug, tokenId] = parsed.positionals as [string, string]
+			const token = await tokens.revoke(slug, tokenId, cliActor())
+			out(`Revoked token ${token.id} (${token.type}, ${token.name}) in ${slug}. A running server refuses it on its next request. Recorded in the project audit log.`)
+			return 0
+		},
+	},
 	'member remove': {
 		positionals: 2, values: [], flags: [],
 		async run({ accounts, projects }, parsed, out) {
@@ -206,7 +239,7 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
 	const [group, first, ...rest] = options.argv
 	try {
 		if (group !== 'project') throw new UsageError(`Unknown command ${JSON.stringify(group ?? '')}.`)
-		const nested = first === 'admin' || first === 'member'
+		const nested = first === 'admin' || first === 'member' || first === 'token'
 		const name = nested ? `${first} ${rest[0] ?? ''}` : first
 		const args = nested ? rest.slice(1) : rest
 		const command = name === undefined ? undefined : COMMANDS[name]
@@ -227,7 +260,7 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
 			err(`specdesk: ${error.message}`)
 			return 2
 		}
-		if (error instanceof ProjectError || error instanceof ProjectStateError || error instanceof AccountError) {
+		if (error instanceof ProjectError || error instanceof ProjectStateError || error instanceof AccountError || error instanceof TokenError) {
 			err(`specdesk: ${error.message}`)
 			return 1
 		}

@@ -4,6 +4,8 @@ import type { AccountPrincipal, Principal, SessionAccount } from '../../applicat
 import { authorizeOperation, projectStateRefusal, type AccessOperation } from '../../application/access/policy'
 import { PROJECT_STATE_HTTP_STATUS, type ProjectStateFlags, type ProjectStateRefusal } from '../../platform/projects/state'
 import type { AccountService, AccountView } from '../../platform/accounts/service'
+import { clientAddress } from '../../platform/accounts/rate-limit'
+import { getPlatformConfig } from '../../platform/config'
 import { SESSION_COOKIE_NAME } from '../../platform/accounts/secrets'
 import { getAccountService } from '../platform-accounts'
 import { transitionalProjectGate, type TransitionalProjectGate } from '../runtime'
@@ -17,15 +19,17 @@ import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
  * principal to `event.context`; authorization happens in the shared application layer.
  *
  * 各介面接受的憑證（29 §3、D186）：
- * - `/mcp` 只接受 Bearer token。
- * - `/api/*` 接受 Bearer token（名冊 token，P0-07 之前），或平台帳號的 session cookie（P0-05）。用 cookie 的
+ * - `/mcp` 只接受 Bearer token（專案的 token，P0-07）；cookie 一律不看。
+ * - `/api/*` 接受 Bearer token（專案的 token，P0-07），或平台帳號的 session cookie（P0-05）。用 cookie 的
  *   改變狀態請求（POST、PUT、PATCH、DELETE）一定要帶 `Origin`，而且等於請求的 `Host` 對到的 origin：
  *   前面的請求閘門已經拒絕不相符的 `Origin`，這裡再拒絕沒有帶的。
+ * - Workbench 用 session cookie（`HttpOnly`、`SameSite=Lax`）。
  *
  * P0-06：
  * - 專案和平台的專案管理路由（`/api/projects`、`/api/projects/*`、`/api/platform/projects*`，類別 `platform`）
- *   只接受平台帳號的 session cookie，principal 是帳號本身，權限由專案服務判斷；token 要等 P0-07。它們和過渡期
- *   的專案無關，沒有選定 Workspace 的伺服器也能用。
+ *   只接受平台帳號的 session cookie，principal 是帳號本身，權限由專案服務判斷。它們和過渡期的專案無關，沒有選定
+ *   Workspace 的伺服器也能用。P0-07 仍然不接受 token：token 的建立、列出和撤銷只在 Workbench（22 §1.2「在專案的
+ *   設定頁建立」）；個人 token 帶專案管理權限透過 API 管理成員（22 §2）留給之後的工作項目（PR 說明列出）。
  * - 其他 `/api/*` 和 `/mcp` 是過渡期專案的路由：先讀專案目前的狀態（`event.context.specdeskProject`，
  *   29 §8），cookie session 的帳號要是平台資料庫裡的專案成員才有權限（`project-members.ts`）。專案不存在或已
  *   刪除時，帶憑證的請求回 404 `project.not_found`（端點消失），自己的 session 和登出照常。
@@ -130,6 +134,14 @@ function headerValue(event: H3Event, name: string): string | undefined {
 	return Array.isArray(value) ? value.join(', ') : value
 }
 
+/** 頻率限制用的連線來源（`SPECDESK_TRUST_PROXY`，見 `rate-limit.ts` 的 `clientAddress`）；平台設定還沒載入時不信任 proxy。 */
+export function requestClientAddressOf(event: H3Event): string {
+	let trustProxy = false
+	try { trustProxy = getPlatformConfig().network.trustProxy }
+	catch { /* 沒有平台設定的測試 */ }
+	return clientAddress({ remoteAddress: event.node.req.socket?.remoteAddress, forwardedFor: headerValue(event, 'x-forwarded-for'), trustProxy })
+}
+
 /**
  * h3 handler resolving the principal for every `/api/*` and `/mcp` request. Public routes pass
  * through; `/.well-known/*` answers a JSON 404 so MCP clients probing for OAuth metadata get a
@@ -144,7 +156,7 @@ export function createAccessGuardHandler(
 		const kind = classifyRequest(event.method, event.path)
 		if (kind === 'public') return undefined
 		if (kind === 'well-known') {
-			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /mcp takes a static bearer token created with specdesk token create.' })
+			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /mcp takes a static bearer token of the project, created in the Workbench.' })
 		}
 		const authorization = headerValue(event, 'authorization')
 		const bearerless = authorization === undefined || authorization.trim() === ''
@@ -181,7 +193,7 @@ export function createAccessGuardHandler(
 			surface: kind === 'mcp' ? 'mcp' : 'api',
 			authorization: headerValue(event, 'authorization'),
 			cookieHeader: kind === 'mcp' ? undefined : headerValue(event, 'cookie'),
-			remoteAddress: event.node.req.socket?.remoteAddress,
+			clientAddress: requestClientAddressOf(event),
 			userAgent: headerValue(event, 'user-agent'),
 			...(event.context.specdeskOrigin ? { origin: event.context.specdeskOrigin } : {}),
 		})

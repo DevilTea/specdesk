@@ -7,7 +7,7 @@ import type { MemberKind } from '../src/application/access/principal'
 import { accessStorePaths, workspaceRealRoot } from '../src/server/access/store'
 import { orderedKeys } from '../app/utils/member-keys'
 import { runAccessCommand } from '../src/cli/access'
-import { presetKeys, provisionToken } from './support/access'
+import { presetKeys, provisionRosterMember } from './support/access'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
 
 /**
@@ -48,7 +48,7 @@ afterAll(async () => {
 
 async function member(kind: MemberKind, keys: readonly string[], prefix = 'p5'): Promise<string> {
 	const nickname = `${prefix}-${unique()}`
-	await provisionToken(server.workspaceRoot, { nickname, kind, keys }, { home: server.home })
+	await provisionRosterMember(server.workspaceRoot, { nickname, kind, keys }, { home: server.home })
 	return nickname
 }
 

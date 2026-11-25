@@ -26,6 +26,8 @@ import { AccessError, type StoredMember } from './roster'
  *
  * P0-05：登入改用平台帳號（`src/server/accounts-http.ts`），名冊的邀請連結、名冊 session 的清單和撤銷都拿掉了。
  * 名冊管理多了一件事：把人類成員連結到平台帳號（`account`，帳號名稱；`null` 解除連結）。
+ *
+ * P0-07：名冊 token 的清單、發和撤銷拿掉了（`/api/access/tokens*`），token 改成專案的 token（`/api/projects/:slug/tokens`）。
  */
 /**
  * Permission key names (Rule 01a11c09-b85c-7d0b-a390-ca3dcd2e4a10). The roster checks each name and
@@ -59,12 +61,6 @@ const setMemberSchema = z.object({
 	nickname: z.string().optional(),
 	kind: z.enum(MEMBER_KINDS).optional(),
 	account: z.union([accountSchema, z.null()]).optional(),
-}).strict()
-
-const createTokenSchema = z.object({
-	memberId: z.string(),
-	label: z.string().max(120).optional(),
-	expiresInDays: z.union([z.number().int().min(1).max(3650), z.null()]).optional(),
 }).strict()
 
 function noStore(event: H3Event) {
@@ -183,13 +179,13 @@ export async function forceReleaseLockForHttp(event: H3Event) {
 function refuseAdminOrigin(event: H3Event) {
 	if (servesRosterAdministration(requestOrigin(event))) return undefined
 	const code = 'access.admin_origin_rejected'
-	const message = 'Roster administration (members and Tokens) is not served on a plain-HTTP network origin. Use the loopback URL on the server host, an https origin, or the specdesk member and token commands.'
+	const message = 'Roster administration is not served on a plain-HTTP network origin. Use the loopback URL on the server host, an https origin, or the specdesk member commands.'
 	return respond(event, 403, { status: 'blocked', code, message, diagnostics: [{ code, path: '/', message }] })
 }
 
 /**
- * 名冊管理的改變是增加還是縮減存取（D197）：封存中的專案只能縮減（移除名冊成員、拿掉名冊 key、撤銷 token、解除
- * 帳號連結），不能新增成員、給 key、發 token。
+ * 名冊管理的改變是增加還是縮減存取（D197）：封存中的專案只能縮減（移除名冊成員、拿掉名冊 key、解除帳號連結），
+ * 不能新增成員、給 key。
  */
 type RosterChange = 'read' | 'grow' | 'reduce'
 
@@ -200,8 +196,7 @@ function blocked(event: H3Event, status: number, code: string, message: string, 
 /**
  * 名冊管理的共同流程（P0-06）：
  * - origin、`administerAccess`（名冊的 `members.manage`，只在人的 cookie session 生效）；
- * - 呼叫的人在平台資料庫有過渡期專案的 `project.admin`：名冊管理能發出帶任何名冊 key 的 Agent token，所以不能只看
- *   名冊（P0-07 改成資料庫的 token 之前的過渡期）；
+ * - 呼叫的人在平台資料庫有過渡期專案的 `project.admin`（名冊管理是專案管理的動作，不能只看名冊）；
  * - 依改變的種類檢查專案狀態（D197）；
  * - 改變在專案的寫入閘門裡執行，執行之前重新讀專案狀態、成員資格和 `project.admin`（`projects/write-gate.ts`），
  *   所以封存（在閘門的獨占區段 commit）之後不會落地。移出專案或拿掉職責不是獨占的：已經在執行的改變仍然可能落地，
@@ -219,7 +214,7 @@ async function admin<T>(event: H3Event, run: (service: Awaited<ReturnType<typeof
 		if (refusal) return blocked(event, PROJECT_STATE_HTTP_STATUS[refusal.code], refusal.code, refusal.message)
 		const principal = requestPrincipal(event)
 		if (principal.type !== 'member' || !principal.project?.permissions.includes(PROJECT_ADMIN_KEY))
-			return blocked(event, 403, 'auth.scope_denied', 'Roster administration (members and tokens) requires the permission key `project.admin` in this project, besides the roster key `members.manage`.', [PROJECT_ADMIN_KEY])
+			return blocked(event, 403, 'auth.scope_denied', 'Roster administration requires the permission key `project.admin` in this project, besides the roster key `members.manage`.', [PROJECT_ADMIN_KEY])
 	}
 	try {
 		const service = await access()
@@ -297,31 +292,6 @@ export function removeMemberForHttp(event: H3Event) {
 	return admin(event, async (service) => {
 		const member = await service.removeMember(id)
 		return { member: memberBody(member, await service.presets(), null) }
-	}, 200, 'reduce')
-}
-
-export const listTokensForHttp = (event: H3Event) => admin(event, service => ({ tokens: service.tokens() }))
-
-export async function createTokenForHttp(event: H3Event) {
-	const refused = refuseAdminOrigin(event)
-	if (refused) return refused
-	const parsed = parseHttpPayload(createTokenSchema, await readBody(event))
-	if (!parsed.ok) return respond(event, parsed.result.status, parsed.result.body)
-	return admin(event, async (service) => {
-		const issued = await service.createToken(parsed.data)
-		const { hash: _hash, ...token } = issued.entry
-		void _hash
-		// The plaintext is shown once, here; only its hash is stored.
-		return { token, credential: issued.credential }
-	}, 201, 'grow')
-}
-
-export function revokeTokenForHttp(event: H3Event) {
-	const id = getRouterParam(event, 'id', { decode: true }) ?? ''
-	return admin(event, async (service) => {
-		const { hash: _hash, ...token } = await service.revokeToken(id)
-		void _hash
-		return { token }
 	}, 200, 'reduce')
 }
 

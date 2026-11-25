@@ -800,14 +800,14 @@ export class AccountService {
 		return row !== undefined && Number(row.is_admin) === 1 && row.deactivated_at === null
 	}
 
-	/** 這個帳號目前是否啟用（名冊 token 的過渡檢查用）。不存在的帳號回傳 false。 */
+	/** 這個帳號目前是否啟用。不存在的帳號回傳 false。 */
 	async isActive(accountId: string): Promise<boolean> {
 		const row = await this.#db.selectFrom('accounts').select('deactivated_at').where('id', '=', accountId).executeTakeFirst()
 		return row !== undefined && row.deactivated_at === null
 	}
 
 	/**
-	 * 帳號的憑證狀態（名冊 token 的過渡檢查，P0-07 之前）：是否啟用，以及最近一次停用的時間（這個時間以前發出的
+	 * 帳號的憑證狀態（P0-05 的名冊 token 用過；P0-07 的專案 token 直接在查詢裡讀同樣的欄位，見 `credentialSurvives`）：是否啟用，以及最近一次停用的時間（這個時間以前發出的
 	 * 憑證一律失效，恢復後也不會回來）。不存在的帳號不會出現在結果裡。
 	 */
 	async credentialStates(accountIds: readonly string[]): Promise<ReadonlyMap<string, AccountCredentialState>> {

@@ -40,7 +40,7 @@ async function buildCorpus(): Promise<string[]> {
 		try { collectStrings(JSON.parse(readFileSync(file, 'utf8')), strings) }
 		catch { /* not JSON content */ }
 	}
-	for (const path of ['/api/access/members', '/api/access/tokens', '/api/session']) {
+	for (const path of ['/api/access/members', '/api/session']) {
 		const response = await fetch(`${server.origin}${path}`, { headers: server.headers })
 		if (response.ok) collectStrings(await response.json(), strings)
 	}

@@ -15,7 +15,7 @@ export type WorkbenchServer = Readonly<{
 	 * 一個實例（D191），並行的測試檔不能共用測試的 `SPECDESK_HOME`。
 	 */
 	home: string
-	/** A human Owner's bearer token in the private Workspace copy's roster (this server's SPECDESK_HOME). */
+	/** 這位 Owner 自己的個人 token（P0-07，平台資料庫裡的專案 token）。 */
 	token: string
 	/** 這位 Owner 連結的平台帳號（P0-05），可以再登入一次拿新的 session。 */
 	account: TestAccount
@@ -64,9 +64,10 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 		// access-presets.json. The private copy is served as copied.
 		await cp(WORKBENCH_FIXTURE_WORKSPACE, workspaceRoot, { recursive: true })
 		await options.prepare?.(workspaceRoot)
-		token = await provisionToken(workspaceRoot, { nickname: 'tester', kind: 'human', preset: 'owner' }, { home })
 		// 平台帳號建在這個伺服器的 SPECDESK_HOME 裡的平台資料庫，伺服器子程序開的是同一個（P0-05）。
 		account = await provisionAccount(workspaceRoot, { nickname: 'tester', preset: 'owner', home })
+		// 同一個人的個人 token（P0-07）：照他在專案裡的職責。
+		token = await provisionToken(workspaceRoot, { nickname: 'tester', kind: 'human', accountId: account.id }, { home })
 	}
 	catch (error) {
 		// A copy that never served leaves nothing behind in the repository.

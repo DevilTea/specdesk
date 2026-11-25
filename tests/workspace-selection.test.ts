@@ -215,7 +215,7 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 				if (version !== undefined) expectSchemaRefusal(text, version)
 				return status
 			}
-			for (const command of [['member', 'list'], ['token', 'list'], ['member', 'add', 'someone', '--all-keys']])
+			for (const command of [['member', 'list'], ['member', 'add', 'someone', '--all-keys']])
 				expect(await run([...command, '--workspace', selected]), `${name}: ${command.join(' ')}`).toBe(2)
 			expect(await run(['access', 'copy', '--from', current, '--workspace', selected]), name).toBe(2)
 			// A copy from a Workspace this specdesk cannot read is refused too, naming its version, whether --from

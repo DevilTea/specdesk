@@ -3,7 +3,8 @@ import type { H3Event } from 'h3'
 import { createScopedWorkspaceSession, type ScopedWorkspaceSession } from '../application/access/scoped-session'
 import { requestPrincipal, requestProjectState } from './access/http'
 import type { ProjectContext } from './projects/context'
-import { guardProjectWrite, principalAccount, scopedWriteGuard, type ProjectWriteGuard } from './projects/write-gate'
+import { getTokenService } from './platform-tokens'
+import { guardProjectWrite, principalPermissions, scopedWriteGuard, type ProjectWriteGuard } from './projects/write-gate'
 import { getServerRuntime, transitionalProject } from './runtime'
 
 /**
@@ -26,13 +27,13 @@ export async function requestSession(event: H3Event): Promise<ScopedWorkspaceSes
 	})
 }
 
-/** 請求的寫入閘門檢查（過渡期專案）：寫的人是 cookie session 的帳號，或名冊 token 的成員連結的帳號。 */
+/** 請求的寫入閘門檢查（過渡期專案）：寫的人是 cookie session 的帳號，或專案 token（權限每次重新計算，P0-07）。 */
 export function requestWriteGuard(event: H3Event, project: ProjectContext): ProjectWriteGuard {
 	const runtime = getServerRuntime()
 	return guardProjectWrite({
 		gate: runtime.writeGate,
 		projects: runtime.projectService,
 		projectId: project.projectId,
-		accountOf: principalAccount(requestPrincipal(event), async memberId => (await project.access()).member(memberId)?.accountId),
+		permissionsOf: principalPermissions(requestPrincipal(event), { projects: runtime.projectService, tokens: getTokenService, projectId: project.projectId }),
 	})
 }

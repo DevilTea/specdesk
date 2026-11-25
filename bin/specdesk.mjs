@@ -44,7 +44,8 @@ Commands:
                            plain HTTP; a TLS-terminating proxy serves https origins.
                            Every /api and /mcp request needs a credential. People
                            sign in with platform accounts (see account below);
-                           agents use tokens.
+                           agents and scripts use their owner's project tokens,
+                           created in the Workbench (/mcp takes only a token).
                            It reads the platform configuration from SPECDESK_*
                            environment variables first and refuses to start (exit
                            status 2) listing every problem; SPECDESK_SECRET_KEY is
@@ -78,6 +79,9 @@ Projects (the platform database, like account; archive and delete in the Workben
                            Add an account as a project administrator (platform audit log)
   project member add <slug> <username> [--role <name>,...] | project member remove <slug> <username>
   project member set <slug> <username> (--role <name>,... | --no-roles)
+  project token list <slug> [--account <username>] | project token revoke <slug> <token-id>
+                           A project's tokens (masked) and revoking one; members create
+                           their own Agent and personal tokens in the Workbench
 
 Access (each takes [--workspace <dir>]; rosters live in $SPECDESK_HOME, default ~/.specdesk):
   member add <nick> (--preset <name> | --keys <k,...> | --all-keys) [--kind human|agent] [--account <username>]
@@ -90,10 +94,8 @@ Access (each takes [--workspace <dir>]; rosters live in $SPECDESK_HOME, default 
                            views.write,flows.write. --account links a human member to a
                            platform account: while that account is a member of the
                            project, its Workbench session also gets the member's keys
-  token create --member <nick> [--label <text>] [--expires <days>|never]
-  token list [--member <nick>] [--all] | token revoke <token-id>
   access copy --from <old-dir> [--replace]
-                           Copy members and tokens from another Workspace path, once,
+                           Copy members from another Workspace path, once,
                            such as after moving a Workspace or for a worktree; run it
                            before the first specdesk dev there. --replace discards the
                            target's roster`)
@@ -327,7 +329,7 @@ if (extraArgs.length === 0 && (command === undefined || command === '--help' || 
 		await runDev(options)
 	}
 } else if (['member', 'token', 'invite', 'session', 'access'].includes(command)) {
-	// invite 和 session 在 P0-05 拿掉了，由 runAccessCommand 說明改用什麼。
+	// invite 和 session 在 P0-05、token 在 P0-07 拿掉了，由 runAccessCommand 說明改用什麼。
 	try {
 		await runAccess([command, ...extraArgs])
 	}

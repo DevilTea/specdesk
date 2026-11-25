@@ -16,21 +16,12 @@ import {
 import {
 	AccessError,
 	addMember,
-	applyUsage,
 	copyRoster,
 	createEmptyAccessFile,
-	createInvite,
-	createToken,
-	loginWithCredential,
 	removeMember,
-	revokeSessions,
-	revokeToken,
 	sanitizeNickname,
 	setMember,
 	validateAccessFile,
-	verifyCredential,
-	DAY_MS,
-	SESSION_IDLE_MS,
 	type AccessFile,
 } from '../src/server/access/roster'
 import { sessionServesOrigin } from '../src/platform/accounts/service'
@@ -58,6 +49,10 @@ async function workspaceAndHome() {
 }
 
 const NOW = new Date('2026-10-05T12:00:00Z')
+
+/** 舊名冊（P0-07 之前）留下的 token 和 session 的形狀。 */
+const STORED_TOKEN = { id: 'abcdefghij', memberId: '00000000-0000-4000-8000-000000000000', label: '', hash: `sha256:${'0'.repeat(64)}`, createdAt: NOW.toISOString(), expiresAt: null, lastUsedAt: null, revokedAt: null }
+const STORED_SESSION = { id: 'klmnopqrst', memberId: '00000000-0000-4000-8000-000000000000', hash: `sha256:${'1'.repeat(64)}`, origin: 'http://127.0.0.1:3000', userAgent: 'old', createdAt: NOW.toISOString(), lastSeenAt: NOW.toISOString(), expiresAt: NOW.toISOString() }
 
 function rosterWithOwner(): AccessFile {
 	let file = createEmptyAccessFile('/work/design', 'k3x7')
@@ -135,77 +130,11 @@ describe('roster rules', () => {
 		expectAccessError(() => setMember(file, 'ghost', { keys: presetKeys('viewer') }), 'access.member_not_found')
 	})
 
-	it('issues 90-day tokens by default, honours --expires never, and verifies by id + hash', () => {
-		const file = rosterWithOwner()
-		const issued = createToken(file, { nickname: 'claude', label: 'laptop' }, NOW)
-		expect(issued.result.entry).toMatchObject({ label: 'laptop', lastUsedAt: null, revokedAt: null, expiresAt: new Date(NOW.getTime() + 90 * DAY_MS).toISOString() })
-		// The LAN flag is gone (Discussion #174): a Token works on every accepted origin.
-		expect(issued.result.entry).not.toHaveProperty('lan')
-		expect(JSON.stringify(issued.file)).not.toContain(issued.result.credential)
-		expect(createToken(file, { nickname: 'claude', expiresInDays: null }, NOW).result.entry).toMatchObject({ expiresAt: null })
-		expectAccessError(() => createToken(file, { nickname: 'claude', expiresInDays: 0 }, NOW), 'access.invalid_expiry')
-
-		const now = NOW.getTime()
-		const ok = verifyCredential(issued.file, issued.result.credential, now)
-		expect(ok).toMatchObject({ ok: true, kind: 'token', member: { nickname: 'claude' } })
-		expect(verifyCredential(issued.file, issued.result.credential, now + 91 * DAY_MS)).toMatchObject({ ok: false, reason: 'expired' })
-		const revoked = revokeToken(issued.file, issued.result.entry.id, NOW).file
-		expect(verifyCredential(revoked, issued.result.credential, now)).toMatchObject({ ok: false, reason: 'expired' })
-		expect(verifyCredential(issued.file, 'nope', now)).toMatchObject({ ok: false, reason: 'malformed' })
-		const forged = issued.result.credential.replace(/.$/u, c => c === 'a' ? 'b' : 'a')
-		expect(verifyCredential(issued.file, forged, now)).toMatchObject({ ok: false, reason: 'unknown' })
-		const foreign = generateCredential('token', 'zzzz').value
-		expect(verifyCredential(issued.file, foreign, now)).toMatchObject({ ok: false, reason: 'unknown', foreignHint: 'zzzz' })
-		// Removing a member removes its tokens, invites and sessions.
-		const removed = removeMember(issued.file, 'claude').file
-		expect(removed.tokens).toEqual([])
-		expect(verifyCredential(removed, issued.result.credential, now).ok).toBe(false)
-	})
-
-	it('makes invites single-use, human-only and 24 hours by default, and mints fresh sessions with idle and absolute expiry', () => {
-		const file = rosterWithOwner()
-		expectAccessError(() => createInvite(file, { nickname: 'claude' }, NOW), 'access.invite_human_only')
-		const invite = createInvite(file, { nickname: 'deviltea' }, NOW)
-		expect(invite.result.entry.expiresAt).toBe(new Date(NOW.getTime() + DAY_MS).toISOString())
-		const now = NOW.getTime()
-		const verified = verifyCredential(invite.file, invite.result.credential, now)
-		if (!verified.ok) throw new Error('invite should verify')
-		const login = loginWithCredential(invite.file, verified, { origin: 'http://127.0.0.1:3000', userAgent: 'test' }, NOW)
-		expect(login.result.cookieValue).toMatch(/^specdesk_s_k3x7_/u)
-		expect(verifyCredential(login.file, invite.result.credential, now)).toMatchObject({ ok: false, reason: 'expired' })
-		// A token sign-in mints another fresh session and the token stays valid.
-		const ownerToken = createToken(login.file, { nickname: 'deviltea' }, NOW)
-		const byToken = verifyCredential(ownerToken.file, ownerToken.result.credential, now)
-		if (!byToken.ok) throw new Error('token should verify')
-		const second = loginWithCredential(ownerToken.file, byToken, { origin: 'https://specdesk.corp.example', userAgent: 'x' }, NOW)
-		expect(second.result.session.id).not.toBe(login.result.session.id)
-		expect(verifyCredential(second.file, ownerToken.result.credential, now)).toMatchObject({ ok: true, kind: 'token' })
-		expect(verifyCredential(invite.file, invite.result.credential, now + DAY_MS + 1)).toMatchObject({ ok: false, reason: 'expired' })
-
-		const session = login.result
-		expect(verifyCredential(login.file, session.cookieValue, now + SESSION_IDLE_MS - 1)).toMatchObject({ ok: true, kind: 'session' })
-		expect(verifyCredential(login.file, session.cookieValue, now + SESSION_IDLE_MS + 1)).toMatchObject({ ok: false, reason: 'expired' })
-		// In-memory last-seen keeps an active session alive up to the 30-day absolute limit.
-		const lastSeen = () => now + 25 * DAY_MS
-		expect(verifyCredential(login.file, session.cookieValue, now + 26 * DAY_MS, { lastSeen })).toMatchObject({ ok: true })
-		expect(verifyCredential(login.file, session.cookieValue, now + 31 * DAY_MS, { lastSeen: () => now + 30 * DAY_MS })).toMatchObject({ ok: false })
-		const flushed = applyUsage(login.file, { tokens: new Map(), sessions: new Map([[session.session.id, now + 5 * DAY_MS]]) })
-		expect(flushed.sessions.find(item => item.id === session.session.id)?.lastSeenAt).toBe(new Date(now + 5 * DAY_MS).toISOString())
-		expect(revokeSessions(login.file, { nickname: 'deviltea' }).file.sessions).toEqual([])
-		expectAccessError(() => revokeSessions(login.file, { sessionId: 'aaaaaaaaaa' }), 'access.session_not_found')
-	})
-
-	it('copies members and token hashes, never invites or sessions, under a new hint and root', () => {
-		let file = rosterWithOwner()
-		const token = createToken(file, { nickname: 'claude' }, NOW)
-		file = token.file
-		file = createInvite(file, { nickname: 'deviltea' }, NOW).file
+	it('copies members only, never tokens, invites or sessions, under a new hint and root (P0-07)', () => {
+		const file: AccessFile = { ...rosterWithOwner(), tokens: [STORED_TOKEN], sessions: [STORED_SESSION] }
 		const copied = copyRoster(file, { workspaceRoot: '/work/wt/design', hint: 'abcd' })
-		expect(copied).toMatchObject({ workspaceRoot: '/work/wt/design', hint: 'abcd', invites: [], sessions: [] })
+		expect(copied).toMatchObject({ workspaceRoot: '/work/wt/design', hint: 'abcd', tokens: [], invites: [], sessions: [] })
 		expect(copied.members).toEqual(file.members)
-		expect(copied.tokens.map(item => item.hash)).toEqual(file.tokens.map(item => item.hash))
-		// A token minted under the old hint keeps working in the copy.
-		expect(verifyCredential(copied, token.result.credential, NOW.getTime())).toMatchObject({ ok: true, member: { nickname: 'claude' } })
 	})
 })
 
@@ -248,11 +177,9 @@ describe('host-local access store', () => {
 		let file = JSON.parse(await readFile(paths.file, 'utf8')) as AccessFile
 		file = addMember(file, { nickname: 'deviltea', keys: presetKeys('owner') }, NOW).file
 		file = addMember(file, { nickname: 'claude', keys: presetKeys('editor', 'agent'), kind: 'agent' }, NOW).file
-		const token = createToken(file, { nickname: 'claude' }, NOW)
-		const invite = createInvite(token.file, { nickname: 'deviltea' }, NOW)
-		const verified = verifyCredential(invite.file, invite.result.credential, NOW.getTime())
-		if (!verified.ok) throw new Error('invite should verify')
-		const login = loginWithCredential(invite.file, verified, { origin: 'http://127.0.0.1:3000', userAgent: 'old' }, NOW)
+		// 名冊不再發憑證（P0-07），舊名冊裡的 token 和 session 照樣要讀得進來：直接寫入那些形狀。
+		const memberId = file.members[0]!.id
+		const login = { file: { ...file, tokens: [{ ...STORED_TOKEN, memberId }], sessions: [{ ...STORED_SESSION, memberId }] } }
 		// The shapes a specdesk before Discussion #174 wrote: `lan` on a Token, `listener` instead of `origin` on a session.
 		const withLan = { ...login.file, tokens: login.file.tokens.map(item => ({ ...item, lan: false })) }
 		const { origin: _origin, ...session } = login.file.sessions[0]!

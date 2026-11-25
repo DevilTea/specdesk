@@ -19,13 +19,9 @@ import {
 	AccessError,
 	addMember,
 	copyRoster,
-	createToken,
-	findMemberByNickname,
-	isTokenActive,
 	normalizeKeys,
 	removeMember,
 	requireMember,
-	revokeToken,
 	setMember,
 	summarizeMembers,
 	type AccessFile,
@@ -40,7 +36,7 @@ import { projectDataLayout } from '../server/projects/layout'
 import type { ProjectService } from '../platform/projects/service'
 
 /**
- * `specdesk member | token | access copy` (accepted identity decision 9). Every command takes an
+ * `specdesk member | access copy` (accepted identity decision 9; P0-07 拿掉了 `specdesk token`). Every command takes an
  * optional `--workspace <dir>` (otherwise the Workspace is discovered from the current directory)
  * and acts only on the selected Workspace's host-local roster under
  * `$SPECDESK_HOME/workspaces/<sha256(realpath)>/access.json`. They work while a server runs: the
@@ -49,11 +45,12 @@ import type { ProjectService } from '../platform/projects/service'
  * P0-05：`specdesk invite` 和 `specdesk session` 拿掉了，人改用平台帳號登入（`specdesk account`）。
  * `member add|set --account <username>` 把人類成員連結到平台帳號（要讀平台設定、開平台資料庫）。
  */
-export const ACCESS_COMMANDS = ['member', 'token', 'access'] as const
+export const ACCESS_COMMANDS = ['member', 'access'] as const
 
 /** P0-05 拿掉的指令，執行時說明改用什麼。 */
 export const RETIRED_ACCESS_COMMANDS: Readonly<Record<string, string>> = Object.freeze({
 	invite: 'specdesk invite was removed: people sign in with platform accounts. Create one with specdesk account create <username> (it prints a one-time setup link), then link it to a member with specdesk member set <nick> --account <username>.',
+	token: 'specdesk token was removed: tokens belong to a project and its member now (P0-07). Create one while signed in to the Workbench (POST /api/projects/<slug>/tokens); list or revoke them with specdesk project token list|revoke <slug>.',
 	session: 'specdesk session was removed: people sign in with platform accounts, whose sessions end with specdesk account setup-link <username> (a password reset) or specdesk account deactivate <username>.',
 })
 
@@ -82,9 +79,6 @@ current directory; the roster lives in $SPECDESK_HOME, default ~/.specdesk):
   member list [--keys]                       (ACCESS: the preset label or Custom; KEYS: the key count,
                                              or with --keys the keys; ACCOUNT: the linked platform account)
   member remove <nick>
-  token create --member <nick> [--label <text>] [--expires <days>|never]
-  token list [--member <nick>] [--all]
-  token revoke <token-id>
   access copy --from <old-dir> [--replace]   (the roster from another Workspace path, once, such as
                                              after moving a Workspace; --replace discards the target's
                                              roster)
@@ -125,7 +119,6 @@ function table(rows: readonly (readonly string[])[]): string[] {
 	return rows.map(row => `  ${row.map((cell, column) => column === row.length - 1 ? cell : cell.padEnd(widths[column]!)).join('  ')}`.trimEnd())
 }
 
-const day = (value: string | null) => value ? value.slice(0, 10) : 'never'
 /**
  * The Workspace's Access presets at this moment (`readWorkspaceAccessPresets`): the presets file
  * (`access-presets.json`).
@@ -185,7 +178,6 @@ function presetNotes(preset: LabelPreset, kind: MemberKind): string[] {
 	].filter((note): note is string => note !== undefined)
 }
 
-const when = (value: string | null) => value ? value.replace('T', ' ').slice(0, 16) : '-'
 
 export async function runAccessCommand(options: AccessCommandOptions): Promise<number> {
 	const out = options.stdout ?? writeStdoutLine
@@ -297,26 +289,19 @@ function header(context: Context, file: AccessFile): void {
 	context.out(`Roster ${file.hint} for ${file.workspaceRoot}`)
 }
 
-function parseExpiryDays(raw: string | undefined): number | null | undefined {
-	if (raw === undefined) return undefined
-	if (raw === 'never') return null
-	if (!/^\d+$/u.test(raw)) throw new UsageError('--expires takes a whole number of days or never.')
-	return Number(raw)
-}
-
 /**
  * `--account <username>` 對應的平台帳號 ID（P0-05）：讀平台設定、開平台資料庫查帳號。在名冊寫入之前查，
  * 所以帳號不存在時名冊不變。
  */
 /**
  * 名冊的改變在 Workspace 登記成的過渡期專案（P0-06）的狀態下開不開放（29 §8、D197）：封存中的專案不能新增名冊
- * 成員、給 key、發 token（`grow`），可以移除成員、拿掉 key、撤銷 token（`reduce`）；刪除進行中的專案只能縮減。
+ * 成員、給 key（`grow`），可以移除成員、拿掉 key（`reduce`）；刪除進行中的專案只能縮減。
  * 只讀平台資料庫（D193）。縮減存取不必讀資料庫，什麼設定都不需要。
  *
  * 增加存取時一定要讀到伺服器用的那個平台資料庫（fail closed）：
  * - 伺服器已經用這個資料目錄開過這個 Workspace 的專案（`projects/<id>/` 存在）時，讀不到平台設定、平台資料庫不存在，
  *   或資料庫裡沒有這個專案，都拒絕，請操作者帶伺服器的 `SPECDESK_*` 設定（例如 PostgreSQL 的 `SPECDESK_DATABASE_URL`）。
- *   否則 shell 裡少了資料庫的設定，就會在封存中的專案發 token。
+ *   否則 shell 裡少了資料庫的設定，就會在封存中的專案新增名冊成員。
  * - 伺服器從來沒有用這個資料目錄開過這個專案時，不會有登記過的專案：有平台資料庫就照樣檢查，沒有就不擋（伺服器第一次
  *   啟動之前也能準備名冊）。
  */
@@ -326,7 +311,7 @@ async function assertRosterChangeAllowed(context: Context, change: 'grow' | 'red
 	const served = existsSync(projectDataLayout(context.home, projectId).root)
 	const configured = context.env.SPECDESK_DATABASE_URL !== undefined || context.env.SPECDESK_DATABASE_URL_FILE !== undefined
 	if (!served && !configured && !existsSync(join(context.home, DEFAULT_SQLITE_FILE_NAME))) return
-	const unavailable = (reason: string) => new ProjectCheckUnavailableError(`A specdesk server serves this Workspace as the project ${projectId} from ${context.home}, so adding roster members, keys or tokens first checks the project's state in the platform database, and ${reason}. Run the command with the server's SPECDESK_* configuration (SPECDESK_SECRET_KEY and, for PostgreSQL, SPECDESK_DATABASE_URL). Removing members and revoking keys or tokens need no database.`)
+	const unavailable = (reason: string) => new ProjectCheckUnavailableError(`A specdesk server serves this Workspace as the project ${projectId} from ${context.home}, so adding roster members or keys first checks the project's state in the platform database, and ${reason}. Run the command with the server's SPECDESK_* configuration (SPECDESK_SECRET_KEY and, for PostgreSQL, SPECDESK_DATABASE_URL). Removing members and revoking keys need no database.`)
 	let state: Awaited<ReturnType<ProjectService['projectState']>>
 	try {
 		state = await withPlatformProjects(context.env, ({ projects }) => projects.projectState(projectId), { readOnly: { empty: () => undefined } })
@@ -340,7 +325,7 @@ async function assertRosterChangeAllowed(context: Context, change: 'grow' | 'red
 		return
 	}
 	const refusal = state.deleted
-		? { code: 'project.not_found' as const, operation: 'project.admin' as const, message: 'The project of this Workspace is being deleted, so its roster takes no new members, keys or tokens.' }
+		? { code: 'project.not_found' as const, operation: 'project.admin' as const, message: 'The project of this Workspace is being deleted, so its roster takes no new members or keys.' }
 		: projectRefusal(state, 'project.admin')
 	if (refusal) throw new ProjectStateError(refusal)
 }
@@ -412,8 +397,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					? presetNotes(preset, member.kind)
 					: [flags.has('all-keys') ? droppedKeysNote('Gave every catalog key', PERMISSION_KEYS, member.kind) : undefined].filter(note => note !== undefined)
 				for (const note of notes) context.out(note)
-				if (member.kind === 'agent') context.out(`  Next: specdesk token create --workspace ${store.data.workspaceRoot} --member ${member.nickname}`)
-				else if (!account) context.out(`  Next: link a platform account so they can sign in: specdesk member set ${member.nickname} --account <username> --workspace ${store.data.workspaceRoot}`)
+				if (!account) context.out(`  Next: link a platform account so they can sign in: specdesk member set ${member.nickname} --account <username> --workspace ${store.data.workspaceRoot}`)
 				return 0
 			},
 		}
@@ -438,12 +422,12 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					? keys.map(key => isCatalogKey(key) ? key : `${key} (unknown)`).join(', ') || '(none)'
 					: String(keys.length)
 				const presets = await workspacePresets(context)
-				const members = summarizeMembers(file, context.now().getTime())
+				const members = summarizeMembers(file)
 				const usernames = await linkedUsernames(context, file)
 				const accountCell = (accountId: string | null) => accountId === null ? '-' : usernames?.get(accountId) ?? (usernames ? `(missing ${accountId})` : accountId)
 				context.out(table([
-					['NICKNAME', 'KIND', 'ACCESS', 'TOKENS', 'ACCOUNT', 'KEYS'],
-					...members.map((member, index) => [member.nickname, member.kind, access(file.members[index]!, presets), String(member.activeTokens), accountCell(member.accountId), keysCell(file.members[index]!.keys)]),
+					['NICKNAME', 'KIND', 'ACCESS', 'ACCOUNT', 'KEYS'],
+					...members.map((member, index) => [member.nickname, member.kind, access(file.members[index]!, presets), accountCell(member.accountId), keysCell(file.members[index]!.keys)]),
 				]).join('\n'))
 				return 0
 			},
@@ -505,64 +489,7 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 			async run(context) {
 				const store = await requireStore(context)
 				const member = await store.update(file => removeMember(file, context.parsed.positionals[0]!))
-				context.out(`Removed ${member.nickname} and its tokens. A running server drops its edit leases on its next request.`)
-				return 0
-			},
-		}
-		case 'token create': return {
-			positionals: 0, values: ['member', 'label', 'expires'], flags: [],
-			async run(context) {
-				const nickname = context.parsed.values.get('member')
-				if (!nickname) throw new UsageError('specdesk token create requires --member <nick>.')
-				const expiresInDays = parseExpiryDays(context.parsed.values.get('expires'))
-				await assertRosterChangeAllowed(context, 'grow')
-				const store = await requireStore(context)
-				const issued = await store.update(file => createToken(file, {
-					nickname,
-					...(context.parsed.values.has('label') ? { label: context.parsed.values.get('label') } : {}),
-					...(expiresInDays !== undefined ? { expiresInDays } : {}),
-				}, context.now()))
-				const member = store.data.members.find(item => item.id === issued.entry.memberId)!
-				context.out(`Created token ${issued.entry.id} for ${member.nickname} (${member.kind}, ${access(member, await workspacePresets(context))}; expires ${day(issued.entry.expiresAt)}).`)
-				context.out(issued.credential)
-				context.out('Store it in an environment variable such as SPECDESK_MCP_TOKEN, never commit it. It is shown only once.')
-				return 0
-			},
-		}
-		case 'token list': return {
-			positionals: 0, values: ['member'], flags: ['all'],
-			async run(context) {
-				const store = await openStore(context, false)
-				if (!store) {
-					context.out(`No roster yet for ${context.workspaceRoot}.`)
-					return 0
-				}
-				const file = store.data
-				const filter = context.parsed.values.get('member')
-				const member = filter ? findMemberByNickname(file, filter) : undefined
-				if (filter && !member) throw new AccessError('access.member_not_found', `No member named ${JSON.stringify(filter)} in this Workspace's roster.`)
-				const nowMs = context.now().getTime()
-				const tokens = file.tokens.filter(token => (!member || token.memberId === member.id) && (context.parsed.flags.has('all') || isTokenActive(token, nowMs)))
-				header(context, file)
-				if (tokens.length === 0) {
-					context.out('  (no tokens)')
-					return 0
-				}
-				const nick = (id: string) => file.members.find(item => item.id === id)?.nickname ?? '(removed)'
-				const state = (token: typeof tokens[number]) => token.revokedAt ? 'revoked' : isTokenActive(token, nowMs) ? 'active' : 'expired'
-				context.out(table([
-					['ID', 'MEMBER', 'LABEL', 'CREATED', 'EXPIRES', 'LAST USED', 'STATE'],
-					...tokens.map(token => [token.id, nick(token.memberId), token.label || '-', day(token.createdAt), day(token.expiresAt), when(token.lastUsedAt), state(token)]),
-				]).join('\n'))
-				return 0
-			},
-		}
-		case 'token revoke': return {
-			positionals: 1, values: [], flags: [],
-			async run(context) {
-				const store = await requireStore(context)
-				const token = await store.update(file => revokeToken(file, context.parsed.positionals[0]!, context.now()))
-				context.out(`Revoked token ${token.id}. A running server refuses it on its next request.`)
+				context.out(`Removed ${member.nickname}. A running server drops its edit leases on its next request.`)
 				return 0
 			},
 		}
@@ -595,9 +522,8 @@ function commandSpec(command: string, sub: string | undefined): CommandSpec | un
 					file: realRoot => copyRoster(source, { workspaceRoot: realRoot, hint: generateHint() }),
 					onManagerCheckSkipped: reason => context.err(`specdesk: warning: the roster being replaced is damaged (${reason}); --replace repairs it without checking that a human member keeps members.manage.`),
 				})
-				context.out(`Copied ${source.members.length} member(s) and ${source.tokens.length} token(s) from roster ${source.hint} (${sourceRoot}) to roster ${written.file.hint} (${written.file.workspaceRoot}).`)
-				context.out('Existing tokens keep working here, and members keep their platform account links.')
-				context.out('This is a one-time copy: revoking a token in one roster does not revoke it in the other.')
+				context.out(`Copied ${source.members.length} member(s) from roster ${source.hint} (${sourceRoot}) to roster ${written.file.hint} (${written.file.workspaceRoot}); members keep their platform account links.`)
+				context.out('Tokens are not copied: they belong to a project, not to a roster (P0-07).')
 				context.out(`Source roster: ${source.workspaceRoot} — delete it by hand when it is stale.`)
 				return 0
 			},

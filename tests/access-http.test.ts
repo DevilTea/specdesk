@@ -21,15 +21,12 @@ import membersGetRoute from '../server/api/access/members.get'
 import membersPostRoute from '../server/api/access/members.post'
 import memberPatchRoute from '../server/api/access/members/[id].patch'
 import memberDeleteRoute from '../server/api/access/members/[id].delete'
-import tokensGetRoute from '../server/api/access/tokens.get'
-import tokensPostRoute from '../server/api/access/tokens.post'
-import tokenDeleteRoute from '../server/api/access/tokens/[id].delete'
 import mcpAttemptsRoute from '../server/api/access/mcp-attempts.get'
 import platformAccountsPostRoute from '../server/api/platform/accounts.post'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { generateCredential } from '../src/server/access/credentials'
 import { runAccessCommand } from '../src/cli/access'
-import { addMember, removeMember, revokeToken } from '../src/server/access/roster'
+import { addMember, removeMember } from '../src/server/access/roster'
 import { AccessStore, accessStorePaths, resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { LOOPBACK_ONLY_NETWORK, resolveNetworkConfig, setServerNetwork, type NetworkConfig } from '../src/server/network-access'
@@ -37,8 +34,12 @@ import { closeServerRuntime, startServerRuntime, transitionalProject } from '../
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getPlatformConfig, loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { AccountService } from '../src/platform/accounts/service'
+import { ProjectService } from '../src/platform/projects/service'
+import { TokenService } from '../src/platform/projects/tokens'
+import { getProjectService } from '../src/server/platform-projects'
+import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
-import { presetKeys, provisionToken } from './support/access'
+import { presetKeys, provisionToken, provisionTokenDetails } from './support/access'
 import { addTransitionalProjectMember, createPasswordAccount, provisionAccount, type TestAccount } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { BUILT_IN_ACCESS_PRESETS, PERMISSION_KEYS } from '../src/application/access/keys'
@@ -77,6 +78,8 @@ beforeAll(async () => {
 	startupNotice = await (await transitionalProject().then(project => project.access())).startupNotice()
 	owner = await provisionAccount(root, { nickname: 'owner', preset: 'owner', admin: true, accounts: await getAccountService() })
 	agentToken = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
+	// 舊名冊留下的 Agent 成員（P0-07 之前）：名冊管理照樣列出、照樣能改，但它沒有任何憑證。
+	await (await AccessStore.open({ workspaceRoot: root }))!.update(file => addMember(file, { nickname: 'claude', keys: presetKeys('editor', 'agent'), kind: 'agent' }))
 })
 
 /** The real routes behind the request gate and the access guard, with the given bind and origin configuration. */
@@ -98,9 +101,6 @@ function buildApp(network?: () => NetworkConfig) {
 	router.post('/api/access/members', membersPostRoute)
 	router.patch('/api/access/members/:id', memberPatchRoute)
 	router.delete('/api/access/members/:id', memberDeleteRoute)
-	router.get('/api/access/tokens', tokensGetRoute)
-	router.post('/api/access/tokens', tokensPostRoute)
-	router.delete('/api/access/tokens/:id', tokenDeleteRoute)
 	router.get('/api/access/mcp-attempts', mcpAttemptsRoute)
 	router.post('/api/platform/accounts', platformAccountsPostRoute)
 	router.get('/login', () => '<!doctype html><title>Sign in</title>')
@@ -113,6 +113,8 @@ afterAll(async () => {
 	await closeServerRuntime()
 	await closePlatformDatabase()
 	resetAccountService()
+	resetTokenService()
+	resetTokenFailureLimiter()
 	setPlatformConfig(undefined)
 	await database.dispose()
 	for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
@@ -124,7 +126,6 @@ afterAll(async () => {
 
 const json = (body: unknown, headers: Record<string, string> = {}) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 /** The Owner's cookie session; state-changing cookie requests carry the browser's `Origin` (D186). */
 const ownerHeaders = (): Record<string, string> => ({ cookie: ownerCookie, origin })
 
@@ -251,19 +252,15 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 
 	it('refuses roster administration on an http origin with access.admin_origin_rejected, before the permission check', async () => {
 		const { cookie } = await signIn('specdesk-lan.test:8080')
-		// The member holds members.manage and is signed in on that origin, yet no Token is created.
+		// The member holds members.manage and is signed in on that origin, yet the roster is not served there.
 		const store = (await AccessStore.open({ workspaceRoot: root }))!
-		const before = store.data.tokens.length
-		const claude = store.data.members.find(member => member.nickname === 'claude')!
-		const created = await send('specdesk-lan.test:8080', 'POST', '/api/access/tokens', { cookie, origin: LAN }, { memberId: claude.id })
-		expect(created.status).toBe(403)
-		expect(created.json()).toMatchObject({ code: 'access.admin_origin_rejected' })
-		await store.refresh({ force: true })
-		expect(store.data.tokens.length).toBe(before)
-		for (const [method, path, body] of [['GET', '/api/access/members'], ['GET', '/api/access/tokens'], ['GET', '/api/access/mcp-attempts'], ['POST', '/api/access/members', { nickname: 'x' }]] as const) {
+		const before = store.data.members.length
+		for (const [method, path, body] of [['GET', '/api/access/members'], ['GET', '/api/access/mcp-attempts'], ['POST', '/api/access/members', { nickname: 'x', keys: [] }]] as const) {
 			const refused = await send('specdesk-lan.test:8080', method, path, { cookie, ...(method === 'POST' ? { origin: LAN } : {}) }, body)
 			expect(refused.status, `${method} ${path}`).toBe(403)
 			expect(refused.json()).toMatchObject({ code: 'access.admin_origin_rejected' })
+			await store.refresh({ force: true })
+			expect(store.data.members.length).toBe(before)
 		}
 		// Platform administration is refused there too, because its answers carry one-time setup links.
 		const account = await send('specdesk-lan.test:8080', 'POST', '/api/platform/accounts', { cookie, origin: LAN }, { username: 'lan-made' })
@@ -349,20 +346,19 @@ describe('authentication on every surface', () => {
 		expect(none.headers.get('www-authenticate')).toBe('Bearer realm="specdesk"')
 		const body = await none.json() as { code: string; message: string }
 		expect(body.code).toBe('auth.required')
-		expect(body.message).toContain('specdesk token create --workspace')
+		expect(body.message).toContain('POST /api/projects/<slug>/tokens')
 		expect(body.message).toContain('Authorization: Bearer <token>')
 		const cookieOnly = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...headers, cookie: ownerCookie }, body: initialize })
 		expect(cookieOnly.status).toBe(401)
-		const foreign = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...headers, ...bearer(generateCredential('token', 'zzzz').value) }, body: initialize })
-		expect(foreign.status).toBe(401)
-		const foreignBody = await foreign.json() as { code: string; message: string }
-		expect(foreignBody.code).toBe('auth.invalid_credential')
-		expect(foreignBody.message).toMatch(/belongs to roster zzzz; this server serves roster [a-z2-7]{4}/u)
+		// 舊的名冊 token（P0-07 之前）一律拒絕：bearer token 只能是專案的 token。
+		const roster = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...headers, ...bearer(generateCredential('token', 'zzzz').value) }, body: initialize })
+		expect(roster.status).toBe(401)
+		expect(await roster.json()).toMatchObject({ code: 'auth.invalid_credential' })
 
 		const client = new Client({ name: 'specdesk-access-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		try {
 			await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), { requestInit: { headers: bearer(agentToken) } }))
-			expect(client.getInstructions()).toMatch(/^Authenticated as claude \(agent, Editor\)\. Your effective permission keys: workspace\.read, product-kit\.source\.read, /u)
+			expect(client.getInstructions()).toMatch(/^Authenticated as claude's Agent \(test claude\) \(agent, [^)]+\)\. Your effective permission keys: workspace\.read, product-kit\.source\.read, /u)
 			const acquired = await client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }] } })
 			expect(acquired.isError).not.toBe(true)
 		}
@@ -376,7 +372,7 @@ describe('authentication on every surface', () => {
 
 	it('lists the agent lease and lets only the Owner force-release it over HTTP', async () => {
 		const locks = await (await fetch(`${origin}/api/locks`, { headers: { cookie: ownerCookie } })).json() as { locks: { kind: string; key: string; holder: { nickname: string } }[] }
-		expect(locks.locks).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude', kind: 'agent' } }])
+		expect(locks.locks).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude\'s Agent (test claude)', kind: 'agent' } }])
 		// Force-release needs a human Owner on a cookie session: the agent's bearer token is refused.
 		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(agentToken) })).status).toBe(403)
 		const released = await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: ownerHeaders() })
@@ -391,22 +387,20 @@ describe('authentication on every surface', () => {
 		expect((await fetch(`${origin}/api/session`, { headers: bearer(agentToken) })).status).toBe(403)
 	})
 
-	it('refuses a human Owner\'s bearer Token a force-release, naming locks.force-release, and keeps the lease (Scenario 01a11c09-d861)', async () => {
-		const members = (await AccessStore.open({ workspaceRoot: root }))!.data.members
-		const owner = members.find(member => member.kind === 'human' && member.keys.includes('members.manage'))!
-		const claude = members.find(member => member.nickname === 'claude')!
-		// The signed-in Owner's own bearer Token.
-		const leadToken = await provisionToken(root, { nickname: owner.nickname })
+	it('refuses an Agent token a force-release, and lets a personal token carrying project.admin do it over the API (22 §1.2, P0-07)', async () => {
 		const runtime = await transitionalProject()
-		runtime.leases.acquire([{ kind: 'view', key: VIEW_ID }], { memberId: claude.id, nickname: 'claude', kind: 'agent' })
-		const refused = await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(leadToken) })
-		expect(refused.status).toBe(403)
-		const body = await refused.json() as { code: string; requiredKeys: string[]; message: string }
-		expect(body).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['locks.force-release'] })
-		expect(body.message).toContain('signed-in Workbench session')
-		expect(runtime.leases.list()).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude' } }])
-		// The same Owner on a cookie session releases it.
-		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: ownerHeaders() })).status).toBe(200)
+		// 舊名冊的 Agent 成員 claude 持有 views.write，它的租約不會被持有者的檢查清掉。
+		const claude = (await AccessStore.open({ workspaceRoot: root }))!.data.members.find(member => member.nickname === 'claude')!
+		const holder = { memberId: claude.id, nickname: 'someone', kind: 'agent' as const }
+		runtime.leases.acquire([{ kind: 'view', key: VIEW_ID }], holder)
+		// Agent token 永遠拿不到 project.admin，所以也拿不到對應的 locks.force-release。
+		const agentRefused = await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(agentToken) })
+		expect(agentRefused.status).toBe(403)
+		expect(await agentRefused.json()).toMatchObject({ status: 'blocked', code: 'auth.scope_denied', requiredKeys: ['locks.force-release'] })
+		expect(runtime.leases.list()).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'someone' } }])
+		// 帶著專案管理的個人 token：不能授予 Agent token 的權限，個人 token 可以帶，透過 API 執行（22 §1.2、§2）。
+		const personal = await provisionToken(root, { nickname: 'lead', kind: 'human', preset: 'owner' })
+		expect((await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(personal) })).status).toBe(200)
 		expect(runtime.leases.list()).toEqual([])
 	})
 })
@@ -595,44 +589,39 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 	})
 })
 
-describe('roster tokens of a deactivated account (29 §2: they do not come back after a restore)', () => {
+describe('project tokens of a deactivated account (29 §2: they do not come back after a restore, P0-07)', () => {
 	const read = (token: string) => fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(token) })
-	const tokenRecord = async (token: string) => (await AccessStore.open({ workspaceRoot: root }))!.data.tokens.find(item => item.id === token.split('_')[3])
 
-	it('revokes them when this server deactivates the account, and a restore brings none back', async () => {
+	it('refuses them once this server deactivates the account, and a restore brings none back', async () => {
 		const accounts = await getAccountService()
-		const linked = await provisionAccount(root, { nickname: 'restored-human', preset: 'viewer', accounts })
-		const token = await provisionToken(root, { nickname: 'restored-human' })
-		expect((await read(token)).status).toBe(200)
-		await accounts.deactivate(linked.id, { kind: 'system' })
-		// The server revokes the linked member's tokens in its roster as the account is deactivated.
-		await expect.poll(async () => (await tokenRecord(token))?.revokedAt ?? null).not.toBeNull()
-		expect((await read(token)).status).toBe(401)
-		await accounts.restore(linked.id, { kind: 'system' })
-		expect((await read(token)).status).toBe(401)
+		const issued = await provisionTokenDetails(root, { nickname: 'restored-human', preset: 'viewer' })
+		expect((await read(issued.token)).status).toBe(200)
+		await accounts.deactivate(issued.accountId, { kind: 'system' })
+		expect((await read(issued.token)).status).toBe(401)
+		await accounts.restore(issued.accountId, { kind: 'system' })
+		const refused = await read(issued.token)
+		expect(refused.status).toBe(401)
+		expect(await refused.json()).toMatchObject({ code: 'auth.invalid_credential', message: expect.stringContaining('no longer an active member') })
 		// A token the restored person creates afterwards works.
-		const fresh = await provisionToken(root, { nickname: 'restored-human' })
+		const fresh = await provisionToken(root, { nickname: 'restored-human', preset: 'viewer' })
 		expect((await read(fresh)).status).toBe(200)
 	})
 
-	it('refuses and revokes them after a deactivation made in another process (the CLI), even once restored', async () => {
-		const accounts = await getAccountService()
-		const linked = await provisionAccount(root, { nickname: 'cli-restored', preset: 'viewer', accounts })
-		const token = await provisionToken(root, { nickname: 'cli-restored' })
-		expect((await read(token)).status).toBe(200)
+	it('refuses them after a deactivation made in another process (the CLI), even once restored', async () => {
+		const issued = await provisionTokenDetails(root, { nickname: 'cli-restored', preset: 'viewer' })
+		expect((await read(issued.token)).status).toBe(200)
 		// Another AccountService on the same database plays the CLI: this server hears nothing about it.
 		const cli = new AccountService({ db: (await getPlatformDatabase()).db, signer: getPlatformConfig().secretKey.sessions, policy: getPlatformConfig().policy })
-		await cli.deactivate(linked.id, { kind: 'cli', label: 'test' })
-		await cli.restore(linked.id, { kind: 'cli', label: 'test' })
-		const refused = await read(token)
+		await cli.deactivate(issued.accountId, { kind: 'cli', label: 'test' })
+		await cli.restore(issued.accountId, { kind: 'cli', label: 'test' })
+		const refused = await read(issued.token)
 		expect(refused.status).toBe(401)
 		expect(await refused.json()).toMatchObject({ code: 'auth.invalid_credential' })
-		expect((await tokenRecord(token))?.revokedAt).not.toBeNull()
 	})
 })
 
 describe('Owner administration over the loopback cookie session', () => {
-	it('adds members, reveals a token once, links a member to a platform account and unlinks it', async () => {
+	it('adds members, links a member to a platform account and unlinks it; roster tokens are gone (P0-07)', async () => {
 		const headers = ownerHeaders()
 		const roster = await (await fetch(`${origin}/api/access/members`, { headers })).json() as { workspaceRoot: string; hint: string; members: { nickname: string; id: string; kind: string; keys: string[]; label: unknown }[] }
 		expect(roster.workspaceRoot).toBe(root)
@@ -646,17 +635,13 @@ describe('Owner administration over the loopback cookie session', () => {
 		expect(added.status).toBe(201)
 		const mei = (await added.json() as { member: { id: string } }).member
 		expect((await fetch(`${origin}/api/access/members`, json({ nickname: 'bot', keys: presetKeys('owner'), kind: 'agent' }, headers))).status).toBe(400)
-		const owner = roster.members.find(member => member.nickname !== 'claude')!
+		const owner = roster.members.find(member => member.kind === 'human' && member.keys.includes('members.manage'))!
 		const demote = await fetch(`${origin}/api/access/members/${owner.id}`, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ revoke: ['members.manage'] }) })
 		expect(demote.status).toBe(409)
 		expect(await demote.json()).toMatchObject({ code: 'access.last_manager' })
 
-		const token = await (await fetch(`${origin}/api/access/tokens`, json({ memberId: mei.id, label: 'browser' }, headers))).json() as { credential: string; token: { id: string; hash?: string } }
-		expect(token.credential).toMatch(/^specdesk_t_/u)
-		expect(token.token).not.toHaveProperty('hash')
-		const listed = await (await fetch(`${origin}/api/access/tokens`, { headers })).text()
-		expect(listed).not.toContain(token.credential)
-		expect(listed).not.toContain('sha256:')
+		// 名冊的 token 路由拿掉了（P0-07）。
+		expect((await fetch(`${origin}/api/access/tokens`, json({ memberId: mei.id, label: 'browser' }, headers))).status).toBe(404)
 
 		// A human member signs in through the platform account a manager links to it (P0-05).
 		const meiAccount = await createPasswordAccount({ accounts: await getAccountService() })
@@ -678,22 +663,19 @@ describe('Owner administration over the loopback cookie session', () => {
 		expect((await fetch(`${origin}/api/access/members/${mei.id}`, { method: 'PATCH', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ account: null }) })).status).toBe(200)
 		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: { nickname: meiAccount.username, keys: presetKeys('viewer'), label: { preset: { id: 'viewer' } } }, account: { username: meiAccount.username } })
 
-		expect((await fetch(`${origin}/api/access/tokens/${token.token.id}`, { method: 'DELETE', headers })).status).toBe(200)
-		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(token.credential) })).status).toBe(401)
 		expect((await fetch(`${origin}/api/access/members/${mei.id}`, { method: 'DELETE', headers })).status).toBe(200)
 	})
 
 	it('applies a CLI revoke on the running server without a restart', async () => {
-		// A token the CLI just created works on the very next request, despite the throttled reload.
-		expect((await fetch(`${origin}/api/health`)).status).toBe(200)
-		const fresh = await provisionToken(root, { nickname: 'fresh-agent', kind: 'agent', preset: 'viewer' })
-		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(fresh) })).status).toBe(200)
-		const store = (await AccessStore.open({ workspaceRoot: root }))!
-		const id = agentToken.split('_')[3]!
-		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(agentToken) })).status).toBe(200)
-		await store.update(file => revokeToken(file, id))
-		await sleep(1100)
-		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(agentToken) })).status).toBe(401)
+		const fresh = await provisionTokenDetails(root, { nickname: 'fresh-agent', kind: 'agent', preset: 'viewer' })
+		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(fresh.token) })).status).toBe(200)
+		// Another TokenService on the same database plays the CLI (specdesk project token revoke).
+		const database = await getPlatformDatabase()
+		const cli = new TokenService({ db: database.db, projects: new ProjectService({ db: database.db, policy: getPlatformConfig().policy }), policy: () => getPlatformConfig().policy })
+		await cli.revoke(fresh.projectId, fresh.tokenId, { kind: 'cli', label: 'test' })
+		const refused = await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(fresh.token) })
+		expect(refused.status).toBe(401)
+		expect(await refused.json()).toMatchObject({ message: expect.stringContaining('revoked') })
 	})
 
 	it('signs out, ending the platform session, and rate-limits repeated bearer failures per address', async () => {
@@ -703,12 +685,15 @@ describe('Owner administration over the loopback cookie session', () => {
 		const ended = await fetch(`${origin}/api/session`, { headers: { cookie: ownerCookie } })
 		expect(ended.status).toBe(401)
 		expect(ended.headers.get('set-cookie')).toMatch(/^specdesk_session=; .*Max-Age=0/u)
-		// A stale token retried does not count twice; ten distinct failures do.
+		// 猜測（形狀不對、查不到、秘密不符）算進頻率限制（D192 預設每 60 秒 10 次，P0-07 沿用 FailureRateLimiter）。
 		for (let index = 0; index < 12; index += 1) await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(generateCredential('token', 'qqqq').value) })
 		const limited = await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(generateCredential('token', 'qqqq').value) })
 		expect(limited.status).toBe(429)
-		expect(limited.headers.get('retry-after')).toBe('60')
+		expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0)
+		expect(Number(limited.headers.get('retry-after'))).toBeLessThanOrEqual(60)
 		expect(await limited.json()).toMatchObject({ code: 'auth.rate_limited' })
+		// 被擋的時候，連真的 token 也先不驗（先記再驗，同一個來源）。
+		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(agentToken) })).status).toBe(429)
 	})
 })
 
@@ -725,20 +710,17 @@ describe('system principals', () => {
 	})
 })
 
-describe('roster changes reach live leases', () => {
-	it('drops a removed member\'s leases on the next store reload', async () => {
-		const token = await provisionToken(root, { nickname: 'bot', kind: 'agent', preset: 'editor' })
-		const store = (await AccessStore.open({ workspaceRoot: root }))!
-		const bot = store.data.members.find(member => member.nickname === 'bot')!
+describe('project changes reach live leases (P0-07)', () => {
+	it('ends a token holder\'s lease once its owner is removed from the project', async () => {
+		resetTokenFailureLimiter()
+		const issued = await provisionTokenDetails(root, { nickname: 'bot', kind: 'agent', preset: 'editor' })
 		const runtime = await transitionalProject()
-		// The server knows bot (as after the request that would take this lease), so the lease stands.
-		await (await runtime.access()).refresh(true)
-		runtime.leases.acquire([{ kind: 'flow', key: 'f' }], { memberId: bot.id, nickname: 'bot', kind: 'agent' })
+		// 先用 token 驗證一次（伺服器記住它的 key），再拿租約。
+		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(issued.token) })).status).toBe(200)
+		runtime.leases.acquire([{ kind: 'flow', key: 'f' }], { memberId: `token:${issued.tokenId}`, nickname: 'bot', kind: 'agent' })
 		expect(runtime.leases.list().some(lease => lease.holder.nickname === 'bot')).toBe(true)
-		await store.update(file => removeMember(file, 'bot'))
-		await sleep(1100)
-		// Any authenticated request reloads the roster first (this address is still rate-limited from above).
-		expect([401, 429]).toContain((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(token) })).status)
+		await (await getProjectService()).removeMember(issued.projectId, issued.accountId, { kind: 'cli', label: 'test' })
+		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(issued.token) })).status).toBe(401)
 		expect(runtime.leases.list().some(lease => lease.holder.nickname === 'bot')).toBe(false)
 	})
 })

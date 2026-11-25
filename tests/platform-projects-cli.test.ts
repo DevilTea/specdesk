@@ -77,4 +77,21 @@ describe('specdesk project while the server runs (D193)', () => {
 		expect(refused.stderr).toContain('archived')
 		expect(specdesk(['project', 'list']).stdout).toMatch(/cli-archived\s+Archived\s+archived/u)
 	})
+
+	it('lists the tokens of a project masked and revokes one on the running server, and issues none (P0-07, D193)', async () => {
+		const listed = specdesk(['project', 'token', 'list', slug, '--account', server.account.username])
+		expect(listed.status, listed.output).toBe(0)
+		const id = listed.stdout.match(/^\s+([0-9a-f-]{36})\s/mu)?.[1]
+		expect(id).toBeDefined()
+		expect(listed.stdout).toMatch(/specdesk_tk_[a-z2-7]{10}_\*{8}/u)
+		expect(listed.stdout).not.toContain(server.token)
+		expect((await fetch(`${server.origin}/api/resources/workspace/workspace`, { headers: { authorization: `Bearer ${server.token}` } })).status).toBe(200)
+		const revoked = specdesk(['project', 'token', 'revoke', slug, id!])
+		expect(revoked.status, revoked.output).toBe(0)
+		expect((await fetch(`${server.origin}/api/resources/workspace/workspace`, { headers: { authorization: `Bearer ${server.token}` } })).status).toBe(401)
+		expect(specdesk(['project', 'token', 'list', slug, '--account', server.account.username]).stdout).toMatch(/revoked/u)
+		// CLI 不發 token：舊的 specdesk token 指令說明改用什麼，specdesk project token 沒有 create。
+		expect(specdesk(['token', 'create', '--member', 'x'])).toMatchObject({ status: 2, stderr: expect.stringContaining('specdesk project token list|revoke <slug>') })
+		expect(specdesk(['project', 'token', 'create', slug])).toMatchObject({ status: 2 })
+	})
 })

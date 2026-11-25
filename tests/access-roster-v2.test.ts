@@ -14,17 +14,17 @@ import {
 	AccessError,
 	addMember,
 	createEmptyAccessFile,
-	createToken,
 	removeMember,
 	setMember,
 	validateAccessFile,
-	DAY_MS,
 	type AccessFile,
 	type StoredMember,
 } from '../src/server/access/roster'
 import { AccessService, memberPrincipal } from '../src/server/access/service'
 import { AccessStore, accessStorePaths, assertReplacementKeepsManager, workspaceStoreId, writeNewRoster } from '../src/server/access/store'
 import { presetKeys } from './support/access'
+
+const DAY_MS = 24 * 60 * 60 * 1000
 
 /**
  * Roster `version: 2` (issue #142, Discussion #140 Part 15): members store permission keys, any
@@ -125,7 +125,7 @@ describe('only roster version 2 is read (Clause 01a14917-7898)', () => {
 		const text = `${JSON.stringify(versionOneRoster(workspace, [{ nickname: 'deviltea', kind: 'human', role: 'owner' }]).file, null, 2)}\n`
 		await writeFile(paths.file, text)
 		await expect(store.refresh({ force: true })).rejects.toMatchObject({ code: 'access.store_invalid' })
-		await expect(store.update(file => createToken(file, { nickname: 'deviltea' }))).rejects.toMatchObject({ code: 'access.store_invalid' })
+		await expect(store.update(file => setMember(file, 'deviltea', { nickname: 'deviltea2' }))).rejects.toMatchObject({ code: 'access.store_invalid' })
 		expect(await readFile(paths.file, 'utf8')).toBe(text)
 		expect(await readdir(paths.dir)).not.toContain('access.v1.json')
 	})
@@ -356,7 +356,7 @@ describe('a roster file edited by hand never grants more than the rules allow', 
 		expect(principal.keys).toEqual(presetKeys('viewer'))
 		expect(memberLabel(store.data.members[1]!)).toEqual({ custom: true })
 		// An unrelated write keeps the unknown key.
-		await store.update(file => createToken(file, { nickname: 'mei' }))
+		await store.update(file => addMember(file, { nickname: 'li', keys: presetKeys('viewer') }))
 		expect(JSON.parse(await readFile(paths.file, 'utf8')).members[1].keys).toEqual([...presetKeys('viewer'), 'future.capability'])
 	})
 
