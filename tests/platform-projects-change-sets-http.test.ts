@@ -16,6 +16,7 @@ import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId
 import syncRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/sync.post'
 import retargetRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/retarget.post'
 import conflictsRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/conflicts.get'
+import acceptTargetRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/conflicts/accept-target.post'
 import backupsGetRoute from '../server/api/projects/[slug]/change-sets/backups.get'
 import restoreRoute from '../server/api/projects/[slug]/change-sets/backups/[changeSetId]/restore.post'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
@@ -80,6 +81,7 @@ beforeAll(async () => {
 	router.post('/api/projects/:slug/change-sets/:changeSetId/sync', syncRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/retarget', retargetRoute)
 	router.get('/api/projects/:slug/change-sets/:changeSetId/conflicts', conflictsRoute)
+	router.post('/api/projects/:slug/change-sets/:changeSetId/conflicts/accept-target', acceptTargetRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -115,6 +117,8 @@ describe('change sets over HTTP', () => {
 		expect((await call('POST', `${base}/${id}/ready`, adminHeaders)).body.changeSet.draft).toBe(false)
 		expect((await call('POST', `${base}/${id}/sync`, adminHeaders)).body.changeSet).toMatchObject({ id, writeSequence: 0 })
 		expect((await call('GET', `${base}/${id}/conflicts`, adminHeaders)).body.conflicts).toEqual([])
+		expect(await call('POST', `${base}/${id}/conflicts/accept-target`, adminHeaders, { path: 'workspace.json' })).toMatchObject({ status: 409, body: { code: 'change_set.no_conflict' } })
+		expect(detail.body.changeSet).toMatchObject({ available: true, contentLostAt: null, salvagedPath: null })
 		const retargeted = await call('POST', `${base}/${id}/retarget`, adminHeaders, { targetBranch: 'nope' })
 		expect(retargeted).toMatchObject({ status: 409, body: { code: 'change_set.target_missing' } })
 		expect((await call('POST', `${base}/${id}/abandon`, adminHeaders)).body.changeSet.state).toBe('abandoned')

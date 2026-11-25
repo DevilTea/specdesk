@@ -12,6 +12,7 @@
  * Specdesk-Created-By: 顯示名稱 <account:ID>[ via agent-token:ID | via personal-token:ID]
  * Specdesk-Title: <標題>
  * Specdesk-Author: …（每位寫入者一行；同一個人透過同一種管道只列一次）
+ * Specdesk-Conflict: <我方版本的 commit> <Workspace 裡的路徑>（每個還沒解的衝突一行，23 §3 第 7 點〔推得：D87、D176〕）
  * ```
  *
  * 不另外寫中繼資料檔（D70）。trailer 只由 specdesk 寫入；名稱裡的換行和 `<`、`>` 清掉（22 §4.1）。
@@ -58,6 +59,8 @@ export type BackupMetadata = Readonly<{
 	createdBy: TrailerIdentity
 	title: string
 	authors: readonly TrailerIdentity[]
+	/** 還沒解的衝突：資源的路徑（Workspace 裡的相對路徑）和同步前的 head（我方的版本，備份 commit 的另一個 parent）。 */
+	conflicts: readonly Readonly<{ path: string; oursCommit: string }>[]
 }>
 
 /** 一行文字（標題）：換行和控制字元換成空白。 */
@@ -78,6 +81,7 @@ export function formatBackupMessage(metadata: BackupMetadata): string {
 		`Specdesk-Created-By: ${formatIdentity(metadata.createdBy)}`,
 		`Specdesk-Title: ${oneLine(metadata.title)}`,
 		...authors.map(author => `Specdesk-Author: ${author}`),
+		...metadata.conflicts.map(conflict => `Specdesk-Conflict: ${conflict.oursCommit} ${conflict.path}`),
 		'',
 	].join('\n')
 }
@@ -114,5 +118,17 @@ export function parseBackupMessage(message: string): BackupMetadata | undefined 
 		if (!author) return undefined
 		authors.push(author)
 	}
-	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors }
+	const conflicts: { path: string; oursCommit: string }[] = []
+	for (const raw of fields.get('Specdesk-Conflict') ?? []) {
+		const match = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) (\S.*)$/u.exec(raw)
+		if (!match || !isSafeWorkspacePath(match[2]!)) return undefined
+		conflicts.push({ oursCommit: match[1]!, path: match[2]! })
+	}
+	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts }
+}
+
+/** Workspace 裡的相對路徑：`/` 分隔，沒有空的、`.`、`..` 的部分，沒有控制字元和反斜線。 */
+export function isSafeWorkspacePath(path: string): boolean {
+	if (path === '' || path.length > 1000 || path.startsWith('/') || /[\\\p{Cc}]/u.test(path)) return false
+	return path.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..')
 }

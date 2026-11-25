@@ -308,6 +308,8 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('backed_up_at', 'bigint')
 				.addColumn('ready_at', 'bigint')
 				.addColumn('restored_at', 'bigint')
+				.addColumn('content_lost_at', 'bigint')
+				.addColumn('salvaged_path', 'text')
 				.addColumn('closed_at', 'bigint')
 				.addColumn('closed_by', 'text')
 				.addColumn('created_at', 'bigint', column => column.notNull())

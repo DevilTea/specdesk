@@ -358,6 +358,16 @@ export interface ChangeSetsTable {
 	ready_at: number | null
 	/** 從遠端備份還原的時間（D87、D184）。 */
 	restored_at: number | null
+	/**
+	 * 資料目錄遺失時沒有遠端備份、內容丟失的時間（D208）：變更集保持開啟，內容回到目標分支的版本。Workbench 和操作紀錄
+	 * 據此標明內容丟失，由人決定重寫或放棄。之後不清掉（紀錄當時發生過）。
+	 */
+	content_lost_at: number | null
+	/**
+	 * clone 壞掉重新 clone 時，原本的 worktree 搬到這裡保留（資料目錄裡的路徑），不刪掉；裡面的 Workspace 和重建的內容
+	 * 不同時，已經搬進重建的變更集（P0-11 的內部做法）。
+	 */
+	salvaged_path: string | null
 	closed_at: number | null
 	/** 放棄或 merge 的人：帳號 ID，或 `system`。 */
 	closed_by: string | null

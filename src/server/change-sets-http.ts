@@ -22,6 +22,8 @@ import { getServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/change-sets/:changeSetId/sync`：fetch 之後同步到目標分支的最新狀態（D133、D176）。
  * - `POST /api/projects/:slug/change-sets/:changeSetId/retarget`：`{ targetBranch }` 改目標（D83、D182）。
  * - `GET /api/projects/:slug/change-sets/:changeSetId/conflicts`：衝突的資源和雙方的版本（23 §4 第 1 點）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/conflicts/accept-target`：`{ path }` 採用目標分支的版本解決一個衝突
+ *   （包括目標分支刪掉了那個資源），算一次寫入（23 §4 第 2 點）。
  * - `GET /api/projects/:slug/change-sets/backups`：遠端的變更集備份（D87），標出能不能還原。
  * - `POST /api/projects/:slug/change-sets/backups/:changeSetId/restore`：還原成變更集（草稿、沒有核准，D184）。
  */
@@ -81,6 +83,14 @@ export async function retargetChangeSetForHttp(event: H3Event, services: HttpCha
 
 export function changeSetConflictsForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
 	return runProjectRoute(event, async actor => ({ conflicts: await services.changeSets().conflicts(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+}
+
+const acceptTargetSchema = z.object({ path: z.string().max(1000) }).strict()
+
+export async function acceptTargetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	const body = await projectPayload(event, acceptTargetSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().acceptTarget(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data, actor) }))
 }
 
 export function listChangeSetBackupsForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {

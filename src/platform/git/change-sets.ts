@@ -15,6 +15,8 @@ import { failureOf, type GitFailure, type RemoteTarget } from './operations'
  * refs/specdesk/conflicts/<id>/<n>/ours  第 n 次同步有衝突時，同步前的 head（D176：「同步前的變更集 head 保留成 Git ref」）
  * refs/specdesk/conflicts/<id>/<n>/base  同一次同步前的 base（崩潰在資料庫記下衝突之前時，用它重算衝突的資源）
  * refs/specdesk/remote-backups/<id>   列出、還原遠端備份時暫時 fetch 下來的備份 commit
+ * refs/specdesk/backups/<id>          最近一次建立的備份 commit；下一個備份把它帶成 parent，所以 push 不必強制更新
+ *                                     （遠端的備份不是祖先時拒絕，不覆蓋，23 §3 第 7 點）
  * ```
  *
  * 變更集的 head 不放在 `refs/heads/` 底下：repo 的分支可能叫 `specdesk`（`refs/heads/specdesk` 和
@@ -37,6 +39,9 @@ export const baseRef = (id: string): string => `${BASE_REF_PREFIX}${id}`
 /** 第 `sync` 次同步有衝突時保留的 ref：`ours` 是同步前的 head，`base` 是同步前的 base（崩潰後重算衝突用）。 */
 export const conflictRef = (id: string, sync: number, side: 'ours' | 'base'): string => `${CONFLICT_REF_PREFIX}${id}/${sync}/${side}`
 export const fetchedBackupRef = (id: string): string => `${FETCHED_BACKUP_REF_PREFIX}${id}`
+export const BACKUP_CHAIN_REF_PREFIX = 'refs/specdesk/backups/'
+/** 最近一次建立的備份 commit（推之前就更新）：下一個備份把它當成 parent，push 才會是 fast-forward。 */
+export const backupChainRef = (id: string): string => `${BACKUP_CHAIN_REF_PREFIX}${id}`
 
 /** 遠端備份的 ref（D87）：G0 的寫入測試決定用哪一種（`backupRefKind`，clone 時定下）。 */
 export function remoteBackupRef(kind: 'ref' | 'branch', id: string): string {
@@ -168,10 +173,23 @@ export async function resetWorktree(session: GitSession, worktree: string, commi
 	check('reset the worktree', await session.run([...WRITE_CONFIG, 'reset', '--quiet', '--hard', commit], { cwd: worktree }))
 }
 
-/** 兩個 commit 之間改到的 Workspace 檔案（repo 裡的相對路徑），不偵測改名。 */
-export async function changedPaths(session: GitSession, cwd: string, from: string, to: string, workspacePath: string): Promise<readonly string[]> {
-	const out = check('diff', await session.run(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', from, to, '--', workspacePath], { cwd }))
+/**
+ * 兩個 commit 之間改到的檔案（repo 裡的相對路徑），不偵測改名。給了 `workspacePath` 時只看 Workspace 資料夾；
+ * `undefined` 是整個 repo（還原時找出不採用的、Workspace 以外的變更）。
+ */
+export async function changedPaths(session: GitSession, cwd: string, from: string, to: string, workspacePath: string | undefined): Promise<readonly string[]> {
+	const out = check('diff', await session.run(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', from, to, ...(workspacePath === undefined ? [] : ['--', workspacePath])], { cwd }))
 	return out.split('\0').filter(path => path !== '')
+}
+
+/**
+ * worktree 裡的一個檔案換成 `commit` 的版本（`commit` 沒有那個檔案就刪掉）：採用目標分支的版本解衝突（23 §4 第 2 點）。
+ * 呼叫端持有儲存引擎的鎖。
+ */
+export async function takeFileFrom(session: GitSession, worktree: string, commit: string, path: string): Promise<void> {
+	const listed = check('list a file', await session.run(['ls-tree', '--full-tree', '--name-only', commit, '--', path], { cwd: worktree }))
+	if (listed.split('\n').includes(path)) check('take the target version', await session.run([...WRITE_CONFIG, 'checkout', '--quiet', commit, '--', path], { cwd: worktree }))
+	else check('take the target deletion', await session.run([...WRITE_CONFIG, 'rm', '-q', '-f', '--ignore-unmatch', '--', path], { cwd: worktree }))
 }
 
 /**
@@ -214,23 +232,57 @@ export async function commitMessage(session: GitSession, cwd: string, commit: st
 	return check('read a commit', await session.run(['show', '-s', '--format=%B', commit], { cwd }))
 }
 
-/** 建立備份 commit：樹和 `head` 相同、parent 是 `head`，訊息帶 trailer（D87、D184）。不移動任何 ref。 */
-export async function createBackupCommit(session: GitSession, cwd: string, head: string, message: string): Promise<string> {
-	return check('create the backup commit', await session.run([...WRITE_CONFIG, 'commit-tree', `${head}^{tree}`, '-p', head, '-m', message], { cwd })).trim()
+/**
+ * 建立備份 commit（D87、D184）：樹和 `head` 相同，第一個 parent 是 `head`，接著是還沒解的衝突的同步前 head（我方的
+ * 版本，23 §3 第 7 點「衝突也要備份」），最後是上一個備份 commit（`previous`，讓這次的 push 是 fast-forward）。訊息帶
+ * trailer。不移動任何 ref。
+ */
+export async function createBackupCommit(session: GitSession, cwd: string, input: Readonly<{ head: string; ours: readonly string[]; previous?: string; message: string }>): Promise<string> {
+	const parents = [...new Set([input.head, ...input.ours, ...(input.previous ? [input.previous] : [])])]
+	return check('create the backup commit', await session.run([...WRITE_CONFIG, 'commit-tree', `${input.head}^{tree}`, ...parents.flatMap(parent => ['-p', parent]), '-m', input.message], { cwd })).trim()
 }
 
-/** 推一個 commit 到遠端的 ref（備份會改寫歷史，所以強制更新；只推 specdesk 自己的備份 ref）。 */
-export async function pushRef(session: GitSession, cwd: string, target: RemoteTarget, commit: string, remoteRef: string): Promise<Readonly<{ ok: true }> | GitFailure> {
-	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', '--porcelain', '--', target.url, `+${commit}:${remoteRef}`], { cwd })
-	return result.ok ? { ok: true } : failureOf(result)
+/** push 被拒絕是因為遠端的 ref 不是這次要推的 commit 的祖先（non-fast-forward）。 */
+export type PushFailure = GitFailure & Readonly<{ diverged: boolean }>
+
+/**
+ * 推一個 commit 到遠端的 ref，**不強制更新**：遠端已經有的備份必須是這次要推的 commit 的祖先，否則拒絕、不覆蓋
+ * （23 §3 第 7 點〔推得：D87〕）。拒絕時 `diverged` 是 true。
+ */
+export async function pushRef(session: GitSession, cwd: string, target: RemoteTarget, commit: string, remoteRef: string): Promise<Readonly<{ ok: true }> | PushFailure> {
+	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', '--', target.url, `${commit}:${remoteRef}`], { cwd })
+	if (result.ok) return { ok: true }
+	return { ...failureOf(result), diverged: /non-fast-forward|\(fetch first\)|\(stale info\)|Updates were rejected because/iu.test(result.stderr) }
 }
 
-/** 刪掉遠端的 ref；遠端本來就沒有時也算成功。 */
-export async function deleteRemoteRef(session: GitSession, cwd: string, target: RemoteTarget, remoteRef: string): Promise<Readonly<{ ok: true }> | GitFailure> {
-	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', '--', target.url, `:${remoteRef}`], { cwd })
+/**
+ * 刪掉遠端的 ref，只在它還是 `expected` 時刪（`--force-with-lease`）；遠端本來就沒有時也算成功。遠端換成了別的 commit
+ * 時拒絕（`diverged`），不刪掉別人推上去的東西。
+ */
+export async function deleteRemoteRef(session: GitSession, cwd: string, target: RemoteTarget, remoteRef: string, expected: string): Promise<Readonly<{ ok: true }> | PushFailure> {
+	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${remoteRef}:${expected}`, '--', target.url, `:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
 	if (/remote ref does not exist|unable to delete '[^']*': remote ref does not exist/iu.test(result.stderr)) return { ok: true }
-	return failureOf(result)
+	return { ...failureOf(result), diverged: /stale info|non-fast-forward/iu.test(result.stderr) }
+}
+
+/** 一個 commit 的 parent。 */
+export async function commitParents(session: GitSession, cwd: string, commit: string): Promise<readonly string[]> {
+	return check('read the parents', await session.run(['show', '-s', '--format=%P', commit], { cwd })).trim().split(/\s+/u).filter(isCommitId)
+}
+
+/** 這個 ref 是不是 symbolic ref（例如 `refs/remotes/origin/HEAD`），不是分支。 */
+export async function isSymbolicRef(session: GitSession, cwd: string, ref: string): Promise<boolean> {
+	return (await session.run(['symbolic-ref', '--quiet', ref], { cwd })).ok
+}
+
+/**
+ * 把 worktree 還原成 HEAD（寫入失敗時：引擎已經寫到 worktree、但這次寫入不算數）：追蹤的檔案回到 HEAD，Workspace
+ * 資料夾裡沒有追蹤的檔案刪掉。呼叫端持有儲存引擎的鎖。
+ */
+export async function discardWorktreeChanges(session: GitSession, worktree: string, workspacePath: string): Promise<void> {
+	check('reset the worktree', await session.run([...WRITE_CONFIG, 'reset', '--quiet', '--hard', 'HEAD'], { cwd: worktree }))
+	check('clean the Workspace', await session.run([...WRITE_CONFIG, 'clean', '-q', '-f', '-d', '-x', '--', workspacePath], { cwd: worktree }))
 }
 
 /** 遠端某個前綴底下的 ref（`ls-remote`）。 */
