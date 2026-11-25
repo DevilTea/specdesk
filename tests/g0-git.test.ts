@@ -499,6 +499,9 @@ describe('git failures', () => {
 		expect(classifyGitFailure({ stderr: 'error: cannot run ssh: No such file or directory\nfatal: unable to fork' })).toBe('local')
 		expect(classifyGitFailure({ stderr: 'error: unable to create file x: No such file or directory' })).toBe('local')
 		expect(classifyGitFailure({ stderr: 'fatal: \'origin\' does not appear to be a git repository\nfatal: Could not read from remote repository.' })).toBe('local')
+		// Linux 的 dash 執行 GIT_SSH_COMMAND 時，argv0 是整段指令，所以訊息開頭帶空白（CI 上實際的格式）。
+		expect(classifyGitFailure({ stderr: 'ssh -F /dev/null -o IdentityAgent=none: 1: ssh: not found\nfatal: Could not read from remote repository.' })).toBe('local')
+		expect(classifyGitFailure({ stderr: 'sh: 1: ssh: not found' })).toBe('local')
 	})
 
 	it('classifies a missing ssh, with the message the shell really prints, as a local problem (F5)', async () => {
