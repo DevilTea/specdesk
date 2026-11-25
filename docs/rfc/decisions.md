@@ -227,6 +227,7 @@
 | D192 | 平台政策的預設值：只有平台管理員能建立專案、token 最長效期 365 天、密碼最短 12 個字元、登入頻率限制每 60 秒 10 次；都可以用環境變數調整 | [29](cross-cutting/29-platform-accounts.md) |
 | D193 | 平台管理的 CLI 指令（例如建立第一位平台管理員）可以在伺服器執行時使用；它們只寫平台資料庫，不碰 clone、worktree 和交易日誌，也不取得實例守衛 | [29](cross-cutting/29-platform-accounts.md) |
 | D194 | 實例守衛也記在資料庫：資料庫裡放一筆實例租約（實例 ID 加心跳時間），另一個實例的租約還有效就拒絕啟動，過期後才能接手；防止不同資料目錄的實例共用同一個 PostgreSQL（補充 D191） | [20](cross-cutting/20-storage-identity.md)、[25](cross-cutting/25-deployment.md)、[29](cross-cutting/29-platform-accounts.md) |
+| D195 | 本機帳號的細節：重新產生設定連結就是重設密碼，同時清掉目前的密碼；設定連結預設 24 小時有效；session 閒置 14 天或登入滿 30 天失效；停用或拿掉最後一位平台管理員不擋，由 CLI 補救；平台 audit log 不記登入成功或失敗（失敗由頻率限制處理） | [29](cross-cutting/29-platform-accounts.md) |
 
 ## 既有、可以重用的決策
 
