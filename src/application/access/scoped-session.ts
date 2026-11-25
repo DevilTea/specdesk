@@ -15,6 +15,7 @@ import {
 	type PublicLease,
 } from './leases'
 import {
+	ACCESS_OPERATIONS,
 	authorizeLeaseAcquire,
 	authorizeOperation,
 	effectiveKeys,
@@ -45,7 +46,7 @@ export type AccessRefusal = Readonly<{
 	/** `auth.scope_denied`，或專案狀態不開放這個操作時的 `project.*`（P0-06）。 */
 	code: 'auth.scope_denied' | ProjectStateRefusalCode
 	/** The permission keys the request lacks (Clause 01a11485-f9bd-78a3-a1d0-1b4f64e9883e). */
-	requiredKeys: readonly PermissionKey[]
+	requiredKeys: readonly string[]
 	message: string
 	diagnostics: readonly Diagnostic[]
 }>
@@ -89,7 +90,7 @@ export interface ScopedWorkspaceSession {
 	 * 在寫入閘門裡執行 `run`（P0-06）：重新檢查專案狀態和成員資格，不通過時回傳拒絕。給不經過 `write` 的改變
 	 * （例如 MCP 的租約）使用。
 	 */
-	guard<T>(operation: AccessOperation, key: string, run: () => T | Promise<T>): Promise<T | AccessRefusal>
+	guard<T>(operation: AccessOperation, key: string, run: () => T | Promise<T>, rosterKeys?: readonly PermissionKey[]): Promise<T | AccessRefusal>
 	authorize(operation: AccessOperation): ScopeDenied | ProjectStateDenied | undefined
 	readPointResource(kind: PointResourceKind, key: string): Promise<PointResourceRead | undefined>
 	/** The Access presets resource; `workspace.read` only, HTTP only (Rule 01a11c09-cbea-7341-9d5a-01719e9c5d94). */
@@ -107,13 +108,14 @@ export interface ScopedWorkspaceSession {
 }
 
 /** 專案狀態不開放這個操作（P0-06）：沒有缺少的權限 key。寫入前最後一刻發現已經不是成員時是 `auth.scope_denied`。 */
-export type ProjectStateDenied = Readonly<{ code: ProjectStateRefusalCode | 'auth.scope_denied'; requiredKeys: readonly PermissionKey[]; message: string }>
+export type ProjectStateDenied = Readonly<{ code: ProjectStateRefusalCode | 'auth.scope_denied'; requiredKeys: readonly string[]; message: string }>
 
 /**
  * 寫入前最後一刻的檢查（P0-06，`src/server/projects/write-gate.ts`）：在專案的寫入閘門裡重新讀專案狀態和成員資格，
- * 通過才執行 `run`。封存之後就不會有寫入落地，即使請求在封存之前就開始了。
+ * 通過才執行 `run`。封存之後就不會有寫入落地，即使請求在封存之前就開始了。P0-07：`rosterKeys` 是這次寫入需要的名冊 key，
+ * 閘門換成專案權限、用當下的權限再檢查一次。
  */
-export type ScopedWriteGuard = <T>(operation: AccessOperation, run: () => Promise<T>) => Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; refusal: Readonly<{ code: ProjectStateRefusalCode | 'auth.scope_denied'; message: string }> }>>
+export type ScopedWriteGuard = <T>(operation: AccessOperation, run: () => Promise<T>, rosterKeys: readonly PermissionKey[]) => Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; refusal: Readonly<{ code: ProjectStateRefusalCode | 'auth.scope_denied'; message: string; requiredKeys?: readonly string[] }> }>>
 
 export class AccessDeniedError extends Error {
 	readonly refusal: ScopeDenied
@@ -210,10 +212,10 @@ export function createScopedWorkspaceSession(
 		}
 		let result: R
 		try {
-			const guarded = options.writeGuard ? await options.writeGuard(operation, run) : { ok: true as const, value: await run() }
+			const guarded = options.writeGuard ? await options.writeGuard(operation, run, ACCESS_OPERATIONS[operation].requiredKeys) : { ok: true as const, value: await run() }
 			if (!guarded.ok) {
 				ticket?.abort()
-				return refusalFromScope(key, { code: guarded.refusal.code, requiredKeys: [], message: guarded.refusal.message })
+				return refusalFromScope(key, { code: guarded.refusal.code, requiredKeys: guarded.refusal.requiredKeys ?? [], message: guarded.refusal.message })
 			}
 			result = guarded.value
 		}
@@ -256,10 +258,10 @@ export function createScopedWorkspaceSession(
 		transport,
 		assert,
 		authorize: operation => denied(operation),
-		async guard(operation, key, run) {
+		async guard(operation, key, run, rosterKeys) {
 			if (!options.writeGuard) return run()
-			const guarded = await options.writeGuard(operation, async () => run())
-			return guarded.ok ? guarded.value : refusalFromScope(key, { code: guarded.refusal.code, requiredKeys: [], message: guarded.refusal.message })
+			const guarded = await options.writeGuard(operation, async () => run(), rosterKeys ?? ACCESS_OPERATIONS[operation].requiredKeys)
+			return guarded.ok ? guarded.value : refusalFromScope(key, { code: guarded.refusal.code, requiredKeys: guarded.refusal.requiredKeys ?? [], message: guarded.refusal.message })
 		},
 
 		async readPointResource(kind, key) { assert('readPointResource'); return app.readPointResource(kind, key) },

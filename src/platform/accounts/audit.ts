@@ -23,11 +23,23 @@ import type { PlatformSchema } from '../database/schema'
  *   `project.member_removed`、`project.member_roles_changed`、`project.role_created`、`project.role_updated`、
  *   `project.role_deleted`、`project.state_changed`。P0-16 的操作紀錄沿用這些紀錄。
  *
+ * P0-07 記下的事件（專案層級）：`project.token_created`、`project.token_updated`（D198）、`project.token_revoked`（22 §1.2；
+ * `details.reason` 是撤銷的原因，包括 D199 的最長效期和 D200 的專案管理者撤銷）。`details` 只有 token 的
+ * 內部 ID、類型、擁有者、職責、範圍和到期時間，不放 token 字串或雜湊。
+ *
  * 登入成功或失敗不記：RFC 沒有要求，失敗交給頻率限制處理，也不讓猜密碼的人灌爆資料庫。
  * `details` 不放機密（權杖、密碼、雜湊都不放）。
  */
 export type AuditActor
-	= | Readonly<{ kind: 'account'; accountId: string }>
+	= | Readonly<{
+		kind: 'account'
+		accountId: string
+		/**
+		 * 透過專案的 token 操作時（P0-07，22 §1.2 的〔推得：D123〕）：token 和它這次請求有效的權限。專案服務的授權用這組
+		 * 權限（不是帳號的全部權限），audit log 的 `actor_label` 記成 `token:<id>`。
+		 */
+		via?: Readonly<{ tokenId: string; projectId: string; permissions: readonly string[] }>
+	}>
 		| Readonly<{ kind: 'cli'; label: string }>
 		| Readonly<{ kind: 'anonymous' }>
 		| Readonly<{ kind: 'system' }>
@@ -54,6 +66,9 @@ export type AuditAction
 		| 'project.role_updated'
 		| 'project.role_deleted'
 		| 'project.state_changed'
+		| 'project.token_created'
+		| 'project.token_revoked'
+		| 'project.token_updated'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'
@@ -90,7 +105,7 @@ export async function recordAudit(executor: Kysely<PlatformSchema>, event: Audit
 		project_id: event.projectId ?? null,
 		actor_kind: event.actor.kind,
 		actor_account_id: event.actor.kind === 'account' ? event.actor.accountId : null,
-		actor_label: event.actor.kind === 'cli' ? event.actor.label : null,
+		actor_label: event.actor.kind === 'cli' ? event.actor.label : event.actor.kind === 'account' && event.actor.via ? `token:${event.actor.via.tokenId}` : null,
 		action: event.action,
 		target_kind: event.target?.kind ?? null,
 		target_id: event.target?.id ?? null,

@@ -550,6 +550,22 @@
       "credentials_invalid": "這個專案的 Git 認證失效，寫入和 merge 已暫停；專案管理更新認證後就會恢復。",
       "archived": "這個專案已封存，只能讀取。",
       "not_archived": "請先封存專案。"
+    },
+    "token": {
+      "invalid_name": "token 名稱是一行文字，最多 80 個字元。",
+      "invalid_type": "請選擇 Agent token 或個人 token。",
+      "invalid_expiry": "請選擇未來的到期日。",
+      "expiry_too_long": "到期日超過這個平台允許的最長效期。",
+      "invalid_roles": "只有 Agent token 能限定職責，而且至少要選一個。",
+      "role_not_held": "Agent token 只能代表你在這個專案擁有的職責。",
+      "unknown_permission": "其中一個權限不是已知的權限 key。",
+      "permission_exceeds_cap": "token 最多只能帶你目前擁有的權限。",
+      "agent_ungrantable": "Agent token 永遠不能帶核准、定案、merge、分支、release 或專案管理的權限。",
+      "policy_forbids": "這個專案或平台不允許個人 token 帶這些權限。",
+      "not_found": "找不到這個 token，或它不是你的。",
+      "session_required": "請登入 Workbench 管理自己的 token。",
+      "type_immutable": "token 的類型不能改，請另外建立一個 token。",
+      "not_active": "這個 token 已經撤銷或過期，不能再調整。"
     }
   },
   "diagnosticFallback": {
@@ -573,6 +589,7 @@
     "instance": "另一個 specdesk 實例正在使用這個資料目錄或資料庫。",
     "project": "這個專案目前無法使用。",
     "account": "無法變更平台帳號。",
-    "platform": "平台管理拒絕了這個請求。"
+    "platform": "平台管理拒絕了這個請求。",
+    "token": "token 無法變更。"
   }
 }

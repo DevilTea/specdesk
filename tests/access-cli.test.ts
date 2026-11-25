@@ -13,8 +13,8 @@ import { runAccessCommand } from '../src/cli/access'
 import { currentBootTimeMs, resetBootIdForTests } from '../src/persistence/boot-staleness'
 import { acquireDataDirectoryGuard, createInstanceHolder, INSTANCE_HOLDER_FILE } from '../src/platform/instance-guard'
 import { runAccountCommand } from '../src/cli/accounts'
-import { setMember, verifyCredential } from '../src/server/access/roster'
-import { AccessService, agentAccessOption } from '../src/server/access/service'
+import { setMember } from '../src/server/access/roster'
+import { AccessService } from '../src/server/access/service'
 import { AccessStore, accessStorePaths } from '../src/server/access/store'
 import { presetKeys } from './support/access'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -53,12 +53,13 @@ describe('specdesk access commands', () => {
 		const { workspace, run } = await setup()
 		expect((await run('member', 'list', '--workspace', workspace)).out).toContain('No roster yet')
 		expect(await run('member', 'add', 'deviltea', '--preset', 'Owner', '--workspace', workspace)).toMatchObject({ code: 0 })
-		expect(await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('specdesk token create') })
+		expect(await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)).toMatchObject({ code: 0 })
+		expect((await run('member', 'add', 'bot-2', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)).out).not.toContain('specdesk token')
 		const list = await run('member', 'list', '--workspace', workspace)
 		expect(list.out).toMatch(/Roster [a-z2-7]{4} for /u)
 		expect(list.out).toContain(workspace)
-		expect(list.out).toMatch(/NICKNAME\s+KIND\s+ACCESS\s+TOKENS\s+ACCOUNT\s+KEYS/u)
-		expect(list.out).toMatch(new RegExp(`claude\\s+agent\\s+Editor\\s+0\\s+-\\s+${presetKeys('editor', 'agent').length}$`, 'mu'))
+		expect(list.out).toMatch(/NICKNAME\s+KIND\s+ACCESS\s+ACCOUNT\s+KEYS/u)
+		expect(list.out).toMatch(new RegExp(`claude\\s+agent\\s+Editor\\s+-\\s+${presetKeys('editor', 'agent').length}$`, 'mu'))
 		expect(await run('member', 'set', 'deviltea', '--preset', 'Editor', '--workspace', workspace)).toMatchObject({ code: 1, err: expect.stringContaining('last human holder of `members.manage`') })
 		expect(await run('member', 'set', 'claude', '--nickname', 'claude-main', '--workspace', workspace)).toMatchObject({ code: 0 })
 		expect(await run('member', 'set', 'claude-main', '--workspace', workspace)).toMatchObject({ code: 2 })
@@ -66,33 +67,11 @@ describe('specdesk access commands', () => {
 		expect((await run('member', 'list', '--workspace', workspace)).out).not.toContain('claude')
 	})
 
-	it('creates a token once, lists it without the secret, and revokes it', async () => {
-		const { workspace, home, run } = await setup()
-		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
-		const created = await run('token', 'create', '--member', 'claude', '--label', 'laptop', '--workspace', workspace)
-		expect(created.code).toBe(0)
-		const token = created.out.match(/specdesk_t_[a-z2-7]{4}_[a-z2-7]{10}_[a-z2-7]{52}/u)?.[0]
-		expect(token).toBeDefined()
-		expect(created.out).toContain('never commit it')
-		const id = token!.split('_')[3]!
-		const listed = await run('token', 'list', '--workspace', workspace)
-		expect(listed.out).toContain(id)
-		expect(listed.out).toContain('laptop')
-		expect(listed.out).not.toContain(token!)
-		const store = (await AccessStore.open({ workspaceRoot: workspace, home }))!
-		expect(verifyCredential(store.data, token!, Date.now()).ok).toBe(true)
-		// The LAN flag is gone (Discussion #174): every Token works on every accepted origin.
-		expect(await run('token', 'create', '--member', 'claude', '--expires', 'never', '--lan', '--workspace', workspace)).toMatchObject({ code: 2, err: expect.stringContaining('Unknown option --lan.') })
-		expect((await run('token', 'create', '--member', 'claude', '--expires', 'never', '--workspace', workspace)).out).not.toMatch(/LAN|loopback only/u)
-		expect((await run('token', 'list', '--workspace', workspace)).out).not.toContain('LAN')
-		expect(await run('token', 'create', '--member', 'claude', '--expires', 'soon', '--workspace', workspace)).toMatchObject({ code: 2 })
-		expect(await run('token', 'revoke', id, '--workspace', workspace)).toMatchObject({ code: 0 })
-		await store.refresh({ force: true })
-		expect(verifyCredential(store.data, token!, Date.now()).ok).toBe(false)
-		expect((await run('token', 'list', '--workspace', workspace)).out).not.toContain(id)
-		expect((await run('token', 'list', '--all', '--workspace', workspace)).out).toMatch(new RegExp(`${id}.*revoked`, 'u'))
+	it('explains that specdesk token was replaced by project tokens (P0-07)', async () => {
+		const { workspace, run } = await setup()
+		for (const sub of ['create', 'list', 'revoke'])
+			expect(await run('token', sub, '--workspace', workspace)).toMatchObject({ code: 2, err: expect.stringContaining('specdesk project token list|revoke <slug>') })
 	})
-
 	it('links a human member to a platform account with --account, refusing an Agent, a missing account and a second link (P0-05)', async () => {
 		const { workspace, home, run, runWithEnv } = await setup()
 		const platform = { SPECDESK_SECRET_KEY: process.env.SPECDESK_SECRET_KEY! }
@@ -117,9 +96,9 @@ describe('specdesk access commands', () => {
 		// --account reads the platform configuration, so it needs SPECDESK_SECRET_KEY like the server.
 		expect(await run('member', 'set', 'mei', '--account', 'kai-account', '--workspace', workspace)).toMatchObject({ code: 2, err: expect.stringContaining('SPECDESK_SECRET_KEY is not set') })
 		const list = await runWithEnv(platform, 'member', 'list', '--workspace', workspace)
-		expect(list.out).toMatch(/NICKNAME\s+KIND\s+ACCESS\s+TOKENS\s+ACCOUNT\s+KEYS/u)
-		expect(list.out).toMatch(/mei\s+human\s+Reviewer\s+0\s+mei-account\s+/u)
-		expect(list.out).toMatch(/claude\s+agent\s+Editor\s+0\s+-\s+/u)
+		expect(list.out).toMatch(/NICKNAME\s+KIND\s+ACCESS\s+ACCOUNT\s+KEYS/u)
+		expect(list.out).toMatch(/mei\s+human\s+Reviewer\s+mei-account\s+/u)
+		expect(list.out).toMatch(/claude\s+agent\s+Editor\s+-\s+/u)
 		expect(await runWithEnv(platform, 'member', 'set', 'mei', '--no-account', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('not linked to a platform account') })
 		await store.refresh({ force: true })
 		expect(store.data.members.find(member => member.nickname === 'mei')).not.toHaveProperty('accountId')
@@ -185,13 +164,12 @@ describe('specdesk access commands', () => {
 		expect(await create()).toBe('http://127.0.0.1:4555')
 	})
 
-	it('copies a roster to a new Workspace path once, keeping tokens and account links', async () => {
+	it('copies a roster to a new Workspace path once, keeping account links and never tokens (P0-07)', async () => {
 		const { base, workspace, home, run } = await setup()
 		await run('member', 'add', 'deviltea', '--preset', 'Owner', '--workspace', workspace)
 		await run('member', 'add', 'claude', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspace)
 		const accountId = randomUUID()
 		await (await AccessStore.open({ workspaceRoot: workspace, home }))!.update(file => setMember(file, 'deviltea', { accountId }))
-		const token = (await run('token', 'create', '--member', 'claude', '--workspace', workspace)).out.match(/specdesk_t_\S+/u)![0]
 		const worktree = join(base, 'worktree', 'design')
 		await writeCurrentWorkspace(worktree)
 		// The target already has a roster (for example one specdesk dev bootstrapped): --replace is required.
@@ -200,6 +178,7 @@ describe('specdesk access commands', () => {
 		const copied = await run('access', 'copy', '--from', workspace, '--workspace', worktree, '--replace')
 		expect(copied.code).toBe(0)
 		expect(copied.out).toContain(`Source roster: ${workspace}`)
+		expect(copied.out).toContain('Tokens are not copied')
 		const source = (await AccessStore.open({ workspaceRoot: workspace, home }))!
 		const target = (await AccessStore.open({ workspaceRoot: worktree, home }))!
 		expect(target.data.hint).not.toBe(source.data.hint)
@@ -208,11 +187,7 @@ describe('specdesk access commands', () => {
 		expect(target.data.members[0]).toMatchObject({ accountId })
 		expect(target.data.invites).toEqual([])
 		expect(target.data.sessions).toEqual([])
-		expect(verifyCredential(target.data, token, Date.now())).toMatchObject({ ok: true, member: { nickname: 'claude' } })
-		// One-time copy: a revoke in one roster does not reach the other.
-		await run('token', 'revoke', token.split('_')[3]!, '--workspace', worktree)
-		await source.refresh({ force: true })
-		expect(verifyCredential(source.data, token, Date.now()).ok).toBe(true)
+		expect(target.data.tokens).toEqual([])
 		// The old directory may already be gone.
 		await rm(workspace, { recursive: true, force: true })
 		const third = join(base, 'third')
@@ -314,9 +289,10 @@ describe('specdesk access commands', () => {
 		expect(result.status).toBe(0)
 		expect(result.stdout).toContain('Added human member mei (Viewer, 2 keys)')
 		const help = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' }).stdout
-		for (const command of ['member add', '--preset <name>', '--all-keys', '--grant <k,...>', '--account <username>', 'member list [--keys]', 'token create', 'access copy', 'account create <username> [--admin]', 'account setup-link <username>'])
+		for (const command of ['member add', '--preset <name>', '--all-keys', '--grant <k,...>', '--account <username>', 'member list [--keys]', 'project token list <slug>', 'access copy', 'account create <username> [--admin]', 'account setup-link <username>'])
 			expect(help).toContain(command)
-		expect(help).toMatch(/Copy members and tokens from another Workspace path,\s+once/u)
+		expect(help).toMatch(/Copy members from another Workspace path,\s+once/u)
+		expect(help).not.toContain('token create')
 		expect(help).not.toContain('--lan')
 		// 名冊的 member 指令沒有 --role（Clause 01a1144e-5660）；專案成員的指令（P0-06）才用職責。
 		const memberLines = help.split('\n').filter(item => /^\s+member (?:add|set) <nick>/u.test(item))
@@ -443,11 +419,11 @@ describe('specdesk member on permission keys and Access presets (issue #142)', (
 		expect(await run('member', 'set', 'mei', '--grant', 'reviews.write,future.capability', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('Updated mei: human, Custom, 4 keys.') })
 		expect((await storedMembers(home, workspace))[1]!.keys).toEqual([...presetKeys('viewer'), 'reviews.write', 'future.capability'])
 		const list = await run('member', 'list', '--workspace', workspace)
-		expect(list.out).toMatch(/deviltea\s+human\s+Owner\s+0\s+-\s+19$/mu)
-		expect(list.out).toMatch(/mei\s+human\s+Custom\s+0\s+-\s+4$/mu)
+		expect(list.out).toMatch(/deviltea\s+human\s+Owner\s+-\s+19$/mu)
+		expect(list.out).toMatch(/mei\s+human\s+Custom\s+-\s+4$/mu)
 		const full = await run('member', 'list', '--keys', '--workspace', workspace)
-		expect(full.out).toMatch(/mei\s+human\s+Custom\s+0\s+-\s+workspace\.read, product-kit\.source\.read, reviews\.write, future\.capability \(unknown\)$/mu)
-		expect(full.out).toMatch(new RegExp(`deviltea\\s+human\\s+Owner\\s+0\\s+-\\s+${PERMISSION_KEYS.join(', ').replaceAll('.', '\\.')}$`, 'mu'))
+		expect(full.out).toMatch(/mei\s+human\s+Custom\s+-\s+workspace\.read, product-kit\.source\.read, reviews\.write, future\.capability \(unknown\)$/mu)
+		expect(full.out).toMatch(new RegExp(`deviltea\\s+human\\s+Owner\\s+-\\s+${PERMISSION_KEYS.join(', ').replaceAll('.', '\\.')}$`, 'mu'))
 	})
 
 	it('keeps a stored key unknown to this version when a preset is applied, so the label is Custom (owner ruling of 2026-10-11 on PR #189)', async () => {
@@ -461,7 +437,7 @@ describe('specdesk member on permission keys and Access presets (issue #142)', (
 		// The preset replaces only the keys this version knows.
 		expect(await run('member', 'set', 'mei', '--preset', 'Viewer', '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('Updated mei: human, Custom, 3 keys.') })
 		expect((await storedMembers(home, workspace))[1]!.keys).toEqual([...presetKeys('viewer'), 'future.key'])
-		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+0\s+-\s+3$/mu)
+		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+-\s+3$/mu)
 		// --grant and --revoke of known keys keep it too.
 		expect(await run('member', 'set', 'mei', '--grant', 'reviews.write', '--revoke', 'product-kit.source.read', '--workspace', workspace)).toMatchObject({ code: 0 })
 		expect((await storedMembers(home, workspace))[1]!.keys).toEqual(['workspace.read', 'reviews.write', 'future.key'])
@@ -479,7 +455,7 @@ describe('specdesk member on permission keys and Access presets (issue #142)', (
 		expect(added.out + added.err).toContain(`The Old editor preset holds ${removed.join(', ')}, unknown to this specdesk version; they were not applied.`)
 		expect((await storedMembers(home, workspace))[0]!.keys).toEqual(['workspace.read', 'reviews.write'])
 		// A member made from it is labeled Custom, since no preset equals its keys.
-		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+0\s+-\s+2$/mu)
+		expect((await run('member', 'list', '--workspace', workspace)).out).toMatch(/mei\s+human\s+Custom\s+-\s+2$/mu)
 	})
 
 	it('says a humanOnly key revoked from an Agent was never granted to it, not that it was not held', async () => {
@@ -496,17 +472,12 @@ describe('specdesk member on permission keys and Access presets (issue #142)', (
 		].join('\n'))
 	})
 
-	it('prints a startup command for an Agent that works as printed (Rule 01a11c09-b9a6)', async () => {
-		const { home, workspace, run } = await setup()
+	it('says in the startup notice how an Agent gets a project token, not a roster command (P0-07)', async () => {
+		const { home, workspace } = await setup()
 		const store = (await AccessStore.open({ workspaceRoot: workspace, home, create: true }))!
 		const banner = await new AccessService({ store, leases: createLeaseManager() }).startupNotice()
-		const command = banner!.find(line => line.includes('specdesk member add claude'))!.trim()
-		expect(command).toBe(`specdesk member add claude --workspace ${workspace} --kind agent --preset Editor`)
-		expect(await run(...command.split(' ').slice(1))).toMatchObject({ code: 0, out: expect.stringContaining('Added agent member claude (Editor,') })
-		// A Workspace without presets gets --keys instead, which works too.
-		const fallback = agentAccessOption([])
-		expect(fallback).toBe(`--keys ${presetKeys('editor', 'agent').join(',')}`)
-		expect(await run('member', 'add', 'claude-2', '--kind', 'agent', ...fallback.split(' '), '--workspace', workspace)).toMatchObject({ code: 0, out: expect.stringContaining('(Editor,') })
-		expect(agentAccessOption([{ id: 'qa', name: 'QA team' }])).toBe('--preset \'QA team\'')
+		expect(banner!.join('\n')).toContain('POST /api/projects/<slug>/tokens')
+		expect(banner!.join('\n')).not.toContain('specdesk token create')
+		expect(banner!.join('\n')).not.toContain('--kind agent')
 	})
 })

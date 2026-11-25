@@ -7,6 +7,7 @@ import type { AuditActor } from '../platform/accounts/audit'
 import { loadPlatformConfig, type PlatformConfig } from '../platform/config'
 import { DatabaseError, openDatabase, type PlatformDatabase } from '../platform/database/connection'
 import { ProjectService } from '../platform/projects/service'
+import { TokenService } from '../platform/projects/tokens'
 import { PLATFORM_MIGRATIONS } from '../platform/database/migrations'
 import { checkSchemaState, migrateToLatest, readSchemaState } from '../platform/database/migrator'
 
@@ -36,18 +37,23 @@ export async function withPlatformAccounts<T>(
 }
 
 /**
- * 平台帳號和專案（P0-06）一起用：同一條連線上的 {@link AccountService} 和 {@link ProjectService}。schema 的規則和
+ * 平台帳號和專案（P0-06）一起用：同一條連線上的 {@link AccountService}、{@link ProjectService} 和 {@link TokenService}（P0-07）。schema 的規則和
  * {@link withPlatformAccounts} 相同。
  */
 export async function withPlatformProjects<T>(
 	env: Readonly<Record<string, string | undefined>>,
-	run: (services: Readonly<{ accounts: AccountService; projects: ProjectService }>, config: PlatformConfig) => Promise<T>,
+	run: (services: Readonly<{ accounts: AccountService; projects: ProjectService; tokens: TokenService }>, config: PlatformConfig) => Promise<T>,
 	options: PlatformAccountsOptions<T> = {},
 ): Promise<T> {
-	return withPlatformDatabase(env, (database, config) => run({
-		accounts: new AccountService({ db: database.db, signer: config.secretKey.sessions, policy: config.policy, providers: config.auth.providers }),
-		projects: new ProjectService({ db: database.db, policy: config.policy }),
-	}, config), options)
+	return withPlatformDatabase(env, (database, config) => {
+		const projects = new ProjectService({ db: database.db, policy: config.policy })
+		return run({
+			accounts: new AccountService({ db: database.db, signer: config.secretKey.sessions, policy: config.policy, providers: config.auth.providers }),
+			projects,
+			// P0-07：CLI 只列出和撤銷 token（`specdesk project token`），不發 token。
+			tokens: new TokenService({ db: database.db, projects, policy: () => config.policy }),
+		}, config)
+	}, options)
 }
 
 async function withPlatformDatabase<T>(

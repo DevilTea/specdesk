@@ -4,6 +4,11 @@ import type { AccountPrincipal, Principal, SessionAccount } from '../../applicat
 import { authorizeOperation, projectStateRefusal, type AccessOperation } from '../../application/access/policy'
 import { PROJECT_STATE_HTTP_STATUS, type ProjectStateFlags, type ProjectStateRefusal } from '../../platform/projects/state'
 import type { AccountService, AccountView } from '../../platform/accounts/service'
+import { clientAddress } from '../../platform/accounts/rate-limit'
+import { getPlatformConfig } from '../../platform/config'
+import { BUILT_IN_ACCESS_PRESETS } from '../../application/access/keys'
+import { getProjectService } from '../platform-projects'
+import { tokenPrincipal, verifyProjectToken } from '../platform-tokens'
 import { SESSION_COOKIE_NAME } from '../../platform/accounts/secrets'
 import { getAccountService } from '../platform-accounts'
 import { transitionalProjectGate, type TransitionalProjectGate } from '../runtime'
@@ -17,15 +22,19 @@ import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
  * principal to `event.context`; authorization happens in the shared application layer.
  *
  * 各介面接受的憑證（29 §3、D186）：
- * - `/mcp` 只接受 Bearer token。
- * - `/api/*` 接受 Bearer token（名冊 token，P0-07 之前），或平台帳號的 session cookie（P0-05）。用 cookie 的
+ * - `/mcp` 只接受 Bearer token（專案的 token，P0-07）；cookie 一律不看。
+ * - `/api/*` 接受 Bearer token（專案的 token，P0-07），或平台帳號的 session cookie（P0-05）。用 cookie 的
  *   改變狀態請求（POST、PUT、PATCH、DELETE）一定要帶 `Origin`，而且等於請求的 `Host` 對到的 origin：
  *   前面的請求閘門已經拒絕不相符的 `Origin`，這裡再拒絕沒有帶的。
+ * - Workbench 用 session cookie（`HttpOnly`、`SameSite=Lax`）。
  *
  * P0-06：
  * - 專案和平台的專案管理路由（`/api/projects`、`/api/projects/*`、`/api/platform/projects*`，類別 `platform`）
- *   只接受平台帳號的 session cookie，principal 是帳號本身，權限由專案服務判斷；token 要等 P0-07。它們和過渡期
- *   的專案無關，沒有選定 Workspace 的伺服器也能用。
+ *   接受平台帳號的 session cookie，principal 是帳號本身，權限由專案服務判斷。它們和過渡期的專案無關，沒有選定
+ *   Workspace 的伺服器也能用。P0-07：`/api/projects/:slug/*` 也接受那個專案的 Bearer token（22 §1.2 的〔推得：D123〕，
+ *   {@link projectTokenPrincipal}），token 的管理和平台層級的路由除外。
+ * - 過渡期的名冊管理（`/api/access/members*`）、Access presets 和強制放掉租約用 humanOnly 的名冊 key，只給 cookie
+ *   session（`policy.ts` 的 `effectiveKeys`）；token（包括帶專案管理的個人 token）一律拒絕。
  * - 其他 `/api/*` 和 `/mcp` 是過渡期專案的路由：先讀專案目前的狀態（`event.context.specdeskProject`，
  *   29 §8），cookie session 的帳號要是平台資料庫裡的專案成員才有權限（`project-members.ts`）。專案不存在或已
  *   刪除時，帶憑證的請求回 404 `project.not_found`（端點消失），自己的 session 和登出照常。
@@ -130,6 +139,14 @@ function headerValue(event: H3Event, name: string): string | undefined {
 	return Array.isArray(value) ? value.join(', ') : value
 }
 
+/** 頻率限制用的連線來源（`SPECDESK_TRUST_PROXY`，見 `rate-limit.ts` 的 `clientAddress`）；平台設定還沒載入時不信任 proxy。 */
+export function requestClientAddressOf(event: H3Event): string {
+	let trustProxy = false
+	try { trustProxy = getPlatformConfig().network.trustProxy }
+	catch { /* 沒有平台設定的測試 */ }
+	return clientAddress({ remoteAddress: event.node.req.socket?.remoteAddress, forwardedFor: headerValue(event, 'x-forwarded-for'), trustProxy })
+}
+
 /**
  * h3 handler resolving the principal for every `/api/*` and `/mcp` request. Public routes pass
  * through; `/.well-known/*` answers a JSON 404 so MCP clients probing for OAuth metadata get a
@@ -144,16 +161,14 @@ export function createAccessGuardHandler(
 		const kind = classifyRequest(event.method, event.path)
 		if (kind === 'public') return undefined
 		if (kind === 'well-known') {
-			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /mcp takes a static bearer token created with specdesk token create.' })
+			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /mcp takes a static bearer token of the project, created in the Workbench.' })
 		}
 		const authorization = headerValue(event, 'authorization')
 		const bearerless = authorization === undefined || authorization.trim() === ''
 		const platformCookie = kind !== 'mcp' && bearerless ? readCookie(headerValue(event, 'cookie'), SESSION_COOKIE_NAME) : undefined
 		if (kind === 'platform') {
-			if (!bearerless) {
-				const message = 'Project and platform management needs a person signed in to the Workbench; bearer tokens cannot perform it yet.'
-				return json(event, 403, { status: 'blocked', code: 'auth.scope_denied', requiredKeys: [], message, diagnostics: [{ code: 'auth.scope_denied', path: '/headers/authorization', message }] })
-			}
+			if (!bearerless) return projectTokenPrincipal(event, authorization)
+
 			if (platformCookie === undefined)
 				return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.required', message: 'Sign in to the specdesk Workbench.' }, { mcp: false })
 			const session = await authenticatePlatformSession(event, platformCookie, resolveAccounts)
@@ -181,7 +196,7 @@ export function createAccessGuardHandler(
 			surface: kind === 'mcp' ? 'mcp' : 'api',
 			authorization: headerValue(event, 'authorization'),
 			cookieHeader: kind === 'mcp' ? undefined : headerValue(event, 'cookie'),
-			remoteAddress: event.node.req.socket?.remoteAddress,
+			clientAddress: requestClientAddressOf(event),
 			userAgent: headerValue(event, 'user-agent'),
 			...(event.context.specdeskOrigin ? { origin: event.context.specdeskOrigin } : {}),
 		})
@@ -189,6 +204,41 @@ export function createAccessGuardHandler(
 		event.context.specdeskPrincipal = result.principal
 		return undefined
 	})
+}
+
+/**
+ * `/api/projects/:slug/*` 上的 Bearer token（22 §1.2 的〔推得：D123〕）：只接受那個專案的 token，權限照 token 這次請求
+ * 有效的權限判斷（`ProjectService` 用 `actor.via`）。下面這些只接受 Workbench 的 session cookie，帶 token 一律 403：
+ * - `/api/projects`（我的專案、建立專案）和 `/api/platform/*`：平台層級，token 只屬於一個專案；
+ * - `/api/projects/:slug/tokens*`：不能用 token 建立、調整或列出 token（22 §1.2）。撤銷（`DELETE …/tokens/:id`）例外：
+ *   專案管理者撤銷成員的 token（D200）和其他專案 API 一樣，接受帶 `project.admin` 的 token，由 `TokenService` 判斷；擁有者
+ *   撤銷自己的 token 仍然只給 session。
+ * 移除成員之前列出受影響的 token（`/api/projects/:slug/members/:accountId/tokens`）是成員管理，接受帶專案管理的 token。
+ */
+async function projectTokenPrincipal(event: H3Event, authorization: string): Promise<unknown> {
+	const pathname = (event.path.split('?', 1)[0] ?? '/').replace(/\/{2,}/gu, '/')
+	const match = /^\/api\/projects\/([^/]+)(\/.*)?$/u.exec(pathname)
+	const refuse = (message: string) => json(event, 403, { status: 'blocked', code: 'auth.scope_denied', requiredKeys: [], message, diagnostics: [{ code: 'auth.scope_denied', path: '/headers/authorization', message }] })
+	if (!match) return refuse('Platform management and the list of your projects need a person signed in to the Workbench; a project token belongs to one project.')
+	const rest = match[2] ?? ''
+	// 撤銷可以用帶專案管理的 token（D200，和其他專案 API 一樣由服務判斷權限）；建立、調整和列出自己的 token 只給 session。
+	const revoking = event.method.toUpperCase() === 'DELETE' && /^\/tokens\/[^/]+$/u.test(rest)
+	if ((rest === '/tokens' || rest.startsWith('/tokens/')) && !revoking) return refuse('Tokens are created, changed and listed by a person signed in to the Workbench; a token cannot manage tokens (22 §1.2). A token carrying project.admin can only revoke tokens.')
+	const bearer = /^Bearer\s+(\S+)\s*$/iu.exec(authorization.trim())?.[1] ?? ''
+	let slug: string
+	try { slug = decodeURIComponent(match[1]!) }
+	catch { slug = '' }
+	const projects = await getProjectService()
+	const projectId = slug === '' ? undefined : await projects.resolveProjectId(slug)
+	const verified = await verifyProjectToken(bearer, projectId, requestClientAddressOf(event))
+	if (!verified.ok) {
+		if (verified.reason === 'rate_limited')
+			return sendAuthFailure(event, { ok: false, status: 429, code: 'auth.rate_limited', message: 'Too many failed token attempts from this address. Wait and try again.', retryAfterSeconds: verified.retryAfterSeconds }, { mcp: false })
+		// 別的專案的 token 和不存在的 slug 得到同樣的回應，不能拿來探測專案。
+		return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The bearer token is malformed, unknown, expired, revoked, or belongs to another project.' }, { mcp: false })
+	}
+	event.context.specdeskPrincipal = tokenPrincipal(verified.identity, BUILT_IN_ACCESS_PRESETS)
+	return undefined
 }
 
 /**

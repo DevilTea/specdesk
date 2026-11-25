@@ -2,7 +2,7 @@ import { hostHeaderValidationResponse, originValidationResponse } from '@modelco
 import { defineEventHandler, getRequestURL, getRequestWebStream, readRawBody, sendWebResponse, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
 
 import { projectStateRefusal } from '../../src/application/access/policy'
-import { requestProjectState, sendAuthFailure } from '../../src/server/access/http'
+import { requestClientAddressOf, requestProjectState, sendAuthFailure } from '../../src/server/access/http'
 import { getServerNetwork, LOOPBACK_HOSTNAMES } from '../../src/server/network-access'
 import { MCP_WRITE_TOOLS, principalAuthInfo } from '../../src/mcp/server'
 import { projectRefusal, PROJECT_STATE_HTTP_STATUS, type ProjectStateFlags } from '../../src/platform/projects/state'
@@ -76,13 +76,14 @@ export default defineEventHandler(async (event) => {
 	}
 	// The access guard verified `Authorization: Bearer <token>` (cookies are ignored on /mcp) and
 	// attached the member principal; it reaches the per-request server factory through authInfo.
+	// P0-07：只接受專案的 token（D186），principal 一定是 token 驗證的成員。
 	const principal = event.context.specdeskPrincipal
 	if (!principal || principal.type !== 'member' || principal.credential !== 'token') {
 		const access = await (await transitionalProject()).access()
 		const result = await access.authenticate({
 			surface: 'mcp',
 			authorization: event.node.req.headers.authorization,
-			remoteAddress: event.node.req.socket?.remoteAddress,
+			clientAddress: requestClientAddressOf(event),
 			userAgent: event.node.req.headers['user-agent'],
 			...(event.context.specdeskOrigin ? { origin: event.context.specdeskOrigin } : {}),
 		})

@@ -13,24 +13,22 @@ import signInRoute from '../server/api/auth/sign-in.post'
 import sessionGetRoute from '../server/api/session.get'
 import membersGetRoute from '../server/api/access/members.get'
 import membersPostRoute from '../server/api/access/members.post'
-import tokensPostRoute from '../server/api/access/tokens.post'
-import tokenDeleteRoute from '../server/api/access/tokens/[id].delete'
 import accessPresetsGetRoute from '../server/api/access-presets/index.get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
 import mcpRoute from '../server/routes/mcp'
 import { cliActor } from '../src/cli/platform-database'
 import { runAccessCommand } from '../src/cli/access'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
-import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
-import { parseCredential } from '../src/server/access/credentials'
 import { accessStorePaths, resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectService } from '../src/server/platform-projects'
+import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { transitionalProjectId } from '../src/server/projects/transitional'
 import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { presetKeys, provisionToken } from './support/access'
+import { presetKeys, provisionToken, provisionTokenDetails } from './support/access'
 import { addTransitionalProjectMember, provisionAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -55,8 +53,6 @@ function buildApp() {
 	router.get('/api/session', sessionGetRoute)
 	router.get('/api/access/members', membersGetRoute)
 	router.post('/api/access/members', membersPostRoute)
-	router.post('/api/access/tokens', tokensPostRoute)
-	router.delete('/api/access/tokens/:id', tokenDeleteRoute)
 	router.get('/api/access-presets', accessPresetsGetRoute)
 	router.put('/api/access-presets', accessPresetsPutRoute)
 	router.use('/mcp', mcpRoute)
@@ -82,6 +78,8 @@ afterAll(async () => {
 	await closeServerRuntime()
 	await closePlatformDatabase()
 	resetAccountService()
+	resetTokenService()
+	resetTokenFailureLimiter()
 	setPlatformConfig(undefined)
 	await database.dispose()
 	await rm(root, { recursive: true, force: true })
@@ -92,11 +90,9 @@ const read = (headers: Record<string, string>) => fetch(`${origin}/api/resources
 const jsonHeaders = (cookie: Readonly<{ name: string; value: string }>) => ({ cookie: `${cookie.name}=${cookie.value}`, origin, 'content-type': 'application/json' })
 const actorOf = (accountId: string) => ({ kind: 'account' as const, accountId })
 
-async function tokenIdOf(credential: string): Promise<string> {
-	return parseCredential(credential)!.id
-}
+const tokenOf = (accountId: string, type: 'agent' | 'personal' = 'personal') => getTokenService().then(tokens => tokens.create(projectId, { name: 'test', type, expiresAt: Date.now() + 86_400_000 }, actorOf(accountId)))
 
-describe('roster administration and roster tokens inside the project rules (P0-06)', () => {
+describe('roster administration and project tokens inside the project rules (P0-06, P0-07)', () => {
 	it('lets only a project administrator administer the roster, whatever roster keys the person holds (22 §1.1)', async () => {
 		const accounts = await getAccountService()
 		// 名冊上是 Owner（有 members.manage），但在專案裡沒有任何職責。
@@ -116,29 +112,26 @@ describe('roster administration and roster tokens inside the project rules (P0-0
 		expect((await (await fetch(`${origin}/api/session`, { headers })).json() as { member: { keys: string[] } }).member.keys).toContain('members.manage')
 		const allowed = await fetch(`${origin}/api/access/members`, { method: 'POST', headers, body: JSON.stringify({ nickname: 'minted-bot', kind: 'agent', keys: presetKeys('editor', 'agent') }) })
 		expect(allowed.status).toBe(201)
-		const bot = (await allowed.json() as { member: { id: string } }).member
-		const issued = await fetch(`${origin}/api/access/tokens`, { method: 'POST', headers, body: JSON.stringify({ memberId: bot.id }) })
-		expect(issued.status).toBe(201)
-		const credential = (await issued.json() as { credential: string }).credential
+		// 名冊的 Agent 成員沒有任何憑證（P0-07）：Agent 用擁有者在專案建立的 Agent token。
+		const credential = (await tokenOf(manager.id, 'agent')).secret
 		expect((await read(bearer(credential))).status).toBe(200)
-		// 過渡期已知的例外：Agent 成員的 token 在發的人被移出專案之後照樣有效，要另外撤銷（P0-07 改成資料庫的 token）。
+		// P0-06 的過渡期例外拿掉了：發 token 的人被移出專案之後，他的 token 一起失效（22 §1.2）。
 		await addTransitionalProjectMember(root, (await provisionAccount(root, { nickname: 'keeper', preset: 'owner', accounts })).id, { accounts, templates: ['project-admin'] })
 		await (await getProjectService()).removeMember(projectId, manager.id, cliActor())
 		expect((await read({ cookie: headers.cookie })).status).toBe(403)
-		expect((await read(bearer(credential))).status).toBe(200)
+		expect((await read(bearer(credential))).status).toBe(401)
 	})
 
-	it('refuses the tokens of human roster members who are not linked to a platform account (22 §1.2)', async () => {
-		const unlinked = await provisionToken(root, { nickname: 'old-human', kind: 'human', preset: 'owner' })
-		expect((await read(bearer(unlinked))).status).toBe(401)
-		expect((await fetch(`${origin}/api/access/members`, { headers: bearer(unlinked) })).status).toBe(401)
-		// 連結到專案成員的帳號之後才有效；帳號被移出專案又失效。
-		const accounts = await getAccountService()
-		const linked = await provisionAccount(root, { nickname: 'old-human', preset: 'viewer', accounts })
-		await (await transitionalProject()).access().then(access => access.refresh(true))
-		expect((await read(bearer(unlinked))).status).toBe(200)
-		await (await getProjectService()).removeMember(projectId, linked.id, cliActor())
-		expect((await read(bearer(unlinked))).status).toBe(401)
+	it('ends a member\'s tokens when they are removed, and re-adding them brings none back (22 §1.2)', async () => {
+		const issued = await provisionTokenDetails(root, { nickname: 'come-back', kind: 'agent', preset: 'viewer' })
+		expect((await read(bearer(issued.token))).status).toBe(200)
+		const projects = await getProjectService()
+		await projects.removeMember(projectId, issued.accountId, cliActor())
+		expect((await read(bearer(issued.token))).status).toBe(401)
+		await projects.addMember(projectId, { accountId: issued.accountId }, cliActor())
+		expect((await read(bearer(issued.token))).status).toBe(401)
+		// 重新加入之後建立的 token 照常能用。
+		expect((await read(bearer((await tokenOf(issued.accountId, 'agent')).secret))).status).toBe(200)
 	})
 })
 
@@ -175,27 +168,27 @@ describe('no write lands once the project is archived (D185, D197)', () => {
 		await getServerRuntime().lifecycle.unarchive(projectId, actorOf(owner.id))
 	})
 
-	it('still lets an archived project reduce access: revoke roster tokens and remove members, but not add (D197)', async () => {
+	it('still lets an archived project reduce access: revoke tokens and remove members, but not add or issue tokens (D197)', async () => {
 		const accounts = await getAccountService()
 		const owner = await provisionAccount(root, { nickname: 'archivist', preset: 'owner', admin: true, accounts })
 		const leaver = await provisionAccount(root, { nickname: 'archived-leaver', preset: 'viewer', accounts })
-		const agent = await provisionToken(root, { nickname: 'archived-agent', kind: 'agent', preset: 'editor' })
-		await (await transitionalProject()).access().then(access => access.refresh(true))
+		const agent = await provisionTokenDetails(root, { nickname: 'archived-agent', kind: 'agent', preset: 'editor' })
 		await getServerRuntime().lifecycle.archive(projectId, actorOf(owner.id))
 		const cookie = await signIn(origin, owner)
 		const headers = jsonHeaders(cookie)
-		const revoked = await fetch(`${origin}/api/access/tokens/${await tokenIdOf(agent)}`, { method: 'DELETE', headers: { cookie: headers.cookie, origin } })
-		expect(revoked.status).toBe(200)
-		expect((await read(bearer(agent))).status).toBe(401)
+		// token 仍然能讀（29 §7），但不能發新的；擁有者自己可以撤銷（D197）。
+		expect((await read(bearer(agent.token))).status).toBe(200)
+		await expect(tokenOf(agent.accountId, 'agent')).rejects.toMatchObject({ code: 'project.archived' })
+		expect(await (await getTokenService()).revoke(projectId, agent.tokenId, actorOf(agent.accountId))).toMatchObject({ status: 'revoked' })
+		expect((await read(bearer(agent.token))).status).toBe(401)
 		const added = await fetch(`${origin}/api/access/members`, { method: 'POST', headers, body: JSON.stringify({ nickname: 'late-bot', kind: 'agent', keys: ['workspace.read'] }) })
 		expect(added.status).toBe(409)
 		expect(await added.json()).toMatchObject({ code: 'project.archived' })
 		const projects = await getProjectService()
 		await projects.removeMember(projectId, leaver.id, actorOf(owner.id))
 		expect(await projects.membership(projectId, leaver.id)).toBeUndefined()
-		// 封存中的名冊 CLI：發 token 拒絕，撤銷照常（D197）。
+		// 封存中的名冊 CLI：新增成員拒絕（D197）。
 		const run = (...argv: string[]) => runAccessCommand({ argv: [...argv, '--workspace', root], env: { ...process.env, SPECDESK_HOME: resolveSpecdeskHome(), SPECDESK_DATABASE_URL: `sqlite://${(database.config as { path: string }).path}` }, stdout: () => {}, stderr: () => {} })
-		expect(await run('token', 'create', '--member', 'archivist')).toBe(1)
 		expect(await run('member', 'add', 'cli-bot', '--kind', 'agent', '--preset', 'Viewer')).toBe(1)
 		await getServerRuntime().lifecycle.unarchive(projectId, actorOf(owner.id))
 		expect(await run('member', 'add', 'cli-bot', '--kind', 'agent', '--preset', 'Viewer')).toBe(0)
@@ -207,18 +200,16 @@ describe('the roster CLI fails closed when it cannot read the project state (D19
 	it('refuses commands that add access without the server\'s platform database, and still revokes', async () => {
 		const accounts = await getAccountService()
 		const owner = await provisionAccount(root, { nickname: 'cli-owner', preset: 'owner', admin: true, accounts })
-		const agent = await provisionToken(root, { nickname: 'cli-agent', kind: 'agent', preset: 'viewer' })
 		await getServerRuntime().lifecycle.archive(projectId, actorOf(owner.id))
 		const lines: string[] = []
 		const run = (env: Record<string, string | undefined>, ...argv: string[]) => runAccessCommand({ argv: [...argv, '--workspace', root], env: { SPECDESK_HOME: resolveSpecdeskHome(), ...env }, stdout: () => {}, stderr: line => lines.push(line) })
-		// 伺服器用 PostgreSQL 時，操作者的 shell 少了資料庫的設定：預設的 SQLite 不存在。以前會跳過檢查、在封存中的專案發 token。
-		expect(await run({ SPECDESK_SECRET_KEY: process.env.SPECDESK_SECRET_KEY }, 'token', 'create', '--member', 'cli-agent')).toBe(2)
+		// 伺服器用 PostgreSQL 時，操作者的 shell 少了資料庫的設定：預設的 SQLite 不存在。以前會跳過檢查、在封存中的專案新增成員。
+		expect(await run({ SPECDESK_SECRET_KEY: process.env.SPECDESK_SECRET_KEY }, 'member', 'add', 'cli-agent', '--preset', 'Viewer')).toBe(2)
 		expect(lines.join('\n')).toContain('SPECDESK_DATABASE_URL')
 		// 連平台設定都沒有時也一樣拒絕。
 		expect(await run({}, 'member', 'add', 'cli-bot', '--kind', 'agent', '--preset', 'Viewer')).toBe(2)
 		// 縮減存取不需要資料庫。
-		expect(await run({}, 'token', 'revoke', await tokenIdOf(agent))).toBe(0)
-		expect(await run({}, 'member', 'remove', 'cli-agent')).toBe(0)
+		expect(await run({}, 'member', 'remove', 'cli-owner')).toBe(0)
 		await getServerRuntime().lifecycle.unarchive(projectId, actorOf(owner.id))
 	})
 })
@@ -249,7 +240,7 @@ describe('MCP writes after the archive (D185)', () => {
 })
 
 describe('deleting the transitional project (29 §7)', () => {
-	it('removes its roster too, so a restart re-registers it with no roster tokens', async () => {
+	it('removes its roster and its tokens, so a restart re-registers it with no tokens (P0-07)', async () => {
 		const agent = await provisionToken(root, { nickname: 'doomed-agent', kind: 'agent', preset: 'editor' })
 		expect((await read(bearer(agent))).status).toBe(200)
 		const accounts = await getAccountService()
@@ -260,7 +251,8 @@ describe('deleting the transitional project (29 §7)', () => {
 		await getServerRuntime().lifecycle.delete(projectId, { confirmName: basename(root) }, actorOf(admin.id))
 		expect((await read(bearer(agent))).status).toBe(404)
 		expect(existsSync(rosterDir)).toBe(false)
-		// 重新啟動：專案重新登記成一個沒有成員的新專案，舊的名冊 token 不會回來。
+		// 重新啟動：專案重新登記成一個沒有成員的新專案，舊的 token 跟著專案的資料一起刪掉了，不會回來。
+		expect(await (await getPlatformDatabase()).db.selectFrom('project_tokens').select('id').where('project_id', '=', projectId).execute()).toEqual([])
 		await closeServerRuntime()
 		startServerRuntime({ transitionalWorkspaceRoot: root, projects: getProjectService })
 		expect((await read(bearer(agent))).status).toBe(401)

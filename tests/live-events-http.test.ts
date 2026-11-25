@@ -17,13 +17,13 @@ import memberPatchRoute from '../server/api/access/members/[id].patch'
 import accessPresetsGetRoute from '../server/api/access-presets/index.get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
 import { createAccessGuardHandler } from '../src/server/access/http'
-import { parseCredential } from '../src/server/access/credentials'
-import { removeMember, revokeToken } from '../src/server/access/roster'
+import { addMember } from '../src/server/access/roster'
 import { AccessStore } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { bearer, provisionToken } from './support/access'
-import { provisionAccount, signIn } from './support/accounts'
+import { bearer, provisionToken, provisionTokenDetails } from './support/access'
+import { createPasswordAccount, provisionAccount, signIn } from './support/accounts'
+import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
@@ -85,6 +85,8 @@ afterAll(async () => {
 	await new Promise<void>(resolve => server.close(() => resolve()))
 	await closePlatformDatabase()
 	resetAccountService()
+	resetTokenService()
+	resetTokenFailureLimiter()
 	setPlatformConfig(undefined)
 	await database.dispose()
 	for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
@@ -184,13 +186,18 @@ describe('GET /api/events (Rule 01a11485-f34a-7c7e-a69c-fba14914d62d)', () => {
 		expect(await response.json()).toMatchObject({ code: 'auth.required' })
 	})
 
-	it('refuses a member without workspace.read with 403 naming the key', async () => {
-		const noRead = await provisionToken(root, { nickname: 'no-read', kind: 'agent', keys: [] })
-		const response = await fetch(`${origin}/api/events`, { headers: bearer(noRead) })
+	it('refuses the platform account of a non-member with 403 naming workspace.read; every project member reads (D122)', async () => {
+		const outsider = await createPasswordAccount({ accounts: await getAccountService() })
+		const cookie = await signIn(origin, outsider)
+		const response = await fetch(`${origin}/api/events`, { headers: { cookie: `${cookie.name}=${cookie.value}` } })
 		expect(response.status).toBe(403)
 		expect(await response.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['workspace.read'] })
+		// A token of a member without any role still reads (all members read the whole project, D122).
+		const reader = await provisionToken(root, { nickname: 'no-role', kind: 'agent', keys: [] })
+		const stream = await openStream(bearer(reader))
+		try { expect(stream.response.status).toBe(200) }
+		finally { stream.close() }
 	})
-
 	it('opens text/event-stream for a cookie session and a bearer Token, sends hello with the server instance ID, and no event id', async () => {
 		const runtime = await transitionalProject()
 		for (const headers of [{ cookie: ownerCookie }, bearer(agentToken)]) {
@@ -264,7 +271,11 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 
 	it('sends lock.changed when the Owner force-releases a lease', async () => {
 		const runtime = await transitionalProject()
-		const claude = (await AccessStore.open({ workspaceRoot: root }))!.data.members.find(member => member.nickname === 'claude')!
+		// 舊名冊留下的 Agent 成員（P0-07 之前）持有 views.write，它的租約不會被持有者的檢查清掉。
+		const store = (await AccessStore.open({ workspaceRoot: root }))!
+		if (!store.data.members.some(member => member.nickname === 'claude')) await store.update(file => addMember(file, { nickname: 'claude', keys: ['workspace.read', 'views.write'], kind: 'agent' }))
+		await (await runtime.access()).refresh(true)
+		const claude = store.data.members.find(member => member.nickname === 'claude')!
 		runtime.leases.acquire([{ kind: 'view', key: VIEW_ID }], { memberId: claude.id, nickname: 'claude', kind: 'agent' })
 		const stream = await openStream({ cookie: ownerCookie })
 		try {
@@ -277,32 +288,37 @@ describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5b
 })
 
 describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a536daed2, 01a11485-f3f6-72df-b43a-91905eb4970c)', () => {
-	it('sends access.changed {} when a member\'s keys change, and closes the stream of a member who lost workspace.read', async () => {
-		const reader = await provisionToken(root, { nickname: 'reader', kind: 'agent', keys: ['workspace.read'] })
+	it('sends access.changed {} when a member\'s keys change, and keeps the token stream of a member whose role loses a write key (it still reads)', async () => {
+		const reader = await provisionTokenDetails(root, { nickname: 'reader', kind: 'agent', keys: ['views.write'] })
 		const owner = await openStream({ cookie: ownerCookie })
-		const readerStream = await openStream(bearer(reader))
+		const readerStream = await openStream(bearer(reader.token))
 		try {
 			await owner.next(isEvent('hello'))
 			await readerStream.next(isEvent('hello'))
-			const member = (await AccessStore.open({ workspaceRoot: root }))!.data.members.find(item => item.nickname === 'reader')!
-			const patched = await fetch(`${origin}/api/access/members/${member.id}`, json('PATCH', { revoke: ['workspace.read'] }, { cookie: ownerCookie }))
+			const store = (await AccessStore.open({ workspaceRoot: root }))!
+			const member = await store.update(file => addMember(file, { nickname: 'patchee', keys: ['workspace.read'] }))
+			await (await transitionalProject().then(project => project.access())).refresh(true)
+			await owner.next(isEvent('access.changed'))
+			const patched = await fetch(`${origin}/api/access/members/${member.id}`, json('PATCH', { grant: ['views.write'] }, { cookie: ownerCookie }))
 			expect(patched.status).toBe(200)
 			const event = await owner.next(isEvent('access.changed'))
 			expect(event.data).toEqual({})
-			await readerStream.waitEnded()
-			expect(owner.ended).toBe(false)
+			// 職責少了撰寫權限：token 照樣能讀，串流不關（D122）。
+			const roles = await (await getProjectService()).listRoles(reader.projectId, cliActor())
+			await (await getProjectService()).updateRole(reader.projectId, roles.find(role => role.name === 'test reader')!.id, { permissions: [] }, cliActor())
+			await (await transitionalProject().then(project => project.access())).refreshTokens()
+			expect(readerStream.ended).toBe(false)
 		}
 		finally {
 			owner.close()
 			readerStream.close()
 		}
 	})
-
-	it('closes a session\'s stream when the session ends, and a Token\'s when it is revoked or its member removed', async () => {
-		const token = await provisionToken(root, { nickname: 'leaving', kind: 'human', preset: 'reviewer' })
+	it('closes a session\'s stream when the session ends, and a token\'s when it is revoked (P0-07)', async () => {
+		const issued = await provisionTokenDetails(root, { nickname: 'leaving', kind: 'human', preset: 'reviewer' })
 		const cookie = await signIn(origin, await provisionAccount(root, { nickname: 'leaving', accounts: await getAccountService() }))
 		const sessionStream = await openStream({ cookie: `${cookie.name}=${cookie.value}` })
-		const tokenStream = await openStream(bearer(token))
+		const tokenStream = await openStream(bearer(issued.token))
 		const second = await provisionToken(root, { nickname: 'leaving' })
 		const secondStream = await openStream(bearer(second))
 		try {
@@ -313,17 +329,11 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 			await sessionStream.waitEnded()
 			expect(tokenStream.ended).toBe(false)
 
-			// A revoke made outside this server (the CLI writes the roster on disk) is found on the next heartbeat or access check.
-			const store = (await AccessStore.open({ workspaceRoot: root }))!
-			await store.update(file => revokeToken(file, parseCredential(token)!.id))
-			const access = await transitionalProject().then(project => project.access())
-			await access.refresh(true)
+			// A revoke made outside this server (the CLI writes the platform database) is found on the next heartbeat.
+			await (await getTokenService()).revoke(issued.projectId, issued.tokenId, cliActor())
+			await (await transitionalProject().then(project => project.access())).refreshTokens()
 			await tokenStream.waitEnded()
 			expect(secondStream.ended).toBe(false)
-
-			await store.update(file => removeMember(file, 'leaving'))
-			await access.refresh(true)
-			await secondStream.waitEnded()
 		}
 		finally {
 			sessionStream.close()
@@ -331,7 +341,6 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 			secondStream.close()
 		}
 	})
-
 	it('closes the stream of a deactivated account at once, and of one deactivated by another process on the next heartbeat (P0-05, D193)', async () => {
 		const accounts = await getAccountService()
 		const here = await provisionAccount(root, { nickname: 'here', preset: 'viewer', accounts })
@@ -364,25 +373,25 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 
 	it('closes the token stream of a member whose account is deactivated, here at once and from another process on the next heartbeat (29 §2)', async () => {
 		const accounts = await getAccountService()
-		const here = await provisionAccount(root, { nickname: 'token-here', preset: 'viewer', accounts })
-		const there = await provisionAccount(root, { nickname: 'token-there', preset: 'viewer', accounts })
-		const hereStream = await openStream(bearer(await provisionToken(root, { nickname: 'token-here' })))
-		const thereStream = await openStream(bearer(await provisionToken(root, { nickname: 'token-there' })))
+		const here = await provisionTokenDetails(root, { nickname: 'token-here', preset: 'viewer' })
+		const there = await provisionTokenDetails(root, { nickname: 'token-there', preset: 'viewer' })
+		const hereStream = await openStream(bearer(here.token))
+		const thereStream = await openStream(bearer(there.token))
 		try {
 			await hereStream.next(isEvent('hello'))
 			await thereStream.next(isEvent('hello'))
-			await accounts.deactivate(here.id, { kind: 'system' })
+			await accounts.deactivate(here.accountId, { kind: 'system' })
 			await hereStream.waitEnded()
 			expect(thereStream.ended).toBe(false)
 			const { withPlatformAccounts } = await import('../src/cli/platform-database')
 			await withPlatformAccounts({ ...process.env, SPECDESK_DATABASE_URL: `sqlite://${(database.config as { path: string }).path}` }, async (cli) => {
-				await cli.deactivate(there.id, { kind: 'cli', label: 'test' })
+				await cli.deactivate(there.accountId, { kind: 'cli', label: 'test' })
 				// Restoring at once does not keep the token alive.
-				await cli.restore(there.id, { kind: 'cli', label: 'test' })
+				await cli.restore(there.accountId, { kind: 'cli', label: 'test' })
 			})
 			expect(thereStream.ended).toBe(false)
-			// What the heartbeat does: re-read the accounts behind linked tokens and revoke the ones that ended.
-			await (await transitionalProject().then(project => project.access())).reconcileAccountTokens()
+			// What the heartbeat does: re-check the tokens it remembers.
+			await (await transitionalProject().then(project => project.access())).refreshTokens()
 			await thereStream.waitEnded()
 		}
 		finally {
@@ -390,12 +399,12 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 			thereStream.close()
 		}
 	})
-
-	it('closes a project member\'s session and roster-token streams when they are removed from the project (P0-06, 22 §1.2)', async () => {
+	it('closes a project member\'s session and token streams when they are removed from the project (P0-06, 22 §1.2)', async () => {
 		const accounts = await getAccountService()
 		const removed = await provisionAccount(root, { nickname: 'removed', preset: 'viewer', accounts })
 		const cookie = await signIn(origin, removed)
-		const token = await provisionToken(root, { nickname: 'removed' })
+		const issued = await provisionTokenDetails(root, { nickname: 'removed-token' })
+		const token = issued.token
 		const sessionStream = await openStream({ cookie: `${cookie.name}=${cookie.value}` })
 		const tokenStream = await openStream(bearer(token))
 		try {
@@ -403,8 +412,9 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 			await tokenStream.next(isEvent('hello'))
 			await (await getProjectService()).removeMember(transitionalProjectId(root), removed.id, cliActor())
 			await sessionStream.waitEnded()
+			await (await getProjectService()).removeMember(transitionalProjectId(root), issued.accountId, cliActor())
 			await tokenStream.waitEnded()
-			// 不是成員了：session 沒有任何權限，連結的名冊 token 也不能用。
+			// 不是成員了：session 沒有任何權限，token 也不能用。
 			expect((await fetch(`${origin}/api/events`, { headers: { cookie: `${cookie.name}=${cookie.value}` } })).status).toBe(403)
 			expect((await fetch(`${origin}/api/events`, { headers: bearer(token) })).status).toBe(401)
 		}

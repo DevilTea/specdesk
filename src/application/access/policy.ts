@@ -130,7 +130,7 @@ export const ACCESS_OPERATIONS = {
 	forceReleaseLease: { requiredKeys: ['locks.force-release'] },
 	// Served only on a loopback origin or an `https` configured origin (Rule 01a12500-b105-7773-822f-359d4dcbd1da);
 	// the HTTP layer refuses every other origin before this rule runs (Clause 01a12500-a619-7fa5-b7f6-797adaf52f34).
-	administerAccess: { requiredKeys: ['members.manage'] },
+	administerAccess: { requiredKeys: ['members.manage'], sessionOnly: true },
 	// Clause 01a11485-fa66-7cde-a10f-b8b796d01469: `presets.manage` allows `update_access_presets`, on HTTP
 	// only (Rule 01a11c09-cbea-7341-9d5a-01719e9c5d94). The key is `humanOnly`, so only a human member's
 	// Workbench cookie session can use it.
@@ -249,7 +249,9 @@ export type ScopeDenied = Readonly<{
  * cookie session (Rule 01a11c09-bec8-7dee-971a-4c10eaf83eef).
  */
 export function effectiveKeys(principal: Principal): readonly PermissionKey[] {
-	// 系統憑證和還不是名冊成員的平台帳號（P0-05 的過渡做法）都沒有任何 key。
+	// 系統憑證和還不是名冊成員的平台帳號（P0-05 的過渡做法）都沒有任何 key。專案的 token（P0-07，Agent token 和個人
+	// token 都一樣）不是 cookie session，所以也不帶 humanOnly 的過渡期 key：過渡期的名冊管理、Access presets 和強制放掉
+	// 租約只給 Workbench 的人。帶專案管理的個人 token 改用專案的 API（`/api/projects/:slug/*`）。
 	if (principal.type !== 'member') return []
 	if (principal.kind === 'human' && principal.credential === 'session') return principal.keys
 	return principal.keys.filter(key => !isHumanOnlyKey(key))

@@ -3,14 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { inCatalogOrder, isCatalogKey, isHumanOnlyKey, isPermissionKeyName, missingRequirements, type PermissionKey } from '../../application/access/keys'
 import { isMemberKind, type MemberKind } from '../../application/access/principal'
 import { isFullUuid } from '../../domain/validation'
-import {
-	CREDENTIAL_ID_PATTERN,
-	HINT_PATTERN,
-	credentialMatchesHash,
-	generateCredential,
-	parseCredential,
-	type CredentialKind,
-} from './credentials'
+import { CREDENTIAL_ID_PATTERN, HINT_PATTERN } from './credentials'
 
 /**
  * Host-local roster format (`$SPECDESK_HOME/workspaces/<wsid>/access.json`, `version: 2`, Clause
@@ -18,6 +11,10 @@ import {
  * Workspace and holds only hashes of secrets. It is the only roster version this specdesk reads: a
  * roster at any other version is refused and never rewritten (Clause
  * 01a14917-7898-72fa-a8ad-ed737e4a9eae).
+ *
+ * P0-07：名冊是過渡期的最少剩餘部分（`service.ts` 的說明），不再發或驗證任何憑證。舊名冊裡的 `tokens`、`invites`、
+ * `sessions` 照樣讀得進來（格式不變），但不再有任何作用。名冊的 Agent 成員也沒有任何憑證，不能再驗證成任何身分；
+ * Agent 改用擁有者在專案建立的 Agent token（22 §1.2）。
  */
 export const ACCESS_FILE_VERSION = 2
 
@@ -73,11 +70,6 @@ export type AccessFile = Readonly<{
 }>
 
 export const NICKNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/u
-export const DAY_MS = 24 * 60 * 60 * 1000
-export const DEFAULT_TOKEN_EXPIRY_DAYS = 90
-export const DEFAULT_INVITE_EXPIRY_HOURS = 24
-export const SESSION_IDLE_MS = 14 * DAY_MS
-export const SESSION_ABSOLUTE_MS = 30 * DAY_MS
 
 export type AccessErrorCode =
 	| 'access.invalid_nickname'
@@ -467,207 +459,9 @@ export function removeMember(file: AccessFile, nickname: string): Mutation<Store
 	return { file: next, result: member }
 }
 
-export type IssuedCredential<T> = Readonly<{ entry: T; credential: string }>
-
-export function createToken(
-	file: AccessFile,
-	input: Readonly<{ nickname: string; label?: string; expiresInDays?: number | null }>,
-	now: Date = new Date(),
-): Mutation<IssuedCredential<StoredToken>> {
-	const member = requireMember(file, input.nickname)
-	const label = (input.label ?? '').trim()
-	if (label.length > 120 || /[\r\n\0]/u.test(label)) throw new AccessError('access.invalid_label', 'Token labels are single-line text of at most 120 characters.')
-	const days = input.expiresInDays === undefined ? DEFAULT_TOKEN_EXPIRY_DAYS : input.expiresInDays
-	if (days !== null && (!Number.isInteger(days) || days < 1 || days > 3650))
-		throw new AccessError('access.invalid_expiry', 'Token expiry must be a whole number of days from 1 to 3650, or never.')
-	const issued = generateCredential('token', file.hint, uniqueId(file))
-	const entry: StoredToken = {
-		id: issued.id,
-		memberId: member.id,
-		label,
-		hash: issued.hash,
-		createdAt: now.toISOString(),
-		expiresAt: days === null ? null : new Date(now.getTime() + days * DAY_MS).toISOString(),
-		lastUsedAt: null,
-		revokedAt: null,
-	}
-	return { file: { ...file, tokens: [...file.tokens, entry] }, result: { entry, credential: issued.value } }
-}
-
-export function revokeToken(file: AccessFile, tokenId: string, now: Date = new Date()): Mutation<StoredToken> {
-	const token = file.tokens.find(item => item.id === tokenId)
-	if (!token) throw new AccessError('access.token_not_found', `No token with id ${JSON.stringify(tokenId)} in this Workspace's roster.`)
-	const next: StoredToken = token.revokedAt ? token : { ...token, revokedAt: now.toISOString() }
-	return { file: { ...file, tokens: file.tokens.map(item => item.id === tokenId ? next : item) }, result: next }
-}
-
-export function createInvite(
-	file: AccessFile,
-	input: Readonly<{ nickname: string; expiresInHours?: number }>,
-	now: Date = new Date(),
-): Mutation<IssuedCredential<StoredInvite>> {
-	const member = requireMember(file, input.nickname)
-	if (member.kind !== 'human') throw new AccessError('access.invite_human_only', 'Invites sign a browser in and are for human members only; give an agent a token.')
-	const hours = input.expiresInHours ?? DEFAULT_INVITE_EXPIRY_HOURS
-	if (!Number.isInteger(hours) || hours < 1 || hours > 24 * 30)
-		throw new AccessError('access.invalid_expiry', 'Invite expiry must be a whole number of hours from 1 to 720.')
-	const issued = generateCredential('invite', file.hint, uniqueId(file))
-	const entry: StoredInvite = {
-		id: issued.id,
-		memberId: member.id,
-		hash: issued.hash,
-		createdAt: now.toISOString(),
-		expiresAt: new Date(now.getTime() + hours * 60 * 60 * 1000).toISOString(),
-		usedAt: null,
-	}
-	// Spent and expired invites are pruned when a new one is issued.
-	const invites = file.invites.filter(item => item.usedAt === null && Date.parse(item.expiresAt) > now.getTime())
-	return { file: { ...file, invites: [...invites, entry] }, result: { entry, credential: issued.value } }
-}
-
-export function revokeSessions(
-	file: AccessFile,
-	selector: Readonly<{ sessionId: string } | { nickname: string }>,
-): Mutation<readonly StoredSession[]> {
-	let removed: StoredSession[]
-	if ('sessionId' in selector) {
-		removed = file.sessions.filter(item => item.id === selector.sessionId)
-		if (removed.length === 0) throw new AccessError('access.session_not_found', `No session with id ${JSON.stringify(selector.sessionId)} in this Workspace's roster.`)
-	}
-	else {
-		const member = requireMember(file, selector.nickname)
-		removed = file.sessions.filter(item => item.memberId === member.id)
-	}
-	const ids = new Set(removed.map(item => item.id))
-	return { file: { ...file, sessions: file.sessions.filter(item => !ids.has(item.id)) }, result: removed }
-}
-
-function uniqueId(file: AccessFile): string {
-	const used = new Set([...file.tokens, ...file.invites, ...file.sessions].map(item => item.id))
-	for (;;) {
-		const candidate = generateCredential('token', file.hint).id
-		if (!used.has(candidate)) return candidate
-	}
-}
-
-export function isTokenActive(token: StoredToken, now: number): boolean {
-	return token.revokedAt === null && (token.expiresAt === null || Date.parse(token.expiresAt) > now)
-}
-
-export function isSessionActive(session: StoredSession, now: number, lastSeenMs?: number): boolean {
-	const seen = Math.max(Date.parse(session.lastSeenAt), lastSeenMs ?? 0)
-	return Date.parse(session.expiresAt) > now && seen + SESSION_IDLE_MS > now
-}
-
-export type CredentialVerification =
-	| Readonly<{ ok: true; kind: CredentialKind; member: StoredMember; token?: StoredToken; invite?: StoredInvite; session?: StoredSession }>
-	| Readonly<{ ok: false; reason: 'malformed' | 'unknown' | 'expired'; foreignHint?: string; kind?: CredentialKind }>
-
 /**
- * Verifies a presented credential against this roster only. Lookup is by public `<id>`, then a
- * constant-time hash comparison; `<ws>` never decides validity and only explains a miss.
- */
-export function verifyCredential(
-	file: AccessFile,
-	value: string,
-	now: number,
-	options: Readonly<{ lastSeen?: (sessionId: string) => number | undefined }> = {},
-): CredentialVerification {
-	const parsed = parseCredential(value)
-	if (!parsed) return { ok: false, reason: 'malformed' }
-	const miss = (reason: 'unknown' | 'expired'): CredentialVerification => ({
-		ok: false,
-		reason,
-		kind: parsed.kind,
-		...(reason === 'unknown' && parsed.hint !== file.hint ? { foreignHint: parsed.hint } : {}),
-	})
-	const memberFor = (memberId: string) => file.members.find(member => member.id === memberId)
-	switch (parsed.kind) {
-		case 'token': {
-			const token = file.tokens.find(item => item.id === parsed.id)
-			if (!token || !credentialMatchesHash(value, token.hash)) return miss('unknown')
-			const member = memberFor(token.memberId)
-			if (!member) return miss('unknown')
-			if (!isTokenActive(token, now)) return miss('expired')
-			return { ok: true, kind: 'token', member, token }
-		}
-		case 'invite': {
-			const invite = file.invites.find(item => item.id === parsed.id)
-			if (!invite || !credentialMatchesHash(value, invite.hash)) return miss('unknown')
-			const member = memberFor(invite.memberId)
-			if (!member) return miss('unknown')
-			if (invite.usedAt !== null || Date.parse(invite.expiresAt) <= now) return miss('expired')
-			return { ok: true, kind: 'invite', member, invite }
-		}
-		case 'session': {
-			const session = file.sessions.find(item => item.id === parsed.id)
-			if (!session || !credentialMatchesHash(value, session.hash)) return miss('unknown')
-			const member = memberFor(session.memberId)
-			if (!member) return miss('unknown')
-			if (!isSessionActive(session, now, options.lastSeen?.(session.id))) return miss('expired')
-			return { ok: true, kind: 'session', member, session }
-		}
-	}
-}
-
-export type LoginOutcome = Readonly<{ member: StoredMember; session: StoredSession; cookieValue: string }>
-
-/**
- * Exchanges an invite (single use) or a member token for a fresh session. A fresh session id is
- * minted at every sign-in, so a pre-set cookie cannot fix the session.
- */
-export function loginWithCredential(
-	file: AccessFile,
-	verification: Extract<CredentialVerification, { ok: true }>,
-	meta: Readonly<{ origin: string; userAgent: string }>,
-	now: Date = new Date(),
-): Mutation<LoginOutcome> {
-	if (verification.kind === 'session') throw new Error('A session cannot be exchanged for another session.')
-	const issued = generateCredential('session', file.hint, uniqueId(file))
-	const session: StoredSession = {
-		id: issued.id,
-		memberId: verification.member.id,
-		hash: issued.hash,
-		origin: meta.origin,
-		userAgent: meta.userAgent.slice(0, 200),
-		createdAt: now.toISOString(),
-		lastSeenAt: now.toISOString(),
-		expiresAt: new Date(now.getTime() + SESSION_ABSOLUTE_MS).toISOString(),
-	}
-	const nowMs = now.getTime()
-	const invites = verification.invite
-		? file.invites.map(item => item.id === verification.invite!.id ? { ...item, usedAt: now.toISOString() } : item)
-		: file.invites
-	// Expired sessions are pruned whenever a new one is created.
-	const sessions = file.sessions.filter(item => isSessionActive(item, nowMs))
-	return {
-		file: { ...file, invites, sessions: [...sessions, session] },
-		result: { member: verification.member, session, cookieValue: issued.value },
-	}
-}
-
-/** Applies buffered `lastUsedAt` / `lastSeenAt` values (flushed at most once a minute per credential). */
-export function applyUsage(
-	file: AccessFile,
-	usage: Readonly<{ tokens: ReadonlyMap<string, number>; sessions: ReadonlyMap<string, number> }>,
-): AccessFile {
-	const later = (stored: string | null, seen: number | undefined) => seen !== undefined && (stored === null || Date.parse(stored) < seen) ? new Date(seen).toISOString() : stored
-	return {
-		...file,
-		tokens: file.tokens.map(token => {
-			const lastUsedAt = later(token.lastUsedAt, usage.tokens.get(token.id))
-			return lastUsedAt === token.lastUsedAt ? token : { ...token, lastUsedAt }
-		}),
-		sessions: file.sessions.map(session => {
-			const lastSeenAt = later(session.lastSeenAt, usage.sessions.get(session.id)) ?? session.lastSeenAt
-			return lastSeenAt === session.lastSeenAt ? session : { ...session, lastSeenAt }
-		}),
-	}
-}
-
-/**
- * `specdesk access copy`: members and tokens (hashes included), a new hint and root, no invites or
- * sessions (Clause 01a1144e-56bd-7988-8d2a-87b23954ca49).
+ * `specdesk access copy`: members only, a new hint and root (Clause 01a1144e-56bd-7988-8d2a-87b23954ca49)。P0-07：名冊不再有
+ * token，舊名冊裡留下的 token、邀請和 session 一律不複製。
  */
 export function copyRoster(source: AccessFile, target: Readonly<{ workspaceRoot: string; hint: string }>): AccessFile {
 	return {
@@ -675,7 +469,7 @@ export function copyRoster(source: AccessFile, target: Readonly<{ workspaceRoot:
 		workspaceRoot: target.workspaceRoot,
 		hint: target.hint,
 		members: source.members.map(member => ({ ...member })),
-		tokens: source.tokens.map(token => ({ ...token, lastUsedAt: null })),
+		tokens: [],
 		invites: [],
 		sessions: [],
 	}
@@ -687,18 +481,16 @@ export type MemberSummary = Readonly<{
 	nickname: string
 	kind: MemberKind
 	createdAt: string
-	activeTokens: number
 	/** 連結的平台帳號 ID（P0-05）；沒有時為 null。 */
 	accountId: string | null
 }>
 
-export function summarizeMembers(file: AccessFile, now: number): readonly MemberSummary[] {
+export function summarizeMembers(file: AccessFile): readonly MemberSummary[] {
 	return file.members.map(member => ({
 		id: member.id,
 		nickname: member.nickname,
 		kind: member.kind,
 		createdAt: member.createdAt,
-		activeTokens: file.tokens.filter(token => token.memberId === member.id && isTokenActive(token, now)).length,
 		accountId: member.accountId ?? null,
 	}))
 }

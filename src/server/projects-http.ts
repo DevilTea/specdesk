@@ -5,12 +5,14 @@ import { AccountError, type AccountService } from '../platform/accounts/service'
 import { PROJECT_PERMISSION_KEYS, ROLE_TEMPLATES } from '../platform/projects/permissions'
 import { PROJECT_ERROR_HTTP_STATUS, ProjectError, type ProjectActor, type ProjectService } from '../platform/projects/service'
 import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projects/state'
+import { DAY_MS, TOKEN_ERROR_HTTP_STATUS, TokenError, type TokenService } from '../platform/projects/tokens'
+import { getTokenService } from './platform-tokens'
 import { requestPrincipal } from './access/http'
 import { parseHttpPayload } from './authoring-http'
 import { getAccountService } from './platform-accounts'
 import { getProjectService } from './platform-projects'
 import type { ProjectLifecycle } from './projects/lifecycle'
-import { getServerRuntime } from './runtime'
+import { getServerRuntime, peekServerRuntime } from './runtime'
 
 /**
  * 專案、成員和職責的 HTTP 介面（P0-06；29 §2、§6–§8，22 §1.1）。只接受平台帳號的 cookie session（存取守衛把這些
@@ -26,6 +28,20 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/audit`：專案層級的紀錄。
  * - `POST /api/projects/:slug/archive`、`/unarchive`：專案管理或平台管理員（29 §7）。
  *
+ * token（P0-07，22 §1.2；`src/platform/projects/tokens.ts`）：成員自己管理自己的 token，不必經過專案管理。
+ * - `GET /api/projects/:slug/tokens`：我在這個專案的 token（遮罩，沒有 token 字串）。
+ * - `POST /api/projects/:slug/tokens`：`{ name, type: "agent" | "personal", expiresAt (ISO 8601) | expiresInDays, roleIds?,
+ *   permissions? }`，回傳 `{ token, secret }`；`secret` 只在這個回應出現一次。封存中拒絕（D197）。
+ * - `PATCH /api/projects/:slug/tokens/:tokenId`：`{ name?, permissions?, roleIds? }` 調整自己的 token（D198）；類型不能改，
+ *   封存中只能改名和縮小（D197）。
+ * - `DELETE /api/projects/:slug/tokens/:tokenId`：撤銷自己的 token（只限 session），或專案管理者撤銷成員的 token（D200；session
+ *   或這個專案帶 `project.admin` 的 token）；封存中也可以（D197）。
+ * - 建立和調整在專案的寫入閘門裡執行（`projects/write-gate.ts`），和封存依序進行。
+ * - 建立、調整、列出自己的 token 只接受 Workbench 的 session cookie（不能用 token 管理 token，22 §1.2）；撤銷和其他
+ *   `/api/projects/:slug/*` 也接受那個專案的 Bearer token（存取守衛的 `projectTokenPrincipal`），權限照 token 判斷。
+ * - `GET /api/projects/:slug/members/:accountId/tokens`：那位成員目前有效的 token，移除成員之前列出受影響的 token
+ *   （專案管理）。
+ *
  * 平台管理員：
  * - `GET /api/platform/projects`：全部的專案（狀態、沒有人管理、現在的專案管理），不含任何規格內容（29 §2）。
  * - `POST /api/platform/projects/:slug/admins`：把自己或別人加成專案管理，記進平台 audit log（29 §2）。
@@ -36,9 +52,10 @@ export type HttpProjectServices = Readonly<{
 	projects: () => Promise<ProjectService>
 	accounts: () => Promise<AccountService>
 	lifecycle: () => ProjectLifecycle
+	tokens?: () => Promise<TokenService>
 }>
 
-const defaults: HttpProjectServices = { projects: getProjectService, accounts: getAccountService, lifecycle: () => getServerRuntime().lifecycle }
+const defaults: HttpProjectServices = { projects: getProjectService, accounts: getAccountService, lifecycle: () => getServerRuntime().lifecycle, tokens: getTokenService }
 
 const usernameSchema = z.string().min(1).max(64)
 const roleIdsSchema = z.array(z.string().max(64)).max(64)
@@ -54,6 +71,20 @@ const createRoleSchema = z.object({ name: z.string().max(200), permissions: perm
 const updateRoleSchema = z.object({ name: z.string().max(200).optional(), permissions: permissionsSchema.optional(), guidance: z.string().max(20_000).optional() }).strict()
 const assignAdminSchema = z.object({ account: usernameSchema, roleId: z.string().max(64).optional() }).strict()
 const deleteSchema = z.object({ confirmName: z.string().max(400) }).strict()
+const updateTokenSchema = z.object({
+	name: z.string().max(400).optional(),
+	type: z.string().max(32).optional(),
+	permissions: permissionsSchema.optional(),
+	roleIds: z.union([roleIdsSchema, z.null()]).optional(),
+}).strict()
+const createTokenSchema = z.object({
+	name: z.string().max(400),
+	type: z.string().max(32),
+	expiresAt: z.string().max(64).optional(),
+	expiresInDays: z.number().int().min(1).max(36_500).optional(),
+	roleIds: roleIdsSchema.optional(),
+	permissions: permissionsSchema.optional(),
+}).strict()
 
 function respond(event: H3Event, status: number, body: unknown) {
 	setResponseStatus(event, status)
@@ -68,6 +99,10 @@ function errorResponse(event: H3Event, error: unknown) {
 	}
 	if (error instanceof AccountError && error.code === 'account.not_found')
 		return respond(event, 404, { status: 'invalid', code: 'project.account_not_found', message: error.message, diagnostics: [{ code: 'project.account_not_found', path: '/account', message: error.message }] })
+	if (error instanceof TokenError) {
+		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400
+		return respond(event, status, { status: status === 403 ? 'blocked' : status === 404 ? 'not_found' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
+	}
 	if (!(error instanceof ProjectError)) throw error
 	const status = PROJECT_ERROR_HTTP_STATUS[error.code] ?? 400
 	return respond(event, status, {
@@ -79,10 +114,15 @@ function errorResponse(event: H3Event, error: unknown) {
 	})
 }
 
-/** 請求的身分：存取守衛在 `platform` 類別的路由上一定放帳號的 principal。 */
+/**
+ * 請求的身分：存取守衛在 `platform` 類別的路由上放帳號的 principal，或 `/api/projects/:slug/*` 上那個專案的 token 的
+ * principal（P0-07）。透過 token 時，專案服務用 token 這次請求有效的權限判斷（`actor.via`）。
+ */
 function actorOf(event: H3Event): ProjectActor {
 	const principal = requestPrincipal(event)
 	if (principal.type === 'system') throw new Error('Project routes never see a system principal.')
+	if (principal.type === 'member' && principal.token && principal.project)
+		return { kind: 'account', accountId: principal.token.accountId, via: { tokenId: principal.token.id, projectId: principal.project.id, permissions: principal.project.permissions } }
 	const accountId = principal.type === 'account' ? principal.account.id : principal.account?.id
 	if (accountId === undefined) throw new Error('Project routes need a platform account session.')
 	return { kind: 'account', accountId }
@@ -211,4 +251,77 @@ export async function deleteProjectForHttp(event: H3Event, services: HttpProject
 	const body = await payload(event, deleteSchema)
 	if (!body.ok) return body.response
 	return run(event, actor => services.lifecycle().delete(param(event, 'slug'), body.data, actor))
+}
+
+const tokenService = (services: HttpProjectServices) => (services.tokens ?? getTokenService)()
+
+/** 到期時間（毫秒）：`expiresAt`（ISO 8601，{@link parseIsoInstant}）或 `expiresInDays`，只能給一個；都沒給時是 NaN（服務拒絕：到期日必填，D186）。 */
+function expiryOf(body: Readonly<{ expiresAt?: string; expiresInDays?: number }>, now = Date.now()): number {
+	if (body.expiresAt !== undefined && body.expiresInDays !== undefined) return Number.NaN
+	if (body.expiresInDays !== undefined) return now + body.expiresInDays * DAY_MS
+	if (body.expiresAt !== undefined) return parseIsoInstant(body.expiresAt)
+	return Number.NaN
+}
+
+const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-](\d{2}):(\d{2})))?$/u
+
+/**
+ * ISO 8601 的日期（`2026-12-31`，UTC 的午夜）或日期加時間和時區（`2026-12-31T18:00:00+08:00`、`…Z`）；其他格式和不存在的
+ * 日期（例如 2 月 30 日）一律是 NaN。JavaScript 的 `Date.parse` 會把 2 月 30 日當成 3 月 2 日，所以先自己檢查。
+ */
+export function parseIsoInstant(raw: string): number {
+	const match = ISO_INSTANT.exec(raw)
+	if (!match) return Number.NaN
+	const [, year, month, dayOfMonth, hour, minute, second, zone, offsetHours, offsetMinutes] = match
+	const days = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate()
+	if (Number(month) < 1 || Number(month) > 12 || Number(dayOfMonth) < 1 || Number(dayOfMonth) > days) return Number.NaN
+	if (hour !== undefined && (Number(hour) > 23 || Number(minute) > 59 || Number(second ?? 0) > 59)) return Number.NaN
+	if (zone !== undefined && zone !== 'Z' && (Number(offsetHours) > 23 || Number(offsetMinutes) > 59)) return Number.NaN
+	return Date.parse(raw)
+}
+
+export function listTokensForHttp(event: H3Event, services: HttpProjectServices = defaults) {
+	return run(event, async actor => ({ tokens: await (await tokenService(services)).list(param(event, 'slug'), actor) }))
+}
+
+export async function createTokenForHttp(event: H3Event, services: HttpProjectServices = defaults) {
+	const body = await payload(event, createTokenSchema)
+	if (!body.ok) return body.response
+	const { expiresAt: _expiresAt, expiresInDays: _expiresInDays, ...rest } = body.data
+	void _expiresAt
+	void _expiresInDays
+	// token 字串只在這個回應出現一次（22 §1.2）；之後只顯示遮罩。回應帶 `Cache-Control: no-store`。
+	return run(event, async (actor) => {
+		const tokens = await tokenService(services)
+		const created = await withinWriteGate(services, param(event, 'slug'), () => tokens.create(param(event, 'slug'), { ...rest, expiresAt: expiryOf(body.data) }, actor))
+		return { token: created.token, secret: created.secret }
+	}, 201)
+}
+
+export async function updateTokenForHttp(event: H3Event, services: HttpProjectServices = defaults) {
+	const body = await payload(event, updateTokenSchema)
+	if (!body.ok) return body.response
+	return run(event, async (actor) => {
+		const tokens = await tokenService(services)
+		return { token: await withinWriteGate(services, param(event, 'slug'), () => tokens.update(param(event, 'slug'), param(event, 'tokenId'), body.data, actor)) }
+	})
+}
+
+/**
+ * 在專案的寫入閘門裡執行（`projects/write-gate.ts`，和封存、刪除共用）：token 的建立和調整排在進行中的封存之後，封存
+ * commit 之後才開始的就會讀到封存的狀態。交易裡另外鎖住專案那一列（`TokenService`）。沒有伺服器的 runtime 時直接執行。
+ */
+async function withinWriteGate<T>(services: HttpProjectServices, idOrSlug: string, run: () => Promise<T>): Promise<T> {
+	const runtime = peekServerRuntime()
+	const projectId = await (await services.projects()).resolveProjectId(idOrSlug)
+	if (!runtime || projectId === undefined) return run()
+	return runtime.writeGate.shared(projectId, run)
+}
+
+export function revokeTokenForHttp(event: H3Event, services: HttpProjectServices = defaults) {
+	return run(event, async actor => ({ token: await (await tokenService(services)).revoke(param(event, 'slug'), param(event, 'tokenId'), actor) }))
+}
+
+export function listMemberTokensForHttp(event: H3Event, services: HttpProjectServices = defaults) {
+	return run(event, async actor => ({ tokens: await (await tokenService(services)).listForMember(param(event, 'slug'), param(event, 'accountId'), actor) }))
 }

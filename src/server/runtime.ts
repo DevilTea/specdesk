@@ -4,6 +4,7 @@ import { basename } from 'node:path'
 
 import { resolveSpecdeskHome } from '../platform/config'
 import type { ProjectService } from '../platform/projects/service'
+import { deleteProjectTokens } from '../platform/projects/tokens'
 import type { ProjectStateFlags } from '../platform/projects/state'
 import { accessStorePaths } from './access/store'
 import { getProjectService } from './platform-projects'
@@ -91,6 +92,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		: undefined
 	const hooks: ProjectLifecycleHooks = {
 		...options.lifecycleHooks,
+		// 刪除專案時刪掉它的 token（29 §7、P0-07）。
+		deleteTables: [deleteProjectTokens, ...(options.lifecycleHooks?.deleteTables ?? [])],
 		...(removeTransitionalRoster || options.lifecycleHooks?.removeProjectFiles
 			? { removeProjectFiles: async (projectId: string) => {
 					await removeTransitionalRoster?.(projectId)

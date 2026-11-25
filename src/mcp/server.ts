@@ -3,6 +3,7 @@ import packageJson from '../../package.json' with { type: 'json' }
 import { z } from 'zod'
 
 import type { WorkspaceApplicationSession } from '../application/services/workspace-session'
+import { writeKeyForKind } from '../application/access/keys'
 import { LOCKABLE_KINDS, MAX_ACQUIRE_RESOURCES, type LeaseManager } from '../application/access/leases'
 import { memberLabelName } from '../application/access/labels'
 import type { Principal } from '../application/access/principal'
@@ -35,7 +36,8 @@ export const LEASE_RECIPE = 'Edit leases: acquire_lock takes (or renews) a 5-min
  * Per-request server instructions (Clause 01a11485-f6ea-7918-bd58-0cdca6d0c432): the Agent learns
  * its identity, label and effective permission keys without a new tool (Discussion #140, decision
  * 12). The keys are the ones that take effect on this credential (`effectiveKeys`), so a bearer
- * Token never lists a `humanOnly` key.
+ * Token never lists a `humanOnly` key. P0-07：MCP 只接受專案的 token（D186）；Agent token 和個人 token 都不帶 humanOnly 的
+ * 過渡期 key，Agent token 另外永遠拿不到不能授予 Agent token 的專案權限（22 §1.2）。
  */
 export function specdeskMcpInstructions(principal: Principal): string {
 	const keys = effectiveKeys(principal)
@@ -73,8 +75,10 @@ function registerLeaseTools(server: McpServer, app: ScopedWorkspaceSession): voi
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
 		async (input) => {
-			// 寫入閘門裡、最後一刻重新檢查專案狀態（P0-06）：連線時開放、封存之後的呼叫照樣拒絕。
-			const outcome = await app.guard('acquireLeases', 'locks', () => app.acquireLeases(input))
+			// 寫入閘門裡、最後一刻重新檢查專案狀態（P0-06）：連線時開放、封存之後的呼叫照樣拒絕。P0-07：也用當下的權限重新
+			// 檢查每個種類的撰寫權限（例如 workspace 要 config.write）。
+			const rosterKeys = [...new Set(input.resources.flatMap(resource => writeKeyForKind(resource.kind) ?? []))]
+			const outcome = await app.guard('acquireLeases', 'locks', () => app.acquireLeases(input), rosterKeys)
 			return {
 				content: [{ type: 'text' as const, text: JSON.stringify(outcome) }],
 				structuredContent: outcome,
@@ -190,7 +194,7 @@ export function createSpecdeskMcpHttpHandler(app: WorkspaceApplicationSession, o
 		fetch: async (request, requestOptions) => {
 			const principal = principalFromAuthInfo(requestOptions?.authInfo)
 			if (!principal || principal.type !== 'member') {
-				const message = 'MCP requires a member bearer token. Create a token with `specdesk token create --workspace <dir> --member <agent>` and send it as `Authorization: Bearer <token>`.'
+				const message = 'MCP requires a bearer token of this project. Create one in the Workbench (or POST /api/projects/<slug>/tokens while signed in) and send it as `Authorization: Bearer <token>`.'
 				return new Response(JSON.stringify({ status: 'rejected', code: 'auth.required', message, diagnostics: [{ code: 'auth.required', path: '/headers/authorization', message }] }), {
 					status: 401,
 					headers: { 'content-type': 'application/json', 'www-authenticate': 'Bearer realm="specdesk"', 'cache-control': 'no-store' },

@@ -20,6 +20,53 @@ export interface PlatformSchema {
 	project_role_permissions: ProjectRolePermissionsTable
 	project_members: ProjectMembersTable
 	project_member_roles: ProjectMemberRolesTable
+	project_tokens: ProjectTokensTable
+	project_token_roles: ProjectTokenRolesTable
+	project_token_permissions: ProjectTokenPermissionsTable
+}
+
+/**
+ * 專案的 token（P0-07、22 §1.2；D85、D123、D179、D186、D198–D200）。一個 token 只屬於一個專案和一個帳號；選定的權限
+ * 在 `project_token_permissions`，每次請求和擁有者目前的上限取交集重新計算（`src/platform/projects/tokens.ts`）。
+ */
+export interface ProjectTokensTable {
+	/** UUIDv7：內部 ID，audit log 和 D23、D178 的作者紀錄用它。 */
+	id: string
+	/** token 字串裡公開的查詢 ID（10 個 base32 字元），不重複；遮罩後的顯示也用它。 */
+	public_id: string
+	project_id: string
+	/** 擁有者（22 §1.2：名冊上只有人）。 */
+	account_id: string
+	/** `agent` 或 `personal`，建立時決定，之後不能改。 */
+	type: string
+	/** 擁有者取的名稱，例如「筆電上的 Claude Code」。一行，最多 80 個字元。 */
+	name: string
+	/** 整個 token 字串的 `sha256:<hex>`。 */
+	secret_hash: string
+	/** 1：Agent token 限定了職責（D179），權限上限是 `project_token_roles` 裡、擁有者目前仍然擁有的職責的聯集。 */
+	role_scoped: number
+	created_at: number
+	/** 建立時指定的到期時間；平台的最長效期另外在每次請求時檢查（D186）。 */
+	expires_at: number
+	/** 最近一次驗證成功的時間（最多每分鐘寫一次）。 */
+	last_used_at: number | null
+	revoked_at: number | null
+	/** 撤銷的人：帳號 ID、`cli:<作業系統使用者>` 或 `system`（最長效期調低，D199）。 */
+	revoked_by: string | null
+	/** 撤銷的原因（`TokenRevocationReason`）：`owner`、`project_admin`（D200）、`cli`、`max_lifetime`（D199）、`member_removed`、`account_deactivated`。 */
+	revoked_reason: string | null
+}
+
+/** 限定職責的 Agent token 代表的職責（D179）。 */
+export interface ProjectTokenRolesTable {
+	token_id: string
+	role_id: string
+}
+
+/** token 選定的權限（D198）：建立時明確選定、之後由擁有者調整；實際權限是它和擁有者目前上限的交集。一個 key 一列。 */
+export interface ProjectTokenPermissionsTable {
+	token_id: string
+	permission: string
 }
 
 /**
@@ -63,7 +110,7 @@ export interface AccountsTable {
 	deactivated_at: number | null
 	/**
 	 * 最近一次停用的時間，恢復後也保留：這個時間以前發出的憑證一律失效，恢復後也不會回來（29 §2）。
-	 * session 另外直接作廢；過渡期的名冊 token（P0-07 之前）靠這個欄位判斷。從來沒停用過時為 null。
+	 * session 另外直接作廢；專案的 token（P0-07）靠這個欄位判斷。從來沒停用過時為 null。
 	 */
 	credentials_revoked_at: number | null
 	created_at: number

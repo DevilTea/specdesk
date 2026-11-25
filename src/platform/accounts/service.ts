@@ -4,6 +4,7 @@ import { generateUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics } from '../../logging/diagnostics'
 import type { PlatformPolicy } from '../config'
 import type { PlatformSchema } from '../database/schema'
+import { revokeTokens } from '../projects/token-revocation'
 import type { SessionSigner } from '../secret-key'
 import { listAudit, recordAudit, type AuditActor, type AuditEvent } from './audit'
 import { Argon2BusyError, hashPassword, PASSWORD_MAX_LENGTH, passwordLength, verifyAgainstDummy, verifyPassword } from './password'
@@ -510,7 +511,9 @@ export class AccountService {
 			await trx.updateTable('accounts').set({ deactivated_at: now, credentials_revoked_at: now, updated_at: now }).where('id', '=', accountId).execute()
 			const revokedSessions = await this.#revokeSessions(trx, accountId, now)
 			const revokedLinks = await this.#revokeOpenLinks(trx, accountId, now)
-			await recordAudit(trx, { actor, action: 'account.deactivated', target: { kind: 'account', id: accountId }, details: { username: row.username, revokedSessions, revokedSetupLinks: revokedLinks } }, now)
+			// 這個人在所有專案的 token 一併撤銷，恢復後也不會回來（29 §2、P0-07）；每個 token 記在它的專案。
+			const revokedTokens = await revokeTokens(trx, { accountId }, { actor, reason: 'account_deactivated', now })
+			await recordAudit(trx, { actor, action: 'account.deactivated', target: { kind: 'account', id: accountId }, details: { username: row.username, revokedSessions, revokedSetupLinks: revokedLinks, revokedTokens: revokedTokens.length } }, now)
 			return { account: await this.#view(trx, await this.#row(trx, accountId)), changed: true, revokedSessions }
 		})
 		if (outcome.changed) {
@@ -800,14 +803,14 @@ export class AccountService {
 		return row !== undefined && Number(row.is_admin) === 1 && row.deactivated_at === null
 	}
 
-	/** 這個帳號目前是否啟用（名冊 token 的過渡檢查用）。不存在的帳號回傳 false。 */
+	/** 這個帳號目前是否啟用。不存在的帳號回傳 false。 */
 	async isActive(accountId: string): Promise<boolean> {
 		const row = await this.#db.selectFrom('accounts').select('deactivated_at').where('id', '=', accountId).executeTakeFirst()
 		return row !== undefined && row.deactivated_at === null
 	}
 
 	/**
-	 * 帳號的憑證狀態（名冊 token 的過渡檢查，P0-07 之前）：是否啟用，以及最近一次停用的時間（這個時間以前發出的
+	 * 帳號的憑證狀態（P0-05 的名冊 token 用過；P0-07 的專案 token 直接在查詢裡讀同樣的欄位，見 `credentialSurvives`）：是否啟用，以及最近一次停用的時間（這個時間以前發出的
 	 * 憑證一律失效，恢復後也不會回來）。不存在的帳號不會出現在結果裡。
 	 */
 	async credentialStates(accountIds: readonly string[]): Promise<ReadonlyMap<string, AccountCredentialState>> {

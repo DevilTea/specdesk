@@ -1,6 +1,4 @@
-import { createHash } from 'node:crypto'
-
-import { BUILT_IN_ACCESS_PRESETS, grantedKeys, keysOfPreset, writeKeyForKind, type PermissionKey } from '../../application/access/keys'
+import { BUILT_IN_ACCESS_PRESETS, grantedKeys, writeKeyForKind, type PermissionKey } from '../../application/access/keys'
 import { memberLabel, type LabelPreset } from '../../application/access/labels'
 import type { Lease, LeaseManager } from '../../application/access/leases'
 import {
@@ -9,39 +7,38 @@ import {
 	type SystemPrincipal,
 	type SystemPrincipalId,
 } from '../../application/access/principal'
-import { credentialSurvives, type AccountCredentialState } from '../../platform/accounts/service'
-import { generateCredential, parseCredential, sessionCookieName } from './credentials'
+import { transitionalKeysOf } from '../../application/access/transitional-keys'
+import type { TokenAuthResult, TokenFailureReason, TokenIdentity } from '../../platform/projects/tokens'
+import type { TokenVerification } from '../platform-tokens'
+import { generateCredential, sessionCookieName } from './credentials'
 import {
 	AccessError,
 	addMember,
-	applyUsage,
-	createToken,
-	isTokenActive,
 	removeMember,
-	revokeToken,
 	setMember,
 	summarizeMembers,
-	verifyCredential,
 	type AccessFile,
 	type MemberSummary,
 	type Mutation,
 	type StoredMember,
-	type StoredToken,
 } from './roster'
 import type { AccessStore } from './store'
 import { diagnostics } from '../../logging/diagnostics'
 
 /**
- * The live server's view of its Workspace roster: bearer token authentication, the in-memory
- * system principals, rate limiting of token guesses, the "MCP clients without a token" notice and
- * Owner administration (accepted identity decisions 1-4, 10 and 12).
+ * 過渡期專案的存取（accepted identity decisions 1-4、10、12 留下的部分）：bearer 憑證的驗證、程序內的系統憑證、
+ * 「MCP client 沒有帶 token」的提示、編輯租約持有者的檢查，以及名冊的管理。
  *
- * P0-05：人在 Workbench 登入改用平台帳號（`src/platform/accounts/`），名冊的邀請連結和名冊 session 不再
- * 能登入。名冊留下的部分（成員的權限 key、Agent 和人的 token）在 P0-07 取代它之前照常運作。
+ * P0-05：人在 Workbench 登入改用平台帳號（`src/platform/accounts/`）。
  *
- * P0-06：誰是專案成員改由平台資料庫決定（`project-members.ts`）。名冊人類成員的 `accountId` 連結只剩兩個用途：
- * 過渡期路由上多給那個人名冊的 key（{@link AccessService.memberForAccount}），以及那個人的名冊 token 在帳號停用、
- * 或帳號不是專案成員時一併失效（`projectMember`，22 §1.2）。
+ * P0-07：
+ * - bearer token 一律是平台資料庫裡的專案 token（`src/platform/projects/tokens.ts`，22 §1.2），由 `tokens` 驗證；
+ *   名冊不再發 token，也不再接受名冊的 token（包括 Agent 成員的 token，P0-06 的過渡期例外跟著移除）。
+ * - 名冊只剩**最少的過渡期部分**（P0-17、P0-18 依 RFC 重建路由和 Workbench 之後移除）：名冊的人類成員連結到平台帳號
+ *   時，cookie session 在過渡期路由上多拿那些名冊 key（`project-members.ts`）；名冊的成員管理（Workbench 的成員頁、
+ *   `specdesk member`、`specdesk access copy`）。名冊的 Agent 成員沒有任何憑證，不再能驗證成任何身分。
+ * - token 的名冊 key 從它這次請求有效的專案權限推出來（`transitional-keys.ts`）；開著的事件串流和編輯租約用記住的
+ *   key（{@link AccessService.refreshTokens} 定期重新計算），寫入閘門在寫入前另外從資料庫重新檢查。
  */
 export type AuthSurface = 'api' | 'mcp'
 
@@ -52,7 +49,8 @@ export type AuthenticateInput = Readonly<{
 	surface: AuthSurface
 	authorization?: string
 	cookieHeader?: string
-	remoteAddress?: string
+	/** 頻率限制用的連線來源（`requestClientAddress`，`SPECDESK_TRUST_PROXY`）。 */
+	clientAddress?: string
 	userAgent?: string
 	/** The matched origin; a session cookie is accepted only on the origin it was created on, and never without one. */
 	origin?: RequestOrigin
@@ -78,6 +76,17 @@ export type AccessChange = Readonly<{ roster: boolean }>
 /** A rejected `/mcp` attempt, with the origin its `Host` matched (Rule 01a11485-ed7e-7866-bec2-6deca0ec6cb1). */
 export type McpAttempt = Readonly<{ at: string; userAgent: string; origin: string; code: AuthFailureCode }>
 
+/**
+ * 這個專案的 token 驗證（P0-07），已經綁定專案 ID：`verify` 是 `platform-tokens.ts` 的 `verifyProjectToken`（先驗證，只有
+ * 猜測才算進頻率限制，有效的 token 永遠不會被擋），`recheck` 是 `TokenService.recheck`。
+ */
+export type ProjectTokenAuthenticator = Readonly<{
+	verify: (presented: string, clientAddress: string) => Promise<TokenVerification>
+	recheck: (tokenId: string) => Promise<TokenAuthResult>
+	/** 驗證成功的 token 變成過渡期路由的 principal（`platform-tokens.ts` 的 `tokenPrincipal`）。 */
+	principal: (identity: TokenIdentity, presets: readonly LabelPreset[]) => MemberPrincipal
+}>
+
 export type AccessServiceOptions = Readonly<{
 	store: AccessStore
 	leases: LeaseManager
@@ -89,35 +98,26 @@ export type AccessServiceOptions = Readonly<{
 	 * hint names (`readWorkspaceAccessPresets`); the built-in presets when omitted.
 	 */
 	presets?: () => Promise<readonly LabelPreset[]>
-	/**
-	 * 平台帳號的憑證狀態（P0-05 的過渡檢查，`AccountService.credentialStates`）：連結到帳號的人類成員，它的名冊
-	 * token 在帳號停用時一起失效，恢復後也不會回來（29 §2）。沒有給時不檢查。
-	 */
-	accountCredentials?: (accountIds: readonly string[]) => Promise<ReadonlyMap<string, AccountCredentialState>>
-	/**
-	 * 帳號現在是不是這個專案的成員（P0-06，平台資料庫）：連結到帳號的人類成員的名冊 token，在帳號被移出專案時
-	 * 失效（22 §1.2）。只在請求時拒絕，不寫回名冊；重新加回專案後 token 又能用，P0-07 的資料庫 token 會跟著成員
-	 * 關係一起刪除。給了的時候，沒有連結帳號的人類成員的 token 一律拒絕。沒有給時不檢查（沒有平台資料庫的測試）。
-	 */
-	projectMember?: (accountId: string) => Promise<boolean>
+	/** 專案 token 的驗證（P0-07）。沒有給時（沒有平台資料庫的測試）一律拒絕 bearer token。 */
+	tokens?: ProjectTokenAuthenticator
 }>
 
-const RATE_WINDOW_MS = 60_000
-const RATE_LIMIT = 10
-const USAGE_FLUSH_MS = 60_000
 const MAX_MCP_ATTEMPTS = 50
+/** 記住的 token 超過這個數量時，整批重新檢查一次（清掉過期和失效的）。 */
+export const MAX_TRACKED_TOKENS = 1000
+
+/** 建立 token 的說明（MCP 和 API 的 401 訊息）。 */
+export const CREATE_TOKEN_HINT = 'Create a token for this project in the Workbench (or POST /api/projects/<slug>/tokens while signed in) and send it as `Authorization: Bearer <token>`.'
 
 export class AccessService {
 	readonly store: AccessStore
 	private readonly leases: LeaseManager
 	private readonly now: () => number
-	private readonly accountCredentials: AccessServiceOptions['accountCredentials']
-	private readonly projectMember: AccessServiceOptions['projectMember']
+	private readonly tokenAuth: ProjectTokenAuthenticator | undefined
 	private readonly system = new Map<string, SystemPrincipal>()
-	private readonly failures = new Map<string, Map<string, number>>()
-	private readonly tokenUsage = new Map<string, number>()
-	private readonly flushedAt = new Map<string, number>()
-	private flushing: Promise<void> | undefined
+	/** 驗證過的 token 現在的名冊 key（開著的事件串流和編輯租約用）；token 失效時刪掉。 */
+	private readonly tokenKeys = new Map<string, readonly PermissionKey[]>()
+	private pruning = false
 	private readonly attempts: McpAttempt[] = []
 	private attemptCount = 0
 	readonly captureCredential: string
@@ -129,8 +129,7 @@ export class AccessService {
 		this.store = options.store
 		this.leases = options.leases
 		this.now = options.now ?? (() => Date.now())
-		this.accountCredentials = options.accountCredentials
-		this.projectMember = options.projectMember
+		this.tokenAuth = options.tokens
 		this.readPresets = options.presets ?? (async () => BUILT_IN_ACCESS_PRESETS)
 		this.captureCredential = generateCredential('session', this.store.data.hint).value
 		this.system.set(this.captureCredential, systemPrincipal('system:capture'))
@@ -149,9 +148,9 @@ export class AccessService {
 		return () => { this.changeListeners.delete(listener) }
 	}
 
-	private noticeChange(): void {
+	private noticeChange(roster?: boolean): void {
 		const signature = rosterSignatureOf(this.store.data)
-		const change: AccessChange = { roster: signature !== this.rosterSignature }
+		const change: AccessChange = { roster: roster ?? signature !== this.rosterSignature }
 		this.rosterSignature = signature
 		for (const listener of [...this.changeListeners]) {
 			try { listener(change) }
@@ -160,31 +159,55 @@ export class AccessService {
 	}
 
 	/**
-	 * The keys a member principal's credential grants now, by the roster this server last read, or
-	 * `undefined` once the Token or its member has ended. An open event stream is checked with it, so
-	 * ending a credential closes it (Rule 01a11485-f3f6-72df-b43a-91905eb4970c).
+	 * The keys a member principal's credential grants now, or `undefined` once the credential or its member has ended.
+	 * An open event stream is checked with it, so ending a credential closes it (Rule 01a11485-f3f6-72df-b43a-91905eb4970c).
 	 *
-	 * 平台 session（P0-05）：這裡只檢查名冊那一半，也就是成員還在、仍然連結到同一個帳號；session 本身是否
-	 * 有效由平台帳號那邊檢查（`src/server/projects/context.ts`）。
+	 * - 專案 token（P0-07）：最近一次重新計算的 key（{@link refreshTokens}）；token 失效後是 undefined。
+	 * - 平台 session（P0-05）：這裡只檢查名冊那一半，也就是成員還在、仍然連結到同一個帳號；session 本身是否有效由
+	 *   平台帳號那邊檢查（`src/server/projects/context.ts`）。
 	 */
 	credentialKeys(principal: MemberPrincipal): readonly PermissionKey[] | undefined {
-		const file = this.store.data
-		const now = this.now()
-		const member = file.members.find(item => item.id === principal.memberId)
-		if (!member) return undefined
-		if (principal.credential === 'token') {
-			const token = file.tokens.find(item => item.id === principal.credentialId)
-			if (!token || token.memberId !== principal.memberId || !isTokenActive(token, now)) return undefined
-		}
-		else if (!principal.account || member.accountId !== principal.account.id) {
-			return undefined
-		}
+		if (principal.token) return this.tokenKeys.get(principal.token.id)
+		if (principal.credential === 'token') return undefined
+		const member = this.store.data.members.find(item => item.id === principal.memberId)
+		if (!member || !principal.account || member.accountId !== principal.account.id) return undefined
 		return memberKeys(member)
 	}
 
 	/**
+	 * 重新計算記住的 token（P0-07）：擁有者被移出專案、帳號停用、失去職責、token 被撤銷或過期時，開著的事件串流關閉、
+	 * 那個 token 的編輯租約結束。事件串流的 heartbeat 和專案、帳號的變更時呼叫。
+	 */
+	async refreshTokens(): Promise<void> {
+		if (!this.tokenAuth || this.tokenKeys.size === 0) return
+		let changed = false
+		for (const tokenId of [...this.tokenKeys.keys()]) {
+			const result = await this.tokenAuth.recheck(tokenId)
+			const before = this.tokenKeys.get(tokenId)
+			if (result.ok) {
+				const keys = transitionalKeysOf(result.identity.permissions)
+				if (before === undefined || before.join(',') !== keys.join(',')) changed = true
+				this.tokenKeys.set(tokenId, keys)
+			}
+			else {
+				changed = true
+				this.tokenKeys.delete(tokenId)
+			}
+		}
+		if (changed) {
+			this.reconcileLeases()
+			this.noticeChange(false)
+		}
+	}
+
+	/** 目前記住的 token（測試和診斷用）。 */
+	get trackedTokenIds(): readonly string[] {
+		return [...this.tokenKeys.keys()]
+	}
+
+	/**
 	 * 連結到這個平台帳號的名冊成員；沒有時回傳 undefined。名冊的重新讀取最多每秒一次，找不到時再強制讀一次
-	 * （名冊沒變時只是一次 stat），所以 CLI 剛連結的帳號下一個請求就生效，和剛建立的 token 一樣。
+	 * （名冊沒變時只是一次 stat），所以 CLI 剛連結的帳號下一個請求就生效。
 	 */
 	async memberForAccount(accountId: string): Promise<StoredMember | undefined> {
 		const find = () => this.store.data.members.find(member => member.kind === 'human' && member.accountId === accountId)
@@ -230,13 +253,15 @@ export class AccessService {
 	}
 
 	/**
-	 * Whether a lease's holder is still a member holding the write key of the leased kind
-	 * (Clause 01a11c09-a42a-7d6b-bb5e-01d7cf1ce2de), by the roster this server last read.
+	 * Whether a lease's holder still holds the write key of the leased kind (Clause 01a11c09-a42a-7d6b-bb5e-01d7cf1ce2de):
+	 * 專案 token 看最近一次重新計算的 key（P0-07），名冊成員看這個伺服器最後讀到的名冊。
 	 */
 	private holderMayKeep(lease: Lease): boolean {
-		const member = this.store.data.members.find(item => item.id === lease.holder.memberId)
 		const writeKey = writeKeyForKind(lease.kind)
-		return member !== undefined && writeKey !== undefined && memberKeys(member).includes(writeKey)
+		if (writeKey === undefined) return false
+		if (lease.holder.memberId.startsWith('token:')) return this.tokenKeys.get(lease.holder.memberId.slice('token:'.length))?.includes(writeKey) === true
+		const member = this.store.data.members.find(item => item.id === lease.holder.memberId)
+		return member !== undefined && memberKeys(member).includes(writeKey)
 	}
 
 	private async mutate<T>(mutation: (file: AccessFile) => Mutation<T>): Promise<T> {
@@ -246,40 +271,15 @@ export class AccessService {
 		return result
 	}
 
-	private rateLimited(address: string): boolean {
-		const entries = this.failures.get(address)
-		if (!entries) return false
-		const cutoff = this.now() - RATE_WINDOW_MS
-		for (const [key, at] of entries) if (at <= cutoff) entries.delete(key)
-		if (entries.size === 0) this.failures.delete(address)
-		return entries.size >= RATE_LIMIT
-	}
-
-	/** Counts distinct failed credentials per address, so a stale credential retried does not lock anyone out. */
-	private recordFailure(address: string, presented: string): void {
-		const entries = this.failures.get(address) ?? new Map<string, number>()
-		entries.set(createHash('sha256').update(presented).digest('hex'), this.now())
-		this.failures.set(address, entries)
-	}
-
-	private rateLimitFailure(): AuthFailure {
-		return { ok: false, status: 429, code: 'auth.rate_limited', message: 'Too many failed sign-in attempts from this address. Wait a minute and try again.', retryAfterSeconds: 60 }
-	}
-
-	private invalid(presented: string, surface: AuthSurface, clearCookie = false): AuthFailure {
-		const parsed = parseCredential(presented)
-		const foreign = parsed && parsed.hint !== this.hint && !this.isKnownId(parsed.id)
-		const message = foreign
-			? `This credential belongs to roster ${parsed.hint}; this server serves roster ${this.hint}. Create a ${surface === 'mcp' ? 'token' : 'credential'} for this Workspace, or run specdesk access copy.`
-			: surface === 'mcp'
-				? `The bearer token is malformed, unknown, expired or revoked. Create a token with \`specdesk token create --workspace ${this.workspaceRoot} --member <agent>\` and send it as \`Authorization: Bearer <token>\`.`
-				: 'The credential is malformed, unknown, expired or revoked. Sign in again.'
-		return { ok: false, status: 401, code: 'auth.invalid_credential', message, ...(clearCookie ? { clearCookie } : {}) }
-	}
-
-	private isKnownId(id: string): boolean {
-		const file = this.store.data
-		return file.tokens.some(item => item.id === id) || file.sessions.some(item => item.id === id) || file.invites.some(item => item.id === id)
+	private invalid(surface: AuthSurface, message?: string): AuthFailure {
+		return {
+			ok: false,
+			status: 401,
+			code: 'auth.invalid_credential',
+			message: message ?? (surface === 'mcp'
+				? `The bearer token is malformed, unknown, expired or revoked. ${CREATE_TOKEN_HINT}`
+				: 'The credential is malformed, unknown, expired or revoked. Sign in again, or create a new token.'),
+		}
 	}
 
 	private required(surface: AuthSurface): AuthFailure {
@@ -288,7 +288,7 @@ export class AccessService {
 			status: 401,
 			code: 'auth.required',
 			message: surface === 'mcp'
-				? `/mcp requires a bearer token. Create a token with \`specdesk token create --workspace ${this.workspaceRoot} --member <agent>\` and send it as \`Authorization: Bearer <token>\`.`
+				? `/mcp requires a bearer token. ${CREATE_TOKEN_HINT}`
 				: 'Sign in to the specdesk Workbench, or send Authorization: Bearer <token>.',
 		}
 	}
@@ -309,14 +309,19 @@ export class AccessService {
 		return result
 	}
 
+	private rateLimited(seconds: number): AuthFailure {
+		return { ok: false, status: 429, code: 'auth.rate_limited', message: 'Too many failed token attempts from this address. Wait and try again.', retryAfterSeconds: seconds }
+	}
+
 	private async authenticateInner(input: AuthenticateInput): Promise<AuthResult> {
 		await this.refresh()
-		const address = input.remoteAddress ?? 'unknown'
 		const bearer = parseBearer(input.authorization)
+		const clientAddress = input.clientAddress ?? 'unknown'
 		if (bearer.malformed) {
-			if (this.rateLimited(address)) return this.rateLimitFailure()
-			this.recordFailure(address, input.authorization ?? '')
-			return this.invalid('', input.surface)
+			// 形狀不對的 Authorization 也算一次猜測。
+			const verified = this.tokenAuth ? await this.tokenAuth.verify('', clientAddress) : undefined
+			if (verified && !verified.ok && verified.reason === 'rate_limited') return this.rateLimited(verified.retryAfterSeconds)
+			return this.invalid(input.surface)
 		}
 		if (bearer.value === undefined) {
 			// 名冊的 cookie 只剩程序內的系統憑證會用；舊的名冊 session（P0-05 之前）不再能登入，回應時清掉它。
@@ -332,95 +337,37 @@ export class AccessService {
 		// secrets, so the per-address limiter (shared by every loopback client) never blocks them.
 		const system = this.system.get(presented)
 		if (system) {
-			if (input.surface === 'mcp') return this.invalid(presented, input.surface)
+			if (input.surface === 'mcp') return this.invalid(input.surface)
 			return { ok: true, principal: system }
 		}
-		if (this.rateLimited(address)) return this.rateLimitFailure()
-
-		const now = this.now()
-		let verification = verifyCredential(this.store.data, presented, now)
-		// A credential of this roster that is not known yet was usually just created by the CLI
-		// (reloads are throttled to once a second): re-read the store once before refusing it.
-		if (!verification.ok && verification.reason === 'unknown' && parseCredential(presented)?.hint === this.hint) {
-			await this.refresh(true)
-			verification = verifyCredential(this.store.data, presented, now)
-		}
-		if (!verification.ok || verification.kind !== 'token') {
-			this.recordFailure(address, presented)
-			return this.invalid(presented, input.surface)
-		}
-		// 連結到平台帳號的成員：帳號停用時它的 token 一起失效，恢復後也不會回來（29 §2）。不算猜測，不計入頻率
-		// 限制；順便把名冊裡的這些 token 標成撤銷。
-		const accountId = verification.member.accountId
-		if (accountId !== undefined && this.accountCredentials) {
-			const states = await this.accountCredentials([accountId])
-			if (!credentialSurvives(states.get(accountId), Date.parse(verification.token!.createdAt))) {
-				await this.reconcileAccountTokens(states)
-				return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to was deactivated, so the tokens issued before that no longer work.' }
+		if (!this.tokenAuth) return this.invalid(input.surface)
+		const result = await this.tokenAuth.verify(presented, clientAddress)
+		if (!result.ok) {
+			if (result.reason === 'rate_limited') return this.rateLimited(result.retryAfterSeconds)
+			// 拿著已經失效的 token：馬上清掉記住的 key，它的編輯租約和開著的串流跟著結束。
+			if (result.tokenId !== undefined && this.tokenKeys.delete(result.tokenId)) {
+				this.reconcileLeases()
+				this.noticeChange(false)
 			}
+			return this.invalid(input.surface, tokenFailureMessage(result.reason))
 		}
-		// P0-06：人類成員的 token 只在成員連結到平台帳號、而且帳號是這個專案的成員時有效（22 §1.2）；沒有連結的
-		// 人類成員不算專案成員，它的 token 一律拒絕。Agent 成員的 token 是 P0-07 之前的過渡期例外。不算猜測。
-		if (this.projectMember && verification.member.kind === 'human' && accountId === undefined)
-			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'This token belongs to a human roster member who is not linked to a platform account, so it does not work: people are project members through their platform accounts. Link the member (specdesk member set <nick> --account <username>) to an account that is a member of this project.' }
-		if (accountId !== undefined && this.projectMember && !await this.projectMember(accountId))
-			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to is not a member of this project, so the token does not work here.' }
-		this.recordUsage(this.tokenUsage, verification.token!.id, now)
-		return { ok: true, principal: memberPrincipal(verification.member, 'token', verification.token!.id, await this.presets()) }
-	}
-
-	/**
-	 * 撤銷連結到平台帳號的成員在帳號停用前拿到的名冊 token（P0-05 的過渡做法，P0-07 改成資料庫裡的 token）：
-	 * 帳號停用時 token 一起失效，恢復後也不會回來（29 §2）。這個伺服器停用帳號時馬上執行；CLI 在別的程序停用時，
-	 * 由事件串流的 heartbeat 和下一次用到那個 token 的請求執行，撤銷後開著的串流跟著關閉。
-	 */
-	async reconcileAccountTokens(known?: ReadonlyMap<string, AccountCredentialState>): Promise<number> {
-		if (!this.accountCredentials) return 0
-		const now = this.now()
-		const linked = (file: AccessFile) => file.tokens.filter((token) => {
-			const member = file.members.find(item => item.id === token.memberId)
-			return member?.accountId !== undefined && isTokenActive(token, now)
-		})
-		const candidates = linked(this.store.data)
-		if (candidates.length === 0) return 0
-		const accountOf = (file: AccessFile, memberId: string) => file.members.find(item => item.id === memberId)?.accountId
-		const states = known ?? await this.accountCredentials([...new Set(candidates.map(token => accountOf(this.store.data, token.memberId)!))])
-		// 只撤銷真的查到、而且停用過（token 早於最近一次停用）的帳號的 token。查不到的帳號（資料庫設定錯、從舊的
-		// 備份還原、名冊連結到不存在的帳號、查詢期間名冊剛被改過）一律不撤銷：請求時照樣拒絕，但不永久寫進名冊。
-		const doomed = (file: AccessFile) => linked(file).filter((token) => {
-			const accountId = accountOf(file, token.memberId)!
-			return states.has(accountId) ? !credentialSurvives(states.get(accountId), Date.parse(token.createdAt)) : false
-		})
-		if (doomed(this.store.data).length === 0) return 0
-		return this.mutate<number>((file) => {
-			const ids = new Set(doomed(file).map(token => token.id))
-			const stamp = new Date(now).toISOString()
-			return { file: { ...file, tokens: file.tokens.map(token => ids.has(token.id) ? { ...token, revokedAt: stamp } : token) }, result: ids.size }
-		})
-	}
-
-	private recordUsage(map: Map<string, number>, id: string, now: number): void {
-		map.set(id, now)
-		if (now - (this.flushedAt.get(id) ?? 0) < USAGE_FLUSH_MS) return
-		this.flushedAt.set(id, now)
-		void this.flushUsage()
-	}
-
-	/** Writes buffered `lastUsedAt` (at most once a minute per Token). */
-	async flushUsage(): Promise<void> {
-		if (!this.store.persistent) return
-		if (this.flushing) return this.flushing
-		const tokens = new Map(this.tokenUsage)
-		this.flushing = this.store.update(file => ({ file: applyUsage(file, { tokens, sessions: new Map() }), result: undefined }))
-			.catch((error: unknown) => { diagnostics.warn(`specdesk: could not record credential usage: ${error instanceof Error ? error.message : String(error)}`) })
-			.finally(() => { this.flushing = undefined })
-		return this.flushing
+		const principal = this.tokenAuth.principal(result.identity, await this.presets())
+		this.tokenKeys.set(result.identity.tokenId, principal.keys)
+		// 撤銷、移出成員、停用帳號的事件會清掉失效的 token（{@link refreshTokens}）；過期這種沒有事件的情況，記住的 token 太多時
+		// 也整批重新檢查一次，失效的會被清掉，記憶體不會一直長大。
+		if (this.tokenKeys.size > MAX_TRACKED_TOKENS && !this.pruning) {
+			this.pruning = true
+			void this.refreshTokens()
+				.catch((error: unknown) => diagnostics.warn(`specdesk: could not re-check the remembered tokens: ${error instanceof Error ? error.message : String(error)}`))
+				.finally(() => { this.pruning = false })
+		}
+		return { ok: true, principal }
 	}
 
 	/**
 	 * 啟動時的提示（P0-05 取代 uiux 的第一次啟動）：名冊裡沒有任何「持有 `members.manage`、而且連結到平台
-	 * 帳號」的人類成員時，沒有人能在 Workbench 管理這個 Workspace，回傳說明怎麼建立平台帳號、怎麼連結的幾行字；
-	 * 否則回傳 undefined。不再自動建立成員或登入連結：平台帳號由 CLI 建立（D117），成員由名冊管理者連結。
+	 * 帳號」的人類成員時，沒有人能在 Workbench 管理這個 Workspace 的名冊，回傳說明怎麼建立平台帳號、怎麼連結的幾行字；
+	 * 否則回傳 undefined。P0-07：Agent 改用專案的 token，提示裡說明怎麼建立。
 	 */
 	async startupNotice(): Promise<readonly string[] | undefined> {
 		await this.refresh(true)
@@ -435,33 +382,17 @@ export class AccessService {
 			unlinked.length > 0
 				? `  2. Link it to the existing manager: specdesk member set ${unlinked[0]!.nickname} --account <username> --workspace ${root}`
 				: `  2. Give it every key in this Workspace: specdesk member add <nick> --account <username> --all-keys --workspace ${root}`,
-			'/mcp requires a token. For an agent:',
-			`  specdesk member add claude --workspace ${root} --kind agent ${agentAccessOption(await this.presets())}`,
-			`  specdesk token create --workspace ${root} --member claude`,
+			'/mcp requires a token of this project. For an agent: sign in to the Workbench as a project member and create an Agent token',
+			'  (POST /api/projects/<slug>/tokens with { "name": "...", "type": "agent", "expiresAt": "..." }).',
 			'Moved, renamed, or a git worktree? Reuse the old roster instead:',
 			`  specdesk access copy --from <old-dir> --workspace ${root} --replace`,
 		]
 	}
 
-	// ---- Owner administration (loopback, human Owner, cookie session) ----
+	// ---- 名冊管理（過渡期；loopback 或 https、cookie session）----
 
 	roster(): Readonly<{ workspaceRoot: string; hint: string; members: readonly MemberSummary[] }> {
-		return { workspaceRoot: this.workspaceRoot, hint: this.hint, members: summarizeMembers(this.store.data, this.now()) }
-	}
-
-	tokens(): readonly (Omit<StoredToken, 'hash'> & Readonly<{ member: string; active: boolean }>)[] {
-		const file = this.store.data
-		const now = this.now()
-		return file.tokens.map(({ hash: _hash, ...token }) => {
-			void _hash
-			const lastUsed = this.tokenUsage.get(token.id)
-			return {
-				...token,
-				lastUsedAt: lastUsed && (!token.lastUsedAt || Date.parse(token.lastUsedAt) < lastUsed) ? new Date(lastUsed).toISOString() : token.lastUsedAt,
-				member: file.members.find(member => member.id === token.memberId)?.nickname ?? '(removed)',
-				active: isTokenActive({ ...token, hash: '' }, now),
-			}
-		})
+		return { workspaceRoot: this.workspaceRoot, hint: this.hint, members: summarizeMembers(this.store.data) }
 	}
 
 	/** `accountId` 連結平台帳號（P0-05）；帳號是否存在由呼叫端先查。 */
@@ -482,16 +413,19 @@ export class AccessService {
 		return this.mutate<StoredMember>(file => removeMember(file, nicknameOf(file, memberId)))
 	}
 
-	createToken(input: Readonly<{ memberId: string; label?: string; expiresInDays?: number | null }>) {
-		return this.mutate<Readonly<{ entry: StoredToken; credential: string }>>(file => createToken(file, { ...input, nickname: nicknameOf(file, input.memberId) }, new Date(this.now())))
-	}
-
-	revokeToken(tokenId: string) {
-		return this.mutate<StoredToken>(file => revokeToken(file, tokenId, new Date(this.now())))
-	}
-
 	member(memberId: string): StoredMember | undefined {
 		return this.store.data.members.find(member => member.id === memberId)
+	}
+}
+
+/** token 驗證失敗時的訊息：拿著真的 token、但它已經不能用時說明原因（不算猜測）。 */
+function tokenFailureMessage(reason: TokenFailureReason): string | undefined {
+	switch (reason) {
+		case 'revoked': return `This token was revoked. ${CREATE_TOKEN_HINT}`
+		case 'expired': return `This token has expired, or is older than the platform's maximum token lifetime (SPECDESK_TOKEN_MAX_LIFETIME_DAYS). ${CREATE_TOKEN_HINT}`
+		case 'other_project': return 'This token belongs to another project: a token works only on the MCP and API of its own project.'
+		case 'inactive': return 'This token\'s owner is no longer an active member of this project (removed, or the account was deactivated), so the token no longer works.'
+		default: return undefined
 	}
 }
 
@@ -507,18 +441,6 @@ function nicknameOf(file: AccessFile, memberId: string): string {
 	const member = file.members.find(item => item.id === memberId)
 	if (!member) throw new AccessError('access.member_not_found', `No member with id ${JSON.stringify(memberId)} in this Workspace's roster.`)
 	return member.nickname
-}
-
-/**
- * The access option of the bootstrap banner's command for adding an Agent (Rule
- * 01a11c09-b9a6-70a6-a9f6-481c8c3f7386): an existing preset, the one with `id` `editor` when there
- * is one, or `--keys` with the built-in Editor keys an Agent can hold when the Workspace has no
- * preset. The presets are the Workspace's (`readWorkspaceAccessPresets`).
- */
-export function agentAccessOption(presets: readonly Readonly<{ id: string; name: string }>[]): string {
-	const preset = presets.find(item => item.id === 'editor') ?? presets[0]
-	if (preset) return `--preset ${/^[\w.-]+$/u.test(preset.name) ? preset.name : `'${preset.name.replaceAll('\'', '\'\\\'\'')}'`}`
-	return `--keys ${keysOfPreset('agent', BUILT_IN_ACCESS_PRESETS.find(item => item.id === 'editor')!.keys).join(',')}`
 }
 
 export function systemPrincipal(id: SystemPrincipalId): SystemPrincipal {

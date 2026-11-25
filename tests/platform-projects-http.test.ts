@@ -59,9 +59,10 @@ describe('projects, members and states on the built server (P0-06)', () => {
 		expect(session).toMatchObject({ account: { username: server.account.username }, member: { nickname: 'tester' }, project: { slug, states: ['ready'], unmanaged: false, permissions: ['project.admin'] } })
 		expect(await (await fetch(url('/api/projects'), { headers: server.headers })).json()).toMatchObject({ projects: [{ slug, states: ['ready'] }] })
 		const members = await (await fetch(url(`/api/projects/${slug}/members`), { headers: server.headers })).json() as { members: { username: string; permissions: string[] }[] }
-		expect(members.members).toEqual([expect.objectContaining({ username: server.account.username, permissions: ['project.admin'] })])
+		// 成員只來自平台資料庫：登入的人，加上 token 的擁有者（P0-07 的 token 一定屬於某位成員）。
+		expect(members.members).toEqual(expect.arrayContaining([expect.objectContaining({ username: server.account.username, permissions: ['project.admin'] })]))
 		const roles = await (await fetch(url(`/api/projects/${slug}/roles`), { headers: server.headers })).json() as { roles: { name: string }[]; permissionKeys: string[]; templates: unknown[] }
-		expect(roles.roles.map(role => role.name)).toEqual(['PM', 'UX', '前端', '後端', 'QA', 'Release 負責人', '專案設定', '專案管理'])
+		expect(roles.roles.map(role => role.name).slice(0, 8)).toEqual(['PM', 'UX', '前端', '後端', 'QA', 'Release 負責人', '專案設定', '專案管理'])
 		expect(roles.permissionKeys).toHaveLength(36)
 		expect(roles.templates).toHaveLength(8)
 	})

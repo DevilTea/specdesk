@@ -99,13 +99,11 @@ try {
 	const initializedManifest = JSON.parse(await readFile(join(workspaceDirectory, 'workspace.json'), 'utf8'))
 	if (initializedManifest.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
 		throw new Error('Packed CLI init did not use the package Workspace schema authority.')
-	for (const command of ['member add <nick>', 'token create --member <nick>', '--account <username>', 'access copy --from <old-dir>', 'account create <username>', 'account setup-link <username>']) {
+	for (const command of ['member add <nick>', 'project token list <slug>', '--account <username>', 'access copy --from <old-dir>', 'account create <username>', 'account setup-link <username>']) {
 		if (!helpOutput.includes(command)) throw new Error(`Packed CLI help did not expose ${command}.`)
 	}
-	execFileSync(cliPath, ['member', 'add', 'package-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceDirectory], { encoding: 'utf8' })
-	const token = execFileSync(cliPath, ['token', 'create', '--member', 'package-agent', '--workspace', workspaceDirectory], { encoding: 'utf8' }).match(/specdesk_t_\S+/u)?.[0]
-	if (!token) throw new Error('Packed CLI token create printed no token.')
-	const auth = { authorization: `Bearer ${token}` }
+	if (helpOutput.includes('token create --member'))
+		throw new Error('Packed CLI help still lists the removed specdesk token create.')
 	// Workspace migration was removed (Discussion #231, Part 17): `specdesk migrate` is an unknown command.
 	if (/\bmigrate\b/u.test(helpOutput))
 		throw new Error('Packed CLI help still lists the removed migrate command.')
@@ -185,6 +183,31 @@ try {
 
 		if ((await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)).status !== 401)
 			throw new Error('Packed selected-Workspace API answered without a credential.')
+		// 平台帳號（P0-05）：安裝後的 CLI 在伺服器執行中建立第一位平台管理員（D193），用印出的設定連結設定密碼，
+		// 再用密碼登入，證明打包後的 CLI 和伺服器都有 argon2id，而且寫的是同一個平台資料庫。
+		const accountOutput = execFileSync(cliPath, ['account', 'create', 'package-admin', '--admin'], { encoding: 'utf8', env: { ...process.env, PORT: String(port) } })
+		const setupToken = accountOutput.match(new RegExp(`http://127\\.0\\.0\\.1:${port}/setup-password#(specdesk_setup_[a-z2-7]{52})`, 'u'))?.[1]
+		if (!setupToken) throw new Error(`Packed specdesk account create printed no setup link for the server's port: ${accountOutput}`)
+		const origin = `http://${host}:${port}`
+		const json = { 'content-type': 'application/json', origin }
+		const set = await fetch(`${origin}/api/auth/set-password`, { method: 'POST', headers: json, body: JSON.stringify({ token: setupToken, password: 'package smoke passphrase' }) })
+		if (set.status !== 200) throw new Error(`Packed server refused the setup link: HTTP ${set.status} ${await set.text()}`)
+		const signIn = await fetch(`${origin}/api/auth/sign-in`, { method: 'POST', headers: json, body: JSON.stringify({ identifier: 'package-admin', password: 'package smoke passphrase' }) })
+		const cookie = signIn.headers.get('set-cookie') ?? ''
+		if (signIn.status !== 200 || !cookie.startsWith('specdesk_session=') || !cookie.includes('HttpOnly'))
+			throw new Error(`Packed server did not sign the platform administrator in: HTTP ${signIn.status} ${cookie}`)
+		const session = await (await fetch(`${origin}/api/session`, { headers: { cookie: cookie.split(';', 1)[0] } })).json()
+		if (session.account?.username !== 'package-admin' || session.account?.admin !== true)
+			throw new Error(`Packed server answered the session with ${JSON.stringify(session)}.`)
+
+		// 專案的 token（P0-07）：CLI 把平台管理員加進選定 Workspace 的專案（D193），他登入後替自己建立 Agent token。
+		const slug = execFileSync(cliPath, ['project', 'list'], { encoding: 'utf8' }).match(/local-[0-9a-f]{24}/u)?.[0]
+		if (!slug) throw new Error('Packed CLI project list did not list the selected Workspace.')
+		execFileSync(cliPath, ['project', 'member', 'add', slug, 'package-admin', '--role', 'UX,專案設定'], { encoding: 'utf8' })
+		const created = await fetch(`${origin}/api/projects/${slug}/tokens`, { method: 'POST', headers: { ...json, cookie: cookie.split(';', 1)[0] }, body: JSON.stringify({ name: 'package smoke', type: 'agent', expiresInDays: 7 }) })
+		const token = created.status === 201 ? (await created.json()).secret : undefined
+		if (typeof token !== 'string' || !token.startsWith('specdesk_tk_')) throw new Error(`Packed server did not create a project token: HTTP ${created.status}`)
+		const auth = { authorization: `Bearer ${token}` }
 		const workspaceResponse = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`, { headers: auth })
 		if (workspaceResponse.status !== 200)
 			throw new Error(`Packed selected-Workspace API returned HTTP ${workspaceResponse.status}.`)
@@ -208,29 +231,13 @@ try {
 		if (JSON.stringify(tools) !== JSON.stringify(['acquire_lock', 'release_lock']))
 			throw new Error(`Live MCP listed unexpected tools: ${JSON.stringify(tools)}`)
 
-		// 平台帳號（P0-05）：安裝後的 CLI 在伺服器執行中建立第一位平台管理員（D193），用印出的設定連結設定密碼，
-		// 再用密碼登入，證明打包後的 CLI 和伺服器都有 argon2id，而且寫的是同一個平台資料庫。
-		const accountOutput = execFileSync(cliPath, ['account', 'create', 'package-admin', '--admin'], { encoding: 'utf8', env: { ...process.env, PORT: String(port) } })
-		const setupToken = accountOutput.match(new RegExp(`http://127\\.0\\.0\\.1:${port}/setup-password#(specdesk_setup_[a-z2-7]{52})`, 'u'))?.[1]
-		if (!setupToken) throw new Error(`Packed specdesk account create printed no setup link for the server's port: ${accountOutput}`)
-		const origin = `http://${host}:${port}`
-		const json = { 'content-type': 'application/json', origin }
-		const set = await fetch(`${origin}/api/auth/set-password`, { method: 'POST', headers: json, body: JSON.stringify({ token: setupToken, password: 'package smoke passphrase' }) })
-		if (set.status !== 200) throw new Error(`Packed server refused the setup link: HTTP ${set.status} ${await set.text()}`)
-		const signIn = await fetch(`${origin}/api/auth/sign-in`, { method: 'POST', headers: json, body: JSON.stringify({ identifier: 'package-admin', password: 'package smoke passphrase' }) })
-		const cookie = signIn.headers.get('set-cookie') ?? ''
-		if (signIn.status !== 200 || !cookie.startsWith('specdesk_session=') || !cookie.includes('HttpOnly'))
-			throw new Error(`Packed server did not sign the platform administrator in: HTTP ${signIn.status} ${cookie}`)
-		const session = await (await fetch(`${origin}/api/session`, { headers: { cookie: cookie.split(';', 1)[0] } })).json()
-		if (session.account?.username !== 'package-admin' || session.account?.admin !== true)
-			throw new Error(`Packed server answered the session with ${JSON.stringify(session)}.`)
 	}
 	finally {
 		if (client) await client.close().catch(() => undefined)
 		await stopServer(server)
 	}
 
-	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, initializes a Workspace, authenticates /api and /mcp with a CLI-created token, and signs in a platform administrator the installed CLI created while the server ran.`)
+	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, initializes a Workspace, signs in a platform administrator the installed CLI created while the server ran, and authenticates /api and /mcp with the project token he created.`)
 }
 finally {
 	await rm(temporaryDirectory, { recursive: true, force: true })

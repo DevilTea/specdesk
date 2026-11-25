@@ -42,6 +42,23 @@ export type MemberPrincipal = Readonly<{
 	 * 過渡期路由的 `keys` 另外計算（`src/server/access/project-members.ts`）。bearer token 沒有這個欄位。
 	 */
 	project?: ProjectMembershipSummary
+	/**
+	 * 平台資料庫裡的專案 token（P0-07，22 §1.2）驗證的請求：token 本身和擁有者。這時 `project.permissions` 是這個
+	 * token 這次請求有效的權限，`keys` 是從它推出來的過渡期名冊 key（`transitional-keys.ts`）。
+	 */
+	token?: TokenPrincipalInfo
+}>
+
+/**
+ * token 驗證的請求是誰（P0-07）：P0-12 依 D23、D178 判斷作者時，token 寫的內容算擁有者（`accountId`）寫的；trailer 的
+ * `via agent-token:ID`、`via personal-token:ID`（D129）用 `id` 和 `type`。
+ */
+export type TokenPrincipalInfo = Readonly<{
+	id: string
+	type: 'agent' | 'personal'
+	accountId: string
+	/** 限定職責的 Agent token 代表的職責（擁有者目前仍然擁有的）；沒有限定時是 null。 */
+	roleIds: readonly string[] | null
 }>
 
 /** 專案成員資格的摘要（P0-06）：權限 key 是 22 §1.1 的那一套（`src/platform/projects/permissions.ts`）。 */

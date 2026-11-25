@@ -58,6 +58,8 @@ function spawnTracked(command, args, options) {
 
 let port
 let auth
+/** 登入過的帳號的 session cookie（`name=value`），帳號名稱對應（P0-07 建立 token 用）。 */
+const sessions = new Map()
 let failed = false
 try {
 	// The temporary Workspace stays under the repository (a Git work tree, which the server requires).
@@ -81,14 +83,7 @@ try {
 	if (JSON.parse(await readFile(join(workspaceRoot, 'workspace.json'), 'utf8')).schemaVersion !== specdeskWorkspaceSchemaVersion)
 		throw new Error('specdesk init did not write the current schemaVersion.')
 
-	specdeskCli('member', 'add', 'smoke-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceRoot)
-	const token = specdeskCli('token', 'create', '--member', 'smoke-agent', '--workspace', workspaceRoot).match(/specdesk_t_\S+/u)?.[0]
-	if (!token) throw new Error('specdesk token create printed no token.')
-	auth = { authorization: `Bearer ${token}` }
-	// A token from another Workspace's roster must be refused.
 	specdeskCli('init', '--workspace', otherWorkspace)
-	specdeskCli('member', 'add', 'other-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', otherWorkspace)
-	const foreignToken = specdeskCli('token', 'create', '--member', 'other-agent', '--workspace', otherWorkspace).match(/specdesk_t_\S+/u)?.[0]
 
 	const probe = createServer()
 	await new Promise((resolve, reject) => { probe.once('error', reject); probe.listen(0, host, resolve) })
@@ -139,16 +134,27 @@ try {
 	const anonymous = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)
 	if (anonymous.status !== 401 || (await anonymous.json()).code !== 'auth.required')
 		throw new Error(`An unauthenticated /api read returned HTTP ${anonymous.status}, expected 401 auth.required.`)
+
+	// 專案的 token（P0-07）：成員登入 Workbench 之後替自己建立，名冊不再發 token。
+	const token = await issueProjectToken(specdeskCli, 'smoke-agent', 'UX,專案設定', 'agent')
+	auth = { authorization: `Bearer ${token}` }
+	// 另一個專案的 token 一律拒絕（D123）：smoke-agent 建立一個專案，替自己發那個專案的 token。
+	specdeskCli('project', 'create', 'smoke-other', '--name', 'Other', '--admin', 'smoke-agent')
+	const foreignToken = await createTokenFor('smoke-agent', 'smoke-other', 'agent')
 	const mcpInit = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } } })
 	const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
 	const anonymousMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: mcpHeaders, body: mcpInit })
 	if (anonymousMcp.status !== 401 || anonymousMcp.headers.get('www-authenticate') !== 'Bearer realm="specdesk"')
 		throw new Error(`/mcp without a token returned HTTP ${anonymousMcp.status}, expected 401 with WWW-Authenticate.`)
 	const foreignMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, authorization: `Bearer ${foreignToken}` }, body: mcpInit })
-	if (foreignMcp.status !== 401 || !(await foreignMcp.json()).message?.includes('belongs to roster'))
-		throw new Error(`/mcp with another Workspace's token returned HTTP ${foreignMcp.status}, expected 401 naming the other roster.`)
+	if (foreignMcp.status !== 401 || !(await foreignMcp.json()).message?.includes('belongs to another project'))
+		throw new Error(`/mcp with another project's token returned HTTP ${foreignMcp.status}, expected 401 naming another project.`)
 	const tokenMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...auth }, body: mcpInit })
-	if (tokenMcp.status !== 200) throw new Error(`/mcp with a CLI-created token returned HTTP ${tokenMcp.status}.`)
+	if (tokenMcp.status !== 200) throw new Error(`/mcp with a project token returned HTTP ${tokenMcp.status}.`)
+	// MCP 只接受 Bearer token（D186）：session cookie 不算。
+	const cookieMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, cookie: sessions.get('smoke-agent'), origin: `http://${host}:${port}` }, body: mcpInit })
+	if (cookieMcp.status !== 401) throw new Error(`/mcp with only a session cookie returned HTTP ${cookieMcp.status}, expected 401.`)
+	if (serverOutput.includes(token)) throw new Error('The server printed a project token.')
 	const wellKnown = await fetch(`http://${host}:${port}/.well-known/oauth-authorization-server`)
 	if (wellKnown.status !== 404 || !wellKnown.headers.get('content-type')?.includes('application/json'))
 		throw new Error(`/.well-known/* returned HTTP ${wellKnown.status}, expected a JSON 404.`)
@@ -159,7 +165,7 @@ try {
 	if (body.resource?.schemaVersion !== specdeskWorkspaceSchemaVersion || body.inspection?.state !== 'current')
 		throw new Error(`Selected Workspace route returned an unexpected body: ${JSON.stringify(body)}`)
 
-	console.log(`Nitro smoke passed: health, 401 without a token and for another Workspace's token, a CLI-created token on /api and /mcp, and the selected Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
+	console.log(`Nitro smoke passed: health, 401 without a token, for another project's token and for a session cookie on /mcp, a project token created in the Workbench session on /api and /mcp, and the selected Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
 
 	await smokeAccessPresets(specdeskCli)
 
@@ -299,7 +305,7 @@ async function smokeLoopbackOnlyCli() {
 			['GET', asset ?? '/_nuxt/missing.js', { host: `rebind.attacker.test:${port}` }, 421],
 			['POST', '/mcp', { 'host': `rebind.attacker.test:${port}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, 421],
 			// 原本用 POST /api/resources/list，它隨後續階段的程式碼移出版控（D188）；改用留下的寫入路由
-			// PUT /api/access-presets。Agent token 通過 gate 後由路由以 auth.scope_denied 拒絕（presets.manage 是 humanOnly）。
+			// PUT /api/access-presets。Agent token 通過 gate 後由路由以 auth.scope_denied 拒絕（presets.manage 對應專案管理，Agent token 拿不到）。
 			['PUT', '/api/access-presets', { 'content-type': 'application/json', 'origin': 'https://attacker.test' }, 403],
 			['PUT', '/api/access-presets', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, 403],
 			['PUT', '/api/access-presets', { 'content-type': 'text/plain' }, 415],
@@ -408,10 +414,9 @@ async function smokeConfiguredOrigins() {
 		// The loopback default still holds.
 		if ((await request('GET', '/api/health', {})).status !== 200) throw new Error('The loopback URL stopped answering with configured origins.')
 
-		// Host and Origin acceptance through the LAN proxy.
-		specdeskCli('member', 'add', 'origin-agent', '--kind', 'agent', '--preset', 'Editor', '--workspace', workspaceRoot)
-		const token = specdeskCli('token', 'create', '--member', 'origin-agent', '--workspace', workspaceRoot).match(/specdesk_t_\S+/u)?.[0]
-		if (!token) throw new Error('specdesk token create printed no token.')
+		// Host and Origin acceptance through the LAN proxy. 專案的 token（P0-07）在 loopback URL 上登入後建立。
+		await request('GET', '/api/resources/workspace/workspace', {})
+		const token = await issueProjectToken(specdeskCli, 'origin-agent', 'UX,專案設定', 'agent')
 		const bearer = { authorization: `Bearer ${token}` }
 		// 寫入路由改用 PUT /api/access-presets（見 smokeLoopbackOnlyCli）：通過 gate 的請求由路由以 auth.scope_denied 拒絕。
 		const presetsBody = JSON.stringify({ expectedRevision: null, presets: [] })
@@ -511,6 +516,38 @@ async function smokeConfiguredOrigins() {
 // The Access presets on HTTP (Clause 01a11c09-a50e-7531-b16e-74ba685c6bad) and the permission keys: a human Owner's
 // Workbench session edits the Workspace's presets file; an Agent's token is refused that edit
 // (`presets.manage` is humanOnly); and the CLI applies the new preset from the Workspace file.
+/**
+ * 專案的 token（P0-07，22 §1.2）照使用者的做法建立：CLI 建立帳號、用設定連結設定密碼、CLI 把帳號加進選定 Workspace 的
+ * 專案並給職責（D193），登入 Workbench，再用 session cookie 建立 token。回傳 token 字串。
+ */
+async function issueProjectToken(specdeskCli, username, roles, type) {
+	const origin = `http://${host}:${port}`
+	const link = specdeskCli('account', 'create', username).match(/specdesk_setup_[a-z2-7]{52}/u)?.[0]
+	if (!link) throw new Error('specdesk account create printed no setup link.')
+	const password = `${username} smoke passphrase`
+	const set = await request('POST', '/api/auth/set-password', { 'content-type': 'application/json', origin }, JSON.stringify({ token: link, password }))
+	if (set.status !== 200) throw new Error(`Setting the password of ${username} returned HTTP ${set.status}: ${set.body}`)
+	specdeskCli('project', 'member', 'add', transitionalSlug(specdeskCli), username, '--role', roles)
+	const login = await request('POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin }, JSON.stringify({ identifier: username, password }))
+	const cookie = String(login.headers['set-cookie'] ?? '').split(';', 1)[0]
+	if (login.status !== 200 || !cookie) throw new Error(`Signing ${username} in returned HTTP ${login.status}: ${login.body}`)
+	sessions.set(username, cookie)
+	return createTokenFor(username, transitionalSlug(specdeskCli), type)
+}
+
+/** 已經登入的帳號替自己在 `slug` 建立 token（`POST /api/projects/:slug/tokens`，只有這個回應帶 token 字串）。 */
+async function createTokenFor(username, slug, type) {
+	const origin = `http://${host}:${port}`
+	const created = await request('POST', `/api/projects/${slug}/tokens`, { 'content-type': 'application/json', cookie: sessions.get(username), origin }, JSON.stringify({ name: `smoke ${username}`, type, expiresInDays: 30 }))
+	const secret = created.status === 201 ? JSON.parse(created.body).secret : undefined
+	if (typeof secret !== 'string' || !/^specdesk_tk_/u.test(secret)) throw new Error(`Creating a token for ${username} in ${slug} returned HTTP ${created.status}: ${created.body}`)
+	// 不帶 Origin 的 cookie 請求不能建立 token（D186）。
+	const withoutOrigin = await request('POST', `/api/projects/${slug}/tokens`, { 'content-type': 'application/json', cookie: sessions.get(username) }, JSON.stringify({ name: 'no origin', type, expiresInDays: 30 }))
+	if (withoutOrigin.status !== 403 || JSON.parse(withoutOrigin.body).code !== 'request.origin_required')
+		throw new Error(`A cookie request without Origin returned HTTP ${withoutOrigin.status}, expected 403 request.origin_required: ${withoutOrigin.body}`)
+	return secret
+}
+
 /** 選定的 Workspace 登記成的專案（P0-06）的 slug：`local-` 加雜湊，`specdesk project list` 列得出來。 */
 function transitionalSlug(specdeskCli) {
 	const slug = specdeskCli('project', 'list').match(/local-[0-9a-f]{24}/u)?.[0]
@@ -543,7 +580,7 @@ async function smokeAccessPresets(specdeskCli) {
 	const refused = await request('PUT', '/api/access-presets', { 'content-type': 'application/json', ...auth }, edit)
 	const refusal = JSON.parse(refused.body)
 	if (refused.status !== 403 || refusal.code !== 'auth.scope_denied' || JSON.stringify(refusal.requiredKeys) !== JSON.stringify(['presets.manage']))
-		throw new Error(`An Agent's PUT /api/access-presets returned HTTP ${refused.status}, expected 403 auth.scope_denied naming presets.manage: ${refused.body}`)
+		throw new Error(`An Agent token's PUT /api/access-presets returned HTTP ${refused.status}, expected 403 auth.scope_denied naming presets.manage: ${refused.body}`)
 	const updated = await request('PUT', '/api/access-presets', { 'content-type': 'application/json', ...session }, edit)
 	if (updated.status !== 200 || JSON.parse(updated.body).status !== 'updated')
 		throw new Error(`The Owner's PUT /api/access-presets returned HTTP ${updated.status}: ${updated.body}`)
