@@ -1,0 +1,250 @@
+import { execFile } from 'node:child_process'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { devNull, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+import { sshPublicKeyFingerprint } from './ssh-key'
+
+/**
+ * 用專案自己的認證執行 `git`，和主機的 Git 設定、憑證完全隔離（D171、23 §7：不使用主機的 Git 憑證，本機部署也
+ * 一樣；認證每個專案一份，加密存在資料庫）。
+ *
+ * 每次操作開一個 {@link GitSession}：在暫存目錄（`mkdtemp`，權限 0700）放這次要用的檔案，操作結束就刪掉。
+ *
+ * - **環境變數從零開始**，不繼承主機的：只帶 `PATH`；`HOME`、`XDG_CONFIG_HOME` 指到暫存目錄裡空的目錄；
+ *   `GIT_CONFIG_NOSYSTEM`、`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_SYSTEM=/dev/null` 不讀主機和使用者的 Git
+ *   設定（所以 `url.<x>.insteadOf`、`credential.helper`、`core.sshCommand`、`include` 都不會生效）；
+ *   `GIT_CONFIG_PARAMETERS`、`GIT_CONFIG_COUNT`、`GIT_SSH`、`GIT_SSH_COMMAND`、`GIT_ASKPASS`、`SSH_ASKPASS`、
+ *   `SSH_AUTH_SOCK` 這些主機的變數一律不帶；`GIT_TERMINAL_PROMPT=0`；`LC_ALL=C` 讓錯誤訊息固定是英文，
+ *   才能判斷失敗的原因。
+ * - **`GIT_CEILING_DIRECTORIES`** 設成工作目錄的上一層，git 不會往上找到別的 repo、讀它的設定。clone 之前的
+ *   操作都在暫存目錄裡一個新建的空 bare repo 執行（`scratchGitDir`）。
+ * - **允許的傳輸方式**（`GIT_ALLOW_PROTOCOL`）：SSH 認證只開 `ssh`，HTTPS token 只開 `https`，本機 repo 只開
+ *   `file`；`ext::` 這類會執行指令的傳輸一律不開。
+ * - **認證輔助程式**：先用 `-c credential.helper=` 清空，HTTPS 時再加一個只回答 `get` 的 shell 函式，帳號和
+ *   token 從這個 git 程序的環境變數讀（命令列只有變數名稱，`ps` 看不到 token）。
+ * - **SSH**：`GIT_SSH_COMMAND` 是固定的 `ssh -F /dev/null ...`：不讀 `~/.ssh/config` 和 `/etc/ssh/ssh_config`；
+ *   只用這次寫到暫存目錄的私鑰（`IdentitiesOnly`、`IdentityAgent=none`，不用 ssh-agent）；主機金鑰只信任專案
+ *   設定的 known_hosts（`UserKnownHostsFile` 指到暫存檔、`GlobalKnownHostsFile=/dev/null`、
+ *   `StrictHostKeyChecking=yes`、`UpdateHostKeys=no`）；`BatchMode` 不會停下來問密碼或確認主機金鑰。
+ *   23 §7 沒有規定主機金鑰怎麼取得；這裡不自動信任第一次連線（TOFU），known_hosts 由專案管理者在 G0 填入
+ *   （見 PR 說明的 RFC 缺口）。
+ * - **hook**：`core.hooksPath` 指到暫存目錄裡空的目錄，clone 裡的 `.git/hooks` 不會被執行。
+ *
+ * 輸出裡的 token、私鑰和 URL 裡的帳號密碼一律遮掉（{@link redactGitOutput}），錯誤訊息只留最後幾行。
+ */
+
+export type GitCredentialMaterial =
+	| Readonly<{ kind: 'none' }>
+	| Readonly<{ kind: 'ssh'; privateKey: string; knownHosts: string }>
+	| Readonly<{ kind: 'https'; username: string; token: string }>
+
+export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
+
+/** 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒、其他。 */
+export type GitFailureClass = 'auth' | 'host_key' | 'not_found' | 'network' | 'rejected' | 'other'
+
+export type GitSessionOptions = Readonly<{
+	/** 允許 `http://`（只給測試）。 */
+	allowInsecureHttp?: boolean
+	/** 一次 git 呼叫的逾時；預設 {@link GIT_NETWORK_TIMEOUT_MS}。 */
+	timeoutMs?: number
+	/** 暫存目錄的上層；預設是系統的暫存目錄。 */
+	temporaryDirectory?: string
+}>
+
+export const GIT_NETWORK_TIMEOUT_MS = 120_000
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+const ERROR_TAIL_LINES = 8
+const ERROR_TAIL_CHARACTERS = 2000
+
+/** 帳號和 token 交給認證輔助程式的環境變數名稱（不是設定，只存在這次 git 程序的環境）。 */
+const USERNAME_VARIABLE = 'SPECDESK_GIT_USERNAME'
+const PASSWORD_VARIABLE = 'SPECDESK_GIT_PASSWORD'
+const CREDENTIAL_HELPER = `!f() { test "$1" = get || exit 0; printf 'username=%s\\npassword=%s\\n' "$${USERNAME_VARIABLE}" "$${PASSWORD_VARIABLE}"; }; f`
+
+function shellQuote(value: string): string {
+	return `'${value.replaceAll('\'', '\'\\\'\'')}'`
+}
+
+/** 遮掉 git 輸出裡的機密：給定的字串、PEM 私鑰區塊，以及 URL 裡的 `user:password@`。 */
+export function redactGitOutput(text: string, secrets: readonly string[] = []): string {
+	let result = text
+	for (const secret of secrets) {
+		if (secret.length >= 4) result = result.split(secret).join('[redacted]')
+	}
+	result = result.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu, '[redacted private key]')
+	result = result.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s:]*:[^/@\s]*@/giu, '$1[redacted]@')
+	return result
+}
+
+/** 錯誤輸出的最後幾行（已經遮掉機密）。 */
+export function errorTail(text: string): string {
+	const lines = text.split('\n').map(line => line.trimEnd()).filter(line => line.trim() !== '')
+	const tail = lines.slice(-ERROR_TAIL_LINES).join('\n')
+	return tail.length > ERROR_TAIL_CHARACTERS ? tail.slice(-ERROR_TAIL_CHARACTERS) : tail
+}
+
+/** 依 git 和 ssh 的錯誤訊息判斷失敗的原因（`LC_ALL=C`）。 */
+export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?: boolean }>): GitFailureClass {
+	const text = result.stderr
+	if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key is known for|No [A-Z0-9]+ host key is known/iu.test(text)) return 'host_key'
+	if (/Permission denied \(|Authentication failed|HTTP Basic: Access denied|could not read (?:Username|Password)|terminal prompts disabled|returned error: 40[13]\b|Invalid username or (?:password|token)|Write access to repository not granted|Permission to \S+ denied|You are not allowed to (?:push|download)|access denied|Bad credentials|invalid credentials|The provided password or token is incorrect|marked as read only|does not have write access/iu.test(text)) return 'auth'
+	if (/Repository not found|does not appear to be a git repository|returned error: 404\b|could not be found|No such file or directory|not a git repository/iu.test(text)) return 'not_found'
+	if (/\[remote rejected\]|\[rejected\]|pre-receive hook declined|protected branch|refusing to (?:update|delete)|deny(?:ing)? (?:updating|deleting)|failed to push some refs/iu.test(text)) return 'rejected'
+	if (result.timedOut || /Could not resolve host|Connection refused|Connection timed out|Operation timed out|Network is unreachable|Failed to connect|Connection reset|Connection closed|unable to access|kex_exchange_identification|Could not read from remote repository/iu.test(text)) return 'network'
+	return 'other'
+}
+
+export type GitSession = Readonly<{
+	/** 這次操作的暫存目錄（0700），結束時整個刪掉。 */
+	directory: string
+	/** 空的 bare repo，給 clone 之前的操作（`ls-remote`、驗證寫入權限）用。 */
+	scratchGitDir: string
+	/** 執行 `git <args>`；`cwd` 預設是暫存目錄。 */
+	run(args: readonly string[], options?: Readonly<{ cwd?: string; timeoutMs?: number }>): Promise<GitResult>
+	/** 遮掉這次認證的機密。 */
+	redact(text: string): string
+}>
+
+/**
+ * 開一個隔離的 git session，`work` 結束後（不論成功或失敗）刪掉暫存目錄和裡面的私鑰。
+ */
+export async function withGitSession<T>(credential: GitCredentialMaterial, work: (session: GitSession) => Promise<T>, options: GitSessionOptions = {}): Promise<T> {
+	const directory = await mkdtemp(join(options.temporaryDirectory ?? tmpdir(), 'specdesk-git-'))
+	try {
+		await chmod(directory, 0o700)
+		const home = join(directory, 'home')
+		const hooks = join(directory, 'hooks')
+		await mkdir(join(home, '.config'), { recursive: true, mode: 0o700 })
+		await mkdir(hooks, { mode: 0o700 })
+		const secrets: string[] = []
+		const env: Record<string, string> = {
+			PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+			HOME: home,
+			XDG_CONFIG_HOME: join(home, '.config'),
+			TMPDIR: directory,
+			LC_ALL: 'C',
+			LANG: 'C',
+			GIT_CONFIG_NOSYSTEM: '1',
+			GIT_CONFIG_GLOBAL: devNull,
+			GIT_CONFIG_SYSTEM: devNull,
+			GIT_TERMINAL_PROMPT: '0',
+			GIT_OPTIONAL_LOCKS: '0',
+			GIT_ALLOW_PROTOCOL: allowedProtocols(credential, options.allowInsecureHttp === true),
+		}
+		if (process.env.SYSTEMROOT) env.SYSTEMROOT = process.env.SYSTEMROOT
+		if (credential.kind === 'ssh') {
+			const keyFile = join(directory, 'id_key')
+			const knownHosts = join(directory, 'known_hosts')
+			await writeFile(keyFile, credential.privateKey.endsWith('\n') ? credential.privateKey : `${credential.privateKey}\n`, { mode: 0o600, flag: 'wx' })
+			await writeFile(knownHosts, credential.knownHosts.endsWith('\n') || credential.knownHosts === '' ? credential.knownHosts : `${credential.knownHosts}\n`, { mode: 0o600, flag: 'wx' })
+			env.GIT_SSH_COMMAND = sshCommand(keyFile, knownHosts)
+			env.GIT_SSH_VARIANT = 'ssh'
+			secrets.push(credential.privateKey)
+		}
+		else {
+			// 沒有 SSH 認證時也不讓 git 找主機的 ssh 設定（`ssh` 傳輸本來就沒開）。
+			env.GIT_SSH_COMMAND = 'false'
+		}
+		const baseConfig = ['-c', 'credential.helper=', '-c', `core.hooksPath=${hooks}`, '-c', 'core.fsmonitor=false', '-c', 'submodule.recurse=false']
+		if (credential.kind === 'https') {
+			env[USERNAME_VARIABLE] = credential.username
+			env[PASSWORD_VARIABLE] = credential.token
+			baseConfig.push('-c', `credential.helper=${CREDENTIAL_HELPER}`)
+			secrets.push(credential.token)
+		}
+		const redact = (text: string) => redactGitOutput(text, secrets)
+		const scratchGitDir = join(directory, 'scratch.git')
+		const run = (args: readonly string[], runOptions: Readonly<{ cwd?: string; timeoutMs?: number }> = {}) => {
+			const cwd = runOptions.cwd ?? directory
+			return execGit([...baseConfig, ...args], { cwd, env: { ...env, GIT_CEILING_DIRECTORIES: dirname(cwd) }, timeoutMs: runOptions.timeoutMs ?? options.timeoutMs ?? GIT_NETWORK_TIMEOUT_MS, redact })
+		}
+		const init = await run(['init', '--quiet', '--bare', scratchGitDir])
+		if (!init.ok) throw new Error(`git could not create a scratch repository: ${errorTail(init.stderr)}`)
+		return await work(Object.freeze({ directory, scratchGitDir, run, redact }))
+	}
+	finally {
+		await rm(directory, { recursive: true, force: true, maxRetries: 3 })
+	}
+}
+
+function allowedProtocols(credential: GitCredentialMaterial, allowHttp: boolean): string {
+	if (credential.kind === 'ssh') return 'ssh'
+	if (credential.kind === 'https') return allowHttp ? 'https:http' : 'https'
+	return 'file'
+}
+
+function sshCommand(keyFile: string, knownHostsFile: string): string {
+	const options = [
+		'IdentitiesOnly=yes',
+		'IdentityAgent=none',
+		'BatchMode=yes',
+		'StrictHostKeyChecking=yes',
+		`UserKnownHostsFile=${knownHostsFile}`,
+		`GlobalKnownHostsFile=${devNull}`,
+		'UpdateHostKeys=no',
+		'HashKnownHosts=no',
+		'PasswordAuthentication=no',
+		'KbdInteractiveAuthentication=no',
+		'ControlMaster=no',
+		'ControlPath=none',
+		'ForwardAgent=no',
+		'ForwardX11=no',
+		'ClearAllForwardings=yes',
+		'PKCS11Provider=none',
+		'CanonicalizeHostname=no',
+		'ConnectTimeout=30',
+		'ServerAliveInterval=15',
+		'ServerAliveCountMax=4',
+		'LogLevel=ERROR',
+	]
+	return ['ssh', '-F', devNull, '-i', shellQuote(keyFile), ...options.flatMap(option => ['-o', shellQuote(option)])].join(' ')
+}
+
+function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string }>): Promise<GitResult> {
+	return new Promise((resolve) => {
+		execFile('git', [...args], { cwd: options.cwd, env: options.env, timeout: options.timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8', killSignal: 'SIGKILL', windowsHide: true }, (error, stdout, stderr) => {
+			const out = options.redact(stdout ?? '')
+			const err = options.redact(stderr ?? '')
+			if (!error) {
+				resolve({ ok: true, stdout: out, stderr: err })
+				return
+			}
+			const failure = error as NodeJS.ErrnoException & { code?: number | string; killed?: boolean; signal?: string }
+			const timedOut = failure.killed === true && failure.signal === 'SIGKILL'
+			const missing = failure.code === 'ENOENT'
+			resolve({
+				ok: false,
+				stdout: out,
+				stderr: missing ? 'git could not be run (is it installed and on PATH?)' : timedOut ? `${err}\ngit timed out after ${Math.round(options.timeoutMs / 1000)} seconds` : err,
+				exitCode: typeof failure.code === 'number' ? failure.code : null,
+				timedOut,
+			})
+		})
+	})
+}
+
+/**
+ * 匯入的私鑰的公鑰和指紋：寫到暫存檔（0600），用 `ssh-keygen -y -P ''` 讀出公鑰，結束就刪掉。有 passphrase、
+ * 格式不對時回傳 undefined（第一版只接受沒有 passphrase 的 key，23 §7）。
+ */
+export async function inspectPrivateKey(privateKey: string, options: Pick<GitSessionOptions, 'temporaryDirectory'> = {}): Promise<Readonly<{ publicKey: string; fingerprint: string }> | undefined> {
+	const directory = await mkdtemp(join(options.temporaryDirectory ?? tmpdir(), 'specdesk-key-'))
+	try {
+		await chmod(directory, 0o700)
+		const keyFile = join(directory, 'id_key')
+		await writeFile(keyFile, privateKey, { mode: 0o600, flag: 'wx' })
+		const publicKey = await new Promise<string | undefined>((resolve) => {
+			execFile('ssh-keygen', ['-y', '-P', '', '-f', keyFile], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: directory, LC_ALL: 'C' }, timeout: 10_000, encoding: 'utf8' }, (error, stdout) => {
+				resolve(error ? undefined : stdout.trim())
+			})
+		})
+		if (!publicKey) return undefined
+		const fingerprint = sshPublicKeyFingerprint(publicKey)
+		return fingerprint ? { publicKey, fingerprint } : undefined
+	}
+	finally {
+		await rm(directory, { recursive: true, force: true, maxRetries: 3 })
+	}
+}
