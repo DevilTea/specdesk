@@ -1517,6 +1517,16 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(git(h.clone, 'show', `${accepted.headCommit}:.specdesk/notes.txt`)).toBe('theirs\n')
 	})
 
+	it('makes the restorer the creator when the backup\'s creator has an account but is not a member of this project (23 §3.7)', async () => {
+		const h = await harness()
+		const outsider = await account()
+		const id = '019a0000-0000-7000-8000-0000000000c2'
+		const baseCommit = git(h.clone, 'rev-parse', 'refs/remotes/origin/main').trim()
+		pushCraftedBackup(h.remote, id, baseCommit, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'fr-FR' } }), [`Specdesk-Created-By: Outsider <account:${outsider.accountId}>`, 'Specdesk-Title: outsider'])
+		const restored = await h.service.restoreBackup(h.projectId, id, h.admin)
+		expect(restored.createdBy).toMatchObject({ accountId: h.admin.accountId })
+	})
+
 	it('lists the backup of an abandoned change set as closed and never restores it (D87)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'abandoned' }, h.admin)
