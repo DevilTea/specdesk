@@ -12,6 +12,7 @@ import { AccessStore } from '../access/store'
 import { createWorkspaceAccessPresetsReader } from '../access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from '../event-stream'
 import { getAccountService } from '../platform-accounts'
+import { diagnostics } from '../../logging/diagnostics'
 import { projectDataLayout, type ProjectDataLayout } from './layout'
 import type { ProjectRuntimeRecord } from './lookup'
 
@@ -116,11 +117,13 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 			return accessService?.credentialKeys(principal)
 		},
 		// 租約是在讀取時才結束，CLI 也會直接改磁碟上的名冊和平台資料庫：每次心跳都看一次，讓到期的租約、伺服器外的
-		// 名冊變更和在別的程序結束的 session 一樣生效。
+		// 名冊變更，以及在別的程序結束的 session 或停用的帳號一樣生效（停用帳號的名冊 token 會被撤銷，它們的串流
+		// 跟著關閉）。
 		onHeartbeat: async () => {
 			leases.list()
 			await accessService?.refresh()
 			await accountService?.refreshSessions()
+			await accessService?.reconcileAccountTokens()
 		},
 	})
 	let pendingAccess: Promise<AccessService> | undefined
@@ -131,12 +134,18 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 				store,
 				leases,
 				presets: createWorkspaceAccessPresetsReader(persistence.root, persistence.layout),
-				accountActive: async accountId => (await resolveAccounts()).isActive(accountId),
+				accountCredentials: async accountIds => (await resolveAccounts()).credentialStates(accountIds),
 			})
-			// 平台帳號的 session 或狀態被這個程序改變（登出、停用、重新產生連結）時，立刻重新檢查開著的串流。
+			// 平台帳號的 session 或狀態被這個程序改變（登出、停用、重新產生連結）時，立刻重新檢查開著的串流；
+			// 停用時同時撤銷連結成員的名冊 token（29 §2，恢復後不會回來）。
 			void resolveAccounts().then((accounts) => {
 				accountService = accounts
-				accounts.onChange(() => eventStreams.revalidate())
+				accounts.onChange((change) => {
+					eventStreams.revalidate()
+					if (change.kind === 'deactivated') {
+						void accessService?.reconcileAccountTokens().catch((error: unknown) => diagnostics.warn(`specdesk: could not revoke the roster tokens of a deactivated account: ${error instanceof Error ? error.message : String(error)}`))
+					}
+				})
 			}).catch(() => { /* 平台資料庫沒有開：沒有平台 session 可以檢查 */ })
 			// 名冊變更發出 `access.changed`；任何存取變更都重新檢查開著的串流。
 			accessService.onChange((change) => {

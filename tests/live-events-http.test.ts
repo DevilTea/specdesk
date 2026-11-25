@@ -358,6 +358,35 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 		}
 	})
 
+	it('closes the token stream of a member whose account is deactivated, here at once and from another process on the next heartbeat (29 §2)', async () => {
+		const accounts = await getAccountService()
+		const here = await provisionAccount(root, { nickname: 'token-here', preset: 'viewer', accounts })
+		const there = await provisionAccount(root, { nickname: 'token-there', preset: 'viewer', accounts })
+		const hereStream = await openStream(bearer(await provisionToken(root, { nickname: 'token-here' })))
+		const thereStream = await openStream(bearer(await provisionToken(root, { nickname: 'token-there' })))
+		try {
+			await hereStream.next(isEvent('hello'))
+			await thereStream.next(isEvent('hello'))
+			await accounts.deactivate(here.id, { kind: 'system' })
+			await hereStream.waitEnded()
+			expect(thereStream.ended).toBe(false)
+			const { withPlatformAccounts } = await import('../src/cli/platform-database')
+			await withPlatformAccounts({ ...process.env, SPECDESK_DATABASE_URL: `sqlite://${(database.config as { path: string }).path}` }, async (cli) => {
+				await cli.deactivate(there.id, { kind: 'cli', label: 'test' })
+				// Restoring at once does not keep the token alive.
+				await cli.restore(there.id, { kind: 'cli', label: 'test' })
+			})
+			expect(thereStream.ended).toBe(false)
+			// What the heartbeat does: re-read the accounts behind linked tokens and revoke the ones that ended.
+			await (await transitionalProject().then(project => project.access())).reconcileAccountTokens()
+			await thereStream.waitEnded()
+		}
+		finally {
+			hereStream.close()
+			thereStream.close()
+		}
+	})
+
 	it('caps the open streams per credential with 429, and frees a place when a stream closes', async () => {
 		const token = await provisionToken(root, { nickname: 'many-tabs', kind: 'human', preset: 'viewer' })
 		const open = []

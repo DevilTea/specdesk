@@ -9,6 +9,7 @@ import {
 	type SystemPrincipal,
 	type SystemPrincipalId,
 } from '../../application/access/principal'
+import { credentialSurvives, type AccountCredentialState } from '../../platform/accounts/service'
 import { generateCredential, parseCredential, sessionCookieName } from './credentials'
 import {
 	AccessError,
@@ -86,10 +87,10 @@ export type AccessServiceOptions = Readonly<{
 	 */
 	presets?: () => Promise<readonly LabelPreset[]>
 	/**
-	 * 平台帳號是否啟用（P0-05 的過渡檢查）：連結到停用帳號的人類成員，它的名冊 token 在帳號停用期間
-	 * 不能用（29 §2：停用帳號時 token 一起失效）。沒有給時不檢查。
+	 * 平台帳號的憑證狀態（P0-05 的過渡檢查，`AccountService.credentialStates`）：連結到帳號的人類成員，它的名冊
+	 * token 在帳號停用時一起失效，恢復後也不會回來（29 §2）。沒有給時不檢查。
 	 */
-	accountActive?: (accountId: string) => Promise<boolean>
+	accountCredentials?: (accountIds: readonly string[]) => Promise<ReadonlyMap<string, AccountCredentialState>>
 }>
 
 const RATE_WINDOW_MS = 60_000
@@ -101,7 +102,7 @@ export class AccessService {
 	readonly store: AccessStore
 	private readonly leases: LeaseManager
 	private readonly now: () => number
-	private readonly accountActive: ((accountId: string) => Promise<boolean>) | undefined
+	private readonly accountCredentials: AccessServiceOptions['accountCredentials']
 	private readonly system = new Map<string, SystemPrincipal>()
 	private readonly failures = new Map<string, Map<string, number>>()
 	private readonly tokenUsage = new Map<string, number>()
@@ -118,7 +119,7 @@ export class AccessService {
 		this.store = options.store
 		this.leases = options.leases
 		this.now = options.now ?? (() => Date.now())
-		this.accountActive = options.accountActive
+		this.accountCredentials = options.accountCredentials
 		this.readPresets = options.presets ?? (async () => BUILT_IN_ACCESS_PRESETS)
 		this.captureCredential = generateCredential('session', this.store.data.hint).value
 		this.system.set(this.captureCredential, systemPrincipal('system:capture'))
@@ -337,12 +338,47 @@ export class AccessService {
 			this.recordFailure(address, presented)
 			return this.invalid(presented, input.surface)
 		}
-		// 連結到停用帳號的成員：帳號停用期間，它的 token 一起失效（29 §2）。不算猜測，不計入頻率限制。
+		// 連結到平台帳號的成員：帳號停用時它的 token 一起失效，恢復後也不會回來（29 §2）。不算猜測，不計入頻率
+		// 限制；順便把名冊裡的這些 token 標成撤銷。
 		const accountId = verification.member.accountId
-		if (accountId !== undefined && this.accountActive && !await this.accountActive(accountId))
-			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to is deactivated, so its tokens do not work.' }
+		if (accountId !== undefined && this.accountCredentials) {
+			const states = await this.accountCredentials([accountId])
+			if (!credentialSurvives(states.get(accountId), Date.parse(verification.token!.createdAt))) {
+				await this.reconcileAccountTokens(states)
+				return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The platform account this token\'s member is linked to was deactivated, so the tokens issued before that no longer work.' }
+			}
+		}
 		this.recordUsage(this.tokenUsage, verification.token!.id, now)
 		return { ok: true, principal: memberPrincipal(verification.member, 'token', verification.token!.id, await this.presets()) }
+	}
+
+	/**
+	 * 撤銷連結到平台帳號的成員在帳號停用前拿到的名冊 token（P0-05 的過渡做法，P0-07 改成資料庫裡的 token）：
+	 * 帳號停用時 token 一起失效，恢復後也不會回來（29 §2）。這個伺服器停用帳號時馬上執行；CLI 在別的程序停用時，
+	 * 由事件串流的 heartbeat 和下一次用到那個 token 的請求執行，撤銷後開著的串流跟著關閉。
+	 */
+	async reconcileAccountTokens(known?: ReadonlyMap<string, AccountCredentialState>): Promise<number> {
+		if (!this.accountCredentials) return 0
+		const now = this.now()
+		const linked = (file: AccessFile) => file.tokens.filter((token) => {
+			const member = file.members.find(item => item.id === token.memberId)
+			return member?.accountId !== undefined && isTokenActive(token, now)
+		})
+		const candidates = linked(this.store.data)
+		if (candidates.length === 0) return 0
+		const accountOf = (file: AccessFile, memberId: string) => file.members.find(item => item.id === memberId)?.accountId
+		const states = known ?? await this.accountCredentials([...new Set(candidates.map(token => accountOf(this.store.data, token.memberId)!))])
+		const doomed = (file: AccessFile) => linked(file).filter((token) => {
+			const accountId = accountOf(file, token.memberId)!
+			// 還沒查過的帳號（例如名冊剛被別人改過）留給下一次。
+			return states.has(accountId) || known === undefined ? !credentialSurvives(states.get(accountId), Date.parse(token.createdAt)) : false
+		})
+		if (doomed(this.store.data).length === 0) return 0
+		return this.mutate<number>((file) => {
+			const ids = new Set(doomed(file).map(token => token.id))
+			const stamp = new Date(now).toISOString()
+			return { file: { ...file, tokens: file.tokens.map(token => ids.has(token.id) ? { ...token, revokedAt: stamp } : token) }, result: ids.size }
+		})
 	}
 
 	private recordUsage(map: Map<string, number>, id: string, now: number): void {

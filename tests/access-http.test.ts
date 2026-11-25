@@ -35,8 +35,9 @@ import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { LOOPBACK_ONLY_NETWORK, resolveNetworkConfig, setServerNetwork, type NetworkConfig } from '../src/server/network-access'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
-import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { getPlatformConfig, loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { AccountService } from '../src/platform/accounts/service'
+import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { presetKeys, provisionToken } from './support/access'
 import { createPasswordAccount, provisionAccount, type TestAccount } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
@@ -583,6 +584,42 @@ describe('member keys over the administration wire (issue #142, P5)', () => {
 		expect(renamed.status).toBe(200)
 		expect((await renamed.json() as { member: WireMember }).member).toMatchObject({ nickname: 'rae-2', keys: expect.arrayContaining(['views.write', 'reviews.write']) })
 		expect((await fetch(`${origin}/api/access/members/${rae.id}`, { method: 'DELETE', headers: headers() })).status).toBe(200)
+	})
+})
+
+describe('roster tokens of a deactivated account (29 §2: they do not come back after a restore)', () => {
+	const read = (token: string) => fetch(`${origin}/api/resources/workspace/workspace`, { headers: bearer(token) })
+	const tokenRecord = async (token: string) => (await AccessStore.open({ workspaceRoot: root }))!.data.tokens.find(item => item.id === token.split('_')[3])
+
+	it('revokes them when this server deactivates the account, and a restore brings none back', async () => {
+		const accounts = await getAccountService()
+		const linked = await provisionAccount(root, { nickname: 'restored-human', preset: 'viewer', accounts })
+		const token = await provisionToken(root, { nickname: 'restored-human' })
+		expect((await read(token)).status).toBe(200)
+		await accounts.deactivate(linked.id, { kind: 'system' })
+		// The server revokes the linked member's tokens in its roster as the account is deactivated.
+		await expect.poll(async () => (await tokenRecord(token))?.revokedAt ?? null).not.toBeNull()
+		expect((await read(token)).status).toBe(401)
+		await accounts.restore(linked.id, { kind: 'system' })
+		expect((await read(token)).status).toBe(401)
+		// A token the restored person creates afterwards works.
+		const fresh = await provisionToken(root, { nickname: 'restored-human' })
+		expect((await read(fresh)).status).toBe(200)
+	})
+
+	it('refuses and revokes them after a deactivation made in another process (the CLI), even once restored', async () => {
+		const accounts = await getAccountService()
+		const linked = await provisionAccount(root, { nickname: 'cli-restored', preset: 'viewer', accounts })
+		const token = await provisionToken(root, { nickname: 'cli-restored' })
+		expect((await read(token)).status).toBe(200)
+		// Another AccountService on the same database plays the CLI: this server hears nothing about it.
+		const cli = new AccountService({ db: (await getPlatformDatabase()).db, signer: getPlatformConfig().secretKey.sessions, policy: getPlatformConfig().policy })
+		await cli.deactivate(linked.id, { kind: 'cli', label: 'test' })
+		await cli.restore(linked.id, { kind: 'cli', label: 'test' })
+		const refused = await read(token)
+		expect(refused.status).toBe(401)
+		expect(await refused.json()).toMatchObject({ code: 'auth.invalid_credential' })
+		expect((await tokenRecord(token))?.revokedAt).not.toBeNull()
 	})
 })
 
