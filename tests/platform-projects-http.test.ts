@@ -130,6 +130,15 @@ describe('projects, members and states on the built server (P0-06)', () => {
 		const listed = await (await fetch(url('/api/platform/projects'), { headers: rescuer.headers })).json() as { projects: { slug: string; unmanaged: boolean }[] }
 		expect(listed.projects.map(project => project.slug)).toEqual(expect.arrayContaining([slug, 'new-p06']))
 		expect(await (await fetch(url('/api/platform/projects'), { headers: user.headers })).json()).toMatchObject({ code: 'platform.admin_required' })
+		// 平台管理員的專案路由：一般帳號不管 slug 存不存在都得到同樣的 403，不能探測。
+		for (const target of [slug, 'no-such-project']) {
+			const assign = await send(`/api/platform/projects/${target}/admins`, 'POST', user.headers, { account: user.account.username })
+			expect(assign.status, target).toBe(403)
+			expect(await assign.json()).toMatchObject({ code: 'platform.admin_required' })
+			const remove = await send(`/api/platform/projects/${target}/delete`, 'POST', user.headers, { confirmName: 'x' })
+			expect(remove.status, target).toBe(403)
+			expect(await remove.json()).toMatchObject({ code: 'platform.admin_required' })
+		}
 		const assigned = await send(`/api/platform/projects/${slug}/admins`, 'POST', rescuer.headers, { account: rescuer.account.username })
 		expect(assigned.status).toBe(200)
 		expect((await readWorkspace(rescuer.headers)).status).toBe(200)

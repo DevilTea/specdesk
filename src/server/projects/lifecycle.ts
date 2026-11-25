@@ -29,7 +29,8 @@ import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
  * 第 4 步 commit 之前失敗時恢復 merge（`hooks.resumeMerges`）；commit 之後專案已經封存，不恢復 merge，照樣停止 fetch。
  *
  * 刪除的順序（29 §7）：
- * 1. 權限、已封存、輸入的名稱，通過後在寫入閘門的獨占區段裡標成刪除進行中：端點從這時起消失，runtime 也不會再開啟它；
+ * 1. 權限、已封存、輸入的名稱先檢查（不進閘門），通過後在寫入閘門的獨占區段裡再檢查一次、標成刪除進行中：端點從這時起
+ *    消失，runtime 也不會再開啟它；
  * 2. 盡量刪除遠端的備份 ref（`hooks.deleteRemoteBackups`，P0-11；要用到 Git 認證，所以在刪認證之前），刪不掉的
  *    列在結果和 audit log 裡讓人手動清理；
  * 3. `registry.unload`：等進行中的讀寫結束、關掉 context；
@@ -167,8 +168,9 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 
 	async function remove(idOrSlug: string, input: Readonly<{ confirmName: unknown }>, actor: ProjectActor): Promise<DeleteOutcome> {
 		const projects = await options.projects()
-		// 閘門以專案 ID 為單位（請求可能帶 slug）。
-		const projectId = (await projects.resolveProjectId(idOrSlug)) ?? idOrSlug
+		// 權限、已封存、名稱先檢查，不改也不鎖任何東西：不符的請求不會進入閘門的獨占區段，排在寫入後面或擋住寫入。
+		// 回傳的是專案 ID（閘門以 ID 為單位，請求可能帶 slug）。獨占區段裡 beginDelete 會再檢查一次。
+		const projectId = await projects.checkDelete(idOrSlug, input, actor)
 		const target = await gate.exclusive(projectId, () => projects.beginDelete(idOrSlug, input, actor))
 		let remainingBackupRefs: readonly string[] = []
 		if (hooks.deleteRemoteBackups) {

@@ -911,7 +911,9 @@ export class ProjectService {
 	 * 職責。`roleId` 沒給時用從「專案管理」範本建立的職責，沒有的話用第一個擁有 `project.admin` 的職責。記進
 	 * 平台層級的 audit log（`project.admin_assigned`，`self` 標明是不是指派自己）。
 	 */
-	assignProjectAdmin(idOrSlug: string, input: Readonly<{ accountId: string; roleId?: string }>, actor: ProjectActor): Promise<MemberView> {
+	async assignProjectAdmin(idOrSlug: string, input: Readonly<{ accountId: string; roleId?: string }>, actor: ProjectActor): Promise<MemberView> {
+		// 先確認是平台管理員，才找專案（也不鎖那一列）：一般帳號不管 slug 存不存在都得到同樣的拒絕，不能探測。
+		await this.#requirePlatformAdmin(this.#db, actor)
 		return this.#mutate(idOrSlug, actor, { operation: 'project.admin', change: 'members', authorize: trx => this.#requirePlatformAdmin(trx, actor) }, async (trx, project, now) => {
 			const account = await this.#assertActiveAccount(trx, input.accountId)
 			const roles = await this.#roles(trx, project.id)
@@ -986,15 +988,16 @@ export class ProjectService {
 	 */
 	async beginDelete(idOrSlug: string, input: Readonly<{ confirmName: unknown }>, actor: ProjectActor): Promise<Readonly<{ id: string; slug: string; name: string }>> {
 		let projectId = ''
+		// 平台管理員的檢查在找專案、鎖那一列之前（不能探測 slug，也不能拿刪除去擋別人的寫入）。
+		await this.#requireDeleter(this.#db, actor)
 		const outcome = await this.#transaction(async (trx) => {
-			const row = await this.#findRow(trx, idOrSlug)
-			if (!row) throw new ProjectError('project.not_found', `No project ${JSON.stringify(idOrSlug)}.`)
-			await trx.updateTable('projects').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', row.id).execute()
+			const found = await this.#findRow(trx, idOrSlug)
+			if (!found) throw new ProjectError('project.not_found', `No project ${JSON.stringify(idOrSlug)}.`)
+			await trx.updateTable('projects').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', found.id).execute()
+			const row = (await this.#findRow(trx, found.id))!
 			projectId = row.id
-			if (actor.kind !== 'account' || !await this.#isActiveAdmin(trx, actor.accountId)) throw new ProjectError('platform.admin_required', 'Only a platform administrator can delete a project.')
-			if (row.deleting_at === null) assertProjectAllows(flagsOf(row), 'project.delete')
-			const typed = typeof input.confirmName === 'string' ? input.confirmName.trim().normalize('NFC') : ''
-			if (typed !== row.name) throw new ProjectError('project.name_mismatch', 'Type the project\'s name exactly to confirm deleting it.')
+			await this.#requireDeleter(trx, actor)
+			this.#assertDeletable(row, input)
 			if (row.deleting_at === null) {
 				const now = this.#now()
 				await trx.updateTable('projects').set({ deleting_at: now }).where('id', '=', row.id).execute()
@@ -1005,6 +1008,30 @@ export class ProjectService {
 		})
 		this.#emit({ projectId, kind: 'deleted' })
 		return outcome
+	}
+
+	/** 刪除只限平台管理員（29 §7）；CLI 也不行（刪除要伺服器的 runtime，`lifecycle.ts`）。 */
+	async #requireDeleter(executor: Executor, actor: ProjectActor): Promise<void> {
+		if (actor.kind !== 'account' || !await this.#isActiveAdmin(executor, actor.accountId)) throw new ProjectError('platform.admin_required', 'Only a platform administrator can delete a project.')
+	}
+
+	/** 已封存（或已經在刪除中，重試），而且輸入的名稱相符。 */
+	#assertDeletable(row: ProjectRow, input: Readonly<{ confirmName: unknown }>): void {
+		if (row.deleting_at === null) assertProjectAllows(flagsOf(row), 'project.delete')
+		const typed = typeof input.confirmName === 'string' ? input.confirmName.trim().normalize('NFC') : ''
+		if (typed !== row.name) throw new ProjectError('project.name_mismatch', 'Type the project\'s name exactly to confirm deleting it.')
+	}
+
+	/**
+	 * 刪除前的檢查（權限、已封存、名稱），不改也不鎖任何東西：伺服器在進入寫入閘門的獨占區段之前呼叫，所以權限不足
+	 * 或還沒封存的刪除請求不會排在寫入後面、也不會擋住寫入（`lifecycle.ts`）。回傳專案 ID。
+	 */
+	async checkDelete(idOrSlug: string, input: Readonly<{ confirmName: unknown }>, actor: ProjectActor): Promise<string> {
+		await this.#requireDeleter(this.#db, actor)
+		const row = await this.#findRow(this.#db, idOrSlug)
+		if (!row) throw new ProjectError('project.not_found', `No project ${JSON.stringify(idOrSlug)}.`)
+		this.#assertDeletable(row, input)
+		return row.id
 	}
 
 	/**

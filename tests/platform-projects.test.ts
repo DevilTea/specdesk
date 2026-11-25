@@ -199,6 +199,20 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		expect((await projects.findProject(project.slug))!.unmanaged).toBe(false)
 	})
 
+	it('refuses platform-administrator actions to everyone else before looking the project up, so slugs cannot be probed', async () => {
+		const admin = await account({ admin: true })
+		const user = await account()
+		const { project } = await projects.createProject({ name: 'Probe', slug: slug() }, admin.actor)
+		await projects.archive(project.slug, admin.actor)
+		for (const target of [project.slug, 'no-such-project']) {
+			expect(await refusal(projects.assignProjectAdmin(target, { accountId: user.id }, user.actor)), target).toBe('platform.admin_required')
+			expect(await refusal(projects.beginDelete(target, { confirmName: 'Probe' }, user.actor)), target).toBe('platform.admin_required')
+			expect(await refusal(projects.checkDelete(target, { confirmName: 'Probe' }, user.actor)), target).toBe('platform.admin_required')
+		}
+		// 權限的拒絕沒有碰到那一列（沒有開始刪除）。
+		expect(await projects.projectState(project.id)).toMatchObject({ archived: true, deleted: false })
+	})
+
 	it('lets a platform administrator add themselves as 專案管理, recorded in the platform audit log (29 §2)', async () => {
 		const creator = await account({ admin: true })
 		const platformAdmin = await account({ admin: true })

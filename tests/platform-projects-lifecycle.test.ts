@@ -17,6 +17,7 @@ import { createDatabaseProjectLookup } from '../src/server/projects/database-loo
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createProjectLifecycle, type ProjectLifecycleHooks } from '../src/server/projects/lifecycle'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createProjectWriteGate, type ProjectWriteGate } from '../src/server/projects/write-gate'
 import { transitionalProject } from '../src/server/projects/transitional'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { commitAll, initGit, makeDirectoryOutsideGit } from './support/git'
@@ -60,7 +61,7 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 	}
 
 	/** 一個已經登記的過渡期專案（Git repo 裡的 `.specdesk/`），runtime 從資料庫查它。 */
-	async function setup(options: Readonly<{ hooks?: ProjectLifecycleHooks; extensions?: readonly ProjectContextExtension[]; removeDirectory?: (path: string) => Promise<void> }> = {}) {
+	async function setup(options: Readonly<{ hooks?: ProjectLifecycleHooks; extensions?: readonly ProjectContextExtension[]; removeDirectory?: (path: string) => Promise<void>; writeGate?: ProjectWriteGate }> = {}) {
 		const repo = join(base, `repo-${randomBytes(4).toString('hex')}`)
 		await mkdir(repo, { recursive: true })
 		initGit(repo)
@@ -71,7 +72,7 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		const registry = createProjectRuntimeRegistry({ dataDirectory: home, serverInstanceId: 'server', lookup: createDatabaseProjectLookup({ projects: async () => projects, transitional }), ...(options.extensions ? { extensions: options.extensions } : {}) })
 		registries.push(registry)
-		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, ...(options.hooks ? { hooks: options.hooks } : {}), ...(options.removeDirectory ? { removeDirectory: options.removeDirectory } : {}) })
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, ...(options.hooks ? { hooks: options.hooks } : {}), ...(options.removeDirectory ? { removeDirectory: options.removeDirectory } : {}), ...(options.writeGate ? { writeGate: options.writeGate } : {}) })
 		const actor = await admin()
 		await projects.assignProjectAdmin(project.id, { accountId: actor.kind === 'account' ? actor.accountId : '' }, actor)
 		return { project, registry, lifecycle, actor, home, repo, layout: projectDataLayout(home, project.id) }
@@ -113,6 +114,30 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		const outcome = await lifecycle.archive(project.slug, actor)
 		expect(outcome).toMatchObject({ project: { archived: true }, archiveMergeError: 'authentication failed' })
 		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.archived', details: { archiveMergeError: 'authentication failed' } })
+	})
+
+	it('refuses an unfit delete before the write gate: it neither waits behind writes nor blocks them', async () => {
+		const gate = createProjectWriteGate()
+		const { project, lifecycle, actor } = await setup({ writeGate: gate })
+		const created = await accounts.createAccount({ username: `u-${randomBytes(4).toString('hex')}` }, { kind: 'system' })
+		const user: ProjectActor = { kind: 'account', accountId: created.account.id }
+		await lifecycle.archive(project.slug, actor)
+		// 一個進行中的寫入佔著共享區段。
+		const writing = deferred()
+		const write = gate.shared(project.id, () => writing.promise)
+		const within = <T>(promise: Promise<T>) => Promise.race([promise.then(() => 'settled', () => 'settled'), new Promise(resolve => setTimeout(() => resolve('waiting'), 200))])
+		// 不是平台管理員、名稱不符：都不排在寫入後面，馬上被拒絕。
+		const notAdmin = lifecycle.delete(project.slug, { confirmName: 'Lifecycle' }, user)
+		expect(await within(notAdmin)).toBe('settled')
+		await expect(notAdmin).rejects.toMatchObject({ code: 'platform.admin_required' })
+		const wrongName = lifecycle.delete(project.slug, { confirmName: 'nope' }, actor)
+		expect(await within(wrongName)).toBe('settled')
+		await expect(wrongName).rejects.toMatchObject({ code: 'project.name_mismatch' })
+		// 也沒有擋住之後的寫入。
+		expect(await within(gate.shared(project.id, async () => 'written'))).toBe('settled')
+		writing.resolve()
+		await write
+		expect(await projects.projectState(project.id)).toMatchObject({ deleted: false })
 	})
 
 	it('stops nothing when the caller may not archive, and resumes merges when archiving fails', async () => {
