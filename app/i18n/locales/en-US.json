@@ -105,8 +105,9 @@
       "plainHttp": "This page uses plain HTTP. Anyone on this network can capture passwords, session cookies and Tokens and reuse them.",
       "errors": {
         "invalid": "The username or password is incorrect.",
-        "rateLimited": "Too many failed sign-in attempts. Wait a minute and try again.",
-        "failed": "Sign-in failed. Try again."
+        "rateLimited": "Too many failed sign-in attempts. Wait a while and try again.",
+        "failed": "Sign-in failed. Try again.",
+        "rateLimitedFor": "Too many failed sign-in attempts. Try again in {n} second. | Too many failed sign-in attempts. Try again in {n} seconds."
       },
       "expiredTitle": "Your session ended",
       "expiredDescription": "Sign in again to go back to where you were.",
@@ -131,9 +132,10 @@
         "expired": "This setup link has expired. Ask a platform administrator for a new link.",
         "used": "This setup link was already used. Sign in with your password, or ask a platform administrator for a new link.",
         "deactivated": "This account is deactivated. Ask a platform administrator.",
-        "rateLimited": "Too many invalid setup links from this address. Wait a minute and try again.",
+        "rateLimited": "Too many invalid setup links from this address. Wait a while and try again.",
         "failed": "The setup link could not be checked. Try again."
-      }
+      },
+      "tooLong": "Use at most {count} characters."
     },
     "kind": {
       "human": "Human",
@@ -423,7 +425,7 @@
     },
     "auth": {
       "invalid_credential": "Your sign-in or token is not valid. Sign in again.",
-      "rate_limited": "Too many sign-in attempts. Wait a minute and try again.",
+      "rate_limited": "Too many sign-in attempts. Wait a while and try again.",
       "required": "Sign in to continue.",
       "scope_denied": "Your permission keys don’t allow this.",
       "invalid_credentials": "The username or password is incorrect.",

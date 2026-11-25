@@ -28,6 +28,8 @@ const confirm = ref('')
 const submitting = ref(false)
 const formError = ref('')
 
+/** 密碼最長的字元數，和伺服器的上限（`PASSWORD_MAX_LENGTH`）相同。 */
+const PASSWORD_MAX_LENGTH = 1024
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const plainHttpOnLan = computed(() => typeof window !== 'undefined' && window.location.protocol === 'http:' && !LOOPBACK.has(window.location.hostname))
 const minLength = computed(() => info.value?.passwordMinLength ?? 12)
@@ -69,7 +71,15 @@ function takeFragment(): boolean {
 	const fragment = window.location.hash.slice(1)
 	if (!fragment) return false
 	window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`)
-	token.value = decodeURIComponent(fragment)
+	try {
+		token.value = decodeURIComponent(fragment)
+	}
+	catch {
+		// 截斷或打錯的連結（例如不完整的 % 編碼）：當成無效的連結，不讓頁面出錯。
+		token.value = ''
+		state.value = 'invalid'
+		return false
+	}
 	return true
 }
 
@@ -90,7 +100,8 @@ async function submit(): Promise<void> {
 	}
 	catch (cause) {
 		const code = codeOf(cause)
-		if (code === 'account.password_too_short' || code === 'account.password_too_long') formError.value = t('access.setup.tooShort', { count: minLength.value })
+		if (code === 'account.password_too_short') formError.value = t('access.setup.tooShort', { count: minLength.value })
+		else if (code === 'account.password_too_long') formError.value = t('access.setup.tooLong', { count: PASSWORD_MAX_LENGTH })
 		else state.value = stateFor(cause)
 	}
 	finally {
@@ -102,7 +113,7 @@ onMounted(() => {
 	// 已經開著的頁面貼上新的連結時，只有 fragment 會變。
 	window.addEventListener('hashchange', onHashChange)
 	if (takeFragment()) void inspect()
-	else state.value = 'missing'
+	else if (state.value === 'checking') state.value = 'missing'
 })
 
 onBeforeUnmount(() => window.removeEventListener('hashchange', onHashChange))

@@ -48,7 +48,11 @@ async function signIn(): Promise<void> {
 	}
 	catch (cause) {
 		const status = (cause as { status?: number; statusCode?: number }).status ?? (cause as { statusCode?: number }).statusCode
-		errorMessage.value = status === 429 ? t('access.login.errors.rateLimited') : status === 401 ? t('access.login.errors.invalid') : t('access.login.errors.failed')
+		// 頻率限制的視窗可以調整（D192）：照伺服器的 Retry-After 說要等多久，沒有時不說時間。
+		const retryAfter = Number((cause as { response?: { headers?: Headers } }).response?.headers?.get('retry-after'))
+		errorMessage.value = status === 429
+			? Number.isInteger(retryAfter) && retryAfter > 0 ? t('access.login.errors.rateLimitedFor', { n: retryAfter }, retryAfter) : t('access.login.errors.rateLimited')
+			: status === 401 ? t('access.login.errors.invalid') : t('access.login.errors.failed')
 	}
 	finally {
 		submitting.value = false
