@@ -134,7 +134,8 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 	let started = false
 	let pass: Promise<void> | undefined
 
-	function record(projectId: string, status: FetchStatus, detail?: string): void {
+	/** 記下這次 fetch 的狀態，回傳上一次的狀態。 */
+	function record(projectId: string, status: FetchStatus, detail?: string): FetchStatus | undefined {
 		const previous = statuses.get(projectId)
 		statuses.set(projectId, status)
 		if (status.recloned) diagnostics.warn(`specdesk: the clone of project ${projectId} was missing; it was cloned again from the remote.`)
@@ -142,18 +143,35 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 			diagnostics.warn(`specdesk: fetching project ${projectId} failed (${status.failure}): ${detail ?? ''}`.trim())
 		else if (status.ok && previous && !previous.ok)
 			diagnostics.info(`specdesk: fetching project ${projectId} works again.`)
+		return previous
+	}
+
+	/**
+	 * fetch 開始失敗或恢復時記進操作紀錄（22 §4〔推得：D202〕：只記轉換，不是每次重試都記）。程序裡的狀態沒有改變時不碰
+	 * 資料庫；程序剛啟動、還沒有狀態時，由資料庫裡最後一筆 `fetch_failing`／`fetch_recovered` 判斷（`recordFetchHealth`），
+	 * 重新啟動不會重複記同一次失敗。寫不進去只記 log。
+	 */
+	async function noteHealth(projectId: string, previous: FetchStatus | undefined, health: Readonly<{ ok: true }> | Readonly<{ ok: false; failure: FetchFailure }>): Promise<void> {
+		if (previous !== undefined && previous.ok === health.ok) return
+		try {
+			await (await options.repositories()).recordFetchHealth(projectId, health)
+		}
+		catch (error) {
+			diagnostics.warn(`specdesk: could not record the fetch state of project ${projectId} in its operation log: ${error instanceof Error ? error.message : String(error)}`)
+		}
 	}
 
 	/**
 	 * 認證失效；fetch 進行中連線設定已經改了（專案管理者換了認證或重新驗證）時不標。比對和寫入在同一個交易裡
 	 * （條件寫入），不是先比對再寫。
 	 */
-	async function markCredentialsFailed(projectId: string, stampAtStart: ConnectionStamp | undefined): Promise<boolean> {
+	async function markCredentialsFailed(projectId: string, stampAtStart: ConnectionStamp | undefined, failure: FetchFailure): Promise<boolean> {
 		if (!stampAtStart) return false
 		await options.beforeMarkCredentialsFailed?.(projectId)
 		let marked
 		try {
-			marked = await (await options.projects()).markCredentialsFailedIf(projectId, { kind: 'system' }, (trx, id) => holdsConnectionStamp(trx, id, stampAtStart))
+			// 操作紀錄只記失敗的分類（D202、D205）。
+			marked = await (await options.projects()).markCredentialsFailedIf(projectId, { kind: 'system' }, (trx, id) => holdsConnectionStamp(trx, id, stampAtStart), failure)
 		}
 		catch (error) {
 			// 已經是認證失效，或專案剛好被刪除：不必再標。
@@ -175,9 +193,14 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 		if (!repository) return { fetched: false, reason: 'not_configured' }
 		const clone = projectDataLayout(options.dataDirectory, projectId).clone
 		const failed = async (failure: FetchFailure, detail: string | undefined): Promise<FetchOutcome> => {
-			record(projectId, { at: new Date(now()).toISOString(), ok: false, failure }, detail)
-			if (failure !== 'credential' && !(CREDENTIAL_FAILURES as readonly string[]).includes(failure)) return { fetched: false, reason: 'failed' }
-			return await markCredentialsFailed(projectId, stamp) ? { fetched: false, reason: 'credentials_failed' } : { fetched: false, reason: 'failed' }
+			const previous = record(projectId, { at: new Date(now()).toISOString(), ok: false, failure }, detail)
+			if (failure !== 'credential' && !(CREDENTIAL_FAILURES as readonly string[]).includes(failure)) {
+				// 暫時性的錯誤（D202）：開始失敗時記進操作紀錄，之後的重試不記。
+				await noteHealth(projectId, previous, { ok: false, failure })
+				return { fetched: false, reason: 'failed' }
+			}
+			// 認證失敗記成狀態的轉換（認證失效，`markCredentialsFailedIf`），不另外記 fetch 開始失敗。
+			return await markCredentialsFailed(projectId, stamp, failure) ? { fetched: false, reason: 'credentials_failed' } : { fetched: false, reason: 'failed' }
 		}
 		// 遠端 URL 每次都照目前的平台設定重新檢查（本機路徑可能已經關掉，D26）。
 		let remote: ParsedRemote
@@ -212,7 +235,7 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 				if (!result.ok) return failed(result.failure, result.detail)
 				if (result.branch !== undefined && await repositories.updateDetectedDefaultBranch(projectId, result.branch))
 					diagnostics.info(`specdesk: the default branch of project ${projectId}'s remote is now ${result.branch}.`)
-				record(projectId, { at: new Date(now()).toISOString(), ok: true })
+				await noteHealth(projectId, record(projectId, { at: new Date(now()).toISOString(), ok: true }), { ok: true })
 				await notify(options.onFetched, projectId, 'a step after fetching')
 				return { fetched: true }
 			}
@@ -246,7 +269,13 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 			}
 			if (cloned.skipped) return { fetched: false, reason: 'failed' }
 			unopenable.delete(projectId)
-			record(projectId, { at: new Date(now()).toISOString(), ok: true, recloned: true })
+			await noteHealth(projectId, record(projectId, { at: new Date(now()).toISOString(), ok: true, recloned: true }), { ok: true })
+			try {
+				await repositories.recordRecloned(projectId)
+			}
+			catch (error) {
+				diagnostics.warn(`specdesk: could not record the new clone of project ${projectId} in its operation log: ${error instanceof Error ? error.message : String(error)}`)
+			}
 			await notify(options.onRecloned, projectId, 'reloading the project after a new clone')
 			await notify(options.onFetched, projectId, 'a step after fetching')
 			return { fetched: true, recloned: true }

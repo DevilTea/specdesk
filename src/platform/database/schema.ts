@@ -173,24 +173,28 @@ export interface AccountSessionsTable {
 }
 
 /**
- * 平台層級的 audit log（29 §2、§3、§7，D128、D187）。P0-16 加上專案的操作紀錄時可以沿用這個表格：
- * `scope` 區分平台和專案，`project_id` 指向專案。
- *
- * P0-06 起：專案的封存、解除封存、刪除、建立和平台管理員指派專案管理記成 `platform`（帶 `project_id`）；成員和
- * 職責的變更、狀態轉換記成 `project`（22 §1.1、§4，29 §8），刪除專案時跟著刪掉。
+ * 平台層級的 audit log 和專案的操作紀錄（29 §2、§3、§7、§8，22 §4；D72、D128、D187；P0-16）：同一個表格，
+ * `scope` 區分平台（`platform`）和專案（`project`），`project_id` 指向專案。事件的清單和寫入、查詢的規則見
+ * `src/platform/accounts/audit.ts`。專案層級的紀錄在刪除專案時跟著刪掉，平台層級的保留。
  */
 export interface AuditLogTable {
 	/** UUIDv7，依配發順序遞增。 */
 	id: string
 	occurred_at: number
-	/** `platform`；P0-16 可以加上 `project`。 */
+	/** `platform` 或 `project`。 */
 	scope: string
 	project_id: string | null
 	/** `account`（登入的帳號）、`cli`（主機上的 CLI）、`anonymous`（例如拿著設定連結的人）、`system`。 */
 	actor_kind: string
 	actor_account_id: string | null
-	/** CLI 時是作業系統的使用者名稱；其他情況為 null。 */
+	/** CLI 時是作業系統的使用者名稱；透過專案的 token 時是 `token:<id>`；其他情況為 null。 */
 	actor_label: string | null
+	/** 透過專案的 token 操作時，token 的內部 ID（P0-16，D129）。 */
+	actor_token_id: string | null
+	/** 透過 token 操作時 token 的類型（`agent`、`personal`）；寫入當時記下，token 刪掉之後照樣保留。 */
+	actor_token_type: string | null
+	/** 專案層級的紀錄透過 token 時，token 當時的名稱（22 §4〔推得：§1.2〕）；平台層級的紀錄不記。 */
+	actor_token_name: string | null
 	/** 事件，例如 `account.created`。 */
 	action: string
 	target_kind: string | null

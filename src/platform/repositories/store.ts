@@ -7,6 +7,7 @@ import { isUniqueViolation } from '../accounts/service'
 import type { PlatformSchema, ProjectGitCredentialsTable, ProjectRepositoriesTable } from '../database/schema'
 import type { GitCredentialMaterial } from '../git/isolated-git'
 import { parseRemoteUrl, type ParsedRemote } from '../git/remote-url'
+import { lockLiveProject } from '../projects/operation-log'
 import { CredentialDecryptionError, type CredentialCipher } from '../secret-key'
 
 /**
@@ -569,10 +570,59 @@ export class ProjectRepositoryStore {
 		return repository ? { connectionVersion: Number(repository.connection_version), verifiedAt: repository.verified_at === null ? null : Number(repository.verified_at) } : undefined
 	}
 
-	/** 定期 fetch 讀到遠端 HEAD 改指另一個分支時，更新偵測到的預設分支（D166）。回傳有沒有改變。 */
+	/**
+	 * 定期 fetch 讀到遠端 HEAD 改指另一個分支時，更新偵測到的預設分支（D166），記進專案的操作紀錄
+	 * （`project.default_branch_changed`：專案共用的設定以預設分支上的版本為準，改了要查得到）。回傳有沒有改變。
+	 */
 	async updateDetectedDefaultBranch(projectId: string, branch: string): Promise<boolean> {
-		const updated = await this.#db.updateTable('project_repositories').set({ default_branch: branch }).where('project_id', '=', projectId).where(eb => eb.or([eb('default_branch', 'is', null), eb('default_branch', '!=', branch)])).executeTakeFirst()
-		return Number(updated.numUpdatedRows) > 0
+		// 每次 fetch 都會呼叫：先讀，沒有改變時不開寫入的交易、不鎖專案。
+		const current = await this.#db.selectFrom('project_repositories').select('default_branch').where('project_id', '=', projectId).executeTakeFirst()
+		if (!current || current.default_branch === branch) return false
+		return this.#db.transaction().execute(async (trx) => {
+			if (!await lockLiveProject(trx, projectId)) return false
+			const previous = await trx.selectFrom('project_repositories').select('default_branch').where('project_id', '=', projectId).executeTakeFirst()
+			if (!previous || previous.default_branch === branch) return false
+			await trx.updateTable('project_repositories').set({ default_branch: branch }).where('project_id', '=', projectId).execute()
+			const now = this.#now()
+			await recordAudit(trx, { actor: { kind: 'system' }, action: 'project.default_branch_changed', scope: 'project', projectId, target: { kind: 'project', id: projectId }, details: { from: previous.default_branch, to: branch } }, now)
+			return true
+		})
+	}
+
+	/**
+	 * 定期 fetch 開始失敗或恢復（22 §4〔推得：D202〕）：開始失敗記 `project.fetch_failing`（`details.failure` 是分類，D205），
+	 * 恢復記 `project.fetch_recovered`。以這個專案最後一筆 fetch 的紀錄為準，已經是同一個狀態時不記，所以重試和重新啟動
+	 * 都不會重複記。先讀，有轉換才開交易、鎖專案、再確認一次。回傳有沒有記。
+	 */
+	async recordFetchHealth(projectId: string, health: Readonly<{ ok: true }> | Readonly<{ ok: false; failure: string }>): Promise<boolean> {
+		const failingNow = async (executor: Kysely<PlatformSchema>) => {
+			const last = await executor.selectFrom('audit_log').select('action')
+				.where('project_id', '=', projectId).where('scope', '=', 'project').where('action', 'in', ['project.fetch_failing', 'project.fetch_recovered'])
+				.orderBy('occurred_at', 'desc').orderBy('id', 'desc').limit(1).executeTakeFirst()
+			return last?.action === 'project.fetch_failing'
+		}
+		if (await failingNow(this.#db) === !health.ok) return false
+		return this.#db.transaction().execute(async (trx) => {
+			if (!await lockLiveProject(trx, projectId)) return false
+			if (await failingNow(trx) === !health.ok) return false
+			await recordAudit(trx, {
+				actor: { kind: 'system' },
+				action: health.ok ? 'project.fetch_recovered' : 'project.fetch_failing',
+				scope: 'project',
+				projectId,
+				target: { kind: 'project', id: projectId },
+				...(health.ok ? {} : { details: { failure: health.failure } }),
+			}, this.#now())
+			return true
+		})
+	}
+
+	/** 資料目錄裡的 clone 遺失或壞了、重新 clone 之後（23 §6），記進專案的操作紀錄（`project.recloned`）。 */
+	async recordRecloned(projectId: string): Promise<void> {
+		await this.#db.transaction().execute(async (trx) => {
+			if (!await lockLiveProject(trx, projectId)) return
+			await recordAudit(trx, { actor: { kind: 'system' }, action: 'project.recloned', scope: 'project', projectId, target: { kind: 'project', id: projectId } }, this.#now())
+		})
 	}
 
 	/** 定期 fetch 的對象：已經 clone（不在設定中）、沒有封存、沒有認證失效、沒有在刪除的專案。 */

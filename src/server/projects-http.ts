@@ -2,6 +2,7 @@ import { getQuery, getRouterParam, readBody, setResponseHeader, setResponseStatu
 import { z } from 'zod'
 
 import { diagnostics } from '../logging/diagnostics'
+import { AuditQueryError } from '../platform/accounts/audit'
 import { AccountError, type AccountService } from '../platform/accounts/service'
 import { PROJECT_PERMISSION_KEYS, ROLE_TEMPLATES } from '../platform/projects/permissions'
 import { PROJECT_ERROR_HTTP_STATUS, ProjectError, type ProjectActor, type ProjectService } from '../platform/projects/service'
@@ -10,7 +11,9 @@ import { DAY_MS, TOKEN_ERROR_HTTP_STATUS, TokenError, type TokenService } from '
 import { getTokenService } from './platform-tokens'
 import { REPOSITORY_ERROR_HTTP_STATUS, RepositoryError } from '../platform/repositories/store'
 import { requestPrincipal } from './access/http'
+import { auditQueryErrorBody, parseAuditQuery } from './audit-http'
 import { parseHttpPayload } from './authoring-http'
+import { parseIsoInstant } from './iso-instant'
 import { getAccountService } from './platform-accounts'
 import { getProjectService } from './platform-projects'
 import type { ProjectLifecycle } from './projects/lifecycle'
@@ -27,7 +30,9 @@ import { getServerRuntime, peekServerRuntime } from './runtime'
  *   （改變的動作要 `project.admin`）。
  * - `GET|POST /api/projects/:slug/roles`、`PATCH|DELETE /api/projects/:slug/roles/:roleId`：職責；`GET` 同時回傳
  *   權限 key 的目錄和平台範本。
- * - `GET /api/projects/:slug/audit`：專案層級的紀錄。
+ * - `GET /api/projects/:slug/audit`：專案的操作紀錄（P0-16，22 §4、29 §8），`{ events, nextCursor }`，篩選和分頁的參數見
+ *   `audit-http.ts`。所有成員都能讀（22 §1.1、D122），也接受這個專案的 Bearer token；不是成員的人（包括沒有加進專案的
+ *   平台管理員，29 §2）得到 404。
  * - `POST /api/projects/:slug/archive`、`/unarchive`：專案管理或平台管理員（29 §7）。
  *
  * token（P0-07，22 §1.2；`src/platform/projects/tokens.ts`）：成員自己管理自己的 token，不必經過專案管理。
@@ -112,6 +117,7 @@ function errorResponse(event: H3Event, error: unknown) {
 		const status = PROJECT_STATE_HTTP_STATUS[error.code]
 		return respond(event, status, { status: 'blocked', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
 	}
+	if (error instanceof AuditQueryError) return respond(event, 400, auditQueryErrorBody(error))
 	if (error instanceof AccountError && error.code === 'account.not_found')
 		return respond(event, 404, { status: 'invalid', code: 'project.account_not_found', message: error.message, diagnostics: [{ code: 'project.account_not_found', path: '/account', message: error.message }] })
 	if (error instanceof TokenError) {
@@ -238,9 +244,10 @@ export function deleteRoleForHttp(event: H3Event, services: HttpProjectServices 
 }
 
 export function projectAuditForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const query = getQuery(event)
-	const limit = typeof query.limit === 'string' && /^\d{1,4}$/u.test(query.limit) ? Number(query.limit) : 100
-	return runProjectRoute(event, async actor => ({ events: await (await services.projects()).projectAudit(routeParam(event, 'slug'), actor, { limit }) }))
+	return runProjectRoute(event, async (actor) => {
+		const page = await (await services.projects()).projectOperationLog(routeParam(event, 'slug'), actor, parseAuditQuery(getQuery(event), { allowProject: false }))
+		return { events: page.events, nextCursor: page.nextCursor }
+	})
 }
 
 export function archiveProjectForHttp(event: H3Event, services: HttpProjectServices = defaults) {
@@ -277,23 +284,6 @@ function expiryOf(body: Readonly<{ expiresAt?: string; expiresInDays?: number }>
 	if (body.expiresInDays !== undefined) return now + body.expiresInDays * DAY_MS
 	if (body.expiresAt !== undefined) return parseIsoInstant(body.expiresAt)
 	return Number.NaN
-}
-
-const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-](\d{2}):(\d{2})))?$/u
-
-/**
- * ISO 8601 的日期（`2026-12-31`，UTC 的午夜）或日期加時間和時區（`2026-12-31T18:00:00+08:00`、`…Z`）；其他格式和不存在的
- * 日期（例如 2 月 30 日）一律是 NaN。JavaScript 的 `Date.parse` 會把 2 月 30 日當成 3 月 2 日，所以先自己檢查。
- */
-export function parseIsoInstant(raw: string): number {
-	const match = ISO_INSTANT.exec(raw)
-	if (!match) return Number.NaN
-	const [, year, month, dayOfMonth, hour, minute, second, zone, offsetHours, offsetMinutes] = match
-	const days = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate()
-	if (Number(month) < 1 || Number(month) > 12 || Number(dayOfMonth) < 1 || Number(dayOfMonth) > days) return Number.NaN
-	if (hour !== undefined && (Number(hour) > 23 || Number(minute) > 59 || Number(second ?? 0) > 59)) return Number.NaN
-	if (zone !== undefined && zone !== 'Z' && (Number(offsetHours) > 23 || Number(offsetMinutes) > 59)) return Number.NaN
-	return Date.parse(raw)
 }
 
 export function listTokensForHttp(event: H3Event, services: HttpProjectServices = defaults) {

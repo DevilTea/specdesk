@@ -590,6 +590,10 @@
       "host_key_unavailable": "讀不到 Git 平台的 SSH 主機金鑰，請檢查遠端 URL、網路和連接埠。",
       "host_key_mismatch": "確認的指紋和 Git 平台現在提供的主機金鑰都不相符。請重新掃描，並和 Git 平台公布的指紋比對。",
       "invalid_fetch_interval": "從遠端更新的間隔要在 1 分鐘到 24 小時之間；不填就用預設的 5 分鐘。"
+    },
+    "audit": {
+      "invalid_query": "紀錄的篩選條件不正確。",
+      "invalid_cursor": "無法接著讀取這一頁紀錄，請從最新的紀錄重新開始。"
     }
   },
   "diagnosticFallback": {
@@ -616,6 +620,7 @@
     "platform": "平台管理拒絕了這個請求。",
     "token": "token 無法變更。",
     "repository": "無法完成 repo 連線設定（G0）。",
-    "remote": "遠端 URL 不正確。"
+    "remote": "遠端 URL 不正確。",
+    "audit": "無法讀取紀錄。"
   }
 }

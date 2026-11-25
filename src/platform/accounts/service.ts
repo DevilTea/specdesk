@@ -4,9 +4,10 @@ import { generateUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics } from '../../logging/diagnostics'
 import type { PlatformPolicy } from '../config'
 import type { PlatformSchema } from '../database/schema'
+import { recordMembershipActivity } from '../projects/operation-log'
 import { revokeTokens } from '../projects/token-revocation'
 import type { SessionSigner } from '../secret-key'
-import { listAudit, recordAudit, type AuditActor, type AuditEvent } from './audit'
+import { listAudit, queryAudit, recordAudit, type AuditActor, type AuditEvent, type AuditPage, type AuditQuery } from './audit'
 import { Argon2BusyError, hashPassword, PASSWORD_MAX_LENGTH, passwordLength, verifyAgainstDummy, verifyPassword } from './password'
 import type { CredentialsProvider, ProviderOutcome, SignInProvider } from './providers'
 import { FailureRateLimiter, rateLimitAddressKey } from './rate-limit'
@@ -511,6 +512,8 @@ export class AccountService {
 			await trx.updateTable('accounts').set({ deactivated_at: now, credentials_revoked_at: now, updated_at: now }).where('id', '=', accountId).execute()
 			const revokedSessions = await this.#revokeSessions(trx, accountId, now)
 			const revokedLinks = await this.#revokeOpenLinks(trx, accountId, now)
+			// 成員關係在每個專案失效（29 §2），記進各專案的操作紀錄；先鎖專案、再撤銷 token（`operation-log.ts`）。
+			await recordMembershipActivity(trx, { accountId, username: row.username, active: false, actor, now })
 			// 這個人在所有專案的 token 一併撤銷，恢復後也不會回來（29 §2、P0-07）；每個 token 記在它的專案。
 			const revokedTokens = await revokeTokens(trx, { accountId }, { actor, reason: 'account_deactivated', now })
 			await recordAudit(trx, { actor, action: 'account.deactivated', target: { kind: 'account', id: accountId }, details: { username: row.username, revokedSessions, revokedSetupLinks: revokedLinks, revokedTokens: revokedTokens.length } }, now)
@@ -530,6 +533,8 @@ export class AccountService {
 			if (row.deactivated_at === null) return { account: await this.#view(trx, row), changed: false }
 			const now = this.#now()
 			await trx.updateTable('accounts').set({ deactivated_at: null, updated_at: now }).where('id', '=', accountId).execute()
+			// 成員關係回來（29 §2），記進各專案的操作紀錄。
+			await recordMembershipActivity(trx, { accountId, username: row.username, active: true, actor, now })
 			await recordAudit(trx, { actor, action: 'account.restored', target: { kind: 'account', id: accountId }, details: { username: row.username } }, now)
 			return { account: await this.#view(trx, await this.#row(trx, accountId)), changed: true }
 		})
@@ -577,9 +582,18 @@ export class AccountService {
 		}
 	}
 
-	/** 平台的 audit log，新的在前。 */
+	/** 平台的 audit log，新的在前（{@link auditLog} 的第一頁）。 */
 	audit(options: Readonly<{ limit?: number; targetId?: string }> = {}): Promise<readonly AuditEvent[]> {
 		return listAudit(this.#db, options)
+	}
+
+	/**
+	 * 平台層級的 audit log（29 §2、§3、§7；事件見 `audit.ts`），新的在前，可以篩選和分頁。只列平台層級的紀錄，不列任何
+	 * 專案的操作紀錄（平台管理員不會自動看到專案內容，29 §2），也不給 token 的名稱。誰能讀由呼叫端判斷（HTTP 只給啟用中
+	 * 的平台管理員，CLI 給主機上的操作者）。
+	 */
+	auditLog(query: Omit<AuditQuery, 'scope' | 'includeTokenNames'> = {}): Promise<AuditPage> {
+		return queryAudit(this.#db, { ...query, scope: 'platform' })
 	}
 
 	// ---- 登入 ----

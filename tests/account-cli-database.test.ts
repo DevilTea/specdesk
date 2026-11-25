@@ -91,3 +91,24 @@ describe('specdesk account and the platform database schema (D193)', () => {
 		}
 	})
 })
+
+describe('specdesk account audit (P0-16)', () => {
+	it('shows an action taken through a token as the owner via the token, as in the trailers (D129)', async () => {
+		const home = newHome()
+		expect((await account(home, 'create', 'first-admin', '--admin')).status).toBe(0)
+		const database = await openDatabase(loadPlatformConfig(env(home)).database)
+		try {
+			const owner = (await database.db.selectFrom('accounts').select('id').where('username', '=', 'first-admin').executeTakeFirst())!
+			const now = Date.now()
+			const row = (id: string, tokenId: string, type: string) => ({ id, occurred_at: now, scope: 'platform', project_id: 'prj-1', actor_kind: 'account', actor_account_id: owner.id, actor_label: `token:${tokenId}`, actor_token_id: tokenId, actor_token_type: type, actor_token_name: null, action: 'project.archived', target_kind: 'project', target_id: 'prj-1', details: null })
+			await database.db.insertInto('audit_log').values([row('log-a', 'tok-agent', 'agent'), row('log-p', 'tok-personal', 'personal')]).execute()
+		}
+		finally {
+			await database.close()
+		}
+		const audit = await account(home, 'audit')
+		expect(audit.status).toBe(0)
+		expect(audit.out).toMatch(/account:\S+ via agent-token:tok-agent/u)
+		expect(audit.out).toMatch(/account:\S+ via personal-token:tok-personal/u)
+	})
+})

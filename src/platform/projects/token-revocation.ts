@@ -2,6 +2,7 @@ import type { Kysely } from 'kysely'
 
 import { recordAudit, type AuditActor } from '../accounts/audit'
 import type { PlatformSchema } from '../database/schema'
+import { lockLiveProject } from './operation-log'
 
 /**
  * 撤銷 token 的共用寫法（P0-07）：把 `revoked_at` 寫進資料庫，每個 token 在它的專案記一筆 `project.token_revoked`。
@@ -33,7 +34,7 @@ export async function revokeTokens(
 	input: Readonly<{ actor: AuditActor; reason: TokenRevocationReason; now: number }>,
 ): Promise<readonly RevokedToken[]> {
 	if (target.tokenIds !== undefined && target.tokenIds.length === 0) return []
-	let query = trx.selectFrom('project_tokens').select(['id', 'project_id', 'account_id', 'type', 'created_at', 'expires_at']).where('revoked_at', 'is', null)
+	let query = trx.selectFrom('project_tokens').select(['id', 'project_id', 'account_id', 'type', 'name', 'created_at', 'expires_at']).where('revoked_at', 'is', null)
 	if (target.tokenIds !== undefined) query = query.where('id', 'in', [...target.tokenIds])
 	if (target.projectId !== undefined) query = query.where('project_id', '=', target.projectId)
 	if (target.accountId !== undefined) query = query.where('account_id', '=', target.accountId)
@@ -45,16 +46,27 @@ export async function revokeTokens(
 	}
 	if (rows.length === 0) return []
 	const revokedBy = input.actor.kind === 'account' ? input.actor.accountId : input.actor.kind === 'cli' ? `cli:${input.actor.label}` : 'system'
+	// 先依專案 ID 的順序鎖住專案（帳號 → 專案 → token 的順序，`operation-log.ts`）。在刪除中或已經刪掉的專案不撤銷也不記：
+	// 它的 token 本來就不能用，刪除的交易會連同 token 一起刪掉，這裡記的話會留下對不到專案的紀錄。
+	const live = new Set<string>()
+	for (const projectId of [...new Set(rows.map(row => row.project_id))].sort()) {
+		if (await lockLiveProject(trx, projectId)) live.add(projectId)
+	}
+	const revoked: typeof rows = []
 	for (const row of rows) {
-		await trx.updateTable('project_tokens').set({ revoked_at: input.now, revoked_by: revokedBy, revoked_reason: input.reason }).where('id', '=', row.id).where('revoked_at', 'is', null).execute()
+		if (!live.has(row.project_id)) continue
+		const updated = await trx.updateTable('project_tokens').set({ revoked_at: input.now, revoked_by: revokedBy, revoked_reason: input.reason }).where('id', '=', row.id).where('revoked_at', 'is', null).executeTakeFirst()
+		// 同時有別的交易先撤銷了它：只記真的撤銷的那一次。
+		if (Number(updated.numUpdatedRows) === 0) continue
+		revoked.push(row)
 		await recordAudit(trx, {
 			actor: input.actor,
 			action: 'project.token_revoked',
 			scope: 'project',
 			projectId: row.project_id,
 			target: { kind: 'token', id: row.id },
-			details: { type: row.type, owner: row.account_id, reason: input.reason },
+			details: { type: row.type, name: row.name, owner: row.account_id, reason: input.reason },
 		}, input.now)
 	}
-	return rows.map(row => Object.freeze({ id: row.id, projectId: row.project_id, accountId: row.account_id, type: row.type }))
+	return revoked.map(row => Object.freeze({ id: row.id, projectId: row.project_id, accountId: row.account_id, type: row.type }))
 }

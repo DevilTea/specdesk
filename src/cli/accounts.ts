@@ -216,7 +216,9 @@ const COMMANDS: Readonly<Record<string, Command>> = {
 				out('The platform audit log is empty.')
 				return 0
 			}
-			const actor = (event: typeof events[number]) => event.actor.kind === 'cli' ? `cli:${event.actor.label ?? '?'}` : event.actor.kind === 'account' ? `account:${event.actor.accountId}` : event.actor.kind
+			// 透過 token 的操作照 D129 的寫法加上 `via agent-token:<id>` 或 `via personal-token:<id>`（P0-16）。
+			const via = (event: typeof events[number]) => event.actor.token ? ` via ${event.actor.token.type === 'agent' || event.actor.token.type === 'personal' ? event.actor.token.type : 'unknown'}-token:${event.actor.token.id}` : ''
+			const actor = (event: typeof events[number]) => event.actor.kind === 'cli' ? `cli:${event.actor.label ?? '?'}` : event.actor.kind === 'account' ? `account:${event.actor.accountId}${via(event)}` : event.actor.kind
 			out(table([
 				['WHEN', 'ACTION', 'ACTOR', 'TARGET', 'DETAILS'],
 				...events.map(event => [when(event.occurredAt), event.action, actor(event), event.target ? `${event.target.kind}:${event.target.id}` : '-', event.details ? JSON.stringify(event.details) : '-']),

@@ -255,4 +255,29 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			}
 		},
 	},
+	{
+		version: 7,
+		name: 'operation-log',
+		// 專案的操作紀錄和平台 audit log 的查詢（P0-16、22 §4、29 §2、§7、§8；D72、D128）：
+		// - 透過 token 操作時記下 token 的 ID 和類型（D129 的 `via agent-token:ID`、`via personal-token:ID`）。類型建立後
+		//   不能改，所以寫入當時記下來；專案刪除、token 那一列跟著刪掉之後，平台層級的紀錄照樣分得出是哪一種 token。
+		// - 專案層級的紀錄另外記下 token 當時的名稱（22 §4〔推得：§1.2〕：之後改名也查得到當時叫什麼）。
+		// - 既有的紀錄（`actor_label` 是 `token:<id>`）照 token 那一列補上類型；token 已經不在時類型留空。當時的名稱已經
+		//   查不到，留空。
+		// - 依專案、依操作的人查詢、依時間倒序分頁用的索引。
+		up: async (db) => {
+			await db.schema.alterTable('audit_log').addColumn('actor_token_id', 'text').execute()
+			await db.schema.alterTable('audit_log').addColumn('actor_token_type', 'text').execute()
+			await db.schema.alterTable('audit_log').addColumn('actor_token_name', 'text').execute()
+			const viaToken = await db.selectFrom('audit_log').select(['id', 'actor_label']).where('actor_label', 'like', 'token:%').execute()
+			for (const row of viaToken) {
+				const tokenId = String(row.actor_label).slice('token:'.length)
+				const token = await db.selectFrom('project_tokens').select('type').where('id', '=', tokenId).executeTakeFirst()
+				await db.updateTable('audit_log').set({ actor_token_id: tokenId, actor_token_type: token ? String(token.type) : null }).where('id', '=', row.id as string).execute()
+			}
+			await db.schema.createIndex('audit_log_project_occurred').on('audit_log').columns(['project_id', 'scope', 'occurred_at']).execute()
+			await db.schema.createIndex('audit_log_actor_account').on('audit_log').columns(['actor_account_id', 'occurred_at']).execute()
+			await db.schema.createIndex('audit_log_actor_token').on('audit_log').column('actor_token_id').execute()
+		},
+	},
 ])

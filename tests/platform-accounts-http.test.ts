@@ -161,7 +161,10 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		expect(await refused.json()).toMatchObject({ code: 'platform.admin_required' })
 		expect((await fetch(`${origin}/api/platform/accounts`, { headers: { cookie: plainCookie } })).status).toBe(403)
 		const token = await provisionToken(root, { nickname: 'admin' })
-		expect(await (await fetch(`${origin}/api/platform/accounts`, { headers: { authorization: `Bearer ${token}` } })).json()).toMatchObject({ code: 'platform.admin_required' })
+		// 平台管理的路由都是平台層級（`/api/platform/*`）：token 只屬於一個專案，存取守衛一律回 403（P0-16 起和 `/api/platform/projects` 一致）。
+		const viaToken = await fetch(`${origin}/api/platform/accounts`, { headers: { authorization: `Bearer ${token}` } })
+		expect(viaToken.status).toBe(403)
+		expect(await viaToken.json()).toMatchObject({ code: 'auth.scope_denied' })
 		expect((await fetch(`${origin}/api/platform/accounts`)).status).toBe(401)
 		// Granting the flag takes effect on the next request, with no new sign-in.
 		const granted = await fetch(`${origin}/api/platform/accounts/${plain.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', origin, ...asAdmin() }, body: JSON.stringify({ admin: true }) })

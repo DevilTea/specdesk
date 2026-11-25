@@ -29,7 +29,7 @@ import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
  * - Workbench 用 session cookie（`HttpOnly`、`SameSite=Lax`）。
  *
  * P0-06：
- * - 專案和平台的專案管理路由（`/api/projects`、`/api/projects/*`、`/api/platform/projects*`，類別 `platform`）
+ * - 專案和平台管理的路由（`/api/projects`、`/api/projects/*`、`/api/platform/*`，類別 `platform`）
  *   接受平台帳號的 session cookie，principal 是帳號本身，權限由專案服務判斷。它們和過渡期的專案無關，沒有選定
  *   Workspace 的伺服器也能用。P0-07：`/api/projects/:slug/*` 也接受那個專案的 Bearer token（22 §1.2 的〔推得：D123〕，
  *   {@link projectTokenPrincipal}），token 的管理和平台層級的路由除外。
@@ -59,9 +59,9 @@ declare module 'h3' {
 	}
 }
 
-/** 不經過過渡期專案的路由：專案和平台的專案管理（P0-06）。 */
+/** 不經過過渡期專案的路由：專案（P0-06）和平台管理（`/api/platform/*`：帳號、audit log、專案；P0-05、P0-06、P0-16）。 */
 function isPlatformRoute(pathname: string): boolean {
-	return pathname === '/api/projects' || pathname.startsWith('/api/projects/') || pathname === '/api/platform/projects' || pathname.startsWith('/api/platform/projects/')
+	return pathname === '/api/projects' || pathname.startsWith('/api/projects/') || pathname === '/api/platform' || pathname.startsWith('/api/platform/')
 }
 
 export function classifyRequest(method: string, path: string): RequestClass {

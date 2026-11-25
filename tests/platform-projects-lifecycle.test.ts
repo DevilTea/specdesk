@@ -18,7 +18,7 @@ import { projectDataLayout } from '../src/server/projects/layout'
 import { createProjectLifecycle, type ProjectLifecycleHooks } from '../src/server/projects/lifecycle'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createProjectWriteGate, type ProjectWriteGate } from '../src/server/projects/write-gate'
-import { deleteProjectRepositoryRows, ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { deleteProjectRepositoryRows, ProjectRepositoryStore, RepositoryError } from '../src/platform/repositories/store'
 import { createG0Project, type BareRepository } from './support/g0'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { makeDirectoryOutsideGit } from './support/git'
@@ -117,8 +117,20 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 	it('still archives when the archive merge fails, and says which threads stayed in the database (D185)', async () => {
 		const { project, lifecycle, actor } = await setup({ hooks: { archiveFinalizedThreads: async () => { throw new Error('authentication failed') } } })
 		const outcome = await lifecycle.archive(project.slug, actor)
-		expect(outcome).toMatchObject({ project: { archived: true }, archiveMergeError: 'authentication failed' })
-		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.archived', details: { archiveMergeError: 'authentication failed' } })
+		// 沒有錯誤代碼的錯誤只記成 unexpected_error：訊息可能帶 git 的原始輸出（D205），只寫進伺服器的 log。
+		expect(outcome).toMatchObject({ project: { archived: true }, archiveMergeError: 'unexpected_error' })
+		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.archived', details: { archiveMergeError: 'unexpected_error' } })
+	})
+
+	it('records only the code and the failure class of a failed archive merge, never the raw git output (D205, P0-16)', async () => {
+		const raw = 'fatal: unable to access https://git.internal.example:8443/team/spec.git/: Could not resolve host 10.0.0.7'
+		const failure = new RepositoryError('repository.write_failed', 'The remote refused the push.', { failure: 'auth', detail: raw })
+		const { project, lifecycle, actor } = await setup({ hooks: { archiveFinalizedThreads: async () => { throw failure } } })
+		const outcome = await lifecycle.archive(project.slug, actor)
+		expect(outcome.archiveMergeError).toBe('repository.write_failed (auth)')
+		const event = (await listAudit(database.db, { projectId: project.id }))[0]
+		expect(event).toMatchObject({ action: 'project.archived', details: { archiveMergeError: 'repository.write_failed (auth)' } })
+		expect(JSON.stringify([outcome, event])).not.toMatch(/git\.internal|10\.0\.0\.7|fatal:/u)
 	})
 
 	it('refuses an unfit delete before the write gate: it neither waits behind writes nor blocks them', async () => {
@@ -251,5 +263,16 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		await lifecycle.delete(project.id, { confirmName: 'Lifecycle' }, actor)
 		expect(await projects.projectState(project.id)).toBeUndefined()
 		expect(existsSync(layout.root)).toBe(false)
+	})
+
+	it('deletes the project when the remote backup refs cannot be deleted, recording only the code and the failure class (29 §7, D205)', async () => {
+		const raw = 'fatal: unable to access https://git.internal.example:8443/team/spec.git/: Could not resolve host 10.0.0.7'
+		const { project, lifecycle, actor } = await setup({ hooks: { deleteRemoteBackups: async () => { throw new RepositoryError('repository.write_failed', 'The remote refused the push.', { failure: 'network', detail: raw }) } } })
+		await lifecycle.archive(project.slug, actor)
+		const outcome = await lifecycle.delete(project.slug, { confirmName: 'Lifecycle' }, actor)
+		expect(outcome.remainingBackupRefs).toEqual(['(could not list or delete the backup refs: repository.write_failed (network))'])
+		const event = (await listAudit(database.db, { projectId: project.id }))[0]
+		expect(event).toMatchObject({ action: 'project.deleted', details: { remainingBackupRefs: outcome.remainingBackupRefs } })
+		expect(JSON.stringify([outcome, event])).not.toMatch(/git\.internal|10\.0\.0\.7|fatal:/u)
 	})
 })

@@ -2,7 +2,7 @@ import type { Kysely, Transaction } from 'kysely'
 
 import { generateUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics } from '../../logging/diagnostics'
-import { listAudit, recordAudit, type AuditActor, type AuditEvent, type AuditEventInput } from '../accounts/audit'
+import { queryAudit, recordAudit, type AuditActor, type AuditDetails, type AuditEvent, type AuditEventInput, type AuditPage, type AuditQuery } from '../accounts/audit'
 import { isUniqueViolation } from '../accounts/service'
 import type { PlatformPolicy } from '../config'
 import type { PlatformSchema } from '../database/schema'
@@ -616,13 +616,16 @@ export class ProjectService {
 					await trx.insertInto('project_members').values({ project_id: id, account_id: accountId, created_at: now }).execute()
 					for (const template of templates) await trx.insertInto('project_member_roles').values({ project_id: id, account_id: accountId, role_id: roleIds.get(template)! }).execute()
 				}
-				await recordAudit(trx, {
+				const created: AuditEventInput = {
 					actor,
 					action: 'project.created',
 					projectId: id,
 					target: { kind: 'project', id },
 					details: { slug, name, assignments: [...assignments].map(([accountId, templates]) => `${accountId}:${[...templates].join('+')}`) },
-				}, now)
+				}
+				await recordAudit(trx, created, now)
+				// 專案的操作紀錄也從這裡開始（進入「設定中」，29 §8），包括建立時的成員和職責（22 §4）。
+				await recordAudit(trx, { ...created, scope: 'project' }, now)
 				const row = await this.#row(trx, id)
 				return { project: await this.#viewOf(trx, row), roles: await this.#roles(trx, id), members: await this.#members(trx, id) }
 			})
@@ -667,7 +670,7 @@ export class ProjectService {
 
 	// ---- 狀態轉換（29 §8；P0-09、P0-15 呼叫）----
 
-	async #transition(idOrSlug: string, actor: ProjectActor, change: (row: ProjectRow) => Partial<Pick<ProjectRow, 'phase' | 'credentials_failed_at'>> | string, guard?: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
+	async #transition(idOrSlug: string, actor: ProjectActor, change: (row: ProjectRow) => Partial<Pick<ProjectRow, 'phase' | 'credentials_failed_at'>> | string, guard?: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>, details: AuditDetails = {}): Promise<ProjectView | undefined> {
 		let projectId = ''
 		const view = await this.#transaction(async (trx) => {
 			const row = await this.#lockedRow(trx, idOrSlug)
@@ -679,7 +682,7 @@ export class ProjectService {
 			const now = this.#now()
 			await trx.updateTable('projects').set({ ...fields, updated_at: now }).where('id', '=', row.id).execute()
 			const next = await this.#row(trx, row.id)
-			await recordAudit(trx, { actor, action: 'project.state_changed', scope: 'project', projectId: row.id, target: { kind: 'project', id: row.id }, details: { from: projectStateNames(flagsOf(row)), to: projectStateNames(flagsOf(next)) } }, now)
+			await recordAudit(trx, { actor, action: 'project.state_changed', scope: 'project', projectId: row.id, target: { kind: 'project', id: row.id }, details: { ...details, from: projectStateNames(flagsOf(row)), to: projectStateNames(flagsOf(next)) } }, now)
 			return this.#viewOf(trx, next)
 		})
 		if (view) this.#emit({ projectId, kind: 'state' })
@@ -701,26 +704,27 @@ export class ProjectService {
 
 	/**
 	 * 認證失效成立或解除（D119，P0-09）：fetch 或 push 因為認證失敗時成立；專案管理者更新認證後解除，回到原本的
-	 * 階段。設定中的專案還沒有 clone，不會認證失效。
+	 * 階段。設定中的專案還沒有 clone，不會認證失效。成立時 `failure` 是失敗的分類（例如 `auth`、`not_found`、
+	 * `host_key`，D202），記進操作紀錄的 `details.failure`；不帶 git 的原始輸出（D205）。
 	 */
-	async setCredentialsFailed(idOrSlug: string, failed: boolean, actor: ProjectActor): Promise<ProjectView> {
-		return (await this.#credentialsTransition(idOrSlug, failed, actor))!
+	async setCredentialsFailed(idOrSlug: string, failed: boolean, actor: ProjectActor, failure?: string): Promise<ProjectView> {
+		return (await this.#credentialsTransition(idOrSlug, failed, actor, undefined, failure))!
 	}
 
 	/**
 	 * 只在 `condition` 成立時把專案標成認證失效（定期 fetch 用，`fetcher.ts`）：`condition` 在同一個交易裡、鎖住專案
 	 * 之後執行，通常是比對連線設定版本的條件寫入（`holdsConnectionStamp`）。條件不成立時不改，回傳 undefined。
 	 */
-	markCredentialsFailedIf(idOrSlug: string, actor: ProjectActor, condition: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
-		return this.#credentialsTransition(idOrSlug, true, actor, condition)
+	markCredentialsFailedIf(idOrSlug: string, actor: ProjectActor, condition: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>, failure?: string): Promise<ProjectView | undefined> {
+		return this.#credentialsTransition(idOrSlug, true, actor, condition, failure)
 	}
 
-	#credentialsTransition(idOrSlug: string, failed: boolean, actor: ProjectActor, guard?: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
+	#credentialsTransition(idOrSlug: string, failed: boolean, actor: ProjectActor, guard?: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>, failure?: string): Promise<ProjectView | undefined> {
 		return this.#transition(idOrSlug, actor, (row) => {
 			if (failed && row.phase === 'setup') return 'A project being set up has no clone, so its credentials cannot fail.'
 			if (failed === (row.credentials_failed_at !== null)) return failed ? 'The project\'s credentials are already marked as failed.' : 'The project\'s credentials are not marked as failed.'
 			return { credentials_failed_at: failed ? this.#now() : null }
-		}, guard)
+		}, guard, failed && failure !== undefined ? { failure } : {})
 	}
 
 	// ---- 職責 ----
@@ -946,6 +950,18 @@ export class ProjectService {
 				target: { kind: 'account', id: input.accountId },
 				details: { username: account.username, project: project.slug, roleId: role.id, roleName: role.name, self: actorAccountId(actor) === input.accountId, addedAsMember: !existing },
 			}, now)
+			// 成員和職責的變更也記進專案的操作紀錄（22 §4）：專案的成員看得到平台管理員把誰加進了專案。
+			if (!existing || !held) {
+				const roleIds = (await trx.selectFrom('project_member_roles').select('role_id').where('project_id', '=', project.id).where('account_id', '=', input.accountId).execute()).map(item => item.role_id).sort()
+				await recordAudit(trx, {
+					actor,
+					action: existing ? 'project.member_roles_changed' : 'project.member_added',
+					scope: 'project',
+					projectId: project.id,
+					target: { kind: 'account', id: input.accountId },
+					details: { username: account.username, roleIds, ...(existing ? { previousRoleIds: roleIds.filter(id => id !== role.id) } : {}), adminAssignment: true },
+				}, now)
+			}
 			return this.#member(trx, project.id, input.accountId)
 		})
 	}
@@ -1052,6 +1068,9 @@ export class ProjectService {
 	 */
 	async finishDelete(projectId: string, actor: ProjectActor, details: AuditEventInput['details'] = {}, extraTables: readonly ((trx: Executor, projectId: string) => Promise<void>)[] = []): Promise<void> {
 		await this.#transaction(async (trx) => {
+			// 先鎖住專案那一列：同時在記這個專案紀錄的交易（停用帳號、撤銷 token、定期 fetch 都先鎖專案，`operation-log.ts`）
+			// 要嘛先 commit、這裡連同它記的一起刪掉，要嘛等這裡 commit 之後發現專案不在了、什麼都不記。
+			await trx.updateTable('projects').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', projectId).execute()
 			const row = await this.#findRow(trx, projectId)
 			if (!row || row.id !== projectId) return
 			if (row.deleting_at === null) throw new ProjectError('project.invalid_transition', 'Start deleting the project first.')
@@ -1070,12 +1089,18 @@ export class ProjectService {
 	}
 
 	/**
-	 * 專案層級的紀錄（成員、職責、狀態轉換），新的在前：只給成員和 CLI。平台管理員不會自動看到專案內容（29 §2），
-	 * 把自己加進專案之後才看得到；平台層級的紀錄另外在平台 audit log。
+	 * 專案的操作紀錄（22 §4、29 §8；事件見 `accounts/audit.ts`），新的在前，可以篩選和分頁：給成員（包括這個專案的
+	 * token；所有成員都能讀取專案的全部內容，22 §1.1、D122）和 CLI。平台管理員不會自動看到專案內容（29 §2），把自己
+	 * 加進專案之後才看得到；平台層級的紀錄另外在平台 audit log。不是成員的人得到 `project.not_found`。
 	 */
-	async projectAudit(idOrSlug: string, actor: ProjectActor, options: Readonly<{ limit?: number }> = {}): Promise<readonly AuditEvent[]> {
+	async projectOperationLog(idOrSlug: string, actor: ProjectActor, query: Omit<AuditQuery, 'scope' | 'projectId' | 'includeTokenNames'> = {}): Promise<AuditPage> {
 		const row = await this.#row(this.#db, idOrSlug)
 		if (actorAccountId(actor) !== undefined && !await this.#actorMembership(this.#db, row.id, actor)) throw notFound()
-		return listAudit(this.#db, { scope: 'project', projectId: row.id, ...(options.limit !== undefined ? { limit: options.limit } : {}) })
+		return queryAudit(this.#db, { ...query, scope: 'project', projectId: row.id, includeTokenNames: true })
+	}
+
+	/** {@link projectOperationLog} 的第一頁。 */
+	async projectAudit(idOrSlug: string, actor: ProjectActor, options: Readonly<{ limit?: number }> = {}): Promise<readonly AuditEvent[]> {
+		return (await this.projectOperationLog(idOrSlug, actor, options.limit !== undefined ? { limit: options.limit } : {})).events
 	}
 }

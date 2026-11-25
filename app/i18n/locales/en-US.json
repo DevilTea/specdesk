@@ -590,6 +590,10 @@
       "host_key_unavailable": "Could not read the SSH host keys of the Git host. Check the remote URL, the network and the port.",
       "host_key_mismatch": "None of the confirmed fingerprints matches the host keys the Git host presents now. Scan again and compare them with the fingerprints the Git host publishes.",
       "invalid_fetch_interval": "The fetch interval is from 1 minute to 24 hours; leave it empty for the default of 5 minutes."
+    },
+    "audit": {
+      "invalid_query": "A filter of the log is not valid.",
+      "invalid_cursor": "This page of the log cannot be continued. Start again from the newest entries."
     }
   },
   "diagnosticFallback": {
@@ -616,6 +620,7 @@
     "platform": "Platform administration refused this request.",
     "token": "The token could not be changed.",
     "repository": "The repository connection (G0) could not be set up.",
-    "remote": "The remote URL is not valid."
+    "remote": "The remote URL is not valid.",
+    "audit": "The log could not be read."
   }
 }
