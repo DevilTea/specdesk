@@ -1087,12 +1087,27 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	})
 
 	it('deletes a pushed backup on abandon even when pushing was never recorded, and sweeps refs left by an interrupted open (review L6)', async () => {
-		const h = await harness()
+		// 數服務記下幾次備份（push 之後才記）：開的時候一次、寫入之後一次。
+		const recorded: string[] = []
+		const counting = new Proxy(store, {
+			get(target, key, receiver) {
+				if (key === 'setBackup') {
+					return async (...args: Parameters<ChangeSetStore['setBackup']>) => {
+						await target.setBackup(...args)
+						if (args[1] !== null) recorded.push(args[0])
+					}
+				}
+				const value = Reflect.get(target, key, receiver) as unknown
+				return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+			},
+		})
+		const h = await harness({ service: { changeSets: async () => counting } })
 		const opened = await h.service.open(h.projectId, { title: 'unrecorded' }, h.admin)
+		await eventually(() => recorded.length === 1, 'the backup of the opened change set to be recorded')
 		await writeLocale(h, opened.id, 'zh-TW')
+		await eventually(() => recorded.length === 2, 'the backup of the write to be recorded')
 		await backedUp(h, opened.id)
-		// 等服務記下這次的備份（push 之後才記），再模擬「崩潰在 push 之後、記下之前」。
-		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupDigest != null, 'the backup to be recorded')
+		// 崩潰在 push 之後、記下之前：資料庫沒有這次備份的紀錄。
 		await database.db.updateTable('change_sets').set({ backup_digest: null }).where('id', '=', opened.id).execute()
 		await h.service.abandon(h.projectId, opened.id, h.admin)
 		expect(Object.keys(remoteRefs(h.remote)).filter(ref => ref.includes(opened.id))).toEqual([])
