@@ -1,3 +1,5 @@
+import { mkdir } from 'node:fs/promises'
+
 import type { McpHttpHandler } from '@modelcontextprotocol/server'
 
 import { createLeaseManager, type LeaseManager } from '../../application/access/leases'
@@ -64,7 +66,8 @@ export type ProjectContext = Readonly<{
  * - P0-11：程序啟動後，對每個變更集的 worktree 呼叫 `recover()`（`openWorktreeEngine`）；
  * - P0-13：23 §5.5 的崩潰復原（以遠端 Git 為準標記已 merge、重設本機目標分支、復原後補 commit），以及同一個
  *   目標分支的 merge 佇列（D127）；
- * - P0-09：定期 fetch。
+ *
+ * 定期 fetch（P0-09）不掛在這裡：它要涵蓋還沒被開啟的專案，由 `fetcher.ts` 依資料庫的狀態執行。
  *
  * `open` 在主要 worktree 的 `recover()` 之後、context 交給任何呼叫端之前依登記順序執行；它丟出錯誤時這次開啟
  * 失敗。回傳的函式在 context 關閉時以相反順序呼叫。擴充自己的狀態用 `WeakMap<ProjectContext, …>` 保存。
@@ -175,6 +178,9 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	let pendingAccess: Promise<AccessService> | undefined
 	function access(): Promise<AccessService> {
 		pendingAccess ??= (async () => {
+			// 名冊以 Workspace 資料夾的實際路徑為 key，資料夾要存在。「未初始化」的專案（P0-09）clone 裡還沒有
+			// Workspace，先建立空的資料夾：Git 不追蹤空資料夾，worktree 的內容不變。名冊是過渡期的，P0-07、P0-17 之後移除。
+			await mkdir(persistence.root, { recursive: true })
 			const store = (await AccessStore.open({ workspaceRoot: persistence.root, home: options.dataDirectory, create: true }))!
 			accessService = new AccessService({
 				store,

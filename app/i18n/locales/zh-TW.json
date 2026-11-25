@@ -566,6 +566,30 @@
       "session_required": "請登入 Workbench 管理自己的 token。",
       "type_immutable": "token 的類型不能改，請另外建立一個 token。",
       "not_active": "這個 token 已經撤銷或過期，不能再調整。"
+    },
+    "repository": {
+      "not_configured": "請先設定 repo 的遠端 URL。",
+      "bound": "平台上另一個專案已經使用這個 repo，要等那個專案刪除後才能再使用。",
+      "invalid_remote": "請使用 ssh:// 或 https:// 網址、SSH 的簡寫位址（主機、冒號、路徑），或本機 repo 的路徑。",
+      "invalid_workspace_path": "Workspace 路徑要是 repo 裡的資料夾，例如 .specdesk。",
+      "invalid_known_hosts": "每一行主機金鑰要有主機、金鑰種類和金鑰，照 Git 平台公布的內容填寫。",
+      "invalid_branch": "分支名稱不正確，或 repo 裡沒有這個分支。",
+      "invalid_credential": "認證不正確，請檢查金鑰或 Token。",
+      "credential_mismatch": "認證和遠端不相符：SSH 遠端要用 SSH 金鑰，HTTPS 遠端要用 Token。",
+      "no_credential": "請先設定專案的 Git 認證。",
+      "credential_unreadable": "存著的 Git 認證已經無法使用，請重新設定。",
+      "locked": "repo 已經連接，遠端 URL 和 Workspace 路徑不能再改。要換 repo 請建立新專案。",
+      "not_verified": "請先驗證連線。",
+      "read_failed": "用這個認證讀不到 repo，或主機金鑰不受信任，原因請看失敗的分類。",
+      "write_failed": "這個認證不能 push 到這個 repo，請給它寫入權限。",
+      "empty": "這個 repo 是空的。請先在 Git 平台上建立第一個 commit（例如加上 README），再重新驗證。",
+      "default_branch_unknown": "Git 平台沒有回報預設分支，請自行指定。",
+      "workspace_unsupported": "repo 裡的 Workspace 是這個版本的 specdesk 開不了的格式。",
+      "clone_failed": "clone repo 失敗，原因請看失敗的分類。",
+      "not_ssh": "只有 SSH 遠端需要主機金鑰。",
+      "host_key_unavailable": "讀不到 Git 平台的 SSH 主機金鑰，請檢查遠端 URL、網路和連接埠。",
+      "host_key_mismatch": "確認的指紋和 Git 平台現在提供的主機金鑰都不相符。請重新掃描，並和 Git 平台公布的指紋比對。",
+      "invalid_fetch_interval": "從遠端更新的間隔要在 1 分鐘到 24 小時之間；不填就用預設的 5 分鐘。"
     }
   },
   "diagnosticFallback": {
@@ -590,6 +614,8 @@
     "project": "這個專案目前無法使用。",
     "account": "無法變更平台帳號。",
     "platform": "平台管理拒絕了這個請求。",
-    "token": "token 無法變更。"
+    "token": "token 無法變更。",
+    "repository": "無法完成 repo 連線設定（G0）。",
+    "remote": "遠端 URL 不正確。"
   }
 }

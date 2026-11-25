@@ -566,6 +566,30 @@
       "session_required": "Sign in to the Workbench to manage your tokens.",
       "type_immutable": "A token’s type cannot change. Create another token instead.",
       "not_active": "This token is revoked or expired, so it cannot be changed."
+    },
+    "repository": {
+      "not_configured": "Set the repository’s remote URL first.",
+      "bound": "Another project on this platform already uses this repository. It can be used again after that project is deleted.",
+      "invalid_remote": "Use an ssh:// or https:// URL, the short SSH form (host, colon, path), or the path of a local repository.",
+      "invalid_workspace_path": "The Workspace path is a folder inside the repository, such as .specdesk.",
+      "invalid_known_hosts": "Each known hosts line is a host, a key type and a key, as the Git host publishes them.",
+      "invalid_branch": "That branch name is not valid, or the branch does not exist in the repository.",
+      "invalid_credential": "The credential is not valid: check the key or the token.",
+      "credential_mismatch": "The credential does not match the remote: an SSH remote needs an SSH key, an HTTPS remote a token.",
+      "no_credential": "Set the project’s Git credential first.",
+      "credential_unreadable": "The stored Git credential can no longer be used. Set it again.",
+      "locked": "The repository is already connected: its remote URL and Workspace path cannot change. To use another repository, create a new project.",
+      "not_verified": "Verify the connection first.",
+      "read_failed": "The repository could not be read with this credential, or its host key is not trusted. The failure category tells which.",
+      "write_failed": "The credential cannot push to this repository. Give it write access.",
+      "empty": "The repository is empty. Create its first commit on the Git host, for example by adding a README, then verify again.",
+      "default_branch_unknown": "The Git host did not report a default branch. Choose one.",
+      "workspace_unsupported": "The repository has a Workspace this specdesk cannot open.",
+      "clone_failed": "Cloning the repository failed. The failure category tells why.",
+      "not_ssh": "Host keys are only for SSH remotes.",
+      "host_key_unavailable": "Could not read the SSH host keys of the Git host. Check the remote URL, the network and the port.",
+      "host_key_mismatch": "None of the confirmed fingerprints matches the host keys the Git host presents now. Scan again and compare them with the fingerprints the Git host publishes.",
+      "invalid_fetch_interval": "The fetch interval is from 1 minute to 24 hours; leave it empty for the default of 5 minutes."
     }
   },
   "diagnosticFallback": {
@@ -590,6 +614,8 @@
     "project": "This project is not available right now.",
     "account": "The platform account could not be changed.",
     "platform": "Platform administration refused this request.",
-    "token": "The token could not be changed."
+    "token": "The token could not be changed.",
+    "repository": "The repository connection (G0) could not be set up.",
+    "remote": "The remote URL is not valid."
   }
 }

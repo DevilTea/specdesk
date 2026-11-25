@@ -210,16 +210,15 @@ const PROJECT_DELETING = 'p.deleting_at' as const
 const iso = (ms: number | null) => ms === null ? null : new Date(Number(ms)).toISOString()
 
 /**
- * 專案 ID 的樣子：UUIDv7，或過渡期專案的 `local-` 加 24 個十六進位字元。slug 不能長這樣，ID 和 slug 才不會互相
- * 混淆（很多地方接受「ID 或 slug」）；過渡期專案的 slug 就是它的 ID，是唯一的例外。
+ * 專案 ID 的樣子（UUIDv7）。slug 不能長這樣，ID 和 slug 才不會互相混淆（很多地方接受「ID 或 slug」）。
  */
-const PROJECT_ID_SHAPE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|local-[0-9a-f]{24})$/u
+const PROJECT_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 
-export function normalizeSlug(raw: unknown, options: Readonly<{ allowIdShape?: boolean }> = {}): string {
+export function normalizeSlug(raw: unknown): string {
 	const slug = typeof raw === 'string' ? raw.trim() : ''
 	if (!PROJECT_SLUG_PATTERN.test(slug))
 		throw new ProjectError('project.invalid_slug', `The slug ${JSON.stringify(raw)} must be 1 to 40 lowercase letters, digits and "-", starting and ending with a letter or digit.`)
-	if (PROJECT_ID_SHAPE.test(slug) && options.allowIdShape !== true)
+	if (PROJECT_ID_SHAPE.test(slug))
 		throw new ProjectError('project.invalid_slug', `The slug ${JSON.stringify(raw)} has the form of a project ID; choose another one.`)
 	return slug
 }
@@ -514,12 +513,12 @@ export class ProjectService {
 	 * 專案管理（`project.admin`）；CLI 不檢查。不是成員、也不是平台管理員的人得到 `project.not_found`，不能拿這些
 	 * 路由探測專案是否存在；平台管理員本來就看得到專案清單，得到權限的拒絕。
 	 */
-	async #requireProjectAdmin(executor: Executor, projectId: string, actor: ProjectActor): Promise<void> {
+	async #requireProjectAdmin(executor: Executor, projectId: string, actor: ProjectActor, message = 'Managing a project\'s members and roles requires the permission key `project.admin` in that project.'): Promise<void> {
 		if (actorAccountId(actor) === undefined) return
 		const membership = await this.#actorMembership(executor, projectId, actor)
 		if (!membership && !await this.#actorIsPlatformAdmin(executor, actor)) throw notFound()
 		if (!membership?.permissions.includes(PROJECT_ADMIN_KEY))
-			throw new ProjectError('auth.scope_denied', 'Managing a project\'s members and roles requires the permission key `project.admin` in that project.', { requiredKeys: [PROJECT_ADMIN_KEY] })
+			throw new ProjectError('auth.scope_denied', message, { requiredKeys: [PROJECT_ADMIN_KEY] })
 	}
 
 	/** 專案管理或平台管理員（封存、解除封存，29 §7）。 */
@@ -655,53 +654,35 @@ export class ProjectService {
 	}
 
 	/**
-	 * 過渡期的單一 Workspace 專案（`specdesk dev --workspace`，P0-09 移除）登記成一列，讓成員、職責、狀態機和
-	 * 封存刪除一樣套用在它身上。已經登記過（包括刪除進行中）就什麼都不做。
-	 *
-	 * - ID 和 slug 都是 `transitionalProjectId` 推導的 `local-` 加雜湊：資料目錄裡的子目錄沿用 P0-08 的名稱，
-	 *   崩潰後的交易日誌才找得到。
-	 * - repo 裡已經有 Workspace（伺服器啟動時檢查過），所以直接是「正常」。
-	 * - 一樣建立範本職責，但沒有任何成員：專案「沒有人管理」，由平台管理員或 CLI 指派專案管理（29 §2）。
+	 * 專案 G0 的權限和狀態檢查（23 §2 第 5 點、29 §8，P0-09）：有「專案管理」（`project.admin`）的成員才能設定，
+	 * CLI 不檢查；狀態要開放 `project.setup`（封存中不能改 G0 設定，D197）。不是成員的人得到 `project.not_found`，
+	 * 平台管理員得到權限的拒絕（和成員、職責的管理一樣）。回傳專案目前的樣子。
 	 */
-	async ensureTransitionalProject(input: Readonly<{ id: string; name: string }>): Promise<ProjectView | undefined> {
-		const existing = await this.#findRow(this.#db, input.id)
-		if (existing) return existing.deleting_at === null ? this.#viewOf(this.#db, existing) : undefined
-		const name = normalizeProjectName(input.name.slice(0, PROJECT_NAME_MAX_LENGTH) || input.id)
-		const slug = normalizeSlug(input.id, { allowIdShape: true })
-		try {
-			const view = await this.#transaction(async (trx) => {
-				const now = this.#now()
-				await trx.insertInto('projects').values({ id: input.id, slug, name, phase: 'ready', archived_at: null, credentials_failed_at: null, deleting_at: null, created_by: null, created_at: now, updated_at: now }).execute()
-				await this.#insertTemplateRoles(trx, input.id, now)
-				await recordAudit(trx, { actor: { kind: 'system' }, action: 'project.created', projectId: input.id, target: { kind: 'project', id: input.id }, details: { slug, name, transitional: true } }, now)
-				return this.#viewOf(trx, await this.#row(trx, input.id))
-			})
-			this.#emit({ projectId: input.id, kind: 'created' })
-			return view
-		}
-		catch (error) {
-			// 另一個程序剛好同時登記了。
-			if (isUniqueViolation(error)) return this.findProject(input.id)
-			throw error
-		}
+	async authorizeSetup(idOrSlug: string, actor: ProjectActor): Promise<ProjectView> {
+		const row = await this.#row(this.#db, idOrSlug)
+		await this.#requireProjectAdmin(this.#db, row.id, actor, 'Setting up a project\'s repository and Git credentials (G0) requires the permission key `project.admin` in that project.')
+		assertProjectAllows(flagsOf(row), 'project.setup')
+		return this.#viewOf(this.#db, row)
 	}
 
 	// ---- 狀態轉換（29 §8；P0-09、P0-15 呼叫）----
 
-	async #transition(idOrSlug: string, actor: ProjectActor, change: (row: ProjectRow) => Partial<Pick<ProjectRow, 'phase' | 'credentials_failed_at'>> | string): Promise<ProjectView> {
+	async #transition(idOrSlug: string, actor: ProjectActor, change: (row: ProjectRow) => Partial<Pick<ProjectRow, 'phase' | 'credentials_failed_at'>> | string, guard?: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
 		let projectId = ''
 		const view = await this.#transaction(async (trx) => {
 			const row = await this.#lockedRow(trx, idOrSlug)
 			projectId = row.id
 			const fields = change(row)
 			if (typeof fields === 'string') throw new ProjectError('project.invalid_transition', fields)
+			// 條件寫入：條件不成立時什麼都不改（同一個交易裡，P0-09 的認證失效用它比對連線設定的版本）。
+			if (guard && !await guard(trx, row.id)) return undefined
 			const now = this.#now()
 			await trx.updateTable('projects').set({ ...fields, updated_at: now }).where('id', '=', row.id).execute()
 			const next = await this.#row(trx, row.id)
 			await recordAudit(trx, { actor, action: 'project.state_changed', scope: 'project', projectId: row.id, target: { kind: 'project', id: row.id }, details: { from: projectStateNames(flagsOf(row)), to: projectStateNames(flagsOf(next)) } }, now)
 			return this.#viewOf(trx, next)
 		})
-		this.#emit({ projectId, kind: 'state' })
+		if (view) this.#emit({ projectId, kind: 'state' })
 		return view
 	}
 
@@ -709,25 +690,37 @@ export class ProjectService {
 	 * 專案的 G0 完成（clone 成功，D181，P0-09）：repo 的預設分支上已經有 Workspace 就進入「正常」，否則進入
 	 * 「未初始化」。只能從「設定中」轉換。
 	 */
-	completeSetup(idOrSlug: string, input: Readonly<{ workspaceFound: boolean }>, actor: ProjectActor): Promise<ProjectView> {
-		return this.#transition(idOrSlug, actor, row => row.phase === 'setup' ? { phase: input.workspaceFound ? 'ready' : 'uninitialized' } : `The project is ${row.phase}; only a project being set up completes its setup.`)
+	async completeSetup(idOrSlug: string, input: Readonly<{ workspaceFound: boolean }>, actor: ProjectActor): Promise<ProjectView> {
+		return (await this.#transition(idOrSlug, actor, row => row.phase === 'setup' ? { phase: input.workspaceFound ? 'ready' : 'uninitialized' } : `The project is ${row.phase}; only a project being set up completes its setup.`))!
 	}
 
 	/** 初始化變更集 merge 之後（P0-15）：「未初始化」→「正常」。 */
-	markInitialized(idOrSlug: string, actor: ProjectActor): Promise<ProjectView> {
-		return this.#transition(idOrSlug, actor, row => row.phase === 'uninitialized' ? { phase: 'ready' } : `The project is ${row.phase}; only an uninitialized project becomes ready.`)
+	async markInitialized(idOrSlug: string, actor: ProjectActor): Promise<ProjectView> {
+		return (await this.#transition(idOrSlug, actor, row => row.phase === 'uninitialized' ? { phase: 'ready' } : `The project is ${row.phase}; only an uninitialized project becomes ready.`))!
 	}
 
 	/**
 	 * 認證失效成立或解除（D119，P0-09）：fetch 或 push 因為認證失敗時成立；專案管理者更新認證後解除，回到原本的
 	 * 階段。設定中的專案還沒有 clone，不會認證失效。
 	 */
-	setCredentialsFailed(idOrSlug: string, failed: boolean, actor: ProjectActor): Promise<ProjectView> {
+	async setCredentialsFailed(idOrSlug: string, failed: boolean, actor: ProjectActor): Promise<ProjectView> {
+		return (await this.#credentialsTransition(idOrSlug, failed, actor))!
+	}
+
+	/**
+	 * 只在 `condition` 成立時把專案標成認證失效（定期 fetch 用，`fetcher.ts`）：`condition` 在同一個交易裡、鎖住專案
+	 * 之後執行，通常是比對連線設定版本的條件寫入（`holdsConnectionStamp`）。條件不成立時不改，回傳 undefined。
+	 */
+	markCredentialsFailedIf(idOrSlug: string, actor: ProjectActor, condition: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
+		return this.#credentialsTransition(idOrSlug, true, actor, condition)
+	}
+
+	#credentialsTransition(idOrSlug: string, failed: boolean, actor: ProjectActor, guard?: (trx: Transaction<PlatformSchema>, projectId: string) => Promise<boolean>): Promise<ProjectView | undefined> {
 		return this.#transition(idOrSlug, actor, (row) => {
 			if (failed && row.phase === 'setup') return 'A project being set up has no clone, so its credentials cannot fail.'
 			if (failed === (row.credentials_failed_at !== null)) return failed ? 'The project\'s credentials are already marked as failed.' : 'The project\'s credentials are not marked as failed.'
 			return { credentials_failed_at: failed ? this.#now() : null }
-		})
+		}, guard)
 	}
 
 	// ---- 職責 ----

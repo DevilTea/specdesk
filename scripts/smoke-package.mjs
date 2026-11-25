@@ -14,11 +14,13 @@ const temporaryDirectory = await mkdtemp(join(tmpdir(), 'specdesk-package-smoke-
 execFileSync('git', ['init', '-q', temporaryDirectory])
 const packDirectory = join(temporaryDirectory, 'pack')
 const installDirectory = join(temporaryDirectory, 'install')
-const workspaceDirectory = join(temporaryDirectory, 'workspace')
+let workspaceDirectory = join(temporaryDirectory, 'workspace')
 // Every CLI and server process below uses a private access store, never the developer's ~/.specdesk.
 process.env.SPECDESK_HOME = join(temporaryDirectory, 'specdesk-home')
 // 平台設定（P0-03、D190）：SPECDESK_SECRET_KEY 每一種模式都必填；用一把只在這次 smoke 使用的金鑰。
 process.env.SPECDESK_SECRET_KEY = randomBytes(32).toString('base64')
+// 專案的遠端是本機的 bare repo（D26）：本機路徑當遠端預設關閉（23 §2〔推得：D26〕），smoke 明確打開。
+process.env.SPECDESK_ALLOW_LOCAL_REMOTES = 'true'
 
 async function selectPort() {
 	const probe = createServer()
@@ -79,8 +81,8 @@ try {
 	// Adapter 公開進入點 `specdesk/adapter` 和 `specdesk components` 隨後續階段的程式碼移出版控（D188），不再檢查。
 	const cliPath = join(installDirectory, 'node_modules', '.bin', 'specdesk')
 	const helpOutput = execFileSync(cliPath, ['--help'], { encoding: 'utf8' })
-	if (!helpOutput.includes('dev [--workspace <dir>]'))
-		throw new Error('Packed CLI help did not expose the selected-Workspace dev command.')
+	if (!helpOutput.includes('dev [--project <slug>]'))
+		throw new Error('Packed CLI help did not expose the platform dev command.')
 	const versionOutput = execFileSync(cliPath, ['--version'], { encoding: 'utf8' }).trim()
 	if (versionOutput !== `specdesk ${installedPackage.version}`)
 		throw new Error(`Packed CLI version mismatch: ${versionOutput}`)
@@ -92,14 +94,23 @@ try {
 	const publish = spawnSync(cliPath, ['publish', '--workspace', workspaceDirectory, '--out', join(temporaryDirectory, 'publication')], { encoding: 'utf8' })
 	if (publish.status !== 2 || !publish.stderr.includes('specdesk: unknown command or option: publish') || !publish.stdout.includes('Usage: specdesk <command>'))
 		throw new Error(`Packed CLI did not refuse the removed publish command as unknown: status ${publish.status}, stderr ${publish.stderr}`)
-	const initOutput = execFileSync(cliPath, ['init', '--workspace', workspaceDirectory], { encoding: 'utf8' })
+	// P0-09：專案的 repo 是本機的 bare repo（D26）。安裝後的 CLI 在它的工作目錄 init 一個 Workspace，commit 之後
+	// clone 成 bare repo；伺服器透過 G0 自己 clone 它（D25）。
+	const sourceDirectory = join(temporaryDirectory, 'source')
+	const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Package', GIT_AUTHOR_EMAIL: 'package@example.com', GIT_COMMITTER_NAME: 'Package', GIT_COMMITTER_EMAIL: 'package@example.com' }
+	execFileSync('git', ['init', '-q', '-b', 'main', sourceDirectory], { env: gitEnv })
+	const initOutput = execFileSync(cliPath, ['init', '--workspace', workspaceDirectory = join(sourceDirectory, '.specdesk')], { encoding: 'utf8' })
 	if (!initOutput.includes('Initialized specdesk Workspace'))
 		throw new Error(`Packed CLI init returned an unexpected response: ${initOutput}`)
 	// --workspace <dir> names the Workspace root, which holds the manifest directly.
 	const initializedManifest = JSON.parse(await readFile(join(workspaceDirectory, 'workspace.json'), 'utf8'))
 	if (initializedManifest.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
 		throw new Error('Packed CLI init did not use the package Workspace schema authority.')
-	for (const command of ['member add <nick>', 'project token list <slug>', '--account <username>', 'access copy --from <old-dir>', 'account create <username>', 'account setup-link <username>']) {
+	execFileSync('git', ['-C', sourceDirectory, 'add', '-A'], { env: gitEnv })
+	execFileSync('git', ['-C', sourceDirectory, 'commit', '-q', '-m', 'Workspace'], { env: gitEnv })
+	const remoteRepository = join(temporaryDirectory, 'spec.git')
+	execFileSync('git', ['clone', '-q', '--bare', sourceDirectory, remoteRepository], { env: gitEnv })
+	for (const command of ['member add <nick>', 'project token list <slug>', '--account <username>', 'access copy --from <old-dir>', 'account create <username>', 'account setup-link <username>', 'project create <slug>']) {
 		if (!helpOutput.includes(command)) throw new Error(`Packed CLI help did not expose ${command}.`)
 	}
 	if (helpOutput.includes('token create --member'))
@@ -112,25 +123,18 @@ try {
 		if (migrate.status !== 2 || !migrate.stderr.includes('specdesk: unknown command or option: migrate') || !migrate.stdout.includes('Usage: specdesk <command>'))
 			throw new Error(`Packed CLI did not refuse the removed migrate command as unknown: status ${migrate.status}, stderr ${migrate.stderr}`)
 	}
-	// A Workspace at another schemaVersion is refused before anything is touched (Discussion #231, Part 17).
-	const olderDirectory = join(temporaryDirectory, 'older-workspace')
-	execFileSync(cliPath, ['init', '--workspace', olderDirectory], { encoding: 'utf8' })
-	const olderManifestPath = join(olderDirectory, 'workspace.json')
-	await writeFile(olderManifestPath, `${JSON.stringify({ ...JSON.parse(await readFile(olderManifestPath, 'utf8')), schemaVersion: 5 })}\n`)
-	const olderManifest = await readFile(olderManifestPath, 'utf8')
-	const olderDev = spawnSync(cliPath, ['dev', '--workspace', olderDirectory], { encoding: 'utf8' })
-	if (olderDev.status !== 2 || !olderDev.stderr.includes('workspace.schema_unsupported') || !olderDev.stderr.includes('schemaVersion 5 ') || !olderDev.stderr.includes('specdesk init'))
-		throw new Error(`Packed CLI did not refuse a schemaVersion 5 Workspace: status ${olderDev.status}, stderr ${olderDev.stderr}`)
-	if (await readFile(olderManifestPath, 'utf8') !== olderManifest)
-		throw new Error('Packed CLI changed a Workspace it refused.')
+	// specdesk dev 不再服務本機的 checkout（P0-09、D25）：--workspace 在啟動前拒絕，說明改用專案和 G0。
+	const localDev = spawnSync(cliPath, ['dev', '--workspace', workspaceDirectory], { encoding: 'utf8' })
+	if (localDev.status !== 2 || !localDev.stderr.includes('no longer serves a Workspace from a local checkout'))
+		throw new Error(`Packed CLI did not refuse dev --workspace: status ${localDev.status}, stderr ${localDev.stderr}`)
 	// 沒有 SPECDESK_SECRET_KEY 時，安裝後的 specdesk dev 在啟動前拒絕，並說明怎麼產生金鑰（P0-03、D190）。
 	const withoutKey = { ...process.env }
 	delete withoutKey.SPECDESK_SECRET_KEY
-	const keyless = spawnSync(cliPath, ['dev', '--workspace', workspaceDirectory], { encoding: 'utf8', env: withoutKey, timeout: 30_000 })
+	const keyless = spawnSync(cliPath, ['dev', '--project', 'pkg'], { encoding: 'utf8', env: withoutKey, timeout: 30_000 })
 	if (keyless.status !== 2 || !keyless.stderr.includes('SPECDESK_SECRET_KEY is not set') || !keyless.stderr.includes('openssl rand -base64 32'))
 		throw new Error(`Packed CLI did not refuse to start without SPECDESK_SECRET_KEY: status ${keyless.status}, stderr ${keyless.stderr}`)
 	const port = await selectPort()
-	const server = spawn(cliPath, ['dev', '--workspace', workspaceDirectory], {
+	const server = spawn(cliPath, ['dev', '--project', 'pkg'], {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: {
 			...process.env,
@@ -181,8 +185,6 @@ try {
 		if (loginResponse.status !== 200 || !(await loginResponse.text()).includes('/_nuxt/'))
 			throw new Error(`Packed Workbench /login returned HTTP ${loginResponse.status} without the app shell.`)
 
-		if ((await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)).status !== 401)
-			throw new Error('Packed selected-Workspace API answered without a credential.')
 		// 平台帳號（P0-05）：安裝後的 CLI 在伺服器執行中建立第一位平台管理員（D193），用印出的設定連結設定密碼，
 		// 再用密碼登入，證明打包後的 CLI 和伺服器都有 argon2id，而且寫的是同一個平台資料庫。
 		const accountOutput = execFileSync(cliPath, ['account', 'create', 'package-admin', '--admin'], { encoding: 'utf8', env: { ...process.env, PORT: String(port) } })
@@ -200,13 +202,27 @@ try {
 		if (session.account?.username !== 'package-admin' || session.account?.admin !== true)
 			throw new Error(`Packed server answered the session with ${JSON.stringify(session)}.`)
 
-		// 專案的 token（P0-07）：CLI 把平台管理員加進選定 Workspace 的專案（D193），他登入後替自己建立 Agent token。
-		const slug = execFileSync(cliPath, ['project', 'list'], { encoding: 'utf8' }).match(/local-[0-9a-f]{24}/u)?.[0]
-		if (!slug) throw new Error('Packed CLI project list did not list the selected Workspace.')
-		execFileSync(cliPath, ['project', 'member', 'add', slug, 'package-admin', '--role', 'UX,專案設定'], { encoding: 'utf8' })
-		const created = await fetch(`${origin}/api/projects/${slug}/tokens`, { method: 'POST', headers: { ...json, cookie: cookie.split(';', 1)[0] }, body: JSON.stringify({ name: 'package smoke', type: 'agent', expiresInDays: 7 }) })
-		const token = created.status === 201 ? (await created.json()).secret : undefined
-		if (typeof token !== 'string' || !token.startsWith('specdesk_tk_')) throw new Error(`Packed server did not create a project token: HTTP ${created.status}`)
+		// 專案和 G0（P0-09）：安裝後的伺服器透過 HTTP 建立專案、驗證並 clone 本機的 bare repo，專案進入「正常」。
+		const sessionHeaders = { ...json, cookie: cookie.split(';', 1)[0] }
+		const call = async (method, route, body) => {
+			const response = await fetch(`${origin}${route}`, { method, headers: sessionHeaders, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+			const text = await response.text()
+			if (!response.ok) throw new Error(`Packed server answered ${method} ${route} with HTTP ${response.status}: ${text}`)
+			return JSON.parse(text)
+		}
+		await call('POST', '/api/projects', { name: 'Package', slug: 'pkg' })
+		await call('PUT', '/api/projects/pkg/repository', { remoteUrl: remoteRepository })
+		await call('PUT', '/api/projects/pkg/repository/credential', { kind: 'none' })
+		const verified = await call('POST', '/api/projects/pkg/repository/verify')
+		const cloned = await call('POST', '/api/projects/pkg/repository/clone')
+		if (verified.effectiveDefaultBranch !== 'main' || cloned.project?.phase !== 'ready')
+			throw new Error(`Packed server G0 ended with ${JSON.stringify({ verified, cloned })}.`)
+		if ((await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)).status !== 401)
+			throw new Error('Packed project API answered without a credential.')
+		// 專案的 token（P0-07）：平台管理員是專案的建立者（專案管理、專案設定），登入後替自己建立 Agent token。
+		const createdToken = await fetch(`${origin}/api/projects/pkg/tokens`, { method: 'POST', headers: sessionHeaders, body: JSON.stringify({ name: 'package smoke', type: 'agent', expiresInDays: 7 }) })
+		const token = createdToken.status === 201 ? (await createdToken.json()).secret : undefined
+		if (typeof token !== 'string' || !token.startsWith('specdesk_tk_')) throw new Error(`Packed server did not create a project token: HTTP ${createdToken.status}`)
 		const auth = { authorization: `Bearer ${token}` }
 		const workspaceResponse = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`, { headers: auth })
 		if (workspaceResponse.status !== 200)
@@ -237,7 +253,7 @@ try {
 		await stopServer(server)
 	}
 
-	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, initializes a Workspace, signs in a platform administrator the installed CLI created while the server ran, and authenticates /api and /mcp with the project token he created.`)
+	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, initializes a Workspace, signs in a platform administrator the installed CLI created while the server ran, connects a project to a local bare repository through G0, and authenticates /api and /mcp with the project token he created.`)
 }
 finally {
 	await rm(temporaryDirectory, { recursive: true, force: true })

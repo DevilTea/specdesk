@@ -1,77 +1,96 @@
-import { resolve } from 'node:path'
-
 import { getPlatformConfig } from '../../src/platform/config'
 import { instanceGuardFailed, instanceGuardReady, recordInstanceDetails } from '../../src/platform/instance-guard'
 import { currentBootId } from '../../src/persistence/boot-staleness'
-import { AccessError } from '../../src/server/access/roster'
 import { closeEventStreamsOnShutdown } from '../../src/server/event-stream'
 import { resolveInternalServerOrigin } from '../../src/server/internal-origin'
 import { getProjectService } from '../../src/server/platform-projects'
-import { closeServerRuntime, ensureTransitionalProjectRegistered, startServerRuntime } from '../../src/server/runtime'
-import { exitOnStartupFailure, onServerShutdown } from '../../src/server/shutdown'
+import { removeStartupLeftovers, transitionalLeftovers } from '../../src/server/projects/leftovers'
+import { closeServerRuntime, startServerRuntime } from '../../src/server/runtime'
+import { onServerShutdown } from '../../src/server/shutdown'
 import { diagnostics } from '../../src/logging/diagnostics'
 
 /**
  * 以專案為單位的 runtime（P0-08）：在實例守衛（`02-instance-guard.ts`）、資料庫（`03-database.ts`）和網路設定
  * （`loopback-guard.ts`）之後啟動登記表（`src/server/runtime.ts`）。
  *
- * - 過渡期：`SPECDESK_WORKSPACE_ROOT`（`specdesk dev` 交給伺服器的內部變數）選定的 Workspace 當作唯一的專案
- *   （`src/server/projects/transitional.ts`，P0-09 移除）。Workspace 的版面和 Git 在實例守衛之前檢查
- *   （`01-transitional-workspace.ts`）。
- * - 過渡專案在啟動時就打開：實例守衛完成後先 `recover()`，再開名冊、必要時印出怎麼連結平台帳號。打不開時以狀態碼 2
- *   結束。
+ * - 專案由 G0 建立（P0-09，`src/server/projects/setup.ts`），主要 worktree 是資料目錄裡的 clone；第一次用到時才
+ *   開啟（含交易日誌的復原）。
+ * - 實例守衛完成後開始定期 fetch（`src/server/projects/fetcher.ts`，23 §2 第 6 點）。
+ * - 還沒有依專案區分的路由（P0-17 之前）服務 `specdesk dev --project <slug>` 指定的專案：CLI 用內部變數
+ *   `SPECDESK_DEV_PROJECT` 交給伺服器（不是持久的設定）。指定的專案不存在或沒有人管理時印出提示，不擋啟動：
+ *   專案可以在伺服器啟動之後才建立、完成 G0。
  * - 原本的 server hold（`.server-hold.json`）拿掉了：同一個資料目錄只有一個實例由實例守衛負責；CLI 需要的
  *   內部 origin 記在實例守衛的 `instance.json`。
- * - P0-06：專案的查詢改用平台資料庫的專案表格，過渡專案在打開之前先登記成一列（第一次登記時沒有成員）。專案
- *   沒有啟用中的專案管理時，印出怎麼用 CLI 指派（29 §2、D187）。
  */
 export default defineNitroPlugin(() => {
 	if (import.meta.prerender) return
-	const configuredRoot = process.env.SPECDESK_WORKSPACE_ROOT
-	// Workspace 的版面和 Git 已經在 `01-transitional-workspace.ts` 檢查過。
-	const workspaceRoot = configuredRoot ? resolve(configuredRoot) : undefined
+	const startedAt = Date.now()
+	const devProject = process.env.SPECDESK_DEV_PROJECT?.trim() || undefined
 	const origin = resolveInternalServerOrigin()
 	recordInstanceDetails({ origin })
 	// 開機識別讓 `specdesk account create` 等 CLI 不相信上一次開機留下、pid 剛好被重複使用的 `instance.json`。
 	void currentBootId().then((bootId) => { if (bootId) recordInstanceDetails({ bootId }) })
+	const ready = instanceGuardReady()
 	const runtime = startServerRuntime({
 		dataDirectory: getPlatformConfig().home,
-		ready: instanceGuardReady(),
+		ready,
 		projects: getProjectService,
-		...(workspaceRoot ? { transitionalWorkspaceRoot: workspaceRoot } : {}),
+		...(devProject ? { devProject } : {}),
 	})
+	// 實例守衛完成後（沒有其他實例、還沒有任何 git 操作）先清掉崩潰留下的暫存，再開始定期 fetch。
+	void ready.then(async () => {
+		const removed = await removeStartupLeftovers(runtime.dataDirectory, startedAt)
+		if (removed.sessions + removed.partialClones > 0)
+			diagnostics.info(`specdesk: removed ${removed.sessions} leftover Git session director${removed.sessions === 1 ? 'y' : 'ies'} and ${removed.partialClones} unfinished clone(s) from ${runtime.dataDirectory}.`)
+		const leftovers = await transitionalLeftovers(runtime.dataDirectory)
+		if (leftovers.length > 0)
+			diagnostics.info([`specdesk: these paths were left by the single-Workspace server of earlier versions; no project uses them, and you can remove them once you no longer need them:`, ...leftovers.map(path => `  ${path}`)].join('\n'))
+	}).catch((error: unknown) => {
+		if (!instanceGuardFailed()) diagnostics.warn(`specdesk: could not tidy the data directory: ${error instanceof Error ? error.message : String(error)}`)
+	}).finally(() => runtime.fetcher.start(ready))
 	onServerShutdown('the project runtime', () => closeServerRuntime())
 	// 正常關閉會等開著的連線結束才執行 `close` hook，而事件串流不會自己結束：收到訊號就關掉所有專案的串流。
 	// `nuxt dev` 沒有正常關閉的流程，在那裡註冊訊號會讓 Node 的預設結束失效。
 	if (!import.meta.dev) closeEventStreamsOnShutdown({ close: () => { for (const project of runtime.projects.loaded()) project.eventStreams.close() } })
-	const projectId = runtime.transitionalProjectId
-	if (projectId === undefined) return
-	void instanceGuardReady()
-		.then(() => ensureTransitionalProjectRegistered(runtime))
-		.then(() => runtime.projects.open(projectId))
-		.then(async (project) => {
-			const recovery = project.startupRecovery
-			if (recovery.changed)
-				diagnostics.info(`specdesk: recovered the storage of ${project.persistence.root}: ${recovery.rolledBack} rolled back, ${recovery.committed} committed, ${recovery.discarded} discarded, ${recovery.temporaryFilesRemoved} temporary file(s) removed.`)
-			// 現在就打開（必要時建立）這個 Workspace 的名冊：不安全或不符的名冊讓伺服器停下，而不是每個請求都失敗。
-			// P0-05：名冊裡沒有連結到平台帳號的管理者時，印出怎麼建立平台帳號、怎麼連結；不再自動建立成員或登入連結。
-			const access = await project.access()
-			const notice = await access.startupNotice()
-			if (notice) diagnostics.info(notice.join('\n'))
-			if (access.store.paths) diagnostics.info(`specdesk: access roster ${access.hint} for ${access.workspaceRoot} (${access.store.paths.file}).`)
-			const registered = await (await getProjectService()).findProject(projectId)
-			if (registered?.unmanaged) {
+	if (devProject === undefined) return
+	void ready
+		.then(async () => {
+			const projects = await getProjectService()
+			const project = await projects.findProject(devProject)
+			if (!project) {
 				diagnostics.info([
-					`specdesk: the project ${registered.slug} (${workspaceRoot}) has no active project administrator, so nobody can manage its members and roles.`,
+					`specdesk: there is no project ${devProject} yet.`,
+					'  1. Create a platform account (the first one as a platform administrator); it prints a one-time setup link:',
+					'       specdesk account create <username> --admin',
+					`  2. Create the project: specdesk project create ${devProject} --name <name> --admin <username>`,
+					'  3. Connect its repository in the Workbench (G0): the server clones it into SPECDESK_HOME.',
+				].join('\n'))
+				return
+			}
+			if (project.phase === 'setup') diagnostics.info(`specdesk: the project ${project.slug} is not set up yet: connect its repository in the Workbench (G0).`)
+			else {
+				// 已經 clone 的專案現在就打開：先依交易日誌復原，再開名冊、必要時印出怎麼連結平台帳號（P0-05、P0-08）。
+				// 打不開時只警告：平台上的其他專案不受影響（29 §6）。
+				const context = await runtime.projects.open(project.id)
+				const recovery = context.startupRecovery
+				if (recovery.changed)
+					diagnostics.info(`specdesk: recovered the storage of ${context.persistence.root}: ${recovery.rolledBack} rolled back, ${recovery.committed} committed, ${recovery.discarded} discarded, ${recovery.temporaryFilesRemoved} temporary file(s) removed.`)
+				const access = await context.access()
+				const notice = await access.startupNotice()
+				if (notice) diagnostics.info(notice.join('\n'))
+				if (access.store.paths) diagnostics.info(`specdesk: access roster ${access.hint} for ${access.workspaceRoot} (${access.store.paths.file}).`)
+			}
+			if (project.unmanaged) {
+				diagnostics.info([
+					`specdesk: the project ${project.slug} has no active project administrator, so nobody can manage its members, roles or repository.`,
 					'  A platform administrator assigns one (the account signs in to the Workbench as a member of the project):',
-					`       specdesk project admin add ${registered.slug} <username>`,
+					`       specdesk project admin add ${project.slug} <username>`,
 				].join('\n'))
 			}
 		})
 		.catch((error: unknown) => {
 			// 實例守衛或資料庫啟動失敗時，`03-database.ts` 已經回報並結束。
 			if (instanceGuardFailed()) return
-			const message = error instanceof AccessError ? error.message : `could not open the Workspace ${workspaceRoot}: ${error instanceof Error ? error.message : String(error)}`
-			exitOnStartupFailure(`specdesk: ${message}`)
+			diagnostics.warn(`specdesk: could not read the project ${devProject}: ${error instanceof Error ? error.message : String(error)}`)
 		})
 })

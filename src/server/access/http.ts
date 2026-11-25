@@ -2,7 +2,7 @@ import { defineEventHandler, setResponseHeader, setResponseStatus, type EventHan
 
 import type { AccountPrincipal, Principal, SessionAccount } from '../../application/access/principal'
 import { authorizeOperation, projectStateRefusal, type AccessOperation } from '../../application/access/policy'
-import { PROJECT_STATE_HTTP_STATUS, type ProjectStateFlags, type ProjectStateRefusal } from '../../platform/projects/state'
+import { PROJECT_STATE_HTTP_STATUS, projectRefusal, type ProjectStateFlags, type ProjectStateRefusal } from '../../platform/projects/state'
 import type { AccountService, AccountView } from '../../platform/accounts/service'
 import { clientAddress } from '../../platform/accounts/rate-limit'
 import { getPlatformConfig } from '../../platform/config'
@@ -191,6 +191,8 @@ export function createAccessGuardHandler(
 				? sendAuthFailure(event, { ok: false, status: 401, code: 'auth.required', message: 'Sign in to the specdesk Workbench, or send Authorization: Bearer <token>.' }, { mcp: kind === 'mcp' })
 				: projectGone(event)
 		}
+		// 設定中的專案（P0-09）還沒有 clone，也就沒有名冊：帶 token 的請求一律回應「尚未設定」（29 §8）。
+		if (state.phase === 'setup' && !bearerless) return projectStateBody(event, projectRefusal(state, 'mcp.connect')!)
 		const access = await resolveAccess()
 		const result = await access.authenticate({
 			surface: kind === 'mcp' ? 'mcp' : 'api',
@@ -267,7 +269,8 @@ async function authenticatePlatformSession(event: H3Event, cookie: string, resol
  * principal（`project-members.ts`）；不是成員、或專案不存在時，是沒有任何權限的帳號 principal。
  */
 async function projectPrincipal(principal: AccountPrincipal, gate: TransitionalProjectGate | undefined, state: ProjectStateFlags | null, resolveAccess: () => Promise<AccessService>): Promise<Principal> {
-	if (!gate || state === null) return principal
+	// 設定中的專案（P0-09）還沒有 clone 和名冊：沒有任何專案權限，路由依狀態回應「尚未設定」（29 §8）。
+	if (!gate || state === null || state.phase === 'setup') return principal
 	const membership = await gate.projects.membership(gate.projectId, principal.account.id)
 	if (!membership) return principal
 	const access = await resolveAccess()

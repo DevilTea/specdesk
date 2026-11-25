@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,16 +21,16 @@ describe('bootstrap', () => {
 		expect(packageJson.bin).toEqual({ specdesk: './bin/specdesk.mjs' })
 	})
 
-	it('prints useful CLI help and exposes the canonical selected-Workspace dev command', () => {
+	it('prints useful CLI help and exposes the platform dev command', () => {
 		const output = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' })
 
 		expect(output).toContain('Usage: specdesk <command>')
 		expect(output).toContain('init [--workspace <dir>]')
 		expect(output).toContain('Initialize a Workspace in <dir>')
-		expect(output).toContain('dev [--workspace <dir>] [--host <address>] [--origin <url>]...')
+		expect(output).toContain('dev [--project <slug>] [--host <address>] [--origin <url>]...')
 		expect(output).not.toMatch(/\bmigrate\b/u)
 		expect(output).not.toMatch(/copy before/iu)
-		expect(output).toContain('Start the unified specdesk Workbench/Nitro server')
+		expect(output).toContain('Start the specdesk platform server')
 		expect(output).not.toContain('publish')
 	})
 
@@ -78,7 +78,7 @@ describe('bootstrap', () => {
 		finally { rmSync(parent, { recursive: true, force: true }) }
 	})
 
-	it('rejects malformed init and dev Workspace selection before side effects', () => {
+	it('rejects malformed init and dev arguments before side effects', () => {
 		// Outside the repository, so a run that got past the usage check could discover nothing here.
 		const cwd = mkdtempSync(join(tmpdir(), 'specdesk-bootstrap-usage-'))
 		try {
@@ -87,24 +87,26 @@ describe('bootstrap', () => {
 				expect(result.status).toBe(2)
 				expect(result.stderr).toContain('specdesk: init accepts only --workspace <dir>.')
 			}
-			for (const args of [['dev', '--workspace'], ['dev', '--workspace', '.', 'extra'], ['dev', '--other', '.'], ['dev', '--workspace', '.', '--host', '::1', '--host', '127.0.0.1'], ['dev', '--workspace', '.', '--origin']]) {
+			for (const args of [['dev', '--project'], ['dev', '--project', 'x', 'extra'], ['dev', '--other', '.'], ['dev', '--project', 'x', '--host', '::1', '--host', '127.0.0.1'], ['dev', '--project', 'x', '--origin']]) {
 				const result = spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8' })
 				expect(result.status).toBe(2)
-				expect(result.stderr).toContain('specdesk: dev accepts --workspace <dir>, --host <address> and repeated --origin <url>.')
+				expect(result.stderr).toContain('specdesk: dev accepts --project <slug>, --host <address> and repeated --origin <url>.')
 			}
-			// Without --workspace, dev discovers the Workspace, and refuses when there is none.
-			const undiscovered = spawnSync(process.execPath, [cliPath, 'dev'], { cwd, encoding: 'utf8', timeout: 20_000 })
-			expect(undiscovered.status).toBe(2)
-			expect(undiscovered.stderr).toContain('No specdesk Workspace found')
+			// P0-09：dev 不再服務本機的 checkout（D25），--workspace 一律拒絕並說明改用專案和 G0。
+			for (const args of [['dev', '--workspace', '.'], ['dev', '--host', '127.0.0.1', '--workspace', '.']]) {
+				const result = spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8', timeout: 20_000 })
+				expect(result.status).toBe(2)
+				expect(result.stderr).toContain('no longer serves a Workspace from a local checkout')
+			}
 			expect(readdirSync(cwd)).toEqual([])
 		}
 		finally { rmSync(cwd, { recursive: true, force: true }) }
 	})
 
-	it('rejects a dev Workspace root that does not exist instead of silently creating it', () => {
+	it('refuses a dev --workspace instead of creating the directory', () => {
 		const result = spawnSync(process.execPath, [cliPath, 'dev', '--workspace', './definitely-missing-specdesk-workspace'], { encoding: 'utf8' })
 		expect(result.status).toBe(2)
-		expect(result.stderr).toContain('Workspace root does not exist')
+		expect(existsSync('./definitely-missing-specdesk-workspace')).toBe(false)
 	})
 
 	it('prints the package version through the CLI', () => {

@@ -23,6 +23,8 @@ export interface PlatformSchema {
 	project_tokens: ProjectTokensTable
 	project_token_roles: ProjectTokenRolesTable
 	project_token_permissions: ProjectTokenPermissionsTable
+	project_repositories: ProjectRepositoriesTable
+	project_git_credentials: ProjectGitCredentialsTable
 }
 
 /**
@@ -261,4 +263,69 @@ export interface ProjectMemberRolesTable {
 	project_id: string
 	account_id: string
 	role_id: string
+}
+
+/**
+ * 專案綁定的規格 repo（23 §2、§2 第 4 點的「存放位置」表格，P0-09）。一個專案最多一列，G0 設定遠端時建立；
+ * 存在就算綁定（29 §7：封存中的專案仍然算綁定），專案刪除時跟著刪掉。
+ */
+export interface ProjectRepositoriesTable {
+	project_id: string
+	/** 使用者填的遠端 URL（去掉前後空白），也是交給 git 的 URL。不含機密：帶密碼的 URL 一律拒絕。 */
+	remote_url: string
+	/** 正規化後的遠端 URL（`src/platform/git/remote-url.ts`）。 */
+	normalized_url: string
+	/**
+	 * 綁定（D136）：讀寫驗證通過時寫入 `normalized_url` 的 SHA-256（hex），唯一索引；還沒有證明有權限時是 null，
+	 * 只填 URL 不佔住 repo（23 §2〔推得：D136〕）。
+	 */
+	bound_key: string | null
+	/** Workspace 資料夾在 repo 裡的路徑（D70），`/` 分隔、不含結尾的 `/`，預設 `.specdesk`（D89）。 */
+	workspace_path: string
+	/** SSH 遠端信任的主機金鑰（known_hosts 格式，專案管理者在 G0 填入）；不是機密。 */
+	known_hosts: string | null
+	/** 驗證連線時從遠端的 HEAD 偵測到的預設分支（23 §2 第 4 點）。 */
+	default_branch: string | null
+	/** 預設分支的覆寫（23 §2 第 4 點、D166）；有的話以它為準。 */
+	default_branch_override: string | null
+	/**
+	 * G0 的寫入測試決定的變更集備份方式（D87）：`ref`（`refs/specdesk/...`）或 `branch`（`specdesk/...` 分支）。
+	 * clone 時定下，之後重新驗證不會改（23 §2〔推得：D87〕）。
+	 */
+	backup_ref_kind: string | null
+	/**
+	 * 最近一次用目前的遠端、認證和主機金鑰通過讀寫驗證的時間；任何一項改變時清掉。G0 的 clone 要求它不是 null。
+	 */
+	verified_at: number | null
+	/**
+	 * 連線設定的版本：遠端、Workspace 路徑、主機金鑰、預設分支的覆寫或認證有任何改變就加一。驗證開始時記下，寫入
+	 * 驗證結果時比對，驗證進行中設定被改過就不算通過；定期 fetch 也用它判斷失敗是不是舊設定造成的。
+	 */
+	connection_version: number
+	/** 定期 fetch 的間隔（秒）；null 時用預設的 5 分鐘（D204）。 */
+	fetch_interval_seconds: number | null
+	created_at: number
+	updated_at: number
+}
+
+/**
+ * 專案的 Git 認證（23 §7、D27、D119、D120、D171），一個專案最多一列。
+ *
+ * - `kind`：`ssh_generated`（服務產生的 ed25519 金鑰）、`ssh_imported`（匯入的私鑰）、`https_token`，或
+ *   `none`（本機的 repo 不需要認證，D26）。
+ * - `sealed_secret`：私鑰或 token，用 `SPECDESK_SECRET_KEY` 導出的子金鑰以 AES-256-GCM 加密（`secret-key.ts`），
+ *   context 綁定專案 ID 和認證種類，所以搬到別的列或改種類都解不開。`none` 時為 null。
+ * - `public_key`、`fingerprint`：SSH 的公鑰和指紋，可以顯示；token 的指紋是以 `SPECDESK_SECRET_KEY` 導出的子金鑰做的 HMAC，只用來辨認。
+ * - `username`：HTTPS token 搭配的使用者名稱。`expires_at`：token 的到期日，由人填入（23 §7）。
+ */
+export interface ProjectGitCredentialsTable {
+	project_id: string
+	kind: string
+	sealed_secret: string | null
+	public_key: string | null
+	fingerprint: string | null
+	username: string | null
+	expires_at: number | null
+	created_at: number
+	updated_at: number
 }

@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 
@@ -22,7 +21,8 @@ import { getTokenService } from '../../src/server/platform-tokens'
 import { AGENT_TOKEN_UNGRANTABLE_KEYS } from '../../src/platform/projects/permissions'
 import { addMember, findMemberByNickname } from '../../src/server/access/roster'
 import { AccessStore } from '../../src/server/access/store'
-import { transitionalProjectId } from '../../src/server/projects/transitional'
+import { projectIdOfClonePath } from '../../src/server/projects/layout'
+import { realFuturePath } from '../../src/server/access/store'
 
 /**
  * The keys that applying the built-in Access preset `id` gives a member of `kind`: the preset's
@@ -130,8 +130,9 @@ export async function provisionTokenDetails(
 	}))].filter(key => kind !== 'agent' || !AGENT_TOKEN_UNGRANTABLE_KEYS.includes(key))
 	const username = `t-${nickname.replace(/[^a-z0-9._-]/gu, '-').slice(0, 16)}-${createHash('sha256').update(workspaceRoot).digest('hex').slice(0, 8)}`
 	return withTokenServices(options, async ({ accounts, projects, tokens }) => {
-		const projectId = transitionalProjectId(workspaceRoot)
-		await projects.ensureTransitionalProject({ id: projectId, name: basename(workspaceRoot) })
+		// P0-09：Workspace 在專案的 clone 裡（`tests/support/g0.ts` 建立），專案 ID 從路徑推出來。
+		const projectId = projectIdOfClonePath(realFuturePath(options.home ?? process.env.SPECDESK_HOME!), realFuturePath(workspaceRoot))
+		if (projectId === undefined) throw new Error(`${workspaceRoot} is not in a project's clone.`)
 		const cli = { kind: 'cli' as const, label: 'test' }
 		if (member.accountId !== undefined) {
 			// 既有的帳號（例如已經登入的人）：照它目前在專案裡的職責發 token。

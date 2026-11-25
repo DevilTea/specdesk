@@ -1,9 +1,8 @@
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { readFile, realpath, rm } from 'node:fs/promises'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 
 import { createApp, createRouter, toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -24,12 +23,13 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { accessStorePaths, resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectService } from '../src/server/platform-projects'
-import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
-import { transitionalProjectId } from '../src/server/projects/transitional'
 import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { createG0Project, type G0Project } from './support/g0'
 import { presetKeys, provisionToken, provisionTokenDetails } from './support/access'
-import { addTransitionalProjectMember, provisionAccount, signIn } from './support/accounts'
+import { addWorkspaceProjectMember, provisionAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -38,6 +38,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // 存取）。過渡期的名冊（P0-07 之前）只能在這些規則裡面運作。和實際的伺服器一樣用平台資料庫查專案。
 
 let root: string
+let g0: G0Project
 let server: Server
 let origin: string
 let database: TestDatabaseTarget
@@ -61,16 +62,19 @@ function buildApp() {
 }
 
 beforeAll(async () => {
-	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-project-guard-')))
-	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
-	startServerRuntime({ transitionalWorkspaceRoot: root, projects: getProjectService })
 	database = await createTestDatabase('sqlite')
 	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 	await startPlatformDatabase(database.config)
+	// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務它。
+	g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
+		prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }),
+	})
+	root = await realpath(g0.workspaceRoot)
+	startServerRuntime({ projects: getProjectService, devProject: g0.slug })
 	server = createServer(toNodeListener(buildApp()))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-	projectId = transitionalProjectId(root)
+	projectId = g0.projectId
 })
 
 afterAll(async () => {
@@ -80,9 +84,11 @@ afterAll(async () => {
 	resetAccountService()
 	resetTokenService()
 	resetTokenFailureLimiter()
+	resetProjectService()
 	setPlatformConfig(undefined)
 	await database.dispose()
-	await rm(root, { recursive: true, force: true })
+	await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
+	await g0.remote.dispose()
 })
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
@@ -97,7 +103,7 @@ describe('roster administration and project tokens inside the project rules (P0-
 		const accounts = await getAccountService()
 		// 名冊上是 Owner（有 members.manage），但在專案裡沒有任何職責。
 		const manager = await provisionAccount(root, { nickname: 'roster-owner', preset: 'owner', accounts, project: false })
-		await addTransitionalProjectMember(root, manager.id, { accounts })
+		await addWorkspaceProjectMember(root, manager.id, { accounts })
 		const cookie = await signIn(origin, manager)
 		const headers = jsonHeaders(cookie)
 		const session = await (await fetch(`${origin}/api/session`, { headers })).json() as { member: { keys: string[] } }
@@ -108,7 +114,7 @@ describe('roster administration and project tokens inside the project rules (P0-
 		expect(added.status).toBe(403)
 		expect(await added.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['members.manage'] })
 		// 給了「專案管理」之後才能管理名冊。
-		await addTransitionalProjectMember(root, manager.id, { accounts, templates: ['project-admin'] })
+		await addWorkspaceProjectMember(root, manager.id, { accounts, templates: ['project-admin'] })
 		expect((await (await fetch(`${origin}/api/session`, { headers })).json() as { member: { keys: string[] } }).member.keys).toContain('members.manage')
 		const allowed = await fetch(`${origin}/api/access/members`, { method: 'POST', headers, body: JSON.stringify({ nickname: 'minted-bot', kind: 'agent', keys: presetKeys('editor', 'agent') }) })
 		expect(allowed.status).toBe(201)
@@ -116,7 +122,7 @@ describe('roster administration and project tokens inside the project rules (P0-
 		const credential = (await tokenOf(manager.id, 'agent')).secret
 		expect((await read(bearer(credential))).status).toBe(200)
 		// P0-06 的過渡期例外拿掉了：發 token 的人被移出專案之後，他的 token 一起失效（22 §1.2）。
-		await addTransitionalProjectMember(root, (await provisionAccount(root, { nickname: 'keeper', preset: 'owner', accounts })).id, { accounts, templates: ['project-admin'] })
+		await addWorkspaceProjectMember(root, (await provisionAccount(root, { nickname: 'keeper', preset: 'owner', accounts })).id, { accounts, templates: ['project-admin'] })
 		await (await getProjectService()).removeMember(projectId, manager.id, cliActor())
 		expect((await read({ cookie: headers.cookie })).status).toBe(403)
 		expect((await read(bearer(credential))).status).toBe(401)
@@ -239,23 +245,28 @@ describe('MCP writes after the archive (D185)', () => {
 	})
 })
 
-describe('deleting the transitional project (29 §7)', () => {
-	it('removes its roster and its tokens, so a restart re-registers it with no tokens (P0-07)', async () => {
+describe('deleting the project (29 §7)', () => {
+	it('removes its clone, its roster, its tokens and its repository settings and credential, and a restart does not bring the project or its tokens back (P0-07, P0-09)', async () => {
 		const agent = await provisionToken(root, { nickname: 'doomed-agent', kind: 'agent', preset: 'editor' })
 		expect((await read(bearer(agent))).status).toBe(200)
 		const accounts = await getAccountService()
 		const admin = await provisionAccount(root, { nickname: 'deleter', preset: 'owner', admin: true, accounts })
 		const rosterDir = accessStorePaths(resolveSpecdeskHome(), root).dir
 		expect(existsSync(rosterDir)).toBe(true)
+		expect(await (await getPlatformDatabase()).db.selectFrom('project_git_credentials').select('project_id').where('project_id', '=', projectId).execute()).toHaveLength(1)
 		await getServerRuntime().lifecycle.archive(projectId, actorOf(admin.id))
-		await getServerRuntime().lifecycle.delete(projectId, { confirmName: basename(root) }, actorOf(admin.id))
+		await getServerRuntime().lifecycle.delete(projectId, { confirmName: g0.slug }, actorOf(admin.id))
 		expect((await read(bearer(agent))).status).toBe(404)
 		expect(existsSync(rosterDir)).toBe(false)
-		// 重新啟動：專案重新登記成一個沒有成員的新專案，舊的 token 跟著專案的資料一起刪掉了，不會回來。
+		expect(existsSync(g0.clone)).toBe(false)
+		// token 跟著專案的資料一起刪掉（P0-07）；重新啟動之後專案也不會回來（P0-09 起沒有自動登記的過渡期專案）。
 		expect(await (await getPlatformDatabase()).db.selectFrom('project_tokens').select('id').where('project_id', '=', projectId).execute()).toEqual([])
+		// G0 的 repo 設定和 Git 認證也一起刪掉（P0-09），同一個 repo 之後可以重新綁定（D136）。
+		expect(await (await getPlatformDatabase()).db.selectFrom('project_repositories').select('project_id').where('project_id', '=', projectId).execute()).toEqual([])
+		expect(await (await getPlatformDatabase()).db.selectFrom('project_git_credentials').select('project_id').where('project_id', '=', projectId).execute()).toEqual([])
 		await closeServerRuntime()
-		startServerRuntime({ transitionalWorkspaceRoot: root, projects: getProjectService })
-		expect((await read(bearer(agent))).status).toBe(401)
-		expect(await (await getProjectService()).findProject(projectId)).toMatchObject({ states: ['ready'], unmanaged: true })
+		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
+		expect((await read(bearer(agent))).status).toBe(404)
+		expect(await (await getProjectService()).findProject(projectId)).toBeUndefined()
 	})
 })

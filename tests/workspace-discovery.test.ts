@@ -287,7 +287,7 @@ describe('commands without --workspace', () => {
 		expect(errors.join('\n')).toContain('No specdesk Workspace found')
 	})
 
-	it('specdesk dev without --workspace from a subdirectory serves the repository Workspace in .specdesk/', async () => {
+	it('specdesk dev from inside a repository with a Workspace starts the platform and does not serve that checkout (P0-09, D25)', async () => {
 		const { repository, root, nested } = await repositoryWithWorkspace()
 		const port = await freePort()
 		const child = spawn(process.execPath, [CLI, 'dev'], { cwd: nested, env: { ...process.env, HOME: repository, SPECDESK_HOME: join(await makeDirectory(), 'home'), PORT: String(port), HOST: '', NITRO_HOST: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -297,7 +297,7 @@ describe('commands without --workspace', () => {
 				const timer = setTimeout(() => resolve(false), 30_000)
 				child.stdout.on('data', (chunk: Buffer) => {
 					output += chunk.toString('utf8')
-					if (output.includes('specdesk: access roster')) {
+					if (output.includes('Listening on ')) {
 						clearTimeout(timer)
 						resolve(true)
 					}
@@ -306,8 +306,8 @@ describe('commands without --workspace', () => {
 				child.once('exit', () => { clearTimeout(timer); resolve(false) })
 			})
 			expect(healthy, output).toBe(true)
-			expect(output).toContain(`specdesk: serving Workspace ${root} on 127.0.0.1`)
-			expect(output).toContain(`for ${root} (`)
+			expect(output).toContain('specdesk: serving the platform on 127.0.0.1')
+			expect(output).not.toContain(root)
 		}
 		finally {
 			child.kill('SIGTERM')

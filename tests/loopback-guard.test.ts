@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createApp, createRouter, defineEventHandler, toNodeListener } from 'h3'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from 'node:http'
 import { connect, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -19,9 +19,14 @@ import {
 } from '../src/server/loopback-guard'
 import { resolveNetworkConfig } from '../src/server/network-access'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { resolveSpecdeskHome } from '../src/server/access/store'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { createG0Project, type G0Project } from './support/g0'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { provisionToken } from './support/access'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -259,6 +264,7 @@ describe('guard handler on a Unix domain socket (the Nuxt development worker)', 
 
 describe('loopback guard on a live h3 server with the real /mcp and /api routes', () => {
 	let root: string
+	let g0: G0Project
 	let server: Server
 	let port: number
 	let token: string
@@ -266,13 +272,16 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	const previousOrigin = process.env.SPECDESK_SERVER_ORIGIN
 
 	beforeAll(async () => {
-		root = await mkdtemp(join(tmpdir(), 'specdesk-loopback-guard-'))
-		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
-		startServerRuntime({ transitionalWorkspaceRoot: root })
 		// 過渡期的路由先讀專案的狀態（P0-06），和實際的伺服器一樣要有平台資料庫。
 		database = await createTestDatabase('sqlite')
 		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		await startPlatformDatabase(database.config)
+		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務它。
+		g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
+			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} }),
+		})
+		root = await realpath(g0.workspaceRoot)
+		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
 		process.env.SPECDESK_SERVER_ORIGIN = 'http://127.0.0.1:1'
 		token = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
 
@@ -297,11 +306,14 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 		await new Promise<void>(resolve => server.close(() => resolve()))
 		await closeServerRuntime()
 		await closePlatformDatabase()
+		resetAccountService()
+		resetProjectService()
 		setPlatformConfig(undefined)
 		await database.dispose()
 		if (previousOrigin === undefined) delete process.env.SPECDESK_SERVER_ORIGIN
 		else process.env.SPECDESK_SERVER_ORIGIN = previousOrigin
-		await rm(root, { recursive: true, force: true })
+		await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
+		await g0.remote.dispose()
 	})
 
 	function send(method: string, path: string, headers: OutgoingHttpHeaders, body?: string) {

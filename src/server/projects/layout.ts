@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /**
  * 資料目錄裡每個專案的子目錄（29 §1：「一份 clone 和各變更集的 worktree → 資料目錄底下，每個專案一個子目錄」；
@@ -37,6 +37,16 @@ const PROJECT_ID = /^[0-9a-z][0-9a-z-]{0,63}$/u
 
 export function isValidProjectId(projectId: string): boolean {
 	return PROJECT_ID.test(projectId)
+}
+
+/**
+ * 路徑在哪個專案的 clone 裡（`projects/<id>/clone/...`）；不在任何專案的 clone 裡時回傳 undefined。名冊的 CLI
+ * （過渡期，P0-07 之前）用它找出 `--workspace` 指的 Workspace 屬於哪個專案。兩個路徑都要是實際路徑。
+ */
+export function projectIdOfClonePath(realDataDirectory: string, realPath: string): string | undefined {
+	const parts = relative(join(realDataDirectory, PROJECTS_DIRECTORY), realPath).split(sep)
+	if (parts.length < 2 || parts[0] === '..' || isAbsolute(parts[0]!) || parts[1] !== 'clone' || !isValidProjectId(parts[0]!)) return undefined
+	return parts[0]
 }
 
 export function projectDataLayout(dataDirectory: string, projectId: string): ProjectDataLayout {

@@ -8,7 +8,7 @@ import type { MemberKind } from '../src/application/access/principal'
 import { ACCESS_PRESETS_FILENAME, type AccessPreset } from '../src/domain/access-presets/schema'
 import { orderedKeys } from '../app/utils/member-keys'
 import { presetKeys, provisionRosterMember } from './support/access'
-import { addTransitionalProjectMember, provisionAccount, signIn } from './support/accounts'
+import { addWorkspaceProjectMember, provisionAccount, signIn } from './support/accounts'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
 
 /**
@@ -450,7 +450,7 @@ describe('read-only', () => {
 		const holder = await member('human', old)
 		const editorAccount = await provisionAccount(server.workspaceRoot, { nickname: `p7-${unique()}`, keys: [...VIEWER, 'presets.manage'], home: server.home })
 		// P0-07：寫入閘門另外用專案權限檢查，presets.manage 對應專案管理（`transitional-keys.ts`）；名冊沒有 members.manage。
-		await addTransitionalProjectMember(server.workspaceRoot, editorAccount.id, { templates: ['project-admin'], home: server.home })
+		await addWorkspaceProjectMember(server.workspaceRoot, editorAccount.id, { templates: ['project-admin'], home: server.home })
 		const cookie = await signIn(server.origin, editorAccount)
 		const { context, page } = await open({ cookie })
 		try {

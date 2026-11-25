@@ -1,8 +1,7 @@
-import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { join, relative } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -10,7 +9,6 @@ import { runAccessCommand } from '../src/cli/access'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { checkWorkspaceSelection, resourceJsonBytes, WORKSPACE_LAYOUT } from '../src/persistence'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
-import { freePort } from './support/workbench-server'
 import { currentManifest, openTestPersistence, writeManifest } from './support/workspace-layout'
 
 /**
@@ -21,8 +19,6 @@ import { currentManifest, openTestPersistence, writeManifest } from './support/w
  */
 
 const PRESETS = WORKSPACE_LAYOUT.accessPresetsPath
-const CLI = resolve(process.cwd(), 'bin/specdesk.mjs')
-const SERVER = resolve(process.cwd(), '.output/server/index.mjs')
 const POLICY = PRODUCT_WORKSPACE_SCHEMA_POLICY
 
 const roots: string[] = []
@@ -227,42 +223,6 @@ describe('entry points refuse a Workspace that is not current with exit status 2
 			expect(await exists(home), name).toBe(false)
 		}
 	})
-
-	it('specdesk dev, with --workspace and by discovery from inside the old directory', async () => {
-		const x = await oldBuildWorkspace()
-		const { parent: older } = await workspace(5)
-		for (const [args, cwd, scope, version] of [
-			[['--workspace', x], process.cwd(), x, 4],
-			[[], x, x, 4],
-			[['--workspace', join(older, '.specdesk')], process.cwd(), older, 5],
-		] as const) {
-			const before = await tree(scope)
-			const home = join(await makeRoot('specdesk-selection-home-'), 'home')
-			const result = spawnSync(process.execPath, [CLI, 'dev', ...args], { cwd, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: home } })
-			expect(result.status, result.stderr).toBe(2)
-			expectSchemaRefusal(result.stderr, version)
-			expect(await tree(scope)).toEqual(before)
-			expect(await exists(home)).toBe(false)
-		}
-	}, 60_000)
-
-	it('the packaged server', async () => {
-		const { parent: older } = await workspace(5)
-		const before = await tree(older)
-		const home = join(await makeRoot('specdesk-selection-home-'), 'home')
-		// 平台設定不接受 PORT=0（P0-03）；用一個空著的 port，拒絕時本來就不會 listen。
-		const port = await freePort()
-		const server = spawn(process.execPath, [SERVER], {
-			stdio: ['ignore', 'pipe', 'pipe'],
-			env: { ...process.env, HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', PORT: String(port), NITRO_PORT: String(port), SPECDESK_WORKSPACE_ROOT: join(older, '.specdesk'), SPECDESK_PACKAGE_ROOT: process.cwd(), SPECDESK_HOME: home },
-		})
-		let output = ''
-		server.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })
-		server.stderr.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })
-		const code = await new Promise<number | null>(resolveExit => server.once('exit', resolveExit))
-		expect(code, output).toBe(2)
-		expectSchemaRefusal(output, 5)
-		expect(await tree(older)).toEqual(before)
-		expect(await exists(home)).toBe(false)
-	}, 60_000)
+	// `specdesk dev --workspace` 和直接啟動的伺服器不再選 Workspace（P0-09，D25）：伺服器自己 clone，Workspace 的
+	// schema 在 G0 的 clone 時檢查（`repository.workspace_unsupported`，tests/platform-projects-g0.test.ts）。
 })

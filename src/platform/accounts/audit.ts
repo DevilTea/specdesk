@@ -69,6 +69,9 @@ export type AuditAction
 		| 'project.token_created'
 		| 'project.token_revoked'
 		| 'project.token_updated'
+		| 'project.repository_configured'
+		| 'project.credential_set'
+		| 'project.repository_verified'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'

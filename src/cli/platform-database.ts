@@ -8,6 +8,7 @@ import { loadPlatformConfig, type PlatformConfig } from '../platform/config'
 import { DatabaseError, openDatabase, type PlatformDatabase } from '../platform/database/connection'
 import { ProjectService } from '../platform/projects/service'
 import { TokenService } from '../platform/projects/tokens'
+import { ProjectRepositoryStore } from '../platform/repositories/store'
 import { PLATFORM_MIGRATIONS } from '../platform/database/migrations'
 import { checkSchemaState, migrateToLatest, readSchemaState } from '../platform/database/migrator'
 
@@ -37,12 +38,13 @@ export async function withPlatformAccounts<T>(
 }
 
 /**
- * 平台帳號和專案（P0-06）一起用：同一條連線上的 {@link AccountService}、{@link ProjectService} 和 {@link TokenService}（P0-07）。schema 的規則和
+ * 平台帳號和專案（P0-06）一起用：同一條連線上的 {@link AccountService}、{@link ProjectService}、{@link TokenService}（P0-07）和專案 G0 的
+ * 資料（{@link ProjectRepositoryStore}，P0-09；CLI 只讀它的檢視，不碰 clone，D193）。schema 的規則和
  * {@link withPlatformAccounts} 相同。
  */
 export async function withPlatformProjects<T>(
 	env: Readonly<Record<string, string | undefined>>,
-	run: (services: Readonly<{ accounts: AccountService; projects: ProjectService; tokens: TokenService }>, config: PlatformConfig) => Promise<T>,
+	run: (services: Readonly<{ accounts: AccountService; projects: ProjectService; tokens: TokenService; repositories: ProjectRepositoryStore }>, config: PlatformConfig) => Promise<T>,
 	options: PlatformAccountsOptions<T> = {},
 ): Promise<T> {
 	return withPlatformDatabase(env, (database, config) => {
@@ -52,6 +54,7 @@ export async function withPlatformProjects<T>(
 			projects,
 			// P0-07：CLI 只列出和撤銷 token（`specdesk project token`），不發 token。
 			tokens: new TokenService({ db: database.db, projects, policy: () => config.policy }),
+			repositories: new ProjectRepositoryStore({ db: database.db, cipher: config.secretKey.gitCredentials }),
 		}, config)
 	}, options)
 }

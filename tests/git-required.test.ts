@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -23,7 +23,6 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
  */
 const REPOSITORY = fileURLToPath(new URL('..', import.meta.url))
 const CLI = join(REPOSITORY, 'bin', 'specdesk.mjs')
-const SERVER = join(REPOSITORY, '.output', 'server', 'index.mjs')
 const cleanup: string[] = []
 afterEach(async () => {
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
@@ -151,8 +150,8 @@ describe('specdesk init needs Git', () => {
 	}, 30_000)
 })
 
-describe('specdesk dev and the packaged server need Git', () => {
-	it('refuses a Workspace copied outside a work tree, before any lock or listener', async () => {
+describe('specdesk dev no longer serves a local checkout (P0-09, D25)', () => {
+	it('refuses --workspace with guidance to create a project and connect its repository, before any lock or listener', async () => {
 		const directory = await outsideGit()
 		const root = join(directory, 'design')
 		await writeCurrentWorkspace(root)
@@ -160,30 +159,18 @@ describe('specdesk dev and the packaged server need Git', () => {
 		const before = await readdir(root)
 		const result = spawnSync(process.execPath, [CLI, 'dev', '--workspace', root], { cwd: directory, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: home, PORT: String(await freePort()) }, timeout: 60_000 })
 		expect(result.status, result.stdout + result.stderr).toBe(2)
-		expect(result.stderr).toContain('workspace.git_required')
-		expect(result.stdout).not.toContain('serving Workspace')
+		expect(result.stderr).toContain('no longer serves a Workspace from a local checkout')
+		expect(result.stderr).toContain('specdesk project create')
+		expect(result.stdout).not.toContain('serving')
 		expect(await readdir(root)).toEqual(before)
 		expect(existsSync(home)).toBe(false)
 	}, 90_000)
 
-	// `pnpm test` builds the packaged server first; a run of this file alone needs `pnpm build` before it.
-	it.skipIf(!existsSync(SERVER))('refuses the packaged server run directly, however it is started', async () => {
-		const directory = await outsideGit()
-		const root = join(directory, 'design')
-		await writeCurrentWorkspace(root)
-		const before = await readdir(root)
-		// 平台設定不接受 PORT=0（P0-03）；用一個空著的 port，拒絕時本來就不會 listen。
-		const port = await freePort()
-		const child = spawn(process.execPath, [SERVER], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SPECDESK_WORKSPACE_ROOT: root, SPECDESK_HOME: join(await outsideGit(), 'home'), PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' } })
-		let output = ''
-		child.stdout.on('data', chunk => { output += String(chunk) })
-		child.stderr.on('data', chunk => { output += String(chunk) })
-		const status = await new Promise<number | null>(resolve => child.once('exit', resolve))
-		expect(status, output).toBe(2)
-		expect(output).toContain('workspace.git_required')
-		expect(output).not.toMatch(/Listening on/iu)
-		expect(await readdir(root)).toEqual(before)
-	}, 60_000)
+	it('refuses a --project that is not a slug', () => {
+		const result = spawnSync(process.execPath, [CLI, 'dev', '--project', '../x'], { encoding: 'utf8', timeout: 60_000 })
+		expect(result.status).toBe(2)
+		expect(result.stderr).toContain('--project takes a project slug')
+	}, 90_000)
 })
 
 describe('other commands never need Git', () => {

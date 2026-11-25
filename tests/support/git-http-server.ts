@@ -1,0 +1,146 @@
+import { spawn } from 'node:child_process'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { dirname } from 'node:path'
+
+/**
+ * 測試用的本機 Git HTTP 伺服器（P0-09）：用 `git http-backend`（CGI）服務一個 bare repo，加上 Basic 認證，模擬
+ * HTTPS token 的遠端（只聽 loopback，用 `http://`，所以 G0 要開 `allowInsecureHttp`）。`token` 可以隨時換掉，模擬
+ * token 被撤銷；`requests` 記下每個請求帶的帳號和密碼，測試用來確認 git 沒有用到別的憑證。
+ */
+export type GitHttpServer = Readonly<{
+	/** `http://127.0.0.1:<port>/remote.git` */
+	url: string
+	/** 給了 `renamedFrom` 時，舊名稱的 URL（同一台伺服器，301 轉址到 {@link url}，像 GitHub 改名的 repo）。 */
+	renamedUrl: string | undefined
+	setToken(token: string): void
+	/** 下一個帶了認證的請求先停住，直到呼叫回傳的函式（測試讓 fetch 停在半路）。 */
+	holdNext(): () => void
+	/** 收到的 Basic 認證（帳號、密碼）。 */
+	readonly requests: readonly Readonly<{ username: string | undefined; password: string | undefined; path: string }>[]
+	close(): Promise<void>
+}>
+
+/**
+ * 一律回 302 轉址到 `target` 的 HTTP 伺服器（測試轉到其他主機時 token 不會跟著送過去）。
+ * `requests` 記下收到的請求有沒有帶認證。
+ */
+export async function startRedirectServer(target: string): Promise<Readonly<{ url: string; requests: readonly Readonly<{ authorization: boolean }>[]; close(): Promise<void> }>> {
+	const requests: { authorization: boolean }[] = []
+	const server = createServer((request, response) => {
+		requests.push({ authorization: request.headers.authorization !== undefined })
+		const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+		response.writeHead(302, { Location: `${target}${url.pathname.replace(/^\/[^/]+/u, '')}${url.search}` })
+		response.end()
+	})
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/redirected.git`, requests, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
+}
+
+export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string; renamedFrom?: string }>): Promise<GitHttpServer> {
+	let token = options.token
+	const requests: { username: string | undefined; password: string | undefined; path: string }[] = []
+	const projectRoot = dirname(bareRepository)
+	const repositoryName = bareRepository.slice(projectRoot.length + 1)
+
+	let hold: Promise<void> | undefined
+	let held = false
+
+	function handle(request: IncomingMessage, response: ServerResponse): void {
+		if (hold && !held && request.headers.authorization) {
+			held = true
+			const waiting = hold
+			hold = undefined
+			// 等的時候先不讀 body，再處理。
+			void waiting.then(() => serve(request, response))
+			return
+		}
+		serve(request, response)
+	}
+
+	function serve(request: IncomingMessage, response: ServerResponse): void {
+		const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+		const old = options.renamedFrom === undefined ? undefined : `/${options.renamedFrom}`
+		if (old !== undefined && (url.pathname === old || url.pathname.startsWith(`${old}/`))) {
+			// 改名的 repo：舊的路徑一律 301 到新的路徑（認證之前，像 GitHub）。
+			requests.push({ username: undefined, password: undefined, path: url.pathname })
+			response.writeHead(301, { Location: `/${repositoryName}${url.pathname.slice(old.length)}${url.search}` })
+			response.end()
+			return
+		}
+		const header = request.headers.authorization
+		const decoded = header?.startsWith('Basic ') ? Buffer.from(header.slice(6), 'base64').toString('utf8') : undefined
+		const separator = decoded?.indexOf(':') ?? -1
+		const username = decoded !== undefined && separator >= 0 ? decoded.slice(0, separator) : undefined
+		const password = decoded !== undefined && separator >= 0 ? decoded.slice(separator + 1) : undefined
+		requests.push({ username, password, path: url.pathname })
+		if (password !== token || (options.username !== undefined && username !== options.username)) {
+			response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="test"', 'Content-Type': 'text/plain' })
+			response.end('unauthorized')
+			return
+		}
+		const env: Record<string, string> = {
+			PATH: process.env.PATH ?? '/usr/bin:/bin',
+			GIT_CONFIG_NOSYSTEM: '1',
+			GIT_CONFIG_GLOBAL: '/dev/null',
+			GIT_PROJECT_ROOT: projectRoot,
+			GIT_HTTP_EXPORT_ALL: '1',
+			REMOTE_USER: username ?? 'user',
+			REQUEST_METHOD: request.method ?? 'GET',
+			PATH_INFO: url.pathname,
+			QUERY_STRING: url.search.replace(/^\?/u, ''),
+			CONTENT_TYPE: request.headers['content-type'] ?? '',
+			GATEWAY_INTERFACE: 'CGI/1.1',
+		}
+		if (request.headers['content-encoding']) env.HTTP_CONTENT_ENCODING = String(request.headers['content-encoding'])
+		if (request.headers['git-protocol']) env.GIT_PROTOCOL = String(request.headers['git-protocol'])
+		if (request.headers['content-length']) env.CONTENT_LENGTH = String(request.headers['content-length'])
+		const child = spawn('git', ['http-backend'], { env, stdio: ['pipe', 'pipe', 'ignore'] })
+		request.pipe(child.stdin)
+		let buffer = Buffer.alloc(0)
+		let headersDone = false
+		child.stdout.on('data', (chunk: Buffer) => {
+			if (headersDone) {
+				response.write(chunk)
+				return
+			}
+			buffer = Buffer.concat([buffer, chunk])
+			const end = buffer.indexOf('\r\n\r\n')
+			if (end < 0) return
+			headersDone = true
+			let status = 200
+			const headers: Record<string, string> = {}
+			for (const line of buffer.subarray(0, end).toString('utf8').split('\r\n')) {
+				const index = line.indexOf(':')
+				if (index < 0) continue
+				const name = line.slice(0, index).trim()
+				const value = line.slice(index + 1).trim()
+				if (name.toLowerCase() === 'status') status = Number.parseInt(value, 10)
+				else headers[name] = value
+			}
+			response.writeHead(status, headers)
+			response.write(buffer.subarray(end + 4))
+		})
+		child.on('close', () => {
+			if (!headersDone) response.writeHead(500).end()
+			else response.end()
+		})
+	}
+
+	const server: Server = createServer(handle)
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+	const port = (server.address() as AddressInfo).port
+	return {
+		url: `http://127.0.0.1:${port}/${repositoryName}`,
+		renamedUrl: options.renamedFrom === undefined ? undefined : `http://127.0.0.1:${port}/${options.renamedFrom}`,
+		setToken(next: string) { token = next },
+		holdNext() {
+			let release!: () => void
+			hold = new Promise<void>((resolve) => { release = resolve })
+			held = false
+			return () => release()
+		},
+		requests,
+		close: () => new Promise<void>(resolve => server.close(() => resolve())),
+	}
+}

@@ -200,4 +200,59 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 6,
+		name: 'project-repositories',
+		// 專案的 G0（P0-09、D25、D27、D119、D120、D136、D171）：遠端、Workspace 路徑和加密的 Git 認證。欄位的意思見
+		// `schema.ts`。`bound_key`（正規化遠端 URL 的雜湊）不重複：讀寫驗證通過時才寫入，同一個 repo 不能同時被兩個
+		// 未刪除的專案綁定（封存中的也算），專案刪除時這一列跟著刪掉，之後可以重新綁定（29 §7、23 §2〔推得：D136〕）。
+		// 外鍵不設 ON DELETE，刪除專案時由程式先刪（`lifecycle.ts` 的 `deleteTables`）。
+		up: async (db) => {
+			await db.schema.createTable('project_repositories')
+				.addColumn('project_id', 'text', column => column.primaryKey().references('projects.id'))
+				.addColumn('remote_url', 'text', column => column.notNull())
+				.addColumn('normalized_url', 'text', column => column.notNull())
+				.addColumn('bound_key', 'text', column => column.unique())
+				.addColumn('workspace_path', 'text', column => column.notNull())
+				.addColumn('known_hosts', 'text')
+				.addColumn('default_branch', 'text')
+				.addColumn('default_branch_override', 'text')
+				.addColumn('backup_ref_kind', 'text')
+				.addColumn('verified_at', 'bigint')
+				.addColumn('connection_version', 'integer', column => column.notNull().defaultTo(0))
+				.addColumn('fetch_interval_seconds', 'integer')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('updated_at', 'bigint', column => column.notNull())
+				.execute()
+			await db.schema.createTable('project_git_credentials')
+				.addColumn('project_id', 'text', column => column.primaryKey().references('projects.id'))
+				.addColumn('kind', 'text', column => column.notNull())
+				.addColumn('sealed_secret', 'text')
+				.addColumn('public_key', 'text')
+				.addColumn('fingerprint', 'text')
+				.addColumn('username', 'text')
+				.addColumn('expires_at', 'bigint')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('updated_at', 'bigint', column => column.notNull())
+				.execute()
+			// P0-08 到 P0-09 之間的過渡期專案（`specdesk dev --workspace` 登記的 `local-` 加雜湊）沒有 G0 的 repo，
+			// P0-09 起沒有辦法再開啟，連同它的 token（P0-07）、成員、職責和專案層級的紀錄一起刪掉（平台層級的 audit log 保留）。
+			const transitional = (await db.selectFrom('projects').select('id').where('id', 'like', 'local-%').execute()).map(row => row.id)
+			if (transitional.length > 0) {
+				const tokens = (await db.selectFrom('project_tokens').select('id').where('project_id', 'in', transitional).execute()).map(row => row.id)
+				if (tokens.length > 0) {
+					await db.deleteFrom('project_token_roles').where('token_id', 'in', tokens).execute()
+					await db.deleteFrom('project_token_permissions').where('token_id', 'in', tokens).execute()
+					await db.deleteFrom('project_tokens').where('id', 'in', tokens).execute()
+				}
+				await db.deleteFrom('project_member_roles').where('project_id', 'in', transitional).execute()
+				await db.deleteFrom('project_members').where('project_id', 'in', transitional).execute()
+				const roles = (await db.selectFrom('project_roles').select('id').where('project_id', 'in', transitional).execute()).map(row => row.id)
+				if (roles.length > 0) await db.deleteFrom('project_role_permissions').where('role_id', 'in', roles).execute()
+				await db.deleteFrom('project_roles').where('project_id', 'in', transitional).execute()
+				await db.deleteFrom('audit_log').where('scope', '=', 'project').where('project_id', 'in', transitional).execute()
+				await db.deleteFrom('projects').where('id', 'in', transitional).execute()
+			}
+		},
+	},
 ])

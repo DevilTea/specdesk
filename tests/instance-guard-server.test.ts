@@ -1,16 +1,17 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, rm } from 'node:fs/promises'
+import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 
 import { DEFAULT_SQLITE_FILE_NAME, type DatabaseConfig } from '../src/platform/config'
 import { openDatabase, type PlatformDatabase } from '../src/platform/database/connection'
 import { INSTANCE_HOLDER_FILE, INSTANCE_LEASE_TABLE, readDatabaseLease, readInstanceHolder } from '../src/platform/instance-guard'
-import { transitionalProjectId } from '../src/server/projects/transitional'
+import { withPlatformProjects } from '../src/cli/platform-database'
+import { createG0Project, type G0Project } from './support/g0'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
-import { commitAll, initGit, makeDirectoryOutsideGit } from './support/git'
+import { makeDirectoryOutsideGit } from './support/git'
 import { freePort } from './support/workbench-server'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -99,16 +100,17 @@ async function openFor(config: DatabaseConfig): Promise<PlatformDatabase> {
 	return database
 }
 
-/** 一個 Git repo 裡、目前 schema 的 Workspace。 */
-async function makeWorkspace(base: string): Promise<string> {
-	const repo = join(base, 'specs')
-	await mkdir(repo, { recursive: true })
-	initGit(repo)
-	const workspace = join(repo, '.specdesk')
-	await writeCurrentWorkspace(workspace)
-	commitAll(repo, 'init')
-	return workspace
+/** 資料目錄 `home` 的平台資料庫裡一個完成 G0 的專案（P0-09：Workspace 在資料目錄裡的 clone）。 */
+async function makeProject(home: string): Promise<G0Project> {
+	const project = await withPlatformProjects({ ...process.env, SPECDESK_HOME: home }, services => createG0Project(services, { dataDirectory: home, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) }))
+	remotes.push(project.remote)
+	return project
 }
+
+const remotes: G0Project['remote'][] = []
+afterAll(async () => {
+	for (const remote of remotes.splice(0)) await remote.dispose()
+})
 
 describe.skipIf(!existsSync(SERVER))('the instance guard on the packaged server', () => {
 	it('refuses a second server on the same data directory, naming the running one, which keeps serving', async () => {
@@ -132,22 +134,19 @@ describe.skipIf(!existsSync(SERVER))('the instance guard on the packaged server'
 	it('releases the data directory and the lease on a clean shutdown, so the next server starts at once', async () => {
 		const base = await makeBase()
 		const home = join(base, 'home')
-		const workspace = await makeWorkspace(base)
-		const first = await startServer({ SPECDESK_HOME: home, SPECDESK_WORKSPACE_ROOT: workspace })
+		const project = await makeProject(home)
+		const first = await startServer({ SPECDESK_HOME: home, SPECDESK_DEV_PROJECT: project.slug })
 		expect(await first.ready(), first.output()).toBe('ready')
 		expect(await stop(first, 'SIGTERM')).toEqual({ code: 0, signal: null })
 		expect(existsSync(join(home, INSTANCE_HOLDER_FILE))).toBe(false)
 		const database = await openFor({ kind: 'sqlite', path: join(home, DEFAULT_SQLITE_FILE_NAME) })
 		expect(await readDatabaseLease(database)).toBeUndefined()
 
-		const next = await startServer({ SPECDESK_HOME: home, SPECDESK_WORKSPACE_ROOT: workspace })
+		const next = await startServer({ SPECDESK_HOME: home, SPECDESK_DEV_PROJECT: project.slug })
 		expect(await next.ready(), next.output()).toBe('ready')
-		// 專案的狀態在資料目錄的 projects/<id>/，Workspace 裡沒有 server hold 或其他執行期檔案。
-		const projectId = transitionalProjectId(workspace)
-		const deadline = Date.now() + 10_000
-		while (!existsSync(join(home, 'projects', projectId, 'storage')) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
-		expect(await readdir(join(home, 'projects'))).toEqual([projectId])
-		expect((await readdir(workspace)).sort()).toEqual(['access-presets.json', 'workspace.json'])
+		// 專案的資料在資料目錄的 projects/<id>/（clone 和狀態），Workspace 裡沒有 server hold 或其他執行期檔案。
+		expect(await readdir(join(home, 'projects'))).toEqual([project.projectId])
+		expect((await readdir(project.workspaceRoot)).sort()).toEqual(['access-presets.json', 'workspace.json'])
 	}, 60_000)
 
 	it('after a crash, is held back by the unexpired lease rather than by the data directory, and starts once the lease expires', async () => {
@@ -198,15 +197,14 @@ describe.skipIf(!existsSync(SERVER))('startup failures on the packaged server', 
 		expect(again.output()).not.toContain('lease is valid until')
 	}, 60_000)
 
-	it('exits promptly when the database cannot be reached while a Workspace is selected', async () => {
+	it('exits promptly when the database cannot be reached while a project is selected', async () => {
 		const base = await makeBase()
-		const workspace = await makeWorkspace(base)
 		const port = await freePort()
 		const started = performance.now()
-		const server = await startServer({ SPECDESK_HOME: join(base, 'home'), SPECDESK_WORKSPACE_ROOT: workspace, SPECDESK_DATABASE_URL: `postgres://specdesk:unused@127.0.0.1:${port}/specdesk` })
+		const server = await startServer({ SPECDESK_HOME: join(base, 'home'), SPECDESK_DEV_PROJECT: 'specs', SPECDESK_DATABASE_URL: `postgres://specdesk:unused@127.0.0.1:${port}/specdesk` })
 		expect((await server.exited).code, server.output()).toBe(2)
 		expect(server.output()).toContain('Could not connect to the PostgreSQL database')
-		expect(server.output()).not.toContain('could not open the Workspace')
+		expect(server.output()).not.toContain('could not read the project')
 		// 專案 runtime 等的實例守衛立刻失敗，關閉不必等 5 秒的逾時。
 		expect(performance.now() - started).toBeLessThan(4000)
 	}, 60_000)
