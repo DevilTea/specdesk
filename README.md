@@ -70,7 +70,7 @@ A PostgreSQL password must percent-encode reserved characters such as `@`, `/`, 
 | `SPECDESK_SIGN_IN_MAX_ATTEMPTS` | `10` | Failed sign-in attempts allowed per window: 1 to 1000. |
 | `SPECDESK_SIGN_IN_WINDOW_SECONDS` | `60` | The sign-in rate limit window, in seconds: 1 to 86400. |
 
-The password length and the sign-in rate limit apply to platform accounts (see [Platform accounts and sign-in](#platform-accounts-and-sign-in)). The other policies (who may create projects, token lifetime, personal tokens) are validated now and take effect with the projects and tokens of later work items.
+The password length and the sign-in rate limit apply to platform accounts (see [Platform accounts and sign-in](#platform-accounts-and-sign-in)). Who may create projects applies to projects; the token lifetime and the personal-token policy apply to project tokens (see [Tokens](#tokens)), and both are checked on every request, so lowering them takes effect at once.
 
 **Rotating the key.** Generate a new key, move the old one to `SPECDESK_SECRET_KEY_PREVIOUS` and restart:
 
@@ -110,13 +110,13 @@ Clones, worktrees and transaction logs stay on the local disk, so even with Post
 - **The data directory** (D191). Before it opens the database, the server takes an exclusive operating-system file lock on `$SPECDESK_HOME/instance.lock` and keeps it while it runs. A second server on the same data directory is refused. The operating system drops the lock however the process ends, a crash or `SIGKILL` included, so a crash never leaves a lock behind; `instance.json` next to it only describes the current holder (process, host, start time). Keep the data directory on a local disk whose file system supports file locks.
 - **The platform database** (D194). Before it runs the migrations, the server takes a lease in the `instance_lease` table: the lease lasts 60 seconds and the server renews it every 10 seconds. A server with another data directory that points at the same database is refused while the lease is valid, and takes the lease over once it has expired. **After a crash, a new server starts only once the old lease expires**, at most 60 seconds later. A running server that has not renewed its lease for 50 seconds, whether the database fails or stops answering, or that finds the lease taken over, stops at once (exit status 2), before another instance may take the lease. On PostgreSQL the lease uses its own connection with a query timeout and TCP keepalive. When startup fails after the lease was taken (a failed migration, a database a newer specdesk upgraded), the server releases the lease before it exits.
 
-A clean shutdown (`SIGTERM`, `SIGINT`) releases both. When updating, stop the old instance before starting the new one; never overlap them (for example, use Kubernetes' `Recreate` strategy, not a rolling update). The access and account commands (`specdesk member`, `token`, `access`, `account`) do not take the guard and run while the server runs (D193). `nuxt dev` takes the guard too. When it reloads, the new worker waits for the old one to release the guard; stopping `nuxt dev` with Ctrl+C ends its workers without a clean shutdown, so the next `nuxt dev` waits for the old lease to expire. In both cases it waits at most 70 seconds, says what it is waiting for, and then refuses like any other server.
+A clean shutdown (`SIGTERM`, `SIGINT`) releases both. When updating, stop the old instance before starting the new one; never overlap them (for example, use Kubernetes' `Recreate` strategy, not a rolling update). The access, account and project commands (`specdesk member`, `access`, `account`, `project`) do not take the guard and run while the server runs (D193). `nuxt dev` takes the guard too. When it reloads, the new worker waits for the old one to release the guard; stopping `nuxt dev` with Ctrl+C ends its workers without a clean shutdown, so the next `nuxt dev` waits for the old lease to expire. In both cases it waits at most 70 seconds, says what it is waiting for, and then refuses like any other server.
 
 Inside the data directory each project has its own subdirectory, `projects/<project id>/`, for its clone, its change-set worktrees and its transaction logs. Until projects exist (P0-06), the Workspace that `specdesk dev` serves is the one project.
 
 ## Platform accounts and sign-in
 
-People sign in to the Workbench with a **platform account**: an internal id, a username (lowercase letters, digits, `.`, `_` and `-`, up to 32 characters), a display name, an optional email, a platform administrator flag and a deactivated flag. Accounts live in the platform database, never in a Workspace or in Git. Agents do not get accounts; they use tokens (see [Connect an agent](#connect-an-agent)).
+People sign in to the Workbench with a **platform account**: an internal id, a username (lowercase letters, digits, `.`, `_` and `-`, up to 32 characters), a display name, an optional email, a platform administrator flag and a deactivated flag. Accounts live in the platform database, never in a Workspace or in Git. Agents do not get accounts; they use their owner's project tokens (see [Tokens](#tokens) and [Connect an agent](#connect-an-agent)).
 
 **The first platform administrator is created with the CLI**, on the host, before or while the server runs:
 
@@ -180,13 +180,28 @@ specdesk project member remove <slug> <username>
 
 The `specdesk project` commands work like `specdesk account` (same configuration, the platform database, while the server runs). They manage the members and roles of any project: that is the host operator's privilege (29 §5, derived from D193), and every change is recorded with `cli:<OS user>` as the actor. Archiving and deleting happen on the Workbench (`POST /api/projects/<slug>/archive`, `POST /api/platform/projects/<slug>/delete`), since they wait for the server's merges and close the project's runtime first. The project routes are under `/api/projects` and `/api/platform/projects` and take a signed-in session only.
 
-**The served Workspace is a project** until projects connect their own repositories: `specdesk dev --workspace` registers it in the platform database (its slug is its `local-…` id, printed at start) with the template roles and no member. Until someone holds 專案管理, the server prints how to assign one, for example `specdesk project admin add <slug> <username>`. A signed-in account that is not a member of it can read its own session and sign out, nothing else. A member reads the Workspace; the roster still adds the keys of the human roster member linked to the account (`specdesk member add|set <nick> --account <username>`) for the routes that still use roster keys, such as the Access presets. Roster administration (the Members page: roster members, roster keys and tokens) also needs `project.admin` in the project, and the roster key `members.manage` counts only then. The roster commands (`specdesk member`, `specdesk token`, `specdesk access copy`) follow the project's state: an archived project's roster takes no new member, key or token, while removing members, revoking keys and revoking tokens still work. Deleting the served project also deletes its roster, so a restart registers a new project with an empty roster.
+**The served Workspace is a project** until projects connect their own repositories: `specdesk dev --workspace` registers it in the platform database (its slug is its `local-…` id, printed at start) with the template roles and no member. Until someone holds 專案管理, the server prints how to assign one, for example `specdesk project admin add <slug> <username>`. A signed-in account that is not a member of it can read its own session and sign out, nothing else. A member reads the Workspace; the roster still adds the keys of the human roster member linked to the account (`specdesk member add|set <nick> --account <username>`) for the routes that still use roster keys, such as the Access presets. Roster administration (the Members page: roster members and roster keys) also needs `project.admin` in the project, and the roster key `members.manage` counts only then. The writes these routes still have (the Access presets, MCP edit leases, roster administration) are also checked, right before they are applied, against the writer's current project permissions: for example an edit lease on the Workspace settings needs `config.write`, and the Access presets need `project.admin`. So for those writes a linked roster key can only narrow what a person may do, never widen it. The roster commands (`specdesk member`, `specdesk access copy`) follow the project's state: an archived project's roster takes no new member or key, while removing members and revoking keys still work. Deleting the served project also deletes its roster and its tokens, so a restart registers a new project with an empty roster.
 
-Roster tokens, until tokens move to the platform with a later work item: the token of a human roster member works only while the member is linked to a platform account that is a member of the project; an unlinked human member's tokens are refused. **Known transitional exception:** the tokens of Agent roster members follow no one's membership. Issuing one needs a project administrator, but it keeps working after that person leaves the project; revoke it with `specdesk token revoke` or on the Members page.
+The roster is a transitional remainder: it issues and accepts no credential. Its Agent members, if an older roster has any, authenticate as nothing; agents use project tokens.
+
+#### Tokens
+
+A token belongs to one project and one account (22 §1.2, D123). Members create, list and revoke their own tokens in a project without the project administrator, while signed in to the Workbench: `GET`/`POST /api/projects/<slug>/tokens` and `DELETE /api/projects/<slug>/tokens/<id>` (the token pages of the Workbench come later). The token is shown once, in the response that creates it (`specdesk_tk_<id>_<secret>`); the database stores only its SHA-256, and lists show it masked (`specdesk_tk_<id>_********`). Creation and revocation go to the project's operation log.
+
+- **Two types, fixed at creation.** An **Agent token** (`"type": "agent"`) is for your MCP client and can never hold an approve or finalize key, `changeset.merge`, `branch.merge`, `branch.create`, `release.tag` or `project.admin`. It may represent only some of your roles (`"roleIds"`, D179): its permissions are then those roles' permissions, still without those keys. A **personal token** (`"type": "personal"`) acts as you and may carry those keys, unless `SPECDESK_PERSONAL_TOKEN_ELEVATED_PERMISSIONS=deny` or the Workspace setting forbids it; turning the policy off takes those keys from existing tokens at once.
+- **Narrowing.** `"permissions"` carries only part of what the token may hold; without it the token follows your roles.
+- **Every request recomputes** the token's permissions from your current roles. Losing a role, being removed from the project or having your account deactivated takes effect at once; a token issued before you were removed, or before your account was deactivated, never works again, even after you are re-added or restored.
+- **Expiry is required** (`"expiresAt"` as ISO 8601, or `"expiresInDays"`), at most `SPECDESK_TOKEN_MAX_LIFETIME_DAYS` (365 by default). The maximum is checked on every request, so lowering it ends the tokens older than the new maximum at once.
+- **Archived projects** issue no token; revoking still works (D197). A token still reads an archived project.
+- Before removing a member, a project administrator can list the member's active tokens: `GET /api/projects/<slug>/members/<accountId>/tokens`.
+- Failed token guesses are rate-limited per client address like sign-ins (`SPECDESK_SIGN_IN_MAX_ATTEMPTS`, `SPECDESK_SIGN_IN_WINDOW_SECONDS`).
+- The host CLI lists and revokes tokens (`specdesk project token list <slug> [--account <username>]`, `specdesk project token revoke <slug> <id>`) but issues none: a token's writes count as its owner's.
+
+Credentials per interface (D186): the Workbench uses the session cookie; `/api/*` takes a bearer token, or the session cookie with `Origin` on state-changing requests; `/mcp` takes only a bearer token. Project and token management under `/api/projects/*` takes only the session cookie for now.
 
 ## The Workbench
 
-Sign in with your platform account. The sidebar holds **Overview**, which shows how to connect an agent through MCP, and **Workspace**, one quieter entry at its foot, which holds the **Access presets** page; **Members** (Owners, from the member menu at the top right) manages the roster, its tokens and the members' platform account links. The sign-in page takes a username or email and a password; `/setup-password` opens a one-time setup link. `⌘K` / `Ctrl+K` searches and jumps, `?` lists the keyboard shortcuts, and Workbench preferences switch the UI language (English, 繁體中文) and theme.
+Sign in with your platform account. The sidebar holds **Overview**, which shows how to connect an agent through MCP, and **Workspace**, one quieter entry at its foot, which holds the **Access presets** page; **Members** (Owners, from the member menu at the top right) manages the roster and the members' platform account links. The sign-in page takes a username or email and a password; `/setup-password` opens a one-time setup link. `⌘K` / `Ctrl+K` searches and jumps, `?` lists the keyboard shortcuts, and Workbench preferences switch the UI language (English, 繁體中文) and theme.
 
 The View, UX Flow, Review, Product Kit, Locale and Asset surfaces, the Preview, formal Evidence, Handoff export and requirement coverage were removed from version control at the start of phase 0 (D188); later phases rebuild them as the RFC in `docs/rfc/` describes.
 
@@ -213,15 +228,14 @@ specdesk member add <nick> --preset Editor  # or --keys workspace.read,reviews.w
 specdesk member set <nick> --grant members.manage   # --preset, --grant, --revoke, --nickname, --account, --no-account
 specdesk member list [--keys]              # ACCESS: the preset label or Custom; ACCOUNT: the linked account; KEYS: the key count
 specdesk member remove <nick>
-specdesk token create|list|revoke ...      # tokens print once; 90 days by default, --expires never to opt out
 specdesk access copy --from <old-dir> --workspace <new-dir> [--replace]
 ```
 
 specdesk reads one roster format, `version: 2`, whose members hold keys ([Discussion #231](https://github.com/DevilTea/uiux/discussions/231)). A roster at any other version, or one whose Token or session record carries a field from before Discussion #174 (`lan`, `listener`), is refused with `access.store_invalid` and is never rewritten.
 
-`--account` and the ACCOUNT column read the platform database, so those commands need the same `SPECDESK_*` configuration as the server, `SPECDESK_SECRET_KEY` included. `specdesk invite` and `specdesk session` were removed; they exit with status 2 and name the `specdesk account` command to use instead.
+`--account` and the ACCOUNT column read the platform database, so those commands need the same `SPECDESK_*` configuration as the server, `SPECDESK_SECRET_KEY` included. `specdesk invite`, `specdesk session` and `specdesk token` were removed; they exit with status 2 and name the command to use instead.
 
-A moved or renamed Workspace, and every git worktree, starts with an empty roster. `specdesk access copy` carries members (with their account links) and tokens over once, so existing agent tokens keep working. The target must have no roster, and `--replace` discards the target's roster.
+A moved or renamed Workspace, and every git worktree, starts with an empty roster. `specdesk access copy` carries members (with their account links) over once; tokens belong to projects and are not copied. The target must have no roster, and `--replace` discards the target's roster.
 
 Each operation needs permission keys; a refusal is `403 auth.scope_denied` whose `requiredKeys` names the keys the request lacks.
 
@@ -235,12 +249,13 @@ When specdesk refuses a roster (`access.store_invalid`), the message names the f
 
 ### Connect an agent
 
-`/mcp` always requires `Authorization: Bearer <token>`, loopback included. Give every concurrently running agent its own member:
+`/mcp` always requires `Authorization: Bearer <token>`, loopback included, and never accepts the session cookie. Sign in to the Workbench as a member of the project and create an Agent token for each agent you run (see [Tokens](#tokens)), for example:
 
 ```sh
-specdesk member add claude --workspace ./.specdesk --kind agent --preset Editor
-specdesk token create --workspace ./.specdesk --member claude
-export SPECDESK_MCP_TOKEN=specdesk_t_...   # in your shell profile or a gitignored .envrc, never in Git
+curl -sS -X POST http://127.0.0.1:3000/api/projects/<slug>/tokens \
+  -H 'content-type: application/json' -H 'origin: http://127.0.0.1:3000' -H "cookie: specdesk_session=..." \
+  -d '{"name":"Claude Code on my laptop","type":"agent","expiresInDays":90}'
+export SPECDESK_MCP_TOKEN=specdesk_tk_...   # in your shell profile or a gitignored .envrc, never in Git
 ```
 
 Then point the MCP client at the server. For Claude Code, this project-scope `.mcp.json` carries no secret and is safe to commit, because Claude Code expands `${SPECDESK_MCP_TOKEN}` from the environment:
@@ -261,11 +276,11 @@ Then point the MCP client at the server. For Claude Code, this project-scope `.m
 
 The CLI equivalent is `claude mcp add --transport http specdesk http://127.0.0.1:3000/mcp --header "Authorization: Bearer $SPECDESK_MCP_TOKEN"`. With `--scope project`, single-quote the header so `${SPECDESK_MCP_TOKEN}` stays literal. MCP clients read their config at startup, so restart the agent session after changing it.
 
-Without a valid token `/mcp` answers `401` with `WWW-Authenticate: Bearer realm="specdesk"` and a body that names the fix, and the Owner sees "MCP clients without a token" on the Members page. specdesk advertises no OAuth metadata (`/.well-known/*` is a JSON `404`). The per-request MCP instructions tell the agent its nickname and role.
+Without a valid token `/mcp` answers `401` with `WWW-Authenticate: Bearer realm="specdesk"` and a body that names the fix, and the Owner sees "MCP clients without a token" on the Members page. specdesk advertises no OAuth metadata (`/.well-known/*` is a JSON `404`). The per-request MCP instructions tell the agent who it is (`<owner>'s Agent (<token name>)`) and its permission keys.
 
 An agent takes 5-minute edit leases with `acquire_lock` and gives them back with `release_lock`; other agents get `resource.locked` with the holder's nickname and the expiry. Leases complement `expectedRevision`; they never replace it. An Owner can release a lock over HTTP (`DELETE /api/locks/:kind/:key`).
 
-Consider denying `specdesk member`, `token`, `access` and `account` in your agent's permission settings: shell access as the host user is Owner-equivalent, and `specdesk account` can create platform administrators.
+Consider denying `specdesk member`, `access`, `account` and `project` in your agent's permission settings: shell access as the host user is Owner-equivalent, and `specdesk account` can create platform administrators.
 
 ### Workspace format
 
@@ -302,7 +317,7 @@ On a configured origin, members sign in and work as they do on loopback, with th
 - **Sessions.** A browser session belongs to the origin it signed in on, so each origin needs its own sign-in.
 - **Cookies and links.** The session cookie carries `Secure` on an `https` origin. Setup links the Workbench creates name the origin it is open on.
 - **One host, two schemes.** The cookie name is the same on every origin (`specdesk_session`), and a browser keeps one cookie per name and host whatever the scheme or port. After someone signs in on `https://specdesk.corp.example`, the browser holds a `Secure` cookie for that host and ignores the cookie that a sign-in on `http://specdesk.corp.example:8080` sets, so that origin keeps returning to the sign-in page. Give an `http` origin its own host name, or use only the `https` origin for people who use both.
-- **Administration.** Managing members and Tokens works only on a loopback URL or an `https` origin; elsewhere it is refused with `403 access.admin_origin_rejected`. Platform administration likewise (`403 platform.admin_origin_rejected`), since its answers carry setup links. The `specdesk member|token|account` commands on the host always work.
+- **Administration.** Managing roster members works only on a loopback URL or an `https` origin; elsewhere it is refused with `403 access.admin_origin_rejected`. Platform administration likewise (`403 platform.admin_origin_rejected`), since its answers carry setup links. The `specdesk member|account|project` commands on the host always work.
 
 `specdesk account create` and `setup-link` without `--origin` name `SPECDESK_PUBLIC_URL`, or else the running server's loopback origin (from `instance.json`), or else the loopback origin on the configured port. Pass `--origin https://specdesk.corp.example` for a link that people on the network can open.
 
