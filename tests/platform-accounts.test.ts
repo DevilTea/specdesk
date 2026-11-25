@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { Argon2BusyError, ARGON2_MAX_CONCURRENCY, ARGON2ID_PARAMETERS, hashPassword, parsePasswordHash, setArgon2QueueLimitForTests, takeArgon2Peak, verifyAgainstDummy, verifyPassword } from '../src/platform/accounts/password'
 import { clientAddress, FailureRateLimiter, rateLimitAddressKey } from '../src/platform/accounts/rate-limit'
 import { parseSessionCookie, SETUP_TOKEN_PATTERN } from '../src/platform/accounts/secrets'
-import { AccountError, AccountService, credentialSurvives, SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, type PasswordHasher } from '../src/platform/accounts/service'
+import { ACCOUNT_ERROR_HTTP_STATUS, AccountError, AccountService, credentialSurvives, SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, type PasswordHasher } from '../src/platform/accounts/service'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest } from '../src/platform/database/migrator'
@@ -35,6 +35,23 @@ function countingHasher() {
 }
 
 describe('argon2id password hashing (29 §3, D118)', () => {
+	it('refuses new work once the waiting queue is full, and takes work again when it drains', async () => {
+		setArgon2QueueLimitForTests(1)
+		try {
+			// The slots fill and the queue takes one more synchronously, so this does not depend on timing.
+			const running = Array.from({ length: ARGON2_MAX_CONCURRENCY + 1 }, () => hashPassword('fill the slots'))
+			await expect(hashPassword('one more')).rejects.toBeInstanceOf(Argon2BusyError)
+			await expect(verifyAgainstDummy('one more')).rejects.toBeInstanceOf(Argon2BusyError)
+			await Promise.all(running)
+			expect(parsePasswordHash(await hashPassword('after the queue drained'))).toBeDefined()
+			// A refusal while the dummy hash was first being made does not leave it broken.
+			await verifyAgainstDummy('after the queue drained')
+		}
+		finally {
+			setArgon2QueueLimitForTests()
+		}
+	})
+
 	it('is Node.js crypto.argon2 producing the RFC 9106 Argon2id test vector', () => {
 		// RFC 9106 §5.3：password 32×0x01、salt 16×0x02、secret 8×0x03、ad 12×0x04、m=32、t=3、p=4、tag 32 bytes。
 		const tag = argon2Sync('argon2id', {
@@ -510,29 +527,28 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		expect(credentialSurvives(state, now)).toBe(true)
 	})
 
-	it('refuses password work with auth.busy once the argon2id queue is full, without counting it as a failure', async () => {
+	it('answers auth.busy when the argon2id queue is full, without counting it as a failure or using up the link', async () => {
 		const user = await setUp()
-		setArgon2QueueLimitForTests(0)
-		try {
-			const results = await Promise.allSettled(Array.from({ length: 6 }, (_, index) => accounts.signIn({ identifier: user.username, password: `wrong ${index}` }, { ...META, clientAddress: '10.8.0.1' })))
-			const failures = results.map(result => result.status === 'rejected' ? result.reason as AccountError : undefined)
-			expect(failures.filter(error => error?.code === 'auth.invalid_credentials')).toHaveLength(ARGON2_MAX_CONCURRENCY)
-			const busy = failures.filter(error => error?.code === 'auth.busy')
-			expect(busy).toHaveLength(6 - ARGON2_MAX_CONCURRENCY)
-			expect(busy[0]).toMatchObject({ retryAfterSeconds: 1 })
-			// A full queue during a password setup is the same answer, and the link stays usable.
-			const pending = await accounts.createAccount({ username: unique('busy') }, CLI)
-			const crowd = Array.from({ length: ARGON2_MAX_CONCURRENCY }, () => hashPassword('fill the slots'))
-			await expect(hashPassword('one more')).rejects.toBeInstanceOf(Argon2BusyError)
-			await expect(accounts.setPasswordWithLink(pending.setupLink.token, PASSWORD, META)).rejects.toMatchObject({ code: 'auth.busy' })
-			await Promise.all(crowd)
-			await accounts.setPasswordWithLink(pending.setupLink.token, PASSWORD, META)
+		// The real queue (password.ts) throws Argon2BusyError when full; this hasher does the same on demand, so the
+		// test does not depend on how fast the database answers compared with argon2id.
+		let full = true
+		const busyWhenFull = <T>(run: () => Promise<T>) => full ? Promise.reject(new Argon2BusyError()) : run()
+		accounts = service({ passwords: {
+			hash: password => busyWhenFull(() => counting.hasher.hash(password)),
+			verify: (password, phc) => busyWhenFull(() => counting.hasher.verify(password, phc)),
+			verifyDummy: password => busyWhenFull(() => counting.hasher.verifyDummy(password)),
+		} })
+		for (let attempt = 0; attempt < 15; attempt += 1) {
+			await expect(accounts.signIn({ identifier: user.username, password: `wrong ${attempt}` }, { ...META, clientAddress: '10.8.0.1' })).rejects.toMatchObject({ code: 'auth.busy', retryAfterSeconds: 1 })
 		}
-		finally {
-			setArgon2QueueLimitForTests()
-		}
-		// Only the attempts that were checked counted: the remaining allowance still lets the right password in.
+		await expect(accounts.signIn({ identifier: 'nobody-here', password: 'whatever' }, { ...META, clientAddress: '10.8.0.1' })).rejects.toMatchObject({ code: 'auth.busy' })
+		const pending = await accounts.createAccount({ username: unique('busy') }, CLI)
+		await expect(accounts.setPasswordWithLink(pending.setupLink.token, PASSWORD, META)).rejects.toMatchObject({ code: 'auth.busy' })
+		expect(ACCOUNT_ERROR_HTTP_STATUS['auth.busy']).toBe(503)
+		full = false
+		// None of the refused attempts counted, and the link was not used up.
 		expect((await accounts.signIn({ identifier: user.username, password: PASSWORD }, { ...META, clientAddress: '10.8.0.1' })).account.id).toBe(user.account.id)
+		await accounts.setPasswordWithLink(pending.setupLink.token, PASSWORD, META)
 	})
 
 	it('counts invalid setup links before looking them up, so a burst cannot get past the limit', async () => {

@@ -188,7 +188,11 @@ let dummyHash: Promise<string> | undefined
  * 時間和「密碼錯誤」相同，不能從回應時間猜出帳號是否存在。
  */
 export async function verifyAgainstDummy(password: string): Promise<void> {
-	dummyHash ??= hashPassword(randomBytes(32).toString('base64'))
+	// 產生假雜湊失敗（例如排隊滿了）時不留著失敗的結果，下一次重新產生。
+	dummyHash ??= hashPassword(randomBytes(32).toString('base64')).catch((error: unknown) => {
+		dummyHash = undefined
+		throw error
+	})
 	const parsed = parsePasswordHash(await dummyHash)!
 	const candidate = await derive(normalizePassword(password), parsed.salt, parsed.parameters)
 	timingSafeEqual(candidate, parsed.hash)
