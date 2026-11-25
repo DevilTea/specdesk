@@ -58,7 +58,7 @@ A PostgreSQL password must percent-encode reserved characters such as `@`, `/`, 
 | `PORT` (or `NITRO_PORT`) | `3000` | An integer from 1 to 65535. |
 | `SPECDESK_PUBLIC_URL` | unset | The origin people use to reach specdesk, such as `https://specdesk.corp.example`: `http://` or `https://`, a host and an optional port, no path. It is also an allowed origin. |
 | `SPECDESK_ALLOWED_ORIGINS` | unset | More origins in the same form, separated by commas or spaces. |
-| `SPECDESK_TRUST_PROXY` | `false` | `true` or `false`. Reserved for sign-in rate limiting behind a reverse proxy; specdesk reads no forwarding header yet, whatever the value. |
+| `SPECDESK_TRUST_PROXY` | `false` | `true` or `false`. Whether sign-in rate limiting takes the client address from `X-Forwarded-For` (see [Sign-in rate limiting](#sign-in-rate-limiting)). It changes nothing else. |
 | `SPECDESK_LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug` (`debug` logs the same as `info` for now). Security warnings at startup, such as a plain HTTP origin, are logged at `warn`. |
 | `SPECDESK_SECRET_KEY` (secret) | none, required | Base64 that decodes to at least 32 bytes and contains uppercase and lowercase letters. |
 | `SPECDESK_SECRET_KEY_PREVIOUS` (secret) | unset | Keys replaced by rotation, separated by commas or newlines, in the same format. |
@@ -70,7 +70,7 @@ A PostgreSQL password must percent-encode reserved characters such as `@`, `/`, 
 | `SPECDESK_SIGN_IN_MAX_ATTEMPTS` | `10` | Failed sign-in attempts allowed per window: 1 to 1000. |
 | `SPECDESK_SIGN_IN_WINDOW_SECONDS` | `60` | The sign-in rate limit window, in seconds: 1 to 86400. |
 
-The policies (who may create projects, token lifetime, personal tokens, password length and the sign-in rate limit) are validated now and take effect with the accounts, projects and tokens of later work items.
+The password length and the sign-in rate limit apply to platform accounts (see [Platform accounts and sign-in](#platform-accounts-and-sign-in)). The other policies (who may create projects, token lifetime, personal tokens) are validated now and take effect with the projects and tokens of later work items.
 
 **Rotating the key.** Generate a new key, move the old one to `SPECDESK_SECRET_KEY_PREVIOUS` and restart:
 
@@ -79,11 +79,10 @@ SPECDESK_SECRET_KEY=<new key>
 SPECDESK_SECRET_KEY_PREVIOUS=<old key>
 ```
 
-In this version a rotation changes nothing you can see yet: specdesk validates both lists and derives the subkeys from them, but no session or stored credential uses them so far. The keys are built for the following behavior:
-- **Sessions** (platform sign-in, P0-05) will be signed with the current key only, so a rotation will sign everyone out. The existing Workspace roster sessions do not use the key.
-- **Git credentials** (P0-09) encrypted with a listed previous key will stay readable and can be re-encrypted with the current key; remove the old key from the list only after that.
+- **Sessions** (platform sign-in) are signed with the current key only, so a rotation signs everyone out. Passwords are not affected: people sign in again.
+- **Git credentials** (P0-09, not built yet) encrypted with a listed previous key will stay readable and can be re-encrypted with the current key; remove the old key from the list only after that.
 
-So once those work items land, a rotation will sign everyone out without losing the Git credentials.
+So a rotation signs everyone out without losing the Git credentials.
 
 ### Platform database
 
@@ -111,19 +110,72 @@ Clones, worktrees and transaction logs stay on the local disk, so even with Post
 - **The data directory** (D191). Before it opens the database, the server takes an exclusive operating-system file lock on `$SPECDESK_HOME/instance.lock` and keeps it while it runs. A second server on the same data directory is refused. The operating system drops the lock however the process ends, a crash or `SIGKILL` included, so a crash never leaves a lock behind; `instance.json` next to it only describes the current holder (process, host, start time). Keep the data directory on a local disk whose file system supports file locks.
 - **The platform database** (D194). Before it runs the migrations, the server takes a lease in the `instance_lease` table: the lease lasts 60 seconds and the server renews it every 10 seconds. A server with another data directory that points at the same database is refused while the lease is valid, and takes the lease over once it has expired. **After a crash, a new server starts only once the old lease expires**, at most 60 seconds later. A running server that has not renewed its lease for 50 seconds, whether the database fails or stops answering, or that finds the lease taken over, stops at once (exit status 2), before another instance may take the lease. On PostgreSQL the lease uses its own connection with a query timeout and TCP keepalive. When startup fails after the lease was taken (a failed migration, a database a newer specdesk upgraded), the server releases the lease before it exits.
 
-A clean shutdown (`SIGTERM`, `SIGINT`) releases both. When updating, stop the old instance before starting the new one; never overlap them (for example, use Kubernetes' `Recreate` strategy, not a rolling update). The access commands (`specdesk member`, `token`, `invite`, `session`) do not take the guard and run while the server runs (D193). `nuxt dev` takes the guard too. When it reloads, the new worker waits for the old one to release the guard; stopping `nuxt dev` with Ctrl+C ends its workers without a clean shutdown, so the next `nuxt dev` waits for the old lease to expire. In both cases it waits at most 70 seconds, says what it is waiting for, and then refuses like any other server.
+A clean shutdown (`SIGTERM`, `SIGINT`) releases both. When updating, stop the old instance before starting the new one; never overlap them (for example, use Kubernetes' `Recreate` strategy, not a rolling update). The access and account commands (`specdesk member`, `token`, `access`, `account`) do not take the guard and run while the server runs (D193). `nuxt dev` takes the guard too. When it reloads, the new worker waits for the old one to release the guard; stopping `nuxt dev` with Ctrl+C ends its workers without a clean shutdown, so the next `nuxt dev` waits for the old lease to expire. In both cases it waits at most 70 seconds, says what it is waiting for, and then refuses like any other server.
 
 Inside the data directory each project has its own subdirectory, `projects/<project id>/`, for its clone, its change-set worktrees and its transaction logs. Until projects exist (P0-06), the Workspace that `specdesk dev` serves is the one project.
 
+## Platform accounts and sign-in
+
+People sign in to the Workbench with a **platform account**: an internal id, a username (lowercase letters, digits, `.`, `_` and `-`, up to 32 characters), a display name, an optional email, a platform administrator flag and a deactivated flag. Accounts live in the platform database, never in a Workspace or in Git. Agents do not get accounts; they use tokens (see [Connect an agent](#connect-an-agent)).
+
+**The first platform administrator is created with the CLI**, on the host, before or while the server runs:
+
+```sh
+specdesk account create alice --admin
+```
+
+It prints a **one-time setup link** (valid for 24 hours, `--expires <hours>` from 1 to 720). Send it privately: whoever opens it sets the account's password. The link names `--origin`, otherwise `SPECDESK_PUBLIC_URL`, otherwise the running server's loopback origin recorded in `instance.json`, otherwise `http://127.0.0.1:<PORT>`; the secret sits in the URL fragment, so it never reaches server logs. Platform administrators create the other accounts the same way, or on the Workbench (`POST /api/platform/accounts`), which names the origin it is open on.
+
+The `specdesk account` commands read the same `SPECDESK_*` configuration as the server, `SPECDESK_SECRET_KEY` included, write the platform database directly and work while the server runs (D193). They never touch clones, worktrees or transaction logs. A change takes effect on the server's next request: a deactivated account's next request is refused, and its open live-update stream closes within a heartbeat (20 seconds).
+
+```sh
+specdesk account create <username> [--admin] [--name <display name>] [--email <address>] [--origin <url>] [--expires <hours>]
+specdesk account setup-link <username>     # a password reset: see below
+specdesk account list
+specdesk account set <username> [--admin | --no-admin] [--name <display name>] [--email <address> | --no-email]
+specdesk account deactivate <username>
+specdesk account restore <username>
+specdesk account audit [--limit <n>]       # the platform audit log, newest first
+```
+
+- **Passwords** are hashed with argon2id (Node.js's built-in `crypto.argon2`: 19 MiB, 2 passes, parallelism 1, a 16-byte salt), stored with their parameters, after Unicode NFKC normalization. The shortest password is `SPECDESK_PASSWORD_MIN_LENGTH` (12 by default). An unknown username, a deactivated account, an account without a password and a wrong password all run the same argon2id work and get the same answer.
+- **Forgot the password?** A platform administrator runs `specdesk account setup-link <username>` (or uses the Workbench). The new link replaces the previous one, the current password stops working and every session of the account ends; the platform audit log records who did it, since an administrator can take an account over this way (D187).
+- **Deactivating** an account is a flag: its sessions and unused setup link end at once, and it cannot sign in. Restoring it brings no session back; the person signs in again with their password. Accounts are never deleted.
+- **Sign-in** takes the username or the email and the password (`POST /api/auth/sign-in`). Only the `local` provider exists in this version (`SPECDESK_AUTH_PROVIDERS=local`); the provider interface has two kinds, username-and-password (local, later LDAP) and redirect (later OIDC), and external identities link to accounts by provider and subject, so adding a provider changes no account.
+- **The platform audit log** records account creation, setup link regeneration, password setup, deactivation and restoration, administrator flag changes and profile changes, with who did them (an account, `cli:<OS user>`, or the holder of a setup link). It holds no password, token or hash. Sign-ins are not logged.
+
+### Sessions
+
+A successful sign-in sets the `specdesk_session` cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` on an `https` origin. Its value carries the session id, its expiry and a random secret, signed with the session subkey of `SPECDESK_SECRET_KEY` (current key only). The server keeps each session's state in the platform database (only a hash of the secret), so signing out, deactivating the account, regenerating its setup link or setting a new password ends it at once. A session ends after 14 days without use or 30 days after sign-in. It serves the origin it was created on; a session created on a loopback URL serves every loopback URL.
+
+State-changing requests authenticated with the cookie (`POST`, `PUT`, `PATCH`, `DELETE`) must carry an `Origin` equal to the origin the request's `Host` matched; browsers send it, and a request without it gets `403 request.origin_required`. Scripts authenticate with `Authorization: Bearer <token>` and need no `Origin`. `/mcp` never accepts the cookie.
+
+### Sign-in rate limiting
+
+Failed sign-ins are limited to `SPECDESK_SIGN_IN_MAX_ATTEMPTS` (10) per `SPECDESK_SIGN_IN_WINDOW_SECONDS` (60), counted separately for the client address and for the username or email typed. Once a count is reached, sign-ins for that address or that name are refused with `429 auth.rate_limited` and `Retry-After` until the oldest failure leaves the window, without checking the password. Invalid setup links are limited the same way, per client address. The counts live in memory and start over when the server restarts.
+
+The client address is the connection's peer address, unless `SPECDESK_TRUST_PROXY=true`: then it is the rightmost address in `X-Forwarded-For`, which the reverse proxy appends (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). Turn it on only when every connection comes through that proxy (specdesk listens on loopback, or a firewall blocks its port); otherwise a client that connects directly can put any address there. Without it, every client behind one proxy shares one address count; the per-name count still applies to each account.
+
+### Workspace access until projects arrive
+
+Projects and their members come with a later work item. Until then the served Workspace's roster still decides what a person may do: a human roster member can be **linked to a platform account**, and a signed-in account acts as its linked member, with that member's keys. A member manager links them:
+
+```sh
+specdesk member add <nick> --account <username> --preset Reviewer   # or --keys, --all-keys
+specdesk member set <nick> --account <username>                     # --no-account unlinks
+```
+
+The Workbench **Members** page does the same with the member's Platform account field. One account is linked to at most one member of a roster, only human members are linked, and a platform administrator gets no Workspace access by being one. A signed-in account that no member links can read its own session and sign out, nothing else; the Overview says how to get linked. While an account is deactivated, the tokens of the member linked to it are refused as well.
+
 ## The Workbench
 
-Sign in with the link `specdesk dev` prints. The sidebar holds **Overview**, which shows how to connect an agent through MCP, and **Workspace**, one quieter entry at its foot, which holds the **Access presets** page; **Members** (Owners, from the member menu at the top right) manages the roster, tokens and sessions. `⌘K` / `Ctrl+K` searches and jumps, `?` lists the keyboard shortcuts, and Workbench preferences switch the UI language (English, 繁體中文) and theme.
+Sign in with your platform account. The sidebar holds **Overview**, which shows how to connect an agent through MCP, and **Workspace**, one quieter entry at its foot, which holds the **Access presets** page; **Members** (Owners, from the member menu at the top right) manages the roster, its tokens and the members' platform account links. The sign-in page takes a username or email and a password; `/setup-password` opens a one-time setup link. `⌘K` / `Ctrl+K` searches and jumps, `?` lists the keyboard shortcuts, and Workbench preferences switch the UI language (English, 繁體中文) and theme.
 
 The View, UX Flow, Review, Product Kit, Locale and Asset surfaces, the Preview, formal Evidence, Handoff export and requirement coverage were removed from version control at the start of phase 0 (D188); later phases rebuild them as the RFC in `docs/rfc/` describes.
 
 ## Server surfaces
 
-Nitro serves `GET /api/health`, the Workspace manifest read `GET /api/resources/workspace/workspace`, the Access presets at `/api/access-presets`, sessions, edit leases and roster administration under `/api/session`, `/api/locks` and `/api/access/*`, the change-event stream `GET /api/events` (server-sent events), and MCP at `/mcp`. Every committed write, from HTTP or MCP, emits a content-free `resource.changed` / `resource.removed` event (`lock.changed` for edit leases, `access.changed` for the roster), so an open Workbench re-reads what changed without a reload; edits made to Workspace files outside specdesk are not detected.
+Nitro serves `GET /api/health`, the Workspace manifest read `GET /api/resources/workspace/workspace`, the Access presets at `/api/access-presets`, sign-in and password setup under `/api/auth/*` (`GET providers`, `POST sign-in`, `POST setup-link`, `POST set-password`; no credential needed), platform administration under `/api/platform/*` (`GET`/`POST accounts`, `PATCH accounts/:id`, `POST accounts/:id/setup-link`, `GET audit`; a platform administrator's cookie session on a loopback or `https` origin), the session, edit leases and roster administration under `/api/session`, `/api/locks` and `/api/access/*`, the change-event stream `GET /api/events` (server-sent events), and MCP at `/mcp`. Every committed write, from HTTP or MCP, emits a content-free `resource.changed` / `resource.removed` event (`lock.changed` for edit leases, `access.changed` for the roster), so an open Workbench re-reads what changed without a reload; edits made to Workspace files outside specdesk are not detected.
 
 MCP is a skeleton for now: the Resource `specdesk://workspace` (the manifest) and the edit lease tools `acquire_lock` and `release_lock`.
 
@@ -135,24 +187,24 @@ Every `/api/*` and `/mcp` request needs a credential. Each Workspace has its own
 
 Deciding a Decision needs the human-only key `decisions.decide`, which only the Owner preset has. Members store their keys in the roster, so an existing Owner does not gain it from this version, and `--preset owner` in an older Workspace uses that Workspace's old Owner preset: grant it with `specdesk member set <nick> --grant decisions.decide --workspace <dir>`.
 
-The first `specdesk dev` of a Workspace with no human holder of `members.manage` creates one with every key, named after your OS user, and prints a single-use sign-in link (valid for 24 hours). Open it in the browser to sign in. The session lasts 14 days idle and 30 days at most, and it survives restarts. Lost the link? Run `specdesk invite create --workspace <dir> --member <nick>` for a new one.
+People sign in with platform accounts linked to human members (see [Workspace access until projects arrive](#workspace-access-until-projects-arrive)). While no human member who holds `members.manage` is linked to an account, `specdesk dev` prints at every start how to create the first platform administrator and link it, for example `specdesk member add <nick> --account <username> --all-keys --workspace <dir>`. It no longer creates a member or a sign-in link by itself, and the invite links and roster sessions of earlier versions no longer sign anyone in.
 
 Manage the roster with the CLI (each command selects the Workspace like `specdesk dev` and works while the server runs), or as the Owner on the Workbench **Members** page (on a loopback URL or an `https` origin, see Network access):
 
 ```sh
-specdesk member add <nick> --preset Editor  # or --keys workspace.read,reviews.write, or --all-keys
-specdesk member set <nick> --grant members.manage   # --preset, --grant, --revoke, --nickname
-specdesk member list [--keys]              # ACCESS: the preset label or Custom; KEYS: the key count
+specdesk member add <nick> --preset Editor  # or --keys workspace.read,reviews.write, or --all-keys; --account <username>
+specdesk member set <nick> --grant members.manage   # --preset, --grant, --revoke, --nickname, --account, --no-account
+specdesk member list [--keys]              # ACCESS: the preset label or Custom; ACCOUNT: the linked account; KEYS: the key count
 specdesk member remove <nick>
 specdesk token create|list|revoke ...      # tokens print once; 90 days by default, --expires never to opt out
-specdesk invite create --member <nick>     # a single-use browser sign-in link
-specdesk session list|revoke ...
 specdesk access copy --from <old-dir> --workspace <new-dir> [--replace]
 ```
 
 specdesk reads one roster format, `version: 2`, whose members hold keys ([Discussion #231](https://github.com/DevilTea/uiux/discussions/231)). A roster at any other version, or one whose Token or session record carries a field from before Discussion #174 (`lan`, `listener`), is refused with `access.store_invalid` and is never rewritten.
 
-A moved or renamed Workspace, and every git worktree, starts with an empty roster. `specdesk access copy` carries members and tokens over once, so existing agent tokens keep working. The target must have no roster, and `--replace` discards the target's roster.
+`--account` and the ACCOUNT column read the platform database, so those commands need the same `SPECDESK_*` configuration as the server, `SPECDESK_SECRET_KEY` included. `specdesk invite` and `specdesk session` were removed; they exit with status 2 and name the `specdesk account` command to use instead.
+
+A moved or renamed Workspace, and every git worktree, starts with an empty roster. `specdesk access copy` carries members (with their account links) and tokens over once, so existing agent tokens keep working. The target must have no roster, and `--replace` discards the target's roster.
 
 Each operation needs permission keys; a refusal is `403 auth.scope_denied` whose `requiredKeys` names the keys the request lacks.
 
@@ -160,8 +212,8 @@ Each operation needs permission keys; a refusal is `403 auth.scope_denied` whose
 
 When specdesk refuses a roster (`access.store_invalid`), the message names the file, `$SPECDESK_HOME/workspaces/<sha256 of the Workspace root's real path>/access.json`, and what is wrong with it. Stop every `specdesk dev` for that Workspace before you touch the file, and keep it mode 0600.
 
-- **A hand-edited roster.** Fix what the message names. Each member's `keys` must be an array of distinct permission key names. An Agent must not hold `reviews.resolve`, `locks.force-release`, `presets.manage` or `members.manage`, so remove them or the member. When no human member holds `members.manage` after your fix, the next `specdesk dev` creates one and prints its sign-in link.
-- **A roster at another version** (a `version` other than 2): one above 2 was written by a newer specdesk, so use that specdesk. An older roster is not upgraded: move its directory aside and start again; the next `specdesk dev` creates a roster and prints a manager's sign-in link.
+- **A hand-edited roster.** Fix what the message names. Each member's `keys` must be an array of distinct permission key names. An Agent must not hold `reviews.resolve`, `locks.force-release`, `presets.manage` or `members.manage`, so remove them or the member. When no human member linked to a platform account holds `members.manage` after your fix, the next `specdesk dev` prints how to link one. A member's `accountId`, when present, must be a full UUID on a human member, and no account may be linked twice.
+- **A roster at another version** (a `version` other than 2): one above 2 was written by a newer specdesk, so use that specdesk. An older roster is not upgraded: move its directory aside and start again; the next `specdesk dev` creates an empty roster and prints how to link a manager.
 - **A Token with `lan` or a session with `listener`.** These fields come from before Discussion #174. Delete the named field from the record, or revoke the session by removing its record.
 
 ### Connect an agent
@@ -196,7 +248,7 @@ Without a valid token `/mcp` answers `401` with `WWW-Authenticate: Bearer realm=
 
 An agent takes 5-minute edit leases with `acquire_lock` and gives them back with `release_lock`; other agents get `resource.locked` with the holder's nickname and the expiry. Leases complement `expectedRevision`; they never replace it. An Owner can release a lock over HTTP (`DELETE /api/locks/:kind/:key`).
 
-Consider denying `specdesk member`, `token`, `invite`, `session` and `access` in your agent's permission settings: shell access as the host user is Owner-equivalent.
+Consider denying `specdesk member`, `token`, `access` and `account` in your agent's permission settings: shell access as the host user is Owner-equivalent, and `specdesk account` can create platform administrators.
 
 ### Workspace format
 
@@ -225,19 +277,19 @@ An origin is `http://` or `https://`, a host and an optional `:<port>`, with no 
 - two origins on one host that both use their scheme's default port, such as `http://specdesk.corp` and `https://specdesk.corp`;
 - an origin that is one of the loopback addresses it already serves.
 
-At startup the server prints its loopback URL and each configured origin. On the first run it also prints the Owner's sign-in link on each of them. The links share one single-use invite, so use only one.
+At startup the server prints its loopback URL and each configured origin.
 
 Every request, including `/mcp`, `/api/*` and Workbench assets, must name the server in its `Host` header. It can name a loopback host on the bound port (`127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`), or the host and port of a configured origin. A `Host` without a port matches the configured origin on that host that uses its scheme's default port. Any other `Host` gets `421`, which protects against DNS rebinding. A loopback `Host` is accepted only from a connection that comes from this machine. Two more checks protect against cross-site requests. State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) and every `/mcp` request are refused with `403` when they carry an `Origin` other than the origin their `Host` matched, or a `Sec-Fetch-Site` other than `same-origin` / `none`. State-changing requests that carry a body must send `Content-Type: application/json` (otherwise `415`). Non-browser clients such as curl, scripts and MCP CLIs send no `Origin` and keep working on every accepted origin; they authenticate with `Authorization: Bearer <token>`. The server sends no CORS headers, and it serves pages with `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, so only the Workbench itself can frame them (as it does for `/preview`).
 
 On a configured origin, members sign in and work as they do on loopback, with the same credentials and roles, with these differences:
 - **Sessions.** A browser session belongs to the origin it signed in on, so each origin needs its own sign-in.
-- **Cookies and links.** The session cookie carries `Secure` on an `https` origin. Sign-in links the Workbench creates name the origin it is open on.
-- **One host, two schemes.** The cookie name is the same on every origin (`specdesk_session_<hint>`), and a browser keeps one cookie per name and host whatever the scheme or port. After someone signs in on `https://specdesk.corp.example`, the browser holds a `Secure` cookie for that host and ignores the cookie that a sign-in on `http://specdesk.corp.example:8080` sets, so that origin keeps returning to the sign-in page. Give an `http` origin its own host name, or use only the `https` origin for people who use both.
-- **Roster administration.** Managing members, Tokens, invites and sessions works only on a loopback URL or an `https` origin. Elsewhere it is refused with `403 access.admin_origin_rejected`. The `specdesk member|token|invite|session` commands on the host always work.
+- **Cookies and links.** The session cookie carries `Secure` on an `https` origin. Setup links the Workbench creates name the origin it is open on.
+- **One host, two schemes.** The cookie name is the same on every origin (`specdesk_session`), and a browser keeps one cookie per name and host whatever the scheme or port. After someone signs in on `https://specdesk.corp.example`, the browser holds a `Secure` cookie for that host and ignores the cookie that a sign-in on `http://specdesk.corp.example:8080` sets, so that origin keeps returning to the sign-in page. Give an `http` origin its own host name, or use only the `https` origin for people who use both.
+- **Administration.** Managing members and Tokens works only on a loopback URL or an `https` origin; elsewhere it is refused with `403 access.admin_origin_rejected`. Platform administration likewise (`403 platform.admin_origin_rejected`), since its answers carry setup links. The `specdesk member|token|account` commands on the host always work.
 
-`specdesk invite create` without `--origin` names the loopback origin on the running server's port. Pass `--origin https://specdesk.corp.example` for a link that people on the network can open.
+`specdesk account create` and `setup-link` without `--origin` name `SPECDESK_PUBLIC_URL`, or else the running server's loopback origin (from `instance.json`), or else the loopback origin on the configured port. Pass `--origin https://specdesk.corp.example` for a link that people on the network can open.
 
-**Plain HTTP on a network.** specdesk itself serves plain HTTP only. It refuses `NITRO_SSL_CERT` / `NITRO_SSL_KEY`, and it never reads `X-Forwarded-Proto` or other forwarding headers. An `https` origin is served by a front end that terminates TLS. On an `http` origin other than loopback, sign-in links, session cookies and Tokens cross the network in clear text, and anyone on that network can capture and reuse them. specdesk warns about each such origin at startup and on its sign-in page. Prefer an `https` origin behind a TLS-terminating reverse proxy; use a plain `http` LAN origin only on a network you trust.
+**Plain HTTP on a network.** specdesk itself serves plain HTTP only. It refuses `NITRO_SSL_CERT` / `NITRO_SSL_KEY`, and it never reads `X-Forwarded-Proto`, `X-Forwarded-Host` or other forwarding headers; the only exception is `X-Forwarded-For`, read for sign-in rate limiting when `SPECDESK_TRUST_PROXY=true`. An `https` origin is served by a front end that terminates TLS. On an `http` origin other than loopback, passwords, setup links, session cookies and Tokens cross the network in clear text, and anyone on that network can capture and reuse them. specdesk warns about each such origin at startup and on its sign-in page. Prefer an `https` origin behind a TLS-terminating reverse proxy; use a plain `http` LAN origin only on a network you trust.
 
 **Reverse proxy.** The proxy must forward the client's `Host` unchanged, with its port, and must not buffer the response streams (`/mcp` answers and `/api/events` are server-sent events). For nginx:
 
@@ -251,6 +303,7 @@ server {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;   # the client's Host, port included
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;   # read only with SPECDESK_TRUST_PROXY=true
         proxy_set_header Connection "";
         proxy_buffering off;                 # stream server-sent events as they are written
         proxy_cache off;
@@ -261,7 +314,7 @@ server {
 
 With a proxy on the same host, keep the default loopback bind: the proxy is then the only way in. A wildcard bind (`--host 0.0.0.0` or `::`) also serves the plain port to the network, so with only `https` origins `specdesk dev` prints a warning at startup; keep the loopback bind, or block the raw port with a firewall.
 
-A proxy that rewrites `Host` to the loopback address makes its requests look local. State-changing requests then fail the `Origin` check, but reads and roster administration would be treated as local, so always forward `Host`. Failed sign-in attempts are rate-limited per connecting address. Every client behind one proxy therefore shares a single limit of 10 failures a minute.
+A proxy that rewrites `Host` to the loopback address makes its requests look local. State-changing requests then fail the `Origin` check, but reads and roster administration would be treated as local, so always forward `Host`. Failed sign-ins are rate-limited per connecting address unless `SPECDESK_TRUST_PROXY=true` (see [Sign-in rate limiting](#sign-in-rate-limiting)); without it, every client behind one proxy shares one address count.
 
 ## Checks
 
@@ -273,7 +326,7 @@ This runs ESLint, Nuxt typechecking, the production build with Vitest, and the t
 
 Vitest also drives the Workbench in Playwright Chromium for the browser suites (`tests/*-browser.test.ts`).
 
-The platform database tests (`tests/platform-database*.test.ts`, `tests/instance-guard*.test.ts`) run against SQLite in `pnpm check`. To run the same migrations and tests against PostgreSQL as well, point `SPECDESK_TEST_DATABASE_URL` at a database the tests may create schemas in (each test creates its own schema and drops it afterwards):
+The platform database, instance guard and account tests (`tests/platform-database*.test.ts`, `tests/instance-guard*.test.ts`, `tests/platform-accounts*.test.ts`) run against SQLite in `pnpm check`. To run the same migrations and tests against PostgreSQL as well, point `SPECDESK_TEST_DATABASE_URL` at a database the tests may create schemas in (each test creates its own schema and drops it afterwards):
 
 ```sh
 SPECDESK_TEST_DATABASE_URL=postgres://specdesk:<password>@127.0.0.1:5432/specdesk_test pnpm test:postgres
@@ -281,7 +334,7 @@ SPECDESK_TEST_DATABASE_URL=postgres://specdesk:<password>@127.0.0.1:5432/specdes
 
 CI runs this against a PostgreSQL service container.
 
-**Rule for database tests:** `pnpm test:postgres` runs only the files under its path filters (`tests/platform-database`, `tests/instance-guard`). A test file that can use PostgreSQL (it refers to `TEST_DATABASE_KINDS` or `TEST_DATABASE_URL`, or calls `createTestDatabase` with anything but `'sqlite'`) must be named under that filter, or the filter in `package.json` must be extended; `tests/database-test-coverage.test.ts` fails otherwise. A test that only needs a SQLite platform database, such as one that starts the server routes, may call `createTestDatabase('sqlite')` from anywhere.
+**Rule for database tests:** `pnpm test:postgres` runs only the files under its path filters (`tests/platform-database`, `tests/instance-guard`, `tests/platform-accounts`). A test file that can use PostgreSQL (it refers to `TEST_DATABASE_KINDS` or `TEST_DATABASE_URL`, or calls `createTestDatabase` with anything but `'sqlite'`) must be named under that filter, or the filter in `package.json` must be extended; `tests/database-test-coverage.test.ts` fails otherwise. A test that only needs a SQLite platform database, such as one that starts the server routes, may call `createTestDatabase('sqlite')` from anywhere.
 
 Database code and queries follow the cross-dialect conventions at the top of `src/platform/database/connection.ts`: only `text`, `integer`, `bigint`, `double precision` and `bytea` columns; parameters only null, numbers, bigints, strings and binary values (SQLite refuses anything else); `sum()` cast to `bigint` and `avg()` cast to `double precision`.
 
