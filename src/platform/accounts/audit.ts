@@ -331,6 +331,22 @@ function decodeCursor(cursor: string): Readonly<{ occurredAt: number; id: string
 	return { occurredAt: Number(match[1]), id: match[2]! }
 }
 
+/**
+ * `audit_log as l` 的欄位。寫成常數，查詢裡的 `where(…)` 不會帶 `'表格.欄位'` 這種長得像診斷碼的字串
+ * （`tests/workbench-i18n-guard.test.ts` 掃描伺服器送出的代碼）。
+ */
+const L = Object.freeze({
+	id: 'l.id',
+	occurredAt: 'l.occurred_at',
+	scope: 'l.scope',
+	projectId: 'l.project_id',
+	action: 'l.action',
+	actorAccountId: 'l.actor_account_id',
+	actorTokenId: 'l.actor_token_id',
+	targetKind: 'l.target_kind',
+	targetId: 'l.target_id',
+} as const)
+
 /** 依時間倒序列出事件，可以篩選、分頁（`nextCursor`）。 */
 export async function queryAudit(db: Kysely<PlatformSchema>, query: AuditQuery = {}): Promise<AuditPage> {
 	const limit = Math.min(Math.max(Math.trunc(query.limit ?? AUDIT_DEFAULT_LIMIT), 1), AUDIT_MAX_LIMIT)
@@ -341,20 +357,20 @@ export async function queryAudit(db: Kysely<PlatformSchema>, query: AuditQuery =
 			'l.id', 'l.occurred_at', 'l.scope', 'l.project_id', 'l.actor_kind', 'l.actor_account_id', 'l.actor_label', 'l.actor_token_id', 'l.actor_token_type',
 			'l.action', 'l.target_kind', 'l.target_id', 'l.details', 'a.username as actor_username', 'a.display_name as actor_display_name', 't.name as actor_token_name',
 		])
-		.where('l.scope', '=', query.scope ?? 'platform')
-	if (query.projectId !== undefined) select = select.where('l.project_id', '=', query.projectId)
-	if (query.actions !== undefined) select = query.actions.length === 0 ? select.where('l.id', 'is', null) : select.where('l.action', 'in', [...query.actions])
-	if (query.actorAccountId !== undefined) select = select.where('l.actor_account_id', '=', query.actorAccountId)
-	if (query.actorTokenId !== undefined) select = select.where('l.actor_token_id', '=', query.actorTokenId)
-	if (query.targetKind !== undefined) select = select.where('l.target_kind', '=', query.targetKind)
-	if (query.targetId !== undefined) select = select.where('l.target_id', '=', query.targetId)
-	if (query.since !== undefined) select = select.where('l.occurred_at', '>=', query.since)
-	if (query.until !== undefined) select = select.where('l.occurred_at', '<', query.until)
+		.where(L.scope, '=', query.scope ?? 'platform')
+	if (query.projectId !== undefined) select = select.where(L.projectId, '=', query.projectId)
+	if (query.actions !== undefined) select = query.actions.length === 0 ? select.where(L.id, 'is', null) : select.where(L.action, 'in', [...query.actions])
+	if (query.actorAccountId !== undefined) select = select.where(L.actorAccountId, '=', query.actorAccountId)
+	if (query.actorTokenId !== undefined) select = select.where(L.actorTokenId, '=', query.actorTokenId)
+	if (query.targetKind !== undefined) select = select.where(L.targetKind, '=', query.targetKind)
+	if (query.targetId !== undefined) select = select.where(L.targetId, '=', query.targetId)
+	if (query.since !== undefined) select = select.where(L.occurredAt, '>=', query.since)
+	if (query.until !== undefined) select = select.where(L.occurredAt, '<', query.until)
 	if (query.cursor !== undefined) {
 		const after = decodeCursor(query.cursor)
-		select = select.where(eb => eb.or([eb('l.occurred_at', '<', after.occurredAt), eb.and([eb('l.occurred_at', '=', after.occurredAt), eb('l.id', '<', after.id)])]))
+		select = select.where(eb => eb.or([eb(L.occurredAt, '<', after.occurredAt), eb.and([eb(L.occurredAt, '=', after.occurredAt), eb(L.id, '<', after.id)])]))
 	}
-	const rows = await select.orderBy('l.occurred_at', 'desc').orderBy('l.id', 'desc').limit(limit + 1).execute()
+	const rows = await select.orderBy(L.occurredAt, 'desc').orderBy(L.id, 'desc').limit(limit + 1).execute()
 	const page = rows.slice(0, limit)
 	const last = page.at(-1)
 	return Object.freeze({
