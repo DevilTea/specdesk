@@ -25,6 +25,7 @@ import { resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { getTokenService } from '../src/server/platform-tokens'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
@@ -134,9 +135,13 @@ describe('the G0 routes (P0-09)', () => {
 	})
 
 	it('accept only a project administrator\'s cookie session', async () => {
-		await project('guarded')
-		const bearer = await call('PUT', '/api/projects/guarded/repository', { 'authorization': 'Bearer x', 'content-type': 'application/json' }, { remoteUrl: remote.url })
-		expect(bearer.status).toBe(403)
+		const guarded = await project('guarded')
+		// 專案管理者自己的 token 也不行：專案路由只接受 cookie session（29 §3）。不認得的 token 在 P0-07 之後是 401。
+		const token = await (await getTokenService()).create(guarded.id, { name: 'ci', type: 'personal', expiresAt: Date.now() + 86_400_000 }, { kind: 'account', accountId: admin.id })
+		const bearer = await call('PUT', '/api/projects/guarded/repository', { 'authorization': `Bearer ${token.secret}`, 'content-type': 'application/json' }, { remoteUrl: remote.url })
+		expect(bearer.status, bearer.text).toBe(403)
+		expect(bearer.json).toMatchObject({ code: 'auth.scope_denied' })
+		expect((await call('PUT', '/api/projects/guarded/repository', { 'authorization': 'Bearer x', 'content-type': 'application/json' }, { remoteUrl: remote.url })).status).toBe(401)
 		const outsider = await createPasswordAccount({ accounts: await getAccountService() })
 		const outsiderCookie = await signIn(origin, outsider)
 		const outsiderHeaders = { 'cookie': `${outsiderCookie.name}=${outsiderCookie.value}`, origin, 'content-type': 'application/json' }

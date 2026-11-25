@@ -86,6 +86,8 @@ describe('defaults', () => {
 			passwordMinLength: 12,
 			signInRateLimit: { maxAttempts: 10, windowSeconds: 60 },
 		})
+		// 本機路徑當遠端預設關閉（23 §2〔推得：D26〕）；`specdesk dev` 也不會打開它。
+		expect(config.git).toEqual({ allowLocalRemotes: false })
 		expect(Object.isFrozen(config)).toBe(true)
 	})
 
@@ -108,8 +110,10 @@ describe('defaults', () => {
 			SPECDESK_SIGN_IN_MAX_ATTEMPTS: '5',
 			SPECDESK_SIGN_IN_WINDOW_SECONDS: '300',
 			SPECDESK_TRUST_PROXY: 'true',
+			SPECDESK_ALLOW_LOCAL_REMOTES: 'true',
 			PORT: '4000',
 		}))
+		expect(config.git).toEqual({ allowLocalRemotes: true })
 		expect(config.home).toBe(join(home, 'data'))
 		expect(config.database).toEqual({ kind: 'sqlite', path: join(home, 'data', 'specdesk.sqlite') })
 		expect(config.logLevel).toBe('warn')

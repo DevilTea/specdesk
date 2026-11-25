@@ -246,13 +246,14 @@ describe('MCP writes after the archive (D185)', () => {
 })
 
 describe('deleting the project (29 §7)', () => {
-	it('removes its clone, its roster and its tokens, and a restart does not bring the project or its tokens back (P0-07, P0-09)', async () => {
+	it('removes its clone, its roster, its tokens and its repository settings and credential, and a restart does not bring the project or its tokens back (P0-07, P0-09)', async () => {
 		const agent = await provisionToken(root, { nickname: 'doomed-agent', kind: 'agent', preset: 'editor' })
 		expect((await read(bearer(agent))).status).toBe(200)
 		const accounts = await getAccountService()
 		const admin = await provisionAccount(root, { nickname: 'deleter', preset: 'owner', admin: true, accounts })
 		const rosterDir = accessStorePaths(resolveSpecdeskHome(), root).dir
 		expect(existsSync(rosterDir)).toBe(true)
+		expect(await (await getPlatformDatabase()).db.selectFrom('project_git_credentials').select('project_id').where('project_id', '=', projectId).execute()).toHaveLength(1)
 		await getServerRuntime().lifecycle.archive(projectId, actorOf(admin.id))
 		await getServerRuntime().lifecycle.delete(projectId, { confirmName: g0.slug }, actorOf(admin.id))
 		expect((await read(bearer(agent))).status).toBe(404)
@@ -260,6 +261,9 @@ describe('deleting the project (29 §7)', () => {
 		expect(existsSync(g0.clone)).toBe(false)
 		// token 跟著專案的資料一起刪掉（P0-07）；重新啟動之後專案也不會回來（P0-09 起沒有自動登記的過渡期專案）。
 		expect(await (await getPlatformDatabase()).db.selectFrom('project_tokens').select('id').where('project_id', '=', projectId).execute()).toEqual([])
+		// G0 的 repo 設定和 Git 認證也一起刪掉（P0-09），同一個 repo 之後可以重新綁定（D136）。
+		expect(await (await getPlatformDatabase()).db.selectFrom('project_repositories').select('project_id').where('project_id', '=', projectId).execute()).toEqual([])
+		expect(await (await getPlatformDatabase()).db.selectFrom('project_git_credentials').select('project_id').where('project_id', '=', projectId).execute()).toEqual([])
 		await closeServerRuntime()
 		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
 		expect((await read(bearer(agent))).status).toBe(404)

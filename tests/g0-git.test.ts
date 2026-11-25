@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -130,6 +130,18 @@ describe('remote URL normalization (D136)', () => {
 		expect(inside).toMatchObject({ code: 'remote.local_not_allowed' })
 		expect((inside as Error).message).not.toContain(home)
 		expect(parseRemoteUrl(repo, { allowLocal: true, dataDirectory: home }).local).toBe(true)
+		// 用實際路徑比對（realpath）：資料目錄外面的符號連結指進資料目錄，或資料目錄本身經由符號連結指定，都一樣拒絕。
+		const clone = join(home, 'projects', 'y', 'clone')
+		await mkdir(clone, { recursive: true })
+		await symlink(clone, join(directory, 'innocent.git'))
+		await symlink(home, join(directory, 'home-link'))
+		for (const [url, dataDirectory] of [[join(directory, 'innocent.git'), home], [`file://${join(directory, 'innocent.git')}`, home], [clone, join(directory, 'home-link')]] as const) {
+			let linked: unknown
+			try { parseRemoteUrl(url, { allowLocal: true, dataDirectory }) }
+			catch (error) { linked = error }
+			expect(linked, url).toMatchObject({ code: 'remote.local_not_allowed' })
+			expect((linked as Error).message).not.toContain(directory)
+		}
 	})
 
 	it('accepts http:// only with the test option', () => {

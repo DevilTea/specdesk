@@ -468,7 +468,6 @@ export class ProjectRepositoryStore {
 		return { kind: 'ssh', privateKey: secret, knownHosts: record.knownHosts ?? '' }
 	}
 
-	/** 讀寫驗證通過：記下偵測到的預設分支和備份方式。 */
 	/**
 	 * 讀寫驗證通過：記下偵測到的預設分支和備份方式，並佔住這個 repo（`bound_key`，D136）。另一個專案已經佔住時丟出
 	 * `repository.bound`（兩個設定中的專案同時驗證時，唯一索引擋下後到的）。

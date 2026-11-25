@@ -235,6 +235,32 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		await expect(database.db.updateTable('project_repositories').set({ bound_key: bindingKey }).where('project_id', '=', second.id).execute()).rejects.toThrow()
 	})
 
+	it('lets exactly one of two setup projects that verify the same repository at once bind it; the other gets repository.bound (D136)', async () => {
+		const origin = await remote({ prepare: WORKSPACE })
+		const pair = [await project(), await project()]
+		for (const p of pair) {
+			await p.setup.configure(p.id, { remoteUrl: origin.url }, p.admin)
+			await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
+		}
+		// 兩邊都在檢查之前看到「沒有人綁定」：讓兩個寫入同時到達唯一索引。
+		const normalizedUrl = (await repositories.repository(pair[0]!.id))!.normalizedUrl
+		const results = await Promise.allSettled(pair.map(p => repositories.markVerified(p.id, { defaultBranch: 'main', backupRefKind: 'ref', normalizedUrl }, { kind: 'system' })))
+		expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+		const rejected = results.find(result => result.status === 'rejected') as PromiseRejectedResult
+		expect(rejected.reason).toMatchObject({ code: 'repository.bound' })
+		// 走完整個驗證流程也一樣：只有一個綁定。
+		const third = [await project(), await project()]
+		const other = await remote({ prepare: WORKSPACE })
+		for (const p of third) {
+			await p.setup.configure(p.id, { remoteUrl: other.url }, p.admin)
+			await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
+		}
+		const verified = await Promise.allSettled(third.map(p => p.setup.verify(p.id, p.admin)))
+		expect(verified.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+		expect((verified.find(result => result.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ code: 'repository.bound' })
+		expect((await Promise.all(third.map(async p => (await repositories.repository(p.id))?.bound))).filter(Boolean)).toHaveLength(1)
+	})
+
 	it('clears the stored credential when the remote URL changes during setup, and locks the remote after the clone with "create a new project" (D171, D203)', async () => {
 		const origin = await remote({ prepare: WORKSPACE })
 		const p = await project()
@@ -783,6 +809,21 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 				quiet.mockRestore()
 			}
 			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(true)
+		})
+
+		it.skipIf(ssh === undefined)('accepts pasted known_hosts lines instead of a scan, and refuses to connect with a known_hosts that does not match the host (D201)', async () => {
+			const origin = await remote({ prepare: WORKSPACE })
+			const p = await project()
+			// 貼上不相干的 known_hosts：主機金鑰對不上，不連線。
+			await p.setup.configure(p.id, { remoteUrl: ssh!.urlFor(origin.path), knownHosts: ssh!.wrongKnownHosts }, p.admin)
+			const { credential } = await p.setup.setCredential(p.id, { kind: 'ssh_generate' }, p.admin)
+			await ssh!.authorize(credential.publicKey!)
+			expect(await refusal(p.setup.verify(p.id, p.admin))).toMatchObject({ code: 'repository.read_failed', failure: 'host_key' })
+			// 貼上平台公布的 known_hosts（這裡是測試伺服器的主機金鑰）：不必掃描就能驗證。
+			await p.setup.configure(p.id, { knownHosts: `# published by the Git host\n${ssh!.knownHosts}` }, p.admin)
+			expect((await repositories.repository(p.id))?.knownHosts).toBe(`${ssh!.knownHosts.trim()}\n`)
+			expect(await p.setup.verify(p.id, p.admin)).toMatchObject({ backupRefKind: 'ref', workspaceFound: true })
+			await ssh!.authorize('')
 		})
 	})
 })
