@@ -33,8 +33,8 @@ included, write the platform database directly and work while the server runs):
   account deactivate <username>              (its sessions end at once; restorable)
   account restore <username>                 (sessions do not come back)
   account audit [--limit <n>]                (the platform audit log, newest first)
-Links name --origin, otherwise SPECDESK_PUBLIC_URL, otherwise http://127.0.0.1:<PORT>. A link expires
-after 24 hours unless --expires gives 1 to 720.`
+Links name --origin, otherwise SPECDESK_PUBLIC_URL, otherwise the running server's loopback origin, otherwise
+http://127.0.0.1:<PORT>. A link expires after 24 hours unless --expires gives 1 to 720.`
 
 export type AccountCommandOptions = Readonly<{
 	argv: readonly string[]
