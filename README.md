@@ -24,7 +24,7 @@ specdesk init   # creates <git toplevel>/.specdesk/, or --workspace <dir>; refus
 specdesk dev    # from anywhere in the repository
 ```
 
-`specdesk init` writes `workspace.json`, an `access-presets.json` holding the built-in Access presets (Viewer, Reviewer, Editor and Owner) and a `.gitignore` for the runtime files. It refuses a directory that is `$SPECDESK_HOME` (default `~/.specdesk`), lies inside it or contains it, since that directory holds host-local rosters.
+`specdesk init` writes `workspace.json`, an `access-presets.json` holding the built-in Access presets (Viewer, Reviewer, Editor and Owner). The Workspace holds no runtime files: transaction logs and locks live in the data directory. It refuses a directory that is `$SPECDESK_HOME` (default `~/.specdesk`), lies inside it or contains it, since that directory holds host-local rosters.
 
 **Git is required.** `specdesk init` and `specdesk dev`, and the packaged server however it is started, refuse a Workspace root that is not inside a Git work tree, or when `git` cannot be run to tell: they print `workspace.git_required`, exit with status 2 and write, lock and listen to nothing. A root that does not exist yet is checked in its nearest existing ancestor, and `specdesk init` outside a work tree creates no `./.specdesk/`. A Workspace copied without its `.git` therefore cannot start until it is in a work tree again. specdesk keeps no version history of its own: Git is the history. Discovery and every other command never need Git.
 
@@ -104,7 +104,16 @@ SQLite runs with these settings, checked at every start:
 
 PostgreSQL connections come from a pool of at most 10 connections (30-second idle timeout, 10-second connection timeout, `application_name=specdesk`). TLS and other connection parameters come from the URL, for example `?sslmode=verify-full`. A connection that drops (a database restart, a terminated backend) is logged and discarded; the query using it fails, and the server keeps running. Errors and logs show the database only as the file path or as the URL without its password and query string.
 
-Even with PostgreSQL, run one specdesk instance per data directory: clones, worktrees and transaction logs stay on the local disk (D191).
+### One instance per data directory and per database
+
+Clones, worktrees and transaction logs stay on the local disk, so even with PostgreSQL only one specdesk instance may run at a time (D120). The server enforces this at startup with an instance guard in two parts, and refuses to start (exit status 2) with a message naming the instance that holds it:
+
+- **The data directory** (D191). Before it opens the database, the server takes an exclusive operating-system file lock on `$SPECDESK_HOME/instance.lock` and keeps it while it runs. A second server on the same data directory is refused. The operating system drops the lock however the process ends, a crash or `SIGKILL` included, so a crash never leaves a lock behind; `instance.json` next to it only describes the current holder (process, host, start time). Keep the data directory on a local disk whose file system supports file locks.
+- **The platform database** (D194). Before it runs the migrations, the server takes a lease in the `instance_lease` table: the lease lasts 60 seconds and the server renews it every 10 seconds. A server with another data directory that points at the same database is refused while the lease is valid, and takes the lease over once it has expired. **After a crash, a new server starts only once the old lease expires**, at most 60 seconds later. A running server that cannot renew its lease for 50 seconds, or finds it taken over, stops at once (exit status 2).
+
+A clean shutdown (`SIGTERM`, `SIGINT`) releases both. When updating, stop the old instance before starting the new one; never overlap them (for example, use Kubernetes' `Recreate` strategy, not a rolling update). The access commands (`specdesk member`, `token`, `invite`, `session`) do not take the guard and run while the server runs (D193). `nuxt dev` runs without the guard.
+
+Inside the data directory each project has its own subdirectory, `projects/<project id>/`, for its clone, its change-set worktrees and its transaction logs. Until projects exist (P0-06), the Workspace that `specdesk dev` serves is the one project.
 
 ## The Workbench
 
@@ -264,7 +273,7 @@ This runs ESLint, Nuxt typechecking, the production build with Vitest, and the t
 
 Vitest also drives the Workbench in Playwright Chromium for the browser suites (`tests/*-browser.test.ts`).
 
-The platform database tests (`tests/platform-database*.test.ts`) run against SQLite in `pnpm check`. To run the same migrations and tests against PostgreSQL as well, point `SPECDESK_TEST_DATABASE_URL` at a database the tests may create schemas in (each test creates its own schema and drops it afterwards):
+The platform database tests (`tests/platform-database*.test.ts`, `tests/instance-guard*.test.ts`) run against SQLite in `pnpm check`. To run the same migrations and tests against PostgreSQL as well, point `SPECDESK_TEST_DATABASE_URL` at a database the tests may create schemas in (each test creates its own schema and drops it afterwards):
 
 ```sh
 SPECDESK_TEST_DATABASE_URL=postgres://specdesk:<password>@127.0.0.1:5432/specdesk_test pnpm test:postgres
@@ -272,7 +281,7 @@ SPECDESK_TEST_DATABASE_URL=postgres://specdesk:<password>@127.0.0.1:5432/specdes
 
 CI runs this against a PostgreSQL service container.
 
-**Rule for database tests:** `pnpm test:postgres` runs only the files under its path filter (`tests/platform-database`). A test file that can use PostgreSQL (it refers to `TEST_DATABASE_KINDS` or `TEST_DATABASE_URL`, or calls `createTestDatabase` with anything but `'sqlite'`) must be named under that filter, or the filter in `package.json` must be extended; `tests/database-test-coverage.test.ts` fails otherwise. A test that only needs a SQLite platform database, such as one that starts the server routes, may call `createTestDatabase('sqlite')` from anywhere.
+**Rule for database tests:** `pnpm test:postgres` runs only the files under its path filters (`tests/platform-database`, `tests/instance-guard`). A test file that can use PostgreSQL (it refers to `TEST_DATABASE_KINDS` or `TEST_DATABASE_URL`, or calls `createTestDatabase` with anything but `'sqlite'`) must be named under that filter, or the filter in `package.json` must be extended; `tests/database-test-coverage.test.ts` fails otherwise. A test that only needs a SQLite platform database, such as one that starts the server routes, may call `createTestDatabase('sqlite')` from anywhere.
 
 Database code and queries follow the cross-dialect conventions at the top of `src/platform/database/connection.ts`: only `text`, `integer`, `bigint`, `double precision` and `bytea` columns; parameters only null, numbers, bigints, strings and binary values (SQLite refuses anything else); `sum()` cast to `bigint` and `avg()` cast to `double precision`.
 
