@@ -162,7 +162,8 @@ type AccountRow = Readonly<{
 
 const iso = (ms: number | null) => ms === null ? null : new Date(Number(ms)).toISOString()
 
-function isUniqueViolation(error: unknown): boolean {
+/** 唯一值衝突（PostgreSQL 的 23505、SQLite 的 UNIQUE constraint）；專案的 slug 也用它判斷。 */
+export function isUniqueViolation(error: unknown): boolean {
 	const record = error as { code?: unknown; errcode?: unknown; message?: unknown } | undefined
 	if (record?.code === '23505') return true
 	if (typeof record?.errcode === 'number' && [1555, 2067].includes(record.errcode)) return true

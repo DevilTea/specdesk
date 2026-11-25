@@ -109,4 +109,58 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.createIndex('audit_log_target').on('audit_log').columns(['target_kind', 'target_id']).execute()
 		},
 	},
+	{
+		version: 4,
+		name: 'projects',
+		// 專案、職責和成員（P0-06、D117、D122、D130、D131、D136、D181）。欄位的意思見 `schema.ts`。外鍵都不設
+		// ON DELETE：刪除專案時由程式依序刪掉（`src/platform/projects/service.ts`），兩種資料庫的行為一樣。
+		up: async (db) => {
+			await db.schema.createTable('projects')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('slug', 'text', column => column.notNull().unique())
+				.addColumn('name', 'text', column => column.notNull())
+				.addColumn('phase', 'text', column => column.notNull())
+				.addColumn('archived_at', 'bigint')
+				.addColumn('credentials_failed_at', 'bigint')
+				.addColumn('deleting_at', 'bigint')
+				.addColumn('created_by', 'text')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('updated_at', 'bigint', column => column.notNull())
+				.execute()
+			await db.schema.createTable('project_roles')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('name', 'text', column => column.notNull())
+				.addColumn('guidance', 'text', column => column.notNull())
+				.addColumn('template', 'text')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('updated_at', 'bigint', column => column.notNull())
+				.addUniqueConstraint('project_roles_project_name', ['project_id', 'name'])
+				// 給成員職責的複合外鍵引用：職責一定屬於同一個專案。
+				.addUniqueConstraint('project_roles_project_id', ['project_id', 'id'])
+				.execute()
+			await db.schema.createTable('project_role_permissions')
+				.addColumn('role_id', 'text', column => column.notNull().references('project_roles.id'))
+				.addColumn('permission', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('project_role_permissions_pk', ['role_id', 'permission'])
+				.execute()
+			await db.schema.createTable('project_members')
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('account_id', 'text', column => column.notNull().references('accounts.id'))
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addPrimaryKeyConstraint('project_members_pk', ['project_id', 'account_id'])
+				.execute()
+			await db.schema.createIndex('project_members_account').on('project_members').column('account_id').execute()
+			await db.schema.createTable('project_member_roles')
+				.addColumn('project_id', 'text', column => column.notNull())
+				.addColumn('account_id', 'text', column => column.notNull())
+				.addColumn('role_id', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('project_member_roles_pk', ['project_id', 'account_id', 'role_id'])
+				.addForeignKeyConstraint('project_member_roles_member', ['project_id', 'account_id'], 'project_members', ['project_id', 'account_id'])
+				.addForeignKeyConstraint('project_member_roles_role', ['project_id', 'role_id'], 'project_roles', ['project_id', 'id'])
+				.execute()
+			await db.schema.createIndex('project_member_roles_role').on('project_member_roles').column('role_id').execute()
+			await db.schema.createIndex('audit_log_project').on('audit_log').columns(['project_id', 'scope']).execute()
+		},
+	},
 ])

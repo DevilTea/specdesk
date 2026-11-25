@@ -1,7 +1,7 @@
 /**
  * 平台資料庫的表格型別（29 §5、D120），給 Kysely 的 query builder 檢查欄位名稱和型別。
  *
- * 之後的工作項目（P0-06 專案、P0-07 token、P0-16 操作紀錄）新增 migration 時，在這裡加上對應的表格。
+ * 之後的工作項目（P0-07 token、P0-09 G0 的連線設定、P0-16 操作紀錄）新增 migration 時，在這裡加上對應的表格。
  * 命名和型別的慣例（兩種資料庫都得到相同的結果）見 `connection.ts` 開頭的說明。
  *
  * P0-05 的帳號表格時間一律存成 Unix 毫秒的 `bigint`（`*_at`）；`schema_migrations.applied_at` 例外，是 ISO 8601 字串。
@@ -15,6 +15,11 @@ export interface PlatformSchema {
 	account_setup_links: AccountSetupLinksTable
 	account_sessions: AccountSessionsTable
 	audit_log: AuditLogTable
+	projects: ProjectsTable
+	project_roles: ProjectRolesTable
+	project_role_permissions: ProjectRolePermissionsTable
+	project_members: ProjectMembersTable
+	project_member_roles: ProjectMemberRolesTable
 }
 
 /**
@@ -121,6 +126,9 @@ export interface AccountSessionsTable {
 /**
  * 平台層級的 audit log（29 §2、§3、§7，D128、D187）。P0-16 加上專案的操作紀錄時可以沿用這個表格：
  * `scope` 區分平台和專案，`project_id` 指向專案。
+ *
+ * P0-06 起：專案的封存、解除封存、刪除、建立和平台管理員指派專案管理記成 `platform`（帶 `project_id`）；成員和
+ * 職責的變更、狀態轉換記成 `project`（22 §1.1、§4，29 §8），刪除專案時跟著刪掉。
  */
 export interface AuditLogTable {
 	/** UUIDv7，依配發順序遞增。 */
@@ -140,4 +148,70 @@ export interface AuditLogTable {
 	target_id: string | null
 	/** 事件的細節，JSON 物件的文字；不放機密。 */
 	details: string | null
+}
+
+/**
+ * 專案（29 §1、§6–§8，D117、D136、D181）。一個專案對應一個規格 repo 和一個 Workspace（D70）；G0 的連線設定
+ * （遠端 URL、認證、Workspace 路徑）由 P0-09 另外加表格或欄位。
+ *
+ * 狀態由 `phase`、`credentials_failed_at`、`archived_at` 組成（`src/platform/projects/state.ts`）；
+ * `deleting_at` 不是 null 時刪除正在進行，端點已經消失，完成後整列和專案的資料一起刪掉（29 §7）。
+ */
+export interface ProjectsTable {
+	/** UUIDv7。過渡期的單一 Workspace 專案（P0-09 移除）例外，是 `local-` 加雜湊。 */
+	id: string
+	/** 端點用的識別（`/projects/<slug>/mcp`，29 §1）：`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`，不重複，建立後不能改。 */
+	slug: string
+	/** 專案名稱：一行，最多 100 個字元。刪除時要輸入它確認（29 §7）。 */
+	name: string
+	/** `setup`、`uninitialized` 或 `ready`。 */
+	phase: string
+	archived_at: number | null
+	credentials_failed_at: number | null
+	deleting_at: number | null
+	/** 建立專案的帳號；CLI 或系統建立時為 null。 */
+	created_by: string | null
+	created_at: number
+	updated_at: number
+}
+
+/**
+ * 專案的職責（22 §1.1、D122）：一組權限 key 加上給 Agent 的撰寫指引，每個專案自訂。核准規則用 `id` 引用職責
+ * （D124、D173），所以 `id` 是持久的內部 ID，改名不影響。
+ */
+export interface ProjectRolesTable {
+	/** UUIDv7。 */
+	id: string
+	project_id: string
+	/** 一行，最多 50 個字元；同一個專案裡不重複。 */
+	name: string
+	/** 透過 MCP 交給這個人的 Agent 的撰寫指引（軟約束），沒有時是空字串。 */
+	guidance: string
+	/** 從哪個平台範本建立（`ROLE_TEMPLATE_IDS`）；自訂的職責為 null。只是紀錄，權限以 `project_role_permissions` 為準。 */
+	template: string | null
+	created_at: number
+	updated_at: number
+}
+
+/** 職責點亮的權限 key（`PROJECT_PERMISSION_KEYS`），一個 key 一列。 */
+export interface ProjectRolePermissionsTable {
+	role_id: string
+	permission: string
+}
+
+/**
+ * 專案成員（22 §1.1、29 §2）：帳號屬於平台，成員關係屬於專案。帳號停用時成員關係失效，恢復後回來：這裡不刪也
+ * 不改，查詢時排除停用中的帳號（`accounts.deactivated_at`）。
+ */
+export interface ProjectMembersTable {
+	project_id: string
+	account_id: string
+	created_at: number
+}
+
+/** 成員擁有的職責；一個成員可以有多個，實際權限是聯集。 */
+export interface ProjectMemberRolesTable {
+	project_id: string
+	account_id: string
+	role_id: string
 }

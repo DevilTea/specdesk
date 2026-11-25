@@ -64,8 +64,8 @@
   "overview": {
     "title": "總覽",
     "notMember": {
-      "title": "你還不是這個 Workspace 的成員",
-      "description": "你已經以 {username} 登入，但這個帳號還沒有連結到這個 Workspace 的成員，所以看不到內容。請名冊管理者執行 {command}。"
+      "title": "你還不是這個專案的成員",
+      "description": "你已經以 {username} 登入，但這個帳號還不是這個專案的成員，所以看不到內容。請專案管理把你加進專案，例如執行 {command}。"
     }
   },
   "workspaceMenu": {
@@ -149,7 +149,7 @@
       "signOut": "登出",
       "signedOut": "已登出。",
       "notMember": "不是成員",
-      "accountLabel": "已以 {username} 登入，不是這個 Workspace 的成員"
+      "accountLabel": "已以 {username} 登入，不是這個專案的成員"
     },
     "members": {
       "title": "成員",
@@ -524,6 +524,33 @@
     "platform": {
       "admin_origin_rejected": "平台管理只能在伺服器主機的本機迴路網址或 HTTPS 網址上進行，不會透過網路上未加密的 HTTP 進行。",
       "admin_required": "只有平台管理員可以執行這個操作。"
+    },
+    "project": {
+      "invalid_slug": "slug 是 1 到 40 個小寫英文字母、數字和連字號，開頭和結尾要是字母或數字。",
+      "slug_taken": "另一個專案已經使用這個 slug。",
+      "invalid_name": "專案名稱是一行文字，最多 100 個字元。",
+      "not_found": "這個專案不存在或已經刪除。",
+      "runtime_closed": "伺服器正在關閉，請稍後再試。",
+      "creation_not_allowed": "你不能在這個平台建立專案。",
+      "not_member": "只有這個專案的成員看得到它。",
+      "no_admin": "專案至少要有一位專案管理。",
+      "last_admin": "這樣專案就沒有啟用中的專案管理了，請先把這個職責交給其他人。",
+      "member_not_found": "這個帳號不是這個專案的成員。",
+      "member_exists": "這個帳號已經是這個專案的成員。",
+      "role_not_found": "這個專案沒有這個職責。",
+      "invalid_role": "職責的內容不正確，請檢查名稱、權限和撰寫指引。",
+      "role_name_taken": "這個專案已經有同名的職責。",
+      "unknown_permission": "其中有不存在的權限 key。",
+      "name_mismatch": "輸入的名稱和專案名稱不符。",
+      "invalid_transition": "專案目前的狀態不能轉換到那個狀態。",
+      "account_not_found": "沒有這個平台帳號。",
+      "account_deactivated": "這個帳號已停用，請先恢復。",
+      "no_admin_role": "這個專案沒有帶有專案管理權限的職責。",
+      "not_configured": "這個專案還沒設定好，請先連接 repo。",
+      "uninitialized": "這個專案還沒有 Workspace，目前只能進行初始化變更集。",
+      "credentials_invalid": "這個專案的 Git 認證失效，寫入和 merge 已暫停；專案管理更新認證後就會恢復。",
+      "archived": "這個專案已封存，只能讀取。",
+      "not_archived": "請先封存專案。"
     }
   },
   "diagnosticFallback": {

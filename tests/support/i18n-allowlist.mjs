@@ -37,6 +37,8 @@ export const ALLOWED_WORDS = [
 	'Git', 'Vue', 'Playwright', 'Cookie',
 	// The HTTP auth scheme an MCP client must send literally (`Authorization: Bearer <token>`).
 	'Bearer',
+	// specdesk 的 RFC（docs/rfc，台灣繁體中文）照用英文的詞：專案的 slug（29 §1，端點路徑的一段）、規格 repo、merge（23）。
+	'slug', 'repo', 'merge',
 	// The canonical Handoff readiness claim, a literal value (PRODUCT.md terminology).
 	'implementation-ready',
 	// Units.
