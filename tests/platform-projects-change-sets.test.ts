@@ -1091,7 +1091,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const opened = await h.service.open(h.projectId, { title: 'unrecorded' }, h.admin)
 		await writeLocale(h, opened.id, 'zh-TW')
 		await backedUp(h, opened.id)
-		// 崩潰在 push 之後、記下之前。
+		// 等服務記下這次的備份（push 之後才記），再模擬「崩潰在 push 之後、記下之前」。
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupDigest != null, 'the backup to be recorded')
 		await database.db.updateTable('change_sets').set({ backup_digest: null }).where('id', '=', opened.id).execute()
 		await h.service.abandon(h.projectId, opened.id, h.admin)
 		expect(Object.keys(remoteRefs(h.remote)).filter(ref => ref.includes(opened.id))).toEqual([])
