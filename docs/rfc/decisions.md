@@ -236,6 +236,8 @@
 | D201 | SSH 主機金鑰：G0 精靈取得後顯示指紋，由專案管理者確認才儲存，也可以貼上 known_hosts；不自動信任第一次連線；之後改變時停止連線、要重新確認 | [23](cross-cutting/23-git-team-server.md) |
 | D202 | 已經 clone 的專案，fetch 或 push 找不到 repo、主機金鑰改變，也算認證失效；暫時性錯誤只記錄並重試 | [23](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md) |
 | D203 | 遠端 URL 在 clone 之後不能改，要換 repo 就建立新專案；更換遠端 URL 列入 backlog | [23](cross-cutting/23-git-team-server.md) |
+| D204 | 定期 fetch 的間隔預設 5 分鐘，各專案可以調整 | [23](cross-cutting/23-git-team-server.md) |
+| D205 | G0 和 fetch 可以連線的主機第一版不限制，列入 backlog；連線失敗的回應只帶分類，不帶 git 的原始輸出 | [23](cross-cutting/23-git-team-server.md) |
 
 ## 既有、可以重用的決策
 
