@@ -64,7 +64,7 @@ async function setPresets(presets: readonly AccessPreset[]): Promise<void> {
 
 async function member(kind: MemberKind, keys: readonly string[]): Promise<string> {
 	const nickname = `p7-${unique()}`
-	await provisionToken(server.workspaceRoot, { nickname, kind, keys })
+	await provisionToken(server.workspaceRoot, { nickname, kind, keys }, { home: server.home })
 	return nickname
 }
 
@@ -427,7 +427,7 @@ describe('a concurrent change', () => {
 describe('read-only', () => {
 	it('is read-only without presets.manage, naming it, and cannot count members without members.manage', async () => {
 		await setPresets(BUILT_IN)
-		const cookie = await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname: `p7-${unique()}`, kind: 'human', keys: ['workspace.read'] }))
+		const cookie = await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname: `p7-${unique()}`, kind: 'human', keys: ['workspace.read'] }, { home: server.home }))
 		const { context, page } = await open({ cookie })
 		try {
 			expect(await names(page)).toEqual(['Viewer', 'Reviewer', 'Editor', 'Owner'])
@@ -447,7 +447,7 @@ describe('read-only', () => {
 		const old = [...VIEWER, 'settings.write'] as PermissionKey[]
 		await setPresets([...BUILT_IN, { id: 'qa', name: 'QA', keys: old }])
 		const holder = await member('human', old)
-		const cookie = await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname: `p7-${unique()}`, kind: 'human', keys: [...VIEWER, 'presets.manage'] }))
+		const cookie = await sessionCookieFor(server.origin, await provisionToken(server.workspaceRoot, { nickname: `p7-${unique()}`, kind: 'human', keys: [...VIEWER, 'presets.manage'] }, { home: server.home }))
 		const { context, page } = await open({ cookie })
 		try {
 			const patches: string[] = []

@@ -5,7 +5,7 @@ import { requestSession } from '../../../src/server/request-session'
 
 export default defineEventHandler(async (event) => {
 	const body = await readBody(event)
-	const result = await updateAccessPresetsForHttp(requestSession(event), body)
+	const result = await updateAccessPresetsForHttp(await requestSession(event), body)
 	setResponseStatus(event, result.status)
 	return result.body
 })

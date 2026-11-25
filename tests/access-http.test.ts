@@ -35,7 +35,7 @@ import { createInvite, removeMember, revokeToken } from '../src/server/access/ro
 import { AccessStore, accessStorePaths, resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { LOOPBACK_ONLY_NETWORK, resolveNetworkConfig, setServerNetwork, type NetworkConfig } from '../src/server/network-access'
-import { closeSelectedWorkspaceServerRuntime, getSelectedWorkspaceServerRuntime } from '../src/server/selected-workspace'
+import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { presetKeys, provisionToken } from './support/access'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
@@ -53,12 +53,12 @@ let agentToken: string
 let ownerCookie: string
 let inviteLink: string | undefined
 let database: TestDatabaseTarget
-const previous = { root: process.env.SPECDESK_WORKSPACE_ROOT, origin: process.env.SPECDESK_SERVER_ORIGIN }
+const previous = { origin: process.env.SPECDESK_SERVER_ORIGIN }
 
 beforeAll(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-access-http-')))
 	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
-	process.env.SPECDESK_WORKSPACE_ROOT = root
+	startServerRuntime({ transitionalWorkspaceRoot: root })
 	// /api/health 在平台資料庫開啟並完成 migration 之後才回 200（P0-04），和實際的伺服器一樣先啟動資料庫。
 	database = await createTestDatabase('sqlite')
 	await startPlatformDatabase(database.config)
@@ -69,7 +69,7 @@ beforeAll(async () => {
 	process.env.SPECDESK_SERVER_ORIGIN = origin
 
 	// First run: no human Owner yet, so the server creates one and mints a single-use invite.
-	const banner = await (await getSelectedWorkspaceServerRuntime().access()).bootstrap([origin])
+	const banner = await (await transitionalProject().then(project => project.access())).bootstrap([origin])
 	inviteLink = banner?.find(line => line.includes('/login#'))?.trim().split(' ').at(-1)
 	agentToken = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
 })
@@ -78,7 +78,7 @@ beforeAll(async () => {
 function buildApp(network?: () => NetworkConfig) {
 	const app = createApp()
 	app.use(createLoopbackGuardHandler(network ? { network } : {}))
-	app.use(createAccessGuardHandler(() => getSelectedWorkspaceServerRuntime().access()))
+	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
 	const router = createRouter()
 	router.use('/mcp', mcpRoute)
 	router.get('/api/health', healthRoute)
@@ -107,10 +107,10 @@ function buildApp(network?: () => NetworkConfig) {
 
 afterAll(async () => {
 	await new Promise<void>(resolve => server.close(() => resolve()))
-	await closeSelectedWorkspaceServerRuntime()
+	await closeServerRuntime()
 	await closePlatformDatabase()
 	await database.dispose()
-	for (const [name, value] of [['SPECDESK_WORKSPACE_ROOT', previous.root], ['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
+	for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value
 	}
@@ -124,7 +124,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 describe('first-run bootstrap and sign-in', () => {
 	it('prints a one-time Owner sign-in link only once, and signs a browser in through the fragment invite', async () => {
 		expect(inviteLink).toMatch(new RegExp(`^${origin}/login#specdesk_i_[a-z2-7]{4}_`, 'u'))
-		expect(await (await getSelectedWorkspaceServerRuntime().access()).bootstrap([origin])).toBeUndefined()
+		expect(await (await transitionalProject().then(project => project.access())).bootstrap([origin])).toBeUndefined()
 		const invite = inviteLink!.split('#')[1]!
 		const login = await fetch(`${origin}/api/session/login`, json({ credential: invite }))
 		expect(login.status).toBe(200)
@@ -357,7 +357,7 @@ describe('authentication on every surface', () => {
 		const claude = members.find(member => member.nickname === 'claude')!
 		// The signed-in Owner's own bearer Token.
 		const leadToken = await provisionToken(root, { nickname: owner.nickname })
-		const runtime = getSelectedWorkspaceServerRuntime()
+		const runtime = await transitionalProject()
 		runtime.leases.acquire([{ kind: 'view', key: VIEW_ID }], { memberId: claude.id, nickname: 'claude', kind: 'agent' })
 		const refused = await fetch(`${origin}/api/locks/view/${VIEW_ID}`, { method: 'DELETE', headers: bearer(leadToken) })
 		expect(refused.status).toBe(403)
@@ -626,7 +626,7 @@ describe('Owner administration over the loopback cookie session', () => {
 
 describe('system principals', () => {
 	it('accepts the in-memory capture credential as a cookie on read routes only, never on /mcp, and is never rate-limited', async () => {
-		const access = await getSelectedWorkspaceServerRuntime().access()
+		const access = await transitionalProject().then(project => project.access())
 		const cookie = `${access.cookieName}=${access.captureCredential}`
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(200)
 		const write = await fetch(`${origin}/api/access-presets`, { ...json(presetsBody, { cookie }), method: 'PUT' })
@@ -642,7 +642,7 @@ describe('roster changes reach live leases', () => {
 		const token = await provisionToken(root, { nickname: 'bot', kind: 'agent', preset: 'editor' })
 		const store = (await AccessStore.open({ workspaceRoot: root }))!
 		const bot = store.data.members.find(member => member.nickname === 'bot')!
-		const runtime = getSelectedWorkspaceServerRuntime()
+		const runtime = await transitionalProject()
 		// The server knows bot (as after the request that would take this lease), so the lease stands.
 		await (await runtime.access()).refresh(true)
 		runtime.leases.acquire([{ kind: 'flow', key: 'f' }], { memberId: bot.id, nickname: 'bot', kind: 'agent' })

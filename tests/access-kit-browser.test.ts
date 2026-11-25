@@ -17,7 +17,7 @@ let browser: Browser
 
 beforeAll(async () => {
 	server = await startWorkbenchServer()
-	await provisionToken(server.workspaceRoot, { nickname: 'alice', kind: 'human', preset: 'reviewer' })
+	await provisionToken(server.workspaceRoot, { nickname: 'alice', kind: 'human', preset: 'reviewer' }, { home: server.home })
 	browser = await chromium.launch({ headless: true })
 }, 60_000)
 

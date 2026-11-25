@@ -85,8 +85,10 @@ export async function connectMcp(
 export async function provisionToken(
 	workspaceRoot: string,
 	member: Readonly<{ nickname?: string; kind?: MemberKind; preset?: BuiltInPresetId; keys?: readonly string[] }> = {},
+	/** 名冊所在的資料目錄；預設是測試共用的 `SPECDESK_HOME`。啟動真正伺服器的測試各自給一個（實例守衛，P0-08）。 */
+	options: Readonly<{ home?: string }> = {},
 ): Promise<string> {
-	const store = (await AccessStore.open({ workspaceRoot, create: true }))!
+	const store = (await AccessStore.open({ workspaceRoot, create: true, ...(options.home ? { home: options.home } : {}) }))!
 	const kind = member.kind ?? 'human'
 	const nickname = member.nickname ?? (kind === 'agent' ? 'claude' : 'tester')
 	const keys = member.keys ? [...member.keys] : presetKeys(member.preset ?? (kind === 'agent' ? 'editor' : 'owner'), kind)
