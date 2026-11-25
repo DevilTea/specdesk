@@ -365,8 +365,8 @@ describe.each(TEST_DATABASE_KINDS)('projects, members and roles on %s', (kind) =
 		])
 		expect(outcomes.filter(outcome => outcome.status === 'fulfilled')).toHaveLength(1)
 		const failure = outcomes.find(outcome => outcome.status === 'rejected') as PromiseRejectedResult
-		// 輸的那一方：被對方先移出（不是成員了，404）或成了最後一位。
-		expect(['project.not_found', 'project.last_admin']).toContain(code(failure.reason))
+		// 輸的那一方：被對方先移出（不是成員了：一般帳號 404，平台管理員是權限的拒絕），或成了最後一位。
+		expect(['project.not_found', 'auth.scope_denied', 'project.last_admin']).toContain(code(failure.reason))
 		const remaining = (await projects.listMembers(project.slug, CLI)).filter(member => member.permissions.includes('project.admin'))
 		expect(remaining).toHaveLength(1)
 	})
