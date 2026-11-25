@@ -7,7 +7,7 @@ import { LOCKABLE_KINDS, MAX_ACQUIRE_RESOURCES, type LeaseManager } from '../app
 import { memberLabelName } from '../application/access/labels'
 import type { Principal } from '../application/access/principal'
 import { effectiveKeys } from '../application/access/policy'
-import { createScopedWorkspaceSession, type ScopedWorkspaceSession } from '../application/access/scoped-session'
+import { createScopedWorkspaceSession, type ScopedWorkspaceSession, type ScopedWriteGuard } from '../application/access/scoped-session'
 import { isPersistenceBusyError, persistenceBusyResult } from '../persistence/busy'
 import { projectAllows, type ProjectStateFlags } from '../platform/projects/state'
 import { parsePointResourceUri, pointResourceUri } from './resource-uri'
@@ -73,7 +73,8 @@ function registerLeaseTools(server: McpServer, app: ScopedWorkspaceSession): voi
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		},
 		async (input) => {
-			const outcome = app.acquireLeases(input)
+			// 寫入閘門裡、最後一刻重新檢查專案狀態（P0-06）：連線時開放、封存之後的呼叫照樣拒絕。
+			const outcome = await app.guard('acquireLeases', 'locks', () => app.acquireLeases(input))
 			return {
 				content: [{ type: 'text' as const, text: JSON.stringify(outcome) }],
 				structuredContent: outcome,
@@ -166,12 +167,17 @@ export function principalAuthInfo(principal: Principal, project?: ProjectStateFl
  * principal through `fetch(request, { authInfo })`; a request without one is answered 401 here
  * too, so no code path can reach a tool unauthenticated.
  */
-export function createSpecdeskMcpHttpHandler(app: WorkspaceApplicationSession, options: Readonly<{ leases: LeaseManager }>): McpHttpHandler {
+export function createSpecdeskMcpHttpHandler(app: WorkspaceApplicationSession, options: Readonly<{ leases: LeaseManager; writeGuard?: (principal: Principal) => ScopedWriteGuard }>): McpHttpHandler {
 	const inner = createMcpHandler((ctx) => {
 		const principal = principalFromAuthInfo(ctx.authInfo)
 		if (!principal || principal.type !== 'member') throw new Error('MCP request reached the server factory without an authenticated member.')
 		const project = projectStateFromAuthInfo(ctx.authInfo)
-		return createSpecdeskMcpServer(createScopedWorkspaceSession(app, principal, { transport: 'mcp', leases: options.leases, ...(project ? { project } : {}) }), project ? { project } : {})
+		return createSpecdeskMcpServer(createScopedWorkspaceSession(app, principal, {
+			transport: 'mcp',
+			leases: options.leases,
+			...(project ? { project } : {}),
+			...(options.writeGuard ? { writeGuard: options.writeGuard(principal) } : {}),
+		}), project ? { project } : {})
 	})
 	return {
 		...inner,

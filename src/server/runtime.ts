@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { rm } from 'node:fs/promises'
 import { basename } from 'node:path'
 
 import { resolveSpecdeskHome } from '../platform/config'
 import type { ProjectService } from '../platform/projects/service'
 import type { ProjectStateFlags } from '../platform/projects/state'
+import { accessStorePaths } from './access/store'
 import { getProjectService } from './platform-projects'
 import type { ProjectContext, ProjectContextExtension } from './projects/context'
 import { createDatabaseProjectLookup } from './projects/database-lookup'
@@ -11,6 +13,7 @@ import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHoo
 import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, ProjectRuntimeError, type ProjectRuntimeRegistry } from './projects/registry'
 import { transitionalProject as createTransitionalProject } from './projects/transitional'
+import { createProjectWriteGate, type ProjectWriteGate } from './projects/write-gate'
 
 /**
  * 伺服器程序的組成根（P0-08）：一個以專案為單位的 runtime 登記表，取代原本單一 Workspace 的全域單例
@@ -30,6 +33,8 @@ export type ServerRuntime = Readonly<{
 	projects: ProjectRuntimeRegistry
 	/** 封存、解除封存和刪除專案的流程（P0-06，`projects/lifecycle.ts`）。 */
 	lifecycle: ProjectLifecycle
+	/** 專案寫入的閘門（`projects/write-gate.ts`）：請求的寫入和封存、刪除共用。 */
+	writeGate: ProjectWriteGate
 	/** 專案服務（平台資料庫）；沒有給時用伺服器共用的那一份。 */
 	projectService: () => Promise<ProjectService>
 	/** 過渡期的專案 ID；伺服器沒有選定 Workspace 時是 undefined。 */
@@ -65,6 +70,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	const serverInstanceId = randomUUID()
 	const transitional = options.transitionalWorkspaceRoot === undefined ? undefined : createTransitionalProject(options.transitionalWorkspaceRoot)
 	const projectService = options.projects ?? getProjectService
+	const writeGate = createProjectWriteGate()
 	const lookup = options.projects
 		? createDatabaseProjectLookup({ projects: options.projects, ...(transitional ? { transitional } : {}) })
 		: transitional?.lookup ?? NO_PROJECTS
@@ -72,16 +78,33 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		dataDirectory,
 		serverInstanceId,
 		lookup,
-		...(options.projects ? { projectService: options.projects } : {}),
+		...(options.projects ? { projectService: options.projects, writeGate } : {}),
 		...(options.ready ? { ready: options.ready } : {}),
 		...(options.extensions ? { extensions: options.extensions } : {}),
 	})
-	const lifecycle = createProjectLifecycle({ projects: projectService, registry: projects, dataDirectory, ...(options.lifecycleHooks ? { hooks: options.lifecycleHooks } : {}) })
+	// 刪除過渡期的專案時，連同它在資料目錄裡的名冊一起刪掉：之後重新啟動、重新登記的專案從空的名冊開始，舊的名冊
+	// token 不會跟著回來。
+	const removeTransitionalRoster = transitional
+		? async (projectId: string) => {
+			if (projectId === transitional.projectId) await rm(accessStorePaths(dataDirectory, transitional.workspaceRoot).dir, { recursive: true, force: true, maxRetries: 3 })
+		}
+		: undefined
+	const hooks: ProjectLifecycleHooks = {
+		...options.lifecycleHooks,
+		...(removeTransitionalRoster || options.lifecycleHooks?.removeProjectFiles
+			? { removeProjectFiles: async (projectId: string) => {
+					await removeTransitionalRoster?.(projectId)
+					await options.lifecycleHooks?.removeProjectFiles?.(projectId)
+				} }
+			: {}),
+	}
+	const lifecycle = createProjectLifecycle({ projects: projectService, registry: projects, dataDirectory, writeGate, hooks })
 	current = Object.freeze({
 		serverInstanceId,
 		dataDirectory,
 		projects,
 		lifecycle,
+		writeGate,
 		projectService,
 		...(transitional ? { transitionalProjectId: transitional.projectId, transitionalWorkspaceRoot: transitional.workspaceRoot } : {}),
 	})

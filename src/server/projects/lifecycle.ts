@@ -7,11 +7,12 @@ import type { PlatformSchema } from '../../platform/database/schema'
 import type { ProjectActor, ProjectService, ProjectView } from '../../platform/projects/service'
 import { projectDataLayout } from './layout'
 import type { ProjectRuntimeRegistry } from './registry'
+import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
 
 /**
  * 專案的封存、解除封存和刪除在伺服器上的流程（29 §7、D136、D185）。權限、狀態和 audit log 在
- * `ProjectService`；這裡負責順序、runtime 的屏障（`registry.unload`）和資料目錄。CLI 不提供這三個動作：它們需要
- * 伺服器的 merge 佇列和 runtime（D193 的 CLI 不碰 clone、worktree 和交易日誌）。
+ * `ProjectService`；這裡負責順序、寫入閘門、runtime 的屏障（`registry.unload`）和資料目錄。CLI 不提供這三個動作：
+ * 它們需要伺服器的 merge 佇列和 runtime（D193 的 CLI 不碰 clone、worktree 和交易日誌）。
  *
  * 封存的順序（D185）：
  * 1. 停止接受新的 merge（{@link ProjectLifecycle.mergesStopped}，P0-13 的 merge 入口要檢查；另外呼叫
@@ -19,25 +20,30 @@ import type { ProjectRuntimeRegistry } from './registry'
  * 2. 等這個專案的 merge 佇列清空（`hooks.drainMergeQueue`，P0-13）；
  * 3. 把已經定案的留言串執行一次歸檔 merge（`hooks.archiveFinalizedThreads`，P0-13 和第 1 階段的留言串）。失敗時
  *    留言串保留在資料庫，封存照常完成，結果和 audit log 列出還沒歸檔的留言串；
- * 4. 設成唯讀（資料庫的 `archived_at`，記進平台 audit log），接著 `registry.unload`：等進行中的讀寫結束，之後的請求
- *    都看到封存的狀態；
- * 5. 停止定期 fetch（`hooks.stopFetch`，P0-09；P0-09 的 fetch 迴圈也要檢查狀態，`project.fetch`）。
+ * 4. 設成唯讀：在寫入閘門的獨占區段（`write-gate.ts`）裡寫入 `archived_at`，記進平台 audit log 和專案的操作紀錄。
+ *    進行中的寫入先結束；之後的寫入在閘門裡重新讀到封存的狀態而被拒絕，所以 commit 之後沒有寫入會落地，即使請求
+ *    在封存之前就開始了；
+ * 5. `registry.unload`：關掉舊的 context（它的事件串流、租約跟著結束），之後的請求開新的 context；
+ * 6. 停止定期 fetch（`hooks.stopFetch`，P0-09；P0-09 的 fetch 迴圈也要檢查狀態，`project.fetch`）。
+ *
+ * 第 4 步 commit 之前失敗時恢復 merge（`hooks.resumeMerges`）；commit 之後專案已經封存，不恢復 merge，照樣停止 fetch。
  *
  * 刪除的順序（29 §7）：
- * 1. 權限、已封存、輸入的名稱，通過後標成刪除進行中：端點從這時起消失，runtime 也不會再開啟它；
+ * 1. 權限、已封存、輸入的名稱，通過後在寫入閘門的獨占區段裡標成刪除進行中：端點從這時起消失，runtime 也不會再開啟它；
  * 2. 盡量刪除遠端的備份 ref（`hooks.deleteRemoteBackups`，P0-11；要用到 Git 認證，所以在刪認證之前），刪不掉的
  *    列在結果和 audit log 裡讓人手動清理；
  * 3. `registry.unload`：等進行中的讀寫結束、關掉 context；
- * 4. 刪除資料目錄裡這個專案的子目錄（`projects/<id>/`；過渡期專案的 Workspace 在使用者自己的 checkout 裡，不受
- *    影響）；
+ * 4. 刪除資料目錄裡這個專案的子目錄（`projects/<id>/`），以及專案在資料目錄裡的其他檔案（`hooks.removeProjectFiles`，
+ *    例如過渡期專案的名冊）；過渡期專案的 Workspace 在使用者自己的 checkout 裡，不受影響；
  * 5. 刪除資料庫裡這個專案的資料（`ProjectService.finishDelete`；token、Git 認證、留言串、核准由各自的工作項目
  *    加進 `hooks.deleteTables`），記進平台 audit log。
  *
- * 任何一步失敗時專案停在刪除進行中，平台管理員可以再刪一次（從第 1 步重新開始，已經做完的步驟重做也沒關係）。
+ * 任何一步失敗時專案停在刪除進行中（平台管理員的專案清單列出 `deleting`），平台管理員可以再刪一次（從第 1 步重新
+ * 開始，已經做完的步驟重做也沒關係）。
  */
 export type ProjectLifecycleHooks = Readonly<{
 	stopMerges?: (projectId: string) => void | Promise<void>
-	/** 封存失敗時恢復 merge。 */
+	/** 封存在寫入 `archived_at` 之前失敗時恢復 merge。 */
 	resumeMerges?: (projectId: string) => void | Promise<void>
 	drainMergeQueue?: (projectId: string) => Promise<void>
 	/** 回傳還沒歸檔的留言串；丟出錯誤也算失敗，封存照常完成。 */
@@ -46,6 +52,8 @@ export type ProjectLifecycleHooks = Readonly<{
 	resumeFetch?: (projectId: string) => void | Promise<void>
 	/** 回傳刪不掉的遠端備份 ref。 */
 	deleteRemoteBackups?: (projectId: string) => Promise<Readonly<{ remaining: readonly string[] }>>
+	/** 刪除專案在資料目錄裡 `projects/<id>/` 以外的檔案（在 `registry.unload` 之後）。 */
+	removeProjectFiles?: (projectId: string) => Promise<void>
 	deleteTables?: readonly ((trx: Kysely<PlatformSchema>, projectId: string) => Promise<void>)[]
 }>
 
@@ -75,6 +83,8 @@ export type ProjectLifecycleOptions = Readonly<{
 	registry: ProjectRuntimeRegistry
 	/** `SPECDESK_HOME`。 */
 	dataDirectory: string
+	/** 寫入閘門；伺服器和請求共用同一個（`runtime.ts`）。沒有給時自己建一個（只給測試）。 */
+	writeGate?: ProjectWriteGate
 	hooks?: ProjectLifecycleHooks
 	/** 刪除專案的子目錄；只給測試替換（例如確認它在 `unload` 之後才執行）。 */
 	removeDirectory?: (path: string) => Promise<void>
@@ -84,38 +94,67 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 
 export function createProjectLifecycle(options: ProjectLifecycleOptions): ProjectLifecycle {
 	const hooks = options.hooks ?? {}
-	const stopped = new Set<string>()
+	const gate = options.writeGate ?? createProjectWriteGate()
+	/** 進行中的封存流程數（同一個專案同時有兩個封存請求時，各自結束不會清掉對方的旗標）。 */
+	const stopped = new Map<string, number>()
 	const removeDirectory = options.removeDirectory ?? (path => rm(path, { recursive: true, force: true, maxRetries: 3 }))
+
+	/** 同一個專案的封存一次一個：後到的等前一個結束，再重新檢查（多半是已經封存了）。 */
+	const archiving = new Map<string, Promise<unknown>>()
 
 	async function archive(idOrSlug: string, actor: ProjectActor): Promise<ArchiveOutcome> {
 		const projects = await options.projects()
-		// 權限和狀態先檢查，不通過時什麼都不停。
-		const target = await projects.checkArchive(idOrSlug, actor, true)
-		stopped.add(target.id)
+		const key = (await projects.resolveProjectId(idOrSlug)) ?? idOrSlug
+		const previous = archiving.get(key) ?? Promise.resolve()
+		const current = previous.catch(() => undefined).then(() => archiveNow(projects, idOrSlug, actor))
+		archiving.set(key, current)
 		try {
-			await hooks.stopMerges?.(target.id)
-			await hooks.drainMergeQueue?.(target.id)
-			let unarchivedThreads: readonly string[] = []
-			let archiveMergeError: string | null = null
-			try {
-				unarchivedThreads = (await hooks.archiveFinalizedThreads?.(target.id))?.unarchived ?? []
-			}
-			catch (error) {
-				archiveMergeError = errorMessage(error)
-				diagnostics.warn(`specdesk: the archive merge of project ${target.slug} failed; its finalized threads stay in the database: ${archiveMergeError}`)
-			}
-			const project = await projects.archive(target.id, actor, { unarchivedThreads, archiveMergeError })
-			await options.registry.unload(target.id)
-			await hooks.stopFetch?.(target.id)
-			return { project, unarchivedThreads, archiveMergeError }
-		}
-		catch (error) {
-			await hooks.resumeMerges?.(target.id)
-			throw error
+			return await current
 		}
 		finally {
-			// 封存完成後由資料庫的狀態擋 merge（22 §3）；失敗時恢復。
-			stopped.delete(target.id)
+			if (archiving.get(key) === current) archiving.delete(key)
+		}
+	}
+
+	async function archiveNow(projects: ProjectService, idOrSlug: string, actor: ProjectActor): Promise<ArchiveOutcome> {
+		// 權限和狀態先檢查，不通過時什麼都不停。
+		const target = await projects.checkArchive(idOrSlug, actor, true)
+		stopped.set(target.id, (stopped.get(target.id) ?? 0) + 1)
+		let project: ProjectView | undefined
+		let unarchivedThreads: readonly string[] = []
+		let archiveMergeError: string | null = null
+		try {
+			try {
+				await hooks.stopMerges?.(target.id)
+				await hooks.drainMergeQueue?.(target.id)
+				try {
+					unarchivedThreads = (await hooks.archiveFinalizedThreads?.(target.id))?.unarchived ?? []
+				}
+				catch (error) {
+					archiveMergeError = errorMessage(error)
+					diagnostics.warn(`specdesk: the archive merge of project ${target.slug} failed; its finalized threads stay in the database: ${archiveMergeError}`)
+				}
+				project = await gate.exclusive(target.id, () => projects.archive(target.id, actor, { unarchivedThreads, archiveMergeError }))
+			}
+			catch (error) {
+				// 還沒封存：恢復 merge。
+				await hooks.resumeMerges?.(target.id)
+				throw error
+			}
+			// 已經封存：之後失敗也不恢復 merge，照樣停止 fetch。
+			try {
+				await options.registry.unload(target.id)
+			}
+			finally {
+				await hooks.stopFetch?.(target.id)
+			}
+			return { project, unarchivedThreads, archiveMergeError }
+		}
+		finally {
+			// 封存完成後由資料庫的狀態擋 merge（22 §3）。
+			const left = (stopped.get(target.id) ?? 1) - 1
+			if (left > 0) stopped.set(target.id, left)
+			else stopped.delete(target.id)
 		}
 	}
 
@@ -128,7 +167,9 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 
 	async function remove(idOrSlug: string, input: Readonly<{ confirmName: unknown }>, actor: ProjectActor): Promise<DeleteOutcome> {
 		const projects = await options.projects()
-		const target = await projects.beginDelete(idOrSlug, input, actor)
+		// 閘門以專案 ID 為單位（請求可能帶 slug）。
+		const projectId = (await projects.resolveProjectId(idOrSlug)) ?? idOrSlug
+		const target = await gate.exclusive(projectId, () => projects.beginDelete(idOrSlug, input, actor))
 		let remainingBackupRefs: readonly string[] = []
 		if (hooks.deleteRemoteBackups) {
 			try {
@@ -142,6 +183,7 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 		// 屏障：等進行中的讀寫結束、關掉 context，之後才刪目錄。
 		await options.registry.unload(target.id)
 		await removeDirectory(projectDataLayout(options.dataDirectory, target.id).root)
+		await hooks.removeProjectFiles?.(target.id)
 		await projects.finishDelete(target.id, actor, { remainingBackupRefs }, hooks.deleteTables ?? [])
 		return { project: target, remainingBackupRefs }
 	}
@@ -150,6 +192,6 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 		archive,
 		unarchive,
 		delete: remove,
-		mergesStopped: (projectId: string) => stopped.has(projectId),
+		mergesStopped: (projectId: string) => (stopped.get(projectId) ?? 0) > 0,
 	})
 }

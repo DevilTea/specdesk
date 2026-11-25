@@ -119,13 +119,48 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		const stopped: string[] = []
 		const { project, lifecycle } = await setup({ hooks: { stopMerges: () => { stopped.push('stop') }, resumeMerges: () => { stopped.push('resume') }, drainMergeQueue: async () => { throw new Error('queue stuck') } } })
 		const created = await accounts.createAccount({ username: `u-${randomBytes(4).toString('hex')}` }, { kind: 'system' })
-		await expect(lifecycle.archive(project.slug, { kind: 'account', accountId: created.account.id })).rejects.toMatchObject({ code: 'auth.scope_denied' })
+		// 不是成員：和專案不存在一樣。
+		await expect(lifecycle.archive(project.slug, { kind: 'account', accountId: created.account.id })).rejects.toMatchObject({ code: 'project.not_found' })
 		expect(stopped).toEqual([])
 		const actor = await admin()
 		await expect(lifecycle.archive(project.slug, actor)).rejects.toThrow('queue stuck')
 		expect(stopped).toEqual(['stop', 'resume'])
 		expect((await projects.projectState(project.id))!.archived).toBe(false)
 		expect(lifecycle.mergesStopped(project.id)).toBe(false)
+	})
+
+	it('runs one archive at a time per project, keeping merges stopped until the first one finishes', async () => {
+		const drained = deferred()
+		const calls: string[] = []
+		const { project, lifecycle, actor } = await setup({ hooks: {
+			stopMerges: () => { calls.push('stop') },
+			resumeMerges: () => { calls.push('resume') },
+			drainMergeQueue: async () => { calls.push('drain'); await drained.promise },
+		} })
+		const first = lifecycle.archive(project.slug, actor)
+		const second = lifecycle.archive(project.slug, actor)
+		await new Promise(resolve => setTimeout(resolve, 30))
+		expect(lifecycle.mergesStopped(project.id)).toBe(true)
+		drained.resolve()
+		await expect(first).resolves.toMatchObject({ project: { archived: true } })
+		// 後到的封存在前一個結束之後才檢查：已經封存，什麼都不停、也不恢復 merge。
+		await expect(second).rejects.toMatchObject({ code: 'project.archived' })
+		expect(calls).toEqual(['stop', 'drain'])
+		expect(lifecycle.mergesStopped(project.id)).toBe(false)
+	})
+
+	it('keeps merges stopped and still stops fetching when the unload fails after the project is archived', async () => {
+		const calls: string[] = []
+		let failTeardown = false
+		const { project, registry, lifecycle, actor } = await setup({
+			hooks: { resumeMerges: () => { calls.push('resume') }, stopFetch: () => { calls.push('stopFetch') } },
+			extensions: [{ name: 'broken-teardown', open: async () => () => { if (failTeardown) throw new Error('teardown failed') } }],
+		})
+		await registry.open(project.id)
+		failTeardown = true
+		await expect(lifecycle.archive(project.slug, actor)).rejects.toThrow('teardown failed')
+		expect((await projects.projectState(project.id))!.archived).toBe(true)
+		expect(calls).toEqual(['stopFetch'])
 	})
 
 	it('deletes an archived project: backup refs, then the unload barrier, then the data directory, then the database rows', async () => {

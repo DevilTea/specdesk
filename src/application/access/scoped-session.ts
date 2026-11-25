@@ -85,6 +85,11 @@ export interface ScopedWorkspaceSession {
 	readonly transport: AccessTransport
 	/** Throws {@link AccessDeniedError} if the principal cannot perform the operation. */
 	assert(operation: AccessOperation): void
+	/**
+	 * 在寫入閘門裡執行 `run`（P0-06）：重新檢查專案狀態和成員資格，不通過時回傳拒絕。給不經過 `write` 的改變
+	 * （例如 MCP 的租約）使用。
+	 */
+	guard<T>(operation: AccessOperation, key: string, run: () => T | Promise<T>): Promise<T | AccessRefusal>
 	authorize(operation: AccessOperation): ScopeDenied | ProjectStateDenied | undefined
 	readPointResource(kind: PointResourceKind, key: string): Promise<PointResourceRead | undefined>
 	/** The Access presets resource; `workspace.read` only, HTTP only (Rule 01a11c09-cbea-7341-9d5a-01719e9c5d94). */
@@ -101,8 +106,14 @@ export interface ScopedWorkspaceSession {
 	forceReleaseLease(address: unknown): ForceReleaseOutcome
 }
 
-/** 專案狀態不開放這個操作（P0-06）：沒有缺少的權限 key。 */
-export type ProjectStateDenied = Readonly<{ code: ProjectStateRefusalCode; requiredKeys: readonly PermissionKey[]; message: string }>
+/** 專案狀態不開放這個操作（P0-06）：沒有缺少的權限 key。寫入前最後一刻發現已經不是成員時是 `auth.scope_denied`。 */
+export type ProjectStateDenied = Readonly<{ code: ProjectStateRefusalCode | 'auth.scope_denied'; requiredKeys: readonly PermissionKey[]; message: string }>
+
+/**
+ * 寫入前最後一刻的檢查（P0-06，`src/server/projects/write-gate.ts`）：在專案的寫入閘門裡重新讀專案狀態和成員資格，
+ * 通過才執行 `run`。封存之後就不會有寫入落地，即使請求在封存之前就開始了。
+ */
+export type ScopedWriteGuard = <T>(operation: AccessOperation, run: () => Promise<T>) => Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; refusal: Readonly<{ code: ProjectStateRefusalCode | 'auth.scope_denied'; message: string }> }>>
 
 export class AccessDeniedError extends Error {
 	readonly refusal: ScopeDenied
@@ -122,6 +133,8 @@ export type ScopedSessionOptions = Readonly<{
 	 * 測試）。
 	 */
 	project?: ProjectStateFlags | null
+	/** 寫入前最後一刻的檢查；沒有給時不檢查（沒有平台資料庫的測試）。 */
+	writeGuard?: ScopedWriteGuard
 }>
 
 const SUCCESS = new Set(['created', 'updated', 'deleted'])
@@ -134,10 +147,10 @@ export function refusalFromScope(key: string, denied: ScopeDenied | ProjectState
 	return {
 		status: 'blocked',
 		key,
-		code: 'auth.scope_denied',
+		code: denied.code,
 		requiredKeys: denied.requiredKeys,
 		message: denied.message,
-		diagnostics: [{ code: 'auth.scope_denied', path: '/', message: denied.message }],
+		diagnostics: [{ code: denied.code, path: '/', message: denied.message }],
 	}
 }
 
@@ -197,7 +210,12 @@ export function createScopedWorkspaceSession(
 		}
 		let result: R
 		try {
-			result = await run()
+			const guarded = options.writeGuard ? await options.writeGuard(operation, run) : { ok: true as const, value: await run() }
+			if (!guarded.ok) {
+				ticket?.abort()
+				return refusalFromScope(key, { code: guarded.refusal.code, requiredKeys: [], message: guarded.refusal.message })
+			}
+			result = guarded.value
 		}
 		catch (error) {
 			ticket?.abort()
@@ -238,6 +256,11 @@ export function createScopedWorkspaceSession(
 		transport,
 		assert,
 		authorize: operation => denied(operation),
+		async guard(operation, key, run) {
+			if (!options.writeGuard) return run()
+			const guarded = await options.writeGuard(operation, async () => run())
+			return guarded.ok ? guarded.value : refusalFromScope(key, { code: guarded.refusal.code, requiredKeys: [], message: guarded.refusal.message })
+		},
 
 		async readPointResource(kind, key) { assert('readPointResource'); return app.readPointResource(kind, key) },
 		async readAccessPresets() { assert('readAccessPresets'); return app.readAccessPresets() },

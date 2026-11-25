@@ -1,5 +1,7 @@
 import type { z } from 'zod'
 
+import { PROJECT_STATE_HTTP_STATUS } from '../platform/projects/state'
+
 /*
  * HTTP 寫入結果的共用型別和工具。View、Flow、Review、Locale、Asset、Product Kit 等寫入路由隨後續階段的
  * 程式碼移出版控（D188），這裡只留 Access presets 和存取管理用到的部分。
@@ -17,6 +19,8 @@ export type AuthoringHttpResult<T = unknown> = Readonly<{
  */
 export function mapAuthoringResultToHttpStatus(status: string, code?: string): number {
 	if (code === 'auth.scope_denied') return 403
+	// 專案狀態不開放這個寫入（P0-06，29 §8）：和請求一開始就被擋下時同樣的狀態碼。
+	if (code !== undefined && Object.hasOwn(PROJECT_STATE_HTTP_STATUS, code)) return PROJECT_STATE_HTTP_STATUS[code as keyof typeof PROJECT_STATE_HTTP_STATUS]
 	switch (status) {
 		case 'locked': return 423
 		case 'created': return 201

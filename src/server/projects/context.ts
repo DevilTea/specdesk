@@ -8,8 +8,10 @@ import { FileNativePersistence, type FileNativePersistenceOptions, type Recovery
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../product/workspace-schema'
 import type { AccountService } from '../../platform/accounts/service'
 import type { ProjectService } from '../../platform/projects/service'
+import type { Principal } from '../../application/access/principal'
 import { AccessService } from '../access/service'
 import { accountMemberId, projectMemberKeys } from '../access/project-members'
+import { guardProjectWrite, principalAccount, scopedWriteGuard, type ProjectWriteGate } from './write-gate'
 import { AccessStore } from '../access/store'
 import { createWorkspaceAccessPresetsReader } from '../access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from '../event-stream'
@@ -81,6 +83,8 @@ export type ProjectContextOptions = Readonly<{
 	 * 平台資料庫的測試）。
 	 */
 	projectService?: () => Promise<ProjectService>
+	/** 專案寫入的閘門（`write-gate.ts`），和 `projectService` 一起給：MCP 的寫入在最後一刻重新檢查專案狀態和成員資格。 */
+	writeGate?: ProjectWriteGate
 	/** 儲存引擎的額外選項；只給測試（例如 `fault`、`lockWaitMilliseconds`）。 */
 	engine?: Partial<Pick<FileNativePersistenceOptions, 'fault' | 'lockWaitMilliseconds'>>
 }>
@@ -139,12 +143,14 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 				// 專案成員（P0-06）：被移出專案或帳號停用時，開著的串流關閉。
 				if (!memberAllowed(principal.account?.id)) return undefined
 				// 沒有連結名冊成員的專案成員：只有基本的讀取 key（`project-members.ts`）。
-				if (principal.account && principal.memberId === accountMemberId(principal.account.id)) return projectMemberKeys(undefined)
+				if (principal.account && principal.memberId === accountMemberId(principal.account.id)) return projectMemberKeys(undefined, principal.project)
 				const rosterKeys = accessService?.credentialKeys(principal)
-				return rosterKeys === undefined ? undefined : projectMemberKeys({ kind: 'human', keys: rosterKeys })
+				return rosterKeys === undefined ? undefined : projectMemberKeys({ kind: 'human', keys: rosterKeys }, principal.project)
 			}
-			// 名冊 token：連結到帳號的成員，帳號不是專案成員時一併失效（22 §1.2）。
-			if (!memberAllowed(accessService?.member(principal.memberId)?.accountId)) return undefined
+			// 名冊 token：人類成員要連結到帳號，而且帳號是專案成員（22 §1.2）；Agent 成員的 token 是過渡期的例外（P0-07）。
+			const rosterMember = accessService?.member(principal.memberId)
+			if (options.projectService && rosterMember?.kind === 'human' && rosterMember.accountId === undefined) return undefined
+			if (!memberAllowed(rosterMember?.accountId)) return undefined
 			return accessService?.credentialKeys(principal)
 		},
 		// 租約是在讀取時才結束，CLI 也會直接改磁碟上的名冊和平台資料庫：每次心跳都看一次，讓到期的租約、伺服器外的
@@ -191,7 +197,15 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		})()
 		return pendingAccess
 	}
-	const mcp = createSpecdeskMcpHttpHandler(app, { leases })
+	// MCP 的寫入在寫入閘門裡、最後一刻重新檢查專案狀態和成員資格（P0-06，`write-gate.ts`）。
+	const writeGate = options.writeGate
+	const projectService = options.projectService
+	const mcp = createSpecdeskMcpHttpHandler(app, {
+		leases,
+		...(writeGate && projectService
+			? { writeGuard: (principal: Principal) => scopedWriteGuard(guardProjectWrite({ gate: writeGate, projects: projectService, projectId: record.id, accountOf: principalAccount(principal, async memberId => accessService?.member(memberId)?.accountId) })) }
+			: {}),
+	})
 	const context: ProjectContext = Object.freeze({
 		projectId: record.id,
 		layout,
