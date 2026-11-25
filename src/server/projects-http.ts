@@ -7,6 +7,7 @@ import { PROJECT_ERROR_HTTP_STATUS, ProjectError, type ProjectActor, type Projec
 import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projects/state'
 import { DAY_MS, TOKEN_ERROR_HTTP_STATUS, TokenError, type TokenService } from '../platform/projects/tokens'
 import { getTokenService } from './platform-tokens'
+import { REPOSITORY_ERROR_HTTP_STATUS, RepositoryError } from '../platform/repositories/store'
 import { requestPrincipal } from './access/http'
 import { parseHttpPayload } from './authoring-http'
 import { getAccountService } from './platform-accounts'
@@ -93,6 +94,18 @@ function respond(event: H3Event, status: number, body: unknown) {
 }
 
 function errorResponse(event: H3Event, error: unknown) {
+	if (error instanceof RepositoryError) {
+		// G0 的錯誤（P0-09）：連線失敗時帶分類和已經遮掉機密的 git 輸出（`isolated-git.ts`）。
+		const status = REPOSITORY_ERROR_HTTP_STATUS[error.code] ?? 400
+		return respond(event, status, {
+			status: status === 409 ? 'blocked' : 'invalid',
+			code: error.code,
+			message: error.message,
+			...(error.failure !== undefined ? { failure: error.failure } : {}),
+			...(error.detail !== undefined ? { detail: error.detail } : {}),
+			diagnostics: [{ code: error.code, path: '/', message: error.message }],
+		})
+	}
 	if (error instanceof ProjectStateError) {
 		const status = PROJECT_STATE_HTTP_STATUS[error.code]
 		return respond(event, status, { status: 'blocked', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
@@ -128,7 +141,8 @@ function actorOf(event: H3Event): ProjectActor {
 	return { kind: 'account', accountId }
 }
 
-async function run(event: H3Event, work: (actor: ProjectActor) => Promise<unknown>, status = 200) {
+/** 專案路由的共同流程：取得身分、執行、把服務的錯誤轉成 JSON 回應（G0 的路由也用，`repository-http.ts`）。 */
+export async function runProjectRoute(event: H3Event, work: (actor: ProjectActor) => Promise<unknown>, status = 200) {
 	try {
 		return respond(event, status, await work(actorOf(event)))
 	}
@@ -137,12 +151,12 @@ async function run(event: H3Event, work: (actor: ProjectActor) => Promise<unknow
 	}
 }
 
-async function payload<T>(event: H3Event, schema: z.ZodType<T>): Promise<Readonly<{ ok: true; data: T }> | Readonly<{ ok: false; response: unknown }>> {
+export async function projectPayload<T>(event: H3Event, schema: z.ZodType<T>): Promise<Readonly<{ ok: true; data: T }> | Readonly<{ ok: false; response: unknown }>> {
 	const parsed = parseHttpPayload(schema, (await readBody(event)) ?? {})
 	return parsed.ok ? { ok: true, data: parsed.data } : { ok: false, response: respond(event, parsed.result.status, parsed.result.body) }
 }
 
-const param = (event: H3Event, name: string) => getRouterParam(event, name, { decode: true }) ?? ''
+export const routeParam = (event: H3Event, name: string): string => getRouterParam(event, name, { decode: true }) ?? ''
 
 /**
  * 帳號名稱對應的帳號 ID；找不到時是空字串。服務先檢查權限、再檢查帳號，所以沒有權限的人一律得到權限的拒絕，
@@ -159,13 +173,13 @@ async function accountIdOf(services: HttpProjectServices, username: string): Pro
 }
 
 export function listMyProjectsForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ projects: actor.kind === 'account' ? await (await services.projects()).listProjectsForAccount(actor.accountId) : [] }))
+	return runProjectRoute(event, async actor => ({ projects: actor.kind === 'account' ? await (await services.projects()).listProjectsForAccount(actor.accountId) : [] }))
 }
 
 export async function createProjectForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, createProjectSchema)
+	const body = await projectPayload(event, createProjectSchema)
 	if (!body.ok) return body.response
-	return run(event, async (actor) => {
+	return runProjectRoute(event, async (actor) => {
 		const assignments = body.data.assignments === undefined
 			? undefined
 			: await Promise.all(body.data.assignments.map(async assignment => ({ accountId: await accountIdOf(services, assignment.account), templates: assignment.templates })))
@@ -174,83 +188,83 @@ export async function createProjectForHttp(event: H3Event, services: HttpProject
 }
 
 export function getProjectForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => (await services.projects()).getProject(param(event, 'slug'), actor))
+	return runProjectRoute(event, async actor => (await services.projects()).getProject(routeParam(event, 'slug'), actor))
 }
 
 export function listMembersForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ members: await (await services.projects()).listMembers(param(event, 'slug'), actor) }))
+	return runProjectRoute(event, async actor => ({ members: await (await services.projects()).listMembers(routeParam(event, 'slug'), actor) }))
 }
 
 export async function addMemberForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, addMemberSchema)
+	const body = await projectPayload(event, addMemberSchema)
 	if (!body.ok) return body.response
-	return run(event, async actor => ({ member: await (await services.projects()).addMember(param(event, 'slug'), { accountId: await accountIdOf(services, body.data.account), roleIds: body.data.roleIds ?? [] }, actor) }), 201)
+	return runProjectRoute(event, async actor => ({ member: await (await services.projects()).addMember(routeParam(event, 'slug'), { accountId: await accountIdOf(services, body.data.account), roleIds: body.data.roleIds ?? [] }, actor) }), 201)
 }
 
 export async function setMemberForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, setMemberSchema)
+	const body = await projectPayload(event, setMemberSchema)
 	if (!body.ok) return body.response
-	return run(event, async actor => ({ member: await (await services.projects()).setMemberRoles(param(event, 'slug'), param(event, 'accountId'), body.data.roleIds, actor) }))
+	return runProjectRoute(event, async actor => ({ member: await (await services.projects()).setMemberRoles(routeParam(event, 'slug'), routeParam(event, 'accountId'), body.data.roleIds, actor) }))
 }
 
 export function removeMemberForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ member: await (await services.projects()).removeMember(param(event, 'slug'), param(event, 'accountId'), actor) }))
+	return runProjectRoute(event, async actor => ({ member: await (await services.projects()).removeMember(routeParam(event, 'slug'), routeParam(event, 'accountId'), actor) }))
 }
 
 export function listRolesForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({
-		roles: await (await services.projects()).listRoles(param(event, 'slug'), actor),
+	return runProjectRoute(event, async actor => ({
+		roles: await (await services.projects()).listRoles(routeParam(event, 'slug'), actor),
 		permissionKeys: PROJECT_PERMISSION_KEYS,
 		templates: ROLE_TEMPLATES,
 	}))
 }
 
 export async function createRoleForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, createRoleSchema)
+	const body = await projectPayload(event, createRoleSchema)
 	if (!body.ok) return body.response
-	return run(event, async actor => ({ role: await (await services.projects()).createRole(param(event, 'slug'), body.data, actor) }), 201)
+	return runProjectRoute(event, async actor => ({ role: await (await services.projects()).createRole(routeParam(event, 'slug'), body.data, actor) }), 201)
 }
 
 export async function updateRoleForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, updateRoleSchema)
+	const body = await projectPayload(event, updateRoleSchema)
 	if (!body.ok) return body.response
-	return run(event, async actor => ({ role: await (await services.projects()).updateRole(param(event, 'slug'), param(event, 'roleId'), body.data, actor) }))
+	return runProjectRoute(event, async actor => ({ role: await (await services.projects()).updateRole(routeParam(event, 'slug'), routeParam(event, 'roleId'), body.data, actor) }))
 }
 
 export function deleteRoleForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ role: await (await services.projects()).deleteRole(param(event, 'slug'), param(event, 'roleId'), actor) }))
+	return runProjectRoute(event, async actor => ({ role: await (await services.projects()).deleteRole(routeParam(event, 'slug'), routeParam(event, 'roleId'), actor) }))
 }
 
 export function projectAuditForHttp(event: H3Event, services: HttpProjectServices = defaults) {
 	const query = getQuery(event)
 	const limit = typeof query.limit === 'string' && /^\d{1,4}$/u.test(query.limit) ? Number(query.limit) : 100
-	return run(event, async actor => ({ events: await (await services.projects()).projectAudit(param(event, 'slug'), actor, { limit }) }))
+	return runProjectRoute(event, async actor => ({ events: await (await services.projects()).projectAudit(routeParam(event, 'slug'), actor, { limit }) }))
 }
 
 export function archiveProjectForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, actor => services.lifecycle().archive(param(event, 'slug'), actor))
+	return runProjectRoute(event, actor => services.lifecycle().archive(routeParam(event, 'slug'), actor))
 }
 
 export function unarchiveProjectForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ project: await services.lifecycle().unarchive(param(event, 'slug'), actor) }))
+	return runProjectRoute(event, async actor => ({ project: await services.lifecycle().unarchive(routeParam(event, 'slug'), actor) }))
 }
 
 export function listPlatformProjectsForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ projects: await (await services.projects()).listAllProjects(actor) }))
+	return runProjectRoute(event, async actor => ({ projects: await (await services.projects()).listAllProjects(actor) }))
 }
 
 export async function assignProjectAdminForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, assignAdminSchema)
+	const body = await projectPayload(event, assignAdminSchema)
 	if (!body.ok) return body.response
-	return run(event, async actor => ({
-		member: await (await services.projects()).assignProjectAdmin(param(event, 'slug'), { accountId: await accountIdOf(services, body.data.account), ...(body.data.roleId !== undefined ? { roleId: body.data.roleId } : {}) }, actor),
+	return runProjectRoute(event, async actor => ({
+		member: await (await services.projects()).assignProjectAdmin(routeParam(event, 'slug'), { accountId: await accountIdOf(services, body.data.account), ...(body.data.roleId !== undefined ? { roleId: body.data.roleId } : {}) }, actor),
 	}))
 }
 
 export async function deleteProjectForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, deleteSchema)
+	const body = await projectPayload(event, deleteSchema)
 	if (!body.ok) return body.response
-	return run(event, actor => services.lifecycle().delete(param(event, 'slug'), body.data, actor))
+	return runProjectRoute(event, actor => services.lifecycle().delete(routeParam(event, 'slug'), body.data, actor))
 }
 
 const tokenService = (services: HttpProjectServices) => (services.tokens ?? getTokenService)()
@@ -281,29 +295,29 @@ export function parseIsoInstant(raw: string): number {
 }
 
 export function listTokensForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ tokens: await (await tokenService(services)).list(param(event, 'slug'), actor) }))
+	return runProjectRoute(event, async actor => ({ tokens: await (await tokenService(services)).list(routeParam(event, 'slug'), actor) }))
 }
 
 export async function createTokenForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, createTokenSchema)
+	const body = await projectPayload(event, createTokenSchema)
 	if (!body.ok) return body.response
 	const { expiresAt: _expiresAt, expiresInDays: _expiresInDays, ...rest } = body.data
 	void _expiresAt
 	void _expiresInDays
 	// token 字串只在這個回應出現一次（22 §1.2）；之後只顯示遮罩。回應帶 `Cache-Control: no-store`。
-	return run(event, async (actor) => {
+	return runProjectRoute(event, async (actor) => {
 		const tokens = await tokenService(services)
-		const created = await withinWriteGate(services, param(event, 'slug'), () => tokens.create(param(event, 'slug'), { ...rest, expiresAt: expiryOf(body.data) }, actor))
+		const created = await withinWriteGate(services, routeParam(event, 'slug'), () => tokens.create(routeParam(event, 'slug'), { ...rest, expiresAt: expiryOf(body.data) }, actor))
 		return { token: created.token, secret: created.secret }
 	}, 201)
 }
 
 export async function updateTokenForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	const body = await payload(event, updateTokenSchema)
+	const body = await projectPayload(event, updateTokenSchema)
 	if (!body.ok) return body.response
-	return run(event, async (actor) => {
+	return runProjectRoute(event, async (actor) => {
 		const tokens = await tokenService(services)
-		return { token: await withinWriteGate(services, param(event, 'slug'), () => tokens.update(param(event, 'slug'), param(event, 'tokenId'), body.data, actor)) }
+		return { token: await withinWriteGate(services, routeParam(event, 'slug'), () => tokens.update(routeParam(event, 'slug'), routeParam(event, 'tokenId'), body.data, actor)) }
 	})
 }
 
@@ -319,9 +333,9 @@ async function withinWriteGate<T>(services: HttpProjectServices, idOrSlug: strin
 }
 
 export function revokeTokenForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ token: await (await tokenService(services)).revoke(param(event, 'slug'), param(event, 'tokenId'), actor) }))
+	return runProjectRoute(event, async actor => ({ token: await (await tokenService(services)).revoke(routeParam(event, 'slug'), routeParam(event, 'tokenId'), actor) }))
 }
 
 export function listMemberTokensForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return run(event, async actor => ({ tokens: await (await tokenService(services)).listForMember(param(event, 'slug'), param(event, 'accountId'), actor) }))
+	return runProjectRoute(event, async actor => ({ tokens: await (await tokenService(services)).listForMember(routeParam(event, 'slug'), routeParam(event, 'accountId'), actor) }))
 }

@@ -13,9 +13,12 @@ const host = '127.0.0.1'
 // 平台設定（P0-03、D190）：SPECDESK_SECRET_KEY 每一種模式都必填；用一把只在這次 smoke 使用的金鑰，
 // 下面每個子程序都從 process.env 繼承。
 process.env.SPECDESK_SECRET_KEY = randomBytes(32).toString('base64')
+/** 專案 clone 裡的 Workspace（`$SPECDESK_HOME/projects/<id>/clone/.specdesk`，P0-09）。 */
 let workspaceRoot
 let specdeskHome
-let otherWorkspace
+/** 本機的 bare repo（專案的遠端，D26）和建立它的工作目錄。 */
+let remoteRoot
+let remoteRepository
 // The configured-origin run: a fresh roster home (first run), and the self-signed TLS material of its proxy.
 let originsHome
 let tlsDir
@@ -34,7 +37,7 @@ function cleanup() {
 	cleanupPromise ??= (async () => {
 		await Promise.all([...children.keys()].map(stopChild))
 		await Promise.all([...proxies].map(proxy => new Promise((resolve) => { proxy.closeAllConnections(); proxy.close(() => resolve()) })))
-		const dirs = [workspaceRoot, otherWorkspace, specdeskHome, originsHome, tlsDir].filter(dir => dir !== undefined)
+		const dirs = [specdeskHome, originsHome, tlsDir, remoteRoot].filter(dir => dir !== undefined)
 		const removed = await Promise.allSettled(dirs.map(dir => rm(dir, { recursive: true, force: true, maxRetries: 5 })))
 		const failures = removed.filter(result => result.status === 'rejected').map(result => result.reason)
 		if (failures.length > 0) throw new AggregateError(failures, 'Server smoke cleanup could not remove its temporary directories.')
@@ -62,28 +65,32 @@ let auth
 const sessions = new Map()
 let failed = false
 try {
-	// The temporary Workspace stays under the repository (a Git work tree, which the server requires).
-	// 原本放在這裡是為了讓 Adapter 解析到 repository 的 widget-core；Adapter 移出版控後（D188）只剩 Git 的理由。
-	workspaceRoot = await mkdtemp(join(process.cwd(), '.specdesk-server-smoke-'))
-	// Access rosters live in a private SPECDESK_HOME, never the developer's ~/.specdesk.
+	// Access rosters and the platform database live in a private SPECDESK_HOME, never the developer's ~/.specdesk.
 	specdeskHome = await mkdtemp(join(tmpdir(), 'specdesk-smoke-home-'))
-	otherWorkspace = await mkdtemp(join(tmpdir(), 'specdesk-smoke-other-'))
-	// Git is required: the other Workspace sits in its own work tree (the main one is under the repository).
-	execFileSync('git', ['init', '-q', otherWorkspace])
 
 	// Tokens are created through the CLI exactly as a user would (accepted identity decision D17).
 	const cliBaseEnv = { ...process.env, SPECDESK_HOME: specdeskHome }
 	const specdeskCli = (...args) => execFileSync(process.execPath, ['bin/specdesk.mjs', ...args], { encoding: 'utf8', env: cliBaseEnv })
 
-	// A current-schema Workspace from specdesk init (the manifest and the Access presets file at the root).
-	// Kit 建置、Adapter 和 `specdesk components` 的部分隨後續階段的程式碼移出版控（D188）。
-	specdeskCli('init', '--workspace', workspaceRoot)
+	// P0-09：伺服器一律自己 clone 專案的 repo（D25），所以 smoke 先做本機的 bare repo 當遠端（D26）：specdesk init 在
+	// 工作目錄寫一個目前 schema 的 Workspace（manifest 和 Access presets），commit 之後 clone 成 bare repo。另外一個
+	// 沒有任何 commit 的 bare repo，給 D175 的「空 repo 拒絕」。
+	remoteRoot = await mkdtemp(join(tmpdir(), 'specdesk-smoke-remote-'))
+	const source = join(remoteRoot, 'source')
+	const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Smoke', GIT_AUTHOR_EMAIL: 'smoke@example.com', GIT_COMMITTER_NAME: 'Smoke', GIT_COMMITTER_EMAIL: 'smoke@example.com' }
+	const git = (...args) => execFileSync('git', args, { encoding: 'utf8', env: gitEnv })
+	git('init', '-q', '-b', 'main', source)
+	specdeskCli('init', '--workspace', join(source, '.specdesk'))
 	// The current product schema, from the package (the server opens it as `current`).
 	const { specdeskWorkspaceSchemaVersion } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-	if (JSON.parse(await readFile(join(workspaceRoot, 'workspace.json'), 'utf8')).schemaVersion !== specdeskWorkspaceSchemaVersion)
+	if (JSON.parse(await readFile(join(source, '.specdesk', 'workspace.json'), 'utf8')).schemaVersion !== specdeskWorkspaceSchemaVersion)
 		throw new Error('specdesk init did not write the current schemaVersion.')
-
-	specdeskCli('init', '--workspace', otherWorkspace)
+	git('-C', source, 'add', '-A')
+	git('-C', source, 'commit', '-q', '-m', 'Workspace')
+	remoteRepository = join(remoteRoot, 'spec.git')
+	git('clone', '-q', '--bare', source, remoteRepository)
+	const emptyRepository = join(remoteRoot, 'empty.git')
+	git('init', '-q', '--bare', emptyRepository)
 
 	const probe = createServer()
 	await new Promise((resolve, reject) => { probe.once('error', reject); probe.listen(0, host, resolve) })
@@ -101,7 +108,8 @@ try {
 			PORT: String(port),
 			NITRO_HOST: host,
 			NITRO_PORT: String(port),
-			SPECDESK_WORKSPACE_ROOT: workspaceRoot,
+			// 還沒有依專案區分的路由（P0-17 之前）服務的專案；伺服器啟動時它還不存在，G0 之後才可以用。
+			SPECDESK_DEV_PROJECT: 'smoke',
 			// 平台設定的對外網址（P0-03）：直接啟動的伺服器也接受這個 origin。
 			SPECDESK_PUBLIC_URL: 'https://specdesk-env.test',
 		},
@@ -131,12 +139,17 @@ try {
 	if (serverOutput.includes(process.env.SPECDESK_SECRET_KEY))
 		throw new Error('The server printed SPECDESK_SECRET_KEY.')
 
+	// 專案和它的 G0，全程透過 HTTP（P0-18 的精靈呼叫的同一組路由）。
+	const smoke = await bootstrapProject(specdeskCli, { username: 'smoke-admin', slug: 'smoke', remote: remoteRepository, home: specdeskHome })
+	workspaceRoot = smoke.workspaceRoot
+	await smokeG0Refusals(smoke, { remote: remoteRepository, empty: emptyRepository })
+
 	const anonymous = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)
 	if (anonymous.status !== 401 || (await anonymous.json()).code !== 'auth.required')
 		throw new Error(`An unauthenticated /api read returned HTTP ${anonymous.status}, expected 401 auth.required.`)
 
 	// 專案的 token（P0-07）：成員登入 Workbench 之後替自己建立，名冊不再發 token。
-	const token = await issueProjectToken(specdeskCli, 'smoke-agent', 'UX,專案設定', 'agent')
+	const token = await issueProjectToken(specdeskCli, 'smoke-agent', 'UX,專案設定', 'agent', 'smoke')
 	auth = { authorization: `Bearer ${token}` }
 	// 另一個專案的 token 一律拒絕（D123）：smoke-agent 建立一個專案，替自己發那個專案的 token。
 	specdeskCli('project', 'create', 'smoke-other', '--name', 'Other', '--admin', 'smoke-agent')
@@ -160,12 +173,12 @@ try {
 		throw new Error(`/.well-known/* returned HTTP ${wellKnown.status}, expected a JSON 404.`)
 
 	const workspace = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`, { headers: auth })
-	if (workspace.status !== 200) throw new Error(`Selected Workspace route returned HTTP ${workspace.status}.`)
+	if (workspace.status !== 200) throw new Error(`The project's Workspace route returned HTTP ${workspace.status}.`)
 	const body = await workspace.json()
 	if (body.resource?.schemaVersion !== specdeskWorkspaceSchemaVersion || body.inspection?.state !== 'current')
-		throw new Error(`Selected Workspace route returned an unexpected body: ${JSON.stringify(body)}`)
+		throw new Error(`The project's Workspace route returned an unexpected body: ${JSON.stringify(body)}`)
 
-	console.log(`Nitro smoke passed: health, 401 without a token, for another project's token and for a session cookie on /mcp, a project token created in the Workbench session on /api and /mcp, and the selected Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
+	console.log(`Nitro smoke passed: health, a project created and connected to a local bare repository through G0 over HTTP (verify, clone, an empty repository and a bound repository refused, an SSH key with only its public key shown), 401 without a token, for another project's token and for a session cookie on /mcp, a project token created in the Workbench session on /api and /mcp, and the project's Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
 
 	await smokeAccessPresets(specdeskCli)
 
@@ -223,7 +236,7 @@ async function smokeLoopbackOnlyCli() {
 	const cliEnv = { ...process.env, SPECDESK_HOME: specdeskHome }
 	for (const name of ['HOST', 'NITRO_HOST', 'NITRO_PORT', 'NITRO_UNIX_SOCKET']) delete cliEnv[name]
 
-	const refused = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--workspace', workspaceRoot], {
+	const refused = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--project', 'smoke'], {
 		encoding: 'utf8',
 		env: { ...cliEnv, HOST: '0.0.0.0', PORT: String(port) },
 		timeout: 15_000,
@@ -231,7 +244,7 @@ async function smokeLoopbackOnlyCli() {
 	if (refused.status !== 2 || !refused.stderr.includes('takes its bind address from --host only'))
 		throw new Error(`specdesk dev did not refuse HOST=0.0.0.0 (exit ${refused.status}).\n${refused.stdout}${refused.stderr}`)
 	// A wildcard bind needs at least one configured origin (Rule 01a12500-a9c5-74e6-868a-2a6f4a5f3315).
-	const wildcard = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--workspace', workspaceRoot, '--host', '0.0.0.0'], {
+	const wildcard = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--project', 'smoke', '--host', '0.0.0.0'], {
 		encoding: 'utf8',
 		env: { ...cliEnv, PORT: String(port) },
 		timeout: 15_000,
@@ -267,7 +280,7 @@ async function smokeLoopbackOnlyCli() {
 
 	// Detached, so stopChild can kill the CLI and its Nitro server together as one process group.
 	// It then no longer receives a terminal's SIGINT; the signal handlers above stop it instead.
-	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--workspace', workspaceRoot], {
+	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--project', 'smoke'], {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: { ...cliEnv, PORT: String(port) },
 		detached: true,
@@ -382,7 +395,7 @@ async function smokeConfiguredOrigins() {
 		req.end(body)
 	})
 
-	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--workspace', workspaceRoot, '--host', '0.0.0.0', '--origin', lanOrigin, '--origin', secureOrigin], {
+	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--project', 'smoke', '--host', '0.0.0.0', '--origin', lanOrigin, '--origin', secureOrigin], {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: cliEnv,
 		detached: true,
@@ -392,9 +405,10 @@ async function smokeConfiguredOrigins() {
 	cli.stderr.setEncoding('utf8').on('data', chunk => output += chunk)
 	try {
 		const deadline = Date.now() + 15_000
-		// The first-run notice is printed once the roster is open, which may follow "Listening on".
+		// The first-run notice (no project yet: how to create the first platform administrator and the project) is
+		// printed once the database is open, which may follow "Listening on".
 		// /api/health 在平台資料庫完成 migration 之後才回 200（P0-04），所以也等資料庫那一行。
-		while (!output.includes('Listening on ') || !output.includes('specdesk access copy') || !output.includes('specdesk: platform database ')) {
+		while (!output.includes('Listening on ') || !output.includes('there is no project smoke yet') || !output.includes('specdesk: platform database ')) {
 			if (cli.exitCode !== null) throw new Error(`specdesk dev with configured origins exited before listening.\n${output}`)
 			if (Date.now() > deadline) throw new Error(`specdesk dev with configured origins did not start within 15 seconds.\n${output}`)
 			await new Promise(resolve => setTimeout(resolve, 100))
@@ -413,10 +427,12 @@ async function smokeConfiguredOrigins() {
 
 		// The loopback default still holds.
 		if ((await request('GET', '/api/health', {})).status !== 200) throw new Error('The loopback URL stopped answering with configured origins.')
+		// 這個資料目錄的專案：同一個 bare repo，在這個平台上走一次 G0（綁定只在同一個平台裡檢查）。
+		const originsWorkspace = (await bootstrapProject(specdeskCli, { username: 'origins-admin', slug: 'smoke', remote: remoteRepository, home: originsHome })).workspaceRoot
 
 		// Host and Origin acceptance through the LAN proxy. 專案的 token（P0-07）在 loopback URL 上登入後建立。
 		await request('GET', '/api/resources/workspace/workspace', {})
-		const token = await issueProjectToken(specdeskCli, 'origin-agent', 'UX,專案設定', 'agent')
+		const token = await issueProjectToken(specdeskCli, 'origin-agent', 'UX,專案設定', 'agent', 'smoke')
 		const bearer = { authorization: `Bearer ${token}` }
 		// 寫入路由改用 PUT /api/access-presets（見 smokeLoopbackOnlyCli）：通過 gate 的請求由路由以 auth.scope_denied 拒絕。
 		const presetsBody = JSON.stringify({ expectedRevision: null, presets: [] })
@@ -456,9 +472,9 @@ async function smokeConfiguredOrigins() {
 		const password = 'smoke test passphrase'
 		const set = await viaProxy(lanOrigin, 'POST', '/api/auth/set-password', { 'content-type': 'application/json', origin: lanOrigin }, JSON.stringify({ token: ownerLink[2], password }))
 		if (set.status !== 200) throw new Error(`Setting the password on ${lanOrigin} returned HTTP ${set.status}: ${set.body}`)
-		specdeskCli('member', 'add', 'smoke-owner', '--all-keys', '--account', 'smoke-owner', '--workspace', workspaceRoot)
-		// P0-06：誰是成員由平台資料庫決定；選定的 Workspace 登記成專案，平台管理員用 CLI 把帳號加成專案管理。
-		specdeskCli('project', 'admin', 'add', transitionalSlug(specdeskCli), 'smoke-owner')
+		specdeskCli('member', 'add', 'smoke-owner', '--all-keys', '--account', 'smoke-owner', '--workspace', originsWorkspace)
+		// P0-06：誰是成員由平台資料庫決定；平台管理員用 CLI 把帳號加成專案管理。
+		specdeskCli('project', 'admin', 'add', 'smoke', 'smoke-owner')
 		const signIn = target => viaProxy(target, 'POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin: target }, JSON.stringify({ identifier: 'smoke-owner', password }))
 		const lanLogin = await signIn(lanOrigin)
 		const lanCookie = String(lanLogin.headers['set-cookie'] ?? '')
@@ -513,26 +529,92 @@ async function smokeConfiguredOrigins() {
 	}
 }
 
+/**
+ * 建立第一位平台管理員（CLI，伺服器執行中也可以，D193）、用設定連結設定密碼、登入，再透過 HTTP 建立專案並走完
+ * G0（P0-09）：設定遠端 → 本機 repo 不需要認證 → 驗證（讀寫、預設分支、Workspace）→ clone，專案進入「正常」。
+ * 回傳 clone 裡的 Workspace 根目錄和這位管理員的 JSON 請求函式。
+ */
+async function bootstrapProject(specdeskCli, { username, slug, remote, home }) {
+	const origin = `http://${host}:${port}`
+	const link = specdeskCli('account', 'create', username, '--admin').match(/specdesk_setup_[a-z2-7]{52}/u)?.[0]
+	if (!link) throw new Error('specdesk account create printed no setup link.')
+	const password = `${username} smoke passphrase`
+	const set = await request('POST', '/api/auth/set-password', { 'content-type': 'application/json', origin }, JSON.stringify({ token: link, password }))
+	if (set.status !== 200) throw new Error(`Setting the password of ${username} returned HTTP ${set.status}: ${set.body}`)
+	const login = await request('POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin }, JSON.stringify({ identifier: username, password }))
+	const cookie = String(login.headers['set-cookie'] ?? '').split(';', 1)[0]
+	if (login.status !== 200 || !cookie) throw new Error(`Signing ${username} in returned HTTP ${login.status}: ${login.body}`)
+	const json = async (method, path, payload) => {
+		const response = await request(method, path, { cookie, origin, 'content-type': 'application/json' }, payload === undefined ? undefined : JSON.stringify(payload))
+		return { status: response.status, body: response.body === '' ? {} : JSON.parse(response.body), text: response.body }
+	}
+	const expect = (response, status, what) => {
+		if (response.status !== status) throw new Error(`${what} returned HTTP ${response.status}, expected ${status}: ${response.text}`)
+		return response.body
+	}
+	const created = expect(await json('POST', '/api/projects', { name: `Smoke ${slug}`, slug }), 201, 'Creating the project')
+	if (created.project.phase !== 'setup') throw new Error(`A new project is ${created.project.phase}, expected setup.`)
+	// G0 完成前，還沒有依專案區分的路由回應「尚未設定」（29 §8）。
+	if (slug === 'smoke') {
+		const early = await request('GET', '/api/resources/workspace/workspace', { cookie })
+		if (early.status !== 409 || JSON.parse(early.body).code !== 'project.not_configured')
+			throw new Error(`A project being set up answered HTTP ${early.status}, expected 409 project.not_configured: ${early.body}`)
+	}
+	expect(await json('PUT', `/api/projects/${slug}/repository`, { remoteUrl: remote }), 200, 'Setting the remote')
+	const noCredential = await json('POST', `/api/projects/${slug}/repository/verify`)
+	if (noCredential.status !== 409 || noCredential.body.code !== 'repository.no_credential') throw new Error(`Verifying without a credential returned HTTP ${noCredential.status}: ${noCredential.text}`)
+	expect(await json('PUT', `/api/projects/${slug}/repository/credential`, { kind: 'none' }), 200, 'Setting the credential of a local repository')
+	const verified = expect(await json('POST', `/api/projects/${slug}/repository/verify`), 200, 'Verifying the connection')
+	if (verified.effectiveDefaultBranch !== 'main' || verified.workspaceFound !== true || verified.backupRefKind !== 'ref')
+		throw new Error(`The verification reported ${JSON.stringify(verified)}.`)
+	const cloned = expect(await json('POST', `/api/projects/${slug}/repository/clone`), 200, 'Cloning the repository')
+	if (cloned.project.phase !== 'ready') throw new Error(`G0 left the project ${cloned.project.phase}, expected ready (the repository has a Workspace).`)
+	return { json, expect, projectId: created.project.id, workspaceRoot: join(home, 'projects', created.project.id, 'clone', '.specdesk') }
+}
+
+/** G0 拒絕的情境：已經被綁定的 repo（D136）、空的 repo（D175），以及服務產生的 SSH 金鑰只回傳公鑰（23 §7）。 */
+async function smokeG0Refusals(smoke, { remote, empty }) {
+	smoke.expect(await smoke.json('POST', '/api/projects', { name: 'Smoke empty', slug: 'smoke-empty' }), 201, 'Creating a second project')
+	const bound = await smoke.json('PUT', '/api/projects/smoke-empty/repository', { remoteUrl: `file://${remote}/` })
+	if (bound.status !== 409 || bound.body.code !== 'repository.bound') throw new Error(`Binding a repository another project holds returned HTTP ${bound.status}: ${bound.text}`)
+	smoke.expect(await smoke.json('PUT', '/api/projects/smoke-empty/repository', { remoteUrl: empty }), 200, 'Setting an empty remote')
+	smoke.expect(await smoke.json('PUT', '/api/projects/smoke-empty/repository/credential', { kind: 'none' }), 200, 'Setting the credential')
+	const emptyVerify = await smoke.json('POST', '/api/projects/smoke-empty/repository/verify')
+	if (emptyVerify.status !== 422 || emptyVerify.body.code !== 'repository.empty' || !emptyVerify.body.message.includes('first commit'))
+		throw new Error(`Verifying an empty repository returned HTTP ${emptyVerify.status}: ${emptyVerify.text}`)
+	smoke.expect(await smoke.json('POST', '/api/projects', { name: 'Smoke SSH', slug: 'smoke-ssh' }), 201, 'Creating a third project')
+	smoke.expect(await smoke.json('PUT', '/api/projects/smoke-ssh/repository', { remoteUrl: 'git@git.example.invalid:smoke/spec.git' }), 200, 'Setting an SSH remote')
+	const generated = await smoke.json('PUT', '/api/projects/smoke-ssh/repository/credential', { kind: 'ssh_generate' })
+	if (generated.status !== 200 || !generated.body.credential?.publicKey?.startsWith('ssh-ed25519 ') || generated.text.includes('PRIVATE KEY'))
+		throw new Error(`Generating an SSH key returned HTTP ${generated.status}: ${generated.text}`)
+	const shown = await smoke.json('GET', '/api/projects/smoke-ssh/repository')
+	if (shown.status !== 200 || shown.text.includes('PRIVATE KEY') || shown.body.repository?.credential?.fingerprint !== generated.body.credential.fingerprint)
+		throw new Error(`The repository view returned HTTP ${shown.status}: ${shown.text}`)
+	// 沒有主機金鑰時不連線就拒絕（不自動信任第一次連線）。
+	const noHostKey = await smoke.json('POST', '/api/projects/smoke-ssh/repository/verify')
+	if (noHostKey.status !== 422 || noHostKey.body.failure !== 'host_key') throw new Error(`Verifying an SSH remote without known hosts returned HTTP ${noHostKey.status}: ${noHostKey.text}`)
+}
+
 // The Access presets on HTTP (Clause 01a11c09-a50e-7531-b16e-74ba685c6bad) and the permission keys: a human Owner's
 // Workbench session edits the Workspace's presets file; an Agent's token is refused that edit
 // (`presets.manage` is humanOnly); and the CLI applies the new preset from the Workspace file.
 /**
- * 專案的 token（P0-07，22 §1.2）照使用者的做法建立：CLI 建立帳號、用設定連結設定密碼、CLI 把帳號加進選定 Workspace 的
- * 專案並給職責（D193），登入 Workbench，再用 session cookie 建立 token。回傳 token 字串。
+ * 專案的 token（P0-07，22 §1.2）照使用者的做法建立：CLI 建立帳號、用設定連結設定密碼、CLI 把帳號加進專案 `slug` 並給
+ * 職責（D193），登入 Workbench，再用 session cookie 建立 token。回傳 token 字串。
  */
-async function issueProjectToken(specdeskCli, username, roles, type) {
+async function issueProjectToken(specdeskCli, username, roles, type, slug) {
 	const origin = `http://${host}:${port}`
 	const link = specdeskCli('account', 'create', username).match(/specdesk_setup_[a-z2-7]{52}/u)?.[0]
 	if (!link) throw new Error('specdesk account create printed no setup link.')
 	const password = `${username} smoke passphrase`
 	const set = await request('POST', '/api/auth/set-password', { 'content-type': 'application/json', origin }, JSON.stringify({ token: link, password }))
 	if (set.status !== 200) throw new Error(`Setting the password of ${username} returned HTTP ${set.status}: ${set.body}`)
-	specdeskCli('project', 'member', 'add', transitionalSlug(specdeskCli), username, '--role', roles)
+	specdeskCli('project', 'member', 'add', slug, username, '--role', roles)
 	const login = await request('POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin }, JSON.stringify({ identifier: username, password }))
 	const cookie = String(login.headers['set-cookie'] ?? '').split(';', 1)[0]
 	if (login.status !== 200 || !cookie) throw new Error(`Signing ${username} in returned HTTP ${login.status}: ${login.body}`)
 	sessions.set(username, cookie)
-	return createTokenFor(username, transitionalSlug(specdeskCli), type)
+	return createTokenFor(username, slug, type)
 }
 
 /** 已經登入的帳號替自己在 `slug` 建立 token（`POST /api/projects/:slug/tokens`，只有這個回應帶 token 字串）。 */
@@ -548,12 +630,6 @@ async function createTokenFor(username, slug, type) {
 	return secret
 }
 
-/** 選定的 Workspace 登記成的專案（P0-06）的 slug：`local-` 加雜湊，`specdesk project list` 列得出來。 */
-function transitionalSlug(specdeskCli) {
-	const slug = specdeskCli('project', 'list').match(/local-[0-9a-f]{24}/u)?.[0]
-	if (!slug) throw new Error('specdesk project list did not list the selected Workspace as a project.')
-	return slug
-}
 
 async function smokeAccessPresets(specdeskCli) {
 	const origin = `http://${host}:${port}`
@@ -565,7 +641,7 @@ async function smokeAccessPresets(specdeskCli) {
 	const set = await request('POST', '/api/auth/set-password', { 'content-type': 'application/json', origin }, JSON.stringify({ token: link, password }))
 	if (set.status !== 200) throw new Error(`Setting the Owner's password returned HTTP ${set.status}: ${set.body}`)
 	specdeskCli('member', 'add', 'smoke-owner', '--kind', 'human', '--preset', 'Owner', '--account', 'presets-owner', '--workspace', workspaceRoot)
-	specdeskCli('project', 'admin', 'add', transitionalSlug(specdeskCli), 'presets-owner')
+	specdeskCli('project', 'admin', 'add', 'smoke', 'presets-owner')
 	const login = await request('POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin }, JSON.stringify({ identifier: 'presets-owner', password }))
 	const cookie = String(login.headers['set-cookie'] ?? '').split(';', 1)[0]
 	if (login.status !== 200 || !cookie) throw new Error(`Signing the Owner in returned HTTP ${login.status}: ${login.body}`)

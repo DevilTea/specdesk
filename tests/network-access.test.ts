@@ -207,8 +207,8 @@ describe('specdesk dev refusals', () => {
 	function refused(args: readonly string[], env: Readonly<Record<string, string>> = {}) {
 		const childEnv: Record<string, string | undefined> = { ...process.env, SPECDESK_HOME: join(base, 'home'), PORT: '3999', ...env }
 		for (const name of ['HOST', 'NITRO_HOST', 'NITRO_PORT', 'NITRO_SSL_CERT', 'NITRO_SSL_KEY']) if (!(name in env)) delete childEnv[name]
-		const result = spawnSync(process.execPath, [CLI, 'dev', '--workspace', workspace, ...args], { encoding: 'utf8', env: childEnv, timeout: 20_000 })
-		expect(result.stdout).not.toContain('serving Workspace')
+		const result = spawnSync(process.execPath, [CLI, 'dev', '--project', 'design', ...args], { encoding: 'utf8', env: childEnv, timeout: 20_000 })
+		expect(result.stdout).not.toContain('serving')
 		return { status: result.status, stderr: result.stderr }
 	}
 

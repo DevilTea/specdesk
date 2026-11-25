@@ -1,7 +1,6 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { realpath, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createApp, createRouter, toNodeListener } from 'h3'
@@ -36,12 +35,14 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { redactCredentials } from '../src/server/access/credentials'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { createProjectWriteGate, guardProjectWrite } from '../src/server/projects/write-gate'
-import { transitionalProjectId } from '../src/server/projects/transitional'
 import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { addTransitionalProjectMember, createPasswordAccount, provisionAccount, signIn } from './support/accounts'
+import { resolveSpecdeskHome } from '../src/server/access/store'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { createG0Project, type G0Project } from './support/g0'
+import { addWorkspaceProjectMember, createPasswordAccount, provisionAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -62,18 +63,22 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: DatabaseKind) => {
 	let root: string
+	let g0: G0Project
 	let server: Server
 	let origin: string
 	let database: TestDatabaseTarget
 	let slug: string
 
 	beforeAll(async () => {
-		root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-tokens-http-')))
-		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
-		startServerRuntime({ transitionalWorkspaceRoot: root, projects: getProjectService })
 		database = await createTestDatabase(kind)
 		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		await startPlatformDatabase(database.config)
+		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務它。
+		g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
+			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }),
+		})
+		root = await realpath(g0.workspaceRoot)
+		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
 		const app = createApp()
 		app.use(createLoopbackGuardHandler({}))
 		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
@@ -101,7 +106,7 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		server = createServer(toNodeListener(app))
 		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 		origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-		slug = transitionalProjectId(root)
+		slug = g0.slug
 	})
 
 	afterAll(async () => {
@@ -114,14 +119,15 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		resetTokenFailureLimiter()
 		setPlatformConfig(undefined)
 		await database.dispose()
-		await rm(root, { recursive: true, force: true })
+		await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
+		await g0.remote.dispose()
 	})
 
 	/** 專案成員：登入的帳號，給它這些範本的職責。 */
-	async function member(templates: NonNullable<Parameters<typeof addTransitionalProjectMember>[2]>['templates']): Promise<Member> {
+	async function member(templates: NonNullable<Parameters<typeof addWorkspaceProjectMember>[2]>['templates']): Promise<Member> {
 		const accounts = await getAccountService()
 		const account = await createPasswordAccount({ accounts })
-		await addTransitionalProjectMember(root, account.id, { accounts, ...(templates ? { templates } : {}) })
+		await addWorkspaceProjectMember(root, account.id, { accounts, ...(templates ? { templates } : {}) })
 		const cookie = await signIn(origin, account)
 		return { id: account.id, cookie: `${cookie.name}=${cookie.value}` }
 	}
@@ -307,7 +313,7 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		it('never gives a platform administrator\'s token the platform role: archiving needs project.admin in the token (22 §1.2)', async () => {
 			const accounts = await getAccountService()
 			const platformAdmin = await createPasswordAccount({ accounts, admin: true })
-			await addTransitionalProjectMember(root, platformAdmin.id, { accounts, templates: ['ux'] })
+			await addWorkspaceProjectMember(root, platformAdmin.id, { accounts, templates: ['ux'] })
 			const cookie = await signIn(origin, platformAdmin)
 			const token = await createToken({ id: platformAdmin.id, cookie: `${cookie.name}=${cookie.value}` }, { type: 'personal', permissions: ['ui.write'] })
 			const refused = await send('POST', `/api/projects/${slug}/archive`, bearer(token.secret))

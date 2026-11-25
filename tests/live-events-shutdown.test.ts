@@ -6,6 +6,9 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { withPlatformProjects } from '../src/cli/platform-database'
+import { createG0Project } from './support/g0'
+
 import { bearer, provisionToken } from './support/access'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -37,18 +40,21 @@ async function freePort(): Promise<number> {
 }
 
 async function start(mode: 'server' | 'cli'): Promise<{ child: ChildProcess; origin: string; token: string; output: () => string }> {
-	const root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-shutdown-')))
-	cleanups.push(() => rm(root, { recursive: true, force: true }))
-	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
 	// 每個伺服器自己的資料目錄：同一個資料目錄只能有一個實例（D191），並行的測試不能共用測試的 SPECDESK_HOME。
 	const home = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-shutdown-home-')))
 	cleanups.push(() => rm(home, { recursive: true, force: true }))
-	const token = await provisionToken(root, { nickname: 'lead', kind: 'agent', preset: 'editor' }, { home })
+	// P0-09：專案由 G0 建立（本機的 bare repo），伺服器服務 `--project` 指定的專案。
+	const project = await withPlatformProjects({ ...process.env, SPECDESK_HOME: home }, services => createG0Project(services, {
+		dataDirectory: home,
+		prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }),
+	}))
+	cleanups.push(project.remote.dispose)
+	const token = await provisionToken(project.workspaceRoot, { nickname: 'lead', kind: 'agent', preset: 'editor' }, { home })
 	const port = await freePort()
 	const args = mode === 'server'
 		? [join(REPOSITORY_ROOT, '.output', 'server', 'index.mjs')]
-		: [join(REPOSITORY_ROOT, 'bin', 'specdesk.mjs'), 'dev', '--workspace', root]
-	const env: NodeJS.ProcessEnv = { ...process.env, SPECDESK_HOME: home, PORT: String(port), NITRO_PORT: String(port), ...(mode === 'server' ? { HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', SPECDESK_WORKSPACE_ROOT: root } : {}) }
+		: [join(REPOSITORY_ROOT, 'bin', 'specdesk.mjs'), 'dev', '--project', project.slug]
+	const env: NodeJS.ProcessEnv = { ...process.env, SPECDESK_HOME: home, PORT: String(port), NITRO_PORT: String(port), ...(mode === 'server' ? { HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1', SPECDESK_DEV_PROJECT: project.slug } : {}) }
 	delete env.NITRO_SHUTDOWN_TIMEOUT
 	delete env.NITRO_SHUTDOWN_DISABLED
 	const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env })

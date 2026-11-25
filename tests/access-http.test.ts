@@ -1,7 +1,6 @@
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -32,15 +31,17 @@ import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { LOOPBACK_ONLY_NETWORK, resolveNetworkConfig, setServerNetwork, type NetworkConfig } from '../src/server/network-access'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { createG0Project, type G0Project } from './support/g0'
 import { getPlatformConfig, loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { AccountService } from '../src/platform/accounts/service'
 import { ProjectService } from '../src/platform/projects/service'
 import { TokenService } from '../src/platform/projects/tokens'
-import { getProjectService } from '../src/server/platform-projects'
 import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { presetKeys, provisionToken, provisionTokenDetails } from './support/access'
-import { addTransitionalProjectMember, createPasswordAccount, provisionAccount, type TestAccount } from './support/accounts'
+import { addWorkspaceProjectMember, createPasswordAccount, provisionAccount, type TestAccount } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { BUILT_IN_ACCESS_PRESETS, PERMISSION_KEYS } from '../src/application/access/keys'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -50,6 +51,7 @@ const VIEW_ID = '11111111-1111-4111-8111-111111111111'
 const presetsBody = { expectedRevision: null, presets: [] }
 
 let root: string
+let g0: G0Project
 let server: Server
 let origin: string
 let agentToken: string
@@ -60,14 +62,17 @@ let database: TestDatabaseTarget
 const previous = { origin: process.env.SPECDESK_SERVER_ORIGIN }
 
 beforeAll(async () => {
-	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-access-http-')))
-	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
-	startServerRuntime({ transitionalWorkspaceRoot: root })
 	// /api/health 在平台資料庫開啟並完成 migration 之後才回 200（P0-04），和實際的伺服器一樣先啟動資料庫。
 	// 平台帳號（P0-05）用平台設定的 session 子金鑰和政策。
 	database = await createTestDatabase('sqlite')
 	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 	await startPlatformDatabase(database.config)
+	// P0-09：專案由 G0 建立，Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務 devProject。
+	g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
+		prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }),
+	})
+	root = await realpath(g0.workspaceRoot)
+	startServerRuntime({ projects: getProjectService, devProject: g0.slug })
 
 	server = createServer(toNodeListener(buildApp()))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -115,13 +120,15 @@ afterAll(async () => {
 	resetAccountService()
 	resetTokenService()
 	resetTokenFailureLimiter()
+	resetProjectService()
 	setPlatformConfig(undefined)
 	await database.dispose()
 	for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value
 	}
-	await rm(root, { recursive: true, force: true })
+	await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
+	await g0.remote.dispose()
 })
 
 const json = (body: unknown, headers: Record<string, string> = {}) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
@@ -181,7 +188,7 @@ describe('platform account sign-in on the roster (P0-05)', () => {
 		await (await transitionalProject().then(project => project.access())).refresh(true)
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(403)
 		// 加進專案的成員（平台資料庫）之後，下一個請求就能讀（D122），名冊連結的 key 也跟著生效。
-		await addTransitionalProjectMember(root, stranger.id, { accounts: await getAccountService() })
+		await addWorkspaceProjectMember(root, stranger.id, { accounts: await getAccountService() })
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(200)
 		// 名冊的 members.manage（名冊管理、發 token）只在也有資料庫的 project.admin 時生效：沒有職責的成員拿不到。
 		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie } })).json()).toMatchObject({ member: { nickname: 'stranger', keys: ['workspace.read', 'product-kit.source.read', 'presets.manage'] }, project: { roleIds: [], permissions: [] } })
@@ -660,7 +667,7 @@ describe('Owner administration over the loopback cookie session', () => {
 		const meiCookie = meiLogin.headers.get('set-cookie')!.split(';', 1)[0]!
 		// P0-06：名冊連結只在帳號是專案成員時才多給名冊的 key；還不是成員時沒有任何權限。
 		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: null, account: { username: meiAccount.username } })
-		await addTransitionalProjectMember(root, meiAccount.id, { accounts: await getAccountService() })
+		await addWorkspaceProjectMember(root, meiAccount.id, { accounts: await getAccountService() })
 		expect(await (await fetch(`${origin}/api/session`, { headers: { cookie: meiCookie } })).json()).toMatchObject({ member: { nickname: 'mei', kind: 'human', keys: presetKeys('reviewer'), label: { preset: { id: 'reviewer', name: 'Reviewer' } } } })
 		expect((await fetch(`${origin}/api/access/members`, { headers: { cookie: meiCookie } })).status).toBe(403)
 		// Unlinking takes the roster keys away from that session at once; the account stays a project member who reads (D122).

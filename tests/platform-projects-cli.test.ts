@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { transitionalProjectId } from '../src/server/projects/transitional'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
 
@@ -19,7 +18,7 @@ let slug: string
 
 beforeAll(async () => {
 	server = await startWorkbenchServer()
-	slug = transitionalProjectId(server.workspaceRoot)
+	slug = server.project.slug
 }, 60_000)
 
 afterAll(async () => {
@@ -32,7 +31,7 @@ function specdesk(args: readonly string[]) {
 }
 
 describe('specdesk project while the server runs (D193)', () => {
-	it('adds a project administrator to the transitional project, who reads on the next request; the change is audited', async () => {
+	it('adds a project administrator to the served project, who reads on the next request; the change is audited', async () => {
 		const account = await createPasswordAccount({ home: server.home })
 		const cookie = await signIn(server.origin, account)
 		const headers = { cookie: `${cookie.name}=${cookie.value}` }
@@ -44,6 +43,9 @@ describe('specdesk project while the server runs (D193)', () => {
 		expect(specdesk(['account', 'audit', '--limit', '5']).stdout).toContain('project.admin_assigned')
 		const shown = specdesk(['project', 'show', slug])
 		expect(shown.stdout).toMatch(new RegExp(`${account.username}\\s+active\\s+專案管理`, 'u'))
+		// G0 的設定（P0-09）：只讀檢視，沒有機密。
+		expect(shown.stdout).toContain(`Repository: ${server.project.remote.path} (Workspace .specdesk, default branch main, verified `)
+		expect(shown.stdout).toContain('Credential: none.')
 	})
 
 	it('creates a project, manages its members by role name, and keeps the last project administrator', async () => {

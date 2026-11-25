@@ -552,10 +552,10 @@ describe('the loaded configuration', () => {
 })
 
 describe('specdesk dev', () => {
-	it('refuses to start without SPECDESK_SECRET_KEY, listing every problem before selecting a Workspace', () => {
+	it('refuses to start without SPECDESK_SECRET_KEY, listing every problem before looking at the project', () => {
 		const env: Record<string, string | undefined> = { ...process.env, SPECDESK_LOG_LEVEL: 'loud' }
 		delete env.SPECDESK_SECRET_KEY
-		const result = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'dev', '--workspace', join(home, 'no-such-workspace')], { encoding: 'utf8', env, timeout: 60_000 })
+		const result = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'dev', '--project', 'no-such-workspace'], { encoding: 'utf8', env, timeout: 60_000 })
 		expect(result.status).toBe(2)
 		expect(result.stderr).toContain('The platform configuration is invalid (2 problems)')
 		expect(result.stderr).toContain('SPECDESK_SECRET_KEY is not set')
@@ -564,42 +564,34 @@ describe('specdesk dev', () => {
 		expect(result.stderr).not.toContain('no-such-workspace')
 	})
 
-	it('passes the secrets only to the server it starts, never to git', () => {
+	it('passes the secrets only to the server it starts, never to git or esbuild', () => {
 		// git 的替身：記下自己拿到的環境變數，再交給真的 git。
 		const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
 		const shimDirectory = temporaryDirectory('specdesk-config-git-shim-')
 		const log = join(shimDirectory, 'git-env.log')
 		writeFileSync(join(shimDirectory, 'git'), `#!/bin/sh\nenv >> "${log}"\nexec "${realGit}" "$@"\n`)
 		chmodSync(join(shimDirectory, 'git'), 0o755)
-		// Workspace 放在 TMPDIR（測試設定讓它是一個 Git work tree）底下。
-		const root = join(mkdtempSync(join(tmpdir(), 'specdesk-config-ws-')), 'design')
-		temporaryDirectories.push(join(root, '..'))
 		const key = newKey()
 		const env = { ...process.env, PATH: `${shimDirectory}:${process.env.PATH}`, SPECDESK_SECRET_KEY: key, SPECDESK_DATABASE_URL: 'postgres://specdesk:db-pass-0123456789@db.internal/specdesk' }
-		const init = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'init', '--workspace', root], { encoding: 'utf8', env, timeout: 60_000 })
-		expect(init.status, init.stderr).toBe(0)
 		writeFileSync(log, '')
 		// CLI 本身的每一個子程序（esbuild 的 service、git 等）都記下來：預先載入的模組包住 child_process。
 		const childLog = join(shimDirectory, 'children.log')
 		writeFileSync(childLog, '')
 		const recorder = resolve('tests/support/record-child-env.mjs')
-		// NITRO_SSL_CERT 讓 specdesk dev 在 git 檢查之後、啟動伺服器之前拒絕。
-		const dev = spawnSync(process.execPath, ['--import', recorder, resolve('bin/specdesk.mjs'), 'dev', '--workspace', root], {
+		// NITRO_SSL_CERT 讓 specdesk dev 在啟動伺服器之前拒絕。
+		const dev = spawnSync(process.execPath, ['--import', recorder, resolve('bin/specdesk.mjs'), 'dev', '--project', 'design'], {
 			encoding: 'utf8',
 			env: { ...env, NITRO_SSL_CERT: 'cert', SPECDESK_TEST_CHILD_ENV_LOG: childLog, SPECDESK_SECRET_KEY_PREVIOUS_FILE: secretFile(`${newKey()}\n`) },
 			timeout: 60_000,
 		})
 		expect(dev.status, dev.stderr).toBe(2)
 		expect(dev.stderr).toContain('NITRO_SSL_CERT and NITRO_SSL_KEY are not supported')
-		const recorded = readFileSync(log, 'utf8')
-		expect(recorded, 'git was not run').toContain('PATH=')
-		expect(recorded).not.toContain('SPECDESK_SECRET_KEY')
-		expect(recorded).not.toContain(key)
-		expect(recorded).not.toContain('db-pass-0123456789')
+		// P0-09 起 specdesk dev 不再檢查本機的 checkout，CLI 不執行 git；伺服器的 git 在隔離的環境裡執行，只帶 PATH
+		// 和專案的認證（tests/g0-git.test.ts）。
+		expect(readFileSync(log, 'utf8')).toBe('')
 		const children = readFileSync(childLog, 'utf8').trim().split('\n').filter(line => line !== '').map(line => JSON.parse(line) as { command: string; secrets: string[] })
-		// 前提：第一次打包就啟動了 esbuild 的 service，之後也跑了 git。
+		// 前提：第一次打包就啟動了 esbuild 的 service。
 		expect(children.some(child => /esbuild/u.test(child.command)), JSON.stringify(children)).toBe(true)
-		expect(children.some(child => /(^|\/)git$/u.test(child.command)), JSON.stringify(children)).toBe(true)
 		expect(children.filter(child => child.secrets.length > 0)).toEqual([])
 	})
 

@@ -218,8 +218,9 @@ function emittedCodes(): Map<string, string> {
  * CLI-only access store and `--preset`, and internal sentinels.
  * 平台資料庫的代碼（P0-04）和實例守衛的代碼（P0-08）只出現在伺服器啟動失敗或停止前的 log 裡，伺服器隨即結束，
  * Workbench 不會收到。專案的代碼（P0-06 起 `project.*`）會出現在專案管理的回應和過渡期路由的狀態拒絕裡，每個都要有自己的句子。
+ * 遠端 URL 的代碼（P0-09 的 `remote.*`）只在伺服器內部，送出去之前一律換成 `repository.invalid_remote`。
  */
-const NAMESPACE_ONLY = /^(?:protocol|discovery|lease|time|revision|database|instance)\.|^access\.(?:home_inside_workspace|preset_not_found|roster_exists|store_root_mismatch|store_unsafe|workspace_invalid)$/
+const NAMESPACE_ONLY = /^(?:protocol|discovery|lease|time|revision|database|instance|remote)\.|^access\.(?:home_inside_workspace|preset_not_found|roster_exists|store_root_mismatch|store_unsafe|workspace_invalid)$/
 
 describe('Workbench copy for server diagnostics', () => {
 	const codes = emittedCodes()

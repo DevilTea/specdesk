@@ -4,12 +4,17 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { withPlatformProjects } from '../../src/cli/platform-database'
 import { provisionToken } from './access'
-import { provisionAccount, signIn, type TestAccount } from './accounts'
+import { createPasswordAccount, provisionAccount, signIn, type TestAccount } from './accounts'
+import { createG0Project, type G0Project } from './g0'
 
 export type WorkbenchServer = Readonly<{
 	origin: string
+	/** 專案 clone 裡的 Workspace（P0-09：伺服器自己從遠端 clone，`$home/projects/<id>/clone/.specdesk`）。 */
 	workspaceRoot: string
+	/** 伺服器的專案（G0 已經完成），還沒有依專案區分的路由服務它（`SPECDESK_DEV_PROJECT`）。 */
+	project: G0Project
 	/**
 	 * 這個伺服器自己的 `SPECDESK_HOME`（名冊、平台資料庫、實例守衛）。每個伺服器各用一個：同一個資料目錄只能有
 	 * 一個實例（D191），並行的測試檔不能共用測試的 `SPECDESK_HOME`。
@@ -49,32 +54,40 @@ export async function freePort(): Promise<number> {
 }
 
 /**
- * Starts the built Nitro server (`.output/server/index.mjs`, produced by `pnpm build`)
- * against a private copy of the fixture Workspace. The copy lives under the repository, a Git work
- * tree, which the server requires. `prepare`, when given, changes the private copy before the
- * server starts.
+ * Starts the built Nitro server (`.output/server/index.mjs`, produced by `pnpm build`) for a project
+ * whose repository holds the fixture Workspace. P0-09：伺服器一律自己 clone（D25），所以先做一個本機的 bare repo
+ * （D26），在這個伺服器的資料目錄和平台資料庫裡建立專案、走完 G0，再啟動伺服器，用 `SPECDESK_DEV_PROJECT` 指定
+ * 還沒有依專案區分的路由服務的專案。`prepare`, when given, changes the clone's Workspace before the server starts.
  */
 export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void> }> = {}): Promise<WorkbenchServer> {
-	const workspaceRoot = await mkdtemp(join(REPOSITORY_ROOT, '.specdesk-browser-test-'))
 	const home = await mkdtemp(join(tmpdir(), 'specdesk-browser-home-'))
 	let token: string
 	let account: TestAccount
+	let project: G0Project | undefined
 	try {
+		// 平台帳號建在這個伺服器的 SPECDESK_HOME 裡的平台資料庫，伺服器子程序開的是同一個（P0-05）。這位 Owner 是
+		// 專案唯一的專案管理（G0 的建立者）。
+		const owner = await createPasswordAccount({ home })
 		// The fixture is a current-schema Workspace (schemaVersion 1): its root holds workspace.json and
-		// access-presets.json. The private copy is served as copied.
-		await cp(WORKBENCH_FIXTURE_WORKSPACE, workspaceRoot, { recursive: true })
-		await options.prepare?.(workspaceRoot)
-		// 平台帳號建在這個伺服器的 SPECDESK_HOME 裡的平台資料庫，伺服器子程序開的是同一個（P0-05）。
-		account = await provisionAccount(workspaceRoot, { nickname: 'tester', preset: 'owner', home })
+		// access-presets.json. 放在遠端 repo 的 `.specdesk/`，G0 之後在 clone 裡。
+		project = await withPlatformProjects({ ...process.env, SPECDESK_HOME: home }, services => createG0Project(services, {
+			dataDirectory: home,
+			adminAccountId: owner.id,
+			templates: ['project-admin'],
+			prepare: workTree => cp(WORKBENCH_FIXTURE_WORKSPACE, join(workTree, '.specdesk'), { recursive: true }),
+		}))
+		await options.prepare?.(project.workspaceRoot)
+		account = await provisionAccount(project.workspaceRoot, { nickname: 'tester', preset: 'owner', home, existing: owner, project: false })
 		// 同一個人的個人 token（P0-07）：照他在專案裡的職責。
-		token = await provisionToken(workspaceRoot, { nickname: 'tester', kind: 'human', accountId: account.id }, { home })
+		token = await provisionToken(project.workspaceRoot, { nickname: 'tester', kind: 'human', accountId: account.id }, { home })
 	}
 	catch (error) {
-		// A copy that never served leaves nothing behind in the repository.
-		await rm(workspaceRoot, { recursive: true, force: true })
+		await project?.remote.dispose()
 		await rm(home, { recursive: true, force: true })
 		throw error
 	}
+	const workspaceRoot = project.workspaceRoot
+	const g0 = project
 	const port = await freePort()
 	const origin = `http://127.0.0.1:${port}`
 	let output = ''
@@ -89,7 +102,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 				PORT: String(port),
 				NITRO_HOST: '127.0.0.1',
 				NITRO_PORT: String(port),
-				SPECDESK_WORKSPACE_ROOT: workspaceRoot,
+				SPECDESK_DEV_PROJECT: g0.slug,
 				SPECDESK_HOME: home,
 			},
 		})
@@ -109,7 +122,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 
 	async function close(): Promise<void> {
 		await stop()
-		await rm(workspaceRoot, { recursive: true, force: true })
+		await g0.remote.dispose()
 		await rm(home, { recursive: true, force: true })
 	}
 
@@ -140,7 +153,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 	const state = await ready()
 	if (state === 'ready') {
 		const cookie = await signIn(origin, account)
-		return { origin, workspaceRoot, home, token, account, cookie, headers: { cookie: `${cookie.name}=${cookie.value}`, origin }, close, restart }
+		return { origin, workspaceRoot, project: g0, home, token, account, cookie, headers: { cookie: `${cookie.name}=${cookie.value}`, origin }, close, restart }
 	}
 	await close()
 	throw new Error(state === 'exited'

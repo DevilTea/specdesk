@@ -4,6 +4,7 @@ import { DatabaseError } from '../platform/database/connection'
 import { ProjectError, type ProjectService, type RoleView } from '../platform/projects/service'
 import { ProjectStateError } from '../platform/projects/state'
 import { TokenError, type TokenService } from '../platform/projects/tokens'
+import type { ProjectRepositoryStore } from '../platform/repositories/store'
 import { writeStderrLine, writeStdoutLine } from './output'
 import { cliActor, withPlatformProjects } from './platform-database'
 
@@ -23,7 +24,7 @@ directly and work while the server runs; archiving and deleting a project happen
                                              (project administration) role and, unless --settings
                                              names others, the 專案設定 (project settings) role
   project list                               Every project, its state and its project administrators
-  project show <slug>                        A project's members and roles
+  project show <slug>                        A project's repository (G0), members and roles
   project admin add <slug> <username>        Add an account as a project administrator (recorded in
                                              the platform audit log), for example to manage a project
                                              nobody manages
@@ -80,7 +81,7 @@ function table(rows: readonly (readonly string[])[]): string[] {
 	return rows.map(row => `  ${row.map((cell, column) => column === row.length - 1 ? cell : cell.padEnd(widths[column]!)).join('  ')}`.trimEnd())
 }
 
-type Services = Readonly<{ accounts: AccountService; projects: ProjectService; tokens: TokenService }>
+type Services = Readonly<{ accounts: AccountService; projects: ProjectService; tokens: TokenService; repositories: ProjectRepositoryStore }>
 
 type Command = Readonly<{
 	positionals: number
@@ -144,12 +145,23 @@ const COMMANDS: Readonly<Record<string, Command>> = {
 	},
 	show: {
 		positionals: 1, values: [], flags: [],
-		async run({ projects }, parsed, out) {
+		async run({ projects, repositories }, parsed, out) {
 			const slug = parsed.positionals[0]!
 			const { project } = await projects.getProject(slug, cliActor())
 			const roles = await projects.listRoles(slug, cliActor())
 			const members = await projects.listMembers(slug, cliActor())
 			out(`${project.slug} (${project.name}): ${project.states.join(' + ')}${project.unmanaged ? ', no active project administrator (unmanaged)' : ''}.`)
+			// G0（P0-09）：只讀檢視，沒有機密（公鑰和指紋可以顯示）。設定 G0 要 clone，在 Workbench 或 HTTP 做（D193）。
+			const repository = await repositories.view(project.id)
+			if (!repository) out('Repository: not connected yet (G0 in the Workbench).')
+			else {
+				out(`Repository: ${repository.remoteUrl} (Workspace ${repository.workspacePath}${repository.effectiveDefaultBranch ? `, default branch ${repository.effectiveDefaultBranch}` : ''}${repository.verifiedAt ? `, verified ${repository.verifiedAt}` : ', not verified'}).`)
+				const credential = repository.credential
+				out(credential === null
+					? 'Credential: none set.'
+					: `Credential: ${credential.kind}${credential.fingerprint ? ` ${credential.fingerprint}` : ''}${credential.expiresAt ? `, expires ${credential.expiresAt}` : ''}.`)
+				if (credential?.publicKey) out(`Public key (register it, for example as a deploy key with write access): ${credential.publicKey}`)
+			}
 			out('Members:')
 			out(members.length === 0
 				? '  (none)'

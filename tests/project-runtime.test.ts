@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -7,10 +7,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { FileNativePersistence } from '../src/persistence/file-native'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import type { ProjectContext, ProjectContextExtension } from '../src/server/projects/context'
-import { projectDataLayout } from '../src/server/projects/layout'
+import { projectDataLayout, projectIdOfClonePath } from '../src/server/projects/layout'
 import type { ProjectLookup, ProjectRuntimeRecord } from '../src/server/projects/lookup'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from '../src/server/projects/registry'
-import { transitionalProject, transitionalProjectId } from '../src/server/projects/transitional'
 import { commitAll, initGit, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -262,23 +261,14 @@ describe('unload as a barrier (P0-06 deletes projects/<id>/ after it)', () => {
 	})
 })
 
-describe('the transitional project (until P0-06 and P0-09)', () => {
-	it('exposes the selected Workspace as one project with a stable ID, its Git top level as the main worktree and its data in projects/<id>/', async () => {
-		const base = await makeBase()
-		const home = join(base, 'home')
-		const repo = await makeRepo(base, 'specs')
-		const transitional = transitionalProject(join(repo, '.specdesk'))
-		expect(transitional.projectId).toMatch(/^local-[0-9a-f]{24}$/u)
-		expect(transitionalProjectId(join(repo, '.specdesk'))).toBe(transitional.projectId)
-		expect(transitionalProjectId(join(base, 'other', '.specdesk'))).not.toBe(transitional.projectId)
-		expect(await transitional.lookup.find(transitional.projectId)).toEqual({ id: transitional.projectId, mainWorktree: { root: repo, workspacePath: '.specdesk' } })
-		expect(await transitional.lookup.find('another')).toBeUndefined()
-
-		const registry = registryFor({ dataDirectory: home, serverInstanceId: 's', lookup: transitional.lookup })
-		const context = await registry.open(transitional.projectId)
-		expect(context.persistence.stateDirectory.startsWith(join(home, 'projects', transitional.projectId, 'storage'))).toBe(true)
-		expect(await readdir(join(home, 'projects'))).toEqual([transitional.projectId])
-		// Workspace 裡沒有執行期檔案（原本的 server hold 已經拿掉）。
-		expect((await readdir(join(repo, '.specdesk'))).sort()).toEqual(['access-presets.json', 'workspace.json'])
+describe('the project of a clone path (P0-09)', () => {
+	it('finds the project whose clone holds a path, and nothing outside projects/<id>/clone/', () => {
+		const home = '/data/specdesk'
+		expect(projectIdOfClonePath(home, '/data/specdesk/projects/0193abcd-0000-7000-8000-000000000001/clone/.specdesk')).toBe('0193abcd-0000-7000-8000-000000000001')
+		expect(projectIdOfClonePath(home, '/data/specdesk/projects/0193abcd-0000-7000-8000-000000000001/clone')).toBe('0193abcd-0000-7000-8000-000000000001')
+		expect(projectIdOfClonePath(home, '/data/specdesk/projects/0193abcd-0000-7000-8000-000000000001/worktrees/x')).toBeUndefined()
+		expect(projectIdOfClonePath(home, '/data/specdesk/projects/Bad_Id/clone/.specdesk')).toBeUndefined()
+		expect(projectIdOfClonePath(home, '/elsewhere/repo/.specdesk')).toBeUndefined()
+		expect(projectIdOfClonePath(home, '/data/specdesk/workspaces/abc')).toBeUndefined()
 	})
 })

@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto'
-import { basename } from 'node:path'
 
 import type { BuiltInPresetId } from '../../src/application/access/keys'
 import type { MemberKind } from '../../src/application/access/principal'
@@ -8,9 +7,9 @@ import type { AccountService } from '../../src/platform/accounts/service'
 import type { RoleTemplateId } from '../../src/platform/projects/permissions'
 import type { ProjectService } from '../../src/platform/projects/service'
 import { getProjectService } from '../../src/server/platform-projects'
-import { transitionalProjectId } from '../../src/server/projects/transitional'
+import { projectIdOfClonePath } from '../../src/server/projects/layout'
 import { addMember, findMemberByNickname, setMember } from '../../src/server/access/roster'
-import { AccessStore } from '../../src/server/access/store'
+import { AccessStore, realFuturePath } from '../../src/server/access/store'
 import { presetKeys } from './access'
 
 /**
@@ -55,17 +54,26 @@ async function withProjects<T>(target: Readonly<{ accounts?: AccountService; hom
 }
 
 /**
- * 把帳號加進過渡期的專案（P0-06：誰是成員由平台資料庫決定），給它 `templates` 範本建立的職責；專案還沒登記時先
- * 登記（和伺服器啟動時一樣）。已經是成員時換掉它的職責。
+ * clone 裡的 Workspace 屬於哪個專案（P0-09：專案的 Workspace 在 `$SPECDESK_HOME/projects/<id>/clone/` 裡，
+ * `tests/support/g0.ts` 建立）。`home` 是伺服器的資料目錄，預設是測試的 `SPECDESK_HOME`。
  */
-export async function addTransitionalProjectMember(
+export function projectIdOfWorkspace(workspaceRoot: string, home: string = process.env.SPECDESK_HOME!): string {
+	const projectId = projectIdOfClonePath(realFuturePath(home), realFuturePath(workspaceRoot))
+	if (projectId === undefined) throw new Error(`${workspaceRoot} is not in a project's clone under ${home}.`)
+	return projectId
+}
+
+/**
+ * 把帳號加進 Workspace 所屬的專案（P0-06：誰是成員由平台資料庫決定），給它 `templates` 範本建立的職責。已經是
+ * 成員時換掉它的職責。
+ */
+export async function addWorkspaceProjectMember(
 	workspaceRoot: string,
 	accountId: string,
 	options: Readonly<{ templates?: readonly RoleTemplateId[]; accounts?: AccountService; home?: string }> = {},
 ): Promise<void> {
 	await withProjects(options, async (projects) => {
-		const projectId = transitionalProjectId(workspaceRoot)
-		await projects.ensureTransitionalProject({ id: projectId, name: basename(workspaceRoot) })
+		const projectId = projectIdOfWorkspace(workspaceRoot, options.home)
 		const roles = await projects.listRoles(projectId, cliActor())
 		const roleIds = (options.templates ?? []).map(template => roles.find(role => role.template === template)!.id)
 		const members = await projects.listMembers(projectId, cliActor())
@@ -76,15 +84,15 @@ export async function addTransitionalProjectMember(
 
 /**
  * 名冊裡的人類成員（沒有就建立，keys 照 `preset` 或 `keys`）連結到一個新的平台帳號，回傳帳號名稱和密碼。帳號同時
- * 加進過渡期專案的成員（P0-06）；名冊是 Owner 或有 members.manage 時也給「專案管理」，`project: false` 時不加。
+ * 加進 Workspace 所屬專案的成員（P0-06）；名冊是 Owner 或有 members.manage 時也給「專案管理」，`project: false` 時不加。
  */
 export async function provisionAccount(
 	workspaceRoot: string,
-	member: Readonly<{ nickname?: string; preset?: BuiltInPresetId; keys?: readonly string[]; admin?: boolean; accounts?: AccountService; home?: string; project?: boolean }> = {},
+	member: Readonly<{ nickname?: string; preset?: BuiltInPresetId; keys?: readonly string[]; admin?: boolean; accounts?: AccountService; home?: string; project?: boolean; existing?: Omit<TestAccount, 'nickname'> }> = {},
 ): Promise<TestAccount> {
 	const nickname = member.nickname ?? 'tester'
 	const kind: MemberKind = 'human'
-	const account = await createPasswordAccount({ ...(member.admin !== undefined ? { admin: member.admin } : {}), ...(member.accounts ? { accounts: member.accounts } : {}), ...(member.home ? { home: member.home } : {}) })
+	const account = member.existing ?? await createPasswordAccount({ ...(member.admin !== undefined ? { admin: member.admin } : {}), ...(member.accounts ? { accounts: member.accounts } : {}), ...(member.home ? { home: member.home } : {}) })
 	const store = (await AccessStore.open({ workspaceRoot, create: true, ...(member.home ? { home: member.home } : {}) }))!
 	const keys = member.keys ? [...member.keys] : presetKeys(member.preset ?? 'owner', kind)
 	if (findMemberByNickname(store.data, nickname)) await store.update(file => setMember(file, nickname, { accountId: account.id }))
@@ -92,7 +100,7 @@ export async function provisionAccount(
 	if (member.project !== false) {
 		// 名冊管理者（Owner 或有 members.manage）在專案裡也是專案管理：members.manage 只在有 project.admin 時生效。
 		const owner = (member.preset ?? (member.keys ? undefined : 'owner')) === 'owner' || member.keys?.includes('members.manage') === true
-		await addTransitionalProjectMember(workspaceRoot, account.id, { templates: owner ? ['project-admin'] : [], ...(member.accounts ? { accounts: member.accounts } : {}), ...(member.home ? { home: member.home } : {}) })
+		await addWorkspaceProjectMember(workspaceRoot, account.id, { templates: owner ? ['project-admin'] : [], ...(member.accounts ? { accounts: member.accounts } : {}), ...(member.home ? { home: member.home } : {}) })
 	}
 	return { ...account, nickname }
 }

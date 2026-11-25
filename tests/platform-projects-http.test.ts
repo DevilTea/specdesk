@@ -1,11 +1,9 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { projectDataLayout } from '../src/server/projects/layout'
-import { transitionalProjectId } from '../src/server/projects/transitional'
 import { provisionToken } from './support/access'
 import { createPasswordAccount, signIn, type TestAccount } from './support/accounts'
 import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
@@ -22,7 +20,7 @@ describe('projects, members and states on the built server (P0-06)', () => {
 
 	beforeAll(async () => {
 		server = await startWorkbenchServer()
-		slug = transitionalProjectId(server.workspaceRoot)
+		slug = server.project.slug
 		agentToken = await provisionToken(server.workspaceRoot, { nickname: 'agent-p06', kind: 'agent', preset: 'editor' }, { home: server.home })
 	}, 60_000)
 
@@ -54,7 +52,7 @@ describe('projects, members and states on the built server (P0-06)', () => {
 		finally { await client.close() }
 	}
 
-	it('registers the transitional Workspace as a project whose members come from the platform database', async () => {
+	it('serves the project selected with --project, created through G0, whose members come from the platform database', async () => {
 		const session = await (await fetch(url('/api/session'), { headers: server.headers })).json() as Record<string, unknown>
 		expect(session).toMatchObject({ account: { username: server.account.username }, member: { nickname: 'tester' }, project: { slug, states: ['ready'], unmanaged: false, permissions: ['project.admin'] } })
 		expect(await (await fetch(url('/api/projects'), { headers: server.headers })).json()).toMatchObject({ projects: [{ slug, states: ['ready'] }] })
@@ -149,7 +147,7 @@ describe('projects, members and states on the built server (P0-06)', () => {
 
 	it('deletes only an archived project, for a platform administrator who types its name; its endpoints and data directory go away (29 §7)', async () => {
 		const admin = await signedIn({ admin: true })
-		const layout = projectDataLayout(server.home, slug)
+		const layout = projectDataLayout(server.home, server.project.projectId)
 		expect(existsSync(layout.root)).toBe(true)
 		expect(await (await send(`/api/platform/projects/${slug}/delete`, 'POST', admin.headers, { confirmName: 'x' })).json()).toMatchObject({ code: 'project.not_archived' })
 		// 專案管理（不是平台管理員）不能刪除。
@@ -160,13 +158,14 @@ describe('projects, members and states on the built server (P0-06)', () => {
 		const deleted = await send(`/api/platform/projects/${slug}/delete`, 'POST', admin.headers, { confirmName: project.project.name })
 		expect(deleted.status).toBe(200)
 		expect(await deleted.json()).toMatchObject({ project: { slug }, remainingBackupRefs: [] })
-		// 端點消失、資料目錄刪除；使用者自己的 Workspace 不受影響。
+		// 端點消失、資料目錄（包括 clone）刪除；遠端的 repo 不受影響（29 §7）。
 		expect(await (await readWorkspace(server.headers)).json()).toMatchObject({ code: 'project.not_found' })
 		expect((await readWorkspace({ authorization: `Bearer ${agentToken}` })).status).toBe(404)
 		expect((await fetch(url('/mcp'), { method: 'POST', headers: { authorization: `Bearer ${agentToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' })).status).toBe(404)
 		expect(await (await fetch(url('/api/session'), { headers: server.headers })).json()).toMatchObject({ member: null, project: null, workspaceRoot: null })
 		expect(existsSync(layout.root)).toBe(false)
-		expect(existsSync(join(server.workspaceRoot, 'workspace.json'))).toBe(true)
+		expect(existsSync(server.workspaceRoot)).toBe(false)
+		expect(existsSync(server.project.remote.path)).toBe(true)
 		expect((await fetch(url(`/api/projects/${slug}`), { headers: admin.headers })).status).toBe(404)
 	})
 })

@@ -1,13 +1,12 @@
-import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 import { isCatalogKey, isHumanOnlyKey, keysOfPreset, PERMISSION_KEYS } from '../application/access/keys'
 import { memberLabel, memberLabelName, type LabelPreset } from '../application/access/labels'
 import { presetNameKey } from '../domain/access-presets/schema'
 import { isMemberKind, type MemberKind } from '../application/access/principal'
 import { AccountError } from '../platform/accounts/service'
-import { DEFAULT_SQLITE_FILE_NAME, PlatformConfigError } from '../platform/config'
+import { PlatformConfigError } from '../platform/config'
 import { DatabaseError } from '../platform/database/connection'
 import { resolveWorkspacePath, WORKSPACE_LAYOUT } from '../persistence/paths'
 import type { WorkspaceSchemaPolicy } from '../persistence/schema-policy'
@@ -31,8 +30,7 @@ import { AccessStore, assertHomeOutsideWorkspace, assertReplacementKeepsManager,
 import { writeStderrLine, writeStdoutLine } from './output'
 import { withPlatformAccounts, withPlatformProjects } from './platform-database'
 import { projectRefusal, ProjectStateError } from '../platform/projects/state'
-import { transitionalProjectId } from '../server/projects/transitional'
-import { projectDataLayout } from '../server/projects/layout'
+import { projectIdOfClonePath } from '../server/projects/layout'
 import type { ProjectService } from '../platform/projects/service'
 
 /**
@@ -294,36 +292,31 @@ function header(context: Context, file: AccessFile): void {
  * 所以帳號不存在時名冊不變。
  */
 /**
- * 名冊的改變在 Workspace 登記成的過渡期專案（P0-06）的狀態下開不開放（29 §8、D197）：封存中的專案不能新增名冊
- * 成員、給 key（`grow`），可以移除成員、拿掉 key（`reduce`）；刪除進行中的專案只能縮減。
- * 只讀平台資料庫（D193）。縮減存取不必讀資料庫，什麼設定都不需要。
+ * 名冊的改變在 Workspace 所屬專案的狀態下開不開放（29 §8、D197）：封存中的專案不能新增名冊成員、給 key（`grow`），
+ * 可以移除成員、拿掉 key（`reduce`）；刪除進行中的專案只能縮減。只讀平台資料庫（D193）。縮減存取不必讀資料庫，
+ * 什麼設定都不需要。
  *
- * 增加存取時一定要讀到伺服器用的那個平台資料庫（fail closed）：
- * - 伺服器已經用這個資料目錄開過這個 Workspace 的專案（`projects/<id>/` 存在）時，讀不到平台設定、平台資料庫不存在，
- *   或資料庫裡沒有這個專案，都拒絕，請操作者帶伺服器的 `SPECDESK_*` 設定（例如 PostgreSQL 的 `SPECDESK_DATABASE_URL`）。
- *   否則 shell 裡少了資料庫的設定，就會在封存中的專案新增名冊成員。
- * - 伺服器從來沒有用這個資料目錄開過這個專案時，不會有登記過的專案：有平台資料庫就照樣檢查，沒有就不擋（伺服器第一次
- *   啟動之前也能準備名冊）。
+ * P0-09 起專案的 Workspace 在資料目錄裡專案的 clone（`$SPECDESK_HOME/projects/<id>/clone/<Workspace 路徑>`），所以
+ * 專案 ID 從 `--workspace` 的實際路徑推出來。增加存取時一定要讀到伺服器用的那個平台資料庫（fail closed）：
+ * - Workspace 在某個專案的 clone 裡時，讀不到平台設定、平台資料庫不存在，或資料庫裡沒有這個專案，都拒絕，請操作者
+ *   帶伺服器的 `SPECDESK_*` 設定（例如 PostgreSQL 的 `SPECDESK_DATABASE_URL`）。否則 shell 裡少了資料庫的設定，
+ *   就會在封存中的專案新增名冊成員。
+ * - Workspace 不在任何專案的 clone 裡時，沒有對應的專案，伺服器也不會服務它：不擋。
  */
 async function assertRosterChangeAllowed(context: Context, change: 'grow' | 'reduce'): Promise<void> {
 	if (change === 'reduce') return
-	const projectId = transitionalProjectId(context.workspaceRoot)
-	const served = existsSync(projectDataLayout(context.home, projectId).root)
-	const configured = context.env.SPECDESK_DATABASE_URL !== undefined || context.env.SPECDESK_DATABASE_URL_FILE !== undefined
-	if (!served && !configured && !existsSync(join(context.home, DEFAULT_SQLITE_FILE_NAME))) return
+	const projectId = projectIdOfClonePath(realFuturePath(context.home), context.workspaceRoot)
+	if (projectId === undefined) return
 	const unavailable = (reason: string) => new ProjectCheckUnavailableError(`A specdesk server serves this Workspace as the project ${projectId} from ${context.home}, so adding roster members or keys first checks the project's state in the platform database, and ${reason}. Run the command with the server's SPECDESK_* configuration (SPECDESK_SECRET_KEY and, for PostgreSQL, SPECDESK_DATABASE_URL). Removing members and revoking keys need no database.`)
 	let state: Awaited<ReturnType<ProjectService['projectState']>>
 	try {
 		state = await withPlatformProjects(context.env, ({ projects }) => projects.projectState(projectId), { readOnly: { empty: () => undefined } })
 	}
 	catch (error) {
-		if (served && (error instanceof PlatformConfigError || error instanceof DatabaseError)) throw unavailable(`that database could not be read: ${error.message}`)
+		if (error instanceof PlatformConfigError || error instanceof DatabaseError) throw unavailable(`that database could not be read: ${error.message}`)
 		throw error
 	}
-	if (!state) {
-		if (served) throw unavailable('the platform database this command reached has no such project')
-		return
-	}
+	if (!state) throw unavailable('the platform database this command reached has no such project')
 	const refusal = state.deleted
 		? { code: 'project.not_found' as const, operation: 'project.admin' as const, message: 'The project of this Workspace is being deleted, so its roster takes no new members or keys.' }
 		: projectRefusal(state, 'project.admin')

@@ -6,7 +6,7 @@ import { requestClientAddressOf, requestProjectState, sendAuthFailure } from '..
 import { getServerNetwork, LOOPBACK_HOSTNAMES } from '../../src/server/network-access'
 import { MCP_WRITE_TOOLS, principalAuthInfo } from '../../src/mcp/server'
 import { projectRefusal, PROJECT_STATE_HTTP_STATUS, type ProjectStateFlags } from '../../src/platform/projects/state'
-import { getServerRuntime, transitionalProject } from '../../src/server/runtime'
+import { transitionalProject, transitionalProjectGate } from '../../src/server/runtime'
 
 /**
  * The Web Request handed to the SDK. Its URL is built on the origin the request gate matched,
@@ -31,11 +31,9 @@ function stateRefusal(event: H3Event, state: ProjectStateFlags | null) {
 	return { status: 'blocked', code: refusal.code, message: refusal.message, diagnostics: [{ code: refusal.code, path: '/', message: refusal.message }] }
 }
 
-/** 過渡期專案目前的狀態，重新從資料庫讀（body 讀完之後）。 */
+/** 這個路由的專案（`specdesk dev --project`，P0-17 之前）目前的狀態，重新從資料庫讀（body 讀完之後）。 */
 async function currentState(): Promise<ProjectStateFlags | null> {
-	const runtime = getServerRuntime()
-	if (runtime.transitionalProjectId === undefined) return null
-	const state = await (await runtime.projectService()).projectState(runtime.transitionalProjectId)
+	const state = (await transitionalProjectGate())?.state
 	return state && !state.deleted ? state : null
 }
 

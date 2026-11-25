@@ -1,7 +1,6 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { realpath, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -18,7 +17,7 @@ import accessPresetsGetRoute from '../server/api/access-presets/index.get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { addMember } from '../src/server/access/roster'
-import { AccessStore } from '../src/server/access/store'
+import { AccessStore, resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { bearer, provisionToken, provisionTokenDetails } from './support/access'
@@ -28,8 +27,9 @@ import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { getProjectService } from '../src/server/platform-projects'
-import { transitionalProjectId } from '../src/server/projects/transitional'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { createG0Project, type G0Project } from './support/g0'
 import { cliActor } from '../src/cli/platform-database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -41,6 +41,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 const VIEW_ID = '22222222-2222-4222-8222-222222222222'
 
 let root: string
+let g0: G0Project
 let server: Server
 let origin: string
 let ownerCookie: string
@@ -49,14 +50,17 @@ let database: TestDatabaseTarget
 const previous = { origin: process.env.SPECDESK_SERVER_ORIGIN }
 
 beforeAll(async () => {
-	root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-live-events-')))
-	await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
-	// P0-06：和實際的伺服器一樣用平台資料庫查專案，開著的串流依專案成員檢查。
-	startServerRuntime({ transitionalWorkspaceRoot: root, projects: getProjectService })
 	// 人在 Workbench 用平台帳號登入（P0-05）：平台設定和平台資料庫跟實際的伺服器一樣先準備好。
 	database = await createTestDatabase('sqlite')
 	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 	await startPlatformDatabase(database.config)
+	// P0-09：專案由 G0 建立，Workspace 在資料目錄裡的 clone。P0-06：和實際的伺服器一樣用平台資料庫查專案，開著的
+	// 串流依專案成員檢查。
+	g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
+		prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} }),
+	})
+	root = await realpath(g0.workspaceRoot)
+	startServerRuntime({ projects: getProjectService, devProject: g0.slug })
 	const app = createApp()
 	app.use(createLoopbackGuardHandler())
 	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
@@ -87,13 +91,15 @@ afterAll(async () => {
 	resetAccountService()
 	resetTokenService()
 	resetTokenFailureLimiter()
+	resetProjectService()
 	setPlatformConfig(undefined)
 	await database.dispose()
 	for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value
 	}
-	await rm(root, { recursive: true, force: true })
+	await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
+	await g0.remote.dispose()
 })
 
 type Frame = Readonly<{ event?: string; data?: unknown; comment?: string; retry?: number; id?: string; raw: string }>
@@ -410,9 +416,9 @@ describe('access changes and stream lifetime (Rules 01a114ec-e706-7c39-84a6-2e4a
 		try {
 			await sessionStream.next(isEvent('hello'))
 			await tokenStream.next(isEvent('hello'))
-			await (await getProjectService()).removeMember(transitionalProjectId(root), removed.id, cliActor())
+			await (await getProjectService()).removeMember(g0.projectId, removed.id, cliActor())
 			await sessionStream.waitEnded()
-			await (await getProjectService()).removeMember(transitionalProjectId(root), issued.accountId, cliActor())
+			await (await getProjectService()).removeMember(g0.projectId, issued.accountId, cliActor())
 			await tokenStream.waitEnded()
 			// 不是成員了：session 沒有任何權限，token 也不能用。
 			expect((await fetch(`${origin}/api/events`, { headers: { cookie: `${cookie.name}=${cookie.value}` } })).status).toBe(403)

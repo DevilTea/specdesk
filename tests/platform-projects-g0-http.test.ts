@@ -1,0 +1,173 @@
+import { rm } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+
+import { createApp, createRouter, toNodeListener } from 'h3'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import readResourceRoute from '../server/api/resources/[kind]/[key].get'
+import signInRoute from '../server/api/auth/sign-in.post'
+import projectsPostRoute from '../server/api/projects.post'
+import membersPostRoute from '../server/api/projects/[slug]/members.post'
+import repositoryGetRoute from '../server/api/projects/[slug]/repository.get'
+import repositoryPutRoute from '../server/api/projects/[slug]/repository.put'
+import credentialPutRoute from '../server/api/projects/[slug]/repository/credential.put'
+import verifyPostRoute from '../server/api/projects/[slug]/repository/verify.post'
+import clonePostRoute from '../server/api/projects/[slug]/repository/clone.post'
+import mcpRoute from '../server/routes/mcp'
+import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { createAccessGuardHandler } from '../src/server/access/http'
+import { resolveSpecdeskHome } from '../src/server/access/store'
+import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
+import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
+import { getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { createPasswordAccount, signIn } from './support/accounts'
+import { createTestDatabase, type TestDatabaseTarget } from './support/database'
+import { createBareRepository, type BareRepository } from './support/g0'
+import { writeCurrentWorkspace } from './support/workspace-layout'
+
+// 驗收依據（P0-09）：G0 的 HTTP 介面給 P0-18 的精靈用。23 §2 第 5 點（有「專案管理」的成員才能設定）、23 §2 第 4 點
+// 和 §7（認證是機密：回應和 log 只有公鑰、指紋，token 和私鑰不出現）、29 §3（專案路由只接受 cookie session）、
+// 29 §8（設定中的專案：還沒有依專案區分的路由一律回應「尚未設定」）、D181（clone 成功時 G0 完成）。
+
+let server: Server
+let origin: string
+let database: TestDatabaseTarget
+let remote: BareRepository
+let admin: Awaited<ReturnType<typeof createPasswordAccount>>
+let adminHeaders: Record<string, string>
+const created: string[] = []
+
+beforeAll(async () => {
+	database = await createTestDatabase('sqlite')
+	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
+	await startPlatformDatabase(database.config)
+	startServerRuntime({ projects: getProjectService, devProject: 'wizard' })
+	const app = createApp()
+	app.use(createLoopbackGuardHandler({}))
+	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+	const router = createRouter()
+	router.post('/api/auth/sign-in', signInRoute)
+	router.get('/api/resources/:kind/:key', readResourceRoute)
+	router.post('/api/projects', projectsPostRoute)
+	router.post('/api/projects/:slug/members', membersPostRoute)
+	router.get('/api/projects/:slug/repository', repositoryGetRoute)
+	router.put('/api/projects/:slug/repository', repositoryPutRoute)
+	router.put('/api/projects/:slug/repository/credential', credentialPutRoute)
+	router.post('/api/projects/:slug/repository/verify', verifyPostRoute)
+	router.post('/api/projects/:slug/repository/clone', clonePostRoute)
+	router.use('/mcp', mcpRoute)
+	app.use(router)
+	server = createServer(toNodeListener(app))
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+	remote = await createBareRepository({ prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) })
+	admin = await createPasswordAccount({ admin: true, accounts: await getAccountService() })
+	const cookie = await signIn(origin, admin)
+	adminHeaders = { 'cookie': `${cookie.name}=${cookie.value}`, origin, 'content-type': 'application/json' }
+})
+
+afterAll(async () => {
+	await new Promise<void>(resolve => server.close(() => resolve()))
+	await closeServerRuntime()
+	await closePlatformDatabase()
+	resetAccountService()
+	resetProjectService()
+	setPlatformConfig(undefined)
+	await database.dispose()
+	await remote.dispose()
+	for (const id of created) await rm(projectDataLayout(resolveSpecdeskHome(), id).root, { recursive: true, force: true })
+})
+
+async function call(method: string, path: string, headers: Record<string, string>, body?: unknown) {
+	const response = await fetch(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) })
+	const text = await response.text()
+	// 測試只讀回應裡已知的欄位。
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	return { status: response.status, text, json: (text ? JSON.parse(text) : {}) as Record<string, any> }
+}
+
+async function project(slug: string) {
+	const response = await call('POST', '/api/projects', adminHeaders, { name: slug, slug })
+	expect(response.status, response.text).toBe(201)
+	created.push(response.json.project.id)
+	return response.json.project as { id: string; slug: string }
+}
+
+describe('the G0 routes (P0-09)', () => {
+	it('walk the wizard: remote, credential, verify, clone; the routes not yet scoped per project say "not set up" until then', async () => {
+		await project('wizard')
+		// 設定中：cookie 和 bearer 都回 409 project.not_configured（29 §8）。
+		const early = await call('GET', '/api/resources/workspace/workspace', adminHeaders)
+		expect(early.status, early.text).toBe(409)
+		expect(early.json.code).toBe('project.not_configured')
+		const bearer = await call('GET', '/api/resources/workspace/workspace', { authorization: 'Bearer specdesk_t_aaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
+		expect(bearer.status, bearer.text).toBe(409)
+		expect(bearer.json.code).toBe('project.not_configured')
+		const mcp = await call('POST', '/mcp', { 'authorization': 'Bearer specdesk_t_aaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, '{}')
+		expect(mcp.json.code).toBe('project.not_configured')
+
+		expect((await call('GET', '/api/projects/wizard/repository', adminHeaders)).json).toMatchObject({ project: { slug: 'wizard', phase: 'setup' }, repository: null, fetch: null })
+		expect((await call('PUT', '/api/projects/wizard/repository', adminHeaders, { remoteUrl: remote.url })).status).toBe(200)
+		expect((await call('PUT', '/api/projects/wizard/repository/credential', adminHeaders, { kind: 'none' })).status).toBe(200)
+		const verified = await call('POST', '/api/projects/wizard/repository/verify', adminHeaders)
+		expect(verified.status, verified.text).toBe(200)
+		expect(verified.json).toMatchObject({ effectiveDefaultBranch: 'main', workspaceFound: true, backupRefKind: 'ref' })
+		const cloned = await call('POST', '/api/projects/wizard/repository/clone', adminHeaders)
+		expect(cloned.status, cloned.text).toBe(200)
+		expect(cloned.json).toMatchObject({ project: { phase: 'ready' }, repository: { remoteUrl: remote.url, workspacePath: '.specdesk' } })
+		// G0 完成：還沒有依專案區分的路由開始服務這個專案。
+		const read = await call('GET', '/api/resources/workspace/workspace', adminHeaders)
+		expect(read.status, read.text).toBe(200)
+		expect(read.json).toMatchObject({ kind: 'workspace', inspection: { state: 'current' } })
+	})
+
+	it('accept only a project administrator\'s cookie session', async () => {
+		await project('guarded')
+		const bearer = await call('PUT', '/api/projects/guarded/repository', { 'authorization': 'Bearer x', 'content-type': 'application/json' }, { remoteUrl: remote.url })
+		expect(bearer.status).toBe(403)
+		const outsider = await createPasswordAccount({ accounts: await getAccountService() })
+		const outsiderCookie = await signIn(origin, outsider)
+		const outsiderHeaders = { 'cookie': `${outsiderCookie.name}=${outsiderCookie.value}`, origin, 'content-type': 'application/json' }
+		expect((await call('PUT', '/api/projects/guarded/repository', outsiderHeaders, { remoteUrl: remote.url })).status).toBe(404)
+		expect((await call('POST', '/api/projects/guarded/members', adminHeaders, { account: outsider.username })).status).toBe(201)
+		const member = await call('PUT', '/api/projects/guarded/repository', outsiderHeaders, { remoteUrl: remote.url })
+		expect(member.status).toBe(403)
+		expect(member.json).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['project.admin'] })
+		// 成員可以看 G0 的設定。
+		expect((await call('GET', '/api/projects/guarded/repository', outsiderHeaders)).status).toBe(200)
+	})
+
+	it('never send a token or a private key back, not even in a refusal of the request body', async () => {
+		await project('secrets')
+		expect((await call('PUT', '/api/projects/secrets/repository', adminHeaders, { remoteUrl: 'https://git.example.invalid/group/secrets.git' })).status).toBe(200)
+		const token = 'glpat-0123456789abcdefSECRET'
+		const set = await call('PUT', '/api/projects/secrets/repository/credential', adminHeaders, { kind: 'https_token', token, expiresAt: '2099-12-31' })
+		expect(set.status, set.text).toBe(200)
+		expect(set.text).not.toContain(token)
+		expect((await call('GET', '/api/projects/secrets/repository', adminHeaders)).text).not.toContain(token)
+		const tooLong = `${token}${'x'.repeat(9000)}`
+		const refused = await call('PUT', '/api/projects/secrets/repository/credential', adminHeaders, { kind: 'https_token', token: tooLong })
+		expect(refused.status).toBe(400)
+		expect(refused.text).not.toContain(token)
+		const spaced = await call('PUT', '/api/projects/secrets/repository/credential', adminHeaders, { kind: 'https_token', token: `${token} extra` })
+		expect(spaced.json.code).toBe('repository.invalid_credential')
+		expect(spaced.text).not.toContain(token)
+		const unknownKind = await call('PUT', '/api/projects/secrets/repository/credential', adminHeaders, { kind: 'password', password: token })
+		expect(unknownKind.status).toBe(400)
+		expect(unknownKind.text).not.toContain(token)
+		// 帶密碼的遠端 URL 一律拒絕，訊息不帶密碼。
+		const inUrl = await call('PUT', '/api/projects/secrets/repository', adminHeaders, { remoteUrl: `https://oauth2:${token}@git.example.invalid/group/secrets.git` })
+		expect(inUrl.json.code).toBe('repository.invalid_remote')
+		expect(inUrl.text).not.toContain(token)
+		// 產生的 SSH 金鑰：回應只有公鑰和指紋。
+		expect((await call('PUT', '/api/projects/secrets/repository', adminHeaders, { remoteUrl: 'git@git.example.invalid:group/secrets-ssh.git' })).status).toBe(200)
+		const generated = await call('PUT', '/api/projects/secrets/repository/credential', adminHeaders, { kind: 'ssh_generate' })
+		expect(generated.json.credential.publicKey).toMatch(/^ssh-ed25519 /u)
+		expect(generated.text).not.toContain('PRIVATE KEY')
+	})
+})

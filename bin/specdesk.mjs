@@ -29,10 +29,14 @@ Commands:
                            Git is required: outside a
                            Git work tree, or when git cannot be run, it refuses
                            (workspace.git_required, exit status 2) and creates nothing
-  dev [--workspace <dir>] [--host <address>] [--origin <url>]...
-                           Start the unified specdesk Workbench/Nitro server for a Workspace
-                           inside a Git work tree (otherwise it refuses with
-                           workspace.git_required, exit status 2). By default
+  dev [--project <slug>] [--host <address>] [--origin <url>]...
+                           Start the specdesk platform server (Workbench and API). Projects
+                           are created with project create (or in the Workbench) and connected
+                           to their repository in the Workbench (G0): the server clones each
+                           repository into SPECDESK_HOME itself and never uses a local checkout.
+                           --project <slug> names the project that the routes not yet scoped
+                           per project (/mcp, /api/access, /api/events, /api/resources) serve,
+                           until they move under /projects/<slug>/. By default
                            it listens on loopback only (127.0.0.1; PORT selects the
                            port, default 3000) and accepts only loopback host names.
                            --host takes a loopback address (127.0.0.1, ::1, localhost)
@@ -53,12 +57,13 @@ Commands:
                            --host and --origin override SPECDESK_LISTEN_HOST and
                            SPECDESK_PUBLIC_URL/SPECDESK_ALLOWED_ORIGINS
 
-Workspace selection: --workspace <dir> names the Workspace root, or a directory whose
-.specdesk/ holds one. Without it, a command uses the .specdesk/ of the nearest directory, from
-the current one upward to your home directory (outside it, only the current directory),
-that has a .specdesk/workspace.json. A Workspace at another schemaVersion than this specdesk
-reads is refused. A .specdesk/ that another user owns or others can
-write, or in a directory others can write, is refused.
+Workspace selection (init and the access commands): --workspace <dir> names the Workspace
+root, or a directory whose .specdesk/ holds one. Without it, a command uses the .specdesk/ of
+the nearest directory, from the current one upward to your home directory (outside it, only
+the current directory), that has a .specdesk/workspace.json. A Workspace at another
+schemaVersion than this specdesk reads is refused. A .specdesk/ that another user owns or
+others can write, or in a directory others can write, is refused. A project's Workspace is in
+its clone, $SPECDESK_HOME/projects/<project id>/clone/<Workspace path>.
 
 Platform accounts (the platform database; same SPECDESK_* configuration as the server,
 SPECDESK_SECRET_KEY included; they work while the server runs):
@@ -147,22 +152,26 @@ function parseOptionalWorkspaceArgument(args) {
 	return args.length === 2 && args[0] === '--workspace' && args[1] && !args[1].startsWith('--') ? { workspace: args[1] } : undefined
 }
 
-/** `dev [--workspace <dir>] [--host <address>] [--origin <url>]...`; undefined for invalid usage. */
+/** `dev [--project <slug>] [--host <address>] [--origin <url>]...`; undefined for invalid usage. */
 function parseDevArguments(args) {
-	let workspace
+	let project
 	let host
 	const origins = []
 	for (let index = 0; index < args.length; index += 2) {
 		const name = args[index]
 		const value = args[index + 1]
+		if (name === '--workspace') return { refused: 'specdesk dev no longer serves a Workspace from a local checkout: the server clones each project\'s repository itself (G0). Create a project (specdesk project create <slug> --name <name> --admin <username>), connect its repository in the Workbench, and start the server with specdesk dev --project <slug>.' }
 		if (value === undefined || value === '' || value.startsWith('--')) return undefined
-		if (name === '--workspace' && workspace === undefined) workspace = value
+		if (name === '--project' && project === undefined) project = value
 		else if (name === '--host' && host === undefined) host = value
 		else if (name === '--origin') origins.push(value)
 		else return undefined
 	}
-	return { workspace, host, origins }
+	return { project, host, origins }
 }
+
+/** A project slug or ID as `--project` takes it (the server looks it up). */
+const DEV_PROJECT_PATTERN = /^[0-9a-z][0-9a-z-]{0,63}$/u
 
 /** Runs a command from the TypeScript modules shipped in `src/`, bundled on demand (`bin/bundle.mjs`). */
 async function runBundled(entry, run) {
@@ -212,23 +221,8 @@ async function runDev(options) {
 		return
 	}
 
-	// `--workspace <dir>` or discovery, then the layout entry check, before the server starts (and so
-	// before any lock).
-	const selection = await withBundled('src/cli/workspace-selection.ts', module => module.selectCliWorkspace(options.workspace, process.cwd()))
-	if (!selection.ok) {
-		console.error(`specdesk: ${selection.message}`)
-		process.exitCode = 2
-		return
-	}
-	const workspaceRoot = selection.root
-
-	// Git is required (workspace.git_required): checked before the server starts, so before any lock, hold or listener.
-	const git = await withBundled('src/persistence/git.ts', (module) => {
-		const check = module.checkGitWorkTree(workspaceRoot)
-		return check.ok ? check : { ...check, message: module.gitRequiredMessage(check.message) }
-	})
-	if (!git.ok) {
-		console.error(`specdesk: ${git.message}`)
+	if (options.project !== undefined && !DEV_PROJECT_PATTERN.test(options.project)) {
+		console.error(`specdesk: --project takes a project slug (lowercase letters, digits and "-"), not ${JSON.stringify(options.project)}.`)
 		process.exitCode = 2
 		return
 	}
@@ -271,7 +265,7 @@ async function runDev(options) {
 	const serverEntry = resolve(packageRoot, '.output/server/index.mjs')
 	const env = {
 		...serverBaseEnv,
-		SPECDESK_WORKSPACE_ROOT: workspaceRoot,
+		...(options.project === undefined ? {} : { SPECDESK_DEV_PROJECT: options.project }),
 		SPECDESK_PACKAGE_ROOT: packageRoot,
 		[network.variable]: network.handoff,
 	}
@@ -281,7 +275,7 @@ async function runDev(options) {
 	delete env.NITRO_UNIX_SOCKET
 	const { bindHost, origins } = network.resolved.value.network
 	const reach = origins.length === 0 ? 'loopback only' : `loopback and ${origins.length} configured origin${origins.length === 1 ? '' : 's'}`
-	console.log(`specdesk: serving Workspace ${workspaceRoot} on ${bindHost} (${reach}).`)
+	console.log(`specdesk: serving the platform${options.project === undefined ? '' : ` (routes not yet scoped per project: ${options.project})`} on ${bindHost} (${reach}).`)
 	const child = spawn(process.execPath, [serverEntry], { stdio: 'inherit', env })
 	const forwardSignal = signal => {
 		if (child.exitCode === null && child.signalCode === null) child.kill(signal)
@@ -323,7 +317,10 @@ if (extraArgs.length === 0 && (command === undefined || command === '--help' || 
 } else if (command === 'dev') {
 	const options = parseDevArguments(extraArgs)
 	if (!options) {
-		console.error('specdesk: dev accepts --workspace <dir>, --host <address> and repeated --origin <url>.')
+		console.error('specdesk: dev accepts --project <slug>, --host <address> and repeated --origin <url>.')
+		process.exitCode = 2
+	} else if (options.refused) {
+		console.error(`specdesk: ${options.refused}`)
 		process.exitCode = 2
 	} else {
 		await runDev(options)

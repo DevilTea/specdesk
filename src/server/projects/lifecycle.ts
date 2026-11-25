@@ -34,10 +34,10 @@ import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
  * 2. 盡量刪除遠端的備份 ref（`hooks.deleteRemoteBackups`，P0-11；要用到 Git 認證，所以在刪認證之前），刪不掉的
  *    列在結果和 audit log 裡讓人手動清理；
  * 3. `registry.unload`：等進行中的讀寫結束、關掉 context；
- * 4. 刪除資料目錄裡這個專案的子目錄（`projects/<id>/`），以及專案在資料目錄裡的其他檔案（`hooks.removeProjectFiles`，
- *    例如過渡期專案的名冊）；過渡期專案的 Workspace 在使用者自己的 checkout 裡，不受影響；
- * 5. 刪除資料庫裡這個專案的資料（`ProjectService.finishDelete`；token、Git 認證、留言串、核准由各自的工作項目
- *    加進 `hooks.deleteTables`），記進平台 audit log。
+ * 4. 刪除資料目錄裡這個專案的子目錄（`projects/<id>/`，包括 G0 的 clone），以及專案在資料目錄裡的其他檔案
+ *    （`hooks.removeProjectFiles`，例如過渡期的名冊）；
+ * 5. 刪除資料庫裡這個專案的資料（`ProjectService.finishDelete`；G0 的 repo 設定和 Git 認證由 P0-09 加進
+ *    `hooks.deleteTables`，token、留言串、核准由各自的工作項目加），記進平台 audit log。
  *
  * 任何一步失敗時專案停在刪除進行中（平台管理員的專案清單列出 `deleting`），平台管理員可以再刪一次（從第 1 步重新
  * 開始，已經做完的步驟重做也沒關係）。

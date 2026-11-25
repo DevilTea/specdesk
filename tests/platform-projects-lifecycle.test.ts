@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -18,9 +18,10 @@ import { projectDataLayout } from '../src/server/projects/layout'
 import { createProjectLifecycle, type ProjectLifecycleHooks } from '../src/server/projects/lifecycle'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createProjectWriteGate, type ProjectWriteGate } from '../src/server/projects/write-gate'
-import { transitionalProject } from '../src/server/projects/transitional'
+import { deleteProjectRepositoryRows, ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { createG0Project, type BareRepository } from './support/g0'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
-import { commitAll, initGit, makeDirectoryOutsideGit } from './support/git'
+import { makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -35,7 +36,9 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 	let accounts: AccountService
 	let projects: ProjectService
 	let base: string
+	let repositories: ProjectRepositoryStore
 	const registries: ProjectRuntimeRegistry[] = []
+	const remotes: BareRepository[] = []
 
 	beforeAll(async () => {
 		target = await createTestDatabase(kind)
@@ -43,11 +46,13 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		await migrateToLatest(database, PLATFORM_MIGRATIONS)
 		accounts = new AccountService({ db: database.db, signer: SecretKeyring.fromKeys(randomBytes(32)).sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
 		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
+		repositories = new ProjectRepositoryStore({ db: database.db, cipher: SecretKeyring.fromKeys(randomBytes(32)).gitCredentials })
 		base = await makeDirectoryOutsideGit('specdesk-lifecycle-')
 	})
 
 	afterEach(async () => {
 		await Promise.all(registries.splice(0).map(registry => registry.close()))
+		await Promise.all(remotes.splice(0).map(remote => remote.dispose()))
 	})
 
 	afterAll(async () => {
@@ -60,22 +65,22 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		return { kind: 'account', accountId: created.account.id }
 	}
 
-	/** 一個已經登記的過渡期專案（Git repo 裡的 `.specdesk/`），runtime 從資料庫查它。 */
+	/** 一個完成 G0 的專案（本機 bare repo 的 `.specdesk/`，clone 在資料目錄裡），runtime 從資料庫查它。 */
 	async function setup(options: Readonly<{ hooks?: ProjectLifecycleHooks; extensions?: readonly ProjectContextExtension[]; removeDirectory?: (path: string) => Promise<void>; writeGate?: ProjectWriteGate }> = {}) {
-		const repo = join(base, `repo-${randomBytes(4).toString('hex')}`)
-		await mkdir(repo, { recursive: true })
-		initGit(repo)
-		await writeCurrentWorkspace(join(repo, '.specdesk'))
-		commitAll(repo, 'init')
-		const transitional = transitionalProject(join(repo, '.specdesk'))
-		const project = (await projects.ensureTransitionalProject({ id: transitional.projectId, name: 'Lifecycle' }))!
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
-		const registry = createProjectRuntimeRegistry({ dataDirectory: home, serverInstanceId: 'server', lookup: createDatabaseProjectLookup({ projects: async () => projects, transitional }), ...(options.extensions ? { extensions: options.extensions } : {}) })
-		registries.push(registry)
-		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, ...(options.hooks ? { hooks: options.hooks } : {}), ...(options.removeDirectory ? { removeDirectory: options.removeDirectory } : {}), ...(options.writeGate ? { writeGate: options.writeGate } : {}) })
 		const actor = await admin()
-		await projects.assignProjectAdmin(project.id, { accountId: actor.kind === 'account' ? actor.accountId : '' }, actor)
-		return { project, registry, lifecycle, actor, home, repo, layout: projectDataLayout(home, project.id) }
+		const g0 = await createG0Project({ projects, repositories }, {
+			dataDirectory: home,
+			name: 'Lifecycle',
+			adminAccountId: actor.kind === 'account' ? actor.accountId : '',
+			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
+		})
+		remotes.push(g0.remote)
+		const project = (await projects.findProject(g0.projectId))!
+		const registry = createProjectRuntimeRegistry({ dataDirectory: home, serverInstanceId: 'server', lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }), ...(options.extensions ? { extensions: options.extensions } : {}) })
+		registries.push(registry)
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, hooks: { deleteTables: [deleteProjectRepositoryRows], ...options.hooks }, ...(options.removeDirectory ? { removeDirectory: options.removeDirectory } : {}), ...(options.writeGate ? { writeGate: options.writeGate } : {}) })
+		return { project, registry, lifecycle, actor, home, remote: g0.remote, layout: projectDataLayout(home, project.id) }
 	}
 
 	it('archives in the D185 order, read-only afterwards, and unarchives', async () => {
@@ -192,7 +197,7 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		const teardown = deferred()
 		let gated = false
 		const order: string[] = []
-		const { project, registry, lifecycle, actor, layout, repo } = await setup({
+		const { project, registry, lifecycle, actor, layout, remote } = await setup({
 			hooks: { deleteRemoteBackups: async () => { order.push('backups'); return { remaining: ['refs/specdesk/change-sets/0193'] } } },
 			extensions: [{ name: 'slow-teardown', open: async () => async () => {
 				if (!gated) return
@@ -222,8 +227,8 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		expect(order).toEqual(['backups', 'teardown started', 'teardown done', 'remove:deleting'])
 		expect(outcome).toEqual({ project: { id: project.id, slug: project.slug, name: 'Lifecycle' }, remainingBackupRefs: ['refs/specdesk/change-sets/0193'] })
 		expect(existsSync(layout.root)).toBe(false)
-		// 過渡期專案的 Workspace 在使用者自己的 checkout 裡，不受影響。
-		expect(existsSync(join(repo, '.specdesk', 'workspace.json'))).toBe(true)
+		// 遠端的規格 repo 完全不動（29 §7）。
+		expect(existsSync(remote.path)).toBe(true)
 		expect(await projects.projectState(project.id)).toBeUndefined()
 		await expect(registry.open(project.id)).rejects.toMatchObject({ code: 'project.not_found' })
 		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.deleted', details: { remainingBackupRefs: ['refs/specdesk/change-sets/0193'] } })

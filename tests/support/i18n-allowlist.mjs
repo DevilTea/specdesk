@@ -39,6 +39,8 @@ export const ALLOWED_WORDS = [
 	'Bearer',
 	// specdesk 的 RFC（docs/rfc，台灣繁體中文）照用英文的詞：專案的 slug（29 §1，端點路徑的一段）、規格 repo、merge（23）、token 和 release tag（22 §1.1、§1.2）。
 	'slug', 'repo', 'merge', 'token', 'release',
+	// 同一份 RFC 照用英文的 Git 操作和檔名（23 §2：push 暫時的 ref、clone 到資料目錄、建立第一個 commit，例如加上 README），P0-09 的 G0 訊息。
+	'push', 'commit', 'clone', 'README',
 	// The canonical Handoff readiness claim, a literal value (PRODUCT.md terminology).
 	'implementation-ready',
 	// Units.

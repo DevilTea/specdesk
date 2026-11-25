@@ -1,7 +1,6 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { realpath, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createApp, createRouter, toNodeListener } from 'h3'
@@ -25,6 +24,10 @@ import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { resolveSpecdeskHome } from '../src/server/access/store'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { createG0Project, type G0Project } from './support/g0'
 import { provisionToken } from './support/access'
 import { createPasswordAccount, provisionAccount, uniqueUsername } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
@@ -38,6 +41,7 @@ const PASSWORD = 'a long enough passphrase'
 
 describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) => {
 	let root: string
+	let g0: G0Project
 	let server: Server
 	let origin: string
 	let database: TestDatabaseTarget
@@ -47,12 +51,15 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 	const env = () => ({ ...process.env, SPECDESK_HOME: database.home, ...(kind === 'postgres' ? { SPECDESK_DATABASE_URL: process.env.SPECDESK_TEST_DATABASE_URL } : {}) })
 
 	beforeAll(async () => {
-		root = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-accounts-http-')))
-		await writeCurrentWorkspace(root, { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} })
-		startServerRuntime({ transitionalWorkspaceRoot: root })
 		database = await createTestDatabase(kind)
 		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		await startPlatformDatabase(database.config)
+		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務它。
+		g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
+			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }),
+		})
+		root = await realpath(g0.workspaceRoot)
+		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
 		const app = createApp()
 		app.use(createLoopbackGuardHandler())
 		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
@@ -84,13 +91,15 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		await closeServerRuntime()
 		await closePlatformDatabase()
 		resetAccountService()
+		resetProjectService()
 		setPlatformConfig(undefined)
 		await database.dispose()
 		for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
 			if (value === undefined) delete process.env[name]
 			else process.env[name] = value
 		}
-		await rm(root, { recursive: true, force: true })
+		await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
+		await g0.remote.dispose()
 	})
 
 	function post(path: string, body: unknown, headers: Record<string, string> = {}) {
