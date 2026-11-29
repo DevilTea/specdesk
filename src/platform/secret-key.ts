@@ -6,7 +6,8 @@ import { inspect } from 'node:util'
  *
  * - 主金鑰是 base64（標準或 URL-safe 字母表，padding 可有可無），解碼後至少 32 bytes。
  * - 用 HKDF-SHA256 導出兩把互相獨立的子金鑰，`info` 標籤不同：一把簽 session，一把加密 Git 認證；另外導出一把
- *   只用來計算 Git 認證指紋（HMAC）的子金鑰，指紋不能拿來離線猜 token（29 §4〔推得：D187〕）。
+ *   只用來計算 Git 認證指紋（HMAC）的子金鑰，指紋不能拿來離線猜 token（29 §4〔推得：D187〕）；一把只用來簽變更集的
+ *   遠端備份（HMAC，D210）。
  *   另外導出一個公開的 key id，讓密文記得自己是哪一把主金鑰加密的；key id 是 HKDF 的輸出，
  *   不能反推主金鑰。
  * - 輪替（D187）：目前的金鑰加上一份舊金鑰清單。Git 認證解密時依密文的 key id 找目前或舊的金鑰，
@@ -29,6 +30,8 @@ const INFO_GIT_CREDENTIAL_ENCRYPTION = 'specdesk/git-credential-encryption/v1'
 const INFO_KEY_ID = 'specdesk/key-id/v1'
 /** Git 認證指紋的子金鑰（HMAC，29 §4〔推得：D187〕）：只用來辨認是哪一個 token，不讓人拿資料庫或畫面上的指紋離線猜 token。 */
 const INFO_GIT_CREDENTIAL_FINGERPRINT = 'specdesk/git-credential-fingerprint/v1'
+/** 變更集遠端備份的簽章（HMAC，D210）：只有驗得過的備份才自動採用為服務自己的。 */
+const INFO_CHANGE_SET_BACKUP_SIGNING = 'specdesk/change-set-backup-signing/v1'
 const SUBKEY_BYTES = 32
 const KEY_ID_BYTES = 8
 
@@ -87,13 +90,15 @@ export function deriveSubkeys(master: Uint8Array): DerivedSubkeys {
 	}
 }
 
-type KeyGeneration = Readonly<{ keyId: string; session: KeyObject; credential: KeyObject; fingerprint: KeyObject }>
+type KeyGeneration = Readonly<{ keyId: string; session: KeyObject; credential: KeyObject; fingerprint: KeyObject; backup: KeyObject }>
 
 function generationOf(master: Uint8Array): KeyGeneration {
 	const subkeys = deriveSubkeys(master)
 	const fingerprintKey = Buffer.from(hkdfSync('sha256', master, HKDF_SALT, Buffer.from(INFO_GIT_CREDENTIAL_FINGERPRINT, 'utf8'), SUBKEY_BYTES))
-	const generation = { keyId: subkeys.keyId, session: createSecretKey(subkeys.sessionSigning), credential: createSecretKey(subkeys.gitCredentialEncryption), fingerprint: createSecretKey(fingerprintKey) }
+	const backupKey = Buffer.from(hkdfSync('sha256', master, HKDF_SALT, Buffer.from(INFO_CHANGE_SET_BACKUP_SIGNING, 'utf8'), SUBKEY_BYTES))
+	const generation = { keyId: subkeys.keyId, session: createSecretKey(subkeys.sessionSigning), credential: createSecretKey(subkeys.gitCredentialEncryption), fingerprint: createSecretKey(fingerprintKey), backup: createSecretKey(backupKey) }
 	fingerprintKey.fill(0)
+	backupKey.fill(0)
 	subkeys.sessionSigning.fill(0)
 	subkeys.gitCredentialEncryption.fill(0)
 	return generation
@@ -107,6 +112,17 @@ export interface SessionSigner {
 	sign(payload: string): string
 	/** 簽章是否由目前的金鑰對 `payload` 產生；舊金鑰的簽章一律不通過。 */
 	verify(payload: string, signature: string): boolean
+}
+
+/**
+ * 簽變更集遠端備份用的介面（D210）：用目前的金鑰簽，驗證時接受目前和舊的金鑰（簽章帶 key id）。簽的內容由呼叫端
+ * 組成（`src/platform/change-sets/signature.ts`）。
+ */
+export interface BackupSigner {
+	/** `message` 的簽章：`v1.<key id>.<base64url HMAC-SHA256>`。 */
+	sign(message: string): string
+	/** 簽章是否由目前或舊的金鑰對 `message` 產生（固定時間比較）；格式不對、key id 不認得都不通過。 */
+	verify(message: string, signature: string): boolean
 }
 
 export type CredentialDecryption = Readonly<{
@@ -155,6 +171,12 @@ const NONCE_BYTES = 12
 const TAG_BYTES = 16
 const SESSION_SIGNATURE_BYTES = 32
 const SEALED_PATTERN = /^v1\.([0-9a-f]{16})\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]*)\.([A-Za-z0-9_-]{22})$/u
+const BACKUP_SIGNATURE_PATTERN = /^v1\.([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/u
+const BACKUP_SIGNATURE_BYTES = 32
+
+function backupSigningMessage(message: string): Buffer {
+	return Buffer.from(`specdesk change-set backup ${SEALED_VERSION}\0${message}`, 'utf8')
+}
 
 function credentialAad(keyId: string, context: string): Buffer {
 	return Buffer.from(`specdesk git credential ${SEALED_VERSION}\0${keyId}\0${context}`, 'utf8')
@@ -179,6 +201,7 @@ export class SecretKeyring {
 	readonly previousKeyIds: readonly string[]
 	readonly sessions: SessionSigner
 	readonly gitCredentials: CredentialCipher
+	readonly changeSetBackups: BackupSigner
 
 	private constructor(current: KeyGeneration, previous: readonly KeyGeneration[]) {
 		this.#current = current
@@ -201,6 +224,12 @@ export class SecretKeyring {
 			},
 			toJSON: () => REDACTED,
 			[inspect.custom]: () => '[CredentialCipher]',
+		})
+		this.changeSetBackups = Object.freeze({
+			sign: (message: string) => `${SEALED_VERSION}.${this.#current.keyId}.${createHmac('sha256', this.#current.backup).update(backupSigningMessage(message)).digest('base64url')}`,
+			verify: (message: string, signature: string) => this.#verifyBackup(message, signature),
+			toJSON: () => REDACTED,
+			[inspect.custom]: () => '[BackupSigner]',
 		})
 		Object.freeze(this)
 	}
@@ -228,6 +257,16 @@ export class SecretKeyring {
 		const presented = decodeCanonicalBase64url(signature, SESSION_SIGNATURE_BYTES)
 		if (!presented) return false
 		const expected = createHmac('sha256', this.#current.session).update(sessionMessage(payload)).digest()
+		return timingSafeEqual(presented, expected)
+	}
+
+	#verifyBackup(message: string, signature: string): boolean {
+		if (typeof message !== 'string' || typeof signature !== 'string') return false
+		const match = BACKUP_SIGNATURE_PATTERN.exec(signature)
+		const presented = match ? decodeCanonicalBase64url(match[2]!, BACKUP_SIGNATURE_BYTES) : undefined
+		const generation = match ? this.#byKeyId.get(match[1]!) : undefined
+		if (!presented || !generation) return false
+		const expected = createHmac('sha256', generation.backup).update(backupSigningMessage(message)).digest()
 		return timingSafeEqual(presented, expected)
 	}
 

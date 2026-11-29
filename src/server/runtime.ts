@@ -123,6 +123,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		gitLock,
 		allowLocalRemotes,
 		fetchNow: projectId => fetcher.fetchNow(projectId),
+		// 備份的簽章（D210）用平台設定的 `SPECDESK_SECRET_KEY` 導出的子金鑰；推或驗證備份時才讀。
+		backupSigner: () => getPlatformConfig().secretKey.changeSetBackups,
 		...(options.git ? { git: options.git } : {}),
 		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
 	})

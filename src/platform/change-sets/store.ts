@@ -47,12 +47,14 @@ export type ChangeSetErrorCode
 		| 'change_set.unknown_resource'
 		| 'change_set.backup_not_diverged'
 		| 'change_set.backup_changed'
+		| 'change_set.backups_disabled'
 
 export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, number>> = Object.freeze({
 	'change_set.no_conflict': 409,
 	'change_set.unknown_resource': 422,
 	'change_set.backup_not_diverged': 409,
 	'change_set.backup_changed': 409,
+	'change_set.backups_disabled': 409,
 	'change_set.not_found': 404,
 	'change_set.closed': 409,
 	'change_set.invalid_title': 400,
@@ -200,7 +202,7 @@ export type NewChangeSet = Readonly<{
 }>
 
 /** 同一個 ID 在本機已經有的 Git 資料，還原時搬到旁邊保留（ref 改名到 `refs/specdesk/orphans/…`，worktree 搬到 `salvage/`）。 */
-export type KeptGitData = Readonly<{ head: string | null; keptRef: string | null; salvagedPath: string | null }>
+export type KeptGitData = Readonly<{ head: string | null; keptRef: string | null; keptRefs: readonly string[]; salvagedPath: string | null }>
 
 export type SyncResult = Readonly<{
 	baseCommit: string
@@ -608,7 +610,7 @@ export class ChangeSetStore {
 	 * 本機的資料比資料庫舊（或遠端有比較新的自己的備份）：本機的 ref 和 worktree 搬到旁邊保留，記下保留的位置和操作紀錄
 	 * （23 §6〔推得〕）。
 	 */
-	async recordLocalStale(projectId: string, id: string, details: Readonly<{ localHead: string; databaseHead: string; keptRef: string; keptAt: string | null; reason: string; remoteCommit?: string | null }>): Promise<void> {
+	async recordLocalStale(projectId: string, id: string, details: Readonly<{ localHead: string; databaseHead: string; keptRef: string; keptRefs: readonly string[]; keptAt: string | null; reason: string; remoteCommit?: string | null }>): Promise<void> {
 		const now = this.#now()
 		await this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)

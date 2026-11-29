@@ -10,6 +10,7 @@ import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePl
 import type { AuditActor } from '../../platform/accounts/audit'
 import { categoryOfResource } from '../../platform/change-sets/categories'
 import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ChangeSetConflict, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type KeptGitData } from '../../platform/change-sets/store'
+import { signBackupMessage, verifyBackupMessage } from '../../platform/change-sets/signature'
 import { formatBackupMessage, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import {
 	addWorktree,
@@ -22,6 +23,7 @@ import {
 	commitDirectoryOnto,
 	commitMessage,
 	commitParents,
+	commitTreeParentsMessage,
 	commitWorkspace,
 	conflictRef,
 	CONFLICT_REF_PREFIX,
@@ -62,6 +64,7 @@ import type { TokenService } from '../../platform/projects/tokens'
 import { holdsConnectionStamp, normalizeBranchName, RepositoryError, type BackupRefKind, type ConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import type { ProjectContext, ProjectContextExtension } from './context'
 import { CREDENTIAL_FAILURES } from './fetcher'
+import type { BackupSigner } from '../../platform/secret-key'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import type { ProjectRuntimeRegistry } from './registry'
@@ -111,8 +114,9 @@ import type { ProjectWriteGate } from './write-gate'
  * （`trailers.ts`，衝突用 `Specdesk-Conflict` 列出）。**不強制推**：遠端的備份不是這次要推的 commit 的祖先時拒絕、不
  * 覆蓋，停止備份並標出來（`backup.divergedAt`、`backup.divergedCommit`、操作紀錄），由建立者或有 `changeset.merge` 的人用
  * {@link ChangeSetService.rebackup} 決定以本機的內容重新備份，只覆蓋標出分歧時看到的那個 commit，遠端又變了就重新標出
- * 分歧（D209）。遠端的備份是自己備份鏈的後代時（資料庫和資料目錄從比較舊的備份還原）算自己的：本機的資料搬到旁邊保留，
- * 改從那個比較新的備份重建。推之前記下正要推的 commit 和寫入序號、推完記下推出去的 commit（「備份的來源」，重建時用來分辨
+ * 分歧（D209）。備份 commit 的最後一個 trailer 是服務的 HMAC 簽章（`Specdesk-Signature`，D210，`signature.ts`）；遠端的備份
+ * 驗得過簽章、是同一個變更集時算自己的（例如資料庫和資料目錄從比較舊的備份還原）：本機的資料搬到旁邊保留，改從那個比較
+ * 新的備份重建。只是自己備份鏈的後代不算。推之前記下正要推的 commit 和寫入序號、推完記下推出去的 commit（「備份的來源」，重建時用來分辨
  * 外來的備份）；上一次正要推的還不確定有沒有推上去時先看遠端。推到 G0 定下的 ref 種類（`backupRefKind`）。開關是專案的
  * 營運設定（預設開啟）。推備份在寫入閘門裡，封存之後不推。push 因為認證失敗（`CREDENTIAL_FAILURES`，D119、D202）時，用
  * 和 fetch 一樣的條件寫入把專案標成認證失效；其他失敗只記 log，稍後重試。放棄（和 P0-13 的 merge）之後刪掉遠端的備份
@@ -124,7 +128,7 @@ import type { ProjectWriteGate } from './write-gate'
  * - 重新 clone 之後（`afterReclone`，之後每次 fetch 也會重試）：資料庫還記得、在 clone 裡找不到 ref 的開啟中變更集，從遠端
  *   備份重建（只讀需要的；一個壞掉的備份 ref 只讓它自己無效）。**讀不到備份時不重建**，變更集維持「暫時無法使用」，下次
  *   fetch 再試；真的沒有備份時，內容回到目標分支的版本，標成內容丟失（D208）。是不是自己的備份先只看 ref 指到的 commit；
- *   外來的（包括 trailer 壞掉、太大的）不採用，停止備份等人決定，內容照沒有備份處理；自己備份鏈的後代算自己的。資料庫的
+ *   外來的（包括 trailer 壞掉、太大的）不採用，停止備份等人決定，內容照沒有備份處理；簽章驗得過的算自己的（D210）。資料庫的
  *   寫入序號比採用的備份推出去時大（最後的寫入沒推上去）時標成內容丟失；只有沒有衝突的同步不算。原本的 worktree 還在時
  *   （clone 壞掉的情況）連同交易日誌搬到 `salvage/`，先復原日誌，再照它自己的 base 算出差異 replay 進重建的變更集（23 §6）；
  *   其中沒有 commit 的變更照 23 §5 第 5 點用進行中的寫入者當下的權限重新檢查，不通過就留在原地、記進操作紀錄。
@@ -273,6 +277,8 @@ export type ChangeSetServiceOptions = Readonly<{
 	backupRetryMs?: number
 	/** 改目標和手動同步之前先 fetch 一次（`fetcher.fetchNow`；它之後會呼叫 {@link ChangeSetService.afterFetch}）。 */
 	fetchNow?: (projectId: string) => Promise<unknown>
+	/** 簽變更集遠端備份的金鑰（`SPECDESK_SECRET_KEY` 導出的子金鑰，D210）：只有驗得過的備份才自動採用為自己的。 */
+	backupSigner: () => BackupSigner
 	/** 測試用：同步移動 ref 之後、換 worktree 和寫資料庫之前（模擬崩潰）。 */
 	afterSyncRefs?: (changeSetId: string) => Promise<void>
 	/** 測試用：寫入 commit 之後、資料庫加寫入序號之前（模擬崩潰）。 */
@@ -677,21 +683,43 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 本機的資料比資料庫舊（例如資料目錄從比較舊的備份還原，資料庫是新的，23 §6〔推得〕）：不倒退。舊的 worktree 和 ref
 	 * 搬到旁邊保留，變更集變成「暫時無法使用」，下一次 fetch 照遠端備份重建（找不到就照 D208 標明丟失）。
 	 */
-	async function setAsideStale(session: GitSession, projectId: string, id: string, localHead: string, why: string): Promise<Readonly<{ keptRef: string; keptAt: string | null }>> {
+	async function setAsideStale(session: GitSession, projectId: string, id: string, localHead: string, why: string): Promise<Readonly<{ keptRef: string; keptRefs: readonly string[]; keptAt: string | null }>> {
 		const clone = layoutOf(projectId).clone
-		const stamp = Date.now()
-		const keptRef = `refs/specdesk/stale/${id}/${stamp}`
 		// 先把 worktree（連同沒有 commit 的檔案和交易日誌）搬開，再清掉 clone 裡的紀錄：不用 `worktree remove`，它會刪檔案。
+		// 呼叫端已經關掉這個 worktree 的引擎（`relocateStorageState` 的前提）。
 		const moved = existsSync(worktreeOf(projectId, id)) ? await moveAside(projectId, id, 'stale-') : undefined
 		await pruneWorktrees(session, clone)
-		const base = await resolveCommit(session, clone, baseRef(id))
-		await updateRefs(session, clone, [
-			{ ref: keptRef, commit: localHead, expected: null },
-			{ ref: changeSetRef(id), commit: null, expected: localHead },
-			...(base ? [{ ref: baseRef(id), commit: null, expected: base }] : []),
-		])
+		const kept = await keepRefs(session, clone, id, 'stale', localHead)
 		diagnostics.warn(`specdesk: the local Git data of change set ${id} (${localHead}) is out of date (${why}); it was kept aside and the change set is rebuilt from its remote backup.`)
-		return { keptRef, keptAt: moved?.relative ?? null }
+		return { keptRef: kept.keptRef ?? `${CHANGE_SET_REF_PREFIX}${id}`, keptRefs: kept.keptRefs, keptAt: moved?.relative ?? null }
+	}
+
+	/**
+	 * 變更集在本機的所有 ref（head、base、還沒解的衝突的我方版本和 base、備份鏈）搬到
+	 * `refs/specdesk/<namespace>/<id>/<時間>/{head,base,conflicts/<n>/{ours,base},backup}` 保留，一次原子地更新（呼叫端
+	 * 持有 git 鎖）。`expectedHead` 給了時，head 必須還是它。回傳保留下來的 head 和所有 ref（記進操作紀錄）。
+	 */
+	async function keepRefs(session: GitSession, clone: string, id: string, namespace: 'stale' | 'orphans', expectedHead?: string): Promise<Readonly<{ keptRef: string | null; keptRefs: readonly string[] }>> {
+		const root = `refs/specdesk/${namespace}/${id}/${Date.now()}`
+		const conflictPrefix = `${CONFLICT_REF_PREFIX}${id}/`
+		const sources: (readonly [string, string])[] = [
+			[changeSetRef(id), `${root}/head`],
+			[baseRef(id), `${root}/base`],
+			...(await listRefs(session, clone, conflictPrefix)).map(item => [item.ref, `${root}/conflicts/${item.ref.slice(conflictPrefix.length)}`] as const),
+			[backupChainRef(id), `${root}/backup`],
+		]
+		const updates: { ref: string; commit: string | null; expected: string | null }[] = []
+		const keptRefs: string[] = []
+		let keptRef: string | null = null
+		for (const [source, target] of sources) {
+			const commit = source === changeSetRef(id) && expectedHead !== undefined ? expectedHead : await resolveCommit(session, clone, source)
+			if (!commit) continue
+			updates.push({ ref: target, commit, expected: null }, { ref: source, commit: null, expected: commit })
+			keptRefs.push(target)
+			if (source === changeSetRef(id)) keptRef = target
+		}
+		await updateRefs(session, clone, updates)
+		return { keptRef, keptRefs }
 	}
 
 	/**
@@ -718,8 +746,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			if (!head) throw unavailable()
 			if (head !== record.headCommit) {
 				const known = await resolveCommit(session, clone, record.headCommit) !== undefined
-				if (!known || await isAncestor(session, clone, head, record.headCommit))
+				if (!known || await isAncestor(session, clone, head, record.headCommit)) {
+					// 搬開 worktree 之前關掉引擎（`relocateStorageState` 的前提）；呼叫端之後也會丟掉快取的引擎。
+					await engine.close()
 					return { stale: true as const, ...await setAsideStale(session, projectId, id, head, `older than the database head ${record.headCommit}`), localHead: head }
+				}
 			}
 			const status = await worktreeStatus(session, worktree, workspacePath)
 			if (status.head !== undefined && status.head !== head) {
@@ -771,7 +802,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			return { discarded, fixed: { head, base, syncCount, conflicts: pending } }
 		}))
 		if ('stale' in outcome && outcome.stale === true) {
-			await store.recordLocalStale(projectId, id, { localHead: outcome.localHead, databaseHead: record.headCommit, keptRef: outcome.keptRef, keptAt: outcome.keptAt, reason: 'older_than_database' })
+			await store.recordLocalStale(projectId, id, { localHead: outcome.localHead, databaseHead: record.headCommit, keptRef: outcome.keptRef, keptRefs: outcome.keptRefs, keptAt: outcome.keptAt, reason: 'older_than_database' })
 			throw unavailable()
 		}
 		if (outcome.discarded) await store.recordDiscarded(projectId, id, { reason: outcome.discarded.reason, paths: [...outcome.discarded.paths] })
@@ -1325,13 +1356,28 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	}
 
 	/** 遠端連線（每次照目前的平台設定重新解析遠端 URL）和開始時的連線設定版本。 */
-	async function remoteOf(projectId: string): Promise<Readonly<{ record: RepositoryRecord; target: RemoteTarget; material: GitCredentialMaterial; stamp: ConnectionStamp | undefined; kind: BackupRefKind }>> {
+	async function remoteOf(projectId: string): Promise<Readonly<{ record: RepositoryRecord; target: RemoteTarget; material: GitCredentialMaterial; stamp: ConnectionStamp | undefined; kind: BackupRefKind | null }>> {
 		const repositories = await options.repositories()
 		const stamp = await repositories.connectionStamp(projectId)
 		const record = await requireRepository(projectId)
 		const remote = parseStoredRemote(record, remoteContext)
 		const material = await repositories.credentialMaterial(projectId, record)
-		return { record, target: { url: remote.gitUrl, local: remote.local }, material, stamp, kind: record.backupRefKind ?? 'ref' }
+		return { record, target: { url: remote.gitUrl, local: remote.local }, material, stamp, kind: record.backupRefKind }
+	}
+
+	/** 遠端備份的 ref（照 G0 定下的種類）；G0 沒有定下種類時從來沒有備份，丟出 `change_set.backups_disabled`，不猜成 `ref`。 */
+	function backupRefOf(remote: Readonly<{ kind: BackupRefKind | null }>, id: string): string {
+		if (remote.kind === null) throw backupsDisabled()
+		return remoteBackupRef(remote.kind, id)
+	}
+
+	function backupsDisabled(): ChangeSetError {
+		return new ChangeSetError('change_set.backups_disabled', 'Change set backups are turned off for this project, or its repository has no backup ref kind yet.')
+	}
+
+	/** 遠端備份 ref 的前綴；沒有定下種類時是 undefined（沒有任何備份）。 */
+	function backupPrefixOf(remote: Readonly<{ kind: BackupRefKind | null }>): string | undefined {
+		return remote.kind === null ? undefined : remote.kind === 'ref' ? changeSetRef('') : remoteBackupRef('branch', '')
 	}
 
 	/**
@@ -1393,24 +1439,31 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const ours = rows.map(row => row.oursCommit)
 		for (const commit of ours) if (await resolveCommit(session, clone, commit) === undefined) return undefined
 		const previous = await resolveCommit(session, clone, backupChainRef(record.id))
-		const commit = await createBackupCommit(session, clone, { head: record.headCommit, ours, ...(previous ? { previous } : {}), message })
+		const signer = options.backupSigner()
+		const commit = await createBackupCommit(session, clone, { head: record.headCommit, ours, ...(previous ? { previous } : {}), message: (tree, parents) => signBackupMessage(signer, message, tree, parents) })
 		// 推之前先移動本機的備份鏈：推了但崩潰時，下一個備份照樣是它的後代。
 		await updateRefs(session, clone, [{ ref: backupChainRef(record.id), commit, expected: previous ?? null }])
 		return { commit, previous }
 	}
 
 	/**
-	 * 遠端的備份 commit 是不是這個服務自己的備份鏈的後代（服務推過、但資料庫的紀錄比較舊，23 §3 第 7 點〔推得：D87，§6〕）：
-	 * trailer 完整、是這個 ID 的備份，而且是 `anchors`（資料庫記的備份、正要推的備份、本機的備份鏈）其中一個的後代。
-	 * 呼叫端已經把 `commit` fetch 進 clone。回傳是哪一個 anchor 的後代。
+	 * 遠端的備份 commit 是不是這個服務自己推的（23 §3 第 7 點〔共識：D210〕、〔推得：D87、D210〕）：簽章用目前或舊的金鑰
+	 * 驗得過，trailer 完整，而且是這個 ID 的備份。只是自己備份鏈的後代不算：有 push 權限的人可以接一個改過內容、抄了
+	 * trailer 的 commit。呼叫端已經把 `commit` fetch 進 clone。
 	 */
-	async function ownDescendantOf(session: GitSession, clone: string, id: string, commit: string, anchors: readonly (string | null | undefined)[]): Promise<string | undefined> {
+	async function isOwnSignedBackup(session: GitSession, clone: string, id: string, commit: string): Promise<boolean> {
 		const size = await objectSize(session, clone, commit)
-		if (size === undefined || size > BACKUP_COMMIT_MAX_BYTES) return undefined
-		const metadata = parseBackupMessage(await commitMessage(session, clone, commit))
-		if (!metadata || metadata.changeSetId !== id) return undefined
+		if (size === undefined || size > BACKUP_COMMIT_MAX_BYTES) return false
+		const read = await commitTreeParentsMessage(session, clone, commit)
+		const metadata = parseBackupMessage(read.message)
+		if (!metadata || metadata.changeSetId !== id) return false
+		return verifyBackupMessage(options.backupSigner(), read.message, read.tree, read.parents)
+	}
+
+	/** `commit` 是 `anchors` 裡哪一個的後代（判斷最後的寫入有沒有推上去時，找那個備份推出去時的寫入序號）。 */
+	async function anchorOf(session: GitSession, clone: string, commit: string, anchors: readonly (string | null | undefined)[]): Promise<string | undefined> {
 		for (const anchor of anchors) {
-			if (!anchor || anchor === commit || await resolveCommit(session, clone, anchor) === undefined) continue
+			if (!anchor || await resolveCommit(session, clone, anchor) === undefined) continue
 			if (await isAncestor(session, clone, anchor, commit)) return anchor
 		}
 		return undefined
@@ -1418,8 +1471,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	/**
 	 * 推一次備份（D87）；內容和上一次一樣時不推。在寫入閘門裡執行（封存之後不推）。備份 commit 帶上一個備份當 parent，
-	 * 不強制推：遠端的備份不是它的祖先時拒絕、不覆蓋。遠端的備份是自己備份鏈的後代時（資料庫和資料目錄從比較舊的備份
-	 * 還原），本機的資料過時：搬到旁邊保留，改從那個備份重建（{@link adoptNewerBackup}）；其他情況停止備份並標出來，等
+	 * 不強制推：遠端的備份不是它的祖先時拒絕、不覆蓋。遠端的備份驗得過自己的簽章時（D210；例如資料庫和資料目錄從比較舊的
+	 * 備份還原），本機的資料過時：搬到旁邊保留，改從那個備份重建（{@link adoptNewerBackup}）；其他情況停止備份並標出來，等
 	 * 建立者或有 `changeset.merge` 的人決定（23 §3 第 7 點、{@link rebackup}）。推之前記下正要推的 commit 和寫入序號，推完
 	 * 記下推出去的 commit（備份的來源）；上一次正要推的還沒確定有沒有推上去時，先看遠端，推上去了就先記下，不蓋掉它。
 	 */
@@ -1451,7 +1504,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			throw error
 		}
 		const clone = layoutOf(projectId).clone
-		const remoteRef = remoteBackupRef(remote.kind, id)
+		const remoteRef = backupRefOf(remote, id)
 		const result = await options.gitLock.shared(projectId, () => remoteSession(remote.material, async (session) => {
 			if (record.backupPendingCommit !== null) {
 				const listed = await listRemoteRefsUnder(session, clone, remote.target, remoteRef)
@@ -1465,10 +1518,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			if (pushed.ok || !pushed.diverged) return { ...pushed, commit: built.commit }
 			const listed = await listRemoteRefsUnder(session, clone, remote.target, remoteRef)
 			const remoteCommit = listed.ok ? listed.refs.find(item => item.ref === remoteRef)?.commit ?? null : null
-			let own: string | undefined
+			let own = false
 			if (remoteCommit !== null) {
 				const fetched = await fetchRefs(session, clone, remote.target, [`+${remoteRef}:${fetchedBackupRef(id)}`])
-				try { own = fetched.ok ? await ownDescendantOf(session, clone, id, remoteCommit, [record.backupCommit, record.backupPendingCommit, built.previous]) : undefined }
+				try { own = fetched.ok && await isOwnSignedBackup(session, clone, id, remoteCommit) }
 				finally { await deleteRef(session, clone, fetchedBackupRef(id)).catch(() => {}) }
 			}
 			return { ...pushed, commit: built.commit, remoteCommit, own }
@@ -1477,7 +1530,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		if (!result.ok) {
 			if (result.diverged) {
 				const remoteCommit = 'remoteCommit' in result ? result.remoteCommit ?? null : null
-				if ('own' in result && result.own !== undefined && remoteCommit !== null) {
+				if ('own' in result && result.own === true && remoteCommit !== null) {
 					diagnostics.warn(`specdesk: the remote backup of change set ${id} (${remoteCommit}) is a newer backup of this server than its records; the local data is kept aside and the change set is rebuilt from it.`)
 					return { remoteCommit }
 				}
@@ -1507,7 +1560,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const head = await resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))
 				return head ? { head, ...await setAsideStale(session, projectId, id, head, `the remote has a newer backup ${remoteCommit}`) } : undefined
 			}))
-			if (kept) await store.recordLocalStale(projectId, id, { localHead: kept.head, databaseHead: record.headCommit, keptRef: kept.keptRef, keptAt: kept.keptAt, reason: 'newer_own_backup', remoteCommit })
+			if (kept) await store.recordLocalStale(projectId, id, { localHead: kept.head, databaseHead: record.headCommit, keptRef: kept.keptRef, keptRefs: kept.keptRefs, keptAt: kept.keptAt, reason: 'newer_own_backup', remoteCommit })
 		}))
 		if (done.skipped) {
 			scheduleBackup(projectId, id, backupRetryMs)
@@ -1530,6 +1583,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			if (record.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
 				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` decides to back it up again over the remote backup (23 §3).', { requiredKeys: ['changeset.merge'] })
 			if (record.backupDivergedAt === null) throw new ChangeSetError('change_set.backup_not_diverged', 'The remote backup of this change set has not diverged; it is backed up as usual.')
+			const repository = await requireRepository(project.id)
+			if (!repository.changeSetBackups || !repository.backupRefKind) throw backupsDisabled()
 			await engineFor(project.id, id)
 			const current = await requireChangeSet(project.id, id)
 			const expected = current.backupDivergedCommit
@@ -1538,7 +1593,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const message = formatBackupMessage(await metadataOf(current, rows))
 			const remote = await remoteOf(project.id)
 			const clone = layoutOf(project.id).clone
-			const remoteRef = remoteBackupRef(remote.kind, id)
+			const remoteRef = backupRefOf(remote, id)
 			const result = await options.gitLock.shared(project.id, () => remoteSession(remote.material, async (session) => {
 				const built = await buildBackupCommit(session, project.id, current, rows, message)
 				if (!built) throw unavailable()
@@ -1580,7 +1635,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		const record = await store.get(projectId, id)
 		const clone = layoutOf(projectId).clone
-		const remoteRef = remoteBackupRef(remote.kind, id)
+		// G0 沒有定下備份 ref 的種類：從來沒有推過備份。
+		if (remote.kind === null) {
+			await store.setBackup(id, null)
+			return true
+		}
+		const remoteRef = backupRefOf(remote, id)
 		const result = await options.gitLock.shared(projectId, () => remoteSession(remote.material, async (session) => {
 			const listed = await listRemoteRefsUnder(session, clone, remote.target, remoteRef)
 			if (!listed.ok) return listed
@@ -1654,7 +1714,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 */
 	async function fetchBackups(projectId: string, only: readonly string[]): Promise<readonly FetchedBackup[]> {
 		const remote = await remoteOf(projectId)
-		const prefix = remote.kind === 'ref' ? changeSetRef('') : remoteBackupRef('branch', '')
+		const prefix = backupPrefixOf(remote)
+		if (prefix === undefined) return []
 		const clone = layoutOf(projectId).clone
 		const outcome = await options.gitLock.shared(projectId, () => remoteSession(remote.material, async (session) => {
 			const listed = await listRemoteRefsUnder(session, clone, remote.target, prefix)
@@ -1720,7 +1781,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await assertState(project.id, 'changeset.manage')
 		const store = await options.changeSets()
 		const remote = await remoteOf(project.id)
-		const prefix = remote.kind === 'ref' ? changeSetRef('') : remoteBackupRef('branch', '')
+		const prefix = backupPrefixOf(remote)
+		if (prefix === undefined) return []
 		const clone = layoutOf(project.id).clone
 		const outcome = await options.gitLock.shared(project.id, () => remoteSession(remote.material, async (session) => {
 			const listed = await listRemoteRefsUnder(session, clone, remote.target, prefix)
@@ -1775,25 +1837,28 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const ignoredPaths = all.filter(path => !workspace.includes(path))
 		const head = await replayOnto(session, clone, { onto: base, head: backup.commit, apply: workspace, message: `specdesk: restore change set ${id} from its backup ${backup.commit}` })
 		const oursCommits = [...new Set(backup.metadata.conflicts.map(conflict => conflict.oursCommit))]
+		// 衝突的 ref 編在已經有的後面，不蓋掉本機留下的（`expected: null`）。
+		const conflictPrefix = `${CONFLICT_REF_PREFIX}${id}/`
+		const offset = Math.max(0, ...(await listRefs(session, clone, conflictPrefix)).map(item => Number(/^(\d+)\//u.exec(item.ref.slice(conflictPrefix.length))?.[1] ?? 0)))
 		const numbered = new Map<string, number>()
-		for (const commit of oursCommits) if (backup.parents.includes(commit)) numbered.set(commit, numbered.size + 1)
+		for (const commit of oursCommits) if (backup.parents.includes(commit)) numbered.set(commit, offset + numbered.size + 1)
 		const droppedConflicts = backup.metadata.conflicts.filter(conflict => !numbered.has(conflict.oursCommit)).map(conflict => conflict.path)
 		const current = async (ref: string) => await resolveCommit(session, clone, ref) ?? null
 		await updateRefs(session, clone, [
 			{ ref: changeSetRef(id), commit: head, expected: null },
 			{ ref: baseRef(id), commit: base, expected: await current(baseRef(id)) },
 			{ ref: backupChainRef(id), commit: backup.commit, expected: await current(backupChainRef(id)) },
-			...(await Promise.all([...numbered].map(async ([commit, n]) => [
-				{ ref: conflictRef(id, n, 'ours'), commit, expected: await current(conflictRef(id, n, 'ours')) },
-				{ ref: conflictRef(id, n, 'base'), commit: base, expected: await current(conflictRef(id, n, 'base')) },
-			]))).flat(),
+			...[...numbered].flatMap(([commit, n]) => [
+				{ ref: conflictRef(id, n, 'ours'), commit, expected: null },
+				{ ref: conflictRef(id, n, 'base'), commit: base, expected: null },
+			]),
 		])
 		await addWorktree(session, clone, worktree, head)
 		await removeStaleState(context, worktree)
 		const classifier = context.openWorktreeEngine(worktree)
 		try {
 			const conflicts = backup.metadata.conflicts.filter(conflict => numbered.has(conflict.oursCommit)).map(conflict => conflictEntry(classifier, workspacePath, `${workspacePath}/${conflict.path}`, { oursRef: conflictRef(id, numbered.get(conflict.oursCommit)!, 'ours'), oursCommit: conflict.oursCommit, theirsCommit: base }))
-			return { head, conflicts, syncCount: numbered.size, ignoredPaths, droppedConflicts }
+			return { head, conflicts, syncCount: offset + numbered.size, ignoredPaths, droppedConflicts }
 		}
 		finally {
 			await classifier.close()
@@ -1808,22 +1873,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const clone = layoutOf(projectId).clone
 		const head = await resolveCommit(session, clone, changeSetRef(id))
 		const worktree = worktreeOf(projectId, id)
-		if (!head && !existsSync(worktree)) return null
+		const leftovers = (await resolveCommit(session, clone, baseRef(id))) !== undefined || (await listRefs(session, clone, `${CONFLICT_REF_PREFIX}${id}/`)).length > 0
+		if (!head && !existsSync(worktree) && !leftovers) return null
+		// 呼叫端已經關掉這個 worktree 的引擎（`relocateStorageState` 的前提）。
 		const moved = existsSync(worktree) ? await moveAside(projectId, id, 'orphan-') : undefined
 		await pruneWorktrees(session, clone)
-		const keptRef = head ? `refs/specdesk/orphans/${id}/${Date.now()}` : null
-		const leftovers = [baseRef(id), ...(await listRefs(session, clone, `${CONFLICT_REF_PREFIX}${id}/`)).map(item => item.ref)]
-		const deletions: { ref: string; commit: null; expected: string }[] = []
-		for (const ref of leftovers) {
-			const commit = await resolveCommit(session, clone, ref)
-			if (commit) deletions.push({ ref, commit: null, expected: commit })
-		}
-		await updateRefs(session, clone, [
-			...(head && keptRef ? [{ ref: keptRef, commit: head, expected: null }, { ref: changeSetRef(id), commit: null, expected: head }] : []),
-			...deletions,
-		])
+		const { keptRef, keptRefs } = await keepRefs(session, clone, id, 'orphans')
 		diagnostics.warn(`specdesk: change set ${id} already had local Git data (${head ?? 'no ref'}); it was kept aside${keptRef ? ` at ${keptRef}` : ''}${moved ? ` and ${moved.absolute}` : ''}.`)
-		return { head: head ?? null, keptRef, salvagedPath: moved?.relative ?? null }
+		return { head: head ?? null, keptRef, keptRefs, salvagedPath: moved?.relative ?? null }
 	}
 
 	async function restoreBackup(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView> {
@@ -1855,7 +1912,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const built = await options.gitLock.shared(project.id, () => remoteSession(remote.material, async (session) => {
 				await targetCommit(session, project.id, target)
 				// fetch 下來的暫時 ref 已經刪了：再 fetch 一次這個 ID，確定備份和它的 parent 都在 clone 裡。
-				const fetched = await fetchRefs(session, layoutOf(project.id).clone, remote.target, [`+${remoteBackupRef(remote.kind, id)}:${fetchedBackupRef(id)}`])
+				const fetched = await fetchRefs(session, layoutOf(project.id).clone, remote.target, [`+${backupRefOf(remote, id)}:${fetchedBackupRef(id)}`])
 				if (!fetched.ok) throw remoteError(fetched, false)
 				const kept = await keepExisting(session, project.id, id)
 				try {
@@ -1956,7 +2013,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 重建一個在 clone 裡找不到 Git 資料的開啟中變更集（呼叫端持有變更集的鎖、在寫入閘門裡；`backups` 是讀得到的遠端備份）。
 	 * 遠端的備份是不是自己的，先只看 ref 指到的 commit（23 §3 第 7 點〔推得：D87〕）：
 	 * - 是資料庫記的備份或正要推的備份：自己的；讀不到時維持「暫時無法使用」、下次再試；
-	 * - trailer 完整、是這個 ID，而且是那兩個（或本機備份鏈）的後代：服務推過、資料庫的紀錄比較舊，也算自己的，採用它；
+	 * - 簽章用目前或舊的金鑰驗得過、是這個 ID（D210）：服務推過、資料庫的紀錄比較舊，也算自己的，採用它；
 	 * - 其他（包括 trailer 壞掉、太大、讀不到的）：外來的，不採用、不刪，停止備份、標出來等人決定（D209），內容照沒有備份處理。
 	 * 自己的備份照備份重建（只採用 Workspace 的變更、衝突照樣存在）；資料庫的寫入序號比那個備份推出去時大、資料庫的 head
 	 * 又不在備份裡時，最後的寫入沒推上去，標成內容丟失（D208；沒有衝突的同步不改寫入序號，不算）。沒有備份時內容回到目標
@@ -1980,23 +2037,22 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const rebuilt = await options.gitLock.shared(projectId, () => remoteSession(remote?.material ?? { kind: 'none' }, async (session) => {
 			if (await resolveCommit(session, clone, changeSetRef(id))) return undefined
 			const known = async (commit: string | null | undefined) => typeof commit === 'string' && isCommitId(commit) && await resolveCommit(session, clone, commit) !== undefined
-			const chain = await resolveCommit(session, clone, backupChainRef(id))
-			// 自己的備份：資料庫記的那一個，或自己備份鏈的後代（採用比較新的那一份）。
+			// 自己的備份：資料庫記的那一個，或簽章驗得過的（採用比較新的那一份，D210）。
 			let backup: (FetchedBackup & { metadata: BackupMetadata }) | undefined
 			let anchorSequence: number | null = null
 			if (found?.metadata && remote) {
 				// fetch 下來的暫時 ref 已經刪了：再 fetch 一次，確定備份和它的 parent 都在 clone 裡。
-				const fetched = await fetchRefs(session, clone, remote.target, [`+${remoteBackupRef(remote.kind, id)}:${fetchedBackupRef(id)}`])
+				const fetched = await fetchRefs(session, clone, remote.target, [`+${backupRefOf(remote, id)}:${fetchedBackupRef(id)}`])
 				if (!fetched.ok) throw remoteError(fetched, false)
 				if (exact) {
 					backup = { ...found, metadata: found.metadata }
 					anchorSequence = found.commit === record.backupCommit ? record.backupSequence : record.backupPendingSequence
 				}
 				else {
-					const anchor = await ownDescendantOf(session, clone, id, found.commit, [record.backupCommit, record.backupPendingCommit, chain])
-					if (anchor !== undefined) {
+					if (await isOwnSignedBackup(session, clone, id, found.commit)) {
 						backup = { ...found, metadata: found.metadata }
-						anchorSequence = anchor === record.backupCommit ? record.backupSequence : anchor === record.backupPendingCommit ? record.backupPendingSequence : null
+						const anchor = await anchorOf(session, clone, found.commit, [record.backupCommit, record.backupPendingCommit])
+						anchorSequence = anchor === undefined ? null : anchor === record.backupCommit ? record.backupSequence : record.backupPendingSequence
 					}
 				}
 			}
@@ -2190,7 +2246,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	async function keepOrphan(projectId: string, id: string): Promise<void> {
 		await closeEngine(projectId, id)
 		const kept = await options.gitLock.shared(projectId, () => local(session => keepExisting(session, projectId, id)))
-		if (kept) await (await options.changeSets()).note(projectId, id, 'change_set.worktree_kept', { reason: 'not in the database', head: kept.head, keptRef: kept.keptRef, keptAt: kept.salvagedPath })
+		if (kept) await (await options.changeSets()).note(projectId, id, 'change_set.worktree_kept', { reason: 'not in the database', head: kept.head, keptRef: kept.keptRef, keptRefs: kept.keptRefs, keptAt: kept.salvagedPath })
 	}
 
 

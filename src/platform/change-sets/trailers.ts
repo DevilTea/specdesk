@@ -13,6 +13,7 @@
  * Specdesk-Title: <標題>
  * Specdesk-Author: …（每位寫入者一行；同一個人透過同一種管道只列一次）
  * Specdesk-Conflict: <我方版本的 commit> <Workspace 裡的路徑>（每個還沒解的衝突一行，23 §3 第 7 點〔推得：D87、D176〕）
+ * Specdesk-Signature: v1.<key id>.<HMAC>（最後一行，服務的簽章，D210，見 `signature.ts`）
  * ```
  *
  * 不另外寫中繼資料檔（D70）。trailer 只由 specdesk 寫入；名稱裡的換行和 `<`、`>` 清掉（22 §4.1）。

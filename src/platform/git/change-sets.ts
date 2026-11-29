@@ -267,11 +267,19 @@ export async function commitMessage(session: GitSession, cwd: string, commit: st
 /**
  * 建立備份 commit（D87、D184）：樹和 `head` 相同，第一個 parent 是 `head`，接著是還沒解的衝突的同步前 head（我方的
  * 版本，23 §3 第 7 點「衝突也要備份」），最後是上一個備份 commit（`previous`，讓這次的 push 是 fast-forward）。訊息帶
- * trailer。不移動任何 ref。
+ * trailer；`message` 拿到 tree 和照順序的 parents，回傳完整的訊息（加上簽章，D210）。不移動任何 ref。
  */
-export async function createBackupCommit(session: GitSession, cwd: string, input: Readonly<{ head: string; ours: readonly string[]; previous?: string; message: string }>): Promise<string> {
+export async function createBackupCommit(session: GitSession, cwd: string, input: Readonly<{ head: string; ours: readonly string[]; previous?: string; message: (tree: string, parents: readonly string[]) => string }>): Promise<string> {
 	const parents = [...new Set([input.head, ...input.ours, ...(input.previous ? [input.previous] : [])])]
-	return check('create the backup commit', await session.run([...WRITE_CONFIG, 'commit-tree', `${input.head}^{tree}`, ...parents.flatMap(parent => ['-p', parent]), '-m', input.message], { cwd })).trim()
+	const tree = check('read the tree', await session.run(['rev-parse', '--verify', '--end-of-options', `${input.head}^{tree}`], { cwd })).trim()
+	return check('create the backup commit', await session.run([...WRITE_CONFIG, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', input.message(tree, parents)], { cwd })).trim()
+}
+
+/** 一個 commit 的 tree、照順序的 parents 和訊息（驗證備份的簽章用）。 */
+export async function commitTreeParentsMessage(session: GitSession, cwd: string, commit: string): Promise<Readonly<{ tree: string; parents: readonly string[]; message: string }>> {
+	const out = check('read a commit', await session.run(['show', '-s', '--format=%T%n%P%n%B', commit], { cwd }))
+	const [tree = '', parents = '', ...message] = out.split('\n')
+	return { tree: tree.trim(), parents: parents.trim().split(/\s+/u).filter(isCommitId), message: message.join('\n') }
 }
 
 /** push 被拒絕是因為遠端的 ref 不是這次要推的 commit 的祖先（non-fast-forward）。 */
