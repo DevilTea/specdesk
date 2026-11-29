@@ -308,6 +308,8 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('backed_up_at', 'bigint')
 				.addColumn('backup_commit', 'text')
 				.addColumn('backup_pending_commit', 'text')
+				.addColumn('backup_sequence', 'integer')
+				.addColumn('backup_pending_sequence', 'integer')
 				.addColumn('backup_diverged_at', 'bigint')
 				.addColumn('backup_diverged_commit', 'text')
 				.addColumn('pending_writer', 'text')

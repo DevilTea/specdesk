@@ -46,11 +46,13 @@ export type ChangeSetErrorCode
 		| 'change_set.no_conflict'
 		| 'change_set.unknown_resource'
 		| 'change_set.backup_not_diverged'
+		| 'change_set.backup_changed'
 
 export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, number>> = Object.freeze({
 	'change_set.no_conflict': 409,
 	'change_set.unknown_resource': 422,
 	'change_set.backup_not_diverged': 409,
+	'change_set.backup_changed': 409,
 	'change_set.not_found': 404,
 	'change_set.closed': 409,
 	'change_set.invalid_title': 400,
@@ -94,6 +96,9 @@ export type ChangeSetRecord = Readonly<{
 	/** 這個服務最後推上去（或還原時採用）的備份 commit，和正要推的那一個（23 §3 第 7 點「備份的來源」）。 */
 	backupCommit: string | null
 	backupPendingCommit: string | null
+	/** `backupCommit`、`backupPendingCommit` 推出去時的寫入序號（重建時判斷最後的寫入有沒有推上去，D208）。 */
+	backupSequence: number | null
+	backupPendingSequence: number | null
 	/** 遠端的備份和本機分歧：停止備份，等人決定重新備份（23 §3 第 7 點）。 */
 	backupDivergedAt: number | null
 	backupDivergedCommit: string | null
@@ -155,6 +160,8 @@ function recordOf(row: ChangeSetsTable): ChangeSetRecord {
 		backedUpAt: row.backed_up_at === null ? null : Number(row.backed_up_at),
 		backupCommit: row.backup_commit,
 		backupPendingCommit: row.backup_pending_commit,
+		backupSequence: row.backup_sequence === null ? null : Number(row.backup_sequence),
+		backupPendingSequence: row.backup_pending_sequence === null ? null : Number(row.backup_pending_sequence),
 		backupDivergedAt: row.backup_diverged_at === null ? null : Number(row.backup_diverged_at),
 		backupDivergedCommit: row.backup_diverged_commit,
 		pendingWriter: parsePending(row.pending_writer),
@@ -189,8 +196,11 @@ export type NewChangeSet = Readonly<{
 	 * 還原（D184）：一律是草稿，寫入者來自備份 trailer；還沒解的衝突照備份重建（23 §3 第 7 點），`syncCount` 是重建的
 	 * 衝突 ref 用掉的編號；`ignoredPaths` 是備份改到、但不在 Workspace 資料夾裡而沒有採用的路徑（記進操作紀錄）。
 	 */
-	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string }>
+	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null }>
 }>
+
+/** 同一個 ID 在本機已經有的 Git 資料，還原時搬到旁邊保留（ref 改名到 `refs/specdesk/orphans/…`，worktree 搬到 `salvage/`）。 */
+export type KeptGitData = Readonly<{ head: string | null; keptRef: string | null; salvagedPath: string | null }>
 
 export type SyncResult = Readonly<{
 	baseCommit: string
@@ -288,13 +298,15 @@ export class ChangeSetStore {
 				backed_up_at: null,
 				backup_commit: input.restored?.backupCommit ?? null,
 				backup_pending_commit: null,
+				backup_sequence: input.restored?.backupCommit ? 0 : null,
+				backup_pending_sequence: null,
 				backup_diverged_at: null,
 				backup_diverged_commit: null,
 				pending_writer: null,
 				ready_at: null,
 				restored_at: input.restored ? now : null,
 				content_lost_at: null,
-				salvaged_path: null,
+				salvaged_path: input.restored?.kept?.salvagedPath ?? null,
 				closed_at: null,
 				closed_by: null,
 				created_at: now,
@@ -310,8 +322,9 @@ export class ChangeSetStore {
 				title: record.title,
 				targetBranch: record.targetBranch,
 				baseCommit: record.baseCommit,
-				...(input.restored ? { headCommit: record.headCommit, createdBy: record.createdBy.accountId, creatorFallback: input.restored.creatorFallback, conflicts: input.restored.conflicts.map(conflict => conflict.path), ignoredPaths: [...input.restored.ignoredPaths], droppedConflicts: [...input.restored.droppedConflicts], backupCommit: input.restored.backupCommit } : {}),
+				...(input.restored ? { headCommit: record.headCommit, createdBy: record.createdBy.accountId, creatorFallback: input.restored.creatorFallback, conflicts: input.restored.conflicts.map(conflict => conflict.path), ignoredPaths: [...input.restored.ignoredPaths], droppedConflicts: [...input.restored.droppedConflicts], backupCommit: input.restored.backupCommit, } : {}),
 			}, now)
+			if (input.restored?.kept) await this.#audit(trx, record, { kind: 'system' }, 'change_set.worktree_kept', { reason: 'the restored change set had local Git data already', ...input.restored.kept }, now)
 			return record
 		})
 	}
@@ -515,7 +528,11 @@ export class ChangeSetStore {
 		salvagedPath: string | null
 		salvaged: boolean
 		backupCommit: string | null
+		/** 採用的備份推出去時的寫入序號（不知道時 null）。 */
+		backupSequence: number | null
 		foreignBackup: string | null
+		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */
+		salvageDiscarded?: Readonly<{ reason: string; paths: readonly string[] }> | null
 	}>): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
@@ -535,7 +552,7 @@ export class ChangeSetStore {
 				pending_writer: null,
 				...(lost ? { content_lost_at: now } : {}),
 				...(input.salvagedPath !== null ? { salvaged_path: input.salvagedPath } : {}),
-				...(input.backupCommit !== null ? { backup_commit: input.backupCommit, backup_pending_commit: null } : {}),
+				...(input.backupCommit !== null ? { backup_commit: input.backupCommit, backup_pending_commit: null, backup_sequence: input.backupSequence, backup_pending_sequence: null } : {}),
 				...(input.foreignBackup !== null ? { backup_diverged_at: now, backup_diverged_commit: input.foreignBackup } : {}),
 				updated_at: now,
 			})).where('id', '=', id).execute()
@@ -556,6 +573,7 @@ export class ChangeSetStore {
 				salvagedPath: input.salvagedPath,
 				salvaged: input.salvaged,
 				foreignBackup: input.foreignBackup,
+				...(input.salvageDiscarded ? { salvageDiscardedReason: input.salvageDiscarded.reason, salvageDiscardedPaths: [...input.salvageDiscarded.paths] } : {}),
 			}
 			await this.#audit(trx, before, { kind: 'system' }, lost ? 'change_set.content_lost' : 'change_set.restored', details, now)
 			if (input.foreignBackup !== null) await this.#audit(trx, before, { kind: 'system' }, 'change_set.backup_diverged', { reason: 'foreign', remoteCommit: input.foreignBackup }, now)
@@ -586,6 +604,19 @@ export class ChangeSetStore {
 		})
 	}
 
+	/**
+	 * 本機的資料比資料庫舊（或遠端有比較新的自己的備份）：本機的 ref 和 worktree 搬到旁邊保留，記下保留的位置和操作紀錄
+	 * （23 §6〔推得〕）。
+	 */
+	async recordLocalStale(projectId: string, id: string, details: Readonly<{ localHead: string; databaseHead: string; keptRef: string; keptAt: string | null; reason: string; remoteCommit?: string | null }>): Promise<void> {
+		const now = this.#now()
+		await this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (details.keptAt !== null) await trx.updateTable('change_sets').set({ salvaged_path: details.keptAt }).where('id', '=', id).execute()
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.local_stale', { ...details }, now)
+		})
+	}
+
 	/** 舊的 worktree 搬到旁邊保留（例如已經不是有效的 worktree）：記下保留的位置（相對路徑）和操作紀錄。 */
 	async recordWorktreeKept(projectId: string, id: string, salvagedPath: string, reason: string): Promise<void> {
 		const now = this.#now()
@@ -599,11 +630,11 @@ export class ChangeSetStore {
 	/**
 	 * 遠端的備份和本機分歧（23 §3 第 7 點）：停止備份，記下遠端的 commit，記一次操作紀錄（已經是分歧時不再記）。
 	 */
-	async markBackupDiverged(projectId: string, id: string, remoteCommit: string | null, reason: string): Promise<boolean> {
+	async markBackupDiverged(projectId: string, id: string, remoteCommit: string | null, reason: string, again = false): Promise<boolean> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
-			if (before.backupDivergedAt !== null) return false
+			if (before.state !== 'open' || (before.backupDivergedAt !== null && !again)) return false
 			await trx.updateTable('change_sets').set({ backup_diverged_at: now, backup_diverged_commit: remoteCommit }).where('id', '=', id).execute()
 			await this.#audit(trx, before, { kind: 'system' }, 'change_set.backup_diverged', { reason, remoteCommit }, now)
 			return true
@@ -611,24 +642,29 @@ export class ChangeSetStore {
 	}
 
 	/** 由人決定用本機的內容重新備份、覆蓋分歧的遠端備份之後（23 §3 第 7 點）。 */
-	async recordBackupOverwritten(projectId: string, id: string, input: Readonly<{ digest: string; commit: string; replaced: string | null }>, actor: AuditActor): Promise<ChangeSetRecord> {
+	async recordBackupOverwritten(projectId: string, id: string, input: Readonly<{ digest: string; commit: string; sequence: number; replaced: string | null }>, actor: AuditActor): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
-			await trx.updateTable('change_sets').set({ backup_diverged_at: null, backup_diverged_commit: null, backup_digest: input.digest, backup_commit: input.commit, backup_pending_commit: null, backed_up_at: now }).where('id', '=', id).execute()
+			await trx.updateTable('change_sets').set({ backup_diverged_at: null, backup_diverged_commit: null, backup_digest: input.digest, backup_commit: input.commit, backup_sequence: input.sequence, backup_pending_commit: null, backup_pending_sequence: null, backed_up_at: now }).where('id', '=', id).execute()
 			await this.#audit(trx, before, actor, 'change_set.backup_overwritten', { replaced: input.replaced, backupCommit: input.commit }, now)
 			return this.#locked(trx, projectId, id)
 		})
 	}
 
 	/** 正要推的備份 commit（推之前記下，23 §3 第 7 點「備份的來源」）。 */
-	async setPendingBackup(id: string, commit: string): Promise<void> {
-		await this.#db.updateTable('change_sets').set({ backup_pending_commit: commit }).where('id', '=', id).execute()
+	async setPendingBackup(id: string, commit: string, sequence: number): Promise<void> {
+		await this.#db.updateTable('change_sets').set({ backup_pending_commit: commit, backup_pending_sequence: sequence }).where('id', '=', id).execute()
+	}
+
+	/** 上一次正要推的備份其實已經在遠端（push 成功但沒記下）：把它記成推出去的備份。 */
+	async confirmPendingBackup(id: string, commit: string): Promise<void> {
+		await this.#db.updateTable('change_sets').set(eb => ({ backup_commit: commit, backup_sequence: eb.ref('backup_pending_sequence'), backup_pending_commit: null, backup_pending_sequence: null })).where('id', '=', id).where('backup_pending_commit', '=', commit).execute()
 	}
 
 	/** 推上去的備份（D87）和它的 commit；`digest` 是 null 時是遠端的備份已經刪掉。 */
-	async setBackup(id: string, digest: string | null, commit: string | null = null): Promise<void> {
-		await this.#db.updateTable('change_sets').set({ backup_digest: digest, backed_up_at: digest === null ? null : this.#now(), backup_commit: commit, backup_pending_commit: null }).where('id', '=', id).execute()
+	async setBackup(id: string, digest: string | null, commit: string | null = null, sequence: number | null = null): Promise<void> {
+		await this.#db.updateTable('change_sets').set({ backup_digest: digest, backed_up_at: digest === null ? null : this.#now(), backup_commit: commit, backup_sequence: sequence, backup_pending_commit: null, backup_pending_sequence: null }).where('id', '=', id).execute()
 	}
 }
 

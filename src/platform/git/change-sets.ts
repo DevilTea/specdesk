@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { GitResult, GitSession } from './isolated-git'
@@ -99,14 +100,16 @@ export async function updateRef(session: GitSession, cwd: string, ref: string, c
 }
 
 /**
- * 一次原子地改好幾個 ref（`update-ref --stdin`，全部成功或全部不改）。`expected` 給了就是條件更新；`commit` 是 null
- * 時刪掉那個 ref。同步要同時移動 head、base 和衝突的 ref，崩潰時不會只改到一半。
+ * 一次原子地改好幾個 ref（`update-ref --stdin`，全部成功或全部不改）。`expected` 給了就是條件更新（null 是這個 ref
+ * 必須還不存在）；`commit` 是 null 時刪掉那個 ref。同步要同時移動 head、base 和衝突的 ref，崩潰時不會只改到一半。
  */
-export async function updateRefs(session: GitSession, cwd: string, updates: readonly Readonly<{ ref: string; commit: string | null; expected?: string }>[]): Promise<void> {
+export async function updateRefs(session: GitSession, cwd: string, updates: readonly Readonly<{ ref: string; commit: string | null; expected?: string | null }>[]): Promise<void> {
 	if (updates.length === 0) return
 	const lines = updates.map(update => update.commit === null
-		? `delete ${update.ref}${update.expected !== undefined ? ` ${update.expected}` : ''}`
-		: `update ${update.ref} ${update.commit}${update.expected !== undefined ? ` ${update.expected}` : ''}`)
+		? `delete ${update.ref}${typeof update.expected === 'string' ? ` ${update.expected}` : ''}`
+		: update.expected === null
+			? `create ${update.ref} ${update.commit}`
+			: `update ${update.ref} ${update.commit}${update.expected !== undefined ? ` ${update.expected}` : ''}`)
 	check('update refs', await session.run([...WRITE_CONFIG, 'update-ref', '--stdin'], { cwd, input: `start\n${lines.join('\n')}\nprepare\ncommit\n` }))
 }
 
@@ -131,6 +134,11 @@ export async function listRefs(session: GitSession, cwd: string, prefix: string)
 export async function addWorktree(session: GitSession, clone: string, path: string, commit: string): Promise<void> {
 	await session.run([...WRITE_CONFIG, 'worktree', 'prune'], { cwd: clone })
 	check('add a worktree', await session.run([...WRITE_CONFIG, 'worktree', 'add', '--quiet', '--detach', '--force', '--', path, commit], { cwd: clone }))
+}
+
+/** 清掉 clone 裡目錄已經不在的 worktree 紀錄（目錄搬走之後）。 */
+export async function pruneWorktrees(session: GitSession, clone: string): Promise<void> {
+	await session.run([...WRITE_CONFIG, 'worktree', 'prune'], { cwd: clone })
 }
 
 /** 移除 worktree（目錄和 clone 裡的紀錄）；已經不在時照樣成功。 */
@@ -281,10 +289,11 @@ export async function pushRef(session: GitSession, cwd: string, target: RemoteTa
 
 /**
  * 由人決定覆蓋分歧的遠端備份（23 §3 第 7 點）：強制更新，但只在遠端還是 `expected`（`null` 是遠端沒有這個 ref）時
- * （`--force-with-lease`）；這段時間又被換掉時拒絕（`diverged`）。
+ * （`--force-with-lease`）；這段時間又被換掉時拒絕（`diverged`）。refspec 不能帶 `+`：帶了就是無條件強制，git 不看
+ * lease。
  */
 export async function overwriteRemoteRef(session: GitSession, cwd: string, target: RemoteTarget, commit: string, remoteRef: string, expected: string | null): Promise<Readonly<{ ok: true }> | PushFailure> {
-	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${remoteRef}:${expected ?? ''}`, '--', target.url, `+${commit}:${remoteRef}`], { cwd })
+	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${remoteRef}:${expected ?? ''}`, '--', target.url, `${commit}:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
 	return { ...failureOf(result), diverged: /stale info|non-fast-forward|\(fetch first\)/iu.test(result.stderr) }
 }
@@ -335,6 +344,32 @@ export async function fetchRefs(session: GitSession, clone: string, target: Remo
 	if (refspecs.length === 0) return { ok: true }
 	const result = await session.run([...WRITE_CONFIG, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', ...(target.local ? ['--upload-pack=git-upload-pack --strict'] : []), '--', target.url, ...refspecs], { cwd: clone })
 	return result.ok ? { ok: true } : failureOf(result)
+}
+
+/** 遠端 ref 最新的 commit 和它的訊息（讀不到或太大時是 undefined）。 */
+export type RemoteHead = Readonly<{ ref: string; commit: string; message: string | undefined }>
+
+/**
+ * 一次讀好幾個遠端 ref 最新的 commit 訊息（列出備份用）：fetch 到這次操作的暫存目錄裡另一個 bare repo（`--depth=1`，
+ * 物件借用 clone 的，`objects/info/alternates`），不動 clone 本身，也不在 clone 留下 shallow 的紀錄。超過 `maxBytes`
+ * 的 commit 和讀不到的 ref 的 `message` 是 undefined。fetch 本身失敗（連線、認證）時回傳失敗。
+ */
+export async function fetchRemoteHeads(session: GitSession, clone: string, target: RemoteTarget, refs: readonly Readonly<{ ref: string; commit: string }>[], maxBytes: number): Promise<Readonly<{ ok: true; heads: readonly RemoteHead[] }> | GitFailure> {
+	if (refs.length === 0) return { ok: true, heads: [] }
+	const gitDir = join(session.directory, `heads-${refs.length}-${Date.now()}`)
+	check('create a scratch repository', await session.run(['init', '--quiet', '--bare', '--', gitDir], { cwd: session.directory }))
+	const objects = check('locate the clone objects', await session.run(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: clone })).trim()
+	await writeFile(join(gitDir, 'objects', 'info', 'alternates'), `${join(objects, 'objects')}\n`)
+	const fetched = await session.run([...WRITE_CONFIG, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--depth=1', ...(target.local ? ['--upload-pack=git-upload-pack --strict'] : []), '--', target.url, ...refs.map((item, index) => `+${item.ref}:refs/heads/h${index}`)], { cwd: gitDir })
+	if (!fetched.ok) return failureOf(fetched)
+	const heads: RemoteHead[] = []
+	for (const [index, item] of refs.entries()) {
+		const commit = await resolveCommit(session, gitDir, `refs/heads/h${index}`)
+		const size = commit ? await objectSize(session, gitDir, commit) : undefined
+		const message = commit && size !== undefined && size <= maxBytes ? await session.run(['show', '-s', '--format=%B', commit], { cwd: gitDir }) : undefined
+		heads.push({ ref: item.ref, commit: commit ?? item.commit, message: message?.ok ? message.stdout : undefined })
+	}
+	return { ok: true, heads }
 }
 
 /** `commit` 是不是 `descendant` 的祖先（或同一個）。 */

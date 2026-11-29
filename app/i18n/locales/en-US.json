@@ -612,7 +612,8 @@
       "unavailable": "The change set's Git data is missing. It is restored from its remote backup after the next fetch.",
       "no_conflict": "This resource has no conflict in the change set.",
       "unknown_resource": "The write changed a kind of resource this version cannot assign to a content category, so it was refused.",
-      "backup_not_diverged": "The remote backup of this change set has not diverged; it is backed up as usual."
+      "backup_not_diverged": "The remote backup of this change set has not diverged; it is backed up as usual.",
+      "backup_changed": "The remote backup changed again after the divergence was flagged, so it was not overwritten. Review it and decide again."
     }
   },
   "diagnosticFallback": {

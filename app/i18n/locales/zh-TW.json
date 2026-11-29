@@ -612,7 +612,8 @@
       "unavailable": "變更集在 Git 裡的資料不見了，下次從遠端更新後會從遠端備份還原。",
       "no_conflict": "這個資源在變更集裡沒有衝突。",
       "unknown_resource": "這次寫入改到的資源對不到任何內容分類，所以被拒絕。",
-      "backup_not_diverged": "這個變更集的遠端備份沒有分歧，照常備份。"
+      "backup_not_diverged": "這個變更集的遠端備份沒有分歧，照常備份。",
+      "backup_changed": "標出分歧之後，遠端的備份又變了，所以沒有覆蓋。請重新確認，再決定一次。"
     }
   },
   "diagnosticFallback": {

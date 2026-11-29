@@ -363,6 +363,12 @@ export interface ChangeSetsTable {
 	/** 正要推的備份 commit（推之前記下）：推了但還沒記下就崩潰時，重建照樣認得它。 */
 	backup_pending_commit: string | null
 	/**
+	 * `backup_commit`、`backup_pending_commit` 推出去時的寫入序號（D182）：重建時資料庫的寫入序號比採用的備份大，才是最後的
+	 * 寫入沒推上去（D208）；只有沒有衝突的同步（寫入序號不變）時，head 不同也不算內容丟失。
+	 */
+	backup_sequence: number | null
+	backup_pending_sequence: number | null
+	/**
 	 * 遠端的備份和本機分歧（不是這次要推的 commit 的祖先，或重建時是外來的備份）的時間：停止備份，Workbench 標出來，由
 	 * 建立者或有 `changeset.merge` 的人決定用本機的內容重新備份（23 §3 第 7 點）。
 	 */
