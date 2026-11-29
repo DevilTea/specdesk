@@ -638,7 +638,7 @@
       "backups_disabled": "Change set backups are turned off for this project, so nothing was backed up."
     },
     "approval": {
-      "stale": "The change set changed after you reviewed it. Review the current version and approve again.",
+      "stale": "The change set changed after you looked at it. Look at the current version and approve again.",
       "draft": "The change set is still a draft. It can be approved after it is marked ready for review.",
       "invalid_input": "Give the write sequence and target generation you reviewed, and tick at least one role.",
       "role_not_held": "You can only approve as roles you hold in this project.",
