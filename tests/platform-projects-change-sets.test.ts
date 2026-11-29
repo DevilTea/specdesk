@@ -2023,15 +2023,67 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		return forged
 	}
 
-	/** 用服務的金鑰在遠端簽一個比 `of` 新的備份（服務推過、但本機和資料庫都不知道）。 */
-	function pushSignedDescendant(h: Harness, id: string, of: string, signer: BackupSigner = keyring.changeSetBackups): string {
-		const message = git(h.remote.path, 'show', '-s', '--format=%B', of).split('\n').filter(line => !line.startsWith('Specdesk-Signature:')).join('\n').replace(/\n+$/u, '\n')
+	/**
+	 * 用服務的金鑰在遠端簽一個備份（服務推過、但本機和資料庫都不知道）：預設是 `of` 的後代、寫入序號加一；`detached`
+	 * 時 parent 只有 `of` 的 head（不接在備份鏈上），強制換掉遠端的 ref。
+	 */
+	function pushSignedDescendant(h: Harness, id: string, of: string, signer: BackupSigner = keyring.changeSetBackups, options: Readonly<{ sequenceDelta?: number; detached?: boolean }> = {}): string {
+		const delta = options.sequenceDelta ?? 1
+		const message = git(h.remote.path, 'show', '-s', '--format=%B', of).split('\n').filter(line => !line.startsWith('Specdesk-Signature:')).map(line => line.replace(/^Specdesk-Sequence: (\d+)$/u, (_, n: string) => `Specdesk-Sequence: ${Number(n) + delta}`)).join('\n').replace(/\n+$/u, '\n')
 		const tree = git(h.remote.path, 'rev-parse', `${of}^{tree}`).trim()
-		const parents = [git(h.remote.path, 'rev-parse', `${of}^1`).trim(), of]
+		const parents = options.detached ? [git(h.remote.path, 'rev-parse', `${of}^1`).trim()] : [git(h.remote.path, 'rev-parse', `${of}^1`).trim(), of]
 		const commit = git(h.remote.path, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', signBackupMessage(signer, message, tree, parents)).trim()
-		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${id}`, commit, of)
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${id}`, commit)
 		return commit
 	}
+
+	it('treats a replayed older or same-sequence own signed backup as foreign when backing up, without rewinding (23 §3.7, D182, D210)', async () => {
+		const h = await harness()
+		const replayed = await h.service.open(h.projectId, { title: 'replay older' }, h.admin)
+		const same = await h.service.open(h.projectId, { title: 'replay same sequence' }, h.admin)
+		await writeLocale(h, replayed.id, 'zh-TW')
+		const older = await backedUp(h, replayed.id)
+		expect(parseBackupMessage(git(h.remote.path, 'show', '-s', '--format=%B', older))?.sequence).toBe(1)
+		await writeLocale(h, replayed.id, 'ja-JP')
+		const current = await backedUp(h, replayed.id)
+		await eventually(async () => (await store.get(h.projectId, replayed.id))?.backupCommit === current, 'the newer backup to be recorded')
+		await writeLocale(h, same.id, 'ko-KR')
+		const sameOurs = await backedUp(h, same.id)
+		await eventually(async () => (await store.get(h.projectId, same.id))?.backupCommit === sameOurs, 'the backup to be recorded')
+		// 自己簽過的舊備份（寫入序號 1 < 2），不接在目前的備份鏈上；另一個是同樣寫入序號、不同的 commit。
+		const replay = pushSignedDescendant(h, replayed.id, older, keyring.changeSetBackups, { sequenceDelta: 0, detached: true })
+		const twin = pushSignedDescendant(h, same.id, sameOurs, keyring.changeSetBackups, { sequenceDelta: 0, detached: true })
+		await quietly(async () => {
+			await h.service.rename(h.projectId, replayed.id, 'replay older renamed', h.admin)
+			await h.service.rename(h.projectId, same.id, 'replay same sequence renamed', h.admin)
+			await eventually(async () => (await store.get(h.projectId, replayed.id))?.backupDivergedAt !== null && (await store.get(h.projectId, same.id))?.backupDivergedAt !== null, 'the divergences')
+		})
+		expect((await store.get(h.projectId, replayed.id))?.backupDivergedCommit).toBe(replay)
+		expect((await store.get(h.projectId, same.id))?.backupDivergedCommit).toBe(twin)
+		expect(manifestAt(h.layout.clone, (await h.service.get(h.projectId, replayed.id, h.admin)).headCommit).i18n).toMatchObject({ defaultLocale: 'ja-JP' })
+		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
+	}, 60_000)
+
+	it('treats a replayed older own signed backup as foreign after the data directory is lost, without rewinding to it (23 §3.7, D182, D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'replay rebuild' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const older = await backedUp(h, opened.id)
+		await writeLocale(h, opened.id, 'ja-JP')
+		const current = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === current, 'the newer backup to be recorded')
+		await h.close()
+		// 有 push 權限的人把服務自己推過的舊備份強制推回去。
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, older)
+		await rm(h.layout.root, { recursive: true, force: true })
+		const h2 = await reopen(h)
+		await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
+		const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
+		expect(after.backup.divergedCommit).toBe(older)
+		expect(after.contentLostAt).not.toBeNull()
+		expect(manifestAt(h.layout.clone, after.headCommit).i18n).not.toMatchObject({ defaultLocale: 'zh-TW' })
+		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(older)
+	}, 60_000)
 
 	it('treats a forged fast-forward descendant with copied trailers as foreign when backing up, instead of adopting it (D210)', async () => {
 		const h = await harness()

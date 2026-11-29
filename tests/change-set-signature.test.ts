@@ -21,6 +21,7 @@ const MESSAGE = formatBackupMessage({
 	title: 'A title',
 	authors: [{ displayName: 'Alice', accountId: 'alice', via: '' }],
 	conflicts: [{ path: 'workspace.json', oursCommit: OURS }],
+	sequence: 3,
 })
 
 describe('change set backup signatures (D210)', () => {
@@ -40,6 +41,8 @@ describe('change set backup signatures (D210)', () => {
 		expect(verifyBackupMessage(signer, signed, TREE, [HEAD, PREVIOUS, OURS])).toBe(false)
 		expect(verifyBackupMessage(signer, signed, TREE, [HEAD, OURS])).toBe(false)
 		expect(verifyBackupMessage(signer, signed, TREE, ['f'.repeat(40), OURS, PREVIOUS])).toBe(false)
+		expect(signed).toContain('Specdesk-Sequence: 3\n')
+		expect(verifyBackupMessage(signer, signed.replace('Specdesk-Sequence: 3', 'Specdesk-Sequence: 4'), TREE, [HEAD, OURS, PREVIOUS])).toBe(false)
 		expect(verifyBackupMessage(signer, signed.replace('Specdesk-Title: A title', 'Specdesk-Title: Another'), TREE, [HEAD, OURS, PREVIOUS])).toBe(false)
 		expect(verifyBackupMessage(signer, signed.replace('Specdesk-Author: Alice <account:alice>\n', ''), TREE, [HEAD, OURS, PREVIOUS])).toBe(false)
 		expect(verifyBackupMessage(signer, signed.replace('Specdesk-Title: A title\n', 'Specdesk-Title: A title\nSpecdesk-Author: Mallory <account:mallory>\n'), TREE, [HEAD, OURS, PREVIOUS])).toBe(false)
