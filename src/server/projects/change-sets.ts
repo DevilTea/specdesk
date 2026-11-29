@@ -1412,6 +1412,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			title: record.title,
 			authors: authors.map(author => ({ accountId: author.accountId, displayName: author.displayName, via: author.via })),
 			conflicts: conflicts.map(conflict => ({ path: conflict.path, oursCommit: conflict.oursCommit })),
+			sequence: record.writeSequence,
 		}
 	}
 
@@ -1451,12 +1452,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 驗得過，trailer 完整，而且是這個 ID 的備份。只是自己備份鏈的後代不算：有 push 權限的人可以接一個改過內容、抄了
 	 * trailer 的 commit。呼叫端已經把 `commit` fetch 進 clone。
 	 */
-	async function isOwnSignedBackup(session: GitSession, clone: string, id: string, commit: string): Promise<boolean> {
+	async function isOwnSignedBackup(session: GitSession, clone: string, id: string, commit: string, recordedSequence: number | null): Promise<boolean> {
 		const size = await objectSize(session, clone, commit)
 		if (size === undefined || size > BACKUP_COMMIT_MAX_BYTES) return false
 		const read = await commitTreeParentsMessage(session, clone, commit)
 		const metadata = parseBackupMessage(read.message)
-		if (!metadata || metadata.changeSetId !== id) return false
+		if (!metadata || metadata.changeSetId !== id || metadata.sequence === undefined) return false
+		// 簽章擋不住把自己簽過的舊備份重新推回去：寫入序號不比資料庫記的備份新（又不是那個 commit）就是外來的，不倒退
+		// （23 §3 第 7 點〔推得：D87、D182、D210〕）。
+		if (recordedSequence !== null && metadata.sequence <= recordedSequence) return false
 		return verifyBackupMessage(options.backupSigner(), read.message, read.tree, read.parents)
 	}
 
@@ -1521,7 +1525,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			let own = false
 			if (remoteCommit !== null) {
 				const fetched = await fetchRefs(session, clone, remote.target, [`+${remoteRef}:${fetchedBackupRef(id)}`])
-				try { own = fetched.ok && await isOwnSignedBackup(session, clone, id, remoteCommit) }
+				try { own = fetched.ok && await isOwnSignedBackup(session, clone, id, remoteCommit, record.backupSequence) }
 				finally { await deleteRef(session, clone, fetchedBackupRef(id)).catch(() => {}) }
 			}
 			return { ...pushed, commit: built.commit, remoteCommit, own }
@@ -2049,7 +2053,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					anchorSequence = found.commit === record.backupCommit ? record.backupSequence : record.backupPendingSequence
 				}
 				else {
-					if (await isOwnSignedBackup(session, clone, id, found.commit)) {
+					if (await isOwnSignedBackup(session, clone, id, found.commit, record.backupSequence)) {
 						backup = { ...found, metadata: found.metadata }
 						const anchor = await anchorOf(session, clone, found.commit, [record.backupCommit, record.backupPendingCommit])
 						anchorSequence = anchor === undefined ? null : anchor === record.backupCommit ? record.backupSequence : record.backupPendingSequence

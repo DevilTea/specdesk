@@ -13,6 +13,7 @@
  * Specdesk-Title: <標題>
  * Specdesk-Author: …（每位寫入者一行；同一個人透過同一種管道只列一次）
  * Specdesk-Conflict: <我方版本的 commit> <Workspace 裡的路徑>（每個還沒解的衝突一行，23 §3 第 7 點〔推得：D87、D176〕）
+ * Specdesk-Sequence: <備份當時的寫入序號>（D182；簽在簽章裡，擋住重新推回去的舊備份，23 §3 第 7 點〔推得：D87、D182、D210〕）
  * Specdesk-Signature: v1.<key id>.<HMAC>（最後一行，服務的簽章，D210，見 `signature.ts`）
  * ```
  *
@@ -62,6 +63,8 @@ export type BackupMetadata = Readonly<{
 	authors: readonly TrailerIdentity[]
 	/** 還沒解的衝突：資源的路徑（Workspace 裡的相對路徑）和同步前的 head（我方的版本，備份 commit 的另一個 parent）。 */
 	conflicts: readonly Readonly<{ path: string; oursCommit: string }>[]
+	/** 備份當時的寫入序號（D182）；人手寫或舊格式的備份可能沒有。 */
+	sequence?: number
 }>
 
 /** 一行文字（標題）：換行和控制字元換成空白。 */
@@ -83,6 +86,7 @@ export function formatBackupMessage(metadata: BackupMetadata): string {
 		`Specdesk-Title: ${oneLine(metadata.title)}`,
 		...authors.map(author => `Specdesk-Author: ${author}`),
 		...metadata.conflicts.map(conflict => `Specdesk-Conflict: ${conflict.oursCommit} ${conflict.path}`),
+		...(metadata.sequence !== undefined ? [`Specdesk-Sequence: ${metadata.sequence}`] : []),
 		'',
 	].join('\n')
 }
@@ -125,7 +129,9 @@ export function parseBackupMessage(message: string): BackupMetadata | undefined 
 		if (!match || !isSafeWorkspacePath(match[2]!)) return undefined
 		conflicts.push({ oursCommit: match[1]!, path: match[2]! })
 	}
-	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts }
+	const rawSequence = fields.get('Specdesk-Sequence')
+	if (rawSequence !== undefined && (rawSequence.length !== 1 || !/^(?:0|[1-9]\d{0,15})$/u.test(rawSequence[0]!))) return undefined
+	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}) }
 }
 
 /** Workspace 裡的相對路徑：`/` 分隔，沒有空的、`.`、`..` 的部分，沒有控制字元和反斜線。 */
