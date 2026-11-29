@@ -548,7 +548,10 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const backups = await fresh.service.listBackups(fresh.projectId, fresh.admin)
 		expect(backups).toEqual([expect.objectContaining({ id: opened.id, status: 'restorable', title: '要還原的', targetBranch: 'main', createdBy: expect.objectContaining({ accountId: pm.accountId }) })])
 		const restored = await fresh.service.restoreBackup(fresh.projectId, opened.id, fresh.admin)
-		expect(restored).toMatchObject({ id: opened.id, state: 'open', draft: true, writeSequence: 0, targetGeneration: 0, title: '要還原的', targetBranch: 'main', baseCommit: opened.baseCommit, createdBy: { accountId: pm.accountId } })
+		// 寫入序號從備份簽進的序號（兩次寫入：2）接下去（23 §3 第 7 點〔推得：D182、D210〕）；核准一律沒有（D184）。
+		expect(restored.writeSequence).toBe(3)
+		expect((await store.get(fresh.projectId, opened.id))?.backupSequence).toBe(2)
+		expect(restored).toMatchObject({ id: opened.id, state: 'open', draft: true, targetGeneration: 0, title: '要還原的', targetBranch: 'main', baseCommit: opened.baseCommit, createdBy: { accountId: pm.accountId } })
 		expect(restored.restoredAt).not.toBeNull()
 		expect(manifestAt(fresh.clone, restored.headCommit)).toMatchObject({ i18n: { defaultLocale: 'ja-JP' } })
 		// 寫入者照帳號 ID 記下（不知道分類，D184）；對應不到帳號時用 trailer 的顯示名稱。
@@ -559,7 +562,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect((await fresh.service.listBackups(fresh.projectId, fresh.admin))[0]).toMatchObject({ status: 'open' })
 		expect(await refusal(fresh.service.restoreBackup(fresh.projectId, '0193a1b2-0000-7000-8000-000000000000', fresh.admin))).toMatchObject({ code: 'change_set.backup_not_found' })
 		// 還原的變更集照常可以寫。
-		expect((await writeLocale(fresh, opened.id, 'ko-KR')).changeSet.writeSequence).toBe(1)
+		expect((await writeLocale(fresh, opened.id, 'ko-KR')).changeSet.writeSequence).toBe(4)
 	})
 
 	it('rebuilds open change sets from their remote backups after the data directory is lost, as drafts with approvals invalidated (23 §6, D184)', async () => {
@@ -568,7 +571,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		await writeLocale(h, opened.id, 'zh-TW')
 		await h.service.markReady(h.projectId, opened.id, h.admin)
 		const ref = `refs/specdesk/change-sets/${opened.id}`
-		await eventually(() => remoteRefs(h.remote)[ref] !== undefined, 'the backup')
+		await backedUp(h, opened.id)
+		expect(remoteRefs(h.remote)[ref]).toBeDefined()
 		const before = await h.service.get(h.projectId, opened.id, h.admin)
 		const unbacked = await h.service.open(h.projectId, { title: 'never backed up' }, h.admin)
 		await database.db.updateTable('change_sets').set({ backup_digest: null }).where('id', '=', unbacked.id).execute()
@@ -962,7 +966,15 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		git(h.clone, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
 		git(h.clone, 'update-ref', `refs/specdesk/conflicts/${opened.id}/1/ours`, opened.baseCommit)
 		await rm(join(h.layout.worktrees, opened.id), { recursive: true, force: true })
+		// 留下來的備份鏈指到別的 commit：重建不蓋掉它，先搬到旁邊。
+		git(h.clone, 'update-ref', `refs/specdesk/backups/${opened.id}`, ours)
+		const baseBefore = git(h.clone, 'rev-parse', `refs/specdesk/bases/${opened.id}`).trim()
 		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const restoredEvent = (await auditOf(h.projectId, 'change_set.restored'))[0]
+		const keptRefs = (restoredEvent?.details?.keptRefs ?? []) as string[]
+		expect(keptRefs).toEqual([expect.stringMatching(/\/base$/u), expect.stringMatching(/\/backup$/u)])
+		expect(git(h.clone, 'rev-parse', keptRefs[0]!).trim()).toBe(baseBefore)
+		expect(git(h.clone, 'rev-parse', keptRefs[1]!).trim()).toBe(ours)
 		const versions = await h.service.conflicts(h.projectId, opened.id, h.admin)
 		expect(versions.map(item => item.ours.ref)).toEqual([`refs/specdesk/conflicts/${opened.id}/2/ours`])
 		expect(git(h.clone, 'rev-parse', versions[0]!.ours.ref).trim()).toBe(ours)
@@ -1465,7 +1477,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(existsSync(join(h.layout.worktrees, opened.id))).toBe(false)
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.worktree_kept')
 		expect(event?.details).toMatchObject({ reason: 'not in the database', head })
-		expect(String(event!.details!.keptRef)).toMatch(new RegExp(`^refs/specdesk/orphans/${opened.id}/\\d+/head$`, 'u'))
+		expect(String(event!.details!.keptRef)).toMatch(new RegExp(`^refs/specdesk/orphans/${opened.id}/\\d+-[0-9a-f]{6}/head$`, 'u'))
 		expect(git(h.clone, 'rev-parse', String(event!.details!.keptRef)).trim()).toBe(head)
 		const keptAt = event!.details!.keptAt as string
 		expect(keptAt).toMatch(/^salvage\/orphan-/u)
@@ -2011,7 +2023,9 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	function forgeDescendant(h: Harness, id: string, of: string, locale: string, rewrite: (message: string) => string = message => message): string {
 		const work = h.remote.workTree
 		const file = join(base, `msg-${randomBytes(4).toString('hex')}`)
-		writeFileSync(file, rewrite(git(h.remote.path, 'show', '-s', '--format=%B', of)))
+		// 寫入序號比資料庫記的大，擋下它的只能是簽章（D210）。
+		const bumped = git(h.remote.path, 'show', '-s', '--format=%B', of).replace(/^Specdesk-Sequence: (\d+)$/mu, (_, n: string) => `Specdesk-Sequence: ${Number(n) + 5}`)
+		writeFileSync(file, rewrite(bumped))
 		git(work, 'fetch', '-q', 'origin', `refs/specdesk/change-sets/${id}`)
 		git(work, 'checkout', '-q', '--detach', of)
 		editJson(join(work, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: locale } })
@@ -2137,7 +2151,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${broken.id}`, bad)
 		const renamed = forgeDescendant(h, other.id, otherOurs, 'zh-TW', message => message.replaceAll(other.id, broken.id))
 		// 服務自己簽過、但是另一個變更集的備份：簽章驗得過，ID 不同，也是外來的。
-		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${third.id}`, otherOurs)
+		// 寫入序號也比 third 記的大，擋下它的只能是 ID 的檢查。
+		const otherSigned = pushSignedDescendant(h, third.id, otherOurs, keyring.changeSetBackups, { sequenceDelta: 5, detached: true })
 		await quietly(async () => {
 			await h.service.rename(h.projectId, broken.id, 'no trailers renamed', h.admin)
 			await h.service.rename(h.projectId, other.id, 'other id renamed', h.admin)
@@ -2146,8 +2161,8 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		})
 		expect((await store.get(h.projectId, broken.id))?.backupDivergedCommit).toBe(bad)
 		expect((await store.get(h.projectId, other.id))?.backupDivergedCommit).toBe(renamed)
-		expect((await store.get(h.projectId, third.id))?.backupDivergedCommit).toBe(otherOurs)
-		expect(thirdOurs).not.toBe(otherOurs)
+		expect((await store.get(h.projectId, third.id))?.backupDivergedCommit).toBe(otherSigned)
+		expect(thirdOurs).not.toBe(otherSigned)
 		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
 	}, 60_000)
 
@@ -2214,7 +2229,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const h2 = await reopen(h)
 		await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
 		const containing = git(h.clone, 'for-each-ref', '--contains', ours, '--format=%(refname)').trim().split('\n')
-		const keptOurs = containing.find(ref => /^refs\/specdesk\/orphans\/[^/]+\/\d+\/conflicts\/1\/ours$/u.test(ref))
+		const keptOurs = containing.find(ref => /^refs\/specdesk\/orphans\/[^/]+\/\d+-[0-9a-f]{6}\/conflicts\/1\/ours$/u.test(ref))
 		expect(keptOurs).toBeDefined()
 		expect(manifestAt(h.clone, keptOurs!).i18n).toMatchObject({ defaultLocale: 'ja-JP' })
 		const kept = (await auditOf(h.projectId, 'change_set.worktree_kept'))[0]
@@ -2243,7 +2258,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === newer || (await auditOf(h.projectId, 'change_set.content_lost')).length > 0, 'the adoption', 15_000)
 		})
 		const containing = git(h.clone, 'for-each-ref', '--contains', oursLocal, '--format=%(refname)').trim().split('\n')
-		expect(containing.some(ref => /^refs\/specdesk\/stale\/[^/]+\/\d+\/conflicts\/1\/ours$/u.test(ref))).toBe(true)
+		expect(containing.some(ref => /^refs\/specdesk\/stale\/[^/]+\/\d+-[0-9a-f]{6}\/conflicts\/1\/ours$/u.test(ref))).toBe(true)
 		const stale = (await auditOf(h.projectId, 'change_set.local_stale'))[0]
 		expect(stale?.details?.keptRefs).toEqual(expect.arrayContaining([expect.stringMatching(/\/conflicts\/1\/ours$/u)]))
 	}, 60_000)
@@ -2311,6 +2326,163 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
 		expect(await refusal(h.service.rebackup(h.projectId, opened.id, h.admin))).toMatchObject({ code: 'change_set.backups_disabled' })
 		await database.db.updateTable('project_repositories').set({ change_set_backups: 1, backup_ref_kind: null }).where('project_id', '=', h.projectId).execute()
-		expect(await refusal(h.service.rebackup(h.projectId, opened.id, h.admin))).toMatchObject({ code: 'change_set.backups_disabled' })
+		// rebackup 自己的檢查（不是之後 `backupRefOf` 的錯誤）。
+		const unknownKind = await refusal(h.service.rebackup(h.projectId, opened.id, h.admin))
+		expect(unknownKind).toMatchObject({ code: 'change_set.backups_disabled' })
+		expect(unknownKind.message).toMatch(/G0 has not chosen/u)
 	})
+
+	// ---- 最後一輪 review（寫入序號的連續性、行分隔字元、備份鏈不見、留下的 ref、搬開失敗的紀錄）----
+
+	async function forgetChangeSet(id: string): Promise<void> {
+		await database.db.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
+		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', id).execute()
+		await database.db.deleteFrom('change_sets').where('id', '=', id).execute()
+	}
+
+	it('continues the write sequence from a restored backup, so an older own backup pushed back later is foreign after the data directory is lost (23 §3.7, D182, D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'sequence after restore' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const older = await backedUp(h, opened.id)
+		await writeLocale(h, opened.id, 'ja-JP')
+		await backedUp(h, opened.id)
+		await h.close()
+		await forgetChangeSet(opened.id)
+		await rm(h.layout.root, { recursive: true, force: true })
+		const h2 = await reopen(h)
+		await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
+		const restored = await h2.service.restoreBackup(h2.projectId, opened.id, h2.admin)
+		expect(restored.writeSequence).toBe(3)
+		expect((await store.get(h.projectId, opened.id))?.backupSequence).toBe(2)
+		await backedUp(h2, opened.id)
+		await h2.close()
+		// 早先自己簽過的備份（寫入序號 1）被強制推回去，資料目錄又遺失。
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, older)
+		await rm(h.layout.root, { recursive: true, force: true })
+		const h3 = await reopen(h)
+		await quietly(async () => { await h3.fetcher.fetchNow(h3.projectId) })
+		const after = await h3.service.get(h3.projectId, opened.id, h3.admin)
+		expect(after.backup.divergedCommit).toBe(older)
+		expect(after.contentLostAt).not.toBeNull()
+		expect(manifestAt(h.layout.clone, after.headCommit).i18n).not.toMatchObject({ defaultLocale: 'zh-TW' })
+	}, 90_000)
+
+	it('continues the write sequence from a restored backup, so a later own backup of an abandoned history is foreign when backing up (23 §3.7, D182, D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'sequence online' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const first = await backedUp(h, opened.id)
+		await writeLocale(h, opened.id, 'ko-KR')
+		const second = await backedUp(h, opened.id)
+		await h.close()
+		// 遠端回到第一個備份，資料庫和資料目錄都不見了，人從它還原。
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, first)
+		await forgetChangeSet(opened.id)
+		await rm(h.layout.root, { recursive: true, force: true })
+		const h2 = await reopen(h)
+		await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
+		await h2.service.restoreBackup(h2.projectId, opened.id, h2.admin)
+		const written = await writeLocale(h2, opened.id, 'fr-FR')
+		expect(written.changeSet.writeSequence).toBe(3)
+		const latest = await backedUp(h2, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === latest, 'the backup to be recorded')
+		// 另一段歷史裡、寫入序號 2 的自己的備份被推回去：比資料庫記的 3 舊，不採用。
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, second)
+		await quietly(async () => {
+			await h2.service.rename(h2.projectId, opened.id, 'sequence online renamed', h2.admin)
+			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupDivergedAt !== null, 'the divergence')
+		})
+		const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
+		expect(after.backup.divergedCommit).toBe(second)
+		expect(manifestAt(h.layout.clone, after.headCommit).i18n).toMatchObject({ defaultLocale: 'fr-FR' })
+		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
+	}, 90_000)
+
+	it('marks content lost when adopting a newer own backup displaces local writes made after the last pushed backup, and continues its sequence (D208, D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'displaced writes' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const pushed = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === pushed, 'the backup to be recorded')
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		await writeLocale(h, opened.id, 'ja-JP')
+		// 遠端有服務自己簽過、寫入序號 6 的備份，但不是記下的那個備份的後代。
+		const newer = pushSignedDescendant(h, opened.id, pushed, keyring.changeSetBackups, { sequenceDelta: 5, detached: true })
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 1 }).where('project_id', '=', h.projectId).execute()
+		await quietly(async () => {
+			await h.service.rename(h.projectId, opened.id, 'displaced writes renamed', h.admin)
+			await eventually(async () => (await auditOf(h.projectId, 'change_set.content_lost')).length > 0, 'the adoption', 15_000)
+		})
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(after.contentLostAt).not.toBeNull()
+		expect(after.writeSequence).toBe(7)
+		expect((await store.get(h.projectId, opened.id))?.backupSequence).toBe(6)
+		expect(manifestAt(h.layout.clone, after.headCommit).i18n).toMatchObject({ defaultLocale: 'zh-TW' })
+		expect((await auditOf(h.projectId, 'change_set.local_stale'))[0]?.details).toMatchObject({ reason: 'newer_own_backup', remoteCommit: newer })
+	}, 60_000)
+
+	it('refuses titles with Unicode line or paragraph separators, and backs up old titles with them in a form that reads back (D128, D210)', async () => {
+		const h = await harness()
+		for (const title of ['line separator', 'paragraph separator'])
+			expect(await refusal(h.service.open(h.projectId, { title }, h.admin))).toMatchObject({ code: 'change_set.invalid_title' })
+		const opened = await h.service.open(h.projectId, { title: 'fine' }, h.admin)
+		expect(await refusal(h.service.rename(h.projectId, opened.id, 'bad title', h.admin))).toMatchObject({ code: 'change_set.invalid_title' })
+		// 修正之前存進資料庫的標題：備份時換成空白，讀得回來。
+		await database.db.updateTable('change_sets').set({ title: 'old title' }).where('id', '=', opened.id).execute()
+		await writeLocale(h, opened.id, 'zh-TW')
+		const backup = await backedUp(h, opened.id)
+		expect(parseBackupMessage(git(h.remote.path, 'show', '-s', '--format=%B', backup))?.title).toBe('old title')
+		await rm(h.layout.root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(after).toMatchObject({ available: true, contentLostAt: null })
+		expect(after.backup.divergedAt).toBeNull()
+	}, 60_000)
+
+	it('handles its own recorded backup with unreadable trailers as no backup (D208) instead of retrying forever', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'own but malformed' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		const garbage = remoteCommitTree(h, 'no trailers')
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, garbage)
+		await database.db.updateTable('change_sets').set({ backup_commit: garbage }).where('id', '=', opened.id).execute()
+		await rm(h.layout.root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(after.available).toBe(true)
+		expect(after.contentLostAt).not.toBeNull()
+		expect(after.backup.divergedAt).toBeNull()
+		expect((await auditOf(h.projectId, 'change_set.content_lost'))[0]?.details).toMatchObject({ lostReason: 'malformed_backup' })
+	}, 60_000)
+
+	it('backs up on top of the recorded backup when the local backup chain ref is gone, without a false divergence (23 §3.7)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'chain gone' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const recorded = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === recorded, 'the backup to be recorded')
+		git(h.clone, 'update-ref', '-d', `refs/specdesk/backups/${opened.id}`)
+		await writeLocale(h, opened.id, 'ja-JP')
+		const next = await backedUp(h, opened.id)
+		expect(isAncestorIn(h.remote.path, recorded, next)).toBe(true)
+		expect((await store.get(h.projectId, opened.id))?.backupDivergedAt).toBeNull()
+	}, 60_000)
+
+	it('records where a worktree was kept when moving its refs aside fails afterwards (23 §6)', async () => {
+		const h = await harness()
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const opened = await h.service.open(h.projectId, { title: 'refs cannot move' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await forgetChangeSet(opened.id)
+		// 擋住 \`refs/specdesk/orphans/<id>/…\`：同名的 ref 已經存在，搬 ref 會失敗。
+		git(h.clone, 'update-ref', `refs/specdesk/orphans/${opened.id}`, opened.baseCommit)
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const kept = (await auditOf(h.projectId, 'change_set.worktree_kept'))[0]
+		expect(kept?.details?.reason).toMatch(/moving its refs failed/u)
+		expect(String(kept?.details?.keptAt)).toMatch(/^salvage\/orphan-/u)
+		expect(existsSync(join(h.layout.root, String(kept?.details?.keptAt), '.specdesk', 'workspace.json'))).toBe(true)
+		expect(git(h.clone, 'for-each-ref', `refs/specdesk/change-sets/${opened.id}`)).not.toBe('')
+	}, 60_000)
 })
