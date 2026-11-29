@@ -949,6 +949,26 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(git(h.layout.clone, 'rev-parse', versions[0]!.ours.ref).trim()).toBe(ours)
 	})
 
+	it('numbers rebuilt conflict refs after the ones still in the clone, without overwriting them (23 §6)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'conflict refs left' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const ours = git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim()
+		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'de-DE' } }))
+		await h.fetcher.fetchNow(h.projectId)
+		await backedUp(h, opened.id)
+		// 變更集的 ref 和 worktree 不見了，衝突的 ref 還留著（其中一個指到別的 commit）。
+		await h.registry.unload(h.projectId)
+		git(h.clone, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+		git(h.clone, 'update-ref', `refs/specdesk/conflicts/${opened.id}/1/ours`, opened.baseCommit)
+		await rm(join(h.layout.worktrees, opened.id), { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const versions = await h.service.conflicts(h.projectId, opened.id, h.admin)
+		expect(versions.map(item => item.ours.ref)).toEqual([`refs/specdesk/conflicts/${opened.id}/2/ours`])
+		expect(git(h.clone, 'rev-parse', versions[0]!.ours.ref).trim()).toBe(ours)
+		expect(git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${opened.id}/1/ours`).trim()).toBe(opened.baseCommit)
+	})
+
 	it('rolls back a write whose run() throws after the engine wrote: nothing is left for a sync to drop or a later writer to take (review M1)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'partial' }, h.admin)
@@ -2053,6 +2073,9 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const h = await harness()
 		const broken = await h.service.open(h.projectId, { title: 'no trailers' }, h.admin)
 		const other = await h.service.open(h.projectId, { title: 'other id' }, h.admin)
+		const third = await h.service.open(h.projectId, { title: 'signed for another id' }, h.admin)
+		await writeLocale(h, third.id, 'ko-KR')
+		const thirdOurs = await backedUp(h, third.id)
 		await writeLocale(h, broken.id, 'zh-TW')
 		await writeLocale(h, other.id, 'zh-TW')
 		const brokenOurs = await backedUp(h, broken.id)
@@ -2061,13 +2084,18 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const bad = git(h.remote.path, 'commit-tree', `${brokenOurs}^{tree}`, '-p', brokenOurs, '-m', 'no trailers').trim()
 		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${broken.id}`, bad)
 		const renamed = forgeDescendant(h, other.id, otherOurs, 'zh-TW', message => message.replaceAll(other.id, broken.id))
+		// 服務自己簽過、但是另一個變更集的備份：簽章驗得過，ID 不同，也是外來的。
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${third.id}`, otherOurs)
 		await quietly(async () => {
 			await h.service.rename(h.projectId, broken.id, 'no trailers renamed', h.admin)
 			await h.service.rename(h.projectId, other.id, 'other id renamed', h.admin)
-			await eventually(async () => (await store.get(h.projectId, broken.id))?.backupDivergedAt !== null && (await store.get(h.projectId, other.id))?.backupDivergedAt !== null, 'the divergences')
+			await h.service.rename(h.projectId, third.id, 'signed for another id renamed', h.admin)
+			await eventually(async () => (await store.get(h.projectId, broken.id))?.backupDivergedAt !== null && (await store.get(h.projectId, other.id))?.backupDivergedAt !== null && (await store.get(h.projectId, third.id))?.backupDivergedAt !== null, 'the divergences')
 		})
 		expect((await store.get(h.projectId, broken.id))?.backupDivergedCommit).toBe(bad)
 		expect((await store.get(h.projectId, other.id))?.backupDivergedCommit).toBe(renamed)
+		expect((await store.get(h.projectId, third.id))?.backupDivergedCommit).toBe(otherOurs)
+		expect(thirdOurs).not.toBe(otherOurs)
 		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
 	}, 60_000)
 
