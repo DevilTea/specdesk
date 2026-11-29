@@ -2485,4 +2485,40 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(existsSync(join(h.layout.root, String(kept?.details?.keptAt), '.specdesk', 'workspace.json'))).toBe(true)
 		expect(git(h.clone, 'for-each-ref', `refs/specdesk/change-sets/${opened.id}`)).not.toBe('')
 	}, 60_000)
+
+	it('does not sign or push backup records that would not read back the same (D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'unreadable records' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const pushed = await backedUp(h, opened.id)
+		const head = git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim()
+		// 一個解析不回來的衝突路徑（不是安全的 Workspace 路徑）。
+		await database.db.insertInto('change_set_conflicts').values({ change_set_id: opened.id, path: '../escape', resource_kind: 'file', resource_key: '../escape', ours_ref: `refs/specdesk/conflicts/${opened.id}/1/ours`, ours_commit: head, theirs_commit: opened.baseCommit, detected_at: Date.now() }).execute()
+		await quietly(async () => {
+			await h.service.rename(h.projectId, opened.id, 'unreadable records renamed', h.admin)
+			await new Promise(resolve => setTimeout(resolve, 500))
+		})
+		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(pushed)
+	})
+
+	it('keeps a leftover backup chain of the same ID aside when restoring, instead of overwriting it (23 §6)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'chain left' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		const chain = git(h.clone, 'rev-parse', `refs/specdesk/backups/${opened.id}`).trim()
+		await h.close()
+		await forgetChangeSet(opened.id)
+		// 只剩備份鏈：變更集的 ref、base 和 worktree 都不見了。
+		git(h.clone, 'update-ref', '-d', `refs/specdesk/change-sets/${opened.id}`)
+		git(h.clone, 'update-ref', '-d', `refs/specdesk/bases/${opened.id}`)
+		await rm(join(h.layout.worktrees, opened.id), { recursive: true, force: true })
+		git(h.clone, 'worktree', 'prune')
+		const h2 = await reopen(h)
+		await h2.service.restoreBackup(h2.projectId, opened.id, h2.admin)
+		const kept = (await auditOf(h.projectId, 'change_set.worktree_kept'))[0]
+		const keptRefs = (kept?.details?.keptRefs ?? []) as string[]
+		expect(keptRefs).toEqual([expect.stringMatching(/\/backup$/u)])
+		expect(git(h.clone, 'rev-parse', keptRefs[0]!).trim()).toBe(chain)
+	}, 60_000)
 })
