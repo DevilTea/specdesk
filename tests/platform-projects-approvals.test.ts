@@ -170,12 +170,18 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		})
 		holder.service = service
 		const rules: { value: ApprovalSettings | undefined | Error; calls: string[] } = { value: undefined, calls: [] }
+		// 核准服務要變更集的鎖時通知測試（確認核准在鎖裡進行，不靠時間）。
+		const lockRequests: { onRequest?: (id: string) => void } = {}
+		const watched: ChangeSetService = { ...service, withChangeSetLock: (projectId, id, run) => {
+			lockRequests.onRequest?.(id)
+			return service.withChangeSetLock(projectId, id, run)
+		} }
 		const approvals: ApprovalService = createApprovalService({
 			projects: async () => projects,
 			changeSets: async () => store,
 			approvals: async () => approvalStore,
 			tokens: async () => tokens,
-			changeSetService: () => service,
+			changeSetService: () => watched,
 			writeGate,
 			rules: async (projectId, targetBranch) => {
 				rules.calls.push(`${projectId}:${targetBranch}`)
@@ -189,7 +195,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 			await service.close()
 			await registry.close()
 		})
-		return { ...g0, home, admin, service, approvals, rules, registry, fetcher, lifecycle }
+		return { ...g0, home, admin, service, approvals, rules, lockRequests, registry, fetcher, lifecycle }
 	}
 
 	/** 專案裡加一位成員，給他這些職責（ID）。 */
@@ -492,6 +498,26 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		const approving = refusal(h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer))
 		pause.release.resolve()
 		expect((await writing).changeSet.writeSequence).toBe(2)
+		expect(await approving).toMatchObject({ code: 'approval.stale' })
+		expect(await approvalStore.list(changeSet.id)).toEqual([])
+	})
+
+	it('approves inside the change set lock: an approval queued behind a holder (P0-13\'s merge) sees what the holder wrote (D182)', async () => {
+		const h = await harness()
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		const changeSet = await readyChangeSet(h)
+		const requested = deferred()
+		h.lockRequests.onRequest = id => { if (id === changeSet.id) requested.resolve() }
+		let approving: Promise<unknown> | undefined
+		await h.service.withChangeSetLock(h.projectId, changeSet.id, async () => {
+			const before = h.rules.calls.length
+			approving = refusal(h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer))
+			await requested.promise
+			// 核准在排隊：還沒讀規則、還沒比對。持有鎖的人這時寫入（例如 merge 前的同步補齊了一次寫入）。
+			expect(h.rules.calls.length).toBe(before)
+			await store.recordWrite(h.projectId, changeSet.id, { headCommit: changeSet.headCommit, resolved: [], categories: ['config'] }, h.admin)
+		})
 		expect(await approving).toMatchObject({ code: 'approval.stale' })
 		expect(await approvalStore.list(changeSet.id)).toEqual([])
 	})
