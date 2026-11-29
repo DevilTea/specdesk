@@ -57,6 +57,11 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  * 備份）、`change_set.local_stale`（本機的資料比資料庫舊，改從遠端備份重建）、`change_set.worktree_kept`（舊的 worktree 或
  * 資料庫沒有的變更集搬到旁邊保留）（見 `src/platform/change-sets/store.ts`）。
  *
+ * P0-12 記下的事件（專案層級，`target` 是變更集，見 `src/platform/change-sets/approvals.ts`）：`change_set.approved`（勾選的
+ * 職責和當時的名稱、寫入序號和目標世代、這次核准算進的分類；`replaced` 是取代自己先前的核准）、`change_set.approval_withdrawn`
+ * （核准人撤回自己的核准）、`change_set.approvals_invalidated`（寫入、解衝突、崩潰後補齊、重建或改目標讓核准全部作廢，
+ * `details.reason` 是原因，`approvers` 是被作廢的核准人，D124、D182）。
+ *
  * **不記的**：登入成功或失敗（D195，失敗交給頻率限制）；登出和 session 到期；平台設定的修改（29 §4：環境變數，改了
  * 要重新啟動，不進 audit log）；fetch 每一次的重試（只記失敗和恢復的轉換）。
  *
@@ -132,6 +137,9 @@ export type AuditAction
 		| 'change_set.backup_overwritten'
 		| 'change_set.local_stale'
 		| 'change_set.worktree_kept'
+		| 'change_set.approved'
+		| 'change_set.approval_withdrawn'
+		| 'change_set.approvals_invalidated'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'

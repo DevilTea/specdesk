@@ -4,6 +4,7 @@ import { recordProjectOperation, type AuditActor, type AuditAction, type AuditEv
 import type { ChangeSetAuthorsTable, ChangeSetConflictsTable, ChangeSetsTable, PlatformSchema } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
 import { ProjectError } from '../projects/service'
+import { deleteApprovalRows, invalidateApprovals } from './approval-rows'
 import type { TrailerIdentity, Via } from './trailers'
 
 /**
@@ -21,6 +22,9 @@ import type { TrailerIdentity, Via } from './trailers'
  * - `change_set.recovered`（崩潰後補上的寫入：git 已經 commit、資料庫還沒記到，或交易日誌復原後補的 commit）；
  * - `change_set.content_lost`（資料目錄遺失而沒有遠端備份，內容回到目標分支的版本，D208）；
  * - `change_set.backup_diverged`（遠端的備份不是這次要推的 commit 的祖先，沒有覆蓋，23 §3 第 7 點）。
+ *
+ * 寫入序號或目標世代改變的那幾個方法（寫入、補齊、重建、改目標）在同一個交易裡讓核准全部作廢，記一筆
+ * `change_set.approvals_invalidated`（P0-12、D124、D182，`approval-rows.ts`）；關閉時刪掉進行中的核准。
  */
 
 export const CHANGE_SET_STATES = Object.freeze(['open', 'merged', 'abandoned'] as const)
@@ -382,6 +386,7 @@ export class ChangeSetStore {
 			if (input.resolved.length > 0) await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).where('path', 'in', [...input.resolved]).execute()
 			const after = await this.#locked(trx, projectId, id)
 			await this.#audit(trx, before, actor, 'change_set.written', { sequence: after.writeSequence, categories: [...input.categories], resolvedConflicts: [...input.resolved], headCommit: input.headCommit, ...(input.acceptedTarget ? { acceptedTarget: true } : {}) }, now)
+			await invalidateApprovals(trx, { projectId, changeSetId: id, actor, reason: 'written', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
 		})
 	}
@@ -408,6 +413,7 @@ export class ChangeSetStore {
 			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
 			const after = await this.#locked(trx, projectId, id)
 			await this.#audit(trx, before, { kind: 'system' }, 'change_set.recovered', { sequence: after.writeSequence, headCommit: input.headCommit, baseCommit: input.baseCommit, conflicts: input.conflicts.map(conflict => conflict.path), reason: input.reason }, now)
+			await invalidateApprovals(trx, { projectId, changeSetId: id, actor: { kind: 'system' }, reason: 'recovered', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
 		})
 	}
@@ -438,6 +444,7 @@ export class ChangeSetStore {
 			await trx.updateTable('change_sets').set(eb => ({ target_branch: targetBranch, target_generation: eb('target_generation', '+', 1), updated_at: now })).where('id', '=', id).execute()
 			const after = await this.#locked(trx, projectId, id)
 			await this.#audit(trx, before, actor, 'change_set.retargeted', { fromTarget: before.targetBranch, targetBranch, targetGeneration: after.targetGeneration }, now)
+			await invalidateApprovals(trx, { projectId, changeSetId: id, actor, reason: 'retargeted', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
 		})
 	}
@@ -507,6 +514,8 @@ export class ChangeSetStore {
 			if (before.state !== 'open') throw closed(before)
 			await trx.updateTable('change_sets').set({ state, closed_at: now, closed_by: actor.kind === 'account' ? actor.accountId : actor.kind, updated_at: now }).where('id', '=', id).execute()
 			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
+			// 進行中的核准（P0-12）：merge 時已經寫進 trailer（22 §4.1），放棄之後沒有意義。
+			await deleteApprovalRows(trx, [id])
 			if (state === 'abandoned') await this.#audit(trx, before, actor, 'change_set.abandoned', { sequence: before.writeSequence, ...details }, now)
 			return this.#locked(trx, projectId, id)
 		})
@@ -585,6 +594,7 @@ export class ChangeSetStore {
 			}
 			await this.#audit(trx, before, { kind: 'system' }, lost ? 'change_set.content_lost' : 'change_set.restored', details, now)
 			if (input.foreignBackup !== null) await this.#audit(trx, before, { kind: 'system' }, 'change_set.backup_diverged', { reason: 'foreign', remoteCommit: input.foreignBackup }, now)
+			await invalidateApprovals(trx, { projectId, changeSetId: id, actor: { kind: 'system' }, reason: 'rebuilt', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
 		})
 	}
@@ -684,6 +694,7 @@ function closed(record: ChangeSetRecord): ChangeSetError {
 export async function deleteProjectChangeSetRows(trx: Kysely<PlatformSchema>, projectId: string): Promise<void> {
 	const ids = (await trx.selectFrom('change_sets').select('id').where('project_id', '=', projectId).execute()).map(row => row.id)
 	if (ids.length > 0) {
+		await deleteApprovalRows(trx, ids)
 		await trx.deleteFrom('change_set_conflicts').where('change_set_id', 'in', ids).execute()
 		await trx.deleteFrom('change_set_authors').where('change_set_id', 'in', ids).execute()
 	}

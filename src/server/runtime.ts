@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { DEFAULT_APPROVAL_RULES_SOURCE, type ApprovalRulesSource, type ApprovalStore } from '../platform/change-sets/approvals'
 import { deleteProjectChangeSetRows, type ChangeSetStore } from '../platform/change-sets/store'
 import { getPlatformConfig, resolveSpecdeskHome } from '../platform/config'
 import type { GitSessionOptions } from '../platform/git/isolated-git'
@@ -11,8 +12,9 @@ import type { ProjectStateFlags } from '../platform/projects/state'
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
 import { diagnostics } from '../logging/diagnostics'
 import { accessStorePaths, realFuturePath } from './access/store'
-import { getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
+import { getApprovalStore, getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
 import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tokens'
+import { createApprovalService, type ApprovalService } from './projects/approvals'
 import { createChangeSetService, type ChangeSetService } from './projects/change-sets'
 import { createProjectGitLock } from './projects/git-lock'
 import { projectDataLayout } from './projects/layout'
@@ -62,6 +64,8 @@ export type ServerRuntime = Readonly<{
 	changeSets: ChangeSetService
 	/** Workspace 設定（P0-15，`projects/workspace-settings.ts`）：讀某個分支上的設定、寫入 Workspace 配置、未初始化 → 正常。 */
 	workspaceSettings: WorkspaceSettingsService
+	/** 核准（P0-12，`projects/approvals.ts`）。 */
+	approvals: ApprovalService
 	/** 還沒有依專案區分的路由服務的專案（slug 或 ID）；沒有指定時是 undefined。 */
 	devProject?: string
 }>
@@ -99,6 +103,13 @@ export type ServerRuntimeOptions = Readonly<{
 	tokens?: () => Promise<TokenService>
 	/** 測試用：寫入之後多久推變更集的遠端備份（D87）。 */
 	changeSetBackupDelayMs?: number
+	/** 核准的資料；預設是伺服器共用的那一份。 */
+	approvalStore?: () => Promise<ApprovalStore>
+	/**
+	 * 目標分支上 Workspace 設定的核准規則（D124、D166）。P0-15 實作 Workspace 設定時在這裡接上；沒有給時一律用預設值
+	 * （`DEFAULT_APPROVAL_RULES_SOURCE`）。
+	 */
+	approvalRules?: ApprovalRulesSource
 }>
 
 let current: ServerRuntime | undefined
@@ -148,6 +159,16 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	})
 	// 個人 token 政策的 Workspace 那一邊（D85、D166）：讀專案預設分支上的版本，讀不到時當成禁止。
 	setWorkspacePersonalTokenPolicy((projectId, policyOptions) => workspaceSettings.personalTokenPolicy(projectId, policyOptions))
+	// 核准（P0-12）：和變更集共用變更集的鎖和寫入閘門。
+	const approvals: ApprovalService = createApprovalService({
+		projects: projectService,
+		changeSets: options.changeSetStore ?? getChangeSetStore,
+		approvals: options.approvalStore ?? getApprovalStore,
+		tokens: options.tokens ?? getTokenService,
+		changeSetService: () => changeSets,
+		writeGate,
+		rules: options.approvalRules ?? DEFAULT_APPROVAL_RULES_SOURCE,
+	})
 	const projects = createProjectRuntimeRegistry({
 		dataDirectory,
 		serverInstanceId,
@@ -238,6 +259,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		fetcher,
 		changeSets,
 		workspaceSettings,
+		approvals,
 		...(options.devProject ? { devProject: options.devProject } : {}),
 	})
 	return current

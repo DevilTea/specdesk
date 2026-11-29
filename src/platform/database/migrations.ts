@@ -346,4 +346,31 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.alterTable('project_repositories').addColumn('change_set_backups', 'integer').execute()
 		},
 	},
+	{
+		version: 9,
+		name: 'change-set-approvals',
+		// 進行中的核准（P0-12、22 §2.1；D124、D177、D182）：一位成員在一個變更集最多一份，帶審查人看到的寫入序號和目標世代；
+		// 勾選的職責和當時的名稱另外一個表格。欄位的意思見 `schema.ts`。帳號和職責不設外鍵（職責被刪掉時核准只是不再算進去，
+		// D173、D177）。外鍵不設 ON DELETE，刪除專案時由 `deleteProjectChangeSetRows` 先刪。
+		up: async (db) => {
+			await db.schema.createTable('change_set_approvals')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('change_set_id', 'text', column => column.notNull().references('change_sets.id'))
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('account_id', 'text', column => column.notNull())
+				.addColumn('via', 'text', column => column.notNull())
+				.addColumn('display_name', 'text', column => column.notNull())
+				.addColumn('write_sequence', 'integer', column => column.notNull())
+				.addColumn('target_generation', 'integer', column => column.notNull())
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addUniqueConstraint('change_set_approvals_change_set_account', ['change_set_id', 'account_id'])
+				.execute()
+			await db.schema.createTable('change_set_approval_roles')
+				.addColumn('approval_id', 'text', column => column.notNull().references('change_set_approvals.id'))
+				.addColumn('role_id', 'text', column => column.notNull())
+				.addColumn('role_name', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('change_set_approval_roles_pk', ['approval_id', 'role_id'])
+				.execute()
+		},
+	},
 ])

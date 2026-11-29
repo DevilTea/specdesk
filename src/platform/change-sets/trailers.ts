@@ -52,6 +52,14 @@ export function formatIdentity(identity: TrailerIdentity): string {
 	return `${sanitizeName(identity.displayName)} <account:${identity.accountId}>${identity.via === '' ? '' : ` via ${identity.via}`}`
 }
 
+/**
+ * merge commit 的 `Specdesk-Approved-By` 的值（22 §4.1、D177）：「身分 `as` 核准當時勾選的職責名稱 `for` 這份核准算進的分類」，
+ * 例如 `林小美 <account:…> as 前端 for api,ui`。給 P0-13 用（`approvals.ts` 的 `approvedBy`）。
+ */
+export function formatApprovedBy(entry: Readonly<{ identity: TrailerIdentity; roleName: string; categories: readonly string[] }>): string {
+	return `${formatIdentity(entry.identity)} as ${sanitizeName(entry.roleName)} for ${entry.categories.join(',')}`
+}
+
 export function parseIdentity(text: string): TrailerIdentity | undefined {
 	const match = /^(.+?) <account:([^<>\s]+)>(?: via (\S+))?$/u.exec(text.trim())
 	if (!match) return undefined
