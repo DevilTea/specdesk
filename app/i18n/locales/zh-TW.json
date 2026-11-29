@@ -636,6 +636,21 @@
       "backup_not_diverged": "這個變更集的遠端備份沒有分歧，照常備份。",
       "backup_changed": "標出分歧之後，遠端的備份又變了，所以沒有覆蓋。看過新的備份之後再決定一次。",
       "backups_disabled": "這個專案的變更集備份已經關閉，所以沒有備份。"
+    },
+    "approval": {
+      "stale": "你看過之後變更集又改了。請看過目前的版本再核准一次。",
+      "draft": "這個變更集還是草稿，標成可以審查之後才能核准。",
+      "invalid_input": "請帶上你看過的寫入序號和目標世代，並至少勾選一個職責。",
+      "role_not_held": "只能用你在這個專案擁有的職責核准。",
+      "role_not_applicable": "勾選的某個職責不能核准這個變更集改到的任何分類，請取消勾選。",
+      "self_approval": "這個專案要求核准人不是作者，而這個職責要核准的內容是你寫的。",
+      "nothing_to_approve": "這個變更集沒有改到需要核准的內容。",
+      "agent_token": "Agent token 不能核准。請在 Workbench 核准，或用個人 token 透過 API 核准。",
+      "not_found": "你在這個變更集沒有核准。",
+      "rules_unavailable": "讀不到目標分支上的核准規則，修正之前暫停核准。",
+      "category_unsatisfied": "這個分類的核准規則還沒滿足。",
+      "unknown_resource": "這個變更集改到了沒有核准規則能涵蓋的檔案。",
+      "rule_needs_fix": "核准規則引用的職責已經不存在。修正之前，改成任何有核准權限的人都能滿足。"
     }
   },
   "diagnosticFallback": {
@@ -664,6 +679,7 @@
     "repository": "無法完成 repo 連線設定（G0）。",
     "remote": "遠端 URL 不正確。",
     "audit": "無法讀取紀錄。",
-    "change_set": "無法變更這個變更集。"
+    "change_set": "無法變更這個變更集。",
+    "approval": "無法記下這份核准。"
   }
 }

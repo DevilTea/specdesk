@@ -636,6 +636,21 @@
       "backup_not_diverged": "The remote backup of this change set has not diverged; it is backed up as usual.",
       "backup_changed": "The remote backup changed again after the divergence was flagged, so it was not overwritten. Look at the new backup and decide again.",
       "backups_disabled": "Change set backups are turned off for this project, so nothing was backed up."
+    },
+    "approval": {
+      "stale": "The change set changed after you reviewed it. Review the current version and approve again.",
+      "draft": "The change set is still a draft. It can be approved after it is marked ready for review.",
+      "invalid_input": "Give the write sequence and target generation you reviewed, and tick at least one role.",
+      "role_not_held": "You can only approve as roles you hold in this project.",
+      "role_not_applicable": "One of the ticked roles cannot approve anything this change set changes. Untick it.",
+      "self_approval": "This project requires approvers who are not the authors, and you wrote what this role would approve.",
+      "nothing_to_approve": "The change set changes nothing that approval rules cover.",
+      "agent_token": "Agent tokens cannot approve. Approve in the Workbench, or with a personal token through the API.",
+      "not_found": "You have no approval on this change set.",
+      "rules_unavailable": "The approval rules on the target branch could not be read, so approvals are paused until they are fixed.",
+      "category_unsatisfied": "The approval rule for this category is not met yet.",
+      "unknown_resource": "The change set changes a file that no approval rule can cover.",
+      "rule_needs_fix": "An approval rule names a role that no longer exists. It counts as any approver with the permission until the rule is fixed."
     }
   },
   "diagnosticFallback": {
@@ -664,6 +679,7 @@
     "repository": "The repository connection (G0) could not be set up.",
     "remote": "The remote URL is not valid.",
     "audit": "The log could not be read.",
-    "change_set": "The change set could not be changed."
+    "change_set": "The change set could not be changed.",
+    "approval": "The approval could not be recorded."
   }
 }
