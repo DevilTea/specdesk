@@ -1,4 +1,5 @@
 import type { BackupSigner } from '../secret-key'
+import { specdeskTrailerLines } from './trailers'
 
 /**
  * 變更集遠端備份的簽章（D210；格式見 22 §4.1）：備份 commit 的最後一個 trailer 是
@@ -20,12 +21,12 @@ export const SIGNATURE_TRAILER = 'Specdesk-Signature'
 
 /** 訊息最後一段裡的 `Specdesk-*` trailer（不含簽章）和簽章；簽章不是唯一一個、不是最後一行時沒有 `signature`。 */
 function splitTrailers(message: string): Readonly<{ trailers: readonly string[]; signature: string | undefined }> {
-	const paragraphs = message.replace(/\r\n/gu, '\n').trim().split(/\n\s*\n/u)
-	const lines = (paragraphs.at(-1) ?? '').split('\n').filter(line => /^Specdesk-[A-Za-z-]+:/u.test(line))
-	const signatures = lines.filter(line => line.startsWith(`${SIGNATURE_TRAILER}:`))
+	// 和 `parseBackupMessage` 用同一個函式分行、認 trailer：簽到的就是解析得到的。
+	const lines = specdeskTrailerLines(message)
+	const signatures = lines.filter(line => line.key === SIGNATURE_TRAILER)
 	const last = lines.at(-1)
-	const signature = signatures.length === 1 && last !== undefined && last.startsWith(`${SIGNATURE_TRAILER}:`) ? last.slice(SIGNATURE_TRAILER.length + 1).trim() : undefined
-	return { trailers: lines.filter(line => !line.startsWith(`${SIGNATURE_TRAILER}:`)), signature }
+	const signature = signatures.length === 1 && last?.key === SIGNATURE_TRAILER ? last.value : undefined
+	return { trailers: lines.filter(line => line.key !== SIGNATURE_TRAILER).map(line => line.line), signature }
 }
 
 function payload(tree: string, parents: readonly string[], trailers: readonly string[]): string {

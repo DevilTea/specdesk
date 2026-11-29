@@ -28,9 +28,15 @@ export type Via = '' | `agent-token:${string}` | `personal-token:${string}`
 
 export type TrailerIdentity = Readonly<{ displayName: string; accountId: string; via: Via }>
 
+/**
+ * 一行文字裡不能有的字元：控制字元（包括 `\n`、`\r`、U+0085）和 Unicode 的行、段落分隔字元（U+2028、U+2029）。
+ * JavaScript 的 `.` 和 `$` 把後兩者當成換行，留著會讓 trailer 解析不出來。
+ */
+export const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/u
+
 /** 名稱裡的換行、控制字元和 `<`、`>` 清掉（22 §4.1）。 */
 export function sanitizeName(name: string): string {
-	const cleaned = name.replace(/[\p{Cc}<>]/gu, ' ').replace(/\s+/gu, ' ').trim()
+	const cleaned = name.replace(/[\p{Cc}\p{Zl}\p{Zp}<>]/gu, ' ').replace(/\s+/gu, ' ').trim()
 	return cleaned === '' ? '?' : cleaned
 }
 
@@ -67,9 +73,25 @@ export type BackupMetadata = Readonly<{
 	sequence?: number
 }>
 
-/** 一行文字（標題）：換行和控制字元換成空白。 */
+/** 一行文字（標題）：換行、控制字元和行、段落分隔字元換成空白。 */
 function oneLine(text: string): string {
-	return text.replace(/\p{Cc}/gu, ' ').trim()
+	return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').trim()
+}
+
+export type TrailerLine = Readonly<{ key: string; value: string; line: string }>
+
+/**
+ * 訊息最後一段裡的 `Specdesk-*` trailer 行，照順序（解析和簽章共用，D210）：只用 `\n` 分行，段落之間是只有空白或 tab
+ * 的空行；值去掉前後的空白和 tab。
+ */
+export function specdeskTrailerLines(message: string): readonly TrailerLine[] {
+	const paragraphs = message.replace(/\r\n/gu, '\n').replace(/^\n+|\n+$/gu, '').split(/\n[ \t]*\n/u)
+	const lines: TrailerLine[] = []
+	for (const line of (paragraphs.at(-1) ?? '').split('\n')) {
+		const match = /^(Specdesk-[A-Za-z-]+):[ \t]?([^\n]*)$/u.exec(line)
+		if (match) lines.push({ key: match[1]!, value: match[2]!.replace(/^[ \t]+|[ \t]+$/gu, ''), line })
+	}
+	return lines
 }
 
 export function formatBackupMessage(metadata: BackupMetadata): string {
@@ -96,15 +118,11 @@ export function formatBackupMessage(metadata: BackupMetadata): string {
  * 回傳 undefined。欄位的值在這裡只檢查格式；ID、分支名稱和 commit 由呼叫端再檢查。
  */
 export function parseBackupMessage(message: string): BackupMetadata | undefined {
-	const paragraphs = message.replace(/\r\n/gu, '\n').trim().split(/\n\s*\n/u)
-	const last = paragraphs.at(-1) ?? ''
 	const fields = new Map<string, string[]>()
-	for (const line of last.split('\n')) {
-		const match = /^(Specdesk-[A-Za-z-]+):\s?(.*)$/u.exec(line)
-		if (!match) continue
-		const values = fields.get(match[1]!) ?? []
-		values.push(match[2]!.trim())
-		fields.set(match[1]!, values)
+	for (const { key, value } of specdeskTrailerLines(message)) {
+		const values = fields.get(key) ?? []
+		values.push(value)
+		fields.set(key, values)
 	}
 	const one = (key: string) => {
 		const values = fields.get(key)
@@ -116,7 +134,7 @@ export function parseBackupMessage(message: string): BackupMetadata | undefined 
 	const baseCommit = one('Specdesk-Base')
 	const title = one('Specdesk-Title')
 	const createdBy = parseIdentity(one('Specdesk-Created-By') ?? '')
-	if (!changeSetId || !targetBranch || !baseCommit || title === undefined || title === '' || !createdBy) return undefined
+	if (!changeSetId || !targetBranch || !baseCommit || title === undefined || title === '' || LINE_BREAKING.test(title) || !createdBy) return undefined
 	const authors: TrailerIdentity[] = []
 	for (const raw of fields.get('Specdesk-Author') ?? []) {
 		const author = parseIdentity(raw)

@@ -198,7 +198,7 @@ export type NewChangeSet = Readonly<{
 	 * 還原（D184）：一律是草稿，寫入者來自備份 trailer；還沒解的衝突照備份重建（23 §3 第 7 點），`syncCount` 是重建的
 	 * 衝突 ref 用掉的編號；`ignoredPaths` 是備份改到、但不在 Workspace 資料夾裡而沒有採用的路徑（記進操作紀錄）。
 	 */
-	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null }>
+	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null; sequence?: number | null }>
 }>
 
 /** 同一個 ID 在本機已經有的 Git 資料，還原時搬到旁邊保留（ref 改名到 `refs/specdesk/orphans/…`，worktree 搬到 `salvage/`）。 */
@@ -290,7 +290,8 @@ export class ChangeSetStore {
 				head_commit: input.headCommit,
 				state: 'open',
 				draft: 1,
-				write_sequence: 0,
+				// 還原時寫入序號從備份簽進的序號接下去（23 §3 第 7 點〔推得：D182、D210〕）：同一個變更集早先的備份推回去一定比較舊。
+				write_sequence: input.restored ? (input.restored.sequence ?? 0) + 1 : 0,
 				target_generation: 0,
 				sync_count: input.restored?.syncCount ?? 0,
 				created_by: input.createdBy.accountId === '' ? null : input.createdBy.accountId,
@@ -300,7 +301,7 @@ export class ChangeSetStore {
 				backed_up_at: null,
 				backup_commit: input.restored?.backupCommit ?? null,
 				backup_pending_commit: null,
-				backup_sequence: input.restored?.backupCommit ? 0 : null,
+				backup_sequence: input.restored?.backupCommit ? input.restored.sequence ?? 0 : null,
 				backup_pending_sequence: null,
 				backup_diverged_at: null,
 				backup_diverged_commit: null,
@@ -532,6 +533,10 @@ export class ChangeSetStore {
 		backupCommit: string | null
 		/** 採用的備份推出去時的寫入序號（不知道時 null）。 */
 		backupSequence: number | null
+		/** 採用的備份簽進的寫入序號：寫入序號從它和資料庫兩者較大的接下去（23 §3 第 7 點〔推得：D182、D210〕）。 */
+		sequenceFloor?: number | null
+		/** 重建前搬到旁邊保留的 ref（留下來的 base、備份鏈）。 */
+		keptRefs?: readonly string[]
 		foreignBackup: string | null
 		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */
 		salvageDiscarded?: Readonly<{ reason: string; paths: readonly string[] }> | null
@@ -543,12 +548,12 @@ export class ChangeSetStore {
 			const previous = (await trx.selectFrom('change_set_conflicts').select('path').where('change_set_id', '=', id).execute()).map(row => row.path)
 			const lostConflicts = previous.filter(path => !input.conflicts.some(conflict => conflict.path === path))
 			const lost = input.contentLost || lostConflicts.length > 0
-			await trx.updateTable('change_sets').set(eb => ({
+			await trx.updateTable('change_sets').set({
 				base_commit: input.baseCommit,
 				head_commit: input.headCommit,
 				draft: 1,
 				ready_at: null,
-				write_sequence: eb('write_sequence', '+', 1),
+				write_sequence: Math.max(before.writeSequence, input.sequenceFloor ?? before.writeSequence) + 1,
 				sync_count: Math.max(before.syncCount, input.syncCount),
 				restored_at: now,
 				pending_writer: null,
@@ -557,7 +562,7 @@ export class ChangeSetStore {
 				...(input.backupCommit !== null ? { backup_commit: input.backupCommit, backup_pending_commit: null, backup_sequence: input.backupSequence, backup_pending_sequence: null } : {}),
 				...(input.foreignBackup !== null ? { backup_diverged_at: now, backup_diverged_commit: input.foreignBackup } : {}),
 				updated_at: now,
-			})).where('id', '=', id).execute()
+			}).where('id', '=', id).execute()
 			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
 			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
 			const after = await this.#locked(trx, projectId, id)
@@ -575,6 +580,7 @@ export class ChangeSetStore {
 				salvagedPath: input.salvagedPath,
 				salvaged: input.salvaged,
 				foreignBackup: input.foreignBackup,
+				...(input.keptRefs && input.keptRefs.length > 0 ? { keptRefs: [...input.keptRefs] } : {}),
 				...(input.salvageDiscarded ? { salvageDiscardedReason: input.salvageDiscarded.reason, salvageDiscardedPaths: [...input.salvageDiscarded.paths] } : {}),
 			}
 			await this.#audit(trx, before, { kind: 'system' }, lost ? 'change_set.content_lost' : 'change_set.restored', details, now)
