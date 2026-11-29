@@ -878,11 +878,17 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		return async () => proxy
 	}
 
+	/**
+	 * 等最新的備份推上遠端，而且服務已經把它記進資料庫（推完才記，`setBackup`）。只看遠端時，測試接著改資料庫可能被晚到的
+	 * 紀錄蓋掉（CI 上比較慢時發生過）。
+	 */
 	async function backedUp(h: Harness, id: string): Promise<string> {
 		const ref = `refs/specdesk/change-sets/${id}`
 		const head = git(h.clone, 'rev-parse', ref).trim()
 		await eventually(() => remoteRefs(h.remote)[ref] !== undefined && git(h.remote.path, 'rev-parse', `${remoteRefs(h.remote)[ref]}^1`).trim() === head, 'the latest backup')
-		return remoteRefs(h.remote)[ref]!
+		const pushed = remoteRefs(h.remote)[ref]!
+		await eventually(async () => (await store.get(h.projectId, id))?.backupCommit === pushed, 'the latest backup to be recorded')
+		return pushed
 	}
 
 	function quietly<T>(work: () => Promise<T>): Promise<T> {
@@ -2400,7 +2406,21 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	}, 90_000)
 
 	it('marks content lost when adopting a newer own backup displaces local writes made after the last pushed backup, and continues its sequence (D208, D210)', async () => {
-		const h = await harness()
+		// 重建當下記下的序號（之後服務會馬上推重建後的內容，記成新的序號，不能等事後再讀）。
+		const rebuilds: Parameters<ChangeSetStore['recordRebuilt']>[2][] = []
+		const recording = new Proxy(store, {
+			get(target, key, receiver) {
+				if (key === 'recordRebuilt') {
+					return async (...args: Parameters<ChangeSetStore['recordRebuilt']>) => {
+						rebuilds.push(args[2])
+						return target.recordRebuilt(...args)
+					}
+				}
+				const value = Reflect.get(target, key, receiver) as unknown
+				return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+			},
+		})
+		const h = await harness({ service: { changeSets: async () => recording } })
 		const opened = await h.service.open(h.projectId, { title: 'displaced writes' }, h.admin)
 		await writeLocale(h, opened.id, 'zh-TW')
 		const pushed = await backedUp(h, opened.id)
@@ -2417,7 +2437,13 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const after = await h.service.get(h.projectId, opened.id, h.admin)
 		expect(after.contentLostAt).not.toBeNull()
 		expect(after.writeSequence).toBe(7)
-		expect((await store.get(h.projectId, opened.id))?.backupSequence).toBe(6)
+		// 重建時從採用的備份的序號 6 接下去：寫入序號 7，資料庫記下 6。
+		expect(rebuilds).toEqual([expect.objectContaining({ sequenceFloor: 6, backupSequence: 6, backupCommit: newer, contentLost: true })])
+		// 接著推出去的備份簽進 7，資料庫記下 7。
+		const next = await backedUp(h, opened.id)
+		expect(parseBackupMessage(git(h.remote.path, 'show', '-s', '--format=%B', next))?.sequence).toBe(7)
+		expect((await store.get(h.projectId, opened.id))?.backupSequence).toBe(7)
+		expect(isAncestorIn(h.remote.path, newer, next)).toBe(true)
 		expect(manifestAt(h.layout.clone, after.headCommit).i18n).toMatchObject({ defaultLocale: 'zh-TW' })
 		expect((await auditOf(h.projectId, 'change_set.local_stale'))[0]?.details).toMatchObject({ reason: 'newer_own_backup', remoteCommit: newer })
 	}, 60_000)
