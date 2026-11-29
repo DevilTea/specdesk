@@ -1,0 +1,53 @@
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import { describe, expect, it } from 'vitest'
+
+// 驗收依據（P0-11）：`/change-sets/backups` 這類固定路徑不能被 `/change-sets/[changeSetId]` 吃掉。用 Nitro 自己的檔案掃描
+// （`scanServerRoutes`，和 build 時一樣把 `server/api` 的檔名換成路由）產生路由表，再照 Nitro runtime 的方式
+// （`nitropack/dist/runtime/internal/app.mjs`：`createRouter({ preemptive: true })`、`router.use(route, handler, method)`）
+// 登記到同一份 h3，確認實際的比對結果，不是只測自己手動登記的 h3 router。
+
+const root = join(import.meta.dirname, '..')
+const fromNuxt = createRequire(createRequire(join(root, 'package.json')).resolve('nuxt/package.json'))
+const fromNitroServer = createRequire(fromNuxt.resolve('@nuxt/nitro-server/package.json'))
+const nitropackRoot = join(fromNitroServer.resolve('nitropack/package.json'), '..')
+const fromNitropack = createRequire(join(nitropackRoot, 'package.json'))
+
+type ScannedHandler = Readonly<{ handler: string; route: string; method?: string; middleware: boolean }>
+
+async function routeTable(): Promise<readonly ScannedHandler[]> {
+	const core = await import(pathToFileURL(join(nitropackRoot, 'dist', 'core', 'index.mjs')).href) as { scanServerRoutes: (nitro: unknown, dir: string, prefix?: string) => Promise<ScannedHandler[]> }
+	const nitro = { options: { scanDirs: [join(root, 'server')], ignore: [] }, logger: console }
+	return [...await core.scanServerRoutes(nitro, 'api', '/api'), ...await core.scanServerRoutes(nitro, 'routes')]
+}
+
+async function nitroLikeApp(handlers: readonly ScannedHandler[]): Promise<(method: string, path: string) => Promise<string>> {
+	const h3 = await import(pathToFileURL(fromNitropack.resolve('h3')).href) as typeof import('h3')
+	const app = h3.createApp()
+	const router = h3.createRouter({ preemptive: true })
+	for (const item of handlers) {
+		const file = item.handler.slice(join(root, 'server').length + 1).split('\\').join('/')
+		router.use(item.route, h3.eventHandler(() => file), item.method as Parameters<typeof router.use>[2])
+	}
+	app.use(router)
+	const handle = h3.toWebHandler(app)
+	return async (method, path) => (await handle(new Request(`http://localhost${path}`, { method }))).text()
+}
+
+describe('server route table', () => {
+	it('matches the fixed change set backup routes before the [changeSetId] routes (P0-11)', async () => {
+		const table = await routeTable()
+		expect(table.map(item => item.route)).toContain('/api/projects/:slug/change-sets/backups')
+		const hit = await nitroLikeApp(table)
+		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
+		expect(await hit('GET', '/api/projects/p/change-sets/backups')).toBe('api/projects/[slug]/change-sets/backups.get.ts')
+		expect(await hit('POST', `/api/projects/p/change-sets/backups/${id}/restore`)).toBe('api/projects/[slug]/change-sets/backups/[changeSetId]/restore.post.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}`)).toBe('api/projects/[slug]/change-sets/[changeSetId].get.ts')
+		expect(await hit('PATCH', `/api/projects/p/change-sets/${id}`)).toBe('api/projects/[slug]/change-sets/[changeSetId].patch.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/conflicts`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/conflicts.get.ts')
+		expect(await hit('POST', `/api/projects/p/change-sets/${id}/backup/overwrite`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/backup/overwrite.post.ts')
+		expect(await hit('GET', '/api/projects/p/change-sets')).toBe('api/projects/[slug]/change-sets.get.ts')
+	})
+})
