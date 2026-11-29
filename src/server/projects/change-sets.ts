@@ -1561,7 +1561,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			return viewFor(await store.recordBackupOverwritten(project.id, id, { digest: backupDigest(current.headCommit, message), commit: result.commit, sequence: current.writeSequence, replaced: expected }, who.audit))
 		})
 		if ('changed' in outcome)
-			throw new ChangeSetError('change_set.backup_changed', `The remote backup changed again after the divergence was flagged (now ${outcome.changed ?? 'deleted'}), so it was not overwritten; review it and decide again.`)
+			throw new ChangeSetError('change_set.backup_changed', `The remote backup changed again after the divergence was flagged (now ${outcome.changed ?? 'deleted'}), so it was not overwritten; look at the new backup and decide again.`)
 		return outcome
 	}
 

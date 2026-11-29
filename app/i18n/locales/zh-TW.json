@@ -613,7 +613,7 @@
       "no_conflict": "這個資源在變更集裡沒有衝突。",
       "unknown_resource": "這次寫入改到的資源對不到任何內容分類，所以被拒絕。",
       "backup_not_diverged": "這個變更集的遠端備份沒有分歧，照常備份。",
-      "backup_changed": "標出分歧之後，遠端的備份又變了，所以沒有覆蓋。請重新確認，再決定一次。"
+      "backup_changed": "標出分歧之後，遠端的備份又變了，所以沒有覆蓋。看過新的備份之後再決定一次。"
     }
   },
   "diagnosticFallback": {
