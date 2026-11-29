@@ -1,0 +1,159 @@
+/**
+ * 變更集遠端備份 commit 的 trailer（D87、D128、D129、D184；格式見 22 §4.1）。備份 commit 的訊息：
+ *
+ * ```text
+ * <標題>
+ *
+ * Specdesk-Format: 1
+ * Specdesk-Kind: change-set-backup
+ * Specdesk-Change-Set: <ID>
+ * Specdesk-Target: <目標分支>
+ * Specdesk-Base: <base commit>
+ * Specdesk-Created-By: 顯示名稱 <account:ID>[ via agent-token:ID | via personal-token:ID]
+ * Specdesk-Title: <標題>
+ * Specdesk-Author: …（每位寫入者一行；同一個人透過同一種管道只列一次）
+ * Specdesk-Conflict: <我方版本的 commit> <Workspace 裡的路徑>（每個還沒解的衝突一行，23 §3 第 7 點〔推得：D87、D176〕）
+ * Specdesk-Sequence: <備份當時的寫入序號>（D182；簽在簽章裡，擋住重新推回去的舊備份，23 §3 第 7 點〔推得：D87、D182、D210〕）
+ * Specdesk-Signature: v1.<key id>.<HMAC>（最後一行，服務的簽章，D210，見 `signature.ts`）
+ * ```
+ *
+ * 不另外寫中繼資料檔（D70）。trailer 只由 specdesk 寫入；名稱裡的換行和 `<`、`>` 清掉（22 §4.1）。
+ */
+
+export const TRAILER_FORMAT = '1'
+export const BACKUP_KIND = 'change-set-backup'
+
+/** 透過哪個管道（D129）：`''` 是 Workbench 登入操作，否則是 `agent-token:<id>` 或 `personal-token:<id>`。 */
+export type Via = '' | `agent-token:${string}` | `personal-token:${string}`
+
+export type TrailerIdentity = Readonly<{ displayName: string; accountId: string; via: Via }>
+
+/**
+ * 一行文字裡不能有的字元：控制字元（包括 `\n`、`\r`、U+0085）和 Unicode 的行、段落分隔字元（U+2028、U+2029）。
+ * JavaScript 的 `.` 和 `$` 把後兩者當成換行，留著會讓 trailer 解析不出來。
+ */
+export const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/u
+
+/** 名稱裡的換行、控制字元和 `<`、`>` 清掉（22 §4.1）。 */
+export function sanitizeName(name: string): string {
+	const cleaned = name.replace(/[\p{Cc}\p{Zl}\p{Zp}<>]/gu, ' ').replace(/\s+/gu, ' ').trim()
+	return cleaned === '' ? '?' : cleaned
+}
+
+const VIA_PATTERN = /^(?:agent-token|personal-token):[\w-]{1,64}$/u
+const ACCOUNT_ID_PATTERN = /^[\w-]{1,64}$/u
+
+export function isVia(value: unknown): value is Via {
+	return value === '' || (typeof value === 'string' && VIA_PATTERN.test(value))
+}
+
+/** D129 的身分：「顯示名稱 `<account:ID>`」，透過 token 時加上 ` via …`。 */
+export function formatIdentity(identity: TrailerIdentity): string {
+	return `${sanitizeName(identity.displayName)} <account:${identity.accountId}>${identity.via === '' ? '' : ` via ${identity.via}`}`
+}
+
+export function parseIdentity(text: string): TrailerIdentity | undefined {
+	const match = /^(.+?) <account:([^<>\s]+)>(?: via (\S+))?$/u.exec(text.trim())
+	if (!match) return undefined
+	const via = match[3] ?? ''
+	if (!ACCOUNT_ID_PATTERN.test(match[2]!) || !isVia(via)) return undefined
+	return { displayName: sanitizeName(match[1]!), accountId: match[2]!, via }
+}
+
+export type BackupMetadata = Readonly<{
+	changeSetId: string
+	targetBranch: string
+	baseCommit: string
+	createdBy: TrailerIdentity
+	title: string
+	authors: readonly TrailerIdentity[]
+	/** 還沒解的衝突：資源的路徑（Workspace 裡的相對路徑）和同步前的 head（我方的版本，備份 commit 的另一個 parent）。 */
+	conflicts: readonly Readonly<{ path: string; oursCommit: string }>[]
+	/** 備份當時的寫入序號（D182）；人手寫或舊格式的備份可能沒有。 */
+	sequence?: number
+}>
+
+/** 一行文字（標題）：換行、控制字元和行、段落分隔字元換成空白。 */
+function oneLine(text: string): string {
+	return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').trim()
+}
+
+export type TrailerLine = Readonly<{ key: string; value: string; line: string }>
+
+/**
+ * 訊息最後一段裡的 `Specdesk-*` trailer 行，照順序（解析和簽章共用，D210）：只用 `\n` 分行，段落之間是只有空白或 tab
+ * 的空行；值去掉前後的空白和 tab。
+ */
+export function specdeskTrailerLines(message: string): readonly TrailerLine[] {
+	const paragraphs = message.replace(/\r\n/gu, '\n').replace(/^\n+|\n+$/gu, '').split(/\n[ \t]*\n/u)
+	const lines: TrailerLine[] = []
+	for (const line of (paragraphs.at(-1) ?? '').split('\n')) {
+		const match = /^(Specdesk-[A-Za-z-]+):[ \t]?([^\n]*)$/u.exec(line)
+		if (match) lines.push({ key: match[1]!, value: match[2]!.replace(/^[ \t]+|[ \t]+$/gu, ''), line })
+	}
+	return lines
+}
+
+export function formatBackupMessage(metadata: BackupMetadata): string {
+	const authors = [...new Map(metadata.authors.map(author => [formatIdentity(author), author])).keys()]
+	return [
+		oneLine(metadata.title),
+		'',
+		`Specdesk-Format: ${TRAILER_FORMAT}`,
+		`Specdesk-Kind: ${BACKUP_KIND}`,
+		`Specdesk-Change-Set: ${metadata.changeSetId}`,
+		`Specdesk-Target: ${metadata.targetBranch}`,
+		`Specdesk-Base: ${metadata.baseCommit}`,
+		`Specdesk-Created-By: ${formatIdentity(metadata.createdBy)}`,
+		`Specdesk-Title: ${oneLine(metadata.title)}`,
+		...authors.map(author => `Specdesk-Author: ${author}`),
+		...metadata.conflicts.map(conflict => `Specdesk-Conflict: ${conflict.oursCommit} ${conflict.path}`),
+		...(metadata.sequence !== undefined ? [`Specdesk-Sequence: ${metadata.sequence}`] : []),
+		'',
+	].join('\n')
+}
+
+/**
+ * 解析備份 commit 的訊息：取最後一段的 `Specdesk-*` trailer。不是備份（`Kind` 不同、格式版本不認得）或欄位不完整時
+ * 回傳 undefined。欄位的值在這裡只檢查格式；ID、分支名稱和 commit 由呼叫端再檢查。
+ */
+export function parseBackupMessage(message: string): BackupMetadata | undefined {
+	const fields = new Map<string, string[]>()
+	for (const { key, value } of specdeskTrailerLines(message)) {
+		const values = fields.get(key) ?? []
+		values.push(value)
+		fields.set(key, values)
+	}
+	const one = (key: string) => {
+		const values = fields.get(key)
+		return values?.length === 1 ? values[0] : undefined
+	}
+	if (one('Specdesk-Format') !== TRAILER_FORMAT || one('Specdesk-Kind') !== BACKUP_KIND) return undefined
+	const changeSetId = one('Specdesk-Change-Set')
+	const targetBranch = one('Specdesk-Target')
+	const baseCommit = one('Specdesk-Base')
+	const title = one('Specdesk-Title')
+	const createdBy = parseIdentity(one('Specdesk-Created-By') ?? '')
+	if (!changeSetId || !targetBranch || !baseCommit || title === undefined || title === '' || LINE_BREAKING.test(title) || !createdBy) return undefined
+	const authors: TrailerIdentity[] = []
+	for (const raw of fields.get('Specdesk-Author') ?? []) {
+		const author = parseIdentity(raw)
+		if (!author) return undefined
+		authors.push(author)
+	}
+	const conflicts: { path: string; oursCommit: string }[] = []
+	for (const raw of fields.get('Specdesk-Conflict') ?? []) {
+		const match = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) (\S.*)$/u.exec(raw)
+		if (!match || !isSafeWorkspacePath(match[2]!)) return undefined
+		conflicts.push({ oursCommit: match[1]!, path: match[2]! })
+	}
+	const rawSequence = fields.get('Specdesk-Sequence')
+	if (rawSequence !== undefined && (rawSequence.length !== 1 || !/^(?:0|[1-9]\d{0,15})$/u.test(rawSequence[0]!))) return undefined
+	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}) }
+}
+
+/** Workspace 裡的相對路徑：`/` 分隔，沒有空的、`.`、`..` 的部分，沒有控制字元和反斜線。 */
+export function isSafeWorkspacePath(path: string): boolean {
+	if (path === '' || path.length > 1000 || path.startsWith('/') || /[\\\p{Cc}]/u.test(path)) return false
+	return path.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..')
+}

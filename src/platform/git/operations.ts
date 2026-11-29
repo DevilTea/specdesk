@@ -184,9 +184,10 @@ export async function cloneRepository(session: GitSession, input: Readonly<{ url
 
 /**
  * 定期 fetch（23 §2 第 6 點）：更新 clone 的遠端追蹤分支（`refs/remotes/origin/*`），刪掉遠端已經不存在的。位址用
- * 這次重新解析的 `target`，不用 clone 裡記的 `origin`。
+ * 這次重新解析的 `target`，不用 clone 裡記的 `origin`。只動 `refs/remotes/origin/*`，變更集的 ref（`refs/specdesk/*`）不受影響。
  */
 export async function fetchOrigin(session: GitSession, clone: string, target: RemoteTarget): Promise<Readonly<{ ok: true }> | GitFailure> {
-	const result = await session.run(['fetch', '--quiet', '--prune', ...uploadPackArgs(target), '--', target.url, '+refs/heads/*:refs/remotes/origin/*'], { cwd: clone })
+	// 不跑自動 gc：它會打包 ref，和同時進行的變更集 git 操作搶 ref 的鎖（P0-11，`src/server/projects/git-lock.ts`）。
+	const result = await session.run(['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'fetch', '--quiet', '--prune', ...uploadPackArgs(target), '--', target.url, '+refs/heads/*:refs/remotes/origin/*'], { cwd: clone })
 	return result.ok ? { ok: true } : failureOf(result)
 }

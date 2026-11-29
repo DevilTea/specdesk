@@ -1,0 +1,108 @@
+import { getQuery, type H3Event } from 'h3'
+import { z } from 'zod'
+
+import { CHANGE_SET_STATES, type ChangeSetState } from '../platform/change-sets/store'
+import { projectPayload, routeParam, runProjectRoute } from './projects-http'
+import { TITLE_MAX_LENGTH, type ChangeSetService } from './projects/change-sets'
+import { getServerRuntime } from './runtime'
+
+/**
+ * 變更集的 HTTP 介面（P0-11；23 §3–§4，22 §1.1）。給 P0-18 的 Workbench 和 P0-17 之前的自動化使用；內容寫入不在這裡
+ * （Agent 透過 MCP 寫入，P0-17；Workspace 配置的 Workbench 寫入在 P0-15）。核准（P0-12）和 merge（P0-13）也不在這裡。
+ *
+ * 和其他 `/api/projects/:slug/*` 一樣，接受 Workbench 的 session cookie（改變狀態的請求要帶 `Origin`），或那個專案的
+ * Bearer token（29 §3、22 §1.2），權限照當下的權限判斷（`change-sets.ts`）。
+ *
+ * - `GET /api/projects/:slug/change-sets?state=open|merged|abandoned|all`：變更集清單（預設只列開啟中的）。
+ * - `POST /api/projects/:slug/change-sets`：`{ title, targetBranch? }` 開變更集（有任何分類的撰寫權限；草稿，D132）。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId`：詳細資料（寫入者、改到的檔案、衝突）。
+ * - `PATCH /api/projects/:slug/change-sets/:changeSetId`：`{ title }` 改標題（D128）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/ready`：標成可以審查（D132、D145）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/abandon`：放棄（建立者或 `changeset.merge`），刪掉遠端備份（D87）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/sync`：fetch 之後同步到目標分支的最新狀態（D133、D176）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/retarget`：`{ targetBranch }` 改目標（D83、D182）。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/conflicts`：衝突的資源和雙方的版本（23 §4 第 1 點）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/conflicts/accept-target`：`{ path }` 採用目標分支的版本解決一個衝突
+ *   （包括目標分支刪掉了那個資源），算一次寫入（23 §4 第 2 點）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/backup/overwrite`：遠端的備份分歧（`backup.divergedAt`）時，由建立者或
+ *   有 `changeset.merge` 的人決定用本機的內容重新備份，明確覆蓋遠端的備份（23 §3 第 7 點）。
+ * - `GET /api/projects/:slug/change-sets/backups`：遠端的變更集備份（D87），標出能不能還原。
+ * - `POST /api/projects/:slug/change-sets/backups/:changeSetId/restore`：還原成變更集（草稿、沒有核准，D184）。
+ */
+
+export type HttpChangeSetServices = Readonly<{ changeSets: () => ChangeSetService }>
+
+const defaults: HttpChangeSetServices = { changeSets: () => getServerRuntime().changeSets }
+
+const openSchema = z.object({ title: z.string().max(TITLE_MAX_LENGTH * 4), targetBranch: z.string().max(1000).optional() }).strict()
+const renameSchema = z.object({ title: z.string().max(TITLE_MAX_LENGTH * 4) }).strict()
+const retargetSchema = z.object({ targetBranch: z.string().max(1000) }).strict()
+
+function statesOf(event: H3Event): readonly ChangeSetState[] | undefined {
+	const raw = getQuery(event).state
+	if (raw === 'all') return undefined
+	if (typeof raw === 'string' && (CHANGE_SET_STATES as readonly string[]).includes(raw)) return [raw as ChangeSetState]
+	return ['open']
+}
+
+export function listChangeSetsForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ changeSets: await services.changeSets().list(routeParam(event, 'slug'), actor, { ...(statesOf(event) ? { states: statesOf(event) } : {}) }) }))
+}
+
+export async function openChangeSetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	const body = await projectPayload(event, openSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().open(routeParam(event, 'slug'), body.data, actor) }), 201)
+}
+
+export function getChangeSetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().get(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+}
+
+export async function renameChangeSetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	const body = await projectPayload(event, renameSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().rename(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data.title, actor) }))
+}
+
+export function markChangeSetReadyForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().markReady(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+}
+
+export function abandonChangeSetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().abandon(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+}
+
+export function syncChangeSetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().sync(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+}
+
+export async function retargetChangeSetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	const body = await projectPayload(event, retargetSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().retarget(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data, actor) }))
+}
+
+export function changeSetConflictsForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ conflicts: await services.changeSets().conflicts(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+}
+
+const acceptTargetSchema = z.object({ path: z.string().max(1000) }).strict()
+
+export async function acceptTargetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	const body = await projectPayload(event, acceptTargetSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().acceptTarget(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data, actor) }))
+}
+
+export function rebackupChangeSetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().rebackup(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+}
+
+export function listChangeSetBackupsForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ backups: await services.changeSets().listBackups(routeParam(event, 'slug'), actor) }))
+}
+
+export function restoreChangeSetBackupForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
+	return runProjectRoute(event, async actor => ({ changeSet: await services.changeSets().restoreBackup(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }), 201)
+}

@@ -280,4 +280,70 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.createIndex('audit_log_actor_token').on('audit_log').column('actor_token_id').execute()
 		},
 	},
+	{
+		version: 8,
+		name: 'change-sets',
+		// 變更集（P0-11、23 §3–§4；D21、D87、D132、D133、D145、D176、D182、D184）：中繼資料、寫入過的人和以資源為單位的
+		// 衝突。內容在 Git（變更集的 ref 和 worktree，D72），資料庫只放營運用和進行中的狀態。欄位的意思見 `schema.ts`。
+		// 建立者和寫入者不設外鍵：從遠端備份還原的變更集（D184），寫入者可能對應不到這個平台的帳號。外鍵不設 ON DELETE，
+		// 刪除專案時由 `lifecycle.ts` 的 `deleteTables` 依序刪掉。另外在 `project_repositories` 加上變更集備份的開關
+		// （D87、D117：專案在平台上的營運設定，預設開啟；null 是預設）。
+		up: async (db) => {
+			await db.schema.createTable('change_sets')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('title', 'text', column => column.notNull())
+				.addColumn('target_branch', 'text', column => column.notNull())
+				.addColumn('base_commit', 'text', column => column.notNull())
+				.addColumn('head_commit', 'text', column => column.notNull())
+				.addColumn('state', 'text', column => column.notNull())
+				.addColumn('draft', 'integer', column => column.notNull())
+				.addColumn('write_sequence', 'integer', column => column.notNull())
+				.addColumn('target_generation', 'integer', column => column.notNull())
+				.addColumn('sync_count', 'integer', column => column.notNull())
+				.addColumn('created_by', 'text')
+				.addColumn('created_by_name', 'text', column => column.notNull())
+				.addColumn('created_via', 'text', column => column.notNull())
+				.addColumn('backup_digest', 'text')
+				.addColumn('backed_up_at', 'bigint')
+				.addColumn('backup_commit', 'text')
+				.addColumn('backup_pending_commit', 'text')
+				.addColumn('backup_sequence', 'integer')
+				.addColumn('backup_pending_sequence', 'integer')
+				.addColumn('backup_diverged_at', 'bigint')
+				.addColumn('backup_diverged_commit', 'text')
+				.addColumn('pending_writer', 'text')
+				.addColumn('ready_at', 'bigint')
+				.addColumn('restored_at', 'bigint')
+				.addColumn('content_lost_at', 'bigint')
+				.addColumn('salvaged_path', 'text')
+				.addColumn('closed_at', 'bigint')
+				.addColumn('closed_by', 'text')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('updated_at', 'bigint', column => column.notNull())
+				.execute()
+			await db.schema.createIndex('change_sets_project_state').on('change_sets').columns(['project_id', 'state']).execute()
+			await db.schema.createTable('change_set_authors')
+				.addColumn('change_set_id', 'text', column => column.notNull().references('change_sets.id'))
+				.addColumn('account_id', 'text', column => column.notNull())
+				.addColumn('via', 'text', column => column.notNull())
+				.addColumn('category', 'text', column => column.notNull())
+				.addColumn('display_name', 'text', column => column.notNull())
+				.addColumn('first_written_at', 'bigint', column => column.notNull())
+				.addPrimaryKeyConstraint('change_set_authors_pk', ['change_set_id', 'account_id', 'via', 'category'])
+				.execute()
+			await db.schema.createTable('change_set_conflicts')
+				.addColumn('change_set_id', 'text', column => column.notNull().references('change_sets.id'))
+				.addColumn('path', 'text', column => column.notNull())
+				.addColumn('resource_kind', 'text', column => column.notNull())
+				.addColumn('resource_key', 'text', column => column.notNull())
+				.addColumn('ours_ref', 'text', column => column.notNull())
+				.addColumn('ours_commit', 'text', column => column.notNull())
+				.addColumn('theirs_commit', 'text', column => column.notNull())
+				.addColumn('detected_at', 'bigint', column => column.notNull())
+				.addPrimaryKeyConstraint('change_set_conflicts_pk', ['change_set_id', 'path'])
+				.execute()
+			await db.schema.alterTable('project_repositories').addColumn('change_set_backups', 'integer').execute()
+		},
+	},
 ])

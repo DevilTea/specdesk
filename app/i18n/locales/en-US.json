@@ -589,11 +589,32 @@
       "not_ssh": "Host keys are only for SSH remotes.",
       "host_key_unavailable": "Could not read the SSH host keys of the Git host. Check the remote URL, the network and the port.",
       "host_key_mismatch": "None of the confirmed fingerprints matches the host keys the Git host presents now. Scan again and compare them with the fingerprints the Git host publishes.",
-      "invalid_fetch_interval": "The fetch interval is from 1 minute to 24 hours; leave it empty for the default of 5 minutes."
+      "invalid_fetch_interval": "The fetch interval is from 1 minute to 24 hours; leave it empty for the default of 5 minutes.",
+      "invalid_change_set_backups": "Change set backups are either on (true) or off (false)."
     },
     "audit": {
       "invalid_query": "A filter of the log is not valid.",
       "invalid_cursor": "This page of the log cannot be continued. Start again from the newest entries."
+    },
+    "change_set": {
+      "not_found": "This change set does not exist in this project.",
+      "closed": "This change set is already merged or abandoned, so it cannot change.",
+      "invalid_title": "Give the change set a one-line title of up to 200 characters.",
+      "invalid_target": "This branch cannot be the change set's target branch.",
+      "target_missing": "The target branch does not exist in the repository. Fetch again or choose another branch.",
+      "same_target": "The change set already targets this branch.",
+      "invalid_categories": "Name the content categories this write changes.",
+      "already_ready": "This change set is already ready for review.",
+      "backup_not_found": "There is no backup of this change set on the remote.",
+      "backup_invalid": "This backup cannot be restored: its records are incomplete or its target branch is not allowed.",
+      "exists": "This change set already exists here, so its backup is not restored again.",
+      "git_failed": "A Git operation failed. The change set did not change; try again.",
+      "unavailable": "The change set's Git data is missing. It is restored from its remote backup after the next fetch.",
+      "no_conflict": "This resource has no conflict in the change set.",
+      "unknown_resource": "The write changed a kind of resource this version cannot assign to a content category, so it was refused.",
+      "backup_not_diverged": "The remote backup of this change set has not diverged; it is backed up as usual.",
+      "backup_changed": "The remote backup changed again after the divergence was flagged, so it was not overwritten. Look at the new backup and decide again.",
+      "backups_disabled": "Change set backups are turned off for this project, so nothing was backed up."
     }
   },
   "diagnosticFallback": {
@@ -621,6 +642,7 @@
     "token": "The token could not be changed.",
     "repository": "The repository connection (G0) could not be set up.",
     "remote": "The remote URL is not valid.",
-    "audit": "The log could not be read."
+    "audit": "The log could not be read.",
+    "change_set": "The change set could not be changed."
   }
 }

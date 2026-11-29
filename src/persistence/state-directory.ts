@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
-import { lstat } from 'node:fs/promises'
+import { lstat, mkdir, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { PersistenceError } from './errors'
@@ -58,6 +58,23 @@ export function storageStateKey(realWorktreeRoot: string, workspacePath: string)
  * 在 worktree 裡、Workspace 外（目前單一 Workspace 的本機模式，`SPECDESK_HOME` 可能在 repo 裡），變更集
  * 也只包含 Workspace 裡的變更（23 §3），所以這裡不多加限制。
  */
+/**
+ * worktree 整個搬到別的路徑之後（例如 P0-11 把變更集的 worktree 搬到旁邊保留），狀態目錄跟著搬到新路徑的 key，
+ * `worktree.json` 改成新的 worktree，交易日誌在新的位置還能復原。呼叫端保證兩邊都沒有引擎開著。原本沒有狀態目錄時
+ * 回傳 false。
+ */
+export async function relocateStorageState(from: StorageStatePlacement, to: StorageStatePlacement): Promise<boolean> {
+	try { await lstat(from.stateDirectory) }
+	catch { return false }
+	await mkdir(dirname(to.stateDirectory), { recursive: true })
+	await rename(from.stateDirectory, to.stateDirectory)
+	const owner = join(to.stateDirectory, STATE_OWNER_FILENAME)
+	const temporary = `${owner}.relocate-${process.pid}-${Date.now()}.tmp`
+	await writeFile(temporary, `${JSON.stringify({ worktreeRoot: to.worktreeRoot, workspacePath: to.workspacePath }, null, 2)}\n`)
+	await rename(temporary, owner)
+	return true
+}
+
 export function resolveStorageStatePlacement(input: Readonly<{ worktreeRoot: string; workspacePath: string; dataDirectory: string }>): StorageStatePlacement {
 	const workspacePath = normalizeWorkspacePath(input.workspacePath)
 	let worktreeRoot: string

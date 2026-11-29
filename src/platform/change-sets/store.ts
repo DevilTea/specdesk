@@ -1,0 +1,691 @@
+import type { Kysely, Transaction } from 'kysely'
+
+import { recordProjectOperation, type AuditActor, type AuditAction, type AuditEventInput } from '../accounts/audit'
+import type { ChangeSetAuthorsTable, ChangeSetConflictsTable, ChangeSetsTable, PlatformSchema } from '../database/schema'
+import { lockLiveProject } from '../projects/operation-log'
+import { ProjectError } from '../projects/service'
+import type { TrailerIdentity, Via } from './trailers'
+
+/**
+ * 變更集的資料（P0-11；23 §3–§4，D21、D132、D133、D176、D182、D184），存在平台資料庫（D72：進行中的協作狀態和
+ * 營運用的資料）。內容在 Git，這裡只管資料庫；權限、狀態、鎖和 git 操作在 `src/server/projects/change-sets.ts`。
+ *
+ * 每個改變狀態的方法都在同一個交易裡寫入專案層級的操作紀錄（`audit_log`，22 §4：同步、衝突、放棄這類不產生
+ * commit 的事件記在服務端；D86：每次寫入的細節也留在操作紀錄）：
+ * - `change_set.opened`、`change_set.title_changed`、`change_set.marked_ready`；
+ * - `change_set.written`（寫入，`details.sequence`、分類、這次解決的衝突）；
+ * - `change_set.synced`（同步，`details.conflicts` 是新的衝突；沒有衝突的同步不加寫入序號，D133、D182）；
+ * - `change_set.retargeted`（改目標，D83、D182）；
+ * - `change_set.abandoned`（D132）；
+ * - `change_set.restored`（從遠端備份還原，D87、D184：一律是草稿、沒有核准）；
+ * - `change_set.recovered`（崩潰後補上的寫入：git 已經 commit、資料庫還沒記到，或交易日誌復原後補的 commit）；
+ * - `change_set.content_lost`（資料目錄遺失而沒有遠端備份，內容回到目標分支的版本，D208）；
+ * - `change_set.backup_diverged`（遠端的備份不是這次要推的 commit 的祖先，沒有覆蓋，23 §3 第 7 點）。
+ */
+
+export const CHANGE_SET_STATES = Object.freeze(['open', 'merged', 'abandoned'] as const)
+export type ChangeSetState = typeof CHANGE_SET_STATES[number]
+
+/** 從備份還原的寫入者不知道寫過哪些分類（備份 trailer 沒有，D184）。 */
+export const UNKNOWN_CATEGORY = '*'
+
+export type ChangeSetErrorCode
+	= | 'change_set.not_found'
+		| 'change_set.closed'
+		| 'change_set.invalid_title'
+		| 'change_set.invalid_target'
+		| 'change_set.target_missing'
+		| 'change_set.same_target'
+		| 'change_set.invalid_categories'
+		| 'change_set.already_ready'
+		| 'change_set.backup_not_found'
+		| 'change_set.backup_invalid'
+		| 'change_set.exists'
+		| 'change_set.git_failed'
+		| 'change_set.unavailable'
+		| 'change_set.no_conflict'
+		| 'change_set.unknown_resource'
+		| 'change_set.backup_not_diverged'
+		| 'change_set.backup_changed'
+		| 'change_set.backups_disabled'
+
+export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, number>> = Object.freeze({
+	'change_set.no_conflict': 409,
+	'change_set.unknown_resource': 422,
+	'change_set.backup_not_diverged': 409,
+	'change_set.backup_changed': 409,
+	'change_set.backups_disabled': 409,
+	'change_set.not_found': 404,
+	'change_set.closed': 409,
+	'change_set.invalid_title': 400,
+	'change_set.invalid_target': 400,
+	'change_set.target_missing': 409,
+	'change_set.same_target': 409,
+	'change_set.invalid_categories': 400,
+	'change_set.already_ready': 409,
+	'change_set.backup_not_found': 404,
+	'change_set.backup_invalid': 422,
+	'change_set.exists': 409,
+	'change_set.git_failed': 502,
+	'change_set.unavailable': 409,
+})
+
+export class ChangeSetError extends Error {
+	readonly code: ChangeSetErrorCode
+
+	constructor(code: ChangeSetErrorCode, message: string) {
+		super(message)
+		this.name = 'ChangeSetError'
+		this.code = code
+	}
+}
+
+export type ChangeSetRecord = Readonly<{
+	id: string
+	projectId: string
+	title: string
+	targetBranch: string
+	baseCommit: string
+	headCommit: string
+	state: ChangeSetState
+	draft: boolean
+	writeSequence: number
+	targetGeneration: number
+	syncCount: number
+	createdBy: TrailerIdentity
+	backupDigest: string | null
+	backedUpAt: number | null
+	/** 這個服務最後推上去（或還原時採用）的備份 commit，和正要推的那一個（23 §3 第 7 點「備份的來源」）。 */
+	backupCommit: string | null
+	backupPendingCommit: string | null
+	/** `backupCommit`、`backupPendingCommit` 推出去時的寫入序號（重建時判斷最後的寫入有沒有推上去，D208）。 */
+	backupSequence: number | null
+	backupPendingSequence: number | null
+	/** 遠端的備份和本機分歧：停止備份，等人決定重新備份（23 §3 第 7 點）。 */
+	backupDivergedAt: number | null
+	backupDivergedCommit: string | null
+	/** 進行中的寫入（崩潰後照它判斷沒有 commit 的變更是誰寫的）。 */
+	pendingWriter: PendingWriter | null
+	readyAt: number | null
+	restoredAt: number | null
+	/** 資料目錄遺失時沒有遠端備份、內容丟失（D208）。 */
+	contentLostAt: number | null
+	/** 重新 clone 時保留下來的舊 worktree（資料目錄裡的路徑）。 */
+	salvagedPath: string | null
+	closedAt: number | null
+	closedBy: string | null
+	createdAt: number
+	updatedAt: number
+}>
+
+/** 進行中的寫入：寫入者和這次新記下的作者分類（放棄這次寫入時刪掉它們）。 */
+export type PendingWriter = Readonly<{ accountId: string; via: Via; displayName: string; inserted: readonly string[] }>
+
+function parsePending(raw: string | null): PendingWriter | null {
+	if (raw === null) return null
+	try {
+		const value = JSON.parse(raw) as PendingWriter
+		return typeof value.accountId === 'string' && typeof value.via === 'string' && Array.isArray(value.inserted) ? Object.freeze({ ...value, inserted: Object.freeze([...value.inserted]) }) : null
+	}
+	catch {
+		return null
+	}
+}
+
+export type ChangeSetAuthor = Readonly<{ accountId: string; via: Via; category: string; displayName: string; firstWrittenAt: number }>
+
+export type ChangeSetConflict = Readonly<{
+	path: string
+	kind: string
+	key: string
+	oursRef: string
+	oursCommit: string
+	theirsCommit: string
+	detectedAt: number
+}>
+
+function recordOf(row: ChangeSetsTable): ChangeSetRecord {
+	return Object.freeze({
+		id: row.id,
+		projectId: row.project_id,
+		title: row.title,
+		targetBranch: row.target_branch,
+		baseCommit: row.base_commit,
+		headCommit: row.head_commit,
+		state: (CHANGE_SET_STATES as readonly string[]).includes(row.state) ? row.state as ChangeSetState : 'abandoned',
+		draft: Number(row.draft) !== 0,
+		writeSequence: Number(row.write_sequence),
+		targetGeneration: Number(row.target_generation),
+		syncCount: Number(row.sync_count),
+		createdBy: Object.freeze({ accountId: row.created_by ?? '', displayName: row.created_by_name, via: row.created_via as Via }),
+		backupDigest: row.backup_digest,
+		backedUpAt: row.backed_up_at === null ? null : Number(row.backed_up_at),
+		backupCommit: row.backup_commit,
+		backupPendingCommit: row.backup_pending_commit,
+		backupSequence: row.backup_sequence === null ? null : Number(row.backup_sequence),
+		backupPendingSequence: row.backup_pending_sequence === null ? null : Number(row.backup_pending_sequence),
+		backupDivergedAt: row.backup_diverged_at === null ? null : Number(row.backup_diverged_at),
+		backupDivergedCommit: row.backup_diverged_commit,
+		pendingWriter: parsePending(row.pending_writer),
+		readyAt: row.ready_at === null ? null : Number(row.ready_at),
+		restoredAt: row.restored_at === null ? null : Number(row.restored_at),
+		contentLostAt: row.content_lost_at === null ? null : Number(row.content_lost_at),
+		salvagedPath: row.salvaged_path,
+		closedAt: row.closed_at === null ? null : Number(row.closed_at),
+		closedBy: row.closed_by,
+		createdAt: Number(row.created_at),
+		updatedAt: Number(row.updated_at),
+	})
+}
+
+function authorOf(row: ChangeSetAuthorsTable): ChangeSetAuthor {
+	return Object.freeze({ accountId: row.account_id, via: row.via as Via, category: row.category, displayName: row.display_name, firstWrittenAt: Number(row.first_written_at) })
+}
+
+function conflictOf(row: ChangeSetConflictsTable): ChangeSetConflict {
+	return Object.freeze({ path: row.path, kind: row.resource_kind, key: row.resource_key, oursRef: row.ours_ref, oursCommit: row.ours_commit, theirsCommit: row.theirs_commit, detectedAt: Number(row.detected_at) })
+}
+
+export type NewChangeSet = Readonly<{
+	id: string
+	projectId: string
+	title: string
+	targetBranch: string
+	baseCommit: string
+	headCommit: string
+	createdBy: TrailerIdentity
+	/**
+	 * 還原（D184）：一律是草稿，寫入者來自備份 trailer；還沒解的衝突照備份重建（23 §3 第 7 點），`syncCount` 是重建的
+	 * 衝突 ref 用掉的編號；`ignoredPaths` 是備份改到、但不在 Workspace 資料夾裡而沒有採用的路徑（記進操作紀錄）。
+	 */
+	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null; sequence?: number | null }>
+}>
+
+/** 同一個 ID 在本機已經有的 Git 資料，還原時搬到旁邊保留（ref 改名到 `refs/specdesk/orphans/…`，worktree 搬到 `salvage/`）。 */
+export type KeptGitData = Readonly<{ head: string | null; keptRef: string | null; keptRefs: readonly string[]; salvagedPath: string | null }>
+
+export type SyncResult = Readonly<{
+	baseCommit: string
+	headCommit: string
+	/** 這次同步新增的衝突（以資源為單位，D176）。 */
+	conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]
+	/** 有新衝突時，這次同步用掉的編號（`sync_count` 加一）。 */
+	consumedSync: boolean
+}>
+
+export type ChangeSetStoreOptions = Readonly<{ db: Kysely<PlatformSchema>; now?: () => number }>
+
+type Executor = Kysely<PlatformSchema>
+
+export class ChangeSetStore {
+	readonly #db: Kysely<PlatformSchema>
+	readonly #now: () => number
+
+	constructor(options: ChangeSetStoreOptions) {
+		this.#db = options.db
+		this.#now = options.now ?? Date.now
+	}
+
+	#transaction<T>(run: (trx: Transaction<PlatformSchema>) => Promise<T>): Promise<T> {
+		return this.#db.transaction().execute(run)
+	}
+
+	/** 專案的操作紀錄（P0-16），和造成它的資料變更在同一個交易裡。呼叫端已經鎖住專案那一列（{@link #lockProject}）。 */
+	async #audit(trx: Executor, record: Readonly<{ projectId: string; id: string }>, actor: AuditActor, action: AuditAction, details: AuditEventInput['details'], now: number): Promise<void> {
+		await recordProjectOperation(trx, { actor, action, projectId: record.projectId, target: { kind: 'change_set', id: record.id }, ...(details ? { details } : {}) }, now)
+	}
+
+	/**
+	 * 先鎖住專案那一列，再鎖變更集（P0-16 的上鎖順序：帳號 → 專案 → token；變更集的列排在專案之後）。專案已經刪除或正在
+	 * 刪除時丟出 `project.not_found`：刪除專案的交易不會留下對不到專案的紀錄。
+	 */
+	async #lockProject(trx: Executor, projectId: string): Promise<void> {
+		if (!await lockLiveProject(trx, projectId)) throw new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
+	}
+
+	/** 鎖住那一列再讀（不改值的 UPDATE，兩種資料庫都會鎖住）。 */
+	async #locked(trx: Executor, projectId: string, id: string): Promise<ChangeSetRecord> {
+		await this.#lockProject(trx, projectId)
+		await trx.updateTable('change_sets').set(eb => ({ updated_at: eb.ref('updated_at') })).where('id', '=', id).where('project_id', '=', projectId).execute()
+		const row = await trx.selectFrom('change_sets').selectAll().where('id', '=', id).where('project_id', '=', projectId).executeTakeFirst()
+		if (!row) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
+		return recordOf(row)
+	}
+
+	async get(projectId: string, id: string): Promise<ChangeSetRecord | undefined> {
+		const row = await this.#db.selectFrom('change_sets').selectAll().where('id', '=', id).where('project_id', '=', projectId).executeTakeFirst()
+		return row ? recordOf(row) : undefined
+	}
+
+	/** ID 屬於哪個專案的變更集（還原時檢查 ID 有沒有被用過）。 */
+	async exists(id: string): Promise<Readonly<{ projectId: string; state: ChangeSetState }> | undefined> {
+		const row = await this.#db.selectFrom('change_sets').select(['project_id', 'state']).where('id', '=', id).executeTakeFirst()
+		return row ? { projectId: row.project_id, state: row.state as ChangeSetState } : undefined
+	}
+
+	async list(projectId: string, states?: readonly ChangeSetState[]): Promise<readonly ChangeSetRecord[]> {
+		let query = this.#db.selectFrom('change_sets').selectAll().where('project_id', '=', projectId)
+		if (states !== undefined) query = query.where('state', 'in', [...states])
+		return (await query.orderBy('id').execute()).map(recordOf)
+	}
+
+	async authors(id: string): Promise<readonly ChangeSetAuthor[]> {
+		return (await this.#db.selectFrom('change_set_authors').selectAll().where('change_set_id', '=', id).orderBy('first_written_at').orderBy('account_id').orderBy('via').orderBy('category').execute()).map(authorOf)
+	}
+
+	async conflicts(id: string): Promise<readonly ChangeSetConflict[]> {
+		return (await this.#db.selectFrom('change_set_conflicts').selectAll().where('change_set_id', '=', id).orderBy('path').execute()).map(conflictOf)
+	}
+
+	async create(input: NewChangeSet, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			await this.#lockProject(trx, input.projectId)
+			await trx.insertInto('change_sets').values({
+				id: input.id,
+				project_id: input.projectId,
+				title: input.title,
+				target_branch: input.targetBranch,
+				base_commit: input.baseCommit,
+				head_commit: input.headCommit,
+				state: 'open',
+				draft: 1,
+				// 還原時寫入序號從備份簽進的序號接下去（23 §3 第 7 點〔推得：D182、D210〕）：同一個變更集早先的備份推回去一定比較舊。
+				write_sequence: input.restored ? (input.restored.sequence ?? 0) + 1 : 0,
+				target_generation: 0,
+				sync_count: input.restored?.syncCount ?? 0,
+				created_by: input.createdBy.accountId === '' ? null : input.createdBy.accountId,
+				created_by_name: input.createdBy.displayName,
+				created_via: input.createdBy.via,
+				backup_digest: null,
+				backed_up_at: null,
+				backup_commit: input.restored?.backupCommit ?? null,
+				backup_pending_commit: null,
+				backup_sequence: input.restored?.backupCommit ? input.restored.sequence ?? 0 : null,
+				backup_pending_sequence: null,
+				backup_diverged_at: null,
+				backup_diverged_commit: null,
+				pending_writer: null,
+				ready_at: null,
+				restored_at: input.restored ? now : null,
+				content_lost_at: null,
+				salvaged_path: input.restored?.kept?.salvagedPath ?? null,
+				closed_at: null,
+				closed_by: null,
+				created_at: now,
+				updated_at: now,
+			}).execute()
+			for (const author of input.restored?.authors ?? []) {
+				const existing = await trx.selectFrom('change_set_authors').select('account_id').where('change_set_id', '=', input.id).where('account_id', '=', author.accountId).where('via', '=', author.via).where('category', '=', UNKNOWN_CATEGORY).executeTakeFirst()
+				if (!existing) await trx.insertInto('change_set_authors').values({ change_set_id: input.id, account_id: author.accountId, via: author.via, category: UNKNOWN_CATEGORY, display_name: author.displayName, first_written_at: now }).execute()
+			}
+			for (const conflict of input.restored?.conflicts ?? []) await this.#putConflict(trx, input.id, conflict, now)
+			const record = recordOf((await trx.selectFrom('change_sets').selectAll().where('id', '=', input.id).executeTakeFirst())!)
+			await this.#audit(trx, record, actor, input.restored ? 'change_set.restored' : 'change_set.opened', {
+				title: record.title,
+				targetBranch: record.targetBranch,
+				baseCommit: record.baseCommit,
+				...(input.restored ? { headCommit: record.headCommit, createdBy: record.createdBy.accountId, creatorFallback: input.restored.creatorFallback, conflicts: input.restored.conflicts.map(conflict => conflict.path), ignoredPaths: [...input.restored.ignoredPaths], droppedConflicts: [...input.restored.droppedConflicts], backupCommit: input.restored.backupCommit, } : {}),
+			}, now)
+			if (input.restored?.kept) await this.#audit(trx, record, { kind: 'system' }, 'change_set.worktree_kept', { reason: 'the restored change set had local Git data already', ...input.restored.kept }, now)
+			return record
+		})
+	}
+
+	/**
+	 * 寫入之前先記下寫入者（D23、D178 依分類判斷作者；D85 token 寫的算擁有者寫的）。先記再寫：崩潰時多記一個作者只會
+	 * 讓那個人不能核准自己的分類，少記則會讓作者核准自己的內容。回傳這次新加的列，寫入沒有改到任何東西時刪掉它們。
+	 */
+	async recordAuthors(id: string, author: TrailerIdentity, categories: readonly string[], pending = false): Promise<readonly string[]> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const inserted: string[] = []
+			const current = pending ? parsePending((await trx.selectFrom('change_sets').select('pending_writer').where('id', '=', id).executeTakeFirst())?.pending_writer ?? null) : null
+			for (const category of categories) {
+				const existing = await trx.selectFrom('change_set_authors').select('category').where('change_set_id', '=', id).where('account_id', '=', author.accountId).where('via', '=', author.via).where('category', '=', category).executeTakeFirst()
+				if (existing) continue
+				await trx.insertInto('change_set_authors').values({ change_set_id: id, account_id: author.accountId, via: author.via, category, display_name: author.displayName, first_written_at: now }).execute()
+				inserted.push(category)
+			}
+			// 進行中的寫入：記下寫入者和這次新加的列，崩潰後照它判斷、放棄時刪掉。
+			if (pending) {
+				const merged: PendingWriter = { accountId: author.accountId, via: author.via, displayName: author.displayName, inserted: [...new Set([...(current?.accountId === author.accountId && current.via === author.via ? current.inserted : []), ...inserted])] }
+				await trx.updateTable('change_sets').set({ pending_writer: JSON.stringify(merged) }).where('id', '=', id).execute()
+			}
+			return inserted
+		})
+	}
+
+	/** 進行中的寫入結束（沒有改到東西、或整個放棄）：刪掉這次新加的作者，清掉進行中的紀錄。 */
+	async endPendingWrite(id: string, removeInserted: boolean): Promise<void> {
+		await this.#transaction(async (trx) => {
+			const pending = parsePending((await trx.selectFrom('change_sets').select('pending_writer').where('id', '=', id).executeTakeFirst())?.pending_writer ?? null)
+			if (pending && removeInserted && pending.inserted.length > 0) await trx.deleteFrom('change_set_authors').where('change_set_id', '=', id).where('account_id', '=', pending.accountId).where('via', '=', pending.via).where('category', 'in', [...pending.inserted]).execute()
+			await trx.updateTable('change_sets').set({ pending_writer: null }).where('id', '=', id).execute()
+		})
+	}
+
+	async removeAuthors(id: string, author: TrailerIdentity, categories: readonly string[]): Promise<void> {
+		if (categories.length === 0) return
+		await this.#db.deleteFrom('change_set_authors').where('change_set_id', '=', id).where('account_id', '=', author.accountId).where('via', '=', author.via).where('category', 'in', [...categories]).execute()
+	}
+
+	/**
+	 * 一次寫入完成（D182：內容寫入和解衝突時寫入序號加一）：新的 head、解決的衝突刪掉、記進操作紀錄。
+	 */
+	async recordWrite(projectId: string, id: string, input: Readonly<{ headCommit: string; resolved: readonly string[]; categories: readonly string[]; acceptedTarget?: boolean }>, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			await trx.updateTable('change_sets').set(eb => ({ write_sequence: eb('write_sequence', '+', 1), head_commit: input.headCommit, pending_writer: null, updated_at: now })).where('id', '=', id).execute()
+			if (input.resolved.length > 0) await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).where('path', 'in', [...input.resolved]).execute()
+			const after = await this.#locked(trx, projectId, id)
+			await this.#audit(trx, before, actor, 'change_set.written', { sequence: after.writeSequence, categories: [...input.categories], resolvedConflicts: [...input.resolved], headCommit: input.headCommit, ...(input.acceptedTarget ? { acceptedTarget: true } : {}) }, now)
+			return after
+		})
+	}
+
+	/**
+	 * Git 的 ref 和資料庫記的不同（崩潰在 git 之後、資料庫更新之前；或交易日誌復原後補了 commit）：照 Git 改正 head、
+	 * base 和同步的編號，補上崩潰前已經存進 Git ref、資料庫還沒記到的衝突（D176），並當成一次沒有記到的寫入，寫入序號
+	 * 加一，讓之前的核准作廢（D182；寧可多作廢）。`expectedHead` 不是目前記的 head 時不改（別人已經改正過）。
+	 */
+	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; reason: string }>): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.headCommit !== input.expectedHead) return before
+			await trx.updateTable('change_sets').set(eb => ({
+				write_sequence: eb('write_sequence', '+', 1),
+				head_commit: input.headCommit,
+				base_commit: input.baseCommit,
+				sync_count: Math.max(before.syncCount, input.syncCount),
+				pending_writer: null,
+				updated_at: now,
+			})).where('id', '=', id).execute()
+			if (input.baseCommit !== before.baseCommit) await trx.updateTable('change_set_conflicts').set({ theirs_commit: input.baseCommit }).where('change_set_id', '=', id).execute()
+			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
+			const after = await this.#locked(trx, projectId, id)
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.recovered', { sequence: after.writeSequence, headCommit: input.headCommit, baseCommit: input.baseCommit, conflicts: input.conflicts.map(conflict => conflict.path), reason: input.reason }, now)
+			return after
+		})
+	}
+
+	async #putConflict(trx: Executor, id: string, conflict: Omit<ChangeSetConflict, 'detectedAt'>, now: number): Promise<void> {
+		await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).where('path', '=', conflict.path).execute()
+		await trx.insertInto('change_set_conflicts').values({
+			change_set_id: id,
+			path: conflict.path,
+			resource_kind: conflict.kind,
+			resource_key: conflict.key,
+			ours_ref: conflict.oursRef,
+			ours_commit: conflict.oursCommit,
+			theirs_commit: conflict.theirsCommit,
+			detected_at: now,
+		}).execute()
+	}
+
+	/**
+	 * 改目標（23 §3 第 6 點、D83、D182）：先在資料庫改目標分支，`target_generation` 加一讓核准全部作廢；接著由服務照一般
+	 * 的同步把變更集 replay 到新的目標（D176）。中途崩潰時，下一次同步照新的目標進行。
+	 */
+	async retarget(projectId: string, id: string, targetBranch: string, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			await trx.updateTable('change_sets').set(eb => ({ target_branch: targetBranch, target_generation: eb('target_generation', '+', 1), updated_at: now })).where('id', '=', id).execute()
+			const after = await this.#locked(trx, projectId, id)
+			await this.#audit(trx, before, actor, 'change_set.retargeted', { fromTarget: before.targetBranch, targetBranch, targetGeneration: after.targetGeneration }, now)
+			return after
+		})
+	}
+
+	/** 帳號目前的顯示名稱（trailer 的身分，D129）；帳號不存在時回傳 undefined。 */
+	async accountDisplayName(accountId: string): Promise<string | undefined> {
+		return (await this.#db.selectFrom('accounts').select('display_name').where('id', '=', accountId).executeTakeFirst())?.display_name
+	}
+
+	/**
+	 * 同步完成（D133、D176）：新的 base 和 head、新的衝突；還沒解決的舊衝突，對方的版本換成新的 base。沒有衝突的同步
+	 * 不加寫入序號（D182）。
+	 */
+	async recordSync(projectId: string, id: string, result: SyncResult, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			await trx.updateTable('change_sets').set(eb => ({
+				base_commit: result.baseCommit,
+				head_commit: result.headCommit,
+				sync_count: result.consumedSync ? eb('sync_count', '+', 1) : eb.ref('sync_count'),
+				updated_at: now,
+			})).where('id', '=', id).execute()
+			await trx.updateTable('change_set_conflicts').set({ theirs_commit: result.baseCommit }).where('change_set_id', '=', id).execute()
+			for (const conflict of result.conflicts) await this.#putConflict(trx, id, conflict, now)
+			const after = await this.#locked(trx, projectId, id)
+			await this.#audit(trx, before, actor, 'change_set.synced', {
+				targetBranch: after.targetBranch,
+				fromBase: before.baseCommit,
+				baseCommit: result.baseCommit,
+				headCommit: result.headCommit,
+				conflicts: result.conflicts.map(conflict => conflict.path),
+			}, now)
+			return after
+		})
+	}
+
+	async setTitle(projectId: string, id: string, title: string, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			if (before.title === title) return before
+			await trx.updateTable('change_sets').set({ title, updated_at: now }).where('id', '=', id).execute()
+			await this.#audit(trx, before, actor, 'change_set.title_changed', { from: before.title, title }, now)
+			return this.#locked(trx, projectId, id)
+		})
+	}
+
+	async markReady(projectId: string, id: string, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			if (!before.draft) throw new ChangeSetError('change_set.already_ready', 'The change set is already marked ready for review.')
+			await trx.updateTable('change_sets').set({ draft: 0, ready_at: now, updated_at: now }).where('id', '=', id).execute()
+			await this.#audit(trx, before, actor, 'change_set.marked_ready', { sequence: before.writeSequence }, now)
+			return this.#locked(trx, projectId, id)
+		})
+	}
+
+	/** 放棄（D132）或 merge（P0-13）：狀態改掉、衝突的紀錄刪掉。 */
+	async close(projectId: string, id: string, state: Exclude<ChangeSetState, 'open'>, actor: AuditActor, details: AuditEventInput['details'] = {}): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			await trx.updateTable('change_sets').set({ state, closed_at: now, closed_by: actor.kind === 'account' ? actor.accountId : actor.kind, updated_at: now }).where('id', '=', id).execute()
+			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
+			if (state === 'abandoned') await this.#audit(trx, before, actor, 'change_set.abandoned', { sequence: before.writeSequence, ...details }, now)
+			return this.#locked(trx, projectId, id)
+		})
+	}
+
+	/**
+	 * 資料目錄遺失（或 clone 壞掉、或本機的資料比資料庫舊）之後重建（23 §6）：一律回到草稿、寫入序號加一讓核准全部作廢
+	 * （D184）。衝突照備份重建（23 §3 第 7 點）。`contentLost` 時標成內容丟失（D208）：沒有備份、備份比資料庫記的 head 舊
+	 * （最後的寫入沒推上去）、遠端是外來的備份、或衝突的我方版本找不到。`foreignBackup` 是外來的備份（不採用，停止備份
+	 * 等人決定）。只重建開啟中的變更集：鎖住之後重新讀，已經放棄或 merge 的不復活。
+	 */
+	async recordRebuilt(projectId: string, id: string, input: Readonly<{
+		baseCommit: string
+		headCommit: string
+		source: 'backup' | 'salvage' | 'none'
+		contentLost: boolean
+		lostReason: string | null
+		conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]
+		syncCount: number
+		ignoredPaths: readonly string[]
+		droppedConflicts: readonly string[]
+		salvagedPath: string | null
+		salvaged: boolean
+		backupCommit: string | null
+		/** 採用的備份推出去時的寫入序號（不知道時 null）。 */
+		backupSequence: number | null
+		/** 採用的備份簽進的寫入序號：寫入序號從它和資料庫兩者較大的接下去（23 §3 第 7 點〔推得：D182、D210〕）。 */
+		sequenceFloor?: number | null
+		/** 重建前搬到旁邊保留的 ref（留下來的 base、備份鏈）。 */
+		keptRefs?: readonly string[]
+		foreignBackup: string | null
+		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */
+		salvageDiscarded?: Readonly<{ reason: string; paths: readonly string[] }> | null
+	}>): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			const previous = (await trx.selectFrom('change_set_conflicts').select('path').where('change_set_id', '=', id).execute()).map(row => row.path)
+			const lostConflicts = previous.filter(path => !input.conflicts.some(conflict => conflict.path === path))
+			const lost = input.contentLost || lostConflicts.length > 0
+			await trx.updateTable('change_sets').set({
+				base_commit: input.baseCommit,
+				head_commit: input.headCommit,
+				draft: 1,
+				ready_at: null,
+				write_sequence: Math.max(before.writeSequence, input.sequenceFloor ?? before.writeSequence) + 1,
+				sync_count: Math.max(before.syncCount, input.syncCount),
+				restored_at: now,
+				pending_writer: null,
+				...(lost ? { content_lost_at: now } : {}),
+				...(input.salvagedPath !== null ? { salvaged_path: input.salvagedPath } : {}),
+				...(input.backupCommit !== null ? { backup_commit: input.backupCommit, backup_pending_commit: null, backup_sequence: input.backupSequence, backup_pending_sequence: null } : {}),
+				...(input.foreignBackup !== null ? { backup_diverged_at: now, backup_diverged_commit: input.foreignBackup } : {}),
+				updated_at: now,
+			}).where('id', '=', id).execute()
+			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
+			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
+			const after = await this.#locked(trx, projectId, id)
+			const details = {
+				sequence: after.writeSequence,
+				headCommit: input.headCommit,
+				baseCommit: input.baseCommit,
+				previousHead: before.headCommit,
+				source: input.source,
+				lostReason: input.contentLost ? input.lostReason : lostConflicts.length > 0 ? 'conflicts' : null,
+				conflicts: input.conflicts.map(conflict => conflict.path),
+				lostConflicts,
+				droppedConflicts: [...input.droppedConflicts],
+				ignoredPaths: [...input.ignoredPaths],
+				salvagedPath: input.salvagedPath,
+				salvaged: input.salvaged,
+				foreignBackup: input.foreignBackup,
+				...(input.keptRefs && input.keptRefs.length > 0 ? { keptRefs: [...input.keptRefs] } : {}),
+				...(input.salvageDiscarded ? { salvageDiscardedReason: input.salvageDiscarded.reason, salvageDiscardedPaths: [...input.salvageDiscarded.paths] } : {}),
+			}
+			await this.#audit(trx, before, { kind: 'system' }, lost ? 'change_set.content_lost' : 'change_set.restored', details, now)
+			if (input.foreignBackup !== null) await this.#audit(trx, before, { kind: 'system' }, 'change_set.backup_diverged', { reason: 'foreign', remoteCommit: input.foreignBackup }, now)
+			return after
+		})
+	}
+
+	/**
+	 * 崩潰留下的、沒有 commit 的變更被丟掉（寫入者沒有那些分類的權限，或不知道是誰寫的）：刪掉那次寫入新記下的作者，清掉
+	 * 進行中的紀錄，記進操作紀錄。
+	 */
+	async recordDiscarded(projectId: string, id: string, details: AuditEventInput['details']): Promise<void> {
+		const now = this.#now()
+		await this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.pendingWriter && before.pendingWriter.inserted.length > 0)
+				await trx.deleteFrom('change_set_authors').where('change_set_id', '=', id).where('account_id', '=', before.pendingWriter.accountId).where('via', '=', before.pendingWriter.via).where('category', 'in', [...before.pendingWriter.inserted]).execute()
+			await trx.updateTable('change_sets').set({ pending_writer: null }).where('id', '=', id).execute()
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.recovered', { discarded: true, ...details }, now)
+		})
+	}
+
+	/** 只記一筆操作紀錄、不改變更集。 */
+	async note(projectId: string, id: string, action: Extract<AuditAction, 'change_set.local_stale' | 'change_set.worktree_kept'>, details: AuditEventInput['details']): Promise<void> {
+		await this.#transaction(async (trx) => {
+			await this.#lockProject(trx, projectId)
+			await this.#audit(trx, { projectId, id }, { kind: 'system' }, action, details, this.#now())
+		})
+	}
+
+	/**
+	 * 本機的資料比資料庫舊（或遠端有比較新的自己的備份）：本機的 ref 和 worktree 搬到旁邊保留，記下保留的位置和操作紀錄
+	 * （23 §6〔推得〕）。
+	 */
+	async recordLocalStale(projectId: string, id: string, details: Readonly<{ localHead: string; databaseHead: string; keptRef: string; keptRefs: readonly string[]; keptAt: string | null; reason: string; remoteCommit?: string | null }>): Promise<void> {
+		const now = this.#now()
+		await this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (details.keptAt !== null) await trx.updateTable('change_sets').set({ salvaged_path: details.keptAt }).where('id', '=', id).execute()
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.local_stale', { ...details }, now)
+		})
+	}
+
+	/** 舊的 worktree 搬到旁邊保留（例如已經不是有效的 worktree）：記下保留的位置（相對路徑）和操作紀錄。 */
+	async recordWorktreeKept(projectId: string, id: string, salvagedPath: string, reason: string): Promise<void> {
+		const now = this.#now()
+		await this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			await trx.updateTable('change_sets').set({ salvaged_path: salvagedPath }).where('id', '=', id).execute()
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.worktree_kept', { salvagedPath, reason }, now)
+		})
+	}
+
+	/**
+	 * 遠端的備份和本機分歧（23 §3 第 7 點）：停止備份，記下遠端的 commit，記一次操作紀錄（已經是分歧時不再記）。
+	 */
+	async markBackupDiverged(projectId: string, id: string, remoteCommit: string | null, reason: string, again = false): Promise<boolean> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open' || (before.backupDivergedAt !== null && !again)) return false
+			await trx.updateTable('change_sets').set({ backup_diverged_at: now, backup_diverged_commit: remoteCommit }).where('id', '=', id).execute()
+			await this.#audit(trx, before, { kind: 'system' }, 'change_set.backup_diverged', { reason, remoteCommit }, now)
+			return true
+		})
+	}
+
+	/** 由人決定用本機的內容重新備份、覆蓋分歧的遠端備份之後（23 §3 第 7 點）。 */
+	async recordBackupOverwritten(projectId: string, id: string, input: Readonly<{ digest: string; commit: string; sequence: number; replaced: string | null }>, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			await trx.updateTable('change_sets').set({ backup_diverged_at: null, backup_diverged_commit: null, backup_digest: input.digest, backup_commit: input.commit, backup_sequence: input.sequence, backup_pending_commit: null, backup_pending_sequence: null, backed_up_at: now }).where('id', '=', id).execute()
+			await this.#audit(trx, before, actor, 'change_set.backup_overwritten', { replaced: input.replaced, backupCommit: input.commit }, now)
+			return this.#locked(trx, projectId, id)
+		})
+	}
+
+	/** 正要推的備份 commit（推之前記下，23 §3 第 7 點「備份的來源」）。 */
+	async setPendingBackup(id: string, commit: string, sequence: number): Promise<void> {
+		await this.#db.updateTable('change_sets').set({ backup_pending_commit: commit, backup_pending_sequence: sequence }).where('id', '=', id).execute()
+	}
+
+	/** 上一次正要推的備份其實已經在遠端（push 成功但沒記下）：把它記成推出去的備份。 */
+	async confirmPendingBackup(id: string, commit: string): Promise<void> {
+		await this.#db.updateTable('change_sets').set(eb => ({ backup_commit: commit, backup_sequence: eb.ref('backup_pending_sequence'), backup_pending_commit: null, backup_pending_sequence: null })).where('id', '=', id).where('backup_pending_commit', '=', commit).execute()
+	}
+
+	/** 推上去的備份（D87）和它的 commit；`digest` 是 null 時是遠端的備份已經刪掉。 */
+	async setBackup(id: string, digest: string | null, commit: string | null = null, sequence: number | null = null): Promise<void> {
+		await this.#db.updateTable('change_sets').set({ backup_digest: digest, backed_up_at: digest === null ? null : this.#now(), backup_commit: commit, backup_sequence: sequence, backup_pending_commit: null, backup_pending_sequence: null }).where('id', '=', id).execute()
+	}
+}
+
+function closed(record: ChangeSetRecord): ChangeSetError {
+	return new ChangeSetError('change_set.closed', `The change set is ${record.state}; only an open change set can change.`)
+}
+
+/** 刪除專案時刪掉它的變更集（29 §7，`lifecycle.ts` 的 `deleteTables`）。 */
+export async function deleteProjectChangeSetRows(trx: Kysely<PlatformSchema>, projectId: string): Promise<void> {
+	const ids = (await trx.selectFrom('change_sets').select('id').where('project_id', '=', projectId).execute()).map(row => row.id)
+	if (ids.length > 0) {
+		await trx.deleteFrom('change_set_conflicts').where('change_set_id', 'in', ids).execute()
+		await trx.deleteFrom('change_set_authors').where('change_set_id', 'in', ids).execute()
+	}
+	await trx.deleteFrom('change_sets').where('project_id', '=', projectId).execute()
+}

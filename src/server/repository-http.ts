@@ -15,7 +15,7 @@ import { getServerRuntime } from './runtime'
  * 管理員，改變給有 `project.admin` 的成員，封存中一律拒絕（D197）。
  *
  * - `GET /api/projects/:slug/repository`：專案、G0 設定（沒有機密：公鑰、指紋、到期日）和最近一次 fetch 的結果。
- * - `PUT /api/projects/:slug/repository`：`{ remoteUrl?, workspacePath?, knownHosts?, defaultBranchOverride?, fetchIntervalSeconds? }`
+ * - `PUT /api/projects/:slug/repository`：`{ remoteUrl?, workspacePath?, knownHosts?, defaultBranchOverride?, fetchIntervalSeconds?, changeSetBackups? }`
  *   （fetch 間隔是秒，60–86400，null 改回預設的 5 分鐘，D204；clone 之後也可以改）。
  * - `PUT /api/projects/:slug/repository/credential`：`{ kind: 'ssh_generate' }`、`{ kind: 'ssh_import', privateKey }`、
  *   `{ kind: 'https_token', token, username?, expiresAt? }` 或 `{ kind: 'none' }`（本機 repo）。回應只有公開的
@@ -37,6 +37,8 @@ const configureSchema = z.object({
 	defaultBranchOverride: z.string().max(1000).nullable().optional(),
 	// 範圍（1 分鐘到 24 小時）由 `store.ts` 檢查，錯誤訊息和 CLI 一致。
 	fetchIntervalSeconds: z.number().nullable().optional(),
+	// 變更集的遠端備份開關（D87、D117，預設開啟；P0-11）。
+	changeSetBackups: z.boolean().optional(),
 }).strict()
 
 const credentialSchema = z.discriminatedUnion('kind', [

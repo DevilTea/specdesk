@@ -25,6 +25,9 @@ export interface PlatformSchema {
 	project_token_permissions: ProjectTokenPermissionsTable
 	project_repositories: ProjectRepositoriesTable
 	project_git_credentials: ProjectGitCredentialsTable
+	change_sets: ChangeSetsTable
+	change_set_authors: ChangeSetAuthorsTable
+	change_set_conflicts: ChangeSetConflictsTable
 }
 
 /**
@@ -308,8 +311,128 @@ export interface ProjectRepositoriesTable {
 	connection_version: number
 	/** 定期 fetch 的間隔（秒）；null 時用預設的 5 分鐘（D204）。 */
 	fetch_interval_seconds: number | null
+	/** 變更集的遠端備份開關（D87、D117，P0-11）：0 關閉、1 開啟，null 是預設（開啟）。 */
+	change_set_backups: number | null
 	created_at: number
 	updated_at: number
+}
+
+/**
+ * 變更集（P0-11、23 §3；D21、D132、D182）。內容在 Git：變更集的 ref（`refs/specdesk/change-sets/<id>`）和 worktree
+ * （`src/server/projects/change-sets.ts`）；這裡是營運用的狀態（D72）。
+ */
+export interface ChangeSetsTable {
+	/** UUIDv7。從遠端備份還原時沿用備份 trailer 裡的 ID（D87、D184）。 */
+	id: string
+	project_id: string
+	/** 開的時候必填，merge 前可以改（D128）；一行，最多 200 個字元。 */
+	title: string
+	/** 目標分支的短名稱（D21）；改目標時更新（D83）。 */
+	target_branch: string
+	/** 變更集目前的 base：目標分支上的 commit，同步（D133、D176）後換成新的 base。 */
+	base_commit: string
+	/**
+	 * 這個寫入序號對應的 head（變更集的 ref 指向的 commit）。ref 是內容的權威來源；兩者不同時（例如 git 已經 commit、
+	 * 資料庫還沒更新就崩潰）服務把它當成一次沒有記到的寫入，寫入序號加一。
+	 */
+	head_commit: string
+	/** `open`、`merged`、`abandoned`（D132）。 */
+	state: string
+	/** 1：草稿（D132、D145）；標成「可以審查」之後是 0，之後的寫入不會回到草稿。從備份還原的一律是 1（D184）。 */
+	draft: number
+	/** 寫入序號（D182）：內容寫入和解衝突時加一，沒有衝突的同步不加。核准帶的序號不符就拒絕（P0-12）。 */
+	write_sequence: number
+	/** 改目標的次數（D182：改目標讓核准全部作廢，但不是內容寫入，不加寫入序號）。P0-12 的核准同時比對它。 */
+	target_generation: number
+	/** 同步過幾次；有衝突時保留同步前 head 的 ref 用它編號（`refs/specdesk/conflicts/<id>/<n>`）。 */
+	sync_count: number
+	/** 建立者的帳號 ID；從備份還原時是 trailer 裡的帳號 ID，可能對應不到這個平台的帳號（D184）。 */
+	created_by: string | null
+	/** 建立當時的顯示名稱（trailer 的 `Created-By`，D129）。 */
+	created_by_name: string
+	/** 透過哪個管道建立：`''`（Workbench 的 session）、`agent-token:<id>`、`personal-token:<id>`（D129）。 */
+	created_via: string
+	/** 最近一次推上去的備份內容（head 和 trailer）的雜湊；null 是遠端沒有備份（或已經刪掉）。 */
+	backup_digest: string | null
+	backed_up_at: number | null
+	/**
+	 * 這個服務最後推上去（或還原時採用）的備份 commit（23 §3 第 7 點「備份的來源」）：重建時遠端的備份不是它（也不是
+	 * `backup_pending_commit`）就當成外來的備份，不默默採用。
+	 */
+	backup_commit: string | null
+	/** 正要推的備份 commit（推之前記下）：推了但還沒記下就崩潰時，重建照樣認得它。 */
+	backup_pending_commit: string | null
+	/**
+	 * `backup_commit`、`backup_pending_commit` 推出去時的寫入序號（D182）：重建時資料庫的寫入序號比採用的備份大，才是最後的
+	 * 寫入沒推上去（D208）；只有沒有衝突的同步（寫入序號不變）時，head 不同也不算內容丟失。
+	 */
+	backup_sequence: number | null
+	backup_pending_sequence: number | null
+	/**
+	 * 遠端的備份和本機分歧（不是這次要推的 commit 的祖先，或重建時是外來的備份）的時間：停止備份，Workbench 標出來，由
+	 * 建立者或有 `changeset.merge` 的人決定用本機的內容重新備份（23 §3 第 7 點）。
+	 */
+	backup_diverged_at: number | null
+	/** 分歧時遠端備份 ref 指向的 commit（重新備份時只覆蓋它，`--force-with-lease`）。 */
+	backup_diverged_commit: string | null
+	/**
+	 * 進行中的寫入（JSON：寫入者的身分和這次新記下的作者分類）：寫入完成或放棄時清掉。崩潰後 worktree 留下沒有 commit 的
+	 * 變更時，照它判斷是誰寫的、重新檢查權限（P0-11）；沒有它的變更不知道是誰寫的，丟掉不 commit。
+	 */
+	pending_writer: string | null
+	ready_at: number | null
+	/** 從遠端備份還原的時間（D87、D184）。 */
+	restored_at: number | null
+	/**
+	 * 資料目錄遺失時沒有遠端備份、內容丟失的時間（D208）：變更集保持開啟，內容回到目標分支的版本。Workbench 和操作紀錄
+	 * 據此標明內容丟失，由人決定重寫或放棄。之後不清掉（紀錄當時發生過）。
+	 */
+	content_lost_at: number | null
+	/**
+	 * clone 壞掉重新 clone 時，原本的 worktree 搬到這裡保留，不刪掉（專案資料目錄裡的相對路徑，例如
+	 * `salvage/<id>-<時間>`；不對外顯示絕對路徑）。裡面的 Workspace 照它自己的 base 算出差異，replay 進重建的變更集（23 §6）。
+	 */
+	salvaged_path: string | null
+	closed_at: number | null
+	/** 放棄或 merge 的人：帳號 ID，或 `system`。 */
+	closed_by: string | null
+	created_at: number
+	updated_at: number
+}
+
+/**
+ * 寫入過變更集的人（22 §4.1 的 `Author`、D23、D178：依分類判斷作者；D85：token 寫的算擁有者寫的）。同一個人透過
+ * 同一種管道、在同一個分類只有一列。從備份還原的寫入者沒有分類的資訊，`category` 是 `*`（P0-12 的說明）。
+ */
+export interface ChangeSetAuthorsTable {
+	change_set_id: string
+	account_id: string
+	/** `''`、`agent-token:<id>` 或 `personal-token:<id>`（D129）。 */
+	via: string
+	/** 分類 ID（D130），或 `*`（還原時不知道）。 */
+	category: string
+	/** 第一次寫入時的顯示名稱；還原時是 trailer 裡的名稱（D184：對應不到帳號時用它顯示）。 */
+	display_name: string
+	first_written_at: number
+}
+
+/**
+ * 同步時以資源為單位的衝突（D133、D176）。雙方的版本都在 Git ref 裡：`ours_ref` 是同步前的變更集 head
+ * （`refs/specdesk/conflicts/<id>/<n>`），對方的版本是變更集目前的 base（`refs/specdesk/bases/<id>`）。重新撰寫
+ * 那個資源（一次寫入，D133）就解決，這一列刪掉。
+ */
+export interface ChangeSetConflictsTable {
+	change_set_id: string
+	/** Workspace 裡的相對路徑（`/` 分隔）。 */
+	path: string
+	/** 儲存引擎的資源種類和 key（`classifyResourcePath`）；不屬於任何資源的檔案是 `file` 和路徑。 */
+	resource_kind: string
+	resource_key: string
+	ours_ref: string
+	ours_commit: string
+	/** 偵測到衝突時的 base（之後再同步時跟著更新成新的 base）。 */
+	theirs_commit: string
+	detected_at: number
 }
 
 /**

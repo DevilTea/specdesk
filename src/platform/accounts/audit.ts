@@ -50,6 +50,13 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  * - 分支模型（P0-14）：建立長期分支（推一個 ref，不產生 commit，D180）、分支合併被擋下。
  * - P0-15 初始化變更集 merge 之後的「未初始化」→「正常」由 `ProjectService.markInitialized` 記成 `project.state_changed`。
  *
+ * P0-11 記下的事件（專案層級，`target` 是變更集）：`change_set.opened`、`change_set.title_changed`、
+ * `change_set.marked_ready`、`change_set.written`、`change_set.synced`、`change_set.retargeted`、`change_set.abandoned`、
+ * `change_set.restored`、`change_set.recovered`、`change_set.content_lost`（D208）、`change_set.backup_diverged`（遠端的備份
+ * 不是這次要推的 commit 的祖先，或重建時是外來的備份；停止備份）、`change_set.backup_overwritten`（由人決定用本機的內容重新
+ * 備份）、`change_set.local_stale`（本機的資料比資料庫舊，改從遠端備份重建）、`change_set.worktree_kept`（舊的 worktree 或
+ * 資料庫沒有的變更集搬到旁邊保留）（見 `src/platform/change-sets/store.ts`）。
+ *
  * **不記的**：登入成功或失敗（D195，失敗交給頻率限制）；登出和 session 到期；平台設定的修改（29 §4：環境變數，改了
  * 要重新啟動，不進 audit log）；fetch 每一次的重試（只記失敗和恢復的轉換）。
  *
@@ -111,6 +118,20 @@ export type AuditAction
 		| 'project.recloned'
 		| 'project.fetch_failing'
 		| 'project.fetch_recovered'
+		| 'change_set.opened'
+		| 'change_set.title_changed'
+		| 'change_set.marked_ready'
+		| 'change_set.written'
+		| 'change_set.synced'
+		| 'change_set.retargeted'
+		| 'change_set.abandoned'
+		| 'change_set.restored'
+		| 'change_set.recovered'
+		| 'change_set.content_lost'
+		| 'change_set.backup_diverged'
+		| 'change_set.backup_overwritten'
+		| 'change_set.local_stale'
+		| 'change_set.worktree_kept'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'

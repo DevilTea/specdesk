@@ -63,7 +63,9 @@ export type ProjectContext = Readonly<{
 /**
  * 專案 runtime 的擴充點，給之後的工作項目使用，這裡不實作它們：
  *
- * - P0-11：程序啟動後，對每個變更集的 worktree 呼叫 `recover()`（`openWorktreeEngine`）；
+ * - P0-11：變更集的 worktree 在第一次用到時（`change-sets.ts` 的 `engineFor`）開引擎、`recover()`，再照 Git 補齊；
+ *   不在程序啟動時一次全部做。動到 worktree 內容的操作都經過那裡，其他操作只讀 ref，所以沒有復原的交易日誌不會被讀到；
+ *   保留到 `salvage/` 的 worktree 連同狀態目錄一起搬，併進變更集之前也先復原；
  * - P0-13：23 §5.5 的崩潰復原（以遠端 Git 為準標記已 merge、重設本機目標分支、復原後補 commit），以及同一個
  *   目標分支的 merge 佇列（D127）；
  *

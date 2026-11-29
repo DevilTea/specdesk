@@ -2,14 +2,18 @@ import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { deleteProjectChangeSetRows, type ChangeSetStore } from '../platform/change-sets/store'
 import { getPlatformConfig, resolveSpecdeskHome } from '../platform/config'
 import type { GitSessionOptions } from '../platform/git/isolated-git'
 import type { ProjectService } from '../platform/projects/service'
-import { deleteProjectTokens } from '../platform/projects/tokens'
+import { deleteProjectTokens, type TokenService } from '../platform/projects/tokens'
 import type { ProjectStateFlags } from '../platform/projects/state'
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
 import { accessStorePaths, realFuturePath } from './access/store'
-import { getProjectRepositoryStore, getProjectService } from './platform-projects'
+import { getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
+import { getTokenService } from './platform-tokens'
+import { createChangeSetService, type ChangeSetService } from './projects/change-sets'
+import { createProjectGitLock } from './projects/git-lock'
 import { projectDataLayout } from './projects/layout'
 import type { ProjectContext, ProjectContextExtension } from './projects/context'
 import { createDatabaseProjectLookup } from './projects/database-lookup'
@@ -52,6 +56,8 @@ export type ServerRuntime = Readonly<{
 	setup: ProjectSetup
 	/** 定期 fetch（P0-09，`projects/fetcher.ts`）；伺服器在實例守衛完成後呼叫 `start`。 */
 	fetcher: ProjectFetcher
+	/** 變更集（P0-11，`projects/change-sets.ts`）。 */
+	changeSets: ChangeSetService
 	/** 還沒有依專案區分的路由服務的專案（slug 或 ID）；沒有指定時是 undefined。 */
 	devProject?: string
 }>
@@ -83,6 +89,12 @@ export type ServerRuntimeOptions = Readonly<{
 	allowLocalRemotes?: boolean
 	/** 測試用：G0 clone 之前（`setup.ts` 的 `beforeClone`）。 */
 	beforeClone?: (projectId: string) => Promise<void>
+	/** 變更集的資料；預設是伺服器共用的那一份。 */
+	changeSetStore?: () => Promise<ChangeSetStore>
+	/** 專案的 token（變更集重新計算 token 的權限）；預設是伺服器共用的那一份。 */
+	tokens?: () => Promise<TokenService>
+	/** 測試用：寫入之後多久推變更集的遠端備份（D87）。 */
+	changeSetBackupDelayMs?: number
 }>
 
 let current: ServerRuntime | undefined
@@ -94,28 +106,54 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	const projectService = options.projects ?? getProjectService
 	const repositories = options.repositories ?? getProjectRepositoryStore
 	const writeGate = createProjectWriteGate()
+	const gitLock = createProjectGitLock()
 	const lookup = options.projects
 		? createDatabaseProjectLookup({ projects: options.projects, repositories, dataDirectory })
 		: NO_PROJECTS
+	const allowLocalRemotes = options.allowLocalRemotes ?? configuredLocalRemotes()
+	// 變更集（P0-11）：儲存引擎從專案的 context 開（擴充在 context 關閉時關掉它們），fetch 之後同步、重新 clone 之後重建。
+	const changeSets: ChangeSetService = createChangeSetService({
+		projects: projectService,
+		repositories,
+		changeSets: options.changeSetStore ?? getChangeSetStore,
+		tokens: options.tokens ?? getTokenService,
+		registry: () => projects,
+		dataDirectory,
+		writeGate,
+		gitLock,
+		allowLocalRemotes,
+		fetchNow: projectId => fetcher.fetchNow(projectId),
+		// 備份的簽章（D210）用平台設定的 `SPECDESK_SECRET_KEY` 導出的子金鑰；推或驗證備份時才讀。
+		backupSigner: () => getPlatformConfig().secretKey.changeSetBackups,
+		...(options.git ? { git: options.git } : {}),
+		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
+	})
 	const projects = createProjectRuntimeRegistry({
 		dataDirectory,
 		serverInstanceId,
 		lookup,
 		...(options.projects ? { projectService: options.projects, writeGate } : {}),
 		...(options.ready ? { ready: options.ready } : {}),
-		...(options.extensions ? { extensions: options.extensions } : {}),
+		extensions: [changeSets.extension, ...(options.extensions ?? [])],
 	})
-	const allowLocalRemotes = options.allowLocalRemotes ?? configuredLocalRemotes()
 	const fetcher = createProjectFetcher({
 		projects: projectService,
 		repositories,
 		dataDirectory,
 		allowLocalRemotes,
-		// 重新 clone 之後關掉舊的 context，下一次使用時開新的（23 §6）。P0-11 在這裡從遠端備份還原變更集。
-		onRecloned: projectId => projects.unload(projectId),
+		gitLock,
+		// 重新 clone 之後關掉舊的 context，下一次使用時開新的（23 §6），再從遠端備份重建變更集（D87）。
+		onRecloned: async (projectId) => {
+			await projects.unload(projectId)
+			await changeSets.afterReclone(projectId)
+		},
+		// fetch 之後同步目標分支前進的變更集（D133），P0-13 以遠端為準的復原之後也掛在這裡。
+		onFetched: async (projectId) => {
+			await changeSets.afterFetch(projectId)
+			await options.onFetched?.(projectId)
+		},
 		...(options.fetchTickMs !== undefined ? { tickMs: options.fetchTickMs } : {}),
 		...(options.git ? { git: options.git } : {}),
-		...(options.onFetched ? { onFetched: options.onFetched } : {}),
 	})
 	const extra = options.lifecycleHooks ?? {}
 	const hooks: ProjectLifecycleHooks = {
@@ -139,8 +177,15 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			}
 			await extra.removeProjectFiles?.(projectId)
 		},
-		// 刪除專案時刪掉它的 token（P0-07），以及 repo 設定和 Git 認證（P0-09，之後同一個 repo 可以重新綁定，D136），29 §7。
-		deleteTables: [deleteProjectTokens, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
+		// 刪除專案時刪掉遠端的變更集備份（D87，刪不掉的列出來讓人手動清理，29 §7）。
+		deleteRemoteBackups: async (projectId: string) => {
+			const ours = await changeSets.deleteRemoteBackups(projectId)
+			const theirs = await extra.deleteRemoteBackups?.(projectId)
+			return { remaining: [...ours.remaining, ...(theirs?.remaining ?? [])] }
+		},
+		// 刪除專案時刪掉它的 token（P0-07）、變更集（P0-11），以及 repo 設定和 Git 認證（P0-09，之後同一個 repo 可以重新
+		// 綁定，D136），29 §7。
+		deleteTables: [deleteProjectTokens, deleteProjectChangeSetRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
 		// 刪除專案先等進行中的 G0 步驟（驗證、clone）結束。
 		holdSetup: (projectId, run) => setup.lock(projectId, run),
 	}
@@ -152,7 +197,11 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		writeGate,
 		allowLocalRemotes,
 		...(options.beforeClone ? { beforeClone: options.beforeClone } : {}),
-		onCredentialsRecovered: projectId => hooks.resumeFetch?.(projectId),
+		onCredentialsRecovered: async (projectId) => {
+			await hooks.resumeFetch?.(projectId)
+			// 認證失效期間沒推的變更集備份（D87）。
+			await changeSets.flushBackups(projectId)
+		},
 		...(options.git ? { git: options.git } : {}),
 	})
 	current = Object.freeze({
@@ -165,6 +214,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		repositories,
 		setup,
 		fetcher,
+		changeSets,
 		...(options.devProject ? { devProject: options.devProject } : {}),
 	})
 	return current
@@ -223,5 +273,6 @@ export async function closeServerRuntime(): Promise<void> {
 	const runtime = current
 	current = undefined
 	await runtime?.fetcher.close()
+	await runtime?.changeSets.close()
 	await runtime?.projects.close()
 }

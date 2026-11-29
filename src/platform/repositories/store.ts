@@ -55,6 +55,7 @@ export type RepositoryErrorCode
 		| 'repository.host_key_unavailable'
 		| 'repository.host_key_mismatch'
 		| 'repository.invalid_fetch_interval'
+		| 'repository.invalid_change_set_backups'
 
 export const REPOSITORY_ERROR_HTTP_STATUS: Readonly<Partial<Record<RepositoryErrorCode, number>>> = {
 	'repository.not_configured': 409,
@@ -191,6 +192,8 @@ export type RepositoryView = Readonly<{
 	fetchIntervalSeconds: number
 	/** 專案設定的 fetch 間隔；null 時用預設的 5 分鐘。 */
 	fetchIntervalOverride: number | null
+	/** 變更集的遠端備份是否開啟（D87、D117，預設開啟）。 */
+	changeSetBackups: boolean
 	credential: CredentialView | null
 }>
 
@@ -212,6 +215,8 @@ export type RepositoryRecord = Readonly<{
 	fetchIntervalSeconds: number
 	/** 專案設定的 fetch 間隔；null 時用預設值。 */
 	fetchIntervalOverride: number | null
+	/** 變更集的遠端備份是否開啟（D87、D117：專案在平台上的營運設定，預設開啟）。 */
+	changeSetBackups: boolean
 }>
 
 /** 要存的認證（明文只在這裡經過，存進去之前加密）。 */
@@ -278,6 +283,7 @@ function recordOf(row: ProjectRepositoriesTable): RepositoryRecord {
 		connectionVersion: Number(row.connection_version),
 		fetchIntervalSeconds: row.fetch_interval_seconds === null ? DEFAULT_FETCH_INTERVAL_SECONDS : Number(row.fetch_interval_seconds),
 		fetchIntervalOverride: row.fetch_interval_seconds === null ? null : Number(row.fetch_interval_seconds),
+		changeSetBackups: row.change_set_backups === null || Number(row.change_set_backups) !== 0,
 	})
 }
 
@@ -299,6 +305,8 @@ export type RepositoryChanges = Readonly<{
 	defaultBranchOverride?: string | null
 	/** 定期 fetch 的間隔（秒）；null 改回預設值。不影響驗證結果。 */
 	fetchIntervalSeconds?: number | null
+	/** 變更集的遠端備份開關（D87、D117）。不影響驗證結果。 */
+	changeSetBackups?: boolean
 }>
 
 /** 讀寫驗證的結果（`markVerified`）。 */
@@ -369,6 +377,7 @@ export class ProjectRepositoryStore {
 			verifiedAt: iso(record.verifiedAt),
 			fetchIntervalSeconds: record.fetchIntervalSeconds,
 			fetchIntervalOverride: record.fetchIntervalOverride,
+			changeSetBackups: record.changeSetBackups,
 			credential: credential ?? null,
 		})
 	}
@@ -408,6 +417,7 @@ export class ProjectRepositoryStore {
 						verified_at: null,
 						connection_version: 1,
 						fetch_interval_seconds: changes.fetchIntervalSeconds ?? null,
+						change_set_backups: changes.changeSetBackups === undefined ? null : changes.changeSetBackups ? 1 : 0,
 						created_at: now,
 						updated_at: now,
 					}).execute()
@@ -423,6 +433,7 @@ export class ProjectRepositoryStore {
 						...(changes.knownHosts !== undefined ? { known_hosts: changes.knownHosts } : {}),
 						...(changes.defaultBranchOverride !== undefined ? { default_branch_override: changes.defaultBranchOverride } : {}),
 						...(changes.fetchIntervalSeconds !== undefined ? { fetch_interval_seconds: changes.fetchIntervalSeconds } : {}),
+						...(changes.changeSetBackups !== undefined ? { change_set_backups: changes.changeSetBackups ? 1 : 0 } : {}),
 						...(remoteChanged ? { default_branch: null, backup_ref_kind: null, bound_key: null } : {}),
 						updated_at: now,
 					}).where('project_id', '=', projectId).execute()
@@ -440,7 +451,7 @@ export class ProjectRepositoryStore {
 					scope: 'project',
 					projectId,
 					target: { kind: 'project', id: projectId },
-					details: { remoteUrl: saved.remoteUrl, workspacePath: saved.workspacePath, knownHosts: saved.knownHosts !== null, defaultBranchOverride: saved.defaultBranchOverride, fetchIntervalSeconds: saved.fetchIntervalOverride },
+					details: { remoteUrl: saved.remoteUrl, workspacePath: saved.workspacePath, knownHosts: saved.knownHosts !== null, defaultBranchOverride: saved.defaultBranchOverride, fetchIntervalSeconds: saved.fetchIntervalOverride, changeSetBackups: saved.changeSetBackups },
 				}, now)
 				return saved
 			})
