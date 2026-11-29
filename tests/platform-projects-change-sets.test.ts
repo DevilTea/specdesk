@@ -12,6 +12,7 @@ import { resolveStorageStatePlacement } from '../src/persistence/state-directory
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ChangeSetError, ChangeSetStore } from '../src/platform/change-sets/store'
+import { signBackupMessage } from '../src/platform/change-sets/signature'
 import { parseBackupMessage } from '../src/platform/change-sets/trailers'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
@@ -20,7 +21,7 @@ import { ProjectError, ProjectService, type ProjectActor } from '../src/platform
 import { ProjectStateError } from '../src/platform/projects/state'
 import { TokenService } from '../src/platform/projects/tokens'
 import { ProjectRepositoryStore } from '../src/platform/repositories/store'
-import { SecretKeyring } from '../src/platform/secret-key'
+import { SecretKeyring, type BackupSigner } from '../src/platform/secret-key'
 import { createChangeSetService, LIST_BACKUPS_MAX, type ChangeSetService, type ChangeSetServiceOptions } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
@@ -109,13 +110,14 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	let store: ChangeSetStore
 	let tokens: TokenService
 	let base: string
+	let keyring: SecretKeyring
 	const cleanups: (() => Promise<void>)[] = []
 
 	beforeAll(async () => {
 		target = await createTestDatabase(kind)
 		database = await target.open()
 		await migrateToLatest(database, PLATFORM_MIGRATIONS)
-		const keyring = SecretKeyring.fromKeys(randomBytes(32))
+		keyring = SecretKeyring.fromKeys(randomBytes(32))
 		accounts = new AccountService({ db: database.db, signer: keyring.sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
 		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
 		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
@@ -202,6 +204,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 			gitLock,
 			allowLocalRemotes: true,
 			backupDelayMs: 20,
+			backupSigner: () => keyring.changeSetBackups,
 			backupRetryMs: 50,
 			fetchNow: id => fetcher.fetchNow(id),
 			...(options.git ? { git: options.git } : {}),
@@ -1440,9 +1443,10 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		await database.db.deleteFrom('change_sets').where('id', '=', opened.id).execute()
 		await h.fetcher.fetchNow(h.projectId)
 		expect(existsSync(join(h.layout.worktrees, opened.id))).toBe(false)
-		expect(git(h.clone, 'for-each-ref', '--format=%(objectname)', `refs/specdesk/orphans/${opened.id}/`).trim()).toBe(head)
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.worktree_kept')
 		expect(event?.details).toMatchObject({ reason: 'not in the database', head })
+		expect(String(event!.details!.keptRef)).toMatch(new RegExp(`^refs/specdesk/orphans/${opened.id}/\\d+/head$`, 'u'))
+		expect(git(h.clone, 'rev-parse', String(event!.details!.keptRef)).trim()).toBe(head)
 		const keptAt = event!.details!.keptAt as string
 		expect(keptAt).toMatch(/^salvage\/orphan-/u)
 		expect(JSON.parse(await readFile(join(h.layout.root, keptAt, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
@@ -1979,5 +1983,254 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(listed.find(item => item.id === ids.at(-1))?.status).toBe('invalid')
 		expect(git(h.clone, 'rev-parse', '--is-shallow-repository').trim()).toBe('false')
 		expect(git(h.clone, 'for-each-ref', 'refs/specdesk/remote-backups/')).toBe('')
+	})
+
+	// ---- 第四輪 review（D210：備份的簽章；保留本機資料時不丟掉衝突的 ref）----
+
+	/** 有 push 權限的人在遠端接一個改過內容、抄了 trailer（包括舊的簽章）的 commit，fast-forward 推上去。 */
+	function forgeDescendant(h: Harness, id: string, of: string, locale: string, rewrite: (message: string) => string = message => message): string {
+		const work = h.remote.workTree
+		const file = join(base, `msg-${randomBytes(4).toString('hex')}`)
+		writeFileSync(file, rewrite(git(h.remote.path, 'show', '-s', '--format=%B', of)))
+		git(work, 'fetch', '-q', 'origin', `refs/specdesk/change-sets/${id}`)
+		git(work, 'checkout', '-q', '--detach', of)
+		editJson(join(work, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: locale } })
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-F', file)
+		const forged = git(work, 'rev-parse', 'HEAD').trim()
+		git(work, 'push', '-q', 'origin', `HEAD:refs/specdesk/change-sets/${id}`)
+		git(work, 'checkout', '-q', 'main')
+		return forged
+	}
+
+	/** 用服務的金鑰在遠端簽一個比 `of` 新的備份（服務推過、但本機和資料庫都不知道）。 */
+	function pushSignedDescendant(h: Harness, id: string, of: string, signer: BackupSigner = keyring.changeSetBackups): string {
+		const message = git(h.remote.path, 'show', '-s', '--format=%B', of).split('\n').filter(line => !line.startsWith('Specdesk-Signature:')).join('\n').replace(/\n+$/u, '\n')
+		const tree = git(h.remote.path, 'rev-parse', `${of}^{tree}`).trim()
+		const parents = [git(h.remote.path, 'rev-parse', `${of}^1`).trim(), of]
+		const commit = git(h.remote.path, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', signBackupMessage(signer, message, tree, parents)).trim()
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${id}`, commit, of)
+		return commit
+	}
+
+	it('treats a forged fast-forward descendant with copied trailers as foreign when backing up, instead of adopting it (D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'forged live' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const ours = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === ours, 'the backup to be recorded')
+		expect(git(h.remote.path, 'show', '-s', '--format=%B', ours).trim().split('\n').at(-1)).toMatch(/^Specdesk-Signature: v1\.[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$/u)
+		const forged = forgeDescendant(h, opened.id, ours, 'fr-FR')
+		await quietly(async () => {
+			await h.service.rename(h.projectId, opened.id, 'forged live renamed', h.admin)
+			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupDivergedAt !== null, 'the divergence')
+		})
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(after.backup.divergedCommit).toBe(forged)
+		expect(manifestAt(h.layout.clone, after.headCommit).i18n).toMatchObject({ defaultLocale: 'zh-TW' })
+		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
+		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(forged)
+	}, 60_000)
+
+	it('treats a forged descendant as foreign when rebuilding after the data directory is lost (D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'forged rebuild' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const ours = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === ours, 'the backup to be recorded')
+		const forged = forgeDescendant(h, opened.id, ours, 'fr-FR')
+		await h.close()
+		await rm(h.layout.root, { recursive: true, force: true })
+		const h2 = await reopen(h)
+		await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
+		const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
+		expect(after.available).toBe(true)
+		expect(after.backup.divergedCommit).toBe(forged)
+		expect(manifestAt(h.layout.clone, after.headCommit).i18n).not.toMatchObject({ defaultLocale: 'fr-FR' })
+	}, 60_000)
+
+	it('treats a descendant with broken trailers or another change set\'s ID as foreign (D209, D210)', async () => {
+		const h = await harness()
+		const broken = await h.service.open(h.projectId, { title: 'no trailers' }, h.admin)
+		const other = await h.service.open(h.projectId, { title: 'other id' }, h.admin)
+		await writeLocale(h, broken.id, 'zh-TW')
+		await writeLocale(h, other.id, 'zh-TW')
+		const brokenOurs = await backedUp(h, broken.id)
+		const otherOurs = await backedUp(h, other.id)
+		await eventually(async () => (await store.get(h.projectId, broken.id))?.backupCommit === brokenOurs && (await store.get(h.projectId, other.id))?.backupCommit === otherOurs, 'the backups to be recorded')
+		const bad = git(h.remote.path, 'commit-tree', `${brokenOurs}^{tree}`, '-p', brokenOurs, '-m', 'no trailers').trim()
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${broken.id}`, bad)
+		const renamed = forgeDescendant(h, other.id, otherOurs, 'zh-TW', message => message.replaceAll(other.id, broken.id))
+		await quietly(async () => {
+			await h.service.rename(h.projectId, broken.id, 'no trailers renamed', h.admin)
+			await h.service.rename(h.projectId, other.id, 'other id renamed', h.admin)
+			await eventually(async () => (await store.get(h.projectId, broken.id))?.backupDivergedAt !== null && (await store.get(h.projectId, other.id))?.backupDivergedAt !== null, 'the divergences')
+		})
+		expect((await store.get(h.projectId, broken.id))?.backupDivergedCommit).toBe(bad)
+		expect((await store.get(h.projectId, other.id))?.backupDivergedCommit).toBe(renamed)
+		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
+	}, 60_000)
+
+	it('adopts a newer own backup signed by a previous key, and not one signed by an unknown key (D210, D187)', async () => {
+		for (const rotation of ['previous', 'unknown'] as const) {
+			const first = randomBytes(32)
+			const signedBy = SecretKeyring.fromKeys(first)
+			const h = await harness({ service: { backupSigner: () => signedBy.changeSetBackups } })
+			const opened = await h.service.open(h.projectId, { title: `rotation ${rotation}` }, h.admin)
+			await writeLocale(h, opened.id, 'zh-TW')
+			await backedUp(h, opened.id)
+			const old = (await database.db.selectFrom('change_sets').selectAll().where('id', '=', opened.id).executeTakeFirst())!
+			await writeLocale(h, opened.id, 'ja-JP')
+			const newer = await backedUp(h, opened.id)
+			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === newer, 'the newer backup to be recorded')
+			await h.close()
+			await database.db.updateTable('change_sets').set({ head_commit: old.head_commit, base_commit: old.base_commit, write_sequence: old.write_sequence, backup_commit: old.backup_commit, backup_sequence: old.backup_sequence, backup_pending_commit: old.backup_pending_commit, backup_pending_sequence: old.backup_pending_sequence, backup_digest: old.backup_digest }).where('id', '=', opened.id).execute()
+			await rm(h.layout.root, { recursive: true, force: true })
+			const verifier = rotation === 'previous' ? SecretKeyring.fromKeys(randomBytes(32), [first]) : SecretKeyring.fromKeys(randomBytes(32))
+			const h2 = await reopen(h, { backupSigner: () => verifier.changeSetBackups })
+			await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
+			const after = await h2.service.get(h2.projectId, opened.id, h2.admin)
+			if (rotation === 'previous') {
+				expect(after.backup.divergedAt).toBeNull()
+				expect(manifestAt(h.layout.clone, after.headCommit).i18n).toMatchObject({ defaultLocale: 'ja-JP' })
+			}
+			else {
+				expect(after.backup.divergedCommit).toBe(newer)
+				expect(manifestAt(h.layout.clone, after.headCommit).i18n).toMatchObject({ defaultLocale: 'zh-TW' })
+			}
+		}
+	}, 90_000)
+
+	it('still lets a person restore a backup that the new platform key cannot verify (D184, D210)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'other platform' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await h.close()
+		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', opened.id).execute()
+		await database.db.deleteFrom('change_sets').where('id', '=', opened.id).execute()
+		await rm(h.layout.root, { recursive: true, force: true })
+		const stranger = SecretKeyring.fromKeys(randomBytes(32))
+		const h2 = await reopen(h, { backupSigner: () => stranger.changeSetBackups })
+		await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
+		const restored = await h2.service.restoreBackup(h2.projectId, opened.id, h2.admin)
+		expect(manifestAt(h.layout.clone, restored.headCommit).i18n).toMatchObject({ defaultLocale: 'zh-TW' })
+	}, 60_000)
+
+	it('keeps an orphan\'s unresolved conflict refs reachable when moving its Git data aside, and records them (23 §6)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'orphan conflict' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		await writeLocale(h, opened.id, 'ja-JP')
+		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'de-DE' } }))
+		await h.fetcher.fetchNow(h.projectId)
+		const ours = git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${opened.id}/1/ours`).trim()
+		await database.db.deleteFrom('change_set_conflicts').where('change_set_id', '=', opened.id).execute()
+		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', opened.id).execute()
+		await database.db.deleteFrom('change_sets').where('id', '=', opened.id).execute()
+		await h.close()
+		const h2 = await reopen(h)
+		await quietly(async () => { await h2.fetcher.fetchNow(h2.projectId) })
+		const containing = git(h.clone, 'for-each-ref', '--contains', ours, '--format=%(refname)').trim().split('\n')
+		const keptOurs = containing.find(ref => /^refs\/specdesk\/orphans\/[^/]+\/\d+\/conflicts\/1\/ours$/u.test(ref))
+		expect(keptOurs).toBeDefined()
+		expect(manifestAt(h.clone, keptOurs!).i18n).toMatchObject({ defaultLocale: 'ja-JP' })
+		const kept = (await auditOf(h.projectId, 'change_set.worktree_kept'))[0]
+		expect(kept?.details?.keptRefs).toEqual(expect.arrayContaining([keptOurs, expect.stringMatching(/\/head$/u), expect.stringMatching(/\/base$/u), expect.stringMatching(/\/backup$/u)]))
+		expect(git(h.clone, 'for-each-ref', `refs/specdesk/conflicts/${opened.id}/`)).toBe('')
+	}, 60_000)
+
+	it('keeps the local unresolved conflict refs when adopting a newer own backup, instead of overwriting them by number (23 §6)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'conflict collide' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const signed = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === signed, 'the backup to be recorded')
+		// 本機在同步時有了衝突（我方的版本在 conflicts/<id>/1/ours），但還沒備份。
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const local = await writeLocale(h, opened.id, 'ko-KR')
+		pushToRemote(h.remote, workTree => editJson(join(workTree, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'de-DE' } }))
+		await h.fetcher.fetchNow(h.projectId)
+		const oursLocal = git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${opened.id}/1/ours`).trim()
+		expect(oursLocal).toBe(local.changeSet.headCommit)
+		// 遠端有服務自己簽過、比較新的備份：本機的資料搬到旁邊，照那個備份重建。
+		const newer = pushSignedDescendant(h, opened.id, signed)
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 1 }).where('project_id', '=', h.projectId).execute()
+		await quietly(async () => {
+			await h.service.rename(h.projectId, opened.id, 'conflict collide renamed', h.admin)
+			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === newer || (await auditOf(h.projectId, 'change_set.content_lost')).length > 0, 'the adoption', 15_000)
+		})
+		const containing = git(h.clone, 'for-each-ref', '--contains', oursLocal, '--format=%(refname)').trim().split('\n')
+		expect(containing.some(ref => /^refs\/specdesk\/stale\/[^/]+\/\d+\/conflicts\/1\/ours$/u.test(ref))).toBe(true)
+		const stale = (await auditOf(h.projectId, 'change_set.local_stale'))[0]
+		expect(stale?.details?.keptRefs).toEqual(expect.arrayContaining([expect.stringMatching(/\/conflicts\/1\/ours$/u)]))
+	}, 60_000)
+
+	it('does not adopt a kept worktree\'s uncommitted change when the known writer may no longer write it (23 §5.5)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'salvage permission' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		const pm = await member(h.projectId, ['pm'])
+		await h.registry.unload(h.projectId)
+		const worktree = join(h.layout.worktrees, opened.id)
+		await database.db.updateTable('change_sets').set({ pending_writer: JSON.stringify({ accountId: pm.accountId, via: '', displayName: 'pm', inserted: [] }) }).where('id', '=', opened.id).execute()
+		editJson(join(worktree, '.specdesk', 'access-presets.json'), (value) => { (value.presets as { name: string }[])[0]!.name = 'pm cannot write this' })
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect((JSON.parse(git(h.layout.clone, 'show', `${after.headCommit}:.specdesk/access-presets.json`)) as { presets: { name: string }[] }).presets[0]!.name).not.toBe('pm cannot write this')
+		expect((JSON.parse(readFileSync(join(h.layout.root, after.salvagedPath!, '.specdesk', 'access-presets.json'), 'utf8')) as { presets: { name: string }[] }).presets[0]!.name).toBe('pm cannot write this')
+		expect((await auditOf(h.projectId, 'change_set.recovered')).filter(item => item.details?.discarded === true).map(item => item.details)).toEqual([expect.objectContaining({ reason: 'permission', paths: ['access-presets.json'] })])
+	}, 60_000)
+
+	it('does not set local data aside for a newer own backup once an archive took the write gate (29 §8, D210)', async () => {
+		let archiving: Promise<unknown> | undefined
+		let armed = false
+		const admin = { current: undefined as Extract<ProjectActor, { kind: 'account' }> | undefined }
+		const holder: { projectId?: string } = {}
+		const hooked: BackupSigner = {
+			sign: message => keyring.changeSetBackups.sign(message),
+			verify: (message, signature) => {
+				// 推備份發現遠端有比較新的、自己的備份時（還在寫入閘門裡）：封存排進獨占區段，搶在搬開本機資料之前。
+				if (armed && !archiving) archiving = h.writeGate.exclusive(holder.projectId!, () => projects.archive(holder.projectId!, admin.current!, { unarchivedThreads: [], archiveMergeError: null }))
+				return keyring.changeSetBackups.verify(message, signature)
+			},
+		}
+		const h = await harness({ service: { backupSigner: () => hooked } })
+		holder.projectId = h.projectId
+		admin.current = await member(h.projectId, ['project-admin'])
+		const opened = await h.service.open(h.projectId, { title: 'archive adopt' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const signed = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === signed, 'the backup to be recorded')
+		pushSignedDescendant(h, opened.id, signed)
+		armed = true
+		await quietly(async () => {
+			await h.service.rename(h.projectId, opened.id, 'archive adopt renamed', h.admin)
+			await eventually(() => archiving !== undefined, 'the archive to start')
+			await archiving
+			await new Promise(resolve => setTimeout(resolve, 300))
+		})
+		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
+		expect(git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim()).toBe((await store.get(h.projectId, opened.id))?.headCommit)
+	}, 60_000)
+
+	it('refuses to back up again when backups are turned off (review N1)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'backups off' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${opened.id}`, remoteCommitTree(h, 'foreign'))
+		await quietly(async () => {
+			await writeLocale(h, opened.id, 'ja-JP')
+			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupDivergedAt !== null, 'the divergence')
+		})
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		expect(await refusal(h.service.rebackup(h.projectId, opened.id, h.admin))).toMatchObject({ code: 'change_set.backups_disabled' })
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 1, backup_ref_kind: null }).where('project_id', '=', h.projectId).execute()
+		expect(await refusal(h.service.rebackup(h.projectId, opened.id, h.admin))).toMatchObject({ code: 'change_set.backups_disabled' })
 	})
 })
