@@ -1,0 +1,406 @@
+import { randomBytes } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+
+import { resourceJsonBytes } from '../src/persistence/file-native'
+import { listAudit } from '../src/platform/accounts/audit'
+import { AccountService } from '../src/platform/accounts/service'
+import { ChangeSetError, ChangeSetStore } from '../src/platform/change-sets/store'
+import type { PlatformDatabase } from '../src/platform/database/connection'
+import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
+import { migrateToLatest } from '../src/platform/database/migrator'
+import { ProjectError, ProjectService, type ProjectActor } from '../src/platform/projects/service'
+import { ProjectStateError } from '../src/platform/projects/state'
+import { TokenError, TokenService } from '../src/platform/projects/tokens'
+import { ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { SecretKeyring } from '../src/platform/secret-key'
+import { WorkspaceSettingsError } from '../src/platform/workspace/settings'
+import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
+import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
+import { createProjectFetcher } from '../src/server/projects/fetcher'
+import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { createProjectLifecycle } from '../src/server/projects/lifecycle'
+import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createProjectWriteGate } from '../src/server/projects/write-gate'
+import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
+import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
+import { git, makeDirectoryOutsideGit } from './support/git'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { currentManifest } from './support/workspace-layout'
+
+// 驗收依據（P0-15，docs/plan/phase-0.md）：「未初始化的專案透過初始化變更集變成正常狀態」。其他行為照 RFC 推導：
+// - 29 §6、§8、20 §6、D56、D131、D181：G0 之後 repo 沒有 Workspace 就是「未初始化」，只開放初始化變更集需要的工具（Workspace
+//   配置的寫入、變更集、核准、merge）；步驟 1–5 合起來是第一個變更集，走一般的核准規則；預設分支上有 Workspace 就是「正常」。
+// - 23 §2 第 1.6 點：初始化變更集只能以預設分支為目標；repo 的預設分支是預設目標分支和歸檔分支的初始值。
+// - 20 §6、22 §1（D56、D122）：Workspace 配置由有「Workspace 配置：撰寫」（`config.write`）的成員或 Agent 修改，都要經過變更集。
+// - 23 §2 第 4 點、D166：整個專案共用的設定（預設目標分支、個人 token 政策等）以專案預設分支上的版本為準（覆寫優先）；跟著
+//   變更集判斷的設定以目標分支上的版本為準，所以變更集裡還沒 merge 的修改不算。
+// - 22 §1.2、D85：Workspace 設定可以禁止個人 token 帶不能授予 Agent token 的權限，關掉之後既有 token 上的這些權限立即失效。
+// - 23 §4 第 4 點：繞過服務直接改 Workspace 的 commit 在 fetch 之後重新驗證、標出來。
+// - D82：初始化時只啟用核心；D51：自動建立 `default` Partition；D134：新資源的 ID 由工具配發。
+// 合併由 P0-13 執行，這裡把變更集的 head 直接 push 到遠端的預設分支來模擬 merge 之後的狀態。SQLite 和 PostgreSQL 跑同一份。
+
+const CLI: ProjectActor = { kind: 'cli', label: 'test' }
+const YEAR_MS = 300 * 24 * 60 * 60 * 1000
+
+// 每個測試都在本機建 bare repo、走完 G0、開 worktree；整套測試一起跑時會超過 5 秒的預設值（`timeouts.ts`）。
+describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
+	let target: TestDatabaseTarget
+	let database: PlatformDatabase
+	let accounts: AccountService
+	let projects: ProjectService
+	let repositories: ProjectRepositoryStore
+	let store: ChangeSetStore
+	let base: string
+	let keyring: SecretKeyring
+	const cleanups: (() => Promise<void>)[] = []
+
+	beforeAll(async () => {
+		target = await createTestDatabase(kind)
+		database = await target.open()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		keyring = SecretKeyring.fromKeys(randomBytes(32))
+		accounts = new AccountService({ db: database.db, signer: keyring.sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
+		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
+		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
+		store = new ChangeSetStore({ db: database.db })
+		base = await makeDirectoryOutsideGit('specdesk-workspace-config-')
+	})
+
+	afterEach(async () => {
+		for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+	})
+
+	afterAll(async () => {
+		await target.dispose()
+		await rm(base, { recursive: true, force: true })
+	})
+
+	async function account(): Promise<Extract<ProjectActor, { kind: 'account' }>> {
+		const created = await accounts.createAccount({ username: `u-${randomBytes(4).toString('hex')}` }, { kind: 'system' })
+		return { kind: 'account', accountId: created.account.id }
+	}
+
+	async function refusal(promise: Promise<unknown>): Promise<WorkspaceSettingsError | ProjectError | ProjectStateError | ChangeSetError | TokenError> {
+		try {
+			await promise
+		}
+		catch (error) {
+			if (error instanceof WorkspaceSettingsError || error instanceof ProjectError || error instanceof ProjectStateError || error instanceof ChangeSetError || error instanceof TokenError) return error
+			throw error
+		}
+		throw new Error('expected a refusal')
+	}
+
+	/** 一個走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、Workspace 設定、token 服務和定期 fetch。 */
+	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; beforeMarkInitialized?: (projectId: string) => Promise<void> }> = {}) {
+		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
+		await mkdir(home, { recursive: true })
+		const admin = await account()
+		const remote = await createBareRepository({ prepare: options.prepare ?? (async workTree => writeFile(join(workTree, 'README.md'), '# spec\n')) })
+		cleanups.push(remote.dispose)
+		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
+		const writeGate = createProjectWriteGate()
+		const gitLock = createProjectGitLock()
+		const holder: { changeSets?: ChangeSetService; settings?: WorkspaceSettingsService } = {}
+		const tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: id => holder.settings!.personalTokenPolicy(id) })
+		const registry = createProjectRuntimeRegistry({
+			dataDirectory: home,
+			serverInstanceId: 'test',
+			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
+			projectService: async () => projects,
+			writeGate,
+			extensions: [{ name: 'change-sets', open: context => holder.changeSets!.extension.open(context) }],
+		})
+		const fetcher = createProjectFetcher({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			dataDirectory: home,
+			allowLocalRemotes: true,
+			gitLock,
+			onFetched: async (id) => {
+				await holder.settings!.afterFetch(id)
+				await holder.changeSets!.afterFetch(id)
+			},
+			onRecloned: async (id) => {
+				holder.settings!.invalidate(id)
+				await registry.unload(id)
+				await holder.changeSets!.afterReclone(id)
+			},
+		})
+		holder.changeSets = createChangeSetService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			tokens: async () => tokens,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			backupDelayMs: 60_000,
+			backupSigner: () => keyring.changeSetBackups,
+			fetchNow: id => fetcher.fetchNow(id),
+			defaultTargetBranch: id => holder.settings!.defaultTargetBranch(id),
+		})
+		holder.settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.changeSets!, dataDirectory: home, gitLock, ...(options.beforeMarkInitialized ? { beforeMarkInitialized: options.beforeMarkInitialized } : {}) })
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, writeGate, hooks: { stopFetch: id => fetcher.stopFetch(id), resumeFetch: async (id) => { fetcher.resumeFetch(id) } } })
+		cleanups.push(async () => {
+			await fetcher.close()
+			await holder.changeSets!.close()
+			await registry.close()
+		})
+		return { ...g0, home, admin, remote, tokens, fetcher, lifecycle, changeSets: holder.changeSets, settings: holder.settings, layout: projectDataLayout(home, g0.projectId) }
+	}
+	type Harness = Awaited<ReturnType<typeof harness>>
+
+	/** 模擬 P0-13 的 merge：把變更集的 head 推到遠端的分支（fast-forward），再 fetch。 */
+	async function mergeByPush(h: Harness, changeSetId: string, branch = 'main'): Promise<string> {
+		const head = git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${changeSetId}`).trim()
+		git(h.clone, 'push', '-q', h.remote.path, `${head}:refs/heads/${branch}`)
+		await h.fetcher.fetchNow(h.projectId)
+		return head
+	}
+
+	/** 在遠端的工作目錄改檔案、commit、push（繞過服務的修改，23 §4 第 4 點）。 */
+	async function pushToRemote(remote: BareRepository, mutate: (workTree: string) => Promise<void> | void, branch = 'main'): Promise<string> {
+		git(remote.workTree, 'checkout', '-q', branch)
+		// 遠端可能已經被模擬的 merge 推進（`mergeByPush`）：先跟上。
+		git(remote.workTree, 'fetch', '-q', 'origin')
+		if (git(remote.workTree, 'branch', '-r', '--list', `origin/${branch}`).trim() !== '') git(remote.workTree, 'reset', '-q', '--hard', `origin/${branch}`)
+		await mutate(remote.workTree)
+		git(remote.workTree, 'add', '-A')
+		git(remote.workTree, 'commit', '-q', '-m', 'outside change')
+		git(remote.workTree, 'push', '-q', 'origin', branch)
+		return git(remote.workTree, 'rev-parse', 'HEAD').trim()
+	}
+
+	async function writeWorkspace(workTree: string, manifest: unknown): Promise<void> {
+		await mkdir(join(workTree, '.specdesk'), { recursive: true })
+		await writeFile(join(workTree, '.specdesk', 'workspace.json'), resourceJsonBytes(manifest))
+	}
+
+	async function member(projectId: string, templates: readonly string[]): Promise<Extract<ProjectActor, { kind: 'account' }>> {
+		const actor = await account()
+		const roles = await projects.listRoles(projectId, CLI)
+		await projects.addMember(projectId, { accountId: actor.accountId, roleIds: roles.filter(role => role.template !== null && templates.includes(role.template)).map(role => role.id) }, CLI)
+		return actor
+	}
+
+	it('turns an uninitialized project into a normal one through the initialization change set (acceptance, 29 §8, D56, D131, D181)', async () => {
+		const h = await harness()
+		expect((await projects.projectState(h.projectId))?.phase).toBe('uninitialized')
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'absent', branch: 'main' })
+
+		const opened = await h.changeSets.open(h.projectId, { title: '初始化 Workspace' }, h.admin)
+		expect(opened.targetBranch).toBe('main')
+		const initialized = await h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin)
+		expect(initialized).toMatchObject({ written: true, changeSet: { writeSequence: 1 } })
+		expect(initialized.settings.branches).toEqual({ longLived: ['main'], changeSetTargets: ['main'], branchMerges: [], defaultTarget: 'main', archive: 'main' })
+		expect(initialized.settings.modules).toEqual([])
+		expect(initialized.settings.partitions).toEqual({ [initialized.partitionId!]: { name: 'default' } })
+		// 步驟 2、3 在同一個變更集裡繼續寫（20 §6）。
+		const modules = await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'api' }, h.admin)
+		const partition = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '後端' }, h.admin, { expectedRevision: modules.revision })
+		expect(partition.changeSet.writeSequence).toBe(3)
+		expect(git(h.clone, 'diff', '--name-only', opened.baseCommit, partition.changeSet.headCommit)).toBe('.specdesk/workspace.json\n')
+		expect((await h.changeSets.get(h.projectId, opened.id, h.admin)).authors).toEqual([expect.objectContaining({ accountId: h.admin.accountId, categories: ['config'] })])
+		const inChangeSet = await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)
+		expect(inChangeSet).toMatchObject({ state: 'valid', revision: partition.revision, settings: { modules: ['api'] } })
+
+		// 變更集還沒 merge：預設分支上沒有 Workspace，fetch 之後仍然是未初始化。
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('uninitialized')
+
+		const merged = await mergeByPush(h, opened.id)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+		const read = await h.settings.projectSettings(h.projectId)
+		expect(read).toMatchObject({ state: 'valid', branch: 'main', commit: merged, settings: { modules: ['api'] } })
+		const transitions = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).filter(event => event.action === 'project.state_changed' && JSON.stringify(event.details?.to) === '["ready"]')
+		expect(transitions).toEqual([expect.objectContaining({ actor: expect.objectContaining({ kind: 'system' }), details: expect.objectContaining({ from: ['uninitialized'], to: ['ready'], branch: 'main', commit: merged }) })])
+		// 之後的 fetch 不再轉換、不重複記錄。
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId })).filter(event => event.action === 'project.state_changed' && JSON.stringify(event.details?.to) === '["ready"]')).toHaveLength(1)
+	})
+
+	it('also becomes normal when someone pushes a Workspace to the default branch directly, as G0 would judge it; not for a Workspace it cannot open (23 §4.4, D181)', async () => {
+		const h = await harness()
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest({ schemaVersion: 2 })))
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('uninitialized')
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'unsupported', schemaVersion: 2 })
+
+		await pushToRemote(h.remote, async (workTree) => {
+			await rm(join(workTree, '.specdesk', 'workspace.json'))
+			await symlink('../README.md', join(workTree, '.specdesk', 'workspace.json'))
+		})
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('uninitialized')
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'unopenable' })
+
+		const commit = await pushToRemote(h.remote, async (workTree) => {
+			await rm(join(workTree, '.specdesk', 'workspace.json'))
+			await writeWorkspace(workTree, currentManifest())
+		})
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'valid', commit })
+	})
+
+	it('lets a concurrent transition win without an error (P0-13 merging at the same time)', async () => {
+		const h = await harness({ beforeMarkInitialized: async id => void await projects.markInitialized(id, CLI) })
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest()))
+		// 只更新遠端追蹤分支（定期 fetch 的那一步），再自己檢查。
+		git(h.clone, 'fetch', '-q', h.remote.path, '+refs/heads/*:refs/remotes/origin/*')
+		h.settings.invalidate(h.projectId)
+		expect(await h.settings.detectInitialized(h.projectId)).toBe(false)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+	})
+
+	it('opens on the repository default branch while uninitialized, even once the default branch already names another default target (23 §2.1.6)', async () => {
+		const h = await harness()
+		git(h.remote.workTree, 'checkout', '-q', '-b', 'develop')
+		await pushToRemote(h.remote, workTree => writeFile(join(workTree, 'notes.md'), 'develop\n'), 'develop')
+		const settings = currentManifest() as Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, { ...settings, branches: { ...settings.branches, defaultTarget: 'develop' } }))
+		git(h.clone, 'fetch', '-q', h.remote.path, '+refs/heads/*:refs/remotes/origin/*')
+		h.settings.invalidate(h.projectId)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('uninitialized')
+		expect(await h.settings.defaultTargetBranch(h.projectId)).toBe('develop')
+		expect((await h.changeSets.open(h.projectId, { title: '還沒轉換' }, h.admin)).targetBranch).toBe('main')
+	})
+
+	it('counts a Workspace at the current schemaVersion with invalid settings as a Workspace, like G0, and flags the settings (23 §4.4, D181)', async () => {
+		const h = await harness()
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, { ...currentManifest(), modules: ['views'] }))
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'invalid', diagnostics: [expect.objectContaining({ code: 'workspace.unknown_module', path: '/modules/0' })] })
+	})
+
+	it('writes Workspace configuration only inside a change set, with config.write, and only valid settings (D56, D122, 22 §1.1)', async () => {
+		const h = await harness()
+		const opened = await h.changeSets.open(h.projectId, { title: '初始化' }, h.admin)
+		// 還沒初始化的變更集只能先初始化。
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'ui' }, h.admin))).toMatchObject({ code: 'workspace.not_initialized' })
+		const first = await h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin)
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin))).toMatchObject({ code: 'workspace.already_initialized' })
+		// 不合法的結果整個不算：寫入序號不變，worktree 還原。
+		const bad = await refusal(h.settings.configure(h.projectId, opened.id, { op: 'update', branches: { defaultTarget: 'refs/heads/main' } }, h.admin))
+		expect(bad).toMatchObject({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ path: '/branches/defaultTarget' })] })
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, h.admin, { expectedRevision: 'r_stale' }))).toMatchObject({ code: 'workspace.revision_conflict' })
+		expect((await h.changeSets.get(h.projectId, opened.id, h.admin)).writeSequence).toBe(1)
+		expect(await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'valid', revision: first.revision })
+		// 設定沒有改變時不產生寫入。
+		const unchanged = await h.settings.configure(h.projectId, opened.id, { op: 'disable_module', module: 'ui' }, h.admin)
+		expect(unchanged).toMatchObject({ written: false, revision: first.revision, changeSet: { writeSequence: 1 } })
+
+		// 沒有 `config.write` 的成員（PM 範本）不能寫 Workspace 配置；Agent token 帶著 `config.write` 可以，作者算擁有者（D85）。
+		const pm = await member(h.projectId, ['pm'])
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, pm))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['config.write'] })
+		const created = await h.tokens.create(h.projectId, { name: 'Agent', type: 'agent', expiresAt: Date.now() + YEAR_MS, permissions: ['config.write'] }, h.admin)
+		const viaAgent = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '前台' }, { ...h.admin, via: { tokenId: created.token.id, projectId: h.projectId, permissions: ['config.write'] } })
+		expect(viaAgent.changeSet.writeSequence).toBe(2)
+		expect(viaAgent.settings.partitions[viaAgent.partitionId!]).toEqual({ name: '前台' })
+		const outsider = await account()
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, outsider))).toMatchObject({ code: 'project.not_found' })
+
+		// 封存時 Workspace 配置的寫入暫停（29 §8、D197）。
+		await h.lifecycle.archive(h.projectId, CLI)
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, h.admin))).toMatchObject({ code: 'project.archived' })
+	})
+
+	it('reads the settings that are merged on a branch, not a change set\'s unmerged edits; project-wide ones from the default branch, its override first (D166)', async () => {
+		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+		git(h.remote.workTree, 'checkout', '-q', '-b', 'develop')
+		const developCommit = await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest({ personalTokenElevatedPermissions: 'deny' })), 'develop')
+		await h.fetcher.fetchNow(h.projectId)
+
+		const opened = await h.changeSets.open(h.projectId, { title: '改核准規則' }, h.admin)
+		await h.settings.configure(h.projectId, opened.id, { op: 'update', approvals: { allowSelfApproval: false } }, h.admin)
+		// 目標分支上的版本（D166）：變更集裡的修改還沒 merge，不算。
+		expect(await h.settings.readAt(h.projectId, { branch: 'main' })).toMatchObject({ state: 'valid', settings: { approvals: { allowSelfApproval: true } } })
+		expect(await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'valid', settings: { approvals: { allowSelfApproval: false } } })
+		expect(await h.settings.readAt(h.projectId, { commit: developCommit })).toMatchObject({ state: 'valid', commit: developCommit, settings: { personalTokenElevatedPermissions: 'deny' } })
+		expect(await h.settings.readAt(h.projectId, { branch: 'nope' })).toEqual({ state: 'missing_ref', branch: 'nope' })
+		expect(await h.settings.readAt(h.projectId, { branch: '../main' })).toEqual({ state: 'missing_ref', branch: '../main' })
+		expect(await h.settings.readAt(h.projectId, { commit: 'HEAD' })).toEqual({ state: 'missing_ref', commit: 'HEAD' })
+		// 只讀分支：`refs/remotes/origin/HEAD` 不是分支，`develop^` 這種 revision 寫法也不是。
+		expect(await h.settings.readAt(h.projectId, { branch: 'HEAD' })).toEqual({ state: 'missing_ref', branch: 'HEAD' })
+		expect(await h.settings.readAt(h.projectId, { branch: 'develop^' })).toEqual({ state: 'missing_ref', branch: 'develop^' })
+
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'valid', branch: 'main', settings: { personalTokenElevatedPermissions: 'allow' } })
+		// 專案預設分支的覆寫優先（D166）。
+		await repositories.saveRepository(h.projectId, { defaultBranchOverride: 'develop' }, CLI)
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'valid', branch: 'develop', settings: { personalTokenElevatedPermissions: 'deny' } })
+	})
+
+	it('opens new change sets on the default target branch the default branch\'s settings name (D21, D83, D166)', async () => {
+		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
+		git(h.remote.workTree, 'checkout', '-q', '-b', 'develop')
+		await pushToRemote(h.remote, workTree => writeFile(join(workTree, 'notes.md'), 'develop\n'), 'develop')
+		const setting = await h.changeSets.open(h.projectId, { title: '預設目標改成 develop' }, h.admin)
+		expect(setting.targetBranch).toBe('main')
+		await h.settings.configure(h.projectId, setting.id, { op: 'update', branches: { defaultTarget: 'develop', longLived: ['main', 'develop'], changeSetTargets: ['develop'] } }, h.admin)
+		await mergeByPush(h, setting.id)
+		expect((await h.changeSets.open(h.projectId, { title: '之後的變更' }, h.admin)).targetBranch).toBe('develop')
+		expect((await h.changeSets.open(h.projectId, { title: '明確指定', targetBranch: 'main' }, h.admin)).targetBranch).toBe('main')
+		// 設定不合法時用 repo 的預設分支（預設目標分支的初始值，23 §2 第 1.6 點）。
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, { ...currentManifest(), extra: true }))
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.changeSets.open(h.projectId, { title: '設定壞掉' }, h.admin)).targetBranch).toBe('main')
+	})
+
+	it('applies the Workspace personal token policy from the default branch, failing closed when it cannot be read (22 §1.2, D85, D166)', async () => {
+		const h = await harness()
+		const created = await h.tokens.create(h.projectId, { name: 'CI', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['config.write', 'changeset.merge'] }, h.admin)
+		const permissions = async () => {
+			const checked = await h.tokens.recheck(created.token.id, h.projectId)
+			return checked.ok ? checked.identity.permissions : []
+		}
+		// 未初始化：還沒有 Workspace 設定，Workspace 這一邊沒有禁止。
+		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('allow')
+		expect(await permissions()).toEqual(['config.write', 'changeset.merge'])
+
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest({ personalTokenElevatedPermissions: 'deny' })))
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('deny')
+		// 既有 token 上不能授予 Agent token 的權限立即失效（22 §1.2）；新的個人 token 也帶不上。
+		expect(await permissions()).toEqual(['config.write'])
+		expect(await refusal(h.tokens.create(h.projectId, { name: 'CI 2', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['changeset.merge'] }, h.admin))).toMatchObject({ code: 'token.policy_forbids' })
+
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest({ personalTokenElevatedPermissions: 'allow' })))
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await permissions()).toEqual(['config.write', 'changeset.merge'])
+
+		// 設定不合法或讀不到時當成禁止（fail closed）。
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, { ...currentManifest(), personalTokenElevatedPermissions: 'allow', tokens: {} }))
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('deny')
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest()))
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('allow')
+		await rm(h.layout.clone, { recursive: true, force: true })
+		h.settings.invalidate(h.projectId)
+		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('deny')
+		expect(await permissions()).toEqual(['config.write'])
+	})
+
+	it('refuses an initialization change set on another branch while uninitialized (23 §2.1.6), and content writes stay closed (29 §8)', async () => {
+		const h = await harness()
+		git(h.remote.workTree, 'checkout', '-q', '-b', 'other')
+		await pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'other.txt'), 'x'), 'other')
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await refusal(h.changeSets.open(h.projectId, { title: 'x', targetBranch: 'other' }, h.admin))).toMatchObject({ code: 'change_set.invalid_target' })
+		const opened = await h.changeSets.open(h.projectId, { title: '初始化' }, h.admin)
+		await h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin)
+		const ux = await member(h.projectId, ['ux'])
+		expect(await refusal(h.changeSets.write(h.projectId, opened.id, ux, { categories: ['ui'], run: async () => {} }))).toMatchObject({ code: 'project.uninitialized' })
+	})
+})

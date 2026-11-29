@@ -55,7 +55,8 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // - 29 §8、D181、D197：未初始化只開放初始化變更集需要的工具；封存和認證失效時暫停寫入。
 // SQLite 和 PostgreSQL 跑同一份。
 
-const WORKSPACE = async (workTree: string) => writeCurrentWorkspace(join(workTree, '.specdesk'))
+// `i18n.defaultLocale` 是這份測試辨認版本的記號（見 `setLocale`），不是 Workspace 設定。
+const WORKSPACE = async (workTree: string) => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' } })
 const CLI: ProjectActor = { kind: 'cli', label: 'test' }
 
 async function eventually(check: () => boolean | Promise<boolean>, what: string, timeoutMs = 10_000): Promise<void> {
@@ -67,10 +68,19 @@ async function eventually(check: () => boolean | Promise<boolean>, what: string,
 	throw new Error(`timed out waiting for ${what}`)
 }
 
+/**
+ * 這份測試把 manifest 當成不透明的 JSON：`i18n.defaultLocale` 只是用來辨認版本的記號（P0-11 的測試寫在 P0-15 之前），
+ * 儲存引擎不檢查設定的內容。
+ */
 async function setLocale(engine: FileNativePersistence, locale: string): Promise<void> {
 	const current = (await engine.workspace.read('workspace'))!
-	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, i18n: { ...current.resource.i18n, defaultLocale: locale } } as WorkspaceManifest })
+	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, i18n: { defaultLocale: locale } } as WorkspaceManifest })
 	if (!result.ok) throw new Error('revision conflict')
+}
+
+function localeOf(manifest: WorkspaceManifest): unknown {
+	const i18n = manifest.i18n
+	return typeof i18n === 'object' && i18n !== null && !Array.isArray(i18n) ? i18n.defaultLocale : undefined
 }
 
 async function renamePreset(engine: FileNativePersistence, name: string): Promise<void> {
@@ -748,7 +758,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		await writeLocale(h, opened.id, 'zh-TW')
 		await h.registry.unload(h.projectId)
 		editJson(join(h.layout.worktrees, opened.id, '.specdesk', 'workspace.json'), (value) => { value.i18n = { defaultLocale: 'fr-FR' } })
-		const seen = await h.service.read(h.projectId, opened.id, h.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)
+		const seen = await h.service.read(h.projectId, opened.id, h.admin, async reader => localeOf((await reader.workspace.read('workspace'))!.resource))
 		expect(seen).toBe('zh-TW')
 		expect((await store.get(h.projectId, opened.id))?.writeSequence).toBe(1)
 		expect(git(join(h.layout.worktrees, opened.id), 'status', '--porcelain')).toBe('')
@@ -776,7 +786,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		await eventually(() => started.length === 2, 'both engine writes')
 		await h.close()
 		const h2 = await reopen(h)
-		const read = (id: string) => h2.service.read(h2.projectId, id, h2.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)
+		const read = (id: string) => h2.service.read(h2.projectId, id, h2.admin, async reader => localeOf((await reader.workspace.read('workspace'))!.resource))
 		expect(await read(denied.id)).toBe('en-US')
 		const deniedDetail = await h2.service.get(h2.projectId, denied.id, h2.admin)
 		expect(deniedDetail).toMatchObject({ writeSequence: 0, authors: [] })
@@ -803,7 +813,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		crash.on = false
 		expect((await store.get(h.projectId, opened.id))?.baseCommit).toBe(before!.baseCommit)
 		await h.registry.unload(h.projectId)
-		const recovered = await h.service.read(h.projectId, opened.id, h.admin, async engine => (await engine.workspace.read('workspace'))!.resource.i18n.defaultLocale)
+		const recovered = await h.service.read(h.projectId, opened.id, h.admin, async engine => localeOf((await engine.workspace.read('workspace'))!.resource))
 		expect(recovered).toBe('de-DE')
 		const record = await h.service.get(h.projectId, opened.id, h.admin)
 		expect(record).toMatchObject({ baseCommit: upstream, conflicts: [{ path: 'workspace.json' }] })
@@ -996,7 +1006,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 			throw new Error('second step failed')
 		} })).rejects.toThrow('second step failed')
 		expect(git(join(h.layout.worktrees, opened.id), 'status', '--porcelain')).toBe('')
-		expect(await h.service.read(h.projectId, opened.id, h.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)).toBe('en-US')
+		expect(await h.service.read(h.projectId, opened.id, h.admin, async reader => localeOf((await reader.workspace.read('workspace'))!.resource))).toBe('en-US')
 		const next = await h.service.write(h.projectId, opened.id, other, { categories: ['config'], run: engine => renamePreset(engine, 'Other') })
 		expect(manifestAt(h.clone, next.changeSet.headCommit)).toMatchObject({ i18n: { defaultLocale: 'en-US' } })
 		expect((await h.service.get(h.projectId, opened.id, h.admin)).authors.map(author => author.accountId)).toEqual([other.accountId])
@@ -1146,7 +1156,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		failNext.on = true
 		await expect(writeLocale(h, opened.id, 'zh-TW')).rejects.toThrow('database went away')
 		expect(git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim()).toBe(opened.headCommit)
-		expect(await h.service.read(h.projectId, opened.id, h.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)).toBe('en-US')
+		expect(await h.service.read(h.projectId, opened.id, h.admin, async reader => localeOf((await reader.workspace.read('workspace'))!.resource))).toBe('en-US')
 		expect((await h.service.get(h.projectId, opened.id, h.admin)).authors).toEqual([])
 		const next = await writeLocale(h, opened.id, 'ja-JP')
 		expect(next.changeSet.writeSequence).toBe(1)
@@ -1175,7 +1185,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const seen = await h.service.read(h.projectId, opened.id, h.admin, async (reader) => {
 			expect((reader.workspace as Record<string, unknown>).compareAndSwap).toBeUndefined()
 			expect((reader as Record<string, unknown>).withLock).toBeUndefined()
-			return (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale
+			return localeOf((await reader.workspace.read('workspace'))!.resource)
 		})
 		expect(seen).toBe('fr-FR')
 		expect(git(join(h.layout.worktrees, opened.id), 'status', '--porcelain')).not.toBe('')
@@ -1438,7 +1448,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		await rm(h.home, { recursive: true, force: true })
 		await cp(snapshot, h.home, { recursive: true, verbatimSymlinks: true })
 		const h3 = await reopen(h)
-		expect(await quietly(() => refusal(h3.service.read(h3.projectId, opened.id, h3.admin, async reader => (await reader.workspace.read('workspace'))!.resource.i18n.defaultLocale)))).toMatchObject({ code: 'change_set.unavailable' })
+		expect(await quietly(() => refusal(h3.service.read(h3.projectId, opened.id, h3.admin, async reader => localeOf((await reader.workspace.read('workspace'))!.resource))))).toMatchObject({ code: 'change_set.unavailable' })
 		expect((await store.get(h.projectId, opened.id))?.headCommit).toBe(newer.changeSet.headCommit)
 		await quietly(async () => { await h3.fetcher.fetchNow(h3.projectId) })
 		const rebuilt = await h3.service.get(h3.projectId, opened.id, h3.admin)

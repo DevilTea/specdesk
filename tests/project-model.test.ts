@@ -125,6 +125,9 @@ describe('project states (29 §8, D181)', () => {
 		'content.write': [x, x, o, x, x, x],
 		// 未初始化只開放 Workspace 配置的寫入、變更集、核准和 merge（R）。
 		'config.write': [x, o, o, x, x, x],
+		// 讀 Workspace 設定（P0-15）：未初始化要看得到初始化變更集要寫的設定（R：Workspace 配置的工具），認證失效時讀取照常（R），
+		// 封存唯讀（R）。
+		'config.read': [x, o, o, o, o, x],
 		// 讀變更集（P0-11）：未初始化要看得到初始化變更集（R：變更集的工具），認證失效時讀取照常（R），封存唯讀（R）。
 		'changeset.read': [x, o, o, o, o, x],
 		'changeset.manage': [x, o, o, x, x, x],

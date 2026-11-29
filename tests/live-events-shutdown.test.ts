@@ -46,7 +46,7 @@ async function start(mode: 'server' | 'cli'): Promise<{ child: ChildProcess; ori
 	// P0-09：專案由 G0 建立（本機的 bare repo），伺服器服務 `--project` 指定的專案。
 	const project = await withPlatformProjects({ ...process.env, SPECDESK_HOME: home }, services => createG0Project(services, {
 		dataDirectory: home,
-		prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }),
+		prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
 	}))
 	cleanups.push(project.remote.dispose)
 	const token = await provisionToken(project.workspaceRoot, { nickname: 'lead', kind: 'agent', preset: 'editor' }, { home })

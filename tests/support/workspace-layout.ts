@@ -6,6 +6,7 @@ import type { WorkspaceManifest } from '../../src/domain/workspace/schema'
 import { FileNativePersistence, resourceJsonBytes, type FileNativePersistenceOptions } from '../../src/persistence/file-native'
 import { WORKSPACE_LAYOUT, type WorkspaceLayout } from '../../src/persistence/paths'
 import type { WorkspaceSchemaPolicy } from '../../src/persistence/schema-policy'
+import { initialWorkspaceSettings } from '../../src/platform/workspace/settings'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../src/product/workspace-schema'
 
 /**
@@ -46,9 +47,15 @@ export async function writeManifest(root: string, manifest: unknown, layout: Wor
 	return path
 }
 
-/** A minimal current-schema manifest, with `overrides` merged over it. */
+/** 測試 Workspace 的 `default` Partition 的 ID（固定，位元組比對才穩定）。 */
+export const TEST_DEFAULT_PARTITION_ID = '01936b3e-7d2a-7c4e-8f00-000000000001'
+
+/**
+ * 目前版本的 manifest：初始化變更集寫入的設定（P0-15，`initialWorkspaceSettings`，預設分支 `main`），`overrides` 蓋在
+ * 最上層。
+ */
 export function currentManifest(overrides: Readonly<Record<string, unknown>> = {}): Record<string, unknown> {
-	return { schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {}, ...overrides }
+	return { ...initialWorkspaceSettings({ schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION, defaultBranch: 'main', generateId: () => TEST_DEFAULT_PARTITION_ID }), ...overrides }
 }
 
 /** specdesk's own policy. */
@@ -88,5 +95,5 @@ export async function writeCurrentWorkspace(root: string, settings: TestWorkspac
 
 /** A minimal uiux `schemaVersion` 5 manifest, with `overrides` merged over it: a Workspace this specdesk refuses. */
 export function v5Manifest(overrides: Readonly<Record<string, unknown>> = {}): WorkspaceManifest {
-	return { schemaVersion: 5, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {}, ...overrides } as WorkspaceManifest
+	return { schemaVersion: 5, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {}, ...overrides } as unknown as WorkspaceManifest
 }

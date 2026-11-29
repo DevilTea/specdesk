@@ -53,7 +53,7 @@ describe.each(TEST_DATABASE_KINDS)('querying the logs over HTTP on %s', (kind: D
 		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		await startPlatformDatabase(database.config)
 		g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
-			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }),
+			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
 			templates: ['project-admin', 'ux'],
 		})
 		startServerRuntime({ projects: getProjectService, devProject: g0.slug })

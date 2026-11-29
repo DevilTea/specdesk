@@ -50,4 +50,12 @@ describe('server route table', () => {
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/backup/overwrite`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/backup/overwrite.post.ts')
 		expect(await hit('GET', '/api/projects/p/change-sets')).toBe('api/projects/[slug]/change-sets.get.ts')
 	})
+
+	it('serves the Workspace settings of the project and of a change set (P0-15)', async () => {
+		const hit = await nitroLikeApp(await routeTable())
+		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
+		expect(await hit('GET', '/api/projects/p/workspace')).toBe('api/projects/[slug]/workspace.get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/workspace`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/workspace.get.ts')
+		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
+	})
 })

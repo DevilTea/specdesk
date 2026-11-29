@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { createUuidV7Generator, isUuidV7, uuidV7Timestamp } from '../src/domain/uuid-v7'
 import {
+	resourceJsonBytes,
 	revisionForBytes,
 	storageStateKey,
 	type FileNativePersistence,
@@ -69,7 +70,9 @@ describe('resource format (D57, D59)', () => {
 	it('writes the manifest and the Access presets file in the same pretty, sorted format', async () => {
 		const project = await makeProject()
 		const manifest = await readFile(join(project.repo, '.specdesk', 'workspace.json'), 'utf8')
-		expect(manifest).toBe(`${JSON.stringify({ i18n: { defaultLocale: 'en-US' }, schemaVersion: 1, themes: {}, viewports: {} }, null, 2)}\n`)
+		expect(manifest).toBe(resourceJsonBytes(currentManifest()).toString('utf8'))
+		// key 依 UTF-16 code unit 排序、縮排兩個空白（D59）。
+		expect(manifest.startsWith('{\n  "approvals": {\n    "allowSelfApproval": true,')).toBe(true)
 		expect(JSON.parse(await readFile(join(project.repo, '.specdesk', 'access-presets.json'), 'utf8'))).toEqual(builtInAccessPresetsFile())
 	})
 

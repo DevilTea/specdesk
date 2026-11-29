@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { validateWorkspaceManifest } from '../src/domain/workspace/schema'
+import { validateWorkspaceSettings } from '../src/platform/workspace/settings'
 import {
 	resourceJsonBytes,
 	revisionForBytes,
@@ -67,12 +68,12 @@ describe('the schemaVersion 1 layout', () => {
 		expect(CURRENT_WORKSPACE_SCHEMA_VERSION).toBe(1)
 	})
 
-	it('refuses adapters in the manifest at every schemaVersion', () => {
-		const base = { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} }
-		for (const schemaVersion of [1, 4, 5]) {
-			expect(validateWorkspaceManifest({ ...base, schemaVersion }).ok, String(schemaVersion)).toBe(true)
-			expect(validateWorkspaceManifest({ ...base, schemaVersion, adapters: [] }).diagnostics, String(schemaVersion)).toEqual([expect.objectContaining({ code: 'schema.unknown_field', path: '/adapters' })])
-		}
+	it('checks only the manifest envelope in the storage engine; the Workspace settings refuse adapters (P0-15)', () => {
+		for (const schemaVersion of [1, 4, 5]) expect(validateWorkspaceManifest({ schemaVersion }).ok, String(schemaVersion)).toBe(true)
+		for (const schemaVersion of [0, 1.5, '1', null]) expect(validateWorkspaceManifest({ schemaVersion }).diagnostics, String(schemaVersion)).toEqual([expect.objectContaining({ code: 'workspace.invalid_schema_version' })])
+		// 設定的內容由 `src/platform/workspace/settings.ts` 驗證：Adapter 清單不屬於 Workspace 設定。
+		const validation = validateWorkspaceSettings({ ...currentManifest(), adapters: [] })
+		expect(validation.ok ? [] : validation.diagnostics).toEqual([expect.objectContaining({ code: 'workspace.unknown_field', path: '/adapters' })])
 	})
 })
 
