@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+	APPROVAL_CONDITION_MAX_COUNT,
+	APPROVAL_CONDITIONS_MAX,
 	ApprovalRulesError,
 	evaluateApprovals,
 	maxAssignment,
@@ -11,8 +13,9 @@ import {
 	type ProjectRoleInfo,
 	type StoredApproval,
 } from '../src/platform/change-sets/approvals'
-import { formatApprovedBy } from '../src/platform/change-sets/trailers'
+import { formatApprovedBy, parseApprovedBy } from '../src/platform/change-sets/trailers'
 import type { ContentCategory } from '../src/platform/projects/permissions'
+import { APPROVAL_ROLES_MAX } from '../src/server/projects/approvals'
 
 // 驗收依據（P0-12，docs/plan/phase-0.md）：「核准帶的寫入序號不符就拒絕；一人多職勾兩個職責能滿足兩個條件」。其他行為照 RFC：
 // - 22 §2.1、D124：每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），全部滿足才算；預設每個
@@ -68,7 +71,7 @@ function evaluate(input: Readonly<{
 		targetGeneration: 1,
 		categories: input.categories,
 		unclassifiedPaths: input.unclassifiedPaths ?? [],
-		rules: resolveApprovalRules(input.settings, new Set(roles.map(role => role.id))),
+		rules: resolveApprovalRules(input.settings, roles),
 		roles,
 		authors: input.authors ?? [],
 		approvals: pairs.map(([item]) => item),
@@ -78,7 +81,7 @@ function evaluate(input: Readonly<{
 
 describe('approval rules (22 §2.1, D124, D143, D173)', () => {
 	it('defaults to one approver with the category\'s approve permission per changed category; topic and sketch need none', () => {
-		const rules = resolveApprovalRules(undefined, new Set())
+		const rules = resolveApprovalRules(undefined, [])
 		expect(rules).toMatchObject({ source: 'default', selfApproval: 'allow', distinctApprovers: false })
 		expect(rules.conditions.api).toEqual([{ kind: 'permission', count: 1 }])
 		expect(rules.conditions.config).toEqual([{ kind: 'permission', count: 1 }])
@@ -91,7 +94,7 @@ describe('approval rules (22 §2.1, D124, D143, D173)', () => {
 	})
 
 	it('uses the listed conditions for listed categories and the defaults for the rest; N = 0 means none needed', () => {
-		const rules = resolveApprovalRules({ categories: { api: [{ count: 1, roleId: 'r-backend' }, { count: 1, roleId: 'r-frontend' }], ui: [{ count: 0 }], topic: [{ count: 2 }] } }, new Set(ROLES.map(role => role.id)))
+		const rules = resolveApprovalRules({ categories: { api: [{ count: 1, roleId: 'r-backend' }, { count: 1, roleId: 'r-frontend' }], ui: [{ count: 0 }], topic: [{ count: 2 }] } }, ROLES)
 		expect(rules.source).toBe('workspace')
 		expect(rules.conditions.api).toEqual([{ kind: 'role', count: 1, roleId: 'r-backend' }, { kind: 'role', count: 1, roleId: 'r-frontend' }])
 		expect(rules.conditions.ui).toEqual([])
@@ -101,7 +104,7 @@ describe('approval rules (22 §2.1, D124, D143, D173)', () => {
 
 	it('turns a condition on a role that no longer exists into a permission condition and flags the rule (D173)', () => {
 		const settings: ApprovalSettings = { categories: { api: [{ count: 1, roleId: 'r-deleted' }] } }
-		expect(resolveApprovalRules(settings, new Set(['r-backend'])).conditions.api).toEqual([{ kind: 'permission', count: 1, unresolvedRoleId: 'r-deleted' }])
+		expect(resolveApprovalRules(settings, [BACKEND]).conditions.api).toEqual([{ kind: 'permission', count: 1, unresolvedRoleId: 'r-deleted', unresolvedReason: 'role_missing' }])
 		const result = evaluate({ categories: ['api'], settings, approvals: [[approval('p1', ['r-backend']), holding(BACKEND)]] })
 		expect(result.satisfied).toBe(true)
 		expect(result.categories[0]!.conditions[0]).toMatchObject({ kind: 'permission', unresolvedRoleId: 'r-deleted', satisfied: true })
@@ -109,7 +112,7 @@ describe('approval rules (22 §2.1, D124, D143, D173)', () => {
 	})
 
 	it('rejects malformed rules (the caller fails closed)', () => {
-		const roles = new Set<string>()
+		const roles: ProjectRoleInfo[] = []
 		expect(() => resolveApprovalRules({ selfApproval: 'maybe' } as unknown as ApprovalSettings, roles)).toThrow(ApprovalRulesError)
 		expect(() => resolveApprovalRules({ distinctApprovers: 'yes' } as unknown as ApprovalSettings, roles)).toThrow(ApprovalRulesError)
 		expect(() => resolveApprovalRules({ categories: { nope: [] } } as unknown as ApprovalSettings, roles)).toThrow(ApprovalRulesError)
@@ -118,6 +121,23 @@ describe('approval rules (22 §2.1, D124, D143, D173)', () => {
 		expect(() => resolveApprovalRules({ categories: { api: [{ count: 101 }] } }, roles)).toThrow(ApprovalRulesError)
 		expect(() => resolveApprovalRules({ categories: { api: [{ count: 1, roleId: '' }] } }, roles)).toThrow(ApprovalRulesError)
 		expect(() => resolveApprovalRules({ categories: { api: { count: 1 } } } as unknown as ApprovalSettings, roles)).toThrow(ApprovalRulesError)
+	})
+
+	it('treats a condition on a role that exists but cannot approve the category like an unresolvable role (〔推得：D173〕)', () => {
+		const release: ProjectRoleInfo = { id: 'r-release', name: 'Release', permissions: ['changeset.merge'] }
+		const settings: ApprovalSettings = { categories: { api: [{ count: 1, roleId: 'r-release' }] } }
+		expect(resolveApprovalRules(settings, [...ROLES, release]).conditions.api).toEqual([{ kind: 'permission', count: 1, unresolvedRoleId: 'r-release', unresolvedReason: 'role_lacks_permission' }])
+		// 職責有那個分類的核准權限時照常是職責條件。
+		expect(resolveApprovalRules({ categories: { api: [{ count: 1, roleId: 'r-backend' }] } }, ROLES).conditions.api).toEqual([{ kind: 'role', count: 1, roleId: 'r-backend' }])
+		const result = evaluate({ categories: ['api'], settings, roles: [...ROLES, release], approvals: [[approval('p1', ['r-backend']), holding(BACKEND, release)]] })
+		expect(result.satisfied).toBe(true)
+		expect(result.categories[0]!.conditions[0]).toMatchObject({ kind: 'permission', unresolvedRoleId: 'r-release', unresolvedReason: 'role_lacks_permission' })
+		expect(result.diagnostics).toEqual([expect.objectContaining({ code: 'approval.rule_needs_fix', category: 'api', message: expect.stringContaining('cannot approve api') })])
+	})
+
+	it(`caps the conditions of a category at ${APPROVAL_CONDITIONS_MAX}`, () => {
+		expect(resolveApprovalRules({ categories: { api: Array.from({ length: APPROVAL_CONDITIONS_MAX }, () => ({ count: 1 })) } }, ROLES).conditions.api).toHaveLength(APPROVAL_CONDITIONS_MAX)
+		expect(() => resolveApprovalRules({ categories: { api: Array.from({ length: APPROVAL_CONDITIONS_MAX + 1 }, () => ({ count: 0 })) } }, ROLES)).toThrow(ApprovalRulesError)
 	})
 })
 
@@ -156,7 +176,20 @@ describe('counting approvals (D177)', () => {
 		expect(evaluate({ categories: ['api'], settings, approvals: [[approval('p1', ['r-backend']), both], [approval('p2', ['r-frontend']), holding(FRONTEND)]] }).satisfied).toBe(true)
 	})
 
-	it('uses one (person, role) for at most one condition of a category when the switch is off', () => {
+	it('counts a person once across all the permission conditions of a category (〔推得：D177〕)', () => {
+		// 兩個「1 位有 api 核准權限的人」和「2 位」一樣，都要兩個人；勾兩個職責也一樣。
+		const settings: ApprovalSettings = { categories: { api: [{ count: 1 }, { count: 1 }] } }
+		const both = holding(BACKEND, FRONTEND)
+		const alone = evaluate({ categories: ['api'], settings, approvals: [[approval('p1', ['r-backend', 'r-frontend']), both]] })
+		expect(alone.satisfied).toBe(false)
+		expect(alone.categories[0]!.conditions.map(condition => condition.filled).sort()).toEqual([0, 1])
+		expect(evaluate({ categories: ['api'], settings, approvals: [[approval('p1', ['r-backend', 'r-frontend']), both], [approval('p2', ['r-frontend']), holding(FRONTEND)]] }).satisfied).toBe(true)
+		// 職責條件仍然照 D211：同一個人用另一個職責可以填職責條件，再加上一個權限條件。
+		const mixed: ApprovalSettings = { categories: { api: [{ count: 1, roleId: 'r-backend' }, { count: 1 }] } }
+		expect(evaluate({ categories: ['api'], settings: mixed, approvals: [[approval('p1', ['r-backend', 'r-frontend']), both]] }).satisfied).toBe(true)
+	})
+
+	it('uses one (person, role) for at most one condition of a category when the switch is off (D211)', () => {
 		// 「後端 1 位，加上任何有 api 核准權限的 1 位」：只勾後端的人只填一個條件；勾兩個職責的人可以各填一個。
 		const settings: ApprovalSettings = { categories: { api: [{ count: 1, roleId: 'r-backend' }, { count: 1 }] } }
 		expect(evaluate({ categories: ['api'], settings, approvals: [[approval('p1', ['r-backend']), holding(BACKEND)]] }).satisfied).toBe(false)
@@ -219,6 +252,38 @@ describe('counting approvals (D177)', () => {
 		expect(unreadable.diagnostics.map(item => item.code)).toEqual(['approval.rules_unavailable'])
 	})
 
+	it('lists every still-valid approval for the trailer, with `for` only when it is eligible for a category (〔推得：D129〕)', () => {
+		const result = evaluate({
+			categories: ['api'],
+			approvals: [
+				[approval('p1', ['r-backend', 'r-writer']), holding(BACKEND, WRITER)],
+				[approval('p2', ['r-backend'], { writeSequence: 2 }), holding(BACKEND)],
+				[approval('p3', ['r-backend']), { active: false, reason: 'token_inactive' }],
+			],
+		})
+		// 過時的 p2 不列；p1 的「只能寫」和 token 失效的 p3 算不進任何分類，照樣列出，沒有 `for`。
+		expect(result.approvedBy.map(entry => [entry.identity.accountId, entry.roleId, entry.categories])).toEqual([['p1', 'r-backend', ['api']], ['p1', 'r-writer', []], ['p3', 'r-backend', []]])
+		expect(result.approvedBy.map(entry => formatApprovedBy(entry))).toEqual(['Person p1 <account:p1> as 後端 for api', 'Person p1 <account:p1> as 只能寫', 'Person p3 <account:p3> as 後端'])
+	})
+
+	it('reads an Approved-By value back by its last " for ", since categories are fixed IDs', () => {
+		const identity = { displayName: 'Lin', accountId: 'acc-1', via: 'personal-token:tok-1' as const }
+		const tricky = formatApprovedBy({ identity, roleName: 'Lead for api as UX', categories: ['api', 'design-system'] })
+		expect(tricky).toBe('Lin <account:acc-1> via personal-token:tok-1 as Lead for api as UX for api,design-system')
+		expect(parseApprovedBy(tricky)).toEqual({ identity, roleName: 'Lead for api as UX', categories: ['api', 'design-system'] })
+		expect(parseApprovedBy('Lin <account:acc-1> as 前端 for 全部')).toEqual({ identity: { ...identity, via: '' }, roleName: '前端 for 全部', categories: [] })
+		expect(parseApprovedBy('Lin <account:acc-1> as 後端')).toEqual({ identity: { ...identity, via: '' }, roleName: '後端', categories: [] })
+		expect(parseApprovedBy('no identity as 後端')).toBeUndefined()
+	})
+
+	it('does not pass while the change set\'s Git ref is ahead of its record (an interrupted write)', () => {
+		const input = { categories: ['api'] as ContentCategory[], approvals: [[approval('p1', ['r-backend']), holding(BACKEND)]] as const }
+		expect(evaluate(input).satisfied).toBe(true)
+		const ahead = evaluateApprovals({ writeSequence: 3, targetGeneration: 1, categories: ['api'], unclassifiedPaths: [], rules: resolveApprovalRules(undefined, ROLES), roles: ROLES, authors: [], approvals: [input.approvals[0][0]], approvers: new Map([[input.approvals[0][0].id, input.approvals[0][1]]]), unrecordedHead: true })
+		expect(ahead.satisfied).toBe(false)
+		expect(ahead.diagnostics.map(item => item.code)).toEqual(['approval.not_reconciled'])
+	})
+
 	it('treats a change set that changes nothing as passing the rules (the "not empty" check is P0-13\'s, D127)', () => {
 		expect(evaluate({ categories: [] })).toMatchObject({ satisfied: true, categories: [] })
 	})
@@ -231,5 +296,23 @@ describe('maxAssignment', () => {
 		expect(maxAssignment([2], [[{ person: 'a', unit: 'a:x' }, { person: 'a', unit: 'a:y' }]])).toEqual([1])
 		expect(maxAssignment([], [])).toEqual([])
 		expect(maxAssignment([3], [[{ person: 'a', unit: 'a' }, { person: 'b', unit: 'b' }]])).toEqual([2])
+	})
+
+	it('lets a shared gate pass one person across conditions', () => {
+		const options = [[{ person: 'a', unit: 'a:x', gate: 'g:a' }], [{ person: 'a', unit: 'a:y', gate: 'g:a' }]]
+		expect(maxAssignment([1, 1], options).reduce((sum, value) => sum + value, 0)).toBe(1)
+		expect(maxAssignment([1, 1], options.map(list => list.map(option => ({ person: option.person, unit: option.unit }))))).toEqual([1, 1])
+	})
+
+	it(`handles the largest rules allowed (${APPROVAL_CONDITIONS_MAX} conditions of ${APPROVAL_CONDITION_MAX_COUNT}, 200 approvers with ${APPROVAL_ROLES_MAX} roles each)`, () => {
+		const slots = Array.from({ length: APPROVAL_CONDITIONS_MAX }, () => APPROVAL_CONDITION_MAX_COUNT)
+		const options = slots.map((_, k) => Array.from({ length: 200 * APPROVAL_ROLES_MAX }, (_, i) => {
+			const person = `p${Math.floor(i / APPROVAL_ROLES_MAX)}`
+			return { person, unit: `${person}:r${i % APPROVAL_ROLES_MAX}`, ...(k % 2 === 0 ? { gate: `permission:${person}` } : {}) }
+		}))
+		const filled = maxAssignment(slots, options)
+		// 權限條件（偶數）共用每個人的閘門：200 人合起來最多 200 位；職責條件（奇數）每個條件各 100 位。
+		expect(filled.filter((_, k) => k % 2 === 0).reduce((sum, value) => sum + value, 0)).toBe(200)
+		expect(filled.filter((_, k) => k % 2 === 1)).toEqual(Array.from({ length: APPROVAL_CONDITIONS_MAX / 2 }, () => APPROVAL_CONDITION_MAX_COUNT))
 	})
 })

@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import type { FileNativePersistence } from '../src/persistence/file-native'
@@ -24,6 +24,7 @@ import { createChangeSetService, type ChangeSetService, type ChangeSetServiceOpt
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { projectDataLayout } from '../src/server/projects/layout'
 import { createProjectLifecycle } from '../src/server/projects/lifecycle'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
@@ -219,6 +220,24 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		const written = await h.service.write(h.projectId, opened.id, actor, { categories: ['config'], run: engine => setLocale(engine, 'zh-TW') })
 		await h.service.markReady(h.projectId, opened.id, actor)
 		return written.changeSet
+	}
+
+	/** 在變更集的 worktree commit 一次寫入並移動 ref，但不記進資料庫（寫入 commit 之後崩潰的情形）。回傳新的 head。 */
+	function commitUnrecordedWrite(h: Harness, changeSetId: string, locale: string): string {
+		const worktree = join(projectDataLayout(h.home, h.projectId).worktrees, changeSetId)
+		const path = join(worktree, '.specdesk', 'workspace.json')
+		const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+		writeFileSync(path, `${JSON.stringify({ ...manifest, i18n: { defaultLocale: locale } }, null, '\t')}\n`)
+		git(worktree, 'add', '-A')
+		git(worktree, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'unrecorded write')
+		const head = git(worktree, 'rev-parse', 'HEAD').trim()
+		git(h.clone, 'update-ref', `refs/specdesk/change-sets/${changeSetId}`, head)
+		return head
+	}
+
+	function quietly<T>(work: () => Promise<T>): Promise<T> {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		return work().finally(() => warn.mockRestore())
 	}
 
 	async function auditActions(projectId: string, changeSetId: string): Promise<string[]> {
@@ -424,9 +443,104 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		expect(deleted.diagnostics.map(item => item.code)).toEqual(expect.arrayContaining(['approval.rule_needs_fix', 'approval.category_unsatisfied']))
 		// 用其他有 config 核准權限的職責核准，就能滿足改成權限條件的規則（修正規則的變更集不會卡死，D173）。
 		expect((await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)).evaluation.satisfied).toBe(true)
-		// 核准之後被移出專案：不算。
+		// 核准之後被移出專案：核准刪掉（見下一個測試）。
 		await projects.removeMember(h.projectId, reviewer.accountId, CLI)
-		expect(await h.approvals.evaluateForMerge(h.projectId, changeSet.id)).toMatchObject({ satisfied: false, approvals: [{ roles: [{ reason: 'not_member' }] }] })
+		expect(await h.approvals.evaluateForMerge(h.projectId, changeSet.id)).toMatchObject({ satisfied: false, approvals: [] })
+	})
+
+	it('deletes the approvals of a member who is removed or whose account is deactivated; re-adding or restoring does not bring them back (〔推得：D123、D177〕)', async () => {
+		const h = await harness()
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		const other = await memberWith(h.projectId, [settings])
+		const first = await readyChangeSet(h)
+		const second = await readyChangeSet(h)
+		for (const changeSet of [first, second]) await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		await h.approvals.approve(h.projectId, first.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, other)
+		await projects.removeMember(h.projectId, reviewer.accountId, CLI)
+		expect((await approvalStore.list(first.id)).map(item => item.accountId)).toEqual([other.accountId])
+		expect(await approvalStore.list(second.id)).toEqual([])
+		const voided = (await listAudit(database.db, { scope: 'project', projectId: h.projectId, limit: 1000 })).filter(event => event.action === 'change_set.approvals_invalidated')
+		expect(voided.map(event => [event.target?.id, event.details?.reason, event.details?.approvers]).sort()).toEqual([[first.id, 'member_removed', [reviewer.accountId]], [second.id, 'member_removed', [reviewer.accountId]]].sort())
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, limit: 1000 })).find(event => event.action === 'project.member_removed')?.details).toMatchObject({ removedApprovals: expect.arrayContaining([expect.any(String)]) })
+		// 重新加入：之前的核准不會回來。
+		await projects.addMember(h.projectId, { accountId: reviewer.accountId, roleIds: [settings] }, CLI)
+		expect(await h.approvals.evaluateForMerge(h.projectId, second.id)).toMatchObject({ satisfied: false, approvals: [], approvedBy: [] })
+
+		// 帳號停用：在每個專案的核准都刪掉；恢復之後也不會回來。
+		await h.approvals.approve(h.projectId, second.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		await accounts.deactivate(reviewer.accountId, { kind: 'system' })
+		expect(await approvalStore.list(second.id)).toEqual([])
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: second.id, limit: 1000 })).find(event => event.action === 'change_set.approvals_invalidated' && event.details?.reason === 'account_deactivated')).toBeDefined()
+		await accounts.restore(reviewer.accountId, { kind: 'system' })
+		expect(await h.approvals.evaluateForMerge(h.projectId, second.id)).toMatchObject({ satisfied: false, approvals: [] })
+		// 另一位成員的核准不受影響。
+		expect((await approvalStore.list(first.id)).map(item => item.accountId)).toEqual([other.accountId])
+	})
+
+	it('refreshes an interrupted write before approving, and does not pass the merge evaluation while the Git ref is ahead of the record (D182)', async () => {
+		const h = await harness()
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		const changeSet = await readyChangeSet(h)
+		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		expect((await h.approvals.evaluateForMerge(h.projectId, changeSet.id)).satisfied).toBe(true)
+		// 寫入已經 commit、ref 也移動了，資料庫還沒記到（崩潰的情形）。
+		const unrecorded = commitUnrecordedWrite(h, changeSet.id, 'fr-FR')
+		expect((await store.get(h.projectId, changeSet.id))?.headCommit).not.toBe(unrecorded)
+		const ahead = await h.approvals.evaluateForMerge(h.projectId, changeSet.id)
+		expect(ahead.satisfied).toBe(false)
+		expect(ahead.diagnostics.map(item => item.code)).toContain('approval.not_reconciled')
+		// 核准前先照 Git 補齊：寫入序號加一、既有的核准作廢，看過舊版本的核准過時。
+		expect(await refusal(h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer))).toMatchObject({ code: 'approval.stale' })
+		const repaired = (await store.get(h.projectId, changeSet.id))!
+		expect(repaired).toMatchObject({ writeSequence: 2, headCommit: unrecorded })
+		expect(await approvalStore.list(changeSet.id)).toEqual([])
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: changeSet.id, limit: 1000 })).find(event => event.action === 'change_set.approvals_invalidated')?.details).toMatchObject({ reason: 'recovered' })
+		expect((await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 2, targetGeneration: 0, roleIds: [settings] }, reviewer)).evaluation.satisfied).toBe(true)
+	})
+
+	it('keeps approvals through a conflicting sync, and voids them when the conflict is resolved by accepting the target or by rewriting (23 §4, D133, D182)', async () => {
+		const h = await harness()
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		const conflicting = (workTree: string) => {
+			const path = join(workTree, '.specdesk', 'workspace.json')
+			const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+			writeFileSync(path, `${JSON.stringify({ ...manifest, i18n: { defaultLocale: `de-${randomBytes(2).toString('hex')}` } }, null, '\t')}\n`)
+		}
+		for (const resolve of ['accept-target', 'rewrite'] as const) {
+			const changeSet = await readyChangeSet(h)
+			await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+			pushToRemote(h.remote, conflicting)
+			const synced = await h.service.sync(h.projectId, changeSet.id, h.admin)
+			// 有衝突的同步不加寫入序號（D182），核准還在；衝突要解掉才能 merge（P0-13）。
+			expect(synced.conflicts.map(conflict => conflict.path)).toEqual(['workspace.json'])
+			expect(synced.writeSequence).toBe(1)
+			expect(await approvalStore.list(changeSet.id)).toHaveLength(1)
+			if (resolve === 'accept-target') await h.service.acceptTarget(h.projectId, changeSet.id, { path: 'workspace.json' }, h.admin)
+			else await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: engine => setLocale(engine, 'ja-JP') })
+			const after = (await store.get(h.projectId, changeSet.id))!
+			expect(after.writeSequence).toBe(2)
+			expect(await store.conflicts(changeSet.id)).toEqual([])
+			expect(await approvalStore.list(changeSet.id)).toEqual([])
+			expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: changeSet.id, limit: 1000 })).find(event => event.action === 'change_set.approvals_invalidated')?.details).toMatchObject({ reason: 'written', sequence: 2 })
+			await h.service.abandon(h.projectId, changeSet.id, h.admin)
+		}
+	})
+
+	it('voids approvals when a lost data directory rebuilds the change set (D208, D184)', async () => {
+		const h = await harness()
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		const changeSet = await readyChangeSet(h)
+		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		await rm(projectDataLayout(h.home, h.projectId).root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		expect((await store.get(h.projectId, changeSet.id))).toMatchObject({ draft: true, writeSequence: 2 })
+		expect(await approvalStore.list(changeSet.id)).toEqual([])
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: changeSet.id, limit: 1000 })).find(event => event.action === 'change_set.approvals_invalidated')?.details).toMatchObject({ reason: 'rebuilt' })
 	})
 
 	it('accepts personal tokens (trailer says via personal-token) until policy disables their elevated permissions or the token is revoked (22 §1.2, §2, D85, D129)', async () => {
