@@ -197,7 +197,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 	 * 走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、Workspace 設定、核准、merge、定期 fetch 和封存流程。fetch 之後的
 	 * 順序和 runtime 一樣：merge 的復原 → Workspace 設定 → 變更集的同步。
 	 */
-	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; merge?: Partial<MergeServiceOptions>; hooks?: ProjectLifecycleHooks; onLockRequest?: (changeSetId: string) => void }> = {}) {
+	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; merge?: Partial<MergeServiceOptions>; hooks?: ProjectLifecycleHooks; onLockRequest?: (changeSetId: string) => void; onFetchNow?: () => void }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -277,7 +277,10 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			writeGate,
 			gitLock,
 			allowLocalRemotes: true,
-			fetchNow: id => fetcher.fetchNow(id),
+			fetchNow: (id) => {
+				options.onFetchNow?.()
+				return fetcher.fetchNow(id)
+			},
 			...options.merge,
 			...extra,
 		})
@@ -656,22 +659,36 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const order: string[] = []
 		const gate = deferred()
 		const firstWaiting = deferred()
-		const ids: { first?: string } = {}
-		const h = await harness({ merge: { beforePush: async (id, attempt) => {
-			order.push(`${id === ids.first ? 'first' : 'second'}:${attempt}`)
-			if (id === ids.first) {
-				firstWaiting.resolve()
-				await gate.promise
-			}
-		} } })
+		const secondQueued = deferred()
+		const ids: { first?: string; second?: string } = {}
+		// 第一個的 push 落地之前，不能有其他 merge 的 fetch（第二個排在佇列裡，連 fetch 都還沒開始）。
+		const state = { blocking: false, firstLanded: false, fetchesWhileFirstPending: 0 }
+		const h = await harness({
+			merge: {
+				beforePush: async (id, attempt) => {
+					order.push(`${id === ids.first ? 'first' : 'second'}:${attempt}`)
+					if (id === ids.first) {
+						state.blocking = true
+						firstWaiting.resolve()
+						await gate.promise
+					}
+				},
+				afterPush: async (id) => { if (id === ids.first) state.firstLanded = true },
+			},
+			onLockRequest: (id) => { if (id === ids.second) secondQueued.resolve() },
+			onFetchNow: () => { if (state.blocking && !state.firstLanded) state.fetchesWhileFirstPending += 1 },
+		})
 		const first = await approvedChangeSet(h)
 		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Second') })
 		ids.first = first.id
+		ids.second = second.id
 		const firstMerge = h.merges.merge(h.projectId, first.id, h.admin)
 		await firstWaiting.promise
 		const secondMerge = h.merges.merge(h.projectId, second.id, h.admin)
+		await secondQueued.promise
 		gate.resolve()
 		const [a, b] = await Promise.all([firstMerge, secondMerge])
+		expect(state.fetchesWhileFirstPending).toBe(0)
 		// 第二個排在第一個 push 之後，所以一次就成功（沒有 non-fast-forward），parent 是第一個的 commit。
 		expect(order).toEqual(['first:1', 'second:1'])
 		expect(git(h.remote.path, 'rev-parse', `${b.commit}^`).trim()).toBe(a.commit)
@@ -816,23 +833,29 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 	it('checks the merger\'s permission again when a queued merge starts (22 §1.2)', async () => {
 		const gate = deferred()
 		const firstWaiting = deferred()
-		const ids: { first?: string } = {}
-		const h = await harness({ merge: { beforePush: async (id) => {
-			if (id === ids.first) {
-				firstWaiting.resolve()
-				await gate.promise
-			}
-		} } })
+		const secondStarted = deferred()
+		const ids: { first?: string; second?: string } = {}
+		const h = await harness({
+			merge: { beforePush: async (id) => {
+				if (id === ids.first) {
+					firstWaiting.resolve()
+					await gate.promise
+				}
+			} },
+			onLockRequest: (id) => { if (id === ids.second) secondStarted.resolve() },
+		})
 		const releaseRole = (await projects.listRoles(h.projectId, CLI)).find(role => role.template === 'release')!.id
 		const releaser = await account()
 		await projects.addMember(h.projectId, { accountId: releaser.accountId, roleIds: [releaseRole] }, CLI)
 		const first = await approvedChangeSet(h)
 		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Queued') })
 		ids.first = first.id
+		ids.second = second.id
 		const firstMerge = h.merges.merge(h.projectId, first.id, h.admin)
 		await firstWaiting.promise
 		const secondMerge = refusal(h.merges.merge(h.projectId, second.id, releaser))
-		// 排隊的期間拿掉 merge 的權限。
+		// 第二個通過了一開始的檢查、排進佇列之後，才拿掉 merge 的權限。
+		await secondStarted.promise
 		await projects.setMemberRoles(h.projectId, releaser.accountId, [], CLI)
 		gate.resolve()
 		expect((await firstMerge).changeSet.state).toBe('merged')
