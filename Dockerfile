@@ -84,8 +84,9 @@ USER 10001:10001
 # 唯一的資料目錄（25 §2、D88）：每個專案的 clone 和 worktree、交易日誌，使用 SQLite 時還有資料庫。要持久化。
 VOLUME ["/var/lib/specdesk"]
 EXPOSE 3000
-# 平台資料庫開啟並完成 migration 之前，/api/health 回 503。崩潰後重新啟動時，伺服器可能要等上一個實例的資料庫
-# 租約到期（最多 60 秒，D194），所以 start-period 留 90 秒。
+# 平台資料庫開啟並完成 migration 之前，/api/health 回 503；start-period 留 90 秒給 migration。崩潰後重新啟動時，上一個
+# 實例的資料庫租約還沒到期（最多 60 秒，D194）的話，伺服器以狀態碼 2 結束，由容器的重新啟動機制（例如 compose 的
+# restart: unless-stopped）再試，不在這裡等待。
 HEALTHCHECK --interval=10s --timeout=5s --start-period=90s --retries=3 \
 	CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.NITRO_PORT || process.env.PORT || 3000) + '/api/health').then(r => process.exit(r.status === 200 ? 0 : 1), () => process.exit(1))"]
 ENTRYPOINT ["/usr/bin/tini", "--", "specdesk"]

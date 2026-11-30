@@ -23,9 +23,20 @@ services:
       # 機密用檔案提供（29 §4 的 _FILE 寫法），不放進環境變數。
       SPECDESK_SECRET_KEY_FILE: /run/secrets/specdesk_secret_key
       SPECDESK_LOG_LEVEL: ${SPECDESK_LOG_LEVEL:-info}
-      # 企業網路的 proxy 和 CA 會交給 git（23 §2）；需要時在 .env 設定。
+      # 企業網路的 proxy 會交給 git（23 §2）；需要時在 .env 設定。
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       NO_PROXY: ${NO_PROXY:-}
+      # 其他也會交給 git 的變數（23 §2），需要時取消註解；自訂 CA 的檔案或目錄要另外用 volumes 掛進容器。
+      # HTTP_PROXY: ${HTTP_PROXY:-}
+      # ALL_PROXY: ${ALL_PROXY:-}
+      # https_proxy: ${https_proxy:-}
+      # http_proxy: ${http_proxy:-}
+      # all_proxy: ${all_proxy:-}
+      # no_proxy: ${no_proxy:-}
+      # SSL_CERT_FILE: /etc/specdesk/ca.pem
+      # SSL_CERT_DIR: /etc/specdesk/certs
+      # GIT_SSL_CAINFO: /etc/specdesk/ca.pem
+      # GIT_SSL_CAPATH: /etc/specdesk/certs
     secrets:
       - specdesk_secret_key
     volumes:

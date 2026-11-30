@@ -45,6 +45,26 @@ function run(command, args, options = {}) {
 
 const docker = (args, options) => run('docker', args, options)
 
+/**
+ * 一次性的 `docker run --rm` 容器都取名字：正常結束時 docker 自己刪掉；逾時或失敗時名字留在清單裡，`finally` 用
+ * {@link removeOneOffContainers} 刪掉，不會留下還在跑的容器。
+ */
+const oneOffContainers = new Set()
+let oneOffCount = 0
+function dockerRunOnce(args, options) {
+	oneOffCount += 1
+	const name = `specdesk-smoke-once-${process.pid}-${oneOffCount}`
+	oneOffContainers.add(name)
+	const result = docker(['run', '--rm', '--name', name, ...args], options)
+	oneOffContainers.delete(name)
+	return result
+}
+
+function removeOneOffContainers() {
+	for (const name of oneOffContainers) docker(['rm', '-f', name], { allowFailure: true })
+	oneOffContainers.clear()
+}
+
 /** 輪詢 `check` 直到回傳 truthy 的值，最多 `timeoutMs`。 */
 async function waitFor(description, check, timeoutMs, intervalMs = 500) {
 	const deadline = Date.now() + timeoutMs
@@ -237,7 +257,7 @@ async function imageSmoke(image) {
 
 		// 執行環境的版本（P0-09、P0-11 的需求：Node 24.11 以上、git 2.32 以上、ssh、ssh-keygen、ssh-keyscan）。
 		// dash（Ubuntu 的 sh）的 `command -v` 只看第一個參數，所以一個一個問；少一個就結束代碼非 0。
-		const tools = docker(['run', '--rm', '--entrypoint', 'sh', image, '-c', 'set -e; node --version; git --version; id -u; id -g; for tool in ssh ssh-keygen ssh-keyscan tini; do command -v "$tool"; done']).stdout.trim().split('\n')
+		const tools = dockerRunOnce(['--entrypoint', 'sh', image, '-c', 'set -e; node --version; git --version; id -u; id -g; for tool in ssh ssh-keygen ssh-keyscan tini; do command -v "$tool"; done']).stdout.trim().split('\n')
 		const [node, git, uid, gid] = tools
 		const [nodeMajor, nodeMinor] = node.slice(1).split('.').map(Number)
 		const [gitMajor, gitMinor] = /git version (\d+)\.(\d+)/u.exec(git).slice(1).map(Number)
@@ -247,9 +267,9 @@ async function imageSmoke(image) {
 		log(`image runtime: Node.js ${node}, ${git}, uid ${uid}, ssh tools and tini present`)
 
 		// 設定不完整時拒絕啟動（P0-03）：沒有金鑰（D190）、wildcard 沒有 origin（25 §2）。
-		const keyless = docker(['run', '--rm', '-e', `SPECDESK_PUBLIC_URL=${origin}`, image], { allowFailure: true, timeoutMs: 120_000 })
+		const keyless = dockerRunOnce(['-e', `SPECDESK_PUBLIC_URL=${origin}`, image], { allowFailure: true, timeoutMs: 120_000 })
 		assert(keyless.status === 2 && keyless.stderr.includes('SPECDESK_SECRET_KEY is not set'), `the container started without SPECDESK_SECRET_KEY: ${keyless.status}\n${keyless.stderr}`)
-		const originless = docker(['run', '--rm', '-e', `SPECDESK_SECRET_KEY=${secretKey()}`, image], { allowFailure: true, timeoutMs: 120_000 })
+		const originless = dockerRunOnce(['-e', `SPECDESK_SECRET_KEY=${secretKey()}`, image], { allowFailure: true, timeoutMs: 120_000 })
 		assert(originless.status === 2 && originless.stderr.includes('listens on every network interface'), `the container started without an origin: ${originless.status}\n${originless.stderr}`)
 		log('the container refuses to start without SPECDESK_SECRET_KEY and without an origin (exit status 2)')
 
@@ -283,11 +303,11 @@ async function imageSmoke(image) {
 		const exec = (name, args, options = {}) => docker(['exec', ...(options.root ? ['-u', '0'] : []), ...(options.env ?? []).flatMap(entry => ['-e', entry]), name, ...args], options)
 
 		// 擁有者檢查（D215）：資料目錄屬於其他 UID 時拒絕啟動（狀態碼 2），說明怎麼修正，不寫入任何東西。
-		const foreignHome = docker(['run', '--rm', ...runArgs.slice(2), image], { allowFailure: true, timeoutMs: 120_000 })
+		const foreignHome = dockerRunOnce([...runArgs.slice(2), image], { allowFailure: true, timeoutMs: 120_000 })
 		assert(foreignHome.status === 2 && foreignHome.stderr.includes('has paths that another user owns') && foreignHome.stderr.includes('chown -R 10001'), `the container started on a data directory another user owns: ${foreignHome.status}\n${foreignHome.stderr}`)
 		assert(!existsSync(join(dataDirectory, 'instance.lock')), 'the refused container wrote into the data directory')
 		log(`owner check: a data directory owned by uid ${statSync(dataDirectory).uid} is refused at startup (exit status 2, instance.data_directory_owner)`)
-		const chownAsRoot = (path, owner) => docker(['run', '--rm', '-u', '0', '-v', `${path}:/target`, '--entrypoint', 'chown', image, '-R', owner, '/target'])
+		const chownAsRoot = (path, owner) => dockerRunOnce(['-u', '0', '-v', `${path}:/target`, '--entrypoint', 'chown', image, '-R', owner, '/target'])
 		chownAsRoot(dataDirectory, `${SERVICE_UID}:${SERVICE_UID}`)
 
 		const first = 'specdesk-image-smoke-1'
@@ -303,7 +323,7 @@ async function imageSmoke(image) {
 		log('docker reports the container healthy (the image HEALTHCHECK)')
 
 		// 實例守衛（D191）：同一個資料目錄啟動第二個容器會被拒絕。
-		const second = docker(['run', '--rm', ...runArgs.filter((_, index) => index > 1), image], { allowFailure: true, timeoutMs: 120_000 })
+		const second = dockerRunOnce([...runArgs.filter((_, index) => index > 1), image], { allowFailure: true, timeoutMs: 120_000 })
 		assert(second.status === 2 && second.stderr.includes('is in use by another specdesk instance'), `a second container on the same data directory was not refused: ${second.status}\n${second.stderr}`)
 		log('a second container on the same data directory is refused (instance.data_directory_held)')
 
@@ -369,10 +389,10 @@ async function imageSmoke(image) {
 
 		// 以 root 執行同一個資料目錄（D215）：資料目錄和 clone 屬於 10001，伺服器拒絕啟動（狀態碼 2），clone 原封不動。
 		docker(['stop', '--time', '30', recreated], { timeoutMs: 60_000 })
-		const asRoot0 = docker(['run', '--rm', '-u', '0', ...runArgs.slice(2), image], { allowFailure: true, timeoutMs: 120_000 })
-		const ownerAfterRoot = docker(['run', '--rm', '-u', '0', '-v', `${dataDirectory}:${DATA_DIRECTORY}`, '--entrypoint', 'stat', image, '-c', '%u', clone]).stdout.trim()
+		const asRoot0 = dockerRunOnce(['-u', '0', ...runArgs.slice(2), image], { allowFailure: true, timeoutMs: 120_000 })
+		const ownerAfterRoot = dockerRunOnce(['-u', '0', '-v', `${dataDirectory}:${DATA_DIRECTORY}`, '--entrypoint', 'stat', image, '-c', '%u', clone]).stdout.trim()
 		await reference('the server run as root on the same data directory', async () => `exit status ${asRoot0.status}; the clone is owned by uid ${ownerAfterRoot} afterwards; stderr: ${asRoot0.stderr.trim().split('\n').filter(line => line.includes('another user owns')).join(' ') || firstLine(asRoot0.stderr)}`)
-		assert(asRoot0.status === 2 && asRoot0.stderr.includes('has paths that another user owns') && asRoot0.stderr.includes('must not run as root'), `the server ran as root on the service user's data directory: ${asRoot0.status}\n${asRoot0.stderr}`)
+		assert(asRoot0.status === 2 && asRoot0.stderr.includes('has paths that another user owns') && asRoot0.stderr.includes('instead of root'), `the server ran as root on the service user's data directory: ${asRoot0.status}\n${asRoot0.stderr}`)
 		// 指引不能叫人把資料目錄改成 root 的，只建議改成映像的服務使用者。
 		assert(!/chown -R 0\b/u.test(asRoot0.stderr) && asRoot0.stderr.includes(`chown -R ${SERVICE_UID}:${SERVICE_UID}`), `the guidance for root suggests the wrong owner:\n${asRoot0.stderr}`)
 		assert(ownerAfterRoot === SERVICE_UID, `the clone changed owner to ${ownerAfterRoot} after the root run`)
@@ -382,9 +402,10 @@ async function imageSmoke(image) {
 	}
 	finally {
 		for (const name of names) docker(['rm', '-f', name], { allowFailure: true })
+		removeOneOffContainers()
 		// 容器寫進來的檔案屬於 10001（或 root），用容器刪掉，再刪暫存目錄。
 		if (existsSync(work)) {
-			docker(['run', '--rm', '-u', '0', '-v', `${work}:/work`, '--entrypoint', 'sh', image, '-c', 'rm -rf /work/data /work/remote'], { allowFailure: true })
+			dockerRunOnce(['-u', '0', '-v', `${work}:/work`, '--entrypoint', 'sh', image, '-c', 'rm -rf /work/data /work/remote'], { allowFailure: true })
 			rmSync(work, { recursive: true, force: true })
 		}
 	}
@@ -417,13 +438,13 @@ async function composeSmoke(image) {
 		writeFileSync(join(secrets, 'specdesk_database_url'), `postgres://specdesk:${databasePassword}@postgres:5432/specdesk\n`, { mode: 0o444 })
 		const data = join(directory, '.specdesk-data')
 		mkdirSync(data, { mode: 0o700 })
-		docker(['run', '--rm', '-u', '0', '-v', `${data}:/data`, '--entrypoint', 'chown', image, `${SERVICE_UID}:${SERVICE_UID}`, '/data'])
+		dockerRunOnce(['-u', '0', '-v', `${data}:/data`, '--entrypoint', 'chown', image, `${SERVICE_UID}:${SERVICE_UID}`, '/data'])
 
 		compose(['config', '--quiet'])
 		docker(['compose', '--project-directory', directory, '-f', join(directory, 'compose.yaml'), 'config', '--quiet'], { cwd: directory })
 		// 正式部署的 Caddyfile（CADDY_GLOBAL_OPTIONS 留空，用 ACME）也要能解析；smoke 本身用 local_certs。
 		const caddyImage = /image: (caddy:\S+)/u.exec(readFileSync(join(directory, 'compose.yaml'), 'utf8'))[1]
-		docker(['run', '--rm', '-e', 'SPECDESK_DOMAIN=specdesk.example.com', '-e', 'CADDY_GLOBAL_OPTIONS=', '-v', `${join(directory, 'Caddyfile')}:/etc/caddy/Caddyfile:ro`, caddyImage, 'caddy', 'adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
+		dockerRunOnce(['-e', 'SPECDESK_DOMAIN=specdesk.example.com', '-e', 'CADDY_GLOBAL_OPTIONS=', '-v', `${join(directory, 'Caddyfile')}:/etc/caddy/Caddyfile:ro`, caddyImage, 'caddy', 'adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
 		started = true
 		compose(['up', '--detach', '--wait', '--wait-timeout', '240'], { timeoutMs: 360_000 })
 		log('compose up: postgres, specdesk and caddy are running and healthy')
@@ -447,7 +468,8 @@ async function composeSmoke(image) {
 	}
 	finally {
 		if (started) compose(['down', '--volumes', '--timeout', '30'], { allowFailure: true, timeoutMs: 120_000 })
-		docker(['run', '--rm', '-u', '0', '-v', `${directory}:/work`, '--entrypoint', 'sh', image, '-c', 'rm -rf /work/.specdesk-data'], { allowFailure: true })
+		removeOneOffContainers()
+		dockerRunOnce(['-u', '0', '-v', `${directory}:/work`, '--entrypoint', 'sh', image, '-c', 'rm -rf /work/.specdesk-data'], { allowFailure: true })
 		rmSync(directory, { recursive: true, force: true })
 	}
 }

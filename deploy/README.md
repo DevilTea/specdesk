@@ -57,7 +57,7 @@ docker build -t ghcr.io/deviltea/specdesk:dev .
    ```sh
    sudo install -d -m 0700 -o 10001 -g 10001 .specdesk-data
    # 沒有 sudo 時，可以用映像本身改擁有者：
-   # mkdir .specdesk-data && docker run --rm -u 0 -v "$PWD/.specdesk-data:/data" --entrypoint chown "$SPECDESK_IMAGE" 10001:10001 /data
+   # mkdir -m 0700 .specdesk-data && docker run --rm -u 0 -v "$PWD/.specdesk-data:/data" --entrypoint chown "$SPECDESK_IMAGE" 10001:10001 /data
    ```
 
    資料目錄要放在本機磁碟，不要用網路檔案系統：SQLite 的 WAL 模式和實例守衛的檔案鎖都需要本機磁碟。
@@ -104,7 +104,7 @@ docker compose -f compose.yaml -f compose.postgres.yaml up -d
 - `/mcp` 和 `/api/events` 是 server-sent events，proxy 不能緩衝回應（Caddyfile 的 `flush_interval -1`）。
 - specdesk 啟動時會對「wildcard bind、只有 https origin」印出警告，提醒 plain port 也在聽。容器裡這是預期的情況，只要 specdesk 的 port 沒有對外開放即可。
 - 容器要能連到 Git 遠端：SSH 通常是 22 port，HTTPS 是 443 port。企業網路擋 22 port 時，GitHub 可以用 `ssh.github.com:443`，gitlab.com 可以用 `altssh.gitlab.com:443`（23 §7.1）。
-- 要經過 proxy 或自訂 CA 才連得到遠端時，在 `.env` 設定 `HTTPS_PROXY`、`NO_PROXY`；`SSL_CERT_FILE`、`GIT_SSL_CAINFO` 這類變數也會交給 git（23 §2），CA 檔要另外掛進容器。
+- 要經過 proxy 才連得到遠端時，在 `.env` 設定 `HTTPS_PROXY`、`NO_PROXY`，`compose.yaml` 已經把這兩個傳進容器。specdesk 也會把 `HTTP_PROXY`、`ALL_PROXY`、小寫的 proxy 變數，以及自訂 CA 的 `SSL_CERT_FILE`、`SSL_CERT_DIR`、`GIT_SSL_CAINFO`、`GIT_SSL_CAPATH` 交給 git（23 §2），但 `compose.yaml` 沒有預先列出：需要時取消 `compose.yaml` 裡那段註解（或自己加進 `environment`），CA 檔要另外掛進容器。
 
 ## 同一個資料目錄只能有一個 specdesk
 
@@ -206,12 +206,13 @@ git 會拒絕在「擁有者不是目前使用者」的 repo 裡執行（`detect
 
 specdesk 自己也會檢查（D215）：
 
-- **啟動時**：資料目錄本身、每個專案的 clone（和其中的 `.git`）、每個變更集的 worktree 都要屬於執行 specdesk 的使用者，否則拒絕啟動（狀態碼 2），訊息列出擁有者不符的路徑和修正方法。所以 bind mount 的資料目錄一定要先改成 UID 10001，只是讓 10001 可以寫入還不夠。以 root 執行時，訊息會要求改用擁有資料目錄的使用者執行，不會建議把資料目錄改成 root 的。
-- **執行中**：git 回應 dubious ownership 時（例如有人在執行中改了擁有者），當成本機的設定錯誤：fetch 記成失敗（分類 `local`），log 說明原因，專案的 fetch 狀態標出來；specdesk 絕不刪掉 clone 重新 clone。修正擁有者之後，下一次 fetch 就恢復。
+- **啟動時**：資料目錄本身、`projects/` 和每個專案目錄、每個 clone（和其中的 `.git`、`.git/HEAD`、`.git/config`）、每個變更集的 worktree 都要屬於執行 specdesk 的使用者而且讀得到，否則拒絕啟動（狀態碼 2），訊息列出有問題的路徑和修正方法；不逐一檢查每個物件檔（25 §2）。所以 bind mount 的資料目錄一定要先改成 UID 10001，只是讓 10001 可以寫入還不夠。以 root 執行時，訊息會要求改用擁有資料目錄的使用者執行，不會建議把資料目錄改成 root 的。
+- **執行中**：git 回應 dubious ownership，或因為本機檔案權限失敗（`Permission denied`、讀不到設定檔）時，當成本機的設定錯誤：fetch 記成失敗（分類 `local`），變更集的操作回應 `change_set.local_configuration`，log 說明原因；specdesk 絕不搬開 worktree、不刪掉 clone 重新 clone。修正擁有者或權限之後就恢復。
 
 要避免的做法：
 
-- **用其他 UID 或 root 執行容器**（`user:`、`docker run -u`、Kubernetes 的 `runAsUser`）：資料目錄不屬於新的 UID，specdesk 會拒絕啟動。一律用映像預設的 UID 10001；Kubernetes 設定 `runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`。
+- **用其他 UID 執行容器**（`user:`、`docker run -u`、Kubernetes 的 `runAsUser`）：資料目錄不屬於新的 UID，specdesk 會拒絕啟動。一律用映像預設的 UID 10001；Kubernetes 設定 `runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`。
+- **用 root 執行**：D215 不禁止 root。資料目錄已經屬於 UID 10001 時，specdesk 會拒絕啟動；資料目錄是全新的（或屬於 root）時，specdesk 照常啟動，建立的資料都屬於 root，之後要換回映像預設的 UID 10001，得先把整個資料目錄 `chown -R 10001:10001`。映像預設就不用 root，不要加 root 的覆寫。
 - **還原備份沒有保留擁有者**：見上面的「備份和還原」。
 - **用 root 進容器手動操作 git**（`docker compose exec -u 0 specdesk git …`）：會被 git 的檢查擋下。需要手動檢查時用預設的使用者。
 
@@ -221,8 +222,9 @@ specdesk 自己也會檢查（D215）：
 
 - `replicas: 1`、`strategy: { type: Recreate }`（D191）。
 - 資料目錄用 `ReadWriteOnce` 的 PersistentVolumeClaim，放在支援檔案鎖的本機磁碟類型。
-- `securityContext`：`runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`、`runAsNonRoot: true`。
+- `securityContext`：`runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`、`fsGroupChangePolicy: OnRootMismatch`（只在根目錄的群組不對時才遞迴改群組，資料目錄很大時啟動不會變慢）、`runAsNonRoot: true`。
 - volume 的根目錄通常屬於 root（`fsGroup` 只改群組），擁有者檢查會拒絕啟動（D215）。把 `SPECDESK_HOME` 設成 volume 裡一個還不存在的子目錄（例如 volume 掛在 `/var/lib/specdesk`，`SPECDESK_HOME=/var/lib/specdesk/data`），由 specdesk 以 UID 10001 建立；或用 initContainer 執行 `chown 10001:10001`。
 - 機密用 Secret 掛成檔案，搭配 `SPECDESK_SECRET_KEY_FILE`。
-- readiness 和 liveness probe 都用 `GET /api/health`。kubelet 的 `httpGet` 從節點連進來，預設的 `Host` 是 Pod 的 IP，不是設定的 origin，會被回 `421`；改用 `exec` probe（和映像的 `HEALTHCHECK` 同一個指令，從容器裡連 `127.0.0.1`），或在 `httpGet` 的 `httpHeaders` 把 `Host` 設成 origin 的主機名稱。
+- 加一個 startupProbe：資料庫的 migration 完成之前 `/api/health` 回 503，startupProbe 給足時間（例如 `periodSeconds: 5`、`failureThreshold: 36`），通過之後才開始 liveness probe，migration 期間不會被重新啟動。
+- startup、readiness 和 liveness probe 都用 `GET /api/health`。kubelet 的 `httpGet` 從節點連進來，預設的 `Host` 是 Pod 的 IP，不是設定的 origin，會被回 `421`；改用 `exec` probe（和映像的 `HEALTHCHECK` 同一個指令，從容器裡連 `127.0.0.1`），或在 `httpGet` 的 `httpHeaders` 把 `Host` 設成 origin 的主機名稱。
 - `terminationGracePeriodSeconds` 至少 30 秒。
