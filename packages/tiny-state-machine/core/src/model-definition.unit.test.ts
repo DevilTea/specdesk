@@ -113,6 +113,8 @@ describe('verified model identity and graph contracts', () => {
 
 	it('accepts equivalent JSON snapshots and never retains mutable caller input', () => {
 		const definition = valid(define(synchronized))
+		expect(definition.diagnostics)
+			.toEqual([])
 		const caller = { b: 'off', a: 'off' }
 		const result = transition(definition, caller, 'toggle')!
 		expect(result.transition.source)
@@ -152,6 +154,7 @@ describe('verified model identity and graph contracts', () => {
 			[{ a: 'missing', b: 'off' }, 'UNKNOWN_STATE'],
 			[{ a: 'on', b: 'off' }, 'UNREACHABLE_SNAPSHOT'],
 			[Object.create({ a: 'off', b: 'off' }), 'INVALID_SNAPSHOT'],
+			[Object.assign(Object.create({ marker: true }), { a: 'off', b: 'off' }), 'INVALID_SNAPSHOT'],
 			[hidden, 'INVALID_SNAPSHOT'],
 			[withAccessor, 'INVALID_SNAPSHOT'],
 			[{ a: 'off', b: 'off', [Symbol('hidden')]: 1 }, 'INVALID_SNAPSHOT'],
@@ -231,6 +234,10 @@ describe('behavioral validation and counterexamples', () => {
 		expect(definition.data)
 			.toBe(broken)
 		const diagnostic = definition.diagnostics.find(d => d.severity === 'error')!
+		expect(diagnostic.message)
+			.toMatch(/\S/)
+		expect(Object.isFrozen(diagnostic.path))
+			.toBe(true)
 		expect(diagnostic)
 			.toMatchObject({ code: 'ROUTE_EVENT_UNAVAILABLE', path: ['routes', '0', 'to', '0'], counterexample: { modelPath: [], events: ['prepare', 'finish'] } })
 		const counterexample = diagnostic.counterexample!
@@ -420,6 +427,9 @@ describe('behavioral validation and counterexamples', () => {
 				['UNREACHABLE_STATE', 'warning', ['defs', 'noFinish', 'states', 'done']],
 				['UNUSED_DEFINITION', 'warning', ['defs', 'unused']],
 			]))
+		expect(definition.diagnostics.filter(d => d.code === 'UNUSED_DEFINITION')
+			.map(d => d.path))
+			.toEqual([['defs', 'unused']])
 		expect(definition.diagnostics.find(d => d.code === 'DEAD_END_STATE' && d.path.length === 0)?.snapshot)
 			.toEqual({ x: 'idle' })
 		expect([...getDeadEndStates(definition)])
@@ -458,6 +468,27 @@ describe('shared validation budget and statistics', () => {
 			.toBe(true)
 		expect(Object.isFrozen(result.diagnostics))
 			.toBe(true)
+	})
+
+	it('reports compilation budget exhaustion in structure and reference phases', () => {
+		const baseline = compileConfig(synchronized)
+		expect(baseline.compiled)
+			.toBe(true)
+		for (const [phase, maxWork] of [['structure', baseline.dataNodes], ['references', baseline.dataNodes * 2]] as const) {
+			const budget = new EngineBudget(maxWork)
+			const result = compileConfig(synchronized, budget)
+			expect(result)
+				.toMatchObject({ compiled: false, phase, dataNodes: baseline.dataNodes })
+			expect(result.diagnostics)
+				.toEqual([expect.objectContaining({ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', path: [], message: expect.stringContaining('work') })])
+			expect(budget.used)
+				.toBe(maxWork)
+			const definition = define(synchronized, { validation: { maxWork } })
+			expect(definition.valid)
+				.toBe(false)
+			expect(definition.statistics)
+				.toMatchObject({ status: 'partial', compiledModels: 0, verifiedModels: 0, reachableSnapshots: 0, work: maxWork })
+		}
 	})
 
 	it('succeeds at exact measured limits and cannot reset counters for each model or transition', () => {
