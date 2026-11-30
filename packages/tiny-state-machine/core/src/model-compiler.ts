@@ -1,5 +1,6 @@
 import type { CompositionConfig, Config, FSMConfig, FSMTransitionFilter, MemberEvent, MemberSignal, Route } from './config'
 import type { Diagnostic, DiagnosticCode } from './model-diagnostics'
+import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { errorDiagnostic, incompleteDiagnostic } from './model-diagnostics'
 
 interface CompiledBase {
@@ -29,9 +30,11 @@ export interface CompiledComposition extends CompiledBase {
 export type CompiledModel = CompiledFSM | CompiledComposition
 
 /** Structural compilation is deliberately not a ValidDefinition. S3 owns behavioral verification. */
-export type CompilationResult
+type CompilationOutcome
 	= | { readonly compiled: true, readonly data: Config, readonly diagnostics: readonly Diagnostic[], readonly root: CompiledModel, readonly models: readonly CompiledModel[] }
 		| { readonly compiled: false, readonly data: unknown, readonly diagnostics: readonly Diagnostic[], readonly phase: 'data' | 'structure' | 'references' }
+
+export type CompilationResult = CompilationOutcome & { readonly dataNodes: number }
 
 type Path = readonly string[]
 type Issue = (code: DiagnosticCode, path: Path, message: string) => void
@@ -56,13 +59,13 @@ class DataFailure extends Error {
 	}
 }
 
-/** Temporary internal safety limits; public shared Validation Budget is integrated in S3. */
-function snapshot(input: unknown): unknown {
-	let nodes = 0
+function snapshot(input: unknown, budget: EngineBudget, maxDataNodes: number, count: { nodes: number }): unknown {
 	const ancestors = new Set<object>()
 	function visit(value: unknown, path: Path, depth: number): unknown {
-		if (++nodes > 100_000 || depth > 128)
+		if (count.nodes >= maxDataNodes || depth > budget.maxDepth)
 			throw new DataFailure(path, true)
+		budget.consume()
+		count.nodes++
 		if (value === null || typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)))
 			return value
 		if (typeof value !== 'object' || ancestors.has(value))
@@ -73,7 +76,7 @@ function snapshot(input: unknown): unknown {
 			throw new DataFailure(path, false)
 		ancestors.add(value)
 		const keys = Reflect.ownKeys(value)
-		if (keys.length > 100_001 - nodes + (array ? 1 : 0))
+		if (keys.length > maxDataNodes - count.nodes + (array ? 1 : 0))
 			throw new DataFailure(path, true)
 		const pairs: [string, unknown][] = []
 		for (const key of keys) {
@@ -237,19 +240,21 @@ interface Declaration {
 	readonly members: Map<string, Declaration>
 }
 
-function collect(config: Config, path: Path, outer: Scope | undefined, all: Declaration[]): Declaration {
+function collect(config: Config, path: Path, outer: Scope | undefined, all: Declaration[], budget: EngineBudget): Declaration {
+	budget.consume()
 	const scope: Scope = { local: new Map(), outer }
 	const declaration = { config, path, scope, members: new Map<string, Declaration>() }
 	all.push(declaration)
 	if (config.kind === 'composition') {
 		for (const [key, child] of entries(config.defs))
-			scope.local.set(key, collect(child, [...path, 'defs', key], scope, all))
+			scope.local.set(key, collect(child, [...path, 'defs', key], scope, all, budget))
 	}
 	return declaration
 }
 
-function resolve(key: string, scope: Scope | undefined): Declaration | undefined {
+function resolve(key: string, scope: Scope | undefined, budget: EngineBudget): Declaration | undefined {
 	for (; scope; scope = scope.outer) {
+		budget.consume()
 		const found = scope.local.get(key)
 		if (found)
 			return found
@@ -258,15 +263,17 @@ function resolve(key: string, scope: Scope | undefined): Declaration | undefined
 }
 
 /** Iterative DFS avoids call-stack growth from long reference chains. */
-function dependencyOrder(all: readonly Declaration[], issue: Issue): Declaration[] {
+function dependencyOrder(all: readonly Declaration[], issue: Issue, budget: EngineBudget): Declaration[] {
 	const marks = new Map<Declaration, 'visiting' | 'done'>()
 	const ordered: Declaration[] = []
 	for (const declaration of all) {
+		budget.consume()
 		if (marks.has(declaration))
 			continue
 		marks.set(declaration, 'visiting')
 		const stack = [{ declaration, edges: declaration.members.entries() }]
 		while (stack.length) {
+			budget.consume()
 			const frame = stack[stack.length - 1]!
 			const edge = frame.edges.next()
 			if (edge.done) {
@@ -289,21 +296,24 @@ function dependencyOrder(all: readonly Declaration[], issue: Issue): Declaration
 	return ordered
 }
 
-function compileFSM(config: FSMConfig, path: Path, issue: Issue): CompiledFSM {
+function compileFSM(config: FSMConfig, path: Path, issue: Issue, budget: EngineBudget): CompiledFSM {
 	const states = new Map<string, { final: boolean, transitions: ReadonlyMap<string, string> }>()
 	const eventNames = new Set<string>()
 	const emits = new Map(entries(config.emits))
 	const unmatched = new Map<string, string[]>()
 	for (const [signal, selector] of emits) {
+		budget.consume()
 		const key = JSON.stringify([selector.source ?? null, selector.event ?? null, selector.target ?? null])
 		const signals = unmatched.get(key) ?? []
 		signals.push(signal)
 		unmatched.set(key, signals)
 	}
 	for (const [key, state] of entries(config.states)) {
+		budget.consume()
 		const transitions = new Map(entries(state.on))
 		states.set(key, { final: state.type === 'final', transitions })
 		for (const [event, target] of transitions) {
+			budget.consume(8)
 			eventNames.add(event)
 			if (!Object.hasOwn(config.states, target))
 				issue('UNKNOWN_TRANSITION_TARGET', [...path, 'states', key, 'on', event], 'Unknown transition target.')
@@ -327,13 +337,15 @@ function compileFSM(config: FSMConfig, path: Path, issue: Issue): CompiledFSM {
 	return { kind: 'fsm', id: config.id, path, initial: config.initial, states, emits, eventNames, signalNames: new Set(emits.keys()), hasFinal: [...states.values()].some(state => state.final) }
 }
 
-function compileComposition(config: CompositionConfig, declaration: Declaration, compiled: ReadonlyMap<Declaration, CompiledModel>, issue: Issue): CompiledComposition {
+function compileComposition(config: CompositionConfig, declaration: Declaration, compiled: ReadonlyMap<Declaration, CompiledModel>, issue: Issue, budget: EngineBudget): CompiledComposition {
 	const { path } = declaration
+	budget.consume(declaration.members.size)
 	const members = new Map([...declaration.members].map(([key, target]) => [key, compiled.get(target)!]))
 	const events = new Map(entries(config.events))
 	const emits = new Map(entries(config.emits))
 	const routes = config.routes ?? []
 	function reference(ref: MemberEvent | MemberSignal, at: Path, kind: 'event' | 'signal') {
+		budget.consume()
 		const member = members.get(ref.member)
 		if (!member) {
 			issue('UNKNOWN_MEMBER', [...at, 'member'], 'Unknown direct member.')
@@ -352,6 +364,7 @@ function compileComposition(config: CompositionConfig, declaration: Declaration,
 		route.to.forEach((dest, j) => reference(dest, [...at, 'to', String(j)], 'event'))
 	})
 	for (const [key, selector] of emits) {
+		budget.consume()
 		const at = [...path, 'emits', key]
 		if ('final' in selector) {
 			if (config.finalMembers === undefined)
@@ -362,6 +375,7 @@ function compileComposition(config: CompositionConfig, declaration: Declaration,
 		}
 	}
 	config.finalMembers?.forEach((key, i) => {
+		budget.consume()
 		const member = members.get(key)
 		const at = [...path, 'finalMembers', String(i)]
 		if (!member)
@@ -372,51 +386,69 @@ function compileComposition(config: CompositionConfig, declaration: Declaration,
 	return { kind: 'composition', id: config.id, path, members, events, routes, emits, finalMembers: config.finalMembers, eventNames: new Set(events.keys()), signalNames: new Set(emits.keys()), hasFinal: config.finalMembers !== undefined }
 }
 
-export function compileConfig(input: unknown): CompilationResult {
+export function compileConfig(input: unknown, budget = new EngineBudget(10_000_000), maxDataNodes = 100_000): CompilationResult {
+	const count = { nodes: 0 }
 	const diagnostics: Diagnostic[] = []
 	const issue: Issue = (code, path, message) => {
 		diagnostics.push(errorDiagnostic(code, [...path], message))
 	}
-	const fail = (phase: 'data' | 'structure' | 'references'): CompilationResult => ({ compiled: false, data: input, phase, diagnostics: Object.freeze(diagnostics) })
+	const fail = (phase: 'data' | 'structure' | 'references'): CompilationResult => ({ compiled: false, data: input, phase, dataNodes: count.nodes, diagnostics: Object.freeze(diagnostics) })
 	let data: unknown
 	try {
-		data = snapshot(input)
+		data = snapshot(input, budget, maxDataNodes, count)
 	}
 	catch (error) {
-		if (error instanceof DataFailure && error.incomplete)
+		if (error instanceof EngineBudgetExceeded)
+			diagnostics.push(incompleteDiagnostic('VALIDATION_BUDGET_EXCEEDED', [], error.message))
+		else if (error instanceof DataFailure && error.incomplete)
 			diagnostics.push(incompleteDiagnostic('VALIDATION_BUDGET_EXCEEDED', [...error.path], error.message))
 		else
 			issue('INVALID_DATA', error instanceof DataFailure ? error.path : [], 'Expected inspectable JSON-compatible data.')
 		return fail('data')
 	}
-	structure(data, [], issue)
-	if (diagnostics.length)
-		return fail('structure')
-	const config = data as Config
-	const all: Declaration[] = []
-	const root = collect(config, [], undefined, all)
-	for (const declaration of all) {
-		if (declaration.config.kind !== 'composition')
-			continue
-		for (const [member, key] of entries(declaration.config.members)) {
-			const target = resolve(key, declaration.scope)
-			if (!target)
-				issue('UNKNOWN_DEFINITION', [...declaration.path, 'members', member], 'Unknown definition key.')
-			else
-				declaration.members.set(member, target)
+	let phase: 'structure' | 'references' = 'structure'
+	try {
+		// The structure pass visits at most the captured data tree. Charge the
+		// whole tree up front, independently of whether a field is metadata.
+		budget.consume(count.nodes)
+		structure(data, [], issue)
+		if (diagnostics.length)
+			return fail('structure')
+		phase = 'references'
+		const config = data as Config
+		const all: Declaration[] = []
+		const root = collect(config, [], undefined, all, budget)
+		for (const declaration of all) {
+			budget.consume()
+			if (declaration.config.kind !== 'composition')
+				continue
+			for (const [member, key] of entries(declaration.config.members)) {
+				const target = resolve(key, declaration.scope, budget)
+				if (!target)
+					issue('UNKNOWN_DEFINITION', [...declaration.path, 'members', member], 'Unknown definition key.')
+				else
+					declaration.members.set(member, target)
+			}
 		}
+		const order = dependencyOrder(all, issue, budget)
+		if (diagnostics.length)
+			return fail('references')
+		const compiled = new Map<Declaration, CompiledModel>()
+		for (const declaration of order) {
+			budget.consume()
+			const model = declaration.config.kind === 'fsm'
+				? compileFSM(declaration.config, declaration.path, issue, budget)
+				: compileComposition(declaration.config, declaration, compiled, issue, budget)
+			compiled.set(declaration, model)
+		}
+		if (diagnostics.length)
+			return fail('references')
+		return { compiled: true, data: config, dataNodes: count.nodes, diagnostics: Object.freeze(diagnostics), root: compiled.get(root)!, models: Object.freeze([...compiled.values()]) }
 	}
-	const order = dependencyOrder(all, issue)
-	if (diagnostics.length)
-		return fail('references')
-	const compiled = new Map<Declaration, CompiledModel>()
-	for (const declaration of order) {
-		const model = declaration.config.kind === 'fsm'
-			? compileFSM(declaration.config, declaration.path, issue)
-			: compileComposition(declaration.config, declaration, compiled, issue)
-		compiled.set(declaration, model)
+	catch (error) {
+		if (!(error instanceof EngineBudgetExceeded))
+			throw error
+		diagnostics.push(incompleteDiagnostic('VALIDATION_BUDGET_EXCEEDED', [], error.message))
+		return fail(phase)
 	}
-	if (diagnostics.length)
-		return fail('references')
-	return { compiled: true, data: config, diagnostics: Object.freeze(diagnostics), root: compiled.get(root)!, models: Object.freeze([...compiled.values()]) }
 }

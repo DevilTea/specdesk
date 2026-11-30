@@ -1,0 +1,162 @@
+import type { CompiledFSM, CompiledModel } from './model-compiler'
+import type { ReachableEntry, ValidDefinition, VerifiedModel } from './model-definition'
+import type { Snapshot, TransitionResult } from './model-engine'
+import { EngineBudget } from './model-budget'
+import { getVerifiedModel } from './model-definition'
+import { evaluateTransition, snapshotKey } from './model-engine'
+
+export class SnapshotError extends Error {
+	constructor(readonly code: 'INVALID_SNAPSHOT' | 'UNKNOWN_STATE' | 'UNREACHABLE_SNAPSHOT', readonly path: readonly string[]) {
+		super({
+			INVALID_SNAPSHOT: 'Expected a complete plain-data snapshot.',
+			UNKNOWN_STATE: 'Snapshot contains an unknown state key.',
+			UNREACHABLE_SNAPSHOT: 'Snapshot is not reachable from the initial state.',
+		}[code])
+	}
+}
+
+function fields(value: unknown, keys: readonly string[], path: readonly string[]): readonly unknown[] {
+	if (typeof value !== 'object' || value === null)
+		throw new SnapshotError('INVALID_SNAPSHOT', path)
+	const prototype: unknown = Object.getPrototypeOf(value)
+	if (prototype !== Object.prototype && prototype !== null)
+		throw new SnapshotError('INVALID_SNAPSHOT', path)
+	if (Reflect.ownKeys(value).length !== keys.length)
+		throw new SnapshotError('INVALID_SNAPSHOT', path)
+	return keys.map((key) => {
+		const descriptor = Object.getOwnPropertyDescriptor(value, key)
+		if (!descriptor || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value'))
+			throw new SnapshotError('INVALID_SNAPSHOT', [...path, key])
+		return descriptor.value
+	})
+}
+
+function normalizeNode(model: CompiledModel, value: unknown, path: readonly string[]): string | Snapshot {
+	if (model.kind === 'fsm') {
+		if (typeof value !== 'string')
+			throw new SnapshotError('INVALID_SNAPSHOT', path)
+		if (!model.states.has(value))
+			throw new SnapshotError('UNKNOWN_STATE', path)
+		return value
+	}
+	const keys = [...model.members.keys()]
+	const values = fields(value, keys, path)
+	return Object.freeze(Object.fromEntries(keys.map((key, index) => [key, normalizeNode(model.members.get(key)!, values[index], [...path, key])])))
+}
+
+function reachableEntry(verified: VerifiedModel, value: unknown): ReachableEntry {
+	let snapshot: Snapshot
+	try {
+		const { model } = verified
+		snapshot = model.kind === 'fsm'
+			? Object.freeze(Object.fromEntries([[model.id, normalizeNode(model, fields(value, [model.id], [])[0], [model.id])]]))
+			: normalizeNode(model, value, []) as Snapshot
+	}
+	catch (error) {
+		if (error instanceof SnapshotError)
+			throw error
+		throw new SnapshotError('INVALID_SNAPSHOT', [])
+	}
+	const key = snapshotKey(snapshot, new EngineBudget(verified.limits.maxWork, verified.limits.maxDepth))
+	const entry = verified.reachable.get(key)
+	if (!entry)
+		throw new SnapshotError('UNREACHABLE_SNAPSHOT', [])
+	return entry
+}
+
+export function getInitialState(definition: ValidDefinition): Snapshot {
+	return getVerifiedModel(definition).initial
+}
+
+export function getEnabledEvents(definition: ValidDefinition, snapshot: unknown): readonly string[] {
+	return reachableEntry(getVerifiedModel(definition), snapshot).enabled
+}
+
+export function isFinalState(definition: ValidDefinition, snapshot: unknown): boolean {
+	return reachableEntry(getVerifiedModel(definition), snapshot).final
+}
+
+/**
+ * Evaluates the already-verified edge, with the model's measured macrostep
+ * bound rather than an unrelated default budget. No caller snapshot escapes.
+ */
+function evaluate(verified: VerifiedModel, entry: ReachableEntry, event: string): TransitionResult | undefined {
+	if (!entry.enabled.includes(event))
+		return undefined
+	const outcome = evaluateTransition(verified.model, entry.snapshot, event, new EngineBudget(verified.maxMacrostepWork, verified.limits.maxDepth))
+	if (outcome.status !== 'success')
+		throw new Error('Verified transition failed during evaluation.')
+	return outcome.result
+}
+
+export function transition(definition: ValidDefinition, snapshot: unknown, event: string): TransitionResult | undefined {
+	const verified = getVerifiedModel(definition)
+	return evaluate(verified, reachableEntry(verified, snapshot), event)
+}
+
+function snapshots(verified: VerifiedModel, predicate: (entry: ReachableEntry) => boolean): Iterable<Snapshot> {
+	return {
+		* [Symbol.iterator]() {
+			for (const entry of verified.reachable.values()) {
+				if (predicate(entry))
+					yield entry.snapshot
+			}
+		},
+	}
+}
+
+export function getReachableStates(definition: ValidDefinition): Iterable<Snapshot> {
+	return snapshots(getVerifiedModel(definition), () => true)
+}
+
+export function getFinalStates(definition: ValidDefinition): Iterable<Snapshot> {
+	return snapshots(getVerifiedModel(definition), entry => entry.final)
+}
+
+export function getDeadEndStates(definition: ValidDefinition): Iterable<Snapshot> {
+	return snapshots(getVerifiedModel(definition), entry => !entry.final && entry.enabled.length === 0)
+}
+
+export function getReachableTransitions(definition: ValidDefinition): Iterable<TransitionResult> {
+	const verified = getVerifiedModel(definition)
+	return {
+		* [Symbol.iterator]() {
+			for (const entry of verified.reachable.values()) {
+				for (const event of entry.enabled)
+					yield evaluate(verified, entry, event)!
+			}
+		},
+	}
+}
+
+function fsm(verified: VerifiedModel): CompiledFSM {
+	if (verified.model.kind !== 'fsm')
+		throw new Error('Declared structure analysis requires an FSM definition.')
+	return verified.model
+}
+
+export interface DeclaredTransition {
+	readonly source: string
+	readonly event: string
+	readonly target: string
+}
+
+export function getDeclaredStates(definition: ValidDefinition): readonly string[] {
+	return Object.freeze([...fsm(getVerifiedModel(definition)).states.keys()])
+}
+
+export function getDeclaredTransitions(definition: ValidDefinition): readonly DeclaredTransition[] {
+	const result: DeclaredTransition[] = []
+	for (const [source, state] of fsm(getVerifiedModel(definition)).states) {
+		for (const [event, target] of state.transitions)
+			result.push(Object.freeze({ source, event, target }))
+	}
+	return Object.freeze(result)
+}
+
+export function getUnreachableStates(definition: ValidDefinition): readonly string[] {
+	const verified = getVerifiedModel(definition)
+	const model = fsm(verified)
+	const reachable = new Set([...verified.reachable.values()].map(entry => entry.snapshot[model.id]))
+	return Object.freeze([...model.states.keys()].filter(state => !reachable.has(state)))
+}

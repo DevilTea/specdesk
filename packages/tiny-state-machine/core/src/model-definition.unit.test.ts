@@ -1,0 +1,614 @@
+import type { CompositionConfig, Config, FSMConfig } from './config'
+import type { Definition, ValidationLimits, ValidDefinition } from './model-definition'
+import type { Snapshot } from './model-engine'
+import * as fc from 'fast-check'
+import { describe, expect, it, vi } from 'vitest'
+import { defineMachine } from './index'
+import { EngineBudget, EngineBudgetExceeded } from './model-budget'
+import { compileConfig } from './model-compiler'
+import { assertValidDefinition, define, getVerifiedModel } from './model-definition'
+import { evaluateTransition, initialSnapshot } from './model-engine'
+import { getDeadEndStates, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getFinalStates, getInitialState, getReachableStates, getReachableTransitions, getUnreachableStates, isFinalState, SnapshotError, transition } from './model-graph'
+
+function valid<C extends Config>(definition: Definition<C>): ValidDefinition<C> {
+	expect(definition.valid)
+		.toBe(true)
+	assertValidDefinition(definition)
+	return definition
+}
+
+const leaf = {
+	kind: 'fsm',
+	id: 'leaf',
+	initial: 'idle',
+	states: {
+		idle: { on: { start: 'working' } },
+		working: { on: { finish: 'done', repeat: 'working' } },
+		done: { type: 'final' },
+		dead: { on: { impossible: 'dead' } },
+	},
+	emits: { started: { event: 'start' }, finished: { target: 'done' }, impossible: { event: 'impossible' } },
+} as const satisfies FSMConfig
+
+const switcher = {
+	kind: 'fsm',
+	id: 'switch',
+	initial: 'off',
+	states: { off: { on: { on: 'on', flip: 'on', stay: 'off' } }, on: { on: { off: 'off', flip: 'off', stay: 'on' } } },
+	emits: { on: { event: 'on' }, flip: { event: 'flip' }, stay: { event: 'stay' } },
+} as const satisfies FSMConfig
+
+const synchronized = {
+	kind: 'composition',
+	id: 'root',
+	defs: { switcher },
+	members: { a: 'switcher', b: 'switcher' },
+	events: { toggle: [{ member: 'a', event: 'flip' }, { member: 'b', event: 'flip' }] },
+} as const satisfies CompositionConfig
+
+function warningCodes(definition: Definition) {
+	return definition.diagnostics.map(d => [d.code, d.severity, d.path])
+}
+
+describe('verified model identity and graph contracts', () => {
+	it('verifies every reachable FSM edge while preserving declared unreachable states', () => {
+		const definition = valid(define(leaf))
+		expect(definition.data)
+			.toEqual(leaf)
+		expect(definition.data).not.toBe(leaf)
+		expect(definition.statistics)
+			.toMatchObject({ status: 'complete', compiledModels: 1, verifiedModels: 1, reachableSnapshots: 3, exploredTransitions: 3 })
+		expect(warningCodes(definition))
+			.toEqual([
+				['NEVER_ENABLED_EVENT', 'warning', ['states']],
+				['UNREACHABLE_STATE', 'warning', ['states', 'dead']],
+			])
+		const initial = getInitialState(definition)
+		expect(initial)
+			.toEqual({ leaf: 'idle' })
+		expect(getEnabledEvents(definition, initial))
+			.toEqual(['start'])
+		expect(getEnabledEvents(definition, { leaf: 'working' }))
+			.toEqual(['finish', 'repeat'])
+		expect(isFinalState(definition, { leaf: 'done' }))
+			.toBe(true)
+		expect(isFinalState(definition, initial))
+			.toBe(false)
+		expect(transition(definition, initial, 'finish'))
+			.toBeUndefined()
+		expect(transition(definition, initial, 'unknown'))
+			.toBeUndefined()
+		const result = transition(definition, initial, 'start')!
+		expect(result)
+			.toEqual({ transition: { source: { leaf: 'idle' }, event: 'start', target: { leaf: 'working' } }, signals: ['started'], trace: [] })
+		expect(transition(definition, { leaf: 'working' }, 'repeat')?.transition.target)
+			.toEqual({ leaf: 'working' })
+		expect([...getReachableStates(definition)])
+			.toEqual([{ leaf: 'idle' }, { leaf: 'working' }, { leaf: 'done' }])
+		expect([...getFinalStates(definition)])
+			.toEqual([{ leaf: 'done' }])
+		expect([...getDeadEndStates(definition)])
+			.toEqual([])
+		const iterable = getReachableTransitions(definition)
+		expect([...iterable].map(r => r.transition.event))
+			.toEqual(['start', 'finish', 'repeat'])
+		expect([...iterable])
+			.toEqual([...iterable])
+		expect(getDeclaredStates(definition))
+			.toEqual(['dead', 'done', 'idle', 'working'])
+		expect(getDeclaredTransitions(definition))
+			.toEqual([
+				{ source: 'dead', event: 'impossible', target: 'dead' },
+				{ source: 'idle', event: 'start', target: 'working' },
+				{ source: 'working', event: 'finish', target: 'done' },
+				{ source: 'working', event: 'repeat', target: 'working' },
+			])
+		expect(getUnreachableStates(definition))
+			.toEqual(['dead'])
+		for (const value of [definition, definition.data, definition.data.states, definition.statistics, definition.diagnostics, initial, getEnabledEvents(definition, initial), getDeclaredStates(definition), getDeclaredTransitions(definition), getDeclaredTransitions(definition)[0], getUnreachableStates(definition)]) {
+			expect(Object.isFrozen(value))
+				.toBe(true)
+		}
+	})
+
+	it('accepts equivalent JSON snapshots and never retains mutable caller input', () => {
+		const definition = valid(define(synchronized))
+		const caller = { b: 'off', a: 'off' }
+		const result = transition(definition, caller, 'toggle')!
+		expect(result.transition.source)
+			.toEqual({ a: 'off', b: 'off' })
+		expect(result.transition.source).not.toBe(caller)
+		expect(result.transition.source)
+			.toBe(getInitialState(definition))
+		caller.a = 'on'
+		expect(result.transition.source)
+			.toEqual({ a: 'off', b: 'off' })
+		expect(getEnabledEvents(definition, Object.assign(Object.create(null), { a: 'on', b: 'on' })))
+			.toEqual(['toggle'])
+		expect([...getReachableStates(definition)])
+			.toEqual([{ a: 'off', b: 'off' }, { a: 'on', b: 'on' }])
+		expect([...getReachableTransitions(definition)].map(r => r.transition.target))
+			.toEqual([{ a: 'on', b: 'on' }, { a: 'off', b: 'off' }])
+		expect(definition.statistics)
+			.toMatchObject({ compiledModels: 2, verifiedModels: 2, reachableSnapshots: 4, exploredTransitions: 8 })
+		for (const query of [getDeclaredStates, getDeclaredTransitions, getUnreachableStates]) {
+			expect(() => query(definition))
+				.toThrow('Declared structure analysis requires an FSM definition.')
+		}
+	})
+
+	it('rejects malformed, unknown and unreachable snapshots distinctly across pure queries', () => {
+		const definition = valid(define(synchronized))
+		const accessor = vi.fn(() => 'off')
+		const hidden = Object.defineProperty({ a: 'off' }, 'b', { value: 'off' })
+		const withAccessor = Object.defineProperty({ a: 'off' }, 'b', { enumerable: true, get: accessor })
+		const cases = [
+			[null, 'INVALID_SNAPSHOT'],
+			[['off', 'off'], 'INVALID_SNAPSHOT'],
+			[{ a: 'off' }, 'INVALID_SNAPSHOT'],
+			[{ a: 'off', b: 'off', extra: 1 }, 'INVALID_SNAPSHOT'],
+			[{ a: 'off', other: 'off' }, 'INVALID_SNAPSHOT'],
+			[{ a: 0, b: 'off' }, 'INVALID_SNAPSHOT'],
+			[{ a: 'missing', b: 'off' }, 'UNKNOWN_STATE'],
+			[{ a: 'on', b: 'off' }, 'UNREACHABLE_SNAPSHOT'],
+			[Object.create({ a: 'off', b: 'off' }), 'INVALID_SNAPSHOT'],
+			[hidden, 'INVALID_SNAPSHOT'],
+			[withAccessor, 'INVALID_SNAPSHOT'],
+			[{ a: 'off', b: 'off', [Symbol('hidden')]: 1 }, 'INVALID_SNAPSHOT'],
+			[new Proxy({}, { ownKeys() { throw new Error('trap') } }), 'INVALID_SNAPSHOT'],
+		] as const
+		for (const [snapshot, code] of cases) {
+			for (const query of [
+				() => transition(definition, snapshot, 'missing'),
+				() => getEnabledEvents(definition, snapshot),
+				() => isFinalState(definition, snapshot),
+			]) {
+				expect(query)
+					.toThrow(SnapshotError)
+				expect(query)
+					.toThrow(expect.objectContaining({ code, message: expect.stringMatching(/\S/) }))
+			}
+		}
+		expect(accessor).not.toHaveBeenCalled()
+		const standalone = valid(define(leaf))
+		expect(() => transition(standalone, { leaf: 'dead' }, 'impossible'))
+			.toThrow(expect.objectContaining({ code: 'UNREACHABLE_SNAPSHOT', path: [] }))
+		expect(() => getEnabledEvents(standalone, { leaf: 'unknown' }))
+			.toThrow(expect.objectContaining({ code: 'UNKNOWN_STATE', path: ['leaf'] }))
+		expect(() => getEnabledEvents(standalone, { other: 'idle' }))
+			.toThrow(expect.objectContaining({ code: 'INVALID_SNAPSHOT', path: ['leaf'] }))
+	})
+
+	it('rejects invalid, copied, deserialized and legacy definitions before lazy iteration', () => {
+		const genuine = valid(define(leaf))
+		const bad = define({ ...leaf, initial: 'missing' })
+		for (const fake of [bad, { ...genuine }, JSON.parse(JSON.stringify(genuine)), defineMachine({ initial: 'a', states: { a: {} } }), null]) {
+			expect(() => getVerifiedModel(fake))
+				.toThrow('Expected a valid definition produced by define().')
+			for (const query of [getInitialState, getReachableStates, getReachableTransitions, getFinalStates, getDeadEndStates, getDeclaredStates, getDeclaredTransitions, getUnreachableStates]) {
+				expect(() => query(fake as ValidDefinition))
+					.toThrow()
+			}
+		}
+		expect(genuine.valid)
+			.toBe(true)
+	})
+
+	it('normalizes nested and reserved keys structurally, without dot paths or inherited values', () => {
+		const config = JSON.parse('{"kind":"composition","id":"root","defs":{"leaf":{"kind":"fsm","id":"__proto__","initial":"","states":{"":{"on":{"go":"constructor"}},"constructor":{}}},"inner":{"kind":"composition","id":"inner","members":{"b":"leaf"},"events":{"go":[{"member":"b","event":"go"}]}}},"members":{"__proto__":"leaf","a.b":"leaf","a":"inner"},"events":{"go":[{"member":"a","event":"go"},{"member":"__proto__","event":"go"}]}}') as Config
+		const definition = valid(define(config))
+		const state = JSON.parse('{"a.b":"","a":{"b":""},"__proto__":""}')
+		const result = transition(definition, state, 'go')!
+		expect(result.transition.target)
+			.toEqual(JSON.parse('{"a":{"b":"constructor"},"a.b":"","__proto__":"constructor"}'))
+		expect(() => transition(definition, JSON.parse('{"a.b":"","a":{"b":""},"__proto__":"constructor"}'), 'go'))
+			.toThrow(expect.objectContaining({ code: 'UNREACHABLE_SNAPSHOT' }))
+		expect(() => getEnabledEvents(definition, JSON.parse('{"a.b":"","a":{"b":5},"__proto__":""}')))
+			.toThrow(expect.objectContaining({ code: 'INVALID_SNAPSHOT', path: ['a', 'b'] }))
+		expect(Object.isFrozen(result.transition.target.a))
+			.toBe(true)
+	})
+})
+
+describe('behavioral validation and counterexamples', () => {
+	it('finds a shortest model-local sequence to a required route failure', () => {
+		const broken = {
+			kind: 'composition',
+			id: 'broken',
+			defs: { leaf, switcher },
+			members: { task: 'leaf', sink: 'switcher' },
+			events: {
+				prepare: [{ member: 'task', event: 'start' }],
+				finish: [{ member: 'task', event: 'finish' }],
+				detour: [{ member: 'sink', event: 'flip' }],
+				repeat: [{ member: 'task', event: 'repeat' }],
+			},
+			routes: [{ from: { member: 'task', signal: 'finished' }, to: [{ member: 'sink', event: 'off' }] }],
+		} as const satisfies CompositionConfig
+		const definition = define(broken)
+		expect(definition.valid)
+			.toBe(false)
+		expect(definition.data)
+			.toBe(broken)
+		const diagnostic = definition.diagnostics.find(d => d.severity === 'error')!
+		expect(diagnostic)
+			.toMatchObject({ code: 'ROUTE_EVENT_UNAVAILABLE', path: ['routes', '0', 'to', '0'], counterexample: { modelPath: [], events: ['prepare', 'finish'] } })
+		const counterexample = diagnostic.counterexample!
+		const compiled = compileConfig(broken)
+		if (!compiled.compiled)
+			throw new Error('Fixture must compile.')
+		let state = initialSnapshot(compiled.root, new EngineBudget(10000))
+		for (const event of counterexample.events.slice(0, -1)) {
+			const outcome = evaluateTransition(compiled.root, state, event, new EngineBudget(10000))
+			if (outcome.status !== 'success')
+				throw new Error('Expected a successful prefix.')
+			state = outcome.result.transition.target
+		}
+		const outcome = evaluateTransition(compiled.root, state, counterexample.events.at(-1)!, new EngineBudget(10000))
+		expect(outcome)
+			.toEqual({ status: 'error', failure: counterexample.failure })
+		expect(counterexample.failure.frames[0])
+			.toMatchObject({ source: { sink: 'off', task: 'working' }, working: { sink: 'off', task: 'done' } })
+		expect(counterexample.failure.frames[0]!.trace)
+			.toHaveLength(1)
+		expect(Object.isFrozen(counterexample.events))
+			.toBe(true)
+		expect(Object.isFrozen(counterexample))
+			.toBe(true)
+		expect(definition.statistics.status)
+			.toBe('partial')
+		expect(() => assertValidDefinition(definition))
+			.toThrow()
+	})
+
+	it('rejects reachable conflicts, including duplicate external destinations', () => {
+		const result = define({ ...synchronized, events: { duplicate: [{ member: 'a', event: 'flip' }, { member: 'a', event: 'flip' }] } })
+		expect(result.valid)
+			.toBe(false)
+		expect(result.diagnostics.find(d => d.severity === 'error'))
+			.toMatchObject({
+				code: 'INPUT_CONFLICT',
+				path: ['events', 'duplicate'],
+				counterexample: { events: ['duplicate'], failure: { related: [{ member: 'a', event: 'flip' }, { member: 'a', event: 'flip' }] } },
+			})
+	})
+
+	it('distinguishes a proved nonterminating macrostep from insufficient budget', () => {
+		const looping = {
+			...synchronized,
+			events: { run: [{ member: 'a', event: 'stay' }] },
+			routes: [{ from: { member: 'a', signal: 'stay' }, to: [{ member: 'a', event: 'stay' }] }],
+		} as const
+		const result = define(looping)
+		expect(result.valid)
+			.toBe(false)
+		expect(result.diagnostics.find(d => d.severity === 'error'))
+			.toMatchObject({
+				code: 'NONTERMINATING_MACROSTEP',
+				path: ['routes', '0', 'to', '0'],
+				counterexample: { events: ['run'], failure: { cycleStart: 0, frames: [{ working: { a: 'off', b: 'off' }, pending: [{ member: 'a', event: 'stay' }] }] } },
+			})
+		const incomplete = define(looping, { validation: { maxMacrostepWork: 10 } })
+		expect(incomplete.valid)
+			.toBe(false)
+		expect(incomplete.diagnostics.filter(d => d.severity !== 'warning'))
+			.toEqual([expect.objectContaining({ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', message: expect.stringContaining('macrostep') })])
+		expect(incomplete.diagnostics.some(d => d.counterexample))
+			.toBe(false)
+	})
+
+	it('independently rejects an unused declaration with behavior invalid outside the parent interface', () => {
+		const broken = {
+			kind: 'composition',
+			id: 'broken',
+			members: { a: 'switcher' },
+			events: { cancel: [{ member: 'a', event: 'on' }] },
+			routes: [{ from: { member: 'a', signal: 'on' }, to: [{ member: 'a', event: 'on' }] }],
+		} as const
+		const result = define({ ...synchronized, defs: { switcher, broken } })
+		expect(result.valid)
+			.toBe(false)
+		expect(result.diagnostics.find(d => d.severity === 'error'))
+			.toMatchObject({
+				code: 'ROUTE_EVENT_UNAVAILABLE',
+				path: ['defs', 'broken', 'routes', '0', 'to', '0'],
+				counterexample: { modelPath: ['defs', 'broken'], events: ['cancel'] },
+			})
+		expect(result.statistics.compiledModels)
+			.toBe(3)
+		expect(result.statistics.verifiedModels)
+			.toBe(2)
+	})
+
+	it('does not reject routing that is structurally valid but never triggered on reachable paths', () => {
+		const model = {
+			kind: 'composition',
+			id: 'root',
+			defs: { leaf, switcher },
+			members: { task: 'leaf', sink: 'switcher' },
+			events: { start: [{ member: 'task', event: 'start' }], impossible: [{ member: 'task', event: 'impossible' }] },
+			routes: [
+				{ from: { member: 'task', signal: 'impossible' }, to: [{ member: 'sink', event: 'off' }] },
+				{ from: { member: 'task', signal: 'started' }, to: [{ member: 'sink', event: 'off', optional: true }, { member: 'sink', event: 'on', optional: true }] },
+			],
+		} as const
+		const definition = valid(define(model))
+		expect(warningCodes(definition))
+			.toEqual(expect.arrayContaining([
+				['NEVER_ENABLED_EVENT', 'warning', ['events', 'impossible']],
+				['UNTRIGGERED_ROUTE', 'warning', ['routes', '0']],
+				['OPTIONAL_ROUTE_NEVER_DELIVERED', 'warning', ['routes', '1', 'to', '0']],
+			]))
+		expect(definition.diagnostics.some(d => d.code === 'OPTIONAL_ROUTE_NEVER_DELIVERED' && d.path.at(-1) === '1'))
+			.toBe(false)
+		expect(transition(definition, getInitialState(definition), 'start')?.transition.target)
+			.toEqual({ sink: 'on', task: 'working' })
+	})
+
+	it('does not warn when an optional route is skipped on one reachable path but delivered on another', () => {
+		const model = {
+			...synchronized,
+			events: { pulse: [{ member: 'a', event: 'stay' }], enable: [{ member: 'b', event: 'on' }] },
+			routes: [{ from: { member: 'a', signal: 'stay' }, to: [{ member: 'b', event: 'off', optional: true }] }],
+		} as const
+		const definition = valid(define(model))
+		expect(definition.diagnostics.some(d => d.code === 'OPTIONAL_ROUTE_NEVER_DELIVERED' || d.code === 'UNTRIGGERED_ROUTE'))
+			.toBe(false)
+		const first = transition(definition, getInitialState(definition), 'pulse')!
+		expect(first.trace[1]?.skipped)
+			.toHaveLength(1)
+		const enabled = transition(definition, first.transition.target, 'enable')!
+		const delivered = transition(definition, enabled.transition.target, 'pulse')!
+		expect(delivered.trace[1]?.skipped)
+			.toEqual([])
+		expect(delivered.transition.target)
+			.toEqual({ a: 'off', b: 'off' })
+	})
+
+	it('charges recursive engine work across a macrostep including dispatches, signal scans, canonical keys and skips', () => {
+		const config = {
+			...synchronized,
+			events: { go: [{ member: 'a', event: 'on' }] },
+			routes: [
+				{ from: { member: 'a', signal: 'on' }, to: [{ member: 'b', event: 'on' }] },
+				{ from: { member: 'b', signal: 'on' }, to: [{ member: 'b', event: 'on', optional: true }] },
+			],
+			emits: { aOn: { member: 'a', signal: 'on' }, bOn: { member: 'b', signal: 'on' } },
+		} as const
+		const compiled = compileConfig(config)
+		if (!compiled.compiled)
+			throw new Error('Fixture must compile.')
+		const initial = initialSnapshot(compiled.root, new EngineBudget(100))
+		// Work units are an internal accounting contract, not elapsed time:
+		// 5 setup + 21 first batch + 21 second batch + 9 skipped batch + 1 final check.
+		const exact = new EngineBudget(57)
+		const result = evaluateTransition(compiled.root, initial, 'go', exact)
+		expect(result.status)
+			.toBe('success')
+		expect(exact.used)
+			.toBe(57)
+		expect(evaluateTransition(compiled.root, initial, 'go', new EngineBudget(56)))
+			.toEqual({ status: 'incomplete', limit: 'work' })
+		const shared = new EngineBudget(100)
+		expect(evaluateTransition(compiled.root, initial, 'go', shared.macrostep(56)))
+			.toEqual({ status: 'incomplete', limit: 'macrostep' })
+		expect(shared.used)
+			.toBe(56)
+		const unexpected = new Error('unexpected failure')
+		const broken = new EngineBudget(100)
+		vi.spyOn(broken, 'consume')
+			.mockImplementation(() => { throw unexpected })
+		expect(() => evaluateTransition(compiled.root, initial, 'go', broken))
+			.toThrow(unexpected)
+	})
+
+	it('reports unreachable final, non-final dead ends and unused declarations without blocking execution', () => {
+		const unused = { kind: 'fsm', id: 'unused', initial: 'x', states: { x: {} } } as const
+		const noFinish = { kind: 'fsm', id: 'noFinish', initial: 'idle', states: { idle: {}, done: { type: 'final' } } } as const
+		const config = {
+			kind: 'composition',
+			id: 'root',
+			defs: { unused, noFinish },
+			members: { x: 'noFinish' },
+			finalMembers: ['x'],
+		} as const
+		const definition = valid(define(config))
+		expect(warningCodes(definition))
+			.toEqual(expect.arrayContaining([
+				['DEAD_END_STATE', 'warning', []],
+				['UNREACHABLE_FINAL', 'warning', []],
+				['UNREACHABLE_STATE', 'warning', ['defs', 'noFinish', 'states', 'done']],
+				['UNUSED_DEFINITION', 'warning', ['defs', 'unused']],
+			]))
+		expect(definition.diagnostics.find(d => d.code === 'DEAD_END_STATE' && d.path.length === 0)?.snapshot)
+			.toEqual({ x: 'idle' })
+		expect([...getDeadEndStates(definition)])
+			.toEqual([{ x: 'idle' }])
+		expect([...getFinalStates(definition)])
+			.toEqual([])
+		expect(definition.statistics)
+			.toMatchObject({ verifiedModels: 3, reachableSnapshots: 3, exploredTransitions: 0 })
+		const final = valid(define({ ...noFinish, initial: 'done' }))
+		expect([...getFinalStates(final)])
+			.toEqual([{ noFinish: 'done' }])
+		expect([...getDeadEndStates(final)])
+			.toEqual([])
+		expect(final.diagnostics.some(d => d.code === 'UNREACHABLE_FINAL' || d.code === 'DEAD_END_STATE'))
+			.toBe(false)
+	})
+})
+
+describe('shared validation budget and statistics', () => {
+	it('records actual partial compilation statistics for invalid input without a reachable index', () => {
+		const input = { ...leaf, id: '' }
+		const result = define(input)
+		expect(result.valid)
+			.toBe(false)
+		expect(result.data)
+			.toBe(input)
+		expect(result.statistics)
+			.toMatchObject({ status: 'partial', compiledModels: 0, verifiedModels: 0, reachableSnapshots: 0, exploredTransitions: 0, maxMacrostepWork: 0 })
+		expect(result.statistics.dataNodes)
+			.toBeGreaterThan(0)
+		expect(result.statistics.work)
+			.toBeGreaterThanOrEqual(result.statistics.dataNodes)
+		expect(result.diagnostics[0]?.code)
+			.toBe('INVALID_ID')
+		expect(Object.isFrozen(result.statistics))
+			.toBe(true)
+		expect(Object.isFrozen(result.diagnostics))
+			.toBe(true)
+	})
+
+	it('succeeds at exact measured limits and cannot reset counters for each model or transition', () => {
+		const baseline = valid(define(synchronized))
+		const { work, dataNodes, reachableSnapshots, exploredTransitions, maxMacrostepWork } = baseline.statistics
+		const exact = { maxWork: work, maxDataNodes: dataNodes, maxSnapshots: reachableSnapshots, maxTransitions: exploredTransitions, maxMacrostepWork }
+		expect(valid(define(synchronized, { validation: exact })).statistics)
+			.toEqual(baseline.statistics)
+		for (const [key, value] of Object.entries(exact) as [keyof typeof exact, number][]) {
+			const result = define(synchronized, { validation: { ...exact, [key]: value - 1 } })
+			expect(result.valid)
+				.toBe(false)
+			expect(result.statistics.status)
+				.toBe('partial')
+			expect(result.diagnostics.filter(d => d.severity !== 'warning'))
+				.toEqual([expect.objectContaining({ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete' })])
+			expect(() => getVerifiedModel(result))
+				.toThrow()
+		}
+		// Each model fits individually; their total does not.
+		expect(valid(define(switcher, { validation: { maxSnapshots: 2 } })).statistics.reachableSnapshots)
+			.toBe(2)
+		const partial = define(synchronized, { validation: { maxSnapshots: 2 } })
+		expect(partial.statistics)
+			.toMatchObject({ verifiedModels: 1, reachableSnapshots: 2, exploredTransitions: 6 })
+		expect(partial.diagnostics.at(-1))
+			.toMatchObject({ severity: 'incomplete', path: [], message: expect.stringContaining('snapshots') })
+		expect(partial.diagnostics.some(d => d.code === 'NEVER_ENABLED_EVENT'))
+			.toBe(false)
+	})
+
+	it.each([
+		[{ maxWork: 0 }, 'work'],
+		[{ maxWork: 2 }, 'work'],
+		[{ maxDataNodes: 1 }, 'snapshot'],
+		[{ maxDepth: 0 }, 'snapshot'],
+		[{ maxSnapshots: 0 }, 'snapshots'],
+		[{ maxTransitions: 0 }, 'transitions'],
+		[{ maxMacrostepWork: 0 }, 'macrostep'],
+	] as const)('reports incomplete, never valid, for limit %#', (validation, message) => {
+		const result = define(synchronized, { validation })
+		expect(result.valid)
+			.toBe(false)
+		expect(result.statistics.status)
+			.toBe('partial')
+		expect(result.diagnostics.at(-1))
+			.toMatchObject({ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', message: expect.stringContaining(message) })
+	})
+
+	it('limits expanded recursive member depth even when the raw config tree is shallow', () => {
+		const defs: Record<string, Config> = { leaf: switcher }
+		for (let i = 0; i < 12; i++)
+			defs[String(i)] = { kind: 'composition', id: String(i), members: { next: i === 0 ? 'leaf' : String(i - 1) } }
+		const config = { kind: 'composition', id: 'root', defs, members: { next: '11' } } as const
+		const result = define(config, { validation: { maxDepth: 7 } })
+		expect(result.valid)
+			.toBe(false)
+		expect(result.diagnostics.at(-1))
+			.toMatchObject({ severity: 'incomplete', message: expect.stringContaining('depth') })
+		expect(result.statistics.compiledModels)
+			.toBe(14)
+		expect(result.statistics.verifiedModels)
+			.toBeLessThan(14)
+		expect(valid(define(config)).statistics.verifiedModels)
+			.toBe(14)
+	})
+
+	it('rejects invalid option values without treating a programming error as model invalidity', () => {
+		for (const validation of [{ maxWork: -1 }, { maxSnapshots: 1.2 }, { maxTransitions: Infinity }, { maxDepth: 129 }, { maxDataNodes: NaN }, { maxMacrostepWork: -1 }] satisfies Partial<ValidationLimits>[]) {
+			expect(() => define(leaf, { validation }))
+				.toThrow(RangeError)
+		}
+	})
+
+	it('charges scoped macrosteps to the parent and distinguishes local from global limits', () => {
+		const global = new EngineBudget(5, 2)
+		global.consume(1)
+		const first = global.macrostep(2)
+		first.consume(2)
+		expect([global.used, first.used])
+			.toEqual([3, 2])
+		expect(() => first.consume())
+			.toThrow(expect.objectContaining({ limit: 'macrostep' }))
+		expect([global.used, first.used])
+			.toEqual([3, 2])
+		const second = global.macrostep(3)
+		second.consume(2)
+		expect([global.used, second.used])
+			.toEqual([5, 2])
+		expect(() => second.consume())
+			.toThrow(expect.objectContaining({ limit: 'work' }))
+		expect(second.used)
+			.toBe(2)
+		expect(() => second.checkDepth(2)).not.toThrow()
+		expect(() => second.checkDepth(3))
+			.toThrow(EngineBudgetExceeded)
+	})
+})
+
+describe('independent graph reachability properties', () => {
+	it('matches an independently enumerated FSM state/edge table, including unreachable edges', () => {
+		const stateKeys = ['a', 'b', 'c', 'd'] as const
+		const eventKeys = ['go', 'back'] as const
+		const target = fc.option(fc.constantFrom(...stateKeys), { nil: null })
+		fc.assert(fc.property(fc.array(fc.tuple(target, target), { minLength: 4, maxLength: 4 }), fc.constantFrom(...stateKeys), (table, initial) => {
+			const states = Object.fromEntries(stateKeys.map((key, i) => [key, { on: Object.fromEntries(eventKeys.flatMap((event, j) => table[i]![j] === null ? [] : [[event, table[i]![j]!]])) }]))
+			const definition = valid(define({ kind: 'fsm', id: 'f', initial, states }))
+			const reachable = new Set([initial])
+			const edges: { source: string, event: string, target: string }[] = []
+			for (const source of reachable) {
+				for (const event of [...eventKeys].sort()) {
+					const destination = table[stateKeys.indexOf(source)]![eventKeys.indexOf(event)]
+					if (destination !== null) {
+						reachable.add(destination!)
+						edges.push({ source, event, target: destination! })
+					}
+				}
+			}
+			expect([...getReachableStates(definition)].map(s => s.f))
+				.toEqual([...reachable])
+			expect([...getReachableTransitions(definition)].map(r => ({ source: r.transition.source.f, event: r.transition.event, target: r.transition.target.f })))
+				.toEqual(edges)
+			expect(getUnreachableStates(definition))
+				.toEqual(stateKeys.filter(s => !reachable.has(s)))
+			expect(definition.statistics.reachableSnapshots)
+				.toBe(reachable.size)
+			expect(definition.statistics.exploredTransitions)
+				.toBe(edges.length)
+		}), { seed: 20261130, numRuns: 300 })
+	})
+
+	it('matches all reachable bit states of small generated synchronized compositions', () => {
+		fc.assert(fc.property(fc.array(fc.tuple(fc.boolean(), fc.boolean(), fc.boolean()), { minLength: 1, maxLength: 5 })
+			.filter(masks => masks.every(mask => mask.some(Boolean))), (masks) => {
+			const members = { a: 'switcher', b: 'switcher', c: 'switcher' } as const
+			const events = Object.fromEntries(masks.map((mask, i) => [String(i), Object.keys(members)
+				.flatMap((member, bit) => mask[bit] ? [{ member, event: 'flip' }] : [])]))
+			const definition = valid(define({ kind: 'composition', id: 'root', defs: { switcher }, members, events }))
+			const reachable = new Set([0])
+			for (const value of reachable) {
+				for (const mask of masks)
+					reachable.add(value ^ mask.reduce((bits, set, bit) => bits | (set ? 1 << bit : 0), 0))
+			}
+			const toBits = (snapshot: Snapshot) => Object.keys(members)
+				.reduce((bits, key, bit) => bits | (snapshot[key] === 'on' ? 1 << bit : 0), 0)
+			expect([...getReachableStates(definition)].map(toBits))
+				.toEqual([...reachable])
+			expect([...getReachableTransitions(definition)])
+				.toHaveLength(reachable.size * masks.length)
+			expect(definition.statistics.reachableSnapshots)
+				.toBe(reachable.size + 2)
+		}), { seed: 20261130, numRuns: 200 })
+	})
+})
