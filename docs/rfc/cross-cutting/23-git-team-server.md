@@ -41,7 +41,7 @@
 
    | 設定 | 存放位置 | 理由 |
    | --- | --- | --- |
-   | 遠端 URL、認證、bot 的 commit 身分、fetch 間隔、預設分支的覆寫、認證的到期日 | 平台資料庫，認證加密保存（D120） | 屬於這個專案在這個平台上的連線；認證是機密，Workbench 只顯示指紋，log 裡不出現 |
+   | 遠端 URL、認證、bot 的 commit 身分（選填，預設 `specdesk <specdesk@specdesk.invalid>`，D217）、fetch 間隔、預設分支的覆寫、認證的到期日 | 平台資料庫，認證加密保存（D120） | 屬於這個專案在這個平台上的連線；認證是機密，Workbench 只顯示指紋，log 裡不出現 |
    | 長期分支和允許的 merge 方向（D28、D83）、預設目標分支、歸檔分支、能否核准自己的變更（D23） | Workspace 設定，進 repo | 是團隊的政策；修改政策本身也要經過核准並 merge |
 
    - 模組和 Partition 這類整個專案共用的判斷（例如 MCP 依模組列出工具）以專案預設分支上的版本為準；merge 前的驗證用 merge 結果本身的設定〔推得：D166〕。
@@ -123,6 +123,8 @@
 4. **squash**〔共識：D86〕：變更集內部的 commit 由服務自動產生，對人沒有意義；人審查和核准的單位是整個變更集。所以一次核准對應目標分支上的一個 commit，在平台上 revert 也只要 revert 一個普通 commit。每次寫入的細節留在服務的操作紀錄（D72）。分支合併仍然一律產生 merge commit（§5.1）。
 5. **崩潰和不一致**〔共識：D183〕：資料庫和 Git 不一致時以遠端 Git 為準。
    - 服務啟動和每次 fetch 後，比對目標分支上帶 `Specdesk-Change-Set` trailer 的 commit，把對應但還標成開啟的變更集自動標成已 merge，避免 merge 兩次。
+     - **merge commit 帶簽章**〔共識：D216〕：比照備份（D210），服務的 merge commit 帶 HMAC 簽章 trailer。只有 `Specdesk-Kind: change-set`、簽章驗得過的 commit 才把變更集標成已 merge；資料庫比遠端舊時也一樣認得出來。驗不過的只是「自稱已 merge」：不關掉變更集，擋住這個變更集的 merge，標出來交給人處理，因為有 push 權限的人可以偽造 trailer，關掉別人的變更集會連帶刪掉備份和 worktree。
+     - 判斷「push 有沒有落地」以遠端是否含有服務記下的那個 commit 為準；在 push 開始前讀到的遠端狀態不能拿來判定沒有落地〔推得：D183〕。
    - 本機的目標分支 ref 一律重設成遠端的位置；本機 commit 了但沒 push 成功的 merge 視為沒有發生，變更集維持開啟。
    - 交易日誌復原之後補一次 commit，worktree 不留下沒有 commit 的變更。補 commit 前依實際改到的資源推出分類、用寫入者當下的權限重新檢查；寫入者不明或已經沒有權限時，這些變更丟掉並記進操作紀錄，因為作者不明的內容不能進到變更集（22 §1.1）〔推得：D23、D178〕。clone 壞掉時保留下來的 worktree 也照這條規則處理沒有 commit 的變更。
 6. Review 歸檔的自動 merge（D74）和分支合併（§5.1）也排進同一個序列化的佇列。
@@ -143,7 +145,7 @@
    | Git flow | `develop`、`release/*`、`hotfix/*` | `release/*` → `main`、`develop`；`hotfix/*` → `main`、`develop` |
    | GitLab flow | `main` | `main` → `staging` → `production` |
 
-   - **分支樣式的語法**〔共識：D189〕：比照 GitHub ruleset 的 fnmatch 寫法。`*` 符合任意字元但不跨 `/`，`**` 可以跨 `/`，`?` 符合單一字元，`[0-9]` 是字元類別，其餘照字面比對；大小寫有別；比對分支的短名稱（不含 `refs/heads/`）。例如 `[0-9]*` 符合 `2.0`、`10.1`，`release/*` 符合 `release/2.0` 但不符合 `release/2.0/rc`。
+   - **分支樣式的語法**〔共識：D189〕：比照 GitHub ruleset 的 fnmatch 寫法。`*` 符合任意字元但不跨 `/`，`**` 可以跨 `/`，`?` 符合單一字元，`[0-9]` 是字元類別，其餘照字面比對；大小寫有別；比對分支的短名稱（不含 `refs/heads/`）。例如 `[0-9]*` 符合 `2.0`、`10.1`，`release/*` 符合 `release/2.0` 但不符合 `release/2.0/rc`。細節照 GitHub 用的 Ruby `File.fnmatch` 加 `FNM_PATHNAME`：`?` 和字元類別不符合 `/`，`[!…]`、`[^…]` 是反向的字元類別，`**/` 可以符合零層，所以 `**/main` 也符合 `main`；比對要在線性時間內完成〔推得：D189〕。
 3. **分支合併**：
    - 由有「分支合併」權限的人在 Workbench 執行，或用個人 token 透過 API 執行（D85、D122）；分支合併沒有作者，所以 D23 不適用，也不套用核准規則（見 [22 核准](22-access-approval.md)）。
    - **外部 commit**〔共識：D180〕：長期分支允許有人直接 push，所以「內容在來源分支已經核准」不一定成立。分支合併時，服務找出來源分支上自 merge base 以來、不是 specdesk 產生（沒有 `Specdesk-Kind` trailer）而且改到 Workspace 資料夾的 commit。有的話改成開合併變更集，這些 commit 改到的資源照核准規則核准，和解衝突時重新撰寫的資源一樣處理。部署文件建議長期分支只開放 bot push。
