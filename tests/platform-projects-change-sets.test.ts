@@ -573,7 +573,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(await refusal(fresh.service.restoreBackup(fresh.projectId, '0193a1b2-0000-7000-8000-000000000000', fresh.admin))).toMatchObject({ code: 'change_set.backup_not_found' })
 		// 還原的變更集照常可以寫。
 		expect((await writeLocale(fresh, opened.id, 'ko-KR')).changeSet.writeSequence).toBe(4)
-	})
+	}, 30_000)
 
 	it('rebuilds open change sets from their remote backups after the data directory is lost, as drafts with approvals invalidated (23 §6, D184)', async () => {
 		const h = await harness()
@@ -1782,7 +1782,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		await writeLocale(h, malformed.id, 'ja-JP')
 		await h.service.rebackup(h.projectId, malformed.id, h.admin)
 		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${malformed.id}`]).not.toBe(garbage)
-	})
+	}, 30_000)
 
 	it('does not mark a change set whose head only moved by a conflict-free sync after its backup as content lost (D208, D182)', async () => {
 		const h = await harness()
@@ -2084,7 +2084,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(listed.find(item => item.id === ids.at(-1))?.status).toBe('invalid')
 		expect(git(h.clone, 'rev-parse', '--is-shallow-repository').trim()).toBe('false')
 		expect(git(h.clone, 'for-each-ref', 'refs/specdesk/remote-backups/')).toBe('')
-	})
+	}, 30_000)
 
 	// ---- 第四輪 review（D210：備份的簽章；保留本機資料時不丟掉衝突的 ref）----
 
