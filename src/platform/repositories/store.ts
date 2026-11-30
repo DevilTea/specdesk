@@ -132,7 +132,20 @@ export function normalizeBotIdentity(raw: unknown): BotIdentity | null {
 	const trimmedEmail = email.trim()
 	if (trimmedName === '' || trimmedName.length > BOT_NAME_MAX_LENGTH || /[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(trimmedName)) throw invalid()
 	if (trimmedEmail.length > BOT_EMAIL_MAX_LENGTH || !/^[^\s<>@\p{Cc}]+@[^\s<>@\p{Cc}]+$/u.test(trimmedEmail)) throw invalid()
+	// git 寫 author 時會去掉頭尾的「雜訊」字元（空白、控制字元和 `.,:;<>"\'`），剩下空的就拒絕整個 commit（`empty ident name`）：
+	// 設定時就擋下，不要等到每一次 merge 都失敗（D217）。
+	if (stripGitIdentCrud(trimmedName) === '' || stripGitIdentCrud(trimmedEmail) === '') throw invalid()
 	return Object.freeze({ name: trimmedName, email: trimmedEmail })
+}
+
+/** git 的 `strbuf_addstr_without_crud`：去掉頭尾 ASCII 32 以下的字元和 `.,:;<>"\'`。 */
+function stripGitIdentCrud(value: string): string {
+	const crud = (char: string | undefined) => char !== undefined && (char.charCodeAt(0) <= 32 || '.,:;<>"\\\''.includes(char))
+	let start = 0
+	let end = value.length
+	while (start < end && crud(value[start])) start += 1
+	while (end > start && crud(value[end - 1])) end -= 1
+	return value.slice(start, end)
 }
 
 /**
