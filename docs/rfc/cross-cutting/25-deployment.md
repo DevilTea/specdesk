@@ -21,6 +21,7 @@
 - **映像**〔共識：D88〕：`ghcr.io/deviltea/specdesk`，部署和 CI 共用同一個映像。
 - **備份**〔共識：D87；D134 修訂〕：還沒 merge 的變更集會自動備份到遠端，但資料庫（帳號、成員、職責、token、加密的 Git 認證、進行中的留言串、操作紀錄）不在裡面。部署文件要建議定期備份：使用 SQLite 時備份資料目錄，使用 PostgreSQL 時備份資料庫；`SPECDESK_SECRET_KEY` 要另外保管，遺失時資料庫裡的 Git 認證就解不開（D120、D121）。備份用的是 `specdesk/<id>` 分支時，說明怎麼讓規格 repo 的 CI 略過它們（例如 GitLab 的 `workflow: rules`、GitHub Actions 的 `branches-ignore`）。
 - **Git 的擁有者檢查**：uiux 原本掛載主機的 repo，容器內的 `git` 會以「dubious ownership」拒絕執行。改成服務自己 clone 之後，repo 的擁有者就是容器內的使用者，這個問題應該不會再出現〔推論〕。
+  - **擁有者不符時**〔共識：D215〕：服務不設定 safe.directory，不放寬 git 的檢查。啟動時檢查資料目錄和每個 clone 的擁有者是目前執行的使用者，不是就拒絕啟動，並附上修正擁有者的指引；執行中 git 回應 dubious ownership 時當成本機設定錯誤，只記錄並標出，絕不刪掉重新 clone。部署文件要求不要換執行的 UID，還原備份時保留擁有者。
 - **網路**：
   - 容器內 listen `0.0.0.0`，必須用環境變數設定對外網址和允許的 origin（D121、D134）。
   - 只提供 plain HTTP，TLS 由 reverse proxy 處理；compose 範例附上 proxy。

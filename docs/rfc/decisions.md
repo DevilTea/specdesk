@@ -247,6 +247,7 @@
 | D212 | merge 之前，核准人可以撤回自己的核准，記進操作紀錄；不能撤回別人的核准 | [22](cross-cutting/22-access-approval.md) |
 | D213 | Workspace 至少要有一個 Partition，名稱在 Workspace 內不重複，沒有內容引用時可以刪除 | [20](cross-cutting/20-storage-identity.md) |
 | D214 | 移除 `specdesk init`，Workspace 只透過初始化變更集建立 | [23](cross-cutting/23-git-team-server.md) |
+| D215 | git 的擁有者檢查不放寬：啟動時資料目錄或 clone 的擁有者不是目前的使用者就拒絕啟動；執行中遇到 dubious ownership 當成本機設定錯誤，只記錄並標出，不重新 clone | [25](cross-cutting/25-deployment.md) |
 
 ## 既有、可以重用的決策
 
