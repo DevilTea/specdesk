@@ -650,7 +650,8 @@
       "rules_unavailable": "讀不到目標分支上的核准規則，修正之前暫停核准。",
       "category_unsatisfied": "這個分類的核准規則還沒滿足。",
       "unknown_resource": "這個變更集改到了沒有核准規則能涵蓋的檔案。",
-      "rule_needs_fix": "核准規則引用的職責已經不存在。修正之前，改成任何有核准權限的人都能滿足。"
+      "rule_needs_fix": "核准規則引用的職責已經不存在。修正之前，改成任何有核准權限的人都能滿足。",
+      "not_reconciled": "這個變更集有一次寫入還沒記下來。同步之後才會計算核准。"
     }
   },
   "diagnosticFallback": {
