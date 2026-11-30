@@ -11,6 +11,7 @@ import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
 import readyRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/ready.post'
 import approvalsPostRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/approvals.post'
 import mergeRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge.post'
+import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge-claim/dismiss.post'
 import repositoryPutRoute from '../server/api/projects/[slug]/repository.put'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
@@ -68,6 +69,7 @@ beforeAll(async () => {
 	router.post('/api/projects/:slug/change-sets/:changeSetId/ready', readyRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/approvals', approvalsPostRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/merge', mergeRoute)
+	router.post('/api/projects/:slug/change-sets/:changeSetId/merge-claim/dismiss', dismissClaimRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -145,5 +147,21 @@ describe('change set merges over HTTP', () => {
 		const commit = merged.body.commit as string
 		expect(git(g0.remote.path, 'show', '-s', '--format=%B', commit)).toContain(`via personal-token:${personal.body.token.id as string}\n`)
 		expect(git(g0.remote.path, 'show', '-s', '--format=%an <%ae>', commit).trim()).toBe('Spec Bot <spec-bot@example.com>')
+	}, 60_000)
+
+	it('dismisses a claimed merge over HTTP with the commit looked at (D218)', async () => {
+		const changeSet = await readyChangeSet(['i18n'])
+		const id = changeSet.id as string
+		git(g0.remote.workTree, 'checkout', '-q', 'main')
+		git(g0.remote.workTree, 'pull', '-q', '--ff-only', 'origin', 'main')
+		git(g0.remote.workTree, 'commit', '-q', '--allow-empty', '-m', `claim\n\nSpecdesk-Format: 1\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${id}\nSpecdesk-Target: main\n`)
+		git(g0.remote.workTree, 'push', '-q', 'origin', 'main')
+		const claimed = git(g0.remote.workTree, 'rev-parse', 'HEAD').trim()
+		await getServerRuntime().fetcher.fetchNow(g0.projectId)
+		const path = `/api/projects/${g0.slug}/change-sets/${id}/merge-claim/dismiss`
+		expect(await call('POST', path, adminHeaders, { commit: 'f'.repeat(40) })).toMatchObject({ status: 409, body: { code: 'change_set.merge_claim_changed' } })
+		expect((await call('POST', path, adminHeaders, {})).status).toBe(400)
+		expect(await call('POST', path, adminHeaders, { commit: claimed })).toMatchObject({ status: 200, body: { changeSet: { id, mergeClaimCommit: null } } })
+		expect(await call('POST', `/api/projects/${g0.slug}/change-sets/${id}/merge`, adminHeaders, {})).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
 	}, 60_000)
 })

@@ -1188,4 +1188,55 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		await quietly(() => h.fetcher.fetchNow(h.projectId))
 		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed })
 	}, GIT_HEAVY_MS)
+
+	it('lets the creator or a changeset.merge holder dismiss a claimed merge they looked at; the same commit no longer blocks, a new claim does (D218)', async () => {
+		const h = await harness()
+		// 只有 config 撰寫權限的成員開的變更集（他是建立者，沒有 changeset.merge）。
+		const writerRole = (await projects.createRole(h.projectId, { name: '設定撰寫', permissions: ['config.write'] }, CLI)).id
+		const writer = await account()
+		await projects.addMember(h.projectId, { accountId: writer.accountId, roleIds: [writerRole] }, CLI)
+		const opened = await h.service.open(h.projectId, { title: '啟用 UI 模組' }, writer)
+		const written = await h.service.write(h.projectId, opened.id, writer, { categories: ['config'], run: engine => setModules(engine, ['ui']) })
+		await h.service.markReady(h.projectId, opened.id, writer)
+		await h.approvals.approve(h.projectId, opened.id, { writeSequence: written.changeSet.writeSequence, targetGeneration: 0, roleIds: [h.settingsRole] }, h.admin)
+		const claim = (message: string) => pushToRemote(h.remote, workTree => writeFileSync(join(workTree, `claim-${randomBytes(2).toString('hex')}.txt`), 'x\n'), { message: `${message}\n\nSpecdesk-Format: 1\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${opened.id}\nSpecdesk-Target: main\n` })
+		const first = claim('第一個自稱的 merge')
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, opened.id)).toMatchObject({ state: 'open', mergeClaimCommit: first })
+		// 權限：Agent token 不行；不是建立者、也沒有 changeset.merge 的成員不行；不是成員的人找不到專案。
+		const agent = await tokens.create(h.projectId, { name: 'Agent', type: 'agent', expiresAt: Date.now() + 30 * DAY_MS, permissions: ['config.write'] }, writer)
+		const viaAgent: ProjectActor = { kind: 'account', accountId: writer.accountId, via: { tokenId: agent.token.id, projectId: h.projectId, permissions: ['config.write'] } }
+		expect(await refusal(h.merges.dismissClaim(h.projectId, opened.id, { commit: first }, viaAgent))).toMatchObject({ code: 'merge.agent_token' })
+		const other = await account()
+		await projects.addMember(h.projectId, { accountId: other.accountId, roleIds: [writerRole] }, CLI)
+		expect(await refusal(h.merges.dismissClaim(h.projectId, opened.id, { commit: first }, other))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
+		expect(await refusal(h.merges.dismissClaim(h.projectId, opened.id, { commit: first }, await account()))).toMatchObject({ code: 'project.not_found' })
+		// CAS：帶的不是目前標記的 commit（或格式不對）就拒絕。
+		expect(await refusal(h.merges.dismissClaim(h.projectId, opened.id, { commit: 'f'.repeat(40) }, writer))).toMatchObject({ code: 'change_set.merge_claim_changed' })
+		expect(await refusal(h.merges.dismissClaim(h.projectId, opened.id, { commit: 'not a commit' }, writer))).toMatchObject({ code: 'change_set.merge_claim_changed' })
+		expect(await store.get(h.projectId, opened.id)).toMatchObject({ mergeClaimCommit: first })
+		// 建立者看過之後解除：記進操作紀錄，同一個 commit 之後的 fetch 再看到也不再擋住。
+		expect(await h.merges.dismissClaim(h.projectId, opened.id, { commit: first }, writer)).toMatchObject({ id: opened.id, mergeClaimCommit: null })
+		expect((await auditOf(h.projectId, opened.id)).find(event => event.action === 'change_set.merge_claim_dismissed')).toMatchObject({ actor: { accountId: writer.accountId }, details: { commit: first, target: 'main' } })
+		expect(await refusal(h.merges.dismissClaim(h.projectId, opened.id, { commit: first }, writer))).toMatchObject({ code: 'change_set.merge_claim_changed' })
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, opened.id)).toMatchObject({ mergeClaimCommit: null })
+		// 新的自稱 merge 照樣擋住；有 changeset.merge 的人也能解除。一次出現兩個時先標最新的，解除它之後較舊、還沒解除的那個照樣擋住。
+		const second = claim('第二個自稱的 merge')
+		const third = claim('第三個自稱的 merge')
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, opened.id)).toMatchObject({ mergeClaimCommit: third })
+		expect((await refusal(h.merges.merge(h.projectId, opened.id, h.admin)) as MergeError).diagnostics.map(item => item.code)).toContain('merge.claimed')
+		await h.merges.dismissClaim(h.projectId, opened.id, { commit: third }, h.admin)
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, opened.id)).toMatchObject({ mergeClaimCommit: second })
+		await h.merges.dismissClaim(h.projectId, opened.id, { commit: second }, h.admin)
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		const merged = await quietly(() => h.merges.merge(h.projectId, opened.id, h.admin))
+		expect(merged.changeSet.state).toBe('merged')
+		expect(JSON.parse(git(h.remote.path, 'show', `${merged.commit}:.specdesk/workspace.json`))).toMatchObject({ modules: ['ui'] })
+		// 封存之後不能解除（封存中唯讀，29 §8）。
+		await quietly(() => h.lifecycle.archive(h.projectId, h.admin))
+		expect(await refusal(h.merges.dismissClaim(h.projectId, opened.id, { commit: second }, h.admin))).toMatchObject({ code: 'project.archived' })
+	}, GIT_HEAVY_MS)
 })

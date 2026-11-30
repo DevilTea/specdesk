@@ -66,7 +66,7 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  * 分支、寫入序號；`recovered` 是崩潰或 push 結果不明之後照遠端 Git 補記的，D183）、`change_set.merge_refused`（「退回」，
  * D206：合併前的限制擋下或 push 被遠端拒絕，`details.reason` 和診斷碼）、`change_set.merge_unconfirmed`（push 的結果不明，
  * 帶失敗的分類）、`change_set.merge_pending_cleared`（之後確定那次 push 沒有進到目標分支）、`change_set.merge_claim_unverified`
- * （目標分支上自稱是這個變更集的 merge、卻不是服務推的 commit，不採用）。
+ * （目標分支上自稱是這個變更集的 merge、簽章驗不過，不採用）、`change_set.merge_claim_dismissed`（人確認不是這個變更集的 merge 而解除，D218）。
  *
  * **不記的**：登入成功或失敗（D195，失敗交給頻率限制）；登出和 session 到期；平台設定的修改（29 §4：環境變數，改了
  * 要重新啟動，不進 audit log）；fetch 每一次的重試（只記失敗和恢復的轉換）。
@@ -151,6 +151,7 @@ export type AuditAction
 		| 'change_set.merge_unconfirmed'
 		| 'change_set.merge_pending_cleared'
 		| 'change_set.merge_claim_unverified'
+		| 'change_set.merge_claim_dismissed'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'

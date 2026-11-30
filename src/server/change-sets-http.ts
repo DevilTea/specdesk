@@ -43,6 +43,9 @@ import { getServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/change-sets/:changeSetId/merge`：`{}`。fetch、同步、檢查合併前的限制、squash 成一個 commit 推到
  *   目標分支。成功時回應 `{ changeSet, commit, recovered }`；限制沒有通過時 409 `merge.restrictions`，`diagnostics` 列出每一項
  *   （Workbench 用清單顯示還沒達成的項目）；push 被權限或分支保護拒絕時 409 `merge.push_rejected`，訊息是設定指引。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/merge-claim/dismiss`：`{ commit }` 解除自稱的 merge（D218）：建立者或有
+ *   `changeset.merge` 的人看過那個 commit、確認不是這個變更集的 merge 之後；`commit` 不是目前標記的那一個時 409
+ *   `change_set.merge_claim_changed`。
  */
 
 export type HttpChangeSetServices = Readonly<{ changeSets: () => ChangeSetService }>
@@ -156,6 +159,14 @@ export async function mergeChangeSetForHttp(event: H3Event, services: HttpMergeS
 	const body = await projectPayload(event, mergeSchema)
 	if (!body.ok) return body.response
 	return runProjectRoute(event, async actor => services.merges().merge(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
+}
+
+const dismissClaimSchema = z.object({ commit: z.string().max(200) }).strict()
+
+export async function dismissMergeClaimForHttp(event: H3Event, services: HttpMergeServices = mergeDefaults) {
+	const body = await projectPayload(event, dismissClaimSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => ({ changeSet: await services.merges().dismissClaim(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data, actor) }))
 }
 
 export function restoreChangeSetBackupForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {

@@ -55,6 +55,7 @@ export type ChangeSetErrorCode
 		| 'change_set.backup_changed'
 		| 'change_set.backups_disabled'
 		| 'change_set.merge_pending'
+		| 'change_set.merge_claim_changed'
 
 export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, number>> = Object.freeze({
 	'change_set.no_conflict': 409,
@@ -63,6 +64,7 @@ export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, n
 	'change_set.backup_changed': 409,
 	'change_set.backups_disabled': 409,
 	'change_set.merge_pending': 409,
+	'change_set.merge_claim_changed': 409,
 	'change_set.not_found': 404,
 	'change_set.closed': 409,
 	'change_set.invalid_title': 400,
@@ -130,6 +132,8 @@ export type ChangeSetRecord = Readonly<{
 	mergedCommit: string | null
 	/** 目標分支上自稱是這個變更集的 merge、卻不是服務推的 commit（不採用，P0-13）。 */
 	mergeClaimCommit: string | null
+	/** 人確認不是這個變更集 merge 而解除的自稱 merge（D218）：再看到時不擋住 merge。 */
+	mergeClaimsDismissed: readonly string[]
 	closedAt: number | null
 	closedBy: string | null
 	createdAt: number
@@ -138,6 +142,18 @@ export type ChangeSetRecord = Readonly<{
 
 /** 進行中的寫入：寫入者和這次新記下的作者分類（放棄這次寫入時刪掉它們）。 */
 export type PendingWriter = Readonly<{ accountId: string; via: Via; displayName: string; inserted: readonly string[] }>
+
+/** JSON 陣列的 commit（`merge_claims_dismissed`）；格式不對時當成空的。 */
+function parseCommitList(raw: string | null): readonly string[] {
+	if (raw === null) return Object.freeze([])
+	try {
+		const value = JSON.parse(raw) as unknown
+		return Object.freeze(Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [])
+	}
+	catch {
+		return Object.freeze([])
+	}
+}
 
 function parsePending(raw: string | null): PendingWriter | null {
 	if (raw === null) return null
@@ -192,6 +208,7 @@ function recordOf(row: ChangeSetsTable): ChangeSetRecord {
 		mergePending: row.merge_pending_commit === null || row.merge_pending_target === null ? null : Object.freeze({ commit: row.merge_pending_commit, target: row.merge_pending_target, sequence: Number(row.merge_pending_sequence ?? 0), at: Number(row.merge_pending_at ?? 0) }),
 		mergedCommit: row.merged_commit,
 		mergeClaimCommit: row.merge_claim_commit,
+		mergeClaimsDismissed: parseCommitList(row.merge_claims_dismissed),
 		closedAt: row.closed_at === null ? null : Number(row.closed_at),
 		closedBy: row.closed_by,
 		createdAt: Number(row.created_at),
@@ -799,6 +816,25 @@ export class ChangeSetStore {
 			await trx.updateTable('change_sets').set({ merge_claim_commit: commit }).where('id', '=', id).execute()
 			await this.#audit(trx, before, { kind: 'system' }, 'change_set.merge_claim_unverified', { commit, target: before.targetBranch }, now)
 			return true
+		})
+	}
+
+	/**
+	 * 解除自稱的 merge（D218）：建立者或有 `changeset.merge` 的人看過 `commit`，確認不是這個變更集的 merge。目前記的自稱 merge 不是
+	 * `commit`（已經換了、或已經解除）時拒絕（`change_set.merge_claim_changed`），由人重新看過。記住解除過的 commit，之後再看到它
+	 * 不再擋住 merge；記一筆 `change_set.merge_claim_dismissed`。
+	 */
+	async dismissMergeClaim(projectId: string, id: string, commit: string, actor: AuditActor): Promise<ChangeSetRecord> {
+		const now = this.#now()
+		return this.#transaction(async (trx) => {
+			const before = await this.#locked(trx, projectId, id)
+			if (before.state !== 'open') throw closed(before)
+			if (before.mergeClaimCommit !== commit)
+				throw new ChangeSetError('change_set.merge_claim_changed', before.mergeClaimCommit === null ? 'This change set has no claimed merge to dismiss.' : `The claimed merge of this change set is now ${before.mergeClaimCommit}, not ${commit}; look at it and decide again.`)
+			const dismissed = [...new Set([...before.mergeClaimsDismissed, commit])]
+			await trx.updateTable('change_sets').set({ merge_claim_commit: null, merge_claims_dismissed: JSON.stringify(dismissed), updated_at: now }).where('id', '=', id).execute()
+			await this.#audit(trx, before, actor, 'change_set.merge_claim_dismissed', { commit, target: before.targetBranch }, now)
+			return this.#locked(trx, projectId, id)
 		})
 	}
 

@@ -418,6 +418,11 @@ export interface ChangeSetsTable {
 	 * 由人判斷（偽造的 trailer、或資料庫來自比較舊的備份）。
 	 */
 	merge_claim_commit: string | null
+	/**
+	 * 人看過、確認不是這個變更集 merge 而解除的自稱 merge（D218，JSON 陣列的 commit）：之後的 fetch 再看到同一個 commit 不再擋住
+	 * merge；新的自稱 merge 照樣擋住。
+	 */
+	merge_claims_dismissed: string | null
 	closed_at: number | null
 	/** 放棄或 merge 的人：帳號 ID，或 `system`。 */
 	closed_by: string | null

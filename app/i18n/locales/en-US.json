@@ -638,7 +638,8 @@
       "backup_not_diverged": "The remote backup of this change set has not diverged; it is backed up as usual.",
       "backup_changed": "The remote backup changed again after the divergence was flagged, so it was not overwritten. Look at the new backup and decide again.",
       "backups_disabled": "Change set backups are turned off for this project, so nothing was backed up.",
-      "merge_pending": "A merge of this change set was pushed but its result is not confirmed yet. It is settled after the next fetch; until then the change set cannot change."
+      "merge_pending": "A merge of this change set was pushed but its result is not confirmed yet. It is settled after the next fetch; until then the change set cannot change.",
+      "merge_claim_changed": "The claimed merge changed since you looked at it, or there is none. Look at the current one and decide again."
     },
     "approval": {
       "stale": "The change set changed after you looked at it. Look at the current version and approve again.",

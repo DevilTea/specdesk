@@ -9,7 +9,7 @@ import { MERGE_PUSH_ATTEMPTS, MergeError, pushRejectedGuidance, type MergeRestri
 import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseMergeMessage, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
-import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isSymbolicRef, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isCommitId, isSymbolicRef, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { checkedOutBranch, commitsMentioning, createSquashCommit, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -130,6 +130,11 @@ export type MergeService = Readonly<{
 	afterFetch(projectId: string, info?: Readonly<{ order: number }>): Promise<void>
 	/** 服務啟動時：照本機最近一次 fetch 的結果確定還沒確定的 merge，再各 fetch 一次確定剩下的。 */
 	recoverOnStartup(): Promise<void>
+	/**
+	 * 解除自稱的 merge（D218）：建立者或有 `changeset.merge` 的人（session 或個人 token，Agent token 一律不行）看過 `commit`、確認不是
+	 * 這個變更集的 merge 之後，清掉標記、恢復可以 merge，記進操作紀錄。`commit` 要是目前標記的那一個（CAS）。
+	 */
+	dismissClaim(idOrSlug: string, id: string, input: Readonly<{ commit: unknown }>, actor: ProjectActor): Promise<ChangeSetView>
 	/** 封存流程（D185）：停止接受新的 merge。 */
 	stopMerges(projectId: string): void
 	resumeMerges(projectId: string): void
@@ -226,6 +231,15 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	 * 找不到專案。Agent token 一律拒絕；沒有 `changeset.merge` 時 `auth.scope_denied`。
 	 */
 	async function resolveMerger(projectId: string, actor: ProjectActor): Promise<Merger> {
+		const merger = await resolveActor(projectId, actor)
+		if (merger.tokenType === 'agent') throw new MergeError('merge.agent_token', 'Agent tokens cannot merge change sets (22 §1.2). Merge in the Workbench, or with a personal token through the API.')
+		if (!merger.permissions.includes('changeset.merge'))
+			throw new ProjectError('auth.scope_denied', 'Merging a change set needs `changeset.merge` in this project (22 §1.1).', { requiredKeys: ['changeset.merge'] })
+		return merger
+	}
+
+	/** 操作的人和他現在在這個專案的權限（每次讀資料庫；token 重新計算）；不是成員或 token 失效時當成找不到專案。 */
+	async function resolveActor(projectId: string, actor: ProjectActor): Promise<Merger> {
 		if (actor.kind !== 'account') throw notFound()
 		let merger: Merger
 		if (actor.via) {
@@ -242,9 +256,6 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			const displayName = await (await options.changeSets()).accountDisplayName(actor.accountId) ?? actor.accountId
 			merger = { identity: { accountId: actor.accountId, displayName, via: '' }, tokenType: null, permissions: membership.permissions, audit: actor }
 		}
-		if (merger.tokenType === 'agent') throw new MergeError('merge.agent_token', 'Agent tokens cannot merge change sets (22 §1.2). Merge in the Workbench, or with a personal token through the API.')
-		if (!merger.permissions.includes('changeset.merge'))
-			throw new ProjectError('auth.scope_denied', 'Merging a change set needs `changeset.merge` in this project (22 §1.1).', { requiredKeys: ['changeset.merge'] })
 		return merger
 	}
 
@@ -566,9 +577,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	// ---- 崩潰復原（23 §5 第 5 點、D216） ----
 
 	/**
-	 * 目標分支（最近一次 fetch 的遠端追蹤分支）上自稱是這個變更集 merge 的 commit（`base..目標分支`；base 不在 clone 裡時看目標分支
-	 * 最近的 commit），最多看 {@link CLAIM_SCAN_LIMIT} 個：trailer 是 `Specdesk-Kind: change-set`、這個 ID、這個目標分支。簽章驗得
-	 * 過的是服務自己的 merge（`signed`，D216）；其他的是自稱已 merge（`claim`，最新的那一個）。
+	 * 目標分支（最近一次 fetch 的遠端追蹤分支）整段歷史裡自稱是這個變更集 merge 的 commit，新的優先，最多看 {@link CLAIM_SCAN_LIMIT}
+	 * 個：trailer 是 `Specdesk-Kind: change-set`、這個 ID、這個目標分支。不只看 `base..目標分支`：同步之後 base 會移到這些 commit
+	 * 後面，還沒處理的自稱 merge 不能因此消失。簽章驗得過的是服務自己的 merge（`signed`，D216）；其他的是自稱已 merge（`claim`，
+	 * 人還沒解除的最新那一個，D218）。
 	 */
 	async function findMerges(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ signed?: string; claim?: string }>> {
 		const clone = layoutOf(projectId).clone
@@ -577,16 +589,15 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			const ref = `refs/remotes/origin/${record.targetBranch}`
 			const tip = await isSymbolicRef(s, clone, ref) ? undefined : await resolveCommit(s, clone, ref)
 			if (tip === undefined) return {}
-			const from = await resolveCommit(s, clone, record.baseCommit) !== undefined ? record.baseCommit : undefined
-			if (from === tip) return {}
-			const candidates = await commitsMentioning(s, clone, { ...(from ? { from } : {}), to: tip, text: `Specdesk-Change-Set: ${record.id}`, limit: CLAIM_SCAN_LIMIT })
+			const candidates = await commitsMentioning(s, clone, { to: tip, text: `Specdesk-Change-Set: ${record.id}`, limit: CLAIM_SCAN_LIMIT })
 			let claim: string | undefined
 			for (const candidate of candidates) {
 				const parsed = parseMergeMessage(candidate.message)
 				if (parsed?.changeSetId !== record.id || parsed.targetBranch !== record.targetBranch) continue
 				const read = await commitTreeParentsMessage(s, clone, candidate.commit)
 				if (verifyMergeMessage(signer, read.message, read.tree, read.parents)) return { signed: candidate.commit }
-				claim ??= candidate.commit
+				// 人確認過不是這個變更集 merge 的（D218）不再算；新的自稱 merge 照樣算。
+				if (!record.mergeClaimsDismissed.includes(candidate.commit)) claim ??= candidate.commit
 			}
 			return claim === undefined ? {} : { claim }
 		})
@@ -659,6 +670,32 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		if (fetchOrder !== undefined) await resetCheckout(projectId)
 	}
 
+	/** 解除自稱的 merge（D218，{@link MergeService.dismissClaim}）。 */
+	async function dismissClaim(idOrSlug: string, id: string, input: Readonly<{ commit: unknown }>, actor: ProjectActor): Promise<ChangeSetView> {
+		const project = await (await options.projects()).findProject(idOrSlug)
+		if (!project) throw notFound()
+		const projectId = project.id
+		const authorize = async () => {
+			const who = await resolveActor(projectId, actor)
+			if (who.tokenType === 'agent') throw new MergeError('merge.agent_token', 'Agent tokens cannot dismiss a claimed merge (22 §1.2). Dismiss it in the Workbench, or with a personal token through the API.')
+			return who
+		}
+		await authorize()
+		const commit = typeof input.commit === 'string' ? input.commit : ''
+		if (!isCommitId(commit)) throw new ChangeSetError('change_set.merge_claim_changed', 'Name the commit of the claimed merge you looked at (the full commit ID).')
+		if (!isUuidV7(id)) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
+		const changeSets = options.changeSetService()
+		return changeSets.withChangeSetLock(projectId, id, () => options.writeGate.shared(projectId, async () => {
+			await assertState(projectId, 'changeset.manage')
+			const who = await authorize()
+			const record = await requireOpen(projectId, id)
+			if (record.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
+				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` dismisses a claimed merge (D218).', { requiredKeys: ['changeset.merge'] })
+			const updated = await (await options.changeSets()).dismissMergeClaim(projectId, id, commit, who.audit)
+			return viewOf(updated)
+		}))
+	}
+
 	async function recoverOnStartup(): Promise<void> {
 		let projects: readonly string[]
 		try { projects = await (await options.changeSets()).projectsWithPendingMerges() }
@@ -675,6 +712,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 
 	return Object.freeze({
 		merge,
+		dismissClaim,
 		afterFetch: (projectId: string, info?: Readonly<{ order: number }>) => recover(projectId, info?.order),
 		recoverOnStartup,
 		stopMerges(projectId: string) {
