@@ -46,7 +46,7 @@ import type { ProjectWriteGate } from './write-gate'
  * **步驟**（23 §5 第 2 點），每一次嘗試：
  * 1. fetch（`fetchNow`，和定期的 fetch 排隊）；失敗時不 merge（`merge.fetch_failed`）。
  * 2. 照剛 fetch 的遠端確定（{@link settle}）：目標分支上已經有這個變更集簽章驗得過的 merge（D216；上一次結果不明，或資料庫比遠端
- *    舊）就標成已 merge、不再 push（不會 merge 兩次）。結果不明的紀錄還在（這次 fetch 判定不了）就不 merge。
+ *    舊）就標成已 merge、不再 push（不會 merge 兩次）。結果不明的紀錄還在（這次 fetch 判定不了）就不 merge（記下 commit 時拒絕，`change_set.merge_pending`）。
  * 3. 同步到最新的目標分支（`syncHeld`，D133、D176）；有衝突就停止（合併前的限制）。
  * 4. 合併前的限制（22 §3，第 0 階段生效的部分，D187；`src/platform/change-sets/merge.ts` 的表格），全部沒通過的項目一次回傳
  *    （`merge.restrictions`），記成「退回」（`change_set.merge_refused`，D206）。
@@ -311,7 +311,6 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		const settled = await settle(projectId, record, fetchOrder)
 		if (settled.merged) return { kind: 'done', result: { changeSet: await viewOf(settled.merged), commit: settled.merged.mergedCommit!, recovered: true }, target: settled.merged.targetBranch }
 		record = await requireOpen(projectId, id)
-		if (record.mergePending !== null) throw new ChangeSetError('change_set.merge_pending', 'A previous merge of this change set was pushed and its result is not confirmed yet; it is settled after the next fetch.')
 		if (attempt > MERGE_PUSH_ATTEMPTS) {
 			// non-fast-forward 重試到上限（這一輪只用來確定上一次 push 的結果）。
 			await store.recordMergeRefused(projectId, id, { reason: 'non_fast_forward', attempts: MERGE_PUSH_ATTEMPTS, sequence: record.writeSequence }, merger.audit)
