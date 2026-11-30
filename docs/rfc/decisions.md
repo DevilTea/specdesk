@@ -243,6 +243,10 @@
 | D208 | 資料目錄遺失而開啟中的變更集沒有遠端備份時，變更集保持開啟、內容回到目標分支的版本、回到草稿、核准作廢，Workbench 和操作紀錄標明內容丟失，由人決定重寫或放棄 | [23](cross-cutting/23-git-team-server.md) |
 | D209 | 不是服務自己推的（外來的）變更集備份，只能用本機的內容重新備份或放棄變更集，放棄時不刪外來的備份；「採用外來的備份」列入 backlog | [23](cross-cutting/23-git-team-server.md) |
 | D210 | 變更集的遠端備份帶 HMAC 簽章（`SPECDESK_SECRET_KEY` 導出的子金鑰，目前和舊的金鑰都接受）；只有驗得過簽章的備份才自動採用為自己的，是自己備份鏈的後代不夠 | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md)、[29](cross-cutting/29-platform-accounts.md) |
+| D211 | 「不同的人」開關關閉時，一個職責在同一分類只填一個條件；同一個人要滿足兩個條件，要勾兩個職責 | [22](cross-cutting/22-access-approval.md) |
+| D212 | merge 之前，核准人可以撤回自己的核准，記進操作紀錄；不能撤回別人的核准 | [22](cross-cutting/22-access-approval.md) |
+| D213 | Workspace 至少要有一個 Partition，名稱在 Workspace 內不重複，沒有內容引用時可以刪除 | [20](cross-cutting/20-storage-identity.md) |
+| D214 | 移除 `specdesk init`，Workspace 只透過初始化變更集建立 | [23](cross-cutting/23-git-team-server.md) |
 
 ## 既有、可以重用的決策
 

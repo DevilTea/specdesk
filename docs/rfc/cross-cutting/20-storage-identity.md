@@ -88,6 +88,7 @@
 - 每個 View 屬於一個 Partition。
 - 每個 Partition 最多指定一個 Design System（UI 模組啟用時）和一份字典（i18n 模組啟用時）；多個 Partition 可以整份共用同一個。
 - Partition 有內部 ID，名稱可以隨時修改（D57）。
+- 〔共識：D213〕Workspace 至少要有一個 Partition；名稱在 Workspace 內不重複；沒有任何內容引用時可以刪除（第 0 階段還沒有會引用 Partition 的內容）。
 - 〔共識：D156〕交接可以用 Partition 當作範圍，展開方式見 [18](../domains/18-handoff.md) §2。
 
 ## 6. 初始化流程〔共識：D56〕
