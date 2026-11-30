@@ -187,6 +187,9 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		gitLock,
 		allowLocalRemotes,
 		fetchNow: projectId => fetcher.fetchNow(projectId),
+		fetchOrder: projectId => fetcher.fetchOrder(projectId),
+		// merge commit 的簽章（D216）用平台設定的 `SPECDESK_SECRET_KEY` 導出的另一把子金鑰；簽或驗證時才讀。
+		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		...(options.git ? { git: options.git } : {}),
 	})
 	const projects = createProjectRuntimeRegistry({
@@ -211,8 +214,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// fetch 之後：先照遠端 Git 確定結果不明的 merge（P0-13，23 §5 第 5 點；同步之前，目標分支上已經有它的 merge 時不會被當成
 		// 衝突），再看專案預設分支上有沒有出現 Workspace（未初始化 → 正常，P0-15），最後同步目標分支前進的變更集（D133）。
 		// 失敗只記 log，不擋後面的步驟。
-		onFetched: async (projectId) => {
-			await merges.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: settling the merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
+		onFetched: async (projectId, info) => {
+			await merges.afterFetch(projectId, info).catch((error: unknown) => diagnostics.warn(`specdesk: settling the merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await workspaceSettings.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: checking the Workspace of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await changeSets.afterFetch(projectId)
 			await options.onFetched?.(projectId)

@@ -21,12 +21,12 @@ export type CommitIdentity = Readonly<{ name: string; email: string }>
 
 /**
  * squash commit（D86）：樹和 `treeOf` 相同，唯一的 parent 是 `parent`，author 和 committer 都是 `identity`。`-c user.*` 放在
- * {@link WRITE_CONFIG} 後面，蓋掉服務內部的身分。不移動任何 ref。
+ * {@link WRITE_CONFIG} 後面，蓋掉服務內部的身分。`message` 拿到 tree 和 parents，回傳完整的訊息（加上簽章，D216）。不移動任何 ref。
  */
-export async function createSquashCommit(session: GitSession, cwd: string, input: Readonly<{ treeOf: string; parent: string; message: string; identity: CommitIdentity }>): Promise<string> {
+export async function createSquashCommit(session: GitSession, cwd: string, input: Readonly<{ treeOf: string; parent: string; message: (tree: string, parents: readonly string[]) => string; identity: CommitIdentity }>): Promise<string> {
 	const tree = check('read the tree', await session.run(['rev-parse', '--verify', '--end-of-options', `${input.treeOf}^{tree}`], { cwd })).trim()
 	const identity = ['-c', `user.name=${input.identity.name}`, '-c', `user.email=${input.identity.email}`]
-	return check('create the merge commit', await session.run([...WRITE_CONFIG, ...identity, 'commit-tree', tree, '-p', input.parent, '-m', input.message], { cwd })).trim()
+	return check('create the merge commit', await session.run([...WRITE_CONFIG, ...identity, 'commit-tree', tree, '-p', input.parent, '-m', input.message(tree, [input.parent])], { cwd })).trim()
 }
 
 /**
@@ -68,8 +68,8 @@ export async function resetCheckoutKeep(session: GitSession, clone: string, comm
  * `from..to` 之間 trailer 提到這個變更集 ID 的 commit（最多 `limit` 個，新的優先；崩潰復原時找「自稱是這個變更集的 merge」的
  * commit，23 §5 第 5 點）。只用字面比對找候選，呼叫端再照 trailer 確認（`parseMergeMessage`）。
  */
-export async function commitsMentioning(session: GitSession, cwd: string, input: Readonly<{ from: string; to: string; text: string; limit: number }>): Promise<readonly Readonly<{ commit: string; message: string }>[]> {
-	const out = check('search the target history', await session.run(['log', '--no-color', '-F', `--grep=${input.text}`, `--max-count=${input.limit}`, '--format=%H', `${input.from}..${input.to}`], { cwd }))
+export async function commitsMentioning(session: GitSession, cwd: string, input: Readonly<{ from?: string; to: string; text: string; limit: number }>): Promise<readonly Readonly<{ commit: string; message: string }>[]> {
+	const out = check('search the target history', await session.run(['log', '--no-color', '-F', `--grep=${input.text}`, `--max-count=${input.limit}`, '--format=%H', input.from === undefined ? input.to : `${input.from}..${input.to}`], { cwd }))
 	const commits = out.split('\n').map(line => line.trim()).filter(isCommitId)
 	const result: { commit: string; message: string }[] = []
 	for (const commit of commits) result.push({ commit, message: await commitMessage(session, cwd, commit) })

@@ -7,7 +7,8 @@ import { inspect } from 'node:util'
  * - 主金鑰是 base64（標準或 URL-safe 字母表，padding 可有可無），解碼後至少 32 bytes。
  * - 用 HKDF-SHA256 導出兩把互相獨立的子金鑰，`info` 標籤不同：一把簽 session，一把加密 Git 認證；另外導出一把
  *   只用來計算 Git 認證指紋（HMAC）的子金鑰，指紋不能拿來離線猜 token（29 §4〔推得：D187〕）；一把只用來簽變更集的
- *   遠端備份（HMAC，D210）。
+ *   遠端備份（HMAC，D210）；一把只用來簽變更集 merge 進目標分支的 squash commit（HMAC，D216）。merge 和備份各用一把子金鑰
+ *   （`info` 不同），一種簽章拿到另一種用途一定驗不過。
  *   另外導出一個公開的 key id，讓密文記得自己是哪一把主金鑰加密的；key id 是 HKDF 的輸出，
  *   不能反推主金鑰。
  * - 輪替（D187）：目前的金鑰加上一份舊金鑰清單。Git 認證解密時依密文的 key id 找目前或舊的金鑰，
@@ -32,6 +33,7 @@ const INFO_KEY_ID = 'specdesk/key-id/v1'
 const INFO_GIT_CREDENTIAL_FINGERPRINT = 'specdesk/git-credential-fingerprint/v1'
 /** 變更集遠端備份的簽章（HMAC，D210）：只有驗得過的備份才自動採用為服務自己的。 */
 const INFO_CHANGE_SET_BACKUP_SIGNING = 'specdesk/change-set-backup-signing/v1'
+const INFO_CHANGE_SET_MERGE_SIGNING = 'specdesk/change-set-merge-signing/v1'
 const SUBKEY_BYTES = 32
 const KEY_ID_BYTES = 8
 
@@ -90,15 +92,17 @@ export function deriveSubkeys(master: Uint8Array): DerivedSubkeys {
 	}
 }
 
-type KeyGeneration = Readonly<{ keyId: string; session: KeyObject; credential: KeyObject; fingerprint: KeyObject; backup: KeyObject }>
+type KeyGeneration = Readonly<{ keyId: string; session: KeyObject; credential: KeyObject; fingerprint: KeyObject; backup: KeyObject; merge: KeyObject }>
 
 function generationOf(master: Uint8Array): KeyGeneration {
 	const subkeys = deriveSubkeys(master)
 	const fingerprintKey = Buffer.from(hkdfSync('sha256', master, HKDF_SALT, Buffer.from(INFO_GIT_CREDENTIAL_FINGERPRINT, 'utf8'), SUBKEY_BYTES))
 	const backupKey = Buffer.from(hkdfSync('sha256', master, HKDF_SALT, Buffer.from(INFO_CHANGE_SET_BACKUP_SIGNING, 'utf8'), SUBKEY_BYTES))
-	const generation = { keyId: subkeys.keyId, session: createSecretKey(subkeys.sessionSigning), credential: createSecretKey(subkeys.gitCredentialEncryption), fingerprint: createSecretKey(fingerprintKey), backup: createSecretKey(backupKey) }
+	const mergeKey = Buffer.from(hkdfSync('sha256', master, HKDF_SALT, Buffer.from(INFO_CHANGE_SET_MERGE_SIGNING, 'utf8'), SUBKEY_BYTES))
+	const generation = { keyId: subkeys.keyId, session: createSecretKey(subkeys.sessionSigning), credential: createSecretKey(subkeys.gitCredentialEncryption), fingerprint: createSecretKey(fingerprintKey), backup: createSecretKey(backupKey), merge: createSecretKey(mergeKey) }
 	fingerprintKey.fill(0)
 	backupKey.fill(0)
+	mergeKey.fill(0)
 	subkeys.sessionSigning.fill(0)
 	subkeys.gitCredentialEncryption.fill(0)
 	return generation
@@ -178,6 +182,10 @@ function backupSigningMessage(message: string): Buffer {
 	return Buffer.from(`specdesk change-set backup ${SEALED_VERSION}\0${message}`, 'utf8')
 }
 
+function mergeSigningMessage(message: string): Buffer {
+	return Buffer.from(`specdesk change-set merge ${SEALED_VERSION}\0${message}`, 'utf8')
+}
+
 function credentialAad(keyId: string, context: string): Buffer {
 	return Buffer.from(`specdesk git credential ${SEALED_VERSION}\0${keyId}\0${context}`, 'utf8')
 }
@@ -202,6 +210,8 @@ export class SecretKeyring {
 	readonly sessions: SessionSigner
 	readonly gitCredentials: CredentialCipher
 	readonly changeSetBackups: BackupSigner
+	/** 簽變更集 merge 的 squash commit（D216），介面和備份相同，金鑰是另一把子金鑰。 */
+	readonly changeSetMerges: BackupSigner
 
 	private constructor(current: KeyGeneration, previous: readonly KeyGeneration[]) {
 		this.#current = current
@@ -227,9 +237,15 @@ export class SecretKeyring {
 		})
 		this.changeSetBackups = Object.freeze({
 			sign: (message: string) => `${SEALED_VERSION}.${this.#current.keyId}.${createHmac('sha256', this.#current.backup).update(backupSigningMessage(message)).digest('base64url')}`,
-			verify: (message: string, signature: string) => this.#verifyBackup(message, signature),
+			verify: (message: string, signature: string) => this.#verifyHmac('backup', message, signature),
 			toJSON: () => REDACTED,
 			[inspect.custom]: () => '[BackupSigner]',
+		})
+		this.changeSetMerges = Object.freeze({
+			sign: (message: string) => `${SEALED_VERSION}.${this.#current.keyId}.${createHmac('sha256', this.#current.merge).update(mergeSigningMessage(message)).digest('base64url')}`,
+			verify: (message: string, signature: string) => this.#verifyHmac('merge', message, signature),
+			toJSON: () => REDACTED,
+			[inspect.custom]: () => '[MergeSigner]',
 		})
 		Object.freeze(this)
 	}
@@ -260,13 +276,15 @@ export class SecretKeyring {
 		return timingSafeEqual(presented, expected)
 	}
 
-	#verifyBackup(message: string, signature: string): boolean {
+	#verifyHmac(use: 'backup' | 'merge', message: string, signature: string): boolean {
 		if (typeof message !== 'string' || typeof signature !== 'string') return false
 		const match = BACKUP_SIGNATURE_PATTERN.exec(signature)
 		const presented = match ? decodeCanonicalBase64url(match[2]!, BACKUP_SIGNATURE_BYTES) : undefined
 		const generation = match ? this.#byKeyId.get(match[1]!) : undefined
 		if (!presented || !generation) return false
-		const expected = createHmac('sha256', generation.backup).update(backupSigningMessage(message)).digest()
+		const expected = use === 'backup'
+			? createHmac('sha256', generation.backup).update(backupSigningMessage(message)).digest()
+			: createHmac('sha256', generation.merge).update(mergeSigningMessage(message)).digest()
 		return timingSafeEqual(presented, expected)
 	}
 

@@ -657,6 +657,7 @@
       "not_reconciled": "這個變更集有一次寫入還沒記下來。同步之後才會計算核准。"
     },
     "merge": {
+      "claimed": "目標分支上有一個自稱是這個變更集 merge、簽章卻驗不過的 commit。要有人先處理，這個變更集才能 merge。",
       "agent_token": "Agent token 不能 merge。請在 Workbench merge，或用個人 token 透過 API merge。",
       "restrictions": "這個變更集還不能 merge，請看還沒達成的項目。",
       "push_rejected": "Git 主機因為權限或分支保護拒絕了這次 push。請讓服務的金鑰或 token 能 push 到目標分支（包括繞過分支保護），再 merge 一次。",

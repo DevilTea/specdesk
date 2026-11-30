@@ -657,6 +657,7 @@
       "not_reconciled": "The change set has a write that is not recorded yet. Sync it before its approvals are counted."
     },
     "merge": {
+      "claimed": "The target branch has a commit that claims to be this change set's merge without a valid signature. Someone has to look at it before this change set can be merged.",
       "agent_token": "Agent tokens cannot merge. Merge in the Workbench, or with a personal token through the API.",
       "restrictions": "The change set cannot be merged yet. See the items that are not met.",
       "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service key or token to push to the target branch, including past its protection, then merge again.",

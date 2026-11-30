@@ -740,16 +740,14 @@ export class ChangeSetStore {
 
 	/**
 	 * merge 完成（squash commit 已經在目標分支上，D86）：狀態改成已 merge、記下 commit，刪掉衝突和進行中的核准（核准人已經寫進
-	 * trailer，22 §2.1），記一筆 `change_set.merged`。`recovered` 是崩潰或 push 結果不明之後，照遠端 Git 補記的（23 §5 第 5 點）。
-	 * 只接受記下的那個 commit（`merge_pending_commit`），不接受其他 commit 把變更集關掉。
+	 * trailer，22 §2.1），記一筆 `change_set.merged`。`recovered` 是崩潰、push 結果不明或資料庫比遠端舊之後，照遠端 Git 補記的
+	 * （23 §5 第 5 點）。`commit` 由呼叫端確認過是這個變更集簽章驗得過的 merge（D216，`merge.ts`）。
 	 */
 	async markMerged(projectId: string, id: string, input: Readonly<{ commit: string; recovered: boolean; details?: AuditEventInput['details'] }>, actor: AuditActor): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
 			if (before.state !== 'open') throw closed(before)
-			if (before.mergePending?.commit !== input.commit)
-				throw new ChangeSetError('change_set.merge_pending', 'This commit is not the merge this server recorded for the change set, so the change set is not marked as merged.')
 			await trx.updateTable('change_sets').set({
 				state: 'merged',
 				merged_commit: input.commit,
@@ -763,7 +761,7 @@ export class ChangeSetStore {
 			}).where('id', '=', id).execute()
 			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
 			await deleteApprovalRows(trx, [id])
-			await this.#audit(trx, before, actor, 'change_set.merged', { commit: input.commit, target: before.mergePending.target, sequence: before.writeSequence, targetGeneration: before.targetGeneration, recovered: input.recovered, ...input.details }, now)
+			await this.#audit(trx, before, actor, 'change_set.merged', { commit: input.commit, target: before.targetBranch, sequence: before.writeSequence, targetGeneration: before.targetGeneration, recovered: input.recovered, ...input.details }, now)
 			return this.#locked(trx, projectId, id)
 		})
 	}

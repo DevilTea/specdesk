@@ -8,6 +8,7 @@ import type { Diagnostic } from '../../domain/validation'
  *
  * | 診斷碼 | 檢查 |
  * | --- | --- |
+ * | `merge.claimed` | 目標分支上有自稱是這個變更集 merge、簽章驗不過的 commit（D216）：擋住，交給人處理 |
  * | `merge.draft` | 變更集不是草稿，已標成「可以審查」（D132、D145） |
  * | `merge.conflicts` | 已同步到目標分支最新狀態，沒有未解決的衝突（D133、D176） |
  * | `merge.approvals` | 核准規則（22 §2.1，D124）；「核准之後沒有新的寫入」由核准帶的寫入序號和目標世代涵蓋（D182）。另外附上核准的診斷（`approval.*`） |
@@ -51,7 +52,8 @@ export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> =
 
 /** 合併前限制的診斷碼（上面的表格）。 */
 export type MergeRestrictionCode
-	= | 'merge.draft'
+	= | 'merge.claimed'
+		| 'merge.draft'
 		| 'merge.conflicts'
 		| 'merge.approvals'
 		| 'merge.direction'
