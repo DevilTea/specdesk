@@ -19,7 +19,7 @@ import { ProjectStateError } from '../src/platform/projects/state'
 import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
 import { ProjectRepositoryStore } from '../src/platform/repositories/store'
 import { SecretKeyring } from '../src/platform/secret-key'
-import { createApprovalService, type ApprovalService } from '../src/server/projects/approvals'
+import { createApprovalService, workspaceApprovalRules, type ApprovalService } from '../src/server/projects/approvals'
 import { createChangeSetService, type ChangeSetService, type ChangeSetServiceOptions } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
@@ -27,6 +27,7 @@ import { createProjectGitLock } from '../src/server/projects/git-lock'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createProjectLifecycle } from '../src/server/projects/lifecycle'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createWorkspaceSettingsService } from '../src/server/projects/workspace-settings'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
@@ -52,7 +53,7 @@ type Account = Extract<ProjectActor, { kind: 'account' }>
 
 async function setLocale(engine: FileNativePersistence, locale: string): Promise<void> {
 	const current = (await engine.workspace.read('workspace'))!
-	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, i18n: { ...current.resource.i18n, defaultLocale: locale } } as WorkspaceManifest })
+	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, i18n: { defaultLocale: locale } } as WorkspaceManifest })
 	if (!result.ok) throw new Error('revision conflict')
 }
 
@@ -123,7 +124,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 	type Harness = Awaited<ReturnType<typeof harness>>
 
 	/** 走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、核准服務和定期 fetch。`rules` 是目標分支上的核准規則。 */
-	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; service?: Partial<ChangeSetServiceOptions> }> = {}) {
+	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; service?: Partial<ChangeSetServiceOptions>; realRules?: boolean }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -170,6 +171,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 			...options.service,
 		})
 		holder.service = service
+		const workspaceRules = workspaceApprovalRules(createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => service, dataDirectory: home, gitLock }))
 		const rules: { value: ApprovalSettings | undefined | Error; calls: string[] } = { value: undefined, calls: [] }
 		// 核准服務要變更集的鎖時通知測試（確認核准在鎖裡進行，不靠時間）。
 		const lockRequests: { onRequest?: (id: string) => void } = {}
@@ -186,6 +188,8 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 			writeGate,
 			rules: async (projectId, targetBranch) => {
 				rules.calls.push(`${projectId}:${targetBranch}`)
+				// `realRules`：和伺服器一樣讀目標分支上的 Workspace 設定（P0-15）；其他測試用 `rules.value` 直接給規則。
+				if (options.realRules) return workspaceRules(projectId, targetBranch)
 				if (rules.value instanceof Error) throw rules.value
 				return rules.value
 			},
@@ -679,6 +683,95 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		h.rules.value = { categories: { config: [] } }
 		expect(await h.approvals.evaluateForMerge(h.projectId, changeSet.id)).toMatchObject({ satisfied: true, categories: [{ category: 'config', required: false }] })
 	})
+
+	/** 在遠端的分支上改 Workspace 設定的 `approvals`（直接 push，例如之前 merge 的變更集），再 fetch。 */
+	async function pushApprovals(h: Harness, approvals: unknown, branch = 'main'): Promise<void> {
+		pushToRemote(h.remote, (workTree) => {
+			const path = join(workTree, '.specdesk', 'workspace.json')
+			const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+			writeFileSync(path, `${JSON.stringify({ ...manifest, approvals }, null, '\t')}\n`)
+		}, branch)
+		await h.fetcher.fetchNow(h.projectId)
+	}
+
+	it('reads the real Workspace settings on the target branch: a role and a permission condition, distinctApprovers, allowSelfApproval false (P0-15, D23, D124, D166, D177)', async () => {
+		const h = await harness({ realRules: true })
+		const roleA = await role(h.projectId, '設定甲', ['config.approve'])
+		const roleB = await role(h.projectId, '設定乙', ['config.approve'])
+		const settings = await templateRole(h.projectId, 'project-settings')
+		await pushApprovals(h, { allowSelfApproval: false, distinctApprovers: true, rules: { config: [{ kind: 'role', roleId: roleA, count: 1 }, { kind: 'permission', count: 1 }] } })
+		const changeSet = await readyChangeSet(h)
+		const status = await h.approvals.status(h.projectId, changeSet.id, h.admin)
+		expect(status).toMatchObject({ satisfied: false, rules: { source: 'workspace', selfApproval: 'deny', distinctApprovers: true } })
+		expect(status.categories[0]!.conditions.map(condition => [condition.kind, condition.roleId, condition.count])).toEqual([['role', roleA, 1], ['permission', null, 1]])
+		// 作者（管理者寫了 config）不能核准自己寫的分類。
+		expect(await refusal(h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, h.admin))).toMatchObject({ code: 'approval.self_approval' })
+		// 開關打開：同一個人勾兩個職責只填一個條件。
+		const both = await memberWith(h.projectId, [roleA, roleB])
+		expect((await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [roleA, roleB] }, both)).evaluation.satisfied).toBe(false)
+		const other = await memberWith(h.projectId, [roleB])
+		const done = await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [roleB] }, other)
+		expect(done.evaluation.satisfied).toBe(true)
+		expect((await h.approvals.evaluateForMerge(h.projectId, changeSet.id)).satisfied).toBe(true)
+	}, 30_000)
+
+	it('reads the rules of the new target after a retarget (D166, D182)', async () => {
+		const h = await harness({ realRules: true })
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		await pushApprovals(h, { allowSelfApproval: true, distinctApprovers: false, rules: { config: [{ kind: 'permission', count: 0 }] } })
+		git(h.remote.workTree, 'checkout', '-q', '-b', 'release')
+		await pushApprovals(h, { allowSelfApproval: true, distinctApprovers: false, rules: { config: [{ kind: 'permission', count: 2 }] } }, 'release')
+		git(h.remote.workTree, 'checkout', '-q', 'main')
+		// 變更集改 Access presets 檔案（也是 config），不碰兩個分支各自改過的 workspace.json，改目標時才不會衝突。
+		const changeSet = await h.service.open(h.projectId, { title: '改目標' }, h.admin)
+		await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: async (engine) => {
+			const current = (await engine.accessPresets.readInspected())!
+			const resource = current.resource!
+			const result = await engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: current.revision, resource: { presets: resource.presets.map((preset, index) => index === 0 ? { ...preset, name: 'Renamed' } : preset) } })
+			if (!result.ok) throw new Error('revision conflict')
+		} })
+		await h.service.markReady(h.projectId, changeSet.id, h.admin)
+		// main 上 config 不需要核准。
+		expect(await h.approvals.evaluateForMerge(h.projectId, changeSet.id)).toMatchObject({ satisfied: true, categories: [{ category: 'config', required: false }] })
+		await h.service.retarget(h.projectId, changeSet.id, { targetBranch: 'release' }, h.admin)
+		const onRelease = await h.approvals.evaluateForMerge(h.projectId, changeSet.id)
+		expect(onRelease).toMatchObject({ satisfied: false, categories: [{ category: 'config', required: true, conditions: [{ kind: 'permission', count: 2 }] }] })
+		const record = (await store.get(h.projectId, changeSet.id))!
+		expect((await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: record.writeSequence, targetGeneration: 1, roleIds: [settings] }, reviewer)).evaluation.satisfied).toBe(false)
+	}, 30_000)
+
+	it('fails closed when the Workspace settings on the target branch are invalid: approvals refused, merge evaluation not passing (D166)', async () => {
+		const h = await harness({ realRules: true })
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		const changeSet = await readyChangeSet(h)
+		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		// 目標分支上的設定被改壞（例如有人直接 push）：一個分類列了 11 個條件。
+		await quietly(() => pushApprovals(h, { allowSelfApproval: true, distinctApprovers: false, rules: { config: Array.from({ length: 11 }, () => ({ kind: 'permission', count: 1 })) } }))
+		const refused = await quietly(() => refusal(h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)))
+		expect(refused).toMatchObject({ code: 'approval.rules_unavailable', message: expect.stringContaining('invalid (workspace.invalid_approval_rule /approvals/rules/config)') })
+		const merge = await quietly(() => h.approvals.evaluateForMerge(h.projectId, changeSet.id))
+		expect(merge).toMatchObject({ satisfied: false, rules: null })
+		expect(merge.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'approval.rules_unavailable', message: expect.stringContaining('main are invalid') })]))
+	}, 30_000)
+
+	it('takes the rules from the target branch, so a change set cannot loosen its own rules (D166)', async () => {
+		const h = await harness({ realRules: true })
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const reviewer = await memberWith(h.projectId, [settings])
+		await pushApprovals(h, { allowSelfApproval: true, distinctApprovers: false, rules: { config: [{ kind: 'permission', count: 2 }] } })
+		const opened = await h.service.open(h.projectId, { title: '放寬自己的規則' }, h.admin)
+		// 變更集把自己的 Workspace 設定改成 config 不需要核准。
+		await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: async (engine) => {
+			const current = (await engine.workspace.read('workspace'))!
+			const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, approvals: { allowSelfApproval: true, distinctApprovers: false, rules: { config: [{ kind: 'permission', count: 0 }] } } } as WorkspaceManifest })
+			if (!result.ok) throw new Error('revision conflict')
+		} })
+		await h.service.markReady(h.projectId, opened.id, h.admin)
+		const evaluation = (await h.approvals.approve(h.projectId, opened.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)).evaluation
+		expect(evaluation).toMatchObject({ satisfied: false, categories: [{ category: 'config', required: true, conditions: [{ kind: 'permission', count: 2, filled: 1 }] }] })
+	}, 30_000)
 
 	it('derives the changed categories from the change set\'s diff and lists Workspace files that belong to no category (fail closed)', async () => {
 		const h = await harness()

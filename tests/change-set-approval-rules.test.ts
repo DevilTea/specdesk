@@ -15,7 +15,9 @@ import {
 } from '../src/platform/change-sets/approvals'
 import { formatApprovedBy, parseApprovedBy } from '../src/platform/change-sets/trailers'
 import type { ContentCategory } from '../src/platform/projects/permissions'
-import { APPROVAL_ROLES_MAX } from '../src/server/projects/approvals'
+import { initialWorkspaceSettings } from '../src/platform/workspace/settings'
+import { APPROVAL_ROLES_MAX, approvalRulesFromWorkspace } from '../src/server/projects/approvals'
+import type { WorkspaceSettingsRead } from '../src/server/projects/workspace-settings'
 
 // 驗收依據（P0-12，docs/plan/phase-0.md）：「核准帶的寫入序號不符就拒絕；一人多職勾兩個職責能滿足兩個條件」。其他行為照 RFC：
 // - 22 §2.1、D124：每個分類可以列出多個條件（「N 位有這個分類核准權限的人」或「有某個職責的 N 位」），全部滿足才算；預設每個
@@ -252,7 +254,7 @@ describe('counting approvals (D177)', () => {
 		expect(unreadable.diagnostics.map(item => item.code)).toEqual(['approval.rules_unavailable'])
 	})
 
-	it('lists every still-valid approval for the trailer, with `for` only when it is eligible for a category (〔推得：D129〕)', () => {
+	it('lists every still-valid approval for the trailer, with `for -` when it is eligible for no category (〔推得：D129〕)', () => {
 		const result = evaluate({
 			categories: ['api'],
 			approvals: [
@@ -261,19 +263,25 @@ describe('counting approvals (D177)', () => {
 				[approval('p3', ['r-backend']), { active: false, reason: 'token_inactive' }],
 			],
 		})
-		// 過時的 p2 不列；p1 的「只能寫」和 token 失效的 p3 算不進任何分類，照樣列出，沒有 `for`。
+		// 過時的 p2 不列；p1 的「只能寫」和 token 失效的 p3 算不進任何分類，照樣列出，寫成 `for -`。
 		expect(result.approvedBy.map(entry => [entry.identity.accountId, entry.roleId, entry.categories])).toEqual([['p1', 'r-backend', ['api']], ['p1', 'r-writer', []], ['p3', 'r-backend', []]])
-		expect(result.approvedBy.map(entry => formatApprovedBy(entry))).toEqual(['Person p1 <account:p1> as 後端 for api', 'Person p1 <account:p1> as 只能寫', 'Person p3 <account:p3> as 後端'])
+		expect(result.approvedBy.map(entry => formatApprovedBy(entry))).toEqual(['Person p1 <account:p1> as 後端 for api', 'Person p1 <account:p1> as 只能寫 for -', 'Person p3 <account:p3> as 後端 for -'])
 	})
 
-	it('reads an Approved-By value back by its last " for ", since categories are fixed IDs', () => {
+	it('reads an Approved-By value back by its last " for " (categories are fixed IDs; "-" is none), even when the role name has " for " in it', () => {
 		const identity = { displayName: 'Lin', accountId: 'acc-1', via: 'personal-token:tok-1' as const }
+		const session = { ...identity, via: '' as const }
 		const tricky = formatApprovedBy({ identity, roleName: 'Lead for api as UX', categories: ['api', 'design-system'] })
 		expect(tricky).toBe('Lin <account:acc-1> via personal-token:tok-1 as Lead for api as UX for api,design-system')
 		expect(parseApprovedBy(tricky)).toEqual({ identity, roleName: 'Lead for api as UX', categories: ['api', 'design-system'] })
-		expect(parseApprovedBy('Lin <account:acc-1> as 前端 for 全部')).toEqual({ identity: { ...identity, via: '' }, roleName: '前端 for 全部', categories: [] })
-		expect(parseApprovedBy('Lin <account:acc-1> as 後端')).toEqual({ identity: { ...identity, via: '' }, roleName: '後端', categories: [] })
-		expect(parseApprovedBy('no identity as 後端')).toBeUndefined()
+		// 沒有分類時寫 `for -`；職責名稱以「 for <分類 ID>」結尾也讀得回來。
+		const none = formatApprovedBy({ identity: session, roleName: 'Lead for api', categories: [] })
+		expect(none).toBe('Lin <account:acc-1> as Lead for api for -')
+		expect(parseApprovedBy(none)).toEqual({ identity: session, roleName: 'Lead for api', categories: [] })
+		// 格式不對：沒有 `for`、`for` 後面不是分類 ID 或 `-`、沒有身分。
+		expect(parseApprovedBy('Lin <account:acc-1> as 後端')).toBeUndefined()
+		expect(parseApprovedBy('Lin <account:acc-1> as 前端 for 全部')).toBeUndefined()
+		expect(parseApprovedBy('no identity as 後端 for api')).toBeUndefined()
 	})
 
 	it('does not pass while the change set\'s Git ref is ahead of its record (an interrupted write)', () => {
@@ -286,6 +294,32 @@ describe('counting approvals (D177)', () => {
 
 	it('treats a change set that changes nothing as passing the rules (the "not empty" check is P0-13\'s, D127)', () => {
 		expect(evaluate({ categories: [] })).toMatchObject({ satisfied: true, categories: [] })
+	})
+})
+
+describe('approval rules from the Workspace settings on the target branch (P0-15, D166)', () => {
+	const settings = (approvals: Record<string, unknown>) => ({ state: 'valid', branch: 'main', commit: 'c'.repeat(40), settings: { ...initialWorkspaceSettings({ schemaVersion: 1, defaultBranch: 'main', generateId: () => '01936b3e-7d2a-7c4e-8f00-000000000001' }), approvals } }) as WorkspaceSettingsRead
+
+	it('converts valid settings: allowSelfApproval, distinctApprovers and permission or role conditions', () => {
+		const read = settings({ allowSelfApproval: false, distinctApprovers: true, rules: { api: [{ kind: 'role', roleId: 'r-backend', count: 1 }, { kind: 'permission', count: 2 }], topic: [{ kind: 'permission', count: 0 }] } })
+		expect(approvalRulesFromWorkspace(read)).toEqual({ selfApproval: 'deny', distinctApprovers: true, categories: { api: [{ roleId: 'r-backend', count: 1 }, { count: 2 }], topic: [{ count: 0 }] } })
+		expect(approvalRulesFromWorkspace(settings({ allowSelfApproval: true, distinctApprovers: false, rules: {} }))).toEqual({ selfApproval: 'allow', distinctApprovers: false, categories: {} })
+	})
+
+	it('uses the defaults when the target branch has no Workspace yet (the initialization change set)', () => {
+		expect(approvalRulesFromWorkspace({ state: 'absent', branch: 'main', commit: 'c'.repeat(40) })).toBeUndefined()
+	})
+
+	it('fails closed on a missing branch, an unopenable or unsupported Workspace, or invalid settings, naming the state and the first diagnostic', () => {
+		const diagnostic = { code: 'workspace.invalid_approval_rule', path: '/approvals/rules/api', message: 'x' }
+		const cases: [WorkspaceSettingsRead, RegExp][] = [
+			[{ state: 'missing_ref', branch: 'release' }, /release are missing ref/u],
+			[{ state: 'unopenable', branch: 'main', commit: 'c'.repeat(40), diagnostics: [{ code: 'workspace.unopenable', path: '/', message: 'x' }] }, /main are unopenable \(workspace\.unopenable \/\)/u],
+			[{ state: 'unsupported', branch: 'main', commit: 'c'.repeat(40), schemaVersion: 9, diagnostics: [{ code: 'workspace.schema_unsupported', path: '/schemaVersion', message: 'x' }] }, /unsupported \(workspace\.schema_unsupported/u],
+			[{ state: 'invalid', branch: 'main', commit: 'c'.repeat(40), diagnostics: [diagnostic] }, /main are invalid \(workspace\.invalid_approval_rule \/approvals\/rules\/api\)/u],
+		]
+		for (const [read, message] of cases) expect(() => approvalRulesFromWorkspace(read), read.state).toThrow(message)
+		for (const [read] of cases) expect(() => approvalRulesFromWorkspace(read)).toThrow(ApprovalRulesError)
 	})
 })
 
