@@ -29,7 +29,7 @@ export interface CompiledComposition extends CompiledBase {
 
 export type CompiledModel = CompiledFSM | CompiledComposition
 
-/** Structural compilation is deliberately not a ValidDefinition. S3 owns behavioral verification. */
+/** Structural compilation is deliberately not a ValidDefinition. Behavioral verification is a separate step. */
 type CompilationOutcome
 	= | { readonly compiled: true, readonly data: Config, readonly diagnostics: readonly Diagnostic[], readonly root: CompiledModel, readonly models: readonly CompiledModel[] }
 		| { readonly compiled: false, readonly data: unknown, readonly diagnostics: readonly Diagnostic[], readonly phase: 'data' | 'structure' | 'references' }
