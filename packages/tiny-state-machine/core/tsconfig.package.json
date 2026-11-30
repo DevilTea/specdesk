@@ -8,6 +8,9 @@
 		"./src/definition.ts",
 		"./src/graph.ts",
 		"./src/compiler.ts",
+		"./src/config.ts",
+		"./src/model-compiler.ts",
+		"./src/model-diagnostics.ts",
 		"./src/diagnostics.ts",
 		"./src/transition-engine.ts"
 	]
