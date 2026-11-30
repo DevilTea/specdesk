@@ -1,0 +1,456 @@
+#!/usr/bin/env node
+
+/**
+ * 容器映像的 smoke（P0-19；25 §2、D25、D96、D117、D120、D121、D191）。需要 docker，所以不在 `pnpm check` 裡，由 CI 的
+ * `image` job 執行：
+ *
+ *   node scripts/smoke-image.mjs image <映像>     # docker run：設定、資料目錄、G0 到核准、實例守衛、Recreate、Git 的擁有者檢查
+ *   node scripts/smoke-image.mjs compose <映像>   # deploy/ 的 compose 範例：Caddy（TLS）加上 PostgreSQL
+ *
+ * 對外的主機名稱（預設 `specdesk.test`，`SPECDESK_SMOKE_HOSTNAME` 可以改）要解析到 127.0.0.1，CI 寫進 /etc/hosts：
+ * 從主機經過 docker 的 port 轉送進來的連線不是 loopback，所以伺服器只接受設定的 origin，不能用 127.0.0.1 當 origin。
+ *
+ * 每一步等待都有上限（輪詢健康檢查，不靠固定的等待時間）；所有 docker 指令都在前景執行並設定逾時。
+ * 結束條件「寫入 → 核准 → merge → push」的 merge 和 push 由 P0-13 提供，見 `mergeAndPush` 的 TODO。
+ */
+
+import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { lookup } from 'node:dns/promises'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+const hostname = process.env.SPECDESK_SMOKE_HOSTNAME || 'specdesk.test'
+/** 映像的約定（Dockerfile）：服務使用者、資料目錄。 */
+const SERVICE_UID = '10001'
+const DATA_DIRECTORY = '/var/lib/specdesk'
+const gitEnvironment = ['GIT_CONFIG_GLOBAL=/dev/null', 'GIT_CONFIG_NOSYSTEM=1', 'LC_ALL=C', 'GIT_AUTHOR_NAME=Smoke', 'GIT_AUTHOR_EMAIL=smoke@example.com', 'GIT_COMMITTER_NAME=Smoke', 'GIT_COMMITTER_EMAIL=smoke@example.com']
+
+function log(message) {
+	console.log(`[smoke-image] ${message}`)
+}
+
+/** 前景執行一個指令；`allowFailure` 時回傳結果，否則非 0 就丟出錯誤（附上輸出）。 */
+function run(command, args, options = {}) {
+	const result = spawnSync(command, args, { encoding: 'utf8', timeout: options.timeoutMs ?? 300_000, cwd: options.cwd, env: options.env ?? process.env, input: options.input })
+	if (result.error) throw new Error(`${command} ${args.join(' ')} failed to run: ${result.error.message}`)
+	if (!options.allowFailure && result.status !== 0)
+		throw new Error(`${command} ${args.join(' ')} exited with ${result.status}.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`)
+	return result
+}
+
+const docker = (args, options) => run('docker', args, options)
+
+/** 輪詢 `check` 直到回傳 truthy 的值，最多 `timeoutMs`。 */
+async function waitFor(description, check, timeoutMs, intervalMs = 500) {
+	const deadline = Date.now() + timeoutMs
+	let last
+	while (Date.now() < deadline) {
+		try {
+			const value = await check()
+			if (value) return value
+		}
+		catch (error) {
+			last = error
+		}
+		await new Promise(resolve => setTimeout(resolve, intervalMs))
+	}
+	throw new Error(`Timed out after ${timeoutMs / 1000}s waiting for ${description}.${last ? ` Last error: ${last.message}` : ''}`)
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message)
+}
+
+/** 任何 HTTP 狀態碼都接受（參考資料的步驟只記錄回應）。 */
+const ANY_STATUS = Array.from({ length: 500 }, (_, index) => index + 100)
+
+function firstLine(text) {
+	return text.trim().split('\n')[0] ?? ''
+}
+
+/**
+ * 參考資料的步驟：只記錄觀察到的結果，不判定成敗（給 owner 確認 25 §2 的〔推論〕用）。失敗也只記錄，不讓 smoke 失敗。
+ * 在 GitHub Actions 裡同時輸出成 notice，顯示在 job 的摘要上。
+ */
+async function reference(title, observe) {
+	let summary
+	try {
+		summary = await observe()
+	}
+	catch (error) {
+		summary = `could not be observed: ${error instanceof Error ? error.message : String(error)}`
+	}
+	log(`reference: ${title}: ${summary}`)
+	if (process.env.GITHUB_ACTIONS === 'true') console.log(`::notice title=smoke-image reference::${title}: ${summary.replaceAll('\n', ' ')}`)
+}
+
+async function assertHostnameResolves() {
+	const { address } = await lookup(hostname).catch(() => ({ address: undefined }))
+	assert(address === '127.0.0.1', `${hostname} must resolve to 127.0.0.1 (it resolves to ${address ?? 'nothing'}); add "127.0.0.1 ${hostname}" to /etc/hosts or set SPECDESK_SMOKE_HOSTNAME.`)
+}
+
+async function freePort() {
+	const probe = createServer()
+	await new Promise((resolve, reject) => {
+		probe.once('error', reject)
+		probe.listen(0, '127.0.0.1', resolve)
+	})
+	const { port } = probe.address()
+	await new Promise(resolve => probe.close(resolve))
+	return port
+}
+
+/** 一把只在這次 smoke 使用的 SPECDESK_SECRET_KEY（D190）。 */
+function secretKey() {
+	return randomBytes(32).toString('base64')
+}
+
+function escapeRegExp(text) {
+	return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+/** 對 `origin` 發 JSON 請求；改變狀態的請求帶 Origin（29 §3）。 */
+function httpClient(origin) {
+	let cookie
+	async function call(method, route, body, expected = [200, 201]) {
+		const headers = { origin, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(cookie ? { cookie } : {}) }
+		const response = await fetch(`${origin}${route}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+		const text = await response.text()
+		if (!expected.includes(response.status)) throw new Error(`${method} ${route} answered HTTP ${response.status}: ${text}`)
+		return { status: response.status, headers: response.headers, body: text === '' ? undefined : JSON.parse(text) }
+	}
+	return {
+		call,
+		setCookie(value) { cookie = value },
+	}
+}
+
+async function waitForHealth(origin, timeoutMs, isAlive = () => true) {
+	return waitFor(`${origin}/api/health to answer 200`, async () => {
+		if (!isAlive()) throw new Error('the server is not running')
+		const response = await fetch(`${origin}/api/health`)
+		return response.status === 200 && (await response.json()).status === 'ok'
+	}, timeoutMs)
+}
+
+/**
+ * 結束條件走到核准為止（D187 的第一段）：第一位平台管理員由容器裡的 CLI 建立（D117、D193），用設定連結設定密碼、登入，
+ * 建立專案，對容器裡的本機 bare repo 走完 G0（D25、D26），開初始化變更集寫入 Workspace（D214）、標成可以審查、核准（D124）。
+ *
+ * `cli(args)` 在容器裡執行 `specdesk <args>`，`shell(script)` 以服務使用者執行 shell。`remoteDirectory` 是容器裡放 bare
+ * repo 的目錄（不在資料目錄底下，23 §2）。
+ */
+async function platformFlow({ origin, cli, shell, remoteDirectory }) {
+	const http = httpClient(origin)
+	const secure = origin.startsWith('https:')
+
+	const created = cli(['account', 'create', 'smoke-admin', '--admin', '--name', 'Smoke Admin'])
+	const setupToken = new RegExp(`${escapeRegExp(origin)}/setup-password#(specdesk_setup_[a-z2-7]{52})`, 'u').exec(created)?.[1]
+	assert(setupToken, `specdesk account create printed no setup link for ${origin}:\n${created}`)
+	const password = 'image smoke passphrase'
+	await http.call('POST', '/api/auth/set-password', { token: setupToken, password })
+	const signIn = await http.call('POST', '/api/auth/sign-in', { identifier: 'smoke-admin', password })
+	const setCookie = signIn.headers.get('set-cookie') ?? ''
+	assert(setCookie.startsWith('specdesk_session=') && setCookie.includes('HttpOnly'), `sign-in set no session cookie: ${setCookie}`)
+	assert(secure === /;\s*Secure/iu.test(setCookie), `the session cookie ${secure ? 'lacks' : 'carries'} Secure on ${origin}: ${setCookie}`)
+	http.setCookie(setCookie.split(';', 1)[0])
+	const session = (await http.call('GET', '/api/session')).body
+	assert(session.account?.username === 'smoke-admin' && session.account?.admin === true, `unexpected session ${JSON.stringify(session)}`)
+	log(`signed in as the platform administrator the CLI created, on ${origin}`)
+
+	// 專案的遠端：容器裡、以服務使用者建立的 bare repo，只有一個 README（沒有 Workspace），所以 G0 之後是「未初始化」。
+	const remote = `${remoteDirectory}/spec.git`
+	shell([
+		'set -eu',
+		`cd ${remoteDirectory}`,
+		'rm -rf source spec.git',
+		'git init -q -b main source',
+		'printf "# Spec\\n" > source/README.md',
+		'git -C source add README.md',
+		'git -C source commit -q -m "Initial commit"',
+		'git clone -q --bare source spec.git',
+	].join('\n'))
+
+	const project = (await http.call('POST', '/api/projects', { name: 'Smoke', slug: 'smoke' })).body.project
+	await http.call('PUT', '/api/projects/smoke/repository', { remoteUrl: remote })
+	await http.call('PUT', '/api/projects/smoke/repository/credential', { kind: 'none' })
+	const verified = (await http.call('POST', '/api/projects/smoke/repository/verify')).body
+	assert(verified.effectiveDefaultBranch === 'main', `G0 verify ended with ${JSON.stringify(verified)}`)
+	const cloned = (await http.call('POST', '/api/projects/smoke/repository/clone')).body
+	assert(cloned.project?.phase === 'uninitialized', `G0 clone left the project ${JSON.stringify(cloned.project)}`)
+	assert(cli(['project', 'show', 'smoke']).includes('smoke'), 'specdesk project show did not show the project')
+	log(`project ${project.id} connected to ${remote} through G0 and cloned into the data directory`)
+
+	// 寫入：初始化變更集（D56、D131、D214）。
+	const opened = (await http.call('POST', '/api/projects/smoke/change-sets', { title: 'Initialize the Workspace' })).body.changeSet
+	const initialized = (await http.call('POST', `/api/projects/smoke/change-sets/${opened.id}/workspace`, { change: { op: 'initialize' } })).body
+	assert(initialized.written === true, `the Workspace was not initialized in the change set: ${JSON.stringify(initialized)}`)
+	const ready = (await http.call('POST', `/api/projects/smoke/change-sets/${opened.id}/ready`)).body.changeSet
+
+	// 核准：專案建立者有「專案設定」職責，可以核准 config（初始化變更集用預設規則，允許核准自己的變更）。
+	const roles = (await http.call('GET', '/api/projects/smoke/roles')).body.roles
+	const settingsRole = roles.find(role => role.template === 'project-settings')
+	assert(settingsRole, `no project-settings role in ${JSON.stringify(roles)}`)
+	const approved = (await http.call('POST', `/api/projects/smoke/change-sets/${opened.id}/approvals`, { writeSequence: ready.writeSequence, targetGeneration: ready.targetGeneration, roleIds: [settingsRole.id] })).body
+	assert(approved.evaluation?.satisfied === true, `the approval did not satisfy the rules: ${JSON.stringify(approved.evaluation)}`)
+	log(`change set ${opened.id} initialized the Workspace, was marked ready and approved`)
+
+	await mergeAndPush({ http, changeSetId: opened.id, shell, remote })
+	return { http, projectId: project.id, changeSetId: opened.id, remote }
+}
+
+/**
+ * TODO(P0-13)：merge 做好之後在這裡補上結束條件的後半段：
+ *   1. 呼叫 merge 的 API（`POST /api/projects/smoke/change-sets/<id>/merge` 之類，以 P0-13 的實作為準）；
+ *   2. 確認 push 到遠端：`shell('git -C <remote> cat-file -e main:.specdesk/workspace.json')` 成功，commit 帶 trailer；
+ *   3. 確認專案變成「正常」：`GET /api/projects/smoke/workspace` 的 `phase` 是 `ready`（29 §8）。
+ * P0-20 再接著補 D187 的其他情境（同步和衝突、改目標、備份還原、push 被拒、崩潰復原），SQLite 和 PostgreSQL 兩邊。
+ */
+async function mergeAndPush({ changeSetId }) {
+	log(`TODO(P0-13): merge and push of change set ${changeSetId} are not built yet; the image smoke stops after the approval.`)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// image：docker run
+// ---------------------------------------------------------------------------------------------------------------------
+
+async function imageSmoke(image) {
+	await assertHostnameResolves()
+	const port = await freePort()
+	const origin = `http://${hostname}:${port}`
+	const work = mkdtempSync(join(tmpdir(), 'specdesk-image-smoke-'))
+	const names = []
+	try {
+		// 映像的設定：非 root 的固定 UID、資料目錄 volume、健康檢查、tini、沒有內建的機密。
+		const config = JSON.parse(docker(['image', 'inspect', image]).stdout)[0].Config
+		assert(config.User === `${SERVICE_UID}:${SERVICE_UID}`, `the image runs as ${JSON.stringify(config.User)}, expected ${SERVICE_UID}:${SERVICE_UID}`)
+		assert(config.Volumes && DATA_DIRECTORY in config.Volumes, `the image declares no volume ${DATA_DIRECTORY}`)
+		assert(config.Healthcheck?.Test?.length > 0, 'the image has no health check')
+		assert(JSON.stringify(config.Entrypoint) === JSON.stringify(['/usr/bin/tini', '--', 'specdesk']), `unexpected entrypoint ${JSON.stringify(config.Entrypoint)}`)
+		assert(config.Env.includes(`SPECDESK_HOME=${DATA_DIRECTORY}`), 'SPECDESK_HOME is not the data directory volume')
+		assert(!config.Env.some(entry => /^SPECDESK_(SECRET_KEY|DATABASE_URL)/u.test(entry)), 'the image carries a secret in its environment')
+
+		// 執行環境的版本（P0-09、P0-11 的需求：Node 24.11 以上、git 2.32 以上、ssh、ssh-keygen、ssh-keyscan）。
+		const tools = docker(['run', '--rm', '--entrypoint', 'sh', image, '-c', 'node --version; git --version; id -u; id -g; command -v ssh ssh-keygen ssh-keyscan tini']).stdout.trim().split('\n')
+		const [node, git, uid, gid] = tools
+		const [nodeMajor, nodeMinor] = node.slice(1).split('.').map(Number)
+		const [gitMajor, gitMinor] = /git version (\d+)\.(\d+)/u.exec(git).slice(1).map(Number)
+		assert(nodeMajor === 24 && nodeMinor >= 11, `the image has Node.js ${node}`)
+		assert(gitMajor > 2 || (gitMajor === 2 && gitMinor >= 32), `the image has ${git}`)
+		assert(uid === SERVICE_UID && gid === SERVICE_UID && tools.length === 8, `unexpected tools or user: ${tools.join(', ')}`)
+		log(`image runtime: Node.js ${node}, ${git}, uid ${uid}, ssh tools and tini present`)
+
+		// 設定不完整時拒絕啟動（P0-03）：沒有金鑰（D190）、wildcard 沒有 origin（25 §2）。
+		const keyless = docker(['run', '--rm', '-e', `SPECDESK_PUBLIC_URL=${origin}`, image], { allowFailure: true, timeoutMs: 120_000 })
+		assert(keyless.status === 2 && keyless.stderr.includes('SPECDESK_SECRET_KEY is not set'), `the container started without SPECDESK_SECRET_KEY: ${keyless.status}\n${keyless.stderr}`)
+		const originless = docker(['run', '--rm', '-e', `SPECDESK_SECRET_KEY=${secretKey()}`, image], { allowFailure: true, timeoutMs: 120_000 })
+		assert(originless.status === 2 && originless.stderr.includes('listens on every network interface'), `the container started without an origin: ${originless.status}\n${originless.stderr}`)
+		log('the container refuses to start without SPECDESK_SECRET_KEY and without an origin (exit status 2)')
+
+		// 資料目錄和遠端放在主機的暫存目錄，擁有者是執行 smoke 的使用者（不是 10001）、權限 0777：模擬 volume 的擁有者
+		// 和容器裡的使用者不同。clone 和 worktree 由容器裡的服務使用者建立。金鑰用 _FILE 提供（29 §4）。
+		const dataDirectory = join(work, 'data')
+		const remoteDirectory = join(work, 'remote')
+		mkdirSync(dataDirectory)
+		mkdirSync(remoteDirectory)
+		chmodSync(dataDirectory, 0o777)
+		chmodSync(remoteDirectory, 0o777)
+		const keyFile = join(work, 'secret-key')
+		writeFileSync(keyFile, `${secretKey()}\n`, { mode: 0o444 })
+		const containerRemote = '/srv/specdesk-smoke'
+		const runArgs = [
+			'-p', `127.0.0.1:${port}:3000`,
+			'-v', `${dataDirectory}:${DATA_DIRECTORY}`,
+			'-v', `${remoteDirectory}:${containerRemote}`,
+			'-v', `${keyFile}:/run/secrets/specdesk_secret_key:ro`,
+			'-e', 'SPECDESK_SECRET_KEY_FILE=/run/secrets/specdesk_secret_key',
+			'-e', `SPECDESK_PUBLIC_URL=${origin}`,
+			// 只給這個 smoke：遠端是容器裡的本機 bare repo（D26），正式部署不要打開。
+			'-e', 'SPECDESK_ALLOW_LOCAL_REMOTES=true',
+		]
+		const start = (name, extra = []) => {
+			names.push(name)
+			docker(['run', '-d', '--name', name, ...extra, ...runArgs, image])
+			return () => JSON.parse(docker(['inspect', name]).stdout)[0].State.Running === true
+		}
+		const exec = (name, args, options = {}) => docker(['exec', ...(options.root ? ['-u', '0'] : []), ...(options.env ?? []).flatMap(entry => ['-e', entry]), name, ...args], options)
+
+		const first = 'specdesk-image-smoke-1'
+		const alive = start(first)
+		await waitForHealth(origin, 120_000, alive)
+		const flow = await platformFlow({
+			origin,
+			cli: args => exec(first, ['specdesk', ...args]).stdout,
+			shell: script => exec(first, ['sh', '-c', script], { env: gitEnvironment }).stdout,
+			remoteDirectory: containerRemote,
+		})
+		await waitFor('docker to report the container healthy', () => JSON.parse(docker(['inspect', first]).stdout)[0].State.Health?.Status === 'healthy', 90_000, 1000)
+		log('docker reports the container healthy (the image HEALTHCHECK)')
+
+		// 實例守衛（D191）：同一個資料目錄啟動第二個容器會被拒絕。
+		const second = docker(['run', '--rm', ...runArgs.filter((_, index) => index > 1), image], { allowFailure: true, timeoutMs: 120_000 })
+		assert(second.status === 2 && second.stderr.includes('is in use by another specdesk instance'), `a second container on the same data directory was not refused: ${second.status}\n${second.stderr}`)
+		log('a second container on the same data directory is refused (instance.data_directory_held)')
+
+		// Git 的擁有者檢查（25 §2 的〔推論〕）。
+		const clone = `${DATA_DIRECTORY}/projects/${flow.projectId}/clone`
+		const dataOwner = statSync(dataDirectory).uid
+		const cloneOwner = exec(first, ['stat', '-c', '%u', clone]).stdout.trim()
+		assert(cloneOwner === SERVICE_UID, `the clone is owned by uid ${cloneOwner}, expected ${SERVICE_UID}`)
+		log(`owner check: the data directory belongs to uid ${dataOwner} on the host, the clone to uid ${cloneOwner}; G0, the change set and its worktree worked`)
+		const asService = exec(first, ['git', '-C', clone, 'status', '--porcelain'], { env: gitEnvironment, allowFailure: true })
+		assert(asService.status === 0, `git as the service user failed in the clone: ${asService.stderr}`)
+		const asRoot = exec(first, ['git', '-C', clone, 'status', '--porcelain'], { root: true, env: gitEnvironment, allowFailure: true })
+		assert(asRoot.status === 128 && asRoot.stderr.includes('dubious ownership'), `git as root in the service user's clone did not hit the ownership check: ${asRoot.status}\n${asRoot.stderr}`)
+		log('owner check: git as uid 10001 works in the clone; git as root in the same clone is refused with "detected dubious ownership"')
+
+		// 參考資料（不判定成敗）：本機遠端屬於別的使用者時（例如從主機掛載進來的 repo），G0 的驗證會怎樣。
+		await reference('a local remote owned by uid 4242', async () => {
+			exec(first, ['sh', '-c', [
+				'set -eu',
+				`cd ${containerRemote}`,
+				'rm -rf foreign-source foreign.git',
+				'git init -q -b main foreign-source',
+				'printf "# Foreign\\n" > foreign-source/README.md',
+				'git -C foreign-source add README.md',
+				'git -C foreign-source commit -q -m "Initial commit"',
+				'git clone -q --bare foreign-source foreign.git',
+				'chown -R 4242:4242 foreign.git',
+			].join('\n')], { root: true, env: gitEnvironment })
+			await flow.http.call('POST', '/api/projects', { name: 'Foreign', slug: 'foreign' })
+			await flow.http.call('PUT', '/api/projects/foreign/repository', { remoteUrl: `${containerRemote}/foreign.git` })
+			await flow.http.call('PUT', '/api/projects/foreign/repository/credential', { kind: 'none' })
+			const foreign = await flow.http.call('POST', '/api/projects/foreign/repository/verify', undefined, ANY_STATUS)
+			const foreignGit = exec(first, ['git', 'ls-remote', '--upload-pack=git-upload-pack --strict', `${containerRemote}/foreign.git`], { env: gitEnvironment, allowFailure: true })
+			return `G0 verify answered HTTP ${foreign.status} ${JSON.stringify(foreign.body)}; git ls-remote as uid 10001 exited ${foreignGit.status}${foreignGit.status === 0 ? '' : ` (${firstLine(foreignGit.stderr)})`}`
+		})
+
+		// 更新（D191）：先停掉舊的容器（SIGTERM，乾淨地關閉），再用同一個資料目錄啟動新的容器（Recreate）。
+		docker(['stop', '--time', '30', first], { timeoutMs: 60_000 })
+		const stopped = JSON.parse(docker(['inspect', first]).stdout)[0].State
+		assert(stopped.ExitCode === 0, `the container exited with ${stopped.ExitCode} after SIGTERM:\n${docker(['logs', '--tail', '50', first]).stderr}`)
+		docker(['rm', first])
+		names.splice(names.indexOf(first), 1)
+		const recreated = 'specdesk-image-smoke-2'
+		await waitForHealth(origin, 120_000, start(recreated))
+		const afterRecreate = (await flow.http.call('GET', `/api/projects/smoke/change-sets/${flow.changeSetId}/approvals`)).body
+		assert(afterRecreate.evaluation?.satisfied === true, `the approval did not survive the new container: ${JSON.stringify(afterRecreate)}`)
+		await flow.http.call('POST', `/api/projects/smoke/change-sets/${flow.changeSetId}/sync`)
+		log('Recreate: the old container stopped cleanly (exit 0); a new container on the same data directory kept the session, the change set and its approval, and fetched and synced in the existing clone')
+
+		// 參考資料（不判定成敗）：以 root 執行同一個資料目錄時，git 的擁有者檢查擋下服務使用者建立的 clone，伺服器會怎樣處理。
+		// 這一步會讓 root 在資料目錄裡留下檔案，所以放在最後。
+		docker(['stop', '--time', '30', recreated], { timeoutMs: 60_000 })
+		await reference('the server run as root on the same data directory', async () => {
+			const asRootName = 'specdesk-image-smoke-root'
+			await waitForHealth(origin, 120_000, start(asRootName, ['-u', '0']))
+			const rootSync = await flow.http.call('POST', `/api/projects/smoke/change-sets/${flow.changeSetId}/sync`, undefined, ANY_STATUS)
+			const ownerAfterRoot = exec(asRootName, ['stat', '-c', '%u', clone], { allowFailure: true }).stdout.trim()
+			const rootLog = docker(['logs', asRootName], { allowFailure: true })
+			const lines = `${rootLog.stdout}\n${rootLog.stderr}`.split('\n').filter(line => /dubious|clone/iu.test(line)).slice(-8)
+			return `sync answered HTTP ${rootSync.status} ${JSON.stringify(rootSync.body)}; the clone is now owned by uid ${ownerAfterRoot || '?'} (was ${SERVICE_UID}); server log lines: ${JSON.stringify(lines)}`
+		})
+
+		log('Image smoke passed.')
+	}
+	finally {
+		for (const name of names) docker(['rm', '-f', name], { allowFailure: true })
+		// 容器寫進來的檔案屬於 10001（或 root），用容器刪掉，再刪暫存目錄。
+		if (existsSync(work)) {
+			docker(['run', '--rm', '-u', '0', '-v', `${work}:/work`, '--entrypoint', 'sh', image, '-c', 'rm -rf /work/data /work/remote'], { allowFailure: true })
+			rmSync(work, { recursive: true, force: true })
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// compose：deploy/ 的範例，Caddy 加上 PostgreSQL
+// ---------------------------------------------------------------------------------------------------------------------
+
+function composeArgs(directory) {
+	return ['compose', '--project-directory', directory, '--project-name', 'specdesk-smoke', '-f', join(directory, 'compose.yaml'), '-f', join(directory, 'compose.postgres.yaml'), '-f', join(directory, 'compose.smoke.yaml')]
+}
+
+async function composeSmoke(image) {
+	await assertHostnameResolves()
+	const directory = mkdtempSync(join(tmpdir(), 'specdesk-compose-smoke-'))
+	const compose = (args, options) => docker([...composeArgs(directory), ...args], { cwd: directory, ...options })
+	let started = false
+	try {
+		// 照 deploy/README.md 的步驟準備：複製範例、.env、機密檔（目錄 0700、檔案 0444）、資料目錄的擁有者是 10001。
+		for (const file of ['compose.yaml', 'compose.postgres.yaml', 'Caddyfile']) cpSync(join(repositoryRoot, 'deploy', file), join(directory, file))
+		writeFileSync(join(directory, '.env'), [`SPECDESK_IMAGE=${image}`, `SPECDESK_DOMAIN=${hostname}`, 'CADDY_GLOBAL_OPTIONS=local_certs', ''].join('\n'))
+		// 只給這個 smoke：遠端是容器裡的本機 bare repo（D26）。
+		writeFileSync(join(directory, 'compose.smoke.yaml'), 'services:\n  specdesk:\n    environment:\n      SPECDESK_ALLOW_LOCAL_REMOTES: "true"\n')
+		const secrets = join(directory, 'secrets')
+		mkdirSync(secrets, { mode: 0o700 })
+		const databasePassword = randomBytes(24).toString('hex')
+		writeFileSync(join(secrets, 'specdesk_secret_key'), `${secretKey()}\n`, { mode: 0o444 })
+		writeFileSync(join(secrets, 'postgres_password'), `${databasePassword}\n`, { mode: 0o444 })
+		writeFileSync(join(secrets, 'specdesk_database_url'), `postgres://specdesk:${databasePassword}@postgres:5432/specdesk\n`, { mode: 0o444 })
+		const data = join(directory, '.specdesk-data')
+		mkdirSync(data, { mode: 0o700 })
+		docker(['run', '--rm', '-u', '0', '-v', `${data}:/data`, '--entrypoint', 'chown', image, `${SERVICE_UID}:${SERVICE_UID}`, '/data'])
+
+		compose(['config', '--quiet'])
+		docker(['compose', '--project-directory', directory, '-f', join(directory, 'compose.yaml'), 'config', '--quiet'], { cwd: directory })
+		// 正式部署的 Caddyfile（CADDY_GLOBAL_OPTIONS 留空，用 ACME）也要能解析；smoke 本身用 local_certs。
+		const caddyImage = /image: (caddy:\S+)/u.exec(readFileSync(join(directory, 'compose.yaml'), 'utf8'))[1]
+		docker(['run', '--rm', '-e', 'SPECDESK_DOMAIN=specdesk.example.com', '-e', 'CADDY_GLOBAL_OPTIONS=', '-v', `${join(directory, 'Caddyfile')}:/etc/caddy/Caddyfile:ro`, caddyImage, 'caddy', 'adapt', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'])
+		started = true
+		compose(['up', '--detach', '--wait', '--wait-timeout', '240'], { timeoutMs: 360_000 })
+		log('compose up: postgres, specdesk and caddy are running and healthy')
+
+		const certificate = join(directory, 'caddy-root.crt')
+		await waitFor('Caddy to create its local CA', () => compose(['cp', 'caddy:/data/caddy/pki/authorities/local/root.crt', certificate], { allowFailure: true }).status === 0 && existsSync(certificate), 60_000, 1000)
+		const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'compose-flow', directory], { stdio: 'inherit', env: { ...process.env, NODE_EXTRA_CA_CERTS: certificate }, timeout: 600_000 })
+		assert(child.status === 0, `the compose flow failed (exit ${child.status ?? child.signal})`)
+
+		const logs = compose(['logs', 'specdesk'])
+		assert(/platform database postgres/u.test(`${logs.stdout}\n${logs.stderr}`), `specdesk did not use PostgreSQL:\n${logs.stdout}`)
+		log('specdesk used the PostgreSQL database from SPECDESK_DATABASE_URL_FILE')
+		log('Compose smoke passed.')
+	}
+	catch (error) {
+		if (started) {
+			const logs = compose(['logs', '--tail', '80'], { allowFailure: true })
+			console.error(logs.stdout, logs.stderr)
+		}
+		throw error
+	}
+	finally {
+		if (started) compose(['down', '--volumes', '--timeout', '30'], { allowFailure: true, timeoutMs: 120_000 })
+		docker(['run', '--rm', '-u', '0', '-v', `${directory}:/work`, '--entrypoint', 'sh', image, '-c', 'rm -rf /work/.specdesk-data'], { allowFailure: true })
+		rmSync(directory, { recursive: true, force: true })
+	}
+}
+
+/** compose 的流程在子程序執行，才能用 NODE_EXTRA_CA_CERTS 信任 Caddy 的本機 CA。 */
+async function composeFlow(directory) {
+	const origin = `https://${hostname}`
+	const exec = (args, options = {}) => docker([...composeArgs(directory), 'exec', '-T', ...(options.env ?? []).flatMap(entry => ['-e', entry]), 'specdesk', ...args], { cwd: directory, ...options })
+	await waitForHealth(origin, 120_000)
+	log(`${origin}/api/health answers 200 through Caddy (TLS from Caddy's local CA)`)
+	const redirect = await fetch(`http://${hostname}/login`, { redirect: 'manual' })
+	assert([301, 302, 307, 308].includes(redirect.status) && redirect.headers.get('location')?.startsWith(`${origin}/`), `Caddy did not redirect http to https: ${redirect.status} ${redirect.headers.get('location')}`)
+	await platformFlow({
+		origin,
+		cli: args => exec(['specdesk', ...args]).stdout,
+		shell: script => exec(['sh', '-c', script], { env: gitEnvironment }).stdout,
+		remoteDirectory: '/tmp',
+	})
+}
+
+const [mode, argument] = process.argv.slice(2)
+if (mode === 'image' && argument) await imageSmoke(argument)
+else if (mode === 'compose' && argument) await composeSmoke(argument)
+else if (mode === 'compose-flow' && argument) await composeFlow(argument)
+else {
+	console.error('Usage: node scripts/smoke-image.mjs image <image> | compose <image>')
+	process.exitCode = 2
+}
