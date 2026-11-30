@@ -335,6 +335,13 @@ export type ChangeSetService = Readonly<{
 	 * 只讀 commit，不動 worktree，不需要持有鎖。
 	 */
 	changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[] }>>
+	/** 變更集的 ref 現在指到的 commit（P0-12 比對資料庫記的 head）；ref 不在時是 undefined。只讀，不需要鎖。 */
+	refHead(projectId: string, id: string): Promise<string | undefined>
+	/**
+	 * 在已經持有變更集的鎖和寫入閘門、檢查過狀態時，照 Git 補齊資料庫（中斷的寫入會讓寫入序號加一，D182），回傳補齊後的紀錄
+	 * （P0-12 的核准；不同步到目標分支，和 {@link syncHeld} 不同）。
+	 */
+	reconcileHeld(projectId: string, id: string): Promise<ChangeSetRecord>
 	/** 等進行中的備份結束，停掉計時器。 */
 	close(): Promise<void>
 }>
@@ -2392,6 +2399,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		flushBackups,
 		withChangeSetLock: <T>(_projectId: string, id: string, run: () => Promise<T>) => locks.run(id, run),
 		changedCategories,
+		refHead: (projectId: string, id: string) => local(session => resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))),
+		async reconcileHeld(projectId: string, id: string) {
+			await engineFor(projectId, id, true)
+			return requireChangeSet(projectId, id)
+		},
 		async close() {
 			closed = true
 			for (const id of [...timers.keys()]) cancelBackup(id)

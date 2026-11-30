@@ -10,13 +10,14 @@ import { ChangeSetError, UNKNOWN_CATEGORY } from './store'
 import type { TrailerIdentity, Via } from './trailers'
 
 /**
- * 核准（P0-12；22 §2.1，23 §3 第 8 點、§5；D23、D124、D143、D166、D173、D177、D178、D182）：規則、計數和儲存。權限、鎖和
+ * 核准（P0-12；22 §2.1，23 §3 第 8 點、§5；D23、D124、D143、D166、D173、D177、D178、D182、D211、D212）：規則、計數和儲存。權限、鎖和
  * 專案狀態在 `src/server/projects/approvals.ts`。
  *
  * **規則**寫在 Workspace 設定，以目標分支上的版本為準（D124、D166），由 {@link ApprovalRulesSource} 讀出來（P0-15 接上）：
  * - 每個分類可以列出多個條件，全部滿足才算通過：「N 位有這個分類核准權限的人」或「有某個職責的 N 位」（D124）；
  * - 沒有列出的分類照預設：變更集改到的每個分類各需要 1 位有那個分類核准權限的人，主題和草圖是 0（D124、D143）；
- * - 規則用職責的內部 ID 引用職責；解析不到時那個條件改成「N 位有這個分類核准權限的人」，並標出規則需要修改（D173）；
+ * - 規則用職責的內部 ID 引用職責；解析不到、或職責沒有那個分類的核准權限時，那個條件改成「N 位有這個分類核准權限的人」，
+ *   並標出規則需要修改（D173、〔推得：D173〕）；一個分類最多 {@link APPROVAL_CONDITIONS_MAX} 個條件；
  * - 能不能核准自己的變更（D23，預設允許）：設成 `deny` 時，那個分類的作者對那個分類的核准不算（D178）。作者照
  *   `change_set_authors`：在那個分類寫過資源的人，token 寫的算擁有者寫的（D85）；`*`（從備份還原、不知道分類）算作
  *   變更集改到的每個分類的作者（23 §3 第 7 點〔推得：D184〕）；
@@ -24,20 +25,26 @@ import type { TrailerIdentity, Via } from './trailers'
  *
  * **以職責身分核准**（D177）：核准時勾選代表哪些職責；一個（核准，職責）算進「這個職責有核准權限、核准人現在也有那個
  * 分類的核准權限、變更集有改到」的分類（{@link roleCategories}）。計數（{@link evaluateApprovals}）：
- * - 「N 位有核准權限的人」：同一個人只算一次（D177），即使勾了好幾個涵蓋這個分類的職責；
+ * - 「N 位有核准權限的人」：同一個人只算一次（D177），即使勾了好幾個涵蓋這個分類的職責；同一分類有好幾個權限條件時，
+ *   合起來也只算一次（寫成兩個「1 位」和寫成「2 位」一樣，〔推得：D177〕）；
  * - 「有某個職責的 N 位」：勾了那個職責的人；
- * - 開關關閉時，一個人可以用**不同的**職責滿足同一分類的不同條件（D177 的例子）；同一個（人，職責）在同一分類只填一個
- *   條件。開關打開時，同一分類裡每個人只填一個條件。兩種都用最大流（{@link maxAssignment}）找出最好的分配，不受條件的
- *   順序影響。
+ * - 開關關閉時，一個人可以用**不同的**職責滿足同一分類的不同條件（D177 的例子）；一個（人，職責）在同一分類只填一個
+ *   條件（D211）。開關打開時，同一分類裡每個人只填一個條件。都用最大流（{@link maxAssignment}）找出最好的分配，不受條件
+ *   和核准的順序影響。
  *
  * **作廢**：核准帶審查人看到的寫入序號和目標世代，兩者都要和變更集目前的相同才收（23 §3 第 8 點）；之後寫入、解衝突、
  * 補齊、重建或改目標時，同一個交易裡刪掉（`approval-rows.ts`），計數時也只算兩者都相同的核准。
  *
- * **merge 時重新計算**（D177）：用核准人當下的職責和權限（透過個人 token 的核准用那個 token 當下的權限，token 失效或政策
- * 禁止它帶核准權限時就不算，22 §1.2、D85），規則用目標分支當下的版本。
+ * **merge 時重新計算**（D177）：用核准人當下的職責和權限（透過個人 token 的核准用那個 token 當下的權限，token 撤銷、到期
+ * 或政策禁止它帶核准權限時就不算，〔推得：D85、D177〕），規則用目標分支當下的版本。核准人被移出專案或帳號被停用時，他的
+ * 核准在同一個交易裡刪掉，重新加入也不會回來（〔推得：D123、D177〕，`approval-rows.ts`）。核准人可以撤回自己的核准（D212）。
  *
- * **改到的分類**照變更集相對 base 的差異推出（`categories.ts`）；對不到分類的檔案一律不通過（fail closed，診斷碼
- * `approval.unknown_resource`）。
+ * **改到的分類**照變更集相對 base 的差異推出（`categories.ts`）；對不到分類的檔案沒有人能核准，merge 時的計算不通過
+ * （〔推得：D70、D124〕，診斷碼 `approval.unknown_resource`）。變更集的 Git ref 不是資料庫記的 head（中斷的寫入還沒補齊）時
+ * 也不通過（`approval.not_reconciled`）。
+ *
+ * **trailer**（`approvedBy`）：merge 當下還有效（寫入序號和目標世代相符）的每份核准、每個勾選的職責各一行；`for` 是那份
+ * 核准有資格算進的分類，一個都沒有時省略〔推得：D129〕。
  */
 
 /** 一個核准條件（D124）：`roleId` 省略時是「N 位有這個分類核准權限的人」，否則是「有這個職責的 N 位」。 */
@@ -75,8 +82,14 @@ export const ZERO_APPROVAL_CATEGORIES: readonly ContentCategory[] = Object.freez
 /** 一個條件最多要幾位（防止寫錯的設定）。 */
 export const APPROVAL_CONDITION_MAX_COUNT = 100
 
+/** 一個分類最多列幾個條件（防止寫錯的設定，也讓計數的規模有上限）。 */
+export const APPROVAL_CONDITIONS_MAX = 10
+
+/** 職責條件改成權限條件的原因（D173）：職責不存在，或存在但沒有那個分類的核准權限〔推得：D173〕。 */
+export type UnresolvedRoleReason = 'role_missing' | 'role_lacks_permission'
+
 export type ResolvedCondition
-	= | Readonly<{ kind: 'permission'; count: number; /** 原本是職責條件、職責解析不到（D173）。 */ unresolvedRoleId?: string }>
+	= | Readonly<{ kind: 'permission'; count: number; /** 原本是職責條件、職責解析不到（D173）。 */ unresolvedRoleId?: string; unresolvedReason?: UnresolvedRoleReason }>
 		| Readonly<{ kind: 'role'; count: number; roleId: string }>
 
 export type ResolvedApprovalRules = Readonly<{
@@ -99,10 +112,12 @@ function defaultConditions(category: ContentCategory): readonly ResolvedConditio
 }
 
 /**
- * Workspace 設定的核准規則加上預設值，職責條件對照專案目前的職責（解析不到的照 D173 改成權限條件）。格式不對時丟出
- * {@link ApprovalRulesError}（呼叫端 fail closed）。
+ * Workspace 設定的核准規則加上預設值，職責條件對照專案目前的職責：職責不存在，或存在但沒有那個分類的核准權限時，照
+ * D173 改成權限條件（〔推得：D173〕：否則條件永遠滿足不了，修正規則的變更集也會卡死）。格式不對、一個分類列了超過
+ * {@link APPROVAL_CONDITIONS_MAX} 個條件時丟出 {@link ApprovalRulesError}（呼叫端 fail closed）。
  */
-export function resolveApprovalRules(settings: ApprovalSettings | undefined, roleIds: ReadonlySet<string>): ResolvedApprovalRules {
+export function resolveApprovalRules(settings: ApprovalSettings | undefined, roles: readonly ProjectRoleInfo[]): ResolvedApprovalRules {
+	const roleById = new Map(roles.map(role => [role.id, role]))
 	if (settings !== undefined && (typeof settings !== 'object' || settings === null)) throw new ApprovalRulesError('The approval rules are not an object.')
 	const selfApproval = settings?.selfApproval ?? 'allow'
 	if (selfApproval !== 'allow' && selfApproval !== 'deny') throw new ApprovalRulesError('selfApproval is allow or deny.')
@@ -120,6 +135,7 @@ export function resolveApprovalRules(settings: ApprovalSettings | undefined, rol
 			continue
 		}
 		if (!Array.isArray(listed)) throw new ApprovalRulesError(`The conditions of ${category} are a list.`)
+		if (listed.length > APPROVAL_CONDITIONS_MAX) throw new ApprovalRulesError(`${category} lists ${listed.length} conditions; at most ${APPROVAL_CONDITIONS_MAX} are allowed.`)
 		const resolved: ResolvedCondition[] = []
 		for (const condition of listed as readonly ApprovalConditionSetting[]) {
 			if (typeof condition !== 'object' || condition === null) throw new ApprovalRulesError(`A condition of ${category} is not an object.`)
@@ -127,10 +143,15 @@ export function resolveApprovalRules(settings: ApprovalSettings | undefined, rol
 			if (!Number.isInteger(count) || count < 0 || count > APPROVAL_CONDITION_MAX_COUNT) throw new ApprovalRulesError(`A condition of ${category} needs a count from 0 to ${APPROVAL_CONDITION_MAX_COUNT}.`)
 			if (roleId !== undefined && (typeof roleId !== 'string' || roleId === '')) throw new ApprovalRulesError(`A role condition of ${category} names the role by its ID.`)
 			if (count === 0) continue
-			if (roleId === undefined) resolved.push({ kind: 'permission', count })
-			else if (roleIds.has(roleId)) resolved.push({ kind: 'role', count, roleId })
-			// 解析不到的職責（被刪掉，或資料庫遺失後重建專案）：改成「N 位有這個分類核准權限的人」（D173）。
-			else resolved.push({ kind: 'permission', count, unresolvedRoleId: roleId })
+			if (roleId === undefined) {
+				resolved.push({ kind: 'permission', count })
+				continue
+			}
+			const role = roleById.get(roleId)
+			if (role?.permissions.includes(`${category}.approve`)) resolved.push({ kind: 'role', count, roleId })
+			// 解析不到的職責（被刪掉，或資料庫遺失後重建專案），或職責沒有這個分類的核准權限：改成「N 位有這個分類核准權限的人」
+			// （D173、〔推得：D173〕）。
+			else resolved.push({ kind: 'permission', count, unresolvedRoleId: roleId, unresolvedReason: role ? 'role_lacks_permission' : 'role_missing' })
 		}
 		conditions[category] = resolved
 	}
@@ -199,6 +220,8 @@ export type ConditionOutcome = Readonly<{
 	roleName: string | null
 	/** 原本是職責條件、職責解析不到而改成權限條件（D173）：Workbench 提示規則需要修改。 */
 	unresolvedRoleId: string | null
+	/** 改成權限條件的原因：職責不存在，或沒有這個分類的核准權限〔推得：D173〕。 */
+	unresolvedReason: UnresolvedRoleReason | null
 	/** 符合這個條件的核准人（帳號 ID）。 */
 	eligible: readonly string[]
 	/** 分配之後填了幾位。 */
@@ -215,7 +238,7 @@ export type CategoryOutcome = Readonly<{
 }>
 
 export type ApprovalDiagnostic = Readonly<{
-	code: 'approval.category_unsatisfied' | 'approval.unknown_resource' | 'approval.rules_unavailable' | 'approval.rule_needs_fix'
+	code: 'approval.category_unsatisfied' | 'approval.unknown_resource' | 'approval.rules_unavailable' | 'approval.rule_needs_fix' | 'approval.not_reconciled'
 	/** `error` 擋下 merge；`warning` 只提示（D173：規則需要修改）。 */
 	severity: 'error' | 'warning'
 	category: ContentCategory | null
@@ -223,7 +246,7 @@ export type ApprovalDiagnostic = Readonly<{
 	message: string
 }>
 
-/** trailer 的一行 `Specdesk-Approved-By`（22 §4.1）：身分、勾選的職責（當時的名稱）、這份核准算進的分類。 */
+/** trailer 的一行 `Specdesk-Approved-By`（22 §4.1）：身分、勾選的職責（當時的名稱）、這份核准有資格算進的分類（可能是空的）。 */
 export type ApprovedByEntry = Readonly<{ identity: TrailerIdentity; roleId: string; roleName: string; categories: readonly ContentCategory[] }>
 
 export type ApprovalEvaluation = Readonly<{
@@ -239,7 +262,7 @@ export type ApprovalEvaluation = Readonly<{
 	rules: Readonly<{ source: 'workspace' | 'default'; selfApproval: 'allow' | 'deny'; distinctApprovers: boolean }> | null
 	categories: readonly CategoryOutcome[]
 	approvals: readonly ApprovalView[]
-	/** P0-13 寫進 squash commit 的 `Specdesk-Approved-By`：每個算進至少一個分類的（核准，職責）一行。 */
+	/** P0-13 寫進 squash commit 的 `Specdesk-Approved-By`：每份還有效的核准、每個勾選的職責一行〔推得：D129〕。 */
 	approvedBy: readonly ApprovedByEntry[]
 	diagnostics: readonly ApprovalDiagnostic[]
 }>
@@ -257,6 +280,8 @@ export type EvaluationInput = Readonly<{
 	approvals: readonly StoredApproval[]
 	/** 以核准的 ID 為 key。沒有的視為 `not_member`。 */
 	approvers: ReadonlyMap<string, ApproverState>
+	/** 變更集的 Git ref 不是紀錄裡的 head（中斷的寫入還沒補齊）：一律不通過。 */
+	unrecordedHead?: boolean
 }>
 
 const inCategoryOrder = (categories: Iterable<ContentCategory>): ContentCategory[] => {
@@ -299,12 +324,25 @@ export function roleCategories(input: Readonly<{
 	return { categories: inCategoryOrder(categories), selfAuthored: inCategoryOrder(selfAuthored), reason: categories.length > 0 ? null : selfAuthored.length > 0 ? 'self_authored' : 'not_applicable' }
 }
 
+/** {@link maxAssignment} 的一個候選：誰（`person`）、用掉哪個資源（`unit`），經過哪道閘門（`gate`）。 */
+export type AssignmentOption = Readonly<{
+	person: string
+	/** 每個資源只用一次：開關關閉時是「人＋職責」（D211），打開時是人（D177）。 */
+	unit: string
+	/**
+	 * 每道閘門只讓一位通過；不同條件給同一道閘門時，這個人在那些條件合起來只填一位。省略時是「這個條件，這個人」：同一個人在
+	 * 同一個條件只填一位。權限條件共用「這個人」的閘門（〔推得：D177〕同一個人在同一分類的權限條件只算一次）。
+	 */
+	gate?: string
+}>
+
 /**
- * 最大流（Edmonds–Karp）：`slots[k]` 是條件 k 要幾位，`options[k]` 是條件 k 每位候選人（`person`）能用的資源（`unit`，
- * 開關關閉時是「人＋職責」，打開時是人）。同一個人在同一個條件只填一位；每個資源只用一次。回傳每個條件填了幾位。
+ * 最大流（Edmonds–Karp）：`slots[k]` 是條件 k 要幾位，`options[k]` 是條件 k 的候選（{@link AssignmentOption}）。網路是
+ * source → 條件（容量 N）→ 閘門入口 → 閘門出口（容量 1）→ 資源（容量 1）→ sink。回傳每個條件填了幾位。佇列用索引往前走，
+ * 取出是 O(1)。
  */
-export function maxAssignment(slots: readonly number[], options: readonly (readonly Readonly<{ person: string; unit: string }>[])[]): number[] {
-	// 節點：0 = source，1 = sink，之後是條件、（條件，人）、資源。
+export function maxAssignment(slots: readonly number[], options: readonly (readonly AssignmentOption[])[]): number[] {
+	// 節點：0 = source，1 = sink，之後是條件、閘門入口和出口、資源。
 	const index = new Map<string, number>()
 	const node = (key: string) => {
 		let id = index.get(key)
@@ -329,12 +367,18 @@ export function maxAssignment(slots: readonly number[], options: readonly (reado
 		return id
 	})
 	const units = new Set<string>()
+	const gates = new Set<string>()
 	options.forEach((list, k) => {
-		for (const { person, unit } of list) {
-			const personNode = node(`p\0${k}\0${person}`)
-			if (!capacity.get(conditionNodes[k]!)?.has(personNode)) add(conditionNodes[k]!, personNode, 1)
+		for (const { person, unit, gate = `${k}\0${person}` } of list) {
+			const gateIn = node(`gi\0${gate}`)
+			const gateOut = node(`go\0${gate}`)
+			if (!gates.has(gate)) {
+				gates.add(gate)
+				add(gateIn, gateOut, 1)
+			}
+			if (!capacity.get(conditionNodes[k]!)?.has(gateIn)) add(conditionNodes[k]!, gateIn, 1)
 			const unitNode = node(`u\0${unit}`)
-			if (!capacity.get(personNode)?.has(unitNode)) add(personNode, unitNode, 1)
+			if (!capacity.get(gateOut)?.has(unitNode)) add(gateOut, unitNode, 1)
 			if (!units.has(unit)) {
 				units.add(unit)
 				add(unitNode, 1, 1)
@@ -344,8 +388,8 @@ export function maxAssignment(slots: readonly number[], options: readonly (reado
 	for (;;) {
 		const parent = new Map<number, number>([[0, -1]])
 		const queue = [0]
-		while (queue.length > 0 && !parent.has(1)) {
-			const at = queue.shift()!
+		for (let head = 0; head < queue.length && !parent.has(1); head++) {
+			const at = queue[head]!
 			for (const [to, left] of capacity.get(at) ?? []) {
 				if (left > 0 && !parent.has(to)) {
 					parent.set(to, at)
@@ -387,8 +431,9 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 		})
 		for (const outcome of outcomes) {
 			for (const category of outcome.categories) pairs.get(category)!.push({ accountId: approval.accountId, roleId: outcome.roleId })
-			if (outcome.categories.length > 0)
-				approvedBy.push({ identity: { displayName: approval.displayName, accountId: approval.accountId, via: approval.via }, roleId: outcome.roleId, roleName: outcome.roleName, categories: outcome.categories })
+			// trailer 的「所有核准人」是 merge 當下還有效（寫入序號和目標世代相符）的核准，算不進任何分類的也列出，`for` 省略
+			// 〔推得：D129〕。
+			if (current) approvedBy.push({ identity: { displayName: approval.displayName, accountId: approval.accountId, via: approval.via }, roleId: outcome.roleId, roleName: outcome.roleName, categories: outcome.categories })
 		}
 		approvals.push(Object.freeze({
 			id: approval.id,
@@ -406,19 +451,28 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 	for (const category of touched) {
 		const conditions = rules?.conditions[category] ?? []
 		const candidates = pairs.get(category)!
+		// 資源：開關關閉時是「人＋職責」，一個職責在同一分類只填一個條件（D211）；打開時是人（D177）。權限條件共用「這個人」的
+		// 閘門：同一個人在同一分類的權限條件合起來只算一次〔推得：D177〕。
 		const options = conditions.map(condition => candidates
 			.filter(pair => condition.kind === 'permission' || pair.roleId === condition.roleId)
-			.map(pair => ({ person: pair.accountId, unit: rules?.distinctApprovers === true ? pair.accountId : `${pair.accountId}\0${pair.roleId}` })))
+			.map((pair): AssignmentOption => ({
+				person: pair.accountId,
+				unit: rules?.distinctApprovers === true ? pair.accountId : `${pair.accountId}\0${pair.roleId}`,
+				...(condition.kind === 'permission' ? { gate: `permission\0${pair.accountId}` } : {}),
+			})))
 		const filled = maxAssignment(conditions.map(condition => condition.count), options)
 		const outcomes = conditions.map((condition, k): ConditionOutcome => {
-			if (condition.kind === 'permission' && condition.unresolvedRoleId !== undefined)
-				diagnostics.push({ code: 'approval.rule_needs_fix', severity: 'warning', category, path: null, message: `A ${category} approval condition names role ${condition.unresolvedRoleId}, which no longer exists in this project; it counts as "${condition.count} with ${category}.approve" until the rule is fixed (D173).` })
+			if (condition.kind === 'permission' && condition.unresolvedRoleId !== undefined) {
+				const why = condition.unresolvedReason === 'role_lacks_permission' ? `which cannot approve ${category}` : 'which no longer exists in this project'
+				diagnostics.push({ code: 'approval.rule_needs_fix', severity: 'warning', category, path: null, message: `A ${category} approval condition names role ${condition.unresolvedRoleId}, ${why}; it counts as "${condition.count} with ${category}.approve" until the rule is fixed (D173).` })
+			}
 			return Object.freeze({
 				kind: condition.kind,
 				count: condition.count,
 				roleId: condition.kind === 'role' ? condition.roleId : null,
 				roleName: condition.kind === 'role' ? roles.get(condition.roleId)?.name ?? null : null,
 				unresolvedRoleId: condition.kind === 'permission' ? condition.unresolvedRoleId ?? null : null,
+				unresolvedReason: condition.kind === 'permission' ? condition.unresolvedReason ?? null : null,
 				eligible: [...new Set(options[k]!.map(option => option.person))],
 				filled: filled[k]!,
 				satisfied: filled[k]! >= condition.count,
@@ -432,8 +486,10 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 	for (const path of input.unclassifiedPaths)
 		diagnostics.push({ code: 'approval.unknown_resource', severity: 'error', category: null, path, message: `${path} belongs to no content category this version knows, so no approval rule can cover it.` })
 	if (!rules) diagnostics.push({ code: 'approval.rules_unavailable', severity: 'error', category: null, path: null, message: 'The approval rules on the target branch could not be read, so the change set cannot pass them.' })
+	if (input.unrecordedHead === true)
+		diagnostics.push({ code: 'approval.not_reconciled', severity: 'error', category: null, path: null, message: 'The change set\'s Git ref is not the head its record names (an interrupted write); repair it (sync) before counting approvals.' })
 	return Object.freeze({
-		satisfied: rules !== undefined && input.unclassifiedPaths.length === 0 && categories.every(category => category.satisfied),
+		satisfied: rules !== undefined && input.unrecordedHead !== true && input.unclassifiedPaths.length === 0 && categories.every(category => category.satisfied),
 		writeSequence: input.writeSequence,
 		targetGeneration: input.targetGeneration,
 		changedCategories: touched,

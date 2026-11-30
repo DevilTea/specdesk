@@ -41,13 +41,16 @@ import type { ProjectWriteGate } from './write-gate'
  * - 勾選的某個職責不會算進任何分類：設定成「核准人必須不是作者」而那些分類都是自己寫的（`approval.self_approval`，D23、
  *   D178），或職責沒有改到的分類的核准權限（`approval.role_not_applicable`）；
  * - 讀不到目標分支上的核准規則（`approval.rules_unavailable`）。
- * 同一個人再核准一次就取代原本的核准。核准人可以撤回自己的核准（{@link ApprovalService.withdraw}）。
+ * 同一個人再核准一次就取代原本的核准。核准人可以撤回自己的核准，不能撤回別人的（{@link ApprovalService.withdraw}，D212）。
+ * 核准前先照 Git 補齊變更集（`reconcileHeld`）：中斷的寫入讓寫入序號加一，看過舊版本的核准就過時。核准人被移出專案或帳號
+ * 被停用時，他的核准在那個交易裡刪掉（`approval-rows.ts` 的 `deleteMemberApprovals`，〔推得：D123、D177〕）。
  *
  * **專案狀態**：`changeset.approve`（未初始化也開放，給初始化變更集，29 §8；封存和認證失效時暫停，D197）。核准和撤回在
  * 變更集的鎖和寫入閘門裡進行：和同一個變更集的寫入、同步、改目標依序執行，封存之後沒有核准落地。
  *
  * **merge 時重新計算**（{@link ApprovalService.evaluateForMerge}，P0-13 在持有變更集的鎖時呼叫）：規則用目標分支當下的版本，
- * 核准人用當下的職責和權限（D177）。
+ * 核准人用當下的職責和權限（D177）。變更集的 ref 不是紀錄裡的 head 時不通過（`approval.not_reconciled`），不只靠呼叫端先
+ * `syncHeld`。
  */
 
 /** 一次最多勾幾個職責。 */
@@ -92,6 +95,8 @@ type EvaluationContext = Readonly<{
 	record: ChangeSetRecord
 	touched: readonly ContentCategory[]
 	unclassified: readonly string[]
+	/** 變更集的 Git ref 不是紀錄裡的 head（中斷的寫入還沒補齊）。 */
+	unrecordedHead: boolean
 	roles: readonly ProjectRoleInfo[]
 	rules: ResolvedApprovalRules | Readonly<{ unavailable: string }>
 	authors: readonly Readonly<{ accountId: string; category: string }>[]
@@ -174,10 +179,12 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 
 	async function contextOf(projectId: string, record: ChangeSetRecord): Promise<EvaluationContext> {
 		const touched = await options.changeSetService().changedCategories(projectId, record)
+		// 計算照的是紀錄裡的 base 到 head；ref 已經不是那個 head（寫入 commit 了、資料庫還沒記到）時，不能當成通過。
+		const unrecordedHead = record.state === 'open' && await options.changeSetService().refHead(projectId, record.id) !== record.headCommit
 		const roles = await (await options.approvals()).roles(projectId)
 		let rules: EvaluationContext['rules']
 		try {
-			rules = resolveApprovalRules(await options.rules(projectId, record.targetBranch), new Set(roles.map(role => role.id)))
+			rules = resolveApprovalRules(await options.rules(projectId, record.targetBranch), roles)
 		}
 		catch (error) {
 			// 讀不到或格式不對：fail closed（核准拒絕、merge 不通過），原因只寫進伺服器的 log。
@@ -186,7 +193,7 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 			rules = { unavailable: message }
 		}
 		const authors = (await (await options.changeSets()).authors(record.id)).map(author => ({ accountId: author.accountId, category: author.category }))
-		return { record, touched: touched.categories, unclassified: touched.unclassified, roles, rules, authors }
+		return { record, touched: touched.categories, unclassified: touched.unclassified, unrecordedHead, roles, rules, authors }
 	}
 
 	async function evaluate(projectId: string, context: EvaluationContext): Promise<ApprovalEvaluation> {
@@ -203,6 +210,7 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 			authors: context.authors,
 			approvals,
 			approvers,
+			unrecordedHead: context.unrecordedHead,
 		})
 	}
 
@@ -231,7 +239,9 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 		return guarded(projectId, id, async () => {
 			const who = await resolveApprover(projectId, actor)
 			refuseAgentToken(who)
-			const record = await requireChangeSet(projectId, id, true)
+			await requireChangeSet(projectId, id, true)
+			// 先照 Git 補齊（中斷的寫入讓寫入序號加一），核准照補齊後的版本比對，不會算進資料庫還沒記到的內容（D182）。
+			const record = await options.changeSetService().reconcileHeld(projectId, id)
 			// 草稿和過時的核准先拒絕（其他檢查都照目前的內容，對沒看過的版本沒有意義）；記下核准的交易裡會鎖住變更集那一列再
 			// 比對一次（`ApprovalStore.approve`）。持有變更集的鎖，這裡算的分類和作者和這份紀錄是同一個版本。
 			if (record.draft) throw new ApprovalError('approval.draft', 'The change set is still a draft; it can be approved after it is marked ready for review (D132, D145).')
