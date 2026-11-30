@@ -124,6 +124,7 @@
 5. **崩潰和不一致**〔共識：D183〕：資料庫和 Git 不一致時以遠端 Git 為準。
    - 服務啟動和每次 fetch 後，比對目標分支上帶 `Specdesk-Change-Set` trailer 的 commit，把對應但還標成開啟的變更集自動標成已 merge，避免 merge 兩次。
      - **merge commit 帶簽章**〔共識：D216〕：比照備份（D210），服務的 merge commit 帶 HMAC 簽章 trailer。只有 `Specdesk-Kind: change-set`、簽章驗得過的 commit 才把變更集標成已 merge；資料庫比遠端舊時也一樣認得出來。驗不過的只是「自稱已 merge」：不關掉變更集，擋住這個變更集的 merge，標出來交給人處理，因為有 push 權限的人可以偽造 trailer，關掉別人的變更集會連帶刪掉備份和 worktree。
+       - 解除〔共識：D218〕：建立者或有「merge 變更集」權限的人看過那個 commit，確認它不是這個變更集的 merge 之後，清掉標記、恢復可以 merge，記進操作紀錄；也可以直接放棄變更集。
      - 判斷「push 有沒有落地」以遠端是否含有服務記下的那個 commit 為準；在 push 開始前讀到的遠端狀態不能拿來判定沒有落地〔推得：D183〕。
    - 本機的目標分支 ref 一律重設成遠端的位置；本機 commit 了但沒 push 成功的 merge 視為沒有發生，變更集維持開啟。
    - 交易日誌復原之後補一次 commit，worktree 不留下沒有 commit 的變更。補 commit 前依實際改到的資源推出分類、用寫入者當下的權限重新檢查；寫入者不明或已經沒有權限時，這些變更丟掉並記進操作紀錄，因為作者不明的內容不能進到變更集（22 §1.1）〔推得：D23、D178〕。clone 壞掉時保留下來的 worktree 也照這條規則處理沒有 commit 的變更。
