@@ -1,0 +1,220 @@
+# 用容器部署 specdesk
+
+這個資料夾是 specdesk 平台的官方 compose 範例（25 §2、D117）。部署的是整個平台，不是某一個專案：一個平台集中管理多個專案，每個專案在建立時各自連接規格 repo（G0）。
+
+| 檔案 | 用途 |
+| --- | --- |
+| `compose.yaml` | specdesk 加上處理 TLS 的 Caddy，資料庫用資料目錄裡的 SQLite |
+| `compose.postgres.yaml` | 疊在 `compose.yaml` 上，改用 PostgreSQL |
+| `Caddyfile` | reverse proxy 的設定 |
+| `.env.example` | 複製成 `.env` 再修改 |
+
+環境變數的完整清單和每個設定的細節在 repo 根目錄 [README](../README.md) 的 "Platform configuration"。這份文件只寫容器部署要注意的部分。
+
+## 映像
+
+映像名稱是 `ghcr.io/deviltea/specdesk`（D88），部署和 CI 共用同一個映像。映像還沒有發佈時，在 repo 根目錄自己建置：
+
+```sh
+docker build -t ghcr.io/deviltea/specdesk:dev .
+```
+
+映像的約定：
+
+- **基底**：固定版本的 Playwright 官方映像（用 digest 鎖住），內含 Node.js 24、`git`、`ssh`、`ssh-keygen`、`ssh-keyscan` 和 Chromium（D96：第一版只提供完整映像）。
+- **使用者**：UID/GID 固定是 `10001`，不是 root。資料目錄裡的檔案都屬於這個使用者，之後的版本也不會改。
+- **資料目錄**：`/var/lib/specdesk`（`SPECDESK_HOME`），宣告成 volume。
+- **網路**：容器內 listen `0.0.0.0:3000`，只提供 plain HTTP。因為 listen 在所有介面，一定要設定 `SPECDESK_PUBLIC_URL` 或 `SPECDESK_ALLOWED_ORIGINS`，否則伺服器拒絕啟動。
+- **健康檢查**：映像內建 `HEALTHCHECK`，打 `/api/health`。資料庫開啟並完成 migration 之前回 503，之後回 200。
+- **PID 1**：`tini`，負責轉送 `SIGTERM` 並回收子程序。預設指令是 `specdesk dev`，平台管理的 CLI 指令可以在執行中的容器裡用（D193）。
+- **沒有內建任何機密**：`SPECDESK_SECRET_KEY` 一律在執行時提供（D190）。
+
+## 第一次部署
+
+以下指令都在這個資料夾執行。
+
+1. 準備 `.env`：
+
+   ```sh
+   cp .env.example .env
+   # 修改 SPECDESK_IMAGE（固定到明確的版本）和 SPECDESK_DOMAIN
+   ```
+
+   `SPECDESK_DOMAIN` 要先指向這台主機，主機的 80 和 443 port 要能從外部連進來，Caddy 才能用 ACME 自動取得憑證。HTTPS 改用 443 以外的 port 時，`compose.yaml` 裡的 `SPECDESK_PUBLIC_URL` 也要加上這個 port。
+
+2. 產生機密檔。目錄只有部署的人能進入，檔案設成 `0444`，因為檔案會原樣掛進容器，容器裡的服務使用者（UID 10001）要能讀：
+
+   ```sh
+   install -d -m 0700 secrets
+   openssl rand -base64 32 > secrets/specdesk_secret_key
+   chmod 0444 secrets/specdesk_secret_key
+   ```
+
+   `SPECDESK_SECRET_KEY` 遺失時，資料庫裡每個專案的 Git 認證都解不開，只能逐一重新設定（29 §4）。把它另外保管，不要和資料目錄或資料庫的備份放在一起。
+
+3. 建立資料目錄，擁有者設成 UID 10001：
+
+   ```sh
+   sudo install -d -m 0700 -o 10001 -g 10001 .specdesk-data
+   # 沒有 sudo 時，可以用映像本身改擁有者：
+   # mkdir .specdesk-data && docker run --rm -u 0 -v "$PWD/.specdesk-data:/data" --entrypoint chown "$SPECDESK_IMAGE" 10001:10001 /data
+   ```
+
+   資料目錄要放在本機磁碟，不要用網路檔案系統：SQLite 的 WAL 模式和實例守衛的檔案鎖都需要本機磁碟。
+
+4. 啟動：
+
+   ```sh
+   docker compose up -d
+   docker compose ps          # specdesk 變成 healthy 之後，Caddy 才會啟動
+   ```
+
+5. 建立第一位平台管理員（D117）。指令會印出一次性的密碼設定連結，網址取自 `SPECDESK_PUBLIC_URL`，私下交給本人：
+
+   ```sh
+   docker compose exec specdesk specdesk account create alice --admin
+   ```
+
+6. 登入 Workbench 建立專案，在專案的設定精靈完成 G0：設定遠端 URL、確認 SSH 主機金鑰、設定認證、驗證、clone。服務一律自己 clone，不掛載主機上的 repo（D25）。
+
+## 改用 PostgreSQL
+
+```sh
+DB_PASSWORD="$(openssl rand -hex 24)"
+printf '%s\n' "$DB_PASSWORD" > secrets/postgres_password
+printf 'postgres://specdesk:%s@postgres:5432/specdesk\n' "$DB_PASSWORD" > secrets/specdesk_database_url
+chmod 0444 secrets/postgres_password secrets/specdesk_database_url
+docker compose -f compose.yaml -f compose.postgres.yaml up -d
+```
+
+密碼含有 `@`、`/`、`:` 這類字元時，放進網址要先做百分比編碼；上面用 hex 產生的密碼不需要。之後每個 `docker compose` 指令都要帶這兩個 `-f`，或在 `.env` 設定 `COMPOSE_FILE=compose.yaml:compose.postgres.yaml`。
+
+使用 PostgreSQL 時，資料目錄仍然只能有一個 specdesk 使用，clone 和 worktree 也還在資料目錄（D120）。
+
+## 機密：`_FILE` 寫法
+
+`SPECDESK_SECRET_KEY`、`SPECDESK_SECRET_KEY_PREVIOUS`、`SPECDESK_DATABASE_URL` 都可以改用 `<名稱>_FILE` 指向一個檔案（29 §4），specdesk 讀檔案內容，去掉結尾的一個換行；兩種寫法同時設定是錯誤。compose 範例全部用 `_FILE` 搭配 compose 的 `secrets`。
+
+直接用環境變數傳機密時，同一台主機上的 root 和同一個使用者看得到程序的初始環境（Linux 的 `/proc/<pid>/environ`），用 `_FILE` 就不會有這個問題。
+
+## 網路和 reverse proxy
+
+- specdesk 只提供 plain HTTP，TLS 由 reverse proxy 處理（25 §2）。compose 範例的 specdesk 沒有對外開 port，只有 Caddy 連得到，所以 `SPECDESK_TRUST_PROXY=true`：登入頻率限制改用 `X-Forwarded-For` 最右邊的位址。specdesk 的 port 對外開放時，不要打開這個設定。
+- proxy 必須原封不動轉送用戶端的 `Host`（含 port）。specdesk 用 `Host` 比對設定的 origin，其他的 `Host` 回 `421`。Caddy 預設就是這樣；nginx 的設定見根目錄 README 的 "Network access"。
+- `/mcp` 和 `/api/events` 是 server-sent events，proxy 不能緩衝回應（Caddyfile 的 `flush_interval -1`）。
+- specdesk 啟動時會對「wildcard bind、只有 https origin」印出警告，提醒 plain port 也在聽。容器裡這是預期的情況，只要 specdesk 的 port 沒有對外開放即可。
+- 容器要能連到 Git 遠端：SSH 通常是 22 port，HTTPS 是 443 port。企業網路擋 22 port 時，GitHub 可以用 `ssh.github.com:443`，gitlab.com 可以用 `altssh.gitlab.com:443`（23 §7.1）。
+- 要經過 proxy 或自訂 CA 才連得到遠端時，在 `.env` 設定 `HTTPS_PROXY`、`NO_PROXY`；`SSL_CERT_FILE`、`GIT_SSL_CAINFO` 這類變數也會交給 git（23 §2），CA 檔要另外掛進容器。
+
+## 同一個資料目錄只能有一個 specdesk
+
+伺服器啟動時獨占資料目錄，資料庫裡也放一筆實例租約；同一個資料目錄或同一個資料庫已經有實例在執行，第二個會拒絕啟動（D191、D194）。所以：
+
+- 不要用 `docker compose up --scale specdesk=2`，也不要讓兩份 compose 掛同一個資料目錄或連同一個資料庫。
+- **更新一律先停掉舊的、再啟動新的**。`docker compose up -d` 換映像時就是這樣做，不會讓新舊重疊。Kubernetes 用 `strategy: Recreate` 和 `replicas: 1`，不要用 rolling update。
+- 正常停止（`SIGTERM`）會釋放租約，新的容器可以立刻啟動。程序異常結束時，新的容器要等舊租約到期（最多 60 秒）才能啟動，期間會以狀態碼 2 結束、由 `restart: unless-stopped` 重新啟動。
+
+## 更新
+
+1. 先備份（見下一節）。資料庫的 schema migration 只會往前：新版升級過的資料庫，舊版會拒絕使用，要退回舊版只能還原升級前的備份。
+2. 把 `.env` 的 `SPECDESK_IMAGE` 改成新版本。
+3. `docker compose pull && docker compose up -d`。compose 會先停掉舊容器，再用同一個資料目錄啟動新容器；新容器啟動時完成資料庫的 migration，`/api/health` 回 200 之後 Caddy 才會轉送。
+
+## 備份和還原
+
+資料庫（帳號、成員、職責、token、加密的 Git 認證、進行中的留言串、操作紀錄）不在遠端的變更集備份裡（D87、D134），要定期備份：
+
+- **SQLite**：資料庫在資料目錄裡，備份整個資料目錄。WAL 模式下直接複製執行中的資料庫可能不一致，先停掉 specdesk：
+
+  ```sh
+  docker compose stop specdesk
+  sudo tar --numeric-owner -cpzf specdesk-data-$(date +%Y%m%d).tar.gz .specdesk-data
+  docker compose start specdesk
+  ```
+
+  使用 SQLite 時，資料目錄的備份是機密：裡面有 session、token 的雜湊和加密的 Git 認證。
+
+- **PostgreSQL**：要備份的狀態集中在資料庫，資料目錄大部分可以從遠端和變更集的備份重建（D120）。
+
+  ```sh
+  docker compose -f compose.yaml -f compose.postgres.yaml exec -T postgres pg_dump -U specdesk -Fc specdesk > specdesk-$(date +%Y%m%d).dump
+  ```
+
+- **`SPECDESK_SECRET_KEY` 另外保管**，不和上面的備份放在一起。
+
+**還原時保留檔案的擁有者。** 資料目錄裡的 clone 和 worktree 必須屬於 UID 10001（見下面的「Git 的擁有者檢查」）。用 `sudo tar --numeric-owner -xpzf …` 還原，或還原後執行 `sudo chown -R 10001:10001 .specdesk-data`。
+
+**變更集的遠端備份用分支時**：平台不接受 `refs/specdesk/…` 這類自訂 ref 時，還沒 merge 的變更集會備份到 `specdesk/<id>` 分支（D87）。讓規格 repo 的 CI 略過這些分支，例如：
+
+```yaml
+# GitHub Actions
+on:
+  push:
+    branches-ignore: ['specdesk/**']
+```
+
+```yaml
+# GitLab CI
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^specdesk\//'
+      when: never
+    - when: always
+```
+
+## 金鑰輪替
+
+產生新的金鑰，舊的移到 `SPECDESK_SECRET_KEY_PREVIOUS`，重新啟動（29 §4、D187）：
+
+```sh
+openssl rand -base64 32 > secrets/specdesk_secret_key.new
+mv secrets/specdesk_secret_key secrets/specdesk_secret_key_previous
+mv secrets/specdesk_secret_key.new secrets/specdesk_secret_key
+chmod 0444 secrets/specdesk_secret_key secrets/specdesk_secret_key_previous
+```
+
+在 `compose.yaml` 的 specdesk 加上 `SPECDESK_SECRET_KEY_PREVIOUS_FILE: /run/secrets/specdesk_secret_key_previous`，並在 `secrets` 加上對應的項目，然後 `docker compose up -d`。所有人會被登出（session 只接受目前的金鑰）；Git 認證用舊金鑰解開後會改用新金鑰重新加密，確定都換過之後才拿掉舊金鑰。
+
+## 在 Git 平台上給 specdesk 的權限
+
+specdesk 自己執行 merge 並 push 到目標分支，所以它用的認證必須能 push 到目標分支，包括繞過分支保護（D24）；第一版不提供「開 PR 由平台 merge」的做法。能不能繞過分支保護，要到第一次 merge 才知道（23 §2）。
+
+建議的設定（D119，各平台機制的比較見 [23 §7.1](../docs/rfc/cross-cutting/23-git-team-server.md)）：
+
+| 平台 | 建議 |
+| --- | --- |
+| GitHub | 用 specdesk 產生的 SSH 金鑰（G0 精靈顯示公鑰），在 repo 註冊成 deploy key 並勾選 write access，再把這把 deploy key 加進保護目標分支的 ruleset 的 bypass 名單 |
+| GitLab 自架版 | project access token（HTTPS，Maintainer 角色），或由 service account 建立的 deploy key，並加進受保護分支的「Allowed to push and merge」 |
+| gitlab.com Free | 由 service account 建立的 deploy key（project access token 需要 Premium 以上） |
+
+- GitLab 的 deploy key 屬於建立它的人，建立者被封鎖或移除時 key 就失效，所以建議由 service account 建立。
+- HTTPS token 會過期，設定時填入到期日，快到期時 specdesk 會提醒專案管理者。
+- 建議長期分支只開放 bot push；有人直接 push 改到 Workspace 的 commit，分支合併時要另外核准（D180）。
+- **還沒實測的項目**（23 §7.1，第 0 階段實測）：github.com 的 ruleset 介面有沒有 deploy key 這個 bypass 選項、GitHub classic 分支保護下 deploy key 能不能 push 到受保護分支、自訂 ref 會不會被接受、GitLab 的 bot user 能不能個別加進推送名單。另外有社群討論提到 GitHub 必要的 status check 可能仍會擋下直接 push，也還沒查證。實測結果出來之前，上表只是依官方文件整理的建議。
+
+## SSH 主機金鑰
+
+specdesk 不會自動信任第一次連線（D201）。G0 精靈連到遠端取得主機金鑰後顯示指紋，專案管理者對照平台公布的指紋確認，specdesk 才儲存；也可以直接貼上 known_hosts。之後主機金鑰改變時，specdesk 停止連線，專案進入「認證失效」，要重新確認（D202）。
+
+平台公布指紋的位置：GitHub 是 "GitHub's SSH key fingerprints" 文件，gitlab.com 是 "SSH host keys fingerprints" 文件；自架的 GitLab 或 GHES 向管理者索取。
+
+## Git 的擁有者檢查
+
+git 會拒絕在「擁有者不是目前使用者」的 repo 裡執行（`detected dubious ownership`）。specdesk 的 clone 和 worktree 都由容器裡的服務使用者（UID 10001）建立，只要執行 specdesk 的始終是同一個 UID，就不會遇到這個檢查。資料目錄本身的擁有者不同（例如 bind mount 的目錄屬於主機上的其他使用者，但 UID 10001 可以寫入）也沒關係，git 只檢查 repo 本身。
+
+會遇到的情況，以及要避免的做法：
+
+- **用其他 UID 或 root 執行容器**（`user:`、`docker run -u`、Kubernetes 的 `runAsUser`）：之前建立的 clone 都不屬於新的 UID。以 root 執行還會在資料目錄裡留下 root 的檔案，之後用 UID 10001 啟動時寫不進去。一律用映像預設的 UID 10001；Kubernetes 設定 `runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`。
+- **還原備份沒有保留擁有者**：見上面的「備份和還原」。
+- **用 root 進容器手動操作 git**（`docker compose exec -u 0 specdesk git …`）：會被這個檢查擋下。需要手動檢查時用預設的使用者。
+
+## Kubernetes
+
+這個資料夾沒有附 Kubernetes 的 manifest。自己撰寫時注意：
+
+- `replicas: 1`、`strategy: { type: Recreate }`（D191）。
+- 資料目錄用 `ReadWriteOnce` 的 PersistentVolumeClaim，放在支援檔案鎖的本機磁碟類型。
+- `securityContext`：`runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`、`runAsNonRoot: true`。
+- 機密用 Secret 掛成檔案，搭配 `SPECDESK_SECRET_KEY_FILE`。
+- readiness 和 liveness probe 都用 `GET /api/health`。kubelet 的 `httpGet` 從節點連進來，預設的 `Host` 是 Pod 的 IP，不是設定的 origin，會被回 `421`；改用 `exec` probe（和映像的 `HEALTHCHECK` 同一個指令，從容器裡連 `127.0.0.1`），或在 `httpGet` 的 `httpHeaders` 把 `Host` 設成 origin 的主機名稱。
+- `terminationGracePeriodSeconds` 至少 30 秒。

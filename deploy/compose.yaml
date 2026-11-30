@@ -1,0 +1,69 @@
+# specdesk 平台的 compose 範例（P0-19；25 §2、D117）：specdesk 加上處理 TLS 的 reverse proxy（Caddy），
+# 資料庫用資料目錄裡的 SQLite（D120 的預設）。改用 PostgreSQL 時再疊上 compose.postgres.yaml。
+#
+# 使用方式、事前準備（.env、機密檔、資料目錄的擁有者）和更新步驟見同一個資料夾的 README.md。
+#
+#   docker compose up -d
+#
+# 同一個資料目錄同時只能有一個 specdesk（D191）：不要用 --scale 或 replicas 開第二個。compose 更新時會先停掉舊的
+# 容器再建立新的（等同 Kubernetes 的 Recreate），不會讓新舊重疊。
+
+name: specdesk
+
+services:
+  specdesk:
+    # 映像固定到明確的版本（D88：ghcr.io/deviltea/specdesk）；更新就是改這個值再 up -d。
+    image: ${SPECDESK_IMAGE:?set SPECDESK_IMAGE in .env, for example ghcr.io/deviltea/specdesk:<version>}
+    restart: unless-stopped
+    environment:
+      # 對外網址：Caddy 服務的 https origin（D121、D134）。容器內 listen 0.0.0.0（映像的預設）。
+      SPECDESK_PUBLIC_URL: https://${SPECDESK_DOMAIN:?set SPECDESK_DOMAIN in .env}
+      # 只有 Caddy 連得到 specdesk（沒有對外開 port），所以登入頻率限制可以採用 X-Forwarded-For。
+      SPECDESK_TRUST_PROXY: "true"
+      # 機密用檔案提供（29 §4 的 _FILE 寫法），不放進環境變數。
+      SPECDESK_SECRET_KEY_FILE: /run/secrets/specdesk_secret_key
+      SPECDESK_LOG_LEVEL: ${SPECDESK_LOG_LEVEL:-info}
+      # 企業網路的 proxy 和 CA 會交給 git（23 §2）；需要時在 .env 設定。
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
+    secrets:
+      - specdesk_secret_key
+    volumes:
+      # 唯一的資料目錄（25 §2、D89）：要持久化，使用 SQLite 時也是機密。擁有者必須是 UID 10001（README.md）。
+      - ./.specdesk-data:/var/lib/specdesk
+    # 關閉時讓伺服器跑完收尾（停掉專案的 runtime、釋放資料庫租約和資料目錄，D191、D194）。
+    stop_grace_period: 30s
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on:
+      specdesk:
+        condition: service_healthy
+    environment:
+      SPECDESK_DOMAIN: ${SPECDESK_DOMAIN}
+      # 留空時 Caddy 用 ACME 自動取得憑證；測試環境可以設成 local_certs，改用 Caddy 自己的 CA。
+      CADDY_GLOBAL_OPTIONS: ${CADDY_GLOBAL_OPTIONS:-}
+    ports:
+      - "${SPECDESK_HTTP_PORT:-80}:80"
+      - "${SPECDESK_HTTPS_PORT:-443}:443"
+      - "${SPECDESK_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - internal
+
+secrets:
+  specdesk_secret_key:
+    file: ./secrets/specdesk_secret_key
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:

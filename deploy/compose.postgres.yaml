@@ -1,0 +1,47 @@
+# 改用 PostgreSQL 的 compose 範例（D120），疊在 compose.yaml 上使用：
+#
+#   docker compose -f compose.yaml -f compose.postgres.yaml up -d
+#
+# 平台資料（帳號、成員、職責、token、加密的 Git 認證、操作紀錄）都在資料庫裡，要備份的狀態集中在資料庫；
+# 資料目錄仍然只能有一個 specdesk 使用（D191、D194），clone 和 worktree 也還在資料目錄。
+
+services:
+  specdesk:
+    environment:
+      # 連線網址含密碼，所以也用 _FILE 提供（29 §4）。
+      SPECDESK_DATABASE_URL_FILE: /run/secrets/specdesk_database_url
+    secrets:
+      - specdesk_secret_key
+      - specdesk_database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: specdesk
+      POSTGRES_DB: specdesk
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "specdesk", "-d", "specdesk"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    stop_grace_period: 30s
+    networks:
+      - internal
+
+secrets:
+  specdesk_database_url:
+    file: ./secrets/specdesk_database_url
+  postgres_password:
+    file: ./secrets/postgres_password
+
+volumes:
+  postgres_data:
