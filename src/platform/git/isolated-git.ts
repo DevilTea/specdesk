@@ -140,9 +140,32 @@ export function errorTail(text: string): string {
 	return tail.length > ERROR_TAIL_CHARACTERS ? tail.slice(-ERROR_TAIL_CHARACTERS) : tail
 }
 
+/**
+ * git 因為 repo 的擁有者不是目前的使用者而拒絕執行（`detected dubious ownership`，safe.directory 的檢查）。specdesk 不放寬
+ * 這個檢查（D215）；這是本機的設定錯誤，不是 repo 壞了，也不是遠端的問題。
+ */
+export function isDubiousOwnership(stderr: string): boolean {
+	return /detected dubious ownership in repository/iu.test(stderr)
+}
+
+/**
+ * git 因為本機的檔案擁有者或權限而失敗（25 §2〔推得：D215〕）：擁有者不符（dubious ownership）、讀不到設定檔
+ * （`unknown error occurred while reading the configuration files`、`unable to access '<路徑>': Permission denied`）、
+ * 其他本機檔案的 `Permission denied`。這些是本機的設定錯誤：只記錄並標出，不搬開、不刪掉、不重新 clone。
+ *
+ * SSH 的 `Permission denied (publickey)`、`Permission denied, please try again.` 和遠端送回來的 `remote:` 訊息是認證的
+ * 問題，不算在內。
+ */
+export function isLocalConfigurationFailure(stderr: string): boolean {
+	if (isDubiousOwnership(stderr)) return true
+	return /unknown error occurred while reading the configuration files|unable to access '[^'\n]{0,4096}': Permission denied|^(?!remote:)[^\n]{0,4096}Permission denied(?!\s*[,(])/imu.test(stderr)
+}
+
 /** 依 git 和 ssh 的錯誤訊息判斷失敗的原因（`LC_ALL=C`）。 */
 export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?: boolean }>): GitFailureClass {
 	const text = result.stderr
+	// 本機的擁有者或權限錯誤（D215）：先判斷，訊息裡其他的字（例如 repo 路徑、`unable to access`）不會讓它被當成別的分類。
+	if (isLocalConfigurationFailure(text)) return 'local'
 	if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key is known for|No [A-Z0-9]+ host key is known/iu.test(text)) return 'host_key'
 	if (/Permission denied \(|Authentication failed|HTTP Basic: Access denied|could not read (?:Username|Password)|terminal prompts disabled|returned error: 40[13]\b|Invalid username or (?:password|token)|Write access to repository not granted|Permission to \S+ denied|You are not allowed to (?:push|download)|access denied|Bad credentials|invalid credentials|The provided password or token is incorrect|marked as read only|does not have write access/iu.test(text)) return 'auth'
 	// 本機的狀態（clone 的 `.git` 或 `origin` 不見、找不到 ssh 執行檔）不是遠端找不到 repo，不能算認證失效。

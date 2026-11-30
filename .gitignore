@@ -30,5 +30,8 @@ test-results/
 .impeccable/questions/
 .impeccable/component-reviews/
 .impeccable-live/
+# compose 範例的資料目錄（D89）和機密檔（deploy/README.md），不進版控
+.specdesk-data/
+deploy/secrets/
 .specdesk-browser-test-*/
 .specdesk-server-smoke-*/

@@ -20,6 +20,7 @@ export {
 	type InstanceLeaseRow,
 } from './database-lease'
 export { InstanceGuardError, type InstanceGuardErrorCode } from './errors'
+export { describeForeignOwnedPaths, findForeignOwnedPaths, IMAGE_SERVICE_UID, type ForeignOwnedPath, type OwnershipCheckOptions } from './ownership'
 export { createInstanceHolder, describeInstanceHolder, INSTANCE_HOLDER_FILE, readInstanceHolder, type InstanceHolder } from './holder'
 export {
 	abortInstanceGuard,

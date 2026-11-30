@@ -54,3 +54,23 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:postgres
+
+  # 容器映像（P0-19、D96、D117）：建置 Dockerfile，用 scripts/smoke-image.mjs 在容器裡走到核准，檢查實例守衛、Recreate、
+  # Git 的擁有者檢查（25 §2），再用 deploy/ 的 compose 範例（Caddy 加上 PostgreSQL）走一次。映像不推到 registry。
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.20.0
+      - name: Build the image
+        run: docker build --progress=plain --tag specdesk:ci .
+      - name: Resolve the smoke host name
+        # 經過 docker 轉送的連線不是 loopback，smoke 要用設定的 origin（specdesk.test）連進去。
+        run: echo "127.0.0.1 specdesk.test" | sudo tee -a /etc/hosts
+      - name: Image smoke
+        run: node scripts/smoke-image.mjs image specdesk:ci
+      - name: Compose smoke (Caddy and PostgreSQL)
+        run: node scripts/smoke-image.mjs compose specdesk:ci

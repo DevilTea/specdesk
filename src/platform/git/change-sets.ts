@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import type { GitResult, GitSession } from './isolated-git'
+import { isLocalConfigurationFailure, type GitResult, type GitSession } from './isolated-git'
 import { failureOf, type GitFailure, type RemoteTarget } from './operations'
 
 /**
@@ -67,12 +67,18 @@ export const WRITE_CONFIG: readonly string[] = Object.freeze([
 export class ChangeSetGitError extends Error {
 	readonly failure: GitFailure['failure']
 	readonly detail: string
+	/**
+	 * 本機檔案的擁有者或權限造成的失敗（dubious ownership、`Permission denied`、讀不到設定檔，25 §2〔推得：D215〕）。呼叫端
+	 * 只記錄並標出，不搬開、不刪掉、不重建。
+	 */
+	readonly localConfiguration: boolean
 
 	constructor(step: string, failure: GitFailure) {
 		super(`git could not ${step} (${failure.failure}).`)
 		this.name = 'ChangeSetGitError'
 		this.failure = failure.failure
 		this.detail = failure.detail
+		this.localConfiguration = isLocalConfigurationFailure(failure.detail)
 	}
 }
 
@@ -87,9 +93,13 @@ export function isCommitId(value: unknown): value is string {
 	return typeof value === 'string' && COMMIT_ID.test(value)
 }
 
-/** 一個 rev 指到的 commit；不存在時回傳 undefined。 */
+/**
+ * 一個 rev 指到的 commit；不存在時回傳 undefined。git 因為本機的擁有者或權限失敗時丟出 {@link ChangeSetGitError}
+ * （`localConfiguration`），不回傳 undefined：呼叫端會把「不存在」當成 worktree 或 ref 遺失而搬開、重建（D215）。
+ */
 export async function resolveCommit(session: GitSession, cwd: string, rev: string): Promise<string | undefined> {
 	const result = await session.run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`], { cwd })
+	if (!result.ok && isLocalConfigurationFailure(result.stderr)) throw new ChangeSetGitError(`read ${rev}`, failureOf(result))
 	const value = result.ok ? result.stdout.trim() : ''
 	return isCommitId(value) ? value : undefined
 }

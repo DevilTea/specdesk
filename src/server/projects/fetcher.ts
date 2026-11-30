@@ -1,10 +1,9 @@
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { diagnostics } from '../../logging/diagnostics'
 import type { GitFailureClass, GitSessionOptions } from '../../platform/git/isolated-git'
 import { gitTemporaryDirectory, withGitSession } from '../../platform/git/isolated-git'
-import { fetchOrigin, isUsableClone, remoteHeadBranch } from '../../platform/git/operations'
+import { fetchOrigin, inspectClone, localPathState, remoteHeadBranch } from '../../platform/git/operations'
 import type { ParsedRemote } from '../../platform/git/remote-url'
 import type { ProjectService } from '../../platform/projects/service'
 import { projectRefusal } from '../../platform/projects/state'
@@ -116,9 +115,15 @@ export interface ProjectFetcher {
 	status(projectId: string): FetchStatus | undefined
 }
 
-/** clone 目錄裡看起來有 Git repo（只有資料夾、沒有 `.git` 的不算）；能不能真的用，在 git session 裡再確認（`isUsableClone`）。 */
-function hasCloneDirectory(clone: string): boolean {
-	return existsSync(join(clone, '.git', 'HEAD'))
+/** clone 的擁有者或權限不對時，log 裡附上的修正方法（25 §2〔推得：D215〕）。 */
+const OWNERSHIP_GUIDANCE = 'The clone belongs to another user than the one running specdesk, or its files cannot be read, and git refuses to work in it; specdesk never relaxes that check and never moves, deletes or clones it again (D215). Give the data directory back to the user that runs specdesk (chown -R, and restore its permissions) and restart; the container image always runs as uid 10001.'
+
+/**
+ * clone 目錄裡看起來有 Git repo（只有資料夾、沒有 `.git` 的不算）；能不能真的用，在 git session 裡再確認（`inspectClone`）。
+ * 讀不到（例如 clone 屬於其他使用者、權限 0700）不是遺失：重新 clone 會刪掉它（D215）。
+ */
+function cloneDirectoryState(clone: string): 'present' | 'missing' | 'inaccessible' {
+	return localPathState(join(clone, '.git', 'HEAD'))
 }
 
 export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFetcher {
@@ -229,12 +234,17 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 
 		const stampKey = `${stamp?.connectionVersion ?? '-'}:${stamp?.verifiedAt ?? '-'}`
 
-		if (hasCloneDirectory(clone)) {
+		const cloneState = cloneDirectoryState(clone)
+		if (cloneState === 'inaccessible') return failed('local', `The clone ${clone} cannot be read. ${OWNERSHIP_GUIDANCE}`)
+		if (cloneState === 'present') {
 			await options.beforeFetch?.(projectId)
 			const target = { url: remote.gitUrl, local: remote.local }
 			const result = await gitLock.shared(projectId, () => withGitSession(material, async (session) => {
-				// `.git` 壞了（沒有 config、沒有 origin）：當成 clone 遺失，下面重新 clone。
-				if (!await isUsableClone(session, clone)) return { unusable: true as const }
+				// `.git` 壞了（沒有 config、沒有 origin）：當成 clone 遺失，下面重新 clone。擁有者不符（D215）不是壞掉：
+				// 記成本機的失敗並標出，絕不刪掉重新 clone。
+				const inspected = await inspectClone(session, clone)
+				if (inspected === 'unusable') return { unusable: true as const }
+				if (inspected !== 'usable') return { ...inspected, detail: `${inspected.detail}\n${OWNERSHIP_GUIDANCE}` }
 				const fetched = await fetchOrigin(session, clone, target)
 				if (!fetched.ok) return fetched
 				const head = await remoteHeadBranch(session, clone, target)

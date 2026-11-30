@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, realpath } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -46,4 +46,30 @@ export const parentOf = (path: string): string => dirname(path)
  */
 export async function makeDirectoryOutsideGit(prefix: string): Promise<string> {
 	return await realpath(await mkdtemp(join(process.env.SPECDESK_TEST_OUTSIDE_GIT_TMPDIR ?? tmpdir(), prefix)))
+}
+
+/** 標記檔的名稱：放在 clone 的 `.git` 目錄，或 linked worktree 的中繼資料目錄（worktree 的 `.git` 檔指到的地方）。 */
+export const FOREIGN_OWNER_MARKER = 'specdesk-test-foreign-owner'
+
+/**
+ * 模擬「repo 屬於其他使用者」（25 §2、D215）：一般使用者建立不了屬於別人的檔案，所以在 PATH 前面放一個 git 包裝，在有標記的
+ * repo 裡打開 git 自己的測試開關 `GIT_TEST_ASSUME_DIFFERENT_OWNER`，git 就照真的擁有者不符回應「detected dubious ownership」。
+ * 標記不在 worktree 的內容裡。伺服器的隔離 git 從 `process.env.PATH` 取 PATH，所以包裝對它有效。回傳的函式還原 PATH。
+ */
+export async function installForeignOwnerGit(directory: string): Promise<() => void> {
+	await mkdir(directory, { recursive: true })
+	const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+	const script = [
+		'#!/bin/sh',
+		'here="$(pwd)"',
+		'meta=""',
+		'if [ -d "$here/.git" ]; then meta="$here/.git"; elif [ -f "$here/.git" ]; then meta="$(sed -n \'s/^gitdir: //p\' "$here/.git")"; fi',
+		`if [ -n "$meta" ] && [ -e "$meta/${FOREIGN_OWNER_MARKER}" ]; then GIT_TEST_ASSUME_DIFFERENT_OWNER=1; export GIT_TEST_ASSUME_DIFFERENT_OWNER; fi`,
+		`exec '${realGit}' "$@"`,
+		'',
+	].join('\n')
+	await writeFile(join(directory, 'git'), script, { mode: 0o755 })
+	const saved = process.env.PATH
+	process.env.PATH = `${directory}:${saved ?? ''}`
+	return () => { process.env.PATH = saved }
 }

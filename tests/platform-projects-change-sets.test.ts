@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -35,7 +35,7 @@ import { deleteProjectChangeSetRows } from '../src/platform/change-sets/store'
 import { deleteProjectRepositoryRows } from '../src/platform/repositories/store'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
-import { git, makeDirectoryOutsideGit } from './support/git'
+import { FOREIGN_OWNER_MARKER, git, installForeignOwnerGit, makeDirectoryOutsideGit } from './support/git'
 import { startGitHttpServer } from './support/git-http-server'
 import { deferred } from './support/storage-project'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -995,6 +995,59 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(versions.map(item => item.ours.ref)).toEqual([`refs/specdesk/conflicts/${opened.id}/2/ours`])
 		expect(git(h.clone, 'rev-parse', versions[0]!.ours.ref).trim()).toBe(ours)
 		expect(git(h.clone, 'rev-parse', `refs/specdesk/conflicts/${opened.id}/1/ours`).trim()).toBe(opened.baseCommit)
+	})
+
+	// worktree 的擁有者或權限不對是本機設定錯誤（25 §2〔推得：D215〕）：只記錄並標出（`change_set.local_configuration`），
+	// 不搬開到 salvage/、不重建，也不說成「Git 資料遺失、會從備份還原」（`change_set.unavailable`）。
+	it('never moves aside or rebuilds a worktree that git refuses for its owner (D215)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'foreign worktree' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const worktree = join(h.layout.worktrees, opened.id)
+		const head = git(worktree, 'rev-parse', 'HEAD').trim()
+		// 丟掉開著的引擎，下一次寫入要重新檢查 worktree（ensureWorktree）。
+		await h.registry.unload(h.projectId)
+		const restorePath = await installForeignOwnerGit(join(base, `foreign-owner-${randomBytes(4).toString('hex')}`))
+		const marker = join(h.clone, '.git', 'worktrees', opened.id, FOREIGN_OWNER_MARKER)
+		await writeFile(marker, '')
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const refused = await refusal(writeLocale(h, opened.id, 'ja-JP'))
+			expect(refused).toMatchObject({ code: 'change_set.local_configuration' })
+			expect(warn.mock.calls.flat().join('\n')).toMatch(/D215/u)
+		}
+		finally {
+			warn.mockRestore()
+			restorePath()
+		}
+		expect(existsSync(join(h.layout.root, 'salvage'))).toBe(false)
+		expect(git(worktree, 'rev-parse', 'HEAD').trim()).toBe(head)
+		expect(await auditOf(h.projectId, 'change_set.worktree_kept')).toEqual([])
+		// 擁有者修正之後（拿掉標記）照常寫入同一個 worktree。
+		await rm(marker)
+		await writeLocale(h, opened.id, 'ja-JP')
+		expect(existsSync(join(h.layout.root, 'salvage'))).toBe(false)
+	})
+
+	it.skipIf(process.getuid?.() === 0)('never moves aside or rebuilds a worktree it cannot read (D215)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'unreadable worktree' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const worktree = join(h.layout.worktrees, opened.id)
+		const head = git(worktree, 'rev-parse', 'HEAD').trim()
+		await h.registry.unload(h.projectId)
+		await chmod(worktree, 0o000)
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			expect(await refusal(writeLocale(h, opened.id, 'ja-JP'))).toMatchObject({ code: 'change_set.local_configuration' })
+		}
+		finally {
+			warn.mockRestore()
+			await chmod(worktree, 0o755)
+		}
+		expect(existsSync(join(h.layout.root, 'salvage'))).toBe(false)
+		expect(git(worktree, 'rev-parse', 'HEAD').trim()).toBe(head)
+		await writeLocale(h, opened.id, 'ja-JP')
 	})
 
 	it('rolls back a write whose run() throws after the engine wrote: nothing is left for a sync to drop or a later writer to take (review M1)', async () => {

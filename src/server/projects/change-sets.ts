@@ -57,6 +57,7 @@ import {
 } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
+import { localPathState } from '../../platform/git/operations'
 import { CONTENT_CATEGORIES, type ContentCategory } from '../../platform/projects/permissions'
 import { ProjectError, type ProjectActor, type ProjectService, type ProjectView } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
@@ -465,6 +466,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	// ---- 共用 ----
 
+	/**
+	 * 資料目錄裡的檔案擁有者或權限不對（25 §2〔推得：D215〕）：寫進 log 並以 `change_set.local_configuration` 回應。不搬開
+	 * worktree、不重建、不重新 clone，也不說成「Git 資料遺失、會從備份還原」（`change_set.unavailable`）。
+	 */
+	function localConfigurationError(detail: string): ChangeSetError {
+		diagnostics.warn(`specdesk: git cannot use the project's files in the data directory as the user running specdesk (owner or permissions); nothing was moved, deleted or cloned again (D215). Fix the owner or permissions (the container image runs as uid 10001): ${detail}`)
+		return new ChangeSetError('change_set.local_configuration', 'Git cannot use the change set\'s files in the data directory as the user running specdesk (wrong owner or permissions). Nothing was moved or deleted; ask the platform operator to fix the owner or permissions of the data directory.')
+	}
+
 	async function gitOptions(): Promise<GitSessionOptions> {
 		return { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
 	}
@@ -475,6 +485,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			return await withGitSession({ kind: 'none' }, work, await gitOptions())
 		}
 		catch (error) {
+			if (error instanceof ChangeSetGitError && error.localConfiguration) throw localConfigurationError(error.detail)
 			if (error instanceof ChangeSetGitError) {
 				diagnostics.warn(`specdesk: a change set git operation failed (${error.failure}): ${error.detail}`)
 				throw new ChangeSetError('change_set.git_failed', `${error.message} The change set was not changed; try again.`)
@@ -607,6 +618,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	async function ensureWorktree(context: ProjectContext, projectId: string, id: string): Promise<void> {
 		const worktree = worktreeOf(projectId, id)
 		const clone = layoutOf(projectId).clone
+		// worktree 在、但讀不到（屬於其他使用者、權限不對）不是遺失：不搬開、不重建（25 §2〔推得：D215〕）。擁有者不符而
+		// 讀得到時，下面的 `resolveCommit` 丟出 `localConfiguration` 的錯誤。
+		for (const path of [worktree, join(worktree, '.git')]) {
+			if (localPathState(path) === 'inaccessible') throw localConfigurationError(`${path} cannot be read.`)
+		}
 		const kept = await options.gitLock.shared(projectId, () => local(async (session) => {
 			if (existsSync(join(worktree, '.git')) && await resolveCommit(session, worktree, 'HEAD') !== undefined) return undefined
 			const head = await resolveCommit(session, clone, changeSetRef(id))
@@ -1512,6 +1528,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			return await withGitSession(material, work, await gitOptions())
 		}
 		catch (error) {
+			if (error instanceof ChangeSetGitError && error.localConfiguration) throw localConfigurationError(error.detail)
 			if (error instanceof ChangeSetGitError) {
 				diagnostics.warn(`specdesk: a change set git operation failed (${error.failure}): ${error.detail}`)
 				throw new ChangeSetError('change_set.git_failed', `${error.message} Try again later.`)

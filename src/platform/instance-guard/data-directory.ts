@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describeError } from '../database/connection'
 import { InstanceGuardError } from './errors'
 import { describeInstanceHolder, INSTANCE_HOLDER_FILE, parseInstanceHolder, readInstanceHolder, type InstanceHolder } from './holder'
+import { describeForeignOwnedPaths, findForeignOwnedPaths } from './ownership'
 
 /**
  * 實例守衛的資料目錄部分（D191）：服務啟動時獨占 `SPECDESK_HOME`，同一個資料目錄已經有實例在執行就拒絕
@@ -25,6 +26,8 @@ import { describeInstanceHolder, INSTANCE_HOLDER_FILE, parseInstanceHolder, read
  *
  * - 鎖被持有：`instance.data_directory_held`，訊息引用 `instance.json` 記錄的持有者。
  * - 檔案系統不支援鎖、權限不足、`instance.lock` 是符號連結：`instance.data_directory_unavailable`。
+ * - 資料目錄或專案的 clone、worktree 屬於其他使用者：`instance.data_directory_owner`（D215，`ownership.ts`）。在建立
+ *   `instance.lock` 之前檢查，拒絕時不寫入任何東西。
  *
  * 限制：檔案系統默默忽略鎖（例如以 `nolock` 掛載的 NFS）時，這一層擋不住第二個實例；資料目錄本來就必須在
  * 本機磁碟上（`connection.ts` 的 SQLite WAL、clone 和 worktree 都一樣）。資料庫租約（`database-lease.ts`，
@@ -59,12 +62,29 @@ export type DataDirectoryGuard = Readonly<{
  * 取得資料目錄的獨占權（同步，伺服器的 plugin 在 listen 之前完成）。資料目錄不存在時以 0700 建立。
  * 拒絕時丟出 {@link InstanceGuardError}。
  */
-export function acquireDataDirectoryGuard(input: Readonly<{ dataDirectory: string; holder: InstanceHolder }>): DataDirectoryGuard {
+export function acquireDataDirectoryGuard(input: Readonly<{
+	dataDirectory: string
+	holder: InstanceHolder
+	/** 擁有者檢查用的使用者 ID（D215）；預設是 `process.getuid()`，`null` 不檢查（沒有使用者 ID 的平台）。測試可以替換。 */
+	uid?: number | null
+}>): DataDirectoryGuard {
 	const { dataDirectory, holder } = input
+	const uid = input.uid === undefined ? (process.getuid?.() ?? null) : input.uid
 	const lockPath = join(dataDirectory, INSTANCE_LOCK_FILE)
 	let database: DatabaseSync
 	try {
 		mkdirSync(dataDirectory, { recursive: true, mode: 0o700 })
+	}
+	catch (error) {
+		throw unavailable(dataDirectory, dataDirectory, error)
+	}
+	if (uid !== null) {
+		let foreign
+		try { foreign = findForeignOwnedPaths(dataDirectory, uid) }
+		catch (error) { throw unavailable(dataDirectory, dataDirectory, error) }
+		if (foreign.length > 0) throw new InstanceGuardError('instance.data_directory_owner', describeForeignOwnedPaths(dataDirectory, uid, process.getgid?.(), foreign))
+	}
+	try {
 		createPrivateRegularFile(lockPath)
 		// 沒有 busy timeout：鎖被持有時立刻失敗，不等待。
 		database = new DatabaseSync(lockPath, { timeout: 0 })

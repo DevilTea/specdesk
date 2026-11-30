@@ -9,6 +9,8 @@ The package provides a Nuxt SPA and a unified Nitro server. `specdesk dev` start
 - Node.js 24.11 or later in the Node 24 line
 - pnpm 10.34.4
 
+To run the platform in a container instead, see [deploy/README.md](deploy/README.md) (the `Dockerfile` and a compose example with a TLS reverse proxy).
+
 ## Development
 
 ```sh
@@ -424,6 +426,8 @@ SPECDESK_TEST_DATABASE_URL=postgres://specdesk:<password>@127.0.0.1:5432/specdes
 ```
 
 CI runs this against a PostgreSQL service container.
+
+The container image (`Dockerfile`) and the compose example in `deploy/` need Docker, so they are not part of `pnpm check`. CI's `image` job builds the image and runs `node scripts/smoke-image.mjs image <image>` (configuration refusals, G0 to an approved initialization change set inside the container, the instance guard, a Recreate update and Git's ownership check) and `node scripts/smoke-image.mjs compose <image>` (the compose example with Caddy and PostgreSQL). Both need `specdesk.test` to resolve to `127.0.0.1`. Deployment itself is described in [deploy/README.md](deploy/README.md).
 
 **Rule for database tests:** `pnpm test:postgres` runs only the files under its path filters (`tests/platform-database`, `tests/instance-guard`, `tests/platform-accounts`). A test file that can use PostgreSQL (it refers to `TEST_DATABASE_KINDS` or `TEST_DATABASE_URL`, or calls `createTestDatabase` with anything but `'sqlite'`) must be named under that filter, or the filter in `package.json` must be extended; `tests/database-test-coverage.test.ts` fails otherwise. A test that only needs a SQLite platform database, such as one that starts the server routes, may call `createTestDatabase('sqlite')` from anywhere.
 

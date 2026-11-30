@@ -46,6 +46,8 @@ export type ChangeSetErrorCode
 		| 'change_set.backup_invalid'
 		| 'change_set.exists'
 		| 'change_set.git_failed'
+		/** 資料目錄裡的檔案擁有者或權限不對，git 不能用（25 §2〔推得：D215〕）：只記錄並標出，不搬開、不重建。 */
+		| 'change_set.local_configuration'
 		| 'change_set.unavailable'
 		| 'change_set.no_conflict'
 		| 'change_set.unknown_resource'
@@ -71,6 +73,7 @@ export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, n
 	'change_set.backup_invalid': 422,
 	'change_set.exists': 409,
 	'change_set.git_failed': 502,
+	'change_set.local_configuration': 500,
 	'change_set.unavailable': 409,
 })
 

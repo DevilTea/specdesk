@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -23,7 +24,7 @@ import { createProjectSetup, IMPORTED_KEY_WARNING, type ProjectSetupOptions } fr
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, type BareRepository } from './support/g0'
-import { git, makeDirectoryOutsideGit } from './support/git'
+import { FOREIGN_OWNER_MARKER, git, installForeignOwnerGit, makeDirectoryOutsideGit } from './support/git'
 import { startGitHttpServer, startRedirectServer, type GitHttpServer } from './support/git-http-server'
 import { deferred } from './support/storage-project'
 import { startSshServer, type SshServer } from './support/ssh-server'
@@ -411,7 +412,6 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 	it('imports a private key without a passphrase, with the D27 warning', async () => {
 		const directory = join(base, `keys-${randomBytes(4).toString('hex')}`)
 		await mkdir(directory)
-		const { execFileSync } = await import('node:child_process')
 		execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'imported', '-f', join(directory, 'id')])
 		const p = await project()
 		await p.setup.configure(p.id, { remoteUrl: 'ssh://git@gitlab.example.com/group/imported.git' }, p.admin)
@@ -938,6 +938,61 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
 		expect(git(p.layout.clone, 'config', '--get', 'remote.origin.url').trim()).not.toBe('')
 	})
+
+	it('never deletes and clones again a clone that git refuses for its owner: records a local failure instead (D215)', async () => {
+		const { p, recloned } = await connected()
+		// 擁有者不符的模擬見 installForeignOwnerGit；重新 clone 會刪掉標記。
+		const restorePath = await installForeignOwnerGit(join(base, `foreign-owner-${randomBytes(4).toString('hex')}`))
+		const marker = join(p.layout.clone, '.git', FOREIGN_OWNER_MARKER)
+		await writeFile(marker, '')
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const watching = fetcher(p)
+			expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(watching.status(p.id)).toMatchObject({ ok: false, failure: 'local' })
+			expect(warn.mock.calls.flat().join('\n')).toMatch(/dubious ownership[\s\S]*D215/u)
+			// 再試一次也一樣：不重新 clone，clone 和標記都還在。
+			expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(existsSync(marker)).toBe(true)
+			expect(recloned).toEqual([])
+		}
+		finally {
+			warn.mockRestore()
+			restorePath()
+		}
+		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+		const events = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action === 'project.fetch_failing' || event.action === 'project.recloned')
+		expect(events.map(event => [event.action, event.details])).toEqual([['project.fetch_failing', { failure: 'local' }]])
+		// 擁有者修正之後（拿掉標記）照常 fetch，也不重新 clone。
+		await rm(marker)
+		expect(await fetcher(p).fetchNow(p.id)).toEqual({ fetched: true })
+	})
+
+	// 本機檔案權限的錯誤也是本機設定錯誤（25 §2〔推得：D215〕）：讀不到的 `.git`（fetcher 的 inaccessible 分支）、讀不到的
+	// `.git/config`（git 回應 unknown error ... configuration）。root 讀得到所有檔案，模擬不了，略過。
+	for (const [what, relativePath] of [['.git directory', '.git'], ['.git/config', join('.git', 'config')]] as const) {
+		it.skipIf(process.getuid?.() === 0)(`never deletes and clones again a clone whose ${what} cannot be read: records a local failure instead (D215)`, async () => {
+			const { p, recloned } = await connected()
+			const locked = join(p.layout.clone, relativePath)
+			const head = git(p.layout.clone, 'rev-parse', 'HEAD').trim()
+			await chmod(locked, 0o000)
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				const watching = fetcher(p)
+				expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+				expect(watching.status(p.id)).toMatchObject({ ok: false, failure: 'local' })
+				expect(warn.mock.calls.flat().join('\n')).toMatch(/D215/u)
+			}
+			finally {
+				warn.mockRestore()
+				await chmod(locked, relativePath === '.git' ? 0o755 : 0o644)
+			}
+			expect(recloned).toEqual([])
+			expect(git(p.layout.clone, 'rev-parse', 'HEAD').trim()).toBe(head)
+			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+			expect(await fetcher(p).fetchNow(p.id)).toEqual({ fetched: true })
+		})
+	}
 
 	it('keeps fetching the other projects on their intervals while one fetch is slow (bounded concurrency, one at a time per project)', async () => {
 		const slow = await connected()
