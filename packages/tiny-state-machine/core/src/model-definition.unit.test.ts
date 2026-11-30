@@ -3,7 +3,6 @@ import type { Definition, ValidationLimits, ValidDefinition } from './model-defi
 import type { Snapshot } from './model-engine'
 import * as fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
-import { defineMachine } from './index'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { compileConfig } from './model-compiler'
 import { assertValidDefinition, define, getVerifiedModel } from './model-definition'
@@ -182,10 +181,10 @@ describe('verified model identity and graph contracts', () => {
 			.toThrow(expect.objectContaining({ code: 'INVALID_SNAPSHOT', path: ['leaf'] }))
 	})
 
-	it('rejects invalid, copied, deserialized and legacy definitions before lazy iteration', () => {
+	it('rejects invalid, copied, deserialized and legacy configs before lazy iteration', () => {
 		const genuine = valid(define(leaf))
 		const bad = define({ ...leaf, initial: 'missing' })
-		for (const fake of [bad, { ...genuine }, JSON.parse(JSON.stringify(genuine)), defineMachine({ initial: 'a', states: { a: {} } }), null]) {
+		for (const fake of [bad, { ...genuine }, JSON.parse(JSON.stringify(genuine)), { initial: 'a', states: { a: {} } }, null]) {
 			expect(() => getVerifiedModel(fake))
 				.toThrow('Expected a valid definition produced by define().')
 			for (const query of [getInitialState, getReachableStates, getReachableTransitions, getFinalStates, getDeadEndStates, getDeclaredStates, getDeclaredTransitions, getUnreachableStates]) {

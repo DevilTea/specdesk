@@ -1,11 +1,13 @@
-import type { Definition, DiagnosticCode, MachineConfig, ValidDefinition } from './index'
+import type { Definition, DiagnosticCode, FSMConfig, ValidDefinition } from './index'
 import Ajv from 'ajv'
 import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import schema from '../schema.json'
-import { assertValidDefinition, createMachine, defineMachine, getEvents, getReachableStates, getStates, getTransitions, transition } from './index'
+import { assertValidDefinition, createRuntime, define, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getReachableStates, transition } from './index'
 
 const config = {
+	kind: 'fsm',
+	id: 'workflow',
 	initial: 'idle',
 	states: {
 		idle: { on: { start: 'done' } },
@@ -15,16 +17,16 @@ const config = {
 
 describe('definition boundary', () => {
 	it('preserves literal types and exposes only validated, deeply readonly snapshots', () => {
-		const definition = defineMachine(config)
+		const definition = define(config)
 		expectTypeOf(definition)
 			.toEqualTypeOf<Definition<typeof config>>()
 		const invalidUses = () => {
 			// @ts-expect-error definition must be narrowed
-			createMachine(definition)
+			createRuntime(definition)
 			// @ts-expect-error definition must be narrowed
-			getStates(definition)
+			getDeclaredStates(definition)
 			// @ts-expect-error a structurally identical object lacks the private brand
-			const forged: ValidDefinition<typeof config> = { valid: true, data: config, diagnostics: [] }
+			const forged: ValidDefinition<typeof config> = { valid: true, data: config, diagnostics: [], statistics: definition.statistics }
 			return forged
 		}
 		expectTypeOf(invalidUses)
@@ -39,12 +41,12 @@ describe('definition boundary', () => {
 		expect(definition.data).not.toBe(config)
 		expectTypeOf(definition.data.states.idle.on.start)
 			.toEqualTypeOf<'done'>()
-		const a = createMachine(definition)
-		const b = createMachine(definition)
+		const a = createRuntime(definition)
+		const b = createRuntime(definition)
 		a.send('start')
-		expect(a.currentState)
+		expect(a.currentState.workflow)
 			.toBe('done')
-		expect(b.currentState)
+		expect(b.currentState.workflow)
 			.toBe('idle')
 		expectTypeOf(a.send)
 			.parameter(0)
@@ -61,15 +63,16 @@ describe('definition boundary', () => {
 
 	it('snapshots mutable inputs and metadata, shares graph safely across destroyed instances', () => {
 		const input = {
+			kind: 'fsm',
 			id: 'test',
 			initial: 'a' as 'a' | 'b',
 			states: { a: { on: { go: 'b' as 'a' | 'b' } }, b: {} },
 			metadata: { labels: ['first', 'second'], nested: { value: 3 } },
-		} satisfies MachineConfig & { metadata: object }
-		const definition = defineMachine(input)
+		} satisfies FSMConfig & { metadata: object }
+		const definition = define(input)
 		assertValidDefinition(definition)
-		const a = createMachine(definition)
-		const b = createMachine(definition)
+		const a = createRuntime(definition)
+		const b = createRuntime(definition)
 		input.initial = 'b'
 		input.states.a.on.go = 'a'
 		input.metadata.labels[0] = 'changed'
@@ -86,66 +89,66 @@ describe('definition boundary', () => {
 		}
 		a.destroy()
 		b.send('go')
-		expect(b.currentState)
+		expect(b.currentState.test)
 			.toBe('b')
 		b.destroy()
-		expect(getTransitions(definition))
+		expect(getDeclaredTransitions(definition))
 			.toEqual([{ source: 'a', event: 'go', target: 'b' }])
-		expect(createMachine(definition).currentState)
+		expect(createRuntime(definition).currentState.test)
 			.toBe('a')
-		const edges = getTransitions(definition)
-		edges.length = 0
-		expect(getTransitions(definition))
+		const edges = getDeclaredTransitions(definition)
+		expect(Reflect.set(edges, 'length', 0))
+			.toBe(false)
+		expect(getDeclaredTransitions(definition))
 			.toHaveLength(1)
-		expect(transition(definition, 'a', 'go'))
+		expect(transition(definition, { test: 'a' }, 'go')?.transition.target.test)
 			.toBe('b')
 	})
 
 	it('rejects invalid and forged definitions at every consumption boundary', () => {
-		const invalid = defineMachine({ initial: 'missing', states: {} })
-		const valid = defineMachine(config)
+		const invalid = define({ kind: 'fsm', id: 'test', initial: 'missing', states: {} })
+		const valid = define(config)
 		assertValidDefinition(valid)
 		for (const value of [undefined, null, 42, config, invalid, { valid: true, data: config, diagnostics: [] }, { ...valid }, JSON.parse(JSON.stringify(valid))]) {
 			for (const consume of [
 				() => assertValidDefinition(value as never),
-				() => createMachine(value as never),
-				() => getStates(value as never),
-				() => getEvents(value as never, 'idle'),
-				() => getTransitions(value as never),
-				() => transition(value as never, 'idle', 'start'),
+				() => createRuntime(value as never),
+				() => getDeclaredStates(value as never),
+				() => getEnabledEvents(value as never, { workflow: 'idle' }),
+				() => getDeclaredTransitions(value as never),
+				() => transition(value as never, { workflow: 'idle' }, 'start'),
 				() => getReachableStates(value as never),
 			]) {
 				expect(consume)
-					.toThrow('Expected a valid definition produced by defineMachine().')
+					.toThrow('Expected a valid definition produced by define().')
 			}
 		}
 	})
 
-	it('keeps all reserved own keys and optional undefined fields', () => {
-		const input: unknown = JSON.parse('{"initial":"__proto__","states":{"__proto__":{"on":{"constructor":"prototype"}},"prototype":{"on":{"__proto__":""}},"":{"on":{"":"constructor"}},"constructor":{"type":"final"}}}')
-		const definition = defineMachine(input)
+	it('keeps all reserved own keys and rejects explicit undefined fields', () => {
+		const input: unknown = JSON.parse('{"kind":"fsm","id":"workflow","initial":"__proto__","states":{"__proto__":{"on":{"constructor":"prototype"}},"prototype":{"on":{"__proto__":""}},"":{"on":{"":"constructor"}},"constructor":{"type":"final"}}}')
+		const definition = define(input)
 		assertValidDefinition(definition)
-		expect(Object.keys(definition.data.states))
+		expect(Object.keys((definition.data as FSMConfig).states))
 			.toEqual(['__proto__', 'prototype', '', 'constructor'])
-		expect(getStates(definition))
-			.toEqual(['__proto__', 'prototype', '', 'constructor'])
-		const machine = createMachine(definition)
+		expect(getDeclaredStates(definition as ValidDefinition<FSMConfig>))
+			.toEqual(['', '__proto__', 'constructor', 'prototype'])
+		const machine = createRuntime(definition)
 		for (const event of ['constructor', '__proto__', ''])
 			machine.send(event)
 		expect(machine.currentState)
-			.toBe('constructor')
-		const optional = defineMachine({ id: undefined, initial: '', states: { '': { on: undefined, type: undefined }, 'end': { type: 'final', on: {} } } })
-		assertValidDefinition(optional)
-		expect(optional.data.id)
-			.toBeUndefined()
-		expect(Object.hasOwn(optional.data, 'id'))
-			.toBe(true)
+			.toEqual({ workflow: 'constructor' })
+		const optional = define({ kind: 'fsm', id: 'workflow', initial: '', states: { '': { on: undefined, type: undefined }, 'end': { type: 'final', on: {} } } })
+		expect(optional.valid)
+			.toBe(false)
+		expect(optional.diagnostics[0])
+			.toMatchObject({ code: 'INVALID_DATA', path: ['states', '', 'on'] })
 	})
 
 	it('reports stable codes, precise paths, and immutable diagnostics without throwing or editing input', () => {
-		const input = JSON.parse('{"id":1,"initial":"missing","states":{"a":{"on":{"bad":"missing","__proto__":1}},"b":{"type":"final","on":{"go":"a"}},"constructor":null,"broken":{"on":[]},"wrong":{"type":"nested"}}}')
+		const input = JSON.parse('{"kind":"fsm","id":1,"initial":"missing","states":{"a":{"on":{"bad":"missing","__proto__":1}},"b":{"type":"final","on":{"go":"a"}},"constructor":null,"broken":{"on":[]},"wrong":{"type":"nested"}}}')
 		const before = JSON.stringify(input)
-		const definition = defineMachine(input)
+		const definition = define(input)
 		expect(definition.valid)
 			.toBe(false)
 		expect(definition.data)
@@ -153,16 +156,14 @@ describe('definition boundary', () => {
 		expect(definition.diagnostics.map(({ code, path }) => [code, path]))
 			.toEqual([
 				['INVALID_ID', ['id']],
-				['UNKNOWN_TRANSITION_TARGET', ['states', 'a', 'on', 'bad']],
-				['INVALID_TRANSITION_TARGET', ['states', 'a', 'on', '__proto__']],
+				['INVALID_TRANSITIONS', ['states', 'a', 'on']],
 				['FINAL_STATE_HAS_TRANSITIONS', ['states', 'b', 'on']],
-				['INVALID_STATE', ['states', 'constructor']],
 				['INVALID_TRANSITIONS', ['states', 'broken', 'on']],
+				['INVALID_STATE', ['states', 'constructor']],
 				['INVALID_STATE_TYPE', ['states', 'wrong', 'type']],
-				['UNKNOWN_INITIAL_STATE', ['initial']],
 			])
 		expect(definition.diagnostics[1])
-			.toEqual({ code: 'UNKNOWN_TRANSITION_TARGET', path: ['states', 'a', 'on', 'bad'], severity: 'error', message: 'Unknown transition target: missing.' })
+			.toEqual({ code: 'INVALID_TRANSITIONS', path: ['states', 'a', 'on'], severity: 'error', message: 'Expected an event-to-state map.' })
 		expect(Object.isFrozen(definition))
 			.toBe(true)
 		expect(Object.isFrozen(definition.diagnostics))
@@ -180,16 +181,16 @@ describe('definition boundary', () => {
 	it.each<[unknown, DiagnosticCode]>([
 		[null, 'INVALID_CONFIG'],
 		[[], 'INVALID_CONFIG'],
-		[undefined, 'INVALID_CONFIG'],
-		[{ initial: 1, states: {} }, 'INVALID_INITIAL'],
-		[{ initial: 'a', states: [] }, 'INVALID_STATES'],
-		[{ initial: 'a' }, 'INVALID_STATES'],
-		[{ initial: 'a', states: { a: [] } }, 'INVALID_STATE'],
-		[{ initial: 'toString', states: {} }, 'UNKNOWN_INITIAL_STATE'],
-		[{ initial: 'a', states: { a: { on: { go: 'constructor' } } } }, 'UNKNOWN_TRANSITION_TARGET'],
-		[{ initial: 'a', states: Object.defineProperty({ a: { on: { go: 'hidden' } } }, 'hidden', { value: {} }) }, 'UNKNOWN_TRANSITION_TARGET'],
+		[undefined, 'INVALID_DATA'],
+		[{ kind: 'fsm', id: 'test', initial: 1, states: {} }, 'INVALID_INITIAL'],
+		[{ kind: 'fsm', id: 'test', initial: 'a', states: [] }, 'INVALID_STATES'],
+		[{ kind: 'fsm', id: 'test', initial: 'a' }, 'INVALID_STATES'],
+		[{ kind: 'fsm', id: 'test', initial: 'a', states: { a: [] } }, 'INVALID_STATE'],
+		[{ kind: 'fsm', id: 'test', initial: 'toString', states: { a: {} } }, 'UNKNOWN_INITIAL_STATE'],
+		[{ kind: 'fsm', id: 'test', initial: 'a', states: { a: { on: { go: 'constructor' } } } }, 'UNKNOWN_TRANSITION_TARGET'],
+		[{ kind: 'fsm', id: 'test', initial: 'a', states: Object.defineProperty({ a: { on: { go: 'hidden' } } }, 'hidden', { value: {} }) }, 'INVALID_DATA'],
 	])('rejects malformed configuration %#', (input, code) => {
-		const result = defineMachine(input)
+		const result = define(input)
 		expect(result.valid)
 			.toBe(false)
 		expect(result.diagnostics.map(d => d.code))
@@ -220,24 +221,24 @@ describe('definition boundary', () => {
 			{ ...config, [Symbol('x')]: 1 },
 			new Proxy(config, { ownKeys() { throw new Error('trap') } }),
 		]) {
-			const result = defineMachine(input)
+			const result = define(input)
 			expect(result.valid)
 				.toBe(false)
 			expect(result.diagnostics[0]?.code)
 				.toBe('INVALID_DATA')
 		}
 		expect(getter).not.toHaveBeenCalled()
-		const result = defineMachine(Object.assign(Object.create(null), config))
+		const result = define(Object.assign(Object.create(null), config))
 		expect(result.valid)
 			.toBe(true)
 	})
 
 	it('accepts cycles in the graph, unreachable states, non-final dead ends and no final states', () => {
-		const result = defineMachine({ initial: 'a', states: { a: { on: { loop: 'a' } }, b: {} } })
+		const result = define({ kind: 'fsm', id: 'test', initial: 'a', states: { a: { on: { loop: 'a' } }, b: {} } })
 		expect(result.valid)
 			.toBe(true)
 		expect(result.diagnostics)
-			.toEqual([])
+			.toEqual([expect.objectContaining({ code: 'UNREACHABLE_STATE', severity: 'warning', path: ['states', 'b'] })])
 	})
 })
 
@@ -245,8 +246,8 @@ describe('portable JSON schema contract', () => {
 	const validate = new Ajv({ ownProperties: true })
 		.compile(schema)
 	function matchesStructure(input: unknown) {
-		const result = defineMachine(input)
-		const structuralErrors = result.diagnostics.filter(d => d.code !== 'UNKNOWN_INITIAL_STATE' && d.code !== 'UNKNOWN_TRANSITION_TARGET')
+		const result = define(input)
+		const structuralErrors = result.diagnostics.filter(d => d.severity === 'error' && d.code !== 'UNKNOWN_INITIAL_STATE' && d.code !== 'UNKNOWN_TRANSITION_TARGET')
 		expect(structuralErrors.length === 0)
 			.toBe(validate(input))
 		if (result.valid) {
@@ -264,28 +265,28 @@ describe('portable JSON schema contract', () => {
 			fc.constant({ type: 'final', on: {} }),
 			fc.constant({}),
 		)
-		const configs = fc.record({ initial: fc.oneof(key, fc.jsonValue()), states: fc.oneof(fc.dictionary(key, state), fc.jsonValue()), id: fc.oneof(key, fc.jsonValue()) }, { requiredKeys: ['initial', 'states'] })
+		const configs = fc.record({ kind: fc.constant('fsm'), initial: fc.oneof(key, fc.jsonValue()), states: fc.oneof(fc.dictionary(key, state), fc.jsonValue()), id: fc.oneof(key, fc.jsonValue()) }, { requiredKeys: ['kind', 'initial', 'states', 'id'] })
 		fc.assert(fc.property(fc.oneof(fc.jsonValue(), configs), matchesStructure), { seed: 20261126, numRuns: 500 })
 	})
 
 	it('explicitly distinguishes structural acceptance from cross-reference errors', () => {
 		for (const input of [
-			{ initial: 'missing', states: {} },
-			{ initial: 'a', states: { a: { on: { go: 'missing' } } } },
+			{ kind: 'fsm', id: 'test', initial: 'missing', states: { a: {} } },
+			{ kind: 'fsm', id: 'test', initial: 'a', states: { a: { on: { go: 'missing' } } } },
 		]) {
 			expect(validate(input))
 				.toBe(true)
-			expect(defineMachine(input).valid)
+			expect(define(input).valid)
 				.toBe(false)
 		}
 		for (const input of [
 			config,
-			JSON.parse('{"initial":"__proto__","states":{"__proto__":{"on":{"constructor":"prototype"}},"prototype":{"type":"final"}}}'),
-			{ initial: 'a', states: { a: { type: 'final', on: {} } } },
-			{ initial: 'a', states: { a: { type: 'final', on: { go: 'a' } } } },
-			{ initial: 'a', states: { a: { on: [] } } },
-			{ initial: 'a', states: { a: { on: { go: 1 } } } },
-			{ initial: 'a', states: { a: { type: 'nested' } } },
+			JSON.parse('{"kind":"fsm","id":"workflow","initial":"__proto__","states":{"__proto__":{"on":{"constructor":"prototype"}},"prototype":{"type":"final"}}}'),
+			{ kind: 'fsm', id: 'test', initial: 'a', states: { a: { type: 'final', on: {} } } },
+			{ kind: 'fsm', id: 'test', initial: 'a', states: { a: { type: 'final', on: { go: 'a' } } } },
+			{ kind: 'fsm', id: 'test', initial: 'a', states: { a: { on: [] } } },
+			{ kind: 'fsm', id: 'test', initial: 'a', states: { a: { on: { go: 1 } } } },
+			{ kind: 'fsm', id: 'test', initial: 'a', states: { a: { type: 'nested' } } },
 		])
 			matchesStructure(input)
 	})

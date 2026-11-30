@@ -7,61 +7,64 @@
 [![bundle][bundle-src]][bundle-href]
 [![License][license-src]][license-href]
 
-## Installation
+## Overview
 
-Install Core and Vue Adapter at the same version. The adapter requires the exact matching Core as a peer so both imports share one definition registry. Use either `npm`, `yarn`, or `pnpm`:
+> ESM only. This branch documents the next breaking API, not the published 0.0.5 interface.
 
-```bash
-npm install @deviltea/tiny-state-machine @deviltea/tiny-state-machine-vue vue
-```
+Install the same version of Core and Vue Adapter, plus Vue 3.5 or later within the declared peer range. The exact matching Core peer ensures a shared Definition registry.
 
-```bash
-yarn add @deviltea/tiny-state-machine @deviltea/tiny-state-machine-vue vue
-```
-
-```bash
+```sh
 pnpm add @deviltea/tiny-state-machine @deviltea/tiny-state-machine-vue vue
 ```
 
 ## Usage
 
 ```ts
-import { assertValidDefinition, createMachine, defineMachine, useMachine } from '@deviltea/tiny-state-machine-vue'
+import { assertValidDefinition, createRuntime, define, useRuntime } from '@deviltea/tiny-state-machine-vue'
 
-const definition = defineMachine({
+const definition = define({
+	kind: 'fsm',
+	id: 'download',
 	initial: 'idle',
 	states: {
-		idle: { on: { start: 'loading' } },
-		loading: { on: { done: 'finished' } },
-		finished: { type: 'final' },
+		idle: { on: { start: 'working' } },
+		working: { on: { finish: 'done' } },
+		done: { type: 'final' },
 	},
 })
 assertValidDefinition(definition)
-const machine = createMachine(definition)
+const runtime = createRuntime(definition)
 
-const { currentState, isDisposed, send, can, dispose } = useMachine(machine)
+const { currentState, isFinal, isDisposed, send, can, dispose } = useRuntime(runtime)
 
 send('start')
-console.log(currentState.value) // loading
-console.log(can('done')) // true
-send('done')
+console.log(currentState.value.download) // working
+console.log(can('finish')) // true
+send('finish')
+console.log(isFinal.value) // true
 dispose()
 ```
 
-### Ownership and disposal
+The adapter directly re-exports Core and works with both standalone FSMs and recursive compositions. It observes only committed root macrosteps, not intermediate microsteps. State and completion are published from a single reactive record.
 
-- `currentState` and `isDisposed` are read-only computed refs.
-- `send` infers event names from the machine definition; `can` is reactive and accepts arbitrary string input.
-- By default, `useMachine(machine)` borrows an existing machine. Scope disposal unsubscribes the binding but leaves the machine alive; multiple components can share it.
-- Use `useMachine(machine, { autoDestroy: true })` when the scope exclusively owns the machine.
-- Outside an active Vue scope, call `dispose()` manually. Disposal is idempotent. External machine destruction also marks the binding disposed; its last observed state remains readable, `can` returns false, and `send` throws.
-- Vue is a peer dependency and is not bundled.
+| Binding member | Meaning |
+| --- | --- |
+| `currentState` | Readonly computed snapshot, with nested member types |
+| `isFinal` | Readonly computed completion flag |
+| `isDisposed` | Readonly computed disposal flag |
+| `send(event)` | Typed runtime event dispatch |
+| `can(event)` | Reactive event availability, accepting arbitrary strings |
+| `dispose()` | Idempotent unsubscription, with optional ownership cleanup |
 
-### Migration
+## Ownership and disposal
 
-Machine is a type-only interface re-exported from Core; create instances through createMachine rather than a class constructor. Core machine creation now requires a valid definition. Define and check the configuration before creating the machine; core definition and graph APIs are re-exported unchanged. Machine now has only the Config generic; store domain data in Vue refs, application stores, or closures rather than machine or transition context.
+By default, `useRuntime(runtime)` borrows an existing instance. An active Vue effect scope disposes the binding when stopped without destroying the runtime. Several bindings can observe the same runtime. Set `autoDestroy: true` only when the binding exclusively owns that runtime. Outside an active scope call `dispose()` manually.
 
-Previously `autoDestroy` defaulted to true and the state ref was writable. Ownership now defaults to borrowed and state can only change through the machine. Opt in to automatic destruction for exclusively owned instances. Disposal errors are propagated instead of logged and swallowed.
+External runtime destruction marks the binding disposed. Disposal retains the last observed snapshot and final flag, makes can return false, and rejects send. A disposed binding is not reusable. Errors from runtime destruction propagate; cleanup still takes place. Binding an already destroyed runtime is rejected.
+
+Vue and Core remain external peer dependencies; the adapter does not implement its own transition, routing, or final-state logic.
+
+See the [migration guide](https://github.com/DevilTea/deviltea-labs/blob/main/docs/migration/tiny-state-machine-composition.md) for the changes from `useMachine` and the 0.0.5 Core APIs.
 
 ## License
 

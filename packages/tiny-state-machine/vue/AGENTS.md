@@ -2,13 +2,13 @@
 
 ## Scope and layout
 
-This ESM-only Vue adapter wraps `@deviltea/tiny-state-machine` without owning transition rules. Keep source and colocated tests in `src/`:
+This ESM-only Vue adapter wraps Core without owning transition rules.
 
-- `src/index.ts` re-exports the core package and provides `useMachine(machine, options?)`.
-- `src/index.unit.test.ts` is the Vitest behavioral suite; do not add a separate `tests/` tree for unit tests.
-- `tsdown.config.ts` emits ESM and declarations to `dist/`, leaving `vue` external (`neverBundle`). Do not edit generated `dist/` files.
+- `src/index.ts` directly re-exports Core and provides `useRuntime(runtime, options?)`.
+- `src/index.unit.test.ts` contains colocated tests using actual Vue scopes and reactive effects.
+- `tsdown.config.ts` emits ESM and declarations; keep Vue and exact matching Core as external peers. Do not edit generated `dist/`.
 
-`useMachine` returns read-only reactive state and disposal status, typed `send`, reactive `can`, and idempotent `dispose`. The default borrows the machine; an active Vue scope unsubscribes on disposal, with explicit `autoDestroy: true` for exclusively owned instances. Outside a scope the caller must dispose manually. External destruction marks the binding disposed. Preserve core exports as direct re-exports.
+`useRuntime` returns readonly computed currentState, isFinal, and isDisposed, typed send, reactive can, and idempotent dispose. Observe only committed root macrosteps and publish snapshot/final coherently. Default ownership is borrowed; active scope disposal unsubscribes, explicit autoDestroy owns the runtime, and outside a scope the caller disposes manually. External destruction marks disposed. Retain the last observed state/final; can returns false and send rejects after disposal. Do not reimplement transition or final semantics. Preserve the exact Core peer version and direct re-exports so both packages share Definition identity.
 
 ## Commands
 
