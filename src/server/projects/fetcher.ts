@@ -1,10 +1,9 @@
-import { statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { diagnostics } from '../../logging/diagnostics'
 import type { GitFailureClass, GitSessionOptions } from '../../platform/git/isolated-git'
 import { gitTemporaryDirectory, withGitSession } from '../../platform/git/isolated-git'
-import { fetchOrigin, inspectClone, remoteHeadBranch } from '../../platform/git/operations'
+import { fetchOrigin, inspectClone, localPathState, remoteHeadBranch } from '../../platform/git/operations'
 import type { ParsedRemote } from '../../platform/git/remote-url'
 import type { ProjectService } from '../../platform/projects/service'
 import { projectRefusal } from '../../platform/projects/state'
@@ -116,20 +115,15 @@ export interface ProjectFetcher {
 	status(projectId: string): FetchStatus | undefined
 }
 
-/** clone 的擁有者不是執行 specdesk 的使用者時，log 裡附上的修正方法（D215）。 */
-const OWNERSHIP_GUIDANCE = 'The clone belongs to another user than the one running specdesk, and git refuses to work in it; specdesk never relaxes that check and never deletes the clone to clone it again (D215). Give the data directory back to the user that runs specdesk (chown -R) and restart; the container image always runs as uid 10001.'
+/** clone 的擁有者或權限不對時，log 裡附上的修正方法（25 §2〔推得：D215〕）。 */
+const OWNERSHIP_GUIDANCE = 'The clone belongs to another user than the one running specdesk, or its files cannot be read, and git refuses to work in it; specdesk never relaxes that check and never moves, deletes or clones it again (D215). Give the data directory back to the user that runs specdesk (chown -R, and restore its permissions) and restart; the container image always runs as uid 10001.'
 
-/** clone 目錄裡看起來有 Git repo（只有資料夾、沒有 `.git` 的不算）；能不能真的用，在 git session 裡再確認（`inspectClone`）。 */
+/**
+ * clone 目錄裡看起來有 Git repo（只有資料夾、沒有 `.git` 的不算）；能不能真的用，在 git session 裡再確認（`inspectClone`）。
+ * 讀不到（例如 clone 屬於其他使用者、權限 0700）不是遺失：重新 clone 會刪掉它（D215）。
+ */
 function cloneDirectoryState(clone: string): 'present' | 'missing' | 'inaccessible' {
-	try {
-		statSync(join(clone, '.git', 'HEAD'))
-		return 'present'
-	}
-	catch (error) {
-		const code = (error as NodeJS.ErrnoException).code
-		// 讀不到（例如 clone 屬於其他使用者、權限 0700）不是遺失：重新 clone 會刪掉它（D215）。
-		return code === 'EACCES' || code === 'EPERM' ? 'inaccessible' : 'missing'
-	}
+	return localPathState(join(clone, '.git', 'HEAD'))
 }
 
 export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFetcher {

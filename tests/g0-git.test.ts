@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
-import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, inspectPrivateKey, isDubiousOwnership, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
+import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, inspectPrivateKey, isDubiousOwnership, isLocalConfigurationFailure, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
 import { removeStartupLeftovers, transitionalLeftovers } from '../src/server/projects/leftovers'
 import { inspectWorkspaceInTree, listRemoteRefs, parseLsRemote } from '../src/platform/git/operations'
 import { parseRemoteUrl, RemoteUrlError, resolveLocalGitDir } from '../src/platform/git/remote-url'
@@ -507,6 +507,21 @@ describe('git failures', () => {
 		expect(classifyGitFailure({ stderr: dubious })).toBe('local')
 		expect(isDubiousOwnership(dubious)).toBe(true)
 		expect(isDubiousOwnership('fatal: not a git repository (or any of the parent directories): .git')).toBe(false)
+		// 本機檔案權限的錯誤也是本機設定錯誤（25 §2〔推得：D215〕）；SSH 和遠端的 Permission denied 仍是認證。
+		const localPermission = [
+			'fatal: unknown error occurred while reading the configuration files',
+			'fatal: unable to access \'/data/projects/p/clone/.git/config\': Permission denied',
+			'error: cannot open .git/FETCH_HEAD: Permission denied',
+			'fatal: could not open \'.git/HEAD\' for reading: Permission denied',
+		]
+		for (const stderr of localPermission) {
+			expect(isLocalConfigurationFailure(stderr), stderr).toBe(true)
+			expect(classifyGitFailure({ stderr }), stderr).toBe('local')
+		}
+		for (const stderr of ['git@github.com: Permission denied (publickey).', 'Permission denied, please try again.', 'remote: Permission denied']) {
+			expect(isLocalConfigurationFailure(stderr), stderr).toBe(false)
+		}
+		expect(classifyGitFailure({ stderr: 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.' })).toBe('auth')
 	})
 
 	it('classifies a missing ssh, with the message the shell really prints, as a local problem (F5)', async () => {

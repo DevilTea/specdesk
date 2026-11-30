@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -24,7 +24,7 @@ import { createProjectSetup, IMPORTED_KEY_WARNING, type ProjectSetupOptions } fr
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, type BareRepository } from './support/g0'
-import { git, makeDirectoryOutsideGit } from './support/git'
+import { FOREIGN_OWNER_MARKER, git, installForeignOwnerGit, makeDirectoryOutsideGit } from './support/git'
 import { startGitHttpServer, startRedirectServer, type GitHttpServer } from './support/git-http-server'
 import { deferred } from './support/storage-project'
 import { startSshServer, type SshServer } from './support/ssh-server'
@@ -941,17 +941,10 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 
 	it('never deletes and clones again a clone that git refuses for its owner: records a local failure instead (D215)', async () => {
 		const { p, recloned } = await connected()
-		// 一般使用者建立不了屬於別人的 clone：在 PATH 前面放一個 git 包裝，在有標記的 clone 裡打開 git 自己的測試開關
-		// GIT_TEST_ASSUME_DIFFERENT_OWNER，git 就照真的擁有者不符回應「detected dubious ownership」。標記放在 .git 裡，
-		// 不影響 worktree 的內容；重新 clone 會刪掉它。
-		const wrapper = join(base, `foreign-owner-${randomBytes(4).toString('hex')}`)
-		await mkdir(wrapper)
-		const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
-		await writeFile(join(wrapper, 'git'), `#!/bin/sh\nif [ -e "$(pwd)/.git/specdesk-test-foreign-owner" ]; then GIT_TEST_ASSUME_DIFFERENT_OWNER=1; export GIT_TEST_ASSUME_DIFFERENT_OWNER; fi\nexec '${realGit}' "$@"\n`, { mode: 0o755 })
-		const marker = join(p.layout.clone, '.git', 'specdesk-test-foreign-owner')
+		// 擁有者不符的模擬見 installForeignOwnerGit；重新 clone 會刪掉標記。
+		const restorePath = await installForeignOwnerGit(join(base, `foreign-owner-${randomBytes(4).toString('hex')}`))
+		const marker = join(p.layout.clone, '.git', FOREIGN_OWNER_MARKER)
 		await writeFile(marker, '')
-		const savedPath = process.env.PATH
-		process.env.PATH = `${wrapper}:${savedPath ?? ''}`
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 		try {
 			const watching = fetcher(p)
@@ -965,7 +958,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		}
 		finally {
 			warn.mockRestore()
-			process.env.PATH = savedPath
+			restorePath()
 		}
 		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
 		const events = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action === 'project.fetch_failing' || event.action === 'project.recloned')
@@ -974,6 +967,32 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		await rm(marker)
 		expect(await fetcher(p).fetchNow(p.id)).toEqual({ fetched: true })
 	})
+
+	// 本機檔案權限的錯誤也是本機設定錯誤（25 §2〔推得：D215〕）：讀不到的 `.git`（fetcher 的 inaccessible 分支）、讀不到的
+	// `.git/config`（git 回應 unknown error ... configuration）。root 讀得到所有檔案，模擬不了，略過。
+	for (const [what, relativePath] of [['.git directory', '.git'], ['.git/config', join('.git', 'config')]] as const) {
+		it.skipIf(process.getuid?.() === 0)(`never deletes and clones again a clone whose ${what} cannot be read: records a local failure instead (D215)`, async () => {
+			const { p, recloned } = await connected()
+			const locked = join(p.layout.clone, relativePath)
+			const head = git(p.layout.clone, 'rev-parse', 'HEAD').trim()
+			await chmod(locked, 0o000)
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				const watching = fetcher(p)
+				expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+				expect(watching.status(p.id)).toMatchObject({ ok: false, failure: 'local' })
+				expect(warn.mock.calls.flat().join('\n')).toMatch(/D215/u)
+			}
+			finally {
+				warn.mockRestore()
+				await chmod(locked, relativePath === '.git' ? 0o755 : 0o644)
+			}
+			expect(recloned).toEqual([])
+			expect(git(p.layout.clone, 'rev-parse', 'HEAD').trim()).toBe(head)
+			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+			expect(await fetcher(p).fetchNow(p.id)).toEqual({ fetched: true })
+		})
+	}
 
 	it('keeps fetching the other projects on their intervals while one fetch is slow (bounded concurrency, one at a time per project)', async () => {
 		const slow = await connected()
