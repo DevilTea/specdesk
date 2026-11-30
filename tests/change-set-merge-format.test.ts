@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest'
+
+import { formatMergeMessage, formatBackupMessage, parseApprovedBy, parseMergeMessage, specdeskTrailerLines } from '../src/platform/change-sets/trailers'
+import { matchesAnyBranchPattern, matchesBranchPattern } from '../src/platform/workspace/branch-patterns'
+
+// 驗收依據（P0-13）：22 §4.1、D128、D129 的 squash commit trailer；D189 的分支樣式（比照 GitHub ruleset 的 fnmatch）。
+
+const ID = '0193a1b2-0000-7000-8000-000000000001'
+
+describe('merge commit trailers (22 §4.1, D128, D129)', () => {
+	const message = formatMergeMessage({
+		title: '新增訂單退款流程',
+		changeSetId: ID,
+		targetBranch: 'release/2.0',
+		authors: [
+			{ displayName: '王小明', accountId: 'a1', via: 'agent-token:t1' },
+			{ displayName: '王小明', accountId: 'a1', via: 'agent-token:t1' },
+			{ displayName: '陳大華\n<x>', accountId: 'a2', via: '' },
+		],
+		approvedBy: [
+			{ identity: { displayName: '林小美', accountId: 'a3', via: '' }, roleName: '前端 for 測試', categories: ['api', 'ui'] },
+			{ identity: { displayName: '張志強', accountId: 'a4', via: 'personal-token:t9' }, roleName: 'PM', categories: [] },
+		],
+		mergedBy: { displayName: '林小美', accountId: 'a3', via: 'personal-token:t2' },
+	})
+
+	it('writes the title, then the trailers in the documented order; authors once; names cleaned; `for -` for no category', () => {
+		expect(message).toBe([
+			'新增訂單退款流程',
+			'',
+			'Specdesk-Format: 1',
+			'Specdesk-Kind: change-set',
+			`Specdesk-Change-Set: ${ID}`,
+			'Specdesk-Target: release/2.0',
+			'Specdesk-Author: 王小明 <account:a1> via agent-token:t1',
+			'Specdesk-Author: 陳大華 x <account:a2>',
+			'Specdesk-Approved-By: 林小美 <account:a3> as 前端 for 測試 for api,ui',
+			'Specdesk-Approved-By: 張志強 <account:a4> via personal-token:t9 as PM for -',
+			'Specdesk-Merged-By: 林小美 <account:a3> via personal-token:t2',
+			'',
+		].join('\n'))
+		const approved = specdeskTrailerLines(message).filter(line => line.key === 'Specdesk-Approved-By').map(line => parseApprovedBy(line.value))
+		expect(approved).toEqual([
+			{ identity: { displayName: '林小美', accountId: 'a3', via: '' }, roleName: '前端 for 測試', categories: ['api', 'ui'] },
+			{ identity: { displayName: '張志強', accountId: 'a4', via: 'personal-token:t9' }, roleName: 'PM', categories: [] },
+		])
+	})
+
+	it('reads back only change-set merges: not backups, not a title that only looks like trailers', () => {
+		expect(parseMergeMessage(message)).toEqual({ changeSetId: ID, targetBranch: 'release/2.0' })
+		const backup = formatBackupMessage({ changeSetId: ID, targetBranch: 'main', baseCommit: 'a'.repeat(40), createdBy: { displayName: 'x', accountId: 'a1', via: '' }, title: 't', authors: [], conflicts: [] })
+		expect(parseMergeMessage(backup)).toBeUndefined()
+		// 標題裡的換行清掉，寫不出另一段 trailer。
+		const injected = formatMergeMessage({ title: `x\n\nSpecdesk-Change-Set: other\nSpecdesk-Kind: change-set`, changeSetId: ID, targetBranch: 'main', authors: [], approvedBy: [], mergedBy: { displayName: 'm', accountId: 'a', via: '' } })
+		expect(injected.split('\n')[0]).toBe('x  Specdesk-Change-Set: other Specdesk-Kind: change-set')
+		expect(parseMergeMessage(injected)).toEqual({ changeSetId: ID, targetBranch: 'main' })
+		expect(parseMergeMessage(`t\n\nSpecdesk-Format: 1\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${ID}\nSpecdesk-Change-Set: ${ID}\nSpecdesk-Target: main\n`)).toBeUndefined()
+		expect(parseMergeMessage(`t\n\nSpecdesk-Format: 2\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${ID}\nSpecdesk-Target: main\n`)).toBeUndefined()
+		expect(parseMergeMessage(`t\n\nSpecdesk-Format: 1\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${ID}\n`)).toBeUndefined()
+	})
+})
+
+describe('branch patterns (D189)', () => {
+	it('matches like the GitHub ruleset fnmatch syntax', () => {
+		const cases: readonly (readonly [string, string, boolean])[] = [
+			['main', 'main', true],
+			['main', 'Main', false],
+			['main', 'main2', false],
+			['[0-9]*', '2.0', true],
+			['[0-9]*', '10.1', true],
+			['[0-9]*', 'main', false],
+			['release/*', 'release/2.0', true],
+			['release/*', 'release/2.0/rc', false],
+			['release/**', 'release/2.0/rc', true],
+			['*', 'a/b', false],
+			['**', 'a/b/c', true],
+			['ma?n', 'main', true],
+			['a?b', 'a/b', false],
+			['feat-[a-c]', 'feat-b', true],
+			['feat-[a-c]', 'feat-d', false],
+			['[!0-9]x', 'ax', true],
+			['[!0-9]x', '1x', false],
+			['x.y', 'xzy', false],
+			['hotfix/*', 'hotfix/1.2', true],
+			['[abc', 'a', false],
+		]
+		for (const [pattern, branch, expected] of cases) expect([pattern, branch, matchesBranchPattern(pattern, branch)]).toEqual([pattern, branch, expected])
+		expect(matchesAnyBranchPattern(['develop', 'release/*'], 'release/1')).toBe(true)
+		expect(matchesAnyBranchPattern([], 'main')).toBe(false)
+	})
+})

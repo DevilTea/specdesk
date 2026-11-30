@@ -53,6 +53,8 @@ describe('server route table', () => {
 		expect(await hit('GET', `/api/projects/p/change-sets/${id}/approvals`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/approvals.get.ts')
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/approvals`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/approvals.post.ts')
 		expect(await hit('DELETE', `/api/projects/p/change-sets/${id}/approvals`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/approvals.delete.ts')
+		// merge（P0-13）。
+		expect(await hit('POST', `/api/projects/p/change-sets/${id}/merge`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/merge.post.ts')
 	})
 
 	it('serves the Workspace settings of the project and of a change set (P0-15)', async () => {
