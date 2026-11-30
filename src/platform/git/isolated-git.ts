@@ -167,6 +167,9 @@ export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?:
 	// 本機的擁有者或權限錯誤（D215）：先判斷，訊息裡其他的字（例如 repo 路徑、`unable to access`）不會讓它被當成別的分類。
 	if (isLocalConfigurationFailure(text)) return 'local'
 	if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key is known for|No [A-Z0-9]+ host key is known/iu.test(text)) return 'host_key'
+	// 個別 ref 被遠端拒絕（`! [remote rejected]`、`! [rejected]`）表示已經通過認證、連上 receive-pack：分支保護、pre-receive hook
+	// 或 non-fast-forward，不是認證失敗，即使平台的訊息裡有「not allowed to push」這類字眼（例如 GitLab 的保護分支，P0-13）。
+	if (/^\s*! \[(?:remote )?rejected\]/mu.test(text)) return 'rejected'
 	if (/Permission denied \(|Authentication failed|HTTP Basic: Access denied|could not read (?:Username|Password)|terminal prompts disabled|returned error: 40[13]\b|Invalid username or (?:password|token)|Write access to repository not granted|Permission to \S+ denied|You are not allowed to (?:push|download)|access denied|Bad credentials|invalid credentials|The provided password or token is incorrect|marked as read only|does not have write access/iu.test(text)) return 'auth'
 	// 本機的狀態（clone 的 `.git` 或 `origin` 不見、找不到 ssh 執行檔）不是遠端找不到 repo，不能算認證失效。
 	if (/not a git repository \(or any|'origin' does not appear to be a git repository|cannot run \S+: No such file|: command not found|: \d+: [^\s:]+: not found|unable to (?:create|write|open) |could not (?:create|lock) /imu.test(text)) return 'local'
