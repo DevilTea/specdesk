@@ -10,7 +10,6 @@ import { createLeaseManager } from '../src/application/access/leases'
 import type { MemberPrincipal } from '../src/application/access/principal'
 import { createWorkspaceApplicationSession, type WorkspaceApplicationSession } from '../src/application/services/workspace-session'
 import { runAccessCommand } from '../src/cli/access'
-import { runInitCommand } from '../src/cli/init'
 import {
 	ACCESS_PRESETS_FILENAME,
 	builtInAccessPresetsFile,
@@ -119,24 +118,6 @@ describe('the Access presets file (Clauses 01a11c09-a855, 01a11c09-a8c3 and 01a1
 	})
 })
 
-describe('specdesk init (Clause 01a1144e-55a3)', () => {
-	it('writes the presets file in a new Workspace', async () => {
-		const parent = await makeRoot()
-		const root = join(parent, 'ws')
-		expect(await runInitCommand({ workspace: root, cwd: parent, env: { SPECDESK_HOME: join(parent, 'home') }, stdout: () => undefined, stderr: () => undefined })).toBe(0)
-		expect(JSON.parse(await readFile(join(root, ACCESS_PRESETS_FILENAME), 'utf8'))).toEqual(builtInAccessPresetsFile())
-		expect((await readdir(root)).sort()).toEqual(['access-presets.json', 'workspace.json'])
-	})
-
-	it('refuses to initialize a directory that already holds a presets file', async () => {
-		const root = await makeRoot()
-		await writeFile(join(root, ACCESS_PRESETS_FILENAME), '{}')
-		const errors: string[] = []
-		expect(await runInitCommand({ workspace: root, cwd: root, env: { SPECDESK_HOME: `${root}-home` }, stdout: () => undefined, stderr: line => errors.push(line) })).toBe(2)
-		expect(errors.join('\n')).toContain('already holds access-presets.json')
-	})
-})
-
 describe('reading and update_access_presets over HTTP (Clauses 01a11c09-a50e, 01a11c09-a57d, 01a11485-fa00 and 01a11485-fa66)', () => {
 	it('reads the presets with workspace.read, and refuses a write on a Workspace at another schemaVersion', async () => {
 		const ctx = await workspace()
@@ -151,7 +132,7 @@ describe('reading and update_access_presets over HTTP (Clauses 01a11c09-a50e, 01
 		const oldApp = createWorkspaceApplicationSession(openTestPersistence(old))
 		const refused = await updateAccessPresetsForHttp(http(oldApp, OWNER), { expectedRevision: null, presets: [] })
 		expect(refused).toMatchObject({ status: 422, body: { status: 'blocked', code: 'workspace.schema_unsupported' } })
-		expect((refused.body as { message: string }).message).toMatch(/schemaVersion 5 .*specdesk init/u)
+		expect((refused.body as { message: string }).message).toMatch(/schemaVersion 5 .*initialization change set/u)
 		// D62：讀取也不以舊格式解讀，和寫入一樣回 422 blocked。
 		await writeFile(join(old, 'access-presets.json'), resourceJsonBytes(builtInAccessPresetsFile()))
 		expect(await readAccessPresetsForHttp(http(oldApp, OWNER))).toMatchObject({ status: 422, body: { status: 'blocked', code: 'workspace.schema_unsupported' } })

@@ -56,6 +56,7 @@ describe('server route table', () => {
 		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
 		expect(await hit('GET', '/api/projects/p/workspace')).toBe('api/projects/[slug]/workspace.get.ts')
 		expect(await hit('GET', `/api/projects/p/change-sets/${id}/workspace`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/workspace.get.ts')
+		expect(await hit('POST', `/api/projects/p/change-sets/${id}/workspace`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/workspace.post.ts')
 		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
 	})
 })

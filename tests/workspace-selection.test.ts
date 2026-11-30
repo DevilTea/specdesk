@@ -88,7 +88,7 @@ function expectSchemaRefusal(message: string, version: number): void {
 	expect(message).toContain('workspace.schema_unsupported')
 	expect(message).toContain(`schemaVersion ${version} `)
 	expect(message).toContain(`schemaVersion ${CURRENT_WORKSPACE_SCHEMA_VERSION}`)
-	expect(message).toContain('specdesk init')
+	expect(message).toContain('initialization change set')
 	expect(message).not.toContain('migrat')
 }
 
@@ -98,7 +98,7 @@ describe('checkWorkspaceSelection', () => {
 		expect(checkWorkspaceSelection(await makeRoot(), POLICY)).toEqual({ ok: true, layout: WORKSPACE_LAYOUT })
 	})
 
-	it('refuses a manifest at any other schemaVersion, older or newer, naming it, the current one and specdesk init', async () => {
+	it('refuses a manifest at any other schemaVersion, older or newer, naming it, the current one and the initialization change set', async () => {
 		for (const version of [2, 3, 4, 5, 6, 7, CURRENT_WORKSPACE_SCHEMA_VERSION + 1]) {
 			const { root } = await workspace(version)
 			const refused = checkWorkspaceSelection(root, POLICY)

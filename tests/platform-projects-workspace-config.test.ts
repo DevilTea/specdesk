@@ -26,7 +26,7 @@ import { projectDataLayout } from '../src/server/projects/layout'
 import { createProjectLifecycle } from '../src/server/projects/lifecycle'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
-import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
+import { createWorkspaceSettingsService, type WorkspaceSettingsRead, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
@@ -98,7 +98,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 	}
 
 	/** 一個走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、Workspace 設定、token 服務和定期 fetch。 */
-	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; beforeMarkInitialized?: (projectId: string) => Promise<void> }> = {}) {
+	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; beforeMarkInitialized?: (projectId: string) => Promise<void>; afterRefreshRead?: (projectId: string, read: WorkspaceSettingsRead) => Promise<void> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -108,7 +108,9 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		const writeGate = createProjectWriteGate()
 		const gitLock = createProjectGitLock()
 		const holder: { changeSets?: ChangeSetService; settings?: WorkspaceSettingsService } = {}
-		const tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: id => holder.settings!.personalTokenPolicy(id) })
+		const tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: (id, policyOptions) => holder.settings!.personalTokenPolicy(id, policyOptions) })
+		/** 政策改變的通知（伺服器接到 token 服務，`runtime.ts`）。 */
+		const policyChanges: string[] = []
 		const registry = createProjectRuntimeRegistry({
 			dataDirectory: home,
 			serverInstanceId: 'test',
@@ -128,7 +130,6 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 				await holder.changeSets!.afterFetch(id)
 			},
 			onRecloned: async (id) => {
-				holder.settings!.invalidate(id)
 				await registry.unload(id)
 				await holder.changeSets!.afterReclone(id)
 			},
@@ -148,14 +149,26 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 			fetchNow: id => fetcher.fetchNow(id),
 			defaultTargetBranch: id => holder.settings!.defaultTargetBranch(id),
 		})
-		holder.settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.changeSets!, dataDirectory: home, gitLock, ...(options.beforeMarkInitialized ? { beforeMarkInitialized: options.beforeMarkInitialized } : {}) })
+		holder.settings = createWorkspaceSettingsService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: () => holder.changeSets!,
+			dataDirectory: home,
+			gitLock,
+			onPolicyChange: (id) => {
+				policyChanges.push(id)
+				tokens.notifyPolicyChange(id)
+			},
+			...(options.beforeMarkInitialized ? { beforeMarkInitialized: options.beforeMarkInitialized } : {}),
+			...(options.afterRefreshRead ? { afterRefreshRead: options.afterRefreshRead } : {}),
+		})
 		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, writeGate, hooks: { stopFetch: id => fetcher.stopFetch(id), resumeFetch: async (id) => { fetcher.resumeFetch(id) } } })
 		cleanups.push(async () => {
 			await fetcher.close()
 			await holder.changeSets!.close()
 			await registry.close()
 		})
-		return { ...g0, home, admin, remote, tokens, fetcher, lifecycle, changeSets: holder.changeSets, settings: holder.settings, layout: projectDataLayout(home, g0.projectId) }
+		return { ...g0, home, admin, remote, tokens, fetcher, lifecycle, gitLock, policyChanges, changeSets: holder.changeSets, settings: holder.settings, layout: projectDataLayout(home, g0.projectId) }
 	}
 	type Harness = Awaited<ReturnType<typeof harness>>
 
@@ -257,7 +270,6 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest()))
 		// 只更新遠端追蹤分支（定期 fetch 的那一步），再自己檢查。
 		git(h.clone, 'fetch', '-q', h.remote.path, '+refs/heads/*:refs/remotes/origin/*')
-		h.settings.invalidate(h.projectId)
 		expect(await h.settings.detectInitialized(h.projectId)).toBe(false)
 		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
 	})
@@ -388,8 +400,150 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('allow')
 		await rm(h.layout.clone, { recursive: true, force: true })
 		h.settings.invalidate(h.projectId)
+		await expect(h.settings.projectSettings(h.projectId)).rejects.toMatchObject({ code: 'workspace.settings_unreadable' })
 		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('deny')
 		expect(await permissions()).toEqual(['config.write'])
+	})
+
+	it('answers the personal token policy without reading Git, so a check made while holding the git lock does not wait on a queued re-clone (lock order)', async () => {
+		const h = await harness()
+		const created = await h.tokens.create(h.projectId, { name: 'CI', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['config.write', 'changeset.merge'] }, h.admin)
+		let exclusiveRan = false
+		let queued: Promise<void> | undefined
+		const permissions = await h.gitLock.shared(h.projectId, async () => {
+			// 例如變更集補齊時在 git 鎖的共用區段裡重新檢查寫入者的 token，同時有一次重新 clone 在排隊。
+			queued = h.gitLock.exclusive(h.projectId, async () => { exclusiveRan = true })
+			h.settings.invalidate(h.projectId)
+			const checked = await h.tokens.recheck(created.token.id, h.projectId)
+			return checked.ok ? checked.identity.permissions : []
+		})
+		await queued
+		expect(exclusiveRan).toBe(true)
+		// 重新讀完之前照舊用上一次的結果（未初始化：Workspace 這一邊沒有禁止）。
+		expect(permissions).toEqual(['config.write', 'changeset.merge'])
+	})
+
+	it('answers deny while it knows nothing yet, reads in the background, and creating a token waits for the read (fail closed)', async () => {
+		const h = await harness()
+		const created = await h.tokens.create(h.projectId, { name: 'CI', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['config.write', 'changeset.merge'] }, h.admin)
+		// 新的服務實例（例如伺服器剛啟動）：還沒有讀過設定。
+		const cold = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => h.changeSets, dataDirectory: h.home, gitLock: h.gitLock })
+		const coldTokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: (id, policyOptions) => cold.personalTokenPolicy(id, policyOptions) })
+		const first = await coldTokens.recheck(created.token.id, h.projectId)
+		expect(first.ok ? first.identity.permissions : []).toEqual(['config.write'])
+		await cold.projectSettings(h.projectId)
+		const second = await coldTokens.recheck(created.token.id, h.projectId)
+		expect(second.ok ? second.identity.permissions : []).toEqual(['config.write', 'changeset.merge'])
+		const coldAgain = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => h.changeSets, dataDirectory: h.home, gitLock: h.gitLock })
+		const waitingTokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: (id, policyOptions) => coldAgain.personalTokenPolicy(id, policyOptions) })
+		expect((await waitingTokens.create(h.projectId, { name: 'CI 2', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['changeset.merge'] }, h.admin)).token.permissions).toEqual(['changeset.merge'])
+	})
+
+	it('makes the next read wait for the re-read invalidate starts (P0-13 moving a remote-tracking branch itself)', async () => {
+		const h = await harness()
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'absent' })
+		const commit = await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest()))
+		git(h.clone, 'fetch', '-q', h.remote.path, '+refs/heads/*:refs/remotes/origin/*')
+		h.settings.invalidate(h.projectId)
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'valid', commit })
+	})
+
+	it('keeps the newest read when an older one finishes later', async () => {
+		const gate: { hold?: Promise<void>; release?: () => void; reached?: () => void } = {}
+		const reached = new Promise<void>((resolve) => { gate.reached = resolve })
+		gate.hold = new Promise<void>((resolve) => { gate.release = resolve })
+		const h = await harness({ afterRefreshRead: async (_id, read) => {
+			if (read.state !== 'absent' || !gate.reached) return
+			const signal = gate.reached
+			gate.reached = undefined
+			signal()
+			await gate.hold
+		} })
+		// 第一次讀到移動之前的分支（沒有 Workspace），停在寫進快取之前。
+		const older = h.settings.projectSettings(h.projectId)
+		await reached
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest()))
+		git(h.clone, 'fetch', '-q', h.remote.path, '+refs/heads/*:refs/remotes/origin/*')
+		h.settings.invalidate(h.projectId)
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'valid' })
+		gate.release!()
+		expect(await older).toMatchObject({ state: 'absent' })
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'valid' })
+	})
+
+	it('notices a moved remote-tracking branch without invalidate when checking for initialization (fresh read)', async () => {
+		const h = await harness()
+		expect(await h.settings.projectSettings(h.projectId)).toMatchObject({ state: 'absent' })
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest()))
+		git(h.clone, 'fetch', '-q', h.remote.path, '+refs/heads/*:refs/remotes/origin/*')
+		expect(await h.settings.detectInitialized(h.projectId)).toBe(true)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+	})
+
+	it('treats a ready project whose default branch lost its Workspace as invalid settings: personal tokens denied, flagged, no way back to uninitialized (23 §2, D166, D181)', async () => {
+		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
+		const created = await h.tokens.create(h.projectId, { name: 'CI', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['config.write', 'changeset.merge'] }, h.admin)
+		await pushToRemote(h.remote, async (workTree) => {
+			await rm(join(workTree, '.specdesk'), { recursive: true, force: true })
+			await writeFile(join(workTree, 'notes.md'), 'x')
+		})
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('deny')
+		const checked = await h.tokens.recheck(created.token.id, h.projectId)
+		expect(checked.ok ? checked.identity.permissions : []).toEqual(['config.write'])
+		expect((await h.settings.view(h.projectId, h.admin)).read).toMatchObject({ state: 'invalid', diagnostics: [expect.objectContaining({ code: 'workspace.missing' })] })
+	})
+
+	it('tells the token service when the effective policy changes, so open streams and leases are checked at once (22 §1.2)', async () => {
+		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
+		await h.settings.projectSettings(h.projectId)
+		const events: string[] = []
+		const stop = h.tokens.onChange(change => events.push(change.projectId))
+		h.policyChanges.splice(0)
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest({ personalTokenElevatedPermissions: 'deny' })))
+		await h.fetcher.fetchNow(h.projectId)
+		expect(h.policyChanges).toEqual([h.projectId])
+		expect(events).toContain(h.projectId)
+		// 政策沒有改變的 fetch 不通知。
+		await pushToRemote(h.remote, workTree => writeFile(join(workTree, 'notes.md'), 'x'))
+		await h.fetcher.fetchNow(h.projectId)
+		expect(h.policyChanges).toEqual([h.projectId])
+		stop()
+	})
+
+	it('re-reads the policy after a re-clone (23 §6)', async () => {
+		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest({ personalTokenElevatedPermissions: 'deny' })) })
+		expect(await h.settings.personalTokenPolicy(h.projectId, { wait: true })).toBe('deny')
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest({ personalTokenElevatedPermissions: 'allow' })))
+		await rm(h.layout.clone, { recursive: true, force: true })
+		expect(await h.fetcher.fetchNow(h.projectId)).toEqual({ fetched: true, recloned: true })
+		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('allow')
+	})
+
+	it('removes Partitions but never the last, and keeps names unique, also through replace (D213)', async () => {
+		const h = await harness()
+		const opened = await h.changeSets.open(h.projectId, { title: '初始化' }, h.admin)
+		const initialized = await h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin)
+		const first = initialized.partitionId!
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'remove_partition', partitionId: first }, h.admin))).toMatchObject({ code: 'workspace.last_partition' })
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'Default' }, h.admin))).toMatchObject({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ code: 'workspace.duplicate_partition_name' })] })
+		const added = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '後台' }, h.admin)
+		const removed = await h.settings.configure(h.projectId, opened.id, { op: 'remove_partition', partitionId: first }, h.admin)
+		expect(removed.settings.partitions).toEqual({ [added.partitionId!]: { name: '後台' } })
+		const current = structuredClone(removed.settings) as Record<string, unknown>
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'replace', settings: { ...current, partitions: {} } }, h.admin))).toMatchObject({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ code: 'workspace.no_partition' })] })
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'replace', settings: { ...current, partitions: { ...removed.settings.partitions, '01936b3e-7d2a-7c4e-8f00-0000000000aa': { name: '前台' } } } }, h.admin))).toMatchObject({ code: 'workspace.invalid_change' })
+		expect((await h.changeSets.get(h.projectId, opened.id, h.admin)).writeSequence).toBe(3)
+	})
+
+	it('refuses Workspace configuration while the credentials have failed (29 §8, D197)', async () => {
+		const h = await harness()
+		const opened = await h.changeSets.open(h.projectId, { title: '初始化' }, h.admin)
+		await projects.setCredentialsFailed(h.projectId, true, CLI, 'auth')
+		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin))).toMatchObject({ code: 'project.credentials_invalid' })
+		// 讀取照常（`config.read`）。
+		expect(await h.settings.view(h.projectId, h.admin)).toMatchObject({ phase: 'uninitialized' })
 	})
 
 	it('refuses an initialization change set on another branch while uninitialized (23 §2.1.6), and content writes stay closed (29 §8)', async () => {

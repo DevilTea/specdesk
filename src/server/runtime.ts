@@ -140,10 +140,14 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		changeSets: () => changeSets,
 		dataDirectory,
 		gitLock,
+		// 政策改變時，token 服務重新計算這個專案的 token，開著的事件串流和編輯租約馬上照新的政策檢查（22 §1.2）。
+		onPolicyChange: (projectId) => {
+			void (options.tokens ?? getTokenService)().then(tokens => tokens.notifyPolicyChange(projectId)).catch((error: unknown) => diagnostics.warn(`specdesk: could not re-check the tokens of project ${projectId} after its Workspace policy changed: ${error instanceof Error ? error.message : String(error)}`))
+		},
 		...(options.git ? { git: options.git } : {}),
 	})
 	// 個人 token 政策的 Workspace 那一邊（D85、D166）：讀專案預設分支上的版本，讀不到時當成禁止。
-	setWorkspacePersonalTokenPolicy(projectId => workspaceSettings.personalTokenPolicy(projectId))
+	setWorkspacePersonalTokenPolicy((projectId, policyOptions) => workspaceSettings.personalTokenPolicy(projectId, policyOptions))
 	const projects = createProjectRuntimeRegistry({
 		dataDirectory,
 		serverInstanceId,
@@ -160,7 +164,6 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		gitLock,
 		// 重新 clone 之後關掉舊的 context，下一次使用時開新的（23 §6），再從遠端備份重建變更集（D87）。
 		onRecloned: async (projectId) => {
-			workspaceSettings.invalidate(projectId)
 			await projects.unload(projectId)
 			await changeSets.afterReclone(projectId)
 		},

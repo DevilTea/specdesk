@@ -8,8 +8,7 @@ import { getServerRuntime } from './runtime'
 
 /**
  * 變更集的 HTTP 介面（P0-11；23 §3–§4，22 §1.1）。給 P0-18 的 Workbench 和 P0-17 之前的自動化使用；內容寫入不在這裡
- * （Agent 透過 MCP 寫入，P0-17；Workspace 配置的寫入服務是 P0-15 的 `WorkspaceSettingsService.configure`，HTTP 讀取在
- * `workspace-settings-http.ts`）。核准（P0-12）和 merge（P0-13）也不在這裡。
+ * （Agent 透過 MCP 寫入，P0-17；Workspace 配置的讀寫在 `workspace-settings-http.ts`，P0-15）。核准（P0-12）和 merge（P0-13）也不在這裡。
  *
  * 和其他 `/api/projects/:slug/*` 一樣，接受 Workbench 的 session cookie（改變狀態的請求要帶 `Origin`），或那個專案的
  * Bearer token（29 §3、22 §1.2），權限照當下的權限判斷（`change-sets.ts`）。

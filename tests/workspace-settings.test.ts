@@ -92,6 +92,20 @@ describe('Workspace settings validation', () => {
 		expect(codes(with_((s) => { s.branches.branchMerges = [{ from: 'a', to: 'b' }, { from: 'a', to: 'b' }] }))).toEqual(['workspace.duplicate_entry /branches/branchMerges/1'])
 	})
 
+	it('takes as default target and archive branch only what a change set may target: not HEAD, not a specdesk/<id> backup branch (D83, D87)', () => {
+		for (const name of ['HEAD', 'specdesk/01936b3e-7d2a-7c4e-8f00-000000000099', 'refs/main', '-x', 'a:b', 'a..b', 'main~1', 'x.lock']) {
+			expect(codes(with_((s) => { s.branches.defaultTarget = name })), name).toEqual(['workspace.invalid_branch /branches/defaultTarget'])
+			expect(codes(with_((s) => { s.branches.archive = name })), name).toEqual(['workspace.invalid_branch /branches/archive'])
+		}
+		expect(codes(with_((s) => { s.branches.defaultTarget = 'release/2.0'; s.branches.archive = 'specdesk/notes' }))).toEqual([])
+	})
+
+	it('refuses branch patterns Git would refuse as branch names once the pattern characters are set aside (D189)', () => {
+		for (const pattern of ['-x', 'a:b', '..', 'a..b', '@{u}', 'main~1', 'main^', 'HEAD', 'a\\b', 'x.lock', 'refs/x', '/x', 'x/', 'a//b', '.hidden', 'a/.b'])
+			expect(codes(with_((s) => { s.branches.longLived = [pattern] })), pattern).toEqual(['workspace.invalid_branch_pattern /branches/longLived/0'])
+		expect(codes(with_((s) => { s.branches.longLived = ['main', 'release/*', 'release/**', '[0-9]*', 'v?.?', 'hotfix/[a-z]*'] }))).toEqual([])
+	})
+
 	it('checks approval rules: content categories (D130), permission or role conditions with a count (D124), role IDs (D124)', () => {
 		const roleId = ids()
 		expect(codes(with_((s) => { s.approvals.rules = { api: [{ kind: 'role', roleId, count: 1 }, { kind: 'role', roleId: ids(), count: 1 }], topic: [{ kind: 'permission', count: 0 }] } }))).toEqual([])
@@ -124,6 +138,16 @@ describe('Workspace settings validation', () => {
 			const id = ids()
 			expect(codes(with_((s) => { s.partitions = { [id]: { name } } })), JSON.stringify(name)).toEqual([`workspace.invalid_partition_name /partitions/${id}/name`])
 		}
+	})
+
+	it('needs at least one Partition and unique names, compared after NFKC, collapsed spaces and case folding (D213)', () => {
+		expect(codes(with_((s) => { s.partitions = {} }))).toEqual(['workspace.no_partition /partitions'])
+		for (const [first, second] of [['前台', '前台'], ['Front', 'front'], ['ＡＢ', 'ab'], ['a  b', 'A b'], ['Straße', 'STRASSE']]) {
+			const a = ids()
+			const b = ids()
+			expect(codes(with_((s) => { s.partitions = { [a]: { name: first }, [b]: { name: second } } })), `${first} / ${second}`).toEqual([`workspace.duplicate_partition_name /partitions/${b}/name`])
+		}
+		expect(codes(with_((s) => { s.partitions = { [ids()]: { name: '前台' }, [ids()]: { name: '後台' } } }))).toEqual([])
 	})
 
 	it('checks schemaVersion is a positive integer', () => {
@@ -189,6 +213,30 @@ describe('changes to the settings', () => {
 		expect(applySettingsChange(base, { op: 'replace', settings: next }, ids).settings).toMatchObject({ schemaVersion: 1, modules: ['api'] })
 		const foreign = { ...structuredClone(base), partitions: { [ids()]: { name: 'mine' } } }
 		expect(() => applySettingsChange(base, { op: 'replace', settings: foreign }, ids)).toThrow(expect.objectContaining({ code: 'workspace.invalid_change' }))
+	})
+
+	it('removes a Partition by its ID but never the last one, and a replacement follows the same rules (D213)', () => {
+		const base = current()
+		const [first] = Object.keys(base.partitions as object)
+		expect(() => applySettingsChange(base, { op: 'remove_partition', partitionId: first }, ids)).toThrow(expect.objectContaining({ code: 'workspace.last_partition' }))
+		expect(() => applySettingsChange(base, { op: 'remove_partition', partitionId: ids() }, ids)).toThrow(expect.objectContaining({ code: 'workspace.partition_not_found' }))
+		const second = ids()
+		const two = applySettingsChange(base, { op: 'add_partition', name: '後台' }, () => second).settings as unknown as JsonObject
+		expect(applySettingsChange(two, { op: 'remove_partition', partitionId: first }, ids).settings.partitions).toEqual({ [second]: { name: '後台' } })
+		expect(() => applySettingsChange(base, { op: 'add_partition', name: 'DEFAULT' }, ids)).toThrow(expect.objectContaining({ code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ code: 'workspace.duplicate_partition_name' })] }))
+		// replace：刪掉一個可以，全部刪掉不行，名稱重複也不行。
+		expect(applySettingsChange(two, { op: 'replace', settings: { ...structuredClone(two), partitions: { [second]: { name: '後台' } } } }, ids).settings.partitions).toEqual({ [second]: { name: '後台' } })
+		expect(() => applySettingsChange(two, { op: 'replace', settings: { ...structuredClone(two), partitions: {} } }, ids)).toThrow(expect.objectContaining({ diagnostics: [expect.objectContaining({ code: 'workspace.no_partition' })] }))
+		expect(() => applySettingsChange(two, { op: 'replace', settings: { ...structuredClone(two), partitions: { [first!]: { name: 'x' }, [second]: { name: 'X' } } } }, ids)).toThrow(expect.objectContaining({ diagnostics: [expect.objectContaining({ code: 'workspace.duplicate_partition_name' })] }))
+	})
+
+	it('repairs settings with no Partition it can keep: the replacement\'s Partitions get IDs the tool assigns (D134)', () => {
+		const broken = { schemaVersion: 1, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} } as JsonObject
+		const assigned = ids()
+		const fixed = applySettingsChange(broken, { op: 'replace', settings: { ...structuredClone(current()), partitions: { 'my-key': { name: 'default' } } } }, () => assigned)
+		expect(fixed.assignedPartitionIds).toEqual({ 'my-key': assigned })
+		expect(fixed.settings.partitions).toEqual({ [assigned]: { name: 'default' } })
+		expect(validateWorkspaceSettings(fixed.settings).ok).toBe(true)
 	})
 
 	it('updates sections field by field and refuses a result that is not valid, naming each problem', () => {

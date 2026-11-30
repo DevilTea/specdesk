@@ -151,7 +151,7 @@ function discoverWorkspace(cwd: string, policy: Pick<WorkspaceSchemaPolicy, 'cur
 	const searched = insideHome
 		? `no directory from ${start} upward has a ${candidateManifest} (discovery does not search above the home directory ${home})`
 		: `${start} has no ${candidateManifest}, and discovery outside the home directory ${home} examines only the current directory`
-	return refuseLocation('not_discovered', `No specdesk Workspace found: ${searched}. Pass --workspace <dir>, or create one with specdesk init.`)
+	return refuseLocation('not_discovered', `No specdesk Workspace found: ${searched}. Pass --workspace <dir>. A Workspace is created through a project's initialization change set (specdesk init was removed, D214).`)
 }
 
 /**

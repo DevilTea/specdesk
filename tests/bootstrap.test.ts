@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import nuxtConfig from '../nuxt.config'
 import { healthResponse } from '../src/server/health'
-import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../src/product/workspace-schema'
 import { manifestPath } from './support/workspace-layout'
 
 const rootDirectory = fileURLToPath(new URL('..', import.meta.url))
@@ -25,8 +24,9 @@ describe('bootstrap', () => {
 		const output = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' })
 
 		expect(output).toContain('Usage: specdesk <command>')
-		expect(output).toContain('init [--workspace <dir>]')
-		expect(output).toContain('Initialize a Workspace in <dir>')
+		// `specdesk init` 移除了（D214），說明不再列出。
+		expect(output).not.toMatch(/^\s+init\b/mu)
+		expect(output).not.toContain('Initialize a Workspace in <dir>')
 		expect(output).toContain('dev [--project <slug>] [--host <address>] [--origin <url>]...')
 		expect(output).not.toMatch(/\bmigrate\b/u)
 		expect(output).not.toMatch(/copy before/iu)
@@ -56,37 +56,23 @@ describe('bootstrap', () => {
 		}
 	})
 
-	it('initializes a minimal current-schema Workspace without overwriting an existing manifest', () => {
+	it('refuses the removed specdesk init, pointing to the initialization change set and writing nothing (D214)', () => {
 		const parent = mkdtempSync(join(tmpdir(), 'specdesk-bootstrap-'))
 		const workspace = join(parent, 'design')
 		try {
-			const output = execFileSync(process.execPath, [cliPath, 'init', '--workspace', workspace], { encoding: 'utf8' })
-			expect(output).toContain('Initialized specdesk Workspace')
-			const manifest = JSON.parse(readFileSync(manifestPath(workspace), 'utf8'))
-			expect(manifest).toEqual({
-				schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION,
-				i18n: { defaultLocale: 'en-US' },
-				viewports: {},
-				themes: {},
-			})
-
-			const repeated = spawnSync(process.execPath, [cliPath, 'init', '--workspace', workspace], { encoding: 'utf8' })
-			expect(repeated.status).toBe(2)
-			expect(repeated.stderr).toContain('Workspace is already initialized')
-			expect(JSON.parse(readFileSync(manifestPath(workspace), 'utf8'))).toEqual(manifest)
+			const result = spawnSync(process.execPath, [cliPath, 'init', '--workspace', workspace], { encoding: 'utf8' })
+			expect(result.status).toBe(2)
+			expect(result.stderr).toContain('initialization change set')
+			expect(existsSync(manifestPath(workspace))).toBe(false)
+			expect(readdirSync(parent)).toEqual([])
 		}
 		finally { rmSync(parent, { recursive: true, force: true }) }
 	})
 
-	it('rejects malformed init and dev arguments before side effects', () => {
+	it('rejects malformed dev arguments before side effects', () => {
 		// Outside the repository, so a run that got past the usage check could discover nothing here.
 		const cwd = mkdtempSync(join(tmpdir(), 'specdesk-bootstrap-usage-'))
 		try {
-			for (const args of [['init', '--workspace'], ['init', '--workspace', '.', 'extra'], ['init', '--other', '.']]) {
-				const result = spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8' })
-				expect(result.status).toBe(2)
-				expect(result.stderr).toContain('specdesk: init accepts only --workspace <dir>.')
-			}
 			for (const args of [['dev', '--project'], ['dev', '--project', 'x', 'extra'], ['dev', '--other', '.'], ['dev', '--project', 'x', '--host', '::1', '--host', '127.0.0.1'], ['dev', '--project', 'x', '--origin']]) {
 				const result = spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8' })
 				expect(result.status).toBe(2)

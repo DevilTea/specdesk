@@ -9,6 +9,8 @@ import { connect, createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { withBundled } from '../bin/bundle.mjs'
+
 const host = '127.0.0.1'
 // 平台設定（P0-03、D190）：SPECDESK_SECRET_KEY 每一種模式都必填；用一把只在這次 smoke 使用的金鑰，
 // 下面每個子程序都從 process.env 繼承。
@@ -74,19 +76,20 @@ try {
 	const cliBaseEnv = { ...process.env, SPECDESK_HOME: specdeskHome }
 	const specdeskCli = (...args) => execFileSync(process.execPath, ['bin/specdesk.mjs', ...args], { encoding: 'utf8', env: cliBaseEnv })
 
-	// P0-09：伺服器一律自己 clone 專案的 repo（D25），所以 smoke 先做本機的 bare repo 當遠端（D26）：specdesk init 在
-	// 工作目錄寫一個目前 schema 的 Workspace（manifest 和 Access presets），commit 之後 clone 成 bare repo。另外一個
-	// 沒有任何 commit 的 bare repo，給 D175 的「空 repo 拒絕」。
+	// P0-09：伺服器一律自己 clone 專案的 repo（D25），所以 smoke 先做本機的 bare repo 當遠端（D26）：工作目錄放一個已經有
+	// Workspace 的 repo（初始化變更集寫的設定加上 Access presets，和測試用的同一份；`specdesk init` 移除了，D214；從初始化
+	// 變更集建立 Workspace 的路徑由 smoke:package 涵蓋），commit 之後 clone 成 bare repo。另外一個沒有任何 commit 的 bare
+	// repo，給 D175 的「空 repo 拒絕」。
 	remoteRoot = await mkdtemp(join(tmpdir(), 'specdesk-smoke-remote-'))
 	const source = join(remoteRoot, 'source')
 	const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Smoke', GIT_AUTHOR_EMAIL: 'smoke@example.com', GIT_COMMITTER_NAME: 'Smoke', GIT_COMMITTER_EMAIL: 'smoke@example.com' }
 	const git = (...args) => execFileSync('git', args, { encoding: 'utf8', env: gitEnv })
 	git('init', '-q', '-b', 'main', source)
-	specdeskCli('init', '--workspace', join(source, '.specdesk'))
+	await withBundled('tests/support/workspace-layout.ts', ({ writeCurrentWorkspace }) => writeCurrentWorkspace(join(source, '.specdesk')))
 	// The current product schema, from the package (the server opens it as `current`).
 	const { specdeskWorkspaceSchemaVersion } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 	if (JSON.parse(await readFile(join(source, '.specdesk', 'workspace.json'), 'utf8')).schemaVersion !== specdeskWorkspaceSchemaVersion)
-		throw new Error('specdesk init did not write the current schemaVersion.')
+		throw new Error('The smoke Workspace is not at the current schemaVersion.')
 	git('-C', source, 'add', '-A')
 	git('-C', source, 'commit', '-q', '-m', 'Workspace')
 	remoteRepository = join(remoteRoot, 'spec.git')

@@ -84,10 +84,12 @@ export type TokenPolicy = Pick<PlatformPolicy, 'tokenMaxLifetimeDays' | 'persona
 /**
  * Workspace 設定裡的個人 token 政策（D85、D166）。P0-15 實作 Workspace 設定時接上：要讀專案**預設分支**上的版本
  * （遠端 HEAD；資料庫有覆寫時以覆寫為準），不是變更集的目標分支。回傳 `deny` 時，個人 token 不能帶不能授予 Agent
- * token 的權限；和平台設定任何一邊禁止就生效。丟出錯誤時視為 `deny`（fail closed）。P0-15 之前沒有接上，Workspace
- * 那一邊一律視為允許。
+ * token 的權限；和平台設定任何一邊禁止就生效。丟出錯誤時視為 `deny`（fail closed）。沒有接上時 Workspace 那一邊視為允許。
+ *
+ * 每次驗證 token 都會問，呼叫端可能已經持有專案的 git 鎖，所以預設只看已經讀好的結果、不讀 Git（還沒讀到時回答 `deny`）。
+ * `wait: true` 只在建立和調整 token 時使用：那是 Workbench 的請求，不持有任何鎖，可以等設定讀完。
  */
-export type WorkspacePersonalTokenPolicy = (projectId: string) => Promise<'allow' | 'deny'>
+export type WorkspacePersonalTokenPolicy = (projectId: string, options?: Readonly<{ wait?: boolean }>) => Promise<'allow' | 'deny'>
 
 /** token 有變動（建立、調整、撤銷，或專案的成員有變動）：伺服器重新檢查開著的事件串流和編輯租約。 */
 export type TokenChange = Readonly<{ projectId: string; tokenIds?: readonly string[] }>
@@ -257,6 +259,14 @@ export class TokenService {
 		})
 	}
 
+	/**
+	 * Workspace 設定的個人 token 政策實際改變了（P0-15，`workspace-settings.ts`）：通知 listener 重新計算這個專案的 token，
+	 * 開著的事件串流和編輯租約馬上照新的政策檢查，不必等 heartbeat。
+	 */
+	notifyPolicyChange(projectId: string): void {
+		this.#emit({ projectId })
+	}
+
 	/** token 被這個程序改變時呼叫 `listener`（撤銷、調整，或專案的成員、職責有變動）。 */
 	onChange(listener: (change: TokenChange) => void): () => void {
 		this.#listeners.add(listener)
@@ -310,14 +320,14 @@ export class TokenService {
 	async #elevatedAllowed(projectId: string, workspaceAllows?: boolean): Promise<boolean> {
 		if (this.#policy().personalTokenElevatedPermissions === 'deny') return false
 		if (workspaceAllows !== undefined) return workspaceAllows
-		return this.#workspaceAllows(projectId)
+		return this.#workspaceAllows(projectId, false)
 	}
 
 	/** Workspace 設定的個人 token 政策（P0-15）；沒有接上時允許，讀不到時禁止（fail closed）。不能在交易裡呼叫。 */
-	async #workspaceAllows(projectId: string): Promise<boolean> {
+	async #workspaceAllows(projectId: string, wait: boolean): Promise<boolean> {
 		if (!this.#workspacePolicy) return true
 		try {
-			return (await this.#workspacePolicy(projectId)) === 'allow'
+			return (await this.#workspacePolicy(projectId, { wait })) === 'allow'
 		}
 		catch (error) {
 			diagnostics.warn(`specdesk: could not read the Workspace personal token policy of project ${projectId}; treating it as deny: ${error instanceof Error ? error.message : String(error)}`)
@@ -481,7 +491,7 @@ export class TokenService {
 		const requested = input.permissions === undefined || input.permissions === null ? undefined : normalizePermissions(input.permissions)
 		const id = generateUuidV7()
 		const generated = generateProjectToken()
-		const workspaceAllows = type === 'personal' ? await this.#workspaceAllows(projectId) : false
+		const workspaceAllows = type === 'personal' ? await this.#workspaceAllows(projectId, true) : false
 		await this.#db.transaction().execute(async (trx) => {
 			// 先鎖住擁有者的帳號那一列：停用帳號鎖同一列、在同一個交易裡撤銷他的 token（29 §2），所以兩邊依序執行。不鎖的話，
 			// PostgreSQL（read committed）上停用的交易還沒 commit 時建立的 token 會漏掉撤銷，恢復帳號之後又能用。
@@ -549,7 +559,7 @@ export class TokenService {
 		const projectId = await this.#memberProjectId(idOrSlug, accountId)
 		const name = changes.name === undefined ? undefined : normalizeName(changes.name)
 		const requested = changes.permissions === undefined ? undefined : normalizePermissions(changes.permissions)
-		const workspaceAllows = await this.#workspaceAllows(projectId)
+		const workspaceAllows = await this.#workspaceAllows(projectId, true)
 		const changed = await this.#db.transaction().execute(async (trx) => {
 			const flags = await this.#lockedProject(trx, projectId, 'project.access_reduce')
 			const member = await this.#requireMember(trx, projectId, accountId)

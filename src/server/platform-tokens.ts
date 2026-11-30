@@ -28,7 +28,7 @@ export async function getTokenService(): Promise<TokenService> {
 				db: database.db,
 				projects: await getProjectService(),
 				policy: () => getPlatformConfig().policy,
-				workspacePersonalTokenPolicy: projectId => workspacePolicy ? workspacePolicy(projectId) : Promise.resolve('allow'),
+				workspacePersonalTokenPolicy: (projectId, options) => workspacePolicy ? workspacePolicy(projectId, options) : Promise.resolve('allow'),
 			}),
 		}
 	}

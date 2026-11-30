@@ -121,7 +121,7 @@ describe('persistence on a schemaVersion 1 root', () => {
 		const persistence = openTestPersistence(root)
 		const inspection = (await persistence.workspace.readInspected()).inspection
 		expect(inspection).toMatchObject({ state: 'unsupported', version: 5 })
-		expect(inspection.diagnostics).toContainEqual(expect.objectContaining({ code: 'workspace.schema_unsupported', message: expect.stringMatching(/schemaVersion 5 .*schemaVersion 1.*specdesk init/u) }))
+		expect(inspection.diagnostics).toContainEqual(expect.objectContaining({ code: 'workspace.schema_unsupported', message: expect.stringMatching(/schemaVersion 5 .*schemaVersion 1.*initialization change set/u) }))
 		const presetsBytes = await readFile(join(root, 'access-presets.json'))
 		await expect(persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: revisionForBytes(presetsBytes), resource: builtInAccessPresetsFile() })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 		// D62：沒有舊格式的讀取能力，單檔資源的讀取也拒絕。
@@ -136,7 +136,7 @@ describe('persistence on a schemaVersion 1 root', () => {
 		const metadataDir = openTestPersistence(oldParent, { workspacePath: '.specdesk' })
 		const inspected = (await metadataDir.workspace.readInspected()).inspection
 		expect(inspected).toMatchObject({ state: 'unsupported', version: 4 })
-		expect(inspected.diagnostics).toContainEqual(expect.objectContaining({ code: 'workspace.schema_unsupported', message: expect.stringMatching(/schemaVersion 4 .*specdesk init/u) }))
+		expect(inspected.diagnostics).toContainEqual(expect.objectContaining({ code: 'workspace.schema_unsupported', message: expect.stringMatching(/schemaVersion 4 .*initialization change set/u) }))
 		await expect(metadataDir.accessPresets.create(builtInAccessPresetsFile())).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 	})
 })

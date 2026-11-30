@@ -41,19 +41,22 @@ import { projectDataLayout } from './layout'
  * - 整個專案共用的（長期分支清單、預設目標分支、歸檔分支、個人 token 政策）以**專案預設分支**上的版本為準：
  *   {@link WorkspaceSettingsService.projectSettings}。預設分支是資料庫的「預設分支的覆寫」，沒有覆寫時是遠端 HEAD（每次
  *   fetch 重新讀取，23 §2〔推得：D166〕）。
- * - 模組和 Partition 以哪個分支為準 RFC 沒有寫；在 owner 決定之前，專案層級的判斷（例如 P0-17 依模組列出工具）用
- *   {@link WorkspaceSettingsService.projectSettings}。
+ * - 模組和 Partition 這類整個專案共用的判斷（例如 P0-17 依模組列出工具）也以專案預設分支為準
+ *   （{@link WorkspaceSettingsService.projectSettings}）；merge 前的驗證用 merge 結果本身的設定（23 §2〔推得：D166〕）。
  *
  * 呼叫端**不能**持有專案的 git 鎖（讀取會拿共用區段；git 鎖不巢狀取得，`git-lock.ts`）。
  *
- * **快取**：{@link WorkspaceSettingsService.projectSettings} 每個請求都可能讀（個人 token 政策，22 §1.2），所以記住讀到的
- * 結果；只有 fetch 和重新 clone 會移動 `refs/remotes/origin/*`，之後呼叫 {@link WorkspaceSettingsService.afterFetch} 或
- * {@link WorkspaceSettingsService.invalidate} 丟掉。讀不到（git 失敗、clone 不見）的結果不記住。P0-13 merge 之後如果自己
- * 移動遠端追蹤分支，要呼叫 `invalidate`。
+ * **快取**：專案預設分支上的設定記在記憶體裡。只有 fetch 和重新 clone 會移動 `refs/remotes/origin/*`，所以
+ * {@link WorkspaceSettingsService.afterFetch} 在任何鎖外面重新讀（重新 clone 之後 `fetcher.ts` 也會呼叫 `onFetched`）；
+ * {@link WorkspaceSettingsService.invalidate} 在背景重新讀、不等它（P0-13 merge 之後如果自己移動遠端追蹤分支就呼叫它，
+ * 持有 git 鎖時也可以）。重新讀的期間照舊用上一次的結果；讀不到（git 失敗、clone 不見）時清掉。
  *
- * **個人 token 政策**（D85、D166，{@link WorkspaceSettingsService.personalTokenPolicy}）：讀專案預設分支上的版本。還沒有
- * Workspace（未初始化、設定中）時 Workspace 這一邊沒有禁止；讀不到、Workspace 開不了、設定不合法或 schemaVersion 不支援時
- * 一律當成禁止（fail closed）。
+ * **個人 token 政策**（D85、D166，{@link WorkspaceSettingsService.personalTokenPolicy}）：讀專案預設分支上的版本，每個 token
+ * 請求都會問，所以**只看快取、不讀 Git、不拿 git 鎖**（呼叫端可能已經持有 git 鎖，在請求裡讀會和排隊中的重新 clone 互相
+ * 等待）。快取還沒有結果時在背景讀，這次照禁止回答。設定中和未初始化（還沒有 Workspace）時 Workspace 這一邊沒有禁止；
+ * 正常的專案預設分支上 Workspace 不見、讀不到、開不了、設定不合法或 schemaVersion 不支援時一律禁止（fail closed，23 §2
+ * 〔推得：D166、D181〕）。實際的政策改變時呼叫 `onPolicyChange`，伺服器讓 token 服務馬上重新檢查開著的事件串流和編輯
+ * 租約。政策重新允許時，個人 token 上明確選過的權限會回來：政策只是篩掉這些權限，不改 token 選定的權限（D198）。
  *
  * **新變更集的預設目標分支**（D21、D83，{@link WorkspaceSettingsService.defaultTargetBranch}）：專案預設分支上設定的
  * `branches.defaultTarget`；還沒有 Workspace 或設定讀不到、不合法時，用 repo 的預設分支（它本來就是預設目標分支的初始值，
@@ -102,6 +105,8 @@ export type ConfigureOutcome = Readonly<{
 	revision: string
 	/** `add_partition` 和 `initialize` 建立的 Partition 的 ID（工具配發，D134）。 */
 	partitionId?: string
+	/** `replace` 修好沒有任何 Partition 可以沿用的設定時，替換內容裡的 key 對應到工具配發的 ID。 */
+	assignedPartitionIds?: Readonly<Record<string, string>>
 }>
 
 /** 給 HTTP 的檢視：專案目前的階段，加上讀到的設定。 */
@@ -120,6 +125,10 @@ export type WorkspaceSettingsServiceOptions = Readonly<{
 	dataDirectory: string
 	gitLock: ProjectGitLock
 	git?: GitSessionOptions
+	/** 實際生效的個人 token 政策改變時（伺服器通知 token 服務，重新檢查開著的事件串流和編輯租約）。 */
+	onPolicyChange?: (projectId: string) => void
+	/** 測試用：重新讀完、寫進快取之前（讓較早開始的一次比較晚結束）。 */
+	afterRefreshRead?: (projectId: string, read: WorkspaceSettingsRead) => Promise<void>
 	/** 測試用：要把專案標成正常、寫入之前（讓 P0-13 的 merge 這類並行的轉換先發生）。 */
 	beforeMarkInitialized?: (projectId: string) => Promise<void>
 }>
@@ -127,7 +136,7 @@ export type WorkspaceSettingsServiceOptions = Readonly<{
 export type WorkspaceSettingsService = Readonly<{
 	readAt(projectId: string, at: WorkspaceSettingsAt): Promise<WorkspaceSettingsRead>
 	projectSettings(projectId: string): Promise<WorkspaceSettingsRead>
-	personalTokenPolicy(projectId: string): Promise<PersonalTokenPolicy>
+	personalTokenPolicy(projectId: string, options?: Readonly<{ wait?: boolean }>): Promise<PersonalTokenPolicy>
 	defaultTargetBranch(projectId: string): Promise<string | undefined>
 	detectInitialized(projectId: string): Promise<boolean>
 	afterFetch(projectId: string): Promise<void>
@@ -158,8 +167,16 @@ export function classifyManifest(read: WorkspaceManifestInTree, commit: string, 
 }
 
 export function createWorkspaceSettingsService(options: WorkspaceSettingsServiceOptions): WorkspaceSettingsService {
-	/** 專案預設分支上的設定（{@link projectSettings}）：專案 → 分支和讀取中的結果。 */
-	const cache = new Map<string, Readonly<{ branch: string; read: Promise<WorkspaceSettingsRead> }>>()
+	/** 專案預設分支上最近一次讀到的設定（{@link projectSettings}）：專案 → 分支和結果。讀不到時清掉。 */
+	const cache = new Map<string, Readonly<{ branch: string; settled: WorkspaceSettingsRead }>>()
+	/**
+	 * 最新一次重新讀（{@link refresh}）：開始時同步登記，所以 `invalidate` 之後的 {@link projectSettings} 一定等到新的結果。
+	 * 同時有好幾次時只有最新的那一次寫進快取（較早開始的可能讀到移動之前的 ref）。
+	 */
+	const latest = new Map<string, Readonly<{ generation: number; promise: Promise<WorkspaceSettingsRead> }>>()
+	let generation = 0
+	/** 上一次通知過的實際政策（{@link notePolicy}）。 */
+	const lastPolicy = new Map<string, PersonalTokenPolicy>()
 	/** 已經警告過的「預設分支上的 Workspace 開不了」（專案和 commit），同一個 commit 不重複警告。 */
 	const warned = new Set<string>()
 
@@ -200,37 +217,111 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}, await gitOptions()))
 	}
 
+	/** 重新讀專案預設分支上的設定，更新快取。讀完之後看個人 token 政策有沒有改變。 */
+	function refresh(projectId: string): Promise<WorkspaceSettingsRead> {
+		const mine = ++generation
+		const isLatest = () => latest.get(projectId)?.generation === mine
+		const promise = (async (): Promise<WorkspaceSettingsRead> => {
+			try {
+				const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
+				if (branch === null) {
+					if (isLatest()) cache.delete(projectId)
+					return { state: 'missing_ref' }
+				}
+				const read = await readAt(projectId, { branch })
+				await options.afterRefreshRead?.(projectId, read)
+				if (isLatest()) cache.set(projectId, { branch, settled: read })
+				return read
+			}
+			catch (error) {
+				// 讀不到時不留舊的結果：之後的請求當成不知道（禁止），下一次 fetch 或請求再讀。
+				if (isLatest()) cache.delete(projectId)
+				throw error
+			}
+			finally {
+				if (isLatest()) latest.delete(projectId)
+				await notePolicy(projectId)
+			}
+		})()
+		latest.set(projectId, { generation: mine, promise })
+		return promise
+	}
+
 	async function projectSettings(projectId: string): Promise<WorkspaceSettingsRead> {
+		// 正在重新讀（例如 `invalidate` 之後）：等新的結果。請求路徑的政策照舊用上一次的結果（`currentPolicy`）。
+		const inflight = latest.get(projectId)
+		if (inflight) return inflight.promise
 		const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
 		if (branch === null) return { state: 'missing_ref' }
-		const cached = cache.get(projectId)
-		if (cached?.branch === branch) return cached.read
-		const read = readAt(projectId, { branch })
-		const entry = { branch, read }
-		cache.set(projectId, entry)
-		// 讀不到的結果不記住，下一次重新讀。
-		read.catch(() => { if (cache.get(projectId) === entry) cache.delete(projectId) })
-		return read
+		const entry = cache.get(projectId)
+		if (entry?.branch === branch) return entry.settled
+		return refresh(projectId)
 	}
 
+	/**
+	 * 遠端追蹤分支可能移動了（P0-13 merge 之後這類情況）：在背景重新讀，讀完之前照舊用上一次的結果。不等它讀完，所以持有
+	 * 專案 git 鎖的呼叫端也可以呼叫。
+	 */
 	function invalidate(projectId: string): void {
-		cache.delete(projectId)
+		refresh(projectId).catch((error: unknown) => log.warn(`specdesk: could not re-read the Workspace settings of project ${projectId}: ${error instanceof Error ? error.message : String(error)}`))
 	}
 
-	async function personalTokenPolicy(projectId: string): Promise<PersonalTokenPolicy> {
-		const state = await (await options.projects()).projectState(projectId)
-		if (!state || state.deleted) return 'deny'
-		// 設定中的專案還沒有 clone，也就沒有 Workspace 設定：Workspace 這一邊沒有禁止。
-		if (state.phase === 'setup') return 'allow'
-		let read: WorkspaceSettingsRead
-		try { read = await projectSettings(projectId) }
-		catch (error) {
-			log.warn(`specdesk: could not read the Workspace settings of project ${projectId} on its default branch; personal tokens lose the permissions an Agent token cannot have until they can be read: ${error instanceof Error ? error.message : String(error)}`)
-			return 'deny'
-		}
-		if (read.state === 'absent') return 'allow'
+	/**
+	 * 個人 token 政策，從專案階段和快取的讀取結果算出來（不讀 Git，見 {@link personalTokenPolicy}）：
+	 * - 設定中：還沒有 clone，也就沒有 Workspace 設定，Workspace 這一邊沒有禁止；
+	 * - 還沒讀到（`undefined`）：禁止；
+	 * - 沒有 Workspace：未初始化時沒有禁止；正常的專案預設分支上 Workspace 不見了，當成設定無效、禁止（23 §2〔推得：D166、D181〕）；
+	 * - 設定合法：照設定；其他（不合法、開不了、schemaVersion 不支援、分支不見）一律禁止。
+	 */
+	function policyOf(phase: string, read: WorkspaceSettingsRead | undefined): PersonalTokenPolicy {
+		if (phase === 'setup') return 'allow'
+		if (!read) return 'deny'
+		if (read.state === 'absent') return phase === 'uninitialized' ? 'allow' : 'deny'
 		if (read.state === 'valid') return read.settings.personalTokenElevatedPermissions
 		return 'deny'
+	}
+
+	async function currentPolicy(projectId: string): Promise<Readonly<{ policy: PersonalTokenPolicy; known: boolean }>> {
+		const state = await (await options.projects()).projectState(projectId)
+		if (!state || state.deleted) return { policy: 'deny', known: true }
+		if (state.phase === 'setup') return { policy: 'allow', known: true }
+		const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
+		const entry = cache.get(projectId)
+		const read = branch !== null && entry?.branch === branch ? entry.settled : undefined
+		return { policy: policyOf(state.phase, read), known: read !== undefined }
+	}
+
+	/** 實際生效的政策改變時通知（token 服務重新檢查開著的事件串流和編輯租約）。還沒讀到時算成禁止。 */
+	async function notePolicy(projectId: string): Promise<void> {
+		try {
+			const { policy } = await currentPolicy(projectId)
+			const previous = lastPolicy.get(projectId) ?? 'deny'
+			lastPolicy.set(projectId, policy)
+			if (previous !== policy) options.onPolicyChange?.(projectId)
+		}
+		catch (error) {
+			log.warn(`specdesk: could not check the Workspace personal token policy of project ${projectId}: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	/**
+	 * 個人 token 政策（每個 token 請求都會問）：只看資料庫和快取，**不讀 Git、不拿專案的 git 鎖**。呼叫端可能已經持有 git 鎖
+	 * （例如變更集補齊時重新檢查寫入者的 token）；在請求裡讀 Git 的話，排在中間的重新 clone 會讓兩邊互相等待。快取還沒有結果
+	 * 時在背景讀，這一次照禁止回答（fail closed）。`wait: true`（建立和調整 token，呼叫端不持有任何鎖）時等讀完再回答。
+	 */
+	async function personalTokenPolicy(projectId: string, policyOptions: Readonly<{ wait?: boolean }> = {}): Promise<PersonalTokenPolicy> {
+		const first = await currentPolicy(projectId)
+		if (first.known) return first.policy
+		if (!policyOptions.wait) {
+			invalidate(projectId)
+			return first.policy
+		}
+		try { await projectSettings(projectId) }
+		catch (error) {
+			log.warn(`specdesk: could not read the Workspace settings of project ${projectId}; personal tokens lose the permissions an Agent token cannot have until they can be read: ${error instanceof Error ? error.message : String(error)}`)
+			return 'deny'
+		}
+		return (await currentPolicy(projectId)).policy
 	}
 
 	async function defaultTargetBranch(projectId: string): Promise<string | undefined> {
@@ -245,11 +336,12 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 	}
 
+	/** 專案預設分支上出現 Workspace 時轉成正常。一律重新讀（不用快取），遠端追蹤分支被移動過也看得到。 */
 	async function detectInitialized(projectId: string): Promise<boolean> {
 		const projects = await options.projects()
 		const state = await projects.projectState(projectId)
 		if (!state || state.deleted || state.phase !== 'uninitialized') return false
-		const read = await projectSettings(projectId)
+		const read = await refresh(projectId)
 		if (read.state === 'unopenable' || read.state === 'unsupported') {
 			const key = `${projectId}:${read.commit}`
 			if (!warned.has(key)) {
@@ -269,11 +361,17 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 			if (error instanceof ProjectError && error.code === 'project.invalid_transition') return false
 			throw error
 		}
+		finally {
+			// 階段改變也可能改變政策（沒有 Workspace 時）。
+			await notePolicy(projectId)
+		}
 	}
 
+	/** 每次 fetch 之後：重新讀專案預設分支上的設定（在任何鎖外面），未初始化的專案再看要不要轉成正常。 */
 	async function afterFetch(projectId: string): Promise<void> {
-		invalidate(projectId)
-		await detectInitialized(projectId)
+		const state = await (await options.projects()).projectState(projectId)
+		if (state?.phase === 'uninitialized') await detectInitialized(projectId)
+		else await refresh(projectId)
 	}
 
 	/** 操作的人是這個專案的成員（平台管理員也要先加進專案，和其他專案內容一樣）；不是時當成找不到專案。 */
@@ -298,7 +396,11 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 			return { phase, branch: viewOptions.branch, read }
 		}
 		const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
-		return { phase, branch, read: await projectSettings(projectId) }
+		const read = await projectSettings(projectId)
+		// 正常的專案預設分支上 Workspace 不見了：當成設定無效，標出來（23 §2〔推得：D166、D181〕）。
+		if (phase !== 'uninitialized' && read.state === 'absent')
+			return { phase, branch, read: { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [{ code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set.' }] } }
+		return { phase, branch, read }
 	}
 
 	async function inspectEngine(engine: Readonly<{ workspace: Pick<FileNativePersistence['workspace'], 'readInspected'> }>): Promise<ChangeSetWorkspaceSettings & { resource?: JsonObject }> {
@@ -334,6 +436,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		// 預設分支只用來初始化（23 §2 第 1.6 點）；在寫入之外讀，寫入裡持有專案的 git 鎖，不能再讀 Git。
 		const defaultBranch = project ? effectiveDefaultBranch(await (await options.repositories()).repository(project.id)) : null
 		let partitionId: string | undefined
+		let assignedPartitionIds: Readonly<Record<string, string>> | undefined
 		let settings: WorkspaceSettings | undefined
 		let revision: string | undefined
 		const outcome = await options.changeSets().write(idOrSlug, changeSetId, actor, {
@@ -354,6 +457,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 				if (expected !== undefined && expected !== current.revision) throw new WorkspaceSettingsError('workspace.revision_conflict', 'The Workspace settings changed since they were read; read them again.')
 				const applied = applySettingsChange(current.resource!, change, generateUuidV7)
 				partitionId = applied.partitionId
+				assignedPartitionIds = applied.assignedPartitionIds
 				settings = applied.settings
 				// 內容沒有改變時，變更集的寫入不會產生 commit（`written: false`），寫入序號也不變。
 				const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision as never, resource: applied.settings as unknown as WorkspaceManifest })
@@ -367,6 +471,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 			settings: settings!,
 			revision: revision!,
 			...(partitionId !== undefined ? { partitionId } : {}),
+			...(assignedPartitionIds !== undefined ? { assignedPartitionIds } : {}),
 		}
 	}
 

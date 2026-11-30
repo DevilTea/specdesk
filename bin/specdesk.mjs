@@ -22,13 +22,6 @@ Options:
   -v, --version  Show version
 
 Commands:
-  init [--workspace <dir>]
-                           Initialize a Workspace in <dir>, by default in .specdesk/ of the
-                           Git repository's top level: workspace.json and
-                           access-presets.json (the built-in Access presets).
-                           Git is required: outside a
-                           Git work tree, or when git cannot be run, it refuses
-                           (workspace.git_required, exit status 2) and creates nothing
   dev [--project <slug>] [--host <address>] [--origin <url>]...
                            Start the specdesk platform server (Workbench and API). Projects
                            are created with project create (or in the Workbench) and connected
@@ -57,7 +50,7 @@ Commands:
                            --host and --origin override SPECDESK_LISTEN_HOST and
                            SPECDESK_PUBLIC_URL/SPECDESK_ALLOWED_ORIGINS
 
-Workspace selection (init and the access commands): --workspace <dir> names the Workspace
+Workspace selection (the access commands): --workspace <dir> names the Workspace
 root, or a directory whose .specdesk/ holds one. Without it, a command uses the .specdesk/ of
 the nearest directory, from the current one upward to your home directory (outside it, only
 the current directory), that has a .specdesk/workspace.json. A Workspace at another
@@ -146,11 +139,10 @@ function loopbackHostFromEnv(env) {
 	return { ok: true, host: selected, variable: selectedVariable }
 }
 
-/** `[--workspace <dir>]`: `{ workspace }` (undefined when omitted), or undefined for invalid usage. */
-function parseOptionalWorkspaceArgument(args) {
-	if (args.length === 0) return { workspace: undefined }
-	return args.length === 2 && args[0] === '--workspace' && args[1] && !args[1].startsWith('--') ? { workspace: args[1] } : undefined
-}
+/**
+ * `specdesk init` 已經移除（D214）：Workspace 只透過初始化變更集建立。指令名稱保留，印出改用的方法，結束代碼 2，不寫入任何檔案。
+ */
+const INIT_REMOVED_MESSAGE = 'specdesk: specdesk init was removed (D214). A Workspace is created only through the initialization change set: create a project, connect its repository in the Workbench (G0), then open a change set and initialize the Workspace in it (the Workbench, or your Agent through MCP); it takes effect once the change set is approved and merged.'
 
 /** `dev [--project <slug>] [--host <address>] [--origin <url>]...`; undefined for invalid usage. */
 function parseDevArguments(args) {
@@ -191,10 +183,6 @@ async function runAccount(argv) {
 async function runProject(argv) {
 	const env = takeSecretEnvironment()
 	await runBundled('src/cli/projects.ts', ({ runProjectCommand }) => runProjectCommand({ argv, env }))
-}
-
-async function runInit(workspace) {
-	await runBundled('src/cli/init.ts', ({ runInitCommand }) => runInitCommand(workspace === undefined ? {} : { workspace }))
 }
 
 async function runDev(options) {
@@ -307,13 +295,8 @@ if (extraArgs.length === 0 && (command === undefined || command === '--help' || 
 } else if (extraArgs.length === 0 && (command === '--version' || command === '-v')) {
 	console.log(`specdesk ${packageJson.version}`)
 } else if (command === 'init') {
-	const options = parseOptionalWorkspaceArgument(extraArgs)
-	if (!options) {
-		console.error('specdesk: init accepts only --workspace <dir>.')
-		process.exitCode = 2
-	} else {
-		await runInit(options.workspace)
-	}
+	console.error(INIT_REMOVED_MESSAGE)
+	process.exitCode = 2
 } else if (command === 'dev') {
 	const options = parseDevArguments(extraArgs)
 	if (!options) {

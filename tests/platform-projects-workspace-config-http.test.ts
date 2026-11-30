@@ -10,6 +10,7 @@ import signInRoute from '../server/api/auth/sign-in.post'
 import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
 import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
 import changeSetWorkspaceRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/workspace.get'
+import changeSetWorkspacePostRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/workspace.post'
 import workspaceRoute from '../server/api/projects/[slug]/workspace.get'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
@@ -36,7 +37,6 @@ let origin: string
 let database: TestDatabaseTarget
 let g0: G0Project
 let adminHeaders: Record<string, string>
-let adminId: string
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>
@@ -56,7 +56,6 @@ beforeAll(async () => {
 	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 	await startPlatformDatabase(database.config)
 	const admin = await createPasswordAccount({ admin: false, accounts: await getAccountService() })
-	adminId = admin.id
 	const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
 	// 未初始化的專案：repo 裡只有 README。
 	g0 = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
@@ -69,6 +68,7 @@ beforeAll(async () => {
 	router.post('/api/projects/:slug/tokens', tokensPostRoute)
 	router.post('/api/projects/:slug/change-sets', changeSetsPostRoute)
 	router.get('/api/projects/:slug/change-sets/:changeSetId/workspace', changeSetWorkspaceRoute)
+	router.post('/api/projects/:slug/change-sets/:changeSetId/workspace', changeSetWorkspacePostRoute)
 	router.get('/api/projects/:slug/workspace', workspaceRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
@@ -99,10 +99,18 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		const id = opened.body.changeSet.id as string
 		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'absent' } } })
 		const runtime = getServerRuntime()
-		const actor = { kind: 'account' as const, accountId: adminId }
-		await runtime.workspaceSettings.configure(g0.projectId, id, { op: 'initialize' }, actor)
-		const enabled = await runtime.workspaceSettings.configure(g0.projectId, id, { op: 'enable_module', module: 'ui' }, actor)
-		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'valid', revision: enabled.revision, settings: { modules: ['ui'] } } } })
+		// Workbench 的寫入（20 §6、D56）：落在變更集裡，帶 `config.write`。
+		const initialized = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'initialize' } })
+		expect(initialized).toMatchObject({ status: 200, body: { written: true, changeSet: { writeSequence: 1 }, settings: { modules: [] } } })
+		const enabled = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'ui' }, expectedRevision: initialized.body.revision })
+		expect(enabled).toMatchObject({ status: 200, body: { written: true, settings: { modules: ['ui'] } } })
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'add_partition', name: 'x' }, expectedRevision: initialized.body.revision })).toMatchObject({ status: 409, body: { code: 'workspace.revision_conflict' } })
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'update', branches: { defaultTarget: 'HEAD' } } })).toMatchObject({ status: 422, body: { code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ path: '/branches/defaultTarget' })] } })
+		expect((await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'nope' } })).status).toBe(400)
+		const { origin: _origin, ...noOrigin } = adminHeaders
+		void _origin
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, noOrigin, { change: { op: 'add_partition', name: 'x' } })).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
+		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'valid', revision: enabled.body.revision, settings: { modules: ['ui'] } } } })
 
 		// 模擬 P0-13 的 merge；伺服器 runtime 在 fetch 之後把專案轉成正常。
 		const head = git(g0.clone, 'rev-parse', `refs/specdesk/change-sets/${id}`).trim()
@@ -145,5 +153,14 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		git(work, 'push', '-q', 'origin', 'main')
 		await getServerRuntime().fetcher.fetchNow(g0.projectId)
 		expect(await permissions()).toEqual(['config.write'])
+	})
+
+	it('serves config.read while the credentials have failed and while the project is archived (29 §8, D197)', async () => {
+		const projects = await getProjectService()
+		await projects.setCredentialsFailed(g0.projectId, true, { kind: 'cli', label: 'test' }, 'auth')
+		expect(await call('GET', `/api/projects/${g0.slug}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { phase: 'ready' } })
+		await projects.setCredentialsFailed(g0.projectId, false, { kind: 'cli', label: 'test' })
+		await getServerRuntime().lifecycle.archive(g0.projectId, { kind: 'cli', label: 'test' })
+		expect(await call('GET', `/api/projects/${g0.slug}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { phase: 'ready', read: { state: 'valid' } } })
 	})
 })

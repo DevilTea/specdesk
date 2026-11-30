@@ -30,7 +30,7 @@ describe('product Workspace schema authority', () => {
 			const inspection = inspectWorkspaceManifest(workspaceFixture(version), PRODUCT_WORKSPACE_SCHEMA_POLICY)
 			expect(inspection, String(version)).toMatchObject({ state: 'unsupported', version, targetVersion: 1 })
 			const diagnostic = inspection.diagnostics.find(item => item.code === 'workspace.schema_unsupported')
-			expect(diagnostic?.message, String(version)).toBe(`Workspace schemaVersion ${version} is not supported: this specdesk reads only schemaVersion 1. To start over, run specdesk init in a new directory.`)
+			expect(diagnostic?.message, String(version)).toBe(`Workspace schemaVersion ${version} is not supported: this specdesk reads only schemaVersion 1. To start over, create a new project and initialize its Workspace through the initialization change set.`)
 		}
 	})
 

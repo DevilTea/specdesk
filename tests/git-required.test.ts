@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { runInitCommand } from '../src/cli/init'
 import { checkGitWorkTree, runGit } from '../src/persistence/git'
 import { initGit, makeDirectoryOutsideGit } from './support/git'
 import { freePort } from './support/workbench-server'
@@ -15,7 +14,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 
 /**
  * Git is required (Clause 01a1ece9-97ec-736f-99a3-80b76efc800b, Rules 01a1ece9-98d4 and 01a1ece9-99b0;
- * Scenarios 01a1ece9-a3a5 and 01a1ece9-a482): `specdesk init` and `specdesk dev`, and the packaged server however
+ * Scenarios 01a1ece9-a3a5 and 01a1ece9-a482): `specdesk dev` and the packaged server however
  * it is started, refuse a Workspace root outside a Git work tree, or when git cannot be run to tell,
  * with `workspace.git_required` and exit status 2, before writing, locking or listening. A root that
  * does not exist yet is checked in its nearest existing ancestor. Discovery and other commands never
@@ -51,13 +50,6 @@ async function withoutGit<T>(operation: () => Promise<T> | T): Promise<T> {
 	finally {
 		process.env.PATH = path
 	}
-}
-
-async function initCommand(options: Parameters<typeof runInitCommand>[0]) {
-	const stdout: string[] = []
-	const stderr: string[] = []
-	const status = await runInitCommand({ ...options, env: { SPECDESK_HOME: join(await outsideGit(), 'home') }, stdout: line => stdout.push(line), stderr: line => stderr.push(line) })
-	return { status, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
 }
 
 describe('checking the Git work tree', () => {
@@ -97,58 +89,7 @@ describe('checking the Git work tree', () => {
 	})
 })
 
-describe('specdesk init needs Git', () => {
-	it('initializes inside a work tree: by default at the top level, and at --workspace below it', async () => {
-		const repo = await insideGit()
-		await mkdir(join(repo, 'sub'), { recursive: true })
-		const byDefault = await initCommand({ cwd: join(repo, 'sub') })
-		expect(byDefault.status, byDefault.stderr).toBe(0)
-		expect(existsSync(join(repo, '.specdesk', 'workspace.json'))).toBe(true)
-		expect(existsSync(join(repo, 'sub', '.specdesk'))).toBe(false)
-		const explicit = await initCommand({ cwd: repo, workspace: 'packages/design' })
-		expect(explicit.status, explicit.stderr).toBe(0)
-		expect(existsSync(join(repo, 'packages', 'design', 'workspace.json'))).toBe(true)
-	})
-
-	it('refuses --workspace outside a work tree with workspace.git_required and status 2, creating nothing, even for a directory that does not exist yet', async () => {
-		const directory = await outsideGit()
-		for (const workspace of [directory, join(directory, 'does', 'not', 'exist')]) {
-			const run = await initCommand({ cwd: directory, workspace })
-			expect(run.status, workspace).toBe(2)
-			expect(run.stderr, workspace).toContain('workspace.git_required')
-		}
-		expect(await readdir(directory)).toEqual([])
-	})
-
-	it('refuses the default location outside a work tree and creates no <cwd>/.specdesk/', async () => {
-		const directory = await outsideGit()
-		const run = await initCommand({ cwd: directory })
-		expect(run.status).toBe(2)
-		expect(run.stderr).toContain('workspace.git_required')
-		expect(existsSync(join(directory, '.specdesk'))).toBe(false)
-		expect(await readdir(directory)).toEqual([])
-	})
-
-	it('refuses, creating nothing, when git cannot be run', async () => {
-		const repo = await insideGit()
-		const run = await withoutGit(() => initCommand({ cwd: repo }))
-		expect(run.status).toBe(2)
-		expect(run.stderr).toContain('workspace.git_required')
-		expect(run.stderr).toContain('git cannot be run')
-		expect(existsSync(join(repo, '.specdesk'))).toBe(false)
-	})
-
-	it('refuses through the installed command, with the code on standard error and status 2', async () => {
-		const directory = await outsideGit()
-		const result = spawnSync(process.execPath, [CLI, 'init'], { cwd: directory, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: join(await outsideGit(), 'home') } })
-		expect(result.status, result.stderr).toBe(2)
-		expect(result.stderr).toContain('workspace.git_required')
-		expect(await readdir(directory)).toEqual([])
-		const help = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' })
-		expect(help.stdout).toContain('Git is')
-		expect(help.stdout).toContain('workspace.git_required')
-	}, 30_000)
-})
+// `specdesk init` 移除了（D214），它的 Git 檢查一併移除，見 tests/cli-init.test.ts。
 
 describe('specdesk dev no longer serves a local checkout (P0-09, D25)', () => {
 	it('refuses --workspace with guidance to create a project and connect its repository, before any lock or listener', async () => {

@@ -19,8 +19,8 @@ import { normalizeBranchName, RepositoryError } from '../repositories/store'
  * | `approvals.distinctApprovers` 同一分類的多個條件要由不同的人滿足，預設關閉 | D177 | 目標分支 |
  * | `approvals.rules` 每個分類的核准條件；沒有列出的分類用預設 | D124、D143、D173 | 目標分支 |
  * | `personalTokenElevatedPermissions` 個人 token 能不能帶不能授予 Agent token 的權限，預設允許 | D85 | 專案預設分支 |
- * | `modules` 啟用的選配模組；核心一律啟用 | D46、D82 | RFC 沒有寫（見 P0-15 的報告） |
- * | `partitions` Partition（內部 ID → 名稱），初始化時自動建立 `default` | D51、D57 | RFC 沒有寫（見 P0-15 的報告） |
+ * | `modules` 啟用的選配模組（`ui`、`i18n`、`api`、`test`）；核心一律啟用 | D46、D82，02 §2 的模組 ID〔推得〕 | 專案預設分支（23 §2〔推得：D166〕） |
+ * | `partitions` Partition（內部 ID → 名稱），初始化時自動建立 `default`，至少一個、名稱不重複 | D51、D57、D213 | 專案預設分支（23 §2〔推得：D166〕） |
  *
  * - 分支模型的規則（樣式比對、merge 方向的判斷、建立長期分支）屬於 P0-14；這裡只定下欄位和結構上的檢查。
  * - 歸檔設定（D99）、G2 的阻擋設定（D90、D160）、Partition 的 Design System 和字典指派（D51，第 2 階段）、寫入它的
@@ -131,7 +131,7 @@ export function sortModules(modules: readonly OptionalModule[]): OptionalModule[
  * 初始化變更集寫入的設定（20 §6 步驟 1–3、23 §2 第 1.6 點、D51、D56、D82、D83）：
  * - repo 的預設分支是預設目標分支和歸檔分支的初始值（23 §2 第 1.6 點、D83）；
  * - 長期分支和變更集能 merge 到的分支先只有預設分支，沒有分支合併：延續未初始化時「允許的目標分支只有預設分支」
- *   （23 §2 第 1.6 點〔推得〕），團隊之後用設定變更集改成自己的分支模型；
+ *   （23 §2〔推得：D83〕），團隊之後用設定變更集改成自己的分支模型；
  * - 核准規則不列出任何分類，全部用預設（D124、D143），能核准自己的變更（D23），不要求不同的人（D177）；
  * - 個人 token 政策預設允許（D85）；
  * - 只啟用核心（D82）；
@@ -224,12 +224,18 @@ export function validateWorkspaceSettings(input: unknown): SettingsValidation {
 	const partitions = objectOf(root.partitions, '/partitions', issue)
 	if (partitions) {
 		const ids = Object.keys(partitions)
+		if (ids.length === 0) issue('workspace.no_partition', '/partitions', 'A Workspace has at least one Partition (D213).')
 		if (ids.length > LIST_MAX) issue('workspace.too_many', '/partitions', `At most ${LIST_MAX} Partitions.`)
+		const names = new Map<string, string>()
 		for (const id of ids) {
 			const path = jsonPointer('/partitions', id)
 			if (!isUuidV7(id)) issue('workspace.invalid_partition_id', path, 'A Partition ID is a UUIDv7 the tool assigns (D57, D134).')
 			const entry = objectWithKeys(partitions[id], path, ['name'], issue)
-			if (entry) partitionName(entry.name, `${path}/name`, issue)
+			if (!entry || !partitionName(entry.name, `${path}/name`, issue)) continue
+			const key = partitionNameKey(entry.name as string)
+			const other = names.get(key)
+			if (other !== undefined) issue('workspace.duplicate_partition_name', `${path}/name`, `Another Partition is already named ${JSON.stringify(other)}; Partition names are unique in a Workspace (D213).`)
+			else names.set(key, entry.name as string)
 		}
 	}
 
@@ -254,6 +260,7 @@ export type WorkspaceSettingsErrorCode =
 	| 'workspace.not_initialized'
 	| 'workspace.already_initialized'
 	| 'workspace.partition_not_found'
+	| 'workspace.last_partition'
 	| 'workspace.revision_conflict'
 	| 'workspace.settings_unreadable'
 	| 'workspace.schema_unsupported'
@@ -264,6 +271,7 @@ export const WORKSPACE_SETTINGS_ERROR_HTTP_STATUS: Readonly<Record<WorkspaceSett
 	'workspace.not_initialized': 409,
 	'workspace.already_initialized': 409,
 	'workspace.partition_not_found': 404,
+	'workspace.last_partition': 409,
 	'workspace.revision_conflict': 409,
 	'workspace.settings_unreadable': 409,
 	'workspace.schema_unsupported': 409,
@@ -274,11 +282,16 @@ export const WORKSPACE_SETTINGS_ERROR_HTTP_STATUS: Readonly<Record<WorkspaceSett
  * Workspace；修改後的整份設定要通過 {@link validateWorkspaceSettings}。
  *
  * - `replace`：整份設定換掉（`schemaVersion` 維持目前的版本；Partition 的 ID 只能沿用已經有的，新的 Partition 用
- *   `add_partition`，ID 由工具配發，D134）。也是修好繞過服務寫壞的設定的方法。
+ *   `add_partition`，ID 由工具配發，D134）。也是修好繞過服務寫壞的設定的方法：目前的設定裡沒有任何可以沿用的 Partition
+ *   時（例如繞過服務寫的 manifest 沒有 `partitions`），替換內容裡的 Partition 一律改用工具配發的新 ID，回傳在
+ *   `assignedPartitionIds`（給的 key → 配發的 ID）。
  * - `update`：以區塊為單位修改：`branches`、`approvals` 只換掉給的欄位（`approvals.rules` 整個換掉），
  *   `personalTokenElevatedPermissions`、`modules` 直接換掉。
  * - `enable_module`、`disable_module`：啟用或停用一個選配模組（D82：停用時資料保留，這裡只改設定）。
  * - `add_partition`：新增 Partition，回傳工具配發的 ID；`rename_partition`：改名稱（D57：名稱可以隨時修改）。
+ * - `remove_partition`：刪除 Partition（D213：沒有內容引用時可以刪除；第 0 階段還沒有會引用 Partition 的內容，所以只擋最後
+ *   一個）。之後的階段加上引用 Partition 的內容時，要在這裡加上引用檢查。
+ * - Partition 至少一個、名稱不重複（D213）由 {@link validateWorkspaceSettings} 檢查，`replace` 也一樣。
  */
 export type WorkspaceSettingsChange =
 	| Readonly<{ op: 'initialize' }>
@@ -287,22 +300,36 @@ export type WorkspaceSettingsChange =
 	| Readonly<{ op: 'enable_module' | 'disable_module'; module: unknown }>
 	| Readonly<{ op: 'add_partition'; name: unknown }>
 	| Readonly<{ op: 'rename_partition'; partitionId: unknown; name: unknown }>
+	| Readonly<{ op: 'remove_partition'; partitionId: unknown }>
 
-export const SETTINGS_CHANGE_OPS = Object.freeze(['initialize', 'replace', 'update', 'enable_module', 'disable_module', 'add_partition', 'rename_partition'] as const)
+export const SETTINGS_CHANGE_OPS = Object.freeze(['initialize', 'replace', 'update', 'enable_module', 'disable_module', 'add_partition', 'rename_partition', 'remove_partition'] as const)
 
 /**
  * 把一次修改套用到目前的設定，回傳新的設定（不改 `current`）和新增的 Partition ID。結果不合法時丟出
  * `workspace.invalid_settings`，輸入的形狀不對時丟出 `workspace.invalid_change`。`initialize` 不經過這裡。
  */
-export function applySettingsChange(current: JsonObject, change: WorkspaceSettingsChange, generateId: () => string): Readonly<{ settings: WorkspaceSettings; partitionId?: string }> {
+export function applySettingsChange(current: JsonObject, change: WorkspaceSettingsChange, generateId: () => string): Readonly<{ settings: WorkspaceSettings; partitionId?: string; assignedPartitionIds?: Readonly<Record<string, string>> }> {
 	const next = structuredClone(current) as Record<string, unknown>
 	let partitionId: string | undefined
+	let assignedPartitionIds: Record<string, string> | undefined
 	switch (change.op) {
 		case 'replace': {
 			if (!isRecord(change.settings)) throw invalidChange('`settings` is the whole settings object.')
 			const replacement = structuredClone(change.settings) as Record<string, unknown>
-			const kept = new Set(Object.keys(isRecord(current.partitions) ? current.partitions : {}))
-			const unknownIds = Object.keys(isRecord(replacement.partitions) ? replacement.partitions : {}).filter(id => !kept.has(id))
+			const kept = new Set(Object.keys(isRecord(current.partitions) ? current.partitions : {}).filter(id => isUuidV7(id)))
+			const given = isRecord(replacement.partitions) ? replacement.partitions : undefined
+			if (kept.size === 0 && given) {
+				// 修好沒有任何 Partition 可以沿用的設定：ID 一律由工具配發（D134）。
+				assignedPartitionIds = {}
+				const rekeyed: Record<string, unknown> = {}
+				for (const [key, entry] of Object.entries(given)) {
+					const id = generateId()
+					assignedPartitionIds[key] = id
+					rekeyed[id] = entry
+				}
+				replacement.partitions = rekeyed
+			}
+			const unknownIds = Object.keys(isRecord(replacement.partitions) ? replacement.partitions : {}).filter(id => !kept.has(id) && !Object.values(assignedPartitionIds ?? {}).includes(id))
 			if (unknownIds.length > 0) throw new WorkspaceSettingsError('workspace.invalid_change', 'A replacement keeps the IDs of existing Partitions; add new Partitions with add_partition, which assigns their IDs (D134).', unknownIds.map(id => ({ code: 'workspace.invalid_partition_id', path: jsonPointer('/partitions', id), message: 'Not an existing Partition.' })))
 			for (const key of Object.keys(next)) delete next[key]
 			Object.assign(next, replacement, { schemaVersion: current.schemaVersion })
@@ -345,12 +372,31 @@ export function applySettingsChange(current: JsonObject, change: WorkspaceSettin
 			next.partitions = { ...partitions, [change.partitionId]: { ...(isRecord(partitions[change.partitionId]) ? partitions[change.partitionId] as Record<string, unknown> : {}), name: normalizePartitionName(change.name) } }
 			break
 		}
+		case 'remove_partition': {
+			const partitions = isRecord(next.partitions) ? { ...next.partitions } : {}
+			if (typeof change.partitionId !== 'string' || !Object.hasOwn(partitions, change.partitionId))
+				throw new WorkspaceSettingsError('workspace.partition_not_found', `No Partition ${JSON.stringify(change.partitionId)} in this Workspace.`)
+			if (Object.keys(partitions).length === 1)
+				throw new WorkspaceSettingsError('workspace.last_partition', 'A Workspace keeps at least one Partition (D213); add another before removing this one.')
+			delete partitions[change.partitionId]
+			next.partitions = partitions
+			break
+		}
 		default:
 			throw invalidChange(`The change is one of ${SETTINGS_CHANGE_OPS.join(', ')}.`)
 	}
 	const validation = validateWorkspaceSettings(next)
 	if (!validation.ok) throw new WorkspaceSettingsError('workspace.invalid_settings', `The Workspace settings would not be valid: ${validation.diagnostics.map(item => `${item.path || '/'} ${item.message}`).join('; ')}`, validation.diagnostics)
-	return partitionId === undefined ? { settings: validation.settings } : { settings: validation.settings, partitionId }
+	return { settings: validation.settings, ...(partitionId === undefined ? {} : { partitionId }), ...(assignedPartitionIds === undefined ? {} : { assignedPartitionIds }) }
+}
+
+/**
+ * Partition 名稱比對用的 key（D213：名稱在 Workspace 內不重複）。選比較保守的比法，寧可把看起來一樣的名稱當成重複：
+ * Unicode NFKC 正規化（全形和半形、相容字元視為相同）、連續的空白當成一個、不分大小寫（先轉大寫再轉小寫，涵蓋
+ * `ß` → `SS` 這類對應）。
+ */
+export function partitionNameKey(name: string): string {
+	return name.normalize('NFKC').replace(/\s+/gu, ' ').trim().toUpperCase().toLowerCase()
 }
 
 /** Partition 名稱：去掉前後空白，一行、1–100 個字元。 */
@@ -416,26 +462,38 @@ function patternList(value: unknown, path: string, issue: Issue): void {
 	})
 }
 
+/** 變更集遠端備份用的分支（D87），不能當目標分支或歸檔分支（和變更集的目標分支同一條規則，`change-sets.ts`）。 */
+const BACKUP_BRANCH = /^specdesk\/[0-9a-f-]{36}$/u
+
+/** git 接受的分支名稱（`normalizeBranchName` 的規則），而且原樣就是正規化後的寫法。 */
+function isGitBranchName(value: string): boolean {
+	if (value.startsWith('refs/')) return false
+	try { return normalizeBranchName(value) === value }
+	catch (error) {
+		if (error instanceof RepositoryError) return false
+		throw error
+	}
+}
+
 /**
- * 分支樣式（D189 的 fnmatch 寫法）：這裡只檢查形狀（非空、沒有空白和控制字元、不以 `refs/` 開頭），語法和比對由 P0-14
- * 負責。
+ * 分支樣式（D189 的 fnmatch 寫法）：把樣式用的 `*`、`?`、`[`、`]` 換掉之後，要是 git 接受的分支名稱（不能以 `-` 開頭，
+ * 不能有 `:`、`..`、`@{`、`~`、`^`、`\`、空白和控制字元，不能以 `.lock` 結尾，每一段不能以 `.` 開頭，不是 `HEAD`）。
+ * 比對的語意由 P0-14 負責。
  */
 function branchPattern(value: unknown, path: string, issue: Issue): string | undefined {
-	if (typeof value !== 'string' || value.length === 0 || value.length > BRANCH_PATTERN_MAX_LENGTH || /[\s\p{Cc}]/u.test(value) || value.startsWith('refs/')) {
-		issue('workspace.invalid_branch_pattern', path, `A branch or branch pattern is a short branch name such as main or release/* (1–${BRANCH_PATTERN_MAX_LENGTH} characters, no spaces, not refs/…; D189).`)
+	const literal = typeof value === 'string' ? value.replace(/[*?[\]]/gu, 'x') : ''
+	if (typeof value !== 'string' || value.length === 0 || value.length > BRANCH_PATTERN_MAX_LENGTH || value === 'HEAD' || !isGitBranchName(literal)) {
+		issue('workspace.invalid_branch_pattern', path, `A branch or branch pattern is a short branch name such as main or release/* that Git accepts once its *, ?, [ and ] are set aside (1–${BRANCH_PATTERN_MAX_LENGTH} characters, not refs/…, not HEAD; D189).`)
 		return undefined
 	}
 	return value
 }
 
+/** 預設目標分支和歸檔分支：git 接受的分支名稱，不是 `HEAD`（symbolic ref），也不是變更集備份用的 `specdesk/<id>`。 */
 function branchName(value: unknown, path: string, issue: Issue): void {
 	if (value === undefined) return
-	let normalized: string | null = null
-	try { normalized = typeof value === 'string' ? normalizeBranchName(value) : null }
-	catch (error) {
-		if (!(error instanceof RepositoryError)) throw error
-	}
-	if (normalized === null || normalized !== value) issue('workspace.invalid_branch', path, 'A branch name, such as main (a valid Git branch name, without refs/heads/).')
+	if (typeof value !== 'string' || !isGitBranchName(value) || value === 'HEAD' || BACKUP_BRANCH.test(value))
+		issue('workspace.invalid_branch', path, 'A branch name, such as main: a valid Git branch name without refs/heads/, not HEAD and not a specdesk/<id> backup branch.')
 }
 
 function branchNameOrThrow(value: string, path: string): string {
@@ -466,6 +524,8 @@ function approvalConditions(value: unknown, path: string, issue: Issue): void {
 	})
 }
 
-function partitionName(value: unknown, path: string, issue: Issue): void {
-	if (!isPartitionName(value)) issue('workspace.invalid_partition_name', path, `A Partition name is one line of 1–${PARTITION_NAME_MAX_LENGTH} characters without surrounding spaces.`)
+function partitionName(value: unknown, path: string, issue: Issue): boolean {
+	if (isPartitionName(value)) return true
+	issue('workspace.invalid_partition_name', path, `A Partition name is one line of 1–${PARTITION_NAME_MAX_LENGTH} characters without surrounding spaces.`)
+	return false
 }

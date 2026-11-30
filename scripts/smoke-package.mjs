@@ -14,7 +14,7 @@ const temporaryDirectory = await mkdtemp(join(tmpdir(), 'specdesk-package-smoke-
 execFileSync('git', ['init', '-q', temporaryDirectory])
 const packDirectory = join(temporaryDirectory, 'pack')
 const installDirectory = join(temporaryDirectory, 'install')
-let workspaceDirectory = join(temporaryDirectory, 'workspace')
+const workspaceDirectory = join(temporaryDirectory, 'workspace')
 // Every CLI and server process below uses a private access store, never the developer's ~/.specdesk.
 process.env.SPECDESK_HOME = join(temporaryDirectory, 'specdesk-home')
 // 平台設定（P0-03、D190）：SPECDESK_SECRET_KEY 每一種模式都必填；用一把只在這次 smoke 使用的金鑰。
@@ -86,26 +86,22 @@ try {
 	const versionOutput = execFileSync(cliPath, ['--version'], { encoding: 'utf8' }).trim()
 	if (versionOutput !== `specdesk ${installedPackage.version}`)
 		throw new Error(`Packed CLI version mismatch: ${versionOutput}`)
-	if (!helpOutput.includes('init [--workspace <dir>]'))
-		throw new Error('Packed CLI help did not expose Workspace initialization.')
+	// `specdesk init` 移除了（D214）：指令名稱保留，指向初始化變更集，結束代碼 2。
+	const init = spawnSync(cliPath, ['init', '--workspace', workspaceDirectory], { encoding: 'utf8' })
+	if (init.status !== 2 || !init.stderr.includes('initialization change set') || /^\s+init\b/mu.test(helpOutput))
+		throw new Error(`Packed CLI did not refuse the removed init command: status ${init.status}, stderr ${init.stderr}`)
 	// Static publication was removed (issue #175): `specdesk publish` is an unknown command.
 	if (/\bpublish\b/u.test(helpOutput))
 		throw new Error('Packed CLI help still lists the removed publish command.')
 	const publish = spawnSync(cliPath, ['publish', '--workspace', workspaceDirectory, '--out', join(temporaryDirectory, 'publication')], { encoding: 'utf8' })
 	if (publish.status !== 2 || !publish.stderr.includes('specdesk: unknown command or option: publish') || !publish.stdout.includes('Usage: specdesk <command>'))
 		throw new Error(`Packed CLI did not refuse the removed publish command as unknown: status ${publish.status}, stderr ${publish.stderr}`)
-	// P0-09：專案的 repo 是本機的 bare repo（D26）。安裝後的 CLI 在它的工作目錄 init 一個 Workspace，commit 之後
-	// clone 成 bare repo；伺服器透過 G0 自己 clone 它（D25）。
+	// P0-09：專案的 repo 是本機的 bare repo（D26），一開始只有 README、沒有 Workspace；伺服器透過 G0 自己 clone 它（D25），
+	// Workspace 由初始化變更集建立（D56、D214，下面透過 HTTP）。
 	const sourceDirectory = join(temporaryDirectory, 'source')
 	const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Package', GIT_AUTHOR_EMAIL: 'package@example.com', GIT_COMMITTER_NAME: 'Package', GIT_COMMITTER_EMAIL: 'package@example.com' }
 	execFileSync('git', ['init', '-q', '-b', 'main', sourceDirectory], { env: gitEnv })
-	const initOutput = execFileSync(cliPath, ['init', '--workspace', workspaceDirectory = join(sourceDirectory, '.specdesk')], { encoding: 'utf8' })
-	if (!initOutput.includes('Initialized specdesk Workspace'))
-		throw new Error(`Packed CLI init returned an unexpected response: ${initOutput}`)
-	// --workspace <dir> names the Workspace root, which holds the manifest directly.
-	const initializedManifest = JSON.parse(await readFile(join(workspaceDirectory, 'workspace.json'), 'utf8'))
-	if (initializedManifest.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
-		throw new Error('Packed CLI init did not use the package Workspace schema authority.')
+	await writeFile(join(sourceDirectory, 'README.md'), '# Spec\n')
 	execFileSync('git', ['-C', sourceDirectory, 'add', '-A'], { env: gitEnv })
 	execFileSync('git', ['-C', sourceDirectory, 'commit', '-q', '-m', 'Workspace'], { env: gitEnv })
 	const remoteRepository = join(temporaryDirectory, 'spec.git')
@@ -210,13 +206,27 @@ try {
 			if (!response.ok) throw new Error(`Packed server answered ${method} ${route} with HTTP ${response.status}: ${text}`)
 			return JSON.parse(text)
 		}
-		await call('POST', '/api/projects', { name: 'Package', slug: 'pkg' })
+		const created = await call('POST', '/api/projects', { name: 'Package', slug: 'pkg' })
 		await call('PUT', '/api/projects/pkg/repository', { remoteUrl: remoteRepository })
 		await call('PUT', '/api/projects/pkg/repository/credential', { kind: 'none' })
 		const verified = await call('POST', '/api/projects/pkg/repository/verify')
 		const cloned = await call('POST', '/api/projects/pkg/repository/clone')
-		if (verified.effectiveDefaultBranch !== 'main' || cloned.project?.phase !== 'ready')
+		if (verified.effectiveDefaultBranch !== 'main' || cloned.project?.phase !== 'uninitialized')
 			throw new Error(`Packed server G0 ended with ${JSON.stringify({ verified, cloned })}.`)
+		// 初始化變更集（D56、D131、D214）：在預設分支上開變更集、初始化 Workspace。merge 還沒有（P0-13），所以把變更集的 head
+		// 推到遠端的預設分支，模擬 merge 之後的狀態；同步之前會先 fetch，fetch 之後專案變成正常（29 §8）。
+		const opened = await call('POST', '/api/projects/pkg/change-sets', { title: 'Initialize the Workspace' })
+		const initialized = await call('POST', `/api/projects/pkg/change-sets/${opened.changeSet.id}/workspace`, { change: { op: 'initialize' } })
+		if (initialized.written !== true || initialized.settings?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
+			throw new Error(`Packed server did not initialize the Workspace in the change set: ${JSON.stringify(initialized)}`)
+		const clone = join(process.env.SPECDESK_HOME, 'projects', created.project.id, 'clone')
+		execFileSync('git', ['-C', clone, 'push', '-q', remoteRepository, `refs/specdesk/change-sets/${opened.changeSet.id}:refs/heads/main`], { env: gitEnv })
+		await call('POST', `/api/projects/pkg/change-sets/${opened.changeSet.id}/sync`)
+		const settings = await call('GET', '/api/projects/pkg/workspace')
+		if (settings.phase !== 'ready' || settings.read?.state !== 'valid')
+			throw new Error(`The project did not become ready once the initialization change set reached the default branch: ${JSON.stringify(settings)}`)
+		// 本機的預設分支跟上遠端（P0-13 的 merge 會做的事，23 §5 第 5 點），還沒有依專案區分的路由讀的是這個 checkout。
+		execFileSync('git', ['-C', clone, 'merge', '-q', '--ff-only', 'origin/main'], { env: gitEnv })
 		if ((await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)).status !== 401)
 			throw new Error('Packed project API answered without a credential.')
 		// 專案的 token（P0-07）：平台管理員是專案的建立者（專案管理、專案設定），登入後替自己建立 Agent token。
@@ -253,7 +263,7 @@ try {
 		await stopServer(server)
 	}
 
-	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, initializes a Workspace, signs in a platform administrator the installed CLI created while the server ran, connects a project to a local bare repository through G0, and authenticates /api and /mcp with the project token he created.`)
+	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, refuses the removed init, signs in a platform administrator the installed CLI created while the server ran, connects a project to a local bare repository through G0, creates its Workspace through the initialization change set, and authenticates /api and /mcp with the project token he created.`)
 }
 finally {
 	await rm(temporaryDirectory, { recursive: true, force: true })
