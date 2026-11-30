@@ -44,7 +44,7 @@ function normalizeNode(model: CompiledModel, value: unknown, path: readonly stri
 	return Object.freeze(Object.fromEntries(keys.map((key, index) => [key, normalizeNode(model.members.get(key)!, values[index], [...path, key])])))
 }
 
-function reachableEntry(verified: VerifiedModel, value: unknown): ReachableEntry {
+export function reachableEntry(verified: VerifiedModel, value: unknown): ReachableEntry {
 	let snapshot: Snapshot
 	try {
 		const { model } = verified
@@ -80,7 +80,7 @@ export function isFinalState(definition: ValidDefinition, snapshot: unknown): bo
  * Evaluates the already-verified edge, with the model's measured macrostep
  * bound rather than an unrelated default budget. No caller snapshot escapes.
  */
-function evaluate(verified: VerifiedModel, entry: ReachableEntry, event: string): TransitionResult | undefined {
+export function evaluateVerifiedEdge(verified: VerifiedModel, entry: ReachableEntry, event: string): TransitionResult | undefined {
 	if (!entry.enabled.includes(event))
 		return undefined
 	const outcome = evaluateTransition(verified.model, entry.snapshot, event, new EngineBudget(verified.maxMacrostepWork, verified.limits.maxDepth))
@@ -91,7 +91,7 @@ function evaluate(verified: VerifiedModel, entry: ReachableEntry, event: string)
 
 export function transition(definition: ValidDefinition, snapshot: unknown, event: string): TransitionResult | undefined {
 	const verified = getVerifiedModel(definition)
-	return evaluate(verified, reachableEntry(verified, snapshot), event)
+	return evaluateVerifiedEdge(verified, reachableEntry(verified, snapshot), event)
 }
 
 function snapshots(verified: VerifiedModel, predicate: (entry: ReachableEntry) => boolean): Iterable<Snapshot> {
@@ -123,7 +123,7 @@ export function getReachableTransitions(definition: ValidDefinition): Iterable<T
 		* [Symbol.iterator]() {
 			for (const entry of verified.reachable.values()) {
 				for (const event of entry.enabled)
-					yield evaluate(verified, entry, event)!
+					yield evaluateVerifiedEdge(verified, entry, event)!
 			}
 		},
 	}

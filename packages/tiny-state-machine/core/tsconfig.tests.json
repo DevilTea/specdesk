@@ -17,6 +17,9 @@
 		"./src/model-budget.ts",
 		"./src/model-definition.ts",
 		"./src/model-graph.ts",
+		"./src/model-types.ts",
+		"./src/model-api.ts",
+		"./src/model-runtime.ts",
 		"./src/model-diagnostics.ts",
 		"./src/diagnostics.ts",
 		"./src/transition-engine.ts"

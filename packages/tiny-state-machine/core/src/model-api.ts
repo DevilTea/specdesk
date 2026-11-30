@@ -1,0 +1,30 @@
+// Internal coordinated-cutover entry point. S5 makes this the package root.
+import type { FSMConfig } from './config'
+import type { ValidDefinition } from './model-definition'
+import type { DeclaredTransitionOf, EventOf, StateKeyOf, StateOf, TransitionResultOf } from './model-types'
+import * as graph from './model-graph'
+
+export type { CompositionConfig, Config, FSMConfig, FSMStateConfig, FSMTransitionFilter, MemberEvent, MemberSignal, Route } from './config'
+export type { DeepReadonly } from './definition'
+export type { Counterexample, DefineOptions, Definition, InvalidDefinition, ValidationLimits, ValidationStatistics, ValidDefinition } from './model-definition'
+export { assertValidDefinition, define } from './model-definition'
+export type { Diagnostic, DiagnosticCode } from './model-diagnostics'
+export type { EngineFailure, FailureFrame, MicrostepTrace, PendingEvent, SkippedRoute, Snapshot } from './model-engine'
+export { SnapshotError } from './model-graph'
+export type { Runtime, TransitionHandler, TransitionPayload } from './model-runtime'
+export { createRuntime } from './model-runtime'
+export type { DeclaredTransitionOf, EventOf, SignalOf, StateKeyOf, StateOf, TransitionFilter, TransitionOf, TransitionResultOf } from './model-types'
+
+// All assertions are at this single typed facade. The underlying graph
+// validates definition identity and snapshot contents before returning data.
+export const getInitialState = graph.getInitialState as <D extends ValidDefinition>(definition: D) => StateOf<D>
+export const getEnabledEvents = graph.getEnabledEvents as <D extends ValidDefinition>(definition: D, snapshot: unknown) => readonly EventOf<D>[]
+export const isFinalState = graph.isFinalState
+export const transition = graph.transition as <D extends ValidDefinition>(definition: D, snapshot: unknown, event: string) => TransitionResultOf<D> | undefined
+export const getReachableStates = graph.getReachableStates as <D extends ValidDefinition>(definition: D) => Iterable<StateOf<D>>
+export const getReachableTransitions = graph.getReachableTransitions as <D extends ValidDefinition>(definition: D) => Iterable<TransitionResultOf<D>>
+export const getFinalStates = graph.getFinalStates as <D extends ValidDefinition>(definition: D) => Iterable<StateOf<D>>
+export const getDeadEndStates = graph.getDeadEndStates as <D extends ValidDefinition>(definition: D) => Iterable<StateOf<D>>
+export const getDeclaredStates = graph.getDeclaredStates as <D extends ValidDefinition<FSMConfig>>(definition: D) => readonly StateKeyOf<D>[]
+export const getDeclaredTransitions = graph.getDeclaredTransitions as <D extends ValidDefinition<FSMConfig>>(definition: D) => readonly DeclaredTransitionOf<D>[]
+export const getUnreachableStates = graph.getUnreachableStates as <D extends ValidDefinition<FSMConfig>>(definition: D) => readonly StateKeyOf<D>[]
