@@ -22,6 +22,7 @@ import type { ProjectContext, ProjectContextExtension } from './projects/context
 import { createDatabaseProjectLookup } from './projects/database-lookup'
 import { createProjectFetcher, type ProjectFetcher } from './projects/fetcher'
 import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHooks } from './projects/lifecycle'
+import { createMergeService, type MergeService } from './projects/merge'
 import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, ProjectRuntimeError, type ProjectRuntimeRegistry } from './projects/registry'
 import { createProjectSetup, type ProjectSetup } from './projects/setup'
@@ -66,6 +67,8 @@ export type ServerRuntime = Readonly<{
 	workspaceSettings: WorkspaceSettingsService
 	/** 核准（P0-12，`projects/approvals.ts`）。 */
 	approvals: ApprovalService
+	/** merge（P0-13，`projects/merge.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
+	merges: MergeService
 	/** 還沒有依專案區分的路由服務的專案（slug 或 ID）；沒有指定時是 undefined。 */
 	devProject?: string
 }>
@@ -169,6 +172,23 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// 規則讀目標分支上的 Workspace 設定（D166）；`readAt` 拿 git 鎖的共用區段，核准的各個路徑都不在 git 鎖裡呼叫。
 		rules: options.approvalRules ?? workspaceApprovalRules(workspaceSettings),
 	})
+	// merge（P0-13）：和變更集共用變更集的鎖、寫入閘門和 git 鎖；merge 前的 fetch 和定期的排隊。
+	const merges: MergeService = createMergeService({
+		projects: projectService,
+		repositories,
+		changeSets: options.changeSetStore ?? getChangeSetStore,
+		tokens: options.tokens ?? getTokenService,
+		changeSetService: () => changeSets,
+		approvals: () => approvals,
+		workspaceSettings: () => workspaceSettings,
+		registry: () => projects,
+		dataDirectory,
+		writeGate,
+		gitLock,
+		allowLocalRemotes,
+		fetchNow: projectId => fetcher.fetchNow(projectId),
+		...(options.git ? { git: options.git } : {}),
+	})
 	const projects = createProjectRuntimeRegistry({
 		dataDirectory,
 		serverInstanceId,
@@ -188,9 +208,11 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			await projects.unload(projectId)
 			await changeSets.afterReclone(projectId)
 		},
-		// fetch 之後同步目標分支前進的變更集（D133），P0-13 以遠端為準的復原之後也掛在這裡。
-		// 先看專案預設分支上有沒有出現 Workspace（未初始化 → 正常，P0-15）；失敗只記 log，不擋後面的同步。
+		// fetch 之後：先照遠端 Git 確定結果不明的 merge（P0-13，23 §5 第 5 點；同步之前，目標分支上已經有它的 merge 時不會被當成
+		// 衝突），再看專案預設分支上有沒有出現 Workspace（未初始化 → 正常，P0-15），最後同步目標分支前進的變更集（D133）。
+		// 失敗只記 log，不擋後面的步驟。
 		onFetched: async (projectId) => {
+			await merges.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: settling the merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await workspaceSettings.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: checking the Workspace of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await changeSets.afterFetch(projectId)
 			await options.onFetched?.(projectId)
@@ -201,6 +223,19 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	const extra = options.lifecycleHooks ?? {}
 	const hooks: ProjectLifecycleHooks = {
 		...extra,
+		// 封存的順序（D185）：停止接受新的 merge → 等這個專案的 merge 佇列清空（P0-13）。
+		stopMerges: async (projectId: string) => {
+			merges.stopMerges(projectId)
+			await extra.stopMerges?.(projectId)
+		},
+		resumeMerges: async (projectId: string) => {
+			merges.resumeMerges(projectId)
+			await extra.resumeMerges?.(projectId)
+		},
+		drainMergeQueue: async (projectId: string) => {
+			await merges.drainMergeQueue(projectId)
+			await extra.drainMergeQueue?.(projectId)
+		},
 		stopFetch: async (projectId: string) => {
 			await fetcher.stopFetch(projectId)
 			await extra.stopFetch?.(projectId)
@@ -260,6 +295,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		changeSets,
 		workspaceSettings,
 		approvals,
+		merges,
 		...(options.devProject ? { devProject: options.devProject } : {}),
 	})
 	return current

@@ -1,0 +1,87 @@
+import type { Diagnostic } from '../../domain/validation'
+
+/**
+ * merge 的錯誤和合併前限制的診斷碼（P0-13；22 §3、23 §5；D127、D183、D187）。流程在 `src/server/projects/merge.ts`。
+ *
+ * **合併前的限制**（22 §3「變更集 → 長期分支」那一欄，第 0 階段生效的部分，D187）：每一項沒通過的檢查都是一個診斷碼，
+ * 一次全部回傳（`merge.restrictions`），Workbench 用清單顯示還沒達成的項目：
+ *
+ * | 診斷碼 | 檢查 |
+ * | --- | --- |
+ * | `merge.draft` | 變更集不是草稿，已標成「可以審查」（D132、D145） |
+ * | `merge.conflicts` | 已同步到目標分支最新狀態，沒有未解決的衝突（D133、D176） |
+ * | `merge.approvals` | 核准規則（22 §2.1，D124）；「核准之後沒有新的寫入」由核准帶的寫入序號和目標世代涵蓋（D182）。另外附上核准的診斷（`approval.*`） |
+ * | `merge.direction` | merge 的方向在允許清單內（D28、D83、D189，以目標分支上的設定為準，D166；目標分支還沒有 Workspace 時只能是預設分支） |
+ * | `merge.invalid_result` | merge 之後的結果通過驗證：Workspace 設定（`validateWorkspaceSettings`）和 Access presets 檔案的 schema |
+ * | `merge.outside_workspace` | 只改到 Workspace 資料夾（D70） |
+ * | `merge.empty` | 變更集不是空的 |
+ * | `merge.target_schema` | 目標分支的 Workspace 是目前的 schema 版本（D62）；還沒有 Workspace 時（初始化變更集）視為通過（D181） |
+ * | `merge.target_unreadable` | 讀不到目標分支上的 Workspace 設定（開不了、不合法），無法判斷方向和規則 |
+ *
+ * 權限（`changeset.merge`）、專案狀態（G0 完成、認證沒有失效、沒有封存）各自丟出原本的錯誤（`auth.scope_denied`、
+ * `project.*`）。阻擋性留言串和影響確認在第 1 階段、G1 在第 2 階段才有（D187），這三項目前視為通過；指向已軟刪除資源的
+ * 引用只警告，第 0 階段還沒有會引用其他資源的資源。
+ */
+
+export type MergeErrorCode
+	/** Agent token 不能 merge（22 §1.1、§1.2）。 */
+	= | 'merge.agent_token'
+	/** 合併前的限制沒有通過（`diagnostics` 是每一項的診斷碼）。 */
+		| 'merge.restrictions'
+	/** push 因為權限或分支保護被拒絕（D183、D24）：不重試，回傳設定指引。 */
+		| 'merge.push_rejected'
+	/** 目標分支一直有人推新的 commit，重試到上限還是 non-fast-forward（D183）。 */
+		| 'merge.target_moving'
+	/** push 的結果不明（例如連線中斷）：之後的 fetch 照遠端 Git 確定（23 §5 第 5 點）。 */
+		| 'merge.push_failed'
+	/** merge 前的 fetch 失敗（23 §2 第 6 點：merge 前一定 fetch 一次）。 */
+		| 'merge.fetch_failed'
+	/** 專案正在封存，不再接受新的 merge（D185）。 */
+		| 'merge.stopped'
+
+export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> = Object.freeze({
+	'merge.agent_token': 403,
+	'merge.restrictions': 409,
+	'merge.push_rejected': 409,
+	'merge.target_moving': 409,
+	'merge.push_failed': 502,
+	'merge.fetch_failed': 502,
+	'merge.stopped': 409,
+})
+
+/** 合併前限制的診斷碼（上面的表格）。 */
+export type MergeRestrictionCode
+	= | 'merge.draft'
+		| 'merge.conflicts'
+		| 'merge.approvals'
+		| 'merge.direction'
+		| 'merge.invalid_result'
+		| 'merge.outside_workspace'
+		| 'merge.empty'
+		| 'merge.target_schema'
+		| 'merge.target_unreadable'
+
+export class MergeError extends Error {
+	readonly code: MergeErrorCode
+	readonly diagnostics: readonly Diagnostic[]
+	/** push 或 fetch 失敗的分類（D205：只帶分類，不帶 git 的輸出）。 */
+	readonly failure: string | undefined
+
+	constructor(code: MergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string }> = {}) {
+		super(message)
+		this.name = 'MergeError'
+		this.code = code
+		this.diagnostics = options.diagnostics ?? []
+		this.failure = options.failure
+	}
+}
+
+/** push 被 non-fast-forward 拒絕時，從 fetch 開始重做幾次（23 §5 第 2.5 點：有次數上限）。 */
+export const MERGE_PUSH_ATTEMPTS = 3
+
+/**
+ * push 被權限或分支保護拒絕時的設定指引（23 §2 第 2 點、§7.1，25 §2；D24）：bot 必須能 push 到目標分支，包括繞過分支保護。
+ */
+export function pushRejectedGuidance(branch: string): string {
+	return `The Git host refused the push to ${branch}, and the branch did not move, so this is a permission or branch protection refusal; it is not retried (D183). The service's key or token must be allowed to push to ${branch}, including past its branch protection (D24): on GitHub add the deploy key (write) to the bypass list of the ruleset that protects the branch; on GitLab allow the deploy key or the project access token (Maintainer) to push to the protected branch. Then merge again.`
+}

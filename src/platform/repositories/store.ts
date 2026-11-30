@@ -56,6 +56,7 @@ export type RepositoryErrorCode
 		| 'repository.host_key_mismatch'
 		| 'repository.invalid_fetch_interval'
 		| 'repository.invalid_change_set_backups'
+		| 'repository.invalid_bot_identity'
 
 export const REPOSITORY_ERROR_HTTP_STATUS: Readonly<Partial<Record<RepositoryErrorCode, number>>> = {
 	'repository.not_configured': 409,
@@ -109,6 +110,29 @@ export function normalizeFetchInterval(raw: unknown): number | null {
 	if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < FETCH_INTERVAL_MIN_SECONDS || raw > FETCH_INTERVAL_MAX_SECONDS)
 		throw new RepositoryError('repository.invalid_fetch_interval', `The fetch interval is a whole number of seconds from ${FETCH_INTERVAL_MIN_SECONDS} (1 minute) to ${FETCH_INTERVAL_MAX_SECONDS} (24 hours), or null for the default of ${DEFAULT_FETCH_INTERVAL_SECONDS} seconds.`)
 	return raw
+}
+
+/** bot 的名稱最長幾個字元。 */
+export const BOT_NAME_MAX_LENGTH = 100
+/** bot 的 email 最長幾個字元。 */
+export const BOT_EMAIL_MAX_LENGTH = 254
+
+/**
+ * bot 的 commit 身分（23 §2 第 4 點、D27、D128）：`{ name, email }`，null 改回服務內部的身分。名稱是一行、1–100 個字元，
+ * 不能有 `<`、`>`；email 是 `本地部分@網域`，不能有空白、`<`、`>`，最多 254 個字元（Git 的 author 欄位放得下，也不會被讀成
+ * 另一個欄位）。
+ */
+export function normalizeBotIdentity(raw: unknown): BotIdentity | null {
+	if (raw === null) return null
+	const invalid = () => new RepositoryError('repository.invalid_bot_identity', `The bot's commit identity is { name, email }: a one-line name of 1–${BOT_NAME_MAX_LENGTH} characters and an email address such as specdesk-bot@example.com, both without < or >; null uses the service's own identity.`)
+	if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid()
+	const { name, email, ...rest } = raw as Record<string, unknown>
+	if (Object.keys(rest).length > 0 || typeof name !== 'string' || typeof email !== 'string') throw invalid()
+	const trimmedName = name.trim()
+	const trimmedEmail = email.trim()
+	if (trimmedName === '' || trimmedName.length > BOT_NAME_MAX_LENGTH || /[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(trimmedName)) throw invalid()
+	if (trimmedEmail.length > BOT_EMAIL_MAX_LENGTH || !/^[^\s<>@\p{Cc}]+@[^\s<>@\p{Cc}]+$/u.test(trimmedEmail)) throw invalid()
+	return Object.freeze({ name: trimmedName, email: trimmedEmail })
 }
 
 /**
@@ -194,6 +218,8 @@ export type RepositoryView = Readonly<{
 	fetchIntervalOverride: number | null
 	/** 變更集的遠端備份是否開啟（D87、D117，預設開啟）。 */
 	changeSetBackups: boolean
+	/** bot 的 commit 身分（23 §2 第 4 點）；null 時用服務內部的身分。 */
+	botIdentity: BotIdentity | null
 	credential: CredentialView | null
 }>
 
@@ -217,7 +243,12 @@ export type RepositoryRecord = Readonly<{
 	fetchIntervalOverride: number | null
 	/** 變更集的遠端備份是否開啟（D87、D117：專案在平台上的營運設定，預設開啟）。 */
 	changeSetBackups: boolean
+	/** bot 的 commit 身分（23 §2 第 4 點、D27、D128）：merge 產生的 commit 的 author 和 committer；null 時用服務內部的身分。 */
+	botIdentity: BotIdentity | null
 }>
+
+/** bot 的 commit 身分（Git 的 author 和 committer）。 */
+export type BotIdentity = Readonly<{ name: string; email: string }>
 
 /** 要存的認證（明文只在這裡經過，存進去之前加密）。 */
 export type CredentialInput =
@@ -284,6 +315,7 @@ function recordOf(row: ProjectRepositoriesTable): RepositoryRecord {
 		fetchIntervalSeconds: row.fetch_interval_seconds === null ? DEFAULT_FETCH_INTERVAL_SECONDS : Number(row.fetch_interval_seconds),
 		fetchIntervalOverride: row.fetch_interval_seconds === null ? null : Number(row.fetch_interval_seconds),
 		changeSetBackups: row.change_set_backups === null || Number(row.change_set_backups) !== 0,
+		botIdentity: row.bot_name !== null && row.bot_email !== null ? Object.freeze({ name: row.bot_name, email: row.bot_email }) : null,
 	})
 }
 
@@ -307,6 +339,8 @@ export type RepositoryChanges = Readonly<{
 	fetchIntervalSeconds?: number | null
 	/** 變更集的遠端備份開關（D87、D117）。不影響驗證結果。 */
 	changeSetBackups?: boolean
+	/** bot 的 commit 身分；null 改回服務內部的身分。不影響驗證結果。 */
+	botIdentity?: BotIdentity | null
 }>
 
 /** 讀寫驗證的結果（`markVerified`）。 */
@@ -378,6 +412,7 @@ export class ProjectRepositoryStore {
 			fetchIntervalSeconds: record.fetchIntervalSeconds,
 			fetchIntervalOverride: record.fetchIntervalOverride,
 			changeSetBackups: record.changeSetBackups,
+			botIdentity: record.botIdentity,
 			credential: credential ?? null,
 		})
 	}
@@ -418,6 +453,8 @@ export class ProjectRepositoryStore {
 						connection_version: 1,
 						fetch_interval_seconds: changes.fetchIntervalSeconds ?? null,
 						change_set_backups: changes.changeSetBackups === undefined ? null : changes.changeSetBackups ? 1 : 0,
+						bot_name: changes.botIdentity?.name ?? null,
+						bot_email: changes.botIdentity?.email ?? null,
 						created_at: now,
 						updated_at: now,
 					}).execute()
@@ -434,6 +471,7 @@ export class ProjectRepositoryStore {
 						...(changes.defaultBranchOverride !== undefined ? { default_branch_override: changes.defaultBranchOverride } : {}),
 						...(changes.fetchIntervalSeconds !== undefined ? { fetch_interval_seconds: changes.fetchIntervalSeconds } : {}),
 						...(changes.changeSetBackups !== undefined ? { change_set_backups: changes.changeSetBackups ? 1 : 0 } : {}),
+						...(changes.botIdentity !== undefined ? { bot_name: changes.botIdentity?.name ?? null, bot_email: changes.botIdentity?.email ?? null } : {}),
 						...(remoteChanged ? { default_branch: null, backup_ref_kind: null, bound_key: null } : {}),
 						updated_at: now,
 					}).where('project_id', '=', projectId).execute()
@@ -451,7 +489,7 @@ export class ProjectRepositoryStore {
 					scope: 'project',
 					projectId,
 					target: { kind: 'project', id: projectId },
-					details: { remoteUrl: saved.remoteUrl, workspacePath: saved.workspacePath, knownHosts: saved.knownHosts !== null, defaultBranchOverride: saved.defaultBranchOverride, fetchIntervalSeconds: saved.fetchIntervalOverride, changeSetBackups: saved.changeSetBackups },
+					details: { remoteUrl: saved.remoteUrl, workspacePath: saved.workspacePath, knownHosts: saved.knownHosts !== null, defaultBranchOverride: saved.defaultBranchOverride, fetchIntervalSeconds: saved.fetchIntervalOverride, changeSetBackups: saved.changeSetBackups, botName: saved.botIdentity?.name ?? null, botEmail: saved.botIdentity?.email ?? null },
 				}, now)
 				return saved
 			})

@@ -5,11 +5,12 @@ import { CHANGE_SET_STATES, type ChangeSetState } from '../platform/change-sets/
 import { projectPayload, routeParam, runProjectRoute } from './projects-http'
 import { APPROVAL_ROLES_MAX, type ApprovalService } from './projects/approvals'
 import { TITLE_MAX_LENGTH, type ChangeSetService } from './projects/change-sets'
+import type { MergeService } from './projects/merge'
 import { getServerRuntime } from './runtime'
 
 /**
  * 變更集的 HTTP 介面（P0-11；23 §3–§4，22 §1.1）。給 P0-18 的 Workbench 和 P0-17 之前的自動化使用；內容寫入不在這裡
- * （Agent 透過 MCP 寫入，P0-17；Workspace 配置的讀寫在 `workspace-settings-http.ts`，P0-15）。merge（P0-13）也不在這裡。
+ * （Agent 透過 MCP 寫入，P0-17；Workspace 配置的讀寫在 `workspace-settings-http.ts`，P0-15）。
  *
  * 和其他 `/api/projects/:slug/*` 一樣，接受 Workbench 的 session cookie（改變狀態的請求要帶 `Origin`），或那個專案的
  * Bearer token（29 §3、22 §1.2），權限照當下的權限判斷（`change-sets.ts`）。
@@ -36,6 +37,12 @@ import { getServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/change-sets/:changeSetId/approvals`：`{ writeSequence, targetGeneration, roleIds }` 核准，帶審查人
  *   看到的寫入序號和目標世代、代表哪些職責；同一個人再核准一次就取代原本的核准。
  * - `DELETE /api/projects/:slug/change-sets/:changeSetId/approvals`：撤回自己的核准。
+ *
+ * merge（P0-13，23 §5、22 §3；流程見 `projects/merge.ts`）。只接受 session 和帶 `changeset.merge` 的個人 token（Agent token 一律
+ * 拒絕；MCP 不提供 merge 的工具，22 §2）：
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/merge`：`{}`。fetch、同步、檢查合併前的限制、squash 成一個 commit 推到
+ *   目標分支。成功時回應 `{ changeSet, commit, recovered }`；限制沒有通過時 409 `merge.restrictions`，`diagnostics` 列出每一項
+ *   （Workbench 用清單顯示還沒達成的項目）；push 被權限或分支保護拒絕時 409 `merge.push_rejected`，訊息是設定指引。
  */
 
 export type HttpChangeSetServices = Readonly<{ changeSets: () => ChangeSetService }>
@@ -135,6 +142,20 @@ export async function approveChangeSetForHttp(event: H3Event, services: HttpAppr
 
 export function withdrawApprovalForHttp(event: H3Event, services: HttpApprovalServices = approvalDefaults) {
 	return runProjectRoute(event, async actor => services.approvals().withdraw(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
+}
+
+// ---- merge（P0-13） ----
+
+export type HttpMergeServices = Readonly<{ merges: () => MergeService }>
+
+const mergeDefaults: HttpMergeServices = { merges: () => getServerRuntime().merges }
+
+const mergeSchema = z.object({}).strict()
+
+export async function mergeChangeSetForHttp(event: H3Event, services: HttpMergeServices = mergeDefaults) {
+	const body = await projectPayload(event, mergeSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => services.merges().merge(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
 }
 
 export function restoreChangeSetBackupForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {

@@ -15,7 +15,8 @@ import { diagnostics } from '../../src/logging/diagnostics'
  *
  * - 專案由 G0 建立（P0-09，`src/server/projects/setup.ts`），主要 worktree 是資料目錄裡的 clone；第一次用到時才
  *   開啟（含交易日誌的復原）。
- * - 實例守衛完成後開始定期 fetch（`src/server/projects/fetcher.ts`，23 §2 第 6 點）。
+ * - 實例守衛完成後開始定期 fetch（`src/server/projects/fetcher.ts`，23 §2 第 6 點），並照遠端 Git 確定崩潰前結果不明的 merge
+ *   （`src/server/projects/merge.ts`，23 §5 第 5 點）。
  * - 還沒有依專案區分的路由（P0-17 之前）服務 `specdesk dev --project <slug>` 指定的專案：CLI 用內部變數
  *   `SPECDESK_DEV_PROJECT` 交給伺服器（不是持久的設定）。指定的專案不存在或沒有人管理時印出提示，不擋啟動：
  *   專案可以在伺服器啟動之後才建立、完成 G0。
@@ -47,7 +48,11 @@ export default defineNitroPlugin(() => {
 			diagnostics.info([`specdesk: these paths were left by the single-Workspace server of earlier versions; no project uses them, and you can remove them once you no longer need them:`, ...leftovers.map(path => `  ${path}`)].join('\n'))
 	}).catch((error: unknown) => {
 		if (!instanceGuardFailed()) diagnostics.warn(`specdesk: could not tidy the data directory: ${error instanceof Error ? error.message : String(error)}`)
-	}).finally(() => runtime.fetcher.start(ready))
+	}).finally(() => {
+		runtime.fetcher.start(ready)
+		// 崩潰前結果不明的 merge 照遠端 Git 確定（P0-13，23 §5 第 5 點：服務啟動時）。
+		void ready.then(() => runtime.merges.recoverOnStartup(), () => {})
+	})
 	onServerShutdown('the project runtime', () => closeServerRuntime())
 	// 正常關閉會等開著的連線結束才執行 `close` hook，而事件串流不會自己結束：收到訊號就關掉所有專案的串流。
 	// `nuxt dev` 沒有正常關閉的流程，在那裡註冊訊號會讓 Node 的預設結束失效。

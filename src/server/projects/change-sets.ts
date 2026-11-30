@@ -143,7 +143,8 @@ import type { ProjectWriteGate } from './write-gate'
  * （`*`），P0-12 把它算成變更集改到的每個分類的作者（23 §3 第 7 點〔推得：D184〕）。
  *
  * **鎖**：每個變更集一個鎖（寫入、同步、改目標、放棄、還原依序進行；P0-13 的 merge 用 {@link ChangeSetService.withChangeSetLock}
- * 持有它，D182，鎖裡用 {@link ChangeSetService.syncHeld} 同步）→ 專案的寫入閘門 → 專案的 git 鎖（`git-lock.ts`）。git 鎖不巢狀
+ * 持有它，D182，鎖裡用 {@link ChangeSetService.syncHeld} 同步；merge 已經 push、結果還沒確定的變更集在下一次 fetch 確定之前
+ * 不接受任何改變，`change_set.merge_pending`）→ 專案的寫入閘門 → 專案的 git 鎖（`git-lock.ts`）。git 鎖不巢狀
  * 取得（寫者優先的讀寫鎖：中間排了重新 clone 的獨占鎖就會互相等待），已經持有時用 `reconcile(…, held)`。
  */
 
@@ -188,6 +189,15 @@ export type ChangeSetView = Readonly<{
 	contentLostAt: string | null
 	/** 搬到旁邊保留的舊 worktree（專案資料目錄裡的相對路徑，例如 `salvage/<id>-<時間>`；不給絕對路徑）。 */
 	salvagedPath: string | null
+	/**
+	 * merge 已經 push、結果還沒確定（P0-13，23 §5 第 5 點）：下一次 fetch 照遠端 Git 確定之前，變更集不接受改變
+	 * （`change_set.merge_pending`）。
+	 */
+	mergePending: Readonly<{ commit: string; targetBranch: string; since: string }> | null
+	/** merge 進目標分支的 squash commit（D86）。 */
+	mergedCommit: string | null
+	/** 目標分支上自稱是這個變更集的 merge、卻不是服務推的 commit（不採用，由人判斷；P0-13）。 */
+	mergeClaimCommit: string | null
 	createdAt: string
 	updatedAt: string
 	readyAt: string | null
@@ -331,6 +341,16 @@ export type ChangeSetService = Readonly<{
 	 */
 	withChangeSetLock<T>(projectId: string, id: string, run: () => Promise<T>): Promise<T>
 	/**
+	 * 沒有人持有、也沒有人在等這個變更集的鎖時才執行，否則跳過（`{ skipped: true }`，不等）。P0-13 每次 fetch 之後的崩潰復原用：
+	 * 進行中的 merge 持有鎖時由它自己處理。
+	 */
+	tryWithChangeSetLock<T>(projectId: string, id: string, run: () => Promise<T>): Promise<Readonly<{ skipped: true }> | Readonly<{ skipped: false; value: T }>>
+	/**
+	 * merge 之後的清理（P0-13；呼叫端持有變更集的鎖，變更集已經標成已 merge）：停掉排定的備份，刪掉本機的 worktree 和 ref，
+	 * 刪掉遠端的備份（D87；排在進行中的備份之後，刪不掉的在之後的 fetch 後重試）。失敗只記 log。
+	 */
+	cleanupMergedHeld(projectId: string, id: string): Promise<void>
+	/**
 	 * 變更集這個版本（`record` 的 base 到 head）改到的分類（P0-12 的核准規則：「變更集改到的每個分類」，D124）：照改到的
 	 * Workspace 檔案對應的資源種類推出（`categories.ts`）；對不到分類的檔案（Workspace 相對路徑）另外列出，由呼叫端 fail closed。
 	 * 只讀 commit，不動 worktree，不需要持有鎖。
@@ -375,7 +395,8 @@ function normalizeTarget(raw: unknown): string {
 	return name
 }
 
-function viewOf(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]): ChangeSetView {
+/** 變更集在介面上的樣子（P0-13 的 merge 回應也用）。 */
+export function changeSetView(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]): ChangeSetView {
 	return Object.freeze({
 		id: record.id,
 		title: record.title,
@@ -391,6 +412,9 @@ function viewOf(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]
 		backup: { backedUpAt: iso(record.backedUpAt), divergedAt: iso(record.backupDivergedAt), divergedCommit: record.backupDivergedAt === null ? null : record.backupDivergedCommit },
 		contentLostAt: iso(record.contentLostAt),
 		salvagedPath: record.salvagedPath,
+		mergePending: record.mergePending === null ? null : { commit: record.mergePending.commit, targetBranch: record.mergePending.target, since: iso(record.mergePending.at)! },
+		mergedCommit: record.mergedCommit,
+		mergeClaimCommit: record.mergeClaimCommit,
 		createdAt: iso(record.createdAt)!,
 		updatedAt: iso(record.updatedAt)!,
 		readyAt: iso(record.readyAt),
@@ -562,15 +586,29 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	}
 
 	async function viewFor(record: ChangeSetRecord): Promise<ChangeSetView> {
-		return viewOf(record, await (await options.changeSets()).conflicts(record.id))
+		return changeSetView(record, await (await options.changeSets()).conflicts(record.id))
 	}
 
-	/** 鎖住變更集、在寫入閘門裡重新檢查狀態再執行（`write-gate.ts`）。 */
+	/**
+	 * 鎖住變更集、在寫入閘門裡重新檢查狀態再執行（`write-gate.ts`）。merge 的結果還沒確定的變更集（P0-13 的
+	 * `merge_pending_commit`，23 §5 第 5 點）不接受任何改變，直到照遠端 Git 確定（{@link assertNoPendingMerge}）。
+	 */
 	function guarded<T>(projectId: string, id: string, operation: ProjectOperation, work: () => Promise<T>): Promise<T> {
 		return locks.run(id, () => options.writeGate.shared(projectId, async () => {
 			await assertState(projectId, operation)
+			const record = isUuidV7(id) ? await (await options.changeSets()).get(projectId, id) : undefined
+			if (record) assertNoPendingMerge(record)
 			return work()
 		}))
+	}
+
+	/**
+	 * merge 已經 push 出去、結果還沒確定（崩潰，或 push 的回應遺失）：那次 merge 還沒結束，寫入一律拒絕（D182：檢查合併前限制到
+	 * push 完成之間不接受寫入），否則之後照遠端 Git 標成已 merge 時，這段期間的寫入會跟著消失。下一次 fetch 之後確定。
+	 */
+	function assertNoPendingMerge(record: ChangeSetRecord): void {
+		if (record.state === 'open' && record.mergePending !== null)
+			throw new ChangeSetError('change_set.merge_pending', 'A merge of this change set was pushed but its result is not confirmed yet; it is settled from the remote after the next fetch, and the change set cannot change until then.')
 	}
 
 	// ---- worktree 和儲存引擎 ----
@@ -1316,6 +1354,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 */
 	async function syncLocked(projectId: string, id: string, actor: AuditActor, syncOptions: Readonly<{ prepare?: boolean }> = {}): Promise<ChangeSetRecord> {
 		const current = await requireChangeSet(projectId, id)
+		// merge 的結果還沒確定（P0-13）：先照遠端 Git 確定，不同步（目標分支上可能已經有它的 merge，同步會把它當成衝突）。
+		if (current.mergePending !== null) return current
 		const onto = await local(session => targetCommit(session, projectId, current.targetBranch))
 		// 目標沒有前進：不開引擎（P0-13 的 merge 例外，它要先照 Git 補齊資料庫）。
 		if (onto === current.baseCommit && syncOptions.prepare !== true) return current
@@ -2415,6 +2455,16 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		deleteRemoteBackups,
 		flushBackups,
 		withChangeSetLock: <T>(_projectId: string, id: string, run: () => Promise<T>) => locks.run(id, run),
+		tryWithChangeSetLock: <T>(_projectId: string, id: string, run: () => Promise<T>) => locks.tryRun(id, run),
+		async cleanupMergedHeld(projectId: string, id: string) {
+			cancelBackup(id)
+			try { await removeGitData(projectId, id) }
+			catch (error) { diagnostics.warn(`specdesk: could not remove the local Git data of merged change set ${id}: ${error instanceof Error ? error.message : String(error)}`) }
+			await enqueueBackupWork(projectId, id, () => deleteBackup(projectId, id)).catch((error: unknown) => {
+				diagnostics.warn(`specdesk: could not delete the backup of merged change set ${id}; it is retried after the next fetch: ${error instanceof Error ? error.message : String(error)}`)
+				return false
+			})
+		},
 		changedCategories,
 		refHead: (projectId: string, id: string) => local(session => resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))),
 		async reconcileHeld(projectId: string, id: string) {

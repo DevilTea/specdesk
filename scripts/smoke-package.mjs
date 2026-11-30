@@ -213,20 +213,26 @@ try {
 		const cloned = await call('POST', '/api/projects/pkg/repository/clone')
 		if (verified.effectiveDefaultBranch !== 'main' || cloned.project?.phase !== 'uninitialized')
 			throw new Error(`Packed server G0 ended with ${JSON.stringify({ verified, cloned })}.`)
-		// 初始化變更集（D56、D131、D214）：在預設分支上開變更集、初始化 Workspace。merge 還沒有（P0-13），所以把變更集的 head
-		// 推到遠端的預設分支，模擬 merge 之後的狀態；同步之前會先 fetch，fetch 之後專案變成正常（29 §8）。
+		// 初始化變更集（D56、D131、D214）走完「寫入 → 核准 → merge → push」（第 0 階段的結束條件）：在預設分支上開變更集、初始化
+		// Workspace、標成可以審查，建立者用「專案設定」職責核准（預設允許核准自己的變更，D23），再 merge（P0-13）。merge 之後專案
+		// 變成正常（29 §8），clone 的主要 worktree 也跟上遠端（23 §5 第 5 點），還沒有依專案區分的路由讀的是這個 checkout。
 		const opened = await call('POST', '/api/projects/pkg/change-sets', { title: 'Initialize the Workspace' })
 		const initialized = await call('POST', `/api/projects/pkg/change-sets/${opened.changeSet.id}/workspace`, { change: { op: 'initialize' } })
 		if (initialized.written !== true || initialized.settings?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
 			throw new Error(`Packed server did not initialize the Workspace in the change set: ${JSON.stringify(initialized)}`)
-		const clone = join(process.env.SPECDESK_HOME, 'projects', created.project.id, 'clone')
-		execFileSync('git', ['-C', clone, 'push', '-q', remoteRepository, `refs/specdesk/change-sets/${opened.changeSet.id}:refs/heads/main`], { env: gitEnv })
-		await call('POST', `/api/projects/pkg/change-sets/${opened.changeSet.id}/sync`)
+		const ready = await call('POST', `/api/projects/pkg/change-sets/${opened.changeSet.id}/ready`)
+		const settingsRole = (await call('GET', '/api/projects/pkg/roles')).roles.find(role => role.template === 'project-settings')
+		await call('POST', `/api/projects/pkg/change-sets/${opened.changeSet.id}/approvals`, { writeSequence: ready.changeSet.writeSequence, targetGeneration: ready.changeSet.targetGeneration, roleIds: [settingsRole.id] })
+		const merged = await call('POST', `/api/projects/pkg/change-sets/${opened.changeSet.id}/merge`, {})
+		const remoteMain = execFileSync('git', ['-C', remoteRepository, 'rev-parse', 'refs/heads/main'], { env: gitEnv, encoding: 'utf8' }).trim()
+		if (merged.changeSet?.state !== 'merged' || merged.commit !== remoteMain)
+			throw new Error(`Packed server did not merge the initialization change set into main: ${JSON.stringify(merged)}`)
 		const settings = await call('GET', '/api/projects/pkg/workspace')
 		if (settings.phase !== 'ready' || settings.read?.state !== 'valid')
-			throw new Error(`The project did not become ready once the initialization change set reached the default branch: ${JSON.stringify(settings)}`)
-		// 本機的預設分支跟上遠端（P0-13 的 merge 會做的事，23 §5 第 5 點），還沒有依專案區分的路由讀的是這個 checkout。
-		execFileSync('git', ['-C', clone, 'merge', '-q', '--ff-only', 'origin/main'], { env: gitEnv })
+			throw new Error(`The project did not become ready once the initialization change set was merged: ${JSON.stringify(settings)}`)
+		const clone = join(process.env.SPECDESK_HOME, 'projects', created.project.id, 'clone')
+		if (execFileSync('git', ['-C', clone, 'rev-parse', 'HEAD'], { env: gitEnv, encoding: 'utf8' }).trim() !== remoteMain)
+			throw new Error('The checkout of the project did not follow the merged default branch.')
 		if ((await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)).status !== 401)
 			throw new Error('Packed project API answered without a credential.')
 		// 專案的 token（P0-07）：平台管理員是專案的建立者（專案管理、專案設定），登入後替自己建立 Agent token。

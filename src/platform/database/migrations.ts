@@ -373,4 +373,21 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 10,
+		name: 'change-set-merges',
+		// merge（P0-13、23 §5；D22、D86、D128、D183）：正要推的 squash commit（崩潰或 push 結果不明時以遠端 Git 為準）、merge
+		// 進去的 commit、目標分支上自稱是這個變更集、卻不是服務推的 commit。另外在 `project_repositories` 加上 bot 的 commit
+		// 身分（23 §2 第 4 點；null 時用服務內部的身分）。欄位的意思見 `schema.ts`。
+		up: async (db) => {
+			await db.schema.alterTable('change_sets').addColumn('merge_pending_commit', 'text').execute()
+			await db.schema.alterTable('change_sets').addColumn('merge_pending_target', 'text').execute()
+			await db.schema.alterTable('change_sets').addColumn('merge_pending_sequence', 'integer').execute()
+			await db.schema.alterTable('change_sets').addColumn('merge_pending_at', 'bigint').execute()
+			await db.schema.alterTable('change_sets').addColumn('merged_commit', 'text').execute()
+			await db.schema.alterTable('change_sets').addColumn('merge_claim_commit', 'text').execute()
+			await db.schema.alterTable('project_repositories').addColumn('bot_name', 'text').execute()
+			await db.schema.alterTable('project_repositories').addColumn('bot_email', 'text').execute()
+		},
+	},
 ])

@@ -15,8 +15,9 @@ import { getServerRuntime } from './runtime'
  * 管理員，改變給有 `project.admin` 的成員，封存中一律拒絕（D197）。
  *
  * - `GET /api/projects/:slug/repository`：專案、G0 設定（沒有機密：公鑰、指紋、到期日）和最近一次 fetch 的結果。
- * - `PUT /api/projects/:slug/repository`：`{ remoteUrl?, workspacePath?, knownHosts?, defaultBranchOverride?, fetchIntervalSeconds?, changeSetBackups? }`
- *   （fetch 間隔是秒，60–86400，null 改回預設的 5 分鐘，D204；clone 之後也可以改）。
+ * - `PUT /api/projects/:slug/repository`：`{ remoteUrl?, workspacePath?, knownHosts?, defaultBranchOverride?, fetchIntervalSeconds?, changeSetBackups?, botIdentity? }`
+ *   （fetch 間隔是秒，60–86400，null 改回預設的 5 分鐘，D204；clone 之後也可以改；`botIdentity` 是 `{ name, email }`，merge commit
+ *   的 author 和 committer，null 用服務內部的身分，23 §2 第 4 點）。
  * - `PUT /api/projects/:slug/repository/credential`：`{ kind: 'ssh_generate' }`、`{ kind: 'ssh_import', privateKey }`、
  *   `{ kind: 'https_token', token, username?, expiresAt? }` 或 `{ kind: 'none' }`（本機 repo）。回應只有公開的
  *   資訊（SSH 公鑰給人註冊成 deploy key），私鑰和 token 不會出現在任何回應或 log；匯入私鑰時帶 D27 的 `warning`。
@@ -39,6 +40,8 @@ const configureSchema = z.object({
 	fetchIntervalSeconds: z.number().nullable().optional(),
 	// 變更集的遠端備份開關（D87、D117，預設開啟；P0-11）。
 	changeSetBackups: z.boolean().optional(),
+	// bot 的 commit 身分（23 §2 第 4 點；P0-13 的 merge commit 用），null 改回服務內部的身分；格式由 `store.ts` 檢查。
+	botIdentity: z.object({ name: z.string().max(1000), email: z.string().max(1000) }).strict().nullable().optional(),
 }).strict()
 
 const credentialSchema = z.discriminatedUnion('kind', [
