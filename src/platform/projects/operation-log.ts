@@ -1,6 +1,7 @@
 import type { Kysely } from 'kysely'
 
 import { recordAudit, type AuditActor } from '../accounts/audit'
+import { deleteMemberApprovals } from '../change-sets/approval-rows'
 import type { PlatformSchema } from '../database/schema'
 
 /**
@@ -45,6 +46,9 @@ export async function recordMembershipActivity(
 			target: { kind: 'account', id: input.accountId },
 			details: { username: input.username },
 		}, input.now)
+		// 停用時，他在這個專案的核准一併刪除，恢復後也不會回來（22 §2.1〔推得：D123、D177〕，P0-12）。專案已經鎖住（帳號 → 專案
+		// → 變更集）。
+		if (!input.active) await deleteMemberApprovals(trx, { projectId, accountId: input.accountId, actor: input.actor, reason: 'account_deactivated' }, input.now)
 		recorded.push(projectId)
 	}
 	return recorded

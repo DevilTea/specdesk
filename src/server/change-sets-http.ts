@@ -3,12 +3,13 @@ import { z } from 'zod'
 
 import { CHANGE_SET_STATES, type ChangeSetState } from '../platform/change-sets/store'
 import { projectPayload, routeParam, runProjectRoute } from './projects-http'
+import { APPROVAL_ROLES_MAX, type ApprovalService } from './projects/approvals'
 import { TITLE_MAX_LENGTH, type ChangeSetService } from './projects/change-sets'
 import { getServerRuntime } from './runtime'
 
 /**
  * 變更集的 HTTP 介面（P0-11；23 §3–§4，22 §1.1）。給 P0-18 的 Workbench 和 P0-17 之前的自動化使用；內容寫入不在這裡
- * （Agent 透過 MCP 寫入，P0-17；Workspace 配置的讀寫在 `workspace-settings-http.ts`，P0-15）。核准（P0-12）和 merge（P0-13）也不在這裡。
+ * （Agent 透過 MCP 寫入，P0-17；Workspace 配置的讀寫在 `workspace-settings-http.ts`，P0-15）。merge（P0-13）也不在這裡。
  *
  * 和其他 `/api/projects/:slug/*` 一樣，接受 Workbench 的 session cookie（改變狀態的請求要帶 `Origin`），或那個專案的
  * Bearer token（29 §3、22 §1.2），權限照當下的權限判斷（`change-sets.ts`）。
@@ -28,6 +29,13 @@ import { getServerRuntime } from './runtime'
  *   有 `changeset.merge` 的人決定用本機的內容重新備份，明確覆蓋遠端的備份（23 §3 第 7 點）。
  * - `GET /api/projects/:slug/change-sets/backups`：遠端的變更集備份（D87），標出能不能還原。
  * - `POST /api/projects/:slug/change-sets/backups/:changeSetId/restore`：還原成變更集（草稿、沒有核准，D184）。
+ *
+ * 核准（P0-12，22 §2.1、D177、D182；規則見 `projects/approvals.ts`）。只接受 session 和個人 token（Agent token 一律拒絕；
+ * MCP 不提供核准的工具，22 §2）：
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/approvals`：核准的狀況（改到的分類、每個分類的條件、每份核准算進的分類）。
+ * - `POST /api/projects/:slug/change-sets/:changeSetId/approvals`：`{ writeSequence, targetGeneration, roleIds }` 核准，帶審查人
+ *   看到的寫入序號和目標世代、代表哪些職責；同一個人再核准一次就取代原本的核准。
+ * - `DELETE /api/projects/:slug/change-sets/:changeSetId/approvals`：撤回自己的核准。
  */
 
 export type HttpChangeSetServices = Readonly<{ changeSets: () => ChangeSetService }>
@@ -101,6 +109,32 @@ export function rebackupChangeSetForHttp(event: H3Event, services: HttpChangeSet
 
 export function listChangeSetBackupsForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
 	return runProjectRoute(event, async actor => ({ backups: await services.changeSets().listBackups(routeParam(event, 'slug'), actor) }))
+}
+
+// ---- 核准（P0-12） ----
+
+export type HttpApprovalServices = Readonly<{ approvals: () => ApprovalService }>
+
+const approvalDefaults: HttpApprovalServices = { approvals: () => getServerRuntime().approvals }
+
+const approveSchema = z.object({
+	writeSequence: z.number().int().nonnegative(),
+	targetGeneration: z.number().int().nonnegative(),
+	roleIds: z.array(z.string().max(100)).min(1).max(APPROVAL_ROLES_MAX),
+}).strict()
+
+export function changeSetApprovalsForHttp(event: H3Event, services: HttpApprovalServices = approvalDefaults) {
+	return runProjectRoute(event, async actor => ({ evaluation: await services.approvals().status(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
+}
+
+export async function approveChangeSetForHttp(event: H3Event, services: HttpApprovalServices = approvalDefaults) {
+	const body = await projectPayload(event, approveSchema)
+	if (!body.ok) return body.response
+	return runProjectRoute(event, async actor => services.approvals().approve(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), body.data, actor), 201)
+}
+
+export function withdrawApprovalForHttp(event: H3Event, services: HttpApprovalServices = approvalDefaults) {
+	return runProjectRoute(event, async actor => services.approvals().withdraw(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
 }
 
 export function restoreChangeSetBackupForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {

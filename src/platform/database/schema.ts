@@ -28,6 +28,8 @@ export interface PlatformSchema {
 	change_sets: ChangeSetsTable
 	change_set_authors: ChangeSetAuthorsTable
 	change_set_conflicts: ChangeSetConflictsTable
+	change_set_approvals: ChangeSetApprovalsTable
+	change_set_approval_roles: ChangeSetApprovalRolesTable
 }
 
 /**
@@ -433,6 +435,39 @@ export interface ChangeSetConflictsTable {
 	/** 偵測到衝突時的 base（之後再同步時跟著更新成新的 base）。 */
 	theirs_commit: string
 	detected_at: number
+}
+
+/**
+ * 進行中的核准（P0-12、22 §2.1；D124、D177、D182）。一位成員在一個變更集最多一份，再核准一次就取代原本的。核准帶審查人
+ * 看到的寫入序號和目標世代（23 §3 第 8 點）；變更集之後又被寫入、解衝突、改目標或重建時，在同一個交易裡刪掉，記一筆
+ * `change_set.approvals_invalidated`（`src/platform/change-sets/approvals.ts` 的 `invalidateApprovals`）。merge 時所有核准人
+ * 寫進 trailer（22 §4.1），之後這些列跟著變更集關閉刪掉。帳號不設外鍵，比照寫入者。
+ */
+export interface ChangeSetApprovalsTable {
+	/** UUIDv7。 */
+	id: string
+	change_set_id: string
+	project_id: string
+	/** 核准的人（透過 token 的核准算擁有者本人，D85）。`(change_set_id, account_id)` 不重複。 */
+	account_id: string
+	/** `''`（Workbench 登入）或 `personal-token:<id>`（D129；Agent token 不能核准，22 §1.2）。 */
+	via: string
+	/** 核准當時的顯示名稱（trailer 的身分，D129）。 */
+	display_name: string
+	/** 核准時審查人看到的寫入序號和目標世代（D182）；和變更集目前的不同就不算。 */
+	write_sequence: number
+	target_generation: number
+	created_at: number
+}
+
+/**
+ * 核准時勾選的職責（D177），一個職責一列。`role_name` 是核准當時的名稱（22 §4.1：trailer 的 `as` 記下當時的名稱）。
+ * 職責不設外鍵：職責被刪掉時這一列只是對不到任何職責，merge 時重新計算就不算進去（D177）。
+ */
+export interface ChangeSetApprovalRolesTable {
+	approval_id: string
+	role_id: string
+	role_name: string
 }
 
 /**

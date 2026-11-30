@@ -4,6 +4,7 @@ import { generateUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics } from '../../logging/diagnostics'
 import { queryAudit, recordAudit, type AuditActor, type AuditDetails, type AuditEvent, type AuditEventInput, type AuditPage, type AuditQuery } from '../accounts/audit'
 import { isUniqueViolation } from '../accounts/service'
+import { deleteMemberApprovals } from '../change-sets/approval-rows'
 import type { PlatformPolicy } from '../config'
 import type { PlatformSchema } from '../database/schema'
 import {
@@ -918,9 +919,11 @@ export class ProjectService {
 			const current = await this.#member(trx, project.id, accountId)
 			await trx.deleteFrom('project_member_roles').where('project_id', '=', project.id).where('account_id', '=', accountId).execute()
 			await trx.deleteFrom('project_members').where('project_id', '=', project.id).where('account_id', '=', accountId).execute()
+			// 他在這個專案的核准一併刪除，重新加入也不會回來（22 §2.1〔推得：D123、D177〕，P0-12）。
+			const removedApprovals = await deleteMemberApprovals(trx, { projectId: project.id, accountId, actor, reason: 'member_removed' }, now)
 			// 他在這個專案的 token 一併撤銷，重新加入也不會回來（22 §1.2，P0-07）。
 			const revoked = await revokeTokens(trx, { projectId: project.id, accountId }, { actor, reason: 'member_removed', now })
-			await recordAudit(trx, { actor, action: 'project.member_removed', scope: 'project', projectId: project.id, target: { kind: 'account', id: accountId }, details: { username: current.username, roleIds: current.roleIds, revokedTokens: revoked.map(token => token.id) } }, now)
+			await recordAudit(trx, { actor, action: 'project.member_removed', scope: 'project', projectId: project.id, target: { kind: 'account', id: accountId }, details: { username: current.username, roleIds: current.roleIds, revokedTokens: revoked.map(token => token.id), removedApprovals: [...removedApprovals] } }, now)
 			return current
 		})
 	}

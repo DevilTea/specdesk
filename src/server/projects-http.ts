@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { diagnostics } from '../logging/diagnostics'
 import { AuditQueryError } from '../platform/accounts/audit'
 import { AccountError, type AccountService } from '../platform/accounts/service'
+import { APPROVAL_ERROR_HTTP_STATUS, ApprovalError } from '../platform/change-sets/approvals'
 import { CHANGE_SET_ERROR_HTTP_STATUS, ChangeSetError } from '../platform/change-sets/store'
 import { PROJECT_PERMISSION_KEYS, ROLE_TEMPLATES } from '../platform/projects/permissions'
 import { PROJECT_ERROR_HTTP_STATUS, ProjectError, type ProjectActor, type ProjectService } from '../platform/projects/service'
@@ -131,6 +132,11 @@ function errorResponse(event: H3Event, error: unknown) {
 		// Workspace 設定（P0-15）：不合法的設定帶每一項的診斷。
 		const status = WORKSPACE_SETTINGS_ERROR_HTTP_STATUS[error.code]
 		return respond(event, status, { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }] })
+	}
+	if (error instanceof ApprovalError) {
+		// 核准（P0-12）的錯誤。
+		const status = APPROVAL_ERROR_HTTP_STATUS[error.code]
+		return respond(event, status, { status: status === 404 ? 'not_found' : status === 403 || status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
 	}
 	if (error instanceof TokenError) {
 		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400

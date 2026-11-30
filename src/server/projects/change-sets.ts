@@ -329,6 +329,19 @@ export type ChangeSetService = Readonly<{
 	 * 的變更集會跳過（不等），下一次 fetch 再同步，所以不會互相等待；鎖裡要同步就用 {@link syncHeld}。
 	 */
 	withChangeSetLock<T>(projectId: string, id: string, run: () => Promise<T>): Promise<T>
+	/**
+	 * 變更集這個版本（`record` 的 base 到 head）改到的分類（P0-12 的核准規則：「變更集改到的每個分類」，D124）：照改到的
+	 * Workspace 檔案對應的資源種類推出（`categories.ts`）；對不到分類的檔案（Workspace 相對路徑）另外列出，由呼叫端 fail closed。
+	 * 只讀 commit，不動 worktree，不需要持有鎖。
+	 */
+	changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[] }>>
+	/** 變更集的 ref 現在指到的 commit（P0-12 比對資料庫記的 head）；ref 不在時是 undefined。只讀，不需要鎖。 */
+	refHead(projectId: string, id: string): Promise<string | undefined>
+	/**
+	 * 在已經持有變更集的鎖和寫入閘門、檢查過狀態時，照 Git 補齊資料庫（中斷的寫入會讓寫入序號加一，D182），回傳補齊後的紀錄
+	 * （P0-12 的核准；不同步到目標分支，和 {@link syncHeld} 不同）。
+	 */
+	reconcileHeld(projectId: string, id: string): Promise<ChangeSetRecord>
 	/** 等進行中的備份結束，停掉計時器。 */
 	close(): Promise<void>
 }>
@@ -921,6 +934,24 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const engine = context.openWorktreeEngine(worktree)
 		try { return await run(readerOf(engine)) }
 		finally { await engine.close() }
+	}
+
+	async function changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[] }>> {
+		const repository = await requireRepository(projectId)
+		const clone = layoutOf(projectId).clone
+		const paths = record.baseCommit === record.headCommit ? [] : await local(session => changedPaths(session, clone, record.baseCommit, record.headCommit, repository.workspacePath))
+		if (paths.length === 0) return { categories: [], unclassified: [] }
+		// 資源種類只看路徑和登記的集合（每個 worktree 都一樣），用專案主要 worktree 的引擎分類，不開變更集的引擎。
+		const engine = (await options.registry().open(projectId)).persistence
+		const categories = new Set<ContentCategory>()
+		const unclassified: string[] = []
+		for (const path of paths) {
+			const entry = conflictEntry(engine, repository.workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' })
+			const category = categoryOfResource(entry.kind)
+			if (category) categories.add(category)
+			else unclassified.push(entry.path)
+		}
+		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified }
 	}
 
 	async function conflicts(idOrSlug: string, id: string, actor: ProjectActor): Promise<readonly ConflictVersions[]> {
@@ -2367,6 +2398,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		deleteRemoteBackups,
 		flushBackups,
 		withChangeSetLock: <T>(_projectId: string, id: string, run: () => Promise<T>) => locks.run(id, run),
+		changedCategories,
+		refHead: (projectId: string, id: string) => local(session => resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))),
+		async reconcileHeld(projectId: string, id: string) {
+			await engineFor(projectId, id, true)
+			return requireChangeSet(projectId, id)
+		},
 		async close() {
 			closed = true
 			for (const id of [...timers.keys()]) cancelBackup(id)

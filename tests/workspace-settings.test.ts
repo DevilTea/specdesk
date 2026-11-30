@@ -119,6 +119,9 @@ describe('Workspace settings validation', () => {
 			'workspace.invalid_approval_rule /approvals/rules/api/3/roleId',
 			'workspace.invalid_approval_rule /approvals/rules/api/4',
 		])
+		// 一個分類最多 10 個條件（P0-12 的計數也照這個上限）。
+		expect(codes(with_((s) => { s.approvals.rules = { api: Array.from({ length: 10 }, () => ({ kind: 'permission', count: 1 })) } }))).toEqual([])
+		expect(codes(with_((s) => { s.approvals.rules = { api: Array.from({ length: 11 }, () => ({ kind: 'permission', count: 1 })) } }))).toEqual(['workspace.invalid_approval_rule /approvals/rules/api'])
 		expect(codes(with_((s) => { s.approvals.allowSelfApproval = 'yes' }))).toEqual(['workspace.invalid_value /approvals/allowSelfApproval'])
 		expect(codes(with_((s) => { s.approvals.distinctApprovers = 1 }))).toEqual(['workspace.invalid_value /approvals/distinctApprovers'])
 		expect(codes(with_((s) => { s.personalTokenElevatedPermissions = 'warn' }))).toEqual(['workspace.invalid_value /personalTokenElevatedPermissions'])

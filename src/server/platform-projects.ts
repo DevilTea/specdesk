@@ -1,3 +1,4 @@
+import { ApprovalStore } from '../platform/change-sets/approvals'
 import { ChangeSetStore } from '../platform/change-sets/store'
 import { getPlatformConfig } from '../platform/config'
 import type { PlatformDatabase } from '../platform/database/connection'
@@ -6,11 +7,11 @@ import { ProjectService } from '../platform/projects/service'
 import { ProjectRepositoryStore } from '../platform/repositories/store'
 
 /**
- * 伺服器程序共用的專案服務（P0-06）、G0 的資料（P0-09）和變更集的資料（P0-11）：用平台設定的政策、
+ * 伺服器程序共用的專案服務（P0-06）、G0 的資料（P0-09）、變更集的資料（P0-11）和核准的資料（P0-12）：用平台設定的政策、
  * `SPECDESK_SECRET_KEY` 的 Git 認證子金鑰和平台資料庫建立。資料庫還在 migration 時會等它完成（`getPlatformDatabase`）。
  * 同一個資料庫連線共用同一份；測試關掉再重新開啟資料庫時，會換成新連線的那一份（它們沒有自己的狀態，只有變更的監聽者）。
  */
-let cached: Readonly<{ database: PlatformDatabase; service: ProjectService; repositories: ProjectRepositoryStore; changeSets: ChangeSetStore }> | undefined
+let cached: Readonly<{ database: PlatformDatabase; service: ProjectService; repositories: ProjectRepositoryStore; changeSets: ChangeSetStore; approvals: ApprovalStore }> | undefined
 
 async function current() {
 	const database = await getPlatformDatabase()
@@ -21,6 +22,7 @@ async function current() {
 			service: new ProjectService({ db: database.db, policy: config.policy }),
 			repositories: new ProjectRepositoryStore({ db: database.db, cipher: config.secretKey.gitCredentials }),
 			changeSets: new ChangeSetStore({ db: database.db }),
+			approvals: new ApprovalStore({ db: database.db }),
 		}
 	}
 	return cached
@@ -36,6 +38,10 @@ export async function getProjectRepositoryStore(): Promise<ProjectRepositoryStor
 
 export async function getChangeSetStore(): Promise<ChangeSetStore> {
 	return (await current()).changeSets
+}
+
+export async function getApprovalStore(): Promise<ApprovalStore> {
+	return (await current()).approvals
 }
 
 /** 測試用：丟掉共用的實例（換了平台設定之後）。 */

@@ -49,6 +49,10 @@ describe('server route table', () => {
 		expect(await hit('GET', `/api/projects/p/change-sets/${id}/conflicts`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/conflicts.get.ts')
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/backup/overwrite`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/backup/overwrite.post.ts')
 		expect(await hit('GET', '/api/projects/p/change-sets')).toBe('api/projects/[slug]/change-sets.get.ts')
+		// 核准（P0-12）。
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/approvals`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/approvals.get.ts')
+		expect(await hit('POST', `/api/projects/p/change-sets/${id}/approvals`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/approvals.post.ts')
+		expect(await hit('DELETE', `/api/projects/p/change-sets/${id}/approvals`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/approvals.delete.ts')
 	})
 
 	it('serves the Workspace settings of the project and of a change set (P0-15)', async () => {

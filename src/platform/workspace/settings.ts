@@ -84,8 +84,11 @@ export const PARTITION_NAME_MAX_LENGTH = 100
 export const DEFAULT_PARTITION_NAME = 'default'
 /** 分支樣式最多幾個字元（和分支名稱一樣）。 */
 export const BRANCH_PATTERN_MAX_LENGTH = 255
-/** 一個分類最多幾個核准條件、條件的 N 最大是多少（避免明顯錯誤的設定；不是 RFC 的規則）。 */
-export const APPROVAL_CONDITIONS_MAX = 20
+/**
+ * 一個分類最多幾個核准條件、條件的 N 最大是多少（避免明顯錯誤的設定；不是 RFC 的規則）。P0-12 讀規則時用同一組上限再檢查一次
+ * （`src/platform/change-sets/approvals.ts`），條件數也決定核准計數（最大流）的規模上限。
+ */
+export const APPROVAL_CONDITIONS_MAX = 10
 export const APPROVAL_COUNT_MAX = 100
 /** 分支清單和 Partition 最多幾個。 */
 const LIST_MAX = 200
