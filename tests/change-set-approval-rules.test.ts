@@ -298,6 +298,24 @@ describe('maxAssignment', () => {
 		expect(maxAssignment([3], [[{ person: 'a', unit: 'a' }, { person: 'b', unit: 'b' }]])).toEqual([2])
 	})
 
+	it('takes from its queue in O(1): it never shifts an array', () => {
+		const original = Array.prototype.shift
+		let shifts = 0
+		let filled: number[]
+		Array.prototype.shift = function (this: unknown[]) {
+			shifts++
+			return original.call(this)
+		}
+		try {
+			filled = maxAssignment([2, 1], [[{ person: 'a', unit: 'a' }, { person: 'b', unit: 'b' }], [{ person: 'c', unit: 'c' }]])
+		}
+		finally {
+			Array.prototype.shift = original
+		}
+		expect(filled).toEqual([2, 1])
+		expect(shifts).toBe(0)
+	})
+
 	it('lets a shared gate pass one person across conditions', () => {
 		const options = [[{ person: 'a', unit: 'a:x', gate: 'g:a' }], [{ person: 'a', unit: 'a:y', gate: 'g:a' }]]
 		expect(maxAssignment([1, 1], options).reduce((sum, value) => sum + value, 0)).toBe(1)
