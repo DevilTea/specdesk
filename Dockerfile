@@ -65,14 +65,14 @@ RUN apt-get update \
 RUN groupadd --system --gid 10001 specdesk \
 	&& useradd --system --uid 10001 --gid 10001 --home-dir /home/specdesk --create-home --shell /usr/sbin/nologin specdesk \
 	&& install -d -m 0700 -o 10001 -g 10001 /var/lib/specdesk
-# 程式碼屬於 root，服務使用者只能讀。
+# 程式碼屬於 root，服務使用者只能讀。下面的檢查逐一確認執行時需要的指令（dash 的 `command -v` 只看第一個參數）。
 COPY --from=build /package /opt/specdesk
 COPY --from=production-dependencies /dependencies/node_modules /opt/specdesk/node_modules
 RUN chmod 0755 /opt/specdesk/bin/specdesk.mjs \
 	&& ln -s /opt/specdesk/bin/specdesk.mjs /usr/local/bin/specdesk \
 	&& specdesk --version \
 	&& git --version \
-	&& command -v ssh ssh-keygen ssh-keyscan tini >/dev/null
+	&& for tool in ssh ssh-keygen ssh-keyscan tini; do command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }; done
 
 # 平台設定的預設值（29 §4）：容器內 listen 0.0.0.0（25 §2），所以一定要另外設定 SPECDESK_PUBLIC_URL 或
 # SPECDESK_ALLOWED_ORIGINS，沒有設定時伺服器拒絕啟動。SPECDESK_SECRET_KEY 一律在執行時提供。
