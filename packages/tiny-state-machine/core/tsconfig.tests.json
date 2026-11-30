@@ -14,6 +14,9 @@
 		"./src/config.ts",
 		"./src/model-compiler.ts",
 		"./src/model-engine.ts",
+		"./src/model-budget.ts",
+		"./src/model-definition.ts",
+		"./src/model-graph.ts",
 		"./src/model-diagnostics.ts",
 		"./src/diagnostics.ts",
 		"./src/transition-engine.ts"

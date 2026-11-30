@@ -1,5 +1,9 @@
 import type { MemberSignal } from './config'
+import type { BudgetLimit, EngineBudget } from './model-budget'
 import type { CompiledModel } from './model-compiler'
+import { EngineBudgetExceeded } from './model-budget'
+
+export { EngineBudget, EngineBudgetExceeded } from './model-budget'
 
 export interface Snapshot {
 	readonly [key: string]: string | Snapshot
@@ -62,38 +66,7 @@ export type Evaluation
 	= | { readonly status: 'success', readonly result: TransitionResult }
 		| { readonly status: 'unavailable' }
 		| { readonly status: 'error', readonly failure: EngineFailure }
-		| { readonly status: 'incomplete', readonly limit: 'work' | 'depth' }
-
-export class EngineBudgetExceeded extends Error {
-	constructor(readonly limit: 'work' | 'depth') {
-		super(`Engine ${limit} budget exhausted.`)
-	}
-}
-
-/** Internal work accounting. S3 will share this tracker across validation calls. */
-export class EngineBudget {
-	#used = 0
-
-	constructor(readonly maxWork: number, readonly maxDepth = 128) {
-		if (!Number.isSafeInteger(maxWork) || maxWork < 0 || !Number.isSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > 128)
-			throw new RangeError('Invalid internal engine budget.')
-	}
-
-	get used() {
-		return this.#used
-	}
-
-	consume() {
-		if (this.#used >= this.maxWork)
-			throw new EngineBudgetExceeded('work')
-		this.#used++
-	}
-
-	checkDepth(depth: number) {
-		if (depth > this.maxDepth)
-			throw new EngineBudgetExceeded('depth')
-	}
-}
+		| { readonly status: 'incomplete', readonly limit: BudgetLimit }
 
 function compare(a: string, b: string) {
 	return a < b ? -1 : a > b ? 1 : 0
@@ -173,6 +146,10 @@ function canonicalState(state: NodeState, budget: EngineBudget, depth: number): 
 		.sort(compare))
 		entries.push([key, canonicalState(state[key]!, budget, depth + 1)])
 	return ['node', entries]
+}
+
+export function snapshotKey(state: Snapshot, budget: EngineBudget): string {
+	return JSON.stringify(canonicalState(state, budget, 0))
 }
 
 function configurationKey(state: Snapshot, pending: readonly PendingEvent[], budget: EngineBudget, depth: number): string {
