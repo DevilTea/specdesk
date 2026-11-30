@@ -157,7 +157,8 @@ describe('change set approvals over HTTP', () => {
 			git(g0.remote.workTree, 'push', '-q', 'origin', 'main')
 			await getServerRuntime().fetcher.fetchNow(g0.projectId)
 		}
-	})
+	// 兩次 push 加 fetch（fetch 之後還有 P0-13 的 merge 復原和同步）：CI 和整套測試一起跑時比預設的 5 秒慢。
+	}, 30_000)
 
 	it('refuses Agent tokens and accepts personal tokens, recorded as via personal-token (22 §1.2, §2, D129)', async () => {
 		const changeSet = await readyChangeSet()

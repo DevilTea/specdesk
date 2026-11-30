@@ -14,6 +14,11 @@ export type GitHttpServer = Readonly<{
 	/** 給了 `renamedFrom` 時，舊名稱的 URL（同一台伺服器，301 轉址到 {@link url}，像 GitHub 改名的 repo）。 */
 	renamedUrl: string | undefined
 	setToken(token: string): void
+	/**
+	 * 拒絕 push（P0-13）：之後帶了正確 token 的 receive-pack 請求回 HTTP 403 和這段訊息，像 GitHub 對沒有寫入權限的 token（在
+	 * receive-pack 之前、通過 Basic 認證之後）。undefined 恢復。
+	 */
+	setPushDenied(message: string | undefined): void
 	/** 下一個帶了認證的請求先停住，直到呼叫回傳的函式（測試讓 fetch 停在半路）。 */
 	holdNext(): () => void
 	/** 收到的 Basic 認證（帳號、密碼）。 */
@@ -39,6 +44,7 @@ export async function startRedirectServer(target: string): Promise<Readonly<{ ur
 
 export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string; renamedFrom?: string }>): Promise<GitHttpServer> {
 	let token = options.token
+	let pushDenied: string | undefined
 	const requests: { username: string | undefined; password: string | undefined; path: string }[] = []
 	const projectRoot = dirname(bareRepository)
 	const repositoryName = bareRepository.slice(projectRoot.length + 1)
@@ -77,6 +83,11 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 		if (password !== token || (options.username !== undefined && username !== options.username)) {
 			response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="test"', 'Content-Type': 'text/plain' })
 			response.end('unauthorized')
+			return
+		}
+		if (pushDenied !== undefined && (url.pathname.endsWith('/git-receive-pack') || url.searchParams.get('service') === 'git-receive-pack')) {
+			response.writeHead(403, { 'Content-Type': 'text/plain' })
+			response.end(`${pushDenied}\n`)
 			return
 		}
 		const env: Record<string, string> = {
@@ -134,6 +145,7 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 		url: `http://127.0.0.1:${port}/${repositoryName}`,
 		renamedUrl: options.renamedFrom === undefined ? undefined : `http://127.0.0.1:${port}/${options.renamedFrom}`,
 		setToken(next: string) { token = next },
+		setPushDenied(message: string | undefined) { pushDenied = message },
 		holdNext() {
 			let release!: () => void
 			hold = new Promise<void>((resolve) => { release = resolve })

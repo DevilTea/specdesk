@@ -83,9 +83,28 @@ describe('branch patterns (D189)', () => {
 			['x.y', 'xzy', false],
 			['hotfix/*', 'hotfix/1.2', true],
 			['[abc', 'a', false],
+			['[^0-9]x', 'ax', true],
+			['[!a]', '/', false],
+			['**/main', 'main', true],
+			['**/main', 'a/main', true],
+			['**/main', 'a/b/main', true],
+			['**/main', 'xmain', false],
+			['release/**/rc', 'release/rc', true],
+			['release/**/rc', 'release/2.0/rc', true],
+			['release/**/rc', 'release/2.0rc', false],
+			['*.*', 'a.b', true],
+			['*.*', 'a/b.c', false],
 		]
 		for (const [pattern, branch, expected] of cases) expect([pattern, branch, matchesBranchPattern(pattern, branch)]).toEqual([pattern, branch, expected])
 		expect(matchesAnyBranchPattern(['develop', 'release/*'], 'release/1')).toBe(true)
 		expect(matchesAnyBranchPattern([], 'main')).toBe(false)
+	})
+
+	it('matches in time proportional to the input, without backtracking (23 §5.1〔推得：D189〕)', () => {
+		// 回溯的比對（正規表示式）在這種樣式上是指數時間：這裡會跑不完、撞到測試的 timeout。
+		const pattern = `${'*a'.repeat(120)}*b`
+		expect(matchesBranchPattern(pattern, 'a'.repeat(255))).toBe(false)
+		expect(matchesBranchPattern(`${'**a'.repeat(80)}**b`, `${'a/'.repeat(120)}c`)).toBe(false)
+		expect(matchesBranchPattern(pattern, `${'a'.repeat(254)}b`)).toBe(true)
 	})
 })

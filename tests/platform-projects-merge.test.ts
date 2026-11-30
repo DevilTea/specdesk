@@ -11,6 +11,7 @@ import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
 import { MergeError } from '../src/platform/change-sets/merge'
+import { verifyMergeMessage } from '../src/platform/change-sets/signature'
 import { ChangeSetError, ChangeSetStore, deleteProjectChangeSetRows } from '../src/platform/change-sets/store'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
@@ -33,7 +34,8 @@ import { createProjectSetup } from '../src/server/projects/setup'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
-import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
+import { createBareRepository, createG0Project, type BareRepository, type G0Project } from './support/g0'
+import { startGitHttpServer, type GitHttpServer } from './support/git-http-server'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -135,6 +137,8 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 	let approvalStore: ApprovalStore
 	let tokens: TokenService
 	let keyring: SecretKeyring
+	/** keyring 的主金鑰（金鑰輪替的測試把它放進舊金鑰清單）。 */
+	let previousKey: Buffer
 	let base: string
 	const cleanups: (() => Promise<void>)[] = []
 
@@ -142,7 +146,8 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		target = await createTestDatabase(kind)
 		database = await target.open()
 		await migrateToLatest(database, PLATFORM_MIGRATIONS)
-		keyring = SecretKeyring.fromKeys(randomBytes(32))
+		previousKey = randomBytes(32)
+		keyring = SecretKeyring.fromKeys(previousKey)
 		accounts = new AccountService({ db: database.db, signer: keyring.sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
 		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
 		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
@@ -197,13 +202,34 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 	 * 走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、Workspace 設定、核准、merge、定期 fetch 和封存流程。fetch 之後的
 	 * 順序和 runtime 一樣：merge 的復原 → Workspace 設定 → 變更集的同步。
 	 */
-	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; merge?: Partial<MergeServiceOptions>; hooks?: ProjectLifecycleHooks; onLockRequest?: (changeSetId: string) => void; onFetchNow?: () => void }> = {}) {
+	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; merge?: Partial<MergeServiceOptions>; hooks?: ProjectLifecycleHooks; onLockRequest?: (changeSetId: string) => void; onFetchNow?: () => void; http?: boolean; onFetchedGate?: () => Promise<void> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
 		const remote = await createBareRepository({ prepare: options.prepare ?? WORKSPACE })
 		cleanups.push(remote.dispose)
-		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
+		// `http`：遠端是本機的 git http-backend，用 HTTPS token 的認證（像 GitHub、GitLab 的 token），可以模擬 HTTP 403 的 push 拒絕。
+		const gitOptions = options.http ? { allowInsecureHttp: true } : undefined
+		let http: GitHttpServer | undefined
+		let g0: G0Project
+		if (options.http) {
+			const token = `ghp_${randomBytes(12).toString('hex')}`
+			const server = await startGitHttpServer(remote.path, { token })
+			http = server
+			cleanups.push(() => server.close())
+			const slug = `m-${randomBytes(4).toString('hex')}`
+			const created = await projects.createProject({ name: slug, slug, assignments: [{ accountId: admin.accountId, templates: ['project-admin', 'project-settings'] }] }, CLI)
+			const g0Setup = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home, writeGate: createProjectWriteGate(), git: { allowInsecureHttp: true } })
+			await g0Setup.configure(created.project.id, { remoteUrl: server.url }, CLI)
+			await g0Setup.setCredential(created.project.id, { kind: 'https_token', token, username: 'x-access-token' }, CLI)
+			await g0Setup.verify(created.project.id, CLI)
+			await g0Setup.complete(created.project.id, CLI)
+			const clone = projectDataLayout(home, created.project.id).clone
+			g0 = { projectId: created.project.id, slug, clone, workspaceRoot: join(clone, '.specdesk'), remote, adminAccountId: admin.accountId }
+		}
+		else {
+			g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
+		}
 		const writeGate = createProjectWriteGate()
 		const gitLock = createProjectGitLock()
 		const holder: { service?: ChangeSetService; merges?: MergeService; settings?: WorkspaceSettingsService } = {}
@@ -220,9 +246,11 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			repositories: async () => repositories,
 			dataDirectory: home,
 			allowLocalRemotes: true,
+			...(gitOptions ? { git: gitOptions } : {}),
 			gitLock,
-			onFetched: async (id) => {
-				await holder.merges!.afterFetch(id)
+			onFetched: async (id, info) => {
+				await options.onFetchedGate?.()
+				await holder.merges!.afterFetch(id, info)
 				await holder.settings!.afterFetch(id)
 				await holder.service!.afterFetch(id)
 			},
@@ -243,6 +271,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			writeGate,
 			gitLock,
 			allowLocalRemotes: true,
+			...(gitOptions ? { git: gitOptions } : {}),
 			backupDelayMs: 20,
 			backupRetryMs: 50,
 			backupSigner: () => keyring.changeSetBackups,
@@ -277,6 +306,9 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			writeGate,
 			gitLock,
 			allowLocalRemotes: true,
+			...(gitOptions ? { git: gitOptions } : {}),
+			mergeSigner: () => keyring.changeSetMerges,
+			fetchOrder: id => fetcher.fetchOrder(id),
 			fetchNow: (id) => {
 				options.onFetchNow?.()
 				return fetcher.fetchNow(id)
@@ -302,16 +334,17 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 				resumeMerges: id => holder.merges!.resumeMerges(id),
 				drainMergeQueue: id => holder.merges!.drainMergeQueue(id),
 				stopFetch: id => fetcher.stopFetch(id),
+				resumeFetch: id => fetcher.resumeFetch(id),
 			},
 		})
-		const setup = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home, writeGate, allowLocalRemotes: true })
+		const setup = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home, writeGate, allowLocalRemotes: true, ...(gitOptions ? { git: gitOptions } : {}) })
 		cleanups.push(async () => {
 			await fetcher.close()
 			await service.close()
 			await registry.close()
 		})
 		const settingsRole = (await projects.listRoles(g0.projectId, CLI)).find(role => role.template === 'project-settings')!.id
-		return { ...g0, home, admin, service, approvals, merges, makeMerges, holder, settings, registry, fetcher, lifecycle, setup, settingsRole }
+		return { ...g0, http, home, admin, service, approvals, merges, makeMerges, holder, settings, registry, fetcher, lifecycle, setup, settingsRole }
 	}
 
 	/** 開一個變更集、寫一次 Workspace 設定（`config`）、標成可以審查，再用「專案設定」職責核准（預設允許核准自己的變更）。 */
@@ -338,7 +371,14 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(git(h.remote.path, 'diff', '--name-only', before, after).trim().split('\n')).toEqual(['.specdesk/workspace.json'])
 		// trailer（22 §4.1）：作者、核准人（as 職責 for 分類）、執行的人；Git 的 author 和 committer 是 bot 的身分（預設是服務內部的）。
 		const name = (await accounts.getAccount(h.admin.accountId)).displayName
-		expect(git(h.remote.path, 'cat-file', 'commit', after).split('\n\n').slice(1).join('\n\n')).toBe([
+		const body = git(h.remote.path, 'cat-file', 'commit', after).split('\n\n').slice(1).join('\n\n')
+		// 最後一行是服務的簽章（D216），用 merge 的子金鑰驗得過；備份的子金鑰驗不過。
+		const signature = /\nSpecdesk-Signature: (v1\.[0-9a-f]{16}\.[\w-]{43})\n$/u.exec(body)
+		expect(signature).not.toBeNull()
+		const [tree, parent] = [git(h.remote.path, 'rev-parse', `${after}^{tree}`).trim(), before]
+		expect(verifyMergeMessage(keyring.changeSetMerges, body, tree, [parent])).toBe(true)
+		expect(verifyMergeMessage(keyring.changeSetBackups, body, tree, [parent])).toBe(false)
+		expect(body.slice(0, signature!.index + 1)).toBe([
 			'啟用 UI 模組',
 			'',
 			'Specdesk-Format: 1',
@@ -373,6 +413,8 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const h = await harness()
 		expect(await refusal(h.setup.configure(h.projectId, { botIdentity: { name: 'Bad <bot>', email: 'bot@example.com' } }, CLI))).toMatchObject({ code: 'repository.invalid_bot_identity' })
 		expect(await refusal(h.setup.configure(h.projectId, { botIdentity: { name: 'Bot', email: 'not an email' } }, CLI))).toMatchObject({ code: 'repository.invalid_bot_identity' })
+		// git 去掉頭尾的雜訊字元之後名稱是空的：每一次 merge 都會失敗，設定時就擋下（D217）。
+		for (const name of [';', '.,:', '"<>"', "'"]) expect(await refusal(h.setup.configure(h.projectId, { botIdentity: { name, email: 'bot@example.com' } }, CLI))).toMatchObject({ code: 'repository.invalid_bot_identity' })
 		expect((await h.setup.configure(h.projectId, { botIdentity: { name: ' Spec Bot ', email: 'spec-bot@example.com' } }, CLI)).botIdentity).toEqual({ name: 'Spec Bot', email: 'spec-bot@example.com' })
 		const changeSet = await approvedChangeSet(h)
 		const { commit } = await h.merges.merge(h.projectId, changeSet.id, h.admin)
@@ -526,13 +568,32 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(mergesOf(h.remote, second.id)).toEqual([])
 	}, GIT_HEAVY_MS)
 
-	it('marks the project credentials-failed when the push is refused for credentials (D119, D202)', async () => {
+	it('treats a GitLab protected-branch refusal as a push rejection, not as failed credentials (D183, D24)', async () => {
 		const h = await harness()
+		const before = remoteHead(h.remote)
 		const changeSet = await approvedChangeSet(h)
-		await installHook(h.remote, { reject: 'Permission to team/spec.git denied to specdesk-bot.' })
+		// GitLab 對不能 push 到保護分支的 deploy key 或 token 的實際訊息（ref 層級，已經通過認證）。
+		const hook = await installHook(h.remote, { reject: 'GitLab: You are not allowed to push code to protected branches on this project.' })
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(error).toMatchObject({ code: 'merge.push_rejected', failure: 'rejected' })
+		expect(hook.attempts()).toBe(1)
+		expect(remoteHead(h.remote)).toBe(before)
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'push_rejected', failure: 'rejected' } })
+	}, GIT_HEAVY_MS)
+
+	it('marks the project credentials-failed when the host refuses the push for credentials, like GitHub\'s HTTP 403 (D119, D202)', async () => {
+		const h = await harness({ http: true })
+		const before = remoteHead(h.remote)
+		// 備份關掉：這裡要看 merge 自己的 push 被拒絕（備份的 push 也會把專案標成認證失效）。
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		// GitHub 對沒有寫入權限的 token：receive-pack 之前回 HTTP 403。
+		h.http!.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
 		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
 		expect(error).toMatchObject({ code: 'project.credentials_invalid' })
 		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(true)
+		expect(remoteHead(h.remote)).toBe(before)
 		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
 		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'credentials', failure: 'auth' } })
 		// 認證失效時 merge 暫停（29 §8）。
@@ -638,7 +699,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(mergesOf(h.remote, changeSet.id)).toEqual([merged.commit])
 	}, GIT_HEAVY_MS)
 
-	it('does not mark an open change set merged because of a forged trailer on the target branch; it flags the claim (23 §5 item 5)', async () => {
+	it('does not mark an open change set merged because of a forged trailer on the target branch; it flags the claim and blocks the merge (23 §5 item 5, D216)', async () => {
 		const h = await harness()
 		const changeSet = await approvedChangeSet(h)
 		// 有 push 權限的人推了一個自稱是這個變更集 merge 的 commit（trailer 抄得一模一樣），內容卻不是變更集的。
@@ -650,9 +711,14 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergeClaimCommit: forged })
 		const claims = (await auditOf(h.projectId, changeSet.id)).filter(event => event.action === 'change_set.merge_claim_unverified')
 		expect(claims).toMatchObject([{ actor: { kind: 'system' }, details: { commit: forged, target: 'main' } }])
-		// 變更集的內容還在，照常 merge。
-		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
-		expect(JSON.parse(git(h.remote.path, 'show', `${merged.commit}:.specdesk/workspace.json`))).toMatchObject({ modules: ['ui'] })
+		// 變更集的內容還在，但在人處理之前不能 merge（D216）：記成退回，沒有 push。
+		const before = remoteHead(h.remote)
+		const blocked = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)) as MergeError
+		expect(blocked).toMatchObject({ code: 'merge.restrictions' })
+		expect(blocked.diagnostics.map(item => item.code)).toContain('merge.claimed')
+		expect(remoteHead(h.remote)).toBe(before)
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([forged])
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null, mergeClaimCommit: forged })
 	}, GIT_HEAVY_MS)
 
 	it('queues merges to the same target: the second waits and lands on top of the first; a second change to the same resource is a conflict (22 §3, 23 §6)', async () => {
@@ -793,7 +859,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: before.mergePending!.commit })
 	}, GIT_HEAVY_MS)
 
-	it('only closes a change set with the very commit it recorded, and only when that commit is its merge (23 §5 item 5)', async () => {
+	it('records a merge only when nothing changed since the checks, and never takes an unsigned commit on the target for its merge (23 §5 item 5, D216)', async () => {
 		const h = await harness()
 		const changeSet = await approvedChangeSet(h)
 		const record = (await store.get(h.projectId, changeSet.id))!
@@ -802,14 +868,15 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(await refusal(store.setMergePending(h.projectId, changeSet.id, { commit: record.headCommit, target: 'main', expected: { ...expected, writeSequence: 0 } }))).toMatchObject({ code: 'change_set.merge_pending' })
 		expect(await refusal(store.setMergePending(h.projectId, changeSet.id, { commit: record.headCommit, target: 'main', expected: { ...expected, headCommit: record.baseCommit } }))).toMatchObject({ code: 'change_set.merge_pending' })
 		expect(await refusal(store.setMergePending(h.projectId, changeSet.id, { commit: record.headCommit, target: 'release', expected }))).toMatchObject({ code: 'change_set.merge_pending' })
-		// 紀錄指向目標分支上一個不是這個變更集 merge 的 commit（例如紀錄壞掉）：fetch 之後不標成已 merge，清掉。
+		// 紀錄指向目標分支上一個不是這個變更集 merge 的 commit（例如紀錄壞掉），而且是之前的程序留下的（服務重新啟動）：fetch 之後
+		// 不標成已 merge（不是簽章驗得過的 merge），清掉。
 		await store.setMergePending(h.projectId, changeSet.id, { commit: record.baseCommit, target: 'main', expected })
 		expect(await refusal(store.setMergePending(h.projectId, changeSet.id, { commit: record.headCommit, target: 'main', expected }))).toMatchObject({ code: 'change_set.merge_pending' })
-		expect(await refusal(store.markMerged(h.projectId, changeSet.id, { commit: record.headCommit, recovered: true }, { kind: 'system' }))).toMatchObject({ code: 'change_set.merge_pending' })
+		h.holder.merges = h.makeMerges()
 		await quietly(() => h.fetcher.fetchNow(h.projectId))
 		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
 		// 之後照常 merge。
-		expect((await h.merges.merge(h.projectId, changeSet.id, h.admin)).changeSet.state).toBe('merged')
+		expect((await h.holder.merges.merge(h.projectId, changeSet.id, h.admin)).changeSet.state).toBe('merged')
 	}, GIT_HEAVY_MS)
 
 	it('pushes only over the commit it built on: a target rewound meanwhile is not fast-forwarded over (D183)', async () => {
@@ -861,5 +928,264 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect((await firstMerge).changeSet.state).toBe('merged')
 		expect(await secondMerge).toMatchObject({ code: 'auth.scope_denied' })
 		expect(mergesOf(h.remote, second.id)).toEqual([])
+	}, GIT_HEAVY_MS)
+
+	it('recognizes its own signed merge on the target even when the database is older than the remote, and never pushes it again (D216, 23 §6)', async () => {
+		const h = await harness()
+		const changeSet = await approvedChangeSet(h)
+		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
+		// 資料庫從比較舊的備份還原：變更集回到開啟、沒有任何 merge 的紀錄（目標分支上已經有它簽章驗得過的 merge）。
+		await database.db.updateTable('change_sets').set({ state: 'open', closed_at: null, closed_by: null, merged_commit: null }).where('id', '=', changeSet.id).execute()
+		const hook = await installHook(h.remote)
+		// 有人按 merge：fetch 之後認出目標分支上的 merge，不再 push。
+		const again = await quietly(() => h.merges.merge(h.projectId, changeSet.id, h.admin))
+		expect(again).toMatchObject({ commit: merged.commit, recovered: true, changeSet: { state: 'merged', mergedCommit: merged.commit } })
+		expect(hook.attempts()).toBe(0)
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([merged.commit])
+		// 每次 fetch 之後也一樣認得出來。
+		await database.db.updateTable('change_sets').set({ state: 'open', closed_at: null, closed_by: null, merged_commit: null }).where('id', '=', changeSet.id).execute()
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: merged.commit })
+		expect((await auditOf(h.projectId, changeSet.id)).filter(event => event.action === 'change_set.merged').map(event => (event.details as { recovered: boolean }).recovered)).toEqual([false, true, true])
+		// 另一把金鑰簽的（不是這個平台的服務）不算：只是自稱已 merge。
+		const other = SecretKeyring.fromKeys(randomBytes(32))
+		const restarted = h.makeMerges({ mergeSigner: () => other.changeSetMerges })
+		h.holder.merges = restarted
+		await database.db.updateTable('change_sets').set({ state: 'open', closed_at: null, closed_by: null, merged_commit: null }).where('id', '=', changeSet.id).execute()
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergeClaimCommit: merged.commit })
+	}, GIT_HEAVY_MS)
+
+	it('accepts the signed merge with a previous secret key after rotation (D216, D210)', async () => {
+		const h = await harness()
+		const changeSet = await approvedChangeSet(h)
+		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
+		await database.db.updateTable('change_sets').set({ state: 'open', closed_at: null, closed_by: null, merged_commit: null }).where('id', '=', changeSet.id).execute()
+		// 金鑰輪替：新的金鑰，舊的放進 SPECDESK_SECRET_KEY_PREVIOUS。
+		const rotated = SecretKeyring.fromKeys(randomBytes(32), [previousKey])
+		h.holder.merges = h.makeMerges({ mergeSigner: () => rotated.changeSetMerges })
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: merged.commit })
+	}, GIT_HEAVY_MS)
+
+	it('does not let a fetch that read the remote before the push ended clear an unknown merge; a later fetch settles it (23 §5 item 5)', async () => {
+		// 這次 push 沒有落地（push 前崩潰），但一次在那之前就開始的 fetch 拿不來判定。
+		const probe = { armed: false, crash: true }
+		const fetchRead = deferred()
+		const release = deferred()
+		let periodic: Promise<unknown> | undefined
+		const holder: { h?: Harness } = {}
+		const h = await harness({
+			merge: { afterRecordPending: async () => {
+				if (!probe.crash) return
+				probe.armed = true
+				periodic = holder.h!.fetcher.fetchNow(holder.h!.projectId)
+				await fetchRead.promise
+				throw new Error('simulated crash before the push')
+			} },
+			onFetchedGate: async () => {
+				if (!probe.armed) return
+				probe.armed = false
+				fetchRead.resolve()
+				await release.promise
+			},
+		})
+		holder.h = h
+		const changeSet = await approvedChangeSet(h)
+		await expect(h.merges.merge(h.projectId, changeSet.id, h.admin)).rejects.toThrow('simulated crash')
+		const pending = (await store.get(h.projectId, changeSet.id))!.mergePending
+		expect(pending).not.toBeNull()
+		release.resolve()
+		await quietly(async () => { await periodic })
+		expect((await store.get(h.projectId, changeSet.id))!.mergePending).toMatchObject({ commit: pending!.commit })
+		probe.crash = false
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+	}, GIT_HEAVY_MS)
+
+	it('settles a landed merge whose database write failed, even when a periodic fetch read the remote before the push (23 §5 item 5, D216)', async () => {
+		const probe = { armed: false, failAfterPush: true }
+		const fetchRead = deferred()
+		const release = deferred()
+		let periodic: Promise<unknown> | undefined
+		const holder: { h?: Harness } = {}
+		const h = await harness({
+			merge: {
+				beforePush: async (_id, attempt) => {
+					if (attempt !== 1 || periodic) return
+					probe.armed = true
+					periodic = holder.h!.fetcher.fetchNow(holder.h!.projectId)
+					await fetchRead.promise
+				},
+				afterPush: async () => { if (probe.failAfterPush) throw new Error('simulated database failure after the push') },
+			},
+			onFetchedGate: async () => {
+				if (!probe.armed) return
+				probe.armed = false
+				fetchRead.resolve()
+				await release.promise
+			},
+		})
+		holder.h = h
+		const changeSet = await approvedChangeSet(h)
+		await expect(h.merges.merge(h.projectId, changeSet.id, h.admin)).rejects.toThrow('simulated database failure')
+		const landed = remoteHead(h.remote)
+		release.resolve()
+		await quietly(async () => { await periodic })
+		// 舊的 fetch 不清掉紀錄。
+		expect((await store.get(h.projectId, changeSet.id))!.mergePending?.commit).toBe(landed)
+		probe.failAfterPush = false
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed, mergeClaimCommit: null })
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([landed])
+	}, GIT_HEAVY_MS)
+
+	it('counts a push reported as failed as landed when the remote has the commit afterwards (D183)', async () => {
+		const h = await harness()
+		const changeSet = await approvedChangeSet(h)
+		// receive-pack 更新 ref 之後被砍掉：push 回報失敗，遠端其實已經是這個 commit。
+		const hook = join(h.remote.path, 'hooks', 'reference-transaction')
+		await writeFile(hook, ['#!/bin/sh', '[ "$1" = committed ] || exit 0', 'while read old new ref; do', '  if [ "$ref" = "refs/heads/main" ]; then kill -9 $PPID; fi', 'done', 'exit 0', ''].join('\n'))
+		await chmod(hook, 0o755)
+		const merged = await quietly(() => h.merges.merge(h.projectId, changeSet.id, h.admin))
+		await rm(hook, { force: true })
+		expect(merged).toMatchObject({ recovered: false, changeSet: { state: 'merged' } })
+		expect(remoteHead(h.remote)).toBe(merged.commit)
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([merged.commit])
+	}, GIT_HEAVY_MS)
+
+	it('settles a push that landed but reported failure, followed at once by another push, from the signature instead of dropping it (D183, D216)', async () => {
+		const h = await harness()
+		const changeSet = await approvedChangeSet(h)
+		const guard = join(h.remote.path, `landed-${randomBytes(3).toString('hex')}`)
+		const hook = join(h.remote.path, 'hooks', 'reference-transaction')
+		await writeFile(hook, [
+			'#!/bin/sh',
+			'[ "$1" = committed ] || exit 0',
+			`[ -e "${guard}" ] && exit 0`,
+			'while read old new ref; do',
+			'  if [ "$ref" = "refs/heads/main" ]; then',
+			`    touch "${guard}"`,
+			'    ext=$(git commit-tree "$new^{tree}" -p "$new" -m "external push right after")',
+			'    git update-ref refs/heads/main "$ext"',
+			'    kill -9 $PPID',
+			'  fi',
+			'done',
+			'exit 0',
+			'',
+		].join('\n'))
+		await chmod(hook, 0o755)
+		const result = await quietly(() => h.merges.merge(h.projectId, changeSet.id, h.admin))
+		await rm(hook, { force: true })
+		const landed = mergesOf(h.remote, changeSet.id)
+		expect(landed).toHaveLength(1)
+		expect(result).toMatchObject({ commit: landed[0], recovered: true, changeSet: { state: 'merged' } })
+	}, GIT_HEAVY_MS)
+
+	it('answers merge.push_failed when the push breaks off and the branch did not move; the record is cleared (D183)', async () => {
+		const h = await harness()
+		const before = remoteHead(h.remote)
+		const changeSet = await approvedChangeSet(h)
+		const hook = join(h.remote.path, 'hooks', 'pre-receive')
+		await writeFile(hook, '#!/bin/sh\nkill -9 $PPID\nexit 1\n')
+		await chmod(hook, 0o755)
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		await rm(hook, { force: true })
+		expect(error).toMatchObject({ code: 'merge.push_failed' })
+		expect(remoteHead(h.remote)).toBe(before)
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+	}, GIT_HEAVY_MS)
+
+	it('answers change_set.target_missing when the target branch disappears during the push, and merge.fetch_failed when the fetch cannot run (D183, 23 §2 item 6)', async () => {
+		const removeTarget = { armed: false }
+		const holder: { h?: Harness } = {}
+		const h = await harness({ merge: { beforePush: async () => {
+			if (!removeTarget.armed) return
+			removeTarget.armed = false
+			// 預設分支換到另一個分支，再刪掉目標分支（bare repo 的 HEAD 不能指向刪掉的分支）。
+			git(holder.h!.remote.path, 'branch', 'other', 'refs/heads/main')
+			git(holder.h!.remote.path, 'symbolic-ref', 'HEAD', 'refs/heads/other')
+			git(holder.h!.remote.path, 'update-ref', '-d', 'refs/heads/main')
+		} } })
+		holder.h = h
+		const changeSet = await approvedChangeSet(h)
+		// fetch 不能跑（例如這個專案的 fetch 被停住）：不 merge。
+		await h.fetcher.stopFetch(h.projectId)
+		expect(await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ code: 'merge.fetch_failed', failure: 'stopped' })
+		h.fetcher.resumeFetch(h.projectId)
+		removeTarget.armed = true
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(error).toMatchObject({ code: 'change_set.target_missing' })
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'target_missing' } })
+	}, GIT_HEAVY_MS)
+
+	it('refuses with merge.target_unreadable when the Workspace settings on the target are not valid (22 §3)', async () => {
+		const h = await harness()
+		const changeSet = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Renamed') })
+		pushToRemote(h.remote, (workTree) => {
+			const path = join(workTree, '.specdesk', 'workspace.json')
+			const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+			writeFileSync(path, `${JSON.stringify({ ...manifest, unexpected: true }, null, '\t')}\n`)
+		})
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))) as MergeError
+		expect(error.diagnostics.map(item => item.code)).toContain('merge.target_unreadable')
+	}, GIT_HEAVY_MS)
+
+	it('validates the whole result: a broken Access presets file already on the target blocks merges until a change set fixes it (22 §3)', async () => {
+		const h = await harness()
+		const presets = readFileSync(join(h.remote.workTree, '.specdesk', 'access-presets.json'), 'utf8')
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'access-presets.json'), '{ "presets": 5 }\n'))
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		// 沒有改到 Access presets 的變更集：結果裡的檔案壞掉，擋下。
+		const unrelated = await approvedChangeSet(h)
+		const blocked = await quietly(() => refusal(h.merges.merge(h.projectId, unrelated.id, h.admin))) as MergeError
+		expect(blocked.diagnostics.map(item => item.code)).toContain('merge.invalid_result')
+		expect(blocked.diagnostics.find(item => item.code === 'merge.invalid_result' && item.path === '/access-presets.json')).toBeDefined()
+		// 修正它的變更集照樣能 merge。
+		const fix = await approvedChangeSet(h, { title: '修正 Access presets', write: async (engine) => {
+			const current = (await engine.accessPresets.readInspected())!
+			const result = await engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: current.revision, resource: JSON.parse(presets) as never })
+			if (!result.ok) throw new Error('revision conflict')
+		} })
+		const fixed = await quietly(() => h.merges.merge(h.projectId, fix.id, h.admin))
+		expect(fixed.changeSet.state).toBe('merged')
+	}, GIT_HEAVY_MS)
+
+	it('archives a project with an unsettled merge; the merge is settled once the project is unarchived and fetched (D185, 23 §5 item 5)', async () => {
+		const crash = { after: true }
+		const h = await harness({ merge: { afterPush: async () => {
+			if (crash.after) throw new Error('simulated crash after the push')
+		} } })
+		const changeSet = await approvedChangeSet(h)
+		await expect(h.merges.merge(h.projectId, changeSet.id, h.admin)).rejects.toThrow('simulated crash')
+		const landed = remoteHead(h.remote)
+		crash.after = false
+		expect((await quietly(() => h.lifecycle.archive(h.projectId, h.admin))).project.archived).toBe(true)
+		// 封存中不 fetch：結果不明的紀錄留著。
+		expect((await store.get(h.projectId, changeSet.id))!.mergePending?.commit).toBe(landed)
+		await h.lifecycle.unarchive(h.projectId, h.admin)
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed })
+	}, GIT_HEAVY_MS)
+
+	it('keeps an unknown merge of a credentials-failed project at startup and settles it once the credentials work again (23 §5 item 5, 29 §8)', async () => {
+		const crash = { after: true }
+		const h = await harness({ merge: { afterPush: async () => {
+			if (crash.after) throw new Error('simulated crash after the push')
+		} } })
+		const changeSet = await approvedChangeSet(h)
+		await expect(h.merges.merge(h.projectId, changeSet.id, h.admin)).rejects.toThrow('simulated crash')
+		const landed = remoteHead(h.remote)
+		crash.after = false
+		await projects.markCredentialsFailedIf(h.projectId, { kind: 'system' }, async () => true, 'auth')
+		const restarted = h.makeMerges()
+		h.holder.merges = restarted
+		await quietly(() => restarted.recoverOnStartup())
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: { commit: landed } })
+		await quietly(() => h.setup.verify(h.projectId, CLI))
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed })
 	}, GIT_HEAVY_MS)
 })
