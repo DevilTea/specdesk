@@ -269,7 +269,7 @@ try {
 		await stopServer(server)
 	}
 
-	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, refuses the removed init, signs in a platform administrator the installed CLI created while the server ran, connects a project to a local bare repository through G0, creates its Workspace through the initialization change set, and authenticates /api and /mcp with the project token he created.`)
+	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, refuses the removed init, signs in a platform administrator the installed CLI created while the server ran, connects a project to a local bare repository through G0, creates its Workspace through the initialization change set (approved and merged into main), and authenticates /api and /mcp with the project token he created.`)
 }
 finally {
 	await rm(temporaryDirectory, { recursive: true, force: true })
