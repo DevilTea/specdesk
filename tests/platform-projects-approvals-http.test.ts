@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -25,6 +26,7 @@ import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalP
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
+import { git } from './support/git'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-12）：核准的 HTTP 介面給 P0-18 的 Workbench 和自動化使用。29 §3、D186（session cookie 的改變狀態請求要帶
@@ -131,6 +133,30 @@ describe('change set approvals over HTTP', () => {
 		void _origin
 		expect(await call('POST', base, noOrigin, { writeSequence: 1, targetGeneration: 0, roleIds: [roleId] })).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
 		expect(await call('GET', `/api/projects/${g0.slug}/change-sets/0193a1b2-0000-7000-8000-000000000000/approvals`, adminHeaders)).toMatchObject({ status: 404, body: { code: 'change_set.not_found' } })
+	})
+
+	it('reads the approval rules from the Workspace settings on the target branch (the server wiring, P0-15, D166)', async () => {
+		// 目標分支上的 Workspace 設定要求 config 要 2 位（直接 push 到遠端，再 fetch）。
+		git(g0.remote.workTree, 'checkout', '-q', 'main')
+		const path = join(g0.remote.workTree, '.specdesk', 'workspace.json')
+		const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+		writeFileSync(path, `${JSON.stringify({ ...manifest, approvals: { allowSelfApproval: true, distinctApprovers: false, rules: { config: [{ kind: 'permission', count: 2 }] } } }, null, '\t')}\n`)
+		git(g0.remote.workTree, 'commit', '-q', '-am', 'stricter approval rules')
+		git(g0.remote.workTree, 'push', '-q', 'origin', 'main')
+		await getServerRuntime().fetcher.fetchNow(g0.projectId)
+		try {
+			const changeSet = await readyChangeSet()
+			const base = `/api/projects/${g0.slug}/change-sets/${changeSet.id as string}/approvals`
+			const approved = await call('POST', base, adminHeaders, { writeSequence: changeSet.writeSequence, targetGeneration: 0, roleIds: [await settingsRoleId()] })
+			expect(approved.body.evaluation).toMatchObject({ satisfied: false, rules: { source: 'workspace' }, categories: [{ category: 'config', conditions: [{ kind: 'permission', count: 2, filled: 1 }] }] })
+		}
+		finally {
+			// 還原成預設的規則，不影響這個檔案裡其他的測試。
+			writeFileSync(path, `${JSON.stringify(manifest, null, '\t')}\n`)
+			git(g0.remote.workTree, 'commit', '-q', '-am', 'default approval rules')
+			git(g0.remote.workTree, 'push', '-q', 'origin', 'main')
+			await getServerRuntime().fetcher.fetchNow(g0.projectId)
+		}
 	})
 
 	it('refuses Agent tokens and accepts personal tokens, recorded as via personal-token (22 §1.2, §2, D129)', async () => {
