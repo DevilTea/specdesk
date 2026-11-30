@@ -9,7 +9,7 @@ import { MERGE_PUSH_ATTEMPTS, MergeError, pushRejectedGuidance, type MergeRestri
 import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseMergeMessage, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
-import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isCommitId, isSymbolicRef, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isSymbolicRef, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { checkedOutBranch, commitsMentioning, createSquashCommit, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -681,8 +681,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			return who
 		}
 		await authorize()
+		// 格式不對的 commit 一定不是目前的標記，交給記下解除時的比對拒絕（`change_set.merge_claim_changed`）。
 		const commit = typeof input.commit === 'string' ? input.commit : ''
-		if (!isCommitId(commit)) throw new ChangeSetError('change_set.merge_claim_changed', 'Name the commit of the claimed merge you looked at (the full commit ID).')
 		if (!isUuidV7(id)) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
 		const changeSets = options.changeSetService()
 		return changeSets.withChangeSetLock(projectId, id, () => options.writeGate.shared(projectId, async () => {
