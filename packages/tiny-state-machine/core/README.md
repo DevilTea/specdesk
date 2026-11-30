@@ -7,212 +7,176 @@
 [![bundle][bundle-src]][bundle-href]
 [![License][license-src]][license-href]
 
+## Overview
+
+A dependency-free, ESM-only state-machine core for finite-state machines (FSMs) and recursive compositions. Define and verify the entire model before creating a runtime. Runtime instances share a private verified model, not mutable state.
+
+> This branch documents the next breaking API. The published 0.0.5 API is different; use the README from that release until the new API is released.
+
 ## Installation
 
-To install the package, use either `npm`, `yarn`, or `pnpm`:
-
-```bash
-npm install @deviltea/tiny-state-machine
-```
-
-```bash
-yarn add @deviltea/tiny-state-machine
-```
-
-```bash
+```sh
 pnpm add @deviltea/tiny-state-machine
 ```
 
-## Usage
-
-Here is an example of how to create a simple state machine using `@deviltea/tiny-state-machine`.
-
-### Example: Basic State Machine
-
-```typescript
-import { assertValidDefinition, createMachine, defineMachine } from '@deviltea/tiny-state-machine'
-
-// Define a simple state machine with three states: idle, loading, and finished
-const definition = defineMachine({
-	initial: 'idle',
-	states: {
-		idle: {
-			on: {
-				start: 'loading',
-			},
-		},
-		loading: {
-			on: {
-				done: 'finished',
-			},
-		},
-		finished: {},
-	},
-})
-assertValidDefinition(definition)
-const machine = createMachine(definition)
-
-console.log(machine.currentState) // "idle"
-
-// Transition to the next state
-machine.send('start')
-console.log(machine.currentState) // "loading"
-
-// Finish the transition
-machine.send('done')
-console.log(machine.currentState) // "finished"
-```
-
-### Example: Adding Transition Handlers
-
-You can also add handlers that will be called during state transitions.
-
-```typescript
-import { assertValidDefinition, createMachine, defineMachine } from '@deviltea/tiny-state-machine'
-
-const definition = defineMachine({
-	initial: 'idle',
-	states: {
-		idle: {
-			on: {
-				start: 'loading',
-			},
-		},
-		loading: {
-			on: {
-				done: 'finished',
-			},
-		},
-		finished: {},
-	},
-})
-assertValidDefinition(definition)
-const machine = createMachine(definition)
-
-const unsubscribe = machine.onTransition(({ transition }) => {
-	console.log(
-		`Transitioned from ${transition.source} to ${transition.target} via event '${transition.event}'`
-	)
-})
-
-machine.send('start') // Logs: Transitioned from idle to loading via event 'start'
-machine.send('done') // Logs: Transitioned from loading to finished via event 'done'
-
-unsubscribe()
-```
-
-## Definitions and pure graph analysis
-
-The configuration remains a flat JSON-compatible adjacency map. A Definition is the result of validating and compiling that configuration, separate from its runtime instances:
+## Standalone FSM
 
 ```ts
-import { assertValidDefinition, createMachine, defineMachine, getReachableStates, getTransitions, transition } from '@deviltea/tiny-state-machine'
+import { assertValidDefinition, createRuntime, define } from '@deviltea/tiny-state-machine'
 
-const definition = defineMachine({
+const definition = define({
+	kind: 'fsm',
+	id: 'download',
 	initial: 'idle',
 	states: {
-		idle: { on: { start: 'running' } },
-		running: { on: { finish: 'done' } },
+		idle: { on: { start: 'working' } },
+		working: { on: { finish: 'done' } },
 		done: { type: 'final' },
-		unused: {},
 	},
+	emits: { completed: { target: 'done' } },
+})
+assertValidDefinition(definition)
+
+const runtime = createRuntime(definition)
+const stop = runtime.onTransition({ event: 'finish' }, ({ transition, signals, send }) => {
+	console.log(transition.target.download) // 'done'
+	console.log(signals) // ['completed']
+	console.log(send) // null
 })
 
-assertValidDefinition(definition)
-const first = createMachine(definition)
-const second = createMachine(definition)
-first.send('start')
-// second.currentState remains 'idle'
+runtime.send('start')
+runtime.send('finish')
+console.log(runtime.currentState) // { download: 'done' }
+console.log(runtime.isFinal) // true
 
-getReachableStates(definition) // ['idle', 'running', 'done']
-getTransitions(definition) // [{ source: 'idle', event: 'start', target: 'running' }, ...]
-transition(definition, 'idle', 'start') // 'running'
-transition(definition, 'done', 'start') // undefined
+stop()
+runtime.destroy()
 ```
 
-`defineMachine(input)` accepts both typed configurations and unknown data, and returns a discriminated union `Definition<Config> = ValidDefinition<Config> | InvalidDefinition`. Invalid data does not throw during definition. For valid definitions, `data` is an independent deeply frozen snapshot with preserved literal types, and `diagnostics` is immutable. Invalid definitions retain the original input as `data: unknown` for inspection or editing; changing it does not revalidate the result.
+A model has a non-empty string `id` and a `kind` of `fsm` or `composition`. FSMs are flat: an initial state, a non-empty state map, and each state's event-to-target map. A state with `type: 'final'` has no outgoing edges. Events are strings, not payloads; signals are declared names emitted by actual matching transitions, including self-transitions. An FSM signal selector in `emits` has at least one of source/event/target, combined with AND.
 
-Both `createMachine` and graph helpers accept only a genuine `ValidDefinition`. Narrow with `if (definition.valid)` or use `assertValidDefinition(definition)` to throw and narrow. They perform a constant-time internal identity lookup, not structural revalidation. A copy, deserialized wrapper or definition from another installed copy of the package is not executable; call `defineMachine` again with its configuration data.
+## Composition
 
-The compiled graph is private and shared by the instances and analysis helpers. Destroying one machine releases only its own reference and resources, not the graph. Graph helpers do not execute observers or mutate the graph.
-
-| Pure function | Result |
-| --- | --- |
-| `getStates(definition)` | State keys |
-| `getEvents(definition, state)` | Events accepted by the specified state |
-| `getTransitions(definition)` | All typed source/event/target records, including self-transitions |
-| `transition(definition, state, event)` | Target state, or `undefined` if the event is unavailable |
-| `getReachableStates(definition, start?)` | Reachable states, including the start, in breadth-first discovery order |
-| `getUnreachableStates(definition, start?)` | States not reachable from the start |
-| `getFinalStates(definition)` | Explicitly declared final states |
-| `getDeadEndStates(definition)` | Non-final states with no outgoing edges, including unreachable ones |
-
-The default traversal start is the initial state. Unknown source states throw. Other lists follow JavaScript own-key enumeration order. Cycles, unreachable states, and non-final dead ends are valid; analysis reports them rather than rejecting the definition. Graph queries operate on the compiled graph without recompilation. Pure transition resolution, runtime sending, and can() share the same internal lookup; the lookup never invokes callbacks or mutates the graph. Single transition resolution is a map lookup; traversal is linear in the reachable nodes and edges.
-
-## Validation and JSON Schema
+Compose models by reference to declarations in `defs`. Each member has independent state even when several members reference the same declaration. A composition's public events map to direct member events; its routes connect member signals to member events. Neither broadcast nor cross-layer member addressing is implicit.
 
 ```ts
-import { createMachine, defineMachine } from '@deviltea/tiny-state-machine'
+import { assertValidDefinition, createRuntime, define } from '@deviltea/tiny-state-machine'
 
-const definition = defineMachine(JSON.parse(jsonText))
+const task = {
+	kind: 'fsm',
+	id: 'task',
+	initial: 'idle',
+	states: {
+		idle: { on: { run: 'done' } },
+		done: { type: 'final' },
+	},
+	emits: { completed: { target: 'done' } },
+} as const
+
+const definition = define({
+	kind: 'composition',
+	id: 'pipeline',
+	defs: { task },
+	members: { first: 'task', second: 'task' },
+	events: { run: [{ member: 'first', event: 'run' }] },
+	routes: [{
+		from: { member: 'first', signal: 'completed' },
+		to: [{ member: 'second', event: 'run' }],
+	}],
+	finalMembers: ['first', 'second'],
+	emits: { completed: { final: true } },
+})
+assertValidDefinition(definition)
+const runtime = createRuntime(definition)
+
+runtime.onTransition(({ transition, signals, trace }) => {
+	console.log(transition.target) // { first: 'done', second: 'done' }
+	console.log(signals) // ['completed']
+	console.log(trace.length) // 2 microsteps
+})
+runtime.send('run')
+```
+
+- `defs` contains raw FSM or Composition configs, not Definition wrappers. A member references a definition key by string. Definition IDs, declaration keys, and member keys are independent.
+- Definition lookup is lexical: local declarations shadow outer ones, forward references are allowed, and a referenced composition resolves its own members at its declaration site. Dependency cycles are invalid; cycles of FSM states are legal.
+- `events` maps each public event to a non-empty array of member destinations. All destinations must be enabled for the public event to be available.
+- `routes` maps a direct member's public signal to a non-empty array of destinations. Required delivery is the default. An unavailable destination with `optional: true` is skipped, but optional delivery never suppresses invalid references, conflicts, or nontermination.
+- `emits` forwards one named member signal or declares a completion signal with `{ final: true }`. Signals keep their multiplicity. Initial snapshots do not emit signals.
+- `finalMembers`, when present, lists distinct direct members with completion contracts. A composition is final when all listed members are final, after the complete internal macrostep drains. Without this list there is no composition final contract.
+
+A macrostep is the entire behavior caused by one root event. Its microsteps are synchronous batches: each batch evaluates availability on the same pre-batch snapshot, skips unavailable optional destinations, and rejects more than one remaining event for the same member. A child composition finishes its macrostep before its public signals reach the parent. Signals route into the next batch. There is no implicit priority or deduplication. Nonterminating chains, reachable required-delivery failures and reachable conflicts are rejected by definition validation, not hidden by `can()`.
+
+The root FSM snapshot wraps its state under its model ID; a root composition snapshot uses its member keys, recursively. A child FSM's trace uses that FSM's own ID, while the surrounding composition snapshot uses the member key.
+
+## Definitions, diagnostics, and validation
+
+```ts
+import { createRuntime, define } from '@deviltea/tiny-state-machine'
+
+const input: unknown = JSON.parse(jsonText)
+const definition = define(input)
 if (definition.valid) {
-	const machine = createMachine(definition)
+	const runtime = createRuntime(definition)
+	console.log(runtime.currentState)
 }
 else {
-	for (const diagnostic of definition.diagnostics) {
-		console.error(diagnostic.code, diagnostic.message, diagnostic.path)
-	}
+	console.error(definition.diagnostics, definition.statistics)
 }
 ```
 
-Diagnostics have stable `code`, `severity`, `message`, and a string-segment `path` (not a dot-separated path). Currently all diagnostics are errors; cycles, unreachable states, and non-final dead ends remain valid and are reported only by explicit graph queries.
+`define(input, options?)` accepts a typed literal or unknown input and returns `Definition<C>`, a discriminated union. Only complete, successful verification produces a genuine `ValidDefinition<C>`. All declared models, even unused declarations, are validated independently; their reachable public-event paths are explored before validating parent collaboration. A valid definition contains immutable original config data, diagnostics, and statistics. An invalid definition retains the original input as unknown. Copies, deserialized wrappers, and wrappers from a different package instance cannot create runtimes; persist the config data and call `define` again.
 
-Validation checks the declared shape, string IDs if present, existing initial and target states, and forbids outgoing transitions from explicit final states. All own enumerable state/event keys (including empty strings and reserved object names) are preserved. Additional JSON-compatible fields are snapshotted but not interpreted by the FSM. The compiler accepts plain objects (including null-prototype objects), dense arrays, JSON primitives, and optional undefined values. It rejects accessors, cycles in the input data, exotic objects, enumerable symbol keys, and unsupported values rather than silently losing data or invoking getters. Non-enumerable fields are not definition data. The JSON input contract is not a general JavaScript object-cloning contract.
+Diagnostics expose `code`, `severity`, `message`, and a string-segment `path`. Behavioral errors include a model-local counterexample with the public event sequence and failure frames, including declaration/member paths, source/working snapshots, pending events and partial trace. Breadth-first exploration finds a shortest public-event counterexample in the explored model, not necessarily a shortest internal microstep sequence.
 
-A portable draft-07 JSON Schema is shipped at `@deviltea/tiny-state-machine/schema.json`. Use it for editor autocomplete and structural validation. JSON Schema cannot verify that a dynamic initial or target string names an existing state; use `defineMachine` for those semantic checks. The schema is maintained directly, with Ajv/fast-check contract tests comparing its structural acceptance to the compiler. The core has no runtime dependencies.
+| Severity | Meaning |
+| --- | --- |
+| `error` | A known structural, reference, or behavioral contract violation |
+| `incomplete` | Necessary verification could not finish within its limits; execution is not allowed |
+| `warning` | A verified observation such as an unreachable state, unused declaration, unavailable event, non-final dead end or unused route; it does not prevent execution |
 
-### Factory runtime and migration
+`DefineOptions.validation` accepts partial `ValidationLimits`: `maxWork`, `maxDataNodes`, `maxDepth`, `maxSnapshots`, `maxTransitions`, and `maxMacrostepWork`. The limits are shared across compilation and all declared models, with an additional cap for each complete macrostep. A retry with a larger appropriate budget may finish an incomplete definition; it cannot make an actual violation valid. Values must be non-negative safe integers; depth is capped at 128. Statistics report complete/partial status, data nodes, compiled/verified models, total reachable snapshots, explored transitions, work, and maximum observed macrostep work. Work units are implementation counters, not wall-time, heap, or sandbox guarantees. Default limits are subject to integration benchmarking before release.
 
-The public `Machine<Config>` is now a TypeScript interface, not a runtime class. Use `import type { Machine }` for type annotations and `createMachine(validDefinition)` for construction; `new Machine(...)` and `instanceof Machine` are no longer supported. The factory returns an object with closure-backed methods, so destructuring `send`, `can`, subscriptions, or `destroy` does not require binding a receiver. Non-final transition payloads expose the instance’s send function directly. The interface is structural; TypeScript conformance alone is not proof of factory origin.
+The published draft-07 JSON Schema at `@deviltea/tiny-state-machine/schema.json` validates the recursive structural Config. It does not verify references, reachability, or behavior. Config data is JSON-compatible: plain/null-prototype objects, dense arrays, finite numbers, strings, booleans and null. Explicit undefined, accessors, non-enumerable own fields, symbols, cycles, and exotic objects are rejected. Config/state metadata is preserved; routing and selector shapes reject unknown fields. This is not a sandbox for untrusted JavaScript proxies.
 
-Previously `createMachine(rawConfig)` and `new Machine(rawConfig, context)` accepted unvalidated configurations. First call `defineMachine(rawConfig)`, check `valid` (or assert it), then pass the resulting definition to the factory. To edit a valid configuration, create and validate new data rather than mutate the snapshot. Persist or transmit `definition.data`, not the definition wrapper.
+## Pure graph API
 
-### Migrating application data
+All queries require a genuine valid definition. Snapshot-based queries require complete, known and reachable snapshots by value, not object identity. `SnapshotError.code` distinguishes `INVALID_SNAPSHOT`, `UNKNOWN_STATE`, and `UNREACHABLE_SNAPSHOT`.
 
-The machine no longer owns a context object. Remove the second argument to
-`createMachine`, the former Context generic, and reads of `machine.context`
-or `payload.context`. Keep domain data, dependency injection, and side effects
-in application-owned closures or stores:
+| Function | Result |
+| --- | --- |
+| `getInitialState(definition)` | Initial snapshot |
+| `getEnabledEvents(definition, state)` | Readonly array of available public events |
+| `isFinalState(definition, state)` | Completion flag |
+| `transition(definition, state, event)` | Full macrostep result, or undefined if unavailable |
+| `getReachableStates(definition)` | Iterable of root-reachable snapshots, including initial |
+| `getReachableTransitions(definition)` | Iterable of enabled root macrostep results |
+| `getFinalStates(definition)` | Iterable of reachable final snapshots |
+| `getDeadEndStates(definition)` | Iterable of reachable non-final snapshots without enabled events |
+| `getDeclaredStates(fsmDefinition)` | Readonly declared FSM state keys, including unreachable ones |
+| `getDeclaredTransitions(fsmDefinition)` | Readonly declared FSM source/event/target triples |
+| `getUnreachableStates(fsmDefinition)` | Readonly unreachable declared FSM state keys |
 
-```ts
-import type { MachineConfig, ValidDefinition } from '@deviltea/tiny-state-machine'
-import { createMachine } from '@deviltea/tiny-state-machine'
+Reachable queries operate on the verified index in breadth-first discovery order. Declared FSM analysis uses sorted keys; ordering is not execution priority. Large reachable results are lazy iterables. The model does not retain a full transition table and does not enumerate a composition's unreachable Cartesian product. Pure queries never modify a runtime or invoke observers.
 
-function createUploadProcess<Config extends MachineConfig>(definition: ValidDefinition<Config>) {
-	const machine = createMachine(definition)
-	const data = { transitions: 0 }
-	machine.onTransition(() => {
-		data.transitions++
-	})
-	return { machine, data }
-}
-```
+## Runtime and TypeScript
 
-The application owns the lifetime of its data; destroying the FSM releases
-its graph and subscriptions, not arbitrary application resources.
+`Runtime<D>` exposes readonly `currentState`, `isFinal`, `isDestroyed`, `can(event: string): boolean`, typed `send(event)`, `onTransition(handler)`, `onTransition(filter, handler)`, `onBeforeDestroy(handler)`, `onAfterDestroy(handler)`, and `destroy()`. Methods are closure-backed and receiver-free.
 
-## Runtime contract
+- Each successful root macrostep commits its complete snapshot before notifying observers once. The immutable payload contains exactly `{ transition, signals, trace, runtime, send }`. Pure results omit runtime/send. The trace consists of microsteps with a member-keyed `transitions` map of recursive results and `skipped` optional-route records. FSM traces are empty.
+- Filters match any combination of source, event, and target using deep partial snapshots and own keys. The filter is copied at registration. An empty filter matches every transition, and an actual self-transition still notifies observers.
+- Final runtimes accept no events, but remain readable and can be subscribed to or destroyed. Payload send is null on final targets, otherwise the runtime's own send function. It acts on the current runtime, not a captured historical state.
+- Nested sends queue FIFO; callbacks are synchronous and observe committed state. Removed listeners are skipped and new listeners start on the next transition. Synchronous errors do not prevent other observers or queued events; one exception is rethrown by identity and multiple are aggregated. Promise rejections are the caller's responsibility.
+- Destroy requested during notification is deferred until that notification ends and discards queued work. Before-destroy callbacks can read state/final/can but cannot send, subscribe or destroy. After-destroy callbacks run after cleanup. Destroyed runtimes reject state access and operations except reading `isDestroyed` and calling unsubscribe functions. Other runtimes sharing the model are unaffected.
 
-- Only genuine valid definitions are accepted; no configuration validation or compilation occurs during construction. The factory accepts only the definition.
-- `machine.can(event)` tests whether the current state accepts an event. Unknown events are ignored by `send`; self-transitions are observable transitions.
-- Observers receive a read-only transition record and payload containing exactly `{ transition, machine, send }` after the new state is committed. Filters combine all specified fields with AND. A target declared as `{ type: 'final' }` always yields `send: null`.
-- Nested sends are queued in FIFO order; every observer sees the current transition before the next transition runs. The outermost send drains the queue synchronously. The bound send function operates on the machine's current state, not a captured state.
-- Synchronous observer exceptions are collected and rethrown after notifications and queued work complete (one error by identity, multiple as an AggregateError). Asynchronous handlers are not awaited and must handle their own rejections.
-- Destroying during a transition defers destruction until that notification completes and discards pending events. Before-destroy observers may read state but cannot send or register new handlers. After-destroy observers run after cleanup. Cleanup completes even when observers throw.
+`StateOf<T>`, `EventOf<T>`, `SignalOf<T>` accept a Config or Definition. Literal config inference preserves nested member state unions and public names, including lexical references. Deep partial filters narrow required fields; standalone FSM filters retain declared-edge and target-specific send inference. Composition types do not simulate scheduling or reachability. Broad JSON input and deeply recursive types fall back conservatively; use `as const` or `satisfies Config` as appropriate to retain literals. All models still require runtime verification.
 
-## Verification
+Domain data and side effects belong in application-owned closures or stores; the core does not provide Context, guards, actions, actors, reset or direct child runtimes.
 
-The workspace uses Vitest, fast-check property-based tests (generated machine graphs, event sequences, and JSON schema contract cases), Ajv as an independent structural validator, and StrykerJS mutation testing. Run `pnpm test:mutation` from the repository root; the report covers the core and Vue adapter.
+## Migration and verification
+
+See the [0.0.5 migration guide](https://github.com/DevilTea/deviltea-labs/blob/main/docs/migration/tiny-state-machine-composition.md). Core and Vue are a lockstep release group, and no legacy API aliases are retained.
+
+Run `pnpm check` and `pnpm test:mutation` from the workspace root. The test suite includes independent generated graph and routing oracles, schema parity, TypeScript contracts, Vue integration, and isolated packed-consumer installation. These are tests, not a formal proof of the library implementation.
 
 ## License
 

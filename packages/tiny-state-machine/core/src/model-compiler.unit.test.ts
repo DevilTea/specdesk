@@ -3,8 +3,8 @@ import type { CompilationResult, CompiledComposition } from './model-compiler'
 import Ajv from 'ajv'
 import * as fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
-import schema from './config.schema.json'
-import { assertValidDefinition, createMachine } from './index'
+import schema from '../schema.json'
+import { assertValidDefinition, createRuntime } from './index'
 import { compileConfig } from './model-compiler'
 
 const download = {
@@ -112,7 +112,7 @@ describe('model compilation', () => {
 		expect(result).not.toHaveProperty('valid')
 		expect(() => assertValidDefinition(result as never))
 			.toThrow()
-		expect(() => createMachine({ valid: true, data: result.data, diagnostics: [] } as never))
+		expect(() => createRuntime({ valid: true, data: result.data, diagnostics: [] } as never))
 			.toThrow()
 	})
 

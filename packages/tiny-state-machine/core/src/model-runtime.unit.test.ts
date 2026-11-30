@@ -1,7 +1,7 @@
-import type { CompositionConfig, Config, Definition, EventOf, FSMConfig, SignalOf, Snapshot, StateOf, TransitionFilter, ValidDefinition } from './model-api'
+import type { CompositionConfig, Config, Definition, EventOf, FSMConfig, SignalOf, Snapshot, StateOf, TransitionFilter, ValidDefinition } from './index'
 import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
-import { assertValidDefinition, createRuntime, define, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getInitialState, getReachableStates, getReachableTransitions, getUnreachableStates, transition } from './model-api'
+import { assertValidDefinition, createRuntime, define, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getInitialState, getReachableStates, getReachableTransitions, getUnreachableStates, transition } from './index'
 
 const leaf = {
 	kind: 'fsm',

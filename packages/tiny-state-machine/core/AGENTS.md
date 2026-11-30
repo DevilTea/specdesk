@@ -2,19 +2,22 @@
 
 ## Scope and layout
 
-This ESM-only package implements the framework-agnostic finite-state-machine API. Keep runtime implementation and colocated behavioral tests in `src/`:
+This ESM-only, dependency-free package implements finite-state machines and recursive compositions. Keep source and colocated tests in `src/`:
 
-- `src/index.ts` exports the closure-backed runtime factory, the public Machine interface, definition/validation and graph APIs, and configuration types.
-- `src/definition.ts` owns the Definition discriminated union and private identity registry; `src/compiler.ts` snapshots and validates input and compiles the graph; `src/diagnostics.ts` owns stable diagnostic codes. `src/graph.ts` owns pure graph operations; `src/transition-engine.ts` provides the shared pure state/transition lookup for graph queries, can(), and send(). Preserve reserved own keys and never expose or mutate the shared graph.
-- `schema.json` is a directly maintained, published structural schema. Ajv and fast-check test structural parity with the compiler; cross-reference checks belong in full validation. The core must remain free of runtime dependencies.
-- `src/index.unit.test.ts` is the Vitest behavioral suite; do not add a separate `tests/` tree for unit tests.
-- `tsdown.config.ts` builds `src/index.ts` to ESM plus declarations in `dist/`; `dist/` is generated and must not be edited.
+- `index.ts` is the public typed facade; `config.ts` defines raw JSON-compatible Config shapes.
+- `model-compiler.ts` snapshots and compiles lexical declarations; `model-definition.ts` performs complete behavioral verification, owns genuine Definition identity and reachable indices, and exposes diagnostics/statistics.
+- `model-budget.ts` provides shared work/depth limits; `model-diagnostics.ts` defines stable diagnostic codes.
+- `model-engine.ts` is the single pure macrostep evaluator. `model-graph.ts` provides verified graph queries, `model-runtime.ts` manages execution/observers/lifecycle, and `model-types.ts` derives consumer types. Compiled models and registries are private.
+- `schema.json` is the sole published recursive structural schema; maintain Ajv/fast-check parity with the compiler. References and behavior are checked by `define`, not by JSON Schema.
+- `tsdown.config.ts` builds `src/index.ts` to ESM and declarations in `dist/`; never edit generated files.
 
-`defineMachine(input)` validates and compiles once, returning a valid immutable snapshot or an invalid definition with diagnostics. `createMachine(validDefinition)` is the sole public runtime factory and accepts only a genuine valid definition. The Machine interface is type-only; its methods close over private instance state and do not require a receiver. Business data belongs in application-owned closures or stores, not in the machine. `send(event)` ignores events unavailable from the current state. A successful transition updates `currentState` before notifying `onTransition` subscribers. Subscriber payloads contain the exact `{ transition, machine, send }` contract; `send` must remain usable without a receiver and be the same function as the instance method for non-final targets. Filters on `source`, `event`, and `target` are conjunctive when multiple fields are supplied. All handlers for a target declared with `type: 'final'` receive `send: null`. Machines and graph helpers share the compiled graph through identity checks; destroying an instance must never clear a shared graph. Nested sends queue FIFO until current notification completes; synchronous errors are collected without interrupting other handlers.
+`define(input, options?)` snapshots JSON-compatible data, compiles lexical references and verifies every declared model and all reachable enabled root macrosteps. Only successful complete verification yields a genuine `ValidDefinition`. A budget limit is incomplete, not proof of a model violation; never allow execution of incomplete or forged definitions. Preserve reserved own keys, immutable data, per-model diagnostics, and the distinction between declared and reachable analysis. No runtime dependencies.
 
-`destroy()` runs `onBeforeDestroyed` handlers while state remains readable, clears destruction registrations and internal state, marks the machine destroyed, then runs `onAfterDestroyed` handlers. Destruction requested during notification is deferred until that notification completes and pending events are discarded. Cleanup completes despite synchronous handler errors. Once destroyed, state access and operational registration/sending/destroying throw `Error('The machine has been destroyed.')`; `isDestroyed` remains readable. Unsubscribe functions are safe to call after removal or destruction.
+`createRuntime(validDefinition)` is the sole runtime factory. FSM snapshots wrap the root ID; composition snapshots use member keys. A successful complete macrostep commits before notification. No child runtimes or independent scheduler. Required/optional routing, conflict, final and signal semantics belong in the pure evaluator. The immutable payload is exactly `{ transition, signals, trace, runtime, send }`; final targets yield send null, otherwise send is the same receiver-free runtime function. Deep-partial filters match own keys conjunctively and are copied at registration. Nested sends drain FIFO after all current observers, collecting synchronous exceptions.
 
-Core and Vue share one version and release identifier (`tiny-state-machine`). Never bump either manifest independently.
+`destroy()` runs `onBeforeDestroy` handlers while state/final/can are readable but operations are forbidden, clears resources, marks the runtime destroyed, and runs `onAfterDestroy`. During notification destruction is deferred until it finishes and queued events are discarded. Cleanup completes despite synchronous handler errors. Destroyed state access/operations reject except isDestroyed and unsubscribe; shared model indices survive. Keep business data in application closures/stores.
+
+Core and Vue share one version and release identifier (`tiny-state-machine`); never bump them independently or retain a second legacy implementation.
 
 ## Commands
 

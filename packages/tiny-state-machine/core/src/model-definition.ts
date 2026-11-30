@@ -1,5 +1,4 @@
 import type { Config } from './config'
-import type { DeepReadonly } from './definition'
 import type { CompiledComposition, CompiledModel } from './model-compiler'
 import type { Diagnostic, DiagnosticCode } from './model-diagnostics'
 import type { EngineFailure, Snapshot, TransitionResult } from './model-engine'
@@ -7,6 +6,8 @@ import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { compileConfig } from './model-compiler'
 import { incompleteDiagnostic } from './model-diagnostics'
 import { enabledEvents, evaluateTransition, initialSnapshot, isFinalSnapshot, snapshotKey } from './model-engine'
+
+export type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T
 
 export interface ValidationLimits {
 	readonly maxWork: number
