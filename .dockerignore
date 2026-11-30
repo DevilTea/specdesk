@@ -1,0 +1,14 @@
+# 建置映像只需要套件本身的來源（Dockerfile 的 build 階段）；其餘一律不進 build context，
+# 尤其是 .env、資料目錄（.specdesk-data/）、deploy/secrets/、.reference/ 和本機的 node_modules。
+*
+!package.json
+!pnpm-lock.yaml
+!.npmrc
+!.npmignore
+!README.md
+!nuxt.config.ts
+!tsconfig.json
+!app/
+!bin/
+!server/
+!src/
