@@ -275,6 +275,11 @@ export type ChangeSetServiceOptions = Readonly<{
 	git?: GitSessionOptions
 	backupDelayMs?: number
 	backupRetryMs?: number
+	/**
+	 * 新變更集的預設目標分支（D21、D83）：專案預設分支上 Workspace 設定的預設目標分支（D166，P0-15 的
+	 * `workspace-settings.ts`）。沒給、或回傳 undefined 時用 repo 的預設分支。未初始化的專案不問它（只能以預設分支為目標）。
+	 */
+	defaultTargetBranch?: (projectId: string) => Promise<string | undefined>
 	/** 改目標和手動同步之前先 fetch 一次（`fetcher.fetchNow`；它之後會呼叫 {@link ChangeSetService.afterFetch}）。 */
 	fetchNow?: (projectId: string) => Promise<unknown>
 	/** 簽變更集遠端備份的金鑰（`SPECDESK_SECRET_KEY` 導出的子金鑰，D210）：只有驗得過的備份才自動採用為自己的。 */
@@ -943,11 +948,16 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	// ---- 開、改標題、標成可以審查 ----
 
-	/** 目標分支：沒給時是預設目標（D83，Workspace 設定的預設目標在 P0-14、P0-15 之前用專案的預設分支）。 */
+	/**
+	 * 目標分支：沒給時是預設目標（D83）：專案預設分支上 Workspace 設定的預設目標分支（D166，`defaultTargetBranch`）；
+	 * 未初始化的專案還沒有 Workspace 設定，用 repo 的預設分支（23 §2 第 1.6 點）。
+	 */
 	async function chooseTarget(project: ProjectView, raw: unknown): Promise<string> {
 		const repository = await requireRepository(project.id)
 		const defaultBranch = repository.defaultBranchOverride ?? repository.defaultBranch
-		const target = raw === undefined || raw === null || raw === '' ? defaultBranch : normalizeTarget(raw)
+		const implicit = raw === undefined || raw === null || raw === ''
+		const configured = implicit && project.phase !== 'uninitialized' ? await options.defaultTargetBranch?.(project.id) : undefined
+		const target = implicit ? (configured !== undefined ? normalizeTarget(configured) : defaultBranch) : normalizeTarget(raw)
 		if (target === null) throw new ChangeSetError('change_set.invalid_target', 'The project has no default branch yet; name the target branch.')
 		// 未初始化的專案還沒有 Workspace 設定，允許的目標分支只有預設分支（23 §2 第 6 點）。
 		if (project.phase === 'uninitialized' && target !== defaultBranch)

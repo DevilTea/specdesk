@@ -1,0 +1,166 @@
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { createApp, createRouter, toNodeListener } from 'h3'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import signInRoute from '../server/api/auth/sign-in.post'
+import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
+import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
+import changeSetWorkspaceRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/workspace.get'
+import changeSetWorkspacePostRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/workspace.post'
+import workspaceRoute from '../server/api/projects/[slug]/workspace.get'
+import { resourceJsonBytes } from '../src/persistence/file-native'
+import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { createAccessGuardHandler } from '../src/server/access/http'
+import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
+import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
+import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
+import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
+import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { createPasswordAccount, signIn } from './support/accounts'
+import { createTestDatabase, type TestDatabaseTarget } from './support/database'
+import { createG0Project, type G0Project } from './support/g0'
+import { git } from './support/git'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { currentManifest } from './support/workspace-layout'
+
+// 驗收依據（P0-15）：Workspace 設定的讀取介面給 P0-18 的 Workbench。29 §3、22 §1.2（API 接受 session cookie 或那個專案的
+// Bearer token）、D122（所有成員都能讀專案的內容；平台管理員要先加進專案）、29 §8（未初始化的專案也要看得到初始化變更集）、
+// D166（專案共用的設定以專案預設分支為準）。伺服器 runtime 把 fetch 之後的「未初始化 → 正常」和個人 token 政策接起來。
+
+let server: Server
+let origin: string
+let database: TestDatabaseTarget
+let g0: G0Project
+let adminHeaders: Record<string, string>
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = Record<string, any>
+
+async function call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Readonly<{ status: number; body: Json }>> {
+	const response = await fetch(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+	return { status: response.status, body: await response.json() as Json }
+}
+
+async function cookieOf(account: Readonly<{ username: string; password: string }>): Promise<Record<string, string>> {
+	const cookie = await signIn(origin, account)
+	return { 'cookie': `${cookie.name}=${cookie.value}`, origin, 'content-type': 'application/json' }
+}
+
+beforeAll(async () => {
+	database = await createTestDatabase('sqlite')
+	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
+	await startPlatformDatabase(database.config)
+	const admin = await createPasswordAccount({ admin: false, accounts: await getAccountService() })
+	const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
+	// 未初始化的專案：repo 裡只有 README。
+	g0 = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
+	startServerRuntime({ projects: getProjectService, allowLocalRemotes: true, changeSetBackupDelayMs: 60_000 })
+	const app = createApp()
+	app.use(createLoopbackGuardHandler({}))
+	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+	const router = createRouter()
+	router.post('/api/auth/sign-in', signInRoute)
+	router.post('/api/projects/:slug/tokens', tokensPostRoute)
+	router.post('/api/projects/:slug/change-sets', changeSetsPostRoute)
+	router.get('/api/projects/:slug/change-sets/:changeSetId/workspace', changeSetWorkspaceRoute)
+	router.post('/api/projects/:slug/change-sets/:changeSetId/workspace', changeSetWorkspacePostRoute)
+	router.get('/api/projects/:slug/workspace', workspaceRoute)
+	app.use(router)
+	server = createServer(toNodeListener(app))
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+	origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+	adminHeaders = await cookieOf(admin)
+})
+
+afterAll(async () => {
+	await new Promise<void>(resolve => server.close(() => resolve()))
+	await closeServerRuntime()
+	await closePlatformDatabase()
+	resetProjectService()
+	resetAccountService()
+	resetTokenService()
+	resetTokenFailureLimiter()
+	await g0.remote.dispose()
+	await database.dispose()
+})
+
+describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
+	it('shows members the settings: none before initialization, the change set\'s while it is open, the default branch\'s once merged', async () => {
+		const base = `/api/projects/${g0.slug}`
+		expect(await call('GET', `${base}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { phase: 'uninitialized', branch: 'main', read: { state: 'absent', branch: 'main' } } })
+
+		const opened = await call('POST', `${base}/change-sets`, adminHeaders, { title: '初始化 Workspace' })
+		expect(opened.status).toBe(201)
+		const id = opened.body.changeSet.id as string
+		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'absent' } } })
+		const runtime = getServerRuntime()
+		// Workbench 的寫入（20 §6、D56）：落在變更集裡，帶 `config.write`。
+		const initialized = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'initialize' } })
+		expect(initialized).toMatchObject({ status: 200, body: { written: true, changeSet: { writeSequence: 1 }, settings: { modules: [] } } })
+		const enabled = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'ui' }, expectedRevision: initialized.body.revision })
+		expect(enabled).toMatchObject({ status: 200, body: { written: true, settings: { modules: ['ui'] } } })
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'add_partition', name: 'x' }, expectedRevision: initialized.body.revision })).toMatchObject({ status: 409, body: { code: 'workspace.revision_conflict' } })
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'update', branches: { defaultTarget: 'HEAD' } } })).toMatchObject({ status: 422, body: { code: 'workspace.invalid_settings', diagnostics: [expect.objectContaining({ path: '/branches/defaultTarget' })] } })
+		expect((await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'nope' } })).status).toBe(400)
+		const { origin: _origin, ...noOrigin } = adminHeaders
+		void _origin
+		expect(await call('POST', `${base}/change-sets/${id}/workspace`, noOrigin, { change: { op: 'add_partition', name: 'x' } })).toMatchObject({ status: 403, body: { code: 'request.origin_required' } })
+		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'valid', revision: enabled.body.revision, settings: { modules: ['ui'] } } } })
+
+		// 模擬 P0-13 的 merge；伺服器 runtime 在 fetch 之後把專案轉成正常。
+		const head = git(g0.clone, 'rev-parse', `refs/specdesk/change-sets/${id}`).trim()
+		git(g0.clone, 'push', '-q', g0.remote.path, `${head}:refs/heads/main`)
+		await runtime.fetcher.fetchNow(g0.projectId)
+		expect(await call('GET', `${base}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { phase: 'ready', branch: 'main', read: { state: 'valid', commit: head, settings: { modules: ['ui'] } } } })
+		expect(await call('GET', `${base}/workspace?branch=nope`, adminHeaders)).toMatchObject({ status: 200, body: { read: { state: 'missing_ref', branch: 'nope' } } })
+		expect(await call('GET', `${base}/workspace?branch=a&branch=b`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'workspace.invalid_change' } })
+	})
+
+	it('accepts that project\'s Bearer token and refuses non-members, platform administrators included (D122, 22 §1.2)', async () => {
+		const created = await call('POST', `/api/projects/${g0.slug}/tokens`, adminHeaders, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['config.write'] })
+		expect(created.status).toBe(201)
+		const bearer = { authorization: `Bearer ${created.body.secret as string}` }
+		expect(await call('GET', `/api/projects/${g0.slug}/workspace`, bearer)).toMatchObject({ status: 200, body: { read: { state: expect.any(String) } } })
+		const outsider = await cookieOf(await createPasswordAccount({ accounts: await getAccountService() }))
+		expect(await call('GET', `/api/projects/${g0.slug}/workspace`, outsider)).toMatchObject({ status: 404, body: { code: 'project.not_found' } })
+		const platformAdmin = await cookieOf(await createPasswordAccount({ admin: true, accounts: await getAccountService() }))
+		expect(await call('GET', `/api/projects/${g0.slug}/workspace`, platformAdmin)).toMatchObject({ status: 404, body: { code: 'project.not_found' } })
+		expect((await call('GET', `/api/projects/${g0.slug}/workspace`, {})).status).toBe(401)
+	})
+
+	it('wires the Workspace personal token policy into token checks on the server (22 §1.2, D85, D166)', async () => {
+		const created = await call('POST', `/api/projects/${g0.slug}/tokens`, adminHeaders, { name: 'CI', type: 'personal', expiresInDays: 30, permissions: ['config.write', 'changeset.merge'] })
+		expect(created.status).toBe(201)
+		const tokenId = created.body.token.id as string
+		const permissions = async () => {
+			const checked = await (await getTokenService()).recheck(tokenId, g0.projectId)
+			return checked.ok ? checked.identity.permissions : []
+		}
+		expect(await permissions()).toEqual(['config.write', 'changeset.merge'])
+		// 有人直接在預設分支把政策改成禁止（之後一樣要經過變更集；這裡只看伺服器讀的是預設分支上的版本）。
+		const work = g0.remote.workTree
+		git(work, 'fetch', '-q', 'origin')
+		git(work, 'reset', '-q', '--hard', 'origin/main')
+		await mkdir(join(work, '.specdesk'), { recursive: true })
+		const merged = JSON.parse(git(work, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>
+		await writeFile(join(work, '.specdesk', 'workspace.json'), resourceJsonBytes({ ...currentManifest(), partitions: merged.partitions, personalTokenElevatedPermissions: 'deny' }))
+		git(work, 'commit', '-q', '-am', 'deny elevated personal tokens')
+		git(work, 'push', '-q', 'origin', 'main')
+		await getServerRuntime().fetcher.fetchNow(g0.projectId)
+		expect(await permissions()).toEqual(['config.write'])
+	})
+
+	it('serves config.read while the credentials have failed and while the project is archived (29 §8, D197)', async () => {
+		const projects = await getProjectService()
+		await projects.setCredentialsFailed(g0.projectId, true, { kind: 'cli', label: 'test' }, 'auth')
+		expect(await call('GET', `/api/projects/${g0.slug}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { phase: 'ready' } })
+		await projects.setCredentialsFailed(g0.projectId, false, { kind: 'cli', label: 'test' })
+		await getServerRuntime().lifecycle.archive(g0.projectId, { kind: 'cli', label: 'test' })
+		expect(await call('GET', `/api/projects/${g0.slug}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { phase: 'ready', read: { state: 'valid' } } })
+	})
+})

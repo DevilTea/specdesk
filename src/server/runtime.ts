@@ -9,9 +9,10 @@ import type { ProjectService } from '../platform/projects/service'
 import { deleteProjectTokens, type TokenService } from '../platform/projects/tokens'
 import type { ProjectStateFlags } from '../platform/projects/state'
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
+import { diagnostics } from '../logging/diagnostics'
 import { accessStorePaths, realFuturePath } from './access/store'
 import { getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
-import { getTokenService } from './platform-tokens'
+import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tokens'
 import { createChangeSetService, type ChangeSetService } from './projects/change-sets'
 import { createProjectGitLock } from './projects/git-lock'
 import { projectDataLayout } from './projects/layout'
@@ -23,6 +24,7 @@ import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, ProjectRuntimeError, type ProjectRuntimeRegistry } from './projects/registry'
 import { createProjectSetup, type ProjectSetup } from './projects/setup'
 import { createProjectWriteGate, type ProjectWriteGate } from './projects/write-gate'
+import { createWorkspaceSettingsService, type WorkspaceSettingsService } from './projects/workspace-settings'
 
 /**
  * 伺服器程序的組成根（P0-08）：一個以專案為單位的 runtime 登記表，取代原本單一 Workspace 的全域單例
@@ -58,6 +60,8 @@ export type ServerRuntime = Readonly<{
 	fetcher: ProjectFetcher
 	/** 變更集（P0-11，`projects/change-sets.ts`）。 */
 	changeSets: ChangeSetService
+	/** Workspace 設定（P0-15，`projects/workspace-settings.ts`）：讀某個分支上的設定、寫入 Workspace 配置、未初始化 → 正常。 */
+	workspaceSettings: WorkspaceSettingsService
 	/** 還沒有依專案區分的路由服務的專案（slug 或 ID）；沒有指定時是 undefined。 */
 	devProject?: string
 }>
@@ -123,11 +127,27 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		gitLock,
 		allowLocalRemotes,
 		fetchNow: projectId => fetcher.fetchNow(projectId),
+		// 新變更集的預設目標分支照專案預設分支上的 Workspace 設定（D83、D166，P0-15）。
+		defaultTargetBranch: projectId => workspaceSettings.defaultTargetBranch(projectId),
 		// 備份的簽章（D210）用平台設定的 `SPECDESK_SECRET_KEY` 導出的子金鑰；推或驗證備份時才讀。
 		backupSigner: () => getPlatformConfig().secretKey.changeSetBackups,
 		...(options.git ? { git: options.git } : {}),
 		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
 	})
+	const workspaceSettings: WorkspaceSettingsService = createWorkspaceSettingsService({
+		projects: projectService,
+		repositories,
+		changeSets: () => changeSets,
+		dataDirectory,
+		gitLock,
+		// 政策改變時，token 服務重新計算這個專案的 token，開著的事件串流和編輯租約馬上照新的政策檢查（22 §1.2）。
+		onPolicyChange: (projectId) => {
+			void (options.tokens ?? getTokenService)().then(tokens => tokens.notifyPolicyChange(projectId)).catch((error: unknown) => diagnostics.warn(`specdesk: could not re-check the tokens of project ${projectId} after its Workspace policy changed: ${error instanceof Error ? error.message : String(error)}`))
+		},
+		...(options.git ? { git: options.git } : {}),
+	})
+	// 個人 token 政策的 Workspace 那一邊（D85、D166）：讀專案預設分支上的版本，讀不到時當成禁止。
+	setWorkspacePersonalTokenPolicy((projectId, policyOptions) => workspaceSettings.personalTokenPolicy(projectId, policyOptions))
 	const projects = createProjectRuntimeRegistry({
 		dataDirectory,
 		serverInstanceId,
@@ -148,7 +168,9 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			await changeSets.afterReclone(projectId)
 		},
 		// fetch 之後同步目標分支前進的變更集（D133），P0-13 以遠端為準的復原之後也掛在這裡。
+		// 先看專案預設分支上有沒有出現 Workspace（未初始化 → 正常，P0-15）；失敗只記 log，不擋後面的同步。
 		onFetched: async (projectId) => {
+			await workspaceSettings.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: checking the Workspace of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await changeSets.afterFetch(projectId)
 			await options.onFetched?.(projectId)
 		},
@@ -215,6 +237,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		setup,
 		fetcher,
 		changeSets,
+		workspaceSettings,
 		...(options.devProject ? { devProject: options.devProject } : {}),
 	})
 	return current
@@ -272,6 +295,7 @@ export async function transitionalProject(): Promise<ProjectContext> {
 export async function closeServerRuntime(): Promise<void> {
 	const runtime = current
 	current = undefined
+	if (runtime) setWorkspacePersonalTokenPolicy(undefined)
 	await runtime?.fetcher.close()
 	await runtime?.changeSets.close()
 	await runtime?.projects.close()

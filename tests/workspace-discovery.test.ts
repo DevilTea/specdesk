@@ -8,12 +8,11 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { runAccessCommand } from '../src/cli/access'
-import { runInitCommand } from '../src/cli/init'
 import { WORKSPACE_LAYOUT } from '../src/persistence/paths'
 import { type DiscoveryHost, selectWorkspace } from '../src/persistence/workspace-selection'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
-import { insideGitWorkTree } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { writeCurrentWorkspace } from './support/workspace-layout'
 
 /**
  * Workspace selection for every command that acts on a Workspace: the optional `--workspace <dir>`
@@ -63,7 +62,7 @@ async function makeDirectory(): Promise<string> {
 /** A repository holding a schemaVersion 5 Workspace in `.specdesk/`, with a nested subdirectory. */
 async function repositoryWithWorkspace(): Promise<Readonly<{ repository: string; root: string; nested: string }>> {
 	const repository = await makeDirectory()
-	expect(await runInitCommand({ cwd: repository, git: insideGitWorkTree(repository), stdout: () => undefined })).toBe(0)
+	await writeCurrentWorkspace(join(repository, '.specdesk'))
 	const nested = join(repository, 'packages', 'app', 'src')
 	await mkdir(nested, { recursive: true })
 	return { repository, root: join(repository, '.specdesk'), nested }
@@ -92,14 +91,14 @@ describe('Workspace discovery (no --workspace)', () => {
 		for (const cwd of [nested, root, join(root, '.specdesk')]) {
 			const selected = selectWorkspace({ cwd, discoveryHost: host(repository) }, POLICY)
 			expect(selected).toMatchObject({ ok: false, reason: 'unsupported_schema', message: expect.stringContaining(join(root, '.specdesk', 'workspace.json')) })
-			expect(selected).toMatchObject({ message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*schemaVersion 1.*specdesk init/u) })
+			expect(selected).toMatchObject({ message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*schemaVersion 1.*initialization change set/u) })
 		}
 	})
 
 	it('picks the nearest Workspace when Workspaces nest', async () => {
 		const { repository, root } = await repositoryWithWorkspace()
 		const inner = join(repository, 'packages', 'inner')
-		expect(await runInitCommand({ cwd: repository, workspace: join(inner, '.specdesk'), stdout: () => undefined })).toBe(0)
+		await writeCurrentWorkspace(join(inner, '.specdesk'))
 		expect(selectWorkspace({ cwd: join(inner, '.specdesk', 'views'), discoveryHost: host(repository) }, POLICY)).toMatchObject({ ok: true, root: join(inner, '.specdesk') })
 		expect(selectWorkspace({ cwd: join(repository, 'packages'), discoveryHost: host(repository) }, POLICY)).toMatchObject({ ok: true, root })
 	})
@@ -132,7 +131,7 @@ describe('Workspace discovery (no --workspace)', () => {
 describe('discovery trust boundary', () => {
 	it('examines the home directory but stops there when the walk would cross it', async () => {
 		const base = await makeDirectory()
-		expect(await runInitCommand({ cwd: base, git: insideGitWorkTree(base), stdout: () => undefined })).toBe(0)
+		await writeCurrentWorkspace(join(base, '.specdesk'))
 		const home = join(base, 'home')
 		const project = join(home, 'project')
 		await mkdir(project, { recursive: true })
@@ -147,14 +146,14 @@ describe('discovery trust boundary', () => {
 			})
 		}
 
-		expect(await runInitCommand({ cwd: home, git: insideGitWorkTree(home), stdout: () => undefined })).toBe(0)
+		await writeCurrentWorkspace(join(home, '.specdesk'))
 		expect(selectWorkspace({ cwd: project, discoveryHost: host(home) }, POLICY)).toEqual({ ok: true, root: join(home, '.specdesk'), layout: WORKSPACE_LAYOUT, discovered: true })
 	})
 
 	// Owner ruling https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18871377.
 	it('examines only the current directory when it is outside the home directory, with the trust check', async () => {
 		const base = await makeDirectory()
-		expect(await runInitCommand({ cwd: base, git: insideGitWorkTree(base), stdout: () => undefined })).toBe(0)
+		await writeCurrentWorkspace(join(base, '.specdesk'))
 		const home = join(base, 'home')
 		const elsewhere = join(base, 'elsewhere')
 		await mkdir(home)
@@ -182,7 +181,7 @@ describe('discovery trust boundary', () => {
 		const shared = join(base, 'shared')
 		await mkdir(shared)
 		await chmod(shared, 0o1777)
-		expect(await runInitCommand({ cwd: base, workspace: join(shared, '.specdesk'), stdout: () => undefined })).toBe(0)
+		await writeCurrentWorkspace(join(shared, '.specdesk'))
 		const nested = join(shared, 'project')
 		await mkdir(nested)
 
@@ -256,7 +255,7 @@ describe('explicit --workspace', () => {
 			expect(selectWorkspace({ cwd: repository, workspace }, POLICY), workspace).toMatchObject({
 				ok: false,
 				reason: 'unsupported_schema',
-				message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*specdesk init/u),
+				message: expect.stringMatching(/workspace\.schema_unsupported.*schemaVersion 4 .*initialization change set/u),
 			})
 			expect(selectWorkspace({ cwd: repository, workspace }, POLICY)).toMatchObject({ message: expect.stringContaining(join(root, '.specdesk')) })
 		}

@@ -11,6 +11,7 @@ import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projec
 import { DAY_MS, TOKEN_ERROR_HTTP_STATUS, TokenError, type TokenService } from '../platform/projects/tokens'
 import { getTokenService } from './platform-tokens'
 import { REPOSITORY_ERROR_HTTP_STATUS, RepositoryError } from '../platform/repositories/store'
+import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS, WorkspaceSettingsError } from '../platform/workspace/settings'
 import { requestPrincipal } from './access/http'
 import { auditQueryErrorBody, parseAuditQuery } from './audit-http'
 import { parseHttpPayload } from './authoring-http'
@@ -125,6 +126,11 @@ function errorResponse(event: H3Event, error: unknown) {
 		// 變更集（P0-11）的錯誤：git 的輸出已經寫進 log，不進回應。
 		const status = CHANGE_SET_ERROR_HTTP_STATUS[error.code]
 		return respond(event, status, { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
+	}
+	if (error instanceof WorkspaceSettingsError) {
+		// Workspace 設定（P0-15）：不合法的設定帶每一項的診斷。
+		const status = WORKSPACE_SETTINGS_ERROR_HTTP_STATUS[error.code]
+		return respond(event, status, { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }] })
 	}
 	if (error instanceof TokenError) {
 		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400

@@ -41,7 +41,7 @@ async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'specdesk-access-policy-'))
 	roots.push(root)
 	const persistence = openTestPersistence(root)
-	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
+	await createCurrentWorkspace(persistence)
 	const app = createWorkspaceApplicationSession(persistence)
 	return { root, persistence, app }
 }

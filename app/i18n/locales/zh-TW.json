@@ -487,12 +487,33 @@
       "missing_resource_kind": "缺少資源類型。"
     },
     "workspace": {
-      "empty_registry_key": "鍵不可為空白。",
-      "invalid_default_locale": "主要 Locale 必須是有效的語言標籤。",
+      "already_initialized": "這個變更集已經有 Workspace，請改用修改設定。",
+      "duplicate_entry": "同一個項目列了兩次。",
+      "duplicate_partition_name": "已經有同名的 Partition；同一個 Workspace 裡的 Partition 名稱不能重複。",
+      "invalid_approval_rule": "核准規則列出條件：幾位有這個分類核准權限的人，或幾位有某個職責的人。",
+      "invalid_branch": "這不是有效的分支名稱。",
+      "invalid_branch_pattern": "請填分支名稱或分支樣式，不能有空白。",
+      "invalid_change": "這次對 Workspace 設定的修改無效。",
+      "invalid_partition_id": "Partition 的 ID 由 specdesk 配發。",
+      "invalid_partition_name": "Partition 名稱是一行文字，1 到 100 個字元。",
       "invalid_schema_version": "Workspace 格式版本無效。",
-      "invalid_theme_entry": "每個主題都必須是物件。",
+      "invalid_settings": "這次修改之後，Workspace 設定會變得無效。",
+      "invalid_value": "這個設定不接受這個值。",
+      "last_partition": "Workspace 至少要留一個 Partition，請先新增另一個再刪除這個。",
       "manifest_missing": "Workspace 設定檔不存在或無法讀取。",
-      "schema_unsupported": "此版本的 specdesk 不支援這個 Workspace 的格式。"
+      "missing": "專案的預設分支上已經沒有 Workspace，請透過變更集還原。",
+      "missing_field": "缺少必要的設定。",
+      "no_partition": "Workspace 至少要有一個 Partition。",
+      "not_initialized": "這個變更集還沒有 Workspace，請先初始化。",
+      "partition_not_found": "這個 Workspace 裡沒有這個 Partition。",
+      "revision_conflict": "讀取之後 Workspace 設定已經改變，請重新載入再試一次。",
+      "schema_unsupported": "此版本的 specdesk 不支援這個 Workspace 的格式。",
+      "settings_unreadable": "目前讀不到 Workspace 設定。",
+      "too_many": "這份清單的項目太多。",
+      "unknown_category": "這不是內容分類。",
+      "unknown_field": "這不是 Workspace 設定。",
+      "unknown_module": "這不是選配模組；核心一律啟用。",
+      "unopenable": "Workspace 設定檔無法開啟。"
     },
     "events": {
       "stream_limit": "這個瀏覽器的即時更新連線數已達上限。此分頁改為定期檢查變更。"

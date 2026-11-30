@@ -262,7 +262,7 @@ async function requireWorkspace(workspace: string | undefined, cwd: string, sche
 	const selection = selectWorkspace({ ...(workspace === undefined ? {} : { workspace }), cwd }, schemaPolicy)
 	if (!selection.ok) {
 		if (selection.reason === 'not_found' || selection.reason === 'not_a_directory')
-			throw new AccessError('access.workspace_invalid', `${resolve(cwd, workspace ?? '.')} is not an initialized specdesk Workspace (no ${WORKSPACE_LAYOUT.manifestPath}). Run specdesk init first.`)
+			throw new AccessError('access.workspace_invalid', `${resolve(cwd, workspace ?? '.')} is not an initialized specdesk Workspace (no ${WORKSPACE_LAYOUT.manifestPath}). A Workspace is created through a project's initialization change set (D214).`)
 		throw new AccessError('access.workspace_invalid', selection.message)
 	}
 	const manifestPath = selection.layout.manifestPath
@@ -270,7 +270,7 @@ async function requireWorkspace(workspace: string | undefined, cwd: string, sche
 		await stat(resolveWorkspacePath(selection.root, manifestPath))
 	}
 	catch {
-		throw new AccessError('access.workspace_invalid', `${selection.root} is not an initialized specdesk Workspace (no ${manifestPath}). Run specdesk init first.`)
+		throw new AccessError('access.workspace_invalid', `${selection.root} is not an initialized specdesk Workspace (no ${manifestPath}). A Workspace is created through a project's initialization change set (D214).`)
 	}
 	return workspaceRealRoot(selection.root)
 }

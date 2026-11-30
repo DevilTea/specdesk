@@ -697,9 +697,12 @@ export class ProjectService {
 		return (await this.#transition(idOrSlug, actor, row => row.phase === 'setup' ? { phase: input.workspaceFound ? 'ready' : 'uninitialized' } : `The project is ${row.phase}; only a project being set up completes its setup.`))!
 	}
 
-	/** 初始化變更集 merge 之後（P0-15）：「未初始化」→「正常」。 */
-	async markInitialized(idOrSlug: string, actor: ProjectActor): Promise<ProjectView> {
-		return (await this.#transition(idOrSlug, actor, row => row.phase === 'uninitialized' ? { phase: 'ready' } : `The project is ${row.phase}; only an uninitialized project becomes ready.`))!
+	/**
+	 * 專案預設分支上出現 Workspace（初始化變更集 merge 之後，或有人直接 push，P0-15）：「未初始化」→「正常」（29 §8、
+	 * D181）。`details` 記進操作紀錄（例如看到 Workspace 的分支和 commit）。
+	 */
+	async markInitialized(idOrSlug: string, actor: ProjectActor, details: AuditDetails = {}): Promise<ProjectView> {
+		return (await this.#transition(idOrSlug, actor, row => row.phase === 'uninitialized' ? { phase: 'ready' } : `The project is ${row.phase}; only an uninitialized project becomes ready.`, undefined, details))!
 	}
 
 	/**

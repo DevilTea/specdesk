@@ -25,10 +25,11 @@ export function defineWorkspaceSchemaPolicy(policy: WorkspaceSchemaPolicy): Work
 /**
  * The message of every refusal of a Workspace whose `schemaVersion` is not the current one (Clause
  * 01a14928-275b-74d5-ad43-c82932e39cb3): it names the version read and the current version, and
- * suggests `specdesk init` in a new directory to start over.
+ * says how to start over: a new project whose Workspace comes from the initialization change set (`specdesk init` was
+ * removed, D214).
  */
 export function unsupportedSchemaVersionMessage(version: number, currentVersion: number): string {
-	return `Workspace schemaVersion ${version} is not supported: this specdesk reads only schemaVersion ${currentVersion}. To start over, run specdesk init in a new directory.`
+	return `Workspace schemaVersion ${version} is not supported: this specdesk reads only schemaVersion ${currentVersion}. To start over, create a new project and initialize its Workspace through the initialization change set.`
 }
 
 /**

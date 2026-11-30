@@ -57,7 +57,7 @@ beforeAll(async () => {
 	// P0-09：專案由 G0 建立，Workspace 在資料目錄裡的 clone。P0-06：和實際的伺服器一樣用平台資料庫查專案，開著的
 	// 串流依專案成員檢查。
 	g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
-		prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} }),
+		prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
 	})
 	root = await realpath(g0.workspaceRoot)
 	startServerRuntime({ projects: getProjectService, devProject: g0.slug })

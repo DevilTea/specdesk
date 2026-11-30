@@ -82,11 +82,27 @@ export type WorkspaceInTree =
 	| Readonly<{ state: 'present'; schemaVersion: unknown }>
 	| Readonly<{ state: 'invalid'; reason: string }>
 
+/** 某個 commit 的 manifest 內容（{@link readWorkspaceManifestInTree}）。 */
+export type WorkspaceManifestInTree =
+	| Readonly<{ state: 'absent' }>
+	| Readonly<{ state: 'present'; manifest: Record<string, unknown> }>
+	| Readonly<{ state: 'invalid'; reason: string }>
+
 /**
  * 某個 commit 的 `<workspacePath>/workspace.json`：路徑上每一層都要是目錄、manifest 要是一般檔案而且不超過
  * {@link MANIFEST_MAX_BYTES}；從 Git 物件讀，不碰工作目錄。`gitArgs` 選 repo（`--git-dir=…` 或空陣列配 `cwd`）。
  */
 export async function inspectWorkspaceInTree(session: GitSession, input: Readonly<{ gitArgs: readonly string[]; cwd?: string; revision: string; workspacePath: string }>): Promise<WorkspaceInTree> {
+	const read = await readWorkspaceManifestInTree(session, input)
+	return read.state === 'present' ? { state: 'present', schemaVersion: read.manifest.schemaVersion } : read
+}
+
+/**
+ * 某個 commit 的 manifest 內容（P0-15 讀某個分支或 commit 上的 Workspace 設定，D166）。檢查和
+ * {@link inspectWorkspaceInTree} 相同：路徑上每一層都要是目錄、manifest 是不超過大小上限的一般檔案、內容是 JSON 物件。
+ * git 讀不到 tree（例如 commit 不存在）也算 `invalid`。
+ */
+export async function readWorkspaceManifestInTree(session: GitSession, input: Readonly<{ gitArgs: readonly string[]; cwd?: string; revision: string; workspacePath: string }>): Promise<WorkspaceManifestInTree> {
 	const run = (args: readonly string[]) => session.run([...input.gitArgs, ...args], input.cwd === undefined ? {} : { cwd: input.cwd })
 	const segments = [...input.workspacePath.split('/'), 'workspace.json']
 	for (let index = 0; index < segments.length; index++) {
@@ -109,7 +125,7 @@ export async function inspectWorkspaceInTree(session: GitSession, input: Readonl
 		try {
 			const manifest = JSON.parse(blob.stdout) as unknown
 			if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) return { state: 'invalid', reason: `${partial} is not a JSON object` }
-			return { state: 'present', schemaVersion: (manifest as Record<string, unknown>).schemaVersion }
+			return { state: 'present', manifest: manifest as Record<string, unknown> }
 		}
 		catch {
 			return { state: 'invalid', reason: `${partial} is not valid JSON` }

@@ -27,7 +27,7 @@ async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'specdesk-live-events-unit-'))
 	cleanups.push(() => rm(root, { recursive: true, force: true }))
 	const persistence = openTestPersistence(root)
-	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
+	await createCurrentWorkspace(persistence)
 	const app = createWorkspaceApplicationSession(persistence)
 	const commits: CommittedResourceChange[][] = []
 	cleanups.push(persistence.onCanonicalCommit(changes => commits.push([...changes])))

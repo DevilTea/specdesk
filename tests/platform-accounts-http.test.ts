@@ -56,7 +56,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		await startPlatformDatabase(database.config)
 		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務它。
 		g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
-			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { i18n: { defaultLocale: 'en-US' }, adapters: [], viewports: {}, themes: {} }),
+			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
 		})
 		root = await realpath(g0.workspaceRoot)
 		startServerRuntime({ projects: getProjectService, devProject: g0.slug })

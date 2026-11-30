@@ -487,12 +487,33 @@
       "missing_resource_kind": "The resource kind is missing."
     },
     "workspace": {
-      "empty_registry_key": "Keys must not be empty.",
-      "invalid_default_locale": "The primary Locale must be a valid language tag.",
+      "already_initialized": "This change set already has a Workspace; change its settings instead.",
+      "duplicate_entry": "The same entry is listed twice.",
+      "duplicate_partition_name": "Another Partition already has this name; Partition names are unique in a Workspace.",
+      "invalid_approval_rule": "An approval rule lists conditions: a number of people with the category’s approval permission, or with a given role.",
+      "invalid_branch": "This is not a valid branch name.",
+      "invalid_branch_pattern": "A branch or branch pattern is a short name such as main or release/*.",
+      "invalid_change": "This change to the Workspace settings is not valid.",
+      "invalid_partition_id": "Partition IDs are assigned by specdesk.",
+      "invalid_partition_name": "A Partition name is one line of 1 to 100 characters.",
       "invalid_schema_version": "The Workspace format version is not valid.",
-      "invalid_theme_entry": "Each theme must be an object.",
+      "invalid_settings": "The Workspace settings would not be valid after this change.",
+      "invalid_value": "This setting has a value it does not accept.",
+      "last_partition": "A Workspace keeps at least one Partition; add another before removing this one.",
       "manifest_missing": "The Workspace settings file is missing or unreadable.",
-      "schema_unsupported": "This version of specdesk does not support this Workspace’s format."
+      "missing": "The project’s default branch has no Workspace any more; restore it through a change set.",
+      "missing_field": "A required setting is missing.",
+      "no_partition": "A Workspace has at least one Partition.",
+      "not_initialized": "This change set has no Workspace yet; initialize it first.",
+      "partition_not_found": "There is no such Partition in this Workspace.",
+      "revision_conflict": "The Workspace settings changed since you read them; reload and try again.",
+      "schema_unsupported": "This version of specdesk does not support this Workspace’s format.",
+      "settings_unreadable": "The Workspace settings cannot be read right now.",
+      "too_many": "This list has too many entries.",
+      "unknown_category": "This is not a content category.",
+      "unknown_field": "This is not a Workspace setting.",
+      "unknown_module": "This is not an optional module; the core is always enabled.",
+      "unopenable": "The Workspace settings file cannot be opened."
     },
     "events": {
       "stream_limit": "This browser already has the most live-update connections allowed. This tab checks for changes regularly instead."

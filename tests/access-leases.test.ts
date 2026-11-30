@@ -105,7 +105,7 @@ async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'specdesk-leases-'))
 	roots.push(root)
 	const persistence = openTestPersistence(root)
-	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} })
+	await createCurrentWorkspace(persistence)
 	// View 和 Review thread 隨後續階段的程式碼移出版控（D188）；租約只看位址，不需要資源存在。
 	const app = createWorkspaceApplicationSession(persistence)
 	return { app }
