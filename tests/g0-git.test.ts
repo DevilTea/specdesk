@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
-import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, inspectPrivateKey, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
+import { absoluteSearchPath, classifyGitFailure, gitTemporaryDirectory, inspectPrivateKey, isDubiousOwnership, redactGitOutput, withGitSession } from '../src/platform/git/isolated-git'
 import { removeStartupLeftovers, transitionalLeftovers } from '../src/server/projects/leftovers'
 import { inspectWorkspaceInTree, listRemoteRefs, parseLsRemote } from '../src/platform/git/operations'
 import { parseRemoteUrl, RemoteUrlError, resolveLocalGitDir } from '../src/platform/git/remote-url'
@@ -502,6 +502,11 @@ describe('git failures', () => {
 		// Linux 的 dash 執行 GIT_SSH_COMMAND 時，argv0 是整段指令，所以訊息開頭帶空白（CI 上實際的格式）。
 		expect(classifyGitFailure({ stderr: 'ssh -F /dev/null -o IdentityAgent=none: 1: ssh: not found\nfatal: Could not read from remote repository.' })).toBe('local')
 		expect(classifyGitFailure({ stderr: 'sh: 1: ssh: not found' })).toBe('local')
+		// 擁有者不符是本機的設定錯誤（D215），訊息裡的路徑像其他分類的字也一樣。
+		const dubious = 'fatal: detected dubious ownership in repository at \'/srv/Repository not found\'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory \'/srv/Repository not found\''
+		expect(classifyGitFailure({ stderr: dubious })).toBe('local')
+		expect(isDubiousOwnership(dubious)).toBe(true)
+		expect(isDubiousOwnership('fatal: not a git repository (or any of the parent directories): .git')).toBe(false)
 	})
 
 	it('classifies a missing ssh, with the message the shell really prints, as a local problem (F5)', async () => {

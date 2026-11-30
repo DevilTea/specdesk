@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
@@ -411,7 +412,6 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 	it('imports a private key without a passphrase, with the D27 warning', async () => {
 		const directory = join(base, `keys-${randomBytes(4).toString('hex')}`)
 		await mkdir(directory)
-		const { execFileSync } = await import('node:child_process')
 		execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'imported', '-f', join(directory, 'id')])
 		const p = await project()
 		await p.setup.configure(p.id, { remoteUrl: 'ssh://git@gitlab.example.com/group/imported.git' }, p.admin)
@@ -937,6 +937,42 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		}
 		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
 		expect(git(p.layout.clone, 'config', '--get', 'remote.origin.url').trim()).not.toBe('')
+	})
+
+	it('never deletes and clones again a clone that git refuses for its owner: records a local failure instead (D215)', async () => {
+		const { p, recloned } = await connected()
+		// 一般使用者建立不了屬於別人的 clone：在 PATH 前面放一個 git 包裝，在有標記的 clone 裡打開 git 自己的測試開關
+		// GIT_TEST_ASSUME_DIFFERENT_OWNER，git 就照真的擁有者不符回應「detected dubious ownership」。標記放在 .git 裡，
+		// 不影響 worktree 的內容；重新 clone 會刪掉它。
+		const wrapper = join(base, `foreign-owner-${randomBytes(4).toString('hex')}`)
+		await mkdir(wrapper)
+		const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+		await writeFile(join(wrapper, 'git'), `#!/bin/sh\nif [ -e "$(pwd)/.git/specdesk-test-foreign-owner" ]; then GIT_TEST_ASSUME_DIFFERENT_OWNER=1; export GIT_TEST_ASSUME_DIFFERENT_OWNER; fi\nexec '${realGit}' "$@"\n`, { mode: 0o755 })
+		const marker = join(p.layout.clone, '.git', 'specdesk-test-foreign-owner')
+		await writeFile(marker, '')
+		const savedPath = process.env.PATH
+		process.env.PATH = `${wrapper}:${savedPath ?? ''}`
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const watching = fetcher(p)
+			expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(watching.status(p.id)).toMatchObject({ ok: false, failure: 'local' })
+			expect(warn.mock.calls.flat().join('\n')).toMatch(/dubious ownership[\s\S]*D215/u)
+			// 再試一次也一樣：不重新 clone，clone 和標記都還在。
+			expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(existsSync(marker)).toBe(true)
+			expect(recloned).toEqual([])
+		}
+		finally {
+			warn.mockRestore()
+			process.env.PATH = savedPath
+		}
+		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+		const events = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action === 'project.fetch_failing' || event.action === 'project.recloned')
+		expect(events.map(event => [event.action, event.details])).toEqual([['project.fetch_failing', { failure: 'local' }]])
+		// 擁有者修正之後（拿掉標記）照常 fetch，也不重新 clone。
+		await rm(marker)
+		expect(await fetcher(p).fetchNow(p.id)).toEqual({ fetched: true })
 	})
 
 	it('keeps fetching the other projects on their intervals while one fetch is slow (bounded concurrency, one at a time per project)', async () => {

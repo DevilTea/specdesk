@@ -11,6 +11,8 @@ import { runAccessCommand } from '../src/cli/access'
 import {
 	acquireDataDirectoryGuard,
 	createInstanceHolder,
+	describeForeignOwnedPaths,
+	findForeignOwnedPaths,
 	INSTANCE_HOLDER_FILE,
 	INSTANCE_LOCK_FILE,
 	readInstanceHolder,
@@ -235,5 +237,76 @@ describe('platform admin CLI commands (D193)', () => {
 			const imports = [...source.matchAll(/from '([^']*instance-guard[^']*)'/gu)].map(match => match[1])
 			expect(imports.every(path => path!.endsWith('/instance-guard/holder')), `${file}: ${imports.join(', ')}`).toBe(true)
 		}
+	})
+})
+
+/**
+ * 擁有者檢查（25 §2、D215）：資料目錄和每個專案的 clone、worktree 都要屬於執行 specdesk 的使用者，否則啟動時拒絕，
+ * 說明怎麼修正擁有者。一般使用者建立不了屬於別人的檔案，所以用「目前的使用者是另一個 UID」模擬擁有者不符；
+ * 真的屬於其他 UID 的情況由容器映像的 smoke 涵蓋（scripts/smoke-image.mjs）。
+ */
+describe.skipIf(process.getuid === undefined)('the data directory owner check (D215)', () => {
+	const uid = process.getuid!()
+	const otherUid = uid + 1
+
+	async function homeWithProject(): Promise<string> {
+		const home = await makeHome()
+		await mkdir(join(home, 'projects', 'p1', 'clone', '.git'), { recursive: true })
+		await mkdir(join(home, 'projects', 'p1', 'worktrees', 'c1'), { recursive: true })
+		await mkdir(join(home, 'projects', 'p2'), { recursive: true })
+		return home
+	}
+
+	it('finds nothing when the data directory, the clones and the worktrees belong to the current user', async () => {
+		const home = await homeWithProject()
+		expect(findForeignOwnedPaths(home, uid)).toEqual([])
+		acquireDataDirectoryGuard({ dataDirectory: home, holder: createInstanceHolder({ dataDirectory: home }), uid }).release()
+	})
+
+	it('lists the data directory, each clone with its .git and each worktree that another user owns', async () => {
+		const home = await homeWithProject()
+		const clone = join(home, 'projects', 'p1', 'clone')
+		expect(findForeignOwnedPaths(home, otherUid)).toEqual([
+			{ path: home, uid },
+			{ path: clone, uid },
+			{ path: join(clone, '.git'), uid },
+			{ path: join(home, 'projects', 'p1', 'worktrees', 'c1'), uid },
+		])
+	})
+
+	it('refuses to start before writing anything, naming the paths and how to give them back (exit status 2 in the server)', async () => {
+		const home = await homeWithProject()
+		let refused: { code?: string; message: string } | undefined
+		try {
+			acquireDataDirectoryGuard({ dataDirectory: home, holder: createInstanceHolder({ dataDirectory: home }), uid: otherUid }).release()
+		}
+		catch (error) {
+			refused = { code: (error as { code?: string }).code, message: (error as Error).message }
+		}
+		expect(refused?.code).toBe('instance.data_directory_owner')
+		expect(refused?.message).toContain(join(home, 'projects', 'p1', 'clone'))
+		expect(refused?.message).toContain(`chown -R ${otherUid}`)
+		expect(refused?.message).toContain('safe.directory')
+		expect(existsSync(join(home, INSTANCE_LOCK_FILE))).toBe(false)
+		expect(existsSync(join(home, INSTANCE_HOLDER_FILE))).toBe(false)
+	})
+
+	it('does not check a data directory that does not exist yet: the server creates it, owned by the current user', async () => {
+		const home = await makeHome()
+		expect(findForeignOwnedPaths(home, otherUid)).toEqual([])
+		acquire(home).release()
+	})
+
+	it('skips the check where the platform has no user ids (uid null)', async () => {
+		const home = await homeWithProject()
+		acquireDataDirectoryGuard({ dataDirectory: home, holder: createInstanceHolder({ dataDirectory: home }), uid: null }).release()
+	})
+
+	it('lists at most ten paths and counts the rest', async () => {
+		const home = await makeHome()
+		for (let index = 0; index < 12; index += 1) await mkdir(join(home, 'projects', `p${String(index).padStart(2, '0')}`, 'clone'), { recursive: true })
+		const found = findForeignOwnedPaths(home, otherUid)
+		expect(found).toHaveLength(13)
+		expect(describeForeignOwnedPaths(home, otherUid, undefined, found)).toContain('and 3 more')
 	})
 })

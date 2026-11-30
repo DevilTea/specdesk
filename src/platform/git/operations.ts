@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 
-import { classifyGitFailure, errorTail, type GitFailureClass, type GitResult, type GitSession } from './isolated-git'
+import { classifyGitFailure, errorTail, isDubiousOwnership, type GitFailureClass, type GitResult, type GitSession } from './isolated-git'
 
 /**
  * 專案 G0 和定期 fetch 用到的 git 操作（23 §2 第 3–5 點、§2 第 6 點、D87、D166、D175），都在隔離的 git session 裡
@@ -64,14 +64,19 @@ export async function remoteHeadBranch(session: GitSession, clone: string, targe
 }
 
 /**
- * clone 能不能用：`git rev-parse --git-dir` 是 `.git`、而且有 `origin` 遠端。`.git` 不見、`config` 壞掉這類
- * 本機的問題都算不能用，由呼叫端重新 clone（23 §6），不當成遠端的失敗。
+ * clone 的狀態：
+ * - `usable`：`git rev-parse --git-dir` 是 `.git`、而且有 `origin` 遠端；
+ * - `unusable`：`.git` 不見、`config` 壞掉這類本機的問題，由呼叫端重新 clone（23 §6），不當成遠端的失敗；
+ * - 擁有者不符（git 回應 `detected dubious ownership`）：clone 本身沒有壞，是本機的設定錯誤（D215）。回傳 `local` 的
+ *   {@link GitFailure}，呼叫端只記錄並標出，**絕不**刪掉重新 clone。
  */
-export async function isUsableClone(session: GitSession, clone: string): Promise<boolean> {
+export async function inspectClone(session: GitSession, clone: string): Promise<'usable' | 'unusable' | GitFailure> {
 	const gitDir = await session.run(['rev-parse', '--git-dir'], { cwd: clone })
-	if (!gitDir.ok || gitDir.stdout.trim() !== '.git') return false
+	if (!gitDir.ok && isDubiousOwnership(gitDir.stderr)) return failureOf(gitDir)
+	if (!gitDir.ok || gitDir.stdout.trim() !== '.git') return 'unusable'
 	const origin = await session.run(['config', '--get', 'remote.origin.url'], { cwd: clone })
-	return origin.ok && origin.stdout.trim() !== ''
+	if (!origin.ok && isDubiousOwnership(origin.stderr)) return failureOf(origin)
+	return origin.ok && origin.stdout.trim() !== '' ? 'usable' : 'unusable'
 }
 
 /** Workspace manifest 最多幾個位元組。 */

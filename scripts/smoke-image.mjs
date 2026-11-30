@@ -236,7 +236,8 @@ async function imageSmoke(image) {
 		assert(!config.Env.some(entry => /^SPECDESK_(SECRET_KEY|DATABASE_URL)/u.test(entry)), 'the image carries a secret in its environment')
 
 		// 執行環境的版本（P0-09、P0-11 的需求：Node 24.11 以上、git 2.32 以上、ssh、ssh-keygen、ssh-keyscan）。
-		const tools = docker(['run', '--rm', '--entrypoint', 'sh', image, '-c', 'node --version; git --version; id -u; id -g; command -v ssh ssh-keygen ssh-keyscan tini']).stdout.trim().split('\n')
+		// dash（Ubuntu 的 sh）的 `command -v` 只看第一個參數，所以一個一個問；少一個就結束代碼非 0。
+		const tools = docker(['run', '--rm', '--entrypoint', 'sh', image, '-c', 'set -e; node --version; git --version; id -u; id -g; for tool in ssh ssh-keygen ssh-keyscan tini; do command -v "$tool"; done']).stdout.trim().split('\n')
 		const [node, git, uid, gid] = tools
 		const [nodeMajor, nodeMinor] = node.slice(1).split('.').map(Number)
 		const [gitMajor, gitMinor] = /git version (\d+)\.(\d+)/u.exec(git).slice(1).map(Number)
@@ -252,8 +253,9 @@ async function imageSmoke(image) {
 		assert(originless.status === 2 && originless.stderr.includes('listens on every network interface'), `the container started without an origin: ${originless.status}\n${originless.stderr}`)
 		log('the container refuses to start without SPECDESK_SECRET_KEY and without an origin (exit status 2)')
 
-		// 資料目錄和遠端放在主機的暫存目錄，擁有者是執行 smoke 的使用者（不是 10001）、權限 0777：模擬 volume 的擁有者
-		// 和容器裡的使用者不同。clone 和 worktree 由容器裡的服務使用者建立。金鑰用 _FILE 提供（29 §4）。
+		// 資料目錄和遠端放在主機的暫存目錄。一開始兩者都屬於執行 smoke 的使用者（不是 10001）、權限 0777：資料目錄的
+		// 擁有者不是服務使用者，伺服器要拒絕啟動（D215）；改成 10001 之後才啟動。遠端不檢查擁有者，維持 0777，容器裡的
+		// 服務使用者在裡面建立 bare repo。金鑰用 _FILE 提供（29 §4）。
 		const dataDirectory = join(work, 'data')
 		const remoteDirectory = join(work, 'remote')
 		mkdirSync(dataDirectory)
@@ -280,6 +282,14 @@ async function imageSmoke(image) {
 		}
 		const exec = (name, args, options = {}) => docker(['exec', ...(options.root ? ['-u', '0'] : []), ...(options.env ?? []).flatMap(entry => ['-e', entry]), name, ...args], options)
 
+		// 擁有者檢查（D215）：資料目錄屬於其他 UID 時拒絕啟動（狀態碼 2），說明怎麼修正，不寫入任何東西。
+		const foreignHome = docker(['run', '--rm', ...runArgs.slice(2), image], { allowFailure: true, timeoutMs: 120_000 })
+		assert(foreignHome.status === 2 && foreignHome.stderr.includes('has paths that another user owns') && foreignHome.stderr.includes('chown -R 10001'), `the container started on a data directory another user owns: ${foreignHome.status}\n${foreignHome.stderr}`)
+		assert(!existsSync(join(dataDirectory, 'instance.lock')), 'the refused container wrote into the data directory')
+		log(`owner check: a data directory owned by uid ${statSync(dataDirectory).uid} is refused at startup (exit status 2, instance.data_directory_owner)`)
+		const chownAsRoot = (path, owner) => docker(['run', '--rm', '-u', '0', '-v', `${path}:/target`, '--entrypoint', 'chown', image, '-R', owner, '/target'])
+		chownAsRoot(dataDirectory, `${SERVICE_UID}:${SERVICE_UID}`)
+
 		const first = 'specdesk-image-smoke-1'
 		const alive = start(first)
 		await waitForHealth(origin, 120_000, alive)
@@ -299,15 +309,29 @@ async function imageSmoke(image) {
 
 		// Git 的擁有者檢查（25 §2 的〔推論〕）。
 		const clone = `${DATA_DIRECTORY}/projects/${flow.projectId}/clone`
-		const dataOwner = statSync(dataDirectory).uid
 		const cloneOwner = exec(first, ['stat', '-c', '%u', clone]).stdout.trim()
 		assert(cloneOwner === SERVICE_UID, `the clone is owned by uid ${cloneOwner}, expected ${SERVICE_UID}`)
-		log(`owner check: the data directory belongs to uid ${dataOwner} on the host, the clone to uid ${cloneOwner}; G0, the change set and its worktree worked`)
+		log(`owner check: the clone the server made belongs to uid ${cloneOwner}; G0, the change set and its worktree worked`)
 		const asService = exec(first, ['git', '-C', clone, 'status', '--porcelain'], { env: gitEnvironment, allowFailure: true })
 		assert(asService.status === 0, `git as the service user failed in the clone: ${asService.stderr}`)
 		const asRoot = exec(first, ['git', '-C', clone, 'status', '--porcelain'], { root: true, env: gitEnvironment, allowFailure: true })
 		assert(asRoot.status === 128 && asRoot.stderr.includes('dubious ownership'), `git as root in the service user's clone did not hit the ownership check: ${asRoot.status}\n${asRoot.stderr}`)
 		log('owner check: git as uid 10001 works in the clone; git as root in the same clone is refused with "detected dubious ownership"')
+
+		// 執行中 clone 的擁有者變了（D215）：fetch 記成本機的失敗並標出，不刪掉 clone、不重新 clone；改回來之後恢復。
+		exec(first, ['chown', '-R', '4242:4242', clone], { root: true })
+		await flow.http.call('POST', `/api/projects/smoke/change-sets/${flow.changeSetId}/sync`, undefined, ANY_STATUS)
+		const foreignFetch = (await flow.http.call('GET', '/api/projects/smoke/repository')).body.fetch
+		assert(foreignFetch?.ok === false && foreignFetch.failure === 'local', `a fetch in a clone another user owns did not fail as local: ${JSON.stringify(foreignFetch)}`)
+		const keptClone = exec(first, ['sh', '-c', `test -f ${clone}/.git/HEAD && stat -c %u ${clone}`], { root: true }).stdout.trim()
+		assert(keptClone === '4242', `the clone was replaced (owner ${keptClone}) instead of kept`)
+		const runtimeLog = docker(['logs', first])
+		assert(/dubious ownership[\s\S]*D215/u.test(`${runtimeLog.stdout}\n${runtimeLog.stderr}`), 'the server log does not explain the ownership failure')
+		exec(first, ['chown', '-R', `${SERVICE_UID}:${SERVICE_UID}`, clone], { root: true })
+		await flow.http.call('POST', `/api/projects/smoke/change-sets/${flow.changeSetId}/sync`)
+		const recoveredFetch = (await flow.http.call('GET', '/api/projects/smoke/repository')).body.fetch
+		assert(recoveredFetch?.ok === true && !recoveredFetch.recloned, `fetching did not recover after the owner was fixed: ${JSON.stringify(recoveredFetch)}`)
+		log('owner check: a clone that another user owns at runtime fails the fetch as local, is kept (not deleted, not cloned again), and fetching recovers once the owner is fixed')
 
 		// 參考資料（不判定成敗）：本機遠端屬於別的使用者時（例如從主機掛載進來的 repo），G0 的驗證會怎樣。
 		await reference('a local remote owned by uid 4242', async () => {
@@ -343,18 +367,14 @@ async function imageSmoke(image) {
 		await flow.http.call('POST', `/api/projects/smoke/change-sets/${flow.changeSetId}/sync`)
 		log('Recreate: the old container stopped cleanly (exit 0); a new container on the same data directory kept the session, the change set and its approval, and fetched and synced in the existing clone')
 
-		// 參考資料（不判定成敗）：以 root 執行同一個資料目錄時，git 的擁有者檢查擋下服務使用者建立的 clone，伺服器會怎樣處理。
-		// 這一步會讓 root 在資料目錄裡留下檔案，所以放在最後。
+		// 以 root 執行同一個資料目錄（D215）：資料目錄和 clone 屬於 10001，伺服器拒絕啟動（狀態碼 2），clone 原封不動。
 		docker(['stop', '--time', '30', recreated], { timeoutMs: 60_000 })
-		await reference('the server run as root on the same data directory', async () => {
-			const asRootName = 'specdesk-image-smoke-root'
-			await waitForHealth(origin, 120_000, start(asRootName, ['-u', '0']))
-			const rootSync = await flow.http.call('POST', `/api/projects/smoke/change-sets/${flow.changeSetId}/sync`, undefined, ANY_STATUS)
-			const ownerAfterRoot = exec(asRootName, ['stat', '-c', '%u', clone], { allowFailure: true }).stdout.trim()
-			const rootLog = docker(['logs', asRootName], { allowFailure: true })
-			const lines = `${rootLog.stdout}\n${rootLog.stderr}`.split('\n').filter(line => /dubious|clone/iu.test(line)).slice(-8)
-			return `sync answered HTTP ${rootSync.status} ${JSON.stringify(rootSync.body)}; the clone is now owned by uid ${ownerAfterRoot || '?'} (was ${SERVICE_UID}); server log lines: ${JSON.stringify(lines)}`
-		})
+		const asRoot0 = docker(['run', '--rm', '-u', '0', ...runArgs.slice(2), image], { allowFailure: true, timeoutMs: 120_000 })
+		const ownerAfterRoot = docker(['run', '--rm', '-u', '0', '-v', `${dataDirectory}:${DATA_DIRECTORY}`, '--entrypoint', 'stat', image, '-c', '%u', clone]).stdout.trim()
+		await reference('the server run as root on the same data directory', async () => `exit status ${asRoot0.status}; the clone is owned by uid ${ownerAfterRoot} afterwards; stderr: ${asRoot0.stderr.trim().split('\n').filter(line => line.includes('another user owns')).join(' ') || firstLine(asRoot0.stderr)}`)
+		assert(asRoot0.status === 2 && asRoot0.stderr.includes('has paths that another user owns') && asRoot0.stderr.includes('runs as uid 0'), `the server ran as root on the service user's data directory: ${asRoot0.status}\n${asRoot0.stderr}`)
+		assert(ownerAfterRoot === SERVICE_UID, `the clone changed owner to ${ownerAfterRoot} after the root run`)
+		log('owner check: run as root, the server refuses to start on the service user\'s data directory and leaves the clone alone')
 
 		log('Image smoke passed.')
 	}

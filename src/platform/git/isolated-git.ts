@@ -140,9 +140,19 @@ export function errorTail(text: string): string {
 	return tail.length > ERROR_TAIL_CHARACTERS ? tail.slice(-ERROR_TAIL_CHARACTERS) : tail
 }
 
+/**
+ * git 因為 repo 的擁有者不是目前的使用者而拒絕執行（`detected dubious ownership`，safe.directory 的檢查）。specdesk 不放寬
+ * 這個檢查（D215）；這是本機的設定錯誤，不是 repo 壞了，也不是遠端的問題。
+ */
+export function isDubiousOwnership(stderr: string): boolean {
+	return /detected dubious ownership in repository/iu.test(stderr)
+}
+
 /** 依 git 和 ssh 的錯誤訊息判斷失敗的原因（`LC_ALL=C`）。 */
 export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?: boolean }>): GitFailureClass {
 	const text = result.stderr
+	// 擁有者不符是本機的設定錯誤（D215）：先判斷，訊息裡其他的字（例如 repo 路徑）不會讓它被當成別的分類。
+	if (isDubiousOwnership(text)) return 'local'
 	if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key is known for|No [A-Z0-9]+ host key is known/iu.test(text)) return 'host_key'
 	if (/Permission denied \(|Authentication failed|HTTP Basic: Access denied|could not read (?:Username|Password)|terminal prompts disabled|returned error: 40[13]\b|Invalid username or (?:password|token)|Write access to repository not granted|Permission to \S+ denied|You are not allowed to (?:push|download)|access denied|Bad credentials|invalid credentials|The provided password or token is incorrect|marked as read only|does not have write access/iu.test(text)) return 'auth'
 	// 本機的狀態（clone 的 `.git` 或 `origin` 不見、找不到 ssh 執行檔）不是遠端找不到 repo，不能算認證失效。

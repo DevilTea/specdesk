@@ -200,13 +200,18 @@ specdesk 不會自動信任第一次連線（D201）。G0 精靈連到遠端取�
 
 ## Git 的擁有者檢查
 
-git 會拒絕在「擁有者不是目前使用者」的 repo 裡執行（`detected dubious ownership`）。specdesk 的 clone 和 worktree 都由容器裡的服務使用者（UID 10001）建立，只要執行 specdesk 的始終是同一個 UID，就不會遇到這個檢查。資料目錄本身的擁有者不同（例如 bind mount 的目錄屬於主機上的其他使用者，但 UID 10001 可以寫入）也沒關係，git 只檢查 repo 本身。
+git 會拒絕在「擁有者不是目前使用者」的 repo 裡執行（`detected dubious ownership`）。specdesk 不設定 `safe.directory`，不放寬這個檢查（D215）。specdesk 的 clone 和 worktree 都由容器裡的服務使用者（UID 10001）建立，只要執行 specdesk 的始終是同一個 UID，就不會遇到這個檢查。
 
-會遇到的情況，以及要避免的做法：
+specdesk 自己也會檢查（D215）：
 
-- **用其他 UID 或 root 執行容器**（`user:`、`docker run -u`、Kubernetes 的 `runAsUser`）：之前建立的 clone 都不屬於新的 UID。以 root 執行還會在資料目錄裡留下 root 的檔案，之後用 UID 10001 啟動時寫不進去。一律用映像預設的 UID 10001；Kubernetes 設定 `runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`。
+- **啟動時**：資料目錄本身、每個專案的 clone（和其中的 `.git`）、每個變更集的 worktree 都要屬於執行 specdesk 的使用者，否則拒絕啟動（狀態碼 2），訊息列出擁有者不符的路徑和修正方法（`chown -R 10001:10001 …`）。所以 bind mount 的資料目錄一定要先改成 UID 10001，只是讓 10001 可以寫入還不夠。
+- **執行中**：git 回應 dubious ownership 時（例如有人在執行中改了擁有者），當成本機的設定錯誤：fetch 記成失敗（分類 `local`），log 說明原因，專案的 fetch 狀態標出來；specdesk 絕不刪掉 clone 重新 clone。修正擁有者之後，下一次 fetch 就恢復。
+
+要避免的做法：
+
+- **用其他 UID 或 root 執行容器**（`user:`、`docker run -u`、Kubernetes 的 `runAsUser`）：資料目錄不屬於新的 UID，specdesk 會拒絕啟動。一律用映像預設的 UID 10001；Kubernetes 設定 `runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`。
 - **還原備份沒有保留擁有者**：見上面的「備份和還原」。
-- **用 root 進容器手動操作 git**（`docker compose exec -u 0 specdesk git …`）：會被這個檢查擋下。需要手動檢查時用預設的使用者。
+- **用 root 進容器手動操作 git**（`docker compose exec -u 0 specdesk git …`）：會被 git 的檢查擋下。需要手動檢查時用預設的使用者。
 
 ## Kubernetes
 
@@ -215,6 +220,7 @@ git 會拒絕在「擁有者不是目前使用者」的 repo 裡執行（`detect
 - `replicas: 1`、`strategy: { type: Recreate }`（D191）。
 - 資料目錄用 `ReadWriteOnce` 的 PersistentVolumeClaim，放在支援檔案鎖的本機磁碟類型。
 - `securityContext`：`runAsUser: 10001`、`runAsGroup: 10001`、`fsGroup: 10001`、`runAsNonRoot: true`。
+- volume 的根目錄通常屬於 root（`fsGroup` 只改群組），擁有者檢查會拒絕啟動（D215）。把 `SPECDESK_HOME` 設成 volume 裡一個還不存在的子目錄（例如 volume 掛在 `/var/lib/specdesk`，`SPECDESK_HOME=/var/lib/specdesk/data`），由 specdesk 以 UID 10001 建立；或用 initContainer 執行 `chown 10001:10001`。
 - 機密用 Secret 掛成檔案，搭配 `SPECDESK_SECRET_KEY_FILE`。
 - readiness 和 liveness probe 都用 `GET /api/health`。kubelet 的 `httpGet` 從節點連進來，預設的 `Host` 是 Pod 的 IP，不是設定的 origin，會被回 `421`；改用 `exec` probe（和映像的 `HEALTHCHECK` 同一個指令，從容器裡連 `127.0.0.1`），或在 `httpGet` 的 `httpHeaders` 把 `Host` 設成 origin 的主機名稱。
 - `terminationGracePeriodSeconds` 至少 30 秒。
