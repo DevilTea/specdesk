@@ -217,6 +217,7 @@ Specdesk-Merged-By: 林小美 <account:0192…>
 - **`Specdesk-Kind`**：
   - `change-set`、`branch-merge`；
   - `merge-change-set`：另外帶 `Change-Set` 和 `Approved-By`；
+  - `change-set` 和 `merge-change-set` 的最後一行是 `Specdesk-Signature`，服務對這個 merge commit 的 HMAC 簽章（D216）；
   - `archive`：系統歸檔（D74），沒有人的欄位；
   - `change-set-backup`：變更集的遠端備份（D87），帶 `Change-Set`、`Target`、`Created-By`，以及 `Title`、`Author`（每位寫入者一行）、`Base`（D184）。還沒解的衝突每個一行 `Specdesk-Conflict: <我方版本的 commit> <Workspace 內的路徑>`，那個 commit 也是備份 commit 的 parent 之一〔推得：D87、D176，見 [23](23-git-team-server.md) §3〕。`Specdesk-Sequence` 記備份當時的寫入序號（D182）。最後一行是 `Specdesk-Signature`，服務對這個備份的 HMAC 簽章（D210）。
 - **身分**（D129）：寫成「顯示名稱 `<account:內部 ID>`」。透過 token 時加上 `via agent-token:ID` 或 `via personal-token:ID`；在 Workbench 登入操作時不加（D85）。
