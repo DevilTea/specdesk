@@ -22,6 +22,7 @@
 - **備份**〔共識：D87；D134 修訂〕：還沒 merge 的變更集會自動備份到遠端，但資料庫（帳號、成員、職責、token、加密的 Git 認證、進行中的留言串、操作紀錄）不在裡面。部署文件要建議定期備份：使用 SQLite 時備份資料目錄，使用 PostgreSQL 時備份資料庫；`SPECDESK_SECRET_KEY` 要另外保管，遺失時資料庫裡的 Git 認證就解不開（D120、D121）。備份用的是 `specdesk/<id>` 分支時，說明怎麼讓規格 repo 的 CI 略過它們（例如 GitLab 的 `workflow: rules`、GitHub Actions 的 `branches-ignore`）。
 - **Git 的擁有者檢查**〔推得：D25、D215；P0-19 的 CI 驗證〕：服務自己 clone，clone 和 worktree 的擁有者是容器內的服務使用者，git 的檢查會通過；資料目錄本身要屬於服務使用者。映像固定用 UID/GID 10001 執行。從主機掛載進來、擁有者不同的本機 repo 當遠端時，git 一樣會拒絕，G0 不會通過；本機遠端本來就只給試用和測試（見 [23](23-git-team-server.md) §2）。
   - **擁有者不符時**〔共識：D215〕：服務不設定 safe.directory，不放寬 git 的檢查。啟動時檢查資料目錄和每個 clone 的擁有者是目前執行的使用者，不是就拒絕啟動，並附上修正擁有者的指引；執行中 git 回應 dubious ownership 時當成本機設定錯誤，只記錄並標出，絕不刪掉重新 clone。部署文件要求不要換執行的 UID，還原備份時保留擁有者。
+    - 同一個精神也適用於：執行中 worktree 的擁有者不符，以及 git 因本機檔案權限失敗（例如 Permission denied）。這些都是本機設定錯誤，只記錄並標出，不搬開、不刪掉重新 clone。啟動檢查涵蓋資料目錄、`projects/` 和各專案目錄、clone 和 worktree 的目錄，以及 git 的中繼資料檔（`HEAD`、`config`）；不逐一檢查每個物件檔〔推得：D215〕。
 - **網路**：
   - 容器內 listen `0.0.0.0`，必須用環境變數設定對外網址和允許的 origin（D121、D134）。
   - 只提供 plain HTTP，TLS 由 reverse proxy 處理；compose 範例附上 proxy。
