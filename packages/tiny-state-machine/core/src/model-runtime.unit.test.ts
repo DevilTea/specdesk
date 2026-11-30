@@ -763,3 +763,65 @@ describe('typeScript consumer contracts', () => {
 			.toBe(false)
 	})
 })
+
+it('represents a union of possible FSM IDs as alternative snapshots, not simultaneous keys', () => {
+	const id: 'alpha' | 'beta' = ['alpha', 'beta'][0] as 'alpha' | 'beta'
+	const definition = valid(define({
+		kind: 'fsm',
+		id,
+		initial: 'idle',
+		states: { idle: { on: { run: 'done' } }, done: { type: 'final' } },
+	}))
+	const runtime = createRuntime(definition)
+	expectTypeOf(runtime.currentState)
+		.toEqualTypeOf<{ readonly alpha: 'idle' | 'done' } | { readonly beta: 'idle' | 'done' }>()
+	runtime.onTransition({ event: 'run' }, ({ transition }) => {
+		expectTypeOf(transition.target)
+			.toEqualTypeOf<{ readonly alpha: 'done' } | { readonly beta: 'done' }>()
+		if (false) {
+			// @ts-expect-error a runtime does not have both possible root IDs
+			const both: { alpha: 'done', beta: 'done' } = transition.target
+			void both
+		}
+		expect(transition.target)
+			.toEqual({ alpha: 'done' })
+	})
+	runtime.onTransition({ target: { alpha: 'done' } }, ({ transition }) => {
+		expect(transition.target)
+			.toEqual({ alpha: 'done' })
+	})
+	expect(runtime.currentState)
+		.toEqual({ alpha: 'idle' })
+	runtime.send('run')
+	expect(runtime.currentState)
+		.toEqual({ alpha: 'done' })
+})
+
+it('accepts own data filters with null prototypes and rejects malformed proxy descriptors', () => {
+	const runtime = createRuntime(valid(define(root)))
+	const matched = vi.fn()
+	const filter = Object.assign(Object.create(null), {
+		event: 'start',
+		source: Object.assign(Object.create(null), { foreground: Object.assign(Object.create(null), { file: 'idle' }) }),
+	})
+	Reflect.apply(runtime.onTransition, null, [filter, matched])
+	const disappearing = new Proxy({}, {
+		ownKeys: () => ['event'],
+		getOwnPropertyDescriptor: () => undefined,
+	})
+	expect(() => Reflect.apply(runtime.onTransition, null, [disappearing, matched]))
+		.toThrow('Invalid transition filter.')
+	runtime.send('start')
+	expect(matched)
+		.toHaveBeenCalledTimes(1)
+})
+
+it('rejects a symbol-named filter even when its string description resembles a supported key', () => {
+	const runtime = createRuntime(valid(define(root)))
+	const handler = vi.fn()
+	const filter = { [Symbol('event')]: 'start', event: 'start' }
+	expect(() => Reflect.apply(runtime.onTransition, null, [filter, handler]))
+		.toThrow('Invalid transition filter.')
+	runtime.send('start')
+	expect(handler).not.toHaveBeenCalled()
+})

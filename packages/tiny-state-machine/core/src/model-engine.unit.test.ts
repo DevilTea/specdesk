@@ -4,7 +4,7 @@ import type { Evaluation, Snapshot, TransitionResult } from './model-engine'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { compileConfig } from './model-compiler'
-import { enabledEvents, EngineBudget, EngineBudgetExceeded, evaluateTransition, initialSnapshot, isFinalSnapshot } from './model-engine'
+import { enabledEvents, EngineBudget, EngineBudgetExceeded, evaluateTransition, initialSnapshot, isFinalSnapshot, snapshotKey } from './model-engine'
 
 function compile(config: Config): CompiledModel {
 	const compilation = compileConfig(config)
@@ -616,4 +616,37 @@ describe('independent bounded reference model', () => {
 			}
 		}), { seed: 20261130, numRuns: 300 })
 	})
+})
+
+it('canonicalizes arbitrary own-key order and bounds recursive key construction', () => {
+	const a = JSON.parse('{"x.y":"s","__proto__":{"":"x"},"2":"z","10":"a"}') as Snapshot
+	const b = JSON.parse('{"10":"a","2":"z","__proto__":{"":"x"},"x.y":"s"}') as Snapshot
+	const c = JSON.parse('{"x":{"y":"s"},"__proto__":{"":"x"},"2":"z","10":"a"}') as Snapshot
+	expect(snapshotKey(a, budget()))
+		.toBe(snapshotKey(b, budget()))
+	expect(snapshotKey(a, budget())).not.toBe(snapshotKey(c, budget()))
+	expect(snapshotKey({ a: 'b' }, budget())).not.toBe(snapshotKey({ a: { b: '' } }, budget()))
+	expect(() => snapshotKey(a, budget(100, 1)))
+		.toThrow('Engine depth budget exhausted.')
+	expect(() => snapshotKey(a, budget(100, 2))).not.toThrow()
+})
+
+it('enforces depth during final and enabled-event inspection independently of snapshot construction', () => {
+	const model = compile({
+		kind: 'composition',
+		id: 'root',
+		defs: { download },
+		members: { child: 'download' },
+		events: { start: [{ member: 'child', event: 'start' }] },
+		finalMembers: ['child'],
+	})
+	const state = initial(model)
+	expect(() => isFinalSnapshot(model, state, budget(100, 0)))
+		.toThrow('Engine depth budget exhausted.')
+	expect(() => enabledEvents(model, state, budget(100, 0)))
+		.toThrow('Engine depth budget exhausted.')
+	expect(isFinalSnapshot(model, state, budget(100, 1)))
+		.toBe(false)
+	expect(enabledEvents(model, state, budget(100, 1)))
+		.toEqual(['start'])
 })

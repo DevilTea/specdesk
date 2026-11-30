@@ -45,8 +45,10 @@ type NodeState<C, Env extends Scope, Depth extends readonly unknown[]>
 					: { readonly [K in keyof TextMap<M>]: ResolveNode<TextMap<M>[K], readonly [LocalScope<C>, ...Env], readonly [...Depth, 0]> }
 				: UnknownNode
 
+type RootFSMState<I extends string, S> = I extends unknown ? { readonly [K in I]: S } : never
+
 type RootState<C> = C extends FSMConfig
-	? { readonly [K in C['id']]: StateKey<C> }
+	? RootFSMState<C['id'], StateKey<C>>
 	: C extends { readonly kind: 'composition' } ? Extract<NodeState<C, [], []>, Snapshot>
 		: Snapshot
 
@@ -101,9 +103,11 @@ type NarrowEdge<C extends FSMConfig, F, E = DeclaredEdges<C>> = E extends RawEdg
 			: never
 	: never
 
-type RenderEdge<C extends FSMConfig, E> = E extends RawEdge
-	? { readonly source: { readonly [K in C['id']]: E['source'] }, readonly event: E['event'], readonly target: { readonly [K in C['id']]: E['target'] } }
+type RenderEdgeForId<I extends string, E extends RawEdge> = I extends unknown
+	? { readonly source: RootFSMState<I, E['source']>, readonly event: E['event'], readonly target: RootFSMState<I, E['target']> }
 	: never
+
+type RenderEdge<C extends FSMConfig, E> = E extends RawEdge ? RenderEdgeForId<C['id'], E> : never
 
 type NarrowSnapshot<S, F> = S extends string ? S & F
 	: S extends object ? { readonly [K in keyof S]: K extends RequiredKeys<TextMap<F>> ? NarrowSnapshot<S[K], Field<TextMap<F>, K>> : S[K] }
@@ -150,7 +154,7 @@ export type PayloadSend<T, F = Record<never, never>> = SendFor<ConfigOf<T>, F>
 // definitions and compositions are not subjected to type-level reachability.
 type UnknownKeys<S, F, Depth extends readonly unknown[] = []> = Depth['length'] extends 12 ? never
 	: F extends object ? {
-		[K in keyof TextMap<F>]-?: K extends keyof TextMap<Extract<S, object>>
+		[K in keyof TextMap<F>]-?: K extends TextKeys<Extract<S, object>>
 			? UnknownKeys<Field<TextMap<Extract<S, object>>, K>, TextMap<F>[K], readonly [...Depth, 0]>
 			: K
 	}[keyof TextMap<F>] | Extract<keyof F, symbol> : never

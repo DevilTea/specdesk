@@ -642,3 +642,237 @@ describe('independent graph reachability properties', () => {
 		}), { seed: 20261130, numRuns: 200 })
 	})
 })
+
+describe('integration audit regressions', () => {
+	it('counts every repeated forwarded signal and every skipped optional delivery', () => {
+		const task = {
+			kind: 'fsm',
+			id: 'task',
+			initial: 'a',
+			states: { a: { on: { next: 'b' } }, b: { on: { next: 'done' } }, done: { type: 'final' } },
+			emits: { pulse: { event: 'next' } },
+		} as const
+		const config = {
+			kind: 'composition',
+			id: 'root',
+			defs: {
+				task,
+				chain: {
+					kind: 'composition',
+					id: 'chain',
+					members: { task: 'task' },
+					events: { run: [{ member: 'task', event: 'next' }] },
+					routes: [{ from: { member: 'task', signal: 'pulse' }, to: [{ member: 'task', event: 'next', optional: true }] }],
+					emits: { pulse: { member: 'task', signal: 'pulse' } },
+				},
+				sink: { ...task, id: 'sink', initial: 'done' },
+			},
+			members: { chain: 'chain', sink: 'sink' },
+			events: { run: [{ member: 'chain', event: 'run' }] },
+			routes: [{ from: { member: 'chain', signal: 'pulse' }, to: [{ member: 'sink', event: 'next', optional: true }] }],
+			emits: { pulse: { member: 'chain', signal: 'pulse' } },
+		} as const satisfies CompositionConfig
+		const definition = valid(define(config))
+		const result = transition(definition, getInitialState(definition), 'run')!
+		expect(result.signals)
+			.toEqual(['pulse', 'pulse'])
+		expect(result.trace)
+			.toHaveLength(2)
+		expect(result.trace[1])
+			.toEqual({
+				transitions: {},
+				skipped: Array.from({ length: 2 }, () => ({
+					from: { member: 'chain', signal: 'pulse' },
+					to: { member: 'sink', event: 'next' },
+					reason: 'unavailable',
+					routeIndex: 0,
+					destinationIndex: 0,
+				})),
+			})
+		expect(definition.diagnostics.filter(d => d.code === 'OPTIONAL_ROUTE_NEVER_DELIVERED'))
+			.toEqual([
+				{ code: 'OPTIONAL_ROUTE_NEVER_DELIVERED', severity: 'warning', path: ['routes', '0', 'to', '0'], message: 'Optional destination is always unavailable when triggered.' },
+			])
+		expect(definition.diagnostics.filter(d => d.code === 'DEAD_END_STATE')
+			.every(d => Object.hasOwn(d, 'snapshot')))
+			.toBe(true)
+		expect(definition.diagnostics.filter(d => d.code !== 'DEAD_END_STATE')
+			.every(d => !Object.hasOwn(d, 'snapshot')))
+			.toBe(true)
+		expect(definition.diagnostics.every(d => d.message.length > 0))
+			.toBe(true)
+	})
+
+	it('accounts for a nested declaration exhausting the shared snapshot budget at its own path', () => {
+		const result = define(synchronized, { validation: { maxSnapshots: 1 } })
+		expect(result.valid)
+			.toBe(false)
+		expect(result.diagnostics)
+			.toEqual([expect.objectContaining({
+				code: 'VALIDATION_BUDGET_EXCEEDED',
+				severity: 'incomplete',
+				path: ['defs', 'switcher'],
+				message: 'Validation snapshots budget exhausted.',
+			})])
+		expect(result.statistics)
+			.toMatchObject({ reachableSnapshots: 1, verifiedModels: 0, status: 'partial' })
+	})
+
+	it('reports nonempty messages for exact contract violations and invalid limits', () => {
+		const invalid = define({ ...synchronized, events: { conflict: [{ member: 'a', event: 'flip' }, { member: 'a', event: 'flip' }] } })
+		expect(invalid.diagnostics.at(-1))
+			.toMatchObject({ code: 'INPUT_CONFLICT', message: 'Multiple enabled events target the same member in one batch.' })
+		const cycle = define({
+			...synchronized,
+			events: { run: [{ member: 'a', event: 'stay' }] },
+			routes: [{ from: { member: 'a', signal: 'stay' }, to: [{ member: 'a', event: 'stay' }] }],
+		})
+		expect(cycle.diagnostics.at(-1))
+			.toMatchObject({ code: 'NONTERMINATING_MACROSTEP', message: 'A complete semantic configuration recurs before the macrostep terminates.' })
+		expect(() => define(leaf, { validation: { maxWork: -1 } }))
+			.toThrow('Invalid validation limit: maxWork.')
+		expect(() => define(leaf, { validation: { maxDepth: 129 } }))
+			.toThrow('Validation depth must not exceed 128.')
+	})
+
+	it('charges compilation, reachable exploration and warnings to the same deterministic ledger', () => {
+		// One FSM, one state, one self-edge, no signals. Independently count:
+		// 8 data nodes * 2; collect 1; resolve scan 1; DFS 2;
+		// compile dispatch 1 + state 1 + edge masks 8; initial 1;
+		// discover key 2 + enabled 1 + final 1; BFS 1;
+		// evaluate 2 + existing-target key 2; warning scan 3;
+		// used declaration walk 1 + declaration scan 1 = 45.
+		const model = { kind: 'fsm', id: 'x', initial: 's', states: { s: { on: { go: 's' } } } } as const
+		const result = valid(define(model))
+		expect(result.statistics)
+			.toMatchObject({ dataNodes: 8, compiledModels: 1, verifiedModels: 1, reachableSnapshots: 1, exploredTransitions: 1, maxMacrostepWork: 2, work: 45 })
+		expect(define(model, { validation: { maxWork: 45 } }).valid)
+			.toBe(true)
+		const incomplete = define(model, { validation: { maxWork: 44 } })
+		expect(incomplete.valid)
+			.toBe(false)
+		expect(incomplete.diagnostics.at(-1)?.severity)
+			.toBe('incomplete')
+	})
+})
+
+it('matches an independent nested DAG oracle over every reachable snapshot and public event', () => {
+	type Bit = 0 | 1
+	type Mode = 'flip' | 'on' | 'off'
+	const bitLeaf = {
+		kind: 'fsm',
+		id: 'bit',
+		initial: '0',
+		states: {
+			0: { on: { flip: '1', on: '1' } },
+			1: { on: { flip: '0', off: '0' } },
+		},
+		emits: { pulse: { event: 'flip' } },
+	} as const satisfies FSMConfig
+	const layerArbitrary = fc.record({ mode: fc.constantFrom<Mode>('flip', 'on', 'off'), optional: fc.boolean() })
+	fc.assert(fc.property(fc.array(layerArbitrary, { minLength: 1, maxLength: 3 }), (layers) => {
+		// Declarations share one bit model. Each nested composition forwards the
+		// inner pulse, routes it to its own peer, and forwards all inner flips.
+		const defs: Record<string, Config> = { bit: bitLeaf }
+		for (const [i, layer] of layers.entries()) {
+			const events: Record<string, readonly { member: string, event: string }[]> = {
+				step: [{ member: 'inner', event: i === 0 ? 'flip' : 'step' }],
+				[`flip${i}`]: [{ member: 'peer', event: 'flip' }],
+			}
+			for (let j = 0; j < i; j++)
+				events[`flip${j}`] = [{ member: 'inner', event: `flip${j}` }]
+			defs[`layer${i}`] = {
+				kind: 'composition',
+				id: `layer${i}`,
+				members: { inner: i === 0 ? 'bit' : `layer${i - 1}`, peer: 'bit' },
+				events,
+				routes: [{ from: { member: 'inner', signal: 'pulse' }, to: [{ member: 'peer', event: layer.mode, optional: layer.optional }] }],
+				emits: { pulse: { member: 'inner', signal: 'pulse' } },
+			}
+		}
+		const outer = defs[`layer${layers.length - 1}`]! as CompositionConfig
+		// The root is the outermost declaration, not a wrapper with extra public behavior.
+		const rootDefs = Object.fromEntries(Object.entries(defs)
+			.filter(([key]) => key !== `layer${layers.length - 1}`))
+		const config = { ...outer, defs: rootDefs }
+		const definition = define(config)
+
+		// Independent bit-vector oracle: recursively routed "step" toggles the
+		// innermost bit and visits peers from inside out. Explicit flipN changes
+		// exactly one peer. No engine, compiler or graph helper builds expectations.
+		const initial = Array.from<Bit>({ length: layers.length + 1 })
+			.fill(0)
+		function snapshot(bits: readonly Bit[]): Snapshot {
+			let node: string | Snapshot = String(bits[0])
+			for (let i = 0; i < layers.length; i++)
+				node = { inner: node, peer: String(bits[i + 1]) }
+			return node as Snapshot
+		}
+		const events = [...layers.map((_, i) => `flip${i}`), 'step']
+		function next(bits: readonly Bit[], event: string): Bit[] | undefined {
+			const target = [...bits]
+			if (event !== 'step') {
+				const i = Number(event.slice(4)) + 1
+				target[i] = target[i] === 0 ? 1 : 0
+				return target
+			}
+			target[0] = target[0] === 0 ? 1 : 0
+			for (const [i, layer] of layers.entries()) {
+				const peer = i + 1
+				const before = bits[peer]
+				if (layer.mode === 'flip') {
+					target[peer] = before === 0 ? 1 : 0
+				}
+				else {
+					const desired = layer.mode === 'on' ? 1 : 0
+					if (before !== desired)
+						target[peer] = desired
+					else if (!layer.optional)
+						return undefined
+				}
+			}
+			return target
+		}
+		const queue = [initial]
+		const seen = new Set([initial.join('')])
+		let invalid = false
+		for (const bits of queue) {
+			for (const event of events) {
+				const target = next(bits, event)
+				if (!target) {
+					invalid = true
+					continue
+				}
+				const key = target.join('')
+				if (!seen.has(key)) {
+					seen.add(key)
+					queue.push(target)
+				}
+			}
+		}
+		expect(definition.valid)
+			.toBe(!invalid)
+		if (invalid) {
+			expect(definition.diagnostics.some(d => d.code === 'ROUTE_EVENT_UNAVAILABLE' && d.severity === 'error'))
+				.toBe(true)
+			return
+		}
+		assertValidDefinition(definition)
+		expect(new Set([...getReachableStates(definition)].map(s => JSON.stringify(s))))
+			.toEqual(new Set(queue.map(bits => JSON.stringify(snapshot(bits)))))
+		for (const bits of queue) {
+			const source = snapshot(bits)
+			expect(getEnabledEvents(definition, source))
+				.toEqual(events)
+			expect(isFinalState(definition, source))
+				.toBe(false)
+			for (const event of events) {
+				const actual = transition(definition, source, event)!
+				expect(actual.transition)
+					.toEqual({ source, event, target: snapshot(next(bits, event)!) })
+				expect(actual.signals)
+					.toEqual(event === 'step' ? ['pulse'] : [])
+			}
+		}
+	}), { seed: 20261130, numRuns: 100 })
+})

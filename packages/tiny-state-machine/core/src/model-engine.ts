@@ -99,7 +99,7 @@ export function initialSnapshot(model: CompiledModel, budget: EngineBudget): Sna
 	return snapshotOf(model, initialNode(model, budget, 0))
 }
 
-/** Only accepts internal, shape-correct snapshots. Public validation belongs to S3. */
+/** Only accepts internal, shape-correct snapshots. The public graph facade validates caller snapshots. */
 function finalNode(model: CompiledModel, state: NodeState, budget: EngineBudget, depth: number): boolean {
 	budget.checkDepth(depth)
 	budget.consume()

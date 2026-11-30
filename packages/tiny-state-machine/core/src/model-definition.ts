@@ -22,7 +22,7 @@ export interface DefineOptions {
 	readonly validation?: Partial<ValidationLimits>
 }
 
-/** Internal defaults, subject to the S6 representative benchmark/review. */
+/** Default deterministic limits, calibrated on representative fixtures (see verification report). */
 const defaults: ValidationLimits = Object.freeze({
 	maxWork: 10_000_000,
 	maxDataNodes: 100_000,
@@ -299,8 +299,8 @@ function warnUnused(root: CompiledModel, models: readonly CompiledModel[], budge
 }
 
 /**
- * Internal unified Definition entry point. Not exported by the package until
- * the Runtime/Vue cutover. All declared models must be verified independently.
+ * Compile and verify a configuration before runtime creation.
+ * All declared models must be verified independently.
  */
 export function define<const C extends Config>(input: C, options?: DefineOptions): Definition<C>
 export function define(input: unknown, options?: DefineOptions): Definition

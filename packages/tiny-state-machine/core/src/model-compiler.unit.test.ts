@@ -5,6 +5,7 @@ import * as fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import schema from '../schema.json'
 import { assertValidDefinition, createRuntime } from './index'
+import { EngineBudget } from './model-budget'
 import { compileConfig } from './model-compiler'
 
 const download = {
@@ -531,4 +532,26 @@ describe('recursive JSON schema parity', () => {
 		}, { requiredKeys: ['kind', 'id', 'members'] })
 		fc.assert(fc.property(fc.oneof(fc.jsonValue(), fsm, comp(fsm), comp(fc.oneof(fsm, comp(fsm)))), matchesStructure), { seed: 20261130, numRuns: 1000 })
 	})
+})
+
+it('rejects array subclasses, sparse arrays with substitute keys, and reports the exact snapshot budget boundary', () => {
+	class ExoticArray extends Array<number> {}
+	const exotic = new ExoticArray(1, 2)
+	const sparse = Array.from({ length: 2 })
+		.fill(0)
+	delete sparse[1]
+	Object.assign(sparse, { 2: 0 })
+	const trailingHole = [0]
+	trailingHole.length = 2
+	for (const meta of [exotic, sparse, trailingHole]) {
+		expect(compileConfig({ ...download, meta }).diagnostics[0])
+			.toMatchObject({ code: 'INVALID_DATA', path: ['meta'] })
+	}
+	const input = { ...download, meta: [1, 2] }
+	const result = success(input)
+	expect(compileConfig(input, new EngineBudget(100000), result.dataNodes).compiled)
+		.toBe(true)
+	const limited = compileConfig(input, new EngineBudget(100000), result.dataNodes - 1)
+	expect(limited.diagnostics[0])
+		.toMatchObject({ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', path: ['meta'] })
 })
