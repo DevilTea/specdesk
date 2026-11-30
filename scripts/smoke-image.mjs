@@ -74,7 +74,7 @@ function firstLine(text) {
 }
 
 /**
- * 參考資料的步驟：只記錄觀察到的結果，不判定成敗（給 owner 確認 25 §2 的〔推論〕用）。失敗也只記錄，不讓 smoke 失敗。
+ * 參考資料的步驟：只記錄觀察到的結果，不判定成敗（25 §2 的 Git 擁有者檢查依這些結果轉成推得）。失敗也只記錄，不讓 smoke 失敗。
  * 在 GitHub Actions 裡同時輸出成 notice，顯示在 job 的摘要上。
  */
 async function reference(title, observe) {
@@ -307,7 +307,7 @@ async function imageSmoke(image) {
 		assert(second.status === 2 && second.stderr.includes('is in use by another specdesk instance'), `a second container on the same data directory was not refused: ${second.status}\n${second.stderr}`)
 		log('a second container on the same data directory is refused (instance.data_directory_held)')
 
-		// Git 的擁有者檢查（25 §2 的〔推論〕）。
+		// Git 的擁有者檢查（25 §2〔推得：D25、D215〕）。
 		const clone = `${DATA_DIRECTORY}/projects/${flow.projectId}/clone`
 		const cloneOwner = exec(first, ['stat', '-c', '%u', clone]).stdout.trim()
 		assert(cloneOwner === SERVICE_UID, `the clone is owned by uid ${cloneOwner}, expected ${SERVICE_UID}`)
@@ -372,7 +372,9 @@ async function imageSmoke(image) {
 		const asRoot0 = docker(['run', '--rm', '-u', '0', ...runArgs.slice(2), image], { allowFailure: true, timeoutMs: 120_000 })
 		const ownerAfterRoot = docker(['run', '--rm', '-u', '0', '-v', `${dataDirectory}:${DATA_DIRECTORY}`, '--entrypoint', 'stat', image, '-c', '%u', clone]).stdout.trim()
 		await reference('the server run as root on the same data directory', async () => `exit status ${asRoot0.status}; the clone is owned by uid ${ownerAfterRoot} afterwards; stderr: ${asRoot0.stderr.trim().split('\n').filter(line => line.includes('another user owns')).join(' ') || firstLine(asRoot0.stderr)}`)
-		assert(asRoot0.status === 2 && asRoot0.stderr.includes('has paths that another user owns') && asRoot0.stderr.includes('runs as uid 0'), `the server ran as root on the service user's data directory: ${asRoot0.status}\n${asRoot0.stderr}`)
+		assert(asRoot0.status === 2 && asRoot0.stderr.includes('has paths that another user owns') && asRoot0.stderr.includes('must not run as root'), `the server ran as root on the service user's data directory: ${asRoot0.status}\n${asRoot0.stderr}`)
+		// 指引不能叫人把資料目錄改成 root 的，只建議改成映像的服務使用者。
+		assert(!/chown -R 0\b/u.test(asRoot0.stderr) && asRoot0.stderr.includes(`chown -R ${SERVICE_UID}:${SERVICE_UID}`), `the guidance for root suggests the wrong owner:\n${asRoot0.stderr}`)
 		assert(ownerAfterRoot === SERVICE_UID, `the clone changed owner to ${ownerAfterRoot} after the root run`)
 		log('owner check: run as root, the server refuses to start on the service user\'s data directory and leaves the clone alone')
 

@@ -65,10 +65,22 @@ export function findForeignOwnedPaths(dataDirectory: string, uid: number): reado
 	return found
 }
 
-/** 拒絕啟動時的訊息：列出路徑和擁有者，說明怎麼修正。 */
+/** 容器映像的服務使用者（Dockerfile）。 */
+export const IMAGE_SERVICE_UID = 10001
+
+/**
+ * 拒絕啟動時的訊息：列出路徑和擁有者，說明怎麼修正。以 root（uid 0）執行時不建議把資料目錄改成 root 的：root 不是
+ * 要執行 specdesk 的使用者，改用擁有資料目錄的使用者執行（映像是 uid 10001），chown 只建議改成映像的服務使用者。
+ */
 export function describeForeignOwnedPaths(dataDirectory: string, uid: number, gid: number | undefined, found: readonly ForeignOwnedPath[]): string {
 	const listed = found.slice(0, LISTED_PATHS_MAX).map(item => `${item.path} (uid ${item.uid})`).join(', ')
 	const more = found.length > LISTED_PATHS_MAX ? ` and ${found.length - LISTED_PATHS_MAX} more` : ''
+	const problem = `The data directory ${dataDirectory} has paths that another user owns: ${listed}${more}. specdesk runs as uid ${uid}, and git refuses to work in a repository that another user owns ("detected dubious ownership"); specdesk never relaxes that check with safe.directory (D215).`
+	const restore = 'Keep file owners when restoring a backup.'
+	if (uid === 0) {
+		const owners = [...new Set(found.map(item => item.uid))].sort((a, b) => a - b).join(', ')
+		return `${problem} specdesk must not run as root: run it as the user that owns the data directory (uid ${owners}; the container image runs as uid ${IMAGE_SERVICE_UID}, so drop the root user override). If the data directory does not belong to the service user yet, give it to that user first, for example chown -R ${IMAGE_SERVICE_UID}:${IMAGE_SERVICE_UID} ${dataDirectory}. ${restore}`
+	}
 	const owner = gid === undefined ? `${uid}` : `${uid}:${gid}`
-	return `The data directory ${dataDirectory} has paths that another user owns: ${listed}${more}. specdesk runs as uid ${uid}, and git refuses to work in a repository that another user owns ("detected dubious ownership"); specdesk never relaxes that check with safe.directory (D215). Give the data directory back to the user that runs specdesk, for example chown -R ${owner} ${dataDirectory}, or run specdesk as the user that owns it. The container image always runs as uid 10001: keep that user, and keep file owners when restoring a backup.`
+	return `${problem} Run specdesk as the user that owns the data directory, or give the data directory to the user that runs specdesk, for example chown -R ${owner} ${dataDirectory}. The container image always runs as uid ${IMAGE_SERVICE_UID}: keep that user. ${restore}`
 }

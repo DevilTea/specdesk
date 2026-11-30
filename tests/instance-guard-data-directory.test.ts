@@ -302,6 +302,17 @@ describe.skipIf(process.getuid === undefined)('the data directory owner check (D
 		acquireDataDirectoryGuard({ dataDirectory: home, holder: createInstanceHolder({ dataDirectory: home }), uid: null }).release()
 	})
 
+	it.skipIf(uid === 0)('tells root to run as the owner instead, and never suggests giving the data directory to root', async () => {
+		const home = await homeWithProject()
+		const found = findForeignOwnedPaths(home, 0)
+		expect(found.length).toBeGreaterThan(0)
+		const message = describeForeignOwnedPaths(home, 0, 0, found)
+		expect(message).toContain('must not run as root')
+		expect(message).toContain(`uid ${uid}`)
+		expect(message).toContain(`chown -R 10001:10001 ${home}`)
+		expect(message).not.toMatch(/chown -R 0\b/u)
+	})
+
 	it('lists at most ten paths and counts the rest', async () => {
 		const home = await makeHome()
 		for (let index = 0; index < 12; index += 1) await mkdir(join(home, 'projects', `p${String(index).padStart(2, '0')}`, 'clone'), { recursive: true })

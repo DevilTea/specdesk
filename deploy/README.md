@@ -200,11 +200,13 @@ specdesk 不會自動信任第一次連線（D201）。G0 精靈連到遠端取�
 
 ## Git 的擁有者檢查
 
-git 會拒絕在「擁有者不是目前使用者」的 repo 裡執行（`detected dubious ownership`）。specdesk 不設定 `safe.directory`，不放寬這個檢查（D215）。specdesk 的 clone 和 worktree 都由容器裡的服務使用者（UID 10001）建立，只要執行 specdesk 的始終是同一個 UID，就不會遇到這個檢查。
+git 會拒絕在「擁有者不是目前使用者」的 repo 裡執行（`detected dubious ownership`）。specdesk 不設定 `safe.directory`，不放寬這個檢查（D215）。specdesk 的 clone 和 worktree 都由容器裡的服務使用者（UID 10001）建立，資料目錄本身也要屬於這個使用者；只要執行 specdesk 的始終是同一個 UID，就不會遇到這個檢查（25 §2，P0-19 的 CI 驗證過）。
+
+從主機掛載進來、擁有者是其他 UID 的本機 repo 當遠端時（只在打開 `SPECDESK_ALLOW_LOCAL_REMOTES` 試用或測試時才會用到），git 一樣會拒絕，G0 的驗證不會通過（失敗分類 `local`）。這種 repo 要先改成 UID 10001 擁有，或在容器裡以服務使用者建立。
 
 specdesk 自己也會檢查（D215）：
 
-- **啟動時**：資料目錄本身、每個專案的 clone（和其中的 `.git`）、每個變更集的 worktree 都要屬於執行 specdesk 的使用者，否則拒絕啟動（狀態碼 2），訊息列出擁有者不符的路徑和修正方法（`chown -R 10001:10001 …`）。所以 bind mount 的資料目錄一定要先改成 UID 10001，只是讓 10001 可以寫入還不夠。
+- **啟動時**：資料目錄本身、每個專案的 clone（和其中的 `.git`）、每個變更集的 worktree 都要屬於執行 specdesk 的使用者，否則拒絕啟動（狀態碼 2），訊息列出擁有者不符的路徑和修正方法。所以 bind mount 的資料目錄一定要先改成 UID 10001，只是讓 10001 可以寫入還不夠。以 root 執行時，訊息會要求改用擁有資料目錄的使用者執行，不會建議把資料目錄改成 root 的。
 - **執行中**：git 回應 dubious ownership 時（例如有人在執行中改了擁有者），當成本機的設定錯誤：fetch 記成失敗（分類 `local`），log 說明原因，專案的 fetch 狀態標出來；specdesk 絕不刪掉 clone 重新 clone。修正擁有者之後，下一次 fetch 就恢復。
 
 要避免的做法：
