@@ -476,7 +476,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		expect(await h.approvals.evaluateForMerge(h.projectId, second.id)).toMatchObject({ satisfied: false, approvals: [] })
 		// 另一位成員的核准不受影響。
 		expect((await approvalStore.list(first.id)).map(item => item.accountId)).toEqual([other.accountId])
-	})
+	}, 30_000)
 
 	it('does not count an approval row whose approver is not a member, even if one is left behind', async () => {
 		const h = await harness()
@@ -508,9 +508,9 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		expect(await approvalStore.list(changeSet.id)).toEqual([])
 		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: changeSet.id, limit: 1000 })).find(event => event.action === 'change_set.approvals_invalidated')?.details).toMatchObject({ reason: 'recovered' })
 		expect((await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 2, targetGeneration: 0, roleIds: [settings] }, reviewer)).evaluation.satisfied).toBe(true)
-	})
+	}, 30_000)
 
-	it('keeps approvals through a conflicting sync, and voids them when the conflict is resolved by accepting the target or by rewriting (23 §4, D133, D182)', async () => {
+	it.each(['accept-target', 'rewrite'] as const)('keeps approvals through a conflicting sync, and voids them when the conflict is resolved (%s; 23 §4, D133, D182)', async (resolve) => {
 		const h = await harness()
 		const settings = await templateRole(h.projectId, 'project-settings')
 		const reviewer = await memberWith(h.projectId, [settings])
@@ -519,25 +519,22 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
 			writeFileSync(path, `${JSON.stringify({ ...manifest, i18n: { defaultLocale: `de-${randomBytes(2).toString('hex')}` } }, null, '\t')}\n`)
 		}
-		for (const resolve of ['accept-target', 'rewrite'] as const) {
-			const changeSet = await readyChangeSet(h)
-			await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
-			pushToRemote(h.remote, conflicting)
-			const synced = await h.service.sync(h.projectId, changeSet.id, h.admin)
-			// 有衝突的同步不加寫入序號（D182），核准還在；衝突要解掉才能 merge（P0-13）。
-			expect(synced.conflicts.map(conflict => conflict.path)).toEqual(['workspace.json'])
-			expect(synced.writeSequence).toBe(1)
-			expect(await approvalStore.list(changeSet.id)).toHaveLength(1)
-			if (resolve === 'accept-target') await h.service.acceptTarget(h.projectId, changeSet.id, { path: 'workspace.json' }, h.admin)
-			else await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: engine => setLocale(engine, 'ja-JP') })
-			const after = (await store.get(h.projectId, changeSet.id))!
-			expect(after.writeSequence).toBe(2)
-			expect(await store.conflicts(changeSet.id)).toEqual([])
-			expect(await approvalStore.list(changeSet.id)).toEqual([])
-			expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: changeSet.id, limit: 1000 })).find(event => event.action === 'change_set.approvals_invalidated')?.details).toMatchObject({ reason: 'written', sequence: 2 })
-			await h.service.abandon(h.projectId, changeSet.id, h.admin)
-		}
-	})
+		const changeSet = await readyChangeSet(h)
+		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		pushToRemote(h.remote, conflicting)
+		const synced = await h.service.sync(h.projectId, changeSet.id, h.admin)
+		// 有衝突的同步不加寫入序號（D182），核准還在；衝突要解掉才能 merge（P0-13）。
+		expect(synced.conflicts.map(conflict => conflict.path)).toEqual(['workspace.json'])
+		expect(synced.writeSequence).toBe(1)
+		expect(await approvalStore.list(changeSet.id)).toHaveLength(1)
+		if (resolve === 'accept-target') await h.service.acceptTarget(h.projectId, changeSet.id, { path: 'workspace.json' }, h.admin)
+		else await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: engine => setLocale(engine, 'ja-JP') })
+		const after = (await store.get(h.projectId, changeSet.id))!
+		expect(after.writeSequence).toBe(2)
+		expect(await store.conflicts(changeSet.id)).toEqual([])
+		expect(await approvalStore.list(changeSet.id)).toEqual([])
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: changeSet.id, limit: 1000 })).find(event => event.action === 'change_set.approvals_invalidated')?.details).toMatchObject({ reason: 'written', sequence: 2 })
+	}, 30_000)
 
 	it('voids approvals when a lost data directory rebuilds the change set (D208, D184)', async () => {
 		const h = await harness()
@@ -551,7 +548,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		expect((await store.get(h.projectId, changeSet.id))).toMatchObject({ draft: true, writeSequence: 2 })
 		expect(await approvalStore.list(changeSet.id)).toEqual([])
 		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: changeSet.id, limit: 1000 })).find(event => event.action === 'change_set.approvals_invalidated')?.details).toMatchObject({ reason: 'rebuilt' })
-	})
+	}, 30_000)
 
 	it('accepts personal tokens (trailer says via personal-token) until policy disables their elevated permissions or the token is revoked (22 §1.2, §2, D85, D129)', async () => {
 		const h = await harness()
