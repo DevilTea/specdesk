@@ -478,6 +478,16 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		expect((await approvalStore.list(first.id)).map(item => item.accountId)).toEqual([other.accountId])
 	})
 
+	it('does not count an approval row whose approver is not a member, even if one is left behind', async () => {
+		const h = await harness()
+		const changeSet = await readyChangeSet(h)
+		const settings = await templateRole(h.projectId, 'project-settings')
+		const stranger = await account()
+		// 例如資料庫從比較舊的備份還原：核准還在、成員關係已經沒有了。
+		await approvalStore.approve(h.projectId, changeSet.id, { accountId: stranger.accountId, via: '', displayName: 'S', writeSequence: 1, targetGeneration: 0, roles: [{ roleId: settings, roleName: '專案設定' }], categories: ['config'] }, stranger)
+		expect(await h.approvals.evaluateForMerge(h.projectId, changeSet.id)).toMatchObject({ satisfied: false, approvals: [{ roles: [{ reason: 'not_member' }] }] })
+	})
+
 	it('refreshes an interrupted write before approving, and does not pass the merge evaluation while the Git ref is ahead of the record (D182)', async () => {
 		const h = await harness()
 		const settings = await templateRole(h.projectId, 'project-settings')
