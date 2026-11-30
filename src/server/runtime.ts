@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { DEFAULT_APPROVAL_RULES_SOURCE, type ApprovalRulesSource, type ApprovalStore } from '../platform/change-sets/approvals'
+import type { ApprovalRulesSource, ApprovalStore } from '../platform/change-sets/approvals'
 import { deleteProjectChangeSetRows, type ChangeSetStore } from '../platform/change-sets/store'
 import { getPlatformConfig, resolveSpecdeskHome } from '../platform/config'
 import type { GitSessionOptions } from '../platform/git/isolated-git'
@@ -14,7 +14,7 @@ import { diagnostics } from '../logging/diagnostics'
 import { accessStorePaths, realFuturePath } from './access/store'
 import { getApprovalStore, getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
 import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tokens'
-import { createApprovalService, type ApprovalService } from './projects/approvals'
+import { createApprovalService, workspaceApprovalRules, type ApprovalService } from './projects/approvals'
 import { createChangeSetService, type ChangeSetService } from './projects/change-sets'
 import { createProjectGitLock } from './projects/git-lock'
 import { projectDataLayout } from './projects/layout'
@@ -106,8 +106,7 @@ export type ServerRuntimeOptions = Readonly<{
 	/** 核准的資料；預設是伺服器共用的那一份。 */
 	approvalStore?: () => Promise<ApprovalStore>
 	/**
-	 * 目標分支上 Workspace 設定的核准規則（D124、D166）。P0-15 實作 Workspace 設定時在這裡接上；沒有給時一律用預設值
-	 * （`DEFAULT_APPROVAL_RULES_SOURCE`）。
+	 * 核准規則的來源（測試用）；沒有給時讀目標分支上的 Workspace 設定（`workspaceSettings.readAt`，D124、D166）。
 	 */
 	approvalRules?: ApprovalRulesSource
 }>
@@ -167,7 +166,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		tokens: options.tokens ?? getTokenService,
 		changeSetService: () => changeSets,
 		writeGate,
-		rules: options.approvalRules ?? DEFAULT_APPROVAL_RULES_SOURCE,
+		// 規則讀目標分支上的 Workspace 設定（D166）；`readAt` 拿 git 鎖的共用區段，核准的各個路徑都不在 git 鎖裡呼叫。
+		rules: options.approvalRules ?? workspaceApprovalRules(workspaceSettings),
 	})
 	const projects = createProjectRuntimeRegistry({
 		dataDirectory,

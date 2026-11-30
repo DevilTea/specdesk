@@ -6,6 +6,7 @@ import type { ChangeSetApprovalsTable, PlatformSchema } from '../database/schema
 import { lockLiveProject } from '../projects/operation-log'
 import { CONTENT_CATEGORIES, type ContentCategory } from '../projects/permissions'
 import { ProjectError } from '../projects/service'
+import { APPROVAL_CONDITIONS_MAX, APPROVAL_COUNT_MAX } from '../workspace/settings'
 import { ChangeSetError, UNKNOWN_CATEGORY } from './store'
 import type { TrailerIdentity, Via } from './trailers'
 
@@ -13,7 +14,7 @@ import type { TrailerIdentity, Via } from './trailers'
  * 核准（P0-12；22 §2.1，23 §3 第 8 點、§5；D23、D124、D143、D166、D173、D177、D178、D182、D211、D212）：規則、計數和儲存。權限、鎖和
  * 專案狀態在 `src/server/projects/approvals.ts`。
  *
- * **規則**寫在 Workspace 設定，以目標分支上的版本為準（D124、D166），由 {@link ApprovalRulesSource} 讀出來（P0-15 接上）：
+ * **規則**寫在 Workspace 設定，以目標分支上的版本為準（D124、D166），由 {@link ApprovalRulesSource} 讀出來：
  * - 每個分類可以列出多個條件，全部滿足才算通過：「N 位有這個分類核准權限的人」或「有某個職責的 N 位」（D124）；
  * - 沒有列出的分類照預設：變更集改到的每個分類各需要 1 位有那個分類核准權限的人，主題和草圖是 0（D124、D143）；
  * - 規則用職責的內部 ID 引用職責；解析不到、或職責沒有那個分類的核准權限時，那個條件改成「N 位有這個分類核准權限的人」，
@@ -44,7 +45,7 @@ import type { TrailerIdentity, Via } from './trailers'
  * 也不通過（`approval.not_reconciled`）。
  *
  * **trailer**（`approvedBy`）：merge 當下還有效（寫入序號和目標世代相符）的每份核准、每個勾選的職責各一行；`for` 是那份
- * 核准有資格算進的分類，一個都沒有時省略〔推得：D129〕。
+ * 核准有資格算進的分類，一個都沒有時寫 `for -`（`trailers.ts` 的 `formatApprovedBy`）〔推得：D129〕。
  */
 
 /** 一個核准條件（D124）：`roleId` 省略時是「N 位有這個分類核准權限的人」，否則是「有這個職責的 N 位」。 */
@@ -64,7 +65,8 @@ export type ApprovalSettings = Readonly<{
 }>
 
 /**
- * 讀一個專案在某個目標分支上的核准規則（D124、D166；P0-15 實作）。
+ * 讀一個專案在某個目標分支上的核准規則（D124、D166）。伺服器的實作是 `src/server/projects/approvals.ts` 的
+ * `workspaceApprovalRules`（讀 P0-15 的 Workspace 設定）。
  * - 回傳 undefined：目標分支上還沒有 Workspace（初始化變更集），或 Workspace 設定沒有寫核准規則，全部用預設值；
  * - 丟出錯誤：讀不到或格式不對，核准時拒絕（`approval.rules_unavailable`），merge 時的計算視為不通過（fail closed）。
  *
@@ -73,17 +75,15 @@ export type ApprovalSettings = Readonly<{
  */
 export type ApprovalRulesSource = (projectId: string, targetBranch: string) => Promise<ApprovalSettings | undefined>
 
-/** P0-15 接上之前的規則來源：一律用預設值。 */
-export const DEFAULT_APPROVAL_RULES_SOURCE: ApprovalRulesSource = async () => undefined
-
 /** 預設不需要核准的分類（D143）：主題和草圖。 */
 export const ZERO_APPROVAL_CATEGORIES: readonly ContentCategory[] = Object.freeze(['topic', 'sketch'])
 
-/** 一個條件最多要幾位（防止寫錯的設定）。 */
-export const APPROVAL_CONDITION_MAX_COUNT = 100
-
-/** 一個分類最多列幾個條件（防止寫錯的設定，也讓計數的規模有上限）。 */
-export const APPROVAL_CONDITIONS_MAX = 10
+/**
+ * 一個條件最多要幾位、一個分類最多列幾個條件：和 Workspace 設定的驗證（P0-15，寫入時就拒絕）同一組上限，讀的時候再檢查
+ * 一次（設定可能是在 specdesk 之外改的），也讓計數的規模有上限。
+ */
+export const APPROVAL_CONDITION_MAX_COUNT = APPROVAL_COUNT_MAX
+export { APPROVAL_CONDITIONS_MAX }
 
 /** 職責條件改成權限條件的原因（D173）：職責不存在，或存在但沒有那個分類的核准權限〔推得：D173〕。 */
 export type UnresolvedRoleReason = 'role_missing' | 'role_lacks_permission'
@@ -431,7 +431,7 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 		})
 		for (const outcome of outcomes) {
 			for (const category of outcome.categories) pairs.get(category)!.push({ accountId: approval.accountId, roleId: outcome.roleId })
-			// trailer 的「所有核准人」是 merge 當下還有效（寫入序號和目標世代相符）的核准，算不進任何分類的也列出，`for` 省略
+			// trailer 的「所有核准人」是 merge 當下還有效（寫入序號和目標世代相符）的核准，算不進任何分類的也列出，寫成 `for -`
 			// 〔推得：D129〕。
 			if (current) approvedBy.push({ identity: { displayName: approval.displayName, accountId: approval.accountId, via: approval.via }, roleId: outcome.roleId, roleName: outcome.roleName, categories: outcome.categories })
 		}
@@ -485,7 +485,7 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 	}
 	for (const path of input.unclassifiedPaths)
 		diagnostics.push({ code: 'approval.unknown_resource', severity: 'error', category: null, path, message: `${path} belongs to no content category this version knows, so no approval rule can cover it.` })
-	if (!rules) diagnostics.push({ code: 'approval.rules_unavailable', severity: 'error', category: null, path: null, message: 'The approval rules on the target branch could not be read, so the change set cannot pass them.' })
+	if (!rules) diagnostics.push({ code: 'approval.rules_unavailable', severity: 'error', category: null, path: null, message: `The approval rules on the target branch could not be read (${(input.rules as Readonly<{ unavailable: string }>).unavailable}), so the change set cannot pass them.` })
 	if (input.unrecordedHead === true)
 		diagnostics.push({ code: 'approval.not_reconciled', severity: 'error', category: null, path: null, message: 'The change set\'s Git ref is not the head its record names (an interrupted write); repair it (sync) before counting approvals.' })
 	return Object.freeze({

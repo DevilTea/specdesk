@@ -54,20 +54,22 @@ export function formatIdentity(identity: TrailerIdentity): string {
 
 /**
  * merge commit 的 `Specdesk-Approved-By` 的值（22 §4.1、D177）：「身分 `as` 核准當時勾選的職責名稱 `for` 這份核准有資格算進的
- * 分類」，例如 `林小美 <account:…> as 前端 for api,ui`；一個分類都沒有時省略 ` for …`〔推得：D129〕。給 P0-13 用（`approvals.ts`
- * 的 `approvedBy`）。
+ * 分類」，例如 `林小美 <account:…> as 前端 for api,ui`。`for` 一律寫出，一個分類都沒有時寫 `for -`，所以職責名稱裡有 ` for ` 也
+ * 解析得回來〔推得：D129〕。給 P0-13 用（`approvals.ts` 的 `approvedBy`）。
  */
 export function formatApprovedBy(entry: Readonly<{ identity: TrailerIdentity; roleName: string; categories: readonly string[] }>): string {
-	const base = `${formatIdentity(entry.identity)} as ${sanitizeName(entry.roleName)}`
-	return entry.categories.length === 0 ? base : `${base} for ${entry.categories.join(',')}`
+	return `${formatIdentity(entry.identity)} as ${sanitizeName(entry.roleName)} for ${entry.categories.length === 0 ? NO_CATEGORIES : entry.categories.join(',')}`
 }
 
-/** 分類 ID 的寫法（D130）：小寫英文字母和 `-`。 */
+/** `for` 後面沒有分類時寫的值〔推得：D129〕。 */
+const NO_CATEGORIES = '-'
+
+/** 分類 ID 的寫法（D130）：小寫英文字母和 `-`，第一個字是字母（所以和 {@link NO_CATEGORIES} 分得開）。 */
 const CATEGORY_LIST_PATTERN = /^[a-z][a-z-]*(?:,[a-z][a-z-]*)*$/u
 
 /**
- * 讀回 {@link formatApprovedBy} 寫的值。職責名稱裡可能有 ` for ` 或 ` as `：身分到 `>`（或 ` via <token>`）為止，`as` 後面到
- * **最後一個** ` for ` 是職責名稱；最後一段不是分類 ID 的清單時（分類是固定的 ID，D130），整段都是職責名稱、沒有 `for`。
+ * 讀回 {@link formatApprovedBy} 寫的值。身分到 `>`（或 ` via <token>`）為止；`as` 後面到**最後一個** ` for ` 是職責名稱，職責名稱
+ * 裡可能有 ` for ` 或 ` as `；最後一段是分類 ID 的清單（分類是固定的 ID，D130），`-` 是沒有分類。格式不對時回傳 undefined。
  */
 export function parseApprovedBy(text: string): Readonly<{ identity: TrailerIdentity; roleName: string; categories: readonly string[] }> | undefined {
 	const match = /^(.+? <account:[^<>\s]+>(?: via \S+)?) as (.+)$/u.exec(text.trim())
@@ -76,9 +78,11 @@ export function parseApprovedBy(text: string): Readonly<{ identity: TrailerIdent
 	if (!identity) return undefined
 	const rest = match[2]!
 	const cut = rest.lastIndexOf(' for ')
-	if (cut >= 0 && CATEGORY_LIST_PATTERN.test(rest.slice(cut + ' for '.length)))
-		return { identity, roleName: rest.slice(0, cut), categories: rest.slice(cut + ' for '.length).split(',') }
-	return { identity, roleName: rest, categories: [] }
+	if (cut < 0) return undefined
+	const roleName = rest.slice(0, cut)
+	const categories = rest.slice(cut + ' for '.length)
+	if (categories === NO_CATEGORIES) return { identity, roleName, categories: [] }
+	return CATEGORY_LIST_PATTERN.test(categories) ? { identity, roleName, categories: categories.split(',') } : undefined
 }
 
 export function parseIdentity(text: string): TrailerIdentity | undefined {

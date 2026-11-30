@@ -7,8 +7,10 @@ import {
 	resolveApprovalRules,
 	roleCategories,
 	staleApproval,
+	type ApprovalConditionSetting,
 	type ApprovalEvaluation,
 	type ApprovalRulesSource,
+	type ApprovalSettings,
 	type ApprovalStore,
 	type ApprovalView,
 	type ApproverState,
@@ -19,6 +21,8 @@ import {
 import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import type { Via } from '../../platform/change-sets/trailers'
 import type { ContentCategory } from '../../platform/projects/permissions'
+import type { ApprovalCondition as WorkspaceApprovalCondition } from '../../platform/workspace/settings'
+import type { WorkspaceSettingsRead, WorkspaceSettingsService } from './workspace-settings'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
@@ -56,6 +60,35 @@ import type { ProjectWriteGate } from './write-gate'
 /** 一次最多勾幾個職責。 */
 export const APPROVAL_ROLES_MAX = 32
 
+/**
+ * 目標分支上 Workspace 設定（P0-15 的 `readAt` 結果）轉成核准規則（D124、D166）：
+ * - `absent`（目標分支上還沒有 Workspace，初始化變更集）：undefined，全部用預設值；
+ * - `valid`：`allowSelfApproval` → `selfApproval`，`distinctApprovers` 照用，`rules` 的 `{ kind, roleId?, count }` → 條件；
+ * - `missing_ref`（目標分支不在遠端）、`unopenable`、`unsupported`、`invalid`：丟出 {@link ApprovalRulesError}，訊息帶狀態和
+ *   第一個診斷碼，核准拒絕、merge 時的計算不通過（fail closed）。
+ */
+export function approvalRulesFromWorkspace(read: WorkspaceSettingsRead): ApprovalSettings | undefined {
+	if (read.state === 'absent') return undefined
+	if (read.state !== 'valid') {
+		const first = 'diagnostics' in read ? read.diagnostics[0] : undefined
+		throw new ApprovalRulesError(`the Workspace settings on ${read.branch ?? 'the target branch'} are ${read.state.replace('_', ' ')}${first ? ` (${first.code} ${first.path})` : ''}`)
+	}
+	const { allowSelfApproval, distinctApprovers, rules } = read.settings.approvals
+	const categories: Partial<Record<ContentCategory, ApprovalConditionSetting[]>> = {}
+	for (const [category, conditions] of Object.entries(rules) as [ContentCategory, readonly WorkspaceApprovalCondition[]][])
+		categories[category] = conditions.map(condition => condition.kind === 'role' ? { roleId: condition.roleId, count: condition.count } : { count: condition.count })
+	return { selfApproval: allowSelfApproval ? 'allow' : 'deny', distinctApprovers, categories }
+}
+
+/**
+ * 核准規則的來源：讀目標分支上的 Workspace 設定（`readAt(projectId, { branch: targetBranch })`，D166），不是變更集自己的內容，
+ * 所以變更集不能放寬自己的規則。`readAt` 會拿專案 git 鎖的共用區段：呼叫端（核准、狀況查詢、`evaluateForMerge`）**不能**持有
+ * git 鎖。
+ */
+export function workspaceApprovalRules(settings: Pick<WorkspaceSettingsService, 'readAt'>): ApprovalRulesSource {
+	return async (projectId, targetBranch) => approvalRulesFromWorkspace(await settings.readAt(projectId, { branch: targetBranch }))
+}
+
 export type ApprovalServiceOptions = Readonly<{
 	projects: () => Promise<ProjectService>
 	changeSets: () => Promise<ChangeSetStore>
@@ -63,7 +96,7 @@ export type ApprovalServiceOptions = Readonly<{
 	tokens?: () => Promise<TokenService>
 	changeSetService: () => ChangeSetService
 	writeGate: ProjectWriteGate
-	/** 目標分支上 Workspace 設定的核准規則（D166；P0-15 接上之前是 `DEFAULT_APPROVAL_RULES_SOURCE`）。 */
+	/** 目標分支上 Workspace 設定的核准規則（D166；伺服器用 {@link workspaceApprovalRules}）。呼叫時不持有 git 鎖。 */
 	rules: ApprovalRulesSource
 }>
 
@@ -76,7 +109,8 @@ export type ApprovalService = Readonly<{
 	withdraw(idOrSlug: string, id: string, actor: ProjectActor): Promise<Readonly<{ evaluation: ApprovalEvaluation }>>
 	/**
 	 * merge 前重新計算（D177；P0-13 的合併前限制「核准規則」）。呼叫端已經持有變更集的鎖（`withChangeSetLock`）、在寫入閘門裡、
-	 * 檢查過專案狀態，並已經同步（`syncHeld`），所以這裡不再取得鎖。回傳的 `approvedBy` 是 trailer 的 `Approved-By`。
+	 * 檢查過專案狀態，並已經同步（`syncHeld`），所以這裡不再取得變更集的鎖。呼叫端**不能**持有專案的 git 鎖：讀目標分支上的
+	 * 規則（`workspaceSettings.readAt`）會拿 git 鎖的共用區段，git 鎖不巢狀取得。回傳的 `approvedBy` 是 trailer 的 `Approved-By`。
 	 */
 	evaluateForMerge(projectId: string, id: string): Promise<ApprovalEvaluation>
 }>
@@ -187,10 +221,11 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 			rules = resolveApprovalRules(await options.rules(projectId, record.targetBranch), roles)
 		}
 		catch (error) {
-			// 讀不到或格式不對：fail closed（核准拒絕、merge 不通過），原因只寫進伺服器的 log。
+			// 讀不到或格式不對：fail closed（核准拒絕、merge 不通過）。設定本身的問題（ApprovalRulesError：狀態和診斷碼）放進回應
+			// 和診斷；其他錯誤（例如 git 失敗）可能帶主機或路徑，只寫進伺服器的 log。
 			const message = error instanceof Error ? error.message : String(error)
 			diagnostics.warn(`specdesk: could not read the approval rules of project ${projectId} on ${record.targetBranch}${error instanceof ApprovalRulesError ? ' (invalid rules)' : ''}: ${message}`)
-			rules = { unavailable: message }
+			rules = { unavailable: error instanceof ApprovalRulesError ? message : `the Workspace settings on ${record.targetBranch} could not be read` }
 		}
 		const authors = (await (await options.changeSets()).authors(record.id)).map(author => ({ accountId: author.accountId, category: author.category }))
 		return { record, touched: touched.categories, unclassified: touched.unclassified, unrecordedHead, roles, rules, authors }
@@ -247,7 +282,7 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 			if (record.draft) throw new ApprovalError('approval.draft', 'The change set is still a draft; it can be approved after it is marked ready for review (D132, D145).')
 			if (record.writeSequence !== writeSequence || record.targetGeneration !== targetGeneration) throw staleApproval(record.writeSequence, record.targetGeneration)
 			const context = await contextOf(projectId, record)
-			if ('unavailable' in context.rules) throw new ApprovalError('approval.rules_unavailable', 'The approval rules on the target branch could not be read, so approvals are paused until they are fixed.')
+			if ('unavailable' in context.rules) throw new ApprovalError('approval.rules_unavailable', `The approval rules on the target branch could not be read (${context.rules.unavailable}), so approvals are paused until they are fixed.`)
 			const roles = new Map(context.roles.map(role => [role.id, role]))
 			const missing = roleIds.filter(roleId => !who.roleIds.includes(roleId) || !roles.has(roleId))
 			if (missing.length > 0) throw new ApprovalError('approval.role_not_held', `You can only approve as roles you hold in this project; you do not hold ${missing.map(roleId => JSON.stringify(roleId)).join(', ')} (D177).`)
