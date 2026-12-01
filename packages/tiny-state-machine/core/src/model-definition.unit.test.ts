@@ -56,7 +56,7 @@ describe('verified model identity and graph contracts', () => {
 			.toEqual(leaf)
 		expect(definition.data).not.toBe(leaf)
 		expect(definition.statistics)
-			.toMatchObject({ status: 'complete', compiledModels: 1, verifiedModels: 1, reachableSnapshots: 3, exploredTransitions: 3 })
+			.toMatchObject({ status: 'complete', compiledModels: 1, verifiedModels: 1, materializedSnapshots: 3, exploredTransitions: 3 })
 		expect(warningCodes(definition))
 			.toEqual([
 				['NEVER_ENABLED_EVENT', 'warning', ['states']],
@@ -131,7 +131,7 @@ describe('verified model identity and graph contracts', () => {
 		expect([...getReachableTransitions(definition)].map(r => r.transition.target))
 			.toEqual([{ a: 'on', b: 'on' }, { a: 'off', b: 'off' }])
 		expect(definition.statistics)
-			.toMatchObject({ compiledModels: 2, verifiedModels: 2, reachableSnapshots: 4, exploredTransitions: 8 })
+			.toMatchObject({ compiledModels: 2, verifiedModels: 2, materializedSnapshots: 4, exploredTransitions: 8 })
 		for (const query of [getDeclaredStates, getDeclaredTransitions, getUnreachableStates]) {
 			expect(() => query(definition))
 				.toThrow('Declared structure analysis requires an FSM definition.')
@@ -436,7 +436,7 @@ describe('behavioral validation and counterexamples', () => {
 		expect([...getFinalStates(definition)])
 			.toEqual([])
 		expect(definition.statistics)
-			.toMatchObject({ verifiedModels: 3, reachableSnapshots: 3, exploredTransitions: 0 })
+			.toMatchObject({ verifiedModels: 3, materializedSnapshots: 3, exploredTransitions: 0 })
 		const final = valid(define({ ...noFinish, initial: 'done' }))
 		expect([...getFinalStates(final)])
 			.toEqual([{ noFinish: 'done' }])
@@ -456,7 +456,7 @@ describe('shared validation budget and statistics', () => {
 		expect(result.data)
 			.toBe(input)
 		expect(result.statistics)
-			.toMatchObject({ status: 'partial', compiledModels: 0, verifiedModels: 0, reachableSnapshots: 0, exploredTransitions: 0, maxMacrostepWork: 0 })
+			.toMatchObject({ status: 'partial', compiledModels: 0, verifiedModels: 0, materializedSnapshots: 0, exploredTransitions: 0, maxMacrostepWork: 0 })
 		expect(result.statistics.dataNodes)
 			.toBeGreaterThan(0)
 		expect(result.statistics.work)
@@ -486,14 +486,14 @@ describe('shared validation budget and statistics', () => {
 			expect(definition.valid)
 				.toBe(false)
 			expect(definition.statistics)
-				.toMatchObject({ status: 'partial', compiledModels: 0, verifiedModels: 0, reachableSnapshots: 0, work: maxWork })
+				.toMatchObject({ status: 'partial', compiledModels: 0, verifiedModels: 0, materializedSnapshots: 0, work: maxWork })
 		}
 	})
 
 	it('succeeds at exact measured limits and cannot reset counters for each model or transition', () => {
 		const baseline = valid(define(synchronized))
-		const { work, dataNodes, reachableSnapshots, exploredTransitions, maxMacrostepWork } = baseline.statistics
-		const exact = { maxWork: work, maxDataNodes: dataNodes, maxSnapshots: reachableSnapshots, maxTransitions: exploredTransitions, maxMacrostepWork }
+		const { work, dataNodes, materializedSnapshots, exploredTransitions, maxMacrostepWork } = baseline.statistics
+		const exact = { maxWork: work, maxDataNodes: dataNodes, maxSnapshots: materializedSnapshots, maxTransitions: exploredTransitions, maxMacrostepWork }
 		expect(valid(define(synchronized, { validation: exact })).statistics)
 			.toEqual(baseline.statistics)
 		for (const [key, value] of Object.entries(exact) as [keyof typeof exact, number][]) {
@@ -508,11 +508,11 @@ describe('shared validation budget and statistics', () => {
 				.toThrow()
 		}
 		// Each model fits individually; their total does not.
-		expect(valid(define(switcher, { validation: { maxSnapshots: 2 } })).statistics.reachableSnapshots)
+		expect(valid(define(switcher, { validation: { maxSnapshots: 2 } })).statistics.materializedSnapshots)
 			.toBe(2)
 		const partial = define(synchronized, { validation: { maxSnapshots: 2 } })
 		expect(partial.statistics)
-			.toMatchObject({ verifiedModels: 1, reachableSnapshots: 2, exploredTransitions: 6 })
+			.toMatchObject({ verifiedModels: 1, materializedSnapshots: 2, exploredTransitions: 6 })
 		expect(partial.diagnostics.at(-1))
 			.toMatchObject({ severity: 'incomplete', path: [], message: expect.stringContaining('snapshots') })
 		expect(partial.diagnostics.some(d => d.code === 'NEVER_ENABLED_EVENT'))
@@ -612,7 +612,7 @@ describe('independent graph reachability properties', () => {
 				.toEqual(edges)
 			expect(getUnreachableStates(definition))
 				.toEqual(stateKeys.filter(s => !reachable.has(s)))
-			expect(definition.statistics.reachableSnapshots)
+			expect(definition.statistics.materializedSnapshots)
 				.toBe(reachable.size)
 			expect(definition.statistics.exploredTransitions)
 				.toBe(edges.length)
@@ -637,7 +637,7 @@ describe('independent graph reachability properties', () => {
 				.toEqual([...reachable])
 			expect([...getReachableTransitions(definition)])
 				.toHaveLength(reachable.size * masks.length)
-			expect(definition.statistics.reachableSnapshots)
+			expect(definition.statistics.materializedSnapshots)
 				.toBe(reachable.size + 2)
 		}), { seed: 20261130, numRuns: 200 })
 	})
@@ -715,7 +715,7 @@ describe('integration audit regressions', () => {
 				message: 'Validation snapshots budget exhausted.',
 			})])
 		expect(result.statistics)
-			.toMatchObject({ reachableSnapshots: 1, verifiedModels: 0, status: 'partial' })
+			.toMatchObject({ materializedSnapshots: 1, verifiedModels: 0, status: 'partial' })
 	})
 
 	it('reports nonempty messages for exact contract violations and invalid limits', () => {
@@ -745,7 +745,7 @@ describe('integration audit regressions', () => {
 		const model = { kind: 'fsm', id: 'x', initial: 's', states: { s: { on: { go: 's' } } } } as const
 		const result = valid(define(model))
 		expect(result.statistics)
-			.toMatchObject({ dataNodes: 8, compiledModels: 1, verifiedModels: 1, reachableSnapshots: 1, exploredTransitions: 1, maxMacrostepWork: 2, work: 45 })
+			.toMatchObject({ dataNodes: 8, compiledModels: 1, verifiedModels: 1, materializedSnapshots: 1, exploredTransitions: 1, maxMacrostepWork: 2, work: 45 })
 		expect(define(model, { validation: { maxWork: 45 } }).valid)
 			.toBe(true)
 		const incomplete = define(model, { validation: { maxWork: 44 } })
