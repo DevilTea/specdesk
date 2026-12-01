@@ -306,6 +306,7 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 		let expired = false
 		let overflow = false
 		let settled = false
+		let exitCode: number | null | undefined
 		const stdout: Buffer[] = []
 		const stderr: Buffer[] = []
 		let size = 0
@@ -314,6 +315,7 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 			expired = true
 			killGroup(child.pid)
 		}, options.timeoutMs)
+		let grace: NodeJS.Timeout | undefined
 		const collect = (into: Buffer[]) => (chunk: Buffer) => {
 			size += chunk.length
 			if (size > MAX_OUTPUT_BYTES) {
@@ -329,12 +331,10 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 			if (settled) return
 			settled = true
 			clearTimeout(timer)
+			clearTimeout(grace)
 			resolve(result)
 		}
-		child.on('error', (error: NodeJS.ErrnoException) => {
-			finish({ ok: false, stdout: '', stderr: error.code === 'ENOENT' ? 'git could not be run (is it installed and on PATH?)' : options.redact(error.message), exitCode: null, timedOut: false })
-		})
-		child.on('close', (code) => {
+		const complete = (code: number | null) => {
 			const out = options.redact(Buffer.concat(stdout).toString('utf8'))
 			const err = options.redact(Buffer.concat(stderr).toString('utf8'))
 			if (code === 0 && !expired && !overflow) {
@@ -348,6 +348,23 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 				exitCode: code,
 				timedOut: expired,
 			})
+		}
+		child.on('error', (error: NodeJS.ErrnoException) => {
+			finish({ ok: false, stdout: '', stderr: error.code === 'ENOENT' ? 'git could not be run (is it installed and on PATH?)' : options.redact(error.message), exitCode: null, timedOut: false })
+		})
+		// git 結束時逾時就不再算：之後才關掉的 stdio 不會變成逾時。輸出通常在 `close` 時讀完；git 開的子程序脫離了它的程序群組、
+		// 還握著 pipe 時，`close` 不會來，等一小段時間之後照 git 的結束碼回報（不等那個子程序）。
+		child.on('exit', (code) => {
+			exitCode = code
+			clearTimeout(timer)
+			grace = setTimeout(() => {
+				child.stdout.destroy()
+				child.stderr.destroy()
+				complete(code)
+			}, EXIT_GRACE_MS)
+		})
+		child.on('close', (code) => {
+			complete(exitCode !== undefined ? exitCode : code)
 		})
 		// 程序已經結束（例如執行檔不存在）時寫入會失敗，結果由上面的事件回報。
 		child.stdin.on('error', () => {})
@@ -355,14 +372,24 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 	})
 }
 
+/** git 結束之後，等它的 stdout、stderr 關閉的時間（毫秒）。 */
+const EXIT_GRACE_MS = 1000
+
 /** 砍掉 git 的整個程序群組（git 是群組的 leader）；群組已經不在時什麼都不做。 */
 function killGroup(pid: number | undefined): void {
 	if (pid === undefined) return
 	try {
 		process.kill(process.platform === 'win32' ? pid : -pid, 'SIGKILL')
 	}
-	catch {
-		// 已經結束。
+	catch (error) {
+		// 群組已經不在（ESRCH）時什麼都不做；砍不了整個群組（EPERM，例如群組裡有不能砍的程序）時至少砍 git 本身。
+		if ((error as NodeJS.ErrnoException).code !== 'EPERM') return
+		try {
+			process.kill(pid, 'SIGKILL')
+		}
+		catch {
+			// 已經結束。
+		}
 	}
 }
 

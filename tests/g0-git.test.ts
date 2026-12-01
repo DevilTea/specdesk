@@ -283,6 +283,15 @@ describe('git timeouts', () => {
 		await new Promise(resolve => setTimeout(resolve, 1800))
 		expect(existsSync(marker)).toBe(false)
 	})
+
+	it('settles from git\'s own exit when a helper outside its process group keeps the pipes open, and never reports that as a timeout (P0-13)', async () => {
+		const work = await temporary('specdesk-exit-')
+		const started = Date.now()
+		// alias 開的 perl 脫離 git 的程序群組（setsid），握著 stdout、stderr 3 秒；git 本身馬上以 0 結束。
+		const result = await withGitSession({ kind: 'none' }, session => session.run(['-c', 'alias.bg=!perl -MPOSIX -e \'exit 0 if fork; POSIX::setsid(); sleep 3\'', 'bg'], { cwd: work, timeoutMs: 2000 }))
+		expect(result).toMatchObject({ ok: true })
+		expect(Date.now() - started).toBeLessThan(2000)
+	})
 })
 
 describe('G0 settings validation', () => {
