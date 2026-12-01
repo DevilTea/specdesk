@@ -419,3 +419,78 @@ describe('composable observables', () => {
 			.toMatchObject({ status: 'complete', changes: [{ expression: 'same', outcome: 'changed', before: { status: 'pass', maximumSteps: 1 }, after: { status: 'fail', witness: { minimumSteps: null } } }] })
 	})
 })
+
+describe('future-state and observation boundary regressions', () => {
+	it('retains the full target when replaying omitted delays followed by relevant events', () => {
+		const finite = { kind: 'fsm', id: 'finite', initial: 's0', states: { s0: { on: { flip: 's1' } }, s1: { on: { flip: 's2' } }, s2: { type: 'final' } } } as const satisfies Config
+		const c = independent(['a', 'b', 'c'], finite)
+		expect(result(c, { kind: 'response', assert: state('s2', 'a'), within: 5 }))
+			.toMatchObject({ status: 'fail', witness: { events: [], snapshot: { a: 's0', b: 's0', c: 's0' }, continuation: ['b', 'b', 'c', 'c', 'a'], target: { a: 's1', b: 's2', c: 's2' }, reason: 'deadline' } })
+		const branching = { ...finite, states: { ...finite.states, s0: { on: { flip: 's1', early: 's2' } } } } as const satisfies Config
+		const d = { ...independent(['a', 'b'], branching), events: { a: [{ member: 'a', event: 'flip' }], b: [{ member: 'b', event: 'flip' }], bEarly: [{ member: 'b', event: 'early' }] } } as const satisfies Config
+		expect(result(d, { kind: 'response', assert: state('s2', 'a'), within: 3 }))
+			.toMatchObject({ status: 'fail', witness: { continuation: ['b', 'b', 'a'], target: { a: 's1', b: 's2' } } })
+	})
+	it('treats root dead-end observation as a global dependency', () => {
+		const finite = { kind: 'fsm', id: 'finite', initial: 'idle', states: { idle: { on: { flip: 'done' } }, done: { type: 'final' } } } as const satisfies Config
+		const c = independent(['a', 'b'], finite)
+		const a = valid({ ...c, observables: { stopped: { kind: 'deadEnd' } } })
+		const b = valid({ ...c, observables: { stopped: { kind: 'all', of: [state('done', 'a'), state('idle', 'a')] } } })
+		expect(compareBehavior(a, b))
+			.toMatchObject({ status: 'different', witness: { events: ['a', 'b'], fields: ['observables'], before: { observables: { stopped: true } }, after: { observables: { stopped: false } } } })
+		expect(compareBehavior(a, b, { analysis: { maxSnapshots: 2 } }))
+			.toMatchObject({ status: 'incomplete', reason: 'snapshots' })
+	})
+	it('joins root enabled-event dependencies across revisions', () => {
+		const c = independent(['a', 'b', 'c'])
+		const off = (event: string): SnapshotPredicate => ({ kind: 'not', of: { kind: 'enabled', event } })
+		const finite = { kind: 'fsm', id: 'finite', initial: 'idle', states: { idle: { on: { flip: 'done' } }, done: { type: 'final' } } } as const satisfies Config
+		const root = { ...c, defs: { leaf: finite } }
+		const a = valid({ ...root, observables: { ready: { kind: 'all', of: [off('a'), off('b')] } } })
+		const b = valid({ ...root, observables: { ready: { kind: 'all', of: [off('a'), off('c')] } } })
+		expect(compareBehavior(a, b))
+			.toMatchObject({ status: 'different', witness: { events: ['a', 'b'], fields: ['observables'] } })
+	})
+	it('reports observable interface changes without guessing renamed exports', () => {
+		const c = independent(['a', 'b'])
+		const a = valid({ ...c, observables: { common: observed('on', 'a'), old: observed('on', 'b') } })
+		const b = valid({ ...c, observables: { common: observed('on', 'a'), next: observed('on', 'b') } })
+		expect(compareBehavior(a, b, { projection: 'observables' }))
+			.toMatchObject({ status: 'unaligned', reason: 'observable-interface', interfaces: { observables: { added: ['next'], removed: ['old'] } } })
+		const missing = valid(c)
+		expect(compareBehavior(a, missing))
+			.toMatchObject({ status: 'different', witness: { events: [], fields: ['observables'] }, interfaces: { observables: { added: [], removed: ['common', 'old'] } } })
+	})
+	it('keeps independently reused FSM instances distinct in a memoized query', () => {
+		const c = independent(['a', 'b'])
+		const d = valid({ ...c, observables: { first: observed('on', 'a'), second: observed('on', 'b'), again: observed('on', 'a') } })
+		const next = transition(d, getInitialState(d), 'a')!.transition.target
+		expect(getObservables(d, next))
+			.toEqual({ first: true, second: false, again: true })
+		const expensive: SnapshotPredicate = { kind: 'all', of: Array.from({ length: 20 }, () => state('off')) }
+		const repeat = valid({ ...c, defs: { leaf: { ...bit, observables: { on: expensive } } }, observables: { repeated: { kind: 'all', of: Array.from({ length: 10 }, () => observed('on', 'a')) } } })
+		expect(readObservables(getVerifiedModel(repeat).model, getInitialState(repeat), new EngineBudget(40)))
+			.toEqual({ repeated: true })
+	})
+	it('rejects malformed future predicates, edge-only goals and preserves exact diagnostics', () => {
+		const goal = state('on')
+		const validate = new Ajv({ ownProperties: true })
+			.compile(schema)
+		for (const kind of ['recoverability', 'response']) {
+			for (const fields of [{ assert: null }, { assert: { kind: 'signal', signal: 'pulse' } }, { when: null, assert: goal }, { when: { kind: 'unchanged' }, assert: goal }, { assert: { kind: 'observable', name: 'on', extra: true } }]) {
+				const input = { ...bit, assertions: { test: { kind, within: 2, ...fields } } }
+				expect(validate(input))
+					.toBe(false)
+				expect(compileConfig(input))
+					.toMatchObject({ compiled: false, phase: 'structure', diagnostics: [{ code: 'INVALID_ASSERTION', path: ['assertions', 'test'], message: 'Invalid assertion or predicate structure.' }] })
+			}
+		}
+		expect(compileConfig({ ...bit, observables: null }))
+			.toMatchObject({ compiled: false, phase: 'structure', diagnostics: [{ code: 'INVALID_OBSERVABLE', path: ['observables'], message: 'Expected an observable map.' }] })
+		expect(compileConfig({ ...bit, observables: { z: null, a: { kind: 'unchanged' } } }))
+			.toMatchObject({ compiled: false, phase: 'structure', diagnostics: [{ code: 'INVALID_OBSERVABLE', path: ['observables', 'a'], message: 'Invalid observable predicate structure.' }, { code: 'INVALID_OBSERVABLE', path: ['observables', 'z'], message: 'Invalid observable predicate structure.' }] })
+		const c = independent(['a', 'b'])
+		expect(compileConfig({ ...c, observables: { z: observed('on'), a: observed('missing', 'a') } }))
+			.toMatchObject({ compiled: false, phase: 'references', diagnostics: [{ code: 'INVALID_OBSERVABLE', path: ['observables', 'a', 'name'], message: 'Unknown observable.' }, { code: 'INVALID_OBSERVABLE', path: ['observables', 'z'], message: 'Observable declarations may only reference direct child observables.' }] })
+	})
+})
