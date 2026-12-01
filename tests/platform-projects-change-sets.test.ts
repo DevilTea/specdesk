@@ -2123,7 +2123,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const message = git(h.remote.path, 'show', '-s', '--format=%B', of).split('\n').filter(line => !line.startsWith('Specdesk-Signature:')).map(line => line.replace(/^Specdesk-Sequence: (\d+)$/u, (_, n: string) => `Specdesk-Sequence: ${Number(n) + delta}`)).join('\n').replace(/\n+$/u, '\n')
 		const tree = git(h.remote.path, 'rev-parse', `${of}^{tree}`).trim()
 		const parents = options.detached ? [git(h.remote.path, 'rev-parse', `${of}^1`).trim()] : [git(h.remote.path, 'rev-parse', `${of}^1`).trim(), of]
-		const commit = git(h.remote.path, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', signBackupMessage(signer, message, tree, parents)).trim()
+		const commit = git(h.remote.path, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', signBackupMessage({ signer, project: h.slug }, message, tree, parents)).trim()
 		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${id}`, commit)
 		return commit
 	}

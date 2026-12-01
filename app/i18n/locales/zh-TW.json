@@ -644,7 +644,8 @@
       "merge_claim_changed": "你看過之後自稱的 merge 換了，或已經沒有了。請看過目前的再決定。",
       "merge_change_set_open": "這兩條分支已經有一個開啟中的合併變更集。請先完成或放棄它。",
       "merge_change_set_retarget": "合併變更集不能改目標分支。請放棄它，再執行你要的分支合併。",
-      "not_long_lived": "變更集只能以長期分支為目標。"
+      "not_long_lived": "變更集只能以長期分支為目標。",
+      "backup_unverified": "這個合併變更集的備份沒有這個專案驗得過的簽章，不能還原成合併變更集。請重新執行分支合併。"
     },
     "approval": {
       "stale": "你看過之後變更集又改了。請看過目前的版本再核准一次。",
@@ -720,7 +721,8 @@
       "tag_unreachable": "tag 指到的 commit 不在任何長期分支上，長期分支不能從那裡開始。",
       "exists": "這條分支已經存在。",
       "push_rejected": "Git 主機拒絕建立這條分支。請讓服務的金鑰或 token 能 push 新的分支。",
-      "push_failed": "在 Git 主機上建立分支失敗了。請再試一次。"
+      "push_failed": "在 Git 主機上建立分支失敗了。請再試一次。",
+      "name_conflict": "已經有同名的分支或它底下的分支，Git 不能兩者同時存在，請換一個名稱。"
     }
   },
   "diagnosticFallback": {

@@ -10,8 +10,8 @@ import { BranchMergeError, type BranchMergeRecord, type BranchMergeStore } from 
 import { MERGE_PUSH_ATTEMPTS, pushRejectedGuidance } from '../../platform/change-sets/merge'
 import { ChangeSetError, type ChangeSetStore } from '../../platform/change-sets/store'
 import { formatBranchMergeMessage, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
-import { combineWorkspace, createMergeCommit, fetchRemoteTag, findExternalCommits, gitMergeTree, insideWorkspace, mergeBases, mergeWorkspace, planResourceMerge, pushNewBranch, type ExternalCommitFound } from '../../platform/git/branch-merge'
-import { ChangeSetGitError, deleteRef, isAncestor, isCommitId, isSymbolicRef, listRefs, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { combineWorkspace, createMergeCommit, fetchRemoteTag, findExternalCommits, gitMergeTree, insideWorkspace, mergeBases, mergeWorkspace, planResourceMerge, pushNewBranch, workspacePathBlocked, type ExternalCommitFound } from '../../platform/git/branch-merge'
+import { ChangeSetGitError, deleteRef, isAncestor, isCommitId, isSymbolicRef, listRefs, listRemoteRefsUnder, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { pushToBranch, remoteBranchCommit } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -299,7 +299,12 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		// 先照剛 fetch 的遠端確定這個目的分支上結果不明的分支合併（〔推得：D183〕）。
 		for (const pending of (await store.pending(projectId)).filter(item => item.targetBranch === target)) {
 			const settled = await settle(projectId, pending, true)
-			if (settled === 'base' && pending.sourceBranch === source) return repush(projectId, pending, who, attempt, repository)
+			if (settled === 'base' && pending.sourceBranch === source) {
+				// 呼叫端看到的來源不是記下的那一個：不能默默推另一個來源 commit，回應結果不明並附上記下的來源（〔推得：D183〕）。
+				if (request.expected !== undefined && request.expected !== pending.sourceCommit)
+					throw new BranchMergeError('branch_merge.result_unknown', `An earlier branch merge of ${source} into ${target} with source ${pending.sourceCommit} has an unknown result and ${target} is still at the commit it was built on; it cannot merge ${request.expected} until that is settled. Merge again with that source, or wait for a fetch to settle it.`, { recordedSourceCommit: pending.sourceCommit })
+				return repush(projectId, pending, who, attempt, repository)
+			}
 			if (settled === 'merged' && pending.sourceBranch === source && (request.expected === undefined || request.expected === pending.sourceCommit))
 				return { kind: 'merged', commit: pending.mergeCommit, sourceCommit: pending.sourceCommit, recovered: true }
 		}
@@ -338,16 +343,22 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		if (await local(projectId, g => isAncestor(g, clone, S, D)))
 			throw new BranchMergeError('branch_merge.up_to_date', `${target} already contains ${source} (${S}); there is nothing to merge.`)
 		const workspacePath = repository.workspacePath
-		const signer = options.mergeSigner()
+		const project = await (await options.projects()).findProject(projectId)
+		if (!project) throw notFound()
+		// 簽章綁定專案（D224）：別的專案簽的 commit 在這裡算外部 commit。
+		const signer = { signer: options.mergeSigner(), project: project.slug }
 		const computed = await local(projectId, async (g) => {
 			const externalCommits = await findExternalCommits(g, clone, { target: D, source: S, workspacePath, signer })
 			const plan = await planResourceMerge(g, clone, { target: D, source: S, bases, workspacePath })
 			const outer = await gitMergeTree(g, clone, D, S)
+			const blocked = await workspacePathBlocked(g, clone, outer.tree, workspacePath)
 			const head = await mergeWorkspace(g, clone, { target: D, source: S, apply: plan.apply })
-			return { externalCommits, plan, outer, head }
+			return { externalCommits, plan, outer, head, blocked }
 		})
 		// Workspace 以外的檔案有衝突時拒絕分支合併（D220），也不開合併變更集（specdesk 不寫 Workspace 以外的檔案）。
 		const outsideConflicts = computed.outer.conflicted.filter(path => !insideWorkspace(path, workspacePath))
+		// Workspace 資料夾（或它上層的資料夾）在 Git 的 merge 結果裡變成了檔案或符號連結：Workspace 放不回去，當成衝突拒絕（D220）。
+		if (computed.blocked !== undefined) outsideConflicts.push(computed.blocked)
 		if (outsideConflicts.length > 0)
 			return refuseRestrictions(projectId, request, [{ code: 'branch_merge.outside_conflict', path: '/', message: `Files outside the Workspace conflict between ${target} and ${source} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).` }], who)
 		if (computed.externalCommits.length > 0 || computed.plan.conflicts.length > 0)
@@ -441,7 +452,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			return unknown(`Pushing the branch merge to ${target} failed and the Git host could not be read afterwards.`)
 		}
 		if (pushed.remote.commit === null) {
-			if (repushed) return unknown(`The branch ${target} no longer exists on the remote, but an earlier push of this merge may still be in progress.`)
+			// 目的分支被刪除：push 帶租約（只在目的分支還是 base 時更新），重推時前一次 push 也不可能再落地，確定沒有落地（23 §5 第 5 點）。
 			await refuse('target_missing')
 			throw new BranchMergeError('branch_merge.restrictions', `The branch ${target} no longer exists on the remote, so nothing was merged.`, { diagnostics: [{ code: 'branch_merge.target_missing', path: '/target', message: `The branch ${target} does not exist on the remote.` }] })
 		}
@@ -546,6 +557,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			const { stamp, material, target } = await remoteOf(projectId, repository)
 			return options.gitLock.shared(projectId, () => session(material, async (s) => {
 				if (await tracked(s, clone, name) !== undefined) throw new BranchMergeError('branch.exists', `The branch ${name} already exists.`)
+				const clash = nameConflict(name, (await listRefs(s, clone, 'refs/remotes/origin/')).map(ref => ref.ref.slice('refs/remotes/origin/'.length)))
+				if (clash !== undefined) throw nameConflictError(name, clash)
 				let commit: string
 				if (fromBranch !== undefined) {
 					if (!matchesAnyBranchPattern(longLived, fromBranch)) throw new BranchMergeError('branch.source_not_long_lived', `${fromBranch} is not a long-lived branch (D83); create the branch from a long-lived branch or a tag.`)
@@ -571,7 +584,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 					let reachable = false
 					for (const ref of await listRefs(s, clone, 'refs/remotes/origin/')) {
 						const branch = ref.ref.slice('refs/remotes/origin/'.length)
-						if (branch === 'HEAD' || !matchesAnyBranchPattern(longLived, branch)) continue
+						// 變更集備份用的 `specdesk/<id>` 分支不是長期分支，即使樣式（例如 `**`）符合（D87）。
+						if (branch === 'HEAD' || BACKUP_BRANCH.test(branch) || !matchesAnyBranchPattern(longLived, branch)) continue
 						if (await isAncestor(s, clone, commit, ref.commit)) {
 							reachable = true
 							break
@@ -589,6 +603,9 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 					}
 					const now = await remoteBranchCommit(s, clone, target, name)
 					if (now.ok && now.commit !== null) throw new BranchMergeError('branch.exists', `The branch ${name} already exists on the remote.`)
+					const heads = await listRemoteRefsUnder(s, clone, target, 'refs/heads/')
+					const raced = heads.ok ? nameConflict(name, heads.refs.map(ref => ref.ref.slice('refs/heads/'.length))) : undefined
+					if (raced !== undefined) throw nameConflictError(name, raced)
 					if (explicitRejection(pushed.detail) === 'refused') throw new BranchMergeError('branch.push_rejected', `The Git host refused creating ${name} (${pushed.failure}); the service's key or token must be allowed to push new branches matching it (D24).`, { failure: pushed.failure })
 					throw new BranchMergeError('branch.push_failed', `Creating ${name} on the Git host failed (${pushed.failure}); try again.`, { failure: pushed.failure })
 				}
@@ -599,6 +616,18 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		})
 		await (await options.branchMerges()).audit(projectId, { action: 'branch.created', target: { kind: 'branch', id: name }, details: { branch: name, commit: created.commit, ...(fromBranch !== undefined ? { fromBranch } : { fromTag: fromTag! }) } }, created.who.audit)
 		return { branch: name, commit: created.commit }
+	}
+
+	/**
+	 * Git 不能同時有 `a` 和 `a/b` 兩條分支（ref 的檔案和資料夾衝突）：建立 `release` 時已經有 `release/2.0`，或反過來。回傳衝突的
+	 * 那一條。
+	 */
+	function nameConflict(name: string, branches: readonly string[]): string | undefined {
+		return branches.find(branch => branch !== name && branch !== 'HEAD' && (branch.startsWith(`${name}/`) || name.startsWith(`${branch}/`)))
+	}
+
+	function nameConflictError(name: string, clash: string): BranchMergeError {
+		return new BranchMergeError('branch.name_conflict', `${name} cannot be created because the branch ${clash} exists: Git cannot have both a branch and branches under it with the same name.`)
 	}
 
 	function tagName(raw: unknown): string {

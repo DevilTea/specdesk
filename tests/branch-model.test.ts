@@ -54,28 +54,28 @@ describe('what counts as produced by specdesk in a branch merge (23 §5.1〔推�
 	const squash = formatMergeMessage({ title: 'x', changeSetId: ID, targetBranch: 'main', authors: [], approvedBy: [], mergedBy: ME })
 
 	it('takes a change-set, merge-change-set or archive commit whose merge signature verifies', () => {
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, signMergeMessage(keyring.changeSetMerges, squash, TREE, [P1]), TREE, [P1])).toBe(true)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, signMergeMessage({ signer: keyring.changeSetMerges, project: 'alpha' }, squash, TREE, [P1]), TREE, [P1])).toBe(true)
 		const mergeChangeSet = formatMergeMessage({ title: 'x', changeSetId: ID, targetBranch: 'main', source: 'release/1.0', authors: [], approvedBy: [], mergedBy: ME })
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, signMergeMessage(keyring.changeSetMerges, mergeChangeSet, TREE, [P1, P2]), TREE, [P1, P2])).toBe(true)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, signMergeMessage({ signer: keyring.changeSetMerges, project: 'alpha' }, mergeChangeSet, TREE, [P1, P2]), TREE, [P1, P2])).toBe(true)
 		const archive = 'Archive reviews\n\nSpecdesk-Format: 1\nSpecdesk-Kind: archive\n'
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, signMergeMessage(keyring.changeSetMerges, archive, TREE, [P1]), TREE, [P1])).toBe(true)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, signMergeMessage({ signer: keyring.changeSetMerges, project: 'alpha' }, archive, TREE, [P1]), TREE, [P1])).toBe(true)
 	})
 
 	it('treats trailers alone, another key, other parents, backups and branch-merge commits as external', () => {
 		// 只有 trailer。
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, squash, TREE, [P1])).toBe(false)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, squash, TREE, [P1])).toBe(false)
 		// 別的平台金鑰簽的。
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, signMergeMessage(other.changeSetMerges, squash, TREE, [P1]), TREE, [P1])).toBe(false)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, signMergeMessage({ signer: other.changeSetMerges, project: 'alpha' }, squash, TREE, [P1]), TREE, [P1])).toBe(false)
 		// 簽過章的 commit 換了 parent（cherry-pick 到別的分支）。
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, signMergeMessage(keyring.changeSetMerges, squash, TREE, [P1]), TREE, [P2])).toBe(false)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, signMergeMessage({ signer: keyring.changeSetMerges, project: 'alpha' }, squash, TREE, [P1]), TREE, [P2])).toBe(false)
 		// 備份：用另一把子金鑰簽，內容還沒核准。
 		const backup = formatBackupMessage({ changeSetId: ID, targetBranch: 'main', baseCommit: P1, createdBy: ME, title: 't', authors: [], conflicts: [], sequence: 1 })
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, signBackupMessage(keyring.changeSetBackups, backup, TREE, [P1]), TREE, [P1])).toBe(false)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, signBackupMessage({ signer: keyring.changeSetBackups, project: 'alpha' }, backup, TREE, [P1]), TREE, [P1])).toBe(false)
 		// 備份的 Kind 就算用 merge 的金鑰簽也不算。
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, signMergeMessage(keyring.changeSetMerges, backup, TREE, [P1]), TREE, [P1])).toBe(false)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, signMergeMessage({ signer: keyring.changeSetMerges, project: 'alpha' }, backup, TREE, [P1]), TREE, [P1])).toBe(false)
 		// 分支合併的 commit 不帶簽章（它和每一個 parent 都不同的路徑另外照外部 commit 檢查）。
 		const branchMerge = formatBranchMergeMessage({ source: '2.0', target: 'main', mergedBy: ME })
-		expect(isSignedSpecdeskCommit(keyring.changeSetMerges, signMergeMessage(keyring.changeSetMerges, branchMerge, TREE, [P1, P2]), TREE, [P1, P2])).toBe(false)
+		expect(isSignedSpecdeskCommit({ signer: keyring.changeSetMerges, project: 'alpha' }, signMergeMessage({ signer: keyring.changeSetMerges, project: 'alpha' }, branchMerge, TREE, [P1, P2]), TREE, [P1, P2])).toBe(false)
 	})
 })
 

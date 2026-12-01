@@ -383,8 +383,8 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const signature = /\nSpecdesk-Signature: (v1\.[0-9a-f]{16}\.[\w-]{43})\n$/u.exec(body)
 		expect(signature).not.toBeNull()
 		const [tree, parent] = [git(h.remote.path, 'rev-parse', `${after}^{tree}`).trim(), before]
-		expect(verifyMergeMessage(keyring.changeSetMerges, body, tree, [parent])).toBe(true)
-		expect(verifyMergeMessage(keyring.changeSetBackups, body, tree, [parent])).toBe(false)
+		expect(verifyMergeMessage({ signer: keyring.changeSetMerges, project: h.slug }, body, tree, [parent])).toBe(true)
+		expect(verifyMergeMessage({ signer: keyring.changeSetBackups, project: h.slug }, body, tree, [parent])).toBe(false)
 		expect(body.slice(0, signature!.index + 1)).toBe([
 			'啟用 UI 模組',
 			'',
@@ -468,8 +468,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		pushToRemote(h.remote, (workTree) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as { branches: Record<string, unknown> }
-			// 預設目標分支也要是變更集可以 merge 到的長期分支（P0-14 的一致性檢查），否則設定不合法、讀不到方向。
-			writeFileSync(path, `${JSON.stringify({ ...manifest, branches: { ...manifest.branches, longLived: ['main', 'release/*'], changeSetTargets: ['release/*'], defaultTarget: 'release/1' } }, null, '\t')}\n`)
+			writeFileSync(path, `${JSON.stringify({ ...manifest, branches: { ...manifest.branches, changeSetTargets: ['release/*'] } }, null, '\t')}\n`)
 		})
 		const direction = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)) as MergeError
 		expect(direction.diagnostics.map(item => item.code)).toContain('merge.direction')
@@ -477,7 +476,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		pushToRemote(h.remote, (workTree) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as { branches: Record<string, unknown> }
-			writeFileSync(path, `${JSON.stringify({ ...manifest, branches: { ...manifest.branches, longLived: ['main', 'release/*'], changeSetTargets: ['release/*', '[a-z]*'], defaultTarget: 'main' } }, null, '\t')}\n`)
+			writeFileSync(path, `${JSON.stringify({ ...manifest, branches: { ...manifest.branches, changeSetTargets: ['release/*', '[a-z]*'] } }, null, '\t')}\n`)
 		})
 		// 目標分支改了 workspace.json，和變更集衝突：解衝突（採用目標分支的版本）再重寫、重新核准。
 		const synced = await h.service.sync(h.projectId, changeSet.id, h.admin)
@@ -632,6 +631,24 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(merged).toMatchObject({ commit: pending!.commit, changeSet: { state: 'merged' } })
 		expect(mergesOf(h.remote, changeSet.id)).toEqual([pending!.commit])
 		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merged')).toMatchObject({ details: { repushed: true } })
+	}, GIT_HEAVY_MS)
+
+	it('a target deleted while the recorded merge is pushed again counts as definitely not landed: the record is cleared (23 §5 item 5)', async () => {
+		const crash = { before: true }
+		const state: { remote?: BareRepository; armed: boolean } = { armed: false }
+		const h = await harness({ merge: {
+			afterRecordPending: async () => { if (crash.before) throw new Error('simulated crash before the push') },
+			beforePush: async () => { if (state.armed && state.remote) git(state.remote.path, 'update-ref', '-d', 'refs/heads/main') },
+		} })
+		state.remote = h.remote
+		const changeSet = await approvedChangeSet(h)
+		await expect(h.merges.merge(h.projectId, changeSet.id, h.admin)).rejects.toThrow('simulated crash')
+		crash.before = false
+		state.armed = true
+		// 重推時目標分支被刪除：租約只在目標分支還是 base 時更新，前一次 push 也不可能再落地。
+		const refused = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(refused).toMatchObject({ code: 'change_set.target_missing' })
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
 	}, GIT_HEAVY_MS)
 
 	it('a crash after the push but before the database never merges twice: merging again settles it from the remote without pushing (acceptance; 23 §5 item 5, D183)', async () => {
@@ -1299,7 +1316,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		// 平台自己的金鑰簽的 merge，但目標分支是別的分支（例如從 release 帶進來）：不是這個分支的 merge，不標成已 merge，也不算自稱。
 		const parent = remoteHead(h.remote)
 		const tree = git(h.remote.path, 'rev-parse', `${parent}^{tree}`).trim()
-		const message = signMergeMessage(keyring.changeSetMerges, formatMergeMessage({ title: 'x', changeSetId: changeSet.id, targetBranch: 'release', authors: [], approvedBy: [], mergedBy: { displayName: 'x', accountId: 'x', via: '' } }), tree, [parent])
+		const message = signMergeMessage({ signer: keyring.changeSetMerges, project: h.slug }, formatMergeMessage({ title: 'x', changeSetId: changeSet.id, targetBranch: 'release', authors: [], approvedBy: [], mergedBy: { displayName: 'x', accountId: 'x', via: '' } }), tree, [parent])
 		const other = execFileSync('git', ['commit-tree', tree, '-p', parent, '-F', '-'], { cwd: h.remote.path, input: message, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test' }, encoding: 'utf8' }).trim()
 		git(h.remote.path, 'update-ref', 'refs/heads/main', other, parent)
 		await quietly(() => h.fetcher.fetchNow(h.projectId))

@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 
-import type { BackupSigner } from '../secret-key'
-import { isSignedSpecdeskCommit } from '../change-sets/signature'
+import { isSignedSpecdeskCommit, type ProjectSigner } from '../change-sets/signature'
+import { MERGE_CHANGE_SET_KIND, specdeskKindOf } from '../change-sets/trailers'
 import { changedPaths, ChangeSetGitError, isCommitId, listRemoteRefsUnder, replayOnto, WRITE_CONFIG } from './change-sets'
 import type { GitResult, GitSession } from './isolated-git'
 import { readCommits, type CommitIdentity } from './merge'
@@ -114,10 +114,28 @@ export function insideWorkspace(path: string, workspacePath: string): boolean {
 }
 
 /**
+ * Workspace 資料夾的路徑在 `tree` 裡被擋住：它自己或上層的某一層是檔案、符號連結或子模組（不是資料夾）。回傳擋住的那一層，沒有時
+ * 是 undefined（路徑不存在不算擋住）。這時 Workspace 放不回 merge 的結果，要當成衝突拒絕，不能默默丟掉（D220）。
+ */
+export async function workspacePathBlocked(session: GitSession, cwd: string, tree: string, workspacePath: string): Promise<string | undefined> {
+	const segments = workspacePath.split('/')
+	for (let depth = 1; depth <= segments.length; depth++) {
+		const prefix = segments.slice(0, depth).join('/')
+		const listed = check('read a Workspace path', await session.run(['ls-tree', '-z', '--full-tree', tree, '--', prefix], { cwd }))
+		const entry = listed.split('\0').find(item => item.endsWith(`\t${prefix}`))
+		if (entry === undefined) return undefined
+		if (entry.split(' ')[1] !== 'tree') return prefix
+	}
+	return undefined
+}
+
+/**
  * 組成 merge commit 的 tree：`outer`（Git 的 merge 結果）裡的 Workspace 資料夾換成 `workspaceFrom` 那個 commit 的 Workspace 資料夾
  * （在暫時的 index 裡組，不動任何 worktree）。
  */
 export async function combineWorkspace(session: GitSession, cwd: string, input: Readonly<{ outer: string; workspaceFrom: string; workspacePath: string }>): Promise<string> {
+	const blocked = await workspacePathBlocked(session, cwd, input.outer, input.workspacePath)
+	if (blocked !== undefined) throw new ChangeSetGitError('put the Workspace back into the merge', { ok: false, failure: 'other', detail: `${blocked} is not a folder in the merged tree` })
 	const indexFile = join(session.directory, `combine-${Date.now()}-${Math.random().toString(16).slice(2)}.index`)
 	check('read the merged tree', await session.run(['read-tree', input.outer], { cwd, indexFile }))
 	const merged = check('list the merged Workspace', await session.run(['ls-tree', '-r', '-z', '--name-only', '--full-tree', input.outer, '--', input.workspacePath], { cwd })).split('\0').filter(path => path !== '')
@@ -142,39 +160,69 @@ async function emptyTree(session: GitSession, cwd: string): Promise<string> {
 	return check('make the empty tree', await session.run(['mktree'], { cwd, input: '' })).trim()
 }
 
-/**
- * 一個 commit 和每一個 parent 都不同的 Workspace 路徑（23 §5.1〔推得：D180〕）：各 parent 差異的交集。內容和某個 parent 相同的
- * 路徑，來自那個 parent 那邊的 commit，那些 commit 本身也在範圍裡、各自檢查。沒有 parent 時和空的 tree 比。
- */
-export async function pathsDifferingFromEveryParent(session: GitSession, cwd: string, commit: string, parents: readonly string[], workspacePath: string): Promise<readonly string[]> {
-	const sides = parents.length > 0 ? parents : [await emptyTree(session, cwd)]
-	let common: Set<string> | undefined
-	for (const parent of sides) {
-		const changed = new Set(await changedPaths(session, cwd, parent, commit, workspacePath))
-		common = common === undefined ? changed : new Set([...common].filter(path => changed.has(path)))
-		if (common.size === 0) break
-	}
-	return [...common ?? []].sort()
-}
-
 export type ExternalCommitFound = Readonly<{
 	commit: string
-	/** 改到的 Workspace 路徑（repo 裡的相對路徑），和每一個 parent 都不同的。 */
+	/** 算改到的 Workspace 路徑（repo 裡的相對路徑）。 */
 	paths: readonly string[]
 }>
 
 /**
- * 來源分支上自 merge base 以來的外部 commit（23 §5.1、D180）：`target..source` 裡每一個 commit，不是 specdesk 產生的（Kind 是
- * `change-set`、`merge-change-set` 或 `archive`，而且 merge 的簽章驗得過，〔推得：D180、D216〕），又有和每一個 parent 都不同的
- * Workspace 路徑。照 `rev-list` 的順序（新的在前）。
+ * 一個 commit 算改到的 Workspace 路徑（23 §5.1〔推得：D180〕）：
+ * - 一個 parent（或沒有 parent，和空的 tree 比）：和它不同的路徑。
+ * - merge commit：和至少一個 parent 不同的路徑裡，內容和**範圍內**某個 parent 相同的不算（來自那個 parent 那邊的 commit，那些
+ *   commit 本身也在範圍裡、各自檢查）；只和範圍外（目的分支的歷史裡）的 parent 相同的，要內容也和每一個 merge base 相同才不算
+ *   （否則可能是把目的分支上的資源改回舊版）；和每一個 parent 都不同的都算。
  */
-export async function findExternalCommits(session: GitSession, cwd: string, input: Readonly<{ target: string; source: string; workspacePath: string; signer: BackupSigner }>): Promise<readonly ExternalCommitFound[]> {
+async function changedByCommit(session: GitSession, cwd: string, commit: MergeCandidateLike, context: Readonly<{ inRange: ReadonlySet<string>; bases: readonly string[]; workspacePath: string }>): Promise<readonly string[]> {
+	if (commit.parents.length <= 1) {
+		const parent = commit.parents[0] ?? await emptyTree(session, cwd)
+		return [...await changedPaths(session, cwd, parent, commit.commit, context.workspacePath)].sort()
+	}
+	const candidates = new Set<string>()
+	for (const parent of commit.parents) for (const path of await changedPaths(session, cwd, parent, commit.commit, context.workspacePath)) candidates.add(path)
+	if (candidates.size === 0) return []
+	const paths = [...candidates].sort()
+	const mine = await entries(session, cwd, commit.commit, paths)
+	const parents = await Promise.all(commit.parents.map(async parent => ({ inRange: context.inRange.has(parent), entries: await entries(session, cwd, parent, paths) })))
+	const bases = await Promise.all(context.bases.map(base => entries(session, cwd, base, paths)))
+	return paths.filter((path) => {
+		const value = mine.get(path)
+		if (parents.some(parent => parent.inRange && parent.entries.get(path) === value)) return false
+		if (parents.some(parent => !parent.inRange && parent.entries.get(path) === value))
+			return bases.length === 0 || !bases.every(base => base.get(path) === value)
+		return true
+	})
+}
+
+type MergeCandidateLike = Readonly<{ commit: string; parents: readonly string[] }>
+
+/**
+ * 來源分支上自 merge base 以來的外部 commit（23 §5.1、D180）：`target..source` 裡每一個 commit，不是 specdesk 產生的（Kind 是
+ * `change-set`、`merge-change-set` 或 `archive`，而且這個專案的 merge 簽章驗得過，〔推得：D180、D216〕、D224），又有算改到的
+ * Workspace 路徑（{@link changedByCommit}）。簽章驗得過的 `merge-change-set` commit 在範圍內時，從它來源那一邊的 parent 可以到達的
+ * commit 已經在那個合併變更集核准過，不再找出來（例如 `main` → `staging` → `production`，〔推得：D180、D216〕）。照 `rev-list` 的
+ * 順序（新的在前）。
+ */
+export async function findExternalCommits(session: GitSession, cwd: string, input: Readonly<{ target: string; source: string; workspacePath: string; signer: ProjectSigner }>): Promise<readonly ExternalCommitFound[]> {
 	const listed = check('list the source commits', await session.run(['rev-list', `${input.target}..${input.source}`], { cwd }))
-	const commits = await readCommits(session, cwd, listed.split('\n').map(line => line.trim()).filter(isCommitId))
+	const ids = listed.split('\n').map(line => line.trim()).filter(isCommitId)
+	const commits = await readCommits(session, cwd, ids)
+	const inRange = new Set(ids)
+	const bases = await mergeBases(session, cwd, input.target, input.source)
+	const signed = new Set<string>()
+	const covered = new Set<string>()
+	for (const commit of commits) {
+		if (!isSignedSpecdeskCommit(input.signer, commit.message, commit.tree, commit.parents)) continue
+		signed.add(commit.commit)
+		const sourceSide = commit.parents[1]
+		if (specdeskKindOf(commit.message) !== MERGE_CHANGE_SET_KIND || sourceSide === undefined) continue
+		const reachable = check('list the approved source commits', await session.run(['rev-list', `${input.target}..${sourceSide}`], { cwd }))
+		for (const id of reachable.split('\n').map(line => line.trim()).filter(isCommitId)) covered.add(id)
+	}
 	const found: ExternalCommitFound[] = []
 	for (const commit of commits) {
-		if (isSignedSpecdeskCommit(input.signer, commit.message, commit.tree, commit.parents)) continue
-		const paths = await pathsDifferingFromEveryParent(session, cwd, commit.commit, commit.parents, input.workspacePath)
+		if (signed.has(commit.commit) || covered.has(commit.commit)) continue
+		const paths = await changedByCommit(session, cwd, commit, { inRange, bases, workspacePath: input.workspacePath })
 		if (paths.length > 0) found.push({ commit: commit.commit, paths })
 	}
 	return found

@@ -13,6 +13,7 @@ import {
 	OPTIONAL_MODULES,
 	validateWorkspaceSettings,
 	WorkspaceSettingsError,
+	workspaceSettingsWarnings,
 	type WorkspaceSettings,
 } from '../src/platform/workspace/settings'
 
@@ -97,17 +98,21 @@ describe('Workspace settings validation', () => {
 			expect(codes(with_((s) => { s.branches.defaultTarget = name })), name).toEqual(['workspace.invalid_branch /branches/defaultTarget'])
 			expect(codes(with_((s) => { s.branches.archive = name })), name).toEqual(['workspace.invalid_branch /branches/archive'])
 		}
-		expect(codes(with_((s) => { s.branches.longLived = ['main', 'release/*', 'specdesk/notes']; s.branches.changeSetTargets = ['release/*']; s.branches.defaultTarget = 'release/2.0'; s.branches.archive = 'specdesk/notes' }))).toEqual([])
+		expect(codes(with_((s) => { s.branches.defaultTarget = 'release/2.0'; s.branches.archive = 'specdesk/notes' }))).toEqual([])
 	})
 
-	it('takes as default target only a long-lived branch change sets may target, and as archive branch only a long-lived branch (P0-14, D83)', () => {
-		expect(codes(with_((s) => { s.branches.defaultTarget = 'develop' }))).toEqual(['workspace.default_target_not_allowed /branches/defaultTarget'])
-		expect(codes(with_((s) => { s.branches.longLived = ['main', 'develop']; s.branches.defaultTarget = 'develop' }))).toEqual(['workspace.default_target_not_allowed /branches/defaultTarget'])
-		expect(codes(with_((s) => { s.branches.changeSetTargets = ['main', 'develop']; s.branches.defaultTarget = 'develop' }))).toEqual(['workspace.default_target_not_allowed /branches/defaultTarget'])
-		expect(codes(with_((s) => { s.branches.longLived = ['main', '[a-z]*']; s.branches.changeSetTargets = ['dev*']; s.branches.defaultTarget = 'develop' }))).toEqual([])
-		expect(codes(with_((s) => { s.branches.archive = 'notes' }))).toEqual(['workspace.archive_not_long_lived /branches/archive'])
-		// 清單本身不合法時不另外報一致性的問題。
-		expect(codes(with_((s) => { s.branches.longLived = ['two words'] }))).toEqual(['workspace.invalid_branch_pattern /branches/longLived/0'])
+	it('only warns, never refuses, when the default target or the archive branch is not a long-lived branch change sets may target (P0-14)', () => {
+		const warnings = (change: (settings: WorkspaceSettings) => void) => {
+			const settings = structuredClone(initial()) as WorkspaceSettings
+			change(settings)
+			expect(validateWorkspaceSettings(settings).ok).toBe(true)
+			return workspaceSettingsWarnings(settings).map(item => `${item.code} ${item.path}`)
+		}
+		expect(warnings(() => {})).toEqual([])
+		expect(warnings((s) => { (s.branches as { defaultTarget: string }).defaultTarget = 'develop' })).toEqual(['workspace.default_target_not_allowed /branches/defaultTarget'])
+		expect(warnings((s) => { Object.assign(s.branches, { longLived: ['main', 'develop'], defaultTarget: 'develop' }) })).toEqual(['workspace.default_target_not_allowed /branches/defaultTarget'])
+		expect(warnings((s) => { Object.assign(s.branches, { longLived: ['main', '[a-z]*'], changeSetTargets: ['dev*'], defaultTarget: 'develop' }) })).toEqual([])
+		expect(warnings((s) => { (s.branches as { archive: string }).archive = 'notes' })).toEqual(['workspace.archive_not_long_lived /branches/archive'])
 	})
 
 	it('refuses branch patterns Git would refuse as branch names once the pattern characters are set aside (D189)', () => {
@@ -254,8 +259,8 @@ describe('changes to the settings', () => {
 
 	it('updates sections field by field and refuses a result that is not valid, naming each problem', () => {
 		const roleId = ids()
-		const updated = applySettingsChange(current(), { op: 'update', branches: { longLived: ['main', 'develop', 'release/*'], defaultTarget: 'develop', changeSetTargets: ['develop', 'release/*'] }, approvals: { rules: { api: [{ kind: 'role', roleId, count: 1 }] } }, personalTokenElevatedPermissions: 'deny' }, ids).settings
-		expect(updated.branches).toEqual({ longLived: ['main', 'develop', 'release/*'], changeSetTargets: ['develop', 'release/*'], branchMerges: [], defaultTarget: 'develop', archive: 'main' })
+		const updated = applySettingsChange(current(), { op: 'update', branches: { defaultTarget: 'develop', changeSetTargets: ['develop', 'release/*'] }, approvals: { rules: { api: [{ kind: 'role', roleId, count: 1 }] } }, personalTokenElevatedPermissions: 'deny' }, ids).settings
+		expect(updated.branches).toEqual({ longLived: ['main'], changeSetTargets: ['develop', 'release/*'], branchMerges: [], defaultTarget: 'develop', archive: 'main' })
 		expect(updated.approvals).toEqual({ allowSelfApproval: true, distinctApprovers: false, rules: { api: [{ kind: 'role', roleId, count: 1 }] } })
 		expect(updated.personalTokenElevatedPermissions).toBe('deny')
 		let refused: unknown

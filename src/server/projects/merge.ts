@@ -7,7 +7,7 @@ import type { AuditActor, AuditEventInput } from '../../platform/accounts/audit'
 import type { ApprovalEvaluation } from '../../platform/change-sets/approvals'
 import { MERGE_PUSH_ATTEMPTS, MergeError, pushRejectedGuidance, type MergeRestrictionCode } from '../../platform/change-sets/merge'
 import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
-import { signMergeMessage, verifyMergeMessage } from '../../platform/change-sets/signature'
+import { signMergeMessage, verifyMergeMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseApprovedBy, parseIdentity, parseMergeMessage, specdeskTrailerLines, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isAncestor, isSymbolicRef, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
@@ -20,7 +20,7 @@ import type { BackupSigner } from '../../platform/secret-key'
 import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
-import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace } from '../../platform/git/branch-merge'
+import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
 import type { ApprovalService } from './approvals'
 import { changeSetView, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, type FetchOutcome } from './fetcher'
@@ -70,8 +70,8 @@ import type { ProjectWriteGate } from './write-gate'
  *    - 遠端沒有動、又沒有明確的拒絕（連線中斷、程序被砍、逾時），或連遠端都讀不到：結果不明（伺服器可能稍後才更新 ref），紀錄
  *      留著（`change_set.merge_unconfirmed`），回應 `merge.result_unknown`；這段期間寫入、改標題、核准和撤回都拒絕
  *      （`change_set.merge_pending`），放棄可以（D219），再按一次 merge 推同一個 commit。
- *    明確的拒絕、認證失敗、目標分支不見了，只有新建的 commit 第一次 push 時才算確定沒有落地，清掉紀錄、記成「退回」；重推時這些都
- *    只代表這一次沒有成功（前一次 push 可能還在進行），紀錄留著，回應結果不明（23 §5 第 5 點〔推得：D183〕）。git 逾時時整個程序群組一起砍掉（包括 `git-remote-https`、`ssh`），之後
+ *    目標分支被刪除一律確定沒有落地（租約只在目標分支還是 base 時更新，23 §5 第 5 點）。明確的拒絕、認證失敗只有新建的 commit 第一次
+ *    push 時才算確定沒有落地，清掉紀錄、記成「退回」；重推時這些都只代表這一次沒有成功（前一次 push 可能還在進行），紀錄留著，回應結果不明（23 §5 第 5 點〔推得：D183〕）。git 逾時時整個程序群組一起砍掉（包括 `git-remote-https`、`ssh`），之後
  *    不會再有這個程序送出的 push。
  * 7. push 成功：標成已 merge（`change_set.merged`，同一個交易刪掉衝突和核准）；本機的遠端追蹤分支移到新的 commit，Workspace 設定
  *    重新讀（`invalidate`）；目標是專案預設分支、專案還未初始化時轉成正常（初始化變更集，29 §8、D181）；clone 的主要 worktree
@@ -235,6 +235,13 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		return options.gitLock.shared(projectId, () => session({ kind: 'none' }, work))
 	}
 
+	/** 這個專案的 merge 簽章（D216、D224）：金鑰加上專案 slug，別的專案簽的在這裡驗不過。 */
+	async function mergeSigner(projectId: string): Promise<ProjectSigner> {
+		const project = await (await options.projects()).findProject(projectId)
+		if (!project) throw notFound()
+		return { signer: options.mergeSigner(), project: project.slug }
+	}
+
 	async function assertState(projectId: string, operation: ProjectOperation): Promise<void> {
 		const state = await (await options.projects()).projectState(projectId)
 		if (!state || state.deleted) throw notFound()
@@ -385,7 +392,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			...(record.kind === 'merge-change-set' && record.source ? { source: record.source.branch } : {}),
 		})
 		const clone = layoutOf(projectId).clone
-		const signer = options.mergeSigner()
+		const signer = await mergeSigner(projectId)
 		const identity = repository.botIdentity ?? SERVICE_COMMIT_IDENTITY
 		const source = record.kind === 'merge-change-set' ? record.source : null
 		// 合併變更集（23 §5.1）：一律產生兩個 parent 的 merge commit，不 squash。tree 是 Git 的 merge 結果（Workspace 以外的檔案，D220）
@@ -463,7 +470,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	 * push 沒有成功時，照遠端的目標分支判斷（D183、23 §5 第 5 點〔推得〕）。push 帶租約（只在目標分支還是 `base` 時更新）。
 	 *
 	 * 新建的 commit 第一次 push：這個 commit 沒有別的 push 在進行，所以這幾種情況確定沒有落地，清掉紀錄：認證失敗（沒有連上
-	 * receive-pack）、遠端明確回報拒絕（`! [remote rejected]`、`! [rejected]`）、目標分支不見了。
+	 * receive-pack）、遠端明確回報拒絕（`! [remote rejected]`、`! [rejected]`）。目標分支被刪除時不論第一次 push 或重推都確定沒有落地
+	 * （租約只在目標分支還是 base 時更新，23 §5 第 5 點）。
 	 *
 	 * 重推（`repush`）：明確的拒絕只代表這一次沒有成功，前一次 push 可能還在伺服器上進行（例如 ref 還鎖著），紀錄一律留著，回傳
 	 * 結果不明；之後的 fetch 看到目標分支離開 base 才清掉。
@@ -515,7 +523,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			return unknown(`Pushing the merge to ${branch} failed and the Git host could not be read afterwards.`)
 		}
 		if (remote.commit === null) {
-			if (context.repush) return unknown(`The branch ${branch} no longer exists on the remote, but an earlier push of this merge may still be in progress.`)
+			// 目標分支被刪除：push 帶租約（只在目標分支還是 base 時更新），重推時前一次 push 也不可能再落地，確定沒有落地（23 §5 第 5 點）。
 			await refuse('target_missing')
 			throw new ChangeSetError('change_set.target_missing', `The branch ${branch} no longer exists on the remote, so nothing was merged.`)
 		}
@@ -607,11 +615,16 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		let outerTree: string | undefined
 		if (record.kind === 'merge-change-set' && record.source) {
 			const source = record.source
-			const outer = await local(projectId, async s => ({ merged: await isAncestor(s, clone, source.commit, record.baseCommit), tree: await gitMergeTree(s, clone, record.baseCommit, source.commit) }))
+			const outer = await local(projectId, async (s) => {
+				const tree = await gitMergeTree(s, clone, record.baseCommit, source.commit)
+				return { merged: await isAncestor(s, clone, source.commit, record.baseCommit), tree, blocked: await workspacePathBlocked(s, clone, tree.tree, workspacePath) }
+			})
 			outerTree = outer.tree.tree
 			if (outer.merged) found.push(diagnostic('merge.source_merged', `${record.targetBranch} already contains the source commit ${source.commit} of ${source.branch}, so this merge change set has nothing left to merge; abandon it.`))
 			// Workspace 以外的檔案照 Git 的 merge 帶過去，有衝突時拒絕（D220）。
 			const outsideConflicts = outer.tree.conflicted.filter(path => !insideWorkspace(path, workspacePath))
+			// Workspace 資料夾（或上層）在 Git 的 merge 結果裡變成檔案或符號連結：Workspace 放不回去，當成衝突（D220）。
+			if (outer.blocked !== undefined) outsideConflicts.push(outer.blocked)
 			if (outsideConflicts.length > 0) found.push(diagnostic('merge.outside_conflict', `Files outside the Workspace conflict between ${record.targetBranch} and ${source.branch} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).`))
 			// 資料目錄遺失而沒有備份（D208）：內容回到目的分支的版本，來源的 Workspace 變更已經不在 head 裡；merge 會把來源記成已經合併。
 			if (record.contentLostAt !== null) found.push(diagnostic('merge.content_lost', `This merge change set lost its content when the data directory was lost (D208), so merging it would record ${source.branch} as merged without its Workspace changes; abandon it and run the branch merge again.`))
@@ -714,7 +727,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	async function scanTarget(projectId: string, branch: string, keep: ReadonlySet<string>): Promise<void> {
 		const key = queueKey(projectId, branch)
 		const clone = layoutOf(projectId).clone
-		const signer = options.mergeSigner()
+		const signer = await mergeSigner(projectId)
 		await local(projectId, async (s) => {
 			const ref = `refs/remotes/origin/${branch}`
 			const tip = await isSymbolicRef(s, clone, ref) ? undefined : await resolveCommit(s, clone, ref)

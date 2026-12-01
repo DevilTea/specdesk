@@ -279,7 +279,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		git(h.remote.workTree, 'checkout', '-q', '-b', 'develop')
 		await pushToRemote(h.remote, workTree => writeFile(join(workTree, 'notes.md'), 'develop\n'), 'develop')
 		const settings = currentManifest() as Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
-		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, { ...settings, branches: { ...settings.branches, longLived: ['main', 'develop'], changeSetTargets: ['main', 'develop'], defaultTarget: 'develop' } }))
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, { ...settings, branches: { ...settings.branches, defaultTarget: 'develop' } }))
 		git(h.clone, 'fetch', '-q', h.remote.path, '+refs/heads/*:refs/remotes/origin/*')
 		h.settings.invalidate(h.projectId)
 		expect((await projects.projectState(h.projectId))?.phase).toBe('uninitialized')

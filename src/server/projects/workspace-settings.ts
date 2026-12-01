@@ -17,6 +17,7 @@ import {
 	applySettingsChange,
 	initialWorkspaceSettings,
 	validateWorkspaceSettings,
+	workspaceSettingsWarnings,
 	WorkspaceSettingsError,
 	type PersonalTokenPolicy,
 	type WorkspaceSettings,
@@ -114,6 +115,8 @@ export type WorkspaceSettingsView = Readonly<{
 	phase: string
 	branch: string | null
 	read: WorkspaceSettingsRead
+	/** 不擋下的提醒（P0-14，`workspaceSettingsWarnings`）：設定合法時才有內容。 */
+	warnings: readonly Diagnostic[]
 }>
 
 export type WorkspaceSettingsServiceOptions = Readonly<{
@@ -410,14 +413,14 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		if (viewOptions.branch !== undefined && viewOptions.branch !== '') {
 			if (typeof viewOptions.branch !== 'string') throw new WorkspaceSettingsError('workspace.invalid_change', 'branch is a branch name.')
 			const read = await readAt(projectId, { branch: viewOptions.branch })
-			return { phase, branch: viewOptions.branch, read }
+			return { phase, branch: viewOptions.branch, read, warnings: read.state === 'valid' ? workspaceSettingsWarnings(read.settings) : [] }
 		}
 		const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
 		const read = await projectSettings(projectId)
 		// 正常的專案預設分支上 Workspace 不見了：當成設定無效，標出來（23 §2〔推得：D166、D181〕）。
 		if (phase !== 'uninitialized' && read.state === 'absent')
-			return { phase, branch, read: { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [{ code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set.' }] } }
-		return { phase, branch, read }
+			return { phase, branch, read: { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [{ code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set.' }] }, warnings: [] }
+		return { phase, branch, read, warnings: read.state === 'valid' ? workspaceSettingsWarnings(read.settings) : [] }
 	}
 
 	async function inspectEngine(engine: Readonly<{ workspace: Pick<FileNativePersistence['workspace'], 'readInspected'> }>): Promise<ChangeSetWorkspaceSettings & { resource?: JsonObject }> {

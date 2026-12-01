@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import type { FileNativePersistence } from '../src/persistence/file-native'
 import { listAudit } from '../src/platform/accounts/audit'
@@ -14,6 +15,7 @@ import { BranchMergeError, BranchMergeStore, deleteProjectBranchMergeRows } from
 import { MergeError } from '../src/platform/change-sets/merge'
 import { verifyBackupMessage, verifyMergeMessage } from '../src/platform/change-sets/signature'
 import { ChangeSetError, ChangeSetStore, deleteProjectChangeSetRows } from '../src/platform/change-sets/store'
+import { formatBackupMessage } from '../src/platform/change-sets/trailers'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest } from '../src/platform/database/migrator'
@@ -189,18 +191,27 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 	 * Git flow 的專案：main 上的 Workspace 設定是 {@link GIT_FLOW}，另外有 develop 和 release/1.0（都從 main 開出來）。服務照伺服器
 	 * runtime 接起來：fetch 之後依序是 merge 的復原 → 分支合併的復原 → Workspace 設定 → 變更集的同步。管理者另外有「Release 負責人」。
 	 */
-	async function harness(options: Readonly<{ branchMerges?: Partial<BranchMergeServiceOptions>; merge?: Partial<MergeServiceOptions> }> = {}) {
+	/**
+	 * `remote`：沿用既有的遠端（不再建立分支）；`slug`：專案的 slug（重建專案時沿用同一個，D224）；`branches`：main 上的分支設定
+	 * （預設 {@link GIT_FLOW}）；`workspacePath`：Workspace 在 repo 裡的路徑。
+	 */
+	async function harness(options: Readonly<{ branchMerges?: Partial<BranchMergeServiceOptions>; merge?: Partial<MergeServiceOptions>; remote?: BareRepository; slug?: string; branches?: Record<string, unknown>; workspacePath?: string; branchNames?: readonly string[]; onQueued?: () => void }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
-		const remote = await createBareRepository({ prepare: async (workTree) => {
-			await writeCurrentWorkspace(join(workTree, '.specdesk'), { branches: GIT_FLOW })
-			// Workspace 以外的檔案（人用一般的 Git 流程維護，D70、D220）。
-			await writeFile(join(workTree, 'README.md'), 'one\ntwo\nthree\nfour\nfive\n')
-		} })
-		cleanups.push(remote.dispose)
-		git(remote.workTree, 'push', '-q', 'origin', 'main:refs/heads/develop', `main:refs/heads/${RELEASE}`)
-		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
+		const workspacePath = options.workspacePath ?? '.specdesk'
+		let remote = options.remote
+		if (!remote) {
+			const created = await createBareRepository({ prepare: async (workTree) => {
+				await writeCurrentWorkspace(join(workTree, ...workspacePath.split('/')), { branches: options.branches ?? GIT_FLOW })
+				// Workspace 以外的檔案（人用一般的 Git 流程維護，D70、D220）。
+				await writeFile(join(workTree, 'README.md'), 'one\ntwo\nthree\nfour\nfive\n')
+			} })
+			cleanups.push(created.dispose)
+			git(created.workTree, 'push', '-q', 'origin', ...(options.branchNames ?? ['develop', RELEASE]).map(name => `main:refs/heads/${name}`))
+			remote = created
+		}
+		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote, ...(options.slug ? { slug: options.slug } : {}), ...(options.workspacePath ? { workspacePath: options.workspacePath } : {}) })
 		const roles = await projects.listRoles(g0.projectId, CLI)
 		const roleOf = (template: string) => roles.find(role => role.template === template)!.id
 		await projects.setMemberRoles(g0.projectId, admin.accountId, [roleOf('project-admin'), roleOf('project-settings'), roleOf('release')], CLI)
@@ -280,7 +291,11 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			tokens: async () => tokens,
 			changeSetService: () => service,
 			workspaceSettings: () => settings,
-			merges: () => merges,
+			// 分支合併排進目的分支的佇列時通知測試（佇列在呼叫的當下就接在前一個後面）。
+			merges: () => ({ ...merges, runTracked: (projectId, branch, stop, run) => {
+				options.onQueued?.()
+				return merges.runTracked(projectId, branch, stop, run)
+			} }),
 			dataDirectory: home,
 			writeGate,
 			gitLock,
@@ -419,7 +434,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(body).toContain(`\n\nSpecdesk-Format: 1\nSpecdesk-Kind: merge-change-set\nSpecdesk-Change-Set: ${changeSet.id}\nSpecdesk-Source: ${RELEASE}\nSpecdesk-Target: main\n`)
 		expect(body).toMatch(/\nSpecdesk-Approved-By: .+ as .+ for config\n/u)
 		const tree = git(h.remote.path, 'rev-parse', `${merged.commit}^{tree}`).trim()
-		expect(verifyMergeMessage(keyring.changeSetMerges, body, tree, [mainBefore, external])).toBe(true)
+		expect(verifyMergeMessage({ signer: keyring.changeSetMerges, project: h.slug }, body, tree, [mainBefore, external])).toBe(true)
 		expect((JSON.parse(git(h.remote.path, 'show', `${merged.commit}:.specdesk/access-presets.json`)) as { presets: { name: string }[] }).presets[0]!.name).toBe('Pushed')
 		expect(JSON.parse(git(h.remote.path, 'show', `${merged.commit}:.specdesk/workspace.json`))).toMatchObject({ modules: ['ui'] })
 		// 之後的 fetch 照簽章認得它（不是自稱的 merge），release 之後的 commit 另外再合併一次。
@@ -623,12 +638,13 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 	it('queues a branch merge behind a change set merge into the same target (22 §3, 23 §5 item 6)', async () => {
 		const gate = deferred()
 		const entered = deferred()
+		const queued = deferred()
 		const hold = { on: false }
 		const h = await harness({ merge: { beforePush: async () => {
 			if (!hold.on) return
 			entered.resolve()
 			await gate.promise
-		} } })
+		} }, onQueued: () => queued.resolve() })
 		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
 		// develop 上的變更集 merge 停在 push 之前；同時執行 release → develop 的分支合併。
 		const opened = await h.service.open(h.projectId, { title: 'on develop', targetBranch: 'develop' }, h.admin)
@@ -639,16 +655,23 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const changeSetMerge = h.merges.merge(h.projectId, opened.id, h.admin)
 		await entered.promise
 		hold.on = false
+		const hook = await installHook(h.remote, { branch: 'develop' })
 		const branchMerge = h.branches.merge(h.projectId, { source: RELEASE, target: 'develop' }, h.admin)
+		// 分支合併確定已經排在佇列裡（在變更集的 merge 後面），才放行變更集的 push。
+		await queued.promise
 		gate.resolve()
 		const first = await changeSetMerge
 		const second = await branchMerge as Extract<Awaited<ReturnType<BranchMergeService['merge']>>, { kind: 'merged' }>
 		expect(second.kind).toBe('merged')
 		expect(parentsOf(h.remote, second.commit)[0]).toBe(first.commit)
+		// 兩次 push 各一次：分支合併等到變更集的 merge 落地才開始，沒有 non-fast-forward 重試。
+		expect(hook.attempts()).toBe(2)
+		expect((await auditOf(h.projectId)).filter(event => event.action === 'branch_merge.pending_cleared')).toEqual([])
 	}, GIT_HEAVY_MS)
 
-	it('backs up a merge change set with its source, and restores it as a merge change set (22 §4.1, 23 §5.1, D184)', async () => {
+	it('backs up a merge change set with its source, and restores it as a merge change set with its external commits recomputed against the current target (22 §4.1, 23 §5.1, D184)', async () => {
 		const h = await harness()
+		const first = pushTo(h.remote, RELEASE, workTree => editJson(workTree, 'workspace.json', value => ({ ...value, modules: ['ui'] })))
 		const external = pushTo(h.remote, RELEASE, workTree => editJson(workTree, 'access-presets.json', value => ({ presets: (value.presets as Record<string, unknown>[]).map((preset, index) => index === 0 ? { ...preset, name: 'Pushed' } : preset) })))
 		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Extract<Awaited<ReturnType<BranchMergeService['merge']>>, { kind: 'change_set' }>
 		const id = opened.changeSet.id
@@ -658,13 +681,17 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(body).toContain(`\nSpecdesk-Source: ${RELEASE}\nSpecdesk-Source-Commit: ${external}\n`)
 		expect(parentsOf(h.remote, backup)).toContain(external)
 		const tree = git(h.remote.path, 'rev-parse', `${backup}^{tree}`).trim()
-		expect(verifyBackupMessage(keyring.changeSetBackups, body, tree, parentsOf(h.remote, backup))).toBe(true)
+		expect(verifyBackupMessage({ signer: keyring.changeSetBackups, project: h.slug }, body, tree, parentsOf(h.remote, backup))).toBe(true)
+		expect(opened.externalCommits.map(item => item.commit)).toEqual([external, first])
+		// 之後有人把第一個外部 commit 直接推進 main（fast-forward）：還原時以目前的 main 重新計算，不照備份的 Base。
+		git(h.remote.workTree, 'push', '-q', 'origin', `${first}:refs/heads/main`)
 		// 資料庫遺失（這個變更集的紀錄不見了），再從備份還原：仍然是合併變更集，外部 commit 照簽章重新找出來。
 		await h.service.close()
 		await database.db.deleteFrom('change_set_external_commits').where('change_set_id', '=', id).execute()
 		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', id).execute()
 		await database.db.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
 		await database.db.deleteFrom('change_sets').where('id', '=', id).execute()
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
 		const restored = await quietly(() => h.service.restoreBackup(h.projectId, id, h.admin))
 		expect(restored).toMatchObject({ id, kind: 'merge-change-set', source: { branch: RELEASE, commit: external }, draft: true, targetBranch: 'main' })
 		expect((await h.service.get(h.projectId, id, h.admin)).externalCommits).toEqual([{ commit: external, paths: ['access-presets.json'] }])
@@ -726,6 +753,323 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const agent = await tokens.create(h.projectId, { name: 'Agent', type: 'agent', expiresAt: Date.now() + 30 * DAY_MS, permissions: ['config.write'] }, h.admin)
 		expect(await refusal(h.branches.createBranch(h.projectId, { name: 'release/3.0', from: { branch: 'main' } }, { kind: 'account', accountId: h.admin.accountId, via: { tokenId: agent.token.id, projectId: h.projectId, permissions: ['config.write'] } }))).toMatchObject({ code: 'branch_merge.agent_token' })
 		expect(await refusal(h.branches.createBranch(h.projectId, { name: 'release/3.0', from: { branch: 'main', tag: 'v1.0' } }, h.admin))).toMatchObject({ code: 'branch.invalid_input' })
+	}, GIT_HEAVY_MS)
+
+	// ---- 第 2 輪 review（PR #37）的回歸測試 ----
+
+	/** 在遠端的工作目錄組一個 commit：tree 從 `from` 開始，`replace` 的路徑換成另一個 commit 的版本，parent 照給的順序。不移動任何 ref。 */
+	function craft(remote: BareRepository, input: Readonly<{ from: string; replace: Readonly<Record<string, string>>; parents: readonly string[]; message: string }>): string {
+		const wt = remote.workTree
+		git(wt, 'fetch', '-q', 'origin')
+		git(wt, 'read-tree', input.from)
+		for (const [path, fromCommit] of Object.entries(input.replace)) {
+			const [meta] = git(wt, 'ls-tree', fromCommit, '--', path).trim().split('\t')
+			const [mode, , oid] = meta!.split(' ')
+			git(wt, 'update-index', '--add', '--cacheinfo', `${mode},${oid},${path}`)
+		}
+		const tree = git(wt, 'write-tree').trim()
+		const commit = git(wt, 'commit-tree', tree, ...input.parents.flatMap(parent => ['-p', parent]), '-m', input.message).trim()
+		git(wt, 'read-tree', 'HEAD')
+		return commit
+	}
+
+	/** 遠端的完整複本（`--mirror`：連同 `refs/specdesk/*`），給同一個平台上另一個專案綁定（D136：不能綁同一個 repo）。 */
+	async function mirrorOf(remote: BareRepository): Promise<BareRepository> {
+		const dir = await makeDirectoryOutsideGit('specdesk-mirror-')
+		const path = join(dir, `mirror-${randomBytes(3).toString('hex')}.git`)
+		git(dir, 'clone', '-q', '--mirror', remote.path, path)
+		const workTree = join(dir, 'work')
+		git(dir, 'clone', '-q', path, workTree)
+		git(workTree, 'config', 'user.name', 'test')
+		git(workTree, 'config', 'user.email', 'test@example.invalid')
+		const mirror: BareRepository = { path, url: `file://${path}`, workTree, dispose: () => rm(dir, { recursive: true, force: true }) }
+		cleanups.push(mirror.dispose)
+		return mirror
+	}
+
+	function presetsRenamed(name: string) {
+		return (workTree: string) => editJson(workTree, 'access-presets.json', value => ({ presets: (value.presets as Record<string, unknown>[]).map((preset, index) => index === 0 ? { ...preset, name } : preset) }))
+	}
+
+	type Opened = Extract<Awaited<ReturnType<BranchMergeService['merge']>>, { kind: 'change_set' }>
+
+	it('flags a merge that takes a resource back to a parent from the target history: matching an out-of-range parent counts unless it also matches the merge base (review PROBE A, 23 §5.1)', async () => {
+		const h = await harness()
+		const initial = remoteHead(h.remote, 'main')
+		const d1 = await changeOn(h, 'develop', engine => setModules(engine, ['ui']))
+		// M 的 parent 是 develop 目前的 commit（D1）和舊的 commit；workspace.json 取舊的版本，等於把 develop 上核准過的修改改回去。
+		const m = craft(h.remote, { from: d1, replace: { '.specdesk/workspace.json': initial }, parents: [d1, initial], message: 'innocent looking merge' })
+		git(h.remote.workTree, 'push', '-q', 'origin', `${m}:refs/heads/${RELEASE}`)
+		const result = await h.branches.merge(h.projectId, { source: RELEASE, target: 'develop' }, h.admin)
+		expect(result).toMatchObject({ kind: 'change_set', externalCommits: [{ commit: m, paths: ['.specdesk/workspace.json'] }] })
+		expect((JSON.parse(git(h.remote.path, 'show', 'refs/heads/develop:.specdesk/workspace.json')) as { modules: string[] }).modules).toEqual(['ui'])
+	}, GIT_HEAVY_MS)
+
+	it('with several merge bases, a resource matching an out-of-range parent has to match every merge base (23 §5.1)', async () => {
+		const h = await harness()
+		const a = pushTo(h.remote, 'main', workTree => writeFileSync(join(workTree, 'a.txt'), 'a\n'), 'main work')
+		const b = pushTo(h.remote, RELEASE, workTree => editJson(workTree, 'workspace.json', value => ({ ...value, modules: ['ui'] })), 'release work')
+		// criss-cross：main 和 release 各自 merge 對方，之後的 merge base 有兩個（a 和 b）。
+		const wt = h.remote.workTree
+		git(wt, 'checkout', '-q', '-B', 'cc-main', a)
+		git(wt, 'merge', '-q', '--no-ff', '-m', 'main takes release', b)
+		const mainTip = git(wt, 'rev-parse', 'HEAD').trim()
+		git(wt, 'checkout', '-q', '-B', 'cc-release', b)
+		git(wt, 'merge', '-q', '--no-ff', '-m', 'release takes main', a)
+		const releaseMerge = git(wt, 'rev-parse', 'HEAD').trim()
+		git(wt, 'push', '-q', 'origin', `${mainTip}:refs/heads/main`, `${releaseMerge}:refs/heads/${RELEASE}`)
+		expect(git(wt, 'merge-base', '--all', mainTip, releaseMerge).trim().split('\n').sort()).toEqual([a, b].sort())
+		// r 取 a（目的分支的歷史）的 workspace.json：和 merge base a 相同，和 merge base b 不同，所以算改到。
+		const r = craft(h.remote, { from: releaseMerge, replace: { '.specdesk/workspace.json': a }, parents: [releaseMerge, a], message: 'take the old settings back' })
+		git(wt, 'push', '-q', 'origin', `${r}:refs/heads/${RELEASE}`)
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		expect(opened.kind).toBe('change_set')
+		expect(opened.externalCommits.find(item => item.commit === r)).toEqual({ commit: r, paths: ['.specdesk/workspace.json'] })
+		// releaseMerge 只和範圍外的 parent（b）相同、和 merge base a 不同，照同一條規則也算。
+		expect(opened.externalCommits.map(item => item.commit).sort()).toEqual([releaseMerge, r].sort())
+	}, GIT_HEAVY_MS)
+
+	it('handles octopus merges: content matching an in-range parent is not a change, an extra edit is (23 §5.1)', async () => {
+		const h = await harness()
+		const wt = h.remote.workTree
+		git(wt, 'fetch', '-q', 'origin')
+		const tip = remoteHead(h.remote, RELEASE)
+		git(wt, 'checkout', '-q', '-B', 'o1', tip)
+		editJson(wt, 'workspace.json', value => ({ ...value, modules: ['ui'] }))
+		git(wt, 'commit', '-qam', 'side one')
+		const s1 = git(wt, 'rev-parse', 'HEAD').trim()
+		git(wt, 'checkout', '-q', '-B', 'o2', tip)
+		presetsRenamed('Octo')(wt)
+		git(wt, 'commit', '-qam', 'side two')
+		const s2 = git(wt, 'rev-parse', 'HEAD').trim()
+		git(wt, 'checkout', '-q', '-B', 'o3', tip)
+		writeFileSync(join(wt, 'three.txt'), '3\n')
+		git(wt, 'add', '-A')
+		git(wt, 'commit', '-qm', 'side three')
+		git(wt, 'merge', '-q', '--no-ff', '-m', 'octopus', 'o1', 'o2')
+		const octopus = git(wt, 'rev-parse', 'HEAD').trim()
+		expect(git(wt, 'rev-parse', `${octopus}^@`).trim().split('\n')).toHaveLength(3)
+		// 另一個 octopus 在 merge 時另外改了 workspace.json：和三個 parent 都不同，算。
+		git(wt, 'checkout', '-q', '-B', 'o4', tip)
+		writeFileSync(join(wt, 'four.txt'), '4\n')
+		git(wt, 'add', '-A')
+		git(wt, 'commit', '-qm', 'side four')
+		git(wt, 'checkout', '-q', '-B', 'o5', tip)
+		writeFileSync(join(wt, 'five.txt'), '5\n')
+		git(wt, 'add', '-A')
+		git(wt, 'commit', '-qm', 'side five')
+		git(wt, 'checkout', '-q', octopus)
+		git(wt, 'merge', '-q', '--no-ff', '--no-commit', 'o4', 'o5')
+		editJson(wt, 'workspace.json', value => ({ ...value, modules: ['ui', 'i18n'] }))
+		git(wt, 'add', '-A')
+		git(wt, 'commit', '-qm', 'evil octopus')
+		const evilOctopus = git(wt, 'rev-parse', 'HEAD').trim()
+		git(wt, 'push', '-q', 'origin', `HEAD:refs/heads/${RELEASE}`)
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		expect(opened.externalCommits.map(item => item.commit).sort()).toEqual([s1, s2, evilOctopus].sort())
+		expect(opened.externalCommits.find(item => item.commit === evilOctopus)?.paths).toEqual(['.specdesk/workspace.json'])
+	}, GIT_HEAVY_MS)
+
+	it('does not flag again the external commits a signed merge change set already approved downstream: main → staging → production (23 §5.1〔推得：D180、D216〕)', async () => {
+		const h = await harness({
+			branches: { longLived: ['main', 'staging', 'production'], changeSetTargets: ['main'], branchMerges: [{ from: 'main', to: 'staging' }, { from: 'staging', to: 'production' }], defaultTarget: 'main', archive: 'main' },
+			branchNames: ['staging', 'production'],
+		})
+		const external = pushTo(h.remote, 'main', presetsRenamed('Pushed on main'))
+		const opened = await h.branches.merge(h.projectId, { source: 'main', target: 'staging' }, h.admin) as Opened
+		expect(opened.externalCommits.map(item => item.commit)).toEqual([external])
+		await h.approvals.approve(h.projectId, opened.changeSet.id, { writeSequence: 0, targetGeneration: 0, roleIds: [h.settingsRole] }, h.admin)
+		await h.merges.merge(h.projectId, opened.changeSet.id, h.admin)
+		// staging → production：外部 commit 已經在 main → staging 的合併變更集核准過，不再找出來，直接合併。
+		const downstream = await h.branches.merge(h.projectId, { source: 'staging', target: 'production' }, h.admin)
+		expect(downstream.kind).toBe('merged')
+	}, GIT_HEAVY_MS)
+
+	it('treats a commit signed in another project of the same platform as external (review PROBE B, D224)', async () => {
+		const hB = await harness()
+		const mirror = await mirrorOf(hB.remote)
+		const hA = await harness({ remote: mirror })
+		// 專案 A 的管理者在 A 裡寫入、核准、merge；簽章用同一個平台金鑰。
+		const signedInA = await changeOn(hA, 'develop', engine => renamePreset(engine, 'Injected from project A'))
+		git(hB.remote.workTree, 'fetch', '-q', mirror.path, 'develop')
+		git(hB.remote.workTree, 'push', '-q', 'origin', `${signedInA}:refs/heads/${RELEASE}`)
+		const before = remoteHead(hB.remote, 'main')
+		const result = await hB.branches.merge(hB.projectId, { source: RELEASE, target: 'main' }, hB.admin)
+		expect(result).toMatchObject({ kind: 'change_set', externalCommits: [{ commit: signedInA, paths: ['.specdesk/access-presets.json'] }] })
+		expect(remoteHead(hB.remote, 'main')).toBe(before)
+	}, GIT_HEAVY_MS)
+
+	it('restores a merge change set backup only with this project\'s signature: another project cannot, a project rebuilt with the same slug can (D224, 23 §5.1)', async () => {
+		const h1 = await harness()
+		pushTo(h1.remote, RELEASE, presetsRenamed('Pushed'))
+		const opened = await h1.branches.merge(h1.projectId, { source: RELEASE, target: 'main' }, h1.admin) as Opened
+		const id = opened.changeSet.id
+		await vi.waitFor(async () => expect(git(h1.remote.path, 'for-each-ref', `refs/specdesk/change-sets/${id}`).trim()).not.toBe(''), { timeout: 20_000, interval: 50 })
+		const mirror = await mirrorOf(h1.remote)
+		// 資料庫遺失：刪掉專案（遠端的備份留著）。
+		await h1.service.close()
+		await projects.archive(h1.projectId, h1.admin)
+		const platformAdmin: Account = { kind: 'account', accountId: (await accounts.createAccount({ username: `admin-${randomBytes(4).toString('hex')}`, admin: true }, { kind: 'system' })).account.id }
+		const target = await projects.beginDelete(h1.projectId, { confirmName: h1.slug }, platformAdmin)
+		await projects.finishDelete(target.id, platformAdmin, {}, [deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectRepositoryRows])
+		// 同一個平台上另一個專案（slug 不同）綁定這個 repo 的複本：簽章驗不過，不能還原成合併變更集。
+		const other = await harness({ remote: mirror })
+		expect(await refusal(other.service.restoreBackup(other.projectId, id, other.admin))).toMatchObject({ code: 'change_set.backup_unverified' })
+		expect(await store.get(other.projectId, id)).toBeUndefined()
+		// 用同一個 slug 重建專案：舊的簽章仍然有效（D224）。
+		const rebuilt = await harness({ remote: h1.remote, slug: h1.slug })
+		const restored = await quietly(() => rebuilt.service.restoreBackup(rebuilt.projectId, id, rebuilt.admin))
+		expect(restored).toMatchObject({ id, kind: 'merge-change-set', source: { branch: RELEASE } })
+	}, GIT_HEAVY_MS)
+
+	it('refuses a hand-made merge change set backup, and needs branch.merge to restore one (review PROBE E, 23 §5.1)', async () => {
+		const h = await harness()
+		const wt = h.remote.workTree
+		git(wt, 'fetch', '-q', 'origin')
+		const mainTip = remoteHead(h.remote, 'main')
+		git(wt, 'checkout', '-q', '-B', 'evil-x', mainTip)
+		await mkdir(join(wt, '.github', 'workflows'), { recursive: true })
+		writeFileSync(join(wt, '.github', 'workflows', 'evil.yml'), 'on: push\n')
+		git(wt, 'add', '-A')
+		git(wt, 'commit', '-q', '-m', 'never on any branch')
+		const x = git(wt, 'rev-parse', 'HEAD').trim()
+		const id = generateUuidV7()
+		const name = (await accounts.getAccount(h.admin.accountId)).displayName
+		const message = formatBackupMessage({ changeSetId: id, targetBranch: 'main', baseCommit: mainTip, createdBy: { accountId: h.admin.accountId, displayName: name, via: '' }, title: `Merge branch '${RELEASE}' into main`, authors: [], conflicts: [], sequence: 0, source: { branch: RELEASE, commit: x } })
+		const backup = git(wt, 'commit-tree', git(wt, 'rev-parse', `${x}^{tree}`).trim(), '-p', x, '-m', message).trim()
+		git(wt, 'push', '-q', 'origin', `${backup}:refs/specdesk/change-sets/${id}`)
+		const writerRole = (await projects.createRole(h.projectId, { name: 'writer', permissions: ['config.write'] }, CLI)).id
+		const writer = await account()
+		await projects.addMember(h.projectId, { accountId: writer.accountId, roleIds: [writerRole] }, CLI)
+		expect(await refusal(h.service.restoreBackup(h.projectId, id, writer))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['branch.merge'] })
+		expect(await refusal(h.service.restoreBackup(h.projectId, id, h.admin))).toMatchObject({ code: 'change_set.backup_unverified' })
+		expect(await store.get(h.projectId, id)).toBeUndefined()
+		expect(git(h.clone, 'for-each-ref', `refs/specdesk/change-sets/${id}`).trim()).toBe('')
+	}, GIT_HEAVY_MS)
+
+	it('needs approval for a write that takes a source change back to the target version (review PROBE C, 23 §5.1)', async () => {
+		const h = await harness()
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		await changeOn(h, RELEASE, engine => renamePreset(engine, 'From release'))
+		pushTo(h.remote, 'main', presetsRenamed('From main'))
+		const mainModules = (JSON.parse(git(h.remote.path, 'show', 'refs/heads/main:.specdesk/workspace.json')) as { modules: string[] }).modules
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		expect(opened.conflicts).toEqual(['.specdesk/access-presets.json'])
+		// 衝突採用目的分支的版本：唯一不需要核准的情況。
+		await h.service.acceptTarget(h.projectId, opened.changeSet.id, { path: 'access-presets.json' }, h.admin)
+		expect((await h.approvals.status(h.projectId, opened.changeSet.id, h.admin)).changedCategories).toEqual([])
+		// 把來源的 workspace.json 修改改回目的分支的版本：head 和 base 相同，但和以資源為單位合併的結果不同，算寫入、要核准。
+		await h.service.write(h.projectId, opened.changeSet.id, h.admin, { categories: ['config'], run: engine => setModules(engine, mainModules) })
+		expect((await h.approvals.status(h.projectId, opened.changeSet.id, h.admin)).changedCategories).toEqual(['config'])
+		await h.service.markReady(h.projectId, opened.changeSet.id, h.admin)
+		const refused = await refusal(h.merges.merge(h.projectId, opened.changeSet.id, h.admin)) as MergeError
+		expect(refused.diagnostics.map(item => item.code)).toContain('merge.approvals')
+	}, GIT_HEAVY_MS)
+
+	it('recomputes the approval scope after the target advances and the merge change set syncs (23 §5.1)', async () => {
+		const h = await harness()
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		await changeOn(h, RELEASE, engine => renamePreset(engine, 'From release'))
+		pushTo(h.remote, 'main', workTree => editJson(workTree, 'workspace.json', value => ({ ...value, modules: ['i18n'] })))
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		const id = opened.changeSet.id
+		expect((await h.approvals.status(h.projectId, id, h.admin)).changedCategories).toEqual([])
+		// 目的分支前進（Workspace 以外的檔案），同步之後 base 換了：只有來源改到的資源照樣不需要核准。
+		const advanced = pushTo(h.remote, 'main', workTree => writeFileSync(join(workTree, 'code.txt'), 'c\n'), 'code PR')
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await store.get(h.projectId, id))?.baseCommit).toBe(advanced)
+		expect((await h.approvals.status(h.projectId, id, h.admin)).changedCategories).toEqual([])
+		// 把來源的 access presets 修改改回目的分支的版本，再前進一次、同步：寫入照樣算進核准範圍。
+		await h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: engine => renamePreset(engine, 'Owner') })
+		const original = (JSON.parse(git(h.remote.path, 'show', 'refs/heads/main:.specdesk/access-presets.json')) as { presets: { name: string }[] }).presets[0]!.name
+		await h.service.write(h.projectId, id, h.admin, { categories: ['config'], run: engine => renamePreset(engine, original) })
+		const again = pushTo(h.remote, 'main', workTree => writeFileSync(join(workTree, 'code2.txt'), 'c\n'), 'code PR 2')
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await store.get(h.projectId, id))?.baseCommit).toBe(again)
+		expect((await h.approvals.status(h.projectId, id, h.admin)).changedCategories).toEqual(['config'])
+	}, GIT_HEAVY_MS)
+
+	it('keeps the default branch settings valid when defaultTarget or archive is inconsistent: other long-lived branches keep working, the view warns (P0-14)', async () => {
+		const h = await harness()
+		pushTo(h.remote, 'main', workTree => editJson(workTree, 'workspace.json', value => ({ ...value, branches: { ...GIT_FLOW, defaultTarget: 'main', archive: 'notes' } })))
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.settings.projectSettings(h.projectId)).state).toBe('valid')
+		expect(await h.settings.longLivedBranches(h.projectId)).toEqual(GIT_FLOW.longLived)
+		expect((await h.service.open(h.projectId, { title: 'on develop', targetBranch: 'develop' }, h.admin)).targetBranch).toBe('develop')
+		expect((await h.settings.view(h.projectId, h.admin)).warnings.map(item => item.code)).toEqual(['workspace.default_target_not_allowed', 'workspace.archive_not_long_lived'])
+	}, GIT_HEAVY_MS)
+
+	it('blocks merging a merge change set whose content was lost; it can only be abandoned (D208, 23 §5.1)', async () => {
+		const h = await harness()
+		pushTo(h.remote, RELEASE, presetsRenamed('Pushed'))
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		await h.approvals.approve(h.projectId, opened.changeSet.id, { writeSequence: 0, targetGeneration: 0, roleIds: [h.settingsRole] }, h.admin)
+		// 資料目錄遺失而沒有備份時（D208）變更集標成內容遺失；這裡直接標記，只看 merge 的限制。
+		await database.db.updateTable('change_sets').set({ content_lost_at: Date.now() }).where('id', '=', opened.changeSet.id).execute()
+		const before = remoteHead(h.remote, 'main')
+		const refused = await refusal(h.merges.merge(h.projectId, opened.changeSet.id, h.admin)) as MergeError
+		expect(refused.diagnostics.map(item => item.code)).toContain('merge.content_lost')
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+		expect((await h.service.abandon(h.projectId, opened.changeSet.id, h.admin)).state).toBe('abandoned')
+	}, GIT_HEAVY_MS)
+
+	it('does not re-push a recorded merge of another source than the caller saw; answers result-unknown with the recorded source (23 §5.1〔推得：D183〕)', async () => {
+		const crash = { before: true }
+		const h = await harness({ branchMerges: { afterRecordPending: async () => { if (crash.before) throw new Error('crash before the push') } } })
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		const recorded = remoteHead(h.remote, RELEASE)
+		await expect(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).rejects.toThrow('crash before the push')
+		crash.before = false
+		const newer = pushTo(h.remote, RELEASE, workTree => writeFileSync(join(workTree, 'later.txt'), 'l\n'))
+		const before = remoteHead(h.remote, 'main')
+		expect(await refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main', expectedSourceCommit: newer }, h.admin))).toMatchObject({ code: 'branch_merge.result_unknown', recordedSourceCommit: recorded })
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+		const landed = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main', expectedSourceCommit: recorded }, h.admin)
+		expect(landed).toMatchObject({ kind: 'merged', sourceCommit: recorded, recovered: true })
+	}, GIT_HEAVY_MS)
+
+	it('counts a target deleted during a re-push as definitely not landed (23 §5 item 5)', async () => {
+		const crash = { before: true }
+		const ref: { remote?: BareRepository; armed: boolean } = { armed: false }
+		const h = await harness({ branchMerges: {
+			afterRecordPending: async () => { if (crash.before) throw new Error('crash before the push') },
+			beforePush: async () => { if (ref.armed && ref.remote) git(ref.remote.path, 'update-ref', '-d', 'refs/heads/develop') },
+		} })
+		ref.remote = h.remote
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		await expect(h.branches.merge(h.projectId, { source: RELEASE, target: 'develop' }, h.admin)).rejects.toThrow('crash before the push')
+		const [pending] = await branchStore.pending(h.projectId)
+		crash.before = false
+		ref.armed = true
+		const refused = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'develop' }, h.admin))) as BranchMergeError
+		expect(refused.diagnostics.map(item => item.code)).toEqual(['branch_merge.target_missing'])
+		expect(await branchStore.get(h.projectId, pending!.id)).toMatchObject({ state: 'refused' })
+	}, GIT_HEAVY_MS)
+
+	it('maps a branch name that clashes with existing branches (a and a/b) to its own error, and ignores backup branches when checking tags (23 §5.1, D87)', async () => {
+		const h = await harness({ branches: { ...GIT_FLOW, longLived: [...GIT_FLOW.longLived, 'release', 'specdesk/**'] } })
+		expect(await refusal(h.branches.createBranch(h.projectId, { name: 'release', from: { branch: 'main' } }, h.admin))).toMatchObject({ code: 'branch.name_conflict' })
+		// 一個 commit 只在 `specdesk/<id>` 備份分支上：tag 指到它時不算在長期分支的歷史裡。
+		const backupBranch = `specdesk/${generateUuidV7()}`
+		git(h.remote.workTree, 'push', '-q', 'origin', `main:refs/heads/${backupBranch}`)
+		const onlyBackup = pushTo(h.remote, backupBranch, workTree => writeFileSync(join(workTree, 'b.txt'), 'b\n'))
+		git(h.remote.workTree, 'tag', 'from-backup', onlyBackup)
+		git(h.remote.workTree, 'push', '-q', 'origin', 'refs/tags/from-backup')
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await refusal(h.branches.createBranch(h.projectId, { name: 'hotfix/9', from: { tag: 'from-backup' } }, h.admin))).toMatchObject({ code: 'branch.tag_unreachable' })
+	}, GIT_HEAVY_MS)
+
+	it('rejects a source whose nested Workspace folder became a symlink, and opens nothing (D220)', async () => {
+		const h = await harness({ workspacePath: 'spec/.specdesk' })
+		pushTo(h.remote, RELEASE, (workTree) => {
+			rmSync(join(workTree, 'spec'), { recursive: true, force: true })
+			symlinkSync('elsewhere', join(workTree, 'spec'))
+		})
+		const before = remoteHead(h.remote, 'main')
+		const refused = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin))) as BranchMergeError
+		expect(refused.code).toBe('branch_merge.restrictions')
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+		expect((await store.list(h.projectId, ['open'])).filter(record => record.kind === 'merge-change-set')).toEqual([])
 	}, GIT_HEAVY_MS)
 
 	it('deletes the branch merge records with the project (29 §7)', async () => {

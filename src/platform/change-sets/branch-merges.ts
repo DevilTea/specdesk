@@ -65,6 +65,8 @@ export type BranchMergeErrorCode
 		| 'branch.tag_unreachable'
 	/** 分支已經存在（23 §5.1〔推得：D83〕）。 */
 		| 'branch.exists'
+	/** 名稱和既有的分支衝突（已經有 `a` 時不能建立 `a/b`，反過來也一樣）。 */
+		| 'branch.name_conflict'
 	/** push 被權限或分支保護拒絕。 */
 		| 'branch.push_rejected'
 	/** push 失敗（連線、暫時的拒絕），沒有建立；可以再試。 */
@@ -89,6 +91,7 @@ export const BRANCH_MERGE_ERROR_HTTP_STATUS: Readonly<Record<BranchMergeErrorCod
 	'branch.source_missing': 409,
 	'branch.tag_unreachable': 409,
 	'branch.exists': 409,
+	'branch.name_conflict': 409,
 	'branch.push_rejected': 409,
 	'branch.push_failed': 502,
 })
@@ -100,14 +103,17 @@ export class BranchMergeError extends Error {
 	readonly failure: string | undefined
 	/** `branch_merge.merge_change_set_open`：開啟中的合併變更集。 */
 	readonly changeSetId: string | undefined
+	/** `branch_merge.result_unknown`：結果還不明的那一次分支合併記下的來源 commit。 */
+	readonly recordedSourceCommit: string | undefined
 
-	constructor(code: BranchMergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string; changeSetId?: string }> = {}) {
+	constructor(code: BranchMergeErrorCode, message: string, options: Readonly<{ diagnostics?: readonly Diagnostic[]; failure?: string; changeSetId?: string; recordedSourceCommit?: string }> = {}) {
 		super(message)
 		this.name = 'BranchMergeError'
 		this.code = code
 		this.diagnostics = options.diagnostics ?? []
 		this.failure = options.failure
 		this.changeSetId = options.changeSetId
+		this.recordedSourceCommit = options.recordedSourceCommit
 	}
 }
 

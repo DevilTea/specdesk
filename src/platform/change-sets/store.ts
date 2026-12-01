@@ -69,6 +69,8 @@ export type ChangeSetErrorCode
 		| 'change_set.merge_change_set_retarget'
 		/** 目標分支不是長期分支（23 §5.1〔推得：D83〕：變更集只能 merge 到長期分支）。 */
 		| 'change_set.not_long_lived'
+		/** 合併變更集的備份沒有這個專案驗得過的簽章，是外來的，不能還原成合併變更集（23 §5.1〔推得：D83、D209、D210〕、D224）。 */
+		| 'change_set.backup_unverified'
 
 export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, number>> = Object.freeze({
 	'change_set.no_conflict': 409,
@@ -81,6 +83,7 @@ export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, n
 	'change_set.merge_change_set_open': 409,
 	'change_set.merge_change_set_retarget': 409,
 	'change_set.not_long_lived': 409,
+	'change_set.backup_unverified': 409,
 	'change_set.not_found': 404,
 	'change_set.closed': 409,
 	'change_set.invalid_title': 400,

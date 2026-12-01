@@ -644,7 +644,8 @@
       "merge_claim_changed": "The claimed merge changed since you looked at it, or there is none. Look at the current one and decide again.",
       "merge_change_set_open": "A merge change set for these two branches is still open. Finish or abandon it first.",
       "merge_change_set_retarget": "A merge change set cannot change its target branch. Abandon it and run the branch merge you want instead.",
-      "not_long_lived": "Change sets can only target long-lived branches."
+      "not_long_lived": "Change sets can only target long-lived branches.",
+      "backup_unverified": "This merge change set backup has no valid signature of this project, so it cannot be restored as a merge change set. Run the branch merge again instead."
     },
     "approval": {
       "stale": "The change set changed after you looked at it. Look at the current version and approve again.",
@@ -720,7 +721,8 @@
       "tag_unreachable": "The tag points at a commit that is not on any long-lived branch, so a long-lived branch cannot start there.",
       "exists": "The branch already exists.",
       "push_rejected": "The Git host refused creating the branch. Allow the service's key or token to push new branches.",
-      "push_failed": "Creating the branch on the Git host failed. Try again."
+      "push_failed": "Creating the branch on the Git host failed. Try again.",
+      "name_conflict": "A branch with this name and branches under it cannot both exist; pick another name."
     }
   },
   "diagnosticFallback": {

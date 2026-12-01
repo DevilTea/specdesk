@@ -160,6 +160,7 @@ function errorResponse(event: H3Event, error: unknown) {
 			message: error.message,
 			...(error.failure !== undefined ? { failure: error.failure } : {}),
 			...(error.changeSetId !== undefined ? { changeSetId: error.changeSetId } : {}),
+			...(error.recordedSourceCommit !== undefined ? { recordedSourceCommit: error.recordedSourceCommit } : {}),
 			diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }],
 		})
 	}
