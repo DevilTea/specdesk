@@ -118,7 +118,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		admin = await createPasswordAccount({ accounts: await getAccountService() })
 		const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
 		fresh = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
-		ready = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) })
+		// dev 也是長期分支：變更集只能以長期分支為目標（23 §5.1〔推得：D83〕，P0-14）。
+		ready = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { branches: { longLived: ['main', 'dev'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } }) })
 		git(ready.remote.workTree, 'push', '-q', 'origin', 'main:dev')
 		startServerRuntime({ projects: getProjectService, allowLocalRemotes: true, changeSetBackupDelayMs: 60_000 })
 		await getServerRuntime().fetcher.fetchNow(ready.projectId)
