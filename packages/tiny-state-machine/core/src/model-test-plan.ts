@@ -85,6 +85,16 @@ export interface TestPlan {
 	readonly statistics: TestPlanStatistics
 }
 
+const planOrigins = new WeakMap<ValidDefinition, WeakSet<TestPlan>>()
+
+/** In-process provenance only; serialized plans must be regenerated. */
+export function assertTestPlanOrigin(plan: TestPlan, definition: ValidDefinition) {
+	if (!planOrigins.get(definition)
+		?.has(plan)) {
+		throw new TypeError('Expected a test plan generated for the supplied definition.')
+	}
+}
+
 const defaults: TestPlanLimits = Object.freeze({ maxWork: 10_000_000, maxSnapshots: 50_000, maxTransitions: 250_000, maxCases: 250_001 })
 const emptySignals: readonly string[] = Object.freeze([])
 class PlanLimit extends Error {
@@ -364,7 +374,7 @@ export function generateTestPlan(definition: ValidDefinition, options: TestPlanO
 			cases,
 		})
 	})
-	return Object.freeze({
+	const plan: TestPlan = Object.freeze({
 		formatVersion: 1,
 		config: definition.data,
 		coverage,
@@ -379,4 +389,11 @@ export function generateTestPlan(definition: ValidDefinition, options: TestPlanO
 		scopes: Object.freeze(scopes),
 		statistics: Object.freeze({ work: budget.used, ...counters }),
 	})
+	let origins = planOrigins.get(definition)
+	if (!origins) {
+		origins = new WeakSet()
+		planOrigins.set(definition, origins)
+	}
+	origins.add(plan)
+	return plan
 }

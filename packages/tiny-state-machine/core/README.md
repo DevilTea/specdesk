@@ -265,6 +265,36 @@ The external runner must reset the real application to an equivalent initial con
 
 A complete edge plan cannot verify all histories, interleavings, hidden data, timing or concurrency. Additional explicit sequences, PBT, E2E and actual adapter integration remain complementary. Generation can be used for diagnosis even if assertions fail; spec approval workflows should separately require the appropriate assertion report. No runner, browser dependency, untrusted artifact parser or persistence mechanism is part of Core.
 
+## Behavioral diff and impact analysis
+
+The three analysis functions accept genuine verified definitions and do not mutate Config or Runtime:
+
+```ts
+import { analyzeTestPlanImpact, compareAssertions, compareBehavior, generateTestPlan } from '@deviltea/tiny-state-machine'
+
+const behavior = compareBehavior(before, after)
+const assertions = compareAssertions(before, after)
+const previousPlan = generateTestPlan(before, { includeDisabled: true })
+const impact = analyzeTestPlanImpact(before, after, previousPlan)
+```
+
+**Behavioral comparison.** Alignment requires the same root ID, root kind and recursive snapshot key/leaf shape. State labels, public event names and signal names are literal observations; no inferred renaming or custom mapping. Internal declaration IDs/keys may change without changing these observations. Compare the initial and reachable committed snapshots, enabled event sets, final/dead-end status and ordered public signal sequences (including multiplicity). Object key order is immaterial; array order is preserved. Internal microstep traces, observer behavior, assertion expressions and external application behavior are outside this projection.
+
+`compareBehavior` reports structural Config equality separately as `structuralChanged`, plus `interfaces` (added/removed declared event and signal names, final contract change). Unreachable interface changes can coexist with status `same`. These metadata fields are null if not yet established. Its status is:
+
+- `same`: complete equality under the specified observation projection, not general API compatibility or implementation equivalence.
+- `different`: shortest common legal event sequence leading to an observed difference, with before/after observations, changed `fields`, and last macrostep public `signals` when applicable. An empty path means initial observations already differ. Availability differences stop at the source snapshot where available events differ.
+- `unaligned`: root ID, kind or snapshot shape cannot be aligned. No guessed rename.
+- `incomplete`: exhausted analysis limit; an optional `knownDifference` is a real witness but not certified globally shortest.
+
+Shortest witnesses use UTF-16 event order. Ungated independent compositions compare the union of both revisions' dependency partitions, including changed event ownership. A newly coupled group must be analyzed together. Gated/inseparable graphs use full exploration. A witness is a first example, not an inventory of every changed edge.
+
+**Assertion comparison.** `compareAssertions` matches literal declaration path plus assertion key, including unused and reused declarations at their original lexical scope. Each entry reports `expression` (added/removed/changed/same) and `outcome` (added/removed/changed/same/unknown), with the before/after R1 results or null. Outcome compares proof status and successful applicability; witness changes alone do not change the outcome. Incomplete matched results produce unknown. Added/removed describe presence, not truth. The report contains both verification reports (null if not started), and status complete/incomplete; results may be a partial list. Both verification passes share remaining work/snapshot/transition limits, with additional work charged for matching and comparison.
+
+**Test-plan expectation impact.** `analyzeTestPlanImpact` accepts only the genuine frozen plan returned by `generateTestPlan` for the supplied before definition, not a clone, reconstructed object, or JSON import. Keep the original definition and plan together. To analyze persisted material, regenerate the plan from the pinned old Config, generator version and options after verifying its provenance. No untrusted artifact import API is provided. Compare the original plan's initial observation and every retained case's expected steps against the after definition, stopping at the first changed observation per case. Removed declared events are reported even for a disabled probe. The report includes `unchanged`, `changed` entries with scope/case/step indices (-1 initial), reason, expected/actual, `notAnalyzed` and `priorPlanStatus`. Complete means all cases of the supplied plan were compared; a prior incomplete plan remains incomplete evidence. Unaligned and incomplete reports never classify unseen cases as unchanged. New-model coverage and actual test execution are not assessed. Unchanged expectations do not authorize skipping external tests or reusing old execution evidence.
+
+Each API accepts optional `{ analysis: { maxWork, maxSnapshots, maxTransitions } }`, default 10,000,000 / 50,000 / 250,000, non-negative safe integers. Work charges the comparison and evaluator, not wall-clock time or serialized bytes. Behavioral counters count discovered paired representatives and compared enabled edges; assertion counters sum both proof passes; impact counts each case reset/step observation and attempted event comparison (including disabled probes). All results are immutable and JSON-compatible. Reverify parents when nested behavior changes. Revision pinning, feature mapping, adapter versioning, actual execution evidence and acceptance policy belong to the integration layer.
+
 ## Runtime and TypeScript
 
 `Runtime<D>` exposes readonly `currentState`, `isFinal`, `isDestroyed`, `can(event: string): boolean`, typed `send(event)`, `onTransition(handler)`, `onTransition(filter, handler)`, `onBeforeDestroy(handler)`, `onAfterDestroy(handler)`, and `destroy()`. Methods are closure-backed and receiver-free.
