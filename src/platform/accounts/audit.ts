@@ -68,6 +68,12 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  * 帶失敗的分類）、`change_set.merge_pending_cleared`（之後確定那次 push 沒有進到目標分支）、`change_set.merge_claim_unverified`
  * （目標分支上自稱是這個變更集的 merge、簽章驗不過，不採用）、`change_set.merge_claim_dismissed`（人確認不是這個變更集的 merge 而解除，D218）。
  *
+ * P0-14 記下的事件（專案層級，見 `src/server/projects/branch-merges.ts`）：`branch_merge.merged`（分支合併的 merge commit、來源和
+ * 目的、來源 commit；`recovered` 是崩潰或結果不明之後照遠端 Git 補記的，〔推得：D183〕）、`branch_merge.refused`（「退回」，D206：
+ * 合併前的限制擋下或 push 被遠端拒絕）、`branch_merge.unconfirmed`（push 的結果不明）、`branch_merge.pending_cleared`（之後確定那次
+ * push 沒有進到目的分支），`target` 是分支合併的紀錄；`branch.created`（建立長期分支，來源和 commit，`target` 是分支）。合併
+ * 變更集的建立記成 `change_set.opened`（`details.kind` 是 `merge-change-set`）。
+ *
  * **不記的**：登入成功或失敗（D195，失敗交給頻率限制）；登出和 session 到期；平台設定的修改（29 §4：環境變數，改了
  * 要重新啟動，不進 audit log）；fetch 每一次的重試（只記失敗和恢復的轉換）。
  *
@@ -152,6 +158,11 @@ export type AuditAction
 		| 'change_set.merge_pending_cleared'
 		| 'change_set.merge_claim_unverified'
 		| 'change_set.merge_claim_dismissed'
+		| 'branch_merge.merged'
+		| 'branch_merge.refused'
+		| 'branch_merge.unconfirmed'
+		| 'branch_merge.pending_cleared'
+		| 'branch.created'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'

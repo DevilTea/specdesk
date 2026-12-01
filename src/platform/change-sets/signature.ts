@@ -1,5 +1,5 @@
 import type { BackupSigner } from '../secret-key'
-import { specdeskTrailerLines } from './trailers'
+import { ARCHIVE_KIND, MERGE_CHANGE_SET_KIND, MERGE_KIND, specdeskKindOf, specdeskTrailerLines } from './trailers'
 
 /**
  * 變更集遠端備份的簽章（D210；格式見 22 §4.1）：備份 commit 的最後一個 trailer 是
@@ -58,4 +58,15 @@ export function signMergeMessage(signer: BackupSigner, message: string, tree: st
 /** squash commit 的簽章是不是目前或舊的金鑰簽的（D216）。 */
 export function verifyMergeMessage(signer: BackupSigner, message: string, tree: string, parents: readonly string[]): boolean {
 	return verifyBackupMessage(signer, message, tree, parents)
+}
+
+/**
+ * 分支合併時判斷一個 commit 是不是 specdesk 產生的（23 §5.1〔推得：D180、D216〕）：`Specdesk-Kind` 是 `change-set`、
+ * `merge-change-set` 或 `archive`，而且 merge 的簽章（`SecretKeyring.changeSetMerges`）驗得過。trailer 可以偽造，只有 trailer、
+ * 簽章驗不過的都算外部 commit；備份（`change-set-backup`）用另一把子金鑰簽，內容還沒核准，也算外部 commit。
+ */
+export function isSignedSpecdeskCommit(signer: BackupSigner, message: string, tree: string, parents: readonly string[]): boolean {
+	const kind = specdeskKindOf(message)
+	if (kind !== MERGE_KIND && kind !== MERGE_CHANGE_SET_KIND && kind !== ARCHIVE_KIND) return false
+	return verifyMergeMessage(signer, message, tree, parents)
 }

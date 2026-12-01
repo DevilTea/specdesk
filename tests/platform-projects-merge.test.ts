@@ -468,7 +468,8 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		pushToRemote(h.remote, (workTree) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as { branches: Record<string, unknown> }
-			writeFileSync(path, `${JSON.stringify({ ...manifest, branches: { ...manifest.branches, changeSetTargets: ['release/*'] } }, null, '\t')}\n`)
+			// 預設目標分支也要是變更集可以 merge 到的長期分支（P0-14 的一致性檢查），否則設定不合法、讀不到方向。
+			writeFileSync(path, `${JSON.stringify({ ...manifest, branches: { ...manifest.branches, longLived: ['main', 'release/*'], changeSetTargets: ['release/*'], defaultTarget: 'release/1' } }, null, '\t')}\n`)
 		})
 		const direction = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)) as MergeError
 		expect(direction.diagnostics.map(item => item.code)).toContain('merge.direction')
@@ -476,7 +477,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		pushToRemote(h.remote, (workTree) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as { branches: Record<string, unknown> }
-			writeFileSync(path, `${JSON.stringify({ ...manifest, branches: { ...manifest.branches, changeSetTargets: ['release/*', '[a-z]*'] } }, null, '\t')}\n`)
+			writeFileSync(path, `${JSON.stringify({ ...manifest, branches: { ...manifest.branches, longLived: ['main', 'release/*'], changeSetTargets: ['release/*', '[a-z]*'], defaultTarget: 'main' } }, null, '\t')}\n`)
 		})
 		// 目標分支改了 workspace.json，和變更集衝突：解衝突（採用目標分支的版本）再重寫、重新核准。
 		const synced = await h.service.sync(h.projectId, changeSet.id, h.admin)

@@ -513,7 +513,9 @@
       "unknown_category": "This is not a content category.",
       "unknown_field": "This is not a Workspace setting.",
       "unknown_module": "This is not an optional module; the core is always enabled.",
-      "unopenable": "The Workspace settings file cannot be opened."
+      "unopenable": "The Workspace settings file cannot be opened.",
+      "default_target_not_allowed": "The default target branch has to be a long-lived branch that change sets may be merged into.",
+      "archive_not_long_lived": "The archive branch has to be a long-lived branch."
     },
     "events": {
       "stream_limit": "This browser already has the most live-update connections allowed. This tab checks for changes regularly instead."
@@ -639,7 +641,10 @@
       "backup_changed": "The remote backup changed again after the divergence was flagged, so it was not overwritten. Look at the new backup and decide again.",
       "backups_disabled": "Change set backups are turned off for this project, so nothing was backed up.",
       "merge_pending": "A merge of this change set was pushed but its result is not confirmed yet. A fetch settles it from the target branch; until then the change set and its approvals cannot change, and merging again pushes the same commit.",
-      "merge_claim_changed": "The claimed merge changed since you looked at it, or there is none. Look at the current one and decide again."
+      "merge_claim_changed": "The claimed merge changed since you looked at it, or there is none. Look at the current one and decide again.",
+      "merge_change_set_open": "A merge change set for these two branches is still open. Finish or abandon it first.",
+      "merge_change_set_retarget": "A merge change set cannot change its target branch. Abandon it and run the branch merge you want instead.",
+      "not_long_lived": "Change sets can only target long-lived branches."
     },
     "approval": {
       "stale": "The change set changed after you looked at it. Look at the current version and approve again.",
@@ -675,7 +680,47 @@
       "outside_workspace": "The change set changes files outside the Workspace folder, which specdesk never merges.",
       "empty": "The change set changes nothing in the Workspace, so there is nothing to merge.",
       "target_schema": "The Workspace on the target branch is at another schema version. Upgrade it first.",
-      "target_unreadable": "The Workspace settings on the target branch cannot be read, so the merge cannot be checked. Fix them through a change set first."
+      "target_unreadable": "The Workspace settings on the target branch cannot be read, so the merge cannot be checked. Fix them through a change set first.",
+      "not_long_lived": "The target branch is not a long-lived branch, so change sets cannot be merged into it.",
+      "source_merged": "The target branch already contains this merge change set's source; abandon it.",
+      "outside_conflict": "Files outside the Workspace conflict between the two branches. Resolve them with the usual Git flow first.",
+      "content_lost": "This merge change set lost its content when the data directory was lost. Abandon it and run the branch merge again."
+    },
+    "branch_merge": {
+      "agent_token": "Agent tokens cannot run branch merges. Run it in the Workbench, or with a personal token through the API.",
+      "invalid_input": "Name the source and target branches.",
+      "restrictions": "The branch merge cannot run yet; see the items not met.",
+      "up_to_date": "The target branch already contains the source branch; there is nothing to merge.",
+      "source_moved": "The source branch moved since you looked at it. Look at it again and merge again.",
+      "merge_change_set_open": "A merge change set for these two branches is still open. Finish or abandon it first.",
+      "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service's key or token to push to the target branch, including past its branch protection, then merge again.",
+      "target_moving": "The target branch kept getting new commits during the push, so nothing was merged. Try again.",
+      "push_failed": "Pushing the branch merge failed, so nothing was merged. Try again.",
+      "result_unknown": "Whether the branch merge landed is not known yet. A later update from the remote settles it; merging again pushes the same commit.",
+      "fetch_failed": "Updating from the remote before the branch merge failed, so nothing was merged. Try again later.",
+      "stopped": "The project is being archived or the server is shutting down, so it accepts no new merges.",
+      "same_branch": "A branch cannot be merged into itself.",
+      "not_long_lived": "Both branches of a branch merge have to be long-lived branches.",
+      "direction": "This branch merge direction is not allowed by the target branch's Workspace settings.",
+      "source_missing": "The source branch does not exist.",
+      "target_missing": "The target branch does not exist.",
+      "unrelated": "The two branches have no common history.",
+      "source_schema": "The Workspace on the source branch is in a format this specdesk does not support. Upgrade it first.",
+      "target_schema": "The Workspace on the target branch is in a format this specdesk does not support. Upgrade it first.",
+      "source_unreadable": "The Workspace settings on the source branch cannot be read.",
+      "target_unreadable": "The Workspace settings on the target branch cannot be read, so the branch merge cannot be checked.",
+      "outside_conflict": "Files outside the Workspace conflict between the two branches. Resolve them with the usual Git flow first.",
+      "invalid_result": "The result of the branch merge would not pass validation."
+    },
+    "branch": {
+      "invalid_input": "Name the new branch and exactly one long-lived branch or tag to start it from.",
+      "not_long_lived": "The new branch name does not match the long-lived branches in the Workspace settings.",
+      "source_not_long_lived": "Create the branch from a long-lived branch or a tag.",
+      "source_missing": "The branch or tag to start from does not exist.",
+      "tag_unreachable": "The tag points at a commit that is not on any long-lived branch, so a long-lived branch cannot start there.",
+      "exists": "The branch already exists.",
+      "push_rejected": "The Git host refused creating the branch. Allow the service's key or token to push new branches.",
+      "push_failed": "Creating the branch on the Git host failed. Try again."
     }
   },
   "diagnosticFallback": {
@@ -706,6 +751,8 @@
     "audit": "The log could not be read.",
     "change_set": "The change set could not be changed.",
     "approval": "The approval could not be recorded.",
-    "merge": "The change set could not be merged."
+    "merge": "The change set could not be merged.",
+    "branch_merge": "The branch merge could not run.",
+    "branch": "The long-lived branch could not be created."
   }
 }

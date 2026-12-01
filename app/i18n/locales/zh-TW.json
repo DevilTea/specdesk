@@ -513,7 +513,9 @@
       "unknown_category": "這不是內容分類。",
       "unknown_field": "這不是 Workspace 設定。",
       "unknown_module": "這不是選配模組；核心一律啟用。",
-      "unopenable": "Workspace 設定檔無法開啟。"
+      "unopenable": "Workspace 設定檔無法開啟。",
+      "default_target_not_allowed": "預設目標分支要是變更集可以 merge 進去的長期分支。",
+      "archive_not_long_lived": "歸檔分支要是長期分支。"
     },
     "events": {
       "stream_limit": "這個瀏覽器的即時更新連線數已達上限。此分頁改為定期檢查變更。"
@@ -639,7 +641,10 @@
       "backup_changed": "標出分歧之後，遠端的備份又變了，所以沒有覆蓋。看過新的備份之後再決定一次。",
       "backups_disabled": "這個專案的變更集備份已經關閉，所以沒有備份。",
       "merge_pending": "這個變更集的 merge 已經 push，結果還沒確定。從遠端更新之後會照目標分支確定；在那之前變更集和核准都不能修改，再按一次 merge 會推同一個 commit。",
-      "merge_claim_changed": "你看過之後自稱的 merge 換了，或已經沒有了。請看過目前的再決定。"
+      "merge_claim_changed": "你看過之後自稱的 merge 換了，或已經沒有了。請看過目前的再決定。",
+      "merge_change_set_open": "這兩條分支已經有一個開啟中的合併變更集。請先完成或放棄它。",
+      "merge_change_set_retarget": "合併變更集不能改目標分支。請放棄它，再執行你要的分支合併。",
+      "not_long_lived": "變更集只能以長期分支為目標。"
     },
     "approval": {
       "stale": "你看過之後變更集又改了。請看過目前的版本再核准一次。",
@@ -675,7 +680,47 @@
       "outside_workspace": "這個變更集改到了 Workspace 資料夾以外的檔案，specdesk 不會 merge 這些檔案。",
       "empty": "這個變更集沒有改到 Workspace 的任何內容，沒有東西可以 merge。",
       "target_schema": "目標分支上的 Workspace 是這個版本的 specdesk 不支援的格式，請先升級。",
-      "target_unreadable": "讀不到目標分支上的 Workspace 設定，沒辦法檢查這次 merge。請先用變更集修正設定。"
+      "target_unreadable": "讀不到目標分支上的 Workspace 設定，沒辦法檢查這次 merge。請先用變更集修正設定。",
+      "not_long_lived": "目標分支不是長期分支，變更集不能 merge 進去。",
+      "source_merged": "目標分支已經包含這個合併變更集的來源，請放棄它。",
+      "outside_conflict": "兩條分支在 Workspace 以外的檔案有衝突。請先照平常的方式用 Git 解決。",
+      "content_lost": "這個合併變更集的內容在資料目錄遺失時丟失了。請放棄它，再執行一次分支合併。"
+    },
+    "branch_merge": {
+      "agent_token": "Agent token 不能執行分支合併。請在 Workbench 執行，或用個人 token 透過 API 執行。",
+      "invalid_input": "請指定來源分支和目的分支。",
+      "restrictions": "這次分支合併還不能執行，請看還沒達成的項目。",
+      "up_to_date": "目的分支已經包含來源分支，沒有東西可以合併。",
+      "source_moved": "你看過之後來源分支又前進了。請重新確認再合併一次。",
+      "merge_change_set_open": "這兩條分支已經有一個開啟中的合併變更集。請先完成或放棄它。",
+      "push_rejected": "Git 主機因為權限或分支保護拒絕了這次 push。請讓服務的金鑰或 token 能 push 到目的分支（包括繞過分支保護），再合併一次。",
+      "target_moving": "push 的期間目的分支一直有新的 commit，所以沒有合併。請再試一次。",
+      "push_failed": "分支合併的 push 失敗了，沒有合併。請再試一次。",
+      "result_unknown": "分支合併的結果還不明。之後從遠端更新時會確定；再按一次合併會推同一個 commit。",
+      "fetch_failed": "分支合併之前從遠端更新失敗，所以沒有合併。請稍後再試。",
+      "stopped": "專案正在封存或伺服器正在關閉，不再接受新的 merge。",
+      "same_branch": "分支不能合併到自己。",
+      "not_long_lived": "分支合併的兩條分支都要是長期分支。",
+      "direction": "目的分支上的 Workspace 設定不允許這個方向的分支合併。",
+      "source_missing": "來源分支不存在。",
+      "target_missing": "目的分支不存在。",
+      "unrelated": "兩條分支沒有共同的歷史。",
+      "source_schema": "來源分支上的 Workspace 是這個版本的 specdesk 不支援的格式，請先升級。",
+      "target_schema": "目的分支上的 Workspace 是這個版本的 specdesk 不支援的格式，請先升級。",
+      "source_unreadable": "讀不到來源分支上的 Workspace 設定。",
+      "target_unreadable": "讀不到目的分支上的 Workspace 設定，沒辦法檢查這次分支合併。",
+      "outside_conflict": "兩條分支在 Workspace 以外的檔案有衝突。請先照平常的方式用 Git 解決。",
+      "invalid_result": "分支合併之後的結果沒辦法通過驗證。"
+    },
+    "branch": {
+      "invalid_input": "請指定新分支的名稱，以及剛好一條要從哪裡開始的長期分支或 tag。",
+      "not_long_lived": "新分支的名稱不符合 Workspace 設定裡的長期分支。",
+      "source_not_long_lived": "請從長期分支或 tag 建立分支。",
+      "source_missing": "要從哪裡開始的分支或 tag 不存在。",
+      "tag_unreachable": "tag 指到的 commit 不在任何長期分支上，長期分支不能從那裡開始。",
+      "exists": "這條分支已經存在。",
+      "push_rejected": "Git 主機拒絕建立這條分支。請讓服務的金鑰或 token 能 push 新的分支。",
+      "push_failed": "在 Git 主機上建立分支失敗了。請再試一次。"
     }
   },
   "diagnosticFallback": {
@@ -706,6 +751,8 @@
     "audit": "無法讀取紀錄。",
     "change_set": "無法變更這個變更集。",
     "approval": "無法記下這份核准。",
-    "merge": "無法 merge 這個變更集。"
+    "merge": "無法 merge 這個變更集。",
+    "branch_merge": "無法執行分支合併。",
+    "branch": "無法建立長期分支。"
   }
 }

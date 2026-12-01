@@ -52,6 +52,8 @@ export default defineNitroPlugin(() => {
 		runtime.fetcher.start(ready)
 		// 崩潰前結果不明的 merge 照遠端 Git 確定（P0-13，23 §5 第 5 點：服務啟動時）。
 		void ready.then(() => runtime.merges.recoverOnStartup(), () => {})
+		// 崩潰前結果不明的分支合併也一樣（P0-14，23 §5.1〔推得：D183〕）。
+		void ready.then(() => runtime.branchMerges.recoverOnStartup(), () => {})
 	})
 	onServerShutdown('the project runtime', () => closeServerRuntime())
 	// 正常關閉會等開著的連線結束才執行 `close` hook，而事件串流不會自己結束：收到訊號就關掉所有專案的串流。

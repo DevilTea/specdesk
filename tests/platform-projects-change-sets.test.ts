@@ -491,12 +491,20 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(written?.details).toMatchObject({ resolvedConflicts: ['workspace.json'] })
 	})
 
-	it('treats the same resource changed on both sides as a conflict even when the contents match (D176)', async () => {
+	it('does not treat the same resource changed to identical contents on both sides as a conflict; different contents still are (D221, D176)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'same change' }, h.admin)
 		await writeLocale(h, opened.id, 'zh-TW')
 		const theirs = git(h.clone, 'show', `refs/specdesk/change-sets/${opened.id}:.specdesk/workspace.json`)
-		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'workspace.json'), theirs))
+		const target = pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'workspace.json'), theirs))
+		await h.fetcher.fetchNow(h.projectId)
+		const synced = await h.service.get(h.projectId, opened.id, h.admin)
+		// 雙方改成相同的內容：不是衝突，同步之後變更集相對新的 base 沒有差異（D221）。
+		expect(synced).toMatchObject({ conflicts: [], baseCommit: target, changedPaths: [] })
+		expect(git(h.clone, 'for-each-ref', `refs/specdesk/conflicts/${opened.id}/`).trim()).toBe('')
+		// 內容不同時照樣是衝突（D176）。
+		await writeLocale(h, opened.id, 'ja-JP')
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'workspace.json'), theirs.replace('zh-TW', 'ko-KR')))
 		await h.fetcher.fetchNow(h.projectId)
 		expect((await h.service.get(h.projectId, opened.id, h.admin)).conflicts.map(item => item.path)).toEqual(['workspace.json'])
 	})

@@ -13,6 +13,8 @@ import approvalsPostRoute from '../server/api/projects/[slug]/change-sets/[chang
 import mergeRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge.post'
 import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge-claim/dismiss.post'
 import repositoryPutRoute from '../server/api/projects/[slug]/repository.put'
+import branchMergesRoute from '../server/api/projects/[slug]/branch-merges.post'
+import branchesRoute from '../server/api/projects/[slug]/branches.post'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
@@ -70,6 +72,8 @@ beforeAll(async () => {
 	router.post('/api/projects/:slug/change-sets/:changeSetId/approvals', approvalsPostRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/merge', mergeRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/merge-claim/dismiss', dismissClaimRoute)
+	router.post('/api/projects/:slug/branch-merges', branchMergesRoute)
+	router.post('/api/projects/:slug/branches', branchesRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -147,6 +151,23 @@ describe('change set merges over HTTP', () => {
 		const commit = merged.body.commit as string
 		expect(git(g0.remote.path, 'show', '-s', '--format=%B', commit)).toContain(`via personal-token:${personal.body.token.id as string}\n`)
 		expect(git(g0.remote.path, 'show', '-s', '--format=%an <%ae>', commit).trim()).toBe('Spec Bot <spec-bot@example.com>')
+	}, 60_000)
+
+	it('answers branch merges and branch creation through the server runtime: diagnostics, Agent tokens, permissions and input (P0-14, 23 §5.1, 22 §1.2)', async () => {
+		// 預設的設定只有 main 一條長期分支、沒有允許的分支合併。
+		const refused = await call('POST', `/api/projects/${g0.slug}/branch-merges`, adminHeaders, { source: 'main', target: 'main' })
+		expect(refused).toMatchObject({ status: 403, body: { code: 'auth.scope_denied', requiredKeys: ['branch.merge'] } })
+		const projects = await getProjectService()
+		const roles = await projects.listRoles(g0.projectId, { kind: 'cli', label: 'test' })
+		await projects.setMemberRoles(g0.projectId, adminId, roles.filter(role => ['project-admin', 'project-settings', 'release'].includes(role.template ?? '')).map(role => role.id), { kind: 'cli', label: 'test' })
+		const blocked = await call('POST', `/api/projects/${g0.slug}/branch-merges`, adminHeaders, { source: 'main', target: 'main' })
+		expect(blocked).toMatchObject({ status: 409, body: { status: 'blocked', code: 'branch_merge.restrictions' } })
+		expect((blocked.body.diagnostics as Json[]).map(item => item.code)).toEqual(['branch_merge.same_branch', 'branch_merge.direction'])
+		expect((await call('POST', `/api/projects/${g0.slug}/branch-merges`, adminHeaders, { source: 'main' })).status).toBe(400)
+		const agent = await call('POST', `/api/projects/${g0.slug}/tokens`, adminHeaders, { name: 'Agent 2', type: 'agent', expiresInDays: 30, permissions: ['config.write'] })
+		expect(await call('POST', `/api/projects/${g0.slug}/branch-merges`, { 'authorization': `Bearer ${agent.body.secret as string}`, 'content-type': 'application/json' }, { source: 'main', target: 'main' })).toMatchObject({ status: 403, body: { code: 'branch_merge.agent_token' } })
+		expect(await call('POST', `/api/projects/${g0.slug}/branches`, adminHeaders, { name: 'release/1.0', from: { branch: 'main' } })).toMatchObject({ status: 409, body: { code: 'branch.not_long_lived' } })
+		expect((await call('POST', `/api/projects/${g0.slug}/branches`, adminHeaders, { name: 'release/1.0', from: { branch: 'main', tag: 'v1' } })).status).toBe(400)
 	}, 60_000)
 
 	it('dismisses a claimed merge over HTTP with the commit looked at (D218)', async () => {
