@@ -153,8 +153,8 @@
    - 由有「分支合併」權限的人在 Workbench 執行，或用個人 token 透過 API 執行（D85、D122）；分支合併沒有作者，所以 D23 不適用，也不套用核准規則（見 [22 核准](22-access-approval.md)）。
    - **外部 commit**〔共識：D180〕：長期分支允許有人直接 push，所以「內容在來源分支已經核准」不一定成立。分支合併時，服務找出來源分支上自 merge base 以來、不是 specdesk 產生（沒有 `Specdesk-Kind` trailer）而且改到 Workspace 資料夾的 commit。有的話改成開合併變更集，這些 commit 改到的資源照核准規則核准，和解衝突時重新撰寫的資源一樣處理。部署文件建議長期分支只開放 bot push。
      - 「specdesk 產生」以簽章判斷〔推得：D180、D216〕：trailer 可以偽造，所以只有 `Specdesk-Kind` 是 `change-set`、`merge-change-set` 或 `archive`，而且簽章驗得過的 commit 才算；只有 trailer、簽章驗不過的都算外部 commit。第 1 階段的 `archive` commit 因此也要帶簽章。平台金鑰遺失或換新平台之後，舊的簽章驗不過，範圍內原本由服務產生的 commit 都會被當成外部 commit，要核准的量會變大（D210、D216 的後果）。
-     - merge commit 怎樣算改到 Workspace〔推得：D180〕：內容和範圍內某個 parent 相同的路徑，來自那個 parent 那邊的 commit，那些 commit 本身也在範圍裡，各自檢查，所以不算。parent 在目的分支的歷史裡（不在範圍內）時，內容和它相同不代表已經核准：可能是把目的分支上的資源改回舊版。這種路徑只有內容也和 merge base 相同（有多個 merge base 時要和每一個都相同）才不算，其他都算改到 Workspace。
-     - 簽章驗得過的 `merge-change-set` commit 在範圍內時，從它來源那一邊的 parent 可以到達的 commit，外部 commit 已經在那個合併變更集核准過，不再找出來；例如 `main` → `staging` → `production` 不會每一段都重新核准同一批外部 commit〔推得：D180、D216〕。
+     - merge commit 怎樣算改到 Workspace〔推得：D180、D176、D221〕：每個路徑和這個 merge commit 自己的 parents 的 merge base 比較。只改到的那一邊（或改成相同內容的幾邊）的內容被採用時，等於照資源為單位的合併結果，不算；沒有任何一邊改過、內容也沒變時，不算。其他情況都算改到 Workspace：內容和每一個 parent 都不同、幾邊改成不同內容而 merge 選了其中一邊（等於自己解衝突），或者採用沒有改過的那一邊，丟掉另一邊的修改（等於改回舊版）。有多個 merge base 時，要對每一個都不算才不算。超過兩個 parent 的 merge commit（octopus）一律從嚴：和任何一個 parent 不同的路徑都算改到，因為多加一個 parent 就能把 merge base 拉低。不存在的檔案也當成一個值比較。
+     - 簽章驗得過的 `merge-change-set` commit M 在範圍內時，從它來源那一邊的 parent 可以到達、從目的那一邊的 parent 到達不了的 commit，是那個合併變更集當時檢查過的範圍。只有 M 採用了來源那一邊內容的路徑（M 和目的那一邊的 parent 不同），才已經在那個合併變更集核准過，這些路徑不再對那些 commit 找一次；其他路徑照常檢查。M 保留目的那一邊內容的路徑，那個內容不一定核准過（可能是直接 push 進目的分支的），所以 M 本身在這些路徑上照一般 merge commit 的規則檢查；例如 `main` → `staging` → `production` 不會每一段都重新核准同一批外部 commit〔推得：D180、D216〕。
      - 外部 commit 在 specdesk 裡沒有作者，所以 D23 對它不起作用〔推得：D83、D180〕。
    - 合併前的限制一樣適用：merge 之後的結果要通過全部驗證（包括 G1），方向要在允許的清單內。方向讀目的分支上的 Workspace 設定，每次嘗試重新檢查；來源和目的都要是長期分支，而且不是同一條〔推得：D83、D166〕。變更集的目標分支也要是長期分支〔推得：D83〕。
    - **Workspace 以外的檔案**〔共識：D220〕：來源分支上 Workspace 以外的變更照 Git 的 merge 帶過去，不驗證、不需要核准；這些檔案有衝突時拒絕分支合併並附上診斷，由人用一般的 Git 流程解決。「只改到 Workspace 資料夾」只限 specdesk 自己寫入的內容。
@@ -166,7 +166,7 @@
      - 同一組來源和目的同時只能有一個開啟中的合併變更集；它開著時，同一組的分支合併回傳診斷，指向那個合併變更集。合併變更集不能改目標分支〔推得：D83、D182〕。
      - 備份〔推得：D128、D184〕：合併變更集的備份 commit 另外帶 `Specdesk-Source` 和 `Specdesk-Source-Commit`，來源 commit 也是備份 commit 的 parent 之一；還原之後仍然是合併變更集，merge 時照樣產生兩個 parent 的 merge commit。
      - 還原合併變更集〔推得：D83、D209、D210〕：來源 commit 決定哪些內容不需要核准，所以只有簽章驗得過的備份能還原成合併變更集；驗不過的是外來的，不能還原，要重新執行分支合併。還原要有「分支合併」權限，和開合併變更集相同。外部 commit 以目前的目的分支重新計算。
-     - 內容遺失〔推得：D208〕：合併變更集標成內容遺失（D208）之後不能 merge，因為 merge 會把來源記成已經合併，卻沒有帶上它的 Workspace 變更；只能放棄，再重新執行一次分支合併。
+     - 內容遺失〔推得：D208〕：合併變更集的內容回到目的分支的版本（D208，沒有任何備份）之後不能 merge，因為 merge 會把來源記成已經合併，卻沒有帶上它的 Workspace 變更；只能放棄，再重新執行一次分支合併。從比較舊的備份還原、只少了最後幾次寫入時，內容裡仍然有來源的變更，照常核准之後可以 merge。
    - 一律產生 merge commit，不 squash，保留兩邊的歷史，之後再合併時不會重複出現同樣的衝突。trailer 記錄執行人和來源分支（`Specdesk-Kind: branch-merge`，D128）。
 4. **預設目標分支**：新變更集的預設目標由 Workspace 設定，例如版本分支的流程每開一個新版本就改成新的版本分支。
 5. **建立長期分支**：有「建立長期分支」權限（`branch.create`，D180）的人可以在 Workbench 從某個長期分支或 tag 建立（例如從 `main` 開出 `2.1`）；直接在平台上建也可以，服務 fetch 之後就看得到。specdesk 不刪除長期分支。新分支的名稱要符合長期分支的樣式；從 tag 建立時，tag 指到的 commit 要在某條長期分支的歷史裡，維持「長期分支的內容都經過核准」；分支已經存在時拒絕〔推得：D83〕。

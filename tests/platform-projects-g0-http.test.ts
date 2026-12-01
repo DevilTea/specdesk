@@ -17,7 +17,7 @@ import verifyPostRoute from '../server/api/projects/[slug]/repository/verify.pos
 import clonePostRoute from '../server/api/projects/[slug]/repository/clone.post'
 import scanPostRoute from '../server/api/projects/[slug]/repository/host-keys/scan.post'
 import confirmPostRoute from '../server/api/projects/[slug]/repository/host-keys/confirm.post'
-import mcpRoute from '../server/routes/mcp'
+import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { diagnostics } from '../src/logging/diagnostics'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
@@ -66,7 +66,7 @@ beforeAll(async () => {
 	router.post('/api/projects/:slug/repository/clone', clonePostRoute)
 	router.post('/api/projects/:slug/repository/host-keys/scan', scanPostRoute)
 	router.post('/api/projects/:slug/repository/host-keys/confirm', confirmPostRoute)
-	router.use('/mcp', mcpRoute)
+	router.use('/projects/:slug/mcp', projectMcpRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -114,8 +114,11 @@ describe('the G0 routes (P0-09)', () => {
 		const bearer = await call('GET', '/api/resources/workspace/workspace', { authorization: 'Bearer specdesk_t_aaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
 		expect(bearer.status, bearer.text).toBe(409)
 		expect(bearer.json.code).toBe('project.not_configured')
-		const mcp = await call('POST', '/mcp', { 'authorization': 'Bearer specdesk_t_aaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, '{}')
-		expect(mcp.json.code).toBe('project.not_configured')
+		// 專案的 MCP 端點先驗證 token（P0-17）：沒有有效 token 的人看不出專案還在設定中。有效 token 的「尚未設定」見
+		// tests/platform-projects-mcp.test.ts。
+		const mcp = await call('POST', '/projects/wizard/mcp', { 'authorization': 'Bearer specdesk_t_aaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, '{}')
+		expect(mcp.status, mcp.text).toBe(401)
+		expect(mcp.json.code).toBe('auth.invalid_credential')
 
 		expect((await call('GET', '/api/projects/wizard/repository', adminHeaders)).json).toMatchObject({ project: { slug: 'wizard', phase: 'setup' }, repository: null, fetch: null })
 		expect((await call('PUT', '/api/projects/wizard/repository', adminHeaders, { remoteUrl: remote.url })).status).toBe(200)

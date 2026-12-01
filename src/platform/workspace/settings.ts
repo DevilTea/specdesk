@@ -298,7 +298,7 @@ export const WORKSPACE_SETTINGS_ERROR_HTTP_STATUS: Readonly<Record<WorkspaceSett
 })
 
 /**
- * 對設定的一次修改（P0-17 的 MCP 寫入工具、之後 Workbench 的寫入都轉成這個）。除了 `initialize`，都要變更集裡已經有
+ * 對設定的一次修改（MCP 的 `update_workspace_settings`、HTTP 和之後 Workbench 的寫入都轉成這個）。除了 `initialize`，都要變更集裡已經有
  * Workspace；修改後的整份設定要通過 {@link validateWorkspaceSettings}。
  *
  * - `replace`：整份設定換掉（`schemaVersion` 維持目前的版本；Partition 的 ID 只能沿用已經有的，新的 Partition 用

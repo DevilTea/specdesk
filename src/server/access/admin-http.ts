@@ -295,4 +295,3 @@ export function removeMemberForHttp(event: H3Event) {
 	}, 200, 'reduce')
 }
 
-export const mcpAttemptsForHttp = (event: H3Event) => admin(event, service => service.mcpAttempts())

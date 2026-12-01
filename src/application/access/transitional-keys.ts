@@ -2,7 +2,7 @@ import { CONTENT_CATEGORIES, type ProjectPermissionKey } from '../../platform/pr
 import { inCatalogOrder, type PermissionKey } from './keys'
 
 /**
- * 過渡期路由的名冊 key 和專案權限 key（22 §1.1）的對照（P0-07）。P0-17 依 RFC 重建 MCP 和路由時整個檔案移除。
+ * 過渡期路由的名冊 key 和專案權限 key（22 §1.1）的對照（P0-07）。P0-18 依專案區分其餘的過渡期路由時整個檔案移除（P0-17 的 MCP 已經不用它）。
  *
  * 過渡期留下的路由（讀取、編輯租約、Access presets、強制放掉租約）仍然用 uiux 的名冊 key 授權（`policy.ts`）。
  * token 只有專案權限，所以：

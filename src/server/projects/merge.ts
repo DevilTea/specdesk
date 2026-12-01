@@ -22,7 +22,7 @@ import { matchesAnyBranchPattern } from '../../platform/workspace/branch-pattern
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
 import type { ApprovalService } from './approvals'
-import { changeSetView, type ChangeSetService, type ChangeSetView } from './change-sets'
+import { changeSetView, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
@@ -897,6 +897,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		return changeSets.withChangeSetLock(projectId, id, () => options.writeGate.shared(projectId, async () => {
 			await assertState(projectId, 'changeset.manage')
 			const who = await authorize()
+			requireTokenAuthorRight(who, 'Dismissing a claimed merge', true)
 			const record = await requireOpen(projectId, id)
 			if (record.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
 				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` dismisses a claimed merge (D218).', { requiredKeys: ['changeset.merge'] })

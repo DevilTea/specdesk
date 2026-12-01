@@ -1,14 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-
 import { BUILT_IN_ACCESS_PRESETS, keysOfPreset, type BuiltInPresetId, type PermissionKey } from '../../src/application/access/keys'
 import { memberLabel } from '../../src/application/access/labels'
 import { createLeaseManager, type LeaseManager } from '../../src/application/access/leases'
 import type { MemberKind, MemberPrincipal } from '../../src/application/access/principal'
 import { createScopedWorkspaceSession, type AccessTransport, type ScopedWorkspaceSession } from '../../src/application/access/scoped-session'
 import type { WorkspaceApplicationSession } from '../../src/application/services/workspace-session'
-import { createSpecdeskMcpHttpHandler, principalAuthInfo } from '../../src/mcp/server'
 import { TRANSITIONAL_KEY_SOURCES } from '../../src/application/access/transitional-keys'
 import { withPlatformProjects } from '../../src/cli/platform-database'
 import type { AccountService } from '../../src/platform/accounts/service'
@@ -65,28 +62,6 @@ export function scoped(
 	options: Readonly<{ leases?: LeaseManager; transport?: AccessTransport }> = {},
 ): ScopedWorkspaceSession {
 	return createScopedWorkspaceSession(app, principal, { transport: options.transport ?? 'http', leases: options.leases ?? createLeaseManager() })
-}
-
-/** An MCP client connected in-process to the stateless handler as `principal`. */
-export async function connectMcp(
-	app: WorkspaceApplicationSession,
-	principal: MemberPrincipal = AGENT_EDITOR,
-	options: Readonly<{ leases?: LeaseManager }> = {},
-) {
-	const handler = createSpecdeskMcpHttpHandler(app, { leases: options.leases ?? createLeaseManager() })
-	const client = new Client({ name: 'specdesk-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
-	const transport = new StreamableHTTPClientTransport(new URL('http://specdesk.test/mcp'), {
-		fetch: async (input, init) => handler.fetch(new Request(input, init), { authInfo: principalAuthInfo(principal) }),
-	})
-	await client.connect(transport)
-	return {
-		client,
-		handler,
-		async close() {
-			await client.close()
-			await handler.close()
-		},
-	}
 }
 
 /**

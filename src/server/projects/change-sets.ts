@@ -65,6 +65,7 @@ import { ProjectError, type ProjectActor, type ProjectService, type ProjectView 
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import { holdsConnectionStamp, normalizeBranchName, RepositoryError, type BackupRefKind, type ConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
+import { createOverlapFinder, type ChangeSetOverlap } from './change-set-overlaps'
 import type { ProjectContext, ProjectContextExtension } from './context'
 import { CREDENTIAL_FAILURES } from './fetcher'
 import type { BackupSigner } from '../../platform/secret-key'
@@ -91,6 +92,7 @@ import type { ProjectWriteGate } from './write-gate'
  *   呼叫端宣告的分類只用來提早拒絕。只寫 Workspace 配置（`config`）時，「未初始化」的專案也開放（29 §8）；
  * - 放棄：建立者，或有 `changeset.merge`（23 §3 第 1 點）；
  * - 標成可以審查：作者（建立者或寫入過的人）；改標題：建立者、寫入過的人，或有 `changeset.merge`（23 §3 第 1 點〔推得〕）；
+ *   透過 token 做這三個動作時，token 還要有一個分類的撰寫權限（改標題和放棄也接受 `changeset.merge`，22 §1.2〔推得：D198〕）；
  * - 讀取：所有成員（D122）。token 寫的算擁有者寫的（D85），所以擁有者的 token 也算作者或建立者。
  * - 先確認成員資格，再檢查輸入：不是成員的人一律得到 `project.not_found`，不能用 400 和 404 的差別探測專案。
  *
@@ -225,6 +227,8 @@ export type ChangeSetDetail = ChangeSetView & Readonly<{
 	 * null）。包括改回目的分支版本、`changedPaths` 看不到的資源，審查人看得到自己核准的每一個資源。一般的變更集和已經關閉的是空的。
 	 */
 	reviewPaths: readonly Readonly<{ path: string; category: ContentCategory | null }>[]
+	/** 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案；只是提示，不擋 merge（`change-set-overlaps.ts`）。 */
+	overlaps: readonly ChangeSetOverlap[]
 }>
 
 /** 衝突的雙方版本（23 §4 第 1 點：Workbench 和 MCP 可以看到雙方的版本）。內容超過大小上限或不是一般檔案時是 null。 */
@@ -335,7 +339,12 @@ export type ChangeSetService = Readonly<{
 	write<T>(idOrSlug: string, id: string, actor: ProjectActor, request: WriteRequest<T>): Promise<WriteOutcome<T>>
 	/** 採用目標分支的版本解決一個衝突（包括目標分支刪掉了那個資源），算一次寫入（23 §4 第 2 點〔推得：D133〕）。 */
 	acceptTarget(idOrSlug: string, id: string, input: Readonly<{ path: unknown }>, actor: ProjectActor): Promise<ChangeSetView>
-	/** 在變更集的 worktree 讀取（P0-17 的讀取工具）：唯讀的檢視。 */
+	/**
+	 * 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案，和詳細資料的 `overlaps` 一樣。給寫入的介面
+	 * 在寫入之後附在結果裡（例如 Workspace 配置的寫入）；呼叫端已經檢查過權限。只讀 commit，不需要鎖；算不出來時是空的。
+	 */
+	overlaps(projectId: string, id: string): Promise<readonly ChangeSetOverlap[]>
+	/** 在變更集的 worktree 讀取（MCP 的讀取工具）：唯讀的檢視。 */
 	read<T>(idOrSlug: string, id: string, actor: ProjectActor, run: (reader: ChangeSetReader) => Promise<T>): Promise<T>
 	abandon(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	sync(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
@@ -401,6 +410,19 @@ type Actor = Readonly<{ identity: TrailerIdentity; permissions: readonly string[
 type FetchedBackup = Readonly<{ id: string; commit: string; metadata: BackupMetadata | undefined; parents: readonly string[]; unreadable?: boolean }>
 
 const iso = (value: number | null): string | null => value === null ? null : new Date(value).toISOString()
+
+/**
+ * 沒有自己權限 key 的作者動作：改標題、標成可以審查、放棄（23 §3 第 1 點）、重新備份（D209）、解除自稱的 merge（D218）。透過 token
+ * 做這些動作時，token 目前有效的權限（選定的權限和上限的交集，D198）至少要有一個分類的撰寫權限，或這個動作本來就接受的
+ * `changeset.merge`；權限是空的 token 只能讀（22 §1.2〔推得：D198〕）。在 Workbench 登入的人不受這條限制。merge 服務也用它。
+ */
+export function requireTokenAuthorRight(who: Readonly<{ identity: Readonly<{ via: string }>; permissions: readonly string[] }>, what: string, acceptsMerge: boolean): void {
+	if (who.identity.via === '') return
+	if (who.permissions.some(key => key.endsWith('.write'))) return
+	if (acceptsMerge && who.permissions.includes('changeset.merge')) return
+	const requiredKeys = [...CONTENT_CATEGORIES.map(category => `${category}.write`), ...(acceptsMerge ? ['changeset.merge'] : [])]
+	throw new ProjectError('auth.scope_denied', `${what} through a token needs a write permission (<category>.write)${acceptsMerge ? ' or changeset.merge' : ''} on that token; a token without one only reads (22 §1.2).`, { requiredKeys })
+}
 
 /** 標題（D128）：一行，去掉前後空白，1–200 個字元。 */
 export function normalizeTitle(raw: unknown): string {
@@ -552,6 +574,26 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	const layoutOf = (projectId: string) => projectDataLayout(options.dataDirectory, projectId)
 	const worktreeOf = (projectId: string, id: string) => join(layoutOf(projectId).worktrees, id)
 	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
+
+	// 提早提示（23 §4 第 3 點）：只讀 commit，不動 worktree，不需要持有鎖。
+	const overlapFinder = createOverlapFinder({
+		openChangeSets: async projectId => (await options.changeSets()).list(projectId, ['open']),
+		scopeOf: async projectId => (await requireRepository(projectId)).workspacePath,
+		changedPaths: async (projectId, record) => {
+			const repository = await requireRepository(projectId)
+			const paths = await local(session => changedPaths(session, layoutOf(projectId).clone, record.baseCommit, record.headCommit, repository.workspacePath))
+			return paths.map(path => path.slice(repository.workspacePath.length + 1))
+		},
+	})
+
+	/** 變更集現在的提早提示；算不出來時沒有提示（只是提示，不讓呼叫失敗）。 */
+	async function overlapsOf(projectId: string, id: string): Promise<readonly ChangeSetOverlap[]> {
+		try {
+			const record = await (await options.changeSets()).get(projectId, id)
+			return record ? await overlapFinder.overlapsOf(projectId, record) : []
+		}
+		catch { return [] }
+	}
 
 	async function requireRepository(projectId: string): Promise<RepositoryRecord> {
 		const record = await (await options.repositories()).repository(projectId)
@@ -1002,7 +1044,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const scope = record.kind === 'merge-change-set' && record.state === 'open' && available
 			? await reviewPaths(record, repository.workspacePath, clone).then(paths => classified(project.id, repository.workspacePath, paths)).catch(() => [])
 			: []
-		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
+		const overlaps = available ? await overlapsOf(project.id, record.id) : []
+		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, overlaps, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
 	}
 
 	/**
@@ -1219,6 +1262,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const title = normalizeTitle(rawTitle)
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
+			requireTokenAuthorRight(who, 'Changing the title of a change set', true)
 			const record = await requireChangeSet(project.id, id)
 			const store = await options.changeSets()
 			const author = (await store.authors(id)).some(item => item.accountId === who.identity.accountId)
@@ -1235,6 +1279,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await resolveActor(project.id, actor)
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
+			requireTokenAuthorRight(who, 'Marking a change set ready for review', false)
 			const record = await requireChangeSet(project.id, id)
 			const store = await options.changeSets()
 			const author = (await store.authors(id)).some(item => item.accountId === who.identity.accountId)
@@ -1452,6 +1497,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await resolveActor(project.id, actor)
 		const record = await guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
+			requireTokenAuthorRight(who, 'Abandoning a change set', true)
 			const current = await requireChangeSet(project.id, id)
 			if (current.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
 				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` can abandon it (23 §3).', { requiredKeys: ['changeset.merge'] })
@@ -1880,6 +1926,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await resolveActor(project.id, actor)
 		const outcome = await guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
+			requireTokenAuthorRight(who, 'Backing a change set up again over the remote backup', true)
 			const record = await requireChangeSet(project.id, id)
 			if (record.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
 				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` decides to back it up again over the remote backup (23 §3).', { requiredKeys: ['changeset.merge'] })
@@ -2644,6 +2691,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		},
 		changedCategories,
 		openMergeChangeSet,
+		overlaps: overlapsOf,
 		refHead: (projectId: string, id: string) => local(session => resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))),
 		async reconcileHeld(projectId: string, id: string) {
 			await engineFor(projectId, id, true)

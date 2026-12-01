@@ -1,0 +1,306 @@
+import { z } from 'zod'
+
+import { CHANGE_SET_STATES, type ChangeSetState } from '../platform/change-sets/store'
+import type { ProjectActor, ProjectService } from '../platform/projects/service'
+import { projectRefusal, type ProjectOperation, type ProjectStateFlags } from '../platform/projects/state'
+import type { TokenIdentity, TokenService } from '../platform/projects/tokens'
+import { CORE_MODULE, isModuleEnabled, type OptionalModule, type WorkspaceModule, type WorkspaceSettingsChange } from '../platform/workspace/settings'
+import { acceptTargetSchema, openSchema, renameSchema, retargetSchema } from '../server/change-sets-http'
+import type { ChangeSetService } from '../server/projects/change-sets'
+import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
+import { configureSchema } from '../server/workspace-settings-http'
+
+/**
+ * P0-17 的 MCP 工具目錄（24 §1；D46、D54、D117、D122、D165、D179、D223）。
+ *
+ * **每個工具只是服務的薄包裝**：輸入用 HTTP 介面同一份 schema（再加上 `changeSetId`），呼叫同一個服務方法，回傳和 HTTP
+ * 回應一樣的 body。權限、專案狀態、鎖和操作紀錄都在服務裡判斷（`src/server/projects/*`），所以同一個 token 透過 MCP 不會
+ * 比透過 HTTP 多做任何事。工具清單的篩選只是給 Agent 的方便，不是權限的依據。
+ *
+ * **D223**：MCP 沒有 session，寫入和變更集操作的工具一律帶 `changeSetId`，沒有預設的變更集。
+ *
+ * **不提供的工具**：核准、merge、分支合併、建立長期分支（22 §2：MCP 不提供不能授予 Agent token 的動作）；token 的管理（22 §1.2：
+ * 不能用 token 管理 token）；專案的 G0（24 §1）；用本機的內容覆蓋遠端備份和解除自稱的 merge（由人判斷，D209、D218）。
+ *
+ * **列出的條件**（每個請求重新判斷）：
+ * - 專案狀態開放 `operation`（29 §8；封存和認證失效時只剩讀取工具）；
+ * - `module` 已經啟用（D46、D82；看專案預設分支上的設定，23 §2〔推得：D166〕；讀不到時只算核心）；
+ * - `listing`：`everyone` 所有成員；`any-write` 有任何一個分類的撰寫權限（23 §3 第 1 點：開變更集要撰寫權限；標成可以審查
+ *   透過 token 也要，22 §1.2〔推得：D198〕）；`any-write-or-merge` 撰寫權限或 `changeset.merge`（改標題、放棄，22 §1.2〔推得：
+ *   D198〕）；權限 key（例如 `config.write`）是那個分類的寫入工具（D122）。
+ *
+ * 呼叫沒有列出的工具時，模組沒有啟用和專案狀態不開放直接回傳有代碼的拒絕（`workspace.module_disabled`、`project.*`）；
+ * 權限交給服務判斷（`auth.scope_denied`），和 HTTP 得到同一個代碼。
+ */
+
+export type McpCallContext = Readonly<{
+	projectId: string
+	slug: string
+	/** 和 HTTP 的 `actorOf` 一樣的身分：擁有者透過這個 token，帶這次請求有效的權限。 */
+	actor: Extract<ProjectActor, { kind: 'account' }>
+	identity: TokenIdentity
+	state: ProjectStateFlags
+	/** 專案預設分支上啟用的選配模組（讀不到時是空的，只有核心）。 */
+	modules: readonly OptionalModule[]
+}>
+
+export type McpServices = Readonly<{
+	projects: () => Promise<ProjectService>
+	tokens: () => Promise<TokenService>
+	changeSets: () => ChangeSetService
+	workspaceSettings: () => WorkspaceSettingsService
+}>
+
+type Listing = 'everyone' | 'any-write' | 'any-write-or-merge' | `${string}.write`
+
+export type McpTool = Readonly<{
+	name: string
+	title: string
+	description: string
+	module: WorkspaceModule
+	operation: ProjectOperation
+	listing: Listing
+	readOnly: boolean
+	destructive?: boolean
+	idempotent?: boolean
+	input: z.ZodObject
+	run: (input: never, context: McpCallContext, services: McpServices) => Promise<unknown>
+}>
+
+const changeSetId = z.string().min(1).max(100).describe('The change set ID (D223: there is no default change set).')
+
+function tool<S extends z.ZodObject>(definition: Omit<McpTool, 'input' | 'run'> & Readonly<{ input: S; run: (input: z.infer<S>, context: McpCallContext, services: McpServices) => Promise<unknown> }>): McpTool {
+	return Object.freeze(definition as unknown as McpTool)
+}
+
+const CHANGE_SET_LIST_STATES = [...CHANGE_SET_STATES, 'all'] as const
+
+export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
+	tool({
+		name: 'get_identity',
+		title: 'Who am I in this project',
+		description: 'Returns this token\'s owner, the token (type, name, expiry, the roles it is limited to), the permission keys in effect for this request, the authoring guidance of its roles, and the project (slug, state, enabled modules). Read it before writing: the guidance is a soft limit, the permissions are the hard one.',
+		module: CORE_MODULE,
+		operation: 'mcp.connect',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({}).strict(),
+		run: async (_input, context, services) => {
+			const project = await (await services.projects()).findProject(context.projectId)
+			const tokens = await services.tokens()
+			const { identity } = context
+			return {
+				project: {
+					id: context.projectId,
+					slug: context.slug,
+					name: project?.name ?? context.slug,
+					phase: context.state.phase,
+					states: project?.states ?? [],
+					modules: [CORE_MODULE, ...context.modules],
+				},
+				owner: identity.account,
+				token: { id: identity.tokenId, type: identity.type, name: identity.name, roleIds: identity.roleIds, expiresAt: new Date(identity.expiresAt).toISOString() },
+				permissions: identity.permissions,
+				roles: await tokens.authoringGuidance(identity),
+			}
+		},
+	}),
+	tool({
+		name: 'list_change_sets',
+		title: 'List change sets',
+		description: 'Lists the project\'s change sets: open ones by default, or state "merged", "abandoned" or "all".',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ state: z.enum(CHANGE_SET_LIST_STATES).optional() }).strict(),
+		run: async (input, context, services) => ({
+			changeSets: await services.changeSets().list(context.projectId, context.actor, input.state === 'all' ? {} : { states: [(input.state ?? 'open') as ChangeSetState] }),
+		}),
+	}),
+	tool({
+		name: 'get_change_set',
+		title: 'Read a change set',
+		description: 'Returns a change set: title, target branch, draft flag, write sequence, base and head, sync state, conflicted resources, authors, changed Workspace files, backup state, and `overlaps` (other open change sets on the same target branch that change the same files; a hint only, 23 §4).',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId }).strict(),
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().get(context.projectId, input.changeSetId, context.actor) }),
+	}),
+	tool({
+		name: 'get_change_set_conflicts',
+		title: 'Read the conflicts of a change set',
+		description: 'Returns each conflicted resource with both versions: ours (the change set before the sync) and theirs (the target branch). Rewrite it on top of the target version with expectedRevision, or take the target version with accept_target_version (23 §4).',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId }).strict(),
+		run: async (input, context, services) => ({ conflicts: await services.changeSets().conflicts(context.projectId, input.changeSetId, context.actor) }),
+	}),
+	tool({
+		name: 'open_change_set',
+		title: 'Open a change set',
+		description: 'Opens a draft change set with a one-line title, targeting targetBranch or the default target branch. Every write lands in a change set; pass its id to the other tools.',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write',
+		readOnly: false,
+		input: openSchema,
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().open(context.projectId, input, context.actor) }),
+	}),
+	tool({
+		name: 'rename_change_set',
+		title: 'Rename a change set',
+		description: 'Changes the title of a change set (its creator, someone who wrote to it, or a holder of changeset.merge).',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write-or-merge',
+		readOnly: false,
+		idempotent: true,
+		input: z.object({ changeSetId, ...renameSchema.shape }).strict(),
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().rename(context.projectId, input.changeSetId, input.title, context.actor) }),
+	}),
+	tool({
+		name: 'mark_change_set_ready',
+		title: 'Mark a change set ready for review',
+		description: 'Clears the draft flag so people can approve and merge it. Later writes do not make it a draft again, but they void the approvals given so far. Approval and merge are done by people, not through MCP.',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write',
+		readOnly: false,
+		idempotent: true,
+		input: z.object({ changeSetId }).strict(),
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().markReady(context.projectId, input.changeSetId, context.actor) }),
+	}),
+	tool({
+		name: 'abandon_change_set',
+		title: 'Abandon a change set',
+		description: 'Abandons a change set (its creator or a holder of changeset.merge) and deletes its remote backup. This cannot be undone.',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write-or-merge',
+		readOnly: false,
+		destructive: true,
+		input: z.object({ changeSetId }).strict(),
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().abandon(context.projectId, input.changeSetId, context.actor) }),
+	}),
+	tool({
+		name: 'retarget_change_set',
+		title: 'Change the target branch of a change set',
+		description: 'Moves a change set to another target branch and syncs it there; conflicts are reported per resource. Retargeting voids every approval.',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write',
+		readOnly: false,
+		input: z.object({ changeSetId, ...retargetSchema.shape }).strict(),
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().retarget(context.projectId, input.changeSetId, { targetBranch: input.targetBranch }, context.actor) }),
+	}),
+	tool({
+		name: 'sync_change_set',
+		title: 'Sync a change set with its target branch',
+		description: 'Fetches and replays the change set onto the latest target branch. A resource both sides changed becomes a conflict; the rest carries over and keeps its approvals.',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write',
+		readOnly: false,
+		input: z.object({ changeSetId }).strict(),
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().sync(context.projectId, input.changeSetId, context.actor) }),
+	}),
+	tool({
+		name: 'accept_target_version',
+		title: 'Resolve a conflict with the target version',
+		description: 'Resolves one conflicted resource (its Workspace path, from get_change_set_conflicts) by taking the target branch\'s version, including a deletion. It counts as a write.',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write',
+		readOnly: false,
+		input: z.object({ changeSetId, ...acceptTargetSchema.shape }).strict(),
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().acceptTarget(context.projectId, input.changeSetId, { path: input.path }, context.actor) }),
+	}),
+	tool({
+		name: 'list_change_set_backups',
+		title: 'List remote change set backups',
+		description: 'Lists the change set backups on the remote (for example after the server lost its data directory) and whether each can be restored.',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write',
+		readOnly: true,
+		input: z.object({}).strict(),
+		run: async (_input, context, services) => ({ backups: await services.changeSets().listBackups(context.projectId, context.actor) }),
+	}),
+	tool({
+		name: 'restore_change_set_backup',
+		title: 'Restore a remote change set backup',
+		description: 'Restores a remote backup (by its change set ID) as a change set here. It comes back as a draft without approvals.',
+		module: CORE_MODULE,
+		operation: 'changeset.manage',
+		listing: 'any-write',
+		readOnly: false,
+		input: z.object({ changeSetId }).strict(),
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().restoreBackup(context.projectId, input.changeSetId, context.actor) }),
+	}),
+	tool({
+		name: 'get_workspace_settings',
+		title: 'Read the merged Workspace settings',
+		description: 'Returns the Workspace settings merged on the project\'s default branch, or on another branch. read.state is absent before the Workspace is initialized.',
+		module: CORE_MODULE,
+		operation: 'config.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ branch: z.string().max(1000).optional() }).strict(),
+		run: async (input, context, services) => services.workspaceSettings().view(context.projectId, context.actor, input.branch === undefined ? {} : { branch: input.branch }),
+	}),
+	tool({
+		name: 'get_change_set_workspace_settings',
+		title: 'Read the Workspace settings in a change set',
+		description: 'Returns the Workspace settings as they are in a change set, with the revision to pass as expectedRevision to update_workspace_settings.',
+		module: CORE_MODULE,
+		operation: 'config.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId }).strict(),
+		run: async (input, context, services) => ({ workspace: await services.workspaceSettings().readInChangeSet(context.projectId, input.changeSetId, context.actor) }),
+	}),
+	tool({
+		name: 'update_workspace_settings',
+		title: 'Change the Workspace configuration in a change set',
+		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules? }; enable_module / disable_module { module: ui | i18n | api | test }; add_partition { name }; rename_partition { partitionId, name }; remove_partition { partitionId }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write. Like every change, it takes effect only after people approve and merge the change set.',
+		module: CORE_MODULE,
+		operation: 'config.write',
+		listing: 'config.write',
+		readOnly: false,
+		input: z.object({ changeSetId, ...configureSchema.shape }).strict(),
+		run: async (input, context, services) => services.workspaceSettings().configure(context.projectId, input.changeSetId, input.change as WorkspaceSettingsChange, context.actor, input.expectedRevision === undefined ? {} : { expectedRevision: input.expectedRevision }),
+	}),
+])
+
+export type ToolRefusal = Readonly<{ status: 'blocked'; code: string; message: string; diagnostics: readonly Readonly<{ code: string; path: string; message: string }>[] }>
+
+function refusal(code: string, message: string): ToolRefusal {
+	return { status: 'blocked', code, message, diagnostics: [{ code, path: '/', message }] }
+}
+
+/**
+ * 呼叫這個工具之前的拒絕：專案狀態不開放（29 §8）或模組沒有啟用（D46、D82）。權限不在這裡判斷，交給服務。
+ */
+export function toolCallRefusal(definition: McpTool, context: McpCallContext): ToolRefusal | undefined {
+	const state = projectRefusal(context.state, definition.operation)
+	if (state) return refusal(state.code, state.message)
+	if (!isModuleEnabled({ modules: context.modules }, definition.module))
+		return refusal('workspace.module_disabled', `${definition.name} belongs to the ${definition.module} module, which is not enabled on the project's default branch (D46). Enable it with a configuration change set; it takes effect once merged.`)
+	return undefined
+}
+
+/** 這個請求要不要列出這個工具：呼叫不會先被拒絕，而且 token 有 `listing` 要的權限（D122）。 */
+export function toolListed(definition: McpTool, context: McpCallContext): boolean {
+	if (toolCallRefusal(definition, context)) return false
+	const permissions = context.identity.permissions
+	if (definition.listing === 'everyone') return true
+	const anyWrite = permissions.some(key => key.endsWith('.write'))
+	if (definition.listing === 'any-write') return anyWrite
+	if (definition.listing === 'any-write-or-merge') return anyWrite || permissions.includes('changeset.merge')
+	return (permissions as readonly string[]).includes(definition.listing)
+}

@@ -187,7 +187,6 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 			serverInstanceId: 'test',
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
 			projectService: async () => projects,
-			writeGate,
 			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
 		})
 		const fetcher = createProjectFetcher({

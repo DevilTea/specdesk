@@ -16,6 +16,7 @@ import {
 	type NetworkConfig,
 	type NetworkProvenance,
 } from './network-access'
+import { isMcpPath } from './mcp-path'
 
 /**
  * Baseline request gate (Feature 01a111e4-02a6-7585-9bf1-5e40eb53b4cc) for the specdesk server.
@@ -241,11 +242,6 @@ function reject(status: number, statusText: string, code: string, path: string, 
 		statusText,
 		body: { status: 'rejected', code, message, diagnostics: [{ code, path, message }] },
 	}
-}
-
-function isMcpPath(path: string): boolean {
-	const pathname = path.split('?', 1)[0] ?? ''
-	return pathname === '/mcp' || pathname.startsWith('/mcp/')
 }
 
 function hasRequestBody(headers: Readonly<IncomingHttpHeaders>): boolean {

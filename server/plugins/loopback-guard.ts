@@ -20,8 +20,8 @@ import { getPlatformConfig, recordEffectiveNetwork } from '../../src/platform/co
  *   `NITRO_SSL_KEY` before plugins run, so they are refused rather than dropped (Rule
  *   01a12500-bbed-7aaa-a9bf-869e5e09bd45), on a Unix domain socket too.
  * - Requests: the gate is placed ahead of every h3 layer, including Nitro's static asset
- *   middleware, so `/mcp`, `/api/*` and SPA assets all pass the same Host/Origin gate.
- * - Authentication runs right after the baseline gates: every `/api/*` and `/mcp` request
+ *   middleware, so `/projects/<slug>/mcp`, `/api/*` and SPA assets all pass the same Host/Origin gate.
+ * - Authentication runs right after the baseline gates: every `/api/*` and `/projects/<slug>/mcp` request
  *   resolves to one principal or gets 401; every `/api/*` response carries `X-Specdesk-Server-Instance`
  *   (Clause 01a175ec-c8cb-7cf3-bc94-1168ed11e3a9), set just before authentication so a 401 has it too; `/.well-known/*` is a JSON 404.
  */

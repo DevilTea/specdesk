@@ -14,7 +14,9 @@ const { t } = useI18n()
 const access = useAccess()
 const feedback = useWorkbenchFeedback()
 
-const endpoint = computed(() => typeof window === 'undefined' ? '/mcp' : `${window.location.origin}/mcp`)
+// 每個專案有自己的 MCP 端點（P0-17，29 §1）。
+const endpointPath = computed(() => `/projects/${access.session.value?.project?.slug ?? '<slug>'}/mcp`)
+const endpoint = computed(() => typeof window === 'undefined' ? endpointPath.value : `${window.location.origin}${endpointPath.value}`)
 const workspaceDir = computed(() => access.session.value?.workspaceRoot ?? '<dir>')
 const memberCommand = computed(() => `specdesk member add <agent> --workspace ${workspaceDir.value} --kind agent --preset Editor`)
 const tokenCommand = computed(() => `specdesk token create --workspace ${workspaceDir.value} --member <agent>`)

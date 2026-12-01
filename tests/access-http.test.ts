@@ -7,7 +7,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { createApp, createRouter, toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import mcpRoute from '../server/routes/mcp'
+import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import readResourceRoute from '../server/api/resources/[kind]/[key].get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
 import healthRoute from '../server/api/health.get'
@@ -20,7 +20,6 @@ import membersGetRoute from '../server/api/access/members.get'
 import membersPostRoute from '../server/api/access/members.post'
 import memberPatchRoute from '../server/api/access/members/[id].patch'
 import memberDeleteRoute from '../server/api/access/members/[id].delete'
-import mcpAttemptsRoute from '../server/api/access/mcp-attempts.get'
 import platformAccountsPostRoute from '../server/api/platform/accounts.post'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { generateCredential } from '../src/server/access/credentials'
@@ -55,6 +54,7 @@ let g0: G0Project
 let server: Server
 let origin: string
 let agentToken: string
+let agentTokenId: string
 let ownerCookie: string
 let owner: TestAccount
 let startupNotice: readonly string[] | undefined
@@ -82,7 +82,9 @@ beforeAll(async () => {
 	// 名冊裡還沒有連結到平台帳號的管理者：啟動時印出怎麼建立帳號、怎麼連結（P0-05 取代第一次啟動的邀請連結）。
 	startupNotice = await (await transitionalProject().then(project => project.access())).startupNotice()
 	owner = await provisionAccount(root, { nickname: 'owner', preset: 'owner', admin: true, accounts: await getAccountService() })
-	agentToken = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
+	const agentIssued = await provisionTokenDetails(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
+	agentToken = agentIssued.token
+	agentTokenId = agentIssued.tokenId
 	// 舊名冊留下的 Agent 成員（P0-07 之前）：名冊管理照樣列出、照樣能改，但它沒有任何憑證。
 	await (await AccessStore.open({ workspaceRoot: root }))!.update(file => addMember(file, { nickname: 'claude', keys: presetKeys('editor', 'agent'), kind: 'agent' }))
 })
@@ -93,7 +95,7 @@ function buildApp(network?: () => NetworkConfig) {
 	app.use(createLoopbackGuardHandler(network ? { network } : {}))
 	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
 	const router = createRouter()
-	router.use('/mcp', mcpRoute)
+	router.use('/projects/:slug/mcp', projectMcpRoute)
 	router.get('/api/health', healthRoute)
 	router.get('/api/resources/:kind/:key', readResourceRoute)
 	router.put('/api/access-presets', accessPresetsPutRoute)
@@ -106,7 +108,6 @@ function buildApp(network?: () => NetworkConfig) {
 	router.post('/api/access/members', membersPostRoute)
 	router.patch('/api/access/members/:id', memberPatchRoute)
 	router.delete('/api/access/members/:id', memberDeleteRoute)
-	router.get('/api/access/mcp-attempts', mcpAttemptsRoute)
 	router.post('/api/platform/accounts', platformAccountsPostRoute)
 	router.get('/login', () => '<!doctype html><title>Sign in</title>')
 	app.use(router)
@@ -210,7 +211,6 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 	beforeAll(async () => {
 		const resolved = resolveNetworkConfig({ host: '0.0.0.0', origins: [LAN, PROXIED], port: 3000 })
 		if (!resolved.ok) throw new Error(resolved.message)
-		// The /mcp route reads the server-wide configuration for the SDK's own host check.
 		setServerNetwork(resolved.value)
 		proxyServer = createServer(toNodeListener(buildApp(() => resolved.value)))
 		await new Promise<void>(resolve => proxyServer.listen(0, '127.0.0.1', resolve))
@@ -262,7 +262,7 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 		// The member holds members.manage and is signed in on that origin, yet the roster is not served there.
 		const store = (await AccessStore.open({ workspaceRoot: root }))!
 		const before = store.data.members.length
-		for (const [method, path, body] of [['GET', '/api/access/members'], ['GET', '/api/access/mcp-attempts'], ['POST', '/api/access/members', { nickname: 'x', keys: [] }]] as const) {
+		for (const [method, path, body] of [['GET', '/api/access/members'], ['POST', '/api/access/members', { nickname: 'x', keys: [] }]] as const) {
 			const refused = await send('specdesk-lan.test:8080', method, path, { cookie, ...(method === 'POST' ? { origin: LAN } : {}) }, body)
 			expect(refused.status, `${method} ${path}`).toBe(403)
 			expect(refused.json()).toMatchObject({ code: 'access.admin_origin_rejected' })
@@ -306,19 +306,17 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 		expect((await send('specdesk.corp.example', 'GET', '/api/session', { cookie: ownerCookie })).status).toBe(401)
 	})
 
-	it('checks Origin against the matched origin, scheme included, and records the origin of rejected /mcp attempts', async () => {
+	it('checks Origin against the matched origin, scheme included, on /api and on the project MCP endpoint', async () => {
 		const mismatched = await send('specdesk.corp.example', 'PUT', '/api/access-presets', { ...bearer(agentToken), origin: 'http://specdesk.corp.example' }, presetsBody)
 		expect(mismatched.status).toBe(403)
 		expect(mismatched.json()).toMatchObject({ code: 'request.origin_rejected' })
 		expect((await send('specdesk-lan.test:8080', 'PUT', '/api/access-presets', { ...bearer(agentToken), origin: PROXIED }, presetsBody)).json()).toMatchObject({ code: 'request.origin_rejected' })
 		const mcpHeaders = { accept: 'application/json, text/event-stream', 'user-agent': 'lan-agent/1.0' }
 		const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }
-		expect((await send('specdesk-lan.test:8080', 'POST', '/mcp', mcpHeaders, initialize)).status).toBe(401)
-		expect((await send('specdesk-lan.test:8080', 'POST', '/mcp', { ...mcpHeaders, origin: PROXIED }, initialize)).status).toBe(403)
-		expect((await send('specdesk-lan.test:8080', 'POST', '/mcp', { ...mcpHeaders, ...bearer(agentToken), origin: LAN }, initialize)).status).toBe(200)
-		const { cookie } = await signIn('specdesk.corp.example')
-		const attempts = (await send('specdesk.corp.example', 'GET', '/api/access/mcp-attempts', { cookie })).json() as { recent: { userAgent: string; origin: string }[] }
-		expect(attempts.recent.find(item => item.userAgent === 'lan-agent/1.0')).toMatchObject({ origin: LAN })
+		const mcpPath = `/projects/${g0.slug}/mcp`
+		expect((await send('specdesk-lan.test:8080', 'POST', mcpPath, mcpHeaders, initialize)).status).toBe(401)
+		expect((await send('specdesk-lan.test:8080', 'POST', mcpPath, { ...mcpHeaders, origin: PROXIED }, initialize)).status).toBe(403)
+		expect((await send('specdesk-lan.test:8080', 'POST', mcpPath, { ...mcpHeaders, ...bearer(agentToken), origin: LAN }, initialize)).status).toBe(200)
 	})
 
 	it('refuses a foreign Host and a configured host name on another port', async () => {
@@ -345,39 +343,38 @@ describe('authentication on every surface', () => {
 		expect(scripted.status).toBe(200)
 	})
 
-	it('answers /mcp without a valid token with 401, WWW-Authenticate and the fix, and ignores cookies there', async () => {
+	it('answers the project MCP endpoint without a valid token with 401, WWW-Authenticate and the fix, and ignores cookies there', async () => {
+		const mcpUrl = `${origin}/projects/${g0.slug}/mcp`
 		const initialize = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
 		const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'unconfigured-agent/1.0' }
-		const none = await fetch(`${origin}/mcp`, { method: 'POST', headers, body: initialize })
+		const none = await fetch(mcpUrl, { method: 'POST', headers, body: initialize })
 		expect(none.status).toBe(401)
 		expect(none.headers.get('www-authenticate')).toBe('Bearer realm="specdesk"')
 		const body = await none.json() as { code: string; message: string }
 		expect(body.code).toBe('auth.required')
-		expect(body.message).toContain('POST /api/projects/<slug>/tokens')
+		expect(body.message).toContain('create one in the Workbench')
 		expect(body.message).toContain('Authorization: Bearer <token>')
-		const cookieOnly = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...headers, cookie: ownerCookie }, body: initialize })
+		const cookieOnly = await fetch(mcpUrl, { method: 'POST', headers: { ...headers, cookie: ownerCookie }, body: initialize })
 		expect(cookieOnly.status).toBe(401)
 		// 舊的名冊 token（P0-07 之前）一律拒絕：bearer token 只能是專案的 token。
-		const roster = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...headers, ...bearer(generateCredential('token', 'zzzz').value) }, body: initialize })
+		const roster = await fetch(mcpUrl, { method: 'POST', headers: { ...headers, ...bearer(generateCredential('token', 'zzzz').value) }, body: initialize })
 		expect(roster.status).toBe(401)
 		expect(await roster.json()).toMatchObject({ code: 'auth.invalid_credential' })
 
 		const client = new Client({ name: 'specdesk-access-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		try {
-			await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), { requestInit: { headers: bearer(agentToken) } }))
-			expect(client.getInstructions()).toMatch(/^Authenticated as claude's Agent \(test claude\) \(agent, [^)]+\)\. Your effective permission keys: workspace\.read, product-kit\.source\.read, /u)
-			const acquired = await client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }] } })
-			expect(acquired.isError).not.toBe(true)
+			await client.connect(new StreamableHTTPClientTransport(new URL(mcpUrl), { requestInit: { headers: bearer(agentToken) } }))
+			expect(client.getInstructions()).toContain(`specdesk project ${g0.slug}, authenticated as claude's Agent (test claude).`)
+			const identity = await client.callTool({ name: 'get_identity', arguments: {} })
+			expect(identity.structuredContent).toMatchObject({ project: { slug: g0.slug }, token: { id: agentTokenId, type: 'agent' } })
 		}
 		finally { await client.close() }
-
-		// The Owner sees the rejected attempts.
-		const attempts = await (await fetch(`${origin}/api/access/mcp-attempts`, { headers: { cookie: ownerCookie } })).json() as { total: number; recent: { userAgent: string; code: string }[] }
-		expect(attempts.total).toBeGreaterThanOrEqual(3)
-		expect(attempts.recent.some(item => item.userAgent === 'unconfigured-agent/1.0' && item.code === 'auth.required')).toBe(true)
 	})
 
 	it('lists the agent lease and lets only the Owner force-release it over HTTP', async () => {
+		// P0-17 拿掉了 MCP 的租約工具；租約的程式碼留給 P0-18，這裡在程序內用 Agent token 的身分取得租約。
+		const runtime = await transitionalProject()
+		runtime.leases.acquire([{ kind: 'view', key: VIEW_ID }], { memberId: `token:${agentTokenId}`, nickname: 'claude\'s Agent (test claude)', kind: 'agent' })
 		const locks = await (await fetch(`${origin}/api/locks`, { headers: { cookie: ownerCookie } })).json() as { locks: { kind: string; key: string; holder: { nickname: string } }[] }
 		expect(locks.locks).toMatchObject([{ kind: 'view', key: VIEW_ID, holder: { nickname: 'claude\'s Agent (test claude)', kind: 'agent' } }])
 		// Force-release needs a human Owner on a cookie session: the agent's bearer token is refused.
@@ -710,13 +707,15 @@ describe('Owner administration over the loopback cookie session', () => {
 })
 
 describe('system principals', () => {
-	it('accepts the in-memory capture credential as a cookie on read routes only, never on /mcp, and is never rate-limited', async () => {
+	it('accepts the in-memory capture credential as a cookie on read routes only, never on the MCP endpoint, and is never rate-limited', async () => {
 		const access = await transitionalProject().then(project => project.access())
 		const cookie = `${access.cookieName}=${access.captureCredential}`
 		expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(200)
 		const write = await fetch(`${origin}/api/access-presets`, { ...json(presetsBody, { cookie }), method: 'PUT' })
 		expect(write.status).toBe(403)
-		const mcp = await fetch(`${origin}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...bearer(access.captureCredential) }, body: '{}' })
+		// 專案的 MCP 端點只接受專案的 token（P0-17）：程序內的系統憑證是一次猜錯的 token，前面的測試可能已經用完這個來源的額度。
+		resetTokenFailureLimiter()
+		const mcp = await fetch(`${origin}/projects/${g0.slug}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...bearer(access.captureCredential) }, body: '{}' })
 		expect(mcp.status).toBe(401)
 		expect((await fetch(`${origin}/api/session`, { headers: { cookie } })).status).toBe(403)
 	})

@@ -248,20 +248,19 @@ try {
 			throw new Error(`Packed selected-Workspace API returned an unexpected body: ${JSON.stringify(workspaceRead)}`)
 
 		client = new Client({ name: 'specdesk-package-smoke', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
-		const unauthenticatedMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })
+		const unauthenticatedMcp = await fetch(`http://${host}:${port}/projects/pkg/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })
 		if (unauthenticatedMcp.status !== 401 || unauthenticatedMcp.headers.get('www-authenticate') !== 'Bearer realm="specdesk"')
-			throw new Error(`Packed /mcp without a token returned HTTP ${unauthenticatedMcp.status}, expected 401.`)
-		const transport = new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/mcp`), { requestInit: { headers: auth } })
+			throw new Error(`Packed /projects/pkg/mcp without a token returned HTTP ${unauthenticatedMcp.status}, expected 401.`)
+		// 專案的 MCP 端點（P0-17）：Agent token 讀得到和 HTTP 一樣的 Workspace 設定。
+		const transport = new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/projects/pkg/mcp`), { requestInit: { headers: auth } })
 		await client.connect(transport)
-		const mcpRead = await client.readResource({ uri: 'specdesk://workspace' })
-		const content = mcpRead.contents[0]
-		const mcpWorkspace = content && 'text' in content ? JSON.parse(content.text) : undefined
-		if (mcpWorkspace?.revision !== workspaceRead.revision || mcpWorkspace?.resource?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
-			throw new Error('Live MCP did not read the same selected Workspace revision as HTTP.')
-		// MCP 只剩骨架：Workspace 的 Resource 和編輯租約的 Tool（D188）。
-		const tools = (await client.listTools()).tools.map(tool => tool.name).sort()
-		if (JSON.stringify(tools) !== JSON.stringify(['acquire_lock', 'release_lock']))
-			throw new Error(`Live MCP listed unexpected tools: ${JSON.stringify(tools)}`)
+		const mcpSettings = (await client.callTool({ name: 'get_workspace_settings', arguments: {} })).structuredContent
+		if (mcpSettings?.phase !== 'ready' || mcpSettings?.read?.commit !== settings.read?.commit || mcpSettings?.read?.settings?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
+			throw new Error(`Live MCP did not read the same merged Workspace settings as HTTP: ${JSON.stringify(mcpSettings)}`)
+		const tools = (await client.listTools()).tools.map(tool => tool.name)
+		for (const name of ['get_identity', 'open_change_set', 'update_workspace_settings', 'mark_change_set_ready'])
+			if (!tools.includes(name)) throw new Error(`Live MCP did not list ${name}: ${JSON.stringify(tools)}`)
+		if (tools.some(name => /approv|merge/u.test(name))) throw new Error(`Live MCP listed an approval or merge tool: ${JSON.stringify(tools)}`)
 
 	}
 	finally {
@@ -269,7 +268,7 @@ try {
 		await stopServer(server)
 	}
 
-	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, refuses the removed init, signs in a platform administrator the installed CLI created while the server ran, connects a project to a local bare repository through G0, creates its Workspace through the initialization change set (approved and merged into main), and authenticates /api and /mcp with the project token he created.`)
+	console.log(`Package smoke passed: packed specdesk@${installedPackage.version} serves styled Workbench assets and the sign-in page, refuses the removed init, signs in a platform administrator the installed CLI created while the server ran, connects a project to a local bare repository through G0, creates its Workspace through the initialization change set (approved and merged into main), and authenticates /api and the project MCP endpoint /projects/pkg/mcp with the project token he created.`)
 }
 finally {
 	await rm(temporaryDirectory, { recursive: true, force: true })

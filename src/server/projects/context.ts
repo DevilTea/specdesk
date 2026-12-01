@@ -1,19 +1,15 @@
 import { mkdir } from 'node:fs/promises'
 
-import type { McpHttpHandler } from '@modelcontextprotocol/server'
 
 import { createLeaseManager, type LeaseManager } from '../../application/access/leases'
 import { createChangeEventBus, publishCommits, publishLeaseChanges, type ChangeEventBus } from '../../application/services/change-events'
 import { createWorkspaceApplicationSession, type WorkspaceApplicationSession } from '../../application/services/workspace-session'
-import { createSpecdeskMcpHttpHandler } from '../../mcp/server'
 import { FileNativePersistence, type FileNativePersistenceOptions, type RecoveryReport } from '../../persistence/file-native'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../product/workspace-schema'
 import type { AccountService } from '../../platform/accounts/service'
 import type { ProjectService } from '../../platform/projects/service'
-import type { Principal } from '../../application/access/principal'
 import { AccessService } from '../access/service'
 import { accountMemberId, projectMemberKeys } from '../access/project-members'
-import { guardProjectWrite, principalPermissions, scopedWriteGuard, type ProjectWriteGate } from './write-gate'
 import { AccessStore } from '../access/store'
 import { createWorkspaceAccessPresetsReader } from '../access/workspace-presets'
 import { createEventStreamHub, type EventStreamHub } from '../event-stream'
@@ -29,7 +25,8 @@ import type { ProjectRuntimeRecord } from './lookup'
  *
  * - 主要 worktree 的儲存引擎實例，`dataDirectory` 是專案在資料目錄裡的子目錄（`layout.ts`），所以兩個專案的
  *   交易日誌和應用層鎖完全分開（鎖以狀態目錄為 key，D134）；
- * - 應用層的 session、編輯租約、變更事件、`GET /api/events` 的串流、MCP handler。
+ * - 應用層的 session、編輯租約、變更事件、`GET /api/events` 的串流。MCP 不在這裡：P0-17 起每個專案的端點共用一個
+ *   handler（`src/server/mcp-http.ts`），工具直接呼叫專案的服務。
  *
  * 開啟順序（`registry.ts`）：實例守衛完成 → 主要 worktree 的 `recover()` → 依序執行擴充的 `open`
  * （{@link ProjectContextExtension}）→ 交給呼叫端。關閉時反過來。
@@ -45,11 +42,10 @@ export type ProjectContext = Readonly<{
 	leases: LeaseManager
 	events: ChangeEventBus
 	eventStreams: EventStreamHub
-	mcp: McpHttpHandler
 	/**
 	 * 過渡期：這個 Workspace 在 `$SPECDESK_HOME` 的檔案名冊（uiux 沿用）。人的登入已經改成平台帳號（P0-05），
 	 * 誰是成員改由平台資料庫決定（P0-06），token 改成專案的 token（P0-07）；名冊只剩過渡期路由多給人的 key 和名冊的
-	 * 管理，P0-17、P0-18 之後移除。`AccessService` 也負責驗證專案的 token（`src/server/access/service.ts`）。
+	 * 管理，P0-18 之後移除。`AccessService` 也負責驗證專案的 token（`src/server/access/service.ts`）。
 	 */
 	access(): Promise<AccessService>
 	/**
@@ -92,8 +88,6 @@ export type ProjectContextOptions = Readonly<{
 	 * 平台資料庫的測試）。
 	 */
 	projectService?: () => Promise<ProjectService>
-	/** 專案寫入的閘門（`write-gate.ts`），和 `projectService` 一起給：MCP 的寫入在最後一刻重新檢查專案狀態和成員資格。 */
-	writeGate?: ProjectWriteGate
 	/**
 	 * 專案的 token 服務（P0-07）；預設是伺服器共用的那一份（`getTokenService`）。平台資料庫沒有開時，bearer token 的驗證
 	 * 失敗（沒有任何 token 能用）。
@@ -182,7 +176,7 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 	function access(): Promise<AccessService> {
 		pendingAccess ??= (async () => {
 			// 名冊以 Workspace 資料夾的實際路徑為 key，資料夾要存在。「未初始化」的專案（P0-09）clone 裡還沒有
-			// Workspace，先建立空的資料夾：Git 不追蹤空資料夾，worktree 的內容不變。名冊是過渡期的，P0-07、P0-17 之後移除。
+			// Workspace，先建立空的資料夾：Git 不追蹤空資料夾，worktree 的內容不變。名冊是過渡期的，P0-18 之後移除。
 			await mkdir(persistence.root, { recursive: true })
 			const store = (await AccessStore.open({ workspaceRoot: persistence.root, home: options.dataDirectory, create: true }))!
 			accessService = new AccessService({
@@ -229,15 +223,6 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		})()
 		return pendingAccess
 	}
-	// MCP 的寫入在寫入閘門裡、最後一刻重新檢查專案狀態和成員資格（P0-06，`write-gate.ts`）。
-	const writeGate = options.writeGate
-	const projectService = options.projectService
-	const mcp = createSpecdeskMcpHttpHandler(app, {
-		leases,
-		...(writeGate && projectService
-			? { writeGuard: (principal: Principal) => scopedWriteGuard(guardProjectWrite({ gate: writeGate, projects: projectService, projectId: record.id, permissionsOf: principalPermissions(principal, { projects: projectService, tokens: resolveTokens, projectId: record.id }) })) }
-			: {}),
-	})
 	const context: ProjectContext = Object.freeze({
 		projectId: record.id,
 		layout,
@@ -247,7 +232,6 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		leases,
 		events,
 		eventStreams,
-		mcp,
 		access,
 		openWorktreeEngine: engineFor,
 	})
@@ -282,7 +266,6 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		eventStreams.close()
 		stopCommitEvents()
 		stopLeaseEvents()
-		await mcp.close()
 	}
 
 	try {

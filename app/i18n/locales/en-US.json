@@ -306,12 +306,6 @@
         "lastUsed": "Last used"
       }
     },
-    "mcpAttempts": {
-      "title": "MCP clients without a token",
-      "description": "{n} request to /mcp had no valid token. The latest came {time} from {agent}. | {n} requests to /mcp had no valid token. The latest came {time} from {agent}.",
-      "action": "Create an agent token",
-      "unknownAgent": "an unnamed client"
-    },
     "label": {
       "custom": "Custom"
     },
@@ -461,7 +455,9 @@
       "host_rejected": "This server only answers on its own address.",
       "origin_rejected": "Requests from other origins are refused.",
       "not_found": "There is nothing at this address.",
-      "origin_required": "The request did not say which site sent it, so it was refused."
+      "origin_required": "The request did not say which site sent it, so it was refused.",
+      "too_large": "The request is too large.",
+      "internal_error": "The server could not finish the request; it logged the details."
     },
     "transport": {
       "malformed_payload": "The request body must be a JSON object."
@@ -515,7 +511,8 @@
       "unknown_module": "This is not an optional module; the core is always enabled.",
       "unopenable": "The Workspace settings file cannot be opened.",
       "default_target_not_allowed": "The default target branch has to be a long-lived branch that change sets may be merged into.",
-      "archive_not_long_lived": "The archive branch has to be a long-lived branch."
+      "archive_not_long_lived": "The archive branch has to be a long-lived branch.",
+      "module_disabled": "That module is not enabled in this project."
     },
     "events": {
       "stream_limit": "This browser already has the most live-update connections allowed. This tab checks for changes regularly instead."
