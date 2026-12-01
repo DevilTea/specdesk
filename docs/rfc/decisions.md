@@ -251,6 +251,7 @@
 | D216 | 服務的 merge commit 帶 HMAC 簽章 trailer（比照 D210）；只有簽章驗得過的 merge commit 才把變更集標成已 merge，驗不過的只是自稱已 merge：不關掉變更集、擋住它的 merge、標出來交給人處理 | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md) |
 | D217 | merge commit 的 Git author（bot 身分）是選填的專案設定，預設 `specdesk <specdesk@specdesk.invalid>` | [23](cross-cutting/23-git-team-server.md) |
 | D218 | 「自稱已 merge」的標記由建立者或有「merge 變更集」權限的人確認不是這個變更集的 merge 之後解除，記進操作紀錄 | [23](cross-cutting/23-git-team-server.md) |
+| D219 | merge 結果不明的期間可以放棄變更集（寫入照樣擋住）；放棄之後發現那次 merge 其實落地了，改標成已 merge，記進操作紀錄 | [23](cross-cutting/23-git-team-server.md) |
 
 ## 既有、可以重用的決策
 
