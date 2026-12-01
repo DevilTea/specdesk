@@ -39,7 +39,7 @@ export class LastValidSettingsStore {
 		return Object.freeze({ projectId: row.project_id, branch: row.branch, commit: row.commit_id, settings, recordedAt: Number(row.recorded_at) })
 	}
 
-	/** 有紀錄的分支和 commit。 */
+	/** 有紀錄的分支和 commit（fetch 之後比對遠端的分支：哪些要刪、哪些長期分支的最新 commit 還沒記）。 */
 	async branches(projectId: string): Promise<readonly Readonly<{ branch: string; commit: string }>[]> {
 		return (await this.#db.selectFrom('workspace_last_valid_settings').select(['branch', 'commit_id']).where('project_id', '=', projectId).orderBy('branch').execute())
 			.map(row => ({ branch: row.branch, commit: row.commit_id }))
@@ -65,11 +65,12 @@ export class LastValidSettingsStore {
 		})
 	}
 
-	/** 刪掉 `keep` 以外的分支的紀錄（遠端已經沒有的分支）。 */
-	async prune(projectId: string, keep: readonly string[]): Promise<void> {
-		let query = this.#db.deleteFrom('workspace_last_valid_settings').where('project_id', '=', projectId)
-		if (keep.length > 0) query = query.where('branch', 'not in', [...keep])
-		await query.execute()
+	/**
+	 * 刪掉一個分支的紀錄（遠端已經沒有的分支）。一次一個分支：呼叫端在那個分支的鎖裡確認它不在了才刪，也不必把所有分支名稱放進
+	 * 同一個 SQL 條件（分支很多時超過參數上限）。
+	 */
+	async forget(projectId: string, branch: string): Promise<void> {
+		await this.#db.deleteFrom('workspace_last_valid_settings').where('project_id', '=', projectId).where('branch', '=', branch).execute()
 	}
 }
 

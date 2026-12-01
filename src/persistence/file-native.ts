@@ -14,6 +14,7 @@ import { DEFAULT_WORKSPACE_DIRECTORY, resolveWorkspacePath, WORKSPACE_LAYOUT, ty
 import {
 	defineWorkspaceSchemaPolicy,
 	inspectWorkspaceManifest,
+	isMalformedManifest,
 	workspaceRefusalMessage,
 	type WorkspaceInspection,
 	type WorkspaceSchemaPolicy,
@@ -382,7 +383,17 @@ export class FileNativePersistence {
 			}
 			throw error
 		}
-		const resource = parseJsonBytes(bytes, relativePath)
+		let resource: unknown
+		try {
+			resource = parseJsonBytes(bytes, relativePath)
+		}
+		catch (error) {
+			// 不是 JSON 的 manifest：格式錯誤（沒有可以讀的 schemaVersion），和缺 schemaVersion 一樣當成 unsupported、沒有版本，帶這些位元組的
+			// revision，所以 manifest 本身可以整份換掉（`WorkspaceFileRepository.compareAndSwap`，23 §2〔推得：D62、D225〕）。
+			if (!(error instanceof PersistenceError) || error.code !== 'persistence.invalid_json') throw error
+			const inspection: WorkspaceInspection = { state: 'unsupported', targetVersion: this.schemaPolicy.currentVersion, diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: 'persistence.invalid_json', path: `/${relativePath}`, message: error.message }] }
+			return { revision: revisionForBytes(bytes), inspection, diagnostics: inspection.diagnostics }
+		}
 		const inspection = inspectWorkspaceManifest(resource, this.schemaPolicy)
 		const validationDiagnostics = validateWorkspaceManifest(resource).diagnostics
 		const extraDiagnostics = inspection.state === 'unsupported'
@@ -1187,7 +1198,10 @@ export class WorkspaceFileRepository implements MutableResourceRepository<'works
 
 	async compareAndSwap(input: Readonly<{ key: 'workspace'; expectedRevision: ResourceRevision; resource: WorkspaceManifest }>): Promise<Readonly<{ ok: true; revision: ResourceRevision } | { ok: false; conflict: RevisionConflict }>> {
 		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
+			// 格式錯誤的 manifest（不是 JSON object、沒有 schemaVersion 或不是整數）可以整份換掉，修好它（23 §2〔推得：D62、D225〕）；
+			// 別的版本照 D62 拒絕。
+			const current = (await this.persistence.inspectWorkspaceUnlocked()).inspection
+			if (!isMalformedManifest(current)) await this.persistence.assertWritableUnlocked()
 			if (input.resource.schemaVersion !== this.persistence.schemaPolicy.currentVersion)
 				throw new PersistenceError('workspace.schema_unsupported', 'Normal Workspace writes must keep the schemaVersion at the injected policy currentVersion.')
 			const path = this.persistence.layout.manifestPath

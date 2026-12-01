@@ -63,7 +63,9 @@ export const APPROVAL_ROLES_MAX = 32
 
 /**
  * 目標分支上 Workspace 設定（P0-15 的 `rulesAt` 結果）轉成核准規則（D124、D166、D225）：
- * - `absent`（目標分支上還沒有 Workspace，初始化變更集）：undefined，全部用預設值；
+ * - `absent`（目標分支上還沒有 Workspace，初始化變更集）：undefined，全部用預設值。`rulesAt` 只在未初始化的專案，或目標不是專案
+ *   預設分支時回傳 `absent`；「正常」專案的預設分支上 Workspace 不見、又沒有最後一份有效設定時是 `invalid`（23 §2〔推得：D181、D225〕），
+ *   不會走到這裡；
  * - `valid`：`allowSelfApproval` → `selfApproval`，`distinctApprovers` 照用，`rules` 的 `{ kind, roleId?, count }` → 條件；
  *   這是最後一份有效設定（`fallback`，D225）時帶上 `lastValid`（commit 和記下的時間），核准的計算標出來；
  * - `missing_ref`（目標分支不在遠端）、`unopenable`、`unsupported`、`invalid`（沒有最後一份有效設定可以用）：丟出

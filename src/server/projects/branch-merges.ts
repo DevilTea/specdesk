@@ -428,10 +428,10 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		const details = { attempt, ...(repushed ? { repushed: true, pressedBy: who.identity.accountId } : {}) }
 		if (pushed.landed || (pushed.remote?.ok === true && pushed.remote.commit === pending.mergeCommit)) {
 			await moveTrackingRef(projectId, target, pending.baseCommit, pending.mergeCommit)
-			// merge 之後的結果驗證過，記成目的分支最後一份有效設定（D225），不必等下一次 fetch。
-			options.workspaceSettings().remember(projectId, target)
 			await options.afterPush?.(pending.mergeCommit)
 			await store.settle(projectId, pending.id, 'merged', 'branch_merge.merged', { ...details, recovered: repushed }, who.audit)
+			// merge commit 上驗證過的設定記成目的分支最後一份有效設定（23 §2〔推得：D225〕），不必等讀到最新 commit。
+			await options.workspaceSettings().recordLanded(projectId, target, pending.mergeCommit)
 			return { kind: 'merged', commit: pending.mergeCommit, sourceCommit: pending.sourceCommit, recovered: repushed }
 		}
 		const failure = pushed.failure
@@ -504,6 +504,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		})
 		if (view.landed) {
 			await store.settle(projectId, pending.id, 'merged', 'branch_merge.merged', { recovered: true }, { kind: 'system' })
+			// 崩潰之後照遠端確定已 merge：merge commit 上驗證過的設定也算讀到（23 §2〔推得：D225〕）。
+			await options.workspaceSettings().recordLanded(projectId, pending.targetBranch, pending.mergeCommit)
 			return 'merged'
 		}
 		if (view.tip === pending.baseCommit) return 'base'
