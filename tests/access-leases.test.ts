@@ -9,7 +9,7 @@ import { createWorkspaceApplicationSession } from '../src/application/services/w
 import { setMember } from '../src/server/access/roster'
 import { AccessService } from '../src/server/access/service'
 import { AccessStore } from '../src/server/access/store'
-import { connectMcp, presetKeys, scoped, testMember } from './support/access'
+import { presetKeys, scoped, testMember } from './support/access'
 import { createCurrentWorkspace, openTestPersistence } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
@@ -110,37 +110,6 @@ async function fixture() {
 	const app = createWorkspaceApplicationSession(persistence)
 	return { app }
 }
-
-describe('leases through MCP', () => {
-	it('serves acquire_lock / release_lock: all-or-nothing, renewing and idempotent', async () => {
-		const ctx = await fixture()
-		const leases = createLeaseManager()
-		const agent = await connectMcp(ctx.app, testMember({ nickname: 'claude', kind: 'agent', preset: 'editor', credential: 'token' }), { leases })
-		const other = await connectMcp(ctx.app, testMember({ nickname: 'other', kind: 'agent', preset: 'editor', credential: 'token' }), { leases })
-		try {
-			const acquired = await agent.client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }, { kind: 'workspace', key: 'workspace' }] } })
-			expect(acquired.structuredContent).toMatchObject({ status: 'acquired', leases: [{ kind: 'view', key: VIEW_ID }, { kind: 'workspace', key: 'workspace' }] })
-			const conflict = await other.client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'flow', key: FLOW_KEY }, { kind: 'view', key: VIEW_ID }] } })
-			expect(conflict.isError).toBe(true)
-			expect(conflict.structuredContent).toMatchObject({ status: 'locked', code: 'resource.locked', locks: [{ kind: 'view', holder: { nickname: 'claude' } }] })
-			expect(leases.find({ kind: 'flow', key: FLOW_KEY })).toBeUndefined()
-			const renewed = await agent.client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }] } })
-			expect(renewed.structuredContent).toMatchObject({ status: 'acquired' })
-			const badKey = await agent.client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'workspace', key: 'other' }] } })
-			expect(badKey.structuredContent).toMatchObject({ status: 'invalid', code: 'lease.invalid_resources' })
-
-			expect((await other.client.callTool({ name: 'release_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }] } })).structuredContent).toMatchObject({ status: 'released', released: [] })
-			const released = await agent.client.callTool({ name: 'release_lock', arguments: {} })
-			expect(released.structuredContent).toMatchObject({ status: 'released', released: [{ kind: 'view' }, { kind: 'workspace' }] })
-			expect((await agent.client.callTool({ name: 'release_lock', arguments: {} })).structuredContent).toMatchObject({ released: [] })
-			expect(leases.list()).toEqual([])
-		}
-		finally {
-			await agent.close()
-			await other.close()
-		}
-	})
-})
 
 describe('leases by write key (Rules 01a11c09-c125, 01a11485-f074, 01a11485-f08f)', () => {
 	it('needs each requested kind\'s write key to acquire, refusing the whole request, and no key to release one\'s own leases', async () => {

@@ -28,8 +28,9 @@ Commands:
                            to their repository in the Workbench (G0): the server clones each
                            repository into SPECDESK_HOME itself and never uses a local checkout.
                            --project <slug> names the project that the routes not yet scoped
-                           per project (/mcp, /api/access, /api/events, /api/resources) serve,
-                           until they move under /projects/<slug>/. By default
+                           per project (/api/access, /api/events, /api/resources) serve,
+                           until they are scoped per project too. Each project's
+                           MCP endpoint is /projects/<slug>/mcp. By default
                            it listens on loopback only (127.0.0.1; PORT selects the
                            port, default 3000) and accepts only loopback host names.
                            --host takes a loopback address (127.0.0.1, ::1, localhost)
@@ -39,10 +40,10 @@ Commands:
                            https://specdesk.corp.example or http://10.0.0.5:3000 on a LAN;
                            an http origin sends credentials in clear text. specdesk serves
                            plain HTTP; a TLS-terminating proxy serves https origins.
-                           Every /api and /mcp request needs a credential. People
+                           Every /api and MCP request needs a credential. People
                            sign in with platform accounts (see account below);
                            agents and scripts use their owner's project tokens,
-                           created in the Workbench (/mcp takes only a token).
+                           created in the Workbench (MCP takes only a token).
                            It reads the platform configuration from SPECDESK_*
                            environment variables first and refuses to start (exit
                            status 2) listing every problem; SPECDESK_SECRET_KEY is

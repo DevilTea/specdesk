@@ -46,7 +46,7 @@ describe('projects, members and states on the built server (P0-06)', () => {
 	async function mcpTools(token: string): Promise<readonly string[]> {
 		const client = new Client({ name: 'specdesk-p06-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		try {
-			await client.connect(new StreamableHTTPClientTransport(new URL(url('/mcp')), { requestInit: { headers: { authorization: `Bearer ${token}` } } }))
+			await client.connect(new StreamableHTTPClientTransport(new URL(url(`/projects/${slug}/mcp`)), { requestInit: { headers: { authorization: `Bearer ${token}` } } }))
 			return (await client.listTools().catch(() => ({ tools: [] }))).tools.map(tool => tool.name)
 		}
 		finally { await client.close() }
@@ -95,7 +95,7 @@ describe('projects, members and states on the built server (P0-06)', () => {
 	})
 
 	it('makes an archived project read-only on every surface, and unarchives it (29 §7, §8)', async () => {
-		expect(await mcpTools(agentToken)).toEqual(expect.arrayContaining(['acquire_lock', 'release_lock']))
+		expect(await mcpTools(agentToken)).toEqual(expect.arrayContaining(['get_identity', 'open_change_set', 'list_change_sets']))
 		const archived = await send(`/api/projects/${slug}/archive`, 'POST', server.headers)
 		expect(archived.status).toBe(200)
 		expect(await archived.json()).toMatchObject({ project: { archived: true, states: ['archived'] }, archiveMergeError: null })
@@ -108,12 +108,15 @@ describe('projects, members and states on the built server (P0-06)', () => {
 		expect(await write.json()).toMatchObject({ code: 'project.archived' })
 		expect(await (await send('/api/locks/workspace/workspace', 'DELETE', server.headers)).json()).toMatchObject({ code: 'project.archived' })
 		expect(await (await send(`/api/projects/${slug}/members`, 'POST', server.headers, { account: server.account.username })).json()).toMatchObject({ code: 'project.archived' })
-		// MCP 只列讀取工具。
-		expect(await mcpTools(agentToken)).toEqual([])
+		// MCP 只列讀取工具（P0-17）。
+		const readOnly = await mcpTools(agentToken)
+		expect(readOnly).toEqual(expect.arrayContaining(['get_identity', 'list_change_sets', 'get_change_set', 'get_workspace_settings']))
+		expect(readOnly).not.toContain('open_change_set')
+		expect(readOnly).not.toContain('mark_change_set_ready')
 		const unarchived = await send(`/api/projects/${slug}/unarchive`, 'POST', server.headers)
 		expect(unarchived.status).toBe(200)
 		expect(await (await putPresets(server.headers)).json()).not.toMatchObject({ code: 'project.archived' })
-		expect(await mcpTools(agentToken)).toEqual(expect.arrayContaining(['acquire_lock', 'release_lock']))
+		expect(await mcpTools(agentToken)).toEqual(expect.arrayContaining(['open_change_set', 'mark_change_set_ready']))
 	})
 
 	it('creates projects as the platform policy allows (D192), and lets a platform administrator add themselves as 專案管理 (29 §2)', async () => {
@@ -161,7 +164,8 @@ describe('projects, members and states on the built server (P0-06)', () => {
 		// 端點消失、資料目錄（包括 clone）刪除；遠端的 repo 不受影響（29 §7）。
 		expect(await (await readWorkspace(server.headers)).json()).toMatchObject({ code: 'project.not_found' })
 		expect((await readWorkspace({ authorization: `Bearer ${agentToken}` })).status).toBe(404)
-		expect((await fetch(url('/mcp'), { method: 'POST', headers: { authorization: `Bearer ${agentToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' })).status).toBe(404)
+		// 專案的 MCP 端點：token 跟著專案刪掉，和不存在的專案一樣是 401（不能拿來探測，P0-17）。
+		expect((await fetch(url(`/projects/${slug}/mcp`), { method: 'POST', headers: { authorization: `Bearer ${agentToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' })).status).toBe(401)
 		expect(await (await fetch(url('/api/session'), { headers: server.headers })).json()).toMatchObject({ member: null, project: null, workspaceRoot: null })
 		expect(existsSync(layout.root)).toBe(false)
 		expect(existsSync(server.workspaceRoot)).toBe(false)

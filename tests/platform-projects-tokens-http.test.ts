@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createApp, createRouter, toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import mcpRoute from '../server/routes/mcp'
+import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import eventsRoute from '../server/api/events.get'
 import readResourceRoute from '../server/api/resources/[kind]/[key].get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
@@ -83,7 +83,7 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		app.use(createLoopbackGuardHandler({}))
 		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
 		const router = createRouter()
-		router.use('/mcp', mcpRoute)
+		router.use('/projects/:slug/mcp', projectMcpRoute)
 		router.get('/api/events', eventsRoute)
 		router.get('/api/resources/:kind/:key', readResourceRoute)
 		router.put('/api/access-presets', accessPresetsPutRoute)
@@ -170,11 +170,6 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			},
 			close: () => controller.abort(),
 		}
-	}
-
-	async function mcpCall(token: string, name: string, args: unknown): Promise<string> {
-		const response = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(token) }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }) })
-		return response.text()
 	}
 
 	describe('managing one\'s own tokens (22 §1.2, D198)', () => {
@@ -374,10 +369,6 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect(await roster.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['members.manage'] })
 			expect((await send('DELETE', '/api/locks/view/x', bearer(personal.secret))).status).toBe(403)
 			expect(await (await send('PUT', '/api/access-presets', bearer(personal.secret), { expectedRevision: null, presets: [] })).json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
-			// 反過來：名冊連結給 cookie session 的 key（views.write 這類）不會給同一個人的 token。
-			const plain = await createToken({ id: owner.id, cookie: session.cookie }, { type: 'agent', permissions: [] })
-			const call = await mcpCall(plain.secret, 'acquire_lock', { resources: [{ kind: 'view', key: 'x' }] })
-			expect(call).toContain('auth.scope_denied')
 		})
 
 		it('requires Origin on state-changing cookie requests, but not on bearer requests', async () => {
@@ -399,16 +390,17 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect((await read(bearer(created.secret))).status).toBe(200)
 		})
 
-		it('takes only a bearer token on /mcp: a session cookie is refused there', async () => {
+		it('takes only a bearer token on the project MCP endpoint: a session cookie is refused there', async () => {
 			const ux = await member(['ux'])
 			const created = await createToken(ux, { type: 'agent' })
-			const cookieOnly = await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, cookie: ux.cookie, origin }, body: initialize })
+			const mcpUrl = `${origin}/projects/${slug}/mcp`
+			const cookieOnly = await fetch(mcpUrl, { method: 'POST', headers: { ...mcpHeaders, cookie: ux.cookie, origin }, body: initialize })
 			expect(cookieOnly.status).toBe(401)
 			expect(cookieOnly.headers.get('www-authenticate')).toBe('Bearer realm="specdesk"')
 			expect(await cookieOnly.json()).toMatchObject({ code: 'auth.required' })
-			expect((await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(200)
+			expect((await fetch(mcpUrl, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(200)
 			await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(ux))
-			expect((await fetch(`${origin}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(401)
+			expect((await fetch(mcpUrl, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(401)
 		})
 
 		it('maps no finalize permission to the category-less transitional resolve and decide keys', () => {
@@ -426,14 +418,13 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		})
 	})
 
-	describe('revocation ends leases and streams at once (P0-07)', () => {
-		it('ends the edit lease and the open stream of a token revoked over HTTP, by a removed member and by a deactivated account', async () => {
+	// 編輯租約只能透過 MCP 取得，P0-17 拿掉了 MCP 的租約工具（租約的程式碼留給 P0-18 清掉），這裡只剩開著的串流。
+	describe('revocation ends streams at once (P0-07)', () => {
+		it('ends the open stream of a token revoked over HTTP, by a removed member and by a deactivated account', async () => {
 			const runtime = await transitionalProject()
 			for (const how of ['revoke', 'remove', 'deactivate'] as const) {
 				const settings = await member(['project-settings'])
 				const created = await createToken(settings, { type: 'agent' })
-				expect(await mcpCall(created.secret, 'acquire_lock', { resources: [{ kind: 'workspace', key: 'workspace' }] })).toContain('acquired')
-				expect(runtime.leases.list().some(lease => lease.holder.memberId === `token:${created.token.id}`), how).toBe(true)
 				const stream = await openStream(bearer(created.secret))
 				try {
 					if (how === 'revoke') expect((await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(settings))).status).toBe(200)
@@ -441,7 +432,6 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 					else await (await getAccountService()).deactivate(settings.id, { kind: 'system' })
 					// 不手動重新檢查：撤銷的事件馬上讓伺服器重新計算記住的 token。
 					expect(await stream.waitEnded(), how).toBe(true)
-					expect(runtime.leases.list().some(lease => lease.holder.memberId === `token:${created.token.id}`), how).toBe(false)
 					// 記住的 token 也清掉，不會一直留在記憶體裡。
 					expect((await runtime.access()).trackedTokenIds, how).not.toContain(created.token.id)
 				}
@@ -504,15 +494,6 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect(await write()).toMatchObject({ ok: false, refusal: { code: 'auth.scope_denied' } })
 			permissions = ['config.write']
 			expect(await guard('content.write', async () => 'written', { rosterKeys: ['not.a-key' as never] })).toMatchObject({ ok: false })
-		})
-
-		it('refuses an MCP lease whose project permission is gone', async () => {
-			const settings = await member(['project-settings'])
-			const created = await createToken(settings, { type: 'agent' })
-			expect(await mcpCall(created.secret, 'acquire_lock', { resources: [{ kind: 'workspace', key: 'workspace' }] })).toContain('acquired')
-			await mcpCall(created.secret, 'release_lock', {})
-			await (await getProjectService()).setMemberRoles(slug, settings.id, [], cliActor())
-			expect(await mcpCall(created.secret, 'acquire_lock', { resources: [{ kind: 'workspace', key: 'workspace' }] })).toContain('auth.scope_denied')
 		})
 	})
 })

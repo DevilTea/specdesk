@@ -11,7 +11,7 @@ import { memberKeys } from './service'
  * - **誰是成員**由平台資料庫的專案成員決定（`project_members`，帳號要啟用中）：用 cookie session 登入的帳號不是
  *   過渡期專案的成員時，就沒有任何權限，名冊有沒有連結都一樣。專案層級的權限（`project.admin` 等，22 §1.1）也
  *   只來自資料庫的職責（{@link MemberPrincipal.project}）。
- * - **過渡期路由的名冊 key**（`workspace.read` 這一套，P0-17 依 RFC 的 key 重建之後移除）：
+ * - **過渡期路由的名冊 key**（`workspace.read` 這一套，P0-18 依專案區分過渡期路由之後移除）：
  *   - 所有成員都能讀取專案的全部內容（D122），所以成員一律有讀取的 key（{@link MEMBER_BASELINE_KEYS}）；
  *   - 其他名冊 key（例如 `presets.manage`、`views.write`）沒有對應的 RFC 權限，這裡不翻譯：名冊裡連結到這個帳號的
  *     成員有的話照樣生效（「只在過渡期專案保留名冊銜接」），沒有連結就沒有。所以成員資格由資料庫決定，名冊只決定

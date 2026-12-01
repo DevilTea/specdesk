@@ -63,6 +63,7 @@ import { ProjectError, type ProjectActor, type ProjectService, type ProjectView 
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import { holdsConnectionStamp, normalizeBranchName, RepositoryError, type BackupRefKind, type ConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
+import { createOverlapFinder, type ChangeSetOverlap } from './change-set-overlaps'
 import type { ProjectContext, ProjectContextExtension } from './context'
 import { CREDENTIAL_FAILURES } from './fetcher'
 import type { BackupSigner } from '../../platform/secret-key'
@@ -212,6 +213,8 @@ export type ChangeSetDetail = ChangeSetView & Readonly<{
 	changedPaths: readonly string[]
 	/** false：變更集在 clone 裡的 Git 資料不見了（例如讀不到遠端備份），暫時無法使用，下次 fetch 後重試還原。 */
 	available: boolean
+	/** 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案；只是提示，不擋 merge（`change-set-overlaps.ts`）。 */
+	overlaps: readonly ChangeSetOverlap[]
 }>
 
 /** 衝突的雙方版本（23 §4 第 1 點：Workbench 和 MCP 可以看到雙方的版本）。內容超過大小上限或不是一般檔案時是 null。 */
@@ -312,7 +315,12 @@ export type ChangeSetService = Readonly<{
 	write<T>(idOrSlug: string, id: string, actor: ProjectActor, request: WriteRequest<T>): Promise<WriteOutcome<T>>
 	/** 採用目標分支的版本解決一個衝突（包括目標分支刪掉了那個資源），算一次寫入（23 §4 第 2 點〔推得：D133〕）。 */
 	acceptTarget(idOrSlug: string, id: string, input: Readonly<{ path: unknown }>, actor: ProjectActor): Promise<ChangeSetView>
-	/** 在變更集的 worktree 讀取（P0-17 的讀取工具）：唯讀的檢視。 */
+	/**
+	 * 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案，和詳細資料的 `overlaps` 一樣。給寫入的介面
+	 * 在寫入之後附在結果裡（例如 Workspace 配置的寫入）；呼叫端已經檢查過權限。只讀 commit，不需要鎖；算不出來時是空的。
+	 */
+	overlaps(projectId: string, id: string): Promise<readonly ChangeSetOverlap[]>
+	/** 在變更集的 worktree 讀取（MCP 的讀取工具）：唯讀的檢視。 */
 	read<T>(idOrSlug: string, id: string, actor: ProjectActor, run: (reader: ChangeSetReader) => Promise<T>): Promise<T>
 	abandon(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	sync(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
@@ -521,6 +529,25 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	const layoutOf = (projectId: string) => projectDataLayout(options.dataDirectory, projectId)
 	const worktreeOf = (projectId: string, id: string) => join(layoutOf(projectId).worktrees, id)
 	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
+
+	// 提早提示（23 §4 第 3 點）：只讀 commit，不動 worktree，不需要持有鎖。
+	const overlapFinder = createOverlapFinder({
+		openChangeSets: async projectId => (await options.changeSets()).list(projectId, ['open']),
+		changedPaths: async (projectId, record) => {
+			const repository = await requireRepository(projectId)
+			const paths = await local(session => changedPaths(session, layoutOf(projectId).clone, record.baseCommit, record.headCommit, repository.workspacePath))
+			return paths.map(path => path.slice(repository.workspacePath.length + 1))
+		},
+	})
+
+	/** 變更集現在的提早提示；算不出來時沒有提示（只是提示，不讓呼叫失敗）。 */
+	async function overlapsOf(projectId: string, id: string): Promise<readonly ChangeSetOverlap[]> {
+		try {
+			const record = await (await options.changeSets()).get(projectId, id)
+			return record ? await overlapFinder.overlapsOf(projectId, record) : []
+		}
+		catch { return [] }
+	}
 
 	async function requireRepository(projectId: string): Promise<RepositoryRecord> {
 		const record = await (await options.repositories()).repository(projectId)
@@ -964,7 +991,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const changed = await changedPaths(session, clone, record.baseCommit, record.headCommit, repository.workspacePath).catch(() => [] as string[])
 				return { paths: changed.map(path => path.slice(repository.workspacePath.length + 1)), available: true }
 			}).catch(() => ({ paths: [] as string[], available: false }))
-		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available })
+		const overlaps = available ? await overlapsOf(project.id, record.id) : []
+		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, overlaps })
 	}
 
 	/**
@@ -2470,6 +2498,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			})
 		},
 		changedCategories,
+		overlaps: overlapsOf,
 		refHead: (projectId: string, id: string) => local(session => resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))),
 		async reconcileHeld(projectId: string, id: string) {
 			await engineFor(projectId, id, true)

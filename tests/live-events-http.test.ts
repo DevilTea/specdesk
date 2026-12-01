@@ -3,11 +3,9 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createApp, createRouter, toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import mcpRoute from '../server/routes/mcp'
 import eventsRoute from '../server/api/events.get'
 import sessionDeleteRoute from '../server/api/session.delete'
 import signInRoute from '../server/api/auth/sign-in.post'
@@ -20,7 +18,7 @@ import { addMember } from '../src/server/access/roster'
 import { AccessStore, resolveSpecdeskHome } from '../src/server/access/store'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { bearer, provisionToken, provisionTokenDetails } from './support/access'
+import { bearer, provisionToken, provisionTokenDetails, scoped } from './support/access'
 import { createPasswordAccount, provisionAccount, signIn } from './support/accounts'
 import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
@@ -65,7 +63,6 @@ beforeAll(async () => {
 	app.use(createLoopbackGuardHandler())
 	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
 	const router = createRouter()
-	router.use('/mcp', mcpRoute)
 	router.get('/api/events', eventsRoute)
 	router.delete('/api/session', sessionDeleteRoute)
 	router.post('/api/auth/sign-in', signInRoute)
@@ -233,30 +230,31 @@ describe('GET /api/events (Rule 01a11485-f34a-7c7e-a69c-fba14914d62d)', () => {
 })
 
 describe('change events after commits (Rules 01a11485-f365-70ce-82d9-43ea3f5ea5bb, 01a11485-f3bb-760b-9132-0e8c2f6bbf43, 01a11485-f382-7307-b0c1-a1947715cf03)', () => {
-	it('sends lock.changed for an MCP lease to every open stream, without naming who holds it', async () => {
+	it('sends lock.changed for an Agent lease to every open stream, without naming who holds it', async () => {
 		const human = await openStream({ cookie: ownerCookie })
 		const agent = await openStream(bearer(agentToken))
-		const client = new Client({ name: 'specdesk-live-events-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		// P0-17 拿掉了 MCP 的租約工具；租約的程式碼留給 P0-18，這裡在程序內用 token 的身分取得租約。
+		const project = await transitionalProject()
+		const authenticated = await (await project.access()).authenticate({ surface: 'api', authorization: `Bearer ${agentToken}` })
+		if (!authenticated.ok || authenticated.principal.type !== 'member') throw new Error('the agent token did not authenticate')
+		const session = scoped(project.app, authenticated.principal, { leases: project.leases, transport: 'mcp' })
 		try {
 			await human.next(isEvent('hello'))
 			await agent.next(isEvent('hello'))
-			await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), { requestInit: { headers: bearer(agentToken) } }))
-			const acquired = await client.callTool({ name: 'acquire_lock', arguments: { resources: [{ kind: 'view', key: VIEW_ID }] } })
-			expect(acquired.isError).not.toBe(true)
+			const acquired = session.acquireLeases({ resources: [{ kind: 'view', key: VIEW_ID }] })
+			expect(acquired).toMatchObject({ status: 'acquired' })
 			for (const stream of [human, agent]) {
 				// Rule 01a114ec-e706-7c39-84a6-2e4a536daed2.
 				expect((await stream.next(isEvent('lock.changed', { kind: 'view', key: VIEW_ID }))).data).toEqual({ kind: 'view', key: VIEW_ID })
 			}
 			const before = human.frames.filter(isEvent('lock.changed')).length
-			const released = await client.callTool({ name: 'release_lock', arguments: {} })
-			expect(released.isError).not.toBe(true)
+			expect(await session.releaseLeases({})).toMatchObject({ status: 'released' })
 			await human.next(frame => frame.event === 'lock.changed' && human.frames.filter(isEvent('lock.changed')).length > before)
 			// No frame names who acted or what was written.
 			const wire = human.frames.map(frame => frame.raw).join('\n')
 			expect(wire).not.toContain('claude')
 		}
 		finally {
-			await client.close()
 			human.close()
 			agent.close()
 		}

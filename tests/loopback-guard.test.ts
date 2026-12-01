@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import mcpRoute from '../server/routes/mcp'
+import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
 import {
 	createLoopbackGuardHandler,
@@ -123,6 +123,14 @@ describe('loopback request policy', () => {
 		const host = `127.0.0.1:${PORT}`
 		expect(evaluate('GET', '/mcp', { host, origin: 'https://attacker.test' })?.status).toBe(403)
 		expect(evaluate('GET', '/mcp', { host, 'sec-fetch-site': 'cross-site' })?.status).toBe(403)
+		// P0-17：專案的 MCP 端點 `/projects/<slug>/mcp`，路徑的各種寫法都算（D186、29 §3）。
+		for (const path of ['/projects/p/mcp', '//projects/p/mcp', '/projects//p/mcp', '/projects/p/mcp/', '/projects/p/mcp?x=1', '/projects/p/mcp/extra']) {
+			expect(evaluate('GET', path, { host, origin: 'https://attacker.test' })?.status, path).toBe(403)
+			expect(evaluate('GET', path, { host, 'sec-fetch-site': 'cross-site' })?.status, path).toBe(403)
+		}
+		// 名稱裡剛好有 mcp 的其他路徑不算。
+		expect(evaluate('GET', '/projects/p/mcpx', { host, origin: 'https://attacker.test' })).toBeUndefined()
+		expect(evaluate('GET', '/api/projects/p/mcp', { host, origin: 'https://attacker.test' })).toBeUndefined()
 		expect(evaluate('GET', '/api/health', { host, origin: 'https://attacker.test', 'sec-fetch-site': 'cross-site' })).toBeUndefined()
 	})
 
@@ -262,7 +270,7 @@ describe('guard handler on a Unix domain socket (the Nuxt development worker)', 
 	})
 })
 
-describe('loopback guard on a live h3 server with the real /mcp and /api routes', () => {
+describe('loopback guard on a live h3 server with the real project MCP and /api routes', () => {
 	let root: string
 	let g0: G0Project
 	let server: Server
@@ -289,7 +297,7 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 		app.use(createLoopbackGuardHandler())
 		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
 		const router = createRouter()
-		router.use('/mcp', mcpRoute)
+		router.use('/projects/:slug/mcp', projectMcpRoute)
 		// 原本用 POST /api/views；View 路由隨後續階段的程式碼移出版控（D188），改用留下的寫入路由。
 		router.put('/api/access-presets', accessPresetsPutRoute)
 		router.get('/', defineEventHandler(event => {
@@ -336,16 +344,16 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
 	const presetsBody = JSON.stringify({ expectedRevision: null, presets: [] })
 
-	it('blocks a DNS-rebinding Host on /mcp before the MCP handler runs', async () => {
-		const response = await send('POST', '/mcp', { ...mcpHeaders, host: `rebind.attacker.test:${port}` }, initialize)
+	it('blocks a DNS-rebinding Host on the project MCP endpoint before the MCP handler runs', async () => {
+		const response = await send('POST', `/projects/${g0.slug}/mcp`, { ...mcpHeaders, host: `rebind.attacker.test:${port}` }, initialize)
 		expect(response.status).toBe(421)
 		expect(response.headers['content-type']).toMatch(/application\/json/u)
 		expect(JSON.parse(response.body)).toMatchObject({ status: 'rejected', code: 'request.host_rejected' })
 		expect(response.headers['access-control-allow-origin']).toBeUndefined()
 	})
 
-	it('blocks a cross-origin browser POST to /mcp', async () => {
-		const response = await send('POST', '/mcp', { ...mcpHeaders, origin: 'https://attacker.test', 'sec-fetch-site': 'cross-site' }, initialize)
+	it('blocks a cross-origin browser POST to the project MCP endpoint', async () => {
+		const response = await send('POST', `/projects/${g0.slug}/mcp`, { ...mcpHeaders, origin: 'https://attacker.test', 'sec-fetch-site': 'cross-site' }, initialize)
 		expect(response.status).toBe(403)
 		expect(response.headers['access-control-allow-origin']).toBeUndefined()
 	})
@@ -353,9 +361,9 @@ describe('loopback guard on a live h3 server with the real /mcp and /api routes'
 	it('keeps Origin-less MCP clients working', async () => {
 		const client = new Client({ name: 'specdesk-loopback-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		try {
-			await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }))
+			await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/projects/${g0.slug}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }))
 			const tools = await client.listTools()
-			expect(tools.tools.some(tool => tool.name === 'acquire_lock')).toBe(true)
+			expect(tools.tools.some(tool => tool.name === 'get_identity')).toBe(true)
 		}
 		finally { await client.close() }
 	})

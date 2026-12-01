@@ -22,7 +22,8 @@ import { addMember } from '../src/server/access/roster'
 import { AccessService, memberPrincipal } from '../src/server/access/service'
 import { AccessStore } from '../src/server/access/store'
 import { createWorkspaceAccessPresetsReader, readWorkspaceAccessPresets } from '../src/server/access/workspace-presets'
-import { connectMcp, scoped, testMember } from './support/access'
+import { scoped, testMember } from './support/access'
+import { MCP_TOOLS } from '../src/mcp/tools'
 import { createCurrentWorkspace, openTestPersistence, v5Manifest, writeCurrentWorkspace, writeManifest } from './support/workspace-layout'
 
 /**
@@ -312,16 +313,9 @@ describe('reading and update_access_presets over HTTP (Clauses 01a11c09-a50e, 01
 		expect(await updateAccessPresetsForHttp(http(ctx.app, OWNER), { expectedRevision: read!.revision, presets: [viewer] })).toMatchObject({ status: 200, body: { diagnostics: [] } })
 	})
 
-	it('is not offered over MCP: no Tool or Resource (Rule 01a11c09-cbea)', async () => {
-		const ctx = await workspace()
-		const mcp = await connectMcp(ctx.app, AGENT)
-		try {
-			const tools = (await mcp.client.listTools()).tools.map(tool => tool.name)
-			expect(tools.filter(name => name.includes('preset'))).toEqual([])
-			const resources = [...(await mcp.client.listResources()).resources.map(resource => resource.uri), ...(await mcp.client.listResourceTemplates()).resourceTemplates.map(template => template.uriTemplate)]
-			expect(resources.filter(uri => uri.includes('preset'))).toEqual([])
-		}
-		finally { await mcp.close() }
+	it('is not offered over MCP: no Tool (Rule 01a11c09-cbea)', () => {
+		// P0-17 的 MCP 只有工具目錄裡的工具，沒有 Resource。
+		expect(MCP_TOOLS.map(tool => tool.name).filter(name => name.includes('preset'))).toEqual([])
 	})
 })
 

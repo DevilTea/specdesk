@@ -23,6 +23,7 @@ import {
 	type WorkspaceSettingsChange,
 } from '../../platform/workspace/settings'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../../product/workspace-schema'
+import type { ChangeSetOverlap } from './change-set-overlaps'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
@@ -41,7 +42,7 @@ import { projectDataLayout } from './layout'
  * - 整個專案共用的（長期分支清單、預設目標分支、歸檔分支、個人 token 政策）以**專案預設分支**上的版本為準：
  *   {@link WorkspaceSettingsService.projectSettings}。預設分支是資料庫的「預設分支的覆寫」，沒有覆寫時是遠端 HEAD（每次
  *   fetch 重新讀取，23 §2〔推得：D166〕）。
- * - 模組和 Partition 這類整個專案共用的判斷（例如 P0-17 依模組列出工具）也以專案預設分支為準
+ * - 模組和 Partition 這類整個專案共用的判斷（例如 MCP 依模組列出工具，P0-17 的 `src/server/mcp-http.ts`）也以專案預設分支為準
  *   （{@link WorkspaceSettingsService.projectSettings}）；merge 前的驗證用 merge 結果本身的設定（23 §2〔推得：D166〕）。
  *
  * 呼叫端**不能**持有專案的 git 鎖（讀取會拿共用區段；git 鎖不巢狀取得，`git-lock.ts`）。
@@ -101,6 +102,8 @@ export type ConfigureOutcome = Readonly<{
 	/** false：設定沒有改變（例如啟用已經啟用的模組），沒有產生寫入。 */
 	written: boolean
 	changeSet: ChangeSetView
+	/** 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案，只是提示。 */
+	overlaps: readonly ChangeSetOverlap[]
 	settings: WorkspaceSettings
 	revision: string
 	/** `add_partition` 和 `initialize` 建立的 Partition 的 ID（工具配發，D134）。 */
@@ -468,6 +471,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		return {
 			written: outcome.written,
 			changeSet: outcome.changeSet,
+			overlaps: project ? await options.changeSets().overlaps(project.id, changeSetId) : [],
 			settings: settings!,
 			revision: revision!,
 			...(partitionId !== undefined ? { partitionId } : {}),

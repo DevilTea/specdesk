@@ -9,9 +9,11 @@ import { getPlatformConfig } from '../../platform/config'
 import { BUILT_IN_ACCESS_PRESETS } from '../../application/access/keys'
 import { getProjectService } from '../platform-projects'
 import { tokenPrincipal, verifyProjectToken } from '../platform-tokens'
+import type { TokenIdentity } from '../../platform/projects/tokens'
 import { SESSION_COOKIE_NAME } from '../../platform/accounts/secrets'
 import { getAccountService } from '../platform-accounts'
 import { transitionalProjectGate, type TransitionalProjectGate } from '../runtime'
+import { isRemovedMcpPath, projectMcpSegment } from '../mcp-path'
 import { projectMemberPrincipal } from './project-members'
 import { readCookie, type AccessService, type AuthFailure } from './service'
 import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
@@ -22,7 +24,8 @@ import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
  * principal to `event.context`; authorization happens in the shared application layer.
  *
  * 各介面接受的憑證（29 §3、D186）：
- * - `/mcp` 只接受 Bearer token（專案的 token，P0-07）；cookie 一律不看。
+ * - `/projects/:slug/mcp` 只接受那個專案的 Bearer token（P0-17，{@link projectMcpPrincipal}）；cookie 一律不看。過渡期的
+ *   `/mcp` 已經移除，回 404 指向依專案的端點。
  * - `/api/*` 接受 Bearer token（專案的 token，P0-07），或平台帳號的 session cookie（P0-05）。用 cookie 的
  *   改變狀態請求（POST、PUT、PATCH、DELETE）一定要帶 `Origin`，而且等於請求的 `Host` 對到的 origin：
  *   前面的請求閘門已經拒絕不相符的 `Origin`，這裡再拒絕沒有帶的。
@@ -35,11 +38,11 @@ import { AccessError, ACCESS_ERROR_HTTP_STATUS } from './roster'
  *   {@link projectTokenPrincipal}），token 的管理和平台層級的路由除外。
  * - 過渡期的名冊管理（`/api/access/members*`）、Access presets 和強制放掉租約用 humanOnly 的名冊 key，只給 cookie
  *   session（`policy.ts` 的 `effectiveKeys`）；token（包括帶專案管理的個人 token）一律拒絕。
- * - 其他 `/api/*` 和 `/mcp` 是過渡期專案的路由：先讀專案目前的狀態（`event.context.specdeskProject`，
+ * - 其他 `/api/*` 是過渡期專案的路由（P0-18 改成依專案區分）：先讀專案目前的狀態（`event.context.specdeskProject`，
  *   29 §8），cookie session 的帳號要是平台資料庫裡的專案成員才有權限（`project-members.ts`）。專案不存在或已
  *   刪除時，帶憑證的請求回 404 `project.not_found`（端點消失），自己的 session 和登出照常。
  */
-export type RequestClass = 'public' | 'well-known' | 'mcp' | 'api' | 'platform'
+export type RequestClass = 'public' | 'well-known' | 'mcp' | 'mcp-removed' | 'api' | 'platform'
 
 /** 不需要登入的平台帳號路由：登入、提供者清單和設定密碼（P0-05）。 */
 const PUBLIC_AUTH_ROUTES: ReadonlySet<string> = new Set([
@@ -52,10 +55,14 @@ const PUBLIC_AUTH_ROUTES: ReadonlySet<string> = new Set([
 /** 請求的專案（過渡期路由一律是選定的 Workspace）和它目前的狀態；`state` 是 null 時專案不存在或已刪除。 */
 export type RequestProject = Readonly<{ id: string; state: ProjectStateFlags | null }>
 
+/** `/projects/:slug/mcp` 驗證過的 token（P0-17，{@link projectMcpPrincipal}）。 */
+export type ProjectMcpToken = Readonly<{ projectId: string; slug: string; identity: TokenIdentity }>
+
 declare module 'h3' {
 	interface H3EventContext {
 		specdeskPrincipal?: Principal
 		specdeskProject?: RequestProject
+		specdeskMcpToken?: ProjectMcpToken
 	}
 }
 
@@ -67,7 +74,8 @@ function isPlatformRoute(pathname: string): boolean {
 export function classifyRequest(method: string, path: string): RequestClass {
 	const pathname = (path.split('?', 1)[0] ?? '/').replace(/\/{2,}/gu, '/')
 	if (pathname === '/.well-known' || pathname.startsWith('/.well-known/')) return 'well-known'
-	if (pathname === '/mcp' || pathname.startsWith('/mcp/')) return 'mcp'
+	if (projectMcpSegment(pathname) !== undefined) return 'mcp'
+	if (isRemovedMcpPath(pathname)) return 'mcp-removed'
 	if (pathname === '/api' || pathname.startsWith('/api/')) {
 		const upper = method.toUpperCase()
 		if (pathname === '/api/health' && (upper === 'GET' || upper === 'HEAD')) return 'public'
@@ -148,7 +156,7 @@ export function requestClientAddressOf(event: H3Event): string {
 }
 
 /**
- * h3 handler resolving the principal for every `/api/*` and `/mcp` request. Public routes pass
+ * h3 handler resolving the principal for every `/api/*` and `/projects/:slug/mcp` request. Public routes pass
  * through; `/.well-known/*` answers a JSON 404 so MCP clients probing for OAuth metadata get a
  * clean "not found" instead of the SPA fallback.
  */
@@ -161,11 +169,16 @@ export function createAccessGuardHandler(
 		const kind = classifyRequest(event.method, event.path)
 		if (kind === 'public') return undefined
 		if (kind === 'well-known') {
-			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /mcp takes a static bearer token of the project, created in the Workbench.' })
+			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: 'specdesk advertises no OAuth or other well-known metadata. /projects/<slug>/mcp takes a static bearer token of that project, created in the Workbench.' })
+		}
+		if (kind === 'mcp-removed') {
+			return json(event, 404, { status: 'not_found', code: 'request.not_found', message: REMOVED_MCP_MESSAGE, diagnostics: [{ code: 'request.not_found', path: '/', message: REMOVED_MCP_MESSAGE }] })
 		}
 		const authorization = headerValue(event, 'authorization')
 		const bearerless = authorization === undefined || authorization.trim() === ''
-		const platformCookie = kind !== 'mcp' && bearerless ? readCookie(headerValue(event, 'cookie'), SESSION_COOKIE_NAME) : undefined
+		// 專案的 MCP 端點只接受那個專案的 Bearer token（29 §3、D186），cookie 一律不看。
+		if (kind === 'mcp') return projectMcpPrincipal(event, authorization)
+		const platformCookie = bearerless ? readCookie(headerValue(event, 'cookie'), SESSION_COOKIE_NAME) : undefined
 		if (kind === 'platform') {
 			if (!bearerless) return projectTokenPrincipal(event, authorization)
 
@@ -188,21 +201,21 @@ export function createAccessGuardHandler(
 		}
 		if (state === null) {
 			return bearerless
-				? sendAuthFailure(event, { ok: false, status: 401, code: 'auth.required', message: 'Sign in to the specdesk Workbench, or send Authorization: Bearer <token>.' }, { mcp: kind === 'mcp' })
+				? sendAuthFailure(event, { ok: false, status: 401, code: 'auth.required', message: 'Sign in to the specdesk Workbench, or send Authorization: Bearer <token>.' }, { mcp: false })
 				: projectGone(event)
 		}
 		// 設定中的專案（P0-09）還沒有 clone，也就沒有名冊：帶 token 的請求一律回應「尚未設定」（29 §8）。
 		if (state.phase === 'setup' && !bearerless) return projectStateBody(event, projectRefusal(state, 'mcp.connect')!)
 		const access = await resolveAccess()
 		const result = await access.authenticate({
-			surface: kind === 'mcp' ? 'mcp' : 'api',
+			surface: 'api',
 			authorization: headerValue(event, 'authorization'),
-			cookieHeader: kind === 'mcp' ? undefined : headerValue(event, 'cookie'),
+			cookieHeader: headerValue(event, 'cookie'),
 			clientAddress: requestClientAddressOf(event),
 			userAgent: headerValue(event, 'user-agent'),
 			...(event.context.specdeskOrigin ? { origin: event.context.specdeskOrigin } : {}),
 		})
-		if (!result.ok) return sendAuthFailure(event, result, { mcp: kind === 'mcp', cookieName: access.cookieName })
+		if (!result.ok) return sendAuthFailure(event, result, { mcp: false, cookieName: access.cookieName })
 		event.context.specdeskPrincipal = result.principal
 		return undefined
 	})
@@ -240,6 +253,35 @@ async function projectTokenPrincipal(event: H3Event, authorization: string): Pro
 		return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The bearer token is malformed, unknown, expired, revoked, or belongs to another project.' }, { mcp: false })
 	}
 	event.context.specdeskPrincipal = tokenPrincipal(verified.identity, BUILT_IN_ACCESS_PRESETS)
+	return undefined
+}
+
+const REMOVED_MCP_MESSAGE = '/mcp was replaced by one MCP endpoint per project: /projects/<slug>/mcp, with a bearer token of that project (29 §1).'
+
+/**
+ * `/projects/:slug/mcp` 的 Bearer token（P0-17；29 §1、§3，D123、D186）：只接受那個專案的 token，cookie 一律不看。驗證和
+ * `/api/projects/:slug/*` 用同一個函式（{@link verifyProjectToken}，先驗證、只有猜測才計入頻率限制）。不存在的 slug、別的專案的
+ * token、已刪除的專案得到同樣的 401，不能拿來探測專案；token 有效之後才看專案狀態（`mcp-http.ts`），沒有有效 token 的人分辨
+ * 不出專案是不是還在設定中。
+ */
+async function projectMcpPrincipal(event: H3Event, authorization: string | undefined): Promise<unknown> {
+	if (authorization === undefined || authorization.trim() === '') {
+		return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.required', message: 'MCP requires a bearer token of this project: create one in the Workbench (project settings → tokens) and send it as Authorization: Bearer <token>. Cookies are not accepted here.' }, { mcp: true })
+	}
+	const bearer = /^Bearer\s+(\S+)\s*$/iu.exec(authorization.trim())?.[1] ?? ''
+	let slug: string
+	try { slug = decodeURIComponent(projectMcpSegment(event.path) ?? '') }
+	catch { slug = '' }
+	const projects = await getProjectService()
+	const projectId = slug === '' ? undefined : await projects.resolveProjectId(slug)
+	const verified = await verifyProjectToken(bearer, projectId, requestClientAddressOf(event))
+	if (!verified.ok) {
+		if (verified.reason === 'rate_limited')
+			return sendAuthFailure(event, { ok: false, status: 429, code: 'auth.rate_limited', message: 'Too many failed token attempts from this address. Wait and try again.', retryAfterSeconds: verified.retryAfterSeconds }, { mcp: true })
+		return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The bearer token is malformed, unknown, expired, revoked, or belongs to another project.' }, { mcp: true })
+	}
+	event.context.specdeskPrincipal = tokenPrincipal(verified.identity, BUILT_IN_ACCESS_PRESETS)
+	event.context.specdeskMcpToken = { projectId: verified.identity.projectId, slug, identity: verified.identity }
 	return undefined
 }
 

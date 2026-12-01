@@ -147,7 +147,7 @@ const FINALIZE: ProjectOperation = 'thread.finalize'
 /**
  * 每個過渡期操作對應的專案介面（29 §8，`src/platform/projects/state.ts`），`null` 是和專案狀態無關（自己的 session、
  * 放掉自己的租約）。專案狀態不開放時，操作在檢查權限之前就被拒絕（{@link projectStateRefusal}）：例如封存中的
- * 專案只能讀（29 §7）。P0-17 依 RFC 重建這些操作時一併重寫這張表。
+ * 專案只能讀（29 §7）。P0-18 依 RFC 重建這些過渡期路由時一併重寫這張表（P0-17 起 MCP 不用這張表）。
  */
 export const PROJECT_OPERATION_OF_ACCESS: Readonly<Record<AccessOperation, ProjectOperation | null>> = Object.freeze({
 	readPointResource: READ,
