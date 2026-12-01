@@ -78,8 +78,24 @@ function openCreate(): void {
 const revealed = shallowRef<Readonly<{ name: string; secret: string }>>()
 const revealOpen = computed({ get: () => revealed.value !== undefined, set: (open) => { if (!open) revealed.value = undefined } })
 
-async function create(): Promise<void> {
+/**
+ * D198：個人 token 要帶不能授予 Agent token 的權限時，比照 D27 匯入私鑰的警告，先確認一次（22 §1.2）。確認框記得是哪個動作在等。
+ */
+const elevatedConfirm = shallowRef<'create' | 'edit'>()
+const elevatedConfirmOpen = computed({ get: () => elevatedConfirm.value !== undefined, set: (open) => { if (!open) elevatedConfirm.value = undefined } })
+function confirmElevated(): void {
+	const pending = elevatedConfirm.value
+	elevatedConfirm.value = undefined
+	if (pending === 'create') void create(true)
+	if (pending === 'edit') void saveEdit(true)
+}
+
+async function create(confirmed = false): Promise<void> {
 	if (!name.value.trim() || !daysValid.value) return
+	if (elevatedChosen.value && !confirmed) {
+		elevatedConfirm.value = 'create'
+		return
+	}
 	const body = {
 		name: name.value.trim(),
 		type: type.value,
@@ -98,20 +114,43 @@ async function create(): Promise<void> {
 const editing = shallowRef<TokenView>()
 const editName = shallowRef('')
 const editSelected = shallowRef<ProjectPermissionKey[]>([])
+/** Agent token 限定的職責（D179、D198 可以調整）；都不勾是不限定（`roleIds: null`）。 */
+const editRoles = shallowRef<string[]>([])
 const editOpen = computed({ get: () => editing.value !== undefined, set: (open) => { if (!open) editing.value = undefined } })
-/** 可以勾的：現在的上限，加上這個 token 已經選定的（縮小一定可以，D198）。 */
-const editCeiling = computed(() => editing.value ? inPermissionOrder(new Set([...ceilingOf(editing.value.type, editing.value.roleIds), ...editing.value.selected])) : [])
+/** 可以勾的：照調整後的職責算出的上限，加上這個 token 已經選定的（縮小一定可以，D198）。 */
+const editCeiling = computed(() => editing.value ? inPermissionOrder(new Set([...ceilingOf(editing.value.type, editing.value.type === 'agent' ? editRoles.value : null), ...editing.value.selected])) : [])
 const editElevated = computed(() => editing.value?.type === 'personal' && editSelected.value.some(key => ungrantable.has(key)))
+/** 這次調整新加了不能授予 Agent token 的權限（只拿掉或維持原樣時不必再確認）。 */
+const editAddsElevated = computed(() => editing.value?.type === 'personal' && editSelected.value.some(key => ungrantable.has(key) && !editing.value!.selected.includes(key)))
+/** 職責的選項：我擁有的職責，加上這個 token 目前限定、但我已經沒有的職責（才能把它拿掉）。 */
+const editRoleItems = computed(() => {
+	const items = myRoles.value.map(role => ({ label: role.name, value: role.id }))
+	for (const id of editing.value?.roleIds ?? []) {
+		if (!items.some(item => item.value === id)) items.push({ label: roles.data.value?.find(role => role.id === id)?.name ?? id, value: id })
+	}
+	return items
+})
 const saving = useAction()
 function openEdit(token: TokenView): void {
 	editName.value = token.name
 	editSelected.value = [...token.selected]
+	editRoles.value = [...(token.roleIds ?? [])]
 	editing.value = token
 }
-async function saveEdit(): Promise<void> {
+function sameRoles(left: readonly string[], right: readonly string[]): boolean {
+	return left.length === right.length && left.every(id => right.includes(id))
+}
+async function saveEdit(confirmed = false): Promise<void> {
 	const token = editing.value
 	if (!token || !editName.value.trim()) return
-	const done = await saving.run(() => $fetch(context.api(`/tokens/${encodeURIComponent(token.id)}`), { method: 'PATCH', body: { name: editName.value.trim(), permissions: editSelected.value } }), t('tokens.edit.failed'))
+	if (editAddsElevated.value && !confirmed) {
+		elevatedConfirm.value = 'edit'
+		return
+	}
+	// 只在職責真的改了才送 `roleIds`；都不勾是拿掉限定（null）。
+	const rolesChanged = token.type === 'agent' && !sameRoles(editRoles.value, token.roleIds ?? [])
+	const body = { name: editName.value.trim(), permissions: editSelected.value, ...(rolesChanged ? { roleIds: editRoles.value.length ? editRoles.value : null } : {}) }
+	const done = await saving.run(() => $fetch(context.api(`/tokens/${encodeURIComponent(token.id)}`), { method: 'PATCH', body }), t('tokens.edit.failed'))
 	if (!done) return
 	editing.value = undefined
 	feedback.success(t('tokens.edit.done'))
@@ -172,7 +211,7 @@ const typeItems = computed(() => [
       data-token-policy
     >
       {{ t('tokens.policy.maxLifetime', { n: policy.maxLifetimeDays }, policy.maxLifetimeDays) }}
-      {{ elevatedAllowed ? t('tokens.policy.elevatedAllowed') : t('tokens.policy.elevatedDenied') }}
+      {{ elevatedAllowed ? t('tokens.policy.elevatedAllowed') : t(`tokens.policy.deniedBy.${policy.deniedBy ?? 'workspace'}`) }}
     </p>
 
     <WbLoadError
@@ -273,7 +312,7 @@ const typeItems = computed(() => [
           id="token-create-form"
           class="space-y-4"
           data-token-form
-          @submit.prevent="create"
+          @submit.prevent="create()"
         >
           <UFormField
             :label="t('tokens.create.name')"
@@ -389,7 +428,7 @@ const typeItems = computed(() => [
         <form
           id="token-edit-form"
           class="space-y-4"
-          @submit.prevent="saveEdit"
+          @submit.prevent="saveEdit()"
         >
           <UFormField
             :label="t('tokens.create.name')"
@@ -401,6 +440,15 @@ const typeItems = computed(() => [
               class="w-full"
             />
           </UFormField>
+          <WbChoiceGroup
+            v-if="editing?.type === 'agent' && editRoleItems.length"
+            v-model="editRoles"
+            multiple
+            :legend="t('tokens.create.roles')"
+            :description="t('tokens.create.rolesHelp')"
+            :items="editRoleItems"
+            data-token-edit-roles
+          />
           <PermissionPicker
             v-model="editSelected"
             :legend="t('tokens.create.permissions')"
@@ -435,6 +483,14 @@ const typeItems = computed(() => [
       </template>
     </UModal>
 
+    <WbConfirmDialog
+      v-model:open="elevatedConfirmOpen"
+      :title="t('tokens.elevated.title')"
+      :description="t('tokens.elevated.description')"
+      :confirm-label="t('tokens.elevated.confirm')"
+      danger
+      @confirm="confirmElevated"
+    />
     <WbConfirmDialog
       v-model:open="revokeOpen"
       :title="t('tokens.revoke.title', { name: revoking?.name ?? '' })"

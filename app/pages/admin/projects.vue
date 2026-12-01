@@ -15,7 +15,9 @@ import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
  * 平台上全部的專案（P0-18；29 §2、§7，D187）。只有狀態、現在的專案管理和成員數，不含任何規格內容。平台管理員可以：
  *
  * - 指派專案管理（自己或別人，填完整的帳號名稱；「沒有人管理」的專案靠這個補救），記進平台 audit log；
- * - 刪除已經封存的專案（要輸入專案名稱確認，29 §7）；刪除進行中的專案可以再刪一次。
+ * - 解除封存（29 §7：平台管理員不必是成員）。封存中不能加成員（D197），所以封存的專案不提供指派，要先解除封存；
+ * - 刪除已經封存的專案（要輸入專案名稱確認，29 §7）；刪除進行中的專案可以再刪一次。刪不掉的遠端備份 ref 列出來，讓人到 Git
+ *   主機手動清理。
  */
 const { t } = useI18n()
 const access = useAccess()
@@ -46,16 +48,28 @@ async function assign(): Promise<void> {
 	await projects.refresh()
 }
 
+// ---- 解除封存 ----
+const unarchiving = useAction()
+async function unarchive(project: PlatformProjectView): Promise<void> {
+	const done = await unarchiving.run(() => $fetch(`/api/projects/${encodeURIComponent(project.slug)}/unarchive`, { method: 'POST' }), t('projectSettings.unarchive.failed'))
+	if (!done) return
+	feedback.success(t('adminProjects.unarchived', { name: project.name }))
+	await projects.refresh()
+}
+
 // ---- 刪除 ----
+/** 刪除之後刪不掉、要手動清理的遠端備份 ref（29 §7）。 */
+const leftover = shallowRef<Readonly<{ name: string; refs: readonly string[] }>>()
 const deleting = shallowRef<PlatformProjectView>()
 const deleteOpen = computed({ get: () => deleting.value !== undefined, set: (open) => { if (!open) deleting.value = undefined } })
 const removal = useAction()
 async function remove(): Promise<void> {
 	const project = deleting.value
 	if (!project) return
-	const done = await removal.run(() => $fetch(apiOf(project, '/delete'), { method: 'POST', body: { confirmName: project.name } }), t('adminProjects.delete.failed'))
+	const done = await removal.run(() => $fetch<{ remainingBackupRefs: readonly string[] }>(apiOf(project, '/delete'), { method: 'POST', body: { confirmName: project.name } }), t('adminProjects.delete.failed'))
 	if (!done) return
 	deleting.value = undefined
+	leftover.value = done.remainingBackupRefs.length ? { name: project.name, refs: done.remainingBackupRefs } : undefined
 	feedback.success(t('adminProjects.delete.done', { name: project.name }))
 	await projects.refresh()
 }
@@ -90,6 +104,28 @@ async function remove(): Promise<void> {
           :error="projects.error.value"
           @retry="projects.refresh()"
         />
+
+        <UAlert
+          v-if="leftover"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-git-branch"
+          :title="t('adminProjects.delete.leftoverTitle', { name: leftover.name })"
+          data-admin-project-leftover
+        >
+          <template #description>
+            <p>{{ t('adminProjects.delete.leftover') }}</p>
+            <ul class="mt-1 font-mono text-xs">
+              <li
+                v-for="ref in leftover.refs"
+                :key="ref"
+                translate="no"
+              >
+                {{ ref }}
+              </li>
+            </ul>
+          </template>
+        </UAlert>
 
         <p
           v-if="projects.data.value && projects.data.value.length === 0"
@@ -136,7 +172,18 @@ async function remove(): Promise<void> {
             <ProjectStateBadges :project="project" />
             <span class="flex gap-1">
               <UButton
-                v-if="!project.deleting"
+                v-if="project.archived && !project.deleting"
+                size="sm"
+                color="neutral"
+                variant="ghost"
+                icon="i-lucide-archive-restore"
+                :label="t('projectSettings.unarchive.submit')"
+                :loading="unarchiving.pending.value"
+                data-admin-project-unarchive
+                @click="unarchive(project)"
+              />
+              <UButton
+                v-if="!project.deleting && !project.archived"
                 size="sm"
                 color="neutral"
                 variant="ghost"

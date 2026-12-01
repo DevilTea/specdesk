@@ -1,8 +1,12 @@
 import { computed, inject, provide, type ComputedRef, type InjectionKey } from 'vue'
 import type { Membership, ProjectView } from '../../src/platform/projects/service'
+import type { RepositoryView } from '../../src/platform/repositories/store'
 import { PROJECT_ADMIN_KEY, type ProjectPermissionKey } from '../../src/platform/projects/permissions'
 import { projectRefusal, type ProjectOperation, type ProjectStateRefusal } from '../../src/platform/projects/state'
 import { useResource, type Resource } from './useResource'
+
+/** `GET /api/projects/:slug/repository` 的回應：G0 設定（沒有機密）和最近一次 fetch 的結果。 */
+export type RepositoryRead = Readonly<{ project: ProjectView; repository: RepositoryView | null; fetch: Readonly<{ at: string; ok: boolean; failure?: string }> | null }>
 
 /** `GET /api/projects/:slug` 的回應：專案和我的成員資格（不是成員的平台管理員是 null，29 §2）。 */
 export type ProjectRead = Readonly<{ project: ProjectView; membership: Membership | null }>
@@ -13,10 +17,13 @@ export type ProjectRead = Readonly<{ project: ProjectView; membership: Membershi
  * - `can(key)` 只看我的權限；`refusal(operation)` 用和伺服器同一份 `projectRefusal`（29 §8）看專案狀態。兩者都只用來
  *   隱藏或停用介面，伺服器每個請求都會重新檢查。
  * - 動作改變了專案或我的成員資格（例如 clone 完成、封存、改了自己的職責）之後呼叫 `refresh()`。
+ * - `repository` 是連線設定（`GET /repository`），外殼的 D226 提醒和 G0 頁共用同一份：更新認證之後重新讀，提醒跟著更新。
+ *   不會自己讀，用到的地方呼叫 `repository.refresh()`。
  */
 export type ProjectContext = Readonly<{
 	slug: ComputedRef<string>
 	resource: Resource<ProjectRead>
+	repository: Resource<RepositoryRead>
 	project: ComputedRef<ProjectView | undefined>
 	membership: ComputedRef<Membership | null | undefined>
 	/** 我有專案管理（`project.admin`）。 */
@@ -34,17 +41,19 @@ export function projectApiPath(slug: string, rest = ''): string {
 	return `/api/projects/${encodeURIComponent(slug)}${rest}`
 }
 
-export function provideProject(slug: ComputedRef<string>, loadError: string): ProjectContext {
+export function provideProject(slug: ComputedRef<string>, loadError: string, repositoryLoadError: string): ProjectContext {
 	const resource = useResource(
 		() => $fetch<ProjectRead>(projectApiPath(slug.value), { cache: 'no-store' }),
 		loadError,
 	)
+	const repository = useResource(() => $fetch<RepositoryRead>(projectApiPath(slug.value, '/repository'), { cache: 'no-store' }), repositoryLoadError)
 	const project = computed(() => resource.data.value?.project)
 	const membership = computed(() => resource.data.value?.membership)
 	const permissions = computed(() => new Set<string>(membership.value?.permissions ?? []))
 	const context: ProjectContext = {
 		slug,
 		resource,
+		repository,
 		project,
 		membership,
 		isProjectAdmin: computed(() => permissions.value.has(PROJECT_ADMIN_KEY)),

@@ -6,6 +6,7 @@ import { CREATOR_DEFAULT_TEMPLATES, type RoleTemplateId } from '../../src/platfo
 import WbChoiceGroup from '../components/workbench/WbChoiceGroup.vue'
 import WorkbenchPage from '../components/workbench/WorkbenchPage.vue'
 import { useAccess } from '../composables/useAccess'
+import { SLUG_SHAPE, suggestSlug } from '../utils/slug'
 import { useAction } from '../composables/useAction'
 import { useWorkbenchFeedback } from '../composables/useWorkbenchFeedback'
 
@@ -31,13 +32,9 @@ const otherUsername = shallowRef('')
 const templates = shallowRef<RoleTemplateId[]>([...CREATOR_DEFAULT_TEMPLATES])
 const creating = useAction()
 
-/** 從名稱建議 slug：只留小寫英數字，其他換成 `-`，最多 40 個字元（D196）。 */
-function suggestSlug(value: string): string {
-	return value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 40).replace(/-+$/u, '')
-}
 watch(name, (value) => { if (!slugEdited.value) slug.value = suggestSlug(value) })
 
-const slugLooksValid = computed(() => /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/u.test(slug.value))
+const slugLooksValid = computed(() => SLUG_SHAPE.test(slug.value))
 const canSubmit = computed(() => allowed.value && name.value.trim() !== '' && slugLooksValid.value && (assignee.value === 'me' || otherUsername.value.trim() !== ''))
 const templateItems = computed(() => CREATOR_DEFAULT_TEMPLATES.map(id => ({ value: id, label: t(`newProject.templates.${id}`) })))
 const assigneeItems = computed(() => [

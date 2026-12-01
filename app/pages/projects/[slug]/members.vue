@@ -2,11 +2,11 @@
 import { computed, onMounted, shallowRef } from 'vue'
 import { useI18n } from '#imports'
 import type { MemberView, RoleView } from '../../../../src/platform/projects/service'
-import type { TokenView } from '../../../../src/platform/projects/tokens'
 import WbChoiceGroup from '../../../components/workbench/WbChoiceGroup.vue'
 import WbLoadError from '../../../components/workbench/WbLoadError.vue'
 import WbConfirmDialog from '../../../components/workbench/WbConfirmDialog.vue'
 import { useProject } from '../../../composables/useProject'
+import { useMemberTokens } from '../../../composables/useMemberTokens'
 import { useResource } from '../../../composables/useResource'
 import { useAction } from '../../../composables/useAction'
 import { useAccess } from '../../../composables/useAccess'
@@ -86,41 +86,34 @@ async function saveRoles(): Promise<void> {
 }
 
 // ---- 成員的 token（列出、撤銷，D200）和移除成員 ----
-const tokensOf = shallowRef<MemberView>()
-const memberTokens = shallowRef<readonly TokenView[]>()
-const tokensLoading = useAction()
-async function loadMemberTokens(member: MemberView): Promise<void> {
-	memberTokens.value = undefined
-	const listed = await tokensLoading.run(() => $fetch<{ tokens: TokenView[] }>(context.api(`/members/${encodeURIComponent(member.accountId)}/tokens`), { cache: 'no-store' }), t('members.tokens.loadFailed'))
-	memberTokens.value = listed?.tokens
-}
-const tokensOpen = computed({ get: () => tokensOf.value !== undefined, set: (open) => { if (!open) tokensOf.value = undefined } })
+// 兩個對話框各有自己的清單（`useMemberTokens`）：清單只屬於對話框的那位成員，換人或關閉時舊的回應丟掉，不會填進別人的清單。
+const tokenDialog = useMemberTokens(context.api, t('members.tokens.loadFailed'))
+const removalList = useMemberTokens(context.api, t('members.tokens.loadFailed'))
+const tokensOpen = computed({ get: () => tokenDialog.target.value !== undefined, set: (open) => { if (!open) tokenDialog.clear() } })
 function openTokens(member: MemberView): void {
-	tokensOf.value = member
-	void loadMemberTokens(member)
+	void tokenDialog.load(member)
 }
 const revoking = useAction()
-async function revoke(token: TokenView): Promise<void> {
-	const member = tokensOf.value ?? removing.value
+async function revoke(token: Readonly<{ id: string; name: string }>): Promise<void> {
 	const done = await revoking.run(() => $fetch(context.api(`/tokens/${encodeURIComponent(token.id)}`), { method: 'DELETE' }), t('members.tokens.revokeFailed'))
-	if (!done || !member) return
+	if (!done) return
 	feedback.success(t('members.tokens.revoked', { name: token.name }))
-	await loadMemberTokens(member)
+	await tokenDialog.reload()
 }
 
-const removing = shallowRef<MemberView>()
-const removeOpen = computed({ get: () => removing.value !== undefined, set: (open) => { if (!open) removing.value = undefined } })
+const removeOpen = computed({ get: () => removalList.target.value !== undefined, set: (open) => { if (!open) removalList.clear() } })
+/** 受影響的 token 讀好之前不能確認移除（22 §1.2：移除之前要列出來）。 */
+const removalListed = computed(() => removalList.tokens.value !== undefined && !removalList.loading.value)
 const removal = useAction()
 function openRemove(member: MemberView): void {
-	removing.value = member
-	void loadMemberTokens(member)
+	void removalList.load(member)
 }
 async function removeMember(): Promise<void> {
-	const member = removing.value
-	if (!member) return
+	const member = removalList.target.value
+	if (!member || !removalListed.value) return
 	const done = await removal.run(() => $fetch(context.api(`/members/${encodeURIComponent(member.accountId)}`), { method: 'DELETE' }), t('members.remove.failed'))
 	if (!done) return
-	removing.value = undefined
+	removalList.clear()
 	feedback.success(t('members.remove.done', { name: member.username }))
 	await afterChange(member.accountId)
 }
@@ -335,29 +328,36 @@ async function removeMember(): Promise<void> {
 
     <UModal
       v-model:open="tokensOpen"
-      :title="t('members.tokens.title', { name: tokensOf?.username ?? '' })"
+      :title="t('members.tokens.title', { name: tokenDialog.target.value?.username ?? '' })"
       :description="t('members.tokens.description')"
     >
       <template #body>
         <p
-          v-if="tokensLoading.pending.value && !memberTokens"
+          v-if="tokenDialog.loading.value"
           class="text-sm text-muted"
+          role="status"
         >
           {{ t('common.loading') }}
         </p>
+        <WbLoadError
+          v-else-if="tokenDialog.error.value"
+          :title="t('members.tokens.loadFailed')"
+          :error="tokenDialog.error.value"
+          @retry="tokenDialog.reload()"
+        />
         <p
-          v-else-if="memberTokens && memberTokens.length === 0"
+          v-else-if="tokenDialog.tokens.value && tokenDialog.tokens.value.length === 0"
           class="text-sm text-muted"
         >
           {{ t('members.tokens.none') }}
         </p>
         <ul
-          v-else-if="memberTokens"
+          v-else-if="tokenDialog.tokens.value"
           class="divide-y divide-default text-sm"
           data-member-token-list
         >
           <li
-            v-for="token in memberTokens"
+            v-for="token in tokenDialog.tokens.value"
             :key="token.id"
             class="flex flex-wrap items-center gap-3 py-2"
           >
@@ -371,6 +371,7 @@ async function removeMember(): Promise<void> {
               variant="outline"
               :label="t('tokens.revoke.open')"
               :loading="revoking.pending.value"
+              :data-member-token-revoke="token.name"
               @click="revoke(token)"
             />
           </li>
@@ -380,11 +381,12 @@ async function removeMember(): Promise<void> {
 
     <WbConfirmDialog
       v-model:open="removeOpen"
-      :title="t('members.remove.title', { name: removing?.username ?? '' })"
+      :title="t('members.remove.title', { name: removalList.target.value?.username ?? '' })"
       :description="t('members.remove.description')"
       :confirm-label="t('members.remove.submit')"
       danger
       :pending="removal.pending.value"
+      :confirm-disabled="!removalListed"
       @confirm="removeMember"
     >
       <div
@@ -395,23 +397,30 @@ async function removeMember(): Promise<void> {
           {{ t('members.remove.affected') }}
         </p>
         <p
-          v-if="!memberTokens"
+          v-if="removalList.loading.value"
           class="text-muted"
+          role="status"
         >
           {{ t('common.loading') }}
         </p>
+        <WbLoadError
+          v-else-if="removalList.error.value"
+          :title="t('members.remove.listFailed')"
+          :error="removalList.error.value"
+          @retry="removalList.reload()"
+        />
         <p
-          v-else-if="memberTokens.length === 0"
+          v-else-if="removalList.tokens.value && removalList.tokens.value.length === 0"
           class="text-muted"
         >
           {{ t('members.tokens.none') }}
         </p>
         <ul
-          v-else
+          v-else-if="removalList.tokens.value"
           class="list-disc space-y-1 ps-5"
         >
           <li
-            v-for="token in memberTokens"
+            v-for="token in removalList.tokens.value"
             :key="token.id"
           >
             <bdi>{{ token.name }}</bdi> <span class="text-muted">({{ t(`tokens.type.${token.type}`) }})</span>

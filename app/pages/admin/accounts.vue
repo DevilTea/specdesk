@@ -6,6 +6,8 @@ import WorkbenchPage from '../../components/workbench/WorkbenchPage.vue'
 import WbLoadError from '../../components/workbench/WbLoadError.vue'
 import WbConfirmDialog from '../../components/workbench/WbConfirmDialog.vue'
 import WbSecretReveal from '../../components/workbench/WbSecretReveal.vue'
+import WbChoiceGroup from '../../components/workbench/WbChoiceGroup.vue'
+import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
 import { useAccess } from '../../composables/useAccess'
 import { useResource } from '../../composables/useResource'
 import { useAction } from '../../composables/useAction'
@@ -18,7 +20,8 @@ import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
  *
  * - 建立帳號：回應帶一次性的設定連結，只在這一頁顯示一次，交給本人設定密碼。
  * - 修改顯示名稱、email 和平台管理員身分。
- * - 停用（只是旗標，可以恢復；session 立即失效）和恢復，都要先確認。
+ * - 停用（只是旗標，可以恢復；session 立即失效）和恢復，都要先確認。停用之前列出他在各專案受影響的 token（22 §1.2
+ *   〔推得：D85、D123〕：停用時一併撤銷，恢復後也不會回來），以及會變成「沒有人管理」的專案（D187）；清單讀好之前不能確認。
  * - 重新產生設定連結就是重設密碼：清掉目前的密碼、讓所有 session 失效，記進平台 audit log（D195、D187），要先確認。
  */
 const { t } = useI18n()
@@ -39,18 +42,20 @@ const createOpen = shallowRef(false)
 const username = shallowRef('')
 const displayName = shallowRef('')
 const email = shallowRef('')
-const makeAdmin = shallowRef(false)
+/** 平台管理員身分，用一個可以切換的選項（`WbChoiceGroup` 的多選）：勾了是 `['admin']`。 */
+const makeAdmin = shallowRef<'admin'[]>([])
+const adminItems = computed(() => [{ value: 'admin' as const, label: t('adminAccounts.fields.admin'), description: t('adminAccounts.fields.adminHelp') }])
 const creating = useAction()
 function openCreate(): void {
 	username.value = ''
 	displayName.value = ''
 	email.value = ''
-	makeAdmin.value = false
+	makeAdmin.value = []
 	createOpen.value = true
 }
 async function create(): Promise<void> {
 	if (!username.value.trim()) return
-	const body = { username: username.value.trim(), ...(displayName.value.trim() ? { displayName: displayName.value.trim() } : {}), ...(email.value.trim() ? { email: email.value.trim() } : {}), admin: makeAdmin.value }
+	const body = { username: username.value.trim(), ...(displayName.value.trim() ? { displayName: displayName.value.trim() } : {}), ...(email.value.trim() ? { email: email.value.trim() } : {}), admin: makeAdmin.value.includes('admin') }
 	const done = await creating.run(() => $fetch<{ account: AccountView; setupLink: { url: string; expiresAt: string } }>('/api/platform/accounts', { method: 'POST', body }), t('adminAccounts.create.failed'))
 	if (!done) return
 	createOpen.value = false
@@ -62,19 +67,19 @@ async function create(): Promise<void> {
 const editing = shallowRef<AccountView>()
 const editDisplayName = shallowRef('')
 const editEmail = shallowRef('')
-const editAdmin = shallowRef(false)
+const editAdmin = shallowRef<'admin'[]>([])
 const editOpen = computed({ get: () => editing.value !== undefined, set: (open) => { if (!open) editing.value = undefined } })
 const saving = useAction()
 function openEdit(account: AccountView): void {
 	editDisplayName.value = account.displayName
 	editEmail.value = account.email ?? ''
-	editAdmin.value = account.admin
+	editAdmin.value = account.admin ? ['admin'] : []
 	editing.value = account
 }
 async function saveEdit(): Promise<void> {
 	const account = editing.value
 	if (!account) return
-	const body = { displayName: editDisplayName.value.trim(), email: editEmail.value.trim() || null, admin: editAdmin.value }
+	const body = { displayName: editDisplayName.value.trim(), email: editEmail.value.trim() || null, admin: editAdmin.value.includes('admin') }
 	const done = await saving.run(() => $fetch(`/api/platform/accounts/${encodeURIComponent(account.id)}`, { method: 'PATCH', body }), t('adminAccounts.edit.failed'))
 	if (!done) return
 	editing.value = undefined
@@ -88,9 +93,43 @@ type Pending = Readonly<{ kind: 'deactivate' | 'restore' | 'reset'; account: Acc
 const confirming = shallowRef<Pending>()
 const confirmOpen = computed({ get: () => confirming.value !== undefined, set: (open) => { if (!open) confirming.value = undefined } })
 const acting = useAction()
+
+type Impact = Readonly<{
+	tokens: readonly Readonly<{ id: string; name: string; type: 'agent' | 'personal'; expiresAt: string; project: Readonly<{ slug: string; name: string }> }>[]
+	unmanagedProjects: readonly Readonly<{ id: string; slug: string; name: string }>[]
+}>
+/** 停用前要列出的影響；讀好之前（或讀取失敗時）不能確認停用。只屬於 `impactFor` 那個帳號，換人時舊的回應丟掉。 */
+const impact = shallowRef<Impact>()
+const impactError = shallowRef<FetchErrorDetails>()
+const impactLoading = shallowRef(false)
+let impactFor = ''
+async function loadImpact(account: AccountView): Promise<void> {
+	impactFor = account.id
+	impact.value = undefined
+	impactError.value = undefined
+	impactLoading.value = true
+	try {
+		const read = await $fetch<Impact>(`/api/platform/accounts/${encodeURIComponent(account.id)}/deactivation-impact`, { cache: 'no-store' })
+		if (impactFor === account.id) impact.value = read
+	}
+	catch (cause) {
+		if (impactFor === account.id) impactError.value = describeFetchError(cause, t('adminAccounts.deactivate.impactFailed'))
+	}
+	finally {
+		if (impactFor === account.id) impactLoading.value = false
+	}
+}
+function openConfirm(kind: Pending['kind'], account: AccountView): void {
+	confirming.value = { kind, account }
+	impactFor = ''
+	impact.value = undefined
+	if (kind === 'deactivate') void loadImpact(account)
+}
+const confirmBlocked = computed(() => confirming.value?.kind === 'deactivate' && (impactLoading.value || !impact.value))
+
 async function confirmAction(): Promise<void> {
 	const target = confirming.value
-	if (!target) return
+	if (!target || confirmBlocked.value) return
 	const path = `/api/platform/accounts/${encodeURIComponent(target.account.id)}`
 	if (target.kind === 'reset') {
 		const done = await acting.run(() => $fetch<{ setupLink: { url: string; expiresAt: string } }>(`${path}/setup-link`, { method: 'POST', body: {} }), t('adminAccounts.reset.failed'))
@@ -203,7 +242,7 @@ async function confirmAction(): Promise<void> {
                 :label="t('adminAccounts.reset.open')"
                 :disabled="!account.active"
                 data-account-reset
-                @click="confirming = { kind: 'reset', account }"
+                @click="openConfirm('reset', account)"
               />
               <UButton
                 v-if="account.active"
@@ -213,7 +252,7 @@ async function confirmAction(): Promise<void> {
                 icon="i-lucide-user-x"
                 :label="t('adminAccounts.deactivate.open')"
                 data-account-deactivate
-                @click="confirming = { kind: 'deactivate', account }"
+                @click="openConfirm('deactivate', account)"
               />
               <UButton
                 v-else
@@ -223,7 +262,7 @@ async function confirmAction(): Promise<void> {
                 icon="i-lucide-user-check"
                 :label="t('adminAccounts.restore.open')"
                 data-account-restore
-                @click="confirming = { kind: 'restore', account }"
+                @click="openConfirm('restore', account)"
               />
             </span>
           </li>
@@ -278,10 +317,12 @@ async function confirmAction(): Promise<void> {
               class="w-full"
             />
           </UFormField>
-          <UCheckbox
+          <WbChoiceGroup
             v-model="makeAdmin"
-            :label="t('adminAccounts.fields.admin')"
-            :description="t('adminAccounts.fields.adminHelp')"
+            multiple
+            :legend="t('adminAccounts.fields.role')"
+            :items="adminItems"
+            data-account-admin
           />
         </form>
       </template>
@@ -365,10 +406,11 @@ async function confirmAction(): Promise<void> {
               class="w-full"
             />
           </UFormField>
-          <UCheckbox
+          <WbChoiceGroup
             v-model="editAdmin"
-            :label="t('adminAccounts.fields.admin')"
-            :description="t('adminAccounts.fields.adminHelp')"
+            multiple
+            :legend="t('adminAccounts.fields.role')"
+            :items="adminItems"
           />
         </form>
       </template>
@@ -397,7 +439,71 @@ async function confirmAction(): Promise<void> {
       :confirm-label="confirming ? t(`adminAccounts.${confirming.kind}.submit`) : ''"
       :danger="confirming?.kind !== 'restore'"
       :pending="acting.pending.value"
+      :confirm-disabled="confirmBlocked"
       @confirm="confirmAction"
-    />
+    >
+      <div
+        v-if="confirming?.kind === 'deactivate'"
+        class="space-y-3 text-sm"
+        data-account-impact
+      >
+        <p
+          v-if="impactLoading"
+          class="text-muted"
+          role="status"
+        >
+          {{ t('common.loading') }}
+        </p>
+        <WbLoadError
+          v-else-if="impactError"
+          :title="t('adminAccounts.deactivate.impactFailed')"
+          :error="impactError"
+          @retry="loadImpact(confirming.account)"
+        />
+        <template v-else-if="impact">
+          <div class="space-y-1">
+            <p class="font-medium text-highlighted">
+              {{ t('adminAccounts.deactivate.tokens') }}
+            </p>
+            <p
+              v-if="impact.tokens.length === 0"
+              class="text-muted"
+            >
+              {{ t('members.tokens.none') }}
+            </p>
+            <ul
+              v-else
+              class="list-disc space-y-1 ps-5"
+              data-account-impact-tokens
+            >
+              <li
+                v-for="token in impact.tokens"
+                :key="token.id"
+              >
+                <bdi>{{ token.name }}</bdi>
+                <span class="text-muted">（{{ t(`tokens.type.${token.type}`) }} · <bdi>{{ token.project.name }}</bdi>）</span>
+              </li>
+            </ul>
+          </div>
+          <div
+            v-if="impact.unmanagedProjects.length"
+            class="space-y-1"
+            data-account-impact-unmanaged
+          >
+            <p class="font-medium text-highlighted">
+              {{ t('adminAccounts.deactivate.unmanaged') }}
+            </p>
+            <ul class="list-disc space-y-1 ps-5">
+              <li
+                v-for="project in impact.unmanagedProjects"
+                :key="project.id"
+              >
+                <bdi>{{ project.name }}</bdi>
+              </li>
+            </ul>
+          </div>
+        </template>
+      </div>
+    </WbConfirmDialog>
   </WorkbenchPage>
 </template>

@@ -2,12 +2,10 @@
 import { computed, onMounted, watch } from 'vue'
 import { navigateTo, useI18n, useRoute } from '#imports'
 import type { NavigationMenuItem } from '@nuxt/ui'
-import type { CredentialView } from '../../../src/platform/repositories/store'
 import WorkbenchPage from '../../components/workbench/WorkbenchPage.vue'
 import WbLoadError from '../../components/workbench/WbLoadError.vue'
 import ProjectStateBadges from '../../components/projects/ProjectStateBadges.vue'
 import { provideProject } from '../../composables/useProject'
-import { useResource } from '../../composables/useResource'
 import { useAccess } from '../../composables/useAccess'
 import { useAction } from '../../composables/useAction'
 import { useWorkbenchFeedback } from '../../composables/useWorkbenchFeedback'
@@ -31,7 +29,7 @@ const access = useAccess()
 const feedback = useWorkbenchFeedback()
 const format = useWorkbenchFormat()
 const slug = computed(() => typeof route.params.slug === 'string' ? route.params.slug : '')
-const context = provideProject(slug, t('project.loadError'))
+const context = provideProject(slug, t('project.loadError'), t('g0.loadError'))
 const { resource, project, membership, isProjectAdmin } = context
 
 const notFound = computed(() => resource.error.value?.statusCode === 404)
@@ -65,13 +63,12 @@ watch([inSetup, section, membership], ([setup, current, member]) => {
 	if (setup && member && !SETUP_SECTIONS.has(current)) void navigateTo(`${base.value}/setup`, { replace: true })
 })
 
-// D226：專案管理者才讀 Git 認證的到期日（連線設定的資料，成員都讀得到，但提醒只給專案管理者）。
-const repository = useResource(
-	async () => (await $fetch<{ repository: { credential: CredentialView | null } | null }>(context.api('/repository'), { cache: 'no-store' })).repository,
-	t('project.loadError'),
-)
-const reminder = computed(() => isProjectAdmin.value ? httpsTokenExpiryReminder(repository.data.value?.credential, Date.now()) : undefined)
-const credentialExpiresAt = computed(() => repository.data.value?.credential?.expiresAt ?? null)
+// D226：專案管理者才讀 Git 認證的到期日（連線設定的資料，成員都讀得到，但提醒只給專案管理者）。G0 頁更新認證之後重新讀同一份
+// （`useProject().repository`），提醒跟著更新。
+const repository = context.repository
+const credential = computed(() => repository.data.value?.repository?.credential)
+const reminder = computed(() => isProjectAdmin.value ? httpsTokenExpiryReminder(credential.value, Date.now()) : undefined)
+const credentialExpiresAt = computed(() => credential.value?.expiresAt ?? null)
 
 watch(isProjectAdmin, (admin) => { if (admin) void repository.refresh() })
 onMounted(() => { void context.refresh() })
@@ -87,6 +84,20 @@ async function becomeAdmin(): Promise<void> {
 	feedback.success(t('project.notMember.claimed'))
 	await context.refresh()
 }
+
+// 封存中的專案不能加成員（D197），所以不提供「把我加成專案管理」；平台管理員可以直接解除封存（29 §7）。
+const unarchiving = useAction()
+async function unarchive(): Promise<void> {
+	const done = await unarchiving.run(() => $fetch(context.api('/unarchive'), { method: 'POST' }), t('projectSettings.unarchive.failed'))
+	if (done === undefined) return
+	feedback.success(t('projectSettings.unarchive.done'))
+	await context.refresh()
+}
+const notMemberActions = computed(() => {
+	if (!access.isAdmin.value || !project.value) return []
+	if (project.value.archived) return [{ label: t('projectSettings.unarchive.submit'), color: 'neutral' as const, variant: 'outline' as const, loading: unarchiving.pending.value, onClick: () => { void unarchive() } }]
+	return [{ label: t('project.notMember.claim'), color: 'neutral' as const, variant: 'outline' as const, loading: claim.pending.value, onClick: () => { void becomeAdmin() } }]
+})
 </script>
 
 <template>
@@ -142,8 +153,8 @@ async function becomeAdmin(): Promise<void> {
             variant="subtle"
             icon="i-lucide-user-round-x"
             :title="t('project.notMember.title')"
-            :description="t('project.notMember.description')"
-            :actions="access.isAdmin.value ? [{ label: t('project.notMember.claim'), color: 'neutral', variant: 'outline', loading: claim.pending.value, onClick: () => { void becomeAdmin() } }] : []"
+            :description="access.isAdmin.value && project.archived ? t('project.notMember.archivedDescription') : t('project.notMember.description')"
+            :actions="notMemberActions"
             data-project-not-member
           />
 
@@ -162,8 +173,8 @@ async function becomeAdmin(): Promise<void> {
             variant="subtle"
             icon="i-lucide-key-round"
             :title="t('project.banner.credentialsFailedTitle')"
-            :description="isProjectAdmin ? t('project.banner.credentialsFailedAdmin') : t('project.banner.credentialsFailed')"
-            :actions="isProjectAdmin ? [{ label: t('project.banner.openConnection'), color: 'neutral', variant: 'outline', to: `${base}/setup` }] : []"
+            :description="project.archived ? t('project.banner.credentialsFailedArchived') : isProjectAdmin ? t('project.banner.credentialsFailedAdmin') : t('project.banner.credentialsFailed')"
+            :actions="isProjectAdmin && !project.archived ? [{ label: t('project.banner.openConnection'), color: 'neutral', variant: 'outline', to: `${base}/setup` }] : []"
             data-project-credentials-failed
           />
           <UAlert
@@ -172,8 +183,8 @@ async function becomeAdmin(): Promise<void> {
             variant="subtle"
             icon="i-lucide-calendar-clock"
             :title="reminder.state === 'expired' ? t('project.banner.tokenExpiredTitle') : t('project.banner.tokenExpiringTitle', { n: reminder.daysLeft }, reminder.daysLeft)"
-            :description="t('project.banner.tokenExpiry', { date: format.date(credentialExpiresAt) })"
-            :actions="[{ label: t('project.banner.openConnection'), color: 'neutral', variant: 'outline', to: `${base}/setup` }]"
+            :description="t('project.banner.tokenExpiry', { date: format.dateTime(credentialExpiresAt, { dateStyle: 'medium', timeZone: 'UTC' }) })"
+            :actions="project.archived ? [] : [{ label: t('project.banner.openConnection'), color: 'neutral', variant: 'outline', to: `${base}/setup` }]"
             :data-credential-expiry="reminder.state"
           />
 

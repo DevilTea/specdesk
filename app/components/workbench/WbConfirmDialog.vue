@@ -17,6 +17,8 @@ const props = defineProps<{
 	/** 要照打的文字；空字串或沒給時不用打。 */
 	confirmText?: string
 	confirmTextLabel?: string
+	/** 還不能確認（例如要列出的影響還沒讀好）。 */
+	confirmDisabled?: boolean
 }>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ confirm: [] }>()
@@ -25,7 +27,7 @@ const { t } = useI18n()
 const formId = `wb-confirm-${useId()}`
 const typed = shallowRef('')
 watch(open, (value) => { if (value) typed.value = '' })
-const canConfirm = computed(() => !props.pending && (!props.confirmText || typed.value === props.confirmText))
+const canConfirm = computed(() => !props.pending && !props.confirmDisabled && (!props.confirmText || typed.value === props.confirmText))
 
 function confirm(): void {
 	if (canConfirm.value) emit('confirm')

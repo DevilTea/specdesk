@@ -513,7 +513,8 @@
       "description": "As a platform administrator you can see that the project exists, but not its content.",
       "claim": "Make me a project administrator",
       "claimed": "You are now a project administrator of this project.",
-      "claimFailed": "Could not make you a project administrator."
+      "claimFailed": "Could not make you a project administrator.",
+      "archivedDescription": "The project is archived, so nobody can be added to it. As a platform administrator you can unarchive it first."
     },
     "summary": "Project summary",
     "slug": "Slug",
@@ -533,14 +534,15 @@
     },
     "banner": {
       "archivedTitle": "This project is archived",
-      "archived": "What you see is the content as it was when the project was archived. It is read-only until a project administrator unarchives it.",
+      "archived": "What you see is the content as it was when the project was archived. It is read-only until a project administrator or a platform administrator unarchives it.",
       "credentialsFailedTitle": "The Git credential stopped working",
       "credentialsFailed": "Writing and merging are paused until a project administrator updates the credential.",
       "credentialsFailedAdmin": "Writing and merging are paused. Update the credential in the connection settings and verify it again.",
       "openConnection": "Open connection settings",
       "tokenExpiringTitle": "The HTTPS token of this project expires in {n} day | The HTTPS token of this project expires in {n} days",
       "tokenExpiredTitle": "The HTTPS token of this project has expired",
-      "tokenExpiry": "Expiry date: {date}. Replace it with a new token in the connection settings before it stops working."
+      "tokenExpiry": "Expiry date: {date}. Replace it with a new token in the connection settings before it stops working.",
+      "credentialsFailedArchived": "The project is archived, so the credential cannot be updated now. Unarchive the project first, then update the credential in the connection settings."
     }
   },
   "permissions": {
@@ -576,7 +578,7 @@
       "failed": "Could not change the roles."
     },
     "tokens": {
-      "open": "Tokens",
+      "open": "Show tokens",
       "title": "Active tokens of {name}",
       "description": "As a project administrator you can revoke a member's token. You cannot create or change it.",
       "none": "No active tokens.",
@@ -588,10 +590,11 @@
       "open": "Remove",
       "title": "Remove {name} from this project?",
       "description": "The member loses access at once. Their tokens for this project stop working.",
-      "affected": "Tokens that stop working",
+      "affected": "These tokens stop working",
       "submit": "Remove member",
       "done": "Removed {name}.",
-      "failed": "Could not remove the member."
+      "failed": "Could not remove the member.",
+      "listFailed": "Could not list the member's tokens. Removing waits until they are listed."
     }
   },
   "roles": {
@@ -628,7 +631,7 @@
   },
   "tokens": {
     "title": "My tokens",
-    "subtitle": "Tokens act for you in this project: an Agent token for your MCP client, a personal token for your own scripts and CI.",
+    "subtitle": "A token acts for you in this project: an Agent token for your MCP client, a personal token for your own scripts and CI.",
     "loadError": "Could not load your tokens.",
     "empty": "You have no tokens in this project yet.",
     "expires": "Expires {date}",
@@ -648,7 +651,11 @@
     "policy": {
       "maxLifetime": "A token lives at most {n} day on this platform. | A token lives at most {n} days on this platform.",
       "elevatedAllowed": "Personal tokens may carry approve, finalize, merge, branch and project administration permissions when you choose them.",
-      "elevatedDenied": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions here."
+      "deniedBy": {
+        "platform": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions: the platform settings forbid it.",
+        "workspace": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions: the Workspace settings of this project forbid it.",
+        "workspace_unreadable": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions for now: the Workspace settings on the default branch cannot be read, so they are treated as forbidding it."
+      }
     },
     "create": {
       "open": "New token",
@@ -670,7 +677,8 @@
     },
     "elevated": {
       "title": "This personal token can approve, finalize or manage",
-      "description": "Anyone holding it can act with these permissions as you, without asking you. Keep it out of shared machines and CI logs, and give it the shortest lifetime that works."
+      "description": "Anyone holding it can act with these permissions as you, without asking you. Keep it out of shared machines and CI logs, and give it the shortest lifetime that works.",
+      "confirm": "Give it these permissions"
     },
     "reveal": {
       "title": "Created the token {name}",
@@ -766,7 +774,7 @@
       "username": "Username",
       "usernameHelp": "Optional. Some Git hosts need the account name with the token.",
       "expiresAt": "Expiry date",
-      "expiresAtHelp": "The date the Git host gave the token. Project administrators are reminded 14 days before.",
+      "expiresAtHelp": "The date the Git host gave the token. specdesk treats the token as expired at 00:00 UTC on that day and reminds project administrators 14 days before.",
       "noExpiry": "Not given",
       "expired": "Expired",
       "expiresIn": "Expires in {n} day | Expires in {n} days",
@@ -789,10 +797,16 @@
       "importWarning": "This key may give access to every repo its account can reach. If this server is compromised, that whole account is exposed, and taking access away from specdesk means replacing the same key everywhere else it is used. A key generated by specdesk, registered as a deploy key, reaches only this repo.",
       "importConfirm": "Import anyway",
       "privateKey": "Private key",
-      "token": "Token",
+      "token": "Access token",
       "submit": "Save credential",
       "saved": "Saved the credential.",
-      "failed": "Could not save the credential."
+      "failed": "Could not save the credential.",
+      "replaceOpen": "Replace credential",
+      "replaceTitle": "Replace the credential?",
+      "replaceSsh": "The current key stops working at once. Fetching and merging fail until the new public key is registered on the Git host and the access is checked again.",
+      "replaceToken": "The current token stops being used at once. If the new one does not work, fetching and merging fail until the access is checked again with a working token.",
+      "replaceConfirm": "Replace credential",
+      "expiresAtUtc": "{date} (00:00 UTC)"
     },
     "verify": {
       "title": "4. Check read and write",
@@ -876,7 +890,8 @@
       "displayName": "Display name",
       "email": "Email",
       "admin": "Platform administrator",
-      "adminHelp": "Manages accounts and projects. Does not see project content unless added to a project."
+      "adminHelp": "Manages accounts and projects. Does not see project content unless added to a project.",
+      "role": "Platform role"
     },
     "create": {
       "open": "New account",
@@ -901,10 +916,13 @@
     "deactivate": {
       "open": "Deactivate",
       "title": "Deactivate {name}?",
-      "description": "Their sessions end at once and they cannot sign in. Their project memberships stay and work again when the account is restored.",
+      "description": "Their sessions end at once and they cannot sign in. Their tokens below are revoked and do not come back when the account is restored. Their project memberships stay and work again after a restore.",
       "submit": "Deactivate",
       "done": "Deactivated {name}.",
-      "failed": "Could not deactivate the account."
+      "failed": "Could not deactivate the account.",
+      "impactFailed": "Could not list what deactivating affects. Deactivating waits until it is listed.",
+      "tokens": "These tokens are revoked",
+      "unmanaged": "Projects left without an administrator"
     },
     "restore": {
       "open": "Restore",
@@ -946,8 +964,11 @@
       "typeName": "Type {name} to confirm",
       "submit": "Delete project",
       "done": "Deleted {name}.",
-      "failed": "Could not delete the project."
-    }
+      "failed": "Could not delete the project.",
+      "leftoverTitle": "{name} is deleted, but some remote backups are left",
+      "leftover": "These backup refs could not be deleted on the Git host. Delete them there by hand."
+    },
+    "unarchived": "Unarchived {name}."
   },
   "adminSettings": {
     "title": "Platform settings",

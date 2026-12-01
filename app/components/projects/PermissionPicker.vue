@@ -10,6 +10,8 @@ import { CONTENT_ACTIONS, CONTENT_CATEGORIES, PROCESS_PERMISSION_KEYS, inPermiss
  * - `selectable`：可以勾的 key（例如 token 的權限上限）；其他的 key 停用。沒給時全部可以勾。
  * - `marked`：要特別標出的 key（個人 token 的「不能授予 Agent token 的權限」，D198 的警告），旁邊加上 `markLabel`。
  * - `disabled`：整張表唯讀（例如封存中，或我沒有專案管理）。
+ *
+ * 每個 key 是一個切換按鈕（`aria-pressed`），至少 24px、觸控 44px（Rule 01a116f0-9461-77fe-8ce2-ee89ba0d4ef0；勾選框只有 16px）。
  */
 const props = defineProps<{
 	legend: string
@@ -29,10 +31,11 @@ function enabled(key: string): boolean {
 	return !props.disabled && (selectableSet.value?.has(key) ?? true)
 }
 
-function toggle(key: ProjectPermissionKey, value: boolean | 'indeterminate'): void {
+function toggle(key: ProjectPermissionKey): void {
+	if (!enabled(key)) return
 	const next = new Set<string>(model.value)
-	if (value === true) next.add(key)
-	else next.delete(key)
+	if (next.has(key)) next.delete(key)
+	else next.add(key)
 	model.value = inPermissionOrder(next)
 }
 
@@ -87,13 +90,22 @@ const rows = computed(() => CONTENT_CATEGORIES.map(category => ({
               :key="key"
               class="px-2 py-1.5"
             >
-              <UCheckbox
-                :model-value="chosen.has(key)"
-                :disabled="!enabled(key)"
+              <button
+                type="button"
+                class="inline-flex size-(--wb-target) items-center justify-center rounded-md border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
+                :class="chosen.has(key) ? 'border-primary bg-primary/10 text-primary' : 'border-default text-dimmed hover:bg-elevated/50'"
+                :aria-pressed="chosen.has(key)"
                 :aria-label="key"
+                :disabled="!enabled(key)"
                 :data-permission="key"
-                @update:model-value="value => toggle(key, value)"
-              />
+                @click="toggle(key)"
+              >
+                <UIcon
+                  :name="chosen.has(key) ? 'i-lucide-check' : 'i-lucide-minus'"
+                  class="size-4"
+                  aria-hidden="true"
+                />
+              </button>
             </td>
           </tr>
         </tbody>
@@ -105,19 +117,26 @@ const rows = computed(() => CONTENT_CATEGORIES.map(category => ({
         :key="key"
         class="flex items-center gap-2"
       >
-        <UCheckbox
-          :model-value="chosen.has(key)"
+        <button
+          type="button"
+          class="flex min-h-(--wb-target) w-full items-center gap-2 rounded-md border px-2 py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
+          :class="chosen.has(key) ? 'border-primary bg-primary/10 text-highlighted' : 'border-default text-default hover:bg-elevated/50'"
+          :aria-pressed="chosen.has(key)"
           :disabled="!enabled(key)"
           :data-permission="key"
-          @update:model-value="value => toggle(key, value)"
+          @click="toggle(key)"
         >
-          <template #label>
-            <span
-              class="font-mono text-xs"
-              translate="no"
-            >{{ key }}</span>
-          </template>
-        </UCheckbox>
+          <UIcon
+            :name="chosen.has(key) ? 'i-lucide-square-check' : 'i-lucide-square'"
+            class="size-4 shrink-0"
+            :class="chosen.has(key) ? 'text-primary' : 'text-dimmed'"
+            aria-hidden="true"
+          />
+          <span
+            class="font-mono text-xs"
+            translate="no"
+          >{{ key }}</span>
+        </button>
       </li>
     </ul>
     <p

@@ -513,7 +513,8 @@
       "description": "你是平台管理員，看得到這個專案存在，但看不到它的內容。",
       "claim": "把我加成專案管理",
       "claimed": "你已經是這個專案的專案管理。",
-      "claimFailed": "無法把你加成專案管理。"
+      "claimFailed": "無法把你加成專案管理。",
+      "archivedDescription": "這個專案已經封存，不能加入任何人。你是平台管理員，可以先解除封存。"
     },
     "summary": "專案摘要",
     "slug": "slug",
@@ -533,14 +534,15 @@
     },
     "banner": {
       "archivedTitle": "這個專案已經封存",
-      "archived": "內容是封存當時的狀態，在專案管理解除封存之前都是唯讀。",
+      "archived": "內容是封存當時的狀態，在專案管理或平台管理員解除封存之前都是唯讀。",
       "credentialsFailedTitle": "Git 認證失效",
       "credentialsFailed": "寫入和 merge 暫停，等專案管理更新認證。",
       "credentialsFailedAdmin": "寫入和 merge 暫停。請到連線設定更新認證，再驗證一次。",
       "openConnection": "開啟連線設定",
       "tokenExpiringTitle": "這個專案的 HTTPS token 再 {n} 天到期 | 這個專案的 HTTPS token 再 {n} 天到期",
       "tokenExpiredTitle": "這個專案的 HTTPS token 已經到期",
-      "tokenExpiry": "到期日：{date}。請在失效前到連線設定換成新的 token。"
+      "tokenExpiry": "到期日：{date}。請在失效前到連線設定換成新的 token。",
+      "credentialsFailedArchived": "專案已經封存，現在不能更新認證。請先解除封存，再到連線設定更新認證。"
     }
   },
   "permissions": {
@@ -576,7 +578,7 @@
       "failed": "無法修改職責。"
     },
     "tokens": {
-      "open": "Token",
+      "open": "查看 token",
       "title": "{name} 目前有效的 token",
       "description": "專案管理可以撤銷成員的 token，但不能建立或調整。",
       "none": "沒有有效的 token。",
@@ -588,10 +590,11 @@
       "open": "移除",
       "title": "要把 {name} 移出這個專案嗎？",
       "description": "成員立即失去存取，他在這個專案的 token 也跟著失效。",
-      "affected": "會失效的 Token",
+      "affected": "會失效的 token",
       "submit": "移除成員",
       "done": "已移除 {name}。",
-      "failed": "無法移除成員。"
+      "failed": "無法移除成員。",
+      "listFailed": "無法列出成員的 token；列出之前不能移除。"
     }
   },
   "roles": {
@@ -628,7 +631,7 @@
   },
   "tokens": {
     "title": "我的 token",
-    "subtitle": "Token 在這個專案代表你：Agent token 給你的 MCP 用戶端，個人 token 給你自己的腳本和 CI。",
+    "subtitle": "token 在這個專案代表你：Agent token 給你的 MCP 用戶端，個人 token 給你自己的腳本和 CI。",
     "loadError": "無法載入你的 token。",
     "empty": "你在這個專案還沒有 token。",
     "expires": "{date} 到期",
@@ -648,7 +651,11 @@
     "policy": {
       "maxLifetime": "這個平台的 token 最長有效 {n} 天。 | 這個平台的 token 最長有效 {n} 天。",
       "elevatedAllowed": "個人 token 可以明確選擇核准、定案、merge、分支和專案管理等權限。",
-      "elevatedDenied": "這裡的個人 token 不能帶核准、定案、merge、分支和專案管理等權限。"
+      "deniedBy": {
+        "platform": "個人 token 不能帶核准、定案、merge、分支和專案管理等權限：平台設定禁止。",
+        "workspace": "個人 token 不能帶核准、定案、merge、分支和專案管理等權限：這個專案的 Workspace 設定禁止。",
+        "workspace_unreadable": "個人 token 暫時不能帶核准、定案、merge、分支和專案管理等權限：預設分支上的 Workspace 設定讀不到，所以照禁止處理。"
+      }
     },
     "create": {
       "open": "新增 token",
@@ -670,7 +677,8 @@
     },
     "elevated": {
       "title": "這個個人 token 可以核准、定案或管理",
-      "description": "拿到它的人不必問你，就能以你的身分使用這些權限。不要放在共用的機器或 CI 的紀錄裡，效期設成夠用的最短時間。"
+      "description": "拿到它的人不必問你，就能以你的身分使用這些權限。不要放在共用的機器或 CI 的紀錄裡，效期設成夠用的最短時間。",
+      "confirm": "仍然給它這些權限"
     },
     "reveal": {
       "title": "已建立 token {name}",
@@ -766,7 +774,7 @@
       "username": "帳號名稱",
       "usernameHelp": "選填。有些 Git 主機要和 token 一起提供帳號名稱。",
       "expiresAt": "到期日",
-      "expiresAtHelp": "Git 主機給這個 token 的到期日。到期前 14 天開始提醒專案管理。",
+      "expiresAtHelp": "Git 主機給這個 token 的到期日。specdesk 把那天的 UTC 00:00 當成到期時間，到期前 14 天開始提醒專案管理。",
       "noExpiry": "未填",
       "expired": "已到期",
       "expiresIn": "{n} 天後到期 | {n} 天後到期",
@@ -789,10 +797,16 @@
       "importWarning": "這把金鑰可能讓人存取它的帳號能碰到的每一個 repo。這台伺服器被入侵時，整個帳號都會外洩；要收回 specdesk 的存取，也得在其他用到同一把金鑰的地方全部更換。specdesk 產生、註冊成「deploy key」的金鑰只能存取這個 repo。",
       "importConfirm": "仍然匯入",
       "privateKey": "私鑰",
-      "token": "Token",
+      "token": "存取 token",
       "submit": "儲存認證",
       "saved": "已儲存認證。",
-      "failed": "無法儲存認證。"
+      "failed": "無法儲存認證。",
+      "replaceOpen": "更換認證",
+      "replaceTitle": "要更換認證嗎？",
+      "replaceSsh": "目前的金鑰立即失效。在 Git 主機註冊新的公鑰、重新驗證之前，同步和 merge 都會失敗。",
+      "replaceToken": "目前的 token 立即停用。新的 token 不能用時，在換成可用的 token 並重新驗證之前，同步和 merge 都會失敗。",
+      "replaceConfirm": "更換認證",
+      "expiresAtUtc": "{date}（UTC 00:00）"
     },
     "verify": {
       "title": "4. 驗證讀寫",
@@ -876,7 +890,8 @@
       "displayName": "顯示名稱",
       "email": "電子郵件",
       "admin": "平台管理員",
-      "adminHelp": "管理帳號和專案；沒有加入專案時看不到專案內容。"
+      "adminHelp": "管理帳號和專案；沒有加入專案時看不到專案內容。",
+      "role": "平台身分"
     },
     "create": {
       "open": "新增帳號",
@@ -901,10 +916,13 @@
     "deactivate": {
       "open": "停用",
       "title": "要停用 {name} 嗎？",
-      "description": "他的工作階段立即結束，也不能再登入。專案成員資格保留，恢復帳號後照常生效。",
+      "description": "他的工作階段立即結束，也不能再登入。下面列出的 token 會被撤銷，恢復帳號後也不會回來。專案成員資格保留，恢復後照常生效。",
       "submit": "停用",
       "done": "已停用 {name}。",
-      "failed": "無法停用帳號。"
+      "failed": "無法停用帳號。",
+      "impactFailed": "無法列出停用會影響什麼；列出之前不能停用。",
+      "tokens": "會被撤銷的 token",
+      "unmanaged": "會變成沒有專案管理的專案"
     },
     "restore": {
       "open": "恢復",
@@ -946,8 +964,11 @@
       "typeName": "輸入 {name} 確認",
       "submit": "刪除專案",
       "done": "已刪除 {name}。",
-      "failed": "無法刪除專案。"
-    }
+      "failed": "無法刪除專案。",
+      "leftoverTitle": "{name} 已經刪除，但遠端還留著一些備份",
+      "leftover": "這些備份的 ref 在 Git 主機上刪不掉，請到 Git 主機手動刪除。"
+    },
+    "unarchived": "已解除封存 {name}。"
   },
   "adminSettings": {
     "title": "平台設定",

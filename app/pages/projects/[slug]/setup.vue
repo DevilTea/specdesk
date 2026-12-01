@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { navigateTo, useI18n } from '#imports'
-import type { RepositoryView } from '../../../../src/platform/repositories/store'
 import type { ProjectView } from '../../../../src/platform/projects/service'
 import WbChoiceGroup from '../../../components/workbench/WbChoiceGroup.vue'
 import WbLoadError from '../../../components/workbench/WbLoadError.vue'
 import WbConfirmDialog from '../../../components/workbench/WbConfirmDialog.vue'
 import { useProject } from '../../../composables/useProject'
-import { useResource } from '../../../composables/useResource'
 import { useAction } from '../../../composables/useAction'
 import { useWorkbenchFeedback } from '../../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../../composables/useWorkbenchFormat'
@@ -34,8 +32,8 @@ const context = useProject()
 const feedback = useWorkbenchFeedback()
 const format = useWorkbenchFormat()
 
-type RepositoryRead = Readonly<{ project: ProjectView; repository: RepositoryView | null; fetch: Readonly<{ at: string; ok: boolean; failure?: string }> | null }>
-const state = useResource(() => $fetch<RepositoryRead>(context.api('/repository'), { cache: 'no-store' }), t('g0.loadError'))
+// 外殼的 D226 提醒讀的是同一份（`useProject().repository`）：更新認證或重新驗證之後重新讀，提醒跟著更新。
+const state = context.repository
 onMounted(() => { void state.refresh() })
 
 const repository = computed(() => state.data.value?.repository ?? null)
@@ -54,15 +52,31 @@ const fetchMinutes = shallowRef<number | ''>('')
 const backups = shallowRef(true)
 const botName = shallowRef('')
 const botEmail = shallowRef('')
-watch(repository, (value) => {
+/**
+ * 表單的欄位從伺服器的值帶入：第一次讀到時全部帶入，之後只在那一組儲存成功時帶入那一組。重新讀取（例如驗證之後、重新連上
+ * 伺服器）不會蓋掉還沒儲存的修改。
+ */
+type FieldGroup = 'remote' | 'override' | 'operations'
+function syncFields(groups: readonly FieldGroup[]): void {
+	const value = repository.value
 	if (!value) return
-	remoteUrl.value = value.remoteUrl
-	workspacePath.value = value.workspacePath
-	overrideBranch.value = value.defaultBranchOverride ?? ''
-	fetchMinutes.value = value.fetchIntervalOverride === null ? '' : Math.round(value.fetchIntervalOverride / 60)
-	backups.value = value.changeSetBackups
-	botName.value = value.botIdentity?.name ?? ''
-	botEmail.value = value.botIdentity?.email ?? ''
+	if (groups.includes('remote')) {
+		remoteUrl.value = value.remoteUrl
+		workspacePath.value = value.workspacePath
+	}
+	if (groups.includes('override')) overrideBranch.value = value.defaultBranchOverride ?? ''
+	if (groups.includes('operations')) {
+		fetchMinutes.value = value.fetchIntervalOverride === null ? '' : Math.round(value.fetchIntervalOverride / 60)
+		backups.value = value.changeSetBackups
+		botName.value = value.botIdentity?.name ?? ''
+		botEmail.value = value.botIdentity?.email ?? ''
+	}
+}
+let synced = false
+watch(repository, (value) => {
+	if (!value || synced) return
+	synced = true
+	syncFields(['remote', 'override', 'operations'])
 }, { immediate: true })
 
 const configuring = useAction()
@@ -72,6 +86,7 @@ async function saveRemote(): Promise<void> {
 	feedback.success(t('g0.remote.saved'))
 	scanned.value = undefined
 	await state.refresh()
+	syncFields(['remote'])
 }
 
 // ---- 2. SSH 主機金鑰（D201） ----
@@ -120,6 +135,10 @@ const httpsToken = shallowRef('')
 const httpsUsername = shallowRef('')
 const httpsExpires = shallowRef('')
 const importConfirmOpen = shallowRef(false)
+/** 已經有認證時，更換的表單收在「更換認證」後面，送出前要確認（舊的金鑰或 token 立即失效）。 */
+const replacing = shallowRef(false)
+const replaceConfirmOpen = shallowRef(false)
+const formShown = computed(() => !credential.value || replacing.value)
 const settingCredential = useAction()
 const credentialReady = computed(() => {
 	if (choice.value === 'ssh_import') return privateKey.value.trim() !== ''
@@ -129,9 +148,17 @@ const credentialReady = computed(() => {
 
 function submitCredential(): void {
 	if (!credentialReady.value) return
+	// 換掉現有的認證：舊的金鑰或 token 立即失效，要先確認（匯入私鑰時同一個確認框也帶 D27 的警告）。
+	if (credential.value) replaceConfirmOpen.value = true
 	// D27：匯入既有私鑰之前先明確警告風險。
-	if (choice.value === 'ssh_import') importConfirmOpen.value = true
+	else if (choice.value === 'ssh_import') importConfirmOpen.value = true
 	else void saveCredential()
+}
+
+function cancelReplace(): void {
+	replacing.value = false
+	privateKey.value = ''
+	httpsToken.value = ''
 }
 
 async function saveCredential(): Promise<void> {
@@ -145,7 +172,9 @@ async function saveCredential(): Promise<void> {
 	privateKey.value = ''
 	httpsToken.value = ''
 	importConfirmOpen.value = false
+	replaceConfirmOpen.value = false
 	if (!done) return
+	replacing.value = false
 	feedback.success(t('g0.credential.saved'))
 	await state.refresh()
 }
@@ -174,6 +203,7 @@ async function saveOverride(): Promise<void> {
 	if (!done) return
 	feedback.success(t('g0.verify.overrideSaved'))
 	await state.refresh()
+	syncFields(['override'])
 }
 
 // ---- 5. clone ----
@@ -196,6 +226,7 @@ async function saveOperations(): Promise<void> {
 	if (!done) return
 	feedback.success(t('g0.operations.saved'))
 	await state.refresh()
+	syncFields(['operations'])
 }
 </script>
 
@@ -431,7 +462,7 @@ async function saveOperations(): Promise<void> {
               {{ t('g0.credential.expiresAt') }}
             </dt>
             <dd data-g0-credential-expires>
-              {{ credential.expiresAt ? format.date(credential.expiresAt) : t('g0.credential.noExpiry') }}
+              {{ credential.expiresAt ? t('g0.credential.expiresAtUtc', { date: format.dateTime(credential.expiresAt, { dateStyle: 'medium', timeZone: 'UTC' }) }) : t('g0.credential.noExpiry') }}
               <UBadge
                 v-if="expiry"
                 :color="expiry.state === 'expired' ? 'error' : 'warning'"
@@ -453,8 +484,17 @@ async function saveOperations(): Promise<void> {
           {{ t('g0.credential.none') }}
         </p>
 
+        <UButton
+          v-if="editable && choices.length && !formShown"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-replace"
+          :label="t('g0.credential.replaceOpen')"
+          data-g0-credential-replace
+          @click="replacing = true"
+        />
         <form
-          v-if="editable && choices.length"
+          v-if="editable && choices.length && formShown"
           class="space-y-3"
           data-g0-credential-form
           @submit.prevent="submitCredential"
@@ -525,13 +565,22 @@ async function saveOperations(): Promise<void> {
               />
             </UFormField>
           </template>
-          <UButton
-            type="submit"
-            :label="t('g0.credential.submit')"
-            :loading="settingCredential.pending.value"
-            :disabled="!credentialReady"
-            data-g0-credential-submit
-          />
+          <div class="flex flex-wrap gap-2">
+            <UButton
+              type="submit"
+              :label="t('g0.credential.submit')"
+              :loading="settingCredential.pending.value"
+              :disabled="!credentialReady"
+              data-g0-credential-submit
+            />
+            <UButton
+              v-if="credential"
+              color="neutral"
+              variant="outline"
+              :label="t('common.cancel')"
+              @click="cancelReplace"
+            />
+          </div>
         </form>
       </div>
 
@@ -729,6 +778,25 @@ async function saveOperations(): Promise<void> {
       </form>
     </template>
 
+    <WbConfirmDialog
+      v-model:open="replaceConfirmOpen"
+      :title="t('g0.credential.replaceTitle')"
+      :description="transport === 'ssh' ? t('g0.credential.replaceSsh') : t('g0.credential.replaceToken')"
+      :confirm-label="t('g0.credential.replaceConfirm')"
+      danger
+      :pending="settingCredential.pending.value"
+      data-g0-replace-confirm
+      @confirm="saveCredential"
+    >
+      <UAlert
+        v-if="choice === 'ssh_import'"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        :title="t('g0.credential.importWarningTitle')"
+        :description="t('g0.credential.importWarning')"
+      />
+    </WbConfirmDialog>
     <WbConfirmDialog
       v-model:open="importConfirmOpen"
       :title="t('g0.credential.importWarningTitle')"

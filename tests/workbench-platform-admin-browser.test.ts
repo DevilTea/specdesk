@@ -155,7 +155,7 @@ describe('platform administration and project settings in the browser (P0-18)', 
 			expect(await page.locator('[data-setting="SPECDESK_HOME"]').textContent()).toContain(server.home)
 			expect(await page.content()).not.toContain(process.env.SPECDESK_SECRET_KEY!)
 		}
-		finally { await context.close() }
+		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 	}, 90_000)
 
 	it('keeps platform administration away from an account that is not a platform administrator', async () => {
@@ -169,12 +169,15 @@ describe('platform administration and project settings in the browser (P0-18)', 
 			await page.locator('[data-load-error]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-setting]').count()).toBe(0)
 		}
-		finally { await context.close() }
+		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 	}, 90_000)
 })
 
 describe('the HTTPS token expiry reminder (D226)', () => {
 	const DAY = 86_400_000
+	/** 等外殼讀完連線設定（提醒照它算）。 */
+	const repositoryResponse = (page: Page) => page.waitForResponse(response => new URL(response.url()).pathname === `/api/projects/${server.project.slug}/repository` && response.request().method() === 'GET', { timeout: 15_000 })
+
 	/** 讓專案的連線設定回答一把 HTTPS token，到期日是現在加上 `days` 天。 */
 	async function httpsTokenExpiringIn(page: Page, days: number): Promise<string> {
 		const expiresAt = new Date(Date.now() + days * DAY).toISOString()
@@ -192,14 +195,17 @@ describe('the HTTPS token expiry reminder (D226)', () => {
 			const { context, page } = await signedIn(server.account)
 			try {
 				await httpsTokenExpiringIn(page, days)
+				const repositoryRead = repositoryResponse(page)
 				await go(page, `/projects/${server.project.slug}`)
 				await page.locator('[data-project-permissions]').waitFor({ timeout: 15_000 })
+				await repositoryRead
 				if (expected) {
 					await page.locator(`[data-credential-expiry="${expected}"]`).waitFor({ timeout: 15_000 })
 					if (expected === 'soon') expect(await page.locator('[data-credential-expiry]').textContent(), `${days} days`).toContain(`expires in ${Math.ceil(days)} day`)
 				}
 				else {
-					await page.waitForTimeout(500)
+					// 連線設定已經讀到（上面等過回應），提醒照它算出來：下一個畫面更新之後就不會再出現。
+					await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 					expect(await page.locator('[data-credential-expiry]').count(), `${days} days`).toBe(0)
 				}
 				// 到期日在連線設定一律顯示。
@@ -207,7 +213,7 @@ describe('the HTTPS token expiry reminder (D226)', () => {
 				await page.locator('[data-g0-credential-expires]').waitFor({ timeout: 15_000 })
 				expect(await page.locator('[data-g0-credential-expires]').textContent()).toMatch(/\d{4}/u)
 			}
-			finally { await context.close() }
+			finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 		}
 	}, 180_000)
 
@@ -217,12 +223,15 @@ describe('the HTTPS token expiry reminder (D226)', () => {
 		const { context, page } = await signedIn(reader)
 		try {
 			await httpsTokenExpiringIn(page, 3)
-			await go(page, `/projects/${server.project.slug}`)
-			await page.locator('[data-project-permissions]').waitFor({ timeout: 15_000 })
-			await page.waitForTimeout(500)
+			// 讓非專案管理者也讀一次連線設定（他打開 G0 頁時會讀），提醒仍然不出現。
+			const repositoryRead = repositoryResponse(page)
+			await go(page, `/projects/${server.project.slug}/setup`)
+			await page.locator('[data-g0-credential-expires]').waitFor({ timeout: 15_000 })
+			await repositoryRead
+			await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 			expect(await page.locator('[data-credential-expiry]').count()).toBe(0)
 		}
-		finally { await context.close() }
+		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 	}, 90_000)
 })
 
@@ -257,8 +266,18 @@ describe('personal tokens with elevated permissions (D198)', () => {
 			expect(await page.locator('[data-token-elevated-warning]').count()).toBe(0)
 			await page.locator(ADMIN_KEY).click()
 			await page.locator('[data-token-elevated-warning]').waitFor({ timeout: 5_000 })
+			// 比照 D27 匯入私鑰的警告（22 §1.2）：送出前要再確認一次，確認之前不會送出。
+			let posted = 0
+			await page.route(`**/api/projects/${server.project.slug}/tokens`, async (route) => {
+				if (route.request().method() === 'POST') posted++
+				await route.fallback()
+			})
+			await page.locator('[data-token-name]').fill('elevated script')
+			await page.locator('[data-token-submit]').click()
+			await page.getByRole('button', { name: 'Give it these permissions' }).waitFor()
+			expect(posted).toBe(0)
 		}
-		finally { await context.close() }
+		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 	}, 90_000)
 
 	it('keeps those keys out of a personal token when the effective policy forbids them', async () => {
@@ -270,6 +289,6 @@ describe('personal tokens with elevated permissions (D198)', () => {
 			expect(await page.locator(ADMIN_KEY).isDisabled()).toBe(true)
 			expect(await page.locator('[data-token-policy]').textContent()).toContain('cannot carry')
 		}
-		finally { await context.close() }
+		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 	}, 90_000)
 })
