@@ -28,6 +28,8 @@ export type AccessSession = Readonly<{
 	credential: 'session' | 'token'
 	workspaceRoot: string
 	hint: string
+	/** 過渡期路由服務的專案（P0-17 起每個專案有自己的 MCP 端點 `/projects/<slug>/mcp`）。 */
+	project?: Readonly<{ slug: string }> | null
 }>
 
 const session = shallowRef<AccessSession>()

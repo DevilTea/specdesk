@@ -9,7 +9,7 @@ import { getServerRuntime } from './runtime'
 /**
  * Workspace 設定的 HTTP 介面（P0-15，給 P0-18 的 Workbench；20 §6、D56：有「Workspace 配置：撰寫」權限的成員可以在
  * Workbench 修改配置，一樣落在變更集裡、要核准並 merge）。P0-17 的 MCP 工具呼叫同一個服務
- * （`WorkspaceSettingsService.configure`）。
+ * （`WorkspaceSettingsService.configure`），用同一份 body schema（`src/mcp/tools.ts`）。
  *
  * 和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的 session cookie（改變狀態的請求要帶 `Origin`）或那個專案的 Bearer
  * token；所有成員都能讀（D122），不是成員的人（包括沒有加進專案的平台管理員）得到 404。
@@ -28,7 +28,8 @@ export type HttpWorkspaceSettingsServices = Readonly<{ workspaceSettings: () => 
 
 const defaults: HttpWorkspaceSettingsServices = { workspaceSettings: () => getServerRuntime().workspaceSettings }
 
-const configureSchema = z.object({
+/** 請求 body 的 schema（MCP 的 Workspace 配置寫入工具用同一份，`src/mcp/tools.ts`）。 */
+export const configureSchema = z.object({
 	change: z.object({ op: z.enum(SETTINGS_CHANGE_OPS) }).passthrough(),
 	expectedRevision: z.string().max(200).optional(),
 }).strict()

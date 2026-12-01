@@ -2,7 +2,7 @@ import type { PermissionKey } from './keys'
 import type { MemberLabel } from './labels'
 
 /**
- * Authenticated principals (accepted identity decision 1). Every request on `/api/*` and `/mcp`
+ * Authenticated principals (accepted identity decision 1). Every request on `/api/*` and `/projects/<slug>/mcp`
  * resolves to exactly one principal or to none; the shared application layer authorizes and
  * stamps from it, so transports never decide permissions themselves.
  */

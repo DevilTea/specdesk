@@ -14,7 +14,7 @@ import membersGetRoute from '../server/api/access/members.get'
 import membersPostRoute from '../server/api/access/members.post'
 import accessPresetsGetRoute from '../server/api/access-presets/index.get'
 import accessPresetsPutRoute from '../server/api/access-presets/index.put'
-import mcpRoute from '../server/routes/mcp'
+import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { cliActor } from '../src/cli/platform-database'
 import { runAccessCommand } from '../src/cli/access'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
@@ -56,7 +56,7 @@ function buildApp() {
 	router.post('/api/access/members', membersPostRoute)
 	router.get('/api/access-presets', accessPresetsGetRoute)
 	router.put('/api/access-presets', accessPresetsPutRoute)
-	router.use('/mcp', mcpRoute)
+	router.use('/projects/:slug/mcp', projectMcpRoute)
 	app.use(router)
 	return app
 }
@@ -225,8 +225,9 @@ describe('MCP writes after the archive (D185)', () => {
 		const accounts = await getAccountService()
 		const owner = await provisionAccount(root, { nickname: 'mcp-owner', preset: 'owner', admin: true, accounts })
 		const agent = await provisionToken(root, { nickname: 'mcp-agent', kind: 'agent', preset: 'editor' })
-		const url = new URL(`${origin}/mcp`)
-		const body = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'acquire_lock', arguments: { resources: [{ kind: 'workspace', key: 'workspace' }] } } })
+		// P0-17：依專案的端點；body 讀完之後才讀專案的狀態，封存之後沒有列出的工具照樣得到狀態的拒絕。
+		const url = new URL(`${origin}/projects/${g0.slug}/mcp`)
+		const body = JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'open_change_set', arguments: { title: '封存之後' } } })
 		const outcome = await new Promise<Readonly<{ status: number; text: string }>>((resolve, reject) => {
 			const req = httpRequest({ host: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: { 'authorization': `Bearer ${agent}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream', 'transfer-encoding': 'chunked' } }, (res) => {
 				let text = ''
@@ -240,7 +241,9 @@ describe('MCP writes after the archive (D185)', () => {
 			}, 300)
 		})
 		expect(outcome.status, outcome.text).toBe(200)
-		expect(JSON.parse(outcome.text)).toMatchObject({ jsonrpc: '2.0', id: 7, result: { isError: true, structuredContent: { code: 'project.archived' } } })
+		// SDK 可能用 SSE 回應（`event: message` 加 `data:`）。
+		const data = outcome.text.split('\n').find(line => line.startsWith('data: '))?.slice(6) ?? outcome.text
+		expect(JSON.parse(data)).toMatchObject({ jsonrpc: '2.0', id: 7, result: { isError: true, structuredContent: { code: 'project.archived' } } })
 		await getServerRuntime().lifecycle.unarchive(projectId, actorOf(owner.id))
 	})
 })

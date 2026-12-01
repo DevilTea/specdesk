@@ -17,7 +17,7 @@ import { diagnostics } from '../../src/logging/diagnostics'
  *   開啟（含交易日誌的復原）。
  * - 實例守衛完成後開始定期 fetch（`src/server/projects/fetcher.ts`，23 §2 第 6 點），並照遠端 Git 確定崩潰前結果不明的 merge
  *   （`src/server/projects/merge.ts`，23 §5 第 5 點）。
- * - 還沒有依專案區分的路由（P0-17 之前）服務 `specdesk dev --project <slug>` 指定的專案：CLI 用內部變數
+ * - 還沒有依專案區分的過渡期路由（P0-18 之前；MCP 在 P0-17 改成 `/projects/<slug>/mcp`）服務 `specdesk dev --project <slug>` 指定的專案：CLI 用內部變數
  *   `SPECDESK_DEV_PROJECT` 交給伺服器（不是持久的設定）。指定的專案不存在或沒有人管理時印出提示，不擋啟動：
  *   專案可以在伺服器啟動之後才建立、完成 G0。
  * - 原本的 server hold（`.server-hold.json`）拿掉了：同一個資料目錄只有一個實例由實例守衛負責；CLI 需要的

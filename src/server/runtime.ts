@@ -39,8 +39,8 @@ import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '.
  * P0-09：專案一律由 G0 建立（`projects/setup.ts`），主要 worktree 是資料目錄裡的 clone；`specdesk dev --workspace`
  * 選定開發者 checkout 的過渡做法拿掉了（D25：服務一律自己 clone，不使用開發者現有的 checkout）。
  *
- * 還沒有依專案區分的路由（`/mcp`、`/api/events`、`/api/access/*`、`/api/resources/*`、`/api/locks`、
- * `/api/access-presets`，P0-17 改成 `/projects/<slug>/...`，29 §1）在那之前服務 `specdesk dev --project <slug>`
+ * 還沒有依專案區分的路由（`/api/events`、`/api/access/*`、`/api/resources/*`、`/api/locks`、
+ * `/api/access-presets`，P0-18 改成依專案區分，29 §1；MCP 在 P0-17 改成 `/projects/<slug>/mcp`）在那之前服務 `specdesk dev --project <slug>`
  * 指定的專案（{@link transitionalProject}；伺服器從內部變數 `SPECDESK_DEV_PROJECT` 收到）。沒有指定、專案不存在或
  * 已刪除時，這些路由回 404 `project.not_found`；專案還在設定中時回 409 `project.not_configured`（29 §8）。
  */
@@ -55,6 +55,8 @@ export type ServerRuntime = Readonly<{
 	writeGate: ProjectWriteGate
 	/** 專案服務（平台資料庫）；沒有給時用伺服器共用的那一份。 */
 	projectService: () => Promise<ProjectService>
+	/** 專案的 token 服務；沒有給時用伺服器共用的那一份（P0-17 的 MCP 用它讀撰寫指引）。 */
+	tokens: () => Promise<TokenService>
 	/** G0 的資料（P0-09）。 */
 	repositories: () => Promise<ProjectRepositoryStore>
 	/** 專案的 G0（P0-09，`projects/setup.ts`）。 */
@@ -76,7 +78,7 @@ export type ServerRuntime = Readonly<{
 export type ServerRuntimeOptions = Readonly<{
 	/** `SPECDESK_HOME`；預設從環境變數解析。 */
 	dataDirectory?: string
-	/** 還沒有依專案區分的路由服務的專案（slug 或 ID，`SPECDESK_DEV_PROJECT`，P0-17 移除）。 */
+	/** 還沒有依專案區分的路由服務的專案（slug 或 ID，`SPECDESK_DEV_PROJECT`，P0-18 移除）。 */
 	devProject?: string
 	/** 實例守衛完成時 resolve；伺服器一定要給（`instanceGuardReady()`），測試可以省略。 */
 	ready?: Promise<void>
@@ -195,7 +197,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		dataDirectory,
 		serverInstanceId,
 		lookup,
-		...(options.projects ? { projectService: options.projects, writeGate } : {}),
+		...(options.projects ? { projectService: options.projects } : {}),
 		...(options.ready ? { ready: options.ready } : {}),
 		extensions: [changeSets.extension, ...(options.extensions ?? [])],
 	})
@@ -293,6 +295,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		lifecycle,
 		writeGate,
 		projectService,
+		tokens: options.tokens ?? getTokenService,
 		repositories,
 		setup,
 		fetcher,
@@ -323,7 +326,7 @@ export function peekServerRuntime(): ServerRuntime | undefined {
 
 /**
  * 還沒有依專案區分的路由的專案在存取守衛眼中的樣子：ID、目前的狀態（不存在時是 undefined）和專案服務。名稱沿用
- * P0-08 的「過渡期專案」，P0-17 依專案區分路由之後移除。
+ * P0-08 的「過渡期專案」，P0-18 依專案區分路由之後移除。
  */
 export type TransitionalProjectGate = Readonly<{ projectId: string; state: ProjectStateFlags | undefined; projects: ProjectService }>
 
@@ -341,7 +344,7 @@ export async function transitionalProjectGate(): Promise<TransitionalProjectGate
 }
 
 /**
- * 還沒有依專案區分的路由使用的專案 context（`specdesk dev --project` 指定的專案，P0-17 之後移除）。沒有指定、
+ * 還沒有依專案區分的路由使用的專案 context（`specdesk dev --project` 指定的專案，P0-18 之後移除）。沒有指定、
  * 專案不存在或還在設定中（沒有 clone）時 reject。
  */
 export async function transitionalProject(): Promise<ProjectContext> {
@@ -353,10 +356,20 @@ export async function transitionalProject(): Promise<ProjectContext> {
 	return runtime.projects.open(projectId)
 }
 
+const closeHooks = new WeakMap<ServerRuntime, (() => Promise<void>)[]>()
+
+/** runtime 關閉時（{@link closeServerRuntime}）最先執行，例如 P0-17 的 MCP handler 結束進行中的請求。 */
+export function onServerRuntimeClose(runtime: ServerRuntime, close: () => Promise<void>): void {
+	closeHooks.set(runtime, [...(closeHooks.get(runtime) ?? []), close])
+}
+
 /** 停止定期 fetch，關掉所有專案的 context。 */
 export async function closeServerRuntime(): Promise<void> {
 	const runtime = current
 	current = undefined
+	for (const close of (runtime ? closeHooks.get(runtime) : undefined) ?? []) {
+		await close().catch((error: unknown) => diagnostics.warn(`specdesk: closing ${close.name || 'a runtime hook'} failed: ${error instanceof Error ? error.message : String(error)}`))
+	}
 	// 進行中的 merge 先結束（push 到一半不中斷，結果才確定），之後才停 fetch 和變更集。merge 檢查個人 token 的權限時要用
 	// Workspace 的個人 token 政策，所以政策在 merge 結束之後才拿掉。
 	await runtime?.merges.close()

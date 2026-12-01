@@ -306,12 +306,6 @@
         "lastUsed": "最後使用"
       }
     },
-    "mcpAttempts": {
-      "title": "沒有 Token 的 MCP 用戶端",
-      "description": "{n} 個 /mcp 請求沒有有效的 Token。最近一次在 {time}，來自 {agent}。 | {n} 個 /mcp 請求沒有有效的 Token。最近一次在 {time}，來自 {agent}。",
-      "action": "建立 Agent Token",
-      "unknownAgent": "未具名的用戶端"
-    },
     "label": {
       "custom": "自訂"
     },
@@ -461,7 +455,9 @@
       "host_rejected": "此伺服器只回應自己的位址。",
       "origin_rejected": "拒絕來自其他來源的請求。",
       "not_found": "這個位址沒有內容。",
-      "origin_required": "請求沒有標明來自哪個網站，所以被拒絕。"
+      "origin_required": "請求沒有標明來自哪個網站，所以被拒絕。",
+      "too_large": "請求的內容太大。",
+      "internal_error": "伺服器沒辦法完成這個請求，詳細原因已經寫進伺服器的紀錄。"
     },
     "transport": {
       "malformed_payload": "請求內容必須是 JSON 物件。"
@@ -513,7 +509,8 @@
       "unknown_category": "這不是內容分類。",
       "unknown_field": "這不是 Workspace 設定。",
       "unknown_module": "這不是選配模組；核心一律啟用。",
-      "unopenable": "Workspace 設定檔無法開啟。"
+      "unopenable": "Workspace 設定檔無法開啟。",
+      "module_disabled": "這個專案沒有啟用那個模組。"
     },
     "events": {
       "stream_limit": "這個瀏覽器的即時更新連線數已達上限。此分頁改為定期檢查變更。"

@@ -66,4 +66,15 @@ describe('server route table', () => {
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/workspace`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/workspace.post.ts')
 		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
 	})
+
+	it('serves one MCP endpoint per project, next to the project API (P0-17, 29 §1)', async () => {
+		const table = await routeTable()
+		expect(table.map(item => item.route)).toContain('/projects/:slug/mcp')
+		// 過渡期的 /mcp 拿掉了（存取守衛回 404，指向依專案的端點）。
+		expect(table.map(item => item.route)).not.toContain('/mcp')
+		const hit = await nitroLikeApp(table)
+		expect(await hit('POST', '/projects/p/mcp')).toBe('routes/projects/[slug]/mcp.ts')
+		expect(await hit('GET', '/projects/p/mcp')).toBe('routes/projects/[slug]/mcp.ts')
+		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
+	})
 })

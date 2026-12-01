@@ -2,19 +2,15 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createApp, createError, createRouter, defineEventHandler, toWebHandler } from 'h3'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { createLeaseManager } from '../src/application/access/leases'
-import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
-import { createSpecdeskMcpHttpHandler, principalAuthInfo } from '../src/mcp/server'
+import { toolErrorResult } from '../src/mcp/server'
 import { PersistenceError, isPersistenceBusyError, persistenceBusyResult, type FileNativePersistence } from '../src/persistence'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../src/product/workspace-schema'
 import { sendPersistenceBusyError } from '../src/server/persistence-busy'
 import { describeFetchError, isTransientError } from '../app/utils/fetch-error'
 import { isRetryableRead, shouldRetryRead, transientRetryDelay } from '../app/utils/fetch-retry'
-import { AGENT_EDITOR } from './support/access'
 import { openTestPersistence, writeCurrentWorkspace, writeManifest } from './support/workspace-layout'
 
 /**
@@ -176,25 +172,17 @@ describe('persistence.busy transport mapping', () => {
 		expect(other.status).toBe(500)
 	})
 
-	it('answers MCP resource reads with a coded JSON-RPC error', async () => {
+	it('answers MCP tool calls with the coded, retryable persistence.busy result', async () => {
 		const root = await seedWorkspace(CURRENT_WORKSPACE_SCHEMA_VERSION)
-		const app = createWorkspaceApplicationSession(open(root, 150))
-		const handler = createSpecdeskMcpHttpHandler(app, { leases: createLeaseManager() })
-		const client = new Client({ name: 'specdesk-busy-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
-		const transport = new StreamableHTTPClientTransport(new URL('http://specdesk.test/mcp'), {
-			fetch: async (input, init) => handler.fetch(new Request(input, init), { authInfo: principalAuthInfo(AGENT_EDITOR) }),
-		})
-		await client.connect(transport)
+		const reader = open(root, 150)
 		const elsewhere = await holdLockElsewhere(root)
-		try {
-			// 會讀寫儲存的 Tool 隨後續階段的程式碼移出版控（D188），只剩 Resource 讀取會碰到 persistence.busy。
-			await expect(client.readResource({ uri: 'specdesk://workspace' })).rejects.toMatchObject({ code: -32603, data: { code: 'persistence.busy' } })
-		}
-		finally {
-			await elsewhere.release()
-			await client.close()
-			await handler.close()
-		}
+		let caught: unknown
+		try { await reader.workspace.read('workspace') }
+		catch (error) { caught = error }
+		finally { await elsewhere.release() }
+		expect(isPersistenceBusyError(caught)).toBe(true)
+		// P0-17 的 MCP 工具把它換成 `isError` 的結果，structuredContent 和 HTTP 的 503 body 相同。
+		expect(toolErrorResult(caught)).toMatchObject({ isError: true, structuredContent: persistenceBusyResult() })
 	})
 
 	it('lets the Workbench classify a 503 persistence.busy as transient', () => {
