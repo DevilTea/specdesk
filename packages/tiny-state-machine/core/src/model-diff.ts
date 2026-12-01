@@ -9,6 +9,7 @@ import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { getAssertionModels, getVerifiedModel } from './model-definition'
 import { evaluateTransition, snapshotKey } from './model-engine'
 import { compareWitness, partition } from './model-factorization'
+import { predicateDependencies, readObservables } from './model-predicates'
 import { assertTestPlanOrigin } from './model-test-plan'
 
 export interface DiffLimits {
@@ -19,18 +20,20 @@ export interface DiffLimits {
 export interface DiffOptions {
 	readonly analysis?: Partial<DiffLimits>
 }
+export type BehaviorProjection = 'full' | 'observables'
+export interface BehaviorDiffOptions extends DiffOptions { readonly projection?: BehaviorProjection }
 export interface DiffStatistics {
 	readonly work: number
 	readonly exploredSnapshots: number
 	readonly exploredTransitions: number
 }
 export type DiffLimit = BudgetLimit | 'snapshots' | 'transitions'
-export type AlignmentFailure = 'root-id' | 'root-kind' | 'snapshot-shape'
+export type AlignmentFailure = 'root-id' | 'root-kind' | 'snapshot-shape' | 'observable-interface'
 export interface BehaviorObservation extends TestPlanObservation {
 	readonly final: boolean
 	readonly deadEnd: boolean
 }
-export type BehaviorField = 'snapshot' | 'enabled' | 'final' | 'deadEnd' | 'signals'
+export type BehaviorField = 'snapshot' | 'observables' | 'enabled' | 'final' | 'deadEnd' | 'signals'
 export interface BehaviorWitness {
 	readonly events: readonly string[]
 	readonly before: BehaviorObservation
@@ -46,9 +49,11 @@ export interface NameDelta {
 export interface InterfaceDelta {
 	readonly events: NameDelta
 	readonly signals: NameDelta
+	readonly observables: NameDelta
 	readonly finalContractChanged: boolean
 }
 interface BehaviorBase {
+	readonly projection: BehaviorProjection
 	/** Null when structural comparison did not finish. */
 	readonly structuralChanged: boolean | null
 	readonly interfaces: InterfaceDelta | null
@@ -176,14 +181,22 @@ function sameShape(a: string | Snapshot, b: string | Snapshot, budget: EngineBud
 	return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameShape(a[k]!, b[k]!, budget))
 }
 
-function alignment(a: VerifiedModel, b: VerifiedModel, budget: EngineBudget): AlignmentFailure | undefined {
+function alignment(a: VerifiedModel, b: VerifiedModel, budget: EngineBudget, projection: BehaviorProjection = 'full'): AlignmentFailure | undefined {
 	budget.consume()
 	if (a.model.id !== b.model.id)
 		return 'root-id'
 	if (a.model.kind !== b.model.kind)
 		return 'root-kind'
-	if (!sameShape(a.initial, b.initial, budget))
+	if (projection === 'observables') {
+		const x = Object.keys(a.model.observables ?? {})
+		const y = Object.keys(b.model.observables ?? {})
+		budget.consume(x.length + y.length)
+		if (!x.length || x.length !== y.length || x.some(k => !Object.hasOwn(b.model.observables ?? {}, k)))
+			return 'observable-interface'
+	}
+	else if (!sameShape(a.initial, b.initial, budget)) {
 		return 'snapshot-shape'
+	}
 	return undefined
 }
 function sorted(values: Iterable<string>, budget: EngineBudget): readonly string[] {
@@ -202,12 +215,14 @@ function observe(v: VerifiedModel, snapshot: Snapshot, ledger: Ledger): Behavior
 	const entry = v.reachable.lookup(snapshot, ledger.budget)
 	if (!entry)
 		throw new Error('Expected verified reachable snapshot.')
-	return Object.freeze({ snapshot: entry.snapshot, enabled: entry.enabled, final: entry.final, deadEnd: !entry.final && entry.enabled.length === 0 })
+	return Object.freeze({ snapshot: entry.snapshot, enabled: entry.enabled, observables: readObservables(v.model, entry.snapshot, ledger.budget), final: entry.final, deadEnd: !entry.final && entry.enabled.length === 0 })
 }
-function fields(a: BehaviorObservation, b: BehaviorObservation, budget: EngineBudget, signals?: BehaviorWitness['signals']): readonly BehaviorField[] {
+function fields(a: BehaviorObservation, b: BehaviorObservation, budget: EngineBudget, projection: BehaviorProjection, signals?: BehaviorWitness['signals']): readonly BehaviorField[] {
 	const result: BehaviorField[] = []
-	if (snapshotKey(a.snapshot, budget) !== snapshotKey(b.snapshot, budget))
+	if (projection === 'full' && snapshotKey(a.snapshot, budget) !== snapshotKey(b.snapshot, budget))
 		result.push('snapshot')
+	if (!equalData(a.observables, b.observables, budget))
+		result.push('observables')
 	if (!equalData(a.enabled, b.enabled, budget))
 		result.push('enabled')
 	if (a.final !== b.final)
@@ -257,6 +272,33 @@ function scopes(a: VerifiedModel, b: VerifiedModel, budget: EngineBudget): reado
 		for (const event of group.events)
 			join(events, event, i)
 	}
+	// An exported Boolean may depend on several independent groups. Join
+	// the complete dependencies of the same export across both revisions.
+	const observableNames = new Set([...Object.keys(a.model.observables ?? {}), ...Object.keys(b.model.observables ?? {})])
+	for (const name of observableNames) {
+		budget.consume()
+		const owners: number[] = []
+		for (const v of [a, b]) {
+			const p = v.model.observables
+			if (!p || !Object.hasOwn(p, name))
+				continue
+			const deps = predicateDependencies(v.model, [p[name]!], budget)
+			if (deps.all)
+				return [undefined]
+			for (const m of deps.members) {
+				budget.consume()
+				owners.push(members.get(m)!)
+			}
+			for (const e of deps.events) {
+				budget.consume()
+				owners.push(events.get(e)!)
+			}
+		}
+		for (const i of owners) {
+			budget.consume()
+			parents[root(i)] = root(owners[0]!)
+		}
+	}
 	const alphabets = new Map<number, Set<string>>()
 	for (const [i, group] of groups.entries()) {
 		budget.consume()
@@ -295,12 +337,13 @@ function path(entry: Entry, event: string, budget: EngineBudget): readonly strin
 	}
 	return Object.freeze(result.reverse())
 }
-function compareScope(a: VerifiedModel, b: VerifiedModel, initialA: BehaviorObservation, initialB: BehaviorObservation, alphabet: ReadonlySet<string> | undefined, ledger: Ledger): BehaviorWitness | undefined {
+function compareScope(a: VerifiedModel, b: VerifiedModel, initialA: BehaviorObservation, initialB: BehaviorObservation, alphabet: ReadonlySet<string> | undefined, ledger: Ledger, projection: BehaviorProjection): BehaviorWitness | undefined {
 	const budget = ledger.budget
 	const queue: Entry[] = []
 	const seen = new Set<string>()
 	function discover(before: BehaviorObservation, after: BehaviorObservation, previous?: Entry, event?: string) {
-		const key = snapshotKey(before.snapshot, budget)
+		const first = snapshotKey(before.snapshot, budget)
+		const key = projection === 'full' ? first : JSON.stringify([first, snapshotKey(after.snapshot, budget)])
 		if (!seen.has(key)) {
 			ledger.snapshot()
 			seen.add(key)
@@ -320,7 +363,7 @@ function compareScope(a: VerifiedModel, b: VerifiedModel, initialA: BehaviorObse
 			const before = observe(a, x.transition.target, ledger)
 			const after = observe(b, y.transition.target, ledger)
 			const signals = Object.freeze({ before: x.signals, after: y.signals })
-			const changed = fields(before, after, budget, signals)
+			const changed = fields(before, after, budget, projection, signals)
 			if (changed.length)
 				return Object.freeze({ events: path(e, event, budget), before, after, fields: changed, signals })
 			discover(before, after, e, event)
@@ -333,30 +376,33 @@ function compareScope(a: VerifiedModel, b: VerifiedModel, initialA: BehaviorObse
  * Exact equality of aligned committed root observations, not every API or
  * implementation behavior. A different result contains the shortest witness.
  */
-export function compareBehavior(before: ValidDefinition, after: ValidDefinition, options: DiffOptions = {}): BehaviorDiff {
+export function compareBehavior(before: ValidDefinition, after: ValidDefinition, options: BehaviorDiffOptions = {}): BehaviorDiff {
 	const a = getVerifiedModel(before)
 	const b = getVerifiedModel(after)
 	const ledger = new Ledger(a, b, options)
 	const budget = ledger.budget
+	const projection = options.projection ?? 'full'
+	if (projection !== 'full' && projection !== 'observables')
+		throw new TypeError('Unknown behavior projection.')
 	let structuralChanged: boolean | null = null
 	let interfaces: InterfaceDelta | null = null
 	let best: BehaviorWitness | undefined
-	const base = () => ({ structuralChanged, interfaces, statistics: ledger.statistics() })
+	const base = () => ({ projection, structuralChanged, interfaces, statistics: ledger.statistics() })
 	try {
 		structuralChanged = !equalData(before.data, after.data, budget)
-		interfaces = Object.freeze({ events: names(a.model.eventNames, b.model.eventNames, budget), signals: names(a.model.signalNames, b.model.signalNames, budget), finalContractChanged: a.model.hasFinal !== b.model.hasFinal })
-		const failure = alignment(a, b, budget)
+		interfaces = Object.freeze({ events: names(a.model.eventNames, b.model.eventNames, budget), signals: names(a.model.signalNames, b.model.signalNames, budget), observables: names(new Set(Object.keys(a.model.observables ?? {})), new Set(Object.keys(b.model.observables ?? {})), budget), finalContractChanged: a.model.hasFinal !== b.model.hasFinal })
+		const failure = alignment(a, b, budget, projection)
 		if (failure)
 			return Object.freeze({ ...base(), status: 'unaligned', reason: failure })
 		const initialA = observe(a, a.initial, ledger)
 		const initialB = observe(b, b.initial, ledger)
-		const changed = fields(initialA, initialB, budget)
+		const changed = fields(initialA, initialB, budget, projection)
 		if (changed.length) {
 			ledger.snapshot()
 			return Object.freeze({ ...base(), status: 'different', witness: Object.freeze({ events: Object.freeze([]), before: initialA, after: initialB, fields: changed }) })
 		}
-		for (const alphabet of scopes(a, b, budget)) {
-			const result = compareScope(a, b, initialA, initialB, alphabet, ledger)
+		for (const alphabet of projection === 'full' ? scopes(a, b, budget) : [undefined]) {
+			const result = compareScope(a, b, initialA, initialB, alphabet, ledger, projection)
 			if (result) {
 				if (best)
 					budget.consume(1 + Math.min(result.events.length, best.events.length))
@@ -451,7 +497,7 @@ export function analyzeTestPlanImpact(before: ValidDefinition, after: ValidDefin
 		if (failure)
 			return Object.freeze({ ...base(), status: 'unaligned', reason: failure })
 		const entry = observe(b, b.initial, ledger)
-		const initial = Object.freeze({ snapshot: entry.snapshot, enabled: entry.enabled })
+		const initial = Object.freeze({ snapshot: entry.snapshot, enabled: entry.enabled, observables: entry.observables })
 		for (const [scope, group] of plan.scopes.entries()) {
 			budget.consume()
 			for (const [index, c] of group.cases.entries()) {
@@ -476,7 +522,7 @@ export function analyzeTestPlanImpact(before: ValidDefinition, after: ValidDefin
 					const result = accepted ? edge(b, source.snapshot, expected.event, budget) : undefined
 					const target = result ? observe(b, result.transition.target, ledger) : source
 					ledger.snapshot()
-					const actual = Object.freeze({ event: expected.event, source: source.snapshot, accepted, snapshot: target.snapshot, enabled: target.enabled, signals: result?.signals ?? Object.freeze([]) })
+					const actual = Object.freeze({ event: expected.event, source: source.snapshot, accepted, snapshot: target.snapshot, enabled: target.enabled, observables: target.observables, signals: result?.signals ?? Object.freeze([]) })
 					if (!equalData(expected, actual, budget)) {
 						changed.push(Object.freeze({ scope, case: index, step, reason: 'step', expected, actual }))
 						mismatch = true

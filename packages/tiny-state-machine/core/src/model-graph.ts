@@ -1,9 +1,11 @@
+import type { BudgetLimit } from './model-budget'
 import type { CompiledFSM, CompiledModel } from './model-compiler'
 import type { ReachableEntry, ValidDefinition, VerifiedModel } from './model-definition'
 import type { Snapshot, TransitionResult } from './model-engine'
-import { EngineBudget } from './model-budget'
+import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { getVerifiedModel } from './model-definition'
 import { evaluateTransition } from './model-engine'
+import { readObservables } from './model-predicates'
 
 export class SnapshotError extends Error {
 	constructor(readonly code: 'INVALID_SNAPSHOT' | 'UNKNOWN_STATE' | 'UNREACHABLE_SNAPSHOT', readonly path: readonly string[]) {
@@ -65,6 +67,25 @@ export function reachableEntry(verified: VerifiedModel, value: unknown): Reachab
 
 export function getInitialState(definition: ValidDefinition): Snapshot {
 	return getVerifiedModel(definition).initial
+}
+
+export class ObservableBudgetError extends Error {
+	constructor(readonly reason: BudgetLimit) {
+		super(`Observable evaluation budget exhausted: ${reason}`)
+	}
+}
+
+export function getObservables(definition: ValidDefinition, snapshot: unknown) {
+	const v = getVerifiedModel(definition)
+	try {
+		const entry = reachableEntry(v, snapshot)
+		return readObservables(v.model, entry.snapshot, new EngineBudget(v.limits.maxWork, v.limits.maxDepth))
+	}
+	catch (error) {
+		if (error instanceof EngineBudgetExceeded)
+			throw new ObservableBudgetError(error.limit)
+		throw error
+	}
 }
 
 export function getEnabledEvents(definition: ValidDefinition, snapshot: unknown): readonly string[] {

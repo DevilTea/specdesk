@@ -185,6 +185,9 @@
 				"finalMembers": false,
 				"assertions": {
 					"$ref": "#/definitions/assertions"
+				},
+				"observables": {
+					"$ref": "#/definitions/observables"
 				}
 			}
 		},
@@ -257,6 +260,9 @@
 				"states": false,
 				"assertions": {
 					"$ref": "#/definitions/assertions"
+				},
+				"observables": {
+					"$ref": "#/definitions/observables"
 				}
 			}
 		},
@@ -403,6 +409,25 @@
 						},
 						"then": {
 							"$ref": "#/definitions/snapshotPredicate"
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"name"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "observable"
+						},
+						"name": {
+							"type": "string"
+						},
+						"member": {
+							"type": "string"
 						}
 					}
 				}
@@ -589,6 +614,25 @@
 							"$ref": "#/definitions/transitionPredicate"
 						}
 					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"name"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "observable"
+						},
+						"name": {
+							"type": "string"
+						},
+						"member": {
+							"type": "string"
+						}
+					}
 				}
 			]
 		},
@@ -650,6 +694,55 @@
 							"$ref": "#/definitions/snapshotPredicate"
 						}
 					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"assert"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "recoverability"
+						},
+						"assert": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"when": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"within": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 9007199254740991
+						}
+					}
+				},
+				{
+					"type": "object",
+					"required": [
+						"kind",
+						"assert",
+						"within"
+					],
+					"additionalProperties": false,
+					"properties": {
+						"kind": {
+							"const": "response"
+						},
+						"assert": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"when": {
+							"$ref": "#/definitions/snapshotPredicate"
+						},
+						"within": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 9007199254740991
+						}
+					}
 				}
 			]
 		},
@@ -657,6 +750,12 @@
 			"type": "object",
 			"additionalProperties": {
 				"$ref": "#/definitions/assertion"
+			}
+		},
+		"observables": {
+			"type": "object",
+			"additionalProperties": {
+				"$ref": "#/definitions/snapshotPredicate"
 			}
 		}
 	}

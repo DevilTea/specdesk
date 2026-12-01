@@ -2,10 +2,12 @@ import type { Config } from './config'
 import type { BudgetLimit } from './model-budget'
 import type { DeepReadonly, ValidDefinition, VerifiedModel } from './model-definition'
 import type { Snapshot } from './model-engine'
+import type { Observables } from './model-predicates'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { getVerifiedModel } from './model-definition'
 import { evaluateTransition, snapshotKey } from './model-engine'
 import { partition } from './model-factorization'
+import { readObservables } from './model-predicates'
 
 export interface TestPlanLimits {
 	readonly maxWork: number
@@ -25,6 +27,7 @@ export interface TestPlanOptions {
 export interface TestPlanObservation {
 	readonly snapshot: Snapshot
 	readonly enabled: readonly string[]
+	readonly observables: Observables
 }
 export interface TestPlanStep extends TestPlanObservation {
 	readonly event: string
@@ -68,7 +71,7 @@ export interface TestPlanStatistics {
 }
 export type TestPlanLimit = BudgetLimit | 'snapshots' | 'transitions' | 'cases'
 export interface TestPlan {
-	readonly formatVersion: 1
+	readonly formatVersion: 2
 	/** Exact immutable model data. External evidence must also pin its source revision. */
 	readonly config: DeepReadonly<Config>
 	readonly status: 'complete' | 'incomplete'
@@ -290,7 +293,7 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 			const next = v.reachable.lookup(transition.target, budget)
 			if (!next)
 				throw new Error('Expected verified target snapshot.')
-			const step: TestPlanStep = Object.freeze({ event, source: transition.source, accepted: true, snapshot: transition.target, enabled: next.enabled, signals })
+			const step: TestPlanStep = Object.freeze({ event, source: transition.source, accepted: true, snapshot: transition.target, enabled: next.enabled, observables: readObservables(v.model, transition.target, budget), signals })
 			const key = snapshotKey(step.snapshot, budget)
 			discover(step.snapshot, key, emit(entry, key, step), entry, step)
 		}
@@ -299,7 +302,7 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 				budget.consume(1 + reachable.enabled.length)
 				if (reachable.enabled.includes(event))
 					continue
-				const step: TestPlanStep = Object.freeze({ event, source: entry.snapshot, accepted: false, snapshot: entry.snapshot, enabled: reachable.enabled, signals: emptySignals })
+				const step: TestPlanStep = Object.freeze({ event, source: entry.snapshot, accepted: false, snapshot: entry.snapshot, enabled: reachable.enabled, observables: readObservables(v.model, entry.snapshot, budget), signals: emptySignals })
 				emit(entry, entry.key, step)
 			}
 		}
@@ -335,7 +338,7 @@ export function generateTestPlan(definition: ValidDefinition, options: TestPlanO
 	const total = newCounts()
 	// Initial observation is already verified, independent of analysis caps.
 	const initialEntry = v.reachable.lookup(v.initial, new EngineBudget(v.limits.maxWork, v.limits.maxDepth))!
-	const initial = Object.freeze({ snapshot: v.initial, enabled: initialEntry.enabled })
+	const initial = Object.freeze({ snapshot: v.initial, enabled: initialEntry.enabled, observables: v.initialObservables })
 	let work: WorkScope[] = []
 	let reason: TestPlanLimit | undefined
 	try {
@@ -375,7 +378,7 @@ export function generateTestPlan(definition: ValidDefinition, options: TestPlanO
 		})
 	})
 	const plan: TestPlan = Object.freeze({
-		formatVersion: 1,
+		formatVersion: 2,
 		config: definition.data,
 		coverage,
 		limits,

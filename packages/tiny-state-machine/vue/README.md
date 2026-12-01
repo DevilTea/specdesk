@@ -62,6 +62,8 @@ By default, `useRuntime(runtime)` borrows an existing instance. An active Vue ef
 
 External runtime destruction marks the binding disposed. Disposal retains the last observed snapshot and final flag, makes can return false, and rejects send. A disposed binding is not reusable. Errors from runtime destruction propagate; cleanup still takes place. Binding an already destroyed runtime is rejected.
 
+Core queries, including `getObservables(definition, currentState.value)`, are also re-exported. Compute named Boolean observations on demand (for example with Vue computed); the binding does not eagerly evaluate them on each transition.
+
 Vue and Core remain external peer dependencies; the adapter does not implement its own transition, routing, or final-state logic.
 
 See the [migration guide](https://github.com/DevilTea/deviltea-labs/blob/main/docs/migration/tiny-state-machine-composition.md) for the changes from `useMachine` and the 0.0.5 Core APIs.

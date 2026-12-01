@@ -15,6 +15,7 @@ export interface FSMConfig {
 	readonly kind: 'fsm'
 	readonly id: string
 	readonly assertions?: Readonly<Record<string, Assertion>>
+	readonly observables?: Readonly<Record<string, SnapshotPredicate>>
 	readonly initial: string
 	readonly states: Readonly<Record<string, FSMStateConfig>>
 	readonly emits?: Readonly<Record<string, FSMTransitionFilter>>
@@ -45,6 +46,7 @@ export interface CompositionConfig {
 	readonly kind: 'composition'
 	readonly id: string
 	readonly assertions?: Readonly<Record<string, Assertion>>
+	readonly observables?: Readonly<Record<string, SnapshotPredicate>>
 	readonly defs?: Readonly<Record<string, Config>>
 	readonly members: Readonly<Record<string, string>>
 	readonly events?: Readonly<Record<string, readonly MemberEvent[]>>
@@ -61,6 +63,7 @@ type SnapshotAtom
 	= | { readonly kind: 'state', readonly member?: string, readonly is: string }
 		| { readonly kind: 'final' | 'deadEnd', readonly member?: string }
 		| { readonly kind: 'enabled', readonly member?: string, readonly event: string }
+		| { readonly kind: 'observable', readonly member?: string, readonly name: string }
 
 interface PredicateGroup<P> {
 	readonly kind: 'all' | 'any'
@@ -90,3 +93,5 @@ export type Assertion
 	= | { readonly kind: 'invariant', readonly when?: SnapshotPredicate, readonly assert: SnapshotPredicate }
 		| { readonly kind: 'transition', readonly event?: string, readonly when?: SnapshotPredicate, readonly assert: TransitionPredicate }
 		| { readonly kind: 'reachability', readonly assert: SnapshotPredicate }
+		| { readonly kind: 'recoverability', readonly when?: SnapshotPredicate, readonly assert: SnapshotPredicate, readonly within?: number }
+		| { readonly kind: 'response', readonly when?: SnapshotPredicate, readonly assert: SnapshotPredicate, readonly within: number }

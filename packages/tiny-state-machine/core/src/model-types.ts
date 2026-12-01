@@ -61,6 +61,14 @@ type FSMEvent<C extends FSMConfig, K extends StateKey<C> = StateKey<C>> = K exte
 type ConfigEvent<C> = C extends FSMConfig ? FSMEvent<C> : C extends { readonly kind: 'composition' } ? KeysOfMap<C, 'events'> : never
 
 export type EventOf<T> = ConfigEvent<ConfigOf<T>>
+export type ObservableOf<T> = ConfigOf<T> extends infer C ? C extends Config ? KeysOfMap<C, 'observables'> : never : never
+type ObservableValues<O> = O extends object
+	? string extends TextKeys<O> ? Readonly<Partial<Record<string, boolean>>> : { readonly [K in keyof O as K extends string | number ? `${K}` : never]: boolean }
+	: Readonly<Record<never, never>>
+type ObservableMap<C> = C extends { readonly observables: infer O }
+	? ObservableValues<O>
+	: Readonly<Partial<Record<KeysOfMap<C, 'observables'>, boolean>>>
+export type ObservablesOf<T> = ObservableMap<ConfigOf<T>>
 export type SignalOf<T> = ConfigOf<T> extends infer C ? C extends Config ? KeysOfMap<C, 'emits'> : never : never
 export type StateKeyOf<T> = ConfigOf<T> extends infer C ? C extends FSMConfig ? StateKey<C> : never : never
 

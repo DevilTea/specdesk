@@ -5,6 +5,7 @@ export type DiagnosticCode
 	= | 'INVALID_DATA'
 		| 'INVALID_CONFIG'
 		| 'INVALID_ASSERTION'
+		| 'INVALID_OBSERVABLE'
 		| 'INVALID_ID'
 		| 'INVALID_INITIAL'
 		| 'INVALID_STATES'
