@@ -691,7 +691,8 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', id).execute()
 		await database.db.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
 		await database.db.deleteFrom('change_sets').where('id', '=', id).execute()
-		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		// 這裡不 fetch：還原自己先 fetch，以遠端目前的 main 計算（本機的遠端追蹤分支還是舊的）。
+		expect(git(h.clone, 'rev-parse', 'refs/remotes/origin/main').trim()).not.toBe(first)
 		const restored = await quietly(() => h.service.restoreBackup(h.projectId, id, h.admin))
 		expect(restored).toMatchObject({ id, kind: 'merge-change-set', source: { branch: RELEASE, commit: external }, draft: true, targetBranch: 'main' })
 		expect((await h.service.get(h.projectId, id, h.admin)).externalCommits).toEqual([{ commit: external, paths: ['access-presets.json'] }])
@@ -958,9 +959,14 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		// 衝突採用目的分支的版本：唯一不需要核准的情況。
 		await h.service.acceptTarget(h.projectId, opened.changeSet.id, { path: 'access-presets.json' }, h.admin)
 		expect((await h.approvals.status(h.projectId, opened.changeSet.id, h.admin)).changedCategories).toEqual([])
+		expect((await h.service.get(h.projectId, opened.changeSet.id, h.admin)).reviewPaths).toEqual([])
 		// 把來源的 workspace.json 修改改回目的分支的版本：head 和 base 相同，但和以資源為單位合併的結果不同，算寫入、要核准。
 		await h.service.write(h.projectId, opened.changeSet.id, h.admin, { categories: ['config'], run: engine => setModules(engine, mainModules) })
 		expect((await h.approvals.status(h.projectId, opened.changeSet.id, h.admin)).changedCategories).toEqual(['config'])
+		// 詳細頁列出核准範圍：改回目的分支版本的資源也在裡面（`changedPaths` 看不到它，因為 head 和 base 相同）。
+		const detail = await h.service.get(h.projectId, opened.changeSet.id, h.admin)
+		expect(detail.changedPaths).not.toContain('workspace.json')
+		expect(detail.reviewPaths).toEqual([{ path: 'workspace.json', category: 'config' }])
 		await h.service.markReady(h.projectId, opened.changeSet.id, h.admin)
 		const refused = await refusal(h.merges.merge(h.projectId, opened.changeSet.id, h.admin)) as MergeError
 		expect(refused.diagnostics.map(item => item.code)).toContain('merge.approvals')

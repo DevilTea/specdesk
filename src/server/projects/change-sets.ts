@@ -220,6 +220,11 @@ export type ChangeSetDetail = ChangeSetView & Readonly<{
 	available: boolean
 	/** 合併變更集建立時找到的外部 commit（D180）和它們改到的 Workspace 路徑（Workspace 裡的相對路徑）；一般的變更集是空的。 */
 	externalCommits: readonly ExternalCommit[]
+	/**
+	 * 合併變更集的核准範圍（23 §5.1〔推得：D127、D180〕）：每個要核准的資源（Workspace 裡的相對路徑）和它的分類（對不到分類時是
+	 * null）。包括改回目的分支版本、`changedPaths` 看不到的資源，審查人看得到自己核准的每一個資源。一般的變更集和已經關閉的是空的。
+	 */
+	reviewPaths: readonly Readonly<{ path: string; category: ContentCategory | null }>[]
 }>
 
 /** 衝突的雙方版本（23 §4 第 1 點：Workbench 和 MCP 可以看到雙方的版本）。內容超過大小上限或不是一般檔案時是 null。 */
@@ -993,7 +998,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const externalCommits = record.kind === 'merge-change-set'
 			? (await store.externalCommits(record.id)).map(item => ({ commit: item.commit, paths: item.paths.map(path => path.slice(repository.workspacePath.length + 1)) }))
 			: []
-		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, externalCommits })
+		const scope = record.kind === 'merge-change-set' && record.state === 'open' && available
+			? await classified(project.id, repository.workspacePath, await reviewPaths(record, repository.workspacePath, clone))
+			: []
+		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
 	}
 
 	/**
@@ -1053,17 +1061,22 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				? []
 				: await local(session => changedPaths(session, clone, record.baseCommit, record.headCommit, repository.workspacePath))
 		if (paths.length === 0) return { categories: [], unclassified: [] }
-		// 資源種類只看路徑和登記的集合（每個 worktree 都一樣），用專案主要 worktree 的引擎分類，不開變更集的引擎。
+		const entries = await classified(projectId, repository.workspacePath, paths)
+		const categories = new Set(entries.flatMap(entry => entry.category === null ? [] : [entry.category]))
+		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified: entries.filter(entry => entry.category === null).map(entry => entry.path) }
+	}
+
+	/**
+	 * repo 裡的路徑對應的 Workspace 相對路徑和分類（D130；對不到分類時是 null）。資源種類只看路徑和登記的集合（每個 worktree 都一樣），
+	 * 用專案主要 worktree 的引擎分類，不開變更集的引擎。
+	 */
+	async function classified(projectId: string, workspacePath: string, paths: readonly string[]): Promise<readonly Readonly<{ path: string; category: ContentCategory | null }>[]> {
+		if (paths.length === 0) return []
 		const engine = (await options.registry().open(projectId)).persistence
-		const categories = new Set<ContentCategory>()
-		const unclassified: string[] = []
-		for (const path of paths) {
-			const entry = conflictEntry(engine, repository.workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' })
-			const category = categoryOfResource(entry.kind)
-			if (category) categories.add(category)
-			else unclassified.push(entry.path)
-		}
-		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified }
+		return paths.map((path) => {
+			const entry = conflictEntry(engine, workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' })
+			return { path: entry.path, category: categoryOfResource(entry.kind) ?? null }
+		})
 	}
 
 	async function conflicts(idOrSlug: string, id: string, actor: ProjectActor): Promise<readonly ConflictVersions[]> {
@@ -2190,6 +2203,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const metadata = backup.metadata
 		if (!metadata) throw new ChangeSetError('change_set.backup_invalid', 'The backup\'s trailers are missing or malformed, so it cannot be restored.')
 		requireRestorer(await resolveActor(project.id, actor), metadata)
+		// 合併變更集的外部 commit 以目前的目的分支重新計算（23 §5.1〔推得：D83、D180〕）：先 fetch（在任何鎖外面；失敗時照最近一次
+		// fetch 的結果）。
+		if (metadata.source) await options.fetchNow?.(project.id).catch(() => undefined)
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
 			requireRestorer(who, metadata)
