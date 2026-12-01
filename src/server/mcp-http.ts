@@ -112,15 +112,20 @@ function readCappedBody(event: H3Event, max: number): Promise<Buffer | undefined
 const UTF8 = new TextDecoder('utf-8', { fatal: true })
 
 /** body 解析成 JSON（UTF-8，開頭的 BOM 去掉；不合法的 UTF-8 算解析不了）；解析不了時 `ok` 是 false。 */
-function parseBody(body: Buffer): Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false }> {
-	try { return { ok: true, value: JSON.parse(UTF8.decode(body)) as unknown } }
+function parseBody(body: Buffer): Readonly<{ ok: true; value: unknown; text: string }> | Readonly<{ ok: false }> {
+	try {
+		const text = UTF8.decode(body)
+		return { ok: true, value: JSON.parse(text) as unknown, text }
+	}
 	catch { return { ok: false } }
 }
 
 /**
- * 交給 SDK 的 Web Request：URL 用請求閘門比對到的 origin，不信任 `X-Forwarded-Host`、`X-Forwarded-Proto`；body 是已經讀好的。
+ * 交給 SDK 的 Web Request：URL 用請求閘門比對到的 origin，不信任 `X-Forwarded-Host`、`X-Forwarded-Proto`。body 是解碼後
+ * （去掉 BOM）的原文，不重新序列化：解析的結果另外用 `parsedBody` 交給 SDK，SDK 不再讀 body；很深但合法的 JSON 重新序列化
+ * 時會用完 stack。
  */
-function webRequest(event: H3Event, message: unknown): Request {
+function webRequest(event: H3Event, text: string): Request {
 	const matched = event.context.specdeskOrigin?.origin
 	const url = matched
 		? new URL((event.node.req.originalUrl || event.path).replace(/^[/\\]+/gu, '/'), matched)
@@ -131,7 +136,7 @@ function webRequest(event: H3Event, message: unknown): Request {
 	response.once('close', () => { if (!response.writableFinished) controller.abort() })
 	const headers = new Headers(event.headers)
 	headers.delete('content-length')
-	return new Request(url, { method: 'POST', headers, body: JSON.stringify(message), signal: controller.signal })
+	return new Request(url, { method: 'POST', headers, body: text, signal: controller.signal })
 }
 
 /** `tools/call` 呼叫的工具名稱；不是 `tools/call` 時是 undefined。 */
@@ -191,7 +196,7 @@ export async function handleProjectMcp(event: H3Event): Promise<unknown> {
 		modules: await enabledModules(runtime, token.projectId),
 	}
 	const requestedTool = requestedToolOf(record)
-	const response = await handlerFor(runtime).fetch(webRequest(event, record), { parsedBody: record, authInfo: mcpAuthInfo({ context, ...(requestedTool !== undefined ? { requestedTool } : {}) }) })
+	const response = await handlerFor(runtime).fetch(webRequest(event, parsed.text), { parsedBody: record, authInfo: mcpAuthInfo({ context, ...(requestedTool !== undefined ? { requestedTool } : {}) }) })
 	setResponseHeader(event, 'Cache-Control', 'no-store')
 	return sendWebResponse(event, response)
 }

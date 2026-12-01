@@ -382,6 +382,19 @@ type FetchedBackup = Readonly<{ id: string; commit: string; metadata: BackupMeta
 
 const iso = (value: number | null): string | null => value === null ? null : new Date(value).toISOString()
 
+/**
+ * 沒有自己權限 key 的作者動作：改標題、標成可以審查、放棄（23 §3 第 1 點）、重新備份（D209）、解除自稱的 merge（D218）。透過 token
+ * 做這些動作時，token 目前有效的權限（選定的權限和上限的交集，D198）至少要有一個分類的撰寫權限，或這個動作本來就接受的
+ * `changeset.merge`；權限是空的 token 只能讀（22 §1.2〔推得：D198〕）。在 Workbench 登入的人不受這條限制。merge 服務也用它。
+ */
+export function requireTokenAuthorRight(who: Readonly<{ identity: Readonly<{ via: string }>; permissions: readonly string[] }>, what: string, acceptsMerge: boolean): void {
+	if (who.identity.via === '') return
+	if (who.permissions.some(key => key.endsWith('.write'))) return
+	if (acceptsMerge && who.permissions.includes('changeset.merge')) return
+	const requiredKeys = [...CONTENT_CATEGORIES.map(category => `${category}.write`), ...(acceptsMerge ? ['changeset.merge'] : [])]
+	throw new ProjectError('auth.scope_denied', `${what} through a token needs a write permission (<category>.write)${acceptsMerge ? ' or changeset.merge' : ''} on that token; a token without one only reads (22 §1.2).`, { requiredKeys })
+}
+
 /** 標題（D128）：一行，去掉前後空白，1–200 個字元。 */
 export function normalizeTitle(raw: unknown): string {
 	const title = typeof raw === 'string' ? raw.trim() : ''
@@ -598,19 +611,6 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	function requireAnyWrite(who: Actor, what: string): void {
 		if (who.permissions.some(key => key.endsWith('.write'))) return
 		throw new ProjectError('auth.scope_denied', `${what} needs a write permission (<category>.write) in this project (23 §3).`, { requiredKeys: CONTENT_CATEGORIES.map(category => `${category}.write`) })
-	}
-
-	/**
-	 * 改標題、標成可以審查、放棄沒有自己的權限 key（23 §3 第 1 點）。透過 token 做這些動作時，token 至少要有一個分類的撰寫
-	 * 權限，或這個動作本來就接受的 `changeset.merge`；權限是空的 token 只能讀（22 §1.2〔推得：D198〕）。在 Workbench 登入的人
-	 * 不受這條限制。
-	 */
-	function requireTokenAuthorRight(who: Actor, what: string, acceptsMerge: boolean): void {
-		if (who.identity.via === '') return
-		if (who.permissions.some(key => key.endsWith('.write'))) return
-		if (acceptsMerge && who.permissions.includes('changeset.merge')) return
-		const requiredKeys = [...CONTENT_CATEGORIES.map(category => `${category}.write`), ...(acceptsMerge ? ['changeset.merge'] : [])]
-		throw new ProjectError('auth.scope_denied', `${what} through a token needs a write permission (<category>.write)${acceptsMerge ? ' or changeset.merge' : ''} on that token; a token without one only reads (22 §1.2).`, { requiredKeys })
 	}
 
 	function requireCategories(who: Actor, categories: readonly ContentCategory[]): void {
@@ -1791,6 +1791,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await resolveActor(project.id, actor)
 		const outcome = await guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
+			requireTokenAuthorRight(who, 'Backing a change set up again over the remote backup', true)
 			const record = await requireChangeSet(project.id, id)
 			if (record.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
 				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` decides to back it up again over the remote backup (23 §3).', { requiredKeys: ['changeset.merge'] })

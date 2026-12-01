@@ -15,6 +15,8 @@ import changeSetGetRoute from '../server/api/projects/[slug]/change-sets/[change
 import changeSetPatchRoute from '../server/api/projects/[slug]/change-sets/[changeSetId].patch'
 import readyRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/ready.post'
 import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
+import rebackupRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/backup/overwrite.post'
+import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge-claim/dismiss.post'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { listAudit } from '../src/platform/accounts/audit'
@@ -132,6 +134,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.patch('/api/projects/:slug/change-sets/:changeSetId', changeSetPatchRoute)
 		router.post('/api/projects/:slug/change-sets/:changeSetId/ready', readyRoute)
 		router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
+		router.post('/api/projects/:slug/change-sets/:changeSetId/backup/overwrite', rebackupRoute)
+		router.post('/api/projects/:slug/change-sets/:changeSetId/merge-claim/dismiss', dismissClaimRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -235,7 +239,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		finally { await client.close() }
 	})
 
-	it('lets a token rename, mark ready or abandon only with a write permission, or changeset.merge where the action takes it (22 §1.2〔推得：D198〕)', async () => {
+	it('lets a token rename, mark ready, abandon, back up again or dismiss a claimed merge only with a write permission, or changeset.merge where the action takes it (22 §1.2〔推得：D198〕)', async () => {
 		const opened = await call('POST', `/api/projects/${fresh.slug}/change-sets`, adminHeaders, { title: '作者的動作' })
 		const changeSetId = opened.body.changeSet.id as string
 		const base = `/api/projects/${fresh.slug}/change-sets/${changeSetId}`
@@ -272,6 +276,12 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(await tool(mergeClient, 'mark_change_set_ready', { changeSetId })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied' } })
 		}
 		finally { await mergeClient.close() }
+		// 重新備份（D209）和解除自稱的 merge（D218）也一樣：權限是空的 token 得到 auth.scope_denied；有權限時才輪到原本的檢查。
+		const emptyPersonal = await createToken(fresh.slug, adminHeaders, { type: 'personal', permissions: [] })
+		expect(await call('POST', `${base}/backup/overwrite`, bearer(empty.secret))).toMatchObject({ status: 403, body: { code: 'auth.scope_denied', requiredKeys: expect.arrayContaining(['changeset.merge']) } })
+		expect(await call('POST', `${base}/merge-claim/dismiss`, bearer(emptyPersonal.secret), { commit: 'a'.repeat(40) })).toMatchObject({ status: 403, body: { code: 'auth.scope_denied', requiredKeys: expect.arrayContaining(['changeset.merge']) } })
+		expect((await call('POST', `${base}/backup/overwrite`, bearer(merger.secret))).body.code).toBe('change_set.backup_not_diverged')
+		expect((await call('POST', `${base}/merge-claim/dismiss`, bearer(merger.secret), { commit: 'a'.repeat(40) })).body.code).not.toBe('auth.scope_denied')
 		// 有撰寫權限的 token 可以；在 Workbench 登入的人不受這條限制。
 		const writer = await createToken(fresh.slug, adminHeaders, { permissions: ['config.write'] })
 		expect((await call('POST', `${base}/ready`, bearer(writer.secret))).body.changeSet).toMatchObject({ draft: false })
@@ -451,6 +461,10 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		const refused = await call('POST', path, { ...auth, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen' }, listen)
 		expect(refused).toMatchObject({ status: 200, body: { id: 7, error: { code: -32601, message: expect.stringContaining('does not offer subscriptions') } } })
 		expect(refused.headers.get('content-type')).toContain('application/json')
+		// 很深但合法的 JSON：不重新序列化，照常處理（review 2：重新序列化會用完 stack）。
+		const deep = `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_identity","arguments":{},"x":${'{"a":'.repeat(10_000)}1${'}'.repeat(10_000)}}}`
+		expect(await call('POST', path, auth, deep)).toMatchObject({ status: 200, body: { id: 11, result: { structuredContent: { token: { id: token.id } } } } })
+		expect((await call('POST', path, auth, toolCall('get_identity', {}))).status).toBe(200)
 		// BOM 開頭的一般請求照常處理（和 SDK 一樣去掉 BOM）。
 		expect((await call('POST', path, auth, bom + toolCall('get_identity', {}))).body).toMatchObject({ result: { structuredContent: { token: { id: token.id } } } })
 		// 過渡期的 /mcp 已經移除，指向依專案的端點。
