@@ -14,6 +14,8 @@ import { getServerRuntime } from './runtime'
  *   201 `{ kind: 'change_set', changeSet, externalCommits, conflicts }`（之後照變更集的流程核准、merge）。限制沒有通過時 409
  *   `branch_merge.restrictions`，`diagnostics` 列出每一項；同一組有開啟中的合併變更集時 409 `branch_merge.merge_change_set_open`，
  *   帶 `changeSetId`。
+ * - `GET /api/projects/:slug/branches`：Workbench 的分支頁要的資料（P0-18，`BranchOverview`）：遠端的分支、哪些是長期分支、結果還不明的
+ *   分支合併。只讀；專案的成員（session 或這個專案的 token），不需要 `branch.merge`。
  * - `POST /api/projects/:slug/branches`：`{ name, from: { branch } | { tag } }` 建立長期分支（`branch.create`），回應 201
  *   `{ branch, commit }`。
  */
@@ -36,6 +38,10 @@ export async function mergeBranchesForHttp(event: H3Event, services: HttpBranchM
 	})
 	if (status === 201) setResponseStatus(event, 201)
 	return response
+}
+
+export function branchOverviewForHttp(event: H3Event, services: HttpBranchMergeServices = defaults) {
+	return runProjectRoute(event, async actor => services.branchMerges().overview(routeParam(event, 'slug'), actor))
 }
 
 export async function createBranchForHttp(event: H3Event, services: HttpBranchMergeServices = defaults) {

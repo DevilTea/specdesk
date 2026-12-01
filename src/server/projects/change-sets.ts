@@ -260,6 +260,8 @@ export type RemoteBackup = Readonly<{
 	createdBy: TrailerIdentity | null
 	authors: readonly TrailerIdentity[]
 	conflicts: readonly string[]
+	/** 合併變更集的來源分支和固定的來源 commit（備份的 trailer）；一般的變更集是 null。還原合併變更集要 `branch.merge`（23 §5.1）。 */
+	source: Readonly<{ branch: string; commit: string }> | null
 }>
 
 /** 唯讀的檢視：讀取變更集的內容，不能寫入（`read`）。 */
@@ -2174,10 +2176,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				createdBy: metadata?.createdBy ?? null,
 				authors: metadata?.authors ?? [],
 				conflicts: metadata?.conflicts.map(conflict => conflict.path) ?? [],
+				source: metadata?.source ?? null,
 			}))
 		}
 		for (const entry of outcome.skipped)
-			views.push(Object.freeze({ id: entry.id, commit: entry.commit, status: 'skipped', title: null, targetBranch: null, baseCommit: null, createdBy: null, authors: [], conflicts: [] }))
+			views.push(Object.freeze({ id: entry.id, commit: entry.commit, status: 'skipped', title: null, targetBranch: null, baseCommit: null, createdBy: null, authors: [], conflicts: [], source: null }))
 		return views
 	}
 

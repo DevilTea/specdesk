@@ -106,7 +106,20 @@ export type BranchMergeResult =
 	| Readonly<{ kind: 'merged'; commit: string; sourceCommit: string; recovered: boolean }>
 	| Readonly<{ kind: 'change_set'; changeSet: ChangeSetView; externalCommits: readonly ExternalCommitFound[]; conflicts: readonly string[] }>
 
+/**
+ * Workbench 的分支頁要的資料（P0-18）：遠端的分支（最近一次 fetch 的 `refs/remotes/origin/*`，不含 `HEAD` 和變更集備份用的
+ * `specdesk/<id>`）、哪些是長期分支（專案預設分支上的設定，讀不到時用最後一份有效設定，D166、D225），以及結果還不明的分支合併
+ * （23 §5 第 5 點〔推得：D183〕：再 merge 一次推同一個 commit，或等下一次 fetch 確定）。
+ */
+export type BranchOverview = Readonly<{
+	longLived: readonly string[]
+	branches: readonly Readonly<{ name: string; commit: string; longLived: boolean }>[]
+	pendingMerges: readonly Readonly<{ id: string; source: string; target: string; sourceCommit: string; mergeCommit: string; since: string }>[]
+}>
+
 export type BranchMergeService = Readonly<{
+	/** 分支頁的資料（{@link BranchOverview}）：專案的成員（或這個專案的 token），專案完成 G0 之後；只讀。 */
+	overview(idOrSlug: string, actor: ProjectActor): Promise<BranchOverview>
 	merge(idOrSlug: string, input: Readonly<{ source: unknown; target: unknown; expectedSourceCommit?: unknown }>, actor: ProjectActor): Promise<BranchMergeResult>
 	createBranch(idOrSlug: string, input: Readonly<{ name: unknown; from: Readonly<{ branch?: unknown; tag?: unknown }> }>, actor: ProjectActor): Promise<Readonly<{ branch: string; commit: string }>>
 	/** 每次 fetch 之後：照遠端 Git 確定結果不明的分支合併。 */
@@ -235,6 +248,29 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 	}
 
 	// ---- 分支合併 ----
+
+	async function overview(idOrSlug: string, actor: ProjectActor): Promise<BranchOverview> {
+		const project = await (await options.projects()).findProject(idOrSlug)
+		if (!project) throw notFound()
+		const projectId = project.id
+		// 先確認是成員，再看專案狀態：不是成員的人不能從錯誤分辨專案的狀態。
+		await resolveActor(projectId, actor)
+		await assertState(projectId, 'changeset.read')
+		await requireRepository(projectId, 'changeset.read')
+		const longLived = await options.workspaceSettings().longLivedBranches(projectId)
+		const refs = await local(projectId, s => listRefs(s, layoutOf(projectId).clone, 'refs/remotes/origin/'))
+		const branches = refs
+			.map(ref => ({ name: ref.ref.slice('refs/remotes/origin/'.length), commit: ref.commit }))
+			.filter(branch => branch.name !== 'HEAD' && !BACKUP_BRANCH.test(branch.name))
+			.sort((a, b) => a.name.localeCompare(b.name))
+			.map(branch => Object.freeze({ ...branch, longLived: matchesAnyBranchPattern(longLived, branch.name) }))
+		const pending = await (await options.branchMerges()).pending(projectId)
+		return Object.freeze({
+			longLived,
+			branches,
+			pendingMerges: pending.map(record => Object.freeze({ id: record.id, source: record.sourceBranch, target: record.targetBranch, sourceCommit: record.sourceCommit, mergeCommit: record.mergeCommit, since: new Date(record.createdAt).toISOString() })),
+		})
+	}
 
 	async function merge(idOrSlug: string, input: Readonly<{ source: unknown; target: unknown; expectedSourceCommit?: unknown }>, actor: ProjectActor): Promise<BranchMergeResult> {
 		const project = await (await options.projects()).findProject(idOrSlug)
@@ -647,5 +683,5 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		return name
 	}
 
-	return Object.freeze({ merge, createBranch, afterFetch, recoverOnStartup })
+	return Object.freeze({ overview, merge, createBranch, afterFetch, recoverOnStartup })
 }
