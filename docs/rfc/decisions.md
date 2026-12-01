@@ -255,6 +255,7 @@
 | D220 | 分支合併時，來源分支上 Workspace 以外的變更照 Git 的 merge 帶過去，不驗證、不需要核准；這些檔案有衝突時拒絕分支合併並附上診斷，由人用一般的 Git 流程解決。「只改到 Workspace 資料夾」只限 specdesk 自己寫入的內容（修訂 22 §3 的分支合併和合併變更集兩欄） | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md) |
 | D221 | 雙方把同一個資源改成相同的內容時不算衝突，同步和分支合併都適用（補充 D176） | [23](cross-cutting/23-git-team-server.md) |
 | D222 | 沒有衝突、只因為外部 commit 而開的合併變更集，一開始就是「可以審查」；有衝突時是草稿 | [23](cross-cutting/23-git-team-server.md) |
+| D223 | MCP 沒有 session（2026-07-28 版的協定每次呼叫是獨立的請求），拿掉「session 的預設變更集」：寫入和變更集操作的工具一律帶變更集 ID（修訂 23 §3 第 3 點、24 §1） | [23](cross-cutting/23-git-team-server.md)、[24](cross-cutting/24-mcp-skills.md) |
 
 ## 既有、可以重用的決策
 
