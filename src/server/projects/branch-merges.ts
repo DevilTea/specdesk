@@ -2,16 +2,14 @@ import { randomBytes } from 'node:crypto'
 
 import { generateUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic } from '../../domain/validation'
-import { validateAccessPresetsFile } from '../../domain/access-presets/schema'
 import { diagnostics as log } from '../../logging/diagnostics'
-import { WORKSPACE_LAYOUT } from '../../persistence/paths'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { BranchMergeError, type BranchMergeRecord, type BranchMergeStore } from '../../platform/change-sets/branch-merges'
 import { MERGE_PUSH_ATTEMPTS, pushRejectedGuidance } from '../../platform/change-sets/merge'
 import { ChangeSetError, type ChangeSetStore } from '../../platform/change-sets/store'
 import { formatBranchMergeMessage, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import { combineWorkspace, createMergeCommit, fetchRemoteTag, findExternalCommits, gitMergeTree, insideWorkspace, mergeBases, mergeWorkspace, planResourceMerge, pushNewBranch, workspacePathBlocked, type ExternalCommitFound } from '../../platform/git/branch-merge'
-import { ChangeSetGitError, deleteRef, isAncestor, isCommitId, isSymbolicRef, listRefs, listRemoteRefsUnder, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { ChangeSetGitError, deleteRef, isAncestor, isCommitId, isSymbolicRef, listRefs, listRemoteRefsUnder, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { pushToBranch, remoteBranchCommit } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -365,7 +363,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			return refuseRestrictions(projectId, request, [{ code: 'branch_merge.outside_conflict', path: '/', message: `Files outside the Workspace conflict between ${target} and ${source} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).` }], who)
 		if (computed.externalCommits.length > 0 || computed.plan.conflicts.length > 0)
 			return { kind: 'open', plan: { base: D, head: computed.head, source: S, mergeBase: bases[0] ?? null, conflicts: computed.plan.conflicts, externalCommits: computed.externalCommits } }
-		const invalid = await resultDiagnostics(projectId, computed.head, workspacePath)
+		const invalid = await resultDiagnostics(projectId, computed.head)
 		if (invalid.length > 0) return refuseRestrictions(projectId, request, invalid, who)
 		// 遠端的連線在記下 commit 之前準備好：解析不了遠端或認證時什麼都不記。
 		await remoteOf(projectId, repository)
@@ -384,21 +382,13 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		throw new BranchMergeError('branch_merge.restrictions', `The branch merge cannot run: ${found.map(item => item.message).join(' ')}`, { diagnostics: found })
 	}
 
-	/** merge 結果的驗證（22 §3「merge 之後的結果通過全部驗證」，第 0 階段生效的部分）：Workspace 設定和 Access presets 檔案。 */
-	async function resultDiagnostics(projectId: string, commit: string, workspacePath: string): Promise<readonly Diagnostic[]> {
+	/** merge 結果的驗證（22 §3「merge 之後的結果通過全部驗證」，第 0 階段生效的部分）：Workspace 設定。不屬於任何資源的檔案（例如 uiux 留下的 `access-presets.json`，D122）不驗證。 */
+	async function resultDiagnostics(projectId: string, commit: string): Promise<readonly Diagnostic[]> {
 		const found: Diagnostic[] = []
 		const read = await options.workspaceSettings().readAt(projectId, { commit })
 		if (read.state !== 'valid') {
 			const nested = 'diagnostics' in read ? read.diagnostics : []
 			found.push({ code: 'branch_merge.invalid_result', path: '/', message: `The Workspace settings in the result of the branch merge are not valid (${nested.slice(0, 3).map(item => `${item.code} ${item.path}`).join('; ') || read.state}).` }, ...nested)
-		}
-		const presets = await local(projectId, g => readCommittedFile(g, layoutOf(projectId).clone, commit, `${workspacePath}/${WORKSPACE_LAYOUT.accessPresetsPath}`, 1024 * 1024))
-		if (presets !== null) {
-			let parsed: unknown
-			try { parsed = presets.content === null ? undefined : JSON.parse(presets.content) as unknown }
-			catch { parsed = undefined }
-			const validation = parsed === undefined ? undefined : validateAccessPresetsFile(parsed)
-			if (!validation?.ok) found.push({ code: 'branch_merge.invalid_result', path: `/${WORKSPACE_LAYOUT.accessPresetsPath}`, message: `${WORKSPACE_LAYOUT.accessPresetsPath} in the result of the branch merge is not valid.` }, ...(validation && !validation.ok ? validation.diagnostics : []))
 		}
 		return found
 	}

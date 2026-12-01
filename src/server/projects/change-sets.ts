@@ -265,7 +265,6 @@ export type RemoteBackup = Readonly<{
 /** 唯讀的檢視：讀取變更集的內容，不能寫入（`read`）。 */
 export type ChangeSetReader = Readonly<{
 	workspace: Readonly<{ read: FileNativePersistence['workspace']['read']; readInspected: FileNativePersistence['workspace']['readInspected'] }>
-	accessPresets: Readonly<{ readRevision: FileNativePersistence['accessPresets']['readRevision']; readInspected: FileNativePersistence['accessPresets']['readInspected'] }>
 	inspectWorkspace: FileNativePersistence['inspectWorkspace']
 	classifyResourcePath: FileNativePersistence['classifyResourcePath']
 	collection(kind: string): Readonly<{ read: (id: string) => ReturnType<ReturnType<FileNativePersistence['collection']>['read']>; list: (options?: Readonly<{ includeDeleted?: boolean }>) => ReturnType<ReturnType<FileNativePersistence['collection']>['list']> }>
@@ -274,7 +273,6 @@ export type ChangeSetReader = Readonly<{
 function readerOf(engine: FileNativePersistence): ChangeSetReader {
 	return Object.freeze({
 		workspace: Object.freeze({ read: engine.workspace.read.bind(engine.workspace), readInspected: engine.workspace.readInspected.bind(engine.workspace) }),
-		accessPresets: Object.freeze({ readRevision: engine.accessPresets.readRevision.bind(engine.accessPresets), readInspected: engine.accessPresets.readInspected.bind(engine.accessPresets) }),
 		inspectWorkspace: engine.inspectWorkspace.bind(engine),
 		classifyResourcePath: engine.classifyResourcePath.bind(engine),
 		collection: (kind: string) => {

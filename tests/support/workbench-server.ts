@@ -68,8 +68,8 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 		// 平台帳號建在這個伺服器的 SPECDESK_HOME 裡的平台資料庫，伺服器子程序開的是同一個（P0-05）。這位 Owner 是
 		// 專案唯一的專案管理（G0 的建立者）。
 		const owner = await createPasswordAccount({ home, admin: options.ownerAdmin === true })
-		// The fixture is a current-schema Workspace (schemaVersion 1): its root holds workspace.json and
-		// access-presets.json. 放在遠端 repo 的 `.specdesk/`，G0 之後在 clone 裡。
+		// fixture 是目前版本的 Workspace（schemaVersion 1）：根目錄只有 workspace.json，內容是合法的 Workspace 設定
+		// （和 `currentManifest()` 相同，見 tests/workspace-layout.test.ts）。放在遠端 repo 的 `.specdesk/`，G0 之後在 clone 裡。
 		project = await withPlatformProjects({ ...process.env, SPECDESK_HOME: home }, services => createG0Project(services, {
 			dataDirectory: home,
 			adminAccountId: owner.id,

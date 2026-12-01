@@ -12,7 +12,7 @@ import type { ProjectLookup, ProjectRuntimeRecord } from '../src/server/projects
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { commitAll, initGit, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
-import { writeCurrentWorkspace } from './support/workspace-layout'
+import { partitionNamed, partitionNameOf, writeCurrentWorkspace } from './support/workspace-layout'
 
 /**
  * 以專案為單位的 runtime（P0-08；29 §1「資料目錄底下，每個專案一個子目錄」、D134、D115、D191）：
@@ -95,17 +95,17 @@ describe('two projects side by side (P0-08 acceptance)', () => {
 			await expect(a.persistence.withLock(async () => 'a')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 			// 另一個專案照常取得鎖、讀寫。
 			expect(await withTimeout(b.persistence.withLock(async () => 'b'), 2000)).toBe('b')
-			const revision = await b.persistence.accessPresets.readRevision()
-			const presets = await b.persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: revision!, resource: { presets: [] } })
-			expect(presets.ok).toBe(true)
+			const current = (await b.persistence.workspace.read('workspace'))!
+			const written = await b.persistence.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...partitionNamed('beta only') } })
+			expect(written.ok).toBe(true)
 		}
 		finally {
 			release.resolve()
 			await holding
 		}
 		// 寫入只落在 beta 的 Workspace。
-		expect(JSON.parse(await readFile(join(beta, '.specdesk', 'access-presets.json'), 'utf8'))).toEqual({ presets: [] })
-		expect(JSON.parse(await readFile(join(alpha, '.specdesk', 'access-presets.json'), 'utf8')).presets.length).toBeGreaterThan(0)
+		expect(partitionNameOf(JSON.parse(await readFile(join(beta, '.specdesk', 'workspace.json'), 'utf8')))).toBe('beta only')
+		expect(partitionNameOf(JSON.parse(await readFile(join(alpha, '.specdesk', 'workspace.json'), 'utf8')))).toBe('default')
 	})
 
 	it('opens another worktree of the same project with the same data subdirectory (for P0-11)', async () => {
@@ -250,7 +250,7 @@ describe('unload as a barrier (P0-06 deletes projects/<id>/ after it)', () => {
 		// 舊的 context 之後一律拒絕。
 		await expect(context.persistence.withLock(async () => 'write')).rejects.toMatchObject({ code: 'persistence.closed' })
 		await expect(context.persistence.recover()).rejects.toMatchObject({ code: 'persistence.closed' })
-		await expect(context.persistence.accessPresets.readRevision()).rejects.toMatchObject({ code: 'persistence.closed' })
+		await expect(context.persistence.workspace.readInspected()).rejects.toMatchObject({ code: 'persistence.closed' })
 		// 重新開啟得到新的、可以使用的 context。
 		const reopened = await registry.open('alpha')
 		expect(await reopened.persistence.withLock(async () => 'ok')).toBe('ok')
