@@ -1,0 +1,800 @@
+<script setup lang="ts">
+import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
+import { useI18n, useRoute } from '#imports'
+import type { ChangeSetDetail, ChangeSetView } from '../../../../../src/server/projects/change-sets'
+import type { ApprovalEvaluation } from '../../../../../src/platform/change-sets/approvals'
+import type { RoleView } from '../../../../../src/platform/projects/service'
+import WbLoadError from '../../../../components/workbench/WbLoadError.vue'
+import WbConfirmDialog from '../../../../components/workbench/WbConfirmDialog.vue'
+import ChangeSetStateBadges from '../../../../components/change-sets/ChangeSetStateBadges.vue'
+import MergeChecklist from '../../../../components/change-sets/MergeChecklist.vue'
+import ApprovalPanel from '../../../../components/change-sets/ApprovalPanel.vue'
+import ConflictPanel from '../../../../components/change-sets/ConflictPanel.vue'
+import ChangeSetContent from '../../../../components/change-sets/ChangeSetContent.vue'
+import { useProject } from '../../../../composables/useProject'
+import { useResource } from '../../../../composables/useResource'
+import { useAction } from '../../../../composables/useAction'
+import { useAccess } from '../../../../composables/useAccess'
+import { useWorkbenchFeedback } from '../../../../composables/useWorkbenchFeedback'
+import { useWorkbenchFormat } from '../../../../composables/useWorkbenchFormat'
+import { blockedBeforeMerge, mergeChecklist } from '../../../../utils/merge-checklist'
+import { describeFetchError } from '../../../../utils/fetch-error'
+import { copyText } from '../../../../utils/copy-text'
+
+/**
+ * 變更集的詳細頁（P0-18；22 §2–§4，23 §3–§5、§5.1）：P0-18 的驗收「人在 Workbench 完成核准和 merge」在這一頁。
+ *
+ * - 橫幅照優先順序：merge 結果不明（D183、D219：寫入、核准和撤回暫停；可以再按一次 merge 推同一個 commit，也可以放棄）、自稱的
+ *   merge（D216、D218：確認不是這個變更集的 merge 之後解除）、內容遺失（D208，只是提示）、遠端備份分歧（23 §3 第 7 點、D209：重新
+ *   備份）、暫時無法使用。結果不明時每 15 秒（分頁看得到時）重新讀一次。
+ * - 合併前的清單照方案 A（`utils/merge-checklist.ts`）：頁面知道的先顯示，其他按過 merge 之後照伺服器的診斷填。伺服器的結果只對它
+ *   檢查的那個版本有效：寫入序號、目標、base/head、草稿、自稱的 merge、衝突或專案狀態一變就丟掉。
+ * - 結果不明時「再 merge 一次」只要 merge 權限：伺服器推同一個 commit，不重新檢查限制、不重算核准（23 §5 第 5 點）。
+ * - 動作照 stage-1 的表格只用來顯示或停用，伺服器每個請求都重新檢查權限和狀態。破壞性的動作先確認並寫出後果；動作失敗時重新讀，
+ *   讓畫面照最新的狀態（例如自稱的 merge 換了 commit、變更集已經關閉）。
+ * - 內容（D182）：目標分支和這個變更集的 Workspace 設定的差異，照目前的寫入序號；核准帶的就是這裡看到的序號。
+ * - 提早提示（23 §4 第 3 點）：同一個目標分支上也改到同一個檔案的其他變更集，只是提示，不擋 merge。
+ * - 合併變更集（23 §5.1）另外列出來源、外部 commit 和要核准的資源（`reviewPaths`，對不到分類的標出來）。
+ *
+ * 標題、分支、路徑和 commit 訊息都是資料：只用插值顯示（`<bdi>`；放進字串的分支名稱用 Unicode 的隔離字元包起來），不當 HTML，
+ * 不產生到 Git 平台的連結（D22）。
+ */
+const { t } = useI18n()
+const route = useRoute()
+const context = useProject()
+const access = useAccess()
+const feedback = useWorkbenchFeedback()
+const format = useWorkbenchFormat()
+const changeSetId = computed(() => typeof route.params.changeSetId === 'string' ? route.params.changeSetId : '')
+const path = (rest = '') => context.api(`/change-sets/${encodeURIComponent(changeSetId.value)}${rest}`)
+
+const detail = useResource(async () => (await $fetch<{ changeSet: ChangeSetDetail }>(path(), { cache: 'no-store' })).changeSet, t('changeSet.loadError'))
+const evaluation = useResource(async () => (await $fetch<{ evaluation: ApprovalEvaluation }>(path('/approvals'), { cache: 'no-store' })).evaluation, t('changeSet.approvals.loadError'))
+const roles = useResource(async () => (await $fetch<{ roles: RoleView[] }>(context.api('/roles'), { cache: 'no-store' })).roles, t('roles.loadError'))
+const cs = computed(() => detail.data.value)
+const open = computed(() => cs.value?.state === 'open')
+const notFound = computed(() => detail.error.value?.statusCode === 404)
+
+async function refreshAll(): Promise<void> {
+	await detail.refresh()
+	if (open.value) await evaluation.refresh()
+}
+onMounted(() => { void refreshAll(); void roles.refresh() })
+watch(changeSetId, () => { serverResult.value = undefined; void refreshAll() })
+
+// 結果不明時，分頁看得到就每 15 秒重新讀一次。
+const POLL_MS = 15_000
+let timer: ReturnType<typeof setInterval> | undefined
+watch(() => Boolean(cs.value?.mergePending && open.value), (pending) => {
+	if (timer) clearInterval(timer)
+	timer = pending ? setInterval(() => { if (document.visibilityState === 'visible') void refreshAll() }, POLL_MS) : undefined
+}, { immediate: true })
+onScopeDispose(() => { if (timer) clearInterval(timer) })
+
+// ---- 我能做什麼（只用來顯示或停用） ----
+const me = computed(() => access.account.value?.id)
+const permissions = computed(() => context.membership.value?.permissions ?? [])
+const canWrite = computed(() => permissions.value.some(key => key.endsWith('.write')))
+const isCreator = computed(() => cs.value?.createdBy.accountId === me.value)
+const isAuthor = computed(() => isCreator.value || (cs.value?.authors.some(author => author.accountId === me.value) ?? false))
+const canMergePermission = computed(() => context.can('changeset.merge'))
+const pending = computed(() => Boolean(cs.value?.mergePending))
+const manageable = computed(() => open.value && !context.refusal('changeset.manage'))
+/** 結果不明時寫入、改標題、標成待核准、同步、改目標、採用目標版本和重新備份都暫停（D183、D212）。 */
+const writable = computed(() => manageable.value && !pending.value)
+const touchedApprovable = computed(() => (evaluation.data.value?.changedCategories ?? []).some(category => permissions.value.includes(`${category}.approve`)))
+const approveBlocked = computed(() => {
+	if (!open.value) return undefined
+	if (cs.value?.draft) return t('changeSet.approvals.blockedDraft')
+	if (pending.value) return t('changeSet.approvals.blockedPending')
+	const refusal = context.refusal('changeset.approve')
+	if (refusal) return t('changeSet.approvals.blockedProject')
+	if (!touchedApprovable.value) return t('changeSet.approvals.blockedPermission')
+	if (contentState.value?.version === contentVersion.value && contentState.value.status === 'failed') return t('changeSet.approvals.blockedContentFailed')
+	if (!contentShown.value) return t('changeSet.approvals.blockedContentLoading')
+	return undefined
+})
+/**
+ * 要核准的內容的版本（D182）：內容、版本的標示和送出的寫入序號都要是同一個。內容還沒讀到、讀不到，或讀到的不是現在這個版本時
+ * 不能核准。
+ */
+const contentVersion = computed(() => cs.value ? `${cs.value.writeSequence}:${cs.value.targetGeneration}:${cs.value.baseCommit}:${cs.value.headCommit}:${cs.value.source?.commit ?? ''}` : '')
+const contentState = shallowRef<Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>>()
+const contentShown = computed(() => contentState.value?.version === contentVersion.value && contentState.value.status === 'loaded')
+/** 內容區只比較 Workspace 設定：其他改到的檔案列出來（內容沒有顯示在這裡）。 */
+const otherPaths = computed(() => {
+	const value = cs.value
+	if (!value) return []
+	const all = new Set<string>([...value.changedPaths, ...value.reviewPaths.map(item => item.path), ...value.externalCommits.flatMap(commit => commit.paths)])
+	all.delete('workspace.json')
+	return [...all].sort()
+})
+
+/** 我寫過的分類（D23、D178：規則不允許核准自己的修改時，預設不勾只能核准這些分類的職責）。 */
+const authoredCategories = computed(() => (cs.value?.authors ?? []).filter(author => author.accountId === me.value).flatMap(author => author.categories))
+
+// ---- 合併前的清單 ----
+/** 伺服器檢查時的版本：這些有任何一個變了，上一次 merge 回報的結果就不再適用。 */
+const snapshot = computed(() => {
+	const value = cs.value
+	if (!value) return ''
+	return JSON.stringify([value.writeSequence, value.targetGeneration, value.targetBranch, value.baseCommit, value.headCommit, value.draft, value.mergeClaimCommit, value.conflicts.length, value.state, context.refusal('changeset.merge')?.code ?? null, evaluation.data.value?.satisfied ?? null])
+})
+const serverResult = shallowRef<Readonly<{ snapshot: string; restrictions: readonly string[] }>>()
+const serverRestrictions = computed(() => serverResult.value && serverResult.value.snapshot === snapshot.value ? serverResult.value.restrictions : undefined)
+const checklist = computed(() => {
+	const value = cs.value
+	if (!value) return []
+	return mergeChecklist({
+		kind: value.kind,
+		draft: value.draft,
+		conflictCount: value.conflicts.length,
+		available: value.available,
+		contentReset: value.contentResetAt != null,
+		mergeClaimCommit: value.mergeClaimCommit,
+		...(context.refusal('changeset.merge') ? { projectRefusal: context.refusal('changeset.merge')!.code } : {}),
+		...(evaluation.data.value ? { approvalsSatisfied: evaluation.data.value.satisfied } : {}),
+		...(serverRestrictions.value ? { serverRestrictions: serverRestrictions.value } : {}),
+	})
+})
+/** 結果不明時再 merge 一次只要 merge 權限和專案狀態（23 §5 第 5 點），不照清單停用。 */
+const canMerge = computed(() => open.value && canMergePermission.value && (pending.value ? !context.refusal('changeset.merge') : !blockedBeforeMerge(checklist.value)))
+
+// ---- 動作 ----
+const acting = useAction()
+/** 執行動作：成功或失敗都重新讀（失敗多半是狀態變了，例如變更集已經關閉、自稱的 merge 換了 commit）。 */
+async function act<T>(work: () => Promise<T>, fallback: string, success?: string): Promise<T | undefined> {
+	const done = await acting.run(work, fallback)
+	if (done !== undefined && success) feedback.success(success)
+	await refreshAll()
+	return done
+}
+
+// 改標題
+const renaming = shallowRef(false)
+const newTitle = shallowRef('')
+function startRename(): void {
+	newTitle.value = cs.value?.title ?? ''
+	renaming.value = true
+}
+async function rename(): Promise<void> {
+	if (!newTitle.value.trim()) return
+	const done = await act(() => $fetch(path(), { method: 'PATCH', body: { title: newTitle.value.trim() } }), t('changeSet.rename.failed'))
+	if (done) renaming.value = false
+}
+
+const markReady = () => act(() => $fetch(path('/ready'), { method: 'POST' }), t('changeSet.ready.failed'), t('changeSet.ready.done'))
+const sync = () => act(() => $fetch(path('/sync'), { method: 'POST' }), t('changeSet.sync.failed'), t('changeSet.sync.done'))
+
+/** 放進字串（對話框標題、橫幅）的分支名稱和路徑用 FSI…PDI 隔離，不讓 bidi 字元影響周圍的文字。 */
+const isolate = (text: string) => `⁨${text}⁩`
+
+// 確認框：同一時間只有一個動作在等確認（記住是哪一個，和它需要的資料）。
+type Pending =
+	| Readonly<{ kind: 'merge' | 'abandon' | 'rebackup' }>
+	| Readonly<{ kind: 'dismiss'; commit: string }>
+	| Readonly<{ kind: 'accept'; path: string }>
+const confirming = shallowRef<Pending>()
+const confirmOpen = computed({ get: () => confirming.value !== undefined, set: (value) => { if (!value) confirming.value = undefined } })
+const confirmCopy = computed(() => {
+	const target = confirming.value
+	const value = cs.value
+	if (!target || !value) return undefined
+	const branch = isolate(value.targetBranch)
+	switch (target.kind) {
+		case 'merge': return {
+			title: t('changeSet.merge.confirmTitle', { branch }),
+			description: pending.value ? t('changeSet.merge.confirmRepush') : value.kind === 'merge-change-set' ? t('changeSet.merge.confirmMergeChangeSet', { branch, source: isolate(value.source?.branch ?? '') }) : t('changeSet.merge.confirmDescription', { branch }),
+			label: t('changeSet.merge.submit'),
+			danger: false,
+		}
+		case 'abandon': return { title: t('changeSet.abandon.confirmTitle'), description: pending.value ? t('changeSet.abandon.confirmPending') : t('changeSet.abandon.confirmDescription'), label: t('changeSet.abandon.submit'), danger: true }
+		case 'rebackup': return { title: t('changeSet.rebackup.confirmTitle'), description: t('changeSet.rebackup.confirmDescription'), label: t('changeSet.rebackup.submit'), danger: true }
+		case 'dismiss': return { title: t('changeSet.claim.confirmTitle'), description: t('changeSet.claim.confirmDescription', { commit: target.commit }), label: t('changeSet.claim.submit'), danger: true }
+		case 'accept': return { title: t('changeSet.conflicts.confirmTitle'), description: t('changeSet.conflicts.confirmDescription', { path: isolate(target.path) }), label: t('changeSet.conflicts.acceptTarget'), danger: true }
+	}
+	return undefined
+})
+
+async function confirmAction(): Promise<void> {
+	const target = confirming.value
+	if (!target) return
+	if (target.kind === 'merge') {
+		await merge()
+	}
+	else if (target.kind === 'abandon') {
+		await act(() => $fetch(path('/abandon'), { method: 'POST' }), t('changeSet.abandon.failed'), t('changeSet.abandon.done'))
+	}
+	else if (target.kind === 'rebackup') {
+		await act(() => $fetch(path('/backup/overwrite'), { method: 'POST' }), t('changeSet.rebackup.failed'), t('changeSet.rebackup.done'))
+	}
+	else if (target.kind === 'dismiss') {
+		const commit = target.commit
+		await act(() => $fetch(path('/merge-claim/dismiss'), { method: 'POST', body: { commit } }), t('changeSet.claim.failed'), t('changeSet.claim.done'))
+	}
+	else if (target.kind === 'accept') {
+		const conflictPath = target.path
+		await act(() => $fetch(path('/conflicts/accept-target'), { method: 'POST', body: { path: conflictPath } }), t('changeSet.conflicts.acceptFailed'), t('changeSet.conflicts.accepted'))
+	}
+	// 成功或失敗都關掉：頁面已經重新讀，確認框裡的資料（例如自稱的 commit）可能已經不對，要重新打開再確認。
+	confirming.value = undefined
+}
+
+/**
+ * merge（23 §5）：成功時變更集關閉，專案也重新讀（初始化變更集 merge 之後專案變成正常）。合併前的限制沒過（409
+ * `merge.restrictions`）時，把每一項診斷和當時的版本一起記下，填進清單（方案 A）。結果不明時頁面照 `mergePending` 顯示。
+ * 進行中鎖住，連點只會送一次。
+ */
+async function merge(): Promise<void> {
+	if (acting.pending.value) return
+	let refused: unknown
+	const done = await acting.run(async () => {
+		try {
+			return await $fetch<{ changeSet: ChangeSetView; commit: string; recovered: boolean }>(path('/merge'), { method: 'POST', body: {} })
+		}
+		catch (cause) {
+			refused = cause
+			throw cause
+		}
+	}, t('changeSet.merge.failed'))
+	if (done) {
+		serverResult.value = undefined
+		feedback.success(done.recovered ? t('changeSet.merge.recovered') : t('changeSet.merge.done', { branch: isolate(done.changeSet.targetBranch) }))
+		await refreshAll()
+		await context.refresh()
+		return
+	}
+	const details = describeFetchError(refused, t('changeSet.merge.failed'))
+	serverResult.value = undefined
+	await refreshAll()
+	// merge 先同步再檢查：伺服器檢查的是同步之後的版本，也就是重新讀到的這一個，結果記在這個版本上。
+	if (details.code === 'merge.restrictions') serverResult.value = { snapshot: snapshot.value, restrictions: details.diagnostics.map(item => item.code ?? '').filter(code => code.startsWith('merge.')) }
+}
+
+// 改目標（D83、D182：已經給出的核准全部作廢；合併變更集不能改目標）
+const retargeting = shallowRef(false)
+const newTarget = shallowRef('')
+async function retarget(): Promise<void> {
+	if (!newTarget.value.trim()) return
+	const done = await act(() => $fetch(path('/retarget'), { method: 'POST', body: { targetBranch: newTarget.value.trim() } }), t('changeSet.retarget.failed'), t('changeSet.retarget.done'))
+	if (done) retargeting.value = false
+}
+
+// 核准
+async function approve(roleIds: string[]): Promise<void> {
+	const shown = evaluation.data.value
+	const value = cs.value
+	if (!shown || !value) return
+	// D182：核准帶審閱的人看到的版本（核准區和內容顯示的寫入序號）。詳細資料、核准的狀況和內容不一致時先重新讀，不送出。
+	if (shown.writeSequence !== value.writeSequence || shown.targetGeneration !== value.targetGeneration || !contentShown.value) {
+		await refreshAll()
+		feedback.notice(t('changeSet.approvals.reloaded'))
+		return
+	}
+	await act(() => $fetch(path('/approvals'), { method: 'POST', body: { writeSequence: shown.writeSequence, targetGeneration: shown.targetGeneration, roleIds } }), t('changeSet.approvals.failed'), t('changeSet.approvals.done'))
+}
+const withdraw = () => act(() => $fetch(path('/approvals'), { method: 'DELETE' }), t('changeSet.approvals.withdrawFailed'), t('changeSet.approvals.withdrawn'))
+
+const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.via.agent') : via.startsWith('personal-token:') ? t('changeSet.via.personal') : ''
+const short = (sha: string | null | undefined) => sha ? sha.slice(0, 12) : ''
+const claimCopied = shallowRef(false)
+async function copyClaim(commit: string): Promise<void> {
+	claimCopied.value = await copyText(commit)
+}
+</script>
+
+<template>
+  <div class="space-y-4">
+    <UAlert
+      v-if="notFound"
+      color="neutral"
+      variant="subtle"
+      icon="i-lucide-search-x"
+      role="status"
+      :title="t('changeSet.notFound')"
+      data-change-set-not-found
+    />
+    <WbLoadError
+      v-else-if="detail.error.value"
+      :title="t('changeSet.loadError')"
+      :error="detail.error.value"
+      @retry="refreshAll()"
+    />
+
+    <template v-if="cs && !detail.error.value">
+      <!-- 標題列 -->
+      <section
+        class="space-y-2"
+        data-change-set-header
+      >
+        <div class="flex flex-wrap items-start gap-2">
+          <h2
+            v-if="!renaming"
+            class="min-w-0 flex-1 text-title font-semibold text-highlighted"
+            data-change-set-heading
+          >
+            <bdi>{{ cs.title }}</bdi>
+          </h2>
+          <form
+            v-else
+            class="flex min-w-0 flex-1 flex-wrap gap-2"
+            @submit.prevent="rename"
+          >
+            <UInput
+              v-model="newTitle"
+              class="min-w-64 flex-1"
+              :aria-label="t('changeSet.rename.label')"
+              data-change-set-rename-input
+            />
+            <UButton
+              type="submit"
+              :label="t('common.save')"
+              :loading="acting.pending.value"
+              :disabled="!newTitle.trim()"
+            />
+            <UButton
+              color="neutral"
+              variant="outline"
+              :label="t('common.cancel')"
+              @click="renaming = false"
+            />
+          </form>
+          <UButton
+            v-if="!renaming && writable && (isAuthor || canMergePermission)"
+            size="sm"
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-pencil"
+            :label="t('changeSet.rename.button')"
+            data-change-set-rename
+            @click="startRename"
+          />
+        </div>
+        <ChangeSetStateBadges :change-set="cs" />
+        <dl class="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[10rem_1fr]">
+          <dt class="text-muted">
+            {{ t('changeSet.fields.target') }}
+          </dt>
+          <dd>
+            <bdi class="font-mono">{{ cs.targetBranch }}</bdi>
+          </dd>
+          <template v-if="cs.source">
+            <dt class="text-muted">
+              {{ t('changeSet.fields.source') }}
+            </dt>
+            <dd>
+              <bdi class="font-mono">{{ cs.source.branch }}</bdi>
+              <code
+                class="ms-1 font-mono text-muted"
+                translate="no"
+              >{{ short(cs.source.commit) }}</code>
+            </dd>
+          </template>
+          <dt class="text-muted">
+            {{ t('changeSet.fields.createdBy') }}
+          </dt>
+          <dd>
+            <bdi>{{ cs.createdBy.displayName }}</bdi>
+            <span v-if="viaLabel(cs.createdBy.via)"> · {{ viaLabel(cs.createdBy.via) }}</span>
+            · {{ format.dateTime(cs.createdAt) }}
+          </dd>
+          <dt class="text-muted">
+            {{ t('changeSet.fields.sequence') }}
+          </dt>
+          <dd data-change-set-sequence>
+            {{ t('changeSet.fields.sequenceValue', { sequence: cs.writeSequence, generation: cs.targetGeneration }) }}
+          </dd>
+          <dt class="text-muted">
+            {{ t('changeSet.fields.commits') }}
+          </dt>
+          <dd>
+            <code
+              class="font-mono"
+              translate="no"
+            >{{ short(cs.baseCommit) }} → {{ short(cs.headCommit) }}</code>
+          </dd>
+          <template v-if="cs.mergedCommit">
+            <dt class="text-muted">
+              {{ t('changeSet.fields.mergedCommit') }}
+            </dt>
+            <dd>
+              <code
+                class="font-mono"
+                translate="no"
+                data-change-set-merged-commit
+              >{{ cs.mergedCommit }}</code>
+            </dd>
+          </template>
+        </dl>
+      </section>
+
+      <!-- 橫幅，照優先順序 -->
+      <UAlert
+        v-if="open && cs.mergePending"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-clock"
+        :title="t('changeSet.banner.pendingTitle')"
+        :description="t('changeSet.banner.pending', { branch: isolate(cs.mergePending.targetBranch), commit: short(cs.mergePending.commit), date: format.dateTime(cs.mergePending.since) })"
+        data-change-set-pending
+      />
+      <UAlert
+        v-if="open && cs.mergeClaimCommit"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-shield-alert"
+        :title="t('changeSet.banner.claimTitle')"
+        :actions="manageable && (isCreator || canMergePermission) ? [{ label: t('changeSet.claim.button'), color: 'neutral', variant: 'outline', onClick: () => { confirming = { kind: 'dismiss', commit: cs!.mergeClaimCommit! } } }] : []"
+        data-change-set-claim
+      >
+        <template #description>
+          <p>{{ t('changeSet.banner.claim', { branch: isolate(cs.targetBranch) }) }}</p>
+          <!-- D218：看過完整的 commit 才解除；完整的 SHA 可以複製到 Git 主機上查。 -->
+          <div class="mt-1 flex flex-wrap items-center gap-2">
+            <code
+              class="font-mono text-xs break-all"
+              translate="no"
+              data-change-set-claim-commit
+            >{{ cs.mergeClaimCommit }}</code>
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-copy"
+              :label="claimCopied ? t('common.copied') : t('common.copy')"
+              @click="copyClaim(cs.mergeClaimCommit)"
+            />
+          </div>
+        </template>
+      </UAlert>
+      <UAlert
+        v-if="open && cs.contentLostAt"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-circle-alert"
+        :title="cs.contentResetAt != null ? t('changeSet.banner.contentResetTitle') : t('changeSet.banner.contentLostTitle')"
+        :description="cs.contentResetAt != null
+          ? (cs.kind === 'merge-change-set' ? t('changeSet.banner.contentResetMerge', { date: format.dateTime(cs.contentResetAt) }) : t('changeSet.banner.contentReset', { date: format.dateTime(cs.contentResetAt) }))
+          : t('changeSet.banner.contentLost', { date: format.dateTime(cs.contentLostAt) })"
+        :data-change-set-content-lost="cs.contentResetAt != null ? 'reset' : 'partial'"
+      />
+      <UAlert
+        v-if="open && cs.backup.divergedAt"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-cloud-alert"
+        :title="t('changeSet.banner.divergedTitle')"
+        :description="t('changeSet.banner.diverged', { date: format.dateTime(cs.backup.divergedAt) })"
+        :actions="writable && (isCreator || canMergePermission) ? [{ label: t('changeSet.rebackup.button'), color: 'neutral', variant: 'outline', onClick: () => { confirming = { kind: 'rebackup' } } }] : []"
+        data-change-set-diverged
+      />
+      <UAlert
+        v-if="open && !cs.available"
+        color="neutral"
+        variant="subtle"
+        icon="i-lucide-cloud-off"
+        :title="t('changeSet.banner.unavailable')"
+        data-change-set-unavailable
+      />
+      <UAlert
+        v-if="cs.state === 'merged'"
+        color="success"
+        variant="subtle"
+        icon="i-lucide-circle-check"
+        :title="t('changeSet.banner.merged', { branch: isolate(cs.targetBranch) })"
+        data-change-set-merged
+      />
+      <UAlert
+        v-if="cs.state === 'abandoned'"
+        color="neutral"
+        variant="subtle"
+        icon="i-lucide-circle-x"
+        :title="t('changeSet.banner.abandoned')"
+        data-change-set-abandoned
+      />
+
+      <!-- 動作 -->
+      <div
+        v-if="open"
+        class="flex flex-wrap gap-2"
+        data-change-set-actions
+      >
+        <UButton
+          v-if="cs.draft && isAuthor"
+          icon="i-lucide-eye"
+          :label="t('changeSet.ready.button')"
+          :disabled="!writable || acting.pending.value"
+          data-change-set-ready
+          @click="markReady"
+        />
+        <UButton
+          v-if="canWrite"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-refresh-cw"
+          :label="t('changeSet.sync.button')"
+          :disabled="!writable || acting.pending.value"
+          data-change-set-sync
+          @click="sync"
+        />
+        <UButton
+          v-if="canWrite && cs.kind === 'change-set'"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-git-compare-arrows"
+          :label="t('changeSet.retarget.button')"
+          :disabled="!writable || acting.pending.value"
+          data-change-set-retarget
+          @click="newTarget = cs!.targetBranch; retargeting = true"
+        />
+        <UButton
+          v-if="canMergePermission"
+          icon="i-lucide-git-merge"
+          :label="pending ? t('changeSet.merge.repush') : t('changeSet.merge.button')"
+          :disabled="!canMerge || acting.pending.value"
+          data-change-set-merge
+          @click="confirming = { kind: 'merge' }"
+        />
+        <UButton
+          v-if="isCreator || canMergePermission"
+          color="error"
+          variant="outline"
+          icon="i-lucide-circle-x"
+          :label="t('changeSet.abandon.button')"
+          :disabled="!manageable || acting.pending.value"
+          data-change-set-abandon
+          @click="confirming = { kind: 'abandon' }"
+        />
+      </div>
+
+      <section
+        v-if="open"
+        class="space-y-2"
+        aria-labelledby="checklist-heading"
+      >
+        <h3
+          id="checklist-heading"
+          class="text-sm font-semibold text-highlighted"
+        >
+          {{ t('changeSet.checklist.title') }}
+        </h3>
+        <p class="text-xs text-muted">
+          {{ serverRestrictions ? t('changeSet.checklist.afterMerge') : t('changeSet.checklist.beforeMerge') }}
+        </p>
+        <MergeChecklist :items="checklist" />
+      </section>
+
+      <ConflictPanel
+        v-if="open && cs.conflicts.length"
+        :conflicts="cs.conflicts"
+        :api="path('/conflicts')"
+        :can-resolve="writable && canWrite"
+        @accept-target="(conflictPath: string) => { confirming = { kind: 'accept', path: conflictPath } }"
+      />
+
+      <WbLoadError
+        v-if="open && evaluation.error.value"
+        :title="t('changeSet.approvals.loadError')"
+        :error="evaluation.error.value"
+        @retry="evaluation.refresh()"
+      />
+      <ChangeSetContent
+        v-if="open"
+        :change-set-api="path('/workspace')"
+        :base-api="path('/workspace?at=base')"
+        :source-api="cs.kind === 'merge-change-set' ? path('/workspace?at=source') : undefined"
+        :version="contentVersion"
+        :write-sequence="cs.writeSequence"
+        :other-paths="otherPaths"
+        @state="(value) => { contentState = value }"
+      />
+      <WbLoadError
+        v-if="open && roles.error.value"
+        :title="t('roles.loadError')"
+        :error="roles.error.value"
+        data-approval-roles-error
+        @retry="roles.refresh()"
+      />
+      <ApprovalPanel
+        v-if="open && evaluation.data.value"
+        :evaluation="evaluation.data.value"
+        :my-account-id="me"
+        :held-role-ids="context.membership.value?.roleIds ?? []"
+        :roles="roles.data.value ?? []"
+        :authored-categories="authoredCategories"
+        :can-approve="!approveBlocked && !roles.error.value"
+        :approve-blocked-reason="approveBlocked"
+        :can-withdraw="open && !pending && !context.refusal('changeset.approve') && Boolean(context.membership.value)"
+        :pending="acting.pending.value"
+        @approve="approve"
+        @withdraw="withdraw"
+      />
+
+      <!-- 提早提示（23 §4 第 3 點） -->
+      <UAlert
+        v-if="open && cs.overlaps.length"
+        color="info"
+        variant="subtle"
+        icon="i-lucide-git-fork"
+        :title="t('changeSet.overlaps.title', { n: cs.overlaps.length }, cs.overlaps.length)"
+        data-change-set-overlaps
+      >
+        <template #description>
+          <p>{{ t('changeSet.overlaps.description') }}</p>
+          <ul class="mt-1 space-y-1">
+            <li
+              v-for="overlap in cs.overlaps"
+              :key="overlap.changeSetId"
+            >
+              <ULink
+                :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/${encodeURIComponent(overlap.changeSetId)}`"
+                class="inline-flex min-h-(--wb-target) items-center font-medium underline"
+              >
+                <bdi>{{ overlap.title }}</bdi>
+              </ULink>
+              <span
+                class="ms-1 font-mono text-xs"
+                translate="no"
+              >{{ overlap.paths.join(', ') }}</span>
+            </li>
+          </ul>
+        </template>
+      </UAlert>
+
+      <!-- 檔案和作者 -->
+      <section
+        class="space-y-2 rounded-lg border border-default p-4"
+        aria-labelledby="files-heading"
+        data-change-set-files
+      >
+        <h3
+          id="files-heading"
+          class="text-sm font-semibold text-highlighted"
+        >
+          {{ t('changeSet.files.title', { n: cs.changedPaths.length }, cs.changedPaths.length) }}
+        </h3>
+        <ul
+          v-if="cs.changedPaths.length"
+          class="space-y-0.5 font-mono text-xs"
+        >
+          <li
+            v-for="changed in cs.changedPaths"
+            :key="changed"
+            translate="no"
+          >
+            <bdi>{{ changed }}</bdi>
+          </li>
+        </ul>
+        <p
+          v-else
+          class="text-xs text-muted"
+        >
+          {{ t('changeSet.files.none') }}
+        </p>
+        <template v-if="cs.kind === 'merge-change-set'">
+          <h4 class="pt-2 text-xs font-semibold text-highlighted">
+            {{ t('changeSet.files.reviewPaths') }}
+          </h4>
+          <ul
+            class="space-y-0.5 text-xs"
+            data-change-set-review-paths
+          >
+            <li
+              v-for="item in cs.reviewPaths"
+              :key="item.path"
+              class="flex flex-wrap gap-2"
+            >
+              <bdi
+                class="font-mono"
+                translate="no"
+              >{{ item.path }}</bdi>
+              <code
+                v-if="item.category"
+                class="font-mono text-muted"
+                translate="no"
+              >{{ item.category }}</code>
+              <span
+                v-else
+                class="text-error"
+                data-review-path-unclassified
+              >{{ t('changeSet.files.unclassified') }}</span>
+            </li>
+          </ul>
+          <h4
+            v-if="cs.externalCommits.length"
+            class="pt-2 text-xs font-semibold text-highlighted"
+          >
+            {{ t('changeSet.files.externalCommits') }}
+          </h4>
+          <ul class="space-y-0.5 text-xs">
+            <li
+              v-for="external in cs.externalCommits"
+              :key="external.commit"
+            >
+              <code
+                class="font-mono"
+                translate="no"
+              >{{ short(external.commit) }}</code>
+              <span
+                class="ms-1 font-mono text-muted"
+                translate="no"
+              >{{ external.paths.join(', ') }}</span>
+            </li>
+          </ul>
+        </template>
+        <h4 class="pt-2 text-xs font-semibold text-highlighted">
+          {{ t('changeSet.files.authors') }}
+        </h4>
+        <ul class="space-y-0.5 text-xs">
+          <li
+            v-for="author in cs.authors"
+            :key="`${author.accountId}:${author.via}`"
+          >
+            <bdi>{{ author.displayName }}</bdi>
+            <span v-if="viaLabel(author.via)"> · {{ viaLabel(author.via) }}</span>
+            <code
+              class="ms-1 font-mono text-muted"
+              translate="no"
+            >{{ author.categories.join(', ') }}</code>
+          </li>
+        </ul>
+      </section>
+    </template>
+
+    <WbConfirmDialog
+      v-model:open="confirmOpen"
+      :title="confirmCopy?.title ?? ''"
+      :description="confirmCopy?.description"
+      :confirm-label="confirmCopy?.label ?? ''"
+      :danger="confirmCopy?.danger"
+      :pending="acting.pending.value"
+      @confirm="confirmAction"
+    />
+
+    <UModal
+      v-model:open="retargeting"
+      :title="t('changeSet.retarget.title')"
+      :description="t('changeSet.retarget.description')"
+    >
+      <template #body>
+        <form
+          id="change-set-retarget-form"
+          @submit.prevent="retarget"
+        >
+          <UFormField
+            :label="t('changeSet.retarget.label')"
+            name="target"
+            required
+          >
+            <UInput
+              v-model="newTarget"
+              class="w-full font-mono"
+              spellcheck="false"
+              autocomplete="off"
+              data-change-set-retarget-input
+            />
+          </UFormField>
+        </form>
+      </template>
+      <template #footer>
+        <div class="flex w-full justify-end gap-2">
+          <UButton
+            color="neutral"
+            variant="outline"
+            :label="t('common.cancel')"
+            @click="retargeting = false"
+          />
+          <UButton
+            type="submit"
+            form="change-set-retarget-form"
+            color="warning"
+            :label="t('changeSet.retarget.submit')"
+            :loading="acting.pending.value"
+            :disabled="!newTarget.trim() || newTarget.trim() === cs?.targetBranch"
+            data-change-set-retarget-submit
+          />
+        </div>
+      </template>
+    </UModal>
+  </div>
+</template>

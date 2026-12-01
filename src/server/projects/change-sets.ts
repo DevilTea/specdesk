@@ -191,6 +191,11 @@ export type ChangeSetView = Readonly<{
 	backup: Readonly<{ backedUpAt: string | null; divergedAt: string | null; divergedCommit: string | null }>
 	/** 資料目錄遺失時沒有遠端備份、內容丟失（D208）：Workbench 明確標出，由人決定重寫或放棄。 */
 	contentLostAt: string | null
+	/**
+	 * 內容整個回到目標分支的版本的時間（D208：資料目錄遺失、沒有可用的備份，保留的 worktree 也沒有採用任何差異）。`contentLostAt`
+	 * 有值、這個是 null 時，是從比較舊的備份重建或丟了衝突，內容還在。合併變更集有這個值時不能 merge（`merge.content_lost`，23 §5.1）。
+	 */
+	contentResetAt: string | null
 	/** 搬到旁邊保留的舊 worktree（專案資料目錄裡的相對路徑，例如 `salvage/<id>-<時間>`；不給絕對路徑）。 */
 	salvagedPath: string | null
 	/**
@@ -466,6 +471,7 @@ export function changeSetView(record: ChangeSetRecord, conflicts: readonly Chang
 		conflicts: conflicts.map(conflict => ({ path: conflict.path, kind: conflict.kind, key: conflict.key })),
 		backup: { backedUpAt: iso(record.backedUpAt), divergedAt: iso(record.backupDivergedAt), divergedCommit: record.backupDivergedAt === null ? null : record.backupDivergedCommit },
 		contentLostAt: iso(record.contentLostAt),
+		contentResetAt: iso(record.contentResetAt),
 		salvagedPath: record.salvagedPath,
 		mergePending: record.mergePending === null ? null : { commit: record.mergePending.commit, targetBranch: record.mergePending.target, since: iso(record.mergePending.at)! },
 		mergedCommit: record.mergedCommit,

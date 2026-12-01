@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest'
+import { blockedBeforeMerge, mergeChecklist, type ChecklistInput } from '../app/utils/merge-checklist'
+import { approvalRoleChoices, defaultApprovalRoles } from '../app/utils/approval-roles'
+import { lineDiff, stableJson, visibleSegments } from '../app/utils/line-diff'
+
+// 驗收依據：22 §3 合併前的限制（第 0 階段生效的部分，`src/platform/change-sets/merge.ts` 的表格）和 stage-1 的方案 A：頁面知道的
+// 項目先顯示，其他「merge 時檢查」，按過 merge 之後照伺服器的診斷填（沒有列出的就是通過）。D219：結果不明不擋再按一次 merge。
+// D177：核准預設勾我擁有、能核准改到的分類的職責。
+
+const ready: ChecklistInput = { kind: 'change-set', draft: false, conflictCount: 0, available: true, contentReset: false, mergeClaimCommit: null, approvalsSatisfied: true }
+const statusOf = (items: ReturnType<typeof mergeChecklist>, key: string) => items.find(item => item.key === key)?.status
+
+describe('the pre-merge checklist (22 §3, option A)', () => {
+	it('shows what the page knows up front and leaves the rest to the merge', () => {
+		const items = mergeChecklist(ready)
+		expect(items.filter(item => item.status === 'blocked')).toEqual([])
+		for (const key of ['merge.direction', 'merge.not_long_lived', 'merge.outside_workspace', 'merge.empty', 'merge.invalid_result', 'merge.target_schema', 'merge.target_unreadable'])
+			expect(statusOf(items, key), key).toBe('at_merge')
+		expect(blockedBeforeMerge(items)).toBe(false)
+	})
+
+	it('blocks on each item the page can see', () => {
+		for (const [change, key] of [
+			[{ draft: true }, 'merge.draft'],
+			[{ conflictCount: 2 }, 'merge.conflicts'],
+			[{ approvalsSatisfied: false }, 'merge.approvals'],
+			[{ mergeClaimCommit: 'abc123' }, 'merge.claimed'],
+			[{ available: false }, 'change_set.unavailable'],
+			[{ projectRefusal: 'project.archived' }, 'project.state'],
+		] as const) {
+			const items = mergeChecklist({ ...ready, ...change })
+			expect(statusOf(items, key), key).toBe('blocked')
+			expect(blockedBeforeMerge(items), key).toBe(true)
+		}
+		expect(mergeChecklist({ ...ready, projectRefusal: 'project.archived' }).find(item => item.key === 'project.state')?.code).toBe('project.archived')
+	})
+
+	it('blocks only a merge change set whose content went back to the target version (D208, 23 §5.1)', () => {
+		// 一般的變更集：人重寫或放棄，內容遺失只是提示，不在清單裡擋。
+		expect(statusOf(mergeChecklist({ ...ready, contentReset: true }), 'merge.content_lost')).toBeUndefined()
+		expect(blockedBeforeMerge(mergeChecklist({ ...ready, contentReset: true }))).toBe(false)
+		const merge = { ...ready, kind: 'merge-change-set' as const }
+		expect(statusOf(mergeChecklist(merge), 'merge.content_lost')).toBe('ok')
+		expect(statusOf(mergeChecklist({ ...merge, contentReset: true }), 'merge.content_lost')).toBe('blocked')
+		expect(blockedBeforeMerge(mergeChecklist({ ...merge, contentReset: true }))).toBe(true)
+	})
+
+	it('waits for the approvals instead of guessing', () => {
+		const items = mergeChecklist({ ...ready, approvalsSatisfied: undefined })
+		expect(statusOf(items, 'merge.approvals')).toBe('unknown')
+		expect(blockedBeforeMerge(items)).toBe(false)
+	})
+
+	it('fills the server-only items from the diagnostics of a refused merge: listed ones failed, the rest passed', () => {
+		const items = mergeChecklist({ ...ready, serverRestrictions: ['merge.direction', 'merge.conflicts'] })
+		expect(statusOf(items, 'merge.direction')).toBe('blocked')
+		expect(statusOf(items, 'merge.empty')).toBe('ok')
+		// 頁面知道的項目照頁面重新讀到的資料，不被伺服器的結果蓋掉（409 之後才到的核准、解除，review 第二輪）。
+		expect(statusOf(items, 'merge.conflicts')).toBe('ok')
+		// 只有伺服器能判斷的項目沒通過，不會讓頁面停用 merge（再按一次可能已經修好）。
+		expect(blockedBeforeMerge(mergeChecklist({ ...ready, serverRestrictions: ['merge.direction'] }))).toBe(false)
+	})
+
+	it('lists the merge change set checks for a merge change set (22 §3)', () => {
+		const items = mergeChecklist({ ...ready, kind: 'merge-change-set' })
+		expect(statusOf(items, 'merge.source_merged')).toBe('at_merge')
+		expect(statusOf(items, 'merge.outside_conflict')).toBe('at_merge')
+		expect(statusOf(items, 'merge.empty')).toBeUndefined()
+	})
+})
+
+describe('the roles an approval is given as (D177)', () => {
+	const roles = [
+		{ id: 'ux', name: 'UX', permissions: ['ui.write', 'ui.approve'] },
+		{ id: 'settings', name: '專案設定', permissions: ['config.write', 'config.approve', 'changeset.merge'] },
+		{ id: 'admin', name: '專案管理', permissions: ['project.admin'] },
+		{ id: 'qa', name: 'QA', permissions: ['test.approve'] },
+	]
+
+	it('ticks the roles I hold that approve a category the change set changes', () => {
+		const choices = approvalRoleChoices(['ux', 'settings', 'admin'], roles, ['config'])
+		expect(choices.map(choice => choice.id)).toEqual(['ux', 'settings', 'admin'])
+		expect(defaultApprovalRoles(choices)).toEqual(['settings'])
+		expect(defaultApprovalRoles(approvalRoleChoices(['ux', 'settings'], roles, ['ui', 'config']))).toEqual(['ux', 'settings'])
+		// 我沒有的職責不列。
+		expect(approvalRoleChoices(['ux'], roles, ['test']).map(choice => choice.id)).toEqual(['ux'])
+		expect(defaultApprovalRoles(approvalRoleChoices(['ux'], roles, ['test']))).toEqual([])
+	})
+
+	it('does not tick roles that only approve what I wrote when authors cannot approve their own changes (D23, D178)', () => {
+		const held = ['ux', 'settings']
+		expect(defaultApprovalRoles(approvalRoleChoices(held, roles, ['ui', 'config'], { selfApproval: 'deny', authoredCategories: ['config'] }))).toEqual(['ux'])
+		expect(defaultApprovalRoles(approvalRoleChoices(held, roles, ['ui', 'config'], { selfApproval: 'allow', authoredCategories: ['config'] }))).toEqual(['ux', 'settings'])
+		// 從備份還原、不知道寫過哪些分類的作者（`*`）：當成寫過全部。
+		expect(defaultApprovalRoles(approvalRoleChoices(held, roles, ['ui', 'config'], { selfApproval: 'deny', authoredCategories: ['*'] }))).toEqual([])
+	})
+})
+
+describe('the Workspace content shown for review (D182)', () => {
+	it('shows what the change set adds and removes, line by line, on keys in a stable order', () => {
+		const before = stableJson({ schemaVersion: 1, approvals: { config: 1 } })
+		const after = stableJson({ approvals: { config: 2 }, schemaVersion: 1 })
+		const lines = lineDiff(before, after)!
+		expect(lines.filter(line => line.kind === 'removed').map(line => line.text.trim())).toEqual(['"config": 1'])
+		expect(lines.filter(line => line.kind === 'added').map(line => line.text.trim())).toEqual(['"config": 2'])
+		expect(lineDiff('', 'a\nb')).toEqual([{ kind: 'added', text: 'a' }, { kind: 'added', text: 'b' }])
+		expect(lineDiff('x'.repeat(3), 'y', 0)).toBeUndefined()
+		// 兩邊相乘太大時不算（改成並排顯示）。
+		expect(lineDiff('a\nb\nc', 'd\ne\nf', 2_000, 8)).toBeUndefined()
+	})
+
+	it('shows invisible format characters as visible markers', () => {
+		expect(visibleSegments('ok\u202Eevil\u200B')).toEqual([{ text: 'ok', invisible: false }, { text: '<U+202E>', invisible: true }, { text: 'evil', invisible: false }, { text: '<U+200B>', invisible: true }])
+		expect(visibleSegments('plain')).toEqual([{ text: 'plain', invisible: false }])
+		// 不是 Cf、但顯示成空白的填充字元也標出來。
+		expect(visibleSegments('a\u3164b\u2800').filter(segment => segment.invisible).map(segment => segment.text)).toEqual(['<U+3164>', '<U+2800>'])
+	})
+})

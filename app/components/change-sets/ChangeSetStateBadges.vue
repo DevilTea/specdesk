@@ -1,0 +1,44 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from '#imports'
+import type { ChangeSetView } from '../../../src/server/projects/change-sets'
+import KitBadge from '~/components/kit/ui/Badge.vue'
+
+/**
+ * 變更集的狀態徽章（23 §3、§5）：開啟中（草稿或可以審查）、已 merge、已放棄；另外標出合併變更集、merge 結果不明（D219）、
+ * 自稱的 merge（D216）、衝突和內容遺失（D208：內容整個回到目標版本，或可能少了部分內容）。每個徽章都帶文字和圖示，不只靠顏色。
+ */
+const props = defineProps<{ changeSet: Pick<ChangeSetView, 'state' | 'draft' | 'kind' | 'mergePending' | 'mergeClaimCommit' | 'conflicts' | 'contentLostAt' | 'contentResetAt'> }>()
+const { t } = useI18n()
+
+type Tone = 'neutral' | 'success' | 'warning' | 'danger' | 'info'
+const badges = computed(() => {
+	const list: { key: string; tone: Tone; icon: string; label: string }[] = []
+	const cs = props.changeSet
+	if (cs.state === 'merged') list.push({ key: 'merged', tone: 'success', icon: 'circle-check', label: t('changeSets.state.merged') })
+	else if (cs.state === 'abandoned') list.push({ key: 'abandoned', tone: 'neutral', icon: 'circle-x', label: t('changeSets.state.abandoned') })
+	else list.push(cs.draft ? { key: 'draft', tone: 'neutral', icon: 'pencil', label: t('changeSets.state.draft') } : { key: 'ready', tone: 'info', icon: 'eye', label: t('changeSets.state.ready') })
+	if (cs.kind === 'merge-change-set') list.push({ key: 'merge-change-set', tone: 'neutral', icon: 'layers', label: t('changeSets.kind.merge') })
+	if (cs.state === 'open' && cs.mergePending) list.push({ key: 'pending', tone: 'warning', icon: 'clock', label: t('changeSets.state.pending') })
+	if (cs.state === 'open' && cs.mergeClaimCommit) list.push({ key: 'claimed', tone: 'warning', icon: 'shield-alert', label: t('changeSets.state.claimed') })
+	if (cs.state === 'open' && cs.conflicts.length) list.push({ key: 'conflicts', tone: 'danger', icon: 'triangle-alert', label: t('changeSets.state.conflicts', { n: cs.conflicts.length }, cs.conflicts.length) })
+	// 和詳細頁的橫幅一樣分兩種：內容整個回到目標分支的版本，或可能少了部分內容（D208）。
+	if (cs.state === 'open' && cs.contentResetAt != null) list.push({ key: 'content-reset', tone: 'danger', icon: 'circle-alert', label: t('changeSets.state.contentReset') })
+	else if (cs.state === 'open' && cs.contentLostAt != null) list.push({ key: 'content-lost', tone: 'warning', icon: 'circle-alert', label: t('changeSets.state.contentLost') })
+	return list
+})
+</script>
+
+<template>
+  <span class="inline-flex flex-wrap items-center gap-1.5">
+    <KitBadge
+      v-for="badge in badges"
+      :key="badge.key"
+      :tone="badge.tone"
+      :icon="badge.icon"
+      :data-change-set-state="badge.key"
+    >
+      {{ badge.label }}
+    </KitBadge>
+  </span>
+</template>

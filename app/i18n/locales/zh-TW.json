@@ -248,7 +248,8 @@
       "archive_not_long_lived": "歸檔分支要是長期分支。",
       "module_disabled": "這個專案沒有啟用那個模組。",
       "last_valid_settings": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。請用變更集修正設定。",
-      "last_valid_settings_direct": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。變更集換不掉符號連結或子模組，請直接在分支上修正。"
+      "last_valid_settings_direct": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。變更集換不掉符號連結或子模組，請直接在分支上修正。",
+      "invalid_at": "變更集的設定只能讀現在的版本，或它開始時的起點版本。"
     },
     "review": {
       "message_body_empty": "請先輸入訊息。"
@@ -530,7 +531,8 @@
       "members": "成員",
       "roles": "職責",
       "tokens": "我的 token",
-      "settings": "專案設定"
+      "settings": "專案設定",
+      "changeSets": "變更集"
     },
     "banner": {
       "archivedTitle": "這個專案已經封存",
@@ -997,6 +999,272 @@
       "NITRO_HOST": "「NITRO_HOST」環境變數",
       "NITRO_UNIX_SOCKET": "「NITRO_UNIX_SOCKET」環境變數",
       "default": "預設值"
+    }
+  },
+  "changeSets": {
+    "title": "變更集",
+    "subtitle": "對 Workspace 的每一次修改都在變更集裡進行：寫入、核准，再 merge 進目標分支。",
+    "loadError": "無法載入變更集。",
+    "empty": "這裡沒有變更集。",
+    "target": "目標",
+    "filter": {
+      "legend": "顯示",
+      "open": "開啟中",
+      "merged": "已 merge",
+      "abandoned": "已放棄",
+      "all": "全部"
+    },
+    "state": {
+      "draft": "草稿",
+      "ready": "待核准",
+      "merged": "已 merge",
+      "abandoned": "已放棄",
+      "pending": "merge 結果不明",
+      "claimed": "有自稱的 merge",
+      "conflicts": "{n} 個衝突 | {n} 個衝突",
+      "contentLost": "可能少了內容",
+      "contentReset": "內容遺失"
+    },
+    "kind": {
+      "merge": "分支合併"
+    },
+    "open": {
+      "button": "新增變更集",
+      "title": "新增變更集",
+      "description": "新的變更集是草稿；內容寫好之後再標成待核准。",
+      "titleLabel": "標題",
+      "target": "目標分支",
+      "targetHelp": "留空時使用 Workspace 設定的預設目標。",
+      "submit": "開變更集",
+      "failed": "無法開變更集。"
+    },
+    "initialize": {
+      "heading": "這個專案還沒有 Workspace",
+      "description": "開一個變更集，在預設分支上寫入初始的 Workspace。標成待核准、核准並 merge 之後，專案就可以使用。",
+      "needsPermission": "由可以撰寫 Workspace 設定的成員開建立 Workspace 的變更集。",
+      "submit": "初始化 Workspace",
+      "changeSetTitle": "初始化 Workspace",
+      "done": "已在新的變更集寫入初始的 Workspace。",
+      "failed": "無法開變更集。",
+      "writeFailed": "變更集已經開了，但無法在裡面寫入初始的 Workspace。請在變更集的頁面放棄它，再初始化一次。",
+      "existing": "已經有開啟中的初始化變更集："
+    }
+  },
+  "changeSet": {
+    "loadError": "無法載入這個變更集。",
+    "notFound": "這個專案沒有這個變更集。",
+    "fields": {
+      "target": "目標分支",
+      "source": "來源分支",
+      "createdBy": "建立者",
+      "sequence": "版本",
+      "sequenceValue": "寫入 {sequence}、目標 {generation}",
+      "commits": "起點 → 目前",
+      "mergedCommit": "merge commit"
+    },
+    "via": {
+      "agent": "透過 Agent token",
+      "personal": "透過個人 token"
+    },
+    "rename": {
+      "button": "改標題",
+      "label": "標題",
+      "failed": "無法修改標題。"
+    },
+    "ready": {
+      "button": "標成待核准",
+      "done": "變更集已經標成待核准。",
+      "failed": "無法標成待核准。"
+    },
+    "sync": {
+      "button": "和目標同步",
+      "done": "變更集已經跟上目標分支。",
+      "failed": "無法同步變更集。"
+    },
+    "retarget": {
+      "button": "改目標",
+      "title": "改目標分支",
+      "description": "到目前為止的核准全部不再算數，變更集會和新的目標同步。",
+      "label": "新的目標分支",
+      "submit": "改目標",
+      "done": "目標分支已經改了。",
+      "failed": "無法修改目標分支。"
+    },
+    "merge": {
+      "button": "merge",
+      "repush": "再 merge 一次",
+      "confirmTitle": "要 merge 進 {branch} 嗎？",
+      "confirmDescription": "修改會壓成一個 commit 推到 {branch}，之後變更集關閉。",
+      "confirmRepush": "上一次 merge 的結果不明。再 merge 一次會推同一個 commit，不會產生新的，也不會重新檢查限制和核准。",
+      "submit": "merge",
+      "done": "已經 merge 進 {branch}。",
+      "recovered": "上一次的 merge 已經落地，變更集已 merge。",
+      "failed": "無法 merge 變更集。",
+      "confirmMergeChangeSet": "變更集會以 merge commit 合併進 {branch}，這個 commit 同時接在 {branch} 和 {source} 之後。之後變更集關閉。"
+    },
+    "abandon": {
+      "button": "放棄",
+      "confirmTitle": "要放棄這個變更集嗎？",
+      "confirmDescription": "變更集不 merge 直接關閉，這台伺服器在 Git 主機上做的備份會刪除；和這台伺服器的副本不同的備份會留著。無法復原。",
+      "confirmPending": "變更集不 merge 直接關閉，這台伺服器在 Git 主機上做的備份會刪除。上一次 merge 的結果還不知道：如果其實已經落地，下一次從遠端更新時仍會顯示已 merge。",
+      "submit": "放棄",
+      "done": "變更集已經放棄。",
+      "failed": "無法放棄變更集。"
+    },
+    "rebackup": {
+      "button": "重新備份",
+      "confirmTitle": "要覆蓋遠端的備份嗎？",
+      "confirmDescription": "Git 主機上的備份和這台伺服器的副本不同。重新備份會用這台伺服器的副本取代它。",
+      "submit": "覆蓋備份",
+      "done": "變更集已經重新備份。",
+      "failed": "無法重新備份。"
+    },
+    "claim": {
+      "button": "解除自稱的 merge",
+      "confirmTitle": "要解除自稱的 merge 嗎？",
+      "confirmDescription": "請先到 Git 主機確認 commit {commit} 不是這個變更集的 merge 再解除。解除之後變更集就可以 merge。",
+      "submit": "解除",
+      "done": "已經解除。",
+      "failed": "無法解除。"
+    },
+    "banner": {
+      "pendingTitle": "merge 的結果還不知道",
+      "pending": "commit {commit} 在 {date} 推到 {branch}，但不知道有沒有落地。寫入和核准先暫停。只有 {branch} 移動時，從遠端更新才能確定結果；否則請再 merge 一次（推同一個 commit）或放棄。",
+      "claimTitle": "有其他 commit 自稱是這個 merge",
+      "claim": "{branch} 上有一個 commit 自稱 merge 了這個變更集，但簽章驗不過。要有人檢查之後解除，才能 merge：",
+      "contentLostTitle": "這個變更集可能少了部分內容",
+      "contentLost": "伺服器的副本在 {date} 遺失，從比較舊的備份重建（或丟掉了衝突的修改），最近的寫入可能不見了。核准之前請檢查內容。",
+      "divergedTitle": "遠端的備份不一致",
+      "diverged": "從 {date} 起，Git 主機上的備份和這台伺服器的副本不同，所以暫停備份。",
+      "unavailable": "這個變更集暫時無法使用；伺服器會在下一次從遠端更新後重試。",
+      "merged": "已經 merge 進 {branch}。",
+      "abandoned": "這個變更集已經放棄。",
+      "contentResetTitle": "這個變更集的內容遺失了",
+      "contentReset": "伺服器的副本在 {date} 遺失，也找不到可以用的備份，內容回到目標分支的版本。請重新寫入，或放棄這個變更集。",
+      "contentResetMerge": "伺服器的副本在 {date} 遺失，也找不到可以用的備份。merge 它會把來源記成已 merge、卻沒有它的 Workspace 修改，所以不能 merge：請放棄它，重新做一次分支合併。"
+    },
+    "checklist": {
+      "title": "merge 之前",
+      "beforeMerge": "標成「merge 時檢查」的項目，由伺服器在 merge 時檢查。",
+      "afterMerge": "上一次 merge 回報了這些結果。",
+      "blocked": "還沒達成。",
+      "status": {
+        "ok": "已達成",
+        "blocked": "未達成",
+        "at_merge": "merge 時檢查",
+        "unknown": "載入中"
+      },
+      "items": {
+        "project_state": "專案可以 merge",
+        "change_set_unavailable": "變更集可以使用",
+        "merge_draft": "已經標成待核准",
+        "merge_conflicts": "沒有未解決的衝突",
+        "merge_approvals": "符合核准規則",
+        "merge_claimed": "目標分支上沒有自稱的 merge",
+        "merge_content_lost": "內容沒有遺失",
+        "merge_direction": "merge 的方向是允許的",
+        "merge_not_long_lived": "目標是長期分支",
+        "merge_outside_workspace": "只改到 Workspace 資料夾",
+        "merge_empty": "變更集不是空的",
+        "merge_invalid_result": "merge 的結果通過驗證",
+        "merge_target_schema": "目標分支的 Workspace 是目前的版本",
+        "merge_target_unreadable": "讀得到目標分支的 Workspace 設定",
+        "merge_outside_conflict": "Workspace 以外沒有衝突",
+        "merge_source_merged": "來源還沒 merge 過"
+      }
+    },
+    "approvals": {
+      "title": "核准",
+      "loadError": "無法載入核准。",
+      "satisfied": "符合規則",
+      "unsatisfied": "不符合規則",
+      "rulesWorkspace": "規則來自 Workspace 設定。",
+      "rulesDefault": "預設的規則（Workspace 設定沒有訂）。",
+      "selfAllowed": "作者可以核准自己的修改。",
+      "selfDenied": "作者不能核准自己的修改。",
+      "distinct": "每個條件要由不同的人核准。",
+      "lastValid": "目標分支上的設定不能用，規則改用最後一份有效設定（{date} 記下），commit",
+      "unclassified": "這些檔案對不到任何分類，沒有人能核准：",
+      "categoryMet": "已達成",
+      "categoryNotMet": "未達成",
+      "conditionRole": "職責 {role}：{filled}／{count} 位",
+      "conditionPermission": "有核准權限：{filled}／{count} 位",
+      "ruleNeedsFix": "規則指定的職責不能核准，請修改規則。",
+      "given": "已經給出的核准",
+      "none": "還沒有核准。",
+      "reason": {
+        "stale": "核准的是較早的版本",
+        "not_member": "已經不是成員",
+        "token_inactive": "token 已經失效",
+        "role_deleted": "職責已經刪除",
+        "role_not_held": "已經沒有這個職責",
+        "self_authored": "寫過這個分類",
+        "not_applicable": "不能核准改到的內容"
+      },
+      "asRoles": "以這些職責核准",
+      "asRolesHelp": "核准的是這裡顯示的寫入 {sequence}。核准之前內容又變了的話，核准會被拒絕，頁面重新載入。",
+      "notApplicable": "不能核准這個變更集改到的任何內容",
+      "approve": "核准",
+      "replace": "取代我的核准",
+      "withdraw": "撤回我的核准",
+      "done": "已經核准。",
+      "failed": "無法核准變更集。",
+      "withdrawn": "已經撤回你的核准。",
+      "withdrawFailed": "無法撤回你的核准。",
+      "blockedDraft": "標成待核准之後才能核准。",
+      "blockedPending": "要等 merge 的結果確定之後才能核准。",
+      "blockedProject": "專案現在不接受核准。",
+      "blockedPermission": "你沒有這個變更集改到的分類的核准權限。",
+      "reloaded": "你看的時候變更集變了。請檢查新的版本後再核准。",
+      "blockedContentLoading": "要等這個版本的內容顯示出來才能核准。",
+      "blockedContentFailed": "這個版本的內容載入失敗，不能在這裡核准。請在上方重新載入。"
+    },
+    "conflicts": {
+      "title": "{n} 個未解決的衝突 | {n} 個未解決的衝突",
+      "description": "目標分支也改了同樣的資源。merge 之前要逐一解決：重新寫入，或採用目標分支的版本。",
+      "show": "顯示雙方版本",
+      "hide": "隱藏版本",
+      "loadFailed": "無法載入衝突的版本。",
+      "ours": "這個變更集",
+      "theirs": "目標分支",
+      "deleted": "（已刪除）",
+      "tooLarge": "（太大或不是一般檔案）",
+      "acceptTarget": "採用目標版本",
+      "confirmTitle": "要採用目標分支的版本嗎？",
+      "confirmDescription": "變更集裡的 {path} 會換成目標分支的版本。這算一次寫入，到目前為止的核准不再算數。",
+      "accepted": "已經採用目標分支的版本。",
+      "acceptFailed": "無法採用目標分支的版本。"
+    },
+    "overlaps": {
+      "title": "還有 {n} 個變更集改到同樣的檔案 | 還有 {n} 個變更集改到同樣的檔案",
+      "description": "它們的目標是同一個分支。這只是提示：比較晚 merge 的可能要解決衝突。"
+    },
+    "files": {
+      "title": "改到 {n} 個檔案 | 改到 {n} 個檔案",
+      "none": "還沒有改到任何檔案。",
+      "reviewPaths": "要核准的資源",
+      "unclassified": "對不到任何分類",
+      "externalCommits": "specdesk 以外的 commit",
+      "authors": "寫入的人"
+    },
+    "content": {
+      "title": "要核准的內容",
+      "description": "變更集開始時的起點版本和寫入 {sequence} 的 Workspace 設定比較。核准的就是這個版本。",
+      "loadFailed": "無法載入變更集的內容。",
+      "unchanged": "Workspace 設定和變更集的起點版本相同。",
+      "changeSet": "這個變更集",
+      "state": {
+        "absent": "還沒有 Workspace。",
+        "invalid": "Workspace 設定不合法。",
+        "unsupported": "Workspace 是其他版本的格式。",
+        "unopenable": "Workspace 設定打不開。",
+        "missing_ref": "這台伺服器上沒有那個 commit。"
+      },
+      "base": "起點版本",
+      "otherPaths": "這些改到的檔案，內容沒有顯示在這裡：",
+      "sourceTitle": "來源分支和這個變更集比較",
+      "sourceDiscarded": "這個合併變更集保留目的分支的 Workspace 設定：merge 之後來源會記成已經合併，但下面列出的來源修改不會進來。",
+      "sameAsSource": "Workspace 設定和來源相同。"
     }
   }
 }

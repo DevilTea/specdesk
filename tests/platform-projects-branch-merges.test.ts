@@ -1043,6 +1043,18 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			// 只少了最後幾次寫入（兩種都標成內容遺失，D208）。這裡只看 merge 的限制，內容沿用原本的 head。
 			const rebuilt = await store.recordRebuilt(h.projectId, record.id, { baseCommit: record.baseCommit, headCommit: record.headCommit, source, contentLost: true, contentReset: source === 'none', lostReason: source === 'none' ? 'no_backup' : 'stale_backup', conflicts: [], syncCount: record.syncCount, ignoredPaths: [], droppedConflicts: [], salvagedPath: null, salvaged: false, backupCommit: null, backupSequence: null, foreignBackup: null })
 			expect(rebuilt.contentLostAt).not.toBeNull()
+			if (source === 'none') {
+				// 合併變更集的來源（P0-18：Workbench 看得到 merge 會不會捨棄來源的修改，D127、D180）：讀它固定的來源 commit。
+				const detail = await h.service.get(h.projectId, record.id, h.admin)
+				expect(await h.settings.readAtChangeSetPoint(h.projectId, record.id, 'source', h.admin)).toMatchObject({ state: 'valid', commit: detail.source!.commit })
+				expect(await h.settings.readAtChangeSetPoint(h.projectId, record.id, 'base', h.admin)).toMatchObject({ commit: detail.baseCommit })
+				await expect(h.settings.readAtChangeSetPoint(h.projectId, record.id, detail.source!.commit, h.admin)).rejects.toMatchObject({ code: 'workspace.invalid_at' })
+			}
+			// Workbench 照 `contentResetAt` 分辨兩種（P0-18）：只有內容整個回到目的分支的合併變更集被擋。
+			const view = await h.service.get(h.projectId, record.id, h.admin)
+			expect(view.contentLostAt).not.toBeNull()
+			if (source === 'none') expect(view.contentResetAt).not.toBeNull()
+			else expect(view.contentResetAt).toBeNull()
 			await h.service.markReady(h.projectId, record.id, h.admin)
 			await h.approvals.approve(h.projectId, record.id, { writeSequence: rebuilt.writeSequence, targetGeneration: rebuilt.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
 			const before = remoteHead(h.remote, 'main')

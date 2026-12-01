@@ -284,6 +284,8 @@ export type WorkspaceSettingsErrorCode =
 	| 'workspace.revision_conflict'
 	| 'workspace.settings_unreadable'
 	| 'workspace.schema_unsupported'
+	/** 讀變更集的設定時 `at` 只能是 `base`（不接受任意的 commit，P0-18）。 */
+	| 'workspace.invalid_at'
 
 export const WORKSPACE_SETTINGS_ERROR_HTTP_STATUS: Readonly<Record<WorkspaceSettingsErrorCode, number>> = Object.freeze({
 	'workspace.invalid_settings': 422,
@@ -295,6 +297,7 @@ export const WORKSPACE_SETTINGS_ERROR_HTTP_STATUS: Readonly<Record<WorkspaceSett
 	'workspace.revision_conflict': 409,
 	'workspace.settings_unreadable': 409,
 	'workspace.schema_unsupported': 409,
+	'workspace.invalid_at': 400,
 })
 
 /**

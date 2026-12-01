@@ -1,0 +1,795 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import { createPasswordAccount, signIn, uniqueUsername, type TestAccount } from './support/accounts'
+import { createBareRepository, type BareRepository } from './support/g0'
+import { git } from './support/git'
+import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-server'
+
+/**
+ * 變更集的清單和詳細頁（P0-18 第三個 PR）。驗收依據：P0-18 的驗收「人在 Workbench 完成核准和 merge」，22 §2–§4（核准、合併前的限制、
+ * trailer），23 §3–§5、§5.1（變更集、衝突、提早提示、merge、合併變更集），D56（在 Workbench 初始化 Workspace）、D177、D182、D183、
+ * D216、D218、D219。
+ *
+ * 主要情境打真正的伺服器：平台管理員建立專案、走完 G0（本機的 bare repo，還沒有 Workspace）→ 在 Workbench 初始化 Workspace →
+ * 標成待核准 → 另一位成員核准 → 平台管理員 merge → bare repo 的 main 上是那個 squash commit，帶核准人的 trailer，專案變成正常。
+ * 少見的狀態（結果不明、自稱的 merge、合併前的限制、衝突、提早提示、合併變更集）用 `page.route` 回答固定的變更集，等待用 promise
+ * 放行，不用固定的延遲。
+ */
+
+let server: WorkbenchServer
+let browser: Browser
+let admin: TestAccount
+let reviewer: TestAccount
+let remote: BareRepository
+
+beforeAll(async () => {
+	server = await startWorkbenchServer()
+	browser = await chromium.launch({ headless: true })
+	admin = { ...await createPasswordAccount({ home: server.home, admin: true }), nickname: 'admin' }
+	reviewer = { ...await createPasswordAccount({ home: server.home }), nickname: 'reviewer' }
+	// 還沒有 Workspace 的 repo（不能是空的，D175）。
+	remote = await createBareRepository({ prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
+	// 伺服器專案的 Owner 也拿「專案設定」職責：可以撰寫和核准設定、merge（給下面改寫回應的測試看動作）。
+	const roles = await (await api(server.account, 'GET', `/api/projects/${server.project.slug}/roles`)).json() as { roles: { id: string; template: string | null }[] }
+	const ids = roles.roles.filter(role => role.template === 'project-admin' || role.template === 'project-settings').map(role => role.id)
+	expect((await api(server.account, 'PATCH', `/api/projects/${server.project.slug}/members/${server.account.id}`, { roleIds: ids })).status).toBe(200)
+}, 60_000)
+
+afterAll(async () => {
+	await browser?.close()
+	await server?.close()
+	await remote?.dispose()
+})
+
+async function api(account: Readonly<{ username: string; password: string }>, method: string, path: string, body?: unknown): Promise<Response> {
+	const cookie = await signIn(server.origin, account)
+	return fetch(`${server.origin}${path}`, { method, headers: { cookie: `${cookie.name}=${cookie.value}`, origin: server.origin, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+}
+
+async function signedIn(account: Readonly<{ username: string; password: string }>, touch = false): Promise<{ context: BrowserContext; page: Page }> {
+	const cookie = await signIn(server.origin, account)
+	const context = await browser.newContext({ viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 }, colorScheme: 'light', ...(touch ? { hasTouch: true, isMobile: true } : {}) })
+	await context.addInitScript(() => {
+		localStorage.setItem('nuxt-color-mode', 'light')
+		localStorage.setItem('specdesk.workbench.locale', 'en-US')
+	})
+	await context.addCookies([{ ...cookie, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
+	return { context, page: await context.newPage() }
+}
+
+async function close(context: BrowserContext, page: Page): Promise<void> {
+	// 還在處理的 route 不能在關掉之後才讀回應。
+	await page.unrouteAll({ behavior: 'ignoreErrors' })
+	await context.close()
+}
+
+const go = (page: Page, path: string) => page.goto(`${server.origin}${path}`, { waitUntil: 'networkidle' })
+const dialog = (page: Page) => page.getByRole('dialog')
+
+describe('approving and merging in the Workbench (P0-18 acceptance)', () => {
+	it('initializes the Workspace, marks it ready, lets another member approve and merges it into main', async () => {
+		const slug = `cs-${uniqueUsername('a').slice(-6)}`
+		expect((await api(admin, 'POST', '/api/projects', { name: 'Change sets', slug })).status).toBe(201)
+		for (const [method, path, body] of [['PUT', 'repository', { remoteUrl: remote.path }], ['PUT', 'repository/credential', { kind: 'none' }], ['POST', 'repository/verify'], ['POST', 'repository/clone']] as const) {
+			const response = await api(admin, method, `/api/projects/${slug}/${path}`, body)
+			expect(response.status, `${method} ${path}: ${await response.clone().text()}`).toBe(200)
+		}
+		// 審閱的人只能核准設定，不能 merge（自訂的職責，D122）。
+		const createdRole = await api(admin, 'POST', `/api/projects/${slug}/roles`, { name: 'Settings approver', permissions: ['config.approve'] })
+		expect(createdRole.status, await createdRole.clone().text()).toBe(201)
+		const settingsRole = (await createdRole.json() as { role: { id: string } }).role
+		expect((await api(admin, 'POST', `/api/projects/${slug}/members`, { account: reviewer.username, roleIds: [settingsRole.id] })).status).toBe(201)
+
+		const owner = await signedIn(admin)
+		const other = await signedIn(reviewer)
+		try {
+			// 1. 未初始化的專案：在 Workbench 開初始化變更集（D56），直接打開它。
+			await go(owner.page, `/projects/${slug}`)
+			await owner.page.locator('[data-project-initialize-submit]').click()
+			await owner.page.waitForURL(url => /\/change-sets\/[0-9a-f-]{36}$/u.test(url.pathname), { timeout: 30_000 })
+			const detailPath = new URL(owner.page.url()).pathname
+			await owner.page.locator('[data-change-set-files]').getByText('workspace.json').first().waitFor({ timeout: 15_000 })
+			expect(await owner.page.locator('[data-checklist-item="merge.draft"]').getAttribute('data-checklist-status')).toBe('blocked')
+			expect(await owner.page.locator('[data-change-set-merge]').isDisabled()).toBe(true)
+			// 已經有開著的初始化變更集：總覽連到它，不再提供開新的（未初始化的專案只開一個初始化變更集）。
+			await go(owner.page, `/projects/${slug}`)
+			await owner.page.locator('[data-project-initialize-existing]').waitFor({ timeout: 15_000 })
+			expect(await owner.page.locator('[data-project-initialize-submit]').count()).toBe(0)
+			await owner.page.locator('[data-project-initialize-link]').click()
+			await owner.page.waitForURL(url => url.pathname === detailPath, { timeout: 15_000 })
+			// 2. 標成待核准。
+			await owner.page.locator('[data-change-set-ready]').click()
+			await owner.page.locator('[data-change-set-state="ready"]').waitFor({ timeout: 15_000 })
+
+			// 3. 另一位成員核准：預設勾他擁有、能核准設定的職責（D177）。
+			await go(other.page, detailPath)
+			const roleChoice = other.page.locator(`[data-approval-roles] [data-choice="${settingsRole.id}"]`)
+			await roleChoice.waitFor({ timeout: 15_000 })
+			expect(await roleChoice.getAttribute('aria-pressed')).toBe('true')
+			await other.page.locator('[data-approve]').click()
+			await other.page.locator(`[data-approval="${reviewer.id}"]`).waitFor({ timeout: 15_000 })
+			expect(await other.page.locator('[data-approvals-satisfied]').innerText()).toContain('Rules met')
+			// 他沒有 merge 的權限：沒有 merge 按鈕。
+			expect(await other.page.locator('[data-change-set-merge]').count()).toBe(0)
+
+			// 4. 平台管理員（有專案設定職責，可以 merge）merge。
+			await owner.page.reload({ waitUntil: 'networkidle' })
+			await owner.page.locator('[data-checklist-item="merge.approvals"][data-checklist-status="ok"]').waitFor({ timeout: 15_000 })
+			await owner.page.locator('[data-change-set-merge]').click()
+			await dialog(owner.page).getByText(/Merge into \u2068?main\u2069?\?/u).waitFor()
+			await owner.page.locator('[data-confirm-submit]').click()
+			await owner.page.locator('[data-change-set-merged]').waitFor({ timeout: 60_000 })
+			const mergedCommit = (await owner.page.locator('[data-change-set-merged-commit]').innerText()).trim()
+			expect(git(remote.path, 'rev-parse', 'refs/heads/main').trim()).toBe(mergedCommit)
+			const message = git(remote.path, 'log', '-1', '--format=%B', 'refs/heads/main')
+			expect(message).toContain(`Specdesk-Approved-By:`)
+			expect(message).toContain(reviewer.id)
+			expect((await (await api(admin, 'GET', `/api/projects/${slug}`)).json() as { project: { phase: string } }).project.phase).toBe('ready')
+			// 外殼跟著重新讀（不用重新整理）：狀態徽章變成正常，總覽不再提供初始化。
+			await owner.page.locator('[data-project-state="ready"]').waitFor({ timeout: 15_000 })
+			await owner.page.locator('[data-project-tab="overview"], [data-project-tabs] a').first().waitFor()
+			await owner.page.locator(`[data-project-tabs] a[href="/projects/${slug}"]`).click()
+			await owner.page.waitForURL(url => url.pathname === `/projects/${slug}`)
+			await owner.page.locator('[data-project-permissions]').waitFor({ timeout: 15_000 })
+			expect(await owner.page.locator('[data-project-initialize]').count()).toBe(0)
+		}
+		finally {
+			await close(owner.context, owner.page)
+			await close(other.context, other.page)
+		}
+	}, 240_000)
+})
+
+// ---- 改寫回應的情境 ----
+
+const FAKE_ID = '01970000-0000-7000-8000-000000000001'
+const NOW = new Date().toISOString()
+
+function detailOf(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+	return {
+		id: FAKE_ID,
+		title: 'Tighten the approvals',
+		targetBranch: 'main',
+		state: 'open',
+		draft: false,
+		writeSequence: 3,
+		targetGeneration: 0,
+		baseCommit: 'a'.repeat(40),
+		headCommit: 'b'.repeat(40),
+		createdBy: { accountId: server.account.id, displayName: 'Owner', via: '' },
+		conflicts: [],
+		backup: { backedUpAt: NOW, divergedAt: null, divergedCommit: null },
+		contentLostAt: null,
+		contentResetAt: null,
+		salvagedPath: null,
+		mergePending: null,
+		mergedCommit: null,
+		mergeClaimCommit: null,
+		kind: 'change-set',
+		source: null,
+		createdAt: NOW,
+		updatedAt: NOW,
+		readyAt: NOW,
+		restoredAt: null,
+		closedAt: null,
+		authors: [{ accountId: server.account.id, displayName: 'Owner', via: '', categories: ['config'] }],
+		changedPaths: ['workspace.json'],
+		available: true,
+		externalCommits: [],
+		reviewPaths: [],
+		overlaps: [],
+		...overrides,
+	}
+}
+
+const evaluation = (satisfied = true) => ({
+	satisfied,
+	writeSequence: 3,
+	targetGeneration: 0,
+	changedCategories: ['config'],
+	unclassifiedPaths: [],
+	rules: { source: 'workspace', selfApproval: 'allow', distinctApprovers: false },
+	categories: [{ category: 'config', required: true, satisfied, conditions: [{ kind: 'permission', count: 1, roleId: null, roleName: null, unresolvedRoleId: null, unresolvedReason: null, eligible: [], filled: satisfied ? 1 : 0, satisfied }] }],
+	approvals: [],
+	approvedBy: [],
+	diagnostics: [],
+})
+
+/** 讓詳細頁讀到固定的變更集和核准；其他請求照常（或交給呼叫端另外處理）。 */
+async function fakeChangeSet(page: Page, detail: () => Record<string, unknown>, approvals: () => unknown = () => evaluation()): Promise<void> {
+	const base = `**/api/projects/${server.project.slug}/change-sets/${FAKE_ID}`
+	await page.route(base, route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet: detail() } }) : route.fallback())
+	await page.route(`${base}/approvals`, route => route.request().method() === 'GET' ? route.fulfill({ json: { evaluation: approvals() } }) : route.fallback())
+	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'valid', revision: 'r1', settings: { schemaVersion: 1, approvals: { config: 2 } } } } }) : route.fallback())
+	await page.route(`${base}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1, approvals: { config: 1 } } } } }))
+}
+
+/** 等頁面把最新的資料畫出來（兩個 animation frame）。 */
+const painted = (page: Page) => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+
+const detailPath = () => `/projects/${server.project.slug}/change-sets/${FAKE_ID}`
+
+describe('unusual change set states (D183, D216, D218, D219)', () => {
+	it('keeps writes and approvals waiting while a merge result is unknown, and still lets it be abandoned or merged again', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			// 核准規則還沒滿足，也照樣可以再 merge 一次（推同一個 commit，伺服器不重新檢查，23 §5 第 5 點）。
+			await fakeChangeSet(page, () => detailOf({ mergePending: { commit: 'c'.repeat(40), targetBranch: 'main', since: NOW } }), () => evaluation(false))
+			await go(page, detailPath())
+			await page.locator('[data-change-set-pending]').waitFor({ timeout: 15_000 })
+			for (const action of ['[data-change-set-sync]', '[data-change-set-retarget]'])
+				expect(await page.locator(action).isDisabled(), action).toBe(true)
+			expect(await page.locator('[data-change-set-rename]').count()).toBe(0)
+			expect(await page.locator('[data-approval-blocked]').innerText()).toContain('wait until the merge result is known')
+			expect(await page.locator('[data-change-set-abandon]').isEnabled()).toBe(true)
+			const merge = page.locator('[data-change-set-merge]')
+			expect(await merge.innerText()).toContain('Merge again')
+			expect(await merge.isEnabled()).toBe(true)
+			await merge.click()
+			await dialog(page).getByText('the checks and approvals are not evaluated again').waitFor()
+			await page.keyboard.press('Escape')
+			await dialog(page).waitFor({ state: 'hidden' })
+			await page.locator('[data-change-set-abandon]').click()
+			await dialog(page).getByText('if it already landed, the next fetch still shows it as merged').waitFor()
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('dismisses a claimed merge only after a confirmation, naming the commit it checked (D218)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const claim = 'd'.repeat(40)
+			await fakeChangeSet(page, () => detailOf({ mergeClaimCommit: claim }))
+			let sent: unknown
+			await page.route(`**/change-sets/${FAKE_ID}/merge-claim/dismiss`, async (route) => {
+				sent = route.request().postDataJSON()
+				await route.fulfill({ json: { changeSet: detailOf() } })
+			})
+			await go(page, detailPath())
+			await page.locator('[data-change-set-claim]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-checklist-item="merge.claimed"]').getAttribute('data-checklist-status')).toBe('blocked')
+			expect(await page.locator('[data-change-set-merge]').isDisabled()).toBe(true)
+			await page.locator('[data-change-set-claim]').getByRole('button', { name: 'Dismiss claim' }).click()
+			expect(await page.locator('[data-change-set-claim-commit]').innerText()).toBe(claim)
+			await dialog(page).getByText(claim).waitFor()
+			expect(sent).toBeUndefined()
+			await page.locator('[data-confirm-submit]').click()
+			await expect.poll(() => sent, { timeout: 4_000 }).toEqual({ commit: claim })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('fills the checks only the server knows from a refused merge, and sends the merge once however often it is pressed', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf())
+			let posts = 0
+			let release!: () => void
+			const held = new Promise<void>((resolve) => { release = resolve })
+			await page.route(`**/change-sets/${FAKE_ID}/merge`, async (route) => {
+				posts++
+				await held
+				await route.fulfill({ status: 409, json: { status: 'refused', code: 'merge.restrictions', message: 'The change set cannot be merged yet.', diagnostics: [{ code: 'merge.direction', path: '/', message: 'main is not an allowed direction.' }, { code: 'merge.empty', path: '/', message: 'Nothing changes.' }] } })
+			})
+			await go(page, detailPath())
+			await page.locator('[data-checklist-item="merge.direction"][data-checklist-status="at_merge"]').waitFor({ timeout: 15_000 })
+			await page.locator('[data-change-set-merge]').click()
+			const submit = page.locator('[data-confirm-submit]')
+			await submit.click()
+			// 進行中：再按也不會送第二次。
+			await submit.click({ force: true }).catch(() => undefined)
+			release()
+			await page.locator('[data-checklist-item="merge.direction"][data-checklist-status="blocked"]').waitFor({ timeout: 10_000 })
+			expect(await page.locator('[data-checklist-item="merge.empty"]').getAttribute('data-checklist-status')).toBe('blocked')
+			expect(await page.locator('[data-checklist-item="merge.not_long_lived"]').getAttribute('data-checklist-status')).toBe('ok')
+			expect(posts).toBe(1)
+			await dialog(page).waitFor({ state: 'hidden' })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('conflicts, early hints and merge change sets (23 §4, §5.1)', () => {
+	it('shows the versions of the conflict being looked at, never a slower earlier one, and takes the target version after a confirmation', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const conflicts = [{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }, { path: 'access-presets.json', kind: 'access-presets', key: 'access-presets' }]
+			await fakeChangeSet(page, () => detailOf({ conflicts }), () => evaluation(false))
+			let releaseFirst!: () => void
+			const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve })
+			let reads = 0
+			const versions = conflicts.map(conflict => ({ ...conflict, ours: { ref: 'x', commit: 'b'.repeat(40), exists: true, content: `ours ${conflict.path}` }, theirs: { commit: 'e'.repeat(40), exists: true, content: `theirs ${conflict.path}` } }))
+			await page.route(`**/change-sets/${FAKE_ID}/conflicts`, async (route) => {
+				// 第一次讀（看 workspace.json）卡住，第二次（看 access-presets.json）立刻回來；第一次之後才放行。
+				if (++reads === 1) await firstHeld
+				await route.fulfill({ json: { conflicts: versions.map(item => reads === 1 ? { ...item, theirs: { ...item.theirs, content: 'STALE' } } : item) } })
+			})
+			let accepted: unknown
+			await page.route(`**/change-sets/${FAKE_ID}/conflicts/accept-target`, async (route) => {
+				accepted = route.request().postDataJSON()
+				await route.fulfill({ json: { changeSet: detailOf() } })
+			})
+			await go(page, detailPath())
+			await page.locator('[data-conflict="workspace.json"] [data-conflict-show]').click()
+			await page.locator('[data-conflict="access-presets.json"] [data-conflict-show]').click()
+			await page.locator('[data-conflict="access-presets.json"] [data-conflict-versions]').waitFor({ timeout: 10_000 })
+			releaseFirst()
+			await page.waitForResponse(response => response.url().endsWith('/conflicts'))
+			await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+			expect(await page.locator('[data-conflict-versions]').count()).toBe(1)
+			expect(await page.locator('[data-conflict-versions]').innerText()).toContain('theirs access-presets.json')
+			expect(await page.locator('[data-conflict-panel]').innerText()).not.toContain('STALE')
+			await page.locator('[data-conflict="workspace.json"] [data-conflict-accept]').click()
+			await dialog(page).getByText('This counts as a write').waitFor()
+			expect(accepted).toBeUndefined()
+			await page.locator('[data-confirm-submit]').click()
+			await expect.poll(() => accepted, { timeout: 4_000 }).toEqual({ path: 'workspace.json' })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('hints at other change sets changing the same files, and lists the resources a merge change set needs approved', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const other = '01970000-0000-7000-8000-000000000002'
+			await fakeChangeSet(page, () => detailOf({
+				kind: 'merge-change-set',
+				source: { branch: 'develop', commit: 'f'.repeat(40) },
+				overlaps: [{ changeSetId: other, title: 'Another tweak', paths: ['workspace.json'] }],
+				reviewPaths: [{ path: 'workspace.json', category: 'config' }, { path: 'stray.txt', category: null }],
+				externalCommits: [{ commit: '1'.repeat(40), paths: ['workspace.json'] }],
+			}))
+			await go(page, detailPath())
+			await page.locator('[data-change-set-overlaps]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-overlaps] a').getAttribute('href')).toBe(`/projects/${server.project.slug}/change-sets/${other}`)
+			expect(await page.locator('[data-change-set-review-paths]').innerText()).toContain('stray.txt')
+			expect(await page.locator('[data-review-path-unclassified]').count()).toBe(1)
+			// 合併變更集不能改目標（D182），清單有它自己的項目（22 §3）。
+			expect(await page.locator('[data-change-set-retarget]').count()).toBe(0)
+			await page.locator('[data-checklist-item="merge.source_merged"]').waitFor()
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('shows a title as text, never as markup', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const title = '<img src=x onerror="window.__xss=1"> ‮evil'
+			await fakeChangeSet(page, () => detailOf({ title }))
+			await go(page, detailPath())
+			await page.locator('[data-change-set-heading]').waitFor({ timeout: 15_000 })
+			expect((await page.locator('[data-change-set-heading]').innerText()).trim()).toBe(title.trim())
+			expect(await page.locator('[data-change-set-heading] img').count()).toBe(0)
+			expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined()
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('change set dialogs (Rule 01a116f0-9461-77fe-8ce2-ee89ba0d4ef0)', () => {
+	it('keep their targets at least 24 by 24 on desktop and 44 by 44 on touch', async () => {
+		const findings: string[] = []
+		for (const touch of [false, true]) {
+			for (const open of ['[data-change-set-merge]', '[data-change-set-retarget]']) {
+				const { context, page } = await signedIn(server.account, touch)
+				try {
+					await fakeChangeSet(page, () => detailOf())
+					await go(page, detailPath())
+					await page.locator(open).click()
+					await dialog(page).waitFor()
+					// 對話框開啟的動畫（縮放）結束之後再量。
+					await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'))
+					await painted(page)
+					const minimum = touch ? 44 : 24
+					findings.push(...(await page.evaluate((min) => {
+						const found: string[] = []
+						for (const element of Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] :is(button, a[href], input:not([type="hidden"]), textarea, [role="checkbox"], [role="radio"])'))) {
+							const rect = element.getBoundingClientRect()
+							if (rect.width <= 1 || rect.height <= 1 || (element as HTMLInputElement).disabled) continue
+							if (rect.width < min - 0.01 || rect.height < min - 0.01) found.push(`${Math.round(rect.width)}x${Math.round(rect.height)} ${element.tagName} ${(element.textContent || element.getAttribute('aria-label') || '').trim().slice(0, 30)}`)
+						}
+						return found
+					}, minimum)).map(item => `${touch ? 'touch' : 'desktop'} ${open}: ${item}`))
+				}
+				finally { await close(context, page) }
+			}
+		}
+		expect(findings).toEqual([])
+	}, 180_000)
+})
+
+
+describe('the checklist follows the version the server checked (22 §3, option A)', () => {
+	it('drops a refused merge\'s results once the change set changes, in both directions', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			let state = detailOf()
+			await fakeChangeSet(page, () => state)
+			await page.route(`**/change-sets/${FAKE_ID}/merge`, route => route.fulfill({ status: 409, json: { status: 'refused', code: 'merge.restrictions', message: 'Not yet.', diagnostics: [{ code: 'merge.direction', path: '/', message: 'Direction.' }, { code: 'merge.conflicts', path: '/', message: 'Conflicts.' }] } }))
+			await page.route(`**/change-sets/${FAKE_ID}/sync`, async (route) => {
+				// 同步之後是新的版本（目標分支移動了，衝突也解決了）。
+				state = detailOf({ headCommit: '9'.repeat(40), writeSequence: 4 })
+				await route.fulfill({ json: { changeSet: state } })
+			})
+			await go(page, detailPath())
+			const item = (key: string) => page.locator(`[data-checklist-item="${key}"]`)
+			await item('merge.direction').waitFor({ timeout: 15_000 })
+			await page.locator('[data-change-set-merge]').click()
+			await page.locator('[data-confirm-submit]').click()
+			await page.locator('[data-checklist-item="merge.direction"][data-checklist-status="blocked"]').waitFor({ timeout: 10_000 })
+			expect(await item('merge.empty').getAttribute('data-checklist-status')).toBe('ok')
+			// 頁面知道的項目照頁面重新讀到的資料：伺服器回報的衝突在重新讀到的變更集裡已經不在（例如 409 之後才解決），照頁面。
+			expect(await item('merge.conflicts').getAttribute('data-checklist-status')).toBe('ok')
+			// 只有伺服器能判斷的項目沒通過，不停用 merge（再按一次時伺服器重新檢查）。
+			expect(await page.locator('[data-change-set-merge]').isEnabled()).toBe(true)
+			await page.locator('[data-change-set-sync]').click()
+			// 新的版本：上一次的結果不再適用。被擋的回到「merge 時檢查」，通過的也不再說通過。
+			await page.locator('[data-checklist-item="merge.direction"][data-checklist-status="at_merge"]').waitFor({ timeout: 10_000 })
+			expect(await item('merge.empty').getAttribute('data-checklist-status')).toBe('at_merge')
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('content loss (D208, 23 §5.1)', () => {
+	it('only informs on an ordinary change set, and blocks a merge change set whose content went back to the target', async () => {
+		for (const [overrides, banner, blocked] of [
+			[{ contentLostAt: NOW, contentResetAt: NOW }, 'reset', false],
+			[{ kind: 'merge-change-set', source: { branch: 'develop', commit: 'f'.repeat(40) }, contentLostAt: NOW, contentResetAt: NOW }, 'reset', true],
+			[{ kind: 'merge-change-set', source: { branch: 'develop', commit: 'f'.repeat(40) }, contentLostAt: NOW, contentResetAt: null }, 'partial', false],
+		] as const) {
+			const { context, page } = await signedIn(server.account)
+			try {
+				await fakeChangeSet(page, () => detailOf(overrides))
+				await go(page, detailPath())
+				await page.locator(`[data-change-set-content-lost="${banner}"]`).waitFor({ timeout: 15_000 })
+				expect(await page.locator('[data-change-set-merge]').isDisabled(), JSON.stringify(overrides)).toBe(blocked)
+				const contentItem = page.locator('[data-checklist-item="merge.content_lost"]')
+				if (overrides.kind === 'merge-change-set') expect(await contentItem.getAttribute('data-checklist-status')).toBe(blocked ? 'blocked' : 'ok')
+				else expect(await contentItem.count()).toBe(0)
+			}
+			finally { await close(context, page) }
+		}
+	}, 120_000)
+})
+
+describe('change set actions (23 §3, D182, D212)', () => {
+	/** 記下送到某個路徑的請求，回答固定的變更集。 */
+	async function capture(page: Page, suffix: string, method: string, reply: () => unknown = () => ({ changeSet: detailOf() })): Promise<unknown[]> {
+		const bodies: unknown[] = []
+		await page.route(`**/change-sets/${FAKE_ID}${suffix}`, async (route) => {
+			if (route.request().method() !== method) return route.fallback()
+			bodies.push(route.request().postDataJSON() ?? null)
+			await route.fulfill({ json: reply() })
+		})
+		return bodies
+	}
+
+	it('syncs, renames, retargets, abandons and backs up again with the bodies the server expects', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf({ backup: { backedUpAt: NOW, divergedAt: NOW, divergedCommit: '7'.repeat(40) } }))
+			const synced = await capture(page, '/sync', 'POST')
+			const renamed = await capture(page, '', 'PATCH')
+			const retargeted = await capture(page, '/retarget', 'POST')
+			const abandoned = await capture(page, '/abandon', 'POST')
+			const backedUp = await capture(page, '/backup/overwrite', 'POST')
+			await go(page, detailPath())
+			await page.locator('[data-change-set-sync]').click()
+			await expect.poll(() => synced.length, { timeout: 4_000 }).toBe(1)
+			await page.locator('[data-change-set-rename]').click()
+			await page.locator('[data-change-set-rename-input]').fill('Renamed title')
+			await page.getByRole('button', { name: 'Save' }).click()
+			await expect.poll(() => renamed, { timeout: 4_000 }).toEqual([{ title: 'Renamed title' }])
+			await page.locator('[data-change-set-retarget]').click()
+			await dialog(page).getByText('Every approval given so far stops counting').waitFor()
+			await page.locator('[data-change-set-retarget-input]').fill('develop')
+			await page.locator('[data-change-set-retarget-submit]').click()
+			await expect.poll(() => retargeted, { timeout: 4_000 }).toEqual([{ targetBranch: 'develop' }])
+			await dialog(page).waitFor({ state: 'hidden' })
+			await page.locator('[data-change-set-diverged]').getByRole('button', { name: 'Back up again' }).click()
+			await page.locator('[data-confirm-submit]').click()
+			await expect.poll(() => backedUp.length, { timeout: 4_000 }).toBe(1)
+			await dialog(page).waitFor({ state: 'hidden' })
+			await page.locator('[data-change-set-abandon]').click()
+			expect(abandoned).toEqual([])
+			await page.locator('[data-confirm-submit]').click()
+			await expect.poll(() => abandoned.length, { timeout: 4_000 }).toBe(1)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('offers mark ready only to the change set\'s authors', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf({ draft: true, createdBy: { accountId: 'someone-else', displayName: 'Mei', via: '' }, authors: [{ accountId: 'someone-else', displayName: 'Mei', via: '', categories: ['config'] }] }))
+			await go(page, detailPath())
+			await page.locator('[data-change-set-actions]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-ready]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('lets me withdraw my approval without the approve permission (D212)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			// 改到 ui：Owner 沒有 ui 的核准權限，但有一份自己給過的核准。
+			await fakeChangeSet(page, () => detailOf({ changedPaths: ['ui/screen.json'] }), () => ({ ...evaluation(false), changedCategories: ['ui'], categories: [], approvals: [{ id: 'mine', accountId: server.account.id, displayName: 'Owner', via: '', writeSequence: 3, targetGeneration: 0, approvedAt: NOW, current: true, roles: [] }] }))
+			const withdrawn = await capture(page, '/approvals', 'DELETE', () => ({ evaluation: evaluation(false) }))
+			await go(page, detailPath())
+			await page.locator('[data-approval-blocked]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-approval-form]').count()).toBe(0)
+			await page.locator('[data-withdraw]').click()
+			await expect.poll(() => withdrawn.length, { timeout: 4_000 }).toBe(1)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('approves the version shown, and reloads instead when the page is behind (D182)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			let detail = detailOf()
+			await fakeChangeSet(page, () => detail, () => evaluation(false))
+			let detailReads = 0
+			page.on('request', (request) => { if (request.method() === 'GET' && new URL(request.url()).pathname.endsWith(`/change-sets/${FAKE_ID}`)) detailReads++ })
+			const approvals: unknown[] = []
+			await page.route(`**/change-sets/${FAKE_ID}/approvals`, async (route) => {
+				if (route.request().method() !== 'POST') return route.fallback()
+				approvals.push(route.request().postDataJSON())
+				// 審閱的時候又寫入了：伺服器拒絕。
+				await route.fulfill({ status: 409, json: { status: 'refused', code: 'approval.stale', message: 'Stale.' } })
+			})
+			await go(page, detailPath())
+			await page.locator('[data-approve]').waitFor({ timeout: 15_000 })
+			const before = detailReads
+			await page.locator('[data-approve]').click()
+			await expect.poll(() => approvals.length, { timeout: 4_000 }).toBe(1)
+			expect(approvals[0]).toMatchObject({ writeSequence: 3, targetGeneration: 0 })
+			// 被拒絕之後重新讀。
+			await expect.poll(() => detailReads, { timeout: 4_000 }).toBeGreaterThan(before)
+			// 詳細資料已經是新的版本、核准區還是舊的（寫入 3）：不送出，重新讀並提醒。
+			detail = detailOf({ writeSequence: 4 })
+			await go(page, detailPath())
+			await page.locator('[data-change-set-sequence]').getByText('write 4').waitFor({ timeout: 15_000 })
+			await page.locator('[data-approve]').click()
+			await page.locator('[data-slot="title"]:not([aria-hidden="true"] *)').filter({ hasText: 'changed while you were looking' }).waitFor({ timeout: 5_000 })
+			expect(approvals.length).toBe(1)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('shows where the rules come from when the target\'s settings cannot be used (D225)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf(), () => ({ ...evaluation(true), rules: { source: 'workspace', selfApproval: 'allow', distinctApprovers: false, lastValid: { commit: '5'.repeat(40), recordedAt: NOW } } }))
+			await go(page, detailPath())
+			await page.locator('[data-approval-panel]').getByText('the rules come from the last valid settings').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-approval-panel]').innerText()).toContain('5'.repeat(12))
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('says the roles could not be loaded instead of offering an empty approval form, and retries', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf())
+			await page.route(`**/api/projects/${server.project.slug}/roles`, route => route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } }))
+			await go(page, detailPath())
+			await page.locator('[data-approval-roles-error]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-approval-form]').count()).toBe(0)
+			await page.unroute(`**/api/projects/${server.project.slug}/roles`)
+			await page.locator('[data-approval-roles-error]').getByRole('button', { name: 'Retry' }).click()
+			await page.locator('[data-approval-form]').waitFor({ timeout: 10_000 })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('shows the Workspace settings the approval is about, target compared with the change set (D182)', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf())
+			await go(page, detailPath())
+			await page.locator('[data-content-diff]').waitFor({ timeout: 15_000 })
+			expect((await page.locator('[data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['- "config": 1'])
+			expect((await page.locator('[data-diff-line="added"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['+ "config": 2'])
+			expect(await page.locator('[data-change-set-content]').innerText()).toContain('write 3')
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('the change set list and initialization (23 §3, D56)', () => {
+	it('filters by state and opens a new change set', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const states: string[] = []
+			await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, async (route) => {
+				const state = new URL(route.request().url()).searchParams.get('state') ?? ''
+				states.push(state)
+				await route.fulfill({ json: { changeSets: state === 'merged' ? [detailOf({ state: 'merged', title: 'Merged one', mergedCommit: '8'.repeat(40) })] : [] } })
+			})
+			let opened: unknown
+			await page.route(`**/api/projects/${server.project.slug}/change-sets`, async (route) => {
+				if (route.request().method() !== 'POST') return route.fallback()
+				opened = route.request().postDataJSON()
+				await route.fulfill({ status: 201, json: { changeSet: detailOf() } })
+			})
+			await fakeChangeSet(page, () => detailOf())
+			await go(page, `/projects/${server.project.slug}/change-sets`)
+			await page.locator('[data-change-sets-empty]').waitFor({ timeout: 15_000 })
+			await page.locator('[data-change-set-filter] [data-choice="merged"]').click()
+			await page.locator('[data-change-sets-list]').getByText('Merged one').waitFor({ timeout: 10_000 })
+			expect(states).toEqual(['open', 'merged'])
+			await page.locator('[data-change-set-open]').click()
+			await page.locator('[data-change-set-title]').fill('Loosen approvals')
+			await page.locator('[data-change-set-open-submit]').click()
+			await page.waitForURL(url => url.pathname === detailPath(), { timeout: 10_000 })
+			expect(opened).toEqual({ title: 'Loosen approvals' })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('still opens the initialization change set when writing the Workspace fails, and says what to do', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			// 讓伺服器專案看起來還沒初始化。
+			await page.route(`**/api/projects/${server.project.slug}`, async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback()
+				const response = await route.fetch()
+				const body = await response.json() as { project: Record<string, unknown> }
+				await route.fulfill({ response, json: { ...body, project: { ...body.project, phase: 'uninitialized', states: ['uninitialized'] } } })
+			})
+			await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, route => route.fulfill({ json: { changeSets: [] } }))
+			await page.route(`**/api/projects/${server.project.slug}/change-sets`, route => route.request().method() === 'POST' ? route.fulfill({ status: 201, json: { changeSet: detailOf() } }) : route.fallback())
+			await fakeChangeSet(page, () => detailOf())
+			await page.route(`**/change-sets/${FAKE_ID}/workspace`, route => route.request().method() === 'POST' ? route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } }) : route.fallback())
+			await go(page, `/projects/${server.project.slug}`)
+			await page.locator('[data-project-initialize-submit]').click()
+			await page.waitForURL(url => url.pathname === detailPath(), { timeout: 10_000 })
+			await page.locator('[data-slot="title"]:not([aria-hidden="true"] *)').filter({ hasText: 'could not be written' }).waitFor({ timeout: 10_000 })
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('the change set detail page targets (Rule 01a116f0-9461-77fe-8ce2-ee89ba0d4ef0)', () => {
+	it('keeps every target on the page at least 24 by 24 on desktop and 44 by 44 on touch', async () => {
+		const findings: string[] = []
+		for (const touch of [false, true]) {
+			const { context, page } = await signedIn(server.account, touch)
+			try {
+				await fakeChangeSet(page, () => detailOf({ overlaps: [{ changeSetId: '01970000-0000-7000-8000-000000000002', title: 'Another', paths: ['workspace.json'] }], mergeClaimCommit: 'd'.repeat(40), backup: { backedUpAt: NOW, divergedAt: NOW, divergedCommit: null } }))
+				await go(page, detailPath())
+				await page.locator('[data-change-set-overlaps]').waitFor({ timeout: 15_000 })
+				await page.locator('[data-content-diff]').waitFor({ timeout: 15_000 })
+				const minimum = touch ? 44 : 24
+				findings.push(...(await page.evaluate((min) => {
+					const found: string[] = []
+					for (const element of Array.from(document.querySelectorAll<HTMLElement>('main :is(button, a[href], input:not([type="hidden"]), textarea, [role="checkbox"], [role="radio"])'))) {
+						const rect = element.getBoundingClientRect()
+						if (rect.width <= 1 || rect.height <= 1 || (element as HTMLInputElement).disabled || element.matches('.sr-only')) continue
+						if (rect.width < min - 0.01 || rect.height < min - 0.01) found.push(`${Math.round(rect.width)}x${Math.round(rect.height)} ${element.tagName} ${(element.textContent || element.getAttribute('aria-label') || '').trim().slice(0, 30)}`)
+					}
+					return found
+				}, minimum)).map(item => `${touch ? 'touch' : 'desktop'}: ${item}`))
+			}
+			finally { await close(context, page) }
+		}
+		expect(findings).toEqual([])
+	}, 120_000)
+})
+
+describe('approving waits for the content (D182)', () => {
+	it('cannot approve while the content of this version is loading, nor when it failed to load', async () => {
+		for (const outcome of ['held', 'failed'] as const) {
+			const { context, page } = await signedIn(server.account)
+			try {
+				await fakeChangeSet(page, () => detailOf())
+				let release!: () => void
+				const held = new Promise<void>((resolve) => { release = resolve })
+				await page.route(`**/change-sets/${FAKE_ID}/workspace?at=base`, async (route) => {
+					if (outcome === 'failed') return route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } })
+					await held
+					await route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1 } } } })
+				})
+				// 內容的請求卡著，網路不會靜下來：只等頁面載入。
+				await page.goto(`${server.origin}${detailPath()}`, { waitUntil: 'domcontentloaded' })
+				await page.locator('[data-approval-blocked]').waitFor({ timeout: 15_000 })
+				expect(await page.locator('[data-approval-form]').count(), outcome).toBe(0)
+				expect(await page.locator('[data-approval-blocked]').innerText()).toContain(outcome === 'held' ? 'waits until the content' : 'could not be loaded')
+				if (outcome === 'held') {
+					release()
+					await page.locator('[data-approval-form]').waitFor({ timeout: 10_000 })
+				}
+			}
+			finally { await close(context, page) }
+		}
+	}, 120_000)
+
+	it('compares with the change set\'s base, lists the files it does not show, and makes invisible characters visible', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf({ changedPaths: ['workspace.json', 'access-presets.json'] }))
+			await page.route(`**/change-sets/${FAKE_ID}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1, label: 'safe\u202Eevil' } } } }))
+			await go(page, detailPath())
+			await page.locator('[data-content-diff]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-invisible-char]').first().innerText()).toBe('<U+202E>')
+			expect(await page.locator('[data-content-other-paths]').innerText()).toContain('access-presets.json')
+			expect(await page.locator('[data-content-other-paths]').innerText()).not.toContain('workspace.json')
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('the initialization entry and list badges (D56, D208)', () => {
+	async function uninitialized(page: Page): Promise<void> {
+		await page.route(`**/api/projects/${server.project.slug}`, async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback()
+			const response = await route.fetch()
+			const body = await response.json() as { project: Record<string, unknown> }
+			await route.fulfill({ response, json: { ...body, project: { ...body.project, phase: 'uninitialized', states: ['uninitialized'] } } })
+		})
+	}
+
+	it('says when open change sets cannot be read, and keeps offering init when no open change set writes the Workspace', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await uninitialized(page)
+			let fail = true
+			await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, route => fail ? route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } }) : route.fulfill({ json: { changeSets: [detailOf({ title: 'Unrelated draft', writeSequence: 0 })] } }))
+			// 那個開著的變更集還沒寫入過：不是初始化變更集。總覽只看清單，不逐一讀變更集。
+			let perChangeSetReads = 0
+			page.on('request', (request) => { if (new URL(request.url()).pathname.endsWith(`/change-sets/${FAKE_ID}/workspace`)) perChangeSetReads++ })
+			await go(page, `/projects/${server.project.slug}`)
+			await page.locator('[data-project-initialize-error]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-project-initialize-submit]').count()).toBe(0)
+			fail = false
+			await page.locator('[data-project-initialize-error]').getByRole('button', { name: 'Retry' }).click()
+			await page.locator('[data-project-initialize-submit]').waitFor({ timeout: 10_000 })
+			expect(await page.locator('[data-project-initialize-existing]').count()).toBe(0)
+			expect(perChangeSetReads).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('tells lost content from possibly missing content in the list', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, route => route.fulfill({ json: { changeSets: [
+				detailOf({ id: '01970000-0000-7000-8000-0000000000c1', title: 'Reset one', contentLostAt: NOW, contentResetAt: NOW }),
+				detailOf({ id: '01970000-0000-7000-8000-0000000000c2', title: 'Partial one', contentLostAt: NOW, contentResetAt: null }),
+			] } }))
+			await go(page, `/projects/${server.project.slug}/change-sets`)
+			await page.locator('[data-change-sets-list]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c1"] [data-change-set-state="content-reset"]').count()).toBe(1)
+			expect(await page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c2"] [data-change-set-state="content-lost"]').count()).toBe(1)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('merge change sets that discard the source\'s changes (D127, D180)', () => {
+	it('shows the source compared with the change set, and says when merging drops the source\'s changes', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const settings = { schemaVersion: 1, approvals: { config: 1 } }
+			await fakeChangeSet(page, () => detailOf({ kind: 'merge-change-set', source: { branch: 'develop', commit: 'f'.repeat(40) } }))
+			// 變更集和 base 一樣（把來源的修改改回目的分支的版本），來源不一樣。
+			await page.route(`**/change-sets/${FAKE_ID}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'valid', revision: 'r', settings } } }) : route.fallback())
+			await page.route(`**/change-sets/${FAKE_ID}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings } } }))
+			let sourceReads = 0
+			await page.route(`**/change-sets/${FAKE_ID}/workspace?at=source`, async (route) => {
+				sourceReads++
+				await route.fulfill({ json: { workspace: { state: 'valid', commit: 'f'.repeat(40), settings: { ...settings, approvals: { config: 3 } } } } })
+			})
+			await go(page, detailPath())
+			await page.locator('[data-content-unchanged]').waitFor({ timeout: 15_000 })
+			await page.locator('[data-content-source-discarded]').waitFor()
+			expect((await page.locator('[data-content-source-diff] [data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['- "config": 3'])
+			expect(sourceReads).toBe(1)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})

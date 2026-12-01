@@ -1,18 +1,104 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useI18n } from '#imports'
+import { computed, onMounted, watch } from 'vue'
+import { navigateTo, useI18n } from '#imports'
+import type { ChangeSetView } from '../../../../src/server/projects/change-sets'
 import { useProject } from '../../../composables/useProject'
+import { useResource } from '../../../composables/useResource'
+import WbLoadError from '../../../components/workbench/WbLoadError.vue'
+import { useAction } from '../../../composables/useAction'
+import { useWorkbenchFeedback } from '../../../composables/useWorkbenchFeedback'
 
 /**
- * 專案的總覽（P0-18）：我在專案裡的職責數和權限 key（22 §1.1）。專案和成員資格由外殼（`pages/projects/[slug].vue`）讀好，
- * 這一頁只顯示。變更集的入口在 P0-18 之後的 PR 加入。
+ * 專案的總覽（P0-18）：我在專案裡的職責數和權限 key（22 §1.1）。專案和成員資格由外殼（`pages/projects/[slug].vue`）讀好。
+ *
+ * 未初始化的專案（29 §8、D181）：有「Workspace 配置：撰寫」（`config.write`）的成員可以在 Workbench 開初始化變更集（D56：配置
+ * 也可以在 Workbench 修改，一樣落在變更集裡、要核准並 merge）：在預設分支上開變更集、寫入初始的 Workspace，再到變更集的頁面
+ * 標成待核准、核准、merge。已經有開啟中的初始化變更集（已經寫入過）時，直接連到它，不再開新的；讀不到開啟中的
+ * 變更集時顯示錯誤和重試，不悄悄藏起初始化。
  */
 const { t } = useI18n()
-const { project, membership } = useProject()
+const context = useProject()
+const { project, membership } = context
+const feedback = useWorkbenchFeedback()
 const roleCount = computed(() => membership.value?.roleIds.length ?? 0)
+
+const uninitialized = computed(() => project.value?.phase === 'uninitialized')
+const canInitialize = computed(() => context.can('config.write') && !context.refusal('config.write') && !context.refusal('changeset.manage'))
+/**
+ * 未初始化時已經開著的初始化變更集：開啟中、而且已經寫入過的變更集（`writeSequence` 大於 0）。未初始化的專案只開放 Workspace 配置的
+ * 寫入（29 §8、D181），而還沒有 Workspace 的變更集裡第一個配置寫入一定是初始化，所以寫入過的開啟中變更集就是初始化變更集。只看清單，
+ * 不逐一讀變更集（讀會拿變更集的鎖、準備 worktree）；某個變更集暫時無法使用也不會藏起初始化。
+ */
+const openChangeSets = useResource(async () => {
+	const open = (await $fetch<{ changeSets: ChangeSetView[] }>(context.api('/change-sets'), { query: { state: 'open' }, cache: 'no-store' })).changeSets
+	return open.filter(changeSet => changeSet.writeSequence > 0)
+}, t('changeSets.loadError'))
+onMounted(() => { if (uninitialized.value) void openChangeSets.refresh() })
+watch(uninitialized, (value) => { if (value) void openChangeSets.refresh() })
+const existing = computed(() => openChangeSets.data.value ?? [])
+const initializing = useAction()
+async function initialize(): Promise<void> {
+	const opened = await initializing.run(() => $fetch<{ changeSet: ChangeSetView }>(context.api('/change-sets'), { method: 'POST', body: { title: t('changeSets.initialize.changeSetTitle') } }), t('changeSets.initialize.failed'))
+	if (!opened) return
+	const detail = `/projects/${encodeURIComponent(context.slug.value)}/change-sets/${encodeURIComponent(opened.changeSet.id)}`
+	const written = await initializing.run(() => $fetch(context.api(`/change-sets/${encodeURIComponent(opened.changeSet.id)}/workspace`), { method: 'POST', body: { change: { op: 'initialize' } } }), t('changeSets.initialize.writeFailed'))
+	if (written) feedback.success(t('changeSets.initialize.done'))
+	// 錯誤的 toast 說的是伺服器的原因；另外說明接下來怎麼做（變更集已經開了）。
+	else feedback.notice(t('changeSets.initialize.writeFailed'))
+	// 寫入失敗時變更集已經開了：一樣打開它，讓人看到它（可以在那裡放棄，再回來初始化一次）。
+	await navigateTo(detail)
+}
 </script>
 
 <template>
+  <section
+    v-if="project && membership && uninitialized"
+    class="space-y-2 rounded-lg border border-default p-4"
+    data-project-initialize
+  >
+    <h2 class="text-sm font-semibold text-highlighted">
+      {{ t('changeSets.initialize.heading') }}
+    </h2>
+    <p class="text-sm text-muted">
+      {{ canInitialize ? t('changeSets.initialize.description') : t('changeSets.initialize.needsPermission') }}
+    </p>
+    <WbLoadError
+      v-if="openChangeSets.error.value"
+      :title="t('changeSets.loadError')"
+      :error="openChangeSets.error.value"
+      data-project-initialize-error
+      @retry="openChangeSets.refresh()"
+    />
+    <ul
+      v-else-if="existing.length"
+      class="space-y-1 text-sm"
+      data-project-initialize-existing
+    >
+      <li class="text-muted">
+        {{ t('changeSets.initialize.existing') }}
+      </li>
+      <li
+        v-for="changeSet in existing"
+        :key="changeSet.id"
+      >
+        <ULink
+          :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/${encodeURIComponent(changeSet.id)}`"
+          class="inline-flex min-h-(--wb-target) items-center font-medium underline"
+          :data-project-initialize-link="changeSet.id"
+        >
+          <bdi>{{ changeSet.title }}</bdi>
+        </ULink>
+      </li>
+    </ul>
+    <UButton
+      v-else-if="canInitialize && openChangeSets.data.value"
+      icon="i-lucide-folder-plus"
+      :label="t('changeSets.initialize.submit')"
+      :loading="initializing.pending.value"
+      data-project-initialize-submit
+      @click="initialize"
+    />
+  </section>
   <section
     v-if="project && membership"
     class="rounded-lg border border-default p-4"
