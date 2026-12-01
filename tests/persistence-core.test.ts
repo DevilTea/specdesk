@@ -268,6 +268,37 @@ describe('schemaVersion 1 (D62, D112)', () => {
 		await expect(engine.writeBatch([{ action: 'create', kind: 'note', data: {} }])).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 		expect(await listFiles(join(project.repo, '.specdesk'))).toEqual(before)
 	})
+
+	// 23 §2〔推得：D62、D225〕：manifest 不是 JSON、不是 object、沒有 schemaVersion 或 schemaVersion 不是整數是格式錯誤，不是別的版本。
+	it.each([
+		['not JSON', '{ "schemaVersion": 1,\n'],
+		['not an object', [1]],
+		['without schemaVersion', (() => { const { schemaVersion: _dropped, ...rest } = currentManifest(); void _dropped; return rest })()],
+		['with a non-integer schemaVersion', currentManifest({ schemaVersion: 1.5 })],
+	])('refuses resource reads in a Workspace whose manifest is %s without calling it another schema, and lets the manifest itself be replaced', async (_label, manifest) => {
+		const project = await makeProject()
+		const existing = await project.open(project.repo).collection('note').create({ title: 'written at schemaVersion 1' })
+		await writeManifest(join(project.repo, '.specdesk'), manifest)
+		const engine = project.open(project.repo)
+		const inspected = await engine.inspectWorkspace()
+		expect(inspected.inspection.state).toBe('unsupported')
+		expect(inspected.revision).toBeDefined()
+		const refusal = engine.collection('note').read(existing.id)
+		await expect(refusal).rejects.toMatchObject({ code: 'workspace.schema_unsupported', message: expect.stringContaining('malformed') })
+		await expect(engine.collection('note').read(existing.id)).rejects.not.toMatchObject({ message: expect.stringContaining('unsupported Workspace schema') })
+		await expect(engine.accessPresets.readRevision()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		// manifest 本身可以整份換成目前版本的內容，之後資源照常讀得到。
+		expect(await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: inspected.revision!, resource: currentManifest() as never })).toMatchObject({ ok: true })
+		expect(await engine.collection('note').read(existing.id)).toMatchObject({ id: existing.id })
+	})
+
+	it('does not let a manifest at another integer schemaVersion be replaced (D62)', async () => {
+		const project = await makeProject()
+		await writeManifest(join(project.repo, '.specdesk'), currentManifest({ schemaVersion: 2 }))
+		const engine = project.open(project.repo)
+		const inspected = await engine.inspectWorkspace()
+		await expect(engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: inspected.revision!, resource: currentManifest() as never })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+	})
 })
 
 describe('transaction journal (20 §7, D115)', () => {

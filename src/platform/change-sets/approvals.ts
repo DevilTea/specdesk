@@ -23,6 +23,8 @@ import type { TrailerIdentity, Via } from './trailers'
  *   `change_set_authors`：在那個分類寫過資源的人，token 寫的算擁有者寫的（D85）；`*`（從備份還原、不知道分類）算作
  *   變更集改到的每個分類的作者（23 §3 第 7 點〔推得：D184〕）；
  * - 同一分類的多個條件要不要由不同的人滿足（D177，預設關閉）。
+ * - 目標分支上的設定讀不到或不合法時，規則來自服務記下的這個分支最後一份有效設定（D225，`lastValid`），照樣套用；計算結果帶
+ *   `rules.lastValid` 和提醒 `approval.rules_from_last_valid`。從來沒有讀到有效設定時讀不到規則，照舊 fail closed。
  *
  * **以職責身分核准**（D177）：核准時勾選代表哪些職責；一個（核准，職責）算進「這個職責有核准權限、核准人現在也有那個
  * 分類的核准權限、變更集有改到」的分類（{@link roleCategories}）。計數（{@link evaluateApprovals}）：
@@ -62,6 +64,11 @@ export type ApprovalSettings = Readonly<{
 	distinctApprovers?: boolean
 	/** 每個分類的條件。列出的分類照列出的條件（空陣列、或 N 都是 0，就是不需要核准）；沒有列出的分類照預設（D124、D143）。 */
 	categories?: Readonly<Partial<Record<ContentCategory, readonly ApprovalConditionSetting[]>>>
+	/**
+	 * 目標分支上的設定讀不到或不合法，這些規則來自服務記下的最後一份有效設定（D225）：讀到它的 commit、記下的時間（Unix 毫秒）。
+	 * 規則照樣套用，計算結果標出來（`approval.rules_from_last_valid`）。
+	 */
+	lastValid?: Readonly<{ commit: string; recordedAt: number }>
 }>
 
 /**
@@ -98,6 +105,8 @@ export type ResolvedApprovalRules = Readonly<{
 	distinctApprovers: boolean
 	/** 每個分類的條件（N 是 0 的已經拿掉）。 */
 	conditions: Readonly<Record<ContentCategory, readonly ResolvedCondition[]>>
+	/** 規則來自最後一份有效設定（D225，{@link ApprovalSettings.lastValid}）。 */
+	lastValid?: Readonly<{ commit: string; recordedAt: number }>
 }>
 
 export class ApprovalRulesError extends Error {
@@ -155,7 +164,9 @@ export function resolveApprovalRules(settings: ApprovalSettings | undefined, rol
 		}
 		conditions[category] = resolved
 	}
-	return Object.freeze({ source: settings === undefined ? 'default' : 'workspace', selfApproval, distinctApprovers, conditions: Object.freeze(conditions) })
+	const lastValid = settings?.lastValid
+	if (lastValid !== undefined && (typeof lastValid !== 'object' || lastValid === null || typeof lastValid.commit !== 'string' || !Number.isFinite(lastValid.recordedAt))) throw new ApprovalRulesError('lastValid names the commit and the time the last valid settings were recorded.')
+	return Object.freeze({ source: settings === undefined ? 'default' : 'workspace', selfApproval, distinctApprovers, conditions: Object.freeze(conditions), ...(lastValid ? { lastValid: Object.freeze({ commit: lastValid.commit, recordedAt: lastValid.recordedAt }) } : {}) })
 }
 
 // ---- 計數 ----
@@ -238,8 +249,8 @@ export type CategoryOutcome = Readonly<{
 }>
 
 export type ApprovalDiagnostic = Readonly<{
-	code: 'approval.category_unsatisfied' | 'approval.unknown_resource' | 'approval.rules_unavailable' | 'approval.rule_needs_fix' | 'approval.not_reconciled'
-	/** `error` 擋下 merge；`warning` 只提示（D173：規則需要修改）。 */
+	code: 'approval.category_unsatisfied' | 'approval.unknown_resource' | 'approval.rules_unavailable' | 'approval.rule_needs_fix' | 'approval.not_reconciled' | 'approval.rules_from_last_valid'
+	/** `error` 擋下 merge；`warning` 只提示（D173：規則需要修改；D225：規則來自最後一份有效設定）。 */
 	severity: 'error' | 'warning'
 	category: ContentCategory | null
 	path: string | null
@@ -258,8 +269,11 @@ export type ApprovalEvaluation = Readonly<{
 	changedCategories: readonly ContentCategory[]
 	/** 改到、但對不到任何分類的 Workspace 檔案（fail closed）。 */
 	unclassifiedPaths: readonly string[]
-	/** 讀不到規則時是 null。 */
-	rules: Readonly<{ source: 'workspace' | 'default'; selfApproval: 'allow' | 'deny'; distinctApprovers: boolean }> | null
+	/**
+	 * 讀不到規則時是 null。`lastValid`：目標分支上的設定讀不到或不合法，規則來自最後一份有效設定（D225），讀到它的 commit 和記下的
+	 * 時間（ISO 8601）。
+	 */
+	rules: Readonly<{ source: 'workspace' | 'default'; selfApproval: 'allow' | 'deny'; distinctApprovers: boolean; lastValid?: Readonly<{ commit: string; recordedAt: string }> }> | null
 	categories: readonly CategoryOutcome[]
 	approvals: readonly ApprovalView[]
 	/** P0-13 寫進 squash commit 的 `Specdesk-Approved-By`：每份還有效的核准、每個勾選的職責一行〔推得：D129〕。 */
@@ -486,6 +500,8 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 	for (const path of input.unclassifiedPaths)
 		diagnostics.push({ code: 'approval.unknown_resource', severity: 'error', category: null, path, message: `${path} belongs to no content category this version knows, so no approval rule can cover it.` })
 	if (!rules) diagnostics.push({ code: 'approval.rules_unavailable', severity: 'error', category: null, path: null, message: `The approval rules on the target branch could not be read (${(input.rules as Readonly<{ unavailable: string }>).unavailable}), so the change set cannot pass them.` })
+	if (rules?.lastValid)
+		diagnostics.push({ code: 'approval.rules_from_last_valid', severity: 'warning', category: null, path: null, message: `The Workspace settings on the target branch cannot be used, so these approval rules come from the last valid settings the service read there, from commit ${rules.lastValid.commit} (${new Date(rules.lastValid.recordedAt).toISOString()}; D225).` })
 	if (input.unrecordedHead === true)
 		diagnostics.push({ code: 'approval.not_reconciled', severity: 'error', category: null, path: null, message: 'The change set\'s Git ref is not the head its record names (an interrupted write); repair it (sync) before counting approvals.' })
 	return Object.freeze({
@@ -494,7 +510,7 @@ export function evaluateApprovals(input: EvaluationInput): ApprovalEvaluation {
 		targetGeneration: input.targetGeneration,
 		changedCategories: touched,
 		unclassifiedPaths: [...input.unclassifiedPaths],
-		rules: rules ? { source: rules.source, selfApproval: rules.selfApproval, distinctApprovers: rules.distinctApprovers } : null,
+		rules: rules ? { source: rules.source, selfApproval: rules.selfApproval, distinctApprovers: rules.distinctApprovers, ...(rules.lastValid ? { lastValid: { commit: rules.lastValid.commit, recordedAt: new Date(rules.lastValid.recordedAt).toISOString() } } : {}) } : null,
 		categories,
 		approvals,
 		approvedBy,

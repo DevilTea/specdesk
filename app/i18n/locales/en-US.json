@@ -229,7 +229,8 @@
       "invalid_value": "This setting has a value it does not accept.",
       "last_partition": "A Workspace keeps at least one Partition; add another before removing this one.",
       "manifest_missing": "The Workspace settings file is missing or unreadable.",
-      "missing": "The project’s default branch has no Workspace any more; restore it through a change set.",
+      "missing": "This branch has no Workspace any more. The rules use the last valid settings specdesk read here; restore it through a change set.",
+      "missing_blocked": "The project’s default branch has no Workspace, and specdesk has no last valid settings for it, so approvals and merges into it are blocked. Restore the Workspace on the branch directly.",
       "missing_field": "A required setting is missing.",
       "no_partition": "A Workspace has at least one Partition.",
       "not_initialized": "This change set has no Workspace yet; initialize it first.",
@@ -242,9 +243,12 @@
       "unknown_field": "This is not a Workspace setting.",
       "unknown_module": "This is not an optional module; the core is always enabled.",
       "unopenable": "The Workspace settings file cannot be opened.",
+      "unopenable_path": "The Workspace settings file or folder is a symbolic link or a submodule, so it cannot be opened. A change set cannot replace it; fix it on the branch directly.",
       "default_target_not_allowed": "The default target branch has to be a long-lived branch that change sets may be merged into.",
       "archive_not_long_lived": "The archive branch has to be a long-lived branch.",
-      "module_disabled": "That module is not enabled in this project."
+      "module_disabled": "That module is not enabled in this project.",
+      "last_valid_settings": "The Workspace settings on this branch cannot be used, so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings specdesk read here. Fix them through a change set.",
+      "last_valid_settings_direct": "The Workspace settings on this branch cannot be used, so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings specdesk read here. A change set cannot replace a symbolic link or submodule, so fix it on the branch directly."
     },
     "review": {
       "message_body_empty": "Write a message first."
@@ -385,7 +389,8 @@
       "category_unsatisfied": "The approval rule for this category is not met yet.",
       "unknown_resource": "The change set changes a file that no approval rule can cover.",
       "rule_needs_fix": "An approval rule names a role that no longer exists. It counts as any approver with the permission until the rule is fixed.",
-      "not_reconciled": "The change set has a write that is not recorded yet. Sync it before its approvals are counted."
+      "not_reconciled": "The change set has a write that is not recorded yet. Sync it before its approvals are counted.",
+      "rules_from_last_valid": "The Workspace settings on the target branch cannot be used, so these approval rules come from the last valid settings specdesk read there."
     },
     "merge": {
       "claimed": "The target branch has a commit that claims to be this change set's merge without a valid signature. Someone has to look at it before this change set can be merged.",

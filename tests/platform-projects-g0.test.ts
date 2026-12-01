@@ -669,7 +669,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 	})
 
 	/** 一個完成 G0 的本機專案和它的 fetcher。 */
-	async function connected(prepare = WORKSPACE) {
+	async function connected(prepare: (workTree: string) => Promise<unknown> = WORKSPACE) {
 		const origin = await remote({ prepare })
 		const p = await project()
 		await p.setup.configure(p.id, { remoteUrl: origin.url }, p.admin)
@@ -1051,10 +1051,12 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		expect(await fetcher.fetchNow(p.id)).toMatchObject({ fetched: false })
 	})
 
-	it('does not clone again and again when the re-cloned Workspace cannot be opened: retries only after the remote commit changes or the administrator verifies again (23 §6)', async () => {
-		const { origin, p } = await connected()
-		// 能 push 的人把 manifest 換成符號連結。
-		await rm(join(origin.workTree, '.specdesk', 'workspace.json'))
+	it('does not clone again and again when the re-cloned Workspace of a project that is not ready yet cannot be opened: retries only after the remote commit changes or the administrator verifies again (23 §6)', async () => {
+		// 還沒有 Workspace 的專案（未初始化）：「正常」專案的重新 clone 不看 Workspace 能不能開（下一個測試）。
+		const { origin, p } = await connected(async workTree => writeFile(join(workTree, 'README.md'), '# spec\n'))
+		expect((await projects.projectState(p.id))?.phase).toBe('uninitialized')
+		// 能 push 的人放上一個是符號連結的 manifest。
+		await mkdir(join(origin.workTree, '.specdesk'), { recursive: true })
 		await symlink('/etc/hosts', join(origin.workTree, '.specdesk', 'workspace.json'))
 		git(origin.workTree, 'add', '-A')
 		git(origin.workTree, 'commit', '-q', '-m', 'symlink')
@@ -1087,6 +1089,23 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			warn.mockRestore()
 		}
 		expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
+	})
+
+	it('re-clones a ready project whatever its default branch Workspace holds, so the settings count as invalid instead of the project becoming unusable (23 §2, 23 §6, D166, D181, D225)', async () => {
+		const { origin, p, recloned } = await connected()
+		expect((await projects.projectState(p.id))?.phase).toBe('ready')
+		await rm(join(origin.workTree, '.specdesk', 'workspace.json'))
+		await symlink('/etc/hosts', join(origin.workTree, '.specdesk', 'workspace.json'))
+		git(origin.workTree, 'add', '-A')
+		git(origin.workTree, 'commit', '-q', '-m', 'symlink')
+		git(origin.workTree, 'push', '-q', 'origin', 'main')
+		await rm(p.layout.clone, { recursive: true, force: true })
+		const fetcher = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: true, onRecloned: (id) => { recloned.push(id) } })
+		cleanups.push(() => fetcher.close())
+		expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: true, recloned: true })
+		expect(fetcher.status(p.id)).toMatchObject({ ok: true })
+		expect(existsSync(join(p.layout.clone, '.git'))).toBe(true)
+		expect(recloned).toEqual([p.id])
 	})
 
 	it('treats a clone directory without a usable .git as a missing clone and clones it again, without marking the credentials failed (23 §6)', async () => {

@@ -49,7 +49,8 @@ import type { ProjectWriteGate } from './write-gate'
  *    目的分支已經不是記下的 base → 確定沒有落地；還是 base → 推同一個 commit（不重建）。
  * 3. 固定這次的目的分支 commit D 和來源 commit S（請求帶 `expectedSourceCommit` 而來源已經不是它時 `branch_merge.source_moved`）。
  *    同一組來源和目的有開啟中的合併變更集時回傳指向它的錯誤（`branch_merge.merge_change_set_open`，23 §5.1〔推得：D83、D182〕）。
- * 4. 合併前的限制（`branch-merges.ts` 平台模組的表格）：方向讀 D 上的設定、長期分支清單讀專案預設分支上的設定（D166）；兩邊的
+ * 4. 合併前的限制（`branch-merges.ts` 平台模組的表格）：方向讀 D 上的設定、長期分支清單讀專案預設分支上的設定（D166；讀不到或
+ *    不合法時各自用那個分支最後一份有效設定，D225）；兩邊的
  *    schema 版本；共同祖先。S 已經在 D 裡時 `branch_merge.up_to_date`（不產生空的 merge commit）。
  * 5. 外部 commit（D180、23 §5.1〔推得：D180、D216〕）：`D..S` 裡不是 specdesk 產生（Kind 和簽章都對）、又有和每一個 parent 都不同的
  *    Workspace 路徑的 commit。
@@ -322,7 +323,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		const settings = options.workspaceSettings()
 		const longLived = await settings.longLivedBranches(projectId)
 		const sourceRead: WorkspaceSettingsRead | undefined = tips.source === undefined ? undefined : await settings.readAt(projectId, { commit: tips.source })
-		const targetRead: WorkspaceSettingsRead | undefined = tips.target === undefined ? undefined : await settings.readAt(projectId, { commit: tips.target })
+		// 方向讀目的分支上的設定；讀不到或不合法時用目的分支最後一份有效設定（D225）。
+		const targetRead: WorkspaceSettingsRead | undefined = tips.target === undefined ? undefined : await settings.rulesAt(projectId, target, { commit: tips.target })
 		if (targetRead?.state === 'valid') found.push(...branchMergeDirection({ source, target, longLived, targetBranches: targetRead.settings.branches }))
 		else if (source === target || !matchesAnyBranchPattern(longLived, source) || !matchesAnyBranchPattern(longLived, target)) found.push(...branchMergeDirection({ source, target, longLived, targetBranches: { branchMerges: [] } }).filter(item => item.code !== 'branch_merge.direction'))
 		for (const [side, read, branch] of [['source', sourceRead, source], ['target', targetRead, target]] as const) {
@@ -428,6 +430,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			await moveTrackingRef(projectId, target, pending.baseCommit, pending.mergeCommit)
 			await options.afterPush?.(pending.mergeCommit)
 			await store.settle(projectId, pending.id, 'merged', 'branch_merge.merged', { ...details, recovered: repushed }, who.audit)
+			// merge commit 上驗證過的設定記成目的分支最後一份有效設定（23 §2〔推得：D225〕），不必等讀到最新 commit。
+			await options.workspaceSettings().recordLanded(projectId, target, pending.mergeCommit)
 			return { kind: 'merged', commit: pending.mergeCommit, sourceCommit: pending.sourceCommit, recovered: repushed }
 		}
 		const failure = pushed.failure
@@ -500,6 +504,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		})
 		if (view.landed) {
 			await store.settle(projectId, pending.id, 'merged', 'branch_merge.merged', { recovered: true }, { kind: 'system' })
+			// 崩潰之後照遠端確定已 merge：merge commit 上驗證過的設定也算讀到（23 §2〔推得：D225〕）。
+			await options.workspaceSettings().recordLanded(projectId, pending.targetBranch, pending.mergeCommit)
 			return 'merged'
 		}
 		if (view.tip === pending.baseCommit) return 'base'

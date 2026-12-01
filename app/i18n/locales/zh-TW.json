@@ -229,7 +229,8 @@
       "invalid_value": "這個設定不接受這個值。",
       "last_partition": "Workspace 至少要留一個 Partition，請先新增另一個再刪除這個。",
       "manifest_missing": "Workspace 設定檔不存在或無法讀取。",
-      "missing": "專案的預設分支上已經沒有 Workspace，請透過變更集還原。",
+      "missing": "這個分支上已經沒有 Workspace。規則改用 specdesk 在這個分支上最後讀到的有效設定，請透過變更集還原。",
+      "missing_blocked": "專案的預設分支上沒有 Workspace，specdesk 也沒有這個分支最後一份有效的設定，所以核准和 merge 都擋下。請直接在分支上還原 Workspace。",
       "missing_field": "缺少必要的設定。",
       "no_partition": "Workspace 至少要有一個 Partition。",
       "not_initialized": "這個變更集還沒有 Workspace，請先初始化。",
@@ -242,9 +243,12 @@
       "unknown_field": "這不是 Workspace 設定。",
       "unknown_module": "這不是選配模組；核心一律啟用。",
       "unopenable": "Workspace 設定檔無法開啟。",
+      "unopenable_path": "Workspace 設定檔或資料夾是符號連結或子模組，所以無法開啟。變更集換不掉它，請直接在分支上修正。",
       "default_target_not_allowed": "預設目標分支要是變更集可以 merge 進去的長期分支。",
       "archive_not_long_lived": "歸檔分支要是長期分支。",
-      "module_disabled": "這個專案沒有啟用那個模組。"
+      "module_disabled": "這個專案沒有啟用那個模組。",
+      "last_valid_settings": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。請用變更集修正設定。",
+      "last_valid_settings_direct": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。變更集換不掉符號連結或子模組，請直接在分支上修正。"
     },
     "review": {
       "message_body_empty": "請先輸入訊息。"
@@ -385,7 +389,8 @@
       "category_unsatisfied": "這個分類的核准規則還沒滿足。",
       "unknown_resource": "這個變更集改到了沒有核准規則能涵蓋的檔案。",
       "rule_needs_fix": "核准規則引用的職責已經不存在。修正之前，改成任何有核准權限的人都能滿足。",
-      "not_reconciled": "這個變更集有一次寫入還沒記下來。同步之後才會計算核准。"
+      "not_reconciled": "這個變更集有一次寫入還沒記下來。同步之後才會計算核准。",
+      "rules_from_last_valid": "目標分支上的 Workspace 設定不能用，這些核准規則來自 specdesk 在那個分支上最後讀到的有效設定。"
     },
     "merge": {
       "claimed": "目標分支上有一個自稱是這個變更集 merge、簽章卻驗不過的 commit。要有人先處理，這個變更集才能 merge。",
