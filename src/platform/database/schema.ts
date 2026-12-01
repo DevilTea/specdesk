@@ -315,6 +315,12 @@ export interface ProjectRepositoriesTable {
 	fetch_interval_seconds: number | null
 	/** 變更集的遠端備份開關（D87、D117，P0-11）：0 關閉、1 開啟，null 是預設（開啟）。 */
 	change_set_backups: number | null
+	/**
+	 * bot 的 commit 身分（23 §2 第 4 點、D27、D128）：merge 產生的 commit 的 author 和 committer。null 時用服務內部的身分
+	 * （`SERVICE_COMMIT_IDENTITY`）。
+	 */
+	bot_name: string | null
+	bot_email: string | null
 	created_at: number
 	updated_at: number
 }
@@ -395,6 +401,33 @@ export interface ChangeSetsTable {
 	 * `salvage/<id>-<時間>`；不對外顯示絕對路徑）。裡面的 Workspace 照它自己的 base 算出差異，replay 進重建的變更集（23 §6）。
 	 */
 	salvaged_path: string | null
+	/**
+	 * merge 正要推上去的 squash commit（P0-13，23 §5 第 5 點）：push 之前記下，merge 完成或確定沒有推上去時清掉。崩潰或 push 的
+	 * 結果不明時，以遠端 Git 為準：目標分支有這個 commit 就標成已 merge，確定沒有就清掉。還沒清掉的期間不接受寫入（D182）。
+	 */
+	merge_pending_commit: string | null
+	/** `merge_pending_commit` 推往的目標分支。 */
+	merge_pending_target: string | null
+	/**
+	 * `merge_pending_commit` 的 parent（push 的租約只在目標分支還是它時更新）。本機找不到記下的 commit（例如重新 clone 之後）時，
+	 * 照它判斷目標分支是不是還在 base（23 §5 第 5 點〔推得：D183〕）。
+	 */
+	merge_pending_base: string | null
+	/** 記下 `merge_pending_commit` 時的寫入序號。 */
+	merge_pending_sequence: number | null
+	merge_pending_at: number | null
+	/** merge 進目標分支的 squash commit（D86）。 */
+	merged_commit: string | null
+	/**
+	 * 目標分支上自稱是這個變更集的 merge（trailer 對得上）、卻不是服務推的那個 commit（P0-13）：不採用，記下來讓 Workbench 標出，
+	 * 由人判斷（偽造的 trailer、或資料庫來自比較舊的備份）。
+	 */
+	merge_claim_commit: string | null
+	/**
+	 * 人看過、確認不是這個變更集 merge 而解除的自稱 merge（D218，JSON 陣列的 commit）：之後的 fetch 再看到同一個 commit 不再擋住
+	 * merge；新的自稱 merge 照樣擋住。
+	 */
+	merge_claims_dismissed: string | null
 	closed_at: number | null
 	/** 放棄或 merge 的人：帳號 ID，或 `system`。 */
 	closed_by: string | null

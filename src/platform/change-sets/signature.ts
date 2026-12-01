@@ -45,3 +45,17 @@ export function verifyBackupMessage(signer: BackupSigner, message: string, tree:
 	const { trailers, signature } = splitTrailers(message)
 	return signature !== undefined && signer.verify(payload(tree, parents, trailers), signature)
 }
+
+/**
+ * 變更集 merge 的 squash commit 的簽章（D216，22 §4.1）：和備份同一種寫法（tree、照順序的 parents、簽章以外的 `Specdesk-*`
+ * trailer），最後一行是 `Specdesk-Signature`；金鑰是另一把子金鑰（`SecretKeyring.changeSetMerges`），備份的簽章拿來當 merge 的
+ * 簽章一定驗不過。只有驗得過的 `Specdesk-Kind: change-set` commit 才把變更集標成已 merge。
+ */
+export function signMergeMessage(signer: BackupSigner, message: string, tree: string, parents: readonly string[]): string {
+	return signBackupMessage(signer, message, tree, parents)
+}
+
+/** squash commit 的簽章是不是目前或舊的金鑰簽的（D216）。 */
+export function verifyMergeMessage(signer: BackupSigner, message: string, tree: string, parents: readonly string[]): boolean {
+	return verifyBackupMessage(signer, message, tree, parents)
+}

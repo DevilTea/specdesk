@@ -611,7 +611,8 @@
       "host_key_unavailable": "Could not read the SSH host keys of the Git host. Check the remote URL, the network and the port.",
       "host_key_mismatch": "None of the confirmed fingerprints matches the host keys the Git host presents now. Scan again and compare them with the fingerprints the Git host publishes.",
       "invalid_fetch_interval": "The fetch interval is from 1 minute to 24 hours; leave it empty for the default of 5 minutes.",
-      "invalid_change_set_backups": "Change set backups are either on (true) or off (false)."
+      "invalid_change_set_backups": "Change set backups are either on (true) or off (false).",
+      "invalid_bot_identity": "The bot commit identity is a one-line name and an email address, without angle brackets."
     },
     "audit": {
       "invalid_query": "A filter of the log is not valid.",
@@ -636,7 +637,9 @@
       "unknown_resource": "The write changed a kind of resource this version cannot assign to a content category, so it was refused.",
       "backup_not_diverged": "The remote backup of this change set has not diverged; it is backed up as usual.",
       "backup_changed": "The remote backup changed again after the divergence was flagged, so it was not overwritten. Look at the new backup and decide again.",
-      "backups_disabled": "Change set backups are turned off for this project, so nothing was backed up."
+      "backups_disabled": "Change set backups are turned off for this project, so nothing was backed up.",
+      "merge_pending": "A merge of this change set was pushed but its result is not confirmed yet. A fetch settles it from the target branch; until then the change set and its approvals cannot change, and merging again pushes the same commit.",
+      "merge_claim_changed": "The claimed merge changed since you looked at it, or there is none. Look at the current one and decide again."
     },
     "approval": {
       "stale": "The change set changed after you looked at it. Look at the current version and approve again.",
@@ -653,6 +656,26 @@
       "unknown_resource": "The change set changes a file that no approval rule can cover.",
       "rule_needs_fix": "An approval rule names a role that no longer exists. It counts as any approver with the permission until the rule is fixed.",
       "not_reconciled": "The change set has a write that is not recorded yet. Sync it before its approvals are counted."
+    },
+    "merge": {
+      "claimed": "The target branch has a commit that claims to be this change set's merge without a valid signature. Someone has to look at it before this change set can be merged.",
+      "agent_token": "Agent tokens cannot merge. Merge in the Workbench, or with a personal token through the API.",
+      "restrictions": "The change set cannot be merged yet. See the items that are not met.",
+      "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service key or token to push to the target branch, including past its protection, then merge again.",
+      "target_moving": "The target branch kept moving while the merge was pushed, so nothing was merged. Try again.",
+      "push_failed": "Pushing the merge failed, so nothing was merged. Try again.",
+      "result_unknown": "The result of the merge is not known yet, so the change set cannot change for now. A fetch settles it from the target branch; while the target has not moved, merging again pushes the same commit.",
+      "fetch_failed": "Fetching the repository before the merge failed, so nothing was merged. Try again later.",
+      "stopped": "The project is being archived or the server is shutting down, so it accepts no new merges.",
+      "draft": "The change set is still a draft. Its author marks it ready for review first.",
+      "conflicts": "A resource has a conflict with the target branch. Rewrite it on the target version or accept the target version first.",
+      "approvals": "The approval rules are not met yet.",
+      "direction": "Change sets may not be merged into this target branch.",
+      "invalid_result": "The result of the merge would not pass validation.",
+      "outside_workspace": "The change set changes files outside the Workspace folder, which specdesk never merges.",
+      "empty": "The change set changes nothing in the Workspace, so there is nothing to merge.",
+      "target_schema": "The Workspace on the target branch is at another schema version. Upgrade it first.",
+      "target_unreadable": "The Workspace settings on the target branch cannot be read, so the merge cannot be checked. Fix them through a change set first."
     }
   },
   "diagnosticFallback": {
@@ -682,6 +705,7 @@
     "remote": "The remote URL is not valid.",
     "audit": "The log could not be read.",
     "change_set": "The change set could not be changed.",
-    "approval": "The approval could not be recorded."
+    "approval": "The approval could not be recorded.",
+    "merge": "The change set could not be merged."
   }
 }

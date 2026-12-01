@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { devNull, tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
@@ -167,6 +167,9 @@ export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?:
 	// 本機的擁有者或權限錯誤（D215）：先判斷，訊息裡其他的字（例如 repo 路徑、`unable to access`）不會讓它被當成別的分類。
 	if (isLocalConfigurationFailure(text)) return 'local'
 	if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key is known for|No [A-Z0-9]+ host key is known/iu.test(text)) return 'host_key'
+	// 個別 ref 被遠端拒絕（`! [remote rejected]`、`! [rejected]`）表示已經通過認證、連上 receive-pack：分支保護、pre-receive hook
+	// 或 non-fast-forward，不是認證失敗，即使平台的訊息裡有「not allowed to push」這類字眼（例如 GitLab 的保護分支，P0-13）。
+	if (/^\s*! \[(?:remote )?rejected\]/mu.test(text)) return 'rejected'
 	if (/Permission denied \(|Authentication failed|HTTP Basic: Access denied|could not read (?:Username|Password)|terminal prompts disabled|returned error: 40[13]\b|Invalid username or (?:password|token)|Write access to repository not granted|Permission to \S+ denied|You are not allowed to (?:push|download)|access denied|Bad credentials|invalid credentials|The provided password or token is incorrect|marked as read only|does not have write access/iu.test(text)) return 'auth'
 	// 本機的狀態（clone 的 `.git` 或 `origin` 不見、找不到 ssh 執行檔）不是遠端找不到 repo，不能算認證失效。
 	if (/not a git repository \(or any|'origin' does not appear to be a git repository|cannot run \S+: No such file|: command not found|: \d+: [^\s:]+: not found|unable to (?:create|write|open) |could not (?:create|lock) /imu.test(text)) return 'local'
@@ -294,32 +297,100 @@ function sshCommand(keyFile: string, knownHostsFile: string): string {
 	return ['ssh', '-F', devNull, '-i', shellQuote(keyFile), ...options.flatMap(option => ['-o', shellQuote(option)])].join(' ')
 }
 
+/**
+ * 執行一次 git。git 在自己的程序群組裡執行（`detached`），逾時時整個群組一起砍掉：git 會再開 `git-remote-https`、`ssh`，本機遠端
+ * 時還有 `git-receive-pack` 和它的 hook，只砍 git 本身的話它們會繼續跑，push 可能在回報失敗之後才落地（P0-13，23 §5 第 5 點）。
+ */
 function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string; input?: string }>): Promise<GitResult> {
 	return new Promise((resolve) => {
-		const child = execFile('git', [...args], { cwd: options.cwd, env: options.env, timeout: options.timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8', killSignal: 'SIGKILL', windowsHide: true }, (error, stdout, stderr) => {
-			const out = options.redact(stdout ?? '')
-			const err = options.redact(stderr ?? '')
-			if (!error) {
-				resolve({ ok: true, stdout: out, stderr: err })
+		let expired = false
+		let overflow = false
+		let settled = false
+		let exitCode: number | null | undefined
+		const stdout: Buffer[] = []
+		const stderr: Buffer[] = []
+		let size = 0
+		const child = spawn('git', [...args], { cwd: options.cwd, env: options.env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] })
+		const timer = setTimeout(() => {
+			expired = true
+			killGroup(child.pid)
+		}, options.timeoutMs)
+		let grace: NodeJS.Timeout | undefined
+		const collect = (into: Buffer[]) => (chunk: Buffer) => {
+			size += chunk.length
+			if (size > MAX_OUTPUT_BYTES) {
+				overflow = true
+				killGroup(child.pid)
 				return
 			}
-			const failure = error as NodeJS.ErrnoException & { code?: number | string; killed?: boolean; signal?: string }
-			const timedOut = failure.killed === true && failure.signal === 'SIGKILL'
-			const missing = failure.code === 'ENOENT'
-			resolve({
+			into.push(chunk)
+		}
+		child.stdout.on('data', collect(stdout))
+		child.stderr.on('data', collect(stderr))
+		const finish = (result: GitResult) => {
+			if (settled) return
+			settled = true
+			clearTimeout(timer)
+			clearTimeout(grace)
+			resolve(result)
+		}
+		const complete = (code: number | null) => {
+			const out = options.redact(Buffer.concat(stdout).toString('utf8'))
+			const err = options.redact(Buffer.concat(stderr).toString('utf8'))
+			if (code === 0 && !expired && !overflow) {
+				finish({ ok: true, stdout: out, stderr: err })
+				return
+			}
+			finish({
 				ok: false,
 				stdout: out,
-				stderr: missing ? 'git could not be run (is it installed and on PATH?)' : timedOut ? `${err}\ngit timed out after ${Math.round(options.timeoutMs / 1000)} seconds` : err,
-				exitCode: typeof failure.code === 'number' ? failure.code : null,
-				timedOut,
+				stderr: expired ? `${err}\ngit timed out after ${Math.round(options.timeoutMs / 1000)} seconds` : overflow ? `${err}\ngit wrote more output than allowed` : err,
+				exitCode: code,
+				timedOut: expired,
 			})
-		})
-		if (options.input !== undefined) {
-			// 程序已經結束（例如執行檔不存在）時寫入會失敗，結果由上面的回呼回報。
-			child.stdin?.on('error', () => {})
-			child.stdin?.end(options.input)
 		}
+		child.on('error', (error: NodeJS.ErrnoException) => {
+			finish({ ok: false, stdout: '', stderr: error.code === 'ENOENT' ? 'git could not be run (is it installed and on PATH?)' : options.redact(error.message), exitCode: null, timedOut: false })
+		})
+		// git 結束時逾時就不再算：之後才關掉的 stdio 不會變成逾時。輸出通常在 `close` 時讀完；git 開的子程序脫離了它的程序群組、
+		// 還握著 pipe 時，`close` 不會來，等一小段時間之後照 git 的結束碼回報（不等那個子程序）。
+		child.on('exit', (code) => {
+			exitCode = code
+			clearTimeout(timer)
+			grace = setTimeout(() => {
+				child.stdout.destroy()
+				child.stderr.destroy()
+				complete(code)
+			}, EXIT_GRACE_MS)
+		})
+		child.on('close', (code) => {
+			complete(exitCode !== undefined ? exitCode : code)
+		})
+		// 程序已經結束（例如執行檔不存在）時寫入會失敗，結果由上面的事件回報。
+		child.stdin.on('error', () => {})
+		child.stdin.end(options.input)
 	})
+}
+
+/** git 結束之後，等它的 stdout、stderr 關閉的時間（毫秒）。 */
+const EXIT_GRACE_MS = 1000
+
+/** 砍掉 git 的整個程序群組（git 是群組的 leader）；群組已經不在時什麼都不做。 */
+function killGroup(pid: number | undefined): void {
+	if (pid === undefined) return
+	try {
+		process.kill(process.platform === 'win32' ? pid : -pid, 'SIGKILL')
+	}
+	catch (error) {
+		// 群組已經不在（ESRCH）時什麼都不做；砍不了整個群組（EPERM，例如群組裡有不能砍的程序）時至少砍 git 本身。
+		if ((error as NodeJS.ErrnoException).code !== 'EPERM') return
+		try {
+			process.kill(pid, 'SIGKILL')
+		}
+		catch {
+			// 已經結束。
+		}
+	}
 }
 
 export type ScannedHostKey = Readonly<{

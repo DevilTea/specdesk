@@ -253,6 +253,10 @@ export function createApprovalService(options: ApprovalServiceOptions): Approval
 	function guarded<T>(projectId: string, id: string, work: () => Promise<T>): Promise<T> {
 		return options.changeSetService().withChangeSetLock(projectId, id, () => options.writeGate.shared(projectId, async () => {
 			await assertState(projectId, 'changeset.approve')
+			// merge 已經 push、結果還不明（P0-13）：核准也不能改，再推的那個 commit 的 trailer 已經寫好了核准人。
+			const record = isUuidLike(id) ? await (await options.changeSets()).get(projectId, id) : undefined
+			if (record?.state === 'open' && record.mergePending !== null)
+				throw new ChangeSetError('change_set.merge_pending', 'A merge of this change set was pushed but its result is not confirmed yet; its approvals cannot change until it is settled.')
 			return work()
 		}))
 	}

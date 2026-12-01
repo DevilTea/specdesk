@@ -2,8 +2,8 @@ import { randomBytes } from 'node:crypto'
 
 import { describe, expect, it } from 'vitest'
 
-import { signBackupMessage, verifyBackupMessage } from '../src/platform/change-sets/signature'
-import { formatBackupMessage } from '../src/platform/change-sets/trailers'
+import { signBackupMessage, signMergeMessage, verifyBackupMessage, verifyMergeMessage } from '../src/platform/change-sets/signature'
+import { formatBackupMessage, formatMergeMessage } from '../src/platform/change-sets/trailers'
 import { SecretKeyring } from '../src/platform/secret-key'
 
 // 驗收依據（D210、22 §4.1、29 §4）：變更集的遠端備份帶 HMAC 簽章，用 `SPECDESK_SECRET_KEY` 導出的子金鑰簽 tree、
@@ -69,5 +69,28 @@ describe('change set backup signatures (D210)', () => {
 		const sessionMac = keyring.sessions.sign('x')
 		expect(signer.sign('x')).not.toContain(sessionMac)
 		expect(JSON.stringify(signer)).toBe('"[redacted]"')
+	})
+})
+
+describe('change set merge signatures (D216)', () => {
+	const master = randomBytes(32)
+	const keyring = SecretKeyring.fromKeys(master)
+	const message = formatMergeMessage({ title: 'A title', changeSetId: '019a0000-0000-7000-8000-000000000001', targetBranch: 'main', authors: [], approvedBy: [], mergedBy: { displayName: 'Alice', accountId: 'alice', via: '' } })
+	const signed = signMergeMessage(keyring.changeSetMerges, message, TREE, [HEAD])
+
+	it('signs with a key of its own: a backup signature never verifies as a merge signature, and the reverse', () => {
+		expect(signed.trim().split('\n').at(-1)).toMatch(/^Specdesk-Signature: v1\.[0-9a-f]{16}\.[\w-]{43}$/u)
+		expect(verifyMergeMessage(keyring.changeSetMerges, signed, TREE, [HEAD])).toBe(true)
+		expect(verifyMergeMessage(keyring.changeSetBackups, signed, TREE, [HEAD])).toBe(false)
+		const asBackup = signBackupMessage(keyring.changeSetBackups, message, TREE, [HEAD])
+		expect(verifyMergeMessage(keyring.changeSetMerges, asBackup, TREE, [HEAD])).toBe(false)
+		expect(verifyMergeMessage(keyring.changeSetMerges, signed, TREE, [PREVIOUS])).toBe(false)
+		expect(JSON.stringify(keyring.changeSetMerges)).toBe('"[redacted]"')
+	})
+
+	it('accepts a merge signed by a previous key (D187 rotation)', () => {
+		const rotated = SecretKeyring.fromKeys(randomBytes(32), [master])
+		expect(verifyMergeMessage(rotated.changeSetMerges, signed, TREE, [HEAD])).toBe(true)
+		expect(verifyMergeMessage(SecretKeyring.fromKeys(randomBytes(32)).changeSetMerges, signed, TREE, [HEAD])).toBe(false)
 	})
 })

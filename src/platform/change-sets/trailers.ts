@@ -185,6 +185,73 @@ export function parseBackupMessage(message: string): BackupMetadata | undefined 
 	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}) }
 }
 
+/** 變更集 merge 後的 squash commit 的 `Specdesk-Kind`（22 §4.1、D128）。 */
+export const MERGE_KIND = 'change-set'
+
+export type MergeMessage = Readonly<{
+	title: string
+	changeSetId: string
+	targetBranch: string
+	/** 所有寫入過的人（`Specdesk-Author`，同一個人透過同一種管道只列一次）。 */
+	authors: readonly TrailerIdentity[]
+	/** merge 當下還有效的核准（`Specdesk-Approved-By … as … for …`，D129）。 */
+	approvedBy: readonly Readonly<{ identity: TrailerIdentity; roleName: string; categories: readonly string[] }>[]
+	mergedBy: TrailerIdentity
+}>
+
+/**
+ * 變更集 merge 後的 squash commit 的訊息（22 §4.1、D86、D128、D129）：標題是變更集的標題（說明可以省略，變更集還沒有說明
+ * 欄位），最後一段是 trailer。
+ *
+ * ```text
+ * <標題>
+ *
+ * Specdesk-Format: 1
+ * Specdesk-Kind: change-set
+ * Specdesk-Change-Set: <ID>
+ * Specdesk-Target: <目標分支>
+ * Specdesk-Author: …（每位寫入者一行）
+ * Specdesk-Approved-By: …（每份核准、每個勾選的職責一行）
+ * Specdesk-Merged-By: …
+ * ```
+ *
+ * 名稱裡的換行和 `<`、`>` 清掉（`formatIdentity`）；標題只是第一段，寫不進最後一段的 trailer。
+ */
+export function formatMergeMessage(input: MergeMessage): string {
+	const authors = [...new Map(input.authors.map(author => [formatIdentity(author), author])).keys()]
+	return [
+		oneLine(input.title),
+		'',
+		`Specdesk-Format: ${TRAILER_FORMAT}`,
+		`Specdesk-Kind: ${MERGE_KIND}`,
+		`Specdesk-Change-Set: ${input.changeSetId}`,
+		`Specdesk-Target: ${input.targetBranch}`,
+		...authors.map(author => `Specdesk-Author: ${author}`),
+		...input.approvedBy.map(entry => `Specdesk-Approved-By: ${formatApprovedBy(entry)}`),
+		`Specdesk-Merged-By: ${formatIdentity(input.mergedBy)}`,
+		'',
+	].join('\n')
+}
+
+/**
+ * 讀回 squash commit 的 trailer（崩潰復原時確認目標分支上的 commit 是哪個變更集的 merge，23 §5 第 5 點）：只認
+ * `Specdesk-Format: 1`、`Specdesk-Kind: change-set`，`Change-Set` 和 `Target` 各一行。備份 commit 也帶 `Specdesk-Change-Set`，
+ * 但 Kind 是 `change-set-backup`，不算（P0-11 的交接）。不是 merge 或欄位不完整時回傳 undefined。
+ */
+export function parseMergeMessage(message: string): Readonly<{ changeSetId: string; targetBranch: string }> | undefined {
+	const fields = new Map<string, string[]>()
+	for (const { key, value } of specdeskTrailerLines(message)) fields.set(key, [...fields.get(key) ?? [], value])
+	const one = (key: string) => {
+		const values = fields.get(key)
+		return values?.length === 1 ? values[0] : undefined
+	}
+	if (one('Specdesk-Format') !== TRAILER_FORMAT || one('Specdesk-Kind') !== MERGE_KIND) return undefined
+	const changeSetId = one('Specdesk-Change-Set')
+	const targetBranch = one('Specdesk-Target')
+	if (!changeSetId || !targetBranch) return undefined
+	return { changeSetId, targetBranch }
+}
+
 /** Workspace 裡的相對路徑：`/` 分隔，沒有空的、`.`、`..` 的部分，沒有控制字元和反斜線。 */
 export function isSafeWorkspacePath(path: string): boolean {
 	if (path === '' || path.length > 1000 || path.startsWith('/') || /[\\\p{Cc}]/u.test(path)) return false

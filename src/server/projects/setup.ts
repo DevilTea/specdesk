@@ -10,6 +10,7 @@ import { generateEd25519SshKey, normalizeImportedPrivateKey } from '../../platfo
 import { diagnostics } from '../../logging/diagnostics'
 import type { ProjectActor, ProjectService, ProjectView } from '../../platform/projects/service'
 import {
+	normalizeBotIdentity,
 	normalizeBranchName,
 	normalizeFetchInterval,
 	normalizeKnownHosts,
@@ -62,7 +63,7 @@ export type CredentialRequest =
 	| Readonly<{ kind: 'https_token'; token: unknown; username?: unknown; expiresAt?: unknown }>
 	| Readonly<{ kind: 'none' }>
 
-export type ConfigureRequest = Readonly<{ remoteUrl?: unknown; workspacePath?: unknown; knownHosts?: unknown; defaultBranchOverride?: unknown; fetchIntervalSeconds?: unknown; changeSetBackups?: unknown }>
+export type ConfigureRequest = Readonly<{ remoteUrl?: unknown; workspacePath?: unknown; knownHosts?: unknown; defaultBranchOverride?: unknown; fetchIntervalSeconds?: unknown; changeSetBackups?: unknown; botIdentity?: unknown }>
 
 export type VerifyOutcome = Readonly<{
 	project: ProjectView
@@ -331,6 +332,7 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 				if (typeof input.changeSetBackups !== 'boolean') throw new RepositoryError('repository.invalid_change_set_backups', 'changeSetBackups is true or false.')
 				changes.changeSetBackups = input.changeSetBackups
 			}
+			if (input.botIdentity !== undefined) changes.botIdentity = normalizeBotIdentity(input.botIdentity)
 			if (!record && !changes.remote) throw new RepositoryError('repository.not_configured', 'Set the repository\'s remote URL first.')
 			await commit(project.id, actor, async (current) => {
 				if (current.phase !== 'setup' && (changes.remote || changes.workspacePath !== undefined))

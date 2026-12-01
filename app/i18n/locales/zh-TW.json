@@ -611,7 +611,8 @@
       "host_key_unavailable": "讀不到 Git 平台的 SSH 主機金鑰，請檢查遠端 URL、網路和連接埠。",
       "host_key_mismatch": "確認的指紋和 Git 平台現在提供的主機金鑰都不相符。請重新掃描，並和 Git 平台公布的指紋比對。",
       "invalid_fetch_interval": "從遠端更新的間隔要在 1 分鐘到 24 小時之間；不填就用預設的 5 分鐘。",
-      "invalid_change_set_backups": "變更集的遠端備份只能開啟或關閉。"
+      "invalid_change_set_backups": "變更集的遠端備份只能開啟或關閉。",
+      "invalid_bot_identity": "機器帳號的 commit 身分是一行名稱加上一個電子郵件地址，兩者都不能有角括號。"
     },
     "audit": {
       "invalid_query": "紀錄的篩選條件不正確。",
@@ -636,7 +637,9 @@
       "unknown_resource": "這次寫入改到的資源對不到任何內容分類，所以被拒絕。",
       "backup_not_diverged": "這個變更集的遠端備份沒有分歧，照常備份。",
       "backup_changed": "標出分歧之後，遠端的備份又變了，所以沒有覆蓋。看過新的備份之後再決定一次。",
-      "backups_disabled": "這個專案的變更集備份已經關閉，所以沒有備份。"
+      "backups_disabled": "這個專案的變更集備份已經關閉，所以沒有備份。",
+      "merge_pending": "這個變更集的 merge 已經 push，結果還沒確定。從遠端更新之後會照目標分支確定；在那之前變更集和核准都不能修改，再按一次 merge 會推同一個 commit。",
+      "merge_claim_changed": "你看過之後自稱的 merge 換了，或已經沒有了。請看過目前的再決定。"
     },
     "approval": {
       "stale": "你看過之後變更集又改了。請看過目前的版本再核准一次。",
@@ -653,6 +656,26 @@
       "unknown_resource": "這個變更集改到了沒有核准規則能涵蓋的檔案。",
       "rule_needs_fix": "核准規則引用的職責已經不存在。修正之前，改成任何有核准權限的人都能滿足。",
       "not_reconciled": "這個變更集有一次寫入還沒記下來。同步之後才會計算核准。"
+    },
+    "merge": {
+      "claimed": "目標分支上有一個自稱是這個變更集 merge、簽章卻驗不過的 commit。要有人先處理，這個變更集才能 merge。",
+      "agent_token": "Agent token 不能 merge。請在 Workbench merge，或用個人 token 透過 API merge。",
+      "restrictions": "這個變更集還不能 merge，請看還沒達成的項目。",
+      "push_rejected": "Git 主機因為權限或分支保護拒絕了這次 push。請讓服務的金鑰或 token 能 push 到目標分支（包括繞過分支保護），再 merge 一次。",
+      "target_moving": "push 的期間目標分支一直有新的 commit，所以沒有 merge。請再試一次。",
+      "push_failed": "merge 的 push 失敗了，沒有 merge。請再試一次。",
+      "result_unknown": "merge 的結果還不明，變更集暫時不能修改。從遠端更新之後會照目標分支確定；目標分支還沒動時，再按一次 merge 會推同一個 commit。",
+      "fetch_failed": "merge 之前從遠端更新失敗，所以沒有 merge。請稍後再試。",
+      "stopped": "專案正在封存或伺服器正在關閉，不再接受新的 merge。",
+      "draft": "這個變更集還是草稿，作者標成不是草稿之後才能 merge。",
+      "conflicts": "有資源和目標分支衝突。請先以目標分支的版本為基礎重新撰寫，或採用目標分支的版本。",
+      "approvals": "核准規則還沒滿足。",
+      "direction": "變更集不能 merge 到這個目標分支。",
+      "invalid_result": "merge 之後的結果沒辦法通過驗證。",
+      "outside_workspace": "這個變更集改到了 Workspace 資料夾以外的檔案，specdesk 不會 merge 這些檔案。",
+      "empty": "這個變更集沒有改到 Workspace 的任何內容，沒有東西可以 merge。",
+      "target_schema": "目標分支上的 Workspace 是這個版本的 specdesk 不支援的格式，請先升級。",
+      "target_unreadable": "讀不到目標分支上的 Workspace 設定，沒辦法檢查這次 merge。請先用變更集修正設定。"
     }
   },
   "diagnosticFallback": {
@@ -682,6 +705,7 @@
     "remote": "遠端 URL 不正確。",
     "audit": "無法讀取紀錄。",
     "change_set": "無法變更這個變更集。",
-    "approval": "無法記下這份核准。"
+    "approval": "無法記下這份核准。",
+    "merge": "無法 merge 這個變更集。"
   }
 }

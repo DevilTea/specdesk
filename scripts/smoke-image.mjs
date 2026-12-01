@@ -11,7 +11,7 @@
  * 從主機經過 docker 的 port 轉送進來的連線不是 loopback，所以伺服器只接受設定的 origin，不能用 127.0.0.1 當 origin。
  *
  * 每一步等待都有上限（輪詢健康檢查，不靠固定的等待時間）；所有 docker 指令都在前景執行並設定逾時。
- * 結束條件「寫入 → 核准 → merge → push」的 merge 和 push 由 P0-13 提供，見 `mergeAndPush` 的 TODO。
+ * 結束條件「寫入 → 核准 → merge → push」整條走完（merge 和 push 是 P0-13，見 `mergeAndPush`）。
  */
 
 import { spawnSync } from 'node:child_process'
@@ -159,8 +159,10 @@ async function waitForHealth(origin, timeoutMs, isAlive = () => true) {
 }
 
 /**
- * 結束條件走到核准為止（D187 的第一段）：第一位平台管理員由容器裡的 CLI 建立（D117、D193），用設定連結設定密碼、登入，
- * 建立專案，對容器裡的本機 bare repo 走完 G0（D25、D26），開初始化變更集寫入 Workspace（D214）、標成可以審查、核准（D124）。
+ * 結束條件「寫入 → 核准 → merge → push」（D187）：第一位平台管理員由容器裡的 CLI 建立（D117、D193），用設定連結設定密碼、登入，
+ * 建立專案，對容器裡的本機 bare repo 走完 G0（D25、D26），開初始化變更集寫入 Workspace（D214）、標成可以審查、核准（D124），
+ * merge 並 push 到遠端（P0-13，`mergeAndPush`）。最後再開一個已核准、還開著的變更集，回傳它的 ID（之後的步驟用它同步、
+ * 確認核准在 Recreate 之後還在）。
  *
  * `cli(args)` 在容器裡執行 `specdesk <args>`，`shell(script)` 以服務使用者執行 shell。`remoteDirectory` 是容器裡放 bare
  * repo 的目錄（不在資料目錄底下，23 §2）。
@@ -221,18 +223,47 @@ async function platformFlow({ origin, cli, shell, remoteDirectory }) {
 	log(`change set ${opened.id} initialized the Workspace, was marked ready and approved`)
 
 	await mergeAndPush({ http, changeSetId: opened.id, shell, remote })
-	return { http, projectId: project.id, changeSetId: opened.id, remote }
+
+	// 專案已經是正常：再開一個變更集（啟用 UI 模組）、標成可以審查、核准，留給之後的步驟（同步、Recreate 之後的核准）。
+	const next = (await http.call('POST', '/api/projects/smoke/change-sets', { title: 'Enable the UI module' })).body.changeSet
+	const enabled = (await http.call('POST', `/api/projects/smoke/change-sets/${next.id}/workspace`, { change: { op: 'enable_module', module: 'ui' } })).body
+	assert(enabled.written === true, `the UI module was not enabled in the change set: ${JSON.stringify(enabled)}`)
+	const nextReady = (await http.call('POST', `/api/projects/smoke/change-sets/${next.id}/ready`)).body.changeSet
+	const nextApproved = (await http.call('POST', `/api/projects/smoke/change-sets/${next.id}/approvals`, { writeSequence: nextReady.writeSequence, targetGeneration: nextReady.targetGeneration, roleIds: [settingsRole.id] })).body
+	assert(nextApproved.evaluation?.satisfied === true, `the second change set's approval did not satisfy the rules: ${JSON.stringify(nextApproved.evaluation)}`)
+	log(`change set ${next.id} (Enable the UI module) is open, ready and approved for the later steps`)
+	return { http, projectId: project.id, changeSetId: next.id, remote }
 }
 
 /**
- * TODO(P0-13)：merge 做好之後在這裡補上結束條件的後半段：
- *   1. 呼叫 merge 的 API（`POST /api/projects/smoke/change-sets/<id>/merge` 之類，以 P0-13 的實作為準）；
- *   2. 確認 push 到遠端：`shell('git -C <remote> cat-file -e main:.specdesk/workspace.json')` 成功，commit 帶 trailer；
- *   3. 確認專案變成「正常」：`GET /api/projects/smoke/workspace` 的 `phase` 是 `ready`（29 §8）。
+ * 結束條件的後半段（P0-13）：merge 初始化變更集，確認 push 到了遠端，專案變成「正常」（29 §8、D181）。
+ * - merge 的 API 回應已 merge 的變更集和目標分支上的 squash commit（D86）；
+ * - 遠端的 `main` 就是那個 commit，裡面有 `.specdesk/workspace.json`；
+ * - commit 的 author 和 committer 是預設的 bot 身分（D217），訊息帶 22 §4.1 的 trailer，最後一行是服務的簽章
+ *   （`Specdesk-Signature`，D216）；
+ * - `GET /api/projects/smoke/workspace` 的 `phase` 是 `ready`，讀到合法的設定。
  * P0-20 再接著補 D187 的其他情境（同步和衝突、改目標、備份還原、push 被拒、崩潰復原），SQLite 和 PostgreSQL 兩邊。
  */
-async function mergeAndPush({ changeSetId }) {
-	log(`TODO(P0-13): merge and push of change set ${changeSetId} are not built yet; the image smoke stops after the approval.`)
+async function mergeAndPush({ http, changeSetId, shell, remote }) {
+	const merged = (await http.call('POST', `/api/projects/smoke/change-sets/${changeSetId}/merge`, {})).body
+	assert(merged.changeSet?.state === 'merged' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(merged.commit ?? '') && merged.changeSet.mergedCommit === merged.commit, `the merge did not answer a merged change set and its commit: ${JSON.stringify(merged)}`)
+	const remoteMain = shell(`git -C ${remote} rev-parse refs/heads/main`).trim()
+	assert(remoteMain === merged.commit, `the remote main is ${remoteMain}, not the merge commit ${merged.commit}`)
+	// 檔案不在時 `cat-file -e` 的結束代碼不是 0，shell 丟出錯誤。
+	shell(`git -C ${remote} cat-file -e main:.specdesk/workspace.json`)
+	const raw = shell(`git -C ${remote} cat-file commit main`)
+	const separator = raw.indexOf('\n\n')
+	const headers = raw.slice(0, separator)
+	const trailers = raw.slice(separator + 2).trimEnd().split('\n\n').at(-1).split('\n')
+	assert(/^author specdesk <specdesk@specdesk\.invalid> /mu.test(headers) && /^committer specdesk <specdesk@specdesk\.invalid> /mu.test(headers), `the merge commit is not authored by the default bot identity:\n${headers}`)
+	const expected = ['Specdesk-Format: 1', 'Specdesk-Kind: change-set', `Specdesk-Change-Set: ${changeSetId}`, 'Specdesk-Target: main']
+	assert(expected.every((line, index) => trailers[index] === line), `the merge commit trailers do not start with ${JSON.stringify(expected)}: ${JSON.stringify(trailers)}`)
+	for (const key of ['Specdesk-Author: ', 'Specdesk-Approved-By: ', 'Specdesk-Merged-By: '])
+		assert(trailers.some(line => line.startsWith(key)), `the merge commit has no ${key.trim()} trailer: ${JSON.stringify(trailers)}`)
+	assert(/^Specdesk-Signature: v1\.[0-9a-f]{16}\.[\w-]{43}$/u.test(trailers.at(-1) ?? ''), `the last trailer of the merge commit is not the service's signature: ${JSON.stringify(trailers.at(-1))}`)
+	const settings = (await http.call('GET', '/api/projects/smoke/workspace')).body
+	assert(settings.phase === 'ready' && settings.read?.state === 'valid', `the project did not become ready after the merge: ${JSON.stringify(settings)}`)
+	log(`change set ${changeSetId} merged into main as ${merged.commit} and pushed to ${remote} with its trailers and signature; the project is ready`)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
