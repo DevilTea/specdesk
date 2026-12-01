@@ -2,6 +2,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isFullUuid, isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { CONTENT_CATEGORIES, type ContentCategory } from '../projects/permissions'
 import { normalizeBranchName, RepositoryError } from '../repositories/store'
+import { matchesAnyBranchPattern } from './branch-patterns'
 
 /**
  * Workspace 設定（P0-15）：`workspace.json` 的內容（20 §2：manifest、Workspace 設定、啟用的模組、Partition 和指派）。
@@ -22,7 +23,8 @@ import { normalizeBranchName, RepositoryError } from '../repositories/store'
  * | `modules` 啟用的選配模組（`ui`、`i18n`、`api`、`test`）；核心一律啟用 | D46、D82，02 §2 的模組 ID〔推得〕 | 專案預設分支（23 §2〔推得：D166〕） |
  * | `partitions` Partition（內部 ID → 名稱），初始化時自動建立 `default`，至少一個、名稱不重複 | D51、D57、D213 | 專案預設分支（23 §2〔推得：D166〕） |
  *
- * - 分支模型的規則（樣式比對、merge 方向的判斷、建立長期分支）屬於 P0-14；這裡只定下欄位和結構上的檢查。
+ * - 分支模型的規則（merge 方向的判斷、建立長期分支）在 `branch-model.ts` 和 `src/server/projects/branch-merges.ts`（P0-14）；這裡
+ *   只檢查欄位的結構。同一份設定裡的分支不一致只是提醒（{@link workspaceSettingsWarnings}），不算不合法。
  * - 歸檔設定（D99）、G2 的阻擋設定（D90、D160）、Partition 的 Design System 和字典指派（D51，第 2 階段）、寫入它的
  *   specdesk 版本（D60）在之後的工作項目加上。
  * - 驗證是嚴格的：任何一層出現不認得的欄位都不通過。只有 specdesk 會寫這個檔案（D54），不認得的欄位只會來自繞過服務的
@@ -155,6 +157,21 @@ export function initialWorkspaceSettings(input: Readonly<{ schemaVersion: number
 export type SettingsValidation =
 	| Readonly<{ ok: true; settings: WorkspaceSettings }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
+
+/**
+ * 不擋下的提醒（P0-14）：同一份設定裡的分支不一致，例如新變更集的預設目標分支不是變更集可以 merge 到的長期分支（照預設開的變更集
+ * 會 merge 不了），或歸檔分支不是長期分支。RFC 沒有把它們列成規則，所以不算不合法：直接 push 的設定這樣寫，專案預設分支上的設定
+ * 照樣有效，其他長期分支照常可以用；Workbench 顯示提醒（`WorkspaceSettingsView.warnings`）。
+ */
+export function workspaceSettingsWarnings(settings: WorkspaceSettings): readonly Diagnostic[] {
+	const found: Diagnostic[] = []
+	const { longLived, changeSetTargets, defaultTarget, archive } = settings.branches
+	if (!(matchesAnyBranchPattern(longLived, defaultTarget) && matchesAnyBranchPattern(changeSetTargets, defaultTarget)))
+		found.push({ code: 'workspace.default_target_not_allowed', path: '/branches/defaultTarget', message: `The default target branch ${defaultTarget} is not a long-lived branch that change sets may be merged into (longLived and changeSetTargets; D83), so change sets opened on it by default cannot be merged.` })
+	if (!matchesAnyBranchPattern(longLived, archive))
+		found.push({ code: 'workspace.archive_not_long_lived', path: '/branches/archive', message: `The archive branch ${archive} is not a long-lived branch (longLived; D83).` })
+	return found
+}
 
 /** 驗證 `workspace.json` 的內容（整份 manifest）。通過時回傳型別化的設定（同一個物件，沒有複製）。 */
 export function validateWorkspaceSettings(input: unknown): SettingsValidation {

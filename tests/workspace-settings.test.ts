@@ -13,6 +13,7 @@ import {
 	OPTIONAL_MODULES,
 	validateWorkspaceSettings,
 	WorkspaceSettingsError,
+	workspaceSettingsWarnings,
 	type WorkspaceSettings,
 } from '../src/platform/workspace/settings'
 
@@ -98,6 +99,20 @@ describe('Workspace settings validation', () => {
 			expect(codes(with_((s) => { s.branches.archive = name })), name).toEqual(['workspace.invalid_branch /branches/archive'])
 		}
 		expect(codes(with_((s) => { s.branches.defaultTarget = 'release/2.0'; s.branches.archive = 'specdesk/notes' }))).toEqual([])
+	})
+
+	it('only warns, never refuses, when the default target or the archive branch is not a long-lived branch change sets may target (P0-14)', () => {
+		const warnings = (change: (settings: WorkspaceSettings) => void) => {
+			const settings = structuredClone(initial()) as WorkspaceSettings
+			change(settings)
+			expect(validateWorkspaceSettings(settings).ok).toBe(true)
+			return workspaceSettingsWarnings(settings).map(item => `${item.code} ${item.path}`)
+		}
+		expect(warnings(() => {})).toEqual([])
+		expect(warnings((s) => { (s.branches as { defaultTarget: string }).defaultTarget = 'develop' })).toEqual(['workspace.default_target_not_allowed /branches/defaultTarget'])
+		expect(warnings((s) => { Object.assign(s.branches, { longLived: ['main', 'develop'], defaultTarget: 'develop' }) })).toEqual(['workspace.default_target_not_allowed /branches/defaultTarget'])
+		expect(warnings((s) => { Object.assign(s.branches, { longLived: ['main', '[a-z]*'], changeSetTargets: ['dev*'], defaultTarget: 'develop' }) })).toEqual([])
+		expect(warnings((s) => { (s.branches as { archive: string }).archive = 'notes' })).toEqual(['workspace.archive_not_long_lived /branches/archive'])
 	})
 
 	it('refuses branch patterns Git would refuse as branch names once the pattern characters are set aside (D189)', () => {

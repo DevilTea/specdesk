@@ -19,6 +19,8 @@ import rebackupRoute from '../server/api/projects/[slug]/change-sets/[changeSetI
 import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge-claim/dismiss.post'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { MCP_TOOLS } from '../src/mcp/tools'
+import { generateUuidV7 } from '../src/domain/uuid-v7'
+import { formatBackupMessage } from '../src/platform/change-sets/trailers'
 import { listAudit } from '../src/platform/accounts/audit'
 import type { DatabaseKind } from '../src/platform/database/connection'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
@@ -118,7 +120,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		admin = await createPasswordAccount({ accounts: await getAccountService() })
 		const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
 		fresh = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
-		ready = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) })
+		// dev 也是長期分支：變更集只能以長期分支為目標（23 §5.1〔推得：D83〕，P0-14）。
+		ready = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk'), { branches: { longLived: ['main', 'dev'], changeSetTargets: ['main', 'dev'], branchMerges: [], defaultTarget: 'main', archive: 'main' } }) })
 		git(ready.remote.workTree, 'push', '-q', 'origin', 'main:dev')
 		startServerRuntime({ projects: getProjectService, allowLocalRemotes: true, changeSetBackupDelayMs: 60_000 })
 		await getServerRuntime().fetcher.fetchNow(ready.projectId)
@@ -511,6 +514,25 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(results.filter(result => result.isError).map(result => result.body.code)).toEqual(['workspace.revision_conflict'])
 		}
 		finally { await client.close() }
+	})
+
+	it('refuses to restore a merge change set backup through MCP, even for a personal token with branch.merge; the HTTP API still goes ahead (22 §2, P0-14)', async () => {
+		const releaser = await member(ready, ['release', 'project-settings'])
+		const token = await createToken(ready.slug, releaser.headers, { name: 'CI', type: 'personal', permissions: ['branch.merge', 'config.write'] })
+		// 遠端有一個合併變更集的備份（帶 Source、Source-Commit）。
+		const main = git(ready.remote.path, 'rev-parse', 'refs/heads/main').trim()
+		const id = generateUuidV7()
+		const message = formatBackupMessage({ changeSetId: id, targetBranch: 'main', baseCommit: main, createdBy: { accountId: releaser.id, displayName: 'releaser', via: '' }, title: 'Merge branch dev into main', authors: [], conflicts: [], sequence: 0, source: { branch: 'dev', commit: main } })
+		const backup = git(ready.remote.path, 'commit-tree', `${main}^{tree}`, '-p', main, '-m', message).trim()
+		git(ready.remote.path, 'update-ref', `refs/specdesk/change-sets/${id}`, backup)
+		const client = await connect(ready.slug, token.secret)
+		try {
+			expect(await tool(client, 'restore_change_set_backup', { changeSetId: id })).toMatchObject({ isError: true, body: { code: 'change_set.merge_change_set_mcp' } })
+		}
+		finally { await client.close() }
+		// HTTP 的同一個動作照常往下走：這個備份沒有簽章，在簽章的檢查擋下（不是 MCP 的拒絕）。
+		await expect(getServerRuntime().changeSets.restoreBackup(ready.slug, id, { kind: 'account', accountId: releaser.id })).rejects.toMatchObject({ code: 'change_set.backup_unverified' })
+		git(ready.remote.path, 'update-ref', '-d', `refs/specdesk/change-sets/${id}`)
 	})
 
 	it('hints at other open change sets on the same target branch that change the same resources, without blocking (23 §4 第 3 點)', async () => {

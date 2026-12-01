@@ -9,8 +9,8 @@ import type { FileNativePersistence, CommittedResourceChange } from '../../persi
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { categoryOfResource } from '../../platform/change-sets/categories'
-import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ChangeSetConflict, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type KeptGitData } from '../../platform/change-sets/store'
-import { signBackupMessage, verifyBackupMessage } from '../../platform/change-sets/signature'
+import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
+import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatBackupMessage, LINE_BREAKING, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import {
 	addWorktree,
@@ -55,6 +55,8 @@ import {
 	updateRefs,
 	worktreeStatus,
 } from '../../platform/git/change-sets'
+import { findExternalCommits, identicalPaths, mergeBases, planResourceMerge } from '../../platform/git/branch-merge'
+import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
 import { localPathState } from '../../platform/git/operations'
@@ -200,6 +202,10 @@ export type ChangeSetView = Readonly<{
 	mergedCommit: string | null
 	/** 目標分支上自稱是這個變更集的 merge、卻不是服務推的 commit（不採用，由人判斷；P0-13）。 */
 	mergeClaimCommit: string | null
+	/** 一般的變更集，或分支合併的合併變更集（P0-14、23 §5.1）。 */
+	kind: ChangeSetKind
+	/** 合併變更集的來源分支和固定的來源 commit（23 §5.1〔推得：D182〕）；一般的變更集是 null。 */
+	source: Readonly<{ branch: string; commit: string }> | null
 	createdAt: string
 	updatedAt: string
 	readyAt: string | null
@@ -214,6 +220,13 @@ export type ChangeSetDetail = ChangeSetView & Readonly<{
 	changedPaths: readonly string[]
 	/** false：變更集在 clone 裡的 Git 資料不見了（例如讀不到遠端備份），暫時無法使用，下次 fetch 後重試還原。 */
 	available: boolean
+	/** 合併變更集建立時找到的外部 commit（D180）和它們改到的 Workspace 路徑（Workspace 裡的相對路徑）；一般的變更集是空的。 */
+	externalCommits: readonly ExternalCommit[]
+	/**
+	 * 合併變更集的核准範圍（23 §5.1〔推得：D127、D180〕）：每個要核准的資源（Workspace 裡的相對路徑）和它的分類（對不到分類時是
+	 * null）。包括改回目的分支版本、`changedPaths` 看不到的資源，審查人看得到自己核准的每一個資源。一般的變更集和已經關閉的是空的。
+	 */
+	reviewPaths: readonly Readonly<{ path: string; category: ContentCategory | null }>[]
 	/** 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案；只是提示，不擋 merge（`change-set-overlaps.ts`）。 */
 	overlaps: readonly ChangeSetOverlap[]
 }>
@@ -295,6 +308,16 @@ export type ChangeSetServiceOptions = Readonly<{
 	 * `workspace-settings.ts`）。沒給、或回傳 undefined 時用 repo 的預設分支。未初始化的專案不問它（只能以預設分支為目標）。
 	 */
 	defaultTargetBranch?: (projectId: string) => Promise<string | undefined>
+	/**
+	 * 長期分支的樣式（D83、D189）：專案預設分支上 Workspace 設定的 `branches.longLived`（D166）。變更集的目標分支要是長期分支
+	 * （23 §5.1〔推得：D83〕）；開變更集、改目標和還原時檢查。沒給（測試）時不檢查；未初始化的專案不問它（只能以預設分支為目標）。
+	 */
+	longLivedBranches?: (projectId: string) => Promise<readonly string[]>
+	/**
+	 * merge commit 的簽章金鑰（D216）：還原合併變更集的備份時，照簽章重新找出來源分支上的外部 commit（23 §5.1〔推得：D180、D216〕）。
+	 * 沒給時不能還原合併變更集的備份。
+	 */
+	mergeSigner?: () => BackupSigner
 	/** 改目標和手動同步之前先 fetch 一次（`fetcher.fetchNow`；它之後會呼叫 {@link ChangeSetService.afterFetch}）。 */
 	fetchNow?: (projectId: string) => Promise<unknown>
 	/** 簽變更集遠端備份的金鑰（`SPECDESK_SECRET_KEY` 導出的子金鑰，D210）：只有驗得過的備份才自動採用為自己的。 */
@@ -335,7 +358,11 @@ export type ChangeSetService = Readonly<{
 	/** 遠端的備份分歧時，由建立者或有 `changeset.merge` 的人決定用本機的內容重新備份（明確覆蓋遠端的備份，23 §3 第 7 點）。 */
 	rebackup(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	listBackups(idOrSlug: string, actor: ProjectActor): Promise<readonly RemoteBackup[]>
-	restoreBackup(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
+	/**
+	 * `via: 'mcp'`：從 MCP 呼叫。還原合併變更集要 `branch.merge`（不能授予 Agent token），MCP 不提供這種動作（22 §2〔推得〕），所以
+	 * 合併變更集的備份一律拒絕（`change_set.merge_change_set_mcp`），即使是帶 `branch.merge` 的個人 token；HTTP 照常可以。
+	 */
+	restoreBackup(idOrSlug: string, id: string, actor: ProjectActor, options?: Readonly<{ via?: 'http' | 'mcp' }>): Promise<ChangeSetView>
 	/** 每次 fetch 之後（`fetcher.ts` 的 `onFetched`）：重建找不到 Git 資料的變更集、同步目標分支前進的、推還沒推的備份、重試刪不掉的備份。 */
 	afterFetch(projectId: string): Promise<void>
 	/** 重新 clone 之後（`fetcher.ts` 的 `onRecloned`，23 §6）：從遠端備份重建開啟中的變更集。 */
@@ -372,6 +399,12 @@ export type ChangeSetService = Readonly<{
 	 * （P0-12 的核准；不同步到目標分支，和 {@link syncHeld} 不同）。
 	 */
 	reconcileHeld(projectId: string, id: string): Promise<ChangeSetRecord>
+	/**
+	 * 分支合併開合併變更集（P0-14、23 §5.1）：呼叫端（`branch-merges.ts`）已經檢查過權限（`branch.merge`）、方向和外部 commit，
+	 * 持有目的分支的佇列，**不能**持有寫入閘門和 git 鎖。`head` 是以資源為單位合併之後的 commit（parent 是 `base`），衝突的資源保留
+	 * 目的分支的版本；我方的版本是來源 commit（`refs/specdesk/conflicts/<id>/1/ours`）。D222：沒有衝突時一開始就是「可以審查」。
+	 */
+	openMergeChangeSet(projectId: string, input: Readonly<{ title: string; targetBranch: string; source: Readonly<{ branch: string; commit: string }>; base: string; head: string; mergeBase: string | null; conflicts: readonly string[]; externalCommits: readonly ExternalCommit[]; createdBy: TrailerIdentity; audit: AuditActor }>): Promise<ChangeSetView>
 	/** 等進行中的備份結束，停掉計時器。 */
 	close(): Promise<void>
 }>
@@ -437,6 +470,8 @@ export function changeSetView(record: ChangeSetRecord, conflicts: readonly Chang
 		mergePending: record.mergePending === null ? null : { commit: record.mergePending.commit, targetBranch: record.mergePending.target, since: iso(record.mergePending.at)! },
 		mergedCommit: record.mergedCommit,
 		mergeClaimCommit: record.mergeClaimCommit,
+		kind: record.kind,
+		source: record.source,
 		createdAt: iso(record.createdAt)!,
 		updatedAt: iso(record.updatedAt)!,
 		readyAt: iso(record.readyAt),
@@ -1006,8 +1041,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const changed = await changedPaths(session, clone, record.baseCommit, record.headCommit, repository.workspacePath).catch(() => [] as string[])
 				return { paths: changed.map(path => path.slice(repository.workspacePath.length + 1)), available: true }
 			}).catch(() => ({ paths: [] as string[], available: false }))
+		const externalCommits = record.kind === 'merge-change-set'
+			? (await store.externalCommits(record.id)).map(item => ({ commit: item.commit, paths: item.paths.map(path => path.slice(repository.workspacePath.length + 1)) }))
+			: []
+		// 和 `changedPaths` 一樣：讀不到（例如 git 失敗）時這一欄是空的，詳細頁照樣回應。
+		const scope = record.kind === 'merge-change-set' && record.state === 'open' && available
+			? await reviewPaths(record, repository.workspacePath, clone).then(paths => classified(project.id, repository.workspacePath, paths)).catch(() => [])
+			: []
 		const overlaps = available ? await overlapsOf(project.id, record.id) : []
-		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, overlaps })
+		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, overlaps, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
 	}
 
 	/**
@@ -1034,22 +1076,55 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		finally { await engine.close() }
 	}
 
+	/**
+	 * 合併變更集的核准範圍（23 §5.1〔推得：D127、D180〕）：外部 commit 改到、內容和 base 不同的資源，加上在合併變更集裡寫入過的資源
+	 * （重新撰寫）。「寫入過」照內容判斷，不另外記：以資源為單位合併的結果 R 是只有來源改到的路徑（`apply`）採用來源的版本，其他保留
+	 * base 的版本；head 和 R 不同的路徑就是寫入過的。唯一的例外照 RFC：衝突採用目的分支的版本（衝突的資源不在 `apply` 裡，R 就是
+	 * base 的版本）。把來源的修改改回目的分支的版本也和 R 不同，要核准。R 每次照目前的 base 重新算，目的分支前進、同步之後照樣成立。
+	 */
+	async function reviewPaths(record: ChangeSetRecord, workspacePath: string, clone: string): Promise<readonly string[]> {
+		const external = new Set((await (await options.changeSets()).externalCommits(record.id)).flatMap(item => item.paths))
+		return local(async (session) => {
+			const changed = await changedPaths(session, clone, record.baseCommit, record.headCommit, workspacePath)
+			const source = record.source?.commit
+			if (source === undefined) return changed
+			const bases = await mergeBases(session, clone, record.baseCommit, source)
+			const plan = await planResourceMerge(session, clone, { target: record.baseCommit, source, bases, workspacePath })
+			const fromSource = new Set(plan.apply)
+			const differs = new Set(changed)
+			const candidates = [...new Set([...changed, ...plan.apply])].sort()
+			const asMerged = await identicalPaths(session, clone, record.headCommit, source, plan.apply)
+			const written = (path: string) => fromSource.has(path) ? !asMerged.has(path) : differs.has(path)
+			return candidates.filter(path => written(path) || (external.has(path) && differs.has(path)))
+		})
+	}
+
 	async function changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[] }>> {
 		const repository = await requireRepository(projectId)
 		const clone = layoutOf(projectId).clone
-		const paths = record.baseCommit === record.headCommit ? [] : await local(session => changedPaths(session, clone, record.baseCommit, record.headCommit, repository.workspacePath))
+		// 合併變更集的 head 和 base 相同時也要算：把來源的修改全部改回目的分支的版本也是寫入（{@link reviewPaths}）。
+		const paths = record.kind === 'merge-change-set'
+			? await reviewPaths(record, repository.workspacePath, clone)
+			: record.baseCommit === record.headCommit
+				? []
+				: await local(session => changedPaths(session, clone, record.baseCommit, record.headCommit, repository.workspacePath))
 		if (paths.length === 0) return { categories: [], unclassified: [] }
-		// 資源種類只看路徑和登記的集合（每個 worktree 都一樣），用專案主要 worktree 的引擎分類，不開變更集的引擎。
+		const entries = await classified(projectId, repository.workspacePath, paths)
+		const categories = new Set(entries.flatMap(entry => entry.category === null ? [] : [entry.category]))
+		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified: entries.filter(entry => entry.category === null).map(entry => entry.path) }
+	}
+
+	/**
+	 * repo 裡的路徑對應的 Workspace 相對路徑和分類（D130；對不到分類時是 null）。資源種類只看路徑和登記的集合（每個 worktree 都一樣），
+	 * 用專案主要 worktree 的引擎分類，不開變更集的引擎。
+	 */
+	async function classified(projectId: string, workspacePath: string, paths: readonly string[]): Promise<readonly Readonly<{ path: string; category: ContentCategory | null }>[]> {
+		if (paths.length === 0) return []
 		const engine = (await options.registry().open(projectId)).persistence
-		const categories = new Set<ContentCategory>()
-		const unclassified: string[] = []
-		for (const path of paths) {
-			const entry = conflictEntry(engine, repository.workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' })
-			const category = categoryOfResource(entry.kind)
-			if (category) categories.add(category)
-			else unclassified.push(entry.path)
-		}
-		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified }
+		return paths.map((path) => {
+			const entry = conflictEntry(engine, workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' })
+			return { path: entry.path, category: categoryOfResource(entry.kind) ?? null }
+		})
 	}
 
 	async function conflicts(idOrSlug: string, id: string, actor: ProjectActor): Promise<readonly ConflictVersions[]> {
@@ -1091,6 +1166,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		// 未初始化的專案還沒有 Workspace 設定，允許的目標分支只有預設分支（23 §2 第 6 點）。
 		if (project.phase === 'uninitialized' && target !== defaultBranch)
 			throw new ChangeSetError('change_set.invalid_target', `The repository has no Workspace yet, so the only allowed target branch is the default branch ${defaultBranch} (23 §2).`)
+		// 變更集只能 merge 到長期分支（23 §5.1〔推得：D83〕），長期分支清單以專案預設分支上的版本為準（D166）。
+		if (project.phase !== 'uninitialized' && options.longLivedBranches) {
+			const longLived = await options.longLivedBranches(project.id)
+			if (!matchesAnyBranchPattern(longLived, target))
+				throw new ChangeSetError('change_set.not_long_lived', `${target} is not a long-lived branch in the Workspace settings on the project's default branch (${longLived.join(', ')}; D83), so a change set cannot target it.`)
+		}
 		return target
 	}
 
@@ -1132,6 +1213,49 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				throw error
 			}
 			scheduleBackup(project.id, id)
+			return viewFor(record)
+		})
+	}
+
+	async function openMergeChangeSet(projectId: string, input: Parameters<ChangeSetService['openMergeChangeSet']>[1]): Promise<ChangeSetView> {
+		const id = generateUuidV7()
+		const title = normalizeTitle(input.title)
+		return guarded(projectId, id, 'changeset.manage', async () => {
+			const clone = layoutOf(projectId).clone
+			const worktree = worktreeOf(projectId, id)
+			const context = await options.registry().open(projectId)
+			const repository = await requireRepository(projectId)
+			const n = 1
+			await options.gitLock.shared(projectId, () => local(async (session) => {
+				await updateRefs(session, clone, [
+					{ ref: changeSetRef(id), commit: input.head },
+					{ ref: baseRef(id), commit: input.base },
+					// 衝突的雙方版本都在 Git ref 裡（D176）：我方是來源 commit，對方是 base（目的分支）。
+					...(input.conflicts.length > 0 ? [{ ref: conflictRef(id, n, 'ours'), commit: input.source.commit }, { ref: conflictRef(id, n, 'base'), commit: input.mergeBase ?? input.base }] : []),
+				])
+				await addWorktree(session, clone, worktree, input.head)
+				await removeStaleState(context, worktree)
+			}))
+			const conflicts = input.conflicts.map(path => conflictEntry(context.persistence, repository.workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: input.source.commit, theirsCommit: input.base }))
+			let record: ChangeSetRecord
+			try {
+				record = await (await options.changeSets()).create({
+					id,
+					projectId,
+					title,
+					targetBranch: input.targetBranch,
+					baseCommit: input.base,
+					headCommit: input.head,
+					createdBy: input.createdBy,
+					// D222：沒有衝突、只因為外部 commit 而開的一開始就是「可以審查」；有衝突時是草稿。
+					merge: { sourceBranch: input.source.branch, sourceCommit: input.source.commit, externalCommits: input.externalCommits, conflicts, syncCount: conflicts.length > 0 ? n : 0, ready: conflicts.length === 0 },
+				}, input.audit)
+			}
+			catch (error) {
+				await removeGitData(projectId, id).catch(() => {})
+				throw error
+			}
+			scheduleBackup(projectId, id)
 			return viewFor(record)
 		})
 	}
@@ -1435,7 +1559,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const outcome = await options.gitLock.shared(projectId, () => local(async (session) => {
 			const mine = await changedPaths(session, clone, record.baseCommit, record.headCommit, workspacePath)
 			const theirs = new Set(await changedPaths(session, clone, record.baseCommit, onto, workspacePath))
-			const conflicted = mine.filter(path => theirs.has(path))
+			// 雙方把同一個資源改成相同的內容不算衝突，也不用再套用（新的 base 已經是這個內容，D221）。
+			const same = await identicalPaths(session, clone, record.headCommit, onto, mine.filter(path => theirs.has(path)))
+			const conflicted = mine.filter(path => theirs.has(path) && !same.has(path))
 			const apply = mine.filter(path => !theirs.has(path))
 			const head = await replayOnto(session, clone, { onto, head: record.headCommit, apply, message: `specdesk: sync change set ${id} onto ${record.targetBranch} ${onto}` })
 			const n = record.syncCount + 1
@@ -1488,6 +1614,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const who = await resolveActor(project.id, actor)
 			requireAnyWrite(who, 'Retargeting a change set')
 			const record = await requireChangeSet(project.id, id)
+			if (record.kind === 'merge-change-set') throw new ChangeSetError('change_set.merge_change_set_retarget', `A merge change set merges ${record.source?.branch ?? 'its source'} into ${record.targetBranch}; it cannot change its target branch (23 §5.1). Abandon it and run the branch merge you want instead.`)
 			const chosen = await chooseTarget(await requireProject(project.id), target)
 			if (chosen === record.targetBranch) throw new ChangeSetError('change_set.same_target', `The change set already targets ${chosen}.`)
 			await local(session => targetCommit(session, project.id, chosen))
@@ -1590,6 +1717,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const parsed = parseBackupMessage(message)
 		const same = parsed !== undefined && parsed.changeSetId === metadata.changeSetId && parsed.targetBranch === metadata.targetBranch && parsed.baseCommit === metadata.baseCommit
 			&& parsed.createdBy.accountId === metadata.createdBy.accountId && parsed.sequence === metadata.sequence
+			&& parsed.source?.branch === metadata.source?.branch && parsed.source?.commit === metadata.source?.commit
 			&& parsed.conflicts.length === metadata.conflicts.length && parsed.conflicts.every((conflict, index) => conflict.path === metadata.conflicts[index]!.path && conflict.oursCommit === metadata.conflicts[index]!.oursCommit)
 		if (!same) {
 			diagnostics.warn(`specdesk: the backup records of change set ${record.id} do not read back the same, so it is not backed up.`)
@@ -1609,6 +1737,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			authors: authors.map(author => ({ accountId: author.accountId, displayName: author.displayName, via: author.via })),
 			conflicts: conflicts.map(conflict => ({ path: conflict.path, oursCommit: conflict.oursCommit })),
 			sequence: record.writeSequence,
+			...(record.source ? { source: record.source } : {}),
 		}
 	}
 
@@ -1634,7 +1763,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	async function buildBackupCommit(session: GitSession, projectId: string, record: ChangeSetRecord, rows: readonly ChangeSetConflict[], message: string): Promise<Readonly<{ commit: string; previous: string | undefined }> | undefined> {
 		const clone = layoutOf(projectId).clone
 		if (await resolveCommit(session, clone, changeSetRef(record.id)) !== record.headCommit) return undefined
-		const ours = rows.map(row => row.oursCommit)
+		// 合併變更集的來源 commit 也是備份 commit 的 parent（22 §4.1〔推得：D128、D184〕）：還原時它一定在 Git 物件裡。
+		const ours = [...rows.map(row => row.oursCommit), ...(record.source ? [record.source.commit] : [])]
 		for (const commit of ours) if (await resolveCommit(session, clone, commit) === undefined) return undefined
 		const chain = await resolveCommit(session, clone, backupChainRef(record.id))
 		// 本機的備份鏈不見了（例如被搬開）：接在資料庫記的、自己推過的備份後面，推上去照樣是 fast-forward，不誤判成分歧。
@@ -1642,7 +1772,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		for (const recorded of [record.backupPendingCommit, record.backupCommit]) {
 			if (previous === undefined && recorded !== null) previous = await resolveCommit(session, clone, recorded)
 		}
-		const signer = options.backupSigner()
+		const signer = await projectSigner(projectId, options.backupSigner)
 		const commit = await createBackupCommit(session, clone, { head: record.headCommit, ours, ...(previous ? { previous } : {}), message: (tree, parents) => signBackupMessage(signer, message, tree, parents) })
 		// 推之前先移動本機的備份鏈：推了但崩潰時，下一個備份照樣是它的後代。
 		await updateRefs(session, clone, [{ ref: backupChainRef(record.id), commit, expected: chain ?? null }])
@@ -1654,7 +1784,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 驗得過，trailer 完整，而且是這個 ID 的備份。只是自己備份鏈的後代不算：有 push 權限的人可以接一個改過內容、抄了
 	 * trailer 的 commit。呼叫端已經把 `commit` fetch 進 clone。
 	 */
-	async function isOwnSignedBackup(session: GitSession, clone: string, id: string, commit: string, recordedSequence: number | null): Promise<boolean> {
+	async function isOwnSignedBackup(session: GitSession, projectId: string, clone: string, id: string, commit: string, recordedSequence: number | null): Promise<boolean> {
 		const size = await objectSize(session, clone, commit)
 		if (size === undefined || size > BACKUP_COMMIT_MAX_BYTES) return false
 		const read = await commitTreeParentsMessage(session, clone, commit)
@@ -1663,7 +1793,16 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		// 簽章擋不住把自己簽過的舊備份重新推回去：寫入序號不比資料庫記的備份新（又不是那個 commit）就是外來的，不倒退
 		// （23 §3 第 7 點〔推得：D87、D182、D210〕）。
 		if (recordedSequence !== null && metadata.sequence <= recordedSequence) return false
-		return verifyBackupMessage(options.backupSigner(), read.message, read.tree, read.parents)
+		return verifyBackupMessage(await projectSigner(projectId, options.backupSigner), read.message, read.tree, read.parents)
+	}
+
+	/**
+	 * 這個專案的簽章（D224）：金鑰加上專案 slug。slug 建立後不能改（D196），資料庫遺失後用同一個 slug 重建專案，舊的簽章仍然有效。
+	 */
+	async function projectSigner(projectId: string, signer: () => BackupSigner): Promise<ProjectSigner> {
+		const project = await (await options.projects()).findProject(projectId)
+		if (!project) throw new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
+		return { signer: signer(), project: project.slug }
 	}
 
 	/** `commit` 是 `anchors` 裡哪一個的後代（判斷最後的寫入有沒有推上去時，找那個備份推出去時的寫入序號）。 */
@@ -1733,7 +1872,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			let own = false
 			if (remoteCommit !== null) {
 				const fetched = await fetchRefs(session, clone, remote.target, [`+${remoteRef}:${fetchedBackupRef(id)}`])
-				try { own = fetched.ok && await isOwnSignedBackup(session, clone, id, remoteCommit, record.backupSequence) }
+				try { own = fetched.ok && await isOwnSignedBackup(session, projectId, clone, id, remoteCommit, record.backupSequence) }
 				finally { await deleteRef(session, clone, fetchedBackupRef(id)).catch(() => {}) }
 			}
 			return { ...pushed, commit: built.commit, remoteCommit, own }
@@ -2106,20 +2245,29 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		return { head: head ?? null, keptRef, keptRefs, salvagedPath: moved?.relative ?? null }
 	}
 
-	async function restoreBackup(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView> {
+	async function restoreBackup(idOrSlug: string, id: string, actor: ProjectActor, restoreOptions: Readonly<{ via?: 'http' | 'mcp' }> = {}): Promise<ChangeSetView> {
 		const project = await requireProject(idOrSlug)
-		requireAnyWrite(await resolveActor(project.id, actor), 'Restoring a change set backup')
+		// 讀遠端的備份之前先擋下不可能還原任何備份的人（沒有撰寫權限、也沒有 `branch.merge`）：不洩漏備份存不存在，也不讓唯讀的 token
+		// 觸發 fetch。讀到備份的內容之後再照種類精確檢查（{@link requireRestorer}）。
+		requireRestoreCandidate(await resolveActor(project.id, actor))
 		if (!isUuidV7(id)) throw new ChangeSetError('change_set.backup_not_found', `No change set backup ${JSON.stringify(id)} on the remote.`)
 		await assertState(project.id, 'changeset.manage')
 		const backup = (await fetchBackups(project.id, [id]))[0]
 		if (!backup) throw new ChangeSetError('change_set.backup_not_found', `No change set backup ${JSON.stringify(id)} on the remote.`)
 		const metadata = backup.metadata
 		if (!metadata) throw new ChangeSetError('change_set.backup_invalid', 'The backup\'s trailers are missing or malformed, so it cannot be restored.')
+		if (metadata.source && restoreOptions.via === 'mcp')
+			throw new ChangeSetError('change_set.merge_change_set_mcp', 'Restoring a merge change set needs `branch.merge`, which an Agent token cannot hold, so MCP does not offer it (22 §2); restore it in the Workbench, or with a personal token through the API.')
+		requireRestorer(await resolveActor(project.id, actor), metadata)
+		// 合併變更集的外部 commit 以目前的目的分支重新計算（23 §5.1〔推得：D83、D180〕）：先 fetch（在任何鎖外面；失敗時照最近一次
+		// fetch 的結果）。
+		if (metadata.source) await options.fetchNow?.(project.id).catch(() => undefined)
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
-			requireAnyWrite(who, 'Restoring a change set backup')
+			requireRestorer(who, metadata)
 			const store = await options.changeSets()
 			if (await store.exists(id)) throw new ChangeSetError('change_set.exists', 'This change set already exists on this platform (open, merged or abandoned); its backup is not restored again.')
+			if (metadata.source && !options.mergeSigner) throw new ChangeSetError('change_set.backup_invalid', 'The backup is a merge change set, and this server cannot check its source branch for external commits, so it is not restored.')
 			let target: string
 			try { target = await chooseTarget(await requireProject(project.id), metadata.targetBranch) }
 			catch (error) {
@@ -2133,13 +2281,27 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const remote = await remoteOf(project.id)
 			await closeEngine(project.id, id)
 			const built = await options.gitLock.shared(project.id, () => remoteSession(remote.material, async (session) => {
-				await targetCommit(session, project.id, target)
+				const current = await targetCommit(session, project.id, target)
 				// fetch 下來的暫時 ref 已經刪了：再 fetch 一次這個 ID，確定備份和它的 parent 都在 clone 裡。
 				const fetched = await fetchRefs(session, layoutOf(project.id).clone, remote.target, [`+${backupRefOf(remote, id)}:${fetchedBackupRef(id)}`])
 				if (!fetched.ok) throw remoteError(fetched, false)
+				if (metadata.source) {
+					// 合併變更集：來源 commit 決定哪些內容不需要核准，只有這個專案簽章驗得過的備份能還原成合併變更集（23 §5.1〔推得：D83、
+					// D209、D210〕、D224）；驗不過的是外來的，要重新執行分支合併。這時本機還沒有動任何東西。
+					const read = await commitTreeParentsMessage(session, layoutOf(project.id).clone, backup.commit)
+					if (!verifyBackupMessage(await projectSigner(project.id, options.backupSigner), read.message, read.tree, read.parents)) {
+						await deleteRef(session, layoutOf(project.id).clone, fetchedBackupRef(id)).catch(() => {})
+						throw new ChangeSetError('change_set.backup_unverified', 'The backup is a merge change set without a valid signature of this project, so it is foreign and cannot be restored as a merge change set; run the branch merge again instead (23 §5.1, D209, D210).')
+					}
+				}
 				const kept = await keepExisting(session, project.id, id)
 				try {
-					return { ...await materializeBackup(session, context, project.id, id, { ...backup, metadata }, metadata.baseCommit), kept }
+					const materialized = await materializeBackup(session, context, project.id, id, { ...backup, metadata }, metadata.baseCommit)
+					// 合併變更集：外部 commit 照簽章、以目前的目的分支重新找（23 §5.1〔推得：D83、D180、D216〕），不信任備份的 Base。
+					const externalCommits = metadata.source
+						? await findExternalCommits(session, layoutOf(project.id).clone, { target: current, source: metadata.source.commit, workspacePath: remote.record.workspacePath, signer: await projectSigner(project.id, options.mergeSigner!) })
+						: []
+					return { ...materialized, kept, externalCommits }
 				}
 				finally {
 					await deleteRef(session, layoutOf(project.id).clone, fetchedBackupRef(id)).catch(() => {})
@@ -2157,6 +2319,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					headCommit: built.head,
 					createdBy,
 					restored: { authors: metadata.authors, conflicts: built.conflicts, syncCount: built.syncCount, ignoredPaths: built.ignoredPaths, droppedConflicts: built.droppedConflicts, creatorFallback, backupCommit: backup.commit, kept: built.kept, sequence: metadata.sequence ?? 0 },
+					// 還原之後仍然是合併變更集（22 §4.1、23 §5.1〔推得：D128、D184〕），merge 時照樣產生兩個 parent 的 merge commit。
+					...(metadata.source ? { merge: { sourceBranch: metadata.source.branch, sourceCommit: metadata.source.commit, externalCommits: built.externalCommits } } : {}),
 				}, who.audit)
 			}
 			catch (error) {
@@ -2168,6 +2332,21 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			scheduleBackup(project.id, id)
 			return viewFor(record)
 		})
+	}
+
+	/**
+	 * 誰能還原（23 §3 第 7 點、§5.1〔推得：D83〕）：一般的變更集和開變更集相同（任何一個分類的撰寫權限）；合併變更集和開合併變更集
+	 * 相同，要「分支合併」（`branch.merge`，不能給 Agent token）。
+	 */
+	function requireRestoreCandidate(who: Actor): void {
+		if (who.permissions.includes('branch.merge')) return
+		requireAnyWrite(who, 'Restoring a change set backup')
+	}
+
+	function requireRestorer(who: Actor, metadata: BackupMetadata): void {
+		if (!metadata.source) return requireAnyWrite(who, 'Restoring a change set backup')
+		if (!who.permissions.includes('branch.merge'))
+			throw new ProjectError('auth.scope_denied', 'Restoring a merge change set needs `branch.merge` in this project, like opening one (23 §5.1).', { requiredKeys: ['branch.merge'] })
 	}
 
 	function sanitizeTitle(title: string): string {
@@ -2274,7 +2453,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					anchorSequence = found.commit === record.backupCommit ? record.backupSequence : record.backupPendingSequence
 				}
 				else {
-					if (await isOwnSignedBackup(session, clone, id, found.commit, record.backupSequence)) {
+					if (await isOwnSignedBackup(session, projectId, clone, id, found.commit, record.backupSequence)) {
 						backup = { ...found, metadata: found.metadata }
 						const anchor = await anchorOf(session, clone, found.commit, [record.backupCommit, record.backupPendingCommit])
 						anchorSequence = anchor === undefined ? null : anchor === record.backupCommit ? record.backupSequence : record.backupPendingSequence
@@ -2342,6 +2521,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			headCommit: rebuilt.head,
 			source: rebuilt.source,
 			contentLost: rebuilt.lostReason !== null,
+			// 內容整個回到目標分支的版本（D208）：丟失了，又沒有採用任何備份、保留的 worktree 也沒有任何差異被採用（寫入者沒有權限、
+			// 對不到分類、和 base 沒有差異）。照最後的結果判斷，不照 salvage 之前選的來源。
+			contentReset: rebuilt.lostReason !== null && rebuilt.source !== 'backup' && !rebuilt.salvaged,
 			lostReason: rebuilt.lostReason,
 			conflicts: rebuilt.conflicts,
 			syncCount: rebuilt.syncCount,
@@ -2517,6 +2699,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			})
 		},
 		changedCategories,
+		openMergeChangeSet,
 		overlaps: overlapsOf,
 		refHead: (projectId: string, id: string) => local(session => resolveCommit(session, layoutOf(projectId).clone, changeSetRef(id))),
 		async reconcileHeld(projectId: string, id: string) {

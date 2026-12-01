@@ -28,6 +28,13 @@ import type { TrailerIdentity, Via } from './trailers'
  */
 
 export const CHANGE_SET_STATES = Object.freeze(['open', 'merged', 'abandoned'] as const)
+
+/** 變更集的種類：一般的變更集，或分支合併的合併變更集（P0-14、23 §5.1、D83、D180）。 */
+export const CHANGE_SET_KINDS = Object.freeze(['change-set', 'merge-change-set'] as const)
+export type ChangeSetKind = typeof CHANGE_SET_KINDS[number]
+
+/** 分支合併找到的外部 commit（D180）和它改到的 Workspace 路徑（和每一個 parent 都不同的，〔推得：D180〕）。 */
+export type ExternalCommit = Readonly<{ commit: string; paths: readonly string[] }>
 export type ChangeSetState = typeof CHANGE_SET_STATES[number]
 
 /** 從備份還原的寫入者不知道寫過哪些分類（備份 trailer 沒有，D184）。 */
@@ -56,6 +63,16 @@ export type ChangeSetErrorCode
 		| 'change_set.backups_disabled'
 		| 'change_set.merge_pending'
 		| 'change_set.merge_claim_changed'
+		/** 同一組來源和目的已經有開啟中的合併變更集（23 §5.1〔推得：D83、D182〕）。 */
+		| 'change_set.merge_change_set_open'
+		/** 合併變更集不能改目標分支（23 §5.1〔推得：D83、D182〕）。 */
+		| 'change_set.merge_change_set_retarget'
+		/** 目標分支不是長期分支（23 §5.1〔推得：D83〕：變更集只能 merge 到長期分支）。 */
+		| 'change_set.not_long_lived'
+		/** 合併變更集的備份沒有這個專案驗得過的簽章，是外來的，不能還原成合併變更集（23 §5.1〔推得：D83、D209、D210〕、D224）。 */
+		| 'change_set.backup_unverified'
+		/** 從 MCP 還原合併變更集的備份：要 `branch.merge`，MCP 不提供（22 §2〔推得〕）。 */
+		| 'change_set.merge_change_set_mcp'
 
 export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, number>> = Object.freeze({
 	'change_set.no_conflict': 409,
@@ -65,6 +82,11 @@ export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, n
 	'change_set.backups_disabled': 409,
 	'change_set.merge_pending': 409,
 	'change_set.merge_claim_changed': 409,
+	'change_set.merge_change_set_open': 409,
+	'change_set.merge_change_set_retarget': 409,
+	'change_set.not_long_lived': 409,
+	'change_set.backup_unverified': 409,
+	'change_set.merge_change_set_mcp': 403,
 	'change_set.not_found': 404,
 	'change_set.closed': 409,
 	'change_set.invalid_title': 400,
@@ -121,6 +143,8 @@ export type ChangeSetRecord = Readonly<{
 	restoredAt: number | null
 	/** 資料目錄遺失時沒有遠端備份、內容丟失（D208）。 */
 	contentLostAt: number | null
+	/** 內容整個回到目標分支的版本（D208：沒有任何可以採用的備份或保留的 worktree）；合併變更集這時不能 merge（23 §5.1）。 */
+	contentResetAt: number | null
 	/** 重新 clone 時保留下來的舊 worktree（資料目錄裡的路徑）。 */
 	salvagedPath: string | null
 	/**
@@ -134,6 +158,10 @@ export type ChangeSetRecord = Readonly<{
 	mergeClaimCommit: string | null
 	/** 人確認不是這個變更集 merge 而解除的自稱 merge（D218）：再看到時不擋住 merge。 */
 	mergeClaimsDismissed: readonly string[]
+	/** 一般的變更集，或分支合併的合併變更集（P0-14、23 §5.1）。 */
+	kind: ChangeSetKind
+	/** 合併變更集的來源分支和建立時固定的來源 commit（23 §5.1〔推得：D182〕）；一般的變更集是 null。 */
+	source: Readonly<{ branch: string; commit: string }> | null
 	closedAt: number | null
 	closedBy: string | null
 	createdAt: number
@@ -204,11 +232,14 @@ function recordOf(row: ChangeSetsTable): ChangeSetRecord {
 		readyAt: row.ready_at === null ? null : Number(row.ready_at),
 		restoredAt: row.restored_at === null ? null : Number(row.restored_at),
 		contentLostAt: row.content_lost_at === null ? null : Number(row.content_lost_at),
+		contentResetAt: row.content_reset_at === null ? null : Number(row.content_reset_at),
 		salvagedPath: row.salvaged_path,
 		mergePending: row.merge_pending_commit === null || row.merge_pending_target === null || row.merge_pending_base === null ? null : Object.freeze({ commit: row.merge_pending_commit, target: row.merge_pending_target, base: row.merge_pending_base, sequence: Number(row.merge_pending_sequence ?? 0), at: Number(row.merge_pending_at ?? 0) }),
 		mergedCommit: row.merged_commit,
 		mergeClaimCommit: row.merge_claim_commit,
 		mergeClaimsDismissed: parseCommitList(row.merge_claims_dismissed),
+		kind: row.kind === 'merge-change-set' ? 'merge-change-set' : 'change-set',
+		source: row.kind === 'merge-change-set' && row.source_branch !== null && row.source_commit !== null ? Object.freeze({ branch: row.source_branch, commit: row.source_commit }) : null,
 		closedAt: row.closed_at === null ? null : Number(row.closed_at),
 		closedBy: row.closed_by,
 		createdAt: Number(row.created_at),
@@ -237,6 +268,12 @@ export type NewChangeSet = Readonly<{
 	 * 衝突 ref 用掉的編號；`ignoredPaths` 是備份改到、但不在 Workspace 資料夾裡而沒有採用的路徑（記進操作紀錄）。
 	 */
 	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null; sequence?: number | null }>
+	/**
+	 * 合併變更集（P0-14、23 §5.1）：來源分支、固定的來源 commit 和找到的外部 commit。不是還原時，`conflicts` 是以資源為單位合併
+	 * 時的衝突（`syncCount` 是用掉的衝突 ref 編號），`ready` 是 D222：沒有衝突、只因為外部 commit 而開的一開始就是「可以審查」。
+	 * 同一組來源和目的已經有開啟中的合併變更集時拒絕（`change_set.merge_change_set_open`）。
+	 */
+	merge?: Readonly<{ sourceBranch: string; sourceCommit: string; externalCommits: readonly ExternalCommit[]; conflicts?: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount?: number; ready?: boolean }>
 }>
 
 /** 同一個 ID 在本機已經有的 Git 資料，還原時搬到旁邊保留（ref 改名到 `refs/specdesk/orphans/…`，worktree 搬到 `salvage/`）。 */
@@ -311,6 +348,12 @@ export class ChangeSetStore {
 		return (await this.#db.selectFrom('change_set_authors').selectAll().where('change_set_id', '=', id).orderBy('first_written_at').orderBy('account_id').orderBy('via').orderBy('category').execute()).map(authorOf)
 	}
 
+	/** 合併變更集建立時找到的外部 commit（D180），照順序。 */
+	async externalCommits(id: string): Promise<readonly ExternalCommit[]> {
+		const rows = await this.#db.selectFrom('change_set_external_commits').selectAll().where('change_set_id', '=', id).orderBy('position').execute()
+		return rows.map(row => Object.freeze({ commit: row.commit_id, paths: Object.freeze(parseCommitList(row.paths)) }))
+	}
+
 	async conflicts(id: string): Promise<readonly ChangeSetConflict[]> {
 		return (await this.#db.selectFrom('change_set_conflicts').selectAll().where('change_set_id', '=', id).orderBy('path').execute()).map(conflictOf)
 	}
@@ -319,6 +362,11 @@ export class ChangeSetStore {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			await this.#lockProject(trx, input.projectId)
+			if (input.merge) {
+				const open = await trx.selectFrom('change_sets').select('id').where('project_id', '=', input.projectId).where('kind', '=', 'merge-change-set').where('state', '=', 'open').where('source_branch', '=', input.merge.sourceBranch).where('target_branch', '=', input.targetBranch).executeTakeFirst()
+				if (open) throw new ChangeSetError('change_set.merge_change_set_open', `The merge change set ${open.id} for ${input.merge.sourceBranch} → ${input.targetBranch} is still open; finish or abandon it first (23 §5.1).`)
+			}
+			const ready = input.merge?.ready === true && input.restored === undefined
 			await trx.insertInto('change_sets').values({
 				id: input.id,
 				project_id: input.projectId,
@@ -327,11 +375,11 @@ export class ChangeSetStore {
 				base_commit: input.baseCommit,
 				head_commit: input.headCommit,
 				state: 'open',
-				draft: 1,
+				draft: ready ? 0 : 1,
 				// 還原時寫入序號從備份簽進的序號接下去（23 §3 第 7 點〔推得：D182、D210〕）：同一個變更集早先的備份推回去一定比較舊。
 				write_sequence: input.restored ? (input.restored.sequence ?? 0) + 1 : 0,
 				target_generation: 0,
-				sync_count: input.restored?.syncCount ?? 0,
+				sync_count: input.restored?.syncCount ?? input.merge?.syncCount ?? 0,
 				created_by: input.createdBy.accountId === '' ? null : input.createdBy.accountId,
 				created_by_name: input.createdBy.displayName,
 				created_via: input.createdBy.via,
@@ -344,7 +392,7 @@ export class ChangeSetStore {
 				backup_diverged_at: null,
 				backup_diverged_commit: null,
 				pending_writer: null,
-				ready_at: null,
+				ready_at: ready ? now : null,
 				restored_at: input.restored ? now : null,
 				content_lost_at: null,
 				salvaged_path: input.restored?.kept?.salvagedPath ?? null,
@@ -352,7 +400,14 @@ export class ChangeSetStore {
 				closed_by: null,
 				created_at: now,
 				updated_at: now,
+				kind: input.merge ? 'merge-change-set' : 'change-set',
+				source_branch: input.merge?.sourceBranch ?? null,
+				source_commit: input.merge?.sourceCommit ?? null,
+				content_reset_at: null,
 			}).execute()
+			for (const [position, external] of (input.merge?.externalCommits ?? []).entries())
+				await trx.insertInto('change_set_external_commits').values({ change_set_id: input.id, position, commit_id: external.commit, paths: JSON.stringify(external.paths) }).execute()
+			if (!input.restored) for (const conflict of input.merge?.conflicts ?? []) await this.#putConflict(trx, input.id, conflict, now)
 			for (const author of input.restored?.authors ?? []) {
 				const existing = await trx.selectFrom('change_set_authors').select('account_id').where('change_set_id', '=', input.id).where('account_id', '=', author.accountId).where('via', '=', author.via).where('category', '=', UNKNOWN_CATEGORY).executeTakeFirst()
 				if (!existing) await trx.insertInto('change_set_authors').values({ change_set_id: input.id, account_id: author.accountId, via: author.via, category: UNKNOWN_CATEGORY, display_name: author.displayName, first_written_at: now }).execute()
@@ -363,6 +418,7 @@ export class ChangeSetStore {
 				title: record.title,
 				targetBranch: record.targetBranch,
 				baseCommit: record.baseCommit,
+				...(input.merge ? { kind: 'merge-change-set', sourceBranch: input.merge.sourceBranch, sourceCommit: input.merge.sourceCommit, externalCommits: input.merge.externalCommits.map(item => item.commit), ...(input.restored ? {} : { conflicts: (input.merge.conflicts ?? []).map(conflict => conflict.path), ready }) } : {}),
 				...(input.restored ? { headCommit: record.headCommit, createdBy: record.createdBy.accountId, creatorFallback: input.restored.creatorFallback, conflicts: input.restored.conflicts.map(conflict => conflict.path), ignoredPaths: [...input.restored.ignoredPaths], droppedConflicts: [...input.restored.droppedConflicts], backupCommit: input.restored.backupCommit, } : {}),
 			}, now)
 			if (input.restored?.kept) await this.#audit(trx, record, { kind: 'system' }, 'change_set.worktree_kept', { reason: 'the restored change set had local Git data already', ...input.restored.kept }, now)
@@ -566,6 +622,8 @@ export class ChangeSetStore {
 		headCommit: string
 		source: 'backup' | 'salvage' | 'none'
 		contentLost: boolean
+		/** 內容整個回到目標分支的版本（D208）：沒有採用任何備份，保留的 worktree 也沒有任何差異被採用。合併變更集這時不能 merge（23 §5.1）。 */
+		contentReset?: boolean
 		lostReason: string | null
 		conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]
 		syncCount: number
@@ -601,6 +659,8 @@ export class ChangeSetStore {
 				restored_at: now,
 				pending_writer: null,
 				...(lost ? { content_lost_at: now } : {}),
+				// 內容整個回到目標分支的版本（D208）：由呼叫端照重建的最後結果判斷（`contentReset`）。
+				...(input.contentLost && input.contentReset === true ? { content_reset_at: now } : {}),
 				...(input.salvagedPath !== null ? { salvaged_path: input.salvagedPath } : {}),
 				...(input.backupCommit !== null ? { backup_commit: input.backupCommit, backup_pending_commit: null, backup_sequence: input.backupSequence, backup_pending_sequence: null } : {}),
 				...(input.foreignBackup !== null ? { backup_diverged_at: now, backup_diverged_commit: input.foreignBackup } : {}),
@@ -878,6 +938,7 @@ export async function deleteProjectChangeSetRows(trx: Kysely<PlatformSchema>, pr
 		await deleteApprovalRows(trx, ids)
 		await trx.deleteFrom('change_set_conflicts').where('change_set_id', 'in', ids).execute()
 		await trx.deleteFrom('change_set_authors').where('change_set_id', 'in', ids).execute()
+		await trx.deleteFrom('change_set_external_commits').where('change_set_id', 'in', ids).execute()
 	}
 	await trx.deleteFrom('change_sets').where('project_id', '=', projectId).execute()
 }

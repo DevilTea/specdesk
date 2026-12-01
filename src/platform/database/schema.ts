@@ -30,6 +30,43 @@ export interface PlatformSchema {
 	change_set_conflicts: ChangeSetConflictsTable
 	change_set_approvals: ChangeSetApprovalsTable
 	change_set_approval_roles: ChangeSetApprovalRolesTable
+	change_set_external_commits: ChangeSetExternalCommitsTable
+	branch_merges: BranchMergesTable
+}
+
+/**
+ * 分支合併時在來源分支上找到的外部 commit（P0-14、23 §5.1、D180）：不是 specdesk 產生（Kind 和簽章都對，〔推得：D180、D216〕）、
+ * 又改到 Workspace 的 commit，照 `rev-list` 的順序。`paths` 是 JSON 陣列：和每一個 parent 都不同的 Workspace 路徑
+ * （〔推得：D180〕），Workspace 裡的相對路徑。合併變更集的核准範圍包括這些路徑（〔推得：D127、D180〕）。
+ */
+export interface ChangeSetExternalCommitsTable {
+	change_set_id: string
+	position: number
+	commit_id: string
+	paths: string
+}
+
+/**
+ * 分支合併（P0-14、23 §5.1、D83）正要推、或已經推上去的 merge commit（〔推得：D183〕：先記下再 push，以遠端是否含有這個
+ * commit 為準）。`state`：`pending`（結果還沒確定）、`merged`、`refused`（確定沒有落地）。合併變更集的 merge 走變更集的紀錄，
+ * 不在這裡。
+ */
+export interface BranchMergesTable {
+	/** UUIDv7。 */
+	id: string
+	project_id: string
+	source_branch: string
+	target_branch: string
+	/** 這次合併固定下來的來源 commit（merge commit 的第二個 parent）。 */
+	source_commit: string
+	/** 目的分支當時的 commit（merge commit 的第一個 parent，push 的租約）。 */
+	base_commit: string
+	merge_commit: string
+	state: string
+	/** 執行的人：帳號 ID。 */
+	merged_by: string
+	created_at: number
+	settled_at: number | null
 }
 
 /**
@@ -428,6 +465,19 @@ export interface ChangeSetsTable {
 	 * merge；新的自稱 merge 照樣擋住。
 	 */
 	merge_claims_dismissed: string | null
+	/**
+	 * `change-set`（一般的變更集），或 `merge-change-set`（分支合併的合併變更集，23 §5.1、D83、D180）。合併變更集 merge 時產生
+	 * 兩個 parent 的 merge commit（第二個是 `source_commit`），不 squash。
+	 */
+	kind: string
+	/** 合併變更集的來源分支和建立時固定的來源 commit（23 §5.1〔推得：D182〕）；一般的變更集是 null。 */
+	source_branch: string | null
+	source_commit: string | null
+	/**
+	 * 資料目錄遺失時沒有任何可以採用的備份（也沒有保留下來的 worktree），內容整個回到目標分支的版本的時間（D208）。`content_lost_at`
+	 * 另外也涵蓋只少了最後幾次寫入（備份比較舊）和衝突的我方版本找不到。合併變更集只有這種情況不能 merge（23 §5.1〔推得：D208〕）。
+	 */
+	content_reset_at: number | null
 	closed_at: number | null
 	/** 放棄或 merge 的人：帳號 ID，或 `system`。 */
 	closed_by: string | null

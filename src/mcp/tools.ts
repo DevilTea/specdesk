@@ -234,13 +234,14 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'restore_change_set_backup',
 		title: 'Restore a remote change set backup',
-		description: 'Restores a remote backup (by its change set ID) as a change set here. It comes back as a draft without approvals.',
+		description: 'Restores a remote backup (by its change set ID) as a change set here. It comes back as a draft without approvals. Merge change set backups are not restored here (they need branch.merge, which MCP does not offer).',
 		module: CORE_MODULE,
 		operation: 'changeset.manage',
 		listing: 'any-write',
 		readOnly: false,
 		input: z.object({ changeSetId }).strict(),
-		run: async (input, context, services) => ({ changeSet: await services.changeSets().restoreBackup(context.projectId, input.changeSetId, context.actor) }),
+		// 合併變更集的備份要 `branch.merge`，MCP 不提供（22 §2〔推得〕），服務照 `via: 'mcp'` 拒絕。
+		run: async (input, context, services) => ({ changeSet: await services.changeSets().restoreBackup(context.projectId, input.changeSetId, context.actor, { via: 'mcp' }) }),
 	}),
 	tool({
 		name: 'get_workspace_settings',

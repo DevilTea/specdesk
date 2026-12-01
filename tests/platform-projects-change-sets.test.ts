@@ -490,12 +490,20 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(written?.details).toMatchObject({ resolvedConflicts: ['workspace.json'] })
 	})
 
-	it('treats the same resource changed on both sides as a conflict even when the contents match (D176)', async () => {
+	it('does not treat the same resource changed to identical contents on both sides as a conflict; different contents still are (D221, D176)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'same change' }, h.admin)
 		await writeLocale(h, opened.id, 'zh-TW')
 		const theirs = git(h.clone, 'show', `refs/specdesk/change-sets/${opened.id}:.specdesk/workspace.json`)
-		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'workspace.json'), theirs))
+		const target = pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'workspace.json'), theirs))
+		await h.fetcher.fetchNow(h.projectId)
+		const synced = await h.service.get(h.projectId, opened.id, h.admin)
+		// 雙方改成相同的內容：不是衝突，同步之後變更集相對新的 base 沒有差異（D221）。
+		expect(synced).toMatchObject({ conflicts: [], baseCommit: target, changedPaths: [] })
+		expect(git(h.clone, 'for-each-ref', `refs/specdesk/conflicts/${opened.id}/`).trim()).toBe('')
+		// 內容不同時照樣是衝突（D176）。
+		await writeLocale(h, opened.id, 'ja-JP')
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'workspace.json'), theirs.replace('zh-TW', 'ko-KR')))
 		await h.fetcher.fetchNow(h.projectId)
 		expect((await h.service.get(h.projectId, opened.id, h.admin)).conflicts.map(item => item.path)).toEqual(['workspace.json'])
 	})
@@ -1107,6 +1115,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(JSON.parse(await readFile(join(h.layout.root, after.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.restored')
 		expect(event?.details).toMatchObject({ source: 'salvage', salvaged: true })
+		expect((await store.get(h.projectId, opened.id))?.contentResetAt).toBeNull()
 	})
 
 	it('keeps a change set without any backup open with its title and creator, resets it to the target version and marks the content lost (D208)', async () => {
@@ -1122,6 +1131,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const lost = await h.service.get(h.projectId, opened.id, h.admin)
 		expect(lost).toMatchObject({ state: 'open', title: '沒有備份', targetBranch: 'main', createdBy: { accountId: h.admin.accountId }, draft: true, writeSequence: before.writeSequence + 1, baseCommit: upstream, headCommit: upstream, changedPaths: [], available: true })
 		expect(lost.contentLostAt).not.toBeNull()
+		expect((await store.get(h.projectId, opened.id))?.contentResetAt).not.toBeNull()
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.content_lost')
 		expect(event).toMatchObject({ target: { id: opened.id }, details: { source: 'none' } })
 	})
@@ -1459,7 +1469,29 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(after.contentLostAt).not.toBeNull()
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.content_lost')
 		expect(event?.details).toMatchObject({ source: 'salvage', lostConflicts: ['workspace.json'] })
+		// 變更集唯一的內容是衝突的資源，我方的版本找不到，保留的 worktree 也沒有別的差異可以採用：內容整個回到目標分支的版本（D208）。
+		const record = (await store.get(h.projectId, opened.id))!
+		expect(record.headCommit).toBe(record.baseCommit)
+		expect(record.contentResetAt).not.toBeNull()
 	})
+
+	it('records the content as reset to the target version when nothing is backed up and the kept worktree adopts nothing (D208, 23 §5.1)', async () => {
+		const h = await harness()
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const opened = await h.service.open(h.projectId, { title: 'nothing to salvage' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		// 進行中的寫入者沒有 config.write：clone 壞掉之後，保留的 worktree 的差異照他的權限重新檢查，什麼都採用不了（23 §5 第 5 點）。
+		const pm = await member(h.projectId, ['pm'])
+		await database.db.updateTable('change_sets').set({ pending_writer: JSON.stringify({ accountId: pm.accountId, via: '', displayName: 'pm', inserted: [] }) }).where('id', '=', opened.id).execute()
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const record = (await store.get(h.projectId, opened.id))!
+		expect(record.headCommit).toBe(record.baseCommit)
+		expect(record.contentLostAt).not.toBeNull()
+		expect(record.contentResetAt).not.toBeNull()
+		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.content_lost')
+		expect(event?.details).toMatchObject({ source: 'salvage', salvaged: false })
+	}, 60_000)
 
 	it('treats one unreadable backup ref as invalid without blocking the others (review M5)', async () => {
 		const h = await harness()
@@ -2109,12 +2141,12 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	 * 用服務的金鑰在遠端簽一個備份（服務推過、但本機和資料庫都不知道）：預設是 `of` 的後代、寫入序號加一；`detached`
 	 * 時 parent 只有 `of` 的 head（不接在備份鏈上），強制換掉遠端的 ref。
 	 */
-	function pushSignedDescendant(h: Harness, id: string, of: string, signer: BackupSigner = keyring.changeSetBackups, options: Readonly<{ sequenceDelta?: number; detached?: boolean }> = {}): string {
+	function pushSignedDescendant(h: Harness, id: string, of: string, signer: BackupSigner = keyring.changeSetBackups, options: Readonly<{ sequenceDelta?: number; detached?: boolean; project?: string }> = {}): string {
 		const delta = options.sequenceDelta ?? 1
 		const message = git(h.remote.path, 'show', '-s', '--format=%B', of).split('\n').filter(line => !line.startsWith('Specdesk-Signature:')).map(line => line.replace(/^Specdesk-Sequence: (\d+)$/u, (_, n: string) => `Specdesk-Sequence: ${Number(n) + delta}`)).join('\n').replace(/\n+$/u, '\n')
 		const tree = git(h.remote.path, 'rev-parse', `${of}^{tree}`).trim()
 		const parents = options.detached ? [git(h.remote.path, 'rev-parse', `${of}^1`).trim()] : [git(h.remote.path, 'rev-parse', `${of}^1`).trim(), of]
-		const commit = git(h.remote.path, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', signBackupMessage(signer, message, tree, parents)).trim()
+		const commit = git(h.remote.path, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', signBackupMessage({ signer, project: options.project ?? h.slug }, message, tree, parents)).trim()
 		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${id}`, commit)
 		return commit
 	}
@@ -2231,6 +2263,22 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect((await store.get(h.projectId, other.id))?.backupDivergedCommit).toBe(renamed)
 		expect((await store.get(h.projectId, third.id))?.backupDivergedCommit).toBe(otherSigned)
 		expect(thirdOurs).not.toBe(otherSigned)
+		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
+	}, 60_000)
+
+	it('does not adopt a newer backup the service signed for another project slug (D224)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'signed for another project' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const ours = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === ours, 'the backup to be recorded')
+		// 同一把平台金鑰、同一個變更集 ID、寫入序號也比較新，只有 slug 不同：擋下它的只能是簽章綁定的專案（D224）。
+		const foreign = pushSignedDescendant(h, opened.id, ours, keyring.changeSetBackups, { sequenceDelta: 5, detached: true, project: `${h.slug}-other` })
+		await quietly(async () => {
+			await h.service.rename(h.projectId, opened.id, 'signed for another project renamed', h.admin)
+			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupDivergedAt !== null, 'the divergence')
+		})
+		expect((await store.get(h.projectId, opened.id))?.backupDivergedCommit).toBe(foreign)
 		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
 	}, 60_000)
 

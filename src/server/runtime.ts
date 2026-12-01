@@ -12,7 +12,9 @@ import type { ProjectStateFlags } from '../platform/projects/state'
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
 import { diagnostics } from '../logging/diagnostics'
 import { accessStorePaths, realFuturePath } from './access/store'
-import { getApprovalStore, getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
+import { getApprovalStore, getBranchMergeStore, getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
+import { createBranchMergeService, type BranchMergeService } from './projects/branch-merges'
+import { deleteProjectBranchMergeRows, type BranchMergeStore } from '../platform/change-sets/branch-merges'
 import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tokens'
 import { createApprovalService, workspaceApprovalRules, type ApprovalService } from './projects/approvals'
 import { createChangeSetService, type ChangeSetService } from './projects/change-sets'
@@ -71,6 +73,8 @@ export type ServerRuntime = Readonly<{
 	approvals: ApprovalService
 	/** merge（P0-13，`projects/merge.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
 	merges: MergeService
+	/** 分支合併和建立長期分支（P0-14，`projects/branch-merges.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
+	branchMerges: BranchMergeService
 	/** 還沒有依專案區分的路由服務的專案（slug 或 ID）；沒有指定時是 undefined。 */
 	devProject?: string
 }>
@@ -110,6 +114,8 @@ export type ServerRuntimeOptions = Readonly<{
 	changeSetBackupDelayMs?: number
 	/** 核准的資料；預設是伺服器共用的那一份。 */
 	approvalStore?: () => Promise<ApprovalStore>
+	/** 分支合併的紀錄；預設是伺服器共用的那一份。 */
+	branchMergeStore?: () => Promise<BranchMergeStore>
 	/**
 	 * 核准規則的來源（測試用）；沒有給時讀目標分支上的 Workspace 設定（`workspaceSettings.readAt`，D124、D166）。
 	 */
@@ -144,6 +150,10 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		fetchNow: projectId => fetcher.fetchNow(projectId),
 		// 新變更集的預設目標分支照專案預設分支上的 Workspace 設定（D83、D166，P0-15）。
 		defaultTargetBranch: projectId => workspaceSettings.defaultTargetBranch(projectId),
+		// 變更集的目標分支要是長期分支（23 §5.1〔推得：D83〕），清單照專案預設分支上的設定（D166）。
+		longLivedBranches: projectId => workspaceSettings.longLivedBranches(projectId),
+		// 還原合併變更集的備份時照簽章重新找外部 commit（23 §5.1〔推得：D180、D216〕）。
+		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		// 備份的簽章（D210）用平台設定的 `SPECDESK_SECRET_KEY` 導出的子金鑰；推或驗證備份時才讀。
 		backupSigner: () => getPlatformConfig().secretKey.changeSetBackups,
 		...(options.git ? { git: options.git } : {}),
@@ -193,6 +203,24 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		...(options.git ? { git: options.git } : {}),
 	})
+	// 分支合併（P0-14）：排進 merge 的目的分支佇列（23 §5 第 6 點），合併變更集交給變更集服務。
+	const branchMerges: BranchMergeService = createBranchMergeService({
+		projects: projectService,
+		repositories,
+		changeSets: options.changeSetStore ?? getChangeSetStore,
+		branchMerges: options.branchMergeStore ?? getBranchMergeStore,
+		tokens: options.tokens ?? getTokenService,
+		changeSetService: () => changeSets,
+		workspaceSettings: () => workspaceSettings,
+		merges: () => merges,
+		dataDirectory,
+		writeGate,
+		gitLock,
+		allowLocalRemotes,
+		fetchNow: projectId => fetcher.fetchNow(projectId),
+		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
+		...(options.git ? { git: options.git } : {}),
+	})
 	const projects = createProjectRuntimeRegistry({
 		dataDirectory,
 		serverInstanceId,
@@ -217,6 +245,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// 失敗只記 log，不擋後面的步驟。
 		onFetched: async (projectId) => {
 			await merges.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: settling the merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
+			await branchMerges.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: settling the branch merges of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await workspaceSettings.afterFetch(projectId).catch((error: unknown) => diagnostics.warn(`specdesk: checking the Workspace of project ${projectId} after a fetch failed: ${error instanceof Error ? error.message : String(error)}`))
 			await changeSets.afterFetch(projectId)
 			await options.onFetched?.(projectId)
@@ -269,7 +298,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		},
 		// 刪除專案時刪掉它的 token（P0-07）、變更集（P0-11），以及 repo 設定和 Git 認證（P0-09，之後同一個 repo 可以重新
 		// 綁定，D136），29 §7。
-		deleteTables: [deleteProjectTokens, deleteProjectChangeSetRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
+		deleteTables: [deleteProjectTokens, deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
 		// 刪除專案先等進行中的 G0 步驟（驗證、clone）結束。
 		holdSetup: (projectId, run) => setup.lock(projectId, run),
 	}
@@ -303,6 +332,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		workspaceSettings,
 		approvals,
 		merges,
+		branchMerges,
 		...(options.devProject ? { devProject: options.devProject } : {}),
 	})
 	return current

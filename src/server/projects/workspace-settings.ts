@@ -17,6 +17,7 @@ import {
 	applySettingsChange,
 	initialWorkspaceSettings,
 	validateWorkspaceSettings,
+	workspaceSettingsWarnings,
 	WorkspaceSettingsError,
 	type PersonalTokenPolicy,
 	type WorkspaceSettings,
@@ -117,6 +118,8 @@ export type WorkspaceSettingsView = Readonly<{
 	phase: string
 	branch: string | null
 	read: WorkspaceSettingsRead
+	/** 不擋下的提醒（P0-14，`workspaceSettingsWarnings`）：設定合法時才有內容。 */
+	warnings: readonly Diagnostic[]
 }>
 
 export type WorkspaceSettingsServiceOptions = Readonly<{
@@ -141,6 +144,11 @@ export type WorkspaceSettingsService = Readonly<{
 	projectSettings(projectId: string): Promise<WorkspaceSettingsRead>
 	personalTokenPolicy(projectId: string, options?: Readonly<{ wait?: boolean }>): Promise<PersonalTokenPolicy>
 	defaultTargetBranch(projectId: string): Promise<string | undefined>
+	/**
+	 * 長期分支的樣式（D83、D189）：專案預設分支上設定的 `branches.longLived`（D166）。還沒有 Workspace、或設定讀不到、不合法時只有
+	 * 專案預設分支算長期分支：修正設定的變更集以預設分支為目標，照樣開得了、merge 得了。呼叫端**不能**持有 git 鎖。
+	 */
+	longLivedBranches(projectId: string): Promise<readonly string[]>
 	detectInitialized(projectId: string): Promise<boolean>
 	afterFetch(projectId: string): Promise<void>
 	invalidate(projectId: string): void
@@ -339,6 +347,18 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 	}
 
+	async function longLivedBranches(projectId: string): Promise<readonly string[]> {
+		const fallback = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
+		try {
+			const read = await projectSettings(projectId)
+			if (read.state === 'valid') return read.settings.branches.longLived
+		}
+		catch (error) {
+			log.warn(`specdesk: could not read the long-lived branches of project ${projectId}; only the default branch counts as one: ${error instanceof Error ? error.message : String(error)}`)
+		}
+		return fallback === null ? [] : [fallback]
+	}
+
 	/** 專案預設分支上出現 Workspace 時轉成正常。一律重新讀（不用快取），遠端追蹤分支被移動過也看得到。 */
 	async function detectInitialized(projectId: string): Promise<boolean> {
 		const projects = await options.projects()
@@ -396,14 +416,14 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		if (viewOptions.branch !== undefined && viewOptions.branch !== '') {
 			if (typeof viewOptions.branch !== 'string') throw new WorkspaceSettingsError('workspace.invalid_change', 'branch is a branch name.')
 			const read = await readAt(projectId, { branch: viewOptions.branch })
-			return { phase, branch: viewOptions.branch, read }
+			return { phase, branch: viewOptions.branch, read, warnings: read.state === 'valid' ? workspaceSettingsWarnings(read.settings) : [] }
 		}
 		const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
 		const read = await projectSettings(projectId)
 		// 正常的專案預設分支上 Workspace 不見了：當成設定無效，標出來（23 §2〔推得：D166、D181〕）。
 		if (phase !== 'uninitialized' && read.state === 'absent')
-			return { phase, branch, read: { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [{ code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set.' }] } }
-		return { phase, branch, read }
+			return { phase, branch, read: { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [{ code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set.' }] }, warnings: [] }
+		return { phase, branch, read, warnings: read.state === 'valid' ? workspaceSettingsWarnings(read.settings) : [] }
 	}
 
 	async function inspectEngine(engine: Readonly<{ workspace: Pick<FileNativePersistence['workspace'], 'readInspected'> }>): Promise<ChangeSetWorkspaceSettings & { resource?: JsonObject }> {
@@ -479,5 +499,5 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 	}
 
-	return Object.freeze({ readAt, projectSettings, personalTokenPolicy, defaultTargetBranch, detectInitialized, afterFetch, invalidate, view, readInChangeSet, configure })
+	return Object.freeze({ readAt, projectSettings, personalTokenPolicy, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, view, readInChangeSet, configure })
 }

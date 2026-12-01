@@ -2,6 +2,7 @@ import { diagnostics } from '../logging/diagnostics'
 import { AuditQueryError } from '../platform/accounts/audit'
 import { AccountError } from '../platform/accounts/service'
 import { APPROVAL_ERROR_HTTP_STATUS, ApprovalError } from '../platform/change-sets/approvals'
+import { BRANCH_MERGE_ERROR_HTTP_STATUS, BranchMergeError } from '../platform/change-sets/branch-merges'
 import { MERGE_ERROR_HTTP_STATUS, MergeError } from '../platform/change-sets/merge'
 import { CHANGE_SET_ERROR_HTTP_STATUS, ChangeSetError } from '../platform/change-sets/store'
 import { PROJECT_ERROR_HTTP_STATUS, ProjectError } from '../platform/projects/service'
@@ -66,6 +67,23 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 				code: error.code,
 				message: error.message,
 				...(error.failure !== undefined ? { failure: error.failure } : {}),
+				diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }],
+			},
+		}
+	}
+	if (error instanceof BranchMergeError) {
+		// 分支模型（P0-14）的錯誤：限制沒有通過時帶每一項的診斷；同一組有開啟中的合併變更集時帶它的 ID；結果不明時帶記下的來源 commit；
+		// push、fetch 失敗只帶分類（D205）。
+		const status = BRANCH_MERGE_ERROR_HTTP_STATUS[error.code]
+		return {
+			status,
+			body: {
+				status: status === 403 || status === 409 ? 'blocked' : 'invalid',
+				code: error.code,
+				message: error.message,
+				...(error.failure !== undefined ? { failure: error.failure } : {}),
+				...(error.changeSetId !== undefined ? { changeSetId: error.changeSetId } : {}),
+				...(error.recordedSourceCommit !== undefined ? { recordedSourceCommit: error.recordedSourceCommit } : {}),
 				diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }],
 			},
 		}
