@@ -75,8 +75,8 @@ export function changeEventsForCommit(changes: readonly CommittedResourceChange[
 }
 
 /**
- * Publishes every committed canonical write of `persistence`, from `/api/*` and `/mcp` alike, since
- * both commit through the same persistence in this process (Rule 01a11485-f3bb-760b-9132-0e8c2f6bbf43).
+ * Publishes every committed canonical write of `persistence` (the transitional `/api/*` routes), since
+ * they commit through the same persistence in this process (Rule 01a11485-f3bb-760b-9132-0e8c2f6bbf43).
  */
 export function publishCommits(bus: ChangeEventBus, persistence: Readonly<{ onCanonicalCommit(listener: (changes: readonly CommittedResourceChange[]) => void): () => void }>): () => void {
 	return persistence.onCanonicalCommit((changes) => {

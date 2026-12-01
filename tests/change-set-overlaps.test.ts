@@ -42,4 +42,21 @@ describe('the early hint (23 §4 第 3 點)', () => {
 		await finder.overlapsOf('p', record('a', { headCommit: 'head-a2' }))
 		expect(calls - first).toBe(3)
 	})
+
+	it('keys the remembered files by the Workspace path too (review)', async () => {
+		let calls = 0
+		let scope = '.specdesk'
+		const finder = createOverlapFinder({
+			openChangeSets: async () => [record('a'), record('b')],
+			changedPaths: async () => { calls += 1; return ['workspace.json'] },
+			scopeOf: async () => scope,
+		})
+		await finder.overlapsOf('p', record('a'))
+		expect(calls).toBe(2)
+		await finder.overlapsOf('p', record('a'))
+		expect(calls).toBe(2)
+		scope = 'spec'
+		await finder.overlapsOf('p', record('a'))
+		expect(calls).toBe(4)
+	})
 })

@@ -306,12 +306,6 @@
         "lastUsed": "Last used"
       }
     },
-    "mcpAttempts": {
-      "title": "MCP clients without a token",
-      "description": "{n} request to /mcp had no valid token. The latest came {time} from {agent}. | {n} requests to /mcp had no valid token. The latest came {time} from {agent}.",
-      "action": "Create an agent token",
-      "unknownAgent": "an unnamed client"
-    },
     "label": {
       "custom": "Custom"
     },

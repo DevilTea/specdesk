@@ -27,8 +27,8 @@ import type { Principal } from './principal'
 import { ProjectStateError, type ProjectStateFlags, type ProjectStateRefusalCode } from '../../platform/projects/state'
 
 /**
- * The principal-scoped facade over the selected-Workspace application session. Both transports
- * (`/api/*` and `/mcp`) build one per request from the authenticated principal; it authorizes
+ * The principal-scoped facade over the selected-Workspace application session. The transitional `/api/*` routes
+ * build one per request (P0-17's MCP endpoint calls the project services instead) from the authenticated principal; it authorizes
  * against the permission keys and checks or takes agent edit leases before every domain write
  * (accepted identity decisions 5, 6, 7 and 11).
  *

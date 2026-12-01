@@ -163,15 +163,15 @@ try {
 	const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
 	const anonymousMcp = await fetch(`http://${host}:${port}/projects/smoke/mcp`, { method: 'POST', headers: mcpHeaders, body: mcpInit })
 	if (anonymousMcp.status !== 401 || anonymousMcp.headers.get('www-authenticate') !== 'Bearer realm="specdesk"')
-		throw new Error(`/mcp without a token returned HTTP ${anonymousMcp.status}, expected 401 with WWW-Authenticate.`)
+		throw new Error(`/projects/smoke/mcp without a token returned HTTP ${anonymousMcp.status}, expected 401 with WWW-Authenticate.`)
 	const foreignMcp = await fetch(`http://${host}:${port}/projects/smoke/mcp`, { method: 'POST', headers: { ...mcpHeaders, authorization: `Bearer ${foreignToken}` }, body: mcpInit })
 	if (foreignMcp.status !== 401 || !(await foreignMcp.json()).message?.includes('belongs to another project'))
-		throw new Error(`/mcp with another project's token returned HTTP ${foreignMcp.status}, expected 401 naming another project.`)
+		throw new Error(`/projects/smoke/mcp with another project's token returned HTTP ${foreignMcp.status}, expected 401 naming another project.`)
 	const tokenMcp = await fetch(`http://${host}:${port}/projects/smoke/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...auth }, body: mcpInit })
-	if (tokenMcp.status !== 200) throw new Error(`/mcp with a project token returned HTTP ${tokenMcp.status}.`)
+	if (tokenMcp.status !== 200) throw new Error(`/projects/smoke/mcp with a project token returned HTTP ${tokenMcp.status}.`)
 	// MCP 只接受 Bearer token（D186）：session cookie 不算。
 	const cookieMcp = await fetch(`http://${host}:${port}/projects/smoke/mcp`, { method: 'POST', headers: { ...mcpHeaders, cookie: sessions.get('smoke-agent'), origin: `http://${host}:${port}` }, body: mcpInit })
-	if (cookieMcp.status !== 401) throw new Error(`/mcp with only a session cookie returned HTTP ${cookieMcp.status}, expected 401.`)
+	if (cookieMcp.status !== 401) throw new Error(`/projects/smoke/mcp with only a session cookie returned HTTP ${cookieMcp.status}, expected 401.`)
 	// 過渡期的 /mcp 移除了（P0-17），回 404 指向依專案的端點。
 	const removedMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...auth }, body: mcpInit })
 	if (removedMcp.status !== 404 || (await removedMcp.json()).code !== 'request.not_found') throw new Error(`The removed /mcp returned HTTP ${removedMcp.status}, expected 404 request.not_found.`)
@@ -530,7 +530,7 @@ async function smokeConfiguredOrigins() {
 		else {
 			console.log('Configured-origin smoke: no non-loopback IPv4 interface, so the loopback-Host-from-a-network-peer check was skipped.')
 		}
-		console.log(`Configured-origin smoke: specdesk dev --host 0.0.0.0 printed the loopback URL, both origins, the plaintext warning and how to create the first platform administrator; Host and Origin gating, /mcp event streams and password sign-in work through a Host-forwarding proxy${tls ? ' (TLS-terminating for the https origin)' : ''}; the http origin refuses roster administration, the https origin sets Secure and serves it and platform administration; sessions stay on their origin; the account CLI works while the server runs.`)
+		console.log(`Configured-origin smoke: specdesk dev --host 0.0.0.0 printed the loopback URL, both origins, the plaintext warning and how to create the first platform administrator; Host and Origin gating, the project MCP endpoint's event streams and password sign-in work through a Host-forwarding proxy${tls ? ' (TLS-terminating for the https origin)' : ''}; the http origin refuses roster administration, the https origin sets Secure and serves it and platform administration; sessions stay on their origin; the account CLI works while the server runs.`)
 	}
 	finally {
 		await stopChild(cli)

@@ -40,7 +40,8 @@ import { diagnostics } from '../../logging/diagnostics'
  * - token 的名冊 key 從它這次請求有效的專案權限推出來（`transitional-keys.ts`）；開著的事件串流和編輯租約用記住的
  *   key（{@link AccessService.refreshTokens} 定期重新計算），寫入閘門在寫入前另外從資料庫重新檢查。
  */
-export type AuthSurface = 'api' | 'mcp'
+/** 過渡期的 `/api/*` 路由。MCP 從 P0-17 起在 `/projects/<slug>/mcp`，不經過這裡（`access/http.ts` 的 `projectMcpPrincipal`）。 */
+export type AuthSurface = 'api'
 
 /** The origin a request's `Host` matched (see `MatchedOrigin` in `src/server/loopback-guard.ts`). */
 export type RequestOrigin = Readonly<{ origin: string; loopbackHost: boolean }>
@@ -73,8 +74,6 @@ export type AuthResult = Readonly<{ ok: true; principal: MemberPrincipal | Syste
 /** What an access change touched: `roster` when members, their kinds or their keys changed. */
 export type AccessChange = Readonly<{ roster: boolean }>
 
-/** A rejected `/mcp` attempt, with the origin its `Host` matched (Rule 01a11485-ed7e-7866-bec2-6deca0ec6cb1). */
-export type McpAttempt = Readonly<{ at: string; userAgent: string; origin: string; code: AuthFailureCode }>
 
 /**
  * 這個專案的 token 驗證（P0-07），已經綁定專案 ID：`verify` 是 `platform-tokens.ts` 的 `verifyProjectToken`（先驗證，只有
@@ -102,11 +101,10 @@ export type AccessServiceOptions = Readonly<{
 	tokens?: ProjectTokenAuthenticator
 }>
 
-const MAX_MCP_ATTEMPTS = 50
 /** 記住的 token 超過這個數量時，整批重新檢查一次（清掉過期和失效的）。 */
 export const MAX_TRACKED_TOKENS = 1000
 
-/** 建立 token 的說明（MCP 和 API 的 401 訊息）。 */
+/** 建立 token 的說明（API 的 401 訊息）。 */
 export const CREATE_TOKEN_HINT = 'Create a token for this project in the Workbench (or POST /api/projects/<slug>/tokens while signed in) and send it as `Authorization: Bearer <token>`.'
 
 export class AccessService {
@@ -118,8 +116,6 @@ export class AccessService {
 	/** 驗證過的 token 現在的名冊 key（開著的事件串流和編輯租約用）；token 失效時刪掉。 */
 	private readonly tokenKeys = new Map<string, readonly PermissionKey[]>()
 	private pruning = false
-	private readonly attempts: McpAttempt[] = []
-	private attemptCount = 0
 	readonly captureCredential: string
 	private readonly readPresets: () => Promise<readonly LabelPreset[]>
 	private readonly changeListeners = new Set<(change: AccessChange) => void>()
@@ -271,42 +267,21 @@ export class AccessService {
 		return result
 	}
 
-	private invalid(surface: AuthSurface, message?: string): AuthFailure {
+	private invalid(message?: string): AuthFailure {
 		return {
 			ok: false,
 			status: 401,
 			code: 'auth.invalid_credential',
-			message: message ?? (surface === 'mcp'
-				? `The bearer token is malformed, unknown, expired or revoked. ${CREATE_TOKEN_HINT}`
-				: 'The credential is malformed, unknown, expired or revoked. Sign in again, or create a new token.'),
+			message: message ?? 'The credential is malformed, unknown, expired or revoked. Sign in again, or create a new token.',
 		}
 	}
 
-	private required(surface: AuthSurface): AuthFailure {
-		return {
-			ok: false,
-			status: 401,
-			code: 'auth.required',
-			message: surface === 'mcp'
-				? `/mcp requires a bearer token. ${CREATE_TOKEN_HINT}`
-				: 'Sign in to the specdesk Workbench, or send Authorization: Bearer <token>.',
-		}
+	private required(): AuthFailure {
+		return { ok: false, status: 401, code: 'auth.required', message: 'Sign in to the specdesk Workbench, or send Authorization: Bearer <token>.' }
 	}
 
-	private recordMcpAttempt(code: AuthFailureCode, userAgent: string | undefined, origin: RequestOrigin | undefined): void {
-		this.attemptCount += 1
-		this.attempts.push({ at: new Date(this.now()).toISOString(), userAgent: (userAgent ?? '').slice(0, 200), origin: origin?.origin ?? '', code })
-		if (this.attempts.length > MAX_MCP_ATTEMPTS) this.attempts.splice(0, this.attempts.length - MAX_MCP_ATTEMPTS)
-	}
-
-	mcpAttempts(): Readonly<{ total: number; recent: readonly McpAttempt[] }> {
-		return { total: this.attemptCount, recent: [...this.attempts].reverse() }
-	}
-
-	async authenticate(input: AuthenticateInput): Promise<AuthResult> {
-		const result = await this.authenticateInner(input)
-		if (!result.ok && input.surface === 'mcp') this.recordMcpAttempt(result.code, input.userAgent, input.origin)
-		return result
+	authenticate(input: AuthenticateInput): Promise<AuthResult> {
+		return this.authenticateInner(input)
 	}
 
 	private rateLimited(seconds: number): AuthFailure {
@@ -321,26 +296,23 @@ export class AccessService {
 			// 形狀不對的 Authorization 也算一次猜測。
 			const verified = this.tokenAuth ? await this.tokenAuth.verify('', clientAddress) : undefined
 			if (verified && !verified.ok && verified.reason === 'rate_limited') return this.rateLimited(verified.retryAfterSeconds)
-			return this.invalid(input.surface)
+			return this.invalid()
 		}
 		if (bearer.value === undefined) {
 			// 名冊的 cookie 只剩程序內的系統憑證會用；舊的名冊 session（P0-05 之前）不再能登入，回應時清掉它。
-			const cookie = input.surface === 'api' ? readCookie(input.cookieHeader, this.cookieName) : undefined
-			if (cookie === undefined) return this.required(input.surface)
+			const cookie = readCookie(input.cookieHeader, this.cookieName)
+			if (cookie === undefined) return this.required()
 			const system = this.system.get(cookie)
 			if (system) return { ok: true, principal: system }
 			return { ok: false, status: 401, code: 'auth.invalid_credential', message: 'Workspace roster sessions were replaced by platform accounts. Sign in again.', clearCookie: true }
 		}
 		const presented = bearer.value
 
-		// System credentials: in-memory, read routes only, never on /mcp. They are exact in-process
-		// secrets, so the per-address limiter (shared by every loopback client) never blocks them.
+		// System credentials: in-memory, read routes only (the MCP endpoint takes only project tokens). They are exact
+		// in-process secrets, so the per-address limiter (shared by every loopback client) never blocks them.
 		const system = this.system.get(presented)
-		if (system) {
-			if (input.surface === 'mcp') return this.invalid(input.surface)
-			return { ok: true, principal: system }
-		}
-		if (!this.tokenAuth) return this.invalid(input.surface)
+		if (system) return { ok: true, principal: system }
+		if (!this.tokenAuth) return this.invalid()
 		const result = await this.tokenAuth.verify(presented, clientAddress)
 		if (!result.ok) {
 			if (result.reason === 'rate_limited') return this.rateLimited(result.retryAfterSeconds)
@@ -349,7 +321,7 @@ export class AccessService {
 				this.reconcileLeases()
 				this.noticeChange(false)
 			}
-			return this.invalid(input.surface, tokenFailureMessage(result.reason))
+			return this.invalid(tokenFailureMessage(result.reason))
 		}
 		const principal = this.tokenAuth.principal(result.identity, await this.presets())
 		this.tokenKeys.set(result.identity.tokenId, principal.keys)
@@ -382,7 +354,7 @@ export class AccessService {
 			unlinked.length > 0
 				? `  2. Link it to the existing manager: specdesk member set ${unlinked[0]!.nickname} --account <username> --workspace ${root}`
 				: `  2. Give it every key in this Workspace: specdesk member add <nick> --account <username> --all-keys --workspace ${root}`,
-			'/mcp requires a token of this project. For an agent: sign in to the Workbench as a project member and create an Agent token',
+			'The MCP endpoint /projects/<slug>/mcp requires a token of that project. For an agent: sign in to the Workbench as a project member and create an Agent token',
 			'  (POST /api/projects/<slug>/tokens with { "name": "...", "type": "agent", "expiresAt": "..." }).',
 			'Moved, renamed, or a git worktree? Reuse the old roster instead:',
 			`  specdesk access copy --from <old-dir> --workspace ${root} --replace`,

@@ -12,6 +12,9 @@ import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
 import tokenDeleteRoute from '../server/api/projects/[slug]/tokens/[tokenId].delete'
 import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
 import changeSetGetRoute from '../server/api/projects/[slug]/change-sets/[changeSetId].get'
+import changeSetPatchRoute from '../server/api/projects/[slug]/change-sets/[changeSetId].patch'
+import readyRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/ready.post'
+import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { listAudit } from '../src/platform/accounts/audit'
@@ -23,7 +26,7 @@ import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { MCP_BODY_MAX_BYTES } from '../src/server/mcp-http'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
-import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
+import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
@@ -64,7 +67,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 	let ready: G0Project
 
 	async function call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Readonly<{ status: number; headers: Headers; body: Json }>> {
-		const response = await fetch(`${origin}${path}`, { method, headers, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) })
+		const payload: BodyInit | undefined = body === undefined ? undefined : typeof body === 'string' ? body : body instanceof Uint8Array ? new Blob([new Uint8Array(body)]) : JSON.stringify(body)
+		const response = await fetch(`${origin}${path}`, { method, headers, ...(payload === undefined ? {} : { body: payload }) })
 		const text = await response.text()
 		return { status: response.status, headers: response.headers, body: text === '' ? {} : jsonRpcOf(text) }
 	}
@@ -125,6 +129,9 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.delete('/api/projects/:slug/tokens/:tokenId', tokenDeleteRoute)
 		router.post('/api/projects/:slug/change-sets', changeSetsPostRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId', changeSetGetRoute)
+		router.patch('/api/projects/:slug/change-sets/:changeSetId', changeSetPatchRoute)
+		router.post('/api/projects/:slug/change-sets/:changeSetId/ready', readyRoute)
+		router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -215,11 +222,77 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(mcp.isError).toBe(true)
 			expect(mcp.body).toEqual(http.body)
 			expect(mcp.body).toMatchObject({ code: 'auth.scope_denied' })
-			// 輸入不合法：和 HTTP 一樣是 malformed_payload。
-			const malformed = await tool(client, 'open_change_set', { title: 'x', extra: 1 })
-			expect(malformed).toMatchObject({ isError: true, body: { code: 'malformed_payload', diagnostics: [expect.objectContaining({ code: 'transport.malformed_payload' })] } })
+			// 輸入不合法：和 HTTP 的 body 一模一樣（每個問題一個診斷，帶 JSON Pointer）。
+			const httpMalformed = await call('POST', `/api/projects/${fresh.slug}/change-sets`, { 'authorization': `Bearer ${reader.secret}`, 'content-type': 'application/json' }, { title: 1, extra: 1 })
+			expect(httpMalformed.status).toBe(400)
+			const malformed = await tool(client, 'open_change_set', { title: 1, extra: 1 })
+			expect(malformed.isError).toBe(true)
+			expect(malformed.body).toEqual(httpMalformed.body)
+			expect(malformed.body.diagnostics.map((item: Json) => item.path)).toEqual(['/title', '/'])
 			// 不存在的變更集：和 HTTP 一樣的代碼。
 			expect(await tool(client, 'get_change_set', { changeSetId: '0193a1b2-0000-7000-8000-000000000000' })).toMatchObject({ isError: true, body: { code: 'change_set.not_found' } })
+		}
+		finally { await client.close() }
+	})
+
+	it('lets a token rename, mark ready or abandon only with a write permission, or changeset.merge where the action takes it (22 §1.2〔推得：D198〕)', async () => {
+		const opened = await call('POST', `/api/projects/${fresh.slug}/change-sets`, adminHeaders, { title: '作者的動作' })
+		const changeSetId = opened.body.changeSet.id as string
+		const base = `/api/projects/${fresh.slug}/change-sets/${changeSetId}`
+		const bearer = (secret: string) => ({ 'authorization': `Bearer ${secret}`, 'content-type': 'application/json' })
+		// 選定權限是空的 Agent token（擁有者是建立者）：HTTP 和 MCP 都拒絕，清單裡也沒有這三個工具。
+		const empty = await createToken(fresh.slug, adminHeaders, { permissions: [] })
+		const httpRefusals = [
+			await call('PATCH', base, bearer(empty.secret), { title: '唯讀 token 改的' }),
+			await call('POST', `${base}/ready`, bearer(empty.secret)),
+			await call('POST', `${base}/abandon`, bearer(empty.secret)),
+		]
+		for (const refusal of httpRefusals) expect(refusal).toMatchObject({ status: 403, body: { code: 'auth.scope_denied' } })
+		const client = await connect(fresh.slug, empty.secret)
+		try {
+			const names = await toolNames(client)
+			for (const name of ['rename_change_set', 'mark_change_set_ready', 'abandon_change_set']) expect(names).not.toContain(name)
+			const mcpRefusals = [
+				await tool(client, 'rename_change_set', { changeSetId, title: '唯讀 token 改的' }),
+				await tool(client, 'mark_change_set_ready', { changeSetId }),
+				await tool(client, 'abandon_change_set', { changeSetId }),
+			]
+			expect(mcpRefusals.map(item => item.body)).toEqual(httpRefusals.map(item => item.body))
+		}
+		finally { await client.close() }
+		expect((await call('GET', base, adminHeaders)).body.changeSet).toMatchObject({ title: '作者的動作', draft: true, state: 'open' })
+		// 只有 changeset.merge 的個人 token：改標題和放棄接受它，標成可以審查不接受。
+		const merger = await createToken(fresh.slug, adminHeaders, { type: 'personal', permissions: ['changeset.merge'] })
+		const mergeClient = await connect(fresh.slug, merger.secret)
+		try {
+			const names = await toolNames(mergeClient)
+			expect(names).toEqual(expect.arrayContaining(['rename_change_set', 'abandon_change_set']))
+			expect(names).not.toContain('mark_change_set_ready')
+			expect(await tool(mergeClient, 'rename_change_set', { changeSetId, title: 'merge 權限改的' })).toMatchObject({ isError: false, body: { changeSet: { title: 'merge 權限改的' } } })
+			expect(await tool(mergeClient, 'mark_change_set_ready', { changeSetId })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied' } })
+		}
+		finally { await mergeClient.close() }
+		// 有撰寫權限的 token 可以；在 Workbench 登入的人不受這條限制。
+		const writer = await createToken(fresh.slug, adminHeaders, { permissions: ['config.write'] })
+		expect((await call('POST', `${base}/ready`, bearer(writer.secret))).body.changeSet).toMatchObject({ draft: false })
+		expect((await call('PATCH', base, adminHeaders, { title: '登入的人改的' })).body.changeSet).toMatchObject({ title: '登入的人改的' })
+		expect((await call('POST', `${base}/abandon`, bearer(merger.secret))).body.changeSet).toMatchObject({ state: 'abandoned' })
+	})
+
+	it('serves the slug only, and names the project by its slug from the database (29 §1, §3, D196)', async () => {
+		const token = await createToken(fresh.slug, adminHeaders, { permissions: ['config.write'] })
+		const auth = { ...mcpHeaders, authorization: `Bearer ${token.secret}` }
+		const byId = await call('POST', `/projects/${fresh.projectId}/mcp`, auth, toolCall('get_identity', {}))
+		const unknown = await call('POST', '/projects/no-such-project/mcp', auth, toolCall('get_identity', {}))
+		expect(byId.status).toBe(401)
+		expect(byId.body).toEqual(unknown.body)
+		// 百分比編碼的 slug 還是同一個專案；身分和說明裡的是資料庫的 slug。
+		const encoded = [...fresh.slug].map(character => `%${character.charCodeAt(0).toString(16).padStart(2, '0')}`).join('')
+		const client = new Client({ name: 'specdesk-p017-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+		await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/projects/${encoded}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token.secret}` } } }))
+		try {
+			expect(client.getInstructions()).toContain(`specdesk project ${fresh.slug},`)
+			expect((await tool(client, 'get_identity')).body.project).toMatchObject({ id: fresh.projectId, slug: fresh.slug })
 		}
 		finally { await client.close() }
 	})
@@ -267,26 +340,37 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		await (await getPlatformDatabase()).db.updateTable('project_tokens').set({ expires_at: Date.now() - 1000 }).where('id', '=', expired.id).execute()
 		expect(await raw(expired.secret, toolCall('get_identity', {}))).toMatchObject({ status: 401, body: { code: 'auth.invalid_credential' } })
 
-		// 寫入進行中撤銷：請求已經通過驗證、在寫入閘門前等待；撤銷之後放行，服務在閘門裡重新檢查 token，寫入不落地。
+		// 寫入進行中撤銷：寫入閘門先被佔住；服務在閘門外第一次重新檢查 token（成功）之後才撤銷，再放開閘門。所以拒絕一定來自
+		// 閘門裡的那一次重新檢查，寫入不落地。
 		const inflight = await createToken(fresh.slug, settings.headers, { permissions: ['config.write'] })
-		// 變更集由別人開：這個 token 第一次被用到的就是下面那次寫入（驗證成功時才記下 last_used_at）。
 		const opened = await call('POST', `/api/projects/${fresh.slug}/change-sets`, adminHeaders, { title: '進行中撤銷' })
 		const changeSetId = opened.body.changeSet.id as string
-		const db = (await getPlatformDatabase()).db
 		const runtime = getServerRuntime()
-		let pending: Promise<Readonly<{ status: number; body: Json }>> | undefined
-		await runtime.writeGate.exclusive(fresh.projectId, async () => {
-			pending = raw(inflight.secret, toolCall('update_workspace_settings', { changeSetId, change: { op: 'initialize' } }))
-			// 驗證成功時記下 last_used_at：等到它，請求就已經過了驗證。
-			let authenticated = false
-			for (let attempt = 0; attempt < 500 && !authenticated; attempt++) {
-				const row = await db.selectFrom('project_tokens').select('last_used_at').where('id', '=', inflight.id).executeTakeFirstOrThrow()
-				authenticated = row.last_used_at !== null
-				if (!authenticated) await new Promise(resolve => setTimeout(resolve, 10))
+		const tokens = await getTokenService()
+		const recheck = tokens.recheck.bind(tokens)
+		const rechecks: boolean[] = []
+		let firstRecheck!: () => void
+		const firstRecheckPassed = new Promise<void>((resolve) => { firstRecheck = resolve })
+		tokens.recheck = async (tokenId, projectId) => {
+			const result = await recheck(tokenId, projectId)
+			if (tokenId === inflight.id) {
+				rechecks.push(result.ok)
+				if (result.ok) firstRecheck()
 			}
-			expect(authenticated).toBe(true)
-			expect((await call('DELETE', `/api/projects/${fresh.slug}/tokens/${inflight.id}`, settings.headers)).status).toBe(200)
-		})
+			return result
+		}
+		let pending: Promise<Readonly<{ status: number; body: Json }>> | undefined
+		try {
+			await runtime.writeGate.exclusive(fresh.projectId, async () => {
+				pending = raw(inflight.secret, toolCall('update_workspace_settings', { changeSetId, change: { op: 'initialize' } }))
+				await firstRecheckPassed
+				expect((await call('DELETE', `/api/projects/${fresh.slug}/tokens/${inflight.id}`, settings.headers)).status).toBe(200)
+			})
+			await pending
+		}
+		finally { delete (tokens as { recheck?: unknown }).recheck }
+		// 閘門外的那一次通過、閘門裡的那一次失敗。
+		expect(rechecks).toEqual([true, false])
 		const outcome = await pending!
 		expect(outcome.status).toBe(200)
 		expect(outcome.body).toMatchObject({ result: { isError: true, structuredContent: { code: 'project.not_found' } } })
@@ -320,20 +404,55 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		expect(get.headers.get('allow')).toBe('POST')
 		expect((await call('POST', path, auth, `[${toolCall('get_identity', {})}]`))).toMatchObject({ status: 400, body: { error: { code: -32600 } } })
 		expect((await call('POST', path, auth, JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'subscriptions/listen', params: {} })))).toMatchObject({ status: 200, body: { id: 3, error: { code: -32601, message: expect.stringContaining('does not offer subscriptions') } } })
+		// 解析不了、不是一個物件：不交給 SDK。
+		expect(await call('POST', path, auth, '{"jsonrpc":')).toMatchObject({ status: 400, body: { error: { code: -32700 } } })
+		expect(await call('POST', path, auth, '"tools/list"')).toMatchObject({ status: 400, body: { error: { code: -32600 } } })
+		expect(await call('POST', path, auth, Buffer.from([0x7B, 0xFF, 0x7D]))).toMatchObject({ status: 400, body: { error: { code: -32700 } } })
 		const oversized = toolCall('open_change_set', { title: 'x'.repeat(MCP_BODY_MAX_BYTES) })
 		expect(await call('POST', path, auth, oversized)).toMatchObject({ status: 413, body: { code: 'request.too_large' } })
-		// Content-Length 沒有寫（chunked）也一樣讀到上限就停。
-		const chunked = await new Promise<number>((resolve, reject) => {
-			const url = new URL(`${origin}${path}`)
-			const req = httpRequest({ host: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: { ...auth, 'transfer-encoding': 'chunked' } }, (res) => {
+		expect((await call('POST', path, auth, oversized)).headers.get('connection')).toBe('close')
+		expect((await call('POST', path, auth, toolCall('get_identity', {}))).status).toBe(200)
+	})
+
+	it('answers an oversized body with 413 even when the client keeps sending, chunked or not (review: drain before closing)', async () => {
+		const token = await createToken(fresh.slug, adminHeaders, { permissions: ['config.write'] })
+		const url = new URL(`${origin}/projects/${fresh.slug}/mcp`)
+		const auth = { ...mcpHeaders, authorization: `Bearer ${token.secret}` }
+		// 新的連線（agent: false）、chunked 或宣告了長度，body 比上限多 1 MiB：每一次都要收到 413，不是 EPIPE 或 ECONNRESET。
+		const send = (chunked: boolean) => new Promise<string>((resolve) => {
+			const total = MCP_BODY_MAX_BYTES + 1024 * 1024
+			const headers = chunked ? { ...auth, 'transfer-encoding': 'chunked' } : { ...auth, 'content-length': String(total) }
+			const req = httpRequest({ agent: false, host: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers }, (res) => {
 				res.resume()
-				res.on('end', () => resolve(res.statusCode ?? 0))
+				res.on('end', () => resolve(`status ${res.statusCode} ${res.headers.connection}`))
 			})
-			req.on('error', reject)
-			for (let index = 0; index < 5; index++) req.write('x'.repeat(1024 * 1024))
+			req.on('error', error => resolve(`error ${(error as NodeJS.ErrnoException).code}`))
+			const chunk = Buffer.alloc(1024 * 1024, 0x78)
+			for (let sent = 0; sent < total; sent += chunk.length) req.write(chunk)
 			req.end()
 		})
-		expect(chunked).toBe(413)
+		const outcomes: string[] = []
+		for (let round = 0; round < 10; round++) outcomes.push(await send(true), await send(false))
+		expect(outcomes).toEqual(Array.from({ length: 20 }, () => 'status 413 close'))
+	})
+
+	it('parses the body once: a byte order mark does not smuggle a batch or a subscription past the checks (review)', async () => {
+		const token = await createToken(fresh.slug, adminHeaders, { permissions: ['config.write'] })
+		const path = `/projects/${fresh.slug}/mcp`
+		const auth = { ...mcpHeaders, authorization: `Bearer ${token.secret}` }
+		const bom = '\uFEFF'
+		const before = (await call('POST', path, auth, toolCall('list_change_sets', {}))).body.result.structuredContent.changeSets.length as number
+		const batch = await call('POST', path, auth, bom + JSON.stringify([JSON.parse(toolCall('open_change_set', { title: 'smuggled 1' }, 1)), JSON.parse(toolCall('open_change_set', { title: 'smuggled 2' }, 2))]))
+		expect(batch).toMatchObject({ status: 400, body: { error: { code: -32600 } } })
+		expect((await call('POST', path, auth, toolCall('list_change_sets', {}))).body.result.structuredContent.changeSets).toHaveLength(before)
+		// 新版協定的 subscriptions/listen：被拒絕，回應結束（不是開著的 SSE 串流）。
+		const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} }
+		const listen = bom + JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'subscriptions/listen', params: { _meta: meta, notifications: { toolsListChanged: true } } })
+		const refused = await call('POST', path, { ...auth, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen' }, listen)
+		expect(refused).toMatchObject({ status: 200, body: { id: 7, error: { code: -32601, message: expect.stringContaining('does not offer subscriptions') } } })
+		expect(refused.headers.get('content-type')).toContain('application/json')
+		// BOM 開頭的一般請求照常處理（和 SDK 一樣去掉 BOM）。
+		expect((await call('POST', path, auth, bom + toolCall('get_identity', {}))).body).toMatchObject({ result: { structuredContent: { token: { id: token.id } } } })
 		// 過渡期的 /mcp 已經移除，指向依專案的端點。
 		expect(await call('POST', '/mcp', auth, toolCall('get_identity', {}))).toMatchObject({ status: 404, body: { code: 'request.not_found' } })
 	})

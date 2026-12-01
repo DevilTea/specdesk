@@ -1,8 +1,10 @@
-import { McpServer, createMcpHandler, type AuthInfo, type CallToolResult, type McpHttpHandler } from '@modelcontextprotocol/server'
+import { McpServer, createMcpHandler, type AuthInfo, type CallToolResult, type McpHttpHandler, type StandardSchemaWithJSON } from '@modelcontextprotocol/server'
+import type { z } from 'zod'
 import packageJson from '../../package.json' with { type: 'json' }
 
 import { diagnostics } from '../logging/diagnostics'
 import { isPersistenceBusyError, persistenceBusyResult } from '../persistence/busy'
+import { parseHttpPayload } from '../server/authoring-http'
 import { projectErrorReply } from '../server/project-error-body'
 import { MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from './tools'
 
@@ -17,7 +19,10 @@ import { MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpSe
  * - **工具清單**：每個請求只登記這次列出的工具（`toolListed`），再加上這次呼叫的那一個（`requestedTool`）：呼叫沒有列出的
  *   工具時得到有代碼的拒絕，不是 `Method not found`。
  * - **結果**：成功時 `structuredContent` 是和 HTTP 回應一樣的 body；服務的錯誤是 `isError` 的結果，`structuredContent`
- *   和 HTTP 的錯誤 body 相同（`project-error-body.ts`）；輸入不合法是 `malformed_payload`（和 HTTP 的 `parseHttpPayload` 一樣）。
+ *   和 HTTP 的錯誤 body 相同（`project-error-body.ts`）；輸入不合法時用 HTTP 的 `parseHttpPayload` 驗證，得到一模一樣的
+ *   `malformed_payload`（每個問題一個診斷，帶 JSON Pointer）。SDK 只拿 schema 產生工具清單裡的 JSON Schema，不替我們驗證
+ *   （{@link advertised}）。
+ * - **只有 POST 一個 JSON-RPC 訊息**，`subscriptions/listen` 在路由就拒絕；SDK 這一層另外把訂閱數上限設成 0。
  */
 
 /** `authInfo.extra` 裡放請求內容的 key。 */
@@ -70,30 +75,28 @@ export function toolErrorResult(error: unknown): CallToolResult {
 	return jsonResult({ status: 'error', code: 'request.internal_error', message, diagnostics: [{ code: 'request.internal_error', path: '/', message }] }, true)
 }
 
-const INPUT_VALIDATION_PREFIX = 'Input validation error'
-
-/** SDK 的輸入驗證錯誤（`McpServer.createToolError`）換成和 HTTP 一樣的 `malformed_payload`。 */
-function malformedInput(message: string): CallToolResult {
-	const detail = message.replace(/^Input validation error: /u, '')
-	return jsonResult({
-		status: 'invalid',
-		code: 'malformed_payload',
-		message: 'The tool arguments failed structural validation.',
-		diagnostics: [{ code: 'transport.malformed_payload', path: '/', message: detail }],
-	}, true)
+/**
+ * 交給 SDK 的 input schema：工具清單照樣用 zod schema 的 JSON Schema，但 SDK 的驗證什麼都不擋，驗證留給
+ * `parseHttpPayload`（和 HTTP 同一個函式、同一個 body）。這樣輸入不合法的回應不依賴 SDK 的錯誤格式。
+ */
+export function advertised(schema: z.ZodObject): StandardSchemaWithJSON {
+	const standard = schema['~standard'] as unknown as { jsonSchema: StandardSchemaWithJSON['~standard']['jsonSchema'] }
+	return { '~standard': { version: 1, vendor: 'specdesk', validate: (value: unknown) => ({ value }), jsonSchema: standard.jsonSchema } } as StandardSchemaWithJSON
 }
 
 function registerTool(server: McpServer, definition: McpTool, context: McpCallContext, services: McpServices): void {
 	server.registerTool(definition.name, {
 		title: definition.title,
 		description: definition.description,
-		inputSchema: definition.input,
+		inputSchema: advertised(definition.input),
 		annotations: { readOnlyHint: definition.readOnly, destructiveHint: definition.destructive ?? false, idempotentHint: definition.idempotent ?? definition.readOnly, openWorldHint: false },
 	}, async (input: unknown) => {
 		const refused = toolCallRefusal(definition, context)
 		if (refused) return jsonResult(refused, true)
+		const parsed = parseHttpPayload(definition.input, input ?? {})
+		if (!parsed.ok) return jsonResult(parsed.result.body, true)
 		try {
-			return jsonResult(await definition.run(input as never, context, services), false)
+			return jsonResult(await definition.run(parsed.data as never, context, services), false)
 		}
 		catch (error) {
 			return toolErrorResult(error)
@@ -104,10 +107,6 @@ function registerTool(server: McpServer, definition: McpTool, context: McpCallCo
 /** 一個請求的 MCP 伺服器：列出的工具，加上這次呼叫的那一個（如果它在目錄裡）。 */
 export function createSpecdeskMcpServer(request: McpRequest, services: McpServices, catalog: readonly McpTool[] = MCP_TOOLS): McpServer {
 	const server = new McpServer({ name: 'specdesk', version: packageJson.version }, { instructions: specdeskMcpInstructions(request.context) })
-	// 輸入驗證失敗時 SDK 用 `createToolError(message)` 回傳純文字；換成有代碼的結果。工具自己的錯誤都已經在上面接住。
-	const sdk = server as unknown as { createToolError: (message: string) => CallToolResult }
-	const plain = sdk.createToolError.bind(server)
-	sdk.createToolError = message => message.startsWith(INPUT_VALIDATION_PREFIX) ? malformedInput(message) : plain(message)
 	for (const definition of catalog) {
 		if (toolListed(definition, request.context) || definition.name === request.requestedTool) registerTool(server, definition, request.context, services)
 	}
@@ -123,6 +122,9 @@ export function createSpecdeskMcpHttpHandler(services: McpServices, catalog: rea
 		const request = requestOf(ctx.authInfo)
 		if (!request) throw new Error('An MCP request reached the server factory without a verified token.')
 		return createSpecdeskMcpServer(request, services, catalog)
+	}, {
+		// 第 0 階段不提供訂閱（D223）：路由已經拒絕 `subscriptions/listen`，SDK 這一層也一個都不開，撤銷的 token 不會留下開著的串流。
+		maxSubscriptions: 0,
 	})
 	return {
 		...inner,

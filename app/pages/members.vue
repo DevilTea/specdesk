@@ -8,7 +8,6 @@ import type { MemberKind } from '../../src/application/access/principal'
 import { useLiveEvents } from '../composables/useLiveEvents'
 import { useAccess } from '../composables/useAccess'
 import { useWorkbenchFeedback } from '../composables/useWorkbenchFeedback'
-import { useWorkbenchFormat } from '../composables/useWorkbenchFormat'
 import { describeFetchError, type FetchErrorDetails } from '../utils/fetch-error'
 import { memberInitials } from '../utils/member-initials'
 import { keyChanges, keysNoHumanHolds } from '../utils/member-keys'
@@ -36,7 +35,6 @@ import KitLinkButton from '~/components/KitLinkButton.vue'
 type MemberAccount = Readonly<{ id: string; username: string; displayName: string; active: boolean }>
 type MemberRow = Readonly<{ id: string; nickname: string; kind: MemberKind; createdAt: string; keys: readonly string[]; label: MemberLabel; account: MemberAccount | null }>
 type Roster = Readonly<{ workspaceRoot: string; hint: string; members: MemberRow[]; presets: LabelPreset[] }>
-type Attempts = Readonly<{ total: number; recent: readonly Readonly<{ at: string; userAgent: string }>[] }>
 
 // Untyped request helper: Nitro's typed-route inference overflows on this many access routes.
 const api = $fetch as unknown as <T = unknown>(url: string, options?: Readonly<Record<string, unknown>>) => Promise<T>
@@ -44,10 +42,8 @@ const api = $fetch as unknown as <T = unknown>(url: string, options?: Readonly<R
 const { t } = useI18n()
 const access = useAccess()
 const feedback = useWorkbenchFeedback()
-const fmt = useWorkbenchFormat()
 
 const roster = ref<Roster>()
-const attempts = ref<Attempts>({ total: 0, recent: [] })
 const loading = ref(true)
 const loadError = ref('')
 /** This origin does not serve roster administration (an `http` network origin, Rule 01a12500-b105-7773-822f-359d4dcbd1da). */
@@ -59,12 +55,7 @@ async function load(): Promise<void> {
 	loadError.value = ''
 	adminOriginRefused.value = false
 	try {
-		const [members, attemptList] = await Promise.all([
-			api<Roster>('/api/access/members'),
-			api<Attempts>('/api/access/mcp-attempts'),
-		])
-		roster.value = members
-		attempts.value = attemptList
+		roster.value = await api<Roster>('/api/access/members')
 	}
 	catch (cause) {
 		const details = describeFetchError(cause, t('access.members.errorTitle'))
@@ -191,7 +182,6 @@ async function removeMember(): Promise<void> {
 }
 
 // ---- MCP clients without a token ----
-const latestAttempt = computed(() => attempts.value.recent[0])
 
 function memberActions(row: MemberRow): DropdownMenuItem[][] {
 	const first: DropdownMenuItem[] = [
@@ -276,17 +266,6 @@ const tableUi = { th: 'text-xs font-medium text-muted whitespace-nowrap', td: 't
         icon="i-lucide-circle-alert"
         :title="t('access.members.errorTitle')"
         :description="loadError"
-        :ui="{ root: 'rounded-none border-b border-default' }"
-      />
-
-      <UAlert
-        v-if="attempts.total > 0"
-        data-testid="mcp-attempts"
-        color="warning"
-        variant="subtle"
-        icon="i-lucide-plug-zap"
-        :title="t('access.mcpAttempts.title')"
-        :description="t('access.mcpAttempts.description', { n: attempts.total, time: fmt.dateTime(latestAttempt?.at), agent: latestAttempt?.userAgent || t('access.mcpAttempts.unknownAgent') }, attempts.total)"
         :ui="{ root: 'rounded-none border-b border-default' }"
       />
 

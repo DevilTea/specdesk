@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
@@ -6,6 +10,7 @@ import { createSpecdeskMcpHttpHandler, mcpAuthInfo } from '../src/mcp/server'
 import { MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from '../src/mcp/tools'
 import { AGENT_TOKEN_UNGRANTABLE_KEYS } from '../src/platform/projects/permissions'
 import type { OptionalModule } from '../src/platform/workspace/settings'
+import { closeServerRuntime, onServerRuntimeClose, startServerRuntime } from '../src/server/runtime'
 
 // 驗收依據：24 §1（依權限列出工具 D122、依模組列出工具 D46；核准和 merge 不提供 MCP 工具）、22 §1.2（Agent token 拿不到的權限）、
 // 29 §8（各狀態開放的介面）、D223（寫入和變更集操作的工具一律帶變更集 ID）。
@@ -64,6 +69,13 @@ describe('the MCP tool catalog (P0-17)', () => {
 		expect(toolListed(byName('open_change_set'), context({ permissions: ['ui.write'] }))).toBe(true)
 		expect(toolListed(byName('open_change_set'), context({ permissions: [] }))).toBe(false)
 		expect(toolListed(byName('get_identity'), context({ permissions: [] }))).toBe(true)
+		// 改標題、放棄也接受 changeset.merge；標成可以審查只看撰寫權限（22 §1.2〔推得：D198〕）。
+		for (const name of ['rename_change_set', 'abandon_change_set']) {
+			expect(toolListed(byName(name), context({ permissions: ['changeset.merge'] })), name).toBe(true)
+			expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(false)
+		}
+		expect(toolListed(byName('mark_change_set_ready'), context({ permissions: ['changeset.merge'] }))).toBe(false)
+		expect(toolListed(byName('mark_change_set_ready'), context({ permissions: ['config.write'] }))).toBe(true)
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})
@@ -114,8 +126,30 @@ describe('the MCP tool catalog (P0-17)', () => {
 			expect(await enabled.callTool({ name: 'list_views', arguments: {} })).toMatchObject({ structuredContent: { views: [] } })
 		}
 		finally { await enabled.close() }
+		// SDK 那一層也不開訂閱（路由之外的第二道）：直接交給 handler 的 subscriptions/listen 被拒絕，不是開著的串流。
+		const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} }
+		const listen = await handler.fetch(new Request('http://specdesk.test/projects/demo/mcp', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'subscriptions/listen' },
+			body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'subscriptions/listen', params: { _meta: meta, notifications: { toolsListChanged: true } } }),
+		}), { authInfo: mcpAuthInfo({ context: context() }) })
+		expect(JSON.parse(await listen.text())).toMatchObject({ id: 9, error: { code: -32603, message: 'Subscription limit reached' } })
 		// 沒有驗證過的請求一律 401（不會不經驗證碰到工具）。
 		expect((await handler.fetch(new Request('http://specdesk.test/projects/demo/mcp', { method: 'POST', body: '{}' }))).status).toBe(401)
 		await handler.close()
+	})
+})
+
+describe('the MCP handler and the server runtime', () => {
+	it('closes with the runtime (review)', async () => {
+		const home = await mkdtemp(join(tmpdir(), 'specdesk-mcp-close-'))
+		try {
+			const runtime = startServerRuntime({ dataDirectory: home })
+			const closed: string[] = []
+			onServerRuntimeClose(runtime, async () => { closed.push('mcp') })
+			await closeServerRuntime()
+			expect(closed).toEqual(['mcp'])
+		}
+		finally { await rm(home, { recursive: true, force: true }) }
 	})
 })

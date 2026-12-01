@@ -273,7 +273,9 @@ async function projectMcpPrincipal(event: H3Event, authorization: string | undef
 	try { slug = decodeURIComponent(projectMcpSegment(event.path) ?? '') }
 	catch { slug = '' }
 	const projects = await getProjectService()
-	const projectId = slug === '' ? undefined : await projects.resolveProjectId(slug)
+	// 只接受 slug（29 §1、§3、D196）：專案 ID 不算，和不存在的專案一樣。
+	const project = slug === '' ? undefined : await projects.findProject(slug)
+	const projectId = project?.slug === slug ? project.id : undefined
 	const verified = await verifyProjectToken(bearer, projectId, requestClientAddressOf(event))
 	if (!verified.ok) {
 		if (verified.reason === 'rate_limited')
@@ -281,7 +283,7 @@ async function projectMcpPrincipal(event: H3Event, authorization: string | undef
 		return sendAuthFailure(event, { ok: false, status: 401, code: 'auth.invalid_credential', message: 'The bearer token is malformed, unknown, expired, revoked, or belongs to another project.' }, { mcp: true })
 	}
 	event.context.specdeskPrincipal = tokenPrincipal(verified.identity, BUILT_IN_ACCESS_PRESETS)
-	event.context.specdeskMcpToken = { projectId: verified.identity.projectId, slug, identity: verified.identity }
+	event.context.specdeskMcpToken = { projectId: verified.identity.projectId, slug: project!.slug, identity: verified.identity }
 	return undefined
 }
 

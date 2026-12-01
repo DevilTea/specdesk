@@ -4,7 +4,8 @@ import { inCatalogOrder, isHumanOnlyKey, writeKeyForKind, type PermissionKey } f
 import type { MemberPrincipal, Principal } from './principal'
 
 /**
- * The permission policy as data, shared by `/api/*` and `/mcp`: each operation declares the
+ * The permission policy as data for the transitional `/api/*` routes (P0-17's MCP endpoint does not use it; the project
+ * services decide there): each operation declares the
  * permission keys it needs (Clauses 01a11485-fa00-72da-bc46-98302a3c106e,
  * 01a11485-fa21-7b77-8ae5-1d7d0618e8a3, 01a11485-fa44-7b6a-99f8-de4e1e8edcfc,
  * 01a11bb1-b35a-7e69-bba5-978e3f47c4fa and 01a11485-fa66-7cde-a10f-b8b796d01469). A member may do

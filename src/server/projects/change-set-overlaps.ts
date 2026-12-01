@@ -7,7 +7,8 @@ import type { ChangeSetRecord } from '../../platform/change-sets/store'
  * - **資源**：衝突的單位是資源（一個檔案，D176），所以比對的是 Workspace 裡的檔案路徑。
  * - **範圍**：同一個專案、同一個目標分支、開啟中的其他變更集；每個變更集改到的檔案是它自己 base 到 head 的差異
  *   （和詳細資料的 `changedPaths` 一樣）。
- * - **成本**：一個變更集的差異只看它的 base 和 head 兩個 commit，commit 不會變，所以用 `(base, head)` 當 key 記住結果；
+ * - **成本**：一個變更集的差異只看它的 base、head 兩個 commit 和 Workspace 資料夾的路徑，commit 不會變，所以用
+ *   `(專案, Workspace 路徑, base, head)` 當 key 記住結果；
  *   沒有寫入、沒有同步的變更集不會重算。結果依變更集 ID 和路徑排序，同樣的狀態一定得到同樣的提示。
  */
 export type ChangeSetOverlap = Readonly<{
@@ -22,6 +23,8 @@ export type OverlapFinderOptions = Readonly<{
 	openChangeSets: (projectId: string) => Promise<readonly ChangeSetRecord[]>
 	/** 變更集 base 到 head 改到的 Workspace 檔案（Workspace 裡的相對路徑）。 */
 	changedPaths: (projectId: string, record: ChangeSetRecord) => Promise<readonly string[]>
+	/** 差異還依賴什麼（例如 Workspace 資料夾的路徑），放進快取的 key。 */
+	scopeOf?: (projectId: string) => Promise<string>
 	/** 記住幾組 `(base, head)` 的結果；超過時整個清掉重算。 */
 	cacheLimit?: number
 }>
@@ -39,11 +42,14 @@ export function createOverlapFinder(options: OverlapFinderOptions): OverlapFinde
 
 	async function pathsOf(projectId: string, record: ChangeSetRecord): Promise<readonly string[] | undefined> {
 		if (record.baseCommit === record.headCommit) return []
-		const key = `${projectId}\0${record.baseCommit}\0${record.headCommit}`
-		const known = cache.get(key)
-		if (known) return known
+		let key: string
 		let paths: readonly string[]
-		try { paths = [...await options.changedPaths(projectId, record)].sort() }
+		try {
+			key = `${projectId}\0${await options.scopeOf?.(projectId) ?? ''}\0${record.baseCommit}\0${record.headCommit}`
+			const known = cache.get(key)
+			if (known) return known
+			paths = [...await options.changedPaths(projectId, record)].sort()
+		}
 		catch { return undefined }
 		if (cache.size >= limit) cache.clear()
 		cache.set(key, paths)

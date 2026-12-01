@@ -306,12 +306,6 @@
         "lastUsed": "最後使用"
       }
     },
-    "mcpAttempts": {
-      "title": "沒有 Token 的 MCP 用戶端",
-      "description": "{n} 個 /mcp 請求沒有有效的 Token。最近一次在 {time}，來自 {agent}。 | {n} 個 /mcp 請求沒有有效的 Token。最近一次在 {time}，來自 {agent}。",
-      "action": "建立 Agent Token",
-      "unknownAgent": "未具名的用戶端"
-    },
     "label": {
       "custom": "自訂"
     },

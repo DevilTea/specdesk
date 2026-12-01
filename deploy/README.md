@@ -101,7 +101,7 @@ docker compose -f compose.yaml -f compose.postgres.yaml up -d
 
 - specdesk 只提供 plain HTTP，TLS 由 reverse proxy 處理（25 §2）。compose 範例的 specdesk 沒有對外開 port，只有 Caddy 連得到，所以 `SPECDESK_TRUST_PROXY=true`：登入頻率限制改用 `X-Forwarded-For` 最右邊的位址。specdesk 的 port 對外開放時，不要打開這個設定。
 - proxy 必須原封不動轉送用戶端的 `Host`（含 port）。specdesk 用 `Host` 比對設定的 origin，其他的 `Host` 回 `421`。Caddy 預設就是這樣；nginx 的設定見根目錄 README 的 "Network access"。
-- `/mcp` 和 `/api/events` 是 server-sent events，proxy 不能緩衝回應（Caddyfile 的 `flush_interval -1`）。
+- 專案的 MCP 端點（`/projects/<slug>/mcp`）和 `/api/events` 的回應可能是 server-sent events，proxy 不能緩衝回應（Caddyfile 的 `flush_interval -1`）。
 - specdesk 啟動時會對「wildcard bind、只有 https origin」印出警告，提醒 plain port 也在聽。容器裡這是預期的情況，只要 specdesk 的 port 沒有對外開放即可。
 - 容器要能連到 Git 遠端：SSH 通常是 22 port，HTTPS 是 443 port。企業網路擋 22 port 時，GitHub 可以用 `ssh.github.com:443`，gitlab.com 可以用 `altssh.gitlab.com:443`（23 §7.1）。
 - 要經過 proxy 才連得到遠端時，在 `.env` 設定 `HTTPS_PROXY`、`NO_PROXY`，`compose.yaml` 已經把這兩個傳進容器。specdesk 也會把 `HTTP_PROXY`、`ALL_PROXY`、小寫的 proxy 變數，以及自訂 CA 的 `SSL_CERT_FILE`、`SSL_CERT_DIR`、`GIT_SSL_CAINFO`、`GIT_SSL_CAPATH` 交給 git（23 §2），但 `compose.yaml` 沒有預先列出：需要時取消 `compose.yaml` 裡那段註解（或自己加進 `environment`），CA 檔要另外掛進容器。

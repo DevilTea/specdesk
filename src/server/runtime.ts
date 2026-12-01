@@ -55,6 +55,8 @@ export type ServerRuntime = Readonly<{
 	writeGate: ProjectWriteGate
 	/** 專案服務（平台資料庫）；沒有給時用伺服器共用的那一份。 */
 	projectService: () => Promise<ProjectService>
+	/** 專案的 token 服務；沒有給時用伺服器共用的那一份（P0-17 的 MCP 用它讀撰寫指引）。 */
+	tokens: () => Promise<TokenService>
 	/** G0 的資料（P0-09）。 */
 	repositories: () => Promise<ProjectRepositoryStore>
 	/** 專案的 G0（P0-09，`projects/setup.ts`）。 */
@@ -293,6 +295,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		lifecycle,
 		writeGate,
 		projectService,
+		tokens: options.tokens ?? getTokenService,
 		repositories,
 		setup,
 		fetcher,
@@ -353,10 +356,20 @@ export async function transitionalProject(): Promise<ProjectContext> {
 	return runtime.projects.open(projectId)
 }
 
+const closeHooks = new WeakMap<ServerRuntime, (() => Promise<void>)[]>()
+
+/** runtime 關閉時（{@link closeServerRuntime}）最先執行，例如 P0-17 的 MCP handler 結束進行中的請求。 */
+export function onServerRuntimeClose(runtime: ServerRuntime, close: () => Promise<void>): void {
+	closeHooks.set(runtime, [...(closeHooks.get(runtime) ?? []), close])
+}
+
 /** 停止定期 fetch，關掉所有專案的 context。 */
 export async function closeServerRuntime(): Promise<void> {
 	const runtime = current
 	current = undefined
+	for (const close of (runtime ? closeHooks.get(runtime) : undefined) ?? []) {
+		await close().catch((error: unknown) => diagnostics.warn(`specdesk: closing ${close.name || 'a runtime hook'} failed: ${error instanceof Error ? error.message : String(error)}`))
+	}
 	// 進行中的 merge 先結束（push 到一半不中斷，結果才確定），之後才停 fetch 和變更集。merge 檢查個人 token 的權限時要用
 	// Workspace 的個人 token 政策，所以政策在 merge 結束之後才拿掉。
 	await runtime?.merges.close()

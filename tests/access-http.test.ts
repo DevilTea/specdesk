@@ -20,7 +20,6 @@ import membersGetRoute from '../server/api/access/members.get'
 import membersPostRoute from '../server/api/access/members.post'
 import memberPatchRoute from '../server/api/access/members/[id].patch'
 import memberDeleteRoute from '../server/api/access/members/[id].delete'
-import mcpAttemptsRoute from '../server/api/access/mcp-attempts.get'
 import platformAccountsPostRoute from '../server/api/platform/accounts.post'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { generateCredential } from '../src/server/access/credentials'
@@ -109,7 +108,6 @@ function buildApp(network?: () => NetworkConfig) {
 	router.post('/api/access/members', membersPostRoute)
 	router.patch('/api/access/members/:id', memberPatchRoute)
 	router.delete('/api/access/members/:id', memberDeleteRoute)
-	router.get('/api/access/mcp-attempts', mcpAttemptsRoute)
 	router.post('/api/platform/accounts', platformAccountsPostRoute)
 	router.get('/login', () => '<!doctype html><title>Sign in</title>')
 	app.use(router)
@@ -264,7 +262,7 @@ describe('configured origins (Feature 01a12500-a0a0-74c0-b83b-3dbb628689e4)', ()
 		// The member holds members.manage and is signed in on that origin, yet the roster is not served there.
 		const store = (await AccessStore.open({ workspaceRoot: root }))!
 		const before = store.data.members.length
-		for (const [method, path, body] of [['GET', '/api/access/members'], ['GET', '/api/access/mcp-attempts'], ['POST', '/api/access/members', { nickname: 'x', keys: [] }]] as const) {
+		for (const [method, path, body] of [['GET', '/api/access/members'], ['POST', '/api/access/members', { nickname: 'x', keys: [] }]] as const) {
 			const refused = await send('specdesk-lan.test:8080', method, path, { cookie, ...(method === 'POST' ? { origin: LAN } : {}) }, body)
 			expect(refused.status, `${method} ${path}`).toBe(403)
 			expect(refused.json()).toMatchObject({ code: 'access.admin_origin_rejected' })

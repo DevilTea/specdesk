@@ -25,8 +25,9 @@ import { configureSchema } from '../server/workspace-settings-http'
  * **列出的條件**（每個請求重新判斷）：
  * - 專案狀態開放 `operation`（29 §8；封存和認證失效時只剩讀取工具）；
  * - `module` 已經啟用（D46、D82；看專案預設分支上的設定，23 §2〔推得：D166〕；讀不到時只算核心）；
- * - `listing`：`everyone` 所有成員；`any-write` 有任何一個分類的撰寫權限（23 §3 第 1 點：開變更集要撰寫權限）；
- *   權限 key（例如 `config.write`）是那個分類的寫入工具（D122）。
+ * - `listing`：`everyone` 所有成員；`any-write` 有任何一個分類的撰寫權限（23 §3 第 1 點：開變更集要撰寫權限；標成可以審查
+ *   透過 token 也要，22 §1.2〔推得：D198〕）；`any-write-or-merge` 撰寫權限或 `changeset.merge`（改標題、放棄，22 §1.2〔推得：
+ *   D198〕）；權限 key（例如 `config.write`）是那個分類的寫入工具（D122）。
  *
  * 呼叫沒有列出的工具時，模組沒有啟用和專案狀態不開放直接回傳有代碼的拒絕（`workspace.module_disabled`、`project.*`）；
  * 權限交給服務判斷（`auth.scope_denied`），和 HTTP 得到同一個代碼。
@@ -50,7 +51,7 @@ export type McpServices = Readonly<{
 	workspaceSettings: () => WorkspaceSettingsService
 }>
 
-type Listing = 'everyone' | 'any-write' | `${string}.write`
+type Listing = 'everyone' | 'any-write' | 'any-write-or-merge' | `${string}.write`
 
 export type McpTool = Readonly<{
 	name: string
@@ -156,7 +157,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		description: 'Changes the title of a change set (its creator, someone who wrote to it, or a holder of changeset.merge).',
 		module: CORE_MODULE,
 		operation: 'changeset.manage',
-		listing: 'any-write',
+		listing: 'any-write-or-merge',
 		readOnly: false,
 		idempotent: true,
 		input: z.object({ changeSetId, ...renameSchema.shape }).strict(),
@@ -180,7 +181,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		description: 'Abandons a change set (its creator or a holder of changeset.merge) and deletes its remote backup. This cannot be undone.',
 		module: CORE_MODULE,
 		operation: 'changeset.manage',
-		listing: 'any-write',
+		listing: 'any-write-or-merge',
 		readOnly: false,
 		destructive: true,
 		input: z.object({ changeSetId }).strict(),
@@ -298,6 +299,8 @@ export function toolListed(definition: McpTool, context: McpCallContext): boolea
 	if (toolCallRefusal(definition, context)) return false
 	const permissions = context.identity.permissions
 	if (definition.listing === 'everyone') return true
-	if (definition.listing === 'any-write') return permissions.some(key => key.endsWith('.write'))
+	const anyWrite = permissions.some(key => key.endsWith('.write'))
+	if (definition.listing === 'any-write') return anyWrite
+	if (definition.listing === 'any-write-or-merge') return anyWrite || permissions.includes('changeset.merge')
 	return (permissions as readonly string[]).includes(definition.listing)
 }

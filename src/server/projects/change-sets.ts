@@ -90,6 +90,7 @@ import type { ProjectWriteGate } from './write-gate'
  *   呼叫端宣告的分類只用來提早拒絕。只寫 Workspace 配置（`config`）時，「未初始化」的專案也開放（29 §8）；
  * - 放棄：建立者，或有 `changeset.merge`（23 §3 第 1 點）；
  * - 標成可以審查：作者（建立者或寫入過的人）；改標題：建立者、寫入過的人，或有 `changeset.merge`（23 §3 第 1 點〔推得〕）；
+ *   透過 token 做這三個動作時，token 還要有一個分類的撰寫權限（改標題和放棄也接受 `changeset.merge`，22 §1.2〔推得：D198〕）；
  * - 讀取：所有成員（D122）。token 寫的算擁有者寫的（D85），所以擁有者的 token 也算作者或建立者。
  * - 先確認成員資格，再檢查輸入：不是成員的人一律得到 `project.not_found`，不能用 400 和 404 的差別探測專案。
  *
@@ -533,6 +534,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	// 提早提示（23 §4 第 3 點）：只讀 commit，不動 worktree，不需要持有鎖。
 	const overlapFinder = createOverlapFinder({
 		openChangeSets: async projectId => (await options.changeSets()).list(projectId, ['open']),
+		scopeOf: async projectId => (await requireRepository(projectId)).workspacePath,
 		changedPaths: async (projectId, record) => {
 			const repository = await requireRepository(projectId)
 			const paths = await local(session => changedPaths(session, layoutOf(projectId).clone, record.baseCommit, record.headCommit, repository.workspacePath))
@@ -596,6 +598,19 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	function requireAnyWrite(who: Actor, what: string): void {
 		if (who.permissions.some(key => key.endsWith('.write'))) return
 		throw new ProjectError('auth.scope_denied', `${what} needs a write permission (<category>.write) in this project (23 §3).`, { requiredKeys: CONTENT_CATEGORIES.map(category => `${category}.write`) })
+	}
+
+	/**
+	 * 改標題、標成可以審查、放棄沒有自己的權限 key（23 §3 第 1 點）。透過 token 做這些動作時，token 至少要有一個分類的撰寫
+	 * 權限，或這個動作本來就接受的 `changeset.merge`；權限是空的 token 只能讀（22 §1.2〔推得：D198〕）。在 Workbench 登入的人
+	 * 不受這條限制。
+	 */
+	function requireTokenAuthorRight(who: Actor, what: string, acceptsMerge: boolean): void {
+		if (who.identity.via === '') return
+		if (who.permissions.some(key => key.endsWith('.write'))) return
+		if (acceptsMerge && who.permissions.includes('changeset.merge')) return
+		const requiredKeys = [...CONTENT_CATEGORIES.map(category => `${category}.write`), ...(acceptsMerge ? ['changeset.merge'] : [])]
+		throw new ProjectError('auth.scope_denied', `${what} through a token needs a write permission (<category>.write)${acceptsMerge ? ' or changeset.merge' : ''} on that token; a token without one only reads (22 §1.2).`, { requiredKeys })
 	}
 
 	function requireCategories(who: Actor, categories: readonly ContentCategory[]): void {
@@ -1127,6 +1142,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const title = normalizeTitle(rawTitle)
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
+			requireTokenAuthorRight(who, 'Changing the title of a change set', true)
 			const record = await requireChangeSet(project.id, id)
 			const store = await options.changeSets()
 			const author = (await store.authors(id)).some(item => item.accountId === who.identity.accountId)
@@ -1143,6 +1159,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await resolveActor(project.id, actor)
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
+			requireTokenAuthorRight(who, 'Marking a change set ready for review', false)
 			const record = await requireChangeSet(project.id, id)
 			const store = await options.changeSets()
 			const author = (await store.authors(id)).some(item => item.accountId === who.identity.accountId)
@@ -1360,6 +1377,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		await resolveActor(project.id, actor)
 		const record = await guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
+			requireTokenAuthorRight(who, 'Abandoning a change set', true)
 			const current = await requireChangeSet(project.id, id)
 			if (current.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
 				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` can abandon it (23 §3).', { requiredKeys: ['changeset.merge'] })
