@@ -14,6 +14,8 @@ export type { EngineFailure, FailureFrame, MicrostepTrace, PendingEvent, Skipped
 export { SnapshotError } from './model-graph'
 export type { Runtime, TransitionHandler, TransitionPayload } from './model-runtime'
 export { createRuntime } from './model-runtime'
+export type { TestPlan, TestPlanCase, TestPlanCounts, TestPlanCoverage, TestPlanDenominators, TestPlanLimit, TestPlanLimits, TestPlanObservation, TestPlanOptions, TestPlanScope, TestPlanStatistics, TestPlanStep } from './model-test-plan'
+export { generateTestPlan } from './model-test-plan'
 export type { DeclaredTransitionOf, EventOf, SignalOf, StateKeyOf, StateOf, TransitionFilter, TransitionOf, TransitionResultOf } from './model-types'
 
 // All assertions are at this single typed facade. The underlying graph
