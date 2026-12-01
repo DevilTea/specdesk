@@ -408,6 +408,11 @@ export interface ChangeSetsTable {
 	merge_pending_commit: string | null
 	/** `merge_pending_commit` 推往的目標分支。 */
 	merge_pending_target: string | null
+	/**
+	 * `merge_pending_commit` 的 parent（push 的租約只在目標分支還是它時更新）。本機找不到記下的 commit（例如重新 clone 之後）時，
+	 * 照它判斷目標分支是不是還在 base（23 §5 第 5 點〔推得：D183〕）。
+	 */
+	merge_pending_base: string | null
 	/** 記下 `merge_pending_commit` 時的寫入序號。 */
 	merge_pending_sequence: number | null
 	merge_pending_at: number | null

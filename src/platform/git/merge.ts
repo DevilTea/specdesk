@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { ChangeSetGitError, isCommitId, listRemoteRefsUnder, WRITE_CONFIG } from './change-sets'
 import type { GitResult, GitSession } from './isolated-git'
 import { failureOf, type GitFailure, type RemoteTarget } from './operations'
@@ -64,18 +66,57 @@ export async function resetCheckoutKeep(session: GitSession, clone: string, comm
 	return result.ok ? { ok: true } : failureOf(result)
 }
 
+export type MergeCandidate = Readonly<{ commit: string; tree: string; parents: readonly string[]; message: string }>
+
 /**
  * `from..to`（沒有 `from` 時是 `to` 的整段歷史）之間 trailer 提到變更集 ID 的 commit，新的優先，帶 tree、照順序的 parents 和訊息
- * （崩潰復原時找服務自己的 merge 和自稱的 merge、驗簽章，23 §5 第 5 點、D216）。一次 `git log`，只用字面比對找候選，呼叫端再照
- * trailer 和簽章確認。
+ * （崩潰復原時找服務自己的 merge 和自稱的 merge、驗簽章，23 §5 第 5 點、D216）。`git log` 只列出 commit ID（字面比對找候選），
+ * 內容另外用 `cat-file` 讀：commit 的訊息可以含有任何字元（包括分隔字元），不能讓一個 commit 的訊息冒充另一個 commit 的紀錄。
+ * 一次 `cat-file --batch` 讀全部，每個物件照 Git 的物件雜湊驗過（內容和 ID 對得上才算）；驗不過時（例如訊息不是合法的 UTF-8，
+ * 解碼之後長度不對），剩下的改成一個一個讀。
  */
-export async function mergeCandidates(session: GitSession, cwd: string, input: Readonly<{ from?: string; to: string }>): Promise<readonly Readonly<{ commit: string; tree: string; parents: readonly string[]; message: string }>[]> {
-	const out = check('search the target history', await session.run(['log', '--no-color', '-F', '--grep=Specdesk-Change-Set: ', '--format=%x1e%H%x1f%T%x1f%P%x1f%B', input.from === undefined ? input.to : `${input.from}..${input.to}`], { cwd }))
-	const result: { commit: string; tree: string; parents: readonly string[]; message: string }[] = []
-	for (const record of out.split('\u001E')) {
-		const [commit = '', tree = '', parents = '', ...message] = record.split('\u001F')
-		if (!isCommitId(commit.trim())) continue
-		result.push({ commit: commit.trim(), tree: tree.trim(), parents: parents.trim().split(/\s+/u).filter(isCommitId), message: message.join('\u001F') })
+export async function mergeCandidates(session: GitSession, cwd: string, input: Readonly<{ from?: string; to: string }>): Promise<readonly MergeCandidate[]> {
+	const listed = check('search the target history', await session.run(['log', '--no-color', '-F', '--grep=Specdesk-Change-Set: ', '--format=%H', input.from === undefined ? input.to : `${input.from}..${input.to}`], { cwd }))
+	const ids = listed.split('\n').map(line => line.trim()).filter(isCommitId)
+	if (ids.length === 0) return []
+	const batch = check('read the candidate commits', await session.run(['cat-file', '--batch'], { cwd, input: `${ids.join('\n')}\n` }))
+	const bytes = Buffer.from(batch, 'utf8')
+	const result: MergeCandidate[] = []
+	let position = 0
+	let index = 0
+	for (; index < ids.length; index++) {
+		const id = ids[index]!
+		const newline = bytes.indexOf(0x0A, position)
+		const header = newline < 0 ? '' : bytes.subarray(position, newline).toString('utf8')
+		const match = /^([0-9a-f]+) commit (\d+)$/u.exec(header)
+		if (!match || match[1] !== id) break
+		const size = Number(match[2])
+		const content = bytes.subarray(newline + 1, newline + 1 + size)
+		if (content.length !== size || !objectMatches(id, content)) break
+		result.push({ commit: id, ...parseCommitObject(content.toString('utf8')) })
+		position = newline + 1 + size + 1
+	}
+	// 驗不過的那一個之後一個一個讀（每次的輸出就是那一個物件）。
+	for (; index < ids.length; index++) {
+		const id = ids[index]!
+		result.push({ commit: id, ...parseCommitObject(check('read a candidate commit', await session.run(['cat-file', 'commit', id], { cwd }))) })
 	}
 	return result
+}
+
+/** `content` 是 ID 為 `id` 的 commit 物件（SHA-1 或 SHA-256 的物件雜湊）。 */
+function objectMatches(id: string, content: Buffer): boolean {
+	const hash = createHash(id.length === 64 ? 'sha256' : 'sha1')
+	hash.update(`commit ${content.length}\0`)
+	hash.update(content)
+	return hash.digest('hex') === id
+}
+
+/** commit 物件的 tree、照順序的 parents 和訊息（第一個空行之後）。 */
+function parseCommitObject(raw: string): Omit<MergeCandidate, 'commit'> {
+	const split = raw.indexOf('\n\n')
+	const headers = (split < 0 ? raw : raw.slice(0, split)).split('\n')
+	const tree = headers.find(line => line.startsWith('tree '))?.slice(5).trim() ?? ''
+	const parents = headers.filter(line => line.startsWith('parent ')).map(line => line.slice(7).trim()).filter(isCommitId)
+	return { tree, parents, message: split < 0 ? '' : raw.slice(split + 2) }
 }

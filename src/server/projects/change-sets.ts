@@ -591,13 +591,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	/**
 	 * 鎖住變更集、在寫入閘門裡重新檢查狀態再執行（`write-gate.ts`）。merge 的結果還沒確定的變更集（P0-13 的
-	 * `merge_pending_commit`，23 §5 第 5 點）不接受任何改變，直到照遠端 Git 確定（{@link assertNoPendingMerge}）。
+	 * `merge_pending_commit`，23 §5 第 5 點）不接受任何改變，直到照遠端 Git 確定（{@link assertNoPendingMerge}）；只有放棄例外
+	 * （`allowPendingMerge`，D219）。
 	 */
-	function guarded<T>(projectId: string, id: string, operation: ProjectOperation, work: () => Promise<T>): Promise<T> {
+	function guarded<T>(projectId: string, id: string, operation: ProjectOperation, work: () => Promise<T>, guard: Readonly<{ allowPendingMerge?: boolean }> = {}): Promise<T> {
 		return locks.run(id, () => options.writeGate.shared(projectId, async () => {
 			await assertState(projectId, operation)
 			const record = isUuidV7(id) ? await (await options.changeSets()).get(projectId, id) : undefined
-			if (record) assertNoPendingMerge(record)
+			if (record && guard.allowPendingMerge !== true) assertNoPendingMerge(record)
 			return work()
 		}))
 	}
@@ -1335,6 +1336,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			if (current.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
 				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` can abandon it (23 §3).', { requiredKeys: ['changeset.merge'] })
 			return (await options.changeSets()).close(project.id, id, 'abandoned', who.audit)
+		}, {
+			// merge 的結果不明時也可以放棄（D219）：內容都在記下的 commit 裡；merge 的紀錄留著，之後發現落地了就改成已 merge。
+			allowPendingMerge: true,
 		})
 		await locks.run(id, async () => {
 			cancelBackup(id)

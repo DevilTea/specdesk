@@ -127,7 +127,7 @@ export type ChangeSetRecord = Readonly<{
 	 * merge 正要推上去、結果還沒確定的 squash commit（P0-13，23 §5 第 5 點）。不是 null 時不接受寫入、同步、改目標和放棄
 	 * （`change_set.merge_pending`），直到以遠端 Git 確定它有沒有進到目標分支。
 	 */
-	mergePending: Readonly<{ commit: string; target: string; sequence: number; at: number }> | null
+	mergePending: Readonly<{ commit: string; target: string; base: string; sequence: number; at: number }> | null
 	/** merge 進目標分支的 squash commit（D86）。 */
 	mergedCommit: string | null
 	/** 目標分支上自稱是這個變更集的 merge、卻不是服務推的 commit（不採用，P0-13）。 */
@@ -205,7 +205,7 @@ function recordOf(row: ChangeSetsTable): ChangeSetRecord {
 		restoredAt: row.restored_at === null ? null : Number(row.restored_at),
 		contentLostAt: row.content_lost_at === null ? null : Number(row.content_lost_at),
 		salvagedPath: row.salvaged_path,
-		mergePending: row.merge_pending_commit === null || row.merge_pending_target === null ? null : Object.freeze({ commit: row.merge_pending_commit, target: row.merge_pending_target, sequence: Number(row.merge_pending_sequence ?? 0), at: Number(row.merge_pending_at ?? 0) }),
+		mergePending: row.merge_pending_commit === null || row.merge_pending_target === null || row.merge_pending_base === null ? null : Object.freeze({ commit: row.merge_pending_commit, target: row.merge_pending_target, base: row.merge_pending_base, sequence: Number(row.merge_pending_sequence ?? 0), at: Number(row.merge_pending_at ?? 0) }),
 		mergedCommit: row.merged_commit,
 		mergeClaimCommit: row.merge_claim_commit,
 		mergeClaimsDismissed: parseCommitList(row.merge_claims_dismissed),
@@ -735,7 +735,7 @@ export class ChangeSetStore {
 				&& before.headCommit === input.expected.headCommit && before.baseCommit === input.expected.baseCommit && before.targetBranch === input.target
 			if (!same || before.mergePending !== null)
 				throw new ChangeSetError('change_set.merge_pending', 'The change set changed while it was being merged, or another merge of it is still unresolved; nothing was pushed.')
-			await trx.updateTable('change_sets').set({ merge_pending_commit: input.commit, merge_pending_target: input.target, merge_pending_sequence: before.writeSequence, merge_pending_at: now }).where('id', '=', id).execute()
+			await trx.updateTable('change_sets').set({ merge_pending_commit: input.commit, merge_pending_target: input.target, merge_pending_base: input.expected.baseCommit, merge_pending_sequence: before.writeSequence, merge_pending_at: now }).where('id', '=', id).execute()
 		})
 	}
 
@@ -749,7 +749,7 @@ export class ChangeSetStore {
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
 			if (before.mergePending?.commit !== commit) return false
-			await trx.updateTable('change_sets').set({ merge_pending_commit: null, merge_pending_target: null, merge_pending_sequence: null, merge_pending_at: null }).where('id', '=', id).execute()
+			await trx.updateTable('change_sets').set({ merge_pending_commit: null, merge_pending_target: null, merge_pending_base: null, merge_pending_sequence: null, merge_pending_at: null }).where('id', '=', id).execute()
 			if (reason !== undefined) await this.#audit(trx, before, { kind: 'system' }, 'change_set.merge_pending_cleared', { reason, commit, target: before.mergePending.target }, now)
 			return true
 		})
@@ -758,18 +758,22 @@ export class ChangeSetStore {
 	/**
 	 * merge 完成（squash commit 已經在目標分支上，D86）：狀態改成已 merge、記下 commit，刪掉衝突和進行中的核准（核准人已經寫進
 	 * trailer，22 §2.1），記一筆 `change_set.merged`。`recovered` 是崩潰、push 結果不明或資料庫比遠端舊之後，照遠端 Git 補記的
-	 * （23 §5 第 5 點）。`commit` 由呼叫端確認過是這個變更集簽章驗得過的 merge（D216，`merge.ts`）。
+	 * （23 §5 第 5 點）。`commit` 由呼叫端確認過是這個變更集的 merge（記下的 commit 在目標分支上，或簽章驗得過，D216，`merge.ts`）。
+	 * 結果不明的期間放棄的變更集（還留著 merge 的紀錄），之後發現那次 merge 落地了也改成已 merge（D219），操作紀錄帶
+	 * `previousState: 'abandoned'`；其他已經關閉的變更集拒絕。
 	 */
 	async markMerged(projectId: string, id: string, input: Readonly<{ commit: string; recovered: boolean; details?: AuditEventInput['details'] }>, actor: AuditActor): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
-			if (before.state !== 'open') throw closed(before)
+			const abandonedPending = before.state === 'abandoned' && before.mergePending !== null
+			if (before.state !== 'open' && !abandonedPending) throw closed(before)
 			await trx.updateTable('change_sets').set({
 				state: 'merged',
 				merged_commit: input.commit,
 				merge_pending_commit: null,
 				merge_pending_target: null,
+				merge_pending_base: null,
 				merge_pending_sequence: null,
 				merge_pending_at: null,
 				closed_at: now,
@@ -778,7 +782,7 @@ export class ChangeSetStore {
 			}).where('id', '=', id).execute()
 			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
 			await deleteApprovalRows(trx, [id])
-			await this.#audit(trx, before, actor, 'change_set.merged', { commit: input.commit, target: before.targetBranch, sequence: before.writeSequence, targetGeneration: before.targetGeneration, recovered: input.recovered, ...input.details }, now)
+			await this.#audit(trx, before, actor, 'change_set.merged', { commit: input.commit, target: before.targetBranch, sequence: before.writeSequence, targetGeneration: before.targetGeneration, recovered: input.recovered, ...(abandonedPending ? { previousState: 'abandoned' } : {}), ...input.details }, now)
 			return this.#locked(trx, projectId, id)
 		})
 	}
@@ -838,15 +842,27 @@ export class ChangeSetStore {
 		})
 	}
 
-	/** 有開啟中變更集的專案（服務啟動時各 fetch 一次再確定 merge 的狀態，23 §5 第 5 點〔推得：D183、D216〕）。 */
+	/**
+	 * 有開啟中變更集、或有結果不明的 merge 的專案（服務啟動時各 fetch 一次再確定 merge 的狀態，23 §5 第 5 點〔推得：D183、D216〕；
+	 * 結果不明時放棄的變更集也要確定，D219）。
+	 */
 	async projectsWithOpenChangeSets(): Promise<readonly string[]> {
-		const rows = await this.#db.selectFrom('change_sets').select('project_id').distinct().where('state', '=', 'open').execute()
+		const rows = await this.#db.selectFrom('change_sets').select('project_id').distinct()
+			.where(eb => eb.or([eb('state', '=', 'open'), eb.and([eb('state', '=', 'abandoned'), eb('merge_pending_commit', 'is not', null)])])).execute()
 		return rows.map(row => row.project_id)
 	}
 
-	/** 有 merge 結果還沒確定的開啟中變更集的專案（服務啟動時照遠端 Git 確定，23 §5 第 5 點）。 */
+	/** 要照遠端確定 merge 狀態的變更集：開啟中的，和結果不明時放棄、還留著 merge 紀錄的（D219）。 */
+	async listMergeSettleable(projectId: string): Promise<readonly ChangeSetRecord[]> {
+		const rows = await this.#db.selectFrom('change_sets').selectAll().where('project_id', '=', projectId)
+			.where(eb => eb.or([eb('state', '=', 'open'), eb.and([eb('state', '=', 'abandoned'), eb('merge_pending_commit', 'is not', null)])]))
+			.orderBy('id').execute()
+		return rows.map(recordOf)
+	}
+
+	/** 有 merge 結果還沒確定的變更集（開啟中，或結果不明時放棄的）的專案（服務啟動時照遠端 Git 確定，23 §5 第 5 點）。 */
 	async projectsWithPendingMerges(): Promise<readonly string[]> {
-		const rows = await this.#db.selectFrom('change_sets').select('project_id').distinct().where('state', '=', 'open').where('merge_pending_commit', 'is not', null).execute()
+		const rows = await this.#db.selectFrom('change_sets').select('project_id').distinct().where('state', 'in', ['open', 'abandoned']).where('merge_pending_commit', 'is not', null).execute()
 		return rows.map(row => row.project_id)
 	}
 }

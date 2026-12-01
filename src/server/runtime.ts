@@ -250,6 +250,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// 同一個路徑不會再出現（專案 ID 不重複），但名冊裡有 token 的雜湊，不留在資料目錄。clone 已經刪了，用
 		// `realFuturePath` 從還存在的上層推回同一個路徑。
 		removeProjectFiles: async (projectId: string) => {
+			// merge 服務記在記憶體裡的掃描結果（目標分支上的 merge）也丟掉。
+			merges.forgetProject(projectId)
 			const repository = await (await repositories()).repository(projectId)
 			if (repository) {
 				const workspaceRoot = join(projectDataLayout(dataDirectory, projectId).clone, ...repository.workspacePath.split('/'))
@@ -355,9 +357,10 @@ export async function transitionalProject(): Promise<ProjectContext> {
 export async function closeServerRuntime(): Promise<void> {
 	const runtime = current
 	current = undefined
-	if (runtime) setWorkspacePersonalTokenPolicy(undefined)
-	// 進行中的 merge 先結束（push 到一半不中斷，結果才確定），之後才停 fetch 和變更集。
+	// 進行中的 merge 先結束（push 到一半不中斷，結果才確定），之後才停 fetch 和變更集。merge 檢查個人 token 的權限時要用
+	// Workspace 的個人 token 政策，所以政策在 merge 結束之後才拿掉。
 	await runtime?.merges.close()
+	if (runtime) setWorkspacePersonalTokenPolicy(undefined)
 	await runtime?.fetcher.close()
 	await runtime?.changeSets.close()
 	await runtime?.projects.close()

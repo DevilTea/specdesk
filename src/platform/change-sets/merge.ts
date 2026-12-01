@@ -33,8 +33,13 @@ export type MergeErrorCode
 		| 'merge.push_rejected'
 	/** 目標分支一直有人推新的 commit，重試到上限還是 non-fast-forward（D183）。 */
 		| 'merge.target_moving'
-	/** push 的結果不明（例如連線中斷）：之後的 fetch 照遠端 Git 確定（23 §5 第 5 點）。 */
+	/** push 確定沒有落地、可以再試（例如 ref 暫時鎖住、unpacker 失敗）。 */
 		| 'merge.push_failed'
+	/**
+	 * merge 的結果不明（例如連線中斷、重推被拒絕、本機找不到記下的 commit）：紀錄留著、變更集不能改，之後的 fetch 照遠端 Git
+	 * 確定（23 §5 第 5 點）。
+	 */
+		| 'merge.result_unknown'
 	/** merge 前的 fetch 失敗（23 §2 第 6 點：merge 前一定 fetch 一次）。 */
 		| 'merge.fetch_failed'
 	/** 專案正在封存，不再接受新的 merge（D185）。 */
@@ -46,6 +51,7 @@ export const MERGE_ERROR_HTTP_STATUS: Readonly<Record<MergeErrorCode, number>> =
 	'merge.push_rejected': 409,
 	'merge.target_moving': 409,
 	'merge.push_failed': 502,
+	'merge.result_unknown': 409,
 	'merge.fetch_failed': 502,
 	'merge.stopped': 409,
 })

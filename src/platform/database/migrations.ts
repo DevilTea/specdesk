@@ -382,6 +382,7 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 		up: async (db) => {
 			await db.schema.alterTable('change_sets').addColumn('merge_pending_commit', 'text').execute()
 			await db.schema.alterTable('change_sets').addColumn('merge_pending_target', 'text').execute()
+			await db.schema.alterTable('change_sets').addColumn('merge_pending_base', 'text').execute()
 			await db.schema.alterTable('change_sets').addColumn('merge_pending_sequence', 'integer').execute()
 			await db.schema.alterTable('change_sets').addColumn('merge_pending_at', 'bigint').execute()
 			await db.schema.alterTable('change_sets').addColumn('merged_commit', 'text').execute()
