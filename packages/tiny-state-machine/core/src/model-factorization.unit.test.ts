@@ -50,6 +50,8 @@ function equivalent(config: Config) {
 	expect(getInitialState(b))
 		.toEqual(getInitialState(a))
 	const states = [...getReachableStates(a)]
+	expect(getReachableStateCount(b))
+		.toBe(BigInt(states.length))
 	expect([...getReachableStates(b)])
 		.toEqual(states)
 	expect([...getReachableTransitions(b)])
@@ -428,5 +430,86 @@ describe('factorized behavioral verification', () => {
 			expect(d.diagnostics)
 				.toEqual(explicit(config).diagnostics)
 		}
+	})
+
+	it('orders three independent predecessor trees by the complete shortest witness', () => {
+		const keys = ['a', 'b', 'c']
+		const words = [['e', 'f', 'i'], ['h', 'g', 'b'], ['c', 'd', 'a']]
+		const sequence = {
+			kind: 'fsm',
+			id: 'sequence',
+			initial: 's0',
+			states: { s0: { on: { first: 's1' } }, s1: { on: { second: 's2' } }, s2: { on: { third: 's3' } }, s3: { type: 'final' } },
+		} as const
+		const config: CompositionConfig = {
+			kind: 'composition',
+			id: 'root',
+			defs: { sequence },
+			members: Object.fromEntries(keys.map(key => [key, 'sequence'])),
+			events: Object.fromEntries(words.flatMap((word, i) => word.map((event, j) => [event, [{ member: keys[i]!, event: ['first', 'second', 'third'][j]! }]]))),
+		}
+		const d = valid(factorized(config))
+		const alphabet = words.flatMap((word, i) => word.map((event, j) => ({ event, member: i, from: j })))
+			.sort((a, b) => a.event < b.event ? -1 : 1)
+		// Independent BFS: advance only the addressed chain at the matching
+		// position. In particular, retaining just the last event would visit
+		// 220 and 310 before 031, rather than the correct order below.
+		const seen = new Set(['000'])
+		for (const state of seen) {
+			for (const { member, from } of alphabet) {
+				if (Number(state[member]) !== from)
+					continue
+				const next = [...state]
+				next[member] = String(from + 1)
+				seen.add(next.join(''))
+			}
+		}
+		const actual = [...getReachableStates(d)].map(s => keys.map(k => String(s[k])
+			.slice(1))
+			.join(''))
+		expect(actual)
+			.toEqual([...seen])
+		expect(actual.slice(28, 33))
+			.toEqual(['031', '220', '310', '130', '203'])
+		expect(getReachableStateCount(d))
+			.toBe(64n)
+	})
+
+	it('selects shorter failures before lexically earlier longer witnesses', () => {
+		const delayed = {
+			kind: 'fsm',
+			id: 'delayed',
+			initial: 'idle',
+			states: { idle: { on: { prepare: 'armed' } }, armed: { on: { trigger: 'done' } }, done: { type: 'final' } },
+			emits: { pulse: { event: 'trigger' } },
+		} as const
+		const config: CompositionConfig = {
+			kind: 'composition',
+			id: 'root',
+			defs: { bit, delayed },
+			members: { a: 'delayed', b: 'bit', c: 'bit', d: 'bit' },
+			events: { a: [{ member: 'a', event: 'prepare' }], b: [{ member: 'a', event: 'trigger' }], z: [{ member: 'c', event: 'flip' }] },
+			routes: [
+				{ from: { member: 'a', signal: 'pulse' }, to: [{ member: 'b', event: 'flip' }, { member: 'b', event: 'flip' }] },
+				{ from: { member: 'c', signal: 'pulse' }, to: [{ member: 'd', event: 'flip' }, { member: 'd', event: 'flip' }] },
+			],
+		}
+		equivalent(config)
+		expect(factorized(config).diagnostics.at(-1)?.counterexample?.events)
+			.toEqual(['z'])
+		// Reorder the member keys: the shortest failure is now found first.
+		// A later group's longer (but lexical-first) witness must not replace it.
+		const reversed: CompositionConfig = {
+			...config,
+			members: { a: 'bit', b: 'bit', c: 'delayed', d: 'bit' },
+			events: { a: [{ member: 'c', event: 'prepare' }], b: [{ member: 'c', event: 'trigger' }], z: [{ member: 'a', event: 'flip' }] },
+			routes: [
+				{ from: { member: 'c', signal: 'pulse' }, to: [{ member: 'd', event: 'flip' }, { member: 'd', event: 'flip' }] },
+				{ from: { member: 'a', signal: 'pulse' }, to: [{ member: 'b', event: 'flip' }, { member: 'b', event: 'flip' }] },
+			],
+		}
+		equivalent(reversed)
+		expect(factorized(reversed).diagnostics.at(-1)?.counterexample?.events)
+			.toEqual(['z'])
 	})
 })
