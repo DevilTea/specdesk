@@ -221,6 +221,11 @@ export type WorkspaceSettingsService = Readonly<{
 	recordLanded(projectId: string, branch: string, commit: string): Promise<void>
 	view(idOrSlug: string, actor: ProjectActor, options?: Readonly<{ branch?: unknown }>): Promise<WorkspaceSettingsView>
 	readInChangeSet(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<ChangeSetWorkspaceSettings>
+	/**
+	 * 變更集的 base（它記下的 `baseCommit`）上的設定：Workbench 顯示要核准的內容時當比較的基準（D182），目標分支之後的新修改不會被
+	 * 看成這個變更集改回去。權限和讀變更集相同；只讀這個變更集記下的那一個 commit，不接受任意的 commit。
+	 */
+	readAtChangeSetBase(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceSettingsRead>
 	configure(idOrSlug: string, changeSetId: string, change: WorkspaceSettingsChange, actor: ProjectActor, options?: Readonly<{ expectedRevision?: unknown }>): Promise<ConfigureOutcome>
 }>
 
@@ -745,6 +750,14 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 			: { state: 'invalid', revision: inspected.revision, diagnostics: validation.diagnostics, resource: inspected.resource }
 	}
 
+	async function readAtChangeSetBase(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceSettingsRead> {
+		// 先照讀變更集的規則檢查（不是成員、變更集不存在都在這裡擋下），再讀它記下的 base。
+		const changeSet = await options.changeSets().get(idOrSlug, changeSetId, actor)
+		const project = await (await options.projects()).findProject(idOrSlug)
+		if (!project) throw new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
+		return readAt(project.id, { commit: changeSet.baseCommit })
+	}
+
 	async function readInChangeSet(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<ChangeSetWorkspaceSettings> {
 		return options.changeSets().read(idOrSlug, changeSetId, actor, async (reader) => {
 			const { resource: _resource, ...result } = await inspectEngine(reader)
@@ -802,5 +815,5 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 	}
 
-	return Object.freeze({ readAt, rulesAt, projectSettings, personalTokenPolicy, personalTokenPolicyDetail, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, recordLanded, view, readInChangeSet, configure })
+	return Object.freeze({ readAt, rulesAt, projectSettings, personalTokenPolicy, personalTokenPolicyDetail, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, recordLanded, view, readInChangeSet, readAtChangeSetBase, configure })
 }

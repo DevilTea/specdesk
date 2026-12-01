@@ -121,6 +121,25 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		expect(await call('GET', `${base}/workspace?branch=a&branch=b`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'workspace.invalid_change' } })
 	})
 
+	// P0-18：Workbench 顯示要核准的內容時，以變更集的 base 為基準（D182），目標分支之後的新修改不會被看成變更集改回去。
+	it('reads the settings at a change set\'s own base, only to its members, and no other commit', async () => {
+		const base = `/api/projects/${g0.slug}`
+		const opened = await call('POST', `${base}/change-sets`, adminHeaders, { title: 'disable ui' })
+		expect(opened.status).toBe(201)
+		const id = opened.body.changeSet.id as string
+		expect((await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'disable_module', module: 'ui' } })).status).toBe(200)
+		const atBase = await call('GET', `${base}/change-sets/${id}/workspace?at=base`, adminHeaders)
+		expect(atBase).toMatchObject({ status: 200, body: { workspace: { state: 'valid', commit: opened.body.changeSet.baseCommit, settings: { modules: ['ui'] } } } })
+		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'valid', settings: { modules: [] } } } })
+		// 只接受 base；其他值是 400，不接受任意的 commit。
+		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=${opened.body.changeSet.headCommit as string}`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'workspace.invalid_at' } })
+		// 不是成員的人：讀不到，也不能拿 at 探測（一律 404）。
+		const outsider = await cookieOf(await createPasswordAccount({ accounts: await getAccountService() }))
+		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=base`, outsider)).toMatchObject({ status: 404 })
+		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=nope`, outsider)).toMatchObject({ status: 404 })
+		expect((await call('GET', `${base}/change-sets/${id}/workspace?at=base`, {})).status).toBe(401)
+	})
+
 	it('accepts that project\'s Bearer token and refuses non-members, platform administrators included (D122, 22 §1.2)', async () => {
 		const created = await call('POST', `/api/projects/${g0.slug}/tokens`, adminHeaders, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['config.write'] })
 		expect(created.status).toBe(201)
