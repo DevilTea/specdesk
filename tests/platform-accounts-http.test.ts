@@ -18,7 +18,7 @@ import accountsPostRoute from '../server/api/platform/accounts.post'
 import accountPatchRoute from '../server/api/platform/accounts/[id].patch'
 import accountSetupLinkRoute from '../server/api/platform/accounts/[id]/setup-link.post'
 import auditRoute from '../server/api/platform/audit.get'
-import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { loadPlatformConfig, resolveSpecdeskHome, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
@@ -97,7 +97,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 			if (value === undefined) delete process.env[name]
 			else process.env[name] = value
 		}
-		await rm(projectDataLayout(database.home, g0.projectId).root, { recursive: true, force: true })
+		await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
 		await g0.remote.dispose()
 	})
 

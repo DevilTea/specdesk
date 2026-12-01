@@ -119,7 +119,8 @@
       "signedOut": "已登出。",
       "accountLabel": "已以 {name}（{username}）登入",
       "admin": "平台管理員",
-      "account": "平台帳號"
+      "account": "平台帳號",
+      "signOutFailed": "無法登出，你仍然是登入狀態。請再試一次。"
     }
   },
   "a11y": {
@@ -135,34 +136,14 @@
   },
   "diagnostics": {
     "access": {
-      "invalid_expiry": "到期時間無效。",
-      "invalid_kind": "成員類型必須是人員或 Agent。",
-      "invalid_label": "標籤無效。",
-      "invalid_nickname": "暱稱只能使用小寫字母、數字與連字號。",
       "invalid_keys": "這些權限鍵無效。",
-      "key_human_only": "Agent 不能持有僅限人員的權限鍵。",
       "key_requires": "這些權限鍵需要成員尚未持有的其他權限鍵。",
-      "kind_immutable": "成員類型建立後無法變更。",
-      "last_manager": "至少要有一位人員保有管理成員的權限。",
-      "lock_busy": "成員名單正忙碌中，請稍後再試。",
-      "member_not_found": "沒有這位成員。",
-      "nickname_taken": "這個暱稱已在此 Workspace 中使用。",
-      "token_not_found": "這個 Token 不存在或已撤銷。",
       "unknown_key": "這個版本的 specdesk 沒有這個權限鍵。",
       "preset_duplicate": "兩個存取預設集的權限鍵會完全相同，每個預設集都需要不同的權限鍵組合。",
       "preset_name_taken": "已有另一個存取預設集使用這個名稱。",
       "preset_name_invalid": "預設集名稱需為 1 到 40 個字元，不能含控制字元或不可見的格式字元，且不能與「自訂」標籤同名。",
       "preset_id_invalid": "預設集 ID 只能使用小寫字母、數字與單一連字號。",
-      "preset_keys_unordered": "這個預設集的權限鍵排列順序不正確。",
-      "presets_missing": "這個 Workspace 沒有存取預設集檔案，因此所有成員都標示為「自訂」。儲存預設集即會建立此檔案。",
-      "roster_missing": "這個 Workspace 還沒有成員名單。",
-      "store_invalid": "成員名單檔案已損壞。",
-      "admin_origin_rejected": "成員與 Token 只能在伺服器主機的本機迴路網址或 HTTPS 網址上管理，不會透過網路上未加密的 HTTP 進行。請改用上述網址，或在主機上使用 specdesk member 與 specdesk token 指令。",
-      "account_linked": "這個平台帳號已經連結到這個 Workspace 的另一位成員。",
-      "account_human_only": "只有人員可以連結平台帳號，Agent 使用 Token。",
-      "account_not_found": "沒有這個帳號名稱的平台帳號。",
-      "invite_human_only": "登入連結只能給人員使用。請改為 Agent 建立 Token。",
-      "session_not_found": "這個工作階段不存在或已結束。"
+      "preset_keys_unordered": "這個預設集的權限鍵排列順序不正確。"
     },
     "auth": {
       "invalid_credential": "你的登入或 Token 無效，請重新登入。",
@@ -172,9 +153,6 @@
       "invalid_credentials": "帳號名稱或密碼不正確。",
       "provider_unavailable": "這台伺服器沒有啟用這種登入方式。",
       "busy": "伺服器正忙著驗證密碼，請稍後再試。"
-    },
-    "resource": {
-      "locked": "目前有其他人正在編輯這項內容。"
     },
     "persistence": {
       "busy": "Workspace 正忙碌中，沒有任何變更，請再試一次。",
@@ -259,14 +237,8 @@
       "archive_not_long_lived": "歸檔分支要是長期分支。",
       "module_disabled": "這個專案沒有啟用那個模組。"
     },
-    "events": {
-      "stream_limit": "這個瀏覽器的即時更新連線數已達上限。此分頁改為定期檢查變更。"
-    },
     "review": {
       "message_body_empty": "請先輸入訊息。"
-    },
-    "lease": {
-      "invalid_resources": "鎖定請求沒有指定有效的資源。"
     },
     "reference": {
       "invalid_absolute_uri": "請使用完整網址，例如 https://example.com/spec。"
@@ -472,12 +444,9 @@
     "generic": "發生問題，請查看詳細資訊。",
     "access": "成員名單拒絕了這項變更。",
     "auth": "你的登入身分無法執行此操作。",
-    "events": "目前無法使用即時更新。",
     "identity": "識別碼無效。",
-    "lease": "無法取得編輯鎖定。",
     "persistence": "無法讀取或寫入 Workspace 檔案。",
     "request": "伺服器拒絕了這個請求。",
-    "resource": "這項資源目前無法使用。",
     "review": "無法更新 Review。",
     "schema": "有值的格式不正確。",
     "transport": "無法傳送請求。",

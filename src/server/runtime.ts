@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 
 import type { ApprovalRulesSource, ApprovalStore } from '../platform/change-sets/approvals'
 import { deleteProjectChangeSetRows, type ChangeSetStore } from '../platform/change-sets/store'
@@ -18,6 +19,8 @@ import { createProjectGitLock } from './projects/git-lock'
 import type { ProjectContextExtension } from './projects/context'
 import { createDatabaseProjectLookup } from './projects/database-lookup'
 import { createProjectFetcher, type ProjectFetcher } from './projects/fetcher'
+import { removeLegacyRoster } from './projects/leftovers'
+import { projectDataLayout } from './projects/layout'
 import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHooks } from './projects/lifecycle'
 import { createMergeService, type MergeService } from './projects/merge'
 import { NO_PROJECTS } from './projects/lookup'
@@ -264,9 +267,13 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			fetcher.resumeFetch(projectId)
 			await extra.resumeFetch?.(projectId)
 		},
+		// 以前的檔案名冊（`$SPECDESK_HOME/workspaces/<雜湊>/`，以 clone 裡 Workspace 的實際路徑為 key）也刪掉：裡面有舊憑證的
+		// 雜湊和成員的暱稱，不留在資料目錄（29 §7）。
 		removeProjectFiles: async (projectId: string) => {
 			// merge 服務記在記憶體裡的掃描結果（目標分支上的 merge）也丟掉。
 			merges.forgetProject(projectId)
+			const repository = await (await repositories()).repository(projectId)
+			if (repository) await removeLegacyRoster(dataDirectory, join(projectDataLayout(dataDirectory, projectId).clone, ...repository.workspacePath.split('/')))
 			await extra.removeProjectFiles?.(projectId)
 		},
 		// 刪除專案時刪掉遠端的變更集備份（D87，刪不掉的列出來讓人手動清理，29 §7）。

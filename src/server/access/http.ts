@@ -25,7 +25,8 @@ import type { AccountPrincipal, Principal, SessionAccount } from './principal'
  * - Workbench 用 session cookie（`HttpOnly`、`SameSite=Lax`）。
  *
  * 不需要憑證的只有 `/api/health`、登入相關的 `/api/auth/*`（{@link PUBLIC_AUTH_ROUTES}）、Nuxt Icon 的靜態圖示和 SPA 的
- * 文件與資源。其他 `/api/*`（包括不存在的路徑）一律先要憑證，所以沒登入的人分辨不出哪些路徑存在。誰能做什麼由
+ * 文件與資源；帶 `.`、`..` 段落的 `/api` 路徑不算。其他 `/api/*`（包括不存在的路徑和方法，`src/server/api-not-found.ts`）
+ * 一律先要憑證，所以沒登入的人分辨不出哪些路徑存在。誰能做什麼由
  * 專案服務（`ProjectService`、`TokenService` 等）和帳號服務判斷，和 CLI、MCP 共用同一份規則。
  */
 export type RequestClass = 'public' | 'well-known' | 'mcp' | 'mcp-removed' | 'api'
@@ -54,6 +55,9 @@ export function classifyRequest(method: string, path: string): RequestClass {
 	if (projectMcpSegment(pathname) !== undefined) return 'mcp'
 	if (isRemovedMcpPath(pathname)) return 'mcp-removed'
 	if (pathname === '/api' || pathname.startsWith('/api/')) {
+		// 有 `.`、`..` 段落（含 `%2e`）的路徑一律要憑證：`/api/_nuxt_icon/../session` 這類路徑原本看起來是公開的前綴，路由
+		// 卻可能比對到別的地方。正常的用戶端不會送出這種路徑。
+		if (hasDotSegment(pathname)) return 'api'
 		const upper = method.toUpperCase()
 		if (pathname === '/api/health' && (upper === 'GET' || upper === 'HEAD')) return 'public'
 		if (PUBLIC_AUTH_ROUTES.has(`${upper === 'HEAD' ? 'GET' : upper} ${pathname}`)) return 'public'
@@ -63,6 +67,11 @@ export function classifyRequest(method: string, path: string): RequestClass {
 	}
 	// SPA documents, `/_nuxt/*` assets and `/login`: static code with no Workspace data.
 	return 'public'
+}
+
+/** 路徑裡有沒有 `.` 或 `..` 段落（包括編碼過的 `%2e`）。 */
+function hasDotSegment(pathname: string): boolean {
+	return pathname.split('/').some(segment => /^(?:\.|%2e){1,2}$/iu.test(segment))
 }
 
 export const WWW_AUTHENTICATE = 'Bearer realm="specdesk"'

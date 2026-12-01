@@ -43,6 +43,8 @@ export const SESSION_ABSOLUTE_MS = 30 * DAY_MS
 export const SESSION_MAX_AGE_SECONDS = Math.floor(SESSION_ABSOLUTE_MS / 1000)
 /** `last_seen_at` 最多每分鐘寫一次。 */
 const SESSION_TOUCH_MS = 60_000
+/** 記在記憶體裡的 session 活動最多幾筆（{@link AccountService} 的 `#touched`）。 */
+export const TOUCHED_MAX = 10_000
 /** 兩個表格 join 時的 session ID 欄位。 */
 const SESSION_ID_COLUMN = 'account_sessions.id' as const
 
@@ -149,6 +151,8 @@ export type AccountServiceOptions = Readonly<{
 	providers?: readonly string[]
 	now?: () => number
 	passwords?: PasswordHasher
+	/** 記在記憶體裡的 session 活動最多幾筆；預設 {@link TOUCHED_MAX}（測試用小的值）。 */
+	touchedMax?: number
 }>
 
 type AccountRow = Readonly<{
@@ -221,9 +225,13 @@ export class AccountService {
 	readonly #passwords: PasswordHasher
 	readonly #providers: ReadonlyMap<string, SignInProvider>
 	readonly #limiter: FailureRateLimiter
-	/** 這個程序驗證過的 session：ID → 帳號 ID 和目前是否有效（給沒辦法等資料庫的同步檢查用）。 */
-	readonly #sessions = new Map<string, { accountId: string; active: boolean }>()
-	readonly #touched = new Map<string, number>()
+	/**
+	 * 這個程序最近看到的 session 活動：ID → 帳號和最後一次請求的時間。資料庫的 `last_seen_at` 最多每
+	 * {@link SESSION_TOUCH_MS} 寫一次，閒置的判斷用兩者較新的那個。照最近使用的順序保留最多 {@link TOUCHED_MAX} 筆（`touchedMax`），
+	 * 失效或登出的 session 立刻拿掉；被擠掉的 session 照樣用資料庫的時間判斷（最多晚一次寫入的間隔）。
+	 */
+	readonly #touched = new Map<string, { accountId: string; at: number }>()
+	readonly #touchedMax: number
 	readonly #listeners = new Set<(change: AccountChange) => void>()
 
 	constructor(options: AccountServiceOptions) {
@@ -232,6 +240,7 @@ export class AccountService {
 		this.#policy = options.policy
 		this.#now = options.now ?? Date.now
 		this.#passwords = options.passwords ?? DEFAULT_PASSWORD_HASHER
+		this.#touchedMax = options.touchedMax ?? TOUCHED_MAX
 		this.#limiter = new FailureRateLimiter(() => this.#policy.signInRateLimit, this.#now)
 		const local = this.#localProvider()
 		const available = new Map<string, SignInProvider>([[local.id, local]])
@@ -344,8 +353,7 @@ export class AccountService {
 	}
 
 	#forgetSessions(accountId: string): void {
-		for (const state of this.#sessions.values()) if (state.accountId === accountId) state.active = false
-		for (const id of [...this.#touched.keys()]) if (this.#sessions.get(id)?.accountId === accountId) this.#touched.delete(id)
+		for (const [id, touched] of [...this.#touched]) if (touched.accountId === accountId) this.#touched.delete(id)
 	}
 
 	/**
@@ -720,7 +728,6 @@ export class AccountService {
 			return current
 		})
 		if (!row) return undefined
-		this.#sessions.set(sessionId, { accountId, active: true })
 		return {
 			account: await this.#view(this.#db, row),
 			session: { id: sessionId, provider: providerId, origin, createdAt: iso(now)!, expiresAt: iso(expiresAt)! },
@@ -744,19 +751,18 @@ export class AccountService {
 			.where(SESSION_ID_COLUMN, '=', parsed.sessionId)
 			.executeTakeFirst()
 		if (!row || !secretMatchesHash(parsed.secret, row.secret_hash)) return { ok: false, reason: 'malformed' }
-		const lastSeen = Math.max(Number(row.last_seen_at), this.#touched.get(row.session_id) ?? 0)
+		const lastSeen = Math.max(Number(row.last_seen_at), this.#touched.get(row.session_id)?.at ?? 0)
 		const failure = row.revoked_at !== null ? 'revoked'
 			: Number(row.expires_at) <= now || lastSeen + SESSION_IDLE_MS <= now ? 'expired'
 				: row.deactivated_at !== null ? 'deactivated'
 					: undefined
 		if (failure) {
-			this.#sessions.set(row.session_id, { accountId: row.id, active: false })
+			this.#touched.delete(row.session_id)
 			return { ok: false, reason: failure }
 		}
 		// 不是這個 origin 的 session：不算猜測，也不清掉 cookie（它在自己的 origin 還有效）。
 		if (!request || !sessionServesOrigin(row.origin, request)) return { ok: false, reason: 'other_origin' }
-		this.#sessions.set(row.session_id, { accountId: row.id, active: true })
-		this.#touch(row.session_id, now, Number(row.last_seen_at))
+		this.#touch(row.session_id, row.id, now, Number(row.last_seen_at))
 		return {
 			ok: true,
 			account: await this.#view(this.#db, row),
@@ -764,9 +770,12 @@ export class AccountService {
 		}
 	}
 
-	#touch(sessionId: string, now: number, stored: number): void {
-		const last = Math.max(stored, this.#touched.get(sessionId) ?? 0)
-		this.#touched.set(sessionId, now)
+	#touch(sessionId: string, accountId: string, now: number, stored: number): void {
+		const last = Math.max(stored, this.#touched.get(sessionId)?.at ?? 0)
+		// 先拿掉再放回去，Map 的順序就是最近使用的順序；超過上限時擠掉最久沒用的。
+		this.#touched.delete(sessionId)
+		this.#touched.set(sessionId, { accountId, at: now })
+		while (this.#touched.size > this.#touchedMax) this.#touched.delete(this.#touched.keys().next().value!)
 		if (now - last < SESSION_TOUCH_MS) return
 		void this.#db.updateTable('account_sessions').set({ last_seen_at: now }).where('id', '=', sessionId).where('last_seen_at', '<', now).execute()
 			.catch((error: unknown) => diagnostics.warn(`specdesk: could not record session activity: ${error instanceof Error ? error.message : String(error)}`))
@@ -776,39 +785,8 @@ export class AccountService {
 	async signOut(sessionId: string): Promise<void> {
 		const row = await this.#db.selectFrom('account_sessions').select('account_id').where('id', '=', sessionId).executeTakeFirst()
 		await this.#db.updateTable('account_sessions').set({ revoked_at: this.#now() }).where('id', '=', sessionId).where('revoked_at', 'is', null).execute()
-		const state = this.#sessions.get(sessionId)
-		if (state) state.active = false
 		this.#touched.delete(sessionId)
 		if (row) this.#emit({ accountId: row.account_id, kind: 'sessions_revoked' })
-	}
-
-	/**
-	 * 這個程序最後一次看到的 session 狀態（同步，給開著的事件串流檢查用）：驗證過、之後沒有被這個程序作廢。
-	 * 別的程序（CLI）造成的作廢由 {@link refreshSessions} 定期讀回來。
-	 */
-	sessionActive(sessionId: string): boolean {
-		return this.#sessions.get(sessionId)?.active === true
-	}
-
-	/** 重新從資料庫讀這個程序記得的 session 狀態（事件串流的 heartbeat 呼叫）。 */
-	async refreshSessions(): Promise<void> {
-		const ids = [...this.#sessions.entries()].filter(([, state]) => state.active).map(([id]) => id)
-		if (ids.length === 0) return
-		const now = this.#now()
-		const rows = await this.#db.selectFrom('account_sessions')
-			.innerJoin('accounts', 'accounts.id', 'account_sessions.account_id')
-			.select(['account_sessions.id', 'account_sessions.revoked_at', 'account_sessions.expires_at', 'account_sessions.last_seen_at', 'accounts.deactivated_at'])
-			.where(SESSION_ID_COLUMN, 'in', ids)
-			.execute()
-		const alive = new Set(rows.filter(row => row.revoked_at === null && row.deactivated_at === null && Number(row.expires_at) > now
-			&& Math.max(Number(row.last_seen_at), this.#touched.get(row.id) ?? 0) + SESSION_IDLE_MS > now).map(row => row.id))
-		for (const id of ids) {
-			if (alive.has(id)) continue
-			const state = this.#sessions.get(id)
-			if (state) state.active = false
-		}
-		// 已經失效的不必再記。
-		for (const [id, state] of this.#sessions) if (!state.active) this.#sessions.delete(id)
 	}
 
 	/** 這個帳號是不是啟用中的平台管理員（每次都讀資料庫，不用快取）。 */

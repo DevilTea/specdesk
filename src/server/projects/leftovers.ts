@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { lstat, readdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { removeLeftoverGitSessions } from '../../platform/git/isolated-git'
 import { PROJECTS_DIRECTORY } from './layout'
@@ -47,4 +49,30 @@ export async function transitionalLeftovers(dataDirectory: string): Promise<read
 async function entries(directory: string): Promise<readonly string[]> {
 	try { return await readdir(directory) }
 	catch { return [] }
+}
+
+/**
+ * 以前的檔案名冊放在 `$SPECDESK_HOME/workspaces/<Workspace 實際路徑的 sha256>/`（P0-18 拿掉了名冊）。名冊裡有舊憑證的雜湊和
+ * 成員的暱稱，所以刪除專案時一併刪掉那個專案 clone 裡 Workspace 的名冊（29 §7：刪除專案就刪掉它在平台上的資料）；其他留下的
+ * 名冊由 {@link transitionalLeftovers} 在啟動時列出。clone 這時已經刪掉，用還存在的上層推回同一個實際路徑。
+ */
+export function legacyRosterDirectory(dataDirectory: string, workspaceRoot: string): string {
+	return join(dataDirectory, 'workspaces', createHash('sha256').update(realFuturePath(workspaceRoot), 'utf8').digest('hex'))
+}
+
+/** 刪掉 {@link legacyRosterDirectory}；不存在時什麼都不做。 */
+export async function removeLegacyRoster(dataDirectory: string, workspaceRoot: string): Promise<void> {
+	await rm(legacyRosterDirectory(dataDirectory, workspaceRoot), { recursive: true, force: true, maxRetries: 3 })
+}
+
+/** `path` 的實際路徑；不存在時用最近一個存在的上層的實際路徑，接上其餘的部分。 */
+function realFuturePath(path: string): string {
+	try {
+		return realpathSync.native(path)
+	}
+	catch {
+		const parent = dirname(path)
+		if (parent === path) return path
+		return join(realFuturePath(parent), path.slice(parent.length).replace(/^[\\/]+/u, ''))
+	}
 }

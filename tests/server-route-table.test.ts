@@ -78,12 +78,22 @@ describe('server route table', () => {
 		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
 	})
 
-	// P0-18：`/api/*` 裡沒有路由的路徑回 JSON 的 404，不落到 SPA 的 HTML；拿掉的過渡期路由也一樣。固定的路由不受影響。
-	it('answers every other /api path with the catch-all, which never shadows a real route (P0-18)', async () => {
+	// P0-18：`/api/*` 裡沒有路由的路徑或方法、`/api` 本身，都回 JSON 的 404，不落到 SPA 的 HTML；拿掉的過渡期路由也一樣。固定的
+	// 路由不受影響。具名的 wildcard（`[...path].ts`）會登記成 `/api/**:path`，只在路徑完全對不到時才比對，方法不對時落到 SPA
+	// （PR #44 的 review），所以用不具名的 `[...].ts`。
+	it('answers every other /api path and method with the catch-all, which never shadows a real route (P0-18)', async () => {
 		const table = await routeTable()
+		// HEAD 的回應沒有 body，這裡看不出比對到哪個檔案；`HEAD /api/health` 有自己的路由（另一個 HEAD 回 404，見
+		// tests/platform-projects-http.test.ts）。
+		expect(table.some(item => item.route === '/api/health' && item.method === 'head')).toBe(true)
 		const hit = await nitroLikeApp(table)
 		for (const path of ['/api/events', '/api/locks', '/api/locks/view/x', '/api/access/members', '/api/access-presets', '/api/resources/workspace/workspace', '/api/nothing'])
-			expect(await hit('GET', path), path).toBe('api/[...path].ts')
+			expect(await hit('GET', path), path).toBe('api/[...].ts')
+		for (const [method, path] of [['PUT', '/api/session'], ['PATCH', '/api/projects'], ['OPTIONS', '/api/projects'], ['DELETE', '/api/health'], ['PUT', '/api/projects/p/workspace']] as const)
+			expect(await hit(method, path), `${method} ${path}`).toBe('api/[...].ts')
+		expect(await hit('GET', '/api')).toBe('api/index.ts')
+		expect(await hit('GET', '/api/')).toBe('api/index.ts')
+		expect(await hit('POST', '/api')).toBe('api/index.ts')
 		expect(await hit('GET', '/api/session')).toBe('api/session.get.ts')
 		expect(await hit('DELETE', '/api/session')).toBe('api/session.delete.ts')
 		expect(await hit('GET', '/api/health')).toBe('api/health.get.ts')

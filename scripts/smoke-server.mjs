@@ -320,21 +320,21 @@ async function smokeLoopbackOnlyCli() {
 		const asset = allowed.body.match(/\/_nuxt\/[^"]+\.js/u)?.[0]
 		const checks = [
 			['GET', '/api/health', { host: `localhost:${port}` }, 200],
-			['GET', '/api/health', { host: `rebind.attacker.test:${port}` }, 421],
-			['GET', asset ?? '/_nuxt/missing.js', { host: `rebind.attacker.test:${port}` }, 421],
-			['POST', '/projects/smoke/mcp', { 'host': `rebind.attacker.test:${port}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, 421],
+			['GET', '/api/health', { host: `rebind.attacker.test:${port}` }, 421, 'request.host_rejected'],
+			['GET', asset ?? '/_nuxt/missing.js', { host: `rebind.attacker.test:${port}` }, 421, 'request.host_rejected'],
+			['POST', '/projects/smoke/mcp', { 'host': `rebind.attacker.test:${port}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, 421, 'request.host_rejected'],
 			// 寫入的探測：開變更集（P0-18 起每個路由都依專案區分）。body 是空的物件，通過 gate 的請求由路由以 400 拒絕，
 			// 不留下任何東西。
-			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', 'origin': 'https://attacker.test' }, 403],
-			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, 403],
-			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'text/plain' }, 415],
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', 'origin': 'https://attacker.test' }, 403, 'request.origin_rejected'],
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, 403, 'request.cross_site_rejected'],
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'text/plain' }, 415, 'request.content_type_rejected'],
 			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json' }, 401, 'auth.required'],
 			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', ...auth }, 400],
 			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', ...auth, 'origin': `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, 400],
 		]
 		for (const [method, path, headers, expected, expectedCode] of checks) {
 			const response = await request(method, path, headers, method === 'POST' ? '{}' : undefined)
-			if (response.status !== expected || (expectedCode !== undefined && !response.body.includes(`"${expectedCode}"`)))
+			if (response.status !== expected || (expectedCode !== undefined && codeOf(response.body) !== expectedCode))
 				throw new Error(`${method} ${path} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}${expectedCode ? ` ${expectedCode}` : ''}: ${response.body}`)
 			if (Object.keys(response.headers).some(name => name.startsWith('access-control-')))
 				throw new Error(`${method} ${path} sent CORS headers: ${JSON.stringify(response.headers)}`)
@@ -443,7 +443,7 @@ async function smokeConfiguredOrigins() {
 		const changeSets = '/api/projects/smoke/change-sets'
 		const checks = [
 			[lanOrigin, 'GET', '/api/health', {}, 200],
-			[lanOrigin, 'GET', '/', { host: `rebind.attacker.test:${lanPort}` }, 421],
+			[lanOrigin, 'GET', '/', { host: `rebind.attacker.test:${lanPort}` }, 421, 'request.host_rejected'],
 			[lanOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer }, 400],
 			[lanOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer, origin: lanOrigin, 'sec-fetch-site': 'same-origin' }, 400],
 			[lanOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403, 'request.origin_rejected'],
@@ -453,7 +453,7 @@ async function smokeConfiguredOrigins() {
 		]
 		for (const [target, method, path, headers, expected, expectedCode] of checks) {
 			const response = await viaProxy(target, method, path, headers, method === 'POST' ? '{}' : undefined)
-			if (response.status !== expected || (expectedCode !== undefined && !response.body.includes(`"${expectedCode}"`)))
+			if (response.status !== expected || (expectedCode !== undefined && codeOf(response.body) !== expectedCode))
 				throw new Error(`${method} ${path} through ${target} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}${expectedCode ? ` ${expectedCode}` : ''}: ${response.body}`)
 		}
 
@@ -629,6 +629,12 @@ async function createTokenFor(username, slug, type) {
 	return secret
 }
 
+
+/** JSON 回應的 `code`；不是 JSON 時是 undefined。 */
+function codeOf(body) {
+	try { return JSON.parse(body).code }
+	catch { return undefined }
+}
 
 function canConnect(address, targetPort) {
 	return new Promise((resolve) => {

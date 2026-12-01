@@ -24,7 +24,7 @@ import memberTokensRoute from '../server/api/projects/[slug]/members/[accountId]
 import archiveRoute from '../server/api/projects/[slug]/archive.post'
 import { cliActor } from '../src/cli/platform-database'
 import type { DatabaseKind } from '../src/platform/database/connection'
-import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { loadPlatformConfig, resolveSpecdeskHome, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { redactCredentials } from '../src/server/access/credentials'
@@ -108,7 +108,7 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		resetTokenFailureLimiter()
 		setPlatformConfig(undefined)
 		await database.dispose()
-		await rm(projectDataLayout(database.home, g0.projectId).root, { recursive: true, force: true })
+		await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
 		await g0.remote.dispose()
 	})
 

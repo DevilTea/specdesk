@@ -26,8 +26,6 @@ export type FetchErrorDetails = Readonly<{
 	statusCode?: number
 	/** Domain status reported in the body (e.g. 'conflict', 'blocked', 'failed'). */
 	status?: string
-	/** The edit lease that refused the write: `423 resource.locked` (accepted identity decision 11). */
-	lock?: FetchErrorLock
 	/**
 	 * The server was momentarily busy (`503 persistence.busy`): nothing was read or changed and the
 	 * same request can simply be tried again.
@@ -42,14 +40,6 @@ export type FetchErrorDetails = Readonly<{
 
 /** One resource whose revision moved since the caller read it. */
 export type FetchErrorConflict = Readonly<{ resource: string; key: string }>
-
-/** Who holds the edit lease on the resource, and until when. */
-export type FetchErrorLock = Readonly<{ kind: string; key: string; holder: Readonly<{ nickname: string; kind: string }>; expiresAt: string }>
-
-/** True when the write was refused because someone else holds the resource's edit lease. */
-export function isLockedError(details: FetchErrorDetails): boolean {
-	return details.statusCode === 423 || details.status === 'locked'
-}
 
 /** True when the failure was transient (`503 persistence.busy`) and the request can be retried as is. */
 export function isTransientError(details: FetchErrorDetails): boolean {
@@ -67,7 +57,6 @@ export function describeFetchError(cause: unknown, fallback: string): FetchError
 	const bodyRecord = isRecord(body) ? body : undefined
 	const bodyMessage = stringField(bodyRecord, 'message') ?? stringField(bodyRecord, 'statusMessage')
 	const status = stringField(bodyRecord, 'status')
-	const lock = lockField(bodyRecord)
 	const conflicts = conflictsField(bodyRecord)
 	const transient = (statusCode !== undefined && TRANSIENT_HTTP_STATUSES.has(statusCode))
 		|| stringField(bodyRecord, 'code') === 'persistence.busy'
@@ -88,7 +77,6 @@ export function describeFetchError(cause: unknown, fallback: string): FetchError
 		diagnostics: Object.freeze(diagnostics),
 		...(statusCode !== undefined ? { statusCode } : {}),
 		...(status ? { status } : {}),
-		...(lock ? { lock } : {}),
 		...(conflicts ? { conflicts } : {}),
 		...(transient ? { transient: true } : {}),
 	})
@@ -104,21 +92,6 @@ function conflictsField(body: Record<string, unknown> | undefined): readonly Fet
 		if (resource && key) conflicts.push(Object.freeze({ resource, key }))
 	}
 	return conflicts.length ? Object.freeze(conflicts) : undefined
-}
-
-function lockField(body: Record<string, unknown> | undefined): FetchErrorLock | undefined {
-	const candidate = isRecord(body?.lock) ? body.lock : Array.isArray(body?.locks) && isRecord(body.locks[0]) ? body.locks[0] : undefined
-	if (!candidate) return undefined
-	const holder = isRecord(candidate.holder) ? candidate.holder : undefined
-	const nickname = stringField(holder, 'nickname')
-	const expiresAt = stringField(candidate, 'expiresAt')
-	if (!nickname || !expiresAt) return undefined
-	return Object.freeze({
-		kind: stringField(candidate, 'kind') ?? '',
-		key: stringField(candidate, 'key') ?? '',
-		holder: Object.freeze({ nickname, kind: stringField(holder, 'kind') ?? 'agent' }),
-		expiresAt,
-	})
 }
 
 /** Joins the summary and any distinct diagnostic sentences (in the UI language) into a single line. */

@@ -119,7 +119,8 @@
       "signedOut": "Signed out.",
       "accountLabel": "Signed in as {name} ({username})",
       "admin": "Platform administrator",
-      "account": "Platform account"
+      "account": "Platform account",
+      "signOutFailed": "Couldn't sign out. You are still signed in; try again."
     }
   },
   "a11y": {
@@ -135,34 +136,14 @@
   },
   "diagnostics": {
     "access": {
-      "invalid_expiry": "The expiry is not valid.",
-      "invalid_kind": "The member kind must be human or agent.",
-      "invalid_label": "The label is not valid.",
-      "invalid_nickname": "Nicknames use lowercase letters, digits and hyphens.",
       "invalid_keys": "Those permission keys are not valid.",
-      "key_human_only": "An Agent cannot hold keys that are for people only.",
       "key_requires": "These keys need other keys that the member does not hold.",
-      "kind_immutable": "A member’s kind cannot change after it is created.",
-      "last_manager": "At least one person must keep the right to manage members.",
-      "lock_busy": "The member list is busy. Try again in a moment.",
-      "member_not_found": "That member does not exist.",
-      "nickname_taken": "That nickname is already used in this Workspace.",
-      "token_not_found": "That token does not exist or was already revoked.",
       "unknown_key": "That permission key does not exist in this version of specdesk.",
       "preset_duplicate": "Two Access presets would have the same keys. Each preset needs its own key set.",
       "preset_name_taken": "Another Access preset already uses this name.",
       "preset_name_invalid": "A preset name needs 1 to 40 characters, no control or invisible formatting characters, and cannot be Custom.",
       "preset_id_invalid": "A preset ID uses lowercase letters, digits and single hyphens.",
-      "preset_keys_unordered": "The preset lists its keys out of order.",
-      "presets_missing": "This Workspace has no Access presets file, so every member is Custom. Saving the presets creates it.",
-      "roster_missing": "This Workspace has no member list yet.",
-      "store_invalid": "The member list file is damaged.",
-      "admin_origin_rejected": "Members and Tokens are managed only on the server host’s loopback URL or on an https address, never over plain HTTP on the network. Use one of those, or the specdesk member and token commands on the host.",
-      "account_linked": "That platform account is already linked to another member of this Workspace.",
-      "account_human_only": "Only people are linked to a platform account. Agents use tokens.",
-      "account_not_found": "There is no platform account with that username.",
-      "invite_human_only": "Sign-in links are for people. Give an agent a token instead.",
-      "session_not_found": "That session does not exist or has already ended."
+      "preset_keys_unordered": "The preset lists its keys out of order."
     },
     "auth": {
       "invalid_credential": "Your sign-in or token is not valid. Sign in again.",
@@ -172,9 +153,6 @@
       "invalid_credentials": "The username or password is incorrect.",
       "provider_unavailable": "This sign-in method is not enabled on this server.",
       "busy": "The server is busy checking passwords. Try again in a moment."
-    },
-    "resource": {
-      "locked": "Someone else is editing this right now."
     },
     "persistence": {
       "busy": "The Workspace was busy. Nothing changed; try again.",
@@ -259,14 +237,8 @@
       "archive_not_long_lived": "The archive branch has to be a long-lived branch.",
       "module_disabled": "That module is not enabled in this project."
     },
-    "events": {
-      "stream_limit": "This browser already has the most live-update connections allowed. This tab checks for changes regularly instead."
-    },
     "review": {
       "message_body_empty": "Write a message first."
-    },
-    "lease": {
-      "invalid_resources": "The lock request names no valid resources."
     },
     "reference": {
       "invalid_absolute_uri": "Use a full address, such as https://example.com/spec."
@@ -472,12 +444,9 @@
     "generic": "Something went wrong. See Details.",
     "access": "The member list refused this change.",
     "auth": "Your sign-in does not allow this.",
-    "events": "Live updates are not available right now.",
     "identity": "An identity is not valid.",
-    "lease": "The edit lock could not be taken.",
     "persistence": "The Workspace files could not be read or written.",
     "request": "The server refused this request.",
-    "resource": "This resource is not available right now.",
     "review": "The Review could not be updated.",
     "schema": "A value is not in the expected format.",
     "transport": "The request could not be delivered.",

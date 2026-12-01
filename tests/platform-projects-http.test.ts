@@ -1,5 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { existsSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -76,6 +77,46 @@ describe('projects, members and states on the built server (P0-06)', () => {
 			expect(signedIn.headers.get('content-type'), path).toContain('application/json')
 			expect(await signedIn.json(), path).toMatchObject({ code: 'request.not_found' })
 		}
+	})
+
+	/** 原封不動送出路徑（`fetch` 會先把 `..` 正規化掉）。 */
+	function raw(method: string, path: string, headers: Record<string, string> = {}): Promise<Readonly<{ status: number; type: string; body: string }>> {
+		const target = new URL(server.origin)
+		return new Promise((resolve, reject) => {
+			const req = httpRequest({ host: target.hostname, port: target.port, method, path, headers: { host: target.host, ...headers } }, (res) => {
+				let body = ''
+				res.setEncoding('utf8').on('data', (chunk: string) => { body += chunk }).on('end', () => resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type'] ?? ''), body }))
+			})
+			req.on('error', reject)
+			req.end()
+		})
+	}
+
+	// PR #44 的 review：方法不對的請求、`/api` 和 `/api/` 原本落到 SPA 的 HTML。
+	it('answers a route with the wrong method, /api and /api/ with a JSON 404 too, and 401 without a credential (P0-18)', async () => {
+		const cookie = { cookie: server.headers.cookie!, origin: server.origin }
+		for (const [method, path] of [['PUT', '/api/session'], ['PATCH', '/api/projects'], ['OPTIONS', '/api/projects'], ['DELETE', '/api/platform/accounts'], ['GET', '/api'], ['GET', '/api/']] as const) {
+			expect((await raw(method, path)).status, `${method} ${path}`).toBe(401)
+			const signedIn = await raw(method, path, cookie)
+			expect(signedIn.status, `${method} ${path}`).toBe(404)
+			expect(signedIn.type, `${method} ${path}`).toContain('application/json')
+			expect(JSON.parse(signedIn.body), `${method} ${path}`).toMatchObject({ code: 'request.not_found' })
+		}
+		// HEAD 也是方法：除了公開的 `/api/health`，照沒有路由的方法回 JSON 的 404，不是 SPA 的 HTML。
+		const head = await raw('HEAD', '/api/session', cookie)
+		expect(head.status).toBe(404)
+		expect(head.type).toContain('application/json')
+		expect((await raw('HEAD', '/api/health')).status).toBe(200)
+	})
+
+	it('asks for a credential first on an /api path with dot segments, even under a public prefix (P0-18)', async () => {
+		for (const path of ['/api/_nuxt_icon/../session', '/api/_nuxt_icon/%2e%2e/projects', '/api/health/../projects', '/api/auth/../session']) {
+			const anonymous = await raw('GET', path)
+			expect(anonymous.status, path).toBe(401)
+			expect(JSON.parse(anonymous.body), path).toMatchObject({ code: 'auth.required' })
+		}
+		// 公開的路徑本身照常。
+		expect((await raw('GET', '/api/health')).status).toBe(200)
 	})
 
 	it('gives an account that is not a member nothing, reads once a project administrator adds it, and nothing again once removed (D122)', async () => {

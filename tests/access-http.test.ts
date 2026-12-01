@@ -16,7 +16,6 @@ import sessionGetRoute from '../server/api/session.get'
 import sessionDeleteRoute from '../server/api/session.delete'
 import platformAccountsPostRoute from '../server/api/platform/accounts.post'
 import { createAccessGuardHandler } from '../src/server/access/http'
-import { generateCredential } from '../src/server/access/credentials'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { LOOPBACK_ONLY_NETWORK, resolveNetworkConfig, setServerNetwork, type NetworkConfig } from '../src/server/network-access'
 import { closeServerRuntime, startServerRuntime } from '../src/server/runtime'
@@ -24,7 +23,7 @@ import { getAccountService, resetAccountService } from '../src/server/platform-a
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createG0Project, type G0Project } from './support/g0'
-import { getPlatformConfig, loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { getPlatformConfig, loadPlatformConfig, resolveSpecdeskHome, setPlatformConfig } from '../src/platform/config'
 import { AccountService } from '../src/platform/accounts/service'
 import { ProjectService } from '../src/platform/projects/service'
 import { TokenService } from '../src/platform/projects/tokens'
@@ -112,7 +111,7 @@ afterAll(async () => {
 		if (value === undefined) delete process.env[name]
 		else process.env[name] = value
 	}
-	await rm(projectDataLayout(database.home, g0.projectId).root, { recursive: true, force: true })
+	await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
 	await g0.remote.dispose()
 })
 
@@ -329,7 +328,7 @@ describe('authentication on every surface', () => {
 		const cookieOnly = await fetch(mcpUrl, { method: 'POST', headers: { ...headers, cookie: ownerCookie }, body: initialize })
 		expect(cookieOnly.status).toBe(401)
 		// 舊的名冊 token（P0-07 之前）一律拒絕：bearer token 只能是專案的 token。
-		const roster = await fetch(mcpUrl, { method: 'POST', headers: { ...headers, ...bearer(generateCredential('token', 'zzzz').value) }, body: initialize })
+		const roster = await fetch(mcpUrl, { method: 'POST', headers: { ...headers, ...bearer(`specdesk_t_zzzz_${'a'.repeat(10)}_${'b'.repeat(52)}`) }, body: initialize })
 		expect(roster.status).toBe(401)
 		expect(await roster.json()).toMatchObject({ code: 'auth.invalid_credential' })
 
@@ -397,8 +396,8 @@ describe('tokens and sessions on the running server', () => {
 		expect(ended.status).toBe(401)
 		expect(ended.headers.get('set-cookie')).toMatch(/^specdesk_session=; .*Max-Age=0/u)
 		// 猜測（形狀不對、查不到、秘密不符）算進頻率限制（D192 預設每 60 秒 10 次，P0-07 沿用 FailureRateLimiter）。
-		for (let index = 0; index < 12; index += 1) await fetch(`${origin}${workspacePath}`, { headers: bearer(generateCredential('token', 'qqqq').value) })
-		const limited = await fetch(`${origin}${workspacePath}`, { headers: bearer(generateCredential('token', 'qqqq').value) })
+		for (let index = 0; index < 12; index += 1) await fetch(`${origin}${workspacePath}`, { headers: bearer(`specdesk_t_qqqq_${'a'.repeat(10)}_${'b'.repeat(52)}`) })
+		const limited = await fetch(`${origin}${workspacePath}`, { headers: bearer(`specdesk_t_qqqq_${'a'.repeat(10)}_${'b'.repeat(52)}`) })
 		expect(limited.status).toBe(429)
 		expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0)
 		expect(Number(limited.headers.get('retry-after'))).toBeLessThanOrEqual(60)

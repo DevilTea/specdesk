@@ -23,7 +23,7 @@ import { getProjectRepositoryStore, getProjectService, resetProjectService } fro
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createG0Project, type G0Project } from './support/g0'
 import { createAccessGuardHandler } from '../src/server/access/http'
-import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { loadPlatformConfig, resolveSpecdeskHome, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { provisionToken } from './support/access'
@@ -319,7 +319,7 @@ describe('loopback guard on a live h3 server with the real project MCP and /api 
 		await database.dispose()
 		if (previousOrigin === undefined) delete process.env.SPECDESK_SERVER_ORIGIN
 		else process.env.SPECDESK_SERVER_ORIGIN = previousOrigin
-		await rm(projectDataLayout(database.home, g0.projectId).root, { recursive: true, force: true })
+		await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
 		await g0.remote.dispose()
 	})
 

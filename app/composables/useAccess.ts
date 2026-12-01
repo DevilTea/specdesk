@@ -89,13 +89,18 @@ export function useAccess() {
 	const account = computed(() => session.value?.account)
 	const isAdmin = computed(() => session.value?.account.admin === true)
 
+	/**
+	 * 登出：伺服器作廢 session、清掉 HttpOnly 的 cookie 之後，才忘掉這裡的帳號。請求失敗時（例如連不到伺服器）session 和
+	 * cookie 都還有效，所以丟出錯誤、什麼都不忘，讓畫面照實說沒有登出。伺服器回 401 代表 session 本來就已經結束，算登出了。
+	 */
 	async function signOut(): Promise<void> {
 		try {
 			await $fetch('/api/session', { method: 'DELETE' })
 		}
-		finally {
-			expire()
+		catch (cause) {
+			if (statusOf(cause) !== 401) throw cause
 		}
+		expire()
 	}
 
 	return {

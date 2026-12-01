@@ -131,7 +131,9 @@ describe('the page to come back to after signing in (P0-18: no open redirect)', 
 	}, 90_000)
 
 	it('lands on the project list, on this origin, for a next that would leave the Workbench', async () => {
-		for (const next of ['https://evil.example/', '//evil.example/', '/\\evil.example', '/%2F%2Fevil.example', 'javascript:alert(1)']) {
+		// `/.//evil.example/` 和 `/%2e%2e//evil.example/` 經過 URL 的正規化會變成 `//evil.example/`（PR #44 的 review）；大小寫不同的
+		// 登入頁和設定密碼頁是同一頁，不能當目的地。
+		for (const next of ['https://evil.example/', '//evil.example/', '/\\evil.example', '/%2F%2Fevil.example', 'javascript:alert(1)', '/.//evil.example/', '/%2e%2e//evil.example/', '/LOGIN', '/Setup-password#specdesk_setup_x']) {
 			const { context, page } = await open(`/login?next=${encodeURIComponent(next)}`)
 			try {
 				await signInThroughPage(page)
@@ -141,7 +143,7 @@ describe('the page to come back to after signing in (P0-18: no open redirect)', 
 			}
 			finally { await context.close() }
 		}
-	}, 120_000)
+	}, 180_000)
 })
 
 describe('the platform shell (P0-18)', () => {
@@ -179,6 +181,27 @@ describe('the platform shell (P0-18)', () => {
 			await page.waitForURL(url => url.pathname === '/login', { timeout: 15_000 })
 			const after = await fetch(`${server.origin}/api/session`, { headers: { cookie: `${own.name}=${own.value}` } })
 			expect(after.status).toBe(401)
+		}
+		finally { await context.close() }
+	}, 90_000)
+})
+
+describe('a sign-out that fails (PR #44 review)', () => {
+	it('stays signed in and says so when the server does not end the session', async () => {
+		const own = await signIn(server.origin, server.account)
+		const { context, page } = await open('/', own)
+		try {
+			await page.locator(`[data-project-link="${server.project.slug}"]`).waitFor({ timeout: 15_000 })
+			// 登出的請求沒有到伺服器（例如網路斷了）：session 和 HttpOnly 的 cookie 都還有效。
+			await page.route('**/api/session', route => route.request().method() === 'DELETE' ? route.abort('connectionfailed') : route.continue())
+			await page.getByTestId('account-chip').click()
+			await page.getByRole('menuitem', { name: 'Sign out' }).click()
+			await page.getByText('Couldn\'t sign out. You are still signed in; try again.').waitFor({ timeout: 15_000 })
+			expect(new URL(page.url()).pathname).toBe('/')
+			expect(await page.getByText('Signed out').count()).toBe(0)
+			expect((await fetch(`${server.origin}/api/session`, { headers: { cookie: `${own.name}=${own.value}` } })).status).toBe(200)
+			// 帳號選單還在：這個 Workbench 沒有忘掉登入的帳號。
+			expect(await page.getByTestId('account-chip').count()).toBe(1)
 		}
 		finally { await context.close() }
 	}, 90_000)

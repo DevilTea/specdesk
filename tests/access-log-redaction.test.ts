@@ -1,11 +1,17 @@
 import { Console } from 'node:console'
+import { randomBytes } from 'node:crypto'
 import { Writable } from 'node:stream'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { diagnostics } from '../src/logging/diagnostics'
-import { generateCredential } from '../src/server/access/credentials'
 import { EXEMPT_CONSOLE_METHODS, installLogRedaction, PATCHED_CONSOLE_METHODS, writeUnredacted } from '../src/server/access/redaction'
+
+/** 以前名冊發的憑證的形狀（`specdesk_<t|i|s>_<hint>_<id>_<secret>`，base32）：名冊拿掉了，log 遮蔽照樣認得它。 */
+function oldRosterCredential(kind: 't' | 's'): string {
+	const base32 = (length: number) => [...randomBytes(length)].map(byte => 'abcdefghijklmnopqrstuvwxyz234567'[byte % 32]).join('')
+	return `specdesk_${kind}_k3x7_${base32(10)}_${base32(52)}`
+}
 
 // The console methods that print their arguments verbatim-ish, so a sink can compare them.
 const SIMPLE_METHODS = ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const
@@ -43,7 +49,7 @@ afterEach(() => {
 
 describe('log redaction', () => {
 	it('redacts credentials, Authorization values and session cookies written through every simple console method', () => {
-		const token = generateCredential('token', 'k3x7').value
+		const token = oldRosterCredential('t')
 		const calls = captureConsole()
 		install()
 
@@ -73,7 +79,7 @@ describe('log redaction', () => {
 	})
 
 	it('redacts a token written through the diagnostics logger', () => {
-		const token = generateCredential('token', 'k3x7').value
+		const token = oldRosterCredential('t')
 		const calls = captureConsole()
 		install()
 
@@ -95,7 +101,7 @@ describe('log redaction', () => {
 	})
 
 	it('redacts a token written through every patched method of a real Console', () => {
-		const token = generateCredential('token', 'k3x7').value
+		const token = oldRosterCredential('t')
 		const { target, output } = memoryConsole()
 		install(target)
 		const t = target as unknown as Record<string, (...args: unknown[]) => void>
@@ -131,7 +137,7 @@ describe('log redaction', () => {
 	})
 
 	it('writes the first-run sign-in banner to stdout without redaction, bypassing the patched console', () => {
-		const token = generateCredential('session', 'k3x7').value
+		const token = oldRosterCredential('s')
 		const calls = captureConsole()
 		const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
 		install()

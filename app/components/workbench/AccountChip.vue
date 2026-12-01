@@ -18,8 +18,15 @@ const account = access.account
 
 const roleText = computed(() => access.isAdmin.value ? t('access.chip.admin') : t('access.chip.account'))
 
+/** 登出成功才說已登出、回到登入頁；失敗時 session 還有效，留在原處並說明（`useAccess().signOut`）。 */
 async function signOut(): Promise<void> {
-	await access.signOut().catch(() => undefined)
+	try {
+		await access.signOut()
+	}
+	catch (cause) {
+		feedback.error(cause, t('access.chip.signOutFailed'))
+		return
+	}
 	feedback.success(t('access.chip.signedOut'))
 	await navigateTo('/login')
 }
