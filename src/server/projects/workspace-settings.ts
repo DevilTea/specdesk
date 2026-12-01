@@ -237,7 +237,11 @@ function unreadable(message: string): WorkspaceSettingsError {
 export function classifyManifest(read: WorkspaceManifestInTree, commit: string, branch?: string): WorkspaceSettingsRead {
 	const at = branch === undefined ? { commit } : { branch, commit }
 	if (read.state === 'absent') return { state: 'absent', ...at }
-	if (read.state === 'invalid') return { state: 'unopenable', ...at, diagnostics: [{ code: 'workspace.unopenable', path: '/', message: `The Workspace manifest cannot be read: ${read.reason}.` }] }
+	if (read.state === 'invalid') {
+		// manifest 或 Workspace 資料夾是符號連結或子模組：變更集寫不了它（只寫一般的檔案），只能直接在分支上換掉（`workspace.unopenable_path`）。
+		const path = /\(a symbolic link or a submodule\)$/u.test(read.reason)
+		return { state: 'unopenable', ...at, diagnostics: [{ code: path ? 'workspace.unopenable_path' : 'workspace.unopenable', path: '/', message: `The Workspace manifest cannot be read: ${read.reason}.${path ? ' A change set cannot replace it; fix it on the branch directly.' : ''}` }] }
+	}
 	const schemaVersion = read.manifest.schemaVersion
 	if (Number.isInteger(schemaVersion) && schemaVersion !== CURRENT_WORKSPACE_SCHEMA_VERSION)
 		return { state: 'unsupported', ...at, schemaVersion, diagnostics: [{ code: 'workspace.schema_unsupported', path: '/schemaVersion', message: `The Workspace is at schemaVersion ${JSON.stringify(schemaVersion)}; this specdesk reads only schemaVersion ${CURRENT_WORKSPACE_SCHEMA_VERSION} (D62).` }] }
@@ -276,7 +280,10 @@ function missingBlocked(branch: string): Diagnostic {
 
 /** 提醒：規則改用最後一份有效設定（D225）。 */
 function lastValidDiagnostic(branch: string, current: LastValidFallback['current'], commit: string, recordedAt: number): Diagnostic {
-	return { code: 'workspace.last_valid_settings', path: '/', message: `The Workspace settings on ${branch} cannot be used (${current.state} at ${current.commit}), so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings the service read there, from commit ${commit} (${new Date(recordedAt).toISOString()}; D225). Fix them through a change set.` }
+	// 符號連結或子模組：變更集換不掉，只能直接在分支上修正（`workspace.last_valid_settings_direct`）。
+	const direct = current.diagnostics.some(item => item.code === 'workspace.unopenable_path')
+	const fix = direct ? 'A change set cannot replace a symbolic link or submodule, so fix it on the branch directly.' : 'Fix them through a change set.'
+	return { code: direct ? 'workspace.last_valid_settings_direct' : 'workspace.last_valid_settings', path: '/', message: `The Workspace settings on ${branch} cannot be used (${current.state} at ${current.commit}), so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings the service read there, from commit ${commit} (${new Date(recordedAt).toISOString()}; D225). ${fix}` }
 }
 
 export function createWorkspaceSettingsService(options: WorkspaceSettingsServiceOptions): WorkspaceSettingsService {

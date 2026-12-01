@@ -234,10 +234,12 @@
       "unknown_field": "這不是 Workspace 設定。",
       "unknown_module": "這不是選配模組；核心一律啟用。",
       "unopenable": "Workspace 設定檔無法開啟。",
+      "unopenable_path": "Workspace 設定檔或資料夾是符號連結或子模組，所以無法開啟。變更集換不掉它，請直接在分支上修正。",
       "default_target_not_allowed": "預設目標分支要是變更集可以 merge 進去的長期分支。",
       "archive_not_long_lived": "歸檔分支要是長期分支。",
       "module_disabled": "這個專案沒有啟用那個模組。",
-      "last_valid_settings": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。請用變更集修正設定。"
+      "last_valid_settings": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。請用變更集修正設定。",
+      "last_valid_settings_direct": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。變更集換不掉符號連結或子模組，請直接在分支上修正。"
     },
     "review": {
       "message_body_empty": "請先輸入訊息。"

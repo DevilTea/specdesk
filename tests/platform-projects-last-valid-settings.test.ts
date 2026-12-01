@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -139,9 +139,7 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: (id, policyOptions) => holder.settings!.personalTokenPolicy(id, policyOptions) })
 		const registry = createProjectRuntimeRegistry({
 			dataDirectory: home,
-			serverInstanceId: 'test',
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
-			projectService: async () => projects,
 			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
 		})
 		const fetcher = createProjectFetcher({
@@ -734,5 +732,23 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		// 對照：schemaVersion 是目前的版本、設定不合法時照 G0 轉成正常。
 		await pushDirectly(h, writeManifest({ ...currentManifest(), unexpected: true }))
 		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
+	}, GIT_HEAVY_MS)
+
+	it('says to fix a symlinked manifest on the branch directly, since a change set cannot replace it (D225)', async () => {
+		const h = await harness(currentManifest())
+		const validCommit = remoteHead(h.remote)
+		const linked = await pushDirectly(h, async (workTree) => {
+			await rm(join(workTree, '.specdesk', 'workspace.json'))
+			await symlink('access-presets.json', join(workTree, '.specdesk', 'workspace.json'))
+		})
+		expect(await h.settings.rulesAt(h.projectId, 'main')).toMatchObject({ state: 'valid', commit: validCommit, fallback: { current: { state: 'unopenable', commit: linked, diagnostics: [{ code: 'workspace.unopenable_path' }] } } })
+		const view = await h.settings.view(h.projectId, h.admin)
+		expect(view.warnings).toEqual([expect.objectContaining({ code: 'workspace.last_valid_settings_direct', message: expect.stringContaining('on the branch directly') })])
+		// 對照：不是 JSON 的 manifest 變更集換得掉，指引是用變更集修正。
+		await pushDirectly(h, async (workTree) => {
+			await rm(join(workTree, '.specdesk', 'workspace.json'))
+			await writeFile(join(workTree, '.specdesk', 'workspace.json'), '{ "schemaVersion": 1,\n')
+		})
+		expect((await h.settings.view(h.projectId, h.admin)).warnings).toEqual([expect.objectContaining({ code: 'workspace.last_valid_settings', message: expect.stringContaining('through a change set') })])
 	}, GIT_HEAVY_MS)
 })
