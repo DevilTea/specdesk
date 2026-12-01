@@ -14,6 +14,7 @@ export interface FSMTransitionFilter {
 export interface FSMConfig {
 	readonly kind: 'fsm'
 	readonly id: string
+	readonly assertions?: Readonly<Record<string, Assertion>>
 	readonly initial: string
 	readonly states: Readonly<Record<string, FSMStateConfig>>
 	readonly emits?: Readonly<Record<string, FSMTransitionFilter>>
@@ -43,6 +44,7 @@ export interface Route {
 export interface CompositionConfig {
 	readonly kind: 'composition'
 	readonly id: string
+	readonly assertions?: Readonly<Record<string, Assertion>>
 	readonly defs?: Readonly<Record<string, Config>>
 	readonly members: Readonly<Record<string, string>>
 	readonly events?: Readonly<Record<string, readonly MemberEvent[]>>
@@ -53,3 +55,38 @@ export interface CompositionConfig {
 	readonly states?: never
 	readonly [key: string]: unknown
 }
+
+/** Snapshot observations are relative to the declaration, or a direct member. */
+type SnapshotAtom
+	= | { readonly kind: 'state', readonly member?: string, readonly is: string }
+		| { readonly kind: 'final' | 'deadEnd', readonly member?: string }
+		| { readonly kind: 'enabled', readonly member?: string, readonly event: string }
+
+interface PredicateGroup<P> {
+	readonly kind: 'all' | 'any'
+	readonly of: readonly P[]
+}
+interface PredicateNot<P> {
+	readonly kind: 'not'
+	readonly of: P
+}
+interface PredicateImplication<P> {
+	readonly kind: 'implies'
+	readonly if: P
+	readonly then: P
+}
+
+export type SnapshotPredicate = SnapshotAtom | PredicateGroup<SnapshotPredicate> | PredicateNot<SnapshotPredicate> | PredicateImplication<SnapshotPredicate>
+export type TransitionPredicate
+	= | SnapshotAtom
+		| { readonly kind: 'signal', readonly signal: string, readonly count?: number }
+		| { readonly kind: 'unchanged', readonly member?: string }
+		| PredicateGroup<TransitionPredicate>
+		| PredicateNot<TransitionPredicate>
+		| PredicateImplication<TransitionPredicate>
+
+/** Declarative obligations, never runtime guards. Keys are local to a declaration. */
+export type Assertion
+	= | { readonly kind: 'invariant', readonly when?: SnapshotPredicate, readonly assert: SnapshotPredicate }
+		| { readonly kind: 'transition', readonly event?: string, readonly when?: SnapshotPredicate, readonly assert: TransitionPredicate }
+		| { readonly kind: 'reachability', readonly assert: SnapshotPredicate }

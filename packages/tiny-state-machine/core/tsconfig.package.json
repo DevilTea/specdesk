@@ -7,6 +7,8 @@
 		"./src/index.ts",
 		"./src/config.ts",
 		"./src/model-compiler.ts",
+		"./src/model-assertion-config.ts",
+		"./src/model-assertions.ts",
 		"./src/model-engine.ts",
 		"./src/model-budget.ts",
 		"./src/model-definition.ts",

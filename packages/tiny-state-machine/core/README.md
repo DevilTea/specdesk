@@ -159,6 +159,73 @@ All queries require a genuine valid definition. Snapshot-based queries require c
 
 Reachable queries operate on the verified index in breadth-first discovery order. Declared FSM analysis uses sorted keys; ordering is not execution priority. Large reachable results are lazy iterables. Factorized indices preserve exact reachability and breadth-first discovery order without retaining the whole Cartesian product. Enumeration remains output-sensitive and may require a large frontier; use the count query (convert to a decimal string for JSON transport) or bounded prefixes instead of materializing very large graphs. Snapshot equality is by value; do not rely on repeated query object identity. The model does not retain a full transition table and does not enumerate a composition's unreachable Cartesian product. Pure queries never modify a runtime or invoke observers.
 
+## Declarative assertions
+
+An optional `assertions` map on any FSM or Composition declares named verification obligations without changing transition semantics. For example:
+
+```ts
+import { assertValidDefinition, define, verifyAssertions } from '@deviltea/tiny-state-machine'
+
+const config = {
+	kind: 'fsm',
+	id: 'attempt',
+	initial: 'running',
+	states: {
+		running: { on: { cancel: 'cancelled', finish: 'completed' } },
+		cancelled: { on: { staleCompletion: 'cancelled' } },
+		completed: { type: 'final' },
+	},
+	assertions: {
+		preserveCancellation: {
+			kind: 'transition',
+			event: 'staleCompletion',
+			when: { kind: 'state', is: 'cancelled' },
+			assert: { kind: 'unchanged' },
+		},
+		canComplete: {
+			kind: 'reachability',
+			assert: { kind: 'final' },
+		},
+	},
+} as const
+
+const definition = define(config)
+assertValidDefinition(definition)
+const report = verifyAssertions(definition)
+```
+
+`define()` checks assertion structure and every reference (including short-circuited branches), with `INVALID_ASSERTION` diagnostics on invalid input. It does not prove the propositions. `verifyAssertions()` requires a genuine valid definition and verifies every declaration with assertions once, at its original lexical scope, including unused declarations. It does not mutate the definition, change event availability, or prevent creating a runtime if an obligation fails.
+
+| Assertion kind | Quantification |
+| --- | --- |
+| `invariant` | All reachable committed snapshots, including initial, matching optional snapshot predicate `when`, must satisfy `assert`. |
+| `transition` | All enabled macrosteps of the optional public `event` (all events if omitted) whose source satisfies optional `when` must satisfy `assert`. Snapshot predicates in `assert` observe the target. |
+| `reachability` | At least one reachable committed snapshot must satisfy `assert`; no `when` field. |
+
+Predicate forms are exact JSON objects. The optional `member` selects one direct member; omitting it selects the declaration itself. It is a literal key, not a dotted path.
+
+| Predicate | Fields and semantics |
+| --- | --- |
+| `state` | `is: string`, optional `member`; the selected model must be an FSM and the state must be declared. |
+| `final` | Optional `member`; requires a completion contract on the selected model. |
+| `enabled` | `event: string`, optional `member`; the selected model must declare that public event. Member availability is local to that member, not a promise the parent routes or exposes the event. |
+| `deadEnd` | Optional `member`; selected model is non-final and has no enabled public events. |
+| `signal` | Transition assertion only; `signal: string` must be a public signal of this declaration. Optional non-negative safe integer `count` specifies exact multiplicity, including zero; otherwise requires at least one. |
+| `unchanged` | Transition assertion only; optional `member`. Compares source and target snapshots by value. Internal transitions may occur even when the final snapshot is unchanged. |
+| `all`, `any` | `of`: non-empty array of predicates. |
+| `not` | `of`: one predicate. |
+| `implies` | `if`, `then`: predicates, interpreted as material implication. |
+
+A nested composition remains opaque except for its final/availability/dead-end observations and net snapshot equality. A local assertion uses its declaration's entire standalone graph; a parent assertion observes its own actual reachable collaboration. There are no callbacks, context, microstep predicates, state history, or temporal/liveness operators. This verifies the finite model, not external UI, network, or business data implementations.
+
+`verifyAssertions(definition, { analysis: { maxWork, maxSnapshots, maxTransitions } })` accepts optional partial limits (10,000,000, 50,000, 250,000 by default). They are shared across all declarations, assertions, and independent analysis cases. Each evaluated macrostep uses the original verified engine and its measured cap. Counters count actual discovered analysis representatives and evaluated edges (including repeats across separate assertions), not logical coverage or wall time. Every result has a declaration-local assertion `path`, `kind`, and `status`:
+
+- `pass`/ `fail` are conclusive. Invariant and transition failures include shortest public-event witnesses, with a violating snapshot or source/event/target and public signals. Successful reachability includes a shortest witness; failed reachability has no invented counterexample.
+- Universal passes include `applicability: 'matched' | 'none'`; `none` means no qualifying snapshot or edge. An implication inside `assert` can also be vacuous; its antecedent coverage is not independently tracked.
+- `incomplete` carries the exhausted limit. Once analysis exhausts a limit, remaining obligations are marked incomplete. No incomplete result is promoted to pass. Report status is fail if any result is fail, otherwise incomplete if any is incomplete, otherwise pass. Inspect individual results to distinguish partially analyzed reports.
+
+Results are immutable and JSON-compatible. Equal-length witnesses use UTF-16 event-key order. An empty map yields a passing empty report. A projection may keep independent unobserved members at their initial states: exact dependency closure, not sampling. Ungated independent groups permit local analysis and per-event-group checks of large all-event obligations; root-wide dead-end queries and coupled/final-gated models may still require full exploration. The verifier reuses verified reachability membership and availability, while traversing relevant paths with a fresh analysis ledger. Cross-assertion caching and general temporal verification are deferred.
+
 ## Runtime and TypeScript
 
 `Runtime<D>` exposes readonly `currentState`, `isFinal`, `isDestroyed`, `can(event: string): boolean`, typed `send(event)`, `onTransition(handler)`, `onTransition(filter, handler)`, `onBeforeDestroy(handler)`, `onAfterDestroy(handler)`, and `destroy()`. Methods are closure-backed and receiver-free.

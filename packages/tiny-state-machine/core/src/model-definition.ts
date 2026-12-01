@@ -89,7 +89,7 @@ export interface VerifiedModel {
 	readonly maxMacrostepWork: number
 }
 
-const registry = new WeakMap<object, VerifiedModel>()
+const registry = new WeakMap<object, { root: VerifiedModel, assertionModels: readonly VerifiedModel[] }>()
 
 function limitsOf(options: DefineOptions): ValidationLimits {
 	const limits = { ...defaults, ...options.validation }
@@ -481,6 +481,7 @@ export function defineWithStrategy(input: unknown, options: DefineOptions, strat
 	let path: readonly string[] = []
 	try {
 		let root: VerifiedModel | undefined
+		const assertionModels: VerifiedModel[] = []
 		const counts = new Map<CompiledModel, bigint>()
 		for (const model of compilation.models) {
 			path = model.path
@@ -491,12 +492,14 @@ export function defineWithStrategy(input: unknown, options: DefineOptions, strat
 			if (!result)
 				return invalid()
 			counts.set(model, result.reachable.count())
+			if (model.assertions && Object.keys(model.assertions).length)
+				assertionModels.push(result)
 			if (model === compilation.root)
 				root = result
 		}
 		warnUnused(compilation.root, compilation.models, budget, diagnostics)
 		const definition = Object.freeze({ valid: true, data: compilation.data, diagnostics: Object.freeze(diagnostics), statistics: statistics('complete') }) as ValidDefinition
-		registry.set(definition, root!)
+		registry.set(definition, { root: root!, assertionModels: Object.freeze(assertionModels) })
 		return definition
 	}
 	catch (error) {
@@ -507,11 +510,19 @@ export function defineWithStrategy(input: unknown, options: DefineOptions, strat
 	}
 }
 
-export function getVerifiedModel(definition: unknown): VerifiedModel {
+function getVerifiedDefinition(definition: unknown) {
 	const verified = registry.get(definition as object)
 	if (!verified)
 		throw new Error('Expected a valid definition produced by define().')
 	return verified
+}
+
+export function getVerifiedModel(definition: unknown): VerifiedModel {
+	return getVerifiedDefinition(definition).root
+}
+
+export function getAssertionModels(definition: unknown): readonly VerifiedModel[] {
+	return getVerifiedDefinition(definition).assertionModels
 }
 
 export function assertValidDefinition<C extends Config>(definition: Definition<C>): asserts definition is ValidDefinition<C> {
