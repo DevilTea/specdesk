@@ -106,7 +106,9 @@ describe('projects, members and states on the built server (P0-06)', () => {
 		const head = await raw('HEAD', '/api/session', cookie)
 		expect(head.status).toBe(404)
 		expect(head.type).toContain('application/json')
-		expect((await raw('HEAD', '/api/health')).status).toBe(200)
+		const health = await raw('HEAD', '/api/health')
+		expect(health.status).toBe(200)
+		expect(health.type).toContain('application/json')
 	})
 
 	it('asks for a credential first on an /api path with dot segments, even under a public prefix (P0-18)', async () => {

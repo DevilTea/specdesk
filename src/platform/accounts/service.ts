@@ -226,11 +226,12 @@ export class AccountService {
 	readonly #providers: ReadonlyMap<string, SignInProvider>
 	readonly #limiter: FailureRateLimiter
 	/**
-	 * 這個程序最近看到的 session 活動：ID → 帳號和最後一次請求的時間。資料庫的 `last_seen_at` 最多每
-	 * {@link SESSION_TOUCH_MS} 寫一次，閒置的判斷用兩者較新的那個。照最近使用的順序保留最多 {@link TOUCHED_MAX} 筆（`touchedMax`），
-	 * 失效或登出的 session 立刻拿掉；被擠掉的 session 照樣用資料庫的時間判斷（最多晚一次寫入的間隔）。
+	 * 這個程序最近看到的 session 活動：ID → 帳號、最後一次請求的時間（`at`）和最後一次寫進資料庫的時間（`written`）。資料庫的
+	 * `last_seen_at` 距離上一次「寫入」滿 {@link SESSION_TOUCH_MS} 就再寫一次（不是距離上一次請求），所以持續有請求的 session，
+	 * 資料庫的時間最多落後一個間隔。閒置的判斷用記憶體和資料庫兩者較新的那個。照最近使用的順序保留最多 {@link TOUCHED_MAX} 筆
+	 * （`touchedMax`），失效或登出的 session 立刻拿掉；被擠掉的 session（或重新啟動之後）照資料庫的時間判斷，最多早一個間隔失效。
 	 */
-	readonly #touched = new Map<string, { accountId: string; at: number }>()
+	readonly #touched = new Map<string, { accountId: string; at: number; written: number }>()
 	readonly #touchedMax: number
 	readonly #listeners = new Set<(change: AccountChange) => void>()
 
@@ -771,12 +772,14 @@ export class AccountService {
 	}
 
 	#touch(sessionId: string, accountId: string, now: number, stored: number): void {
-		const last = Math.max(stored, this.#touched.get(sessionId)?.at ?? 0)
+		// 和上一次「寫入」比，不是和上一次請求比：每 50 秒一次請求的 session，資料庫的時間也要每分鐘前進（PR #44 的 review）。
+		const written = Math.max(stored, this.#touched.get(sessionId)?.written ?? 0)
+		const write = now - written >= SESSION_TOUCH_MS
 		// 先拿掉再放回去，Map 的順序就是最近使用的順序；超過上限時擠掉最久沒用的。
 		this.#touched.delete(sessionId)
-		this.#touched.set(sessionId, { accountId, at: now })
+		this.#touched.set(sessionId, { accountId, at: now, written: write ? now : written })
 		while (this.#touched.size > this.#touchedMax) this.#touched.delete(this.#touched.keys().next().value!)
-		if (now - last < SESSION_TOUCH_MS) return
+		if (!write) return
 		void this.#db.updateTable('account_sessions').set({ last_seen_at: now }).where('id', '=', sessionId).where('last_seen_at', '<', now).execute()
 			.catch((error: unknown) => diagnostics.warn(`specdesk: could not record session activity: ${error instanceof Error ? error.message : String(error)}`))
 	}
