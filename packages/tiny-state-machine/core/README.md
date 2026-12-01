@@ -226,6 +226,45 @@ A nested composition remains opaque except for its final/availability/dead-end o
 
 Results are immutable and JSON-compatible. Equal-length witnesses use UTF-16 event-key order. An empty map yields a passing empty report. A projection may keep independent unobserved members at their initial states: exact dependency closure, not sampling. Ungated independent groups permit local analysis and per-event-group checks of large all-event obligations; root-wide dead-end queries and coupled/final-gated models may still require full exploration. The verifier reuses verified reachability membership and availability, while traversing relevant paths with a fresh analysis ledger. Cross-assertion caching and general temporal verification are deferred.
 
+## Model-based test plans
+
+`generateTestPlan(definition, options?)` derives immutable, JSON-compatible test material from a genuine verified definition. It does not execute an application or change Config, Runtime, or assertion semantics.
+
+```ts
+import { assertValidDefinition, define, generateTestPlan } from '@deviltea/tiny-state-machine'
+
+const definition = define(config)
+assertValidDefinition(definition)
+
+const plan = generateTestPlan(definition, {
+	coverage: { kind: 'groups', pairs: [['payment', 'panel']] },
+	includeDisabled: true,
+	compact: true,
+	analysis: { maxCases: 1_000 },
+})
+```
+
+Coverage options:
+
+- `{ kind: 'global' }` (default): every reachable committed root snapshot and enabled public macrostep edge, subject to limits.
+- `{ kind: 'groups', pairs?: readonly (readonly [string, string])[] }`: every independent root dependency group, plus explicitly selected two-group representative subgraphs. Each pair selects two distinct groups by any direct member key belonging to them; the full routing closure of both groups is retained. Unknown members, same-group pairs, and duplicate pairs (including reversed aliases) are rejected. Other coordinates remain initial. If there is no independent partition, a groups request without pairs has one explicitly reported global scope; pairs are rejected. There is no automatic all-pairs expansion or silent global-to-groups fallback.
+
+Every scope starts at the root initial snapshot. The uncompacted plan contains an initial empty case and one shortest path to each reachable enabled edge (shortest source witness plus that edge, UTF-16 event order). `includeDisabled` additionally generates a terminal negative probe for every declared but unavailable event in that scope's alphabet. Negative probes are not legal transitions; expect rejection, unchanged snapshot and enabled events, and no public signals. `compact` removes a legal case only if its path is a strict prefix of another retained case in that scope. This requires equivalent resets and observations of every prefix. Terminal negative probes are retained. Neither option defaults to true. Compaction preserves planned state/edge/negative-probe coverage, not repeated-run or arbitrary history coverage.
+
+The report includes:
+
+- `formatVersion: 1`, frozen exact `config`, normalized `coverage`, flags, and `limits`; the caller must pin the source revision and adapter identity when storing evidence.
+- `initial: { snapshot, enabled }`, and scope `cases`: each has legal `events`, optional terminal `disabled`, and expected `steps`. Each step has `event`, `accepted`, `source`, target `snapshot`, target `enabled` events and public `signals` (including multiplicity and order).
+- `denominators: { states, transitions, disabled }`: exact decimal strings or null when the count is not established. Global state count comes from the verified index; global enabled and disabled state/event counts are exact when the global exploration or all factor explorations finish, even if subsequent pair exploration is incomplete. Local counts refer only to their scope and its event alphabet. Disabled counts are defined even when negative probes are not requested.
+- `planned`: number of unique state/edge/negative-probe obligations represented by emitted cases, plus retained case count. Root counts are unique GLOBAL representatives across all selected scopes; scope counts are per representative graph. These are **not actual test coverage**. A successful grouped plan cannot claim full global coverage. The report has no test-pass status.
+- Plan `status: 'complete' | 'incomplete'`, optional exhausted `reason`, scope status `complete | incomplete | not-started`, and statistics of discovered analysis snapshots, evaluated edges, generated cases before compaction, and work. If scope construction itself exhausts work, scopes are not yet established. Partial cases remain replayable. No resource exhaustion is promoted to complete.
+
+Default analysis caps are maxWork 10,000,000, maxSnapshots 50,000, maxTransitions 250,000, maxCases 250,001; overrides are non-negative safe integers. The ledger is shared across scopes and charges emitted path steps, including candidates removed by compaction. Exact already-verified initial observation and option normalization are outside the exploration ledger. Work is not a wall-clock, serialized-byte, or memory-size limit. Full JSON serialization repeats snapshots/steps and can be large. Keep generation caps appropriate for the external test runner.
+
+The external runner must reset the real application to an equivalent initial condition, bind model events to UI/API/environment actions, await explicit application readiness, and compare actual observations at every step. Enabled events are a set (normalize order), public signals retain sequence and multiplicity. A disabled UI action may be tested by observing disabledness instead of forcing dispatch; only report the observation actually tested. Treat errors, cancellation, missing observations, and timeouts as incomplete or failed evidence. Store concrete replay paths and expected/actual results. Do not reuse expected data as actual observations. Only matched execution evidence counts toward actual coverage.
+
+A complete edge plan cannot verify all histories, interleavings, hidden data, timing or concurrency. Additional explicit sequences, PBT, E2E and actual adapter integration remain complementary. Generation can be used for diagnosis even if assertions fail; spec approval workflows should separately require the appropriate assertion report. No runner, browser dependency, untrusted artifact parser or persistence mechanism is part of Core.
+
 ## Runtime and TypeScript
 
 `Runtime<D>` exposes readonly `currentState`, `isFinal`, `isDestroyed`, `can(event: string): boolean`, typed `send(event)`, `onTransition(handler)`, `onTransition(filter, handler)`, `onBeforeDestroy(handler)`, `onAfterDestroy(handler)`, and `destroy()`. Methods are closure-backed and receiver-free.
