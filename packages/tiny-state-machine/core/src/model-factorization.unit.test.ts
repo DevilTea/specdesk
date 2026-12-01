@@ -4,6 +4,7 @@ import type { Snapshot } from './model-engine'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { assertValidDefinition, define, defineWithStrategy } from './model-definition'
+import { compareWitness } from './model-factorization'
 import { getDeadEndStates, getEnabledEvents, getFinalStates, getInitialState, getReachableStateCount, getReachableStates, getReachableTransitions, isFinalState, transition } from './model-graph'
 import { createRuntime } from './model-runtime'
 
@@ -432,9 +433,11 @@ describe('factorized behavioral verification', () => {
 		}
 	})
 
-	it('orders three independent predecessor trees by the complete shortest witness', () => {
+	it.each([
+		{ words: [['e', 'f', 'i'], ['h', 'g', 'b'], ['c', 'd', 'a']], offset: 28, expected: ['031', '220', '310', '130', '203'] },
+		{ words: [['c', 'g', 'a'], ['h', 'e', 'b'], ['d', 'i', 'f']], offset: 10, expected: ['201', '111', '102', '300', '210'] },
+	])('orders three independent predecessor trees by the complete shortest witness ($offset)', ({ words, offset, expected }) => {
 		const keys = ['a', 'b', 'c']
-		const words = [['e', 'f', 'i'], ['h', 'g', 'b'], ['c', 'd', 'a']]
 		const sequence = {
 			kind: 'fsm',
 			id: 'sequence',
@@ -452,8 +455,8 @@ describe('factorized behavioral verification', () => {
 		const alphabet = words.flatMap((word, i) => word.map((event, j) => ({ event, member: i, from: j })))
 			.sort((a, b) => a.event < b.event ? -1 : 1)
 		// Independent BFS: advance only the addressed chain at the matching
-		// position. In particular, retaining just the last event would visit
-		// 220 and 310 before 031, rather than the correct order below.
+		// position. The two fixtures distinguish retaining only the first or last
+		// event from retaining the largest event of the whole witness.
 		const seen = new Set(['000'])
 		for (const state of seen) {
 			for (const { member, from } of alphabet) {
@@ -469,8 +472,8 @@ describe('factorized behavioral verification', () => {
 			.join(''))
 		expect(actual)
 			.toEqual([...seen])
-		expect(actual.slice(28, 33))
-			.toEqual(['031', '220', '310', '130', '203'])
+		expect(actual.slice(offset, offset + expected.length))
+			.toEqual(expected)
 		expect(getReachableStateCount(d))
 			.toBe(64n)
 	})
@@ -511,5 +514,18 @@ describe('factorized behavioral verification', () => {
 		equivalent(reversed)
 		expect(factorized(reversed).diagnostics.at(-1)?.counterexample?.events)
 			.toEqual(['z'])
+	})
+
+	it('compares complete witness suffixes after shared prefixes', () => {
+		expect(compareWitness(['a', 'z'], ['a', 'b']))
+			.toBeGreaterThan(0)
+		expect(compareWitness(['a', 'b'], ['a', 'z']))
+			.toBeLessThan(0)
+		expect(compareWitness(['a', 'z'], ['a', 'z']))
+			.toBe(0)
+		expect(compareWitness(['z'], ['a', 'a']))
+			.toBeLessThan(0)
+		expect(compareWitness(['a', 'a'], ['z']))
+			.toBeGreaterThan(0)
 	})
 })
