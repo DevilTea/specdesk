@@ -158,7 +158,7 @@
 | 指向已軟刪除資源的引用（D58、D110） | 只警告 | 只警告 | 只警告 | — |
 | 沒有開著的阻擋性留言串（D126，見 [27](27-review.md) §3） | 要 | 不適用 | 要 | 不適用 |
 | 每個受影響資源，要嘛這個變更集也改到它，要嘛列在已 resolve 的影響確認串裡；受影響的分類都有成員擁有定案權限（D149、D151，見 [27](27-review.md) §3.1） | 要 | 不適用 | 只看重新撰寫的資源 | 不適用 |
-| 只改到 Workspace 資料夾（D70） | 要 | 要 | 要 | 只新增歸檔路徑下的檔案 |
+| 只改到 Workspace 資料夾（D70） | 要 | specdesk 寫入的部分要；來源分支上 Workspace 以外的變更照 Git 帶過去，有衝突時拒絕（D220） | 同左（D220） | 只新增歸檔路徑下的檔案 |
 | 變更集不是空的 | 要 | — | — | 沒有內容就跳過 |
 | 變更集不是草稿，已標成「可以審查」（D132、D145） | 要 | — | 要 | — |
 | 專案狀態正常：G0 已完成、認證沒有失效、沒有封存（D117、D119、D181、D185，見 [29](29-platform-accounts.md) §8） | 要 | 要 | 要 | 封存流程裡的那一次歸檔例外（D185） |
@@ -218,8 +218,8 @@ Specdesk-Merged-By: 林小美 <account:0192…>
   - `change-set`、`branch-merge`；
   - `merge-change-set`：另外帶 `Change-Set` 和 `Approved-By`；
   - `change-set` 和 `merge-change-set` 的最後一行是 `Specdesk-Signature`，服務對這個 merge commit 的 HMAC 簽章（D216）；
-  - `archive`：系統歸檔（D74），沒有人的欄位；
-  - `change-set-backup`：變更集的遠端備份（D87），帶 `Change-Set`、`Target`、`Created-By`，以及 `Title`、`Author`（每位寫入者一行）、`Base`（D184）。還沒解的衝突每個一行 `Specdesk-Conflict: <我方版本的 commit> <Workspace 內的路徑>`，那個 commit 也是備份 commit 的 parent 之一〔推得：D87、D176，見 [23](23-git-team-server.md) §3〕。`Specdesk-Sequence` 記備份當時的寫入序號（D182）。最後一行是 `Specdesk-Signature`，服務對這個備份的 HMAC 簽章（D210）。
+  - `archive`：系統歸檔（D74），沒有人的欄位；最後一行也是 `Specdesk-Signature`，分支合併時才認得出是服務產生的〔推得：D180、D216，見 [23](23-git-team-server.md) §5.1〕；
+  - `change-set-backup`：變更集的遠端備份（D87），帶 `Change-Set`、`Target`、`Created-By`，以及 `Title`、`Author`（每位寫入者一行）、`Base`（D184）。還沒解的衝突每個一行 `Specdesk-Conflict: <我方版本的 commit> <Workspace 內的路徑>`，那個 commit 也是備份 commit 的 parent 之一〔推得：D87、D176，見 [23](23-git-team-server.md) §3〕。`Specdesk-Sequence` 記備份當時的寫入序號（D182）。合併變更集的備份另外帶 `Source` 和 `Source-Commit`，來源 commit 也是備份 commit 的 parent 之一〔推得：D128、D184〕。最後一行是 `Specdesk-Signature`，服務對這個備份的 HMAC 簽章（D210）。
 - **身分**（D129）：寫成「顯示名稱 `<account:內部 ID>`」。透過 token 時加上 `via agent-token:ID` 或 `via personal-token:ID`；在 Workbench 登入操作時不加（D85）。
   - 寫顯示名稱，查 Git 歷史時看得懂，離開平台也看得懂。代價是名稱會永久留在歷史裡，和 D75 一樣無法抹除。
   - 不寫 email；不寫 token 名稱，因為名稱可以改，也可能透露用途。

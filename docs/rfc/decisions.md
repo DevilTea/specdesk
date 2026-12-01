@@ -252,6 +252,9 @@
 | D217 | merge commit 的 Git author（bot 身分）是選填的專案設定，預設 `specdesk <specdesk@specdesk.invalid>` | [23](cross-cutting/23-git-team-server.md) |
 | D218 | 「自稱已 merge」的標記由建立者或有「merge 變更集」權限的人確認不是這個變更集的 merge 之後解除，記進操作紀錄 | [23](cross-cutting/23-git-team-server.md) |
 | D219 | merge 結果不明的期間可以放棄變更集（寫入照樣擋住）；放棄之後發現那次 merge 其實落地了，改標成已 merge，記進操作紀錄 | [23](cross-cutting/23-git-team-server.md) |
+| D220 | 分支合併時，來源分支上 Workspace 以外的變更照 Git 的 merge 帶過去，不驗證、不需要核准；這些檔案有衝突時拒絕分支合併並附上診斷，由人用一般的 Git 流程解決。「只改到 Workspace 資料夾」只限 specdesk 自己寫入的內容（修訂 22 §3 的分支合併和合併變更集兩欄） | [23](cross-cutting/23-git-team-server.md)、[22](cross-cutting/22-access-approval.md) |
+| D221 | 雙方把同一個資源改成相同的內容時不算衝突，同步和分支合併都適用（補充 D176） | [23](cross-cutting/23-git-team-server.md) |
+| D222 | 沒有衝突、只因為外部 commit 而開的合併變更集，一開始就是「可以審查」；有衝突時是草稿 | [23](cross-cutting/23-git-team-server.md) |
 
 ## 既有、可以重用的決策
 
