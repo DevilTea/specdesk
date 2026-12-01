@@ -256,6 +256,7 @@
 | D221 | 雙方把同一個資源改成相同的內容時不算衝突，同步和分支合併都適用（補充 D176） | [23](cross-cutting/23-git-team-server.md) |
 | D222 | 沒有衝突、只因為外部 commit 而開的合併變更集，一開始就是「可以審查」；有衝突時是草稿 | [23](cross-cutting/23-git-team-server.md) |
 | D223 | MCP 沒有 session（2026-07-28 版的協定每次呼叫是獨立的請求），拿掉「session 的預設變更集」：寫入和變更集操作的工具一律帶變更集 ID（修訂 23 §3 第 3 點、24 §1） | [23](cross-cutting/23-git-team-server.md)、[24](cross-cutting/24-mcp-skills.md) |
+| D224 | 服務的簽章（變更集備份、merge commit、歸檔 commit）綁定專案 slug：別的專案簽的 commit 和備份在這個專案驗不過；資料庫遺失後用同一個 slug 重建專案，舊的簽章仍然有效。殘留風險：專案刪除後另一個專案用同一個 slug 建立，舊簽章對它有效 | [23](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md) |
 
 ## 既有、可以重用的決策
 
