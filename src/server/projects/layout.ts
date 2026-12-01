@@ -40,8 +40,8 @@ export function isValidProjectId(projectId: string): boolean {
 }
 
 /**
- * 路徑在哪個專案的 clone 裡（`projects/<id>/clone/...`）；不在任何專案的 clone 裡時回傳 undefined。名冊的 CLI
- * （過渡期，P0-07 之前）用它找出 `--workspace` 指的 Workspace 屬於哪個專案。兩個路徑都要是實際路徑。
+ * 路徑在哪個專案的 clone 裡（`projects/<id>/clone/...`）；不在任何專案的 clone 裡時回傳 undefined。測試用它找出
+ * clone 裡的 Workspace 屬於哪個專案。兩個路徑都要是實際路徑。
  */
 export function projectIdOfClonePath(realDataDirectory: string, realPath: string): string | undefined {
 	const parts = relative(join(realDataDirectory, PROJECTS_DIRECTORY), realPath).split(sep)

@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { PROJECT_OPERATION_OF_ACCESS, projectStateRefusal } from '../src/application/access/policy'
-import { ACCESS_OPERATIONS } from '../src/application/access/policy'
 import {
 	AGENT_TOKEN_UNGRANTABLE_KEYS,
 	CREATOR_DEFAULT_TEMPLATES,
@@ -191,20 +189,5 @@ describe('project states (29 §8, D181)', () => {
 		expect(projectRefusal(STATES.ready, 'project.unknown' as ProjectOperation)).toBeDefined()
 		expect(() => assertProjectAllows(STATES.archived, 'content.write')).toThrow(ProjectStateError)
 		expect(() => assertProjectAllows(STATES.archived, 'content.read')).not.toThrow()
-	})
-
-	it('maps every transitional operation to a project interface, so archived projects only read', () => {
-		expect(Object.keys(PROJECT_OPERATION_OF_ACCESS).sort()).toEqual(Object.keys(ACCESS_OPERATIONS).sort())
-		const archived = STATES.archived
-		expect(projectStateRefusal('readPointResource', archived)).toBeUndefined()
-		expect(projectStateRefusal('subscribeEvents', archived)).toBeUndefined()
-		expect(projectStateRefusal('exportHandoff', archived)).toBeUndefined()
-		expect(projectStateRefusal('updateAccessPresets', archived)?.code).toBe('project.archived')
-		expect(projectStateRefusal('acquireLeases', archived)?.code).toBe('project.archived')
-		// 名冊管理依路由分成增加和縮減存取，各自檢查（D197，admin-http.ts）。
-		expect(projectStateRefusal('administerAccess', archived)).toBeUndefined()
-		expect(projectStateRefusal('releaseLeases', archived)).toBeUndefined()
-		expect(projectStateRefusal('readSession', undefined)).toBeUndefined()
-		expect(projectStateRefusal('readPointResource', undefined)?.code).toBe('project.not_found')
 	})
 })

@@ -5,7 +5,6 @@ import { join, relative } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { runAccessCommand } from '../src/cli/access'
 import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { checkWorkspaceSelection, resourceJsonBytes, WORKSPACE_LAYOUT } from '../src/persistence'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
@@ -179,50 +178,4 @@ describe('recovery refuses a journal not written for the Workspace layout, and k
 		expect((await own.accessPresets.readInspected())?.resource).toEqual(presets(1))
 		expect(await exists(journal)).toBe(false)
 	})
-})
-
-describe('entry points refuse a Workspace that is not current with exit status 2 before touching anything (Q4)', () => {
-	/** Each refused selection: what is given, the directory it must leave unchanged and the version its message names. */
-	async function refusedSelections(): Promise<readonly Readonly<{ name: string; selected: string; scope: string; version?: number }>[]> {
-		const { parent: older } = await workspace(5)
-		const x = await oldBuildWorkspace()
-		const foreign = await makeRoot()
-		await writeFile(join(foreign, 'workspace.json'), '{"version":2,"projects":{}}\n')
-		return [
-			{ name: 'a Workspace at schemaVersion 5', selected: join(older, '.specdesk'), scope: older, version: 5 },
-			{ name: 'the directory above a Workspace at schemaVersion 5', selected: older, scope: older, version: 5 },
-			{ name: 'an old build\'s Workspace (schemaVersion 4)', selected: x, scope: x, version: 4 },
-			{ name: 'an old build\'s .specdesk/ (schemaVersion 4)', selected: join(x, '.specdesk'), scope: x, version: 4 },
-			{ name: 'a foreign workspace.json', selected: foreign, scope: foreign },
-		]
-	}
-
-	it('every roster command, and both sides of access copy', async () => {
-		const { root: current } = await workspace()
-		for (const { name, selected, scope, version } of await refusedSelections()) {
-			const before = await tree(scope)
-			const currentBefore = await tree(current)
-			const home = join(await makeRoot('specdesk-selection-home-'), 'home')
-			const run = async (argv: readonly string[]) => {
-				const errors: string[] = []
-				const status = await runAccessCommand({ argv, env: { SPECDESK_HOME: home }, stdout: () => undefined, stderr: line => errors.push(line) })
-				const text = errors.join('\n')
-				expect(text, `${name}: ${argv.join(' ')}`).not.toMatch(/at .*\(/)
-				if (version !== undefined) expectSchemaRefusal(text, version)
-				return status
-			}
-			for (const command of [['member', 'list'], ['member', 'add', 'someone', '--all-keys']])
-				expect(await run([...command, '--workspace', selected]), `${name}: ${command.join(' ')}`).toBe(2)
-			expect(await run(['access', 'copy', '--from', current, '--workspace', selected]), name).toBe(2)
-			// A copy from a Workspace this specdesk cannot read is refused too, naming its version, whether --from
-			// names the root or the directory above it, such as an old build's Workspace (issue #232); the
-			// target is current.
-			if (version !== undefined) expect(await run(['access', 'copy', '--from', selected, '--workspace', current]), name).toBe(2)
-			expect(await tree(scope), name).toEqual(before)
-			expect(await tree(current), name).toEqual(currentBefore)
-			expect(await exists(home), name).toBe(false)
-		}
-	})
-	// `specdesk dev --workspace` 和直接啟動的伺服器不再選 Workspace（P0-09，D25）：伺服器自己 clone，Workspace 的
-	// schema 在 G0 的 clone 時檢查（`repository.workspace_unsupported`，tests/platform-projects-g0.test.ts）。
 })

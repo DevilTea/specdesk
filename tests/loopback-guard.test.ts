@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createApp, createRouter, defineEventHandler, toNodeListener } from 'h3'
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from 'node:http'
 import { connect, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
-import accessPresetsPutRoute from '../server/api/access-presets/index.put'
+import openChangeSetRoute from '../server/api/projects/[slug]/change-sets.post'
 import {
 	createLoopbackGuardHandler,
 	evaluateLoopbackRequest,
@@ -18,8 +18,7 @@ import {
 	SECURITY_HEADERS,
 } from '../src/server/loopback-guard'
 import { resolveNetworkConfig } from '../src/server/network-access'
-import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { resolveSpecdeskHome } from '../src/server/access/store'
+import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createG0Project, type G0Project } from './support/g0'
@@ -280,26 +279,26 @@ describe('loopback guard on a live h3 server with the real project MCP and /api 
 	const previousOrigin = process.env.SPECDESK_SERVER_ORIGIN
 
 	beforeAll(async () => {
-		// 過渡期的路由先讀專案的狀態（P0-06），和實際的伺服器一樣要有平台資料庫。
+		// 專案的路由讀平台資料庫裡的專案（P0-06），和實際的伺服器一樣要有平台資料庫。
 		database = await createTestDatabase('sqlite')
 		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		await startPlatformDatabase(database.config)
-		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務它。
+		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone。
 		g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
 			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
 		})
 		root = await realpath(g0.workspaceRoot)
-		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
+		startServerRuntime({ projects: getProjectService })
 		process.env.SPECDESK_SERVER_ORIGIN = 'http://127.0.0.1:1'
-		token = await provisionToken(root, { nickname: 'claude', kind: 'agent', preset: 'editor' })
+		token = await provisionToken(root, { nickname: 'claude', kind: 'agent' })
 
 		const app = createApp()
 		app.use(createLoopbackGuardHandler())
-		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+		app.use(createAccessGuardHandler())
 		const router = createRouter()
 		router.use('/projects/:slug/mcp', projectMcpRoute)
-		// 原本用 POST /api/views；View 路由隨後續階段的程式碼移出版控（D188），改用留下的寫入路由。
-		router.put('/api/access-presets', accessPresetsPutRoute)
+		// 原本用 POST /api/views；View 路由隨後續階段的程式碼移出版控（D188），改用專案的寫入路由（開變更集）。
+		router.post('/api/projects/:slug/change-sets', openChangeSetRoute)
 		router.get('/', defineEventHandler(event => {
 			event.node.res.setHeader('content-type', 'text/html')
 			return '<!doctype html><title>Workbench</title>'
@@ -320,7 +319,7 @@ describe('loopback guard on a live h3 server with the real project MCP and /api 
 		await database.dispose()
 		if (previousOrigin === undefined) delete process.env.SPECDESK_SERVER_ORIGIN
 		else process.env.SPECDESK_SERVER_ORIGIN = previousOrigin
-		await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
+		await rm(projectDataLayout(database.home, g0.projectId).root, { recursive: true, force: true })
 		await g0.remote.dispose()
 	})
 
@@ -342,7 +341,9 @@ describe('loopback guard on a live h3 server with the real project MCP and /api 
 		params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'rebind', version: '1' } },
 	})
 	const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
-	const presetsBody = JSON.stringify({ expectedRevision: null, presets: [] })
+	const changeSetBody = JSON.stringify({ title: 'Should never open' })
+	const changeSetsPath = () => `/api/projects/${g0.slug}/change-sets`
+	const openTitles = async () => (await getServerRuntime().changeSets.list(g0.projectId, { kind: 'account', accountId: g0.adminAccountId }, { states: ['open', 'merged', 'abandoned'] })).map(changeSet => changeSet.title)
 
 	it('blocks a DNS-rebinding Host on the project MCP endpoint before the MCP handler runs', async () => {
 		const response = await send('POST', `/projects/${g0.slug}/mcp`, { ...mcpHeaders, host: `rebind.attacker.test:${port}` }, initialize)
@@ -368,28 +369,25 @@ describe('loopback guard on a live h3 server with the real project MCP and /api 
 		finally { await client.close() }
 	})
 
-	it('blocks cross-origin, cross-site and non-JSON /api mutations without touching the Workspace', async () => {
-		const before = await readFile(join(root, 'access-presets.json'), 'utf8')
-		const crossOrigin = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', origin: 'https://attacker.test' }, presetsBody)
+	it('blocks cross-origin, cross-site and non-JSON /api mutations without touching the project', async () => {
+		const crossOrigin = await send('POST', changeSetsPath(), { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: 'https://attacker.test' }, changeSetBody)
 		expect(crossOrigin.status).toBe(403)
 		expect(JSON.parse(crossOrigin.body)).toMatchObject({ code: 'request.origin_rejected' })
-		const crossSite = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, presetsBody)
+		const crossSite = await send('POST', changeSetsPath(), { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'sec-fetch-site': 'cross-site' }, changeSetBody)
 		expect(crossSite.status).toBe(403)
-		const formPost = await send('PUT', '/api/access-presets', { 'content-type': 'text/plain' }, presetsBody)
+		const formPost = await send('POST', changeSetsPath(), { 'content-type': 'text/plain', authorization: `Bearer ${token}` }, changeSetBody)
 		expect(formPost.status).toBe(415)
-		const rebind = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', host: `attacker.test:${port}` }, presetsBody)
+		const rebind = await send('POST', changeSetsPath(), { 'content-type': 'application/json', authorization: `Bearer ${token}`, host: `attacker.test:${port}` }, changeSetBody)
 		expect(rebind.status).toBe(421)
-		expect(await readFile(join(root, 'access-presets.json'), 'utf8')).toBe(before)
+		expect(await openTitles()).not.toContain('Should never open')
 	})
 
 	it('lets Origin-less and same-origin JSON /api mutations through the gate to the route', async () => {
-		// The Agent's token reaches the route, which refuses it by key (`presets.manage` is humanOnly), not the gate.
-		const sameOrigin = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, presetsBody)
-		expect(sameOrigin.status).toBe(403)
-		expect(JSON.parse(sameOrigin.body)).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
-		const noOrigin = await send('PUT', '/api/access-presets', { 'content-type': 'application/json', authorization: `Bearer ${token}` }, presetsBody)
-		expect(noOrigin.status).toBe(403)
-		expect(JSON.parse(noOrigin.body)).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
+		// The body is not valid, so the route itself answers 400: the gate let both requests through.
+		const sameOrigin = await send('POST', changeSetsPath(), { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, '{}')
+		expect(sameOrigin.status).toBe(400)
+		const noOrigin = await send('POST', changeSetsPath(), { 'content-type': 'application/json', authorization: `Bearer ${token}` }, '{}')
+		expect(noOrigin.status).toBe(400)
 	})
 
 	it('answers 400 to a request with two Host headers, which Node would otherwise reduce to the first', async () => {

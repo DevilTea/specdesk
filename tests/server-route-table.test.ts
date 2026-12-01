@@ -77,4 +77,18 @@ describe('server route table', () => {
 		expect(await hit('GET', '/projects/p/mcp')).toBe('routes/projects/[slug]/mcp.ts')
 		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
 	})
+
+	// P0-18：`/api/*` 裡沒有路由的路徑回 JSON 的 404，不落到 SPA 的 HTML；拿掉的過渡期路由也一樣。固定的路由不受影響。
+	it('answers every other /api path with the catch-all, which never shadows a real route (P0-18)', async () => {
+		const table = await routeTable()
+		const hit = await nitroLikeApp(table)
+		for (const path of ['/api/events', '/api/locks', '/api/locks/view/x', '/api/access/members', '/api/access-presets', '/api/resources/workspace/workspace', '/api/nothing'])
+			expect(await hit('GET', path), path).toBe('api/[...path].ts')
+		expect(await hit('GET', '/api/session')).toBe('api/session.get.ts')
+		expect(await hit('DELETE', '/api/session')).toBe('api/session.delete.ts')
+		expect(await hit('GET', '/api/health')).toBe('api/health.get.ts')
+		expect(await hit('POST', '/api/auth/sign-in')).toBe('api/auth/sign-in.post.ts')
+		expect(await hit('GET', '/api/projects/p/workspace')).toBe('api/projects/[slug]/workspace.get.ts')
+		expect(await hit('GET', '/api/platform/accounts')).toBe('api/platform/accounts.get.ts')
+	})
 })

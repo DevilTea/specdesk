@@ -22,7 +22,7 @@ import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
-import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
@@ -60,7 +60,7 @@ beforeAll(async () => {
 	startServerRuntime({ projects: getProjectService, allowLocalRemotes: true, changeSetBackupDelayMs: 20 })
 	const app = createApp()
 	app.use(createLoopbackGuardHandler({}))
-	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+	app.use(createAccessGuardHandler())
 	const router = createRouter()
 	router.post('/api/auth/sign-in', signInRoute)
 	router.post('/api/projects/:slug/tokens', tokensPostRoute)

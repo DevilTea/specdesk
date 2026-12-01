@@ -27,7 +27,11 @@ describe('bootstrap', () => {
 		// `specdesk init` 移除了（D214），說明不再列出。
 		expect(output).not.toMatch(/^\s+init\b/mu)
 		expect(output).not.toContain('Initialize a Workspace in <dir>')
-		expect(output).toContain('dev [--project <slug>] [--host <address>] [--origin <url>]...')
+		expect(output).toContain('dev [--host <address>] [--origin <url>]...')
+		// P0-18：名冊的指令和 dev --project 拿掉了。
+		expect(output).not.toContain('--project <slug>')
+		expect(output).not.toMatch(/^\s+member (add|set|list)/mu)
+		expect(output).not.toContain('access copy')
 		expect(output).not.toMatch(/\bmigrate\b/u)
 		expect(output).not.toMatch(/copy before/iu)
 		expect(output).toContain('Start the specdesk platform server')
@@ -73,10 +77,10 @@ describe('bootstrap', () => {
 		// Outside the repository, so a run that got past the usage check could discover nothing here.
 		const cwd = mkdtempSync(join(tmpdir(), 'specdesk-bootstrap-usage-'))
 		try {
-			for (const args of [['dev', '--project'], ['dev', '--project', 'x', 'extra'], ['dev', '--other', '.'], ['dev', '--project', 'x', '--host', '::1', '--host', '127.0.0.1'], ['dev', '--project', 'x', '--origin']]) {
+			for (const args of [['dev', '--host'], ['dev', '--host', '::1', 'extra'], ['dev', '--other', '.'], ['dev', '--host', '::1', '--host', '127.0.0.1'], ['dev', '--origin']]) {
 				const result = spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8' })
 				expect(result.status).toBe(2)
-				expect(result.stderr).toContain('specdesk: dev accepts --project <slug>, --host <address> and repeated --origin <url>.')
+				expect(result.stderr).toContain('specdesk: dev accepts --host <address> and repeated --origin <url>.')
 			}
 			// P0-09：dev 不再服務本機的 checkout（D25），--workspace 一律拒絕並說明改用專案和 G0。
 			for (const args of [['dev', '--workspace', '.'], ['dev', '--host', '127.0.0.1', '--workspace', '.']]) {

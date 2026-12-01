@@ -1,4 +1,4 @@
 import { defineEventHandler } from 'h3'
-import { endSessionForHttp } from '../../src/server/access/admin-http'
+import { signOutForHttp } from '../../src/server/accounts-http'
 
-export default defineEventHandler(event => endSessionForHttp(event))
+export default defineEventHandler(event => signOutForHttp(event))

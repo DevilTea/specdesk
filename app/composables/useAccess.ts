@@ -1,53 +1,22 @@
 import { computed, readonly, shallowRef } from 'vue'
 
-import type { PermissionKey } from '../../src/application/access/keys'
-import type { MemberLabel } from '../../src/application/access/labels'
-import type { MemberKind } from '../../src/application/access/principal'
-import type { LockableKind, PublicLease } from '../../src/application/access/leases'
-import { useLiveEvents } from './useLiveEvents'
-
 /**
- * The signed-in member of this Workbench session, as `GET /api/session` returns it (Clause
- * 01a11485-faa9-74fe-8e0a-068cd770ff1c): its permission keys and its label. `keys` are the keys
- * that take effect on this cookie session. The server is the authority: the Workbench only hides
- * or disables what the keys do not allow and names the missing key (Rule
- * 01a11485-eba3-7c07-a94f-0d69e610a0b6).
+ * 這個 Workbench session 登入的平台帳號（`GET /api/session`，P0-05）。帳號在各專案的職責和權限由
+ * `GET /api/projects/:slug` 回傳，不在這裡。伺服器才是權威：Workbench 只依這些資料隱藏或停用介面，每個請求伺服器都會
+ * 重新檢查。
  */
-export type SessionMember = Readonly<{ id: string; nickname: string; kind: MemberKind; keys: readonly string[]; label: MemberLabel }>
-
-/** 登入的平台帳號（P0-05）。 */
 export type SessionAccount = Readonly<{ id: string; username: string; displayName: string; admin: boolean }>
 
-/**
- * `GET /api/session`：`account` 是 cookie session 的平台帳號；`member` 是它在這個 Workspace 名冊裡連結的成員，
- * 還沒連結時是 `null`（P0-05 的過渡做法，帳號登入了但沒有任何權限 key）。
- */
 export type AccessSession = Readonly<{
-	account: SessionAccount | null
-	member: SessionMember | null
-	credential: 'session' | 'token'
-	workspaceRoot: string
-	hint: string
-	/** 過渡期路由服務的專案（P0-17 起每個專案有自己的 MCP 端點 `/projects/<slug>/mcp`）。 */
-	project?: Readonly<{ slug: string }> | null
+	account: SessionAccount
+	credential: 'session'
+	/** 平台設定允許這個帳號建立專案（29 §2、D192）；建立時伺服器照樣重新檢查。 */
+	capabilities: Readonly<{ createProjects: boolean }>
 }>
 
 const session = shallowRef<AccessSession>()
 const loaded = shallowRef(false)
 let loading: Promise<AccessSession | undefined> | undefined
-
-/** Counts `access.changed` events, so a reader of Review data can re-read what a roster change affects. */
-export const accessEpoch = shallowRef(0)
-
-const locks = shallowRef<readonly PublicLease[]>([])
-let lockTimer: ReturnType<typeof setInterval> | undefined
-let lockSubscribers = 0
-/**
- * The shell re-reads the lease list on every `lock.changed` event (`layouts/default.vue`); only
- * while the change-event stream is not open does the Workbench poll it, every `LOCK_POLL_MS`
- * (Rule 01a11485-f3d9-7663-b344-a60c2a949e5e).
- */
-export const LOCK_POLL_MS = 5000
 
 /**
  * A per-browser marker that this browser held a Workbench session. It is not a credential and
@@ -100,41 +69,16 @@ async function loadSession(force = false): Promise<AccessSession | undefined> {
 	return loading
 }
 
-async function refreshLocks(): Promise<void> {
-	if (!session.value) return
-	try {
-		const result = await $fetch<{ locks: PublicLease[] }>('/api/locks', { cache: 'no-store' })
-		locks.value = result.locks
-	}
-	catch {
-		// A failed poll keeps the last known leases; the next tick retries.
-	}
-}
-
-/** The server answered 401 mid-session: forget the member without asking the server again. */
+/** The server answered 401 mid-session: forget the account without asking the server again. */
 function expire(): void {
 	session.value = undefined
 	loaded.value = true
-	locks.value = []
 	writeSessionHint(false)
 }
 
-const heldKeys = computed(() => new Set(session.value?.member?.keys ?? []))
-const live = useLiveEvents()
-
 /**
- * Whether the signed-in member holds `key` on this session (Discussion #140, decision 12:
- * `useAccess().can(key)` replaces role ranks). Each key stands alone: no key implies another
- * (Rule 01a11485-eaac-7523-998b-26123d7618df). Signed out, nothing is allowed.
- */
-function can(key: PermissionKey): boolean {
-	return heldKeys.value.has(key)
-}
-
-/**
- * Re-reads the session, so a change to the member's keys applies to what the Workbench offers
- * (Rule 01a116f0-963f-7222-95fa-ae80ce735859): on every `access.changed` event (`layouts/default.vue`),
- * and when the server refuses a request for a missing key (`plugins/access.client.ts`).
+ * Re-reads the session, so a change made elsewhere (an administrator flag, the project creation policy) applies to what
+ * the Workbench offers: when the server refuses a request (`plugins/access.client.ts`).
  */
 async function reloadSession(): Promise<AccessSession | undefined> {
 	if (!loaded.value || !session.value) return session.value
@@ -142,8 +86,8 @@ async function reloadSession(): Promise<AccessSession | undefined> {
 }
 
 export function useAccess() {
-	const member = computed(() => session.value?.member ?? undefined)
-	const account = computed(() => session.value?.account ?? undefined)
+	const account = computed(() => session.value?.account)
+	const isAdmin = computed(() => session.value?.account.admin === true)
 
 	async function signOut(): Promise<void> {
 		try {
@@ -154,52 +98,14 @@ export function useAccess() {
 		}
 	}
 
-	/** The active lease on a resource, if any. Humans never hold leases, so any lease is someone else's. */
-	function lockFor(kind: LockableKind, key: string | undefined): PublicLease | undefined {
-		if (!key) return undefined
-		return locks.value.find(lease => lease.kind === kind && lease.key === key && Date.parse(lease.expiresAt) > Date.now())
-	}
-
-	async function forceRelease(kind: LockableKind, key: string): Promise<void> {
-		await $fetch(`/api/locks/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`, { method: 'DELETE' })
-		await refreshLocks()
-	}
-
-	/** Starts (reference-counted) polling of `GET /api/locks`; returns the stop function. */
-	function watchLocks(): () => void {
-		lockSubscribers += 1
-		if (lockSubscribers === 1) {
-			void refreshLocks()
-			lockTimer = setInterval(() => {
-				if (live.state.value !== 'open') void refreshLocks()
-			}, LOCK_POLL_MS)
-		}
-		let stopped = false
-		return () => {
-			if (stopped) return
-			stopped = true
-			lockSubscribers -= 1
-			if (lockSubscribers === 0 && lockTimer) {
-				clearInterval(lockTimer)
-				lockTimer = undefined
-			}
-		}
-	}
-
 	return {
 		session: readonly(session),
 		loaded: readonly(loaded),
-		member,
 		account,
-		can,
+		isAdmin,
 		load: loadSession,
 		reload: reloadSession,
 		expire,
 		signOut,
-		locks: readonly(locks),
-		lockFor,
-		refreshLocks,
-		forceRelease,
-		watchLocks,
 	}
 }

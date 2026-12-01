@@ -7,11 +7,8 @@ import { createApp, createRouter, toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
-import eventsRoute from '../server/api/events.get'
-import readResourceRoute from '../server/api/resources/[kind]/[key].get'
-import accessPresetsPutRoute from '../server/api/access-presets/index.put'
-import rosterMembersGetRoute from '../server/api/access/members.get'
-import lockDeleteRoute from '../server/api/locks/[kind]/[key].delete'
+import workspaceRoute from '../server/api/projects/[slug]/workspace.get'
+import openChangeSetRoute from '../server/api/projects/[slug]/change-sets.post'
 import signInRoute from '../server/api/auth/sign-in.post'
 import projectsGetRoute from '../server/api/projects.get'
 import projectGetRoute from '../server/api/projects/[slug].get'
@@ -25,9 +22,7 @@ import tokenPatchRoute from '../server/api/projects/[slug]/tokens/[tokenId].patc
 import tokenDeleteRoute from '../server/api/projects/[slug]/tokens/[tokenId].delete'
 import memberTokensRoute from '../server/api/projects/[slug]/members/[accountId]/tokens.get'
 import archiveRoute from '../server/api/projects/[slug]/archive.post'
-import { missingProjectKeys, transitionalKeysOf } from '../src/application/access/transitional-keys'
 import { cliActor } from '../src/cli/platform-database'
-import { PROJECT_PERMISSION_KEYS } from '../src/platform/projects/permissions'
 import type { DatabaseKind } from '../src/platform/database/connection'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
@@ -36,21 +31,19 @@ import { redactCredentials } from '../src/server/access/credentials'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
-import { createProjectWriteGate, guardProjectWrite } from '../src/server/projects/write-gate'
-import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { resolveSpecdeskHome } from '../src/server/access/store'
+import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createG0Project, type G0Project } from './support/g0'
-import { addWorkspaceProjectMember, createPasswordAccount, provisionAccount, signIn } from './support/accounts'
+import { addWorkspaceProjectMember, createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-07）：29 §3 與 D186（Workbench 用 session cookie；API 接受 Bearer token，或 cookie 加上 Origin 檢查；
 // MCP 只接受 Bearer token）、22 §1.2（成員自己建立、調整、列出、撤銷 token；token 字串只顯示一次；移除成員之前列出受影響
 // 的 token；Agent token 拿不到專案管理；專案的 API 接受那個專案的 token〔推得：D123〕；不能用 token 管理 token）、D198
-// （調整）、D200（專案管理者撤銷成員的 token）、29 §8 與 D197（封存時不能發 token、可以撤銷），以及 P0-06 寫入閘門的
-// 說明（寫入之前用當下的專案權限重新檢查）。SQLite 和 PostgreSQL 跑同一份。
+// （調整）、D200（專案管理者撤銷成員的 token）、29 §8 與 D197（封存時不能發 token、可以撤銷）。SQLite 和 PostgreSQL 跑
+// 同一份。
 
 type Member = Readonly<{ id: string; cookie: string }>
 type Created = { token: { id: string; display: string; type: string; selected: string[]; permissions: string[]; status: string; name: string }; secret: string }
@@ -59,7 +52,6 @@ const initialize = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
 const mcpHeaders = { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
 const day = (days: number) => new Date(Date.now() + days * 86_400_000)
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: DatabaseKind) => {
 	let root: string
@@ -73,22 +65,19 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		database = await createTestDatabase(kind)
 		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		await startPlatformDatabase(database.config)
-		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務它。
+		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone。
 		g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
 			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
 		})
 		root = await realpath(g0.workspaceRoot)
-		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
+		startServerRuntime({ projects: getProjectService })
 		const app = createApp()
 		app.use(createLoopbackGuardHandler({}))
-		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+		app.use(createAccessGuardHandler())
 		const router = createRouter()
 		router.use('/projects/:slug/mcp', projectMcpRoute)
-		router.get('/api/events', eventsRoute)
-		router.get('/api/resources/:kind/:key', readResourceRoute)
-		router.put('/api/access-presets', accessPresetsPutRoute)
-		router.get('/api/access/members', rosterMembersGetRoute)
-		router.delete('/api/locks/:kind/:key', lockDeleteRoute)
+		router.get('/api/projects/:slug/workspace', workspaceRoute)
+		router.post('/api/projects/:slug/change-sets', openChangeSetRoute)
 		router.post('/api/auth/sign-in', signInRoute)
 		router.get('/api/projects', projectsGetRoute)
 		router.get('/api/projects/:slug', projectGetRoute)
@@ -119,7 +108,7 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		resetTokenFailureLimiter()
 		setPlatformConfig(undefined)
 		await database.dispose()
-		await rm(projectDataLayout(resolveSpecdeskHome(), g0.projectId).root, { recursive: true, force: true })
+		await rm(projectDataLayout(database.home, g0.projectId).root, { recursive: true, force: true })
 		await g0.remote.dispose()
 	})
 
@@ -138,38 +127,13 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 		...(body === undefined ? {} : { body: JSON.stringify(body) }),
 	})
 	const withOrigin = (who: Member) => ({ cookie: who.cookie, origin })
-	const read = (headers: Record<string, string>) => fetch(`${origin}/api/resources/workspace/workspace`, { headers })
+	const read = (headers: Record<string, string>) => fetch(`${origin}/api/projects/${slug}/workspace`, { headers })
 
 	async function createToken(who: Member, body: Readonly<Record<string, unknown>>): Promise<Created> {
 		const response = await send('POST', `/api/projects/${slug}/tokens`, withOrigin(who), { name: 'Claude Code', ...('expiresInDays' in body || 'expiresAt' in body ? {} : { expiresInDays: 30 }), ...body })
 		expect(response.status, await response.clone().text()).toBe(201)
 		expect(response.headers.get('cache-control')).toBe('no-store')
 		return await response.json() as Created
-	}
-
-	/** `GET /api/events` 的串流：等到第一個 frame，之後可以等它結束。 */
-	async function openStream(headers: Record<string, string>) {
-		const controller = new AbortController()
-		const response = await fetch(`${origin}/api/events`, { headers: { accept: 'text/event-stream', ...headers }, signal: controller.signal })
-		expect(response.status).toBe(200)
-		const reader = response.body!.getReader()
-		await reader.read()
-		let ended = false
-		const done = (async () => {
-			try {
-				for (;;) if ((await reader.read()).done) break
-			}
-			catch { /* aborted */ }
-			ended = true
-		})()
-		return {
-			get ended() { return ended },
-			async waitEnded(timeoutMs = 3000) {
-				await Promise.race([done, sleep(timeoutMs)])
-				return ended
-			},
-			close: () => controller.abort(),
-		}
 	}
 
 	describe('managing one\'s own tokens (22 §1.2, D198)', () => {
@@ -356,21 +320,6 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect((await send('GET', '/api/projects/no-such-project/members', bearer(personal.secret))).status).toBe(401)
 		})
 
-		it('keeps transitional roster management to the cookie session, both ways (P0-07)', async () => {
-			// 名冊上是 Owner（members.manage）、在專案裡有專案管理的人：cookie session 可以管名冊。
-			const owner = await provisionAccount(root, { nickname: `roster-${kind}`, preset: 'owner', accounts: await getAccountService() })
-			const cookie = await signIn(origin, owner)
-			const session = { cookie: `${cookie.name}=${cookie.value}`, origin }
-			expect((await send('GET', '/api/access/members', session)).status).toBe(200)
-			// 同一個人帶專案管理的個人 token：名冊管理、強制放掉租約、Access presets 一律拒絕（humanOnly 的過渡期 key）。
-			const personal = await createToken({ id: owner.id, cookie: session.cookie }, { type: 'personal', permissions: ['project.admin'] })
-			const roster = await send('GET', '/api/access/members', bearer(personal.secret))
-			expect(roster.status).toBe(403)
-			expect(await roster.json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['members.manage'] })
-			expect((await send('DELETE', '/api/locks/view/x', bearer(personal.secret))).status).toBe(403)
-			expect(await (await send('PUT', '/api/access-presets', bearer(personal.secret), { expectedRevision: null, presets: [] })).json()).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['presets.manage'] })
-		})
-
 		it('requires Origin on state-changing cookie requests, but not on bearer requests', async () => {
 			const ux = await member(['ux'])
 			const created = await createToken(ux, { type: 'agent' })
@@ -378,15 +327,16 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 				['POST', `/api/projects/${slug}/tokens`, { name: 'x', type: 'agent', expiresInDays: 1 }],
 				['PATCH', `/api/projects/${slug}/tokens/${created.token.id}`, { name: 'x' }],
 				['DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, undefined],
-				['PUT', '/api/access-presets', { expectedRevision: null, presets: [] }],
+				['POST', `/api/projects/${slug}/change-sets`, {}],
 			] as const) {
 				const response = await send(method, path, { cookie: ux.cookie }, body)
 				expect(response.status, `${method} ${path}`).toBe(403)
 				expect(await response.json()).toMatchObject({ code: 'request.origin_required' })
 			}
 			expect((await read({ cookie: ux.cookie })).status).toBe(200)
-			const scripted = await send('PUT', '/api/access-presets', bearer(created.secret), { expectedRevision: null, presets: [] })
-			expect(await scripted.json()).not.toMatchObject({ code: 'request.origin_required' })
+			// 不合法的 body：路由自己回答，不是 Origin 的拒絕。
+			const scripted = await send('POST', `/api/projects/${slug}/change-sets`, bearer(created.secret), {})
+			expect(scripted.status).toBe(400)
 			expect((await read(bearer(created.secret))).status).toBe(200)
 		})
 
@@ -403,44 +353,13 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect((await fetch(mcpUrl, { method: 'POST', headers: { ...mcpHeaders, ...bearer(created.secret) }, body: initialize })).status).toBe(401)
 		})
 
-		it('maps no finalize permission to the category-less transitional resolve and decide keys', () => {
-			// 定案以分類為單位（22 §1.1）：一個分類的定案不能變成不分分類的 resolve 或 decide。
-			const allFinalize = PROJECT_PERMISSION_KEYS.filter(key => key.endsWith('.finalize'))
-			for (const key of ['reviews.resolve', 'reviews.promote', 'decisions.decide'] as const) {
-				expect(transitionalKeysOf([...PROJECT_PERMISSION_KEYS])).not.toContain(key)
-				expect(missingProjectKeys([key], allFinalize)).toHaveLength(1)
-			}
-		})
-
 		it('never writes a token into the log text', () => {
 			const token = `specdesk_tk_abcdefghij_${'a'.repeat(52)}`
 			expect(redactCredentials(`created ${token} for CI; header Authorization: Bearer ${token}`)).toBe('created <redacted> for CI; header Authorization: Bearer <redacted>')
 		})
 	})
 
-	// 編輯租約只能透過 MCP 取得，P0-17 拿掉了 MCP 的租約工具（租約的程式碼留給 P0-18 清掉），這裡只剩開著的串流。
-	describe('revocation ends streams at once (P0-07)', () => {
-		it('ends the open stream of a token revoked over HTTP, by a removed member and by a deactivated account', async () => {
-			const runtime = await transitionalProject()
-			for (const how of ['revoke', 'remove', 'deactivate'] as const) {
-				const settings = await member(['project-settings'])
-				const created = await createToken(settings, { type: 'agent' })
-				const stream = await openStream(bearer(created.secret))
-				try {
-					if (how === 'revoke') expect((await send('DELETE', `/api/projects/${slug}/tokens/${created.token.id}`, withOrigin(settings))).status).toBe(200)
-					else if (how === 'remove') await (await getProjectService()).removeMember(slug, settings.id, cliActor())
-					else await (await getAccountService()).deactivate(settings.id, { kind: 'system' })
-					// 不手動重新檢查：撤銷的事件馬上讓伺服器重新計算記住的 token。
-					expect(await stream.waitEnded(), how).toBe(true)
-					// 記住的 token 也清掉，不會一直留在記憶體裡。
-					expect((await runtime.access()).trackedTokenIds, how).not.toContain(created.token.id)
-				}
-				finally { stream.close() }
-			}
-		})
-	})
-
-	describe('archived projects (D197) and the write gate (P0-06 note)', () => {
+	describe('archived projects (D197)', () => {
 		it('refuses issuing a token in an archived project, and still revokes', async () => {
 			const admin = await member(['project-admin', 'ux'])
 			const created = await createToken(admin, { type: 'agent', permissions: ['ui.write'] })
@@ -481,19 +400,6 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect(await database_.db.selectFrom('project_tokens').select('id').where('id', 'in', tokenIds).execute()).toEqual([])
 			expect(await database_.db.selectFrom('project_token_permissions').select('token_id').where('token_id', 'in', tokenIds).execute()).toEqual([])
 			expect(await projects.findProject(doomed.project.id)).toBeUndefined()
-		})
-
-		it('re-checks the operation\'s project permission from the database just before writing', async () => {
-			let permissions: readonly string[] | undefined = ['config.write']
-			const guard = guardProjectWrite({ gate: createProjectWriteGate(), projects: getProjectService, projectId: slug, permissionsOf: async () => permissions })
-			const write = () => guard('content.write', async () => 'written', { rosterKeys: ['settings.write'] })
-			expect(await write()).toEqual({ ok: true, value: 'written' })
-			permissions = ['api.write']
-			expect(await write()).toMatchObject({ ok: false, refusal: { code: 'auth.scope_denied', requiredKeys: ['config.write'] } })
-			permissions = undefined
-			expect(await write()).toMatchObject({ ok: false, refusal: { code: 'auth.scope_denied' } })
-			permissions = ['config.write']
-			expect(await guard('content.write', async () => 'written', { rosterKeys: ['not.a-key' as never] })).toMatchObject({ ok: false })
 		})
 	})
 })

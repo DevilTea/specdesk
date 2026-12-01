@@ -1,63 +1,103 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { onMounted } from 'vue'
 import { useI18n } from '#imports'
+import type { ProjectView } from '../../src/platform/projects/service'
 import WorkbenchPage from '../components/workbench/WorkbenchPage.vue'
-import WorkspaceFirstRun from '../components/workbench/WorkspaceFirstRun.vue'
-import { useAccess } from '../composables/useAccess'
+import WbErrorDescription from '../components/workbench/WbErrorDescription.vue'
+import ProjectStateBadges from '../components/projects/ProjectStateBadges.vue'
+import { useResource } from '../composables/useResource'
 
 /**
- * Overview (brief f). View 清單、readiness、Checks、Activity 和交接匯出隨後續階段的程式碼移出版控
- * （D188），這裡只留標題和連接 Agent 的首次使用說明。
- *
- * P0-05：用平台帳號登入、但帳號還沒連結到這個 Workspace 名冊成員的人，看到怎麼請名冊管理者連結。
+ * 我的專案（P0-18；29 §1、§2）：登入的帳號是成員的專案（`GET /api/projects`）。平台管理員不會自動看到專案內容
+ * （29 §2），所以這裡只列自己是成員的專案；全部專案的清單在平台管理頁。
  */
 const { t } = useI18n()
-const access = useAccess()
-const notMember = computed(() => access.account.value && !access.member.value ? access.account.value : undefined)
-const linkCommand = computed(() => `specdesk project member add <project> ${notMember.value?.username ?? '<username>'}`)
+
+const projects = useResource(
+	async () => (await $fetch<{ projects: ProjectView[] }>('/api/projects', { cache: 'no-store' })).projects,
+	t('projects.loadError'),
+)
+
+onMounted(() => { void projects.refresh() })
 </script>
 
 <template>
   <WorkbenchPage
-    id="overview"
-    :title="t('overview.title')"
+    id="projects"
+    :title="t('projects.title')"
   >
     <div class="min-h-0 flex-1 overflow-y-auto">
-      <div class="mx-auto w-full max-w-6xl px-4 pt-6 pb-2 sm:px-6">
-        <h1 class="text-headline font-semibold text-highlighted">
-          {{ t('overview.title') }}
-        </h1>
-      </div>
-      <div
-        v-if="notMember"
-        class="mx-auto w-full max-w-6xl px-4 pt-4 sm:px-6"
-      >
+      <div class="mx-auto w-full max-w-6xl space-y-4 px-4 pt-6 pb-8 sm:px-6">
+        <div class="space-y-1">
+          <h1 class="text-headline font-semibold text-highlighted">
+            {{ t('projects.title') }}
+          </h1>
+          <p class="text-sm text-muted">
+            {{ t('projects.subtitle') }}
+          </p>
+        </div>
+
         <UAlert
-          color="info"
+          v-if="projects.error.value"
+          color="error"
           variant="subtle"
-          icon="i-lucide-user-round-x"
-          :title="t('overview.notMember.title')"
-          data-not-member
+          icon="i-lucide-circle-alert"
+          role="alert"
+          :title="t('projects.loadError')"
+          :actions="[{ label: t('common.retry'), color: 'neutral', variant: 'outline', onClick: () => { void projects.refresh() } }]"
+          data-projects-error
         >
           <template #description>
-            <i18n-t
-              keypath="overview.notMember.description"
-              tag="p"
-            >
-              <template #username>
-                <span
-                  class="font-mono"
-                  translate="no"
-                >{{ notMember.username }}</span>
-              </template>
-              <template #command>
-                <code class="font-mono">{{ linkCommand }}</code>
-              </template>
-            </i18n-t>
+            <WbErrorDescription
+              :headline="projects.error.value.message"
+              :diagnostics="projects.error.value.diagnostics"
+              :status-code="projects.error.value.statusCode"
+            />
           </template>
         </UAlert>
+
+        <div
+          v-if="projects.data.value && projects.data.value.length === 0"
+          class="rounded-lg border border-default p-6"
+          data-projects-empty
+        >
+          <h2 class="text-sm font-semibold text-highlighted">
+            {{ t('projects.empty.title') }}
+          </h2>
+          <p class="mt-1 text-sm text-muted">
+            {{ t('projects.empty.description') }}
+          </p>
+        </div>
+
+        <ul
+          v-else-if="projects.data.value"
+          class="divide-y divide-default rounded-lg border border-default"
+          :aria-label="t('projects.title')"
+          data-projects-list
+        >
+          <li
+            v-for="project in projects.data.value"
+            :key="project.id"
+          >
+            <ULink
+              :to="`/projects/${encodeURIComponent(project.slug)}`"
+              class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 hover:bg-elevated/50 focus-visible:bg-elevated/50"
+              :data-project-link="project.slug"
+            >
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm font-medium text-highlighted">
+                  <bdi>{{ project.name }}</bdi>
+                </span>
+                <span
+                  class="block truncate font-mono text-xs text-muted"
+                  translate="no"
+                >{{ project.slug }}</span>
+              </span>
+              <ProjectStateBadges :project="project" />
+            </ULink>
+          </li>
+        </ul>
       </div>
-      <WorkspaceFirstRun v-else />
     </div>
   </WorkbenchPage>
 </template>

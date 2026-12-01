@@ -145,7 +145,7 @@ describe('a database startup failure', () => {
 		const target = await createTestDatabase('sqlite')
 		targets.push(target)
 		startInstanceGuard({ dataDirectory: home, database: target.config, onLeaseLost: neverLost })
-		const registry = createProjectRuntimeRegistry({ dataDirectory: home, serverInstanceId: 's', lookup: { find: async () => undefined }, ready: instanceGuardReady() })
+		const registry = createProjectRuntimeRegistry({ dataDirectory: home, lookup: { find: async () => undefined }, ready: instanceGuardReady() })
 		const opening = registry.open('alpha')
 		const failure = new Error('could not connect to the database')
 		abortInstanceGuard(failure)

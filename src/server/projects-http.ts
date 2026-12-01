@@ -17,8 +17,8 @@ import type { ProjectLifecycle } from './projects/lifecycle'
 import { getServerRuntime, peekServerRuntime } from './runtime'
 
 /**
- * 專案、成員和職責的 HTTP 介面（P0-06；29 §2、§6–§8，22 §1.1）。只接受平台帳號的 cookie session（存取守衛把這些
- * 路由分成 `platform` 類別）；誰能做什麼由 `ProjectService` 判斷，和 CLI 共用同一份規則。帳號用帳號名稱指定。
+ * 專案、成員和職責的 HTTP 介面（P0-06；29 §2、§6–§8，22 §1.1）。接受平台帳號的 cookie session，`/api/projects/:slug/*`
+ * 另外接受那個專案的 Bearer token（存取守衛）；誰能做什麼由 `ProjectService` 判斷，和 CLI 共用同一份規則。帳號用帳號名稱指定。
  *
  * 專案（`:slug`）：
  * - `GET /api/projects`：我是成員的專案。`POST /api/projects`：建立專案（`policy.projectCreators`，D192）。
@@ -104,17 +104,14 @@ function errorResponse(event: H3Event, error: unknown) {
 }
 
 /**
- * 請求的身分：存取守衛在 `platform` 類別的路由上放帳號的 principal，或 `/api/projects/:slug/*` 上那個專案的 token 的
+ * 請求的身分：存取守衛放的平台帳號 principal（cookie session），或 `/api/projects/:slug/*` 上那個專案的 token 的
  * principal（P0-07）。透過 token 時，專案服務用 token 這次請求有效的權限判斷（`actor.via`）。
  */
 function actorOf(event: H3Event): ProjectActor {
 	const principal = requestPrincipal(event)
-	if (principal.type === 'system') throw new Error('Project routes never see a system principal.')
-	if (principal.type === 'member' && principal.token && principal.project)
+	if (principal.type === 'token')
 		return { kind: 'account', accountId: principal.token.accountId, via: { tokenId: principal.token.id, projectId: principal.project.id, permissions: principal.project.permissions } }
-	const accountId = principal.type === 'account' ? principal.account.id : principal.account?.id
-	if (accountId === undefined) throw new Error('Project routes need a platform account session.')
-	return { kind: 'account', accountId }
+	return { kind: 'account', accountId: principal.account.id }
 }
 
 /** 專案路由的共同流程：取得身分、執行、把服務的錯誤轉成 JSON 回應（G0 的路由也用，`repository-http.ts`）。 */

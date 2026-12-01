@@ -17,8 +17,7 @@ const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => {
 			id: 'goto',
 			label: t('palette.goTo'),
 			items: [
-				{ label: t('nav.overview'), icon: 'i-lucide-layout-dashboard', to: '/', kbds: ['g', 'o'] },
-				{ label: t('nav.accessPresets'), icon: 'i-lucide-key-square', to: '/workspace/access-presets' },
+				{ label: t('nav.projects'), icon: 'i-lucide-folder-kanban', to: '/', kbds: ['g', 'o'] },
 			],
 		},
 	]

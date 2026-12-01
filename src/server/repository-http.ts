@@ -10,8 +10,8 @@ import type { ProjectSetup } from './projects/setup'
 import { getServerRuntime } from './runtime'
 
 /**
- * 專案 G0 的 HTTP 介面（P0-09；23 §2、§7，29 §6、§8）。P0-18 的精靈依序呼叫；和其他專案路由一樣只接受平台帳號
- * 的 cookie session（`/api/projects/*` 是 `platform` 類別），權限和狀態由 `setup.ts` 判斷：讀取給成員和平台
+ * 專案 G0 的 HTTP 介面（P0-09；23 §2、§7，29 §6、§8）。Workbench 的 G0 精靈依序呼叫；和其他專案路由一樣接受平台帳號
+ * 的 cookie session（或那個專案的 Bearer token，存取守衛），權限和狀態由 `setup.ts` 判斷：讀取給成員和平台
  * 管理員，改變給有 `project.admin` 的成員，封存中一律拒絕（D197）。
  *
  * - `GET /api/projects/:slug/repository`：專案、G0 設定（沒有機密：公鑰、指紋、到期日）和最近一次 fetch 的結果。

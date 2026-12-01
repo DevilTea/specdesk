@@ -40,7 +40,7 @@ async function buildCorpus(): Promise<string[]> {
 		try { collectStrings(JSON.parse(readFileSync(file, 'utf8')), strings) }
 		catch { /* not JSON content */ }
 	}
-	for (const path of ['/api/access/members', '/api/session']) {
+	for (const path of ['/api/session', '/api/projects']) {
 		const response = await fetch(`${server.origin}${path}`, { headers: server.headers })
 		if (response.ok) collectStrings(await response.json(), strings)
 	}
@@ -111,16 +111,16 @@ function refuse(pattern: string, status: number, body: Record<string, unknown>) 
 const pause = (page: Page, ms = 600) => page.waitForTimeout(ms)
 
 const STEPS: readonly Step[] = [
-	{ name: 'Overview', path: '/' },
-	{ name: 'Access presets', path: '/workspace/access-presets' },
-	{ name: 'Members', path: '/members' },
+	{ name: 'Projects', path: '/' },
+	{ name: 'Project', path: '/projects/:project' },
+	{ name: 'Project not found', path: '/projects/no-such-project' },
 	{ name: 'Command palette', path: '/', act: async (page) => { await page.keyboard.press('ControlOrMeta+k') } },
 	{ name: 'Keyboard shortcuts', path: '/', act: async (page) => { await page.keyboard.press('Shift+?'); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Unknown page', path: '/no-such-page' },
 	{
-		name: 'Access presets · load failure',
-		path: '/workspace/access-presets',
-		before: refuse('**/api/access-presets', 500, { status: 'failed', message: 'The Access presets file is not valid JSON.', diagnostics: [{ code: 'persistence.invalid_json', path: '/access-presets.json', message: 'Unexpected token in JSON at position 12.' }] }),
+		name: 'Projects · load failure',
+		path: '/',
+		before: refuse('**/api/projects', 500, { status: 'failed', code: 'persistence.invalid_json', message: 'The project list could not be read.', diagnostics: [{ code: 'persistence.invalid_json', path: '/', message: 'Unexpected token in JSON at position 12.' }] }),
 	},
 	{ name: 'Sign-in', path: '/login', signedOut: true },
 ]
@@ -146,7 +146,7 @@ describe('Workbench in zh-TW', () => {
 			const page = await context.newPage()
 			try {
 				await step.before?.(page)
-				await page.goto(`${server.origin}${step.path}`, { waitUntil: 'networkidle' })
+				await page.goto(`${server.origin}${step.path.replace(':project', server.project.slug)}`, { waitUntil: 'networkidle' })
 				await pause(page)
 				if (step.act) { await step.act(page); await pause(page) }
 				expect(await page.evaluate(() => document.documentElement.lang), step.name).toBe('zh-TW')
@@ -182,7 +182,7 @@ describe('Workbench links and the chrome (Rule 01a116f0-934e)', () => {
 		await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 		const page = await context.newPage()
 		try {
-			const routes = ['/', '/workspace/access-presets', '/members']
+			const routes = ['/', `/projects/${server.project.slug}`]
 			let seen = 0
 			for (const route of routes) {
 				await page.goto(`${server.origin}${route}`, { waitUntil: 'networkidle' })

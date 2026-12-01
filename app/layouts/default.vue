@@ -1,12 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from '#imports'
-import { provideWorkbench } from '../composables/useWorkbench'
 import { useMediaQuery, WORKBENCH_BREAKPOINTS } from '../composables/useMediaQuery'
 import { provideWorkbenchShell } from '../composables/useWorkbenchShell'
 import { useConnectivity } from '../composables/useConnectivity'
-import { accessEpoch, useAccess } from '../composables/useAccess'
-import { useLiveEvents } from '../composables/useLiveEvents'
 import WorkbenchNavbar from '../components/workbench/WorkbenchNavbar.vue'
 import WorkbenchSidebar from '../components/workbench/WorkbenchSidebar.vue'
 import WorkbenchCommandPalette from '../components/workbench/WorkbenchCommandPalette.vue'
@@ -17,14 +14,14 @@ import WorkbenchShortcuts from '../components/workbench/WorkbenchShortcuts.vue'
  * resizable left sidebar carrying the IA, and the page panels. The shell state survives
  * navigation between areas. Kit 建置的提示、預覽 session 和手機底部導覽隨後續階段的程式碼
  * 移出版控（D188）。
+ *
+ * P0-18：外殼屬於平台，不屬於某一個 Workspace。每一頁自己讀需要的資料（專案清單、專案），這裡不再保存 Workspace 的
+ * 狀態；即時更新的事件串流也拿掉了，頁面在動作之後和重新連上伺服器時重新讀取。
  */
 const { t } = useI18n()
-const workbench = provideWorkbench()
 const shell = provideWorkbenchShell()
-const { error } = workbench
 
-// Server unreachable (brief h): one persistent alert under the navbar with Retry. It replaces the
-// generic load error, which would only repeat the same cause in transport words.
+// Server unreachable (brief h): one persistent alert under the navbar with Retry.
 const connectivity = useConnectivity()
 const offline = computed(() => connectivity.state.value !== 'online')
 const retrying = ref(false)
@@ -33,24 +30,6 @@ async function retryConnection(): Promise<void> {
 	try { await connectivity.retry() }
 	finally { retrying.value = false }
 }
-const stopRecover = connectivity.onRecover(() => { void workbench.refreshAll() })
-
-// Live refresh (Feature 01a111e4-0315-7755-b867-e3c7b50d22e6): one change-event stream per signed-in
-// Workbench session. What changed elsewhere is re-read and re-rendered without asking; a reconnect
-// or a restarted server re-reads everything shown; without the stream the Workbench polls.
-const access = useAccess()
-const live = useLiveEvents()
-// 已經登入、但還不是這個 Workspace 成員的帳號（P0-05）沒有 workspace.read，不開串流。
-watch(() => !!access.member.value, (signedIn) => {
-	if (signedIn) live.start()
-	else live.stop()
-}, { immediate: true })
-live.onResources((batch) => { void workbench.applyLiveChanges(batch) })
-live.onLocks(() => { void access.refreshLocks() })
-live.onAccess(() => {
-	accessEpoch.value += 1
-	void access.reload()
-})
 
 const isDesktop = useMediaQuery(WORKBENCH_BREAKPOINTS.desktop)
 const sidebarOpen = ref(false)
@@ -80,14 +59,7 @@ shell.onToggleSidebar(() => {
 	else sidebarOpen.value = !sidebarOpen.value
 })
 
-onMounted(() => {
-	void workbench.refreshAll()
-})
 
-onUnmounted(() => {
-	live.stop()
-	stopRecover()
-})
 </script>
 
 <template>
@@ -120,17 +92,6 @@ onUnmounted(() => {
       data-server-unreachable
     />
 
-    <UAlert
-      v-else-if="error"
-      color="error"
-      variant="subtle"
-      icon="i-lucide-circle-alert"
-      role="alert"
-      :title="t('workbench.errors.title')"
-      :description="error"
-      :actions="[{ label: t('common.retry'), color: 'neutral', variant: 'outline', onClick: () => { void workbench.refreshAll() } }]"
-      :ui="{ root: 'rounded-none border-b border-default' }"
-    />
 
     <div class="flex min-h-0 flex-1">
       <UDashboardSidebar

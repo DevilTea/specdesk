@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
 
 import type { ApprovalRulesSource, ApprovalStore } from '../platform/change-sets/approvals'
 import { deleteProjectChangeSetRows, type ChangeSetStore } from '../platform/change-sets/store'
@@ -8,10 +6,8 @@ import { getPlatformConfig, resolveSpecdeskHome } from '../platform/config'
 import type { GitSessionOptions } from '../platform/git/isolated-git'
 import type { ProjectService } from '../platform/projects/service'
 import { deleteProjectTokens, type TokenService } from '../platform/projects/tokens'
-import type { ProjectStateFlags } from '../platform/projects/state'
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
 import { diagnostics } from '../logging/diagnostics'
-import { accessStorePaths, realFuturePath } from './access/store'
 import { getApprovalStore, getBranchMergeStore, getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
 import { createBranchMergeService, type BranchMergeService } from './projects/branch-merges'
 import { deleteProjectBranchMergeRows, type BranchMergeStore } from '../platform/change-sets/branch-merges'
@@ -19,14 +15,13 @@ import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tok
 import { createApprovalService, workspaceApprovalRules, type ApprovalService } from './projects/approvals'
 import { createChangeSetService, type ChangeSetService } from './projects/change-sets'
 import { createProjectGitLock } from './projects/git-lock'
-import { projectDataLayout } from './projects/layout'
-import type { ProjectContext, ProjectContextExtension } from './projects/context'
+import type { ProjectContextExtension } from './projects/context'
 import { createDatabaseProjectLookup } from './projects/database-lookup'
 import { createProjectFetcher, type ProjectFetcher } from './projects/fetcher'
 import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHooks } from './projects/lifecycle'
 import { createMergeService, type MergeService } from './projects/merge'
 import { NO_PROJECTS } from './projects/lookup'
-import { createProjectRuntimeRegistry, ProjectRuntimeError, type ProjectRuntimeRegistry } from './projects/registry'
+import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
 import { createProjectSetup, type ProjectSetup } from './projects/setup'
 import { createProjectWriteGate, type ProjectWriteGate } from './projects/write-gate'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from './projects/workspace-settings'
@@ -41,13 +36,11 @@ import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '.
  * P0-09：專案一律由 G0 建立（`projects/setup.ts`），主要 worktree 是資料目錄裡的 clone；`specdesk dev --workspace`
  * 選定開發者 checkout 的過渡做法拿掉了（D25：服務一律自己 clone，不使用開發者現有的 checkout）。
  *
- * 還沒有依專案區分的路由（`/api/events`、`/api/access/*`、`/api/resources/*`、`/api/locks`、
- * `/api/access-presets`，P0-18 改成依專案區分，29 §1；MCP 在 P0-17 改成 `/projects/<slug>/mcp`）在那之前服務 `specdesk dev --project <slug>`
- * 指定的專案（{@link transitionalProject}；伺服器從內部變數 `SPECDESK_DEV_PROJECT` 收到）。沒有指定、專案不存在或
- * 已刪除時，這些路由回 404 `project.not_found`；專案還在設定中時回 409 `project.not_configured`（29 §8）。
+ * P0-18：每個 HTTP 路由都在 `/api/projects/:slug/*` 或平台層級（`/api/platform/*`、`/api/session`），用 slug 指定專案；
+ * 「過渡期專案」（`specdesk dev --project`）跟著拿掉了。
  */
 export type ServerRuntime = Readonly<{
-	/** 這個伺服器程序的 ID（`X-Specdesk-Server-Instance`、事件串流的 `hello`），每個專案共用。 */
+	/** 這個伺服器程序的 ID（`X-Specdesk-Server-Instance`），每個專案共用。 */
 	serverInstanceId: string
 	dataDirectory: string
 	projects: ProjectRuntimeRegistry
@@ -75,15 +68,11 @@ export type ServerRuntime = Readonly<{
 	merges: MergeService
 	/** 分支合併和建立長期分支（P0-14，`projects/branch-merges.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
 	branchMerges: BranchMergeService
-	/** 還沒有依專案區分的路由服務的專案（slug 或 ID）；沒有指定時是 undefined。 */
-	devProject?: string
 }>
 
 export type ServerRuntimeOptions = Readonly<{
 	/** `SPECDESK_HOME`；預設從環境變數解析。 */
 	dataDirectory?: string
-	/** 還沒有依專案區分的路由服務的專案（slug 或 ID，`SPECDESK_DEV_PROJECT`，P0-18 移除）。 */
-	devProject?: string
 	/** 實例守衛完成時 resolve；伺服器一定要給（`instanceGuardReady()`），測試可以省略。 */
 	ready?: Promise<void>
 	extensions?: readonly ProjectContextExtension[]
@@ -223,9 +212,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 	})
 	const projects = createProjectRuntimeRegistry({
 		dataDirectory,
-		serverInstanceId,
 		lookup,
-		...(options.projects ? { projectService: options.projects } : {}),
 		...(options.ready ? { ready: options.ready } : {}),
 		extensions: [changeSets.extension, ...(options.extensions ?? [])],
 	})
@@ -277,17 +264,9 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			fetcher.resumeFetch(projectId)
 			await extra.resumeFetch?.(projectId)
 		},
-		// 過渡期的名冊（`$SPECDESK_HOME/workspaces/<雜湊>/`，以 clone 裡 Workspace 的實際路徑為 key）也刪掉：之後
-		// 同一個路徑不會再出現（專案 ID 不重複），但名冊裡有 token 的雜湊，不留在資料目錄。clone 已經刪了，用
-		// `realFuturePath` 從還存在的上層推回同一個路徑。
 		removeProjectFiles: async (projectId: string) => {
 			// merge 服務記在記憶體裡的掃描結果（目標分支上的 merge）也丟掉。
 			merges.forgetProject(projectId)
-			const repository = await (await repositories()).repository(projectId)
-			if (repository) {
-				const workspaceRoot = join(projectDataLayout(dataDirectory, projectId).clone, ...repository.workspacePath.split('/'))
-				await rm(accessStorePaths(dataDirectory, realFuturePath(workspaceRoot)).dir, { recursive: true, force: true, maxRetries: 3 })
-			}
 			await extra.removeProjectFiles?.(projectId)
 		},
 		// 刪除專案時刪掉遠端的變更集備份（D87，刪不掉的列出來讓人手動清理，29 §7）。
@@ -333,7 +312,6 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		approvals,
 		merges,
 		branchMerges,
-		...(options.devProject ? { devProject: options.devProject } : {}),
 	})
 	return current
 }
@@ -352,38 +330,6 @@ export function getServerRuntime(): ServerRuntime {
 /** 伺服器的 runtime；還沒啟動時是 undefined。 */
 export function peekServerRuntime(): ServerRuntime | undefined {
 	return current
-}
-
-/**
- * 還沒有依專案區分的路由的專案在存取守衛眼中的樣子：ID、目前的狀態（不存在時是 undefined）和專案服務。名稱沿用
- * P0-08 的「過渡期專案」，P0-18 依專案區分路由之後移除。
- */
-export type TransitionalProjectGate = Readonly<{ projectId: string; state: ProjectStateFlags | undefined; projects: ProjectService }>
-
-/**
- * `specdesk dev --project` 指定的專案目前的狀態（每次讀資料庫）：存取守衛依它判斷成員資格和開放的介面
- * （29 §8）。沒有指定或專案不存在時回傳 undefined。
- */
-export async function transitionalProjectGate(): Promise<TransitionalProjectGate | undefined> {
-	const runtime = peekServerRuntime()
-	if (runtime?.devProject === undefined) return undefined
-	const projects = await runtime.projectService()
-	const projectId = await projects.resolveProjectId(runtime.devProject)
-	if (projectId === undefined) return undefined
-	return { projectId, state: await projects.projectState(projectId), projects }
-}
-
-/**
- * 還沒有依專案區分的路由使用的專案 context（`specdesk dev --project` 指定的專案，P0-18 之後移除）。沒有指定、
- * 專案不存在或還在設定中（沒有 clone）時 reject。
- */
-export async function transitionalProject(): Promise<ProjectContext> {
-	const runtime = getServerRuntime()
-	if (runtime.devProject === undefined)
-		throw new ProjectRuntimeError('project.not_found', 'No project is selected for these routes: start the server with specdesk dev --project <slug>.')
-	const projectId = await (await runtime.projectService()).resolveProjectId(runtime.devProject)
-	if (projectId === undefined) throw new ProjectRuntimeError('project.not_found', `There is no project ${JSON.stringify(runtime.devProject)}.`)
-	return runtime.projects.open(projectId)
 }
 
 const closeHooks = new WeakMap<ServerRuntime, (() => Promise<void>)[]>()

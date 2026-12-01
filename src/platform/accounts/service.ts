@@ -307,7 +307,7 @@ export class AccountService {
 		return this.#view(this.#db, await this.#row(this.#db, accountId))
 	}
 
-	/** 依登入名稱找帳號（CLI 和名冊的連結用）；找不到時丟出 `account.not_found`。 */
+	/** 依登入名稱找帳號（CLI 和專案成員的 HTTP 介面用）；找不到時丟出 `account.not_found`。 */
 	async findByUsername(raw: string): Promise<AccountView> {
 		const username = raw.trim().toLowerCase()
 		const row = await this.#db.selectFrom('accounts').selectAll().where('username', '=', username).executeTakeFirst()
@@ -315,7 +315,7 @@ export class AccountService {
 		return this.#view(this.#db, row)
 	}
 
-	/** 依 ID 找多個帳號（名冊列出成員時用）；不存在的 ID 不會出現在結果裡。 */
+	/** 依 ID 找多個帳號；不存在的 ID 不會出現在結果裡。 */
 	async accountsById(ids: readonly string[]): Promise<ReadonlyMap<string, AccountView>> {
 		if (ids.length === 0) return new Map()
 		const rows = await this.#db.selectFrom('accounts').selectAll().where('id', 'in', [...new Set(ids)]).execute()

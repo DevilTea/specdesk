@@ -9,8 +9,8 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
  * and focus contracts of the shell. View 畫布、預覽、留言和 Flow 的檢查隨後續階段的程式碼移出版控（D188）。
  */
 
-/** The main screens of the shell (brief a, section 5). */
-const MAIN_ROUTES = ['/', '/workspace/access-presets', '/members']
+/** The main screens of the shell (brief a, section 5): the project list and the server's project (`:project` is its slug). */
+const MAIN_ROUTES = ['/', '/projects/:project']
 
 let server: WorkbenchServer
 let browser: Browser
@@ -50,7 +50,7 @@ async function openWorkbench(path: string, setup: ChromeSetup): Promise<{ contex
 	await context.addCookies([{ ...(setup.cookie ?? server.cookie), url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 	const page = await context.newPage()
 	await setup.prepare?.(page)
-	await page.goto(`${server.origin}${path}`, { waitUntil: setup.waitUntil ?? 'networkidle' })
+	await page.goto(`${server.origin}${path.replace(':project', server.project.slug)}`, { waitUntil: setup.waitUntil ?? 'networkidle' })
 	await page.waitForFunction(() => document.documentElement.classList.contains('light') || document.documentElement.classList.contains('dark'))
 	await page.locator('main').first().waitFor()
 	return { context, page }
@@ -249,12 +249,12 @@ describe('Workbench focus', () => {
 })
 
 describe('Workbench shell (R3)', () => {
-	it('shows the primary area and one Workspace entry', async () => {
+	it('shows the primary area: one Projects entry (P0-18: the shell belongs to the platform)', async () => {
 		const { context, page } = await openWorkbench('/', { mode: 'light' })
 		try {
 			const nav = page.locator('[data-landmark="navigation"]')
-			for (const name of ['Overview', 'Workspace'])
-				expect(await nav.getByRole('link', { name: new RegExp(`^${name}`) }).count(), name).toBe(1)
+			expect(await nav.getByRole('link', { name: /^Projects/ }).count()).toBe(1)
+			expect(await nav.getByRole('link', { name: /^Workspace/ }).count()).toBe(0)
 			// The Overview's Views tab is the one View list: no second "Views" destination.
 			expect(await nav.getByRole('link', { name: /^Views/ }).count()).toBe(0)
 			const largestTablist = await page.evaluate(() => Math.max(0, ...Array.from(document.querySelectorAll('[role="tablist"]')).map(list => list.querySelectorAll('[role="tab"]').length)))
