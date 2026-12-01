@@ -262,8 +262,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		expect(regenerated.revokedSessions).toBe(2)
 		expect(regenerated.setupLink.token).not.toBe(user.setupLink.token)
 		expect(await accounts.authenticateSession(first.cookieValue, LOOPBACK)).toEqual({ ok: false, reason: 'revoked' })
-		expect(accounts.sessionActive(first.session.id)).toBe(false)
-		expect(accounts.sessionActive(second.session.id)).toBe(false)
+		expect(await accounts.authenticateSession(second.cookieValue, { origin: 'https://specdesk.corp.example', loopbackHost: false })).toEqual({ ok: false, reason: 'revoked' })
 		// The previous password no longer signs in: a takeover by link leaves the old owner out (D187).
 		await expect(accounts.signIn({ identifier: user.username, password: PASSWORD }, META)).rejects.toMatchObject({ code: 'auth.invalid_credentials' })
 		const event = (await accounts.audit({ targetId: user.account.id })).find(item => item.action === 'account.setup_link_regenerated')!
@@ -280,13 +279,12 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 	it('deactivation is a restorable flag that ends sessions at once; restoring brings no session back (D117, D187)', async () => {
 		const user = await setUp()
 		const signedIn = await accounts.signIn({ identifier: user.username, password: PASSWORD }, META)
-		expect(accounts.sessionActive(signedIn.session.id)).toBe(true)
+		expect((await accounts.authenticateSession(signedIn.cookieValue, LOOPBACK)).ok).toBe(true)
 		const changes: string[] = []
 		accounts.onChange(change => changes.push(`${change.kind}:${change.accountId}`))
 		const deactivated = await accounts.deactivate(user.account.id, CLI)
 		expect(deactivated).toMatchObject({ changed: true, revokedSessions: 1, account: { active: false } })
 		expect(changes).toEqual([`deactivated:${user.account.id}`])
-		expect(accounts.sessionActive(signedIn.session.id)).toBe(false)
 		expect(await accounts.authenticateSession(signedIn.cookieValue, LOOPBACK)).toMatchObject({ ok: false })
 		await expect(accounts.signIn({ identifier: user.username, password: PASSWORD }, META)).rejects.toMatchObject({ code: 'auth.invalid_credentials' })
 		await expect(accounts.regenerateSetupLink(user.account.id, CLI)).rejects.toMatchObject({ code: 'account.deactivated' })
@@ -300,17 +298,60 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts and sign-in on %s', (kind)
 		expect(await auditOf(user.account.id)).toEqual(['account.created', 'account.password_set', 'account.deactivated', 'account.restored'])
 	})
 
-	it('ends a session another process revokes the next time the server looks (D193)', async () => {
+	it('ends a session another process revokes on the next request (D193)', async () => {
 		const user = await setUp()
 		const server = service()
 		const signedIn = await server.signIn({ identifier: user.username, password: PASSWORD }, META)
-		expect(server.sessionActive(signedIn.session.id)).toBe(true)
-		// The CLI writes the same database from another process.
+		expect((await server.authenticateSession(signedIn.cookieValue, LOOPBACK)).ok).toBe(true)
+		// The CLI writes the same database from another process; every request reads the session's state again.
 		await service().deactivate(user.account.id, CLI)
-		expect(server.sessionActive(signedIn.session.id)).toBe(true)
-		await server.refreshSessions()
-		expect(server.sessionActive(signedIn.session.id)).toBe(false)
 		expect(await server.authenticateSession(signedIn.cookieValue, LOOPBACK)).toMatchObject({ ok: false })
+	})
+
+	// PR #44 的 review：記在記憶體裡的 session 活動原本只增不減。現在照最近使用的順序保留有限的筆數；被擠掉的 session 照樣用
+	// 資料庫的 `last_seen_at` 判斷閒置（資料庫的時間最多落後一次寫入的間隔，一分鐘）。
+	it('keeps a bounded record of recent session activity, falling back to the database for the sessions it drops', async () => {
+		const user = await setUp()
+		const bounded = service({ touchedMax: 2 })
+		const generous = service()
+		const signIns = []
+		for (let index = 0; index < 3; index += 1) signIns.push(await bounded.signIn({ identifier: user.username, password: PASSWORD }, META))
+		const [first, second, third] = signIns as [typeof signIns[0], typeof signIns[0], typeof signIns[0]]
+		// 30 秒後的請求只記在記憶體裡（資料庫最多每分鐘寫一次）。
+		now += 30_000
+		for (const target of [bounded, generous]) expect((await target.authenticateSession(first.cookieValue, LOOPBACK)).ok).toBe(true)
+		// 另外兩個 session 的請求把第一個擠出上限是 2 的記錄。
+		for (const signedIn of [second, third]) expect((await bounded.authenticateSession(signedIn.cookieValue, LOOPBACK)).ok).toBe(true)
+		// 從第一次登入算起閒置超過期限、從 30 秒後那次請求算起還沒有：記得那次請求的服務照樣接受，被擠掉的照資料庫判斷成閒置。
+		now += SESSION_IDLE_MS - 15_000
+		// 先問被擠掉的那個：記得的服務接受請求時會把新的時間寫回資料庫。
+		expect(await bounded.authenticateSession(first.cookieValue, LOOPBACK)).toEqual({ ok: false, reason: 'expired' })
+		expect((await generous.authenticateSession(first.cookieValue, LOOPBACK)).ok).toBe(true)
+	})
+
+	// PR #44 的第二次 review：`last_seen_at` 原本和上一次「請求」比，每 50 秒一次請求的 session 資料庫的時間永遠不前進；被擠出
+	// 記錄（或伺服器重新啟動）之後，照登入的時間判斷閒置，還在用的 session 提早失效。
+	it('keeps the stored last activity at most one interval behind a session in steady use, so a dropped record does not end it early', async () => {
+		const user = await setUp()
+		const bounded = service({ touchedMax: 1 })
+		const steady = await bounded.signIn({ identifier: user.username, password: PASSWORD }, META)
+		const other = await bounded.signIn({ identifier: user.username, password: PASSWORD }, META)
+		const signedInAt = now
+		const stored = async () => Number((await database.db.selectFrom('account_sessions').select('last_seen_at').where('id', '=', steady.session.id).executeTakeFirstOrThrow()).last_seen_at)
+		// 三個小時，每 50 秒一次請求。
+		for (let index = 0; index < 216; index += 1) {
+			now += 50_000
+			expect((await bounded.authenticateSession(steady.cookieValue, LOOPBACK)).ok).toBe(true)
+		}
+		// 寫入不等回應（不擋請求）；等它落地。
+		await expect.poll(stored, { timeout: 2_000 }).toBeGreaterThanOrEqual(now - 60_000)
+		const lastActivity = now
+		// 另一個 session 的請求把它擠出上限是 1 的記錄，之後只剩資料庫的時間。
+		expect((await bounded.authenticateSession(other.cookieValue, LOOPBACK)).ok).toBe(true)
+		// 從登入算起閒置超過期限，從最後一次請求算起還差很遠：照樣接受。
+		now = signedInAt + SESSION_IDLE_MS + 1000
+		expect(now - lastActivity).toBeLessThan(SESSION_IDLE_MS)
+		expect((await bounded.authenticateSession(steady.cookieValue, LOOPBACK)).ok).toBe(true)
 	})
 
 	it('records admin flag changes and profile changes, and nothing when nothing changes', async () => {

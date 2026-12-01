@@ -10,7 +10,7 @@ import { getPlatformConfig } from '../platform/config'
 import { auditQueryErrorBody, parseAuditQuery } from './audit-http'
 import { parseHttpPayload } from './authoring-http'
 import { clearedCookie, requestPrincipal, secureCookieFor, sessionCookie } from './access/http'
-import { requestOrigin, servesRosterAdministration } from './loopback-guard'
+import { requestOrigin, servesAccountAdministration } from './loopback-guard'
 import { getAccountService } from './platform-accounts'
 
 /**
@@ -22,7 +22,10 @@ import { getAccountService } from './platform-accounts'
  * - `POST /api/auth/setup-link`：`{ token }`，設定密碼的頁面先查連結是誰的、什麼時候到期。
  * - `POST /api/auth/set-password`：`{ token, password }`，用一次性的設定連結設定密碼。
  *
- * 平台管理員（啟用中的帳號、cookie session，只在 loopback 或 https 的 origin 提供，和名冊管理一樣，因為回應帶
+ * Workbench 的 session（cookie session）：
+ * - `GET /api/session`：登入的帳號（{@link readSessionForHttp}）；`DELETE /api/session`：登出（{@link signOutForHttp}）。
+ *
+ * 平台管理員（啟用中的帳號、cookie session，只在 loopback 或 https 的 origin 提供，因為回應帶
  * 一次性的設定連結）：
  * - `GET /api/platform/accounts`、`POST /api/platform/accounts`、`PATCH /api/platform/accounts/:id`
  *   （`displayName`、`email`、`admin`、`active`）、`POST /api/platform/accounts/:id/setup-link`；
@@ -145,10 +148,28 @@ function publicAccount(account: AccountView) {
 	return { id: account.id, username: account.username, displayName: account.displayName, email: account.email, admin: account.admin }
 }
 
-/** 登出：作廢這個 session，清掉 cookie。 */
+/**
+ * `GET /api/session`：誰登入了這個 Workbench（P0-05）。只接受平台帳號的 session cookie（存取守衛拒絕帶到這裡的 token）。
+ * `account` 是 session 的平台帳號；`capabilities.createProjects` 照平台設定的 `policy.projectCreators`（29 §2、D192）預先告訴
+ * Workbench 要不要顯示「建立專案」，建立時伺服器照樣重新檢查（`ProjectService.createProject`）。帳號在各專案的職責和權限由
+ * `GET /api/projects/:slug` 回傳，不在這裡。
+ */
+export function readSessionForHttp(event: H3Event) {
+	const principal = requestPrincipal(event)
+	if (principal.type !== 'account')
+		return refusal(event, 403, 'auth.scope_denied', 'The Workbench session belongs to a person signed in to the Workbench; a project token has none.')
+	let createProjects = principal.account.admin
+	try { createProjects ||= getPlatformConfig().policy.projectCreators === 'everyone' }
+	catch { /* 沒有平台設定的測試：只有平台管理員 */ }
+	return respond(event, 200, { account: principal.account, credential: principal.credential, capabilities: { createProjects } })
+}
+
+/** 登出（`DELETE /api/session`）：作廢這個 session，清掉 cookie。 */
 export async function signOutForHttp(event: H3Event, services: HttpAccountServices = defaults) {
 	const principal = requestPrincipal(event)
-	if (principal.type !== 'system' && principal.credential === 'session') await (await services.accounts()).signOut(principal.credentialId)
+	if (principal.type !== 'account')
+		return refusal(event, 403, 'auth.scope_denied', 'Signing out ends a Workbench session; a project token has none. Revoke the token instead.')
+	await (await services.accounts()).signOut(principal.credentialId)
 	setResponseHeader(event, 'Set-Cookie', clearedCookie(SESSION_COOKIE_NAME, secureCookieFor(event)))
 	return respond(event, 200, { status: 'signed_out' })
 }
@@ -157,20 +178,20 @@ export async function signOutForHttp(event: H3Event, services: HttpAccountServic
 
 /** origin 的拒絕和是誰無關，所以在讀 body、查權限之前。 */
 function refuseAdminOrigin(event: H3Event): unknown | undefined {
-	if (servesRosterAdministration(requestOrigin(event))) return undefined
+	if (servesAccountAdministration(requestOrigin(event))) return undefined
 	return refusal(event, 403, 'platform.admin_origin_rejected', 'Platform administration is not served on a plain-HTTP network origin, because its answers carry one-time setup links. Use the loopback URL on the server host, an https origin, or the specdesk account commands.')
 }
 
 /**
- * 平台管理員的前置檢查：origin（loopback 或 https，和名冊管理一樣）、cookie session 的帳號，以及那個帳號
+ * 平台管理員的前置檢查：origin（loopback 或 https）、cookie session 的帳號，以及那個帳號
  * 現在是不是啟用中的平台管理員（每次讀資料庫）。通過時回傳管理員的帳號 ID。
  */
 async function requireAdmin(event: H3Event, accounts: AccountService): Promise<Readonly<{ ok: true; accountId: string }> | Readonly<{ ok: false; response: unknown }>> {
 	const refused = refuseAdminOrigin(event)
 	if (refused) return { ok: false, response: refused }
 	const principal = requestPrincipal(event)
-	const accountId = principal.type === 'account' ? principal.account.id : principal.type === 'member' ? principal.account?.id : undefined
-	if (accountId === undefined || principal.credential !== 'session')
+	const accountId = principal.type === 'account' ? principal.account.id : undefined
+	if (accountId === undefined)
 		return { ok: false, response: refusal(event, 403, 'platform.admin_required', 'Platform administration needs a platform administrator signed in to the Workbench; bearer tokens cannot perform it.') }
 	if (!await accounts.isActiveAdmin(accountId))
 		return { ok: false, response: refusal(event, 403, 'platform.admin_required', 'Only a platform administrator can manage accounts.') }

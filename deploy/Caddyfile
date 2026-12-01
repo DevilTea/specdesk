@@ -2,7 +2,7 @@
 #
 # - Caddy 預設原封不動轉送用戶端的 Host（specdesk 用它比對 origin，不能改寫成 specdesk:3000），並把用戶端位址
 #   放進 X-Forwarded-For（SPECDESK_TRUST_PROXY=true 時用在登入頻率限制）。
-# - 專案的 MCP 端點（/projects/<slug>/mcp）和 /api/events 的回應可能是 server-sent events，flush_interval -1 讓回應一寫出就送出，不緩衝。
+# - 專案的 MCP 端點（/projects/<slug>/mcp）的回應可能是 server-sent events，flush_interval -1 讓回應一寫出就送出，不緩衝。
 # - CADDY_GLOBAL_OPTIONS 留空時用 ACME 自動取得憑證；設成 local_certs 時用 Caddy 自己的 CA（只給測試）。
 
 {

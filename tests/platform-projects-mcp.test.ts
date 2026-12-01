@@ -31,7 +31,7 @@ import { MCP_BODY_MAX_BYTES } from '../src/server/mcp-http'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
-import { closeServerRuntime, getServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
@@ -127,7 +127,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		await getServerRuntime().fetcher.fetchNow(ready.projectId)
 		const app = createApp()
 		app.use(createLoopbackGuardHandler({}))
-		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+		app.use(createAccessGuardHandler())
 		const router = createRouter()
 		router.post('/api/auth/sign-in', signInRoute)
 		router.post('/api/projects/:slug/tokens', tokensPostRoute)

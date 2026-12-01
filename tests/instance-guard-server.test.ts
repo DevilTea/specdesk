@@ -135,14 +135,14 @@ describe.skipIf(!existsSync(SERVER))('the instance guard on the packaged server'
 		const base = await makeBase()
 		const home = join(base, 'home')
 		const project = await makeProject(home)
-		const first = await startServer({ SPECDESK_HOME: home, SPECDESK_DEV_PROJECT: project.slug })
+		const first = await startServer({ SPECDESK_HOME: home })
 		expect(await first.ready(), first.output()).toBe('ready')
 		expect(await stop(first, 'SIGTERM')).toEqual({ code: 0, signal: null })
 		expect(existsSync(join(home, INSTANCE_HOLDER_FILE))).toBe(false)
 		const database = await openFor({ kind: 'sqlite', path: join(home, DEFAULT_SQLITE_FILE_NAME) })
 		expect(await readDatabaseLease(database)).toBeUndefined()
 
-		const next = await startServer({ SPECDESK_HOME: home, SPECDESK_DEV_PROJECT: project.slug })
+		const next = await startServer({ SPECDESK_HOME: home })
 		expect(await next.ready(), next.output()).toBe('ready')
 		// 專案的資料在資料目錄的 projects/<id>/（clone 和狀態），Workspace 裡沒有 server hold 或其他執行期檔案。
 		expect(await readdir(join(home, 'projects'))).toEqual([project.projectId])
@@ -197,14 +197,13 @@ describe.skipIf(!existsSync(SERVER))('startup failures on the packaged server', 
 		expect(again.output()).not.toContain('lease is valid until')
 	}, 60_000)
 
-	it('exits promptly when the database cannot be reached while a project is selected', async () => {
+	it('exits promptly when the database cannot be reached', async () => {
 		const base = await makeBase()
 		const port = await freePort()
 		const started = performance.now()
-		const server = await startServer({ SPECDESK_HOME: join(base, 'home'), SPECDESK_DEV_PROJECT: 'specs', SPECDESK_DATABASE_URL: `postgres://specdesk:unused@127.0.0.1:${port}/specdesk` })
+		const server = await startServer({ SPECDESK_HOME: join(base, 'home'), SPECDESK_DATABASE_URL: `postgres://specdesk:unused@127.0.0.1:${port}/specdesk` })
 		expect((await server.exited).code, server.output()).toBe(2)
 		expect(server.output()).toContain('Could not connect to the PostgreSQL database')
-		expect(server.output()).not.toContain('could not read the project')
 		// 專案 runtime 等的實例守衛立刻失敗，關閉不必等 5 秒的逾時。
 		expect(performance.now() - started).toBeLessThan(4000)
 	}, 60_000)

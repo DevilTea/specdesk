@@ -14,13 +14,13 @@ import type { DatabaseKind } from '../src/platform/database/connection'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
-import { resolveSpecdeskHome } from '../src/server/access/store'
+import { resolveSpecdeskHome } from '../src/platform/config'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { getTokenService, resetTokenFailureLimiter, resetTokenService } from '../src/server/platform-tokens'
 import { projectDataLayout } from '../src/server/projects/layout'
-import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { closeServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createG0Project, type G0Project } from './support/g0'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
@@ -56,10 +56,10 @@ describe.each(TEST_DATABASE_KINDS)('querying the logs over HTTP on %s', (kind: D
 			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
 			templates: ['project-admin', 'ux'],
 		})
-		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
+		startServerRuntime({ projects: getProjectService })
 		const app = createApp()
 		app.use(createLoopbackGuardHandler({}))
-		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+		app.use(createAccessGuardHandler())
 		const router = createRouter()
 		router.post('/api/auth/sign-in', signInRoute)
 		router.get('/api/platform/audit', platformAuditRoute)

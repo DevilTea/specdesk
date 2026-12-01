@@ -559,13 +559,13 @@ describe('specdesk dev', () => {
 	it('refuses to start without SPECDESK_SECRET_KEY, listing every problem before looking at the project', () => {
 		const env: Record<string, string | undefined> = { ...process.env, SPECDESK_LOG_LEVEL: 'loud' }
 		delete env.SPECDESK_SECRET_KEY
-		const result = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'dev', '--project', 'no-such-workspace'], { encoding: 'utf8', env, timeout: 60_000 })
+		const result = spawnSync(process.execPath, [resolve('bin/specdesk.mjs'), 'dev', '--host', 'no-such-host'], { encoding: 'utf8', env, timeout: 60_000 })
 		expect(result.status).toBe(2)
 		expect(result.stderr).toContain('The platform configuration is invalid (2 problems)')
 		expect(result.stderr).toContain('SPECDESK_SECRET_KEY is not set')
 		expect(result.stderr).toContain('openssl rand -base64 32')
 		expect(result.stderr).toContain('SPECDESK_LOG_LEVEL "loud"')
-		expect(result.stderr).not.toContain('no-such-workspace')
+		expect(result.stderr).not.toContain('no-such-host')
 	})
 
 	it('passes the secrets only to the server it starts, never to git or esbuild', () => {
@@ -583,7 +583,7 @@ describe('specdesk dev', () => {
 		writeFileSync(childLog, '')
 		const recorder = resolve('tests/support/record-child-env.mjs')
 		// NITRO_SSL_CERT 讓 specdesk dev 在啟動伺服器之前拒絕。
-		const dev = spawnSync(process.execPath, ['--import', recorder, resolve('bin/specdesk.mjs'), 'dev', '--project', 'design'], {
+		const dev = spawnSync(process.execPath, ['--import', recorder, resolve('bin/specdesk.mjs'), 'dev'], {
 			encoding: 'utf8',
 			env: { ...env, NITRO_SSL_CERT: 'cert', SPECDESK_TEST_CHILD_ENV_LOG: childLog, SPECDESK_SECRET_KEY_PREVIOUS_FILE: secretFile(`${newKey()}\n`) },
 			timeout: 60_000,

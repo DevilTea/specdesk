@@ -1,17 +1,12 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { createLeaseManager } from '../src/application/access/leases'
-import { generateCredential } from '../src/server/access/credentials'
-import { AccessService } from '../src/server/access/service'
-import { AccessStore } from '../src/server/access/store'
 import { configureServerNetwork } from '../src/server/loopback-guard'
-import { writeCurrentWorkspace } from './support/workspace-layout'
 import {
 	decodeDevHandoff,
 	DEV_HANDOFF_VARIABLE,
@@ -166,40 +161,12 @@ describe('startup output (Rules 01a12500-b4af-7446-a66e-40de3db3dac2, 01a12500-b
 		expect(lines(undefined, ['https://specdesk.corp.example'])).toEqual([])
 		expect(lines('0.0.0.0', ['https://specdesk.corp.example', 'http://10.0.0.5:3000'])).toEqual([])
 	})
-
-	describe('first-run sign-in (P0-05: platform accounts)', () => {
-		let base: string
-		beforeAll(async () => {
-			base = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-network-bootstrap-')))
-		})
-		afterAll(async () => { await rm(base, { recursive: true, force: true }) })
-
-		it('prints no sign-in link, and refuses and clears a roster session cookie from before platform accounts (P0-05)', async () => {
-			const workspace = join(base, 'design')
-			await mkdir(join(workspace, '.specdesk'), { recursive: true })
-			await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
-			const store = (await AccessStore.open({ workspaceRoot: workspace, home: join(base, 'home'), create: true }))!
-			const service = new AccessService({ store, leases: createLeaseManager() })
-			// People sign in with platform accounts now: the startup notice says how to create and link one.
-			const notice = (await service.startupNotice())?.join('\n')
-			expect(notice).toContain('specdesk account create <username> --admin')
-			expect(notice).not.toContain('/login#')
-			// A roster session cookie authenticates nothing on any origin, and the answer clears it.
-			const cookieHeader = `${service.cookieName}=${generateCredential('session', service.hint).value}`
-			for (const origin of [undefined, { origin: 'https://specdesk.corp.example', loopbackHost: false }, { origin: 'http://127.0.0.1:3000', loopbackHost: true }])
-				expect(await service.authenticate({ surface: 'api', cookieHeader, ...(origin ? { origin } : {}) })).toMatchObject({ ok: false, status: 401, code: 'auth.invalid_credential', clearCookie: true })
-		})
-	})
 })
 
 describe('specdesk dev refusals', () => {
 	let base: string
-	let workspace: string
 	beforeAll(async () => {
 		base = await realpath(await mkdtemp(join(tmpdir(), 'specdesk-network-cli-')))
-		workspace = join(base, 'design')
-		// A current Workspace in `design/.specdesk/`, so the entry check passes and each refusal is the network check's.
-		await writeCurrentWorkspace(join(workspace, '.specdesk'))
 	})
 	afterAll(async () => { await rm(base, { recursive: true, force: true }) })
 
@@ -207,7 +174,7 @@ describe('specdesk dev refusals', () => {
 	function refused(args: readonly string[], env: Readonly<Record<string, string>> = {}) {
 		const childEnv: Record<string, string | undefined> = { ...process.env, SPECDESK_HOME: join(base, 'home'), PORT: '3999', ...env }
 		for (const name of ['HOST', 'NITRO_HOST', 'NITRO_PORT', 'NITRO_SSL_CERT', 'NITRO_SSL_KEY']) if (!(name in env)) delete childEnv[name]
-		const result = spawnSync(process.execPath, [CLI, 'dev', '--project', 'design', ...args], { encoding: 'utf8', env: childEnv, timeout: 20_000 })
+		const result = spawnSync(process.execPath, [CLI, 'dev', ...args], { encoding: 'utf8', env: childEnv, timeout: 20_000 })
 		expect(result.stdout).not.toContain('serving')
 		return { status: result.status, stderr: result.stderr }
 	}
@@ -242,5 +209,18 @@ describe('specdesk dev refusals', () => {
 
 	it('refuses NITRO_SSL_CERT and NITRO_SSL_KEY: specdesk serves plain HTTP only', () => {
 		expect(refused([], { NITRO_SSL_CERT: 'cert', NITRO_SSL_KEY: 'key' })).toMatchObject({ status: 2, stderr: expect.stringContaining('specdesk serves plain HTTP only') })
+	})
+
+	// P0-18：每個路由都依專案區分，伺服器不再服務一個選定的專案；名冊和它的指令跟著拿掉。
+	it('refuses --project, which selected the project of the routes that were not scoped per project', () => {
+		expect(refused(['--project', 'design'])).toMatchObject({ status: 2, stderr: expect.stringContaining('no longer takes --project') })
+	})
+
+	it('answers the removed roster commands with what to use instead, and writes nothing', () => {
+		for (const [command, hint] of [['member', 'specdesk project member'], ['access', 'specdesk project member'], ['token', 'in the Workbench'], ['invite', 'specdesk account create'], ['session', 'specdesk account setup-link']] as const) {
+			const result = spawnSync(process.execPath, [CLI, command, 'list'], { encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: join(base, 'home') }, timeout: 20_000 })
+			expect(result.status, command).toBe(2)
+			expect(result.stderr, command).toContain(hint)
+		}
 	})
 })

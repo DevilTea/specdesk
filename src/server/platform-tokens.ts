@@ -1,13 +1,10 @@
-import { isHumanOnlyKey } from '../application/access/keys'
-import { memberLabel, type LabelPreset } from '../application/access/labels'
-import type { MemberPrincipal } from '../application/access/principal'
-import { transitionalKeysOf } from '../application/access/transitional-keys'
 import { FailureRateLimiter, rateLimitAddressKey } from '../platform/accounts/rate-limit'
 import { getPlatformConfig } from '../platform/config'
 import type { PlatformDatabase } from '../platform/database/connection'
 import { getPlatformDatabase } from '../platform/database/runtime'
 import { isTokenGuess, TokenService, type TokenAuthResult, type TokenFailureReason, type TokenIdentity, type WorkspacePersonalTokenPolicy } from '../platform/projects/tokens'
 import { getProjectService } from './platform-projects'
+import type { TokenPrincipal } from './access/principal'
 
 /**
  * 伺服器程序共用的 token 服務（P0-07）：用平台資料庫、專案服務和平台設定的政策建立。政策每次讀平台設定的當下值
@@ -74,30 +71,17 @@ export function resetTokenFailureLimiter(): void {
 }
 
 /**
- * token 在過渡期路由上的 principal（P0-07）。歸屬照 22 §1.2：Agent token 是「某人的 Agent（token 名稱）」，個人 token
- * 是「某人本人，透過 token 名稱」。名冊 key 從 token 這次請求有效的權限推出來（`transitional-keys.ts`）。
+ * 驗證成功的 token 在請求上的身分（P0-07）：專案的服務照 `project.permissions`（token 這次請求有效的權限）判斷，token 寫的
+ * 內容算擁有者寫的（D85）。
  */
-export function tokenPrincipal(identity: TokenIdentity, presets: readonly LabelPreset[]): MemberPrincipal {
-	const kind = identity.type === 'agent' ? 'agent' : 'human'
-	// humanOnly 的過渡期 key 只在 cookie session 生效（`policy.ts` 的 `effectiveKeys`），這裡也不放進 token 的 key。
-	const keys = transitionalKeysOf(identity.permissions).filter(key => !isHumanOnlyKey(key))
+export function tokenPrincipal(identity: TokenIdentity): TokenPrincipal {
 	return {
-		type: 'member',
-		memberId: tokenMemberId(identity.tokenId),
-		nickname: identity.type === 'agent' ? `${identity.account.displayName}'s Agent (${identity.name})` : `${identity.account.displayName} via ${identity.name}`,
-		kind,
-		keys,
-		label: memberLabel({ kind, keys }, presets),
+		type: 'token',
 		credential: 'token',
 		credentialId: identity.tokenId,
 		project: { id: identity.projectId, roleIds: identity.memberRoleIds, permissions: identity.permissions },
 		token: { id: identity.tokenId, type: identity.type, accountId: identity.account.id, roleIds: identity.roleIds },
 	}
-}
-
-/** token principal 的 `memberId`（編輯租約的持有者）：不會和名冊成員或 `account:` 撞在一起。 */
-export function tokenMemberId(tokenId: string): string {
-	return `token:${tokenId}`
 }
 
 /** {@link verifyProjectToken} 的結果：成功、驗證失敗的原因，或這個來源的猜測太多（`rate_limited`）。 */

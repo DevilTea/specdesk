@@ -184,9 +184,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const holder: { service?: ChangeSetService } = {}
 		const registry = createProjectRuntimeRegistry({
 			dataDirectory: home,
-			serverInstanceId: 'test',
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
-			projectService: async () => projects,
 			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
 		})
 		const fetcher = createProjectFetcher({

@@ -168,10 +168,11 @@ declare module 'h3' {
 }
 
 /**
- * Roster administration is served only on a loopback origin or an `https` configured origin
- * (Rule 01a12500-b105-7773-822f-359d4dcbd1da).
+ * Platform account administration, whose answers carry one-time setup links, is served only on a loopback origin or an
+ * `https` configured origin (Rule 01a12500-b105-7773-822f-359d4dcbd1da, first written for the roster administration that
+ * P0-18 removed).
  */
-export function servesRosterAdministration(origin: MatchedOrigin | undefined): boolean {
+export function servesAccountAdministration(origin: MatchedOrigin | undefined): boolean {
 	if (!origin) return false
 	return origin.loopbackHost || origin.scheme === 'https'
 }

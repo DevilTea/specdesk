@@ -81,7 +81,7 @@ try {
 	// Adapter 公開進入點 `specdesk/adapter` 和 `specdesk components` 隨後續階段的程式碼移出版控（D188），不再檢查。
 	const cliPath = join(installDirectory, 'node_modules', '.bin', 'specdesk')
 	const helpOutput = execFileSync(cliPath, ['--help'], { encoding: 'utf8' })
-	if (!helpOutput.includes('dev [--project <slug>]'))
+	if (!helpOutput.includes('dev [--host <address>]'))
 		throw new Error('Packed CLI help did not expose the platform dev command.')
 	const versionOutput = execFileSync(cliPath, ['--version'], { encoding: 'utf8' }).trim()
 	if (versionOutput !== `specdesk ${installedPackage.version}`)
@@ -106,11 +106,14 @@ try {
 	execFileSync('git', ['-C', sourceDirectory, 'commit', '-q', '-m', 'Workspace'], { env: gitEnv })
 	const remoteRepository = join(temporaryDirectory, 'spec.git')
 	execFileSync('git', ['clone', '-q', '--bare', sourceDirectory, remoteRepository], { env: gitEnv })
-	for (const command of ['member add <nick>', 'project token list <slug>', '--account <username>', 'access copy --from <old-dir>', 'account create <username>', 'account setup-link <username>', 'project create <slug>']) {
+	for (const command of ['project token list <slug>', 'project member add <slug> <username>', 'account create <username>', 'account setup-link <username>', 'project create <slug>']) {
 		if (!helpOutput.includes(command)) throw new Error(`Packed CLI help did not expose ${command}.`)
 	}
 	if (helpOutput.includes('token create --member'))
 		throw new Error('Packed CLI help still lists the removed specdesk token create.')
+	// P0-18：名冊的指令和 dev --project 拿掉了。
+	for (const removed of ['member add <nick>', 'access copy', '--project <slug>'])
+		if (helpOutput.includes(removed)) throw new Error(`Packed CLI help still lists the removed ${removed}.`)
 	// Workspace migration was removed (Discussion #231, Part 17): `specdesk migrate` is an unknown command.
 	if (/\bmigrate\b/u.test(helpOutput))
 		throw new Error('Packed CLI help still lists the removed migrate command.')
@@ -126,11 +129,11 @@ try {
 	// 沒有 SPECDESK_SECRET_KEY 時，安裝後的 specdesk dev 在啟動前拒絕，並說明怎麼產生金鑰（P0-03、D190）。
 	const withoutKey = { ...process.env }
 	delete withoutKey.SPECDESK_SECRET_KEY
-	const keyless = spawnSync(cliPath, ['dev', '--project', 'pkg'], { encoding: 'utf8', env: withoutKey, timeout: 30_000 })
+	const keyless = spawnSync(cliPath, ['dev'], { encoding: 'utf8', env: withoutKey, timeout: 30_000 })
 	if (keyless.status !== 2 || !keyless.stderr.includes('SPECDESK_SECRET_KEY is not set') || !keyless.stderr.includes('openssl rand -base64 32'))
 		throw new Error(`Packed CLI did not refuse to start without SPECDESK_SECRET_KEY: status ${keyless.status}, stderr ${keyless.stderr}`)
 	const port = await selectPort()
-	const server = spawn(cliPath, ['dev', '--project', 'pkg'], {
+	const server = spawn(cliPath, ['dev'], {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: {
 			...process.env,
@@ -215,7 +218,7 @@ try {
 			throw new Error(`Packed server G0 ended with ${JSON.stringify({ verified, cloned })}.`)
 		// 初始化變更集（D56、D131、D214）走完「寫入 → 核准 → merge → push」（第 0 階段的結束條件）：在預設分支上開變更集、初始化
 		// Workspace、標成可以審查，建立者用「專案設定」職責核准（預設允許核准自己的變更，D23），再 merge（P0-13）。merge 之後專案
-		// 變成正常（29 §8），clone 的主要 worktree 也跟上遠端（23 §5 第 5 點），還沒有依專案區分的路由讀的是這個 checkout。
+		// 變成正常（29 §8），clone 的主要 worktree 也跟上遠端（23 §5 第 5 點）。
 		const opened = await call('POST', '/api/projects/pkg/change-sets', { title: 'Initialize the Workspace' })
 		const initialized = await call('POST', `/api/projects/pkg/change-sets/${opened.changeSet.id}/workspace`, { change: { op: 'initialize' } })
 		if (initialized.written !== true || initialized.settings?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
@@ -233,19 +236,19 @@ try {
 		const clone = join(process.env.SPECDESK_HOME, 'projects', created.project.id, 'clone')
 		if (execFileSync('git', ['-C', clone, 'rev-parse', 'HEAD'], { env: gitEnv, encoding: 'utf8' }).trim() !== remoteMain)
 			throw new Error('The checkout of the project did not follow the merged default branch.')
-		if ((await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)).status !== 401)
+		if ((await fetch(`http://${host}:${port}/api/projects/pkg/workspace`)).status !== 401)
 			throw new Error('Packed project API answered without a credential.')
 		// 專案的 token（P0-07）：平台管理員是專案的建立者（專案管理、專案設定），登入後替自己建立 Agent token。
 		const createdToken = await fetch(`${origin}/api/projects/pkg/tokens`, { method: 'POST', headers: sessionHeaders, body: JSON.stringify({ name: 'package smoke', type: 'agent', expiresInDays: 7 }) })
 		const token = createdToken.status === 201 ? (await createdToken.json()).secret : undefined
 		if (typeof token !== 'string' || !token.startsWith('specdesk_tk_')) throw new Error(`Packed server did not create a project token: HTTP ${createdToken.status}`)
 		const auth = { authorization: `Bearer ${token}` }
-		const workspaceResponse = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`, { headers: auth })
+		const workspaceResponse = await fetch(`http://${host}:${port}/api/projects/pkg/workspace`, { headers: auth })
 		if (workspaceResponse.status !== 200)
-			throw new Error(`Packed selected-Workspace API returned HTTP ${workspaceResponse.status}.`)
+			throw new Error(`Packed project Workspace API returned HTTP ${workspaceResponse.status} for a project token.`)
 		const workspaceRead = await workspaceResponse.json()
-		if (workspaceRead.kind !== 'workspace' || workspaceRead.resource?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion || workspaceRead.inspection?.state !== 'current')
-			throw new Error(`Packed selected-Workspace API returned an unexpected body: ${JSON.stringify(workspaceRead)}`)
+		if (workspaceRead.read?.state !== 'valid' || workspaceRead.read?.settings?.schemaVersion !== installedPackage.specdeskWorkspaceSchemaVersion)
+			throw new Error(`Packed project Workspace API returned an unexpected body: ${JSON.stringify(workspaceRead)}`)
 
 		client = new Client({ name: 'specdesk-package-smoke', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
 		const unauthenticatedMcp = await fetch(`http://${host}:${port}/projects/pkg/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })

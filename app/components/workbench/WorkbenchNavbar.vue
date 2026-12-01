@@ -5,26 +5,19 @@ import type { BreadcrumbItem } from '@nuxt/ui'
 import { useWorkbenchShell } from '../../composables/useWorkbenchShell'
 import KitButton from '~/components/kit/ui/Button.vue'
 import WorkbenchPreferences from './WorkbenchPreferences.vue'
-import MemberChip from './MemberChip.vue'
-import WorkspaceMenu from './WorkspaceMenu.vue'
+import AccountChip from './AccountChip.vue'
+import PlatformMark from './PlatformMark.vue'
 
-/** The 48px global top bar: location, search, the signed-in member and Workbench preferences. */
+/** The 48px global top bar: location, search, the signed-in account and Workbench preferences. */
 const { t } = useI18n()
 const route = useRoute()
 const shell = useWorkbenchShell()
 
-const WORKSPACE_PAGES: Record<string, string> = {
-	'/workspace/access-presets': 'nav.accessPresets',
-}
-
 const breadcrumb = computed<BreadcrumbItem[]>(() => {
 	const path = route.path
-	if (path === '/') return [{ label: t('nav.overview') }]
-	if (path === '/members') return [{ label: t('access.members.title') }]
-	if (path.startsWith('/workspace')) {
-		const page = WORKSPACE_PAGES[path]
-		return [{ label: t('nav.workspace') }, ...(page ? [{ label: t(page) }] : [])]
-	}
+	if (path === '/') return [{ label: t('nav.projects') }]
+	const slug = typeof route.params.slug === 'string' ? route.params.slug : undefined
+	if (path.startsWith('/projects/') && slug) return [{ label: t('nav.projects'), to: '/' }, { label: slug }]
 	return []
 })
 </script>
@@ -42,9 +35,9 @@ const breadcrumb = computed<BreadcrumbItem[]>(() => {
       :label="t('shell.toggleSidebar')"
       @click="shell.toggleSidebar()"
     />
-    <!-- Phones keep the bar to ☰, the page title and global actions; the Workspace mark moves into the ☰ menu. -->
+    <!-- Phones keep the bar to ☰, the page title and global actions; the platform mark moves into the ☰ menu. -->
     <div class="hidden md:flex">
-      <WorkspaceMenu />
+      <PlatformMark />
     </div>
 
     <USeparator
@@ -82,7 +75,7 @@ const breadcrumb = computed<BreadcrumbItem[]>(() => {
         class="md:hidden"
         :aria-label="t('shell.search')"
       />
-      <MemberChip />
+      <AccountChip />
       <WorkbenchPreferences />
     </div>
   </header>

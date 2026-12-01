@@ -12,19 +12,18 @@ import setupLinkRoute from '../server/api/auth/setup-link.post'
 import setPasswordRoute from '../server/api/auth/set-password.post'
 import sessionGetRoute from '../server/api/session.get'
 import sessionDeleteRoute from '../server/api/session.delete'
-import readResourceRoute from '../server/api/resources/[kind]/[key].get'
+import workspaceRoute from '../server/api/projects/[slug]/workspace.get'
 import accountsGetRoute from '../server/api/platform/accounts.get'
 import accountsPostRoute from '../server/api/platform/accounts.post'
 import accountPatchRoute from '../server/api/platform/accounts/[id].patch'
 import accountSetupLinkRoute from '../server/api/platform/accounts/[id]/setup-link.post'
 import auditRoute from '../server/api/platform/audit.get'
-import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
+import { loadPlatformConfig, resolveSpecdeskHome, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
-import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
-import { resolveSpecdeskHome } from '../src/server/access/store'
+import { closeServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { projectDataLayout } from '../src/server/projects/layout'
 import { createG0Project, type G0Project } from './support/g0'
@@ -54,15 +53,15 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		database = await createTestDatabase(kind)
 		setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		await startPlatformDatabase(database.config)
-		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone；還沒有依專案區分的路由服務它。
+		// P0-09：專案由 G0 建立（本機的 bare repo），Workspace 在資料目錄裡的 clone。
 		g0 = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, {
 			prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')),
 		})
 		root = await realpath(g0.workspaceRoot)
-		startServerRuntime({ projects: getProjectService, devProject: g0.slug })
+		startServerRuntime({ projects: getProjectService })
 		const app = createApp()
 		app.use(createLoopbackGuardHandler())
-		app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+		app.use(createAccessGuardHandler())
 		const router = createRouter()
 		router.get('/api/auth/providers', providersRoute)
 		router.post('/api/auth/sign-in', signInRoute)
@@ -70,7 +69,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		router.post('/api/auth/set-password', setPasswordRoute)
 		router.get('/api/session', sessionGetRoute)
 		router.delete('/api/session', sessionDeleteRoute)
-		router.get('/api/resources/:kind/:key', readResourceRoute)
+		router.get('/api/projects/:slug/workspace', workspaceRoute)
 		router.get('/api/platform/accounts', accountsGetRoute)
 		router.post('/api/platform/accounts', accountsPostRoute)
 		router.patch('/api/platform/accounts/:id', accountPatchRoute)
@@ -81,8 +80,8 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 		origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 		process.env.SPECDESK_SERVER_ORIGIN = origin
-		// 第一位平台管理員（實際上由 CLI 建立），連結到名冊裡持有每個 key 的成員。
-		admin = await provisionAccount(root, { nickname: 'admin', preset: 'owner', admin: true, accounts: await getAccountService() })
+		// 第一位平台管理員（實際上由 CLI 建立），也是專案的專案管理。
+		admin = await provisionAccount(root, { nickname: 'admin', admin: true, accounts: await getAccountService() })
 		adminCookie = await signInCookie(admin.username, admin.password)
 	})
 
@@ -140,10 +139,11 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 			const setCookie = login.headers.get('set-cookie')!
 			expect(setCookie).toMatch(/^specdesk_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/u)
 			const cookie = setCookie.split(';', 1)[0]!
-			expect(await (await fetch(`${origin}/api/session`, { headers: { cookie } })).json()).toMatchObject({ account: { username }, member: null, credential: 'session' })
+			expect(await (await fetch(`${origin}/api/session`, { headers: { cookie } })).json()).toMatchObject({ account: { username }, credential: 'session' })
 			// The account is not a member of the Workspace yet, so it reads nothing there.
-			expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: { cookie } })).status).toBe(403)
-			expect((await fetch(`${origin}/api/resources/workspace/workspace`, { headers: asAdmin() })).status).toBe(200)
+			// 還不是專案成員：看不到專案（不是成員的人一律 404）。
+			expect((await fetch(`${origin}/api/projects/${g0.slug}/workspace`, { headers: { cookie } })).status).toBe(404)
+			expect((await fetch(`${origin}/api/projects/${g0.slug}/workspace`, { headers: asAdmin() })).status).toBe(200)
 			// The link worked once.
 			expect((await post('/api/auth/set-password', { token: created.token, password: PASSWORD })).status).toBe(410)
 			for (const line of logged) for (const secret of [PASSWORD, created.token, cookie.split('=')[1]!]) expect(line).not.toContain(secret)

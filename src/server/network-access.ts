@@ -230,7 +230,7 @@ export function startupLines(loopbackUrl: string, network: NetworkConfig): reado
 	const lines = [`specdesk: loopback URL ${loopbackUrl}`]
 	for (const origin of network.origins) lines.push(`specdesk: configured origin ${origin.origin}`)
 	for (const origin of network.origins.filter(isPlaintextNetworkOrigin))
-		lines.push(`specdesk: warning: ${origin.origin} is plain HTTP. Sign-in links, session cookies and Tokens cross the network in clear text there, and roster administration is refused on it. Prefer an https origin served by a TLS-terminating proxy.`)
+		lines.push(`specdesk: warning: ${origin.origin} is plain HTTP. Sign-in links, session cookies and Tokens cross the network in clear text there, and platform account administration is refused on it. Prefer an https origin served by a TLS-terminating proxy.`)
 	if (exposesPlainPortBehindHttpsOnly(network)) {
 		const port = new URL(loopbackUrl).port || '80'
 		lines.push(`specdesk: warning: listening on ${network.bindHost} with only https origins, so the plain HTTP port ${port} is also reachable from the network. Keep the loopback bind behind the TLS-terminating proxy, or block port ${port} with a firewall.`)

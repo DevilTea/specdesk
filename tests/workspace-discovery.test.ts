@@ -7,7 +7,6 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { runAccessCommand } from '../src/cli/access'
 import { WORKSPACE_LAYOUT } from '../src/persistence/paths'
 import { type DiscoveryHost, selectWorkspace } from '../src/persistence/workspace-selection'
 import { CURRENT_WORKSPACE_SCHEMA_VERSION, PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
@@ -270,22 +269,6 @@ describe('explicit --workspace', () => {
 })
 
 describe('commands without --workspace', () => {
-	it('the access commands act on the discovered Workspace', async () => {
-		const { repository, root, nested } = await repositoryWithWorkspace()
-		vi.stubEnv('HOME', repository)
-		const home = join(await makeDirectory(), 'home')
-		const access: string[] = []
-		expect(await runAccessCommand({ argv: ['member', 'add', 'ada', '--preset', 'Owner'], cwd: nested, env: { SPECDESK_HOME: home }, stdout: line => access.push(line), stderr: line => access.push(line) })).toBe(0)
-		expect(access.join('\n')).toContain(`for ${root}`)
-	})
-
-	it('the access commands refuse when nothing is discovered, so no stray roster is created', async () => {
-		const empty = await makeDirectory()
-		const errors: string[] = []
-		expect(await runAccessCommand({ argv: ['member', 'list'], cwd: empty, env: { SPECDESK_HOME: join(empty, 'home') }, stdout: () => undefined, stderr: line => errors.push(line) })).toBe(2)
-		expect(errors.join('\n')).toContain('No specdesk Workspace found')
-	})
-
 	it('specdesk dev from inside a repository with a Workspace starts the platform and does not serve that checkout (P0-09, D25)', async () => {
 		const { repository, root, nested } = await repositoryWithWorkspace()
 		const port = await freePort()

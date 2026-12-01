@@ -3,7 +3,7 @@ import { createAccessGuardHandler } from '../../src/server/access/http'
 import { createServerInstanceHeaderHandler } from '../../src/server/instance-header'
 import { setServerNetwork, startupDiagnostics } from '../../src/server/network-access'
 import { resolveInternalServerOrigin } from '../../src/server/internal-origin'
-import { peekServerRuntime, transitionalProject } from '../../src/server/runtime'
+import { peekServerRuntime } from '../../src/server/runtime'
 import { diagnostics } from '../../src/logging/diagnostics'
 import { getPlatformConfig, recordEffectiveNetwork } from '../../src/platform/config'
 
@@ -60,7 +60,7 @@ export default defineNitroPlugin((nitroApp) => {
 		},
 		{
 			route: '',
-			handler: createAccessGuardHandler(() => transitionalProject().then(project => project.access())),
+			handler: createAccessGuardHandler(),
 		},
 	)
 })

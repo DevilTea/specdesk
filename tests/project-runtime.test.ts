@@ -72,7 +72,7 @@ describe('two projects side by side (P0-08 acceptance)', () => {
 		const home = join(base, 'home')
 		const alpha = await makeRepo(base, 'alpha')
 		const beta = await makeRepo(base, 'beta')
-		const registry = registryFor({ dataDirectory: home, serverInstanceId: 'server-1', lookup: lookupOf([record('alpha', alpha), record('beta', beta)]), engine: { lockWaitMilliseconds: 300 } })
+		const registry = registryFor({ dataDirectory: home, lookup: lookupOf([record('alpha', alpha), record('beta', beta)]), engine: { lockWaitMilliseconds: 300 } })
 		const [a, b] = await Promise.all([registry.open('alpha'), registry.open('beta')])
 
 		expect(a.layout).toEqual(projectDataLayout(home, 'alpha'))
@@ -81,11 +81,7 @@ describe('two projects side by side (P0-08 acceptance)', () => {
 		expect(b.persistence.stateDirectory.startsWith(join(home, 'projects', 'beta', 'storage'))).toBe(true)
 		expect(a.persistence.root).toBe(join(alpha, '.specdesk'))
 		expect(b.persistence.root).toBe(join(beta, '.specdesk'))
-		// 每個專案各自的事件和租約，伺服器實例 ID 共用。
-		expect(a.events).not.toBe(b.events)
-		expect(a.leases).not.toBe(b.leases)
-		expect(a.events.serverInstanceId).toBe('server-1')
-		expect(b.events.serverInstanceId).toBe('server-1')
+		expect(a.persistence).not.toBe(b.persistence)
 
 		const release = deferred()
 		const entered = deferred()
@@ -117,7 +113,7 @@ describe('two projects side by side (P0-08 acceptance)', () => {
 		const home = join(base, 'home')
 		const alpha = await makeRepo(base, 'alpha')
 		const other = await makeRepo(base, 'alpha-change-set')
-		const registry = registryFor({ dataDirectory: home, serverInstanceId: 's', lookup: lookupOf([record('alpha', alpha)]) })
+		const registry = registryFor({ dataDirectory: home, lookup: lookupOf([record('alpha', alpha)]) })
 		const context = await registry.open('alpha')
 		const engine = context.openWorktreeEngine(other)
 		expect(engine.stateDirectory.startsWith(join(home, 'projects', 'alpha', 'storage'))).toBe(true)
@@ -152,7 +148,7 @@ describe('startup recovery', () => {
 		const guard = deferred()
 		const seenByExtension: string[] = []
 		const probe: ProjectContextExtension = { name: 'probe', open: async () => { seenByExtension.push(await readFile(manifest, 'utf8')) } }
-		const registry = registryFor({ dataDirectory: home, serverInstanceId: 's', lookup: lookupOf([record('alpha', alpha)]), ready: guard.promise, extensions: [probe] })
+		const registry = registryFor({ dataDirectory: home, lookup: lookupOf([record('alpha', alpha)]), ready: guard.promise, extensions: [probe] })
 		const opening = registry.open('alpha')
 		await new Promise(resolve => setTimeout(resolve, 150))
 		// 實例守衛完成之前什麼都不碰：交易還在，檔案還是套用到一半的樣子。
@@ -179,7 +175,7 @@ describe('startup recovery', () => {
 			{ name: 'first', open: async () => () => { closed.push('first') } },
 			{ name: 'second', open: async () => { if (failNext) throw new Error('second failed') } },
 		]
-		const registry = registryFor({ dataDirectory: join(base, 'home'), serverInstanceId: 's', lookup: lookupOf([record('alpha', alpha)]), extensions })
+		const registry = registryFor({ dataDirectory: join(base, 'home'), lookup: lookupOf([record('alpha', alpha)]), extensions })
 		await expect(registry.open('alpha')).rejects.toThrow('second failed')
 		expect(closed).toEqual(['first'])
 		expect(registry.loaded()).toEqual([])
@@ -193,7 +189,7 @@ describe('the registry', () => {
 		const base = await makeBase()
 		const alpha = await makeRepo(base, 'alpha')
 		const calls: string[] = []
-		const registry = registryFor({ dataDirectory: join(base, 'home'), serverInstanceId: 's', lookup: lookupOf([record('alpha', alpha)], calls) })
+		const registry = registryFor({ dataDirectory: join(base, 'home'), lookup: lookupOf([record('alpha', alpha)], calls) })
 		expect(registry.loaded()).toEqual([])
 		const [first, second] = await Promise.all([registry.open('alpha'), registry.open('alpha')])
 		expect(first).toBe(second)
@@ -210,7 +206,7 @@ describe('the registry', () => {
 		const beta = await makeRepo(base, 'beta')
 		const torn: string[] = []
 		const tracker: ProjectContextExtension = { name: 'tracker', open: async (context: ProjectContext) => () => { torn.push(context.projectId) } }
-		const registry = registryFor({ dataDirectory: join(base, 'home'), serverInstanceId: 's', lookup: lookupOf([record('alpha', alpha), record('beta', beta)]), extensions: [tracker] })
+		const registry = registryFor({ dataDirectory: join(base, 'home'), lookup: lookupOf([record('alpha', alpha), record('beta', beta)]), extensions: [tracker] })
 		const first = await registry.open('alpha')
 		const otherProject = await registry.open('beta')
 		await registry.unload('alpha')
@@ -229,7 +225,7 @@ describe('unload as a barrier (P0-06 deletes projects/<id>/ after it)', () => {
 	it('waits for in-flight reads and writes, refuses new ones at once, and leaves the old context unusable', async () => {
 		const base = await makeBase()
 		const alpha = await makeRepo(base, 'alpha')
-		const registry = registryFor({ dataDirectory: join(base, 'home'), serverInstanceId: 's', lookup: lookupOf([record('alpha', alpha)]) })
+		const registry = registryFor({ dataDirectory: join(base, 'home'), lookup: lookupOf([record('alpha', alpha)]) })
 		const context = await registry.open('alpha')
 		const release = deferred()
 		const entered = deferred()
@@ -254,7 +250,7 @@ describe('unload as a barrier (P0-06 deletes projects/<id>/ after it)', () => {
 		// 舊的 context 之後一律拒絕。
 		await expect(context.persistence.withLock(async () => 'write')).rejects.toMatchObject({ code: 'persistence.closed' })
 		await expect(context.persistence.recover()).rejects.toMatchObject({ code: 'persistence.closed' })
-		await expect(context.app.readAccessPresets()).rejects.toMatchObject({ code: 'persistence.closed' })
+		await expect(context.persistence.accessPresets.readRevision()).rejects.toMatchObject({ code: 'persistence.closed' })
 		// 重新開啟得到新的、可以使用的 context。
 		const reopened = await registry.open('alpha')
 		expect(await reopened.persistence.withLock(async () => 'ok')).toBe('ok')
