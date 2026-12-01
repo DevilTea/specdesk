@@ -56,7 +56,7 @@
   | 介面 | 接受 |
   | --- | --- |
   | Workbench | session cookie（`HttpOnly`、`SameSite=Lax`） |
-  | API | Bearer token；或 session cookie，改變狀態的請求要檢查 `Origin` 在允許清單內 |
+  | API | Bearer token；或 session cookie，改變狀態的請求要檢查 `Origin` 在允許清單內。token 只能用在它所屬專案的 `/api/projects/<slug>/*`，平台層級的 API（session、專案清單、平台管理）只接受 session cookie〔推得：D123〕 |
   | MCP（`/projects/<slug>/mcp`） | 只接受 Bearer token |
   | 預覽資源 | 短期的預覽憑證（D101），不靠 cookie |
 - **提供者分成兩類**，介面一開始就照這兩類設計，平台可以同時啟用多種：
