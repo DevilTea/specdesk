@@ -10,6 +10,7 @@ import signInRoute from '../server/api/auth/sign-in.post'
 import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
 import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
 import changeSetWorkspaceRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/workspace.get'
+import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
 import changeSetWorkspacePostRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/workspace.post'
 import workspaceRoute from '../server/api/projects/[slug]/workspace.get'
 import { resourceJsonBytes } from '../src/persistence/file-native'
@@ -68,6 +69,7 @@ beforeAll(async () => {
 	router.post('/api/projects/:slug/tokens', tokensPostRoute)
 	router.post('/api/projects/:slug/change-sets', changeSetsPostRoute)
 	router.get('/api/projects/:slug/change-sets/:changeSetId/workspace', changeSetWorkspaceRoute)
+	router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/workspace', changeSetWorkspacePostRoute)
 	router.get('/api/projects/:slug/workspace', workspaceRoute)
 	app.use(router)
@@ -133,11 +135,17 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		expect(await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)).toMatchObject({ status: 200, body: { workspace: { state: 'valid', settings: { modules: [] } } } })
 		// 只接受 base；其他值是 400，不接受任意的 commit。
 		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=${opened.body.changeSet.headCommit as string}`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'workspace.invalid_at' } })
+		// 一般的變更集沒有來源（只有合併變更集有，D127、D180）。
+		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=source`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'workspace.invalid_at' } })
 		// 不是成員的人：讀不到，也不能拿 at 探測（一律 404）。
 		const outsider = await cookieOf(await createPasswordAccount({ accounts: await getAccountService() }))
 		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=base`, outsider)).toMatchObject({ status: 404 })
 		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=nope`, outsider)).toMatchObject({ status: 404 })
 		expect((await call('GET', `${base}/change-sets/${id}/workspace?at=base`, {})).status).toBe(401)
+		// 已經關閉的變更集：不對的 at 一樣是 400（權限照讀變更集的檢查，不必讀它的 worktree）。
+		expect((await call('POST', `${base}/change-sets/${id}/abandon`, adminHeaders)).status).toBe(200)
+		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=nope`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'workspace.invalid_at' } })
+		expect(await call('GET', `${base}/change-sets/${id}/workspace?at=nope`, outsider)).toMatchObject({ status: 404 })
 	})
 
 	it('accepts that project\'s Bearer token and refuses non-members, platform administrators included (D122, 22 §1.2)', async () => {

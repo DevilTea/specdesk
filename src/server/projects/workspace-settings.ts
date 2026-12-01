@@ -222,10 +222,12 @@ export type WorkspaceSettingsService = Readonly<{
 	view(idOrSlug: string, actor: ProjectActor, options?: Readonly<{ branch?: unknown }>): Promise<WorkspaceSettingsView>
 	readInChangeSet(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<ChangeSetWorkspaceSettings>
 	/**
-	 * 變更集的 base（它記下的 `baseCommit`）上的設定：Workbench 顯示要核准的內容時當比較的基準（D182），目標分支之後的新修改不會被
-	 * 看成這個變更集改回去。權限和讀變更集相同；只讀這個變更集記下的那一個 commit，不接受任意的 commit。
+	 * 變更集記下的某個點上的設定，Workbench 顯示要核准的內容用（D182）：`base` 是它記下的 `baseCommit`（比較的基準，目標分支之後的新
+	 * 修改不會被看成這個變更集改回去）；`source` 是合併變更集固定的來源 commit（看得到 merge 會不會捨棄來源的修改，D127、D180）。
+	 * 權限和讀變更集相同，先檢查權限再看 `at`；只讀這個變更集記下的 commit，不接受任意的 commit。其他值、或一般的變更集要
+	 * `source` 時是 `workspace.invalid_at`（已經關閉的變更集也一樣）。
 	 */
-	readAtChangeSetBase(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceSettingsRead>
+	readAtChangeSetPoint(idOrSlug: string, changeSetId: string, at: unknown, actor: ProjectActor): Promise<WorkspaceSettingsRead>
 	configure(idOrSlug: string, changeSetId: string, change: WorkspaceSettingsChange, actor: ProjectActor, options?: Readonly<{ expectedRevision?: unknown }>): Promise<ConfigureOutcome>
 }>
 
@@ -750,12 +752,14 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 			: { state: 'invalid', revision: inspected.revision, diagnostics: validation.diagnostics, resource: inspected.resource }
 	}
 
-	async function readAtChangeSetBase(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceSettingsRead> {
-		// 先照讀變更集的規則檢查（不是成員、變更集不存在都在這裡擋下），再讀它記下的 base。
+	async function readAtChangeSetPoint(idOrSlug: string, changeSetId: string, at: unknown, actor: ProjectActor): Promise<WorkspaceSettingsRead> {
+		// 先照讀變更集的規則檢查（不是成員、變更集不存在都在這裡擋下），再看 at：不能拿 at 探測專案或變更集。
 		const changeSet = await options.changeSets().get(idOrSlug, changeSetId, actor)
+		const commit = at === 'base' ? changeSet.baseCommit : at === 'source' ? changeSet.source?.commit : undefined
+		if (commit === undefined) throw new WorkspaceSettingsError('workspace.invalid_at', 'A change set can be read at its base (at=base); a merge change set also at its source (at=source). Leave at out to read the change set itself.')
 		const project = await (await options.projects()).findProject(idOrSlug)
 		if (!project) throw new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
-		return readAt(project.id, { commit: changeSet.baseCommit })
+		return readAt(project.id, { commit })
 	}
 
 	async function readInChangeSet(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<ChangeSetWorkspaceSettings> {
@@ -815,5 +819,5 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 	}
 
-	return Object.freeze({ readAt, rulesAt, projectSettings, personalTokenPolicy, personalTokenPolicyDetail, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, recordLanded, view, readInChangeSet, readAtChangeSetBase, configure })
+	return Object.freeze({ readAt, rulesAt, projectSettings, personalTokenPolicy, personalTokenPolicyDetail, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, recordLanded, view, readInChangeSet, readAtChangeSetPoint, configure })
 }

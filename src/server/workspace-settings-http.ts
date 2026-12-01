@@ -1,7 +1,7 @@
 import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
-import { SETTINGS_CHANGE_OPS, WorkspaceSettingsError, type WorkspaceSettingsChange } from '../platform/workspace/settings'
+import { SETTINGS_CHANGE_OPS, type WorkspaceSettingsChange } from '../platform/workspace/settings'
 import { projectPayload, routeParam, runProjectRoute } from './projects-http'
 import type { WorkspaceSettingsService } from './projects/workspace-settings'
 import { getServerRuntime } from './runtime'
@@ -21,7 +21,8 @@ import { getServerRuntime } from './runtime'
  *   `lastValid: { commit, recordedAt, settings }` 和提醒 `workspace.last_valid_settings`（D225）。
  * - `GET /api/projects/:slug/change-sets/:changeSetId/workspace`：變更集裡還沒 merge 的設定，`{ workspace }`，帶 `revision`。
  *   `?at=base`：改讀變更集記下的 base commit 上的設定（`{ workspace }`，形狀同 `GET …/workspace` 的 `read`），Workbench 顯示要核准的
- *   內容時當基準（D182）；只接受 `base`，不接受任意的 commit（其他值 400 `workspace.invalid_at`）。
+ *   內容時當基準（D182）；合併變更集另外可以 `?at=source`（固定的來源 commit，D127、D180）。不接受任意的 commit：先照讀變更集的
+ *   權限檢查，其他值才回 400 `workspace.invalid_at`。
  * - `POST /api/projects/:slug/change-sets/:changeSetId/workspace`：`{ change: { op, … }, expectedRevision? }` 在變更集裡修改
  *   Workspace 設定（`config.write`），回傳 `{ written, changeSet, settings, revision, partitionId?, assignedPartitionIds? }`。
  *   `op` 和欄位見 `WorkspaceSettingsChange`（`src/platform/workspace/settings.ts`）。
@@ -42,20 +43,13 @@ export function getWorkspaceSettingsForHttp(event: H3Event, services: HttpWorksp
 	return runProjectRoute(event, async actor => services.workspaceSettings().view(routeParam(event, 'slug'), actor, branch === undefined ? {} : { branch }))
 }
 
-async function invalidAt(services: HttpWorkspaceSettingsServices, event: H3Event, actor: Parameters<WorkspaceSettingsService['readInChangeSet']>[2]): Promise<never> {
-	await services.workspaceSettings().readInChangeSet(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor)
-	throw new WorkspaceSettingsError('workspace.invalid_at', 'The only reading point a change set offers is its base (at=base); leave at out to read the change set itself.')
-}
-
 export function getChangeSetWorkspaceSettingsForHttp(event: H3Event, services: HttpWorkspaceSettingsServices = defaults) {
 	const at = getQuery(event).at
 	return runProjectRoute(event, async actor => ({
-		// 先讀變更集本身（照讀變更集的權限擋下不是成員的人），at 不對時才拒絕：不能拿這個參數探測專案或變更集。
-		workspace: at !== undefined && at !== 'base'
-			? await invalidAt(services, event, actor)
-			: at === 'base'
-			? await services.workspaceSettings().readAtChangeSetBase(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor)
-			: await services.workspaceSettings().readInChangeSet(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor),
+		// at 的檢查在服務裡，權限檢查之後（不能拿這個參數探測專案或變更集）。
+		workspace: at === undefined
+			? await services.workspaceSettings().readInChangeSet(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor)
+			: await services.workspaceSettings().readAtChangeSetPoint(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), at, actor),
 	}))
 }
 
