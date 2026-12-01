@@ -1225,9 +1225,12 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		// ref 被鎖住：receive-pack 回報 `! [remote rejected] main -> main (failed to update ref)`。
 		const lock = join(h.remote.path, 'refs', 'heads', 'main.lock')
 		await writeFile(lock, '')
-		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		// git 回報的內容放進失敗訊息：拒絕的原因因 git 的版本而異。
+		const logged: string[] = []
+		const warn = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { logged.push(args.map(String).join(' ')) })
+		const error = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)).finally(() => warn.mockRestore())
 		await rm(lock, { force: true })
-		expect(error).toMatchObject({ code: 'merge.push_failed' })
+		expect(error, `${execFileSync('git', ['--version'], { encoding: 'utf8' })}${logged.join('\n')}`).toMatchObject({ code: 'merge.push_failed' })
 		expect(remoteHead(h.remote)).toBe(before)
 		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
 		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'push_failed' } })
