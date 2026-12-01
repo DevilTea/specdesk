@@ -1043,6 +1043,11 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			// 只少了最後幾次寫入（兩種都標成內容遺失，D208）。這裡只看 merge 的限制，內容沿用原本的 head。
 			const rebuilt = await store.recordRebuilt(h.projectId, record.id, { baseCommit: record.baseCommit, headCommit: record.headCommit, source, contentLost: true, contentReset: source === 'none', lostReason: source === 'none' ? 'no_backup' : 'stale_backup', conflicts: [], syncCount: record.syncCount, ignoredPaths: [], droppedConflicts: [], salvagedPath: null, salvaged: false, backupCommit: null, backupSequence: null, foreignBackup: null })
 			expect(rebuilt.contentLostAt).not.toBeNull()
+			// Workbench 照 `contentResetAt` 分辨兩種（P0-18）：只有內容整個回到目的分支的合併變更集被擋。
+			const view = await h.service.get(h.projectId, record.id, h.admin)
+			expect(view.contentLostAt).not.toBeNull()
+			if (source === 'none') expect(view.contentResetAt).not.toBeNull()
+			else expect(view.contentResetAt).toBeNull()
 			await h.service.markReady(h.projectId, record.id, h.admin)
 			await h.approvals.approve(h.projectId, record.id, { writeSequence: rebuilt.writeSequence, targetGeneration: rebuilt.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
 			const before = remoteHead(h.remote, 'main')

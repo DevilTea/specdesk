@@ -121,7 +121,7 @@ describe('change sets over HTTP', () => {
 		expect((await call('POST', `${base}/${id}/sync`, adminHeaders)).body.changeSet).toMatchObject({ id, writeSequence: 0 })
 		expect((await call('GET', `${base}/${id}/conflicts`, adminHeaders)).body.conflicts).toEqual([])
 		expect(await call('POST', `${base}/${id}/conflicts/accept-target`, adminHeaders, { path: 'workspace.json' })).toMatchObject({ status: 409, body: { code: 'change_set.no_conflict' } })
-		expect(detail.body.changeSet).toMatchObject({ available: true, contentLostAt: null, salvagedPath: null, backup: { divergedAt: null } })
+		expect(detail.body.changeSet).toMatchObject({ available: true, contentLostAt: null, contentResetAt: null, salvagedPath: null, backup: { divergedAt: null } })
 		expect(await call('POST', `${base}/${id}/backup/overwrite`, adminHeaders)).toMatchObject({ status: 409, body: { code: 'change_set.backup_not_diverged' } })
 		// 伺服器的 runtime 接上了長期分支的檢查（23 §5.1〔推得：D83〕）：不是長期分支的目標先被擋下。
 		const retargeted = await call('POST', `${base}/${id}/retarget`, adminHeaders, { targetBranch: 'nope' })
