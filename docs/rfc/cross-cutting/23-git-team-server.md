@@ -35,6 +35,7 @@
    - **建立 Workspace 只走初始化變更集**：`specdesk init` 移除，在自己的 checkout 先寫 Workspace 再接上 specdesk 的做法不再支援〔共識：D214〕。
    - 初始化時，長期分支、變更集能 merge 到的分支、預設目標分支、歸檔分支都是 repo 的預設分支，延續「未初始化時只能以預設分支為目標」〔推得：D83〕。
    - 「正常」專案的預設分支上 Workspace 不見或讀不到時，當成設定無效：個人 token 政策照禁止處理，Workbench 標出來；專案不退回未初始化〔推得：D166、D181〕。
+   - **最後一份有效設定**〔共識：D225〕：服務記下每個分支最後一次讀到的有效 Workspace 設定。分支上的設定讀不到或不合法時，核准規則、合併前的限制、長期分支和 merge 方向都改用這一份判斷，所以修正設定的變更集照常核准後可以 merge；直接 push 壞掉的設定不能拿來放寬規則。從來沒有讀到有效設定的分支維持擋下；個人 token 政策仍照禁止處理。
 2. **沒辦法事先驗證的部分**：能不能繞過目標分支的保護，只有第一次 merge 時才知道。失敗時要給出明確的設定指引（見 [25 部署](25-deployment.md)）。
 3. **完成前的行為**：這個專案的 Workbench 只顯示設定畫面，MCP 一律回應「尚未設定」；平台上的其他專案不受影響。G0 在 clone 成功（步驟 5）時就算完成；repo 裡還沒有 Workspace 時，專案進入「未初始化」，只開放建立 Workspace 的初始化變更集需要的工具（D181，專案狀態見 [29](29-platform-accounts.md) §8）。
 4. **設定的存放位置**：
@@ -200,7 +201,7 @@
    | --- | --- | --- |
    | 服務產生的 SSH 金鑰（建議） | 每個專案各產生一組 ed25519 金鑰對，私鑰加密後存在平台資料庫（D120），從不離開服務；Workbench 顯示公鑰 | 金鑰輪替要人手動處理 |
    | 匯入既有的 SSH 私鑰 | 專案管理者在 Workbench 貼上或上傳私鑰；第一版只接受沒有 passphrase 的 key | Workbench 要明確警告：這把 key 可能能存取帳號下的所有 repo；服務被入侵時整個帳號都會暴露；想停用 specdesk 的存取，就得把其他地方用的同一把 key 一起換掉 |
-   | HTTPS token | 綁定 GitHub fine-grained token 或 GitLab project access token | 會過期，設定時由人填入到期日，快到期時提醒專案管理者；GitHub 的 PAT 綁定某個人的帳號 |
+   | HTTPS token | 綁定 GitHub fine-grained token 或 GitLab project access token | 會過期，設定時由人填入到期日，到期前 14 天開始提醒專案管理者〔共識：D226〕；GitHub 的 PAT 綁定某個人的帳號 |
 
 2. **公鑰在平台上怎麼註冊**：specdesk 不區分，由團隊決定。部署文件說明各自的取捨：
 

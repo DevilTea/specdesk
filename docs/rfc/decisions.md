@@ -257,6 +257,8 @@
 | D222 | 沒有衝突、只因為外部 commit 而開的合併變更集，一開始就是「可以審查」；有衝突時是草稿 | [23](cross-cutting/23-git-team-server.md) |
 | D223 | MCP 沒有 session（2026-07-28 版的協定每次呼叫是獨立的請求），拿掉「session 的預設變更集」：寫入和變更集操作的工具一律帶變更集 ID（修訂 23 §3 第 3 點、24 §1） | [23](cross-cutting/23-git-team-server.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D224 | 服務的簽章（變更集備份、merge commit、歸檔 commit）綁定專案 slug：別的專案簽的 commit 和備份在這個專案驗不過；資料庫遺失後用同一個 slug 重建專案，舊的簽章仍然有效。殘留風險：專案刪除後另一個專案用同一個 slug 建立，舊簽章對它有效 | [23](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md) |
+| D225 | 分支上的 Workspace 設定讀不到或不合法時，核准規則、合併前的限制、長期分支和 merge 方向，改用服務記下的這個分支最後一份有效設定判斷，所以修正設定的變更集照常核准後可以 merge；直接 push 壞掉的設定不能拿來放寬規則。從來沒有讀到有效設定的分支維持擋下；個人 token 政策仍照禁止處理 | [23](cross-cutting/23-git-team-server.md) |
+| D226 | HTTPS token 在到期前 14 天開始提醒專案管理者 | [23](cross-cutting/23-git-team-server.md) |
 
 ## 既有、可以重用的決策
 
