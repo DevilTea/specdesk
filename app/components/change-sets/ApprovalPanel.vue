@@ -10,7 +10,9 @@ import { useWorkbenchFormat } from '../../composables/useWorkbenchFormat'
 /**
  * 核准（22 §2.1、D124、D173、D177、D182、D212、D225）：改到的分類、規則的來源、每個分類的條件、每份核准算進哪些分類（不算的附原因），
  * 以及我的核准。我的核准預設勾我擁有、能核准改到的分類的職責（D177）；送出時帶頁面上看到的寫入序號和目標世代，內容在那之後變了
- * 伺服器就拒絕（D182）。撤回只能撤回自己的（D212）。
+ * 伺服器就拒絕（D182）。撤回只能撤回自己的（D212），不需要核准權限：只要還是成員、變更集開啟、結果不是不明。
+ * 規則不允許核准自己的修改時，只能核准我寫過的分類的職責不預設勾（D23、D178）。預設勾選只在可以選的職責變了時重算，重新讀核准
+ * 的狀況不會蓋掉我自己的選擇。
  *
  * 角色名稱、分類 ID、帳號名稱是資料，不翻譯；分類 ID 和權限 key 照原文（`translate="no"`）。
  */
@@ -19,6 +21,8 @@ const props = defineProps<{
 	myAccountId: string | undefined
 	heldRoleIds: readonly string[]
 	roles: readonly Readonly<{ id: string; name: string; permissions: readonly string[] }>[]
+	/** 我在這個變更集寫過的分類（`*`：從備份還原、不知道寫過哪些）。 */
+	authoredCategories: readonly string[]
 	/** 我能不能核准（有改到的分類的核准權限、變更集和專案狀態允許）；false 時附上原因。 */
 	canApprove: boolean
 	approveBlockedReason?: string
@@ -29,10 +33,11 @@ const emit = defineEmits<{ approve: [roleIds: string[]]; withdraw: [] }>()
 const { t } = useI18n()
 const format = useWorkbenchFormat()
 
-const choices = computed(() => approvalRoleChoices(props.heldRoleIds, props.roles, props.evaluation.changedCategories))
+const choices = computed(() => approvalRoleChoices(props.heldRoleIds, props.roles, props.evaluation.changedCategories, props.evaluation.rules ? { selfApproval: props.evaluation.rules.selfApproval, authoredCategories: props.authoredCategories } : undefined))
 const chosen = shallowRef<string[]>([])
-// 改到的分類或我的職責變了，預設勾選跟著重算（D177）。
-watch(choices, value => { chosen.value = defaultApprovalRoles(value) }, { immediate: true })
+/** 可以選的職責和哪些能核准：這個變了才重算預設勾選（D177），否則保留我自己的選擇。 */
+const choicesKey = computed(() => JSON.stringify(choices.value.map(choice => [choice.id, choice.applicable])))
+watch(choicesKey, () => { chosen.value = defaultApprovalRoles(choices.value) }, { immediate: true })
 const choiceItems = computed(() => choices.value.map(choice => ({ value: choice.id, label: choice.name, ...(choice.applicable ? {} : { description: t('changeSet.approvals.notApplicable') }) })))
 const mine = computed(() => props.evaluation.approvals.find(approval => approval.accountId === props.myAccountId))
 const roleName = (id: string | null, fallback: string | null) => props.roles.find(role => role.id === id)?.name ?? fallback ?? id ?? ''
@@ -224,15 +229,6 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
           :disabled="chosen.length === 0"
           data-approve
         />
-        <UButton
-          v-if="canWithdraw && mine"
-          color="neutral"
-          variant="outline"
-          :label="t('changeSet.approvals.withdraw')"
-          :disabled="pending"
-          data-withdraw
-          @click="emit('withdraw')"
-        />
       </div>
     </form>
     <p
@@ -242,5 +238,14 @@ const viaLabel = (via: string) => via.startsWith('agent-token:') ? t('changeSet.
     >
       {{ approveBlockedReason }}
     </p>
+    <UButton
+      v-if="canWithdraw && mine"
+      color="neutral"
+      variant="outline"
+      :label="t('changeSet.approvals.withdraw')"
+      :disabled="pending"
+      data-withdraw
+      @click="emit('withdraw')"
+    />
   </section>
 </template>

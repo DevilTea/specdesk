@@ -1044,7 +1044,8 @@
       "changeSetTitle": "Initialize the Workspace",
       "done": "The initial Workspace is written in a new change set.",
       "failed": "Could not open the change set.",
-      "writeFailed": "The change set is open, but the initial Workspace could not be written in it."
+      "writeFailed": "The change set is open, but the initial Workspace could not be written in it. Abandon it on its page, then initialize again.",
+      "existing": "An initialization change set is already open:"
     }
   },
   "changeSet": {
@@ -1092,17 +1093,18 @@
       "repush": "Merge again",
       "confirmTitle": "Merge into {branch}?",
       "confirmDescription": "The changes are squashed into one commit and pushed to {branch}. The change set then closes.",
-      "confirmRepush": "The earlier merge has no known result. Merging again pushes the same commit; nothing new is built.",
+      "confirmRepush": "The earlier merge has no known result. Merging again pushes the same commit; nothing new is built, and the checks and approvals are not evaluated again.",
       "submit": "Merge",
       "done": "Merged into {branch}.",
       "recovered": "The earlier merge did land; the change set is merged.",
-      "failed": "Could not merge the change set."
+      "failed": "Could not merge the change set.",
+      "confirmMergeChangeSet": "The change set is merged into {branch} as a merge commit with two parents: {branch} and {source}. The change set then closes."
     },
     "abandon": {
       "button": "Abandon",
       "confirmTitle": "Abandon this change set?",
-      "confirmDescription": "It closes without merging and its remote backup is deleted. This cannot be undone.",
-      "confirmPending": "It closes without merging and its remote backup is deleted. The earlier merge has no known result yet: if it already landed, the next fetch still shows it as merged.",
+      "confirmDescription": "It closes without merging, and the backup this server made on the Git host is deleted. A backup that differs from this server's copy is left in place. This cannot be undone.",
+      "confirmPending": "It closes without merging, and the backup this server made on the Git host is deleted. The earlier merge has no known result yet: if it already landed, the next fetch still shows it as merged.",
       "submit": "Abandon",
       "done": "The change set is abandoned.",
       "failed": "Could not abandon the change set."
@@ -1118,23 +1120,26 @@
     "claim": {
       "button": "Dismiss claim",
       "confirmTitle": "Dismiss the claimed merge?",
-      "confirmDescription": "Dismiss it only after checking that commit {commit} is not the merge of this change set. The change set can then be merged.",
+      "confirmDescription": "Dismiss it only after checking on the Git host that commit {commit} is not the merge of this change set. The change set can then be merged.",
       "submit": "Dismiss claim",
       "done": "The claim is dismissed.",
       "failed": "Could not dismiss the claim."
     },
     "banner": {
       "pendingTitle": "The merge result is not known yet",
-      "pending": "Commit {commit} was pushed to {branch} at {date}, but whether it landed is not known. Writing and approvals wait until the next fetch settles it. You can merge again (the same commit) or abandon.",
+      "pending": "Commit {commit} was pushed to {branch} at {date}, but whether it landed is not known. Writing and approvals wait. A fetch settles it only if {branch} moves; otherwise merge again (the same commit) or abandon.",
       "claimTitle": "Another commit claims to be this merge",
-      "claim": "Commit {commit} on {branch} says it merges this change set, but its signature does not check out. Merging waits until someone dismisses the claim.",
-      "contentLostTitle": "The content of this change set was lost",
-      "contentLost": "The server's copy was lost on {date} and no backup was found. Write the changes again or abandon the change set.",
+      "claim": "A commit on {branch} says it merges this change set, but its signature does not check out. Merging waits until someone checks it and dismisses the claim:",
+      "contentLostTitle": "Some content of this change set may be missing",
+      "contentLost": "The server's copy was lost on {date} and rebuilt from an older backup (or conflicting changes were dropped), so the latest writes may be missing. Check the content before approving.",
       "divergedTitle": "The remote backup differs",
       "diverged": "Since {date} the backup on the Git host differs from this server's copy, so backups are paused.",
       "unavailable": "This change set is temporarily unavailable; the server retries after the next fetch.",
       "merged": "Merged into {branch}.",
-      "abandoned": "This change set was abandoned."
+      "abandoned": "This change set was abandoned.",
+      "contentResetTitle": "The content of this change set was lost",
+      "contentReset": "The server's copy was lost on {date} and no usable backup was found, so the content went back to the target branch's version. Write the changes again, or abandon the change set.",
+      "contentResetMerge": "The server's copy was lost on {date} and no usable backup was found. Merging it would record the source as merged without its Workspace changes, so it cannot be merged: abandon it and run the branch merge again."
     },
     "checklist": {
       "title": "Before merging",
@@ -1207,7 +1212,8 @@
       "blockedDraft": "It can be approved once it is marked ready for approval.",
       "blockedPending": "Approvals wait until the merge result is known.",
       "blockedProject": "The project does not accept approvals now.",
-      "blockedPermission": "You hold no approve permission for what this change set changes."
+      "blockedPermission": "You hold no approve permission for what this change set changes.",
+      "reloaded": "The change set changed while you were looking at it. Check the new version, then approve again."
     },
     "conflicts": {
       "title": "{n} unresolved conflict | {n} unresolved conflicts",
@@ -1236,6 +1242,21 @@
       "unclassified": "matches no category",
       "externalCommits": "Commits from outside specdesk",
       "authors": "Written by"
+    },
+    "content": {
+      "title": "Content to approve",
+      "description": "The Workspace settings of the target branch compared with this change set at write {sequence}. Approving approves this version.",
+      "loadFailed": "Could not load the content of the change set.",
+      "unchanged": "The Workspace settings are the same as on the target branch.",
+      "target": "Target branch",
+      "changeSet": "This change set",
+      "state": {
+        "absent": "No Workspace yet.",
+        "invalid": "The Workspace settings are not valid.",
+        "unsupported": "The Workspace uses another schema version.",
+        "unopenable": "The Workspace settings cannot be opened.",
+        "missing_ref": "The branch does not exist."
+      }
     }
   }
 }

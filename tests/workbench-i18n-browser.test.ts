@@ -123,7 +123,7 @@ async function fakeChangeSet(page: Page): Promise<void> {
 		id: FAKE_CHANGE_SET, title: 'Tighten approvals', targetBranch: 'main', state: 'open', draft: false, writeSequence: 3, targetGeneration: 0,
 		baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), createdBy: { accountId: account.id, displayName: account.username, via: 'agent-token:x' },
 		conflicts: [{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }], backup: { backedUpAt: now, divergedAt: now, divergedCommit: null },
-		contentLostAt: now, salvagedPath: null, mergePending: { commit: 'c'.repeat(40), targetBranch: 'main', since: now }, mergedCommit: null,
+		contentLostAt: now, contentResetAt: null, salvagedPath: null, mergePending: { commit: 'c'.repeat(40), targetBranch: 'main', since: now }, mergedCommit: null,
 		mergeClaimCommit: 'd'.repeat(40), kind: 'merge-change-set', source: { branch: 'develop', commit: 'e'.repeat(40) }, createdAt: now, updatedAt: now,
 		readyAt: now, restoredAt: null, closedAt: null, authors: [{ accountId: account.id, displayName: account.username, via: 'personal-token:y', categories: ['config'] }],
 		changedPaths: ['workspace.json'], available: false, externalCommits: [{ commit: 'f'.repeat(40), paths: ['workspace.json'] }],
@@ -133,13 +133,14 @@ async function fakeChangeSet(page: Page): Promise<void> {
 	const evaluation = {
 		satisfied: false, writeSequence: 3, targetGeneration: 0, changedCategories: ['config'], unclassifiedPaths: ['stray.txt'],
 		rules: { source: 'workspace', selfApproval: 'deny', distinctApprovers: true, lastValid: { commit: 'a'.repeat(40), recordedAt: now } },
-		categories: [{ category: 'config', required: true, satisfied: false, conditions: [{ kind: 'role', count: 2, roleId: 'r1', roleName: 'Settings', unresolvedRoleId: 'r1', unresolvedReason: 'role_deleted', eligible: [], filled: 0, satisfied: false }, { kind: 'permission', count: 1, roleId: null, roleName: null, unresolvedRoleId: null, unresolvedReason: null, eligible: [], filled: 0, satisfied: false }] }],
+		categories: [{ category: 'config', required: true, satisfied: false, conditions: [{ kind: 'role', count: 2, roleId: 'r1', roleName: 'Settings', unresolvedRoleId: 'r1', unresolvedReason: 'role_missing', eligible: [], filled: 0, satisfied: false }, { kind: 'permission', count: 1, roleId: null, roleName: null, unresolvedRoleId: null, unresolvedReason: null, eligible: [], filled: 0, satisfied: false }] }],
 		approvals: [{ id: 'ap1', accountId: account.id, displayName: account.username, via: 'personal-token:y', writeSequence: 2, targetGeneration: 0, approvedAt: now, current: false, roles: [{ roleId: 'r1', roleName: 'Settings', currentRoleName: null, categories: [], selfAuthored: [], reason: 'stale' }] }],
 		approvedBy: [], diagnostics: [{ code: 'approval.rules_from_last_valid', severity: 'warning', category: null, path: null, message: 'Rules come from the last valid settings.' }, { code: 'approval.category_unsatisfied', severity: 'error', category: 'config', path: null, message: 'config is not approved.' }],
 	}
 	const base = `**/api/projects/${server.project.slug}/change-sets/${FAKE_CHANGE_SET}`
 	await page.route(base, route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet } }) : route.fallback())
 	await page.route(`${base}/approvals`, route => route.request().method() === 'GET' ? route.fulfill({ json: { evaluation } }) : route.fallback())
+	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'invalid', revision: 'r', diagnostics: [{ code: 'workspace.invalid_settings', path: '/', message: 'Invalid.' }] } } }) : route.fallback())
 }
 
 const STEPS: readonly Step[] = [
@@ -162,7 +163,7 @@ const STEPS: readonly Step[] = [
 	// P0-18：變更集的清單和詳細頁。詳細頁用固定的變更集（結果不明、自稱的 merge、衝突、提早提示、合併變更集都在畫面上）。
 	{ name: 'Change sets', path: '/projects/:project/change-sets' },
 	{ name: 'Change set (unusual states)', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet },
-	{ name: 'Change set merge confirmation', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet, act: async (page) => { await page.locator('[data-change-set-abandon]').click(); await page.getByRole('dialog').waitFor() } },
+	{ name: 'Change set abandon confirmation', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet, act: async (page) => { await page.locator('[data-change-set-abandon]').click(); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Command palette', path: '/', act: async (page) => { await page.keyboard.press('ControlOrMeta+k') } },
 	{ name: 'Keyboard shortcuts', path: '/', act: async (page) => { await page.keyboard.press('Shift+?'); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Unknown page', path: '/no-such-page' },

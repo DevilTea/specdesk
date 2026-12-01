@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { navigateTo, useI18n } from '#imports'
 import type { ChangeSetView } from '../../../../src/server/projects/change-sets'
 import { useProject } from '../../../composables/useProject'
+import { useResource } from '../../../composables/useResource'
 import { useAction } from '../../../composables/useAction'
 import { useWorkbenchFeedback } from '../../../composables/useWorkbenchFeedback'
 
@@ -11,7 +12,7 @@ import { useWorkbenchFeedback } from '../../../composables/useWorkbenchFeedback'
  *
  * 未初始化的專案（29 §8、D181）：有「Workspace 配置：撰寫」（`config.write`）的成員可以在 Workbench 開初始化變更集（D56：配置
  * 也可以在 Workbench 修改，一樣落在變更集裡、要核准並 merge）：在預設分支上開變更集、寫入初始的 Workspace，再到變更集的頁面
- * 標成可以審查、核准、merge。
+ * 標成待核准、核准、merge。已經有開啟中的變更集時（未初始化的專案只能開初始化變更集），直接連到它，不再開新的。
  */
 const { t } = useI18n()
 const context = useProject()
@@ -21,6 +22,11 @@ const roleCount = computed(() => membership.value?.roleIds.length ?? 0)
 
 const uninitialized = computed(() => project.value?.phase === 'uninitialized')
 const canInitialize = computed(() => context.can('config.write') && !context.refusal('config.write') && !context.refusal('changeset.manage'))
+/** 未初始化時已經開著的變更集（初始化變更集）。 */
+const openChangeSets = useResource(async () => (await $fetch<{ changeSets: ChangeSetView[] }>(context.api('/change-sets'), { query: { state: 'open' }, cache: 'no-store' })).changeSets, t('changeSets.loadError'))
+onMounted(() => { if (uninitialized.value) void openChangeSets.refresh() })
+watch(uninitialized, (value) => { if (value) void openChangeSets.refresh() })
+const existing = computed(() => openChangeSets.data.value ?? [])
 const initializing = useAction()
 async function initialize(): Promise<void> {
 	const opened = await initializing.run(() => $fetch<{ changeSet: ChangeSetView }>(context.api('/change-sets'), { method: 'POST', body: { title: t('changeSets.initialize.changeSetTitle') } }), t('changeSets.initialize.failed'))
@@ -28,7 +34,9 @@ async function initialize(): Promise<void> {
 	const detail = `/projects/${encodeURIComponent(context.slug.value)}/change-sets/${encodeURIComponent(opened.changeSet.id)}`
 	const written = await initializing.run(() => $fetch(context.api(`/change-sets/${encodeURIComponent(opened.changeSet.id)}/workspace`), { method: 'POST', body: { change: { op: 'initialize' } } }), t('changeSets.initialize.writeFailed'))
 	if (written) feedback.success(t('changeSets.initialize.done'))
-	// 寫入失敗時變更集已經開了：一樣打開它，讓人看到並決定重試或放棄。
+	// 錯誤的 toast 說的是伺服器的原因；另外說明接下來怎麼做（變更集已經開了）。
+	else feedback.notice(t('changeSets.initialize.writeFailed'))
+	// 寫入失敗時變更集已經開了：一樣打開它，讓人看到它（可以在那裡放棄，再回來初始化一次）。
 	await navigateTo(detail)
 }
 </script>
@@ -45,8 +53,29 @@ async function initialize(): Promise<void> {
     <p class="text-sm text-muted">
       {{ canInitialize ? t('changeSets.initialize.description') : t('changeSets.initialize.needsPermission') }}
     </p>
+    <ul
+      v-if="existing.length"
+      class="space-y-1 text-sm"
+      data-project-initialize-existing
+    >
+      <li class="text-muted">
+        {{ t('changeSets.initialize.existing') }}
+      </li>
+      <li
+        v-for="changeSet in existing"
+        :key="changeSet.id"
+      >
+        <ULink
+          :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/${encodeURIComponent(changeSet.id)}`"
+          class="inline-flex min-h-(--wb-target) items-center font-medium underline"
+          :data-project-initialize-link="changeSet.id"
+        >
+          <bdi>{{ changeSet.title }}</bdi>
+        </ULink>
+      </li>
+    </ul>
     <UButton
-      v-if="canInitialize"
+      v-else-if="canInitialize && openChangeSets.data.value"
       icon="i-lucide-folder-plus"
       :label="t('changeSets.initialize.submit')"
       :loading="initializing.pending.value"

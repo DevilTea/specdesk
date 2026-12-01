@@ -4,12 +4,15 @@ import type { ChangeSetKind } from '../../src/platform/change-sets/store'
 /**
  * 合併前的清單（22 §3，第 0 階段生效的部分；`src/platform/change-sets/merge.ts` 的表格）。照 stage-1 決定的方案 A：
  *
- * - 頁面自己就知道的項目（專案狀態、草稿、衝突、核准、自稱的 merge、內容遺失、暫時無法使用）一開始就顯示；
+ * - 頁面自己就知道的項目（專案狀態、草稿、衝突、核准、自稱的 merge、暫時無法使用，合併變更集另外是內容整個回到目的分支）
+ *   一開始就顯示；
  * - 只有伺服器能判斷的項目（方向、長期分支、只改 Workspace、不是空的、結果驗證、schema、目標分支讀不到、Workspace 以外的衝突、
  *   來源已經 merge 過）先標成「merge 時檢查」；按過 merge、伺服器回 409 `merge.restrictions` 之後，回應的 `diagnostics` 列出所有
- *   沒有通過的項目（一次全部回傳），沒有列出的就是通過了。
+ *   沒有通過的項目（一次全部回傳），沒有列出的就是通過了。伺服器的結果只對它檢查的那個版本有效：呼叫端在變更集、目標或專案
+ *   狀態改變時丟掉它（`serverRestrictions` 傳 undefined）。
  *
- * 這只是顯示；merge 時伺服器每一項都重新檢查。結果不明（`mergePending`）不是阻擋：再按一次 merge 推同一個 commit（D219）。
+ * 這只是顯示；merge 時伺服器每一項都重新檢查。結果不明（`mergePending`）時再按一次 merge 推同一個 commit，伺服器不重新檢查這些
+ * 限制（23 §5 第 5 點），所以呼叫端那時不照這份清單停用（D219）。
  */
 
 export type ChecklistStatus = 'ok' | 'blocked' | 'at_merge' | 'unknown'
@@ -27,7 +30,11 @@ export type ChecklistInput = Readonly<{
 	draft: boolean
 	conflictCount: number
 	available: boolean
-	contentLost: boolean
+	/**
+	 * 內容整個回到目標分支的版本（`contentResetAt`，D208）。只擋合併變更集（23 §5.1：merge 會把來源記成已 merge、卻沒有它的
+	 * Workspace 變更）；一般的變更集由人重寫或放棄，重寫之後可以 merge，內容遺失只是提示。
+	 */
+	contentReset: boolean
 	mergeClaimCommit: string | null
 	/** 專案狀態擋住 merge 時的代碼（`projectRefusal(…, 'changeset.merge')`）；沒擋時 undefined。 */
 	projectRefusal?: string
@@ -52,7 +59,7 @@ export function mergeChecklist(input: ChecklistInput): readonly ChecklistItem[] 
 		known('merge.conflicts', input.conflictCount > 0),
 		input.approvalsSatisfied === undefined ? { key: 'merge.approvals', status: 'unknown' } : known('merge.approvals', !input.approvalsSatisfied),
 		known('merge.claimed', input.mergeClaimCommit !== null),
-		known('merge.content_lost', input.contentLost),
+		...(input.kind === 'merge-change-set' ? [known('merge.content_lost', input.contentReset)] : []),
 	]
 	const reported = input.serverRestrictions === undefined ? undefined : new Set(input.serverRestrictions)
 	for (const code of SERVER_ONLY[input.kind])
