@@ -16,7 +16,8 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
  */
 
 // View、Flow、Review 和其他 Workspace 頁面隨後續階段的程式碼移出版控（D188）。
-const ROUTES = ['/', '/members', '/workspace/access-presets']
+/** The project list and the server's project (`:project` is its slug). */
+const ROUTES = ['/', '/projects/:project']
 
 let server: WorkbenchServer
 let browser: Browser
@@ -52,7 +53,7 @@ describe('Workbench icons', () => {
 		})
 		const page = await context.newPage()
 		for (const route of ROUTES) {
-			await page.goto(`${server.origin}${route}`, { waitUntil: 'networkidle', timeout: 45_000 })
+			await page.goto(`${server.origin}${route.replace(':project', server.project.slug)}`, { waitUntil: 'networkidle', timeout: 45_000 })
 			await expect.poll(() => drawnIcons(page), { timeout: 15_000, message: route }).toBeGreaterThan(0)
 		}
 		await context.close()

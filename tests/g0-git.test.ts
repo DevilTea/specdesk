@@ -484,6 +484,7 @@ describe('the temporary files of the isolated git (L5)', () => {
 		expect(existsSync(join(directory, 'specdesk-git-new'))).toBe(true)
 	})
 
+	// P0-18 拿掉了檔案名冊，伺服器不再讀寫任何 `workspaces/<雜湊>/access.json`：連屬於現在專案 clone 的名冊也是遺留下來的。
 	it('lists, without deleting, what the single-Workspace server of earlier versions left (L6)', async () => {
 		const home = await temporary('specdesk-leftover-home-')
 		await mkdir(join(home, 'projects', 'local-aaaaaaaaaaaaaaaaaaaaaaaa', 'storage'), { recursive: true })
@@ -492,7 +493,8 @@ describe('the temporary files of the isolated git (L5)', () => {
 		await writeFile(join(home, 'workspaces', 'old', 'access.json'), JSON.stringify({ workspaceRoot: '/Users/someone/repo/.specdesk' }))
 		await mkdir(join(home, 'workspaces', 'current'), { recursive: true })
 		await writeFile(join(home, 'workspaces', 'current', 'access.json'), JSON.stringify({ workspaceRoot: join(realpathSync(home), 'projects', '0193abcd-0000-7000-8000-000000000001', 'clone', '.specdesk') }))
-		expect([...await transitionalLeftovers(home)].sort()).toEqual([join(home, 'projects', 'local-aaaaaaaaaaaaaaaaaaaaaaaa'), join(home, 'workspaces', 'old')].sort())
+		await mkdir(join(home, 'workspaces', 'not-a-roster'), { recursive: true })
+		expect([...await transitionalLeftovers(home)].sort()).toEqual([join(home, 'projects', 'local-aaaaaaaaaaaaaaaaaaaaaaaa'), join(home, 'workspaces', 'current'), join(home, 'workspaces', 'old')].sort())
 		expect(existsSync(join(home, 'projects', 'local-aaaaaaaaaaaaaaaaaaaaaaaa'))).toBe(true)
 	})
 

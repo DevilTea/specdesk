@@ -5,7 +5,7 @@ import {
 	isPermissionKeyName,
 	missingRequirements,
 	PERMISSION_KEYS,
-} from '../../application/access/keys'
+} from './keys'
 import { jsonPointer, rejectUnknownKeys, Validator, type Diagnostic, type ValidationResult } from '../validation'
 
 /**

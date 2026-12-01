@@ -17,8 +17,6 @@ const host = '127.0.0.1'
 process.env.SPECDESK_SECRET_KEY = randomBytes(32).toString('base64')
 // 專案的遠端是本機的 bare repo（D26）：本機路徑當遠端預設關閉（23 §2〔推得：D26〕），smoke 明確打開。
 process.env.SPECDESK_ALLOW_LOCAL_REMOTES = 'true'
-/** 專案 clone 裡的 Workspace（`$SPECDESK_HOME/projects/<id>/clone/.specdesk`，P0-09）。 */
-let workspaceRoot
 let specdeskHome
 /** 本機的 bare repo（專案的遠端，D26）和建立它的工作目錄。 */
 let remoteRoot
@@ -113,8 +111,6 @@ try {
 			PORT: String(port),
 			NITRO_HOST: host,
 			NITRO_PORT: String(port),
-			// 還沒有依專案區分的過渡期路由（P0-18 之前）服務的專案；伺服器啟動時它還不存在，G0 之後才可以用。
-			SPECDESK_DEV_PROJECT: 'smoke',
 			// 平台設定的對外網址（P0-03）：直接啟動的伺服器也接受這個 origin。
 			SPECDESK_PUBLIC_URL: 'https://specdesk-env.test',
 		},
@@ -144,12 +140,11 @@ try {
 	if (serverOutput.includes(process.env.SPECDESK_SECRET_KEY))
 		throw new Error('The server printed SPECDESK_SECRET_KEY.')
 
-	// 專案和它的 G0，全程透過 HTTP（P0-18 的精靈呼叫的同一組路由）。
+	// 專案和它的 G0，全程透過 HTTP（Workbench 的 G0 精靈呼叫的同一組路由）。
 	const smoke = await bootstrapProject(specdeskCli, { username: 'smoke-admin', slug: 'smoke', remote: remoteRepository, home: specdeskHome })
-	workspaceRoot = smoke.workspaceRoot
 	await smokeG0Refusals(smoke, { remote: remoteRepository, empty: emptyRepository })
 
-	const anonymous = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`)
+	const anonymous = await fetch(`http://${host}:${port}/api/projects/smoke/workspace`)
 	if (anonymous.status !== 401 || (await anonymous.json()).code !== 'auth.required')
 		throw new Error(`An unauthenticated /api read returned HTTP ${anonymous.status}, expected 401 auth.required.`)
 
@@ -180,15 +175,18 @@ try {
 	if (wellKnown.status !== 404 || !wellKnown.headers.get('content-type')?.includes('application/json'))
 		throw new Error(`/.well-known/* returned HTTP ${wellKnown.status}, expected a JSON 404.`)
 
-	const workspace = await fetch(`http://${host}:${port}/api/resources/workspace/workspace`, { headers: auth })
+	const workspace = await fetch(`http://${host}:${port}/api/projects/smoke/workspace`, { headers: auth })
 	if (workspace.status !== 200) throw new Error(`The project's Workspace route returned HTTP ${workspace.status}.`)
 	const body = await workspace.json()
-	if (body.resource?.schemaVersion !== specdeskWorkspaceSchemaVersion || body.inspection?.state !== 'current')
+	if (body.read?.state !== 'valid' || body.read?.settings?.schemaVersion !== specdeskWorkspaceSchemaVersion)
 		throw new Error(`The project's Workspace route returned an unexpected body: ${JSON.stringify(body)}`)
+	// P0-18：依專案區分之前的過渡期路由都拿掉了；登入之後也是 404。
+	for (const path of ['/api/events', '/api/locks', '/api/access/members', '/api/access-presets', '/api/resources/workspace/workspace']) {
+		const gone = await request('GET', path, { cookie: sessions.get('smoke-agent') })
+		if (gone.status !== 404) throw new Error(`The removed transitional route ${path} returned HTTP ${gone.status}, expected 404.`)
+	}
 
-	console.log(`Nitro smoke passed: health, a project created and connected to a local bare repository through G0 over HTTP (verify, clone, an empty repository and a bound repository refused, an SSH key with only its public key shown), 401 without a token, for another project's token and for a session cookie on /projects/smoke/mcp, a project token created in the Workbench session on /api and the project MCP endpoint, the removed /mcp answering 404, and the project's Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
-
-	await smokeAccessPresets(specdeskCli)
+	console.log(`Nitro smoke passed: health, a project created and connected to a local bare repository through G0 over HTTP (verify, clone, an empty repository and a bound repository refused, an SSH key with only its public key shown), 401 without a token, for another project's token and for a session cookie on /projects/smoke/mcp, a project token created in the Workbench session on /api and the project MCP endpoint, the removed /mcp and transitional routes answering 404, and the project's Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
 
 	// `specdesk dev` below reuses the port, so this server must have exited first.
 	await stopChild(server)
@@ -244,7 +242,7 @@ async function smokeLoopbackOnlyCli() {
 	const cliEnv = { ...process.env, SPECDESK_HOME: specdeskHome }
 	for (const name of ['HOST', 'NITRO_HOST', 'NITRO_PORT', 'NITRO_UNIX_SOCKET']) delete cliEnv[name]
 
-	const refused = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--project', 'smoke'], {
+	const refused = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev'], {
 		encoding: 'utf8',
 		env: { ...cliEnv, HOST: '0.0.0.0', PORT: String(port) },
 		timeout: 15_000,
@@ -252,7 +250,7 @@ async function smokeLoopbackOnlyCli() {
 	if (refused.status !== 2 || !refused.stderr.includes('takes its bind address from --host only'))
 		throw new Error(`specdesk dev did not refuse HOST=0.0.0.0 (exit ${refused.status}).\n${refused.stdout}${refused.stderr}`)
 	// A wildcard bind needs at least one configured origin (Rule 01a12500-a9c5-74e6-868a-2a6f4a5f3315).
-	const wildcard = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--project', 'smoke', '--host', '0.0.0.0'], {
+	const wildcard = spawnSync(process.execPath, ['bin/specdesk.mjs', 'dev', '--host', '0.0.0.0'], {
 		encoding: 'utf8',
 		env: { ...cliEnv, PORT: String(port) },
 		timeout: 15_000,
@@ -288,7 +286,7 @@ async function smokeLoopbackOnlyCli() {
 
 	// Detached, so stopChild can kill the CLI and its Nitro server together as one process group.
 	// It then no longer receives a terminal's SIGINT; the signal handlers above stop it instead.
-	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--project', 'smoke'], {
+	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev'], {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: { ...cliEnv, PORT: String(port) },
 		detached: true,
@@ -322,21 +320,21 @@ async function smokeLoopbackOnlyCli() {
 		const asset = allowed.body.match(/\/_nuxt\/[^"]+\.js/u)?.[0]
 		const checks = [
 			['GET', '/api/health', { host: `localhost:${port}` }, 200],
-			['GET', '/api/health', { host: `rebind.attacker.test:${port}` }, 421],
-			['GET', asset ?? '/_nuxt/missing.js', { host: `rebind.attacker.test:${port}` }, 421],
-			['POST', '/projects/smoke/mcp', { 'host': `rebind.attacker.test:${port}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, 421],
-			// 原本用 POST /api/resources/list，它隨後續階段的程式碼移出版控（D188）；改用留下的寫入路由
-			// PUT /api/access-presets。Agent token 通過 gate 後由路由以 auth.scope_denied 拒絕（presets.manage 對應專案管理，Agent token 拿不到）。
-			['PUT', '/api/access-presets', { 'content-type': 'application/json', 'origin': 'https://attacker.test' }, 403],
-			['PUT', '/api/access-presets', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, 403],
-			['PUT', '/api/access-presets', { 'content-type': 'text/plain' }, 415],
-			['PUT', '/api/access-presets', { 'content-type': 'application/json' }, 401],
-			['PUT', '/api/access-presets', { 'content-type': 'application/json', ...auth }, 403, 'auth.scope_denied'],
-			['PUT', '/api/access-presets', { 'content-type': 'application/json', ...auth, 'origin': `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, 403, 'auth.scope_denied'],
+			['GET', '/api/health', { host: `rebind.attacker.test:${port}` }, 421, 'request.host_rejected'],
+			['GET', asset ?? '/_nuxt/missing.js', { host: `rebind.attacker.test:${port}` }, 421, 'request.host_rejected'],
+			['POST', '/projects/smoke/mcp', { 'host': `rebind.attacker.test:${port}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, 421, 'request.host_rejected'],
+			// 寫入的探測：開變更集（P0-18 起每個路由都依專案區分）。body 是空的物件，通過 gate 的請求由路由以 400 拒絕，
+			// 不留下任何東西。
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', 'origin': 'https://attacker.test' }, 403, 'request.origin_rejected'],
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, 403, 'request.cross_site_rejected'],
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'text/plain' }, 415, 'request.content_type_rejected'],
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json' }, 401, 'auth.required'],
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', ...auth }, 400],
+			['POST', '/api/projects/smoke/change-sets', { 'content-type': 'application/json', ...auth, 'origin': `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, 400],
 		]
 		for (const [method, path, headers, expected, expectedCode] of checks) {
-			const response = await request(method, path, headers, method === 'PUT' ? JSON.stringify({ expectedRevision: null, presets: [] }) : undefined)
-			if (response.status !== expected || (expectedCode !== undefined) !== response.body.includes('"auth.scope_denied"'))
+			const response = await request(method, path, headers, method === 'POST' ? '{}' : undefined)
+			if (response.status !== expected || (expectedCode !== undefined && codeOf(response.body) !== expectedCode))
 				throw new Error(`${method} ${path} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}${expectedCode ? ` ${expectedCode}` : ''}: ${response.body}`)
 			if (Object.keys(response.headers).some(name => name.startsWith('access-control-')))
 				throw new Error(`${method} ${path} sent CORS headers: ${JSON.stringify(response.headers)}`)
@@ -403,7 +401,7 @@ async function smokeConfiguredOrigins() {
 		req.end(body)
 	})
 
-	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--project', 'smoke', '--host', '0.0.0.0', '--origin', lanOrigin, '--origin', secureOrigin], {
+	const cli = spawnTracked(process.execPath, ['bin/specdesk.mjs', 'dev', '--host', '0.0.0.0', '--origin', lanOrigin, '--origin', secureOrigin], {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		env: cliEnv,
 		detached: true,
@@ -413,10 +411,10 @@ async function smokeConfiguredOrigins() {
 	cli.stderr.setEncoding('utf8').on('data', chunk => output += chunk)
 	try {
 		const deadline = Date.now() + 15_000
-		// The first-run notice (no project yet: how to create the first platform administrator and the project) is
-		// printed once the database is open, which may follow "Listening on".
+		// The first-run notice (no platform account yet: how to create the first platform administrator) is printed once
+		// the database is open, which may follow "Listening on".
 		// /api/health 在平台資料庫完成 migration 之後才回 200（P0-04），所以也等資料庫那一行。
-		while (!output.includes('Listening on ') || !output.includes('there is no project smoke yet') || !output.includes('specdesk: platform database ')) {
+		while (!output.includes('Listening on ') || !output.includes('there are no platform accounts yet') || !output.includes('specdesk: platform database ')) {
 			if (cli.exitCode !== null) throw new Error(`specdesk dev with configured origins exited before listening.\n${output}`)
 			if (Date.now() > deadline) throw new Error(`specdesk dev with configured origins did not start within 15 seconds.\n${output}`)
 			await new Promise(resolve => setTimeout(resolve, 100))
@@ -436,32 +434,30 @@ async function smokeConfiguredOrigins() {
 		// The loopback default still holds.
 		if ((await request('GET', '/api/health', {})).status !== 200) throw new Error('The loopback URL stopped answering with configured origins.')
 		// 這個資料目錄的專案：同一個 bare repo，在這個平台上走一次 G0（綁定只在同一個平台裡檢查）。
-		const originsWorkspace = (await bootstrapProject(specdeskCli, { username: 'origins-admin', slug: 'smoke', remote: remoteRepository, home: originsHome })).workspaceRoot
+		await bootstrapProject(specdeskCli, { username: 'origins-admin', slug: 'smoke', remote: remoteRepository, home: originsHome })
 
 		// Host and Origin acceptance through the LAN proxy. 專案的 token（P0-07）在 loopback URL 上登入後建立。
-		await request('GET', '/api/resources/workspace/workspace', {})
 		const token = await issueProjectToken(specdeskCli, 'origin-agent', 'UX,專案設定', 'agent', 'smoke')
 		const bearer = { authorization: `Bearer ${token}` }
-		// 寫入路由改用 PUT /api/access-presets（見 smokeLoopbackOnlyCli）：通過 gate 的請求由路由以 auth.scope_denied 拒絕。
-		const presetsBody = JSON.stringify({ expectedRevision: null, presets: [] })
+		// 寫入的探測是開變更集（見 smokeLoopbackOnlyCli）：body 是空的物件，通過 gate 的請求由路由以 400 拒絕。
+		const changeSets = '/api/projects/smoke/change-sets'
 		const checks = [
 			[lanOrigin, 'GET', '/api/health', {}, 200],
-			[lanOrigin, 'GET', '/', { host: `rebind.attacker.test:${lanPort}` }, 421],
-			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer }, 403, 'auth.scope_denied'],
-			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: lanOrigin, 'sec-fetch-site': 'same-origin' }, 403, 'auth.scope_denied'],
-			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403],
-			[lanOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: 'https://attacker.test' }, 403],
-			[secureOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403, 'auth.scope_denied'],
-			[secureOrigin, 'PUT', '/api/access-presets', { 'content-type': 'application/json', ...bearer, origin: `http://specdesk-secure.test:${securePort}` }, 403],
+			[lanOrigin, 'GET', '/', { host: `rebind.attacker.test:${lanPort}` }, 421, 'request.host_rejected'],
+			[lanOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer }, 400],
+			[lanOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer, origin: lanOrigin, 'sec-fetch-site': 'same-origin' }, 400],
+			[lanOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 403, 'request.origin_rejected'],
+			[lanOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer, origin: 'https://attacker.test' }, 403, 'request.origin_rejected'],
+			[secureOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer, origin: secureOrigin }, 400],
+			[secureOrigin, 'POST', changeSets, { 'content-type': 'application/json', ...bearer, origin: `http://specdesk-secure.test:${securePort}` }, 403, 'request.origin_rejected'],
 		]
 		for (const [target, method, path, headers, expected, expectedCode] of checks) {
-			const response = await viaProxy(target, method, path, headers, method === 'PUT' ? presetsBody : undefined)
-			if (response.status !== expected || (expectedCode !== undefined) !== response.body.includes('"auth.scope_denied"'))
+			const response = await viaProxy(target, method, path, headers, method === 'POST' ? '{}' : undefined)
+			if (response.status !== expected || (expectedCode !== undefined && codeOf(response.body) !== expectedCode))
 				throw new Error(`${method} ${path} through ${target} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}${expectedCode ? ` ${expectedCode}` : ''}: ${response.body}`)
 		}
 
-		// The project MCP endpoint streams its event-stream answer through the proxy. (`GET /api/events` is not built
-		// yet, issue #69; the MCP stream is the server-sent event stream that exists today.)
+		// The project MCP endpoint streams its event-stream answer through the proxy (the only server-sent event stream).
 		const mcpInit = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke-origins', version: '1' } } })
 		const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...bearer }
 		for (const target of [lanOrigin, secureOrigin]) {
@@ -474,13 +470,12 @@ async function smokeConfiguredOrigins() {
 		}
 
 		// The LAN origin: the first platform administrator, created by the CLI while the server runs (D193), sets a
-		// password through its link and signs in without Secure; roster administration is refused there.
+		// password through its link and signs in without Secure; platform administration is refused there.
 		const ownerLink = specdeskCli('account', 'create', 'smoke-owner', '--admin', '--origin', lanOrigin).match(/(\S+)\/setup-password#(specdesk_setup_[a-z2-7]{52})/u)
 		if (ownerLink?.[1] !== lanOrigin) throw new Error(`specdesk account create --origin did not name ${lanOrigin}.`)
 		const password = 'smoke test passphrase'
 		const set = await viaProxy(lanOrigin, 'POST', '/api/auth/set-password', { 'content-type': 'application/json', origin: lanOrigin }, JSON.stringify({ token: ownerLink[2], password }))
 		if (set.status !== 200) throw new Error(`Setting the password on ${lanOrigin} returned HTTP ${set.status}: ${set.body}`)
-		specdeskCli('member', 'add', 'smoke-owner', '--all-keys', '--account', 'smoke-owner', '--workspace', originsWorkspace)
 		// P0-06：誰是成員由平台資料庫決定；平台管理員用 CLI 把帳號加成專案管理。
 		specdeskCli('project', 'admin', 'add', 'smoke', 'smoke-owner')
 		const signIn = target => viaProxy(target, 'POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin: target }, JSON.stringify({ identifier: 'smoke-owner', password }))
@@ -488,23 +483,22 @@ async function smokeConfiguredOrigins() {
 		const lanCookie = String(lanLogin.headers['set-cookie'] ?? '')
 		if (lanLogin.status !== 200 || lanCookie.includes('Secure') || !lanCookie.includes('SameSite=Lax')) throw new Error(`Sign-in on ${lanOrigin} returned HTTP ${lanLogin.status} with ${lanCookie}.`)
 		const lanSession = { cookie: lanCookie.split(';', 1)[0] }
-		const refused = await viaProxy(lanOrigin, 'GET', '/api/access/members', lanSession)
-		if (refused.status !== 403 || JSON.parse(refused.body).code !== 'access.admin_origin_rejected')
-			throw new Error(`Roster administration on ${lanOrigin} returned HTTP ${refused.status}: ${refused.body}`)
+		const refused = await viaProxy(lanOrigin, 'POST', '/api/platform/accounts', { 'content-type': 'application/json', origin: lanOrigin, ...lanSession }, JSON.stringify({ username: 'lan-made' }))
+		if (refused.status !== 403 || JSON.parse(refused.body).code !== 'platform.admin_origin_rejected')
+			throw new Error(`Platform administration on ${lanOrigin} returned HTTP ${refused.status}: ${refused.body}`)
+		if ((await viaProxy(lanOrigin, 'GET', '/api/projects/smoke/workspace', lanSession)).status !== 200) throw new Error(`The project is not readable on ${lanOrigin}.`)
 		if ((await viaProxy(lanOrigin, 'GET', '/api/session', lanSession)).status !== 200) throw new Error(`The session on ${lanOrigin} does not work there.`)
 
-		// The https origin: sign-in sets Secure, and roster and platform administration work there.
+		// The https origin: sign-in sets Secure, and platform administration works there.
 		const secureLogin = await signIn(secureOrigin)
 		const secureCookie = String(secureLogin.headers['set-cookie'] ?? '')
 		if (secureLogin.status !== 200 || !/; Secure$/u.test(secureCookie)) throw new Error(`Sign-in on ${secureOrigin} returned HTTP ${secureLogin.status} with ${secureCookie}.`)
 		const secureSession = { cookie: secureCookie.split(';', 1)[0] }
-		const members = await viaProxy(secureOrigin, 'GET', '/api/access/members', secureSession)
-		if (members.status !== 200) throw new Error(`Roster administration on ${secureOrigin} returned HTTP ${members.status}: ${members.body}`)
 		const created = await viaProxy(secureOrigin, 'POST', '/api/platform/accounts', { 'content-type': 'application/json', origin: secureOrigin, ...secureSession }, JSON.stringify({ username: 'smoke-colleague' }))
 		if (created.status !== 201 || !JSON.parse(created.body).setupLink.url.startsWith(`${secureOrigin}/setup-password#specdesk_setup_`))
 			throw new Error(`A setup link created on ${secureOrigin} does not name it: ${created.body}`)
 		// A session belongs to its origin: the LAN cookie authenticates nothing on the https origin.
-		if ((await viaProxy(secureOrigin, 'GET', '/api/access/members', lanSession)).status !== 401) throw new Error('A LAN session cookie was accepted on the https origin.')
+		if ((await viaProxy(secureOrigin, 'GET', '/api/session', lanSession)).status !== 401) throw new Error('A LAN session cookie was accepted on the https origin.')
 
 		// `specdesk account setup-link` without --origin names the loopback origin on the server's port, and ends
 		// the account's sessions on the running server at once.
@@ -530,7 +524,7 @@ async function smokeConfiguredOrigins() {
 		else {
 			console.log('Configured-origin smoke: no non-loopback IPv4 interface, so the loopback-Host-from-a-network-peer check was skipped.')
 		}
-		console.log(`Configured-origin smoke: specdesk dev --host 0.0.0.0 printed the loopback URL, both origins, the plaintext warning and how to create the first platform administrator; Host and Origin gating, the project MCP endpoint's event streams and password sign-in work through a Host-forwarding proxy${tls ? ' (TLS-terminating for the https origin)' : ''}; the http origin refuses roster administration, the https origin sets Secure and serves it and platform administration; sessions stay on their origin; the account CLI works while the server runs.`)
+		console.log(`Configured-origin smoke: specdesk dev --host 0.0.0.0 printed the loopback URL, both origins, the plaintext warning and how to create the first platform administrator; Host and Origin gating, the project MCP endpoint's event streams and password sign-in work through a Host-forwarding proxy${tls ? ' (TLS-terminating for the https origin)' : ''}; the http origin refuses platform administration, the https origin sets Secure and serves it; sessions stay on their origin; the account CLI works while the server runs.`)
 	}
 	finally {
 		await stopChild(cli)
@@ -562,9 +556,9 @@ async function bootstrapProject(specdeskCli, { username, slug, remote, home }) {
 	}
 	const created = expect(await json('POST', '/api/projects', { name: `Smoke ${slug}`, slug }), 201, 'Creating the project')
 	if (created.project.phase !== 'setup') throw new Error(`A new project is ${created.project.phase}, expected setup.`)
-	// G0 完成前，還沒有依專案區分的路由回應「尚未設定」（29 §8）。
+	// G0 完成前，專案的內容回應「尚未設定」（29 §8）。
 	if (slug === 'smoke') {
-		const early = await request('GET', '/api/resources/workspace/workspace', { cookie })
+		const early = await request('GET', `/api/projects/${slug}/workspace`, { cookie })
 		if (early.status !== 409 || JSON.parse(early.body).code !== 'project.not_configured')
 			throw new Error(`A project being set up answered HTTP ${early.status}, expected 409 project.not_configured: ${early.body}`)
 	}
@@ -603,9 +597,6 @@ async function smokeG0Refusals(smoke, { remote, empty }) {
 	if (noHostKey.status !== 422 || noHostKey.body.failure !== 'host_key') throw new Error(`Verifying an SSH remote without known hosts returned HTTP ${noHostKey.status}: ${noHostKey.text}`)
 }
 
-// The Access presets on HTTP (Clause 01a11c09-a50e-7531-b16e-74ba685c6bad) and the permission keys: a human Owner's
-// Workbench session edits the Workspace's presets file; an Agent's token is refused that edit
-// (`presets.manage` is humanOnly); and the CLI applies the new preset from the Workspace file.
 /**
  * 專案的 token（P0-07，22 §1.2）照使用者的做法建立：CLI 建立帳號、用設定連結設定密碼、CLI 把帳號加進專案 `slug` 並給
  * 職責（D193），登入 Workbench，再用 session cookie 建立 token。回傳 token 字串。
@@ -639,43 +630,10 @@ async function createTokenFor(username, slug, type) {
 }
 
 
-async function smokeAccessPresets(specdeskCli) {
-	const origin = `http://${host}:${port}`
-	// The Owner is a platform account (P0-05): the CLI creates it, its owner sets a password through the link, and
-	// a member manager links it to the roster member.
-	const link = specdeskCli('account', 'create', 'presets-owner').match(/specdesk_setup_[a-z2-7]{52}/u)?.[0]
-	if (!link) throw new Error('specdesk account create printed no setup link.')
-	const password = 'presets smoke passphrase'
-	const set = await request('POST', '/api/auth/set-password', { 'content-type': 'application/json', origin }, JSON.stringify({ token: link, password }))
-	if (set.status !== 200) throw new Error(`Setting the Owner's password returned HTTP ${set.status}: ${set.body}`)
-	specdeskCli('member', 'add', 'smoke-owner', '--kind', 'human', '--preset', 'Owner', '--account', 'presets-owner', '--workspace', workspaceRoot)
-	specdeskCli('project', 'admin', 'add', 'smoke', 'presets-owner')
-	const login = await request('POST', '/api/auth/sign-in', { 'content-type': 'application/json', origin }, JSON.stringify({ identifier: 'presets-owner', password }))
-	const cookie = String(login.headers['set-cookie'] ?? '').split(';', 1)[0]
-	if (login.status !== 200 || !cookie) throw new Error(`Signing the Owner in returned HTTP ${login.status}: ${login.body}`)
-	const session = { cookie, origin, 'sec-fetch-site': 'same-origin' }
-
-	const read = await request('GET', '/api/access-presets', session)
-	const current = JSON.parse(read.body)
-	if (read.status !== 200 || !current.revision || !current.resource?.presets?.some(preset => preset.id === 'editor'))
-		throw new Error(`GET /api/access-presets returned HTTP ${read.status}: ${read.body}`)
-	const edit = JSON.stringify({ expectedRevision: current.revision, presets: [...current.resource.presets, { id: 'smoke-reader', name: 'Smoke reader', keys: ['workspace.read'] }] })
-
-	const refused = await request('PUT', '/api/access-presets', { 'content-type': 'application/json', ...auth }, edit)
-	const refusal = JSON.parse(refused.body)
-	if (refused.status !== 403 || refusal.code !== 'auth.scope_denied' || JSON.stringify(refusal.requiredKeys) !== JSON.stringify(['presets.manage']))
-		throw new Error(`An Agent token's PUT /api/access-presets returned HTTP ${refused.status}, expected 403 auth.scope_denied naming presets.manage: ${refused.body}`)
-	const updated = await request('PUT', '/api/access-presets', { 'content-type': 'application/json', ...session }, edit)
-	if (updated.status !== 200 || JSON.parse(updated.body).status !== 'updated')
-		throw new Error(`The Owner's PUT /api/access-presets returned HTTP ${updated.status}: ${updated.body}`)
-	const onDisk = JSON.parse(await readFile(join(workspaceRoot, 'access-presets.json'), 'utf8'))
-	if (!onDisk.presets?.some(preset => preset.id === 'smoke-reader'))
-		throw new Error(`access-presets.json does not hold the edited preset: ${JSON.stringify(onDisk)}`)
-
-	specdeskCli('member', 'add', 'smoke-reader', '--kind', 'agent', '--preset', 'Smoke reader', '--workspace', workspaceRoot)
-	const listed = specdeskCli('member', 'list', '--workspace', workspaceRoot).split('\n').find(line => line.includes('smoke-reader'))
-	if (!listed?.includes('Smoke reader')) throw new Error(`specdesk member list does not label smoke-reader with the edited preset: ${listed}`)
-	console.log('Access presets smoke passed: an Owner session edited access-presets.json over HTTP, an Agent token was refused that edit naming presets.manage, and specdesk member add applied the new preset from the Workspace file.')
+/** JSON 回應的 `code`；不是 JSON 時是 undefined。 */
+function codeOf(body) {
+	try { return JSON.parse(body).code }
+	catch { return undefined }
 }
 
 function canConnect(address, targetPort) {

@@ -4,16 +4,14 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
-import { updateAccessPresetsForHttp } from '../src/server/access-presets-http'
-import { scoped, testMember } from './support/access'
 import { createCurrentWorkspace, openTestPersistence, writeManifest } from './support/workspace-layout'
 
 /**
  * Discussion #231 (Part 17), Change 1.2: a Workspace whose manifest changes to an older
  * `schemaVersion` while the server runs is `unsupported` (Rule 01a1144e-4fcf-7b8a-8978-73b1a0cc31f4),
  * so a write is refused with `workspace.schema_unsupported` and nothing is written. 原本以 Review
- * 回覆和正式擷取驗證；它們隨後續階段的程式碼移出版控（D188），改用留下的 Access presets 寫入。
+ * 回覆和正式擷取驗證；它們隨後續階段的程式碼移出版控（D188），改用留下的 Access presets 寫入。P0-18 拿掉了
+ * `/api/access-presets`，所以直接對儲存引擎寫入（變更集的寫入都經過它）。
  */
 
 const roots: string[] = []
@@ -38,22 +36,19 @@ async function downgradedWhileRunning() {
 	roots.push(root)
 	const persistence = openTestPersistence(root)
 	await createCurrentWorkspace(persistence, { i18n: { defaultLocale: 'en-US' }, viewports: { desktop: { dimensions: { width: 1280, height: 800 } } }, themes: { light: {} } })
-	const app = createWorkspaceApplicationSession(persistence)
-	const presets = await app.readAccessPresets()
-	if (!presets.revision) throw new Error('fixture')
+	const revision = await persistence.accessPresets.readRevision()
+	if (!revision) throw new Error('fixture')
 	await writeManifest(root, { schemaVersion: 5, i18n: { defaultLocale: 'en-US' }, viewports: { desktop: { dimensions: { width: 1280, height: 800 } } }, themes: { light: {} } })
-	return { root, app, presetsRevision: presets.revision, presets: presets.resource?.presets ?? [] }
+	return { root, persistence, revision }
 }
 
 describe('a manifest downgraded while the server runs (Discussion #231, Change 1.2)', () => {
-	it('refuses an Access presets write with workspace.schema_unsupported over HTTP (422) and writes nothing', async () => {
-		const { root, app, presetsRevision, presets } = await downgradedWhileRunning()
+	it('refuses an Access presets write with workspace.schema_unsupported and writes nothing', async () => {
+		const { root, persistence, revision } = await downgradedWhileRunning()
 		const before = await tree(root)
-		const owner = scoped(app, testMember({ nickname: 'mei', kind: 'human', preset: 'owner', credential: 'session' }))
-		const write = await updateAccessPresetsForHttp(owner, { expectedRevision: presetsRevision, presets })
-		expect(write.status).toBe(422)
-		expect(JSON.stringify(write.body)).toContain('workspace.schema_unsupported')
-		expect(JSON.stringify(write.body)).not.toContain('migrat')
+		const refused = persistence.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: revision, resource: { presets: [] } })
+		await expect(refused).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(refused).rejects.not.toMatchObject({ message: expect.stringContaining('migrat') })
 		expect(await tree(root)).toEqual(before)
 	})
 })

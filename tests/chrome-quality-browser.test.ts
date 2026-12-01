@@ -16,8 +16,8 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
  * never swept.
  */
 
-/** Overview, Members and the Workspace pages. View、Flow、Review 和其他 Workspace 頁面隨後續階段的程式碼移出版控（D188）。 */
-const ROUTES = ['/', '/members', '/workspace/access-presets']
+/** The project list and the server's project (`:project` is its slug). View、Flow、Review 和其他 Workspace 頁面隨後續階段的程式碼移出版控（D188）。 */
+const ROUTES = ['/', '/projects/:project']
 
 const DESKTOP = { width: 1440, height: 900, touch: false }
 const TABLET = { width: 1024, height: 768, touch: false }
@@ -50,7 +50,7 @@ async function open(path: string, viewport: Viewport, locale: 'en-US' | 'zh-TW')
 	}, ['light', locale] as const)
 	await context.addCookies([{ ...server.cookie, url: server.origin, httpOnly: true, sameSite: 'Strict' }])
 	const page = await context.newPage()
-	await page.goto(`${server.origin}${path}`, { waitUntil: 'networkidle' })
+	await page.goto(`${server.origin}${path.replace(':project', server.project.slug)}`, { waitUntil: 'networkidle' })
 	await page.locator('main').first().waitFor()
 	await page.waitForTimeout(500)
 	return { context, page }

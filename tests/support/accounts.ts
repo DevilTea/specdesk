@@ -1,23 +1,20 @@
 import { randomBytes } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
-import type { BuiltInPresetId } from '../../src/application/access/keys'
-import type { MemberKind } from '../../src/application/access/principal'
 import { cliActor, withPlatformAccounts, withPlatformProjects } from '../../src/cli/platform-database'
 import type { AccountService } from '../../src/platform/accounts/service'
 import type { RoleTemplateId } from '../../src/platform/projects/permissions'
 import type { ProjectService } from '../../src/platform/projects/service'
 import { getProjectService } from '../../src/server/platform-projects'
 import { projectIdOfClonePath } from '../../src/server/projects/layout'
-import { addMember, findMemberByNickname, setMember } from '../../src/server/access/roster'
-import { AccessStore, realFuturePath } from '../../src/server/access/store'
-import { presetKeys } from './access'
 
 /**
- * 平台帳號的測試輔助（P0-05）：建立帳號、用設定連結設定密碼、連結到名冊成員，再透過 HTTP 登入拿到 session
- * cookie。人在 Workbench 登入只剩這條路（邀請連結和用 token 換 session 已經拿掉）。
+ * 平台帳號的測試輔助（P0-05）：建立帳號、用設定連結設定密碼、加進專案，再透過 HTTP 登入拿到 session cookie。
+ * 人在 Workbench 登入只剩這條路（邀請連結和用 token 換 session 已經拿掉）。
  *
  * - 沒有給 `accounts` 時，打開 `home`（預設是測試的 `SPECDESK_HOME`；測試啟動的伺服器各有自己的資料目錄，
- *   見 `workbench-server.ts`）裡的平台資料庫，伺服器執行中也可以寫（D193）。名冊也放在同一個 `home`。
+ *   見 `workbench-server.ts`）裡的平台資料庫，伺服器執行中也可以寫（D193）。
  * - 帳號名稱每次隨機產生，同一次執行裡的測試共用資料庫也不會撞名。
  */
 export type TestAccount = Readonly<{ id: string; username: string; password: string; nickname: string }>
@@ -33,7 +30,7 @@ async function withAccounts<T>(target: Readonly<{ accounts?: AccountService; hom
 	return target.accounts ? run(target.accounts) : withPlatformAccounts({ ...process.env, ...(target.home ? { SPECDESK_HOME: target.home } : {}) }, run)
 }
 
-/** 建立一個已經設定好密碼的平台帳號（不連結名冊）。 */
+/** 建立一個已經設定好密碼的平台帳號（還不是任何專案的成員）。 */
 export async function createPasswordAccount(options: Readonly<{ username?: string; admin?: boolean; accounts?: AccountService; home?: string }> = {}): Promise<Omit<TestAccount, 'nickname'>> {
 	const username = options.username ?? uniqueUsername()
 	const password = randomBytes(TEST_PASSWORD_LENGTH).toString('base64url').slice(0, TEST_PASSWORD_LENGTH)
@@ -51,6 +48,16 @@ export async function createPasswordAccount(options: Readonly<{ username?: strin
 async function withProjects<T>(target: Readonly<{ accounts?: AccountService; home?: string }>, run: (projects: ProjectService) => Promise<T>): Promise<T> {
 	if (target.home === undefined && target.accounts) return run(await getProjectService())
 	return withPlatformProjects({ ...process.env, ...(target.home ? { SPECDESK_HOME: target.home } : {}) }, ({ projects }) => run(projects))
+}
+
+/** `path` 的實際路徑；不存在時從還存在的上層推回同一個路徑。 */
+function realFuturePath(path: string): string {
+	try { return realpathSync.native(path) }
+	catch {
+		const parent = dirname(path)
+		if (parent === path) return path
+		return join(realFuturePath(parent), path.slice(parent.length).replace(/^[\\/]+/u, ''))
+	}
 }
 
 /**
@@ -83,25 +90,17 @@ export async function addWorkspaceProjectMember(
 }
 
 /**
- * 名冊裡的人類成員（沒有就建立，keys 照 `preset` 或 `keys`）連結到一個新的平台帳號，回傳帳號名稱和密碼。帳號同時
- * 加進 Workspace 所屬專案的成員（P0-06）；名冊是 Owner 或有 members.manage 時也給「專案管理」，`project: false` 時不加。
+ * 一個新的平台帳號（或 `existing`），加進 Workspace 所屬專案的成員，給 `templates` 範本建立的職責（預設是「專案管理」）；
+ * `project: false` 時不加進專案。回傳帳號名稱和密碼，`nickname` 只是測試裡的稱呼。
  */
 export async function provisionAccount(
 	workspaceRoot: string,
-	member: Readonly<{ nickname?: string; preset?: BuiltInPresetId; keys?: readonly string[]; admin?: boolean; accounts?: AccountService; home?: string; project?: boolean; existing?: Omit<TestAccount, 'nickname'> }> = {},
+	member: Readonly<{ nickname?: string; templates?: readonly RoleTemplateId[]; admin?: boolean; accounts?: AccountService; home?: string; project?: boolean; existing?: Omit<TestAccount, 'nickname'> }> = {},
 ): Promise<TestAccount> {
 	const nickname = member.nickname ?? 'tester'
-	const kind: MemberKind = 'human'
 	const account = member.existing ?? await createPasswordAccount({ ...(member.admin !== undefined ? { admin: member.admin } : {}), ...(member.accounts ? { accounts: member.accounts } : {}), ...(member.home ? { home: member.home } : {}) })
-	const store = (await AccessStore.open({ workspaceRoot, create: true, ...(member.home ? { home: member.home } : {}) }))!
-	const keys = member.keys ? [...member.keys] : presetKeys(member.preset ?? 'owner', kind)
-	if (findMemberByNickname(store.data, nickname)) await store.update(file => setMember(file, nickname, { accountId: account.id }))
-	else await store.update(file => addMember(file, { nickname, keys, kind, accountId: account.id }))
-	if (member.project !== false) {
-		// 名冊管理者（Owner 或有 members.manage）在專案裡也是專案管理：members.manage 只在有 project.admin 時生效。
-		const owner = (member.preset ?? (member.keys ? undefined : 'owner')) === 'owner' || member.keys?.includes('members.manage') === true
-		await addWorkspaceProjectMember(workspaceRoot, account.id, { templates: owner ? ['project-admin'] : [], ...(member.accounts ? { accounts: member.accounts } : {}), ...(member.home ? { home: member.home } : {}) })
-	}
+	if (member.project !== false)
+		await addWorkspaceProjectMember(workspaceRoot, account.id, { templates: member.templates ?? ['project-admin'], ...(member.accounts ? { accounts: member.accounts } : {}), ...(member.home ? { home: member.home } : {}) })
 	return { ...account, nickname }
 }
 

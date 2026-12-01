@@ -12,18 +12,10 @@
     "listSeparator": ", ",
     "clauseSeparator": ", "
   },
-  "workbench": {
-    "errors": {
-      "title": "Could not load Workbench data",
-      "workspaceUnavailable": "This Workspace is unavailable.",
-      "workspaceReadFailed": "Could not read the Workspace."
-    }
-  },
   "nav": {
     "overview": "Overview",
     "workspace": "Workspace",
-    "accessPresets": "Access presets",
-    "workspacePages": "Workspace pages"
+    "projects": "Projects"
   },
   "shell": {
     "search": "Search or jump to…",
@@ -55,25 +47,8 @@
     "unreachableHint": "Check that specdesk dev is still running. Unsaved edits stay on this page.",
     "reconnecting": "Reconnecting…"
   },
-  "authoring": {
-    "access": {
-      "device": "Editing needs a window at least 1280px wide.",
-      "unsupported": "This version of specdesk doesn't support this Workspace's schema, so it can't be edited."
-    }
-  },
   "overview": {
-    "title": "Overview",
-    "notMember": {
-      "title": "Not a member of this project yet",
-      "description": "You are signed in as {username}, but this account is not a member of this project, so you cannot see its content. Ask a project administrator to add you, for example with {command}."
-    }
-  },
-  "workspaceMenu": {
-    "label": "Workspace",
-    "local": "Local Workspace",
-    "copyRevision": "Copy Workspace revision",
-    "copied": "Copied",
-    "copyFailed": "Could not copy to the clipboard."
+    "title": "Overview"
   },
   "palette": {
     "goTo": "Go to",
@@ -87,7 +62,7 @@
     "description": "Single-key shortcuts are ignored while you type in a field.",
     "singleKeyOff": "Single-key shortcuts are off. Turn them on in Workbench preferences.",
     "search": "Search or jump to",
-    "goTo": "Go to Overview, Views, UX Flows or Reviews",
+    "goTo": "Go to Projects",
     "toggleSidebar": "Toggle the sidebar",
     "toggleTheme": "Switch the Workbench theme",
     "landmarks": "Move between regions",
@@ -139,243 +114,14 @@
       },
       "tooLong": "Use at most {count} characters."
     },
-    "kind": {
-      "human": "Human",
-      "agent": "Agent"
-    },
     "chip": {
-      "label": "Signed in as {nickname}, {kind}, {label}",
-      "members": "Members",
       "signOut": "Sign out",
       "signedOut": "Signed out.",
-      "notMember": "Not a member",
-      "accountLabel": "Signed in as {username}, not a member of this project"
-    },
-    "members": {
-      "title": "Members",
-      "subtitle": "Who can open this Workspace, and with which permission keys.",
-      "actionsColumn": "Actions",
-      "rosterLabel": "Roster {hint}",
-      "rosterHelp": "Stored on this host, never in the Workspace or Git.",
-      "add": "Add member",
-      "addTitle": "Add a member",
-      "addDescription": "Link a person to their platform account so they can sign in, or give an agent a token.",
-      "nicknameLabel": "Nickname",
-      "nicknameHelp": "Lowercase letters, digits, dot, underscore and hyphen. Up to 32 characters.",
-      "kindLabel": "Kind",
-      "kindHelp": "Fixed after creation. An Agent never holds keys for people only.",
-      "added": "{nickname} added.",
-      "you": "You",
-      "remove": "Remove",
-      "removeTitle": "Remove {nickname}?",
-      "removeDescription": "Their tokens stop working at once. Records they wrote keep their name.",
-      "removed": "{nickname} removed.",
-      "actionsLabel": "Actions for {nickname}",
-      "createToken": "Create token",
-      "columns": {
-        "member": "Member",
-        "kind": "Kind",
-        "label": "Access",
-        "keys": "Keys",
-        "tokens": "Tokens",
-        "account": "Account"
-      },
-      "errorTitle": "Couldn't update the roster",
-      "adminOriginTitle": "Roster administration isn’t available on this address",
-      "editAccess": "Edit access",
-      "editAccessFor": "Edit the access of {nickname}",
-      "editTitle": "Edit access for {nickname}",
-      "editDescription": "Rename the member or change its permission keys. Changes apply on its next request.",
-      "updated": "{nickname} updated.",
-      "save": "Save",
-      "unheldTitle": "{n} permission key no person holds | {n} permission keys no person holds",
-      "unheldDescription": "No human member holds these keys yet, so nobody can use them in the Workbench until someone is given them.",
-      "unheldAction": "Open your key checklist",
-      "unheldPresetsAction": "Open Access presets",
-      "accountLabel": "Platform account",
-      "accountHelp": "The username this person signs in with. They act with this member’s keys. Leave it empty to link later.",
-      "accountNone": "Not linked",
-      "accountDeactivated": "Deactivated"
-    },
-    "presets": {
-      "title": "Access presets",
-      "subtitle": "Named sets of permission keys. Each member is labeled by the preset that matches its keys.",
-      "fileHelp": "Stored in {file} and shared through Git. Members and their keys stay on each host.",
-      "add": "Add preset",
-      "addTitle": "Add a preset",
-      "addDescription": "Name a set of permission keys. Adding a preset never changes a member’s keys.",
-      "editTitle": "Edit {name}",
-      "editDescription": "Rename the preset or change its keys. Members keep their keys; only labels change.",
-      "viewTitle": "Keys of {name}",
-      "viewDescription": "The permission keys this preset holds.",
-      "nameLabel": "Name",
-      "nameHelp": "Up to 40 characters, shown exactly as written.",
-      "nameProblem": {
-        "empty": "Enter a name.",
-        "tooLong": "Use at most 40 characters.",
-        "control": "Remove control or invisible formatting characters.",
-        "custom": "This name is reserved for members no preset matches, so a preset can’t use it.",
-        "taken": "Another preset is already named {name}."
-      },
-      "duplicate": "{name} already has exactly these keys. No two presets can be equal.",
-      "removedWhileEditing": "{name} was removed from the Access presets meanwhile, so these changes can’t be saved. To keep them, cancel and add a new preset.",
-      "save": "Save",
-      "saved": "{name} saved.",
-      "added": "{name} added.",
-      "deleted": "{name} deleted.",
-      "deletedMeanwhile": "{name} was already removed from the Access presets.",
-      "reordered": "Order saved.",
-      "errorTitle": "Couldn’t save the Access presets",
-      "loadError": "Couldn’t load the Access presets",
-      "columns": {
-        "name": "Preset",
-        "keys": "Keys",
-        "members": "On this host"
-      },
-      "memberCount": "No members | {n} member | {n} members",
-      "countUnavailable": {
-        "key": "Counting the members on this host needs members.manage.",
-        "origin": "Members on this host can be counted only on the server host’s loopback URL or an https address.",
-        "error": "The member list of this host couldn’t be read."
-      },
-      "unknownKeys": "Unknown keys",
-      "unknownKeysHelp": "Holds {keys}, which this version of specdesk doesn’t know, so it labels no member.",
-      "actionsLabel": "Actions for {name}",
-      "edit": "Edit",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
-      "delete": "Delete",
-      "deleteTitle": "Delete {name}?",
-      "deleteDescription": "Members keep their keys. On every host, the members it labels are labeled by another matching preset, or Custom.",
-      "deleteCount": "It labels no member on this host. | It labels {n} member on this host. | It labels {n} members on this host.",
-      "deleteConfirm": "Delete preset",
-      "empty": "No presets. Every member is labeled Custom.",
-      "missingTitle": "This Workspace has no Access presets file",
-      "missingDescription": "No preset labels a member, so every member is Custom. Adding a preset creates {file}.",
-      "unparsableTitle": "The Access presets file isn’t valid JSON",
-      "unparsableDescription": "It may hold Git merge conflict markers. No preset labels a member until it is fixed. Saving here replaces the whole file.",
-      "useBuiltIns": "Start from the built-in presets",
-      "usedBuiltIns": "The built-in presets were saved.",
-      "issuesTitle": "The Access presets file has problems",
-      "issuesHelp": "Saving here rewrites the file with the presets listed below.",
-      "followUp": {
-        "held": "No member on this host held the old keys of {name}. | {n} member on this host held the old keys of {name}. | {n} members on this host held the old keys of {name}.",
-        "kept": "Their keys didn’t change, so this preset no longer labels them.",
-        "uncounted": "Members who held the old keys of {name} keep them. Counting them on this host needs members.manage on this address.",
-        "update": "Also update these members"
-      },
-      "update": {
-        "title": "Update members on this host",
-        "description": "Gives the members who held the old keys of {name} its new keys. Members on other hosts aren’t changed.",
-        "grant": "Gets {keys}",
-        "revoke": "Loses {keys}",
-        "agentNote": "An Agent doesn’t get keys for people only.",
-        "nothing": "These members already hold the new keys.",
-        "confirm": "Update members",
-        "done": "Updated {n} member. | Updated {n} members.",
-        "errorTitle": "Some members weren’t updated"
-      }
-    },
-    "tokens": {
-      "title": "Tokens",
-      "empty": "No active tokens.",
-      "createTitle": "Create a token for {nickname}",
-      "createDescription": "MCP clients and scripts send it as a bearer token. It acts with the member’s current permission keys.",
-      "labelLabel": "Label",
-      "labelPlaceholder": "e.g. laptop or CI",
-      "expiresLabel": "Expires",
-      "expires90": "In 90 days",
-      "expires30": "In 30 days",
-      "expiresNever": "Never",
-      "revealTitle": "Copy this token now",
-      "revealDescription": "It is shown only once. Keep it in an environment variable such as SPECDESK_MCP_TOKEN and never commit it.",
-      "mcpHint": "In the MCP client config, send the header Authorization: Bearer followed by this token.",
-      "copy": "Copy",
-      "copied": "Copied.",
-      "copyFailed": "Couldn't copy. Select the text and copy it manually.",
-      "revoke": "Revoke",
-      "revokeLabel": "Revoke token {id}",
-      "revoked": "Token {id} revoked.",
-      "never": "Never",
-      "unused": "Not used yet",
-      "columns": {
-        "token": "Token",
-        "member": "Member",
-        "label": "Label",
-        "expires": "Expires",
-        "lastUsed": "Last used"
-      }
-    },
-    "label": {
-      "custom": "Custom"
-    },
-    "keys": {
-      "resultingLabel": "Access",
-      "count": "No keys | {n} key | {n} keys",
-      "startFromPreset": "Start from preset",
-      "applied": "Started from {preset}.",
-      "appliedAgent": "Started from {preset} without {keys}: an Agent can’t hold keys for people only.",
-      "manageWarningTitle": "This member can grant every key",
-      "manageWarningPresetTitle": "Members given this preset can grant every key",
-      "manageWarning": "Whoever holds members.manage can give any member, themselves included, any permission key, even keys they don’t hold.",
-      "humanOnly": "People only",
-      "humanOnlyAgent": "An Agent can’t hold this key.",
-      "missing": "Also needs {keys}",
-      "unknownTitle": "Keys this version of specdesk doesn’t know",
-      "unknownHelp": "They are kept and grant nothing. Starting from a preset keeps them too.",
-      "unknownHelpPreset": "They are kept. While the preset holds one, it labels no member.",
-      "gap": "{key} needs {keys}.",
-      "gapBadge": "Missing requirements",
-      "domain": {
-        "workspace": "Workspace",
-        "product_kit": "Product Kit",
-        "reviews": "Reviews",
-        "decisions": "Decisions",
-        "views": "Views",
-        "flows": "UX Flows",
-        "locales": "Locales",
-        "assets": "Assets",
-        "settings": "Settings",
-        "evidence": "Evidence",
-        "handoff": "Handoff",
-        "locks": "Edit locks",
-        "presets": "Access presets",
-        "members": "Members"
-      },
-      "description": {
-        "workspace_read": "Open the Workspace: Views, UX Flows, Locales, Assets, Evidence and the Preview.",
-        "product_kit_source_read": "Browse kit sources, build output and the build log.",
-        "reviews_write": "Start Review threads, reply, re-anchor and pin them, and edit or withdraw one’s own.",
-        "reviews_submit": "Submit Review threads for review and reopen them.",
-        "reviews_promote": "Promote a Review to a Decision.",
-        "reviews_resolve": "Resolve Review threads in the Workbench.",
-        "decisions_decide": "Decide, in the Workbench, the Decisions in a View’s Spec.",
-        "views_write": "Create and edit Views.",
-        "flows_write": "Create and edit UX Flows.",
-        "locales_write": "Create and edit Locales.",
-        "assets_write": "Add and replace Assets.",
-        "settings_write": "Change the Workspace settings.",
-        "product_kit_write": "Change Adapter configuration, styles, themes, the component registry and the kit build.",
-        "product_kit_compose": "Change the design systems and which Adapters the Workspace uses, in which order.",
-        "evidence_capture": "Capture formal Evidence.",
-        "handoff_export": "Export a Handoff.",
-        "locks_force_release": "Release another member’s edit lock.",
-        "presets_manage": "Edit the Access presets.",
-        "members_manage": "Manage members, their Tokens and their platform account links."
-      }
-    },
-    "requiresKey": "Requires the permission key {key}."
-  },
-  "firstRun": {
-    "connect": {
-      "title": "Connect your agent",
-      "body": "Add this MCP endpoint to your agent's MCP settings.",
-      "token": "The endpoint needs a member token. In a terminal, add the agent once and create its token:"
-    },
-    "copyEndpoint": "Copy MCP endpoint",
-    "copyCommand": "Copy command",
-    "copied": "Copied",
-    "copyFailed": "Couldn't copy. Select the text and copy it instead."
+      "accountLabel": "Signed in as {name} ({username})",
+      "admin": "Platform administrator",
+      "account": "Platform account",
+      "signOutFailed": "Couldn't sign out. You are still signed in; try again."
+    }
   },
   "a11y": {
     "notification": "Notification",
@@ -383,41 +129,21 @@
   },
   "errorPage": {
     "title": "Something went wrong",
-    "description": "The Workbench hit an unexpected error. Go back to the Overview and try again.",
+    "description": "The Workbench hit an unexpected error. Go back to Projects and try again.",
     "notFoundTitle": "Page not found",
     "notFoundDescription": "There is no Workbench page at",
-    "home": "Go to Overview"
+    "home": "Go to Projects"
   },
   "diagnostics": {
     "access": {
-      "invalid_expiry": "The expiry is not valid.",
-      "invalid_kind": "The member kind must be human or agent.",
-      "invalid_label": "The label is not valid.",
-      "invalid_nickname": "Nicknames use lowercase letters, digits and hyphens.",
       "invalid_keys": "Those permission keys are not valid.",
-      "key_human_only": "An Agent cannot hold keys that are for people only.",
       "key_requires": "These keys need other keys that the member does not hold.",
-      "kind_immutable": "A member’s kind cannot change after it is created.",
-      "last_manager": "At least one person must keep the right to manage members.",
-      "lock_busy": "The member list is busy. Try again in a moment.",
-      "member_not_found": "That member does not exist.",
-      "nickname_taken": "That nickname is already used in this Workspace.",
-      "token_not_found": "That token does not exist or was already revoked.",
       "unknown_key": "That permission key does not exist in this version of specdesk.",
       "preset_duplicate": "Two Access presets would have the same keys. Each preset needs its own key set.",
       "preset_name_taken": "Another Access preset already uses this name.",
       "preset_name_invalid": "A preset name needs 1 to 40 characters, no control or invisible formatting characters, and cannot be Custom.",
       "preset_id_invalid": "A preset ID uses lowercase letters, digits and single hyphens.",
-      "preset_keys_unordered": "The preset lists its keys out of order.",
-      "presets_missing": "This Workspace has no Access presets file, so every member is Custom. Saving the presets creates it.",
-      "roster_missing": "This Workspace has no member list yet.",
-      "store_invalid": "The member list file is damaged.",
-      "admin_origin_rejected": "Members and Tokens are managed only on the server host’s loopback URL or on an https address, never over plain HTTP on the network. Use one of those, or the specdesk member and token commands on the host.",
-      "account_linked": "That platform account is already linked to another member of this Workspace.",
-      "account_human_only": "Only people are linked to a platform account. Agents use tokens.",
-      "account_not_found": "There is no platform account with that username.",
-      "invite_human_only": "Sign-in links are for people. Give an agent a token instead.",
-      "session_not_found": "That session does not exist or has already ended."
+      "preset_keys_unordered": "The preset lists its keys out of order."
     },
     "auth": {
       "invalid_credential": "Your sign-in or token is not valid. Sign in again.",
@@ -427,9 +153,6 @@
       "invalid_credentials": "The username or password is incorrect.",
       "provider_unavailable": "This sign-in method is not enabled on this server.",
       "busy": "The server is busy checking passwords. Try again in a moment."
-    },
-    "resource": {
-      "locked": "Someone else is editing this right now."
     },
     "persistence": {
       "busy": "The Workspace was busy. Nothing changed; try again.",
@@ -514,14 +237,8 @@
       "archive_not_long_lived": "The archive branch has to be a long-lived branch.",
       "module_disabled": "That module is not enabled in this project."
     },
-    "events": {
-      "stream_limit": "This browser already has the most live-update connections allowed. This tab checks for changes regularly instead."
-    },
     "review": {
       "message_body_empty": "Write a message first."
-    },
-    "lease": {
-      "invalid_resources": "The lock request names no valid resources."
     },
     "reference": {
       "invalid_absolute_uri": "Use a full address, such as https://example.com/spec."
@@ -727,12 +444,9 @@
     "generic": "Something went wrong. See Details.",
     "access": "The member list refused this change.",
     "auth": "Your sign-in does not allow this.",
-    "events": "Live updates are not available right now.",
     "identity": "An identity is not valid.",
-    "lease": "The edit lock could not be taken.",
     "persistence": "The Workspace files could not be read or written.",
     "request": "The server refused this request.",
-    "resource": "This resource is not available right now.",
     "review": "The Review could not be updated.",
     "schema": "A value is not in the expected format.",
     "transport": "The request could not be delivered.",
@@ -754,5 +468,40 @@
     "merge": "The change set could not be merged.",
     "branch_merge": "The branch merge could not run.",
     "branch": "The long-lived branch could not be created."
+  },
+  "projects": {
+    "title": "Projects",
+    "subtitle": "The projects you are a member of.",
+    "loadError": "Could not load your projects.",
+    "empty": {
+      "title": "No projects yet",
+      "description": "You are not a member of any project. Ask a project administrator to add you, or a platform administrator to create a project."
+    },
+    "state": {
+      "setup": "Setting up",
+      "uninitialized": "Not initialized",
+      "ready": "Ready",
+      "credentials_failed": "Credentials failed",
+      "archived": "Archived",
+      "deleted": "Deleted"
+    },
+    "unmanaged": "No administrator"
+  },
+  "project": {
+    "loadError": "Could not load this project.",
+    "notFound": {
+      "title": "Project not found",
+      "description": "This project does not exist, was deleted, or you are not a member of it."
+    },
+    "notMember": {
+      "title": "You are not a member of this project",
+      "description": "As a platform administrator you can see that the project exists, but not its content."
+    },
+    "summary": "Project summary",
+    "slug": "Slug",
+    "roles": "Your roles",
+    "permissions": "Your permissions",
+    "noPermissions": "You have no permissions beyond reading this project.",
+    "roleCount": "{n} role | {n} roles"
   }
 }

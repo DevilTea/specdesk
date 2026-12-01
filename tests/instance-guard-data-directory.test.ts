@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { build } from 'esbuild'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
-import { runAccessCommand } from '../src/cli/access'
+import { runAccountCommand } from '../src/cli/accounts'
 import {
 	acquireDataDirectoryGuard,
 	createInstanceHolder,
@@ -20,7 +20,6 @@ import {
 	type InstanceHolder,
 } from '../src/platform/instance-guard'
 import { makeDirectoryOutsideGit } from './support/git'
-import { writeCurrentWorkspace } from './support/workspace-layout'
 
 /**
  * 實例守衛的資料目錄部分（D191；P0-08 的驗收「同一個資料目錄啟動第二個實例會被拒絕」）：
@@ -215,13 +214,12 @@ describe('the data directory guard (D191)', () => {
 describe('platform admin CLI commands (D193)', () => {
 	it('run while a server holds the data directory, without taking or disturbing its guard', async () => {
 		const home = await makeHome()
-		const workspace = join(home, '..', 'design')
-		await writeCurrentWorkspace(workspace)
 		const held = await holdInChild(home)
 		expect(held.result.ok).toBe(true)
 		const lockBefore = readFileSync(join(home, INSTANCE_LOCK_FILE))
 		const errors: string[] = []
-		const status = await runAccessCommand({ argv: ['member', 'add', 'ada', '--preset', 'Owner', '--workspace', workspace], env: { SPECDESK_HOME: home }, stdout: () => undefined, stderr: line => errors.push(line) })
+		// 平台帳號的 CLI 只寫平台資料庫（P0-18 拿掉了名冊的 CLI）。
+		const status = await runAccountCommand({ argv: ['account', 'create', 'ada'], env: { ...process.env, SPECDESK_HOME: home }, stdout: () => undefined, stderr: line => errors.push(line) })
 		expect(status, errors.join('\n')).toBe(0)
 		// 守衛仍然屬於伺服器：其他人照樣被拒絕，鎖檔沒有被動過，持有者還在執行。
 		expect(refusal(home).code).toBe('instance.data_directory_held')

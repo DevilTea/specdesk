@@ -1,39 +1,23 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
-import { hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { hostname } from 'node:os'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { BOOT_ID_RETRY_COOLDOWN_MS, BOOT_STALENESS_TOLERANCE_MS, currentBootId, currentBootTimeMs, isFromEarlierBoot, predatesCurrentBoot, recordedOnAnotherHost, resetBootIdForTests } from '../src/persistence/boot-staleness'
-import { AccessStore, accessStorePaths } from '../src/server/access/store'
 
 // Owner ruling 2026-10-23 (https://github.com/DevilTea/uiux/discussions/241#discussioncomment-19145490):
 // a host lock or hold file from an earlier boot is stale whatever it records. A recorded boot
 // session identifier decides; only a record without one falls back to the modification time.
 //
 // 原本這裡也測 server hold（`.server-hold.json`）的殘留判斷；P0-08 以實例守衛（作業系統的檔案鎖，不需要判斷
-// 殘留，見 `src/platform/instance-guard/data-directory.ts`）取代 server hold，那些測試一起移除。
+// 殘留，見 `src/platform/instance-guard/data-directory.ts`）取代 server hold，那些測試一起移除。名冊鎖的殘留判斷跟著
+// P0-18 拿掉的檔案名冊一起移除；開機的判斷仍然給 CLI 讀 `instance.json` 用（`src/cli/server-origin.ts`）。
 
 const BOOT_ID = await currentBootId()
 
-const cleanup: string[] = []
-
-afterEach(async () => {
+afterEach(() => {
 	resetBootIdForTests()
-	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
-
-async function temporaryDirectory(prefix: string): Promise<string> {
-	const directory = await realpath(await mkdtemp(join(tmpdir(), prefix)))
-	cleanup.push(directory)
-	return directory
-}
-
-async function setWrittenBeforeBoot(path: string): Promise<void> {
-	const beforeBoot = new Date(currentBootTimeMs() - 60_000)
-	await utimes(path, beforeBoot, beforeBoot)
-}
 
 describe('predatesCurrentBoot', () => {
 	const boot = 1_800_000_000_000
@@ -124,74 +108,5 @@ describe('isFromEarlierBoot', () => {
 	it.skipIf(!['linux', 'darwin'].includes(process.platform))('reads the boot identifier of this host once, as a lowercase UUID', async () => {
 		expect(BOOT_ID).toMatch(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/u)
 		expect(await currentBootId()).toBe(BOOT_ID)
-	})
-})
-
-describe('roster lock staleness by boot', () => {
-	async function rosterWithLeftover() {
-		const base = await temporaryDirectory('specdesk-boot-roster-')
-		const workspace = join(base, 'ws')
-		await mkdir(join(workspace, '.specdesk'), { recursive: true })
-		await writeFile(join(workspace, '.specdesk', 'workspace.json'), '{}\n')
-		const home = join(base, 'home')
-		const paths = accessStorePaths(home, workspace)
-		await AccessStore.open({ workspaceRoot: workspace, home, create: true })
-		// Opening removes this leftover only when it can take the roster lock without waiting.
-		const leftover = 'access.json.0123456789ab.tmp'
-		await writeFile(join(paths.dir, leftover), 'x', { mode: 0o600 })
-		return { workspace, home, paths, leftover }
-	}
-
-	it.each([
-		['the pid of this live process', () => JSON.stringify({ pid: process.pid, token: 'held' })],
-		['pid 1, which answers EPERM or is alive', () => JSON.stringify({ pid: 1, token: 'held' })],
-		['no bytes at all', () => ''],
-	])('clears a roster lock without a boot identifier written before the current boot that records %s', async (_label, record) => {
-		const { workspace, home, paths, leftover } = await rosterWithLeftover()
-		await writeFile(paths.lock, record(), { mode: 0o600 })
-		await setWrittenBeforeBoot(paths.lock)
-		await AccessStore.open({ workspaceRoot: workspace, home })
-		const names = await readdir(paths.dir)
-		expect(names).not.toContain(leftover)
-		expect(await readFile(paths.lock).catch(error => error.code)).toBe('ENOENT')
-	})
-
-	it('keeps the roster lock of another host, whatever boot it records', async () => {
-		const { workspace, home, paths, leftover } = await rosterWithLeftover()
-		const record = JSON.stringify({ pid: process.pid, hostname: `${hostname()}-elsewhere`, token: 'held', bootId: randomUUID() })
-		await writeFile(paths.lock, record, { mode: 0o600 })
-		await setWrittenBeforeBoot(paths.lock)
-		await AccessStore.open({ workspaceRoot: workspace, home })
-		expect(await readdir(paths.dir)).toContain(leftover)
-		expect(await readFile(paths.lock, 'utf8')).toBe(record)
-	})
-
-	it.skipIf(BOOT_ID === undefined)('clears a roster lock that records another boot, even with a live pid and a fresh time', async () => {
-		const { workspace, home, paths, leftover } = await rosterWithLeftover()
-		await writeFile(paths.lock, JSON.stringify({ pid: process.pid, token: 'held', bootId: randomUUID() }), { mode: 0o600 })
-		await AccessStore.open({ workspaceRoot: workspace, home })
-		expect(await readdir(paths.dir)).not.toContain(leftover)
-		expect(await readFile(paths.lock).catch(error => error.code)).toBe('ENOENT')
-	})
-
-	it.skipIf(BOOT_ID === undefined)('keeps a live roster lock that records the current boot although its time lies before boot (a clock step)', async () => {
-		const { workspace, home, paths, leftover } = await rosterWithLeftover()
-		const record = JSON.stringify({ pid: process.pid, token: 'held', bootId: BOOT_ID })
-		await writeFile(paths.lock, record, { mode: 0o600 })
-		await setWrittenBeforeBoot(paths.lock)
-		await AccessStore.open({ workspaceRoot: workspace, home })
-		expect(await readdir(paths.dir)).toContain(leftover)
-		expect(await readFile(paths.lock, 'utf8')).toBe(record)
-	})
-
-	it.each([
-		['the pid of this live process', () => JSON.stringify({ pid: process.pid, token: 'held' })],
-		['no bytes at all', () => ''],
-	])('keeps a roster lock written since boot that records %s', async (_label, record) => {
-		const { workspace, home, paths, leftover } = await rosterWithLeftover()
-		await writeFile(paths.lock, record(), { mode: 0o600 })
-		await AccessStore.open({ workspaceRoot: workspace, home })
-		expect(await readdir(paths.dir)).toContain(leftover)
-		expect(await readFile(paths.lock, 'utf8')).toBe(record())
 	})
 })

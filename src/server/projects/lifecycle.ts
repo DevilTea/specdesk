@@ -36,7 +36,7 @@ import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
  *    列在結果和 audit log 裡讓人手動清理；
  * 3. `registry.unload`：等進行中的讀寫結束、關掉 context；
  * 4. 刪除資料目錄裡這個專案的子目錄（`projects/<id>/`，包括 G0 的 clone），以及專案在資料目錄裡的其他檔案
- *    （`hooks.removeProjectFiles`，例如過渡期的名冊）；
+ *    （`hooks.removeProjectFiles`，例如 merge 服務記在記憶體裡的掃描結果）；
  * 5. 刪除資料庫裡這個專案的資料（`ProjectService.finishDelete`；token（P0-07）、G0 的 repo 設定和 Git 認證（P0-09）
  *    由 runtime 加進 `hooks.deleteTables`，留言串、核准由各自的工作項目加），記進平台 audit log。
  *

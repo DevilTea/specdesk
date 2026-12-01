@@ -77,7 +77,7 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		})
 		remotes.push(g0.remote)
 		const project = (await projects.findProject(g0.projectId))!
-		const registry = createProjectRuntimeRegistry({ dataDirectory: home, serverInstanceId: 'server', lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }), ...(options.extensions ? { extensions: options.extensions } : {}) })
+		const registry = createProjectRuntimeRegistry({ dataDirectory: home, lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }), ...(options.extensions ? { extensions: options.extensions } : {}) })
 		registries.push(registry)
 		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, hooks: { deleteTables: [deleteProjectRepositoryRows], ...options.hooks }, ...(options.removeDirectory ? { removeDirectory: options.removeDirectory } : {}), ...(options.writeGate ? { writeGate: options.writeGate } : {}) })
 		return { project, registry, lifecycle, actor, home, remote: g0.remote, layout: projectDataLayout(home, project.id) }

@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { definePageMeta, navigateTo, useI18n, useRoute } from '#imports'
 import KitButton from '~/components/kit/ui/Button.vue'
 import { mayHaveSession, useAccess } from '../composables/useAccess'
+import { safeRedirectPath } from '../utils/safe-redirect'
 
 /**
  * 登入（P0-05、29 §3、D118）：平台帳號的帳號名稱或 email 加密碼，交給本機密碼提供者
@@ -30,10 +31,9 @@ const passwordSet = computed(() => route.query.passwordSet === '1')
 const recoverCommand = 'specdesk account setup-link <username>'
 const canSubmit = computed(() => identifier.value.trim() !== '' && password.value !== '' && !submitting.value)
 
+/** 登入後回到的頁面：只接受這個 Workbench 自己的路徑（`utils/safe-redirect.ts`），不能變成 open redirect。 */
 function nextPath(): string {
-	const next = typeof route.query.next === 'string' ? route.query.next : '/'
-	// Only same-app paths: never an absolute or protocol-relative URL.
-	return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/login') && !next.startsWith('/setup-password') ? next : '/'
+	return safeRedirectPath(route.query.next, window.location.origin)
 }
 
 async function signIn(): Promise<void> {

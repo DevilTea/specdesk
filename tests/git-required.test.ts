@@ -106,32 +106,14 @@ describe('specdesk dev no longer serves a local checkout (P0-09, D25)', () => {
 		expect(await readdir(root)).toEqual(before)
 		expect(existsSync(home)).toBe(false)
 	}, 90_000)
-
-	it('refuses a --project that is not a slug', () => {
-		const result = spawnSync(process.execPath, [CLI, 'dev', '--project', '../x'], { encoding: 'utf8', timeout: 60_000 })
-		expect(result.status).toBe(2)
-		expect(result.stderr).toContain('--project takes a project slug')
-	}, 90_000)
 })
 
 describe('other commands never need Git', () => {
-	it('lists the members of a Workspace outside a work tree, and discovery selects it', async () => {
+	it('lists the platform accounts from a directory outside a work tree', async () => {
 		const directory = await outsideGit()
-		const root = join(directory, 'design')
-		await writeCurrentWorkspace(root)
 		await writeFile(join(directory, 'note.txt'), 'x')
-		const result = spawnSync(process.execPath, [CLI, 'member', 'list', '--workspace', root], { cwd: directory, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: join(await outsideGit(), 'home') }, timeout: 60_000 })
+		const result = spawnSync(process.execPath, [CLI, 'account', 'list'], { cwd: directory, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: join(await outsideGit(), 'home') }, timeout: 60_000 })
 		expect(result.stderr).not.toContain('workspace.git_required')
 		expect(result.status, result.stderr).toBe(0)
-	}, 120_000)
-
-	it('discovers the .specdesk/ of the current directory without --workspace, outside a work tree, for a command that starts nothing', async () => {
-		const directory = await outsideGit()
-		await writeCurrentWorkspace(join(directory, '.specdesk'))
-		const home = join(await outsideGit(), 'home')
-		const listed = spawnSync(process.execPath, [CLI, 'member', 'list'], { cwd: directory, encoding: 'utf8', env: { ...process.env, SPECDESK_HOME: home }, timeout: 60_000 })
-		expect(listed.stderr).not.toContain('workspace.git_required')
-		expect(listed.status, listed.stderr).toBe(0)
-		expect(listed.stdout).toContain('No roster yet')
 	}, 120_000)
 })

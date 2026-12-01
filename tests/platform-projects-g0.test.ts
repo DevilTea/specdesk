@@ -142,7 +142,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		expect((await p.setup.verify(p.id, p.admin)).workspaceFound).toBe(false)
 		const completed = await p.setup.complete(p.id, p.admin)
 		expect(completed.project).toMatchObject({ phase: 'uninitialized', states: ['uninitialized'] })
-		const registry = createProjectRuntimeRegistry({ dataDirectory: p.home, serverInstanceId: 'server', lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home }) })
+		const registry = createProjectRuntimeRegistry({ dataDirectory: p.home, lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home }) })
 		cleanups.push(() => registry.close())
 		const context = await registry.open(p.id)
 		expect(context.persistence.root).toBe(join(p.layout.clone, 'docs', 'spec'))
@@ -212,7 +212,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		expect(await refusal(third.setup.configure(third.id, { remoteUrl: origin.url }, third.admin))).toMatchObject({ code: 'repository.bound' })
 
 		const platformAdmin = await account(true)
-		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: createProjectRuntimeRegistry({ dataDirectory: first.home, serverInstanceId: 's', lookup: { find: async () => undefined } }), dataDirectory: first.home, writeGate: first.writeGate, hooks: { deleteTables: [deleteProjectRepositoryRows] } })
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: createProjectRuntimeRegistry({ dataDirectory: first.home, lookup: { find: async () => undefined } }), dataDirectory: first.home, writeGate: first.writeGate, hooks: { deleteTables: [deleteProjectRepositoryRows] } })
 		await lifecycle.archive(first.id, platformAdmin)
 		expect(await refusal(third.setup.configure(third.id, { remoteUrl: origin.url }, third.admin))).toMatchObject({ code: 'repository.bound' })
 		// 封存中的專案不能改 G0 設定（D197）。
@@ -361,7 +361,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		await p.setup.setCredential(p.id, { kind: 'none' }, p.admin)
 		await p.setup.verify(p.id, p.admin)
 		const platformAdmin = await account(true)
-		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: createProjectRuntimeRegistry({ dataDirectory: p.home, serverInstanceId: 's', lookup: { find: async () => undefined } }), dataDirectory: p.home, writeGate: p.writeGate, hooks: { deleteTables: [deleteProjectRepositoryRows], holdSetup: (id, run) => p.setup.lock(id, run) } })
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: createProjectRuntimeRegistry({ dataDirectory: p.home, lookup: { find: async () => undefined } }), dataDirectory: p.home, writeGate: p.writeGate, hooks: { deleteTables: [deleteProjectRepositoryRows], holdSetup: (id, run) => p.setup.lock(id, run) } })
 		const order: string[] = []
 		const completing = p.setup.complete(p.id, p.admin).then(() => order.push('complete'), () => order.push('complete refused'))
 		await cloneStarted.promise
@@ -785,7 +785,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		await p.setup.complete(p.id, p.admin)
 		const fetcher = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: true })
 		cleanups.push(() => fetcher.close())
-		const registry = createProjectRuntimeRegistry({ dataDirectory: p.home, serverInstanceId: 's', lookup: { find: async () => undefined } })
+		const registry = createProjectRuntimeRegistry({ dataDirectory: p.home, lookup: { find: async () => undefined } })
 		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: p.home, writeGate: p.writeGate, hooks: { stopFetch: id => fetcher.stopFetch(id), resumeFetch: id => fetcher.resumeFetch(id) } })
 
 		// 遠端前進，fetch 之後 clone 的遠端追蹤分支跟上。
@@ -812,7 +812,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		await p.setup.complete(p.id, p.admin)
 		expect(existsSync(p.layout.clone)).toBe(true)
 		const platformAdmin = await account(true)
-		const registry = createProjectRuntimeRegistry({ dataDirectory: p.home, serverInstanceId: 's', lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home }) })
+		const registry = createProjectRuntimeRegistry({ dataDirectory: p.home, lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home }) })
 		await registry.open(p.id)
 		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: p.home, writeGate: p.writeGate, hooks: { deleteTables: [deleteProjectRepositoryRows] } })
 		await lifecycle.archive(p.id, platformAdmin)
@@ -1038,7 +1038,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		// 封存不是經過這個 lifecycle（例如另一個程序，或重新啟動之前）：fetcher 不知道。
 		const platformAdmin = await account(true)
 		await projects.archive(p.id, platformAdmin)
-		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: createProjectRuntimeRegistry({ dataDirectory: p.home, serverInstanceId: 's', lookup: { find: async () => undefined } }), dataDirectory: p.home, writeGate: p.writeGate, hooks: { stopFetch: id => fetcher.stopFetch(id), deleteTables: [deleteProjectRepositoryRows] } })
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry: createProjectRuntimeRegistry({ dataDirectory: p.home, lookup: { find: async () => undefined } }), dataDirectory: p.home, writeGate: p.writeGate, hooks: { stopFetch: id => fetcher.stopFetch(id), deleteTables: [deleteProjectRepositoryRows] } })
 		let deleted = false
 		const deleting = lifecycle.delete(p.id, { confirmName: p.slug }, platformAdmin).then(() => { deleted = true })
 		await new Promise(resolve => setTimeout(resolve, 200))

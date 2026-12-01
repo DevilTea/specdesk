@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createApp, createRouter, toNodeListener } from 'h3'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import readResourceRoute from '../server/api/resources/[kind]/[key].get'
+import workspaceRoute from '../server/api/projects/[slug]/workspace.get'
 import signInRoute from '../server/api/auth/sign-in.post'
 import projectsPostRoute from '../server/api/projects.post'
 import membersPostRoute from '../server/api/projects/[slug]/members.post'
@@ -22,13 +22,13 @@ import { diagnostics } from '../src/logging/diagnostics'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
-import { resolveSpecdeskHome } from '../src/server/access/store'
+import { resolveSpecdeskHome } from '../src/platform/config'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectService, resetProjectService } from '../src/server/platform-projects'
 import { getTokenService } from '../src/server/platform-tokens'
 import { projectDataLayout } from '../src/server/projects/layout'
-import { closeServerRuntime, startServerRuntime, transitionalProject } from '../src/server/runtime'
+import { closeServerRuntime, startServerRuntime } from '../src/server/runtime'
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, type BareRepository } from './support/g0'
@@ -50,13 +50,13 @@ beforeAll(async () => {
 	database = await createTestDatabase('sqlite')
 	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 	await startPlatformDatabase(database.config)
-	startServerRuntime({ projects: getProjectService, devProject: 'wizard', allowLocalRemotes: true })
+	startServerRuntime({ projects: getProjectService, allowLocalRemotes: true })
 	const app = createApp()
 	app.use(createLoopbackGuardHandler({}))
-	app.use(createAccessGuardHandler(() => transitionalProject().then(project => project.access())))
+	app.use(createAccessGuardHandler())
 	const router = createRouter()
 	router.post('/api/auth/sign-in', signInRoute)
-	router.get('/api/resources/:kind/:key', readResourceRoute)
+	router.get('/api/projects/:slug/workspace', workspaceRoute)
 	router.post('/api/projects', projectsPostRoute)
 	router.post('/api/projects/:slug/members', membersPostRoute)
 	router.get('/api/projects/:slug/repository', repositoryGetRoute)
@@ -105,15 +105,16 @@ async function project(slug: string) {
 }
 
 describe('the G0 routes (P0-09)', () => {
-	it('walk the wizard: remote, credential, verify, clone; the routes not yet scoped per project say "not set up" until then', async () => {
+	it('walk the wizard: remote, credential, verify, clone; the project\'s content routes say "not set up" until then', async () => {
 		await project('wizard')
-		// 設定中：cookie 和 bearer 都回 409 project.not_configured（29 §8）。
-		const early = await call('GET', '/api/resources/workspace/workspace', adminHeaders)
+		// 設定中：專案的內容回 409 project.not_configured（29 §8）。
+		const early = await call('GET', '/api/projects/wizard/workspace', adminHeaders)
 		expect(early.status, early.text).toBe(409)
 		expect(early.json.code).toBe('project.not_configured')
-		const bearer = await call('GET', '/api/resources/workspace/workspace', { authorization: 'Bearer specdesk_t_aaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
-		expect(bearer.status, bearer.text).toBe(409)
-		expect(bearer.json.code).toBe('project.not_configured')
+		// 沒有有效 token 的人先被驗證擋下，看不出專案還在設定中。
+		const bearer = await call('GET', '/api/projects/wizard/workspace', { authorization: 'Bearer specdesk_t_aaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
+		expect(bearer.status, bearer.text).toBe(401)
+		expect(bearer.json.code).toBe('auth.invalid_credential')
 		// 專案的 MCP 端點先驗證 token（P0-17）：沒有有效 token 的人看不出專案還在設定中。有效 token 的「尚未設定」見
 		// tests/platform-projects-mcp.test.ts。
 		const mcp = await call('POST', '/projects/wizard/mcp', { 'authorization': 'Bearer specdesk_t_aaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, '{}')
@@ -132,10 +133,10 @@ describe('the G0 routes (P0-09)', () => {
 		const cloned = await call('POST', '/api/projects/wizard/repository/clone', adminHeaders)
 		expect(cloned.status, cloned.text).toBe(200)
 		expect(cloned.json).toMatchObject({ project: { phase: 'ready' }, repository: { remoteUrl: remote.url, workspacePath: '.specdesk' } })
-		// G0 完成：還沒有依專案區分的路由開始服務這個專案。
-		const read = await call('GET', '/api/resources/workspace/workspace', adminHeaders)
+		// G0 完成：專案的內容讀得到了，預設分支上已經有 Workspace。
+		const read = await call('GET', '/api/projects/wizard/workspace', adminHeaders)
 		expect(read.status, read.text).toBe(200)
-		expect(read.json).toMatchObject({ kind: 'workspace', inspection: { state: 'current' } })
+		expect(read.json).toMatchObject({ phase: 'ready', branch: 'main', read: { state: 'valid' } })
 	})
 
 	it('accept only a project administrator\'s cookie session', async () => {

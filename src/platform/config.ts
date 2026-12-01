@@ -190,7 +190,7 @@ export function trimOneTrailingNewline(text: string): string {
 }
 
 /**
- * `SPECDESK_HOME`：沒有設定時是 `~/.specdesk`。CLI 的名冊指令只需要資料目錄，直接用這個函式；
+ * `SPECDESK_HOME`：沒有設定時是 `~/.specdesk`。只需要資料目錄的地方直接用這個函式；
  * 完整的平台設定也用它決定 `home`。
  */
 export function resolveSpecdeskHome(env: Env = process.env): string {

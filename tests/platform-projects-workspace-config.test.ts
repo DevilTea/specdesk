@@ -113,9 +113,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		const policyChanges: string[] = []
 		const registry = createProjectRuntimeRegistry({
 			dataDirectory: home,
-			serverInstanceId: 'test',
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
-			projectService: async () => projects,
 			extensions: [{ name: 'change-sets', open: context => holder.changeSets!.extension.open(context) }],
 		})
 		const fetcher = createProjectFetcher({

@@ -6,23 +6,23 @@ import { join } from 'node:path'
 
 import { withPlatformProjects } from '../../src/cli/platform-database'
 import { provisionToken } from './access'
-import { createPasswordAccount, provisionAccount, signIn, type TestAccount } from './accounts'
+import { createPasswordAccount, signIn, type TestAccount } from './accounts'
 import { createG0Project, type G0Project } from './g0'
 
 export type WorkbenchServer = Readonly<{
 	origin: string
 	/** 專案 clone 裡的 Workspace（P0-09：伺服器自己從遠端 clone，`$home/projects/<id>/clone/.specdesk`）。 */
 	workspaceRoot: string
-	/** 伺服器的專案（G0 已經完成），還沒有依專案區分的路由服務它（`SPECDESK_DEV_PROJECT`）。 */
+	/** 伺服器的專案（G0 已經完成），`account` 是它唯一的專案管理。 */
 	project: G0Project
 	/**
-	 * 這個伺服器自己的 `SPECDESK_HOME`（名冊、平台資料庫、實例守衛）。每個伺服器各用一個：同一個資料目錄只能有
+	 * 這個伺服器自己的 `SPECDESK_HOME`（平台資料庫、實例守衛、專案的 clone）。每個伺服器各用一個：同一個資料目錄只能有
 	 * 一個實例（D191），並行的測試檔不能共用測試的 `SPECDESK_HOME`。
 	 */
 	home: string
 	/** 這位 Owner 自己的個人 token（P0-07，平台資料庫裡的專案 token）。 */
 	token: string
-	/** 這位 Owner 連結的平台帳號（P0-05），可以再登入一次拿新的 session。 */
+	/** 這位 Owner 的平台帳號（P0-05），可以再登入一次拿新的 session。 */
 	account: TestAccount
 	/** That Owner's Workbench session cookie, for browsers and Workbench-only routes such as resolve. */
 	cookie: Readonly<{ name: string; value: string }>
@@ -56,8 +56,8 @@ export async function freePort(): Promise<number> {
 /**
  * Starts the built Nitro server (`.output/server/index.mjs`, produced by `pnpm build`) for a project
  * whose repository holds the fixture Workspace. P0-09：伺服器一律自己 clone（D25），所以先做一個本機的 bare repo
- * （D26），在這個伺服器的資料目錄和平台資料庫裡建立專案、走完 G0，再啟動伺服器，用 `SPECDESK_DEV_PROJECT` 指定
- * 還沒有依專案區分的路由服務的專案。`prepare`, when given, changes the clone's Workspace before the server starts.
+ * （D26），在這個伺服器的資料目錄和平台資料庫裡建立專案、走完 G0，再啟動伺服器。`prepare`, when given, changes the
+ * clone's Workspace before the server starts.
  */
 export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void> }> = {}): Promise<WorkbenchServer> {
 	const home = await mkdtemp(join(tmpdir(), 'specdesk-browser-home-'))
@@ -77,9 +77,9 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 			prepare: workTree => cp(WORKBENCH_FIXTURE_WORKSPACE, join(workTree, '.specdesk'), { recursive: true }),
 		}))
 		await options.prepare?.(project.workspaceRoot)
-		account = await provisionAccount(project.workspaceRoot, { nickname: 'tester', preset: 'owner', home, existing: owner, project: false })
+		account = { ...owner, nickname: 'tester' }
 		// 同一個人的個人 token（P0-07）：照他在專案裡的職責。
-		token = await provisionToken(project.workspaceRoot, { nickname: 'tester', kind: 'human', accountId: account.id }, { home })
+		token = await provisionToken(project.workspaceRoot, { nickname: 'tester', accountId: account.id }, { home })
 	}
 	catch (error) {
 		await project?.remote.dispose()
@@ -102,7 +102,6 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 				PORT: String(port),
 				NITRO_HOST: '127.0.0.1',
 				NITRO_PORT: String(port),
-				SPECDESK_DEV_PROJECT: g0.slug,
 				// 測試的遠端是本機的 bare repo（D26）；這個設定預設關閉。
 				SPECDESK_ALLOW_LOCAL_REMOTES: 'true',
 				SPECDESK_HOME: home,

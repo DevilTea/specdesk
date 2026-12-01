@@ -12,18 +12,10 @@
     "listSeparator": "、",
     "clauseSeparator": "，"
   },
-  "workbench": {
-    "errors": {
-      "title": "無法載入 Workbench 資料",
-      "workspaceUnavailable": "此 Workspace 無法使用。",
-      "workspaceReadFailed": "無法讀取 Workspace。"
-    }
-  },
   "nav": {
     "overview": "總覽",
     "workspace": "Workspace",
-    "accessPresets": "存取預設集",
-    "workspacePages": "Workspace 頁面"
+    "projects": "專案"
   },
   "shell": {
     "search": "搜尋或前往…",
@@ -55,25 +47,8 @@
     "unreachableHint": "請確認 specdesk dev 仍在執行。尚未儲存的編輯會保留在此頁。",
     "reconnecting": "正在重新連線…"
   },
-  "authoring": {
-    "access": {
-      "device": "編輯需要至少 1280px 寬的視窗。",
-      "unsupported": "此版本的 specdesk 不支援這個 Workspace 的格式，因此無法編輯。"
-    }
-  },
   "overview": {
-    "title": "總覽",
-    "notMember": {
-      "title": "你還不是這個專案的成員",
-      "description": "你已經以 {username} 登入，但這個帳號還不是這個專案的成員，所以看不到內容。請專案管理把你加進專案，例如執行 {command}。"
-    }
-  },
-  "workspaceMenu": {
-    "label": "Workspace",
-    "local": "本機 Workspace",
-    "copyRevision": "複製 Workspace 修訂版本",
-    "copied": "已複製",
-    "copyFailed": "無法複製到剪貼簿。"
+    "title": "總覽"
   },
   "palette": {
     "goTo": "前往",
@@ -87,7 +62,7 @@
     "description": "在欄位中輸入時，單鍵快捷鍵不會作用。",
     "singleKeyOff": "單鍵快捷鍵已關閉，可在 Workbench 偏好設定中開啟。",
     "search": "搜尋或前往",
-    "goTo": "前往總覽、Views、UX Flows 或 Reviews",
+    "goTo": "前往專案",
     "toggleSidebar": "切換側邊欄",
     "toggleTheme": "切換 Workbench 主題",
     "landmarks": "在區域間移動",
@@ -139,243 +114,14 @@
       },
       "tooLong": "密碼最多 {count} 個字元。"
     },
-    "kind": {
-      "human": "人員",
-      "agent": "Agent"
-    },
     "chip": {
-      "label": "已以 {nickname}（{kind}，{label}）登入",
-      "members": "成員",
       "signOut": "登出",
       "signedOut": "已登出。",
-      "notMember": "不是成員",
-      "accountLabel": "已以 {username} 登入，不是這個專案的成員"
-    },
-    "members": {
-      "title": "成員",
-      "subtitle": "誰能開啟這個 Workspace，以及各自持有哪些權限鍵。",
-      "actionsColumn": "操作",
-      "rosterLabel": "名冊 {hint}",
-      "rosterHelp": "儲存在這台主機上，不會進入 Workspace 或 Git。",
-      "add": "新增成員",
-      "addTitle": "新增成員",
-      "addDescription": "把人員連結到他的平台帳號，對方就能登入；Agent 則給一個 Token。",
-      "nicknameLabel": "暱稱",
-      "nicknameHelp": "小寫英文字母、數字、句點、底線與連字號，最多 32 個字元。",
-      "kindLabel": "類型",
-      "kindHelp": "建立後無法變更。Agent 永遠不會持有僅限人員的權限鍵。",
-      "added": "已新增 {nickname}。",
-      "you": "你",
-      "remove": "移除",
-      "removeTitle": "要移除 {nickname} 嗎？",
-      "removeDescription": "對方的 Token 會立即失效。對方寫下的紀錄仍保留名稱。",
-      "removed": "已移除 {nickname}。",
-      "actionsLabel": "{nickname} 的操作",
-      "createToken": "建立 Token",
-      "columns": {
-        "member": "成員",
-        "kind": "類型",
-        "label": "權限",
-        "keys": "權限鍵",
-        "tokens": "Token",
-        "account": "帳號"
-      },
-      "errorTitle": "無法更新名冊",
-      "adminOriginTitle": "這個網址無法管理名冊",
-      "editAccess": "編輯權限",
-      "editAccessFor": "編輯 {nickname} 的權限",
-      "editTitle": "編輯 {nickname} 的權限",
-      "editDescription": "重新命名這位成員，或變更其權限鍵。變更會在其下一次請求時生效。",
-      "updated": "已更新 {nickname}。",
-      "save": "儲存",
-      "unheldTitle": "有 {n} 個權限鍵沒有任何人員持有 | 有 {n} 個權限鍵沒有任何人員持有",
-      "unheldDescription": "目前沒有任何人員持有這些權限鍵，在有人獲得之前，沒有人能在 Workbench 中使用它們。",
-      "unheldAction": "開啟你的權限鍵清單",
-      "unheldPresetsAction": "開啟存取預設集",
-      "accountLabel": "平台帳號",
-      "accountHelp": "這個人登入用的帳號名稱，登入後以這個成員的權限鍵操作。可以先留空，之後再連結。",
-      "accountNone": "未連結",
-      "accountDeactivated": "已停用"
-    },
-    "presets": {
-      "title": "存取預設集",
-      "subtitle": "具名的權限鍵組合。每位成員會由權限鍵相符的預設集標示。",
-      "fileHelp": "儲存在 {file}，並透過 Git 共用。成員與其權限鍵則保留在各自的主機上。",
-      "add": "新增預設集",
-      "addTitle": "新增預設集",
-      "addDescription": "為一組權限鍵命名。新增預設集不會變更任何成員的權限鍵。",
-      "editTitle": "編輯 {name}",
-      "editDescription": "重新命名預設集，或變更其權限鍵。成員的權限鍵不會改變，只有標示會改變。",
-      "viewTitle": "{name} 的權限鍵",
-      "viewDescription": "這個預設集持有的權限鍵。",
-      "nameLabel": "名稱",
-      "nameHelp": "最多 40 個字元，各處都會照原樣顯示。",
-      "nameProblem": {
-        "empty": "請輸入名稱。",
-        "tooLong": "最多只能使用 40 個字元。",
-        "control": "請移除控制字元或不可見的格式字元。",
-        "custom": "這個名稱保留給不符合任何預設集的成員（顯示為「自訂」），預設集不能使用。",
-        "taken": "已有另一個預設集名為 {name}。"
-      },
-      "duplicate": "{name} 已持有完全相同的權限鍵。任兩個預設集都不能相同。",
-      "removedWhileEditing": "{name} 已在這段期間從存取預設集中移除，因此無法儲存這些變更。若要保留，請取消後新增預設集。",
-      "save": "儲存",
-      "saved": "已儲存 {name}。",
-      "added": "已新增 {name}。",
-      "deleted": "已刪除 {name}。",
-      "deletedMeanwhile": "{name} 已從存取預設集中移除。",
-      "reordered": "已儲存順序。",
-      "errorTitle": "無法儲存存取預設集",
-      "loadError": "無法載入存取預設集",
-      "columns": {
-        "name": "預設集",
-        "keys": "權限鍵",
-        "members": "這台主機上"
-      },
-      "memberCount": "沒有成員 | {n} 位成員 | {n} 位成員",
-      "countUnavailable": {
-        "key": "需要 members.manage 才能計算這台主機上的成員。",
-        "origin": "只有在伺服器主機的本機迴路網址或 HTTPS 網址上，才能計算這台主機上的成員。",
-        "error": "無法讀取這台主機的成員名單。"
-      },
-      "unknownKeys": "未知的權限鍵",
-      "unknownKeysHelp": "持有這個版本的 specdesk 不認得的 {keys}，因此不會標示任何成員。",
-      "actionsLabel": "{name} 的操作",
-      "edit": "編輯",
-      "moveUp": "上移",
-      "moveDown": "下移",
-      "delete": "刪除",
-      "deleteTitle": "要刪除 {name} 嗎？",
-      "deleteDescription": "成員會保留其權限鍵。在每台主機上，原本由它標示的成員會改由其他相符的預設集標示，或標示為「自訂」。",
-      "deleteCount": "它在這台主機上沒有標示任何成員。 | 它在這台主機上標示 {n} 位成員。 | 它在這台主機上標示 {n} 位成員。",
-      "deleteConfirm": "刪除預設集",
-      "empty": "沒有任何預設集，所有成員都標示為「自訂」。",
-      "missingTitle": "這個 Workspace 沒有存取預設集檔案",
-      "missingDescription": "沒有預設集可標示成員，因此所有成員都標示為「自訂」。新增預設集時會建立 {file}。",
-      "unparsableTitle": "存取預設集檔案不是有效的 JSON",
-      "unparsableDescription": "檔案中可能留有 Git 合併衝突標記。修正之前，沒有預設集會標示成員。在這裡儲存會取代整個檔案。",
-      "useBuiltIns": "從內建預設集開始",
-      "usedBuiltIns": "已儲存內建預設集。",
-      "issuesTitle": "存取預設集檔案有問題",
-      "issuesHelp": "在這裡儲存會以下方列出的預設集重寫整個檔案。",
-      "followUp": {
-        "held": "這台主機上沒有成員持有 {name} 原本的權限鍵。 | 這台主機上有 {n} 位成員持有 {name} 原本的權限鍵。 | 這台主機上有 {n} 位成員持有 {name} 原本的權限鍵。",
-        "kept": "他們的權限鍵沒有改變，因此這個預設集不再標示他們。",
-        "uncounted": "持有 {name} 原本權限鍵的成員會保留這些權限鍵。要在這個網址上計算這台主機上的這些成員，需要 members.manage。",
-        "update": "同時更新這些成員"
-      },
-      "update": {
-        "title": "更新這台主機上的成員",
-        "description": "把 {name} 的新權限鍵給予持有其原本權限鍵的成員。其他主機上的成員不會改變。",
-        "grant": "取得 {keys}",
-        "revoke": "失去 {keys}",
-        "agentNote": "Agent 不會取得僅限人員的權限鍵。",
-        "nothing": "這些成員已持有新的權限鍵。",
-        "confirm": "更新成員",
-        "done": "已更新 {n} 位成員。 | 已更新 {n} 位成員。",
-        "errorTitle": "部分成員未更新"
-      }
-    },
-    "tokens": {
-      "title": "Token",
-      "empty": "沒有有效的 Token。",
-      "createTitle": "為 {nickname} 建立 Token",
-      "createDescription": "MCP 用戶端與指令碼會以 Bearer Token 傳送它，並依成員目前的權限鍵運作。",
-      "labelLabel": "標籤",
-      "labelPlaceholder": "例如「筆電」或「CI」",
-      "expiresLabel": "到期",
-      "expires90": "90 天後",
-      "expires30": "30 天後",
-      "expiresNever": "永不",
-      "revealTitle": "請立即複製此 Token",
-      "revealDescription": "它只會顯示一次。請存放在 SPECDESK_MCP_TOKEN 等環境變數中，切勿提交到版本庫。",
-      "mcpHint": "在 MCP 用戶端設定中，傳送標頭 Authorization: Bearer 加上這個 Token。",
-      "copy": "複製",
-      "copied": "已複製。",
-      "copyFailed": "無法複製，請選取文字後手動複製。",
-      "revoke": "撤銷",
-      "revokeLabel": "撤銷 Token {id}",
-      "revoked": "已撤銷 Token {id}。",
-      "never": "永不",
-      "unused": "尚未使用",
-      "columns": {
-        "token": "Token",
-        "member": "成員",
-        "label": "標籤",
-        "expires": "到期",
-        "lastUsed": "最後使用"
-      }
-    },
-    "label": {
-      "custom": "自訂"
-    },
-    "keys": {
-      "resultingLabel": "權限",
-      "count": "沒有權限鍵 | {n} 個權限鍵 | {n} 個權限鍵",
-      "startFromPreset": "從預設集開始",
-      "applied": "已從 {preset} 開始。",
-      "appliedAgent": "已從 {preset} 開始，但不含 {keys}：Agent 不能持有僅限人員的權限鍵。",
-      "manageWarningTitle": "這位成員可以授予所有權限鍵",
-      "manageWarningPresetTitle": "套用這個預設集的成員可以授予所有權限鍵",
-      "manageWarning": "持有 members.manage 的成員可以把任何權限鍵授予任何成員（包括自己），即使是自己沒有的權限鍵。",
-      "humanOnly": "僅限人員",
-      "humanOnlyAgent": "Agent 不能持有這個權限鍵。",
-      "missing": "還需要 {keys}",
-      "unknownTitle": "這個版本的 specdesk 不認得的權限鍵",
-      "unknownHelp": "它們會原樣保留，但不授予任何權限。從預設集開始時也會保留。",
-      "unknownHelpPreset": "它們會原樣保留。預設集持有這類權限鍵時，不會標示任何成員。",
-      "gap": "{key} 需要 {keys}。",
-      "gapBadge": "缺少必要權限鍵",
-      "domain": {
-        "workspace": "Workspace",
-        "product_kit": "Product Kit",
-        "reviews": "Review",
-        "decisions": "Decision",
-        "views": "View",
-        "flows": "UX Flow",
-        "locales": "Locale",
-        "assets": "Asset",
-        "settings": "設定",
-        "evidence": "Evidence",
-        "handoff": "Handoff",
-        "locks": "編輯鎖定",
-        "presets": "存取預設集",
-        "members": "成員"
-      },
-      "description": {
-        "workspace_read": "開啟 Workspace：View、UX Flow、Locale、Asset、Evidence 與預覽。",
-        "product_kit_source_read": "瀏覽 Product Kit 原始碼、建置輸出與建置記錄。",
-        "reviews_write": "建立 Review 討論串、回覆、重新錨定與釘選，並編輯或撤回自己的討論串。",
-        "reviews_submit": "將 Review 討論串送出為待審核，並重新開啟討論串。",
-        "reviews_promote": "將 Review 提升為 Decision。",
-        "reviews_resolve": "在 Workbench 中將 Review 討論串標記為已解決。",
-        "decisions_decide": "在 Workbench 中對 View Spec 內的 Decision 做出決定。",
-        "views_write": "建立與編輯 View。",
-        "flows_write": "建立與編輯 UX Flow。",
-        "locales_write": "建立與編輯 Locale。",
-        "assets_write": "新增與取代 Asset。",
-        "settings_write": "變更 Workspace 設定。",
-        "product_kit_write": "變更 Adapter 設定、樣式、主題、登錄表與 Product Kit 建置。",
-        "product_kit_compose": "變更設計系統，以及 Workspace 使用哪些 Adapter 與其順序。",
-        "evidence_capture": "擷取正式 Evidence。",
-        "handoff_export": "匯出 Handoff。",
-        "locks_force_release": "解除其他成員的編輯鎖定。",
-        "presets_manage": "編輯存取預設集。",
-        "members_manage": "管理成員、成員的 Token 和平台帳號的連結。"
-      }
-    },
-    "requiresKey": "需要權限鍵 {key}。"
-  },
-  "firstRun": {
-    "connect": {
-      "title": "連接你的 Agent",
-      "body": "把這個 MCP 端點加入 Agent 的 MCP 設定。",
-      "token": "端點需要成員 Token。請在終端機中加入 Agent 並建立它的 Token："
-    },
-    "copyEndpoint": "複製 MCP 端點",
-    "copyCommand": "複製指令",
-    "copied": "已複製",
-    "copyFailed": "無法複製，請直接選取文字複製。"
+      "accountLabel": "已以 {name}（{username}）登入",
+      "admin": "平台管理員",
+      "account": "平台帳號",
+      "signOutFailed": "無法登出，你仍然是登入狀態。請再試一次。"
+    }
   },
   "a11y": {
     "notification": "通知",
@@ -383,41 +129,21 @@
   },
   "errorPage": {
     "title": "發生問題",
-    "description": "Workbench 發生未預期的錯誤。請回到總覽後再試一次。",
+    "description": "Workbench 發生未預期的錯誤。請回到專案清單後再試一次。",
     "notFoundTitle": "找不到頁面",
     "notFoundDescription": "Workbench 中沒有這個頁面：",
-    "home": "前往總覽"
+    "home": "前往專案"
   },
   "diagnostics": {
     "access": {
-      "invalid_expiry": "到期時間無效。",
-      "invalid_kind": "成員類型必須是人員或 Agent。",
-      "invalid_label": "標籤無效。",
-      "invalid_nickname": "暱稱只能使用小寫字母、數字與連字號。",
       "invalid_keys": "這些權限鍵無效。",
-      "key_human_only": "Agent 不能持有僅限人員的權限鍵。",
       "key_requires": "這些權限鍵需要成員尚未持有的其他權限鍵。",
-      "kind_immutable": "成員類型建立後無法變更。",
-      "last_manager": "至少要有一位人員保有管理成員的權限。",
-      "lock_busy": "成員名單正忙碌中，請稍後再試。",
-      "member_not_found": "沒有這位成員。",
-      "nickname_taken": "這個暱稱已在此 Workspace 中使用。",
-      "token_not_found": "這個 Token 不存在或已撤銷。",
       "unknown_key": "這個版本的 specdesk 沒有這個權限鍵。",
       "preset_duplicate": "兩個存取預設集的權限鍵會完全相同，每個預設集都需要不同的權限鍵組合。",
       "preset_name_taken": "已有另一個存取預設集使用這個名稱。",
       "preset_name_invalid": "預設集名稱需為 1 到 40 個字元，不能含控制字元或不可見的格式字元，且不能與「自訂」標籤同名。",
       "preset_id_invalid": "預設集 ID 只能使用小寫字母、數字與單一連字號。",
-      "preset_keys_unordered": "這個預設集的權限鍵排列順序不正確。",
-      "presets_missing": "這個 Workspace 沒有存取預設集檔案，因此所有成員都標示為「自訂」。儲存預設集即會建立此檔案。",
-      "roster_missing": "這個 Workspace 還沒有成員名單。",
-      "store_invalid": "成員名單檔案已損壞。",
-      "admin_origin_rejected": "成員與 Token 只能在伺服器主機的本機迴路網址或 HTTPS 網址上管理，不會透過網路上未加密的 HTTP 進行。請改用上述網址，或在主機上使用 specdesk member 與 specdesk token 指令。",
-      "account_linked": "這個平台帳號已經連結到這個 Workspace 的另一位成員。",
-      "account_human_only": "只有人員可以連結平台帳號，Agent 使用 Token。",
-      "account_not_found": "沒有這個帳號名稱的平台帳號。",
-      "invite_human_only": "登入連結只能給人員使用。請改為 Agent 建立 Token。",
-      "session_not_found": "這個工作階段不存在或已結束。"
+      "preset_keys_unordered": "這個預設集的權限鍵排列順序不正確。"
     },
     "auth": {
       "invalid_credential": "你的登入或 Token 無效，請重新登入。",
@@ -427,9 +153,6 @@
       "invalid_credentials": "帳號名稱或密碼不正確。",
       "provider_unavailable": "這台伺服器沒有啟用這種登入方式。",
       "busy": "伺服器正忙著驗證密碼，請稍後再試。"
-    },
-    "resource": {
-      "locked": "目前有其他人正在編輯這項內容。"
     },
     "persistence": {
       "busy": "Workspace 正忙碌中，沒有任何變更，請再試一次。",
@@ -514,14 +237,8 @@
       "archive_not_long_lived": "歸檔分支要是長期分支。",
       "module_disabled": "這個專案沒有啟用那個模組。"
     },
-    "events": {
-      "stream_limit": "這個瀏覽器的即時更新連線數已達上限。此分頁改為定期檢查變更。"
-    },
     "review": {
       "message_body_empty": "請先輸入訊息。"
-    },
-    "lease": {
-      "invalid_resources": "鎖定請求沒有指定有效的資源。"
     },
     "reference": {
       "invalid_absolute_uri": "請使用完整網址，例如 https://example.com/spec。"
@@ -727,12 +444,9 @@
     "generic": "發生問題，請查看詳細資訊。",
     "access": "成員名單拒絕了這項變更。",
     "auth": "你的登入身分無法執行此操作。",
-    "events": "目前無法使用即時更新。",
     "identity": "識別碼無效。",
-    "lease": "無法取得編輯鎖定。",
     "persistence": "無法讀取或寫入 Workspace 檔案。",
     "request": "伺服器拒絕了這個請求。",
-    "resource": "這項資源目前無法使用。",
     "review": "無法更新 Review。",
     "schema": "有值的格式不正確。",
     "transport": "無法傳送請求。",
@@ -754,5 +468,40 @@
     "merge": "無法 merge 這個變更集。",
     "branch_merge": "無法執行分支合併。",
     "branch": "無法建立長期分支。"
+  },
+  "projects": {
+    "title": "專案",
+    "subtitle": "你是成員的專案。",
+    "loadError": "無法載入你的專案。",
+    "empty": {
+      "title": "還沒有專案",
+      "description": "你還不是任何專案的成員。請專案管理把你加進專案，或請平台管理員建立專案。"
+    },
+    "state": {
+      "setup": "設定中",
+      "uninitialized": "未初始化",
+      "ready": "正常",
+      "credentials_failed": "認證失效",
+      "archived": "已封存",
+      "deleted": "已刪除"
+    },
+    "unmanaged": "沒有人管理"
+  },
+  "project": {
+    "loadError": "無法載入這個專案。",
+    "notFound": {
+      "title": "找不到專案",
+      "description": "這個專案不存在、已經刪除，或你不是它的成員。"
+    },
+    "notMember": {
+      "title": "你不是這個專案的成員",
+      "description": "你是平台管理員，看得到這個專案存在，但看不到它的內容。"
+    },
+    "summary": "專案摘要",
+    "slug": "slug",
+    "roles": "你的職責",
+    "permissions": "你的權限",
+    "noPermissions": "除了讀取這個專案，你沒有其他權限。",
+    "roleCount": "{n} 個職責 | {n} 個職責"
   }
 }
