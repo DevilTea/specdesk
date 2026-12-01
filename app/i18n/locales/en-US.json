@@ -10,12 +10,21 @@
     "editOnDesktop": "Edit on desktop",
     "details": "Details",
     "listSeparator": ", ",
-    "clauseSeparator": ", "
+    "clauseSeparator": ", ",
+    "copy": "Copy",
+    "copied": "Copied.",
+    "copyFailed": "Could not copy. Select the text and copy it yourself.",
+    "loading": "Loading…",
+    "save": "Save"
   },
   "nav": {
     "overview": "Overview",
     "workspace": "Workspace",
-    "projects": "Projects"
+    "projects": "Projects",
+    "admin": "Platform administration",
+    "adminAccounts": "Accounts",
+    "adminProjects": "All projects",
+    "adminSettings": "Platform settings"
   },
   "shell": {
     "search": "Search or jump to…",
@@ -490,7 +499,8 @@
       "archived": "Archived",
       "deleted": "Deleted"
     },
-    "unmanaged": "No administrator"
+    "unmanaged": "No administrator",
+    "create": "Create project"
   },
   "project": {
     "loadError": "Could not load this project.",
@@ -500,13 +510,493 @@
     },
     "notMember": {
       "title": "You are not a member of this project",
-      "description": "As a platform administrator you can see that the project exists, but not its content."
+      "description": "As a platform administrator you can see that the project exists, but not its content.",
+      "claim": "Make me a project administrator",
+      "claimed": "You are now a project administrator of this project.",
+      "claimFailed": "Could not make you a project administrator.",
+      "archivedDescription": "The project is archived, so nobody can be added to it. As a platform administrator you can unarchive it first."
     },
     "summary": "Project summary",
     "slug": "Slug",
     "roles": "Your roles",
     "permissions": "Your permissions",
     "noPermissions": "You have no permissions beyond reading this project.",
-    "roleCount": "{n} role | {n} roles"
+    "roleCount": "{n} role | {n} roles",
+    "tabs": {
+      "label": "Project pages",
+      "overview": "Overview",
+      "setup": "Setup",
+      "connection": "Connection",
+      "members": "Members",
+      "roles": "Roles",
+      "tokens": "My tokens",
+      "settings": "Project settings"
+    },
+    "banner": {
+      "archivedTitle": "This project is archived",
+      "archived": "What you see is the content as it was when the project was archived. It is read-only until a project administrator or a platform administrator unarchives it.",
+      "credentialsFailedTitle": "The Git credential stopped working",
+      "credentialsFailed": "Writing and merging are paused until a project administrator updates the credential.",
+      "credentialsFailedAdmin": "Writing and merging are paused. Update the credential in the connection settings and verify it again.",
+      "openConnection": "Open connection settings",
+      "tokenExpiringTitle": "The HTTPS token of this project expires in {n} day | The HTTPS token of this project expires in {n} days",
+      "tokenExpiredTitle": "The HTTPS token of this project has expired",
+      "tokenExpiry": "Expiry date: {date}. Replace it with a new token in the connection settings before it stops working.",
+      "credentialsFailedArchived": "The project is archived, so the credential cannot be updated now. Unarchive the project first, then update the credential in the connection settings.",
+      "credentialsFailedArchivedMember": "The Git credential stopped working. The project is archived, so nothing is written or merged until it is unarchived."
+    }
+  },
+  "permissions": {
+    "category": "Category",
+    "action": {
+      "write": "Write",
+      "approve": "Approve",
+      "finalize": "Finalize"
+    }
+  },
+  "members": {
+    "title": "Members",
+    "subtitle": "Who can work in this project, and with which roles.",
+    "loadError": "Could not load the members.",
+    "inactive": "Account deactivated",
+    "noRoles": "No roles",
+    "rolesLegend": "Roles",
+    "add": {
+      "open": "Add member",
+      "title": "Add a member",
+      "description": "Type the account's full username. Ask a platform administrator if you are not sure of it.",
+      "username": "Username",
+      "usernameHelp": "The exact username, as the person signs in with it.",
+      "submit": "Add",
+      "done": "Added {name}.",
+      "failed": "Could not add the member."
+    },
+    "edit": {
+      "open": "Roles",
+      "title": "Roles of {name}",
+      "description": "The member's permissions are the union of these roles.",
+      "done": "Updated the roles of {name}.",
+      "failed": "Could not change the roles."
+    },
+    "tokens": {
+      "open": "Show tokens",
+      "title": "Active tokens of {name}",
+      "description": "As a project administrator you can revoke a member's token. You cannot create or change it.",
+      "none": "No active tokens.",
+      "loadFailed": "Could not load the member's tokens.",
+      "revoked": "Revoked {name}.",
+      "revokeFailed": "Could not revoke the token."
+    },
+    "remove": {
+      "open": "Remove",
+      "title": "Remove {name} from this project?",
+      "description": "The member loses access at once. Their tokens for this project stop working.",
+      "affected": "These tokens stop working",
+      "submit": "Remove member",
+      "done": "Removed {name}.",
+      "failed": "Could not remove the member.",
+      "listFailed": "Could not list the member's tokens. Removing waits until they are listed."
+    }
+  },
+  "roles": {
+    "title": "Roles",
+    "subtitle": "Each role is a set of permission keys and writing guidance. A member's permissions are the union of their roles.",
+    "loadError": "Could not load the roles.",
+    "noPermissions": "No permission keys.",
+    "form": {
+      "openCreate": "New role",
+      "openEdit": "Edit",
+      "createTitle": "New role",
+      "editTitle": "Edit role",
+      "description": "Templates are only a starting point: a role made from one changes only when you change it.",
+      "template": "Start from a template",
+      "templateHelp": "Fills in the template's name and permission keys, which you can still change.",
+      "noTemplate": "No template",
+      "name": "Name",
+      "permissions": "Permission keys",
+      "guidance": "Writing guidance",
+      "guidanceHelp": "What a person or an Agent with this role should keep in mind while writing.",
+      "created": "Created the role {name}.",
+      "updated": "Saved the role {name}.",
+      "createFailed": "Could not create the role.",
+      "updateFailed": "Could not save the role."
+    },
+    "delete": {
+      "open": "Delete",
+      "title": "Delete the role {name}?",
+      "description": "Members holding it lose its permissions at once.",
+      "submit": "Delete role",
+      "done": "Deleted the role {name}.",
+      "failed": "Could not delete the role."
+    }
+  },
+  "tokens": {
+    "title": "My tokens",
+    "subtitle": "A token acts for you in this project: an Agent token for your MCP client, a personal token for your own scripts and CI.",
+    "loadError": "Could not load your tokens.",
+    "empty": "You have no tokens in this project yet.",
+    "expires": "Expires {date}",
+    "lastUsed": "last used {date}",
+    "neverUsed": "never used",
+    "type": {
+      "agent": "Agent token",
+      "personal": "Personal token"
+    },
+    "status": {
+      "active": "Active",
+      "expired": "Expired",
+      "revoked": "Revoked",
+      "inactive": "Not in effect",
+      "over_lifetime": "Over the maximum lifetime"
+    },
+    "policy": {
+      "maxLifetime": "A token lives at most {n} day on this platform. | A token lives at most {n} days on this platform.",
+      "elevatedAllowed": "Personal tokens may carry approve, finalize, merge, branch and project administration permissions when you choose them.",
+      "deniedBy": {
+        "platform": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions: the platform settings forbid it.",
+        "workspace": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions: the Workspace settings of this project forbid it.",
+        "workspace_unreadable": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions for now: the Workspace settings on the default branch are unreadable or invalid, so they are treated as forbidding it."
+      }
+    },
+    "create": {
+      "open": "New token",
+      "title": "New token",
+      "description": "The token is shown once, right after you create it.",
+      "name": "Name",
+      "nameHelp": "Shown with your name wherever the token acts, for example \"Claude Code on my laptop\".",
+      "type": "Type",
+      "agentHelp": "For your MCP client. It never approves, finalizes or merges.",
+      "personalHelp": "For your own scripts and CI. It acts as you.",
+      "roles": "Act for these roles only",
+      "rolesHelp": "Leave all unchecked to act for all your roles.",
+      "days": "Valid for (days)",
+      "daysHelp": "At most {n} day. | At most {n} days.",
+      "daysInvalid": "Choose 1 to {n} day. | Choose 1 to {n} days.",
+      "permissions": "Permission keys",
+      "submit": "Create token",
+      "failed": "Could not create the token."
+    },
+    "elevated": {
+      "title": "This personal token can approve, finalize or manage",
+      "description": "Anyone holding it can act with these permissions as you, without asking you. Keep it out of shared machines and CI logs, and give it the shortest lifetime that works.",
+      "confirm": "Give it these permissions"
+    },
+    "reveal": {
+      "title": "Created the token {name}",
+      "label": "Your token",
+      "notice": "Copy it now. It is not shown again: after you close this, only its masked form is listed.",
+      "done": "I copied it"
+    },
+    "edit": {
+      "open": "Adjust",
+      "title": "Adjust token",
+      "description": "Rename it, or change its permissions within what you hold. Its type cannot change.",
+      "done": "Saved the token.",
+      "failed": "Could not save the token.",
+      "ineffective": "These permissions exceed what the chosen roles allow, so they have no effect:"
+    },
+    "revoke": {
+      "open": "Revoke",
+      "title": "Revoke {name}?",
+      "description": "The token stops working at once. This cannot be undone.",
+      "submit": "Revoke token",
+      "done": "Revoked {name}.",
+      "failed": "Could not revoke the token."
+    }
+  },
+  "projectSettings": {
+    "title": "Project settings",
+    "adminOnly": "Only a project administrator can archive or unarchive this project.",
+    "archive": {
+      "title": "Archive this project",
+      "description": "Archiving stops new merges, waits for running merges, archives finalized comment threads, then makes the project read-only and stops fetching. The remote repo is not touched.",
+      "open": "Archive project",
+      "confirmTitle": "Archive {name}?",
+      "confirmDescription": "Members can still read the project, and access can still be reduced. Nothing can be written or merged until it is unarchived.",
+      "submit": "Archive",
+      "done": "The project is archived.",
+      "failed": "Could not archive the project.",
+      "unarchivedThreads": "{n} comment thread was not archived into Git | {n} comment threads were not archived into Git"
+    },
+    "unarchive": {
+      "title": "Unarchive this project",
+      "description": "The project becomes writable again and fetching resumes.",
+      "submit": "Unarchive project",
+      "done": "The project is unarchived.",
+      "failed": "Could not unarchive the project."
+    }
+  },
+  "g0": {
+    "title": "Project setup",
+    "subtitle": "Connect the project to its Git repo: the remote, the credential, a read and write check, then the clone.",
+    "connectionTitle": "Connection",
+    "connectionSubtitle": "The project's Git repo, its credential and how the server keeps its copy up to date.",
+    "readOnly": "Only a project administrator can change these settings.",
+    "loadError": "Could not load the connection settings.",
+    "remote": {
+      "title": "1. Remote repo",
+      "url": "Remote URL",
+      "urlHelp": "An ssh:// or https:// URL (or user{'@'}host:path).",
+      "workspacePath": "Workspace folder",
+      "workspacePathHelp": "Where the Workspace lives in the repo. Default: .specdesk",
+      "submit": "Save remote",
+      "saved": "Saved the remote.",
+      "failed": "Could not save the remote.",
+      "locked": "The repo is cloned: its remote URL and Workspace folder cannot change. Use a new project for another repo."
+    },
+    "hostKeys": {
+      "title": "2. SSH host keys",
+      "stored": "Host keys are confirmed. If the Git host's key changes, connections stop until you confirm again.",
+      "missing": "No host key is trusted yet. The server never trusts a first connection by itself.",
+      "scan": "Read host keys",
+      "scanFailed": "Could not read the host keys.",
+      "compare": "Compare these fingerprints with the ones your Git host publishes, then check the ones that match. Host:",
+      "fingerprints": "Fingerprints",
+      "confirm": "Trust checked keys",
+      "confirmed": "The host keys are trusted.",
+      "confirmFailed": "Could not confirm the host keys.",
+      "paste": "Or paste known_hosts lines",
+      "pasteHelp": "As printed by ssh-keyscan or published by the Git host.",
+      "pasteSubmit": "Save known_hosts",
+      "pasteFailed": "Could not save the known_hosts lines."
+    },
+    "credential": {
+      "title": "3. Credential",
+      "none": "No credential is set yet.",
+      "kind": "Kind",
+      "kinds": {
+        "ssh_generated": "SSH key generated by specdesk",
+        "ssh_imported": "Imported SSH key",
+        "https_token": "HTTPS token",
+        "none": "No credential (local repo)"
+      },
+      "publicKey": "Public key",
+      "deployKeyHelp": "Register it on the Git host, for example as a deploy key with write access to this repo.",
+      "fingerprint": "Fingerprint",
+      "username": "Username",
+      "usernameHelp": "Optional. Some Git hosts need the account name with the token.",
+      "expiresAt": "Expiry date",
+      "expiresAtHelp": "The date the Git host gave the token. specdesk treats the token as expired at 00:00 UTC on that day and reminds project administrators 14 days before.",
+      "noExpiry": "Not given",
+      "expired": "Expired",
+      "expiresIn": "Expires in {n} day | Expires in {n} days",
+      "updatedAt": "Last changed",
+      "choose": "Choose a credential",
+      "replace": "Replace the credential",
+      "choices": {
+        "ssh_generate": "Generate an SSH key (recommended)",
+        "ssh_import": "Import an existing private key",
+        "https_token": "HTTPS token",
+        "none": "No credential (local repo)"
+      },
+      "choiceHelp": {
+        "ssh_generate": "specdesk makes a key for this project only; you register its public key on the Git host.",
+        "ssh_import": "A private key without a passphrase that you already use elsewhere.",
+        "https_token": "A GitHub fine-grained token or a GitLab project access token.",
+        "none": "For a repo on this server's disk."
+      },
+      "importWarningTitle": "An imported key can reach more than this repo",
+      "importWarning": "This key may give access to every repo its account can reach. If this server is compromised, that whole account is exposed, and taking access away from specdesk means replacing the same key everywhere else it is used. A key generated by specdesk, registered as a deploy key, reaches only this repo.",
+      "importConfirm": "Import anyway",
+      "privateKey": "Private key",
+      "token": "Access token",
+      "submit": "Save credential",
+      "saved": "Saved the credential.",
+      "failed": "Could not save the credential.",
+      "replaceOpen": "Replace credential",
+      "replaceTitle": "Replace the credential?",
+      "replaceSsh": "The current key stops working at once. Fetching and merging fail until the new public key is registered on the Git host and the access is checked again.",
+      "replaceToken": "The current token stops being used at once. If the new one does not work, fetching and merging fail until the access is checked again with a working token.",
+      "replaceConfirm": "Replace credential",
+      "expiresAtUtc": "{date} (00:00 UTC)",
+      "replaceLocal": "The current setting is replaced at once. Check the access again afterwards."
+    },
+    "verify": {
+      "title": "4. Check read and write",
+      "notYet": "Not checked yet.",
+      "verifiedAt": "Last checked {date}.",
+      "submit": "Check access",
+      "done": "The repo can be read and written.",
+      "recovered": "The credential works again; writing and merging resume.",
+      "failed": "The check failed.",
+      "detected": "Default branch on the remote",
+      "noneDetected": "Not reported by the remote",
+      "effective": "Branch in use",
+      "workspaceFound": "The default branch already has a Workspace: the project is ready right after the clone.",
+      "warnings": "The check left something behind on the Git host",
+      "override": "Use another default branch",
+      "overrideHelp": "Leave empty to use the remote's default branch.",
+      "overrideSaved": "Saved the default branch.",
+      "overrideFailed": "Could not save the default branch."
+    },
+    "clone": {
+      "title": "5. Clone",
+      "description": "The server clones the repo into its data folder. This finishes the setup.",
+      "submit": "Clone and finish setup",
+      "done": "The project is set up.",
+      "failed": "The clone failed."
+    },
+    "operations": {
+      "title": "Server copy",
+      "lastFetchOk": "Last fetched {date}.",
+      "lastFetchFailed": "The last fetch failed ({date}).",
+      "fetchInterval": "Fetch every (minutes)",
+      "fetchIntervalHelp": "Now every {n} minute. Leave empty for the default of 5 minutes. | Now every {n} minutes. Leave empty for the default of 5 minutes.",
+      "backups": "Back up change sets to the remote",
+      "backupsHelp": "Keeps a copy of each open change set on the Git host.",
+      "botName": "Merge commit author name",
+      "botEmail": "Merge commit author email",
+      "botHelp": "Leave both empty to use the server's own identity.",
+      "saved": "Saved.",
+      "failed": "Could not save the settings.",
+      "backupsOn": "On",
+      "backupsOff": "Off"
+    }
+  },
+  "newProject": {
+    "title": "Create project",
+    "subtitle": "A new project starts in setup: next you connect it to its Git repo.",
+    "notAllowed": "On this platform only platform administrators create projects.",
+    "name": "Name",
+    "slug": "Slug",
+    "slugHelp": "1 to 40 lowercase letters, digits and hyphens, starting and ending with a letter or digit. It is part of the project's addresses and cannot change later.",
+    "slugInvalid": "Use 1 to 40 lowercase letters, digits and hyphens, starting and ending with a letter or digit.",
+    "assignee": {
+      "legend": "Starting roles go to",
+      "help": "By default the creator administers the project and its settings.",
+      "me": "Me",
+      "other": "Another account",
+      "username": "Username"
+    },
+    "templates": {
+      "legend": "Starting roles",
+      "project-admin": "Project administration",
+      "project-settings": "Project settings (write and approve the Workspace settings, merge change sets)"
+    },
+    "submit": "Create project",
+    "done": "Created {name}.",
+    "failed": "Could not create the project."
+  },
+  "adminAccounts": {
+    "title": "Accounts",
+    "subtitle": "Platform accounts. A new account signs in after setting a password through its one-time link.",
+    "loadError": "Could not load the accounts.",
+    "badge": {
+      "admin": "Platform administrator",
+      "inactive": "Deactivated",
+      "noPassword": "No password",
+      "linkPending": "Setup link open until {date}"
+    },
+    "fields": {
+      "username": "Username",
+      "usernameHelp": "Used to sign in and to add the person to projects. It cannot change later.",
+      "displayName": "Display name",
+      "email": "Email",
+      "admin": "Platform administrator",
+      "adminHelp": "Manages accounts and projects. Does not see project content unless added to a project.",
+      "role": "Platform role"
+    },
+    "create": {
+      "open": "New account",
+      "title": "New account",
+      "description": "You get a one-time link for the person to set their password.",
+      "submit": "Create account",
+      "failed": "Could not create the account."
+    },
+    "link": {
+      "title": "Setup link for {name}",
+      "label": "One-time setup link",
+      "notice": "Send this link to the person now. It is shown only once and works once.",
+      "expires": "The link works until {date}.",
+      "done": "Done"
+    },
+    "edit": {
+      "open": "Edit",
+      "title": "Edit {name}",
+      "done": "Saved {name}.",
+      "failed": "Could not save the account."
+    },
+    "deactivate": {
+      "open": "Deactivate",
+      "title": "Deactivate {name}?",
+      "description": "Their sessions end at once and they cannot sign in. Their tokens below are revoked and do not come back when the account is restored. Their project memberships stay and work again after a restore.",
+      "submit": "Deactivate",
+      "done": "Deactivated {name}.",
+      "failed": "Could not deactivate the account.",
+      "impactFailed": "Could not list what deactivating affects. Deactivating waits until it is listed.",
+      "tokens": "These tokens are revoked",
+      "unmanaged": "Projects left without an administrator"
+    },
+    "restore": {
+      "open": "Restore",
+      "title": "Restore {name}?",
+      "description": "They can sign in again. Earlier sessions stay ended.",
+      "submit": "Restore",
+      "done": "Restored {name}.",
+      "failed": "Could not restore the account."
+    },
+    "reset": {
+      "open": "Reset password",
+      "title": "Reset the password of {name}?",
+      "description": "This makes a new setup link, clears the current password and ends every session of the account. It is recorded in the platform audit log.",
+      "submit": "Reset password",
+      "failed": "Could not make a new setup link."
+    }
+  },
+  "adminProjects": {
+    "title": "All projects",
+    "subtitle": "Every project on the platform, with its state and administrators. Project content is not shown here.",
+    "loadError": "Could not load the projects.",
+    "empty": "There are no projects yet.",
+    "memberCount": "{n} member | {n} members",
+    "admins": "Administrators:",
+    "noAdmins": "No administrator",
+    "assign": {
+      "open": "Assign administrator",
+      "title": "Assign an administrator to {project}",
+      "description": "The account becomes a member with project administration. This is recorded in the platform audit log.",
+      "username": "Username",
+      "submit": "Assign",
+      "done": "{name} now administers {project}.",
+      "failed": "Could not assign the administrator."
+    },
+    "delete": {
+      "open": "Delete",
+      "title": "Delete {name}?",
+      "description": "The project, its members, roles, tokens and the server's copy are deleted. The remote repo is not touched.",
+      "typeName": "Type {name} to confirm",
+      "submit": "Delete project",
+      "done": "Deleted {name}.",
+      "failed": "Could not delete the project.",
+      "leftoverTitle": "{name} is deleted, but some remote backups are left",
+      "leftover": "These backup refs could not be deleted on the Git host. Delete them there by hand."
+    },
+    "unarchived": "Unarchived {name}."
+  },
+  "adminSettings": {
+    "title": "Platform settings",
+    "subtitle": "The settings in effect, read-only. They come from environment variables or files; change them there and restart the server.",
+    "loadError": "Could not load the platform settings.",
+    "empty": "Not set",
+    "category": {
+      "infrastructure": "Infrastructure",
+      "secrets": "Secrets",
+      "sign-in": "Sign-in",
+      "policy": "Policy"
+    },
+    "secret": {
+      "set": "Set",
+      "unset": "Not set",
+      "setKeys": "Set ({n} key) | Set ({n} keys)"
+    },
+    "source": {
+      "file": "From a file",
+      "environment": "Environment variable",
+      "command-line": "Command line",
+      "HOST": "HOST variable",
+      "NITRO_HOST": "NITRO_HOST variable",
+      "NITRO_UNIX_SOCKET": "NITRO_UNIX_SOCKET variable",
+      "default": "Default"
+    }
   }
 }

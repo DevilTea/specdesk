@@ -57,9 +57,9 @@ export async function freePort(): Promise<number> {
  * Starts the built Nitro server (`.output/server/index.mjs`, produced by `pnpm build`) for a project
  * whose repository holds the fixture Workspace. P0-09：伺服器一律自己 clone（D25），所以先做一個本機的 bare repo
  * （D26），在這個伺服器的資料目錄和平台資料庫裡建立專案、走完 G0，再啟動伺服器。`prepare`, when given, changes the
- * clone's Workspace before the server starts.
+ * clone's Workspace before the server starts. `ownerAdmin` 讓這位 Owner 同時是平台管理員（走平台管理頁的測試用，P0-18）。
  */
-export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void> }> = {}): Promise<WorkbenchServer> {
+export async function startWorkbenchServer(options: Readonly<{ prepare?: (workspaceRoot: string) => Promise<void>; ownerAdmin?: boolean }> = {}): Promise<WorkbenchServer> {
 	const home = await mkdtemp(join(tmpdir(), 'specdesk-browser-home-'))
 	let token: string
 	let account: TestAccount
@@ -67,7 +67,7 @@ export async function startWorkbenchServer(options: Readonly<{ prepare?: (worksp
 	try {
 		// 平台帳號建在這個伺服器的 SPECDESK_HOME 裡的平台資料庫，伺服器子程序開的是同一個（P0-05）。這位 Owner 是
 		// 專案唯一的專案管理（G0 的建立者）。
-		const owner = await createPasswordAccount({ home })
+		const owner = await createPasswordAccount({ home, admin: options.ownerAdmin === true })
 		// The fixture is a current-schema Workspace (schemaVersion 1): its root holds workspace.json and
 		// access-presets.json. 放在遠端 repo 的 `.specdesk/`，G0 之後在 clone 裡。
 		project = await withPlatformProjects({ ...process.env, SPECDESK_HOME: home }, services => createG0Project(services, {

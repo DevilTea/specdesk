@@ -17,7 +17,8 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
  */
 
 /** The project list and the server's project (`:project` is its slug). View、Flow、Review 和其他 Workspace 頁面隨後續階段的程式碼移出版控（D188）。 */
-const ROUTES = ['/', '/projects/:project']
+// P0-18：專案的成員、職責、token、連線設定、專案設定、建立專案和平台管理的頁面（這位 Owner 是平台管理員）。
+const ROUTES = ['/', '/projects/:project', '/projects/:project/members', '/projects/:project/roles', '/projects/:project/tokens', '/projects/:project/setup', '/projects/:project/settings', '/new-project', '/admin/accounts', '/admin/projects', '/admin/settings']
 
 const DESKTOP = { width: 1440, height: 900, touch: false }
 const TABLET = { width: 1024, height: 768, touch: false }
@@ -27,7 +28,7 @@ let server: WorkbenchServer
 let browser: Browser
 
 beforeAll(async () => {
-	server = await startWorkbenchServer()
+	server = await startWorkbenchServer({ ownerAdmin: true })
 	browser = await chromium.launch({ headless: true })
 }, 60_000)
 

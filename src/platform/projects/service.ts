@@ -171,6 +171,15 @@ export type PlatformProjectView = ProjectView & Readonly<{
 	deleting: boolean
 }>
 
+/**
+ * 停用帳號之前 Workbench 要列出的影響（22 §1.2〔推得：D85、D123〕、29 §2、D187）：這個帳號在各專案還有效的 token（名稱、類型、
+ * 到期日和專案，沒有 token 字串），以及停用之後會變成「沒有人管理」的專案（他是那裡唯一啟用中的專案管理）。
+ */
+export type DeactivationImpact = Readonly<{
+	tokens: readonly Readonly<{ id: string; name: string; type: string; expiresAt: string; project: Readonly<{ id: string; slug: string; name: string }> }>[]
+	unmanagedProjects: readonly Readonly<{ id: string; slug: string; name: string }>[]
+}>
+
 /** 被這個程序改變的專案（伺服器重新檢查開著的事件串流用）。 */
 export type ProjectChange = Readonly<{ projectId: string; kind: 'created' | 'members' | 'roles' | 'state' | 'deleted' }>
 
@@ -207,6 +216,10 @@ const ROLE_HOLDER_ACCOUNT = 'mr.account_id' as const
 const ACCOUNT_DEACTIVATED = 'a.deactivated_at' as const
 const PERMISSION = 'p.permission' as const
 const PROJECT_DELETING = 'p.deleting_at' as const
+const TOKEN_ACCOUNT = 't.account_id' as const
+const TOKEN_REVOKED = 't.revoked_at' as const
+const TOKEN_EXPIRES = 't.expires_at' as const
+const ROLE_PERMISSION = 'rp.permission' as const
 
 const iso = (ms: number | null) => ms === null ? null : new Date(Number(ms)).toISOString()
 
@@ -441,6 +454,45 @@ export class ProjectService {
 			.execute()
 		const managed = await this.#managedProjectIds(this.#db, rows.map(row => row.id))
 		return rows.map(row => this.#view(row, managed.has(row.id)))
+	}
+
+	/**
+	 * 停用 `accountId` 會影響什麼（{@link DeactivationImpact}）：只給平台管理員（和 CLI），只讀。刪除進行中的專案不算（它的
+	 * token 本來就不能用）。帳號已經停用時兩份清單都是空的：停用時 token 已經撤銷，成員關係也已經失效。
+	 */
+	async deactivationImpact(accountId: string, actor: ProjectActor): Promise<DeactivationImpact> {
+		await this.#requirePlatformAdmin(this.#db, actor)
+		const account = await this.#db.selectFrom('accounts').select(['id', 'deactivated_at']).where('id', '=', accountId).executeTakeFirst()
+		if (!account || account.deactivated_at !== null) return { tokens: [], unmanagedProjects: [] }
+		const now = this.#now()
+		const tokens = await this.#db.selectFrom('project_tokens as t')
+			.innerJoin('projects as p', 'p.id', 't.project_id')
+			.select(['t.id', 't.name', 't.type', 't.expires_at', 'p.id as project_id', 'p.slug', 'p.name as project_name'])
+			.where(TOKEN_ACCOUNT, '=', accountId)
+			.where(TOKEN_REVOKED, 'is', null)
+			.where(TOKEN_EXPIRES, '>', now)
+			.where(PROJECT_DELETING, 'is', null)
+			.orderBy('p.slug').orderBy('t.created_at').orderBy('t.id')
+			.execute()
+		const administered = await this.#db.selectFrom('project_members as m')
+			.innerJoin('projects as p', 'p.id', 'm.project_id')
+			.innerJoin('project_member_roles as mr', join => join.onRef(ROLE_HOLDER_PROJECT, '=', 'm.project_id').onRef(ROLE_HOLDER_ACCOUNT, '=', 'm.account_id'))
+			.innerJoin('project_role_permissions as rp', 'rp.role_id', 'mr.role_id')
+			.select(['p.id', 'p.slug', 'p.name'])
+			.distinct()
+			.where(MEMBER_ACCOUNT, '=', accountId)
+			.where(ROLE_PERMISSION, '=', PROJECT_ADMIN_KEY)
+			.where(PROJECT_DELETING, 'is', null)
+			.orderBy('p.slug')
+			.execute()
+		const unmanagedProjects = []
+		for (const project of administered) {
+			if (await this.#activeAdminCount(this.#db, project.id) === 1) unmanagedProjects.push(Object.freeze({ id: project.id, slug: project.slug, name: project.name }))
+		}
+		return Object.freeze({
+			tokens: tokens.map(row => Object.freeze({ id: row.id, name: row.name, type: row.type, expiresAt: new Date(Number(row.expires_at)).toISOString(), project: Object.freeze({ id: row.project_id, slug: row.slug, name: row.project_name }) })),
+			unmanagedProjects,
+		})
 	}
 
 	/** 全部的專案（平台管理員和 CLI）：狀態、是不是沒有人管理、現在的專案管理和成員人數，不含任何規格內容。 */

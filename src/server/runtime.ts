@@ -168,7 +168,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		...(options.git ? { git: options.git } : {}),
 	})
 	// 個人 token 政策的 Workspace 那一邊（D85、D166）：讀專案預設分支上的版本，讀不到時當成禁止。
-	setWorkspacePersonalTokenPolicy((projectId, policyOptions) => workspaceSettings.personalTokenPolicy(projectId, policyOptions))
+	setWorkspacePersonalTokenPolicy((projectId, policyOptions) => workspaceSettings.personalTokenPolicy(projectId, policyOptions), (projectId, policyOptions) => workspaceSettings.personalTokenPolicyDetail(projectId, policyOptions))
 	// 核准（P0-12）：和變更集共用變更集的鎖和寫入閘門。
 	const approvals: ApprovalService = createApprovalService({
 		projects: projectService,

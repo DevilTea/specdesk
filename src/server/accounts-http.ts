@@ -6,12 +6,14 @@ import { describeProvider } from '../platform/accounts/providers'
 import { clientAddress } from '../platform/accounts/rate-limit'
 import { SESSION_COOKIE_NAME, setupLinkUrl } from '../platform/accounts/secrets'
 import { AccountError, ACCOUNT_ERROR_HTTP_STATUS, MAX_SETUP_LINK_HOURS, type AccountService, type AccountView, type IssuedSetupLink } from '../platform/accounts/service'
-import { getPlatformConfig } from '../platform/config'
+import { describePlatformConfig, getPlatformConfig } from '../platform/config'
 import { auditQueryErrorBody, parseAuditQuery } from './audit-http'
 import { parseHttpPayload } from './authoring-http'
 import { clearedCookie, requestPrincipal, secureCookieFor, sessionCookie } from './access/http'
 import { requestOrigin, servesAccountAdministration } from './loopback-guard'
 import { getAccountService } from './platform-accounts'
+import { getProjectService } from './platform-projects'
+import type { ProjectService } from '../platform/projects/service'
 
 /**
  * 平台帳號和登入的 HTTP 介面（P0-05、29 §3、D118、D186、D187）。
@@ -87,7 +89,7 @@ const updateAccountSchema = z.object({
 }).strict()
 const regenerateSchema = z.object({ setupLinkHours: hoursSchema.optional() }).strict()
 
-export type HttpAccountServices = Readonly<{ accounts: () => Promise<AccountService>; trustProxy?: () => boolean }>
+export type HttpAccountServices = Readonly<{ accounts: () => Promise<AccountService>; trustProxy?: () => boolean; projects?: () => Promise<ProjectService> }>
 
 const defaults: HttpAccountServices = { accounts: getAccountService }
 
@@ -277,4 +279,26 @@ export async function listAuditForHttp(event: H3Event, services: HttpAccountServ
 		if (error instanceof AuditQueryError) return respond(event, 400, auditQueryErrorBody(error))
 		throw error
 	}
+}
+
+/**
+ * `GET /api/platform/accounts/:id/deactivation-impact`：停用這個帳號之前要列出的影響（22 §1.2〔推得：D85、D123〕）：他在各專案
+ * 還有效的 token（名稱、類型、到期日和專案，沒有 token 字串；停用時一併撤銷，恢復後也不會回來），以及會變成「沒有人管理」的專案
+ * （D187）。條件和其他平台管理一樣；帳號不存在時 404。
+ */
+export function accountDeactivationImpactForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	const id = getRouterParam(event, 'id', { decode: true }) ?? ''
+	return admin(event, services, async (accounts, adminId) => {
+		const account = await accounts.getAccount(id)
+		return { account: { id: account.id, username: account.username, active: account.active }, ...await (await (services.projects ?? getProjectService)()).deactivationImpact(account.id, { kind: 'account', accountId: adminId }) }
+	})
+}
+
+/**
+ * `GET /api/platform/settings`：目前生效的平台設定，Workbench 的唯讀設定頁用（P0-18；29 §4「Workbench 的管理頁面以唯讀方式
+ * 顯示目前生效的設定」）。只給啟用中的平台管理員，條件和其他平台管理一樣（cookie session、loopback 或 https 的 origin）。
+ * 內容是 {@link describePlatformConfig}：機密只說有沒有設定，資料庫網址遮掉密碼和查詢參數。
+ */
+export function platformSettingsForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	return admin(event, services, async () => ({ settings: describePlatformConfig(getPlatformConfig()) }))
 }

@@ -33,7 +33,8 @@ import { getServerRuntime, peekServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/archive`、`/unarchive`：專案管理或平台管理員（29 §7）。
  *
  * token（P0-07，22 §1.2；`src/platform/projects/tokens.ts`）：成員自己管理自己的 token，不必經過專案管理。
- * - `GET /api/projects/:slug/tokens`：我在這個專案的 token（遮罩，沒有 token 字串）。
+ * - `GET /api/projects/:slug/tokens`：我在這個專案的 token（遮罩，沒有 token 字串），加上現在生效的 `policy`
+ *   （`{ maxLifetimeDays, personalTokenElevatedPermissions }`，D85、D186、D192），讓 Workbench 的表單先照它限制。
  * - `POST /api/projects/:slug/tokens`：`{ name, type: "agent" | "personal", expiresAt (ISO 8601) | expiresInDays, roleIds?,
  *   permissions? }`，回傳 `{ token, secret }`；`secret` 只在這個回應出現一次。封存中拒絕（D197）。
  * - `PATCH /api/projects/:slug/tokens/:tokenId`：`{ name?, permissions?, roleIds? }` 調整自己的 token（D198）；類型不能改，
@@ -252,7 +253,11 @@ function expiryOf(body: Readonly<{ expiresAt?: string; expiresInDays?: number }>
 }
 
 export function listTokensForHttp(event: H3Event, services: HttpProjectServices = defaults) {
-	return runProjectRoute(event, async actor => ({ tokens: await (await tokenService(services)).list(routeParam(event, 'slug'), actor) }))
+	return runProjectRoute(event, async (actor) => {
+		const tokens = await tokenService(services)
+		const list = await tokens.list(routeParam(event, 'slug'), actor)
+		return { tokens: list, policy: await tokens.effectivePolicy(routeParam(event, 'slug'), actor) }
+	})
 }
 
 export async function createTokenForHttp(event: H3Event, services: HttpProjectServices = defaults) {

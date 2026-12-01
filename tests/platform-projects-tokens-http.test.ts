@@ -144,6 +144,8 @@ describe.each(TEST_DATABASE_KINDS)('project tokens over HTTP on %s', (kind: Data
 			expect(created.token).toMatchObject({ type: 'agent', status: 'active' })
 			expect(created.token.permissions).toEqual(['semantic.write', 'sketch.write', 'ui.write', 'design-system.write', 'dictionary.write'])
 			const listed = await (await send('GET', `/api/projects/${slug}/tokens`, { cookie: ux.cookie })).text()
+			// 清單附上現在生效的政策（P0-18：Workbench 的表單先照它限制到期日和權限）。
+			expect(JSON.parse(listed)).toMatchObject({ policy: { maxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow', deniedBy: null } })
 			expect(listed).toContain(created.token.display)
 			expect(listed).not.toContain(created.secret)
 			expect(listed).not.toContain('sha256:')

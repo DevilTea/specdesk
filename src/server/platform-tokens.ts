@@ -2,7 +2,7 @@ import { FailureRateLimiter, rateLimitAddressKey } from '../platform/accounts/ra
 import { getPlatformConfig } from '../platform/config'
 import type { PlatformDatabase } from '../platform/database/connection'
 import { getPlatformDatabase } from '../platform/database/runtime'
-import { isTokenGuess, TokenService, type TokenAuthResult, type TokenFailureReason, type TokenIdentity, type WorkspacePersonalTokenPolicy } from '../platform/projects/tokens'
+import { isTokenGuess, TokenService, type TokenAuthResult, type TokenFailureReason, type TokenIdentity, type WorkspacePersonalTokenPolicy, type WorkspacePersonalTokenPolicyDetail } from '../platform/projects/tokens'
 import { getProjectService } from './platform-projects'
 import type { TokenPrincipal } from './access/principal'
 
@@ -15,6 +15,7 @@ import type { TokenPrincipal } from './access/principal'
  */
 let cached: Readonly<{ database: PlatformDatabase; service: TokenService }> | undefined
 let workspacePolicy: WorkspacePersonalTokenPolicy | undefined
+let workspacePolicyDetail: WorkspacePersonalTokenPolicyDetail | undefined
 
 export async function getTokenService(): Promise<TokenService> {
 	const database = await getPlatformDatabase()
@@ -26,6 +27,7 @@ export async function getTokenService(): Promise<TokenService> {
 				projects: await getProjectService(),
 				policy: () => getPlatformConfig().policy,
 				workspacePersonalTokenPolicy: (projectId, options) => workspacePolicy ? workspacePolicy(projectId, options) : Promise.resolve('allow'),
+				workspacePersonalTokenPolicyDetail: (projectId, options) => workspacePolicyDetail ? workspacePolicyDetail(projectId, options) : workspacePolicy ? workspacePolicy(projectId, options).then(policy => ({ policy, readable: true })) : Promise.resolve({ policy: 'allow', readable: true }),
 			}),
 		}
 	}
@@ -36,8 +38,9 @@ export async function getTokenService(): Promise<TokenService> {
  * P0-15 的接點：Workspace 設定的個人 token 政策，讀專案預設分支上的版本（D166）。回傳 `deny` 時，所有個人 token 上
  * 不能授予 Agent token 的權限在下一個請求就失效（22 §1.2「關掉之後，既有 token 上的這些權限立即失效」）。
  */
-export function setWorkspacePersonalTokenPolicy(policy: WorkspacePersonalTokenPolicy | undefined): void {
+export function setWorkspacePersonalTokenPolicy(policy: WorkspacePersonalTokenPolicy | undefined, detail?: WorkspacePersonalTokenPolicyDetail): void {
 	workspacePolicy = policy
+	workspacePolicyDetail = policy ? detail : undefined
 }
 
 /** 測試用：丟掉共用的實例。 */

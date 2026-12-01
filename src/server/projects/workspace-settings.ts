@@ -1,3 +1,4 @@
+import type { PersonalTokenPolicyDetail } from '../../platform/projects/tokens'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -199,6 +200,8 @@ export type WorkspaceSettingsService = Readonly<{
 	rulesAt(projectId: string, branch: string, options?: Readonly<{ commit?: string }>): Promise<WorkspaceSettingsRead>
 	projectSettings(projectId: string): Promise<WorkspaceSettingsRead>
 	personalTokenPolicy(projectId: string, options?: Readonly<{ wait?: boolean }>): Promise<PersonalTokenPolicy>
+	/** 同 {@link personalTokenPolicy}，另外說明是照設定（`readable`），還是讀不到設定而照禁止處理（23 §2：Workbench 標出來）。 */
+	personalTokenPolicyDetail(projectId: string, options?: Readonly<{ wait?: boolean }>): Promise<PersonalTokenPolicyDetail>
 	defaultTargetBranch(projectId: string): Promise<string | undefined>
 	/**
 	 * 長期分支的樣式（D83、D189）：專案預設分支上設定的 `branches.longLived`（D166）。設定讀不到或不合法時用專案預設分支最後一份
@@ -528,22 +531,22 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 	 * - 沒有 Workspace：未初始化時沒有禁止；正常的專案預設分支上 Workspace 不見了，當成設定無效、禁止（23 §2〔推得：D166、D181〕）；
 	 * - 設定合法：照設定；其他（不合法、開不了、schemaVersion 不支援、分支不見）一律禁止。
 	 */
-	function policyOf(phase: string, read: WorkspaceSettingsRead | undefined): PersonalTokenPolicy {
-		if (phase === 'setup') return 'allow'
-		if (!read) return 'deny'
-		if (read.state === 'absent') return phase === 'uninitialized' ? 'allow' : 'deny'
-		if (read.state === 'valid') return read.settings.personalTokenElevatedPermissions
-		return 'deny'
+	function policyOf(phase: string, read: WorkspaceSettingsRead | undefined): PersonalTokenPolicyDetail {
+		if (phase === 'setup') return { policy: 'allow', readable: true }
+		if (!read) return { policy: 'deny', readable: false }
+		if (read.state === 'absent') return phase === 'uninitialized' ? { policy: 'allow', readable: true } : { policy: 'deny', readable: false }
+		if (read.state === 'valid') return { policy: read.settings.personalTokenElevatedPermissions, readable: true }
+		return { policy: 'deny', readable: false }
 	}
 
-	async function currentPolicy(projectId: string): Promise<Readonly<{ policy: PersonalTokenPolicy; known: boolean }>> {
+	async function currentPolicy(projectId: string): Promise<PersonalTokenPolicyDetail & Readonly<{ known: boolean }>> {
 		const state = await (await options.projects()).projectState(projectId)
-		if (!state || state.deleted) return { policy: 'deny', known: true }
-		if (state.phase === 'setup') return { policy: 'allow', known: true }
+		if (!state || state.deleted) return { policy: 'deny', readable: true, known: true }
+		if (state.phase === 'setup') return { policy: 'allow', readable: true, known: true }
 		const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
 		const entry = cache.get(projectId)
 		const read = branch !== null && entry?.branch === branch ? entry.settled : undefined
-		return { policy: policyOf(state.phase, read), known: read !== undefined }
+		return { ...policyOf(state.phase, read), known: read !== undefined }
 	}
 
 	/** 實際生效的政策改變時通知（token 服務重新檢查開著的事件串流和編輯租約）。還沒讀到時算成禁止。 */
@@ -564,19 +567,24 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 	 * （例如變更集補齊時重新檢查寫入者的 token）；在請求裡讀 Git 的話，排在中間的重新 clone 會讓兩邊互相等待。快取還沒有結果
 	 * 時在背景讀，這一次照禁止回答（fail closed）。`wait: true`（建立和調整 token，呼叫端不持有任何鎖）時等讀完再回答。
 	 */
-	async function personalTokenPolicy(projectId: string, policyOptions: Readonly<{ wait?: boolean }> = {}): Promise<PersonalTokenPolicy> {
+	async function personalTokenPolicyDetail(projectId: string, policyOptions: Readonly<{ wait?: boolean }> = {}): Promise<PersonalTokenPolicyDetail> {
 		const first = await currentPolicy(projectId)
-		if (first.known) return first.policy
+		if (first.known) return { policy: first.policy, readable: first.readable }
 		if (!policyOptions.wait) {
 			invalidate(projectId)
-			return first.policy
+			return { policy: first.policy, readable: first.readable }
 		}
 		try { await projectSettings(projectId) }
 		catch (error) {
 			log.warn(`specdesk: could not read the Workspace settings of project ${projectId}; personal tokens lose the permissions an Agent token cannot have until they can be read: ${error instanceof Error ? error.message : String(error)}`)
-			return 'deny'
+			return { policy: 'deny', readable: false }
 		}
-		return (await currentPolicy(projectId)).policy
+		const current = await currentPolicy(projectId)
+		return { policy: current.policy, readable: current.readable }
+	}
+
+	async function personalTokenPolicy(projectId: string, policyOptions: Readonly<{ wait?: boolean }> = {}): Promise<PersonalTokenPolicy> {
+		return (await personalTokenPolicyDetail(projectId, policyOptions)).policy
 	}
 
 	async function defaultTargetBranch(projectId: string): Promise<string | undefined> {
@@ -794,5 +802,5 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 	}
 
-	return Object.freeze({ readAt, rulesAt, projectSettings, personalTokenPolicy, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, recordLanded, view, readInChangeSet, configure })
+	return Object.freeze({ readAt, rulesAt, projectSettings, personalTokenPolicy, personalTokenPolicyDetail, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, recordLanded, view, readInChangeSet, configure })
 }

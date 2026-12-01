@@ -40,7 +40,9 @@ async function buildCorpus(): Promise<string[]> {
 		try { collectStrings(JSON.parse(readFileSync(file, 'utf8')), strings) }
 		catch { /* not JSON content */ }
 	}
-	for (const path of ['/api/session', '/api/projects']) {
+	const project = `/api/projects/${server.project.slug}`
+	// P0-18：專案的成員、職責、token 和連線設定，以及平台管理的帳號、專案和設定也是資料（職責的名稱、帳號、路徑、設定值）。
+	for (const path of ['/api/session', '/api/projects', `${project}/members`, `${project}/roles`, `${project}/tokens`, `${project}/repository`, '/api/platform/accounts', '/api/platform/projects', '/api/platform/settings']) {
 		const response = await fetch(`${server.origin}${path}`, { headers: server.headers })
 		if (response.ok) collectStrings(await response.json(), strings)
 	}
@@ -114,6 +116,19 @@ const STEPS: readonly Step[] = [
 	{ name: 'Projects', path: '/' },
 	{ name: 'Project', path: '/projects/:project' },
 	{ name: 'Project not found', path: '/projects/no-such-project' },
+	// P0-18：專案設定和平台管理（這位 Owner 是專案管理，也是平台管理員）。
+	{ name: 'Project members', path: '/projects/:project/members' },
+	{ name: 'Project roles', path: '/projects/:project/roles' },
+	{ name: 'Project role form', path: '/projects/:project/roles', act: async (page) => { await page.locator('[data-role-create]').click(); await page.locator('[data-role-form]').waitFor() } },
+	{ name: 'Project tokens', path: '/projects/:project/tokens' },
+	{ name: 'Project token form', path: '/projects/:project/tokens', act: async (page) => { await page.locator('[data-token-create]').click(); await page.locator('[data-token-form]').waitFor() } },
+	{ name: 'Project connection', path: '/projects/:project/setup' },
+	{ name: 'Project settings', path: '/projects/:project/settings' },
+	{ name: 'Create project', path: '/new-project' },
+	{ name: 'Platform accounts', path: '/admin/accounts' },
+	{ name: 'Platform account form', path: '/admin/accounts', act: async (page) => { await page.locator('[data-account-create]').click(); await page.locator('[data-account-create-form]').waitFor() } },
+	{ name: 'Platform projects', path: '/admin/projects' },
+	{ name: 'Platform settings', path: '/admin/settings' },
 	{ name: 'Command palette', path: '/', act: async (page) => { await page.keyboard.press('ControlOrMeta+k') } },
 	{ name: 'Keyboard shortcuts', path: '/', act: async (page) => { await page.keyboard.press('Shift+?'); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Unknown page', path: '/no-such-page' },
@@ -126,7 +141,7 @@ const STEPS: readonly Step[] = [
 ]
 
 beforeAll(async () => {
-	server = await startWorkbenchServer()
+	server = await startWorkbenchServer({ ownerAdmin: true })
 	browser = await chromium.launch({ headless: true })
 	corpus = await buildCorpus()
 }, 60_000)

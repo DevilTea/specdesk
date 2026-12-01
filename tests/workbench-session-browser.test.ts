@@ -24,6 +24,8 @@ afterAll(async () => {
 	await server?.close()
 })
 
+/** 畫面上 toast 的標題（不含 Nuxt UI 隱藏的朗讀區，它會複製同樣的文字）。 */
+const toastTitle = (page: Page, text: string) => page.locator('[data-slot="title"]:not([aria-hidden="true"] *)').filter({ hasText: text })
 const hasClass = (locator: Locator, name: string) => locator.evaluate((element, expected) => element.classList.contains(expected), name)
 const UNKNOWN_KIT_TAGS = 'kitbutton, kitbadge, kiticon, kitskeleton, kitbuttongroup, kitcheckbox, kitkbd'
 
@@ -196,9 +198,10 @@ describe('a sign-out that fails (PR #44 review)', () => {
 			await page.route('**/api/session', route => route.request().method() === 'DELETE' ? route.abort('connectionfailed') : route.continue())
 			await page.getByTestId('account-chip').click()
 			await page.getByRole('menuitem', { name: 'Sign out' }).click()
-			await page.getByText('Couldn\'t sign out. You are still signed in; try again.').waitFor({ timeout: 15_000 })
+			// 只看 toast 的標題：Nuxt UI 另外有一個 aria-hidden 的朗讀區複製同一段文字（時間點不一定），整頁找文字會對到兩個。
+			await toastTitle(page, 'Couldn\'t sign out. You are still signed in; try again.').waitFor({ timeout: 15_000 })
 			expect(new URL(page.url()).pathname).toBe('/')
-			expect(await page.getByText('Signed out').count()).toBe(0)
+			expect(await toastTitle(page, 'Signed out').count()).toBe(0)
 			expect((await fetch(`${server.origin}/api/session`, { headers: { cookie: `${own.name}=${own.value}` } })).status).toBe(200)
 			// 帳號選單還在：這個 Workbench 沒有忘掉登入的帳號。
 			expect(await page.getByTestId('account-chip').count()).toBe(1)
