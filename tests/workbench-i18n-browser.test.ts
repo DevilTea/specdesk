@@ -112,6 +112,36 @@ function refuse(pattern: string, status: number, body: Record<string, unknown>) 
 
 const pause = (page: Page, ms = 600) => page.waitForTimeout(ms)
 
+const FAKE_CHANGE_SET = '01970000-0000-7000-8000-0000000000aa'
+const FAKE_CHANGE_SET_STRINGS = ['Tighten approvals', 'Another tweak', 'develop', 'Settings', ...['a', 'b', 'c', 'd', 'e', 'f'].map(letter => letter.repeat(12))]
+
+/** 固定的變更集和核准（`tests/workbench-change-sets-browser.test.ts` 同一套形狀），標題和路徑是英文的資料。 */
+async function fakeChangeSet(page: Page): Promise<void> {
+	const now = new Date().toISOString()
+	const account = server.account
+	const changeSet = {
+		id: FAKE_CHANGE_SET, title: 'Tighten approvals', targetBranch: 'main', state: 'open', draft: false, writeSequence: 3, targetGeneration: 0,
+		baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), createdBy: { accountId: account.id, displayName: account.username, via: 'agent-token:x' },
+		conflicts: [{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }], backup: { backedUpAt: now, divergedAt: now, divergedCommit: null },
+		contentLostAt: now, salvagedPath: null, mergePending: { commit: 'c'.repeat(40), targetBranch: 'main', since: now }, mergedCommit: null,
+		mergeClaimCommit: 'd'.repeat(40), kind: 'merge-change-set', source: { branch: 'develop', commit: 'e'.repeat(40) }, createdAt: now, updatedAt: now,
+		readyAt: now, restoredAt: null, closedAt: null, authors: [{ accountId: account.id, displayName: account.username, via: 'personal-token:y', categories: ['config'] }],
+		changedPaths: ['workspace.json'], available: false, externalCommits: [{ commit: 'f'.repeat(40), paths: ['workspace.json'] }],
+		reviewPaths: [{ path: 'workspace.json', category: 'config' }, { path: 'stray.txt', category: null }],
+		overlaps: [{ changeSetId: '01970000-0000-7000-8000-0000000000bb', title: 'Another tweak', paths: ['workspace.json'] }],
+	}
+	const evaluation = {
+		satisfied: false, writeSequence: 3, targetGeneration: 0, changedCategories: ['config'], unclassifiedPaths: ['stray.txt'],
+		rules: { source: 'workspace', selfApproval: 'deny', distinctApprovers: true, lastValid: { commit: 'a'.repeat(40), recordedAt: now } },
+		categories: [{ category: 'config', required: true, satisfied: false, conditions: [{ kind: 'role', count: 2, roleId: 'r1', roleName: 'Settings', unresolvedRoleId: 'r1', unresolvedReason: 'role_deleted', eligible: [], filled: 0, satisfied: false }, { kind: 'permission', count: 1, roleId: null, roleName: null, unresolvedRoleId: null, unresolvedReason: null, eligible: [], filled: 0, satisfied: false }] }],
+		approvals: [{ id: 'ap1', accountId: account.id, displayName: account.username, via: 'personal-token:y', writeSequence: 2, targetGeneration: 0, approvedAt: now, current: false, roles: [{ roleId: 'r1', roleName: 'Settings', currentRoleName: null, categories: [], selfAuthored: [], reason: 'stale' }] }],
+		approvedBy: [], diagnostics: [{ code: 'approval.rules_from_last_valid', severity: 'warning', category: null, path: null, message: 'Rules come from the last valid settings.' }, { code: 'approval.category_unsatisfied', severity: 'error', category: 'config', path: null, message: 'config is not approved.' }],
+	}
+	const base = `**/api/projects/${server.project.slug}/change-sets/${FAKE_CHANGE_SET}`
+	await page.route(base, route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet } }) : route.fallback())
+	await page.route(`${base}/approvals`, route => route.request().method() === 'GET' ? route.fulfill({ json: { evaluation } }) : route.fallback())
+}
+
 const STEPS: readonly Step[] = [
 	{ name: 'Projects', path: '/' },
 	{ name: 'Project', path: '/projects/:project' },
@@ -129,6 +159,10 @@ const STEPS: readonly Step[] = [
 	{ name: 'Platform account form', path: '/admin/accounts', act: async (page) => { await page.locator('[data-account-create]').click(); await page.locator('[data-account-create-form]').waitFor() } },
 	{ name: 'Platform projects', path: '/admin/projects' },
 	{ name: 'Platform settings', path: '/admin/settings' },
+	// P0-18：變更集的清單和詳細頁。詳細頁用固定的變更集（結果不明、自稱的 merge、衝突、提早提示、合併變更集都在畫面上）。
+	{ name: 'Change sets', path: '/projects/:project/change-sets' },
+	{ name: 'Change set (unusual states)', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet },
+	{ name: 'Change set merge confirmation', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet, act: async (page) => { await page.locator('[data-change-set-abandon]').click(); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Command palette', path: '/', act: async (page) => { await page.keyboard.press('ControlOrMeta+k') } },
 	{ name: 'Keyboard shortcuts', path: '/', act: async (page) => { await page.keyboard.press('Shift+?'); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Unknown page', path: '/no-such-page' },
@@ -143,7 +177,8 @@ const STEPS: readonly Step[] = [
 beforeAll(async () => {
 	server = await startWorkbenchServer({ ownerAdmin: true })
 	browser = await chromium.launch({ headless: true })
-	corpus = await buildCorpus()
+	// 固定的變更集是資料（標題、分支、職責名稱、commit），和伺服器回答的資料一樣不算介面文字。
+	corpus = [...await buildCorpus(), ...FAKE_CHANGE_SET_STRINGS].sort((left, right) => right.length - left.length)
 }, 60_000)
 
 afterAll(async () => {

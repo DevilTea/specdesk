@@ -35,11 +35,8 @@ const { resource, project, membership, isProjectAdmin } = context
 const notFound = computed(() => resource.error.value?.statusCode === 404)
 const inSetup = computed(() => project.value?.phase === 'setup')
 const base = computed(() => `/projects/${encodeURIComponent(slug.value)}`)
-/** 這一頁在專案裡的分頁（`''` 是總覽）。 */
-const section = computed(() => {
-	const rest = route.path.slice(base.value.length).replace(/^\/+|\/+$/gu, '')
-	return rest
-})
+/** 這一頁在專案裡的分頁（`''` 是總覽；變更集的詳細頁算在 `change-sets` 分頁）。 */
+const section = computed(() => route.path.slice(base.value.length).replace(/^\/+|\/+$/gu, '').split('/')[0] ?? '')
 
 const SETUP_SECTIONS = new Set(['setup', 'members', 'roles', 'settings'])
 
@@ -47,6 +44,7 @@ const tabs = computed<NavigationMenuItem[]>(() => {
 	if (!project.value || !membership.value) return []
 	const items: (NavigationMenuItem & { key: string })[] = [
 		{ key: '', label: t('project.tabs.overview'), icon: 'i-lucide-layout-dashboard' },
+		{ key: 'change-sets', label: t('project.tabs.changeSets'), icon: 'i-lucide-git-pull-request' },
 		{ key: 'setup', label: inSetup.value ? t('project.tabs.setup') : t('project.tabs.connection'), icon: 'i-lucide-plug' },
 		{ key: 'members', label: t('project.tabs.members'), icon: 'i-lucide-users' },
 		{ key: 'roles', label: t('project.tabs.roles'), icon: 'i-lucide-shield' },

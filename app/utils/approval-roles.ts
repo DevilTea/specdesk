@@ -1,0 +1,20 @@
+/**
+ * 核准時代表哪些職責（D177）：預設勾我擁有、而且能核准變更集改到的某個分類（有那個分類的 `<分類>.approve`）的職責。其他我擁有
+ * 的職責也列出來、可以自己勾；伺服器會拒絕不能核准任何改到的分類的職責（`approval.role_not_applicable`）。
+ */
+export type RoleChoice = Readonly<{ id: string; name: string; applicable: boolean }>
+
+export function approvalRoleChoices(
+	heldRoleIds: readonly string[],
+	roles: readonly Readonly<{ id: string; name: string; permissions: readonly string[] }>[],
+	changedCategories: readonly string[],
+): readonly RoleChoice[] {
+	const approveKeys = new Set(changedCategories.map(category => `${category}.approve`))
+	return roles
+		.filter(role => heldRoleIds.includes(role.id))
+		.map(role => ({ id: role.id, name: role.name, applicable: role.permissions.some(key => approveKeys.has(key)) }))
+}
+
+export function defaultApprovalRoles(choices: readonly RoleChoice[]): string[] {
+	return choices.filter(choice => choice.applicable).map(choice => choice.id)
+}

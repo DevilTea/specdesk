@@ -530,7 +530,8 @@
       "members": "Members",
       "roles": "Roles",
       "tokens": "My tokens",
-      "settings": "Project settings"
+      "settings": "Project settings",
+      "changeSets": "Change sets"
     },
     "banner": {
       "archivedTitle": "This project is archived",
@@ -997,6 +998,244 @@
       "NITRO_HOST": "NITRO_HOST variable",
       "NITRO_UNIX_SOCKET": "NITRO_UNIX_SOCKET variable",
       "default": "Default"
+    }
+  },
+  "changeSets": {
+    "title": "Change sets",
+    "subtitle": "Every change to the Workspace happens in a change set: written, approved, then merged into its target branch.",
+    "loadError": "Could not load the change sets.",
+    "empty": "No change sets here.",
+    "target": "Into",
+    "filter": {
+      "legend": "Show",
+      "open": "Open",
+      "merged": "Merged",
+      "abandoned": "Abandoned",
+      "all": "All"
+    },
+    "state": {
+      "draft": "Draft",
+      "ready": "Ready for approval",
+      "merged": "Merged",
+      "abandoned": "Abandoned",
+      "pending": "Merge result unknown",
+      "claimed": "Claimed merge",
+      "conflicts": "{n} conflict | {n} conflicts",
+      "contentLost": "Content lost"
+    },
+    "kind": {
+      "merge": "Branch merge"
+    },
+    "open": {
+      "button": "New change set",
+      "title": "New change set",
+      "description": "It starts as a draft. Mark it ready for approval once its content is written.",
+      "titleLabel": "Title",
+      "target": "Target branch",
+      "targetHelp": "Leave empty for the default target of the Workspace settings.",
+      "submit": "Open change set",
+      "failed": "Could not open the change set."
+    },
+    "initialize": {
+      "heading": "This project has no Workspace yet",
+      "description": "Open a change set that writes the initial Workspace on the default branch. After it is marked ready, approved and merged, the project is ready.",
+      "needsPermission": "A member who can write the Workspace settings opens the change set that creates the Workspace.",
+      "submit": "Initialize the Workspace",
+      "changeSetTitle": "Initialize the Workspace",
+      "done": "The initial Workspace is written in a new change set.",
+      "failed": "Could not open the change set.",
+      "writeFailed": "The change set is open, but the initial Workspace could not be written in it."
+    }
+  },
+  "changeSet": {
+    "loadError": "Could not load this change set.",
+    "notFound": "This change set does not exist in this project.",
+    "fields": {
+      "target": "Target branch",
+      "source": "Source branch",
+      "createdBy": "Opened by",
+      "sequence": "Version",
+      "sequenceValue": "write {sequence}, target {generation}",
+      "commits": "Base → head",
+      "mergedCommit": "Merge commit"
+    },
+    "via": {
+      "agent": "via an Agent token",
+      "personal": "via a personal token"
+    },
+    "rename": {
+      "button": "Rename",
+      "label": "Title",
+      "failed": "Could not rename the change set."
+    },
+    "ready": {
+      "button": "Mark ready for approval",
+      "done": "The change set is ready for approval.",
+      "failed": "Could not mark the change set ready."
+    },
+    "sync": {
+      "button": "Sync with target",
+      "done": "The change set is up to date with its target branch.",
+      "failed": "Could not sync the change set."
+    },
+    "retarget": {
+      "button": "Change target",
+      "title": "Change the target branch",
+      "description": "Every approval given so far stops counting, and the change set is synced with the new target.",
+      "label": "New target branch",
+      "submit": "Change target",
+      "done": "The target branch is changed.",
+      "failed": "Could not change the target branch."
+    },
+    "merge": {
+      "button": "Merge",
+      "repush": "Merge again",
+      "confirmTitle": "Merge into {branch}?",
+      "confirmDescription": "The changes are squashed into one commit and pushed to {branch}. The change set then closes.",
+      "confirmRepush": "The earlier merge has no known result. Merging again pushes the same commit; nothing new is built.",
+      "submit": "Merge",
+      "done": "Merged into {branch}.",
+      "recovered": "The earlier merge did land; the change set is merged.",
+      "failed": "Could not merge the change set."
+    },
+    "abandon": {
+      "button": "Abandon",
+      "confirmTitle": "Abandon this change set?",
+      "confirmDescription": "It closes without merging and its remote backup is deleted. This cannot be undone.",
+      "confirmPending": "It closes without merging and its remote backup is deleted. The earlier merge has no known result yet: if it already landed, the next fetch still shows it as merged.",
+      "submit": "Abandon",
+      "done": "The change set is abandoned.",
+      "failed": "Could not abandon the change set."
+    },
+    "rebackup": {
+      "button": "Back up again",
+      "confirmTitle": "Overwrite the remote backup?",
+      "confirmDescription": "The backup on the Git host differs from this server's copy. Backing up again replaces it with this server's copy.",
+      "submit": "Overwrite backup",
+      "done": "The change set is backed up again.",
+      "failed": "Could not back up the change set."
+    },
+    "claim": {
+      "button": "Dismiss claim",
+      "confirmTitle": "Dismiss the claimed merge?",
+      "confirmDescription": "Dismiss it only after checking that commit {commit} is not the merge of this change set. The change set can then be merged.",
+      "submit": "Dismiss claim",
+      "done": "The claim is dismissed.",
+      "failed": "Could not dismiss the claim."
+    },
+    "banner": {
+      "pendingTitle": "The merge result is not known yet",
+      "pending": "Commit {commit} was pushed to {branch} at {date}, but whether it landed is not known. Writing and approvals wait until the next fetch settles it. You can merge again (the same commit) or abandon.",
+      "claimTitle": "Another commit claims to be this merge",
+      "claim": "Commit {commit} on {branch} says it merges this change set, but its signature does not check out. Merging waits until someone dismisses the claim.",
+      "contentLostTitle": "The content of this change set was lost",
+      "contentLost": "The server's copy was lost on {date} and no backup was found. Write the changes again or abandon the change set.",
+      "divergedTitle": "The remote backup differs",
+      "diverged": "Since {date} the backup on the Git host differs from this server's copy, so backups are paused.",
+      "unavailable": "This change set is temporarily unavailable; the server retries after the next fetch.",
+      "merged": "Merged into {branch}.",
+      "abandoned": "This change set was abandoned."
+    },
+    "checklist": {
+      "title": "Before merging",
+      "beforeMerge": "Items marked as checked at merge are checked by the server when you merge.",
+      "afterMerge": "The last merge attempt reported these results.",
+      "blocked": "Not met.",
+      "status": {
+        "ok": "Met",
+        "blocked": "Not met",
+        "at_merge": "Checked at merge",
+        "unknown": "Loading"
+      },
+      "items": {
+        "project_state": "The project accepts merges",
+        "change_set_unavailable": "The change set is available",
+        "merge_draft": "Marked ready for approval",
+        "merge_conflicts": "No unresolved conflicts",
+        "merge_approvals": "Approval rules are met",
+        "merge_claimed": "No claimed merge on the target branch",
+        "merge_content_lost": "The content is not lost",
+        "merge_direction": "The merge direction is allowed",
+        "merge_not_long_lived": "The target is a long-lived branch",
+        "merge_outside_workspace": "Only the Workspace folder changes",
+        "merge_empty": "The change set is not empty",
+        "merge_invalid_result": "The result passes validation",
+        "merge_target_schema": "The target uses the current Workspace schema version",
+        "merge_target_unreadable": "The target's Workspace settings can be read",
+        "merge_outside_conflict": "No conflicts outside the Workspace",
+        "merge_source_merged": "The source is not merged yet"
+      }
+    },
+    "approvals": {
+      "title": "Approvals",
+      "loadError": "Could not load the approvals.",
+      "satisfied": "Rules met",
+      "unsatisfied": "Rules not met",
+      "rulesWorkspace": "Rules from the Workspace settings.",
+      "rulesDefault": "Default rules (the Workspace settings set none).",
+      "selfAllowed": "Authors may approve their own changes.",
+      "selfDenied": "Authors cannot approve their own changes.",
+      "distinct": "Each condition needs different people.",
+      "lastValid": "The settings on the target branch cannot be used; the rules come from the last valid settings, recorded {date} at commit",
+      "unclassified": "These files match no category, so nobody can approve them:",
+      "categoryMet": "Met",
+      "categoryNotMet": "Not met",
+      "conditionRole": "{filled} of {count} from role {role}",
+      "conditionPermission": "{filled} of {count} with the approve permission",
+      "ruleNeedsFix": "The rule names a role that cannot approve; fix the rule.",
+      "given": "Approvals given",
+      "none": "No approvals yet.",
+      "reason": {
+        "stale": "given for an earlier version",
+        "not_member": "no longer a member",
+        "token_inactive": "the token is no longer in effect",
+        "role_deleted": "the role was deleted",
+        "role_not_held": "no longer holds this role",
+        "self_authored": "wrote this category",
+        "not_applicable": "cannot approve what changed"
+      },
+      "asRoles": "Approve as",
+      "asRolesHelp": "Approving write {sequence} as it is shown here. If it changes before you approve, the approval is refused and the page reloads.",
+      "notApplicable": "Cannot approve anything this change set changes",
+      "approve": "Approve",
+      "replace": "Replace my approval",
+      "withdraw": "Withdraw my approval",
+      "done": "Approved.",
+      "failed": "Could not approve the change set.",
+      "withdrawn": "Your approval is withdrawn.",
+      "withdrawFailed": "Could not withdraw your approval.",
+      "blockedDraft": "It can be approved once it is marked ready for approval.",
+      "blockedPending": "Approvals wait until the merge result is known.",
+      "blockedProject": "The project does not accept approvals now.",
+      "blockedPermission": "You hold no approve permission for what this change set changes."
+    },
+    "conflicts": {
+      "title": "{n} unresolved conflict | {n} unresolved conflicts",
+      "description": "The target branch changed the same resources. Resolve each one before merging: write it again, or take the target branch's version.",
+      "show": "Show both versions",
+      "hide": "Hide versions",
+      "loadFailed": "Could not load the conflicting versions.",
+      "ours": "This change set",
+      "theirs": "Target branch",
+      "deleted": "(deleted)",
+      "tooLarge": "(too large or not a regular file)",
+      "acceptTarget": "Take target version",
+      "confirmTitle": "Take the target branch's version?",
+      "confirmDescription": "The change set's version of {path} is replaced by the target branch's. This counts as a write, so approvals given so far stop counting.",
+      "accepted": "The target branch's version is taken.",
+      "acceptFailed": "Could not take the target branch's version."
+    },
+    "overlaps": {
+      "title": "{n} other change set changes the same files | {n} other change sets change the same files",
+      "description": "They target the same branch. This is only a hint: whichever merges second may need to resolve conflicts."
+    },
+    "files": {
+      "title": "{n} changed file | {n} changed files",
+      "none": "No files changed yet.",
+      "reviewPaths": "Resources to approve",
+      "unclassified": "matches no category",
+      "externalCommits": "Commits from outside specdesk",
+      "authors": "Written by"
     }
   }
 }

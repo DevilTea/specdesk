@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest'
+import { blockedBeforeMerge, mergeChecklist, type ChecklistInput } from '../app/utils/merge-checklist'
+import { approvalRoleChoices, defaultApprovalRoles } from '../app/utils/approval-roles'
+
+// 驗收依據：22 §3 合併前的限制（第 0 階段生效的部分，`src/platform/change-sets/merge.ts` 的表格）和 stage-1 的方案 A：頁面知道的
+// 項目先顯示，其他「merge 時檢查」，按過 merge 之後照伺服器的診斷填（沒有列出的就是通過）。D219：結果不明不擋再按一次 merge。
+// D177：核准預設勾我擁有、能核准改到的分類的職責。
+
+const ready: ChecklistInput = { kind: 'change-set', draft: false, conflictCount: 0, available: true, contentLost: false, mergeClaimCommit: null, approvalsSatisfied: true }
+const statusOf = (items: ReturnType<typeof mergeChecklist>, key: string) => items.find(item => item.key === key)?.status
+
+describe('the pre-merge checklist (22 §3, option A)', () => {
+	it('shows what the page knows up front and leaves the rest to the merge', () => {
+		const items = mergeChecklist(ready)
+		expect(items.filter(item => item.status === 'blocked')).toEqual([])
+		for (const key of ['merge.direction', 'merge.not_long_lived', 'merge.outside_workspace', 'merge.empty', 'merge.invalid_result', 'merge.target_schema', 'merge.target_unreadable'])
+			expect(statusOf(items, key), key).toBe('at_merge')
+		expect(blockedBeforeMerge(items)).toBe(false)
+	})
+
+	it('blocks on each item the page can see', () => {
+		for (const [change, key] of [
+			[{ draft: true }, 'merge.draft'],
+			[{ conflictCount: 2 }, 'merge.conflicts'],
+			[{ approvalsSatisfied: false }, 'merge.approvals'],
+			[{ mergeClaimCommit: 'abc123' }, 'merge.claimed'],
+			[{ contentLost: true }, 'merge.content_lost'],
+			[{ available: false }, 'change_set.unavailable'],
+			[{ projectRefusal: 'project.archived' }, 'project.state'],
+		] as const) {
+			const items = mergeChecklist({ ...ready, ...change })
+			expect(statusOf(items, key), key).toBe('blocked')
+			expect(blockedBeforeMerge(items), key).toBe(true)
+		}
+		expect(mergeChecklist({ ...ready, projectRefusal: 'project.archived' }).find(item => item.key === 'project.state')?.code).toBe('project.archived')
+	})
+
+	it('waits for the approvals instead of guessing', () => {
+		const items = mergeChecklist({ ...ready, approvalsSatisfied: undefined })
+		expect(statusOf(items, 'merge.approvals')).toBe('unknown')
+		expect(blockedBeforeMerge(items)).toBe(false)
+	})
+
+	it('fills the server-only items from the diagnostics of a refused merge: listed ones failed, the rest passed', () => {
+		const items = mergeChecklist({ ...ready, serverRestrictions: ['merge.direction', 'merge.conflicts'] })
+		expect(statusOf(items, 'merge.direction')).toBe('blocked')
+		expect(statusOf(items, 'merge.empty')).toBe('ok')
+		// 頁面以為沒有衝突，伺服器同步之後發現有：照伺服器。
+		expect(statusOf(items, 'merge.conflicts')).toBe('blocked')
+		// 只有伺服器能判斷的項目沒通過，不會讓頁面停用 merge（再按一次可能已經修好）。
+		expect(blockedBeforeMerge(mergeChecklist({ ...ready, serverRestrictions: ['merge.direction'] }))).toBe(false)
+	})
+
+	it('lists the merge change set checks for a merge change set (22 §3)', () => {
+		const items = mergeChecklist({ ...ready, kind: 'merge-change-set' })
+		expect(statusOf(items, 'merge.source_merged')).toBe('at_merge')
+		expect(statusOf(items, 'merge.outside_conflict')).toBe('at_merge')
+		expect(statusOf(items, 'merge.empty')).toBeUndefined()
+	})
+})
+
+describe('the roles an approval is given as (D177)', () => {
+	const roles = [
+		{ id: 'ux', name: 'UX', permissions: ['ui.write', 'ui.approve'] },
+		{ id: 'settings', name: '專案設定', permissions: ['config.write', 'config.approve', 'changeset.merge'] },
+		{ id: 'admin', name: '專案管理', permissions: ['project.admin'] },
+		{ id: 'qa', name: 'QA', permissions: ['test.approve'] },
+	]
+
+	it('ticks the roles I hold that approve a category the change set changes', () => {
+		const choices = approvalRoleChoices(['ux', 'settings', 'admin'], roles, ['config'])
+		expect(choices.map(choice => choice.id)).toEqual(['ux', 'settings', 'admin'])
+		expect(defaultApprovalRoles(choices)).toEqual(['settings'])
+		expect(defaultApprovalRoles(approvalRoleChoices(['ux', 'settings'], roles, ['ui', 'config']))).toEqual(['ux', 'settings'])
+		// 我沒有的職責不列。
+		expect(approvalRoleChoices(['ux'], roles, ['test']).map(choice => choice.id)).toEqual(['ux'])
+		expect(defaultApprovalRoles(approvalRoleChoices(['ux'], roles, ['test']))).toEqual([])
+	})
+})
