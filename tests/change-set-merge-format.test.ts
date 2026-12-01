@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { formatMergeMessage, formatBackupMessage, parseApprovedBy, parseMergeMessage, specdeskTrailerLines } from '../src/platform/change-sets/trailers'
 import { matchesAnyBranchPattern, matchesBranchPattern } from '../src/platform/workspace/branch-patterns'
+import { explicitRejection } from '../src/server/projects/merge'
 
 // 驗收依據（P0-13）：22 §4.1、D128、D129 的 squash commit trailer；D189 的分支樣式（比照 GitHub ruleset 的 fnmatch）。
 
@@ -159,5 +160,23 @@ describe('branch patterns (D189)', () => {
 		expect(matchesBranchPattern(pattern, 'a'.repeat(255))).toBe(false)
 		expect(matchesBranchPattern(`${'**a'.repeat(80)}**b`, `${'a/'.repeat(120)}c`)).toBe(false)
 		expect(matchesBranchPattern(pattern, `${'a'.repeat(254)}b`)).toBe(true)
+	})
+})
+
+describe('push rejections (D183, 23 §5 item 5)', () => {
+	it('tells a transient refusal from branch protection across git versions, and treats no rejection line as unknown', () => {
+		const line = (reason: string, remote = true) => `To /srv/repo.git\n ! [${remote ? 'remote rejected' : 'rejected'}] 4a31ca4f39b953918339d5b5072656d32bc90c8d -> main (${reason})\nerror: failed to push some refs to '/srv/repo.git'`
+		// ref 鎖住：git 2.43、2.51、2.56 的寫法。
+		expect(explicitRejection(line('failed to update ref'))).toBe('transient')
+		expect(explicitRejection(line('failed to update refs'))).toBe('transient')
+		expect(explicitRejection(line('reference already exists'))).toBe('transient')
+		expect(explicitRejection(line('unpacker error'))).toBe('transient')
+		expect(explicitRejection(line('stale info', false))).toBe('transient')
+		// 權限、分支保護（GitHub、GitLab、hook）。
+		expect(explicitRejection(line('pre-receive hook declined'))).toBe('refused')
+		expect(explicitRejection(line('protected branch hook declined'))).toBe('refused')
+		expect(explicitRejection(line('hook declined'))).toBe('refused')
+		// 沒有拒絕的那一行（連線中斷、程序被砍）：結果不明。
+		expect(explicitRejection('fatal: the remote end hung up unexpectedly\nerror: failed to push some refs')).toBeUndefined()
 	})
 })

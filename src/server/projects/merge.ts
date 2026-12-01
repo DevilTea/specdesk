@@ -157,11 +157,12 @@ export type MergeService = Readonly<{
 /**
  * push 失敗時遠端明確回報的拒絕（`! [remote rejected]`、`! [rejected]` 那一行，表示已經連上 receive-pack、ref 沒有更新）：
  * `transient` 是可以再試的（ref 鎖住、unpacker 失敗、租約過時這類），`refused` 是權限或分支保護；沒有這一行時是 undefined（結果不明）。
+ * ref 鎖住時各版本的 git 寫法不同：2.43 是 `failed to update ref`，2.51 是 `failed to update refs`，2.56 是 `reference already exists`。
  */
 export function explicitRejection(detail: string): 'transient' | 'refused' | undefined {
 	const lines = detail.split('\n').filter(line => /^\s*! \[(?:remote )?rejected\]/u.test(line))
 	if (lines.length === 0) return undefined
-	return lines.every(line => /failed to update ref|unpacker error|failed to lock|cannot lock ref|unable to (?:update|create|write|lock)|incorrect old value|stale info|fetch first|non-fast-forward|shallow update not allowed/iu.test(line)) ? 'transient' : 'refused'
+	return lines.every(line => /failed to update ref|reference already exists|reference does not exist|unpacker error|failed to lock|cannot lock ref|unable to (?:update|create|write|lock)|incorrect old value|stale info|fetch first|non-fast-forward|shallow update not allowed/iu.test(line)) ? 'transient' : 'refused'
 }
 
 type Merger = Readonly<{ identity: TrailerIdentity; tokenType: 'agent' | 'personal' | null; permissions: readonly string[]; audit: AuditActor }>
