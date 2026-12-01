@@ -363,6 +363,9 @@ export class FileNativePersistence {
 			return
 		if (inspection.state === 'missing_manifest')
 			throw new PersistenceError('workspace.manifest_missing', 'Create a current-policy Workspace manifest before reading or writing Workspace resources.', { diagnostics: inspection.diagnostics })
+		// 格式錯誤的 manifest（不是 JSON、不是 object、schemaVersion 不見或不是整數）：不是別的版本，訊息不說「不支援的 schema」。
+		if (isMalformedManifest(inspection))
+			throw new PersistenceError('workspace.schema_unsupported', 'The Workspace manifest is malformed (not a JSON object with an integer schemaVersion), so Workspace resources are not read or written until the manifest is fixed.', { diagnostics: inspection.diagnostics })
 		throw new PersistenceError('workspace.schema_unsupported', workspaceRefusalMessage(inspection, 'Workspace resources are not read or written in an unsupported Workspace schema.'), { diagnostics: inspection.diagnostics })
 	}
 

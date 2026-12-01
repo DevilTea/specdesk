@@ -212,6 +212,12 @@ export async function replaceClone(input: Readonly<{
 	beforeClone?: () => Promise<void>
 	/** 讀到要 clone 的 commit 時呼叫；回傳 false 就不 clone（定期 fetch 重新 clone 時，同一個 commit 已經確定開不了）。 */
 	shouldClone?: (commit: string) => boolean
+	/**
+	 * false：不檢查 Workspace 能不能開，照樣換上 clone。給「正常」專案的重新 clone：預設分支上的 Workspace 讀不到、格式錯誤時
+	 * 當成設定無效，由 Workspace 設定的讀取標出、改用最後一份有效設定，專案照常可以用（23 §2〔推得：D166、D181、D225〕）。G0 和
+	 * 其他階段的重新 clone 照舊檢查（預設 true）。
+	 */
+	checkWorkspace?: boolean
 }>): Promise<Readonly<{ skipped: true; commit: string }> | Readonly<{ skipped?: undefined; branch: string; commit: string; workspace: WorkspaceInTree }>> {
 	const layout = projectDataLayout(input.dataDirectory, input.projectId)
 	await mkdir(layout.root, { recursive: true })
@@ -228,10 +234,12 @@ export async function replaceClone(input: Readonly<{
 			const cloned = await cloneRepository(session, { url: input.remote.gitUrl, local: input.remote.local, branch, target: partial, timeoutMs: input.timeoutMs ?? CLONE_TIMEOUT_MS })
 			if (!cloned.ok) throw new RepositoryError('repository.clone_failed', `Cloning the repository failed. ${connectionMessage('read', cloned.failure)}`, { failure: cloned.failure, ...(input.remote.local ? {} : { detail: cloned.detail }) })
 			const workspace = await inspectWorkspaceInTree(session, { gitArgs: [], cwd: partial, revision: 'HEAD', workspacePath: input.workspacePath })
-			try { assertWorkspaceOpenable(workspace, input.workspacePath) }
-			catch (error) {
-				if (error instanceof RepositoryError) throw new UnopenableWorkspaceError(error.message, commit)
-				throw error
+			if (input.checkWorkspace !== false) {
+				try { assertWorkspaceOpenable(workspace, input.workspacePath) }
+				catch (error) {
+					if (error instanceof RepositoryError) throw new UnopenableWorkspaceError(error.message, commit)
+					throw error
+				}
 			}
 			await rm(layout.clone, { recursive: true, force: true, maxRetries: 3 })
 			await rename(partial, layout.clone)

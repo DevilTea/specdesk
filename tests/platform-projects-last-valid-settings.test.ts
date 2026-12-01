@@ -18,8 +18,9 @@ import { TokenService } from '../src/platform/projects/tokens'
 import { deleteProjectRepositoryRows, ProjectRepositoryStore } from '../src/platform/repositories/store'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { deleteProjectLastValidSettingsRows, LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
+import { WorkspaceSettingsError } from '../src/platform/workspace/settings'
 import { createApprovalService, workspaceApprovalRules } from '../src/server/projects/approvals'
-import { createBranchMergeService } from '../src/server/projects/branch-merges'
+import { createBranchMergeService, type BranchMergeServiceOptions } from '../src/server/projects/branch-merges'
 import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
@@ -96,12 +97,12 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		return { kind: 'account', accountId: created.account.id }
 	}
 
-	async function refusal(promise: Promise<unknown>): Promise<ApprovalError | MergeError | ChangeSetError | BranchMergeError> {
+	async function refusal(promise: Promise<unknown>): Promise<ApprovalError | MergeError | ChangeSetError | BranchMergeError | WorkspaceSettingsError> {
 		try {
 			await promise
 		}
 		catch (error) {
-			if (error instanceof ApprovalError || error instanceof MergeError || error instanceof ChangeSetError || error instanceof BranchMergeError) return error
+			if (error instanceof ApprovalError || error instanceof MergeError || error instanceof ChangeSetError || error instanceof BranchMergeError || error instanceof WorkspaceSettingsError) return error
 			throw error
 		}
 		throw new Error('expected a refusal')
@@ -120,11 +121,13 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 	 * 走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、Workspace 設定（含最後一份有效設定）、核准（讀目標分支上的真正
 	 * 規則）、merge、定期 fetch 和刪除專案。`manifest` 是遠端一開始的 `workspace.json`。
 	 */
-	async function harness(manifest: unknown, harnessOptions: Readonly<{ merge?: Partial<MergeServiceOptions> }> = {}) {
+	/** `manifest` 是 null 時遠端沒有 Workspace（未初始化的專案）。 */
+	async function harness(manifest: unknown, harnessOptions: Readonly<{ merge?: Partial<MergeServiceOptions>; branchMerges?: Partial<BranchMergeServiceOptions> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
 		const remote = await createBareRepository({ prepare: async (workTree) => {
+			if (manifest === null) return writeFile(join(workTree, 'README.md'), '# spec\n')
 			await writeCurrentWorkspace(join(workTree, '.specdesk'))
 			await writeFile(join(workTree, '.specdesk', 'workspace.json'), resourceJsonBytes(manifest))
 		} })
@@ -219,6 +222,7 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 			allowLocalRemotes: true,
 			fetchNow: id => fetcher.fetchNow(id),
 			mergeSigner: () => keyring.changeSetMerges,
+			...harnessOptions.branchMerges,
 		})
 		holder.branches = branches
 		const lifecycle = createProjectLifecycle({
@@ -332,6 +336,8 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		// Workspace 整個被刪掉：不退回「還沒有 Workspace」的預設規則（config 1 位），照樣用最後一份有效設定。
 		const gone = await pushDirectly(h, async workTree => rm(join(workTree, '.specdesk'), { recursive: true, force: true }))
 		expect(await h.settings.rulesAt(h.projectId, 'main')).toMatchObject({ state: 'valid', commit: lax, fallback: { current: { state: 'absent', commit: gone, diagnostics: [{ code: 'workspace.missing' }] } } })
+		// 有最後一份有效設定：檢視的指引是用變更集還原。
+		expect((await h.settings.view(h.projectId, h.admin)).read).toMatchObject({ state: 'invalid', diagnostics: [{ code: 'workspace.missing', message: expect.stringContaining('through a change set') }] })
 		expect(await rulesOf(h.projectId, 'main')).toMatchObject({ categories: { config: [{ count: 2 }] }, lastValid: { commit: lax } })
 		expect(broken).not.toBe(gone)
 	}, GIT_HEAVY_MS)
@@ -433,7 +439,9 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		// 紀錄不在（例如升級前就刪掉了）：專案仍然是正常的，不退回未初始化。
 		await database.db.deleteFrom('workspace_last_valid_settings').where('project_id', '=', h.projectId).execute()
 		expect((await projects.projectState(h.projectId))?.phase).not.toBe('uninitialized')
-		expect(await h.settings.rulesAt(h.projectId, 'main')).toMatchObject({ state: 'invalid', commit: before, diagnostics: [{ code: 'workspace.missing' }] })
+		expect(await h.settings.rulesAt(h.projectId, 'main')).toMatchObject({ state: 'invalid', commit: before, diagnostics: [{ code: 'workspace.missing_blocked' }] })
+		// 檢視的指引：變更集修不了，只能直接在分支上還原。
+		expect((await h.settings.view(h.projectId, h.admin)).read).toMatchObject({ state: 'invalid', diagnostics: [{ code: 'workspace.missing_blocked', message: expect.stringContaining('on the branch directly') }] })
 		// 作者自己重新初始化、把 config 改成不需要核准、核准自己：不能走初始化的預設規則。
 		const opened = await h.service.open(h.projectId, { title: '重新建立 Workspace' }, h.admin)
 		await h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin)
@@ -582,5 +590,149 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		expect(await quietly(() => h.settings.rulesAt(h.projectId, 'main'))).toMatchObject({ state: 'invalid' })
 		expect(await quietly(() => h.settings.longLivedBranches(h.projectId))).toEqual(['main'])
 		expect((await quietly(() => h.settings.view(h.projectId, h.admin))).lastValid).toBeUndefined()
+	}, GIT_HEAVY_MS)
+
+	/** 在遠端分支上（已經有服務推上去的 merge）直接 push 壞掉的設定，只讓本機的遠端追蹤分支跟上（不經過服務的 fetch）。 */
+	async function breakOnRemote(h: Harness, branch: string): Promise<void> {
+		const workTree = h.remote.workTree
+		git(workTree, 'fetch', '-q', 'origin')
+		git(workTree, 'checkout', '-q', '-B', branch, `origin/${branch}`)
+		await writeFile(join(workTree, '.specdesk', 'workspace.json'), resourceJsonBytes({ ...currentManifest({ branches: withDevelop }), unexpected: true }))
+		git(workTree, 'commit', '-q', '-am', `broken on ${branch}`)
+		git(workTree, 'push', '-q', 'origin', branch)
+	}
+
+	it('re-clones a ready project whose default branch manifest is malformed or not JSON, and keeps using the last valid settings (23 §2, 23 §6, D166, D181, D225)', async () => {
+		const strict = currentManifest({ approvals: approvalsNeeding(2) })
+		const { schemaVersion: _dropped, ...withoutVersion } = strict
+		void _dropped
+		for (const broken of [writeManifest(withoutVersion), async (workTree: string) => writeFile(join(workTree, '.specdesk', 'workspace.json'), '{ "schemaVersion": 1,\n')]) {
+			const h = await harness(strict)
+			const validCommit = remoteHead(h.remote)
+			await pushDirectly(h, broken)
+			// 資料目錄的 clone 不見了（23 §6）：照樣重新 clone，不因為 Workspace 讀不到而讓專案用不了。
+			await rm(h.clone, { recursive: true, force: true })
+			expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toEqual({ fetched: true, recloned: true })
+			expect(await h.settings.rulesAt(h.projectId, 'main')).toMatchObject({ state: 'valid', commit: validCommit, settings: { approvals: approvalsNeeding(2) } })
+		}
+	}, GIT_HEAVY_MS * 2)
+
+	it('records the merge commit of a branch merge as the target\'s last valid settings when it lands, and after a crash once a fetch settles it (23 §2, D183, D225)', async () => {
+		const branches = { longLived: ['main', 'release/*'], changeSetTargets: ['main', 'release/*'], branchMerges: [{ from: 'release/*', to: 'main' }], defaultTarget: 'main', archive: 'main' }
+		const hook: { mode: 'none' | 'race' | 'crash' } = { mode: 'none' }
+		const holder: { h?: Harness } = {}
+		const h = await harness(currentManifest({ branches }), { branchMerges: { afterPush: async () => {
+			const mode = hook.mode
+			hook.mode = 'none'
+			if (mode === 'none') return
+			// push 剛落地：有人馬上在 merge 上面直接 push 壞掉的設定。
+			await breakOnRemote(holder.h!, 'main')
+			// race：本機的遠端追蹤分支已經跟上（服務接著讀到的最新 commit 是壞掉的那一個）；crash：記成已 merge 之前崩潰。
+			if (mode === 'race') git(holder.h!.clone, 'fetch', '-q', holder.h!.remote.path, '+refs/heads/*:refs/remotes/origin/*')
+			else throw new Error('crash after the push')
+		} } })
+		holder.h = h
+		// 只改 Workspace 以外的檔案：沒有外部 commit，直接做分支合併。
+		await pushDirectly(h, async workTree => writeFile(join(workTree, 'code.txt'), 'one\n'), 'release/1')
+		hook.mode = 'race'
+		const landed = await quietly(() => h.branches.merge(h.projectId, { source: 'release/1', target: 'main' }, h.admin))
+		expect(landed.kind).toBe('merged')
+		const first = (landed as Extract<typeof landed, { kind: 'merged' }>).commit
+		expect(remoteHead(h.remote)).not.toBe(first)
+		expect(await lastValidStore.get(h.projectId, 'main')).toMatchObject({ commit: first })
+		// 先修好 main（合法的設定），再做第二次分支合併。
+		await pushDirectly(h, writeManifest(currentManifest({ branches })))
+		// 崩潰：之後的 fetch 照遠端確定已 merge，也把 merge commit 記下（最新 commit 是壞掉的那一個）。
+		await pushDirectly(h, async workTree => writeFile(join(workTree, 'code.txt'), 'two\n'), 'release/1')
+		hook.mode = 'crash'
+		await expect(quietly(() => h.branches.merge(h.projectId, { source: 'release/1', target: 'main' }, h.admin))).rejects.toThrow('crash after the push')
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		const merged = git(h.remote.path, 'rev-parse', 'refs/heads/main^').trim()
+		expect(merged).not.toBe(first)
+		expect(await lastValidStore.get(h.projectId, 'main')).toMatchObject({ commit: merged })
+		expect(await h.settings.rulesAt(h.projectId, 'main')).toMatchObject({ state: 'valid', commit: merged, fallback: { current: { state: 'invalid' } } })
+	}, GIT_HEAVY_MS * 2)
+
+	it('records the squash commit of a change set merge after a crash once a fetch settles it (23 §2, D183, D225)', async () => {
+		const crash = { armed: false }
+		const holder: { h?: Harness } = {}
+		const h = await harness(currentManifest({ branches: withDevelop, approvals: approvalsNeeding(1) }), { merge: { afterPush: async () => {
+			if (!crash.armed) return
+			crash.armed = false
+			await breakOnRemote(holder.h!, 'develop')
+			throw new Error('crash after the push')
+		} } })
+		holder.h = h
+		git(h.remote.workTree, 'push', '-q', 'origin', 'main:refs/heads/develop')
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		const opened = await h.service.open(h.projectId, { title: '收緊規則', targetBranch: 'develop' }, h.admin)
+		const written = await h.settings.configure(h.projectId, opened.id, { op: 'update', approvals: approvalsNeeding(2) }, h.admin)
+		await h.service.markReady(h.projectId, opened.id, h.admin)
+		await h.approvals.approve(h.projectId, opened.id, { writeSequence: written.changeSet.writeSequence, targetGeneration: written.changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
+		crash.armed = true
+		await expect(quietly(() => h.merges.merge(h.projectId, opened.id, h.admin))).rejects.toThrow('crash after the push')
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		const squash = git(h.remote.path, 'rev-parse', 'refs/heads/develop^').trim()
+		expect((await store.get(h.projectId, opened.id))?.mergedCommit).toBe(squash)
+		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: squash, settings: { approvals: approvalsNeeding(2) } })
+	}, GIT_HEAVY_MS)
+
+	it('does not move the record back to a merge commit that a newer valid commit already superseded, nor record one the branch no longer contains (D225)', async () => {
+		const h = await harness(currentManifest({ branches: withDevelop, approvals: approvalsNeeding(1) }))
+		git(h.remote.workTree, 'push', '-q', 'origin', 'main:refs/heads/develop')
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		const before = remoteHead(h.remote, 'develop')
+		const opened = await h.service.open(h.projectId, { title: '收緊規則', targetBranch: 'develop' }, h.admin)
+		const written = await h.settings.configure(h.projectId, opened.id, { op: 'update', approvals: approvalsNeeding(2) }, h.admin)
+		await h.service.markReady(h.projectId, opened.id, h.admin)
+		await h.approvals.approve(h.projectId, opened.id, { writeSequence: written.changeSet.writeSequence, targetGeneration: written.changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
+		const merged = await quietly(() => h.merges.merge(h.projectId, opened.id, h.admin))
+		// M 之後直接 push 合法的 V（3 位）、fetch 記成 V，再直接 push 壞掉的 B：延遲的 recordLanded(M)（例如崩潰之後才確定）不蓋回 M。
+		const v = await pushDirectly(h, writeManifest(currentManifest({ branches: withDevelop, approvals: approvalsNeeding(3) })), 'develop')
+		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: v })
+		await pushDirectly(h, writeManifest({ ...currentManifest({ branches: withDevelop }), unexpected: true }), 'develop')
+		await h.settings.recordLanded(h.projectId, 'develop', merged.commit)
+		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: v })
+		// develop 被強制推回 merge 之前、再在上面直接 push 壞掉的設定：分支已經不含 M，recordLanded(M) 不記。
+		git(h.remote.path, 'update-ref', 'refs/heads/develop', before)
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: before })
+		await pushDirectly(h, writeManifest({ ...currentManifest({ branches: withDevelop }), unexpected: true }), 'develop')
+		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: before })
+		await h.settings.recordLanded(h.projectId, 'develop', merged.commit)
+		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: before })
+	}, GIT_HEAVY_MS)
+
+	it('refuses a change set write when the target is at another integer schemaVersion, and allows one when schemaVersion is not an integer (D62, 23 §2, D225)', async () => {
+		const strict = currentManifest({ approvals: approvalsNeeding(1) })
+		const h = await harness(strict)
+		const validCommit = remoteHead(h.remote)
+		// schemaVersion 1.5：不是整數，算不合法，改用最後一份有效設定；變更集可以整份換掉。
+		const fractional = await pushDirectly(h, writeManifest({ ...strict, schemaVersion: 1.5 }))
+		expect(await h.settings.rulesAt(h.projectId, 'main')).toMatchObject({ state: 'valid', commit: validCommit, fallback: { current: { state: 'invalid', commit: fractional } } })
+		const rewrite = await h.service.open(h.projectId, { title: '修正 schemaVersion' }, h.admin)
+		expect((await h.settings.configure(h.projectId, rewrite.id, { op: 'replace', settings: strict }, h.admin)).written).toBe(true)
+		await h.service.abandon(h.projectId, rewrite.id, h.admin)
+		// 別的整數版本（D62：先升級）：變更集不能寫。
+		await pushDirectly(h, writeManifest({ ...strict, schemaVersion: 2 }))
+		const other = await h.service.open(h.projectId, { title: '照舊格式寫' }, h.admin)
+		expect(await h.settings.readInChangeSet(h.projectId, other.id, h.admin)).toMatchObject({ state: 'unsupported' })
+		expect(await refusal(h.settings.configure(h.projectId, other.id, { op: 'replace', settings: strict }, h.admin))).toMatchObject({ code: 'workspace.schema_unsupported' })
+	}, GIT_HEAVY_MS)
+
+	it('keeps an uninitialized project uninitialized when its default branch gets a manifest without schemaVersion, like G0 (D181, 23 §2)', async () => {
+		const h = await harness(null)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('uninitialized')
+		const { schemaVersion: _dropped, ...withoutVersion } = currentManifest()
+		void _dropped
+		await pushDirectly(h, async (workTree) => {
+			await writeCurrentWorkspace(join(workTree, '.specdesk'))
+			await writeFile(join(workTree, '.specdesk', 'workspace.json'), resourceJsonBytes(withoutVersion))
+		})
+		expect(await h.settings.detectInitialized(h.projectId)).toBe(false)
+		expect((await projects.projectState(h.projectId))?.phase).toBe('uninitialized')
+		// 對照：schemaVersion 是目前的版本、設定不合法時照 G0 轉成正常。
+		await pushDirectly(h, writeManifest({ ...currentManifest(), unexpected: true }))
+		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')
 	}, GIT_HEAVY_MS)
 })

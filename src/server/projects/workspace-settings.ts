@@ -96,7 +96,7 @@ import { createProjectWriteGate } from './write-gate'
  *   〔推得：D225〕）時，核准規則、合併前的限制、merge 方向（{@link WorkspaceSettingsService.rulesAt}）和長期分支清單
  *   （{@link WorkspaceSettingsService.longLivedBranches}）改用紀錄裡的那一份，回傳 `state: 'valid'` 加上 `fallback`（分支上目前的
  *   版本和記下的時間）。從來沒有讀到有效設定的分支沒有紀錄，照舊擋下；「正常」專案的預設分支上 Workspace 不見、又沒有紀錄時也擋下
- *   （`invalid`、`workspace.missing`），不走初始化（23 §2〔推得：D181、D225〕；看專案狀態，不從「沒有 Workspace」推斷）。schemaVersion
+ *   （`invalid`、`workspace.missing_blocked`），不走初始化（23 §2〔推得：D181、D225〕；看專案狀態，不從「沒有 Workspace」推斷）。schemaVersion
  *   是別的整數（`unsupported`，D62：先升級）和分支不存在（`missing_ref`）照舊。個人 token 政策、預設目標分支、MCP 依模組列出工具照舊
  *   只看分支上目前的版本（政策照禁止處理）。
  * - **檢視**：{@link WorkspaceSettingsService.view} 帶 `lastValid`（commit、時間、設定）和提醒 `workspace.last_valid_settings`；
@@ -266,6 +266,14 @@ function currentOf(read: Extract<WorkspaceSettingsRead, { state: LastValidFallba
 	return { state: read.state, commit: read.commit, diagnostics }
 }
 
+/**
+ * 「正常」專案的預設分支上 Workspace 不見、又沒有最後一份有效設定（23 §2〔推得：D181、D225〕）：擋下，變更集修不了（沒有規則可以
+ * 核准它），只能直接在分支上還原。
+ */
+function missingBlocked(branch: string): Diagnostic {
+	return { code: 'workspace.missing_blocked', path: '/', message: `The project is ready, but its default branch ${branch} has no Workspace and the service has no last valid settings for it, so approvals and merges into it stay blocked instead of going back to initialization (23 §2); restore the Workspace on the branch directly.` }
+}
+
 /** 提醒：規則改用最後一份有效設定（D225）。 */
 function lastValidDiagnostic(branch: string, current: LastValidFallback['current'], commit: string, recordedAt: number): Diagnostic {
 	return { code: 'workspace.last_valid_settings', path: '/', message: `The Workspace settings on ${branch} cannot be used (${current.state} at ${current.commit}), so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings the service read there, from commit ${commit} (${new Date(recordedAt).toISOString()}; D225). Fix them through a change set.` }
@@ -394,7 +402,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		if (name !== effectiveDefaultBranch(await (await options.repositories()).repository(projectId))) return read
 		const state = await (await options.projects()).projectState(projectId)
 		if (state?.phase === 'uninitialized') return read
-		return { state: 'invalid', branch: name, commit: read.commit, diagnostics: [{ code: 'workspace.missing', path: '/', message: `The project is ready, but its default branch ${name} has no Workspace and the service has no last valid settings for it, so it stays blocked instead of going back to initialization (23 §2); restore it on the branch directly.` }] }
+		return { state: 'invalid', branch: name, commit: read.commit, diagnostics: [missingBlocked(name)] }
 	}
 
 	async function recordLanded(projectId: string, branch: string, commit: string): Promise<void> {
@@ -689,9 +697,14 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 		const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
 		const read = await projectSettings(projectId)
-		// 正常的專案預設分支上 Workspace 不見了：當成設定無效，標出來（23 §2〔推得：D166、D181〕）。
-		if (phase !== 'uninitialized' && read.state === 'absent')
-			return viewOf(projectId, phase, branch, read, { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [{ code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set.' }] })
+		// 正常的專案預設分支上 Workspace 不見了：當成設定無效，標出來（23 §2〔推得：D166、D181〕）。有最後一份有效設定時，修正的變更集
+		// 照常核准、merge（`workspace.missing`）；沒有時擋下，只能直接在分支上還原（`workspace.missing_blocked`，23 §2〔推得：D181、D225〕）。
+		if (phase !== 'uninitialized' && read.state === 'absent') {
+			const diagnostic = branch !== null && await lastValidOf(projectId, branch) !== undefined
+				? { code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set (the rules use the last valid settings meanwhile, D225).' }
+				: missingBlocked(branch ?? 'the default branch')
+			return viewOf(projectId, phase, branch, read, { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [diagnostic] })
+		}
 		return viewOf(projectId, phase, branch, read)
 	}
 
