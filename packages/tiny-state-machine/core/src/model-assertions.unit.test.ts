@@ -312,6 +312,80 @@ describe('declarative assertions', () => {
 			.toMatchObject({ status: 'pass', witness: { events: ['a', 'b'] } })
 	})
 
+	it('reports exact lexical reference paths in every Boolean branch and source condition', () => {
+		const d = define({ ...bit, assertions: {
+			z: { kind: 'transition', event: 'missing', when: { kind: 'enabled', event: 'bad' }, assert: { kind: 'signal', signal: 'missing' } },
+			a: { kind: 'invariant', when: { kind: 'not', of: state('missing') }, assert: { kind: 'implies', if: { kind: 'final' }, then: state('off', 'missing') } },
+		} })
+		expect(d.valid)
+			.toBe(false)
+		expect(d.diagnostics)
+			.toMatchObject([
+				{ code: 'INVALID_ASSERTION', path: ['assertions', 'a', 'when', 'of', 'is'], message: 'Expected a declared state of a visible FSM.' },
+				{ code: 'INVALID_ASSERTION', path: ['assertions', 'a', 'assert', 'if'], message: 'Selected model has no final contract.' },
+				{ code: 'INVALID_ASSERTION', path: ['assertions', 'a', 'assert', 'then', 'member'], message: 'Expected a direct member of this composition.' },
+				{ code: 'INVALID_ASSERTION', path: ['assertions', 'z', 'event'], message: 'Unknown public event.' },
+				{ code: 'INVALID_ASSERTION', path: ['assertions', 'z', 'when', 'event'], message: 'Unknown public event of the selected model.' },
+				{ code: 'INVALID_ASSERTION', path: ['assertions', 'z', 'assert', 'signal'], message: 'Unknown public signal.' },
+			])
+	})
+
+	it('distinguishes absent signals, changing direct members and nested observations', () => {
+		const leaf = { kind: 'fsm', id: 'task', initial: 'idle', states: { idle: { on: { run: 'done', stay: 'idle' } }, done: { type: 'final' } }, emits: { done: { event: 'run' } } } as const
+		const inner = { kind: 'composition', id: 'inner', members: { task: 'leaf' }, events: { run: [{ member: 'task', event: 'run' }], stay: [{ member: 'task', event: 'stay' }] }, finalMembers: ['task'], emits: { done: { final: true } } } as const
+		const config = { kind: 'composition', id: 'root', defs: { leaf, inner }, members: { direct: 'leaf', child: 'inner' }, events: { direct: [{ member: 'direct', event: 'run' }], run: [{ member: 'child', event: 'run' }], stay: [{ member: 'child', event: 'stay' }] }, emits: { done: { member: 'child', signal: 'done' } } } as const satisfies Config
+		expect(one(config, { kind: 'transition', event: 'stay', assert: { kind: 'signal', signal: 'done' } }))
+			.toMatchObject({ status: 'fail', witness: { events: ['stay'], signals: [] } })
+		expect(one(config, { kind: 'transition', event: 'direct', assert: { kind: 'unchanged', member: 'direct' } }))
+			.toMatchObject({ status: 'fail', witness: { events: ['direct'] } })
+		expect(one(config, { kind: 'transition', event: 'run', assert: { kind: 'unchanged', member: 'child' } }))
+			.toMatchObject({ status: 'fail', witness: { events: ['run'] } })
+		expect(one(config, { kind: 'reachability', assert: { kind: 'final', member: 'child' } }))
+			.toMatchObject({ status: 'pass', witness: { events: ['run'] } })
+		expect(one(config, { kind: 'reachability', assert: { kind: 'enabled', member: 'child', event: 'stay' } }))
+			.toMatchObject({ status: 'pass', witness: { events: [] } })
+		expect(one(config, { kind: 'transition', event: 'run', assert: { kind: 'not', of: { kind: 'enabled', member: 'child', event: 'stay' } } }))
+			.toMatchObject({ status: 'pass', applicability: 'matched' })
+	})
+
+	it('validates every analysis limit and reports the specific exhausted ledger', () => {
+		const d = valid({ ...bit, assertions: { a: invariant({ kind: 'any', of: [state('off'), state('on')] }), b: invariant(state('on')) } })
+		for (const key of ['maxWork', 'maxSnapshots', 'maxTransitions'] as const) {
+			for (const value of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+				expect(() => verifyAssertions(d, { analysis: { [key]: value } }))
+					.toThrow(`Invalid assertion analysis limit: ${key}`)
+			}
+		}
+		for (const [key, reason] of [['maxWork', 'work'], ['maxSnapshots', 'snapshots'], ['maxTransitions', 'transitions']] as const) {
+			const report = verifyAssertions(d, { analysis: { [key]: 0 } })
+			expect(report.results)
+				.toMatchObject([{ status: 'incomplete', reason }, { status: 'incomplete', reason }])
+			expect(report.status)
+				.toBe('incomplete')
+		}
+		const full = verifyAssertions(d)
+		// Work is charged to the enclosing analysis even while the verified
+		// macrostep runs. Exhaustion must never escape as a normal failure.
+		for (let maxWork = 0; maxWork < full.statistics.work; maxWork++) {
+			const report = verifyAssertions(d, { analysis: { maxWork } })
+			expect(report.status)
+				.toBe('incomplete')
+			expect(report.statistics.work)
+				.toBeLessThanOrEqual(maxWork)
+		}
+	})
+
+	it('preserves vacuity for a large all-event assertion whose when never matches', () => {
+		const members = Array.from({ length: 10 }, (_, i) => String(i))
+		const config = { kind: 'composition', id: 'wide', defs: { bit }, members: Object.fromEntries(members.map(m => [m, 'bit'])), events: Object.fromEntries(members.map(m => [m, [{ member: m, event: 'flip' }]])) } as const satisfies Config
+		expect(one(config, { kind: 'transition', when: state('unused', '0'), assert: { kind: 'unchanged' } }))
+			.toMatchObject({ status: 'pass', applicability: 'none' })
+		const allMembers = { ...config, assertions: { test: { kind: 'transition', assert: { kind: 'all', of: members.map(member => ({ kind: 'any', of: [state('off', member), state('on', member)] })) } } } } as const satisfies Config
+		const bounded = verifyAssertions(valid(allMembers), { analysis: { maxSnapshots: 2 } })
+		expect(bounded)
+			.toMatchObject({ status: 'incomplete', results: [{ status: 'incomplete', reason: 'snapshots' }] })
+	})
+
 	it('matches a separate bit-mask reachability and shortest edge oracle', () => {
 		fc.assert(fc.property(fc.array(fc.integer({ min: 1, max: 15 }), { minLength: 1, maxLength: 6 }), fc.integer({ min: 0, max: 3 }), fc.integer({ min: 0, max: 3 }), (masks, a, b) => {
 			const members = ['a', 'b', 'c', 'd']
@@ -391,6 +465,59 @@ describe('assertion schema parity', () => {
 		[{ a: { kind: 'invariant', assert: { kind: 'not', of: { kind: 'state', is: 'off' } }, typo: true } }, false],
 		[{ a: { kind: 'invariant', assert: { kind: 'implies', if: { kind: 'state', is: 'off' }, then: { kind: 'state', is: 'on' } } } }, true],
 	] as const)('matches strict structure %#', parity)
+	it('rejects each malformed field before reference resolution', () => {
+		const atom = { kind: 'state', is: 'off' }
+		const cases = [
+			{ kind: 'unknown' },
+			{ kind: 'invariant', assert: null },
+			{ kind: 'invariant', when: null, assert: atom },
+			{ kind: 'invariant', when: { kind: 'unknown' }, assert: atom },
+			{ kind: 'reachability', assert: { kind: 'signal', signal: 'pulse' } },
+			{ kind: 'reachability', assert: { kind: 'unknown' } },
+			{ kind: 'transition', assert: { kind: 'signal', signal: false } },
+			{ kind: 'transition', assert: { kind: 'signal', signal: 'pulse', count: '1' } },
+			{ kind: 'transition', assert: { kind: 'unchanged', member: false } },
+			{ kind: 'invariant', assert: { kind: 'state', is: 1 } },
+			{ kind: 'invariant', assert: { kind: 'state', is: 'off', member: false } },
+			{ kind: 'invariant', assert: { kind: 'state', is: 'off', extra: true } },
+			{ kind: 'invariant', assert: { kind: 'enabled', event: 1 } },
+			{ kind: 'invariant', assert: { kind: 'enabled', event: 'flip', member: false } },
+			{ kind: 'invariant', assert: { kind: 'enabled', event: 'flip', extra: true } },
+			{ kind: 'invariant', assert: { kind: 'final', member: false } },
+			{ kind: 'invariant', assert: { kind: 'deadEnd', member: false } },
+			{ kind: 'invariant', assert: { kind: 'all', of: [atom, { kind: 'unknown' }] } },
+			{ kind: 'invariant', assert: { kind: 'all', of: [atom], extra: true } },
+			{ kind: 'invariant', assert: { kind: 'all', of: {} } },
+			{ kind: 'invariant', assert: { kind: 'implies', if: atom } },
+			{ kind: 'invariant', assert: { kind: 'implies', if: atom, then: null } },
+			{ kind: 'invariant', assert: { kind: 'implies', if: null, then: atom } },
+			{ kind: 'invariant', assert: { kind: 'implies', if: atom, then: atom, extra: true } },
+		]
+		for (const assertion of cases) {
+			parity({ bad: assertion }, false)
+			expect(compileConfig({ ...bit, assertions: { bad: assertion } }))
+				.toMatchObject({
+					compiled: false,
+					phase: 'structure',
+					diagnostics: [
+						{ code: 'INVALID_ASSERTION', path: ['assertions', 'bad'], message: 'Invalid assertion or predicate structure.' },
+					],
+				})
+		}
+		expect(compileConfig({ ...bit, assertions: null }))
+			.toMatchObject({
+				compiled: false,
+				phase: 'structure',
+				diagnostics: [
+					{ code: 'INVALID_ASSERTION', path: ['assertions'], message: 'Expected an assertion map.' },
+				],
+			})
+		expect(compileConfig({ ...bit, assertions: { z: cases[0], a: cases[1] } }))
+			.toMatchObject({
+				diagnostics: [{ path: ['assertions', 'a'] }, { path: ['assertions', 'z'] }],
+			})
+	})
+
 	it('matches generated malformed JSON and nested predicate shapes', () => {
 		const atom = fc.oneof(fc.jsonValue(), fc.record({ kind: fc.constantFrom('state', 'enabled', 'signal', 'final', 'unchanged', 'deadEnd'), member: fc.string(), is: fc.string(), event: fc.string(), signal: fc.string(), count: fc.integer() }, { requiredKeys: ['kind'] }))
 		const p = fc.oneof(atom, fc.record({ kind: fc.constantFrom('all', 'any'), of: fc.array(atom, { maxLength: 4 }) }), fc.record({ kind: fc.constant('implies'), if: atom, then: atom }), fc.record({ kind: fc.constant('not'), of: atom }))
