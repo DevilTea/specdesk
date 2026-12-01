@@ -1115,6 +1115,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(JSON.parse(await readFile(join(h.layout.root, after.salvagedPath!, '.specdesk', 'workspace.json'), 'utf8'))).toMatchObject({ i18n: { defaultLocale: 'zh-TW' } })
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.restored')
 		expect(event?.details).toMatchObject({ source: 'salvage', salvaged: true })
+		expect((await store.get(h.projectId, opened.id))?.contentResetAt).toBeNull()
 	})
 
 	it('keeps a change set without any backup open with its title and creator, resets it to the target version and marks the content lost (D208)', async () => {
@@ -1130,6 +1131,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const lost = await h.service.get(h.projectId, opened.id, h.admin)
 		expect(lost).toMatchObject({ state: 'open', title: '沒有備份', targetBranch: 'main', createdBy: { accountId: h.admin.accountId }, draft: true, writeSequence: before.writeSequence + 1, baseCommit: upstream, headCommit: upstream, changedPaths: [], available: true })
 		expect(lost.contentLostAt).not.toBeNull()
+		expect((await store.get(h.projectId, opened.id))?.contentResetAt).not.toBeNull()
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.content_lost')
 		expect(event).toMatchObject({ target: { id: opened.id }, details: { source: 'none' } })
 	})
@@ -1467,7 +1469,29 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(after.contentLostAt).not.toBeNull()
 		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.content_lost')
 		expect(event?.details).toMatchObject({ source: 'salvage', lostConflicts: ['workspace.json'] })
+		// 變更集唯一的內容是衝突的資源，我方的版本找不到，保留的 worktree 也沒有別的差異可以採用：內容整個回到目標分支的版本（D208）。
+		const record = (await store.get(h.projectId, opened.id))!
+		expect(record.headCommit).toBe(record.baseCommit)
+		expect(record.contentResetAt).not.toBeNull()
 	})
+
+	it('records the content as reset to the target version when nothing is backed up and the kept worktree adopts nothing (D208, 23 §5.1)', async () => {
+		const h = await harness()
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const opened = await h.service.open(h.projectId, { title: 'nothing to salvage' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		// 進行中的寫入者沒有 config.write：clone 壞掉之後，保留的 worktree 的差異照他的權限重新檢查，什麼都採用不了（23 §5 第 5 點）。
+		const pm = await member(h.projectId, ['pm'])
+		await database.db.updateTable('change_sets').set({ pending_writer: JSON.stringify({ accountId: pm.accountId, via: '', displayName: 'pm', inserted: [] }) }).where('id', '=', opened.id).execute()
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const record = (await store.get(h.projectId, opened.id))!
+		expect(record.headCommit).toBe(record.baseCommit)
+		expect(record.contentLostAt).not.toBeNull()
+		expect(record.contentResetAt).not.toBeNull()
+		const event = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.content_lost')
+		expect(event?.details).toMatchObject({ source: 'salvage', salvaged: false })
+	}, 60_000)
 
 	it('treats one unreadable backup ref as invalid without blocking the others (review M5)', async () => {
 		const h = await harness()

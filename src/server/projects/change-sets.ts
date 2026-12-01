@@ -358,7 +358,11 @@ export type ChangeSetService = Readonly<{
 	/** 遠端的備份分歧時，由建立者或有 `changeset.merge` 的人決定用本機的內容重新備份（明確覆蓋遠端的備份，23 §3 第 7 點）。 */
 	rebackup(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	listBackups(idOrSlug: string, actor: ProjectActor): Promise<readonly RemoteBackup[]>
-	restoreBackup(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
+	/**
+	 * `via: 'mcp'`：從 MCP 呼叫。還原合併變更集要 `branch.merge`（不能授予 Agent token），MCP 不提供這種動作（22 §2〔推得〕），所以
+	 * 合併變更集的備份一律拒絕（`change_set.merge_change_set_mcp`），即使是帶 `branch.merge` 的個人 token；HTTP 照常可以。
+	 */
+	restoreBackup(idOrSlug: string, id: string, actor: ProjectActor, options?: Readonly<{ via?: 'http' | 'mcp' }>): Promise<ChangeSetView>
 	/** 每次 fetch 之後（`fetcher.ts` 的 `onFetched`）：重建找不到 Git 資料的變更集、同步目標分支前進的、推還沒推的備份、重試刪不掉的備份。 */
 	afterFetch(projectId: string): Promise<void>
 	/** 重新 clone 之後（`fetcher.ts` 的 `onRecloned`，23 §6）：從遠端備份重建開啟中的變更集。 */
@@ -2241,7 +2245,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		return { head: head ?? null, keptRef, keptRefs, salvagedPath: moved?.relative ?? null }
 	}
 
-	async function restoreBackup(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView> {
+	async function restoreBackup(idOrSlug: string, id: string, actor: ProjectActor, restoreOptions: Readonly<{ via?: 'http' | 'mcp' }> = {}): Promise<ChangeSetView> {
 		const project = await requireProject(idOrSlug)
 		// 讀遠端的備份之前先擋下不可能還原任何備份的人（沒有撰寫權限、也沒有 `branch.merge`）：不洩漏備份存不存在，也不讓唯讀的 token
 		// 觸發 fetch。讀到備份的內容之後再照種類精確檢查（{@link requireRestorer}）。
@@ -2252,6 +2256,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		if (!backup) throw new ChangeSetError('change_set.backup_not_found', `No change set backup ${JSON.stringify(id)} on the remote.`)
 		const metadata = backup.metadata
 		if (!metadata) throw new ChangeSetError('change_set.backup_invalid', 'The backup\'s trailers are missing or malformed, so it cannot be restored.')
+		if (metadata.source && restoreOptions.via === 'mcp')
+			throw new ChangeSetError('change_set.merge_change_set_mcp', 'Restoring a merge change set needs `branch.merge`, which an Agent token cannot hold, so MCP does not offer it (22 §2); restore it in the Workbench, or with a personal token through the API.')
 		requireRestorer(await resolveActor(project.id, actor), metadata)
 		// 合併變更集的外部 commit 以目前的目的分支重新計算（23 §5.1〔推得：D83、D180〕）：先 fetch（在任何鎖外面；失敗時照最近一次
 		// fetch 的結果）。
@@ -2515,6 +2521,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			headCommit: rebuilt.head,
 			source: rebuilt.source,
 			contentLost: rebuilt.lostReason !== null,
+			// 內容整個回到目標分支的版本（D208）：丟失了，又沒有採用任何備份、保留的 worktree 也沒有任何差異被採用（寫入者沒有權限、
+			// 對不到分類、和 base 沒有差異）。照最後的結果判斷，不照 salvage 之前選的來源。
+			contentReset: rebuilt.lostReason !== null && rebuilt.source !== 'backup' && !rebuilt.salvaged,
 			lostReason: rebuilt.lostReason,
 			conflicts: rebuilt.conflicts,
 			syncCount: rebuilt.syncCount,

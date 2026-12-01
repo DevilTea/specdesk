@@ -1041,7 +1041,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			const record = (await store.get(h.projectId, opened.changeSet.id))!
 			// 重建的紀錄（資料目錄遺失之後，23 §6）：`none` 是沒有任何備份、內容回到目的分支的版本；`backup` 是從比較舊的備份還原，
 			// 只少了最後幾次寫入（兩種都標成內容遺失，D208）。這裡只看 merge 的限制，內容沿用原本的 head。
-			const rebuilt = await store.recordRebuilt(h.projectId, record.id, { baseCommit: record.baseCommit, headCommit: record.headCommit, source, contentLost: true, lostReason: source === 'none' ? 'no_backup' : 'stale_backup', conflicts: [], syncCount: record.syncCount, ignoredPaths: [], droppedConflicts: [], salvagedPath: null, salvaged: false, backupCommit: null, backupSequence: null, foreignBackup: null })
+			const rebuilt = await store.recordRebuilt(h.projectId, record.id, { baseCommit: record.baseCommit, headCommit: record.headCommit, source, contentLost: true, contentReset: source === 'none', lostReason: source === 'none' ? 'no_backup' : 'stale_backup', conflicts: [], syncCount: record.syncCount, ignoredPaths: [], droppedConflicts: [], salvagedPath: null, salvaged: false, backupCommit: null, backupSequence: null, foreignBackup: null })
 			expect(rebuilt.contentLostAt).not.toBeNull()
 			await h.service.markReady(h.projectId, record.id, h.admin)
 			await h.approvals.approve(h.projectId, record.id, { writeSequence: rebuilt.writeSequence, targetGeneration: rebuilt.targetGeneration, roleIds: [h.settingsRole] }, h.admin)

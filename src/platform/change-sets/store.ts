@@ -71,6 +71,8 @@ export type ChangeSetErrorCode
 		| 'change_set.not_long_lived'
 		/** 合併變更集的備份沒有這個專案驗得過的簽章，是外來的，不能還原成合併變更集（23 §5.1〔推得：D83、D209、D210〕、D224）。 */
 		| 'change_set.backup_unverified'
+		/** 從 MCP 還原合併變更集的備份：要 `branch.merge`，MCP 不提供（22 §2〔推得〕）。 */
+		| 'change_set.merge_change_set_mcp'
 
 export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, number>> = Object.freeze({
 	'change_set.no_conflict': 409,
@@ -84,6 +86,7 @@ export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, n
 	'change_set.merge_change_set_retarget': 409,
 	'change_set.not_long_lived': 409,
 	'change_set.backup_unverified': 409,
+	'change_set.merge_change_set_mcp': 403,
 	'change_set.not_found': 404,
 	'change_set.closed': 409,
 	'change_set.invalid_title': 400,
@@ -619,6 +622,8 @@ export class ChangeSetStore {
 		headCommit: string
 		source: 'backup' | 'salvage' | 'none'
 		contentLost: boolean
+		/** 內容整個回到目標分支的版本（D208）：沒有採用任何備份，保留的 worktree 也沒有任何差異被採用。合併變更集這時不能 merge（23 §5.1）。 */
+		contentReset?: boolean
 		lostReason: string | null
 		conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]
 		syncCount: number
@@ -654,8 +659,8 @@ export class ChangeSetStore {
 				restored_at: now,
 				pending_writer: null,
 				...(lost ? { content_lost_at: now } : {}),
-				// 沒有任何來源可以重建（沒有備份、也沒有保留的 worktree）：內容整個回到目標分支的版本（D208）。
-				...(input.contentLost && input.source === 'none' ? { content_reset_at: now } : {}),
+				// 內容整個回到目標分支的版本（D208）：由呼叫端照重建的最後結果判斷（`contentReset`）。
+				...(input.contentLost && input.contentReset === true ? { content_reset_at: now } : {}),
 				...(input.salvagedPath !== null ? { salvaged_path: input.salvagedPath } : {}),
 				...(input.backupCommit !== null ? { backup_commit: input.backupCommit, backup_pending_commit: null, backup_sequence: input.backupSequence, backup_pending_sequence: null } : {}),
 				...(input.foreignBackup !== null ? { backup_diverged_at: now, backup_diverged_commit: input.foreignBackup } : {}),
