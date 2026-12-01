@@ -6,13 +6,14 @@ import type { PlatformDatabase } from '../platform/database/connection'
 import { getPlatformDatabase } from '../platform/database/runtime'
 import { ProjectService } from '../platform/projects/service'
 import { ProjectRepositoryStore } from '../platform/repositories/store'
+import { LastValidSettingsStore } from '../platform/workspace/last-valid-settings'
 
 /**
  * 伺服器程序共用的專案服務（P0-06）、G0 的資料（P0-09）、變更集的資料（P0-11）和核准的資料（P0-12）：用平台設定的政策、
  * `SPECDESK_SECRET_KEY` 的 Git 認證子金鑰和平台資料庫建立。資料庫還在 migration 時會等它完成（`getPlatformDatabase`）。
  * 同一個資料庫連線共用同一份；測試關掉再重新開啟資料庫時，會換成新連線的那一份（它們沒有自己的狀態，只有變更的監聽者）。
  */
-let cached: Readonly<{ database: PlatformDatabase; service: ProjectService; repositories: ProjectRepositoryStore; changeSets: ChangeSetStore; approvals: ApprovalStore; branchMerges: BranchMergeStore }> | undefined
+let cached: Readonly<{ database: PlatformDatabase; service: ProjectService; repositories: ProjectRepositoryStore; changeSets: ChangeSetStore; approvals: ApprovalStore; branchMerges: BranchMergeStore; lastValidSettings: LastValidSettingsStore }> | undefined
 
 async function current() {
 	const database = await getPlatformDatabase()
@@ -25,6 +26,7 @@ async function current() {
 			changeSets: new ChangeSetStore({ db: database.db }),
 			approvals: new ApprovalStore({ db: database.db }),
 			branchMerges: new BranchMergeStore({ db: database.db }),
+			lastValidSettings: new LastValidSettingsStore({ db: database.db }),
 		}
 	}
 	return cached
@@ -49,6 +51,11 @@ export async function getApprovalStore(): Promise<ApprovalStore> {
 /** 分支合併的紀錄（P0-14）。 */
 export async function getBranchMergeStore(): Promise<BranchMergeStore> {
 	return (await current()).branchMerges
+}
+
+/** 每個分支最後一份有效的 Workspace 設定（D225）。 */
+export async function getLastValidSettingsStore(): Promise<LastValidSettingsStore> {
+	return (await current()).lastValidSettings
 }
 
 /** 測試用：丟掉共用的實例（換了平台設定之後）。 */

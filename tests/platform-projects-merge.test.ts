@@ -23,6 +23,7 @@ import { ProjectStateError } from '../src/platform/projects/state'
 import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
 import { deleteProjectRepositoryRows, ProjectRepositoryStore, RepositoryError } from '../src/platform/repositories/store'
 import { SecretKeyring } from '../src/platform/secret-key'
+import { deleteProjectLastValidSettingsRows, LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
 import { createApprovalService, workspaceApprovalRules, type ApprovalService } from '../src/server/projects/approvals'
 import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
@@ -138,6 +139,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 	let repositories: ProjectRepositoryStore
 	let store: ChangeSetStore
 	let approvalStore: ApprovalStore
+	let lastValidStore: LastValidSettingsStore
 	let tokens: TokenService
 	let keyring: SecretKeyring
 	/** keyring 的主金鑰（金鑰輪替的測試把它放進舊金鑰清單）。 */
@@ -156,6 +158,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
 		store = new ChangeSetStore({ db: database.db })
 		approvalStore = new ApprovalStore({ db: database.db })
+		lastValidStore = new LastValidSettingsStore({ db: database.db })
 		tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }) })
 		base = await makeDirectoryOutsideGit('specdesk-merges-')
 	})
@@ -261,7 +264,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 				await holder.service!.afterReclone(id)
 			},
 		})
-		const settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.service!, dataDirectory: home, gitLock })
+		const settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.service!, lastValidSettings: async () => lastValidStore, dataDirectory: home, gitLock })
 		holder.settings = settings
 		const service = createChangeSetService({
 			projects: async () => projects,
@@ -327,7 +330,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			writeGate,
 			hooks: {
 				...hooks,
-				deleteTables: [deleteProjectChangeSetRows, deleteProjectRepositoryRows],
+				deleteTables: [deleteProjectChangeSetRows, deleteProjectLastValidSettingsRows, deleteProjectRepositoryRows],
 				// 和 runtime 一樣：刪除專案時 merge 服務丟掉它的掃描結果。
 				removeProjectFiles: async (id) => {
 					holder.merges!.forgetProject(id)
@@ -1166,8 +1169,9 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'target_missing' } })
 	}, GIT_HEAVY_MS)
 
-	it('refuses with merge.target_unreadable when the Workspace settings on the target are not valid (22 §3)', async () => {
+	it('checks the direction against the last valid settings when the target\'s are not valid, and still validates the result (22 §3, D225)', async () => {
 		const h = await harness()
+		// 核准時讀到目標分支上的有效設定，記成最後一份有效設定（D225）。
 		const changeSet = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Renamed') })
 		pushToRemote(h.remote, (workTree) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
@@ -1175,7 +1179,11 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			writeFileSync(path, `${JSON.stringify({ ...manifest, unexpected: true }, null, '\t')}\n`)
 		})
 		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))) as MergeError
-		expect(error.diagnostics.map(item => item.code)).toContain('merge.target_unreadable')
+		const codes = error.diagnostics.map(item => item.code)
+		// 方向和規則照最後一份有效設定判斷，不再是 `merge.target_unreadable`；同步之後的結果帶著壞掉的設定，照樣擋下。
+		expect(codes).not.toContain('merge.target_unreadable')
+		expect(codes).not.toContain('merge.approvals')
+		expect(codes).toEqual(expect.arrayContaining(['merge.invalid_result', 'workspace.unknown_field']))
 	}, GIT_HEAVY_MS)
 
 	it('validates the whole result: a broken Access presets file already on the target blocks merges until a change set fixes it (22 §3)', async () => {

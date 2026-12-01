@@ -74,7 +74,7 @@ import type { ProjectWriteGate } from './write-gate'
  *    push 時才算確定沒有落地，清掉紀錄、記成「退回」；重推時這些都只代表這一次沒有成功（前一次 push 可能還在進行），紀錄留著，回應結果不明（23 §5 第 5 點〔推得：D183〕）。git 逾時時整個程序群組一起砍掉（包括 `git-remote-https`、`ssh`），之後
  *    不會再有這個程序送出的 push。
  * 7. push 成功：標成已 merge（`change_set.merged`，同一個交易刪掉衝突和核准）；本機的遠端追蹤分支移到新的 commit，Workspace 設定
- *    重新讀（`invalidate`）；目標是專案預設分支、專案還未初始化時轉成正常（初始化變更集，29 §8、D181）；clone 的主要 worktree
+ *    重新讀（`invalidate`），目標分支上的結果記成最後一份有效設定（`remember`，D225）；目標是專案預設分支、專案還未初始化時轉成正常（初始化變更集，29 §8、D181）；clone 的主要 worktree
  *    跟上遠端（{@link resetCheckout}）。最後（離開目標分支的佇列之後）刪掉變更集在本機的 worktree 和 ref，以及遠端的備份（D87）。
  *
  * **崩潰和不一致**（23 §5 第 5 點，D183：以遠端 Git 為準）：服務啟動時（{@link MergeService.recoverOnStartup}：有開啟中變更集或
@@ -567,9 +567,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		if (record.draft) found.push(diagnostic('merge.draft', 'The change set is still a draft; its author marks it ready for review first (D132, D145).'))
 		const conflicts = await store.conflicts(record.id)
 		for (const conflict of conflicts) found.push(diagnostic('merge.conflicts', `${conflict.path} has a conflict with the target branch; rewrite it on the target version or accept the target version first (D133, D176).`, `/conflicts/${conflict.path}`))
-		// 方向和 schema 版本照目標分支上的版本（D166）；同步之後 base 就是目標分支目前的 commit。
+		// 方向和 schema 版本照目標分支上的版本（D166）；同步之後 base 就是目標分支目前的 commit。目標分支上的設定讀不到或不合法時用
+		// 那個分支最後一份有效設定（D225），所以修正設定的變更集照常 merge 得了；從來沒有讀到有效設定時照舊擋下。
 		const defaultBranch = repository.defaultBranchOverride ?? repository.defaultBranch
-		const targetRead = await settings.readAt(projectId, { commit: record.baseCommit })
+		const targetRead = await settings.rulesAt(projectId, record.targetBranch, { commit: record.baseCommit })
 		if (targetRead.state === 'absent') {
 			// 目標分支還沒有 Workspace（初始化變更集）：允許的目標分支只有預設分支（23 §2 第 6 點），schema 檢查視為通過（D181）。
 			if (record.targetBranch !== defaultBranch) found.push(diagnostic('merge.direction', `${record.targetBranch} has no Workspace yet, and before the Workspace exists the only allowed target is the default branch ${defaultBranch ?? '(unknown)'} (23 §2).`))
@@ -679,6 +680,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	async function afterLanded(projectId: string, branch: string): Promise<void> {
 		const settings = options.workspaceSettings()
 		settings.invalidate(projectId)
+		// merge 之後的結果驗證過，記成目標分支最後一份有效設定（D225），不必等下一次 fetch。
+		settings.remember(projectId, branch)
 		try {
 			const state = await (await options.projects()).projectState(projectId)
 			const repository = await (await options.repositories()).repository(projectId)

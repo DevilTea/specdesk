@@ -19,6 +19,7 @@ import { ProjectStateError } from '../src/platform/projects/state'
 import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
 import { ProjectRepositoryStore } from '../src/platform/repositories/store'
 import { SecretKeyring } from '../src/platform/secret-key'
+import { deleteProjectLastValidSettingsRows, LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
 import { createApprovalService, workspaceApprovalRules, type ApprovalService } from '../src/server/projects/approvals'
 import { createChangeSetService, type ChangeSetService, type ChangeSetServiceOptions } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
@@ -170,7 +171,8 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 			...options.service,
 		})
 		holder.service = service
-		const workspaceRules = workspaceApprovalRules(createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => service, dataDirectory: home, gitLock }))
+		const lastValidStore = new LastValidSettingsStore({ db: database.db })
+		const workspaceRules = workspaceApprovalRules(createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => service, lastValidSettings: async () => lastValidStore, dataDirectory: home, gitLock }))
 		const rules: { value: ApprovalSettings | undefined | Error; calls: string[] } = { value: undefined, calls: [] }
 		// 核准服務要變更集的鎖時通知測試（確認核准在鎖裡進行，不靠時間）。
 		const lockRequests: { onRequest?: (id: string) => void } = {}
@@ -193,7 +195,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 				return rules.value
 			},
 		})
-		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, writeGate, hooks: { deleteTables: [deleteProjectChangeSetRows] } })
+		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, writeGate, hooks: { deleteTables: [deleteProjectChangeSetRows, deleteProjectLastValidSettingsRows] } })
 		cleanups.push(async () => {
 			await fetcher.close()
 			await service.close()
@@ -740,19 +742,29 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		expect((await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: record.writeSequence, targetGeneration: 1, roleIds: [settings] }, reviewer)).evaluation.satisfied).toBe(false)
 	}, 30_000)
 
-	it('fails closed when the Workspace settings on the target branch are invalid: approvals refused, merge evaluation not passing (D166)', async () => {
+	it('keeps using the last valid rules of the target branch when its settings become invalid, and marks them (D166, D225)', async () => {
 		const h = await harness({ realRules: true })
 		const settings = await templateRole(h.projectId, 'project-settings')
 		const reviewer = await memberWith(h.projectId, [settings])
-		const changeSet = await readyChangeSet(h)
+		// 變更集改 Access presets 檔案（也是 config），不碰之後被改壞的 workspace.json，同步時才不會衝突。
+		const changeSet = await h.service.open(h.projectId, { title: '改 Access presets' }, h.admin)
+		await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: async (engine) => {
+			const current = (await engine.accessPresets.readInspected())!
+			const resource = current.resource!
+			const result = await engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: current.revision, resource: { presets: resource.presets.map((preset, index) => index === 0 ? { ...preset, name: 'Renamed' } : preset) } })
+			if (!result.ok) throw new Error('revision conflict')
+		} })
+		await h.service.markReady(h.projectId, changeSet.id, h.admin)
+		// 核准時讀到目標分支上的有效設定，記成最後一份有效設定（D225）。
 		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		const validCommit = git(h.clone, 'rev-parse', 'refs/remotes/origin/main').trim()
 		// 目標分支上的設定被改壞（例如有人直接 push）：一個分類列了 11 個條件。
 		await quietly(() => pushApprovals(h, { allowSelfApproval: true, distinctApprovers: false, rules: { config: Array.from({ length: 11 }, () => ({ kind: 'permission', count: 1 })) } }))
-		const refused = await quietly(() => refusal(h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)))
-		expect(refused).toMatchObject({ code: 'approval.rules_unavailable', message: expect.stringContaining('invalid (workspace.invalid_approval_rule /approvals/rules/config)') })
-		const merge = await quietly(() => h.approvals.evaluateForMerge(h.projectId, changeSet.id))
-		expect(merge).toMatchObject({ satisfied: false, rules: null })
-		expect(merge.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'approval.rules_unavailable', message: expect.stringContaining('main are invalid') })]))
+		const again = await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		expect(again.evaluation).toMatchObject({ satisfied: true, rules: { source: 'workspace', lastValid: { commit: validCommit } } })
+		const merge = await h.approvals.evaluateForMerge(h.projectId, changeSet.id)
+		expect(merge).toMatchObject({ satisfied: true, rules: { lastValid: { commit: validCommit } } })
+		expect(merge.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'approval.rules_from_last_valid', severity: 'warning' })]))
 	}, 30_000)
 
 	it('takes the rules from the target branch, so a change set cannot loosen its own rules (D166)', async () => {

@@ -44,7 +44,8 @@ import type { ProjectWriteGate } from './write-gate'
  * - 沒有任何變更集改到的分類的核准權限（`auth.scope_denied`）；變更集沒有改到任何分類（`approval.nothing_to_approve`）；
  * - 勾選的某個職責不會算進任何分類：設定成「核准人必須不是作者」而那些分類都是自己寫的（`approval.self_approval`，D23、
  *   D178），或職責沒有改到的分類的核准權限（`approval.role_not_applicable`）；
- * - 讀不到目標分支上的核准規則（`approval.rules_unavailable`）。
+ * - 讀不到目標分支上的核准規則（`approval.rules_unavailable`）。目標分支上的設定讀不到或不合法、但有最後一份有效設定時用那一份
+ *   （D225），不拒絕。
  * 同一個人再核准一次就取代原本的核准。核准人可以撤回自己的核准，不能撤回別人的（{@link ApprovalService.withdraw}，D212）。
  * 核准前先照 Git 補齊變更集（`reconcileHeld`）：中斷的寫入讓寫入序號加一，看過舊版本的核准就過時。核准人被移出專案或帳號
  * 被停用時，他的核准在那個交易裡刪掉（`approval-rows.ts` 的 `deleteMemberApprovals`，〔推得：D123、D177〕）。
@@ -61,11 +62,12 @@ import type { ProjectWriteGate } from './write-gate'
 export const APPROVAL_ROLES_MAX = 32
 
 /**
- * 目標分支上 Workspace 設定（P0-15 的 `readAt` 結果）轉成核准規則（D124、D166）：
+ * 目標分支上 Workspace 設定（P0-15 的 `rulesAt` 結果）轉成核准規則（D124、D166、D225）：
  * - `absent`（目標分支上還沒有 Workspace，初始化變更集）：undefined，全部用預設值；
  * - `valid`：`allowSelfApproval` → `selfApproval`，`distinctApprovers` 照用，`rules` 的 `{ kind, roleId?, count }` → 條件；
- * - `missing_ref`（目標分支不在遠端）、`unopenable`、`unsupported`、`invalid`：丟出 {@link ApprovalRulesError}，訊息帶狀態和
- *   第一個診斷碼，核准拒絕、merge 時的計算不通過（fail closed）。
+ *   這是最後一份有效設定（`fallback`，D225）時帶上 `lastValid`（commit 和記下的時間），核准的計算標出來；
+ * - `missing_ref`（目標分支不在遠端）、`unopenable`、`unsupported`、`invalid`（沒有最後一份有效設定可以用）：丟出
+ *   {@link ApprovalRulesError}，訊息帶狀態和第一個診斷碼，核准拒絕、merge 時的計算不通過（fail closed）。
  */
 export function approvalRulesFromWorkspace(read: WorkspaceSettingsRead): ApprovalSettings | undefined {
 	if (read.state === 'absent') return undefined
@@ -77,16 +79,16 @@ export function approvalRulesFromWorkspace(read: WorkspaceSettingsRead): Approva
 	const categories: Partial<Record<ContentCategory, ApprovalConditionSetting[]>> = {}
 	for (const [category, conditions] of Object.entries(rules) as [ContentCategory, readonly WorkspaceApprovalCondition[]][])
 		categories[category] = conditions.map(condition => condition.kind === 'role' ? { roleId: condition.roleId, count: condition.count } : { count: condition.count })
-	return { selfApproval: allowSelfApproval ? 'allow' : 'deny', distinctApprovers, categories }
+	return { selfApproval: allowSelfApproval ? 'allow' : 'deny', distinctApprovers, categories, ...(read.fallback ? { lastValid: { commit: read.commit, recordedAt: read.fallback.recordedAt } } : {}) }
 }
 
 /**
- * 核准規則的來源：讀目標分支上的 Workspace 設定（`readAt(projectId, { branch: targetBranch })`，D166），不是變更集自己的內容，
- * 所以變更集不能放寬自己的規則。`readAt` 會拿專案 git 鎖的共用區段：呼叫端（核准、狀況查詢、`evaluateForMerge`）**不能**持有
- * git 鎖。
+ * 核准規則的來源：讀目標分支上的 Workspace 設定（`rulesAt(projectId, targetBranch)`，D166），不是變更集自己的內容，所以變更集
+ * 不能放寬自己的規則；目標分支上的設定讀不到或不合法時用那個分支最後一份有效設定（D225）。`rulesAt` 會拿專案 git 鎖的共用區段：
+ * 呼叫端（核准、狀況查詢、`evaluateForMerge`）**不能**持有 git 鎖。
  */
-export function workspaceApprovalRules(settings: Pick<WorkspaceSettingsService, 'readAt'>): ApprovalRulesSource {
-	return async (projectId, targetBranch) => approvalRulesFromWorkspace(await settings.readAt(projectId, { branch: targetBranch }))
+export function workspaceApprovalRules(settings: Pick<WorkspaceSettingsService, 'rulesAt'>): ApprovalRulesSource {
+	return async (projectId, targetBranch) => approvalRulesFromWorkspace(await settings.rulesAt(projectId, targetBranch))
 }
 
 export type ApprovalServiceOptions = Readonly<{

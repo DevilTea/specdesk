@@ -17,7 +17,8 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/workspace[?branch=<分支>]`：專案預設分支（D166）上已經 merge 的設定，或指定分支上的版本，
  *   `{ phase, branch, read }`；`read.state` 是 `absent`（還沒有 Workspace，未初始化）、`valid`（帶 `settings`）、
  *   `invalid`、`unsupported`、`unopenable`（帶 `diagnostics`）或 `missing_ref`（分支不存在）。正常的專案預設分支上
- *   Workspace 不見時是 `invalid`（`workspace.missing`）。
+ *   Workspace 不見時是 `invalid`（`workspace.missing`）。設定讀不到或不合法、規則改用這個分支最後一份有效設定時，另外帶
+ *   `lastValid: { commit, recordedAt, settings }` 和提醒 `workspace.last_valid_settings`（D225）。
  * - `GET /api/projects/:slug/change-sets/:changeSetId/workspace`：變更集裡還沒 merge 的設定，`{ workspace }`，帶 `revision`。
  * - `POST /api/projects/:slug/change-sets/:changeSetId/workspace`：`{ change: { op, … }, expectedRevision? }` 在變更集裡修改
  *   Workspace 設定（`config.write`），回傳 `{ written, changeSet, settings, revision, partitionId?, assignedPartitionIds? }`。

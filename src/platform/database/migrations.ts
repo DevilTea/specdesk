@@ -431,4 +431,21 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.createIndex('branch_merges_project_state').on('branch_merges').columns(['project_id', 'state']).execute()
 		},
 	},
+	{
+		version: 12,
+		name: 'workspace-last-valid-settings',
+		// 每個分支最後一份有效的 Workspace 設定（D225、23 §2）：分支上的設定讀不到或不合法時，核准規則、合併前的限制、長期分支和
+		// merge 方向改用這一份。一個專案的一個分支一列：設定的 JSON、讀到它的 commit、第一次讀到這個 commit 的時間。欄位的意思見
+		// `schema.ts`。外鍵不設 ON DELETE，刪除專案時由 `deleteProjectLastValidSettingsRows` 先刪。
+		up: async (db) => {
+			await db.schema.createTable('workspace_last_valid_settings')
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('branch', 'text', column => column.notNull())
+				.addColumn('commit_id', 'text', column => column.notNull())
+				.addColumn('settings', 'text', column => column.notNull())
+				.addColumn('recorded_at', 'bigint', column => column.notNull())
+				.addPrimaryKeyConstraint('workspace_last_valid_settings_pk', ['project_id', 'branch'])
+				.execute()
+		},
+	},
 ])

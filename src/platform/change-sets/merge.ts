@@ -17,8 +17,11 @@ import type { Diagnostic } from '../../domain/validation'
  * | `merge.outside_workspace` | 只改到 Workspace 資料夾（D70） |
  * | `merge.empty` | 變更集不是空的 |
  * | `merge.target_schema` | 目標分支的 Workspace 是目前的 schema 版本（D62）；還沒有 Workspace 時（初始化變更集）視為通過（D181） |
- * | `merge.target_unreadable` | 讀不到目標分支上的 Workspace 設定（開不了、不合法），無法判斷方向和規則 |
+ * | `merge.target_unreadable` | 讀不到目標分支上的 Workspace 設定（開不了、不合法），也沒有那個分支最後一份有效設定可以用（D225），無法判斷方向和規則 |
  * | `merge.not_long_lived` | 目標分支是長期分支（23 §5.1〔推得：D83〕，長期分支清單以專案預設分支上的版本為準，D166） |
+ *
+ * 目標分支上的設定讀不到或不合法時，方向、核准規則和長期分支清單用服務記下的最後一份有效設定判斷（D225），所以修正設定的變更集
+ * 照常核准後可以 merge；`merge.invalid_result` 照樣檢查 merge 之後的結果本身。
  *
  * 合併變更集（P0-14，22 §3「合併變更集」那一欄）另外：方向是分支合併的方向（`merge.direction`，附上 `branch_merge.*` 的診斷）；
  * 不檢查「變更集不是空的」；
