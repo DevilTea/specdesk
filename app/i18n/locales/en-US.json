@@ -1251,17 +1251,20 @@
       "title": "Content to approve",
       "description": "The Workspace settings at the change set's base compared with write {sequence}. Approving approves this version.",
       "loadFailed": "Could not load the content of the change set.",
-      "unchanged": "The Workspace settings are the same as on the target branch.",
+      "unchanged": "The Workspace settings are the same as at the change set's base.",
       "changeSet": "This change set",
       "state": {
         "absent": "No Workspace yet.",
         "invalid": "The Workspace settings are not valid.",
         "unsupported": "The Workspace uses another schema version.",
         "unopenable": "The Workspace settings cannot be opened.",
-        "missing_ref": "The branch does not exist."
+        "missing_ref": "That commit is not available on this server."
       },
       "base": "Base",
-      "otherPaths": "The content of these changed files is not shown here:"
+      "otherPaths": "The content of these changed files is not shown here:",
+      "sourceTitle": "Source branch compared with this change set",
+      "sourceDiscarded": "This merge change set keeps the target's Workspace settings: merging it records the source as merged but drops the source's changes shown below.",
+      "sameAsSource": "The Workspace settings are the same as on the source."
     }
   }
 }

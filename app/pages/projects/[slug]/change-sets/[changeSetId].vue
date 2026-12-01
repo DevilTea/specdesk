@@ -98,7 +98,7 @@ const approveBlocked = computed(() => {
  * 要核准的內容的版本（D182）：內容、版本的標示和送出的寫入序號都要是同一個。內容還沒讀到、讀不到，或讀到的不是現在這個版本時
  * 不能核准。
  */
-const contentVersion = computed(() => cs.value ? `${cs.value.writeSequence}:${cs.value.targetGeneration}:${cs.value.baseCommit}:${cs.value.headCommit}` : '')
+const contentVersion = computed(() => cs.value ? `${cs.value.writeSequence}:${cs.value.targetGeneration}:${cs.value.baseCommit}:${cs.value.headCommit}:${cs.value.source?.commit ?? ''}` : '')
 const contentState = shallowRef<Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>>()
 const contentShown = computed(() => contentState.value?.version === contentVersion.value && contentState.value.status === 'loaded')
 /** 內容區只比較 Workspace 設定：其他改到的檔案列出來（內容沒有顯示在這裡）。 */
@@ -582,6 +582,7 @@ async function copyClaim(commit: string): Promise<void> {
         v-if="open"
         :change-set-api="path('/workspace')"
         :base-api="path('/workspace?at=base')"
+        :source-api="cs.kind === 'merge-change-set' ? path('/workspace?at=source') : undefined"
         :version="contentVersion"
         :write-sequence="cs.writeSequence"
         :other-paths="otherPaths"

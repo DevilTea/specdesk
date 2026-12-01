@@ -112,5 +112,7 @@ describe('the Workspace content shown for review (D182)', () => {
 	it('shows invisible format characters as visible markers', () => {
 		expect(visibleSegments('ok\u202Eevil\u200B')).toEqual([{ text: 'ok', invisible: false }, { text: '<U+202E>', invisible: true }, { text: 'evil', invisible: false }, { text: '<U+200B>', invisible: true }])
 		expect(visibleSegments('plain')).toEqual([{ text: 'plain', invisible: false }])
+		// 不是 Cf、但顯示成空白的填充字元也標出來。
+		expect(visibleSegments('a\u3164b\u2800').filter(segment => segment.invisible).map(segment => segment.text)).toEqual(['<U+3164>', '<U+2800>'])
 	})
 })

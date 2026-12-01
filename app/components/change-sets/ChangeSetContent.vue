@@ -3,6 +3,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from '#imports'
 import type { ChangeSetWorkspaceSettings, WorkspaceSettingsRead } from '../../../src/server/projects/workspace-settings'
 import WbLoadError from '../workbench/WbLoadError.vue'
+import DiffLines from './DiffLines.vue'
 import { describeFetchError, type FetchErrorDetails } from '../../utils/fetch-error'
 import { lineDiff, stableJson, visibleSegments } from '../../utils/line-diff'
 import { diagnosticText } from '../../utils/diagnostic-copy'
@@ -13,16 +14,18 @@ import { diagnosticText } from '../../utils/diagnostic-copy'
  * 以 base 為基準，目標分支之後的新修改不會被看成變更集改回去。`version`（寫入序號、目標世代、base、head）一變就重新讀，舊的回應丟掉。
  *
  * - 讀的狀態（`state` 事件：哪個版本、讀到了或失敗）交給父元件：內容還沒讀到、或讀不到時不能核准。
+ * - 合併變更集另外讀固定的來源 commit（`sourceApi`，`?at=source`）：顯示來源 → 這個變更集的差異，變更集和 base 相同、但來源不同時
+ *   明確標出「merge 會捨棄來源的修改」（D127、D180：這正是要核准的原因）。
  * - 這裡只比較 Workspace 設定；其他改到的檔案（`otherPaths`）列出來，說明這裡沒有顯示它們的內容。
  * - 設定讀不到或不合法時照實顯示診斷，不猜。內容是資料，用 `<pre>` 純文字顯示；看不見的格式字元（bidi 控制字元等）換成看得見的
  *   記號。兩邊太長、算不了差異時改成並排顯示。
  */
-const props = defineProps<{ changeSetApi: string; baseApi: string; version: string; writeSequence: number; otherPaths: readonly string[] }>()
+const props = defineProps<{ changeSetApi: string; baseApi: string; sourceApi?: string; version: string; writeSequence: number; otherPaths: readonly string[] }>()
 const emit = defineEmits<{ state: [value: Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>] }>()
 const { t } = useI18n()
 
 type Side = Readonly<{ text: string | null; state: string; diagnostics: readonly Readonly<{ code: string; path: string }>[] }>
-const loaded = shallowRef<Readonly<{ version: string; before: Side; after: Side }>>()
+const loaded = shallowRef<Readonly<{ version: string; before: Side; after: Side; source?: Side }>>()
 const error = shallowRef<FetchErrorDetails>()
 const loading = shallowRef(false)
 let sequence = 0
@@ -40,12 +43,13 @@ async function load(): Promise<void> {
 	error.value = undefined
 	emit('state', { version, status: 'loading' })
 	try {
-		const [changeSet, base] = await Promise.all([
+		const [changeSet, base, source] = await Promise.all([
 			$fetch<{ workspace: ChangeSetWorkspaceSettings }>(props.changeSetApi, { cache: 'no-store' }),
 			$fetch<{ workspace: WorkspaceSettingsRead }>(props.baseApi, { cache: 'no-store' }),
+			props.sourceApi ? $fetch<{ workspace: WorkspaceSettingsRead }>(props.sourceApi, { cache: 'no-store' }) : Promise.resolve(undefined),
 		])
 		if (mine !== sequence) return
-		loaded.value = { version, before: sideOf(base.workspace), after: sideOf(changeSet.workspace) }
+		loaded.value = { version, before: sideOf(base.workspace), after: sideOf(changeSet.workspace), ...(source ? { source: sideOf(source.workspace) } : {}) }
 		emit('state', { version, status: 'loaded' })
 	}
 	catch (cause) {
@@ -66,6 +70,15 @@ const diff = computed(() => {
 	return lineDiff(value.before.text, value.after.text)
 })
 const unchanged = computed(() => diff.value !== undefined && diff.value.every(line => line.kind === 'same'))
+/** 合併變更集：來源 → 這個變更集。 */
+const sourceDiff = computed(() => {
+	const value = current.value
+	if (!value?.source || value.source.text === null || value.after.text === null) return undefined
+	return lineDiff(value.source.text, value.after.text)
+})
+const sameAsSource = computed(() => sourceDiff.value !== undefined && sourceDiff.value.every(line => line.kind === 'same'))
+/** 變更集和 base 相同、來源卻不同：merge 之後來源的修改不會進目的分支。 */
+const sourceDiscarded = computed(() => unchanged.value && sourceDiff.value !== undefined && !sameAsSource.value)
 </script>
 
 <template>
@@ -104,26 +117,11 @@ const unchanged = computed(() => diff.value !== undefined && diff.value.every(li
       >
         {{ t('changeSet.content.unchanged') }}
       </p>
-      <pre
+      <DiffLines
         v-else-if="diff"
-        class="max-h-96 overflow-auto rounded-md bg-elevated p-2 font-mono text-xs"
-        translate="no"
+        :lines="diff"
         data-content-diff
-      ><template
-        v-for="(line, index) in diff"
-        :key="index"
-      ><span
-        class="block whitespace-pre-wrap"
-        :class="line.kind === 'added' ? 'bg-success/15 text-success' : line.kind === 'removed' ? 'bg-error/15 text-error' : 'text-muted'"
-        :data-diff-line="line.kind"
-      >{{ line.kind === 'added' ? '+ ' : line.kind === 'removed' ? '- ' : '  ' }}<template
-        v-for="(segment, part) in visibleSegments(line.text)"
-        :key="part"
-      ><mark
-        v-if="segment.invisible"
-        class="rounded-sm bg-warning/30 px-0.5 text-warning"
-        data-invisible-char
-      >{{ segment.text }}</mark><template v-else>{{ segment.text }}</template></template></span></template></pre>
+      />
       <div
         v-else
         class="grid gap-2 text-xs md:grid-cols-2"
@@ -169,6 +167,40 @@ const unchanged = computed(() => diff.value !== undefined && diff.value.every(li
         </div>
       </div>
     </template>
+    <div
+      v-if="current?.source"
+      class="space-y-2 border-t border-default pt-2"
+      data-content-source
+    >
+      <h4 class="text-xs font-semibold text-highlighted">
+        {{ t('changeSet.content.sourceTitle') }}
+      </h4>
+      <UAlert
+        v-if="sourceDiscarded"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        :description="t('changeSet.content.sourceDiscarded')"
+        data-content-source-discarded
+      />
+      <p
+        v-if="sameAsSource"
+        class="text-xs text-muted"
+      >
+        {{ t('changeSet.content.sameAsSource') }}
+      </p>
+      <DiffLines
+        v-else-if="sourceDiff"
+        :lines="sourceDiff"
+        data-content-source-diff
+      />
+      <p
+        v-else
+        class="text-xs text-warning"
+      >
+        {{ t(`changeSet.content.state.${current.source.state}`) }}
+      </p>
+    </div>
     <div
       v-if="otherPaths.length"
       class="space-y-1 text-xs"

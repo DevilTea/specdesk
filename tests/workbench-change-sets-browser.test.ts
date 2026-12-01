@@ -738,9 +738,10 @@ describe('the initialization entry and list badges (D56, D208)', () => {
 		try {
 			await uninitialized(page)
 			let fail = true
-			await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, route => fail ? route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } }) : route.fulfill({ json: { changeSets: [detailOf({ title: 'Unrelated draft' })] } }))
-			// 那個開著的變更集還沒寫 Workspace：不是初始化變更集。
-			await page.route(`**/change-sets/${FAKE_ID}/workspace`, route => route.fulfill({ json: { workspace: { state: 'absent' } } }))
+			await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, route => fail ? route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } }) : route.fulfill({ json: { changeSets: [detailOf({ title: 'Unrelated draft', writeSequence: 0 })] } }))
+			// 那個開著的變更集還沒寫入過：不是初始化變更集。總覽只看清單，不逐一讀變更集。
+			let perChangeSetReads = 0
+			page.on('request', (request) => { if (new URL(request.url()).pathname.endsWith(`/change-sets/${FAKE_ID}/workspace`)) perChangeSetReads++ })
 			await go(page, `/projects/${server.project.slug}`)
 			await page.locator('[data-project-initialize-error]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-project-initialize-submit]').count()).toBe(0)
@@ -748,6 +749,7 @@ describe('the initialization entry and list badges (D56, D208)', () => {
 			await page.locator('[data-project-initialize-error]').getByRole('button', { name: 'Retry' }).click()
 			await page.locator('[data-project-initialize-submit]').waitFor({ timeout: 10_000 })
 			expect(await page.locator('[data-project-initialize-existing]').count()).toBe(0)
+			expect(perChangeSetReads).toBe(0)
 		}
 		finally { await close(context, page) }
 	}, 90_000)
@@ -763,6 +765,30 @@ describe('the initialization entry and list badges (D56, D208)', () => {
 			await page.locator('[data-change-sets-list]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c1"] [data-change-set-state="content-reset"]').count()).toBe(1)
 			expect(await page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c2"] [data-change-set-state="content-lost"]').count()).toBe(1)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('merge change sets that discard the source\'s changes (D127, D180)', () => {
+	it('shows the source compared with the change set, and says when merging drops the source\'s changes', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			const settings = { schemaVersion: 1, approvals: { config: 1 } }
+			await fakeChangeSet(page, () => detailOf({ kind: 'merge-change-set', source: { branch: 'develop', commit: 'f'.repeat(40) } }))
+			// 變更集和 base 一樣（把來源的修改改回目的分支的版本），來源不一樣。
+			await page.route(`**/change-sets/${FAKE_ID}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'valid', revision: 'r', settings } } }) : route.fallback())
+			await page.route(`**/change-sets/${FAKE_ID}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings } } }))
+			let sourceReads = 0
+			await page.route(`**/change-sets/${FAKE_ID}/workspace?at=source`, async (route) => {
+				sourceReads++
+				await route.fulfill({ json: { workspace: { state: 'valid', commit: 'f'.repeat(40), settings: { ...settings, approvals: { config: 3 } } } } })
+			})
+			await go(page, detailPath())
+			await page.locator('[data-content-unchanged]').waitFor({ timeout: 15_000 })
+			await page.locator('[data-content-source-discarded]').waitFor()
+			expect((await page.locator('[data-content-source-diff] [data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['- "config": 3'])
+			expect(sourceReads).toBe(1)
 		}
 		finally { await close(context, page) }
 	}, 90_000)

@@ -1251,17 +1251,20 @@
       "title": "要核准的內容",
       "description": "變更集開始時的起點版本和寫入 {sequence} 的 Workspace 設定比較。核准的就是這個版本。",
       "loadFailed": "無法載入變更集的內容。",
-      "unchanged": "Workspace 設定和目標分支相同。",
+      "unchanged": "Workspace 設定和變更集的起點版本相同。",
       "changeSet": "這個變更集",
       "state": {
         "absent": "還沒有 Workspace。",
         "invalid": "Workspace 設定不合法。",
         "unsupported": "Workspace 是其他版本的格式。",
         "unopenable": "Workspace 設定打不開。",
-        "missing_ref": "分支不存在。"
+        "missing_ref": "這台伺服器上沒有那個 commit。"
       },
       "base": "起點版本",
-      "otherPaths": "這些改到的檔案，內容沒有顯示在這裡："
+      "otherPaths": "這些改到的檔案，內容沒有顯示在這裡：",
+      "sourceTitle": "來源分支和這個變更集比較",
+      "sourceDiscarded": "這個合併變更集保留目的分支的 Workspace 設定：merge 之後來源會記成已經合併，但下面列出的來源修改不會進來。",
+      "sameAsSource": "Workspace 設定和來源相同。"
     }
   }
 }

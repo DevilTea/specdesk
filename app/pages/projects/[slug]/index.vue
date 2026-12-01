@@ -5,7 +5,6 @@ import type { ChangeSetView } from '../../../../src/server/projects/change-sets'
 import { useProject } from '../../../composables/useProject'
 import { useResource } from '../../../composables/useResource'
 import WbLoadError from '../../../components/workbench/WbLoadError.vue'
-import type { ChangeSetWorkspaceSettings } from '../../../../src/server/projects/workspace-settings'
 import { useAction } from '../../../composables/useAction'
 import { useWorkbenchFeedback } from '../../../composables/useWorkbenchFeedback'
 
@@ -14,7 +13,7 @@ import { useWorkbenchFeedback } from '../../../composables/useWorkbenchFeedback'
  *
  * 未初始化的專案（29 §8、D181）：有「Workspace 配置：撰寫」（`config.write`）的成員可以在 Workbench 開初始化變更集（D56：配置
  * 也可以在 Workbench 修改，一樣落在變更集裡、要核准並 merge）：在預設分支上開變更集、寫入初始的 Workspace，再到變更集的頁面
- * 標成待核准、核准、merge。已經有開啟中的初始化變更集（裡面已經寫了 Workspace）時，直接連到它，不再開新的；讀不到開啟中的
+ * 標成待核准、核准、merge。已經有開啟中的初始化變更集（已經寫入過）時，直接連到它，不再開新的；讀不到開啟中的
  * 變更集時顯示錯誤和重試，不悄悄藏起初始化。
  */
 const { t } = useI18n()
@@ -26,16 +25,13 @@ const roleCount = computed(() => membership.value?.roleIds.length ?? 0)
 const uninitialized = computed(() => project.value?.phase === 'uninitialized')
 const canInitialize = computed(() => context.can('config.write') && !context.refusal('config.write') && !context.refusal('changeset.manage'))
 /**
- * 未初始化時已經開著的初始化變更集：開啟中、而且裡面已經寫了 Workspace（`GET …/workspace` 不是 `absent`）的變更集。最多看前 10 個。
+ * 未初始化時已經開著的初始化變更集：開啟中、而且已經寫入過的變更集（`writeSequence` 大於 0）。未初始化的專案只開放 Workspace 配置的
+ * 寫入（29 §8、D181），而還沒有 Workspace 的變更集裡第一個配置寫入一定是初始化，所以寫入過的開啟中變更集就是初始化變更集。只看清單，
+ * 不逐一讀變更集（讀會拿變更集的鎖、準備 worktree）；某個變更集暫時無法使用也不會藏起初始化。
  */
-const INIT_CANDIDATES = 10
 const openChangeSets = useResource(async () => {
 	const open = (await $fetch<{ changeSets: ChangeSetView[] }>(context.api('/change-sets'), { query: { state: 'open' }, cache: 'no-store' })).changeSets
-	const read = await Promise.all(open.slice(0, INIT_CANDIDATES).map(async changeSet => ({
-		changeSet,
-		workspace: (await $fetch<{ workspace: ChangeSetWorkspaceSettings }>(context.api(`/change-sets/${encodeURIComponent(changeSet.id)}/workspace`), { cache: 'no-store' })).workspace,
-	})))
-	return read.filter(item => item.workspace.state !== 'absent').map(item => item.changeSet)
+	return open.filter(changeSet => changeSet.writeSequence > 0)
 }, t('changeSets.loadError'))
 onMounted(() => { if (uninitialized.value) void openChangeSets.refresh() })
 watch(uninitialized, (value) => { if (value) void openChangeSets.refresh() })

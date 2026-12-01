@@ -47,13 +47,15 @@ export type TextSegment = Readonly<{ text: string; invisible: boolean }>
 
 /**
  * 把看不見的格式字元（Unicode 的 Cf：bidi 控制字元 U+202A–U+202E、U+2066–U+2069、零寬字元 U+200B–U+200F 等）換成看得見的
- * 記號，例如 `<U+202E>`：差異裡藏著這種字元時，審閱的人看得到，畫面的方向也不會被它改掉。
+ * 記號，例如 `<U+202E>`：差異裡藏著這種字元時，審閱的人看得到，畫面的方向也不會被它改掉。另外也標出不是 Cf、但顯示成空白的
+ * 填充字元（U+115F、U+1160、U+3164、U+FFA0 韓文填充字元，U+2800 點字空白）。
  */
+const BLANK_FILLERS = new Set([0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800])
 export function visibleSegments(text: string): readonly TextSegment[] {
 	const segments: TextSegment[] = []
 	let plain = ''
 	for (const char of text) {
-		if (/\p{Cf}/u.test(char)) {
+		if (/\p{Cf}/u.test(char) || BLANK_FILLERS.has(char.codePointAt(0)!)) {
 			if (plain) segments.push({ text: plain, invisible: false })
 			plain = ''
 			segments.push({ text: `<U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`, invisible: true })
