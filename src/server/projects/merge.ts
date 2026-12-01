@@ -9,9 +9,9 @@ import { MERGE_PUSH_ATTEMPTS, MergeError, pushRejectedGuidance, type MergeRestri
 import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseMergeMessage, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
-import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isSymbolicRef, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { ChangeSetGitError, changedPaths, commitParents, isAncestor, isSymbolicRef, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
-import { checkedOutBranch, commitsMentioning, createSquashCommit, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
+import { checkedOutBranch, createSquashCommit, mergeCandidates, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
@@ -24,7 +24,6 @@ import { changeSetView, type ChangeSetService, type ChangeSetView } from './chan
 import { CREDENTIAL_FAILURES, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
-import { nextOrder } from './ordering'
 import type { ProjectRuntimeRegistry } from './registry'
 import { parseStoredRemote, type RemoteParseContext } from './setup'
 import type { WorkspaceSettingsService } from './workspace-settings'
@@ -45,8 +44,9 @@ import type { ProjectWriteGate } from './write-gate'
  *
  * **步驟**（23 §5 第 2 點），每一次嘗試：
  * 1. fetch（`fetchNow`，和定期的 fetch 排隊）；失敗時不 merge（`merge.fetch_failed`）。
- * 2. 照剛 fetch 的遠端確定（{@link settle}）：目標分支上已經有這個變更集簽章驗得過的 merge（D216；上一次結果不明，或資料庫比遠端
- *    舊）就標成已 merge、不再 push（不會 merge 兩次）。結果不明的紀錄還在（這次 fetch 判定不了）就不 merge（記下 commit 時拒絕，`change_set.merge_pending`）。
+ * 2. 照剛 fetch 的遠端確定（{@link settle}）：記下的 commit 已經在目標分支上，或目標分支上有這個變更集簽章驗得過的 merge（D216；
+ *    上一次結果不明，或資料庫比遠端舊）就標成已 merge、不再 push（不會 merge 兩次）。結果不明的紀錄還在、目標分支還是那次 push
+ *    的 parent 時，推同一個 commit（同一個租約），不重新做下面的步驟。
  * 3. 同步到最新的目標分支（`syncHeld`，D133、D176）；有衝突就停止（合併前的限制）。
  * 4. 合併前的限制（22 §3，第 0 階段生效的部分，D187；`src/platform/change-sets/merge.ts` 的表格），全部沒通過的項目一次回傳
  *    （`merge.restrictions`），記成「退回」（`change_set.merge_refused`，D206）。
@@ -55,32 +55,37 @@ import type { ProjectWriteGate } from './write-gate'
  *    D129：寫入的人、merge 當下還有效的核准人、執行的人；用個人 token 時是 `via personal-token:<id>`），最後一行是服務的 HMAC 簽章
  *    （`Specdesk-Signature`，D216，`SecretKeyring.changeSetMerges`）。trailer 在關閉變更集之前寫，關閉會刪掉核准。
  * 6. push 之前在資料庫記下這個 commit（`merge_pending_commit`），再 push（只在目標分支還是 parent 時更新，`--force-with-lease`）。
- *    被拒絕時看遠端的目標分支（D183）：
+ *    沒有成功時看遠端的目標分支（D183、23 §5 第 5 點〔推得〕）：
  *    - 遠端已經是這個 commit：push 其實成功了；
  *    - 遠端換了別的 commit（non-fast-forward，例如同時有程式碼 PR merge 進來；也可能這次 push 其實落地了、之後又有人推）：紀錄
- *      留著，從步驟 1 再做一次，下一輪 fetch 之後照簽章確定；最多 push {@link MERGE_PUSH_ATTEMPTS} 次，之後回應 `merge.target_moving`；
- *    - 遠端沒有動、git 回報拒絕（`! [remote rejected]`，已經通過認證）：權限或分支保護（D24），不重試，回應 `merge.push_rejected`
- *      和設定指引（23 §2 第 2 點、§7.1）；
+ *      留著，從步驟 1 再做一次，fetch 之後照祖先關係確定；最多 push {@link MERGE_PUSH_ATTEMPTS} 次，之後回應 `merge.target_moving`；
+ *    - 遠端沒有動、遠端明確回報拒絕（`! [remote rejected]`、`! [rejected]`，已經連上 receive-pack）：ref 鎖住、unpacker 失敗這類
+ *      暫時的原因回應 `merge.push_failed`（可以再試）；其他是權限或分支保護（D24），不重試，回應 `merge.push_rejected` 和設定
+ *      指引（23 §2 第 2 點、§7.1）；
  *    - 認證失敗（D119、D202：認證、找不到 repo、主機金鑰改變；沒有連上 receive-pack）：照 fetch 的條件把專案標成認證失效，回應
  *      `project.credentials_invalid`；
- *    - 連線中斷這類：遠端沒有動就清掉紀錄、回應 `merge.push_failed`（可以再試）；連遠端都讀不到時結果不明，紀錄留著，下一次
- *      fetch 照遠端 Git 確定（`change_set.merge_unconfirmed`）。這段期間變更集不接受改變（`change_set.merge_pending`）。
- *    確定沒有 push 上去的拒絕都清掉紀錄、記成「退回」。
+ *    - 遠端沒有動、又沒有明確的拒絕（連線中斷、程序被砍、逾時），或連遠端都讀不到：結果不明（伺服器可能稍後才更新 ref），紀錄
+ *      留著（`change_set.merge_unconfirmed`），回應 `merge.push_failed`；這段期間變更集不接受改變、核准也不能改
+ *      （`change_set.merge_pending`），再按一次 merge 推同一個 commit。
+ *    確定沒有 push 上去的拒絕都清掉紀錄、記成「退回」。git 逾時時整個程序群組一起砍掉（包括 `git-remote-https`、`ssh`），之後
+ *    不會再有這個程序送出的 push。
  * 7. push 成功：標成已 merge（`change_set.merged`，同一個交易刪掉衝突和核准）；本機的遠端追蹤分支移到新的 commit，Workspace 設定
  *    重新讀（`invalidate`）；目標是專案預設分支、專案還未初始化時轉成正常（初始化變更集，29 §8、D181）；clone 的主要 worktree
  *    跟上遠端（{@link resetCheckout}）。最後（離開目標分支的佇列之後）刪掉變更集在本機的 worktree 和 ref，以及遠端的備份（D87）。
  *
- * **崩潰和不一致**（23 §5 第 5 點，D183：以遠端 Git 為準）：服務啟動時（{@link MergeService.recoverOnStartup}）和每次 fetch 之後
- * （{@link MergeService.afterFetch}，在同步之前），每個開啟中的變更集照遠端確定：目標分支上有它簽章驗得過的 merge（D216，Kind、ID、
- * 目標分支都對得上）就標成已 merge、做步驟 7，資料庫比遠端舊、沒有任何紀錄時也一樣；結果不明的紀錄只在 fetch 是那次 push 結束
- * 之後才開始的時候，才用「目標分支上沒有」清掉（push 開始前或進行中讀到的遠端不能拿來判定沒有落地，23 §5 第 5 點〔推得：D183〕）。squash commit 不寫進本機的
- * 分支，push 成功之後才移動本機的遠端追蹤分支，所以「本機 commit 了但沒 push 成功的 merge」不會留在任何 ref 上。每次 fetch
- * 之後 clone 的主要 worktree 也跟上遠端（本機的目標分支重設成遠端的位置）。
+ * **崩潰和不一致**（23 §5 第 5 點，D183：以遠端 Git 為準）：服務啟動時（{@link MergeService.recoverOnStartup}：有開啟中變更集的
+ * 專案各 fetch 一次）和每次 fetch 之後（{@link MergeService.afterFetch}，在同步之前），每個開啟中的變更集照遠端確定：記下的
+ * commit 已經在目標分支上（祖先關係，不看簽章），或目標分支上有它簽章驗得過的 merge（D216，Kind、ID、目標分支都對得上），就
+ * 標成已 merge、做步驟 7，資料庫比遠端舊、沒有任何紀錄時也一樣。結果不明的紀錄只在目標分支移到不含記下的 commit 的地方（或
+ * 分支不見了）時清掉：push 帶租約，目標分支離開 parent 之後不可能再落地；目標分支還是 parent 時紀錄留著。目標分支每次 fetch
+ * 只掃一次新增的那一段（{@link scanTarget}）。squash commit 不寫進本機的分支，push 落地之後才移動本機的遠端追蹤分支，所以
+ * 「本機 commit 了但沒 push 成功的 merge」不會留在任何 ref 上。每次 fetch 之後 clone 的主要 worktree 也跟上遠端。服務關閉時
+ * （{@link MergeService.close}）不再接受新的 merge，等進行中的 push 結束。
  *
  * **自稱已 merge**（D216）：目標分支上自稱是某個開啟中變更集的 merge（Kind、ID、目標分支都對得上），簽章卻驗不過時，**不**把
  * 變更集標成已 merge（有 push 權限的人就能寫這種 commit，標成已 merge 會刪掉變更集在本機和遠端備份裡還沒 merge 的內容），記一筆
  * `change_set.merge_claim_unverified`、記在變更集上（`merge_claim_commit`）讓 Workbench 標出，並擋住這個變更集的 merge
- * （`merge.claimed`），交給人處理。目前人能做的是放棄變更集；「看過之後解除」的動作 RFC 沒有定義（P0-13 的回報）。
+ * （`merge.claimed`），交給人處理：放棄變更集，或看過之後解除（D218，{@link MergeService.dismissClaim}）。
  *
  * **專案狀態**（29 §8、D197、D185）：`changeset.merge`（未初始化也開放，給初始化變更集；封存和認證失效時拒絕）。封存流程先
  * 停止接受新的 merge（{@link MergeService.stopMerges}，`merge.stopped`），再等佇列清空（{@link MergeService.drainMergeQueue}）。
@@ -104,8 +109,6 @@ export type MergeServiceOptions = Readonly<{
 	git?: GitSessionOptions
 	/** merge 前的 fetch（`fetcher.fetchNow`；它之後會呼叫 {@link MergeService.afterFetch} 和變更集的同步）。 */
 	fetchNow: (projectId: string) => Promise<FetchOutcome>
-	/** 最近一次成功的 fetch 開始時的先後順序（`fetcher.fetchOrder`）。 */
-	fetchOrder: (projectId: string) => number | undefined
 	/** 簽 squash commit、驗證目標分支上的 merge 的金鑰（`SPECDESK_SECRET_KEY` 導出的子金鑰，D216；驗證接受目前和舊的金鑰）。 */
 	mergeSigner: () => BackupSigner
 	/** 測試用：在資料庫記下要 push 的 commit 之後、push 之前（丟出錯誤模擬崩潰）。 */
@@ -114,6 +117,8 @@ export type MergeServiceOptions = Readonly<{
 	beforePush?: (changeSetId: string, attempt: number) => Promise<void>
 	/** 測試用：push 成功之後、標成已 merge 之前（丟出錯誤模擬崩潰）。 */
 	afterPush?: (changeSetId: string, commit: string) => Promise<void>
+	/** 測試用：掃描目標分支找 merge 時（`full` 是整段歷史，`incremental` 只看上次之後新增的）。 */
+	onScan?: (projectId: string, branch: string, kind: 'full' | 'incremental') => void
 }>
 
 export type MergeResult = Readonly<{
@@ -127,7 +132,9 @@ export type MergeResult = Readonly<{
 export type MergeService = Readonly<{
 	merge(idOrSlug: string, id: string, actor: ProjectActor): Promise<MergeResult>
 	/** 每次 fetch 之後（在變更集的同步之前）：照遠端 Git 確定還沒確定的 merge，找出自稱的 merge，主要 worktree 跟上遠端。 */
-	afterFetch(projectId: string, info?: Readonly<{ order: number }>): Promise<void>
+	afterFetch(projectId: string): Promise<void>
+	/** 服務關閉時：不再接受新的 merge，等進行中和排隊中的 merge 結束（push 到一半不中斷）。 */
+	close(): Promise<void>
 	/** 服務啟動時：照本機最近一次 fetch 的結果確定還沒確定的 merge，再各 fetch 一次確定剩下的。 */
 	recoverOnStartup(): Promise<void>
 	/**
@@ -147,8 +154,15 @@ export type MergeService = Readonly<{
 	withTargetQueue<T>(projectId: string, branch: string, run: () => Promise<T>): Promise<T>
 }>
 
-/** 崩潰復原時，目標分支上最多看幾個提到變更集 ID 的 commit（每一個都驗簽章）。 */
-const CLAIM_SCAN_LIMIT = 200
+/**
+ * push 失敗時遠端明確回報的拒絕（`! [remote rejected]`、`! [rejected]` 那一行，表示已經連上 receive-pack、ref 沒有更新）：
+ * `transient` 是可以再試的（ref 鎖住、unpacker 失敗、租約過時這類），`refused` 是權限或分支保護；沒有這一行時是 undefined（結果不明）。
+ */
+export function explicitRejection(detail: string): 'transient' | 'refused' | undefined {
+	const lines = detail.split('\n').filter(line => /^\s*! \[(?:remote )?rejected\]/u.test(line))
+	if (lines.length === 0) return undefined
+	return lines.every(line => /failed to update ref|unpacker error|failed to lock|cannot lock ref|unable to (?:update|create|write|lock)|incorrect old value|stale info|fetch first|non-fast-forward|shallow update not allowed/iu.test(line)) ? 'transient' : 'refused'
+}
 
 type Merger = Readonly<{ identity: TrailerIdentity; tokenType: 'agent' | 'personal' | null; permissions: readonly string[]; audit: AuditActor }>
 
@@ -177,10 +191,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	const inflight = new Map<string, Set<Promise<unknown>>>()
 	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
 	const layoutOf = (projectId: string) => projectDataLayout(options.dataDirectory, projectId)
-	/** 這個程序裡每個變更集最近一次 push 結束（包括失敗、崩潰前丟出錯誤）時取的先後順序：之後才開始的 fetch 才能判定沒有落地。 */
-	const pushEnded = new Map<string, number>()
-	/** 這個程序記下的 squash commit（沒有在這裡面的結果不明紀錄是之前的程序留下的）。 */
-	const recordedHere = new Set<string>()
+	/** 每個專案、每個目標分支上次掃到的 tip 和找到的 merge（{@link scanTarget}）。 */
+	const scans = new Map<string, Readonly<{ tip: string; byChangeSet: Map<string, Readonly<{ signed?: string; claims: readonly string[] }>> }>>()
+	/** 服務正在關閉：不再接受新的 merge，等進行中的結束（{@link MergeService.close}）。 */
+	let closing = false
 	const queueKey = (projectId: string, branch: string) => `${projectId}\u0000${branch}`
 
 	async function gitOptions(): Promise<GitSessionOptions> {
@@ -284,6 +298,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		await assertState(projectId, 'changeset.merge')
 		if (!isUuidV7(id)) throw new ChangeSetError('change_set.not_found', `No change set ${JSON.stringify(id)} in this project.`)
 		if ((stopped.get(projectId) ?? 0) > 0) throw new MergeError('merge.stopped', 'The project is being archived, so it accepts no new merges (D185).')
+		if (closing) throw new MergeError('merge.stopped', 'The server is shutting down, so it accepts no new merges; merge again once it is back.')
 		const changeSets = options.changeSetService()
 		return track(projectId, changeSets.withChangeSetLock(projectId, id, async () => {
 			const record = await requireOpen(projectId, id)
@@ -304,7 +319,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				await assertState(projectId, 'changeset.merge')
 				throw new MergeError('merge.fetch_failed', 'Fetching the repository before the merge failed, so nothing was merged (23 §2: a merge always fetches first); try again later.', { failure: fetched.reason })
 			}
-			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, id, actor, attempt, options.fetchOrder(projectId)))
+			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, id, actor, attempt))
 			if (outcome.kind === 'done') {
 				await afterLanded(projectId, outcome.target)
 				return outcome.result
@@ -312,16 +327,24 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		}
 	}
 
-	async function attemptOnce(projectId: string, id: string, actor: ProjectActor, attempt: number, fetchOrder: number | undefined): Promise<AttemptOutcome> {
+	async function attemptOnce(projectId: string, id: string, actor: ProjectActor, attempt: number): Promise<AttemptOutcome> {
 		await assertState(projectId, 'changeset.merge')
 		const merger = await resolveMerger(projectId, actor)
 		const store = await options.changeSets()
 		let record = await requireOpen(projectId, id)
-		// 先照剛 fetch 的遠端確定：目標分支上已經有這個變更集簽章驗得過的 merge（上一次結果不明、或資料庫比遠端舊）就不再 push
-		// （D216）；結果不明的紀錄只用這次 fetch（在上一次 push 結束之後才開始）確定沒有落地時清掉。
-		const settled = await settle(projectId, record, fetchOrder)
+		// 先照剛 fetch 的遠端確定（D216、23 §5 第 5 點）：目標分支上已經有這個變更集的 merge（記下的 commit 在上面，或簽章驗得過的
+		// merge；上一次結果不明、或資料庫比遠端舊）就不再 push；目標分支已經移到不含記下的 commit 的地方時清掉紀錄。fetch 之後的
+		// 復原已經掃過目標分支時，這裡的掃描什麼都不做。
+		await scanTarget(projectId, record.targetBranch)
+		const settled = await settle(projectId, record)
 		if (settled.merged) return { kind: 'done', result: { changeSet: await viewOf(settled.merged), commit: settled.merged.mergedCommit!, recovered: true }, target: settled.merged.targetBranch }
 		record = await requireOpen(projectId, id)
+		const repository = await requireRepository(projectId)
+		if (record.mergePending !== null) {
+			// 結果還是不明（目標分支還是那次 push 的 parent）：再推同一個 commit，租約相同（23 §5 第 5 點〔推得：D183〕）。紀錄還在的期間
+			// 變更集不能改變，所以內容和當時檢查過的相同。
+			return pushRecorded(projectId, record, record.mergePending.commit, { approvers: [], merger, attempt, repository, repush: true })
+		}
 		if (attempt > MERGE_PUSH_ATTEMPTS) {
 			// non-fast-forward 重試到上限（這一輪只用來確定上一次 push 的結果）。
 			await store.recordMergeRefused(projectId, id, { reason: 'non_fast_forward', attempts: MERGE_PUSH_ATTEMPTS, sequence: record.writeSequence }, merger.audit)
@@ -329,18 +352,13 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		}
 		await options.changeSetService().syncHeld(projectId, id, merger.audit)
 		record = await requireOpen(projectId, id)
-		const repository = await requireRepository(projectId)
 		const checked = await restrictions(projectId, record, repository)
 		if (checked.diagnostics.length > 0) {
 			await store.recordMergeRefused(projectId, id, { reason: 'restrictions', codes: [...new Set(checked.diagnostics.map(item => item.code))], sequence: record.writeSequence }, merger.audit)
 			throw new MergeError('merge.restrictions', `The change set cannot be merged yet: ${checked.diagnostics.filter(item => item.code.startsWith('merge.')).map(item => item.message).join(' ')}`, { diagnostics: checked.diagnostics })
 		}
 		// 遠端的連線在記下 commit 之前準備好：解析不了遠端或認證時什麼都不記。
-		const repositories = await options.repositories()
-		const stamp = await repositories.connectionStamp(projectId)
-		const remote = parseStoredRemote(repository, remoteContext)
-		const material = await repositories.credentialMaterial(projectId, repository)
-		const target = { url: remote.gitUrl, local: remote.local }
+		await remoteOf(projectId, repository)
 		const authors = await store.authors(id)
 		const message = formatMergeMessage({
 			title: record.title,
@@ -353,44 +371,60 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		const clone = layoutOf(projectId).clone
 		const signer = options.mergeSigner()
 		const commit = await local(projectId, s => createSquashCommit(s, clone, { treeOf: record.headCommit, parent: record.baseCommit, message: (tree, parents) => signMergeMessage(signer, message, tree, parents), identity: repository.botIdentity ?? SERVICE_COMMIT_IDENTITY }))
-		recordedHere.add(commit)
+		// 記下之後就以遠端為準：寫進去了、回應卻遺失（丟出錯誤）時，紀錄照樣留著，下一次 merge 或 fetch 照一般的規則確定。
 		await store.setMergePending(projectId, id, { commit, target: record.targetBranch, expected: { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, headCommit: record.headCommit, baseCommit: record.baseCommit } })
-		// 從這裡到這次嘗試結束之前讀到的遠端狀態，都不能拿來判定這次 push 沒有落地（23 §5 第 5 點〔推得：D183〕）。
-		try {
-			return await pushRecorded(projectId, record, commit, { checked, merger, stamp, material, target, attempt })
-		}
-		finally {
-			pushEnded.set(id, nextOrder())
-		}
+		const approvers = [...new Set(checked.evaluation.approvedBy.map(entry => entry.identity.accountId))]
+		return pushRecorded(projectId, record, commit, { approvers, merger, attempt, repository, repush: false })
 	}
 
-	/** 記下 commit 之後：push，照結果標成已 merge 或判斷是哪一種拒絕。 */
-	async function pushRecorded(projectId: string, record: ChangeSetRecord, commit: string, context: Readonly<{ checked: Readonly<{ evaluation: ApprovalEvaluation }>; merger: Merger; stamp: Awaited<ReturnType<ProjectRepositoryStore['connectionStamp']>>; material: GitCredentialMaterial; target: Readonly<{ url: string; local: boolean }>; attempt: number }>): Promise<AttemptOutcome> {
-		const { checked, merger, stamp, material, target, attempt } = context
+	/** 遠端的連線（每次照目前的平台設定重新解析遠端 URL 和認證）。 */
+	async function remoteOf(projectId: string, repository: RepositoryRecord) {
+		const repositories = await options.repositories()
+		const stamp = await repositories.connectionStamp(projectId)
+		const remote = parseStoredRemote(repository, remoteContext)
+		const material = await repositories.credentialMaterial(projectId, repository)
+		return { stamp, material, target: { url: remote.gitUrl, local: remote.local } }
+	}
+
+	/**
+	 * 推記下的 commit（只在目標分支還是它的 parent 時更新），照結果標成已 merge 或判斷是哪一種失敗。`repush` 是結果不明之後再推
+	 * 同一個 commit。
+	 */
+	async function pushRecorded(projectId: string, record: ChangeSetRecord, commit: string, context: Readonly<{ approvers: readonly string[]; merger: Merger; attempt: number; repository: RepositoryRecord; repush: boolean }>): Promise<AttemptOutcome> {
+		const { merger, attempt } = context
 		const id = record.id
 		const store = await options.changeSets()
 		const clone = layoutOf(projectId).clone
 		await options.afterRecordPending?.(id, commit)
+		const { stamp, material, target } = await remoteOf(projectId, context.repository)
+		const base = await local(projectId, async s => (await commitParents(s, clone, commit))[0])
+		if (base === undefined) throw new ChangeSetError('change_set.git_failed', 'The recorded merge commit has no parent in the clone, so it cannot be pushed; it is settled from the remote after the next fetch.')
 		await options.beforePush?.(id, attempt)
 		const pushed = await options.gitLock.shared(projectId, () => session(material, async (s) => {
-			const result = await pushToBranch(s, clone, target, commit, record.targetBranch, record.baseCommit)
+			const result = await pushToBranch(s, clone, target, commit, record.targetBranch, base)
 			if (result.ok) return { landed: true as const }
 			if ((CREDENTIAL_FAILURES as readonly string[]).includes(result.failure)) return { landed: false as const, failure: result, remote: undefined }
 			return { landed: false as const, failure: result, remote: await remoteBranchCommit(s, clone, target, record.targetBranch) }
 		}))
-		const approvers = [...new Set(checked.evaluation.approvedBy.map(entry => entry.identity.accountId))]
 		const landed = pushed.landed || (pushed.remote?.ok === true && pushed.remote.commit === commit)
 		if (landed) {
+			// 本機的遠端追蹤分支先跟上（有些 git 版本的 push 本來就會更新它）：之後不論在哪一步中斷，本機看到的目標分支都含有這個 merge。
+			await moveTrackingRef(projectId, record.targetBranch, base, commit)
 			await options.afterPush?.(id, commit)
-			const merged = await store.markMerged(projectId, id, { commit, recovered: false, details: { approvers, mergedBy: merger.identity.accountId, attempt } }, merger.audit)
-			await moveTrackingRef(projectId, record.targetBranch, record.baseCommit, commit)
-			return { kind: 'done', result: { changeSet: await viewOf(merged), commit, recovered: false }, target: record.targetBranch }
+			const merged = await store.markMerged(projectId, id, { commit, recovered: context.repush, details: { approvers: [...context.approvers], mergedBy: merger.identity.accountId, attempt, ...(context.repush ? { repushed: true } : {}) } }, merger.audit)
+			return { kind: 'done', result: { changeSet: await viewOf(merged), commit, recovered: context.repush }, target: record.targetBranch }
 		}
-		return refused(projectId, record, commit, pushed.failure, pushed.remote, { stamp, attempt, actor: merger.audit })
+		return refused(projectId, record, commit, base, pushed.failure, pushed.remote, { stamp, attempt, actor: merger.audit })
 	}
 
-	/** push 沒有成功時，照遠端的目標分支判斷是哪一種拒絕（D183）。 */
-	async function refused(projectId: string, record: ChangeSetRecord, commit: string, failure: GitFailure, remote: Awaited<ReturnType<typeof remoteBranchCommit>> | undefined, context: Readonly<{ stamp: Awaited<ReturnType<ProjectRepositoryStore['connectionStamp']>>; attempt: number; actor: AuditActor }>): Promise<AttemptOutcome> {
+	/**
+	 * push 沒有成功時，照遠端的目標分支判斷（D183、23 §5 第 5 點〔推得〕）。push 帶租約（只在目標分支還是 `base` 時更新），所以只有
+	 * 這幾種情況確定沒有落地，清掉紀錄：認證失敗（沒有連上 receive-pack）、遠端明確回報拒絕（`! [remote rejected]`、`! [rejected]`）、
+	 * 目標分支不見了。目標分支移到別的 commit 時可能是 non-fast-forward，也可能這次 push 落地了、之後又有人推：紀錄留著，下一輪
+	 * fetch 之後確定。目標分支還是 `base`、又沒有明確的拒絕（連線中斷、程序被砍、逾時）時結果不明：伺服器可能稍後才更新 ref，紀錄
+	 * 留著、寫入照樣擋住，再按一次 merge 會推同一個 commit。
+	 */
+	async function refused(projectId: string, record: ChangeSetRecord, commit: string, base: string, failure: GitFailure, remote: Awaited<ReturnType<typeof remoteBranchCommit>> | undefined, context: Readonly<{ stamp: Awaited<ReturnType<ProjectRepositoryStore['connectionStamp']>>; attempt: number; actor: AuditActor }>): Promise<AttemptOutcome> {
 		const store = await options.changeSets()
 		const id = record.id
 		const branch = record.targetBranch
@@ -405,10 +439,11 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				return true
 			}
 		}
-		const refuse = async (reason: string, details: Record<string, string | number> = {}) => {
+		const refuse = async (reason: string) => {
 			await store.clearMergePending(projectId, id, commit)
-			await store.recordMergeRefused(projectId, id, { reason, failure: failure.failure, sequence: record.writeSequence, ...details }, context.actor)
+			await store.recordMergeRefused(projectId, id, { reason, failure: failure.failure, sequence: record.writeSequence }, context.actor)
 		}
+		const unconfirmed = async () => store.recordMergeUnconfirmed(projectId, id, { failure: failure.failure, commit, target: branch }, context.actor)
 		// 認證失敗（D119、D202）：沒有連上就被拒絕，沒有 push 上去。
 		if (remote === undefined) {
 			await refuse('credentials')
@@ -416,27 +451,29 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			throw new ProjectStateError({ code: 'project.credentials_invalid', operation: 'changeset.merge', message: marked ? 'The Git host refused the project\'s credentials, so the project is marked as having failed credentials and nothing was merged; a project administrator updates them to resume.' : 'The Git host refused the project\'s credentials, so nothing was merged.' })
 		}
 		if (!remote.ok) {
-			// 連遠端都讀不到：不知道 push 有沒有進去，紀錄留著，下一次 fetch 確定（23 §5 第 5 點）。
-			await store.recordMergeUnconfirmed(projectId, id, { failure: failure.failure, commit, target: branch }, context.actor)
+			// 連遠端都讀不到：不知道 push 有沒有進去，紀錄留著。
+			await unconfirmed()
 			if (await credentials(remote)) throw new ProjectStateError({ code: 'project.credentials_invalid', operation: 'changeset.merge', message: 'The Git host refused the project\'s credentials after the push, so the merge result is settled once the credentials are updated and the repository is fetched again.' })
-			throw new MergeError('merge.push_failed', `Pushing the merge to ${branch} failed and the Git host could not be read afterwards, so whether it landed is settled from the remote after the next fetch; the change set cannot change until then.`, { failure: failure.failure })
+			throw new MergeError('merge.push_failed', `Pushing the merge to ${branch} failed and the Git host could not be read afterwards, so whether it landed is not known; the change set cannot change until a fetch settles it, and merging again pushes the same commit.`, { failure: failure.failure })
 		}
 		if (remote.commit === null) {
 			await refuse('target_missing')
 			throw new ChangeSetError('change_set.target_missing', `The branch ${branch} no longer exists on the remote, so nothing was merged.`)
 		}
-		if (remote.commit !== record.baseCommit) {
-			// 遠端換了別的 commit：可能是 non-fast-forward，也可能這次 push 其實落地了、之後又有人推（遠端是它的後代）。紀錄留著，
-			// 從 fetch 開始重做：下一輪 fetch 之後照簽章確定（落地了就標成已 merge），確定沒有才清掉、再試（有上限）。
-			return { kind: 'retry' }
+		if (remote.commit !== base) return { kind: 'retry' }
+		const rejection = explicitRejection(failure.detail)
+		if (rejection === 'transient') {
+			// 遠端明確回報沒有更新（例如 ref 鎖住、unpacker 失敗）：沒有落地，可以再試，不是權限問題。
+			await refuse('push_failed')
+			throw new MergeError('merge.push_failed', `The Git host could not update ${branch} this time (${failure.failure}), so nothing was merged; try again.`, { failure: failure.failure })
 		}
-		// 遠端沒有動：git 回報拒絕就是權限或分支保護（D24），不重試。
-		if (failure.failure === 'rejected') {
+		if (rejection === 'refused') {
+			// 遠端明確拒絕而分支沒有動：權限或分支保護（D24），不重試。
 			await refuse('push_rejected')
 			throw new MergeError('merge.push_rejected', pushRejectedGuidance(branch), { failure: failure.failure })
 		}
-		await store.clearMergePending(projectId, id, commit)
-		throw new MergeError('merge.push_failed', `Pushing the merge to ${branch} failed (${failure.failure}) and the branch did not move, so nothing was merged; try again.`, { failure: failure.failure })
+		await unconfirmed()
+		throw new MergeError('merge.push_failed', `Pushing the merge to ${branch} broke off (${failure.failure}) while the branch was still at the commit it was built on, so whether the host applies it is not known; the change set cannot change until a fetch settles it, and merging again pushes the same commit.`, { failure: failure.failure })
 	}
 
 	async function viewOf(record: ChangeSetRecord): Promise<ChangeSetView> {
@@ -523,7 +560,14 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	/** 本機的遠端追蹤分支移到剛推上去的 commit（只在它還是 parent 時；fetch 已經把它移到更新的位置時不動）。 */
 	async function moveTrackingRef(projectId: string, branch: string, parent: string, commit: string): Promise<void> {
 		try {
-			await local(projectId, s => updateRefs(s, layoutOf(projectId).clone, [{ ref: `refs/remotes/origin/${branch}`, commit, expected: parent }]))
+			await local(projectId, async (s) => {
+				const clone = layoutOf(projectId).clone
+				const ref = `refs/remotes/origin/${branch}`
+				const current = await resolveCommit(s, clone, ref)
+				// 已經是它（有些 git 版本的 push 會更新遠端追蹤分支），或 fetch 已經把它移到別的地方：不動。
+				if (current === commit || (current !== undefined && current !== parent)) return
+				await updateRefs(s, clone, [{ ref, commit, expected: current ?? null }])
+			})
 		}
 		catch (error) {
 			log.info(`specdesk: refs/remotes/origin/${branch} of project ${projectId} moved during the merge; the next fetch brings it up to date: ${error instanceof Error ? error.message : String(error)}`)
@@ -574,89 +618,114 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		}
 	}
 
-	// ---- 崩潰復原（23 §5 第 5 點、D216） ----
+	// ---- 崩潰復原（23 §5 第 5 點、D216、D218） ----
 
 	/**
-	 * 目標分支（最近一次 fetch 的遠端追蹤分支）整段歷史裡自稱是這個變更集 merge 的 commit，新的優先，最多看 {@link CLAIM_SCAN_LIMIT}
-	 * 個：trailer 是 `Specdesk-Kind: change-set`、這個 ID、這個目標分支。不只看 `base..目標分支`：同步之後 base 會移到這些 commit
-	 * 後面，還沒處理的自稱 merge 不能因此消失。簽章驗得過的是服務自己的 merge（`signed`，D216）；其他的是自稱已 merge（`claim`，
-	 * 人還沒解除的最新那一個，D218）。
+	 * 目標分支（最近一次 fetch 的遠端追蹤分支）上自稱是變更集 merge 的 commit，每個專案、每個目標分支掃一次，之後只掃新增的
+	 * 那一段（上一次掃到的 tip 不是現在的祖先時，例如被強制推回，整段重掃）：trailer 是 `Specdesk-Kind: change-set`、這個目標分支。
+	 * 簽章驗得過的是服務自己的 merge（`signed`，D216）；其他的是自稱已 merge（`claims`，新的在前，D218 解除過的另外濾掉）。
+	 * 不只看 `base..目標分支`：同步之後 base 會移到這些 commit 後面，還沒處理的自稱 merge 不能因此消失。
 	 */
-	async function findMerges(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ signed?: string; claim?: string }>> {
+	async function scanTarget(projectId: string, branch: string): Promise<void> {
+		const key = queueKey(projectId, branch)
 		const clone = layoutOf(projectId).clone
 		const signer = options.mergeSigner()
-		return local(projectId, async (s) => {
-			const ref = `refs/remotes/origin/${record.targetBranch}`
+		await local(projectId, async (s) => {
+			const ref = `refs/remotes/origin/${branch}`
 			const tip = await isSymbolicRef(s, clone, ref) ? undefined : await resolveCommit(s, clone, ref)
-			if (tip === undefined) return {}
-			const candidates = await commitsMentioning(s, clone, { to: tip, text: `Specdesk-Change-Set: ${record.id}`, limit: CLAIM_SCAN_LIMIT })
-			let claim: string | undefined
-			for (const candidate of candidates) {
-				const parsed = parseMergeMessage(candidate.message)
-				if (parsed?.changeSetId !== record.id || parsed.targetBranch !== record.targetBranch) continue
-				const read = await commitTreeParentsMessage(s, clone, candidate.commit)
-				if (verifyMergeMessage(signer, read.message, read.tree, read.parents)) return { signed: candidate.commit }
-				// 人確認過不是這個變更集 merge 的（D218）不再算；新的自稱 merge 照樣算。
-				if (!record.mergeClaimsDismissed.includes(candidate.commit)) claim ??= candidate.commit
+			const previous = scans.get(key)
+			if (tip === undefined) {
+				scans.delete(key)
+				return
 			}
-			return claim === undefined ? {} : { claim }
+			if (previous?.tip === tip) return
+			const incremental = previous !== undefined && await resolveCommit(s, clone, previous.tip) !== undefined && await isAncestor(s, clone, previous.tip, tip)
+			options.onScan?.(projectId, branch, incremental ? 'incremental' : 'full')
+			const found = await mergeCandidates(s, clone, { ...(incremental ? { from: previous.tip } : {}), to: tip })
+			const byChangeSet = new Map<string, { signed?: string; claims: string[] }>(incremental ? [...previous.byChangeSet].map(([id, entry]) => [id, { ...entry, claims: [...entry.claims] }]) : [])
+			// 新的在前：這次掃到的比之前的新。
+			const fresh = new Map<string, { signed?: string; claims: string[] }>()
+			for (const candidate of found) {
+				const parsed = parseMergeMessage(candidate.message)
+				// 目標分支不同的（例如分支合併帶進來的、另一個分支上的 merge）不是這個分支的 merge，也不算自稱。
+				if (!parsed || parsed.targetBranch !== branch) continue
+				const entry = fresh.get(parsed.changeSetId) ?? { claims: [] }
+				if (verifyMergeMessage(signer, candidate.message, candidate.tree, candidate.parents)) entry.signed ??= candidate.commit
+				else entry.claims.push(candidate.commit)
+				fresh.set(parsed.changeSetId, entry)
+			}
+			for (const [id, entry] of fresh) {
+				const old = byChangeSet.get(id)
+				byChangeSet.set(id, { ...(entry.signed ?? old?.signed ? { signed: entry.signed ?? old!.signed! } : {}), claims: [...entry.claims, ...old?.claims ?? []] })
+			}
+			scans.set(key, { tip, byChangeSet })
 		})
 	}
 
 	/**
-	 * 結果不明的 merge 可以用這次 fetch 判定「沒有落地」嗎：fetch 要在那次 push 結束之後才開始（23 §5 第 5 點〔推得：D183〕：push
-	 * 開始前、或進行中讀到的遠端狀態不能拿來判定）。push 是這個程序做的，就看它結束的時間；之前的程序留下的（崩潰），這個服務
-	 * 啟動之後開始的 fetch 都在它之後。
+	 * 照遠端 Git 確定一個開啟中的變更集的 merge 狀態（呼叫端持有變更集的鎖，已經 {@link scanTarget}）：
+	 * - 記下的 commit 已經在目標分支上（`merge-base --is-ancestor`）：落地了，標成已 merge，不論簽章驗不驗得過、掃描找不找得到；
+	 * - 目標分支上有這個變更集簽章驗得過的 merge（D216）：標成已 merge（資料庫比遠端舊、沒有任何紀錄時也一樣）；
+	 * - 只有自稱的 merge（簽章驗不過、人還沒解除的）：不關掉變更集，記下來，擋住它的 merge，交給人處理（D216、D218）；
+	 * - 有結果不明的紀錄、目標分支已經移到不含記下的 commit 的地方：push 帶租約，不可能再落地，清掉紀錄。目標分支還是那次 push 的
+	 *   parent 時結果不明，紀錄留著（23 §5 第 5 點〔推得：D183〕）。
 	 */
-	function fetchSettles(record: ChangeSetRecord, fetchOrder: number | undefined): boolean {
-		if (fetchOrder === undefined || record.mergePending === null) return false
-		// 之前的程序（崩潰）留下的紀錄：這個程序裡的 fetch 都在它之後。
-		if (!recordedHere.has(record.mergePending.commit)) return true
-		const ended = pushEnded.get(record.id)
-		return ended !== undefined && fetchOrder > ended
-	}
-
-	/**
-	 * 照遠端 Git 確定一個開啟中的變更集的 merge 狀態（呼叫端持有變更集的鎖）：
-	 * - 目標分支上有這個變更集簽章驗得過的 merge（D216）：標成已 merge（`recovered`），不論資料庫有沒有結果不明的紀錄（資料庫比
-	 *   遠端舊時也認得出來）；
-	 * - 只有自稱的 merge（簽章驗不過）：不關掉變更集，記下來（`merge_claim_commit`），擋住它的 merge，交給人處理；
-	 * - 有結果不明的紀錄、目標分支上沒有它的 merge，而且這次 fetch 在那次 push 結束之後才開始（{@link fetchSettles}）：確定沒有落地，
-	 *   清掉紀錄。
-	 */
-	async function settle(projectId: string, record: ChangeSetRecord, fetchOrder: number | undefined): Promise<Readonly<{ merged?: ChangeSetRecord; cleared?: boolean }>> {
+	async function settle(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ merged?: ChangeSetRecord; cleared?: boolean }>> {
 		if (record.state !== 'open') return {}
-		const found = await findMerges(projectId, record)
 		const store = await options.changeSets()
-		if (found.signed !== undefined) {
-			const merged = await store.markMerged(projectId, record.id, { commit: found.signed, recovered: true }, { kind: 'system' })
-			log.info(`specdesk: change set ${record.id} of project ${projectId} was already merged into ${record.targetBranch} as ${found.signed}; it is marked as merged (23 §5, D216).`)
+		const clone = layoutOf(projectId).clone
+		const pending = record.mergePending
+		const branch = pending?.target ?? record.targetBranch
+		const view = await local(projectId, async (s) => {
+			const ref = `refs/remotes/origin/${branch}`
+			const tip = await isSymbolicRef(s, clone, ref) ? undefined : await resolveCommit(s, clone, ref)
+			if (!pending) return { tip, landed: false, base: undefined }
+			const known = await resolveCommit(s, clone, pending.commit) !== undefined
+			const landed = known && tip !== undefined && await isAncestor(s, clone, pending.commit, tip)
+			const base = known ? (await commitParents(s, clone, pending.commit))[0] : undefined
+			return { tip, landed, base }
+		})
+		const scanned = scans.get(queueKey(projectId, record.targetBranch))?.byChangeSet.get(record.id)
+		const mergedCommit = view.landed ? pending!.commit : scanned?.signed
+		if (mergedCommit !== undefined) {
+			const merged = await store.markMerged(projectId, record.id, { commit: mergedCommit, recovered: true }, { kind: 'system' })
+			log.info(`specdesk: change set ${record.id} of project ${projectId} was already merged into ${record.targetBranch} as ${mergedCommit}; it is marked as merged (23 §5, D216).`)
 			return { merged }
 		}
-		if (found.claim !== undefined && await store.recordMergeClaim(projectId, record.id, found.claim))
-			log.warn(`specdesk: ${record.targetBranch} of project ${projectId} has a commit ${found.claim} that claims to be the merge of open change set ${record.id} without a valid signature; the change set stays open and cannot be merged until someone decides (D216).`)
-		if (record.mergePending !== null && fetchSettles(record, fetchOrder)) {
-			const cleared = await store.clearMergePending(projectId, record.id, record.mergePending.commit, 'not_on_target')
-			if (cleared) log.info(`specdesk: the merge ${record.mergePending.commit} of change set ${record.id} never reached ${record.mergePending.target}; the change set stays open (23 §5).`)
+		const claim = scanned?.claims.find(commit => !record.mergeClaimsDismissed.includes(commit))
+		if (claim !== undefined && await store.recordMergeClaim(projectId, record.id, claim))
+			log.warn(`specdesk: ${record.targetBranch} of project ${projectId} has a commit ${claim} that claims to be the merge of open change set ${record.id} without a valid signature; the change set stays open and cannot be merged until someone decides (D216).`)
+		// 目標分支已經移到不含記下的 commit 的地方（或不見了）：租約只在目標分支還是 parent 時更新，這次 push 不可能再落地。
+		if (pending !== null && view.base !== undefined && view.tip !== view.base) {
+			const cleared = await store.clearMergePending(projectId, record.id, pending.commit, 'not_on_target')
+			if (cleared) log.info(`specdesk: the merge ${pending.commit} of change set ${record.id} never reached ${pending.target}; the change set stays open (23 §5).`)
 			return { cleared }
 		}
 		return {}
 	}
 
-	/** 每次 fetch 之後（`fetchOrder` 是那次 fetch 開始時取的先後順序）和服務啟動時（沒有 fetch）：確定每個開啟中變更集的 merge 狀態。 */
-	async function recover(projectId: string, fetchOrder: number | undefined): Promise<void> {
+	/** 每次 fetch 之後（`fetched`）和服務啟動時（還沒 fetch，只確定結果不明的）：確定每個開啟中變更集的 merge 狀態。 */
+	async function recover(projectId: string, fetched: boolean): Promise<void> {
 		const state = await (await options.projects()).projectState(projectId)
 		if (!state || state.deleted) return
 		const store = await options.changeSets()
 		const changeSets = options.changeSetService()
-		for (const record of await store.list(projectId, ['open'])) {
-			if (record.mergePending === null && fetchOrder === undefined) continue
+		const open = await store.list(projectId, ['open'])
+		// 掃描結果只留開啟中的變更集（已經 merge 或放棄的不再需要）。
+		const openIds = new Set(open.map(record => record.id))
+		for (const [key, scan] of scans) if (key.startsWith(`${projectId}\u0000`)) for (const id of [...scan.byChangeSet.keys()]) if (!openIds.has(id)) scan.byChangeSet.delete(id)
+		// 開啟中的變更集用到的每個目標分支掃一次（D216、D218），之後每個變更集照掃描的結果確定。
+		for (const branch of new Set(open.map(record => record.mergePending?.target ?? record.targetBranch))) {
+			await scanTarget(projectId, branch).catch((error: unknown) => log.warn(`specdesk: scanning ${branch} of project ${projectId} for merges failed: ${error instanceof Error ? error.message : String(error)}`))
+		}
+		for (const record of open) {
+			if (record.mergePending === null && !fetched) continue
 			try {
 				// 進行中的 merge 持有鎖：由它自己確定，這裡跳過。
 				await changeSets.tryWithChangeSetLock(projectId, record.id, async () => {
 					const current = await store.get(projectId, record.id)
 					if (!current || current.state !== 'open') return
-					const settled = await settle(projectId, current, fetchOrder)
+					const settled = await settle(projectId, current)
 					if (settled.merged) {
 						await afterLanded(projectId, settled.merged.targetBranch)
 						await changeSets.cleanupMergedHeld(projectId, record.id)
@@ -667,7 +736,21 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				log.warn(`specdesk: settling the merge state of change set ${record.id} of project ${projectId} failed; it is retried after the next fetch: ${error instanceof Error ? error.message : String(error)}`)
 			}
 		}
-		if (fetchOrder !== undefined) await resetCheckout(projectId)
+		if (fetched) await resetCheckout(projectId)
+	}
+
+	async function recoverOnStartup(): Promise<void> {
+		let projects: readonly string[]
+		try { projects = await (await options.changeSets()).projectsWithOpenChangeSets() }
+		catch (error) {
+			log.warn(`specdesk: could not list the merges to settle at startup: ${error instanceof Error ? error.message : String(error)}`)
+			return
+		}
+		// 有開啟中變更集的專案都先照本機的結果確定，再 fetch 一次照遠端確定（23 §5 第 5 點〔推得：D183、D216〕；fetch 之後會呼叫 afterFetch）。
+		for (const projectId of projects) {
+			await recover(projectId, false).catch((error: unknown) => log.warn(`specdesk: settling the merges of project ${projectId} at startup failed: ${error instanceof Error ? error.message : String(error)}`))
+			await options.fetchNow(projectId).catch((error: unknown) => log.warn(`specdesk: fetching project ${projectId} to settle its merges failed: ${error instanceof Error ? error.message : String(error)}`))
+		}
 	}
 
 	/** 解除自稱的 merge（D218，{@link MergeService.dismissClaim}）。 */
@@ -696,24 +779,18 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		}))
 	}
 
-	async function recoverOnStartup(): Promise<void> {
-		let projects: readonly string[]
-		try { projects = await (await options.changeSets()).projectsWithPendingMerges() }
-		catch (error) {
-			log.warn(`specdesk: could not list the merges to settle at startup: ${error instanceof Error ? error.message : String(error)}`)
-			return
-		}
-		for (const projectId of projects) {
-			await recover(projectId, undefined).catch((error: unknown) => log.warn(`specdesk: settling the merges of project ${projectId} at startup failed: ${error instanceof Error ? error.message : String(error)}`))
-			// 剩下的照遠端確定：fetch 之後會呼叫 afterFetch。
-			await options.fetchNow(projectId).catch((error: unknown) => log.warn(`specdesk: fetching project ${projectId} to settle its merges failed: ${error instanceof Error ? error.message : String(error)}`))
-		}
-	}
-
 	return Object.freeze({
 		merge,
 		dismissClaim,
-		afterFetch: (projectId: string, info?: Readonly<{ order: number }>) => recover(projectId, info?.order),
+		afterFetch: (projectId: string) => recover(projectId, true),
+		async close() {
+			closing = true
+			for (;;) {
+				const all = [...inflight.values()].flatMap(set => [...set])
+				if (all.length === 0) return
+				await Promise.allSettled(all)
+			}
+		},
 		recoverOnStartup,
 		stopMerges(projectId: string) {
 			stopped.set(projectId, (stopped.get(projectId) ?? 0) + 1)

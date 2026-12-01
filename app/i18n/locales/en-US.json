@@ -638,7 +638,7 @@
       "backup_not_diverged": "The remote backup of this change set has not diverged; it is backed up as usual.",
       "backup_changed": "The remote backup changed again after the divergence was flagged, so it was not overwritten. Look at the new backup and decide again.",
       "backups_disabled": "Change set backups are turned off for this project, so nothing was backed up.",
-      "merge_pending": "A merge of this change set was pushed but its result is not confirmed yet. It is settled after the next fetch; until then the change set cannot change.",
+      "merge_pending": "A merge of this change set was pushed but its result is not confirmed yet. A fetch settles it from the target branch; until then the change set and its approvals cannot change, and merging again pushes the same commit.",
       "merge_claim_changed": "The claimed merge changed since you looked at it, or there is none. Look at the current one and decide again."
     },
     "approval": {
@@ -663,9 +663,9 @@
       "restrictions": "The change set cannot be merged yet. See the items that are not met.",
       "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service key or token to push to the target branch, including past its protection, then merge again.",
       "target_moving": "The target branch kept moving while the merge was pushed, so nothing was merged. Try again.",
-      "push_failed": "Pushing the merge failed. If the result is unknown, it is settled after the next fetch.",
+      "push_failed": "Pushing the merge failed. If the result is unknown, the change set cannot change for now, and merging again pushes the same commit.",
       "fetch_failed": "Fetching the repository before the merge failed, so nothing was merged. Try again later.",
-      "stopped": "The project is being archived, so it accepts no new merges.",
+      "stopped": "The project is being archived or the server is shutting down, so it accepts no new merges.",
       "draft": "The change set is still a draft. Its author marks it ready for review first.",
       "conflicts": "A resource has a conflict with the target branch. Rewrite it on the target version or accept the target version first.",
       "approvals": "The approval rules are not met yet.",

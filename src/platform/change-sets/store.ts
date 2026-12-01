@@ -838,6 +838,12 @@ export class ChangeSetStore {
 		})
 	}
 
+	/** 有開啟中變更集的專案（服務啟動時各 fetch 一次再確定 merge 的狀態，23 §5 第 5 點〔推得：D183、D216〕）。 */
+	async projectsWithOpenChangeSets(): Promise<readonly string[]> {
+		const rows = await this.#db.selectFrom('change_sets').select('project_id').distinct().where('state', '=', 'open').execute()
+		return rows.map(row => row.project_id)
+	}
+
 	/** 有 merge 結果還沒確定的開啟中變更集的專案（服務啟動時照遠端 Git 確定，23 §5 第 5 點）。 */
 	async projectsWithPendingMerges(): Promise<readonly string[]> {
 		const rows = await this.#db.selectFrom('change_sets').select('project_id').distinct().where('state', '=', 'open').where('merge_pending_commit', 'is not', null).execute()

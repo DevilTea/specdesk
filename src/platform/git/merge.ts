@@ -1,4 +1,4 @@
-import { ChangeSetGitError, commitMessage, isCommitId, listRemoteRefsUnder, WRITE_CONFIG } from './change-sets'
+import { ChangeSetGitError, isCommitId, listRemoteRefsUnder, WRITE_CONFIG } from './change-sets'
 import type { GitResult, GitSession } from './isolated-git'
 import { failureOf, type GitFailure, type RemoteTarget } from './operations'
 
@@ -65,13 +65,17 @@ export async function resetCheckoutKeep(session: GitSession, clone: string, comm
 }
 
 /**
- * `from..to` 之間 trailer 提到這個變更集 ID 的 commit（最多 `limit` 個，新的優先；崩潰復原時找「自稱是這個變更集的 merge」的
- * commit，23 §5 第 5 點）。只用字面比對找候選，呼叫端再照 trailer 確認（`parseMergeMessage`）。
+ * `from..to`（沒有 `from` 時是 `to` 的整段歷史）之間 trailer 提到變更集 ID 的 commit，新的優先，帶 tree、照順序的 parents 和訊息
+ * （崩潰復原時找服務自己的 merge 和自稱的 merge、驗簽章，23 §5 第 5 點、D216）。一次 `git log`，只用字面比對找候選，呼叫端再照
+ * trailer 和簽章確認。
  */
-export async function commitsMentioning(session: GitSession, cwd: string, input: Readonly<{ from?: string; to: string; text: string; limit: number }>): Promise<readonly Readonly<{ commit: string; message: string }>[]> {
-	const out = check('search the target history', await session.run(['log', '--no-color', '-F', `--grep=${input.text}`, `--max-count=${input.limit}`, '--format=%H', input.from === undefined ? input.to : `${input.from}..${input.to}`], { cwd }))
-	const commits = out.split('\n').map(line => line.trim()).filter(isCommitId)
-	const result: { commit: string; message: string }[] = []
-	for (const commit of commits) result.push({ commit, message: await commitMessage(session, cwd, commit) })
+export async function mergeCandidates(session: GitSession, cwd: string, input: Readonly<{ from?: string; to: string }>): Promise<readonly Readonly<{ commit: string; tree: string; parents: readonly string[]; message: string }>[]> {
+	const out = check('search the target history', await session.run(['log', '--no-color', '-F', '--grep=Specdesk-Change-Set: ', '--format=%x1e%H%x1f%T%x1f%P%x1f%B', input.from === undefined ? input.to : `${input.from}..${input.to}`], { cwd }))
+	const result: { commit: string; tree: string; parents: readonly string[]; message: string }[] = []
+	for (const record of out.split('\u001E')) {
+		const [commit = '', tree = '', parents = '', ...message] = record.split('\u001F')
+		if (!isCommitId(commit.trim())) continue
+		result.push({ commit: commit.trim(), tree: tree.trim(), parents: parents.trim().split(/\s+/u).filter(isCommitId), message: message.join('\u001F') })
+	}
 	return result
 }

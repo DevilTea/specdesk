@@ -273,6 +273,18 @@ describe('reading the Workspace from Git objects', () => {
 	})
 })
 
+describe('git timeouts', () => {
+	it('kills the whole process group on a timeout, so no helper keeps running and acts later (P0-13, 23 §5 item 5)', async () => {
+		const work = await temporary('specdesk-timeout-')
+		const marker = join(work, 'helper-ran')
+		// alias 開的 sh 是 git 的子程序（像 git-remote-https、ssh）；只砍 git 本身的話它會繼續跑，稍後建立 marker。
+		const result = await withGitSession({ kind: 'none' }, session => session.run(['-c', `alias.slow=!sh -c 'sleep 1; touch "${marker}"'`, 'slow'], { cwd: work, timeoutMs: 200 }))
+		expect(result).toMatchObject({ ok: false, timedOut: true })
+		await new Promise(resolve => setTimeout(resolve, 1800))
+		expect(existsSync(marker)).toBe(false)
+	})
+})
+
 describe('G0 settings validation', () => {
 	it('defaults the Workspace path to .specdesk (D89) and refuses paths outside a folder of the repository', () => {
 		expect(normalizeWorkspacePath(undefined)).toBe('.specdesk')

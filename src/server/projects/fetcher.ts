@@ -10,7 +10,6 @@ import { projectRefusal } from '../../platform/projects/state'
 import { holdsConnectionStamp, RepositoryError, type ConnectionStamp, type ProjectRepositoryStore } from '../../platform/repositories/store'
 import { createProjectGitLock, type ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
-import { nextOrder } from './ordering'
 import { parseStoredRemote, replaceClone, UnopenableWorkspaceError, type RemoteParseContext } from './setup'
 
 /**
@@ -83,7 +82,7 @@ export type ProjectFetcherOptions = Readonly<{
 	/** `SPECDESK_ALLOW_LOCAL_REMOTES`：每次 fetch 都重新檢查本機路徑的遠端。 */
 	allowLocalRemotes?: boolean
 	/** fetch 成功之後（P0-11、P0-13 的擴充點）。丟出錯誤只記 log。 */
-	onFetched?: (projectId: string, info: Readonly<{ order: number }>) => void | Promise<void>
+	onFetched?: (projectId: string) => void | Promise<void>
 	/** 重新 clone 之後（runtime 關掉舊的 context；P0-11 的備份還原）。丟出錯誤只記 log。 */
 	onRecloned?: (projectId: string) => void | Promise<void>
 	/** 測試用：真的要重新 clone 之前（讓刪除專案和進行中的重新 clone 交錯、數 clone 的次數）。 */
@@ -114,11 +113,6 @@ export interface ProjectFetcher {
 	/** 跑一輪：fetch 所有到期的專案，等它們跑完（`force` 時不管間隔，全部 fetch；測試用）。 */
 	runOnce(options?: Readonly<{ force?: boolean }>): Promise<void>
 	status(projectId: string): FetchStatus | undefined
-	/**
-	 * 這個專案最近一次成功的 fetch 開始（讀遠端之前）時取的先後順序（`ordering.ts`）；P0-13 判斷結果不明的 merge 能不能用 fetch 的結果
-	 * 確定。fetch 一次一個，`fetchNow` 成功之後讀到的就是那一次（或更晚開始的一次）。
-	 */
-	fetchOrder(projectId: string): number | undefined
 }
 
 /** clone 的擁有者或權限不對時，log 裡附上的修正方法（25 §2〔推得：D215〕）。 */
@@ -140,7 +134,6 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 	const stopped = new Set<string>()
 	const inflight = new Map<string, Promise<FetchOutcome>>()
 	const statuses = new Map<string, FetchStatus>()
-	const fetchOrders = new Map<string, number>()
 	/** 上一次嘗試 fetch 的時間（排程用）。 */
 	const lastAttempt = new Map<string, number>()
 	/** 重新 clone 時 Workspace 開不了的 commit 和當時的連線設定版本：兩者都沒變就不再 clone。 */
@@ -204,7 +197,6 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 	}
 
 	async function fetchProject(projectId: string): Promise<FetchOutcome> {
-		const order = nextOrder()
 		if (closed) return { fetched: false, reason: 'closed' }
 		if (stopped.has(projectId)) return { fetched: false, reason: 'stopped' }
 		const state = await (await options.projects()).projectState(projectId)
@@ -263,8 +255,7 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 				if (result.branch !== undefined && await repositories.updateDetectedDefaultBranch(projectId, result.branch))
 					diagnostics.info(`specdesk: the default branch of project ${projectId}'s remote is now ${result.branch}.`)
 				await noteHealth(projectId, record(projectId, { at: new Date(now()).toISOString(), ok: true }), { ok: true })
-				fetchOrders.set(projectId, order)
-				await notify(id => options.onFetched?.(id, { order }), projectId, 'a step after fetching')
+				await notify(options.onFetched, projectId, 'a step after fetching')
 				return { fetched: true }
 			}
 		}
@@ -306,8 +297,7 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 				diagnostics.warn(`specdesk: could not record the new clone of project ${projectId} in its operation log: ${error instanceof Error ? error.message : String(error)}`)
 			}
 			await notify(options.onRecloned, projectId, 'reloading the project after a new clone')
-			fetchOrders.set(projectId, order)
-			await notify(id => options.onFetched?.(id, { order }), projectId, 'a step after fetching')
+			await notify(options.onFetched, projectId, 'a step after fetching')
 			return { fetched: true, recloned: true }
 		}
 	}
@@ -400,6 +390,5 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 		fetchNow,
 		runOnce,
 		status: (projectId: string) => statuses.get(projectId),
-		fetchOrder: (projectId: string) => fetchOrders.get(projectId),
 	})
 }
