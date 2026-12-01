@@ -146,7 +146,7 @@
    | Git flow | `develop`、`release/*`、`hotfix/*` | `release/*` → `main`、`develop`；`hotfix/*` → `main`、`develop` |
    | GitLab flow | `main` | `main` → `staging` → `production` |
 
-   - **分支樣式的語法**〔共識：D189〕：比照 GitHub ruleset 的 fnmatch 寫法。`*` 符合任意字元但不跨 `/`，`**` 可以跨 `/`，`?` 符合單一字元，`[0-9]` 是字元類別，其餘照字面比對；大小寫有別；比對分支的短名稱（不含 `refs/heads/`）。例如 `[0-9]*` 符合 `2.0`、`10.1`，`release/*` 符合 `release/2.0` 但不符合 `release/2.0/rc`。細節照 GitHub 用的 Ruby `File.fnmatch` 加 `FNM_PATHNAME`，但共識的「`**` 可以跨 `/`」優先：`**` 單獨成一段時符合任意多層（包括零層），所以 `release/**` 符合 `release/a/b`、`**/main` 也符合 `main`；`**` 在段落中間時只是兩個 `*`，不跨 `/`；`?` 和字元類別不符合 `/`，`[!…]`、`[^…]` 是反向的字元類別，其他邊界情況照 Ruby；比對要在線性時間內完成〔推得：D189〕。
+   - **分支樣式的語法**〔共識：D189〕：比照 GitHub ruleset 的 fnmatch 寫法。`*` 符合任意字元但不跨 `/`，`**` 可以跨 `/`，`?` 符合單一字元，`[0-9]` 是字元類別，其餘照字面比對；大小寫有別；比對分支的短名稱（不含 `refs/heads/`）。例如 `[0-9]*` 符合 `2.0`、`10.1`，`release/*` 符合 `release/2.0` 但不符合 `release/2.0/rc`。細節照 GitHub 用的 Ruby `File.fnmatch` 加 `FNM_PATHNAME`，但共識的「`**` 可以跨 `/`」優先：`**` 單獨成一段時符合任意多層（包括零層），所以 `release/**` 符合 `release/a/b`、`**/main` 也符合 `main`；結尾的 `/**` 只符合底下的分支，`release/**` 不符合 `release` 本身（零層會是 `release/`，不是合法的分支名稱；和 Git 的 wildmatch 一致）；`**` 在段落中間時只是兩個 `*`，不跨 `/`；`?` 和字元類別不符合 `/`，`[!…]`、`[^…]` 是反向的字元類別，其他邊界情況照 Ruby；比對要在線性時間內完成〔推得：D189〕。
 3. **分支合併**：
    - 由有「分支合併」權限的人在 Workbench 執行，或用個人 token 透過 API 執行（D85、D122）；分支合併沒有作者，所以 D23 不適用，也不套用核准規則（見 [22 核准](22-access-approval.md)）。
    - **外部 commit**〔共識：D180〕：長期分支允許有人直接 push，所以「內容在來源分支已經核准」不一定成立。分支合併時，服務找出來源分支上自 merge base 以來、不是 specdesk 產生（沒有 `Specdesk-Kind` trailer）而且改到 Workspace 資料夾的 commit。有的話改成開合併變更集，這些 commit 改到的資源照核准規則核准，和解衝突時重新撰寫的資源一樣處理。部署文件建議長期分支只開放 bot push。
