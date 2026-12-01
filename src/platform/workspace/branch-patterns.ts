@@ -3,9 +3,15 @@
  * `FNM_PATHNAME`（23 §5.1〔推得：D189〕）：
  *
  * - `*` 符合任意字元，但不跨 `/`；
- * - `**` 可以跨 `/`；`**` 後面接 `/` 時可以符合零層，所以「`**`、`/`、`main`」這個樣式也符合 `main`；
+ * - `**` 單獨成一段（剛好兩個 `*`，前面是開頭或 `/`，後面是結尾或 `/`）時跨 `/`、符合任意多層：`release/**` 符合
+ *   `release/a/b`；後面接 `/` 時也可以是零層，所以「`**`、`/`、`main`」這個樣式也符合 `main`。這一點照共識，和 Ruby 不同
+ *   （Ruby 加 `FNM_PATHNAME` 時，段落結尾的 `**` 不跨 `/`）；
+ * - 其他的 `**`（在段落中間，例如 `qa**`、`a/**b`，或三個以上的 `*`）只是連在一起的 `*`，不跨 `/`；
  * - `?` 符合單一字元，不符合 `/`；
- * - `[...]` 是字元類別，`a-z` 是範圍，開頭的 `!` 或 `^` 是反向；類別不符合 `/`；沒有結尾的 `[` 照字面比對；
+ * - `[...]` 是字元類別，`a-z` 是範圍，開頭的 `!` 或 `^` 是反向；類別不符合 `/`；
+ * - `\` 讓下一個字元照字面比對；
+ * - 其他邊界情況照 Ruby：第一個 `]` 就結束類別（`[]` 什麼都不符合）、顛倒的範圍只符合兩端、沒有結尾的 `[` 和結尾單獨的
+ *   `\` 不符合；
  * - 其餘照字面比對；大小寫有別；比對分支的短名稱（不含 `refs/heads/`）。
  *
  * 例如 `[0-9]*` 符合 `2.0`、`10.1`，`release/*` 符合 `release/2.0`，不符合 `release/2.0/rc`。
@@ -24,13 +30,16 @@ type Token =
 	| Readonly<{ kind: 'class'; negated: boolean; items: readonly Readonly<{ from: number; to: number }>[] }>
 	/** `*`：任意個不是 `/` 的字元。 */
 	| Readonly<{ kind: 'star' }>
-	/** `**`（後面不是 `/`）：任意字元。 */
+	/** 單獨成一段、在樣式結尾的 `**`：任意字元，包括 `/`。 */
 	| Readonly<{ kind: 'globstar' }>
-	/** `**` 後面接 `/`：零層，或任意字元接著一個 `/`。 */
+	/** 單獨成一段、後面接 `/` 的 `**`：零層，或任意多層（每層是一段名稱加 `/`）。 */
 	| Readonly<{ kind: 'directories' }>
 
 /** 樣式拆成 token（快取：同一個樣式只拆一次）。 */
 const compiled = new Map<string, readonly Token[]>()
+
+/** 不符合任何字元的 token（沒有結尾的 `[`、空的 `[]`、結尾單獨的 `\`；Ruby 在這些地方一律不符合）。 */
+const NEVER: Token = { kind: 'class', negated: false, items: [] }
 
 function tokenize(pattern: string): readonly Token[] {
 	const cached = compiled.get(pattern)
@@ -38,27 +47,27 @@ function tokenize(pattern: string): readonly Token[] {
 	const chars = [...pattern]
 	const tokens: Token[] = []
 	let index = 0
+	// 目前的位置是不是一段的開頭（樣式開頭，或剛比完 `/`）。
+	let segmentStart = true
 	while (index < chars.length) {
 		const char = chars[index]!
 		if (char === '*') {
 			let end = index
 			while (chars[end] === '*') end += 1
-			if (end - index >= 2) {
-				if (chars[end] === '/') {
-					tokens.push({ kind: 'directories' })
-					index = end + 1
-				}
-				else {
-					tokens.push({ kind: 'globstar' })
-					index = end
-				}
+			// 單獨成一段的 `**`（剛好兩個 `*`，前面是開頭或 `/`，後面是結尾或 `/`）跨 `/`；其他的 `*` 連在一起都只是 `*`。
+			const standalone = end - index === 2 && segmentStart && (end === chars.length || chars[end] === '/')
+			if (standalone && chars[end] === '/') {
+				tokens.push({ kind: 'directories' })
+				index = end + 1
+				segmentStart = true
+				continue
 			}
-			else {
-				tokens.push({ kind: 'star' })
-				index = end
-			}
+			tokens.push(standalone ? { kind: 'globstar' } : { kind: 'star' })
+			index = end
+			segmentStart = false
 			continue
 		}
+		segmentStart = false
 		if (char === '?') {
 			tokens.push({ kind: 'one' })
 			index += 1
@@ -66,13 +75,22 @@ function tokenize(pattern: string): readonly Token[] {
 		}
 		if (char === '[') {
 			const parsed = characterClass(chars, index)
-			if (parsed) {
-				tokens.push(parsed.token)
-				index = parsed.end
-				continue
-			}
+			tokens.push(parsed?.token ?? NEVER)
+			// 沒有結尾的 `[`：之後的樣式都不會比到（Ruby 在這裡就不符合）。
+			if (!parsed) break
+			index = parsed.end
+			continue
+		}
+		if (char === '\\') {
+			// `\` 讓下一個字元照字面比對；結尾單獨的 `\` 不符合任何字元。
+			const next = chars[index + 1]
+			tokens.push(next === undefined ? NEVER : { kind: 'literal', char: next })
+			if (next === '/') segmentStart = true
+			index += 2
+			continue
 		}
 		tokens.push({ kind: 'literal', char })
+		if (char === '/') segmentStart = true
 		index += 1
 	}
 	if (compiled.size > 1000) compiled.clear()
@@ -80,7 +98,11 @@ function tokenize(pattern: string): readonly Token[] {
 	return tokens
 }
 
-/** `[` 開始的字元類別；沒有結尾的 `]` 時回傳 undefined（照字面比對）。開頭的 `]` 算類別裡的字元。 */
+/**
+ * `[` 開始的字元類別，照 Ruby `File.fnmatch` 的解析：開頭的 `!` 或 `^` 是反向；第一個 `]` 就結束類別（所以 `[]` 是空的類別，
+ * 什麼都不符合，`[!]` 符合任何一個字元）；`\` 讓下一個字元照字面；`a-z` 是範圍，`-` 後面是 `]` 時 `-` 是一般字元；顛倒的範圍
+ * （`z-a`）只符合兩端的字元。沒有結尾的 `]` 時回傳 undefined。
+ */
 function characterClass(chars: readonly string[], start: number): Readonly<{ token: Token; end: number }> | undefined {
 	let index = start + 1
 	let negated = false
@@ -88,18 +110,25 @@ function characterClass(chars: readonly string[], start: number): Readonly<{ tok
 		negated = true
 		index += 1
 	}
-	const first = index
 	const items: { from: number; to: number }[] = []
-	while (index < chars.length && (chars[index] !== ']' || index === first)) {
-		const from = chars[index]!.codePointAt(0)!
-		if (chars[index + 1] === '-' && index + 2 < chars.length && chars[index + 2] !== ']') {
-			const to = chars[index + 2]!.codePointAt(0)!
-			if (from <= to) items.push({ from, to })
-			index += 3
+	const read = (): number | undefined => {
+		if (chars[index] === '\\') index += 1
+		const char = chars[index]
+		if (char === undefined) return undefined
+		index += 1
+		return char.codePointAt(0)!
+	}
+	while (index < chars.length && chars[index] !== ']') {
+		const from = read()
+		if (from === undefined || index >= chars.length) return undefined
+		if (chars[index] === '-' && chars[index + 1] !== ']') {
+			index += 1
+			const to = read()
+			if (to === undefined) return undefined
+			items.push({ from, to })
 			continue
 		}
 		items.push({ from, to: from })
-		index += 1
 	}
 	if (index >= chars.length) return undefined
 	return { token: { kind: 'class', negated, items }, end: index + 1 }
@@ -108,7 +137,7 @@ function characterClass(chars: readonly string[], start: number): Readonly<{ tok
 function classMatches(token: Extract<Token, { kind: 'class' }>, char: string): boolean {
 	if (char === '/') return false
 	const code = char.codePointAt(0)!
-	const inside = token.items.some(item => code >= item.from && code <= item.to)
+	const inside = token.items.some(item => code === item.from || code === item.to || (code >= item.from && code <= item.to))
 	return token.negated ? !inside : inside
 }
 

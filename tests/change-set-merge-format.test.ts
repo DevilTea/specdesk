@@ -100,6 +100,59 @@ describe('branch patterns (D189)', () => {
 		expect(matchesAnyBranchPattern([], 'main')).toBe(false)
 	})
 
+	it('crosses `/` only for a standalone `**` segment; the other edge cases follow Ruby File.fnmatch with FNM_PATHNAME (23 §5.1〔推得：D189〕)', () => {
+		// 除了標明「共識」的幾行，預期值都是 Ruby `File.fnmatch(pattern, branch, File::FNM_PATHNAME)` 的結果。
+		const cases: readonly (readonly [string, string, boolean])[] = [
+			// 單獨成一段的 `**`。
+			['qa**/**/*', 'qa/foo', true],
+			['qa**/**/*', 'qa/foo/bar', true],
+			['qa/**/*', 'qa/foo/bar/foobar/hello-world', true],
+			['**/**/x', 'x', true],
+			['a/**/**/b', 'a/b', true],
+			['a/**/b', 'a/x/y/b', true],
+			['release/**', 'release/a', true],
+			['release/**', 'release/2.0/rc', true], // 共識：段落結尾的 `**` 也跨 `/`（Ruby 是 false）
+			['*/**', 'a/b/c', true], // 共識（Ruby 是 false）
+			['**', 'main', true],
+			['x/**', 'x', false],
+			// 段落中間的 `**`、三個 `*`：只是 `*`。
+			['qa**/x', 'qa/x', true],
+			['qa**/x', 'qab/c/x', false],
+			['a**', 'ab/c', false],
+			['a/**b', 'a/xb', true],
+			['a/**b', 'a/x/b', false],
+			['**b', 'a/b', false],
+			['***/x', 'x', false],
+			['***/x', 'a/b/x', false],
+			['***/x', 'ab/x', true],
+			// 字元類別。
+			['[]a]', 'a', false],
+			['[]a]', ']', false],
+			['[]', ']', false],
+			['[!]', '!', true],
+			['[!]a]', 'b', false],
+			['[z-a]', 'z', true],
+			['[z-a]', 'a', true],
+			['[z-a]', 'm', false],
+			['[a-]', '-', true],
+			['[-a]', '-', true],
+			['[b-a-c]', '-', true],
+			['[b-a-c]', 'c', true],
+			['[\\]]', ']', true],
+			['[a\\-z]', '-', true],
+			['[a\\-z]', 'm', false],
+			['[/]', '/', false],
+			['[a', '[a', false],
+			['a[', 'a[', false],
+			// 跳脫。
+			['rel\\ease', 'release', true],
+			['\\*', '*', true],
+			['\\*', 'a', false],
+			['x\\', 'x\\', false],
+		]
+		for (const [pattern, branch, expected] of cases) expect([pattern, branch, matchesBranchPattern(pattern, branch)]).toEqual([pattern, branch, expected])
+	})
+
 	it('matches in time proportional to the input, without backtracking (23 §5.1〔推得：D189〕)', () => {
 		// 回溯的比對（正規表示式）在這種樣式上是指數時間：這裡會跑不完、撞到測試的 timeout。
 		const pattern = `${'*a'.repeat(120)}*b`
