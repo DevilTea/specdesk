@@ -3,7 +3,7 @@ import type { ReachableEntry, ValidDefinition, VerifiedModel } from './model-def
 import type { Snapshot, TransitionResult } from './model-engine'
 import { EngineBudget } from './model-budget'
 import { getVerifiedModel } from './model-definition'
-import { evaluateTransition, snapshotKey } from './model-engine'
+import { evaluateTransition } from './model-engine'
 
 export class SnapshotError extends Error {
 	constructor(readonly code: 'INVALID_SNAPSHOT' | 'UNKNOWN_STATE' | 'UNREACHABLE_SNAPSHOT', readonly path: readonly string[]) {
@@ -57,8 +57,7 @@ export function reachableEntry(verified: VerifiedModel, value: unknown): Reachab
 			throw error
 		throw new SnapshotError('INVALID_SNAPSHOT', [])
 	}
-	const key = snapshotKey(snapshot, new EngineBudget(verified.limits.maxWork, verified.limits.maxDepth))
-	const entry = verified.reachable.get(key)
+	const entry = verified.reachable.lookup(snapshot, new EngineBudget(verified.limits.maxWork, verified.limits.maxDepth))
 	if (!entry)
 		throw new SnapshotError('UNREACHABLE_SNAPSHOT', [])
 	return entry
@@ -94,27 +93,29 @@ export function transition(definition: ValidDefinition, snapshot: unknown, event
 	return evaluateVerifiedEdge(verified, reachableEntry(verified, snapshot), event)
 }
 
-function snapshots(verified: VerifiedModel, predicate: (entry: ReachableEntry) => boolean): Iterable<Snapshot> {
+function snapshots(entries: () => Iterable<ReachableEntry>): Iterable<Snapshot> {
 	return {
 		* [Symbol.iterator]() {
-			for (const entry of verified.reachable.values()) {
-				if (predicate(entry))
-					yield entry.snapshot
-			}
+			for (const entry of entries())
+				yield entry.snapshot
 		},
 	}
 }
 
+export function getReachableStateCount(definition: ValidDefinition): bigint {
+	return getVerifiedModel(definition).reachable.count()
+}
+
 export function getReachableStates(definition: ValidDefinition): Iterable<Snapshot> {
-	return snapshots(getVerifiedModel(definition), () => true)
+	return snapshots(getVerifiedModel(definition).reachable.values)
 }
 
 export function getFinalStates(definition: ValidDefinition): Iterable<Snapshot> {
-	return snapshots(getVerifiedModel(definition), entry => entry.final)
+	return snapshots(getVerifiedModel(definition).reachable.finals)
 }
 
 export function getDeadEndStates(definition: ValidDefinition): Iterable<Snapshot> {
-	return snapshots(getVerifiedModel(definition), entry => !entry.final && entry.enabled.length === 0)
+	return snapshots(getVerifiedModel(definition).reachable.deadEnds)
 }
 
 export function getReachableTransitions(definition: ValidDefinition): Iterable<TransitionResult> {

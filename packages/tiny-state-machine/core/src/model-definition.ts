@@ -2,10 +2,12 @@ import type { Config } from './config'
 import type { CompiledComposition, CompiledModel } from './model-compiler'
 import type { Diagnostic, DiagnosticCode } from './model-diagnostics'
 import type { EngineFailure, Snapshot, TransitionResult } from './model-engine'
+import type { Factor, FactorEntry, ReachableIndex } from './model-factorization'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { compileConfig } from './model-compiler'
 import { incompleteDiagnostic } from './model-diagnostics'
 import { enabledEvents, evaluateTransition, initialSnapshot, isFinalSnapshot, snapshotKey } from './model-engine'
+import { collectDeadEnds, compareWitness, explicitIndex, factorizedIndex, localWitness, partition, project, representative } from './model-factorization'
 
 export type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T
 
@@ -13,7 +15,9 @@ export interface ValidationLimits {
 	readonly maxWork: number
 	readonly maxDataNodes: number
 	readonly maxDepth: number
+	/** Total retained index entries and additional eager diagnostic snapshots. */
 	readonly maxSnapshots: number
+	/** Total evaluated enabled macrosteps during verification. */
 	readonly maxTransitions: number
 	readonly maxMacrostepWork: number
 }
@@ -37,7 +41,8 @@ export interface ValidationStatistics {
 	readonly dataNodes: number
 	readonly compiledModels: number
 	readonly verifiedModels: number
-	readonly reachableSnapshots: number
+	/** Physical entries across all declarations, not the logical root cardinality. */
+	readonly materializedSnapshots: number
 	readonly exploredTransitions: number
 	readonly work: number
 	readonly maxMacrostepWork: number
@@ -79,7 +84,7 @@ export interface ReachableEntry {
 export interface VerifiedModel {
 	readonly model: CompiledModel
 	readonly initial: Snapshot
-	readonly reachable: ReadonlyMap<string, ReachableEntry>
+	readonly reachable: ReachableIndex
 	readonly limits: ValidationLimits
 	readonly maxMacrostepWork: number
 }
@@ -193,13 +198,13 @@ function verify(model: CompiledModel, budget: EngineBudget, limits: ValidationLi
 		const key = snapshotKey(snapshot, budget)
 		if (reachable.has(key))
 			return
-		if (counters.reachableSnapshots >= limits.maxSnapshots)
+		if (counters.materializedSnapshots >= limits.maxSnapshots)
 			throw new ExplorationLimit('snapshots')
 		const enabled = enabledEvents(model, snapshot, budget)
 		const final = isFinalSnapshot(model, snapshot, budget)
 		reachable.set(key, Object.freeze({ snapshot, enabled, final }))
 		queue.push({ key, previous, event })
-		counters.reachableSnapshots++
+		counters.materializedSnapshots++
 	}
 
 	discover(initial, -1, '')
@@ -256,23 +261,173 @@ function verify(model: CompiledModel, budget: EngineBudget, limits: ValidationLi
 		}
 	}
 	else {
-		for (const [index, route] of model.routes.entries()) {
-			budget.consume()
-			const path = [...model.path, 'routes', String(index)]
-			if (!usage.triggered.has(index)) {
-				diagnostics.push(warning('UNTRIGGERED_ROUTE', path, 'Route source is never emitted.'))
-			}
-			else {
-				for (const [destIndex, dest] of route.to.entries()) {
-					budget.consume()
-					if (dest.optional && !usage.delivered.has(`${index}:${destIndex}`))
-						diagnostics.push(warning('OPTIONAL_ROUTE_NEVER_DELIVERED', [...path, 'to', String(destIndex)], 'Optional destination is always unavailable when triggered.'))
-				}
+		warnRoutes(model, usage, budget, diagnostics)
+	}
+	counters.verifiedModels++
+	return { model, initial, reachable: explicitIndex(reachable), limits, maxMacrostepWork }
+}
+
+function warnRoutes(model: CompiledComposition, usage: RouteUsage, budget: EngineBudget, diagnostics: Diagnostic[]) {
+	for (const [index, route] of model.routes.entries()) {
+		budget.consume()
+		const path = [...model.path, 'routes', String(index)]
+		if (!usage.triggered.has(index)) {
+			diagnostics.push(warning('UNTRIGGERED_ROUTE', path, 'Route source is never emitted.'))
+		}
+		else {
+			for (const [destIndex, dest] of route.to.entries()) {
+				budget.consume()
+				if (dest.optional && !usage.delivered.has(`${index}:${destIndex}`))
+					diagnostics.push(warning('OPTIONAL_ROUTE_NEVER_DELIVERED', [...path, 'to', String(destIndex)], 'Optional destination is always unavailable when triggered.'))
 			}
 		}
 	}
+}
+
+/**
+ * Full original-model evaluation on local
+ * representatives preserves route provenance, nested errors, and macrostep
+ * work. Count actual explored representatives, not the logical product.
+ */
+function verifyFactorized(model: CompiledComposition, factors: readonly Factor[], budget: EngineBudget, limits: ValidationLimits, counters: Counters, diagnostics: Diagnostic[]): VerifiedModel | undefined {
+	const initial = initialSnapshot(model, budget)
+	const usedEvents = new Set<string>()
+	const usage: RouteUsage = { triggered: new Set(), delivered: new Set() }
+	let maxMacrostepWork = 0
+	let failure: { events: string[], failure: EngineFailure } | undefined
+	for (const factor of factors) {
+		const events = new Set(factor.events)
+		function discover(snapshot: Snapshot, previous?: FactorEntry, event?: string) {
+			const local = project(snapshot, factor.members, budget)
+			const key = snapshotKey(local, budget)
+			if (factor.entries.has(key))
+				return
+			if (counters.materializedSnapshots >= limits.maxSnapshots)
+				throw new ExplorationLimit('snapshots')
+			const enabled = enabledEvents(model, snapshot, budget)
+				.filter((name) => {
+					budget.consume()
+					return events.has(name)
+				})
+			budget.consume()
+			const maxEvent = event === undefined || (previous?.maxEvent !== undefined && previous.maxEvent > event) ? previous?.maxEvent : event
+			const entry: FactorEntry = {
+				snapshot: local,
+				enabled: Object.freeze(enabled),
+				previous,
+				event,
+				depth: previous ? previous.depth + 1 : 0,
+				maxEvent,
+				children: [],
+			}
+			factor.entries.set(key, entry)
+			factor.queue.push(entry)
+			previous?.children.push(entry)
+			counters.materializedSnapshots++
+		}
+		discover(initial)
+		let groupFailed = false
+		for (const entry of factor.queue) {
+			budget.consume()
+			// If an earlier group failed, only paths capable of matching or
+			// improving its witness need investigation.
+			if (groupFailed || (failure && entry.depth >= failure.events.length))
+				break
+			const snapshot = representative(initial, entry.snapshot, budget)
+			for (const event of entry.enabled) {
+				if (counters.exploredTransitions >= limits.maxTransitions)
+					throw new ExplorationLimit('transitions')
+				counters.exploredTransitions++
+				const scope = budget.macrostep(limits.maxMacrostepWork)
+				const outcome = evaluateTransition(model, snapshot, event, scope)
+				maxMacrostepWork = Math.max(maxMacrostepWork, scope.used)
+				counters.maxMacrostepWork = Math.max(counters.maxMacrostepWork, scope.used)
+				if (outcome.status === 'incomplete')
+					throw new ExplorationLimit(outcome.limit)
+				if (outcome.status === 'error') {
+					const events = [...localWitness(entry, budget), event]
+					budget.consume(1 + events.length)
+					if (failure)
+						budget.consume(1 + Math.min(events.length, failure.events.length))
+					if (!failure || compareWitness(events, failure.events) < 0)
+						failure = { events, failure: outcome.failure }
+					groupFailed = true
+					break
+				}
+				if (outcome.status !== 'success')
+					throw new Error('Enabled event did not produce a macrostep.')
+				usedEvents.add(event)
+				recordRouteUsage(model, outcome.result, usage, budget)
+				discover(outcome.result.transition.target, entry, event)
+			}
+		}
+	}
+	if (failure) {
+		diagnostics.push(behavioralDiagnostic(model, failure.events, failure.failure))
+		return undefined
+	}
+	const deadEnds = collectDeadEnds(factors, budget, () => {
+		if (counters.materializedSnapshots >= limits.maxSnapshots)
+			throw new ExplorationLimit('snapshots')
+		counters.materializedSnapshots++
+	})
+	for (const entry of deadEnds) {
+		budget.consume()
+		diagnostics.push(warning('DEAD_END_STATE', model.path, 'Reachable non-final snapshot has no enabled event.', entry.snapshot))
+	}
+	for (const event of [...model.eventNames].sort()) {
+		budget.consume()
+		if (!usedEvents.has(event))
+			diagnostics.push(warning('NEVER_ENABLED_EVENT', [...model.path, 'events', event], `Event ${JSON.stringify(event)} is never enabled.`))
+	}
+	warnRoutes(model, usage, budget, diagnostics)
+	const reachable = factorizedIndex(factors, deadEnds, initial, budget)
 	counters.verifiedModels++
 	return { model, initial, reachable, limits, maxMacrostepWork }
+}
+
+/**
+ * Keep small graphs explicit: cheap enumeration and runtime membership.
+ * Child root counts bound the product even when the parent synchronizes or
+ * omits events. This is a conservative size heuristic, never a proof of
+ * independence. Stop multiplying once the bound exceeds the crossover.
+ */
+const explicitProductLimit = 256n
+
+function largeProduct(members: Iterable<CompiledModel>, counts: ReadonlyMap<CompiledModel, bigint>, budget: EngineBudget): boolean {
+	let upper = 1n
+	for (const member of members) {
+		budget.consume()
+		upper *= counts.get(member)!
+		if (upper > explicitProductLimit)
+			return true
+	}
+	return false
+}
+
+function selectFactors(model: CompiledComposition, strategy: 'auto' | 'explicit' | 'factorized', counts: ReadonlyMap<CompiledModel, bigint>, budget: EngineBudget): Factor[] | undefined {
+	if (strategy === 'explicit' || model.finalMembers || model.members.size < 2)
+		return undefined
+	if (strategy === 'auto' && (model.events.size < 2 || !largeProduct(model.members.values(), counts, budget)))
+		return undefined
+	const factors = partition(model, budget)
+	if (!factors || strategy === 'factorized')
+		return factors
+	// A group with no public event cannot move. Ignore its theoretical
+	// child cardinalities when deciding whether factorization pays off.
+	const active: CompiledModel[] = []
+	let activeGroups = 0
+	for (const factor of factors) {
+		budget.consume()
+		if (factor.events.length === 0)
+			continue
+		activeGroups++
+		for (const member of factor.members) {
+			budget.consume()
+			active.push(model.members.get(member)!)
+		}
+	}
+	return activeGroups > 1 && largeProduct(active, counts, budget) ? factors : undefined
 }
 
 function warnUnused(root: CompiledModel, models: readonly CompiledModel[], budget: EngineBudget, diagnostics: Diagnostic[]) {
@@ -305,9 +460,16 @@ function warnUnused(root: CompiledModel, models: readonly CompiledModel[], budge
 export function define<const C extends Config>(input: C, options?: DefineOptions): Definition<C>
 export function define(input: unknown, options?: DefineOptions): Definition
 export function define(input: unknown, options: DefineOptions = {}): Definition {
+	return defineWithStrategy(input, options, 'auto')
+}
+
+/** Private comparison entry point for differential tests and benchmarks. */
+export function defineWithStrategy<const C extends Config>(input: C, options: DefineOptions, strategy: 'auto' | 'explicit' | 'factorized'): Definition<C>
+export function defineWithStrategy(input: unknown, options: DefineOptions, strategy: 'auto' | 'explicit' | 'factorized'): Definition
+export function defineWithStrategy(input: unknown, options: DefineOptions, strategy: 'auto' | 'explicit' | 'factorized'): Definition {
 	const limits = limitsOf(options)
 	const budget = new EngineBudget(limits.maxWork, limits.maxDepth)
-	const counters: Counters = { dataNodes: 0, compiledModels: 0, verifiedModels: 0, reachableSnapshots: 0, exploredTransitions: 0, maxMacrostepWork: 0 }
+	const counters: Counters = { dataNodes: 0, compiledModels: 0, verifiedModels: 0, materializedSnapshots: 0, exploredTransitions: 0, maxMacrostepWork: 0 }
 	const statistics = (status: ValidationStatistics['status']): ValidationStatistics => Object.freeze({ status, ...counters, work: budget.used })
 	const compilation = compileConfig(input, budget, limits.maxDataNodes)
 	counters.dataNodes = compilation.dataNodes
@@ -319,11 +481,16 @@ export function define(input: unknown, options: DefineOptions = {}): Definition 
 	let path: readonly string[] = []
 	try {
 		let root: VerifiedModel | undefined
+		const counts = new Map<CompiledModel, bigint>()
 		for (const model of compilation.models) {
 			path = model.path
-			const result = verify(model, budget, limits, counters, diagnostics)
+			const factors = model.kind === 'composition' ? selectFactors(model, strategy, counts, budget) : undefined
+			const result = factors && model.kind === 'composition'
+				? verifyFactorized(model, factors, budget, limits, counters, diagnostics)
+				: verify(model, budget, limits, counters, diagnostics)
 			if (!result)
 				return invalid()
+			counts.set(model, result.reachable.count())
 			if (model === compilation.root)
 				root = result
 		}

@@ -20,6 +20,7 @@ export const getInitialState = graph.getInitialState as <D extends ValidDefiniti
 export const getEnabledEvents = graph.getEnabledEvents as <D extends ValidDefinition>(definition: D, snapshot: unknown) => readonly EventOf<D>[]
 export const isFinalState = graph.isFinalState
 export const transition = graph.transition as <D extends ValidDefinition>(definition: D, snapshot: unknown, event: string) => TransitionResultOf<D> | undefined
+export const getReachableStateCount = graph.getReachableStateCount
 export const getReachableStates = graph.getReachableStates as <D extends ValidDefinition>(definition: D) => Iterable<StateOf<D>>
 export const getReachableTransitions = graph.getReachableTransitions as <D extends ValidDefinition>(definition: D) => Iterable<TransitionResultOf<D>>
 export const getFinalStates = graph.getFinalStates as <D extends ValidDefinition>(definition: D) => Iterable<StateOf<D>>
