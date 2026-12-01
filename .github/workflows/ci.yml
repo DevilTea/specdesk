@@ -1,14 +1,22 @@
+# 執行政策（為了省 GitHub Actions 分鐘數：私有 repo 在 Free 方案每月只有 2,000 分鐘，一次完整的 CI 約 45 分鐘）：
+# - draft PR 不跑 CI。review 來回修改時 PR 維持 draft，最後一次要驗證時才標成 ready for review，觸發一次完整的 CI。
+# - push 到 main 不跑：merge commit 的內容 PR 已經跑過。main 往前移動時，先把 origin/main 合併進 PR 分支再標成 ready。
+# - 同一個 PR（或 ref）有新的執行時，取消還在跑的舊執行。
+# - 需要時可以從 Actions 頁面用 workflow_dispatch 手動執行。
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,12 +28,29 @@ jobs:
           node-version: 24.20.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      # Playwright 的瀏覽器用快取：key 是 lockfile 安裝的 Playwright 版本，版本變了就重新下載。
+      # 命中快取時瀏覽器已經在 ~/.cache/ms-playwright，只需要安裝系統相依套件。
+      - name: Resolve the Playwright version
+        id: playwright-version
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}-chromium
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm exec playwright install-deps chromium
       - run: pnpm check
 
   # 平台資料庫（P0-04、D120）：同一套 migration 和資料庫測試在 PostgreSQL 上也跑一次。SQLite 那一份在上面的
   # pnpm check 裡。測試在這個資料庫裡各自建立 schema，結束時刪掉（tests/support/database.ts）。
   postgres:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -58,6 +83,7 @@ jobs:
   # 容器映像（P0-19、D96、D117）：建置 Dockerfile，用 scripts/smoke-image.mjs 在容器裡走到核准，檢查實例守衛、Recreate、
   # Git 的擁有者檢查（25 §2），再用 deploy/ 的 compose 範例（Caddy 加上 PostgreSQL）走一次。映像不推到 registry。
   image:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
