@@ -36,7 +36,8 @@ import { parseStoredRemote, replaceClone, UnopenableWorkspaceError, type RemoteP
  *   （`replaceClone`，先 clone 到暫時的目錄再換上），記進狀態和 log，再呼叫 `onRecloned`（runtime 關掉舊的 context；
  *   P0-11 從遠端備份還原變更集也掛在這裡）。clone 下來的 Workspace 開不了（符號連結、太大、不支援的
  *   schemaVersion）時記成 `workspace`，之後只用 `ls-remote` 比對預設分支的 commit：commit 沒變、連線設定也沒變時
- *   不再整個 clone，commit 改變或專案管理者改了設定、重新驗證後才重試。
+ *   不再整個 clone，commit 改變或專案管理者改了設定、重新驗證後才重試。「正常」專案不做這個檢查：clone 照樣換上，預設分支上
+ *   讀不到或格式錯誤的 Workspace 當成設定無效，改用最後一份有效設定（23 §2〔推得：D166、D181、D225〕）。
  * - 同一個專案的 fetch 一次一個；P0-13 merge 前的 fetch 用 {@link ProjectFetcher.fetchNow}，和定期的那一次排隊。
  *   定期 fetch 最多同時跑 {@link FETCH_CONCURRENCY} 個專案，排程不等它們跑完：一個很慢的 fetch 或重新 clone 不會
  *   拖住其他專案的間隔；還在跑的專案到期時不再排進去。
@@ -276,6 +277,9 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 					git,
 					// 上次這個 commit 的 Workspace 就開不了，連線設定也沒變：不再整個 clone。
 					shouldClone: commit => blocked !== `${stampKey}:${commit}`,
+					// 「正常」專案不看 Workspace 能不能開：預設分支上讀不到、格式錯誤的 Workspace 當成設定無效，改用最後一份有效設定，
+					// 用變更集修正（23 §2〔推得：D166、D181、D225〕）。只有 G0 和還沒正常的專案照舊檢查。
+					checkWorkspace: state.phase !== 'ready',
 					...(options.beforeReclone ? { beforeClone: () => options.beforeReclone!(projectId) } : {}),
 				}))
 			}

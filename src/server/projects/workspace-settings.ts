@@ -7,12 +7,15 @@ import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validat
 import { diagnostics as log } from '../../logging/diagnostics'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence } from '../../persistence/file-native'
-import { isCommitId, isSymbolicRef, resolveCommit } from '../../platform/git/change-sets'
+import { isMalformedManifest } from '../../persistence/schema-policy'
+import { isAncestor, isCommitId, isSymbolicRef, listRefs, resolveCommit } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { readWorkspaceManifestInTree, type WorkspaceManifestInTree } from '../../platform/git/operations'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError } from '../../platform/projects/state'
 import { normalizeBranchName, RepositoryError, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
+import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import type { LastValidSettingsStore } from '../../platform/workspace/last-valid-settings'
 import {
 	applySettingsChange,
 	initialWorkspaceSettings,
@@ -28,6 +31,7 @@ import type { ChangeSetOverlap } from './change-set-overlaps'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
+import { createProjectWriteGate } from './write-gate'
 
 /**
  * Workspace 設定的服務（P0-15；20 §2、§5、§6，23 §2 第 1.6、4 點，22 §1.2，29 §6、§8；D46、D51、D56、D82、D83、D85、
@@ -75,7 +79,43 @@ import { projectDataLayout } from './layout'
  * `config.write`，29 §8）、作者紀錄、寫入序號和備份都照變更集的規則。寫入前驗證整份設定，不合法就整個寫入不算。
  * 初始化（`initialize`）建立整份設定（20 §6 步驟 1–3，見 `initialWorkspaceSettings`）；之後的步驟（啟用模組、新增
  * Partition、改設定）可以在同一個變更集裡繼續寫（20 §6：步驟 1–5 合起來是第一個變更集）。
+ *
+ * **最後一份有效設定**（D225，23 §2；紀錄在 `src/platform/workspace/last-valid-settings.ts`）：
+ * - **什麼時候記**：讀某個分支（`readAt({ branch })`、{@link WorkspaceSettingsService.rulesAt}、專案預設分支的重新讀）讀到
+ *   有效設定、而且讀的就是那個分支在遠端追蹤分支上的最新 commit 時，記下這份設定和 commit。每次 fetch 之後也讀一次每條長期分支
+ *   （最新 commit 不是紀錄裡那個 commit 的才讀，{@link WorkspaceSettingsService.afterFetch}）。服務自己 merge 落地之後，merge 時
+ *   驗證過的結果（merge commit M 上的設定）也算讀到（{@link WorkspaceSettingsService.recordLanded}，23 §2〔推得：D225〕）。變更集的
+ *   內容、還沒落地的 merge 結果、指定 commit 的讀取一律不記。
+ * - **「最後」是最新讀到的那一份，不是最嚴格的那一份**：同一個分支的讀取和寫入紀錄依序執行（`branchQueue`，以專案和分支為單位；
+ *   不同分支的紀錄互不影響，不必排在一起），讀的時候也確認就是那個分支目前的最新 commit，所以紀錄的順序跟著遠端追蹤分支移動的
+ *   順序，較早開始的讀取不會蓋掉較新的紀錄。直接 push 一份**合法但比較寬鬆**的設定不在 D225 的範圍（那是直接 push 的問題），它會被
+ *   當成新的最後一份有效設定；D225 只處理讀不到或不合法的設定：這時一律用紀錄裡的那一份，不會退回預設值、`absent` 的初始化規則或
+ *   壞掉的內容本身，所以壞掉的設定不能讓規則比最後一份有效設定寬鬆。
+ * - **什麼時候用**：分支上的設定不合法（`invalid`，包括 manifest 沒有 schemaVersion 或 schemaVersion 不是整數，23 §2〔推得：D62、
+ *   D225〕）、開不了（`unopenable`，包括 manifest 不是 JSON object），或曾經有有效設定的分支上 Workspace 不見了（`absent`，23 §2
+ *   〔推得：D225〕）時，核准規則、合併前的限制、merge 方向（{@link WorkspaceSettingsService.rulesAt}）和長期分支清單
+ *   （{@link WorkspaceSettingsService.longLivedBranches}）改用紀錄裡的那一份，回傳 `state: 'valid'` 加上 `fallback`（分支上目前的
+ *   版本和記下的時間）。從來沒有讀到有效設定的分支沒有紀錄，照舊擋下；「正常」專案的預設分支上 Workspace 不見、又沒有紀錄時也擋下
+ *   （`invalid`、`workspace.missing_blocked`），不走初始化（23 §2〔推得：D181、D225〕；看專案狀態，不從「沒有 Workspace」推斷）。schemaVersion
+ *   是別的整數（`unsupported`，D62：先升級）和分支不存在（`missing_ref`）照舊。個人 token 政策、預設目標分支、MCP 依模組列出工具照舊
+ *   只看分支上目前的版本（政策照禁止處理）。
+ * - **檢視**：{@link WorkspaceSettingsService.view} 帶 `lastValid`（commit、時間、設定）和提醒 `workspace.last_valid_settings`；
+ *   核准的計算帶 `rules.lastValid` 和提醒 `approval.rules_from_last_valid`。
+ * - **清理**：刪除專案時刪掉（`deleteProjectLastValidSettingsRows`）。fetch 時看到遠端已經沒有的分支，它的紀錄也刪掉，所以之後重新
+ *   建立的同名分支從頭開始；不過兩次 fetch 之間刪掉又重新建立的分支，服務分不出它和強制 push 的差別，會沿用原本的紀錄（和強制
+ *   push 一樣）。分支不存在時本來就不用紀錄。
  */
+
+/** 可以改用最後一份有效設定的讀取結果（D225：讀不到或不合法）。 */
+export type LastValidFallbackState = 'invalid' | 'unopenable' | 'absent'
+
+/** 改用最後一份有效設定時，分支上目前的版本（D225）。 */
+export type LastValidFallback = Readonly<{
+	/** 分支上目前讀到、不能用的版本。 */
+	current: Readonly<{ state: LastValidFallbackState; commit: string; diagnostics: readonly Diagnostic[] }>
+	/** 服務第一次讀到這份有效設定的時間（Unix 毫秒）。 */
+	recordedAt: number
+}>
 
 export type WorkspaceSettingsRead =
 	/** 分支（最近一次 fetch 時）或 commit 不存在。 */
@@ -88,7 +128,11 @@ export type WorkspaceSettingsRead =
 	| Readonly<{ state: 'unsupported'; branch?: string; commit: string; schemaVersion: unknown; diagnostics: readonly Diagnostic[] }>
 	/** schemaVersion 是目前的版本，但設定不合法。 */
 	| Readonly<{ state: 'invalid'; branch?: string; commit: string; diagnostics: readonly Diagnostic[] }>
-	| Readonly<{ state: 'valid'; branch?: string; commit: string; settings: WorkspaceSettings }>
+	/**
+	 * 設定合法。`fallback` 只出現在 {@link WorkspaceSettingsService.rulesAt}：分支上目前的版本不能用，這是服務記下的最後一份有效
+	 * 設定（D225），`commit` 是讀到它的 commit。
+	 */
+	| Readonly<{ state: 'valid'; branch?: string; commit: string; settings: WorkspaceSettings; fallback?: LastValidFallback }>
 
 export type WorkspaceSettingsAt = Readonly<{ branch: string }> | Readonly<{ commit: string }>
 
@@ -118,8 +162,13 @@ export type WorkspaceSettingsView = Readonly<{
 	phase: string
 	branch: string | null
 	read: WorkspaceSettingsRead
-	/** 不擋下的提醒（P0-14，`workspaceSettingsWarnings`）：設定合法時才有內容。 */
+	/**
+	 * 不擋下的提醒：設定合法時是 P0-14 的 `workspaceSettingsWarnings`；設定不能用、改用最後一份有效設定時是
+	 * `workspace.last_valid_settings`（D225）。
+	 */
 	warnings: readonly Diagnostic[]
+	/** 分支上的設定不能用時，規則改用的最後一份有效設定（D225）：讀到它的 commit、第一次讀到的時間（ISO 8601）和設定。 */
+	lastValid?: Readonly<{ commit: string; recordedAt: string; settings: WorkspaceSettings }>
 }>
 
 export type WorkspaceSettingsServiceOptions = Readonly<{
@@ -127,6 +176,8 @@ export type WorkspaceSettingsServiceOptions = Readonly<{
 	repositories: () => Promise<ProjectRepositoryStore>
 	/** 變更集服務（寫入 Workspace 配置）；變更集服務也反過來向這裡讀預設目標分支，所以用函式延後取得。 */
 	changeSets: () => ChangeSetService
+	/** 每個分支最後一份有效設定的紀錄（D225）。 */
+	lastValidSettings: () => Promise<LastValidSettingsStore>
 	/** `SPECDESK_HOME`。 */
 	dataDirectory: string
 	gitLock: ProjectGitLock
@@ -141,17 +192,30 @@ export type WorkspaceSettingsServiceOptions = Readonly<{
 
 export type WorkspaceSettingsService = Readonly<{
 	readAt(projectId: string, at: WorkspaceSettingsAt): Promise<WorkspaceSettingsRead>
+	/**
+	 * 判斷規則用的設定（D166、D225）：`branch` 上的設定（給了 `commit` 時讀那個 commit，例如同步之後的 base），不能用時改用這個分支
+	 * 最後一份有效設定（`fallback`）。核准規則、合併前的限制和 merge 方向都用它。呼叫端**不能**持有 git 鎖。
+	 */
+	rulesAt(projectId: string, branch: string, options?: Readonly<{ commit?: string }>): Promise<WorkspaceSettingsRead>
 	projectSettings(projectId: string): Promise<WorkspaceSettingsRead>
 	personalTokenPolicy(projectId: string, options?: Readonly<{ wait?: boolean }>): Promise<PersonalTokenPolicy>
 	defaultTargetBranch(projectId: string): Promise<string | undefined>
 	/**
-	 * 長期分支的樣式（D83、D189）：專案預設分支上設定的 `branches.longLived`（D166）。還沒有 Workspace、或設定讀不到、不合法時只有
-	 * 專案預設分支算長期分支：修正設定的變更集以預設分支為目標，照樣開得了、merge 得了。呼叫端**不能**持有 git 鎖。
+	 * 長期分支的樣式（D83、D189）：專案預設分支上設定的 `branches.longLived`（D166）。設定讀不到或不合法時用專案預設分支最後一份
+	 * 有效設定裡的清單（D225）；還沒有 Workspace、或從來沒有讀到有效設定時只有專案預設分支算長期分支：修正設定的變更集以預設分支
+	 * 為目標，照樣開得了、merge 得了。呼叫端**不能**持有 git 鎖。
 	 */
 	longLivedBranches(projectId: string): Promise<readonly string[]>
 	detectInitialized(projectId: string): Promise<boolean>
 	afterFetch(projectId: string): Promise<void>
 	invalidate(projectId: string): void
+	/**
+	 * 服務自己 merge 落地之後（P0-13、P0-14，包括崩潰之後照遠端確定已 merge）：merge commit `commit` 上驗證過的設定算讀到
+	 * （23 §2〔推得：D225〕）。目標分支的最新 commit 是 `commit` 或它的後代時，把 `commit` 上的設定記成最後一份有效設定，不必等
+	 * 讀到最新 commit：之後被直接 push 壞掉的 commit 蓋過去也一樣（紀錄已經是 `commit` 之後的有效 commit 時不動）；接著照常讀一次
+	 * 最新 commit，有效就再蓋過去。失敗只記 log。呼叫端**不能**持有 git 鎖。
+	 */
+	recordLanded(projectId: string, branch: string, commit: string): Promise<void>
 	view(idOrSlug: string, actor: ProjectActor, options?: Readonly<{ branch?: unknown }>): Promise<WorkspaceSettingsView>
 	readInChangeSet(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<ChangeSetWorkspaceSettings>
 	configure(idOrSlug: string, changeSetId: string, change: WorkspaceSettingsChange, actor: ProjectActor, options?: Readonly<{ expectedRevision?: unknown }>): Promise<ConfigureOutcome>
@@ -165,16 +229,61 @@ function unreadable(message: string): WorkspaceSettingsError {
 	return new WorkspaceSettingsError('workspace.settings_unreadable', message)
 }
 
-/** 從 Git 物件讀到的 manifest 分類成設定的讀取結果。 */
+/**
+ * 從 Git 物件讀到的 manifest 分類成設定的讀取結果。schemaVersion 是別的整數時是 `unsupported`（D62：先升級）；沒有 schemaVersion
+ * 或 schemaVersion 不是整數時是格式錯誤的 manifest，算 `invalid`（23 §2〔推得：D62、D225〕），可以改用最後一份有效設定，也可以用
+ * 變更集整份換掉。
+ */
 export function classifyManifest(read: WorkspaceManifestInTree, commit: string, branch?: string): WorkspaceSettingsRead {
 	const at = branch === undefined ? { commit } : { branch, commit }
 	if (read.state === 'absent') return { state: 'absent', ...at }
-	if (read.state === 'invalid') return { state: 'unopenable', ...at, diagnostics: [{ code: 'workspace.unopenable', path: '/', message: `The Workspace manifest cannot be read: ${read.reason}.` }] }
+	if (read.state === 'invalid') {
+		// manifest 或 Workspace 資料夾是符號連結或子模組：變更集寫不了它（只寫一般的檔案），只能直接在分支上換掉（`workspace.unopenable_path`）。
+		const path = /\(a symbolic link or a submodule\)$/u.test(read.reason)
+		return { state: 'unopenable', ...at, diagnostics: [{ code: path ? 'workspace.unopenable_path' : 'workspace.unopenable', path: '/', message: `The Workspace manifest cannot be read: ${read.reason}.${path ? ' A change set cannot replace it; fix it on the branch directly.' : ''}` }] }
+	}
 	const schemaVersion = read.manifest.schemaVersion
-	if (schemaVersion !== CURRENT_WORKSPACE_SCHEMA_VERSION)
+	if (Number.isInteger(schemaVersion) && schemaVersion !== CURRENT_WORKSPACE_SCHEMA_VERSION)
 		return { state: 'unsupported', ...at, schemaVersion, diagnostics: [{ code: 'workspace.schema_unsupported', path: '/schemaVersion', message: `The Workspace is at schemaVersion ${JSON.stringify(schemaVersion)}; this specdesk reads only schemaVersion ${CURRENT_WORKSPACE_SCHEMA_VERSION} (D62).` }] }
 	const validation = validateWorkspaceSettings(read.manifest)
 	return validation.ok ? { state: 'valid', ...at, settings: validation.settings } : { state: 'invalid', ...at, diagnostics: validation.diagnostics }
+}
+
+/**
+ * schemaVersion 是目前的版本（設定合法，或不合法但 schemaVersion 本身沒問題）。G0 和「未初始化 → 正常」只認這種 Workspace
+ * （`setup.ts` 的 `assertWorkspaceOpenable`）：schemaVersion 格式錯誤的 manifest 雖然算 `invalid`，專案也不會因此轉成正常。
+ */
+export function hasCurrentSchemaVersion(read: WorkspaceSettingsRead): read is Extract<WorkspaceSettingsRead, { state: 'valid' | 'invalid' }> {
+	return read.state === 'valid' || (read.state === 'invalid' && !read.diagnostics.some(item => item.path === '/schemaVersion'))
+}
+
+/** 讀取結果是「讀不到或不合法」，可以改用最後一份有效設定（D225）。 */
+function fallbackState(read: WorkspaceSettingsRead): read is Extract<WorkspaceSettingsRead, { state: LastValidFallbackState }> {
+	return read.state === 'invalid' || read.state === 'unopenable' || read.state === 'absent'
+}
+
+/** 改用最後一份有效設定時，分支上目前的版本（Workspace 不見時補一個 `workspace.missing`）。 */
+function currentOf(read: Extract<WorkspaceSettingsRead, { state: LastValidFallbackState }>, branch: string): LastValidFallback['current'] {
+	const diagnostics = read.state === 'absent'
+		? [{ code: 'workspace.missing', path: '/', message: `${branch} had valid Workspace settings before, but has no Workspace any more; restore it through a change set.` }]
+		: read.diagnostics
+	return { state: read.state, commit: read.commit, diagnostics }
+}
+
+/**
+ * 「正常」專案的預設分支上 Workspace 不見、又沒有最後一份有效設定（23 §2〔推得：D181、D225〕）：擋下，變更集修不了（沒有規則可以
+ * 核准它），只能直接在分支上還原。
+ */
+function missingBlocked(branch: string): Diagnostic {
+	return { code: 'workspace.missing_blocked', path: '/', message: `The project is ready, but its default branch ${branch} has no Workspace and the service has no last valid settings for it, so approvals and merges into it stay blocked instead of going back to initialization (23 §2); restore the Workspace on the branch directly.` }
+}
+
+/** 提醒：規則改用最後一份有效設定（D225）。 */
+function lastValidDiagnostic(branch: string, current: LastValidFallback['current'], commit: string, recordedAt: number): Diagnostic {
+	// 符號連結或子模組：變更集換不掉，只能直接在分支上修正（`workspace.last_valid_settings_direct`）。
+	const direct = current.diagnostics.some(item => item.code === 'workspace.unopenable_path')
+	const fix = direct ? 'A change set cannot replace a symbolic link or submodule, so fix it on the branch directly.' : 'Fix them through a change set.'
+	return { code: direct ? 'workspace.last_valid_settings_direct' : 'workspace.last_valid_settings', path: '/', message: `The Workspace settings on ${branch} cannot be used (${current.state} at ${current.commit}), so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings the service read there, from commit ${commit} (${new Date(recordedAt).toISOString()}; D225). ${fix}` }
 }
 
 export function createWorkspaceSettingsService(options: WorkspaceSettingsServiceOptions): WorkspaceSettingsService {
@@ -190,42 +299,177 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 	const lastPolicy = new Map<string, PersonalTokenPolicy>()
 	/** 已經警告過的「預設分支上的 Workspace 開不了」（專案和 commit），同一個 commit 不重複警告。 */
 	const warned = new Set<string>()
+	/**
+	 * 同一個分支的讀取和最後一份有效設定的寫入依序執行（D225），以「專案＋分支」為單位：讀取在這裡面確認讀的是分支目前的最新 commit，
+	 * 寫入也在這裡面，所以紀錄的順序跟著遠端追蹤分支移動的順序（「最後」是最新讀到的那一份）。紀錄一個分支一列，不同分支互不影響，
+	 * 不必排在一起。只當互斥鎖用（`exclusive`）；取得之後才拿 git 鎖，一次只持有一個分支的。
+	 */
+	const branchQueue = createProjectWriteGate()
+	const branchKey = (projectId: string, branch: string) => `${projectId}\u0000${branch}`
 
 	async function gitOptions(): Promise<GitSessionOptions> {
 		return { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
 	}
 
-	async function readAt(projectId: string, at: WorkspaceSettingsAt): Promise<WorkspaceSettingsRead> {
+	/** 讀之前的檢查：專案已經接上 repo、clone 還在。 */
+	async function readable(projectId: string): Promise<Readonly<{ record: RepositoryRecord; clone: string }>> {
 		const record = await (await options.repositories()).repository(projectId)
 		if (!record) throw unreadable('The project is not set up yet: its repository is not connected (G0).')
 		const clone = projectDataLayout(options.dataDirectory, projectId).clone
 		if (!existsSync(join(clone, '.git'))) throw unreadable('The project\'s clone is missing; it is cloned again at the next fetch (23 §6).')
-		let branch: string | undefined
+		return { record, clone }
+	}
+
+	function branchOf(raw: unknown): string | undefined {
+		try { return normalizeBranchName(raw) ?? undefined }
+		catch (error) {
+			if (!(error instanceof RepositoryError)) throw error
+			return undefined
+		}
+	}
+
+	/** 遠端追蹤分支的最新 commit（`refs/remotes/origin/HEAD` 這種 symbolic ref 不是分支）。 */
+	async function tipOf(session: Parameters<typeof resolveCommit>[0], clone: string, branch: string): Promise<string | undefined> {
+		const ref = `refs/remotes/origin/${branch}`
+		return await isSymbolicRef(session, clone, ref) ? undefined : resolveCommit(session, clone, ref)
+	}
+
+	/**
+	 * 讀 `branch` 上的設定（給了 `pinned` 時讀那個 commit），有效、而且讀的就是分支目前的最新 commit 時記成最後一份有效設定（D225）。
+	 * 在 {@link branchQueue} 裡執行；寫入紀錄失敗時丟出錯誤（呼叫端 fail closed），不留下比較舊的紀錄當成「最後」。
+	 */
+	async function readBranch(projectId: string, branch: string, pinned?: string): Promise<WorkspaceSettingsRead> {
+		const { record, clone } = await readable(projectId)
+		if (pinned !== undefined && !isCommitId(pinned)) return { state: 'missing_ref', commit: String(pinned) }
+		return branchQueue.exclusive(branchKey(projectId, branch), async () => {
+			const { read, tip } = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, async (session) => {
+				const tip = await tipOf(session, clone, branch)
+				const commit = pinned === undefined ? tip : await resolveCommit(session, clone, pinned)
+				if (commit === undefined) return { read: pinned === undefined ? { state: 'missing_ref' as const, branch } : { state: 'missing_ref' as const, commit: pinned }, tip }
+				const manifest = await readWorkspaceManifestInTree(session, { gitArgs: [], cwd: clone, revision: commit, workspacePath: record.workspacePath })
+				return { read: classifyManifest(manifest, commit, branch), tip }
+			}, await gitOptions()))
+			if (read.state === 'valid' && tip !== undefined && read.commit === tip) await (await options.lastValidSettings()).record(projectId, branch, tip, read.settings)
+			return read
+		})
+	}
+
+	async function readAt(projectId: string, at: WorkspaceSettingsAt): Promise<WorkspaceSettingsRead> {
 		if ('branch' in at) {
-			try { branch = normalizeBranchName(at.branch) ?? undefined }
-			catch (error) {
-				if (!(error instanceof RepositoryError)) throw error
+			const branch = branchOf(at.branch)
+			if (branch === undefined) {
+				await readable(projectId)
+				return { state: 'missing_ref', ...(typeof at.branch === 'string' ? { branch: at.branch } : {}) }
 			}
-			if (branch === undefined) return { state: 'missing_ref', ...(typeof at.branch === 'string' ? { branch: at.branch } : {}) }
+			return readBranch(projectId, branch)
 		}
-		else if (!isCommitId(at.commit)) {
-			return { state: 'missing_ref', commit: String(at.commit) }
-		}
+		const { record, clone } = await readable(projectId)
+		if (!isCommitId(at.commit)) return { state: 'missing_ref', commit: String(at.commit) }
 		return options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, async (session) => {
-			let commit: string | undefined
-			if (branch !== undefined) {
-				// `refs/remotes/origin/HEAD` 這種 symbolic ref 不是分支。
-				const ref = `refs/remotes/origin/${branch}`
-				commit = await isSymbolicRef(session, clone, ref) ? undefined : await resolveCommit(session, clone, ref)
-				if (commit === undefined) return { state: 'missing_ref' as const, branch }
-			}
-			else {
-				commit = await resolveCommit(session, clone, (at as { commit: string }).commit)
-				if (commit === undefined) return { state: 'missing_ref' as const, commit: (at as { commit: string }).commit }
-			}
+			const commit = await resolveCommit(session, clone, at.commit)
+			if (commit === undefined) return { state: 'missing_ref' as const, commit: at.commit }
 			const manifest = await readWorkspaceManifestInTree(session, { gitArgs: [], cwd: clone, revision: commit, workspacePath: record.workspacePath })
-			return classifyManifest(manifest, commit, branch)
+			return classifyManifest(manifest, commit)
 		}, await gitOptions()))
+	}
+
+	/**
+	 * 這個分支最後一份有效設定（D225）。存進去的設定重新驗證一次（之後的版本可能改了驗證規則），不合法或 schemaVersion 不是目前的
+	 * 版本時當成沒有紀錄（fail closed）。
+	 */
+	async function lastValidOf(projectId: string, branch: string): Promise<Readonly<{ commit: string; recordedAt: number; settings: WorkspaceSettings }> | undefined> {
+		const stored = await (await options.lastValidSettings()).get(projectId, branch)
+		if (!stored) return undefined
+		const validation = validateWorkspaceSettings(stored.settings)
+		if (!validation.ok || validation.settings.schemaVersion !== CURRENT_WORKSPACE_SCHEMA_VERSION) {
+			log.warn(`specdesk: the last valid Workspace settings recorded for ${branch} of project ${projectId} no longer pass validation; they are not used (D225).`)
+			return undefined
+		}
+		return { commit: stored.commit, recordedAt: stored.recordedAt, settings: validation.settings }
+	}
+
+	/**
+	 * 分支上的設定讀不到或不合法時改用最後一份有效設定（D225）。這裡只會換成**紀錄裡**的那一份：沒有紀錄時原樣回傳（呼叫端照舊擋下），
+	 * 不會退回預設值或壞掉的內容，所以壞掉的設定不能讓規則比最後一份有效設定寬鬆。
+	 */
+	async function withLastValid(projectId: string, branch: string, read: WorkspaceSettingsRead): Promise<WorkspaceSettingsRead> {
+		if (!fallbackState(read)) return read
+		const last = await lastValidOf(projectId, branch)
+		if (!last) return read
+		return { state: 'valid', branch, commit: last.commit, settings: last.settings, fallback: { current: currentOf(read, branch), recordedAt: last.recordedAt } }
+	}
+
+	async function rulesAt(projectId: string, branch: string, rulesOptions: Readonly<{ commit?: string }> = {}): Promise<WorkspaceSettingsRead> {
+		const name = branchOf(branch)
+		if (name === undefined) return { state: 'missing_ref', branch }
+		const read = await withLastValid(projectId, name, await readBranch(projectId, name, rulesOptions.commit))
+		if (read.state !== 'absent') return read
+		// 「正常」專案的預設分支上 Workspace 不見、又沒有最後一份有效設定：擋下，不走初始化（23 §2〔推得：D181、D225〕）。看專案狀態
+		// （29 §8），不從「沒有 Workspace」推斷是不是初始化變更集；只有未初始化的專案走初始化（預設的核准規則、只能以預設分支為目標）。
+		if (name !== effectiveDefaultBranch(await (await options.repositories()).repository(projectId))) return read
+		const state = await (await options.projects()).projectState(projectId)
+		if (state?.phase === 'uninitialized') return read
+		return { state: 'invalid', branch: name, commit: read.commit, diagnostics: [missingBlocked(name)] }
+	}
+
+	async function recordLanded(projectId: string, branch: string, commit: string): Promise<void> {
+		const name = branchOf(branch)
+		if (name === undefined || !isCommitId(commit)) return
+		try {
+			const { record, clone } = await readable(projectId)
+			const store = await options.lastValidSettings()
+			await branchQueue.exclusive(branchKey(projectId, name), async () => {
+				const existing = await store.get(projectId, name)
+				const found = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, async (session) => {
+					const tip = await tipOf(session, clone, name)
+					// 分支不見了，或已經被強制推到別的歷史（不含這個 merge）：不記。
+					if (tip === undefined || (tip !== commit && !await isAncestor(session, clone, commit, tip))) return undefined
+					// 紀錄已經是這個 merge 之後的有效 commit（較新的讀取先寫了）：不蓋回去。
+					const superseded = existing !== undefined && existing.commit !== commit && await isAncestor(session, clone, commit, existing.commit)
+					const read = async (at: string) => classifyManifest(await readWorkspaceManifestInTree(session, { gitArgs: [], cwd: clone, revision: at, workspacePath: record.workspacePath }), at, name)
+					return { tip, superseded, landed: await read(commit), latest: tip === commit ? undefined : await read(tip) }
+				}, await gitOptions()))
+				if (!found) return
+				if (found.landed.state === 'valid' && !found.superseded) await store.record(projectId, name, commit, found.landed.settings)
+				// 之後照常讀一次最新 commit：有效就再蓋過去（較晚的讀取優先）。
+				if (found.latest?.state === 'valid') await store.record(projectId, name, found.tip, found.latest.settings)
+			})
+		}
+		catch (error) {
+			log.warn(`specdesk: could not record the merged Workspace settings on ${name} of project ${projectId}; the next fetch reads the branch again: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	/**
+	 * fetch 之後（D225）：遠端已經沒有的分支，紀錄刪掉（在那個分支的鎖裡再確認一次不在了才刪）；最新 commit 不是紀錄裡那個 commit
+	 * 的長期分支各讀一次（{@link readBranch}，有效就記下）。比的是資料庫裡的紀錄，不是記憶體裡讀過的 commit：分支被強制推回之前的
+	 * commit 時也會重新讀，不會留著比較新的紀錄。
+	 */
+	async function sweep(projectId: string): Promise<void> {
+		const longLived = await longLivedBranches(projectId)
+		const { clone } = await readable(projectId)
+		const store = await options.lastValidSettings()
+		const branchTip = async (branch: string) => options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, session => tipOf(session, clone, branch), await gitOptions()))
+		const tips = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, async (session) => {
+			const found = new Map<string, string>()
+			for (const ref of await listRefs(session, clone, 'refs/remotes/origin/')) {
+				// `refs/remotes/origin/HEAD` 是 symbolic ref，不是分支。
+				const branch = ref.ref.slice('refs/remotes/origin/'.length)
+				if (branch !== 'HEAD') found.set(branch, ref.commit)
+			}
+			return found
+		}, await gitOptions()))
+		const recorded = await store.branches(projectId)
+		for (const row of recorded) {
+			if (tips.has(row.branch)) continue
+			await branchQueue.exclusive(branchKey(projectId, row.branch), async () => {
+				if (await branchTip(row.branch) === undefined) await store.forget(projectId, row.branch)
+			})
+		}
+		const known = new Map(recorded.map(row => [row.branch, row.commit]))
+		for (const [branch, commit] of tips) {
+			if (matchesAnyBranchPattern(longLived, branch) && known.get(branch) !== commit) await readBranch(projectId, branch)
+		}
 	}
 
 	/** 重新讀專案預設分支上的設定，更新快取。讀完之後看個人 token 政策有沒有改變。 */
@@ -348,15 +592,26 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 	}
 
 	async function longLivedBranches(projectId: string): Promise<readonly string[]> {
-		const fallback = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
+		const defaultBranch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
+		let read: WorkspaceSettingsRead | undefined
 		try {
-			const read = await projectSettings(projectId)
+			read = await projectSettings(projectId)
 			if (read.state === 'valid') return read.settings.branches.longLived
 		}
 		catch (error) {
-			log.warn(`specdesk: could not read the long-lived branches of project ${projectId}; only the default branch counts as one: ${error instanceof Error ? error.message : String(error)}`)
+			log.warn(`specdesk: could not read the long-lived branches of project ${projectId}; using the last valid settings of its default branch if there are any: ${error instanceof Error ? error.message : String(error)}`)
 		}
-		return fallback === null ? [] : [fallback]
+		// 讀不到或不合法：用專案預設分支最後一份有效設定裡的清單（D225）；從來沒有讀到有效設定時只有預設分支（23 §5.1）。
+		if (defaultBranch !== null && (read === undefined || fallbackState(read))) {
+			try {
+				const last = await lastValidOf(projectId, defaultBranch)
+				if (last) return last.settings.branches.longLived
+			}
+			catch (error) {
+				log.warn(`specdesk: could not read the last valid Workspace settings of project ${projectId}; only the default branch counts as a long-lived branch: ${error instanceof Error ? error.message : String(error)}`)
+			}
+		}
+		return defaultBranch === null ? [] : [defaultBranch]
 	}
 
 	/** 專案預設分支上出現 Workspace 時轉成正常。一律重新讀（不用快取），遠端追蹤分支被移動過也看得到。 */
@@ -373,7 +628,7 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 			}
 		}
 		// 和 G0 一樣：manifest 讀得到、schemaVersion 是目前的版本才算有 Workspace（設定不合法也算）。
-		if (read.state !== 'valid' && read.state !== 'invalid') return false
+		if (!hasCurrentSchemaVersion(read)) return false
 		await options.beforeMarkInitialized?.(projectId)
 		try {
 			await projects.markInitialized(projectId, { kind: 'system' }, { branch: read.branch ?? null, commit: read.commit })
@@ -390,11 +645,21 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 	}
 
-	/** 每次 fetch 之後：重新讀專案預設分支上的設定（在任何鎖外面），未初始化的專案再看要不要轉成正常。 */
+	/**
+	 * 每次 fetch 之後：重新讀專案預設分支上的設定（在任何鎖外面），未初始化的專案再看要不要轉成正常；再整理每個分支最後一份有效設定
+	 * （{@link sweep}，失敗只記 log）。
+	 */
 	async function afterFetch(projectId: string): Promise<void> {
 		const state = await (await options.projects()).projectState(projectId)
-		if (state?.phase === 'uninitialized') await detectInitialized(projectId)
-		else await refresh(projectId)
+		try {
+			if (state?.phase === 'uninitialized') await detectInitialized(projectId)
+			else await refresh(projectId)
+		}
+		finally {
+			if (state && !state.deleted && state.phase !== 'setup') {
+				await sweep(projectId).catch((error: unknown) => log.warn(`specdesk: could not record the last valid Workspace settings of project ${projectId} after a fetch; the next fetch tries again: ${error instanceof Error ? error.message : String(error)}`))
+			}
+		}
 	}
 
 	/** 操作的人是這個專案的成員（平台管理員也要先加進專案，和其他專案內容一樣）；不是時當成找不到專案。 */
@@ -411,19 +676,43 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		return { projectId: project.id, phase: state.phase }
 	}
 
+	/**
+	 * 檢視的提醒和最後一份有效設定：設定合法時是 P0-14 的提醒；讀不到或不合法、這個分支有最後一份有效設定時，帶上那一份和
+	 * `workspace.last_valid_settings`（D225），讓人看得出規則為什麼照舊。
+	 */
+	async function viewOf(projectId: string, phase: string, branch: string | null, read: WorkspaceSettingsRead, shown: WorkspaceSettingsRead = read): Promise<WorkspaceSettingsView> {
+		if (read.state === 'valid') return { phase, branch, read: shown, warnings: workspaceSettingsWarnings(read.settings) }
+		const name = branch === null ? undefined : branchOf(branch)
+		const effective = name === undefined ? read : await withLastValid(projectId, name, read)
+		if (effective.state !== 'valid' || !effective.fallback) return { phase, branch, read: shown, warnings: [] }
+		const { fallback } = effective
+		return {
+			phase,
+			branch,
+			read: shown,
+			warnings: [lastValidDiagnostic(name!, fallback.current, effective.commit, fallback.recordedAt)],
+			lastValid: { commit: effective.commit, recordedAt: new Date(fallback.recordedAt).toISOString(), settings: effective.settings },
+		}
+	}
+
 	async function view(idOrSlug: string, actor: ProjectActor, viewOptions: Readonly<{ branch?: unknown }> = {}): Promise<WorkspaceSettingsView> {
 		const { projectId, phase } = await requireMember(idOrSlug, actor)
 		if (viewOptions.branch !== undefined && viewOptions.branch !== '') {
 			if (typeof viewOptions.branch !== 'string') throw new WorkspaceSettingsError('workspace.invalid_change', 'branch is a branch name.')
 			const read = await readAt(projectId, { branch: viewOptions.branch })
-			return { phase, branch: viewOptions.branch, read, warnings: read.state === 'valid' ? workspaceSettingsWarnings(read.settings) : [] }
+			return viewOf(projectId, phase, viewOptions.branch, read)
 		}
 		const branch = effectiveDefaultBranch(await (await options.repositories()).repository(projectId))
 		const read = await projectSettings(projectId)
-		// 正常的專案預設分支上 Workspace 不見了：當成設定無效，標出來（23 §2〔推得：D166、D181〕）。
-		if (phase !== 'uninitialized' && read.state === 'absent')
-			return { phase, branch, read: { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [{ code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set.' }] }, warnings: [] }
-		return { phase, branch, read, warnings: read.state === 'valid' ? workspaceSettingsWarnings(read.settings) : [] }
+		// 正常的專案預設分支上 Workspace 不見了：當成設定無效，標出來（23 §2〔推得：D166、D181〕）。有最後一份有效設定時，修正的變更集
+		// 照常核准、merge（`workspace.missing`）；沒有時擋下，只能直接在分支上還原（`workspace.missing_blocked`，23 §2〔推得：D181、D225〕）。
+		if (phase !== 'uninitialized' && read.state === 'absent') {
+			const diagnostic = branch !== null && await lastValidOf(projectId, branch) !== undefined
+				? { code: 'workspace.missing', path: '/', message: 'The project is ready, but its default branch has no Workspace any more; restore it through a change set (the rules use the last valid settings meanwhile, D225).' }
+				: missingBlocked(branch ?? 'the default branch')
+			return viewOf(projectId, phase, branch, read, { state: 'invalid', ...(read.branch === undefined ? {} : { branch: read.branch }), commit: read.commit, diagnostics: [diagnostic] })
+		}
+		return viewOf(projectId, phase, branch, read)
 	}
 
 	async function inspectEngine(engine: Readonly<{ workspace: Pick<FileNativePersistence['workspace'], 'readInspected'> }>): Promise<ChangeSetWorkspaceSettings & { resource?: JsonObject }> {
@@ -432,6 +721,12 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		catch (error) {
 			if (error instanceof PersistenceError) throw new WorkspaceSettingsError('workspace.settings_unreadable', `The Workspace manifest in the change set cannot be read: ${error.message}`, error.diagnostics)
 			throw error
+		}
+		// 格式錯誤的 manifest（不是 JSON、不是 object、沒有 schemaVersion 或不是整數）算不合法：可以整份換掉（23 §2〔推得：D62、D225〕）。
+		// 修改照目前的版本寫（`replace` 保留原本的 schemaVersion，這裡先補上目前的版本）。
+		if (isMalformedManifest(inspected.inspection) && inspected.revision) {
+			const resource = isRecord(inspected.resource) ? inspected.resource as unknown as JsonObject : {}
+			return { state: 'invalid', revision: inspected.revision, diagnostics: inspected.diagnostics, resource: { ...resource, schemaVersion: CURRENT_WORKSPACE_SCHEMA_VERSION } }
 		}
 		if (inspected.inspection.state === 'missing_manifest' || !inspected.resource || !inspected.revision) return { state: 'absent' }
 		if (inspected.inspection.state === 'unsupported')
@@ -499,5 +794,5 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		}
 	}
 
-	return Object.freeze({ readAt, projectSettings, personalTokenPolicy, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, view, readInChangeSet, configure })
+	return Object.freeze({ readAt, rulesAt, projectSettings, personalTokenPolicy, defaultTargetBranch, longLivedBranches, detectInitialized, afterFetch, invalidate, recordLanded, view, readInChangeSet, configure })
 }

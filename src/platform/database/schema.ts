@@ -32,6 +32,23 @@ export interface PlatformSchema {
 	change_set_approval_roles: ChangeSetApprovalRolesTable
 	change_set_external_commits: ChangeSetExternalCommitsTable
 	branch_merges: BranchMergesTable
+	workspace_last_valid_settings: WorkspaceLastValidSettingsTable
+}
+
+/**
+ * 每個分支最後一份有效的 Workspace 設定（D225、23 §2；`src/platform/workspace/last-valid-settings.ts`）。只記遠端追蹤分支
+ * （最近一次 fetch 的 `refs/remotes/origin/<分支>`）的最新 commit 上讀到的有效設定，不記變更集的內容。
+ */
+export interface WorkspaceLastValidSettingsTable {
+	project_id: string
+	/** 分支名稱（不含 `refs/heads/`）。 */
+	branch: string
+	/** 讀到這份設定的 commit。 */
+	commit_id: string
+	/** 驗證過的整份設定（`WorkspaceSettings`），JSON 字串。 */
+	settings: string
+	/** 第一次讀到這個 commit 上的有效設定的時間（Unix 毫秒）；同一個 commit 再讀到不更新。 */
+	recorded_at: number
 }
 
 /**

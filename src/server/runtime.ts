@@ -9,7 +9,8 @@ import type { ProjectService } from '../platform/projects/service'
 import { deleteProjectTokens, type TokenService } from '../platform/projects/tokens'
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
 import { diagnostics } from '../logging/diagnostics'
-import { getApprovalStore, getBranchMergeStore, getChangeSetStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
+import { deleteProjectLastValidSettingsRows, type LastValidSettingsStore } from '../platform/workspace/last-valid-settings'
+import { getApprovalStore, getBranchMergeStore, getChangeSetStore, getLastValidSettingsStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
 import { createBranchMergeService, type BranchMergeService } from './projects/branch-merges'
 import { deleteProjectBranchMergeRows, type BranchMergeStore } from '../platform/change-sets/branch-merges'
 import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tokens'
@@ -108,8 +109,10 @@ export type ServerRuntimeOptions = Readonly<{
 	approvalStore?: () => Promise<ApprovalStore>
 	/** 分支合併的紀錄；預設是伺服器共用的那一份。 */
 	branchMergeStore?: () => Promise<BranchMergeStore>
+	/** 每個分支最後一份有效的 Workspace 設定（D225）；預設是伺服器共用的那一份。 */
+	lastValidSettingsStore?: () => Promise<LastValidSettingsStore>
 	/**
-	 * 核准規則的來源（測試用）；沒有給時讀目標分支上的 Workspace 設定（`workspaceSettings.readAt`，D124、D166）。
+	 * 核准規則的來源（測試用）；沒有給時讀目標分支上的 Workspace 設定（`workspaceSettings.rulesAt`，D124、D166、D225）。
 	 */
 	approvalRules?: ApprovalRulesSource
 }>
@@ -155,6 +158,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		projects: projectService,
 		repositories,
 		changeSets: () => changeSets,
+		lastValidSettings: options.lastValidSettingsStore ?? getLastValidSettingsStore,
 		dataDirectory,
 		gitLock,
 		// 政策改變時，token 服務重新計算這個專案的 token，開著的事件串流和編輯租約馬上照新的政策檢查（22 §1.2）。
@@ -173,7 +177,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		tokens: options.tokens ?? getTokenService,
 		changeSetService: () => changeSets,
 		writeGate,
-		// 規則讀目標分支上的 Workspace 設定（D166）；`readAt` 拿 git 鎖的共用區段，核准的各個路徑都不在 git 鎖裡呼叫。
+		// 規則讀目標分支上的 Workspace 設定（D166，讀不到或不合法時用最後一份有效設定，D225）；`rulesAt` 拿 git 鎖的共用區段，
+		// 核准的各個路徑都不在 git 鎖裡呼叫。
 		rules: options.approvalRules ?? workspaceApprovalRules(workspaceSettings),
 	})
 	// merge（P0-13）：和變更集共用變更集的鎖、寫入閘門和 git 鎖；merge 前的 fetch 和定期的排隊。
@@ -282,9 +287,9 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			const theirs = await extra.deleteRemoteBackups?.(projectId)
 			return { remaining: [...ours.remaining, ...(theirs?.remaining ?? [])] }
 		},
-		// 刪除專案時刪掉它的 token（P0-07）、變更集（P0-11），以及 repo 設定和 Git 認證（P0-09，之後同一個 repo 可以重新
-		// 綁定，D136），29 §7。
-		deleteTables: [deleteProjectTokens, deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
+		// 刪除專案時刪掉它的 token（P0-07）、變更集（P0-11）、最後一份有效設定（D225），以及 repo 設定和 Git 認證（P0-09，之後
+		// 同一個 repo 可以重新綁定，D136），29 §7。
+		deleteTables: [deleteProjectTokens, deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectLastValidSettingsRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
 		// 刪除專案先等進行中的 G0 步驟（驗證、clone）結束。
 		holdSetup: (projectId, run) => setup.lock(projectId, run),
 	}

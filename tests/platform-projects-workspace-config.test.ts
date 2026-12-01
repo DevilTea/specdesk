@@ -17,6 +17,7 @@ import { ProjectStateError } from '../src/platform/projects/state'
 import { TokenError, TokenService } from '../src/platform/projects/tokens'
 import { ProjectRepositoryStore } from '../src/platform/repositories/store'
 import { SecretKeyring } from '../src/platform/secret-key'
+import { LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
 import { WorkspaceSettingsError } from '../src/platform/workspace/settings'
 import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
@@ -56,6 +57,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 	let projects: ProjectService
 	let repositories: ProjectRepositoryStore
 	let store: ChangeSetStore
+	let lastValidStore: LastValidSettingsStore
 	let base: string
 	let keyring: SecretKeyring
 	const cleanups: (() => Promise<void>)[] = []
@@ -69,6 +71,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
 		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
 		store = new ChangeSetStore({ db: database.db })
+		lastValidStore = new LastValidSettingsStore({ db: database.db })
 		base = await makeDirectoryOutsideGit('specdesk-workspace-config-')
 	})
 
@@ -150,6 +153,7 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 			projects: async () => projects,
 			repositories: async () => repositories,
 			changeSets: () => holder.changeSets!,
+			lastValidSettings: async () => lastValidStore,
 			dataDirectory: home,
 			gitLock,
 			onPolicyChange: (id) => {
@@ -424,14 +428,14 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		const h = await harness()
 		const created = await h.tokens.create(h.projectId, { name: 'CI', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['config.write', 'changeset.merge'] }, h.admin)
 		// 新的服務實例（例如伺服器剛啟動）：還沒有讀過設定。
-		const cold = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => h.changeSets, dataDirectory: h.home, gitLock: h.gitLock })
+		const cold = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => h.changeSets, lastValidSettings: async () => lastValidStore, dataDirectory: h.home, gitLock: h.gitLock })
 		const coldTokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: (id, policyOptions) => cold.personalTokenPolicy(id, policyOptions) })
 		const first = await coldTokens.recheck(created.token.id, h.projectId)
 		expect(first.ok ? first.identity.permissions : []).toEqual(['config.write'])
 		await cold.projectSettings(h.projectId)
 		const second = await coldTokens.recheck(created.token.id, h.projectId)
 		expect(second.ok ? second.identity.permissions : []).toEqual(['config.write', 'changeset.merge'])
-		const coldAgain = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => h.changeSets, dataDirectory: h.home, gitLock: h.gitLock })
+		const coldAgain = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => h.changeSets, lastValidSettings: async () => lastValidStore, dataDirectory: h.home, gitLock: h.gitLock })
 		const waitingTokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: (id, policyOptions) => coldAgain.personalTokenPolicy(id, policyOptions) })
 		expect((await waitingTokens.create(h.projectId, { name: 'CI 2', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['changeset.merge'] }, h.admin)).token.permissions).toEqual(['changeset.merge'])
 	})

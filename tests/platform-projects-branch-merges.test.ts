@@ -24,6 +24,7 @@ import { ProjectStateError } from '../src/platform/projects/state'
 import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
 import { deleteProjectRepositoryRows, ProjectRepositoryStore } from '../src/platform/repositories/store'
 import { SecretKeyring } from '../src/platform/secret-key'
+import { deleteProjectLastValidSettingsRows, LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
 import { createApprovalService, workspaceApprovalRules, type ApprovalService } from '../src/server/projects/approvals'
 import { createBranchMergeService, type BranchMergeService, type BranchMergeServiceOptions } from '../src/server/projects/branch-merges'
 import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
@@ -240,7 +241,8 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 				await holder.service!.afterReclone(id)
 			},
 		})
-		const settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.service!, dataDirectory: home, gitLock })
+		const lastValidStore = new LastValidSettingsStore({ db: database.db })
+		const settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.service!, lastValidSettings: async () => lastValidStore, dataDirectory: home, gitLock })
 		holder.settings = settings
 		const service = createChangeSetService({
 			projects: async () => projects,
@@ -929,7 +931,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		await projects.archive(h1.projectId, h1.admin)
 		const platformAdmin: Account = { kind: 'account', accountId: (await accounts.createAccount({ username: `admin-${randomBytes(4).toString('hex')}`, admin: true }, { kind: 'system' })).account.id }
 		const target = await projects.beginDelete(h1.projectId, { confirmName: h1.slug }, platformAdmin)
-		await projects.finishDelete(target.id, platformAdmin, {}, [deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectRepositoryRows])
+		await projects.finishDelete(target.id, platformAdmin, {}, [deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectLastValidSettingsRows, deleteProjectRepositoryRows])
 		// 同一個平台上另一個專案（slug 不同）綁定這個 repo 的複本：簽章驗不過，不能還原成合併變更集。
 		const other = await harness({ remote: mirror })
 		expect(await refusal(other.service.restoreBackup(other.projectId, id, other.admin))).toMatchObject({ code: 'change_set.backup_unverified' })

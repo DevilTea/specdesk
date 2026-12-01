@@ -43,6 +43,14 @@ export function workspaceRefusalMessage(inspection: WorkspaceInspection, refusal
 	return `${refusal} ${unsupportedSchemaVersionMessage(inspection.version, inspection.targetVersion)}`
 }
 
+/**
+ * 格式錯誤的 manifest：不是 JSON object、沒有 `schemaVersion`，或 `schemaVersion` 不是整數（23 §2〔推得：D62、D225〕）。它算不合法的
+ * 設定、不是別的版本，所以 manifest 本身可以整份換成目前版本的內容；`schemaVersion` 是別的整數時照 D62 先升級，不能換。
+ */
+export function isMalformedManifest(inspection: WorkspaceInspection): boolean {
+	return inspection.state === 'unsupported' && (inspection.version === undefined || !Number.isInteger(inspection.version))
+}
+
 export function inspectWorkspaceManifest(manifest: unknown, policy: WorkspaceSchemaPolicy): WorkspaceInspection {
 	const validation = validateWorkspaceManifest(manifest)
 	const version = isRecord(manifest) && typeof manifest.schemaVersion === 'number' ? manifest.schemaVersion : undefined
