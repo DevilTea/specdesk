@@ -303,9 +303,12 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			const p = await project()
 			const elevated = await create(p.id, p.owner.actor, { type: 'personal', permissions: ['api.write', 'api.approve', 'changeset.merge'] })
 			expect(await permissionsOf(elevated.secret, p.id)).toEqual(['api.write', 'api.approve', 'changeset.merge'])
+			expect(await tokens.effectivePolicy(p.slug, p.owner.actor)).toEqual({ maxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' })
 			for (const forbid of [() => { policy.personalTokenElevatedPermissions = 'deny' }, () => { workspacePolicy = 'deny' }, () => { workspacePolicy = 'throw' }]) {
 				try {
 					forbid()
+					// Workbench 的表單事先就知道（P0-18）：任何一邊禁止，生效的政策就是禁止。
+					expect(await tokens.effectivePolicy(p.slug, p.owner.actor)).toMatchObject({ personalTokenElevatedPermissions: 'deny' })
 					expect(await permissionsOf(elevated.secret, p.id)).toEqual(['api.write'])
 					await expect(create(p.id, p.owner.actor, { type: 'personal', permissions: ['project.admin'] })).rejects.toMatchObject({ code: 'token.policy_forbids' })
 					// 調整時也加不進去。
@@ -317,6 +320,19 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 				}
 			}
 			expect(await permissionsOf(elevated.secret, p.id)).toEqual(['api.write', 'api.approve', 'changeset.merge'])
+		})
+
+		it('tells a member the effective policy, with the platform maximum lifetime, and nobody else (P0-18)', async () => {
+			const p = await project()
+			policy.tokenMaxLifetimeDays = 30
+			try {
+				expect(await tokens.effectivePolicy(p.id, p.owner.actor)).toEqual({ maxLifetimeDays: 30, personalTokenElevatedPermissions: 'allow' })
+			}
+			finally {
+				policy.tokenMaxLifetimeDays = 365
+			}
+			const outsider = await account()
+			await expect(tokens.effectivePolicy(p.id, outsider.actor)).rejects.toMatchObject({ code: 'project.not_found' })
 		})
 	})
 

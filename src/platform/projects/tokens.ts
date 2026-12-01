@@ -91,6 +91,9 @@ export type TokenPolicy = Pick<PlatformPolicy, 'tokenMaxLifetimeDays' | 'persona
  */
 export type WorkspacePersonalTokenPolicy = (projectId: string, options?: Readonly<{ wait?: boolean }>) => Promise<'allow' | 'deny'>
 
+/** 一個專案現在生效的 token 政策（{@link TokenService.effectivePolicy}）。 */
+export type EffectiveTokenPolicy = Readonly<{ maxLifetimeDays: number; personalTokenElevatedPermissions: 'allow' | 'deny' }>
+
 /** token 有變動（建立、調整、撤銷，或專案的成員有變動）：伺服器重新檢查開著的事件串流和編輯租約。 */
 export type TokenChange = Readonly<{ projectId: string; tokenIds?: readonly string[] }>
 
@@ -629,6 +632,22 @@ export class TokenService {
 			projectId = await this.#memberProjectId(idOrSlug, accountId)
 		}
 		return this.#listRows(projectId, accountId)
+	}
+
+	/**
+	 * 這個專案現在生效的 token 政策（P0-18：Workbench 的 token 表單在送出之前就照它限制到期日和權限，不必等伺服器拒絕）：
+	 * 最長效期（D186、D192），以及個人 token 能不能帶不能授予 Agent token 的權限（D85：平台和 Workspace 任何一邊禁止就是
+	 * 禁止）。和 {@link list} 一樣只給成員（或 CLI）。Workspace 政策照建立 token 時的讀法（`wait`），在交易外面讀。
+	 */
+	async effectivePolicy(idOrSlug: string, actor: ProjectActor): Promise<EffectiveTokenPolicy> {
+		const projectId = actor.kind === 'cli'
+			? await this.#projectId(idOrSlug)
+			: await this.#memberProjectId(idOrSlug, sessionAccount(actor, 'Reading the token policy'))
+		const platformAllows = this.#policy().personalTokenElevatedPermissions !== 'deny'
+		return {
+			maxLifetimeDays: this.#policy().tokenMaxLifetimeDays,
+			personalTokenElevatedPermissions: platformAllows && await this.#workspaceAllows(projectId, true) ? 'allow' : 'deny',
+		}
 	}
 
 	async #listRows(projectId: string, accountId: string | undefined): Promise<readonly TokenView[]> {

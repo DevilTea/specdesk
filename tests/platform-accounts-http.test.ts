@@ -18,7 +18,8 @@ import accountsPostRoute from '../server/api/platform/accounts.post'
 import accountPatchRoute from '../server/api/platform/accounts/[id].patch'
 import accountSetupLinkRoute from '../server/api/platform/accounts/[id]/setup-link.post'
 import auditRoute from '../server/api/platform/audit.get'
-import { loadPlatformConfig, resolveSpecdeskHome, setPlatformConfig } from '../src/platform/config'
+import settingsRoute from '../server/api/platform/settings.get'
+import { loadPlatformConfig, resolveSpecdeskHome, secretLiteralsForRedaction, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
@@ -75,6 +76,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		router.patch('/api/platform/accounts/:id', accountPatchRoute)
 		router.post('/api/platform/accounts/:id/setup-link', accountSetupLinkRoute)
 		router.get('/api/platform/audit', auditRoute)
+		router.get('/api/platform/settings', settingsRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
 		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -172,6 +174,41 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		expect((await fetch(`${origin}/api/platform/accounts`, { headers: { cookie: plainCookie } })).status).toBe(200)
 		// Administration needs Origin on its state-changing requests like any cookie request.
 		expect(await (await fetch(`${origin}/api/platform/accounts`, { method: 'POST', headers: { 'content-type': 'application/json', ...asAdmin() }, body: JSON.stringify({ username: uniqueUsername('y') }) })).json()).toMatchObject({ code: 'request.origin_required' })
+	})
+
+	// P0-18：唯讀的平台設定頁（29 §4）。只給啟用中的平台管理員；機密只說有沒有設定，任何機密字串都不出現在回應裡。
+	it('shows the effective platform settings to a platform administrator only, without any secret value', async () => {
+		// 這個測試自己的設定：PostgreSQL 時資料庫網址帶密碼，SQLite 和 PostgreSQL 都有 SPECDESK_SECRET_KEY。
+		const config = loadPlatformConfig(env())
+		setPlatformConfig(config)
+		try {
+			const response = await fetch(`${origin}/api/platform/settings`, { headers: asAdmin() })
+			expect(response.status, await response.clone().text()).toBe(200)
+			const text = await response.text()
+			const secrets = secretLiteralsForRedaction(config)
+			expect(secrets.length).toBeGreaterThan(0)
+			for (const secret of secrets) expect(text).not.toContain(secret)
+			const { settings } = JSON.parse(text) as { settings: { name: string; category: string; source: string; secret: boolean; value: string }[] }
+			expect(settings.find(entry => entry.name === 'SPECDESK_SECRET_KEY')).toMatchObject({ category: 'secrets', secret: true, value: 'set' })
+			expect(settings.find(entry => entry.name === 'SPECDESK_TOKEN_MAX_LIFETIME_DAYS')).toMatchObject({ category: 'policy', secret: false })
+			if (kind === 'postgres') {
+				const url = settings.find(entry => entry.name === 'SPECDESK_DATABASE_URL')!
+				expect(url.value).toMatch(/^postgres(?:ql)?:\/\//u)
+				expect(url.value).not.toContain(new URL(process.env.SPECDESK_TEST_DATABASE_URL!).password)
+			}
+
+			const plain = await createPasswordAccount({ accounts: await getAccountService() })
+			const refused = await fetch(`${origin}/api/platform/settings`, { headers: { cookie: await signInCookie(plain.username, plain.password) } })
+			expect(refused.status).toBe(403)
+			expect(await refused.json()).toMatchObject({ code: 'platform.admin_required' })
+			const viaToken = await fetch(`${origin}/api/platform/settings`, { headers: { authorization: `Bearer ${await provisionToken(root, { nickname: 'admin' })}` } })
+			expect(viaToken.status).toBe(403)
+			expect(await viaToken.json()).toMatchObject({ code: 'auth.scope_denied' })
+			expect((await fetch(`${origin}/api/platform/settings`)).status).toBe(401)
+		}
+		finally {
+			setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
+		}
 	})
 
 	it('ends the sessions of a deactivated account at once, and restoring it brings none back', async () => {

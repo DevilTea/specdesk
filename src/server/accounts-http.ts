@@ -6,7 +6,7 @@ import { describeProvider } from '../platform/accounts/providers'
 import { clientAddress } from '../platform/accounts/rate-limit'
 import { SESSION_COOKIE_NAME, setupLinkUrl } from '../platform/accounts/secrets'
 import { AccountError, ACCOUNT_ERROR_HTTP_STATUS, MAX_SETUP_LINK_HOURS, type AccountService, type AccountView, type IssuedSetupLink } from '../platform/accounts/service'
-import { getPlatformConfig } from '../platform/config'
+import { describePlatformConfig, getPlatformConfig } from '../platform/config'
 import { auditQueryErrorBody, parseAuditQuery } from './audit-http'
 import { parseHttpPayload } from './authoring-http'
 import { clearedCookie, requestPrincipal, secureCookieFor, sessionCookie } from './access/http'
@@ -277,4 +277,13 @@ export async function listAuditForHttp(event: H3Event, services: HttpAccountServ
 		if (error instanceof AuditQueryError) return respond(event, 400, auditQueryErrorBody(error))
 		throw error
 	}
+}
+
+/**
+ * `GET /api/platform/settings`：目前生效的平台設定，Workbench 的唯讀設定頁用（P0-18；29 §4「Workbench 的管理頁面以唯讀方式
+ * 顯示目前生效的設定」）。只給啟用中的平台管理員，條件和其他平台管理一樣（cookie session、loopback 或 https 的 origin）。
+ * 內容是 {@link describePlatformConfig}：機密只說有沒有設定，資料庫網址遮掉密碼和查詢參數。
+ */
+export function platformSettingsForHttp(event: H3Event, services: HttpAccountServices = defaults) {
+	return admin(event, services, async () => ({ settings: describePlatformConfig(getPlatformConfig()) }))
 }
