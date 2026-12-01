@@ -69,14 +69,25 @@ async function open(): Promise<void> {
           {{ t('changeSets.subtitle') }}
         </p>
       </div>
-      <UButton
-        v-if="canWrite"
-        icon="i-lucide-plus"
-        :label="t('changeSets.open.button')"
-        :disabled="!canOpen"
-        data-change-set-open
-        @click="startOpen"
-      />
+      <div class="flex flex-wrap gap-2">
+        <UButton
+          v-if="canWrite"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-archive-restore"
+          :label="t('backups.open')"
+          :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/backups`"
+          data-backups-open
+        />
+        <UButton
+          v-if="canWrite"
+          icon="i-lucide-plus"
+          :label="t('changeSets.open.button')"
+          :disabled="!canOpen"
+          data-change-set-open
+          @click="startOpen"
+        />
+      </div>
     </div>
 
     <WbChoiceGroup

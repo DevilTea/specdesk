@@ -11,7 +11,7 @@ import { startWorkbenchServer, type WorkbenchServer } from './support/workbench-
 
 /** The main screens of the shell (brief a, section 5): the project list and the server's project (`:project` is its slug). */
 // P0-18：專案的成員、職責、token、連線設定、專案設定和建立專案的頁面。
-const MAIN_ROUTES = ['/', '/projects/:project', '/projects/:project/members', '/projects/:project/roles', '/projects/:project/tokens', '/projects/:project/setup', '/projects/:project/settings', '/projects/:project/change-sets', '/new-project']
+const MAIN_ROUTES = ['/', '/projects/:project', '/projects/:project/members', '/projects/:project/roles', '/projects/:project/tokens', '/projects/:project/setup', '/projects/:project/settings', '/projects/:project/change-sets', '/projects/:project/branches', '/new-project']
 
 let server: WorkbenchServer
 let browser: Browser

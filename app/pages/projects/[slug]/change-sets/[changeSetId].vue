@@ -393,6 +393,22 @@ async function copyClaim(commit: string): Promise<void> {
               translate="no"
             >{{ short(cs.baseCommit) }} → {{ short(cs.headCommit) }}</code>
           </dd>
+          <template v-if="cs.state === 'open'">
+            <dt class="text-muted">
+              {{ t('changeSet.fields.backup') }}
+            </dt>
+            <dd data-change-set-backup>
+              {{ cs.backup.backedUpAt ? t('changeSet.fields.backedUpAt', { date: format.dateTime(cs.backup.backedUpAt) }) : t('changeSet.fields.notBackedUp') }}
+              <ULink
+                v-if="canWrite"
+                :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/backups?changeSet=${encodeURIComponent(cs.id)}`"
+                class="ms-2 inline-flex min-h-(--wb-target) items-center underline"
+                data-change-set-backups-link
+              >
+                {{ t('changeSet.fields.backupsLink') }}
+              </ULink>
+            </dd>
+          </template>
           <template v-if="cs.mergedCommit">
             <dt class="text-muted">
               {{ t('changeSet.fields.mergedCommit') }}

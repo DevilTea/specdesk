@@ -45,6 +45,7 @@ const tabs = computed<NavigationMenuItem[]>(() => {
 	const items: (NavigationMenuItem & { key: string })[] = [
 		{ key: '', label: t('project.tabs.overview'), icon: 'i-lucide-layout-dashboard' },
 		{ key: 'change-sets', label: t('project.tabs.changeSets'), icon: 'i-lucide-git-pull-request' },
+		{ key: 'branches', label: t('project.tabs.branches'), icon: 'i-lucide-git-branch' },
 		{ key: 'setup', label: inSetup.value ? t('project.tabs.setup') : t('project.tabs.connection'), icon: 'i-lucide-plug' },
 		{ key: 'members', label: t('project.tabs.members'), icon: 'i-lucide-users' },
 		{ key: 'roles', label: t('project.tabs.roles'), icon: 'i-lucide-shield' },
