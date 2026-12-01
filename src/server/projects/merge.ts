@@ -19,6 +19,8 @@ import type { TokenService } from '../../platform/projects/tokens'
 import type { BackupSigner } from '../../platform/secret-key'
 import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import { branchMergeDirection } from '../../platform/workspace/branch-model'
+import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace } from '../../platform/git/branch-merge'
 import type { ApprovalService } from './approvals'
 import { changeSetView, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, type FetchOutcome } from './fetcher'
@@ -159,6 +161,11 @@ export type MergeService = Readonly<{
 	 * 和變更集的 merge 依序執行。呼叫端照「變更集的鎖 → 這個佇列 → 寫入閘門 → git 鎖」的順序取得。
 	 */
 	withTargetQueue<T>(projectId: string, branch: string, run: () => Promise<T>): Promise<T>
+	/**
+	 * 分支合併（P0-14）用：和 {@link withTargetQueue} 一樣在目的分支的佇列裡執行，另外照 merge 的規則拒絕（封存中、服務關閉中：
+	 * `stopped` 丟出的錯誤）並算進進行中的 merge（封存和關閉會等它結束，D185）。
+	 */
+	runTracked<T>(projectId: string, branch: string, stopped: () => Error, run: () => Promise<T>): Promise<T>
 }>
 
 /**
@@ -375,10 +382,22 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			authors: authors.map(author => ({ accountId: author.accountId, displayName: author.displayName, via: author.via })),
 			approvedBy: checked.evaluation.approvedBy,
 			mergedBy: merger.identity,
+			...(record.kind === 'merge-change-set' && record.source ? { source: record.source.branch } : {}),
 		})
 		const clone = layoutOf(projectId).clone
 		const signer = options.mergeSigner()
-		const commit = await local(projectId, s => createSquashCommit(s, clone, { treeOf: record.headCommit, parent: record.baseCommit, message: (tree, parents) => signMergeMessage(signer, message, tree, parents), identity: repository.botIdentity ?? SERVICE_COMMIT_IDENTITY }))
+		const identity = repository.botIdentity ?? SERVICE_COMMIT_IDENTITY
+		const source = record.kind === 'merge-change-set' ? record.source : null
+		// 合併變更集（23 §5.1）：一律產生兩個 parent 的 merge commit，不 squash。tree 是 Git 的 merge 結果（Workspace 以外的檔案，D220）
+		// 把 Workspace 資料夾換成合併變更集的 head；一般的變更集照 D86 squash 成一個 commit。
+		const commit = source !== null
+			? await local(projectId, async s => createMergeCommit(s, clone, {
+				tree: await combineWorkspace(s, clone, { outer: checked.outerTree!, workspaceFrom: record.headCommit, workspacePath: repository.workspacePath }),
+				parents: [record.baseCommit, source.commit],
+				message: (tree, parents) => signMergeMessage(signer, message, tree, parents),
+				identity,
+			}))
+			: await local(projectId, s => createSquashCommit(s, clone, { treeOf: record.headCommit, parent: record.baseCommit, message: (tree, parents) => signMergeMessage(signer, message, tree, parents), identity }))
 		// 記下之後就以遠端為準：寫進去了、回應卻遺失（丟出錯誤）時，紀錄照樣留著，下一次 merge 或 fetch 照一般的規則確定。
 		await store.setMergePending(projectId, id, { commit, target: record.targetBranch, expected: { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, headCommit: record.headCommit, baseCommit: record.baseCommit } })
 		const approvers = [...new Set(checked.evaluation.approvedBy.map(entry => entry.identity.accountId))]
@@ -532,7 +551,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	 * **不能**持有 git 鎖（讀 Workspace 設定和核准規則會拿共用區段）。回傳沒有通過的項目（空的就是全部通過）和核准的計算結果
 	 * （trailer 的 `Approved-By`）。
 	 */
-	async function restrictions(projectId: string, record: ChangeSetRecord, repository: RepositoryRecord): Promise<Readonly<{ diagnostics: readonly Diagnostic[]; evaluation: ApprovalEvaluation }>> {
+	async function restrictions(projectId: string, record: ChangeSetRecord, repository: RepositoryRecord): Promise<Readonly<{ diagnostics: readonly Diagnostic[]; evaluation: ApprovalEvaluation; outerTree?: string }>> {
 		const found: Diagnostic[] = []
 		const store = await options.changeSets()
 		const settings = options.workspaceSettings()
@@ -551,8 +570,19 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			found.push(diagnostic('merge.target_schema', `The Workspace on ${record.targetBranch} is at another schema version; upgrade it first (D62).`))
 		}
 		else if (targetRead.state === 'valid') {
-			if (!matchesAnyBranchPattern(targetRead.settings.branches.changeSetTargets, record.targetBranch))
-				found.push(diagnostic('merge.direction', `${record.targetBranch} is not a branch change sets may be merged into on that branch's Workspace settings (${targetRead.settings.branches.changeSetTargets.join(', ')}; D28, D83).`))
+			// 長期分支清單以專案預設分支上的版本為準（D166）；變更集只能 merge 到長期分支（23 §5.1〔推得：D83〕）。
+			const longLived = await settings.longLivedBranches(projectId)
+			if (record.kind === 'merge-change-set' && record.source) {
+				// 合併變更集的方向是分支合併的方向（22 §3「合併變更集」那一欄）：`branchMerges`，不是 `changeSetTargets`。
+				const direction = branchMergeDirection({ source: record.source.branch, target: record.targetBranch, longLived, targetBranches: targetRead.settings.branches })
+				if (direction.length > 0) found.push(diagnostic('merge.direction', `${record.source.branch} → ${record.targetBranch} is not an allowed branch merge (${direction.map(item => item.code).join(', ')}; D28, D83).`), ...direction)
+			}
+			else {
+				if (!matchesAnyBranchPattern(targetRead.settings.branches.changeSetTargets, record.targetBranch))
+					found.push(diagnostic('merge.direction', `${record.targetBranch} is not a branch change sets may be merged into on that branch's Workspace settings (${targetRead.settings.branches.changeSetTargets.join(', ')}; D28, D83).`))
+				if (!matchesAnyBranchPattern(longLived, record.targetBranch))
+					found.push(diagnostic('merge.not_long_lived', `${record.targetBranch} is not a long-lived branch in the Workspace settings on the project's default branch (${longLived.join(', ')}; D83), so change sets cannot be merged into it.`))
+			}
 		}
 		else {
 			found.push(diagnostic('merge.target_unreadable', `The Workspace settings on ${record.targetBranch} cannot be read (${targetRead.state.replace('_', ' ')}), so the merge direction and rules cannot be checked; fix them through a change set first.`))
@@ -572,7 +602,20 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		const outside = diff.all.filter(path => !path.startsWith(`${workspacePath}/`))
 		const inside = diff.all.filter(path => path.startsWith(`${workspacePath}/`))
 		if (outside.length > 0) found.push(diagnostic('merge.outside_workspace', `The change set changes files outside the Workspace folder (${outside.slice(0, 5).join(', ')}), which specdesk never merges (D70).`))
-		if (inside.length === 0) found.push(diagnostic('merge.empty', 'The change set changes nothing in the Workspace, so there is nothing to merge.'))
+		// 合併變更集可以是空的（22 §3「變更集不是空的」那一列不適用）：例如衝突全部採用目的分支的版本，merge commit 照樣記下來源已經合併。
+		if (inside.length === 0 && record.kind !== 'merge-change-set') found.push(diagnostic('merge.empty', 'The change set changes nothing in the Workspace, so there is nothing to merge.'))
+		let outerTree: string | undefined
+		if (record.kind === 'merge-change-set' && record.source) {
+			const source = record.source
+			const outer = await local(projectId, async s => ({ merged: await isAncestor(s, clone, source.commit, record.baseCommit), tree: await gitMergeTree(s, clone, record.baseCommit, source.commit) }))
+			outerTree = outer.tree.tree
+			if (outer.merged) found.push(diagnostic('merge.source_merged', `${record.targetBranch} already contains the source commit ${source.commit} of ${source.branch}, so this merge change set has nothing left to merge; abandon it.`))
+			// Workspace 以外的檔案照 Git 的 merge 帶過去，有衝突時拒絕（D220）。
+			const outsideConflicts = outer.tree.conflicted.filter(path => !insideWorkspace(path, workspacePath))
+			if (outsideConflicts.length > 0) found.push(diagnostic('merge.outside_conflict', `Files outside the Workspace conflict between ${record.targetBranch} and ${source.branch} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).`))
+			// 資料目錄遺失而沒有備份（D208）：內容回到目的分支的版本，來源的 Workspace 變更已經不在 head 裡；merge 會把來源記成已經合併。
+			if (record.contentLostAt !== null) found.push(diagnostic('merge.content_lost', `This merge change set lost its content when the data directory was lost (D208), so merging it would record ${source.branch} as merged without its Workspace changes; abandon it and run the branch merge again.`))
+		}
 		// merge 之後的結果（樹和同步之後的 head 相同）全部通過驗證（22 §3）：Workspace 設定和 Access presets 檔案，不論變更集有沒有改到
 		// （目標分支上原本就壞掉的檔案也擋下，修正它的變更集照樣能 merge）。Access presets 檔案不在是正常的狀態（所有成員標成「自訂」），
 		// 不算不合法。
@@ -593,7 +636,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				for (const item of validation && !validation.ok ? validation.diagnostics : []) found.push(item)
 			}
 		}
-		return { diagnostics: found, evaluation }
+		return { diagnostics: found, evaluation, ...(outerTree !== undefined ? { outerTree } : {}) }
 	}
 
 	// ---- push 之後 ----
@@ -881,6 +924,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			}
 		},
 		withTargetQueue: <T>(projectId: string, branch: string, run: () => Promise<T>) => queue.run(queueKey(projectId, branch), run),
+		runTracked<T>(projectId: string, branch: string, stop: () => Error, run: () => Promise<T>): Promise<T> {
+			if ((stopped.get(projectId) ?? 0) > 0 || closing) return Promise.reject(stop())
+			return track(projectId, queue.run(queueKey(projectId, branch), run))
+		},
 	})
 }
 

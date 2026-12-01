@@ -123,8 +123,9 @@ describe('change sets over HTTP', () => {
 		expect(await call('POST', `${base}/${id}/conflicts/accept-target`, adminHeaders, { path: 'workspace.json' })).toMatchObject({ status: 409, body: { code: 'change_set.no_conflict' } })
 		expect(detail.body.changeSet).toMatchObject({ available: true, contentLostAt: null, salvagedPath: null, backup: { divergedAt: null } })
 		expect(await call('POST', `${base}/${id}/backup/overwrite`, adminHeaders)).toMatchObject({ status: 409, body: { code: 'change_set.backup_not_diverged' } })
+		// 伺服器的 runtime 接上了長期分支的檢查（23 §5.1〔推得：D83〕）：不是長期分支的目標先被擋下。
 		const retargeted = await call('POST', `${base}/${id}/retarget`, adminHeaders, { targetBranch: 'nope' })
-		expect(retargeted).toMatchObject({ status: 409, body: { code: 'change_set.target_missing' } })
+		expect(retargeted).toMatchObject({ status: 409, body: { code: 'change_set.not_long_lived' } })
 		expect((await call('POST', `${base}/${id}/abandon`, adminHeaders)).body.changeSet.state).toBe('abandoned')
 		expect((await call('GET', `${base}?state=abandoned`, adminHeaders)).body.changeSets.map((item: { id: string }) => item.id)).toContain(id)
 		expect((await call('GET', base, adminHeaders)).body.changeSets.map((item: { id: string }) => item.id)).not.toContain(id)

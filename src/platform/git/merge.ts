@@ -77,7 +77,16 @@ export type MergeCandidate = Readonly<{ commit: string; tree: string; parents: r
  */
 export async function mergeCandidates(session: GitSession, cwd: string, input: Readonly<{ from?: string; to: string }>): Promise<readonly MergeCandidate[]> {
 	const listed = check('search the target history', await session.run(['log', '--no-color', '-F', '--grep=Specdesk-Change-Set: ', '--format=%H', input.from === undefined ? input.to : `${input.from}..${input.to}`], { cwd }))
-	const ids = listed.split('\n').map(line => line.trim()).filter(isCommitId)
+	return readCommits(session, cwd, listed.split('\n').map(line => line.trim()).filter(isCommitId))
+}
+
+/**
+ * 一次讀好幾個 commit 的 tree、照順序的 parents 和訊息（{@link mergeCandidates}、分支合併找外部 commit 用）。內容用 `cat-file` 讀：
+ * commit 的訊息可以含有任何字元（包括分隔字元），不能讓一個 commit 的訊息冒充另一個 commit 的紀錄。一次 `cat-file --batch` 讀全部，
+ * 每個物件照 Git 的物件雜湊驗過（內容和 ID 對得上才算）；驗不過時（例如訊息不是合法的 UTF-8，解碼之後長度不對），剩下的改成一個
+ * 一個讀。
+ */
+export async function readCommits(session: GitSession, cwd: string, ids: readonly string[]): Promise<readonly MergeCandidate[]> {
 	if (ids.length === 0) return []
 	const batch = check('read the candidate commits', await session.run(['cat-file', '--batch'], { cwd, input: `${ids.join('\n')}\n` }))
 	const bytes = Buffer.from(batch, 'utf8')

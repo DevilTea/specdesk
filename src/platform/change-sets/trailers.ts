@@ -104,6 +104,11 @@ export type BackupMetadata = Readonly<{
 	conflicts: readonly Readonly<{ path: string; oursCommit: string }>[]
 	/** 備份當時的寫入序號（D182）；人手寫或舊格式的備份可能沒有。 */
 	sequence?: number
+	/**
+	 * 合併變更集的來源分支和固定的來源 commit（`Specdesk-Source`、`Specdesk-Source-Commit`，22 §4.1〔推得：D128、D184〕）；
+	 * 來源 commit 也是備份 commit 的 parent 之一。一般的變更集沒有。
+	 */
+	source?: Readonly<{ branch: string; commit: string }>
 }>
 
 /** 一行文字（標題）：換行、控制字元和行、段落分隔字元換成空白。 */
@@ -137,6 +142,7 @@ export function formatBackupMessage(metadata: BackupMetadata): string {
 		`Specdesk-Change-Set: ${metadata.changeSetId}`,
 		`Specdesk-Target: ${metadata.targetBranch}`,
 		`Specdesk-Base: ${metadata.baseCommit}`,
+		...(metadata.source ? [`Specdesk-Source: ${metadata.source.branch}`, `Specdesk-Source-Commit: ${metadata.source.commit}`] : []),
 		`Specdesk-Created-By: ${formatIdentity(metadata.createdBy)}`,
 		`Specdesk-Title: ${oneLine(metadata.title)}`,
 		...authors.map(author => `Specdesk-Author: ${author}`),
@@ -182,11 +188,30 @@ export function parseBackupMessage(message: string): BackupMetadata | undefined 
 	}
 	const rawSequence = fields.get('Specdesk-Sequence')
 	if (rawSequence !== undefined && (rawSequence.length !== 1 || !/^(?:0|[1-9]\d{0,15})$/u.test(rawSequence[0]!))) return undefined
-	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}) }
+	// 合併變更集的備份：來源分支和來源 commit 一起出現，各一行。
+	const sourceBranch = fields.get('Specdesk-Source')
+	const sourceCommit = fields.get('Specdesk-Source-Commit')
+	if ((sourceBranch === undefined) !== (sourceCommit === undefined)) return undefined
+	if (sourceBranch !== undefined && (sourceBranch.length !== 1 || sourceCommit!.length !== 1 || sourceBranch[0] === '' || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(sourceCommit![0]!))) return undefined
+	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}), ...(sourceBranch ? { source: { branch: sourceBranch[0]!, commit: sourceCommit![0]! } } : {}) }
 }
 
 /** 變更集 merge 後的 squash commit 的 `Specdesk-Kind`（22 §4.1、D128）。 */
 export const MERGE_KIND = 'change-set'
+/** 合併變更集 merge 後的 merge commit（22 §4.1、D128；23 §5.1）。 */
+export const MERGE_CHANGE_SET_KIND = 'merge-change-set'
+/** 沒有衝突、沒有外部 commit 的分支合併的 merge commit（22 §4.1、D128）：不帶簽章，不關閉任何東西。 */
+export const BRANCH_MERGE_KIND = 'branch-merge'
+/** 系統歸檔（D74，第 1 階段）：帶簽章，分支合併時才認得出是服務產生的（23 §5.1〔推得：D180、D216〕）。 */
+export const ARCHIVE_KIND = 'archive'
+
+/** 訊息裡的 `Specdesk-Kind`：`Specdesk-Format: 1`、`Specdesk-Kind` 都剛好一行時才有，否則是 undefined。 */
+export function specdeskKindOf(message: string): string | undefined {
+	const lines = specdeskTrailerLines(message)
+	const formats = lines.filter(line => line.key === 'Specdesk-Format')
+	const kinds = lines.filter(line => line.key === 'Specdesk-Kind')
+	return formats.length === 1 && formats[0]!.value === TRAILER_FORMAT && kinds.length === 1 ? kinds[0]!.value : undefined
+}
 
 export type MergeMessage = Readonly<{
 	title: string
@@ -197,6 +222,11 @@ export type MergeMessage = Readonly<{
 	/** merge 當下還有效的核准（`Specdesk-Approved-By … as … for …`，D129）。 */
 	approvedBy: readonly Readonly<{ identity: TrailerIdentity; roleName: string; categories: readonly string[] }>[]
 	mergedBy: TrailerIdentity
+	/**
+	 * 合併變更集（23 §5.1）的來源分支：有的話 Kind 是 `merge-change-set`，另外帶 `Specdesk-Source`（22 §4.1：分支合併的欄位，
+	 * 加上 `Change-Set` 和 `Approved-By`）；寫入的人是解衝突時重新撰寫的人（〔推得：D128〕）。
+	 */
+	source?: string
 }>
 
 /**
@@ -223,8 +253,9 @@ export function formatMergeMessage(input: MergeMessage): string {
 		oneLine(input.title),
 		'',
 		`Specdesk-Format: ${TRAILER_FORMAT}`,
-		`Specdesk-Kind: ${MERGE_KIND}`,
+		`Specdesk-Kind: ${input.source === undefined ? MERGE_KIND : MERGE_CHANGE_SET_KIND}`,
 		`Specdesk-Change-Set: ${input.changeSetId}`,
+		...(input.source === undefined ? [] : [`Specdesk-Source: ${input.source}`]),
 		`Specdesk-Target: ${input.targetBranch}`,
 		...authors.map(author => `Specdesk-Author: ${author}`),
 		...input.approvedBy.map(entry => `Specdesk-Approved-By: ${formatApprovedBy(entry)}`),
@@ -238,18 +269,48 @@ export function formatMergeMessage(input: MergeMessage): string {
  * `Specdesk-Format: 1`、`Specdesk-Kind: change-set`，`Change-Set` 和 `Target` 各一行。備份 commit 也帶 `Specdesk-Change-Set`，
  * 但 Kind 是 `change-set-backup`，不算（P0-11 的交接）。不是 merge 或欄位不完整時回傳 undefined。
  */
-export function parseMergeMessage(message: string): Readonly<{ changeSetId: string; targetBranch: string }> | undefined {
+export function parseMergeMessage(message: string): Readonly<{ changeSetId: string; targetBranch: string; kind: typeof MERGE_KIND | typeof MERGE_CHANGE_SET_KIND }> | undefined {
 	const fields = new Map<string, string[]>()
 	for (const { key, value } of specdeskTrailerLines(message)) fields.set(key, [...fields.get(key) ?? [], value])
 	const one = (key: string) => {
 		const values = fields.get(key)
 		return values?.length === 1 ? values[0] : undefined
 	}
-	if (one('Specdesk-Format') !== TRAILER_FORMAT || one('Specdesk-Kind') !== MERGE_KIND) return undefined
+	const kind = one('Specdesk-Kind')
+	if (one('Specdesk-Format') !== TRAILER_FORMAT || (kind !== MERGE_KIND && kind !== MERGE_CHANGE_SET_KIND)) return undefined
 	const changeSetId = one('Specdesk-Change-Set')
 	const targetBranch = one('Specdesk-Target')
 	if (!changeSetId || !targetBranch) return undefined
-	return { changeSetId, targetBranch }
+	return { changeSetId, targetBranch, kind }
+}
+
+/**
+ * 分支合併的 merge commit 的訊息（22 §4.1、D128；23 §5.1）：
+ *
+ * ```text
+ * Merge branch '<來源>' into <目的>
+ *
+ * Specdesk-Format: 1
+ * Specdesk-Kind: branch-merge
+ * Specdesk-Source: <來源>
+ * Specdesk-Target: <目的>
+ * Specdesk-Merged-By: …
+ * ```
+ *
+ * 分支合併沒有作者，也不套用核准規則（22 §2），所以沒有 `Author`、`Approved-By`；不帶簽章（它不關閉任何東西，分支合併找外部
+ * commit 時，它和每一個 parent 都不同的路徑照外部 commit 處理，〔推得：D180〕）。
+ */
+export function formatBranchMergeMessage(input: Readonly<{ source: string; target: string; mergedBy: TrailerIdentity }>): string {
+	return [
+		`Merge branch '${input.source}' into ${input.target}`,
+		'',
+		`Specdesk-Format: ${TRAILER_FORMAT}`,
+		`Specdesk-Kind: ${BRANCH_MERGE_KIND}`,
+		`Specdesk-Source: ${input.source}`,
+		`Specdesk-Target: ${input.target}`,
+		`Specdesk-Merged-By: ${formatIdentity(input.mergedBy)}`,
+		'',
+	].join('\n')
 }
 
 /** Workspace 裡的相對路徑：`/` 分隔，沒有空的、`.`、`..` 的部分，沒有控制字元和反斜線。 */

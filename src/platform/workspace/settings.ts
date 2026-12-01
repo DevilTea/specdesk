@@ -2,6 +2,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isFullUuid, isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { CONTENT_CATEGORIES, type ContentCategory } from '../projects/permissions'
 import { normalizeBranchName, RepositoryError } from '../repositories/store'
+import { matchesAnyBranchPattern } from './branch-patterns'
 
 /**
  * Workspace 設定（P0-15）：`workspace.json` 的內容（20 §2：manifest、Workspace 設定、啟用的模組、Partition 和指派）。
@@ -22,7 +23,8 @@ import { normalizeBranchName, RepositoryError } from '../repositories/store'
  * | `modules` 啟用的選配模組（`ui`、`i18n`、`api`、`test`）；核心一律啟用 | D46、D82，02 §2 的模組 ID〔推得〕 | 專案預設分支（23 §2〔推得：D166〕） |
  * | `partitions` Partition（內部 ID → 名稱），初始化時自動建立 `default`，至少一個、名稱不重複 | D51、D57、D213 | 專案預設分支（23 §2〔推得：D166〕） |
  *
- * - 分支模型的規則（樣式比對、merge 方向的判斷、建立長期分支）屬於 P0-14；這裡只定下欄位和結構上的檢查。
+ * - 分支模型的規則（merge 方向的判斷、建立長期分支）在 `branch-model.ts` 和 `src/server/projects/branch-merges.ts`（P0-14）；這裡
+ *   檢查欄位的結構，以及同一份設定裡的一致性：預設目標分支要符合 `longLived` 和 `changeSetTargets`，歸檔分支要符合 `longLived`。
  * - 歸檔設定（D99）、G2 的阻擋設定（D90、D160）、Partition 的 Design System 和字典指派（D51，第 2 階段）、寫入它的
  *   specdesk 版本（D60）在之後的工作項目加上。
  * - 驗證是嚴格的：任何一層出現不認得的欄位都不通過。只有 specdesk 會寫這個檔案（D54），不認得的欄位只會來自繞過服務的
@@ -186,8 +188,20 @@ export function validateWorkspaceSettings(input: unknown): SettingsValidation {
 				seen.add(key)
 			})
 		}
+		const before = issues.length
 		branchName(branches.defaultTarget, '/branches/defaultTarget', issue)
 		branchName(branches.archive, '/branches/archive', issue)
+		// 同一份設定裡的一致性（P0-14）：新變更集的預設目標分支要是長期分支、變更集可以 merge 到的分支（否則照預設開的變更集一定
+		// merge 不了，23 §5.1〔推得：D83〕）；歸檔分支要是長期分支。只在這幾個欄位本身都合法時檢查。
+		const lists = [branches.longLived, branches.changeSetTargets]
+		if (issues.length === before && !issues.some(item => item.path.startsWith('/branches/longLived') || item.path.startsWith('/branches/changeSetTargets')) && lists.every(list => Array.isArray(list) && list.every(item => typeof item === 'string'))) {
+			const longLived = branches.longLived as string[]
+			const targets = branches.changeSetTargets as string[]
+			if (typeof branches.defaultTarget === 'string' && !(matchesAnyBranchPattern(longLived, branches.defaultTarget) && matchesAnyBranchPattern(targets, branches.defaultTarget)))
+				issue('workspace.default_target_not_allowed', '/branches/defaultTarget', `The default target branch ${branches.defaultTarget} has to be a long-lived branch that change sets may be merged into (longLived and changeSetTargets; D83).`)
+			if (typeof branches.archive === 'string' && !matchesAnyBranchPattern(longLived, branches.archive))
+				issue('workspace.archive_not_long_lived', '/branches/archive', `The archive branch ${branches.archive} has to be a long-lived branch (longLived; D83).`)
+		}
 	}
 
 	const approvals = objectWithKeys(root.approvals, '/approvals', ['allowSelfApproval', 'distinctApprovers', 'rules'], issue)

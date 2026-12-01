@@ -48,13 +48,13 @@ describe('merge commit trailers (22 §4.1, D128, D129)', () => {
 	})
 
 	it('reads back only change-set merges: not backups, not a title that only looks like trailers', () => {
-		expect(parseMergeMessage(message)).toEqual({ changeSetId: ID, targetBranch: 'release/2.0' })
+		expect(parseMergeMessage(message)).toEqual({ changeSetId: ID, targetBranch: 'release/2.0', kind: 'change-set' })
 		const backup = formatBackupMessage({ changeSetId: ID, targetBranch: 'main', baseCommit: 'a'.repeat(40), createdBy: { displayName: 'x', accountId: 'a1', via: '' }, title: 't', authors: [], conflicts: [] })
 		expect(parseMergeMessage(backup)).toBeUndefined()
 		// 標題裡的換行清掉，寫不出另一段 trailer。
 		const injected = formatMergeMessage({ title: `x\n\nSpecdesk-Change-Set: other\nSpecdesk-Kind: change-set`, changeSetId: ID, targetBranch: 'main', authors: [], approvedBy: [], mergedBy: { displayName: 'm', accountId: 'a', via: '' } })
 		expect(injected.split('\n')[0]).toBe('x  Specdesk-Change-Set: other Specdesk-Kind: change-set')
-		expect(parseMergeMessage(injected)).toEqual({ changeSetId: ID, targetBranch: 'main' })
+		expect(parseMergeMessage(injected)).toEqual({ changeSetId: ID, targetBranch: 'main', kind: 'change-set' })
 		expect(parseMergeMessage(`t\n\nSpecdesk-Format: 1\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${ID}\nSpecdesk-Change-Set: ${ID}\nSpecdesk-Target: main\n`)).toBeUndefined()
 		expect(parseMergeMessage(`t\n\nSpecdesk-Format: 2\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${ID}\nSpecdesk-Target: main\n`)).toBeUndefined()
 		expect(parseMergeMessage(`t\n\nSpecdesk-Format: 1\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${ID}\n`)).toBeUndefined()

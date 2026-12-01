@@ -1,3 +1,5 @@
+import { sql } from 'kysely'
+
 import type { DatabaseMigration } from './migrator'
 
 /**
@@ -390,6 +392,42 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.alterTable('change_sets').addColumn('merge_claims_dismissed', 'text').execute()
 			await db.schema.alterTable('project_repositories').addColumn('bot_name', 'text').execute()
 			await db.schema.alterTable('project_repositories').addColumn('bot_email', 'text').execute()
+		},
+	},
+	{
+		version: 11,
+		name: 'branch-merges',
+		// 分支模型（P0-14、23 §5.1；D83、D180、D183、D220–D222）：合併變更集是一種變更集（`kind`），記下來源分支和固定的來源
+		// commit（23 §5.1〔推得：D182〕）；分支合併時找到的外部 commit（D180）和它們改到的 Workspace 路徑；分支合併正要推的 merge
+		// commit（崩潰或結果不明時以遠端 Git 為準，23 §5.1〔推得：D183〕）。同一組來源和目的同時只能有一個開啟中的合併變更集
+		// （23 §5.1〔推得：D83、D182〕），用 partial unique index 擋住並行的建立。欄位的意思見 `schema.ts`。外鍵不設 ON DELETE，
+		// 刪除專案時由 `deleteProjectChangeSetRows`、`deleteProjectBranchMergeRows` 先刪。
+		up: async (db) => {
+			await db.schema.alterTable('change_sets').addColumn('kind', 'text', column => column.notNull().defaultTo('change-set')).execute()
+			await db.schema.alterTable('change_sets').addColumn('source_branch', 'text').execute()
+			await db.schema.alterTable('change_sets').addColumn('source_commit', 'text').execute()
+			await db.schema.createIndex('change_sets_open_merge_pair').on('change_sets').columns(['project_id', 'source_branch', 'target_branch']).unique().where(sql.ref('state'), '=', 'open').where(sql.ref('kind'), '=', 'merge-change-set').execute()
+			await db.schema.createTable('change_set_external_commits')
+				.addColumn('change_set_id', 'text', column => column.notNull().references('change_sets.id'))
+				.addColumn('position', 'integer', column => column.notNull())
+				.addColumn('commit_id', 'text', column => column.notNull())
+				.addColumn('paths', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('change_set_external_commits_pk', ['change_set_id', 'position'])
+				.execute()
+			await db.schema.createTable('branch_merges')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('source_branch', 'text', column => column.notNull())
+				.addColumn('target_branch', 'text', column => column.notNull())
+				.addColumn('source_commit', 'text', column => column.notNull())
+				.addColumn('base_commit', 'text', column => column.notNull())
+				.addColumn('merge_commit', 'text', column => column.notNull())
+				.addColumn('state', 'text', column => column.notNull())
+				.addColumn('merged_by', 'text', column => column.notNull())
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('settled_at', 'bigint')
+				.execute()
+			await db.schema.createIndex('branch_merges_project_state').on('branch_merges').columns(['project_id', 'state']).execute()
 		},
 	},
 ])
