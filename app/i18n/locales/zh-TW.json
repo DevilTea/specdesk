@@ -10,12 +10,21 @@
     "editOnDesktop": "請在桌面版編輯",
     "details": "詳細資料",
     "listSeparator": "、",
-    "clauseSeparator": "，"
+    "clauseSeparator": "，",
+    "copy": "複製",
+    "copied": "已複製。",
+    "copyFailed": "無法複製，請自己選取文字後複製。",
+    "loading": "載入中…",
+    "save": "儲存"
   },
   "nav": {
     "overview": "總覽",
     "workspace": "Workspace",
-    "projects": "專案"
+    "projects": "專案",
+    "admin": "平台管理",
+    "adminAccounts": "帳號",
+    "adminProjects": "全部專案",
+    "adminSettings": "平台設定"
   },
   "shell": {
     "search": "搜尋或前往…",
@@ -485,7 +494,8 @@
       "archived": "已封存",
       "deleted": "已刪除"
     },
-    "unmanaged": "沒有人管理"
+    "unmanaged": "沒有人管理",
+    "create": "建立專案"
   },
   "project": {
     "loadError": "無法載入這個專案。",
@@ -495,13 +505,469 @@
     },
     "notMember": {
       "title": "你不是這個專案的成員",
-      "description": "你是平台管理員，看得到這個專案存在，但看不到它的內容。"
+      "description": "你是平台管理員，看得到這個專案存在，但看不到它的內容。",
+      "claim": "把我加成專案管理",
+      "claimed": "你已經是這個專案的專案管理。",
+      "claimFailed": "無法把你加成專案管理。"
     },
     "summary": "專案摘要",
     "slug": "slug",
     "roles": "你的職責",
     "permissions": "你的權限",
     "noPermissions": "除了讀取這個專案，你沒有其他權限。",
-    "roleCount": "{n} 個職責 | {n} 個職責"
+    "roleCount": "{n} 個職責 | {n} 個職責",
+    "tabs": {
+      "label": "專案頁面",
+      "overview": "總覽",
+      "setup": "設定精靈",
+      "connection": "連線設定",
+      "members": "成員",
+      "roles": "職責",
+      "tokens": "我的 token",
+      "settings": "專案設定"
+    },
+    "banner": {
+      "archivedTitle": "這個專案已經封存",
+      "archived": "內容是封存當時的狀態，在專案管理解除封存之前都是唯讀。",
+      "credentialsFailedTitle": "Git 認證失效",
+      "credentialsFailed": "寫入和 merge 暫停，等專案管理更新認證。",
+      "credentialsFailedAdmin": "寫入和 merge 暫停。請到連線設定更新認證，再驗證一次。",
+      "openConnection": "開啟連線設定",
+      "tokenExpiringTitle": "這個專案的 HTTPS token 再 {n} 天到期 | 這個專案的 HTTPS token 再 {n} 天到期",
+      "tokenExpiredTitle": "這個專案的 HTTPS token 已經到期",
+      "tokenExpiry": "到期日：{date}。請在失效前到連線設定換成新的 token。"
+    }
+  },
+  "permissions": {
+    "category": "分類",
+    "action": {
+      "write": "撰寫",
+      "approve": "核准",
+      "finalize": "定案"
+    }
+  },
+  "members": {
+    "title": "成員",
+    "subtitle": "誰能在這個專案工作，以及各自的職責。",
+    "loadError": "無法載入成員。",
+    "inactive": "帳號已停用",
+    "noRoles": "沒有職責",
+    "rolesLegend": "職責",
+    "add": {
+      "open": "加成員",
+      "title": "加成員",
+      "description": "輸入帳號的完整帳號名稱；不確定時請問平台管理員。",
+      "username": "帳號名稱",
+      "usernameHelp": "和本人登入時用的帳號名稱完全相同。",
+      "submit": "加入",
+      "done": "已加入 {name}。",
+      "failed": "無法加入成員。"
+    },
+    "edit": {
+      "open": "職責",
+      "title": "{name} 的職責",
+      "description": "成員的權限是這些職責的聯集。",
+      "done": "已更新 {name} 的職責。",
+      "failed": "無法修改職責。"
+    },
+    "tokens": {
+      "open": "Token",
+      "title": "{name} 目前有效的 token",
+      "description": "專案管理可以撤銷成員的 token，但不能建立或調整。",
+      "none": "沒有有效的 token。",
+      "loadFailed": "無法載入成員的 token。",
+      "revoked": "已撤銷 {name}。",
+      "revokeFailed": "無法撤銷 token。"
+    },
+    "remove": {
+      "open": "移除",
+      "title": "要把 {name} 移出這個專案嗎？",
+      "description": "成員立即失去存取，他在這個專案的 token 也跟著失效。",
+      "affected": "會失效的 Token",
+      "submit": "移除成員",
+      "done": "已移除 {name}。",
+      "failed": "無法移除成員。"
+    }
+  },
+  "roles": {
+    "title": "職責",
+    "subtitle": "每個職責是一組權限 key 和撰寫指引；成員的權限是他所有職責的聯集。",
+    "loadError": "無法載入職責。",
+    "noPermissions": "沒有權限 key。",
+    "form": {
+      "openCreate": "新增職責",
+      "openEdit": "編輯",
+      "createTitle": "新增職責",
+      "editTitle": "編輯職責",
+      "description": "範本只是起點：從範本建立的職責，只有你修改時才會改變。",
+      "template": "從範本開始",
+      "templateHelp": "帶入範本的名稱和權限 key，之後還可以修改。",
+      "noTemplate": "不使用範本",
+      "name": "名稱",
+      "permissions": "權限 key",
+      "guidance": "撰寫指引",
+      "guidanceHelp": "擁有這個職責的人或 Agent 撰寫時要注意的事。",
+      "created": "已建立職責 {name}。",
+      "updated": "已儲存職責 {name}。",
+      "createFailed": "無法建立職責。",
+      "updateFailed": "無法儲存職責。"
+    },
+    "delete": {
+      "open": "刪除",
+      "title": "要刪除職責 {name} 嗎？",
+      "description": "擁有這個職責的成員會立即失去它的權限。",
+      "submit": "刪除職責",
+      "done": "已刪除職責 {name}。",
+      "failed": "無法刪除職責。"
+    }
+  },
+  "tokens": {
+    "title": "我的 token",
+    "subtitle": "Token 在這個專案代表你：Agent token 給你的 MCP 用戶端，個人 token 給你自己的腳本和 CI。",
+    "loadError": "無法載入你的 token。",
+    "empty": "你在這個專案還沒有 token。",
+    "expires": "{date} 到期",
+    "lastUsed": "最後使用 {date}",
+    "neverUsed": "還沒用過",
+    "type": {
+      "agent": "Agent token",
+      "personal": "個人 token"
+    },
+    "status": {
+      "active": "有效",
+      "expired": "已到期",
+      "revoked": "已撤銷",
+      "inactive": "未生效",
+      "over_lifetime": "超過最長效期"
+    },
+    "policy": {
+      "maxLifetime": "這個平台的 token 最長有效 {n} 天。 | 這個平台的 token 最長有效 {n} 天。",
+      "elevatedAllowed": "個人 token 可以明確選擇核准、定案、merge、分支和專案管理等權限。",
+      "elevatedDenied": "這裡的個人 token 不能帶核准、定案、merge、分支和專案管理等權限。"
+    },
+    "create": {
+      "open": "新增 token",
+      "title": "新增 token",
+      "description": "token 只在建立後顯示一次。",
+      "name": "名稱",
+      "nameHelp": "token 執行動作時和你的名字一起顯示，例如「Claude Code on my laptop」。",
+      "type": "類型",
+      "agentHelp": "給你的 MCP 用戶端，不能核准、定案或 merge。",
+      "personalHelp": "給你自己的腳本和 CI，代表你本人。",
+      "roles": "只代表這些職責",
+      "rolesHelp": "都不勾時代表你所有的職責。",
+      "days": "有效天數",
+      "daysHelp": "最多 {n} 天。 | 最多 {n} 天。",
+      "daysInvalid": "請選 1 到 {n} 天。 | 請選 1 到 {n} 天。",
+      "permissions": "權限 key",
+      "submit": "建立 token",
+      "failed": "無法建立 token。"
+    },
+    "elevated": {
+      "title": "這個個人 token 可以核准、定案或管理",
+      "description": "拿到它的人不必問你，就能以你的身分使用這些權限。不要放在共用的機器或 CI 的紀錄裡，效期設成夠用的最短時間。"
+    },
+    "reveal": {
+      "title": "已建立 token {name}",
+      "label": "你的 token",
+      "notice": "請現在複製。關閉之後不會再顯示，清單裡只剩遮罩後的樣子。",
+      "done": "我已經複製了"
+    },
+    "edit": {
+      "open": "調整",
+      "title": "調整 token",
+      "description": "改名，或在你擁有的權限內調整它的權限；類型不能改。",
+      "done": "已儲存 token。",
+      "failed": "無法儲存 token。"
+    },
+    "revoke": {
+      "open": "撤銷",
+      "title": "要撤銷 {name} 嗎？",
+      "description": "token 立即失效，無法復原。",
+      "submit": "撤銷 token",
+      "done": "已撤銷 {name}。",
+      "failed": "無法撤銷 token。"
+    }
+  },
+  "projectSettings": {
+    "title": "專案設定",
+    "adminOnly": "只有專案管理可以封存或解除封存這個專案。",
+    "archive": {
+      "title": "封存這個專案",
+      "description": "封存會停止接受新的 merge、等進行中的 merge 完成、歸檔已經定案的留言串，再把專案設成唯讀並停止同步。遠端的 repo 不受影響。",
+      "open": "封存專案",
+      "confirmTitle": "要封存 {name} 嗎？",
+      "confirmDescription": "成員仍然可以讀取，也仍然可以縮減存取；解除封存之前不能寫入或 merge。",
+      "submit": "封存",
+      "done": "專案已經封存。",
+      "failed": "無法封存專案。",
+      "unarchivedThreads": "{n} 個留言串沒有歸檔進 Git | {n} 個留言串沒有歸檔進 Git"
+    },
+    "unarchive": {
+      "title": "解除封存",
+      "description": "專案恢復可以寫入，也恢復定期同步。",
+      "submit": "解除封存",
+      "done": "專案已經解除封存。",
+      "failed": "無法解除封存。"
+    }
+  },
+  "g0": {
+    "title": "專案設定精靈",
+    "subtitle": "把專案接上它的 Git repo：遠端、認證、讀寫驗證，最後 clone。",
+    "connectionTitle": "連線設定",
+    "connectionSubtitle": "專案的 Git repo、認證，以及伺服器怎麼保持它的副本是最新的。",
+    "readOnly": "只有專案管理可以修改這些設定。",
+    "loadError": "無法載入連線設定。",
+    "remote": {
+      "title": "1. 遠端 repo",
+      "url": "遠端 URL",
+      "urlHelp": "「ssh://」或「https://」開頭的 URL（也可以是「user{'@'}host:path」）。",
+      "workspacePath": "Workspace 資料夾",
+      "workspacePathHelp": "Workspace 在 repo 裡的位置，預設是「.specdesk」。",
+      "submit": "儲存遠端",
+      "saved": "已儲存遠端。",
+      "failed": "無法儲存遠端。",
+      "locked": "repo 已經 clone，遠端 URL 和 Workspace 資料夾不能再改。要用別的 repo 請建立新專案。"
+    },
+    "hostKeys": {
+      "title": "2. SSH 主機金鑰",
+      "stored": "主機金鑰已經確認。Git 主機的金鑰改變時會停止連線，直到再次確認。",
+      "missing": "還沒有信任任何主機金鑰；伺服器不會自動信任第一次連線。",
+      "scan": "讀取主機金鑰",
+      "scanFailed": "無法讀取主機金鑰。",
+      "compare": "請對照 Git 主機公布的指紋，勾選相符的金鑰。主機：",
+      "fingerprints": "指紋",
+      "confirm": "信任勾選的金鑰",
+      "confirmed": "已信任主機金鑰。",
+      "confirmFailed": "無法確認主機金鑰。",
+      "paste": "或貼上「known_hosts」的內容",
+      "pasteHelp": "照「ssh-keyscan」印出或 Git 主機公布的格式。",
+      "pasteSubmit": "儲存主機金鑰",
+      "pasteFailed": "無法儲存主機金鑰。"
+    },
+    "credential": {
+      "title": "3. 認證",
+      "none": "還沒有設定認證。",
+      "kind": "種類",
+      "kinds": {
+        "ssh_generated": "specdesk 產生的 SSH 金鑰",
+        "ssh_imported": "匯入的 SSH 金鑰",
+        "https_token": "HTTPS token",
+        "none": "不用認證（本機 repo）"
+      },
+      "publicKey": "公鑰",
+      "deployKeyHelp": "請到 Git 主機註冊這把公鑰，例如設成這個 repo 可以寫入的「deploy key」。",
+      "fingerprint": "指紋",
+      "username": "帳號名稱",
+      "usernameHelp": "選填。有些 Git 主機要和 token 一起提供帳號名稱。",
+      "expiresAt": "到期日",
+      "expiresAtHelp": "Git 主機給這個 token 的到期日。到期前 14 天開始提醒專案管理。",
+      "noExpiry": "未填",
+      "expired": "已到期",
+      "expiresIn": "{n} 天後到期 | {n} 天後到期",
+      "updatedAt": "最後修改",
+      "choose": "選擇認證",
+      "replace": "更換認證",
+      "choices": {
+        "ssh_generate": "產生 SSH 金鑰（建議）",
+        "ssh_import": "匯入既有的私鑰",
+        "https_token": "HTTPS token",
+        "none": "不用認證（本機 repo）"
+      },
+      "choiceHelp": {
+        "ssh_generate": "specdesk 為這個專案產生專用的金鑰，你把公鑰註冊到 Git 主機。",
+        "ssh_import": "你在其他地方已經使用、沒有密碼保護的私鑰。",
+        "https_token": "GitHub 的「fine-grained token」或 GitLab 的「project access token」。",
+        "none": "repo 就在這台伺服器的磁碟上時使用。"
+      },
+      "importWarningTitle": "匯入的金鑰能存取的不只這個 repo",
+      "importWarning": "這把金鑰可能讓人存取它的帳號能碰到的每一個 repo。這台伺服器被入侵時，整個帳號都會外洩；要收回 specdesk 的存取，也得在其他用到同一把金鑰的地方全部更換。specdesk 產生、註冊成「deploy key」的金鑰只能存取這個 repo。",
+      "importConfirm": "仍然匯入",
+      "privateKey": "私鑰",
+      "token": "Token",
+      "submit": "儲存認證",
+      "saved": "已儲存認證。",
+      "failed": "無法儲存認證。"
+    },
+    "verify": {
+      "title": "4. 驗證讀寫",
+      "notYet": "還沒驗證。",
+      "verifiedAt": "最後驗證於 {date}。",
+      "submit": "驗證存取",
+      "done": "repo 可以讀取和寫入。",
+      "recovered": "認證恢復正常，寫入和 merge 繼續進行。",
+      "failed": "驗證失敗。",
+      "detected": "遠端的預設分支",
+      "noneDetected": "遠端沒有提供",
+      "effective": "實際使用的分支",
+      "workspaceFound": "預設分支上已經有 Workspace，clone 之後專案就能直接使用。",
+      "warnings": "驗證在 Git 主機上留下了東西",
+      "override": "改用其他預設分支",
+      "overrideHelp": "留空時使用遠端的預設分支。",
+      "overrideSaved": "已儲存預設分支。",
+      "overrideFailed": "無法儲存預設分支。"
+    },
+    "clone": {
+      "title": "5. clone",
+      "description": "伺服器把 repo clone 到它的資料目錄，完成設定。",
+      "submit": "clone 並完成設定",
+      "done": "專案設定完成。",
+      "failed": "clone 失敗。"
+    },
+    "operations": {
+      "title": "伺服器的副本",
+      "lastFetchOk": "最後一次同步：{date}。",
+      "lastFetchFailed": "最後一次同步失敗（{date}）。",
+      "fetchInterval": "同步間隔（分鐘）",
+      "fetchIntervalHelp": "目前每 {n} 分鐘一次；留空時使用預設的 5 分鐘。 | 目前每 {n} 分鐘一次；留空時使用預設的 5 分鐘。",
+      "backups": "把變更集備份到遠端",
+      "backupsHelp": "在 Git 主機上保留每個進行中變更集的副本。",
+      "botName": "merge commit 的作者名稱",
+      "botEmail": "merge commit 的作者電子郵件",
+      "botHelp": "兩個都留空時使用伺服器自己的身分。",
+      "saved": "已儲存。",
+      "failed": "無法儲存設定。",
+      "backupsOn": "開啟",
+      "backupsOff": "關閉"
+    }
+  },
+  "newProject": {
+    "title": "建立專案",
+    "subtitle": "新專案從「設定中」開始，下一步是把它接上 Git repo。",
+    "notAllowed": "這個平台只有平台管理員可以建立專案。",
+    "name": "名稱",
+    "slug": "slug",
+    "slugHelp": "1 到 40 個小寫英文字母、數字和連字號，開頭和結尾是字母或數字。slug 是專案網址的一部分，建立後不能改。",
+    "slugInvalid": "請用 1 到 40 個小寫英文字母、數字和連字號，開頭和結尾是字母或數字。",
+    "assignee": {
+      "legend": "初始職責給",
+      "help": "預設由建立者管理專案和專案設定。",
+      "me": "我自己",
+      "other": "其他帳號",
+      "username": "帳號名稱"
+    },
+    "templates": {
+      "legend": "初始職責",
+      "project-admin": "專案管理",
+      "project-settings": "專案設定（撰寫和核准 Workspace 設定、merge 變更集）"
+    },
+    "submit": "建立專案",
+    "done": "已建立 {name}。",
+    "failed": "無法建立專案。"
+  },
+  "adminAccounts": {
+    "title": "帳號",
+    "subtitle": "平台帳號。新帳號用一次性連結設定密碼後才能登入。",
+    "loadError": "無法載入帳號。",
+    "badge": {
+      "admin": "平台管理員",
+      "inactive": "已停用",
+      "noPassword": "沒有密碼",
+      "linkPending": "設定連結有效到 {date}"
+    },
+    "fields": {
+      "username": "帳號名稱",
+      "usernameHelp": "用來登入和加入專案，建立後不能改。",
+      "displayName": "顯示名稱",
+      "email": "電子郵件",
+      "admin": "平台管理員",
+      "adminHelp": "管理帳號和專案；沒有加入專案時看不到專案內容。"
+    },
+    "create": {
+      "open": "新增帳號",
+      "title": "新增帳號",
+      "description": "建立後會得到一個一次性的連結，讓本人設定密碼。",
+      "submit": "建立帳號",
+      "failed": "無法建立帳號。"
+    },
+    "link": {
+      "title": "{name} 的設定連結",
+      "label": "一次性的設定連結",
+      "notice": "請現在把連結交給本人。連結只顯示這一次，也只能用一次。",
+      "expires": "連結有效到 {date}。",
+      "done": "完成"
+    },
+    "edit": {
+      "open": "編輯",
+      "title": "編輯 {name}",
+      "done": "已儲存 {name}。",
+      "failed": "無法儲存帳號。"
+    },
+    "deactivate": {
+      "open": "停用",
+      "title": "要停用 {name} 嗎？",
+      "description": "他的工作階段立即結束，也不能再登入。專案成員資格保留，恢復帳號後照常生效。",
+      "submit": "停用",
+      "done": "已停用 {name}。",
+      "failed": "無法停用帳號。"
+    },
+    "restore": {
+      "open": "恢復",
+      "title": "要恢復 {name} 嗎？",
+      "description": "他可以再登入；之前的工作階段不會恢復。",
+      "submit": "恢復",
+      "done": "已恢復 {name}。",
+      "failed": "無法恢復帳號。"
+    },
+    "reset": {
+      "open": "重設密碼",
+      "title": "要重設 {name} 的密碼嗎？",
+      "description": "會產生新的設定連結、清掉目前的密碼，並結束這個帳號所有的工作階段；這個動作會記進平台的稽核紀錄。",
+      "submit": "重設密碼",
+      "failed": "無法產生新的設定連結。"
+    }
+  },
+  "adminProjects": {
+    "title": "全部專案",
+    "subtitle": "平台上的每個專案，以及狀態和專案管理；這裡不顯示專案內容。",
+    "loadError": "無法載入專案。",
+    "empty": "還沒有任何專案。",
+    "memberCount": "{n} 位成員 | {n} 位成員",
+    "admins": "專案管理：",
+    "noAdmins": "沒有專案管理",
+    "assign": {
+      "open": "指派專案管理",
+      "title": "指派 {project} 的專案管理",
+      "description": "這個帳號會成為成員，並擁有專案管理；這個動作會記進平台的稽核紀錄。",
+      "username": "帳號名稱",
+      "submit": "指派",
+      "done": "{name} 現在管理 {project}。",
+      "failed": "無法指派專案管理。"
+    },
+    "delete": {
+      "open": "刪除",
+      "title": "要刪除 {name} 嗎？",
+      "description": "專案、成員、職責、token 和伺服器上的副本都會刪除；遠端的 repo 不受影響。",
+      "typeName": "輸入 {name} 確認",
+      "submit": "刪除專案",
+      "done": "已刪除 {name}。",
+      "failed": "無法刪除專案。"
+    }
+  },
+  "adminSettings": {
+    "title": "平台設定",
+    "subtitle": "目前生效的設定，唯讀。設定來自環境變數或檔案，要在那裡修改後重新啟動伺服器。",
+    "loadError": "無法載入平台設定。",
+    "empty": "未設定",
+    "category": {
+      "infrastructure": "基礎設施",
+      "secrets": "機密",
+      "sign-in": "登入",
+      "policy": "政策"
+    },
+    "secret": {
+      "set": "已設定",
+      "unset": "未設定",
+      "setKeys": "已設定（{n} 把金鑰） | 已設定（{n} 把金鑰）"
+    },
+    "source": {
+      "file": "來自檔案",
+      "environment": "環境變數",
+      "command-line": "命令列",
+      "HOST": "HOST 環境變數",
+      "NITRO_HOST": "「NITRO_HOST」環境變數",
+      "NITRO_UNIX_SOCKET": "「NITRO_UNIX_SOCKET」環境變數",
+      "default": "預設值"
+    }
   }
 }

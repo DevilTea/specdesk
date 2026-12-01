@@ -6,12 +6,14 @@ import WorkbenchPage from '../components/workbench/WorkbenchPage.vue'
 import WbErrorDescription from '../components/workbench/WbErrorDescription.vue'
 import ProjectStateBadges from '../components/projects/ProjectStateBadges.vue'
 import { useResource } from '../composables/useResource'
+import { useAccess } from '../composables/useAccess'
 
 /**
  * 我的專案（P0-18；29 §1、§2）：登入的帳號是成員的專案（`GET /api/projects`）。平台管理員不會自動看到專案內容
- * （29 §2），所以這裡只列自己是成員的專案；全部專案的清單在平台管理頁。
+ * （29 §2），所以這裡只列自己是成員的專案；全部專案的清單在平台管理頁。平台設定允許的人看得到「建立專案」（D192）。
  */
 const { t } = useI18n()
+const access = useAccess()
 
 const projects = useResource(
 	async () => (await $fetch<{ projects: ProjectView[] }>('/api/projects', { cache: 'no-store' })).projects,
@@ -28,13 +30,22 @@ onMounted(() => { void projects.refresh() })
   >
     <div class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto w-full max-w-6xl space-y-4 px-4 pt-6 pb-8 sm:px-6">
-        <div class="space-y-1">
-          <h1 class="text-headline font-semibold text-highlighted">
-            {{ t('projects.title') }}
-          </h1>
-          <p class="text-sm text-muted">
-            {{ t('projects.subtitle') }}
-          </p>
+        <div class="flex flex-wrap items-end justify-between gap-3">
+          <div class="space-y-1">
+            <h1 class="text-headline font-semibold text-highlighted">
+              {{ t('projects.title') }}
+            </h1>
+            <p class="text-sm text-muted">
+              {{ t('projects.subtitle') }}
+            </p>
+          </div>
+          <UButton
+            v-if="access.session.value?.capabilities.createProjects"
+            icon="i-lucide-plus"
+            :label="t('projects.create')"
+            to="/new-project"
+            data-project-create
+          />
         </div>
 
         <UAlert
