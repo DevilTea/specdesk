@@ -29,6 +29,8 @@ function predicate(value: unknown, edge: boolean): boolean {
 		case 'final':
 		case 'deadEnd':
 			return exact(value, ['kind'], ['member']) && optionalString(value, 'member')
+		case 'observable':
+			return exact(value, ['kind', 'name'], ['member']) && typeof value.name === 'string' && optionalString(value, 'member')
 		case 'enabled':
 			return exact(value, ['kind', 'event'], ['member']) && typeof value.event === 'string' && optionalString(value, 'member')
 		case 'signal':
@@ -58,6 +60,11 @@ function assertion(value: unknown): boolean {
 		case 'transition':
 			return exact(value, ['kind', 'assert'], ['event', 'when']) && optionalString(value, 'event') && predicate(value.assert, true)
 				&& (!Object.hasOwn(value, 'when') || predicate(value.when, false))
+		case 'recoverability':
+		case 'response':
+			return exact(value, value.kind === 'response' ? ['kind', 'assert', 'within'] : ['kind', 'assert'], ['when', 'within']) && predicate(value.assert, false)
+				&& (!Object.hasOwn(value, 'when') || predicate(value.when, false))
+				&& (!Object.hasOwn(value, 'within') || (typeof value.within === 'number' && Number.isSafeInteger(value.within) && value.within >= 0))
 		case 'reachability':
 			return exact(value, ['kind', 'assert']) && predicate(value.assert, false)
 		default:
@@ -77,11 +84,21 @@ export function checkAssertionStructure(value: unknown, path: Path, issue: Issue
 	}
 }
 
-/** Validate all references, including short-circuited or unreachable branches. */
-export function checkAssertionReferences(model: CompiledModel, assertions: Readonly<Record<string, Assertion>> | undefined, budget: EngineBudget, issue: Issue) {
-	if (!assertions)
+export function checkObservableStructure(value: unknown, path: Path, issue: Issue) {
+	if (!record(value)) {
+		issue(path, 'Expected an observable map.')
 		return
-	function visit(p: TransitionPredicate, path: Path, depth: number) {
+	}
+	for (const key of Object.keys(value)
+		.sort()) {
+		if (!predicate(value[key], false))
+			issue([...path, key], 'Invalid observable predicate structure.')
+	}
+}
+
+/** Validate every reference, including short-circuited branches. */
+function referenceVisitor(model: CompiledModel, budget: EngineBudget, issue: Issue, declaration: boolean) {
+	return function visit(p: TransitionPredicate, path: Path, depth: number) {
 		budget.checkDepth(depth)
 		budget.consume()
 		switch (p.kind) {
@@ -106,13 +123,36 @@ export function checkAssertionReferences(model: CompiledModel, assertions: Reado
 			issue([...path, 'member'], 'Expected a direct member of this composition.')
 			return
 		}
-		if (p.kind === 'state' && (selected.kind !== 'fsm' || !selected.states.has(p.is)))
+		if (p.kind === 'observable') {
+			if (declaration && p.member === undefined)
+				issue(path, 'Observable declarations may only reference direct child observables.')
+			else if (!Object.hasOwn(selected.observables ?? {}, p.name))
+				issue([...path, 'name'], 'Unknown observable.')
+		}
+		else if (p.kind === 'state' && (selected.kind !== 'fsm' || !selected.states.has(p.is))) {
 			issue([...path, 'is'], 'Expected a declared state of a visible FSM.')
-		else if (p.kind === 'final' && !selected.hasFinal)
+		}
+		else if (p.kind === 'final' && !selected.hasFinal) {
 			issue(path, 'Selected model has no final contract.')
-		else if (p.kind === 'enabled' && !selected.eventNames.has(p.event))
+		}
+		else if (p.kind === 'enabled' && !selected.eventNames.has(p.event)) {
 			issue([...path, 'event'], 'Unknown public event of the selected model.')
+		}
 	}
+}
+
+export function checkObservableReferences(model: CompiledModel, budget: EngineBudget, issue: Issue) {
+	const visit = referenceVisitor(model, budget, issue, true)
+	for (const key of Object.keys(model.observables ?? {})
+		.sort()) {
+		visit(model.observables![key]!, [...model.path, 'observables', key], 0)
+	}
+}
+
+export function checkAssertionReferences(model: CompiledModel, assertions: Readonly<Record<string, Assertion>> | undefined, budget: EngineBudget, issue: Issue) {
+	if (!assertions)
+		return
+	const visit = referenceVisitor(model, budget, issue, false)
 	for (const key of Object.keys(assertions)
 		.sort()) {
 		budget.consume()

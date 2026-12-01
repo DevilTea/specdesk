@@ -9,6 +9,7 @@
 		"./src/model-compiler.ts",
 		"./src/model-assertion-config.ts",
 		"./src/model-assertions.ts",
+		"./src/model-predicates.ts",
 		"./src/model-test-plan.ts",
 		"./src/model-diff.ts",
 		"./src/model-engine.ts",

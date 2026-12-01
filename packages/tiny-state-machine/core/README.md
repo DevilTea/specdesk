@@ -146,6 +146,7 @@ All queries require a genuine valid definition. Snapshot-based queries require c
 | --- | --- |
 | `getInitialState(definition)` | Initial snapshot |
 | `getEnabledEvents(definition, state)` | Readonly array of available public events |
+| `getObservables(definition, state)` | Readonly named Boolean observations |
 | `isFinalState(definition, state)` | Completion flag |
 | `transition(definition, state, event)` | Full macrostep result, or undefined if unavailable |
 | `getReachableStateCount(definition)` | Exact root-reachable snapshot count as `bigint`, without enumeration |
@@ -201,6 +202,8 @@ const report = verifyAssertions(definition)
 | `invariant` | All reachable committed snapshots, including initial, matching optional snapshot predicate `when`, must satisfy `assert`. |
 | `transition` | All enabled macrosteps of the optional public `event` (all events if omitted) whose source satisfies optional `when` must satisfy `assert`. Snapshot predicates in `assert` observe the target. |
 | `reachability` | At least one reachable committed snapshot must satisfy `assert`; no `when` field. |
+| `recoverability` | From every reachable committed snapshot matching optional `when`, some legal finite continuation reaches `assert`, within optional `within` macrosteps. |
+| `response` | From every matching reachable committed snapshot, every maximal legal continuation reaches `assert` within required `within` macrosteps. |
 
 Predicate forms are exact JSON objects. The optional `member` selects one direct member; omitting it selects the declaration itself. It is a literal key, not a dotted path.
 
@@ -210,21 +213,59 @@ Predicate forms are exact JSON objects. The optional `member` selects one direct
 | `final` | Optional `member`; requires a completion contract on the selected model. |
 | `enabled` | `event: string`, optional `member`; the selected model must declare that public event. Member availability is local to that member, not a promise the parent routes or exposes the event. |
 | `deadEnd` | Optional `member`; selected model is non-final and has no enabled public events. |
+| `observable` | `name: string`, optional `member`; a declared named Boolean export of the selected model. |
 | `signal` | Transition assertion only; `signal: string` must be a public signal of this declaration. Optional non-negative safe integer `count` specifies exact multiplicity, including zero; otherwise requires at least one. |
 | `unchanged` | Transition assertion only; optional `member`. Compares source and target snapshots by value. Internal transitions may occur even when the final snapshot is unchanged. |
 | `all`, `any` | `of`: non-empty array of predicates. |
 | `not` | `of`: one predicate. |
 | `implies` | `if`, `then`: predicates, interpreted as material implication. |
 
-A nested composition remains opaque except for its final/availability/dead-end observations and net snapshot equality. A local assertion uses its declaration's entire standalone graph; a parent assertion observes its own actual reachable collaboration. There are no callbacks, context, microstep predicates, state history, or temporal/liveness operators. This verifies the finite model, not external UI, network, or business data implementations.
+A nested composition can expose named Boolean observations in addition to its final/availability/dead-end observations and net snapshot equality. A local assertion uses its declaration's entire standalone graph; a parent assertion observes its own actual reachable collaboration. There are no callbacks, context, microstep predicates, arbitrary history operators, wall-clock deadlines, or fairness assumptions. This verifies the finite model, not external UI, network, or business data implementations.
+
+Future-state obligations evaluate `when` at the trigger only; it need not remain true. The goal may already hold (zero steps). A bound is a non-negative safe integer counting all committed public macrosteps, including self-transitions and unrelated independent events, not internal microsteps or seconds. For response, a maximal path ending before the goal (including final/non-final dead ends) fails; a cycle avoiding the goal can consume the entire bound. The model does not assume an available event will actually be dispatched.
 
 `verifyAssertions(definition, { analysis: { maxWork, maxSnapshots, maxTransitions } })` accepts optional partial limits (10,000,000, 50,000, 250,000 by default). They are shared across all declarations, assertions, and independent analysis cases. Each evaluated macrostep uses the original verified engine and its measured cap. Counters count actual discovered analysis representatives and evaluated edges (including repeats across separate assertions), not logical coverage or wall time. Every result has a declaration-local assertion `path`, `kind`, and `status`:
 
-- `pass`/ `fail` are conclusive. Invariant and transition failures include shortest public-event witnesses, with a violating snapshot or source/event/target and public signals. Successful reachability includes a shortest witness; failed reachability has no invented counterexample.
+- `pass`/ `fail` are conclusive. Invariant and transition failures include shortest public-event witnesses, with a violating snapshot or source/event/target and public signals. Successful reachability includes a shortest witness; failed reachability has no invented counterexample. Recoverability failure reports the shortest prefix to a violating snapshot and `minimumSteps` (exact shortest recovery distance, null if no path exists). Response failure reports the shortest trigger prefix, violating snapshot, deterministic legal `continuation`, end `target` and `reason: deadline | dead-end`; the combined trace need not be globally shortest. Future-state passes include `maximumSteps` (maximum shortest recovery or worst response length over matching sources, null for vacuity).
 - Universal passes include `applicability: 'matched' | 'none'`; `none` means no qualifying snapshot or edge. An implication inside `assert` can also be vacuous; its antecedent coverage is not independently tracked.
 - `incomplete` carries the exhausted limit. Once analysis exhausts a limit, remaining obligations are marked incomplete. No incomplete result is promoted to pass. Report status is fail if any result is fail, otherwise incomplete if any is incomplete, otherwise pass. Inspect individual results to distinguish partially analyzed reports.
 
-Results are immutable and JSON-compatible. Equal-length witnesses use UTF-16 event-key order. An empty map yields a passing empty report. A projection may keep independent unobserved members at their initial states: exact dependency closure, not sampling. Ungated independent groups permit local analysis and per-event-group checks of large all-event obligations; root-wide dead-end queries and coupled/final-gated models may still require full exploration. The verifier reuses verified reachability membership and availability, while traversing relevant paths with a fresh analysis ledger. Cross-assertion caching and general temporal verification are deferred.
+Results are immutable and JSON-compatible. Equal-length witnesses use UTF-16 event-key order. An empty map yields a passing empty report. A projection may keep independent unobserved members at their initial states: exact dependency closure, not sampling. Ungated independent groups permit local analysis and per-event-group checks of large all-event obligations; root-wide dead-end queries and coupled/final-gated models may still require full exploration. The verifier reuses verified reachability membership and availability, while traversing relevant paths with a fresh analysis ledger. Future-state analysis uses reverse ranks on transient bounded graphs. Recoverability can omit independent irrelevant events; response instead includes their longest possible delays, infinite internally for cycles. Coupled or final-gated models conservatively explore the full relevant graph. Additional witness replay consumes budget. Cross-assertion caching, arbitrary temporal logic and unbounded liveness are deferred.
+
+## Composable observables
+
+A model may declare named Boolean values under `observables`. Each value is a snapshot predicate evaluated on a committed snapshot. They do not add state, change event availability, emit signals, or run during every runtime transition.
+
+```ts
+const config = {
+	kind: 'fsm',
+	id: 'task',
+	initial: 'idle',
+	states: {
+		idle: { on: { finish: 'done' } },
+		done: { type: 'final' },
+	},
+	observables: {
+		completed: { kind: 'state', is: 'done' },
+	},
+	assertions: {
+		canComplete: {
+			kind: 'recoverability',
+			assert: { kind: 'observable', name: 'completed' },
+			within: 1,
+		},
+		mustComplete: {
+			kind: 'response',
+			assert: { kind: 'observable', name: 'completed' },
+			within: 1,
+		},
+	},
+} as const
+```
+
+A parent may read a direct member's named export with `{ kind: 'observable', member: 'task', name: 'completed' }`. Use this atom in a parent observable or assertion without exposing internal descendant paths. Observable declarations may reference direct child observables only; assertions may also refer to the declaration's own exports. All other snapshot predicate forms are supported. No edge predicates, local observable-reference cycles, callbacks or arbitrary computed business data. Child `enabled`/final observations retain the local semantics described above. Define validates every lexical observable declaration, including unused ones, with `INVALID_OBSERVABLE` diagnostics for invalid structure/reference. Initial exports are evaluated within the shared validation budget and retained; no general proof of observable values is implied.
+
+`getObservables(definition, snapshot)` returns a frozen Boolean map of root exports (empty map when absent). It validates genuine definition identity and complete reachable snapshot values as other pure queries do. `ObservableOf<T>` derives literal names and `ObservablesOf<T>` derives readonly values, conservatively optional for a widened/optional declaration. Evaluation uses the definition's work/depth limits; an exceeded limit throws `ObservableBudgetError` with `reason` rather than inventing values. Query-local memoization reuses repeated child expressions; no cross-query/state cache. R1–R3 analyses charge evaluation to their own shared analysis budget and return incomplete where necessary. The runtime and Vue binding remain unchanged; a Vue consumer can compute `getObservables(definition, currentState.value)` on demand.
 
 ## Model-based test plans
 
@@ -249,17 +290,17 @@ Coverage options:
 - `{ kind: 'global' }` (default): every reachable committed root snapshot and enabled public macrostep edge, subject to limits.
 - `{ kind: 'groups', pairs?: readonly (readonly [string, string])[] }`: every independent root dependency group, plus explicitly selected two-group representative subgraphs. Each pair selects two distinct groups by any direct member key belonging to them; the full routing closure of both groups is retained. Unknown members, same-group pairs, and duplicate pairs (including reversed aliases) are rejected. Other coordinates remain initial. If there is no independent partition, a groups request without pairs has one explicitly reported global scope; pairs are rejected. There is no automatic all-pairs expansion or silent global-to-groups fallback.
 
-Every scope starts at the root initial snapshot. The uncompacted plan contains an initial empty case and one shortest path to each reachable enabled edge (shortest source witness plus that edge, UTF-16 event order). `includeDisabled` additionally generates a terminal negative probe for every declared but unavailable event in that scope's alphabet. Negative probes are not legal transitions; expect rejection, unchanged snapshot and enabled events, and no public signals. `compact` removes a legal case only if its path is a strict prefix of another retained case in that scope. This requires equivalent resets and observations of every prefix. Terminal negative probes are retained. Neither option defaults to true. Compaction preserves planned state/edge/negative-probe coverage, not repeated-run or arbitrary history coverage.
+Every scope starts at the root initial snapshot. The uncompacted plan contains an initial empty case and one shortest path to each reachable enabled edge (shortest source witness plus that edge, UTF-16 event order). `includeDisabled` additionally generates a terminal negative probe for every declared but unavailable event in that scope's alphabet. Negative probes are not legal transitions; expect rejection, unchanged snapshot, observables and enabled events, and no public signals. `compact` removes a legal case only if its path is a strict prefix of another retained case in that scope. This requires equivalent resets and observations of every prefix. Terminal negative probes are retained. Neither option defaults to true. Compaction preserves planned state/edge/negative-probe coverage, not repeated-run or arbitrary history coverage.
 
 The report includes:
 
-- `formatVersion: 1`, frozen exact `config`, normalized `coverage`, flags, and `limits`; the caller must pin the source revision and adapter identity when storing evidence.
-- `initial: { snapshot, enabled }`, and scope `cases`: each has legal `events`, optional terminal `disabled`, and expected `steps`. Each step has `event`, `accepted`, `source`, target `snapshot`, target `enabled` events and public `signals` (including multiplicity and order).
+- `formatVersion: 2`, frozen exact `config`, normalized `coverage`, flags, and `limits`; the caller must pin the source revision and adapter identity when storing evidence.
+- `initial: { snapshot, enabled, observables }`, and scope `cases`: each has legal `events`, optional terminal `disabled`, and expected `steps`. Each step has `event`, `accepted`, `source`, target `snapshot`, target `enabled` events, root `observables` and public `signals` (including multiplicity and order).
 - `denominators: { states, transitions, disabled }`: exact decimal strings or null when the count is not established. Global state count comes from the verified index; global enabled and disabled state/event counts are exact when the global exploration or all factor explorations finish, even if subsequent pair exploration is incomplete. Local counts refer only to their scope and its event alphabet. Disabled counts are defined even when negative probes are not requested.
 - `planned`: number of unique state/edge/negative-probe obligations represented by emitted cases, plus retained case count. Root counts are unique GLOBAL representatives across all selected scopes; scope counts are per representative graph. These are **not actual test coverage**. A successful grouped plan cannot claim full global coverage. The report has no test-pass status.
 - Plan `status: 'complete' | 'incomplete'`, optional exhausted `reason`, scope status `complete | incomplete | not-started`, and statistics of discovered analysis snapshots, evaluated edges, generated cases before compaction, and work. If scope construction itself exhausts work, scopes are not yet established. Partial cases remain replayable. No resource exhaustion is promoted to complete.
 
-Default analysis caps are maxWork 10,000,000, maxSnapshots 50,000, maxTransitions 250,000, maxCases 250,001; overrides are non-negative safe integers. The ledger is shared across scopes and charges emitted path steps, including candidates removed by compaction. Exact already-verified initial observation and option normalization are outside the exploration ledger. Work is not a wall-clock, serialized-byte, or memory-size limit. Full JSON serialization repeats snapshots/steps and can be large. Keep generation caps appropriate for the external test runner.
+Default analysis caps are maxWork 10,000,000, maxSnapshots 50,000, maxTransitions 250,000, maxCases 250,001; overrides are non-negative safe integers. The ledger is shared across scopes and charges emitted path steps, including candidates removed by compaction. Exact already-verified initial observation (including exports) and option normalization are outside the exploration ledger; subsequent exports are charged to it. Work is not a wall-clock, serialized-byte, or memory-size limit. Full JSON serialization repeats snapshots/steps and can be large. Keep generation caps appropriate for the external test runner.
 
 The external runner must reset the real application to an equivalent initial condition, bind model events to UI/API/environment actions, await explicit application readiness, and compare actual observations at every step. Enabled events are a set (normalize order), public signals retain sequence and multiplicity. A disabled UI action may be tested by observing disabledness instead of forcing dispatch; only report the observation actually tested. Treat errors, cancellation, missing observations, and timeouts as incomplete or failed evidence. Store concrete replay paths and expected/actual results. Do not reuse expected data as actual observations. Only matched execution evidence counts toward actual coverage.
 
@@ -278,18 +319,20 @@ const previousPlan = generateTestPlan(before, { includeDisabled: true })
 const impact = analyzeTestPlanImpact(before, after, previousPlan)
 ```
 
-**Behavioral comparison.** Alignment requires the same root ID, root kind and recursive snapshot key/leaf shape. State labels, public event names and signal names are literal observations; no inferred renaming or custom mapping. Internal declaration IDs/keys may change without changing these observations. Compare the initial and reachable committed snapshots, enabled event sets, final/dead-end status and ordered public signal sequences (including multiplicity). Object key order is immaterial; array order is preserved. Internal microstep traces, observer behavior, assertion expressions and external application behavior are outside this projection.
+**Behavioral comparison.** The default `projection: full` alignment requires the same root ID, root kind and recursive snapshot key/leaf shape. State labels, public event names and signal names are literal observations; no inferred renaming or custom mapping. Internal declaration IDs/keys may change without changing these observations. Compare the initial and reachable committed snapshots, root observable values, enabled event sets, final/dead-end status and ordered public signal sequences (including multiplicity). Object key order is immaterial; array order is preserved. Internal microstep traces, observer behavior, assertion expressions and external application behavior are outside this projection.
 
-`compareBehavior` reports structural Config equality separately as `structuralChanged`, plus `interfaces` (added/removed declared event and signal names, final contract change). Unreachable interface changes can coexist with status `same`. These metadata fields are null if not yet established. Its status is:
+`compareBehavior` reports structural Config equality separately as `structuralChanged`, plus `interfaces` (added/removed declared event, signal and observable names, final contract change). Unreachable interface changes can coexist with status `same`. These metadata fields are null if not yet established. Its status is:
 
 - `same`: complete equality under the specified observation projection, not general API compatibility or implementation equivalence.
 - `different`: shortest common legal event sequence leading to an observed difference, with before/after observations, changed `fields`, and last macrostep public `signals` when applicable. An empty path means initial observations already differ. Availability differences stop at the source snapshot where available events differ.
-- `unaligned`: root ID, kind or snapshot shape cannot be aligned. No guessed rename.
+- `unaligned`: root ID, kind, snapshot shape (full), or observable interface (observables) cannot be aligned. No guessed rename.
 - `incomplete`: exhausted analysis limit; an optional `knownDifference` is a real witness but not certified globally shortest.
 
-Shortest witnesses use UTF-16 event order. Ungated independent compositions compare the union of both revisions' dependency partitions, including changed event ownership. A newly coupled group must be analyzed together. Gated/inseparable graphs use full exploration. A witness is a first example, not an inventory of every changed edge.
+An explicit `compareBehavior(before, after, { projection: "observables" })` compares matching non-empty root export names, their Boolean values, enabled events, final/dead-end and ordered public signals. It requires the same root ID/kind but allows different internal snapshot shapes. Underlying snapshots are retained for diagnostic witnesses, excluded from the projected equality test. Pair-state BFS must track both full snapshots because equal observations alone cannot predict future behavior; this mode uses conservative bounded full pair exploration.
 
-**Assertion comparison.** `compareAssertions` matches literal declaration path plus assertion key, including unused and reused declarations at their original lexical scope. Each entry reports `expression` (added/removed/changed/same) and `outcome` (added/removed/changed/same/unknown), with the before/after R1 results or null. Outcome compares proof status and successful applicability; witness changes alone do not change the outcome. Incomplete matched results produce unknown. Added/removed describe presence, not truth. The report contains both verification reports (null if not started), and status complete/incomplete; results may be a partial list. Both verification passes share remaining work/snapshot/transition limits, with additional work charged for matching and comparison.
+Shortest witnesses use UTF-16 event order. Ungated independent compositions compare the union of both revisions' dependency partitions, including changed event ownership. Full comparison also joins dependencies of each named observable across both versions; root-wide dependencies fall back to full exploration. A newly coupled group must be analyzed together. Gated/inseparable graphs use full exploration. A witness is a first example, not an inventory of every changed edge.
+
+**Assertion comparison.** `compareAssertions` matches literal declaration path plus assertion key, including unused and reused declarations at their original lexical scope. Each entry reports `expression` (added/removed/changed/same) and `outcome` (added/removed/changed/same/unknown), with the before/after R1 results or null. Outcome compares proof status and successful applicability; witness or measured maximumSteps changes alone do not change the outcome. Incomplete matched results produce unknown. Added/removed describe presence, not truth. The report contains both verification reports (null if not started), and status complete/incomplete; results may be a partial list. Both verification passes share remaining work/snapshot/transition limits, with additional work charged for matching and comparison.
 
 **Test-plan expectation impact.** `analyzeTestPlanImpact` accepts only the genuine frozen plan returned by `generateTestPlan` for the supplied before definition, not a clone, reconstructed object, or JSON import. Keep the original definition and plan together. To analyze persisted material, regenerate the plan from the pinned old Config, generator version and options after verifying its provenance. No untrusted artifact import API is provided. Compare the original plan's initial observation and every retained case's expected steps against the after definition, stopping at the first changed observation per case. Removed declared events are reported even for a disabled probe. The report includes `unchanged`, `changed` entries with scope/case/step indices (-1 initial), reason, expected/actual, `notAnalyzed` and `priorPlanStatus`. Complete means all cases of the supplied plan were compared; a prior incomplete plan remains incomplete evidence. Unaligned and incomplete reports never classify unseen cases as unchanged. New-model coverage and actual test execution are not assessed. Unchanged expectations do not authorize skipping external tests or reusing old execution evidence.
 
@@ -305,13 +348,13 @@ Each API accepts optional `{ analysis: { maxWork, maxSnapshots, maxTransitions }
 - Nested sends queue FIFO; callbacks are synchronous and observe committed state. Removed listeners are skipped and new listeners start on the next transition. Synchronous errors do not prevent other observers or queued events; one exception is rethrown by identity and multiple are aggregated. Promise rejections are the caller's responsibility.
 - Destroy requested during notification is deferred until that notification ends and discards queued work. Before-destroy callbacks can read state/final/can but cannot send, subscribe or destroy. After-destroy callbacks run after cleanup. Destroyed runtimes reject state access and operations except reading `isDestroyed` and calling unsubscribe functions. Other runtimes sharing the model are unaffected.
 
-`StateOf<T>`, `EventOf<T>`, `SignalOf<T>` accept a Config or Definition. Literal config inference preserves nested member state unions and public names, including lexical references. Deep partial filters narrow required fields; standalone FSM filters retain declared-edge and target-specific send inference. Composition types do not simulate scheduling or reachability. Broad JSON input and deeply recursive types fall back conservatively; use `as const` or `satisfies Config` as appropriate to retain literals. All models still require runtime verification.
+`StateOf<T>`, `EventOf<T>`, `SignalOf<T>`, `ObservableOf<T>`, `ObservablesOf<T>` accept a Config or Definition. Literal config inference preserves nested member state unions and public names, including lexical references. Deep partial filters narrow required fields; standalone FSM filters retain declared-edge and target-specific send inference. Composition types do not simulate scheduling or reachability. Broad JSON input and deeply recursive types fall back conservatively; use `as const` or `satisfies Config` as appropriate to retain literals. All models still require runtime verification.
 
 Domain data and side effects belong in application-owned closures or stores; the core does not provide Context, guards, actions, actors, reset or direct child runtimes.
 
 ## Migration and verification
 
-See the [0.0.5 migration guide](https://github.com/DevilTea/deviltea-labs/blob/main/docs/migration/tiny-state-machine-composition.md). Core and Vue are a lockstep release group, and no legacy API aliases are retained.
+See the [0.0.5 migration guide](https://github.com/DevilTea/deviltea-labs/blob/main/docs/migration/tiny-state-machine-composition.md). Core and Vue are a lockstep release group, and no legacy API aliases are retained. The formerly metadata-only `observables` key is now semantic; migrate unrelated metadata to another key. Test-plan formatVersion 2 requires root observable maps at initial and every step (empty when absent). Regenerate version 1 material from pinned original inputs; this does not establish reuse of old execution evidence.
 
 Run `pnpm check` and `pnpm test:mutation` from the workspace root. The test suite includes independent generated graph and routing oracles, schema parity, TypeScript contracts, Vue integration, and isolated packed-consumer installation. These are tests, not a formal proof of the library implementation.
 

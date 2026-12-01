@@ -3,11 +3,13 @@ import type { CompiledComposition, CompiledModel } from './model-compiler'
 import type { Diagnostic, DiagnosticCode } from './model-diagnostics'
 import type { EngineFailure, Snapshot, TransitionResult } from './model-engine'
 import type { Factor, FactorEntry, ReachableIndex } from './model-factorization'
+import type { Observables } from './model-predicates'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { compileConfig } from './model-compiler'
 import { incompleteDiagnostic } from './model-diagnostics'
 import { enabledEvents, evaluateTransition, initialSnapshot, isFinalSnapshot, snapshotKey } from './model-engine'
 import { collectDeadEnds, compareWitness, explicitIndex, factorizedIndex, localWitness, partition, project, representative } from './model-factorization'
+import { readObservables } from './model-predicates'
 
 export type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T
 
@@ -84,6 +86,7 @@ export interface ReachableEntry {
 export interface VerifiedModel {
 	readonly model: CompiledModel
 	readonly initial: Snapshot
+	readonly initialObservables: Observables
 	readonly reachable: ReachableIndex
 	readonly limits: ValidationLimits
 	readonly maxMacrostepWork: number
@@ -264,7 +267,7 @@ function verify(model: CompiledModel, budget: EngineBudget, limits: ValidationLi
 		warnRoutes(model, usage, budget, diagnostics)
 	}
 	counters.verifiedModels++
-	return { model, initial, reachable: explicitIndex(reachable), limits, maxMacrostepWork }
+	return { model, initial, initialObservables: readObservables(model, initial, budget), reachable: explicitIndex(reachable), limits, maxMacrostepWork }
 }
 
 function warnRoutes(model: CompiledComposition, usage: RouteUsage, budget: EngineBudget, diagnostics: Diagnostic[]) {
@@ -383,7 +386,7 @@ function verifyFactorized(model: CompiledComposition, factors: readonly Factor[]
 	warnRoutes(model, usage, budget, diagnostics)
 	const reachable = factorizedIndex(factors, deadEnds, initial, budget)
 	counters.verifiedModels++
-	return { model, initial, reachable, limits, maxMacrostepWork }
+	return { model, initial, initialObservables: readObservables(model, initial, budget), reachable, limits, maxMacrostepWork }
 }
 
 /**

@@ -3,7 +3,7 @@ import type { ValidDefinition } from './model-definition'
 import type { TestPlan, TestPlanOptions } from './model-test-plan'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { assertValidDefinition, define, generateTestPlan, getEnabledEvents, getInitialState, transition } from './index'
+import { assertValidDefinition, define, generateTestPlan, getEnabledEvents, getInitialState, getObservables, transition } from './index'
 
 const leaf = {
 	kind: 'fsm',
@@ -31,7 +31,7 @@ function replay(d: ValidDefinition, p: TestPlan) {
 			cases++
 			let current = getInitialState(d)
 			expect(p.initial)
-				.toEqual({ snapshot: current, enabled: getEnabledEvents(d, current) })
+				.toEqual({ snapshot: current, enabled: getEnabledEvents(d, current), observables: getObservables(d, current) })
 			states.add(JSON.stringify(current))
 			expect(c.steps.map(s => s.event))
 				.toEqual([...c.events, ...(c.disabled === undefined ? [] : [c.disabled])])
@@ -39,7 +39,7 @@ function replay(d: ValidDefinition, p: TestPlan) {
 				const result = transition(d, current, step.event)
 				const target = result?.transition.target ?? current
 				expect(step)
-					.toEqual({ event: step.event, source: current, snapshot: target, accepted: result !== undefined, signals: result?.signals ?? [], enabled: getEnabledEvents(d, target) })
+					.toEqual({ event: step.event, source: current, snapshot: target, accepted: result !== undefined, signals: result?.signals ?? [], enabled: getEnabledEvents(d, target), observables: getObservables(d, target) })
 				const key = JSON.stringify([current, step.event])
 				;(result ? transitions : disabled).add(key)
 				current = target
@@ -57,13 +57,13 @@ describe('bounded model-based test plans', () => {
 		const p = generateTestPlan(d, { includeDisabled: true })
 		expect(p)
 			.toMatchObject({
-				formatVersion: 1,
+				formatVersion: 2,
 				config: leaf,
 				status: 'complete',
 				coverage: { kind: 'global' },
 				includeDisabled: true,
 				compact: false,
-				initial: { snapshot: { task: 'idle' }, enabled: ['run', 'stay'] },
+				initial: { snapshot: { task: 'idle' }, enabled: ['run', 'stay'], observables: {} },
 				denominators: { states: '2', transitions: '2', disabled: '2' },
 				planned: { states: 2, transitions: 2, disabled: 2, cases: 5 },
 				scopes: [{ kind: 'global', members: null, events: ['run', 'stay'], status: 'complete', denominators: { states: '2', transitions: '2', disabled: '2' } }],
@@ -77,9 +77,9 @@ describe('bounded model-based test plans', () => {
 				[['run'], 'stay'],
 			])
 		expect(p.scopes[0]!.cases[1]!.steps)
-			.toEqual([{ event: 'run', source: { task: 'idle' }, snapshot: { task: 'done' }, accepted: true, signals: ['finished'], enabled: [] }])
+			.toEqual([{ event: 'run', source: { task: 'idle' }, snapshot: { task: 'done' }, accepted: true, signals: ['finished'], enabled: [], observables: {} }])
 		expect(p.scopes[0]!.cases[3]!.steps[1])
-			.toEqual({ event: 'run', source: { task: 'done' }, snapshot: { task: 'done' }, accepted: false, signals: [], enabled: [] })
+			.toEqual({ event: 'run', source: { task: 'done' }, snapshot: { task: 'done' }, accepted: false, signals: [], enabled: [], observables: {} })
 		expect(JSON.parse(JSON.stringify(p)))
 			.toEqual(p)
 		expect(p.config)
@@ -278,7 +278,7 @@ describe('bounded model-based test plans', () => {
 		const d = valid({ kind: 'composition', id: 'app', defs: { task }, members: { first: 'task', second: 'task' }, events: { start: [{ member: 'first', event: 'run' }] }, routes: [{ from: { member: 'first', signal: 'complete' }, to: [{ member: 'second', event: 'run' }] }], finalMembers: ['first', 'second'], emits: { complete: { final: true } } })
 		const p = generateTestPlan(d, { includeDisabled: true })
 		expect(p.scopes[0]!.cases[1]!.steps)
-			.toEqual([{ event: 'start', accepted: true, source: { first: 'idle', second: 'idle' }, snapshot: { first: 'done', second: 'done' }, enabled: [], signals: ['complete'] }])
+			.toEqual([{ event: 'start', accepted: true, source: { first: 'idle', second: 'idle' }, snapshot: { first: 'done', second: 'done' }, enabled: [], signals: ['complete'], observables: {} }])
 		expect(p.denominators)
 			.toEqual({ states: '2', transitions: '1', disabled: '1' })
 		replay(d, p)

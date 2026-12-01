@@ -1,11 +1,11 @@
 import type { Assertion, TransitionPredicate } from './config'
-import type { CompiledModel } from './model-compiler'
 import type { ValidDefinition, VerifiedModel } from './model-definition'
 import type { Snapshot, TransitionResult } from './model-engine'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { getAssertionModels } from './model-definition'
-import { enabledEvents, evaluateTransition, isFinalSnapshot, snapshotKey } from './model-engine'
+import { evaluateTransition, snapshotKey } from './model-engine'
 import { compareWitness, partition } from './model-factorization'
+import { predicateDependencies, testPredicate } from './model-predicates'
 
 export interface AssertionLimits {
 	readonly maxWork: number
@@ -21,7 +21,8 @@ export interface AssertionStatistics {
 	readonly exploredTransitions: number
 }
 export type AssertionWitness
-	= | { readonly events: readonly string[], readonly snapshot: Snapshot }
+	= | { readonly events: readonly string[], readonly snapshot: Snapshot, readonly minimumSteps?: number | null }
+		| { readonly events: readonly string[], readonly snapshot: Snapshot, readonly continuation: readonly string[], readonly target: Snapshot, readonly reason: 'deadline' | 'dead-end' }
 		| { readonly events: readonly string[], readonly transition: TransitionResult['transition'], readonly signals: readonly string[] }
 
 interface AssertionIdentity {
@@ -29,7 +30,7 @@ interface AssertionIdentity {
 	readonly kind: Assertion['kind']
 }
 export type AssertionResult = AssertionIdentity & (
-	| { readonly status: 'pass', readonly applicability?: 'matched' | 'none', readonly witness?: AssertionWitness }
+	| { readonly status: 'pass', readonly applicability?: 'matched' | 'none', readonly witness?: AssertionWitness, readonly maximumSteps?: number | null }
 	| { readonly status: 'fail', readonly witness?: AssertionWitness }
 	| { readonly status: 'incomplete', readonly reason: 'work' | 'depth' | 'macrostep' | 'snapshots' | 'transitions' }
 )
@@ -67,60 +68,6 @@ interface Counters {
 	exploredSnapshots: number
 	exploredTransitions: number
 }
-interface Context { readonly snapshot: Snapshot, readonly edge?: TransitionResult }
-
-function selected(model: CompiledModel, snapshot: Snapshot, member: string | undefined): [CompiledModel, Snapshot] {
-	if (member === undefined)
-		return [model, snapshot]
-	if (model.kind !== 'composition')
-		throw new Error('Invalid compiled member selector.')
-	const child = model.members.get(member)!
-	return [child, child.kind === 'fsm' ? Object.freeze({ [child.id]: snapshot[member]! }) : snapshot[member] as Snapshot]
-}
-
-function sameState(a: string | Snapshot, b: string | Snapshot, budget: EngineBudget): boolean {
-	if (typeof a === 'string' || typeof b === 'string') {
-		budget.consume()
-		return a === b
-	}
-	return snapshotKey(a, budget) === snapshotKey(b, budget)
-}
-
-/** Snapshot atoms observe the source in when, the target in a transition assertion. */
-function test(model: CompiledModel, p: TransitionPredicate, ctx: Context, budget: EngineBudget, depth = 0): boolean {
-	budget.checkDepth(depth)
-	budget.consume()
-	const child = (p: TransitionPredicate) => test(model, p, ctx, budget, depth + 1)
-	switch (p.kind) {
-		case 'not': return !child(p.of)
-		case 'all': return p.of.every(child)
-		case 'any': return p.of.some(child)
-		case 'implies': return !child(p.if) || child(p.then)
-		case 'signal': {
-			let count = 0
-			for (const signal of ctx.edge!.signals) {
-				budget.consume()
-				if (signal === p.signal)
-					count++
-			}
-			return p.count === undefined ? count > 0 : count === p.count
-		}
-		case 'unchanged': {
-			const { source, target } = ctx.edge!.transition
-			return sameState(p.member === undefined ? source : source[p.member]!, p.member === undefined ? target : target[p.member]!, budget)
-		}
-		default: {
-			const [observed, snapshot] = selected(model, ctx.snapshot, p.member)
-			switch (p.kind) {
-				case 'state': return snapshot[observed.id] === p.is
-				case 'final': return isFinalSnapshot(observed, snapshot, budget)
-				case 'enabled': return enabledEvents(observed, snapshot, budget)
-					.includes(p.event)
-				case 'deadEnd': return !isFinalSnapshot(observed, snapshot, budget) && enabledEvents(observed, snapshot, budget).length === 0
-			}
-		}
-	}
-}
 
 interface AnalysisScope {
 	readonly alphabet?: ReadonlySet<string>
@@ -143,39 +90,12 @@ function analysisScopes(verified: VerifiedModel, assertion: Assertion, budget: E
 	// projections of the same graph. This is only a private work heuristic.
 	if (wildcard && verified.reachable.count() <= 256n)
 		return [{}]
-	const members = new Set<string>()
-	const events = new Set<string>()
-	let all = false
-	function visit(p: TransitionPredicate, depth: number) {
-		budget.checkDepth(depth)
-		budget.consume()
-		switch (p.kind) {
-			case 'all':
-			case 'any':
-				p.of.forEach(child => visit(child, depth + 1))
-				return
-			case 'not':
-				visit(p.of, depth + 1)
-				return
-			case 'implies':
-				visit(p.if, depth + 1)
-				visit(p.then, depth + 1)
-				return
-			case 'signal':
-				return
-		}
-		if (p.member !== undefined)
-			members.add(p.member)
-		else if (p.kind === 'enabled')
-			events.add(p.event)
-		else if (p.kind === 'deadEnd')
-			all = true
-	}
+	const predicates: TransitionPredicate[] = [assertion.assert]
+	if (assertion.kind !== 'reachability' && assertion.when)
+		predicates.push(assertion.when)
+	const { members, events, all } = predicateDependencies(model, predicates, budget)
 	if (assertion.kind === 'transition' && assertion.event !== undefined)
 		events.add(assertion.event)
-	if (assertion.kind !== 'reachability' && assertion.when)
-		visit(assertion.when, 0)
-	visit(assertion.assert, 0)
 	if (all)
 		return [{}]
 	const factors = partition(model, budget)
@@ -228,7 +148,7 @@ function witness(entry: Entry, budget: EngineBudget, event?: string): readonly s
 }
 
 type Verdict = (
-	| { readonly status: 'pass', readonly applicability?: 'matched' | 'none', readonly witness?: AssertionWitness }
+	| { readonly status: 'pass', readonly applicability?: 'matched' | 'none', readonly witness?: AssertionWitness, readonly maximumSteps?: number | null }
 	| { readonly status: 'fail', readonly witness?: AssertionWitness }
 )
 
@@ -250,12 +170,12 @@ function analyzeScope(verified: VerifiedModel, assertion: Assertion, scope: Anal
 		queue.push(entry)
 		const ctx = { snapshot }
 		if (assertion.kind === 'reachability') {
-			if (test(model, assertion.assert, ctx, budget))
+			if (testPredicate(model, assertion.assert, ctx, budget))
 				return { status: 'pass', witness: Object.freeze({ events: witness(entry, budget), snapshot }) }
 		}
-		else if (assertion.kind === 'invariant' && (!assertion.when || test(model, assertion.when, ctx, budget))) {
+		else if (assertion.kind === 'invariant' && (!assertion.when || testPredicate(model, assertion.when, ctx, budget))) {
 			matched = true
-			if (!test(model, assertion.assert, ctx, budget))
+			if (!testPredicate(model, assertion.assert, ctx, budget))
 				return { status: 'fail', witness: Object.freeze({ events: witness(entry, budget), snapshot }) }
 		}
 		return undefined
@@ -270,7 +190,7 @@ function analyzeScope(verified: VerifiedModel, assertion: Assertion, scope: Anal
 		const reachable = verified.reachable.lookup(entry.snapshot, budget)
 		if (!reachable)
 			throw new Error('Expected verified reachable snapshot.')
-		const applies = assertion.kind === 'transition' && (!assertion.when || test(model, assertion.when, { snapshot: entry.snapshot }, budget))
+		const applies = assertion.kind === 'transition' && (!assertion.when || testPredicate(model, assertion.when, { snapshot: entry.snapshot }, budget))
 		for (const name of reachable.enabled) {
 			budget.consume()
 			if (scope.alphabet && !scope.alphabet.has(name))
@@ -286,7 +206,7 @@ function analyzeScope(verified: VerifiedModel, assertion: Assertion, scope: Anal
 			const edge = result.result
 			if (applies && assertion.kind === 'transition' && (assertion.event === undefined || assertion.event === name) && (!scope.observed || scope.observed.has(name))) {
 				matched = true
-				if (!test(model, assertion.assert, { snapshot: edge.transition.target, edge }, budget))
+				if (!testPredicate(model, assertion.assert, { snapshot: edge.transition.target, edge }, budget))
 					return { status: 'fail', witness: Object.freeze({ events: witness(entry, budget, name), transition: edge.transition, signals: edge.signals }) }
 			}
 			const verdict = discover(edge.transition.target, entry, name)
@@ -299,7 +219,165 @@ function analyzeScope(verified: VerifiedModel, assertion: Assertion, scope: Anal
 		: { status: 'pass', applicability: matched ? 'matched' : 'none' }
 }
 
+interface FutureEntry extends Entry {
+	successors: { event: string, to: FutureEntry }[]
+	predecessors: FutureEntry[]
+	distance: number
+	pending: number
+	when: boolean
+}
+
+function analyzeFuture(v: VerifiedModel, assertion: Extract<Assertion, { kind: 'recoverability' | 'response' }>, limits: AssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
+	const universal = assertion.kind === 'response'
+	const relevant = analysisScopes(v, assertion, budget)[0]!.alphabet
+
+	function step(snapshot: Snapshot, event: string) {
+		if (counters.exploredTransitions >= limits.maxTransitions)
+			throw new AnalysisLimit('transitions')
+		counters.exploredTransitions++
+		const outcome = evaluateTransition(v.model, snapshot, event, budget.macrostep(v.maxMacrostepWork))
+		if (outcome.status === 'incomplete')
+			throw new AnalysisLimit(outcome.limit)
+		if (outcome.status !== 'success')
+			throw new Error('Verified edge failed.')
+		return outcome.result.transition.target
+	}
+	function graph(allowed: ReadonlySet<string> | undefined, idle: boolean) {
+		const entries = new Map<string, FutureEntry>()
+		const queue: FutureEntry[] = []
+		const winning: FutureEntry[] = []
+		function discover(snapshot: Snapshot, previous?: FutureEntry, event?: string): FutureEntry {
+			const key = snapshotKey(snapshot, budget)
+			const old = entries.get(key)
+			if (old)
+				return old
+			if (counters.exploredSnapshots >= limits.maxSnapshots)
+				throw new AnalysisLimit('snapshots')
+			counters.exploredSnapshots++
+			const goal = !idle && testPredicate(v.model, assertion.assert, { snapshot }, budget)
+			const entry: FutureEntry = {
+				snapshot,
+				previous,
+				event,
+				successors: [],
+				predecessors: [],
+				distance: goal ? 0 : Infinity,
+				pending: 0,
+				when: !idle && (!assertion.when || testPredicate(v.model, assertion.when, { snapshot }, budget)),
+			}
+			entries.set(key, entry)
+			queue.push(entry)
+			if (goal)
+				winning.push(entry)
+			return entry
+		}
+		discover(v.initial)
+		for (const e of queue) {
+			budget.consume()
+			const current = v.reachable.lookup(e.snapshot, budget)
+			if (!current)
+				throw new Error('Expected verified reachable snapshot.')
+			for (const event of current.enabled) {
+				budget.consume()
+				if (allowed && !allowed.has(event))
+					continue
+				const target = discover(step(e.snapshot, event), e, event)
+				e.successors.push({ event, to: target })
+				target.predecessors.push(e)
+				e.pending++
+			}
+			// The idle graph's goal is a local terminal, regardless of
+			// the root's unrelated enabled events.
+			if (idle && e.pending === 0) {
+				e.distance = 0
+				winning.push(e)
+			}
+		}
+		for (const e of winning) {
+			budget.consume()
+			for (const p of e.predecessors) {
+				budget.consume()
+				if (p.distance !== Infinity)
+					continue
+				if (universal && --p.pending !== 0)
+					continue
+				p.distance = e.distance + 1
+				winning.push(p)
+			}
+		}
+		return queue
+	}
+	const queue = graph(relevant, false)
+	const idleStarts: FutureEntry[] = []
+	let idleDelay = 0
+	if (universal && relevant && v.model.kind === 'composition') {
+		for (const factor of partition(v.model, budget) ?? []) {
+			budget.consume(1 + factor.events.length)
+			if (!factor.events.length || factor.events.some(e => relevant.has(e)))
+				continue
+			const idle = graph(new Set(factor.events), true)[0]!
+			idleStarts.push(idle)
+			idleDelay += idle.distance
+		}
+	}
+	let matched = false
+	let maximum = 0
+	for (const e of queue) {
+		budget.consume()
+		if (!e.when)
+			continue
+		matched = true
+		const distance = e.distance === 0 ? 0 : e.distance + idleDelay
+		if (distance === Infinity || (assertion.within !== undefined && distance > assertion.within)) {
+			const events = witness(e, budget)
+			const evidence = { events, snapshot: e.snapshot }
+			if (assertion.kind === 'recoverability')
+				return { status: 'fail', witness: Object.freeze({ ...evidence, minimumSteps: Number.isFinite(e.distance) ? e.distance : null }) }
+			const continuation: string[] = []
+			let current = e
+			let remaining = assertion.within
+			let target = e.snapshot
+			// Follow the worst idle delay before the relevant continuation.
+			// Unlike the proof graph, replay the actual combined snapshot.
+			for (const initial of idleStarts) {
+				let idle = initial
+				while (remaining > 0 && idle.successors.length) {
+					budget.consume()
+					const next = idle.successors.find((x) => {
+						budget.consume()
+						return x.to.distance === (idle.distance === Infinity ? Infinity : idle.distance - 1)
+					})
+					if (!next)
+						throw new Error('Expected worst idle continuation.')
+					continuation.push(next.event)
+					target = step(target, next.event)
+					idle = next.to
+					remaining--
+				}
+			}
+			while (remaining > 0 && current.successors.length) {
+				budget.consume()
+				const next = current.successors.find((x) => {
+					budget.consume()
+					return x.to.distance > remaining - 1
+				})
+				if (!next)
+					throw new Error('Expected losing continuation.')
+				continuation.push(next.event)
+				target = relevant && idleStarts.length ? step(target, next.event) : next.to.snapshot
+				current = next.to
+				remaining--
+			}
+			return { status: 'fail', witness: Object.freeze({ ...evidence, continuation: Object.freeze(continuation), target, reason: remaining === 0 ? 'deadline' : 'dead-end' }) }
+		}
+		maximum = Math.max(maximum, distance)
+	}
+	return { status: 'pass', applicability: matched ? 'matched' : 'none', maximumSteps: matched ? maximum : null }
+}
+
 function analyze(verified: VerifiedModel, assertion: Assertion, limits: AssertionLimits, budget: EngineBudget, counters: Counters): Verdict {
+	if (assertion.kind === 'recoverability' || assertion.kind === 'response')
+		return analyzeFuture(verified, assertion, limits, budget, counters)
 	const scopes = analysisScopes(verified, assertion, budget)
 	if (scopes.length === 1)
 		return analyzeScope(verified, assertion, scopes[0]!, limits, budget, counters)
