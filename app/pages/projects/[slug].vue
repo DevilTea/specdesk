@@ -173,7 +173,7 @@ const notMemberActions = computed(() => {
             variant="subtle"
             icon="i-lucide-key-round"
             :title="t('project.banner.credentialsFailedTitle')"
-            :description="project.archived ? t('project.banner.credentialsFailedArchived') : isProjectAdmin ? t('project.banner.credentialsFailedAdmin') : t('project.banner.credentialsFailed')"
+            :description="project.archived ? (isProjectAdmin || access.isAdmin.value ? t('project.banner.credentialsFailedArchived') : t('project.banner.credentialsFailedArchivedMember')) : isProjectAdmin ? t('project.banner.credentialsFailedAdmin') : t('project.banner.credentialsFailed')"
             :actions="isProjectAdmin && !project.archived ? [{ label: t('project.banner.openConnection'), color: 'neutral', variant: 'outline', to: `${base}/setup` }] : []"
             data-project-credentials-failed
           />

@@ -136,7 +136,7 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		const writeGate = createProjectWriteGate()
 		const gitLock = createProjectGitLock()
 		const holder: { service?: ChangeSetService; merges?: MergeService; settings?: WorkspaceSettingsService; branches?: ReturnType<typeof createBranchMergeService> } = {}
-		tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: (id, policyOptions) => holder.settings!.personalTokenPolicy(id, policyOptions) })
+		tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }), workspacePersonalTokenPolicy: (id, policyOptions) => holder.settings!.personalTokenPolicy(id, policyOptions), workspacePersonalTokenPolicyDetail: (id, policyOptions) => holder.settings!.personalTokenPolicyDetail(id, policyOptions) })
 		const registry = createProjectRuntimeRegistry({
 			dataDirectory: home,
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
@@ -364,6 +364,7 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		const validCommit = remoteHead(h.remote)
 		expect(await h.settings.longLivedBranches(h.projectId)).toEqual(['main', 'develop'])
 		expect(await h.settings.personalTokenPolicy(h.projectId, { wait: true })).toBe('allow')
+		expect(await tokens.effectivePolicy(h.projectId, h.admin)).toMatchObject({ personalTokenElevatedPermissions: 'allow', deniedBy: null })
 		const created = await tokens.create(h.projectId, { name: 'CI', type: 'personal', expiresAt: Date.now() + YEAR_MS, permissions: ['config.write', 'changeset.merge'] }, h.admin)
 		// 長期分支 develop 在 fetch 之後也讀過、記下來。
 		expect(await lastValidStore.get(h.projectId, 'develop')).toMatchObject({ commit: validCommit })
@@ -371,6 +372,9 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		await pushDirectly(h, writeManifest({ ...valid, personalTokenElevatedPermissions: 'allow', unexpected: true }))
 		// 個人 token 政策：照禁止處理（fail closed），不用最後一份有效設定。
 		expect(await h.settings.personalTokenPolicy(h.projectId)).toBe('deny')
+		// 有最後一份有效設定也一樣（D225）：Workbench 標成「讀不到或不合法」（23 §2），不是 Workspace 設定禁止。
+		expect(await h.settings.personalTokenPolicyDetail(h.projectId, { wait: true })).toEqual({ policy: 'deny', readable: false })
+		expect(await tokens.effectivePolicy(h.projectId, h.admin)).toMatchObject({ personalTokenElevatedPermissions: 'deny', deniedBy: 'workspace_unreadable' })
 		const checked = await tokens.recheck(created.token.id, h.projectId)
 		expect(checked.ok ? checked.identity.permissions : []).toEqual(['config.write'])
 		// 長期分支清單：用預設分支最後一份有效設定，develop 照樣是長期分支，變更集照樣能以它為目標。

@@ -781,7 +781,7 @@ async function saveOperations(): Promise<void> {
     <WbConfirmDialog
       v-model:open="replaceConfirmOpen"
       :title="t('g0.credential.replaceTitle')"
-      :description="transport === 'ssh' ? t('g0.credential.replaceSsh') : t('g0.credential.replaceToken')"
+      :description="transport === 'ssh' ? t('g0.credential.replaceSsh') : transport === 'file' ? t('g0.credential.replaceLocal') : t('g0.credential.replaceToken')"
       :confirm-label="t('g0.credential.replaceConfirm')"
       danger
       :pending="settingCredential.pending.value"

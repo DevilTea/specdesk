@@ -111,9 +111,18 @@ describe('removing a member (22 §1.2) and revoking their tokens (D200)', () => 
 		const { context, page } = await signedIn(server.account)
 		try {
 			await go(page, `/projects/${slug()}/members`)
-			// Owner 的 token 讀得慢（3 秒），讀者的快（0.5 秒）：舊的回應比新的晚回來，也不能蓋掉讀者的清單。
+			// 讀者的回應由測試放行（確認鈕停用的檢查做完之後），Owner 的兩個舊回應放在它之後才回來：舊的回應比新的晚到，也不能
+			// 蓋掉讀者的清單。
+			let releaseReader!: () => void
+			const readerHeld = new Promise<void>((resolve) => { releaseReader = resolve })
+			let ownerHeld = Promise.resolve()
 			await page.route('**/members/*/tokens', async (route) => {
-				await new Promise(resolve => setTimeout(resolve, route.request().url().includes(server.account.id) ? 3_000 : 500))
+				if (route.request().url().includes(server.account.id)) {
+					const waitFor = readerHeld.then(() => new Promise<void>(resolve => setTimeout(resolve, 300)))
+					ownerHeld = ownerHeld.then(() => waitFor)
+					await waitFor
+				}
+				else await readerHeld
 				await route.continue()
 			})
 			// 先開 Owner 的 token 清單和 Owner 的移除確認（都還在讀），關掉之後再開讀者的移除確認。
@@ -126,8 +135,11 @@ describe('removing a member (22 §1.2) and revoking their tokens (D200)', () => 
 			await page.locator(`[data-member="${reader.username}"] [data-member-remove]`).click()
 			await page.locator('[data-member-remove-tokens]').waitFor()
 			expect(await page.locator('[data-confirm-submit]').isDisabled()).toBe(true)
-			// 等 Owner 的兩個舊回應都回來之後再看。
-			await page.waitForTimeout(4_000)
+			releaseReader()
+			// 等 Owner 的兩個舊回應都回來（在讀者的之後）再看。
+			await ownerHeld
+			await page.waitForResponse(response => response.url().includes(server.account.id), { timeout: 5_000 }).catch(() => undefined)
+			await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 			const listed = await page.locator('[data-member-remove-tokens]').innerText()
 			expect(listed).not.toContain('test tester')
 			expect(listed).toContain('No active tokens.')
@@ -470,6 +482,31 @@ describe('my tokens (22 §1.2, D179, D186, D198)', () => {
 		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 	}, 90_000)
 
+	it('marks the selected permissions that a narrower role restriction leaves without effect (D179, D198)', async () => {
+		const roles = await (await api(server.account, 'GET', `/api/projects/${slug()}/roles`)).json() as { roles: { id: string; name: string }[] }
+		const adminRole = roles.roles.find(role => role.name === '專案管理')!
+		const uxRole = roles.roles.find(role => role.name === 'UX')!
+		expect((await api(server.account, 'PATCH', `/api/projects/${slug()}/members/${server.account.id}`, { roleIds: [adminRole.id, uxRole.id] })).status).toBe(200)
+		const { context, page } = await signedIn(server.account)
+		try {
+			const created = await api(server.account, 'POST', `/api/projects/${slug()}/tokens`, { name: 'wide agent', type: 'agent', expiresInDays: 5 })
+			expect(created.status, await created.clone().text()).toBe(201)
+			await go(page, `/projects/${slug()}/tokens`)
+			await page.locator('[data-token="wide agent"] [data-token-edit]').click()
+			await page.locator('[data-token-edit-roles]').waitFor()
+			expect(await page.locator('[data-token-ineffective]').count()).toBe(0)
+			// 只代表專案管理的職責：UX 的撰寫權限超出上限，不會生效。
+			await page.locator('[data-token-edit-roles]').getByText('專案管理', { exact: true }).click()
+			await page.locator('[data-token-ineffective]').waitFor()
+			expect(await page.locator('[data-token-ineffective]').innerText()).toContain('ui.write')
+		}
+		finally {
+			await page.unrouteAll({ behavior: 'ignoreErrors' })
+			await context.close()
+			await api(server.account, 'PATCH', `/api/projects/${slug()}/members/${server.account.id}`, { roleIds: [adminRole.id] })
+		}
+	}, 90_000)
+
 	it('keeps the expiry within the platform maximum lifetime (D186, D192)', async () => {
 		const { context, page } = await signedIn(server.account)
 		try {
@@ -493,13 +530,25 @@ describe('my tokens (22 §1.2, D179, D186, D198)', () => {
 		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }
 	}, 90_000)
 
-	it('says personal tokens lose elevated permissions because the Workspace settings cannot be read (23 §2)', async () => {
-		// 測試用的 fixture Workspace 的設定照目前的 schema 不合法，所以這個專案的政策是「讀不到、照禁止處理」。
+	it('says why personal tokens lose elevated permissions, marking unreadable settings (23 §2)', async () => {
+		// 原因由伺服器算（tests/platform-projects-tokens.test.ts、tests/platform-projects-last-valid-settings.test.ts）；這裡改寫回應，
+		// 只看 Workbench 照原因顯示，不依賴 fixture Workspace 的設定合不合法。
 		const { context, page } = await signedIn(server.account)
 		try {
-			await go(page, `/projects/${slug()}/tokens`)
-			await page.locator('[data-token-policy]').waitFor({ timeout: 15_000 })
-			expect(await page.locator('[data-token-policy]').innerText()).toContain('cannot be read')
+			let deniedBy = 'workspace_unreadable'
+			await page.route(`**/api/projects/${slug()}/tokens`, async (route) => {
+				if (route.request().method() !== 'GET') return route.continue()
+				const response = await route.fetch()
+				const body = await response.json() as { policy: Record<string, unknown> }
+				await route.fulfill({ response, json: { ...body, policy: { ...body.policy, personalTokenElevatedPermissions: 'deny', deniedBy } } })
+			})
+			const expected = { workspace_unreadable: 'unreadable or invalid', workspace: 'the Workspace settings of this project forbid it', platform: 'the platform settings forbid it' } as const
+			for (const reason of Object.keys(expected) as (keyof typeof expected)[]) {
+				deniedBy = reason
+				await go(page, `/projects/${slug()}/tokens`)
+				await page.locator('[data-token-policy]').waitFor({ timeout: 15_000 })
+				expect(await page.locator('[data-token-policy]').innerText(), reason).toContain(expected[reason])
+			}
 		}
 		// 還在處理的 route 不能在關掉之後才讀回應。
 		finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await context.close() }

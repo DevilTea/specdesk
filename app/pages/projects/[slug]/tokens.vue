@@ -120,6 +120,14 @@ const editOpen = computed({ get: () => editing.value !== undefined, set: (open) 
 /** 可以勾的：照調整後的職責算出的上限，加上這個 token 已經選定的（縮小一定可以，D198）。 */
 const editCeiling = computed(() => editing.value ? inPermissionOrder(new Set([...ceilingOf(editing.value.type, editing.value.type === 'agent' ? editRoles.value : null), ...editing.value.selected])) : [])
 const editElevated = computed(() => editing.value?.type === 'personal' && editSelected.value.some(key => ungrantable.has(key)))
+/**
+ * 選了、但超出調整後上限的權限：還可以勾著（才能取消），但不會生效（實際權限是選定和上限的交集，D198），所以另外列出來。
+ */
+const editIneffective = computed(() => {
+	if (!editing.value) return []
+	const cap = new Set<string>(ceilingOf(editing.value.type, editing.value.type === 'agent' ? editRoles.value : null))
+	return editSelected.value.filter(key => !cap.has(key))
+})
 /** 這次調整新加了不能授予 Agent token 的權限（只拿掉或維持原樣時不必再確認）。 */
 const editAddsElevated = computed(() => editing.value?.type === 'personal' && editSelected.value.some(key => ungrantable.has(key) && !editing.value!.selected.includes(key)))
 /** 職責的選項：我擁有的職責，加上這個 token 目前限定、但我已經沒有的職責（才能把它拿掉）。 */
@@ -454,6 +462,27 @@ const typeItems = computed(() => [
             :legend="t('tokens.create.permissions')"
             :selectable="editCeiling"
           />
+          <UAlert
+            v-if="editIneffective.length"
+            color="neutral"
+            variant="subtle"
+            icon="i-lucide-circle-slash"
+            :title="t('tokens.edit.ineffective')"
+            data-token-ineffective
+          >
+            <template #description>
+              <ul class="flex flex-wrap gap-1.5">
+                <li
+                  v-for="key in editIneffective"
+                  :key="key"
+                  class="rounded-sm bg-elevated px-1.5 py-0.5 font-mono text-xs"
+                  translate="no"
+                >
+                  {{ key }}
+                </li>
+              </ul>
+            </template>
+          </UAlert>
           <UAlert
             v-if="editElevated"
             color="warning"

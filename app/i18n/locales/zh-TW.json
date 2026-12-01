@@ -542,7 +542,8 @@
       "tokenExpiringTitle": "這個專案的 HTTPS token 再 {n} 天到期 | 這個專案的 HTTPS token 再 {n} 天到期",
       "tokenExpiredTitle": "這個專案的 HTTPS token 已經到期",
       "tokenExpiry": "到期日：{date}。請在失效前到連線設定換成新的 token。",
-      "credentialsFailedArchived": "專案已經封存，現在不能更新認證。請先解除封存，再到連線設定更新認證。"
+      "credentialsFailedArchived": "專案已經封存，現在不能更新認證。請先解除封存，再到連線設定更新認證。",
+      "credentialsFailedArchivedMember": "Git 認證失效。專案已經封存，解除封存之前不會寫入或 merge。"
     }
   },
   "permissions": {
@@ -654,7 +655,7 @@
       "deniedBy": {
         "platform": "個人 token 不能帶核准、定案、merge、分支和專案管理等權限：平台設定禁止。",
         "workspace": "個人 token 不能帶核准、定案、merge、分支和專案管理等權限：這個專案的 Workspace 設定禁止。",
-        "workspace_unreadable": "個人 token 暫時不能帶核准、定案、merge、分支和專案管理等權限：預設分支上的 Workspace 設定讀不到，所以照禁止處理。"
+        "workspace_unreadable": "個人 token 暫時不能帶核准、定案、merge、分支和專案管理等權限：預設分支上的 Workspace 設定讀不到或不合法，所以照禁止處理。"
       }
     },
     "create": {
@@ -691,7 +692,8 @@
       "title": "調整 token",
       "description": "改名，或在你擁有的權限內調整它的權限；類型不能改。",
       "done": "已儲存 token。",
-      "failed": "無法儲存 token。"
+      "failed": "無法儲存 token。",
+      "ineffective": "這些權限超出選定職責的上限，不會生效："
     },
     "revoke": {
       "open": "撤銷",
@@ -806,7 +808,8 @@
       "replaceSsh": "目前的金鑰立即失效。在 Git 主機註冊新的公鑰、重新驗證之前，同步和 merge 都會失敗。",
       "replaceToken": "目前的 token 立即停用。新的 token 不能用時，在換成可用的 token 並重新驗證之前，同步和 merge 都會失敗。",
       "replaceConfirm": "更換認證",
-      "expiresAtUtc": "{date}（UTC 00:00）"
+      "expiresAtUtc": "{date}（UTC 00:00）",
+      "replaceLocal": "目前的設定立即被取代，之後請重新驗證存取。"
     },
     "verify": {
       "title": "4. 驗證讀寫",

@@ -542,7 +542,8 @@
       "tokenExpiringTitle": "The HTTPS token of this project expires in {n} day | The HTTPS token of this project expires in {n} days",
       "tokenExpiredTitle": "The HTTPS token of this project has expired",
       "tokenExpiry": "Expiry date: {date}. Replace it with a new token in the connection settings before it stops working.",
-      "credentialsFailedArchived": "The project is archived, so the credential cannot be updated now. Unarchive the project first, then update the credential in the connection settings."
+      "credentialsFailedArchived": "The project is archived, so the credential cannot be updated now. Unarchive the project first, then update the credential in the connection settings.",
+      "credentialsFailedArchivedMember": "The Git credential stopped working. The project is archived, so nothing is written or merged until it is unarchived."
     }
   },
   "permissions": {
@@ -654,7 +655,7 @@
       "deniedBy": {
         "platform": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions: the platform settings forbid it.",
         "workspace": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions: the Workspace settings of this project forbid it.",
-        "workspace_unreadable": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions for now: the Workspace settings on the default branch cannot be read, so they are treated as forbidding it."
+        "workspace_unreadable": "Personal tokens cannot carry approve, finalize, merge, branch and project administration permissions for now: the Workspace settings on the default branch are unreadable or invalid, so they are treated as forbidding it."
       }
     },
     "create": {
@@ -691,7 +692,8 @@
       "title": "Adjust token",
       "description": "Rename it, or change its permissions within what you hold. Its type cannot change.",
       "done": "Saved the token.",
-      "failed": "Could not save the token."
+      "failed": "Could not save the token.",
+      "ineffective": "These permissions exceed what the chosen roles allow, so they have no effect:"
     },
     "revoke": {
       "open": "Revoke",
@@ -806,7 +808,8 @@
       "replaceSsh": "The current key stops working at once. Fetching and merging fail until the new public key is registered on the Git host and the access is checked again.",
       "replaceToken": "The current token stops being used at once. If the new one does not work, fetching and merging fail until the access is checked again with a working token.",
       "replaceConfirm": "Replace credential",
-      "expiresAtUtc": "{date} (00:00 UTC)"
+      "expiresAtUtc": "{date} (00:00 UTC)",
+      "replaceLocal": "The current setting is replaced at once. Check the access again afterwards."
     },
     "verify": {
       "title": "4. Check read and write",
