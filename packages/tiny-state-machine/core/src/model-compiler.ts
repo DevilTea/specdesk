@@ -1,5 +1,6 @@
-import type { CompositionConfig, Config, FSMConfig, FSMTransitionFilter, MemberEvent, MemberSignal, Route } from './config'
+import type { Assertion, CompositionConfig, Config, FSMConfig, FSMTransitionFilter, MemberEvent, MemberSignal, Route } from './config'
 import type { Diagnostic, DiagnosticCode } from './model-diagnostics'
+import { checkAssertionReferences, checkAssertionStructure } from './model-assertion-config'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
 import { errorDiagnostic, incompleteDiagnostic } from './model-diagnostics'
 
@@ -9,6 +10,7 @@ interface CompiledBase {
 	readonly eventNames: ReadonlySet<string>
 	readonly signalNames: ReadonlySet<string>
 	readonly hasFinal: boolean
+	readonly assertions: Readonly<Record<string, Assertion>> | undefined
 }
 
 export interface CompiledFSM extends CompiledBase {
@@ -142,6 +144,8 @@ function structure(value: unknown, path: Path, issue: Issue): void {
 		invalid(['kind'], 'Expected fsm or composition.')
 		return
 	}
+	if (Object.hasOwn(value, 'assertions'))
+		checkAssertionStructure(value.assertions, [...path, 'assertions'], (path, message) => issue('INVALID_ASSERTION', path, message))
 	const forbidden = kind === 'fsm' ? ['defs', 'members', 'events', 'routes', 'finalMembers'] : ['initial', 'states']
 	for (const key of forbidden) {
 		if (Object.hasOwn(value, key))
@@ -334,7 +338,7 @@ function compileFSM(config: FSMConfig, path: Path, issue: Issue, budget: EngineB
 		for (const signal of signals)
 			issue('UNMATCHED_SIGNAL_FILTER', [...path, 'emits', signal], 'Signal filter matches no declared transition.')
 	}
-	return { kind: 'fsm', id: config.id, path, initial: config.initial, states, emits, eventNames, signalNames: new Set(emits.keys()), hasFinal: [...states.values()].some(state => state.final) }
+	return { kind: 'fsm', id: config.id, path, assertions: config.assertions, initial: config.initial, states, emits, eventNames, signalNames: new Set(emits.keys()), hasFinal: [...states.values()].some(state => state.final) }
 }
 
 function compileComposition(config: CompositionConfig, declaration: Declaration, compiled: ReadonlyMap<Declaration, CompiledModel>, issue: Issue, budget: EngineBudget): CompiledComposition {
@@ -383,7 +387,7 @@ function compileComposition(config: CompositionConfig, declaration: Declaration,
 		else if (!member.hasFinal)
 			issue('INVALID_FINAL_CONTRACT', at, 'Final member has no completion contract.')
 	})
-	return { kind: 'composition', id: config.id, path, members, events, routes, emits, finalMembers: config.finalMembers, eventNames: new Set(events.keys()), signalNames: new Set(emits.keys()), hasFinal: config.finalMembers !== undefined }
+	return { kind: 'composition', id: config.id, path, assertions: config.assertions, members, events, routes, emits, finalMembers: config.finalMembers, eventNames: new Set(events.keys()), signalNames: new Set(emits.keys()), hasFinal: config.finalMembers !== undefined }
 }
 
 export function compileConfig(input: unknown, budget = new EngineBudget(10_000_000), maxDataNodes = 100_000): CompilationResult {
@@ -439,6 +443,7 @@ export function compileConfig(input: unknown, budget = new EngineBudget(10_000_0
 			const model = declaration.config.kind === 'fsm'
 				? compileFSM(declaration.config, declaration.path, issue, budget)
 				: compileComposition(declaration.config, declaration, compiled, issue, budget)
+			checkAssertionReferences(model, model.assertions, budget, (path, message) => issue('INVALID_ASSERTION', path, message))
 			compiled.set(declaration, model)
 		}
 		if (diagnostics.length)

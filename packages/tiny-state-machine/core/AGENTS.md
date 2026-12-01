@@ -7,6 +7,7 @@ This ESM-only, dependency-free package implements finite-state machines and recu
 - `index.ts` is the public typed facade; `config.ts` defines raw JSON-compatible Config shapes.
 - `model-compiler.ts` snapshots and compiles lexical declarations; `model-definition.ts` performs complete behavioral verification, owns genuine Definition identity and reachable indices, and exposes diagnostics/statistics.
 - `model-factorization.ts` contains private exact dependency partitions and explicit/factorized reachable indices. Preserve complete verification, shared budgets, ordered lazy queries, and conservative BFS fallback; do not introduce a second scheduler.
+- `model-assertion-config.ts` validates declarative assertion shapes and lexical references; `model-assertions.ts` checks named obligations over genuine verified declarations with an independent analysis ledger. Never enforce an assertion as a runtime guard or bypass genuine-definition validation.
 - `model-budget.ts` provides shared work/depth limits; `model-diagnostics.ts` defines stable diagnostic codes.
 - `model-engine.ts` is the single pure macrostep evaluator. `model-graph.ts` provides verified graph queries, `model-runtime.ts` manages execution/observers/lifecycle, and `model-types.ts` derives consumer types. Compiled models and registries are private.
 - `schema.json` is the sole published recursive structural schema; maintain Ajv/fast-check parity with the compiler. References and behavior are checked by `define`, not by JSON Schema.
