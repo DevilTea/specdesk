@@ -1,0 +1,89 @@
+import { diagnostics } from '../logging/diagnostics'
+import { AuditQueryError } from '../platform/accounts/audit'
+import { AccountError } from '../platform/accounts/service'
+import { APPROVAL_ERROR_HTTP_STATUS, ApprovalError } from '../platform/change-sets/approvals'
+import { MERGE_ERROR_HTTP_STATUS, MergeError } from '../platform/change-sets/merge'
+import { CHANGE_SET_ERROR_HTTP_STATUS, ChangeSetError } from '../platform/change-sets/store'
+import { PROJECT_ERROR_HTTP_STATUS, ProjectError } from '../platform/projects/service'
+import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projects/state'
+import { TOKEN_ERROR_HTTP_STATUS, TokenError } from '../platform/projects/tokens'
+import { REPOSITORY_ERROR_HTTP_STATUS, RepositoryError } from '../platform/repositories/store'
+import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS, WorkspaceSettingsError } from '../platform/workspace/settings'
+import { auditQueryErrorBody } from './audit-http'
+
+/**
+ * 專案服務的錯誤轉成回應的 body（HTTP 的 `/api/projects/:slug/*` 和 P0-17 的 MCP 工具共用）：同一個錯誤在兩個介面得到同一個
+ * `code`、`message` 和 `diagnostics`，HTTP 另外用 `status` 當狀態碼。不認得的錯誤回傳 undefined，由呼叫端處理（HTTP 往外丟）。
+ */
+export type ProjectErrorReply = Readonly<{ status: number; body: Readonly<Record<string, unknown>> }>
+
+export function projectErrorReply(error: unknown): ProjectErrorReply | undefined {
+	if (error instanceof RepositoryError) {
+		// G0 的錯誤（P0-09）：連線失敗時只帶分類，不帶 git 的原始輸出（D205：減少能拿來探測內網的資訊）；已經遮掉機密的
+		// 輸出只寫進伺服器的 log。
+		const status = REPOSITORY_ERROR_HTTP_STATUS[error.code] ?? 400
+		if (error.detail !== undefined) diagnostics.warn(`specdesk: ${error.code} (${error.failure ?? 'unknown'}): ${error.detail}`)
+		return {
+			status,
+			body: {
+				status: status === 409 ? 'blocked' : 'invalid',
+				code: error.code,
+				message: error.message,
+				...(error.failure !== undefined ? { failure: error.failure } : {}),
+				diagnostics: [{ code: error.code, path: '/', message: error.message }],
+			},
+		}
+	}
+	if (error instanceof ProjectStateError) {
+		const status = PROJECT_STATE_HTTP_STATUS[error.code]
+		return { status, body: { status: 'blocked', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (error instanceof AuditQueryError) return { status: 400, body: auditQueryErrorBody(error) }
+	if (error instanceof AccountError && error.code === 'account.not_found')
+		return { status: 404, body: { status: 'invalid', code: 'project.account_not_found', message: error.message, diagnostics: [{ code: 'project.account_not_found', path: '/account', message: error.message }] } }
+	if (error instanceof ChangeSetError) {
+		// 變更集（P0-11）的錯誤：git 的輸出已經寫進 log，不進回應。
+		const status = CHANGE_SET_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (error instanceof WorkspaceSettingsError) {
+		// Workspace 設定（P0-15）：不合法的設定帶每一項的診斷。
+		const status = WORKSPACE_SETTINGS_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (error instanceof ApprovalError) {
+		// 核准（P0-12）的錯誤。
+		const status = APPROVAL_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 403 || status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (error instanceof MergeError) {
+		// merge（P0-13）的錯誤：限制沒有通過時帶每一項的診斷；push、fetch 失敗只帶分類（D205），git 的輸出已經寫進 log。
+		const status = MERGE_ERROR_HTTP_STATUS[error.code]
+		return {
+			status,
+			body: {
+				status: status === 403 || status === 409 ? 'blocked' : 'invalid',
+				code: error.code,
+				message: error.message,
+				...(error.failure !== undefined ? { failure: error.failure } : {}),
+				diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }],
+			},
+		}
+	}
+	if (error instanceof TokenError) {
+		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400
+		return { status, body: { status: status === 403 ? 'blocked' : status === 404 ? 'not_found' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (!(error instanceof ProjectError)) return undefined
+	const status = PROJECT_ERROR_HTTP_STATUS[error.code] ?? 400
+	return {
+		status,
+		body: {
+			status: status === 403 || status === 409 ? 'blocked' : status === 404 ? 'not_found' : 'invalid',
+			code: error.code,
+			...(error.code === 'auth.scope_denied' ? { requiredKeys: error.requiredKeys } : {}),
+			message: error.message,
+			diagnostics: [{ code: error.code, path: '/', message: error.message }],
+		},
+	}
+}

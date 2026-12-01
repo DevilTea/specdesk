@@ -34,7 +34,7 @@ import { diagnostics } from '../../logging/diagnostics'
  * P0-07：
  * - bearer token 一律是平台資料庫裡的專案 token（`src/platform/projects/tokens.ts`，22 §1.2），由 `tokens` 驗證；
  *   名冊不再發 token，也不再接受名冊的 token（包括 Agent 成員的 token，P0-06 的過渡期例外跟著移除）。
- * - 名冊只剩**最少的過渡期部分**（P0-17、P0-18 依 RFC 重建路由和 Workbench 之後移除）：名冊的人類成員連結到平台帳號
+ * - 名冊只剩**最少的過渡期部分**（P0-18 依 RFC 重建路由和 Workbench 之後移除；P0-17 起 MCP 不經過這裡）：名冊的人類成員連結到平台帳號
  *   時，cookie session 在過渡期路由上多拿那些名冊 key（`project-members.ts`）；名冊的成員管理（Workbench 的成員頁、
  *   `specdesk member`、`specdesk access copy`）。名冊的 Agent 成員沒有任何憑證，不再能驗證成任何身分。
  * - token 的名冊 key 從它這次請求有效的專案權限推出來（`transitional-keys.ts`）；開著的事件串流和編輯租約用記住的

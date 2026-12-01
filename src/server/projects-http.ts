@@ -1,25 +1,18 @@
 import { getQuery, getRouterParam, readBody, setResponseHeader, setResponseStatus, type H3Event } from 'h3'
 import { z } from 'zod'
 
-import { diagnostics } from '../logging/diagnostics'
-import { AuditQueryError } from '../platform/accounts/audit'
 import { AccountError, type AccountService } from '../platform/accounts/service'
-import { APPROVAL_ERROR_HTTP_STATUS, ApprovalError } from '../platform/change-sets/approvals'
-import { MERGE_ERROR_HTTP_STATUS, MergeError } from '../platform/change-sets/merge'
-import { CHANGE_SET_ERROR_HTTP_STATUS, ChangeSetError } from '../platform/change-sets/store'
 import { PROJECT_PERMISSION_KEYS, ROLE_TEMPLATES } from '../platform/projects/permissions'
-import { PROJECT_ERROR_HTTP_STATUS, ProjectError, type ProjectActor, type ProjectService } from '../platform/projects/service'
-import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projects/state'
-import { DAY_MS, TOKEN_ERROR_HTTP_STATUS, TokenError, type TokenService } from '../platform/projects/tokens'
+import type { ProjectActor, ProjectService } from '../platform/projects/service'
+import { DAY_MS, type TokenService } from '../platform/projects/tokens'
 import { getTokenService } from './platform-tokens'
-import { REPOSITORY_ERROR_HTTP_STATUS, RepositoryError } from '../platform/repositories/store'
-import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS, WorkspaceSettingsError } from '../platform/workspace/settings'
 import { requestPrincipal } from './access/http'
-import { auditQueryErrorBody, parseAuditQuery } from './audit-http'
+import { parseAuditQuery } from './audit-http'
 import { parseHttpPayload } from './authoring-http'
 import { parseIsoInstant } from './iso-instant'
 import { getAccountService } from './platform-accounts'
 import { getProjectService } from './platform-projects'
+import { projectErrorReply } from './project-error-body'
 import type { ProjectLifecycle } from './projects/lifecycle'
 import { getServerRuntime, peekServerRuntime } from './runtime'
 
@@ -103,66 +96,11 @@ function respond(event: H3Event, status: number, body: unknown) {
 	return body
 }
 
+/** 服務的錯誤轉成 JSON 回應（`project-error-body.ts`，MCP 的工具用同一份對應）；不認得的錯誤往外丟。 */
 function errorResponse(event: H3Event, error: unknown) {
-	if (error instanceof RepositoryError) {
-		// G0 的錯誤（P0-09）：連線失敗時只帶分類，不帶 git 的原始輸出（D205：減少能拿來探測內網的資訊）；已經遮掉機密的
-		// 輸出只寫進伺服器的 log。
-		const status = REPOSITORY_ERROR_HTTP_STATUS[error.code] ?? 400
-		if (error.detail !== undefined) diagnostics.warn(`specdesk: ${error.code} (${error.failure ?? 'unknown'}): ${error.detail}`)
-		return respond(event, status, {
-			status: status === 409 ? 'blocked' : 'invalid',
-			code: error.code,
-			message: error.message,
-			...(error.failure !== undefined ? { failure: error.failure } : {}),
-			diagnostics: [{ code: error.code, path: '/', message: error.message }],
-		})
-	}
-	if (error instanceof ProjectStateError) {
-		const status = PROJECT_STATE_HTTP_STATUS[error.code]
-		return respond(event, status, { status: 'blocked', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
-	}
-	if (error instanceof AuditQueryError) return respond(event, 400, auditQueryErrorBody(error))
-	if (error instanceof AccountError && error.code === 'account.not_found')
-		return respond(event, 404, { status: 'invalid', code: 'project.account_not_found', message: error.message, diagnostics: [{ code: 'project.account_not_found', path: '/account', message: error.message }] })
-	if (error instanceof ChangeSetError) {
-		// 變更集（P0-11）的錯誤：git 的輸出已經寫進 log，不進回應。
-		const status = CHANGE_SET_ERROR_HTTP_STATUS[error.code]
-		return respond(event, status, { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
-	}
-	if (error instanceof WorkspaceSettingsError) {
-		// Workspace 設定（P0-15）：不合法的設定帶每一項的診斷。
-		const status = WORKSPACE_SETTINGS_ERROR_HTTP_STATUS[error.code]
-		return respond(event, status, { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }] })
-	}
-	if (error instanceof ApprovalError) {
-		// 核准（P0-12）的錯誤。
-		const status = APPROVAL_ERROR_HTTP_STATUS[error.code]
-		return respond(event, status, { status: status === 404 ? 'not_found' : status === 403 || status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
-	}
-	if (error instanceof MergeError) {
-		// merge（P0-13）的錯誤：限制沒有通過時帶每一項的診斷；push、fetch 失敗只帶分類（D205），git 的輸出已經寫進 log。
-		const status = MERGE_ERROR_HTTP_STATUS[error.code]
-		return respond(event, status, {
-			status: status === 403 || status === 409 ? 'blocked' : 'invalid',
-			code: error.code,
-			message: error.message,
-			...(error.failure !== undefined ? { failure: error.failure } : {}),
-			diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }],
-		})
-	}
-	if (error instanceof TokenError) {
-		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400
-		return respond(event, status, { status: status === 403 ? 'blocked' : status === 404 ? 'not_found' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] })
-	}
-	if (!(error instanceof ProjectError)) throw error
-	const status = PROJECT_ERROR_HTTP_STATUS[error.code] ?? 400
-	return respond(event, status, {
-		status: status === 403 || status === 409 ? 'blocked' : status === 404 ? 'not_found' : 'invalid',
-		code: error.code,
-		...(error.code === 'auth.scope_denied' ? { requiredKeys: error.requiredKeys } : {}),
-		message: error.message,
-		diagnostics: [{ code: error.code, path: '/', message: error.message }],
-	})
+	const reply = projectErrorReply(error)
+	if (!reply) throw error
+	return respond(event, reply.status, reply.body)
 }
 
 /**

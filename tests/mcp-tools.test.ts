@@ -1,0 +1,121 @@
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+
+import { createSpecdeskMcpHttpHandler, mcpAuthInfo } from '../src/mcp/server'
+import { MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from '../src/mcp/tools'
+import { AGENT_TOKEN_UNGRANTABLE_KEYS } from '../src/platform/projects/permissions'
+import type { OptionalModule } from '../src/platform/workspace/settings'
+
+// 驗收依據：24 §1（依權限列出工具 D122、依模組列出工具 D46；核准和 merge 不提供 MCP 工具）、22 §1.2（Agent token 拿不到的權限）、
+// 29 §8（各狀態開放的介面）、D223（寫入和變更集操作的工具一律帶變更集 ID）。
+
+function context(overrides: Partial<Readonly<{ permissions: readonly string[]; modules: readonly OptionalModule[]; archived: boolean; credentialsFailed: boolean; phase: 'uninitialized' | 'ready' }>> = {}): McpCallContext {
+	const permissions = (overrides.permissions ?? ['config.write']) as McpCallContext['identity']['permissions']
+	return {
+		projectId: 'project-1',
+		slug: 'demo',
+		actor: { kind: 'account', accountId: 'account-1', via: { tokenId: 'token-1', projectId: 'project-1', permissions } },
+		identity: { tokenId: 'token-1', type: 'agent', name: 'Agent', projectId: 'project-1', account: { id: 'account-1', username: 'mei', displayName: 'Mei' }, roleIds: null, memberRoleIds: [], permissions, expiresAt: Date.now() + 60_000 },
+		state: { phase: overrides.phase ?? 'ready', archived: overrides.archived ?? false, credentialsFailed: overrides.credentialsFailed ?? false, deleted: false },
+		modules: overrides.modules ?? [],
+	}
+}
+
+/** UI 模組的工具（第 0 階段還沒有，測試用的合成工具）。 */
+const uiTool: McpTool = {
+	name: 'list_views',
+	title: 'List views',
+	description: 'test',
+	module: 'ui',
+	operation: 'content.read',
+	listing: 'everyone',
+	readOnly: true,
+	input: z.object({}).strict(),
+	run: async () => ({ views: [] }),
+}
+
+const services = {} as McpServices
+
+describe('the MCP tool catalog (P0-17)', () => {
+	it('names every tool once, and offers nothing an Agent token may never do (22 §1.2, §2)', () => {
+		const names = MCP_TOOLS.map(item => item.name)
+		expect(new Set(names).size).toBe(names.length)
+		for (const definition of MCP_TOOLS) {
+			expect(AGENT_TOKEN_UNGRANTABLE_KEYS as readonly string[], definition.name).not.toContain(definition.listing)
+			expect(['changeset.approve', 'changeset.merge', 'branch.merge', 'branch.create', 'release.tag', 'thread.finalize', 'project.admin', 'project.setup']).not.toContain(definition.operation)
+		}
+	})
+
+	it('takes a changeSetId on every tool that acts on a change set; there is no default change set (D223)', () => {
+		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings'])
+		for (const definition of MCP_TOOLS) {
+			const shape = definition.input.shape as Record<string, z.ZodType>
+			if (projectWide.has(definition.name)) expect(Object.hasOwn(shape, 'changeSetId'), definition.name).toBe(false)
+			else expect(definition.input.safeParse({}).success, definition.name).toBe(false)
+			if (!projectWide.has(definition.name)) expect(Object.hasOwn(shape, 'changeSetId'), definition.name).toBe(true)
+		}
+	})
+
+	it('lists a write tool only with its permission, and the change set tools only with some write permission (D122)', () => {
+		const byName = (name: string) => MCP_TOOLS.find(item => item.name === name)!
+		expect(toolListed(byName('update_workspace_settings'), context({ permissions: ['config.write'] }))).toBe(true)
+		expect(toolListed(byName('update_workspace_settings'), context({ permissions: ['ui.write'] }))).toBe(false)
+		expect(toolListed(byName('open_change_set'), context({ permissions: ['ui.write'] }))).toBe(true)
+		expect(toolListed(byName('open_change_set'), context({ permissions: [] }))).toBe(false)
+		expect(toolListed(byName('get_identity'), context({ permissions: [] }))).toBe(true)
+		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
+		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
+	})
+
+	it('lists only reading tools while the project is archived or its credentials failed, and refuses the rest with the state code (29 §8)', () => {
+		for (const [overrides, code] of [[{ archived: true }, 'project.archived'], [{ credentialsFailed: true }, 'project.credentials_invalid']] as const) {
+			const listed = MCP_TOOLS.filter(item => toolListed(item, context(overrides))).map(item => item.name)
+			expect(listed).toEqual(MCP_TOOLS.filter(item => item.readOnly && item.operation !== 'changeset.manage').map(item => item.name))
+			expect(toolCallRefusal(MCP_TOOLS.find(item => item.name === 'open_change_set')!, context(overrides))).toMatchObject({ code })
+		}
+		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）。
+		expect(MCP_TOOLS.filter(item => !toolListed(item, context({ phase: 'uninitialized' }))).map(item => item.name)).toEqual([])
+	})
+
+	it('hides the tools of a module that is not enabled and refuses a call to them with a code (D46, D82)', async () => {
+		expect(toolListed(uiTool, context())).toBe(false)
+		expect(toolCallRefusal(uiTool, context())).toMatchObject({ code: 'workspace.module_disabled' })
+		expect(toolListed(uiTool, context({ modules: ['ui'] }))).toBe(true)
+
+		const handler = createSpecdeskMcpHttpHandler(services, [...MCP_TOOLS, uiTool])
+		const connect = async (call: McpCallContext) => {
+			const client = new Client({ name: 'specdesk-mcp-tools-test', version: '1.0.0' }, { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 2_000 } } })
+			await client.connect(new StreamableHTTPClientTransport(new URL('http://specdesk.test/projects/demo/mcp'), {
+				fetch: async (input, init) => {
+					const request = new Request(input, init)
+					const body = await request.clone().text()
+					let requestedTool: string | undefined
+					try {
+						const message = JSON.parse(body) as { method?: string; params?: { name?: string } }
+						if (message.method === 'tools/call') requestedTool = message.params?.name
+					}
+					catch { /* 沒有 body */ }
+					return handler.fetch(request, { authInfo: mcpAuthInfo({ context: call, ...(requestedTool ? { requestedTool } : {}) }) })
+				},
+			}))
+			return client
+		}
+		const disabled = await connect(context())
+		try {
+			expect((await disabled.listTools()).tools.map(item => item.name)).not.toContain('list_views')
+			const refused = await disabled.callTool({ name: 'list_views', arguments: {} })
+			expect(refused).toMatchObject({ isError: true, structuredContent: { code: 'workspace.module_disabled' } })
+		}
+		finally { await disabled.close() }
+		const enabled = await connect(context({ modules: ['ui'] }))
+		try {
+			expect((await enabled.listTools()).tools.map(item => item.name)).toContain('list_views')
+			expect(await enabled.callTool({ name: 'list_views', arguments: {} })).toMatchObject({ structuredContent: { views: [] } })
+		}
+		finally { await enabled.close() }
+		// 沒有驗證過的請求一律 401（不會不經驗證碰到工具）。
+		expect((await handler.fetch(new Request('http://specdesk.test/projects/demo/mcp', { method: 'POST', body: '{}' }))).status).toBe(401)
+		await handler.close()
+	})
+})

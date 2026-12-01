@@ -113,7 +113,7 @@ try {
 			PORT: String(port),
 			NITRO_HOST: host,
 			NITRO_PORT: String(port),
-			// 還沒有依專案區分的路由（P0-17 之前）服務的專案；伺服器啟動時它還不存在，G0 之後才可以用。
+			// 還沒有依專案區分的過渡期路由（P0-18 之前）服務的專案；伺服器啟動時它還不存在，G0 之後才可以用。
 			SPECDESK_DEV_PROJECT: 'smoke',
 			// 平台設定的對外網址（P0-03）：直接啟動的伺服器也接受這個 origin。
 			SPECDESK_PUBLIC_URL: 'https://specdesk-env.test',
@@ -161,17 +161,20 @@ try {
 	const foreignToken = await createTokenFor('smoke-agent', 'smoke-other', 'agent')
 	const mcpInit = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } } })
 	const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
-	const anonymousMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: mcpHeaders, body: mcpInit })
+	const anonymousMcp = await fetch(`http://${host}:${port}/projects/smoke/mcp`, { method: 'POST', headers: mcpHeaders, body: mcpInit })
 	if (anonymousMcp.status !== 401 || anonymousMcp.headers.get('www-authenticate') !== 'Bearer realm="specdesk"')
 		throw new Error(`/mcp without a token returned HTTP ${anonymousMcp.status}, expected 401 with WWW-Authenticate.`)
-	const foreignMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, authorization: `Bearer ${foreignToken}` }, body: mcpInit })
+	const foreignMcp = await fetch(`http://${host}:${port}/projects/smoke/mcp`, { method: 'POST', headers: { ...mcpHeaders, authorization: `Bearer ${foreignToken}` }, body: mcpInit })
 	if (foreignMcp.status !== 401 || !(await foreignMcp.json()).message?.includes('belongs to another project'))
 		throw new Error(`/mcp with another project's token returned HTTP ${foreignMcp.status}, expected 401 naming another project.`)
-	const tokenMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...auth }, body: mcpInit })
+	const tokenMcp = await fetch(`http://${host}:${port}/projects/smoke/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...auth }, body: mcpInit })
 	if (tokenMcp.status !== 200) throw new Error(`/mcp with a project token returned HTTP ${tokenMcp.status}.`)
 	// MCP 只接受 Bearer token（D186）：session cookie 不算。
-	const cookieMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, cookie: sessions.get('smoke-agent'), origin: `http://${host}:${port}` }, body: mcpInit })
+	const cookieMcp = await fetch(`http://${host}:${port}/projects/smoke/mcp`, { method: 'POST', headers: { ...mcpHeaders, cookie: sessions.get('smoke-agent'), origin: `http://${host}:${port}` }, body: mcpInit })
 	if (cookieMcp.status !== 401) throw new Error(`/mcp with only a session cookie returned HTTP ${cookieMcp.status}, expected 401.`)
+	// 過渡期的 /mcp 移除了（P0-17），回 404 指向依專案的端點。
+	const removedMcp = await fetch(`http://${host}:${port}/mcp`, { method: 'POST', headers: { ...mcpHeaders, ...auth }, body: mcpInit })
+	if (removedMcp.status !== 404 || (await removedMcp.json()).code !== 'request.not_found') throw new Error(`The removed /mcp returned HTTP ${removedMcp.status}, expected 404 request.not_found.`)
 	if (serverOutput.includes(token)) throw new Error('The server printed a project token.')
 	const wellKnown = await fetch(`http://${host}:${port}/.well-known/oauth-authorization-server`)
 	if (wellKnown.status !== 404 || !wellKnown.headers.get('content-type')?.includes('application/json'))
@@ -183,7 +186,7 @@ try {
 	if (body.resource?.schemaVersion !== specdeskWorkspaceSchemaVersion || body.inspection?.state !== 'current')
 		throw new Error(`The project's Workspace route returned an unexpected body: ${JSON.stringify(body)}`)
 
-	console.log(`Nitro smoke passed: health, a project created and connected to a local bare repository through G0 over HTTP (verify, clone, an empty repository and a bound repository refused, an SSH key with only its public key shown), 401 without a token, for another project's token and for a session cookie on /mcp, a project token created in the Workbench session on /api and /mcp, and the project's Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
+	console.log(`Nitro smoke passed: health, a project created and connected to a local bare repository through G0 over HTTP (verify, clone, an empty repository and a bound repository refused, an SSH key with only its public key shown), 401 without a token, for another project's token and for a session cookie on /projects/smoke/mcp, a project token created in the Workbench session on /api and the project MCP endpoint, the removed /mcp answering 404, and the project's Workspace API against schemaVersion ${specdeskWorkspaceSchemaVersion}.`)
 
 	await smokeAccessPresets(specdeskCli)
 
@@ -321,7 +324,7 @@ async function smokeLoopbackOnlyCli() {
 			['GET', '/api/health', { host: `localhost:${port}` }, 200],
 			['GET', '/api/health', { host: `rebind.attacker.test:${port}` }, 421],
 			['GET', asset ?? '/_nuxt/missing.js', { host: `rebind.attacker.test:${port}` }, 421],
-			['POST', '/mcp', { 'host': `rebind.attacker.test:${port}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, 421],
+			['POST', '/projects/smoke/mcp', { 'host': `rebind.attacker.test:${port}`, 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' }, 421],
 			// 原本用 POST /api/resources/list，它隨後續階段的程式碼移出版控（D188）；改用留下的寫入路由
 			// PUT /api/access-presets。Agent token 通過 gate 後由路由以 auth.scope_denied 拒絕（presets.manage 對應專案管理，Agent token 拿不到）。
 			['PUT', '/api/access-presets', { 'content-type': 'application/json', 'origin': 'https://attacker.test' }, 403],
@@ -457,17 +460,17 @@ async function smokeConfiguredOrigins() {
 				throw new Error(`${method} ${path} through ${target} ${JSON.stringify(headers)} returned HTTP ${response.status}, expected ${expected}${expectedCode ? ` ${expectedCode}` : ''}: ${response.body}`)
 		}
 
-		// /mcp streams its event-stream answer through the proxy. (`GET /api/events` is not built
+		// The project MCP endpoint streams its event-stream answer through the proxy. (`GET /api/events` is not built
 		// yet, issue #69; the MCP stream is the server-sent event stream that exists today.)
 		const mcpInit = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke-origins', version: '1' } } })
 		const mcpHeaders = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...bearer }
 		for (const target of [lanOrigin, secureOrigin]) {
-			const mcp = await viaProxy(target, 'POST', '/mcp', { ...mcpHeaders, origin: target }, mcpInit)
+			const mcp = await viaProxy(target, 'POST', '/projects/smoke/mcp', { ...mcpHeaders, origin: target }, mcpInit)
 			const payload = mcp.headers['content-type']?.includes('text/event-stream')
 				? mcp.body.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).at(-1)
 				: undefined
 			if (mcp.status !== 200 || !payload || !JSON.parse(payload).result?.serverInfo)
-				throw new Error(`/mcp through ${target} did not stream an initialize answer (HTTP ${mcp.status}, ${mcp.headers['content-type']}): ${mcp.body}`)
+				throw new Error(`/projects/smoke/mcp through ${target} did not stream an initialize answer (HTTP ${mcp.status}, ${mcp.headers['content-type']}): ${mcp.body}`)
 		}
 
 		// The LAN origin: the first platform administrator, created by the CLI while the server runs (D193), sets a

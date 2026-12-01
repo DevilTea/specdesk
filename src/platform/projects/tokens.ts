@@ -780,7 +780,7 @@ export class TokenService {
 	}
 
 	/**
-	 * 這個 token 的 Agent 該拿到的撰寫指引（22 §1.1、D179，給 P0-17 的 MCP）：限定職責的 Agent token 只有那些職責的指引，
+	 * 這個 token 的 Agent 該拿到的撰寫指引（22 §1.1、D179，MCP 的 `get_identity`，P0-17）：限定職責的 Agent token 只有那些職責的指引，
 	 * 否則是擁有者目前全部職責的指引。指引只是軟約束，硬限制是權限本身。
 	 */
 	async authoringGuidance(identity: TokenIdentity): Promise<readonly Readonly<{ roleId: string; name: string; guidance: string }>[]> {

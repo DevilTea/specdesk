@@ -9,7 +9,7 @@
  * - 職責是一組權限 key，成員可以同時擁有多個職責，實際權限是聯集（{@link unionOfPermissions}）。
  *
  * 這裡的 key 和 uiux 沿用的名冊 key（`src/application/access/keys.ts`，例如 `workspace.read`）是兩套：
- * 名冊 key 只剩過渡期的路由使用，P0-07（token）和 P0-17（MCP）依這裡的 key 重建之後移除。
+ * 名冊 key 只剩過渡期的路由使用（P0-17 起 MCP 已經直接用這裡的 key），P0-18 依專案區分其餘的路由之後移除。
  */
 
 /** 內容分類的 ID（D130），依 22 §1.1 表格的順序。 */

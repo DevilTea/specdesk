@@ -25,9 +25,8 @@ import {
 	type ScopeDenied,
 } from '../src/application/access/policy'
 import { MEMBER_KINDS, type MemberPrincipal, type Principal, type SystemPrincipal } from '../src/application/access/principal'
-import { specdeskMcpInstructions } from '../src/mcp/server'
 import { createWorkspaceApplicationSession } from '../src/application/services/workspace-session'
-import { connectMcp, presetKeys, scoped, testMember } from './support/access'
+import { presetKeys, scoped, testMember } from './support/access'
 import { createCurrentWorkspace, openTestPersistence } from './support/workspace-layout'
 
 const VIEW_ID = '11111111-1111-4111-8111-111111111111'
@@ -397,34 +396,6 @@ describe('authorization in the shared application layer', () => {
 		expect(scoped(ctx.app, testMember({ preset: 'editor' })).forceReleaseLease({ kind: 'view', key: VIEW_ID })).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['locks.force-release'] })
 		// Reads need only `workspace.read`, which every role holds.
 		expect((await viewer.readPointResource('workspace', 'workspace'))?.kind).toBe('workspace')
-	})
-
-	it('tells the agent its identity, label and effective keys in the per-request instructions (Clause 01a11485-f6ea)', async () => {
-		const ctx = await fixture()
-		const mcp = await connectMcp(ctx.app, testMember({ nickname: 'claude-wt-a', kind: 'agent', preset: 'editor', credential: 'token' }))
-		try {
-			const instructions = mcp.client.getInstructions() ?? ''
-			const editorKeys = presetKeys('editor', 'agent')
-			expect(instructions.startsWith(`Authenticated as claude-wt-a (agent, Editor). Your effective permission keys: ${editorKeys.join(', ')}.`)).toBe(true)
-			expect(editorKeys).not.toContain('reviews.resolve')
-			expect(instructions).not.toMatch(/\brole\b/u)
-			expect(instructions).toContain('requiredKeys')
-			expect(instructions).toContain('acquire_lock')
-			expect(instructions).toContain('release_lock')
-		}
-		finally { await mcp.close() }
-	})
-
-	it('names Custom for a key set no preset matches, and lists only the keys a bearer Token makes effective', () => {
-		const translator = testMember({ nickname: 'tina', kind: 'agent', credential: 'token', keys: ['workspace.read', 'reviews.write', 'locales.write'] })
-		expect(specdeskMcpInstructions(translator).startsWith('Authenticated as tina (agent, Custom). Your effective permission keys: workspace.read, reviews.write, locales.write.')).toBe(true)
-		// A human Owner's Token: labeled Owner from the stored keys, but humanOnly keys take effect only on a cookie session.
-		const owner = testMember({ nickname: 'mei', kind: 'human', preset: 'owner', credential: 'token' })
-		const listed = /Your effective permission keys: (.+?)\. Tools/u.exec(specdeskMcpInstructions(owner))![1]!.split(', ')
-		expect(specdeskMcpInstructions(owner).startsWith('Authenticated as mei (human, Owner).')).toBe(true)
-		expect(listed).toEqual(PERMISSION_KEYS.filter(key => !HUMAN_ONLY_PERMISSION_KEYS.includes(key)))
-		const none = testMember({ nickname: 'nobody', kind: 'human', credential: 'token', keys: [] })
-		expect(specdeskMcpInstructions(none).startsWith('Authenticated as nobody (human, Custom). Your effective permission keys: none.')).toBe(true)
 	})
 })
 

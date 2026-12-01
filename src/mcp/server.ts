@@ -1,216 +1,140 @@
-import { McpServer, ProtocolError, ProtocolErrorCode, ResourceNotFoundError, createMcpHandler, type AuthInfo, type McpHttpHandler, type ReadResourceResult } from '@modelcontextprotocol/server'
+import { McpServer, createMcpHandler, type AuthInfo, type CallToolResult, type McpHttpHandler } from '@modelcontextprotocol/server'
 import packageJson from '../../package.json' with { type: 'json' }
-import { z } from 'zod'
 
-import type { WorkspaceApplicationSession } from '../application/services/workspace-session'
-import { writeKeyForKind } from '../application/access/keys'
-import { LOCKABLE_KINDS, MAX_ACQUIRE_RESOURCES, type LeaseManager } from '../application/access/leases'
-import { memberLabelName } from '../application/access/labels'
-import type { Principal } from '../application/access/principal'
-import { effectiveKeys, type AccessOperation } from '../application/access/policy'
-import { createScopedWorkspaceSession, type ScopedWorkspaceSession, type ScopedWriteGuard } from '../application/access/scoped-session'
+import { diagnostics } from '../logging/diagnostics'
 import { isPersistenceBusyError, persistenceBusyResult } from '../persistence/busy'
-import { projectAllows, type ProjectStateFlags } from '../platform/projects/state'
-import { parsePointResourceUri, pointResourceUri } from './resource-uri'
+import { projectErrorReply } from '../server/project-error-body'
+import { MCP_TOOLS, toolCallRefusal, toolListed, type McpCallContext, type McpServices, type McpTool } from './tools'
 
-/*
- * MCP 伺服器骨架。View、Flow、Review、Locale、Asset、Product Kit、證據、交接匯出和需求覆蓋的
- * Tool 與 Resource 隨後續階段的程式碼移出版控（D188）；留下 Workspace manifest 的 Resource 和
- * 編輯租約的 Tool，P0-17 依 RFC 重建。
+/**
+ * 依專案的 MCP 伺服器（P0-17；24 §1、29 §1、§3、§8；D46、D117、D122、D186、D223）。端點是 `/projects/<slug>/mcp`
+ * （`server/routes/projects/[slug]/mcp.ts`），驗證在存取守衛（`src/server/access/http.ts`），請求的處理在
+ * `src/server/mcp-http.ts`。
  *
- * P0-06：只列專案目前的狀態開放的工具（29 §8）：例如封存中的專案只列讀取的 Resource，租約的 Tool 不出現。
- * 「設定中」的專案在路由就回應「尚未設定」（`server/routes/mcp.ts`），不會到這裡。
+ * - **沒有 session**（D223）：2026-07-28 版的協定每次呼叫是獨立的請求，SDK 的 `createMcpHandler` 每個請求呼叫一次
+ *   factory；2025 年版的 client 走 SDK 的 stateless fallback。所以 token、權限、專案狀態和模組每次呼叫都重新判斷，撤銷的
+ *   token 下一次呼叫就失敗。
+ * - **工具清單**：每個請求只登記這次列出的工具（`toolListed`），再加上這次呼叫的那一個（`requestedTool`）：呼叫沒有列出的
+ *   工具時得到有代碼的拒絕，不是 `Method not found`。
+ * - **結果**：成功時 `structuredContent` 是和 HTTP 回應一樣的 body；服務的錯誤是 `isError` 的結果，`structuredContent`
+ *   和 HTTP 的錯誤 body 相同（`project-error-body.ts`）；輸入不合法是 `malformed_payload`（和 HTTP 的 `parseHttpPayload` 一樣）。
  */
 
-const leaseResourcesSchema = z.array(z.object({
-	kind: z.enum(LOCKABLE_KINDS),
-	key: z.string().min(1),
-}).strict()).min(1).max(MAX_ACQUIRE_RESOURCES)
+/** `authInfo.extra` 裡放請求內容的 key。 */
+export const MCP_CALL_AUTH_INFO_KEY = 'specdeskMcpCall'
 
-const acquireLockSchema = z.object({ resources: leaseResourcesSchema }).strict()
-const releaseLockSchema = z.object({ resources: leaseResourcesSchema.optional() }).strict()
+/** 路由交給 factory 的內容：身分、專案狀態和模組，以及這次 `tools/call` 呼叫的工具名稱。 */
+export type McpRequest = Readonly<{ context: McpCallContext; requestedTool?: string }>
 
-export const LEASE_RECIPE = 'Edit leases: acquire_lock takes (or renews) a 5-minute lease on each resource you name; another agent asking for it gets status "locked" (resource.locked) with your nickname and expiry. Call acquire_lock again as a heartbeat before a long pause, and finish with release_lock and no arguments. Leases never replace expectedRevision: a conflict still means re-read.'
-
-/**
- * Per-request server instructions (Clause 01a11485-f6ea-7918-bd58-0cdca6d0c432): the Agent learns
- * its identity, label and effective permission keys without a new tool (Discussion #140, decision
- * 12). The keys are the ones that take effect on this credential (`effectiveKeys`), so a bearer
- * Token never lists a `humanOnly` key. P0-07：MCP 只接受專案的 token（D186）；Agent token 和個人 token 都不帶 humanOnly 的
- * 過渡期 key，Agent token 另外永遠拿不到不能授予 Agent token 的專案權限（22 §1.2）。
- */
-export function specdeskMcpInstructions(principal: Principal): string {
-	const keys = effectiveKeys(principal)
-	const identity = principal.type === 'member'
-		? `Authenticated as ${principal.nickname} (${principal.kind}, ${memberLabelName(principal.label)}). Your effective permission keys: ${keys.length > 0 ? keys.join(', ') : 'none'}.`
-		: principal.type === 'system' ? `Authenticated as ${principal.id}.` : `Authenticated as the platform account ${principal.account.username}, not a member of this project.`
-	return `${identity} Tools your permission keys do not allow refuse with auth.scope_denied naming the missing keys (requiredKeys). ${LEASE_RECIPE}`
+export function mcpAuthInfo(request: McpRequest): AuthInfo {
+	return {
+		// token 字串不交給 SDK。
+		token: '<redacted>',
+		clientId: `token:${request.context.identity.tokenId}`,
+		scopes: [...request.context.identity.permissions],
+		extra: { [MCP_CALL_AUTH_INFO_KEY]: request },
+	}
 }
 
-export function createSpecdeskMcpServer(app: ScopedWorkspaceSession, options: Readonly<{ project?: ProjectStateFlags }> = {}): McpServer {
-	const server = mapPersistenceBusy(new McpServer({ name: 'specdesk', version: packageJson.version }, { instructions: specdeskMcpInstructions(app.principal) }))
-	// 沒有給專案狀態時（沒有平台資料庫的測試）全部列出。
-	const open = (operation: Parameters<typeof projectAllows>[1]) => options.project === undefined || projectAllows(options.project, operation)
-	if (open('content.read')) registerReadSurface(server, app)
-	if (open('content.write')) registerLeaseTools(server, app)
-	return server
+function requestOf(authInfo: AuthInfo | undefined): McpRequest | undefined {
+	return authInfo?.extra?.[MCP_CALL_AUTH_INFO_KEY] as McpRequest | undefined
 }
 
-function registerReadSurface(server: McpServer, app: ScopedWorkspaceSession): void {
-	server.registerResource(
-		'workspace',
-		pointResourceUri({ kind: 'workspace', key: 'workspace' }),
-		{ title: 'Selected specdesk Workspace', mimeType: 'application/json' },
-		async uri => resourceResult(app, uri),
-	)
+/** 給 Agent 的簡短說明：身分和邊界的細節在 `get_identity`。 */
+export function specdeskMcpInstructions(context: McpCallContext): string {
+	const who = context.identity.type === 'agent' ? `${context.identity.account.displayName}'s Agent (${context.identity.name})` : `${context.identity.account.displayName} via ${context.identity.name}`
+	return [
+		`specdesk project ${context.slug}, authenticated as ${who}.`,
+		'Call get_identity first for your permissions and the authoring guidance of your roles.',
+		'Every write lands in a change set: open one with open_change_set and pass its changeSetId to every write and change set tool; there is no default change set.',
+		'When the work is done, mark_change_set_ready; people approve and merge in the Workbench, never through MCP.',
+		'A refusal carries a code and diagnostics; auth.scope_denied names the missing permission keys (requiredKeys).',
+	].join(' ')
 }
 
-function registerLeaseTools(server: McpServer, app: ScopedWorkspaceSession): void {
-	server.registerTool(
-		'acquire_lock',
-		{
-			title: 'Acquire specdesk edit leases',
-			description: `Take (or renew) 5-minute edit leases on 1-${MAX_ACQUIRE_RESOURCES} resources, all or nothing. Lockable kinds: view, flow, locale, asset, workspace (key "workspace"), product-kit (key "product-kit"). Returns { status: "acquired", leases } or { status: "locked", locks } naming each conflicting holder and expiry. ${LEASE_RECIPE}`,
-			inputSchema: acquireLockSchema,
-			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-		},
-		async (input) => {
-			// 寫入閘門裡、最後一刻重新檢查專案狀態（P0-06）：連線時開放、封存之後的呼叫照樣拒絕。P0-07：也用當下的權限重新
-			// 檢查每個種類的撰寫權限（例如 workspace 要 config.write）。
-			const rosterKeys = [...new Set(input.resources.flatMap(resource => writeKeyForKind(resource.kind) ?? []))]
-			const outcome = await app.guard('acquireLeases', 'locks', () => app.acquireLeases(input), rosterKeys)
-			return {
-				content: [{ type: 'text' as const, text: JSON.stringify(outcome) }],
-				structuredContent: outcome,
-				...(outcome.status === 'acquired' ? {} : { isError: true }),
-			}
-		},
-	)
-
-	server.registerTool(
-		'release_lock',
-		{
-			title: 'Release specdesk edit leases',
-			description: 'Release your edit leases on the listed resources, or all of them when resources is omitted. Idempotent: releasing what you do not hold is a no-op. Returns the released list.',
-			inputSchema: releaseLockSchema,
-			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-		},
-		async (input) => {
-			const outcome = await app.releaseLeases(input)
-			return {
-				content: [{ type: 'text' as const, text: JSON.stringify(outcome) }],
-				structuredContent: outcome,
-				...(outcome.status === 'released' ? {} : { isError: true }),
-			}
-		},
-	)
+function jsonResult(body: unknown, isError: boolean): CallToolResult {
+	const structured = body as Record<string, unknown>
+	return { content: [{ type: 'text', text: JSON.stringify(body) }], structuredContent: structured, ...(isError ? { isError: true } : {}) }
 }
 
 /**
- * Every tool and resource callback registered on `server` answers a persistence lock timeout with
- * the coded, retryable `persistence.busy` instead of an opaque failure: a tool returns it as an
- * error result (`structuredContent.code`), a resource read as a JSON-RPC internal error whose data
- * is the same result.
+ * 工具丟出的錯誤轉成 tool 結果：服務的錯誤和 HTTP 同一個 body，持久層忙是可以重試的 `persistence.busy`，其他錯誤只記 log，
+ * 回傳不帶內部細節的 `request.internal_error`。
  */
-function mapPersistenceBusy(server: McpServer): McpServer {
-	type Callback = (...args: unknown[]) => unknown
-	const registerTool = server.registerTool.bind(server) as (...args: unknown[]) => unknown
-	const registerResource = server.registerResource.bind(server) as (...args: unknown[]) => unknown
-	const guard = (callback: Callback, onBusy: () => unknown): Callback => async (...args) => {
+export function toolErrorResult(error: unknown): CallToolResult {
+	const reply = projectErrorReply(error)
+	if (reply) return jsonResult(reply.body, true)
+	if (isPersistenceBusyError(error)) return jsonResult(persistenceBusyResult(), true)
+	diagnostics.error(`specdesk: an MCP tool failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+	const message = 'The tool failed unexpectedly; the server logged the details. Try again, or ask the server operator.'
+	return jsonResult({ status: 'error', code: 'request.internal_error', message, diagnostics: [{ code: 'request.internal_error', path: '/', message }] }, true)
+}
+
+const INPUT_VALIDATION_PREFIX = 'Input validation error'
+
+/** SDK 的輸入驗證錯誤（`McpServer.createToolError`）換成和 HTTP 一樣的 `malformed_payload`。 */
+function malformedInput(message: string): CallToolResult {
+	const detail = message.replace(/^Input validation error: /u, '')
+	return jsonResult({
+		status: 'invalid',
+		code: 'malformed_payload',
+		message: 'The tool arguments failed structural validation.',
+		diagnostics: [{ code: 'transport.malformed_payload', path: '/', message: detail }],
+	}, true)
+}
+
+function registerTool(server: McpServer, definition: McpTool, context: McpCallContext, services: McpServices): void {
+	server.registerTool(definition.name, {
+		title: definition.title,
+		description: definition.description,
+		inputSchema: definition.input,
+		annotations: { readOnlyHint: definition.readOnly, destructiveHint: definition.destructive ?? false, idempotentHint: definition.idempotent ?? definition.readOnly, openWorldHint: false },
+	}, async (input: unknown) => {
+		const refused = toolCallRefusal(definition, context)
+		if (refused) return jsonResult(refused, true)
 		try {
-			return await callback(...args)
+			return jsonResult(await definition.run(input as never, context, services), false)
 		}
 		catch (error) {
-			if (!isPersistenceBusyError(error)) throw error
-			return onBusy()
+			return toolErrorResult(error)
 		}
+	})
+}
+
+/** 一個請求的 MCP 伺服器：列出的工具，加上這次呼叫的那一個（如果它在目錄裡）。 */
+export function createSpecdeskMcpServer(request: McpRequest, services: McpServices, catalog: readonly McpTool[] = MCP_TOOLS): McpServer {
+	const server = new McpServer({ name: 'specdesk', version: packageJson.version }, { instructions: specdeskMcpInstructions(request.context) })
+	// 輸入驗證失敗時 SDK 用 `createToolError(message)` 回傳純文字；換成有代碼的結果。工具自己的錯誤都已經在上面接住。
+	const sdk = server as unknown as { createToolError: (message: string) => CallToolResult }
+	const plain = sdk.createToolError.bind(server)
+	sdk.createToolError = message => message.startsWith(INPUT_VALIDATION_PREFIX) ? malformedInput(message) : plain(message)
+	for (const definition of catalog) {
+		if (toolListed(definition, request.context) || definition.name === request.requestedTool) registerTool(server, definition, request.context, services)
 	}
-	server.registerTool = ((...args: unknown[]) => {
-		const callback = args.pop() as Callback
-		return registerTool(...args, guard(callback, () => {
-			const busy = persistenceBusyResult()
-			return { content: [{ type: 'text' as const, text: JSON.stringify(busy) }], structuredContent: busy, isError: true }
-		}))
-	}) as typeof server.registerTool
-	server.registerResource = ((...args: unknown[]) => {
-		const callback = args.pop() as Callback
-		return registerResource(...args, guard(callback, () => {
-			const busy = persistenceBusyResult()
-			throw new ProtocolError(ProtocolErrorCode.InternalError, `${busy.code}: ${busy.message}`, busy)
-		}))
-	}) as typeof server.registerResource
 	return server
 }
 
 /**
- * 會改變狀態的 tool 和它對應的過渡期操作（P0-06）。路由在 body 讀完之後重新讀專案狀態：專案已經封存時，這些 tool 的
- * 呼叫直接回傳專案狀態的拒絕（`project.archived` 等），不交給已經沒有這個 tool 的 context（`server/routes/mcp.ts`）。
+ * 整個程序共用的 MCP handler（stateless）。呼叫端（`mcp-http.ts`）先驗證 token、讀好專案狀態和模組，透過
+ * `fetch(request, { authInfo: mcpAuthInfo(…) })` 交進來；沒有的請求在這裡也是 401，沒有任何路徑能不經驗證碰到工具。
  */
-export const MCP_WRITE_TOOLS: Readonly<Record<string, AccessOperation>> = Object.freeze({ acquire_lock: 'acquireLeases' })
-
-/** The `authInfo.extra` key carrying the verified principal from the route into the per-request factory. */
-export const PRINCIPAL_AUTH_INFO_KEY = 'specdeskPrincipal'
-/** 專案目前的狀態（P0-06）跟著 principal 一起交給每個請求的 factory。 */
-export const PROJECT_STATE_AUTH_INFO_KEY = 'specdeskProjectState'
-
-export function projectStateFromAuthInfo(authInfo: AuthInfo | undefined): ProjectStateFlags | undefined {
-	return authInfo?.extra?.[PROJECT_STATE_AUTH_INFO_KEY] as ProjectStateFlags | undefined
-}
-
-export function principalFromAuthInfo(authInfo: AuthInfo | undefined): Principal | undefined {
-	const candidate = authInfo?.extra?.[PRINCIPAL_AUTH_INFO_KEY] as Principal | undefined
-	return candidate && (candidate.type === 'member' || candidate.type === 'system') ? candidate : undefined
-}
-
-/** `authInfo` for a verified principal: the plaintext token is never handed to the SDK (`token: "<redacted>"`). */
-export function principalAuthInfo(principal: Principal, project?: ProjectStateFlags): AuthInfo {
-	return {
-		token: '<redacted>',
-		clientId: principal.type === 'member' ? principal.memberId : principal.type === 'system' ? principal.id : `account:${principal.account.id}`,
-		scopes: [...effectiveKeys(principal)],
-		extra: { [PRINCIPAL_AUTH_INFO_KEY]: principal, ...(project ? { [PROJECT_STATE_AUTH_INFO_KEY]: project } : {}) },
-	}
-}
-
-/**
- * Stateless per-request MCP handler. The caller verifies the bearer token first and passes the
- * principal through `fetch(request, { authInfo })`; a request without one is answered 401 here
- * too, so no code path can reach a tool unauthenticated.
- */
-export function createSpecdeskMcpHttpHandler(app: WorkspaceApplicationSession, options: Readonly<{ leases: LeaseManager; writeGuard?: (principal: Principal) => ScopedWriteGuard }>): McpHttpHandler {
+export function createSpecdeskMcpHttpHandler(services: McpServices, catalog: readonly McpTool[] = MCP_TOOLS): McpHttpHandler {
 	const inner = createMcpHandler((ctx) => {
-		const principal = principalFromAuthInfo(ctx.authInfo)
-		if (!principal || principal.type !== 'member') throw new Error('MCP request reached the server factory without an authenticated member.')
-		const project = projectStateFromAuthInfo(ctx.authInfo)
-		return createSpecdeskMcpServer(createScopedWorkspaceSession(app, principal, {
-			transport: 'mcp',
-			leases: options.leases,
-			...(project ? { project } : {}),
-			...(options.writeGuard ? { writeGuard: options.writeGuard(principal) } : {}),
-		}), project ? { project } : {})
+		const request = requestOf(ctx.authInfo)
+		if (!request) throw new Error('An MCP request reached the server factory without a verified token.')
+		return createSpecdeskMcpServer(request, services, catalog)
 	})
 	return {
 		...inner,
-		fetch: async (request, requestOptions) => {
-			const principal = principalFromAuthInfo(requestOptions?.authInfo)
-			if (!principal || principal.type !== 'member') {
-				const message = 'MCP requires a bearer token of this project. Create one in the Workbench (or POST /api/projects/<slug>/tokens while signed in) and send it as `Authorization: Bearer <token>`.'
+		fetch: async (webRequest, options) => {
+			if (!requestOf(options?.authInfo)) {
+				const message = 'MCP requires a bearer token of this project, sent as `Authorization: Bearer <token>`.'
 				return new Response(JSON.stringify({ status: 'rejected', code: 'auth.required', message, diagnostics: [{ code: 'auth.required', path: '/headers/authorization', message }] }), {
 					status: 401,
 					headers: { 'content-type': 'application/json', 'www-authenticate': 'Bearer realm="specdesk"', 'cache-control': 'no-store' },
 				})
 			}
-			return inner.fetch(request, requestOptions)
+			return inner.fetch(webRequest, options)
 		},
-	}
-}
-
-async function resourceResult(app: ScopedWorkspaceSession, uri: URL): Promise<ReadResourceResult> {
-	const address = parsePointResourceUri(uri)
-	if (!address) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unsupported specdesk resource URI: ${uri.href}`)
-	const read = await app.readPointResource(address.kind, address.key)
-	if (!read) throw new ResourceNotFoundError(uri.href, `specdesk resource not found: ${uri.href}`)
-	return {
-		contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(read) }],
 	}
 }

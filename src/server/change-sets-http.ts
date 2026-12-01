@@ -9,8 +9,8 @@ import type { MergeService } from './projects/merge'
 import { getServerRuntime } from './runtime'
 
 /**
- * 變更集的 HTTP 介面（P0-11；23 §3–§4，22 §1.1）。給 P0-18 的 Workbench 和 P0-17 之前的自動化使用；內容寫入不在這裡
- * （Agent 透過 MCP 寫入，P0-17；Workspace 配置的讀寫在 `workspace-settings-http.ts`，P0-15）。
+ * 變更集的 HTTP 介面（P0-11；23 §3–§4，22 §1.1）。給 P0-18 的 Workbench 和自動化使用，MCP 的變更集工具（`src/mcp/tools.ts`，P0-17）
+ * 呼叫同一個服務、用同一份 body schema；內容寫入不在這裡（Workspace 配置的讀寫在 `workspace-settings-http.ts`，P0-15）。
  *
  * 和其他 `/api/projects/:slug/*` 一樣，接受 Workbench 的 session cookie（改變狀態的請求要帶 `Origin`），或那個專案的
  * Bearer token（29 §3、22 §1.2），權限照當下的權限判斷（`change-sets.ts`）。
@@ -52,9 +52,10 @@ export type HttpChangeSetServices = Readonly<{ changeSets: () => ChangeSetServic
 
 const defaults: HttpChangeSetServices = { changeSets: () => getServerRuntime().changeSets }
 
-const openSchema = z.object({ title: z.string().max(TITLE_MAX_LENGTH * 4), targetBranch: z.string().max(1000).optional() }).strict()
-const renameSchema = z.object({ title: z.string().max(TITLE_MAX_LENGTH * 4) }).strict()
-const retargetSchema = z.object({ targetBranch: z.string().max(1000) }).strict()
+/** 請求 body 的 schema（MCP 的變更集工具用同一份，`src/mcp/tools.ts`）。 */
+export const openSchema = z.object({ title: z.string().max(TITLE_MAX_LENGTH * 4), targetBranch: z.string().max(1000).optional() }).strict()
+export const renameSchema = z.object({ title: z.string().max(TITLE_MAX_LENGTH * 4) }).strict()
+export const retargetSchema = z.object({ targetBranch: z.string().max(1000) }).strict()
 
 function statesOf(event: H3Event): readonly ChangeSetState[] | undefined {
 	const raw = getQuery(event).state
@@ -105,7 +106,7 @@ export function changeSetConflictsForHttp(event: H3Event, services: HttpChangeSe
 	return runProjectRoute(event, async actor => ({ conflicts: await services.changeSets().conflicts(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor) }))
 }
 
-const acceptTargetSchema = z.object({ path: z.string().max(1000) }).strict()
+export const acceptTargetSchema = z.object({ path: z.string().max(1000) }).strict()
 
 export async function acceptTargetForHttp(event: H3Event, services: HttpChangeSetServices = defaults) {
 	const body = await projectPayload(event, acceptTargetSchema)
