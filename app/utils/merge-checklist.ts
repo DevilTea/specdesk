@@ -9,7 +9,7 @@ import type { ChangeSetKind } from '../../src/platform/change-sets/store'
  * - 只有伺服器能判斷的項目（方向、長期分支、只改 Workspace、不是空的、結果驗證、schema、目標分支讀不到、Workspace 以外的衝突、
  *   來源已經 merge 過）先標成「merge 時檢查」；按過 merge、伺服器回 409 `merge.restrictions` 之後，回應的 `diagnostics` 列出所有
  *   沒有通過的項目（一次全部回傳），沒有列出的就是通過了。伺服器的結果只對它檢查的那個版本有效：呼叫端在變更集、目標或專案
- *   狀態改變時丟掉它（`serverRestrictions` 傳 undefined）。
+ *   狀態改變時丟掉它（`serverRestrictions` 傳 undefined）。伺服器的結果只填「只有伺服器能判斷」的項目。
  *
  * 這只是顯示；merge 時伺服器每一項都重新檢查。結果不明（`mergePending`）時再按一次 merge 推同一個 commit，伺服器不重新檢查這些
  * 限制（23 §5 第 5 點），所以呼叫端那時不照這份清單停用（D219）。
@@ -64,12 +64,7 @@ export function mergeChecklist(input: ChecklistInput): readonly ChecklistItem[] 
 	const reported = input.serverRestrictions === undefined ? undefined : new Set(input.serverRestrictions)
 	for (const code of SERVER_ONLY[input.kind])
 		items.push(reported === undefined ? { key: code, status: 'at_merge' } : known(code, reported.has(code)))
-	// 頁面知道的項目，伺服器回報沒通過時也照伺服器（例如同步之後才出現的衝突）。
-	if (reported) {
-		for (const [index, item] of items.entries()) {
-			if (item.status === 'ok' && reported.has(item.key)) items[index] = { key: item.key, status: 'blocked', code: item.key }
-		}
-	}
+	// 頁面知道的項目一律照頁面重新讀到的資料（不會比伺服器檢查的版本舊）：409 之後才到的核准、解除等，不能被舊的結果蓋掉。
 	return items
 }
 

@@ -248,7 +248,8 @@
       "archive_not_long_lived": "歸檔分支要是長期分支。",
       "module_disabled": "這個專案沒有啟用那個模組。",
       "last_valid_settings": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。請用變更集修正設定。",
-      "last_valid_settings_direct": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。變更集換不掉符號連結或子模組，請直接在分支上修正。"
+      "last_valid_settings_direct": "這個分支上的 Workspace 設定不能用，核准規則、合併前的限制、長期分支和 merge 方向改用 specdesk 在這個分支上最後讀到的有效設定。變更集換不掉符號連結或子模組，請直接在分支上修正。",
+      "invalid_at": "變更集的設定只能讀現在的版本，或它開始時的起點版本。"
     },
     "review": {
       "message_body_empty": "請先輸入訊息。"
@@ -1021,7 +1022,8 @@
       "pending": "merge 結果不明",
       "claimed": "有自稱的 merge",
       "conflicts": "{n} 個衝突 | {n} 個衝突",
-      "contentLost": "內容遺失"
+      "contentLost": "可能少了內容",
+      "contentReset": "內容遺失"
     },
     "kind": {
       "merge": "分支合併"
@@ -1213,7 +1215,9 @@
       "blockedPending": "要等 merge 的結果確定之後才能核准。",
       "blockedProject": "專案現在不接受核准。",
       "blockedPermission": "你沒有這個變更集改到的分類的核准權限。",
-      "reloaded": "你看的時候變更集變了。請檢查新的版本後再核准。"
+      "reloaded": "你看的時候變更集變了。請檢查新的版本後再核准。",
+      "blockedContentLoading": "要等這個版本的內容顯示出來才能核准。",
+      "blockedContentFailed": "這個版本的內容載入失敗，不能在這裡核准。請在上方重新載入。"
     },
     "conflicts": {
       "title": "{n} 個未解決的衝突 | {n} 個未解決的衝突",
@@ -1245,10 +1249,9 @@
     },
     "content": {
       "title": "要核准的內容",
-      "description": "目標分支和這個變更集（寫入 {sequence}）的 Workspace 設定比較。核准的就是這個版本。",
+      "description": "變更集開始時的起點版本和寫入 {sequence} 的 Workspace 設定比較。核准的就是這個版本。",
       "loadFailed": "無法載入變更集的內容。",
       "unchanged": "Workspace 設定和目標分支相同。",
-      "target": "目標分支",
       "changeSet": "這個變更集",
       "state": {
         "absent": "還沒有 Workspace。",
@@ -1256,7 +1259,9 @@
         "unsupported": "Workspace 是其他版本的格式。",
         "unopenable": "Workspace 設定打不開。",
         "missing_ref": "分支不存在。"
-      }
+      },
+      "base": "起點版本",
+      "otherPaths": "這些改到的檔案，內容沒有顯示在這裡："
     }
   }
 }

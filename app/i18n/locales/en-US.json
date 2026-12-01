@@ -248,7 +248,8 @@
       "archive_not_long_lived": "The archive branch has to be a long-lived branch.",
       "module_disabled": "That module is not enabled in this project.",
       "last_valid_settings": "The Workspace settings on this branch cannot be used, so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings specdesk read here. Fix them through a change set.",
-      "last_valid_settings_direct": "The Workspace settings on this branch cannot be used, so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings specdesk read here. A change set cannot replace a symbolic link or submodule, so fix it on the branch directly."
+      "last_valid_settings_direct": "The Workspace settings on this branch cannot be used, so approval rules, merge restrictions, long-lived branches and merge directions use the last valid settings specdesk read here. A change set cannot replace a symbolic link or submodule, so fix it on the branch directly.",
+      "invalid_at": "A change set's settings can be read only as they are now or at its base."
     },
     "review": {
       "message_body_empty": "Write a message first."
@@ -1021,7 +1022,8 @@
       "pending": "Merge result unknown",
       "claimed": "Claimed merge",
       "conflicts": "{n} conflict | {n} conflicts",
-      "contentLost": "Content lost"
+      "contentLost": "Content may be missing",
+      "contentReset": "Content lost"
     },
     "kind": {
       "merge": "Branch merge"
@@ -1213,7 +1215,9 @@
       "blockedPending": "Approvals wait until the merge result is known.",
       "blockedProject": "The project does not accept approvals now.",
       "blockedPermission": "You hold no approve permission for what this change set changes.",
-      "reloaded": "The change set changed while you were looking at it. Check the new version, then approve again."
+      "reloaded": "The change set changed while you were looking at it. Check the new version, then approve again.",
+      "blockedContentLoading": "Approving waits until the content of this version is shown.",
+      "blockedContentFailed": "The content of this version could not be loaded, so it cannot be approved here. Retry loading it above."
     },
     "conflicts": {
       "title": "{n} unresolved conflict | {n} unresolved conflicts",
@@ -1245,10 +1249,9 @@
     },
     "content": {
       "title": "Content to approve",
-      "description": "The Workspace settings of the target branch compared with this change set at write {sequence}. Approving approves this version.",
+      "description": "The Workspace settings at the change set's base compared with write {sequence}. Approving approves this version.",
       "loadFailed": "Could not load the content of the change set.",
       "unchanged": "The Workspace settings are the same as on the target branch.",
-      "target": "Target branch",
       "changeSet": "This change set",
       "state": {
         "absent": "No Workspace yet.",
@@ -1256,7 +1259,9 @@
         "unsupported": "The Workspace uses another schema version.",
         "unopenable": "The Workspace settings cannot be opened.",
         "missing_ref": "The branch does not exist."
-      }
+      },
+      "base": "Base",
+      "otherPaths": "The content of these changed files is not shown here:"
     }
   }
 }

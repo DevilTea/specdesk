@@ -1,13 +1,14 @@
 /**
  * 兩段文字逐行比較（最長共同子序列）：給變更集頁面顯示「目標分支 → 這個變更集」的 Workspace 內容差異（D182：核准的是審閱的人看到的
- * 版本）。只比較行，不做字元層級的比較；任何一邊超過 `limit` 行時不算，回傳 undefined，呼叫端改成並排顯示。
+ * 版本）。只比較行，不做字元層級的比較。表格是行數相乘的大小：任何一邊超過 `limit` 行、或兩邊相乘超過 `cells` 時不算，回傳
+ * undefined，呼叫端改成並排顯示。
  */
 export type DiffLine = Readonly<{ kind: 'same' | 'added' | 'removed'; text: string }>
 
-export function lineDiff(before: string, after: string, limit = 2_000): readonly DiffLine[] | undefined {
+export function lineDiff(before: string, after: string, limit = 2_000, cells = 400_000): readonly DiffLine[] | undefined {
 	const left = before === '' ? [] : before.split('\n')
 	const right = after === '' ? [] : after.split('\n')
-	if (left.length > limit || right.length > limit) return undefined
+	if (left.length > limit || right.length > limit || left.length * right.length > cells) return undefined
 	// lengths[i][j]：left[i..] 和 right[j..] 的最長共同子序列長度。
 	const lengths: number[][] = Array.from({ length: left.length + 1 }, () => Array.from({ length: right.length + 1 }, () => 0))
 	for (let i = left.length - 1; i >= 0; i--) {
@@ -40,4 +41,25 @@ function sortKeys(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(sortKeys)
 	if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortKeys((value as Record<string, unknown>)[key])]))
 	return value
+}
+
+export type TextSegment = Readonly<{ text: string; invisible: boolean }>
+
+/**
+ * 把看不見的格式字元（Unicode 的 Cf：bidi 控制字元 U+202A–U+202E、U+2066–U+2069、零寬字元 U+200B–U+200F 等）換成看得見的
+ * 記號，例如 `<U+202E>`：差異裡藏著這種字元時，審閱的人看得到，畫面的方向也不會被它改掉。
+ */
+export function visibleSegments(text: string): readonly TextSegment[] {
+	const segments: TextSegment[] = []
+	let plain = ''
+	for (const char of text) {
+		if (/\p{Cf}/u.test(char)) {
+			if (plain) segments.push({ text: plain, invisible: false })
+			plain = ''
+			segments.push({ text: `<U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`, invisible: true })
+		}
+		else plain += char
+	}
+	if (plain) segments.push({ text: plain, invisible: false })
+	return segments
 }

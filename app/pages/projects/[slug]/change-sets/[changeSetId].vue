@@ -90,8 +90,26 @@ const approveBlocked = computed(() => {
 	const refusal = context.refusal('changeset.approve')
 	if (refusal) return t('changeSet.approvals.blockedProject')
 	if (!touchedApprovable.value) return t('changeSet.approvals.blockedPermission')
+	if (contentState.value?.version === contentVersion.value && contentState.value.status === 'failed') return t('changeSet.approvals.blockedContentFailed')
+	if (!contentShown.value) return t('changeSet.approvals.blockedContentLoading')
 	return undefined
 })
+/**
+ * 要核准的內容的版本（D182）：內容、版本的標示和送出的寫入序號都要是同一個。內容還沒讀到、讀不到，或讀到的不是現在這個版本時
+ * 不能核准。
+ */
+const contentVersion = computed(() => cs.value ? `${cs.value.writeSequence}:${cs.value.targetGeneration}:${cs.value.baseCommit}:${cs.value.headCommit}` : '')
+const contentState = shallowRef<Readonly<{ version: string; status: 'loading' | 'loaded' | 'failed' }>>()
+const contentShown = computed(() => contentState.value?.version === contentVersion.value && contentState.value.status === 'loaded')
+/** 內容區只比較 Workspace 設定：其他改到的檔案列出來（內容沒有顯示在這裡）。 */
+const otherPaths = computed(() => {
+	const value = cs.value
+	if (!value) return []
+	const all = new Set<string>([...value.changedPaths, ...value.reviewPaths.map(item => item.path), ...value.externalCommits.flatMap(commit => commit.paths)])
+	all.delete('workspace.json')
+	return [...all].sort()
+})
+
 /** 我寫過的分類（D23、D178：規則不允許核准自己的修改時，預設不勾只能核准這些分類的職責）。 */
 const authoredCategories = computed(() => (cs.value?.authors ?? []).filter(author => author.accountId === me.value).flatMap(author => author.categories))
 
@@ -112,7 +130,7 @@ const checklist = computed(() => {
 		draft: value.draft,
 		conflictCount: value.conflicts.length,
 		available: value.available,
-		contentReset: value.contentResetAt !== null,
+		contentReset: value.contentResetAt != null,
 		mergeClaimCommit: value.mergeClaimCommit,
 		...(context.refusal('changeset.merge') ? { projectRefusal: context.refusal('changeset.merge')!.code } : {}),
 		...(evaluation.data.value ? { approvalsSatisfied: evaluation.data.value.satisfied } : {}),
@@ -247,8 +265,8 @@ async function approve(roleIds: string[]): Promise<void> {
 	const shown = evaluation.data.value
 	const value = cs.value
 	if (!shown || !value) return
-	// D182：核准帶審閱的人看到的版本（核准區和內容顯示的寫入序號）。詳細資料和核准的狀況不一致時先重新讀，不送出。
-	if (shown.writeSequence !== value.writeSequence || shown.targetGeneration !== value.targetGeneration) {
+	// D182：核准帶審閱的人看到的版本（核准區和內容顯示的寫入序號）。詳細資料、核准的狀況和內容不一致時先重新讀，不送出。
+	if (shown.writeSequence !== value.writeSequence || shown.targetGeneration !== value.targetGeneration || !contentShown.value) {
 		await refreshAll()
 		feedback.notice(t('changeSet.approvals.reloaded'))
 		return
@@ -434,11 +452,11 @@ async function copyClaim(commit: string): Promise<void> {
         color="error"
         variant="subtle"
         icon="i-lucide-circle-alert"
-        :title="cs.contentResetAt ? t('changeSet.banner.contentResetTitle') : t('changeSet.banner.contentLostTitle')"
-        :description="cs.contentResetAt
+        :title="cs.contentResetAt != null ? t('changeSet.banner.contentResetTitle') : t('changeSet.banner.contentLostTitle')"
+        :description="cs.contentResetAt != null
           ? (cs.kind === 'merge-change-set' ? t('changeSet.banner.contentResetMerge', { date: format.dateTime(cs.contentResetAt) }) : t('changeSet.banner.contentReset', { date: format.dateTime(cs.contentResetAt) }))
           : t('changeSet.banner.contentLost', { date: format.dateTime(cs.contentLostAt) })"
-        :data-change-set-content-lost="cs.contentResetAt ? 'reset' : 'partial'"
+        :data-change-set-content-lost="cs.contentResetAt != null ? 'reset' : 'partial'"
       />
       <UAlert
         v-if="open && cs.backup.divergedAt"
@@ -563,9 +581,11 @@ async function copyClaim(commit: string): Promise<void> {
       <ChangeSetContent
         v-if="open"
         :change-set-api="path('/workspace')"
-        :target-api="context.api(`/workspace?branch=${encodeURIComponent(cs.targetBranch)}`)"
-        :version="`${cs.writeSequence}:${cs.targetGeneration}:${cs.headCommit}:${cs.targetBranch}`"
+        :base-api="path('/workspace?at=base')"
+        :version="contentVersion"
         :write-sequence="cs.writeSequence"
+        :other-paths="otherPaths"
+        @state="(value) => { contentState = value }"
       />
       <WbLoadError
         v-if="open && roles.error.value"

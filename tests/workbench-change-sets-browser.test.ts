@@ -203,7 +203,7 @@ async function fakeChangeSet(page: Page, detail: () => Record<string, unknown>, 
 	await page.route(base, route => route.request().method() === 'GET' ? route.fulfill({ json: { changeSet: detail() } }) : route.fallback())
 	await page.route(`${base}/approvals`, route => route.request().method() === 'GET' ? route.fulfill({ json: { evaluation: approvals() } }) : route.fallback())
 	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'valid', revision: 'r1', settings: { schemaVersion: 1, approvals: { config: 2 } } } } }) : route.fallback())
-	await page.route(`**/api/projects/${server.project.slug}/workspace?branch=*`, route => route.fulfill({ json: { phase: 'ready', branch: 'main', read: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1, approvals: { config: 1 } } }, warnings: [] } }))
+	await page.route(`${base}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1, approvals: { config: 1 } } } } }))
 }
 
 /** 等頁面把最新的資料畫出來（兩個 animation frame）。 */
@@ -418,17 +418,16 @@ describe('the checklist follows the version the server checked (22 §3, option A
 			await item('merge.direction').waitFor({ timeout: 15_000 })
 			await page.locator('[data-change-set-merge]').click()
 			await page.locator('[data-confirm-submit]').click()
-			await page.locator('[data-checklist-item="merge.conflicts"][data-checklist-status="blocked"]').waitFor({ timeout: 10_000 })
-			expect(await item('merge.direction').getAttribute('data-checklist-status')).toBe('blocked')
+			await page.locator('[data-checklist-item="merge.direction"][data-checklist-status="blocked"]').waitFor({ timeout: 10_000 })
 			expect(await item('merge.empty').getAttribute('data-checklist-status')).toBe('ok')
-			// 伺服器說有衝突（頁面原本不知道）：merge 停用。
-			expect(await page.locator('[data-change-set-merge]').isDisabled()).toBe(true)
+			// 頁面知道的項目照頁面重新讀到的資料：伺服器回報的衝突在重新讀到的變更集裡已經不在（例如 409 之後才解決），照頁面。
+			expect(await item('merge.conflicts').getAttribute('data-checklist-status')).toBe('ok')
+			// 只有伺服器能判斷的項目沒通過，不停用 merge（再按一次時伺服器重新檢查）。
+			expect(await page.locator('[data-change-set-merge]').isEnabled()).toBe(true)
 			await page.locator('[data-change-set-sync]').click()
-			// 新的版本：上一次的結果不再適用。被擋的回到「merge 時檢查」，通過的也不再說通過；merge 又可以按了。
+			// 新的版本：上一次的結果不再適用。被擋的回到「merge 時檢查」，通過的也不再說通過。
 			await page.locator('[data-checklist-item="merge.direction"][data-checklist-status="at_merge"]').waitFor({ timeout: 10_000 })
 			expect(await item('merge.empty').getAttribute('data-checklist-status')).toBe('at_merge')
-			expect(await item('merge.conflicts').getAttribute('data-checklist-status')).toBe('ok')
-			expect(await page.locator('[data-change-set-merge]').isEnabled()).toBe(true)
 		}
 		finally { await close(context, page) }
 	}, 90_000)
@@ -680,4 +679,91 @@ describe('the change set detail page targets (Rule 01a116f0-9461-77fe-8ce2-ee89b
 		}
 		expect(findings).toEqual([])
 	}, 120_000)
+})
+
+describe('approving waits for the content (D182)', () => {
+	it('cannot approve while the content of this version is loading, nor when it failed to load', async () => {
+		for (const outcome of ['held', 'failed'] as const) {
+			const { context, page } = await signedIn(server.account)
+			try {
+				await fakeChangeSet(page, () => detailOf())
+				let release!: () => void
+				const held = new Promise<void>((resolve) => { release = resolve })
+				await page.route(`**/change-sets/${FAKE_ID}/workspace?at=base`, async (route) => {
+					if (outcome === 'failed') return route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } })
+					await held
+					await route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1 } } } })
+				})
+				// 內容的請求卡著，網路不會靜下來：只等頁面載入。
+				await page.goto(`${server.origin}${detailPath()}`, { waitUntil: 'domcontentloaded' })
+				await page.locator('[data-approval-blocked]').waitFor({ timeout: 15_000 })
+				expect(await page.locator('[data-approval-form]').count(), outcome).toBe(0)
+				expect(await page.locator('[data-approval-blocked]').innerText()).toContain(outcome === 'held' ? 'waits until the content' : 'could not be loaded')
+				if (outcome === 'held') {
+					release()
+					await page.locator('[data-approval-form]').waitFor({ timeout: 10_000 })
+				}
+			}
+			finally { await close(context, page) }
+		}
+	}, 120_000)
+
+	it('compares with the change set\'s base, lists the files it does not show, and makes invisible characters visible', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await fakeChangeSet(page, () => detailOf({ changedPaths: ['workspace.json', 'access-presets.json'] }))
+			await page.route(`**/change-sets/${FAKE_ID}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1, label: 'safe\u202Eevil' } } } }))
+			await go(page, detailPath())
+			await page.locator('[data-content-diff]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-invisible-char]').first().innerText()).toBe('<U+202E>')
+			expect(await page.locator('[data-content-other-paths]').innerText()).toContain('access-presets.json')
+			expect(await page.locator('[data-content-other-paths]').innerText()).not.toContain('workspace.json')
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('the initialization entry and list badges (D56, D208)', () => {
+	async function uninitialized(page: Page): Promise<void> {
+		await page.route(`**/api/projects/${server.project.slug}`, async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback()
+			const response = await route.fetch()
+			const body = await response.json() as { project: Record<string, unknown> }
+			await route.fulfill({ response, json: { ...body, project: { ...body.project, phase: 'uninitialized', states: ['uninitialized'] } } })
+		})
+	}
+
+	it('says when open change sets cannot be read, and keeps offering init when no open change set writes the Workspace', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await uninitialized(page)
+			let fail = true
+			await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, route => fail ? route.fulfill({ status: 500, json: { status: 'failed', code: 'request.internal_error', message: 'boom' } }) : route.fulfill({ json: { changeSets: [detailOf({ title: 'Unrelated draft' })] } }))
+			// 那個開著的變更集還沒寫 Workspace：不是初始化變更集。
+			await page.route(`**/change-sets/${FAKE_ID}/workspace`, route => route.fulfill({ json: { workspace: { state: 'absent' } } }))
+			await go(page, `/projects/${server.project.slug}`)
+			await page.locator('[data-project-initialize-error]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-project-initialize-submit]').count()).toBe(0)
+			fail = false
+			await page.locator('[data-project-initialize-error]').getByRole('button', { name: 'Retry' }).click()
+			await page.locator('[data-project-initialize-submit]').waitFor({ timeout: 10_000 })
+			expect(await page.locator('[data-project-initialize-existing]').count()).toBe(0)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('tells lost content from possibly missing content in the list', async () => {
+		const { context, page } = await signedIn(server.account)
+		try {
+			await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, route => route.fulfill({ json: { changeSets: [
+				detailOf({ id: '01970000-0000-7000-8000-0000000000c1', title: 'Reset one', contentLostAt: NOW, contentResetAt: NOW }),
+				detailOf({ id: '01970000-0000-7000-8000-0000000000c2', title: 'Partial one', contentLostAt: NOW, contentResetAt: null }),
+			] } }))
+			await go(page, `/projects/${server.project.slug}/change-sets`)
+			await page.locator('[data-change-sets-list]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c1"] [data-change-set-state="content-reset"]').count()).toBe(1)
+			expect(await page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c2"] [data-change-set-state="content-lost"]').count()).toBe(1)
+		}
+		finally { await close(context, page) }
+	}, 90_000)
 })

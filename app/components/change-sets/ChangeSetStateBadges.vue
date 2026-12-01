@@ -6,9 +6,9 @@ import KitBadge from '~/components/kit/ui/Badge.vue'
 
 /**
  * 變更集的狀態徽章（23 §3、§5）：開啟中（草稿或可以審查）、已 merge、已放棄；另外標出合併變更集、merge 結果不明（D219）、
- * 自稱的 merge（D216）、衝突和內容遺失（D208）。每個徽章都帶文字和圖示，不只靠顏色。
+ * 自稱的 merge（D216）、衝突和內容遺失（D208：內容整個回到目標版本，或可能少了部分內容）。每個徽章都帶文字和圖示，不只靠顏色。
  */
-const props = defineProps<{ changeSet: Pick<ChangeSetView, 'state' | 'draft' | 'kind' | 'mergePending' | 'mergeClaimCommit' | 'conflicts' | 'contentLostAt'> }>()
+const props = defineProps<{ changeSet: Pick<ChangeSetView, 'state' | 'draft' | 'kind' | 'mergePending' | 'mergeClaimCommit' | 'conflicts' | 'contentLostAt' | 'contentResetAt'> }>()
 const { t } = useI18n()
 
 type Tone = 'neutral' | 'success' | 'warning' | 'danger' | 'info'
@@ -22,7 +22,9 @@ const badges = computed(() => {
 	if (cs.state === 'open' && cs.mergePending) list.push({ key: 'pending', tone: 'warning', icon: 'clock', label: t('changeSets.state.pending') })
 	if (cs.state === 'open' && cs.mergeClaimCommit) list.push({ key: 'claimed', tone: 'warning', icon: 'shield-alert', label: t('changeSets.state.claimed') })
 	if (cs.state === 'open' && cs.conflicts.length) list.push({ key: 'conflicts', tone: 'danger', icon: 'triangle-alert', label: t('changeSets.state.conflicts', { n: cs.conflicts.length }, cs.conflicts.length) })
-	if (cs.state === 'open' && cs.contentLostAt) list.push({ key: 'content-lost', tone: 'danger', icon: 'circle-alert', label: t('changeSets.state.contentLost') })
+	// 和詳細頁的橫幅一樣分兩種：內容整個回到目標分支的版本，或可能少了部分內容（D208）。
+	if (cs.state === 'open' && cs.contentResetAt != null) list.push({ key: 'content-reset', tone: 'danger', icon: 'circle-alert', label: t('changeSets.state.contentReset') })
+	else if (cs.state === 'open' && cs.contentLostAt != null) list.push({ key: 'content-lost', tone: 'warning', icon: 'circle-alert', label: t('changeSets.state.contentLost') })
 	return list
 })
 </script>

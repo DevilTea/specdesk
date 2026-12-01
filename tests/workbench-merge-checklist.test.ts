@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { blockedBeforeMerge, mergeChecklist, type ChecklistInput } from '../app/utils/merge-checklist'
 import { approvalRoleChoices, defaultApprovalRoles } from '../app/utils/approval-roles'
-import { lineDiff, stableJson } from '../app/utils/line-diff'
+import { lineDiff, stableJson, visibleSegments } from '../app/utils/line-diff'
 
 // 驗收依據：22 §3 合併前的限制（第 0 階段生效的部分，`src/platform/change-sets/merge.ts` 的表格）和 stage-1 的方案 A：頁面知道的
 // 項目先顯示，其他「merge 時檢查」，按過 merge 之後照伺服器的診斷填（沒有列出的就是通過）。D219：結果不明不擋再按一次 merge。
@@ -55,8 +55,8 @@ describe('the pre-merge checklist (22 §3, option A)', () => {
 		const items = mergeChecklist({ ...ready, serverRestrictions: ['merge.direction', 'merge.conflicts'] })
 		expect(statusOf(items, 'merge.direction')).toBe('blocked')
 		expect(statusOf(items, 'merge.empty')).toBe('ok')
-		// 頁面以為沒有衝突，伺服器同步之後發現有：照伺服器。
-		expect(statusOf(items, 'merge.conflicts')).toBe('blocked')
+		// 頁面知道的項目照頁面重新讀到的資料，不被伺服器的結果蓋掉（409 之後才到的核准、解除，review 第二輪）。
+		expect(statusOf(items, 'merge.conflicts')).toBe('ok')
 		// 只有伺服器能判斷的項目沒通過，不會讓頁面停用 merge（再按一次可能已經修好）。
 		expect(blockedBeforeMerge(mergeChecklist({ ...ready, serverRestrictions: ['merge.direction'] }))).toBe(false)
 	})
@@ -105,5 +105,12 @@ describe('the Workspace content shown for review (D182)', () => {
 		expect(lines.filter(line => line.kind === 'added').map(line => line.text.trim())).toEqual(['"config": 2'])
 		expect(lineDiff('', 'a\nb')).toEqual([{ kind: 'added', text: 'a' }, { kind: 'added', text: 'b' }])
 		expect(lineDiff('x'.repeat(3), 'y', 0)).toBeUndefined()
+		// 兩邊相乘太大時不算（改成並排顯示）。
+		expect(lineDiff('a\nb\nc', 'd\ne\nf', 2_000, 8)).toBeUndefined()
+	})
+
+	it('shows invisible format characters as visible markers', () => {
+		expect(visibleSegments('ok\u202Eevil\u200B')).toEqual([{ text: 'ok', invisible: false }, { text: '<U+202E>', invisible: true }, { text: 'evil', invisible: false }, { text: '<U+200B>', invisible: true }])
+		expect(visibleSegments('plain')).toEqual([{ text: 'plain', invisible: false }])
 	})
 })
