@@ -6,8 +6,12 @@
  *   一律不收；
  * - 不能有反斜線、控制字元、空白，也不能有編碼過的 `/`、`\` 或控制字元（`%2f`、`%5c`、`%00`–`%1f`、`%7f`），以免解碼之後
  *   才變成上面那幾種；
- * - 用 `URL` 對目前的 origin 解析之後，origin 一定要相同；回傳的是解析後的 pathname、search 和 hash，不是原本的字串；
- * - 登入頁和設定密碼頁本身不當成目的地（回到那裡沒有意義，也會形成迴圈）。
+ * - 路徑裡不能有 `.`、`..` 段落（包括編碼過的 `%2e`）：`/.//evil.example` 這類路徑經過 `URL` 的正規化之後會變成
+ *   `//evil.example`，又回到 protocol-relative；
+ * - 用 `URL` 對目前的 origin 解析之後，origin 一定要相同，解析後的路徑也不能以 `//` 開頭；回傳的是解析後的 pathname、
+ *   search 和 hash，不是原本的字串；
+ * - 登入頁和設定密碼頁本身不當成目的地（回到那裡沒有意義，也會形成迴圈）。vue-router 比對路徑不分大小寫、會先解碼，所以
+ *   這裡也先解碼、轉小寫再比較（`/LOGIN`、`/Setup-password`、`/setup%2Dpassword` 都算）。
  *
  * 任何一項不符合就回到 `fallback`（預設是首頁）。
  */
@@ -18,6 +22,9 @@ export function safeRedirectPath(next: unknown, origin: string, fallback = '/'):
 	if (/[\\\s]/u.test(next) || [...next].some(isControlCharacter)) return fallback
 	// 編碼過的 `/`、`\` 和控制字元。
 	if (/%(?:2f|5c|[01][0-9a-f]|7f)/iu.test(next)) return fallback
+	// `.` 和 `..` 段落（含 `%2e`）：只看路徑，不看 query 和 fragment。
+	const rawPath = next.split(/[?#]/u, 1)[0]!
+	if (rawPath.split('/').some(segment => /^(?:\.|%2e){1,2}$/iu.test(segment))) return fallback
 	let resolved: URL
 	let base: URL
 	try {
@@ -29,7 +36,12 @@ export function safeRedirectPath(next: unknown, origin: string, fallback = '/'):
 	}
 	if (resolved.origin !== base.origin) return fallback
 	const path = resolved.pathname
-	if (path === '/login' || path.startsWith('/login/') || path === '/setup-password' || path.startsWith('/setup-password/')) return fallback
+	if (path.startsWith('//')) return fallback
+	let comparable: string
+	try { comparable = decodeURIComponent(path).toLowerCase() }
+	catch { return fallback }
+	const page = comparable.replace(/\/+$/u, '')
+	if (page === '/login' || page.startsWith('/login/') || page === '/setup-password' || page.startsWith('/setup-password/')) return fallback
 	return `${path}${resolved.search}${resolved.hash}`
 }
 

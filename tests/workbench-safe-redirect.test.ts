@@ -24,7 +24,19 @@ describe('the sign-in page\'s next path', () => {
 			expect(safeRedirectPath(next, ORIGIN), JSON.stringify(next)).toBe('/')
 	})
 
+	// PR #44 的 review：只看原本的字串不夠，`URL` 會把 `.`、`..` 段落正規化掉，`/.//evil.example` 變成 `//evil.example`。
+	it('refuses dot segments, encoded or not, which normalise into a protocol-relative path', () => {
+		for (const next of ['/.//evil.example', '/..//evil.example', '/%2e//evil.example', '/%2E%2e//evil.example', '/a/..//evil.example/x', '/./projects', '/projects/../login', '/projects/%2e%2e/x'])
+			expect(safeRedirectPath(next, ORIGIN), next).toBe('/')
+		// 名稱裡有點的段落不是 dot segment。
+		expect(safeRedirectPath('/projects/a.b/..c', ORIGIN)).toBe('/projects/a.b/..c')
+		expect(safeRedirectPath('/projects/x?q=../y#..', ORIGIN)).toBe('/projects/x?q=../y#..')
+	})
+
 	it('refuses the sign-in and password setup pages, which would loop', () => {
+		// vue-router 比對路徑不分大小寫、先解碼，所以大小寫和編碼不同的寫法也是同一頁。
+		for (const next of ['/LOGIN', '/Login/', '/Setup-password#specdesk_setup_x', '/SETUP-PASSWORD', '/setup%2Dpassword', '/login%2F'])
+			expect(safeRedirectPath(next, ORIGIN), next).toBe('/')
 		for (const next of ['/login', '/login?next=/x', '/setup-password', '/setup-password#token'])
 			expect(safeRedirectPath(next, ORIGIN), next).toBe('/')
 		expect(safeRedirectPath('/logins', ORIGIN)).toBe('/logins')
