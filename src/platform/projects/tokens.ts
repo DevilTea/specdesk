@@ -91,8 +91,22 @@ export type TokenPolicy = Pick<PlatformPolicy, 'tokenMaxLifetimeDays' | 'persona
  */
 export type WorkspacePersonalTokenPolicy = (projectId: string, options?: Readonly<{ wait?: boolean }>) => Promise<'allow' | 'deny'>
 
-/** 一個專案現在生效的 token 政策（{@link TokenService.effectivePolicy}）。 */
-export type EffectiveTokenPolicy = Readonly<{ maxLifetimeDays: number; personalTokenElevatedPermissions: 'allow' | 'deny' }>
+/** Workspace 的個人 token 政策和它的來源：照設定（`readable`），或讀不到設定而照禁止處理（23 §2）。 */
+export type PersonalTokenPolicyDetail = Readonly<{ policy: 'allow' | 'deny'; readable: boolean }>
+
+/** 同 {@link WorkspacePersonalTokenPolicy}，另外說明來源；只給 Workbench 顯示生效的政策（{@link TokenService.effectivePolicy}）。 */
+export type WorkspacePersonalTokenPolicyDetail = (projectId: string, options?: Readonly<{ wait?: boolean }>) => Promise<PersonalTokenPolicyDetail>
+
+/**
+ * 一個專案現在生效的 token 政策（{@link TokenService.effectivePolicy}）。`deniedBy` 是個人 token 被禁止帶那些權限的原因：平台設定
+ * （`platform`）、Workspace 設定（`workspace`），或 Workspace 設定讀不到、照禁止處理（`workspace_unreadable`，23 §2 要 Workbench
+ * 標出來）；允許時是 null。
+ */
+export type EffectiveTokenPolicy = Readonly<{
+	maxLifetimeDays: number
+	personalTokenElevatedPermissions: 'allow' | 'deny'
+	deniedBy: 'platform' | 'workspace' | 'workspace_unreadable' | null
+}>
 
 /** token 有變動（建立、調整、撤銷，或專案的成員有變動）：伺服器重新檢查開著的事件串流和編輯租約。 */
 export type TokenChange = Readonly<{ projectId: string; tokenIds?: readonly string[] }>
@@ -103,6 +117,8 @@ export type TokenServiceOptions = Readonly<{
 	policy: () => TokenPolicy
 	/** 沒有給時視為 Workspace 那一邊允許（P0-15 之前）。 */
 	workspacePersonalTokenPolicy?: WorkspacePersonalTokenPolicy
+	/** 政策的來源（{@link EffectiveTokenPolicy.deniedBy}）；沒有給時用 `workspacePersonalTokenPolicy`，禁止都算 Workspace 設定。 */
+	workspacePersonalTokenPolicyDetail?: WorkspacePersonalTokenPolicyDetail
 	now?: () => number
 	/** 只給測試：建立或調整 token 時，在交易裡讀完專案狀態、寫入之前呼叫（重現和封存並行的情況）。 */
 	beforeWrite?: () => Promise<void>
@@ -244,6 +260,7 @@ export class TokenService {
 	readonly #projects: ProjectService
 	readonly #policy: () => TokenPolicy
 	readonly #workspacePolicy: WorkspacePersonalTokenPolicy | undefined
+	readonly #workspacePolicyDetail: WorkspacePersonalTokenPolicyDetail | undefined
 	readonly #now: () => number
 	readonly #beforeWrite: (() => Promise<void>) | undefined
 	readonly #lastUsedWritten = new Map<string, number>()
@@ -254,6 +271,7 @@ export class TokenService {
 		this.#projects = options.projects
 		this.#policy = options.policy
 		this.#workspacePolicy = options.workspacePersonalTokenPolicy
+		this.#workspacePolicyDetail = options.workspacePersonalTokenPolicyDetail
 		this.#now = options.now ?? Date.now
 		this.#beforeWrite = options.beforeWrite
 		// 移出成員時，專案服務在同一個交易裡撤銷那個人的 token；這裡轉發成 token 的變動。
@@ -643,11 +661,22 @@ export class TokenService {
 		const projectId = actor.kind === 'cli'
 			? await this.#projectId(idOrSlug)
 			: await this.#memberProjectId(idOrSlug, sessionAccount(actor, 'Reading the token policy'))
-		const platformAllows = this.#policy().personalTokenElevatedPermissions !== 'deny'
-		return {
-			maxLifetimeDays: this.#policy().tokenMaxLifetimeDays,
-			personalTokenElevatedPermissions: platformAllows && await this.#workspaceAllows(projectId, true) ? 'allow' : 'deny',
+		const maxLifetimeDays = this.#policy().tokenMaxLifetimeDays
+		if (this.#policy().personalTokenElevatedPermissions === 'deny') return { maxLifetimeDays, personalTokenElevatedPermissions: 'deny', deniedBy: 'platform' }
+		const workspace = await this.#workspaceDetail(projectId)
+		if (workspace.policy === 'allow') return { maxLifetimeDays, personalTokenElevatedPermissions: 'allow', deniedBy: null }
+		return { maxLifetimeDays, personalTokenElevatedPermissions: 'deny', deniedBy: workspace.readable ? 'workspace' : 'workspace_unreadable' }
+	}
+
+	/** Workspace 這一邊的政策和來源（{@link effectivePolicy}）；丟出錯誤時是讀不到設定（fail closed）。 */
+	async #workspaceDetail(projectId: string): Promise<PersonalTokenPolicyDetail> {
+		if (this.#workspacePolicyDetail) {
+			try { return await this.#workspacePolicyDetail(projectId, { wait: true }) }
+			catch { return { policy: 'deny', readable: false } }
 		}
+		if (!this.#workspacePolicy) return { policy: 'allow', readable: true }
+		try { return { policy: await this.#workspacePolicy(projectId, { wait: true }), readable: true } }
+		catch { return { policy: 'deny', readable: false } }
 	}
 
 	async #listRows(projectId: string, accountId: string | undefined): Promise<readonly TokenView[]> {

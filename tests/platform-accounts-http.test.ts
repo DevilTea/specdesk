@@ -19,6 +19,8 @@ import accountPatchRoute from '../server/api/platform/accounts/[id].patch'
 import accountSetupLinkRoute from '../server/api/platform/accounts/[id]/setup-link.post'
 import auditRoute from '../server/api/platform/audit.get'
 import settingsRoute from '../server/api/platform/settings.get'
+import impactRoute from '../server/api/platform/accounts/[id]/deactivation-impact.get'
+import { getTokenService, resetTokenService } from '../src/server/platform-tokens'
 import { loadPlatformConfig, resolveSpecdeskHome, secretLiteralsForRedaction, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import { createAccessGuardHandler } from '../src/server/access/http'
@@ -77,6 +79,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		router.post('/api/platform/accounts/:id/setup-link', accountSetupLinkRoute)
 		router.get('/api/platform/audit', auditRoute)
 		router.get('/api/platform/settings', settingsRoute)
+		router.get('/api/platform/accounts/:id/deactivation-impact', impactRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
 		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -93,6 +96,7 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		await closePlatformDatabase()
 		resetAccountService()
 		resetProjectService()
+		resetTokenService()
 		setPlatformConfig(undefined)
 		await database.dispose()
 		for (const [name, value] of [['SPECDESK_SERVER_ORIGIN', previous.origin]] as const) {
@@ -209,6 +213,38 @@ describe.each(TEST_DATABASE_KINDS)('platform accounts over HTTP on %s', (kind) =
 		finally {
 			setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 		}
+	})
+
+	// 22 §1.2 的子項目〔推得：D85、D123〕：停用帳號之前 Workbench 列出他在各專案受影響的 token；D187：會變成沒有人管理的專案。
+	it('lists what deactivating an account affects, to a platform administrator only, without token strings', async () => {
+		const user = await createPasswordAccount({ accounts: await getAccountService() })
+		const projects = await getProjectService()
+		const slug = `impact-${user.id.slice(-8)}`
+		const created = await projects.createProject({ name: 'Impact', slug, assignments: [{ accountId: user.id, templates: ['project-admin', 'ux'] }] }, { kind: 'cli', label: 'test' })
+		const token = await (await getTokenService()).create(created.project.id, { name: 'laptop agent', type: 'agent', expiresAt: Date.now() + 86_400_000 }, { kind: 'account', accountId: user.id })
+		// 另一個專案：他是成員但不是唯一的專案管理，不列出。
+		await projects.addMember(g0.projectId, { accountId: user.id, roleIds: [] }, { kind: 'cli', label: 'test' })
+		const url = `${origin}/api/platform/accounts/${user.id}/deactivation-impact`
+		const response = await fetch(url, { headers: asAdmin() })
+		expect(response.status, await response.clone().text()).toBe(200)
+		const text = await response.text()
+		expect(text).not.toContain(token.secret)
+		expect(JSON.parse(text)).toEqual({
+			account: { id: user.id, username: user.username, active: true },
+			tokens: [{ id: token.token.id, name: 'laptop agent', type: 'agent', expiresAt: token.token.expiresAt, project: { id: created.project.id, slug, name: 'Impact' } }],
+			unmanagedProjects: [{ id: created.project.id, slug, name: 'Impact' }],
+		})
+		const plain = await createPasswordAccount({ accounts: await getAccountService() })
+		const refused = await fetch(url, { headers: { cookie: await signInCookie(plain.username, plain.password) } })
+		expect(refused.status).toBe(403)
+		expect(await refused.json()).toMatchObject({ code: 'platform.admin_required' })
+		const viaToken = await fetch(url, { headers: { authorization: `Bearer ${token.secret}` } })
+		expect(viaToken.status).toBe(403)
+		expect((await fetch(url)).status).toBe(401)
+		expect((await fetch(`${origin}/api/platform/accounts/no-such-account/deactivation-impact`, { headers: asAdmin() })).status).toBe(404)
+		// 停用之後 token 已經撤銷、成員關係失效：沒有可以列的了。
+		await fetch(`${origin}/api/platform/accounts/${user.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', origin, ...asAdmin() }, body: JSON.stringify({ active: false }) })
+		expect(await (await fetch(url, { headers: asAdmin() })).json()).toMatchObject({ account: { active: false }, tokens: [], unmanagedProjects: [] })
 	})
 
 	it('ends the sessions of a deactivated account at once, and restoring it brings none back', async () => {
