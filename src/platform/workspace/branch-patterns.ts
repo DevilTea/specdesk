@@ -10,8 +10,9 @@
  * - `?` 符合單一字元，不符合 `/`；
  * - `[...]` 是字元類別，`a-z` 是範圍，開頭的 `!` 或 `^` 是反向；類別不符合 `/`；
  * - `\` 讓下一個字元照字面比對；
- * - 其他邊界情況照 Ruby：第一個 `]` 就結束類別（`[]` 什麼都不符合）、顛倒的範圍只符合兩端、沒有結尾的 `[` 和結尾單獨的
- *   `\` 不符合；
+ * - 結尾的 `/**` 只符合底下的分支：`release/**` 不符合 `release` 本身（23 §5.1〔推得：D189〕）；
+ * - 其他邊界情況照 Ruby：第一個 `]` 就結束類別（`[]` 什麼都不符合）、顛倒的範圍只符合兩端、沒有結尾的 `[` 不符合、結尾
+ *   單獨的 `\` 忽略；
  * - 其餘照字面比對；大小寫有別；比對分支的短名稱（不含 `refs/heads/`）。
  *
  * 例如 `[0-9]*` 符合 `2.0`、`10.1`，`release/*` 符合 `release/2.0`，不符合 `release/2.0/rc`。
@@ -38,7 +39,7 @@ type Token =
 /** 樣式拆成 token（快取：同一個樣式只拆一次）。 */
 const compiled = new Map<string, readonly Token[]>()
 
-/** 不符合任何字元的 token（沒有結尾的 `[`、空的 `[]`、結尾單獨的 `\`；Ruby 在這些地方一律不符合）。 */
+/** 不符合任何字元的 token（沒有結尾的 `[`、空的 `[]`；Ruby 在這些地方一律不符合）。 */
 const NEVER: Token = { kind: 'class', negated: false, items: [] }
 
 function tokenize(pattern: string): readonly Token[] {
@@ -82,9 +83,9 @@ function tokenize(pattern: string): readonly Token[] {
 			continue
 		}
 		if (char === '\\') {
-			// `\` 讓下一個字元照字面比對；結尾單獨的 `\` 不符合任何字元。
+			// `\` 讓下一個字元照字面比對；結尾單獨的 `\` 照 Ruby 忽略（`b\` 符合 `b`）。
 			const next = chars[index + 1]
-			tokens.push(next === undefined ? NEVER : { kind: 'literal', char: next })
+			if (next !== undefined) tokens.push({ kind: 'literal', char: next })
 			if (next === '/') segmentStart = true
 			index += 2
 			continue

@@ -116,6 +116,7 @@ describe('branch patterns (D189)', () => {
 			['*/**', 'a/b/c', true], // 共識（Ruby 是 false）
 			['**', 'main', true],
 			['x/**', 'x', false],
+			['release/**', 'release', false], // 結尾的 `/**` 不符合上一層本身（23 §5.1〔推得：D189〕，1a8bc480）
 			// 段落中間的 `**`、三個 `*`：只是 `*`。
 			['qa**/x', 'qa/x', true],
 			['qa**/x', 'qab/c/x', false],
@@ -150,6 +151,7 @@ describe('branch patterns (D189)', () => {
 			['\\*', '*', true],
 			['\\*', 'a', false],
 			['x\\', 'x\\', false],
+			['b\\', 'b', true],
 		]
 		for (const [pattern, branch, expected] of cases) expect([pattern, branch, matchesBranchPattern(pattern, branch)]).toEqual([pattern, branch, expected])
 	})
