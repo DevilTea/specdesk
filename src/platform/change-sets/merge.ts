@@ -27,7 +27,7 @@ import type { Diagnostic } from '../../domain/validation'
  * | --- | --- |
  * | `merge.source_merged` | 目的分支還不含來源 commit（已經含有時沒有東西可以合併） |
  * | `merge.outside_conflict` | Workspace 以外的檔案照 Git 的 merge 沒有衝突（D220） |
- * | `merge.content_lost` | 內容沒有在資料目錄遺失時丟失（D208：丟失時 head 已經沒有來源的 Workspace 變更） |
+ * | `merge.content_lost` | 內容沒有在資料目錄遺失時整個回到目的分支的版本（D208，沒有任何備份：head 已經沒有來源的 Workspace 變更；從比較舊的備份還原的照常可以 merge，23 §5.1） |
  *
  * 權限（`changeset.merge`）、專案狀態（G0 完成、認證沒有失效、沒有封存）各自丟出原本的錯誤（`auth.scope_denied`、
  * `project.*`）。阻擋性留言串和影響確認在第 1 階段、G1 在第 2 階段才有（D187），這三項目前視為通過；指向已軟刪除資源的

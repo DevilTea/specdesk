@@ -166,63 +166,100 @@ export type ExternalCommitFound = Readonly<{
 	paths: readonly string[]
 }>
 
+type CommitLike = Readonly<{ commit: string; parents: readonly string[] }>
+
+/** 和至少一個 parent 不同的 Workspace 路徑（沒有 parent 時和空的 tree 比）。 */
+async function pathsDifferingFromSomeParent(session: GitSession, cwd: string, commit: CommitLike, workspacePath: string): Promise<readonly string[]> {
+	const sides = commit.parents.length > 0 ? commit.parents : [await emptyTree(session, cwd)]
+	const found = new Set<string>()
+	for (const parent of sides) for (const path of await changedPaths(session, cwd, parent, commit.commit, workspacePath)) found.add(path)
+	return [...found].sort()
+}
+
 /**
- * 一個 commit 算改到的 Workspace 路徑（23 §5.1〔推得：D180〕）：
- * - 一個 parent（或沒有 parent，和空的 tree 比）：和它不同的路徑。
- * - merge commit：和至少一個 parent 不同的路徑裡，內容和**範圍內**某個 parent 相同的不算（來自那個 parent 那邊的 commit，那些
- *   commit 本身也在範圍裡、各自檢查）；只和範圍外（目的分支的歷史裡）的 parent 相同的，要內容也和每一個 merge base 相同才不算
- *   （否則可能是把目的分支上的資源改回舊版）；和每一個 parent 都不同的都算。
+ * 兩個 parent 的 merge commit 在這些路徑上算改到 Workspace 的路徑（23 §5.1〔推得：D180、D176、D221〕）。每個路徑、對這個 commit 自己的
+ * parents 的**每一個** merge base（`merge-base --all P1 P2`）：C 是內容和 merge base 不同的那幾邊，V 是它們的內容（去掉重複）。C 是空的
+ * 而 M 和 merge base 相同，或 V 只有一個值而 M 是它（等於以資源為單位的合併結果），對這個 merge base 就不算；對每一個 merge base 都
+ * 不算才不算。不存在的檔案也當成一個值。parents 沒有共同祖先時都算。
  */
-async function changedByCommit(session: GitSession, cwd: string, commit: MergeCandidateLike, context: Readonly<{ inRange: ReadonlySet<string>; bases: readonly string[]; workspacePath: string }>): Promise<readonly string[]> {
-	if (commit.parents.length <= 1) {
-		const parent = commit.parents[0] ?? await emptyTree(session, cwd)
-		return [...await changedPaths(session, cwd, parent, commit.commit, context.workspacePath)].sort()
-	}
-	const candidates = new Set<string>()
-	for (const parent of commit.parents) for (const path of await changedPaths(session, cwd, parent, commit.commit, context.workspacePath)) candidates.add(path)
-	if (candidates.size === 0) return []
-	const paths = [...candidates].sort()
+async function changedByTwoParentMerge(session: GitSession, cwd: string, commit: CommitLike, paths: readonly string[]): Promise<readonly string[]> {
+	if (paths.length === 0) return []
+	const [first, second] = commit.parents as [string, string]
+	const bases = await mergeBases(session, cwd, first, second)
+	if (bases.length === 0) return paths
 	const mine = await entries(session, cwd, commit.commit, paths)
-	const parents = await Promise.all(commit.parents.map(async parent => ({ inRange: context.inRange.has(parent), entries: await entries(session, cwd, parent, paths) })))
-	const bases = await Promise.all(context.bases.map(base => entries(session, cwd, base, paths)))
+	const sides = [await entries(session, cwd, first, paths), await entries(session, cwd, second, paths)]
+	const baseEntries = await Promise.all(bases.map(base => entries(session, cwd, base, paths)))
 	return paths.filter((path) => {
 		const value = mine.get(path)
-		if (parents.some(parent => parent.inRange && parent.entries.get(path) === value)) return false
-		if (parents.some(parent => !parent.inRange && parent.entries.get(path) === value))
-			return bases.length === 0 || !bases.every(base => base.get(path) === value)
-		return true
+		const passes = baseEntries.every((base) => {
+			const original = base.get(path)
+			const changed = new Set(sides.map(side => side.get(path)).filter(item => item !== original))
+			return changed.size === 0 ? value === original : changed.size === 1 && changed.has(value)
+		})
+		return !passes
 	})
 }
 
-type MergeCandidateLike = Readonly<{ commit: string; parents: readonly string[] }>
+/**
+ * 一個 commit 算改到的 Workspace 路徑（23 §5.1〔推得：D180、D176、D221〕）：
+ * - 一個 parent（或沒有 parent）：和它不同的路徑。
+ * - 兩個 parent：{@link changedByTwoParentMerge}。
+ * - 超過兩個 parent（octopus）一律從嚴：和任何一個 parent 不同的路徑都算（多加一個 parent 就能把 merge base 拉低）。
+ * `only` 給了時只看這些路徑（簽章驗得過的合併變更集保留目的分支內容的路徑）。
+ */
+async function changedByCommit(session: GitSession, cwd: string, commit: CommitLike, workspacePath: string, only?: ReadonlySet<string>): Promise<readonly string[]> {
+	const candidates = (await pathsDifferingFromSomeParent(session, cwd, commit, workspacePath)).filter(path => only === undefined || only.has(path))
+	if (commit.parents.length !== 2) return candidates
+	return changedByTwoParentMerge(session, cwd, commit, candidates)
+}
 
 /**
- * 來源分支上自 merge base 以來的外部 commit（23 §5.1、D180）：`target..source` 裡每一個 commit，不是 specdesk 產生的（Kind 是
- * `change-set`、`merge-change-set` 或 `archive`，而且這個專案的 merge 簽章驗得過，〔推得：D180、D216〕、D224），又有算改到的
- * Workspace 路徑（{@link changedByCommit}）。簽章驗得過的 `merge-change-set` commit 在範圍內時，從它來源那一邊的 parent 可以到達的
- * commit 已經在那個合併變更集核准過，不再找出來（例如 `main` → `staging` → `production`，〔推得：D180、D216〕）。照 `rev-list` 的
- * 順序（新的在前）。
+ * 來源分支上自 merge base 以來的外部 commit（23 §5.1、D180）：`target..source` 裡每一個 commit 算改到的 Workspace 路徑
+ * （{@link changedByCommit}）。
+ * - 簽章驗得過（這個專案，D224）的 `change-set`、`archive` commit 和 `merge-change-set` commit 採用來源那一邊的路徑不找（〔推得：D180、
+ *   D216〕）。
+ * - 簽章驗得過的 `merge-change-set` commit M 保留目的那一邊內容的路徑（M(p) = M^1(p)），那個內容不一定核准過，M 本身在這些路徑上照
+ *   一般 merge commit 的規則檢查。
+ * - 下游豁免以路徑為單位：範圍內、簽章驗得過的 `merge-change-set` commit M，`M^1..M^2` 裡的 commit 只在 M 採用來源那一邊的路徑
+ *   （M(p) ≠ M^1(p)）上不再找出來（已經在那個合併變更集核准過）；其他路徑照常檢查（例如 `main` → `staging` → `production`）。
+ * 照 `rev-list` 的順序（新的在前）。
  */
 export async function findExternalCommits(session: GitSession, cwd: string, input: Readonly<{ target: string; source: string; workspacePath: string; signer: ProjectSigner }>): Promise<readonly ExternalCommitFound[]> {
 	const listed = check('list the source commits', await session.run(['rev-list', `${input.target}..${input.source}`], { cwd }))
 	const ids = listed.split('\n').map(line => line.trim()).filter(isCommitId)
 	const commits = await readCommits(session, cwd, ids)
-	const inRange = new Set(ids)
-	const bases = await mergeBases(session, cwd, input.target, input.source)
-	const signed = new Set<string>()
-	const covered = new Set<string>()
+	const signed = new Map<string, 'merge-change-set' | 'other'>()
+	/** 每個 commit 不再找的路徑（下游豁免）。 */
+	const exempt = new Map<string, Set<string>>()
+	/** 簽章驗得過的合併變更集保留目的那一邊內容、要照一般 merge commit 檢查的路徑。 */
+	const keptByMergeChangeSet = new Map<string, Set<string>>()
 	for (const commit of commits) {
 		if (!isSignedSpecdeskCommit(input.signer, commit.message, commit.tree, commit.parents)) continue
-		signed.add(commit.commit)
-		const sourceSide = commit.parents[1]
-		if (specdeskKindOf(commit.message) !== MERGE_CHANGE_SET_KIND || sourceSide === undefined) continue
-		const reachable = check('list the approved source commits', await session.run(['rev-list', `${input.target}..${sourceSide}`], { cwd }))
-		for (const id of reachable.split('\n').map(line => line.trim()).filter(isCommitId)) covered.add(id)
+		const isMergeChangeSet = specdeskKindOf(commit.message) === MERGE_CHANGE_SET_KIND && commit.parents.length === 2
+		signed.set(commit.commit, isMergeChangeSet ? 'merge-change-set' : 'other')
+		if (!isMergeChangeSet) continue
+		const [targetSide, sourceSide] = commit.parents as [string, string]
+		const taken = new Set(await changedPaths(session, cwd, targetSide, commit.commit, input.workspacePath))
+		const kept = new Set(await changedPaths(session, cwd, sourceSide, commit.commit, input.workspacePath))
+		for (const path of taken) kept.delete(path)
+		keptByMergeChangeSet.set(commit.commit, kept)
+		if (taken.size === 0) continue
+		const approved = check('list the approved source commits', await session.run(['rev-list', `${targetSide}..${sourceSide}`], { cwd }))
+		for (const id of approved.split('\n').map(line => line.trim()).filter(isCommitId)) {
+			const paths = exempt.get(id) ?? new Set<string>()
+			for (const path of taken) paths.add(path)
+			exempt.set(id, paths)
+		}
 	}
 	const found: ExternalCommitFound[] = []
 	for (const commit of commits) {
-		if (signed.has(commit.commit) || covered.has(commit.commit)) continue
-		const paths = await changedByCommit(session, cwd, commit, { inRange, bases, workspacePath: input.workspacePath })
+		const kind = signed.get(commit.commit)
+		if (kind === 'other') continue
+		// 合併變更集只看它保留目的那一邊內容的路徑（和來源那一邊不同、和目的那一邊相同的）。
+		const only = kind === 'merge-change-set' ? keptByMergeChangeSet.get(commit.commit)! : undefined
+		const skip = exempt.get(commit.commit)
+		const paths = (await changedByCommit(session, cwd, commit, input.workspacePath, only)).filter(path => !skip?.has(path))
 		if (paths.length > 0) found.push({ commit: commit.commit, paths })
 	}
 	return found

@@ -2118,12 +2118,12 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	 * 用服務的金鑰在遠端簽一個備份（服務推過、但本機和資料庫都不知道）：預設是 `of` 的後代、寫入序號加一；`detached`
 	 * 時 parent 只有 `of` 的 head（不接在備份鏈上），強制換掉遠端的 ref。
 	 */
-	function pushSignedDescendant(h: Harness, id: string, of: string, signer: BackupSigner = keyring.changeSetBackups, options: Readonly<{ sequenceDelta?: number; detached?: boolean }> = {}): string {
+	function pushSignedDescendant(h: Harness, id: string, of: string, signer: BackupSigner = keyring.changeSetBackups, options: Readonly<{ sequenceDelta?: number; detached?: boolean; project?: string }> = {}): string {
 		const delta = options.sequenceDelta ?? 1
 		const message = git(h.remote.path, 'show', '-s', '--format=%B', of).split('\n').filter(line => !line.startsWith('Specdesk-Signature:')).map(line => line.replace(/^Specdesk-Sequence: (\d+)$/u, (_, n: string) => `Specdesk-Sequence: ${Number(n) + delta}`)).join('\n').replace(/\n+$/u, '\n')
 		const tree = git(h.remote.path, 'rev-parse', `${of}^{tree}`).trim()
 		const parents = options.detached ? [git(h.remote.path, 'rev-parse', `${of}^1`).trim()] : [git(h.remote.path, 'rev-parse', `${of}^1`).trim(), of]
-		const commit = git(h.remote.path, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', signBackupMessage({ signer, project: h.slug }, message, tree, parents)).trim()
+		const commit = git(h.remote.path, 'commit-tree', tree, ...parents.flatMap(parent => ['-p', parent]), '-m', signBackupMessage({ signer, project: options.project ?? h.slug }, message, tree, parents)).trim()
 		git(h.remote.path, 'update-ref', `refs/specdesk/change-sets/${id}`, commit)
 		return commit
 	}
@@ -2240,6 +2240,22 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect((await store.get(h.projectId, other.id))?.backupDivergedCommit).toBe(renamed)
 		expect((await store.get(h.projectId, third.id))?.backupDivergedCommit).toBe(otherSigned)
 		expect(thirdOurs).not.toBe(otherSigned)
+		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
+	}, 60_000)
+
+	it('does not adopt a newer backup the service signed for another project slug (D224)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'signed for another project' }, h.admin)
+		await writeLocale(h, opened.id, 'zh-TW')
+		const ours = await backedUp(h, opened.id)
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === ours, 'the backup to be recorded')
+		// 同一把平台金鑰、同一個變更集 ID、寫入序號也比較新，只有 slug 不同：擋下它的只能是簽章綁定的專案（D224）。
+		const foreign = pushSignedDescendant(h, opened.id, ours, keyring.changeSetBackups, { sequenceDelta: 5, detached: true, project: `${h.slug}-other` })
+		await quietly(async () => {
+			await h.service.rename(h.projectId, opened.id, 'signed for another project renamed', h.admin)
+			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupDivergedAt !== null, 'the divergence')
+		})
+		expect((await store.get(h.projectId, opened.id))?.backupDivergedCommit).toBe(foreign)
 		expect(await auditOf(h.projectId, 'change_set.local_stale')).toEqual([])
 	}, 60_000)
 

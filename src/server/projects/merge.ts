@@ -626,8 +626,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			// Workspace 資料夾（或上層）在 Git 的 merge 結果裡變成檔案或符號連結：Workspace 放不回去，當成衝突（D220）。
 			if (outer.blocked !== undefined) outsideConflicts.push(outer.blocked)
 			if (outsideConflicts.length > 0) found.push(diagnostic('merge.outside_conflict', `Files outside the Workspace conflict between ${record.targetBranch} and ${source.branch} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).`))
-			// 資料目錄遺失而沒有備份（D208）：內容回到目的分支的版本，來源的 Workspace 變更已經不在 head 裡；merge 會把來源記成已經合併。
-			if (record.contentLostAt !== null) found.push(diagnostic('merge.content_lost', `This merge change set lost its content when the data directory was lost (D208), so merging it would record ${source.branch} as merged without its Workspace changes; abandon it and run the branch merge again.`))
+			// 資料目錄遺失而沒有任何備份（D208）：內容整個回到目的分支的版本，來源的 Workspace 變更已經不在 head 裡；merge 會把來源記成
+			// 已經合併。從比較舊的備份還原、只少了最後幾次寫入時，內容裡仍然有來源的變更，照常核准之後可以 merge（23 §5.1〔推得：D208〕）。
+			if (record.contentResetAt !== null) found.push(diagnostic('merge.content_lost', `This merge change set lost its content when the data directory was lost (D208), so merging it would record ${source.branch} as merged without its Workspace changes; abandon it and run the branch merge again.`))
 		}
 		// merge 之後的結果（樹和同步之後的 head 相同）全部通過驗證（22 §3）：Workspace 設定和 Access presets 檔案，不論變更集有沒有改到
 		// （目標分支上原本就壞掉的檔案也擋下，修正它的變更集照樣能 merge）。Access presets 檔案不在是正常的狀態（所有成員標成「自訂」），

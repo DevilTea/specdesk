@@ -473,6 +473,11 @@ export interface ChangeSetsTable {
 	/** 合併變更集的來源分支和建立時固定的來源 commit（23 §5.1〔推得：D182〕）；一般的變更集是 null。 */
 	source_branch: string | null
 	source_commit: string | null
+	/**
+	 * 資料目錄遺失時沒有任何可以採用的備份（也沒有保留下來的 worktree），內容整個回到目標分支的版本的時間（D208）。`content_lost_at`
+	 * 另外也涵蓋只少了最後幾次寫入（備份比較舊）和衝突的我方版本找不到。合併變更集只有這種情況不能 merge（23 §5.1〔推得：D208〕）。
+	 */
+	content_reset_at: number | null
 	closed_at: number | null
 	/** 放棄或 merge 的人：帳號 ID，或 `system`。 */
 	closed_by: string | null

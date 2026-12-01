@@ -158,7 +158,6 @@ export type SettingsValidation =
 	| Readonly<{ ok: true; settings: WorkspaceSettings }>
 	| Readonly<{ ok: false; diagnostics: readonly Diagnostic[] }>
 
-/** 驗證 `workspace.json` 的內容（整份 manifest）。通過時回傳型別化的設定（同一個物件，沒有複製）。 */
 /**
  * 不擋下的提醒（P0-14）：同一份設定裡的分支不一致，例如新變更集的預設目標分支不是變更集可以 merge 到的長期分支（照預設開的變更集
  * 會 merge 不了），或歸檔分支不是長期分支。RFC 沒有把它們列成規則，所以不算不合法：直接 push 的設定這樣寫，專案預設分支上的設定
@@ -174,6 +173,7 @@ export function workspaceSettingsWarnings(settings: WorkspaceSettings): readonly
 	return found
 }
 
+/** 驗證 `workspace.json` 的內容（整份 manifest）。通過時回傳型別化的設定（同一個物件，沒有複製）。 */
 export function validateWorkspaceSettings(input: unknown): SettingsValidation {
 	const issues: Diagnostic[] = []
 	const issue = (code: string, path: string, message: string) => { issues.push({ code, path, message }) }

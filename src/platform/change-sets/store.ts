@@ -140,6 +140,8 @@ export type ChangeSetRecord = Readonly<{
 	restoredAt: number | null
 	/** 資料目錄遺失時沒有遠端備份、內容丟失（D208）。 */
 	contentLostAt: number | null
+	/** 內容整個回到目標分支的版本（D208：沒有任何可以採用的備份或保留的 worktree）；合併變更集這時不能 merge（23 §5.1）。 */
+	contentResetAt: number | null
 	/** 重新 clone 時保留下來的舊 worktree（資料目錄裡的路徑）。 */
 	salvagedPath: string | null
 	/**
@@ -227,6 +229,7 @@ function recordOf(row: ChangeSetsTable): ChangeSetRecord {
 		readyAt: row.ready_at === null ? null : Number(row.ready_at),
 		restoredAt: row.restored_at === null ? null : Number(row.restored_at),
 		contentLostAt: row.content_lost_at === null ? null : Number(row.content_lost_at),
+		contentResetAt: row.content_reset_at === null ? null : Number(row.content_reset_at),
 		salvagedPath: row.salvaged_path,
 		mergePending: row.merge_pending_commit === null || row.merge_pending_target === null || row.merge_pending_base === null ? null : Object.freeze({ commit: row.merge_pending_commit, target: row.merge_pending_target, base: row.merge_pending_base, sequence: Number(row.merge_pending_sequence ?? 0), at: Number(row.merge_pending_at ?? 0) }),
 		mergedCommit: row.merged_commit,
@@ -397,6 +400,7 @@ export class ChangeSetStore {
 				kind: input.merge ? 'merge-change-set' : 'change-set',
 				source_branch: input.merge?.sourceBranch ?? null,
 				source_commit: input.merge?.sourceCommit ?? null,
+				content_reset_at: null,
 			}).execute()
 			for (const [position, external] of (input.merge?.externalCommits ?? []).entries())
 				await trx.insertInto('change_set_external_commits').values({ change_set_id: input.id, position, commit_id: external.commit, paths: JSON.stringify(external.paths) }).execute()
@@ -650,6 +654,8 @@ export class ChangeSetStore {
 				restored_at: now,
 				pending_writer: null,
 				...(lost ? { content_lost_at: now } : {}),
+				// 沒有任何來源可以重建（沒有備份、也沒有保留的 worktree）：內容整個回到目標分支的版本（D208）。
+				...(input.contentLost && input.source === 'none' ? { content_reset_at: now } : {}),
 				...(input.salvagedPath !== null ? { salvaged_path: input.salvagedPath } : {}),
 				...(input.backupCommit !== null ? { backup_commit: input.backupCommit, backup_pending_commit: null, backup_sequence: input.backupSequence, backup_pending_sequence: null } : {}),
 				...(input.foreignBackup !== null ? { backup_diverged_at: now, backup_diverged_commit: input.foreignBackup } : {}),

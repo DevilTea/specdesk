@@ -13,9 +13,9 @@ import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
 import { BranchMergeError, BranchMergeStore, deleteProjectBranchMergeRows } from '../src/platform/change-sets/branch-merges'
 import { MergeError } from '../src/platform/change-sets/merge'
-import { verifyBackupMessage, verifyMergeMessage } from '../src/platform/change-sets/signature'
+import { signMergeMessage, verifyBackupMessage, verifyMergeMessage } from '../src/platform/change-sets/signature'
 import { ChangeSetError, ChangeSetStore, deleteProjectChangeSetRows } from '../src/platform/change-sets/store'
-import { formatBackupMessage } from '../src/platform/change-sets/trailers'
+import { formatBackupMessage, formatMergeMessage } from '../src/platform/change-sets/trailers'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest } from '../src/platform/database/migrator'
@@ -806,7 +806,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect((JSON.parse(git(h.remote.path, 'show', 'refs/heads/develop:.specdesk/workspace.json')) as { modules: string[] }).modules).toEqual(['ui'])
 	}, GIT_HEAVY_MS)
 
-	it('with several merge bases, a resource matching an out-of-range parent has to match every merge base (23 §5.1)', async () => {
+	it('in a criss-cross history, judges each merge against the merge base of its own parents: a clean merge passes, a revert to a target parent is flagged (23 §5.1)', async () => {
 		const h = await harness()
 		const a = pushTo(h.remote, 'main', workTree => writeFileSync(join(workTree, 'a.txt'), 'a\n'), 'main work')
 		const b = pushTo(h.remote, RELEASE, workTree => editJson(workTree, 'workspace.json', value => ({ ...value, modules: ['ui'] })), 'release work')
@@ -820,17 +820,17 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const releaseMerge = git(wt, 'rev-parse', 'HEAD').trim()
 		git(wt, 'push', '-q', 'origin', `${mainTip}:refs/heads/main`, `${releaseMerge}:refs/heads/${RELEASE}`)
 		expect(git(wt, 'merge-base', '--all', mainTip, releaseMerge).trim().split('\n').sort()).toEqual([a, b].sort())
-		// r 取 a（目的分支的歷史）的 workspace.json：和 merge base a 相同，和 merge base b 不同，所以算改到。
+		// r 的 parents 是 releaseMerge 和 a，merge base 是 a：releaseMerge 那一邊改過 workspace.json，r 卻取 a 的版本（丟掉那一邊的修改），算改到。
 		const r = craft(h.remote, { from: releaseMerge, replace: { '.specdesk/workspace.json': a }, parents: [releaseMerge, a], message: 'take the old settings back' })
 		git(wt, 'push', '-q', 'origin', `${r}:refs/heads/${RELEASE}`)
 		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
 		expect(opened.kind).toBe('change_set')
 		expect(opened.externalCommits.find(item => item.commit === r)).toEqual({ commit: r, paths: ['.specdesk/workspace.json'] })
-		// releaseMerge 只和範圍外的 parent（b）相同、和 merge base a 不同，照同一條規則也算。
-		expect(opened.externalCommits.map(item => item.commit).sort()).toEqual([releaseMerge, r].sort())
+		// releaseMerge 是 b 和 a 乾淨的 merge（merge base 是最初的 commit，只有 b 那一邊改過 workspace.json，採用的就是它），不算。
+		expect(opened.externalCommits.map(item => item.commit)).toEqual([r])
 	}, GIT_HEAVY_MS)
 
-	it('handles octopus merges: content matching an in-range parent is not a change, an extra edit is (23 §5.1)', async () => {
+	it('handles octopus merges strictly: any path that differs from any parent counts (23 §5.1)', async () => {
 		const h = await harness()
 		const wt = h.remote.workTree
 		git(wt, 'fetch', '-q', 'origin')
@@ -867,8 +867,10 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const evilOctopus = git(wt, 'rev-parse', 'HEAD').trim()
 		git(wt, 'push', '-q', 'origin', `HEAD:refs/heads/${RELEASE}`)
 		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
-		expect(opened.externalCommits.map(item => item.commit).sort()).toEqual([s1, s2, evilOctopus].sort())
-		expect(opened.externalCommits.find(item => item.commit === evilOctopus)?.paths).toEqual(['.specdesk/workspace.json'])
+		// 乾淨的 octopus 也算：workspace.json 和 o3 那一邊不同、access presets 和 o1、o3 那一邊不同（octopus 一律從嚴）。
+		expect(opened.externalCommits.map(item => item.commit).sort()).toEqual([s1, s2, octopus, evilOctopus].sort())
+		expect(opened.externalCommits.find(item => item.commit === octopus)?.paths).toEqual(['.specdesk/access-presets.json', '.specdesk/workspace.json'])
+		expect(opened.externalCommits.find(item => item.commit === evilOctopus)?.paths).toEqual(['.specdesk/access-presets.json', '.specdesk/workspace.json'])
 	}, GIT_HEAVY_MS)
 
 	it('does not flag again the external commits a signed merge change set already approved downstream: main → staging → production (23 §5.1〔推得：D180、D216〕)', async () => {
@@ -898,6 +900,24 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const result = await hB.branches.merge(hB.projectId, { source: RELEASE, target: 'main' }, hB.admin)
 		expect(result).toMatchObject({ kind: 'change_set', externalCommits: [{ commit: signedInA, paths: ['.specdesk/access-presets.json'] }] })
 		expect(remoteHead(hB.remote, 'main')).toBe(before)
+	}, GIT_HEAVY_MS)
+
+	it('settles a change set as merged only from a merge commit signed for this project; one signed for another slug is a claim (D216, D224)', async () => {
+		const h = await harness()
+		const results: Record<string, unknown> = {}
+		for (const slug of [`${h.slug}-other`, h.slug]) {
+			const opened = await h.service.open(h.projectId, { title: `signed for ${slug}`, targetBranch: 'develop' }, h.admin)
+			await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: engine => renamePreset(engine, `P ${slug}`) })
+			const parent = remoteHead(h.remote, 'develop')
+			const tree = git(h.remote.path, 'rev-parse', `${parent}^{tree}`).trim()
+			const message = signMergeMessage({ signer: keyring.changeSetMerges, project: slug }, formatMergeMessage({ title: 'x', changeSetId: opened.id, targetBranch: 'develop', authors: [], approvedBy: [], mergedBy: { displayName: 'x', accountId: 'x', via: '' } }), tree, [parent])
+			const commit = git(h.remote.path, 'commit-tree', tree, '-p', parent, '-m', message).trim()
+			git(h.remote.path, 'update-ref', 'refs/heads/develop', commit, parent)
+			await quietly(() => h.fetcher.fetchNow(h.projectId))
+			const record = await store.get(h.projectId, opened.id)
+			results[slug === h.slug ? 'own' : 'other'] = { state: record?.state, claim: record?.mergeClaimCommit === commit }
+		}
+		expect(results).toEqual({ other: { state: 'open', claim: true }, own: { state: 'merged', claim: false } })
 	}, GIT_HEAVY_MS)
 
 	it('restores a merge change set backup only with this project\'s signature: another project cannot, a project rebuilt with the same slug can (D224, 23 §5.1)', async () => {
@@ -943,6 +963,12 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const writer = await account()
 		await projects.addMember(h.projectId, { accountId: writer.accountId, roleIds: [writerRole] }, CLI)
 		expect(await refusal(h.service.restoreBackup(h.projectId, id, writer))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['branch.merge'] })
+		// 沒有撰寫權限、也沒有 branch.merge 的人：在讀遠端的備份之前就拒絕，不洩漏備份存不存在（不存在的 ID 也一樣）。
+		const readerRole = (await projects.createRole(h.projectId, { name: 'reader', permissions: [] }, CLI)).id
+		const reader = await account()
+		await projects.addMember(h.projectId, { accountId: reader.accountId, roleIds: [readerRole] }, CLI)
+		expect(await refusal(h.service.restoreBackup(h.projectId, id, reader))).toMatchObject({ code: 'auth.scope_denied' })
+		expect(await refusal(h.service.restoreBackup(h.projectId, generateUuidV7(), reader))).toMatchObject({ code: 'auth.scope_denied' })
 		expect(await refusal(h.service.restoreBackup(h.projectId, id, h.admin))).toMatchObject({ code: 'change_set.backup_unverified' })
 		expect(await store.get(h.projectId, id)).toBeUndefined()
 		expect(git(h.clone, 'for-each-ref', `refs/specdesk/change-sets/${id}`).trim()).toBe('')
@@ -970,6 +996,9 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		await h.service.markReady(h.projectId, opened.changeSet.id, h.admin)
 		const refused = await refusal(h.merges.merge(h.projectId, opened.changeSet.id, h.admin)) as MergeError
 		expect(refused.diagnostics.map(item => item.code)).toContain('merge.approvals')
+		// 核准範圍讀不到（例如 git 失敗：這裡讓來源 commit 不存在）時，詳細頁照樣回應，這一欄是空的，和 `changedPaths` 一樣。
+		await database.db.updateTable('change_sets').set({ source_commit: 'f'.repeat(40) }).where('id', '=', opened.changeSet.id).execute()
+		expect(await quietly(() => h.service.get(h.projectId, opened.changeSet.id, h.admin))).toMatchObject({ id: opened.changeSet.id, reviewPaths: [] })
 	}, GIT_HEAVY_MS)
 
 	it('recomputes the approval scope after the target advances and the merge change set syncs (23 §5.1)', async () => {
@@ -1005,19 +1034,31 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect((await h.settings.view(h.projectId, h.admin)).warnings.map(item => item.code)).toEqual(['workspace.default_target_not_allowed', 'workspace.archive_not_long_lived'])
 	}, GIT_HEAVY_MS)
 
-	it('blocks merging a merge change set whose content was lost; it can only be abandoned (D208, 23 §5.1)', async () => {
-		const h = await harness()
-		pushTo(h.remote, RELEASE, presetsRenamed('Pushed'))
-		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
-		await h.approvals.approve(h.projectId, opened.changeSet.id, { writeSequence: 0, targetGeneration: 0, roleIds: [h.settingsRole] }, h.admin)
-		// 資料目錄遺失而沒有備份時（D208）變更集標成內容遺失；這裡直接標記，只看 merge 的限制。
-		await database.db.updateTable('change_sets').set({ content_lost_at: Date.now() }).where('id', '=', opened.changeSet.id).execute()
-		const before = remoteHead(h.remote, 'main')
-		const refused = await refusal(h.merges.merge(h.projectId, opened.changeSet.id, h.admin)) as MergeError
-		expect(refused.diagnostics.map(item => item.code)).toContain('merge.content_lost')
-		expect(remoteHead(h.remote, 'main')).toBe(before)
-		expect((await h.service.abandon(h.projectId, opened.changeSet.id, h.admin)).state).toBe('abandoned')
-	}, GIT_HEAVY_MS)
+	it('blocks merging a merge change set whose content went back to the target version, and merges one rebuilt from an older backup after approval (D208, 23 §5.1)', async () => {
+		for (const source of ['none', 'backup'] as const) {
+			const h = await harness()
+			pushTo(h.remote, RELEASE, presetsRenamed('Pushed'))
+			const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+			const record = (await store.get(h.projectId, opened.changeSet.id))!
+			// 重建的紀錄（資料目錄遺失之後，23 §6）：`none` 是沒有任何備份、內容回到目的分支的版本；`backup` 是從比較舊的備份還原，
+			// 只少了最後幾次寫入（兩種都標成內容遺失，D208）。這裡只看 merge 的限制，內容沿用原本的 head。
+			const rebuilt = await store.recordRebuilt(h.projectId, record.id, { baseCommit: record.baseCommit, headCommit: record.headCommit, source, contentLost: true, lostReason: source === 'none' ? 'no_backup' : 'stale_backup', conflicts: [], syncCount: record.syncCount, ignoredPaths: [], droppedConflicts: [], salvagedPath: null, salvaged: false, backupCommit: null, backupSequence: null, foreignBackup: null })
+			expect(rebuilt.contentLostAt).not.toBeNull()
+			await h.service.markReady(h.projectId, record.id, h.admin)
+			await h.approvals.approve(h.projectId, record.id, { writeSequence: rebuilt.writeSequence, targetGeneration: rebuilt.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
+			const before = remoteHead(h.remote, 'main')
+			if (source === 'none') {
+				const refused = await refusal(h.merges.merge(h.projectId, record.id, h.admin)) as MergeError
+				expect(refused.diagnostics.map(item => item.code)).toContain('merge.content_lost')
+				expect(remoteHead(h.remote, 'main')).toBe(before)
+				expect((await h.service.abandon(h.projectId, record.id, h.admin)).state).toBe('abandoned')
+			}
+			else {
+				const merged = await h.merges.merge(h.projectId, record.id, h.admin)
+				expect(merged.changeSet.state).toBe('merged')
+			}
+		}
+	}, GIT_HEAVY_MS * 2)
 
 	it('does not re-push a recorded merge of another source than the caller saw; answers result-unknown with the recorded source (23 §5.1〔推得：D183〕)', async () => {
 		const crash = { before: true }

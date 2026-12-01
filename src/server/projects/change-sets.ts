@@ -998,8 +998,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const externalCommits = record.kind === 'merge-change-set'
 			? (await store.externalCommits(record.id)).map(item => ({ commit: item.commit, paths: item.paths.map(path => path.slice(repository.workspacePath.length + 1)) }))
 			: []
+		// 和 `changedPaths` 一樣：讀不到（例如 git 失敗）時這一欄是空的，詳細頁照樣回應。
 		const scope = record.kind === 'merge-change-set' && record.state === 'open' && available
-			? await classified(project.id, repository.workspacePath, await reviewPaths(record, repository.workspacePath, clone))
+			? await reviewPaths(record, repository.workspacePath, clone).then(paths => classified(project.id, repository.workspacePath, paths)).catch(() => [])
 			: []
 		return Object.freeze({ ...await viewFor(record), authors: authorsView(await store.authors(record.id)), changedPaths: paths, available, externalCommits, reviewPaths: scope.map(entry => ({ path: entry.path, category: entry.category })) })
 	}
@@ -2195,7 +2196,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	async function restoreBackup(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView> {
 		const project = await requireProject(idOrSlug)
-		await resolveActor(project.id, actor)
+		// 讀遠端的備份之前先擋下不可能還原任何備份的人（沒有撰寫權限、也沒有 `branch.merge`）：不洩漏備份存不存在，也不讓唯讀的 token
+		// 觸發 fetch。讀到備份的內容之後再照種類精確檢查（{@link requireRestorer}）。
+		requireRestoreCandidate(await resolveActor(project.id, actor))
 		if (!isUuidV7(id)) throw new ChangeSetError('change_set.backup_not_found', `No change set backup ${JSON.stringify(id)} on the remote.`)
 		await assertState(project.id, 'changeset.manage')
 		const backup = (await fetchBackups(project.id, [id]))[0]
@@ -2282,6 +2285,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 誰能還原（23 §3 第 7 點、§5.1〔推得：D83〕）：一般的變更集和開變更集相同（任何一個分類的撰寫權限）；合併變更集和開合併變更集
 	 * 相同，要「分支合併」（`branch.merge`，不能給 Agent token）。
 	 */
+	function requireRestoreCandidate(who: Actor): void {
+		if (who.permissions.includes('branch.merge')) return
+		requireAnyWrite(who, 'Restoring a change set backup')
+	}
+
 	function requireRestorer(who: Actor, metadata: BackupMetadata): void {
 		if (!metadata.source) return requireAnyWrite(who, 'Restoring a change set backup')
 		if (!who.permissions.includes('branch.merge'))
