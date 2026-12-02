@@ -1336,6 +1336,8 @@
     "subtitle": "Git 主機上的變更集備份。還原之後會重新開成草稿，沒有任何核准。",
     "loadError": "無法列出遠端備份。",
     "empty": "Git 主機上沒有備份。",
+    "emptyMergeOnly": "Git 主機上沒有合併變更集的備份。",
+    "mergeOnly": "你有分支合併的權限，但沒有撰寫權限，所以這裡只列出合併變更集的備份。",
     "untitled": "（沒有標題）",
     "target": "目標",
     "conflicts": "{n} 個衝突 | {n} 個衝突",

@@ -400,7 +400,7 @@ async function copyClaim(commit: string): Promise<void> {
             <dd data-change-set-backup>
               {{ cs.backup.backedUpAt ? t('changeSet.fields.backedUpAt', { date: format.dateTime(cs.backup.backedUpAt) }) : t('changeSet.fields.notBackedUp') }}
               <ULink
-                v-if="canWrite"
+                v-if="canWrite || (cs.kind === 'merge-change-set' && context.can('branch.merge'))"
                 :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/backups?changeSet=${encodeURIComponent(cs.id)}`"
                 class="ms-2 inline-flex min-h-(--wb-target) items-center underline"
                 data-change-set-backups-link

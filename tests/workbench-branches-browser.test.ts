@@ -281,6 +281,8 @@ describe('remote change set backups (23 §3, D184, 23 §5.1)', () => {
 			await go(page, `/projects/${slug}/change-sets/backups?changeSet=01970000-0000-7000-8000-0000000000d3`)
 			await page.locator('[data-backups-list]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d3"]').getAttribute('aria-current')).toBe('true')
+			// 有撰寫權限的人（也有 branch.merge）看到全部的備份，沒有「只列出合併變更集」的說明。
+			expect(await page.locator('[data-backups-merge-only]').count()).toBe(0)
 			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d3"] [data-backup-restore]').count()).toBe(0)
 			await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d1"] [data-backup-restore]').click()
 			await dialog(page).getByText('without any approvals').waitFor()
@@ -308,12 +310,47 @@ describe('remote change set backups (23 §3, D184, 23 §5.1)', () => {
 			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d2"] [data-backup-source]').innerText()).toContain('needs the branch merge permission')
 			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d2"] [data-backup-restore]').isDisabled()).toBe(true)
 			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d1"] [data-backup-restore]').isEnabled()).toBe(true)
+			expect(await page.locator('[data-backups-merge-only]').count()).toBe(0)
 			// 分支頁：看得到分支，但沒有分支合併和建立分支。
 			await go(page, `/projects/${slug}/branches`)
 			await page.locator('[data-branches-list]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-branch-merge], [data-branch-create]').count()).toBe(0)
 		}
 		finally { await close(context, page) }
+	}, 90_000)
+})
+
+describe('backups for someone who can only merge branches (23 §5.1〔推得：D83〕)', () => {
+	it('shows the backups entry and says only merge change set backups are listed; someone without either permission gets no entry', async () => {
+		const memberWith = async (name: string, permissions: string[]) => {
+			const member = await createPasswordAccount({ home: server.home })
+			const created = await api(admin, 'POST', `/api/projects/${slug}/roles`, { name, permissions })
+			expect(created.status, await created.clone().text()).toBe(201)
+			const role = (await created.json() as { role: { id: string } }).role
+			expect((await api(admin, 'POST', `/api/projects/${slug}/members`, { account: member.username, roleIds: [role.id] })).status).toBe(201)
+			return member
+		}
+		const merger = await memberWith('Release manager', ['branch.merge'])
+		const reader = await memberWith('Watcher', [])
+		const { context, page } = await signedIn(merger)
+		try {
+			await page.route(`**/api/projects/${slug}/change-sets/backups`, route => route.fulfill({ json: { backups: [backupsOf().backups[1]] } }))
+			await go(page, `/projects/${slug}/change-sets`)
+			await page.locator('[data-backups-open]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-change-set-open]').count()).toBe(0)
+			await page.locator('[data-backups-open]').click()
+			await page.locator('[data-backups-list]').waitFor({ timeout: 15_000 })
+			expect(await page.locator('[data-backups-merge-only]').innerText()).toContain('only merge change set backups are listed')
+			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d2"] [data-backup-restore]').isEnabled()).toBe(true)
+		}
+		finally { await close(context, page) }
+		const other = await signedIn(reader)
+		try {
+			await go(other.page, `/projects/${slug}/change-sets`)
+			await other.page.locator('[data-change-sets-list], [data-change-sets-empty]').first().waitFor({ timeout: 15_000 })
+			expect(await other.page.locator('[data-backups-open]').count()).toBe(0)
+		}
+		finally { await close(other.context, other.page) }
 	}, 90_000)
 })
 

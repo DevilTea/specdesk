@@ -651,8 +651,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		return { identity: { accountId: actor.accountId, displayName, via: '' }, permissions: membership.permissions, audit: actor }
 	}
 
+	function hasAnyWrite(who: Actor): boolean {
+		return who.permissions.some(key => key.endsWith('.write'))
+	}
+
 	function requireAnyWrite(who: Actor, what: string): void {
-		if (who.permissions.some(key => key.endsWith('.write'))) return
+		if (hasAnyWrite(who)) return
 		throw new ProjectError('auth.scope_denied', `${what} needs a write permission (<category>.write) in this project (23 §3).`, { requiredKeys: CONTENT_CATEGORIES.map(category => `${category}.write`) })
 	}
 
@@ -2136,10 +2140,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 列出遠端的備份（由人選擇還原）：一次讀最多 {@link LIST_BACKUPS_MAX} 個（ID 新的優先），只讀每個 ref 最新的 commit
 	 * （`--depth=1`，不進 clone）；更多的列成 `skipped`，不讀內容，照 ID 還原時才讀。列出時只檢查 trailer，base 是不是
 	 * 祖先等完整的檢查在還原時做。
+	 *
+	 * 誰能列出（23 §3 第 7 點、§5.1〔推得：D83〕）：有任何分類撰寫權限的人看到全部；只有「分支合併」權限的人只看到合併變更集的
+	 * 備份（它們能還原的），讀不出種類的（`invalid`、`skipped`）不列，不洩漏一般的備份。
 	 */
 	async function listBackups(idOrSlug: string, actor: ProjectActor): Promise<readonly RemoteBackup[]> {
 		const project = await requireProject(idOrSlug)
-		requireAnyWrite(await resolveActor(project.id, actor), 'Listing change set backups')
+		const who = await resolveActor(project.id, actor)
+		const mergeOnly = !hasAnyWrite(who) && who.permissions.includes('branch.merge')
+		if (!mergeOnly) requireAnyWrite(who, 'Listing change set backups')
 		await assertState(project.id, 'changeset.manage')
 		const store = await options.changeSets()
 		const remote = await remoteOf(project.id)
@@ -2181,7 +2190,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		for (const entry of outcome.skipped)
 			views.push(Object.freeze({ id: entry.id, commit: entry.commit, status: 'skipped', title: null, targetBranch: null, baseCommit: null, createdBy: null, authors: [], conflicts: [], source: null }))
-		return views
+		return mergeOnly ? views.filter(view => view.source !== null) : views
 	}
 
 	/**

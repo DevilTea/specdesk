@@ -1336,6 +1336,8 @@
     "subtitle": "Backups of change sets on the Git host. Restoring one opens it again as a draft without approvals.",
     "loadError": "Could not list the remote backups.",
     "empty": "There are no backups on the Git host.",
+    "emptyMergeOnly": "There are no merge change set backups on the Git host.",
+    "mergeOnly": "You can merge branches but have no write permission, so only merge change set backups are listed here.",
     "untitled": "(no title)",
     "target": "Into",
     "conflicts": "{n} conflict | {n} conflicts",
