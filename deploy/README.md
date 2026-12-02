@@ -105,6 +105,7 @@ docker compose -f compose.yaml -f compose.postgres.yaml up -d
 - specdesk 啟動時會對「wildcard bind、只有 https origin」印出警告，提醒 plain port 也在聽。容器裡這是預期的情況，只要 specdesk 的 port 沒有對外開放即可。
 - 容器要能連到 Git 遠端：SSH 通常是 22 port，HTTPS 是 443 port。企業網路擋 22 port 時，GitHub 可以用 `ssh.github.com:443`，gitlab.com 可以用 `altssh.gitlab.com:443`（23 §7.1）。
 - 要經過 proxy 才連得到遠端時，在 `.env` 設定 `HTTPS_PROXY`、`NO_PROXY`，`compose.yaml` 已經把這兩個傳進容器。specdesk 也會把 `HTTP_PROXY`、`ALL_PROXY`、小寫的 proxy 變數，以及自訂 CA 的 `SSL_CERT_FILE`、`SSL_CERT_DIR`、`GIT_SSL_CAINFO`、`GIT_SSL_CAPATH` 交給 git（23 §2），但 `compose.yaml` 沒有預先列出：需要時取消 `compose.yaml` 裡那段註解（或自己加進 `environment`），CA 檔要另外掛進容器。
+- 實測結果（23 §7.1，#21）：`HTTPS_PROXY`、`NO_PROXY` 對 G0 和定期 fetch 都有作用。Git over HTTPS 要信任私有 CA，請用 `GIT_SSL_CAINFO` 指定 CA 檔（實測有效）；`SSL_CERT_FILE` 會不會被 git 採用取決於 git 的 TLS 後端，macOS 的 Homebrew git 2.51 上沒有作用，Linux 還沒驗證（#64）。
 
 ## 同一個資料目錄只能有一個 specdesk
 
@@ -187,10 +188,14 @@ specdesk 自己執行 merge 並 push 到目標分支，所以它用的認證必�
 | GitLab 自架版 | project access token（HTTPS，Maintainer 角色），或由 service account 建立的 deploy key，並加進受保護分支的「Allowed to push and merge」 |
 | gitlab.com Free | 由 service account 建立的 deploy key（project access token 需要 Premium 以上） |
 
-- GitLab 的 deploy key 屬於建立它的人，建立者被封鎖或移除時 key 就失效，所以建議由 service account 建立。
+- GitHub classic 分支保護：write deploy key 和管理員同樣對待，沒有把單一 deploy key 列為例外的選項。沒打開「Include administrators」（新介面是「Do not allow bypassing the above settings」，API 的 `enforce_admins`）時，deploy key 可以直接推受保護分支；打開就會被擋。用 ruleset 時，把 `DeployKey` 加進 bypass 對象（已在 github.com 用 REST API 驗證）。GitHub Free 的 private repo 不能用 ruleset 和分支保護。
+- GitLab 的 deploy key 屬於建立它的人，建立者被封鎖或移除時 key 就失效，所以建議由 service account 建立。deploy key 也帶著建立者在專案裡的權限：project 搬到建立者不是成員的 group 之後，所有 push 都會被拒，所以 service account 要一直是成員。
+- GitLab 的「Allowed to push and merge」可以個別加入 deploy key（用 API 時要用 POST；CE 的 PATCH 會忽略 `allowed_to_push`）；project access token 的 bot user 在 Free 方案不能個別加入，改用 Maintainer 角色。
+- GitHub 撤銷的 fine-grained PAT 回 401（"Invalid username or token"），specdesk 會把專案標成認證失效。
 - HTTPS token 會過期，設定時填入到期日，快到期時 specdesk 會提醒專案管理者。
 - 建議長期分支只開放 bot push；有人直接 push 改到 Workspace 的 commit，分支合併時要另外核准（D180）。
-- **還沒實測的項目**（23 §7.1，第 0 階段實測）：github.com 的 ruleset 介面有沒有 deploy key 這個 bypass 選項、GitHub classic 分支保護下 deploy key 能不能 push 到受保護分支、自訂 ref 會不會被接受、GitLab 的 bot user 能不能個別加進推送名單。另外有社群討論提到 GitHub 必要的 status check 可能仍會擋下直接 push，也還沒查證。實測結果出來之前，上表只是依官方文件整理的建議。
+- **實測狀況**（23 §7.1，#21）：上面的 GitHub 分支保護、ruleset 和 GitLab 推送名單已經實測。還沒確認的：github.com 的 ruleset 網頁介面有沒有 deploy key 這個 bypass 選項（REST API 可以設定）、GHES 和 gitlab.com 的行為，以及社群討論提到 GitHub 必要的 status check 可能仍會擋下直接 push。
+- **repo 改名之後**：只靠 git 偵測不到遠端在平台上改名，所以改名後的新 URL 可以再被另一個 specdesk 專案綁定（舊 URL 對原本的專案照樣能用）。
 
 ## SSH 主機金鑰
 

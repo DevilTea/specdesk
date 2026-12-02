@@ -230,7 +230,7 @@
 
 | 平台 | 機制 | 傳輸 | 綁定個人 | 推受保護分支 | 要呼叫 API | 備註 |
 | --- | --- | --- | --- | --- | --- | --- |
-| GitHub | deploy key（write） | SSH | 否 | ruleset 可以把 deploy key 設為 bypass 對象；classic 分支保護未查證 | 否 | 一把 key 只能用在一個 repo；沒有到期日（[GitHub Docs: Deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)、[REST: rules](https://docs.github.com/en/rest/repos/rules)） |
+| GitHub | deploy key（write） | SSH | 否 | ruleset 可以把 deploy key 設為 bypass 對象；classic 分支保護下和管理員同樣對待，跟著 `enforce_admins`（見下方實測結果第 2、3 點） | 否 | 一把 key 只能用在一個 repo；沒有到期日（[GitHub Docs: Deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)、[REST: rules](https://docs.github.com/en/rest/repos/rules)） |
 | GitHub | fine-grained PAT | HTTPS | 是 | 以那個人的身分 | 否 | 組織可以限制最長效期、要求核准（[GitHub Docs: PAT policy](https://docs.github.com/en/organizations/managing-programmatic-access-to-your-organization/setting-a-personal-access-token-policy-for-your-organization)） |
 | GitHub | GitHub App | HTTPS | 否 | ruleset 和 classic 的推送名單都能加入 | 是，每小時換發 | backlog（[GitHub Docs: installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)） |
 | GitLab | deploy key（write） | SSH | 有建立者，建立者被封鎖時 key 失效 | 可以加進「Allowed to push and merge」 | 否 | 文件建議由 service account 建立（[GitLab Docs: Deploy keys](https://docs.gitlab.com/user/project/deploy_keys/)） |
