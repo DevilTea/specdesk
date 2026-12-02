@@ -47,6 +47,29 @@ ImplementationContext
 - **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
 - **G2**（D84）：檢查項目見 [01 生命週期](../01-lifecycle.md) §3。Implementation Context 一律可以產生，結果放在 `readiness`；有阻擋項目時，拒絕執行正式交付的動作（例如 `prepare_work_items`）。
 
+### 2.1 Lifecycle、決策表和衍生路徑〔草案〕
+
+- **展開**：在展開規則第 1 步之後，範圍內的 Rule、Clause 有錨點時，加上被錨定的 Lifecycle（整份，不切片）。範圍也可以直接是一個 Lifecycle，這時從錨定在它上面的 Rule、Clause 開始，照第 1 步展開到它們的 Feature。
+- **輸出**：`ImplementationContext` 新增一個欄位：
+
+  ```text
+  lifecycles[]: {
+    ref, digest,                  # digest 是 merifold Config 的 canonical JSON 雜湊，列進 pinned
+    enabled,                      # 可用事件表：每個可達狀態可以發生哪些事件、會到哪裡
+    anchors: { [event|state]: ruleRef[] },   # 每個轉換、狀態錨定的 Rule 和種類
+    derivedPaths[],               # 模型衍生的測試路徑，覆蓋方式同 11 §7.5（等 merifold 0.2.0）
+    assertions,                   # verifyAssertions 的結果
+    diagnostics[]                 # 11 §7.4 整合層檢查的結果
+  }
+  ```
+
+  決策表是 Rule、Clause 的內容，跟著 `items[]` 交付，附上檢查器的結果。
+- **衍生路徑和手寫 Scenario 的分工**：衍生路徑涵蓋順序和可達性；帶資料的例子仍然是手寫 Scenario，帶 `eventPath` 的會標明它對應的路徑。Developer Agent 用衍生路徑寫狀態轉換的測試，用手寫 Scenario 寫資料條件的測試。
+- **`readiness` 的核心檢查項目增加**（01 §3 的 G2 表在確認後一起修改）：
+  - 錨點、決策表條件、`eventPath` 的目標不存在或已軟刪除：照 D110 列為阻擋（和其他引用相同）。
+  - 範圍內的 Lifecycle 有條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷，或決策表有缺口、矛盾：預設列進 `advisory`；要不要阻擋〔待討論〕，見 [11](11-semantic-spec.md) §9。
+  - 覆蓋的「有宣告」和「經過檢查」分開列（[11](11-semantic-spec.md) §6）；測試依據覆蓋預設不阻擋。
+
 ## 3. 問題紀錄
 
 1. ~~**Widget 能力描述**：要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34，見 [13 Design System](13-design-system.md)）。

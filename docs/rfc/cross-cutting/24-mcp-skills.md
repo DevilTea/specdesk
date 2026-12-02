@@ -33,6 +33,20 @@
 | 證據擷取 | 對變更集、長期分支或 tag 觸發正式證據的擷取（D170） |
 | 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡 |
 
+**第 1 階段補充的工具**〔草案〕：上表的分組不變，以下是第 1 階段在既有分組裡增加的能力；名稱照樣在實作時決定。
+
+| 分組 | 增加的能力 |
+| --- | --- |
+| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule、Clause 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 `{{ref:<內部 ID>}}` 引用（[21](21-relations.md) §2）。`define()` 的 error 讓整批寫入失敗，其他檢查結果附在回應的診斷裡 |
+| 語意節點的讀取工具 | 讀一個 Lifecycle 時可以選檢視：模型、可用事件表、折疊後的抽象圖、mermaid 狀態圖、錨點對照（[11](../domains/11-semantic-spec.md) §7.5）；讀決策表時附上檢查器的結果 |
+| `validate(scope?)` | 包含 Lifecycle 和決策表的全部檢查（[11](../domains/11-semantic-spec.md) §7.4、§8） |
+| 衍生的 Scenario | 依 Lifecycle 和覆蓋方式回傳模型衍生的 Scenario 和測試路徑，不寫入任何資源；在模型上重放一條 `eventPath`，回傳走到的狀態或走不通的位置 |
+| 通用的原子改名 | 支援 Lifecycle 的 member、狀態和事件名稱（[20](20-storage-identity.md) §3） |
+| `get_impact(refs \| base)` | 被改的是 Lifecycle 時附上行為差異（[21](21-relations.md) §5） |
+| Review | 開留言串、回覆、標成 `ready`，錨點照 [27](27-review.md) §3；resolve、dismiss 和接受 `ready` 只能由人執行，不列在 MCP（定案權限不能給 Agent token，D122）；影響確認只在 Workbench（D148） |
+
+- Gherkin 匯出照 D59 走 API，不另外提供 MCP 工具；Agent 要看 Gherkin 時用「衍生的 Scenario」或讀 Scenario 的步驟〔草案〕。
+
 **依專案提供端點**〔共識：D117、D123〕：每個專案有自己的 MCP 端點（例如 `/projects/<slug>/mcp`），token 只屬於一個專案。
 
 **依權限列出工具**〔共識：D122〕：token 沒有撰寫權限的分類，不列出那個分類的寫入工具；寫入範圍外的資源時拒絕並回傳診斷。

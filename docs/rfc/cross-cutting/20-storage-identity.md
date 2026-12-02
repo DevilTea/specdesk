@@ -43,6 +43,7 @@
 └── i18n/<字典 id>/                  # 具名字典的設定和各 Locale 的內容（D53）
 ```
 
+- Lifecycle 放在 `semantic/lifecycles/<id>.json`，每個 Lifecycle 一個檔案；決策表是 Rule、Clause 的內容，跟著 Feature、Contract 的檔案存放〔草案〕（D231、D235，見 [11](../domains/11-semantic-spec.md) §7、§8）。
 - 渲染證據是衍生資料，不進 Git（D61）；快取放在服務的資料目錄，每個專案一個子目錄（D134）。
 - `workspace.json` 的 Workspace 設定也包括分支政策（D83）、能否核准自己的變更（D23）和核准規則（D124）。
 
@@ -68,6 +69,7 @@
   - Locale 的 BCP 47 標籤；
   - Widget ID（View 內唯一）；
   - API 的 `operationId`（D79）。
+  - Lifecycle 的 member、狀態和事件名稱〔草案〕：錨點、決策表的條件、Scenario 的 `eventPath`、衍生的 Gherkin 和產品測試都用它們（D231、D235）。寫法是英文識別名稱（小寫開頭的 camelCase），中文放在 title 和敘述欄位；在同一個 Lifecycle 內不重複。改名用 merifold 0.2.0 的 `renameConfig`，加上 specdesk 在同一個交易裡更新所有引用（D234，見 [11](../domains/11-semantic-spec.md) §7.6）。
   - ~~Variant 名稱~~：Variant 改用內部 ID，名稱可以自由修改（D108）。
 - **Design System 套件宣告的名稱**（widget 類型、viewport、主題）由外部套件定義，specdesk 改不了；切換版本時靠影響分析找出受影響的地方（見 [13](../domains/13-design-system.md) §6）。
 - 證據和 Design System 套件用 sha256 識別。
