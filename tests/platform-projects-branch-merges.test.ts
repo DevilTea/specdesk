@@ -1143,14 +1143,14 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 
 	it('labels a merge change set backup with its source, which restoring it needs branch.merge for (23 §5.1)', async () => {
 		const h = await harness()
-		pushTo(h.remote, RELEASE, presetsRenamed('Pushed'))
+		pushTo(h.remote, RELEASE, noteRenamed('Pushed'))
 		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
 		await expect.poll(async () => (await h.service.listBackups(h.projectId, h.admin)).find(backup => backup.id === opened.changeSet.id)?.source ?? null, { timeout: 4_000 }).toEqual({ branch: RELEASE, commit: opened.changeSet.source!.commit })
 	}, GIT_HEAVY_MS)
 
 	it('lists only merge change set backups to someone with branch.merge and no write permission; writers see all of them (23 §5.1〔推得：D83〕)', async () => {
 		const h = await harness()
-		pushTo(h.remote, RELEASE, presetsRenamed('Pushed'))
+		pushTo(h.remote, RELEASE, noteRenamed('Pushed'))
 		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
 		await expect.poll(async () => (await h.service.listBackups(h.projectId, h.admin)).some(backup => backup.id === opened.changeSet.id), { timeout: 4_000 }).toBe(true)
 		// 一般變更集的備份，和讀不出種類的 ref（只看 trailer，不需要真的變更集）。

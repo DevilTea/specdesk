@@ -229,7 +229,7 @@ describe('unusual branch merge outcomes (D183, D225)', () => {
 				{ code: 'branch_merge.not_long_lived', path: '/target', message: 'Target feature/y is not long-lived.' },
 				{ code: 'branch_merge.invalid_result', path: '/', message: 'The result is not valid (workspace.bad /modules).' },
 				{ code: 'workspace.bad', path: '/modules', message: 'Modules are bad.' },
-				{ code: 'branch_merge.invalid_result', path: '/.specdesk/access-presets.json', message: 'Presets are not valid.' },
+				{ code: 'branch_merge.invalid_result', path: '/.specdesk/workspace.json', message: 'The manifest is not valid.' },
 				{ code: 'branch_merge.outside_conflict', path: '/', message: 'Files outside the Workspace conflict (docs/a.md, docs/b.md).' },
 			] } }))
 			await go(page, `/projects/${slug}/branches`)
@@ -241,7 +241,7 @@ describe('unusual branch merge outcomes (D183, D225)', () => {
 			const items = page.locator('[data-branch-merge-outcome="restrictions"] li[data-restriction]')
 			expect(await items.count()).toBe(6)
 			// en-US 是伺服器訊息的語言：照伺服器的句子顯示，細節（路徑、分支）都在。
-			expect(await items.allInnerTexts()).toEqual(['Source feature/x is not long-lived.', 'Target feature/y is not long-lived.', 'The result is not valid (workspace.bad /modules).', 'Modules are bad.', 'Presets are not valid.', 'Files outside the Workspace conflict (docs/a.md, docs/b.md).'])
+			expect(await items.allInnerTexts()).toEqual(['Source feature/x is not long-lived.', 'Target feature/y is not long-lived.', 'The result is not valid (workspace.bad /modules).', 'Modules are bad.', 'The manifest is not valid.', 'Files outside the Workspace conflict (docs/a.md, docs/b.md).'])
 			expect(await page.locator('[data-branch-merge-outcome="restrictions"] [data-error-details]').count()).toBe(1)
 		}
 		finally { await close(context, page) }
