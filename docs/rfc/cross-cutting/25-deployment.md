@@ -27,6 +27,7 @@
   - 容器內 listen `0.0.0.0`，必須用環境變數設定對外網址和允許的 origin（D121、D134）。
   - 只提供 plain HTTP，TLS 由 reverse proxy 處理；compose 範例附上 proxy。
   - 容器要能連到 Git 遠端：SSH 通常是 22 port，HTTPS 是 443 port。
+  - proxy 和自訂 CA〔背景：2026-12-02，#21 實測〕：`HTTPS_PROXY`、`NO_PROXY` 對 G0 和定期 fetch 都有作用。Git over HTTPS 要信任私有 CA 時用 `GIT_SSL_CAINFO`（實測有效）；`SSL_CERT_FILE` 會不會被 git 採用取決於 git 的 TLS 後端，macOS 的 Homebrew git 2.51 上沒有作用，Linux 還沒驗證（#64）。
 - **平台上的 Git 權限設定**（D24、D27、D119），部署文件要寫明。各平台的機制比較、建議的設定和還要實測的項目，見 [23 Git](23-git-team-server.md) §7.1（2026-11-21 改成引用，原本這裡的 GitLab 說明和查證結果不一致，D134）。
   - 有社群討論提到，GitHub 必要的 status check 可能仍會擋下直接 push（[community #43460](https://redirect.github.com/orgs/community/discussions/43460)），未查證，和 23 §7.1 的實測項目一起確認。
 - **CI 用途**：release 快照的輸出指令需要 Chromium 渲染證據，CI 可以直接使用同一個映像（D60，見 [28](28-release-snapshot.md)）。
