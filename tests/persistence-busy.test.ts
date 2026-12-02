@@ -11,6 +11,7 @@ import { CURRENT_WORKSPACE_SCHEMA_VERSION } from '../src/product/workspace-schem
 import { sendPersistenceBusyError } from '../src/server/persistence-busy'
 import { describeFetchError, isTransientError } from '../app/utils/fetch-error'
 import { isRetryableRead, shouldRetryRead, transientRetryDelay } from '../app/utils/fetch-retry'
+import { NOTES } from './support/storage-project'
 import { openTestPersistence, writeCurrentWorkspace, writeManifest } from './support/workspace-layout'
 
 /**
@@ -36,7 +37,8 @@ async function seedWorkspace(schemaVersion: number): Promise<string> {
 }
 
 function open(root: string, lockWaitMilliseconds?: number): FileNativePersistence {
-	return openTestPersistence(root, lockWaitMilliseconds ? { lockWaitMilliseconds } : {})
+	// 登記儲存引擎測試共用的集合：集合的讀取是和 manifest 不同的另一條讀取路徑（原本是 Access presets 檔案，D122 移除）。
+	return openTestPersistence(root, { collections: [NOTES], ...(lockWaitMilliseconds ? { lockWaitMilliseconds } : {}) })
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -105,7 +107,7 @@ describe('persistence lock sharing', () => {
 			const reader = open(root, 150)
 			await expect(reader.workspace.read('workspace')).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 			// A reader queued in-process behind the timed-out one also gives up within its own budget.
-			await expect(Promise.all([reader.inspectWorkspace(), reader.accessPresets.readRevision()])).rejects.toMatchObject({ code: 'persistence.lock_busy' })
+			await expect(Promise.all([reader.inspectWorkspace(), reader.collection('note').list()])).rejects.toMatchObject({ code: 'persistence.lock_busy' })
 		}
 		finally {
 			await elsewhere.release()
@@ -194,10 +196,10 @@ describe('persistence.busy transport mapping', () => {
 
 	it('retries only reads, once, after the capped Retry-After', () => {
 		expect(isRetryableRead('/api/resources/workspace/workspace', '/api/resources/workspace/workspace')).toBe(true)
-		expect(isRetryableRead('/api/access-presets', '/api/access-presets')).toBe(true)
+		expect(isRetryableRead('/api/projects/demo/workspace', '/api/projects/demo/workspace')).toBe(true)
 		// A write is never retried: no POST is listed as read-only now, and PUT never is.
 		expect(isRetryableRead('/api/session/login', '/api/session/login', { method: 'POST', body: '{}' })).toBe(false)
-		expect(isRetryableRead('/api/access-presets', '/api/access-presets', { method: 'PUT', body: '{}' })).toBe(false)
+		expect(isRetryableRead('/api/projects/demo/workspace', '/api/projects/demo/workspace', { method: 'PUT', body: '{}' })).toBe(false)
 		const busy = new Response('{}', { status: 503, headers: { 'retry-after': '1' } })
 		expect(shouldRetryRead(busy)).toBe(true)
 		expect(shouldRetryRead(new Response('{}', { status: 503 }))).toBe(false)

@@ -34,7 +34,8 @@ import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
-import { writeCurrentWorkspace } from './support/workspace-layout'
+import { renameTestNote, TEST_NOTES, writeTestNote } from './support/test-resource'
+import { currentManifest, partitionNamed, writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-12，docs/plan/phase-0.md）：「核准帶的寫入序號不符就拒絕；一人多職勾兩個職責能滿足兩個條件」。其他行為照 RFC：
 // - 22 §2.1、D124、D177：以職責身分核准、計數、「不同的人」開關、merge 時用當下的職責和權限重新計算；核准之後又寫入就作廢。
@@ -48,13 +49,19 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // - 22 §4：核准、撤回和作廢都記進操作紀錄（和資料變更同一個交易）。
 // SQLite 和 PostgreSQL 跑同一份。
 
-const WORKSPACE = async (workTree: string) => writeCurrentWorkspace(join(workTree, '.specdesk'))
+// 第二個不衝突的資源（tests/support/test-resource.ts）：第 0 階段的產品只有 manifest 一個資源。
+vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
+
+const WORKSPACE = async (workTree: string) => {
+	await writeCurrentWorkspace(join(workTree, '.specdesk'))
+	await writeTestNote(join(workTree, '.specdesk'))
+}
 const CLI: ProjectActor = { kind: 'cli', label: 'test' }
 type Account = Extract<ProjectActor, { kind: 'account' }>
 
 async function setLocale(engine: FileNativePersistence, locale: string): Promise<void> {
 	const current = (await engine.workspace.read('workspace'))!
-	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, i18n: { defaultLocale: locale } } as WorkspaceManifest })
+	const result = await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...partitionNamed(locale) } as WorkspaceManifest })
 	if (!result.ok) throw new Error('revision conflict')
 }
 
@@ -136,6 +143,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		const gitLock = createProjectGitLock()
 		const holder: { service?: ChangeSetService } = {}
 		const registry = createProjectRuntimeRegistry({
+			engine: { collections: [TEST_NOTES] },
 			dataDirectory: home,
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
 			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
@@ -230,7 +238,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		const worktree = join(projectDataLayout(h.home, h.projectId).worktrees, changeSetId)
 		const path = join(worktree, '.specdesk', 'workspace.json')
 		const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-		writeFileSync(path, `${JSON.stringify({ ...manifest, i18n: { defaultLocale: locale } }, null, '\t')}\n`)
+		writeFileSync(path, `${JSON.stringify({ ...manifest, ...partitionNamed(locale) }, null, '\t')}\n`)
 		git(worktree, 'add', '-A')
 		git(worktree, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'unrecorded write')
 		const head = git(worktree, 'rev-parse', 'HEAD').trim()
@@ -520,7 +528,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		const conflicting = (workTree: string) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-			writeFileSync(path, `${JSON.stringify({ ...manifest, i18n: { defaultLocale: `de-${randomBytes(2).toString('hex')}` } }, null, '\t')}\n`)
+			writeFileSync(path, `${JSON.stringify({ ...manifest, ...partitionNamed(`de-${randomBytes(2).toString('hex')}`) }, null, '\t')}\n`)
 		}
 		const changeSet = await readyChangeSet(h)
 		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
@@ -598,7 +606,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		const fresh = await harness({ prepare: async workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
 		expect((await projects.projectState(fresh.projectId))?.phase).toBe('uninitialized')
 		const opened = await fresh.service.open(fresh.projectId, { title: '初始化 Workspace' }, fresh.admin)
-		const created = await fresh.service.write(fresh.projectId, opened.id, fresh.admin, { categories: ['config'], run: engine => engine.workspace.create({ schemaVersion: 1, i18n: { defaultLocale: 'en-US' }, viewports: {}, themes: {} }) })
+		const created = await fresh.service.write(fresh.projectId, opened.id, fresh.admin, { categories: ['config'], run: engine => engine.workspace.create(currentManifest() as WorkspaceManifest) })
 		await fresh.service.markReady(fresh.projectId, opened.id, fresh.admin)
 		const initSettings = await templateRole(fresh.projectId, 'project-settings')
 		const result = await fresh.approvals.approve(fresh.projectId, opened.id, { writeSequence: created.changeSet.writeSequence, targetGeneration: 0, roleIds: [initSettings] }, fresh.admin)
@@ -722,14 +730,9 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		git(h.remote.workTree, 'checkout', '-q', '-b', 'release')
 		await pushApprovals(h, { allowSelfApproval: true, distinctApprovers: false, rules: { config: [{ kind: 'permission', count: 2 }] } }, 'release')
 		git(h.remote.workTree, 'checkout', '-q', 'main')
-		// 變更集改 Access presets 檔案（也是 config），不碰兩個分支各自改過的 workspace.json，改目標時才不會衝突。
+		// 變更集改測試用 note（也是 config），不碰兩個分支各自改過的 workspace.json，改目標時才不會衝突。
 		const changeSet = await h.service.open(h.projectId, { title: '改目標' }, h.admin)
-		await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: async (engine) => {
-			const current = (await engine.accessPresets.readInspected())!
-			const resource = current.resource!
-			const result = await engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: current.revision, resource: { presets: resource.presets.map((preset, index) => index === 0 ? { ...preset, name: 'Renamed' } : preset) } })
-			if (!result.ok) throw new Error('revision conflict')
-		} })
+		await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: engine => renameTestNote(engine, 'Renamed') })
 		await h.service.markReady(h.projectId, changeSet.id, h.admin)
 		// main 上 config 不需要核准。
 		expect(await h.approvals.evaluateForMerge(h.projectId, changeSet.id)).toMatchObject({ satisfied: true, categories: [{ category: 'config', required: false }] })
@@ -744,14 +747,9 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		const h = await harness({ realRules: true })
 		const settings = await templateRole(h.projectId, 'project-settings')
 		const reviewer = await memberWith(h.projectId, [settings])
-		// 變更集改 Access presets 檔案（也是 config），不碰之後被改壞的 workspace.json，同步時才不會衝突。
-		const changeSet = await h.service.open(h.projectId, { title: '改 Access presets' }, h.admin)
-		await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: async (engine) => {
-			const current = (await engine.accessPresets.readInspected())!
-			const resource = current.resource!
-			const result = await engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: current.revision, resource: { presets: resource.presets.map((preset, index) => index === 0 ? { ...preset, name: 'Renamed' } : preset) } })
-			if (!result.ok) throw new Error('revision conflict')
-		} })
+		// 變更集改測試用 note（也是 config），不碰之後被改壞的 workspace.json，同步時才不會衝突。
+		const changeSet = await h.service.open(h.projectId, { title: '改 note' }, h.admin)
+		await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: engine => renameTestNote(engine, 'Renamed') })
 		await h.service.markReady(h.projectId, changeSet.id, h.admin)
 		// 核准時讀到目標分支上的有效設定，記成最後一份有效設定（D225）。
 		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
@@ -790,7 +788,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 			writeFileSync(join(workTree, '.specdesk', 'notes.txt'), 'not a resource\n')
 			writeFileSync(join(workTree, 'README.md'), 'outside the Workspace\n')
 			const manifest = JSON.parse(git(workTree, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>
-			writeFileSync(join(workTree, '.specdesk', 'workspace.json'), `${JSON.stringify({ ...manifest, i18n: { defaultLocale: 'fr-FR' } }, null, '\t')}\n`)
+			writeFileSync(join(workTree, '.specdesk', 'workspace.json'), `${JSON.stringify({ ...manifest, ...partitionNamed('fr-FR') }, null, '\t')}\n`)
 		}, 'side')
 		git(h.remote.workTree, 'checkout', '-q', 'main')
 		await h.fetcher.fetchNow(h.projectId)

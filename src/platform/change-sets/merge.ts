@@ -13,7 +13,7 @@ import type { Diagnostic } from '../../domain/validation'
  * | `merge.conflicts` | 已同步到目標分支最新狀態，沒有未解決的衝突（D133、D176） |
  * | `merge.approvals` | 核准規則（22 §2.1，D124）；「核准之後沒有新的寫入」由核准帶的寫入序號和目標世代涵蓋（D182）。另外附上核准的診斷（`approval.*`） |
  * | `merge.direction` | merge 的方向在允許清單內（D28、D83、D189，以目標分支上的設定為準，D166；目標分支還沒有 Workspace 時只能是預設分支） |
- * | `merge.invalid_result` | merge 之後的結果通過驗證：Workspace 設定（`validateWorkspaceSettings`）和 Access presets 檔案的 schema |
+ * | `merge.invalid_result` | merge 之後的結果通過驗證：第 0 階段只有 Workspace 設定（`validateWorkspaceSettings`） |
  * | `merge.outside_workspace` | 只改到 Workspace 資料夾（D70） |
  * | `merge.empty` | 變更集不是空的 |
  * | `merge.target_schema` | 目標分支的 Workspace 是目前的 schema 版本（D62）；還沒有 Workspace 時（初始化變更集）視為通過（D181） |

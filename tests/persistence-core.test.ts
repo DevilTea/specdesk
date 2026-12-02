@@ -3,7 +3,6 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { builtInAccessPresetsFile } from '../src/domain/access-presets/schema'
 import { createUuidV7Generator, isUuidV7, uuidV7Timestamp } from '../src/domain/uuid-v7'
 import {
 	resourceJsonBytes,
@@ -67,13 +66,13 @@ describe('resource format (D57, D59)', () => {
 		expect(await engine.collection('note').read(id)).toEqual({ id, deleted: false, data: { title: 'A', meta: { zeta: 1, alpha: [2, 1] }, '10': 'ten', '2': 'two' }, revision })
 	})
 
-	it('writes the manifest and the Access presets file in the same pretty, sorted format', async () => {
+	it('writes the manifest in the pretty, sorted format, and nothing else in the Workspace', async () => {
 		const project = await makeProject()
 		const manifest = await readFile(join(project.repo, '.specdesk', 'workspace.json'), 'utf8')
 		expect(manifest).toBe(resourceJsonBytes(currentManifest()).toString('utf8'))
 		// key 依 UTF-16 code unit 排序、縮排兩個空白（D59）。
 		expect(manifest.startsWith('{\n  "approvals": {\n    "allowSelfApproval": true,')).toBe(true)
-		expect(JSON.parse(await readFile(join(project.repo, '.specdesk', 'access-presets.json'), 'utf8'))).toEqual(builtInAccessPresetsFile())
+		expect(await listFiles(join(project.repo, '.specdesk'))).toEqual(['workspace.json'])
 	})
 
 	it('refuses resource data that sets the engine-managed id or deleted fields', async () => {
@@ -260,11 +259,9 @@ describe('schemaVersion 1 (D62, D112)', () => {
 		expect((await engine.inspectWorkspace()).inspection).toMatchObject({ state: 'unsupported', version: schemaVersion })
 		const before = await listFiles(join(project.repo, '.specdesk'))
 		await expect(engine.collection('note').create({ title: 'x' })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
-		const presetsBytes = await readFile(join(project.repo, '.specdesk', 'access-presets.json'))
-		await expect(engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: revisionForBytes(presetsBytes), resource: builtInAccessPresetsFile() })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
-		// 單檔資源的讀取也拒絕（D62：沒有舊格式的讀取能力）。
-		await expect(engine.accessPresets.readInspected()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
-		await expect(engine.accessPresets.readRevision()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		// manifest 本身也不能改寫成目前的版本（D62：別的整數版本先升級）。
+		const manifestBytes = await readFile(join(project.repo, '.specdesk', 'workspace.json'))
+		await expect(engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: revisionForBytes(manifestBytes), resource: currentManifest() as never })).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 		await expect(engine.writeBatch([{ action: 'create', kind: 'note', data: {} }])).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 		expect(await listFiles(join(project.repo, '.specdesk'))).toEqual(before)
 	})
@@ -286,7 +283,7 @@ describe('schemaVersion 1 (D62, D112)', () => {
 		const refusal = engine.collection('note').read(existing.id)
 		await expect(refusal).rejects.toMatchObject({ code: 'workspace.schema_unsupported', message: expect.stringContaining('malformed') })
 		await expect(engine.collection('note').read(existing.id)).rejects.not.toMatchObject({ message: expect.stringContaining('unsupported Workspace schema') })
-		await expect(engine.accessPresets.readRevision()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
+		await expect(engine.collection('note').list()).rejects.toMatchObject({ code: 'workspace.schema_unsupported' })
 		// manifest 本身可以整份換成目前版本的內容，之後資源照常讀得到。
 		expect(await engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: inspected.revision!, resource: currentManifest() as never })).toMatchObject({ ok: true })
 		expect(await engine.collection('note').read(existing.id)).toMatchObject({ id: existing.id })

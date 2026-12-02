@@ -27,7 +27,7 @@ import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
 import { git } from './support/git'
-import { writeCurrentWorkspace } from './support/workspace-layout'
+import { partitionNamed, writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-12）：核准的 HTTP 介面給 P0-18 的 Workbench 和自動化使用。29 §3、D186（session cookie 的改變狀態請求要帶
 // Origin；或 Bearer token）；22 §1.2、§2（核准只開放給登入的人和個人 token，Agent token 不行；用個人 token 核准時記成
@@ -97,7 +97,7 @@ async function readyChangeSet(): Promise<Json> {
 		categories: ['config'],
 		run: async (engine) => {
 			const current = (await engine.workspace.read('workspace'))!
-			return engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, i18n: { defaultLocale: 'zh-TW' } } as WorkspaceManifest })
+			return engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...partitionNamed('zh-TW') } as WorkspaceManifest })
 		},
 	})
 	return (await call('POST', `/api/projects/${g0.slug}/change-sets/${id}/ready`, adminHeaders)).body.changeSet as Json

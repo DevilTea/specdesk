@@ -23,7 +23,7 @@ import { ProjectError } from '../projects/service'
  * | `branch_merge.source_schema`、`branch_merge.target_schema` | 兩邊的 Workspace 都是目前的 schema 版本（22 §3：兩邊都要，D62） |
  * | `branch_merge.source_unreadable`、`branch_merge.target_unreadable` | 兩邊的 Workspace 設定讀得到、合法（判斷方向用）；目的分支上的讀不到或不合法時用它最後一份有效設定（D225），從來沒有讀到有效設定時才擋下 |
  * | `branch_merge.outside_conflict` | Workspace 以外的檔案照 Git 的 merge 沒有衝突（D220） |
- * | `branch_merge.invalid_result` | merge 之後的結果通過驗證（Workspace 設定和 Access presets 檔案，22 §3） |
+ * | `branch_merge.invalid_result` | merge 之後的結果通過驗證（第 0 階段只有 Workspace 設定，22 §3） |
  *
  * 權限（`branch.merge`）、專案狀態（正常、認證沒有失效、沒有封存）各自丟出原本的錯誤（`auth.scope_denied`、`project.*`）。
  */

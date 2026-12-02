@@ -144,16 +144,6 @@
     "home": "前往專案"
   },
   "diagnostics": {
-    "access": {
-      "invalid_keys": "這些權限鍵無效。",
-      "key_requires": "這些權限鍵需要成員尚未持有的其他權限鍵。",
-      "unknown_key": "這個版本的 specdesk 沒有這個權限鍵。",
-      "preset_duplicate": "兩個存取預設集的權限鍵會完全相同，每個預設集都需要不同的權限鍵組合。",
-      "preset_name_taken": "已有另一個存取預設集使用這個名稱。",
-      "preset_name_invalid": "預設集名稱需為 1 到 40 個字元，不能含控制字元或不可見的格式字元，且不能與「自訂」標籤同名。",
-      "preset_id_invalid": "預設集 ID 只能使用小寫字母、數字與單一連字號。",
-      "preset_keys_unordered": "這個預設集的權限鍵排列順序不正確。"
-    },
     "auth": {
       "invalid_credential": "你的登入或 Token 無效，請重新登入。",
       "rate_limited": "登入嘗試次數過多，請稍候再試。",
@@ -457,7 +447,6 @@
   },
   "diagnosticFallback": {
     "generic": "發生問題，請查看詳細資訊。",
-    "access": "成員名單拒絕了這項變更。",
     "auth": "你的登入身分無法執行此操作。",
     "identity": "識別碼無效。",
     "persistence": "無法讀取或寫入 Workspace 檔案。",

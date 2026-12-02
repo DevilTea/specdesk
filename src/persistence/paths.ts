@@ -1,6 +1,5 @@
 import { resolve, sep } from 'node:path'
 
-import { ACCESS_PRESETS_FILENAME, ACCESS_PRESETS_RESOURCE_KEY, ACCESS_PRESETS_RESOURCE_KIND } from '../domain/access-presets/schema'
 import { PersistenceError } from './errors'
 
 /** Workspace 資料夾的預設名稱（D89）；Workspace 路徑在 G0 指定（D70），探索 Workspace 時找的就是它。 */
@@ -10,7 +9,7 @@ export const DEFAULT_WORKSPACE_DIRECTORY = '.specdesk'
 export type VersionedResourceIdentity = Readonly<{ kind: string; key: string }>
 
 /**
- * Workspace 裡的固定檔案在哪裡：所有依賴 Workspace 版面的路徑都經過這裡（manifest、Access presets），
+ * Workspace 裡的固定檔案在哪裡：所有依賴 Workspace 版面的路徑都經過這裡（目前只有 manifest），
  * 呼叫端不自己組路徑字串。版面只有一個，{@link WORKSPACE_LAYOUT}。
  *
  * 路徑都是相對於 Workspace 根目錄、以 `/` 分隔。交易日誌和鎖不在 Workspace 裡，放在服務資料目錄
@@ -22,8 +21,7 @@ export type WorkspaceLayout = Readonly<{
 	/** 版面的名稱，記在交易日誌裡；只接受同一個版面寫下的日誌。 */
 	id: 'v1'
 	manifestPath: string
-	accessPresetsPath: string
-	/** 只有一個檔案、沒有 ID 的資源（manifest 和 Access presets 檔案）。 */
+	/** 只有一個檔案、沒有 ID 的資源（目前只有 manifest）。 */
 	singletonFiles: readonly string[]
 	/** 單檔資源的路徑對應的資源；其他路徑是 `undefined`。 */
 	classifySingletonPath(path: string): VersionedResourceIdentity | undefined
@@ -32,20 +30,21 @@ export type WorkspaceLayout = Readonly<{
 /** manifest 直接放在 Workspace 根目錄。 */
 export const MANIFEST_PATH = 'workspace.json'
 const WORKSPACE_RESOURCE: VersionedResourceIdentity = Object.freeze({ kind: 'workspace', key: 'workspace' })
-const ACCESS_PRESETS_RESOURCE: VersionedResourceIdentity = Object.freeze({ kind: ACCESS_PRESETS_RESOURCE_KIND, key: ACCESS_PRESETS_RESOURCE_KEY })
 
 /**
- * schemaVersion 1 的 Workspace 版面（D62、D112）：manifest `workspace.json` 和 Access presets 檔案
- * `access-presets.json` 直接放在 Workspace 根目錄。檔名細節屬於實作（20 §2，D153），檔案是內部格式（D54）。
+ * schemaVersion 1 的 Workspace 版面（D62、D112）：manifest `workspace.json` 直接放在 Workspace 根目錄。檔名細節屬於實作
+ * （20 §2，D153），檔案是內部格式（D54）。
+ *
+ * uiux 留下的 Access presets 檔案 `access-presets.json` 不在版面裡（D122：職責存在平台資料庫）。舊的 Workspace 裡如果還有這個
+ * 檔案，它和其他不屬於任何資源的檔案一樣：引擎不讀也不寫，merge 前也不驗證它；變更集改到它時對不到內容分類，核准規則擋下
+ * merge（`approval.unknown_resource`）。
  */
 export const WORKSPACE_LAYOUT: WorkspaceLayout = Object.freeze({
 	id: 'v1',
 	manifestPath: MANIFEST_PATH,
-	accessPresetsPath: ACCESS_PRESETS_FILENAME,
-	singletonFiles: Object.freeze([MANIFEST_PATH, ACCESS_PRESETS_FILENAME]),
+	singletonFiles: Object.freeze([MANIFEST_PATH]),
 	classifySingletonPath(path: string): VersionedResourceIdentity | undefined {
 		if (path === MANIFEST_PATH) return WORKSPACE_RESOURCE
-		if (path === ACCESS_PRESETS_FILENAME) return ACCESS_PRESETS_RESOURCE
 		return undefined
 	},
 })

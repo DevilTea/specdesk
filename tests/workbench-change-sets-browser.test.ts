@@ -297,14 +297,14 @@ describe('conflicts, early hints and merge change sets (23 §4, §5.1)', () => {
 	it('shows the versions of the conflict being looked at, never a slower earlier one, and takes the target version after a confirmation', async () => {
 		const { context, page } = await signedIn(server.account)
 		try {
-			const conflicts = [{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }, { path: 'access-presets.json', kind: 'access-presets', key: 'access-presets' }]
+			const conflicts = [{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }, { path: 'notes.txt', kind: 'file', key: 'notes.txt' }]
 			await fakeChangeSet(page, () => detailOf({ conflicts }), () => evaluation(false))
 			let releaseFirst!: () => void
 			const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve })
 			let reads = 0
 			const versions = conflicts.map(conflict => ({ ...conflict, ours: { ref: 'x', commit: 'b'.repeat(40), exists: true, content: `ours ${conflict.path}` }, theirs: { commit: 'e'.repeat(40), exists: true, content: `theirs ${conflict.path}` } }))
 			await page.route(`**/change-sets/${FAKE_ID}/conflicts`, async (route) => {
-				// 第一次讀（看 workspace.json）卡住，第二次（看 access-presets.json）立刻回來；第一次之後才放行。
+				// 第一次讀（看 workspace.json）卡住，第二次（看 notes.txt）立刻回來；第一次之後才放行。
 				if (++reads === 1) await firstHeld
 				await route.fulfill({ json: { conflicts: versions.map(item => reads === 1 ? { ...item, theirs: { ...item.theirs, content: 'STALE' } } : item) } })
 			})
@@ -315,13 +315,13 @@ describe('conflicts, early hints and merge change sets (23 §4, §5.1)', () => {
 			})
 			await go(page, detailPath())
 			await page.locator('[data-conflict="workspace.json"] [data-conflict-show]').click()
-			await page.locator('[data-conflict="access-presets.json"] [data-conflict-show]').click()
-			await page.locator('[data-conflict="access-presets.json"] [data-conflict-versions]').waitFor({ timeout: 10_000 })
+			await page.locator('[data-conflict="notes.txt"] [data-conflict-show]').click()
+			await page.locator('[data-conflict="notes.txt"] [data-conflict-versions]').waitFor({ timeout: 10_000 })
 			releaseFirst()
 			await page.waitForResponse(response => response.url().endsWith('/conflicts'))
 			await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 			expect(await page.locator('[data-conflict-versions]').count()).toBe(1)
-			expect(await page.locator('[data-conflict-versions]').innerText()).toContain('theirs access-presets.json')
+			expect(await page.locator('[data-conflict-versions]').innerText()).toContain('theirs notes.txt')
 			expect(await page.locator('[data-conflict-panel]').innerText()).not.toContain('STALE')
 			await page.locator('[data-conflict="workspace.json"] [data-conflict-accept]').click()
 			await dialog(page).getByText('This counts as a write').waitFor()
@@ -713,12 +713,12 @@ describe('approving waits for the content (D182)', () => {
 	it('compares with the change set\'s base, lists the files it does not show, and makes invisible characters visible', async () => {
 		const { context, page } = await signedIn(server.account)
 		try {
-			await fakeChangeSet(page, () => detailOf({ changedPaths: ['workspace.json', 'access-presets.json'] }))
+			await fakeChangeSet(page, () => detailOf({ changedPaths: ['workspace.json', 'notes.txt'] }))
 			await page.route(`**/change-sets/${FAKE_ID}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1, label: 'safe\u202Eevil' } } } }))
 			await go(page, detailPath())
 			await page.locator('[data-content-diff]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-invisible-char]').first().innerText()).toBe('<U+202E>')
-			expect(await page.locator('[data-content-other-paths]').innerText()).toContain('access-presets.json')
+			expect(await page.locator('[data-content-other-paths]').innerText()).toContain('notes.txt')
 			expect(await page.locator('[data-content-other-paths]').innerText()).not.toContain('workspace.json')
 		}
 		finally { await close(context, page) }
