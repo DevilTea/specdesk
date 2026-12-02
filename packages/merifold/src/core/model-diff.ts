@@ -215,12 +215,13 @@ function alignment(a: VerifiedModel, b: VerifiedModel, budget: EngineBudget, pro
 		const x = Object.keys(a.model.observables ?? {})
 		const y = Object.keys(b.model.observables ?? {})
 		budget.consume(x.length + y.length)
-		if (!x.length || x.length !== y.length || x.some(k => !Object.hasOwn(b.model.observables ?? {}, k)))
+		// Projection hides added exports and reports removed ones as differences.
+		if (!x.length || (mode === 'exact' && (x.length !== y.length || x.some(k => !Object.hasOwn(b.model.observables ?? {}, k)))))
 			return 'observable-interface'
 	}
-	else if (!(mode === 'project' ? containsShape : sameShape)(a.initial, b.initial, budget)) {
+	// Projected observations, including witness snapshots, need the before shape inside the after shape.
+	if (mode === 'project' ? !containsShape(a.initial, b.initial, budget) : projection === 'full' && !sameShape(a.initial, b.initial, budget))
 		return 'snapshot-shape'
-	}
 	return undefined
 }
 

@@ -174,6 +174,28 @@ describe('projected behavior alignment', () => {
 			.toEqual([['open', 'close'], ['enabled', 'deadEnd']])
 	})
 
+	it('requires shape containment and hides added exports under the observables projection too', () => {
+		const options = { projection: 'observables', alignment: 'project' } as const
+		const roomy = { ...house, defs: { ...house.defs, room: { kind: 'composition', id: 'room', members: { light: 'bit' } } }, members: { door: 'door', room: 'room' } } as const satisfies CompositionConfig
+		const roomless = { ...roomy, members: { door: 'door' } } as const satisfies CompositionConfig
+		expect(compareBehavior(valid(roomy), valid(roomless), options))
+			.toMatchObject({ status: 'unaligned', reason: 'snapshot-shape' })
+		// Exact observables projection still allows different internal shapes.
+		expect(compareBehavior(valid(roomy), valid(roomless), { projection: 'observables' }).status)
+			.toBe('same')
+		const extra = { ...withLight, observables: { ...withLight.observables, extra: { kind: 'state', member: 'light', is: 'on' } } } as const satisfies CompositionConfig
+		expect(compareBehavior(valid(house), valid(extra), options))
+			.toMatchObject({ projection: 'observables', alignment: 'project', status: 'same' })
+		expect(compareBehavior(valid(house), valid(extra), { projection: 'observables' }))
+			.toMatchObject({ status: 'unaligned', reason: 'observable-interface' })
+		const renamedExport = { ...withLight, observables: { lit: withLight.observables.lit, opened: house.observables.doorOpen } } as const satisfies CompositionConfig
+		const removed = compareBehavior(valid(house), valid(renamedExport), options)
+		expect(removed.status === 'different' && [removed.witness.events, removed.witness.fields, removed.witness.after.observables])
+			.toEqual([[], ['observables'], {}])
+		expect(compareBehavior(valid({ ...door, observables: {} }), valid(door), options))
+			.toMatchObject({ status: 'unaligned', reason: 'observable-interface' })
+	})
+
 	it('rejects unknown alignments', () => {
 		const a = valid(house)
 		expect(() => compareBehavior(a, a, { alignment: 'loose' } as unknown as BehaviorDiffOptions))
@@ -200,8 +222,13 @@ describe('projected behavior alignment', () => {
 		expect(gated.unchanged)
 			.toBe(plan.planned.cases - 1)
 		const noClose = valid({ ...withLight, events: { open: house.events.open, toggle: withLight.events.toggle } })
-		expect(analyzeTestPlanImpact(before, noClose, plan, project).changed.map(c => c.reason))
-			.toContain('event-removed')
+		const removed = analyzeTestPlanImpact(before, noClose, plan, project)
+		expect(removed.changed.map(c => [plan.scopes[c.scope]!.cases[c.case]!.events.join(' '), c.step, c.reason]))
+			.toEqual(removed.changed.map(c => [plan.scopes[c.scope]!.cases[c.case]!.events.join(' '), c.step, plan.scopes[c.scope]!.cases[c.case]!.steps[c.step]!.event === 'close' ? 'event-removed' : 'step']))
+		expect(removed.changed.filter(c => c.reason === 'event-removed').length)
+			.toBeGreaterThan(0)
+		expect(removed.unchanged + removed.changed.length)
+			.toBe(plan.planned.cases)
 	})
 
 	it('charges projection work and never turns a limit into a conclusion', () => {
@@ -222,6 +249,16 @@ describe('projected behavior alignment', () => {
 			}
 			expect(run(limit))
 				.toEqual(full)
+		}
+		for (const [key, reason] of [['maxSnapshots', 'snapshots'], ['maxTransitions', 'transitions']] as const) {
+			const behavior = compareBehavior(before, after, { ...project, analysis: { [key]: 1 } })
+			expect(behavior)
+				.toMatchObject({ status: 'incomplete', reason })
+			const impact = analyzeTestPlanImpact(before, after, plan, { ...project, analysis: { [key]: 1 } })
+			expect(impact)
+				.toMatchObject({ status: 'incomplete', reason })
+			expect(impact.unchanged + impact.changed.length + impact.notAnalyzed)
+				.toBe(plan.planned.cases)
 		}
 	})
 

@@ -341,7 +341,7 @@ The comparison then:
 
 Added events, signals and exports are hidden; the `interfaces` delta still reports them. Removed events, signals or exports are differences. Exploration uses only before public events over full pair states, so behavior that becomes reachable only through added events is outside this projection.
 
-Witness `after` observations and impact `actual` steps are projected. Results carry `alignment`. The option composes with `projection: "observables"`. It is not weak bisimulation, refinement or a folding view: hiding events inside paths and merging states belong to the integration layer.
+Witness `after` observations and impact `actual` steps are projected. Results carry `alignment`. With `projection: "observables"` it still requires the shape containment and a non-empty set of before exports, hides added exports, and reports removed exports as differences. It is not weak bisimulation, refinement or a folding view: hiding events inside paths and merging states belong to the integration layer.
 
 Shortest witnesses use UTF-16 event order. Ungated independent compositions compare the union of both revisions' dependency partitions, including changed event ownership. Full comparison also joins dependencies of each named observable across both versions; root-wide dependencies fall back to full exploration. A newly coupled group must be analyzed together. Gated/inseparable graphs use full exploration. A witness is a first example, not an inventory of every changed edge.
 
