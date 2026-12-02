@@ -259,6 +259,9 @@
 | D224 | 服務的簽章（變更集備份、merge commit、歸檔 commit）綁定專案 slug：別的專案簽的 commit 和備份在這個專案驗不過；資料庫遺失後用同一個 slug 重建專案，舊的簽章仍然有效。殘留風險：專案刪除後另一個專案用同一個 slug 建立，舊簽章對它有效 | [23](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md) |
 | D225 | 分支上的 Workspace 設定讀不到或不合法時，核准規則、合併前的限制、長期分支和 merge 方向，改用服務記下的這個分支最後一份有效設定判斷，所以修正設定的變更集照常核准後可以 merge；直接 push 壞掉的設定不能拿來放寬規則。從來沒有讀到有效設定的分支維持擋下；個人 token 政策仍照禁止處理 | [23](cross-cutting/23-git-team-server.md) |
 | D226 | HTTPS token 在到期前 14 天開始提醒專案管理者 | [23](cross-cutting/23-git-team-server.md) |
+| D227 | push 時認證通過、但沒有寫入權限（例如 HTTPS 的 403 "Permission denied"、唯讀的 deploy key），算 D183 的「權限造成的拒絕」：停止這次 merge、回傳診斷碼和設定指引、不重試；專案不進入認證失效 | [23](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md) |
+| D228 | P0-20 的驗收：CI 為了 Actions 額度停用期間，開發中以本機的 `pnpm check` 和 `pnpm test:postgres` 全綠為準；最後一個 PR 臨時啟用 workflow、手動跑一次完整 CI，通過才算驗收，跑完再停用 | [docs/plan/phase-0.md](../plan/phase-0.md) |
+| D229 | P0-20 的崩潰復原：merge 的三個時間點（push 前、push 後、遠端稍後才套用）用真的伺服器程序加 git hook 停住後 SIGKILL；寫入中途、同步中途沿用既有的程序內模擬測試 | [docs/plan/phase-0.md](../plan/phase-0.md) |
 
 ## 既有、可以重用的決策
 
