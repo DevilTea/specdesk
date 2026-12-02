@@ -560,9 +560,9 @@ describe('git failures', () => {
 			// SSH：認證已經通過，平台在 receive-pack 之前拒絕（GitHub 的唯讀 deploy key、沒有寫入權限的帳號；GitLab 的唯讀 deploy key
 			// 和權限不足的帳號）。
 			'ERROR: The key you are authenticating with has been marked as read only.\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.',
-			'ERROR: Permission to team/spec.git denied to deploy key\nfatal: Could not read from remote repository.',
-			'remote:\nremote: ========================================================================\nremote:\nremote: ERROR: This deploy key does not have write access to this project.\nremote:\nremote: ========================================================================\nremote:\nfatal: Could not read from remote repository.',
-			'remote: GitLab: You are not allowed to push code to this project.\nfatal: Could not read from remote repository.',
+			'ERROR: Permission to team/spec.git denied to deploy key\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.',
+			'remote:\nremote: ========================================================================\nremote:\nremote: ERROR: This deploy key does not have write access to this project.\nremote:\nremote: ========================================================================\nremote:\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.',
+			'remote: GitLab: You are not allowed to push code to this project.\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.',
 		]
 		for (const stderr of denied) {
 			expect(classifyGitFailure({ stderr }, push), stderr).toBe('push_denied')
@@ -605,7 +605,14 @@ describe('git failures', () => {
 			expect(classifyGitFailure({ stderr, timedOut: true }, push), stderr).toBe('network')
 		}
 		// HTTPS 的 403 只認 git 自己那一行的開頭：連線一開始就被拒、`remote: ` 的行保留下來時，裡面像 git 的文字也不算。
-		expect(classifyGitFailure({ stderr: 'remote: fatal: unable to access \'https://example.invalid/x.git/\': The requested URL returned error: 403\nremote: error: RPC failed; HTTP 403 curl 22\nfatal: Could not read from remote repository.' }, push)).not.toBe('push_denied')
+		expect(classifyGitFailure({ stderr: 'remote: fatal: unable to access \'https://example.invalid/x.git/\': The requested URL returned error: 403\nremote: error: RPC failed; HTTP 403 curl 22\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.' }, push)).not.toBe('push_denied')
+		// SSH 伺服器的訊息沒有換行結尾：git 的那句接在同一行後面，仍然認得出是連線一開始就被拒（review 的實測輸出）。
+		const initial = 'fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n'
+		expect(classifyGitFailure({ stderr: `remote: ERROR: You are not allowed to push code to this project.${initial}` }, push)).toBe('push_denied')
+		// hook 偽造的那幾行都帶 `remote: `，最後不是 git 自己的兩行：不算連線一開始就被拒。
+		expect(classifyGitFailure({ stderr: `remote: You are not allowed to push code to this project.\n${initial.split('\n').map(line => `remote: ${line}`).join('\n')}\nfatal: the remote end hung up unexpectedly` }, push)).not.toBe('push_denied')
+		// 舊版 curl 在狀態碼後面加原因（`403 Forbidden`）。
+		expect(classifyGitFailure({ stderr: 'fatal: unable to access \'https://github.com/team/spec.git/\': The requested URL returned error: 403 Forbidden' }, push)).toBe('push_denied')
 		// SSH 平台的訊息只在連線一開始就被拒時才算（git 印出 `Could not read from remote repository.`）。
 		expect(classifyGitFailure({ stderr: 'ERROR: The key you are authenticating with has been marked as read only.\nfatal: the remote end hung up unexpectedly' }, push)).not.toBe('push_denied')
 		// 不是 push 時照舊（fetch 沒有 hook）。

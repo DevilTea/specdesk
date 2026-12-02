@@ -98,6 +98,11 @@ export type ProjectSetupOptions = Readonly<{
 	allowLocalRemotes?: boolean
 	/** 認證失效解除之後（恢復定期 fetch，`fetcher.ts`）。 */
 	onCredentialsRecovered?: (projectId: string) => void | Promise<void>
+	/**
+	 * 連線設定存檔（包括備份開關）或連線驗證通過之後：備份因為沒有寫入權限被拒（D227）的退避重來
+	 * （`ChangeSetService.resetBackupBackoff`）。換了認證一定要重新驗證才會用到，所以驗證通過涵蓋換認證。
+	 */
+	onRepositoryChanged?: (projectId: string) => void | Promise<void>
 	/** 隔離 git 的選項；`allowInsecureHttp` 只給測試。暫存目錄預設是資料目錄裡的 `tmp/`。 */
 	git?: GitSessionOptions
 	cloneTimeoutMs?: number
@@ -345,6 +350,7 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 					throw new RepositoryError('repository.locked', LOCKED_MESSAGE)
 				await (await options.repositories()).saveRepository(project.id, changes, actor)
 			})
+			await options.onRepositoryChanged?.(project.id)
 			return viewOf(project.id)
 		})
 	}
@@ -451,6 +457,7 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 				return (await options.projects()).setCredentialsFailed(project.id, false, actor)
 			})
 			if (credentialsRecovered) await options.onCredentialsRecovered?.(project.id)
+			await options.onRepositoryChanged?.(project.id)
 			return {
 				project: current,
 				defaultBranch: checked.detected,

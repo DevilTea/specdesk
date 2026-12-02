@@ -86,7 +86,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 	}
 
 	/** 一個「設定中」的專案和它的專案管理，加上 G0 流程。 */
-	async function project(options: Partial<Pick<ProjectSetupOptions, 'git' | 'onCredentialsRecovered' | 'allowLocalRemotes' | 'beforeClone'>> = {}) {
+	async function project(options: Partial<Pick<ProjectSetupOptions, 'git' | 'onCredentialsRecovered' | 'onRepositoryChanged' | 'allowLocalRemotes' | 'beforeClone'>> = {}) {
 		const admin = await account()
 		const slug = `g0-${randomBytes(4).toString('hex')}`
 		const created = await projects.createProject({ name: slug, slug, assignments: [{ accountId: admin.accountId, templates: ['project-admin', 'project-settings'] }] }, { kind: 'cli', label: 'test' })
@@ -507,8 +507,11 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			const own = await remote({ prepare: WORKSPACE })
 			const repoServer = await startGitHttpServer(own.path, { token })
 			cleanups.push(() => repoServer.close())
-			const p = await project({ git: { allowInsecureHttp: true } })
+			const changed: string[] = []
+			const p = await project({ git: { allowInsecureHttp: true }, onRepositoryChanged: (id) => { changed.push(id) } })
 			await p.setup.configure(p.id, { remoteUrl: repoServer.url }, p.admin)
+			// 連線設定存檔之後通知（備份被拒的退避重來，D227）。
+			expect(changed).toEqual([p.id])
 			await p.setup.setCredential(p.id, { kind: 'https_token', token }, p.admin)
 			// 唯讀的 token：讀取通過，寫入測試的 push 回 403。
 			repoServer.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
@@ -521,7 +524,10 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			expect(refused).toMatchObject({ code: 'repository.write_failed', failure: 'auth' })
 			expect(refused.message).toContain('refused the credential')
 			repoServer.setPushDenied(undefined)
+			// 驗證失敗不通知；驗證通過（例如換了 token 之後）才通知。
+			expect(changed).toEqual([p.id])
 			expect(await p.setup.verify(p.id, p.admin)).toMatchObject({ backupRefKind: 'ref' })
+			expect(changed).toEqual([p.id, p.id])
 		})
 
 		it('marks the credentials failed when a fetch fails authentication, stops fetching, and recovers after the administrator updates the credential (29 §8)', async () => {

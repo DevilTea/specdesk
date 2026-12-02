@@ -180,8 +180,10 @@ export function isLocalConfigurationFailure(stderr: string): boolean {
  *   - 限制：有些主機對錯的認證直接回 403（例如 AWS CodeCommit），在這裡會被當成沒有寫入權限，push 時不進入認證失效；之後的
  *     fetch 遇到 403 仍然算認證失效（不是 push 時 403 一律是認證失敗）。公開的 repo 讀取不需要認證，fetch 一直成功，這種主機上
  *     token 失效就只會表現成 push 被拒，不會進入認證失效。GitHub 的 SAML SSO 沒有授權的 token 也是 403。
- * - SSH 沒有狀態碼，只認連線一開始就被拒（git 印出 `fatal: Could not read from remote repository.`，只在 receive-pack 還沒有
- *   回應任何東西時出現，{@link SSH_INITIAL_CONTACT}）、而且 SSH 伺服器送回的是下面這幾種已知寫法之一（{@link SSH_PUSH_DENIED}；
+ * - SSH 沒有狀態碼，只認連線一開始就被拒（git 在錯誤輸出的最後印出 `fatal: Could not read from remote repository.` 和
+ *   `Please make sure you have the correct access rights` / `and the repository exists.` 兩行，只在 receive-pack 還沒有回應任何
+ *   東西時出現，{@link SSH_INITIAL_CONTACT}。看的是整段輸出的結尾，不要求 `fatal:` 在行首：SSH 伺服器的訊息沒有換行結尾時，
+ *   git 的這句會接在同一行後面。hook 的輸出每一行都帶 `remote: `，偽造不出沒有前綴的最後兩行）、而且 SSH 伺服器送回的是下面這幾種已知寫法之一（{@link SSH_PUSH_DENIED}；
  *   SSH 金鑰本身被拒是 ssh 印的 `Permission denied (publickey)`，仍然是認證失敗）：GitHub 的唯讀 deploy key（`ERROR: The key you
  *   are authenticating with has been marked as read only.`）和沒有寫入權限的帳號（`ERROR: Permission to <repo> denied to <user>.`），
  *   GitLab 的唯讀 deploy key（`This deploy key does not have write access to this project.`）和權限不足的帳號（`You are not
@@ -189,8 +191,9 @@ export function isLocalConfigurationFailure(stderr: string): boolean {
  *   拒絕是 ref 層級的 `[remote rejected]`，前面已經分出去。只認 D119 列的 GitHub、GitLab；其他平台（例如 Bitbucket 的
  *   `access via a deployment key is read-only`）認不出來，照原本的規則分類（盡力而為）。
  */
-const HTTPS_PUSH_DENIED = /^(?:fatal: unable to access '[^'\n]{0,4096}': The requested URL returned error: 403[ \t]*$|error: RPC failed; HTTP 403 )/mu
-const SSH_INITIAL_CONTACT = /^fatal: Could not read from remote repository\.[ \t]*$/mu
+// 舊版 curl 在狀態碼後面多一個原因（`… returned error: 403 Forbidden`），行首已經錨定，所以結尾只看 `403\b`。
+const HTTPS_PUSH_DENIED = /^(?:fatal: unable to access '[^'\n]{0,4096}': The requested URL returned error: 403\b|error: RPC failed; HTTP 403 )/mu
+const SSH_INITIAL_CONTACT = /fatal: Could not read from remote repository\.\n\nPlease make sure you have the correct access rights\nand the repository exists\.\s*$/u
 const SSH_PUSH_DENIED = /^(?:ERROR: The key you are authenticating with has been marked as read only\.|ERROR: Permission to \S+ denied to |(?:remote: {0,8})?(?:GitLab: )?(?:ERROR: )?(?:You are not allowed to push code to this project\.|This deploy key does not have write access to this project\.))/mu
 
 /**
