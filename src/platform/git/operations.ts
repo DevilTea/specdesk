@@ -14,8 +14,9 @@ import { classifyGitFailure, errorTail, isLocalConfigurationFailure, type GitFai
 
 export type GitFailure = Readonly<{ ok: false; failure: GitFailureClass; detail: string }>
 
-export function failureOf(result: Extract<GitResult, { ok: false }>): GitFailure {
-	return { ok: false, failure: classifyGitFailure(result), detail: errorTail(result.stderr) }
+/** `push`：這是 push 的失敗，認證通過但沒有寫入權限的拒絕分類成 `push_denied`（D227，{@link classifyGitFailure}）。 */
+export function failureOf(result: Extract<GitResult, { ok: false }>, options: Readonly<{ push?: boolean }> = {}): GitFailure {
+	return { ok: false, failure: classifyGitFailure(result, options), detail: errorTail(result.stderr) }
 }
 
 export type RemoteRefs = Readonly<{
@@ -195,14 +196,14 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 	let pushed = await session.run([gitDir, 'push', '--quiet', '--no-verify', '--', input.url, `+${commit}:${SETUP_CHECK_REF}`])
 	let ref = SETUP_CHECK_REF
 	if (!pushed.ok) {
-		const failure = failureOf(pushed)
-		// 認證或連線的問題：改推分支也一樣會失敗。
+		const failure = failureOf(pushed, { push: true })
+		// 認證、沒有寫入權限（D227）或連線的問題：改推分支也一樣會失敗。
 		if (failure.failure !== 'rejected' && failure.failure !== 'other') return failure
 		backupRefKind = 'branch'
 		ref = `${SETUP_CHECK_BRANCH_PREFIX}${randomBytes(6).toString('hex')}`
 		pushed = await session.run([gitDir, 'push', '--quiet', '--no-verify', '--', input.url, `${commit}:${ref}`])
 		if (!pushed.ok) {
-			const second = failureOf(pushed)
+			const second = failureOf(pushed, { push: true })
 			return { ok: false, failure: second.failure, detail: `${failure.detail}\n${second.detail}`.trim() }
 		}
 	}

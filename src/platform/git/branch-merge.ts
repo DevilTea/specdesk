@@ -266,6 +266,17 @@ export async function findExternalCommits(session: GitSession, cwd: string, inpu
 }
 
 /**
+ * `git push --porcelain` 標準輸出裡被拒的 ref（`!\t<來源>:<目的>\t[remote rejected] (<原因>)`），轉成一般輸出的寫法
+ * （` ! [remote rejected] <目的> (<原因>)`），每個一行；沒有被拒的 ref 時是空字串。
+ */
+export function porcelainRejections(stdout: string): string {
+	return stdout.split('\n').flatMap((line) => {
+		const match = /^!\t[^\t\n]*:([^\t\n]+)\t(\[[^\]\n]+\])([^\n]*)$/u.exec(line)
+		return match ? [` ! ${match[2]} ${match[1]}${match[3]}`] : []
+	}).join('\n')
+}
+
+/**
  * 建立長期分支：推 `commit` 到遠端的 `refs/heads/<branch>`，只在那個分支還不存在時建立（`--force-with-lease=<ref>:`，空的
  * 預期值就是「必須不存在」；23 §5.1〔推得：D83〕：分支已經存在時拒絕）。不強制、不覆蓋。遠端已經有同名的分支、而且剛好指到同一個
  * commit 時 git 不更新、也不檢查租約（`[up to date]`），這時 `created` 是 false：那條分支不是這次建立的。
@@ -273,7 +284,12 @@ export async function findExternalCommits(session: GitSession, cwd: string, inpu
 export async function pushNewBranch(session: GitSession, cwd: string, target: RemoteTarget, commit: string, branch: string): Promise<Readonly<{ ok: true; created: boolean }> | GitFailure> {
 	const ref = `refs/heads/${branch}`
 	const result = await session.run([...WRITE_CONFIG, 'push', '--porcelain', '--no-verify', `--force-with-lease=${ref}:`, '--', target.url, `${commit}:${ref}`], { cwd })
-	if (!result.ok) return failureOf(result)
+	if (!result.ok) {
+		// `--porcelain` 把每個 ref 的結果寫到標準輸出，錯誤輸出裡沒有 `! [remote rejected]` 那一行；轉成一般的寫法接在最後（錯誤
+		// 訊息只留最後幾行），分類（ref 層級的拒絕不是認證失敗）和 `explicitRejection`（只看錯誤輸出）才看得到。
+		const rejections = porcelainRejections(result.stdout)
+		return failureOf(rejections === '' ? result : { ...result, stderr: `${result.stderr.trimEnd()}\n${rejections}` }, { push: true })
+	}
 	const line = result.stdout.split('\n').find(entry => entry.split('\t')[1]?.endsWith(`:${ref}`))
 	return { ok: true, created: line !== undefined && !line.startsWith('=') }
 }

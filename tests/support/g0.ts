@@ -82,6 +82,8 @@ export async function createG0Project(services: G0Services, options: Readonly<{
 	/** 專案管理拿到的範本職責；預設是「專案管理」和「專案設定」（D131）。 */
 	templates?: readonly RoleTemplateId[]
 	actor?: Exclude<AuditActor, Readonly<{ kind: 'anonymous' }>>
+	/** 遠端改走這個 HTTPS（測試用 `http://`）位址，用 token 認證（`tests/support/git-http-server.ts`）；預設直接用 bare repo 的路徑。 */
+	https?: Readonly<{ url: string; token: string }>
 }> = {}): Promise<G0Project> {
 	const dataDirectory = options.dataDirectory ?? process.env.SPECDESK_HOME!
 	let adminAccountId = options.adminAccountId
@@ -93,9 +95,9 @@ export async function createG0Project(services: G0Services, options: Readonly<{
 	const slug = options.slug ?? `g0-${randomBytes(4).toString('hex')}`
 	const remote = options.remote ?? await createBareRepository({ ...(options.prepare ? { prepare: options.prepare } : {}) })
 	const created = await services.projects.createProject({ name: options.name ?? slug, slug, assignments: [{ accountId: adminAccountId, templates: options.templates ?? ['project-admin', 'project-settings'] }] }, actor)
-	const setup = createProjectSetup({ projects: async () => services.projects, repositories: async () => services.repositories, dataDirectory, writeGate: createProjectWriteGate(), allowLocalRemotes: true })
-	await setup.configure(created.project.id, { remoteUrl: remote.path, ...(options.workspacePath ? { workspacePath: options.workspacePath } : {}) }, actor)
-	await setup.setCredential(created.project.id, { kind: 'none' }, actor)
+	const setup = createProjectSetup({ projects: async () => services.projects, repositories: async () => services.repositories, dataDirectory, writeGate: createProjectWriteGate(), allowLocalRemotes: true, ...(options.https ? { git: { allowInsecureHttp: true } } : {}) })
+	await setup.configure(created.project.id, { remoteUrl: options.https?.url ?? remote.path, ...(options.workspacePath ? { workspacePath: options.workspacePath } : {}) }, actor)
+	await setup.setCredential(created.project.id, options.https ? { kind: 'https_token', token: options.https.token, username: 'x-access-token' } : { kind: 'none' }, actor)
 	await setup.verify(created.project.id, actor)
 	await setup.complete(created.project.id, actor)
 	const clone = projectDataLayout(dataDirectory, created.project.id).clone
