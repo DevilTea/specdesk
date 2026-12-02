@@ -631,7 +631,10 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const h = await harness({ home, projectId: created.project.id, remote: own, git: { allowInsecureHttp: true } })
 		const opened = await h.service.open(h.projectId, { title: 'https' }, admin)
 		await writeMarker(h, opened.id, 'zh-TW', admin)
-		await eventually(() => remoteRefs(own)[`refs/specdesk/change-sets/${opened.id}`] !== undefined, 'the backup over HTTPS')
+		// 換 token 之前，等最後一次寫入的備份推上去並記進資料庫，之後就沒有進行中的備份 push。只等 ref 出現不夠：開變更集時
+		// 排的備份可能在寫入之前讀到變更集，它推上去時 ref 就出現了；寫入排的備份這時還沒推，換 token 之後才用舊 token 推、
+		// 認證失敗，在下面的寫入之前就把專案標成認證失效（issue #46）。
+		await backedUp(h, opened.id)
 
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 		try {
@@ -715,15 +718,19 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 			const replacement = `ghp_${randomBytes(12).toString('hex')}`
 			server.setToken(replacement)
 			const release = server.holdNext()
+			const before = server.requests.length
 			await writeMarker(h, opened.id, 'zh-TW', admin)
 			// 用舊 token 的 push 停在半路時，專案管理者換上新的 token（連線設定的版本改變）。
-			// git 先送沒有認證的請求（401），再帶著舊 token 重送，那一個被停住。
-			await eventually(() => server.requests.some(request => request.password === undefined && request.path.includes('info/refs')), 'the push to start')
+			// git 先送沒有認證的請求（401），再帶著舊 token 重送，那一個被停住。只看這之後的請求：G0 的設定和驗證已經送過
+			// 沒有認證的請求，不篩掉的話這個條件一開始就成立，不會真的等到備份的 push 開始。
+			await eventually(() => server.requests.slice(before).some(request => request.password === undefined && request.path.includes('info/refs')), 'the push to start')
 			await new Promise(resolve => setTimeout(resolve, 300))
 			await setup.setCredential(created.project.id, { kind: 'https_token', token: replacement }, admin)
 			release()
 			// 舊設定的失敗不標認證失效；之後的重試用新的 token 推上去。
 			await eventually(() => remoteRefs(own)[`refs/specdesk/change-sets/${opened.id}`] !== undefined, 'the backup with the new token')
+			// 帶著舊 token 的 push 確實被拒絕過，測到的是條件寫入。
+			expect(server.requests.slice(before).some(request => request.password === token)).toBe(true)
 			expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
 		}
 		finally {
