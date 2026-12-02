@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { cp, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
@@ -11,6 +11,7 @@ import { uniqueUsername } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, type BareRepository } from './support/g0'
 import { git } from './support/git'
+import { createTestCertificate, startGitHttpServer } from './support/git-http-server'
 import { installRemoteHook, quiesceRemote, waitUntil, type RemoteHook } from './support/remote-hooks'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -26,7 +27,8 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 //   草稿和核准不足時 merge 回傳每一項診斷（22 §3），Agent token 不能核准也不能 merge（22 §1.2、§2）。
 // - S5 push 被拒的兩種情況（23 §5 第 2 點、D183、D24、D206）：分支保護（pre-receive hook 拒絕）停止、不重試、回傳設定指引、記成
 //   退回、專案不變成認證失效；non-fast-forward（hook 停住第一次 push，期間推進一個外部 commit，租約真的過時）重新 fetch、同步、
-//   重試，結果疊在外部 commit 上。
+//   重試，結果疊在外部 commit 上。認證通過但沒有寫入權限（HTTPS 的 403）也是權限造成的拒絕，同樣停止、不重試、不是認證失效
+//   （D227）；token 不被接受（401）才是認證失效（D119）。
 // - S6 崩潰復原（23 §5 第 5 點、D183、D219、D229）：三個時間點都是 hook 停住之後對伺服器程序 SIGKILL，再重新啟動；不會 merge 兩次。
 //   - push 前：push 已經送出、停在遠端的 pre-receive（還沒套用），伺服器被砍之後遠端拒絕。「記下 commit、還沒開始 git push」那一點
 //     由程序內的測試涵蓋（tests/platform-projects-merge.test.ts 的「a crash after recording the merge but before the push …」）。
@@ -914,6 +916,62 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		}
 		finally {
 			await rm(snapshot, { recursive: true, force: true })
+		}
+	})
+
+	// ---- push 被拒：認證通過但沒有寫入權限（D227）和認證失敗（D119、D202） ----
+
+	it('S5: a push the host refuses for lack of write permission (HTTP 403) stops with the guidance and no retry, leaves the credentials alone, and merges once the permission is back; a refused token (HTTP 401) marks the credentials failed (D227, D183, D119)', async () => {
+		// 遠端是本機的 git http-backend，走 HTTPS 和 token（像 GitHub、GitLab）；伺服器用部署的 CA 設定信任測試憑證（23 §2 第 6 點）。
+		const remote = await createBareRepository({ prepare: async (workTree) => {
+			await writeFile(join(workTree, 'README.md'), '# spec\n')
+			await writeCurrentWorkspace(join(workTree, '.specdesk'))
+		} })
+		remotes.push(remote)
+		const certificate = createTestCertificate(dirname(remote.path))
+		const token = `ghp_${randomBytes(12).toString('hex')}`
+		const host = await startGitHttpServer(remote.path, { token, tls: certificate })
+		const platform = await otherPlatform({ env: { GIT_SSL_CAINFO: certificate.certPath } })
+		try {
+			const slug = `acc-${randomBytes(4).toString('hex')}`
+			expect((await platform.admin.http('POST', '/api/projects', { name: slug, slug })).status).toBe(201)
+			for (const [method, path, body] of [['PUT', 'repository', { remoteUrl: host.url }], ['PUT', 'repository/credential', { kind: 'https_token', token, username: 'x-access-token' }], ['POST', 'repository/verify', undefined], ['POST', 'repository/clone', undefined]] as const) {
+				const answered = await platform.admin.http(method, `/api/projects/${slug}/${path}`, body)
+				expect(answered.status, `${method} ${path}: ${JSON.stringify(answered.body)}`).toBe(200)
+			}
+			// 備份關掉：這裡只看 merge 自己的 push。
+			expect((await platform.admin.http('PUT', `/api/projects/${slug}/repository`, { changeSetBackups: false })).status).toBe(200)
+			const changeSet = await approvedChangeSet(slug, 'ui', platform.admin)
+			const before = remoteHead(remote)
+			// GitHub 對沒有寫入權限的 token：通過 Basic 認證之後，receive-pack 回 HTTP 403。
+			host.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+			const pushesBefore = host.receivePackRequests()
+			const refused = await platform.admin.http('POST', mergePath(slug, changeSet.id), {})
+			expect(refused, JSON.stringify(refused.body)).toMatchObject({ status: 409, body: { code: 'merge.push_rejected' } })
+			expect(refused.body.message).toMatch(/write|permission/iu)
+			// 只送了一次 receive-pack（不重試），遠端沒有動；變更集照常開啟、沒有結果不明的紀錄；專案不是認證失效（D227）。
+			expect(host.receivePackRequests() - pushesBefore).toBe(1)
+			expect(remoteHead(remote)).toBe(before)
+			expect(await changeSetOf(slug, changeSet.id, platform.admin)).toMatchObject({ state: 'open', mergePending: null })
+			expect(JSON.stringify((await platform.admin.http('GET', `/api/projects/${slug}`)).body.project)).not.toContain('credentials_failed')
+			expect((await auditOf(slug, changeSet.id, platform.admin)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'push_rejected' } })
+			// 平台上給了寫入權限之後再 merge 就成功（核准還在：沒有新的寫入）。
+			host.setPushDenied(undefined)
+			const merged = await platform.admin.http('POST', mergePath(slug, changeSet.id), {})
+			expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+			expect(mergesOf(remote, changeSet.id)).toEqual([merged.body.commit])
+			// token 被撤銷（HTTP 401）：認證失敗，專案進入認證失效，merge 暫停（D119、29 §8）。
+			const next = await approvedChangeSet(slug, 'api', platform.admin)
+			host.setToken(`ghp_${randomBytes(12).toString('hex')}`)
+			const failed = await platform.admin.http('POST', mergePath(slug, next.id), {})
+			expect(failed.status, JSON.stringify(failed.body)).toBe(409)
+			expect(JSON.stringify((await platform.admin.http('GET', `/api/projects/${slug}`)).body.project)).toContain('credentials_failed')
+			expect(await platform.admin.http('POST', mergePath(slug, next.id), {})).toMatchObject({ status: 409, body: { code: 'project.credentials_invalid' } })
+			expect(mergesOf(remote, next.id)).toEqual([])
+		}
+		finally {
+			await platform.close()
+			await host.close()
 		}
 	})
 })

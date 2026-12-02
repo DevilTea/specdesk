@@ -1,12 +1,17 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
 import type { AddressInfo } from 'node:net'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 
 /**
  * 測試用的本機 Git HTTP 伺服器（P0-09）：用 `git http-backend`（CGI）服務一個 bare repo，加上 Basic 認證，模擬
  * HTTPS token 的遠端（只聽 loopback，用 `http://`，所以 G0 要開 `allowInsecureHttp`）。`token` 可以隨時換掉，模擬
  * token 被撤銷；`requests` 記下每個請求帶的帳號和密碼，測試用來確認 git 沒有用到別的憑證。
+ *
+ * 給了 `tls`（{@link createTestCertificate}）時改用 `https://`：打包後的伺服器不接受 `http://` 的遠端，端到端驗收（P0-20）用這個，
+ * 伺服器的 `GIT_SSL_CAINFO` 指到測試憑證（部署的 CA 設定照樣交給 git，23 §2 第 6 點）。
  */
 export type GitHttpServer = Readonly<{
 	/** `http://127.0.0.1:<port>/remote.git` */
@@ -48,7 +53,17 @@ export async function startRedirectServer(target: string): Promise<Readonly<{ ur
 	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/redirected.git`, requests, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
 }
 
-export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string; renamedFrom?: string }>): Promise<GitHttpServer> {
+/**
+ * 只給 127.0.0.1 用的自簽憑證（`openssl`），放在 `directory`。回傳憑證、私鑰和憑證檔的路徑（當 `GIT_SSL_CAINFO`）。
+ */
+export function createTestCertificate(directory: string): Readonly<{ cert: Buffer; key: Buffer; certPath: string }> {
+	const certPath = join(directory, 'git-https-cert.pem')
+	const keyPath = join(directory, 'git-https-key.pem')
+	execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', keyPath, '-out', certPath, '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'pipe' })
+	return { cert: readFileSync(certPath), key: readFileSync(keyPath), certPath }
+}
+
+export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string; renamedFrom?: string; tls?: Readonly<{ cert: Buffer; key: Buffer }> }>): Promise<GitHttpServer> {
 	let token = options.token
 	let pushDenied: Readonly<{ message: string; status: 401 | 403; stage: 'any' | 'post' }> | undefined
 	const receivePackTimes: number[] = []
@@ -148,12 +163,13 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 		})
 	}
 
-	const server: Server = createServer(handle)
+	const server: Server = options.tls ? createHttpsServer({ cert: options.tls.cert, key: options.tls.key }, handle) : createServer(handle)
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 	const port = (server.address() as AddressInfo).port
+	const scheme = options.tls ? 'https' : 'http'
 	return {
-		url: `http://127.0.0.1:${port}/${repositoryName}`,
-		renamedUrl: options.renamedFrom === undefined ? undefined : `http://127.0.0.1:${port}/${options.renamedFrom}`,
+		url: `${scheme}://127.0.0.1:${port}/${repositoryName}`,
+		renamedUrl: options.renamedFrom === undefined ? undefined : `${scheme}://127.0.0.1:${port}/${options.renamedFrom}`,
 		setToken(next: string) { token = next },
 		setPushDenied(message: string | undefined, denial: Readonly<{ status?: 401 | 403; stage?: 'any' | 'post' }> = {}) {
 			pushDenied = message === undefined ? undefined : { message, status: denial.status ?? 403, stage: denial.stage ?? 'any' }
