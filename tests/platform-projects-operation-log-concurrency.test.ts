@@ -10,7 +10,7 @@ import { migrateToLatest } from '../src/platform/database/migrator'
 import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
 import { DAY_MS, deleteProjectTokens, TokenService, type TokenPolicy } from '../src/platform/projects/tokens'
 import { SecretKeyring } from '../src/platform/secret-key'
-import { createTestDatabase, TEST_DATABASE_URL } from './support/database'
+import { createTestDatabase, TEST_DATABASE_KINDS } from './support/database'
 
 // 驗收依據（P0-16）：操作紀錄和造成它的資料變更在同一個交易裡（22 §4），刪除專案時專案的紀錄跟著刪掉（29 §7）；停用帳號
 // 讓 token 一起失效（29 §2），建立 token 和停用帳號依序執行（P0-07 F3）。只在 PostgreSQL 上測：列鎖讓交易真的交錯，
@@ -48,7 +48,7 @@ const settle = (promise: Promise<unknown>, label: string) => promise.then(() => 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const policy: TokenPolicy = { tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }
 
-describe.skipIf(!TEST_DATABASE_URL)('operation log under concurrent transactions on postgres', () => {
+describe.runIf(TEST_DATABASE_KINDS.includes('postgres'))('operation log under concurrent transactions on postgres', () => {
 	async function setup() {
 		const target = await createTestDatabase('postgres')
 		const first: PlatformDatabase = await target.open()

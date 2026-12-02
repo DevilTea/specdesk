@@ -16,7 +16,7 @@ import { checkSqliteParameters, DatabaseError, openDatabase, scrubDatabaseSecret
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest, readSchemaState } from '../src/platform/database/migrator'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
-import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_URL, type TestDatabaseTarget } from './support/database'
+import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_KINDS, TEST_DATABASE_URL, type TestDatabaseTarget } from './support/database'
 import { freePort } from './support/workbench-server'
 
 // 驗收依據：29 §5、D120（沒有設定 SPECDESK_DATABASE_URL 時用資料目錄裡的 SQLite；設定時用 PostgreSQL）、
@@ -160,7 +160,7 @@ describe.runIf(RUNS_SQLITE)('SQLite', () => {
 
 describe('PostgreSQL connections', () => {
 	// pg-pool 只替閒置的 client 接 error 事件；借出去的 client 斷線時沒有人接的話，整個程序會結束。
-	it.runIf(TEST_DATABASE_URL)('survives a connection that is terminated while it is checked out', async () => {
+	it.runIf(TEST_DATABASE_KINDS.includes('postgres'))('survives a connection that is terminated while it is checked out', async () => {
 		const target = await createTestDatabase('postgres')
 		targets.push(target)
 		if (target.config.kind !== 'postgres') throw new Error('expected a PostgreSQL target')
@@ -250,7 +250,7 @@ describe('PostgreSQL secrets', () => {
 		expect(scrubDatabaseSecrets(`failed: ${url} and specdesk:${PASSWORD}@db.example`, url)).toBe('failed: <redacted> and <redacted>@db.example')
 	})
 
-	it.runIf(TEST_DATABASE_URL)('keeps a wrong password out of an authentication error', async () => {
+	it.runIf(TEST_DATABASE_KINDS.includes('postgres'))('keeps a wrong password out of an authentication error', async () => {
 		const url = new URL(TEST_DATABASE_URL!)
 		url.password = PASSWORD
 		const failure = await openDatabase(configFor({ SPECDESK_HOME: temporaryHome(), SPECDESK_DATABASE_URL: url.href })).catch((error: unknown) => error)
@@ -358,7 +358,7 @@ describe('server startup', () => {
 		expect(run.output).not.toContain(url)
 	}, 30_000)
 
-	it.runIf(TEST_DATABASE_URL)('opens and migrates PostgreSQL when SPECDESK_DATABASE_URL names it', async () => {
+	it.runIf(TEST_DATABASE_KINDS.includes('postgres'))('opens and migrates PostgreSQL when SPECDESK_DATABASE_URL names it', async () => {
 		const target = await createTestDatabase('postgres')
 		targets.push(target)
 		if (target.config.kind !== 'postgres') throw new Error('expected a PostgreSQL target')

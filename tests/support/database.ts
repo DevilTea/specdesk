@@ -16,7 +16,8 @@ import { openDatabase, type DatabaseKind, type PlatformDatabase } from '../../sr
  * - `pnpm test:postgres` 沒有設定 `SPECDESK_TEST_DATABASE_URL` 時直接失敗，不會默默只測 SQLite。
  * - `SPECDESK_TEST_DATABASE_KINDS`（逗號分隔的 `sqlite`、`postgres`）指定這次執行要測哪幾種。沒設定時，有
  *   `SPECDESK_TEST_DATABASE_URL` 就兩種都測，否則只測 SQLite。CI 的 PostgreSQL job 設成 `postgres`：SQLite 的變體
- *   和只測 SQLite 或與資料庫種類無關的測試已經在 check job 跑過，那些測試用 `RUNS_SQLITE` 跳過。
+ *   和只測 SQLite 或與資料庫種類無關的測試已經在 check job 跑過，那些測試用 `RUNS_SQLITE` 跳過。只測 PostgreSQL 的
+ *   測試看 `TEST_DATABASE_KINDS.includes('postgres')`，不看網址有沒有設定，所以設成 `sqlite` 時也不跑。
  */
 
 export const TEST_DATABASE_URL = process.env.SPECDESK_TEST_DATABASE_URL?.trim() || undefined

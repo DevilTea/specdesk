@@ -26,6 +26,11 @@ function postgresFilters(): string[] {
 	return run.trim().split(/\s+/u).filter(token => token !== '' && !token.startsWith('-'))
 }
 
+/** 這個測試檔是否引用資料庫的測試輔助（tests/support/database.ts），不論相對路徑怎麼寫（`./support/database`、`../support/database.ts`）。 */
+function importsDatabaseSupport(source: string): boolean {
+	return /from '(?:\.{1,2}\/)+(?:[\w.-]+\/)*support\/database(?:\.[cm]?[jt]s)?'/u.test(source)
+}
+
 /** 這個測試檔是否可能用到 PostgreSQL。 */
 function usesPostgres(source: string): boolean {
 	if (/\bTEST_DATABASE_(?:KINDS|URL)\b/u.test(source)) return true
@@ -35,7 +40,7 @@ function usesPostgres(source: string): boolean {
 describe('PostgreSQL test coverage', () => {
 	const filters = postgresFilters()
 	const files = testFiles(join(ROOT, 'tests'))
-	const databaseTests = files.filter(file => /from '\.\/support\/database'/u.test(readFileSync(join(ROOT, file), 'utf8')))
+	const databaseTests = files.filter(file => importsDatabaseSupport(readFileSync(join(ROOT, file), 'utf8')))
 
 	it('reads the test:postgres filter and finds the database tests', () => {
 		expect(filters.length).toBeGreaterThan(0)
@@ -51,6 +56,13 @@ describe('PostgreSQL test coverage', () => {
 		const matched = files.filter(file => filters.some(filter => file.includes(filter)))
 		const extra = matched.filter(file => !usesPostgres(readFileSync(join(ROOT, file), 'utf8')))
 		expect(extra, 'These files only run on SQLite, which the check job already covers; narrow the test:postgres filter in package.json').toEqual([])
+	})
+
+	it('recognizes an import of the database test support through any relative path', () => {
+		expect(importsDatabaseSupport('import { x } from \'./support/database\'')).toBe(true)
+		expect(importsDatabaseSupport('import { x } from \'../support/database\'')).toBe(true)
+		expect(importsDatabaseSupport('import { x } from \'../../tests/support/database.ts\'')).toBe(true)
+		expect(importsDatabaseSupport('import { x } from \'./support/database-helpers\'')).toBe(false)
 	})
 
 	it('recognizes a test file that can use PostgreSQL', () => {
