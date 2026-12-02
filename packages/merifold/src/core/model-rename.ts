@@ -3,7 +3,7 @@ import type { CompiledComposition, CompiledModel } from './model-compiler'
 import type { DeepReadonly, DefineOptions } from './model-definition'
 import type { Diagnostic } from './model-diagnostics'
 import { EngineBudget, EngineBudgetExceeded } from './model-budget'
-import { compileConfig } from './model-compiler'
+import { compileConfig, DataFailure, snapshot } from './model-compiler'
 import { limitsOf } from './model-definition'
 import { errorDiagnostic, incompleteDiagnostic } from './model-diagnostics'
 
@@ -75,24 +75,45 @@ export function renameConfig(input: unknown, renames: readonly Rename[], options
 		const compiled = compileConfig(input, budget, limits.maxDataNodes)
 		if (!compiled.compiled)
 			return failure(compiled.diagnostics)
-		if (!Array.isArray(renames))
+		// Snapshot renames like Config data: own enumerable plain JSON only, charged per node.
+		let entries: unknown
+		try {
+			entries = snapshot(renames, budget, limits.maxDataNodes, { nodes: 0 })
+		}
+		catch (error) {
+			if (!(error instanceof DataFailure))
+				throw error
+			const at = ['renames', ...error.path]
+			return failure([error.incomplete ? incompleteDiagnostic('VALIDATION_BUDGET_EXCEEDED', at, error.message) : errorDiagnostic('INVALID_RENAME', at, 'Expected plain JSON-compatible rename data.')])
+		}
+		if (!Array.isArray(entries))
 			return failure([errorDiagnostic('INVALID_RENAME', ['renames'], 'Expected an array of renames.')])
-		budget.consume(renames.length)
 		const diagnostics: Diagnostic[] = []
 		const invalid = (index: number, field: string | undefined, message: string): void => {
 			diagnostics.push(errorDiagnostic('INVALID_RENAME', field === undefined ? ['renames', String(index)] : ['renames', String(index), field], message))
 		}
 		const models = new Map(compiled.models.map(model => [pathKey(model.path), model]))
 		const maps = new Map<string, Map<RenameKind, Map<string, string>>>()
-		const origin = new Map<string, number>()
-		renames.forEach((rename: unknown, index) => {
+		const origin = new Map<string, number[]>()
+		const nameSets = new Map<string, ReadonlySet<string> | undefined>()
+		/** Names are materialized and charged once per declaration and kind. */
+		const namesFor = (model: CompiledModel, kind: RenameKind) => {
+			const cacheKey = JSON.stringify([model.path, kind])
+			if (!nameSets.has(cacheKey)) {
+				const names = namesOf(model, kind)
+				budget.consume(1 + (names?.size ?? 0))
+				nameSets.set(cacheKey, names)
+			}
+			return nameSets.get(cacheKey)
+		}
+		entries.forEach((rename: unknown, index) => {
 			if (!shape(rename))
 				return invalid(index, undefined, 'Expected { kind, path?, from, to } with a supported kind.')
 			const key = pathKey(rename.path ?? [])
 			const model = models.get(key)
 			if (!model)
 				return invalid(index, 'path', 'Expected the path of a declared model.')
-			const names = namesOf(model, rename.kind)
+			const names = namesFor(model, rename.kind)
 			if (!names)
 				return invalid(index, 'kind', `A ${model.kind} declaration has no ${rename.kind} names.`)
 			if (!names.has(rename.from))
@@ -104,17 +125,22 @@ export function renameConfig(input: unknown, renames: readonly Rename[], options
 			if (map.has(rename.from))
 				return invalid(index, 'from', `Duplicate rename of this ${rename.kind}.`)
 			map.set(rename.from, rename.to)
-			origin.set(JSON.stringify([key, rename.kind, rename.to]), index)
+			const target = JSON.stringify([key, rename.kind, rename.to])
+			origin.set(target, [...origin.get(target) ?? [], index])
 		})
 		for (const [key, scope] of maps) {
 			for (const [kind, map] of scope) {
-				const seen = new Set<string>()
-				for (const name of namesOf(models.get(key)!, kind)!) {
+				const counts = new Map<string, number>()
+				for (const name of namesFor(models.get(key)!, kind)!) {
 					const next = map.get(name) ?? name
-					// Original names are distinct, so a collision always involves a rename to `next`.
-					if (seen.has(next))
-						invalid(origin.get(JSON.stringify([key, kind, next]))!, 'to', `Renamed ${kind} collides with another ${kind} of the declaration.`)
-					seen.add(next)
+					counts.set(next, (counts.get(next) ?? 0) + 1)
+				}
+				for (const [next, count] of counts) {
+					// Original names are distinct, so every collision involves renames to `next`.
+					if (count > 1) {
+						for (const index of origin.get(JSON.stringify([key, kind, next]))!)
+							invalid(index, 'to', `Renamed ${kind} collides with another ${kind} of the declaration.`)
+					}
 				}
 			}
 		}

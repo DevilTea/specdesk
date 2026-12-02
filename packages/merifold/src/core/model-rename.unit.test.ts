@@ -281,7 +281,10 @@ describe('renameConfig', () => {
 		expect(failed(renameConfig(door, [{ kind: 'state', from: 'open', to: 'closed' }])))
 			.toEqual([error(['renames', '0', 'to'], collision)])
 		expect(failed(renameConfig(door, [{ kind: 'state', from: 'open', to: 'x' }, { kind: 'state', from: 'closed', to: 'x' }])))
-			.toEqual([error(['renames', '1', 'to'], collision)])
+			.toEqual([error(['renames', '0', 'to'], collision), error(['renames', '1', 'to'], collision)])
+		// Every colliding entry is reported exactly once.
+		expect(failed(renameConfig(door, [{ kind: 'state', from: 'open', to: 'x' }, { kind: 'state', from: 'closed', to: 'x' }, { kind: 'state', from: 'locked', to: 'x' }])))
+			.toEqual([0, 1, 2].map(i => error(['renames', String(i), 'to'], collision)))
 		expect(failed(renameConfig(door, [{ kind: 'state', from: 'ghost', to: 'x' }, { kind: 'event', from: 'closed', to: 'x' }])))
 			.toEqual([error(['renames', '0', 'from'], 'Unknown state of the declaration.'), error(['renames', '1', 'from'], 'Unknown event of the declaration.')])
 		expect(failed(renameConfig(door, [{ kind: 'state', from: 'open', to: 'a' }, { kind: 'state', from: 'open', to: 'b' }])))
@@ -298,6 +301,22 @@ describe('renameConfig', () => {
 		}
 		expect(failed(renameConfig(door, 'open' as never)))
 			.toEqual([error(['renames'], 'Expected an array of renames.')])
+		// Renames are snapshotted like Config data before any field is read.
+		let reads = 0
+		const accessor = { kind: 'state', from: 'open', get to() {
+			return reads++ === 0 ? 'x' : 'closed'
+		} }
+		const inherited = Object.assign(Object.create({ to: 'x' }), { kind: 'state', from: 'open' })
+		const plain = 'Expected plain JSON-compatible rename data.'
+		expect(failed(renameConfig(door, [accessor as never])))
+			.toEqual([error(['renames', '0', 'to'], plain)])
+		expect(reads)
+			.toBe(0)
+		expect(failed(renameConfig(door, [inherited])))
+			.toEqual([error(['renames', '0'], plain)])
+		expect(failed(renameConfig(door, [{ kind: 'state', path: Array.from({ length: 200_000 })
+			.fill('defs'), from: 'open', to: 'x' }])))
+			.toEqual([{ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', path: ['renames', '0', 'path'], message: 'Configuration snapshot budget exhausted.' }])
 	})
 
 	it('reports configuration errors before considering renames', () => {
@@ -352,6 +371,60 @@ describe('renameConfig', () => {
 		const impact = analyzeTestPlanImpact(aligned, after, plan)
 		expect({ status: impact.status, unchanged: impact.unchanged, changed: impact.changed.length, notAnalyzed: impact.notAnalyzed })
 			.toEqual({ status: 'complete', unchanged: 160, changed: 0, notAnalyzed: 0 })
+	})
+
+	it('renames every name of every declaration and restores the original (independent enumeration)', () => {
+		const leaf = {
+			kind: 'fsm',
+			id: 'leaf',
+			initial: 's0',
+			states: { s0: { on: { go: 's1' } }, s1: { type: 'final' } },
+			emits: { done: { target: 's1' } },
+			observables: { at1: { kind: 'state', is: 's1' } },
+			assertions: {
+				own: { kind: 'invariant', assert: { kind: 'any', of: [{ kind: 'observable', name: 'at1' }, { kind: 'not', of: { kind: 'final' } }, { kind: 'deadEnd' }, { kind: 'enabled', event: 'go' }, { kind: 'state', is: 's0' }] } },
+				fires: { kind: 'transition', event: 'go', assert: { kind: 'signal', signal: 'done' } },
+			},
+		} as const satisfies FSMConfig
+		const nested = {
+			kind: 'composition',
+			id: 'root',
+			defs: {
+				leaf,
+				// `x: 'leaf'` resolves to the outer declaration.
+				inner: { kind: 'composition', id: 'inner', members: { x: 'leaf' }, events: { start: [{ member: 'x', event: 'go' }] }, emits: { fin: { member: 'x', signal: 'done' }, end: { final: true } }, finalMembers: ['x'], observables: { xAt: { kind: 'observable', member: 'x', name: 'at1' } }, assertions: { reach: { kind: 'reachability', assert: { kind: 'final', member: 'x' } } } },
+				// `y: 'leaf'` resolves to the shadowing local declaration.
+				local: { kind: 'composition', id: 'local', defs: { leaf: { kind: 'fsm', id: 'shadow', initial: 'q', states: { q: { on: { go: 'q' } } } } }, members: { y: 'leaf' }, events: { go: [{ member: 'y', event: 'go' }] } },
+			},
+			members: { a: 'inner', b: 'leaf', c: 'local' },
+			events: { start: [{ member: 'a', event: 'start' }], poke: [{ member: 'c', event: 'go' }] },
+			routes: [{ from: { member: 'a', signal: 'fin' }, to: [{ member: 'b', event: 'go', optional: true }] }],
+			emits: { aDone: { member: 'a', signal: 'end' } },
+			observables: { aX: { kind: 'observable', member: 'a', name: 'xAt' } },
+			assertions: { step: { kind: 'transition', event: 'start', assert: { kind: 'all', of: [{ kind: 'unchanged', member: 'c' }, { kind: 'enabled', member: 'a', event: 'start' }, { kind: 'state', member: 'b', is: 's0' }] } } },
+		} as const satisfies CompositionConfig
+		/** Enumerates declared names from raw Config, independently of the compiler. */
+		function declared(config: Config, path: string[] = []): Rename[] {
+			const own = (kind: Rename['kind'], names: Iterable<string>) => [...new Set(names)].map(from => ({ kind, path, from, to: `${kind}|${path.join('/')}|${from}` }))
+			const shared = [...own('signal', Object.keys(config.emits ?? {})), ...own('observable', Object.keys(config.observables ?? {}))]
+			if (config.kind === 'fsm') {
+				return [...own('state', Object.keys(config.states)), ...own('event', Object.values(config.states)
+					.flatMap(s => Object.keys(s.on ?? {}))), ...shared]
+			}
+			return [...own('member', Object.keys(config.members)), ...own('event', Object.keys(config.events ?? {})), ...shared, ...Object.entries(config.defs ?? {})
+				.flatMap(([key, def]) => declared(def, [...path, 'defs', key]))]
+		}
+		for (const config of [nested, fixture('rename-before'), fixture('rename-after'), fixture('member-before'), fixture('member-after')] as Config[]) {
+			assertValidDefinition(define(config))
+			const renames = declared(config)
+			const forward = renamed(config, renames)
+			expect(forward.changes.length)
+				.toBeGreaterThanOrEqual(renames.length)
+			assertValidDefinition(define(forward.config as Config))
+			const back = renamed(forward.config as Config, renames.map(r => ({ ...r, from: r.to, to: r.from })))
+			expect(back.config)
+				.toEqual(config)
+		}
 	})
 
 	it('round-trips arbitrary injective state renames and preserves every edge (independent edge list)', () => {
