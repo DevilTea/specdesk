@@ -252,6 +252,15 @@
 4. 用 deploy key 或 token 推 tag，會不會觸發 GitHub Actions 和 GitLab CI 的 tag pipeline（兩邊文件都沒有逐字寫明）。
 5. GitLab 的 bot user 能不能個別加進受保護分支的推送名單。
 
+**實測結果**〔背景：2026-12-02，#21；github.com（Free 方案的個人帳號）、GitLab CE 19.6.2 自架版（Free）〕：
+
+1. 自訂 ref：github.com 和 GitLab 自架版都接受（`backupRefKind: ref`，SSH deploy key 和 HTTPS token 都一樣）。GHES、gitlab.com 未測。
+2. classic 分支保護：write deploy key 和管理員同樣對待。「Include administrators」（`enforce_admins`）關閉時 deploy key 可以直接推受保護分支；打開時被擋（GH006）。沒有把 deploy key 個別列為例外的選項。
+3. ruleset：REST API 在 github.com 可以把 `DeployKey` 設成 bypass（`bypass_mode: always`），設定後 deploy key 的 merge 推得上去；網頁介面有沒有這個選項未確認。private repo 在 Free 方案不能用 ruleset 和分支保護。
+4. tag 觸發 CI：用 deploy key 或 token 推 tag，GitHub Actions 和 GitLab CI 的 tag pipeline 都會觸發（GitHub Actions 的觸發者顯示 deploy key 所屬帳號，GitLab 顯示 deploy key 的建立者或 project bot）。tag 是用 git 直接推的；specdesk 推 tag 要到第 6 階段的 release 快照才有。
+5. GitLab 推送名單：deploy key 可以個別加進「Allowed to push and merge」（要用 POST，CE 的 PATCH 會忽略 `allowed_to_push`）；project access token 的 bot user 在 Free 方案不能個別加入（API 回 201 但設定被忽略），只能靠 Maintainer 角色。
+- 其他觀察：GitLab 的 deploy key 綁著建立者的專案權限，project 搬到建立者不是成員的 group 之後所有 push 都被拒；GitHub 撤銷的 fine-grained PAT 回 401（git 訊息是 "Invalid username or token"），不是 404；`SSL_CERT_FILE` 在 macOS 的 Homebrew git 2.51 上對 git 沒有作用，部署時以 `GIT_SSL_CAINFO` 指定 CA 為準（Linux 未測）。
+
 ## 8. GitHub／GitLab 的其他用途〔共識：D163〕
 
 - **定位**〔共識：D119〕：Git 平台只負責兩件事：規格 repo 的存放區，以及 release 快照的 CI。specdesk push tag 觸發 CI，快照由 CI 存成 Release asset（見 [28](28-release-snapshot.md) §5）。
