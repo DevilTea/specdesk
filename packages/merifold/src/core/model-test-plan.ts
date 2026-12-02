@@ -15,9 +15,16 @@ export interface TestPlanLimits {
 	readonly maxTransitions: number
 	readonly maxCases: number
 }
+/**
+ * `global` covers every reachable root edge, `groups` every edge of each
+ * independent group (plus selected pairs), and `effects` one shortest case per
+ * distinct event effect: the public event with the before/after state of each
+ * direct member that receives the event or changes (the root state for an FSM).
+ */
 export type TestPlanCoverage
 	= | { readonly kind: 'global' }
 		| { readonly kind: 'groups', readonly pairs?: readonly (readonly [string, string])[] }
+		| { readonly kind: 'effects' }
 export interface TestPlanOptions {
 	readonly coverage?: TestPlanCoverage
 	readonly includeDisabled?: boolean
@@ -121,7 +128,7 @@ interface Scope {
 function scopesOf(v: VerifiedModel, coverage: TestPlanCoverage, budget: EngineBudget): Scope[] {
 	budget.consume(1 + v.model.eventNames.size)
 	const global: Scope = { kind: 'global', members: null, events: Object.freeze([...v.model.eventNames].sort()) }
-	if (coverage.kind === 'global')
+	if (coverage.kind !== 'groups')
 		return [global]
 	const groups = v.model.kind === 'composition' ? partition(v.model, budget) : undefined
 	const pairs = coverage.pairs ?? []
@@ -188,13 +195,16 @@ function denominator(states: bigint | null, transitions: bigint | null, events: 
 interface Candidate {
 	value: TestPlanCase
 	retained: boolean
+	/** Effects coverage: snapshot keys from the initial snapshot to each step target. */
+	keys?: readonly string[]
 }
 interface Entry {
 	snapshot: Snapshot
 	key: string
 	previous: Entry | undefined
 	step: TestPlanStep | undefined
-	candidate: Candidate
+	/** The case ending at this entry; effects exploration entries are not cases. */
+	candidate: Candidate | undefined
 }
 interface WorkScope {
 	scope: Scope
@@ -226,12 +236,68 @@ function makeCase(entry: Entry | undefined, step: TestPlanStep | undefined, budg
 	})
 }
 
-function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, includeDisabled: boolean, compact: boolean, limits: TestPlanLimits, budget: EngineBudget, counters: Counters, total: MutableCounts) {
+/** Direct members (root state keys for an FSM) that receive a public event. */
+function receivers(v: VerifiedModel, event: string): readonly string[] {
+	return v.model.kind === 'composition' ? v.model.events.get(event)!.map(d => d.member) : [v.model.id]
+}
+function effectKey(v: VerifiedModel, event: string, source: Snapshot, target: Snapshot | undefined, budget: EngineBudget): string {
+	// A member is an FSM state or a nested composition snapshot; its shape never changes.
+	const state = (value: string | Snapshot) => typeof value === 'string' ? value : snapshotKey(value, budget)
+	const members = new Set(receivers(v, event))
+	if (target) {
+		for (const member of Object.keys(source)) {
+			budget.consume()
+			if (state(source[member]!) !== state(target[member]!))
+				members.add(member)
+		}
+	}
+	budget.consume(members.size)
+	// Member order is fixed per event; a disabled effect has no target states.
+	return JSON.stringify([event, [...members].map(member => [member, state(source[member]!), target ? state(target[member]!) : null])])
+}
+/**
+ * Effects cases are independent shortest paths. Like global compaction, a legal
+ * case is dropped when its path is a strict prefix of another case, a probe's
+ * legal prefix included. Emitted paths were charged in makeCase.
+ */
+function compactEffects(candidates: readonly Candidate[]) {
+	const prefixes = new Set<string>()
+	for (const { value } of candidates) {
+		const legal = value.disabled === undefined ? value.events.length - 1 : value.events.length
+		for (let i = 0; i <= legal; i++)
+			prefixes.add(JSON.stringify(value.events.slice(0, i)))
+	}
+	for (const candidate of candidates) {
+		if (candidate.value.disabled === undefined && prefixes.has(JSON.stringify(candidate.value.events)))
+			candidate.retained = false
+	}
+}
+/**
+ * Effects cases do not emit their prefixes, so planned obligations are counted
+ * over every step of the retained cases, matching the meaning for other kinds.
+ * Compacted cases are prefixes of retained ones and add nothing.
+ */
+function countEffects(w: WorkScope, total: MutableCounts) {
+	const add = (kind: keyof Omit<MutableCounts, 'cases'>, key: string) => {
+		w.counts[kind].add(key)
+		total[kind].add(key)
+	}
+	for (const { value, keys } of w.candidates) {
+		add('states', keys![0]!)
+		value.steps.forEach((step, i) => {
+			add(step.accepted ? 'transitions' : 'disabled', JSON.stringify([keys![i], step.event]))
+			add('states', keys![i + 1]!)
+		})
+	}
+}
+
+function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, includeDisabled: boolean, compact: boolean, effects: boolean, limits: TestPlanLimits, budget: EngineBudget, counters: Counters, total: MutableCounts) {
 	w.status = 'incomplete'
+	const seenEffects = new Set<string>()
 	const alphabet = new Set(w.scope.events)
 	const entries = new Map<string, Entry>()
 	const queue: Entry[] = []
-	function discover(snapshot: Snapshot, key: string, candidate: Candidate, previous?: Entry, step?: TestPlanStep) {
+	function discover(snapshot: Snapshot, key: string, candidate: Candidate | undefined, previous?: Entry, step?: TestPlanStep) {
 		if (entries.has(key))
 			return
 		if (counters.exploredSnapshots >= limits.maxSnapshots)
@@ -246,9 +312,20 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 		if (counters.generatedCases >= limits.maxCases)
 			throw new PlanLimit('cases')
 		const value = makeCase(entry, step, budget)
-		const candidate = { value, retained: true }
+		const candidate: Candidate = { value, retained: true }
+		if (effects) {
+			// Collect step keys before publishing the candidate, so a budget stop never leaves it partial.
+			const keys = [targetKey]
+			for (let e = entry; e; e = e.previous) {
+				budget.consume()
+				keys.push(e.key)
+			}
+			candidate.keys = Object.freeze(keys.reverse())
+		}
 		w.candidates.push(candidate)
 		counters.generatedCases++
+		if (effects)
+			return candidate
 		w.counts.states.add(targetKey)
 		total.states.add(targetKey)
 		if (step) {
@@ -262,7 +339,7 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 				total.disabled.add(edge)
 			}
 			if (compact)
-				entry!.candidate.retained = false
+				entry!.candidate!.retained = false
 		}
 		return candidate
 	}
@@ -270,7 +347,7 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 	const initialKey = snapshotKey(initial.snapshot, budget)
 	if (counters.exploredSnapshots >= limits.maxSnapshots)
 		throw new PlanLimit('snapshots')
-	discover(initial.snapshot, initialKey, emit(undefined, initialKey))
+	discover(initial.snapshot, initialKey, effects ? undefined : emit(undefined, initialKey))
 	for (const entry of queue) {
 		budget.consume()
 		const reachable = v.reachable.lookup(entry.snapshot, budget)
@@ -295,13 +372,28 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 				throw new Error('Expected verified target snapshot.')
 			const step: TestPlanStep = Object.freeze({ event, source: transition.source, accepted: true, snapshot: transition.target, enabled: next.enabled, observables: readObservables(v.model, transition.target, budget), signals })
 			const key = snapshotKey(step.snapshot, budget)
-			discover(step.snapshot, key, emit(entry, key, step), entry, step)
+			if (!effects) {
+				discover(step.snapshot, key, emit(entry, key, step), entry, step)
+				continue
+			}
+			const effect = effectKey(v, event, step.source, step.snapshot, budget)
+			if (!seenEffects.has(effect)) {
+				seenEffects.add(effect)
+				emit(entry, key, step)
+			}
+			discover(step.snapshot, key, undefined, entry, step)
 		}
 		if (includeDisabled) {
 			for (const event of w.scope.events) {
 				budget.consume(1 + reachable.enabled.length)
 				if (reachable.enabled.includes(event))
 					continue
+				if (effects) {
+					const effect = effectKey(v, event, entry.snapshot, undefined, budget)
+					if (seenEffects.has(effect))
+						continue
+					seenEffects.add(effect)
+				}
 				const step: TestPlanStep = Object.freeze({ event, source: entry.snapshot, accepted: false, snapshot: entry.snapshot, enabled: reachable.enabled, observables: readObservables(v.model, entry.snapshot, budget), signals: emptySignals })
 				emit(entry, entry.key, step)
 			}
@@ -319,7 +411,7 @@ export function generateTestPlan(definition: ValidDefinition, options: TestPlanO
 	const compact = options.compact ?? false
 	if (typeof includeDisabled !== 'boolean' || typeof compact !== 'boolean')
 		throw new TypeError('Expected boolean test plan flags.')
-	if (requested.kind !== 'global' && requested.kind !== 'groups')
+	if (requested.kind !== 'global' && requested.kind !== 'groups' && requested.kind !== 'effects')
 		throw new TypeError('Unknown test plan coverage kind.')
 	let coverage: TestPlanCoverage = Object.freeze({ kind: requested.kind })
 	if (requested.kind === 'groups' && requested.pairs !== undefined) {
@@ -345,12 +437,19 @@ export function generateTestPlan(definition: ValidDefinition, options: TestPlanO
 		work = scopesOf(v, coverage, budget)
 			.map(scope => ({ scope, status: 'not-started', candidates: [], counts: newCounts(), discovered: 0, evaluated: 0 }))
 		for (const w of work)
-			analyze(v, w, initial, includeDisabled, compact, limits, budget, counters, total)
+			analyze(v, w, initial, includeDisabled, compact, coverage.kind === 'effects', limits, budget, counters, total)
 	}
 	catch (error) {
 		if (!(error instanceof PlanLimit) && !(error instanceof EngineBudgetExceeded))
 			throw error
 		reason = error instanceof PlanLimit ? error.reason : error.limit
+	}
+	// Effects compaction and counting also apply to partial plans, so their obligations stay replayable.
+	const effectScope = coverage.kind === 'effects' ? work[0] : undefined
+	if (effectScope) {
+		if (compact)
+			compactEffects(effectScope.candidates)
+		countEffects(effectScope, total)
 	}
 	const rootStates = v.reachable.count()
 	let rootEdges: bigint | null = null
