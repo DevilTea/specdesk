@@ -4,7 +4,7 @@
 		"composite": true
 	},
 	"include": [
-		"./src/index.ts",
-		"./src/**/*.unit.test.ts"
+		"./src/**/*.ts",
+		"./schema.json"
 	]
 }

@@ -2,7 +2,7 @@ import type { Definition, DiagnosticCode, FSMConfig, ValidDefinition } from './i
 import Ajv from 'ajv'
 import * as fc from 'fast-check'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
-import schema from '../schema.json'
+import schema from '../../schema.json'
 import { assertValidDefinition, createRuntime, define, getDeclaredStates, getDeclaredTransitions, getEnabledEvents, getReachableStates, transition } from './index'
 
 const config = {

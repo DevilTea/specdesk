@@ -1,7 +1,7 @@
-import type { EventOf, Runtime, StateOf, ValidDefinition } from '@deviltea/tiny-state-machine'
+import type { EventOf, Runtime, StateOf, ValidDefinition } from '../index'
 import { computed, getCurrentScope, onScopeDispose, shallowRef } from 'vue'
 
-export * from '@deviltea/tiny-state-machine'
+export * from '../index'
 
 export interface UseRuntimeOptions {
 	/** Set true only when this scope exclusively owns the runtime. */
