@@ -1,0 +1,1704 @@
+{
+ "20": [
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-001",
+   "statement": "**一個 Workspace、一套儲存引擎**〔共識：D4〕，沿用 uiux 的引擎："
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-002",
+   "statement": "每個資源一個 revision；"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-003",
+   "statement": "交易日誌，崩潰後可以復原，放在服務的資料目錄（D115）；"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-004",
+   "statement": "**檔案格式**〔共識：D59，修訂 D5〕：所有資源（包括語意節點）都用 pretty-printed JSON，key 固定排序，讓 diff 好讀、外部工具好處理。拿掉 `-merge`，但服務同步時仍然以資源為單位判斷衝突，不使用行層級合併（D176，見 [23](23-git-team-server.md) §4）。Gherkin 改成透過 API 匯出；原本 Markdown 內文的備註改成 `notes` 欄位。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-005",
+   "statement": "**Git-native**〔共識：2026-11-18〕：所有權威內容都是 Git 管理的檔案，不用資料庫當權威來源（資料庫能放什麼，D72 修訂，見 §2.1）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-006",
+   "statement": "**檔案是內部格式**〔共識：D54〕：Workspace 的檔案配置是 specdesk 的內部格式，不要求人看得懂。人、Agent、產品程式碼都不直接讀寫這些檔案，對外介面只有 MCP 和 API。所以本章的檔案配置可以隨實作調整，不影響任何外部使用者。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-007",
+   "statement": "**專用的規格 repo**〔共識：D70〕：Workspace 是規格 repo 裡的一個資料夾，路徑在 G0 指定；repo 裡其他檔案由人維護，specdesk 不碰。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-008",
+   "statement": "**兩層儲存**〔共識：D72〕：見 §2.1。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-009",
+   "statement": "**內部 ID**〔共識：D57〕：見 §3。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-010",
+   "statement": "**schema 升級**〔共識：D62〕：附上單向的升級程式，升級本身是一個變更集；不保留舊格式的讀取能力。Workspace 記錄寫入它的 specdesk 版本（D60）。見 [28](28-release-snapshot.md)。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-011",
+   "statement": "**軟刪除**〔共識：D58〕：見 §4。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "2.",
+   "id": "rfc-20-012",
+   "statement": "渲染證據是衍生資料，不進 Git（D61）；快取放在服務的資料目錄，每個專案一個子目錄（D134）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "2.",
+   "id": "rfc-20-013",
+   "statement": "`workspace.json` 的 Workspace 設定也包括分支政策（D83）、能否核准自己的變更（D23）和核准規則（D124）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "2.1",
+   "id": "rfc-20-015",
+   "statement": "| 放什麼 | 規格內容；已經定案的協作紀錄（例如歸檔的留言串和 Decision） | 只能是三種：可以重建的資料（快取、索引）；營運用或機密的資料（session、操作紀錄、加密的憑證）；進行中、之後會歸檔的協作狀態（例如 `open` 的留言串） |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "2.1",
+   "id": "rfc-20-016",
+   "statement": "| 遺失時 | 不可以遺失 | 只會失去進行中的討論和操作紀錄，其他都能重建 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "2.1",
+   "id": "rfc-20-017",
+   "statement": "資料庫不放在 repo 的 working tree 裡，因為每個變更集都有自己的 worktree，資料庫必須讓它們共用。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "2.1",
+   "id": "rfc-20-018",
+   "statement": "2026-11-20 起整個平台共用一個資料庫，用專案 ID 區分；可以用 SQLite（放在資料目錄）或 PostgreSQL（D117、D120，見 [29](29-platform-accounts.md) §5）。帳號、成員、職責、token、Git 認證屬於「營運用或機密的資料」。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "2.1",
+   "id": "rfc-20-019",
+   "statement": "資料目錄的位置依部署而定，見 [25 部署](25-deployment.md)。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-020",
+   "statement": "**specdesk 自己的資源一律用內部 ID 建立關聯**：Partition、Design System、字典、View、Flow、語意節點、測試案例、範例資料等。顯示名稱可以隨時修改，不會破壞關聯。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-021",
+   "statement": "所有資源共用同一個 UUID 空間。新資源一律由工具配發 UUIDv7，呼叫端不能指定〔共識：D134〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-022",
+   "statement": "**名稱本身就是契約的識別**，保留名稱，只能透過原子的改名操作修改，同時更新所有內部引用："
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-023",
+   "statement": "i18n key（產品程式碼用的就是它）；"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-024",
+   "statement": "Locale 的 BCP 47 標籤；"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-025",
+   "statement": "Widget ID（View 內唯一）；"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-026",
+   "statement": "API 的 `operationId`（D79）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-027",
+   "statement": "**Design System 套件宣告的名稱**（widget 類型、viewport、主題）由外部套件定義，specdesk 改不了；切換版本時靠影響分析找出受影響的地方（見 [13](../domains/13-design-system.md) §6）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-028",
+   "statement": "證據和 Design System 套件用 sha256 識別。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "4.",
+   "id": "rfc-20-029",
+   "statement": "刪除只是加上已刪除的標記，保留內部 ID 和基本資料。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "4.",
+   "id": "rfc-20-030",
+   "statement": "指向已刪除資源的引用產生警告，不擋 merge；在交接範圍內則列為 G2 的阻擋條件（D110）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "4.",
+   "id": "rfc-20-031",
+   "statement": "已刪除的資源預設不出現在列表和交接裡；錨定在它上面的 Review 留言仍然看得到。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "4.",
+   "id": "rfc-20-032",
+   "statement": "這也解決了變更集之間的問題：變更集 A 刪掉資源 X、變更集 B 同時新增指向 X 的引用，A 先 merge 之後，B 的引用指向的是「已刪除」的 X，驗證能清楚報出來，不會變成無法解析的懸空引用。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "4.",
+   "id": "rfc-20-033",
+   "statement": "**永久清除**〔共識：D97〕：第一版不做，列入 [backlog](../backlog.md)。已刪除的資源不出現在列表和交接裡，留著幾乎不造成干擾；清除要確認所有開著的變更集都沒有引用它，已歸檔的留言串也會失去錨定對象；Git 歷史仍然保留檔案，省不了多少空間。之後要做時，由人在變更集裡明確執行，並保留只有 ID 和「已清除」標記的墓碑，讓引用仍然解析得到。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-034",
+   "statement": "Partition 是核心概念，代表專案內的分割單位，例如前台、後台、後端，或 monorepo 的子套件。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-035",
+   "statement": "Workspace 初始化時自動建立 `default` Partition。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-036",
+   "statement": "每個 View 屬於一個 Partition。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-037",
+   "statement": "每個 Partition 最多指定一個 Design System（UI 模組啟用時）和一份字典（i18n 模組啟用時）；多個 Partition 可以整份共用同一個。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-038",
+   "statement": "Partition 有內部 ID，名稱可以隨時修改（D57）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-039",
+   "statement": "〔共識：D213〕Workspace 至少要有一個 Partition；名稱在 Workspace 內不重複；沒有任何內容引用時可以刪除（第 0 階段還沒有會引用 Partition 的內容）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-040",
+   "statement": "〔共識：D156〕交接可以用 Partition 當作範圍，展開方式見 [18](../domains/18-handoff.md) §2。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-042",
+   "statement": "| 0 | **專案的 G0**：repo 遠端和認證（D25、D117，見 [23](23-git-team-server.md)） | — |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-043",
+   "statement": "| 1 | **Workspace 的底層設定**：允許的目標分支（D28）、能否核准自己的變更（D23）等政策 | 核心 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-044",
+   "statement": "| 2 | **啟用模組**：UI、i18n、API、測試案例（D46） | 核心 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-045",
+   "statement": "| 3 | **定義 Partition**：自動建立 `default`，可以再新增 | 核心 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-046",
+   "statement": "| 4 | **建立或匯入資源**：上傳 Design System 套件；建立字典，或從既有檔案匯入字典 | UI、i18n |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-047",
+   "statement": "| 5 | **指派**：每個 Partition 指定一個 Design System、一份字典 | UI、i18n |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-048",
+   "statement": "步驟 1–5 合起來就是 Workspace 的第一個變更集，要核准並 merge。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-049",
+   "statement": "每一步之後都可以回來調整。停用模組時資料保留但隱藏、唯讀（D82，見 [02](../02-domain-map.md)）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-050",
+   "statement": "步驟 4 的「匯入字典」是一次性的複製，匯入之後由 specdesk 管理（D45）；這和未來的外部唯讀來源（B13）不同。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-051",
+   "statement": "**配置不受 D9 限制**：Workspace 設定、模組、Partition 和指派，可以由有「Workspace 配置：撰寫」權限的成員在 Workbench 完成，也可以由 Agent 透過 MCP 修改，都要經過核准和 merge（D122、D124）。規格內容仍然依照 D9，只由 Agent 撰寫。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-052",
+   "statement": "每個資源各自用 revision 做 CAS。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-053",
+   "statement": "每個變更集在服務的 clone 裡有自己的 worktree（見 [23](23-git-team-server.md) §3）；同一個變更集內的並行寫入靠 revision CAS 處理。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-054",
+   "statement": "跨資源寫入（例如草圖轉正、原子改名）走交易日誌，一次原子寫入；交易日誌放在服務的資料目錄（D115）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-055",
+   "statement": "鎖由服務內的應用層管理，不依賴資料庫專屬的機制（D120）；同一個目標分支上的 merge 一律排隊執行（D127）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-056",
+   "statement": "**實例守衛**〔共識：D191〕：應用層鎖只在同一個程序內有效，所以服務啟動時獨占資料目錄，同一個資料目錄已經有實例在執行就拒絕啟動，程序結束時釋放。否則第二個實例會把第一個實例進行中的交易當成崩潰殘留而還原。資料庫裡也有一筆實例租約，擋住不同資料目錄的實例共用同一個資料庫（D194，見 [29](29-platform-accounts.md) §5）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-057",
+   "statement": "語意圖的完整性（關係合法、ID 唯一）在 validate 時檢查。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-058",
+   "statement": "**歸屬**〔共識：D31〕：Asset 由本章負責，是各區塊共用的資源，不另外開區塊。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-059",
+   "statement": "**誰會引用**〔共識：D153〕：想法的參考資料、草圖的手繪稿、View 裡的圖片、交接時列出的 Asset。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-060",
+   "statement": "**View 的現況截圖**〔共識：D137〕：View 可以選擇性引用實際產品的截圖，審查時和渲染證據並排對照，主要用在既有專案導入時確認現況規格和產品一致（見 [01](../01-lifecycle.md) §5）。不是必要條件，G1 不檢查；截圖由人或 Agent 自己上傳，產品改版後不會自動更新。自動比對列入 [backlog](../backlog.md)。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-061",
+   "statement": "**撰寫**〔共識：D154〕：沿用 uiux 的 Asset 撰寫工具，和其他寫入一樣落在變更集裡。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-062",
+   "statement": "Asset 不另外設權限分類：有任何一個內容分類撰寫權限的人或 token，就能上傳和替換。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-063",
+   "statement": "同一個 ID 可以替換內容（沿用 uiux 的 `replaceAsset`），例如換掉 logo，所有引用它的畫面一起更新。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-064",
+   "statement": "替換後，引用它的資源算受影響（D147，見 [21](21-relations.md) §5），照影響確認串處理（[27](27-review.md) §3.1）；Asset 本身不另外套用核准規則。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-065",
+   "statement": "**沒有引用的 Asset**〔共識：D115〕：不自動清理。Workbench 列出沒有任何資源引用的 Asset，刪除走軟刪除（D58）；永久清除和其他資源一樣第一版不做（D97，見 [backlog](../backlog.md)）。"
+  }
+ ],
+ "22": [
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-001",
+   "statement": "**Agent 是人的工具**〔共識：D18〕：specdesk 本身不執行任何 AI Agent。每個 Agent 都是某個人擁有、由那個人指揮的 MCP client。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-002",
+   "statement": "**平台和專案**〔共識：D117〕：帳號屬於平台，成員關係和職責屬於專案。平台層見 [29 平台、帳號與登入](29-platform-accounts.md)。本章講專案內的權限和核准。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-003",
+   "statement": "**編輯權分工**〔共識：2026-11-18〕：第一版和 uiux 一樣，人只透過留言給回饋；規格的撰寫只由 Agent 透過 MCP 進行。widget 程式碼例外：原本由 Agent 直接修改 `.uiux/kit/` 的原始碼，2026-11-19 改成在 specdesk 之外產製 Design System 套件、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)）；上傳可以由人在 Workbench 進行，也可以由 Agent 透過 MCP 進行。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-004",
+   "statement": "**配置不受 D9 限制**〔共識：D56〕：Workspace 設定、模組、Partition 和指派屬於專案配置，不是規格內容。有「Workspace 配置：撰寫」權限的成員可以在 Workbench 完成，Agent 也可以透過 MCP 修改，都要經過核准和 merge（見 [20](20-storage-identity.md) §6）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-005",
+   "statement": "**人核准 canonical 內容**〔共識：交接文件〕：Agent 可以分析、提案、協助修改，但不能擅自提升規格的權威性。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-006",
+   "statement": "**核准由 specdesk 處理**〔共識：D22〕：內容在 Workbench 審查，變更集由 specdesk merge 進目標分支（見 [23 Git](23-git-team-server.md)），不經過 GitHub／GitLab 的 PR／MR。2026-11-20 起核准和 merge 分成兩個動作（D124，見 §2.1）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-007",
+   "statement": "**核准自己的變更**〔共識：D23〕：做成 Workspace 設定。預設允許，團隊可以改成「核准人必須不是作者」。2026-11-20 起套用在每一次核准上（D124）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-008",
+   "statement": "〔共識：D178〕**作者依分類判斷**：在某個分類裡寫過資源的人，才算那個分類的作者。例如兩個人合寫一個變更集，一人寫 Rule、一人寫 View，設定成嚴格時仍然可以互相核准對方寫的分類。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-009",
+   "statement": "〔共識：D85〕token 寫的內容算擁有者寫的，所以指揮 Agent 撰寫的人也算作者。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-010",
+   "statement": "**權限是「分類 × 動作」**。每個內容分類都有固定的 ID〔共識：D130〕，會出現在 trailer、核准規則和權限 key 裡，屬於持久的識別名稱："
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-011",
+   "statement": "**流程類權限**：merge 變更集、分支合併、建立長期分支、建立 release tag，都不能給 Agent token；正式交付（`prepare_work_items`）可以。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-012",
+   "statement": "**流程類和專案管理的權限 key**〔共識：D169〕：屬於持久的識別名稱，和內容分類的 key 一起使用："
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-013",
+   "statement": "**專案管理**：管理成員和職責、repo 連線和認證（專案的 G0）、專案設定、封存專案。不能給 Agent token，而且**不包含任何內容權限**，需要的話另外點亮其他職責。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-014",
+   "statement": "**所有成員的基本能力**：讀取專案的全部內容；留言（開留言串、回覆）；resolve 自己開的留言串（D125，見 [27](27-review.md) §2）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-015",
+   "statement": "**職責是一組權限**：每個專案自訂，成員可以同時擁有多個職責，實際權限是聯集。職責可以附上一段撰寫指引，透過 MCP 交給這個人的 Agent，讓 Agent 撰寫前就知道自己的邊界；指引只是軟約束，硬限制是權限本身。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-016",
+   "statement": "**平台提供的範本**，只是起點，各專案可以修改："
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-017",
+   "statement": "**每個專案至少要有一位成員擁有「專案管理」**；最後一位不能被移除或拿掉這個職責。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-018",
+   "statement": "**存放位置**：職責的定義和成員的指派都存在平台資料庫，不進 Git。職責是存取控制，寫入當下就要判斷；放在 Workspace 設定的話，每個分支可能各有一份，判斷時用哪一份說不清楚。修改只限「專案管理」，記進 audit log。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-019",
+   "statement": "**範圍限制第一版不做**：職責不能再限定目標分支或 Partition，列入 [backlog](../backlog.md)。目標分支的保護由 §2.1 的核准規則和 merge 方向（D83）處理；不同團隊各自開專案就能分開。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-020",
+   "statement": "這等於回到 uiux 原本「權限 key 加 preset」的方向（`src/application/access/keys.ts`），再加上分類和多職責。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-021",
+   "statement": "名冊上只有人。uiux 把 Agent 當成獨立成員（`kind: agent`）的做法不沿用。第一版不做服務帳號。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-022",
+   "statement": "**一個 token 只屬於一個專案**（D123）：在專案的設定頁建立，只能用在那個專案的 MCP 和 API。外洩時只影響那個專案；同時處理多個專案的 script 要拿多個 token。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-023",
+   "statement": "每位成員可以在每個專案建立多個 token，例如「筆電上的 Claude Code」「CI」，各自命名、可以個別撤銷，不必經過專案管理者。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-024",
+   "statement": "專案管理者可以撤銷成員的 token，用在 token 外洩而本人聯絡不上的時候；只能撤銷，不能建立或調整別人的 token。撤銷記進操作紀錄；這是縮減存取，封存中也可以做（D197）〔共識：D200〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-025",
+   "statement": "**權限上限是本人在這個專案目前的職責**，建立時可以再縮小。權限在每次請求時重新計算：職責被拿掉時 token 跟著失去；被移出專案或帳號被停用時 token 一併失效，移除前 Workbench 列出受影響的 token。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-026",
+   "statement": "停用帳號前，Workbench 同樣列出這個帳號在各專案受影響的 token〔推得：D85、D123〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-027",
+   "statement": "**權限在建立時選定，之後可以調整**〔共識：D198〕：每個 token 帶一組明確選定的權限，本人之後拿到新職責，token 不會跟著變大。本人可以在 Workbench 隨時調整自己 token 的權限、限定的職責和名稱，範圍一樣受上限限制，類型照樣不能改；個人 token 加上不能授予 Agent token 的權限時，Workbench 同樣警告。實際的權限是「選定的權限」和「本人目前的上限」的交集，每次請求重新計算，所以職責被拿掉時照樣立刻失去。限定職責的 token 也一樣：之後在那些職責加上的權限，不會自動進到 token。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-028",
+   "statement": "**沒有對應權限 key 的動作**〔推得：D198〕：變更集的建立者和寫入者可以做的改標題、標成可以審查、放棄（[23](23-git-team-server.md) §3 第 1 點），以及重新備份（D209）和解除自稱已 merge 的標記（D218），沒有自己的權限 key。透過 token 做這些動作時，token 至少要有一個分類的撰寫權限，或者這個動作本來就接受的「merge 變更集」權限，而且是選定、目前也有效的權限（D198 的交集）；選定權限是空的 token 只能讀，不能放棄變更集（放棄會刪掉遠端備份）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-029",
+   "statement": "token 像是本人底下的具名身分：名稱就是它在留言和操作紀錄裡的顯示名稱，和擁有者一起顯示，例如「王小明的 Agent（UX Agent）」，看得出隸屬關係（見下表的「歸屬」）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-030",
+   "statement": "被移出專案的 token 和停用帳號的 token 一樣不會回來：重新加入專案之後要另外建立〔推得：D123，比照 29 §2 的停用帳號〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-031",
+   "statement": "token 只能在 Workbench 登入後建立，不能用 token 建立 token，CLI 也不發 token：token 寫的內容算擁有者寫的（D85），替別人發 token 等於冒用作者。CLI 可以列出和撤銷 token〔推得：D85、D123、D193〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-032",
+   "statement": "專案的 API（成員、職責等）和其他 API 一樣接受這個專案的 Bearer token（[29](29-platform-accounts.md) §3 的憑證表），權限照 token 當下的權限判斷；所以專案管理這類不能授予 Agent token 的動作，可以用帶有那些權限的個人 token 透過 API 執行（§2）〔推得：D123〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-033",
+   "statement": "**兩種類型**，建立時決定，之後不能改。這樣 Agent token 不會因為一次誤操作就被提升權限；需要的話，另外建立個人 token："
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-034",
+   "statement": "**不能授予 Agent token 的權限**：各分類的核准和定案、merge 變更集、分支合併、建立長期分支、建立 release tag、專案管理。（「建立長期分支」依 §1.1 的流程類權限補上〔推得：D180〕）能使用這些權限的是人類登入 session，以及帶有這些權限的個人 token。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-035",
+   "statement": "**責任**：使用者把個人 token 交給 Agent 使用，specdesk 擋不住，也不嘗試擋，由使用者自行承擔。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-036",
+   "statement": "**政策**：平台設定（[29](29-platform-accounts.md) §4）和 Workspace 設定都可以禁止個人 token 帶不能授予 Agent token 的權限，任何一邊禁止就生效，預設允許；Workspace 設定以專案預設分支上的版本為準（D166，見 [23](23-git-team-server.md) §2）。關掉之後，既有 token 上的這些權限立即失效。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-037",
+   "statement": "**代價**：CI 這類自動化也掛在某個人底下，那個人離開時要重新建立。第一版不做 token 移交。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-038",
+   "statement": "**限定職責**〔共識：D179〕：建立 Agent token 時可以選它代表哪些職責。權限上限是這些職責的聯集，再扣掉不能授予 Agent token 的權限；MCP 只回傳這些職責的撰寫指引。例如「UX Agent」只拿到 UX 的權限和指引，不會順手去寫 API。權限照樣在每次請求時重新計算；寫的內容仍然算擁有者寫的。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-039",
+   "statement": "**到期日**〔共識：D186〕：token 建立時帶到期日，不能超過平台設定的最長效期（[29](29-platform-accounts.md) §4）。最長效期在每次請求時檢查，平台調低之後，超過的既有 token 立即撤銷並記進操作紀錄，之後調回來也不會恢復，比照停用帳號〔共識：D199〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.",
+   "id": "rfc-22-040",
+   "statement": "不另外新增「規格狀態」欄位：spec-tool 刻意排除了 lifecycle，在新工具裡另外加狀態也會造成重複。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.",
+   "id": "rfc-22-041",
+   "statement": "**規格的「已核准」就是已經 merge 進長期分支**。長期分支不只一個時（例如 `main` 和 `2.0`），「已核准」以分支為單位（D83）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.",
+   "id": "rfc-22-042",
+   "statement": "**分支合併**〔共識：D83〕：長期分支 → 長期分支的 merge（例如 release 時把 `2.0` merge 進 `main`）由有「分支合併」權限的人執行。分支合併沒有作者，所以 D23 不適用；也不套用 §2.1 的核准規則。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.",
+   "id": "rfc-22-043",
+   "statement": "不能授予 Agent token 的動作（§1.2）由人在 Workbench 執行，或用帶有對應權限的個人 token 透過 API 執行。**MCP 不提供這些工具**：MCP 是給 Agent 的介面，Agent 的工具清單裡不出現核准和 merge。這只能減少誤用，持有個人 token 的 Agent 仍然可以直接呼叫 API。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.",
+   "id": "rfc-22-044",
+   "statement": "用個人 token 執行核准或 merge 時，trailer 標明 `via personal-token`（§4.1），查紀錄時分得出是本人在 Workbench 按的，還是 script 執行的。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.",
+   "id": "rfc-22-045",
+   "statement": "**唯一的例外**〔共識：D74〕：服務產生、只新增 Review 歸檔檔案的變更集，由服務定期自動 merge，不套用核准規則（見 [27 審查](27-review.md) §4）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-046",
+   "statement": "**核准和 merge 分成兩個動作**（修訂 D22 的「核准並 merge」）：多位成員各自核准自己負責的部分；核准規則都滿足後，由有「merge 變更集」權限的人執行 merge。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-047",
+   "statement": "**規則寫在 Workspace 設定**，屬於團隊政策，修改也要經過核准和 merge，以目標分支上的版本為準（和 D23、D28 相同）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-048",
+   "statement": "**每個分類可以列出多個條件**，全部滿足才算通過："
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-049",
+   "statement": "「N 位有這個分類核准權限的人」；"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-050",
+   "statement": "「有某個職責的 N 位」，例如 API 契約設成「後端 1 位，加上前端 1 位」。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-051",
+   "statement": "**預設**：變更集改到的每個分類，各需要 1 位有該分類核准權限的人；N 設成 0 就是不需要核准。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-052",
+   "statement": "**主題和草圖預設是 0**〔共識：D143〕：兩者都不是權威內容，想先保留一個想法時不必找人核准；團隊可以調高。merge 仍然需要「merge 變更集」權限，§3 的其他限制照常適用。草圖轉正會改到正式 UI，照正式 UI 的規則核准。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-053",
+   "statement": "規則用職責的內部 ID 引用職責。解析不到職責時（職責被刪除，或資料庫遺失、刪除專案後在同一個 repo 重建），那個條件自動改成「N 位有這個分類核准權限的人」，Workbench 標示規則需要修改；這樣修正規則的變更集也一定能核准，不會卡死〔共識：D173〕。職責存在、但沒有那個分類的核准權限時也一樣處理，否則條件永遠滿足不了〔推得：D173〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-054",
+   "statement": "D23 套用在每一次核准上：設定成「核准人必須不是作者」時，那個分類的作者對那個分類的核准不算數（D178）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-055",
+   "statement": "**以職責身分核准**〔共識：D177〕："
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-056",
+   "statement": "核准時勾選這次代表哪些職責；Workbench 預設勾好這個人擁有、而且和變更集改到的分類有關的職責。一次核准可以勾多個職責。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-057",
+   "statement": "一次核准算進勾選的職責所涵蓋、而且這個變更集有改到的所有分類。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-058",
+   "statement": "**計數**：一個人可以用不同的職責滿足同一分類裡的不同條件，例如同時是後端和前端的人，勾兩個職責就滿足「後端 1 位，加上前端 1 位」；「N 位有這個分類核准權限的人」同一個人只算一次。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-059",
+   "statement": "一個職責在同一分類只填一個條件：只勾後端的人，滿足不了「後端 1 位，加上 1 位有核准權限的人」，要另一個人，或同一個人再勾另一個職責〔共識：D211〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-060",
+   "statement": "「同一個人只算一次」涵蓋同一分類所有的權限條件：寫成兩個「1 位有核准權限的人」和寫成「2 位」一樣，都要兩個人〔推得：D177〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-061",
+   "statement": "Workspace 設定可以打開「同一分類的多個條件要由不同的人滿足」，預設關閉，給要求四眼原則的團隊使用。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-062",
+   "statement": "**merge 時重新計算**：用當下的職責和權限計算；核准之後被拿掉勾選的職責，那份核准就不算進那個職責的條件。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-063",
+   "statement": "透過個人 token 給的核准，merge 時看那個 token 當下的權限；token 撤銷、到期，或政策禁止個人 token 帶核准權限時，那份核准不算〔推得：D85、D177〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-064",
+   "statement": "核准人被移出專案或帳號被停用時，他的核准一併刪除並記進操作紀錄；重新加入或恢復也不會回來，和 token 一樣（§1.2）〔推得：D123、D177〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-065",
+   "statement": "例子：一個人身兼多職，每個職責各開一個 Agent（Agent token 可以限定職責，§1.2）；人逐一用各職責的角度看過之後，一次勾選多個職責核准。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-066",
+   "statement": "**核准之後變更集又被寫入**，已經給出的核准全部作廢，要重新核准。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-067",
+   "statement": "**撤回**：merge 之前，核准人可以撤回自己的核准，記進操作紀錄；不能撤回別人的核准〔共識：D212〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-068",
+   "statement": "**對不到分類的檔案**：變更集改到的 Workspace 檔案對不到任何分類時，沒有人能核准它，merge 時的核准計算不通過〔推得：D70、D124〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-069",
+   "statement": "**紀錄**：進行中的核准存在資料庫；merge 時，所有核准人寫進 commit 的 trailer（§4）。「所有核准人」是 merge 當下還有效（寫入序號和目標世代相符）的核准；`for` 列出那份核准有資格算進的分類，一個都沒有時寫 `for -`；`for` 一律寫出，職責名稱裡有 ` for ` 也解析得回來〔推得：D129〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-071",
+   "statement": "| 執行的人有權限 | merge 變更集 | 分支合併 | merge 變更集 | 服務自己執行 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-072",
+   "statement": "| 核准規則（§2.1） | 要 | 不適用，內容在來源分支已經核准 | 只看解衝突時重新撰寫的資源 | 不適用 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-073",
+   "statement": "| 核准之後沒有新的寫入 | 要 | — | 要 | — |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-074",
+   "statement": "| merge 的方向在允許清單內（D28、D83） | 要 | 要 | 要 | 只能是歸檔分支 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-075",
+   "statement": "| 已同步到目標分支最新狀態，沒有未解決的衝突 | 要 | 有衝突時改開合併變更集 | 要 | 要 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-076",
+   "statement": "| **merge 之後的結果**通過全部驗證：schema、圖完整性、G1（D81）、沒有目標不存在的引用（D110） | 要 | 要 | 要 | 只驗證歸檔檔案的 schema |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-077",
+   "statement": "| 指向已軟刪除資源的引用（D58、D110） | 只警告 | 只警告 | 只警告 | — |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-078",
+   "statement": "| 沒有開著的阻擋性留言串（D126，見 [27](27-review.md) §3） | 要 | 不適用 | 要 | 不適用 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-079",
+   "statement": "| 每個受影響資源，要嘛這個變更集也改到它，要嘛列在已 resolve 的影響確認串裡；受影響的分類都有成員擁有定案權限（D149、D151，見 [27](27-review.md) §3.1） | 要 | 不適用 | 只看重新撰寫的資源 | 不適用 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-080",
+   "statement": "| 只改到 Workspace 資料夾（D70） | 要 | specdesk 寫入的部分要；來源分支上 Workspace 以外的變更照 Git 帶過去，有衝突時拒絕（D220） | 同左（D220） | 只新增歸檔路徑下的檔案 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-081",
+   "statement": "| 變更集不是空的 | 要 | — | — | 沒有內容就跳過 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-082",
+   "statement": "| 變更集不是草稿，已標成「可以審查」（D132、D145） | 要 | — | 要 | — |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-083",
+   "statement": "| 專案狀態正常：G0 已完成、認證沒有失效、沒有封存（D117、D119、D181、D185，見 [29](29-platform-accounts.md) §8） | 要 | 要 | 要 | 封存流程裡的那一次歸檔例外（D185） |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-084",
+   "statement": "| 目標分支的 Workspace 是目前的 schema 版本（D62）；目標分支上還沒有 Workspace 時（初始化變更集）視為通過（D181） | 要，否則先升級 | 兩邊都要 | 要 | 要 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-085",
+   "statement": "同一個目標分支上的 merge 一律排隊執行。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-086",
+   "statement": "**第 0 階段生效的項目**：阻擋性留言串和影響確認在第 1 階段、G1 在第 2 階段才有；還沒有的機制，那一列在該階段之前視為通過（D187）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-087",
+   "statement": "每一項沒通過的檢查都回傳診斷碼；Workbench 用清單顯示還沒達成的項目。"
+  }
+ ],
+ "25": [
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "1.",
+   "id": "rfc-25-001",
+   "statement": "這是團隊自架的 app service，要提供官方 Dockerfile 和 compose 範例〔共識：2026-11-18〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "1.",
+   "id": "rfc-25-002",
+   "statement": "**一個平台集中管理多個專案**〔共識：D117〕：部署的是平台，不是某一個專案。compose 範例跟著平台部署，不放在任何一個規格 repo 裡（修訂 D70、D89 的 compose 部分）。平台設定全部用環境變數（D121），資料庫可以是 SQLite 或 PostgreSQL（D120），見 [29 平台、帳號與登入](29-platform-accounts.md)。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "1.",
+   "id": "rfc-25-003",
+   "statement": "服務一律自己 clone repo，不掛載主機上的 repo〔共識：D25〕（見 [23 Git](23-git-team-server.md)）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "1.",
+   "id": "rfc-25-004",
+   "statement": "bot 必須能 push 到目標分支，包括繞過分支保護〔共識：D24〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "1.",
+   "id": "rfc-25-005",
+   "statement": "部署文件建議長期分支只開放 bot push；有人直接 push 改到 Workspace 的 commit，分支合併時要另外核准〔共識：D180，見 [23](23-git-team-server.md) §5.1〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-006",
+   "statement": "Node 24、`git`、`ssh`、Chromium 和 Playwright（正式證據和縮圖都要用）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-007",
+   "statement": "建議用固定版本的 Playwright 官方映像當基底。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-008",
+   "statement": "Design System 套件改成在 specdesk 之外產製、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)），映像裡不再需要 uiux kit build 用的套件管理工具。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-009",
+   "statement": "**掛載**：只有一個資料目錄，也就是 `SPECDESK_HOME`（D88）。裡面有每個專案的 clone 和變更集的 worktree，使用 SQLite 時也包括資料庫檔案（帳號、成員、職責、token、session、操作紀錄、進行中的留言、加密的 Git 認證，D72、D120）。要持久化；使用 SQLite 時也是機密。使用 PostgreSQL 時，要備份的狀態集中在資料庫，資料目錄大部分可以重建。〔共識：D117、D120 修訂〕compose 範例跟著平台部署（D117），範本把資料目錄命名為 `.specdesk-data/`（D89）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-010",
+   "statement": "**單一實例**〔共識：D191〕：同一個資料目錄同時只能有一個實例，服務啟動時會拒絕第二個；共用同一個資料庫的實例也一樣（D194）。更新時先停掉舊的容器再啟動新的（例如 Kubernetes 的 `Recreate`），不使用新舊重疊的 rolling update；部署文件和 compose 範例要寫明。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-011",
+   "statement": "**映像**〔共識：D88〕：`ghcr.io/deviltea/specdesk`，部署和 CI 共用同一個映像。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-012",
+   "statement": "**備份**〔共識：D87；D134 修訂〕：還沒 merge 的變更集會自動備份到遠端，但資料庫（帳號、成員、職責、token、加密的 Git 認證、進行中的留言串、操作紀錄）不在裡面。部署文件要建議定期備份：使用 SQLite 時備份資料目錄，使用 PostgreSQL 時備份資料庫；`SPECDESK_SECRET_KEY` 要另外保管，遺失時資料庫裡的 Git 認證就解不開（D120、D121）。備份用的是 `specdesk/<id>` 分支時，說明怎麼讓規格 repo 的 CI 略過它們（例如 GitLab 的 `workflow: rules`、GitHub Actions 的 `branches-ignore`）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-013",
+   "statement": "**Git 的擁有者檢查**〔推得：D25、D215；P0-19 的 CI 驗證〕：服務自己 clone，clone 和 worktree 的擁有者是容器內的服務使用者，git 的檢查會通過；資料目錄本身要屬於服務使用者。映像固定用 UID/GID 10001 執行。從主機掛載進來、擁有者不同的本機 repo 當遠端時，git 一樣會拒絕，G0 不會通過；本機遠端本來就只給試用和測試（見 [23](23-git-team-server.md) §2）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-014",
+   "statement": "**擁有者不符時**〔共識：D215〕：服務不設定 safe.directory，不放寬 git 的檢查。啟動時檢查資料目錄和每個 clone 的擁有者是目前執行的使用者，不是就拒絕啟動，並附上修正擁有者的指引；執行中 git 回應 dubious ownership 時當成本機設定錯誤，只記錄並標出，絕不刪掉重新 clone。部署文件要求不要換執行的 UID，還原備份時保留擁有者。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-015",
+   "statement": "同一個精神也適用於：執行中 worktree 的擁有者不符，以及 git 因本機檔案權限失敗（例如 Permission denied）。這些都是本機設定錯誤，只記錄並標出，不搬開、不刪掉重新 clone。啟動檢查涵蓋資料目錄、`projects/` 和各專案目錄、clone 和 worktree 的目錄，以及 git 的中繼資料檔（`HEAD`、`config`）；不逐一檢查每個物件檔〔推得：D215〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-016",
+   "statement": "容器內 listen `0.0.0.0`，必須用環境變數設定對外網址和允許的 origin（D121、D134）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-017",
+   "statement": "只提供 plain HTTP，TLS 由 reverse proxy 處理；compose 範例附上 proxy。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-018",
+   "statement": "容器要能連到 Git 遠端：SSH 通常是 22 port，HTTPS 是 443 port。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-019",
+   "statement": "proxy 和自訂 CA〔背景：2026-12-02，#21 實測〕：`HTTPS_PROXY`、`NO_PROXY` 對 G0 和定期 fetch 都有作用。Git over HTTPS 要信任私有 CA 時用 `GIT_SSL_CAINFO`（實測有效）；`SSL_CERT_FILE` 會不會被 git 採用取決於 git 的 TLS 後端，macOS 的 Homebrew git 2.51 上沒有作用，Linux 還沒驗證（#64）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-020",
+   "statement": "**平台上的 Git 權限設定**（D24、D27、D119），部署文件要寫明。各平台的機制比較、建議的設定和還要實測的項目，見 [23 Git](23-git-team-server.md) §7.1（2026-11-21 改成引用，原本這裡的 GitLab 說明和查證結果不一致，D134）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-021",
+   "statement": "有社群討論提到，GitHub 必要的 status check 可能仍會擋下直接 push（[community #43460](https://redirect.github.com/orgs/community/discussions/43460)），未查證，和 23 §7.1 的實測項目一起確認。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-022",
+   "statement": "**CI 用途**：release 快照的輸出指令需要 Chromium 渲染證據，CI 可以直接使用同一個映像（D60，見 [28](28-release-snapshot.md)）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-023",
+   "statement": "**健康檢查**：`/api/health`。"
+  }
+ ],
+ "29": [
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "1.",
+   "id": "rfc-29-001",
+   "statement": "**只有兩層**：平台和專案。部門或群組這類中間層列入 [backlog](../backlog.md)；之後加入時，專案的 ID 和成員關係不用改。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "1.",
+   "id": "rfc-29-002",
+   "statement": "**一個專案對應一個規格 repo 和一個 Workspace**（D70）。同一個 repo 放多個專案時，分支政策、merge 和備份 ref 會互相干擾，所以不允許。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "1.",
+   "id": "rfc-29-003",
+   "statement": "**MCP 和 API 的端點依專案區分**，例如 `/projects/<slug>/mcp`。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "1.",
+   "id": "rfc-29-004",
+   "statement": "**原本屬於「服務」的東西搬到哪裡**："
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "2.",
+   "id": "rfc-29-006",
+   "statement": "| 平台管理員 | 管理帳號（建立、停用、重設密碼）；建立專案；指定專案的「專案管理」成員；查看平台設定 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "2.",
+   "id": "rfc-29-007",
+   "statement": "| 一般使用者 | 有帳號，透過成員關係參與專案；建立專案的權限由平台設定決定（§4） |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "2.",
+   "id": "rfc-29-008",
+   "statement": "**第一位平台管理員由 CLI 建立**（修訂 D29）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "2.",
+   "id": "rfc-29-009",
+   "statement": "**平台管理員不會自動看到專案內容**：管理員可以把自己或別人加進專案，並給予「專案管理」職責，用來處理「專案沒有人管」的情況。這個動作記進 audit log。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "2.",
+   "id": "rfc-29-010",
+   "statement": "**停用帳號**時，這個人在所有專案的成員關係、session 和 token 一起失效。停用只是旗標，可以恢復，恢復後成員關係回來，session 和 token 不會回來；停用讓某個專案沒有任何「專案管理」時照樣允許，專案標成「沒有人管理」，提示平台管理員處理（D187）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-011",
+   "statement": "**帳號和登入方式分開**：帳號有內部 ID；外部身分用「提供者加 subject」連結到帳號，一個帳號可以連結多個外部身分。換登入方式時只是新增一種連結，帳號、成員關係和 token 都不用動。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-012",
+   "statement": "**session 和 token 都由平台自己發**：下游不知道使用者是怎麼登入的。改用 OIDC 之後，Agent 手上的 token 照樣能用。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-013",
+   "statement": "**各介面接受的憑證**〔共識：D186〕："
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-014",
+   "statement": "**提供者分成兩類**，介面一開始就照這兩類設計，平台可以同時啟用多種："
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-015",
+   "statement": "輸入帳號密碼的：本機密碼、LDAP bind；"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-016",
+   "statement": "轉址的：OIDC（authorization code 加上 PKCE）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-017",
+   "statement": "**第一版只有本機帳號密碼**："
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-018",
+   "statement": "管理員建立帳號時產生一次性的設定連結，使用者自己設定密碼。延續 uiux 邀請連結的做法，不需要寄信功能。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-019",
+   "statement": "忘記密碼時，由管理員重新產生連結。重新產生連結記進平台層級的 audit log，並讓那個人既有的 session 全部失效；平台管理員可以藉此接管帳號，所以這個動作要留下紀錄（D187）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-020",
+   "statement": "密碼用 argon2id 雜湊；登入有頻率限制。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-021",
+   "statement": "細節〔共識：D195〕：重新產生設定連結就是重設密碼，同時清掉目前的密碼；設定連結預設 24 小時有效；session 閒置 14 天或登入滿 30 天失效；停用或拿掉最後一位平台管理員不擋，由 CLI 補救；平台 audit log 不記登入成功或失敗，失敗由頻率限制處理。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-022",
+   "statement": "**之後要處理的問題**：改用 OIDC 或 LDAP 之後，員工在公司那邊被停用時，平台不會知道，他的 token 還能繼續使用。平台設定提供 token 最長效期（§4），之後再考慮「多久沒有重新登入就停用 token」。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-023",
+   "statement": "**列入 backlog**：MFA（之後交給 OIDC 那一端）；MCP client 透過 MCP 的 OAuth 授權取得權限，不必手動貼 token；依 OIDC 的 groups 自動對應專案成員；SCIM 帳號同步。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-024",
+   "statement": "| 啟動和基礎設施 | `SPECDESK_HOME`、`SPECDESK_DATABASE_URL`、對外網址和允許的 origin、listen 位址、是否信任 reverse proxy、log 等級、是否允許本機路徑當遠端（預設關閉，[23](23-git-team-server.md) §2〔推得：D26〕） |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-025",
+   "statement": "| 機密 | `SPECDESK_SECRET_KEY`（簽 session、加密資料庫裡的 Git 認證）；之後 OIDC 的 client secret |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-026",
+   "statement": "| 登入方式 | `SPECDESK_AUTH_PROVIDERS=local`，之後加上 OIDC、LDAP 的設定 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-027",
+   "statement": "| 政策（很少變動） | 誰能建立專案、token 最長效期、個人 token 能不能帶不能授予 Agent token 的權限（D85；和 Workspace 設定任何一邊禁止就生效，預設允許）、密碼最短長度、登入頻率限制 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-028",
+   "statement": "機密都支援 `_FILE` 寫法（例如 `SPECDESK_SECRET_KEY_FILE`），方便搭配 Docker secrets。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-029",
+   "statement": "`SPECDESK_SECRET_KEY` 用 HKDF 導出兩把子金鑰，分別用來簽 session 和加密 Git 認證（另外導出一把只用來計算 Git 認證指紋的子金鑰，指紋不能拿來離線猜 token〔推得：D187〕；一把用來簽變更集的遠端備份〔共識：D210〕，一把用來簽服務的 merge commit〔共識：D216〕；簽章內容都包含專案 slug，別的專案簽的在這個專案驗不過〔共識：D224〕）；支援新舊金鑰同時有效的輪替清單，所以只想讓所有 session 失效時不必丟掉 Git 認證（D187）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-030",
+   "statement": "依這個目的〔推得：D187〕：session 只接受目前的金鑰；Git 認證可以用目前或舊的金鑰解開，用舊金鑰解開時改用目前的金鑰重新加密。所以每次輪替都會讓所有人登出，但 Git 認證會保留下來。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-031",
+   "statement": "`SPECDESK_SECRET_KEY` 在所有模式都必填，包括本機開發和測試〔共識：D190〕：沒有設定時啟動失敗，錯誤訊息附上產生金鑰的方法；不自動產生，所以金鑰不會和 SQLite 資料庫一起放在資料目錄、跟著備份出去。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-032",
+   "statement": "政策的預設值〔共識：D192〕：只有平台管理員能建立專案、token 最長效期 365 天、密碼最短 12 個字元、登入頻率限制每 60 秒 10 次；都可以用環境變數調整。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-033",
+   "statement": "實際的變數名稱在實作時決定；上表只是例子。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-034",
+   "statement": "帳號、平台管理員、專案、成員、職責、token 屬於資料，存在資料庫，不是設定。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-035",
+   "statement": "Workbench 的管理頁面以唯讀方式顯示目前生效的設定。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-036",
+   "statement": "**代價**：改設定要重新啟動，修改也不會進 audit log。在 Workbench 修改平台設定列入 backlog。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-037",
+   "statement": "**`SPECDESK_SECRET_KEY` 遺失**時，資料庫裡的 Git 認證就解不開，只能重新設定。部署文件要提醒保管。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-038",
+   "statement": "**第一版同時支援 SQLite 和 PostgreSQL**，用 `SPECDESK_DATABASE_URL` 選擇；沒有設定時，用資料目錄裡的 SQLite。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-039",
+   "statement": "SQL 只用兩者共通的部分，透過支援兩種方言的 query builder 存取。資料庫自己的 schema migration（和 Workspace 的 schema 升級 D62 無關）在 CI 裡兩邊都跑。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-040",
+   "statement": "不依賴 SQLite 專屬的檔案鎖，鎖由應用層管理。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-041",
+   "statement": "**平台管理的 CLI 指令**〔共識：D193〕：例如建立第一位平台管理員，可以在伺服器執行時使用。它們只寫資料庫，不碰 clone、worktree 和交易日誌，也不取得實例守衛，所以部署後不必停機，可以直接在容器裡執行。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-042",
+   "statement": "主機上的操作者可以用 CLI 管理任何專案的成員和職責，不必是那個專案的專案管理：能執行 CLI 就能存取資料目錄和資料庫，限制他沒有意義〔推得：D193〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-043",
+   "statement": "**資料庫裡的實例租約**〔共識：D194〕：實例守衛除了獨占資料目錄（D191），也在資料庫裡放一筆租約（實例 ID 加心跳時間）。另一個實例的租約還有效就拒絕啟動，過期後才能接手。這樣不同資料目錄的實例共用同一個 PostgreSQL 時也擋得住；代價是程序異常結束後，要等租約過期才能重新啟動。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-044",
+   "statement": "**D72 的原則不變**：資料庫只放可以重建的資料、營運用或機密的資料，以及進行中、之後會歸檔的協作狀態。整個平台共用一個資料庫，用專案 ID 區分。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-045",
+   "statement": "**還是單一實例**：clone、worktree 和交易日誌（D115）都在本機磁碟上，換成 PostgreSQL 也不能讓服務多台同時跑。高可用列入 backlog。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-046",
+   "statement": "**連帶的好處**：Git 認證加密後存在資料庫，資料目錄只剩 clone 和 worktree，大部分都能從遠端和變更集的備份（D87）重建。要備份的狀態集中在資料庫。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "6.",
+   "id": "rfc-29-047",
+   "statement": "**slug**〔共識：D196〕：1–40 個小寫英數字和 `-`，開頭和結尾是英數字；平台內不重複；建立後不能改，所以連結和 Agent 設定裡的 MCP 網址不會失效；不能長得像專案 ID；專案刪除後可以重新使用。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "6.",
+   "id": "rfc-29-049",
+   "statement": "| 平台 | 第一次啟動：用 CLI 建立第一位平台管理員，設定好環境變數 | 部署的人 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "6.",
+   "id": "rfc-29-050",
+   "statement": "| 專案 0 | **建立專案**：名稱、slug；**專案的 G0**：repo 遠端和認證、Workspace 資料夾路徑（見 [23](23-git-team-server.md) §2）；建立者預設得到「專案管理」和「專案設定」兩個職責，可以在精靈裡取消，或改成指派給別人（D131） | 平台管理員，或平台設定允許的使用者 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "6.",
+   "id": "rfc-29-051",
+   "statement": "| 專案 1–5 | Workspace 的底層設定、啟用模組、Partition、Design System 和字典、指派（D56 原本的步驟 1–5，見 [20](20-storage-identity.md) §6）。這是初始化變更集，走一般的核准規則（D131） | 有對應權限的成員 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-053",
+   "statement": "| 誰能做 | 有「專案管理」的成員，或平台管理員 | 只有平台管理員，而且只能刪除已封存的專案，執行前要輸入專案名稱確認 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-054",
+   "statement": "| 能不能復原 | 能，「專案管理」或平台管理員可以解除封存 | 不能 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-055",
+   "statement": "| 規格內容 | 唯讀；停止定期 fetch，Workbench 標示「內容是封存當時的狀態」 | 遠端的規格 repo 完全不動。repo 才是權威，之後在同一個 repo 建立新專案，規格內容就回來了 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-056",
+   "statement": "| MCP 和 API | 寫入一律拒絕，MCP 只列讀取工具；token 仍然能讀，例如拿來產生交接資料 | 端點消失 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-057",
+   "statement": "| 開著的變更集 | 凍結：保留在服務端，遠端備份也保留，解除封存後可以繼續 | 先嘗試刪除遠端的備份 ref（D87）；刪不掉就列出來，讓人手動清理 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-058",
+   "statement": "| 留言串 | 已經定案的立刻歸檔進 Git，不等 D99 的 24 小時；還開著的保留在資料庫 | 資料庫裡的專案資料全部刪除：成員、職責、token、進行中的留言串、核准、操作紀錄 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-059",
+   "statement": "| 資料目錄和認證 | 保留 | 刪除這個專案的子目錄和 Git 認證 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-060",
+   "statement": "| 紀錄 | 平台層級的 audit log 記下封存和解除封存 | 平台層級的 audit log 記下刪除；專案自己的操作紀錄會跟著刪掉，所以記在平台這一層 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-061",
+   "statement": "**不另外設刪除的寬限期**：封存就是可以復原的那一步；刪除只會失去平台上的協作資料，規格內容一直留在 Git 裡。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-062",
+   "statement": "**同一個 repo 不能同時被兩個使用中的專案綁定**：專案的 G0 比對正規化後的遠端 URL，已經被其他專案綁定就拒絕；綁定它的專案刪除之後，可以重新綁定（見 [23](23-git-team-server.md) §2）。封存中的專案仍然算綁定。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-063",
+   "statement": "**封存的順序**〔共識：D185〕：停止接受新的 merge → 等這個專案的 merge 佇列清空 → 把已經定案的留言串執行一次歸檔 merge → 設成唯讀、停止 fetch。歸檔 merge 失敗（例如認證失效）時，留言串保留在資料庫，封存照常完成，Workbench 明確告知哪些留言串還沒歸檔。封存中的專案不能 merge（[22](22-access-approval.md) §3）。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-065",
+   "statement": "| 設定中 | 建立專案之後、G0 完成之前 | Workbench 只顯示設定畫面；MCP 一律回應「尚未設定」 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-066",
+   "statement": "| 未初始化 | G0 完成（clone 成功），但 repo 裡還沒有 Workspace | 只開放初始化變更集需要的工具：Workspace 配置的寫入、變更集、核准和 merge |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-067",
+   "statement": "| 正常 | 預設分支上有 Workspace | 全部 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-068",
+   "statement": "| 認證失效 | fetch 或 push 因為認證失敗（D119），包括找不到 repo 和主機金鑰改變（D202）；認證通過、只是沒有寫入權限的 push 拒絕不算（D227） | 暫停寫入和 merge；讀取照常；專案管理者更新認證後回到原本的狀態 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-069",
+   "statement": "| 封存 | 見 §7 | 唯讀；MCP 只列讀取工具 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-070",
+   "statement": "| 已刪除 | 見 §7 | 端點消失 |"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-071",
+   "statement": "認證失效和封存可以同時成立；回到正常要兩者都解除。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-072",
+   "statement": "認證失效時不做定期 fetch，認證更新後再恢復；重試注定失敗，只會產生更多錯誤紀錄〔推得：D119、D181〕。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-073",
+   "statement": "表格沒寫明的格子〔共識：D197〕：認證失效時，留言、核准、定案也算寫入，一併暫停。封存時不能新增成員、加職責、發 token 或改 G0 設定，要改先解除封存；但可以縮減存取：移除成員、拿掉職責、撤銷 token，仍受「至少一位專案管理」的限制。設定中的專案可以封存，否則卡在設定中的專案刪不掉。"
+  },
+  {
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-074",
+   "statement": "每個狀態的轉換都記進操作紀錄；封存、解除封存和刪除另外記進平台層級的 audit log（§7）。"
+  }
+ ]
+}

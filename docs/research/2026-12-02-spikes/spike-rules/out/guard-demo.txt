@@ -1,0 +1,19 @@
+Lifecycle project 的條件事件： g0CompletedWithoutWorkspace, g0CompletedWithWorkspace, initialChangeSetMerged, credentialsFailed, credentialsUpdated
+有可計算 condition Rule 的： credentialsFailed ；其餘 4 個仍是文字 Rule
+  guard(credentialsFailed | push, nonFastForward) = false
+  guard(credentialsFailed | push, staleLease) = UNDEFINED
+  guard(credentialsFailed | push, refLocked) = UNDEFINED
+  guard(credentialsFailed | push, protectedBranch) = false
+  guard(credentialsFailed | push, authOkNoWrite) = false
+  guard(credentialsFailed | push, authRejected) = true
+  guard(credentialsFailed | push, repoNotFound) = true
+  guard(credentialsFailed | push, hostKeyChanged) = true
+  guard(credentialsFailed | push, credDecryptFailed) = true
+  guard(credentialsFailed | push, transientNetwork) = false
+  guard(credentialsFailed | push, localOwnership) = false
+連結檢查 credentialsFailed：輸出值存在=true；能產生它的規則=R4-auth,R5-404,R6-hostkey,R7-decrypt；也能產生「不發生」的規則=true
+條件欄 setup ↔ Lifecycle project.setup：domain 相同=true
+條件欄 cred ↔ Lifecycle project.cred：domain 相同=true
+條件欄 arch ↔ Lifecycle project.arch：domain 相同=true
+模擬改名 cred.failed → credentialFailed：domain 錯誤 11 條，例如 read@failed: cred=failed 不在 domain 裡；writeContent@failed: cred=failed 不在 domain 裡
+model edges 75 allow_ self-loops 67

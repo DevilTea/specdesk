@@ -1,0 +1,22 @@
+一致 131；尚未實作的操作（handoff）20 格
+RFC 沒有答案、程式碼給了答案 14：
+  read uninitialized/valid/active → 程式碼=no
+  comment uninitialized/valid/active → 程式碼=no
+  finalizeThread uninitialized/valid/active → 程式碼=no
+  createBranch uninitialized/valid/active → 程式碼=no
+  createBranch uninitialized/failed/active → 程式碼=no
+  createReleaseTag uninitialized/valid/active → 程式碼=no
+  createReleaseTag uninitialized/failed/active → 程式碼=no
+  grantAccess configuring/valid/active → 程式碼=yes
+  grantAccess uninitialized/valid/active → 程式碼=yes
+  grantAccess uninitialized/failed/active → 程式碼=yes
+  reduceAccess configuring/valid/active → 程式碼=yes
+  reduceAccess uninitialized/valid/active → 程式碼=yes
+  reduceAccess uninitialized/failed/active → 程式碼=yes
+  changeG0Settings uninitialized/valid/active → 程式碼=yes
+和 RFC 表的推論結果不同 5：
+  read uninitialized/valid/archived: RFC 表(deny-overrides)=yes by read@archived；程式碼=no
+  read uninitialized/failed/active: RFC 表(deny-overrides)=yes by read@failed；程式碼=no
+  read uninitialized/failed/archived: RFC 表(deny-overrides)=yes by read@failed+read@archived；程式碼=no
+  createBranch normal/failed/active: RFC 表(deny-overrides)=yes by createBranch@normal；程式碼=no
+  createReleaseTag normal/failed/active: RFC 表(deny-overrides)=yes by createReleaseTag@normal；程式碼=no

@@ -1,0 +1,76 @@
+{
+	"kind": "composition",
+	"id": "changeSet",
+	"title": "變更集（細化版 v2：修掉 v1 的機械性發現，其餘標成待 owner 決定的問題；尚未對照最終 RFC）",
+	"defs": {
+		"lifecycle": {
+			"kind": "fsm", "id": "lifecycle", "initial": "writing",
+			"states": {
+				"writing": { "title": "撰寫中（S1：和「開啟」合併）", "on": { "write": "writing", "submit": "inReview", "abandon": "abandoned", "targetTick": "writing" } },
+				"inReview": { "title": "送審", "on": { "reopen": "writing", "startMerge": "merging", "abandon": "abandoned", "targetTick": "inReview" } },
+				"merging": { "title": "合併中", "refinedBy": "mergeAttempt", "foldInto": "inReview", "on": { "mergeDone": "merged", "mergeStopped": "inReview" } },
+				"merged": { "type": "final" },
+				"abandoned": { "type": "final" }
+			}
+		},
+		"sync": {
+			"kind": "fsm", "id": "sync", "initial": "inSync",
+			"states": {
+				"inSync": { "on": { "write": "inSync", "targetAdvancedClean": "inSync", "conflictFound": "conflicted", "requireInSync": "inSync" } },
+				"conflicted": { "title": "有衝突：一般寫入擋下，只接受解衝突的寫入", "on": { "resolveWrite": "conflicted", "conflictFound": "conflicted", "allResolved": "inSync" } }
+			}
+		},
+		"mergeAttempt": {
+			"kind": "fsm", "id": "mergeAttempt", "initial": "idle",
+			"states": {
+				"idle": { "on": { "start": "fetching" } },
+				"fetching": { "on": { "fetched": "syncing", "fetchFailed": "idle" } },
+				"syncing": { "on": { "syncClean": "checking", "syncConflict": "idle" } },
+				"checking": { "on": { "checksPass": "committing", "checksFail": "idle" } },
+				"committing": { "on": { "committed": "pushing" } },
+				"pushing": { "on": { "pushAccepted": "done", "pushRejected": "fetching", "pushRetryExhausted": "idle", "pushFailed": "idle", "pushOutcomeUnknown": "unknown" } },
+				"unknown": { "title": "push 結果不明（Q7：粗略想法沒有；怎麼離開待決定）", "on": { "confirmedPushed": "done", "confirmedNotPushed": "idle" } },
+				"done": { "type": "final" }
+			}
+		}
+	},
+	"members": { "lifecycle": "lifecycle", "sync": "sync", "merge": "mergeAttempt" },
+	"events": {
+		"write": [{ "member": "lifecycle", "event": "write" }, { "member": "sync", "event": "write" }],
+		"resolveWrite": [{ "member": "lifecycle", "event": "write" }, { "member": "sync", "event": "resolveWrite" }],
+		"allConflictsResolved": [{ "member": "sync", "event": "allResolved" }],
+		"submit": [{ "member": "lifecycle", "event": "submit" }],
+		"reopen": [{ "member": "lifecycle", "event": "reopen" }],
+		"abandon": [{ "member": "lifecycle", "event": "abandon" }],
+		"approveAndMerge": [{ "member": "lifecycle", "event": "startMerge" }, { "member": "merge", "event": "start" }, { "member": "sync", "event": "requireInSync" }],
+		"targetAdvancedClean": [{ "member": "sync", "event": "targetAdvancedClean" }, { "member": "lifecycle", "event": "targetTick" }],
+		"targetAdvancedConflict": [{ "member": "sync", "event": "conflictFound" }, { "member": "lifecycle", "event": "targetTick" }],
+		"fetched": [{ "member": "merge", "event": "fetched" }],
+		"fetchFailed": [{ "member": "merge", "event": "fetchFailed" }, { "member": "lifecycle", "event": "mergeStopped" }],
+		"syncClean": [{ "member": "merge", "event": "syncClean" }],
+		"syncConflict": [{ "member": "merge", "event": "syncConflict" }, { "member": "sync", "event": "conflictFound" }, { "member": "lifecycle", "event": "mergeStopped" }],
+		"checksPass": [{ "member": "merge", "event": "checksPass" }],
+		"checksFail": [{ "member": "merge", "event": "checksFail" }, { "member": "lifecycle", "event": "mergeStopped" }],
+		"committed": [{ "member": "merge", "event": "committed" }],
+		"pushAccepted": [{ "member": "merge", "event": "pushAccepted" }, { "member": "lifecycle", "event": "mergeDone" }],
+		"pushRejected": [{ "member": "merge", "event": "pushRejected" }],
+		"pushRetryExhausted": [{ "member": "merge", "event": "pushRetryExhausted" }, { "member": "lifecycle", "event": "mergeStopped" }],
+		"pushFailed": [{ "member": "merge", "event": "pushFailed" }, { "member": "lifecycle", "event": "mergeStopped" }],
+		"pushOutcomeUnknown": [{ "member": "merge", "event": "pushOutcomeUnknown" }],
+		"confirmedPushed": [{ "member": "merge", "event": "confirmedPushed" }, { "member": "lifecycle", "event": "mergeDone" }],
+		"confirmedNotPushed": [{ "member": "merge", "event": "confirmedNotPushed" }, { "member": "lifecycle", "event": "mergeStopped" }]
+	},
+	"finalMembers": ["lifecycle"],
+	"assertions": {
+		"canAlwaysFinish": { "kind": "recoverability", "assert": { "kind": "final" } },
+		"conflictCanBeResolved": { "kind": "recoverability", "when": { "kind": "state", "member": "sync", "is": "conflicted" }, "assert": { "kind": "state", "member": "sync", "is": "inSync" } },
+		"conflictBlocksWrite": { "kind": "invariant", "when": { "kind": "state", "member": "sync", "is": "conflicted" }, "assert": { "kind": "not", "of": { "kind": "enabled", "event": "write" } } },
+		"neverMergedWhileConflicted": { "kind": "invariant", "when": { "kind": "state", "member": "lifecycle", "is": "merged" }, "assert": { "kind": "state", "member": "sync", "is": "inSync" } },
+		"mergeAttemptTerminates": { "kind": "response", "when": { "kind": "state", "member": "lifecycle", "is": "merging" }, "assert": { "kind": "not", "of": { "kind": "state", "member": "lifecycle", "is": "merging" } }, "within": 12 },
+		"mergeAttemptCanTerminate": { "kind": "recoverability", "when": { "kind": "state", "member": "lifecycle", "is": "merging" }, "assert": { "kind": "not", "of": { "kind": "state", "member": "lifecycle", "is": "merging" } }, "within": 6 },
+		"mergedMeansAttemptDone": { "kind": "invariant", "when": { "kind": "state", "member": "lifecycle", "is": "merged" }, "assert": { "kind": "final", "member": "merge" } },
+		"attemptIdleOutsideMerging": { "kind": "invariant", "when": { "kind": "not", "of": { "kind": "any", "of": [{ "kind": "state", "member": "lifecycle", "is": "merging" }, { "kind": "state", "member": "lifecycle", "is": "merged" }] } }, "assert": { "kind": "state", "member": "merge", "is": "idle" } },
+		"canAbandonUnlessMerging": { "kind": "invariant", "when": { "kind": "not", "of": { "kind": "any", "of": [{ "kind": "final" }, { "kind": "state", "member": "lifecycle", "is": "merging" }] } }, "assert": { "kind": "enabled", "event": "abandon" } },
+		"canAbandonAnytime": { "kind": "invariant", "when": { "kind": "not", "of": { "kind": "final" } }, "assert": { "kind": "enabled", "event": "abandon" } }
+	}
+}

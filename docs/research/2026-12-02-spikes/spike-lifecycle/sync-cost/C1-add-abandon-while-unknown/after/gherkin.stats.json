@@ -1,0 +1,23 @@
+{
+	"model": {
+		"reachableStates": "52",
+		"reachableTransitions": "187",
+		"publicEvents": 33
+	},
+	"global": {
+		"scenarios": 160,
+		"featureBytes": 56999,
+		"planBytes": 468243,
+		"distinctStepSentences": 52
+	},
+	"declared": {
+		"scenarios": 52,
+		"featureBytes": 16598,
+		"distinctStepSentences": 54,
+		"longestPath": 10
+	},
+	"phrases": {
+		"events": 33,
+		"states": 21
+	}
+}

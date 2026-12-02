@@ -1,0 +1,623 @@
+{
+	"kind": "composition",
+	"id": "project",
+	"title": "專案狀態（pre；沒寫明的格子當成 enabled）",
+	"defs": {
+		"setup": {
+			"kind": "fsm",
+			"id": "setup",
+			"initial": "configuring",
+			"states": {
+				"configuring": {
+					"on": {
+						"g0CompletedWithoutWorkspace": "uninitialized",
+						"g0CompletedWithWorkspace": "normal",
+						"allow_grantAccess": "configuring",
+						"allow_reduceAccess": "configuring",
+						"allow_changeG0Settings": "configuring"
+					}
+				},
+				"uninitialized": {
+					"on": {
+						"initialChangeSetMerged": "normal",
+						"allow_credentialsFailed": "uninitialized",
+						"allow_read": "uninitialized",
+						"allow_writeWorkspaceConfig": "uninitialized",
+						"allow_comment": "uninitialized",
+						"allow_approve": "uninitialized",
+						"allow_finalizeThread": "uninitialized",
+						"allow_mergeChangeSet": "uninitialized",
+						"allow_branchMerge": "uninitialized",
+						"allow_createBranch": "uninitialized",
+						"allow_createReleaseTag": "uninitialized",
+						"allow_readHandoff": "uninitialized",
+						"allow_deliverHandoff": "uninitialized",
+						"allow_grantAccess": "uninitialized",
+						"allow_reduceAccess": "uninitialized",
+						"allow_changeG0Settings": "uninitialized",
+						"allow_periodicFetch": "uninitialized"
+					}
+				},
+				"normal": {
+					"on": {
+						"allow_credentialsFailed": "normal",
+						"allow_read": "normal",
+						"allow_writeContent": "normal",
+						"allow_writeWorkspaceConfig": "normal",
+						"allow_comment": "normal",
+						"allow_approve": "normal",
+						"allow_finalizeThread": "normal",
+						"allow_mergeChangeSet": "normal",
+						"allow_branchMerge": "normal",
+						"allow_createBranch": "normal",
+						"allow_createReleaseTag": "normal",
+						"allow_readHandoff": "normal",
+						"allow_deliverHandoff": "normal",
+						"allow_grantAccess": "normal",
+						"allow_reduceAccess": "normal",
+						"allow_changeG0Settings": "normal",
+						"allow_periodicFetch": "normal"
+					}
+				}
+			}
+		},
+		"cred": {
+			"kind": "fsm",
+			"id": "cred",
+			"initial": "valid",
+			"states": {
+				"valid": {
+					"on": {
+						"allow_initialChangeSetMerged": "valid",
+						"credentialsFailed": "failed",
+						"allow_read": "valid",
+						"allow_writeContent": "valid",
+						"allow_writeWorkspaceConfig": "valid",
+						"allow_comment": "valid",
+						"allow_approve": "valid",
+						"allow_finalizeThread": "valid",
+						"allow_mergeChangeSet": "valid",
+						"allow_branchMerge": "valid",
+						"allow_createBranch": "valid",
+						"allow_createReleaseTag": "valid",
+						"allow_readHandoff": "valid",
+						"allow_deliverHandoff": "valid",
+						"allow_grantAccess": "valid",
+						"allow_reduceAccess": "valid",
+						"allow_changeG0Settings": "valid",
+						"allow_periodicFetch": "valid"
+					}
+				},
+				"failed": {
+					"on": {
+						"credentialsUpdated": "valid",
+						"allow_read": "failed",
+						"allow_comment": "failed",
+						"allow_approve": "failed",
+						"allow_finalizeThread": "failed",
+						"allow_createBranch": "failed",
+						"allow_createReleaseTag": "failed",
+						"allow_readHandoff": "failed",
+						"allow_deliverHandoff": "failed",
+						"allow_grantAccess": "failed",
+						"allow_reduceAccess": "failed",
+						"allow_changeG0Settings": "failed",
+						"allow_periodicFetch": "failed"
+					}
+				}
+			}
+		},
+		"arch": {
+			"kind": "fsm",
+			"id": "arch",
+			"initial": "active",
+			"states": {
+				"active": {
+					"on": {
+						"allow_g0CompletedWithoutWorkspace": "active",
+						"allow_g0CompletedWithWorkspace": "active",
+						"allow_initialChangeSetMerged": "active",
+						"allow_credentialsFailed": "active",
+						"allow_credentialsUpdated": "active",
+						"archive": "archived",
+						"allow_read": "active",
+						"allow_writeContent": "active",
+						"allow_writeWorkspaceConfig": "active",
+						"allow_comment": "active",
+						"allow_approve": "active",
+						"allow_finalizeThread": "active",
+						"allow_mergeChangeSet": "active",
+						"allow_branchMerge": "active",
+						"allow_createBranch": "active",
+						"allow_createReleaseTag": "active",
+						"allow_readHandoff": "active",
+						"allow_deliverHandoff": "active",
+						"allow_grantAccess": "active",
+						"allow_reduceAccess": "active",
+						"allow_changeG0Settings": "active",
+						"allow_periodicFetch": "active"
+					}
+				},
+				"archived": {
+					"on": {
+						"unarchive": "active",
+						"delete": "deleted",
+						"allow_read": "archived",
+						"allow_readHandoff": "archived",
+						"allow_deliverHandoff": "archived",
+						"allow_grantAccess": "archived",
+						"allow_reduceAccess": "archived",
+						"allow_changeG0Settings": "archived"
+					}
+				},
+				"deleted": {
+					"type": "final"
+				}
+			}
+		}
+	},
+	"members": {
+		"setup": "setup",
+		"cred": "cred",
+		"arch": "arch"
+	},
+	"events": {
+		"g0CompletedWithoutWorkspace": [
+			{
+				"member": "setup",
+				"event": "g0CompletedWithoutWorkspace"
+			},
+			{
+				"member": "arch",
+				"event": "allow_g0CompletedWithoutWorkspace"
+			}
+		],
+		"g0CompletedWithWorkspace": [
+			{
+				"member": "setup",
+				"event": "g0CompletedWithWorkspace"
+			},
+			{
+				"member": "arch",
+				"event": "allow_g0CompletedWithWorkspace"
+			}
+		],
+		"initialChangeSetMerged": [
+			{
+				"member": "setup",
+				"event": "initialChangeSetMerged"
+			},
+			{
+				"member": "cred",
+				"event": "allow_initialChangeSetMerged"
+			},
+			{
+				"member": "arch",
+				"event": "allow_initialChangeSetMerged"
+			}
+		],
+		"credentialsFailed": [
+			{
+				"member": "cred",
+				"event": "credentialsFailed"
+			},
+			{
+				"member": "setup",
+				"event": "allow_credentialsFailed"
+			},
+			{
+				"member": "arch",
+				"event": "allow_credentialsFailed"
+			}
+		],
+		"credentialsUpdated": [
+			{
+				"member": "cred",
+				"event": "credentialsUpdated"
+			},
+			{
+				"member": "arch",
+				"event": "allow_credentialsUpdated"
+			}
+		],
+		"archive": [
+			{
+				"member": "arch",
+				"event": "archive"
+			}
+		],
+		"unarchive": [
+			{
+				"member": "arch",
+				"event": "unarchive"
+			}
+		],
+		"delete": [
+			{
+				"member": "arch",
+				"event": "delete"
+			}
+		],
+		"read": [
+			{
+				"member": "setup",
+				"event": "allow_read"
+			},
+			{
+				"member": "cred",
+				"event": "allow_read"
+			},
+			{
+				"member": "arch",
+				"event": "allow_read"
+			}
+		],
+		"writeContent": [
+			{
+				"member": "setup",
+				"event": "allow_writeContent"
+			},
+			{
+				"member": "cred",
+				"event": "allow_writeContent"
+			},
+			{
+				"member": "arch",
+				"event": "allow_writeContent"
+			}
+		],
+		"writeWorkspaceConfig": [
+			{
+				"member": "setup",
+				"event": "allow_writeWorkspaceConfig"
+			},
+			{
+				"member": "cred",
+				"event": "allow_writeWorkspaceConfig"
+			},
+			{
+				"member": "arch",
+				"event": "allow_writeWorkspaceConfig"
+			}
+		],
+		"comment": [
+			{
+				"member": "setup",
+				"event": "allow_comment"
+			},
+			{
+				"member": "cred",
+				"event": "allow_comment"
+			},
+			{
+				"member": "arch",
+				"event": "allow_comment"
+			}
+		],
+		"approve": [
+			{
+				"member": "setup",
+				"event": "allow_approve"
+			},
+			{
+				"member": "cred",
+				"event": "allow_approve"
+			},
+			{
+				"member": "arch",
+				"event": "allow_approve"
+			}
+		],
+		"finalizeThread": [
+			{
+				"member": "setup",
+				"event": "allow_finalizeThread"
+			},
+			{
+				"member": "cred",
+				"event": "allow_finalizeThread"
+			},
+			{
+				"member": "arch",
+				"event": "allow_finalizeThread"
+			}
+		],
+		"mergeChangeSet": [
+			{
+				"member": "setup",
+				"event": "allow_mergeChangeSet"
+			},
+			{
+				"member": "cred",
+				"event": "allow_mergeChangeSet"
+			},
+			{
+				"member": "arch",
+				"event": "allow_mergeChangeSet"
+			}
+		],
+		"branchMerge": [
+			{
+				"member": "setup",
+				"event": "allow_branchMerge"
+			},
+			{
+				"member": "cred",
+				"event": "allow_branchMerge"
+			},
+			{
+				"member": "arch",
+				"event": "allow_branchMerge"
+			}
+		],
+		"createBranch": [
+			{
+				"member": "setup",
+				"event": "allow_createBranch"
+			},
+			{
+				"member": "cred",
+				"event": "allow_createBranch"
+			},
+			{
+				"member": "arch",
+				"event": "allow_createBranch"
+			}
+		],
+		"createReleaseTag": [
+			{
+				"member": "setup",
+				"event": "allow_createReleaseTag"
+			},
+			{
+				"member": "cred",
+				"event": "allow_createReleaseTag"
+			},
+			{
+				"member": "arch",
+				"event": "allow_createReleaseTag"
+			}
+		],
+		"readHandoff": [
+			{
+				"member": "setup",
+				"event": "allow_readHandoff"
+			},
+			{
+				"member": "cred",
+				"event": "allow_readHandoff"
+			},
+			{
+				"member": "arch",
+				"event": "allow_readHandoff"
+			}
+		],
+		"deliverHandoff": [
+			{
+				"member": "setup",
+				"event": "allow_deliverHandoff"
+			},
+			{
+				"member": "cred",
+				"event": "allow_deliverHandoff"
+			},
+			{
+				"member": "arch",
+				"event": "allow_deliverHandoff"
+			}
+		],
+		"grantAccess": [
+			{
+				"member": "setup",
+				"event": "allow_grantAccess"
+			},
+			{
+				"member": "cred",
+				"event": "allow_grantAccess"
+			},
+			{
+				"member": "arch",
+				"event": "allow_grantAccess"
+			}
+		],
+		"reduceAccess": [
+			{
+				"member": "setup",
+				"event": "allow_reduceAccess"
+			},
+			{
+				"member": "cred",
+				"event": "allow_reduceAccess"
+			},
+			{
+				"member": "arch",
+				"event": "allow_reduceAccess"
+			}
+		],
+		"changeG0Settings": [
+			{
+				"member": "setup",
+				"event": "allow_changeG0Settings"
+			},
+			{
+				"member": "cred",
+				"event": "allow_changeG0Settings"
+			},
+			{
+				"member": "arch",
+				"event": "allow_changeG0Settings"
+			}
+		],
+		"periodicFetch": [
+			{
+				"member": "setup",
+				"event": "allow_periodicFetch"
+			},
+			{
+				"member": "cred",
+				"event": "allow_periodicFetch"
+			},
+			{
+				"member": "arch",
+				"event": "allow_periodicFetch"
+			}
+		]
+	},
+	"finalMembers": [
+		"arch"
+	],
+	"assertions": {
+		"canAlwaysBeDeleted": {
+			"kind": "recoverability",
+			"assert": {
+				"kind": "final"
+			}
+		},
+		"bothMustBeLifted": {
+			"kind": "invariant",
+			"when": {
+				"kind": "any",
+				"of": [
+					{
+						"kind": "state",
+						"member": "cred",
+						"is": "failed"
+					},
+					{
+						"kind": "state",
+						"member": "arch",
+						"is": "archived"
+					}
+				]
+			},
+			"assert": {
+				"kind": "not",
+				"of": {
+					"kind": "any",
+					"of": [
+						{
+							"kind": "enabled",
+							"event": "writeContent"
+						},
+						{
+							"kind": "enabled",
+							"event": "mergeChangeSet"
+						}
+					]
+				}
+			}
+		},
+		"canReturnToNormal": {
+			"kind": "recoverability",
+			"when": {
+				"kind": "all",
+				"of": [
+					{
+						"kind": "state",
+						"member": "cred",
+						"is": "failed"
+					},
+					{
+						"kind": "state",
+						"member": "arch",
+						"is": "archived"
+					}
+				]
+			},
+			"assert": {
+				"kind": "all",
+				"of": [
+					{
+						"kind": "state",
+						"member": "cred",
+						"is": "valid"
+					},
+					{
+						"kind": "state",
+						"member": "arch",
+						"is": "active"
+					}
+				]
+			}
+		},
+		"archivedIsReadOnly": {
+			"kind": "invariant",
+			"when": {
+				"kind": "state",
+				"member": "arch",
+				"is": "archived"
+			},
+			"assert": {
+				"kind": "not",
+				"of": {
+					"kind": "any",
+					"of": [
+						{
+							"kind": "enabled",
+							"event": "writeContent"
+						},
+						{
+							"kind": "enabled",
+							"event": "writeWorkspaceConfig"
+						},
+						{
+							"kind": "enabled",
+							"event": "comment"
+						},
+						{
+							"kind": "enabled",
+							"event": "approve"
+						},
+						{
+							"kind": "enabled",
+							"event": "mergeChangeSet"
+						},
+						{
+							"kind": "enabled",
+							"event": "branchMerge"
+						},
+						{
+							"kind": "enabled",
+							"event": "createBranch"
+						},
+						{
+							"kind": "enabled",
+							"event": "createReleaseTag"
+						},
+						{
+							"kind": "enabled",
+							"event": "grantAccess"
+						},
+						{
+							"kind": "enabled",
+							"event": "changeG0Settings"
+						}
+					]
+				}
+			}
+		},
+		"accessCanAlwaysBeReduced": {
+			"kind": "invariant",
+			"when": {
+				"kind": "all",
+				"of": [
+					{
+						"kind": "not",
+						"of": {
+							"kind": "final"
+						}
+					},
+					{
+						"kind": "state",
+						"member": "setup",
+						"is": "normal"
+					}
+				]
+			},
+			"assert": {
+				"kind": "enabled",
+				"event": "reduceAccess"
+			}
+		}
+	}
+}

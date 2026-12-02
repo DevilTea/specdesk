@@ -1,0 +1,19 @@
+slice-c/02-forced-empty.model.json: 可達狀態 1，會改變狀態的轉換 0，define 診斷 DEAD_END_STATE → TRIVIAL：不該是 Lifecycle，改寫成 Contract／Clause
+slice-c/02-forced-selfloop.model.json: 可達狀態 1，會改變狀態的轉換 0，define 診斷 無 → TRIVIAL：不該是 Lifecycle，改寫成 Contract／Clause
+slice-c/03-resource.model.json: 可達狀態 3，會改變狀態的轉換 3，define 診斷 無 → ok
+# slice-c/03-resource.model.json
+valid=true  diagnostics=0
+reachable states=3 transitions=5 final=0 deadEnds=0
+state×event cells: 15 (enabled 5, disabled 10)
+
+| 狀態 | 可用事件 | 不可用事件 |
+| --- | --- | --- |
+| absent | create | rename, restore, softDelete, write |
+| live | rename, softDelete, write | create, restore |
+| softDeleted | restore | create, rename, softDelete, write |
+
+assertions: pass (2)
+  PASS assertions/deleteIsReversible [recoverability] applicability=matched maxSteps=1
+  PASS assertions/deletedIsNotWritable [invariant] applicability=matched
+分類 {"clause":19,"transition":9,"state":2} 共 30
+主體 {"workspaceSchema":1,"resource":9,"project":1}

@@ -1,0 +1,25 @@
+{
+	"$comment": "分類定義。前 5 類和 lifecycle、other 來自題目的工作分類；behavior、ui 是讀完樣本後補上的（樣本裡大量出現、放不進原本 5 類）。numeric 擴大成 computation（數值、計數、排序、篩選、衍生值）。每一項只給一個主分類；拿不定時填 alt（第二候選），算 borderline。lcAnchor 標出：即使主分類不是 lifecycle，如果那個主體有 Lifecycle，這條會錨定在它的轉換（condition＝D232 的條件、data＝轉換帶的資料或後果）或狀態（state）。",
+	"classes": {
+		"shape": "資料形狀、格式、wire format、識別名稱的格式：欄位、型別、列舉、長度、檔名配置。可以寫成 JSON Schema（加上 round-trip、正規化等 property）。",
+		"table": "規則表：權限（誰能做什麼）、分類（某個輸入屬於哪一類）、決策（條件組合 → 結果或錯誤碼）。條件是可以列舉的有限值。",
+		"invariant": "資料上的不變量：唯一性、參照完整性、至少一個、跨資源的一致性、操作不會改到某些資料（frame condition）、只能新增不能改寫。可以寫成在資料上執行的 predicate。",
+		"computation": "數值或衍生值的計算：計數、上限、時間長度、排序和篩選、從資料推導出的狀態或集合（閉包、覆蓋率、新鮮度）。適合用範例表（specification by example）加 property。",
+		"nfr": "架構原則、邊界和非功能需求：效能、安全、可用性、部署、模組邊界（「X 從不做 Y」）、技術選擇。多半留在文字，部分可以寫成架構測試。",
+		"lifecycle": "有記憶、和順序有關：某個主體在某個狀態下才能做某事、事件的先後、佇列和計時、狀態轉換。適合 Lifecycle（merifold 模型）。",
+		"behavior": "操作語意：一個操作（API、CLI、MCP、protocol message）收到什麼輸入、做了什麼、回傳什麼、拒絕時回什麼。沒有跨請求的記憶；通常用 Given/When/Then 範例或契約測試表達。",
+		"ui": "介面呈現和互動：Workbench 顯示什麼、在哪裡、點了之後開什麼。specdesk 裡通常屬於 View、Flow 的範圍，不一定是語意 Rule。",
+		"other": "不是規範敘述，或看不出要求什麼：理由、backlog、範圍外說明、文件指引、表格導言、未查證的備註。"
+	},
+	"formsByClass": {
+		"shape": "JSON Schema + property（round-trip、正規化冪等）",
+		"table": "決策表（條件、動作、hit policy；完整性、重疊、矛盾檢查）",
+		"invariant": "可執行 predicate（在範例資料、產生的資料或 merge 時檢查）",
+		"computation": "範例表 + property",
+		"nfr": "文字；部分可以寫成架構測試",
+		"lifecycle": "Lifecycle（merifold）",
+		"behavior": "Given/When/Then 範例（Scenario）、契約測試",
+		"ui": "View／Flow 規格、E2E 或視覺證據",
+		"other": "無"
+	}
+}

@@ -1,0 +1,103 @@
+{
+	"resourceKind": "lifecycle",
+	"id": "project",
+	"model": "04-final-gated-archive.model.json",
+	"events": {
+		"g0CompletedWithoutWorkspace": {
+			"actor": "user",
+			"condition": true
+		},
+		"g0CompletedWithWorkspace": {
+			"actor": "user",
+			"condition": true
+		},
+		"initialChangeSetMerged": {
+			"actor": "user",
+			"condition": true
+		},
+		"credentialsFailed": {
+			"actor": "environment",
+			"condition": true
+		},
+		"credentialsUpdated": {
+			"actor": "user",
+			"condition": true
+		},
+		"archive": {
+			"actor": "user",
+			"condition": false
+		},
+		"unarchive": {
+			"actor": "user",
+			"condition": false
+		},
+		"delete": {
+			"actor": "user",
+			"condition": false
+		},
+		"read": {
+			"actor": "user",
+			"operation": true
+		},
+		"writeContent": {
+			"actor": "user",
+			"operation": true
+		},
+		"writeWorkspaceConfig": {
+			"actor": "user",
+			"operation": true
+		},
+		"comment": {
+			"actor": "user",
+			"operation": true
+		},
+		"approve": {
+			"actor": "user",
+			"operation": true
+		},
+		"finalizeThread": {
+			"actor": "user",
+			"operation": true
+		},
+		"mergeChangeSet": {
+			"actor": "user",
+			"operation": true
+		},
+		"branchMerge": {
+			"actor": "user",
+			"operation": true
+		},
+		"createBranch": {
+			"actor": "user",
+			"operation": true
+		},
+		"createReleaseTag": {
+			"actor": "user",
+			"operation": true
+		},
+		"readHandoff": {
+			"actor": "user",
+			"operation": true
+		},
+		"deliverHandoff": {
+			"actor": "user",
+			"operation": true
+		},
+		"grantAccess": {
+			"actor": "user",
+			"operation": true
+		},
+		"reduceAccess": {
+			"actor": "user",
+			"operation": true
+		},
+		"changeG0Settings": {
+			"actor": "user",
+			"operation": true
+		},
+		"periodicFetch": {
+			"actor": "user",
+			"operation": true
+		}
+	}
+}

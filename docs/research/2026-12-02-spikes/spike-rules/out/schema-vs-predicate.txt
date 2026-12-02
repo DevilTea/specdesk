@@ -1,0 +1,4 @@
+schema slug： my-proj=true  -x=false  0195f3a0-0000-7000-8000-000000000001=false
+schema partitions 對「web／Web」： true → predicate false
+schema partitions 對 {}： false （minProperties 表達得了「至少一個」）
+schema featureFile 對複製的檔案： true → predicate 檔名=id false ；id 唯一 false

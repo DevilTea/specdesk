@@ -47,6 +47,35 @@ ImplementationContext
 - **版本一致性**：讀取時比對 `pinned` 的 revision，不一致就標為過期。uiux 的 Handoff schema 已經有 `gitCommit` 欄位，但從來沒有填過；新工具一律填上。
 - **G2**（D84）：檢查項目見 [01 生命週期](../01-lifecycle.md) §3。Implementation Context 一律可以產生，結果放在 `readiness`；有阻擋項目時，拒絕執行正式交付的動作（例如 `prepare_work_items`）。
 
+### 2.1 Lifecycle、決策表和衍生路徑〔共識：D250〕
+
+- **pin 的單位**〔共識：D247〕：`pinned.resources` 除了檔案的 revision，另外記每個內嵌節點（Rule、Clause）的 digest；版本一致性以節點為單位判斷。
+- **展開**：展開規則第 1 步之後，從範圍內的節點沿第 1 階段新增的結構性引用（[21](../cross-cutting/21-relations.md) §2）再走一步，不遞迴：
+  - 範圍內的 Rule、Clause 有錨點，或決策表的條件引用 Lifecycle 時，加上那個 Lifecycle（整份，不切片）。Clause 和 Rule 一樣。
+  - 範圍內的 Scenario 帶 `eventPath` 時，加上那個 Lifecycle。
+  - Rule、Clause 文字裡 `{{ref:…}}` 的目標只列出參照（ref、title、uri），不展開它的內容，也不從它再往下展開；Developer Agent 需要時透過 `uri` 讀取。
+  - 範圍也可以直接是一個 Lifecycle，這時從錨定在它上面的 Rule、Clause 開始，照第 1 步展開到它們的 Feature、Contract。
+- **輸出**：`ImplementationContext` 新增一個欄位：
+
+  ```text
+  lifecycles[]: {
+    ref, digest,                  # digest 是 model（merifold Config）的 canonical JSON 雜湊，列進 pinned；只改外殼的說明不會變（11 §7.2）
+    enabled,                      # 可用事件表：每個可達狀態可以發生哪些事件、會到哪裡
+    anchors: { [event|state]: ruleRef[] },   # 每個轉換、狀態錨定的 Rule 和種類
+    derivedPaths[],               # 模型衍生的測試路徑，覆蓋方式同 11 §7.5
+    assertions,                   # verifyAssertions 的結果
+    diagnostics[]                 # 11 §7.4 整合層檢查的結果
+  }
+  ```
+
+  決策表是 Rule、Clause 的內容，跟著 `items[]` 交付，附上檢查器的結果。
+- **衍生路徑和手寫 Scenario 的分工**：衍生路徑涵蓋順序和可達性；帶資料的例子仍然是手寫 Scenario，帶 `eventPath` 的會標明它對應的路徑。Developer Agent 用衍生路徑寫狀態轉換的測試，用手寫 Scenario 寫資料條件的測試。
+- **`readiness` 的核心檢查項目增加**（01 §3 的 G2 表已經補上 D241、D242 的部分）：
+  - 錨點、決策表條件、`eventPath` 的目標不存在或已軟刪除：照 D110 列為阻擋，和其他引用相同〔推得：D110、D241〕。
+  - 範圍內的 Lifecycle 有 `define()` 的 warning、條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷、「檢查沒有完成」，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋〔共識：D241〕。
+  - 「經過檢查」是另外的標示，不影響測試依據覆蓋（[11](11-semantic-spec.md) §6）。
+  - 測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」；錨定在狀態上的 invariant Rule，在那個狀態出現在衍生路徑上時也算（D248）；condition、data Rule 仍然要有 Scenario 或測試案例；預設不阻擋〔共識：D242〕。
+
 ## 3. 問題紀錄
 
 1. ~~**Widget 能力描述**：要不要由 Design System 提供 catalog sidecar~~：由 Design System 套件的 widget catalog 提供（D34，見 [13 Design System](13-design-system.md)）。

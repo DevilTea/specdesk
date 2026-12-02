@@ -1,0 +1,2846 @@
+{
+ "hitPolicy": "deny-overrides",
+ "total": 204,
+ "infeasible": 34,
+ "feasible": 170,
+ "domainErrors": [],
+ "gaps": [
+  {
+   "op": "read",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "comment",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "finalizeThread",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "createBranch",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "createBranch",
+   "setup": "uninitialized",
+   "cred": "failed",
+   "arch": "active"
+  },
+  {
+   "op": "createReleaseTag",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "createReleaseTag",
+   "setup": "uninitialized",
+   "cred": "failed",
+   "arch": "active"
+  },
+  {
+   "op": "readHandoff",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "deliverHandoff",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "deliverHandoff",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "archived"
+  },
+  {
+   "op": "deliverHandoff",
+   "setup": "uninitialized",
+   "cred": "failed",
+   "arch": "active"
+  },
+  {
+   "op": "deliverHandoff",
+   "setup": "uninitialized",
+   "cred": "failed",
+   "arch": "archived"
+  },
+  {
+   "op": "grantAccess",
+   "setup": "configuring",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "grantAccess",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "grantAccess",
+   "setup": "uninitialized",
+   "cred": "failed",
+   "arch": "active"
+  },
+  {
+   "op": "reduceAccess",
+   "setup": "configuring",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "reduceAccess",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  },
+  {
+   "op": "reduceAccess",
+   "setup": "uninitialized",
+   "cred": "failed",
+   "arch": "active"
+  },
+  {
+   "op": "changeG0Settings",
+   "setup": "uninitialized",
+   "cred": "valid",
+   "arch": "active"
+  }
+ ],
+ "overlaps": [
+  {
+   "combo": "op=read setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "read@failed→yes",
+    "read@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=read setup=normal cred=valid arch=archived",
+   "rules": [
+    "read@normal→yes",
+    "read@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=read setup=normal cred=failed arch=active",
+   "rules": [
+    "read@normal→yes",
+    "read@failed→yes"
+   ]
+  },
+  {
+   "combo": "op=read setup=normal cred=failed arch=archived",
+   "rules": [
+    "read@normal→yes",
+    "read@failed→yes",
+    "read@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=writeContent setup=configuring cred=valid arch=archived",
+   "rules": [
+    "writeContent@configuring→no",
+    "writeContent@archived→no"
+   ]
+  },
+  {
+   "combo": "op=writeContent setup=uninitialized cred=valid arch=archived",
+   "rules": [
+    "writeContent@uninitialized→no",
+    "writeContent@archived→no"
+   ]
+  },
+  {
+   "combo": "op=writeContent setup=uninitialized cred=failed arch=active",
+   "rules": [
+    "writeContent@uninitialized→no",
+    "writeContent@failed→no"
+   ]
+  },
+  {
+   "combo": "op=writeContent setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "writeContent@uninitialized→no",
+    "writeContent@failed→no",
+    "writeContent@archived→no"
+   ]
+  },
+  {
+   "combo": "op=writeWorkspaceConfig setup=configuring cred=valid arch=archived",
+   "rules": [
+    "writeWorkspaceConfig@configuring→no",
+    "writeWorkspaceConfig@archived→no"
+   ]
+  },
+  {
+   "combo": "op=comment setup=configuring cred=valid arch=archived",
+   "rules": [
+    "comment@configuring→no",
+    "comment@archived→no"
+   ]
+  },
+  {
+   "combo": "op=comment setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "comment@failed→no",
+    "comment@archived→no"
+   ]
+  },
+  {
+   "combo": "op=approve setup=configuring cred=valid arch=archived",
+   "rules": [
+    "approve@configuring→no",
+    "approve@archived→no"
+   ]
+  },
+  {
+   "combo": "op=finalizeThread setup=configuring cred=valid arch=archived",
+   "rules": [
+    "finalizeThread@configuring→no",
+    "finalizeThread@archived→no"
+   ]
+  },
+  {
+   "combo": "op=finalizeThread setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "finalizeThread@failed→no",
+    "finalizeThread@archived→no"
+   ]
+  },
+  {
+   "combo": "op=mergeChangeSet setup=configuring cred=valid arch=archived",
+   "rules": [
+    "mergeChangeSet@configuring→no",
+    "mergeChangeSet@archived→no"
+   ]
+  },
+  {
+   "combo": "op=branchMerge setup=configuring cred=valid arch=archived",
+   "rules": [
+    "branchMerge@configuring→no",
+    "branchMerge@archived→no"
+   ]
+  },
+  {
+   "combo": "op=branchMerge setup=uninitialized cred=valid arch=archived",
+   "rules": [
+    "branchMerge@uninitialized→no",
+    "branchMerge@archived→no"
+   ]
+  },
+  {
+   "combo": "op=branchMerge setup=uninitialized cred=failed arch=active",
+   "rules": [
+    "branchMerge@uninitialized→no",
+    "branchMerge@failed→no"
+   ]
+  },
+  {
+   "combo": "op=branchMerge setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "branchMerge@uninitialized→no",
+    "branchMerge@failed→no",
+    "branchMerge@archived→no"
+   ]
+  },
+  {
+   "combo": "op=createBranch setup=configuring cred=valid arch=archived",
+   "rules": [
+    "createBranch@configuring→no",
+    "createBranch@archived→no"
+   ]
+  },
+  {
+   "combo": "op=createReleaseTag setup=configuring cred=valid arch=archived",
+   "rules": [
+    "createReleaseTag@configuring→no",
+    "createReleaseTag@archived→no"
+   ]
+  },
+  {
+   "combo": "op=readHandoff setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "readHandoff@failed→yes",
+    "readHandoff@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=readHandoff setup=normal cred=valid arch=archived",
+   "rules": [
+    "readHandoff@normal→yes",
+    "readHandoff@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=readHandoff setup=normal cred=failed arch=active",
+   "rules": [
+    "readHandoff@normal→yes",
+    "readHandoff@failed→yes"
+   ]
+  },
+  {
+   "combo": "op=readHandoff setup=normal cred=failed arch=archived",
+   "rules": [
+    "readHandoff@normal→yes",
+    "readHandoff@failed→yes",
+    "readHandoff@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=reduceAccess setup=normal cred=valid arch=archived",
+   "rules": [
+    "reduceAccess@normal→yes",
+    "reduceAccess@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=reduceAccess setup=normal cred=failed arch=archived",
+   "rules": [
+    "reduceAccess@normal→yes",
+    "reduceAccess@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=changeG0Settings setup=normal cred=failed arch=active",
+   "rules": [
+    "changeG0Settings@normal→yes",
+    "changeG0Settings@failed→yes"
+   ]
+  },
+  {
+   "combo": "op=periodicFetch setup=configuring cred=valid arch=archived",
+   "rules": [
+    "periodicFetch@configuring→no",
+    "periodicFetch@archived→no"
+   ]
+  }
+ ],
+ "conflicts": [
+  {
+   "combo": "op=read setup=configuring cred=valid arch=archived",
+   "rules": [
+    "read@configuring→no",
+    "read@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=writeContent setup=normal cred=valid arch=archived",
+   "rules": [
+    "writeContent@normal→yes",
+    "writeContent@archived→no"
+   ]
+  },
+  {
+   "combo": "op=writeContent setup=normal cred=failed arch=active",
+   "rules": [
+    "writeContent@normal→yes",
+    "writeContent@failed→no"
+   ]
+  },
+  {
+   "combo": "op=writeContent setup=normal cred=failed arch=archived",
+   "rules": [
+    "writeContent@normal→yes",
+    "writeContent@failed→no",
+    "writeContent@archived→no"
+   ]
+  },
+  {
+   "combo": "op=writeWorkspaceConfig setup=uninitialized cred=valid arch=archived",
+   "rules": [
+    "writeWorkspaceConfig@uninitialized→yes",
+    "writeWorkspaceConfig@archived→no"
+   ]
+  },
+  {
+   "combo": "op=writeWorkspaceConfig setup=uninitialized cred=failed arch=active",
+   "rules": [
+    "writeWorkspaceConfig@uninitialized→yes",
+    "writeWorkspaceConfig@failed→no"
+   ]
+  },
+  {
+   "combo": "op=writeWorkspaceConfig setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "writeWorkspaceConfig@uninitialized→yes",
+    "writeWorkspaceConfig@failed→no",
+    "writeWorkspaceConfig@archived→no"
+   ]
+  },
+  {
+   "combo": "op=writeWorkspaceConfig setup=normal cred=valid arch=archived",
+   "rules": [
+    "writeWorkspaceConfig@normal→yes",
+    "writeWorkspaceConfig@archived→no"
+   ]
+  },
+  {
+   "combo": "op=writeWorkspaceConfig setup=normal cred=failed arch=active",
+   "rules": [
+    "writeWorkspaceConfig@normal→yes",
+    "writeWorkspaceConfig@failed→no"
+   ]
+  },
+  {
+   "combo": "op=writeWorkspaceConfig setup=normal cred=failed arch=archived",
+   "rules": [
+    "writeWorkspaceConfig@normal→yes",
+    "writeWorkspaceConfig@failed→no",
+    "writeWorkspaceConfig@archived→no"
+   ]
+  },
+  {
+   "combo": "op=comment setup=normal cred=valid arch=archived",
+   "rules": [
+    "comment@normal→yes",
+    "comment@archived→no"
+   ]
+  },
+  {
+   "combo": "op=comment setup=normal cred=failed arch=active",
+   "rules": [
+    "comment@normal→yes",
+    "comment@failed→no"
+   ]
+  },
+  {
+   "combo": "op=comment setup=normal cred=failed arch=archived",
+   "rules": [
+    "comment@normal→yes",
+    "comment@failed→no",
+    "comment@archived→no"
+   ]
+  },
+  {
+   "combo": "op=approve setup=uninitialized cred=valid arch=archived",
+   "rules": [
+    "approve@uninitialized→yes",
+    "approve@archived→no"
+   ]
+  },
+  {
+   "combo": "op=approve setup=uninitialized cred=failed arch=active",
+   "rules": [
+    "approve@uninitialized→yes",
+    "approve@failed→no"
+   ]
+  },
+  {
+   "combo": "op=approve setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "approve@uninitialized→yes",
+    "approve@failed→no",
+    "approve@archived→no"
+   ]
+  },
+  {
+   "combo": "op=approve setup=normal cred=valid arch=archived",
+   "rules": [
+    "approve@normal→yes",
+    "approve@archived→no"
+   ]
+  },
+  {
+   "combo": "op=approve setup=normal cred=failed arch=active",
+   "rules": [
+    "approve@normal→yes",
+    "approve@failed→no"
+   ]
+  },
+  {
+   "combo": "op=approve setup=normal cred=failed arch=archived",
+   "rules": [
+    "approve@normal→yes",
+    "approve@failed→no",
+    "approve@archived→no"
+   ]
+  },
+  {
+   "combo": "op=finalizeThread setup=normal cred=valid arch=archived",
+   "rules": [
+    "finalizeThread@normal→yes",
+    "finalizeThread@archived→no"
+   ]
+  },
+  {
+   "combo": "op=finalizeThread setup=normal cred=failed arch=active",
+   "rules": [
+    "finalizeThread@normal→yes",
+    "finalizeThread@failed→no"
+   ]
+  },
+  {
+   "combo": "op=finalizeThread setup=normal cred=failed arch=archived",
+   "rules": [
+    "finalizeThread@normal→yes",
+    "finalizeThread@failed→no",
+    "finalizeThread@archived→no"
+   ]
+  },
+  {
+   "combo": "op=mergeChangeSet setup=uninitialized cred=valid arch=archived",
+   "rules": [
+    "mergeChangeSet@uninitialized→yes",
+    "mergeChangeSet@archived→no"
+   ]
+  },
+  {
+   "combo": "op=mergeChangeSet setup=uninitialized cred=failed arch=active",
+   "rules": [
+    "mergeChangeSet@uninitialized→yes",
+    "mergeChangeSet@failed→no"
+   ]
+  },
+  {
+   "combo": "op=mergeChangeSet setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "mergeChangeSet@uninitialized→yes",
+    "mergeChangeSet@failed→no",
+    "mergeChangeSet@archived→no"
+   ]
+  },
+  {
+   "combo": "op=mergeChangeSet setup=normal cred=valid arch=archived",
+   "rules": [
+    "mergeChangeSet@normal→yes",
+    "mergeChangeSet@archived→no"
+   ]
+  },
+  {
+   "combo": "op=mergeChangeSet setup=normal cred=failed arch=active",
+   "rules": [
+    "mergeChangeSet@normal→yes",
+    "mergeChangeSet@failed→no"
+   ]
+  },
+  {
+   "combo": "op=mergeChangeSet setup=normal cred=failed arch=archived",
+   "rules": [
+    "mergeChangeSet@normal→yes",
+    "mergeChangeSet@failed→no",
+    "mergeChangeSet@archived→no"
+   ]
+  },
+  {
+   "combo": "op=branchMerge setup=normal cred=valid arch=archived",
+   "rules": [
+    "branchMerge@normal→yes",
+    "branchMerge@archived→no"
+   ]
+  },
+  {
+   "combo": "op=branchMerge setup=normal cred=failed arch=active",
+   "rules": [
+    "branchMerge@normal→yes",
+    "branchMerge@failed→no"
+   ]
+  },
+  {
+   "combo": "op=branchMerge setup=normal cred=failed arch=archived",
+   "rules": [
+    "branchMerge@normal→yes",
+    "branchMerge@failed→no",
+    "branchMerge@archived→no"
+   ]
+  },
+  {
+   "combo": "op=createBranch setup=normal cred=valid arch=archived",
+   "rules": [
+    "createBranch@normal→yes",
+    "createBranch@archived→no"
+   ]
+  },
+  {
+   "combo": "op=createBranch setup=normal cred=failed arch=archived",
+   "rules": [
+    "createBranch@normal→yes",
+    "createBranch@archived→no"
+   ]
+  },
+  {
+   "combo": "op=createReleaseTag setup=normal cred=valid arch=archived",
+   "rules": [
+    "createReleaseTag@normal→yes",
+    "createReleaseTag@archived→no"
+   ]
+  },
+  {
+   "combo": "op=createReleaseTag setup=normal cred=failed arch=archived",
+   "rules": [
+    "createReleaseTag@normal→yes",
+    "createReleaseTag@archived→no"
+   ]
+  },
+  {
+   "combo": "op=readHandoff setup=configuring cred=valid arch=archived",
+   "rules": [
+    "readHandoff@configuring→no",
+    "readHandoff@archived→yes"
+   ]
+  },
+  {
+   "combo": "op=grantAccess setup=normal cred=valid arch=archived",
+   "rules": [
+    "grantAccess@normal→yes",
+    "grantAccess@archived→no"
+   ]
+  },
+  {
+   "combo": "op=grantAccess setup=normal cred=failed arch=archived",
+   "rules": [
+    "grantAccess@normal→yes",
+    "grantAccess@archived→no"
+   ]
+  },
+  {
+   "combo": "op=changeG0Settings setup=configuring cred=valid arch=archived",
+   "rules": [
+    "changeG0Settings@configuring→yes",
+    "changeG0Settings@archived→no"
+   ]
+  },
+  {
+   "combo": "op=changeG0Settings setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "changeG0Settings@failed→yes",
+    "changeG0Settings@archived→no"
+   ]
+  },
+  {
+   "combo": "op=changeG0Settings setup=normal cred=valid arch=archived",
+   "rules": [
+    "changeG0Settings@normal→yes",
+    "changeG0Settings@archived→no"
+   ]
+  },
+  {
+   "combo": "op=changeG0Settings setup=normal cred=failed arch=archived",
+   "rules": [
+    "changeG0Settings@normal→yes",
+    "changeG0Settings@failed→yes",
+    "changeG0Settings@archived→no"
+   ]
+  },
+  {
+   "combo": "op=periodicFetch setup=uninitialized cred=valid arch=archived",
+   "rules": [
+    "periodicFetch@uninitialized→yes",
+    "periodicFetch@archived→no"
+   ]
+  },
+  {
+   "combo": "op=periodicFetch setup=uninitialized cred=failed arch=active",
+   "rules": [
+    "periodicFetch@uninitialized→yes",
+    "periodicFetch@failed→no"
+   ]
+  },
+  {
+   "combo": "op=periodicFetch setup=uninitialized cred=failed arch=archived",
+   "rules": [
+    "periodicFetch@uninitialized→yes",
+    "periodicFetch@failed→no",
+    "periodicFetch@archived→no"
+   ]
+  },
+  {
+   "combo": "op=periodicFetch setup=normal cred=valid arch=archived",
+   "rules": [
+    "periodicFetch@normal→yes",
+    "periodicFetch@archived→no"
+   ]
+  },
+  {
+   "combo": "op=periodicFetch setup=normal cred=failed arch=active",
+   "rules": [
+    "periodicFetch@normal→yes",
+    "periodicFetch@failed→no"
+   ]
+  },
+  {
+   "combo": "op=periodicFetch setup=normal cred=failed arch=archived",
+   "rules": [
+    "periodicFetch@normal→yes",
+    "periodicFetch@failed→no",
+    "periodicFetch@archived→no"
+   ]
+  }
+ ],
+ "unreachable": [],
+ "neverEffective": [],
+ "decided": [
+  {
+   "combo": {
+    "op": "read",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "read@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "read",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "read@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "read",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "read@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "read",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "read@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "read",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "read@failed",
+    "read@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "read",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "read@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "read",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "read@normal",
+    "read@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "read",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "read@normal",
+    "read@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "read",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "read@normal",
+    "read@failed",
+    "read@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@configuring",
+    "writeContent@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@uninitialized"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@uninitialized",
+    "writeContent@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@uninitialized",
+    "writeContent@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@uninitialized",
+    "writeContent@failed",
+    "writeContent@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "writeContent@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeContent",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeContent@failed",
+    "writeContent@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeWorkspaceConfig@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeWorkspaceConfig@configuring",
+    "writeWorkspaceConfig@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "writeWorkspaceConfig@uninitialized"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeWorkspaceConfig@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeWorkspaceConfig@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeWorkspaceConfig@failed",
+    "writeWorkspaceConfig@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "writeWorkspaceConfig@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeWorkspaceConfig@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeWorkspaceConfig@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "writeWorkspaceConfig",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "writeWorkspaceConfig@failed",
+    "writeWorkspaceConfig@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "comment@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "comment@configuring",
+    "comment@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "comment@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "comment@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "comment@failed",
+    "comment@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "comment@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "comment@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "comment@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "comment",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "comment@failed",
+    "comment@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "approve@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "approve@configuring",
+    "approve@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "approve@uninitialized"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "approve@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "approve@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "approve@failed",
+    "approve@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "approve@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "approve@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "approve@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "approve",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "approve@failed",
+    "approve@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "finalizeThread@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "finalizeThread@configuring",
+    "finalizeThread@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "finalizeThread@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "finalizeThread@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "finalizeThread@failed",
+    "finalizeThread@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "finalizeThread@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "finalizeThread@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "finalizeThread@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "finalizeThread",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "finalizeThread@failed",
+    "finalizeThread@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "mergeChangeSet@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "mergeChangeSet@configuring",
+    "mergeChangeSet@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "mergeChangeSet@uninitialized"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "mergeChangeSet@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "mergeChangeSet@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "mergeChangeSet@failed",
+    "mergeChangeSet@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "mergeChangeSet@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "mergeChangeSet@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "mergeChangeSet@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "mergeChangeSet",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "mergeChangeSet@failed",
+    "mergeChangeSet@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@configuring",
+    "branchMerge@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@uninitialized"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@uninitialized",
+    "branchMerge@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@uninitialized",
+    "branchMerge@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@uninitialized",
+    "branchMerge@failed",
+    "branchMerge@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "branchMerge@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "branchMerge",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "branchMerge@failed",
+    "branchMerge@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createBranch",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createBranch@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createBranch",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createBranch@configuring",
+    "createBranch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createBranch",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createBranch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createBranch",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createBranch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createBranch",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "createBranch@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createBranch",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createBranch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createBranch",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "createBranch@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createBranch",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createBranch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createReleaseTag",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createReleaseTag@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createReleaseTag",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createReleaseTag@configuring",
+    "createReleaseTag@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createReleaseTag",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createReleaseTag@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createReleaseTag",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createReleaseTag@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createReleaseTag",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "createReleaseTag@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createReleaseTag",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createReleaseTag@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createReleaseTag",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "createReleaseTag@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "createReleaseTag",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "createReleaseTag@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "readHandoff@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "readHandoff@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "readHandoff@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "readHandoff@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "readHandoff@failed",
+    "readHandoff@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "readHandoff@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "readHandoff@normal",
+    "readHandoff@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "readHandoff@normal",
+    "readHandoff@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "readHandoff",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "readHandoff@normal",
+    "readHandoff@failed",
+    "readHandoff@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "deliverHandoff",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "deliverHandoff@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "deliverHandoff",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "deliverHandoff@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "deliverHandoff",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "deliverHandoff@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "deliverHandoff",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "deliverHandoff@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "deliverHandoff",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "deliverHandoff@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "deliverHandoff",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "deliverHandoff@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "grantAccess",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "grantAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "grantAccess",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "grantAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "grantAccess",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "grantAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "grantAccess",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "grantAccess@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "grantAccess",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "grantAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "grantAccess",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "grantAccess@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "grantAccess",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "grantAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "reduceAccess",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "reduceAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "reduceAccess",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "reduceAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "reduceAccess",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "reduceAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "reduceAccess",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "reduceAccess@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "reduceAccess",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "reduceAccess@normal",
+    "reduceAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "reduceAccess",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "reduceAccess@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "reduceAccess",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "reduceAccess@normal",
+    "reduceAccess@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "changeG0Settings@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "changeG0Settings@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "changeG0Settings@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "changeG0Settings@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "changeG0Settings@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "changeG0Settings@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "changeG0Settings@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "changeG0Settings@normal",
+    "changeG0Settings@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "changeG0Settings",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "changeG0Settings@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "periodicFetch@configuring"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "periodicFetch@configuring",
+    "periodicFetch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "periodicFetch@uninitialized"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "periodicFetch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "periodicFetch@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "periodicFetch@failed",
+    "periodicFetch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "periodicFetch@normal"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "periodicFetch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "periodicFetch@failed"
+   ]
+  },
+  {
+   "combo": {
+    "op": "periodicFetch",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "periodicFetch@failed",
+    "periodicFetch@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "archive@active"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "configuring",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "archive@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "archive@active"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "uninitialized",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "archive@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "archive@active"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "uninitialized",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "archive@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "archive@active"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "normal",
+    "cred": "valid",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "archive@archived"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "active"
+   },
+   "then": {
+    "allowed": "yes"
+   },
+   "by": [
+    "archive@active"
+   ]
+  },
+  {
+   "combo": {
+    "op": "archive",
+    "setup": "normal",
+    "cred": "failed",
+    "arch": "archived"
+   },
+   "then": {
+    "allowed": "no"
+   },
+   "by": [
+    "archive@archived"
+   ]
+  }
+ ]
+}

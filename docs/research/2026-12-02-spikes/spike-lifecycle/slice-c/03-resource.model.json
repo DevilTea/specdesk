@@ -1,0 +1,12 @@
+{
+	"kind": "fsm", "id": "resource", "title": "資源的存在狀態（20 §4 軟刪除裡唯一有順序的部分）", "initial": "absent",
+	"states": {
+		"absent": { "title": "還不存在", "on": { "create": "live" } },
+		"live": { "title": "存在", "on": { "write": "live", "rename": "live", "softDelete": "softDeleted" } },
+		"softDeleted": { "title": "已軟刪除", "on": { "restore": "live" } }
+	},
+	"assertions": {
+		"deleteIsReversible": { "kind": "recoverability", "when": { "kind": "state", "is": "softDeleted" }, "assert": { "kind": "state", "is": "live" }, "within": 1 },
+		"deletedIsNotWritable": { "kind": "invariant", "when": { "kind": "state", "is": "softDeleted" }, "assert": { "kind": "not", "of": { "kind": "enabled", "event": "write" } } }
+	}
+}

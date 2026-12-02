@@ -1,0 +1,325 @@
+{
+	"file": "slice-a/03-refined-literal.model.json",
+	"valid": true,
+	"diagnostics": [
+		{
+			"severity": "warning",
+			"code": "DEAD_END_STATE",
+			"path": "defs/sync",
+			"message": "Reachable non-final snapshot has no enabled event."
+		},
+		{
+			"severity": "warning",
+			"code": "DEAD_END_STATE",
+			"path": "",
+			"message": "Reachable non-final snapshot has no enabled event."
+		}
+	],
+	"reachableStates": "20",
+	"reachableTransitions": 37,
+	"finalStates": [
+		"lifecycle=abandoned merge=idle sync=inSync",
+		"lifecycle=abandoned merge=idle sync=conflicted",
+		"lifecycle=merged merge=done sync=inSync",
+		"lifecycle=merged merge=done sync=conflicted"
+	],
+	"deadEnds": [
+		"lifecycle=open merge=idle sync=conflicted"
+	],
+	"table": [
+		{
+			"state": "lifecycle=open merge=idle sync=inSync",
+			"enabled": [
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"write"
+			]
+		},
+		{
+			"state": "lifecycle=open merge=idle sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "lifecycle=writing merge=idle sync=inSync",
+			"enabled": [
+				"submit",
+				"targetAdvancedClean",
+				"targetAdvancedConflict",
+				"write"
+			]
+		},
+		{
+			"state": "lifecycle=inReview merge=idle sync=inSync",
+			"enabled": [
+				"abandon",
+				"approveAndMerge",
+				"targetAdvancedClean",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=writing merge=idle sync=conflicted",
+			"enabled": [
+				"submit"
+			]
+		},
+		{
+			"state": "lifecycle=abandoned merge=idle sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "lifecycle=merging merge=fetching sync=inSync",
+			"enabled": [
+				"fetched",
+				"targetAdvancedClean",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=inReview merge=idle sync=conflicted",
+			"enabled": [
+				"abandon",
+				"approveAndMerge"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=syncing sync=inSync",
+			"enabled": [
+				"syncClean",
+				"syncConflict",
+				"targetAdvancedClean",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=fetching sync=conflicted",
+			"enabled": [
+				"fetched"
+			]
+		},
+		{
+			"state": "lifecycle=abandoned merge=idle sync=conflicted",
+			"enabled": []
+		},
+		{
+			"state": "lifecycle=merging merge=checking sync=inSync",
+			"enabled": [
+				"checksPass",
+				"targetAdvancedClean",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=syncing sync=conflicted",
+			"enabled": [
+				"syncClean"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=committing sync=inSync",
+			"enabled": [
+				"committed",
+				"targetAdvancedClean",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=checking sync=conflicted",
+			"enabled": [
+				"checksPass"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=pushing sync=inSync",
+			"enabled": [
+				"pushAccepted",
+				"pushRejected",
+				"targetAdvancedClean",
+				"targetAdvancedConflict"
+			]
+		},
+		{
+			"state": "lifecycle=merging merge=committing sync=conflicted",
+			"enabled": [
+				"committed"
+			]
+		},
+		{
+			"state": "lifecycle=merged merge=done sync=inSync",
+			"enabled": []
+		},
+		{
+			"state": "lifecycle=merging merge=pushing sync=conflicted",
+			"enabled": [
+				"pushAccepted",
+				"pushRejected"
+			]
+		},
+		{
+			"state": "lifecycle=merged merge=done sync=conflicted",
+			"enabled": []
+		}
+	],
+	"cells": {
+		"total": 260,
+		"enabled": 37,
+		"disabled": 223
+	},
+	"assertions": {
+		"status": "fail",
+		"results": [
+			{
+				"path": [
+					"assertions",
+					"canAbandonAnytime"
+				],
+				"kind": "invariant",
+				"status": "fail",
+				"witness": {
+					"events": [],
+					"snapshot": {
+						"lifecycle": "open",
+						"merge": "idle",
+						"sync": "inSync"
+					}
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"canAlwaysFinish"
+				],
+				"kind": "recoverability",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"targetAdvancedConflict"
+					],
+					"snapshot": {
+						"lifecycle": "open",
+						"merge": "idle",
+						"sync": "conflicted"
+					},
+					"minimumSteps": null
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"conflictBlocksWrite"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"conflictCanBeResolved"
+				],
+				"kind": "recoverability",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"targetAdvancedConflict"
+					],
+					"snapshot": {
+						"lifecycle": "open",
+						"merge": "idle",
+						"sync": "conflicted"
+					},
+					"minimumSteps": null
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"mergeAttemptTerminates"
+				],
+				"kind": "response",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"write",
+						"submit",
+						"approveAndMerge"
+					],
+					"snapshot": {
+						"lifecycle": "merging",
+						"merge": "fetching",
+						"sync": "inSync"
+					},
+					"continuation": [
+						"fetched",
+						"syncClean",
+						"checksPass",
+						"committed",
+						"pushRejected",
+						"fetched",
+						"syncClean",
+						"checksPass",
+						"committed",
+						"pushRejected",
+						"fetched",
+						"syncClean"
+					],
+					"target": {
+						"lifecycle": "merging",
+						"merge": "checking",
+						"sync": "inSync"
+					},
+					"reason": "deadline"
+				}
+			},
+			{
+				"path": [
+					"assertions",
+					"mergeNeverStuck"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"mergedMeansAttemptDone"
+				],
+				"kind": "invariant",
+				"status": "pass",
+				"applicability": "matched"
+			},
+			{
+				"path": [
+					"assertions",
+					"neverMergedWhileConflicted"
+				],
+				"kind": "invariant",
+				"status": "fail",
+				"witness": {
+					"events": [
+						"write",
+						"submit",
+						"approveAndMerge",
+						"fetched",
+						"syncClean",
+						"checksPass",
+						"committed",
+						"targetAdvancedConflict",
+						"pushAccepted"
+					],
+					"snapshot": {
+						"lifecycle": "merged",
+						"merge": "done",
+						"sync": "conflicted"
+					}
+				}
+			}
+		],
+		"statistics": {
+			"work": 9694,
+			"exploredSnapshots": 141,
+			"exploredTransitions": 258
+		}
+	}
+}

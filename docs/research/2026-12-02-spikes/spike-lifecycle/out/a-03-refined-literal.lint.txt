@@ -1,0 +1,8 @@
+single-exit  changeSet/defs/lifecycle/open  只能經由 write 離開 → writing
+single-exit  changeSet/defs/lifecycle/writing  只能經由 submit 離開 → inReview
+single-exit  changeSet/defs/sync/inSync  只能經由 conflictFound 離開 → conflicted
+no-exit      changeSet/defs/sync/conflicted  沒有離開的事件
+single-exit  changeSet/defs/mergeAttempt/idle  只能經由 start 離開 → fetching
+single-exit  changeSet/defs/mergeAttempt/fetching  只能經由 fetched 離開 → syncing
+single-exit  changeSet/defs/mergeAttempt/checking  只能經由 checksPass 離開 → committing
+single-exit  changeSet/defs/mergeAttempt/committing  只能經由 committed 離開 → pushing

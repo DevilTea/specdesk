@@ -43,6 +43,7 @@
 └── i18n/<字典 id>/                  # 具名字典的設定和各 Locale 的內容（D53）
 ```
 
+- Lifecycle 放在 `semantic/lifecycles/<id>.json`，每個 Lifecycle 一個檔案；決策表是 Rule、Clause 的內容，跟著 Feature、Contract 的檔案存放〔共識：D250〕（D231、D235，見 [11](../domains/11-semantic-spec.md) §7、§8）。
 - 渲染證據是衍生資料，不進 Git（D61）；快取放在服務的資料目錄，每個專案一個子目錄（D134）。
 - `workspace.json` 的 Workspace 設定也包括分支政策（D83）、能否核准自己的變更（D23）和核准規則（D124）。
 
@@ -68,6 +69,7 @@
   - Locale 的 BCP 47 標籤；
   - Widget ID（View 內唯一）；
   - API 的 `operationId`（D79）。
+  - Lifecycle 的 member、狀態和事件名稱〔共識：D250〕：錨點、決策表的條件、Scenario 的 `eventPath`、衍生的 Gherkin 和產品測試都用它們（D231、D235）。寫法是英文識別名稱（小寫開頭的 camelCase），中文放在 title 和敘述欄位。不重複的範圍分三種：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間；不同範圍可以同名（見 [11](../domains/11-semantic-spec.md) §7.2）。試作的資料裡有不符合 camelCase 的名稱（例如專案模型的 `allow_*` 事件），當 fixture 時要改名。修改模型可以刪掉還被引用的名稱，引用照 D110 處理（[11](../domains/11-semantic-spec.md) §7.3）。改名用 merifold 0.2.0 的 `renameConfig`，加上 specdesk 在同一個交易裡更新所有引用（D234，見 [11](../domains/11-semantic-spec.md) §7.6）。
   - ~~Variant 名稱~~：Variant 改用內部 ID，名稱可以自由修改（D108）。
 - **Design System 套件宣告的名稱**（widget 類型、viewport、主題）由外部套件定義，specdesk 改不了；切換版本時靠影響分析找出受影響的地方（見 [13](../domains/13-design-system.md) §6）。
 - 證據和 Design System 套件用 sha256 識別。
@@ -128,6 +130,8 @@
   - 同一個 ID 可以替換內容（沿用 uiux 的 `replaceAsset`），例如換掉 logo，所有引用它的畫面一起更新。
   - 替換後，引用它的資源算受影響（D147，見 [21](21-relations.md) §5），照影響確認串處理（[27](27-review.md) §3.1）；Asset 本身不另外套用核准規則。
 - **沒有引用的 Asset**〔共識：D115〕：不自動清理。Workbench 列出沒有任何資源引用的 Asset，刪除走軟刪除（D58）；永久清除和其他資源一樣第一版不做（D97，見 [backlog](../backlog.md)）。
+- **只改 Asset 的變更集**〔共識：D249〕：Asset 的檔案需要 0 位核准（N = 0），所以只上傳或替換 Asset 的變更集不必核准，但 merge 仍然要「merge 變更集」權限；引用 Asset 的節點照常需要核准。這是 [22](22-access-approval.md) §2.1「對不到分類的檔案沒有人能核准」的例外。
+- **Asset 的大小和存放**〔共識：D249〕：Asset 是二進位檔，放在 Git 的 `assets/<id>/` 底下。單一檔案的大小上限是平台設定，超過時拒絕上傳；第一版不用 Git LFS。
 
 ## 9. 問題紀錄
 

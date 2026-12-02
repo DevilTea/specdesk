@@ -1,0 +1,118 @@
+# 專案狀態 × 操作（29 §8、D197）
+hit policy=unique；組合 204，不可能 34，可能 170
+domain 錯誤 0 []
+缺口（沒有規則回答）19
+  read: setup=uninitialized,cred=valid,arch=active
+  comment: setup=uninitialized,cred=valid,arch=active
+  finalizeThread: setup=uninitialized,cred=valid,arch=active
+  createBranch: setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=failed,arch=active
+  createReleaseTag: setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=failed,arch=active
+  readHandoff: setup=uninitialized,cred=valid,arch=active
+  deliverHandoff: setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=valid,arch=archived | setup=uninitialized,cred=failed,arch=active | setup=uninitialized,cred=failed,arch=archived
+  grantAccess: setup=configuring,cred=valid,arch=active | setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=failed,arch=active
+  reduceAccess: setup=configuring,cred=valid,arch=active | setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=failed,arch=active
+  changeG0Settings: setup=uninitialized,cred=valid,arch=active
+一致的重疊 29；矛盾的重疊 48
+  op=read setup=configuring cred=valid arch=archived: read@configuring→no vs read@archived→yes
+  op=writeContent setup=normal cred=valid arch=archived: writeContent@normal→yes vs writeContent@archived→no
+  op=writeContent setup=normal cred=failed arch=active: writeContent@normal→yes vs writeContent@failed→no
+  op=writeContent setup=normal cred=failed arch=archived: writeContent@normal→yes vs writeContent@failed→no vs writeContent@archived→no
+  op=writeWorkspaceConfig setup=uninitialized cred=valid arch=archived: writeWorkspaceConfig@uninitialized→yes vs writeWorkspaceConfig@archived→no
+  op=writeWorkspaceConfig setup=uninitialized cred=failed arch=active: writeWorkspaceConfig@uninitialized→yes vs writeWorkspaceConfig@failed→no
+  op=writeWorkspaceConfig setup=uninitialized cred=failed arch=archived: writeWorkspaceConfig@uninitialized→yes vs writeWorkspaceConfig@failed→no vs writeWorkspaceConfig@archived→no
+  op=writeWorkspaceConfig setup=normal cred=valid arch=archived: writeWorkspaceConfig@normal→yes vs writeWorkspaceConfig@archived→no
+  op=writeWorkspaceConfig setup=normal cred=failed arch=active: writeWorkspaceConfig@normal→yes vs writeWorkspaceConfig@failed→no
+  op=writeWorkspaceConfig setup=normal cred=failed arch=archived: writeWorkspaceConfig@normal→yes vs writeWorkspaceConfig@failed→no vs writeWorkspaceConfig@archived→no
+  op=comment setup=normal cred=valid arch=archived: comment@normal→yes vs comment@archived→no
+  op=comment setup=normal cred=failed arch=active: comment@normal→yes vs comment@failed→no
+  op=comment setup=normal cred=failed arch=archived: comment@normal→yes vs comment@failed→no vs comment@archived→no
+  op=approve setup=uninitialized cred=valid arch=archived: approve@uninitialized→yes vs approve@archived→no
+  op=approve setup=uninitialized cred=failed arch=active: approve@uninitialized→yes vs approve@failed→no
+  op=approve setup=uninitialized cred=failed arch=archived: approve@uninitialized→yes vs approve@failed→no vs approve@archived→no
+  op=approve setup=normal cred=valid arch=archived: approve@normal→yes vs approve@archived→no
+  op=approve setup=normal cred=failed arch=active: approve@normal→yes vs approve@failed→no
+  op=approve setup=normal cred=failed arch=archived: approve@normal→yes vs approve@failed→no vs approve@archived→no
+  op=finalizeThread setup=normal cred=valid arch=archived: finalizeThread@normal→yes vs finalizeThread@archived→no
+  op=finalizeThread setup=normal cred=failed arch=active: finalizeThread@normal→yes vs finalizeThread@failed→no
+  op=finalizeThread setup=normal cred=failed arch=archived: finalizeThread@normal→yes vs finalizeThread@failed→no vs finalizeThread@archived→no
+  op=mergeChangeSet setup=uninitialized cred=valid arch=archived: mergeChangeSet@uninitialized→yes vs mergeChangeSet@archived→no
+  op=mergeChangeSet setup=uninitialized cred=failed arch=active: mergeChangeSet@uninitialized→yes vs mergeChangeSet@failed→no
+  op=mergeChangeSet setup=uninitialized cred=failed arch=archived: mergeChangeSet@uninitialized→yes vs mergeChangeSet@failed→no vs mergeChangeSet@archived→no
+  op=mergeChangeSet setup=normal cred=valid arch=archived: mergeChangeSet@normal→yes vs mergeChangeSet@archived→no
+  op=mergeChangeSet setup=normal cred=failed arch=active: mergeChangeSet@normal→yes vs mergeChangeSet@failed→no
+  op=mergeChangeSet setup=normal cred=failed arch=archived: mergeChangeSet@normal→yes vs mergeChangeSet@failed→no vs mergeChangeSet@archived→no
+  op=branchMerge setup=normal cred=valid arch=archived: branchMerge@normal→yes vs branchMerge@archived→no
+  op=branchMerge setup=normal cred=failed arch=active: branchMerge@normal→yes vs branchMerge@failed→no
+  op=branchMerge setup=normal cred=failed arch=archived: branchMerge@normal→yes vs branchMerge@failed→no vs branchMerge@archived→no
+  op=createBranch setup=normal cred=valid arch=archived: createBranch@normal→yes vs createBranch@archived→no
+  op=createBranch setup=normal cred=failed arch=archived: createBranch@normal→yes vs createBranch@archived→no
+  op=createReleaseTag setup=normal cred=valid arch=archived: createReleaseTag@normal→yes vs createReleaseTag@archived→no
+  op=createReleaseTag setup=normal cred=failed arch=archived: createReleaseTag@normal→yes vs createReleaseTag@archived→no
+  op=readHandoff setup=configuring cred=valid arch=archived: readHandoff@configuring→no vs readHandoff@archived→yes
+  op=grantAccess setup=normal cred=valid arch=archived: grantAccess@normal→yes vs grantAccess@archived→no
+  op=grantAccess setup=normal cred=failed arch=archived: grantAccess@normal→yes vs grantAccess@archived→no
+  op=changeG0Settings setup=configuring cred=valid arch=archived: changeG0Settings@configuring→yes vs changeG0Settings@archived→no
+  op=changeG0Settings setup=uninitialized cred=failed arch=archived: changeG0Settings@failed→yes vs changeG0Settings@archived→no
+  …另外 8 個
+到不了的規則 0 []
+在這個 hit policy 下從不生效的規則 0 []
+
+# 專案狀態 × 操作（29 §8、D197）
+hit policy=deny-overrides；組合 204，不可能 34，可能 170
+domain 錯誤 0 []
+缺口（沒有規則回答）19
+  read: setup=uninitialized,cred=valid,arch=active
+  comment: setup=uninitialized,cred=valid,arch=active
+  finalizeThread: setup=uninitialized,cred=valid,arch=active
+  createBranch: setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=failed,arch=active
+  createReleaseTag: setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=failed,arch=active
+  readHandoff: setup=uninitialized,cred=valid,arch=active
+  deliverHandoff: setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=valid,arch=archived | setup=uninitialized,cred=failed,arch=active | setup=uninitialized,cred=failed,arch=archived
+  grantAccess: setup=configuring,cred=valid,arch=active | setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=failed,arch=active
+  reduceAccess: setup=configuring,cred=valid,arch=active | setup=uninitialized,cred=valid,arch=active | setup=uninitialized,cred=failed,arch=active
+  changeG0Settings: setup=uninitialized,cred=valid,arch=active
+一致的重疊 29；矛盾的重疊 48
+  op=read setup=configuring cred=valid arch=archived: read@configuring→no vs read@archived→yes
+  op=writeContent setup=normal cred=valid arch=archived: writeContent@normal→yes vs writeContent@archived→no
+  op=writeContent setup=normal cred=failed arch=active: writeContent@normal→yes vs writeContent@failed→no
+  op=writeContent setup=normal cred=failed arch=archived: writeContent@normal→yes vs writeContent@failed→no vs writeContent@archived→no
+  op=writeWorkspaceConfig setup=uninitialized cred=valid arch=archived: writeWorkspaceConfig@uninitialized→yes vs writeWorkspaceConfig@archived→no
+  op=writeWorkspaceConfig setup=uninitialized cred=failed arch=active: writeWorkspaceConfig@uninitialized→yes vs writeWorkspaceConfig@failed→no
+  op=writeWorkspaceConfig setup=uninitialized cred=failed arch=archived: writeWorkspaceConfig@uninitialized→yes vs writeWorkspaceConfig@failed→no vs writeWorkspaceConfig@archived→no
+  op=writeWorkspaceConfig setup=normal cred=valid arch=archived: writeWorkspaceConfig@normal→yes vs writeWorkspaceConfig@archived→no
+  op=writeWorkspaceConfig setup=normal cred=failed arch=active: writeWorkspaceConfig@normal→yes vs writeWorkspaceConfig@failed→no
+  op=writeWorkspaceConfig setup=normal cred=failed arch=archived: writeWorkspaceConfig@normal→yes vs writeWorkspaceConfig@failed→no vs writeWorkspaceConfig@archived→no
+  op=comment setup=normal cred=valid arch=archived: comment@normal→yes vs comment@archived→no
+  op=comment setup=normal cred=failed arch=active: comment@normal→yes vs comment@failed→no
+  op=comment setup=normal cred=failed arch=archived: comment@normal→yes vs comment@failed→no vs comment@archived→no
+  op=approve setup=uninitialized cred=valid arch=archived: approve@uninitialized→yes vs approve@archived→no
+  op=approve setup=uninitialized cred=failed arch=active: approve@uninitialized→yes vs approve@failed→no
+  op=approve setup=uninitialized cred=failed arch=archived: approve@uninitialized→yes vs approve@failed→no vs approve@archived→no
+  op=approve setup=normal cred=valid arch=archived: approve@normal→yes vs approve@archived→no
+  op=approve setup=normal cred=failed arch=active: approve@normal→yes vs approve@failed→no
+  op=approve setup=normal cred=failed arch=archived: approve@normal→yes vs approve@failed→no vs approve@archived→no
+  op=finalizeThread setup=normal cred=valid arch=archived: finalizeThread@normal→yes vs finalizeThread@archived→no
+  op=finalizeThread setup=normal cred=failed arch=active: finalizeThread@normal→yes vs finalizeThread@failed→no
+  op=finalizeThread setup=normal cred=failed arch=archived: finalizeThread@normal→yes vs finalizeThread@failed→no vs finalizeThread@archived→no
+  op=mergeChangeSet setup=uninitialized cred=valid arch=archived: mergeChangeSet@uninitialized→yes vs mergeChangeSet@archived→no
+  op=mergeChangeSet setup=uninitialized cred=failed arch=active: mergeChangeSet@uninitialized→yes vs mergeChangeSet@failed→no
+  op=mergeChangeSet setup=uninitialized cred=failed arch=archived: mergeChangeSet@uninitialized→yes vs mergeChangeSet@failed→no vs mergeChangeSet@archived→no
+  op=mergeChangeSet setup=normal cred=valid arch=archived: mergeChangeSet@normal→yes vs mergeChangeSet@archived→no
+  op=mergeChangeSet setup=normal cred=failed arch=active: mergeChangeSet@normal→yes vs mergeChangeSet@failed→no
+  op=mergeChangeSet setup=normal cred=failed arch=archived: mergeChangeSet@normal→yes vs mergeChangeSet@failed→no vs mergeChangeSet@archived→no
+  op=branchMerge setup=normal cred=valid arch=archived: branchMerge@normal→yes vs branchMerge@archived→no
+  op=branchMerge setup=normal cred=failed arch=active: branchMerge@normal→yes vs branchMerge@failed→no
+  op=branchMerge setup=normal cred=failed arch=archived: branchMerge@normal→yes vs branchMerge@failed→no vs branchMerge@archived→no
+  op=createBranch setup=normal cred=valid arch=archived: createBranch@normal→yes vs createBranch@archived→no
+  op=createBranch setup=normal cred=failed arch=archived: createBranch@normal→yes vs createBranch@archived→no
+  op=createReleaseTag setup=normal cred=valid arch=archived: createReleaseTag@normal→yes vs createReleaseTag@archived→no
+  op=createReleaseTag setup=normal cred=failed arch=archived: createReleaseTag@normal→yes vs createReleaseTag@archived→no
+  op=readHandoff setup=configuring cred=valid arch=archived: readHandoff@configuring→no vs readHandoff@archived→yes
+  op=grantAccess setup=normal cred=valid arch=archived: grantAccess@normal→yes vs grantAccess@archived→no
+  op=grantAccess setup=normal cred=failed arch=archived: grantAccess@normal→yes vs grantAccess@archived→no
+  op=changeG0Settings setup=configuring cred=valid arch=archived: changeG0Settings@configuring→yes vs changeG0Settings@archived→no
+  op=changeG0Settings setup=uninitialized cred=failed arch=archived: changeG0Settings@failed→yes vs changeG0Settings@archived→no
+  …另外 8 個
+到不了的規則 0 []
+在這個 hit policy 下從不生效的規則 0 []
+

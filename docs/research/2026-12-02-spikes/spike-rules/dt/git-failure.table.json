@@ -1,0 +1,28 @@
+{
+	"$comment": "fetch／push 失敗的分類（D119、D183、D201、D202、D215、D227；23 §5 第 2.5、5 點，23 §7）。同時當成 Lifecycle project 的條件事件 credentialsFailed 的 condition Rule（D232）：guard = projectEvent 是 credentialsFailed。refLocked、staleLease 故意不寫規則，讓檢查器找出來。",
+	"id": "git-failure", "title": "fetch／push 失敗的分類（D183、D202、D227）",
+	"hitPolicy": "unique", "groupGapsBy": "signal",
+	"conditions": [
+		{ "name": "gitOp", "domain": ["fetch", "push"] },
+		{ "name": "signal", "domain": ["nonFastForward", "staleLease", "refLocked", "protectedBranch", "authOkNoWrite", "authRejected", "repoNotFound", "hostKeyChanged", "credDecryptFailed", "transientNetwork", "localOwnership"] }
+	],
+	"outputs": [
+		{ "name": "projectEvent", "domain": ["credentialsFailed", "none"] },
+		{ "name": "action", "domain": ["retryFromSync", "stopWithDiagnostic", "suspendWrites", "logAndRetry", "resultUnknown", "logAndFlag"] }
+	],
+	"infeasible": [
+		{ "when": { "gitOp": "fetch", "signal": ["nonFastForward", "staleLease", "refLocked", "protectedBranch", "authOkNoWrite"] }, "why": "只有 push 會被這些理由拒絕" }
+	],
+	"rules": [
+		{ "id": "R1-nonff", "when": { "gitOp": "push", "signal": "nonFastForward" }, "then": { "projectEvent": "none", "action": "retryFromSync" }, "source": "23 §5 第 2.5 點（D183）：重新 fetch、從步驟 2 再做，有次數上限" },
+		{ "id": "R2-protected", "when": { "gitOp": "push", "signal": "protectedBranch" }, "then": { "projectEvent": "none", "action": "stopWithDiagnostic" }, "source": "D183：權限或分支保護造成的拒絕，停止、回傳診斷、不重試" },
+		{ "id": "R3-nowrite", "when": { "gitOp": "push", "signal": "authOkNoWrite" }, "then": { "projectEvent": "none", "action": "stopWithDiagnostic" }, "source": "D227：認證通過但沒有寫入權限，算 D183 的權限拒絕，專案不進入認證失效" },
+		{ "id": "R4-auth", "when": { "signal": "authRejected" }, "then": { "projectEvent": "credentialsFailed", "action": "suspendWrites" }, "source": "D119；23 §7：fetch 或 push 因為認證失敗" },
+		{ "id": "R5-404", "when": { "signal": "repoNotFound" }, "then": { "projectEvent": "credentialsFailed", "action": "suspendWrites" }, "source": "D202：已經 clone 的專案找不到 repo 也算認證失效" },
+		{ "id": "R6-hostkey", "when": { "signal": "hostKeyChanged" }, "then": { "projectEvent": "credentialsFailed", "action": "suspendWrites" }, "source": "D201、D202：主機金鑰改變時停止連線、進入認證失效" },
+		{ "id": "R7-decrypt", "when": { "signal": "credDecryptFailed" }, "then": { "projectEvent": "credentialsFailed", "action": "suspendWrites" }, "source": "23 §7〔推得：D119、D187〕：資料庫裡的認證解不開" },
+		{ "id": "R8-transient", "when": { "signal": "transientNetwork" }, "then": { "projectEvent": "none", "action": "logAndRetry" }, "source": "D202：網路斷線這類暫時性錯誤只記錄、繼續重試" },
+		{ "id": "R9-push-unknown", "when": { "gitOp": "push", "signal": "transientNetwork" }, "then": { "projectEvent": "none", "action": "resultUnknown" }, "source": "23 §5 第 5 點〔推得：D183〕：push 有沒有落地以遠端是否含有記下的 commit 為準，目標分支還是 base 時結果不明、紀錄保留、重按 merge 再推同一個 commit（推論：連線中斷落在這一條）" },
+		{ "id": "R10-owner", "when": { "signal": "localOwnership" }, "then": { "projectEvent": "none", "action": "logAndFlag" }, "source": "D215：dubious ownership 當成本機設定錯誤，只記錄並標出，不重新 clone" }
+	]
+}

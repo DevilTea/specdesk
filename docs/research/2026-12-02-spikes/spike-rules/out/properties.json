@@ -1,0 +1,68 @@
+{
+ "seed": 20261202,
+ "results": [
+  {
+   "name": "P1a round-trip：parse(bytes(v)) 等於 v",
+   "clause": "D59",
+   "ok": true,
+   "numRuns": 500,
+   "counterexample": null
+  },
+  {
+   "name": "P1b 冪等：bytes(parse(bytes(v))) == bytes(v)",
+   "clause": "D59",
+   "ok": true,
+   "numRuns": 500,
+   "counterexample": null
+  },
+  {
+   "name": "P1c 和 key 的插入順序無關",
+   "clause": "D59「key 固定排序」",
+   "ok": true,
+   "numRuns": 500,
+   "counterexample": null
+  },
+  {
+   "name": "P1d pretty-printed：除了最外層，每一行用兩個空白的倍數縮排、沒有行尾空白",
+   "clause": "D59",
+   "ok": true,
+   "numRuns": 500,
+   "counterexample": null
+  },
+  {
+   "name": "P2a 實作接受 ⇔ RFC 文字的 predicate（原始字串）",
+   "clause": "D196",
+   "ok": false,
+   "numRuns": 4,
+   "counterexample": "[\"a00a0a0a-0a00-4aaa-8aa0-a00000aaaaaa\"]"
+  },
+  {
+   "name": "P2b 實作接受 ⇔ RFC predicate（先 trim）",
+   "clause": "D196",
+   "ok": false,
+   "numRuns": 4,
+   "counterexample": "[\"a00a0a0a-0a00-4aaa-8aa0-a00000aaaaaa\"]"
+  },
+  {
+   "name": "P2c 正規化冪等：normalizeSlug(normalizeSlug(s)) == normalizeSlug(s)",
+   "clause": "D196",
+   "ok": true,
+   "numRuns": 2000,
+   "counterexample": null
+  },
+  {
+   "name": "P2d 實作接受 ⇔ 讀法 B（原始字串）",
+   "clause": "D196",
+   "ok": false,
+   "numRuns": 12,
+   "counterexample": "[\" a\"]"
+  },
+  {
+   "name": "P2e 實作接受 ⇔ 讀法 B（先 trim）",
+   "clause": "D196",
+   "ok": true,
+   "numRuns": 2000,
+   "counterexample": null
+  }
+ ]
+}

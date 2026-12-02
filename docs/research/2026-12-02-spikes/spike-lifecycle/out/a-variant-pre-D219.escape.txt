@@ -1,0 +1,3 @@
+可達狀態 50；只靠使用者的無條件事件到不了 final 的：14（其中不是過渡步驟的：2）
+  STUCK approval=satisfied claim=clear lifecycle=open merge=unknown review=reviewable sync=inSync
+  STUCK approval=satisfied claim=claimed lifecycle=open merge=unknown review=reviewable sync=inSync
