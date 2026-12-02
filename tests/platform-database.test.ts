@@ -16,7 +16,7 @@ import { checkSqliteParameters, DatabaseError, openDatabase, scrubDatabaseSecret
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest, readSchemaState } from '../src/platform/database/migrator'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
-import { createTestDatabase, TEST_DATABASE_URL, type TestDatabaseTarget } from './support/database'
+import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_URL, type TestDatabaseTarget } from './support/database'
 import { freePort } from './support/workbench-server'
 
 // 驗收依據：29 §5、D120（沒有設定 SPECDESK_DATABASE_URL 時用資料目錄裡的 SQLite；設定時用 PostgreSQL）、
@@ -57,7 +57,7 @@ async function pragma(database: PlatformDatabase, name: string): Promise<unknown
 	return Object.values(rows[0] ?? {})[0]
 }
 
-describe('SQLite', () => {
+describe.runIf(RUNS_SQLITE)('SQLite', () => {
 	it('defaults to specdesk.sqlite in the data directory, created private', async () => {
 		const home = temporaryHome()
 		const config = configFor({ SPECDESK_HOME: home })
@@ -186,7 +186,7 @@ describe('PostgreSQL connections', () => {
 	}, 20_000)
 })
 
-describe('health', () => {
+describe.runIf(RUNS_SQLITE)('health', () => {
 	function healthApp() {
 		const app = createApp()
 		const router = createRouter()
@@ -229,7 +229,7 @@ describe('health', () => {
 })
 
 describe('PostgreSQL secrets', () => {
-	it('keeps the URL and password out of a connection error', async () => {
+	it.runIf(RUNS_SQLITE)('keeps the URL and password out of a connection error', async () => {
 		const port = await freePort()
 		const url = `postgres://specdesk:${PASSWORD}@127.0.0.1:${port}/specdesk?application_name=x&password=${PASSWORD}`
 		const config = configFor({ SPECDESK_HOME: temporaryHome(), SPECDESK_DATABASE_URL: url })
@@ -245,7 +245,7 @@ describe('PostgreSQL secrets', () => {
 		}
 	})
 
-	it('scrubs the URL and its user:password@ part from text', () => {
+	it.runIf(RUNS_SQLITE)('scrubs the URL and its user:password@ part from text', () => {
 		const url = `postgres://specdesk:${PASSWORD}@db.example:5432/specdesk`
 		expect(scrubDatabaseSecrets(`failed: ${url} and specdesk:${PASSWORD}@db.example`, url)).toBe('failed: <redacted> and <redacted>@db.example')
 	})
@@ -261,7 +261,7 @@ describe('PostgreSQL secrets', () => {
 	})
 })
 
-describe('packaged CLI bundling', () => {
+describe.runIf(RUNS_SQLITE)('packaged CLI bundling', () => {
 	// CLI 把 `src/` 打包成 ESM 再載入（`bin/bundle.mjs`）。打包進去的 pg 是 CommonJS，沒有補上 require 的話，
 	// 一用到 PostgreSQL 就會失敗（Dynamic require of "events" is not supported）。在另一個 Node.js 程序裡
 	// 執行，和實際的 CLI 一樣，不經過 Vitest 的模組載入。
@@ -325,7 +325,7 @@ async function runServer(env: Record<string, string>): Promise<ServerRun> {
 }
 
 describe('server startup', () => {
-	it('opens the SQLite database in SPECDESK_HOME, migrates it and closes it on shutdown', async () => {
+	it.runIf(RUNS_SQLITE)('opens the SQLite database in SPECDESK_HOME, migrates it and closes it on shutdown', async () => {
 		const home = temporaryHome()
 		const run = await runServer({ SPECDESK_HOME: home })
 		const path = join(home, DEFAULT_SQLITE_FILE_NAME)
@@ -337,7 +337,7 @@ describe('server startup', () => {
 		expect((await readSchemaState(database)).version).toBe(PLATFORM_MIGRATIONS.length)
 	}, 30_000)
 
-	it('refuses to start when the database has a migration newer than this specdesk knows', async () => {
+	it.runIf(RUNS_SQLITE)('refuses to start when the database has a migration newer than this specdesk knows', async () => {
 		const home = temporaryHome()
 		const database = await open(configFor({ SPECDESK_HOME: home }))
 		await migrateToLatest(database, PLATFORM_MIGRATIONS)
@@ -348,7 +348,7 @@ describe('server startup', () => {
 		expect(run.output).toContain(`schema version ${PLATFORM_MIGRATIONS.length + 1}, newer than this specdesk knows (version ${PLATFORM_MIGRATIONS.length})`)
 	}, 30_000)
 
-	it('refuses to start when PostgreSQL cannot be reached, without logging the URL or password', async () => {
+	it.runIf(RUNS_SQLITE)('refuses to start when PostgreSQL cannot be reached, without logging the URL or password', async () => {
 		const port = await freePort()
 		const url = `postgres://specdesk:${PASSWORD}@127.0.0.1:${port}/specdesk`
 		const run = await runServer({ SPECDESK_HOME: temporaryHome(), SPECDESK_DATABASE_URL: url })

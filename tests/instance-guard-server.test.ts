@@ -10,7 +10,7 @@ import { openDatabase, type PlatformDatabase } from '../src/platform/database/co
 import { INSTANCE_HOLDER_FILE, INSTANCE_LEASE_TABLE, readDatabaseLease, readInstanceHolder } from '../src/platform/instance-guard'
 import { withPlatformProjects } from '../src/cli/platform-database'
 import { createG0Project, type G0Project } from './support/g0'
-import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { makeDirectoryOutsideGit } from './support/git'
 import { freePort } from './support/workbench-server'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -112,7 +112,7 @@ afterAll(async () => {
 	for (const remote of remotes.splice(0)) await remote.dispose()
 })
 
-describe.skipIf(!existsSync(SERVER))('the instance guard on the packaged server', () => {
+describe.skipIf(!existsSync(SERVER) || !RUNS_SQLITE)('the instance guard on the packaged server', () => {
 	it('refuses a second server on the same data directory, naming the running one, which keeps serving', async () => {
 		const base = await makeBase()
 		const home = join(base, 'home')
@@ -176,7 +176,7 @@ describe.skipIf(!existsSync(SERVER))('the instance guard on the packaged server'
 	}, 60_000)
 })
 
-describe.skipIf(!existsSync(SERVER))('startup failures on the packaged server', () => {
+describe.skipIf(!existsSync(SERVER) || !RUNS_SQLITE)('startup failures on the packaged server', () => {
 	it('releases the lease it took when the migration refuses a newer database, so the next start is not held back by it', async () => {
 		const base = await makeBase()
 		const home = join(base, 'home')

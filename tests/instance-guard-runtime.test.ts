@@ -23,7 +23,7 @@ import {
 	startInstanceGuardRetrying,
 } from '../src/platform/instance-guard'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
-import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { makeDirectoryOutsideGit } from './support/git'
 
 /**
@@ -83,7 +83,7 @@ async function holdInChild(home: string): Promise<ChildProcess> {
 const neverLost = () => { throw new Error('the lease was unexpectedly lost') }
 
 describe('retrying while the previous holder shuts down (nuxt dev reloads)', () => {
-	it('takes the data directory once the previous holder releases it within the retry window', async () => {
+	it.runIf(RUNS_SQLITE)('takes the data directory once the previous holder releases it within the retry window', async () => {
 		const home = await makeHome()
 		const target = await createTestDatabase('sqlite')
 		targets.push(target)
@@ -96,7 +96,7 @@ describe('retrying while the previous holder shuts down (nuxt dev reloads)', () 
 		expect(holder.dataDirectory).toBe(home)
 	})
 
-	it('refuses with the usual message when the holder is still there after the retry window', async () => {
+	it.runIf(RUNS_SQLITE)('refuses with the usual message when the holder is still there after the retry window', async () => {
 		const home = await makeHome()
 		const target = await createTestDatabase('sqlite')
 		targets.push(target)
@@ -125,7 +125,7 @@ describe('retrying while the previous holder shuts down (nuxt dev reloads)', () 
 		expect(await readDatabaseLease(database)).toBeUndefined()
 	})
 
-	it('does not retry the lease outside nuxt dev', async () => {
+	it.runIf(RUNS_SQLITE)('does not retry the lease outside nuxt dev', async () => {
 		const home = await makeHome()
 		const target = await createTestDatabase('sqlite')
 		targets.push(target)
@@ -139,7 +139,7 @@ describe('retrying while the previous holder shuts down (nuxt dev reloads)', () 
 	})
 })
 
-describe('a database startup failure', () => {
+describe.runIf(RUNS_SQLITE)('a database startup failure', () => {
 	it('rejects instanceGuardReady() at once, so a project runtime waiting on it stops instead of hanging', async () => {
 		const home = await makeHome()
 		const target = await createTestDatabase('sqlite')

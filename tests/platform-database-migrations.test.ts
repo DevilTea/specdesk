@@ -12,7 +12,7 @@ import { DatabaseError, type PlatformDatabase } from '../src/platform/database/c
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest, readSchemaState, validateMigrations, type DatabaseMigration, type MigrationDatabase } from '../src/platform/database/migrator'
 import { closePlatformDatabase, getPlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
-import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 
 // 驗收依據：29 §5、D120（SQLite 和 PostgreSQL 跑同一套 migration；資料庫自己的 schema migration 和
 // Workspace 的 D62 無關；鎖由應用層管理）、D191（單一實例）和 P0-04 的工作項目：
@@ -42,7 +42,7 @@ async function tableExists(database: PlatformDatabase, table: string): Promise<b
 	}
 }
 
-describe('validateMigrations', () => {
+describe.runIf(RUNS_SQLITE)('validateMigrations', () => {
 	it('accepts the platform migrations', () => {
 		expect(() => validateMigrations(PLATFORM_MIGRATIONS)).not.toThrow()
 		expect(PLATFORM_MIGRATIONS[0]).toMatchObject({ version: 1, name: 'schema-migrations' })

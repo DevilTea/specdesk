@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 // 篩選到的測試檔，所以一個測試檔只要可能用到 PostgreSQL（引用 TEST_DATABASE_KINDS、TEST_DATABASE_URL，或用
 // 字面值 'sqlite' 以外的參數呼叫 createTestDatabase），路徑就必須符合 `test:postgres` 的篩選條件。否則它在 CI
 // 只會跑 SQLite，PostgreSQL 的覆蓋默默消失。
+// 反過來，篩選條件也不收用不到 PostgreSQL 的測試檔：那些測試在 check job 已經跑過，PostgreSQL job 再跑一次只是重複。
 
 const ROOT = join(import.meta.dirname, '..')
 
@@ -43,7 +44,13 @@ describe('PostgreSQL test coverage', () => {
 
 	it('runs every test file that can use PostgreSQL in test:postgres', () => {
 		const missing = databaseTests.filter(file => usesPostgres(readFileSync(join(ROOT, file), 'utf8')) && !filters.some(filter => file.includes(filter)))
-		expect(missing, `Move these files under the test:postgres filter (${filters.join(', ')}) or extend the filter in package.json`).toEqual([])
+		expect(missing, 'Add these files to the test:postgres filter in package.json').toEqual([])
+	})
+
+	it('runs no test file in test:postgres that cannot use PostgreSQL', () => {
+		const matched = files.filter(file => filters.some(filter => file.includes(filter)))
+		const extra = matched.filter(file => !usesPostgres(readFileSync(join(ROOT, file), 'utf8')))
+		expect(extra, 'These files only run on SQLite, which the check job already covers; narrow the test:postgres filter in package.json').toEqual([])
 	})
 
 	it('recognizes a test file that can use PostgreSQL', () => {
