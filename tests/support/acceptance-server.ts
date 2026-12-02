@@ -79,15 +79,26 @@ export async function startAcceptanceServer(target: TestDatabaseTarget): Promise
 		child = spawned
 		spawned.stdout!.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })
 		spawned.stderr!.setEncoding('utf8').on('data', (chunk: string) => { output += chunk })
-		await waitUntil(async () => {
-			if (exited(spawned)) throw new Error(`The acceptance server exited before it was ready (${spawned.exitCode ?? spawned.signalCode}).\n${output}`)
-			try {
-				return (await fetch(`${origin}/api/health`)).ok
+		try {
+			await waitUntil(async () => {
+				if (exited(spawned)) throw new Error(`The acceptance server exited before it was ready (${spawned.exitCode ?? spawned.signalCode}).\n${output}`)
+				try {
+					return (await fetch(`${origin}/api/health`)).ok
+				}
+				catch {
+					return false
+				}
+			}, READY_TIMEOUT_MS, `the acceptance server on ${origin}`)
+		}
+		catch (error) {
+			// 沒有在時間內回應：不留下還在跑的伺服器程序（它會一直占著資料目錄和租約），結束它、等它退出之後再回報。
+			if (!exited(spawned)) {
+				const done = waitExit(spawned)
+				spawned.kill('SIGKILL')
+				await done
 			}
-			catch {
-				return false
-			}
-		}, READY_TIMEOUT_MS, `the acceptance server on ${origin}`)
+			throw error instanceof Error ? new Error(`${error.message}\n${output}`, { cause: error }) : error
+		}
 	}
 
 	async function signal(name: NodeJS.Signals): Promise<void> {
@@ -160,7 +171,8 @@ export function httpClient(origin: string, credential: Readonly<{ cookie: string
 	}
 }
 
-export type SignedInAccount = Readonly<{ id: string; username: string; http: HttpClient }>
+/** 登入的帳號；`displayName` 是 trailer 裡寫的顯示名稱（22 §4.1）。 */
+export type SignedInAccount = Readonly<{ id: string; username: string; displayName: string; http: HttpClient }>
 
 /**
  * 照部署的人和使用者的做法建立帳號：CLI `specdesk account create`（第一位平台管理員也是這樣建立，D193）印出一次性的設定連結，
@@ -184,7 +196,7 @@ export async function createAccountWithCli(server: AcceptanceServer, username: s
 	const http = httpClient(server.origin, { cookie })
 	const session = await http('GET', '/api/session')
 	if (session.status !== 200 || typeof session.body.account?.id !== 'string') throw new Error(`The session of ${username} answered ${session.status}: ${JSON.stringify(session.body)}`)
-	return { id: session.body.account.id as string, username, http }
+	return { id: session.body.account.id as string, username, displayName: session.body.account.displayName as string, http }
 }
 
 /** Agent 的 MCP client（專案的端點，只接受 Bearer token，29 §3）。 */

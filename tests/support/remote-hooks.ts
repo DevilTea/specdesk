@@ -75,7 +75,7 @@ export async function installRemoteHook(remote: BareRepository, options: RemoteH
 		'while read old new ref; do',
 		`  if [ "$ref" = "${ref}" ]; then`,
 		`    echo "$new" >> "${pushes}"`,
-		...(options.reject ? [`    echo ${JSON.stringify(options.reject)} >&2`, '    status=1'] : []),
+		...(options.reject ? [`    printf '%s\\n' ${shellQuote(options.reject)} >&2`, '    status=1'] : []),
 		...pause,
 		'  fi',
 		'done',
@@ -107,6 +107,11 @@ export async function installRemoteHook(remote: BareRepository, options: RemoteH
 	}
 }
 
+/** shell 的單引號字串（裡面的單引號寫成 `'\''`），訊息照原樣印出。 */
+function shellQuote(text: string): string {
+	return `'${text.replaceAll('\'', `'\\''`)}'`
+}
+
 /** 輪詢到 `condition` 成立；超過 `timeoutMs` 就丟出錯誤。 */
 export async function waitUntil(condition: () => boolean | Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
 	const deadline = Date.now() + timeoutMs
@@ -119,7 +124,7 @@ export async function waitUntil(condition: () => boolean | Promise<boolean>, tim
 
 /** 命令列裡含有 `marker` 的程序（不含這次查詢自己）。 */
 export async function processesMentioning(marker: string): Promise<readonly Readonly<{ pid: number; command: string }>[]> {
-	const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=', '-o', 'args='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+	const { stdout } = await execFileAsync('ps', ['-ww', '-A', '-o', 'pid=', '-o', 'args='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
 	return stdout.split('\n').flatMap((line) => {
 		const match = /^\s*(\d+)\s+(.*)$/u.exec(line)
 		if (!match || !match[2]!.includes(marker) || Number(match[1]) === process.pid) return []

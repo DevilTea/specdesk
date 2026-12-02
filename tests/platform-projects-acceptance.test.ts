@@ -26,12 +26,19 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // - S5 push 被拒的兩種情況（23 §5 第 2 點、D183、D24、D206）：分支保護（pre-receive hook 拒絕）停止、不重試、回傳設定指引、記成
 //   退回、專案不變成認證失效；non-fast-forward（hook 停住第一次 push，期間推進一個外部 commit，租約真的過時）重新 fetch、同步、
 //   重試，結果疊在外部 commit 上。
-// - S6 崩潰復原（23 §5 第 5 點、D183、D216、D229）：push 落地前、push 落地後（資料庫還沒記下）、遠端稍後才套用，三個時間點都是
-//   hook 停住之後對伺服器程序 SIGKILL，再重新啟動；不會 merge 兩次，結果不明時寫入擋住，再按 merge 推同一個 commit。
+// - S6 崩潰復原（23 §5 第 5 點、D183、D219、D229）：三個時間點都是 hook 停住之後對伺服器程序 SIGKILL，再重新啟動；不會 merge 兩次。
+//   - push 前：push 已經送出、停在遠端的 pre-receive（還沒套用），伺服器被砍之後遠端拒絕。「記下 commit、還沒開始 git push」那一點
+//     由程序內的測試涵蓋（tests/platform-projects-merge.test.ts 的「a crash after recording the merge but before the push …」）。
+//   - push 後：遠端已經更新 ref、停在 post-receive，伺服器還沒記下結果。
+//   - 遠端稍後才套用：以重新啟動的伺服器第一次看遠端為準，重新啟動時那次 push 還停在 pre-receive，目標分支還是 base，結果不明、
+//     寫入擋住；之後遠端才套用，再按 merge（或下一次 fetch）確定成已 merge，不再 push。結果不明時放棄、之後才落地的情況照 D219。
 
 /** 整條 Git 流程加上伺服器重新啟動的測試給明確的 timeout：CI 比本機慢很多。 */
 const FLOW_MS = 120_000
-/** 寫入之後的遠端備份在打包後的伺服器固定延遲 10 秒（DEFAULT_BACKUP_DELAY_MS），等它的上限。 */
+/**
+ * 等遠端備份的上限。服務在變更集最後一次改變（開啟、寫入、標成可以審查等）之後延遲 DEFAULT_BACKUP_DELAY_MS（10 秒）才推備份，
+ * 每次改變都重新計時（D87：合併短時間內的多次寫入）；打包後的伺服器沒有設定可以調。
+ */
 const BACKUP_WAIT_MS = 40_000
 const TRAILER_SIGNATURE = /^Specdesk-Signature: v1\.[0-9a-f]{16}\.[\w-]{43}$/u
 
@@ -88,11 +95,20 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 
 	afterAll(async () => {
 		await server?.close()
+		// 被 SIGKILL 的伺服器留下的孤兒 git push、receive-pack 和 hook 都要已經結束（D229）：還在跑的話 quiesceRemote 強制結束它們，
+		// 這裡在清掉所有暫存目錄之後讓整組測試失敗。
+		const lingering: unknown[] = []
 		for (const remote of remotes.splice(0)) {
-			await quiesceRemote(remote)
+			try {
+				await quiesceRemote(remote, { timeoutMs: 10_000 })
+			}
+			catch (error) {
+				lingering.push(error)
+			}
 			await remote.dispose()
 		}
 		await target?.dispose()
+		expect(lingering).toEqual([])
 	}, FLOW_MS)
 
 	async function hook(remote: BareRepository, options: Parameters<typeof installRemoteHook>[1]): Promise<RemoteHook> {
@@ -235,14 +251,24 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		const paths = git(remote.path, 'diff', '--name-only', before, commit).trim().split('\n')
 		expect(paths).toContain('.specdesk/workspace.json')
 		expect(paths.every(path => path.startsWith('.specdesk/'))).toBe(true)
-		// trailer（22 §4.1）：作者是透過 Agent token 的專案管理、核准人以職責身分、執行 merge 的人；最後一行是服務的簽章（D216）。
+		// commit message（22 §4.1）：標題是變更集的標題，最後一段是 trailer，照固定的順序：格式版本、種類、變更集、目標分支、作者（透過
+		// Agent token 的專案管理）、核准人（以職責身分、對哪個分類）、執行 merge 的人，最後一行是服務的簽章（D216）。人都寫成顯示名稱
+		// 加 `<account:ID>`。git 自己也認得這一段是 trailer。
 		const message = git(remote.path, 'show', '-s', '--format=%B', commit).trimEnd().split('\n')
-		const trailers = message.slice(message.indexOf('Specdesk-Format: 1'))
-		expect(trailers.slice(0, 4)).toEqual(['Specdesk-Format: 1', 'Specdesk-Kind: change-set', `Specdesk-Change-Set: ${id}`, 'Specdesk-Target: main'])
-		expect(trailers.find(line => line.startsWith('Specdesk-Author: '))).toMatch(new RegExp(`<account:${admin.id}> via agent-token:${tokenId}$`, 'u'))
-		expect(trailers.find(line => line.startsWith('Specdesk-Approved-By: '))).toMatch(new RegExp(`<account:${reviewer.id}> as Settings approver for config$`, 'u'))
-		expect(trailers.find(line => line.startsWith('Specdesk-Merged-By: '))).toMatch(new RegExp(`<account:${admin.id}>$`, 'u'))
+		expect(message[0]).toBe('初始化 Workspace')
+		expect(message[1]).toBe('')
+		const trailers = message.slice(message.lastIndexOf('') + 1)
+		expect(trailers.slice(0, -1)).toEqual([
+			'Specdesk-Format: 1',
+			'Specdesk-Kind: change-set',
+			`Specdesk-Change-Set: ${id}`,
+			'Specdesk-Target: main',
+			`Specdesk-Author: ${admin.displayName} <account:${admin.id}> via agent-token:${tokenId}`,
+			`Specdesk-Approved-By: ${reviewer.displayName} <account:${reviewer.id}> as Settings approver for config`,
+			`Specdesk-Merged-By: ${admin.displayName} <account:${admin.id}>`,
+		])
 		expect(trailers.at(-1)).toMatch(TRAILER_SIGNATURE)
+		expect(git(remote.path, 'show', '-s', '--format=%(trailers:only,unfold)', commit).trimEnd().split('\n')).toEqual(trailers)
 		// Git 的 author 和 committer 是 bot 的身分（23 §2 第 4 點、D217）。
 		expect(git(remote.path, 'show', '-s', '--format=%an <%ae>|%cn <%ce>', commit).trim()).toBe('specdesk <specdesk@specdesk.invalid>|specdesk <specdesk@specdesk.invalid>')
 		await waitUntil(() => remoteBackup(remote, id) === '', 10_000, 'the remote backup to be deleted after the merge')
@@ -268,7 +294,8 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		const refused = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
 		expect(refused, JSON.stringify(refused.body)).toMatchObject({ status: 409, body: { code: 'merge.push_rejected' } })
 		expect(refused.body.message).toContain('bypass')
-		// 只 push 了一次（不重試），遠端沒有動；變更集照常開啟，沒有結果不明的紀錄；專案沒有變成認證失效（D227 也一樣）。
+		// 只 push 了一次（不重試），遠端沒有動；變更集照常開啟，沒有結果不明的紀錄；專案沒有變成認證失效。這裡是遠端 pre-receive 的
+		// 拒絕；認證通過但沒有寫入權限的拒絕（D227）在下一個 PR 驗收。
 		expect(protection.pushes()).toHaveLength(1)
 		expect(remoteHead(project.remote)).toBe(before)
 		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
@@ -286,7 +313,8 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 	it('S5: re-fetches, re-syncs and retries a push that a concurrent push made non-fast-forward, and lands on top of it (D183)', async () => {
 		const project = await connectedProject({ workspace: true })
 		const changeSet = await approvedChangeSet(project.slug, 'api')
-		// 第一次 push 停在遠端的 pre-receive；這段期間有人推了程式碼（例如 PR merge 進來），放行之後租約過時、被遠端拒絕。
+		// 第一次 push 停在遠端的 pre-receive；這段期間有人推了程式碼（例如 PR merge 進來）。放行之後遠端更新 ref 時發現目標分支已經
+		// 不是 push 帶的舊值（ref transaction 的 old value 不符，`[remote rejected] … (incorrect old value provided)`），拒絕這次 push。
 		const pause = await hook(project.remote, { pause: 'pre-receive' })
 		const merging = admin.http('POST', mergePath(project.slug, changeSet.id), {})
 		await pause.paused()
@@ -309,7 +337,15 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		expect((await auditOf(project.slug, changeSet.id)).find(event => event.action === 'change_set.merged')).toMatchObject({ details: { attempt: 2 } })
 	})
 
-	it('S6: a server killed while its push waits at the remote, refused afterwards, keeps the result unknown after a restart; changes wait and merging again pushes the same commit once (23 §5 item 5, D183, D229)', async () => {
+	/** 結果不明的期間：寫入、改標題、撤回核准一律拒絕（23 §5 第 5 點、D182、D212），寫入不會被吃掉。 */
+	async function expectChangesRefused(slug: string, id: string): Promise<void> {
+		const base = `/api/projects/${slug}/change-sets/${id}`
+		expect(await admin.http('POST', `${base}/workspace`, { change: { op: 'enable_module', module: 'test' } })).toMatchObject({ status: 409, body: { code: 'change_set.merge_pending' } })
+		expect(await admin.http('PATCH', base, { title: '新標題' })).toMatchObject({ status: 409, body: { code: 'change_set.merge_pending' } })
+		expect(await admin.http('DELETE', `${base}/approvals`)).toMatchObject({ status: 409, body: { code: 'change_set.merge_pending' } })
+	}
+
+	it('S6 before the push lands: a server killed while its push waits at the remote, refused afterwards, keeps the result unknown after a restart; changes wait and merging again pushes the same commit once (23 §5 item 5, D183, D229)', async () => {
 		const project = await connectedProject({ workspace: true })
 		const changeSet = await approvedChangeSet(project.slug, 'ui')
 		const before = remoteHead(project.remote)
@@ -322,12 +358,12 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		await pause.release('reject')
 		await restartAfterCrash(project.remote, pause)
 		expect(remoteHead(project.remote)).toBe(before)
-		// 目標分支還是 base：push 帶租約，結果不明，記下的 commit 留著（23 §5 第 5 點）；寫入一律擋住，不會被吃掉（D182）。
+		// 目標分支還是 base：push 帶租約，結果不明，記下的 commit 留著（23 §5 第 5 點）。
 		const pending = (await changeSetOf(project.slug, changeSet.id)).mergePending as Json | null
 		expect(pending).toMatchObject({ targetBranch: 'main' })
 		const recorded = pending!.commit as string
 		expect(pause.pushes()).toEqual([recorded])
-		expect(await admin.http('POST', `/api/projects/${project.slug}/change-sets/${changeSet.id}/workspace`, { change: { op: 'enable_module', module: 'test' } })).toMatchObject({ status: 409, body: { code: 'change_set.merge_pending' } })
+		await expectChangesRefused(project.slug, changeSet.id)
 		// 再按一次 merge：推同一個 commit（同一個租約），遠端只有一個 squash commit。
 		const merged = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
 		expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { commit: recorded, changeSet: { state: 'merged' } } })
@@ -337,9 +373,11 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		expect((await auditOf(project.slug, changeSet.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ details: { commit: recorded, repushed: true } }])
 	})
 
-	it('S6: a server killed after its push landed but before it recorded the merge marks the change set merged on restart, without pushing again (23 §5 item 5, D183, D216, D229)', async () => {
+	it('S6 after the push lands: a server killed before it recorded the merge marks the change set merged on restart, deletes the backup, and never pushes again (23 §5 item 5, D183, D87, D229)', async () => {
 		const project = await connectedProject({ workspace: true })
 		const changeSet = await approvedChangeSet(project.slug, 'api')
+		// 先等遠端備份推上去：確定成已 merge 之後要刪掉它（D87）。
+		await waitUntil(() => remoteBackup(project.remote, changeSet.id) !== '', BACKUP_WAIT_MS, 'the remote backup of the change set')
 		const before = remoteHead(project.remote)
 		// post-receive 停住時遠端的 ref 已經更新，送出 push 的程序還不知道結果。
 		const pause = await hook(project.remote, { pause: 'post-receive' })
@@ -351,47 +389,80 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		await merging
 		await pause.release('accept')
 		await restartAfterCrash(project.remote, pause)
-		// 啟動時先 fetch，認得目標分支上自己簽章的 merge，標成已 merge（以遠端 Git 為準）。
+		// 啟動時先 fetch：目標分支含有記下的那個 commit，就是落地了，標成已 merge（以遠端 Git 為準）。這裡靠的是記下的 commit；資料庫
+		// 沒有記下時靠簽章認得自己的 merge（D216），那條路徑由程序內的測試涵蓋（tests/platform-projects-merge.test.ts）。
 		await waitUntil(async () => (await changeSetOf(project.slug, changeSet.id)).state === 'merged', 30_000, 'the startup recovery to mark the change set merged')
 		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed, mergePending: null })
 		expect(pause.pushes()).toEqual([landed])
 		expect(remoteHead(project.remote)).toBe(landed)
 		expect(mergesOf(project.remote, changeSet.id)).toEqual([landed])
-		expect(git(project.remote.path, 'show', '-s', '--format=%B', landed).trimEnd().split('\n').at(-1)).toMatch(TRAILER_SIGNATURE)
 		expect((await auditOf(project.slug, changeSet.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ details: { commit: landed, recovered: true } }])
+		await waitUntil(() => remoteBackup(project.remote, changeSet.id) === '', 30_000, 'the remote backup to be deleted after the recovered merge')
 		// 再按 merge 不會再推一次。
 		expect(await admin.http('POST', mergePath(project.slug, changeSet.id), {})).toMatchObject({ status: 409, body: { code: 'change_set.closed' } })
 		expect(pause.pushes()).toEqual([landed])
 	})
 
-	it('S6: a push the remote applies after the server was killed is settled by the startup fetch, and never merged twice (23 §5 item 5, D183, D229)', async () => {
-		const project = await connectedProject({ workspace: true })
-		const changeSet = await approvedChangeSet(project.slug, 'i18n')
+	/** pre-receive 停住時 SIGKILL 伺服器，在那次 push 還停著時重新啟動。回傳停住的 hook 和 push 之前的目標分支。 */
+	async function crashWithPushPaused(project: Readonly<{ slug: string; remote: BareRepository }>, changeSetId: string): Promise<Readonly<{ pause: RemoteHook; before: string }>> {
 		const before = remoteHead(project.remote)
 		const pause = await hook(project.remote, { pause: 'pre-receive' })
-		const merging = mergeInFlight(admin.http, project.slug, changeSet.id)
+		const merging = mergeInFlight(admin.http, project.slug, changeSetId)
 		await pause.paused()
 		await server.crash()
 		await merging
-		// 遠端在伺服器已經不在之後才套用那次 push（ref 還是 base，租約符合）。
+		await server.expireLease()
+		await server.start()
+		return { pause, before }
+	}
+
+	it('S6 the remote applies later: restarted while the push still waits, the server keeps the result unknown; once the remote applies it, merging again settles it without pushing (23 §5 item 5, D183, D229)', async () => {
+		const project = await connectedProject({ workspace: true })
+		const changeSet = await approvedChangeSet(project.slug, 'i18n')
+		const { pause, before } = await crashWithPushPaused(project, changeSet.id)
+		// 重新啟動的伺服器看到的目標分支還是 base：結果不明，變更集不接受任何改變。
+		expect(remoteHead(project.remote)).toBe(before)
+		const pending = (await changeSetOf(project.slug, changeSet.id)).mergePending as Json | null
+		expect(pending).toMatchObject({ targetBranch: 'main' })
+		const recorded = pending!.commit as string
+		await expectChangesRefused(project.slug, changeSet.id)
+		// 遠端這時才套用那次 push（ref 還是 base，租約符合）。
 		await pause.release('accept')
-		await restartAfterCrash(project.remote, pause)
-		const landed = remoteHead(project.remote)
-		expect(landed).not.toBe(before)
-		expect(pause.pushes()).toEqual([landed])
-		await waitUntil(async () => (await changeSetOf(project.slug, changeSet.id)).state === 'merged', 30_000, 'the startup recovery to mark the change set merged')
-		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed, mergePending: null })
-		expect(mergesOf(project.remote, changeSet.id)).toEqual([landed])
-		expect(pause.pushes()).toEqual([landed])
-		// 伺服器重新啟動之後照常運作：同一個專案的下一個變更集照常 merge。
+		await pause.quiesce()
+		await quiesceRemote(project.remote)
+		expect(remoteHead(project.remote)).toBe(recorded)
+		// 再按 merge：fetch 之後看到記下的 commit 在目標分支上，確定成已 merge，不再 push。
+		const merged = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
+		expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { commit: recorded, recovered: true, changeSet: { state: 'merged', mergedCommit: recorded, mergePending: null } } })
+		expect(pause.pushes()).toEqual([recorded])
+		expect(mergesOf(project.remote, changeSet.id)).toEqual([recorded])
+		// 伺服器重新啟動之後照常運作：同一個專案的下一個變更集照常 merge，疊在那個 commit 上。
 		const next = await approvedChangeSet(project.slug, 'ui')
-		const merged = await admin.http('POST', mergePath(project.slug, next.id), {})
-		expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
-		expect(git(project.remote.path, 'rev-parse', `${merged.body.commit as string}^@`).trim()).toBe(landed)
+		const nextMerged = await admin.http('POST', mergePath(project.slug, next.id), {})
+		expect(nextMerged, JSON.stringify(nextMerged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+		expect(git(project.remote.path, 'rev-parse', `${nextMerged.body.commit as string}^@`).trim()).toBe(recorded)
 	})
 
-	it('leaves no push running at the remotes, including the ones the killed servers started (D229)', async () => {
-		// 被 SIGKILL 的伺服器留下的孤兒 git push 和 receive-pack 都已經結束；沒有結束時 quiesceRemote 強制結束它們並丟出錯誤。
-		for (const remote of remotes) await quiesceRemote(remote, { timeoutMs: 10_000 })
+	it('S6 the remote applies later after the change set was abandoned: the next fetch marks it merged and logs that it was abandoned (D219, 23 §5 item 5, D229)', async () => {
+		const project = await connectedProject({ workspace: true })
+		const changeSet = await approvedChangeSet(project.slug, 'test')
+		const { pause, before } = await crashWithPushPaused(project, changeSet.id)
+		expect(remoteHead(project.remote)).toBe(before)
+		const recorded = ((await changeSetOf(project.slug, changeSet.id)).mergePending as Json).commit as string
+		// 結果不明的期間可以放棄（D219）；內容都在記下的 commit 裡，紀錄留著。
+		const abandoned = await admin.http('POST', `/api/projects/${project.slug}/change-sets/${changeSet.id}/abandon`)
+		expect(abandoned, JSON.stringify(abandoned.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'abandoned', mergePending: { commit: recorded } } } })
+		// 之後遠端套用了那次 push：重新啟動時的 fetch（有結果不明的紀錄的專案先 fetch）改標成已 merge，記進操作紀錄。
+		await pause.release('accept')
+		await pause.quiesce()
+		await quiesceRemote(project.remote)
+		expect(remoteHead(project.remote)).toBe(recorded)
+		await server.stop()
+		await server.start()
+		await waitUntil(async () => (await changeSetOf(project.slug, changeSet.id)).state === 'merged', 30_000, 'the fetch to mark the abandoned change set merged')
+		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: recorded, mergePending: null })
+		expect((await auditOf(project.slug, changeSet.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ details: { commit: recorded, recovered: true, previousState: 'abandoned' } }])
+		expect(pause.pushes()).toEqual([recorded])
+		expect(mergesOf(project.remote, changeSet.id)).toEqual([recorded])
 	})
 })
