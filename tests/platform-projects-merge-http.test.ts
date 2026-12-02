@@ -15,6 +15,7 @@ import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[change
 import repositoryPutRoute from '../server/api/projects/[slug]/repository.put'
 import branchMergesRoute from '../server/api/projects/[slug]/branch-merges.post'
 import branchesRoute from '../server/api/projects/[slug]/branches.post'
+import branchesGetRoute from '../server/api/projects/[slug]/branches.get'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
@@ -74,6 +75,7 @@ beforeAll(async () => {
 	router.post('/api/projects/:slug/change-sets/:changeSetId/merge-claim/dismiss', dismissClaimRoute)
 	router.post('/api/projects/:slug/branch-merges', branchMergesRoute)
 	router.post('/api/projects/:slug/branches', branchesRoute)
+	router.get('/api/projects/:slug/branches', branchesGetRoute)
 	app.use(router)
 	server = createServer(toNodeListener(app))
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -168,6 +170,36 @@ describe('change set merges over HTTP', () => {
 		expect(await call('POST', `/api/projects/${g0.slug}/branch-merges`, { 'authorization': `Bearer ${agent.body.secret as string}`, 'content-type': 'application/json' }, { source: 'main', target: 'main' })).toMatchObject({ status: 403, body: { code: 'branch_merge.agent_token' } })
 		expect(await call('POST', `/api/projects/${g0.slug}/branches`, adminHeaders, { name: 'release/1.0', from: { branch: 'main' } })).toMatchObject({ status: 409, body: { code: 'branch.not_long_lived' } })
 		expect((await call('POST', `/api/projects/${g0.slug}/branches`, adminHeaders, { name: 'release/1.0', from: { branch: 'main', tag: 'v1' } })).status).toBe(400)
+	}, 60_000)
+
+	it('lists the branches to any member and any token of this project; others get not found or an invalid credential (P0-18, 22 §1.1)', async () => {
+		const path = `/api/projects/${g0.slug}/branches`
+		const listed = await call('GET', path, adminHeaders)
+		expect(listed.status).toBe(200)
+		expect((listed.body.branches as Json[]).map(branch => branch.name)).toContain('main')
+		// 唯讀：沒有任何權限的 Agent token 和個人 token 也可以。
+		for (const type of ['agent', 'personal']) {
+			const token = await call('POST', `/api/projects/${g0.slug}/tokens`, adminHeaders, { name: `Reader ${type}`, type, expiresInDays: 30, permissions: [] })
+			expect(token.status, JSON.stringify(token.body)).toBe(201)
+			const read = await call('GET', path, { authorization: `Bearer ${token.body.secret as string}` })
+			expect(read.status, JSON.stringify(read.body)).toBe(200)
+			expect(read.body.longLived).toEqual(listed.body.longLived)
+		}
+		// 別的專案的 token：在這個專案不是有效的憑證。
+		const other = await createG0Project({ projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }, { adminAccountId: adminId, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) })
+		try {
+			const foreign = await call('POST', `/api/projects/${other.slug}/tokens`, adminHeaders, { name: 'Elsewhere', type: 'agent', expiresInDays: 30, permissions: [] })
+			expect(foreign.status, JSON.stringify(foreign.body)).toBe(201)
+			expect(await call('GET', path, { authorization: `Bearer ${foreign.body.secret as string}` })).toMatchObject({ status: 401, body: { code: 'auth.invalid_credential' } })
+		}
+		finally { await other.remote.dispose() }
+		// 不是成員的人和不存在的專案：一樣是找不到（不分辨專案存不存在）。
+		const stranger = await createPasswordAccount({ admin: false, accounts: await getAccountService() })
+		const cookie = await signIn(origin, stranger)
+		const strangerHeaders = { cookie: `${cookie.name}=${cookie.value}`, origin }
+		expect(await call('GET', path, strangerHeaders)).toMatchObject({ status: 404, body: { code: 'project.not_found' } })
+		expect(await call('GET', '/api/projects/no-such-project/branches', strangerHeaders)).toMatchObject({ status: 404, body: { code: 'project.not_found' } })
+		expect(await call('GET', '/api/projects/no-such-project/branches', adminHeaders)).toMatchObject({ status: 404, body: { code: 'project.not_found' } })
 	}, 60_000)
 
 	it('dismisses a claimed merge over HTTP with the commit looked at (D218)', async () => {

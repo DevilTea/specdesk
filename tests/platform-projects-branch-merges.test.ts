@@ -1109,6 +1109,82 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		}
 	}, GIT_HEAVY_MS * 2)
 
+	// P0-18：Workbench 的分支頁（遠端的分支、長期分支、結果還不明的分支合併；只讀，成員就能看）。
+	it('shows members the remote branches, which are long-lived, and the branch merges whose outcome is unknown', async () => {
+		const crash = { before: true }
+		const during: { h?: Harness; seen?: unknown } = {}
+		const h = await harness({ branchMerges: { afterRecordPending: async () => {
+			if (!crash.before) return
+			// push 進行中（紀錄已經寫下）：這個程序自己正在 push 的不算結果不明。
+			during.seen = (await during.h!.branches.overview(during.h!.projectId, during.h!.admin)).pendingMerges
+			throw new Error('crash before the push')
+		} } })
+		during.h = h
+		const first = await h.branches.overview(h.projectId, h.admin)
+		expect(first.longLived).toEqual(GIT_FLOW.longLived)
+		expect(first.branches.map(branch => [branch.name, branch.longLived])).toEqual([['develop', true], ['main', true], [RELEASE, true]])
+		expect(first.branches.find(branch => branch.name === 'main')!.commit).toBe(remoteHead(h.remote, 'main'))
+		expect(first.pendingMerges).toEqual([])
+		// 長期分支樣式以外的分支也列出來（標成不是長期分支）；變更集備份用的 specdesk/<id> 不列。
+		git(h.remote.workTree, 'push', '-q', 'origin', 'main:refs/heads/feature/x', `main:refs/heads/specdesk/${'0'.repeat(8)}-0000-7000-8000-000000000000`)
+		await h.fetcher.fetchNow(h.projectId)
+		expect((await h.branches.overview(h.projectId, h.admin)).branches.map(branch => [branch.name, branch.longLived])).toEqual([['develop', true], ['feature/x', false], ['main', true], [RELEASE, true]])
+		// 結果不明的分支合併（push 之前崩潰，紀錄留著）。
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		await expect(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).rejects.toThrow('crash before the push')
+		expect(during.seen).toEqual([])
+		const pending = (await h.branches.overview(h.projectId, h.admin)).pendingMerges
+		expect(pending).toEqual([expect.objectContaining({ source: RELEASE, target: 'main', sourceCommit: remoteHead(h.remote, RELEASE) })])
+		// 不是成員的人：找不到專案（不分辨專案存不存在）。
+		const outsider = await account()
+		await expect(h.branches.overview(h.projectId, outsider)).rejects.toMatchObject({ code: 'project.not_found' })
+		crash.before = false
+	}, GIT_HEAVY_MS)
+
+	it('labels a merge change set backup with its source, which restoring it needs branch.merge for (23 §5.1)', async () => {
+		const h = await harness()
+		pushTo(h.remote, RELEASE, noteRenamed('Pushed'))
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		await expect.poll(async () => (await h.service.listBackups(h.projectId, h.admin)).find(backup => backup.id === opened.changeSet.id)?.source ?? null, { timeout: 4_000 }).toEqual({ branch: RELEASE, commit: opened.changeSet.source!.commit })
+	}, GIT_HEAVY_MS)
+
+	it('lists only merge change set backups to someone with branch.merge and no write permission; writers see all of them (23 §5.1〔推得：D83〕)', async () => {
+		const h = await harness()
+		pushTo(h.remote, RELEASE, noteRenamed('Pushed'))
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		await expect.poll(async () => (await h.service.listBackups(h.projectId, h.admin)).some(backup => backup.id === opened.changeSet.id), { timeout: 4_000 }).toBe(true)
+		// 一般變更集的備份，和讀不出種類的 ref（只看 trailer，不需要真的變更集）。
+		const mainTip = remoteHead(h.remote, 'main')
+		const name = (await accounts.getAccount(h.admin.accountId)).displayName
+		const plain = generateUuidV7()
+		const message = formatBackupMessage({ changeSetId: plain, targetBranch: 'main', baseCommit: mainTip, createdBy: { accountId: h.admin.accountId, displayName: name, via: '' }, title: 'plain', authors: [], conflicts: [], sequence: 0 })
+		const wt = h.remote.workTree
+		git(wt, 'fetch', '-q', 'origin')
+		const tree = git(wt, 'rev-parse', `${mainTip}^{tree}`).trim()
+		git(wt, 'push', '-q', 'origin', `${git(wt, 'commit-tree', tree, '-p', mainTip, '-m', message).trim()}:refs/specdesk/change-sets/${plain}`)
+		const broken = generateUuidV7()
+		git(wt, 'push', '-q', 'origin', `${git(wt, 'commit-tree', tree, '-p', mainTip, '-m', 'not a backup').trim()}:refs/specdesk/change-sets/${broken}`)
+		const role = async (name: string, permissions: string[]) => {
+			const roleId = (await projects.createRole(h.projectId, { name, permissions }, CLI)).id
+			const member = await account()
+			await projects.addMember(h.projectId, { accountId: member.accountId, roleIds: [roleId] }, CLI)
+			return member
+		}
+		const ids = (backups: readonly { id: string }[]) => backups.map(backup => backup.id).sort()
+		const merger = await role('merger', ['branch.merge'])
+		const writer = await role('writer', ['config.write'])
+		const both = await role('both', ['config.write', 'branch.merge'])
+		const reader = await role('reader', [])
+		const all = [opened.changeSet.id, plain, broken].sort()
+		expect(ids(await h.service.listBackups(h.projectId, h.admin))).toEqual(all)
+		expect(ids(await h.service.listBackups(h.projectId, writer))).toEqual(all)
+		expect(ids(await h.service.listBackups(h.projectId, both))).toEqual(all)
+		const mergerView = await h.service.listBackups(h.projectId, merger)
+		expect(ids(mergerView)).toEqual([opened.changeSet.id])
+		expect(mergerView[0]).toMatchObject({ status: 'open', source: { branch: RELEASE } })
+		expect(await refusal(h.service.listBackups(h.projectId, reader))).toMatchObject({ code: 'auth.scope_denied' })
+	}, GIT_HEAVY_MS)
+
 	it('does not re-push a recorded merge of another source than the caller saw; answers result-unknown with the recorded source (23 §5.1〔推得：D183〕)', async () => {
 		const crash = { before: true }
 		const h = await harness({ branchMerges: { afterRecordPending: async () => { if (crash.before) throw new Error('crash before the push') } } })

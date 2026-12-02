@@ -31,6 +31,8 @@ watch(filter, () => { void listing.refresh() })
 const filterItems = computed(() => (['open', 'merged', 'abandoned', 'all'] as const).map(value => ({ value, label: t(`changeSets.filter.${value}`) })))
 const canWrite = computed(() => (context.membership.value?.permissions ?? []).some(key => key.endsWith('.write')))
 const canOpen = computed(() => canWrite.value && !context.refusal('changeset.manage'))
+// 只有分支合併權限的人也能列出合併變更集的備份（23 §5.1〔推得：D83〕）。
+const canListBackups = computed(() => canWrite.value || context.can('branch.merge'))
 
 // ---- 開新的變更集 ----
 const openForm = shallowRef(false)
@@ -69,14 +71,25 @@ async function open(): Promise<void> {
           {{ t('changeSets.subtitle') }}
         </p>
       </div>
-      <UButton
-        v-if="canWrite"
-        icon="i-lucide-plus"
-        :label="t('changeSets.open.button')"
-        :disabled="!canOpen"
-        data-change-set-open
-        @click="startOpen"
-      />
+      <div class="flex flex-wrap gap-2">
+        <UButton
+          v-if="canListBackups"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-archive-restore"
+          :label="t('backups.open')"
+          :to="`/projects/${encodeURIComponent(context.slug.value)}/change-sets/backups`"
+          data-backups-open
+        />
+        <UButton
+          v-if="canWrite"
+          icon="i-lucide-plus"
+          :label="t('changeSets.open.button')"
+          :disabled="!canOpen"
+          data-change-set-open
+          @click="startOpen"
+        />
+      </div>
     </div>
 
     <WbChoiceGroup

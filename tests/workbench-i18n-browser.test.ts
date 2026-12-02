@@ -113,7 +113,7 @@ function refuse(pattern: string, status: number, body: Record<string, unknown>) 
 const pause = (page: Page, ms = 600) => page.waitForTimeout(ms)
 
 const FAKE_CHANGE_SET = '01970000-0000-7000-8000-0000000000aa'
-const FAKE_CHANGE_SET_STRINGS = ['Tighten approvals', 'Another tweak', 'develop', 'Settings', ...['a', 'b', 'c', 'd', 'e', 'f'].map(letter => letter.repeat(12))]
+const FAKE_CHANGE_SET_STRINGS = ['Tighten approvals', 'Another tweak', 'develop', 'feature/x', 'main', 'Settings', ...['a', 'b', 'c', 'd', 'e', 'f'].map(letter => letter.repeat(12))]
 
 /** 固定的變更集和核准（`tests/workbench-change-sets-browser.test.ts` 同一套形狀），標題和路徑是英文的資料。 */
 async function fakeChangeSet(page: Page): Promise<void> {
@@ -143,6 +143,27 @@ async function fakeChangeSet(page: Page): Promise<void> {
 	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'invalid', revision: 'r', diagnostics: [{ code: 'workspace.invalid_settings', path: '/', message: 'Invalid.' }] } } }) : route.fallback())
 }
 
+/** 固定的分支頁資料（分支名稱是資料）。 */
+async function fakeBranches(page: Page): Promise<void> {
+	await page.route(`**/api/projects/${server.project.slug}/branches`, route => route.fulfill({ json: {
+		longLived: ['main', 'develop'],
+		branches: [{ name: 'main', commit: 'a'.repeat(40), longLived: true }, { name: 'develop', commit: 'b'.repeat(40), longLived: true }, { name: 'feature/x', commit: 'c'.repeat(40), longLived: false }],
+		pendingMerges: [{ id: 'p1', source: 'develop', target: 'main', sourceCommit: 'b'.repeat(40), mergeCommit: 'd'.repeat(40), since: new Date().toISOString() }],
+	} }))
+}
+
+/** 固定的遠端備份（標題和名字是資料）。 */
+async function fakeBackups(page: Page): Promise<void> {
+	const base = { commit: 'e'.repeat(40), baseCommit: 'f'.repeat(40), authors: [], conflicts: [], source: null, createdBy: null, targetBranch: 'main' }
+	await page.route(`**/api/projects/${server.project.slug}/change-sets/backups`, route => route.fulfill({ json: { backups: [
+		{ ...base, id: '01970000-0000-7000-8000-0000000000e1', status: 'restorable', title: 'Tighten approvals', conflicts: ['workspace.json'], createdBy: { accountId: 'x', displayName: server.account.username, via: '' } },
+		{ ...base, id: '01970000-0000-7000-8000-0000000000e2', status: 'restorable', title: 'Another tweak', source: { branch: 'develop', commit: 'b'.repeat(40) } },
+		{ ...base, id: '01970000-0000-7000-8000-0000000000e3', status: 'open', title: 'Tighten approvals' },
+		{ ...base, id: '01970000-0000-7000-8000-0000000000e4', status: 'invalid', title: null },
+		{ ...base, id: '01970000-0000-7000-8000-0000000000e5', status: 'skipped', title: null, targetBranch: null },
+	] } }))
+}
+
 const STEPS: readonly Step[] = [
 	{ name: 'Projects', path: '/' },
 	{ name: 'Project', path: '/projects/:project' },
@@ -162,6 +183,9 @@ const STEPS: readonly Step[] = [
 	{ name: 'Platform settings', path: '/admin/settings' },
 	// P0-18：變更集的清單和詳細頁。詳細頁用固定的變更集（結果不明、自稱的 merge、衝突、提早提示、合併變更集都在畫面上）。
 	{ name: 'Change sets', path: '/projects/:project/change-sets' },
+	// P0-18：分支和遠端備份（固定的回答：分支、結果不明的分支合併、各種狀態的備份）。
+	{ name: 'Branches', path: '/projects/:project/branches', before: fakeBranches },
+	{ name: 'Remote backups', path: '/projects/:project/change-sets/backups', before: fakeBackups },
 	{ name: 'Change set (unusual states)', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet },
 	{ name: 'Change set abandon confirmation', path: `/projects/:project/change-sets/${FAKE_CHANGE_SET}`, before: fakeChangeSet, act: async (page) => { await page.locator('[data-change-set-abandon]').click(); await page.getByRole('dialog').waitFor() } },
 	{ name: 'Command palette', path: '/', act: async (page) => { await page.keyboard.press('ControlOrMeta+k') } },

@@ -417,7 +417,7 @@
       "push_rejected": "The Git host refused the push because of permissions or branch protection. Allow the service's key or token to push to the target branch, including past its branch protection, then merge again.",
       "target_moving": "The target branch kept getting new commits during the push, so nothing was merged. Try again.",
       "push_failed": "Pushing the branch merge failed, so nothing was merged. Try again.",
-      "result_unknown": "Whether the branch merge landed is not known yet. A later update from the remote settles it; merging again pushes the same commit.",
+      "result_unknown": "Whether the branch merge landed is not known yet. A later update from the remote settles it; while the destination has not moved, merging again pushes the same commit.",
       "fetch_failed": "Updating from the remote before the branch merge failed, so nothing was merged. Try again later.",
       "stopped": "The project is being archived or the server is shutting down, so it accepts no new merges.",
       "same_branch": "A branch cannot be merged into itself.",
@@ -521,7 +521,8 @@
       "roles": "Roles",
       "tokens": "My tokens",
       "settings": "Project settings",
-      "changeSets": "Change sets"
+      "changeSets": "Change sets",
+      "branches": "Branches"
     },
     "banner": {
       "archivedTitle": "This project is archived",
@@ -1049,7 +1050,11 @@
       "sequence": "Version",
       "sequenceValue": "write {sequence}, target {generation}",
       "commits": "Base → head",
-      "mergedCommit": "Merge commit"
+      "mergedCommit": "Merge commit",
+      "backup": "Remote backup",
+      "backedUpAt": "Backed up {date}",
+      "notBackedUp": "Not backed up yet",
+      "backupsLink": "Show remote backups"
     },
     "via": {
       "agent": "via an Agent token",
@@ -1084,7 +1089,7 @@
       "repush": "Merge again",
       "confirmTitle": "Merge into {branch}?",
       "confirmDescription": "The changes are squashed into one commit and pushed to {branch}. The change set then closes.",
-      "confirmRepush": "The earlier merge has no known result. Merging again pushes the same commit; nothing new is built, and the checks and approvals are not evaluated again.",
+      "confirmRepush": "The earlier merge has no known result. The server fetches first. If {branch} is still where that push started, the same commit is pushed again, and the checks and approvals are not evaluated again. If {branch} has moved without it, the earlier merge did not land: the change set is synced to {branch} and checked again, and a new commit is pushed only if the checks pass. A pushed commit cannot be taken back here.",
       "submit": "Merge",
       "done": "Merged into {branch}.",
       "recovered": "The earlier merge did land; the change set is merged.",
@@ -1255,5 +1260,104 @@
       "sourceDiscarded": "This merge change set keeps the target's Workspace settings: merging it records the source as merged but drops the source's changes shown below.",
       "sameAsSource": "The Workspace settings are the same as on the source."
     }
+  },
+  "branches": {
+    "title": "Branches",
+    "subtitle": "The branches on the Git host as of the last fetch. Long-lived branches hold approved content; change sets and branch merges go into them.",
+    "loadError": "Could not load the branches.",
+    "longLived": "Long-lived",
+    "longLivedPatterns": "Long-lived branches in the Workspace settings:",
+    "pending": {
+      "title": "The merge of {source} into {target} has no known result",
+      "description": "Merge commit {commit} was pushed at {date}, but whether it landed is not known. A fetch settles it only if {target} moves. Merging again pushes the same commit while {target} has not moved.",
+      "repush": "Merge again",
+      "descriptionReadOnly": "Merge commit {commit} was pushed at {date}, but whether it landed is not known. A fetch settles it once {target} moves, or someone who can merge branches merges again."
+    },
+    "merge": {
+      "title": "Merge branches",
+      "description": "Merge one long-lived branch into another, as the Workspace settings of the destination allow.",
+      "target": "Into",
+      "source": "From",
+      "directionsFailed": "Could not read the merge directions of this branch.",
+      "lastValid": "The Workspace settings on {target} cannot be used; the directions come from the last valid settings.",
+      "noSources": "The Workspace settings on {target} allow no merge into it from the branches here.",
+      "submit": "Merge",
+      "confirmTitle": "Merge {source} into {target}?",
+      "confirmDescription": "{source} at {commit} is merged into {target}. Without outside commits or conflicts, a merge commit with two parents is pushed to {target} right away; it cannot be taken back here. Otherwise a merge change set opens, to be approved and merged like any change set. If {source} has moved since this page loaded, nothing happens.",
+      "confirmRepush": "The earlier merge has no known result. The server fetches first. If {target} is still where that push started, the same merge commit is pushed again. If {target} has moved without it, the earlier merge did not land, and the branch merge runs again from the recorded source commit {commit}: a new merge commit may be pushed to {target} right away, or a merge change set opens. A pushed merge commit cannot be taken back here.",
+      "merged": "Merged {source} into {target}.",
+      "failed": "Could not merge the branches.",
+      "unavailable": {
+        "unsupported": "The Workspace on {target} is at another schema version. Upgrade it first; until then no branch can be merged into it.",
+        "missing_ref": "The branch {target} is not in the repository as of the last fetch, so nothing can be merged into it.",
+        "unreadable": "The Workspace settings on {target} cannot be read and no valid version was ever recorded, so no branch can be merged into it."
+      }
+    },
+    "outcome": {
+      "merged": "{source} is merged into {target}. Merge commit:",
+      "recovered": "The earlier merge into {target} did land. Merge commit:",
+      "changeSet": "A merge change set was opened ({external}, {conflicts}). Approve and merge it like any change set.",
+      "open": "These branches already have an open merge change set. Continue there.",
+      "openChangeSet": "Open the merge change set",
+      "restrictions": "The merge is not allowed yet:",
+      "unknown": "Whether the merge landed is not known. It is listed above: merge again, or wait for the next fetch.",
+      "moved": "{source} moved after this page loaded, so nothing was merged. The page now shows its new commit: check it and merge again.",
+      "externalCommits": "{n} outside commit | {n} outside commits",
+      "conflicts": "{n} conflict | {n} conflicts"
+    },
+    "create": {
+      "open": "New long-lived branch",
+      "title": "New long-lived branch",
+      "description": "The name must match the long-lived branches in the Workspace settings. Start it from a long-lived branch, or from a tag in the history of a long-lived branch.",
+      "name": "Name",
+      "nameHelp": "Long-lived branches: {patterns}",
+      "notLongLived": "This name does not match the long-lived branches.",
+      "exists": "This branch already exists.",
+      "from": "Start from",
+      "fromBranch": "A long-lived branch",
+      "fromTag": "A tag",
+      "tag": "Tag",
+      "tagHelp": "The tag's commit must be in the history of a long-lived branch.",
+      "submit": "Create branch",
+      "confirmTitle": "Create {name}?",
+      "confirmFromBranch": "{name} is created on the Git host at the current commit of {from}. specdesk never deletes long-lived branches; removing it later is done on the Git host.",
+      "confirmFromTag": "{name} is created on the Git host at the commit of tag {from}. specdesk never deletes long-lived branches; removing it later is done on the Git host.",
+      "done": "Created {name}.",
+      "failed": "Could not create the branch."
+    }
+  },
+  "backups": {
+    "open": "Remote backups",
+    "title": "Remote backups",
+    "subtitle": "Backups of change sets on the Git host. Restoring one opens it again as a draft without approvals.",
+    "loadError": "Could not list the remote backups.",
+    "empty": "There are no backups on the Git host.",
+    "emptyMergeOnly": "There are no merge change set backups on the Git host.",
+    "mergeOnly": "You can merge branches but have no write permission, so only merge change set backups are listed here, along with backups not read yet.",
+    "untitled": "(no title)",
+    "target": "Into",
+    "conflicts": "{n} conflict | {n} conflicts",
+    "mergeChangeSet": "Merge change set from",
+    "needsBranchMerge": "restoring it needs the branch merge permission",
+    "status": {
+      "restorable": "Can be restored",
+      "open": "Already open here",
+      "closed": "Already closed here",
+      "invalid": "Incomplete",
+      "skipped": "Not read yet"
+    },
+    "restore": {
+      "button": "Restore",
+      "confirmTitle": "Restore {title}?",
+      "confirmDescription": "It opens as a draft change set without any approvals; authors stay as recorded in the backup.",
+      "confirmMerge": "It opens as a draft merge change set from {source}, without any approvals. The server fetches first and finds the outside commits again.",
+      "submit": "Restore",
+      "done": "The change set is restored.",
+      "failed": "Could not restore the backup.",
+      "confirmSkipped": "This backup was not read yet, so its kind is not known. Restoring reads it first: a change set opens as a draft without approvals; a merge change set opens as a draft merge change set, and the server fetches and finds the outside commits again.",
+      "skippedNeedsBranchMerge": "You do not have the branch merge permission, so if it is a merge change set, restoring it is refused.",
+      "skippedNeedsWrite": "You have no write permission, so if it is a change set, restoring it is refused."
+    },
+    "unknownKind": "Not read yet, so whether it is a change set or a merge change set is not known."
   }
 }

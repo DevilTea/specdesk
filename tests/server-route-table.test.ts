@@ -101,5 +101,6 @@ describe('server route table', () => {
 		expect(await hit('GET', '/api/projects/p/workspace')).toBe('api/projects/[slug]/workspace.get.ts')
 		expect(await hit('GET', '/api/platform/accounts')).toBe('api/platform/accounts.get.ts')
 		expect(await hit('GET', '/api/platform/settings')).toBe('api/platform/settings.get.ts')
+		expect(await hit('GET', '/api/projects/p/branches')).toBe('api/projects/[slug]/branches.get.ts')
 	})
 })
