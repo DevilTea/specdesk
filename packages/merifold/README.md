@@ -330,6 +330,19 @@ const impact = analyzeTestPlanImpact(before, after, previousPlan)
 
 An explicit `compareBehavior(before, after, { projection: "observables" })` compares matching non-empty root export names, their Boolean values, enabled events, final/dead-end and ordered public signals. It requires the same root ID/kind but allows different internal snapshot shapes. Underlying snapshots are retained for diagnostic witnesses, excluded from the projected equality test. Pair-state BFS must track both full snapshots because equal observations alone cannot predict future behavior; this mode uses conservative bounded full pair exploration.
 
+**Projected alignment.** Pass `alignment: "project"` (default `"exact"`) to `compareBehavior` or `analyzeTestPlanImpact` when the after revision extends the before revision, for example by adding members at any depth. It requires the same root ID and kind, and every before snapshot path must exist in the after snapshot with the same leaf or composition kind. Otherwise the result is `unaligned` with reason `snapshot-shape`.
+
+The comparison then:
+
+- projects after snapshots onto the before shape;
+- restricts enabled events and public signals to the names the before root declares;
+- compares before observable exports by name;
+- defines a dead end as "no before-declared event is available".
+
+Added events, signals and exports are hidden; the `interfaces` delta still reports them. Removed events, signals or exports are differences. Exploration uses only before public events over full pair states, so behavior that becomes reachable only through added events is outside this projection.
+
+Witness `after` observations and impact `actual` steps are projected. Results carry `alignment`. With `projection: "observables"` it still requires the shape containment and a non-empty set of before exports, hides added exports, and reports removed exports as differences. It is not weak bisimulation, refinement or a folding view: hiding events inside paths and merging states belong to the integration layer.
+
 Shortest witnesses use UTF-16 event order. Ungated independent compositions compare the union of both revisions' dependency partitions, including changed event ownership. Full comparison also joins dependencies of each named observable across both versions; root-wide dependencies fall back to full exploration. A newly coupled group must be analyzed together. Gated/inseparable graphs use full exploration. A witness is a first example, not an inventory of every changed edge.
 
 **Explicit renames.** `renameConfig(config, renames, options?)` is a pure Config transform, not an analysis. Use it to declare which names changed. Each rename is `{ kind, path?, from, to }`:
