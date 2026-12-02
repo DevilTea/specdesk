@@ -33,7 +33,7 @@
 | 證據擷取 | 對變更集、長期分支或 tag 觸發正式證據的擷取（D170） |
 | 既有工具 | View、Flow、Review、證據，沿用並依 #491 精簡 |
 
-**第 1 階段補充的工具**〔草案〕：上表的分組不變，以下是第 1 階段在既有分組裡增加的能力；名稱照樣在實作時決定。
+**第 1 階段補充的工具**〔共識：D250〕：上表的分組不變，以下是第 1 階段在既有分組裡增加的能力；名稱照樣在實作時決定。
 
 | 分組 | 增加的能力 |
 | --- | --- |
@@ -45,8 +45,8 @@
 | `get_impact(refs \| base)` | 被改的是 Lifecycle 時附上行為差異（[21](21-relations.md) §5） |
 | Review | 開留言串、回覆、標成 `ready`，錨點照 [27](27-review.md) §3；resolve、dismiss 和接受 `ready` 只能由人執行，不列在 MCP（定案權限不能給 Agent token，D122）。開影響確認串在上表「影響確認和通知」那一組，人和 Agent 都能開；確認（resolve）只在 Workbench（D148） |
 
-- Gherkin 匯出照 D59 走 API，不另外提供 MCP 工具；Agent 要看 Gherkin 時用「衍生的 Scenario」或讀 Scenario 的步驟〔草案〕。
-- **批次裡的暫時代號**〔草案〕：新資源的 ID 由工具配發（D134），呼叫端事先不知道，所以同一批裡「建立 Feature 和它的 Rule，再建立 `demonstrates` 這條 Rule 的 Scenario」需要另一種寫法。
+- Gherkin 匯出照 D59 走 API，不另外提供 MCP 工具；Agent 要看 Gherkin 時用「衍生的 Scenario」或讀 Scenario 的步驟〔共識：D250〕。
+- **批次裡的暫時代號**〔共識：D250〕：新資源的 ID 由工具配發（D134），呼叫端事先不知道，所以同一批裡「建立 Feature 和它的 Rule，再建立 `demonstrates` 這條 Rule 的 Scenario」需要另一種寫法。
   - 建立操作可以帶一個暫時代號，例如 `"alias": "tmp:feature1"`；同一批的其他操作在任何寫內部 ID 的地方都可以改寫 `tmp:` 開頭的代號，包括關聯、`{{ref:…}}`、`anchors` 的 `lifecycleId`、`eventPath`、決策表條件的 `lifecycleId`。
   - 代號只在這一次呼叫裡有效，交易裡先配發 ID、再把代號換成 ID，寫進檔案的一律是內部 ID。
   - 回應附上代號 → ID 的對照表。代號重複、或引用了這一批沒有定義的代號時，整批拒絕。

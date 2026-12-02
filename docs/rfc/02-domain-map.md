@@ -40,7 +40,7 @@
 
 | 層 | Workbench 的呈現 |
 | --- | --- |
-| 1 行為 | 大綱樹、追溯矩陣、局部關聯圖（見 [11](domains/11-semantic-spec.md) §6）；Lifecycle 的狀態圖和可用事件表（草案，見 [11](domains/11-semantic-spec.md) §7.5） |
+| 1 行為 | 大綱樹、追溯矩陣、局部關聯圖（見 [11](domains/11-semantic-spec.md) §6）；Lifecycle 的狀態圖和可用事件表（D250，見 [11](domains/11-semantic-spec.md) §7.5） |
 | 2 介面：UI | 畫布、Variant 切換、草圖板、Flow 播放器、渲染證據（沿用 uiux） |
 | 2 介面：API | 現成的 OpenAPI 文件渲染器 |
 | 2 介面：文案 | key × Locale 的表格 |
