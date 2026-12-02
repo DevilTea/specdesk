@@ -85,7 +85,8 @@
   | 正式 View 的 i18n 欄位都用 key，而且 key 都在所屬 Partition 字典的預設 Locale 裡（D49、D53、D160） | UI 加 i18n |
   | 其他 Locale 沒有缺少翻譯；是否列為阻擋條件，由 Workspace 設定決定，預設只提示（D160，見 [15](domains/15-i18n.md) §4） | UI 加 i18n |
   | 需求覆蓋：範圍內每條 Rule 都有 View 實現它，或標示「不需要 UI」。uiux 的 `dogfood:check` 已經有這項檢查 | UI |
-  | 測試依據覆蓋：範圍內每條 Rule 都有 Scenario 示範，或有測試案例驗證；是否列為阻擋條件，由 Workspace 設定決定（D90） | 核心；測試案例模組啟用時也算入測試案例 |
+  | 測試依據覆蓋：範圍內每條 Rule 都有 Scenario 示範，或有測試案例驗證；錨定在 Lifecycle 轉換上的 permission、invariant Rule 也可以由模型衍生的路徑示範，顯示成「衍生」（D242）；是否列為阻擋條件，由 Workspace 設定決定，預設不阻擋（D90、D242） | 核心；測試案例模組啟用時也算入測試案例 |
+  | Lifecycle 和決策表的檢查結果（`define()` 的 warning、assertion FAIL、整合層 lint、決策表的缺口和矛盾、「狀態 × 操作」表沒有答案的格子）只列進 `advisory`，不阻擋；引用的目標不存在照上面「失效的關聯」那一項（D241，見 [18](domains/18-handoff.md) §2.1） | 核心 |
 
 - **怎麼擋**：Implementation Context 一律可以產生，附上 `readiness`，讓人和 Developer Agent 看到哪些地方還沒準備好。有阻擋項目時，拒絕執行正式交付的動作，例如 `prepare_work_items` 產生 Issue 草稿。
 - **「不需要 UI」**是 Rule 上的欄位，由 Agent 設定，merge 時由人審查。

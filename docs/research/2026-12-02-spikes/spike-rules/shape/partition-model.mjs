@@ -1,10 +1,10 @@
 // P3 D213 的不變量（至少一個 Partition、名稱不重複），用 model-based property 跑 repo 的 applySettingsChange：
 // 隨機的 add／rename／remove 序列之後，每一步要嘛被拒絕（WorkspaceSettingsError），要嘛結果仍滿足不變量
 import fc from 'fast-check'
-import { createJiti } from '/Users/deviltea/Documents/projects/specdesk/node_modules/.pnpm/jiti@2.7.0/node_modules/jiti/lib/jiti.mjs'
+import { createJiti } from '../../../../../node_modules/.pnpm/jiti@2.7.0/node_modules/jiti/lib/jiti.mjs'
 const jiti = createJiti(import.meta.url)
-const S = await jiti.import('/Users/deviltea/Documents/projects/specdesk/src/platform/workspace/settings.ts')
-const { generateUuidV7 } = await jiti.import('/Users/deviltea/Documents/projects/specdesk/src/domain/uuid-v7.ts')
+const S = await jiti.import(new URL('../../../../../src/platform/workspace/settings.ts', import.meta.url).pathname)
+const { generateUuidV7 } = await jiti.import(new URL('../../../../../src/domain/uuid-v7.ts', import.meta.url).pathname)
 // 不變量直接照 RFC 文字寫：「至少要有一個 Partition；名稱在 Workspace 內不重複」。「不重複」先用最字面的讀法：字串完全相同
 const inv = s => { const names = Object.values(s.partitions).map(p => p.name); return names.length >= 1 && new Set(names).size === names.length }
 const name = fc.constantFrom('default', 'Default', 'ＤＥＦＡＵＬＴ', 'web', 'web ', ' web', 'admin', 'A', 'a', 'ａ')

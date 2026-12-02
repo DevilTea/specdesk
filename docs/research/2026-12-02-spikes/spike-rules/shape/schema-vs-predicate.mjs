@@ -1,6 +1,6 @@
 // JSON Schema 能表達到哪裡、哪些要靠 predicate：D196 slug、D213 Partition、D57／D153 檔名和 id
 import { createRequire } from 'node:module'
-const require = createRequire('/Users/deviltea/Documents/projects/specdesk/node_modules/.pnpm/ajv@6.15.0/node_modules/x.js')
+const require = createRequire(new URL('../../../../../node_modules/.pnpm/ajv@6.15.0/node_modules/x.js', import.meta.url))
 const Ajv = require('ajv'); const ajv = new Ajv({ allErrors: true })
 const UUIDV7 = '^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
 const schemas = {

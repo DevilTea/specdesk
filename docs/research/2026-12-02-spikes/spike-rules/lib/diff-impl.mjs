@@ -1,7 +1,7 @@
 // 把 RFC 推出的決策表（deny-overrides）和程式碼 src/platform/projects/state.ts 的 projectAllows 逐格比對
 // state.ts 沒有 import，Node 24 的 type stripping 可以直接載入（唯讀，不修改 repo）
 import { check, loadTable } from './dt-check.mjs'
-const { projectAllows } = await import('/Users/deviltea/Documents/projects/specdesk/src/platform/projects/state.ts')
+const { projectAllows } = await import('../../../../../src/platform/projects/state.ts')
 const t = loadTable(process.argv[2]); const r = check(t, 'deny-overrides')
 const opMap = { read: 'content.read', writeContent: 'content.write', writeWorkspaceConfig: 'config.write', comment: 'content.comment', approve: 'changeset.approve', finalizeThread: 'thread.finalize', mergeChangeSet: 'changeset.merge', branchMerge: 'branch.merge', createBranch: 'branch.create', createReleaseTag: 'release.tag', grantAccess: 'project.admin', reduceAccess: 'project.access_reduce', changeG0Settings: 'project.setup', periodicFetch: 'project.fetch', archive: 'project.archive' }
 const phase = { configuring: 'setup', uninitialized: 'uninitialized', normal: 'ready' }

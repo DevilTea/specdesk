@@ -28,18 +28,21 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 | 來源 → 目標 | 存放位置 | 說明 |
 | --- | --- | --- |
 | Rule、Clause 的 statement → Rule、Clause | Rule、Clause | 文字裡互相引用的規則（見下方） |
-| Rule、Clause 的 `anchors` → Lifecycle 的事件或 member 狀態 | Rule、Clause | 錨點（[11](../domains/11-semantic-spec.md) §7.3，D231） |
-| 決策表的條件 → Lifecycle 的 member | Rule、Clause | 條件的 domain 是那個 member 的狀態（D235） |
+| Rule、Clause 的 `anchors` → Lifecycle 的公開事件或狀態 | Rule、Clause | 錨點（[11](../domains/11-semantic-spec.md) §7.3，D231） |
+| 決策表的條件 → Lifecycle 的 member（單一 FSM 時是 Lifecycle 本身） | Rule、Clause | 條件的 domain 是那個 member 的狀態（D235） |
 | Scenario 的 `eventPath` → Lifecycle 的事件 | Scenario | 手寫 Scenario 在模型上重放的路徑（[11](../domains/11-semantic-spec.md) §7.5） |
 
-- **Rule、Clause 之間的文字引用**〔共識：D243〕：
+- **Rule、Clause 之間的文字引用**：
   - 現況〔背景〕：前一份評估在 dogfood 規格裡數到約 40 處 statement 直接寫另一條 Rule 的 UUID。這些引用沒有被解析，目標刪掉或軟刪除時沒有人知道，Impact 也算不到。
-  - statement 裡用 `{{ref:<內部 ID>}}` 標記引用，寫入工具解析出來，當成結構性引用存放和檢查。這不是新的關係：它不表達跨區塊的語意，只是內容的一部分（D95 對結構性引用的定義）。
+  - statement 裡用 `{{ref:<內部 ID>}}` 標記引用〔共識：D243〕。
+  - 寫入工具把標記解析出來，當成結構性引用存放和檢查。這不是新的關係：它不表達跨區塊的語意，只是內容的一部分（D95 對結構性引用的定義）〔草案〕。
   - 讀取工具和 Workbench 把標記換成目標的 title 和連結；目標已軟刪除時照樣顯示，並加上標示〔草案〕。
-  - Impact 暫時照 D147：被引用的 Rule、Clause 改了，引用它的一方受影響（§5）。
+  - Impact 暫時照 D147：被引用的 Rule、Clause 改了，引用它的一方受影響（§5）〔共識：D243〕。
 - 引用 Lifecycle 內部元素（事件、狀態、member）的結構性引用，目標分兩層解析：Lifecycle 本身，和裡面的名稱。Lifecycle 存在但名稱不存在，算「目標根本不存在」；Lifecycle 已軟刪除，算「目標已被軟刪除」（§4）〔草案〕。
-- 錨點是結構性引用，原則上照上表「不參與覆蓋率計算」〔推得：D95〕。
-- **例外**〔共識：D242〕：G2 的測試依據覆蓋承認模型衍生的路徑。錨定在轉換上的 permission、invariant Rule，可以由衍生路徑示範，顯示成「衍生」，和手寫 Scenario 分開；condition、data Rule 仍然要有 Scenario 或測試案例（見 [11](../domains/11-semantic-spec.md) §6）。上表「不參與覆蓋率計算」只在這個情況有例外。
+- 錨點是結構性引用，原則上照上表「不參與覆蓋率計算」〔推得：D95、D242〕。
+- **例外**〔共識：D242〕：G2 的測試依據覆蓋承認模型衍生的路徑。錨定在轉換上的 permission、invariant Rule，可以由衍生路徑示範，顯示成「衍生」，和手寫 Scenario 分開；condition、data Rule 仍然要有 Scenario 或測試案例（見 [11](../domains/11-semantic-spec.md) §6）。上表「不參與覆蓋率計算」在這個情況有例外。
+- 「經過檢查」的標示（[11](../domains/11-semantic-spec.md) §6）也用到錨點、`eventPath` 和決策表，但它不影響覆蓋算不算通過，所以不是這一點的例外〔草案〕。
+- **交接的展開**〔草案〕：上表說關聯「作為交接的展開規則」，但結構性引用也能帶進交接內容，例如範例資料（`fixtures[]`，D93）。第 1 階段新增的結構性引用怎麼展開，見 [18](../domains/18-handoff.md) §2.1。
 
 ## 3. 關係詞彙〔共識：D95〕
 
@@ -82,9 +85,12 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   - 只改 `notes` 不讓引用方受影響；其他任何修改都算，改動者不能宣告「不影響下游」。
 - **事先知道**〔共識：D147〕：變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact。skill 教 Agent 改上游前先查 Impact，再決定一起修改下游，或開影響確認串（見 [27](27-review.md) §3.1）。
 - **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。Partition 指定 Design System 和字典是結構性引用，照 D147 一樣算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串（D172）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
-- **第 1 階段新增的引用怎麼算**〔推得：D147〕：引用方受影響。改了 Rule，在 statement 裡引用它的 Rule、Clause 受影響；改了 Lifecycle，錨定到它的 Rule、Clause，引用它的決策表和帶它 `eventPath` 的 Scenario 都受影響。
+- **第 1 階段新增的引用怎麼算**〔推得：D147、D243〕：引用方受影響。改了 Rule，在 statement 裡引用它的 Rule、Clause 受影響；改了 Lifecycle，錨定到它的 Rule、Clause 受影響。
+  - 決策表的條件和 Scenario 的 `eventPath` 是草案裡的結構性引用，照同一個原則：改了 Lifecycle，引用它的決策表所在的 Rule、Clause，以及帶它 `eventPath` 的 Scenario 也受影響〔草案〕。
+- **內嵌節點的粒度**〔待討論〕：Rule 內嵌在 Feature、Clause 內嵌在 Contract（[11](../domains/11-semantic-spec.md) §2），revision 是整個檔案一個。改了 Feature 裡的一條 Rule 時，Impact、影響確認（D149、D152）、Review 的 `{node}` 錨點和交接的 `pinned.resources` 用 Rule 還是 Feature 當單位，RFC 沒有寫。建議用節點當單位：比對檔案裡每個 Rule、Clause 的內容，只有引用到改過的那個節點（或引用 Feature、Contract 本身，而 Feature、Contract 自己的欄位改了）的一方受影響；`pinned.resources` 除了檔案的 revision，另外記每個節點的 digest。P1-13 開工前要決定。
 - **有模型時的行為差異**〔草案〕：
-  - 被改的資源是 Lifecycle 時，Impact 和影響確認串另外附上 merifold `compareBehavior` 的結果：可用事件和轉換的增減、一條走得到差異的見證路徑，以及哪些錨點落在有變化的事件或狀態上。新增 member 時要用 merifold 0.2.0 的 `alignment: 'project'` 才能對齊比較（D234）。
+  - 被改的資源是 Lifecycle 時，Impact 和影響確認串另外附上 merifold `compareBehavior` 的結果：可用事件和轉換的增減、一條走得到差異的見證路徑，以及哪些錨點落在有變化的事件或狀態上。新增 member、狀態或事件時，用 merifold 0.2.0 `compareBehavior` 的 `alignment: 'project'` 對齊比較（D234）：根的 id 和種類要相同，舊的形狀要包含在新的裡面；新版的觀察投影到舊版上，新增的名稱不顯示，刪掉的名稱算差異，只走舊版有的事件。它檢查的是保守擴充（舊的行為有沒有被改變），不是細化。試作的 C3（新增一個排序條件）這樣比較的結果是「相同」，68 個案例都沒變。
+  - 改名時先對舊的 Config 套用同樣的 `renameConfig`，再比較（[11](../domains/11-semantic-spec.md) §7.6）。測試路徑的影響用 `analyzeTestPlanImpact`，同樣接受 `alignment: 'project'` 和依事件效果的測試計畫。
   - 目的是讓確認的人分得出改字和改行為：試作時觀察到，只看資源層級的 Impact，確認串可能變成例行公事。
   - 這只是附加資訊，不縮小受影響的範圍〔共識：D243〕：錨定到這個 Lifecycle 的 Rule、Clause 都算受影響，不只是錨點落在有變化元素上的那些。
   - 只改 title、敘述這類用語欄位也算影響，因為 D147 只把 `notes` 排除〔推得：D147、D243〕。
@@ -95,3 +101,4 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 2. ~~Design System 的變更要不要也納入 Impact~~：要，結構性引用也一起納入（D95）。
 3. ~~Rule、Clause 之間文字引用的標記寫法和 Impact~~：用 `{{ref:<內部 ID>}}`；Impact 暫時照 D147，引用方受影響（D243）。
 4. ~~Lifecycle 的 Impact 要不要依行為差異縮小範圍~~：不縮小，行為差異只是附加資訊；只改用語欄位也算影響（D243、D147）。
+5. 〔待討論〕內嵌的 Rule、Clause 在 Impact、影響確認、Review 錨點和交接裡的粒度（§5）。建議以節點為單位。

@@ -25,7 +25,7 @@ for (const [kind, total] of [['rule', 80], ['clause', 40]]) {
   for (const k of Object.keys(groups).sort()) sample.push(...shuffle(groups[k]).slice(0, alloc[k]).map(o => ({ src: 'uiux', ...o })))
 }
 // --- RFC ---
-const rfc = '/Users/deviltea/Documents/projects/specdesk/docs/rfc/cross-cutting/'
+const rfc = new URL('../../../../rfc/cross-cutting/', import.meta.url).pathname
 const chapters = [['20', '20-storage-identity.md', /^## 9\./], ['22', '22-access-approval.md', /^## 4\./], ['25', '25-deployment.md', /^## 3\./], ['29', '29-platform-accounts.md', null]]
 const units = {}
 for (const [ch, file, stop] of chapters) {

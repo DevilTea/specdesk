@@ -2,11 +2,11 @@
 // P1 D59 canonical JSON：round-trip、冪等、和 key 順序無關、檔案層級的 isCanonical
 // P2 D196 slug：RFC 文字直接寫成 predicate，和 normalizeSlug 做差分測試
 import fc from 'fast-check'
-import { createJiti } from '/Users/deviltea/Documents/projects/specdesk/node_modules/.pnpm/jiti@2.7.0/node_modules/jiti/lib/jiti.mjs'
+import { createJiti } from '../../../../../node_modules/.pnpm/jiti@2.7.0/node_modules/jiti/lib/jiti.mjs'
 import { isDeepStrictEqual } from 'node:util'
 const jiti = createJiti(import.meta.url)
-const { resourceJsonBytes } = await jiti.import('/Users/deviltea/Documents/projects/specdesk/src/persistence/file-native.ts')
-const { normalizeSlug } = await jiti.import('/Users/deviltea/Documents/projects/specdesk/src/platform/projects/service.ts')
+const { resourceJsonBytes } = await jiti.import(new URL('../../../../../src/persistence/file-native.ts', import.meta.url).pathname)
+const { normalizeSlug } = await jiti.import(new URL('../../../../../src/platform/projects/service.ts', import.meta.url).pathname)
 const SEED = 20261202
 const results = []
 const run = (name, clause, prop, params = {}) => {

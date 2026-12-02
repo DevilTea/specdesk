@@ -2,9 +2,9 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
-const require = createRequire('/Users/deviltea/Documents/projects/specdesk/node_modules/.pnpm/yaml@2.9.1/node_modules/x.js')
+const require = createRequire(new URL('../../../../../node_modules/.pnpm/yaml@2.9.1/node_modules/x.js', import.meta.url))
 const YAML = require('yaml')
-const root = '/Users/deviltea/Documents/projects/specdesk/.reference/uiux-1e82b6db/.spec'
+const root = new URL('../../../../../.reference/uiux-1e82b6db/.spec', import.meta.url).pathname
 const out = []
 for (const [dir, key, kind] of [['features', 'rules', 'rule'], ['contracts', 'clauses', 'clause']]) {
   for (const f of readdirSync(join(root, dir)).sort()) {

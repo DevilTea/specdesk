@@ -15,7 +15,7 @@
 | 層 | 負責什麼 | 不寫什麼 | 資源 | 模組 | 預設撰寫 | 預設核准 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 0 意圖 | 為什麼做、想做什麼；粗略、可以丟棄 | 已經確定的行為（寫進第 1 層） | 主題、待確認問題（留言串） | 核心 | PM | 預設不需要（D143） |
-| 1 行為 | 不論介面怎麼呈現都必須成立的行為和約束，以及跨多個 View 的產品 UI 要求 | 畫面細節、API 的 schema、實作方式（[11](domains/11-semantic-spec.md) §5） | Story、Feature、Rule、Scenario、Contract、Clause | 核心 | PM；UX（UI 層級的 Rule）；後端（`governedBy`）；QA（Scenario） | PM |
+| 1 行為 | 不論介面怎麼呈現都必須成立的行為和約束，以及跨多個 View 的產品 UI 要求 | 畫面細節、API 的 schema、實作方式（[11](domains/11-semantic-spec.md) §5） | Story、Feature、Rule、Scenario、Contract、Clause；選用的 Lifecycle（D231） | 核心 | PM；UX（UI 層級的 Rule）；後端（`governedBy`）；QA（Scenario） | PM |
 | 2 介面：UI | 畫面結構、狀態、只屬於某個 View 的呈現、使用者旅程 | 已經有 Rule 的行為（用 `realizes` 引用）；整套視覺政策 | 草圖、View、Variant、Flow | UI | UX | UX、前端；草圖預設不需要（D143） |
 | 2 介面：API | HTTP 介面的形狀 | 行為約束（寫成 Clause，用 `governedBy` 指向 operation，D141） | OpenAPI 文件 | API | 前端、後端 | 前端、後端 |
 | 2 介面：文案 | 畫面上的文字 | 翻譯怎麼執行（交給 renderer） | 字典 | i18n | UX | UX、前端 |
@@ -40,7 +40,7 @@
 
 | 層 | Workbench 的呈現 |
 | --- | --- |
-| 1 行為 | 大綱樹、追溯矩陣、局部關聯圖（見 [11](domains/11-semantic-spec.md) §6） |
+| 1 行為 | 大綱樹、追溯矩陣、局部關聯圖（見 [11](domains/11-semantic-spec.md) §6）；Lifecycle 的狀態圖和可用事件表（草案，見 [11](domains/11-semantic-spec.md) §7.5） |
 | 2 介面：UI | 畫布、Variant 切換、草圖板、Flow 播放器、渲染證據（沿用 uiux） |
 | 2 介面：API | 現成的 OpenAPI 文件渲染器 |
 | 2 介面：文案 | key × Locale 的表格 |
@@ -70,7 +70,7 @@ specdesk 分成核心和選配模組（D46）。「模組」欄標示每個區�
 | 區塊 | 模組 | 管理的內容 | 權威來源 | 生命週期 | 依賴 |
 | --- | --- | --- | --- | --- | --- |
 | [想法與主題](domains/10-ideas.md) | 核心 | 主題：粗略想法、user story 草稿、參考資料；待確認問題用 Review thread（D64、D65） | 非權威 | 進行中 → 已封存 | — |
-| [語意規格](domains/11-semantic-spec.md) | 核心 | Story、Feature、Rule、Scenario、Contract、Clause | 新工具（重用 spec-tool 模型） | 沒有狀態欄位；merge 進目標分支就是權威（[11](domains/11-semantic-spec.md) §4） | 想法 |
+| [語意規格](domains/11-semantic-spec.md) | 核心 | Story、Feature、Rule、Scenario、Contract、Clause；選用的 Lifecycle（D231） | 新工具（重用 spec-tool 模型） | 沒有狀態欄位；merge 進目標分支就是權威（[11](domains/11-semantic-spec.md) §4） | 想法 |
 | [線框草圖](domains/12-wireframes.md) | UI | Agent 畫的低保真草圖 | 非權威 | 草圖 → 選定／放棄 → 轉正 | 想法、語意規格（參照） |
 | [Design System](domains/13-design-system.md) | UI | Design System 套件：DESIGN.md、tokens、widgets、主題、viewport（D33） | Design System 套件本身；specdesk 只讀取、驗證和瀏覽（D30、D33） | 建立中 → 可用 → 演進 | — |
 | [正式 UI 規格](domains/14-ui-spec.md) | UI | View、Variant、Flow、渲染證據 | 新工具（證據是衍生資料） | `stage: formal`；merge 進目標分支就是權威 | Design System、語意規格、i18n |
