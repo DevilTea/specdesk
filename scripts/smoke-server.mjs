@@ -75,7 +75,7 @@ try {
 	const specdeskCli = (...args) => execFileSync(process.execPath, ['bin/specdesk.mjs', ...args], { encoding: 'utf8', env: cliBaseEnv })
 
 	// P0-09：伺服器一律自己 clone 專案的 repo（D25），所以 smoke 先做本機的 bare repo 當遠端（D26）：工作目錄放一個已經有
-	// Workspace 的 repo（初始化變更集寫的設定加上 Access presets，和測試用的同一份；`specdesk init` 移除了，D214；從初始化
+	// Workspace 的 repo（初始化變更集寫的設定，和測試用的同一份；`specdesk init` 移除了，D214；從初始化
 	// 變更集建立 Workspace 的路徑由 smoke:package 涵蓋），commit 之後 clone 成 bare repo。另外一個沒有任何 commit 的 bare
 	// repo，給 D175 的「空 repo 拒絕」。
 	remoteRoot = await mkdtemp(join(tmpdir(), 'specdesk-smoke-remote-'))

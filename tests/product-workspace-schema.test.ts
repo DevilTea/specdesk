@@ -10,7 +10,7 @@ import {
 	CURRENT_WORKSPACE_SCHEMA_VERSION,
 	PRODUCT_WORKSPACE_SCHEMA_POLICY,
 } from '../src/product/workspace-schema'
-import { createCurrentWorkspace, manifestPath, openTestPersistence, writeManifest } from './support/workspace-layout'
+import { createCurrentWorkspace, currentManifest, manifestPath, openTestPersistence, writeManifest } from './support/workspace-layout'
 
 const temporaryRoots: string[] = []
 
@@ -38,7 +38,7 @@ describe('product Workspace schema authority', () => {
 		const root = await makeRoot()
 		const persistence = openTestPersistence(root)
 
-		await createCurrentWorkspace(persistence, workspaceFixture(CURRENT_WORKSPACE_SCHEMA_VERSION))
+		await createCurrentWorkspace(persistence)
 
 		const inspected = await persistence.inspectWorkspace()
 		expect(inspected.inspection).toMatchObject({
@@ -75,10 +75,5 @@ async function makeRoot(): Promise<string> {
 }
 
 function workspaceFixture(schemaVersion: number): WorkspaceManifest {
-	return {
-		schemaVersion,
-		i18n: { defaultLocale: 'en-US' },
-		viewports: {},
-		themes: {},
-	}
+	return currentManifest({ schemaVersion }) as WorkspaceManifest
 }

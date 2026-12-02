@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -424,12 +424,9 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		expect(await database.db.selectFrom('workspace_last_valid_settings').select('branch').where('project_id', '=', h.projectId).execute()).toEqual([])
 	}, GIT_HEAVY_MS)
 
-	/** 改 Access presets 檔案第一個預設的名稱（Workspace 裡、但不是 workspace.json 的修改）。 */
-	const renamePreset = (name: string) => async (workTree: string) => {
-		const path = join(workTree, '.specdesk', 'access-presets.json')
-		const file = JSON.parse(await readFile(path, 'utf8')) as { presets: { name: string }[] }
-		file.presets[0]!.name = name
-		await writeFile(path, resourceJsonBytes(file))
+	/** Workspace 裡、但不是 workspace.json 的修改：放一個檔案（直接 push 時就是外部 commit，D180）。 */
+	const pushedNote = (name: string) => async (workTree: string) => {
+		await writeFile(join(workTree, '.specdesk', 'notes.txt'), `${name}\n`)
 	}
 
 	/** 有 develop 的分支設定。 */
@@ -558,7 +555,7 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		const valid = currentManifest({ branches })
 		const h = await harness(valid)
 		git(h.remote.workTree, 'push', '-q', 'origin', 'main:refs/heads/develop')
-		await pushDirectly(h, renamePreset('Released'), 'release/1')
+		await pushDirectly(h, pushedNote('Released'), 'release/1')
 		await pushDirectly(h, writeManifest({ ...valid, unexpected: true }))
 		// develop → main 不在最後一份有效設定允許的方向裡：照樣擋下，不是「讀不到」。
 		const refused = await quietly(() => refusal(h.branches.merge(h.projectId, { source: 'develop', target: 'main' }, h.admin))) as BranchMergeError
@@ -578,7 +575,7 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 
 		// 從來沒有讀到有效設定的目的分支：照舊擋下。
 		const never = await quietly(() => harness({ ...valid, unexpected: true }))
-		await pushDirectly(never, renamePreset('Released'), 'release/1')
+		await pushDirectly(never, pushedNote('Released'), 'release/1')
 		const blocked = await quietly(() => refusal(never.branches.merge(never.projectId, { source: 'release/1', target: 'main' }, never.admin))) as BranchMergeError
 		expect(blocked.diagnostics.map(item => item.code)).toContain('branch_merge.target_unreadable')
 	}, GIT_HEAVY_MS * 2)
@@ -742,8 +739,9 @@ describe.each(TEST_DATABASE_KINDS)('last valid Workspace settings on %s', (kind)
 		const h = await harness(currentManifest())
 		const validCommit = remoteHead(h.remote)
 		const linked = await pushDirectly(h, async (workTree) => {
-			await rm(join(workTree, '.specdesk', 'workspace.json'))
-			await symlink('access-presets.json', join(workTree, '.specdesk', 'workspace.json'))
+			// 連結指向一份合法的 manifest：擋下的原因是符號連結本身，不是內容。
+			await rename(join(workTree, '.specdesk', 'workspace.json'), join(workTree, '.specdesk', 'elsewhere.json'))
+			await symlink('elsewhere.json', join(workTree, '.specdesk', 'workspace.json'))
 		})
 		expect(await h.settings.rulesAt(h.projectId, 'main')).toMatchObject({ state: 'valid', commit: validCommit, fallback: { current: { state: 'unopenable', commit: linked, diagnostics: [{ code: 'workspace.unopenable_path' }] } } })
 		const view = await h.settings.view(h.projectId, h.admin)

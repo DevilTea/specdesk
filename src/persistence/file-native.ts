@@ -5,7 +5,6 @@ import { basename, dirname, join, resolve } from 'node:path'
 
 import type { ResourceRevision, RevisionedResourceRead, RevisionConflict } from '../application/dto/revisions'
 import type { MutableResourceRepository } from '../application/ports/resources'
-import { validateAccessPresetsFile, type AccessPresetsFile } from '../domain/access-presets/schema'
 import { generateUuidV7, isUuidV7 } from '../domain/uuid-v7'
 import { isFullUuid, isJsonObject, isJsonValue, isRecord, type Diagnostic, type JsonObject } from '../domain/validation'
 import { validateWorkspaceManifest, type WorkspaceManifest } from '../domain/workspace/schema'
@@ -85,12 +84,6 @@ export type CommittedResourceChange = Readonly<{ kind: string; key: string; revi
  * 不能透過這個實例讀取；拋出例外只記 log，不讓寫入失敗。
  */
 export type CanonicalCommitListener = (changes: readonly CommittedResourceChange[]) => void
-
-export type InspectedResource<Resource> = Readonly<{
-	resource: Resource
-	revision: ResourceRevision
-	diagnostics: readonly Diagnostic[]
-}>
 
 export type WorkspaceReadInspection = Readonly<{
 	resource?: WorkspaceManifest
@@ -179,7 +172,6 @@ export class FileNativePersistence {
 	readonly layout: WorkspaceLayout
 	readonly schemaPolicy: WorkspaceSchemaPolicy
 	readonly workspace: WorkspaceFileRepository
-	readonly accessPresets: AccessPresetsFileRepository
 	private readonly collections = new Map<string, ResourceCollection>()
 	private readonly fault?: PersistenceFaultHook
 	private readonly lockWaitMilliseconds: number
@@ -203,7 +195,6 @@ export class FileNativePersistence {
 		this.lockWaitMilliseconds = options.lockWaitMilliseconds ?? MAX_LOCK_WAIT_MS
 		this.generateId = options.generateId ?? generateUuidV7
 		this.workspace = new WorkspaceFileRepository(this)
-		this.accessPresets = new AccessPresetsFileRepository(this)
 		const directories = new Set<string>()
 		for (const definition of options.collections ?? []) {
 			assertCollectionDefinition(definition, this.layout)
@@ -1211,73 +1202,6 @@ export class WorkspaceFileRepository implements MutableResourceRepository<'works
 			const currentBytes = await this.persistence.readOptionalBytesUnlocked(path)
 			if (!currentBytes)
 				throw new PersistenceError('workspace.manifest_missing', 'Workspace manifest does not exist.')
-			const currentRevision = revisionForBytes(currentBytes)
-			if (input.expectedRevision !== currentRevision)
-				return { ok: false, conflict: { code: 'revision_conflict', currentRevision } }
-			const bytes = this.persistence.serializeJson(input.resource, path)
-			await commitCanonicalWrite(this.persistence, [{ path, bytes }], () => this.persistence.atomicWriteUnlocked(path, bytes, currentBytes))
-			return { ok: true, revision: revisionForBytes(bytes) }
-		})
-	}
-}
-
-/** Access presets 檔案 `access-presets.json`：種類和 key 都是 `access-presets` 的單檔資源。 */
-export class AccessPresetsFileRepository {
-	constructor(private readonly persistence: FileNativePersistence) {}
-
-	/** 目前檔案的 revision。和集合一樣，manifest 不是目前的 schemaVersion 時拒絕（D62）。 */
-	async readRevision(): Promise<ResourceRevision | undefined> {
-		return this.persistence.withReadLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const bytes = await this.persistence.readOptionalBytesUnlocked(this.persistence.layout.accessPresetsPath)
-			return bytes ? revisionForBytes(bytes) : undefined
-		})
-	}
-
-	/**
-	 * 檔案和它在磁碟上的診斷。不是 JSON 的檔案讀成沒有資源、帶這些位元組的 revision 和
-	 * `persistence.invalid_json`，所以帶這個 revision 的寫入可以整個取代它。manifest 不是目前的
-	 * schemaVersion 時拒絕（D62：沒有舊格式的讀取能力）。
-	 */
-	async readInspected(): Promise<InspectedResource<AccessPresetsFile | null> | undefined> {
-		return this.persistence.withReadLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const path = this.persistence.layout.accessPresetsPath
-			const bytes = await this.persistence.readOptionalBytesUnlocked(path)
-			if (!bytes) return undefined
-			let resource: unknown
-			try {
-				resource = parseJsonBytes(bytes, path)
-			}
-			catch (error) {
-				if (!(error instanceof PersistenceError) || error.code !== 'persistence.invalid_json') throw error
-				return { resource: null, revision: revisionForBytes(bytes), diagnostics: [{ code: 'persistence.invalid_json', path: `/${path}`, message: `${error.message} A write with this revision replaces the whole file.` }] }
-			}
-			return { resource: resource as AccessPresetsFile, revision: revisionForBytes(bytes), diagnostics: validateAccessPresetsFile(resource).diagnostics }
-		})
-	}
-
-	/** 在沒有這個檔案的目前 schema Workspace 裡建立它。 */
-	async create(resource: AccessPresetsFile): Promise<ResourceRevision> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const path = this.persistence.layout.accessPresetsPath
-			if (await this.persistence.readOptionalBytesUnlocked(path))
-				throw new PersistenceError('persistence.resource_exists', 'The Access presets file already exists.')
-			const bytes = this.persistence.serializeJson(resource, path)
-			if (!await commitCanonicalWrite(this.persistence, [{ path, bytes }], () => this.persistence.atomicCreateUnlocked(path, bytes)))
-				throw new PersistenceError('persistence.resource_exists', 'The Access presets file already exists.')
-			return revisionForBytes(bytes)
-		})
-	}
-
-	async compareAndSwap(input: Readonly<{ key: 'access-presets'; expectedRevision: ResourceRevision; resource: AccessPresetsFile }>): Promise<Readonly<{ ok: true; revision: ResourceRevision } | { ok: false; conflict: RevisionConflict }>> {
-		return this.persistence.withLock(async () => {
-			await this.persistence.assertWritableUnlocked()
-			const path = this.persistence.layout.accessPresetsPath
-			const currentBytes = await this.persistence.readOptionalBytesUnlocked(path)
-			if (!currentBytes)
-				throw new PersistenceError('persistence.resource_not_found', 'The Access presets file does not exist.')
 			const currentRevision = revisionForBytes(currentBytes)
 			if (input.expectedRevision !== currentRevision)
 				return { ok: false, conflict: { code: 'revision_conflict', currentRevision } }

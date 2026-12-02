@@ -33,7 +33,7 @@ import { closeServerRuntime, getServerRuntime, startServerRuntime } from '../src
 import { createPasswordAccount, signIn } from './support/accounts'
 import { createTestDatabase, type TestDatabaseTarget } from './support/database'
 import { createG0Project, type G0Project } from './support/g0'
-import { writeCurrentWorkspace } from './support/workspace-layout'
+import { partitionNamed, writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-11）：變更集的 HTTP 介面給 P0-18 的 Workbench 和自動化使用。29 §3、D186（API 接受 session cookie，改變狀態的
 // cookie 請求要帶 Origin；或 Bearer token）、22 §1.2（專案的 API 接受那個專案的 token，權限照 token 當下的權限）、
@@ -160,7 +160,7 @@ describe('change sets over HTTP', () => {
 			categories: ['config'],
 			run: async (engine) => {
 				const current = (await engine.workspace.read('workspace'))!
-				return engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, i18n: { defaultLocale: 'zh-TW' } } as WorkspaceManifest })
+				return engine.workspace.compareAndSwap({ key: 'workspace', expectedRevision: current.revision, resource: { ...current.resource, ...partitionNamed('zh-TW') } as WorkspaceManifest })
 			},
 		})
 		expect(written.changeSet.writeSequence).toBe(1)

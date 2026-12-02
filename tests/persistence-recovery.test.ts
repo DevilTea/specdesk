@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { chmod, cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { resourceJsonBytes, type FileNativePersistence, type PersistenceFaultPoint } from '../src/persistence'
 import { crashImage, listFiles, makeStorageProject, type StorageProject } from './support/storage-project'
+import { currentManifest, partitionNamed, partitionNameOf } from './support/workspace-layout'
 
 /**
  * 儲存引擎的路徑安全和崩潰復原的邊界情況（P0-10 review 補強；D115、20 §7、23 §5.5）：
@@ -295,8 +297,8 @@ describe('single-file writes', () => {
 		const engine = project.open(project.repo)
 		const before = await listFiles(join(project.repo, '.specdesk'))
 		await expect(engine.withLock(() => engine.applyFileTransaction([
-			{ path: 'access-presets.json', bytes: Buffer.from('{}\n') },
-			{ path: 'access-presets.json' },
+			{ path: 'workspace.json', bytes: Buffer.from('{}\n') },
+			{ path: 'workspace.json' },
 		], 'test'))).rejects.toMatchObject({ code: 'persistence.path_rejected' })
 		expect(await listFiles(join(project.repo, '.specdesk'))).toEqual(before)
 		expect(await listFiles(join(engine.stateDirectory, 'transactions'))).toEqual([])
@@ -441,5 +443,69 @@ describe('temporary-file sweep and recovery bookkeeping (review round 2)', () =>
 		await expect(project.open(project.repo).collection('note').read(note.id)).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
 		expect(await listFiles(transaction)).toContain('APPLYING')
 		expect(await readFile(path, 'utf8')).toBe('{"half":"applied"}\n')
+	})
+})
+
+// 原本在 tests/workspace-selection.test.ts（以 Access presets 檔案為對象）；Workspace 選擇的程式碼和 Access presets 檔案拿掉之後
+// 移到這裡，改用 manifest。
+describe('recovery refuses a journal not written for the Workspace layout, and keeps it', () => {
+	/** Workspace 裡每個檔案的內容，用來確認沒有任何寫入。 */
+	async function snapshot(root: string): Promise<Record<string, string>> {
+		const files: Record<string, string> = {}
+		for (const path of await listFiles(root)) files[path] = (await readFile(join(root, path))).toString('base64')
+		return files
+	}
+
+	/** 一筆未完成（沒有 COMMITTED）的交易：備份把 manifest 還原成預設 Partition 叫 `restored` 的版本，日誌的格式由 `journal` 給。 */
+	async function pendingJournal(engine: FileNativePersistence, journal: (entries: unknown[]) => unknown): Promise<string> {
+		const directory = join(engine.stateDirectory, 'transactions', randomUUID())
+		await mkdir(join(directory, 'backup'), { recursive: true })
+		await writeFile(join(directory, 'backup', 'workspace.json'), resourceJsonBytes(currentManifest(partitionNamed('restored'))))
+		await writeFile(join(directory, 'journal.json'), JSON.stringify(journal([{ path: 'workspace.json', existed: true }])))
+		return directory
+	}
+
+	for (const [name, format] of [
+		['the { layout, entries } format of the uiux engine', (entries: unknown[]) => ({ layout: 'v5', entries })],
+		['the { changes } format of an older uiux layout', (entries: unknown[]) => ({ changes: entries })],
+		['another layout', (entries: unknown[]) => ({ format: 'specdesk-storage-journal/1', layout: 'legacy', workspacePath: '.specdesk', entries })],
+	] as const) {
+		it(name, async () => {
+			const project = await makeProject()
+			const root = join(project.repo, '.specdesk')
+			const engine = project.open(project.repo)
+			// 第一次操作建立狀態目錄和它的 worktree.json。
+			await engine.inspectWorkspace()
+			const transaction = await pendingJournal(engine, format)
+			const before = await snapshot(root)
+			await expect(engine.inspectWorkspace()).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
+			await expect(engine.withLock(async () => undefined)).rejects.toMatchObject({ code: 'persistence.recovery_failed' })
+			expect(await listFiles(transaction)).toContain('journal.json')
+			expect(await snapshot(root)).toEqual(before)
+		})
+	}
+
+	it('recovers a journal of its own layout, which is what it writes', async () => {
+		const project = await makeProject()
+		const root = join(project.repo, '.specdesk')
+		const seen: unknown[] = []
+		const engine = project.open(project.repo, {
+			async fault(point) {
+				if (point !== 'transaction.before_apply') return
+				const directory = join(engine.stateDirectory, 'transactions')
+				for (const name of await listFiles(directory)) {
+					if (name.endsWith('journal.json')) seen.push(JSON.parse(await readFile(join(directory, name), 'utf8')))
+				}
+			},
+		})
+		await engine.withLock(() => engine.applyFileTransaction([{ path: 'workspace.json', bytes: resourceJsonBytes(currentManifest(partitionNamed('written'))) }], 'test'))
+		expect(seen).toEqual([{ format: 'specdesk-storage-journal/1', layout: 'v1', workspacePath: '.specdesk', entries: [{ path: 'workspace.json', existed: true }] }])
+		// 日誌從來不在 Workspace 裡。
+		expect(await listFiles(root)).toEqual(['workspace.json'])
+
+		const transaction = await pendingJournal(engine, entries => ({ format: 'specdesk-storage-journal/1', layout: 'v1', workspacePath: '.specdesk', entries }))
+		const own = project.open(project.repo)
+		expect(partitionNameOf((await own.workspace.read('workspace'))?.resource)).toBe('restored')
+		expect(await listFiles(transaction)).toEqual([])
 	})
 })

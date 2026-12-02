@@ -3,8 +3,9 @@ import type { z } from 'zod'
 import { PROJECT_STATE_HTTP_STATUS } from '../platform/projects/state'
 
 /*
- * HTTP 寫入結果的共用型別和工具。View、Flow、Review、Locale、Asset、Product Kit 等寫入路由隨後續階段的
- * 程式碼移出版控（D188），這裡只留 Access presets 和存取管理用到的部分。
+ * HTTP 寫入結果的共用型別和工具，給平台帳號、專案的 HTTP 路由和 MCP 共用。View、Flow、Review、Locale、Asset、Product Kit
+ * 等寫入路由隨後續階段的程式碼移出版控（D188）；Access presets 的路由在 P0-18 拿掉，Workspace 裡的 Access presets 檔案也
+ * 移除了（D122）。
  */
 
 export type AuthoringHttpResult<T = unknown> = Readonly<{

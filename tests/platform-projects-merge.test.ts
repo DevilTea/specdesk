@@ -41,6 +41,7 @@ import { createBareRepository, createG0Project, type BareRepository, type G0Proj
 import { startGitHttpServer, type GitHttpServer } from './support/git-http-server'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
+import { renameTestNote, TEST_NOTES, writeTestNote } from './support/test-resource'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
 // 驗收依據（P0-13，docs/plan/phase-0.md）：「崩潰在 push 前後都不會 merge 兩次；分支保護造成的拒絕不重試」。其他行為照 RFC：
@@ -57,7 +58,13 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // - 29 §8、D181：初始化變更集 merge 之後，未初始化的專案進入正常。
 // 遠端都是本機的 bare repo，分支保護用 bare repo 的 pre-receive hook 模擬。SQLite 和 PostgreSQL 跑同一份。
 
-const WORKSPACE = async (workTree: string) => writeCurrentWorkspace(join(workTree, '.specdesk'))
+// 第二個不衝突的資源（tests/support/test-resource.ts）：第 0 階段的產品只有 manifest 一個資源。
+vi.mock('../src/platform/change-sets/categories', async importOriginal => (await import('./support/test-resource')).withTestNoteCategory(await importOriginal()))
+
+const WORKSPACE = async (workTree: string) => {
+	await writeCurrentWorkspace(join(workTree, '.specdesk'))
+	await writeTestNote(join(workTree, '.specdesk'))
+}
 const CLI: ProjectActor = { kind: 'cli', label: 'test' }
 type Account = Extract<ProjectActor, { kind: 'account' }>
 /** 走完整個 Git 流程的測試（fetch、push、多次 clone）給明確的 timeout：CI 比本機慢很多。 */
@@ -70,12 +77,9 @@ async function setModules(engine: FileNativePersistence, modules: readonly strin
 	if (!result.ok) throw new Error('revision conflict')
 }
 
-/** Access presets 檔案（也是 \`config\`）：改第一個預設的名稱，不碰 workspace.json。 */
-async function renamePreset(engine: FileNativePersistence, name: string): Promise<void> {
-	const current = (await engine.accessPresets.readInspected())!
-	const resource = current.resource!
-	const result = await engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: current.revision, resource: { presets: resource.presets.map((preset, index) => index === 0 ? { ...preset, name } : preset) } })
-	if (!result.ok) throw new Error('revision conflict')
+/** 測試用的 note（也算 `config`）：改它的標題，不碰 workspace.json。 */
+async function renameNote(engine: FileNativePersistence, name: string): Promise<void> {
+	await renameTestNote(engine, name)
 }
 
 /** 在遠端的工作目錄改檔案、commit、push 到 `branch`（目標分支前進，例如程式碼 PR merge 進來）。回傳新的 commit。 */
@@ -241,6 +245,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const holder: { service?: ChangeSetService; merges?: MergeService; settings?: WorkspaceSettingsService } = {}
 		const registry = createProjectRuntimeRegistry({
 			dataDirectory: home,
+			engine: { collections: [TEST_NOTES] },
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
 			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
 		})
@@ -487,7 +492,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
 		expect(merged.changeSet.state).toBe('merged')
 		// 目標分支上的 Workspace 是不支援的 schema 版本：先升級（D62）。
-		const next = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Renamed') })
+		const next = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Renamed') })
 		pushToRemote(h.remote, (workTree) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
@@ -567,7 +572,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merged')).toMatchObject({ details: { attempt: 2 } })
 		// 一直有人推：重試到上限就停止，記成退回，沒有 merge。
 		race = Number.POSITIVE_INFINITY
-		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Moving') })
+		const second = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Moving') })
 		const error = await quietly(() => refusal(h.merges.merge(h.projectId, second.id, h.admin)))
 		expect(error).toMatchObject({ code: 'merge.target_moving' })
 		expect(await store.get(h.projectId, second.id)).toMatchObject({ state: 'open', mergePending: null })
@@ -687,7 +692,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(existsSync(join(projectDataLayout(h.home, h.projectId).worktrees, first.id))).toBe(false)
 		// 服務重新啟動（新的 merge 服務）：還沒有定期 fetch 之前就照遠端確定。本機的遠端追蹤分支被拉回 push 之前的位置（例如資料目錄
 		// 來自比較舊的備份），啟動時的 fetch 才看得到。
-		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'After restart') })
+		const second = await approvedChangeSet(h, { write: engine => renameNote(engine, 'After restart') })
 		await expect(h.merges.merge(h.projectId, second.id, h.admin)).rejects.toThrow('simulated crash')
 		const secondCommit = remoteHead(h.remote)
 		git(h.clone, 'update-ref', 'refs/remotes/origin/main', firstCommit)
@@ -772,7 +777,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			onFetchNow: () => { if (state.blocking && !state.firstLanded) state.fetchesWhileFirstPending += 1 },
 		})
 		const first = await approvedChangeSet(h)
-		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Second') })
+		const second = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Second') })
 		ids.first = first.id
 		ids.second = second.id
 		const firstMerge = h.merges.merge(h.projectId, first.id, h.admin)
@@ -832,7 +837,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			onLockRequest: (id) => { if (id === ids.queued) queued.resolve() },
 		})
 		const first = await approvedChangeSet(h)
-		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Queued') })
+		const second = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Queued') })
 		const third = await approvedChangeSet(h, { write: engine => setModules(engine, ['ui', 'api']), title: '太晚的' })
 		ids.first = first.id
 		ids.queued = second.id
@@ -945,7 +950,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const releaser = await account()
 		await projects.addMember(h.projectId, { accountId: releaser.accountId, roleIds: [releaseRole] }, CLI)
 		const first = await approvedChangeSet(h)
-		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Queued') })
+		const second = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Queued') })
 		ids.first = first.id
 		ids.second = second.id
 		const firstMerge = h.merges.merge(h.projectId, first.id, h.admin)
@@ -1170,7 +1175,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 	it('checks the direction against the last valid settings when the target\'s are not valid, and still validates the result (22 §3, D225)', async () => {
 		const h = await harness()
 		// 核准時讀到目標分支上的有效設定，記成最後一份有效設定（D225）。
-		const changeSet = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Renamed') })
+		const changeSet = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Renamed') })
 		pushToRemote(h.remote, (workTree) => {
 			const path = join(workTree, '.specdesk', 'workspace.json')
 			const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
@@ -1184,24 +1189,17 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(codes).toEqual(expect.arrayContaining(['merge.invalid_result', 'workspace.unknown_field']))
 	}, GIT_HEAVY_MS)
 
-	it('validates the whole result: a broken Access presets file already on the target blocks merges until a change set fixes it (22 §3)', async () => {
+	it('does not validate an access-presets.json an older Workspace still has on the target: it is a file of no resource, so even a broken one does not block merges (D122, 22 §3)', async () => {
 		const h = await harness()
-		const presets = readFileSync(join(h.remote.workTree, '.specdesk', 'access-presets.json'), 'utf8')
+		// uiux 名冊留下的 Access presets 檔案，內容也不合法；D122 之後它不在 Workspace 格式裡。
 		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'access-presets.json'), '{ "presets": 5 }\n'))
 		await quietly(() => h.fetcher.fetchNow(h.projectId))
-		// 沒有改到 Access presets 的變更集：結果裡的檔案壞掉，擋下。
 		const unrelated = await approvedChangeSet(h)
-		const blocked = await quietly(() => refusal(h.merges.merge(h.projectId, unrelated.id, h.admin))) as MergeError
-		expect(blocked.diagnostics.map(item => item.code)).toContain('merge.invalid_result')
-		expect(blocked.diagnostics.find(item => item.code === 'merge.invalid_result' && item.path === '/access-presets.json')).toBeDefined()
-		// 修正它的變更集照樣能 merge。
-		const fix = await approvedChangeSet(h, { title: '修正 Access presets', write: async (engine) => {
-			const current = (await engine.accessPresets.readInspected())!
-			const result = await engine.accessPresets.compareAndSwap({ key: 'access-presets', expectedRevision: current.revision, resource: JSON.parse(presets) as never })
-			if (!result.ok) throw new Error('revision conflict')
-		} })
-		const fixed = await quietly(() => h.merges.merge(h.projectId, fix.id, h.admin))
-		expect(fixed.changeSet.state).toBe('merged')
+		const merged = await quietly(() => h.merges.merge(h.projectId, unrelated.id, h.admin))
+		expect(merged.changeSet.state).toBe('merged')
+		// 檔案原封不動地留在目標分支上（specdesk 不寫入、也不刪除它）。
+		expect(git(h.remote.path, 'show', `${merged.commit}:.specdesk/access-presets.json`)).toBe('{ "presets": 5 }\n')
+		expect(git(h.remote.path, 'diff', '--name-only', `${merged.commit}^`, merged.commit).trim()).toBe('.specdesk/workspace.json')
 	}, GIT_HEAVY_MS)
 
 	it('archives a project with an unsettled merge; the merge is settled once the project is unarchived and fetched (D185, 23 §5 item 5)', async () => {
@@ -1335,7 +1333,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(mergesOf(h.remote, changeSet.id)).toEqual([merged.commit, other])
 		// 強制推回之前的 commit：上次的 tip 不是祖先，整段重掃。
 		git(h.remote.path, 'update-ref', 'refs/heads/main', parent)
-		const fresh = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'After rewind') })
+		const fresh = await approvedChangeSet(h, { write: engine => renameNote(engine, 'After rewind') })
 		await quietly(() => h.fetcher.fetchNow(h.projectId))
 		expect(scans.at(-1)).toBe('main:full')
 		expect(await store.get(h.projectId, fresh.id)).toMatchObject({ state: 'open' })
@@ -1364,7 +1362,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			await release.promise
 		} } })
 		const changeSet = await approvedChangeSet(h)
-		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Second') })
+		const second = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Second') })
 		const merging = h.merges.merge(h.projectId, changeSet.id, h.admin)
 		await reached.promise
 		let closed = false
@@ -1469,7 +1467,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: pending.commit, mergePending: null })
 		expect((await auditOf(h.projectId, changeSet.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ actor: { kind: 'system' }, details: { commit: pending.commit, recovered: true, previousState: 'abandoned' } }])
 		// 另一個：放棄之後目標分支移到別的地方，確定沒有落地，紀錄清掉，維持放棄。
-		const other = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Other') })
+		const other = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Other') })
 		const removeAgain = await breakOffPush(h)
 		expect(await quietly(() => refusal(h.merges.merge(h.projectId, other.id, h.admin)))).toMatchObject({ code: 'merge.result_unknown' })
 		await removeAgain()
@@ -1563,7 +1561,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
 		const first = await approvedChangeSet(h)
 		await h.merges.merge(h.projectId, first.id, h.admin)
-		const second = await approvedChangeSet(h, { write: engine => renamePreset(engine, 'Second') })
+		const second = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Second') })
 		// 自稱是第二個變更集 merge 的 commit：它要留在掃描結果裡。
 		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'forged.txt'), 'forged\n'), { message: `x\n\nSpecdesk-Format: 1\nSpecdesk-Kind: change-set\nSpecdesk-Change-Set: ${second.id}\nSpecdesk-Target: main\n` })
 		// 服務重新啟動（記憶體是空的）：第一次掃整段歷史，已經 merge 的變更集不留。

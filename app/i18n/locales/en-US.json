@@ -144,16 +144,6 @@
     "home": "Go to Projects"
   },
   "diagnostics": {
-    "access": {
-      "invalid_keys": "Those permission keys are not valid.",
-      "key_requires": "These keys need other keys that the member does not hold.",
-      "unknown_key": "That permission key does not exist in this version of specdesk.",
-      "preset_duplicate": "Two Access presets would have the same keys. Each preset needs its own key set.",
-      "preset_name_taken": "Another Access preset already uses this name.",
-      "preset_name_invalid": "A preset name needs 1 to 40 characters, no control or invisible formatting characters, and cannot be Custom.",
-      "preset_id_invalid": "A preset ID uses lowercase letters, digits and single hyphens.",
-      "preset_keys_unordered": "The preset lists its keys out of order."
-    },
     "auth": {
       "invalid_credential": "Your sign-in or token is not valid. Sign in again.",
       "rate_limited": "Too many sign-in attempts. Wait a while and try again.",
@@ -457,7 +447,6 @@
   },
   "diagnosticFallback": {
     "generic": "Something went wrong. See Details.",
-    "access": "The member list refused this change.",
     "auth": "Your sign-in does not allow this.",
     "identity": "An identity is not valid.",
     "persistence": "The Workspace files could not be read or written.",

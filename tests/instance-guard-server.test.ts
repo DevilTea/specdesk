@@ -146,7 +146,7 @@ describe.skipIf(!existsSync(SERVER))('the instance guard on the packaged server'
 		expect(await next.ready(), next.output()).toBe('ready')
 		// 專案的資料在資料目錄的 projects/<id>/（clone 和狀態），Workspace 裡沒有 server hold 或其他執行期檔案。
 		expect(await readdir(join(home, 'projects'))).toEqual([project.projectId])
-		expect((await readdir(project.workspaceRoot)).sort()).toEqual(['access-presets.json', 'workspace.json'])
+		expect((await readdir(project.workspaceRoot)).sort()).toEqual(['workspace.json'])
 	}, 60_000)
 
 	it('after a crash, is held back by the unexpired lease rather than by the data directory, and starts once the lease expires', async () => {

@@ -1,15 +1,13 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic } from '../../domain/validation'
-import { validateAccessPresetsFile } from '../../domain/access-presets/schema'
 import { diagnostics as log } from '../../logging/diagnostics'
-import { WORKSPACE_LAYOUT } from '../../persistence/paths'
 import type { AuditActor, AuditEventInput } from '../../platform/accounts/audit'
 import type { ApprovalEvaluation } from '../../platform/change-sets/approvals'
 import { MERGE_PUSH_ATTEMPTS, MergeError, pushRejectedGuidance, type MergeRestrictionCode } from '../../platform/change-sets/merge'
 import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseApprovedBy, parseIdentity, parseMergeMessage, specdeskTrailerLines, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
-import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isAncestor, isSymbolicRef, readCommittedFile, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { ChangeSetGitError, changedPaths, commitTreeParentsMessage, isAncestor, isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { checkedOutBranch, createSquashCommit, mergeCandidates, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -606,12 +604,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		}
 		const workspacePath = repository.workspacePath
 		const clone = layoutOf(projectId).clone
-		const diff = await local(projectId, async s => ({
-			all: await changedPaths(s, clone, record.baseCommit, record.headCommit, undefined),
-			presets: await readCommittedFile(s, clone, record.headCommit, `${workspacePath}/${WORKSPACE_LAYOUT.accessPresetsPath}`, 1024 * 1024),
-		}))
-		const outside = diff.all.filter(path => !path.startsWith(`${workspacePath}/`))
-		const inside = diff.all.filter(path => path.startsWith(`${workspacePath}/`))
+		const changed = await local(projectId, s => changedPaths(s, clone, record.baseCommit, record.headCommit, undefined))
+		const outside = changed.filter(path => !path.startsWith(`${workspacePath}/`))
+		const inside = changed.filter(path => path.startsWith(`${workspacePath}/`))
 		if (outside.length > 0) found.push(diagnostic('merge.outside_workspace', `The change set changes files outside the Workspace folder (${outside.slice(0, 5).join(', ')}), which specdesk never merges (D70).`))
 		// 合併變更集可以是空的（22 §3「變更集不是空的」那一列不適用）：例如衝突全部採用目的分支的版本，merge commit 照樣記下來源已經合併。
 		if (inside.length === 0 && record.kind !== 'merge-change-set') found.push(diagnostic('merge.empty', 'The change set changes nothing in the Workspace, so there is nothing to merge.'))
@@ -633,25 +628,15 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			// 已經合併。從比較舊的備份還原、只少了最後幾次寫入時，內容裡仍然有來源的變更，照常核准之後可以 merge（23 §5.1〔推得：D208〕）。
 			if (record.contentResetAt !== null) found.push(diagnostic('merge.content_lost', `This merge change set lost its content when the data directory was lost (D208), so merging it would record ${source.branch} as merged without its Workspace changes; abandon it and run the branch merge again.`))
 		}
-		// merge 之後的結果（樹和同步之後的 head 相同）全部通過驗證（22 §3）：Workspace 設定和 Access presets 檔案，不論變更集有沒有改到
-		// （目標分支上原本就壞掉的檔案也擋下，修正它的變更集照樣能 merge）。Access presets 檔案不在是正常的狀態（所有成員標成「自訂」），
-		// 不算不合法。
+		// merge 之後的結果（樹和同步之後的 head 相同）全部通過驗證（22 §3）：第 0 階段只有 Workspace 設定，不論變更集有沒有改到
+		// （目標分支上原本就壞掉的設定也擋下，修正它的變更集照樣能 merge）。不屬於任何資源的檔案（例如 uiux 留下的
+		// `access-presets.json`，D122）不驗證；變更集改到它們時由核准規則擋下（`approval.unknown_resource`）。
 		const resultRead = await settings.readAt(projectId, { commit: record.headCommit })
 		if (resultRead.state === 'absent') found.push(diagnostic('merge.invalid_result', 'The result of the merge would have no Workspace.'))
 		else if (resultRead.state !== 'valid') {
 			const nested = 'diagnostics' in resultRead ? resultRead.diagnostics : []
 			found.push(diagnostic('merge.invalid_result', `The Workspace settings in the result of the merge are not valid (${nested.slice(0, 3).map(item => `${item.code} ${item.path}`).join('; ') || resultRead.state}).`))
 			for (const item of nested) found.push(item)
-		}
-		if (diff.presets !== null) {
-			let parsed: unknown
-			try { parsed = diff.presets.content === null ? undefined : JSON.parse(diff.presets.content) as unknown }
-			catch { parsed = undefined }
-			const validation = parsed === undefined ? undefined : validateAccessPresetsFile(parsed)
-			if (!validation?.ok) {
-				found.push(diagnostic('merge.invalid_result', `${WORKSPACE_LAYOUT.accessPresetsPath} in the result of the merge is not valid.`, `/${WORKSPACE_LAYOUT.accessPresetsPath}`))
-				for (const item of validation && !validation.ok ? validation.diagnostics : []) found.push(item)
-			}
 		}
 		return { diagnostics: found, evaluation, ...(outerTree !== undefined ? { outerTree } : {}) }
 	}

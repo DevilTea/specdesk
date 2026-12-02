@@ -54,8 +54,11 @@ export type ProjectContextExtension = Readonly<{
 export type ProjectContextOptions = Readonly<{
 	/** `SPECDESK_HOME`。 */
 	dataDirectory: string
-	/** 儲存引擎的額外選項；只給測試（例如 `fault`、`lockWaitMilliseconds`）。 */
-	engine?: Partial<Pick<FileNativePersistenceOptions, 'fault' | 'lockWaitMilliseconds'>>
+	/**
+	 * 儲存引擎的額外選項；只給測試（例如 `fault`、`lockWaitMilliseconds`）。`collections` 讓測試登記第二種 Workspace 資源：
+	 * 第 0 階段的產品只有 manifest 一個資源，測試需要兩個彼此不衝突的資源時用它（見 tests/support/test-resource.ts）。
+	 */
+	engine?: Partial<Pick<FileNativePersistenceOptions, 'fault' | 'lockWaitMilliseconds' | 'collections'>>
 }>
 
 export type OpenedProjectContext = Readonly<{
