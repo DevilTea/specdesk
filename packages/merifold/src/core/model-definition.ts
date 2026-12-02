@@ -94,7 +94,7 @@ export interface VerifiedModel {
 
 const registry = new WeakMap<object, { root: VerifiedModel, assertionModels: readonly VerifiedModel[] }>()
 
-function limitsOf(options: DefineOptions): ValidationLimits {
+export function limitsOf(options: DefineOptions): ValidationLimits {
 	const limits = { ...defaults, ...options.validation }
 	for (const key of Object.keys(defaults) as (keyof ValidationLimits)[]) {
 		if (!Number.isSafeInteger(limits[key]) || limits[key] < 0)
