@@ -272,6 +272,10 @@
 | D237 | push 被拒時，租約過時（stale info）和 ref 被鎖住（cannot lock ref 這類）都算暫時性的拒絕，和 non-fast-forward 一樣重新 fetch、同步後重試，共用次數上限；第一次 push 被明確拒絕仍算確定沒有落地（23 §5 第 5 點） | [23](cross-cutting/23-git-team-server.md) |
 | D238 | slug「不能長得像專案 ID」指任何 UUID 樣式，比對前先去掉前後空白（D196）；Partition 名稱不重複的比較先做 NFKC 正規化、不分大小寫（D213） | [29](cross-cutting/29-platform-accounts.md)、[20](cross-cutting/20-storage-identity.md) |
 | D239 | 個人 token 政策是每次請求時的限制，不改動 token 選定的權限：政策改成禁止時那些權限立即失效，改回允許後原本選定的權限照常生效（和 D199 調低最長效期時撤銷不同） | [22](cross-cutting/22-access-approval.md) |
+| D240 | 第 1 階段的結束條件等 merifold 0.2.0 發布；0.2.0 晚到時，先完成其他工作項目，並開始重寫 specdesk 自己不用 Lifecycle 的規格（2026-12-03） | [26](cross-cutting/26-packaging-migration.md)、[plan/phase-1](../plan/phase-1.md) |
+| D241 | Lifecycle 和決策表的檢查結果（assertion FAIL、`define()` 的 warning、整合層 lint、決策表的缺口和矛盾、「狀態 × 操作」表沒有答案的格子）在寫入和 merge 時都只是診斷，在交接範圍內列進 `readiness.advisory`；`define()` 的 error（模型無效）擋寫入；引用的目標不存在照 D110（2026-12-03） | [11](domains/11-semantic-spec.md)、[18](domains/18-handoff.md) |
+| D242 | G2 的測試依據覆蓋承認模型衍生的路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」，和手寫 Scenario 分開；condition、data Rule 仍然要有 Scenario 或測試案例；測試依據覆蓋預設仍然不阻擋。這是 D95「結構性引用不參與覆蓋率計算」在這個情況的例外（2026-12-03） | [11](domains/11-semantic-spec.md)、[21](cross-cutting/21-relations.md)、[18](domains/18-handoff.md)、[19](domains/19-test-cases.md) |
+| D243 | 第 1 階段計畫的其他問題照建議：(1) 第 1 階段的 Lifecycle 直接寫 merifold 的合成加外殼，有 guard 寫法的撰寫格式等重寫完 specdesk 自己的規格再考慮；(2) Rule、Clause 之間的文字引用用 `{{ref:<內部 ID>}}` 標記，Impact 暫時照 D147；(3) Lifecycle 的 Impact 不縮小範圍，行為差異只是附加資訊；(4) 次數、重試和時間一律用具名事件代表，寫進 skill；(5) Lifecycle 屬於 `semantic` 分類，不新增分類 ID；(6) 試作找到的第 0 階段候選缺口（merge 第 1 步的 fetch 因為非認證的原因失敗、D219 和 D132 的寫法、專案狀態表還沒有答案的 18 格）在重寫 specdesk 自己的規格之前處理；(7) 11 §2 排除的「生命週期」指節點本身的狀態（2026-12-03） | [11](domains/11-semantic-spec.md)、[21](cross-cutting/21-relations.md)、[20](cross-cutting/20-storage-identity.md)、[plan/phase-1](../plan/phase-1.md) |
 
 ## 既有、可以重用的決策
 

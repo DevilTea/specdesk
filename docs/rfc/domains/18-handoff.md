@@ -67,8 +67,9 @@ ImplementationContext
 - **衍生路徑和手寫 Scenario 的分工**：衍生路徑涵蓋順序和可達性；帶資料的例子仍然是手寫 Scenario，帶 `eventPath` 的會標明它對應的路徑。Developer Agent 用衍生路徑寫狀態轉換的測試，用手寫 Scenario 寫資料條件的測試。
 - **`readiness` 的核心檢查項目增加**（01 §3 的 G2 表在確認後一起修改）：
   - 錨點、決策表條件、`eventPath` 的目標不存在或已軟刪除：照 D110 列為阻擋（和其他引用相同）。
-  - 範圍內的 Lifecycle 有條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷，或決策表有缺口、矛盾：預設列進 `advisory`；要不要阻擋〔待討論〕，見 [11](11-semantic-spec.md) §9。
-  - 覆蓋的「有宣告」和「經過檢查」分開列（[11](11-semantic-spec.md) §6）；測試依據覆蓋預設不阻擋。
+  - 範圍內的 Lifecycle 有條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋〔共識：D241〕。
+  - 覆蓋的「有宣告」和「經過檢查」分開列（[11](11-semantic-spec.md) §6）。
+  - 測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」；condition、data Rule 仍然要有 Scenario 或測試案例；預設不阻擋〔共識：D242〕。
 
 ## 3. 問題紀錄
 
