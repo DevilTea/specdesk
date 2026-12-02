@@ -205,6 +205,16 @@ const SSH_PUSH_DENIED = /^(?:ERROR: The key you are authenticating with has been
  */
 function pushFailureText(stderr: string): string {
 	if (SSH_INITIAL_CONTACT.test(stderr)) return stderr
+	return withoutRemoteLines(stderr)
+}
+
+/**
+ * 只留 git 自己印的行，拿掉遠端經過 sideband 送回來的行（`remote: ` 開頭：receive-pack 和 hook 的輸出）。hook 的輸出可能是
+ * 任何東西（例如照抄使用者寫的 commit 訊息或變更集標題），push 結果的判斷（分歧、刪除成功、本機的設定錯誤）不能看這些行（#60）。
+ * git 在 sideband 文字的每個 `\n`、`\r` 之後都加上 `remote: `，最後一段沒有換行時也補上換行（2.50、2.51 實測），所以 hook 印不出
+ * 沒有前綴的行，也接不到 git 自己那一行的後面。
+ */
+export function withoutRemoteLines(stderr: string): string {
 	return stderr.split('\n').filter(line => !line.startsWith('remote:')).join('\n')
 }
 
@@ -215,8 +225,9 @@ function pushFailureText(stderr: string): string {
  */
 export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?: boolean }>, options: Readonly<{ push?: boolean }> = {}): GitFailureClass {
 	// 本機的擁有者或權限錯誤（D215）：先判斷，訊息裡其他的字（例如 repo 路徑、`unable to access`）不會讓它被當成別的分類。
-	if (isLocalConfigurationFailure(result.stderr)) return 'local'
+	// push 時不看 `remote: ` 的行：hook 印出 `detected dubious ownership` 這類文字，不能讓 push 的失敗變成本機的設定錯誤（#60）。
 	const push = options.push === true
+	if (isLocalConfigurationFailure(push ? withoutRemoteLines(result.stderr) : result.stderr)) return 'local'
 	const text = push ? pushFailureText(result.stderr) : result.stderr
 	if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key is known for|No [A-Z0-9]+ host key is known/iu.test(text)) return 'host_key'
 	// 個別 ref 被遠端拒絕（`! [remote rejected]`、`! [rejected]`）表示已經通過認證、連上 receive-pack：分支保護、pre-receive hook

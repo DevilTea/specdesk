@@ -1872,6 +1872,88 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect((await auditOf(h.projectId, 'change_set.backup_overwritten'))[0]?.details?.replaced).toBe(second)
 	})
 
+	// ---- #60：hook 的輸出不影響分歧和刪除成功的判斷 ----
+
+	/**
+	 * 在遠端裝 pre-receive hook：印出 `lines`（經過 sideband，git 加上 `remote: `）之後拒絕。回傳 hook 跑過的次數和拿掉 hook 的函式。
+	 */
+	async function misleadingHook(h: Harness, lines: readonly string[]): Promise<Readonly<{ runs: () => number; remove: () => Promise<void> }>> {
+		const hook = join(h.remote.path, 'hooks', 'pre-receive')
+		const counter = join(h.remote.path, `hook-runs-${randomBytes(4).toString('hex')}`)
+		const quoted = lines.map(line => `printf '%s\\n' '${line.replaceAll('\'', '\'\\\'\'')}' >&2`)
+		await writeFile(hook, ['#!/bin/sh', `echo run >> '${counter}'`, ...quoted, 'exit 1', ''].join('\n'), { mode: 0o755 })
+		return {
+			runs: () => existsSync(counter) ? readFileSync(counter, 'utf8').split('\n').filter(line => line !== '').length : 0,
+			remove: () => rm(hook),
+		}
+	}
+
+	it('does not flag a backup as diverged when a pre-receive hook prints git\'s divergence wording and refuses the push (#60, 23 §3.7)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'hook says diverged' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		const first = await backedUp(h, opened.id)
+		const ref = `refs/specdesk/change-sets/${opened.id}`
+		const hook = await misleadingHook(h, [` ! [rejected]        ${ref} -> ${ref} (non-fast-forward)`, 'hint: Updates were rejected because the remote contains work that you do not have locally (fetch first) (stale info)'])
+		await quietly(async () => {
+			await writeMarker(h, opened.id, 'ja-JP')
+			// 被拒之後照樣重試（不是分歧，不停止備份）；判斷錯成分歧時不會重試，這裡改看分歧的標記，不用等到逾時。
+			await eventually(async () => hook.runs() >= 2 || (await h.service.get(h.projectId, opened.id, h.admin)).backup.divergedAt !== null, 'the refused backup to be retried')
+		})
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).backup.divergedAt).toBeNull()
+		expect(await auditOf(h.projectId, 'change_set.backup_diverged')).toEqual([])
+		expect(remoteRefs(h.remote)[ref]).toBe(first)
+		// hook 拿掉之後，重試把最新的備份推上去。
+		await hook.remove()
+		expect(await backedUp(h, opened.id)).not.toBe(first)
+	})
+
+	it('does not report the remote backup as changed again when a hook prints git\'s divergence wording and refuses the overwrite (#60, D209)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'hook says changed' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		const ref = `refs/specdesk/change-sets/${opened.id}`
+		const foreign = remoteCommitTree(h, 'foreign')
+		git(h.remote.path, 'update-ref', ref, foreign)
+		await quietly(async () => {
+			await writeMarker(h, opened.id, 'ja-JP')
+			await eventually(async () => (await h.service.get(h.projectId, opened.id, h.admin)).backup.divergedAt !== null, 'the divergence')
+		})
+		const flagged = (await auditOf(h.projectId, 'change_set.backup_diverged')).length
+		const hook = await misleadingHook(h, [` ! [rejected]        ${foreign} -> ${ref} (stale info)`, 'non-fast-forward (fetch first)'])
+		expect(await quietly(() => refusal(h.service.rebackup(h.projectId, opened.id, h.admin)))).toMatchObject({ code: 'change_set.git_failed' })
+		expect(hook.runs()).toBe(1)
+		expect(remoteRefs(h.remote)[ref]).toBe(foreign)
+		expect(await auditOf(h.projectId, 'change_set.backup_diverged')).toHaveLength(flagged)
+		expect((await h.service.get(h.projectId, opened.id, h.admin)).backup.divergedCommit).toBe(foreign)
+		// hook 拿掉之後，同一個決定照樣覆蓋得了。
+		await hook.remove()
+		await h.service.rebackup(h.projectId, opened.id, h.admin)
+		expect(remoteRefs(h.remote)[ref]).not.toBe(foreign)
+		expect((await auditOf(h.projectId, 'change_set.backup_overwritten'))[0]?.details?.replaced).toBe(foreign)
+	})
+
+	it('keeps retrying to delete an abandoned backup when a hook prints "remote ref does not exist" and refuses the delete (#60, 23 §3.7, D87)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'hook says deleted' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		const pushed = await backedUp(h, opened.id)
+		const ref = `refs/specdesk/change-sets/${opened.id}`
+		const hook = await misleadingHook(h, [`error: unable to delete '${ref}': remote ref does not exist`, 'remote ref does not exist'])
+		await quietly(() => h.service.abandon(h.projectId, opened.id, h.admin))
+		expect(hook.runs()).toBe(1)
+		// 刪除沒有成功：遠端的備份還在，資料庫也還記得，之後才會再刪。
+		expect(remoteRefs(h.remote)[ref]).toBe(pushed)
+		expect((await store.get(h.projectId, opened.id))?.backupCommit).toBe(pushed)
+		await hook.remove()
+		await quietly(async () => {
+			await h.fetcher.fetchNow(h.projectId)
+			await eventually(() => remoteRefs(h.remote)[ref] === undefined, 'the backup deleted at a later fetch')
+		})
+		await eventually(async () => (await store.get(h.projectId, opened.id))?.backupCommit === null, 'the backup record cleared')
+	})
+
 	it('never deletes a foreign backup when abandoning, even after the data directory was lost (D209)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'foreign abandon' }, h.admin)
