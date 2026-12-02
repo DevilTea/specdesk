@@ -23,6 +23,8 @@ export type GitHttpServer = Readonly<{
 	setPushDenied(message: string | undefined, options?: Readonly<{ status?: 401 | 403; stage?: 'any' | 'post' }>): void
 	/** 收到的、帶了正確 token 的 receive-pack 請求數（`info/refs?service=git-receive-pack` 和 POST 都算），測試用來確認有沒有重試。 */
 	readonly receivePackRequests: () => number
+	/** 每個 receive-pack 請求收到的時間（`Date.now()`），測試用來看重試的間隔。 */
+	readonly receivePackTimes: () => readonly number[]
 	/** 下一個帶了認證的請求先停住，直到呼叫回傳的函式（測試讓 fetch 停在半路）。 */
 	holdNext(): () => void
 	/** 收到的 Basic 認證（帳號、密碼）。 */
@@ -49,7 +51,7 @@ export async function startRedirectServer(target: string): Promise<Readonly<{ ur
 export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string; renamedFrom?: string }>): Promise<GitHttpServer> {
 	let token = options.token
 	let pushDenied: Readonly<{ message: string; status: 401 | 403; stage: 'any' | 'post' }> | undefined
-	let receivePackCount = 0
+	const receivePackTimes: number[] = []
 	const requests: { username: string | undefined; password: string | undefined; path: string }[] = []
 	const projectRoot = dirname(bareRepository)
 	const repositoryName = bareRepository.slice(projectRoot.length + 1)
@@ -92,7 +94,7 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 		}
 		const post = url.pathname.endsWith('/git-receive-pack')
 		const receivePack = post || url.searchParams.get('service') === 'git-receive-pack'
-		if (receivePack) receivePackCount += 1
+		if (receivePack) receivePackTimes.push(Date.now())
 		if (pushDenied !== undefined && receivePack && (pushDenied.stage !== 'post' || post)) {
 			response.writeHead(pushDenied.status, { 'Content-Type': 'text/plain', ...(pushDenied.status === 401 ? { 'WWW-Authenticate': 'Basic realm="test"' } : {}) })
 			response.end(`${pushDenied.message}\n`)
@@ -156,7 +158,8 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 		setPushDenied(message: string | undefined, denial: Readonly<{ status?: 401 | 403; stage?: 'any' | 'post' }> = {}) {
 			pushDenied = message === undefined ? undefined : { message, status: denial.status ?? 403, stage: denial.stage ?? 'any' }
 		},
-		receivePackRequests: () => receivePackCount,
+		receivePackRequests: () => receivePackTimes.length,
+		receivePackTimes: () => [...receivePackTimes],
 		holdNext() {
 			let release!: () => void
 			hold = new Promise<void>((resolve) => { release = resolve })

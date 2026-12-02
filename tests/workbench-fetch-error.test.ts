@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { diagnosticMessageKey, setDiagnosticLocalizer } from '../app/utils/diagnostic-copy'
 import { describeFetchError, formatFetchError } from '../app/utils/fetch-error'
 
 function fetchError(statusCode: number, data: unknown, message = `[POST] "/api/evidence/capture": ${statusCode} Unprocessable Entity`) {
@@ -47,6 +50,32 @@ describe('describeFetchError', () => {
 
 	it('keeps meaningful non-transport error messages', () => {
 		expect(describeFetchError(new Error('Selected View is unavailable.'), 'Load failed').message).toBe('Selected View is unavailable.')
+	})
+})
+
+describe('Git refusal copy by failure category', () => {
+	// 同一個代碼（`repository.write_failed`）依失敗的分類給不同的說明（D227）：沒有寫入權限要給寫入權限，認證被拒要檢查認證。
+	type Catalog = { [key: string]: string | Catalog }
+	const zhTW = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'app', 'i18n', 'locales', 'zh-TW.json'), 'utf8')) as Catalog
+	const lookup = (key: string): string | undefined => {
+		let node: string | Catalog | undefined = zhTW
+		for (const part of key.split('.')) node = typeof node === 'object' ? node[part] : undefined
+		return typeof node === 'string' ? node : undefined
+	}
+
+	it('uses diagnostics.<code>__<failure> before the copy for the code alone', () => {
+		setDiagnosticLocalizer({ sourceLocale: () => false, exact: code => lookup(diagnosticMessageKey(code)), namespace: () => 'namespace' })
+		try {
+			const shown = (failure?: string) => describeFetchError(fetchError(422, { code: 'repository.write_failed', message: 'server words', ...(failure ? { failure } : {}) }), 'fallback').message
+			expect(shown('push_denied')).toBe(lookup('diagnostics.repository.write_failed__push_denied'))
+			expect(shown('auth')).toBe(lookup('diagnostics.repository.write_failed__auth'))
+			expect(shown('auth')).not.toBe(shown('push_denied'))
+			expect(shown('network')).toBe(lookup('diagnostics.repository.write_failed'))
+			expect(shown()).toBe(lookup('diagnostics.repository.write_failed'))
+		}
+		finally {
+			setDiagnosticLocalizer(undefined)
+		}
 	})
 })
 

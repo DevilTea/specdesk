@@ -66,7 +66,8 @@ export function describeFetchError(cause: unknown, fallback: string): FetchError
 	const raw = bodyMessage
 		?? diagnostics[0]?.message
 		?? (cause instanceof Error && !isTransportMessage(cause.message) ? cause.message : undefined)
-	const message = diagnosticText({ code, message: raw }, fallback)
+	const failure = stringField(bodyRecord, 'failure')
+	const message = diagnosticText({ code, message: raw, ...(failure ? { failure } : {}) }, fallback)
 	// The server's own words move into Details when the headline no longer shows them.
 	if (raw && message !== raw && !diagnostics.some(item => item.message === raw))
 		diagnostics.unshift({ message: raw, ...(code ? { code } : {}) })

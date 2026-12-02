@@ -640,6 +640,60 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(mergesOf(h.remote, changeSet.id)).toEqual([merged.commit])
 	}, GIT_HEAVY_MS)
 
+	it('refuses a first push the host denies for lack of write permission even while the target moved, without retrying (D227, D183)', async () => {
+		const state: { remote?: BareRepository; http?: GitHttpServer; armed: boolean } = { armed: false }
+		const h = await harness({ http: true, merge: { beforePush: async () => {
+			if (!state.armed || !state.remote) return
+			state.armed = false
+			// 這次 push 之前有人推了程式碼，目標分支前進；token 同時只剩讀取權限。
+			pushToRemote(state.remote, workTree => writeFileSync(join(workTree, `code-${randomBytes(2).toString('hex')}.txt`), 'code\n'))
+			state.http!.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+		} } })
+		state.remote = h.remote
+		state.http = h.http
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		const requests = h.http!.receivePackRequests()
+		state.armed = true
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(error).toMatchObject({ code: 'merge.push_rejected', failure: 'push_denied' })
+		// 不重試（不會因為目標分支前進就重新 fetch、再推一次）。
+		expect(h.http!.receivePackRequests() - requests).toBe(1)
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([])
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+	}, GIT_HEAVY_MS)
+
+	it('does not let text a hook prints decide the outcome when the push breaks off: the result stays unknown and the credentials valid (23 §5 item 5, D227)', async () => {
+		const h = await harness()
+		const before = remoteHead(h.remote)
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		// hook 印出像 git 自己的 403、認證失敗、找不到 repo 的文字（例如照抄 commit 訊息），接著連線中斷（receive-pack 被砍掉），
+		// 沒有任何 ref 的結果。這些文字經過 sideband，git 加上 `remote: `，不能拿來判斷。
+		const hook = join(h.remote.path, 'hooks', 'pre-receive')
+		await writeFile(hook, [
+			'#!/bin/sh',
+			'echo "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403" >&2',
+			'echo "fatal: unable to access \'https://example.invalid/x.git/\': The requested URL returned error: 403" >&2',
+			'echo "ERROR: The key you are authenticating with has been marked as read only." >&2',
+			'echo "fatal: Authentication failed for \'https://example.invalid/x.git/\'" >&2',
+			'echo "ERROR: Repository not found." >&2',
+			'sleep 1',
+			'kill -9 $PPID',
+			'sleep 5',
+			'',
+		].join('\n'))
+		await chmod(hook, 0o755)
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		await rm(hook, { force: true })
+		expect(error).toMatchObject({ code: 'merge.result_unknown' })
+		expect((error as MergeError).failure).not.toMatch(/^(?:push_denied|auth|not_found|host_key)$/u)
+		expect((await store.get(h.projectId, changeSet.id))!.mergePending).not.toBeNull()
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(remoteHead(h.remote)).toBe(before)
+	}, GIT_HEAVY_MS)
+
 	it('still marks the project credentials-failed when the host does not accept the token at the push, HTTP 401 (D119, D202)', async () => {
 		const h = await harness({ http: true })
 		const before = remoteHead(h.remote)
@@ -674,6 +728,8 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
 		expect(error).toMatchObject({ code: 'merge.result_unknown', failure: 'push_denied' })
 		expect(error.message).toContain('refused pushing the merge to main again')
+		// 結果不明之外也給設定指引（D227）。
+		expect(error.message).toContain('D227')
 		expect((await store.get(h.projectId, changeSet.id))!.mergePending).toMatchObject({ commit: pending!.commit })
 		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
 		expect(remoteHead(h.remote)).toBe(before)

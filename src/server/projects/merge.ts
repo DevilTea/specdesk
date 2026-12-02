@@ -537,7 +537,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		if (remote.commit !== base) return { kind: 'retry' }
 		const rejection = failure.failure === 'push_denied' ? 'refused' : explicitRejection(failure.detail)
 		if (rejection !== undefined && context.repush)
-			return unknown(`The Git host refused pushing the merge to ${branch} again (${failure.failure}), but the earlier push may still be in progress.`)
+			return unknown(`The Git host refused pushing the merge to ${branch} again (${failure.failure}), but the earlier push may still be in progress.${failure.failure === 'push_denied' ? ` ${pushDeniedGuidance(branch)}` : ''}`)
 		if (rejection === 'transient') {
 			// 遠端明確回報沒有更新（例如 ref 鎖住、unpacker 失敗）：沒有落地，可以再試，不是權限問題。
 			await refuse('push_failed')

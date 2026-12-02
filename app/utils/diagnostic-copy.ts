@@ -14,8 +14,13 @@
  * The functions here are pure and framework-free; the `diagnostic-copy` client plugin registers
  * the i18n-backed localizer, so `describeFetchError` and every list of diagnostics share one rule.
  */
-/** `localized` marks a Workbench-written entry whose message is already in the UI language. */
-export type DiagnosticLike = Readonly<{ code?: string; message?: string; localized?: boolean }>
+/**
+ * `localized` marks a Workbench-written entry whose message is already in the UI language.
+ * `failure` is the failure category a Git refusal carries (`auth`, `push_denied`, ...): a catalog
+ * entry `diagnostics.<code>__<failure>` wins over the one for the code alone, so one code can say
+ * different things for a refused credential and a credential without write access (D227).
+ */
+export type DiagnosticLike = Readonly<{ code?: string; message?: string; localized?: boolean; failure?: string }>
 
 export type DiagnosticLocalizer = Readonly<{
 	/** True when the UI language is the one server messages are written in (en-US). */
@@ -51,7 +56,9 @@ export function diagnosticNamespaceKey(code: string | undefined): string {
 export function diagnosticText(diagnostic: DiagnosticLike, fallback?: string): string {
 	const message = diagnostic.message?.trim() || undefined
 	if (!localizer || (diagnostic.localized && message)) return message ?? fallback ?? diagnostic.code ?? ''
-	const exact = diagnostic.code ? localizer.exact(diagnostic.code) : undefined
+	const exact = diagnostic.code
+		? (diagnostic.failure ? localizer.exact(`${diagnostic.code}__${diagnostic.failure}`) : undefined) ?? localizer.exact(diagnostic.code)
+		: undefined
 	if (localizer.sourceLocale()) return message ?? exact ?? fallback ?? localizer.namespace(diagnostic.code)
 	return exact ?? fallback ?? localizer.namespace(diagnostic.code)
 }

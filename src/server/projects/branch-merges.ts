@@ -495,7 +495,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		}
 		if (pushed.remote.commit !== pending.baseCommit) return { kind: 'retry' }
 		const rejection = failure.failure === 'push_denied' ? 'refused' : explicitRejection(failure.detail)
-		if (rejection !== undefined && repushed) return unknown(`The Git host refused pushing the branch merge to ${target} again (${failure.failure}), but the earlier push may still be in progress.`)
+		if (rejection !== undefined && repushed) return unknown(`The Git host refused pushing the branch merge to ${target} again (${failure.failure}), but the earlier push may still be in progress.${failure.failure === 'push_denied' ? ` ${pushDeniedGuidance(target)}` : ''}`)
 		if (rejection === 'transient') {
 			await refuse('push_failed')
 			throw new BranchMergeError('branch_merge.push_failed', `The Git host could not update ${target} this time (${failure.failure}), so nothing was merged; try again.`, { failure: failure.failure })

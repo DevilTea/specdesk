@@ -676,6 +676,17 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect((await auditOf(h.projectId)).filter(event => event.action === 'branch_merge.refused').at(-1)).toMatchObject({ details: { reason: 'push_rejected' } })
 	}, GIT_HEAVY_MS)
 
+	it('answers branch.push_rejected, not failed credentials, when branch protection refuses creating a branch (D24, 23 §5.1 item 5)', async () => {
+		const h = await harness()
+		// GitLab 對不能建立保護分支的 deploy key 或 token：ref 層級的拒絕（`git push --porcelain` 把它寫到標準輸出）。
+		const hook = await installHook(h.remote, { branch: 'release/2.0', reject: 'GitLab: You are not allowed to push code to protected branches on this project.' })
+		const refused = await quietly(() => refusal(h.branches.createBranch(h.projectId, { name: 'release/2.0', from: { branch: 'develop' } }, h.admin)))
+		expect(refused).toMatchObject({ code: 'branch.push_rejected', failure: 'rejected' })
+		expect(hook.attempts()).toBe(1)
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(git(h.remote.path, 'for-each-ref', 'refs/heads/release/2.0').trim()).toBe('')
+	}, GIT_HEAVY_MS)
+
 	it('treats a branch merge or branch creation the host refuses for lack of write permission (HTTP 403) as a permission refusal, not as failed credentials; a 401 still is (D227, D119)', async () => {
 		const crash = { before: false }
 		const h = await harness({ http: true, branchMerges: { afterRecordPending: async () => { if (crash.before) throw new Error('crash before the push') } } })
@@ -705,6 +716,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const repushRefused = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
 		expect(repushRefused).toMatchObject({ code: 'branch_merge.result_unknown', failure: 'push_denied' })
 		expect(repushRefused.message).toContain('refused pushing the branch merge to main again')
+		expect(repushRefused.message).toContain('D227')
 		expect((await branchStore.pending(h.projectId)).map(item => item.mergeCommit)).toEqual([pending!.mergeCommit])
 		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
 		// 補上寫入權限之後照常進行（推同一個 commit），不必更新認證。

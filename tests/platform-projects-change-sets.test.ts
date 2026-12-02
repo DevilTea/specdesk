@@ -675,25 +675,57 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const first = remoteRefs(own)[ref]
 
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		// `diagnostics.info` 寫到 `console.log`。
+		const info = vi.spyOn(console, 'log').mockImplementation(() => {})
+		const logged = (spy: typeof warn | typeof info, text: string) => spy.mock.calls.filter(call => String(call[0]).includes(text) && String(call[0]).includes(h.projectId))
 		try {
-			// token 只能讀（GitHub 回 403）：備份推不上去，記 log、稍後重試；認證沒有失效，寫入照常。
+			// token 只能讀（GitHub 回 403）：備份推不上去，稍後重試；認證沒有失效，寫入照常。
 			server.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
-			const requests = server.receivePackRequests()
+			const start = server.receivePackRequests()
 			await writeMarker(h, opened.id, 'ja-JP', admin)
-			await eventually(() => server.receivePackRequests() - requests >= 2, 'the backup push retried')
-			expect(warn.mock.calls.some(call => String(call[0]).includes(`backing up change set ${opened.id}`) && String(call[0]).includes('(push_denied)'))).toBe(true)
+			// 重試的間隔加倍（harness 的 backupRetryMs 是 50 ms：50、100、200、400…），不是每 50 ms 推一次。
+			await eventually(() => server.receivePackRequests() - start >= 5, 'five backup attempts', 20_000)
+			const times = server.receivePackTimes().slice(start)
+			expect(times[4]! - times[3]!).toBeGreaterThanOrEqual(400)
+			// log 只在進入這個狀態時記一次，不是每次重試都記。
+			expect(logged(warn, 'push_denied')).toHaveLength(1)
 			expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
 			expect(remoteRefs(own)[ref]).toBe(first)
 			await writeMarker(h, opened.id, 'ko-KR', admin)
 			expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
-			// 補上寫入權限之後，下一次重試就推得上去。
+			// 補上寫入權限之後，下一次寫入或重試就推得上去；恢復時記一次。
 			server.setPushDenied(undefined)
+			await writeMarker(h, opened.id, 'fr-FR', admin)
 			await eventually(async () => remoteRefs(own)[ref] !== first && (await store.get(h.projectId, opened.id))?.backupCommit === remoteRefs(own)[ref], 'the backup after write access returns')
+			expect(logged(info, 'works again')).toHaveLength(1)
+			expect(logged(warn, 'push_denied')).toHaveLength(1)
+
+			// 由人決定覆蓋分歧的備份（`overwriteRemoteRef`）時沒有寫入權限：給設定指引，不是「稍後再試」，認證沒有失效。
+			pushCraftedBackup(own, opened.id, opened.baseCommit, workTree => writeFileSync(join(workTree, '.specdesk', 'notes.txt'), 'foreign\n'), ['Specdesk-Title: foreign'])
+			await writeMarker(h, opened.id, 'de-DE', admin)
+			await eventually(async () => (await store.get(h.projectId, opened.id))?.backupDivergedAt !== null, 'the backup diverged')
+			server.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+			const overwrite = await refusal(h.service.rebackup(h.projectId, opened.id, admin))
+			expect(overwrite).toMatchObject({ code: 'change_set.git_failed' })
+			expect(overwrite.message).toContain('D227')
+			expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+			// 放棄之後刪遠端的備份（`deleteRemoteRef`）被拒：只記 log，之後再試，認證沒有失效。
+			const other = await h.service.open(h.projectId, { title: 'other' }, admin)
+			server.setPushDenied(undefined)
+			await writeMarker(h, other.id, 'zh-TW', admin)
+			const otherRef = `refs/specdesk/change-sets/${other.id}`
+			await eventually(() => remoteRefs(own)[otherRef] !== undefined, 'the other backup')
+			server.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+			await h.service.abandon(h.projectId, other.id, admin)
+			await eventually(() => logged(warn, `deleting the backup of change set ${other.id}`).some(call => String(call[0]).includes('(push_denied)')), 'the refused backup deletion')
+			expect(remoteRefs(own)[otherRef]).toBeDefined()
+			expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
 		}
 		finally {
 			warn.mockRestore()
+			info.mockRestore()
 		}
-	}, 30_000)
+	}, 60_000)
 
 	it('does not mark the credentials failed when they were replaced while the backup push was running (D119, conditional write)', async () => {
 		const own = await createBareRepository({ prepare: WORKSPACE })
