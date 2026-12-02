@@ -15,6 +15,8 @@ export { analyzeTestPlanImpact, compareAssertions, compareBehavior } from './mod
 export type { EngineFailure, FailureFrame, MicrostepTrace, PendingEvent, SkippedRoute, Snapshot } from './model-engine'
 export { ObservableBudgetError, SnapshotError } from './model-graph'
 export type { Observables } from './model-predicates'
+export type { Rename, RenameChange, RenameKind, RenameResult } from './model-rename'
+export { renameConfig } from './model-rename'
 export type { Runtime, TransitionHandler, TransitionPayload } from './model-runtime'
 export { createRuntime } from './model-runtime'
 export type { TestPlan, TestPlanCase, TestPlanCounts, TestPlanCoverage, TestPlanDenominators, TestPlanLimit, TestPlanLimits, TestPlanObservation, TestPlanOptions, TestPlanScope, TestPlanStatistics, TestPlanStep } from './model-test-plan'

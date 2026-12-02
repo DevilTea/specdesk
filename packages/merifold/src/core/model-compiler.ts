@@ -56,13 +56,13 @@ function entries<T>(value: Readonly<Record<string, T>> | undefined): [string, T]
 		.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
 }
 
-class DataFailure extends Error {
+export class DataFailure extends Error {
 	constructor(readonly path: Path, readonly incomplete: boolean) {
 		super(incomplete ? 'Configuration snapshot budget exhausted.' : 'Expected plain, acyclic JSON-compatible data.')
 	}
 }
 
-function snapshot(input: unknown, budget: EngineBudget, maxDataNodes: number, count: { nodes: number }): unknown {
+export function snapshot(input: unknown, budget: EngineBudget, maxDataNodes: number, count: { nodes: number }): unknown {
 	const ancestors = new Set<object>()
 	function visit(value: unknown, path: Path, depth: number): unknown {
 		if (count.nodes >= maxDataNodes || depth > budget.maxDepth)

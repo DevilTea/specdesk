@@ -34,6 +34,7 @@ export type DiagnosticCode
 		| 'UNTRIGGERED_ROUTE'
 		| 'OPTIONAL_ROUTE_NEVER_DELIVERED'
 		| 'UNUSED_DEFINITION'
+		| 'INVALID_RENAME'
 
 export interface Diagnostic {
 	readonly code: DiagnosticCode
