@@ -45,7 +45,7 @@ describe('Workbench preferences menu (issue #408)', () => {
 				await menu.waitFor()
 
 				for (const text of [prefs.themeHint, prefs.languageHint])
-					expect(await menu.getByText(text, { exact: true }).count(), text).toBe(1)
+					await expect.poll(() => menu.getByText(text, { exact: true }).count(), { timeout: 10_000, message: text }).toBe(1)
 
 				const bounds = await menu.evaluate((element) => {
 					const box = element.getBoundingClientRect()

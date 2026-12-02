@@ -14,6 +14,10 @@ import { openDatabase, type DatabaseKind, type PlatformDatabase } from '../../sr
  *   資料庫裡建立自己的 schema，連線用 `options=-c search_path=<schema>` 指向它，結束時整個 schema 刪掉；
  *   所以測試資料庫可以重複使用，也不需要建立資料庫的權限。
  * - `pnpm test:postgres` 沒有設定 `SPECDESK_TEST_DATABASE_URL` 時直接失敗，不會默默只測 SQLite。
+ * - `SPECDESK_TEST_DATABASE_KINDS`（逗號分隔的 `sqlite`、`postgres`）指定這次執行要測哪幾種。沒設定時，有
+ *   `SPECDESK_TEST_DATABASE_URL` 就兩種都測，否則只測 SQLite。CI 的 PostgreSQL job 設成 `postgres`：SQLite 的變體
+ *   和只測 SQLite 或與資料庫種類無關的測試已經在 check job 跑過，那些測試用 `RUNS_SQLITE` 跳過。只測 PostgreSQL 的
+ *   測試看 `TEST_DATABASE_KINDS.includes('postgres')`，不看網址有沒有設定，所以設成 `sqlite` 時也不跑。
  */
 
 export const TEST_DATABASE_URL = process.env.SPECDESK_TEST_DATABASE_URL?.trim() || undefined
@@ -21,8 +25,24 @@ export const TEST_DATABASE_URL = process.env.SPECDESK_TEST_DATABASE_URL?.trim() 
 if (!TEST_DATABASE_URL && process.env.npm_lifecycle_event === 'test:postgres')
 	throw new Error('pnpm test:postgres needs SPECDESK_TEST_DATABASE_URL, a postgres:// URL of a database the tests may create schemas in.')
 
+/** 解析 `SPECDESK_TEST_DATABASE_KINDS`；拼錯或要測 PostgreSQL 卻沒有網址時直接失敗，不默默少測。 */
+export function parseTestDatabaseKinds(value: string | undefined, url: string | undefined): readonly DatabaseKind[] {
+	const requested = value?.split(',').map(kind => kind.trim()).filter(kind => kind !== '') ?? []
+	if (requested.length === 0) return url ? ['sqlite', 'postgres'] : ['sqlite']
+	const unknown = requested.filter(kind => kind !== 'sqlite' && kind !== 'postgres')
+	if (unknown.length > 0) throw new Error(`SPECDESK_TEST_DATABASE_KINDS lists unknown database kinds: ${unknown.join(', ')} (use sqlite, postgres or both, comma-separated).`)
+	if (requested.includes('postgres') && !url) throw new Error('SPECDESK_TEST_DATABASE_KINDS includes postgres, but SPECDESK_TEST_DATABASE_URL is not set.')
+	return (['sqlite', 'postgres'] as const).filter(kind => requested.includes(kind))
+}
+
 /** 這次執行要測的資料庫種類。 */
-export const TEST_DATABASE_KINDS: readonly DatabaseKind[] = TEST_DATABASE_URL ? ['sqlite', 'postgres'] : ['sqlite']
+export const TEST_DATABASE_KINDS: readonly DatabaseKind[] = parseTestDatabaseKinds(process.env.SPECDESK_TEST_DATABASE_KINDS, TEST_DATABASE_URL)
+
+/**
+ * 這次執行是否測 SQLite。只測 SQLite 的測試，以及 `test:postgres` 篩選到的檔案裡和資料庫種類無關的測試，用它決定要不要跑：
+ * 只測 PostgreSQL 的執行（CI 的 PostgreSQL job）跳過它們，因為測 SQLite 的執行（CI 的 check job）已經跑過。
+ */
+export const RUNS_SQLITE = TEST_DATABASE_KINDS.includes('sqlite')
 
 export type TestDatabaseTarget = Readonly<{
 	kind: DatabaseKind

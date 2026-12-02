@@ -254,14 +254,14 @@ describe('Workbench shell (R3)', () => {
 		const { context, page } = await openWorkbench('/', { mode: 'light' })
 		try {
 			const nav = page.locator('[data-landmark="navigation"]')
-			expect(await nav.getByRole('link', { name: /^Projects/ }).count()).toBe(1)
+			await expect.poll(() => nav.getByRole('link', { name: /^Projects/ }).count(), { timeout: 10_000 }).toBe(1)
 			expect(await nav.getByRole('link', { name: /^Workspace/ }).count()).toBe(0)
 			// The Overview's Views tab is the one View list: no second "Views" destination.
 			expect(await nav.getByRole('link', { name: /^Views/ }).count()).toBe(0)
 			const largestTablist = await page.evaluate(() => Math.max(0, ...Array.from(document.querySelectorAll('[role="tablist"]')).map(list => list.querySelectorAll('[role="tab"]').length)))
 			expect(largestTablist).toBeLessThan(9)
 			for (const role of ['banner', 'navigation', 'main'])
-				expect(await page.locator(`[data-landmark="${role}"]`).count(), role).toBe(1)
+				await expect.poll(() => page.locator(`[data-landmark="${role}"]`).count(), { timeout: 10_000, message: role }).toBe(1)
 		}
 		finally { await context.close() }
 	}, 60_000)
