@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { cp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
-import { connectMcp, createAccountWithCli, startAcceptanceServer, type AcceptanceServer, type HttpClient, type Json, type SignedInAccount } from './support/acceptance-server'
+import { projectDataLayout } from '../src/server/projects/layout'
+import { connectMcp, createAccountWithCli, startAcceptanceServer, type AcceptanceServer, type AcceptanceServerOptions, type HttpClient, type Json, type SignedInAccount } from './support/acceptance-server'
 import { uniqueUsername } from './support/accounts'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, type BareRepository } from './support/g0'
@@ -17,7 +18,7 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // `pnpm build` 產生），平台資料庫是 SQLite 或 PostgreSQL（`pnpm test:postgres`），遠端是本機的 bare repo（D26），不連外。
 // 人透過 HTTP API、Agent 透過 MCP、部署的人透過 CLI 操作（D20、D193）；Workbench 的畫面由既有的 browser 驗收涵蓋。
 //
-// 這個 PR 的情境（其餘的同步和衝突、改目標、備份還原在下一個 PR）：
+// 情境：
 // - S1 結束條件的主線：建立專案 → G0（repo 有 commit、沒有 Workspace，所以是「未初始化」，D175、D181）→ Agent 透過 MCP 開初始化
 //   變更集寫入 Workspace（D214）→ 標成可以審查（D145）→ 另一位成員以職責身分核准（D124、D177、D182）→ merge → push。驗收照 RFC：
 //   squash 成一個 commit、唯一的 parent 是原本的目標分支（D86）、只改 Workspace 資料夾（D70）、trailer 和簽章（22 §4.1、D128、
@@ -32,6 +33,14 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 //   - push 後：遠端已經更新 ref、停在 post-receive，伺服器還沒記下結果。
 //   - 遠端稍後才套用：以重新啟動的伺服器第一次看遠端為準，重新啟動時那次 push 還停在 pre-receive，目標分支還是 base，結果不明、
 //     寫入擋住；之後遠端才套用，再按 merge（或下一次 fetch）確定成已 merge，不再 push。結果不明時放棄、之後才落地的情況照 D219。
+// - S2 同步和衝突（23 §4；D133、D176、D221、D182、D127）：沒有衝突的同步 replay 到新的 base、核准照樣有效；雙方改成相同內容不算衝突；
+//   真的衝突標出資源、HTTP 和 MCP 都看得到雙方的版本、檔案裡沒有衝突標記、擋住 merge、重新啟動之後還在；以目標分支的版本為基礎重新
+//   撰寫或直接採用目標分支的版本都算一次寫入（序號加一、核准作廢）。
+// - S3 改目標（23 §3 第 6 點、§5.1；D83、D182）：初始化時把 release/* 登記成長期分支，透過 HTTP 建立 release/1.0，Agent 透過 MCP 改目標；
+//   目標世代加一、舊的核准作廢、帶舊世代的核准被拒，merge 只落在新的目標分支。
+// - S4 備份還原（23 §3 第 7 點、§6；D87、D184、D208–D210、D216、D224）：資料目錄和資料庫都遺失的新平台用同一個 repo、同一個 slug 還原
+//   成草稿、沒有核准、寫入者照帳號 ID、序號接下去、只採用 Workspace 的變更；只遺失資料目錄時自動重新 clone 並重建；從比較舊的資料目錄
+//   備份還原時，靠簽章認得目標分支上自己的 merge（只有 SQLite）。merge 或放棄之後刪掉遠端備份。
 
 /** 整條 Git 流程加上伺服器重新啟動的測試給明確的 timeout：CI 比本機慢很多。 */
 const FLOW_MS = 120_000
@@ -58,20 +67,45 @@ function remoteBackup(remote: BareRepository, changeSetId: string): string {
 	return git(remote.path, 'for-each-ref', '--format=%(objectname)', `refs/specdesk/change-sets/${changeSetId}`).trim()
 }
 
-/** 在遠端的工作目錄改 Workspace 以外的檔案、commit、push 到 main（目標分支前進，例如程式碼 PR merge 進來）。回傳新的 commit。 */
-function pushOutsideCommit(remote: BareRepository): string {
-	git(remote.workTree, 'pull', '-q', '--ff-only', 'origin', 'main')
-	writeFileSync(join(remote.workTree, 'README.md'), `# spec\n\n${randomBytes(4).toString('hex')}\n`)
+/**
+ * 在遠端的工作目錄直接改檔案、commit、push 到 `branch`（繞過 specdesk 的人或程式碼 PR，23 §4 第 4 點）。回傳新的 commit。
+ */
+function pushToRemote(remote: BareRepository, mutate: (workTree: string) => void, branch = 'main'): string {
+	git(remote.workTree, 'fetch', '-q', 'origin')
+	git(remote.workTree, 'checkout', '-q', '-B', branch, `origin/${branch}`)
+	mutate(remote.workTree)
 	git(remote.workTree, 'add', '-A')
-	git(remote.workTree, 'commit', '-q', '-m', 'upstream change')
-	git(remote.workTree, 'push', '-q', 'origin', 'main')
+	git(remote.workTree, 'commit', '-q', '-m', `upstream change on ${branch}`)
+	git(remote.workTree, 'push', '-q', 'origin', branch)
 	return git(remote.workTree, 'rev-parse', 'HEAD').trim()
+}
+
+/** 改 Workspace 以外的檔案（目標分支前進，例如程式碼 PR merge 進來）。 */
+function pushOutsideCommit(remote: BareRepository, branch = 'main'): string {
+	return pushToRemote(remote, workTree => writeFileSync(join(workTree, 'README.md'), `# spec\n\n${randomBytes(4).toString('hex')}\n`), branch)
+}
+
+/** 直接改遠端分支上的 Workspace 設定（`workspace.json`）。 */
+function pushWorkspaceEdit(remote: BareRepository, edit: (settings: Json) => void, branch = 'main'): string {
+	return pushToRemote(remote, (workTree) => {
+		const path = join(workTree, '.specdesk', 'workspace.json')
+		const settings = JSON.parse(readFileSync(path, 'utf8')) as Json
+		edit(settings)
+		writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`)
+	}, branch)
+}
+
+/** 遠端某個 commit 上的 Workspace 設定。 */
+function workspaceAt(remote: BareRepository, revision: string): Json {
+	return JSON.parse(git(remote.path, 'show', `${revision}:.specdesk/workspace.json`)) as Json
 }
 
 describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { timeout: FLOW_MS }, (kind) => {
 	let target: TestDatabaseTarget
 	let server: AcceptanceServer
 	let admin: SignedInAccount
+	/** 這組測試的伺服器上的平台管理員（輔助函式的預設值；函式參數的 `admin` 可以換成別的平台的管理員）。 */
+	const mainAdmin = (): SignedInAccount => admin
 	let reviewer: SignedInAccount
 	const remotes: BareRepository[] = []
 	const hooks: RemoteHook[] = []
@@ -117,14 +151,18 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		return installed
 	}
 
-	/** 建立專案並透過 HTTP 走完 G0（本機 repo 不需要認證）。`workspace` 時遠端已經有 Workspace，clone 之後就是「正常」。 */
-	async function connectedProject(options: Readonly<{ workspace: boolean }>): Promise<Readonly<{ slug: string; id: string; remote: BareRepository; phase: string }>> {
-		const remote = await createBareRepository({ prepare: async (workTree) => {
+	/**
+	 * 建立專案並透過 HTTP 走完 G0（本機 repo 不需要認證）。`workspace` 時遠端已經有 Workspace，clone 之後就是「正常」。`remote`、
+	 * `slug` 給了時沿用（新平台接回同一個 repo），`as` 是在哪個平台、以哪位平台管理員建立（預設是這組測試的伺服器）。
+	 */
+	async function connectedProject(options: Readonly<{ workspace: boolean; remote?: BareRepository; slug?: string; as?: SignedInAccount }>): Promise<Readonly<{ slug: string; id: string; remote: BareRepository; phase: string }>> {
+		const admin = options.as ?? mainAdmin()
+		const remote = options.remote ?? await createBareRepository({ prepare: async (workTree) => {
 			await writeFile(join(workTree, 'README.md'), '# spec\n')
 			if (options.workspace) await writeCurrentWorkspace(join(workTree, '.specdesk'))
 		} })
-		remotes.push(remote)
-		const slug = `acc-${randomBytes(4).toString('hex')}`
+		if (!remotes.includes(remote)) remotes.push(remote)
+		const slug = options.slug ?? `acc-${randomBytes(4).toString('hex')}`
 		const created = await admin.http('POST', '/api/projects', { name: `Acceptance ${slug}`, slug })
 		expect(created.status, JSON.stringify(created.body)).toBe(201)
 		expect(created.body.project.phase).toBe('setup')
@@ -137,19 +175,19 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		return { slug, id: created.body.project.id as string, remote, phase: cloned.body.project.phase as string }
 	}
 
-	async function settingsRoleId(slug: string): Promise<string> {
+	async function settingsRoleId(slug: string, admin: SignedInAccount = mainAdmin()): Promise<string> {
 		const roles = await admin.http('GET', `/api/projects/${slug}/roles`)
 		return (roles.body.roles as Json[]).find(role => role.template === 'project-settings')!.id as string
 	}
 
-	async function changeSetOf(slug: string, id: string): Promise<Json> {
+	async function changeSetOf(slug: string, id: string, admin: SignedInAccount = mainAdmin()): Promise<Json> {
 		const answered = await admin.http('GET', `/api/projects/${slug}/change-sets/${id}`)
 		expect(answered.status, JSON.stringify(answered.body)).toBe(200)
 		return answered.body.changeSet as Json
 	}
 
 	/** 專案管理開一個變更集、啟用一個模組（Workspace 設定，分類 config）、標成可以審查，再用「專案設定」職責核准（預設允許核准自己的變更）。 */
-	async function approvedChangeSet(slug: string, module: 'ui' | 'api' | 'i18n' | 'test'): Promise<Json> {
+	async function approvedChangeSet(slug: string, module: 'ui' | 'api' | 'i18n' | 'test', admin: SignedInAccount = mainAdmin()): Promise<Json> {
 		const opened = await admin.http('POST', `/api/projects/${slug}/change-sets`, { title: `啟用 ${module} 模組` })
 		expect(opened.status, JSON.stringify(opened.body)).toBe(201)
 		const id = opened.body.changeSet.id as string
@@ -157,13 +195,13 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		expect(written.status, JSON.stringify(written.body)).toBe(200)
 		const ready = await admin.http('POST', `/api/projects/${slug}/change-sets/${id}/ready`)
 		expect(ready.status, JSON.stringify(ready.body)).toBe(200)
-		const approved = await admin.http('POST', `/api/projects/${slug}/change-sets/${id}/approvals`, { writeSequence: ready.body.changeSet.writeSequence, targetGeneration: ready.body.changeSet.targetGeneration, roleIds: [await settingsRoleId(slug)] })
+		const approved = await admin.http('POST', `/api/projects/${slug}/change-sets/${id}/approvals`, { writeSequence: ready.body.changeSet.writeSequence, targetGeneration: ready.body.changeSet.targetGeneration, roleIds: [await settingsRoleId(slug, admin)] })
 		expect(approved.status, JSON.stringify(approved.body)).toBe(201)
 		expect(approved.body.evaluation.satisfied).toBe(true)
 		return ready.body.changeSet as Json
 	}
 
-	async function auditOf(slug: string, changeSetId: string): Promise<Json[]> {
+	async function auditOf(slug: string, changeSetId: string, admin: SignedInAccount = mainAdmin()): Promise<Json[]> {
 		const answered = await admin.http('GET', `/api/projects/${slug}/audit?targetId=${changeSetId}&limit=1000`)
 		expect(answered.status, JSON.stringify(answered.body)).toBe(200)
 		return answered.body.events as Json[]
@@ -464,5 +502,344 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		expect((await auditOf(project.slug, changeSet.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ details: { commit: recorded, recovered: true, previousState: 'abandoned' } }])
 		expect(pause.pushes()).toEqual([recorded])
 		expect(mergesOf(project.remote, changeSet.id)).toEqual([recorded])
+	})
+
+	// ---- S2 同步和衝突（23 §4；D133、D176、D221、D182、D127） ----
+
+	const changeSetPath = (slug: string, id: string) => `/api/projects/${slug}/change-sets/${id}`
+
+	/** 在變更集裡啟用一個模組（Workspace 設定）；`expectedRevision` 是以哪個版本為基礎重新撰寫。 */
+	async function enableModule(slug: string, id: string, module: string, options: Readonly<{ expectedRevision?: string; as?: SignedInAccount }> = {}): Promise<Json> {
+		const written = await (options.as ?? admin).http('POST', `${changeSetPath(slug, id)}/workspace`, { change: { op: 'enable_module', module }, ...(options.expectedRevision ? { expectedRevision: options.expectedRevision } : {}) })
+		expect(written.status, JSON.stringify(written.body)).toBe(200)
+		return written.body
+	}
+
+	/** 以「專案設定」職責核准變更集目前的版本（帶目前的寫入序號和目標世代，D182）。 */
+	async function approveCurrent(slug: string, id: string, as: SignedInAccount = admin): Promise<Json> {
+		const current = await changeSetOf(slug, id, as)
+		const approved = await as.http('POST', `${changeSetPath(slug, id)}/approvals`, { writeSequence: current.writeSequence, targetGeneration: current.targetGeneration, roleIds: [await settingsRoleId(slug, as)] })
+		expect(approved.status, JSON.stringify(approved.body)).toBe(201)
+		return approved.body.evaluation as Json
+	}
+
+	async function evaluationOf(slug: string, id: string, as: SignedInAccount = admin): Promise<Json> {
+		const answered = await as.http('GET', `${changeSetPath(slug, id)}/approvals`)
+		expect(answered.status, JSON.stringify(answered.body)).toBe(200)
+		return answered.body.evaluation as Json
+	}
+
+	/** 變更集在伺服器資料目錄裡的 worktree 上的 `workspace.json`（檢查沒有衝突標記，23 §4 第 2 點）。 */
+	function worktreeWorkspace(projectId: string, id: string, dataDirectory = server.dataDirectory): string {
+		return readFileSync(join(projectDataLayout(dataDirectory, projectId).worktrees, id, '.specdesk', 'workspace.json'), 'utf8')
+	}
+
+	it('S2: a conflict-free sync replays onto the advanced target and keeps the approvals; the same change on both sides is no conflict (D133, D176, D221, D182)', async () => {
+		const project = await connectedProject({ workspace: true })
+		const changeSet = await approvedChangeSet(project.slug, 'ui')
+		// 目標分支前進（Workspace 以外的檔案）：同步把變更集重新套用到新的 base，寫入序號不變，核准照樣有效（D133）。
+		const upstream = pushOutsideCommit(project.remote)
+		const synced = await admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/sync`)
+		expect(synced.status, JSON.stringify(synced.body)).toBe(200)
+		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ baseCommit: upstream, writeSequence: changeSet.writeSequence, conflicts: [], changedPaths: ['workspace.json'] })
+		expect(await evaluationOf(project.slug, changeSet.id)).toMatchObject({ satisfied: true })
+		const merged = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
+		expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+		expect(git(project.remote.path, 'rev-parse', `${merged.body.commit as string}^@`).trim()).toBe(upstream)
+		expect(workspaceAt(project.remote, 'main').modules).toEqual(['ui'])
+
+		// 雙方改成相同的內容不算衝突（D221）：有人直接在 main 上寫了和變更集一模一樣的 workspace.json。
+		const opened = await admin.http('POST', `/api/projects/${project.slug}/change-sets`, { title: '和目標分支相同的修改' })
+		const same = opened.body.changeSet.id as string
+		await enableModule(project.slug, same, 'api')
+		const content = worktreeWorkspace(project.id, same)
+		const target = pushToRemote(project.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'workspace.json'), content))
+		expect((await admin.http('POST', `${changeSetPath(project.slug, same)}/sync`)).status).toBe(200)
+		expect(await changeSetOf(project.slug, same)).toMatchObject({ baseCommit: target, conflicts: [], changedPaths: [] })
+	})
+
+	it('S2: a real conflict marks the resource, shows both sides over HTTP and MCP, blocks the merge, survives a restart, and a rewrite on the target version resolves it as a write (23 §4, D176, D182, D127)', async () => {
+		const project = await connectedProject({ workspace: true })
+		const changeSet = await approvedChangeSet(project.slug, 'ui')
+		const token = await admin.http('POST', `/api/projects/${project.slug}/tokens`, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['config.write'] })
+		expect(token.status, JSON.stringify(token.body)).toBe(201)
+		// 有人直接在 main 上把同一個資源改成別的內容。
+		const theirs = pushWorkspaceEdit(project.remote, (settings) => { settings.modules = ['api'] })
+		expect((await admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/sync`)).status).toBe(200)
+		// 衝突的資源標成「衝突中」；有衝突的同步不加寫入序號（D182）；base 是新的目標分支。
+		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ baseCommit: theirs, writeSequence: changeSet.writeSequence, conflicts: [{ path: 'workspace.json' }] })
+		// 雙方的版本：我方在 Git ref 裡，對方是新 base 上的內容；HTTP 和 MCP 看到的一樣（23 §4 第 1、2 點）。
+		const conflicts = await admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/conflicts`)
+		expect(conflicts.status, JSON.stringify(conflicts.body)).toBe(200)
+		const [conflict] = conflicts.body.conflicts as Json[]
+		expect(JSON.parse(conflict!.ours.content as string).modules).toEqual(['ui'])
+		expect(JSON.parse(conflict!.theirs.content as string).modules).toEqual(['api'])
+		expect(conflict!.ours.ref).toMatch(new RegExp(`^refs/specdesk/conflicts/${changeSet.id}/`, 'u'))
+		const agent = await connectMcp(server.origin, project.slug, token.body.secret as string)
+		try {
+			const viaMcp = await agent.call('get_change_set_conflicts', { changeSetId: changeSet.id })
+			expect(viaMcp.isError, JSON.stringify(viaMcp.body)).toBe(false)
+			expect(viaMcp.body.conflicts).toEqual(conflicts.body.conflicts)
+		}
+		finally { await agent.close() }
+		// 檔案裡沒有衝突標記，worktree 是目標分支的版本（重新撰寫要以它為基礎）。
+		expect(worktreeWorkspace(project.id, changeSet.id)).not.toContain('<<<<<<<')
+		expect(JSON.parse(worktreeWorkspace(project.id, changeSet.id)).modules).toEqual(['api'])
+		// 衝突沒解完不能 merge（22 §3）。
+		const blocked = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
+		expect(blocked).toMatchObject({ status: 409, body: { code: 'merge.restrictions' } })
+		expect((blocked.body.diagnostics as Json[]).map(item => item.code)).toContain('merge.conflicts')
+		// 衝突在伺服器重新啟動之後照樣在（雙方都在 Git 物件裡）。
+		await server.stop()
+		await server.start()
+		expect((await changeSetOf(project.slug, changeSet.id)).conflicts).toMatchObject([{ path: 'workspace.json' }])
+		expect((await admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/conflicts`)).body.conflicts).toEqual(conflicts.body.conflicts)
+		// 以目標分支的版本（它的 revision）為基礎重新撰寫：解決衝突、算一次寫入，核准作廢（D124、D182）。
+		const targetVersion = await admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/workspace`)
+		const resolved = await enableModule(project.slug, changeSet.id, 'ui', { expectedRevision: targetVersion.body.workspace.revision as string })
+		expect(resolved.changeSet).toMatchObject({ writeSequence: changeSet.writeSequence + 1, conflicts: [] })
+		expect(await evaluationOf(project.slug, changeSet.id)).toMatchObject({ satisfied: false })
+		expect(await approveCurrent(project.slug, changeSet.id)).toMatchObject({ satisfied: true })
+		const merged = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
+		expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+		expect(git(project.remote.path, 'rev-parse', `${merged.body.commit as string}^@`).trim()).toBe(theirs)
+		expect(workspaceAt(project.remote, 'main').modules).toEqual(['ui', 'api'])
+	})
+
+	it('S2: taking the target version through MCP resolves the conflict as a write and voids the approvals; abandoning then deletes the backup (23 §4 item 2, D182, D87)', async () => {
+		const project = await connectedProject({ workspace: true })
+		const changeSet = await approvedChangeSet(project.slug, 'i18n')
+		await waitUntil(() => remoteBackup(project.remote, changeSet.id) !== '', BACKUP_WAIT_MS, 'the remote backup of the change set')
+		pushWorkspaceEdit(project.remote, (settings) => { settings.modules = ['test'] })
+		const token = await admin.http('POST', `/api/projects/${project.slug}/tokens`, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['config.write'] })
+		const agent = await connectMcp(server.origin, project.slug, token.body.secret as string)
+		try {
+			expect(await agent.call('sync_change_set', { changeSetId: changeSet.id })).toMatchObject({ isError: false })
+			expect((await changeSetOf(project.slug, changeSet.id)).conflicts).toMatchObject([{ path: 'workspace.json' }])
+			const accepted = await agent.call('accept_target_version', { changeSetId: changeSet.id, path: 'workspace.json' })
+			expect(accepted.isError, JSON.stringify(accepted.body)).toBe(false)
+		}
+		finally { await agent.close() }
+		// 採用目標分支的版本也算一次寫入（序號加一、核准作廢），變更集相對新的 base 沒有差異了。
+		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ writeSequence: changeSet.writeSequence + 1, conflicts: [], changedPaths: [] })
+		expect(((await evaluationOf(project.slug, changeSet.id)).approvals as Json[]).filter(item => item.current)).toEqual([])
+		// 放棄之後刪掉遠端備份（D87）。
+		const abandoned = await admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/abandon`)
+		expect(abandoned, JSON.stringify(abandoned.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'abandoned' } } })
+		await waitUntil(() => remoteBackup(project.remote, changeSet.id) === '', 30_000, 'the remote backup to be deleted after abandoning')
+	})
+
+	// ---- S3 改目標（23 §3 第 6 點、§5.1；D83、D182） ----
+
+	it('S3: retargets through MCP onto a long-lived branch created over HTTP: the generation goes up, old approvals stop counting, and the merge lands on the new target only (D83, D182)', async () => {
+		// 初始化變更集把 release/* 登記成長期分支、也是變更集能 merge 到的分支（D28、D83、D189）。
+		const project = await connectedProject({ workspace: false })
+		expect(project.phase).toBe('uninitialized')
+		const init = (await admin.http('POST', `/api/projects/${project.slug}/change-sets`, { title: '初始化 Workspace' })).body.changeSet as Json
+		expect((await admin.http('POST', `${changeSetPath(project.slug, init.id)}/workspace`, { change: { op: 'initialize' } })).status).toBe(200)
+		const branches = await admin.http('POST', `${changeSetPath(project.slug, init.id)}/workspace`, { change: { op: 'update', branches: { longLived: ['main', 'release/*'], changeSetTargets: ['main', 'release/*'] } } })
+		expect(branches.status, JSON.stringify(branches.body)).toBe(200)
+		expect((await admin.http('POST', `${changeSetPath(project.slug, init.id)}/ready`)).status).toBe(200)
+		await approveCurrent(project.slug, init.id)
+		expect((await admin.http('POST', mergePath(project.slug, init.id), {})).status).toBe(200)
+
+		// 建立長期分支要 branch.create（D180）：專案管理給自己一個帶這個權限的職責，再從 main 開出 release/1.0（23 §5.1 第 5 點）。
+		const role = await admin.http('POST', `/api/projects/${project.slug}/roles`, { name: 'Branch creator', permissions: ['branch.create'] })
+		expect(role.status, JSON.stringify(role.body)).toBe(201)
+		const members = await admin.http('GET', `/api/projects/${project.slug}/members`)
+		const mine = (members.body.members as Json[]).find(member => member.accountId === admin.id)!
+		const roleIds = [...(mine.roleIds as string[]), role.body.role.id as string]
+		const updated = await admin.http('PATCH', `/api/projects/${project.slug}/members/${admin.id}`, { roleIds })
+		expect(updated.status, JSON.stringify(updated.body)).toBe(200)
+		const created = await admin.http('POST', `/api/projects/${project.slug}/branches`, { name: 'release/1.0', from: { branch: 'main' } })
+		expect(created.status, JSON.stringify(created.body)).toBe(201)
+		const releaseTip = pushOutsideCommit(project.remote, 'release/1.0')
+		const mainBefore = remoteHead(project.remote)
+
+		// Agent 透過 MCP 開變更集（目標是預設的 main）、寫入、標成可以審查；專案管理核准（目標世代 0）。
+		const token = await admin.http('POST', `/api/projects/${project.slug}/tokens`, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['config.write'] })
+		const agent = await connectMcp(server.origin, project.slug, token.body.secret as string)
+		let id: string
+		let before: Json
+		try {
+			const opened = await agent.call('open_change_set', { title: '延到 1.0' })
+			expect(opened, JSON.stringify(opened.body)).toMatchObject({ isError: false, body: { changeSet: { targetBranch: 'main' } } })
+			id = opened.body.changeSet.id as string
+			expect((await agent.call('update_workspace_settings', { changeSetId: id, change: { op: 'enable_module', module: 'ui' } })).isError).toBe(false)
+			expect((await agent.call('mark_change_set_ready', { changeSetId: id })).isError).toBe(false)
+			before = await changeSetOf(project.slug, id)
+			expect(await approveCurrent(project.slug, id)).toMatchObject({ satisfied: true })
+			// 改目標：權限和開變更集相同，所以 Agent 也能改（D182）；replay 到新目標，目標世代加一，寫入序號不變。
+			const moved = await agent.call('retarget_change_set', { changeSetId: id, targetBranch: 'release/1.0' })
+			expect(moved, JSON.stringify(moved.body)).toMatchObject({ isError: false, body: { changeSet: { targetBranch: 'release/1.0', targetGeneration: before.targetGeneration + 1, writeSequence: before.writeSequence, baseCommit: releaseTip, conflicts: [] } } })
+		}
+		finally { await agent.close() }
+		// 舊的核准不再算數；帶舊的目標世代核准被拒（23 §3 第 8 點）。
+		expect(await evaluationOf(project.slug, id)).toMatchObject({ satisfied: false })
+		const stale = await admin.http('POST', `${changeSetPath(project.slug, id)}/approvals`, { writeSequence: before.writeSequence, targetGeneration: before.targetGeneration, roleIds: [await settingsRoleId(project.slug)] })
+		expect(stale, JSON.stringify(stale.body)).toMatchObject({ status: 409, body: { code: 'approval.stale' } })
+		expect(await approveCurrent(project.slug, id)).toMatchObject({ satisfied: true })
+		// merge 只落在新的目標分支，main 不動。
+		const merged = await admin.http('POST', mergePath(project.slug, id), {})
+		expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged', targetBranch: 'release/1.0' } } })
+		const commit = merged.body.commit as string
+		expect(remoteHead(project.remote, 'release/1.0')).toBe(commit)
+		expect(git(project.remote.path, 'rev-parse', `${commit}^@`).trim()).toBe(releaseTip)
+		expect(remoteHead(project.remote)).toBe(mainBefore)
+		expect(git(project.remote.path, 'show', '-s', '--format=%B', commit)).toContain('Specdesk-Target: release/1.0\n')
+		expect(mergesOf(project.remote, id, 'release/1.0')).toEqual([commit])
+		expect(mergesOf(project.remote, id)).toEqual([])
+	})
+
+	// ---- S4 備份還原（23 §3 第 7 點、§6；D87、D184、D208–D210、D216、D224） ----
+
+	/** 另一個平台：自己的資料庫和資料目錄，同一把 SPECDESK_SECRET_KEY（金鑰另外保管，25 §2）。 */
+	async function otherPlatform(options: AcceptanceServerOptions = {}): Promise<Readonly<{ target: TestDatabaseTarget; server: AcceptanceServer; admin: SignedInAccount; close: () => Promise<void> }>> {
+		const otherTarget = await createTestDatabase(kind)
+		let otherServer: AcceptanceServer | undefined
+		try {
+			otherServer = await startAcceptanceServer(otherTarget, options)
+			const otherAdmin = await createAccountWithCli(otherServer, uniqueUsername('admin'), { admin: true })
+			const started = otherServer
+			return { target: otherTarget, server: started, admin: otherAdmin, close: async () => {
+				await started.close()
+				await otherTarget.dispose()
+			} }
+		}
+		catch (error) {
+			await otherServer?.close()
+			await otherTarget.dispose()
+			throw error
+		}
+	}
+
+	it('S4: a new platform that lost the data directory and the database restores the remote backups as drafts without approvals, adopting only Workspace changes, then merges (D87, D184, D209, D210, D224)', async () => {
+		// 原本的平台：一位作者和專案管理各寫一次（寫入序號 2），標成可以審查並核准。
+		const lost = await otherPlatform()
+		let restored: Awaited<ReturnType<typeof otherPlatform>> | undefined
+		try {
+			const project = await connectedProject({ workspace: true, as: lost.admin })
+			const writer = await createAccountWithCli(lost.server, uniqueUsername('writer'))
+			expect((await lost.admin.http('POST', `/api/projects/${project.slug}/members`, { account: writer.username, roleIds: [await settingsRoleId(project.slug, lost.admin)] })).status).toBe(201)
+			const opened = await writer.http('POST', `/api/projects/${project.slug}/change-sets`, { title: '要還原的變更集' })
+			expect(opened.status, JSON.stringify(opened.body)).toBe(201)
+			const id = opened.body.changeSet.id as string
+			await enableModule(project.slug, id, 'ui', { as: writer })
+			await enableModule(project.slug, id, 'api', { as: lost.admin })
+			expect((await writer.http('POST', `${changeSetPath(project.slug, id)}/ready`)).status).toBe(200)
+			await approveCurrent(project.slug, id, lost.admin)
+			await waitUntil(() => {
+				const backup = remoteBackup(project.remote, id)
+				return backup !== '' && JSON.stringify(workspaceAt(project.remote, backup).modules) === JSON.stringify(['ui', 'api'])
+			}, BACKUP_WAIT_MS, 'the backup of both writes')
+			// 有 push 權限的人另外推了一個備份 ref：除了 Workspace 也改了 CI 設定檔，trailer 寫得像服務推的，但沒有簽章。
+			const forgedId = '019a0000-0000-7000-8000-00000000f0f0'
+			const base = remoteHead(project.remote)
+			git(project.remote.workTree, 'fetch', '-q', 'origin')
+			git(project.remote.workTree, 'checkout', '-q', '--detach', base)
+			writeFileSync(join(project.remote.workTree, 'evil.yml'), 'on: push\n')
+			const forgedPath = join(project.remote.workTree, '.specdesk', 'workspace.json')
+			writeFileSync(forgedPath, `${JSON.stringify({ ...JSON.parse(readFileSync(forgedPath, 'utf8')) as Json, modules: ['test'] }, null, 2)}\n`)
+			git(project.remote.workTree, 'add', '-A')
+			git(project.remote.workTree, 'commit', '-q', '-m', ['外來的備份', '', 'Specdesk-Format: 1', 'Specdesk-Kind: change-set-backup', `Specdesk-Change-Set: ${forgedId}`, 'Specdesk-Target: main', `Specdesk-Base: ${base}`, 'Specdesk-Created-By: Someone <account:nobody-here>', 'Specdesk-Title: 外來的備份', 'Specdesk-Author: Someone <account:nobody-here>', ''].join('\n'))
+			git(project.remote.workTree, 'push', '-q', 'origin', `HEAD:refs/specdesk/change-sets/${forgedId}`)
+			// 原本的平台整個不見了：伺服器沒了，資料目錄和資料庫都遺失。
+			await lost.server.crash()
+			await quiesceRemote(project.remote)
+			await lost.close()
+
+			// 新的平台：同一個 repo、同一個 slug（簽章綁定 slug，D224），走完 G0 之後列出遠端的備份。
+			restored = await otherPlatform()
+			const again = await connectedProject({ workspace: true, remote: project.remote, slug: project.slug, as: restored.admin })
+			expect(again.phase).toBe('ready')
+			const backups = await restored.admin.http('GET', `/api/projects/${project.slug}/change-sets/backups`)
+			expect(backups.status, JSON.stringify(backups.body)).toBe(200)
+			const listed = backups.body.backups as Json[]
+			expect(listed.find(item => item.id === id)).toMatchObject({ title: '要還原的變更集', targetBranch: 'main', createdBy: { accountId: writer.id } })
+			expect(listed.find(item => item.id === forgedId)).toBeDefined()
+			// 還原：草稿、沒有核准；寫入序號從備份簽進的序號接下去（2 → 3，D182、D210）；備份的建立者不是這個平台的成員，還原的人
+			// 當建立者；寫入者照帳號 ID（不知道分類，算作每個分類的作者，D184、D178）。
+			const back = await restored.admin.http('POST', `/api/projects/${project.slug}/change-sets/backups/${id}/restore`)
+			expect(back, JSON.stringify(back.body)).toMatchObject({ status: 201, body: { changeSet: { id, state: 'open', draft: true, writeSequence: 3, targetGeneration: 0, title: '要還原的變更集', createdBy: { accountId: restored.admin.id } } } })
+			const detail = await changeSetOf(project.slug, id, restored.admin)
+			expect((detail.authors as Json[]).map(author => [author.accountId, author.categories]).sort()).toEqual([[lost.admin.id, ['*']], [writer.id, ['*']]].sort())
+			expect(detail.changedPaths).toEqual(['workspace.json'])
+			expect(((await evaluationOf(project.slug, id, restored.admin)).approvals as Json[])).toEqual([])
+			expect((await restored.admin.http('GET', `${changeSetPath(project.slug, id)}/workspace`)).body.workspace.settings.modules).toEqual(['ui', 'api'])
+			// 外來的備份：只採用 Workspace 資料夾內的變更，CI 設定檔不採用並記進操作紀錄（23 §3 第 7 點）。
+			const forged = await restored.admin.http('POST', `/api/projects/${project.slug}/change-sets/backups/${forgedId}/restore`)
+			expect(forged, JSON.stringify(forged.body)).toMatchObject({ status: 201, body: { changeSet: { id: forgedId, draft: true } } })
+			expect((await changeSetOf(project.slug, forgedId, restored.admin)).changedPaths).toEqual(['workspace.json'])
+			expect((await auditOf(project.slug, forgedId, restored.admin)).find(event => event.action === 'change_set.restored')).toMatchObject({ details: { ignoredPaths: ['evil.yml'] } })
+			// 還原的變更集照常走完核准和 merge；merge 之後刪掉遠端備份（D87）。
+			expect((await restored.admin.http('POST', `${changeSetPath(project.slug, id)}/ready`)).status).toBe(200)
+			expect(await approveCurrent(project.slug, id, restored.admin)).toMatchObject({ satisfied: true })
+			const merged = await restored.admin.http('POST', mergePath(project.slug, id), {})
+			expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+			expect(workspaceAt(project.remote, 'main').modules).toEqual(['ui', 'api'])
+			await waitUntil(() => remoteBackup(project.remote, id) === '', 30_000, 'the remote backup to be deleted after the merge')
+		}
+		finally {
+			await lost.close().catch(() => {})
+			await restored?.close()
+		}
+	})
+
+	it('S4: when only the data directory is lost, the server clones again and rebuilds the open change set from its backup as a draft with the approvals voided (23 §6, D87, D184)', async () => {
+		// 資料庫在資料目錄外面（PostgreSQL，或 SQLite 用 SPECDESK_DATABASE_URL 指到別處）。
+		const platform = await otherPlatform({ databaseOutsideDataDirectory: true })
+		try {
+			const project = await connectedProject({ workspace: true, as: platform.admin })
+			const changeSet = await approvedChangeSet(project.slug, 'ui', platform.admin)
+			await waitUntil(() => remoteBackup(project.remote, changeSet.id) !== '', BACKUP_WAIT_MS, 'the remote backup of the change set')
+			expect(await evaluationOf(project.slug, changeSet.id, platform.admin)).toMatchObject({ satisfied: true })
+			await platform.server.stop()
+			await rm(platform.server.dataDirectory, { recursive: true, force: true })
+			await platform.server.start()
+			// 啟動時 fetch：重新 clone，再從遠端備份重建開啟中的變更集（草稿、核准作廢、寫入序號加一）。
+			await waitUntil(async () => (await changeSetOf(project.slug, changeSet.id, platform.admin)).restoredAt !== null, 30_000, 'the change set to be rebuilt from its backup')
+			expect(await changeSetOf(project.slug, changeSet.id, platform.admin)).toMatchObject({ state: 'open', draft: true, readyAt: null, writeSequence: changeSet.writeSequence + 1, changedPaths: ['workspace.json'] })
+			expect(await evaluationOf(project.slug, changeSet.id, platform.admin)).toMatchObject({ satisfied: false })
+			expect((await platform.admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/workspace`)).body.workspace.settings.modules).toEqual(['ui'])
+			expect(JSON.parse(worktreeWorkspace(project.id, changeSet.id, platform.server.dataDirectory)).modules).toEqual(['ui'])
+			expect((await platform.admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/ready`)).status).toBe(200)
+			expect(await approveCurrent(project.slug, changeSet.id, platform.admin)).toMatchObject({ satisfied: true })
+			const merged = await platform.admin.http('POST', mergePath(project.slug, changeSet.id), {})
+			expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+			await waitUntil(() => remoteBackup(project.remote, changeSet.id) === '', 30_000, 'the remote backup to be deleted after the merge')
+		}
+		finally {
+			await platform.close()
+		}
+	})
+
+	// SQLite 的資料庫在資料目錄裡，整個資料目錄的備份就是資料庫和 clone 的一致快照（25 §2）；PostgreSQL 要另外備份資料庫，這裡沒有
+	// 對應的工具，所以這個情境只跑 SQLite。
+	it.runIf(kind === 'sqlite')('S4: restored from an older data-directory backup, the server recognizes its own signed merge on the target and marks the change set merged without pushing (23 §5 item 5, §6, D216)', async () => {
+		const project = await connectedProject({ workspace: true })
+		const changeSet = await approvedChangeSet(project.slug, 'api')
+		await server.stop()
+		const snapshot = `${server.dataDirectory}.snapshot-${randomBytes(3).toString('hex')}`
+		await cp(server.dataDirectory, snapshot, { recursive: true, preserveTimestamps: true })
+		try {
+			await server.start()
+			const merged = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
+			expect(merged, JSON.stringify(merged.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'merged' } } })
+			const commit = merged.body.commit as string
+			// 從 merge 之前的備份還原資料目錄（資料庫跟著回到變更集還開著、沒有記下 merge 的時候）。
+			await server.stop()
+			await rm(server.dataDirectory, { recursive: true, force: true })
+			await cp(snapshot, server.dataDirectory, { recursive: true, preserveTimestamps: true })
+			const pushes = await hook(project.remote, {})
+			await server.start()
+			// 啟動時 fetch，目標分支上簽章驗得過的 merge 帶著這個變更集的 ID：標成已 merge，不再 push（D216）。
+			await waitUntil(async () => (await changeSetOf(project.slug, changeSet.id)).state === 'merged', 30_000, 'the startup recovery to recognize the signed merge')
+			expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: commit, mergePending: null })
+			expect(pushes.pushes()).toEqual([])
+			expect(mergesOf(project.remote, changeSet.id)).toEqual([commit])
+		}
+		finally {
+			await rm(snapshot, { recursive: true, force: true })
+		}
 	})
 })

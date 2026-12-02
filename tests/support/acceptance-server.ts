@@ -16,7 +16,8 @@ import { freePort } from './workbench-server'
  * `createTestDatabase` 給的那一個，人透過 HTTP、Agent 透過 MCP、部署的人透過 CLI 操作，和正式部署一樣。
  *
  * - SQLite：資料目錄是測試資料庫所在的目錄，資料庫就是資料目錄裡的預設檔案（沒有設定 `SPECDESK_DATABASE_URL`，29 §5）。
- * - PostgreSQL：資料目錄是另一個暫時目錄，`SPECDESK_DATABASE_URL` 指向這個測試自己的 schema。
+ * - PostgreSQL：資料目錄是另一個暫時目錄，`SPECDESK_DATABASE_URL` 指向這個測試自己的 schema。SQLite 也可以把資料庫放在資料目錄
+ *   外面（`databaseOutsideDataDirectory`）。
  * - 遠端是本機的 bare repo（D26），所以打開 `SPECDESK_ALLOW_LOCAL_REMOTES`；不連到任何外部主機。
  *
  * `crash()` 只對伺服器的 node 程序送 SIGKILL（D229）：它啟動的 git 子程序變成孤兒、照常跑完，像遠端主機在連線中斷之後照樣處理
@@ -53,15 +54,27 @@ const READY_TIMEOUT_MS = 30_000
 const STOP_TIMEOUT_MS = 20_000
 const execFileAsync = promisify(execFile)
 
-export async function startAcceptanceServer(target: TestDatabaseTarget): Promise<AcceptanceServer> {
-	const dataDirectory = target.config.kind === 'sqlite' ? dirname(target.config.path) : join(target.home, 'data')
+export type AcceptanceServerOptions = Readonly<{
+	/**
+	 * SQLite 的資料庫放在資料目錄外面（`SPECDESK_DATABASE_URL=sqlite:///…`），資料目錄遺失時資料庫還在（23 §6 的情境）。
+	 * PostgreSQL 本來就在資料目錄外面。
+	 */
+	databaseOutsideDataDirectory?: boolean
+	/** 另外給伺服器和 CLI 的環境變數（例如部署設定的 `GIT_SSL_CAINFO`，23 §2 第 6 點）。 */
+	env?: Readonly<Record<string, string>>
+}>
+
+export async function startAcceptanceServer(target: TestDatabaseTarget, options: AcceptanceServerOptions = {}): Promise<AcceptanceServer> {
+	const outside = target.kind === 'postgres' || options.databaseOutsideDataDirectory === true
+	const dataDirectory = target.config.kind === 'sqlite' && !outside ? dirname(target.config.path) : join(target.home, 'server-data')
 	await mkdir(dataDirectory, { recursive: true })
 	const port = await freePort()
 	const origin = `http://127.0.0.1:${port}`
 	const env: Record<string, string> = {
+		...options.env,
 		SPECDESK_HOME: dataDirectory,
 		SPECDESK_ALLOW_LOCAL_REMOTES: 'true',
-		...(target.kind === 'postgres' ? { SPECDESK_DATABASE_URL: target.url } : {}),
+		...(outside ? { SPECDESK_DATABASE_URL: target.url } : {}),
 	}
 	let child: ChildProcess | undefined
 	let output = ''
