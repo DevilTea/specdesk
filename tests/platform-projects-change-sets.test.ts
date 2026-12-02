@@ -2111,6 +2111,12 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(skipped).toEqual(ids.slice(0, 5).reverse())
 		expect(listed.find(item => item.id === opened.id)?.status).toBe('open')
 		expect(listed.find(item => item.id === ids.at(-1))?.status).toBe('invalid')
+		// 只有 branch.merge 的人（Release 負責人）：沒讀的備份種類不明，也列出來（只有 ID），否則超過上限的合併變更集備份找不到
+		// （23 §5.1〔推得：D83〕）；讀過的一般備份和 trailer 壞掉的不列。
+		const release = await member(h.projectId, ['release'])
+		const mergeOnly = await h.service.listBackups(h.projectId, release)
+		expect(mergeOnly.map(item => item.id)).toEqual(skipped)
+		expect(mergeOnly.every(item => item.status === 'skipped' && item.title === null && item.source === null)).toBe(true)
 		expect(git(h.clone, 'rev-parse', '--is-shallow-repository').trim()).toBe('false')
 		expect(git(h.clone, 'for-each-ref', 'refs/specdesk/remote-backups/')).toBe('')
 	}, 30_000)

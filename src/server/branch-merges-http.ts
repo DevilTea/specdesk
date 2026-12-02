@@ -6,8 +6,9 @@ import type { BranchMergeService } from './projects/branch-merges'
 import { getServerRuntime } from './runtime'
 
 /**
- * 分支模型的 HTTP 介面（P0-14；23 §5.1，22 §1.1、§2、§3）。只接受 Workbench 的 session 和帶對應權限的個人 token（Agent token
- * 一律拒絕；MCP 不提供這些工具，22 §2）。流程見 `projects/branch-merges.ts`。
+ * 分支模型的 HTTP 介面（P0-14；23 §5.1，22 §1.1、§2、§3）。改變狀態的兩個（分支合併、建立長期分支）只接受 Workbench 的 session
+ * 和帶對應權限的個人 token（Agent token 一律拒絕；MCP 不提供這些工具，22 §2）；唯讀的 `GET /branches` 接受這個專案的任何
+ * token（包括 Agent token）。流程見 `projects/branch-merges.ts`。
  *
  * - `POST /api/projects/:slug/branch-merges`：`{ source, target, expectedSourceCommit? }` 分支合併（`branch.merge`）。沒有衝突、
  *   沒有外部 commit 時直接推 merge commit，回應 200 `{ kind: 'merged', commit, sourceCommit, recovered }`；有的話開合併變更集，回應

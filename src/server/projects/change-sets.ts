@@ -2142,7 +2142,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 祖先等完整的檢查在還原時做。
 	 *
 	 * 誰能列出（23 §3 第 7 點、§5.1〔推得：D83〕）：有任何分類撰寫權限的人看到全部；只有「分支合併」權限的人只看到合併變更集的
-	 * 備份（它們能還原的），讀不出種類的（`invalid`、`skipped`）不列，不洩漏一般的備份。
+	 * 備份（它們能還原的），以及超過一次列出上限、還沒讀的（`skipped`，種類不明，只有 ID；還原時伺服器照種類檢查）。trailer
+	 * 壞掉的（`invalid`）不列。所有成員本來就讀得到變更集（22 §1.1），ID 不洩漏內容。
 	 */
 	async function listBackups(idOrSlug: string, actor: ProjectActor): Promise<readonly RemoteBackup[]> {
 		const project = await requireProject(idOrSlug)
@@ -2190,7 +2191,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		for (const entry of outcome.skipped)
 			views.push(Object.freeze({ id: entry.id, commit: entry.commit, status: 'skipped', title: null, targetBranch: null, baseCommit: null, createdBy: null, authors: [], conflicts: [], source: null }))
-		return mergeOnly ? views.filter(view => view.source !== null) : views
+		return mergeOnly ? views.filter(view => view.source !== null || view.status === 'skipped') : views
 	}
 
 	/**

@@ -12,7 +12,8 @@ import { useWorkbenchFeedback } from '../../../../composables/useWorkbenchFeedba
 /**
  * 遠端的變更集備份（P0-18；23 §3 第 7 點，D87、D184、D209、D210，23 §5.1）。誰能列出和還原：和開變更集相同，有任何一個分類「撰寫」
  * 權限的人（23 §3）；合併變更集的備份另外要 `branch.merge`（23 §5.1），還原時伺服器先從遠端更新、重新找出外部 commit。
- * 只有 `branch.merge`、沒有撰寫權限的人，伺服器只列出合併變更集的備份（23 §5.1〔推得：D83〕），頁面說明這一點。
+ * 只有 `branch.merge`、沒有撰寫權限的人，伺服器只列出合併變更集的備份和還沒讀的備份（23 §5.1〔推得：D83〕），頁面說明這一點。
+ * 還沒讀的（`skipped`，超過一次列出的上限）不知道是哪一種：確認框照實說，並說明缺哪一種權限時會被拒絕（伺服器照種類檢查）。
  *
  * - 狀態：可以還原、這個專案已經有這個變更集（開啟中或已經關閉）、trailer 不完整、超過一次列出的上限（還原時才讀）。
  * - 還原成草稿、沒有任何核准（D184），先確認。還原之後打開新的變更集。
@@ -115,6 +116,13 @@ async function restore(): Promise<void> {
             <template v-if="backup.conflicts.length"> · {{ t('backups.conflicts', { n: backup.conflicts.length }, backup.conflicts.length) }}</template>
           </span>
           <span
+            v-if="backup.status === 'skipped'"
+            class="block text-xs text-muted"
+            data-backup-unknown-kind
+          >
+            {{ t('backups.unknownKind') }}
+          </span>
+          <span
             v-if="backup.source"
             class="block text-xs text-muted"
             data-backup-source
@@ -146,10 +154,18 @@ async function restore(): Promise<void> {
     <WbConfirmDialog
       v-model:open="restoreOpen"
       :title="t('backups.restore.confirmTitle', { title: isolate(restoring?.title ?? t('backups.untitled')) })"
-      :description="restoring?.source ? t('backups.restore.confirmMerge', { source: isolate(restoring.source.branch) }) : t('backups.restore.confirmDescription')"
+      :description="restoring?.status === 'skipped' ? t('backups.restore.confirmSkipped') : restoring?.source ? t('backups.restore.confirmMerge', { source: isolate(restoring.source.branch) }) : t('backups.restore.confirmDescription')"
       :confirm-label="t('backups.restore.submit')"
       :pending="restoration.pending.value"
       @confirm="restore"
-    />
+    >
+      <p
+        v-if="restoring?.status === 'skipped' && (!canMergeBranches || mergeOnly)"
+        class="text-sm text-warning"
+        data-backup-restore-unknown-kind
+      >
+        {{ canMergeBranches ? t('backups.restore.skippedNeedsWrite') : t('backups.restore.skippedNeedsBranchMerge') }}
+      </p>
+    </WbConfirmDialog>
   </section>
 </template>

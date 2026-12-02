@@ -8,12 +8,13 @@ import { matchesAnyBranchPattern } from '../../../../src/platform/workspace/bran
 import WbLoadError from '../../../components/workbench/WbLoadError.vue'
 import WbConfirmDialog from '../../../components/workbench/WbConfirmDialog.vue'
 import WbChoiceGroup from '../../../components/workbench/WbChoiceGroup.vue'
+import WbErrorDetails from '../../../components/workbench/WbErrorDetails.vue'
 import { useProject } from '../../../composables/useProject'
 import { useResource } from '../../../composables/useResource'
 import { useAction } from '../../../composables/useAction'
 import { useWorkbenchFeedback } from '../../../composables/useWorkbenchFeedback'
 import { useWorkbenchFormat } from '../../../composables/useWorkbenchFormat'
-import { describeFetchError, type FetchErrorDetails } from '../../../utils/fetch-error'
+import { describeFetchError, type FetchErrorDetails, type FetchErrorDiagnostic } from '../../../utils/fetch-error'
 import { diagnosticText } from '../../../utils/diagnostic-copy'
 
 /**
@@ -23,7 +24,9 @@ import { diagnosticText } from '../../../utils/diagnostic-copy'
  * - 分支合併（`branch.merge`）：目的分支和來源分支都是長期分支；可以選的來源照**目的分支**上的 Workspace 設定（`branchMerges`，
  *   讀不到時用那個分支最後一份有效設定，D225）算出來，伺服器 merge 時照樣重新檢查。送出時帶畫面上的來源 commit
  *   （`expectedSourceCommit`），來源在那之後移動了伺服器就拒絕、頁面重新讀。沒有外部 commit 和衝突時直接推兩個 parent 的
- *   merge commit；否則開合併變更集（23 §5.1），這裡連到它。結果不明時再 merge 一次推同一個 commit（〔推得：D183〕）。
+ *   merge commit；否則開合併變更集（23 §5.1），這裡連到它。結果不明時再 merge 一次（〔推得：D183〕）：伺服器先從遠端更新，目的分支
+ *   還是那次 push 的 base 就推同一個 commit；已經移到不含它的地方就算確定沒有落地，用記下的來源 commit 重新執行分支合併（可能推
+ *   新的 merge commit，或開合併變更集）。這個程序正在 push 的不列成結果不明。
  * - 建立長期分支（`branch.create`）：名稱要符合長期分支的樣式，從長期分支或 tag 建立（tag 指到的 commit 要在某條長期分支的歷史裡，
  *   伺服器檢查）。specdesk 不刪除長期分支，所以先確認。
  *
@@ -50,7 +53,13 @@ const source = shallowRef('')
  * 目的分支上允許的方向（D166：方向以目的分支上的設定為準；讀不到時用最後一份有效設定，D225）。只屬於 `forTarget` 那個目的分支：
  * 換了目的分支時，舊的回應丟掉。
  */
-type Directions = Readonly<{ forTarget: string; rules: readonly Readonly<{ from: string; to: string }>[] | null; lastValid: boolean }>
+type Directions = Readonly<{
+	forTarget: string
+	rules: readonly Readonly<{ from: string; to: string }>[] | null
+	lastValid: boolean
+	/** 沒有規則時的原因：別的 schemaVersion（D62，要先升級）、分支不存在、讀不到也從來沒有有效的版本（D225）。 */
+	unavailable?: 'unsupported' | 'missing_ref' | 'unreadable'
+}>
 const directions = shallowRef<Directions>()
 const directionsError = shallowRef<FetchErrorDetails>()
 let directionSequence = 0
@@ -63,7 +72,8 @@ async function loadDirections(branch: string): Promise<void> {
 		const view = await $fetch<WorkspaceSettingsView>(context.api('/workspace'), { query: { branch }, cache: 'no-store' })
 		if (mine !== directionSequence) return
 		const settings = view.read.state === 'valid' ? view.read.settings : view.lastValid?.settings
-		directions.value = { forTarget: branch, rules: settings ? settings.branches.branchMerges : null, lastValid: view.read.state !== 'valid' && view.lastValid !== undefined }
+		const unavailable = settings ? undefined : view.read.state === 'unsupported' ? 'unsupported' as const : view.read.state === 'missing_ref' ? 'missing_ref' as const : 'unreadable' as const
+		directions.value = { forTarget: branch, rules: settings ? settings.branches.branchMerges : null, lastValid: view.read.state !== 'valid' && view.lastValid !== undefined, ...(unavailable ? { unavailable } : {}) }
 	}
 	catch (cause) {
 		if (mine === directionSequence) directionsError.value = describeFetchError(cause, t('branches.merge.directionsFailed'))
@@ -92,7 +102,7 @@ type Outcome =
 	| Readonly<{ kind: 'merged'; source: string; target: string; commit: string; recovered: boolean }>
 	| Readonly<{ kind: 'change_set'; changeSetId: string; external: number; conflicts: number }>
 	| Readonly<{ kind: 'open'; changeSetId: string }>
-	| Readonly<{ kind: 'restrictions'; codes: readonly string[] }>
+	| Readonly<{ kind: 'restrictions'; diagnostics: readonly FetchErrorDiagnostic[] }>
 	| Readonly<{ kind: 'unknown' }>
 	| Readonly<{ kind: 'moved'; source: string }>
 const outcome = shallowRef<Outcome>()
@@ -135,7 +145,8 @@ async function merge(): Promise<void> {
 		const details = describeFetchError(refused, t('branches.merge.failed'))
 		const body = (refused as { data?: { changeSetId?: unknown } } | undefined)?.data
 		if (details.code === 'branch_merge.merge_change_set_open' && typeof body?.changeSetId === 'string') outcome.value = { kind: 'open', changeSetId: body.changeSetId }
-		else if (details.code === 'branch_merge.restrictions') outcome.value = { kind: 'restrictions', codes: details.diagnostics.map(item => item.code ?? '').filter(Boolean) }
+		// 每一項照伺服器的診斷顯示（同一個 code 可能出現多次，例如兩邊各一個 not_long_lived、巢狀的設定診斷），細節（路徑、伺服器的訊息）在「詳細資料」。
+		else if (details.code === 'branch_merge.restrictions') outcome.value = { kind: 'restrictions', diagnostics: details.diagnostics.filter(item => item.code !== 'branch_merge.restrictions') }
 		else if (details.code === 'branch_merge.result_unknown') outcome.value = { kind: 'unknown' }
 		// 來源在畫面載入之後移動了（伺服器 merge 前先從遠端更新）：重新讀到新的 commit，請人再確認一次。
 		else if (details.code === 'branch_merge.source_moved') outcome.value = { kind: 'moved', source: request.source }
@@ -223,7 +234,7 @@ async function create(): Promise<void> {
         variant="subtle"
         icon="i-lucide-clock"
         :title="t('branches.pending.title', { source: isolate(pending.source), target: isolate(pending.target) })"
-        :description="t('branches.pending.description', { commit: short(pending.mergeCommit), date: format.dateTime(pending.since), target: isolate(pending.target) })"
+        :description="t(context.can('branch.merge') ? 'branches.pending.description' : 'branches.pending.descriptionReadOnly', { commit: short(pending.mergeCommit), date: format.dateTime(pending.since), target: isolate(pending.target) })"
         :actions="canMerge ? [{ label: t('branches.pending.repush'), color: 'neutral', variant: 'outline', onClick: () => askRepush(pending) }] : []"
         :data-branch-merge-pending="`${pending.source}→${pending.target}`"
       />
@@ -308,9 +319,9 @@ async function create(): Promise<void> {
             <p
               v-if="currentDirections.rules === null"
               class="text-xs text-warning"
-              data-branch-merge-unreadable
+              :data-branch-merge-unavailable="currentDirections.unavailable"
             >
-              {{ t('branches.merge.unreadable', { target: isolate(target) }) }}
+              {{ t(`branches.merge.unavailable.${currentDirections.unavailable ?? 'unreadable'}`, { target: isolate(target) }) }}
             </p>
             <p
               v-else-if="allowedSources.length === 0"
@@ -350,7 +361,7 @@ async function create(): Promise<void> {
             >{{ outcome.commit }}</code>
           </template>
           <template v-else-if="outcome.kind === 'change_set' || outcome.kind === 'open'">
-            <p>{{ outcome.kind === 'change_set' ? t('branches.outcome.changeSet', { external: outcome.external, conflicts: outcome.conflicts }) : t('branches.outcome.open') }}</p>
+            <p>{{ outcome.kind === 'change_set' ? t('branches.outcome.changeSet', { external: t('branches.outcome.externalCommits', { n: outcome.external }, outcome.external), conflicts: t('branches.outcome.conflicts', { n: outcome.conflicts }, outcome.conflicts) }) : t('branches.outcome.open') }}</p>
             <ULink
               :to="changeSetPath(outcome.changeSetId)"
               class="inline-flex min-h-(--wb-target) items-center font-medium underline"
@@ -363,12 +374,14 @@ async function create(): Promise<void> {
             <p>{{ t('branches.outcome.restrictions') }}</p>
             <ul class="list-disc ps-5 text-xs">
               <li
-                v-for="code in outcome.codes"
-                :key="code"
+                v-for="(diagnostic, index) in outcome.diagnostics"
+                :key="index"
+                :data-restriction="diagnostic.code"
               >
-                {{ diagnosticText({ code }) }}
+                {{ diagnosticText(diagnostic) }}
               </li>
             </ul>
+            <WbErrorDetails :diagnostics="outcome.diagnostics" />
           </template>
           <p v-else-if="outcome.kind === 'moved'">
             {{ t('branches.outcome.moved', { source: isolate(outcome.source) }) }}
@@ -383,8 +396,9 @@ async function create(): Promise<void> {
     <WbConfirmDialog
       v-model:open="mergeConfirmOpen"
       :title="confirmingMerge ? t('branches.merge.confirmTitle', { source: isolate(confirmingMerge.source), target: isolate(confirmingMerge.target) }) : ''"
-      :description="confirmingMerge ? (confirmingMerge.repush ? t('branches.merge.confirmRepush', { commit: short(confirmingMerge.sourceCommit) }) : t('branches.merge.confirmDescription', { source: isolate(confirmingMerge.source), target: isolate(confirmingMerge.target), commit: short(confirmingMerge.sourceCommit) })) : ''"
+      :description="confirmingMerge ? (confirmingMerge.repush ? t('branches.merge.confirmRepush', { target: isolate(confirmingMerge.target), commit: short(confirmingMerge.sourceCommit) }) : t('branches.merge.confirmDescription', { source: isolate(confirmingMerge.source), target: isolate(confirmingMerge.target), commit: short(confirmingMerge.sourceCommit) })) : ''"
       :confirm-label="t('branches.merge.submit')"
+      danger
       :pending="merging.pending.value"
       @confirm="merge"
     />

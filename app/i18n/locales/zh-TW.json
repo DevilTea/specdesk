@@ -427,7 +427,7 @@
       "push_rejected": "Git 主機因為權限或分支保護拒絕了這次 push。請讓服務的金鑰或 token 能 push 到目的分支（包括繞過分支保護），再合併一次。",
       "target_moving": "push 的期間目的分支一直有新的 commit，所以沒有合併。請再試一次。",
       "push_failed": "分支合併的 push 失敗了，沒有合併。請再試一次。",
-      "result_unknown": "分支合併的結果還不明。之後從遠端更新時會確定；再按一次合併會推同一個 commit。",
+      "result_unknown": "分支合併的結果還不明。之後從遠端更新時會確定；目的分支還沒動時，再按一次合併會推同一個 commit。",
       "fetch_failed": "分支合併之前從遠端更新失敗，所以沒有合併。請稍後再試。",
       "stopped": "專案正在封存或伺服器正在關閉，不再接受新的 merge。",
       "same_branch": "分支不能合併到自己。",
@@ -1100,7 +1100,7 @@
       "repush": "再 merge 一次",
       "confirmTitle": "要 merge 進 {branch} 嗎？",
       "confirmDescription": "修改會壓成一個 commit 推到 {branch}，之後變更集關閉。",
-      "confirmRepush": "上一次 merge 的結果不明。再 merge 一次會推同一個 commit，不會產生新的，也不會重新檢查限制和核准。",
+      "confirmRepush": "上一次 merge 的結果不明。伺服器會先從遠端更新。{branch} 還在那次 push 開始時的位置，就再推同一個 commit，不會重新檢查限制和核准；{branch} 已經移到不含它的地方，代表上一次沒有落地，會把變更集同步到 {branch}、重新檢查，通過了才推新的 commit。推出去的 commit 在這裡無法收回。",
       "submit": "merge",
       "done": "已經 merge 進 {branch}。",
       "recovered": "上一次的 merge 已經落地，變更集已 merge。",
@@ -1280,8 +1280,9 @@
     "longLivedPatterns": "Workspace 設定裡的長期分支：",
     "pending": {
       "title": "{source} 合併進 {target} 的結果不明",
-      "description": "merge commit {commit} 在 {date} 推出，但不知道有沒有落地。只有 {target} 移動時，從遠端更新才能確定結果；否則請再 merge 一次（推同一個 commit）。",
-      "repush": "再 merge 一次"
+      "description": "merge commit {commit} 在 {date} 推出，但不知道有沒有落地。只有 {target} 移動時，從遠端更新才能確定結果。{target} 沒有移動時，再 merge 一次會推同一個 commit。",
+      "repush": "再 merge 一次",
+      "descriptionReadOnly": "merge commit {commit} 在 {date} 推出，但不知道有沒有落地。{target} 移動之後從遠端更新，或有分支合併權限的人再 merge 一次，就能確定結果。"
     },
     "merge": {
       "title": "分支合併",
@@ -1290,24 +1291,30 @@
       "source": "來源",
       "directionsFailed": "無法讀取這條分支允許的合併方向。",
       "lastValid": "{target} 上的 Workspace 設定不能用，方向改用最後一份有效設定。",
-      "unreadable": "{target} 上的 Workspace 設定讀不到，也從來沒有記下有效的版本，所以不能合併進它。",
       "noSources": "{target} 上的 Workspace 設定不允許這裡的任何分支合併進它。",
       "submit": "merge",
       "confirmTitle": "要把 {source} 合併進 {target} 嗎？",
       "confirmDescription": "{source}（{commit}）會合併進 {target}。沒有外部 commit 和衝突時，會直接把同時接在兩條分支之後的 merge commit 推到 {target}，在這裡無法收回；否則會開合併變更集，之後像一般變更集一樣核准、merge。這個頁面載入之後 {source} 如果又變了，就不會執行。",
-      "confirmRepush": "上一次 merge 的結果不明。再 merge 一次會推同一個 merge commit（來源 {commit}），不會產生新的。",
+      "confirmRepush": "上一次 merge 的結果不明。伺服器會先從遠端更新。{target} 還在那次 push 開始時的位置，就再推同一個 merge commit；{target} 已經移到不含它的地方，代表上一次沒有落地，會用記下的來源 commit（{commit}）重新執行分支合併：可能直接把新的 merge commit 推到 {target}，或開合併變更集。推出去的 merge commit 在這裡無法收回。",
       "merged": "已經把 {source} 合併進 {target}。",
-      "failed": "無法合併分支。"
+      "failed": "無法合併分支。",
+      "unavailable": {
+        "unsupported": "{target} 上的 Workspace 格式版本和這個 specdesk 不同，要先升級；在那之前不能合併進它。",
+        "missing_ref": "上一次從遠端更新時，repo 裡沒有 {target} 這條分支，所以不能合併進它。",
+        "unreadable": "{target} 上的 Workspace 設定讀不到，也從來沒有記下有效的版本，所以不能合併進它。"
+      }
     },
     "outcome": {
       "merged": "{source} 已經合併進 {target}。merge commit：",
       "recovered": "上一次合併進 {target} 已經落地。merge commit：",
-      "changeSet": "已經開了合併變更集（{external} 個外部 commit、{conflicts} 個衝突），請像一般變更集一樣核准、merge。",
+      "changeSet": "已經開了合併變更集（{external}、{conflicts}），請像一般變更集一樣核准、merge。",
       "open": "這兩條分支已經有開啟中的合併變更集，請到那裡繼續。",
       "openChangeSet": "開啟合併變更集",
       "restrictions": "還不能合併：",
       "unknown": "不知道 merge 有沒有落地，已經列在上方：請再 merge 一次，或等下一次從遠端更新。",
-      "moved": "這個頁面載入之後 {source} 又變了，所以沒有合併。頁面已經顯示它新的 commit，請確認後再 merge 一次。"
+      "moved": "這個頁面載入之後 {source} 又變了，所以沒有合併。頁面已經顯示它新的 commit，請確認後再 merge 一次。",
+      "externalCommits": "{n} 個外部 commit | {n} 個外部 commit",
+      "conflicts": "{n} 個衝突 | {n} 個衝突"
     },
     "create": {
       "open": "新增長期分支",
@@ -1337,7 +1344,7 @@
     "loadError": "無法列出遠端備份。",
     "empty": "Git 主機上沒有備份。",
     "emptyMergeOnly": "Git 主機上沒有合併變更集的備份。",
-    "mergeOnly": "你有分支合併的權限，但沒有撰寫權限，所以這裡只列出合併變更集的備份。",
+    "mergeOnly": "你有分支合併的權限，但沒有撰寫權限，所以這裡只列出合併變更集的備份，以及還沒讀取的備份。",
     "untitled": "（沒有標題）",
     "target": "目標",
     "conflicts": "{n} 個衝突 | {n} 個衝突",
@@ -1357,7 +1364,11 @@
       "confirmMerge": "會開成來源是 {source} 的草稿合併變更集，沒有任何核准。伺服器會先從遠端更新，重新找出外部 commit。",
       "submit": "還原",
       "done": "變更集已經還原。",
-      "failed": "無法還原備份。"
-    }
+      "failed": "無法還原備份。",
+      "confirmSkipped": "這個備份還沒讀取，不知道是哪一種。還原時會先讀：一般變更集會開成草稿，沒有任何核准；合併變更集會開成草稿合併變更集，伺服器會先從遠端更新，重新找出外部 commit。",
+      "skippedNeedsBranchMerge": "你沒有分支合併的權限，所以如果它是合併變更集，會拒絕還原。",
+      "skippedNeedsWrite": "你沒有撰寫權限，所以如果它是一般變更集，會拒絕還原。"
+    },
+    "unknownKind": "還沒讀取，不知道是一般變更集還是合併變更集。"
   }
 }

@@ -264,7 +264,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			.filter(branch => branch.name !== 'HEAD' && !BACKUP_BRANCH.test(branch.name))
 			.sort((a, b) => a.name.localeCompare(b.name))
 			.map(branch => Object.freeze({ ...branch, longLived: matchesAnyBranchPattern(longLived, branch.name) }))
-		const pending = await (await options.branchMerges()).pending(projectId)
+		// 這個程序正在 push 的分支合併還在進行，不算結果不明（和 fetch 之後的確定一樣跳過）。
+		const pending = (await (await options.branchMerges()).pending(projectId)).filter(record => !active.has(activeKey(projectId, record.targetBranch)))
 		return Object.freeze({
 			longLived,
 			branches,

@@ -229,6 +229,8 @@ describe('unusual change set states (D183, D216, D218, D219)', () => {
 			expect(await merge.isEnabled()).toBe(true)
 			await merge.click()
 			await dialog(page).getByText('the checks and approvals are not evaluated again').waitFor()
+			// 目標分支已經移到不含記下的 commit 的地方時，伺服器會重新同步、檢查，再推新的 commit（23 §5 第 5 點）：確認框也要說。
+			await dialog(page).getByText('a new commit is pushed only if the checks pass').waitFor()
 			await page.keyboard.press('Escape')
 			await dialog(page).waitFor({ state: 'hidden' })
 			await page.locator('[data-change-set-abandon]').click()

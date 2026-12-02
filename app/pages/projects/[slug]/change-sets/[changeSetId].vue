@@ -184,7 +184,7 @@ const confirmCopy = computed(() => {
 	switch (target.kind) {
 		case 'merge': return {
 			title: t('changeSet.merge.confirmTitle', { branch }),
-			description: pending.value ? t('changeSet.merge.confirmRepush') : value.kind === 'merge-change-set' ? t('changeSet.merge.confirmMergeChangeSet', { branch, source: isolate(value.source?.branch ?? '') }) : t('changeSet.merge.confirmDescription', { branch }),
+			description: pending.value ? t('changeSet.merge.confirmRepush', { branch }) : value.kind === 'merge-change-set' ? t('changeSet.merge.confirmMergeChangeSet', { branch, source: isolate(value.source?.branch ?? '') }) : t('changeSet.merge.confirmDescription', { branch }),
 			label: t('changeSet.merge.submit'),
 			danger: false,
 		}

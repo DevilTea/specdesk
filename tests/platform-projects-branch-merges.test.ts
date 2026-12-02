@@ -1074,7 +1074,14 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 	// P0-18：Workbench 的分支頁（遠端的分支、長期分支、結果還不明的分支合併；只讀，成員就能看）。
 	it('shows members the remote branches, which are long-lived, and the branch merges whose outcome is unknown', async () => {
 		const crash = { before: true }
-		const h = await harness({ branchMerges: { afterRecordPending: async () => { if (crash.before) throw new Error('crash before the push') } } })
+		const during: { h?: Harness; seen?: unknown } = {}
+		const h = await harness({ branchMerges: { afterRecordPending: async () => {
+			if (!crash.before) return
+			// push 進行中（紀錄已經寫下）：這個程序自己正在 push 的不算結果不明。
+			during.seen = (await during.h!.branches.overview(during.h!.projectId, during.h!.admin)).pendingMerges
+			throw new Error('crash before the push')
+		} } })
+		during.h = h
 		const first = await h.branches.overview(h.projectId, h.admin)
 		expect(first.longLived).toEqual(GIT_FLOW.longLived)
 		expect(first.branches.map(branch => [branch.name, branch.longLived])).toEqual([['develop', true], ['main', true], [RELEASE, true]])
@@ -1087,6 +1094,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		// 結果不明的分支合併（push 之前崩潰，紀錄留著）。
 		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
 		await expect(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).rejects.toThrow('crash before the push')
+		expect(during.seen).toEqual([])
 		const pending = (await h.branches.overview(h.projectId, h.admin)).pendingMerges
 		expect(pending).toEqual([expect.objectContaining({ source: RELEASE, target: 'main', sourceCommit: remoteHead(h.remote, RELEASE) })])
 		// 不是成員的人：找不到專案（不分辨專案存不存在）。

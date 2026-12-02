@@ -97,7 +97,6 @@ function pushTo(branch: string, change: (workTree: string) => Promise<void> | vo
 
 describe('branches and branch merges in the Workbench (23 §5.1)', () => {
 	it('lists the branches, offers only the sources the destination allows, and merges with a merge commit', async () => {
-		await pushTo('release/1.0', workTree => writeFile(join(workTree, 'README.md'), 'one\ntwo\n'))
 		const { context, page } = await signedIn(admin)
 		try {
 			await go(page, `/projects/${slug}/branches`)
@@ -110,10 +109,13 @@ describe('branches and branch merges in the Workbench (23 §5.1)', () => {
 			await page.locator('[data-branch-merge-target] [data-choice="main"]').click()
 			await page.locator('[data-branch-merge-source] [data-choice="release/1.0"]').click()
 			const before = head('main')
+			// 頁面讀好之後才有人推到 release/1.0：頁面上的是舊的 commit，伺服器 merge 前先從遠端更新，發現來源移動了，什麼都不做
+			// （不論中間有沒有定期的 fetch）。頁面重新讀到新的 commit。
+			await pushTo('release/1.0', workTree => writeFile(join(workTree, 'README.md'), 'one\ntwo\n'))
 			await page.locator('[data-branch-merge-submit]').click()
 			await dialog(page).getByText('a merge commit with two parents is pushed').waitFor()
+			expect(await page.locator('[data-confirm-submit]').getAttribute('class')).toContain('bg-error')
 			await page.locator('[data-confirm-submit]').click()
-			// 頁面上的 release/1.0 是上一次從遠端更新的 commit；伺服器 merge 前先更新，發現來源移動了，什麼都不做。頁面重新讀到新的 commit。
 			await page.locator('[data-branch-merge-outcome="moved"]').waitFor({ timeout: 60_000 })
 			expect(head('main')).toBe(before)
 			await page.locator(`[data-branch-merge-source] [data-choice="release/1.0"]`).getByText(head('release/1.0').slice(0, 12)).waitFor({ timeout: 10_000 })
@@ -128,24 +130,25 @@ describe('branches and branch merges in the Workbench (23 §5.1)', () => {
 	}, 180_000)
 
 	it('opens a merge change set for outside commits, links to it, and points to it on the next attempt', async () => {
-		// release/1.0 上有人直接改了 Workspace（外部 commit，D180）：要開合併變更集核准。
-		await pushTo('release/1.0', async (workTree) => {
-			const manifest = JSON.parse(git(workTree, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>
-			await writeFile(join(workTree, '.specdesk', 'workspace.json'), `${JSON.stringify({ ...manifest, modules: ['ui'] }, null, 2)}\n`)
-		})
 		const { context, page } = await signedIn(admin)
 		try {
 			await go(page, `/projects/${slug}/branches`)
 			await page.locator('[data-branch-merge-target] [data-choice="develop"]').click()
 			await page.locator('[data-branch-merge-source] [data-choice="release/1.0"]').click()
+			// 頁面讀好之後，release/1.0 上有人直接改了 Workspace（外部 commit，D180）：要開合併變更集核准。
+			await pushTo('release/1.0', async (workTree) => {
+				const manifest = JSON.parse(git(workTree, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>
+				await writeFile(join(workTree, '.specdesk', 'workspace.json'), `${JSON.stringify({ ...manifest, modules: ['ui'] }, null, 2)}\n`)
+			})
 			await page.locator('[data-branch-merge-submit]').click()
 			await page.locator('[data-confirm-submit]').click()
-			// 一樣：先發現來源移動了（外部 commit 是剛推的），重新讀之後再合併。
+			// 一樣：先發現來源移動了，重新讀之後再合併。
 			await page.locator('[data-branch-merge-outcome="moved"]').waitFor({ timeout: 60_000 })
 			await page.locator(`[data-branch-merge-source] [data-choice="release/1.0"]`).getByText(head('release/1.0').slice(0, 12)).waitFor({ timeout: 10_000 })
 			await page.locator('[data-branch-merge-submit]').click()
 			await page.locator('[data-confirm-submit]').click()
 			await page.locator('[data-branch-merge-outcome="change_set"]').waitFor({ timeout: 60_000 })
+			expect(await page.locator('[data-branch-merge-outcome="change_set"]').innerText()).toMatch(/1 outside commit, 0 conflicts/u)
 			const link = await page.locator('[data-branch-merge-change-set]').getAttribute('href')
 			expect(link).toMatch(new RegExp(`^/projects/${slug}/change-sets/[0-9a-f-]{36}$`, 'u'))
 			// 同一組再合併一次：指向開著的那一個（23 §5.1〔推得：D83、D182〕）。
@@ -205,7 +208,11 @@ describe('unusual branch merge outcomes (D183, D225)', () => {
 			const pending = page.locator('[data-branch-merge-pending="release/1.0→main"]')
 			await pending.waitFor({ timeout: 15_000 })
 			await pending.getByRole('button', { name: 'Merge again' }).click()
-			await dialog(page).getByText('pushes the same merge commit').waitFor()
+			await dialog(page).getByText('the same merge commit is pushed again').waitFor()
+			// 目的分支已經移動時，上一次確定沒有落地，伺服器用記下的來源 commit 重新執行分支合併（可能推新的 merge commit）。
+			await dialog(page).getByText('the branch merge runs again from the recorded source commit').waitFor()
+			await dialog(page).getByText('cannot be taken back here').waitFor()
+			expect(await page.locator('[data-confirm-submit]').getAttribute('class')).toContain('bg-error')
 			expect(sent).toBeUndefined()
 			await page.locator('[data-confirm-submit]').click()
 			await expect.poll(() => sent, { timeout: 4_000 }).toEqual({ source: 'release/1.0', target: 'main', expectedSourceCommit: recorded })
@@ -217,14 +224,25 @@ describe('unusual branch merge outcomes (D183, D225)', () => {
 	it('lists the restrictions a refused merge reports', async () => {
 		const { context, page } = await signedIn(admin)
 		try {
-			await page.route(`**/api/projects/${slug}/branch-merges`, route => route.fulfill({ status: 409, json: { status: 'refused', code: 'branch_merge.restrictions', message: 'No.', diagnostics: [{ code: 'branch_merge.direction', path: '/', message: 'Direction.' }] } }))
+			await page.route(`**/api/projects/${slug}/branch-merges`, route => route.fulfill({ status: 409, json: { status: 'refused', code: 'branch_merge.restrictions', message: 'No.', diagnostics: [
+				{ code: 'branch_merge.not_long_lived', path: '/source', message: 'Source feature/x is not long-lived.' },
+				{ code: 'branch_merge.not_long_lived', path: '/target', message: 'Target feature/y is not long-lived.' },
+				{ code: 'branch_merge.invalid_result', path: '/', message: 'The result is not valid (workspace.bad /modules).' },
+				{ code: 'workspace.bad', path: '/modules', message: 'Modules are bad.' },
+				{ code: 'branch_merge.invalid_result', path: '/.specdesk/access-presets.json', message: 'Presets are not valid.' },
+				{ code: 'branch_merge.outside_conflict', path: '/', message: 'Files outside the Workspace conflict (docs/a.md, docs/b.md).' },
+			] } }))
 			await go(page, `/projects/${slug}/branches`)
 			await page.locator('[data-branch-merge-target] [data-choice="main"]').click()
 			await page.locator('[data-branch-merge-source] [data-choice="release/1.0"]').click()
 			await page.locator('[data-branch-merge-submit]').click()
 			await page.locator('[data-confirm-submit]').click()
 			await page.locator('[data-branch-merge-outcome="restrictions"]').waitFor({ timeout: 10_000 })
-			expect(await page.locator('[data-branch-merge-outcome="restrictions"] li').count()).toBe(1)
+			const items = page.locator('[data-branch-merge-outcome="restrictions"] li[data-restriction]')
+			expect(await items.count()).toBe(6)
+			// en-US 是伺服器訊息的語言：照伺服器的句子顯示，細節（路徑、分支）都在。
+			expect(await items.allInnerTexts()).toEqual(['Source feature/x is not long-lived.', 'Target feature/y is not long-lived.', 'The result is not valid (workspace.bad /modules).', 'Modules are bad.', 'Presets are not valid.', 'Files outside the Workspace conflict (docs/a.md, docs/b.md).'])
+			expect(await page.locator('[data-branch-merge-outcome="restrictions"] [data-error-details]').count()).toBe(1)
 		}
 		finally { await close(context, page) }
 	}, 90_000)
@@ -257,14 +275,79 @@ describe('unusual branch merge outcomes (D183, D225)', () => {
 		}
 		finally { await close(context, page) }
 	}, 90_000)
+
+	it('says why a destination has no directions: another schema version, a missing branch, or settings never valid (D62, D225)', async () => {
+		const { context, page } = await signedIn(admin)
+		try {
+			const reads: Record<string, unknown> = {
+				'main': { state: 'unsupported', commit: 'd'.repeat(40), schemaVersion: 9, diagnostics: [] },
+				'develop': { state: 'missing_ref', branch: 'develop' },
+				'release/1.0': { state: 'invalid', commit: 'd'.repeat(40), diagnostics: [] },
+			}
+			await page.route(`**/api/projects/${slug}/workspace?*`, async (route) => {
+				const branch = new URL(route.request().url()).searchParams.get('branch')!
+				await route.fulfill({ json: { phase: 'ready', branch, read: reads[branch], warnings: [] } })
+			})
+			await go(page, `/projects/${slug}/branches`)
+			const expected = { 'main': ['unsupported', 'Upgrade it first'], 'develop': ['missing_ref', 'is not in the repository'], 'release/1.0': ['unreadable', 'no valid version was ever recorded'] } as const
+			for (const [branch, [reason, text]] of Object.entries(expected)) {
+				await page.locator(`[data-branch-merge-target] [data-choice="${branch}"]`).click()
+				const note = page.locator(`[data-branch-merge-unavailable="${reason}"]`)
+				await note.waitFor({ timeout: 10_000 })
+				expect(await note.innerText()).toContain(text)
+				expect(await page.locator('[data-branch-merge-submit]').isDisabled()).toBe(true)
+			}
+		}
+		finally { await close(context, page) }
+	}, 90_000)
+
+	it('disables merging, merging again, creating branches and restoring while the project is archived or its credentials failed (29 §8)', async () => {
+		for (const flags of [{ archived: true }, { credentialsFailed: true }]) {
+			const { context, page } = await signedIn(admin)
+			try {
+				await page.route(`**/api/projects/${slug}`, async (route) => {
+					if (route.request().method() !== 'GET') return route.fallback()
+					const response = await route.fetch()
+					const body = await response.json() as { project: Record<string, unknown> }
+					await route.fulfill({ response, json: { ...body, project: { ...body.project, ...flags } } })
+				})
+				await page.route(`**/api/projects/${slug}/branches`, async (route) => {
+					if (route.request().method() !== 'GET') return route.fallback()
+					const response = await route.fetch()
+					const body = await response.json() as Record<string, unknown>
+					await route.fulfill({ response, json: { ...body, pendingMerges: [pendingMerge] } })
+				})
+				await page.route(`**/api/projects/${slug}/change-sets/backups`, route => route.fulfill({ json: backupsOf() }))
+				await go(page, `/projects/${slug}/branches`)
+				await page.locator('[data-branch-merge-pending]').waitFor({ timeout: 15_000 })
+				const label = JSON.stringify(flags)
+				expect(await page.locator('[data-branch-merge-pending] button').count(), label).toBe(0)
+				expect(await page.locator('[data-branch-create]').isDisabled(), label).toBe(true)
+				expect(await page.locator('[data-branch-merge-target] [data-choice="main"]').isDisabled(), label).toBe(true)
+				expect(await page.locator('[data-branch-merge-submit]').isDisabled(), label).toBe(true)
+				await go(page, `/projects/${slug}/change-sets/backups`)
+				await page.locator('[data-backups-list]').waitFor({ timeout: 15_000 })
+				const restores = page.locator('[data-backup-restore]')
+				expect(await restores.count(), label).toBeGreaterThan(0)
+				for (const button of await restores.all()) expect(await button.isDisabled(), label).toBe(true)
+			}
+			finally { await close(context, page) }
+		}
+	}, 120_000)
 })
+
+/** 結果不明的分支合併（假的紀錄）。 */
+const pendingMerge = { id: 'p1', source: 'release/1.0', target: 'main', sourceCommit: 'a'.repeat(40), mergeCommit: 'b'.repeat(40), since: '2026-12-01T00:00:00.000Z' }
 
 /** 固定的備份清單：一般的、合併變更集的（要 branch.merge），和這裡已經開著的。 */
 const backupsOf = (canMergeSource = true) => ({ backups: [
 	{ id: '01970000-0000-7000-8000-0000000000d1', commit: '1'.repeat(40), status: 'restorable', title: 'Lost tweak', targetBranch: 'develop', baseCommit: '2'.repeat(40), createdBy: { accountId: 'x', displayName: 'Mei', via: '' }, authors: [], conflicts: ['workspace.json'], source: null },
 	{ id: '01970000-0000-7000-8000-0000000000d2', commit: '3'.repeat(40), status: 'restorable', title: 'Release merge', targetBranch: 'main', baseCommit: '4'.repeat(40), createdBy: null, authors: [], conflicts: [], source: canMergeSource ? { branch: 'release/1.0', commit: '5'.repeat(40) } : null },
 	{ id: '01970000-0000-7000-8000-0000000000d3', commit: '6'.repeat(40), status: 'open', title: 'Open here', targetBranch: 'develop', baseCommit: '7'.repeat(40), createdBy: null, authors: [], conflicts: [], source: null },
+	skippedBackup,
 ] })
+/** 超過一次列出上限、還沒讀的備份：種類不明。 */
+const skippedBackup = { id: '01970000-0000-7000-8000-0000000000d4', commit: '8'.repeat(40), status: 'skipped', title: null, targetBranch: null, baseCommit: null, createdBy: null, authors: [], conflicts: [], source: null }
 
 describe('remote change set backups (23 §3, D184, 23 §5.1)', () => {
 
@@ -311,10 +394,23 @@ describe('remote change set backups (23 §3, D184, 23 §5.1)', () => {
 			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d2"] [data-backup-restore]').isDisabled()).toBe(true)
 			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d1"] [data-backup-restore]').isEnabled()).toBe(true)
 			expect(await page.locator('[data-backups-merge-only]').count()).toBe(0)
-			// 分支頁：看得到分支，但沒有分支合併和建立分支。
+			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d4"] [data-backup-unknown-kind]').count()).toBe(1)
+			await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d4"] [data-backup-restore]').click()
+			await dialog(page).getByText('its kind is not known').waitFor()
+			expect(await page.locator('[data-backup-restore-unknown-kind]').innerText()).toContain('if it is a merge change set, restoring it is refused')
+			await page.keyboard.press('Escape')
+			await dialog(page).waitFor({ state: 'hidden' })
+			await page.route(`**/api/projects/${slug}/branches`, async (route) => {
+				const response = await route.fetch()
+				await route.fulfill({ response, json: { ...await response.json() as Record<string, unknown>, pendingMerges: [pendingMerge] } })
+			})
+			// 分支頁：看得到分支，但沒有分支合併和建立分支；結果不明的提示不叫他再 merge 一次。
 			await go(page, `/projects/${slug}/branches`)
 			await page.locator('[data-branches-list]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-branch-merge], [data-branch-create]').count()).toBe(0)
+			const pending = page.locator('[data-branch-merge-pending]')
+			expect(await pending.innerText()).toContain('someone who can merge branches merges again')
+			expect(await pending.locator('button').count()).toBe(0)
 		}
 		finally { await close(context, page) }
 	}, 90_000)
@@ -334,7 +430,7 @@ describe('backups for someone who can only merge branches (23 §5.1〔推得：D
 		const reader = await memberWith('Watcher', [])
 		const { context, page } = await signedIn(merger)
 		try {
-			await page.route(`**/api/projects/${slug}/change-sets/backups`, route => route.fulfill({ json: { backups: [backupsOf().backups[1]] } }))
+			await page.route(`**/api/projects/${slug}/change-sets/backups`, route => route.fulfill({ json: { backups: [backupsOf().backups[1], skippedBackup] } }))
 			await go(page, `/projects/${slug}/change-sets`)
 			await page.locator('[data-backups-open]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-change-set-open]').count()).toBe(0)
@@ -342,6 +438,9 @@ describe('backups for someone who can only merge branches (23 §5.1〔推得：D
 			await page.locator('[data-backups-list]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-backups-merge-only]').innerText()).toContain('only merge change set backups are listed')
 			expect(await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d2"] [data-backup-restore]').isEnabled()).toBe(true)
+			await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d4"] [data-backup-restore]').click()
+			await dialog(page).getByText('its kind is not known').waitFor()
+			expect(await page.locator('[data-backup-restore-unknown-kind]').innerText()).toContain('if it is a change set, restoring it is refused')
 		}
 		finally { await close(context, page) }
 		const other = await signedIn(reader)
@@ -375,11 +474,30 @@ describe('branch and backup page targets (Rule 01a116f0-9461-77fe-8ce2-ee89ba0d4
 			const { context, page } = await signedIn(admin, touch)
 			try {
 				await page.route(`**/api/projects/${slug}/change-sets/backups`, route => route.fulfill({ json: backupsOf() }))
+				await page.route(`**/api/projects/${slug}/branches`, async (route) => {
+					if (route.request().method() !== 'GET') return route.fallback()
+					const response = await route.fetch()
+					await route.fulfill({ response, json: { ...await response.json() as Record<string, unknown>, pendingMerges: [pendingMerge] } })
+				})
+				const where = touch ? 'touch' : 'desktop'
 				await go(page, `/projects/${slug}/branches`)
+				await page.locator('[data-branch-merge-pending] button').waitFor({ timeout: 15_000 })
 				await page.locator('[data-branch-merge-target] [data-choice="main"]').click()
 				await page.locator('[data-branch-merge-source] [data-choice="release/1.0"]').click()
 				await settle(page)
-				findings.push(...(await probe(page, minimum, 'main')).map(item => `${touch ? 'touch' : 'desktop'} branches: ${item}`))
+				findings.push(...(await probe(page, minimum, 'main')).map(item => `${where} branches: ${item}`))
+				await page.locator('[data-branch-merge-submit]').click()
+				await dialog(page).waitFor()
+				await settle(page)
+				findings.push(...(await probe(page, minimum, '[role="dialog"]')).map(item => `${where} merge confirmation: ${item}`))
+				await page.keyboard.press('Escape')
+				await dialog(page).waitFor({ state: 'hidden' })
+				await page.locator('[data-branch-merge-pending] button').click()
+				await dialog(page).waitFor()
+				await settle(page)
+				findings.push(...(await probe(page, minimum, '[role="dialog"]')).map(item => `${where} merge again confirmation: ${item}`))
+				await page.keyboard.press('Escape')
+				await dialog(page).waitFor({ state: 'hidden' })
 				await page.locator('[data-branch-create]').click()
 				await dialog(page).waitFor()
 				await settle(page)
@@ -387,7 +505,11 @@ describe('branch and backup page targets (Rule 01a116f0-9461-77fe-8ce2-ee89ba0d4
 				await go(page, `/projects/${slug}/change-sets/backups`)
 				await page.locator('[data-backups-list]').waitFor({ timeout: 15_000 })
 				await settle(page)
-				findings.push(...(await probe(page, minimum, 'main')).map(item => `${touch ? 'touch' : 'desktop'} backups: ${item}`))
+				findings.push(...(await probe(page, minimum, 'main')).map(item => `${where} backups: ${item}`))
+				await page.locator('[data-backup="01970000-0000-7000-8000-0000000000d1"] [data-backup-restore]').click()
+				await dialog(page).waitFor()
+				await settle(page)
+				findings.push(...(await probe(page, minimum, '[role="dialog"]')).map(item => `${where} restore confirmation: ${item}`))
 			}
 			finally { await close(context, page) }
 		}
