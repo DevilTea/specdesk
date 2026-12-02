@@ -262,6 +262,7 @@
 | D227 | push 時認證通過、但沒有寫入權限（例如 HTTPS 的 403 "Permission denied"、唯讀的 deploy key），算 D183 的「權限造成的拒絕」：停止這次 merge、回傳診斷碼和設定指引、不重試；專案不進入認證失效 | [23](cross-cutting/23-git-team-server.md)、[29](cross-cutting/29-platform-accounts.md) |
 | D228 | P0-20 的驗收：CI 為了 Actions 額度停用期間，開發中以本機的 `pnpm check` 和 `pnpm test:postgres` 全綠為準；最後一個 PR 臨時啟用 workflow、手動跑一次完整 CI，通過才算驗收，跑完再停用 | [docs/plan/phase-0.md](../plan/phase-0.md) |
 | D229 | P0-20 的崩潰復原：merge 的三個時間點（push 前、push 後、遠端稍後才套用）用真的伺服器程序加 git hook 停住後 SIGKILL；寫入中途、同步中途沿用既有的程序內模擬測試 | [docs/plan/phase-0.md](../plan/phase-0.md) |
+| D230 | 寫入衝突中的資源一律要帶目標分支版本的 `expectedRevision`；沒帶或帶我方的舊 revision 都拒絕並回傳衝突的診斷，HTTP 和 MCP 相同 | [23](cross-cutting/23-git-team-server.md) |
 
 ## 既有、可以重用的決策
 
