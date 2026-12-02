@@ -28,6 +28,11 @@ export type TestDatabaseTarget = Readonly<{
 	kind: DatabaseKind
 	/** 給 `openDatabase` 的設定；同一個目標可以開好幾條連線（例如測並行）。 */
 	config: DatabaseConfig
+	/**
+	 * 這個資料庫的 `SPECDESK_DATABASE_URL` 寫法，給測試啟動的子程序（打包後的伺服器、CLI）用：SQLite 是
+	 * `sqlite://<檔案>`，PostgreSQL 是帶 `search_path` 指向這個測試自己的 schema 的網址（含密碼，不要印出來）。
+	 */
+	url: string
 	/** SQLite 時是暫時的 `SPECDESK_HOME`。 */
 	home: string
 	/** 開一條新的連線，`dispose` 時一起關掉。 */
@@ -71,6 +76,7 @@ export async function createTestDatabase(kind: DatabaseKind): Promise<TestDataba
 	return {
 		kind,
 		config,
+		url: config.kind === 'sqlite' ? `sqlite://${config.path}` : config.url.reveal(),
 		home,
 		open: async () => {
 			const database = await openDatabase(config)

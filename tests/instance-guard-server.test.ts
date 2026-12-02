@@ -214,7 +214,7 @@ describe.skipIf(!existsSync(SERVER)).each(TEST_DATABASE_KINDS)('two data directo
 		const base = await makeBase()
 		const target = await createTestDatabase(kind)
 		targets.push(target)
-		const url = target.config.kind === 'sqlite' ? `sqlite://${target.config.path}` : target.config.url.reveal()
+		const url = target.url
 		const first = await startServer({ SPECDESK_HOME: join(base, 'home-a'), SPECDESK_DATABASE_URL: url })
 		expect(await first.ready(), first.output()).toBe('ready')
 		const holder = readInstanceHolder(join(base, 'home-a'))!
