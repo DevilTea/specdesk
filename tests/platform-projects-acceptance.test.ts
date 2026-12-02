@@ -413,6 +413,9 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		await merging
 		await server.expireLease()
 		await server.start()
+		// 等重新啟動的伺服器第一次 fetch 完成（這時那次 push 還停著，它看到的目標分支是 base），之後才讓遠端套用；否則啟動時的
+		// fetch 可能晚到、直接看到已經套用的結果。
+		await waitUntil(async () => (await admin.http('GET', `/api/projects/${project.slug}/repository`)).body.fetch?.ok === true, 30_000, 'the first fetch of the restarted server')
 		return { pause, before }
 	}
 
