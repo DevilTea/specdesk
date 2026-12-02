@@ -1,10 +1,10 @@
-# @deviltea/tiny-state-machine contributor guide
+# @deviltea/merifold contributor guide
 
 ## Scope and layout
 
-This ESM-only, dependency-free package implements finite-state machines and recursive compositions. Keep source and colocated tests in `src/`:
+The ESM-only, dependency-free Core implements finite-state machines and recursive compositions. Keep source and colocated tests in `src/core/`:
 
-- `index.ts` is the public typed facade; `config.ts` defines raw JSON-compatible Config shapes.
+- `src/index.ts` re-exports `src/core/index.ts`, the public typed facade; `config.ts` defines raw JSON-compatible Config shapes.
 - `model-compiler.ts` snapshots and compiles lexical declarations; `model-definition.ts` performs complete behavioral verification, owns genuine Definition identity and reachable indices, and exposes diagnostics/statistics.
 - `model-factorization.ts` contains private exact dependency partitions and explicit/factorized reachable indices. Preserve complete verification, shared budgets, ordered lazy queries, and conservative BFS fallback; do not introduce a second scheduler.
 - `model-assertion-config.ts` validates declarative assertion shapes and lexical references; `model-assertions.ts` checks named obligations over genuine verified declarations with an independent analysis ledger. Future-state obligations use reverse ranks and exact independent-group delays; preserve strong finite termination semantics and bounded witness replay. Never enforce an assertion as a runtime guard or bypass genuine-definition validation.
@@ -14,7 +14,7 @@ This ESM-only, dependency-free package implements finite-state machines and recu
 - `model-budget.ts` provides shared work/depth limits; `model-diagnostics.ts` defines stable diagnostic codes.
 - `model-engine.ts` is the single pure macrostep evaluator. `model-graph.ts` provides verified graph queries, `model-runtime.ts` manages execution/observers/lifecycle, and `model-types.ts` derives consumer types. Compiled models and registries are private.
 - `schema.json` is the sole published recursive structural schema; maintain Ajv/fast-check parity with the compiler. References and behavior are checked by `define`, not by JSON Schema.
-- `tsdown.config.ts` builds `src/index.ts` to ESM and declarations in `dist/`; never edit generated files.
+- `tsdown.config.ts` builds `src/index.ts` and `src/vue/index.ts` together to ESM and declarations in `dist/`; never edit generated files.
 
 `define(input, options?)` snapshots JSON-compatible data, compiles lexical references and verifies every declared model and all reachable enabled root macrosteps. Only successful complete verification yields a genuine `ValidDefinition`. A budget limit is incomplete, not proof of a model violation; never allow execution of incomplete or forged definitions. Preserve reserved own keys, immutable data, per-model diagnostics, and the distinction between declared and reachable analysis. No runtime dependencies.
 
@@ -22,11 +22,15 @@ This ESM-only, dependency-free package implements finite-state machines and recu
 
 `destroy()` runs `onBeforeDestroy` handlers while state/final/can are readable but operations are forbidden, clears resources, marks the runtime destroyed, and runs `onAfterDestroy`. During notification destruction is deferred until it finishes and queued events are discarded. Cleanup completes despite synchronous handler errors. Destroyed state access/operations reject except isDestroyed and unsubscribe; shared model indices survive. Keep business data in application closures/stores.
 
-Core and Vue share one version and release identifier (`tiny-state-machine`); never bump them independently or retain a second legacy implementation.
+Merifold has one manifest and release identifier (`merifold`). Root and Vue subpath must share the same genuine Definition registry and plan provenance; Vue is an optional external peer and the root must not load it. No second legacy implementation.
+
+## Vue adapter
+
+`useRuntime` returns readonly computed currentState, isFinal, and isDisposed, typed send, reactive can, and idempotent dispose. Observe only committed root macrosteps and publish snapshot/final coherently. Default ownership is borrowed; active scope disposal unsubscribes, explicit autoDestroy owns the runtime, and outside a scope the caller disposes manually. External destruction marks disposed. Retain the last observed state/final; can returns false and send rejects after disposal. Do not reimplement transition or final semantics. Preserve the direct re-exports and shared Core identity. Use real Vue effect scopes and reactive effects to test ownership, export identity, disposal and errors.
 
 ## Commands
 
-Run from this directory or with `pnpm --filter @deviltea/tiny-state-machine` from the repository root:
+Run from this directory or with `pnpm --filter @deviltea/merifold` from the repository root:
 
 ```bash
 pnpm test

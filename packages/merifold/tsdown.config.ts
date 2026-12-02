@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-	entry: ['src/index.ts'],
+	entry: { index: 'src/index.ts', vue: 'src/vue/index.ts' },
 	format: 'esm',
 	target: 'es2022',
 	dts: {
@@ -9,4 +9,7 @@ export default defineConfig({
 	},
 	clean: true,
 	publint: true,
+	deps: {
+		neverBundle: ['vue'],
+	},
 })

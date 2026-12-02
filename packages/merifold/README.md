@@ -1,4 +1,4 @@
-# @deviltea/tiny-state-machine
+# Merifold
 
 > ESM-only package.
 
@@ -9,20 +9,20 @@
 
 ## Overview
 
-A dependency-free, ESM-only state-machine core for finite-state machines (FSMs) and recursive compositions. Define and verify the entire model before creating a runtime. Runtime instances share a private verified model, not mutable state.
+A composable engine for modeling, verifying, and executing finite behavioral specifications. The ESM-only Core has no runtime dependencies. Define and verify the entire model before creating a runtime. Runtime instances share a private verified model, not mutable state.
 
-> This branch documents the next breaking API. The published 0.0.5 API is different; use the README from that release until the new API is released.
+> Merifold succeeds the legacy Tiny State Machine packages with a breaking API. See the migration guide before upgrading.
 
 ## Installation
 
 ```sh
-pnpm add @deviltea/tiny-state-machine
+pnpm add @deviltea/merifold
 ```
 
 ## Standalone FSM
 
 ```ts
-import { assertValidDefinition, createRuntime, define } from '@deviltea/tiny-state-machine'
+import { assertValidDefinition, createRuntime, define } from '@deviltea/merifold'
 
 const definition = define({
 	kind: 'fsm',
@@ -60,7 +60,7 @@ A model has a non-empty string `id` and a `kind` of `fsm` or `composition`. FSMs
 Compose models by reference to declarations in `defs`. Each member has independent state even when several members reference the same declaration. A composition's public events map to direct member events; its routes connect member signals to member events. Neither broadcast nor cross-layer member addressing is implicit.
 
 ```ts
-import { assertValidDefinition, createRuntime, define } from '@deviltea/tiny-state-machine'
+import { assertValidDefinition, createRuntime, define } from '@deviltea/merifold'
 
 const task = {
 	kind: 'fsm',
@@ -111,7 +111,7 @@ The root FSM snapshot wraps its state under its model ID; a root composition sna
 ## Definitions, diagnostics, and validation
 
 ```ts
-import { createRuntime, define } from '@deviltea/tiny-state-machine'
+import { createRuntime, define } from '@deviltea/merifold'
 
 const input: unknown = JSON.parse(jsonText)
 const definition = define(input)
@@ -136,7 +136,7 @@ Diagnostics expose `code`, `severity`, `message`, and a string-segment `path`. B
 
 `DefineOptions.validation` accepts partial `ValidationLimits`: `maxWork`, `maxDataNodes`, `maxDepth`, `maxSnapshots`, `maxTransitions`, and `maxMacrostepWork`. The limits are shared across compilation and all declared models, with an additional cap for each complete macrostep. A retry with a larger appropriate budget may finish an incomplete definition; it cannot make an actual violation valid. Values must be non-negative safe integers; depth is capped at 128. Statistics report complete/partial status, data nodes, compiled/verified models, `materializedSnapshots` (retained reachable index entries plus additional eager diagnostic snapshots across all declared models), `exploredTransitions` (evaluated enabled macrosteps), work, and maximum observed macrostep work. Work units are implementation counters, not wall-time, heap, or sandbox guarantees. The calibrated defaults are 10,000,000 work units, 100,000 data nodes, depth 128, 50,000 snapshots, 250,000 transitions, and 250,000 work units per macrostep. The first exhausted limit stops verification. `maxSnapshots` and `maxTransitions` cap those physical verification counters, not logical graph cardinality. The engine automatically uses exact dependency-based factorization for larger independent products when safe, and otherwise uses explicit breadth-first exploration. Shared events and routes couple their participating members; a composition with a final gate falls back to explicit exploration. Both paths verify every declared model and the complete reachable behavior. Resource counters describe the actual algorithm, not a guaranteed lower bound on the logical graph. See the [verification report](https://github.com/DevilTea/deviltea-labs/blob/main/docs/verification/tiny-state-machine-composition.md) for measured trade-offs and reproducible benchmarks.
 
-The published draft-07 JSON Schema at `@deviltea/tiny-state-machine/schema.json` validates the recursive structural Config. It does not verify references, reachability, or behavior. Config data is JSON-compatible: plain/null-prototype objects, dense arrays, finite numbers, strings, booleans and null. Explicit undefined, accessors, non-enumerable own fields, symbols, cycles, and exotic objects are rejected. Config/state metadata is preserved; routing and selector shapes reject unknown fields. This is not a sandbox for untrusted JavaScript proxies.
+The published draft-07 JSON Schema at `@deviltea/merifold/schema.json` validates the recursive structural Config. It does not verify references, reachability, or behavior. Config data is JSON-compatible: plain/null-prototype objects, dense arrays, finite numbers, strings, booleans and null. Explicit undefined, accessors, non-enumerable own fields, symbols, cycles, and exotic objects are rejected. Config/state metadata is preserved; routing and selector shapes reject unknown fields. This is not a sandbox for untrusted JavaScript proxies.
 
 ## Pure graph API
 
@@ -165,7 +165,7 @@ Reachable queries operate on the verified index in breadth-first discovery order
 An optional `assertions` map on any FSM or Composition declares named verification obligations without changing transition semantics. For example:
 
 ```ts
-import { assertValidDefinition, define, verifyAssertions } from '@deviltea/tiny-state-machine'
+import { assertValidDefinition, define, verifyAssertions } from '@deviltea/merifold'
 
 const config = {
 	kind: 'fsm',
@@ -272,7 +272,7 @@ A parent may read a direct member's named export with `{ kind: 'observable', mem
 `generateTestPlan(definition, options?)` derives immutable, JSON-compatible test material from a genuine verified definition. It does not execute an application or change Config, Runtime, or assertion semantics.
 
 ```ts
-import { assertValidDefinition, define, generateTestPlan } from '@deviltea/tiny-state-machine'
+import { assertValidDefinition, define, generateTestPlan } from '@deviltea/merifold'
 
 const definition = define(config)
 assertValidDefinition(definition)
@@ -311,7 +311,7 @@ A complete edge plan cannot verify all histories, interleavings, hidden data, ti
 The three analysis functions accept genuine verified definitions and do not mutate Config or Runtime:
 
 ```ts
-import { analyzeTestPlanImpact, compareAssertions, compareBehavior, generateTestPlan } from '@deviltea/tiny-state-machine'
+import { analyzeTestPlanImpact, compareAssertions, compareBehavior, generateTestPlan } from '@deviltea/merifold'
 
 const behavior = compareBehavior(before, after)
 const assertions = compareAssertions(before, after)
@@ -352,23 +352,81 @@ Each API accepts optional `{ analysis: { maxWork, maxSnapshots, maxTransitions }
 
 Domain data and side effects belong in application-owned closures or stores; the core does not provide Context, guards, actions, actors, reset or direct child runtimes.
 
+## Vue adapter
+
+Install Vue 3.5 within the declared peer range when using the adapter. Core does not require Vue.
+
+```sh
+pnpm add @deviltea/merifold vue
+```
+
+```ts
+import { assertValidDefinition, createRuntime, define, useRuntime } from '@deviltea/merifold/vue'
+
+const definition = define({
+	kind: 'fsm',
+	id: 'download',
+	initial: 'idle',
+	states: {
+		idle: { on: { start: 'working' } },
+		working: { on: { finish: 'done' } },
+		done: { type: 'final' },
+	},
+})
+assertValidDefinition(definition)
+const runtime = createRuntime(definition)
+
+const { currentState, isFinal, isDisposed, send, can, dispose } = useRuntime(runtime)
+
+send('start')
+console.log(currentState.value.download) // working
+console.log(can('finish')) // true
+send('finish')
+console.log(isFinal.value) // true
+dispose()
+```
+
+The adapter directly re-exports Core and works with both standalone FSMs and recursive compositions. It observes only committed root macrosteps, not intermediate microsteps. State and completion are published from a single reactive record.
+
+| Binding member | Meaning |
+| --- | --- |
+| `currentState` | Readonly computed snapshot, with nested member types |
+| `isFinal` | Readonly computed completion flag |
+| `isDisposed` | Readonly computed disposal flag |
+| `send(event)` | Typed runtime event dispatch |
+| `can(event)` | Reactive event availability, accepting arbitrary strings |
+| `dispose()` | Idempotent unsubscription, with optional ownership cleanup |
+
+### Ownership and disposal
+
+By default, `useRuntime(runtime)` borrows an existing instance. An active Vue effect scope disposes the binding when stopped without destroying the runtime. Several bindings can observe the same runtime. Set `autoDestroy: true` only when the binding exclusively owns that runtime. Outside an active scope call `dispose()` manually.
+
+External runtime destruction marks the binding disposed. Disposal retains the last observed snapshot and final flag, makes can return false, and rejects send. A disposed binding is not reusable. Errors from runtime destruction propagate; cleanup still takes place. Binding an already destroyed runtime is rejected.
+
+Core queries, including `getObservables(definition, currentState.value)`, are also re-exported. Compute named Boolean observations on demand (for example with Vue computed); the binding does not eagerly evaluate them on each transition.
+
+Vue is an optional external peer; the adapter does not implement its own transition, routing, or final-state logic.
+
+See the [migration guide](https://github.com/DevilTea/deviltea-labs/blob/main/docs/migration/tiny-state-machine-composition.md) for the changes from `useMachine` and the 0.0.5 Core APIs.
+
+
 ## Migration and verification
 
-See the [0.0.5 migration guide](https://github.com/DevilTea/deviltea-labs/blob/main/docs/migration/tiny-state-machine-composition.md). Core and Vue are a lockstep release group, and no legacy API aliases are retained. The formerly metadata-only `observables` key is now semantic; migrate unrelated metadata to another key. Test-plan formatVersion 2 requires root observable maps at initial and every step (empty when absent). Regenerate version 1 material from pinned original inputs; this does not establish reuse of old execution evidence.
+See the [0.0.5 migration guide](https://github.com/DevilTea/deviltea-labs/blob/main/docs/migration/tiny-state-machine-composition.md). Merifold is a single package; Vue is an optional subpath. No legacy API aliases are retained. The formerly metadata-only `observables` key is now semantic; migrate unrelated metadata to another key. Test-plan formatVersion 2 requires root observable maps at initial and every step (empty when absent). Regenerate version 1 material from pinned original inputs; this does not establish reuse of old execution evidence.
 
 Run `pnpm check` and `pnpm test:mutation` from the workspace root. The test suite includes independent generated graph and routing oracles, schema parity, TypeScript contracts, Vue integration, and isolated packed-consumer installation. These are tests, not a formal proof of the library implementation.
 
 ## License
 
-[MIT](https://github.com/DevilTea/deviltea-labs/blob/main/packages/tiny-state-machine/core/LICENSE) License © 2023-PRESENT [DevilTea](https://github.com/DevilTea)
+[MIT](https://github.com/DevilTea/deviltea-labs/blob/main/LICENSE) License © 2023-PRESENT [DevilTea](https://github.com/DevilTea)
 
 <!-- Badges -->
 
-[npm-version-src]: https://img.shields.io/npm/v/@deviltea/tiny-state-machine?style=flat&colorA=080f12&colorB=1fa669
-[npm-version-href]: https://npmjs.com/package/@deviltea/tiny-state-machine
-[npm-downloads-src]: https://img.shields.io/npm/dm/@deviltea/tiny-state-machine?style=flat&colorA=080f12&colorB=1fa669
-[npm-downloads-href]: https://npmjs.com/package/@deviltea/tiny-state-machine
-[bundle-src]: https://img.shields.io/bundlephobia/minzip/@deviltea/tiny-state-machine?style=flat&colorA=080f12&colorB=1fa669&label=minzip
-[bundle-href]: https://bundlephobia.com/result?p=@deviltea/tiny-state-machine
+[npm-version-src]: https://img.shields.io/npm/v/@deviltea/merifold?style=flat&colorA=080f12&colorB=1fa669
+[npm-version-href]: https://npmjs.com/package/@deviltea/merifold
+[npm-downloads-src]: https://img.shields.io/npm/dm/@deviltea/merifold?style=flat&colorA=080f12&colorB=1fa669
+[npm-downloads-href]: https://npmjs.com/package/@deviltea/merifold
+[bundle-src]: https://img.shields.io/bundlephobia/minzip/@deviltea/merifold?style=flat&colorA=080f12&colorB=1fa669&label=minzip
+[bundle-href]: https://bundlephobia.com/result?p=@deviltea/merifold
 [license-src]: https://img.shields.io/github/license/DevilTea/deviltea-labs.svg?style=flat&colorA=080f12&colorB=1fa669
 [license-href]: https://github.com/DevilTea/deviltea-labs/blob/main/LICENSE

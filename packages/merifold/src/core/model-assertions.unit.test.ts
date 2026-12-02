@@ -3,7 +3,7 @@ import type { ValidDefinition } from './model-definition'
 import Ajv from 'ajv'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import schema from '../schema.json'
+import schema from '../../schema.json'
 import { assertValidDefinition, createRuntime, define, getInitialState, transition, verifyAssertions } from './index'
 import { compileConfig } from './model-compiler'
 

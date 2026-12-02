@@ -1,8 +1,8 @@
 import type { Runtime } from './index'
-import * as core from '@deviltea/tiny-state-machine'
 import * as fc from 'fast-check'
 import { expect, expectTypeOf, it, vi } from 'vitest'
 import { computed, effectScope, isReadonly, watch } from 'vue'
+import * as core from '../index'
 import * as adapter from './index'
 import { assertValidDefinition, createRuntime, define, useRuntime } from './index'
 
