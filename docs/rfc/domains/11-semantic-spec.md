@@ -21,6 +21,8 @@
 | Contract | title、summary | 自己的檔案；Clause 內嵌在裡面 |
 | Clause | statement | 內嵌在 Contract |
 
+- Rule 和 Clause 可以選擇用決策表當內文，D232 的 condition Rule 也接受決策表〔共識：D235〕；細節待第 1 階段規劃時補進本章。
+
 - **關係**：
   - `motivates`：Story→Feature。
   - `demonstrates`：Scenario→Rule、Clause、Feature、Contract。這是規格關係，不代表測試覆蓋。

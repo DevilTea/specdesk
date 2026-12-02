@@ -267,6 +267,11 @@
 | D232 | 有 Lifecycle 的範圍裡，權威分工是「模型管順序，Rule 管條件」：哪些事件在哪個狀態能發生、會到哪裡，以 Lifecycle 為準；條件和資料以錨定在那個轉換上的 Rule 為準；模型用具名的條件事件代表條件的結果，每個條件事件都要連到一條 condition Rule | [11](domains/11-semantic-spec.md) |
 | D233 | Lifecycle 放進第 1 階段，和語意規格一起做，specdesk 重寫自己的規格時就能用 | [26](cross-cutting/26-packaging-migration.md) |
 | D234 | Lifecycle 需要的分析能力（改名對應、折疊和細化檢查、事件發動者和可控性、測試覆蓋的選法等）全部加進 merifold；specdesk 以 merifold 為相依套件，只做資源外殼、錨點和整合 | [26](cross-cutting/26-packaging-migration.md) |
+| D235 | Rule 和 Clause 可以選擇用決策表當內文：條件有有限的 domain，可以引用 Lifecycle 的成員狀態；輸出有 domain；hit policy 只有 unique、first、deny-overrides；檢查完整性（可以宣告不可能的組合）、矛盾和重疊、到不了的規則，引用的 Lifecycle 狀態不存在時報錯。D232 的 condition Rule 也接受決策表，用指定的輸出值當條件事件的 guard，並檢查「發生」和「不發生」都有規則產生。「狀態 × 操作」這類表屬於 Lifecycle 的權威範圍，只當 Lifecycle 的呈現或撰寫方式。第 1 階段做 | [11](domains/11-semantic-spec.md)、[26](cross-cutting/26-packaging-migration.md) |
+| D236 | 專案狀態的合併規則照實作：各狀態沒有列出的介面一律關閉；認證失效和封存只收緊，不打開狀態本身沒開放的介面；拒絕的原因依「已刪除 → 封存 → 設定中或未初始化 → 認證失效」的順序回報。追認實作替表格空白格做的決定：未初始化時不開放讀取、留言、定案、建立長期分支和 release tag，可以調整成員和職責、改 G0 設定；設定中可以調整成員和職責；認證失效時不能建立長期分支和 release tag（都要 push） | [29](cross-cutting/29-platform-accounts.md) |
+| D237 | push 被拒時，租約過時（stale info）和 ref 被鎖住（cannot lock ref 這類）都算暫時性的拒絕，和 non-fast-forward 一樣重新 fetch、同步後重試，共用次數上限；第一次 push 被明確拒絕仍算確定沒有落地（23 §5 第 5 點） | [23](cross-cutting/23-git-team-server.md) |
+| D238 | slug「不能長得像專案 ID」指任何 UUID 樣式，比對前先去掉前後空白（D196）；Partition 名稱不重複的比較先做 NFKC 正規化、不分大小寫（D213） | [29](cross-cutting/29-platform-accounts.md)、[20](cross-cutting/20-storage-identity.md) |
+| D239 | 個人 token 政策是每次請求時的限制，不改動 token 選定的權限：政策改成禁止時那些權限立即失效，改回允許後原本選定的權限照常生效（和 D199 調低最長效期時撤銷不同） | [22](cross-cutting/22-access-approval.md) |
 
 ## 既有、可以重用的決策
 
