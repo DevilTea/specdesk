@@ -325,7 +325,7 @@ describe('the connection settings (23 §2, §7)', () => {
 		try {
 			await go(page, `/projects/${slug()}/setup`)
 			await page.locator('[data-g0-credential]').waitFor({ timeout: 15_000 })
-			expect(await page.getByText('Only a project administrator can change these settings.').count()).toBe(1)
+			await expect.poll(() => page.getByText('Only a project administrator can change these settings.').count(), { timeout: 10_000 }).toBe(1)
 			expect(await page.locator('[data-g0-credential-replace], [data-g0-credential-form], [data-g0-verify-submit]').count()).toBe(0)
 		}
 		// 還在處理的 route 不能在關掉之後才讀回應。

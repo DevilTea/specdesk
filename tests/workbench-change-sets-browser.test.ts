@@ -347,7 +347,7 @@ describe('conflicts, early hints and merge change sets (23 §4, §5.1)', () => {
 			await page.locator('[data-change-set-overlaps]').waitFor({ timeout: 15_000 })
 			expect(await page.locator('[data-change-set-overlaps] a').getAttribute('href')).toBe(`/projects/${server.project.slug}/change-sets/${other}`)
 			expect(await page.locator('[data-change-set-review-paths]').innerText()).toContain('stray.txt')
-			expect(await page.locator('[data-review-path-unclassified]').count()).toBe(1)
+			await expect.poll(() => page.locator('[data-review-path-unclassified]').count(), { timeout: 10_000 }).toBe(1)
 			// 合併變更集不能改目標（D182），清單有它自己的項目（22 §3）。
 			expect(await page.locator('[data-change-set-retarget]').count()).toBe(0)
 			await page.locator('[data-checklist-item="merge.source_merged"]').waitFor()
@@ -594,8 +594,8 @@ describe('change set actions (23 §3, D182, D212)', () => {
 			await fakeChangeSet(page, () => detailOf())
 			await go(page, detailPath())
 			await page.locator('[data-content-diff]').waitFor({ timeout: 15_000 })
-			expect((await page.locator('[data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['- "config": 1'])
-			expect((await page.locator('[data-diff-line="added"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['+ "config": 2'])
+			await expect.poll(async () => (await page.locator('[data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim()), { timeout: 10_000 }).toEqual(['- "config": 1'])
+			await expect.poll(async () => (await page.locator('[data-diff-line="added"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim()), { timeout: 10_000 }).toEqual(['+ "config": 2'])
 			expect(await page.locator('[data-change-set-content]').innerText()).toContain('write 3')
 		}
 		finally { await close(context, page) }
@@ -765,8 +765,8 @@ describe('the initialization entry and list badges (D56, D208)', () => {
 			] } }))
 			await go(page, `/projects/${server.project.slug}/change-sets`)
 			await page.locator('[data-change-sets-list]').waitFor({ timeout: 15_000 })
-			expect(await page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c1"] [data-change-set-state="content-reset"]').count()).toBe(1)
-			expect(await page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c2"] [data-change-set-state="content-lost"]').count()).toBe(1)
+			await expect.poll(() => page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c1"] [data-change-set-state="content-reset"]').count(), { timeout: 10_000 }).toBe(1)
+			await expect.poll(() => page.locator('[data-change-set-link="01970000-0000-7000-8000-0000000000c2"] [data-change-set-state="content-lost"]').count(), { timeout: 10_000 }).toBe(1)
 		}
 		finally { await close(context, page) }
 	}, 90_000)
@@ -789,7 +789,7 @@ describe('merge change sets that discard the source\'s changes (D127, D180)', ()
 			await go(page, detailPath())
 			await page.locator('[data-content-unchanged]').waitFor({ timeout: 15_000 })
 			await page.locator('[data-content-source-discarded]').waitFor()
-			expect((await page.locator('[data-content-source-diff] [data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())).toEqual(['- "config": 3'])
+			await expect.poll(async () => (await page.locator('[data-content-source-diff] [data-diff-line="removed"]').allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim()), { timeout: 10_000 }).toEqual(['- "config": 3'])
 			expect(sourceReads).toBe(1)
 		}
 		finally { await close(context, page) }

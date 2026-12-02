@@ -94,8 +94,9 @@ describe('platform administration and project settings in the browser (P0-18)', 
 			await page.locator('[data-new-project-submit]').click()
 			await page.waitForURL(url => url.pathname === `/projects/${slug}/setup`, { timeout: 15_000 })
 			// 設定中只顯示設定畫面（29 §6、§8）：沒有總覽和 token 的分頁，直接打開時導到 G0。
-			const tabs = await page.locator('[data-project-tabs] a').evaluateAll(links => links.map(link => new URL((link as HTMLAnchorElement).href).pathname))
-			expect(tabs.sort()).toEqual([`/projects/${slug}/members`, `/projects/${slug}/roles`, `/projects/${slug}/settings`, `/projects/${slug}/setup`])
+			// waitForURL 不等分頁畫出來：重試到分頁列出現為止。
+			const tabs = page.locator('[data-project-tabs] a')
+			await expect.poll(async () => (await tabs.evaluateAll(links => links.map(link => new URL((link as HTMLAnchorElement).href).pathname))).sort(), { timeout: 10_000 }).toEqual([`/projects/${slug}/members`, `/projects/${slug}/roles`, `/projects/${slug}/settings`, `/projects/${slug}/setup`])
 			await go(page, `/projects/${slug}/tokens`)
 			await page.waitForURL(url => url.pathname === `/projects/${slug}/setup`, { timeout: 15_000 })
 
