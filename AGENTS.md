@@ -4,7 +4,7 @@
 
 - 這個 repo 是 specdesk：取代 `@deviltea/uiux` 和 `@deviltea/spec-tool` 的團隊自架規格平台。
 - 程式碼是從 uiux `1e82b6db` 複製來的，正在依實作計畫改造。第 0 階段的改名（D88、D89）已完成：套件和 CLI 是 `specdesk`，環境變數是 `SPECDESK_*`，Workspace 資料夾是 `.specdesk/`。
-- **目前授權的範圍**：第 0 階段，工作項目見 [docs/plan/phase-0.md](docs/plan/phase-0.md)。超出已授權階段的實作不要做。
+- **目前授權的範圍**：第 1 階段（2026-12-03 owner 授權），工作項目見 [docs/plan/phase-1.md](docs/plan/phase-1.md)；第 0 階段已完成，見 [docs/plan/phase-0.md](docs/plan/phase-0.md)。標成〔草案〕的 RFC 段落要等 owner 確認後才照著實作。超出已授權階段的實作不要做。
 
 ## 權威來源
 
