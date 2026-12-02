@@ -263,6 +263,10 @@
 | D228 | P0-20 的驗收：CI 為了 Actions 額度停用期間，開發中以本機的 `pnpm check` 和 `pnpm test:postgres` 全綠為準；最後一個 PR 臨時啟用 workflow、手動跑一次完整 CI，通過才算驗收，跑完再停用 | [docs/plan/phase-0.md](../plan/phase-0.md) |
 | D229 | P0-20 的崩潰復原：merge 的三個時間點（push 前、push 後、遠端稍後才套用）用真的伺服器程序加 git hook 停住後 SIGKILL；寫入中途、同步中途沿用既有的程序內模擬測試 | [docs/plan/phase-0.md](../plan/phase-0.md) |
 | D230 | 寫入衝突中的資源一律要帶目標分支版本的 `expectedRevision`；沒帶或帶我方的舊 revision 都拒絕並回傳衝突的診斷，HTTP 和 MCP 相同 | [23](cross-cutting/23-git-team-server.md) |
+| D231 | 有生命週期的主體（例如變更集、專案、Review 留言串）可以建一個選用的一等資源 Lifecycle：用 merifold 的有限狀態行為模型描述主體的狀態和事件；它不是整個語意模型必經的骨幹，沒有生命週期的內容維持 Rule、Clause 和 Contract；Rule 和 Clause 可以錨定到 Lifecycle 的狀態或轉換；從模型的路徑衍生 Gherkin 和測試路徑（2026-12-02 試作的結論） | [11](domains/11-semantic-spec.md)、[26](cross-cutting/26-packaging-migration.md) |
+| D232 | 有 Lifecycle 的範圍裡，權威分工是「模型管順序，Rule 管條件」：哪些事件在哪個狀態能發生、會到哪裡，以 Lifecycle 為準；條件和資料以錨定在那個轉換上的 Rule 為準；模型用具名的條件事件代表條件的結果，每個條件事件都要連到一條 condition Rule | [11](domains/11-semantic-spec.md) |
+| D233 | Lifecycle 放進第 1 階段，和語意規格一起做，specdesk 重寫自己的規格時就能用 | [26](cross-cutting/26-packaging-migration.md) |
+| D234 | Lifecycle 需要的分析能力（改名對應、折疊和細化檢查、事件發動者和可控性、測試覆蓋的選法等）全部加進 merifold；specdesk 以 merifold 為相依套件，只做資源外殼、錨點和整合 | [26](cross-cutting/26-packaging-migration.md) |
 
 ## 既有、可以重用的決策
 
