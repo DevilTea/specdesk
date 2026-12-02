@@ -52,4 +52,4 @@ Use Vitest and name colocated tests `*.unit.test.ts`. Test behavior, not impleme
 
 Avoid production changes solely to make tests easier. Preserve the synchronous notification and lifecycle semantics unless the public API is intentionally changed.
 
-Use fast-check for graph and event-sequence properties, and run `pnpm test:mutation` from the workspace root. Treat surviving mutants as evidence to investigate, not a reason to test private implementation details.
+Use fast-check for graph and event-sequence properties. Mutation testing is optional and manual: use the dedicated Mutation testing workflow or run `pnpm test:mutation` from the workspace root for substantial behavioral changes or test-quality investigation. Treat surviving mutants as evidence to investigate, not a reason to test private implementation details.
