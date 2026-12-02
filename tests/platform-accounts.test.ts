@@ -11,7 +11,7 @@ import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
 import { migrateToLatest } from '../src/platform/database/migrator'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { redactCredentials } from '../src/server/access/credentials'
-import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createTestDatabase, RUNS_SQLITE, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 
 // 驗收依據：29 §2（平台管理員、停用只是旗標）、§3（帳號和登入方式分開、一次性設定連結、重新產生連結作廢舊連結
 // 和 session 並記進 audit log、argon2id、登入頻率限制）、§4（政策：密碼最短長度、每 60 秒 10 次）；D117、D118、
@@ -34,7 +34,7 @@ function countingHasher() {
 	return { counts, hasher }
 }
 
-describe('argon2id password hashing (29 §3, D118)', () => {
+describe.runIf(RUNS_SQLITE)('argon2id password hashing (29 §3, D118)', () => {
 	it('refuses new work once the waiting queue is full, and takes work again when it drains', async () => {
 		setArgon2QueueLimitForTests(1)
 		try {
@@ -93,7 +93,7 @@ describe('argon2id password hashing (29 §3, D118)', () => {
 	})
 })
 
-describe('sign-in rate limiting (D192)', () => {
+describe.runIf(RUNS_SQLITE)('sign-in rate limiting (D192)', () => {
 	it('blocks a key after maxAttempts failures within the window, until the oldest failure leaves it', () => {
 		let now = 1_000_000
 		const limiter = new FailureRateLimiter(POLICY.signInRateLimit, () => now)

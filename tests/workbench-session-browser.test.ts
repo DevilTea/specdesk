@@ -155,7 +155,7 @@ describe('the platform shell (P0-18)', () => {
 		try {
 			const link = page.locator(`[data-project-link="${server.project.slug}"]`)
 			await link.waitFor({ timeout: 15_000 })
-			expect(await link.locator('[data-project-state="ready"]').count()).toBe(1)
+			await expect.poll(() => link.locator('[data-project-state="ready"]').count(), { timeout: 10_000 }).toBe(1)
 			await link.click()
 			await page.waitForURL(url => url.pathname === `/projects/${server.project.slug}`, { timeout: 15_000 })
 			await page.locator('[data-project-permissions]').waitFor({ timeout: 15_000 })

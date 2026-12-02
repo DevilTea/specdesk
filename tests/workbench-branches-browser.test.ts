@@ -105,7 +105,7 @@ describe('branches and branch merges in the Workbench (23 §5.1)', () => {
 			// develop 允許 release/* 合併進來，不允許 main（D166：照目的分支上的方向）。
 			await page.locator('[data-branch-merge-target] [data-choice="develop"]').click()
 			await page.locator('[data-branch-merge-source]').waitFor({ timeout: 10_000 })
-			expect(await page.locator('[data-branch-merge-source] [data-choice]').evaluateAll(items => items.map(item => item.getAttribute('data-choice')))).toEqual(['release/1.0'])
+			await expect.poll(() => page.locator('[data-branch-merge-source] [data-choice]').evaluateAll(items => items.map(item => item.getAttribute('data-choice'))), { timeout: 10_000 }).toEqual(['release/1.0'])
 			await page.locator('[data-branch-merge-target] [data-choice="main"]').click()
 			await page.locator('[data-branch-merge-source] [data-choice="release/1.0"]').click()
 			const before = head('main')
@@ -239,9 +239,9 @@ describe('unusual branch merge outcomes (D183, D225)', () => {
 			await page.locator('[data-confirm-submit]').click()
 			await page.locator('[data-branch-merge-outcome="restrictions"]').waitFor({ timeout: 10_000 })
 			const items = page.locator('[data-branch-merge-outcome="restrictions"] li[data-restriction]')
-			expect(await items.count()).toBe(6)
+			await expect.poll(() => items.count(), { timeout: 10_000 }).toBe(6)
 			// en-US 是伺服器訊息的語言：照伺服器的句子顯示，細節（路徑、分支）都在。
-			expect(await items.allInnerTexts()).toEqual(['Source feature/x is not long-lived.', 'Target feature/y is not long-lived.', 'The result is not valid (workspace.bad /modules).', 'Modules are bad.', 'The manifest is not valid.', 'Files outside the Workspace conflict (docs/a.md, docs/b.md).'])
+			await expect.poll(() => items.allInnerTexts(), { timeout: 10_000 }).toEqual(['Source feature/x is not long-lived.', 'Target feature/y is not long-lived.', 'The result is not valid (workspace.bad /modules).', 'Modules are bad.', 'The manifest is not valid.', 'Files outside the Workspace conflict (docs/a.md, docs/b.md).'])
 			expect(await page.locator('[data-branch-merge-outcome="restrictions"] [data-error-details]').count()).toBe(1)
 		}
 		finally { await close(context, page) }
@@ -328,7 +328,7 @@ describe('unusual branch merge outcomes (D183, D225)', () => {
 				await go(page, `/projects/${slug}/change-sets/backups`)
 				await page.locator('[data-backups-list]').waitFor({ timeout: 15_000 })
 				const restores = page.locator('[data-backup-restore]')
-				expect(await restores.count(), label).toBeGreaterThan(0)
+				await expect.poll(() => restores.count(), { timeout: 10_000, message: label }).toBeGreaterThan(0)
 				for (const button of await restores.all()) expect(await button.isDisabled(), label).toBe(true)
 			}
 			finally { await close(context, page) }

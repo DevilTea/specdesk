@@ -391,17 +391,17 @@ This runs ESLint, Nuxt typechecking, the production build with Vitest, and the t
 
 Vitest also drives the Workbench in Playwright Chromium for the browser suites (`tests/*-browser.test.ts`).
 
-The platform database, instance guard and account tests (`tests/platform-database*.test.ts`, `tests/instance-guard*.test.ts`, `tests/platform-accounts*.test.ts`) run against SQLite in `pnpm check`. To run the same migrations and tests against PostgreSQL as well, point `SPECDESK_TEST_DATABASE_URL` at a database the tests may create schemas in (each test creates its own schema and drops it afterwards):
+The database tests (the platform database, instance guard, account and project tests that are parametrised over `TEST_DATABASE_KINDS` from `tests/support/database.ts`) run against SQLite in `pnpm check`. To run the same migrations and tests against PostgreSQL as well, point `SPECDESK_TEST_DATABASE_URL` at a database the tests may create schemas in (each test creates its own schema and drops it afterwards):
 
 ```sh
 SPECDESK_TEST_DATABASE_URL=postgres://specdesk:<password>@127.0.0.1:5432/specdesk_test pnpm test:postgres
 ```
 
-CI runs this against a PostgreSQL service container.
+With the URL set, these files run on both SQLite and PostgreSQL. `SPECDESK_TEST_DATABASE_KINDS` narrows a run to a comma-separated list of kinds (`sqlite`, `postgres`): CI's `postgres` job runs `pnpm test:postgres` with `SPECDESK_TEST_DATABASE_KINDS=postgres` against a PostgreSQL service container, because its `check` job already ran the SQLite variants. Tests in those files that only use SQLite, or do not depend on the database kind, are skipped when SQLite is not among the kinds (`RUNS_SQLITE`).
 
 The container image (`Dockerfile`) and the compose example in `deploy/` need Docker, so they are not part of `pnpm check`. CI's `image` job builds the image and runs `node scripts/smoke-image.mjs image <image>` (configuration refusals, G0 to an approved initialization change set inside the container, the instance guard, a Recreate update and Git's ownership check) and `node scripts/smoke-image.mjs compose <image>` (the compose example with Caddy and PostgreSQL). Both need `specdesk.test` to resolve to `127.0.0.1`. Deployment itself is described in [deploy/README.md](deploy/README.md).
 
-**Rule for database tests:** `pnpm test:postgres` runs only the files under its path filters (`tests/platform-database`, `tests/instance-guard`, `tests/platform-accounts`). A test file that can use PostgreSQL (it refers to `TEST_DATABASE_KINDS` or `TEST_DATABASE_URL`, or calls `createTestDatabase` with anything but `'sqlite'`) must be named under that filter, or the filter in `package.json` must be extended; `tests/database-test-coverage.test.ts` fails otherwise. A test that only needs a SQLite platform database, such as one that starts the server routes, may call `createTestDatabase('sqlite')` from anywhere.
+**Rule for database tests:** `pnpm test:postgres` runs only the test files it lists in `package.json`. A test file that can use PostgreSQL (it refers to `TEST_DATABASE_KINDS` or `TEST_DATABASE_URL`, or calls `createTestDatabase` with anything but `'sqlite'`) must be listed there, and a file that cannot must not be (the `check` job already runs it); `tests/database-test-coverage.test.ts` fails otherwise. A test that only needs a SQLite platform database, such as one that starts the server routes, may call `createTestDatabase('sqlite')` from anywhere.
 
 Database code and queries follow the cross-dialect conventions at the top of `src/platform/database/connection.ts`: only `text`, `integer`, `bigint`, `double precision` and `bytea` columns; parameters only null, numbers, bigints, strings and binary values (SQLite refuses anything else); `sum()` cast to `bigint` and `avg()` cast to `double precision`.
 
