@@ -77,7 +77,7 @@ const restrictedRawOutput = [
 
 export default tseslint.config(
 	{
-		ignores: ['.claude/**', '.reference/**', '.impeccable/**', '.specdesk-server-smoke-*/**', '.nuxt/**', '.output/**', 'coverage/**', 'node_modules/**', 'playwright-report/**', 'test-results/**'],
+		ignores: ['.claude/**', 'docs/research/**', '.reference/**', '.impeccable/**', '.specdesk-server-smoke-*/**', '.nuxt/**', '.output/**', 'coverage/**', 'node_modules/**', 'playwright-report/**', 'test-results/**'],
 	},
 	js.configs.recommended,
 	...tseslint.configs.recommended,
