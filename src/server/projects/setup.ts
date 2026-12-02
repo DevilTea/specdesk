@@ -122,11 +122,9 @@ const CLONE_TIMEOUT_MS = 600_000
 /** 連線失敗時給人的說明，依失敗的分類。 */
 export function connectionMessage(step: 'read' | 'write', failure: GitFailureClass): string {
 	if (failure === 'host_key') return 'The SSH host key of the Git host is not trusted or has changed: scan the host keys and confirm the fingerprints the Git host publishes (or paste its known_hosts lines), then verify again.'
-	if (failure === 'auth') {
-		return step === 'read'
-			? 'The Git host refused the credential: check that the public key is registered (for example as a deploy key) or that the token is valid and has access to this repository.'
-			: 'The credential can read this repository but not push to it: give the deploy key write access, or use a token that can push.'
-	}
+	// 寫入測試的 push 被拒、認證本身沒有問題（D227，`push_denied`）：讀得到、推不上去。
+	if (failure === 'push_denied') return 'The credential can read this repository but not push to it: give the deploy key write access, or use a token that can push.'
+	if (failure === 'auth') return 'The Git host refused the credential: check that the public key is registered (for example as a deploy key) or that the token is valid and has access to this repository.'
 	if (failure === 'not_found') return 'The repository was not found, or the credential has no access to it: check the remote URL and the credential\'s access.'
 	if (failure === 'network') return 'Could not reach the Git host: check the remote URL, the network and the port (SSH usually uses 22, HTTPS 443).'
 	if (failure === 'rejected') return 'The Git host refused the test push (both refs/specdesk/setup-check and a temporary specdesk/setup-check-… branch): allow the credential to push to this repository.'

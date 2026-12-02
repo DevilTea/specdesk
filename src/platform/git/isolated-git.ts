@@ -50,8 +50,11 @@ export type GitCredentialMaterial =
 
 export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
 
-/** 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒、本機的狀態（clone 壞掉、缺執行檔）、其他。 */
-export type GitFailureClass = 'auth' | 'host_key' | 'not_found' | 'network' | 'rejected' | 'local' | 'other'
+/**
+ * 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒（個別 ref）、認證通過但沒有寫入權限的 push 拒絕（`push_denied`，
+ * 只在 push 時判斷，D227）、本機的狀態（clone 壞掉、缺執行檔）、其他。
+ */
+export type GitFailureClass = 'auth' | 'host_key' | 'not_found' | 'network' | 'rejected' | 'push_denied' | 'local' | 'other'
 
 export type GitSessionOptions = Readonly<{
 	/** 允許 `http://`（只給測試）。 */
@@ -161,8 +164,27 @@ export function isLocalConfigurationFailure(stderr: string): boolean {
 	return /unknown error occurred while reading the configuration files|unable to access '[^'\n]{0,4096}': Permission denied|^(?!remote:)[^\n]{0,4096}Permission denied(?!\s*[,(])/imu.test(stderr)
 }
 
-/** 依 git 和 ssh 的錯誤訊息判斷失敗的原因（`LC_ALL=C`）。 */
-export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?: boolean }>): GitFailureClass {
+/**
+ * push 時，認證通過、但這份認證沒有寫入權限的拒絕（23 §5 第 2 點、29 §8〔共識：D227〕），在連上 receive-pack 之前（沒有
+ * `! [remote rejected]` 那一行）：
+ * - HTTPS：HTTP 狀態 403（優先看這個結構化的訊號）。git 帶了認證輔助程式給的 token 之後還是 401 時回報 `Authentication failed`，
+ *   403 只在認證已經被接受之後出現：`info/refs?service=git-receive-pack` 被拒時是 `unable to access '<url>': The requested URL
+ *   returned error: 403`，送出 pack 的 POST 被拒時是 `RPC failed; HTTP 403 curl 22 …`（2.43 到 2.56 都是這兩種寫法，訊息來自
+ *   curl 的錯誤字串）。GitHub、GitLab 這時另外用 `remote:` 送回原因（`Permission to <repo> denied to <user>.`、
+ *   `You are not allowed to push code to this project.`）。
+ * - SSH 沒有狀態碼，只能看平台送回來的文字，而且只認下面這幾種已知的寫法（SSH 金鑰本身被拒是 `Permission denied (publickey)`，
+ *   仍然是認證失敗）：GitHub 的唯讀 deploy key（`The key you are authenticating with has been marked as read only.`）和沒有寫入
+ *   權限的帳號（`Permission to <repo> denied to <user>.`）、fine-grained token（`Write access to repository not granted.`），
+ *   GitLab 的唯讀 deploy key（`This deploy key does not have write access to this project.`）和權限不足的帳號
+ *   （`You are not allowed to push code to this project.`；保護分支的拒絕是 ref 層級的 `[remote rejected]`，前面已經分出去）。
+ */
+const PUSH_DENIED = /returned error: 403\b|\bHTTP 403\b|marked as read only|Permission to \S+ denied to |Write access to repository not granted|does not have write access to this project|You are not allowed to push code to this project/iu
+
+/**
+ * 依 git 和 ssh 的錯誤訊息判斷失敗的原因（`LC_ALL=C`）。`push` 是 push 的失敗：認證通過、只是沒有寫入權限時回傳 `push_denied`
+ * （D227，{@link PUSH_DENIED}），不算認證失敗；其他操作（fetch、ls-remote）遇到 403 仍是認證失敗（讀不到這個 repo，D119）。
+ */
+export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?: boolean }>, options: Readonly<{ push?: boolean }> = {}): GitFailureClass {
 	const text = result.stderr
 	// 本機的擁有者或權限錯誤（D215）：先判斷，訊息裡其他的字（例如 repo 路徑、`unable to access`）不會讓它被當成別的分類。
 	if (isLocalConfigurationFailure(text)) return 'local'
@@ -170,6 +192,7 @@ export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?:
 	// 個別 ref 被遠端拒絕（`! [remote rejected]`、`! [rejected]`）表示已經通過認證、連上 receive-pack：分支保護、pre-receive hook
 	// 或 non-fast-forward，不是認證失敗，即使平台的訊息裡有「not allowed to push」這類字眼（例如 GitLab 的保護分支，P0-13）。
 	if (/^\s*! \[(?:remote )?rejected\]/mu.test(text)) return 'rejected'
+	if (options.push === true && PUSH_DENIED.test(text)) return 'push_denied'
 	if (/Permission denied \(|Authentication failed|HTTP Basic: Access denied|could not read (?:Username|Password)|terminal prompts disabled|returned error: 40[13]\b|Invalid username or (?:password|token)|Write access to repository not granted|Permission to \S+ denied|You are not allowed to (?:push|download)|access denied|Bad credentials|invalid credentials|The provided password or token is incorrect|marked as read only|does not have write access/iu.test(text)) return 'auth'
 	// 本機的狀態（clone 的 `.git` 或 `origin` 不見、找不到 ssh 執行檔）不是遠端找不到 repo，不能算認證失效。
 	if (/not a git repository \(or any|'origin' does not appear to be a git repository|cannot run \S+: No such file|: command not found|: \d+: [^\s:]+: not found|unable to (?:create|write|open) |could not (?:create|lock) /imu.test(text)) return 'local'

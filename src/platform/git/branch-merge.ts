@@ -273,7 +273,7 @@ export async function findExternalCommits(session: GitSession, cwd: string, inpu
 export async function pushNewBranch(session: GitSession, cwd: string, target: RemoteTarget, commit: string, branch: string): Promise<Readonly<{ ok: true; created: boolean }> | GitFailure> {
 	const ref = `refs/heads/${branch}`
 	const result = await session.run([...WRITE_CONFIG, 'push', '--porcelain', '--no-verify', `--force-with-lease=${ref}:`, '--', target.url, `${commit}:${ref}`], { cwd })
-	if (!result.ok) return failureOf(result)
+	if (!result.ok) return failureOf(result, { push: true })
 	const line = result.stdout.split('\n').find(entry => entry.split('\t')[1]?.endsWith(`:${ref}`))
 	return { ok: true, created: line !== undefined && !line.startsWith('=') }
 }

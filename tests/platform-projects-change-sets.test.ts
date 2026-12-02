@@ -648,6 +648,50 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		}
 	})
 
+	it('does not mark the credentials failed when a backup push is refused for lack of write permission (HTTP 403); it logs the refusal and retries (D227)', async () => {
+		const own = await createBareRepository({ prepare: WORKSPACE })
+		cleanups.push(own.dispose)
+		const token = `ghp_${randomBytes(12).toString('hex')}`
+		const server = await startGitHttpServer(own.path, { token })
+		cleanups.push(() => server.close())
+		const admin = await account()
+		const slug = `cs-${randomBytes(4).toString('hex')}`
+		const created = await projects.createProject({ name: slug, slug, assignments: [{ accountId: admin.accountId, templates: ['project-admin', 'project-settings'] }] }, CLI)
+		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
+		await mkdir(home, { recursive: true })
+		const setup = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home, writeGate: createProjectWriteGate(), git: { allowInsecureHttp: true } })
+		await setup.configure(created.project.id, { remoteUrl: server.url }, admin)
+		await setup.setCredential(created.project.id, { kind: 'https_token', token }, admin)
+		await setup.verify(created.project.id, admin)
+		await setup.complete(created.project.id, admin)
+		const h = await harness({ home, projectId: created.project.id, remote: own, git: { allowInsecureHttp: true } })
+		const opened = await h.service.open(h.projectId, { title: 'https' }, admin)
+		await writeMarker(h, opened.id, 'zh-TW', admin)
+		const ref = `refs/specdesk/change-sets/${opened.id}`
+		await eventually(() => remoteRefs(own)[ref] !== undefined, 'the backup over HTTPS')
+		const first = remoteRefs(own)[ref]
+
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			// token 只能讀（GitHub 回 403）：備份推不上去，記 log、稍後重試；認證沒有失效，寫入照常。
+			server.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+			const requests = server.receivePackRequests()
+			await writeMarker(h, opened.id, 'ja-JP', admin)
+			await eventually(() => server.receivePackRequests() - requests >= 2, 'the backup push retried')
+			expect(warn.mock.calls.some(call => String(call[0]).includes(`backing up change set ${opened.id}`) && String(call[0]).includes('(push_denied)'))).toBe(true)
+			expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+			expect(remoteRefs(own)[ref]).toBe(first)
+			await writeMarker(h, opened.id, 'ko-KR', admin)
+			expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+			// 補上寫入權限之後，下一次重試就推得上去。
+			server.setPushDenied(undefined)
+			await eventually(async () => remoteRefs(own)[ref] !== first && (await store.get(h.projectId, opened.id))?.backupCommit === remoteRefs(own)[ref], 'the backup after write access returns')
+		}
+		finally {
+			warn.mockRestore()
+		}
+	}, 30_000)
+
 	it('does not mark the credentials failed when they were replaced while the backup push was running (D119, conditional write)', async () => {
 		const own = await createBareRepository({ prepare: WORKSPACE })
 		cleanups.push(own.dispose)

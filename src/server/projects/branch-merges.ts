@@ -5,7 +5,7 @@ import type { Diagnostic } from '../../domain/validation'
 import { diagnostics as log } from '../../logging/diagnostics'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { BranchMergeError, type BranchMergeRecord, type BranchMergeStore } from '../../platform/change-sets/branch-merges'
-import { MERGE_PUSH_ATTEMPTS, pushRejectedGuidance } from '../../platform/change-sets/merge'
+import { MERGE_PUSH_ATTEMPTS, pushDeniedGuidance, pushRejectedGuidance } from '../../platform/change-sets/merge'
 import { ChangeSetError, type ChangeSetStore } from '../../platform/change-sets/store'
 import { formatBranchMergeMessage, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import { combineWorkspace, createMergeCommit, fetchRemoteTag, findExternalCommits, gitMergeTree, insideWorkspace, mergeBases, mergeWorkspace, planResourceMerge, pushNewBranch, workspacePathBlocked, type ExternalCommitFound } from '../../platform/git/branch-merge'
@@ -60,8 +60,8 @@ import type { ProjectWriteGate } from './write-gate'
  *    照 22 §4.1（`Specdesk-Kind: branch-merge`、來源、目的、執行的人），author 和 committer 是 bot 的身分。push 之前記下這個 commit
  *    （`branch_merges`），再帶租約 push（只在目的分支還是 D 時更新）。結果的判定照 P0-13（D183）：遠端已經是它 → 落地；目的分支
  *    換了別的 commit → 從步驟 1 再做一次（最多 {@link MERGE_PUSH_ATTEMPTS} 次，之後 `branch_merge.target_moving`）；遠端沒有動而明確
- *    拒絕 → 權限或分支保護（`branch_merge.push_rejected`，不重試）或暫時的拒絕（`branch_merge.push_failed`）；認證失敗 → 專案標成認證
- *    失效；沒有明確的拒絕 → 結果不明（`branch_merge.result_unknown`，紀錄留著）。重推時的明確拒絕只代表這一次沒有成功，結果不明。
+ *    拒絕 → 權限或分支保護（`branch_merge.push_rejected`，不重試）或暫時的拒絕（`branch_merge.push_failed`）；認證通過、但沒有寫入
+ *    權限（D227）→ 同樣是 `branch_merge.push_rejected`，專案不進入認證失效；認證失敗 → 專案標成認證失效；沒有明確的拒絕 → 結果不明（`branch_merge.result_unknown`，紀錄留著）。重推時的明確拒絕只代表這一次沒有成功，結果不明。
  *
  * **崩潰和不一致**（〔推得：D183〕）：每次 fetch 之後（{@link BranchMergeService.afterFetch}）和服務啟動時，每一筆結果不明的紀錄照遠端
  * 確定：記下的 commit 在目的分支上 → 已 merge；目的分支不是記下的 base → 確定沒有落地；還是 base → 紀錄留著。正在這個服務的佇列裡
@@ -475,6 +475,12 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			await markCredentials(projectId, failure, stamp)
 			throw new ProjectStateError({ code: 'project.credentials_invalid', operation: 'branch.merge', message: 'The Git host refused the project\'s credentials, so the branch merge was not pushed; a project administrator updates them to resume.' })
 		}
+		// 認證通過、但沒有寫入權限（D227）：權限造成的拒絕，不重試，專案不進入認證失效。第一次 push 確定沒有落地；重推時照下面
+		// 明確拒絕的規則（結果不明，等 fetch 確定）。
+		if (failure.failure === 'push_denied' && !repushed) {
+			await refuse('push_rejected')
+			throw new BranchMergeError('branch_merge.push_rejected', pushDeniedGuidance(target), { failure: failure.failure })
+		}
 		if (!pushed.remote.ok) {
 			if (await markCredentials(projectId, pushed.remote, stamp)) {
 				await store.audit(projectId, { action: 'branch_merge.unconfirmed', target: { kind: 'branch_merge', id: pending.id }, details: { failure: failure.failure, mergeCommit: pending.mergeCommit, ...details } }, who.audit)
@@ -488,7 +494,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			throw new BranchMergeError('branch_merge.restrictions', `The branch ${target} no longer exists on the remote, so nothing was merged.`, { diagnostics: [{ code: 'branch_merge.target_missing', path: '/target', message: `The branch ${target} does not exist on the remote.` }] })
 		}
 		if (pushed.remote.commit !== pending.baseCommit) return { kind: 'retry' }
-		const rejection = explicitRejection(failure.detail)
+		const rejection = failure.failure === 'push_denied' ? 'refused' : explicitRejection(failure.detail)
 		if (rejection !== undefined && repushed) return unknown(`The Git host refused pushing the branch merge to ${target} again (${failure.failure}), but the earlier push may still be in progress.`)
 		if (rejection === 'transient') {
 			await refuse('push_failed')
@@ -639,6 +645,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 					const heads = await listRemoteRefsUnder(s, clone, target, 'refs/heads/')
 					const raced = heads.ok ? nameConflict(name, heads.refs.map(ref => ref.ref.slice('refs/heads/'.length))) : undefined
 					if (raced !== undefined) throw nameConflictError(name, raced)
+					// 認證通過、但沒有寫入權限（D227）也是權限造成的拒絕，專案不進入認證失效。
+					if (pushed.failure === 'push_denied') throw new BranchMergeError('branch.push_rejected', `The Git host accepted the service's credentials but refused creating ${name} because they cannot push to this repository; the project's credentials stay valid (D227). Give the deploy key write access, or use a token that can push, and allow it to push new branches matching ${name} (D24).`, { failure: pushed.failure })
 					if (explicitRejection(pushed.detail) === 'refused') throw new BranchMergeError('branch.push_rejected', `The Git host refused creating ${name} (${pushed.failure}); the service's key or token must be allowed to push new branches matching it (D24).`, { failure: pushed.failure })
 					throw new BranchMergeError('branch.push_failed', `Creating ${name} on the Git host failed (${pushed.failure}); try again.`, { failure: pushed.failure })
 				}

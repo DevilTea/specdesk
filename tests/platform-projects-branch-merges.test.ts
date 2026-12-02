@@ -38,6 +38,7 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
+import { startGitHttpServer, type GitHttpServer } from './support/git-http-server'
 import { deferred } from './support/storage-project'
 import { renameTestNote, TEST_NOTE_PATH, TEST_NOTES, testNoteTitle, writeTestNote } from './support/test-resource'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -204,7 +205,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 	 * `remote`：沿用既有的遠端（不再建立分支）；`slug`：專案的 slug（重建專案時沿用同一個，D224）；`branches`：main 上的分支設定
 	 * （預設 {@link GIT_FLOW}）；`workspacePath`：Workspace 在 repo 裡的路徑。
 	 */
-	async function harness(options: Readonly<{ branchMerges?: Partial<BranchMergeServiceOptions>; merge?: Partial<MergeServiceOptions>; remote?: BareRepository; slug?: string; branches?: Record<string, unknown>; workspacePath?: string; branchNames?: readonly string[]; onQueued?: () => void }> = {}) {
+	async function harness(options: Readonly<{ branchMerges?: Partial<BranchMergeServiceOptions>; merge?: Partial<MergeServiceOptions>; remote?: BareRepository; slug?: string; branches?: Record<string, unknown>; workspacePath?: string; branchNames?: readonly string[]; onQueued?: () => void; http?: boolean }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -221,7 +222,18 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			git(created.workTree, 'push', '-q', 'origin', ...(options.branchNames ?? ['develop', RELEASE]).map(name => `main:refs/heads/${name}`))
 			remote = created
 		}
-		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote, ...(options.slug ? { slug: options.slug } : {}), ...(options.workspacePath ? { workspacePath: options.workspacePath } : {}) })
+		// `http`：遠端是本機的 git http-backend，用 HTTPS token 認證，可以模擬 HTTP 403 的 push 拒絕（D227）。
+		let http: GitHttpServer | undefined
+		let https: { url: string; token: string } | undefined
+		if (options.http) {
+			const token = `ghp_${randomBytes(12).toString('hex')}`
+			const server = await startGitHttpServer(remote.path, { token })
+			http = server
+			https = { url: server.url, token }
+			cleanups.push(() => server.close())
+		}
+		const gitOptions = http ? { git: { allowInsecureHttp: true } } : {}
+		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote, ...(options.slug ? { slug: options.slug } : {}), ...(options.workspacePath ? { workspacePath: options.workspacePath } : {}), ...(https ? { https } : {}) })
 		const roles = await projects.listRoles(g0.projectId, CLI)
 		const roleOf = (template: string) => roles.find(role => role.template === template)!.id
 		await projects.setMemberRoles(g0.projectId, admin.accountId, [roleOf('project-admin'), roleOf('project-settings'), roleOf('release')], CLI)
@@ -239,6 +251,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			repositories: async () => repositories,
 			dataDirectory: home,
 			allowLocalRemotes: true,
+			...gitOptions,
 			gitLock,
 			onFetched: async (id) => {
 				await holder.merges!.afterFetch(id)
@@ -264,6 +277,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			writeGate,
 			gitLock,
 			allowLocalRemotes: true,
+			...gitOptions,
 			backupDelayMs: 20,
 			backupRetryMs: 50,
 			backupSigner: () => keyring.changeSetBackups,
@@ -287,6 +301,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			writeGate,
 			gitLock,
 			allowLocalRemotes: true,
+			...gitOptions,
 			mergeSigner: () => keyring.changeSetMerges,
 			fetchNow: id => fetcher.fetchNow(id),
 			...options.merge,
@@ -309,6 +324,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			writeGate,
 			gitLock,
 			allowLocalRemotes: true,
+			...gitOptions,
 			fetchNow: id => fetcher.fetchNow(id),
 			mergeSigner: () => keyring.changeSetMerges,
 			...options.branchMerges,
@@ -323,7 +339,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			await registry.close()
 		})
 		await fetcher.fetchNow(g0.projectId)
-		return { ...g0, home, admin, service, approvals, merges, branches, makeBranches, holder, settings, fetcher, registry, settingsRole: roleOf('project-settings'), releaseRole: roleOf('release') }
+		return { ...g0, http, home, admin, service, approvals, merges, branches, makeBranches, holder, settings, fetcher, registry, settingsRole: roleOf('project-settings'), releaseRole: roleOf('release') }
 	}
 
 	/** 在 `branch` 上走完一個變更集（寫入、標成可以審查、核准、merge）：分支上出現一個服務簽章的 squash commit。 */
@@ -658,6 +674,47 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(remoteHead(h.remote, 'main')).toBe(before)
 		expect(await branchStore.pending(h.projectId)).toEqual([])
 		expect((await auditOf(h.projectId)).filter(event => event.action === 'branch_merge.refused').at(-1)).toMatchObject({ details: { reason: 'push_rejected' } })
+	}, GIT_HEAVY_MS)
+
+	it('treats a branch merge or branch creation the host refuses for lack of write permission (HTTP 403) as a permission refusal, not as failed credentials; a 401 still is (D227, D119)', async () => {
+		const crash = { before: false }
+		const h = await harness({ http: true, branchMerges: { afterRecordPending: async () => { if (crash.before) throw new Error('crash before the push') } } })
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		const before = remoteHead(h.remote, 'main')
+		// GitHub 對沒有寫入權限的 token：通過認證之後回 HTTP 403。
+		h.http!.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+		const refused = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
+		expect(refused).toMatchObject({ code: 'branch_merge.push_rejected', failure: 'push_denied' })
+		expect(refused.message).toContain('D227')
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+		// 第一次 push 被明確拒絕：確定沒有落地，不留紀錄（23 §5 第 5 點）。
+		expect(await branchStore.pending(h.projectId)).toEqual([])
+		expect((await auditOf(h.projectId)).filter(event => event.action === 'branch_merge.refused').at(-1)).toMatchObject({ details: { reason: 'push_rejected', failure: 'push_denied' } })
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		// 建立長期分支的 push 也一樣。
+		expect(await quietly(() => refusal(h.branches.createBranch(h.projectId, { name: 'release/2.0', from: { branch: 'develop' } }, h.admin)))).toMatchObject({ code: 'branch.push_rejected', failure: 'push_denied' })
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		// 重推（記下 commit 之後崩潰，再按一次）被拒：只代表這一次沒有成功，紀錄留著，結果不明（23 §5 第 5 點〔推得：D183〕）。
+		h.http!.setPushDenied(undefined)
+		crash.before = true
+		await expect(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).rejects.toThrow('crash before the push')
+		const [pending] = await branchStore.pending(h.projectId)
+		expect(pending).toBeDefined()
+		crash.before = false
+		h.http!.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+		const repushRefused = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
+		expect(repushRefused).toMatchObject({ code: 'branch_merge.result_unknown', failure: 'push_denied' })
+		expect(repushRefused.message).toContain('refused pushing the branch merge to main again')
+		expect((await branchStore.pending(h.projectId)).map(item => item.mergeCommit)).toEqual([pending!.mergeCommit])
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		// 補上寫入權限之後照常進行（推同一個 commit），不必更新認證。
+		h.http!.setPushDenied(undefined)
+		expect(await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).toMatchObject({ kind: 'merged', commit: pending!.mergeCommit, recovered: true })
+		// token 在 push 時不被接受（401）才是認證失效（D119）。
+		await changeOn(h, RELEASE, engine => renameNote(engine, 'After'))
+		h.http!.setPushDenied('Invalid username or token.', { status: 401 })
+		expect(await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))).toMatchObject({ code: 'project.credentials_invalid' })
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(true)
 	}, GIT_HEAVY_MS)
 
 	it('refuses a source that moved since the caller looked, and stops when the project is being archived (D185)', async () => {

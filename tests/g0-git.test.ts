@@ -547,6 +547,38 @@ describe('git failures', () => {
 		expect(classifyGitFailure({ stderr: 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.' })).toBe('auth')
 	})
 
+	it('classifies a push that authenticated but cannot write as push_denied, not as failed credentials; reads and real authentication failures keep their class (D227, D119, D202)', () => {
+		const push = { push: true }
+		// HTTPS：git 2.50、2.51 對 info/refs 的 403 和送 pack 的 POST 的 403 實際印出的訊息（本機的測試伺服器擷取；2.43、2.56 的
+		// 寫法相同，訊息來自 curl 的錯誤字串）。
+		const denied = [
+			'remote: Permission to team/spec.git denied to specdesk-bot.\nfatal: unable to access \'https://github.com/team/spec.git/\': The requested URL returned error: 403',
+			'error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nsend-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly',
+			'remote: You are not allowed to push code to this project.\nfatal: unable to access \'https://gitlab.example.com/team/spec.git/\': The requested URL returned error: 403',
+			'remote: Write access to repository not granted.\nfatal: unable to access \'https://github.com/team/spec.git/\': The requested URL returned error: 403',
+			// SSH：認證已經通過，平台在 receive-pack 之前拒絕（GitHub 的唯讀 deploy key、沒有寫入權限的帳號；GitLab 的唯讀 deploy key
+			// 和權限不足的帳號）。
+			'ERROR: The key you are authenticating with has been marked as read only.\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.',
+			'ERROR: Permission to team/spec.git denied to deploy key\nfatal: Could not read from remote repository.',
+			'remote:\nremote: ========================================================================\nremote:\nremote: ERROR: This deploy key does not have write access to this project.\nremote:\nremote: ========================================================================\nremote:\nfatal: Could not read from remote repository.',
+			'remote: GitLab: You are not allowed to push code to this project.\nfatal: Could not read from remote repository.',
+		]
+		for (const stderr of denied) {
+			expect(classifyGitFailure({ stderr }, push), stderr).toBe('push_denied')
+			// 不是 push（fetch、ls-remote）時讀不到這個 repo：仍是認證失敗（D119）。
+			expect(classifyGitFailure({ stderr }), stderr).toBe('auth')
+		}
+		// 真正的認證失敗、找不到 repo、主機金鑰改變：push 時也一樣算認證失效（D119、D202）。
+		expect(classifyGitFailure({ stderr: 'remote: Invalid username or token.\nfatal: Authentication failed for \'https://github.com/team/spec.git/\'' }, push)).toBe('auth')
+		expect(classifyGitFailure({ stderr: 'remote: HTTP Basic: Access denied\nfatal: Authentication failed for \'https://gitlab.example.com/team/spec.git/\'' }, push)).toBe('auth')
+		expect(classifyGitFailure({ stderr: 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.' }, push)).toBe('auth')
+		expect(classifyGitFailure({ stderr: 'remote: Repository not found.\nfatal: repository \'https://github.com/team/spec.git/\' not found' }, push)).toBe('not_found')
+		expect(classifyGitFailure({ stderr: 'fatal: unable to access \'https://github.com/team/spec.git/\': The requested URL returned error: 404' }, push)).toBe('not_found')
+		expect(classifyGitFailure({ stderr: '@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.' }, push)).toBe('host_key')
+		// ref 層級的拒絕（GitLab 的保護分支、pre-receive hook）照舊是 `rejected`。
+		expect(classifyGitFailure({ stderr: 'remote: GitLab: You are not allowed to push code to protected branches on this project.\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs' }, push)).toBe('rejected')
+	})
+
 	it('classifies a missing ssh, with the message the shell really prints, as a local problem (F5)', async () => {
 		const onlyGit = await temporary('specdesk-only-git-')
 		await symlink(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), join(onlyGit, 'git'))

@@ -503,6 +503,27 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			}
 		})
 
+		it('tells a token that can read but not push (HTTP 403) apart from a token the host refuses at the write check (D227, 23 §2 item 3)', async () => {
+			const own = await remote({ prepare: WORKSPACE })
+			const repoServer = await startGitHttpServer(own.path, { token })
+			cleanups.push(() => repoServer.close())
+			const p = await project({ git: { allowInsecureHttp: true } })
+			await p.setup.configure(p.id, { remoteUrl: repoServer.url }, p.admin)
+			await p.setup.setCredential(p.id, { kind: 'https_token', token }, p.admin)
+			// 唯讀的 token：讀取通過，寫入測試的 push 回 403。
+			repoServer.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+			const denied = await refusal(p.setup.verify(p.id, p.admin))
+			expect(denied).toMatchObject({ code: 'repository.write_failed', failure: 'push_denied' })
+			expect(denied.message).toContain('can read this repository but not push to it')
+			// push 時 token 不被接受（401）：認證本身的問題。
+			repoServer.setPushDenied('Invalid username or token.', { status: 401 })
+			const refused = await refusal(p.setup.verify(p.id, p.admin))
+			expect(refused).toMatchObject({ code: 'repository.write_failed', failure: 'auth' })
+			expect(refused.message).toContain('refused the credential')
+			repoServer.setPushDenied(undefined)
+			expect(await p.setup.verify(p.id, p.admin)).toMatchObject({ backupRefKind: 'ref' })
+		})
+
 		it('marks the credentials failed when a fetch fails authentication, stops fetching, and recovers after the administrator updates the credential (29 §8)', async () => {
 			const recovered: string[] = []
 			const p = await project({ git: { allowInsecureHttp: true }, onCredentialsRecovered: (id) => { recovered.push(id) } })

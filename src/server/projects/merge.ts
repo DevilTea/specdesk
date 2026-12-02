@@ -3,7 +3,7 @@ import type { Diagnostic } from '../../domain/validation'
 import { diagnostics as log } from '../../logging/diagnostics'
 import type { AuditActor, AuditEventInput } from '../../platform/accounts/audit'
 import type { ApprovalEvaluation } from '../../platform/change-sets/approvals'
-import { MERGE_PUSH_ATTEMPTS, MergeError, pushRejectedGuidance, type MergeRestrictionCode } from '../../platform/change-sets/merge'
+import { MERGE_PUSH_ATTEMPTS, MergeError, pushDeniedGuidance, pushRejectedGuidance, type MergeRestrictionCode } from '../../platform/change-sets/merge'
 import { ChangeSetError, type ChangeSetRecord, type ChangeSetStore } from '../../platform/change-sets/store'
 import { signMergeMessage, verifyMergeMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatMergeMessage, parseApprovedBy, parseIdentity, parseMergeMessage, specdeskTrailerLines, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
@@ -65,6 +65,8 @@ import type { ProjectWriteGate } from './write-gate'
  *      指引（23 §2 第 2 點、§7.1）；
  *    - 認證失敗（D119、D202：認證、找不到 repo、主機金鑰改變；沒有連上 receive-pack）：照 fetch 的條件把專案標成認證失效，回應
  *      `project.credentials_invalid`；
+ *    - 認證通過、但沒有寫入權限（D227：HTTPS 的 403、唯讀的 deploy key，`push_denied`）：權限造成的拒絕，不重試，回應
+ *      `merge.push_rejected` 和設定指引，專案**不**進入認證失效；
  *    - 遠端沒有動、又沒有明確的拒絕（連線中斷、程序被砍、逾時），或連遠端都讀不到：結果不明（伺服器可能稍後才更新 ref），紀錄
  *      留著（`change_set.merge_unconfirmed`），回應 `merge.result_unknown`；這段期間寫入、改標題、核准和撤回都拒絕
  *      （`change_set.merge_pending`），放棄可以（D219），再按一次 merge 推同一個 commit。
@@ -468,7 +470,8 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	 * push 沒有成功時，照遠端的目標分支判斷（D183、23 §5 第 5 點〔推得〕）。push 帶租約（只在目標分支還是 `base` 時更新）。
 	 *
 	 * 新建的 commit 第一次 push：這個 commit 沒有別的 push 在進行，所以這幾種情況確定沒有落地，清掉紀錄：認證失敗（沒有連上
-	 * receive-pack）、遠端明確回報拒絕（`! [remote rejected]`、`! [rejected]`）。目標分支被刪除時不論第一次 push 或重推都確定沒有落地
+	 * receive-pack）、沒有寫入權限的拒絕（D227，`push_denied`，同樣沒有連上 receive-pack）、遠端明確回報拒絕（`! [remote rejected]`、
+	 * `! [rejected]`）。目標分支被刪除時不論第一次 push 或重推都確定沒有落地
 	 * （租約只在目標分支還是 base 時更新，23 §5 第 5 點）。
 	 *
 	 * 重推（`repush`）：明確的拒絕只代表這一次沒有成功，前一次 push 可能還在伺服器上進行（例如 ref 還鎖著），紀錄一律留著，回傳
@@ -512,6 +515,12 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			const marked = await credentials(failure)
 			throw new ProjectStateError({ code: 'project.credentials_invalid', operation: 'changeset.merge', message: marked ? 'The Git host refused the project\'s credentials, so the project is marked as having failed credentials and nothing was merged; a project administrator updates them to resume.' : 'The Git host refused the project\'s credentials, so nothing was merged.' })
 		}
+		// 認證通過、但沒有寫入權限（D227）：權限造成的拒絕，不重試，專案不進入認證失效。第一次 push 時被明確拒絕，確定沒有落地；
+		// 重推時照下面明確拒絕的規則（紀錄留著）。
+		if (failure.failure === 'push_denied' && !context.repush) {
+			await refuse('push_rejected')
+			throw new MergeError('merge.push_rejected', pushDeniedGuidance(branch), { failure: failure.failure })
+		}
 		if (!remote.ok) {
 			// 連遠端都讀不到：不知道 push 有沒有進去，紀錄留著。
 			if (await credentials(remote)) {
@@ -526,7 +535,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			throw new ChangeSetError('change_set.target_missing', `The branch ${branch} no longer exists on the remote, so nothing was merged.`)
 		}
 		if (remote.commit !== base) return { kind: 'retry' }
-		const rejection = explicitRejection(failure.detail)
+		const rejection = failure.failure === 'push_denied' ? 'refused' : explicitRejection(failure.detail)
 		if (rejection !== undefined && context.repush)
 			return unknown(`The Git host refused pushing the merge to ${branch} again (${failure.failure}), but the earlier push may still be in progress.`)
 		if (rejection === 'transient') {

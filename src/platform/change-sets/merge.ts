@@ -110,3 +110,11 @@ export const MERGE_PUSH_ATTEMPTS = 3
 export function pushRejectedGuidance(branch: string): string {
 	return `The Git host refused the push to ${branch}, and the branch did not move, so this is a permission or branch protection refusal; it is not retried (D183). The service's key or token must be allowed to push to ${branch}, including past its branch protection (D24): on GitHub add the deploy key (write) to the bypass list of the ruleset that protects the branch; on GitLab allow the deploy key or the project access token (Maintainer) to push to the protected branch. Then merge again.`
 }
+
+/**
+ * push 時認證通過、但這份認證沒有寫入權限（HTTPS 的 403、唯讀的 deploy key）時的設定指引（23 §5 第 2 點〔共識：D227〕）：
+ * 算權限造成的拒絕，不重試；專案的認證沒有失效。
+ */
+export function pushDeniedGuidance(branch: string): string {
+	return `The Git host accepted the service's credentials but refused the push to ${branch} because they cannot push to this repository, so this is a permission refusal; it is not retried, and the project's credentials stay valid (D227). Give the service write access: on GitHub allow write access for the deploy key, or use a token that can write the repository contents; on GitLab grant write permissions to the deploy key, or use a project access token with write_repository. Pushing to a protected ${branch} also needs its branch protection to allow the service (D24). Then try again.`
+}
