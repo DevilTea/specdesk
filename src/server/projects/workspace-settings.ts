@@ -784,8 +784,15 @@ export function createWorkspaceSettingsService(options: WorkspaceSettingsService
 		let revision: string | undefined
 		const outcome = await options.changeSets().write(idOrSlug, changeSetId, actor, {
 			categories: ['config'],
-			run: async (engine) => {
+			run: async (engine, { conflicts }) => {
 				const current = await inspectEngine(engine)
+				// 衝突中的設定一律要帶目標分支版本的 revision（D230，23 §4 第 1 點）：worktree 裡就是目標分支的版本，沒帶或帶我方的舊
+				// revision 都拒絕，確定寫的人讀過目標分支的版本。拒絕時不附上目標的 revision，要寫的人自己讀。目標分支刪掉了設定時沒有
+				// revision 可以帶，只能先採用目標的版本（accept_target_version）解決衝突，再照一般的寫入重新建立。
+				if (conflicts.some(conflict => conflict.kind === 'workspace' && conflict.key === 'workspace')) {
+					if (current.state === 'absent') throw new WorkspaceSettingsError('workspace.revision_conflict', 'The Workspace settings conflict with the target branch, which deleted them, so there is no target revision to write on. Accept the target version first (accept_target_version), then initialize the Workspace again if the change set keeps one (D230, 23 §4).')
+					if (expected !== current.revision) throw new WorkspaceSettingsError('workspace.revision_conflict', 'The Workspace settings conflict with the target branch. Read the target version in the change set (get_change_set_workspace_settings) and pass its revision as expectedRevision; the change set\'s own version is in its conflicts (D230, 23 §4).')
+				}
 				if (change.op === 'initialize') {
 					if (current.state !== 'absent') throw new WorkspaceSettingsError('workspace.already_initialized', 'The change set already has a Workspace; change its settings instead of initializing it.')
 					if (defaultBranch === null) throw unreadable('The project has no default branch yet.')

@@ -20,6 +20,7 @@ import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[change
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
+import { resourceJsonBytes } from '../src/persistence/file-native'
 import { formatBackupMessage } from '../src/platform/change-sets/trailers'
 import { listAudit } from '../src/platform/accounts/audit'
 import type { DatabaseKind } from '../src/platform/database/connection'
@@ -555,6 +556,39 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			// 放棄之後就不再提示。
 			await tool(client, 'abandon_change_set', { changeSetId: second })
 			expect((await tool(client, 'get_change_set', { changeSetId: first })).body.changeSet.overlaps).toEqual([])
+		}
+		finally { await client.close() }
+	})
+
+	it('refuses update_workspace_settings on conflicted settings without the target version\'s expectedRevision, like HTTP (D230, 23 §4)', async () => {
+		const token = await createToken(ready.slug, adminHeaders, { permissions: ['config.write'] })
+		const client = await connect(ready.slug, token.secret)
+		try {
+			const changeSetId = (await tool(client, 'open_change_set', { title: 'D230 衝突', targetBranch: 'dev' })).body.changeSet.id as string
+			const ours = await tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'add_partition', name: '我方' } })
+			expect(ours.isError, JSON.stringify(ours.body)).toBe(false)
+			// 有人直接在目標分支改了同一個資源，內容不同。
+			const work = ready.remote.workTree
+			git(work, 'fetch', '-q', 'origin')
+			git(work, 'checkout', '-q', '-B', 'dev', 'origin/dev')
+			const settings = JSON.parse(git(work, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>
+			await writeFile(join(work, '.specdesk', 'workspace.json'), resourceJsonBytes({ ...settings, personalTokenElevatedPermissions: 'deny' }))
+			git(work, 'commit', '-q', '-am', 'edit on the target branch')
+			git(work, 'push', '-q', 'origin', 'dev')
+			await getServerRuntime().fetcher.fetchNow(ready.projectId)
+			expect((await tool(client, 'get_change_set', { changeSetId })).body.changeSet.conflicts).toEqual([{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }])
+			// 沒帶、或帶我方的舊 revision：拒絕，回傳衝突的診斷。
+			for (const extra of [{}, { expectedRevision: ours.body.revision }]) {
+				const refused = await tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'enable_module', module: 'ui' }, ...extra })
+				expect(refused, JSON.stringify(extra)).toMatchObject({ isError: true, body: { code: 'workspace.revision_conflict' } })
+			}
+			expect((await tool(client, 'get_change_set', { changeSetId })).body.changeSet).toMatchObject({ writeSequence: 1, conflicts: [{ path: 'workspace.json' }] })
+			// 讀目標分支的版本、帶它的 revision：解決衝突。
+			const target = await tool(client, 'get_change_set_workspace_settings', { changeSetId })
+			expect(target.body.workspace).toMatchObject({ state: 'valid', settings: { personalTokenElevatedPermissions: 'deny' } })
+			const resolved = await tool(client, 'update_workspace_settings', { changeSetId, change: { op: 'enable_module', module: 'ui' }, expectedRevision: target.body.workspace.revision })
+			expect(resolved).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 2, conflicts: [] } } })
+			await tool(client, 'abandon_change_set', { changeSetId })
 		}
 		finally { await client.close() }
 	})
