@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 
-import { openDatabase } from '../../src/platform/database/connection'
+import { openDatabase, type PlatformDatabase } from '../../src/platform/database/connection'
 import { INSTANCE_LEASE_TABLE } from '../../src/platform/instance-guard/database-lease'
 import type { TestDatabaseTarget } from './database'
 import { waitUntil } from './remote-hooks'
@@ -41,6 +41,10 @@ export type AcceptanceServer = Readonly<{
 	crash: () => Promise<void>
 	/** 把資料庫裡的實例租約改成已經到期（崩潰之後重新啟動前用）。 */
 	expireLease: () => Promise<void>
+	/**
+	 * 直接打開這個平台的資料庫（例如模擬資料庫從比較舊的備份還原）。伺服器停著的時候才用，避免和伺服器的寫入互相干擾。
+	 */
+	withDatabase: <T>(run: (database: PlatformDatabase) => Promise<T>) => Promise<T>
 	/** 在同一個 port、資料目錄和資料庫啟動新的伺服器程序，等到 `/api/health` 回應。 */
 	start: () => Promise<void>
 	/** 關掉伺服器（還在跑時 SIGTERM，逾時再 SIGKILL）。不刪任何目錄。 */
@@ -130,6 +134,16 @@ export async function startAcceptanceServer(target: TestDatabaseTarget, options:
 		}
 	}
 
+	async function withDatabase<T>(run: (database: PlatformDatabase) => Promise<T>): Promise<T> {
+		const database = await openDatabase(target.config)
+		try {
+			return await run(database)
+		}
+		finally {
+			await database.close()
+		}
+	}
+
 	await start()
 	return {
 		origin,
@@ -140,15 +154,10 @@ export async function startAcceptanceServer(target: TestDatabaseTarget, options:
 		cli: async (...args) => (await execFileAsync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: { ...process.env, ...env } })).stdout,
 		stop: () => signal('SIGTERM'),
 		crash: () => signal('SIGKILL'),
-		async expireLease() {
-			const database = await openDatabase(target.config)
-			try {
-				await database.db.updateTable(INSTANCE_LEASE_TABLE).set({ expires_at: 0 }).execute()
-			}
-			finally {
-				await database.close()
-			}
-		},
+		expireLease: () => withDatabase(async (database) => {
+			await database.db.updateTable(INSTANCE_LEASE_TABLE).set({ expires_at: 0 }).execute()
+		}),
+		withDatabase,
 		start,
 		async close() {
 			try {

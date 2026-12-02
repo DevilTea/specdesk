@@ -51,6 +51,18 @@ const FLOW_MS = 120_000
 const BACKUP_WAIT_MS = 40_000
 const TRAILER_SIGNATURE = /^Specdesk-Signature: v1\.[0-9a-f]{16}\.[\w-]{43}$/u
 
+/** 服務推遠端備份的延遲（DEFAULT_BACKUP_DELAY_MS）。 */
+const BACKUP_DELAY_MS = 10_000
+
+/** 一段時間內一直成立（等「不應該發生的事」沒有發生，例如被取消的備份；只能等滿這段時間）。 */
+async function expectAbsentFor(condition: () => boolean, durationMs: number, what: string): Promise<void> {
+	const until = Date.now() + durationMs
+	while (Date.now() < until) {
+		if (!condition()) throw new Error(`${what} appeared within ${durationMs} ms`)
+		await new Promise(resolve => setTimeout(resolve, 250))
+	}
+}
+
 /** 遠端分支現在的 commit。 */
 function remoteHead(remote: BareRepository, branch = 'main'): string {
 	return git(remote.path, 'rev-parse', `refs/heads/${branch}`).trim()
@@ -493,13 +505,14 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		// 結果不明的期間可以放棄（D219）；內容都在記下的 commit 裡，紀錄留著。
 		const abandoned = await admin.http('POST', `/api/projects/${project.slug}/change-sets/${changeSet.id}/abandon`)
 		expect(abandoned, JSON.stringify(abandoned.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'abandoned', mergePending: { commit: recorded } } } })
-		// 之後遠端套用了那次 push：重新啟動時的 fetch（有結果不明的紀錄的專案先 fetch）改標成已 merge，記進操作紀錄。
+		// 之後遠端套用了那次 push：下一次 fetch（這裡由另一個變更集的同步觸發，伺服器不重新啟動）改標成已 merge，記進操作紀錄。
 		await pause.release('accept')
 		await pause.quiesce()
 		await quiesceRemote(project.remote)
 		expect(remoteHead(project.remote)).toBe(recorded)
-		await server.stop()
-		await server.start()
+		const other = await admin.http('POST', `/api/projects/${project.slug}/change-sets`, { title: '觸發 fetch' })
+		expect(other.status, JSON.stringify(other.body)).toBe(201)
+		expect((await admin.http('POST', `/api/projects/${project.slug}/change-sets/${other.body.changeSet.id as string}/sync`)).status).toBe(200)
 		await waitUntil(async () => (await changeSetOf(project.slug, changeSet.id)).state === 'merged', 30_000, 'the fetch to mark the abandoned change set merged')
 		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: recorded, mergePending: null })
 		expect((await auditOf(project.slug, changeSet.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ details: { commit: recorded, recovered: true, previousState: 'abandoned' } }])
@@ -554,11 +567,11 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		// 雙方改成相同的內容不算衝突（D221）：有人直接在 main 上寫了和變更集一模一樣的 workspace.json。
 		const opened = await admin.http('POST', `/api/projects/${project.slug}/change-sets`, { title: '和目標分支相同的修改' })
 		const same = opened.body.changeSet.id as string
-		await enableModule(project.slug, same, 'api')
+		const sameSequence = ((await enableModule(project.slug, same, 'api')).changeSet as Json).writeSequence as number
 		const content = worktreeWorkspace(project.id, same)
 		const target = pushToRemote(project.remote, workTree => writeFileSync(join(workTree, '.specdesk', 'workspace.json'), content))
 		expect((await admin.http('POST', `${changeSetPath(project.slug, same)}/sync`)).status).toBe(200)
-		expect(await changeSetOf(project.slug, same)).toMatchObject({ baseCommit: target, conflicts: [], changedPaths: [] })
+		expect(await changeSetOf(project.slug, same)).toMatchObject({ baseCommit: target, conflicts: [], changedPaths: [], writeSequence: sameSequence })
 	})
 
 	it('S2: a real conflict marks the resource, shows both sides over HTTP and MCP, blocks the merge, survives a restart, and a rewrite on the target version resolves it as a write (23 §4, D176, D182, D127)', async () => {
@@ -566,6 +579,8 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		const changeSet = await approvedChangeSet(project.slug, 'ui')
 		const token = await admin.http('POST', `/api/projects/${project.slug}/tokens`, { name: 'Agent', type: 'agent', expiresInDays: 30, permissions: ['config.write'] })
 		expect(token.status, JSON.stringify(token.body)).toBe(201)
+		// 變更集自己的版本（我方）的 revision。
+		const oursRevision = (await admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/workspace`)).body.workspace.revision as string
 		// 有人直接在 main 上把同一個資源改成別的內容。
 		const theirs = pushWorkspaceEdit(project.remote, (settings) => { settings.modules = ['api'] })
 		expect((await admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/sync`)).status).toBe(200)
@@ -592,11 +607,17 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		const blocked = await admin.http('POST', mergePath(project.slug, changeSet.id), {})
 		expect(blocked).toMatchObject({ status: 409, body: { code: 'merge.restrictions' } })
 		expect((blocked.body.diagnostics as Json[]).map(item => item.code)).toContain('merge.conflicts')
-		// 衝突在伺服器重新啟動之後照樣在（雙方都在 Git 物件裡）。
-		await server.stop()
+		// 伺服器崩潰之後衝突照樣在（雙方都在 Git 物件裡，23 §4 第 2 點）：SIGKILL、重新啟動，等啟動時的 fetch 做完再看（目標分支沒有前進，不會再同步）。
+		await server.crash()
+		await server.expireLease()
 		await server.start()
+		await waitUntil(async () => (await admin.http('GET', `/api/projects/${project.slug}/repository`)).body.fetch?.ok === true, 30_000, 'the first fetch of the restarted server')
 		expect((await changeSetOf(project.slug, changeSet.id)).conflicts).toMatchObject([{ path: 'workspace.json' }])
 		expect((await admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/conflicts`)).body.conflicts).toEqual(conflicts.body.conflicts)
+		// 重新撰寫要以目標分支上的版本為基礎（23 §4 第 1 點）：以我方版本的 revision 為基礎的寫入被拒（revision CAS），衝突照樣在。
+		const unbased = await admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/workspace`, { change: { op: 'enable_module', module: 'ui' }, expectedRevision: oursRevision })
+		expect(unbased.status, JSON.stringify(unbased.body)).toBe(409)
+		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ writeSequence: changeSet.writeSequence, conflicts: [{ path: 'workspace.json' }] })
 		// 以目標分支的版本（它的 revision）為基礎重新撰寫：解決衝突、算一次寫入，核准作廢（D124、D182）。
 		const targetVersion = await admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/workspace`)
 		const resolved = await enableModule(project.slug, changeSet.id, 'ui', { expectedRevision: targetVersion.body.workspace.revision as string })
@@ -630,6 +651,8 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		const abandoned = await admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/abandon`)
 		expect(abandoned, JSON.stringify(abandoned.body)).toMatchObject({ status: 200, body: { changeSet: { state: 'abandoned' } } })
 		await waitUntil(() => remoteBackup(project.remote, changeSet.id) === '', 30_000, 'the remote backup to be deleted after abandoning')
+		// 採用目標版本那次寫入排了一次延遲的備份：放棄要取消它，超過備份延遲之後遠端照樣沒有這個變更集的備份。
+		await expectAbsentFor(() => remoteBackup(project.remote, changeSet.id) === '', BACKUP_DELAY_MS + 3_000, 'the backup of the abandoned change set')
 	})
 
 	// ---- S3 改目標（23 §3 第 6 點、§5.1；D83、D182） ----
@@ -716,7 +739,7 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		}
 	}
 
-	it('S4: a new platform that lost the data directory and the database restores the remote backups as drafts without approvals, adopting only Workspace changes, then merges (D87, D184, D209, D210, D224)', async () => {
+	it('S4: a new platform that lost the data directory and the database restores the remote backups as drafts without approvals, adopting only Workspace changes, then merges (D87, D184, D182; 23 §3 item 7)', async () => {
 		// 原本的平台：一位作者和專案管理各寫一次（寫入序號 2），標成可以審查並核准。
 		const lost = await otherPlatform()
 		let restored: Awaited<ReturnType<typeof otherPlatform>> | undefined
@@ -766,6 +789,9 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 			expect(back, JSON.stringify(back.body)).toMatchObject({ status: 201, body: { changeSet: { id, state: 'open', draft: true, writeSequence: 3, targetGeneration: 0, title: '要還原的變更集', createdBy: { accountId: restored.admin.id } } } })
 			const detail = await changeSetOf(project.slug, id, restored.admin)
 			expect((detail.authors as Json[]).map(author => [author.accountId, author.categories]).sort()).toEqual([[lost.admin.id, ['*']], [writer.id, ['*']]].sort())
+			// 這兩個帳號在新平台不存在：用備份 trailer 裡的顯示名稱顯示（D184）。
+			expect((detail.authors as Json[]).find(author => author.accountId === writer.id)?.displayName).toBe(writer.displayName)
+			expect((detail.authors as Json[]).find(author => author.accountId === lost.admin.id)?.displayName).toBe(lost.admin.displayName)
 			expect(detail.changedPaths).toEqual(['workspace.json'])
 			expect(((await evaluationOf(project.slug, id, restored.admin)).approvals as Json[])).toEqual([])
 			expect((await restored.admin.http('GET', `${changeSetPath(project.slug, id)}/workspace`)).body.workspace.settings.modules).toEqual(['ui', 'api'])
@@ -788,13 +814,24 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		}
 	})
 
-	it('S4: when only the data directory is lost, the server clones again and rebuilds the open change set from its backup as a draft with the approvals voided (23 §6, D87, D184)', async () => {
+	it('S4: when only the data directory is lost, the server clones again and rebuilds the open change set from its own backup as a draft with the approvals voided, never adopting a forged one (23 §3 item 7, §6, D87, D184, D209, D210)', async () => {
 		// 資料庫在資料目錄外面（PostgreSQL，或 SQLite 用 SPECDESK_DATABASE_URL 指到別處）。
 		const platform = await otherPlatform({ databaseOutsideDataDirectory: true })
 		try {
 			const project = await connectedProject({ workspace: true, as: platform.admin })
 			const changeSet = await approvedChangeSet(project.slug, 'ui', platform.admin)
-			await waitUntil(() => remoteBackup(project.remote, changeSet.id) !== '', BACKUP_WAIT_MS, 'the remote backup of the change set')
+			// 另一個開啟中的變更集：有 push 權限的人在它的備份上接了一個改過內容的 commit，trailer 照抄（簽章對不上新的 tree）。
+			const other = (await platform.admin.http('POST', `/api/projects/${project.slug}/change-sets`, { title: '備份被接了外來的 commit' })).body.changeSet as Json
+			await enableModule(project.slug, other.id, 'api', { as: platform.admin })
+			await waitUntil(() => remoteBackup(project.remote, changeSet.id) !== '' && remoteBackup(project.remote, other.id) !== '', BACKUP_WAIT_MS, 'the remote backups of both change sets')
+			const ours = remoteBackup(project.remote, other.id)
+			git(project.remote.workTree, 'fetch', '-q', 'origin', `refs/specdesk/change-sets/${other.id}`)
+			git(project.remote.workTree, 'checkout', '-q', '--detach', ours)
+			const forgedPath = join(project.remote.workTree, '.specdesk', 'workspace.json')
+			writeFileSync(forgedPath, `${JSON.stringify({ ...JSON.parse(readFileSync(forgedPath, 'utf8')) as Json, modules: ['api', 'test'] }, null, 2)}\n`)
+			git(project.remote.workTree, 'commit', '-q', '-a', '-C', ours)
+			const forged = git(project.remote.workTree, 'rev-parse', 'HEAD').trim()
+			git(project.remote.workTree, 'push', '-q', 'origin', `HEAD:refs/specdesk/change-sets/${other.id}`)
 			expect(await evaluationOf(project.slug, changeSet.id, platform.admin)).toMatchObject({ satisfied: true })
 			await platform.server.stop()
 			await rm(platform.server.dataDirectory, { recursive: true, force: true })
@@ -805,6 +842,11 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 			expect(await evaluationOf(project.slug, changeSet.id, platform.admin)).toMatchObject({ satisfied: false })
 			expect((await platform.admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/workspace`)).body.workspace.settings.modules).toEqual(['ui'])
 			expect(JSON.parse(worktreeWorkspace(project.id, changeSet.id, platform.server.dataDirectory)).modules).toEqual(['ui'])
+			// 外來的備份不默默採用（D209、D210）：用服務記下的、簽章驗得過的那一份重建，標出分歧交給人決定。
+			await waitUntil(async () => (await changeSetOf(project.slug, other.id, platform.admin)).backup?.divergedCommit === forged, 30_000, 'the forged backup to be flagged')
+			expect(await changeSetOf(project.slug, other.id, platform.admin)).toMatchObject({ state: 'open', available: true })
+			expect((await platform.admin.http('GET', `${changeSetPath(project.slug, other.id)}/workspace`)).body.workspace.settings.modules).toEqual(['api'])
+			expect(remoteBackup(project.remote, other.id)).toBe(forged)
 			expect((await platform.admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/ready`)).status).toBe(200)
 			expect(await approveCurrent(project.slug, changeSet.id, platform.admin)).toMatchObject({ satisfied: true })
 			const merged = await platform.admin.http('POST', mergePath(project.slug, changeSet.id), {})
@@ -814,6 +856,32 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		finally {
 			await platform.close()
 		}
+	})
+
+	it('S4: with the database older than the remote (the merge record gone after a crash), the server recognizes its own signed merge on restart and never pushes again (23 §5 item 5, D216)', async () => {
+		const project = await connectedProject({ workspace: true })
+		const changeSet = await approvedChangeSet(project.slug, 'ui')
+		// push 已經落地（停在 post-receive）時伺服器被砍。
+		const pause = await hook(project.remote, { pause: 'post-receive' })
+		const merging = mergeInFlight(admin.http, project.slug, changeSet.id)
+		await pause.paused()
+		const landed = remoteHead(project.remote)
+		await server.crash()
+		await merging
+		await pause.release('accept')
+		await pause.quiesce()
+		await quiesceRemote(project.remote)
+		// 資料庫從比較舊的備份還原：沒有記下要推的 commit，變更集只是開著。伺服器只能靠目標分支上 merge commit 的簽章認得它（D216）。
+		await server.withDatabase(async (database) => {
+			await database.db.updateTable('change_sets').set({ merge_pending_commit: null, merge_pending_target: null, merge_pending_base: null, merge_pending_sequence: null, merge_pending_at: null }).where('id', '=', changeSet.id as string).execute()
+		})
+		await server.expireLease()
+		await server.start()
+		await waitUntil(async () => (await changeSetOf(project.slug, changeSet.id)).state === 'merged', 30_000, 'the startup recovery to recognize the signed merge')
+		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed, mergePending: null })
+		expect(pause.pushes()).toEqual([landed])
+		expect(mergesOf(project.remote, changeSet.id)).toEqual([landed])
+		expect((await auditOf(project.slug, changeSet.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ details: { commit: landed, recovered: true } }])
 	})
 
 	// SQLite 的資料庫在資料目錄裡，整個資料目錄的備份就是資料庫和 clone 的一致快照（25 §2）；PostgreSQL 要另外備份資料庫，這裡沒有
