@@ -1,0 +1,152 @@
+[
+ {
+  "n": 1,
+  "context": "uiux rule in \"Access presets\"",
+  "statement": "After a preset edit, the Access presets page shows a holder of `members.manage`, on an origin that serves roster administration, how many members on this host held the preset's old key set; anyone else is told those holders cannot be counted."
+ },
+ {
+  "n": 2,
+  "context": "uiux rule in \"Access presets\"",
+  "statement": "The CLI's `--preset <name>` resolves against the Workspace's presets at that moment and fails, naming the available presets, when none matches."
+ },
+ {
+  "n": 12,
+  "context": "uiux rule in \"Baseline request gates\"",
+  "statement": "UIUX never sends CORS headers."
+ },
+ {
+  "n": 16,
+  "context": "uiux rule in \"Click-to-comment targeting\"",
+  "statement": "Without an active interaction the Preview reports no hover candidate or commit, so clicks under the Interact tool never cross the boundary."
+ },
+ {
+  "n": 28,
+  "context": "uiux rule in \"Handoff export\"",
+  "statement": "A local Adapter without a reliable package version is identified by the content digest that the Handoff bundle Contract defines."
+ },
+ {
+  "n": 33,
+  "context": "uiux rule in \"MCP surface and discovery\"",
+  "statement": "Each MCP request's server instructions tell the Agent which member it is authenticated as and that Review actors and times are stamped by the server, so an Agent learns its identity without an extra Tool."
+ },
+ {
+  "n": 37,
+  "context": "uiux rule in \"Network access\"",
+  "statement": "The server refuses to start with a wildcard bind address unless at least one origin is configured."
+ },
+ {
+  "n": 39,
+  "context": "uiux rule in \"Preview iframe boundary\"",
+  "statement": "The Workbench draws all Review chrome, including hover and selection highlights, comment pins, composers and threads, outside the iframe."
+ },
+ {
+  "n": 46,
+  "context": "uiux rule in \"Render context\"",
+  "statement": "Execution uses only theme and viewport IDs that exist in the Workspace registries."
+ },
+ {
+  "n": 51,
+  "context": "uiux rule in \"Review thread retraction\"",
+  "statement": "Only the author of a thread's single message may retract the thread, whether a human or an Agent."
+ },
+ {
+  "n": 69,
+  "context": "uiux rule in \"Visible Widget geometry\"",
+  "statement": "Coverage that the Preview proves translucent, leaving the Widget visibly discernible, keeps the covered area in the visible region, and the report states that proven translucent coverage affects the Widget; no alpha or contrast threshold decides it."
+ },
+ {
+  "n": 74,
+  "context": "uiux rule in \"Workbench chrome language and theme\"",
+  "statement": "The user can switch the chrome language at any time, and the choice is kept for that browser until the user returns to following the browser."
+ },
+ {
+  "n": 79,
+  "context": "uiux rule in \"Workspace layout and identity\"",
+  "statement": "A Workspace works without a production source tree or network access."
+ },
+ {
+  "n": 81,
+  "context": "uiux clause in \"Access control\"",
+  "statement": "The Host allowlist is `127.0.0.1`, `localhost` and `[::1]` on the bound port, plus the host and port of each configured origin; a `Host` without a port matches the one configured origin on that host that uses its scheme's default port."
+ },
+ {
+  "n": 84,
+  "context": "uiux clause in \"Access control\"",
+  "statement": "A roster write is refused with `access.key_requires` when a member's key set lacks a requirement of a key in it, and with `access.key_human_only` when it would give an Agent a `humanOnly` key; each refusal names the offending keys."
+ },
+ {
+  "n": 86,
+  "context": "uiux clause in \"Adapter interface\"",
+  "statement": "A `resultProperty` declares the value contract `deviltea.uiux/translation-result@1` and a `textProperty` `deviltea.uiux/string@1`, compared by exact string equality; parameter source Properties need no UIUX value contract."
+ },
+ {
+  "n": 94,
+  "context": "uiux clause in \"MCP interface\"",
+  "statement": "`record_checks_run` takes `{ ranAt, sources, findings }`, with the members of Clause 01a17670-d442-7068-8a08-c6e4ab9c09ae (`ranAt` is `executionContext.ranAt`; `sources` and `findings` are in `data`), and requires `evidence.capture`. It stores that Clause's record and returns `{ status: \"recorded\", evidenceDigest, evidence }`; an input that does not meet the Clause returns `{ status: \"invalid\", diagnostics }` and records nothing. `POST /api/checks/runs` takes the same body and behaves the same."
+ },
+ {
+  "n": 97,
+  "context": "uiux clause in \"MCP interface\"",
+  "statement": "A kit file read through the Resource template `uiux://product-kit/file/{path}`, `get_component_source` or `compare_component_copies` returns at most 8 MiB (8,388,608 bytes) of one file and refuses a larger file with `kit.file_too_large`; `list_kit_files` returns at most 10,000 files and sets `truncated: true` when it leaves any out."
+ },
+ {
+  "n": 99,
+  "context": "uiux clause in \"Mutation and revision semantics\"",
+  "statement": "A persistence-busy refusal has the code `persistence.busy`; over HTTP it answers 503 with a `Retry-After` header."
+ },
+ {
+  "n": 102,
+  "context": "uiux clause in \"Preview cross-iframe protocol\"",
+  "statement": "The runtime answers an `inspection.base-state.request` only when its `viewId` and `variantId` are those the runtime has mounted, and drops any other without effect. While no Runtime is mounted (the Product Kit stylesheet is still linking, or a Runtime was disposed and its replacement has not mounted) it holds the single latest request, a newer one replacing it; when a mount completes it answers the held request once, or drops it by the same rule, and it discards a held request when the generation ends. It answers `{ unavailable: true }` for a key whose Widget or State member does not exist, and for every key when no base Runtime can be built, and never sends a `failure.report` for any of these."
+ },
+ {
+  "n": 108,
+  "context": "uiux clause in \"Product Kit\"",
+  "statement": "A component in the registry or rendered by a wrapper is controlled: its rendering state comes only from its props, and its changes leave it only through its emits; focus, hover, pressed, selection, scroll position and animation progress are exempt."
+ },
+ {
+  "n": 110,
+  "context": "uiux clause in \"Workbench addresses and deep links\"",
+  "statement": "`/workspace/settings` takes the section to show in `section`, one of `general`, `viewports` and `themes`; an unknown value opens the page at its top."
+ },
+ {
+  "n": 116,
+  "context": "uiux clause in \"Workspace persisted format\"",
+  "statement": "`resolution` is `verified`, `answered`, `wont-fix`, `duplicate` or `obsolete` (`review.invalid_resolution`), present exactly on lifecycle events entering `resolved` (`review.resolution_required`, `review.resolution_unexpected`); a thread's current resolution is that of its final lifecycle event while it is resolved, never stored separately."
+ },
+ {
+  "n": 119,
+  "context": "uiux clause in \"Workspace persisted format\"",
+  "statement": "View data binds an Asset only as `{ \"$asset\": \"<assetId>\" }`, and only in Adapter Catalog fields declared asset-capable."
+ },
+ {
+  "n": 130,
+  "context": "specdesk RFC ch.20 §8.",
+  "statement": "替換後，引用它的資源算受影響（D147，見 [21](21-relations.md) §5），照影響確認串處理（[27](27-review.md) §3.1）；Asset 本身不另外套用核准規則。"
+ },
+ {
+  "n": 135,
+  "context": "specdesk RFC ch.20 §3.",
+  "statement": "Widget ID（View 內唯一）；"
+ },
+ {
+  "n": 143,
+  "context": "specdesk RFC ch.22 §1.1",
+  "statement": "**平台提供的範本**，只是起點，各專案可以修改："
+ },
+ {
+  "n": 163,
+  "context": "specdesk RFC ch.25 §2.",
+  "statement": "有社群討論提到，GitHub 必要的 status check 可能仍會擋下直接 push（[community #43460](https://redirect.github.com/orgs/community/discussions/43460)），未查證，和 23 §7.1 的實測項目一起確認。"
+ },
+ {
+  "n": 169,
+  "context": "specdesk RFC ch.29 §8.",
+  "statement": "表格沒寫明的格子〔共識：D197〕：認證失效時，留言、核准、定案也算寫入，一併暫停。封存時不能新增成員、加職責、發 token 或改 G0 設定，要改先解除封存；但可以縮減存取：移除成員、拿掉職責、撤銷 token，仍受「至少一位專案管理」的限制。設定中的專案可以封存，否則卡在設定中的專案刪不掉。"
+ },
+ {
+  "n": 173,
+  "context": "specdesk RFC ch.29 §4.",
+  "statement": "**`SPECDESK_SECRET_KEY` 遺失**時，資料庫裡的 Git 認證就解不開，只能重新設定。部署文件要提醒保管。"
+ }
+]

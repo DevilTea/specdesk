@@ -1,0 +1,1 @@
+{ "kind": "fsm", "id": "workspaceFormat", "title": "硬把檔案格式做成狀態機（反例 1：一個狀態、沒有事件）", "initial": "valid", "states": { "valid": {} } }

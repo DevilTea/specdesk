@@ -1,0 +1,280 @@
+{
+ "n": 30,
+ "agree": 23,
+ "po": 0.7666666666666667,
+ "pe": 0.11777777777777777,
+ "kappa": 0.7355163727959698,
+ "lenient": 30,
+ "items": [
+  {
+   "n": 1,
+   "first": "ui",
+   "firstAlt": "table",
+   "second": "ui",
+   "secondAlt": "table",
+   "match": true,
+   "note": "What the Access presets page displays, gated by permission/origin conditions"
+  },
+  {
+   "n": 2,
+   "first": "behavior",
+   "firstAlt": null,
+   "second": "behavior",
+   "secondAlt": null,
+   "match": true,
+   "note": "CLI flag resolution and failure response"
+  },
+  {
+   "n": 12,
+   "first": "nfr",
+   "firstAlt": "behavior",
+   "second": "nfr",
+   "secondAlt": null,
+   "match": true,
+   "note": "Architectural/security 'never does X' boundary"
+  },
+  {
+   "n": 16,
+   "first": "lifecycle",
+   "firstAlt": "behavior",
+   "second": "lifecycle",
+   "secondAlt": "behavior",
+   "match": true,
+   "note": "Reporting depends on whether an interaction is active (state)"
+  },
+  {
+   "n": 28,
+   "first": "computation",
+   "firstAlt": "shape",
+   "second": "shape",
+   "secondAlt": "computation",
+   "match": false,
+   "note": "Identifier format for an Adapter (content digest)"
+  },
+  {
+   "n": 33,
+   "first": "behavior",
+   "firstAlt": null,
+   "second": "behavior",
+   "secondAlt": "nfr",
+   "match": true,
+   "note": "Content of MCP server instructions returned per request"
+  },
+  {
+   "n": 37,
+   "first": "invariant",
+   "firstAlt": "behavior",
+   "second": "nfr",
+   "secondAlt": "behavior",
+   "match": false,
+   "note": "Deployment/security startup guard on bind address"
+  },
+  {
+   "n": 39,
+   "first": "nfr",
+   "firstAlt": "ui",
+   "second": "nfr",
+   "secondAlt": "ui",
+   "match": true,
+   "note": "Rendering boundary: Review chrome lives outside the iframe"
+  },
+  {
+   "n": 46,
+   "first": "invariant",
+   "firstAlt": null,
+   "second": "invariant",
+   "secondAlt": null,
+   "match": true,
+   "note": "Referential integrity of theme/viewport IDs to registries"
+  },
+  {
+   "n": 51,
+   "first": "table",
+   "firstAlt": "lifecycle",
+   "second": "table",
+   "secondAlt": "lifecycle",
+   "match": true,
+   "note": "Permission: who may retract (author only, single-message thread)"
+  },
+  {
+   "n": 69,
+   "first": "computation",
+   "firstAlt": null,
+   "second": "computation",
+   "secondAlt": null,
+   "match": true,
+   "note": "Derivation of the visible region under translucent coverage"
+  },
+  {
+   "n": 74,
+   "first": "ui",
+   "firstAlt": "lifecycle",
+   "second": "ui",
+   "secondAlt": "lifecycle",
+   "match": true,
+   "note": "Chrome language switch and per-browser persistence"
+  },
+  {
+   "n": 79,
+   "first": "nfr",
+   "firstAlt": null,
+   "second": "nfr",
+   "secondAlt": null,
+   "match": true,
+   "note": "Operates offline / without production tree"
+  },
+  {
+   "n": 81,
+   "first": "table",
+   "firstAlt": "computation",
+   "second": "table",
+   "secondAlt": "computation",
+   "match": true,
+   "note": "Host header classification into allowed/not allowed"
+  },
+  {
+   "n": 84,
+   "first": "table",
+   "firstAlt": "invariant",
+   "second": "table",
+   "secondAlt": "invariant",
+   "match": true,
+   "note": "Condition-to-error-code mapping for roster writes"
+  },
+  {
+   "n": 86,
+   "first": "shape",
+   "firstAlt": null,
+   "second": "shape",
+   "secondAlt": "table",
+   "match": true,
+   "note": "Declared value contracts and comparison for property types"
+  },
+  {
+   "n": 94,
+   "first": "shape",
+   "firstAlt": "behavior",
+   "second": "behavior",
+   "secondAlt": null,
+   "match": false,
+   "note": "MCP tool input, permission, effect and return contract"
+  },
+  {
+   "n": 97,
+   "first": "computation",
+   "firstAlt": "shape",
+   "second": "computation",
+   "secondAlt": "behavior",
+   "match": true,
+   "note": "Size/count limits and truncation"
+  },
+  {
+   "n": 99,
+   "first": "shape",
+   "firstAlt": "table",
+   "second": "behavior",
+   "secondAlt": "shape",
+   "match": false,
+   "note": "Refusal code and HTTP status/header mapping"
+  },
+  {
+   "n": 102,
+   "first": "lifecycle",
+   "firstAlt": null,
+   "second": "lifecycle",
+   "secondAlt": null,
+   "match": true,
+   "note": "Held latest request, mount/dispose states, generation end"
+  },
+  {
+   "n": 108,
+   "first": "nfr",
+   "firstAlt": null,
+   "second": "nfr",
+   "secondAlt": "invariant",
+   "match": true,
+   "note": "Architectural principle: controlled components"
+  },
+  {
+   "n": 110,
+   "first": "shape",
+   "firstAlt": "behavior",
+   "second": "ui",
+   "secondAlt": "shape",
+   "match": false,
+   "note": "Deep-link query parameter selects settings section"
+  },
+  {
+   "n": 116,
+   "first": "shape",
+   "firstAlt": "lifecycle",
+   "second": "shape",
+   "secondAlt": "invariant",
+   "match": true,
+   "note": "Enum and conditional presence of resolution field"
+  },
+  {
+   "n": 119,
+   "first": "shape",
+   "firstAlt": "invariant",
+   "second": "shape",
+   "secondAlt": "invariant",
+   "match": true,
+   "note": "Asset binding form and allowed fields"
+  },
+  {
+   "n": 130,
+   "first": "computation",
+   "firstAlt": "table",
+   "second": "lifecycle",
+   "secondAlt": "computation",
+   "match": false,
+   "note": "Replacement marks referencing resources affected, triggers impact confirmation"
+  },
+  {
+   "n": 135,
+   "first": "invariant",
+   "firstAlt": null,
+   "second": "invariant",
+   "secondAlt": "shape",
+   "match": true,
+   "note": "Uniqueness of Widget ID within a View"
+  },
+  {
+   "n": 143,
+   "first": "other",
+   "firstAlt": null,
+   "second": "other",
+   "secondAlt": "nfr",
+   "match": true,
+   "note": "Table/list lead-in describing templates as starting points"
+  },
+  {
+   "n": 163,
+   "first": "other",
+   "firstAlt": null,
+   "second": "other",
+   "secondAlt": null,
+   "match": true,
+   "note": "Unverified note pending testing"
+  },
+  {
+   "n": 169,
+   "first": "table",
+   "firstAlt": "lifecycle",
+   "second": "lifecycle",
+   "secondAlt": "table",
+   "match": false,
+   "note": "Allowed operations per project state (auth failure, archived, configuring)"
+  },
+  {
+   "n": 173,
+   "first": "nfr",
+   "firstAlt": null,
+   "second": "nfr",
+   "secondAlt": "other",
+   "match": true,
+   "note": "Operational consequence of losing the secret key; deployment docs"
+  }
+ ]
+}

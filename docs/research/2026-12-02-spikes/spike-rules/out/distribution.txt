@@ -1,0 +1,25 @@
+class                uiuxRule      uiuxClause             rfc             all   lenient(all, 主或副)
+shape           4/80 5%[2-12]20/40 50%[35-65]   3/60 5%[2-14]27/180 15%[11-21]   35 (19%)
+table          8/80 10%[5-19] 8/40 20%[10-35]  9/60 15%[8-26]25/180 14%[10-20]   41 (23%)
+invariant     12/80 15%[9-24]   1/40 3%[0-13]   3/60 5%[2-14] 16/180 9%[6-14]   32 (18%)
+computation     7/80 9%[4-17]   2/40 5%[1-17]  7/60 12%[6-22] 16/180 9%[6-14]   24 (13%)
+nfr          16/80 20%[13-30]   2/40 5%[1-17]19/60 32%[21-44]37/180 21%[15-27]   52 (29%)
+lifecycle       6/80 8%[3-15]   2/40 5%[1-17]   5/60 8%[4-18] 13/180 7%[4-12]   32 (18%)
+behavior     14/80 18%[11-27]  4/40 10%[4-23]   5/60 8%[4-18]23/180 13%[9-18]   40 (22%)
+ui           13/80 16%[10-26]   1/40 3%[0-13]   0/60 0%[-0-6] 14/180 8%[5-13]   20 (11%)
+other           0/80 0%[-0-5]   0/40 0%[-0-9]  9/60 15%[8-26]   9/180 5%[3-9]   10 (6%)
+borderline（有 alt）：106/180 = 59%
+非 lifecycle 主分類、但有 Lifecycle 時會錨定的：{"condition":5,"data":7,"state":3}
+和生命週期有關（主、副或 lcAnchor）：39/180 = 22%
+可計算四類合計 uiuxRule: 31/80 = 39% [29-50]
+可計算四類合計 uiuxClause: 31/40 = 78% [62-88]
+可計算四類合計 rfc: 22/60 = 37% [26-49]
+可計算四類合計 all: 84/180 = 47% [40-54]
+盲測 30 項：主分類一致 23/30 = 77%，Cohen's kappa = 0.74；寬鬆一致（任一方的主或副相同）30/30 = 100%
+  不一致 #28: 第一輪 computation/shape vs 第二輪 shape/computation — Identifier format for an Adapter (content digest)
+  不一致 #37: 第一輪 invariant/behavior vs 第二輪 nfr/behavior — Deployment/security startup guard on bind address
+  不一致 #94: 第一輪 shape/behavior vs 第二輪 behavior — MCP tool input, permission, effect and return contract
+  不一致 #99: 第一輪 shape/table vs 第二輪 behavior/shape — Refusal code and HTTP status/header mapping
+  不一致 #110: 第一輪 shape/behavior vs 第二輪 ui/shape — Deep-link query parameter selects settings section
+  不一致 #130: 第一輪 computation/table vs 第二輪 lifecycle/computation — Replacement marks referencing resources affected, triggers impact confirmation
+  不一致 #169: 第一輪 table/lifecycle vs 第二輪 lifecycle/table — Allowed operations per project state (auth failure, archived, configuring)

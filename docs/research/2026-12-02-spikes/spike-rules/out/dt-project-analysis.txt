@@ -1,0 +1,102 @@
+slice-b 最終文字仍是「?」的格子：18
+  read @ setup=uninitialized: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/valid/archived→yes(read@archived)；uninitialized/failed/active→yes(read@failed)；uninitialized/failed/archived→yes(read@failed+read@archived)
+  comment @ setup=uninitialized: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/valid/archived→no(comment@archived)；uninitialized/failed/active→no(comment@failed)；uninitialized/failed/archived→no(comment@failed+comment@archived)
+  finalizeThread @ setup=uninitialized: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/valid/archived→no(finalizeThread@archived)；uninitialized/failed/active→no(finalizeThread@failed)；uninitialized/failed/archived→no(finalizeThread@failed+finalizeThread@archived)
+  createBranch @ setup=uninitialized: 組合 4，被其他維度的規則回答 2，仍無答案 2；uninitialized/valid/archived→no(createBranch@archived)；uninitialized/failed/archived→no(createBranch@archived)
+  createBranch @ cred=failed: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/failed/archived→no(createBranch@archived)；normal/failed/active→yes(createBranch@normal)；normal/failed/archived→no(createBranch@archived)
+  createReleaseTag @ setup=uninitialized: 組合 4，被其他維度的規則回答 2，仍無答案 2；uninitialized/valid/archived→no(createReleaseTag@archived)；uninitialized/failed/archived→no(createReleaseTag@archived)
+  createReleaseTag @ cred=failed: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/failed/archived→no(createReleaseTag@archived)；normal/failed/active→yes(createReleaseTag@normal)；normal/failed/archived→no(createReleaseTag@archived)
+  readHandoff @ setup=uninitialized: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/valid/archived→yes(readHandoff@archived)；uninitialized/failed/active→yes(readHandoff@failed)；uninitialized/failed/archived→yes(readHandoff@failed+readHandoff@archived)
+  deliverHandoff @ setup=uninitialized: 組合 4，被其他維度的規則回答 0，仍無答案 4
+  deliverHandoff @ cred=failed: 組合 4，被其他維度的規則回答 2，仍無答案 2；normal/failed/active→yes(deliverHandoff@normal)；normal/failed/archived→yes(deliverHandoff@normal)
+  deliverHandoff @ arch=archived: 組合 5，被其他維度的規則回答 3，仍無答案 2；configuring/valid/archived→no(deliverHandoff@configuring)；normal/valid/archived→yes(deliverHandoff@normal)；normal/failed/archived→yes(deliverHandoff@normal)
+  grantAccess @ setup=configuring: 組合 2，被其他維度的規則回答 1，仍無答案 1；configuring/valid/archived→no(grantAccess@archived)
+  grantAccess @ setup=uninitialized: 組合 4，被其他維度的規則回答 2，仍無答案 2；uninitialized/valid/archived→no(grantAccess@archived)；uninitialized/failed/archived→no(grantAccess@archived)
+  grantAccess @ cred=failed: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/failed/archived→no(grantAccess@archived)；normal/failed/active→yes(grantAccess@normal)；normal/failed/archived→no(grantAccess@archived)
+  reduceAccess @ setup=configuring: 組合 2，被其他維度的規則回答 1，仍無答案 1；configuring/valid/archived→yes(reduceAccess@archived)
+  reduceAccess @ setup=uninitialized: 組合 4，被其他維度的規則回答 2，仍無答案 2；uninitialized/valid/archived→yes(reduceAccess@archived)；uninitialized/failed/archived→yes(reduceAccess@archived)
+  reduceAccess @ cred=failed: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/failed/archived→yes(reduceAccess@archived)；normal/failed/active→yes(reduceAccess@normal)；normal/failed/archived→yes(reduceAccess@normal+reduceAccess@archived)
+  changeG0Settings @ setup=uninitialized: 組合 4，被其他維度的規則回答 3，仍無答案 1；uninitialized/valid/archived→no(changeG0Settings@archived)；uninitialized/failed/active→yes(changeG0Settings@failed)；uninitialized/failed/archived→no(changeG0Settings@archived)
+  → 17 格至少有一個組合被別的維度的規則「默默回答」，18 格至少有一個組合完全沒有答案
+deny-overrides 下，因為「?」格子沒有 no 規則而被判成 yes 的組合：18
+  read uninitialized/valid/archived ← read@archived
+  read uninitialized/failed/active ← read@failed
+  read uninitialized/failed/archived ← read@failed+read@archived
+  createBranch normal/failed/active ← createBranch@normal
+  createReleaseTag normal/failed/active ← createReleaseTag@normal
+  readHandoff uninitialized/valid/archived ← readHandoff@archived
+  readHandoff uninitialized/failed/active ← readHandoff@failed
+  readHandoff uninitialized/failed/archived ← readHandoff@failed+readHandoff@archived
+  deliverHandoff normal/valid/archived ← deliverHandoff@normal
+  deliverHandoff normal/failed/active ← deliverHandoff@normal
+  deliverHandoff normal/failed/archived ← deliverHandoff@normal
+  grantAccess normal/failed/active ← grantAccess@normal
+  reduceAccess configuring/valid/archived ← reduceAccess@archived
+  reduceAccess uninitialized/valid/archived ← reduceAccess@archived
+  reduceAccess uninitialized/failed/archived ← reduceAccess@archived
+  reduceAccess normal/failed/active ← reduceAccess@normal
+  reduceAccess normal/failed/archived ← reduceAccess@normal+reduceAccess@archived
+  changeG0Settings uninitialized/failed/active ← changeG0Settings@failed
+矛盾的重疊依維度分組： {
+  'archived × configuring': 3,
+  'archived × normal': 15,
+  'failed × normal': 8,
+  'archived × failed × normal': 9,
+  'archived × uninitialized': 4,
+  'failed × uninitialized': 4,
+  'archived × failed × uninitialized': 4,
+  'archived × failed': 1
+}
+yes 規則被 deny 推翻的組合：49
+  read@archived 在 configuring/valid/archived 被 read@configuring 推翻
+  writeContent@normal 在 normal/valid/archived 被 writeContent@archived 推翻
+  writeContent@normal 在 normal/failed/active 被 writeContent@failed 推翻
+  writeContent@normal 在 normal/failed/archived 被 writeContent@failed+writeContent@archived 推翻
+  writeWorkspaceConfig@uninitialized 在 uninitialized/valid/archived 被 writeWorkspaceConfig@archived 推翻
+  writeWorkspaceConfig@uninitialized 在 uninitialized/failed/active 被 writeWorkspaceConfig@failed 推翻
+  writeWorkspaceConfig@uninitialized 在 uninitialized/failed/archived 被 writeWorkspaceConfig@failed+writeWorkspaceConfig@archived 推翻
+  writeWorkspaceConfig@normal 在 normal/valid/archived 被 writeWorkspaceConfig@archived 推翻
+  writeWorkspaceConfig@normal 在 normal/failed/active 被 writeWorkspaceConfig@failed 推翻
+  writeWorkspaceConfig@normal 在 normal/failed/archived 被 writeWorkspaceConfig@failed+writeWorkspaceConfig@archived 推翻
+  comment@normal 在 normal/valid/archived 被 comment@archived 推翻
+  comment@normal 在 normal/failed/active 被 comment@failed 推翻
+  comment@normal 在 normal/failed/archived 被 comment@failed+comment@archived 推翻
+  approve@uninitialized 在 uninitialized/valid/archived 被 approve@archived 推翻
+  approve@uninitialized 在 uninitialized/failed/active 被 approve@failed 推翻
+  approve@uninitialized 在 uninitialized/failed/archived 被 approve@failed+approve@archived 推翻
+  approve@normal 在 normal/valid/archived 被 approve@archived 推翻
+  approve@normal 在 normal/failed/active 被 approve@failed 推翻
+  approve@normal 在 normal/failed/archived 被 approve@failed+approve@archived 推翻
+  finalizeThread@normal 在 normal/valid/archived 被 finalizeThread@archived 推翻
+  finalizeThread@normal 在 normal/failed/active 被 finalizeThread@failed 推翻
+  finalizeThread@normal 在 normal/failed/archived 被 finalizeThread@failed+finalizeThread@archived 推翻
+  mergeChangeSet@uninitialized 在 uninitialized/valid/archived 被 mergeChangeSet@archived 推翻
+  mergeChangeSet@uninitialized 在 uninitialized/failed/active 被 mergeChangeSet@failed 推翻
+  mergeChangeSet@uninitialized 在 uninitialized/failed/archived 被 mergeChangeSet@failed+mergeChangeSet@archived 推翻
+  mergeChangeSet@normal 在 normal/valid/archived 被 mergeChangeSet@archived 推翻
+  mergeChangeSet@normal 在 normal/failed/active 被 mergeChangeSet@failed 推翻
+  mergeChangeSet@normal 在 normal/failed/archived 被 mergeChangeSet@failed+mergeChangeSet@archived 推翻
+  branchMerge@normal 在 normal/valid/archived 被 branchMerge@archived 推翻
+  branchMerge@normal 在 normal/failed/active 被 branchMerge@failed 推翻
+  branchMerge@normal 在 normal/failed/archived 被 branchMerge@failed+branchMerge@archived 推翻
+  createBranch@normal 在 normal/valid/archived 被 createBranch@archived 推翻
+  createBranch@normal 在 normal/failed/archived 被 createBranch@archived 推翻
+  createReleaseTag@normal 在 normal/valid/archived 被 createReleaseTag@archived 推翻
+  createReleaseTag@normal 在 normal/failed/archived 被 createReleaseTag@archived 推翻
+  readHandoff@archived 在 configuring/valid/archived 被 readHandoff@configuring 推翻
+  grantAccess@normal 在 normal/valid/archived 被 grantAccess@archived 推翻
+  grantAccess@normal 在 normal/failed/archived 被 grantAccess@archived 推翻
+  changeG0Settings@configuring 在 configuring/valid/archived 被 changeG0Settings@archived 推翻
+  changeG0Settings@failed 在 uninitialized/failed/archived 被 changeG0Settings@archived 推翻
+  changeG0Settings@normal 在 normal/valid/archived 被 changeG0Settings@archived 推翻
+  changeG0Settings@normal 在 normal/failed/archived 被 changeG0Settings@archived 推翻
+  changeG0Settings@failed 在 normal/failed/archived 被 changeG0Settings@archived 推翻
+  periodicFetch@uninitialized 在 uninitialized/valid/archived 被 periodicFetch@archived 推翻
+  periodicFetch@uninitialized 在 uninitialized/failed/active 被 periodicFetch@failed 推翻
+  periodicFetch@uninitialized 在 uninitialized/failed/archived 被 periodicFetch@failed+periodicFetch@archived 推翻
+  periodicFetch@normal 在 normal/valid/archived 被 periodicFetch@archived 推翻
+  periodicFetch@normal 在 normal/failed/active 被 periodicFetch@failed 推翻
+  periodicFetch@normal 在 normal/failed/archived 被 periodicFetch@failed+periodicFetch@archived 推翻
+Lifecycle 可達的組合狀態（不含 deleted）：10；決策表視為可能的：10
+  Lifecycle 可達、決策表當成不可能： []
+  決策表當成可能、Lifecycle 到不了： []

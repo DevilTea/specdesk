@@ -1,0 +1,14 @@
+ok   P1a round-trip：parse(bytes(v)) 等於 v（D59）
+ok   P1b 冪等：bytes(parse(bytes(v))) == bytes(v)（D59）
+ok   P1c 和 key 的插入順序無關（D59「key 固定排序」）
+ok   P1d pretty-printed：除了最外層，每一行用兩個空白的倍數縮排、沒有行尾空白（D59）
+isCanonical：服務寫的 true ；JSON.stringify(_, null, 2) 寫的 false ；key 已排序但用 tab 縮排 false
+FAIL P2a 實作接受 ⇔ RFC 文字的 predicate（原始字串）（D196）
+     反例：["a00a0a0a-0a00-4aaa-8aa0-a00000aaaaaa"]
+FAIL P2b 實作接受 ⇔ RFC predicate（先 trim）（D196）
+     反例：["a00a0a0a-0a00-4aaa-8aa0-a00000aaaaaa"]
+ok   P2c 正規化冪等：normalizeSlug(normalizeSlug(s)) == normalizeSlug(s)（D196）
+FAIL P2d 實作接受 ⇔ 讀法 B（原始字串）（D196）
+     反例：[" a"]
+ok   P2e 實作接受 ⇔ 讀法 B（先 trim）（D196）
+__proto__ key round-trip： true

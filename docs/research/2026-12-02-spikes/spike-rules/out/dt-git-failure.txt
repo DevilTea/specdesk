@@ -1,0 +1,10 @@
+# fetch／push 失敗的分類（D183、D202、D227）
+hit policy=unique；組合 22，不可能 5，可能 17
+domain 錯誤 0 []
+缺口（沒有規則回答）2
+  staleLease: gitOp=push
+  refLocked: gitOp=push
+一致的重疊 0；矛盾的重疊 1
+  gitOp=push signal=transientNetwork: R8-transient→none/logAndRetry vs R9-push-unknown→none/resultUnknown
+到不了的規則 0 []
+在這個 hit policy 下從不生效的規則 0 []

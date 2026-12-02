@@ -1,0 +1,1575 @@
+{
+ "seed": 20261202,
+ "population": {
+  "uiuxRule": 882,
+  "uiuxClause": 430,
+  "rfc": {
+   "20": 63,
+   "22": 86,
+   "25": 23,
+   "29": 70
+  }
+ },
+ "items": [
+  {
+   "n": 1,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a11c09-984a-7835-95ef-67164dd91746",
+   "parentTitle": "Access presets",
+   "id": "01a11c09-ce86-702c-ae37-b284b4d818b4",
+   "statement": "After a preset edit, the Access presets page shows a holder of `members.manage`, on an origin that serves roster administration, how many members on this host held the preset's old key set; anyone else is told those holders cannot be counted."
+  },
+  {
+   "n": 2,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a11c09-984a-7835-95ef-67164dd91746",
+   "parentTitle": "Access presets",
+   "id": "01a11c09-ccc6-705c-96c6-9f4ba7a2ad58",
+   "statement": "The CLI's `--preset <name>` resolves against the Workspace's presets at that moment and fails, naming the available presets, when none matches."
+  },
+  {
+   "n": 3,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0156-7f6b-9556-c2918a92982e",
+   "parentTitle": "Adapter Catalog and Widget integration",
+   "id": "01a115cd-b0a7-7aff-97d0-2757ea9f510f",
+   "statement": "UIUX never executes, normalizes, dereferences, rewrites or duplicates a plugin's Config schema, and never treats Catalog metadata as the authority on Config types."
+  },
+  {
+   "n": 4,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-014f-73a1-8638-c3a58f134cf1",
+   "parentTitle": "Adapter selection and resolution",
+   "id": "01a115cd-acf7-7b21-aff4-478e60281da9",
+   "statement": "Two Adapters claiming the same uniquely owned registry key is a blocking Adapter configuration error."
+  },
+  {
+   "n": 5,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-014f-73a1-8638-c3a58f134cf1",
+   "parentTitle": "Adapter selection and resolution",
+   "id": "01a115cd-addf-7322-8ebd-f08952469905",
+   "statement": "UIUX resolves and validates the whole selected Adapter set, including resolution, API compatibility, configuration and collisions, before constructing a Preview Runtime."
+  },
+  {
+   "n": 6,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-014f-73a1-8638-c3a58f134cf1",
+   "parentTitle": "Adapter selection and resolution",
+   "id": "01a11a5a-5059-716e-b0a5-d178395be034",
+   "statement": "A construction failed by the Product Kit stylesheet or by a provider entry reports the Preview as invalid with a diagnostic naming the stylesheet, or the Adapter, the member and the entry index."
+  },
+  {
+   "n": 7,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-014f-73a1-8638-c3a58f134cf1",
+   "parentTitle": "Adapter selection and resolution",
+   "id": "01a115cd-aef9-7b93-9619-96196f63cfde",
+   "statement": "UIUX never assembles a partial authoritative Catalog from the Adapters that did load, though it may show their safely readable manifest metadata for diagnosis."
+  },
+  {
+   "n": 8,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-02c1-7229-b7e9-26110ee81a23",
+   "parentTitle": "Agent edit leases",
+   "id": "01a11485-f08f-794c-a12e-e4ef11b60240",
+   "statement": "No permission key exempts a member from another member's lease: writing the resource needs an explicit, visible force-release first."
+  },
+  {
+   "n": 9,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0298-7e31-bfc4-f51e55aab8be",
+   "parentTitle": "Authentication and credentials",
+   "id": "01a11485-ed64-76e9-8371-3ac0e120dbdf",
+   "statement": "Formal capture reads the live server with a random, per-process system credential that is not a member and may perform only the operations of the Access Contract's system allowlist."
+  },
+  {
+   "n": 10,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0298-7e31-bfc4-f51e55aab8be",
+   "parentTitle": "Authentication and credentials",
+   "id": "01a11485-ecae-7f98-b096-39e37aae98df",
+   "statement": "A revoked Token or session, or a signed-out session, stops working at the server's next request, which is refused as unauthenticated."
+  },
+  {
+   "n": 11,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0171-7cae-a37e-e67ec8deb82f",
+   "parentTitle": "Authored Assets",
+   "id": "01a115cd-c06c-730f-a979-2491cadfb238",
+   "statement": "An Asset binding whose media type or category the Catalog field does not accept is diagnosed as a View validation error."
+  },
+  {
+   "n": 12,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-02a6-7585-9bf1-5e40eb53b4cc",
+   "parentTitle": "Baseline request gates",
+   "id": "01a11485-ee51-7ec6-a387-cd215d6cf161",
+   "statement": "UIUX never sends CORS headers."
+  },
+  {
+   "n": 13,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a1ece7-8d4e-763c-8897-2c35ef129a4d",
+   "parentTitle": "Changes since Git base",
+   "id": "01a1ece7-8f2f-7565-a11f-6d5ac9b5bab3",
+   "statement": "Selecting a listed resource shows what changed in it as semantic differences between its content at the base and its current content."
+  },
+  {
+   "n": 14,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-016a-764a-8947-93dbdd331904",
+   "parentTitle": "Checks",
+   "id": "01a115cd-bd7d-705f-be59-b24cc4bd389e",
+   "statement": "Selecting a finding opens its exact authoring context: the View, Variant, Widget, file or editor it concerns."
+  },
+  {
+   "n": 15,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-016a-764a-8947-93dbdd331904",
+   "parentTitle": "Checks",
+   "id": "01a115cd-bc2c-795f-babe-0d19eb80de96",
+   "statement": "Each Run Checks produces a new immutable Evidence record of its result instead of overwriting an earlier one."
+  },
+  {
+   "n": 16,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-024a-724e-ad90-bb6bcfb564da",
+   "parentTitle": "Click-to-comment targeting",
+   "id": "01a11658-20a8-72f2-afa2-263d19d8aba3",
+   "statement": "Without an active interaction the Preview reports no hover candidate or commit, so clicks under the Interact tool never cross the boundary."
+  },
+  {
+   "n": 17,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-024a-724e-ad90-bb6bcfb564da",
+   "parentTitle": "Click-to-comment targeting",
+   "id": "01a11658-2066-7f38-9f08-0f5f053b9762",
+   "statement": "The Select tool holds an inspection interaction, the Comment tool a comment-range interaction, and the Interact tool none."
+  },
+  {
+   "n": 18,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-02e0-7a9b-83ee-c37d35362761",
+   "parentTitle": "Command-line interface",
+   "id": "01a1ece9-98d4-78d0-b837-b3af97c8ca5b",
+   "statement": "`uiux init` and `uiux dev` refuse a Workspace root outside a Git work tree, as Clause 01a1ece9-97ec-736f-99a3-80b76efc800b states."
+  },
+  {
+   "n": 19,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01ee-786e-bf57-d2278afa16bc",
+   "parentTitle": "Comment pins",
+   "id": "01a194f5-7bca-78b8-933d-bcd2184fd118",
+   "statement": "Comment on View in the Comments tab opens a composer anchored to the View as a whole."
+  },
+  {
+   "n": 20,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01ee-786e-bf57-d2278afa16bc",
+   "parentTitle": "Comment pins",
+   "id": "01a11544-5c2c-7a3b-ad39-f6c0839cf07e",
+   "statement": "Moving or clearing a thread's pin within its Widget is a separate action that never changes the anchor, records no actor and appends no history event."
+  },
+  {
+   "n": 21,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-017b-79d9-94a2-fbccf1bd0dbf",
+   "parentTitle": "Content-addressed artifact store",
+   "id": "01a115cd-c1d4-73fe-b093-c9d1c2226916",
+   "statement": "Normal capture, check and mutation actions never delete artifacts."
+  },
+  {
+   "n": 22,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-033a-7b5d-87cf-0c12c4f067e2",
+   "parentTitle": "Device capability tiers",
+   "id": "01a116f0-9128-77b3-8800-1a9edf67106c",
+   "statement": "On a phone neither the canvas thread bubble nor the Reviews sheet offers Re-anchor or Promote to Decision."
+  },
+  {
+   "n": 23,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0131-7584-bbfd-ca1afff5c2d8",
+   "parentTitle": "Domain mutations and revision concurrency",
+   "id": "01a1144e-50a1-7125-95ca-f757a8028ae7",
+   "statement": "`/api/*`, `/mcp` and `/preview/*` are separate transport adapters over one shared application and domain layer: MCP never calls `/api/*` over loopback HTTP, and transport routes never duplicate domain logic."
+  },
+  {
+   "n": 24,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01a9-728a-ad16-1fc4c431b906",
+   "parentTitle": "Evidence freshness",
+   "id": "01a115cd-c6de-7744-be27-715bec2e7fef",
+   "statement": "A formal capture is stale, with the reason that its Adapter changed since capture, once its recorded Adapter provenance no longer matches the current active Adapter set in selection, order, content or configuration."
+  },
+  {
+   "n": 25,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0196-7010-b4ab-72313621d503",
+   "parentTitle": "Formal Evidence capture",
+   "id": "01a115cd-c49d-7c39-87ed-7098ed135e5f",
+   "statement": "Each capture records the resolved context it actually executed, so a later registry change never alters what existing Evidence says it captured."
+  },
+  {
+   "n": 26,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0211-7d46-89cf-76690985beeb",
+   "parentTitle": "Formal UX Flow Evidence",
+   "id": "01a11544-6628-73b9-b10a-9643d264bea1",
+   "statement": "Formal UX Flow Evidence is a deterministic, replayable trace with its required Playwright captures, recording the entry context and, per traversed step, its identity, View and Variant, triggering Widget Event, resulting step, validation result and Evidence references."
+  },
+  {
+   "n": 27,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0272-7c81-aa89-df553ee4de7c",
+   "parentTitle": "Handoff export",
+   "id": "01a115cd-cab9-78d1-a3eb-12185f6e701e",
+   "statement": "Every Workspace thread is in the closure of every export, so an unresolved one blocks readiness for every root."
+  },
+  {
+   "n": 28,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0272-7c81-aa89-df553ee4de7c",
+   "parentTitle": "Handoff export",
+   "id": "01a115cd-cc70-751d-aac2-3306e6db4c24",
+   "statement": "A local Adapter without a reliable package version is identified by the content digest that the Handoff bundle Contract defines."
+  },
+  {
+   "n": 29,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0272-7c81-aa89-df553ee4de7c",
+   "parentTitle": "Handoff export",
+   "id": "01a11a5a-58c6-70bd-9a05-54e533e57c53",
+   "statement": "A mapped source the Adapter marks not to embed, or gives only as a URL, is provenance-only."
+  },
+  {
+   "n": 30,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a11bb1-8534-7f0f-b8d0-de7efabe31f7",
+   "parentTitle": "Kit build",
+   "id": "01a11bb1-a05b-7686-beaa-22a90aa90fc2",
+   "statement": "`uiux dev` prints a build's argument array before running it."
+  },
+  {
+   "n": 31,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0315-7755-b867-e3c7b50d22e6",
+   "parentTitle": "Live refresh",
+   "id": "01a11485-f34a-7c7e-a69c-fba14914d62d",
+   "statement": "The server pushes change notifications to Workbenches over a server-sent events stream open to every authenticated member on every accepted origin."
+  },
+  {
+   "n": 32,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-015d-70aa-8098-a2bbe4690dc9",
+   "parentTitle": "Locale resources",
+   "id": "01a115cd-b192-79fc-90f0-f2b433001425",
+   "statement": "The Workspace's Locale files are the canonical source of authored copy and translations for the design specification."
+  },
+  {
+   "n": 33,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-02f2-7131-a974-233eb077d10b",
+   "parentTitle": "MCP surface and discovery",
+   "id": "01a11485-f227-7474-9203-1caf9c38c98b",
+   "statement": "Each MCP request's server instructions tell the Agent which member it is authenticated as and that Review actors and times are stamped by the server, so an Agent learns its identity without an extra Tool."
+  },
+  {
+   "n": 34,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0285-7491-bf61-f87640b8eb1e",
+   "parentTitle": "Member roster and permission keys",
+   "id": "01a11485-eac6-730b-b66b-309cc9efb169",
+   "statement": "A `humanOnly` key, as the Access Contract marks it, is never stored on an Agent member."
+  },
+  {
+   "n": 35,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0285-7491-bf61-f87640b8eb1e",
+   "parentTitle": "Member roster and permission keys",
+   "id": "01a11c09-b707-7138-91af-0542ea1b8b89",
+   "statement": "A member's key set is stored only when it holds every requirement, as the Access Contract lists them, of each key in it."
+  },
+  {
+   "n": 36,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0285-7491-bf61-f87640b8eb1e",
+   "parentTitle": "Member roster and permission keys",
+   "id": "01a11485-ea58-782e-9789-138833c868d9",
+   "statement": "The CLI and a running server may both write a roster: the server re-reads it when it changes, at the check interval the Access Contract sets, so a CLI revoke, removal or key change takes effect on its next request without a restart."
+  },
+  {
+   "n": 37,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a12500-a0a0-74c0-b83b-3dbb628689e4",
+   "parentTitle": "Network access",
+   "id": "01a12500-a9c5-74e6-868a-2a6f4a5f3315",
+   "statement": "The server refuses to start with a wildcard bind address unless at least one origin is configured."
+  },
+  {
+   "n": 38,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0265-770f-b7f7-4c49074711fd",
+   "parentTitle": "Preview failure diagnostics",
+   "id": "01a11687-386c-764f-98fd-cf19dc3d0013",
+   "statement": "Every failure eligible for manual recovery in the same Preview session offers one shared Retry Preview action, never a reason-specific label, and activating it is an explicit retry."
+  },
+  {
+   "n": 39,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-021e-752c-bc0b-aa292871cf10",
+   "parentTitle": "Preview iframe boundary",
+   "id": "01a1161c-3a66-7d06-98ac-a820c6c7b548",
+   "statement": "The Workbench draws all Review chrome, including hover and selection highlights, comment pins, composers and threads, outside the iframe."
+  },
+  {
+   "n": 40,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0230-7cd4-8870-cb5c4e7139e3",
+   "parentTitle": "Preview session and runtime lifecycle",
+   "id": "01a1161c-3dec-7e23-b80a-a56f2620fdb5",
+   "statement": "The Workbench may revoke a pending retry authorization until its generation enters bootstrap."
+  },
+  {
+   "n": 41,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0230-7cd4-8870-cb5c4e7139e3",
+   "parentTitle": "Preview session and runtime lifecycle",
+   "id": "01a1161c-3cbe-7bdc-ba70-7d2bcc8d2591",
+   "statement": "While Preview capability is unavailable, the Workbench sends and accepts no geometry traffic."
+  },
+  {
+   "n": 42,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a11bb1-84c5-7f0b-9acb-7fb7355f5878",
+   "parentTitle": "Product Kit",
+   "id": "01a11bb1-a50a-7a1c-b40c-8174708c1e31",
+   "statement": "`uiux components add` writes nothing outside the copy record, its target directory and the target directories of components it moves."
+  },
+  {
+   "n": 43,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a11bb1-84c5-7f0b-9acb-7fb7355f5878",
+   "parentTitle": "Product Kit",
+   "id": "01a11bb1-a691-704d-b0bd-94fb59896ede",
+   "statement": "`uiux components` commands act with the host user's file access and need no member credential."
+  },
+  {
+   "n": 44,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0207-7859-a8e0-65bc2fc82289",
+   "parentTitle": "Prototype playback",
+   "id": "01a115cd-335d-724b-9bd5-df614aa91b72",
+   "statement": "The player arms the Preview with exactly the current step's outgoing triggers, never a Widget Event that no transition references."
+  },
+  {
+   "n": 45,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0135-7805-b66f-f2acc1730ed2",
+   "parentTitle": "Reference integrity and destructive changes",
+   "id": "01a1144e-5114-7eb7-8cd5-aeb1d356d52f",
+   "statement": "UIUX preserves invalid authored data for repair and reports it; it never silently drops or rewrites it, and never rebinds a reference heuristically by name, type, selector, tree position, geometry or similarity."
+  },
+  {
+   "n": 46,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0184-794a-8ede-f7f856ffbe4c",
+   "parentTitle": "Render context",
+   "id": "01a115cd-c2c0-7ec4-9fc8-a491f73f798a",
+   "statement": "Execution uses only theme and viewport IDs that exist in the Workspace registries."
+  },
+  {
+   "n": 47,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a18120-f2dd-72a2-bc50-cea327cf1b4d",
+   "parentTitle": "Requirement references",
+   "id": "01a18120-fde6-7fae-bc6f-c5ceffe81b12",
+   "statement": "A requirement marked `noUi` is outside coverage, whatever references it, and its reason stays visible with it."
+  },
+  {
+   "n": 48,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01c9-793b-994d-8b8cce8950f6",
+   "parentTitle": "Review lifecycle and resolution",
+   "id": "01a11544-5772-750b-9ab3-adcc04d755a9",
+   "statement": "The timeline shows each resolution with its kind, and marks a submission declined by a non-verified close as not accepted."
+  },
+  {
+   "n": 49,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01c9-793b-994d-8b8cce8950f6",
+   "parentTitle": "Review lifecycle and resolution",
+   "id": "01a11544-54f5-76e0-b5ee-b137d387f08e",
+   "statement": "A Widget thread's submission names its anchored View at that View's current revision."
+  },
+  {
+   "n": 50,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01d9-7536-9ba0-3de3fe1f1856",
+   "parentTitle": "Review message editing",
+   "id": "01a115cd-2ec4-72ef-a94b-e5abc4a64e2a",
+   "statement": "An edit adds no history event and no separate timeline item."
+  },
+  {
+   "n": 51,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a11203-da99-7193-8049-ae595bba2c62",
+   "parentTitle": "Review thread retraction",
+   "id": "01a11544-598c-7217-8b56-7cb8ff0236da",
+   "statement": "Only the author of a thread's single message may retract the thread, whether a human or an Agent."
+  },
+  {
+   "n": 52,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01bb-783b-9792-a36016cd6c54",
+   "parentTitle": "Review threads and anchors",
+   "id": "01a11544-5194-7c98-adf1-fc0a302a569f",
+   "statement": "Feedback about the product as a whole is anchored to the Workspace itself and names no View or Widget."
+  },
+  {
+   "n": 53,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01bb-783b-9792-a36016cd6c54",
+   "parentTitle": "Review threads and anchors",
+   "id": "01a11544-5357-7b50-b864-dbba2fc0b082",
+   "statement": "A reply appends a new message to the end of the thread's messages, on a thread of any status."
+  },
+  {
+   "n": 54,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-02d2-79a1-bc89-7439b0f69fe3",
+   "parentTitle": "Server-stamped actors",
+   "id": "01a11485-f185-7c23-8f2a-e045a279cd27",
+   "statement": "Stamping never rewrites history: records written before keep their caller-asserted actors, and a removed member's records keep its member ID and recorded display name, which the Workbench marks as removed."
+  },
+  {
+   "n": 55,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0143-7678-b969-7e1794a3c04f",
+   "parentTitle": "Structured View Spec",
+   "id": "01a1144e-52ae-71d6-abe5-3adcc46854ad",
+   "statement": "A View reference records a design relationship to a View, optionally to one of its Variants; it never becomes a UX Flow edge or a runtime route."
+  },
+  {
+   "n": 56,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0163-76c0-ac0a-935197ce2356",
+   "parentTitle": "Translation runtime",
+   "id": "01a115cd-b4be-791b-916e-8c2dade9a441",
+   "statement": "An ordinary string in a View's Config is literal copy, never a translation reference."
+  },
+  {
+   "n": 57,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0163-76c0-ac0a-935197ce2356",
+   "parentTitle": "Translation runtime",
+   "id": "01a115cd-b8ec-7bd3-a601-8e3daee94957",
+   "statement": "Warnings from `t` describe only the translation problem; `t` never receives or reports the View, Variant, Widget or Property."
+  },
+  {
+   "n": 58,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0163-76c0-ac0a-935197ce2356",
+   "parentTitle": "Translation runtime",
+   "id": "01a115cd-b641-7cd6-a17b-9818509a1a73",
+   "statement": "The RootShell `t` Method depends only on the effective Locale, never on the sources of interpolation arguments."
+  },
+  {
+   "n": 59,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-01fb-7138-9e22-08b5ff81b735",
+   "parentTitle": "UX Flow graph",
+   "id": "01a11544-6324-7a4b-96e2-8428465588bb",
+   "statement": "UIUX never imports, mirrors, authors, synchronizes or validates the scenario a Flow's scenario reference points to, and failing to resolve it never changes the Flow."
+  },
+  {
+   "n": 60,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-014a-7438-897b-ba59bc67edca",
+   "parentTitle": "View Spec Decisions",
+   "id": "01a11544-5f40-707b-9afc-695cd41d04bb",
+   "statement": "No reply, resolution or reopen of a Review thread changes or settles a Decision."
+  },
+  {
+   "n": 61,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-013f-7b36-9e39-c57afb0bd320",
+   "parentTitle": "View Variants",
+   "id": "01a1144e-5222-78a3-853c-a6475ad0186b",
+   "statement": "A Variant's name is its stable View-local identity: other resources reference a Variant by its View UUID plus Variant name, and there is no secondary Variant ID or registry."
+  },
+  {
+   "n": 62,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-013f-7b36-9e39-c57afb0bd320",
+   "parentTitle": "View Variants",
+   "id": "01a1144e-5260-7290-897e-106a9c0dd914",
+   "statement": "UIUX reports all determinable diagnostics of an invalid Variant together, inline and in Checks."
+  },
+  {
+   "n": 63,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-013a-798d-a808-3f242a1ac414",
+   "parentTitle": "View structure and RootShell",
+   "id": "01a1144e-5174-7ea2-ab72-b5364dd48a03",
+   "statement": "The Workbench or Preview controller selects the render context: the Variant and, independently of it, the Locale, theme and viewport. RootShell exposes the effective values to descendant Widgets as read-only presentation context; neither descendant Widgets nor Variants can write it."
+  },
+  {
+   "n": 64,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-013a-798d-a808-3f242a1ac414",
+   "parentTitle": "View structure and RootShell",
+   "id": "01a11485-bbd5-70c1-ae04-cae536321fe7",
+   "statement": "UIUX keeps no Feature entity for that grouping: no persisted Feature object or ID, Feature directory or Feature lifecycle, and no link from the tag to an external Feature or scenario system."
+  },
+  {
+   "n": 65,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a19b99-c9ee-7dcb-ae96-bbe31f12591c",
+   "parentTitle": "View thumbnails",
+   "id": "01a19b99-d383-7c4f-ad37-402eca1ef90e",
+   "statement": "When the quiet period ends, the server queues each View whose thumbnail is then missing or stale."
+  },
+  {
+   "n": 66,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a19b99-ca97-7aa7-b326-345c8a26caf3",
+   "parentTitle": "Views list layouts",
+   "id": "01a19b99-dc1f-7f8c-86ed-d4f70b7e1533",
+   "statement": "In the grid layout a card shows its View's thumbnail, name, feature tag and readiness status."
+  },
+  {
+   "n": 67,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a19b99-ca97-7aa7-b326-345c8a26caf3",
+   "parentTitle": "Views list layouts",
+   "id": "01a19b99-dfe8-7396-95d8-8e0cf1acf533",
+   "statement": "Opening the Views tab requests the thumbnails of the Views it lists."
+  },
+  {
+   "n": 68,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0258-7bd1-805a-b270040f08ba",
+   "parentTitle": "Visible Widget geometry",
+   "id": "01a11658-2588-7f50-b8d5-ffcd4d117e41",
+   "statement": "The Workbench keeps at most one geometry stream per Widget and shares its reports with every consumer of that Widget: the highlight, the hover outline, pins and a pending composer."
+  },
+  {
+   "n": 69,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0258-7bd1-805a-b270040f08ba",
+   "parentTitle": "Visible Widget geometry",
+   "id": "01a11687-3190-7ddd-afc2-6b2fb591f53d",
+   "statement": "Coverage that the Preview proves translucent, leaving the Widget visibly discernible, keeps the covered area in the visible region, and the report states that proven translucent coverage affects the Widget; no alpha or contrast threshold decides it."
+  },
+  {
+   "n": 70,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0258-7bd1-805a-b270040f08ba",
+   "parentTitle": "Visible Widget geometry",
+   "id": "01a11658-2545-768a-8d08-2b1547fe7d24",
+   "statement": "While pins are the only overlay, the Workbench measures only after a change signal or during an animation, so shown pins with nothing changing cost no frame callbacks and no messages."
+  },
+  {
+   "n": 71,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-023c-7cd5-8c98-3ca18eaab504",
+   "parentTitle": "Widget navigation and highlight",
+   "id": "01a11658-1eca-70be-b75f-a239dd6306dc",
+   "statement": "A Checks navigation requested during comment mode is queued instead of run, and a later request replaces the queued one."
+  },
+  {
+   "n": 72,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-023c-7cd5-8c98-3ca18eaab504",
+   "parentTitle": "Widget navigation and highlight",
+   "id": "01a11a59-eba4-7d32-a10e-1241b5337460",
+   "statement": "When a rendered target's reported rectangle lies wholly outside the Preview content viewport, the Workbench keeps it selected, draws no highlight and says that it is outside the visible area, even when the report says that its precision is unavailable."
+  },
+  {
+   "n": 73,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0359-723d-9eda-d1efbee679a1",
+   "parentTitle": "Workbench accessibility",
+   "id": "01a116f0-952d-7aa4-9a16-2648b1852daa",
+   "statement": "On touch, no action or information depends on hover."
+  },
+  {
+   "n": 74,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-034a-7c44-ba0d-33d669c8b658",
+   "parentTitle": "Workbench chrome language and theme",
+   "id": "01a116f0-9282-7bf0-b48f-fe5bf0fcc0ac",
+   "statement": "The user can switch the chrome language at any time, and the choice is kept for that browser until the user returns to following the browser."
+  },
+  {
+   "n": 75,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0328-7e20-aebf-15b78c5fa37f",
+   "parentTitle": "Workbench information architecture",
+   "id": "01a116f0-8d33-7c2a-ba50-fc177e9deda1",
+   "statement": "The inbox's default queue hides resolved threads and lists threads that are ready for review before open ones."
+  },
+  {
+   "n": 76,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0328-7e20-aebf-15b78c5fa37f",
+   "parentTitle": "Workbench information architecture",
+   "id": "01a11a5e-1aa5-7d13-939a-8d99245f7906",
+   "statement": "A View's page offers a history side panel that shows the changes since the Git base to that View, as the Changes since Git base Feature (01a1ece7-8d4e-763c-8897-2c35ef129a4d) describes."
+  },
+  {
+   "n": 77,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0328-7e20-aebf-15b78c5fa37f",
+   "parentTitle": "Workbench information architecture",
+   "id": "01a116f0-8dfb-7430-b056-c9cf497d022f",
+   "statement": "The inbox lists the threads resolved with a Dismiss group resolution in their own Dismissed tab, and its Resolved tab lists only those resolved with a Resolve group resolution."
+  },
+  {
+   "n": 78,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a194f5-7fba-7105-b1c8-bde959534459",
+   "parentTitle": "Workbench shell and states",
+   "id": "01a194f5-878c-78d4-8ffe-442c854539ee",
+   "statement": "The Preview host shows a distinct state for loading, no View, a load error and an unavailable Adapter, never a blank frame."
+  },
+  {
+   "n": 79,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-011c-7dd3-9913-afa127c17382",
+   "parentTitle": "Workspace layout and identity",
+   "id": "01a1144e-4f18-7346-90bc-18fad711e63c",
+   "statement": "A Workspace works without a production source tree or network access."
+  },
+  {
+   "n": 80,
+   "src": "uiux",
+   "kind": "rule",
+   "parentId": "01a111e4-0123-7ff7-a650-fd8c690e21d5",
+   "parentTitle": "Workspace schema versioning",
+   "id": "01a1144e-5079-7c4e-99a4-912094aba0d4",
+   "statement": "UIUX has no Workspace migration: a release that raises the current `schemaVersion` ships no conversion, and no command, Tool or route upgrades a Workspace."
+  },
+  {
+   "n": 81,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f4a9-7c81-b343-45b72953a048",
+   "parentTitle": "Access control",
+   "id": "01a114ec-eb22-7acd-ae70-62f7f17fa6f2",
+   "statement": "The Host allowlist is `127.0.0.1`, `localhost` and `[::1]` on the bound port, plus the host and port of each configured origin; a `Host` without a port matches the one configured origin on that host that uses its scheme's default port."
+  },
+  {
+   "n": 82,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f4a9-7c81-b343-45b72953a048",
+   "parentTitle": "Access control",
+   "id": "01a114ec-ea96-764e-876b-464e3319b3db",
+   "statement": "The system credential is `system:capture`, for formal capture; it is not a member, holds no permission key and has no label."
+  },
+  {
+   "n": 83,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f4a9-7c81-b343-45b72953a048",
+   "parentTitle": "Access control",
+   "id": "01a11c09-a2db-74bb-abb3-1b8e24682221",
+   "statement": "Key requirements: `reviews.submit`, `reviews.promote` and `reviews.resolve` require `reviews.write`; `product-kit.write` requires `product-kit.source.read`; `product-kit.compose` requires `product-kit.write`; `workspace.read` requires nothing; and every other key requires `workspace.read`."
+  },
+  {
+   "n": 84,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f4a9-7c81-b343-45b72953a048",
+   "parentTitle": "Access control",
+   "id": "01a11c09-a349-721b-bef5-ef7e63954bb6",
+   "statement": "A roster write is refused with `access.key_requires` when a member's key set lacks a requirement of a key in it, and with `access.key_human_only` when it would give an Agent a `humanOnly` key; each refusal names the offending keys."
+  },
+  {
+   "n": 85,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f4a9-7c81-b343-45b72953a048",
+   "parentTitle": "Access control",
+   "id": "01a19bb9-8f1f-7482-b6fd-f131a284178e",
+   "statement": "Reading a View's thumbnail, listing the thumbnail states and requesting thumbnails each need the permission key `workspace.read` and no other key."
+  },
+  {
+   "n": 86,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a115cd-cdb2-7d01-9485-dd50fee323a3",
+   "parentTitle": "Adapter interface",
+   "id": "01a115cd-d293-7515-a7bd-bb82a0674e5d",
+   "statement": "A `resultProperty` declares the value contract `deviltea.uiux/translation-result@1` and a `textProperty` `deviltea.uiux/string@1`, compared by exact string equality; parameter source Properties need no UIUX value contract."
+  },
+  {
+   "n": 87,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a115cd-cdb2-7d01-9485-dd50fee323a3",
+   "parentTitle": "Adapter interface",
+   "id": "01a115cd-d597-7c34-ab24-f088d9e29a98",
+   "statement": "The Workbench wraps each warning as an occurrence `{ warning, viewId, variantName?, widgetId, resultProperty, catalogField }`."
+  },
+  {
+   "n": 88,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a115cd-cdb2-7d01-9485-dd50fee323a3",
+   "parentTitle": "Adapter interface",
+   "id": "01a11a5a-46ac-75d1-99a4-1b06c8480028",
+   "statement": "`@deviltea/uiux/adapter` exports the types `AdapterManifest`, `AdapterCatalog`, `AdapterWidgetCatalogEntry`, `AdapterAssetCapability`, `AdapterAssetValue`, `I18nFieldMapping`, `TranslationResult`, `TranslationWarning`, `RootShellInterfaces`, `AdapterProviderContext`, `JsonValue` and `AdapterApiVersion`."
+  },
+  {
+   "n": 89,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a115cd-cdb2-7d01-9485-dd50fee323a3",
+   "parentTitle": "Adapter interface",
+   "id": "01a12943-9f1b-7786-91d9-3af7ebf33051",
+   "statement": "The resolution rules for Adapter module specifiers constrain only an Adapter's entry module: neither the Preview bundle nor loading the module checks the modules it imports, which are the kit author's responsibility."
+  },
+  {
+   "n": 90,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52fc-74e6-a7bc-e415c8ab168d",
+   "parentTitle": "Command-line interface",
+   "id": "01a11bb1-9bef-7d8f-8577-c525dd917149",
+   "statement": "`uiux components diff [--project <dir>] [--workspace <dir>] [--check]` reports the drift state of every file in the product project's copy record, `added` included (Clause 01a11bb1-8c9b-78a8-b359-c083412d9789); with `--check` it exits 1 when any state is not `unchanged`."
+  },
+  {
+   "n": 91,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52fc-74e6-a7bc-e415c8ab168d",
+   "parentTitle": "Command-line interface",
+   "id": "01a11bb1-9847-751f-a1ba-943ad111a02a",
+   "statement": "Without `--workspace`, a command selects the `.uiux/` child of the nearest directory that has a `.uiux/workspace.json`, examining, when the current directory is the user's home directory (`os.homedir()`) or inside it, the current directory and each one above it up to and including the home directory, and otherwise only the current directory, on every platform and comparing real paths. A `.uiux/workspace.json` that cannot be inspected (`EACCES`, `EPERM`) makes its directory no candidate."
+  },
+  {
+   "n": 92,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52fc-74e6-a7bc-e415c8ab168d",
+   "parentTitle": "Command-line interface",
+   "id": "01a126c7-7c2a-7bb7-b4db-c86fa04ac9e9",
+   "statement": "For the Workspace that `uiux dev`, `uiux artifacts gc`, `uiux member`, `uiux token`, `uiux invite`, `uiux session` or `uiux access copy` selects, explicitly with `--workspace` or by discovery, for the `--from` source of `uiux access copy`, and for the packaged server's configured root, the directory is an unusable Workspace root, refused before any lock, server hold, recovery, read or write, when it holds a `workspace.json` that is not a Workspace manifest, when its manifest's `schemaVersion` is not the current one, or when it holds a manifest but no `product-kit.json`."
+  },
+  {
+   "n": 93,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a115cd-cde8-7e3f-b1ba-3d4737dde0a7",
+   "parentTitle": "Handoff bundle",
+   "id": "01a115cd-d6b8-7f80-bd03-34b85ec0152e",
+   "statement": "Each `artifactRefs` entry is `{ kind, artifact, context? }`, naming a distinct `sha256:` artifact with its kind and the context needed to interpret it."
+  },
+  {
+   "n": 94,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f48a-7500-a24f-4febb2061ab2",
+   "parentTitle": "MCP interface",
+   "id": "01a17671-11bf-7711-887b-121a02602cf4",
+   "statement": "`record_checks_run` takes `{ ranAt, sources, findings }`, with the members of Clause 01a17670-d442-7068-8a08-c6e4ab9c09ae (`ranAt` is `executionContext.ranAt`; `sources` and `findings` are in `data`), and requires `evidence.capture`. It stores that Clause's record and returns `{ status: \"recorded\", evidenceDigest, evidence }`; an input that does not meet the Clause returns `{ status: \"invalid\", diagnostics }` and records nothing. `POST /api/checks/runs` takes the same body and behaves the same."
+  },
+  {
+   "n": 95,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f48a-7500-a24f-4febb2061ab2",
+   "parentTitle": "MCP interface",
+   "id": "01a11485-f769-727c-8eda-c33cff801911",
+   "statement": "`update_workspace_settings` updates the manifest-owned Workspace settings (`i18n.defaultLocale`, `viewports`, `themes` and `requirements`) and keeps `schemaVersion`; a given `requirements` replaces the whole setting, `null` removes it and an omitted one keeps it."
+  },
+  {
+   "n": 96,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f48a-7500-a24f-4febb2061ab2",
+   "parentTitle": "MCP interface",
+   "id": "01a166bd-f154-7a1f-972b-7e9019510570",
+   "statement": "A `detail` other than `summary` or `expanded` makes the discovery request invalid, with a diagnostic whose code is not part of this Contract."
+  },
+  {
+   "n": 97,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f48a-7500-a24f-4febb2061ab2",
+   "parentTitle": "MCP interface",
+   "id": "01a13d3e-c4b5-7cc3-a36b-3be6f45cf7ac",
+   "statement": "A kit file read through the Resource template `uiux://product-kit/file/{path}`, `get_component_source` or `compare_component_copies` returns at most 8 MiB (8,388,608 bytes) of one file and refuses a larger file with `kit.file_too_large`; `list_kit_files` returns at most 10,000 files and sets `truncated: true` when it leaves any out."
+  },
+  {
+   "n": 98,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f46d-773b-b935-2856e1ee2d54",
+   "parentTitle": "Mutation and revision semantics",
+   "id": "01a165fd-7ed3-7f80-aa0c-6989c9ce12b3",
+   "statement": "A promotion's primary resource is its thread, and the View that embeds the new Decision is its `related` entry, with `/spec/decisions/<id>` as `add`; an idempotent replay writes nothing and carries no `related`."
+  },
+  {
+   "n": 99,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f46d-773b-b935-2856e1ee2d54",
+   "parentTitle": "Mutation and revision semantics",
+   "id": "01a114ec-e7f2-7956-ab12-91554f1b959e",
+   "statement": "A persistence-busy refusal has the code `persistence.busy`; over HTTP it answers 503 with a `Retry-After` header."
+  },
+  {
+   "n": 100,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11485-f46d-773b-b935-2856e1ee2d54",
+   "parentTitle": "Mutation and revision semantics",
+   "id": "01a11544-6c56-786b-81a0-3e2a59c56a6a",
+   "statement": "Marking a thread ready is refused with `review.target_view_missing` when a target View does not exist."
+  },
+  {
+   "n": 101,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1161c-3f11-7cc9-8e58-ccca1b3a422a",
+   "parentTitle": "Preview cross-iframe protocol",
+   "id": "01a11a70-3d8d-7e52-9412-8a92797814e6",
+   "statement": "A reveal scrolls only scroll containers of the Preview document, the root scroller included, never an ancestor browsing context, instantly and by the least movement that brings the Widget's box into view. It moves no focus, dispatches no synthetic event and changes no Variant, State, visibility or DOM; a resulting geometry change reaches the Workbench only as the stream's next report."
+  },
+  {
+   "n": 102,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1161c-3f11-7cc9-8e58-ccca1b3a422a",
+   "parentTitle": "Preview cross-iframe protocol",
+   "id": "01a19a9b-386b-7598-a0b9-6865cb9fd6e0",
+   "statement": "The runtime answers an `inspection.base-state.request` only when its `viewId` and `variantId` are those the runtime has mounted, and drops any other without effect. While no Runtime is mounted (the Product Kit stylesheet is still linking, or a Runtime was disposed and its replacement has not mounted) it holds the single latest request, a newer one replacing it; when a mount completes it answers the held request once, or drops it by the same rule, and it discards a held request when the generation ends. It answers `{ unavailable: true }` for a key whose Widget or State member does not exist, and for every key when no base Runtime can be built, and never sends a `failure.report` for any of these."
+  },
+  {
+   "n": 103,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1161c-3f11-7cc9-8e58-ccca1b3a422a",
+   "parentTitle": "Preview cross-iframe protocol",
+   "id": "01a11687-403f-78cb-b625-b6e56d35ead0",
+   "statement": "`contour.cancel` is a one-way, unacknowledged, best-effort advisory naming the exact `sequence` to stop under the shared correlation, with no reason or token; the runtime stops only matching active work, and only when it can. Newer work never waits for a cancellation, and there is no cleanup deadline. A lost, late or ineffective cancellation is never a failure, and the gates reject any response the canceled work still sends."
+  },
+  {
+   "n": 104,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1161c-3f11-7cc9-8e58-ccca1b3a422a",
+   "parentTitle": "Preview cross-iframe protocol",
+   "id": "01a11687-4088-7e56-81f9-41d1536ed88c",
+   "statement": "A non-recoverable Preview failure has exactly one category: `transport` when reliable communication cannot be kept, `protocol` for a message, correlation-identity or state-machine violation, `runtime` for a permanent Preview runtime or worker failure, and `capability` when the handshake, protocol version or a required feature cannot be satisfied. Finer distinctions go in the reason, never in new categories."
+  },
+  {
+   "n": 105,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1161c-3f11-7cc9-8e58-ccca1b3a422a",
+   "parentTitle": "Preview cross-iframe protocol",
+   "id": "01a11a70-4261-7155-8aed-28bed7a89064",
+   "statement": "A runtime reports only `runtime` reasons and, for an established violation in Workbench traffic but never for stale traffic, `protocol.invalid_message` or `protocol.invalid_state`, in a `failure.report`. It reports `runtime.unavailable` when its own machinery fails permanently, its geometry frame pass throwing or a worker it runs stopping for good, and `protocol.invalid_state` when traffic of its own session and generation arrives before that generation's `capability.ack` or a `capability.declare` of it arrives after; a duplicate matching `capability.ack` stays idempotent under Clause 01a1161c-42fc-7e45-a3d7-e9a82a588950. It never reports a View or Adapter load error in a `failure.report`, and may report one as a `runtimeErrors` entry of a `checks.report`. It sends at most one generation-scoped `failure.report` per generation and one work-scoped report per `sequence`."
+  },
+  {
+   "n": 106,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1161c-3f11-7cc9-8e58-ccca1b3a422a",
+   "parentTitle": "Preview cross-iframe protocol",
+   "id": "01a11658-2be5-7624-8b73-6f09d765e955",
+   "statement": "`targetingInteractionId` is a fresh, non-empty opaque string that the Workbench mints whenever it enters or replaces an interaction, compared by equality only, with no order or persistence; a new one supersedes the previous one at once. Every runtime targeting message echoes it: one lacking session, generation or interaction identity is invalid, and one whose identities are not the active ones is stale."
+  },
+  {
+   "n": 107,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11bb1-8635-76b1-ad6f-40aa3512e737",
+   "parentTitle": "Product Kit",
+   "id": "01a11bb1-86af-7d2c-946e-6217b40c8ad3",
+   "statement": "`kit/package.json` may hold a top-level `uiux` object `{ output, build }`: `output` is the build output directory relative to `kit/`, and `build` is `{ command, watch?, timeoutSeconds? }`, where `command` and `watch` are non-empty arrays of strings, an executable followed by its arguments and never a shell string, and `timeoutSeconds` is an integer from 1 to 3600, by default 300."
+  },
+  {
+   "n": 108,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a11bb1-8635-76b1-ad6f-40aa3512e737",
+   "parentTitle": "Product Kit",
+   "id": "01a11bb1-8980-7212-acad-4145928e5dc7",
+   "statement": "A component in the registry or rendered by a wrapper is controlled: its rendering state comes only from its props, and its changes leave it only through its emits; focus, hover, pressed, selection, scroll position and animation progress are exempt."
+  },
+  {
+   "n": 109,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a19b99-cb2f-76fb-add5-2ede8d0aebdd",
+   "parentTitle": "View thumbnail records",
+   "id": "01a19bb9-8e8a-7775-b19b-76e0b855095c",
+   "statement": "A thumbnail read response carries the header `Cache-Control: no-store`."
+  },
+  {
+   "n": 110,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a116f0-9683-76ae-b59d-c720e3064f5c",
+   "parentTitle": "Workbench addresses and deep links",
+   "id": "01a116f0-9782-7640-865e-c340df7b06b0",
+   "statement": "`/workspace/settings` takes the section to show in `section`, one of `general`, `viewports` and `themes`; an unknown value opens the page at its top."
+  },
+  {
+   "n": 111,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a116f0-9683-76ae-b59d-c720e3064f5c",
+   "parentTitle": "Workbench addresses and deep links",
+   "id": "01a199a1-46da-7c07-a835-88ea74d8099f",
+   "statement": "`/workspace/locales` takes `locale` and `key`; an address that holds both and names a Locale and a translation key the Workspace has scrolls the translation table to that key and focuses that Locale's cell, once, when the page opens, and any other address leaves the table as it is."
+  },
+  {
+   "n": 112,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a11544-6b86-7529-8440-f37c43558427",
+   "statement": "An event entering `resolved` with `verified` carries the active submission's `submissionId` (`review.resolve_missing_submission`, `review.resolve_stale_submission`)."
+  },
+  {
+   "n": 113,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a11544-69e5-7462-84c9-b871e417743f",
+   "statement": "Every message, message edit, submission and history event records an `actor` `{ type, id?, displayName? }` and an authored time `at`, an RFC 3339 UTC timestamp."
+  },
+  {
+   "n": 114,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a1144e-53dc-7750-ab57-0e8d38cd9982",
+   "statement": "Each View is one file `views/<uuid>.view.json`, where `<uuid>` is the View's full UUID and equals its `id`."
+  },
+  {
+   "n": 115,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a11bb1-8e98-7270-9662-682c048f9929",
+   "statement": "`designSystems` lists external Design System package names, each a dependency declared in `kit/package.json`; `styles` is an ordered list of CSS specifiers, each an export of an external package or a `./` specifier naming a file inside `kit/` and outside `kit/node_modules/`, contained as a `./` Adapter specifier is, and, when `kit/package.json` declares a build, a file of its output."
+  },
+  {
+   "n": 116,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a11544-6b50-7bf0-969b-9f94f9f39035",
+   "statement": "`resolution` is `verified`, `answered`, `wont-fix`, `duplicate` or `obsolete` (`review.invalid_resolution`), present exactly on lifecycle events entering `resolved` (`review.resolution_required`, `review.resolution_unexpected`); a thread's current resolution is that of its final lifecycle event while it is resolved, never stored separately."
+  },
+  {
+   "n": 117,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a1144e-547c-7ab6-9589-e9a8b8c458c5",
+   "statement": "Each Review thread is one file `reviews/<uuid>.review.json`, where `<uuid>` equals the thread's `id`."
+  },
+  {
+   "n": 118,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a17762-b631-7681-965d-80e97eb92809",
+   "statement": "`data.assertions` of an interaction replay record is a list of 1 to 50 `{ expect, result }`, where `expect` is `{ widgetEvent: { widgetId, name, payload?, count? } }` or `{ state: { widgetId, key, value } }` and `result` is `pass` or `fail`. `widgetId` is required on every expectation and names a Widget of the View; `widgetId`, `name` and `key` have at most 200 characters, `count` is an integer from 0 to 1000, `payload` (the JSON array of the Event's arguments) and `value` at most 8192 bytes of JSON, and `steps` and `assertions` together at most 262144 bytes. A `widgetEvent` assertion passes when that Widget emitted its declared Event `name` while the steps ran, at least once with arguments equal to `payload` when it is present, or exactly `count` times when `count` is present (counting only the occurrences with those arguments when `payload` is present); a `state` assertion passes when the Widget's State `key` equals `value` after the last step. Event arguments are compared as JSON: one that is not JSON (a function, a cycle, `undefined`) reads as `null`, and a DOM event object is not comparable. `data.captures` lists exactly one `sha256:` identity, the formal capture (Clause 01a115cd-cf06-757c-8fe8-8718bbe5ec20) of the View and Variant in the record's render context. Its diagnostic codes are `evidence.invalid_interaction_replay` and `evidence.interaction_replay_mismatch`."
+  },
+  {
+   "n": 119,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a1144e-54f0-70c4-a124-e74cd774495c",
+   "statement": "View data binds an Asset only as `{ \"$asset\": \"<assetId>\" }`, and only in Adapter Catalog fields declared asset-capable."
+  },
+  {
+   "n": 120,
+   "src": "uiux",
+   "kind": "clause",
+   "parentId": "01a1144e-52e8-7a30-b49e-368e16cf8762",
+   "parentTitle": "Workspace persisted format",
+   "id": "01a1170f-baf0-7eea-a904-7367227c10b3",
+   "statement": "A Widget-arm thread, the RootShell anchor included, may carry `renderContext` `{ locale?, viewportId?, themeId? }` with at least one member, each a Workspace-local key; absent, the context is unknown. A Workspace-arm thread carries none. Creating a thread may set it; afterwards only a re-anchor sets, changes or clears it, recording it in the event's `before` and `after`, and a re-anchor to the Workspace arm clears it. A key that later stops existing never invalidates the anchor and is never rebound."
+  },
+  {
+   "n": 121,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-044",
+   "statement": "| 2 | **啟用模組**：UI、i18n、API、測試案例（D46） | 核心 |"
+  },
+  {
+   "n": 122,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "6.",
+   "id": "rfc-20-046",
+   "statement": "| 4 | **建立或匯入資源**：上傳 Design System 套件；建立字典，或從既有檔案匯入字典 | UI、i18n |"
+  },
+  {
+   "n": 123,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-052",
+   "statement": "每個資源各自用 revision 做 CAS。"
+  },
+  {
+   "n": 124,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-054",
+   "statement": "跨資源寫入（例如草圖轉正、原子改名）走交易日誌，一次原子寫入；交易日誌放在服務的資料目錄（D115）。"
+  },
+  {
+   "n": 125,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-039",
+   "statement": "〔共識：D213〕Workspace 至少要有一個 Partition；名稱在 Workspace 內不重複；沒有任何內容引用時可以刪除（第 0 階段還沒有會引用 Partition 的內容）。"
+  },
+  {
+   "n": 126,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "4.",
+   "id": "rfc-20-033",
+   "statement": "**永久清除**〔共識：D97〕：第一版不做，列入 [backlog](../backlog.md)。已刪除的資源不出現在列表和交接裡，留著幾乎不造成干擾；清除要確認所有開著的變更集都沒有引用它，已歸檔的留言串也會失去錨定對象；Git 歷史仍然保留檔案，省不了多少空間。之後要做時，由人在變更集裡明確執行，並保留只有 ID 和「已清除」標記的墓碑，讓引用仍然解析得到。"
+  },
+  {
+   "n": 127,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-038",
+   "statement": "Partition 有內部 ID，名稱可以隨時修改（D57）。"
+  },
+  {
+   "n": 128,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "2.1",
+   "id": "rfc-20-018",
+   "statement": "2026-11-20 起整個平台共用一個資料庫，用專案 ID 區分；可以用 SQLite（放在資料目錄）或 PostgreSQL（D117、D120，見 [29](29-platform-accounts.md) §5）。帳號、成員、職責、token、Git 認證屬於「營運用或機密的資料」。"
+  },
+  {
+   "n": 129,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-065",
+   "statement": "**沒有引用的 Asset**〔共識：D115〕：不自動清理。Workbench 列出沒有任何資源引用的 Asset，刪除走軟刪除（D58）；永久清除和其他資源一樣第一版不做（D97，見 [backlog](../backlog.md)）。"
+  },
+  {
+   "n": 130,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-064",
+   "statement": "替換後，引用它的資源算受影響（D147，見 [21](21-relations.md) §5），照影響確認串處理（[27](27-review.md) §3.1）；Asset 本身不另外套用核准規則。"
+  },
+  {
+   "n": 131,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "5.",
+   "id": "rfc-20-035",
+   "statement": "Workspace 初始化時自動建立 `default` Partition。"
+  },
+  {
+   "n": 132,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "7.",
+   "id": "rfc-20-055",
+   "statement": "鎖由服務內的應用層管理，不依賴資料庫專屬的機制（D120）；同一個目標分支上的 merge 一律排隊執行（D127）。"
+  },
+  {
+   "n": 133,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "8.",
+   "id": "rfc-20-063",
+   "statement": "同一個 ID 可以替換內容（沿用 uiux 的 `replaceAsset`），例如換掉 logo，所有引用它的畫面一起更新。"
+  },
+  {
+   "n": 134,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "1.",
+   "id": "rfc-20-007",
+   "statement": "**專用的規格 repo**〔共識：D70〕：Workspace 是規格 repo 裡的一個資料夾，路徑在 G0 指定；repo 裡其他檔案由人維護，specdesk 不碰。"
+  },
+  {
+   "n": 135,
+   "src": "rfc",
+   "chapter": "20",
+   "section": "3.",
+   "id": "rfc-20-025",
+   "statement": "Widget ID（View 內唯一）；"
+  },
+  {
+   "n": 136,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-001",
+   "statement": "**Agent 是人的工具**〔共識：D18〕：specdesk 本身不執行任何 AI Agent。每個 Agent 都是某個人擁有、由那個人指揮的 MCP client。"
+  },
+  {
+   "n": 137,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-047",
+   "statement": "**規則寫在 Workspace 設定**，屬於團隊政策，修改也要經過核准和 merge，以目標分支上的版本為準（和 D23、D28 相同）。"
+  },
+  {
+   "n": 138,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-019",
+   "statement": "**範圍限制第一版不做**：職責不能再限定目標分支或 Partition，列入 [backlog](../backlog.md)。目標分支的保護由 §2.1 的核准規則和 merge 方向（D83）處理；不同團隊各自開專案就能分開。"
+  },
+  {
+   "n": 139,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-003",
+   "statement": "**編輯權分工**〔共識：2026-11-18〕：第一版和 uiux 一樣，人只透過留言給回饋；規格的撰寫只由 Agent 透過 MCP 進行。widget 程式碼例外：原本由 Agent 直接修改 `.uiux/kit/` 的原始碼，2026-11-19 改成在 specdesk 之外產製 Design System 套件、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)）；上傳可以由人在 Workbench 進行，也可以由 Agent 透過 MCP 進行。"
+  },
+  {
+   "n": 140,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-059",
+   "statement": "一個職責在同一分類只填一個條件：只勾後端的人，滿足不了「後端 1 位，加上 1 位有核准權限的人」，要另一個人，或同一個人再勾另一個職責〔共識：D211〕。"
+  },
+  {
+   "n": 141,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-017",
+   "statement": "**每個專案至少要有一位成員擁有「專案管理」**；最後一位不能被移除或拿掉這個職責。"
+  },
+  {
+   "n": 142,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-020",
+   "statement": "這等於回到 uiux 原本「權限 key 加 preset」的方向（`src/application/access/keys.ts`），再加上分類和多職責。"
+  },
+  {
+   "n": 143,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-016",
+   "statement": "**平台提供的範本**，只是起點，各專案可以修改："
+  },
+  {
+   "n": 144,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.",
+   "id": "rfc-22-041",
+   "statement": "**規格的「已核准」就是已經 merge 進長期分支**。長期分支不只一個時（例如 `main` 和 `2.0`），「已核准」以分支為單位（D83）。"
+  },
+  {
+   "n": 145,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-030",
+   "statement": "被移出專案的 token 和停用帳號的 token 一樣不會回來：重新加入專案之後要另外建立〔推得：D123，比照 29 §2 的停用帳號〕。"
+  },
+  {
+   "n": 146,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.",
+   "id": "rfc-22-009",
+   "statement": "〔共識：D85〕token 寫的內容算擁有者寫的，所以指揮 Agent 撰寫的人也算作者。"
+  },
+  {
+   "n": 147,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-060",
+   "statement": "「同一個人只算一次」涵蓋同一分類所有的權限條件：寫成兩個「1 位有核准權限的人」和寫成「2 位」一樣，都要兩個人〔推得：D177〕。"
+  },
+  {
+   "n": 148,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-077",
+   "statement": "| 指向已軟刪除資源的引用（D58、D110） | 只警告 | 只警告 | 只警告 | — |"
+  },
+  {
+   "n": 149,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-011",
+   "statement": "**流程類權限**：merge 變更集、分支合併、建立長期分支、建立 release tag，都不能給 Agent token；正式交付（`prepare_work_items`）可以。"
+  },
+  {
+   "n": 150,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.2",
+   "id": "rfc-22-023",
+   "statement": "每位成員可以在每個專案建立多個 token，例如「筆電上的 Claude Code」「CI」，各自命名、可以個別撤銷，不必經過專案管理者。"
+  },
+  {
+   "n": 151,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "3.",
+   "id": "rfc-22-079",
+   "statement": "| 每個受影響資源，要嘛這個變更集也改到它，要嘛列在已 resolve 的影響確認串裡；受影響的分類都有成員擁有定案權限（D149、D151，見 [27](27-review.md) §3.1） | 要 | 不適用 | 只看重新撰寫的資源 | 不適用 |"
+  },
+  {
+   "n": 152,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-062",
+   "statement": "**merge 時重新計算**：用當下的職責和權限計算；核准之後被拿掉勾選的職責，那份核准就不算進那個職責的條件。"
+  },
+  {
+   "n": 153,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-054",
+   "statement": "D23 套用在每一次核准上：設定成「核准人必須不是作者」時，那個分類的作者對那個分類的核准不算數（D178）。"
+  },
+  {
+   "n": 154,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "1.1",
+   "id": "rfc-22-018",
+   "statement": "**存放位置**：職責的定義和成員的指派都存在平台資料庫，不進 Git。職責是存取控制，寫入當下就要判斷；放在 Workspace 設定的話，每個分支可能各有一份，判斷時用哪一份說不清楚。修改只限「專案管理」，記進 audit log。"
+  },
+  {
+   "n": 155,
+   "src": "rfc",
+   "chapter": "22",
+   "section": "2.1",
+   "id": "rfc-22-069",
+   "statement": "**紀錄**：進行中的核准存在資料庫；merge 時，所有核准人寫進 commit 的 trailer（§4）。「所有核准人」是 merge 當下還有效（寫入序號和目標世代相符）的核准；`for` 列出那份核准有資格算進的分類，一個都沒有時寫 `for -`；`for` 一律寫出，職責名稱裡有 ` for ` 也解析得回來〔推得：D129〕。"
+  },
+  {
+   "n": 156,
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-012",
+   "statement": "**備份**〔共識：D87；D134 修訂〕：還沒 merge 的變更集會自動備份到遠端，但資料庫（帳號、成員、職責、token、加密的 Git 認證、進行中的留言串、操作紀錄）不在裡面。部署文件要建議定期備份：使用 SQLite 時備份資料目錄，使用 PostgreSQL 時備份資料庫；`SPECDESK_SECRET_KEY` 要另外保管，遺失時資料庫裡的 Git 認證就解不開（D120、D121）。備份用的是 `specdesk/<id>` 分支時，說明怎麼讓規格 repo 的 CI 略過它們（例如 GitLab 的 `workflow: rules`、GitHub Actions 的 `branches-ignore`）。"
+  },
+  {
+   "n": 157,
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-010",
+   "statement": "**單一實例**〔共識：D191〕：同一個資料目錄同時只能有一個實例，服務啟動時會拒絕第二個；共用同一個資料庫的實例也一樣（D194）。更新時先停掉舊的容器再啟動新的（例如 Kubernetes 的 `Recreate`），不使用新舊重疊的 rolling update；部署文件和 compose 範例要寫明。"
+  },
+  {
+   "n": 158,
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-017",
+   "statement": "只提供 plain HTTP，TLS 由 reverse proxy 處理；compose 範例附上 proxy。"
+  },
+  {
+   "n": 159,
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-020",
+   "statement": "**平台上的 Git 權限設定**（D24、D27、D119），部署文件要寫明。各平台的機制比較、建議的設定和還要實測的項目，見 [23 Git](23-git-team-server.md) §7.1（2026-11-21 改成引用，原本這裡的 GitLab 說明和查證結果不一致，D134）。"
+  },
+  {
+   "n": 160,
+   "src": "rfc",
+   "chapter": "25",
+   "section": "1.",
+   "id": "rfc-25-004",
+   "statement": "bot 必須能 push 到目標分支，包括繞過分支保護〔共識：D24〕。"
+  },
+  {
+   "n": 161,
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-023",
+   "statement": "**健康檢查**：`/api/health`。"
+  },
+  {
+   "n": 162,
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-011",
+   "statement": "**映像**〔共識：D88〕：`ghcr.io/deviltea/specdesk`，部署和 CI 共用同一個映像。"
+  },
+  {
+   "n": 163,
+   "src": "rfc",
+   "chapter": "25",
+   "section": "2.",
+   "id": "rfc-25-021",
+   "statement": "有社群討論提到，GitHub 必要的 status check 可能仍會擋下直接 push（[community #43460](https://redirect.github.com/orgs/community/discussions/43460)），未查證，和 23 §7.1 的實測項目一起確認。"
+  },
+  {
+   "n": 164,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "2.",
+   "id": "rfc-29-009",
+   "statement": "**平台管理員不會自動看到專案內容**：管理員可以把自己或別人加進專案，並給予「專案管理」職責，用來處理「專案沒有人管」的情況。這個動作記進 audit log。"
+  },
+  {
+   "n": 165,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-066",
+   "statement": "| 未初始化 | G0 完成（clone 成功），但 repo 裡還沒有 Workspace | 只開放初始化變更集需要的工具：Workspace 配置的寫入、變更集、核准和 merge |"
+  },
+  {
+   "n": 166,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-067",
+   "statement": "| 正常 | 預設分支上有 Workspace | 全部 |"
+  },
+  {
+   "n": 167,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-056",
+   "statement": "| MCP 和 API | 寫入一律拒絕，MCP 只列讀取工具；token 仍然能讀，例如拿來產生交接資料 | 端點消失 |"
+  },
+  {
+   "n": 168,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-054",
+   "statement": "| 能不能復原 | 能，「專案管理」或平台管理員可以解除封存 | 不能 |"
+  },
+  {
+   "n": 169,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "8.",
+   "id": "rfc-29-073",
+   "statement": "表格沒寫明的格子〔共識：D197〕：認證失效時，留言、核准、定案也算寫入，一併暫停。封存時不能新增成員、加職責、發 token 或改 G0 設定，要改先解除封存；但可以縮減存取：移除成員、拿掉職責、撤銷 token，仍受「至少一位專案管理」的限制。設定中的專案可以封存，否則卡在設定中的專案刪不掉。"
+  },
+  {
+   "n": 170,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-020",
+   "statement": "密碼用 argon2id 雜湊；登入有頻率限制。"
+  },
+  {
+   "n": 171,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-016",
+   "statement": "轉址的：OIDC（authorization code 加上 PKCE）。"
+  },
+  {
+   "n": 172,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-019",
+   "statement": "忘記密碼時，由管理員重新產生連結。重新產生連結記進平台層級的 audit log，並讓那個人既有的 session 全部失效；平台管理員可以藉此接管帳號，所以這個動作要留下紀錄（D187）。"
+  },
+  {
+   "n": 173,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-037",
+   "statement": "**`SPECDESK_SECRET_KEY` 遺失**時，資料庫裡的 Git 認證就解不開，只能重新設定。部署文件要提醒保管。"
+  },
+  {
+   "n": 174,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "6.",
+   "id": "rfc-29-047",
+   "statement": "**slug**〔共識：D196〕：1–40 個小寫英數字和 `-`，開頭和結尾是英數字；平台內不重複；建立後不能改，所以連結和 Agent 設定裡的 MCP 網址不會失效；不能長得像專案 ID；專案刪除後可以重新使用。"
+  },
+  {
+   "n": 175,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-021",
+   "statement": "細節〔共識：D195〕：重新產生設定連結就是重設密碼，同時清掉目前的密碼；設定連結預設 24 小時有效；session 閒置 14 天或登入滿 30 天失效；停用或拿掉最後一位平台管理員不擋，由 CLI 補救；平台 audit log 不記登入成功或失敗，失敗由頻率限制處理。"
+  },
+  {
+   "n": 176,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "3.",
+   "id": "rfc-29-023",
+   "statement": "**列入 backlog**：MFA（之後交給 OIDC 那一端）；MCP client 透過 MCP 的 OAuth 授權取得權限，不必手動貼 token；依 OIDC 的 groups 自動對應專案成員；SCIM 帳號同步。"
+  },
+  {
+   "n": 177,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "4.",
+   "id": "rfc-29-025",
+   "statement": "| 機密 | `SPECDESK_SECRET_KEY`（簽 session、加密資料庫裡的 Git 認證）；之後 OIDC 的 client secret |"
+  },
+  {
+   "n": 178,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "7.",
+   "id": "rfc-29-063",
+   "statement": "**封存的順序**〔共識：D185〕：停止接受新的 merge → 等這個專案的 merge 佇列清空 → 把已經定案的留言串執行一次歸檔 merge → 設成唯讀、停止 fetch。歸檔 merge 失敗（例如認證失效）時，留言串保留在資料庫，封存照常完成，Workbench 明確告知哪些留言串還沒歸檔。封存中的專案不能 merge（[22](22-access-approval.md) §3）。"
+  },
+  {
+   "n": 179,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-040",
+   "statement": "不依賴 SQLite 專屬的檔案鎖，鎖由應用層管理。"
+  },
+  {
+   "n": 180,
+   "src": "rfc",
+   "chapter": "29",
+   "section": "5.",
+   "id": "rfc-29-039",
+   "statement": "SQL 只用兩者共通的部分，透過支援兩種方言的 query builder 存取。資料庫自己的 schema migration（和 Workspace 的 schema 升級 D62 無關）在 CI 裡兩邊都跑。"
+  }
+ ]
+}

@@ -1,0 +1,35 @@
+{
+	"members": {
+		"setup": { "initial": "configuring", "states": ["configuring", "uninitialized", "normal"] },
+		"cred": { "initial": "valid", "states": ["valid", "failed"] },
+		"arch": { "initial": "active", "states": ["active", "archived", "deleted"], "final": ["deleted"] }
+	},
+	"transitions": {
+		"g0CompletedWithoutWorkspace": { "actor": "user", "condition": true, "moves": { "setup": ["configuring", "uninitialized"] }, "requires": { "arch": ["active"] } },
+		"g0CompletedWithWorkspace": { "actor": "user", "condition": true, "moves": { "setup": ["configuring", "normal"] }, "requires": { "arch": ["active"] } },
+		"initialChangeSetMerged": { "actor": "user", "condition": true, "moves": { "setup": ["uninitialized", "normal"] }, "requires": { "cred": ["valid"], "arch": ["active"] } },
+		"credentialsFailed": { "actor": "environment", "condition": true, "moves": { "cred": ["valid", "failed"] }, "requires": { "setup": ["uninitialized", "normal"], "arch": ["active"] } },
+		"credentialsUpdated": { "actor": "user", "condition": true, "moves": { "cred": ["failed", "valid"] }, "requires": { "arch": ["active"] } },
+		"archive": { "actor": "user", "moves": { "arch": ["active", "archived"] }, "cells": { "setup=configuring": { "pre": "?", "final": "yes", "by": "D197" } } },
+		"unarchive": { "actor": "user", "moves": { "arch": ["archived", "active"] } },
+		"delete": { "actor": "user", "moves": { "arch": ["archived", "deleted"] } }
+	},
+	"operations": {
+		"read": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["yes", "yes"], "arch=archived": ["yes", "yes"] },
+		"writeContent": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["no", "no"], "setup=normal": ["yes", "yes"], "cred=failed": ["no", "no"], "arch=archived": ["no", "no"] },
+		"writeWorkspaceConfig": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["yes", "yes"], "setup=normal": ["yes", "yes"], "cred=failed": ["no", "no"], "arch=archived": ["no", "no"] },
+		"comment": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "no", "D197"], "arch=archived": ["no", "no"] },
+		"approve": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["yes", "yes"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "no", "D197"], "arch=archived": ["no", "no"] },
+		"finalizeThread": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "no", "D197"], "arch=archived": ["no", "no"] },
+		"mergeChangeSet": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["yes", "yes"], "setup=normal": ["yes", "yes"], "cred=failed": ["no", "no"], "arch=archived": ["no", "no"] },
+		"branchMerge": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["?", "no", "23 §2〔推得：D83〕"], "setup=normal": ["yes", "yes"], "cred=failed": ["no", "no"], "arch=archived": ["no", "no"] },
+		"createBranch": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "?"], "arch=archived": ["no", "no"] },
+		"createReleaseTag": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "?"], "arch=archived": ["no", "no"] },
+		"readHandoff": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["yes", "yes"], "arch=archived": ["yes", "yes"] },
+		"deliverHandoff": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "?"], "arch=archived": ["?", "?"] },
+		"grantAccess": { "setup=configuring": ["?", "?"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "?"], "arch=archived": ["?", "no", "D197"] },
+		"reduceAccess": { "setup=configuring": ["?", "?"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "?"], "arch=archived": ["?", "yes", "D197"] },
+		"changeG0Settings": { "setup=configuring": ["yes", "yes"], "setup=uninitialized": ["?", "?"], "setup=normal": ["yes", "yes"], "cred=failed": ["yes", "yes"], "arch=archived": ["?", "no", "D197"] },
+		"periodicFetch": { "setup=configuring": ["no", "no"], "setup=uninitialized": ["yes", "yes"], "setup=normal": ["yes", "yes"], "cred=failed": ["?", "no", "29 §8〔推得：D119、D181〕"], "arch=archived": ["no", "no"] }
+	}
+}
