@@ -314,7 +314,7 @@ describe('renameConfig', () => {
 			.toBe(0)
 		expect(failed(renameConfig(door, [inherited])))
 			.toEqual([error(['renames', '0'], plain)])
-		expect(failed(renameConfig(door, [{ kind: 'state', path: Array.from({ length: 200_000 })
+		expect(failed(renameConfig(door, [{ kind: 'state', path: Array.from<string>({ length: 200_000 })
 			.fill('defs'), from: 'open', to: 'x' }])))
 			.toEqual([{ code: 'VALIDATION_BUDGET_EXCEEDED', severity: 'incomplete', path: ['renames', '0', 'path'], message: 'Configuration snapshot budget exhausted.' }])
 	})
