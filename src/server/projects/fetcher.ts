@@ -53,7 +53,7 @@ export const FETCH_CONCURRENCY = 4
 /** 定期 fetch 的排程多久看一次到期的專案。 */
 export const DEFAULT_FETCH_TICK_MS = 15_000
 
-/** 已經 clone 的專案遇到這些失敗就進入認證失效（D119、D202）。 */
+/** 已經 clone 的專案遇到這些失敗就進入認證失效（D119、D202）；push 時認證通過、只是沒有寫入權限（`push_denied`）不算（D227）。 */
 export const CREDENTIAL_FAILURES: readonly GitFailureClass[] = Object.freeze(['auth', 'not_found', 'host_key'])
 
 /** fetch 失敗的分類：git 的分類，加上認證解不開（`credential`）、Workspace 開不了（`workspace`）、設定不允許（`configuration`）。 */

@@ -77,7 +77,7 @@ export const REPOSITORY_ERROR_HTTP_STATUS: Readonly<Partial<Record<RepositoryErr
 
 export class RepositoryError extends Error {
 	readonly code: RepositoryErrorCode
-	/** 連線失敗時的分類（`auth`、`host_key`、`not_found`、`network`、`rejected`、`other`）。 */
+	/** 連線失敗時的分類（`auth`、`host_key`、`not_found`、`network`、`rejected`、`push_denied`、`local`、`other`；`GitFailureClass`）。 */
 	readonly failure: string | undefined
 	/** 已經遮掉機密的 git 輸出（最後幾行）。 */
 	readonly detail: string | undefined

@@ -306,6 +306,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			// 認證失效期間沒推的變更集備份（D87）。
 			await changeSets.flushBackups(projectId)
 		},
+		// 連線設定或認證換過：備份因為沒有寫入權限被拒的退避重來，馬上重試（D227）。
+		onRepositoryChanged: projectId => changeSets.resetBackupBackoff(projectId),
 		...(options.git ? { git: options.git } : {}),
 	})
 	current = Object.freeze({

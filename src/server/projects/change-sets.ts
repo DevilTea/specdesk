@@ -124,7 +124,9 @@ import type { ProjectWriteGate } from './write-gate'
  * 新的備份重建。只是自己備份鏈的後代不算。推之前記下正要推的 commit 和寫入序號、推完記下推出去的 commit（「備份的來源」，重建時用來分辨
  * 外來的備份）；上一次正要推的還不確定有沒有推上去時先看遠端。推到 G0 定下的 ref 種類（`backupRefKind`）。開關是專案的
  * 營運設定（預設開啟）。推備份在寫入閘門裡，封存之後不推。push 因為認證失敗（`CREDENTIAL_FAILURES`，D119、D202）時，用
- * 和 fetch 一樣的條件寫入把專案標成認證失效；其他失敗只記 log，稍後重試。放棄（和 P0-13 的 merge）之後刪掉遠端的備份
+ * 和 fetch 一樣的條件寫入把專案標成認證失效；其他失敗只記 log，稍後重試。認證通過、但沒有寫入權限的拒絕（`push_denied`）不算
+ * 認證失效（D227）：備份不是 merge，沒有要停止的操作，照樣重試，但間隔加倍到專案的 fetch 間隔為止，log 只在進入和離開這個狀態時
+ * 各記一次（{@link backupDenied}）。放棄（和 P0-13 的 merge）之後刪掉遠端的備份
  * （`--force-with-lease`，只刪自己推的：資料庫記的、正要推的，或本機備份鏈的祖先），刪不掉的在之後每次 fetch 後重試；
  * 外來的備份不刪、不重試（D209）。
  *
@@ -383,6 +385,11 @@ export type ChangeSetService = Readonly<{
 	/** 認證恢復之後推還沒推的備份。 */
 	flushBackups(projectId: string): Promise<void>
 	/**
+	 * 連線設定或認證換過、重新驗證過，或備份開關改了之後（`setup.ts` 的 `onRepositoryChanged`）：備份因為沒有寫入權限被拒（D227）
+	 * 的退避和 log 狀態重來；原本有這種狀態時馬上重試（不必等到退避的間隔）。
+	 */
+	resetBackupBackoff(projectId: string): Promise<void>
+	/**
 	 * 持有變更集的鎖執行（P0-13：merge 期間寫入一律等待，D182）。鎖裡可以 fetch（`fetchNow`）：fetch 之後的同步遇到被持有
 	 * 的變更集會跳過（不等），下一次 fetch 再同步，所以不會互相等待；鎖裡要同步就用 {@link syncHeld}。
 	 */
@@ -529,6 +536,9 @@ class Mutex {
 export function createChangeSetService(options: ChangeSetServiceOptions): ChangeSetService {
 	const backupDelayMs = options.backupDelayMs ?? DEFAULT_BACKUP_DELAY_MS
 	const backupRetryMs = options.backupRetryMs ?? DEFAULT_BACKUP_RETRY_MS
+	/** 備份因為沒有寫入權限被拒（D227）時，每個變更集下一次重試的間隔，和已經記過 log 的專案（{@link backupDenied}）。 */
+	const backupDeniedDelays = new Map<string, Readonly<{ projectId: string; delay: number }>>()
+	const backupDeniedProjects = new Set<string>()
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
 	const locks = new Mutex()
 	const backupChains = new Mutex()
@@ -1529,6 +1539,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		})
 		await locks.run(id, async () => {
 			cancelBackup(id)
+			forgetBackupDenied(id)
 			try { await removeGitData(project.id, id) }
 			catch (error) { diagnostics.warn(`specdesk: could not remove the local Git data of abandoned change set ${id}: ${error instanceof Error ? error.message : String(error)}`) }
 		})
@@ -1721,6 +1732,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	function remoteError(failure: GitFailure, credentialsFailed: boolean): ChangeSetError | ProjectStateError {
 		if (credentialsFailed) return new ProjectStateError({ code: 'project.credentials_invalid', operation: 'changeset.manage', message: 'The Git host refused the project\'s credentials, so the project is marked as having failed credentials; a project administrator updates them to resume.' })
+		// 認證通過、但沒有寫入權限（D227）：再試也一樣，給設定指引。
+		if (failure.failure === 'push_denied') return new ChangeSetError('change_set.git_failed', 'The Git host accepted the service\'s credentials but refused the push because they cannot push to this repository; the project\'s credentials stay valid (D227). Give the deploy key write access, or use a token that can push (on GitLab, a project access token with write_repository), then back up again.')
 		return new ChangeSetError('change_set.git_failed', `Reaching the Git host failed (${failure.failure}); try again later.`)
 	}
 
@@ -1842,10 +1855,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		if (closed || closing.has(projectId)) return
 		const outcome = await options.writeGate.shared(projectId, () => flushBackupGated(projectId, id))
 		if (outcome === 'retry') scheduleBackup(projectId, id, backupRetryMs)
+		else if (outcome !== undefined && 'retryMs' in outcome) scheduleBackup(projectId, id, outcome.retryMs)
 		else if (outcome !== undefined) await adoptNewerBackup(projectId, id, outcome.remoteCommit)
 	}
 
-	async function flushBackupGated(projectId: string, id: string): Promise<undefined | 'retry' | Readonly<{ remoteCommit: string }>> {
+	async function flushBackupGated(projectId: string, id: string): Promise<undefined | 'retry' | Readonly<{ retryMs: number }> | Readonly<{ remoteCommit: string }>> {
 		if (closed || closing.has(projectId) || !await stateAllows(projectId, 'changeset.manage')) return undefined
 		const repository = await (await options.repositories()).repository(projectId)
 		if (!repository?.changeSetBackups || !repository.backupRefKind) return undefined
@@ -1906,11 +1920,57 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				await store.markBackupDiverged(projectId, id, remoteCommit, 'diverged')
 				return undefined
 			}
+			if (result.failure === 'push_denied') return backupDenied(projectId, id, remote.record.fetchIntervalSeconds, result.detail)
 			const credentials = await onRemoteFailure(projectId, result.failure, remote.stamp, result.detail, `backing up change set ${id}`)
 			return credentials ? undefined : 'retry'
 		}
 		await store.setBackup(id, digest, result.commit, record.writeSequence)
+		backupAllowed(projectId, id)
 		return undefined
+	}
+
+	/**
+	 * 備份的 push 因為沒有寫入權限被拒（D227，`push_denied`）：不算認證失效，備份不是 merge、沒有要停止的操作，所以照樣重試，
+	 * 但間隔加倍（從 `backupRetryMs` 開始，最長是專案的 fetch 間隔），權限補上之後的下一次寫入或重試就推得上去。log 只在專案進入
+	 * 這個狀態時記一次（{@link noteBackupDenied}），恢復時再記一次（{@link backupAllowed}；比照定期 fetch 的 `project.fetch_failing`），
+	 * 不是每次重試都記。變更集關閉時丟掉它的間隔（{@link forgetBackupDenied}），連線設定或認證換過、備份關掉、專案刪除時整個專案
+	 * 重來（{@link resetBackupDenied}）。
+	 */
+	function backupDenied(projectId: string, id: string, fetchIntervalSeconds: number, detail: string): Readonly<{ retryMs: number }> {
+		const cap = Math.max(backupRetryMs, fetchIntervalSeconds * 1000)
+		const previous = backupDeniedDelays.get(id)?.delay
+		const delay = previous === undefined ? backupRetryMs : Math.min(previous * 2, cap)
+		backupDeniedDelays.set(id, { projectId, delay })
+		noteBackupDenied(projectId, `backups are retried less and less often (up to every ${Math.round(cap / 1000)} s) until write access returns`, detail)
+		return { retryMs: delay }
+	}
+
+	/** 專案的備份（推送或刪除）第一次因為沒有寫入權限被拒時記一次 log；已經在這個狀態時不再記。 */
+	function noteBackupDenied(projectId: string, then: string, detail: string): void {
+		if (backupDeniedProjects.has(projectId)) return
+		backupDeniedProjects.add(projectId)
+		diagnostics.warn(`specdesk: the Git host refused pushing the change set backups of project ${projectId} because the credentials cannot push (push_denied, D227); ${then}: ${detail}`)
+	}
+
+	/** 備份推上去（或刪掉）了：丟掉這個變更集的間隔，專案原本在「沒有寫入權限」的狀態時記一次恢復。 */
+	function backupAllowed(projectId: string, id: string): void {
+		backupDeniedDelays.delete(id)
+		if (backupDeniedProjects.delete(projectId)) diagnostics.info(`specdesk: pushing the change set backups of project ${projectId} works again.`)
+	}
+
+	function forgetBackupDenied(id: string): void {
+		backupDeniedDelays.delete(id)
+	}
+
+	/** 整個專案的退避和 log 狀態重來；回傳原本有沒有任何狀態。 */
+	function resetBackupDenied(projectId: string): boolean {
+		let had = backupDeniedProjects.delete(projectId)
+		for (const [id, entry] of [...backupDeniedDelays]) {
+			if (entry.projectId !== projectId) continue
+			backupDeniedDelays.delete(id)
+			had = true
+		}
+		return had
 	}
 
 	/**
@@ -2028,7 +2088,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				if (!deleted.ok) return deleted
 			}
 			await deleteRef(session, clone, backupChainRef(id))
-			return { ok: true as const }
+			return { ok: true as const, pushed: current !== undefined }
 		})).catch((error: unknown) => {
 			diagnostics.warn(`specdesk: deleting the backup of change set ${id} failed: ${error instanceof Error ? error.message : String(error)}`)
 			return { ok: false as const, failure: 'local' as const, detail: '', diverged: false }
@@ -2039,11 +2099,16 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				diagnostics.warn(`specdesk: the remote backup of change set ${id} (${result.foreign}) is not one this server pushed, so it was kept.`)
 				await store.setBackup(id, null)
 			}
+			// 沒有寫入權限（D227）：和推備份一樣，整個專案只記一次，之後每次 fetch 照樣重試。
+			else if (result.failure === 'push_denied') noteBackupDenied(projectId, 'deleting backups is retried after each fetch until write access returns', result.detail)
 			else if (!('diverged' in result && result.diverged)) await onRemoteFailure(projectId, result.failure, remote.stamp, result.detail, `deleting the backup of change set ${id}`)
 			else diagnostics.warn(`specdesk: the remote backup of change set ${id} changed since this server pushed it, so it was not deleted.`)
 			return false
 		}
 		await store.setBackup(id, null)
+		// 真的推了刪除（遠端有那個 ref）才算「推得上去」；遠端本來就沒有時只丟掉這個變更集的間隔。
+		if (result.pushed) backupAllowed(projectId, id)
+		else forgetBackupDenied(id)
 		return true
 	}
 
@@ -2061,6 +2126,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	async function deleteRemoteBackups(projectId: string): Promise<Readonly<{ remaining: readonly string[] }>> {
 		closing.add(projectId)
 		for (const [id, scheduled] of [...timers]) if (scheduled.projectId === projectId) cancelBackup(id)
+		// 專案刪除或封存：沒有寫入權限的退避和 log 狀態不再需要（D227）。
+		resetBackupDenied(projectId)
 		await Promise.allSettled([...inflight.get(projectId) ?? []])
 		const store = await options.changeSets()
 		const records = await store.list(projectId)
@@ -2711,10 +2778,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		afterReclone: rebuildMissing,
 		deleteRemoteBackups,
 		flushBackups,
+		async resetBackupBackoff(projectId: string) {
+			if (resetBackupDenied(projectId)) await flushBackups(projectId)
+		},
 		withChangeSetLock: <T>(_projectId: string, id: string, run: () => Promise<T>) => locks.run(id, run),
 		tryWithChangeSetLock: <T>(_projectId: string, id: string, run: () => Promise<T>) => locks.tryRun(id, run),
 		async cleanupMergedHeld(projectId: string, id: string) {
 			cancelBackup(id)
+			forgetBackupDenied(id)
 			try { await removeGitData(projectId, id) }
 			catch (error) { diagnostics.warn(`specdesk: could not remove the local Git data of merged change set ${id}: ${error instanceof Error ? error.message : String(error)}`) }
 			await enqueueBackupWork(projectId, id, () => deleteBackup(projectId, id)).catch((error: unknown) => {

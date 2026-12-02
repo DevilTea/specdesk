@@ -50,8 +50,11 @@ export type GitCredentialMaterial =
 
 export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
 
-/** 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒、本機的狀態（clone 壞掉、缺執行檔）、其他。 */
-export type GitFailureClass = 'auth' | 'host_key' | 'not_found' | 'network' | 'rejected' | 'local' | 'other'
+/**
+ * 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒（個別 ref）、認證通過但沒有寫入權限的 push 拒絕（`push_denied`，
+ * 只在 push 時判斷，D227）、本機的狀態（clone 壞掉、缺執行檔）、其他。
+ */
+export type GitFailureClass = 'auth' | 'host_key' | 'not_found' | 'network' | 'rejected' | 'push_denied' | 'local' | 'other'
 
 export type GitSessionOptions = Readonly<{
 	/** 允許 `http://`（只給測試）。 */
@@ -161,15 +164,65 @@ export function isLocalConfigurationFailure(stderr: string): boolean {
 	return /unknown error occurred while reading the configuration files|unable to access '[^'\n]{0,4096}': Permission denied|^(?!remote:)[^\n]{0,4096}Permission denied(?!\s*[,(])/imu.test(stderr)
 }
 
-/** 依 git 和 ssh 的錯誤訊息判斷失敗的原因（`LC_ALL=C`）。 */
-export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?: boolean }>): GitFailureClass {
-	const text = result.stderr
+/**
+ * push 時，認證通過、但這份認證沒有寫入權限的拒絕（23 §5 第 2 點、29 §8〔共識：D227〕）。這種拒絕發生在 receive-pack 開始
+ * 之前，所以第一次 push 被拒時「確定沒有落地」（23 §5 第 5 點）；因此只認 git 自己印的、或 SSH 伺服器在連線一開始送回的
+ * 那幾行，不認 receive-pack 開始之後才可能出現的文字（hook 的輸出經過 sideband，git 一律加上 `remote: `；hook 也可能把使用者
+ * 寫的 commit 訊息印出來）。逾時（`timedOut`）時一律不算：程序被砍掉之前 ref 仍可能更新。
+ *
+ * - HTTPS：只看 git 自己那一行的 HTTP 狀態 403（{@link HTTPS_PUSH_DENIED}）。`info/refs?service=git-receive-pack` 被拒時是
+ *   `fatal: unable to access '<url>': The requested URL returned error: 403`，送出 pack 的 POST 被拒時是
+ *   `error: RPC failed; HTTP 403 curl 22 …`（git 2.50、2.51 實測；這兩行的格式從 2.43 到 2.56 沒有變過，錯誤字串來自 curl）。
+ *   GitHub、GitLab 另外用 `remote:` 送回原因（`Permission to <repo> denied to <user>.`、`You are not allowed to push code to
+ *   this project.`），只當說明，不拿來判斷。
+ *   - 假設：403 只在認證已經被接受之後出現。git 先不帶認證送出請求，收到 401 才向認證輔助程式要 token 重送；token 不被接受時
+ *     伺服器再回 401，git 回報 `Authentication failed`，仍然是認證失敗。GitHub、GitLab 對錯的或撤銷的 token 都回 401。
+ *   - 限制：有些主機對錯的認證直接回 403（例如 AWS CodeCommit），在這裡會被當成沒有寫入權限，push 時不進入認證失效；之後的
+ *     fetch 遇到 403 仍然算認證失效（不是 push 時 403 一律是認證失敗）。公開的 repo 讀取不需要認證，fetch 一直成功，這種主機上
+ *     token 失效就只會表現成 push 被拒，不會進入認證失效。GitHub 的 SAML SSO 沒有授權的 token 也是 403。
+ * - SSH 沒有狀態碼，只認連線一開始就被拒（git 在錯誤輸出的最後印出 `fatal: Could not read from remote repository.` 和
+ *   `Please make sure you have the correct access rights` / `and the repository exists.` 兩行，只在 receive-pack 還沒有回應任何
+ *   東西時出現，{@link SSH_INITIAL_CONTACT}。看的是整段輸出的結尾，不要求 `fatal:` 在行首：SSH 伺服器的訊息沒有換行結尾時，
+ *   git 的這句會接在同一行後面。hook 的輸出每一行都帶 `remote: `，偽造不出沒有前綴的最後兩行）、而且 SSH 伺服器送回的是下面這幾種已知寫法之一（{@link SSH_PUSH_DENIED}；
+ *   SSH 金鑰本身被拒是 ssh 印的 `Permission denied (publickey)`，仍然是認證失敗）：GitHub 的唯讀 deploy key（`ERROR: The key you
+ *   are authenticating with has been marked as read only.`）和沒有寫入權限的帳號（`ERROR: Permission to <repo> denied to <user>.`），
+ *   GitLab 的唯讀 deploy key（`This deploy key does not have write access to this project.`）和權限不足的帳號（`You are not
+ *   allowed to push code to this project.`；gitlab-shell 自己在前面加 `remote: `，有時再加 `GitLab: ` 或 `ERROR: `）。保護分支的
+ *   拒絕是 ref 層級的 `[remote rejected]`，前面已經分出去。只認 D119 列的 GitHub、GitLab；其他平台（例如 Bitbucket 的
+ *   `access via a deployment key is read-only`）認不出來，照原本的規則分類（盡力而為）。
+ */
+// 舊版 curl 在狀態碼後面多一個原因（`… returned error: 403 Forbidden`），行首已經錨定，所以結尾只看 `403\b`。
+const HTTPS_PUSH_DENIED = /^(?:fatal: unable to access '[^'\n]{0,4096}': The requested URL returned error: 403\b|error: RPC failed; HTTP 403 )/mu
+const SSH_INITIAL_CONTACT = /fatal: Could not read from remote repository\.\n\nPlease make sure you have the correct access rights\nand the repository exists\.\s*$/u
+const SSH_PUSH_DENIED = /^(?:ERROR: The key you are authenticating with has been marked as read only\.|ERROR: Permission to \S+ denied to |(?:remote: {0,8})?(?:GitLab: )?(?:ERROR: )?(?:You are not allowed to push code to this project\.|This deploy key does not have write access to this project\.))/mu
+
+/**
+ * push 失敗時拿來分類的文字：receive-pack 開始之後，遠端（hook）的輸出經過 sideband，git 加上 `remote: `；這些文字可能是任何
+ * 東西（例如 hook 把 commit 訊息印出來），不能讓它們把連線中斷或逾時的 push 判成認證失敗、找不到 repo 或主機金鑰改變（那樣會清掉
+ * 結果不明的紀錄、標成認證失效，23 §5 第 5 點）。所以 `remote: ` 開頭的行只在連線一開始就被拒（{@link SSH_INITIAL_CONTACT}，
+ * 這時還沒有 receive-pack、不會有 hook，例如 gitlab-shell 用 `remote: ` 送回的拒絕）時才算；HTTPS 的 `remote: ` 是錯誤回應的
+ * 內容，判斷靠 git 自己那一行（`Authentication failed for`、`returned error: 404` 這些），拿掉也不影響。
+ */
+function pushFailureText(stderr: string): string {
+	if (SSH_INITIAL_CONTACT.test(stderr)) return stderr
+	return stderr.split('\n').filter(line => !line.startsWith('remote:')).join('\n')
+}
+
+/**
+ * 依 git 和 ssh 的錯誤訊息判斷失敗的原因（`LC_ALL=C`）。`push` 是 push 的失敗：認證通過、只是沒有寫入權限時回傳 `push_denied`
+ * （D227，{@link HTTPS_PUSH_DENIED}、{@link SSH_PUSH_DENIED}），不算認證失敗；`remote: ` 的行照 {@link pushFailureText} 處理。
+ * 其他操作（fetch、ls-remote）照舊：遇到 403 仍是認證失敗（讀不到這個 repo，D119）。
+ */
+export function classifyGitFailure(result: Readonly<{ stderr: string; timedOut?: boolean }>, options: Readonly<{ push?: boolean }> = {}): GitFailureClass {
 	// 本機的擁有者或權限錯誤（D215）：先判斷，訊息裡其他的字（例如 repo 路徑、`unable to access`）不會讓它被當成別的分類。
-	if (isLocalConfigurationFailure(text)) return 'local'
+	if (isLocalConfigurationFailure(result.stderr)) return 'local'
+	const push = options.push === true
+	const text = push ? pushFailureText(result.stderr) : result.stderr
 	if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key is known for|No [A-Z0-9]+ host key is known/iu.test(text)) return 'host_key'
 	// 個別 ref 被遠端拒絕（`! [remote rejected]`、`! [rejected]`）表示已經通過認證、連上 receive-pack：分支保護、pre-receive hook
 	// 或 non-fast-forward，不是認證失敗，即使平台的訊息裡有「not allowed to push」這類字眼（例如 GitLab 的保護分支，P0-13）。
 	if (/^\s*! \[(?:remote )?rejected\]/mu.test(text)) return 'rejected'
+	if (push && result.timedOut !== true && (HTTPS_PUSH_DENIED.test(text) || (SSH_INITIAL_CONTACT.test(text) && SSH_PUSH_DENIED.test(text)))) return 'push_denied'
 	if (/Permission denied \(|Authentication failed|HTTP Basic: Access denied|could not read (?:Username|Password)|terminal prompts disabled|returned error: 40[13]\b|Invalid username or (?:password|token)|Write access to repository not granted|Permission to \S+ denied|You are not allowed to (?:push|download)|access denied|Bad credentials|invalid credentials|The provided password or token is incorrect|marked as read only|does not have write access/iu.test(text)) return 'auth'
 	// 本機的狀態（clone 的 `.git` 或 `origin` 不見、找不到 ssh 執行檔）不是遠端找不到 repo，不能算認證失效。
 	if (/not a git repository \(or any|'origin' does not appear to be a git repository|cannot run \S+: No such file|: command not found|: \d+: [^\s:]+: not found|unable to (?:create|write|open) |could not (?:create|lock) /imu.test(text)) return 'local'

@@ -16,9 +16,15 @@ export type GitHttpServer = Readonly<{
 	setToken(token: string): void
 	/**
 	 * 拒絕 push（P0-13）：之後帶了正確 token 的 receive-pack 請求回 HTTP 403 和這段訊息，像 GitHub 對沒有寫入權限的 token（在
-	 * receive-pack 之前、通過 Basic 認證之後）。undefined 恢復。
+	 * receive-pack 之前、通過 Basic 認證之後，D227）。`status: 401` 改回 401（只有 push 時 token 不被接受，例如剛好在 push 前被撤銷；
+	 * git 回報 `Authentication failed`）。`stage: 'post'` 只拒絕送 pack 的 POST（`info/refs` 照常回應），git 回報 `RPC failed; HTTP 403`。
+	 * undefined 恢復。
 	 */
-	setPushDenied(message: string | undefined): void
+	setPushDenied(message: string | undefined, options?: Readonly<{ status?: 401 | 403; stage?: 'any' | 'post' }>): void
+	/** 收到的、帶了正確 token 的 receive-pack 請求數（`info/refs?service=git-receive-pack` 和 POST 都算），測試用來確認有沒有重試。 */
+	readonly receivePackRequests: () => number
+	/** 每個 receive-pack 請求收到的時間（`Date.now()`），測試用來看重試的間隔。 */
+	readonly receivePackTimes: () => readonly number[]
 	/** 下一個帶了認證的請求先停住，直到呼叫回傳的函式（測試讓 fetch 停在半路）。 */
 	holdNext(): () => void
 	/** 收到的 Basic 認證（帳號、密碼）。 */
@@ -44,7 +50,8 @@ export async function startRedirectServer(target: string): Promise<Readonly<{ ur
 
 export async function startGitHttpServer(bareRepository: string, options: Readonly<{ token: string; username?: string; renamedFrom?: string }>): Promise<GitHttpServer> {
 	let token = options.token
-	let pushDenied: string | undefined
+	let pushDenied: Readonly<{ message: string; status: 401 | 403; stage: 'any' | 'post' }> | undefined
+	const receivePackTimes: number[] = []
 	const requests: { username: string | undefined; password: string | undefined; path: string }[] = []
 	const projectRoot = dirname(bareRepository)
 	const repositoryName = bareRepository.slice(projectRoot.length + 1)
@@ -85,9 +92,12 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 			response.end('unauthorized')
 			return
 		}
-		if (pushDenied !== undefined && (url.pathname.endsWith('/git-receive-pack') || url.searchParams.get('service') === 'git-receive-pack')) {
-			response.writeHead(403, { 'Content-Type': 'text/plain' })
-			response.end(`${pushDenied}\n`)
+		const post = url.pathname.endsWith('/git-receive-pack')
+		const receivePack = post || url.searchParams.get('service') === 'git-receive-pack'
+		if (receivePack) receivePackTimes.push(Date.now())
+		if (pushDenied !== undefined && receivePack && (pushDenied.stage !== 'post' || post)) {
+			response.writeHead(pushDenied.status, { 'Content-Type': 'text/plain', ...(pushDenied.status === 401 ? { 'WWW-Authenticate': 'Basic realm="test"' } : {}) })
+			response.end(`${pushDenied.message}\n`)
 			return
 		}
 		const env: Record<string, string> = {
@@ -145,7 +155,11 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 		url: `http://127.0.0.1:${port}/${repositoryName}`,
 		renamedUrl: options.renamedFrom === undefined ? undefined : `http://127.0.0.1:${port}/${options.renamedFrom}`,
 		setToken(next: string) { token = next },
-		setPushDenied(message: string | undefined) { pushDenied = message },
+		setPushDenied(message: string | undefined, denial: Readonly<{ status?: 401 | 403; stage?: 'any' | 'post' }> = {}) {
+			pushDenied = message === undefined ? undefined : { message, status: denial.status ?? 403, stage: denial.stage ?? 'any' }
+		},
+		receivePackRequests: () => receivePackTimes.length,
+		receivePackTimes: () => [...receivePackTimes],
 		holdNext() {
 			let release!: () => void
 			hold = new Promise<void>((resolve) => { release = resolve })

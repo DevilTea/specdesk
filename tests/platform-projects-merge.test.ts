@@ -39,6 +39,7 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository, type G0Project } from './support/g0'
 import { startGitHttpServer, type GitHttpServer } from './support/git-http-server'
+import { startSshServer, type SshServer } from './support/ssh-server'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { deferred } from './support/storage-project'
 import { renameTestNote, TEST_NOTES, writeTestNote } from './support/test-resource'
@@ -54,7 +55,8 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // - D86、D128、D129、22 §4.1：squash 成一個 commit，trailer 記錄寫入的人、核准人（`for -`）、執行 merge 的人和變更集 ID；
 //   Git 的 author 和 committer 是 bot 的身分（23 §2 第 4 點）。
 // - D182：merge 期間持有變更集的寫入鎖；22 §1.2、§2：Agent token 不能 merge，個人 token 可以（`via personal-token`）。
-// - D206：「退回」記進操作紀錄；D202：push 因為認證失敗時進入認證失效；D185：封存先停止接受新的 merge、等佇列清空。
+// - D206：「退回」記進操作紀錄；D202：push 因為認證失敗時進入認證失效；D227：認證通過、只是沒有寫入權限的 push 拒絕（HTTPS 的
+//   403、唯讀的 deploy key）是權限造成的拒絕，不重試、不進入認證失效；D185：封存先停止接受新的 merge、等佇列清空。
 // - 29 §8、D181：初始化變更集 merge 之後，未初始化的專案進入正常。
 // 遠端都是本機的 bare repo，分支保護用 bare repo 的 pre-receive hook 模擬。SQLite 和 PostgreSQL 跑同一份。
 
@@ -212,7 +214,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 	 * 走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、Workspace 設定、核准、merge、定期 fetch 和封存流程。fetch 之後的
 	 * 順序和 runtime 一樣：merge 的復原 → Workspace 設定 → 變更集的同步。
 	 */
-	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; merge?: Partial<MergeServiceOptions>; hooks?: ProjectLifecycleHooks; onLockRequest?: (changeSetId: string) => void; onFetchNow?: () => void; http?: boolean; onFetchedGate?: () => Promise<void> }> = {}) {
+	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<unknown>; merge?: Partial<MergeServiceOptions>; hooks?: ProjectLifecycleHooks; onLockRequest?: (changeSetId: string) => void; onFetchNow?: () => void; http?: boolean; ssh?: Readonly<{ server: SshServer; authorize: (publicKey: string) => Promise<void> }>; onFetchedGate?: () => Promise<void> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -232,6 +234,19 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			const g0Setup = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home, writeGate: createProjectWriteGate(), git: { allowInsecureHttp: true } })
 			await g0Setup.configure(created.project.id, { remoteUrl: server.url }, CLI)
 			await g0Setup.setCredential(created.project.id, { kind: 'https_token', token, username: 'x-access-token' }, CLI)
+			await g0Setup.verify(created.project.id, CLI)
+			await g0Setup.complete(created.project.id, CLI)
+			const clone = projectDataLayout(home, created.project.id).clone
+			g0 = { projectId: created.project.id, slug, clone, workspaceRoot: join(clone, '.specdesk'), remote, adminAccountId: admin.accountId }
+		}
+		else if (options.ssh) {
+			// `ssh`：遠端走本機的 sshd，用服務產生的 SSH 金鑰（像 GitHub、GitLab 的 deploy key）；`authorize` 決定 authorized_keys 那一行。
+			const slug = `m-${randomBytes(4).toString('hex')}`
+			const created = await projects.createProject({ name: slug, slug, assignments: [{ accountId: admin.accountId, templates: ['project-admin', 'project-settings'] }] }, CLI)
+			const g0Setup = createProjectSetup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home, writeGate: createProjectWriteGate() })
+			await g0Setup.configure(created.project.id, { remoteUrl: options.ssh.server.urlFor(remote.path), knownHosts: options.ssh.server.knownHosts }, CLI)
+			const { credential } = await g0Setup.setCredential(created.project.id, { kind: 'ssh_generate' }, CLI)
+			await options.ssh.authorize(credential.publicKey!)
 			await g0Setup.verify(created.project.id, CLI)
 			await g0Setup.complete(created.project.id, CLI)
 			const clone = projectDataLayout(home, created.project.id).clone
@@ -594,14 +609,98 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'push_rejected', failure: 'rejected' } })
 	}, GIT_HEAVY_MS)
 
-	it('marks the project credentials-failed when the host refuses the push for credentials, like GitHub\'s HTTP 403 (D119, D202)', async () => {
+	it('treats a push the host refuses for lack of write permission, like GitHub\'s HTTP 403, as a permission refusal: not retried, and the credentials stay valid (D227, D183)', async () => {
 		const h = await harness({ http: true })
 		const before = remoteHead(h.remote)
-		// 備份關掉：這裡要看 merge 自己的 push 被拒絕（備份的 push 也會把專案標成認證失效）。
+		// 備份關掉：這裡要看 merge 自己的 push 被拒絕（備份的 push 另外測）。
 		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
 		const changeSet = await approvedChangeSet(h)
-		// GitHub 對沒有寫入權限的 token：receive-pack 之前回 HTTP 403。
+		// GitHub 對沒有寫入權限的 token：通過 Basic 認證之後、receive-pack 之前回 HTTP 403。
 		h.http!.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+		const requests = h.http!.receivePackRequests()
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(error).toMatchObject({ code: 'merge.push_rejected', failure: 'push_denied' })
+		expect(error.message).toContain('D227')
+		// 不重試：只有一次 push（`info/refs?service=git-receive-pack` 被拒，沒有送出 pack）。
+		expect(h.http!.receivePackRequests() - requests).toBe(1)
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(remoteHead(h.remote)).toBe(before)
+		// 第一次 push 被明確拒絕：確定沒有落地，紀錄清掉（23 §5 第 5 點）。
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'push_rejected', failure: 'push_denied' } })
+		// 平台在送出 pack 的 POST 才拒絕（`RPC failed; HTTP 403`）也一樣。
+		h.http!.setPushDenied('Permission to team/spec.git denied to specdesk-bot.', { stage: 'post' })
+		expect(await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))).toMatchObject({ code: 'merge.push_rejected', failure: 'push_denied' })
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		// 專案沒有暫停：補上寫入權限之後直接 merge，不必更新認證。
+		h.http!.setPushDenied(undefined)
+		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
+		expect(merged).toMatchObject({ changeSet: { state: 'merged' } })
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([merged.commit])
+	}, GIT_HEAVY_MS)
+
+	it('refuses a first push the host denies for lack of write permission even while the target moved, without retrying (D227, D183)', async () => {
+		const state: { remote?: BareRepository; http?: GitHttpServer; armed: boolean } = { armed: false }
+		const h = await harness({ http: true, merge: { beforePush: async () => {
+			if (!state.armed || !state.remote) return
+			state.armed = false
+			// 這次 push 之前有人推了程式碼，目標分支前進；token 同時只剩讀取權限。
+			pushToRemote(state.remote, workTree => writeFileSync(join(workTree, `code-${randomBytes(2).toString('hex')}.txt`), 'code\n'))
+			state.http!.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+		} } })
+		state.remote = h.remote
+		state.http = h.http
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		const requests = h.http!.receivePackRequests()
+		state.armed = true
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(error).toMatchObject({ code: 'merge.push_rejected', failure: 'push_denied' })
+		// 不重試（不會因為目標分支前進就重新 fetch、再推一次）。
+		expect(h.http!.receivePackRequests() - requests).toBe(1)
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([])
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+	}, GIT_HEAVY_MS)
+
+	it('does not let text a hook prints decide the outcome when the push breaks off: the result stays unknown and the credentials valid (23 §5 item 5, D227)', async () => {
+		const h = await harness()
+		const before = remoteHead(h.remote)
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		// hook 印出像 git 自己的 403、認證失敗、找不到 repo 的文字（例如照抄 commit 訊息），接著連線中斷（receive-pack 被砍掉），
+		// 沒有任何 ref 的結果。這些文字經過 sideband，git 加上 `remote: `，不能拿來判斷。
+		const hook = join(h.remote.path, 'hooks', 'pre-receive')
+		await writeFile(hook, [
+			'#!/bin/sh',
+			'echo "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403" >&2',
+			'echo "fatal: unable to access \'https://example.invalid/x.git/\': The requested URL returned error: 403" >&2',
+			'echo "ERROR: The key you are authenticating with has been marked as read only." >&2',
+			'echo "fatal: Authentication failed for \'https://example.invalid/x.git/\'" >&2',
+			'echo "ERROR: Repository not found." >&2',
+			'sleep 1',
+			'kill -9 $PPID',
+			'sleep 5',
+			'',
+		].join('\n'))
+		await chmod(hook, 0o755)
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		await rm(hook, { force: true })
+		expect(error).toMatchObject({ code: 'merge.result_unknown' })
+		expect((error as MergeError).failure).not.toMatch(/^(?:push_denied|auth|not_found|host_key)$/u)
+		expect((await store.get(h.projectId, changeSet.id))!.mergePending).not.toBeNull()
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(remoteHead(h.remote)).toBe(before)
+	}, GIT_HEAVY_MS)
+
+	it('still marks the project credentials-failed when the host does not accept the token at the push, HTTP 401 (D119, D202)', async () => {
+		const h = await harness({ http: true })
+		const before = remoteHead(h.remote)
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		// token 在 merge 前的 fetch 和 push 之間失效：push 時 401，git 回報 `Authentication failed`。
+		h.http!.setPushDenied('Invalid username or token. Password authentication is not supported for Git operations.', { status: 401 })
 		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
 		expect(error).toMatchObject({ code: 'project.credentials_invalid' })
 		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(true)
@@ -610,6 +709,75 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'credentials', failure: 'auth' } })
 		// 認證失效時 merge 暫停（29 §8）。
 		expect(await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ code: 'project.credentials_invalid' })
+	}, GIT_HEAVY_MS)
+
+	it('keeps the recorded merge when pushing it again is refused for lack of write permission: the earlier push may still land (23 §5 item 5, D227)', async () => {
+		const crash = { before: true }
+		const h = await harness({ http: true, merge: { afterRecordPending: async () => {
+			if (crash.before) throw new Error('simulated crash before the push')
+		} } })
+		const before = remoteHead(h.remote)
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		await expect(h.merges.merge(h.projectId, changeSet.id, h.admin)).rejects.toThrow('simulated crash')
+		const pending = (await store.get(h.projectId, changeSet.id))!.mergePending
+		expect(pending).not.toBeNull()
+		// 重推被拒：只代表這一次沒有成功，紀錄留著，結果不明；專案的認證沒有失效。
+		crash.before = false
+		h.http!.setPushDenied('Permission to team/spec.git denied to specdesk-bot.')
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(error).toMatchObject({ code: 'merge.result_unknown', failure: 'push_denied' })
+		expect(error.message).toContain('refused pushing the merge to main again')
+		// 結果不明之外也給設定指引（D227）。
+		expect(error.message).toContain('D227')
+		expect((await store.get(h.projectId, changeSet.id))!.mergePending).toMatchObject({ commit: pending!.commit })
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(remoteHead(h.remote)).toBe(before)
+		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_unconfirmed')).toMatchObject({ details: { failure: 'push_denied', repushed: true } })
+		// 寫入權限補上之後再按一次：推同一個 commit。
+		h.http!.setPushDenied(undefined)
+		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
+		expect(merged.commit).toBe(pending!.commit)
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([pending!.commit])
+	}, GIT_HEAVY_MS)
+
+	it('treats a read-only deploy key over SSH as a permission refusal, not as failed credentials (D227)', async (context) => {
+		const server = await startSshServer()
+		if (!server) {
+			context.skip()
+			return
+		}
+		cleanups.push(() => server.close())
+		// 像 GitHub 的唯讀 deploy key：SSH 認證通過，平台在 receive-pack 之前拒絕（authorized_keys 的 forced command 模擬）；`readOnly`
+		// 存在之前照常服務（G0 的寫入測試要推得上去）。
+		const gateDirectory = await makeDirectoryOutsideGit('specdesk-ssh-gate-')
+		cleanups.push(() => rm(gateDirectory, { recursive: true, force: true }))
+		const readOnly = join(gateDirectory, 'read-only')
+		const gate = join(gateDirectory, 'gate.sh')
+		await writeFile(gate, [
+			'#!/bin/sh',
+			'case "$SSH_ORIGINAL_COMMAND" in',
+			`  git-receive-pack*) if [ -e '${readOnly}' ]; then echo 'ERROR: The key you are authenticating with has been marked as read only.' >&2; exit 1; fi ;;`,
+			'esac',
+			'exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"',
+			'',
+		].join('\n'))
+		await chmod(gate, 0o755)
+		const h = await harness({ ssh: { server, authorize: publicKey => server.authorize(`command="${gate}" ${publicKey.trim()}`) } })
+		const before = remoteHead(h.remote)
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		await writeFile(readOnly, '')
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(error).toMatchObject({ code: 'merge.push_rejected', failure: 'push_denied' })
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(remoteHead(h.remote)).toBe(before)
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		// 金鑰本身被拿掉（`Permission denied (publickey)`）才是認證失敗（D119）：merge 前的 fetch 就把專案標成認證失效。
+		await rm(readOnly)
+		await server.authorize('')
+		expect(await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))).toMatchObject({ code: 'project.credentials_invalid' })
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(true)
 	}, GIT_HEAVY_MS)
 
 	it('a crash after recording the merge but before the push never merges: the change set refuses changes while the target is still the base, and merging again pushes the same commit once (acceptance; 23 §5 item 5, D182, D183)', async () => {

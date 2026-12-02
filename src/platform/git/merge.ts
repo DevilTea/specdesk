@@ -39,7 +39,7 @@ export async function createSquashCommit(session: GitSession, cwd: string, input
 export async function pushToBranch(session: GitSession, cwd: string, target: RemoteTarget, commit: string, branch: string, expected: string): Promise<Readonly<{ ok: true }> | GitFailure> {
 	const ref = `refs/heads/${branch}`
 	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${ref}:${expected}`, '--', target.url, `${commit}:${ref}`], { cwd })
-	return result.ok ? { ok: true } : failureOf(result)
+	return result.ok ? { ok: true } : failureOf(result, { push: true })
 }
 
 /** 遠端分支現在指到的 commit（`ls-remote`）；分支不存在時 `commit` 是 null。連線或認證失敗時回傳失敗。 */

@@ -98,6 +98,11 @@ export type ProjectSetupOptions = Readonly<{
 	allowLocalRemotes?: boolean
 	/** 認證失效解除之後（恢復定期 fetch，`fetcher.ts`）。 */
 	onCredentialsRecovered?: (projectId: string) => void | Promise<void>
+	/**
+	 * 連線設定存檔（包括備份開關）或連線驗證通過之後：備份因為沒有寫入權限被拒（D227）的退避重來
+	 * （`ChangeSetService.resetBackupBackoff`）。換了認證一定要重新驗證才會用到，所以驗證通過涵蓋換認證。
+	 */
+	onRepositoryChanged?: (projectId: string) => void | Promise<void>
 	/** 隔離 git 的選項；`allowInsecureHttp` 只給測試。暫存目錄預設是資料目錄裡的 `tmp/`。 */
 	git?: GitSessionOptions
 	cloneTimeoutMs?: number
@@ -122,11 +127,9 @@ const CLONE_TIMEOUT_MS = 600_000
 /** 連線失敗時給人的說明，依失敗的分類。 */
 export function connectionMessage(step: 'read' | 'write', failure: GitFailureClass): string {
 	if (failure === 'host_key') return 'The SSH host key of the Git host is not trusted or has changed: scan the host keys and confirm the fingerprints the Git host publishes (or paste its known_hosts lines), then verify again.'
-	if (failure === 'auth') {
-		return step === 'read'
-			? 'The Git host refused the credential: check that the public key is registered (for example as a deploy key) or that the token is valid and has access to this repository.'
-			: 'The credential can read this repository but not push to it: give the deploy key write access, or use a token that can push.'
-	}
+	// 寫入測試的 push 被拒、認證本身沒有問題（D227，`push_denied`）：讀得到、推不上去。
+	if (failure === 'push_denied') return 'The credential can read this repository but not push to it: give the deploy key write access, or use a token that can push.'
+	if (failure === 'auth') return 'The Git host refused the credential: check that the public key is registered (for example as a deploy key) or that the token is valid and has access to this repository.'
 	if (failure === 'not_found') return 'The repository was not found, or the credential has no access to it: check the remote URL and the credential\'s access.'
 	if (failure === 'network') return 'Could not reach the Git host: check the remote URL, the network and the port (SSH usually uses 22, HTTPS 443).'
 	if (failure === 'rejected') return 'The Git host refused the test push (both refs/specdesk/setup-check and a temporary specdesk/setup-check-… branch): allow the credential to push to this repository.'
@@ -347,6 +350,7 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 					throw new RepositoryError('repository.locked', LOCKED_MESSAGE)
 				await (await options.repositories()).saveRepository(project.id, changes, actor)
 			})
+			await options.onRepositoryChanged?.(project.id)
 			return viewOf(project.id)
 		})
 	}
@@ -453,6 +457,7 @@ export function createProjectSetup(options: ProjectSetupOptions): ProjectSetup {
 				return (await options.projects()).setCredentialsFailed(project.id, false, actor)
 			})
 			if (credentialsRecovered) await options.onCredentialsRecovered?.(project.id)
+			await options.onRepositoryChanged?.(project.id)
 			return {
 				project: current,
 				defaultBranch: checked.detected,

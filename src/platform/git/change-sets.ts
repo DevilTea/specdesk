@@ -302,7 +302,7 @@ export type PushFailure = GitFailure & Readonly<{ diverged: boolean }>
 export async function pushRef(session: GitSession, cwd: string, target: RemoteTarget, commit: string, remoteRef: string): Promise<Readonly<{ ok: true }> | PushFailure> {
 	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', '--', target.url, `${commit}:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
-	return { ...failureOf(result), diverged: /non-fast-forward|\(fetch first\)|\(stale info\)|Updates were rejected because/iu.test(result.stderr) }
+	return { ...failureOf(result, { push: true }), diverged: /non-fast-forward|\(fetch first\)|\(stale info\)|Updates were rejected because/iu.test(result.stderr) }
 }
 
 /**
@@ -313,7 +313,7 @@ export async function pushRef(session: GitSession, cwd: string, target: RemoteTa
 export async function overwriteRemoteRef(session: GitSession, cwd: string, target: RemoteTarget, commit: string, remoteRef: string, expected: string | null): Promise<Readonly<{ ok: true }> | PushFailure> {
 	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${remoteRef}:${expected ?? ''}`, '--', target.url, `${commit}:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
-	return { ...failureOf(result), diverged: /stale info|non-fast-forward|\(fetch first\)/iu.test(result.stderr) }
+	return { ...failureOf(result, { push: true }), diverged: /stale info|non-fast-forward|\(fetch first\)/iu.test(result.stderr) }
 }
 
 /**
@@ -324,7 +324,7 @@ export async function deleteRemoteRef(session: GitSession, cwd: string, target: 
 	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${remoteRef}:${expected}`, '--', target.url, `:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
 	if (/remote ref does not exist|unable to delete '[^']*': remote ref does not exist/iu.test(result.stderr)) return { ok: true }
-	return { ...failureOf(result), diverged: /stale info|non-fast-forward/iu.test(result.stderr) }
+	return { ...failureOf(result, { push: true }), diverged: /stale info|non-fast-forward/iu.test(result.stderr) }
 }
 
 /** 一個 commit 的 parent。 */
