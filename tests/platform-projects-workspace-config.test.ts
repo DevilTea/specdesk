@@ -328,6 +328,67 @@ describe.each(TEST_DATABASE_KINDS)('Workspace configuration on %s', { timeout: H
 		expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, h.admin))).toMatchObject({ code: 'project.archived' })
 	})
 
+	// D230（23 §4 第 1 點）：寫入衝突中的資源一律要帶目標分支版本的 expectedRevision；沒帶或帶我方的舊 revision 都拒絕，回傳衝突的
+	// 診斷。worktree 裡就是目標分支的版本，所以「目標版本的 revision」是在變更集裡讀到的 revision。
+	it('refuses a write to conflicted settings without the target version\'s expectedRevision or with the change set\'s old one, whatever the op; the target revision resolves it (D230, 23 §4)', async () => {
+		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
+		const opened = await h.changeSets.open(h.projectId, { title: '衝突' }, h.admin)
+		const ours = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '我方' }, h.admin)
+		// 有人直接在目標分支改了同一個資源，內容不同：同步之後是衝突。
+		await pushToRemote(h.remote, workTree => writeWorkspace(workTree, currentManifest({ personalTokenElevatedPermissions: 'deny' })))
+		await h.fetcher.fetchNow(h.projectId)
+		const conflicted = await h.changeSets.get(h.projectId, opened.id, h.admin)
+		expect(conflicted.conflicts).toEqual([{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }])
+		const target = await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)
+		expect(target).toMatchObject({ state: 'valid', settings: { personalTokenElevatedPermissions: 'deny' } })
+		expect(target.state === 'valid' && target.revision).not.toBe(ours.revision)
+		const worktreeBefore = git(join(h.layout.worktrees, opened.id), 'show', 'HEAD:.specdesk/workspace.json')
+		const attempts: readonly (readonly [Parameters<WorkspaceSettingsService['configure']>[2], Readonly<{ expectedRevision?: string }>])[] = [
+			[{ op: 'add_partition', name: '沒帶' }, {}],
+			[{ op: 'add_partition', name: '我方的舊 revision' }, { expectedRevision: ours.revision }],
+			[{ op: 'enable_module', module: 'ui' }, {}],
+			[{ op: 'update', approvals: { allowSelfApproval: false } }, { expectedRevision: ours.revision }],
+			[{ op: 'replace', settings: currentManifest() }, {}],
+			[{ op: 'initialize' }, {}],
+		]
+		for (const [change, options] of attempts) {
+			const refused = await refusal(h.settings.configure(h.projectId, opened.id, change, h.admin, options))
+			expect(refused, JSON.stringify(change)).toMatchObject({ code: 'workspace.revision_conflict', message: expect.stringContaining('target') })
+		}
+		// 拒絕的寫入什麼都不留：寫入序號、衝突和 worktree 都不變。
+		expect(await h.changeSets.get(h.projectId, opened.id, h.admin)).toMatchObject({ writeSequence: conflicted.writeSequence, headCommit: conflicted.headCommit, conflicts: [{ path: 'workspace.json' }] })
+		expect(git(join(h.layout.worktrees, opened.id), 'show', 'HEAD:.specdesk/workspace.json')).toBe(worktreeBefore)
+		expect(git(join(h.layout.worktrees, opened.id), 'status', '--porcelain').trim()).toBe('')
+		// 以目標分支的版本為基礎（帶它的 revision）就能寫，解決衝突、算一次寫入。
+		const resolved = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '我方' }, h.admin, { expectedRevision: target.state === 'valid' ? target.revision : '' })
+		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] }, settings: { personalTokenElevatedPermissions: 'deny' } })
+		// 解決之後回到一般的規則：expectedRevision 可以不帶。
+		expect(await h.settings.configure(h.projectId, opened.id, { op: 'enable_module', module: 'ui' }, h.admin)).toMatchObject({ written: true, changeSet: { conflicts: [] } })
+	})
+
+	it('refuses to write settings the target branch deleted while they are conflicted; taking the target version first, then initializing, recreates them (D230, 23 §4 item 2)', async () => {
+		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
+		const opened = await h.changeSets.open(h.projectId, { title: '目標刪掉了' }, h.admin)
+		const ours = await h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: '我方' }, h.admin)
+		await pushToRemote(h.remote, async (workTree) => {
+			await rm(join(workTree, '.specdesk'), { recursive: true, force: true })
+			await writeFile(join(workTree, 'notes.md'), 'x')
+		})
+		await h.fetcher.fetchNow(h.projectId)
+		const conflicted = await h.changeSets.get(h.projectId, opened.id, h.admin)
+		expect(conflicted.conflicts).toEqual([{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }])
+		expect(await h.settings.readInChangeSet(h.projectId, opened.id, h.admin)).toMatchObject({ state: 'absent' })
+		// 目標分支上沒有這個資源，就沒有目標版本的 revision 可以帶：不論帶什麼都拒絕。
+		for (const options of [{}, { expectedRevision: ours.revision }]) {
+			expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin, options))).toMatchObject({ code: 'workspace.revision_conflict', message: expect.stringContaining('accept_target_version') })
+			expect(await refusal(h.settings.configure(h.projectId, opened.id, { op: 'add_partition', name: 'x' }, h.admin, options))).toMatchObject({ code: 'workspace.revision_conflict' })
+		}
+		expect(await h.changeSets.get(h.projectId, opened.id, h.admin)).toMatchObject({ writeSequence: conflicted.writeSequence, conflicts: [{ path: 'workspace.json' }] })
+		// 採用目標的版本是另一個明確的解決方式（照舊）；之後照一般的寫入重新建立。
+		expect(await h.changeSets.acceptTarget(h.projectId, opened.id, { path: 'workspace.json' }, h.admin)).toMatchObject({ conflicts: [] })
+		expect(await h.settings.configure(h.projectId, opened.id, { op: 'initialize' }, h.admin)).toMatchObject({ written: true, changeSet: { conflicts: [] } })
+	})
+
 	it('reads the settings that are merged on a branch, not a change set\'s unmerged edits; project-wide ones from the default branch, its override first (D166)', async () => {
 		const h = await harness({ prepare: workTree => writeWorkspace(workTree, currentManifest()) })
 		expect((await projects.projectState(h.projectId))?.phase).toBe('ready')

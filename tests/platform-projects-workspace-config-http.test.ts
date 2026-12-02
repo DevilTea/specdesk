@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import signInRoute from '../server/api/auth/sign-in.post'
 import tokensPostRoute from '../server/api/projects/[slug]/tokens.post'
 import changeSetsPostRoute from '../server/api/projects/[slug]/change-sets.post'
+import changeSetGetRoute from '../server/api/projects/[slug]/change-sets/[changeSetId].get'
 import changeSetWorkspaceRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/workspace.get'
 import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
 import changeSetWorkspacePostRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/workspace.post'
@@ -38,6 +39,7 @@ let origin: string
 let database: TestDatabaseTarget
 let g0: G0Project
 let adminHeaders: Record<string, string>
+let adminId: string
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>
@@ -57,6 +59,7 @@ beforeAll(async () => {
 	setPlatformConfig(loadPlatformConfig({ ...process.env, SPECDESK_HOME: database.home }))
 	await startPlatformDatabase(database.config)
 	const admin = await createPasswordAccount({ admin: false, accounts: await getAccountService() })
+	adminId = admin.id
 	const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
 	// 未初始化的專案：repo 裡只有 README。
 	g0 = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeFile(join(workTree, 'README.md'), '# spec\n') })
@@ -68,6 +71,7 @@ beforeAll(async () => {
 	router.post('/api/auth/sign-in', signInRoute)
 	router.post('/api/projects/:slug/tokens', tokensPostRoute)
 	router.post('/api/projects/:slug/change-sets', changeSetsPostRoute)
+	router.get('/api/projects/:slug/change-sets/:changeSetId', changeSetGetRoute)
 	router.get('/api/projects/:slug/change-sets/:changeSetId/workspace', changeSetWorkspaceRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
 	router.post('/api/projects/:slug/change-sets/:changeSetId/workspace', changeSetWorkspacePostRoute)
@@ -181,6 +185,52 @@ describe('Workspace settings over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_M
 		await getServerRuntime().fetcher.fetchNow(g0.projectId)
 		expect(await permissions()).toEqual(['config.write'])
 	})
+
+	it('refuses a write to conflicted settings without the target version\'s expectedRevision, or with the change set\'s old one (D230, 23 §4)', async () => {
+		// 自己的專案（main 上已經有 Workspace）：不依賴前面的測試，也不改動共用的 g0。
+		const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
+		const project = await createG0Project(services, { adminAccountId: adminId, prepare: async (workTree) => {
+			await mkdir(join(workTree, '.specdesk'), { recursive: true })
+			await writeFile(join(workTree, '.specdesk', 'workspace.json'), resourceJsonBytes(currentManifest()))
+		} })
+		try {
+			await getServerRuntime().fetcher.fetchNow(project.projectId)
+			await conflictedSettingsOverHttp(project)
+		}
+		finally { await project.remote.dispose() }
+	})
+
+	async function conflictedSettingsOverHttp(project: G0Project): Promise<void> {
+		const base = `/api/projects/${project.slug}`
+		const opened = await call('POST', `${base}/change-sets`, adminHeaders, { title: 'D230 衝突' })
+		expect(opened.status, JSON.stringify(opened.body)).toBe(201)
+		const id = opened.body.changeSet.id as string
+		const ours = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'add_partition', name: '我方' } })
+		expect(ours.status, JSON.stringify(ours.body)).toBe(200)
+		// 有人直接在目標分支改了同一個資源，內容不同。
+		const work = project.remote.workTree
+		git(work, 'fetch', '-q', 'origin')
+		git(work, 'reset', '-q', '--hard', 'origin/main')
+		const merged = JSON.parse(git(work, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>
+		await writeFile(join(work, '.specdesk', 'workspace.json'), resourceJsonBytes({ ...merged, modules: ['api'] }))
+		git(work, 'commit', '-q', '-am', 'edit on the target branch')
+		git(work, 'push', '-q', 'origin', 'main')
+		await getServerRuntime().fetcher.fetchNow(project.projectId)
+		const changeSet = async () => (await call('GET', `${base}/change-sets/${id}`, adminHeaders)).body.changeSet
+		expect((await changeSet()).conflicts).toEqual([{ path: 'workspace.json', kind: 'workspace', key: 'workspace' }])
+		// 沒帶、或帶我方的舊 revision：409，回傳衝突的診斷。
+		for (const extra of [{}, { expectedRevision: ours.body.revision }]) {
+			const refused = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'ui' }, ...extra })
+			expect(refused, JSON.stringify(extra)).toMatchObject({ status: 409, body: { code: 'workspace.revision_conflict' } })
+		}
+		expect(await changeSet()).toMatchObject({ writeSequence: 1, conflicts: [{ path: 'workspace.json' }] })
+		// 讀目標分支的版本、帶它的 revision：解決衝突。
+		const target = await call('GET', `${base}/change-sets/${id}/workspace`, adminHeaders)
+		expect(target.body.workspace).toMatchObject({ state: 'valid', settings: { modules: ['api'] } })
+		const resolved = await call('POST', `${base}/change-sets/${id}/workspace`, adminHeaders, { change: { op: 'enable_module', module: 'ui' }, expectedRevision: target.body.workspace.revision })
+		expect(resolved).toMatchObject({ status: 200, body: { written: true, changeSet: { writeSequence: 2, conflicts: [] }, settings: { modules: expect.arrayContaining(['api', 'ui']) } } })
+		expect((await call('POST', `${base}/change-sets/${id}/abandon`, adminHeaders, {})).status).toBe(200)
+	}
 
 	it('serves config.read while the credentials have failed and while the project is archived (29 §8, D197)', async () => {
 		const projects = await getProjectService()

@@ -290,8 +290,14 @@ export type WriteRequest<T> = Readonly<{
 	/** 這次預計寫到的分類（D130），用來提早拒絕；最後照實際寫到的資源判斷權限和記錄作者。 */
 	categories: readonly string[]
 	/** 在變更集的 worktree 用儲存引擎寫入。丟出錯誤時整個寫入不算：worktree 還原、不 commit、不記寫入者。 */
-	run: (engine: FileNativePersistence) => Promise<T>
+	run: (engine: FileNativePersistence, context: WriteContext) => Promise<T>
 }>
+
+/**
+ * 寫入當下變更集的狀態，在變更集的鎖裡讀，寫入期間不會改變。`conflicts` 是還沒解決的衝突資源：寫入衝突中的資源一律要帶
+ * 目標分支版本的 `expectedRevision`（D230，23 §4 第 1 點），由各個寫入的入口照這份清單檢查。
+ */
+export type WriteContext = Readonly<{ conflicts: readonly Readonly<{ path: string; kind: string; key: string }>[] }>
 
 export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView }>
 
@@ -1410,13 +1416,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const store = await options.changeSets()
 			return options.gitLock.shared(project.id, async () => {
 				const record = await assertWritable(project.id, id, engine)
+				const context: WriteContext = { conflicts: (await store.conflicts(id)).map(conflict => ({ path: conflict.path, kind: conflict.kind, key: conflict.key })) }
 				const declaredInserted = await store.recordAuthors(id, who.identity, declared, true)
 				const changes: CommittedResourceChange[] = []
 				const stop = engine.onCanonicalCommit(committed => changes.push(...committed))
 				let result: T
 				let derived: readonly ContentCategory[]
 				try {
-					result = await request.run(engine)
+					result = await request.run(engine, context)
 					stop()
 					// 照實際寫到的資源判斷權限和狀態（22 §1.1、29 §8）。
 					derived = categoriesOfChanges(changes)

@@ -616,9 +616,12 @@ describe.each(TEST_DATABASE_KINDS)('end-to-end acceptance on %s (P0-20)', { time
 		await waitUntil(async () => (await admin.http('GET', `/api/projects/${project.slug}/repository`)).body.fetch?.ok === true, 30_000, 'the first fetch of the restarted server')
 		expect((await changeSetOf(project.slug, changeSet.id)).conflicts).toMatchObject([{ path: 'workspace.json' }])
 		expect((await admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/conflicts`)).body.conflicts).toEqual(conflicts.body.conflicts)
-		// 重新撰寫要以目標分支上的版本為基礎（23 §4 第 1 點）：以我方版本的 revision 為基礎的寫入被拒（revision CAS），衝突照樣在。
-		const unbased = await admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/workspace`, { change: { op: 'enable_module', module: 'ui' }, expectedRevision: oursRevision })
-		expect(unbased.status, JSON.stringify(unbased.body)).toBe(409)
+		// 重新撰寫要以目標分支上的版本為基礎（23 §4 第 1 點）：寫入衝突中的資源一律要帶目標版本的 expectedRevision，沒帶或帶我方版本的
+		// revision 都被拒，回傳衝突的診斷，衝突照樣在（D230）。
+		for (const extra of [{ expectedRevision: oursRevision }, {}]) {
+			const unbased = await admin.http('POST', `${changeSetPath(project.slug, changeSet.id)}/workspace`, { change: { op: 'enable_module', module: 'ui' }, ...extra })
+			expect(unbased, JSON.stringify(extra)).toMatchObject({ status: 409, body: { code: 'workspace.revision_conflict' } })
+		}
 		expect(await changeSetOf(project.slug, changeSet.id)).toMatchObject({ writeSequence: changeSet.writeSequence, conflicts: [{ path: 'workspace.json' }] })
 		// 以目標分支的版本（它的 revision）為基礎重新撰寫：解決衝突、算一次寫入，核准作廢（D124、D182）。
 		const targetVersion = await admin.http('GET', `${changeSetPath(project.slug, changeSet.id)}/workspace`)

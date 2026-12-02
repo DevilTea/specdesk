@@ -132,7 +132,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_change_set_conflicts',
 		title: 'Read the conflicts of a change set',
-		description: 'Returns each conflicted resource with both versions: ours (the change set before the sync) and theirs (the target branch). Rewrite it on top of the target version with expectedRevision, or take the target version with accept_target_version (23 §4).',
+		description: 'Returns each conflicted resource with both versions: ours (the change set before the sync) and theirs (the target branch). Rewrite it on top of the target version: read it in the change set and pass its revision as expectedRevision, which every write to a conflicted resource requires (D230). Or take the target version with accept_target_version (23 §4).',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
@@ -268,7 +268,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'update_workspace_settings',
 		title: 'Change the Workspace configuration in a change set',
-		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules? }; enable_module / disable_module { module: ui | i18n | api | test }; add_partition { name }; rename_partition { partitionId, name }; remove_partition { partitionId }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write. Like every change, it takes effect only after people approve and merge the change set.',
+		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules? }; enable_module / disable_module { module: ui | i18n | api | test }; add_partition { name }; rename_partition { partitionId, name }; remove_partition { partitionId }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write; while the settings are conflicted in the change set it is required and must be that revision of the target version (D230). Like every change, it takes effect only after people approve and merge the change set.',
 		module: CORE_MODULE,
 		operation: 'config.write',
 		listing: 'config.write',

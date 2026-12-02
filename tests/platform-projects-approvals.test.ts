@@ -178,7 +178,8 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		})
 		holder.service = service
 		const lastValidStore = new LastValidSettingsStore({ db: database.db })
-		const workspaceRules = workspaceApprovalRules(createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => service, lastValidSettings: async () => lastValidStore, dataDirectory: home, gitLock }))
+		const workspaceSettings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => service, lastValidSettings: async () => lastValidStore, dataDirectory: home, gitLock })
+		const workspaceRules = workspaceApprovalRules(workspaceSettings)
 		const rules: { value: ApprovalSettings | undefined | Error; calls: string[] } = { value: undefined, calls: [] }
 		// 核准服務要變更集的鎖時通知測試（確認核准在鎖裡進行，不靠時間）。
 		const lockRequests: { onRequest?: (id: string) => void } = {}
@@ -207,7 +208,7 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 			await service.close()
 			await registry.close()
 		})
-		return { ...g0, home, admin, service, approvals, rules, lockRequests, registry, fetcher, lifecycle }
+		return { ...g0, home, admin, service, workspaceSettings, approvals, rules, lockRequests, registry, fetcher, lifecycle }
 	}
 
 	/** 專案裡加一位成員，給他這些職責（ID）。 */
@@ -532,12 +533,22 @@ describe.each(TEST_DATABASE_KINDS)('change set approvals on %s', (kind) => {
 		}
 		const changeSet = await readyChangeSet(h)
 		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: 1, targetGeneration: 0, roleIds: [settings] }, reviewer)
+		const ours = await h.workspaceSettings.readInChangeSet(h.projectId, changeSet.id, h.admin)
+		const oursRevision = ours.state === 'valid' ? ours.revision : ''
+		expect(oursRevision).not.toBe('')
 		pushToRemote(h.remote, conflicting)
 		const synced = await h.service.sync(h.projectId, changeSet.id, h.admin)
 		// 有衝突的同步不加寫入序號（D182），核准還在；衝突要解掉才能 merge（P0-13）。
 		expect(synced.conflicts.map(conflict => conflict.path)).toEqual(['workspace.json'])
 		expect(synced.writeSequence).toBe(1)
 		expect(await approvalStore.list(changeSet.id)).toHaveLength(1)
+		// 寫入衝突中的資源時沒帶 expectedRevision 或帶我方的舊 revision 都被拒（D230）：不算寫入，核准照樣留著。
+		for (const options of [{}, { expectedRevision: oursRevision }]) {
+			await expect(h.workspaceSettings.configure(h.projectId, changeSet.id, { op: 'enable_module', module: 'ui' }, h.admin, options)).rejects.toMatchObject({ code: 'workspace.revision_conflict' })
+		}
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ writeSequence: 1 })
+		expect(await approvalStore.list(changeSet.id)).toHaveLength(1)
+		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId, targetId: changeSet.id, limit: 1000 })).some(event => event.action === 'change_set.approvals_invalidated')).toBe(false)
 		if (resolve === 'accept-target') await h.service.acceptTarget(h.projectId, changeSet.id, { path: 'workspace.json' }, h.admin)
 		else await h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: engine => setLocale(engine, 'ja-JP') })
 		const after = (await store.get(h.projectId, changeSet.id))!

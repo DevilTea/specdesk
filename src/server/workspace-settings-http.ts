@@ -25,7 +25,9 @@ import { getServerRuntime } from './runtime'
  *   權限檢查，其他值才回 400 `workspace.invalid_at`。
  * - `POST /api/projects/:slug/change-sets/:changeSetId/workspace`：`{ change: { op, … }, expectedRevision? }` 在變更集裡修改
  *   Workspace 設定（`config.write`），回傳 `{ written, changeSet, settings, revision, partitionId?, assignedPartitionIds? }`。
- *   `op` 和欄位見 `WorkspaceSettingsChange`（`src/platform/workspace/settings.ts`）。
+ *   `op` 和欄位見 `WorkspaceSettingsChange`（`src/platform/workspace/settings.ts`）。設定在變更集裡衝突中時，`expectedRevision`
+ *   一定要帶，而且是目標分支版本（`GET …/change-sets/:changeSetId/workspace` 讀到的 `revision`）；沒帶或帶我方的舊 revision 都回
+ *   409 `workspace.revision_conflict`（D230）。
  */
 
 export type HttpWorkspaceSettingsServices = Readonly<{ workspaceSettings: () => WorkspaceSettingsService }>
