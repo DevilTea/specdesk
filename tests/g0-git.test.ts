@@ -604,6 +604,13 @@ describe('git failures', () => {
 			expect(classifyGitFailure({ stderr }, push), stderr).not.toMatch(/^(?:push_denied|auth|not_found|host_key)$/u)
 			expect(classifyGitFailure({ stderr, timedOut: true }, push), stderr).toBe('network')
 		}
+		// hook 印出本機設定錯誤的措辭（擁有者不符、讀不到設定檔）：push 的失敗不是本機的設定錯誤（#60）；git 自己印的照舊是。
+		for (const line of ['remote: fatal: detected dubious ownership in repository at \'/srv/x.git\'', 'remote: fatal: unable to access \'/srv/x.git/config\': Permission denied', 'remote: fatal: unknown error occurred while reading the configuration files']) {
+			const stderr = `${line}\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to '/srv/x.git'`
+			expect(classifyGitFailure({ stderr }, push), stderr).toBe('rejected')
+			expect(classifyGitFailure({ stderr: `${line}\nfatal: the remote end hung up unexpectedly`, timedOut: true }, push), stderr).toBe('network')
+			expect(classifyGitFailure({ stderr: line.slice('remote: '.length) }, push), stderr).toBe('local')
+		}
 		// HTTPS 的 403 只認 git 自己那一行的開頭：連線一開始就被拒、`remote: ` 的行保留下來時，裡面像 git 的文字也不算。
 		expect(classifyGitFailure({ stderr: 'remote: fatal: unable to access \'https://example.invalid/x.git/\': The requested URL returned error: 403\nremote: error: RPC failed; HTTP 403 curl 22\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.' }, push)).not.toBe('push_denied')
 		// SSH 伺服器的訊息沒有換行結尾：git 的那句接在同一行後面，仍然認得出是連線一開始就被拒（review 的實測輸出）。

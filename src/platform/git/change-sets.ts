@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { isLocalConfigurationFailure, type GitResult, type GitSession } from './isolated-git'
+import { isLocalConfigurationFailure, withoutRemoteLines, type GitResult, type GitSession } from './isolated-git'
 import { failureOf, type GitFailure, type RemoteTarget } from './operations'
 
 /**
@@ -292,7 +292,11 @@ export async function commitTreeParentsMessage(session: GitSession, cwd: string,
 	return { tree: tree.trim(), parents: parents.trim().split(/\s+/u).filter(isCommitId), message: message.join('\n') }
 }
 
-/** push 被拒絕是因為遠端的 ref 不是這次要推的 commit 的祖先（non-fast-forward）。 */
+/**
+ * push 被拒絕是因為遠端的 ref 不是這次要推的 commit 的祖先（non-fast-forward），或不是租約預期的 commit。判斷只看 git 自己印的行
+ * （{@link withoutRemoteLines}）：push 被 hook 拒絕或連線中斷時，hook 印出 `non-fast-forward`、`(fetch first)` 這類文字，不能讓
+ * 服務把它當成遠端的備份分歧、停止備份等人決定（#60）。
+ */
 export type PushFailure = GitFailure & Readonly<{ diverged: boolean }>
 
 /**
@@ -302,7 +306,7 @@ export type PushFailure = GitFailure & Readonly<{ diverged: boolean }>
 export async function pushRef(session: GitSession, cwd: string, target: RemoteTarget, commit: string, remoteRef: string): Promise<Readonly<{ ok: true }> | PushFailure> {
 	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', '--', target.url, `${commit}:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
-	return { ...failureOf(result, { push: true }), diverged: /non-fast-forward|\(fetch first\)|\(stale info\)|Updates were rejected because/iu.test(result.stderr) }
+	return { ...failureOf(result, { push: true }), diverged: /non-fast-forward|\(fetch first\)|\(stale info\)|Updates were rejected because/iu.test(withoutRemoteLines(result.stderr)) }
 }
 
 /**
@@ -313,18 +317,22 @@ export async function pushRef(session: GitSession, cwd: string, target: RemoteTa
 export async function overwriteRemoteRef(session: GitSession, cwd: string, target: RemoteTarget, commit: string, remoteRef: string, expected: string | null): Promise<Readonly<{ ok: true }> | PushFailure> {
 	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${remoteRef}:${expected ?? ''}`, '--', target.url, `${commit}:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
-	return { ...failureOf(result, { push: true }), diverged: /stale info|non-fast-forward|\(fetch first\)/iu.test(result.stderr) }
+	return { ...failureOf(result, { push: true }), diverged: /stale info|non-fast-forward|\(fetch first\)/iu.test(withoutRemoteLines(result.stderr)) }
 }
 
 /**
- * 刪掉遠端的 ref，只在它還是 `expected` 時刪（`--force-with-lease`）；遠端本來就沒有時也算成功。遠端換成了別的 commit
- * 時拒絕（`diverged`），不刪掉別人推上去的東西。
+ * 刪掉遠端的 ref，只在它還是 `expected` 時刪（`--force-with-lease`）。遠端換成了別的 commit 時拒絕（`diverged`），不刪掉
+ * 別人推上去的東西。遠端已經沒有這個 ref 時，名稱是 `refs/` 開頭的話 git 同樣回報租約過時（` ! [rejected] (delete) -> <ref>
+ * (stale info)`，2.50、2.51 實測），也是 `diverged`；git 自己印的 `error: unable to delete '<ref>': remote ref does not exist`
+ * （名稱不是 `refs/` 開頭時）算成功。這兩個判斷都只看 git 自己印的行：hook 印出 `remote ref does not exist` 不能讓被拒絕或
+ * 中斷的刪除被當成已經刪掉（遠端的 ref 會留著、之後也不再刪，#60）。
  */
 export async function deleteRemoteRef(session: GitSession, cwd: string, target: RemoteTarget, remoteRef: string, expected: string): Promise<Readonly<{ ok: true }> | PushFailure> {
 	const result = await session.run([...WRITE_CONFIG, 'push', '--quiet', '--no-verify', `--force-with-lease=${remoteRef}:${expected}`, '--', target.url, `:${remoteRef}`], { cwd })
 	if (result.ok) return { ok: true }
-	if (/remote ref does not exist|unable to delete '[^']*': remote ref does not exist/iu.test(result.stderr)) return { ok: true }
-	return { ...failureOf(result, { push: true }), diverged: /stale info|non-fast-forward/iu.test(result.stderr) }
+	const own = withoutRemoteLines(result.stderr)
+	if (/^error: unable to delete '[^'\n]*': remote ref does not exist$/mu.test(own)) return { ok: true }
+	return { ...failureOf(result, { push: true }), diverged: /stale info|non-fast-forward/iu.test(own) }
 }
 
 /** 一個 commit 的 parent。 */
