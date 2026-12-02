@@ -21,6 +21,11 @@ const paths = (p: TestPlan) => p.scopes.flatMap(s => s.cases.map(c => [...c.even
  * then one case per (event, receiving or changed member transitions).
  */
 function oracle(d: ValidDefinition, receivers: (event: string) => readonly string[], includeDisabled = false) {
+	const config = d.data as Config
+	const declared = config.kind === 'fsm'
+		? Object.values(config.states)
+				.flatMap(s => Object.keys(s.on ?? {}))
+		: Object.keys(config.events ?? {})
 	const key = (s: unknown) => JSON.stringify(s)
 	const state = (v: unknown) => typeof v === 'string' ? v : key(v)
 	const start = getInitialState(d) as Snapshot
@@ -46,7 +51,7 @@ function oracle(d: ValidDefinition, receivers: (event: string) => readonly strin
 			}
 		}
 		if (includeDisabled) {
-			for (const event of new Set(Object.keys((d.data as { events?: object }).events ?? {}))) {
+			for (const event of new Set(declared)) {
 				if (!enabled.includes(event)) {
 					offer(key(['!', event, [...receivers(event)].sort()
 						.map(m => [m, state(s[m])])]), [...path.get(key(s))!, `!${event}`])
@@ -165,6 +170,25 @@ describe('effects test-plan coverage', () => {
 		const probes = generateTestPlan(r, { ...effects, includeDisabled: true })
 		expect([...paths(probes)].sort())
 			.toEqual(oracle(r, routed(relay), true))
+		expect([...paths(p)].sort())
+			.toEqual(oracle(d, () => ['door'], true))
+	})
+
+	it('keys effects by net member changes, not states touched within the macrostep', () => {
+		const echo = {
+			kind: 'composition',
+			id: 'echo',
+			defs: {
+				ping: { kind: 'fsm', id: 'ping', initial: 's0', states: { s0: { on: { go: 's0' } } }, emits: { ping: { event: 'go' } } },
+				bounce: { kind: 'fsm', id: 'bounce', initial: 'p', states: { p: { on: { flip: 'p1', mv: 'q' } }, p1: { on: { flip: 'p' } }, q: { on: { flip: 'q1' } }, q1: { on: { flip: 'q' } } }, emits: { up: { target: 'p1' }, up2: { target: 'q1' } } },
+			},
+			members: { a: 'ping', b: 'bounce' },
+			events: { go: [{ member: 'a', event: 'go' }], mv: [{ member: 'b', event: 'mv' }] },
+			routes: [{ from: { member: 'a', signal: 'ping' }, to: [{ member: 'b', event: 'flip' }] }, { from: { member: 'b', signal: 'up' }, to: [{ member: 'b', event: 'flip' }] }, { from: { member: 'b', signal: 'up2' }, to: [{ member: 'b', event: 'flip' }] }],
+		} as const satisfies CompositionConfig
+		// `go` flips b twice and returns it; from p and from q it is the same observable effect.
+		expect(paths(generateTestPlan(valid(echo), effects)))
+			.toEqual(['go', 'mv'])
 	})
 
 	it('compacts strict path prefixes without losing any effect', () => {
@@ -190,6 +214,15 @@ describe('effects test-plan coverage', () => {
 			.toEqual(['back', 'go !back', 'go !go'])
 		expect(trapped.planned)
 			.toEqual(replayed(trap, trapped))
+		// Compaction marks each source path once: linear, charged work.
+		const chain = valid({ kind: 'fsm', id: 'chain', initial: 's0', states: Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`s${i}`, i < 200
+			? { on: { [`e${String(i)
+					.padStart(3, '0')}`]: `s${i + 1}` } }
+			: {}])) })
+		const long = generateTestPlan(chain, effects)
+		const short = generateTestPlan(chain, { ...effects, compact: true })
+		expect([long.planned.cases, short.planned.cases, short.statistics.work - long.statistics.work])
+			.toEqual([200, 1, 200])
 	})
 
 	it('reduces the SpecDesk change-set plan to its 52 event effects', () => {
@@ -224,6 +257,15 @@ describe('effects test-plan coverage', () => {
 		// Identical plan at the exact work used, apart from the recorded limit.
 		expect(generateTestPlan(d, { ...effects, includeDisabled: true, compact: true, analysis: { maxWork: full.statistics.work } }))
 			.toEqual({ ...full, limits: { ...full.limits, maxWork: full.statistics.work } })
+		for (const [key, reason] of [['maxSnapshots', 'snapshots'], ['maxTransitions', 'transitions']] as const) {
+			for (const cap of [0, 1, 3]) {
+				const partial = generateTestPlan(d, { ...effects, includeDisabled: true, compact: true, analysis: { [key]: cap } })
+				expect(partial)
+					.toMatchObject({ status: 'incomplete', reason })
+				expect(partial.planned)
+					.toEqual(replayed(d, partial))
+			}
+		}
 		for (const maxCases of [0, 1, 2, 4]) {
 			const partial = generateTestPlan(d, { ...effects, includeDisabled: true, compact: true, analysis: { maxCases } })
 			expect(partial)
@@ -240,6 +282,45 @@ describe('effects test-plan coverage', () => {
 			.toMatchObject({ status: 'complete', planned: { states: 0, transitions: 0, disabled: 0, cases: 0 } })
 		expect(() => generateTestPlan(idle, { coverage: { kind: 'every' } as never }))
 			.toThrow(new TypeError('Unknown test plan coverage kind.'))
+	})
+
+	it('matches the oracle on random routed and nested compositions (property)', () => {
+		const machine = (id: string) => fc.uniqueArray(fc.constantFrom('u', 'v', 'w', 'x'), { minLength: 1, maxLength: 3 })
+			.chain(states => fc.tuple(
+				fc.constant(states),
+				fc.array(fc.uniqueArray(fc.tuple(fc.constantFrom('a', 'b'), fc.constantFrom(...states)), { selector: ([event]) => event, maxLength: 2 }), { minLength: states.length, maxLength: states.length }),
+				fc.constantFrom(...states),
+			))
+			.map(([states, edges, signalTarget]): FSMConfig => ({ kind: 'fsm', id, initial: states[0]!, states: Object.fromEntries(states.map((s, i) => [s, { on: Object.fromEntries(edges[i]!) }])), emits: { hit: { target: signalTarget } } }))
+		const eventsOf = (m: FSMConfig) => [...new Set(Object.values(m.states)
+			.flatMap(s => Object.keys(s.on ?? {})))]
+		fc.assert(fc.property(machine('m1'), machine('m2'), fc.boolean(), fc.boolean(), fc.boolean(), (m1, m2, route, nested, includeDisabled) => {
+			const inner: CompositionConfig = { kind: 'composition', id: 'inner', defs: { m2 }, members: { leaf: 'm2' }, events: Object.fromEntries(eventsOf(m2)
+				.map(e => [e, [{ member: 'leaf', event: e }]])) }
+			const second = nested ? inner : m2
+			const config: CompositionConfig = {
+				kind: 'composition',
+				id: 'root',
+				defs: { m1, second },
+				members: { one: 'm1', two: 'second' },
+				events: { ...Object.fromEntries(eventsOf(m1)
+					.map(e => [`one.${e}`, [{ member: 'one', event: e }]])), ...Object.fromEntries(eventsOf(m2)
+					.map(e => [`two.${e}`, [{ member: 'two', event: e }]])) },
+				...(route && !nested && eventsOf(m2).length ? { routes: [{ from: { member: 'one', signal: 'hit' }, to: [{ member: 'two', event: eventsOf(m2)[0]!, optional: true }] }] } : {}),
+			}
+			const d = define(config)
+			if (!d.valid)
+				return
+			for (const compact of [false, true]) {
+				const p = generateTestPlan(d, { ...effects, includeDisabled, compact })
+				if (!compact) {
+					expect([...paths(p)].sort())
+						.toEqual(oracle(d, routed(config), includeDisabled))
+				}
+				expect(p.planned)
+					.toEqual(replayed(d, p))
+			}
+		}), { seed: 20261203, numRuns: 200 })
 	})
 
 	it('matches the oracle on random FSMs (property)', () => {

@@ -19,7 +19,8 @@ export interface TestPlanLimits {
  * `global` covers every reachable root edge, `groups` every edge of each
  * independent group (plus selected pairs), and `effects` one shortest case per
  * distinct event effect: the public event with the before/after state of each
- * direct member that receives the event or changes (the root state for an FSM).
+ * direct member that receives the event or whose state differs between the
+ * macrostep's source and target snapshots (the root state for an FSM).
  */
 export type TestPlanCoverage
 	= | { readonly kind: 'global' }
@@ -197,6 +198,8 @@ interface Candidate {
 	retained: boolean
 	/** Effects coverage: snapshot keys from the initial snapshot to each step target. */
 	keys?: readonly string[]
+	/** Effects coverage: the entry this legal case discovered, when its edge is that entry's BFS tree edge. */
+	node?: Entry
 }
 interface Entry {
 	snapshot: Snapshot
@@ -205,6 +208,8 @@ interface Entry {
 	step: TestPlanStep | undefined
 	/** The case ending at this entry; effects exploration entries are not cases. */
 	candidate: Candidate | undefined
+	/** Effects compaction: this entry's tree path is a prefix of some case path. */
+	covered?: boolean
 }
 interface WorkScope {
 	scope: Scope
@@ -256,19 +261,20 @@ function effectKey(v: VerifiedModel, event: string, source: Snapshot, target: Sn
 	return JSON.stringify([event, [...members].map(member => [member, state(source[member]!), target ? state(target[member]!) : null])])
 }
 /**
- * Effects cases are independent shortest paths. Like global compaction, a legal
- * case is dropped when its path is a strict prefix of another case, a probe's
- * legal prefix included. Emitted paths were charged in makeCase.
+ * Effects case paths are BFS-tree paths of their source entry plus one event,
+ * so a legal case is a strict prefix of another case (a probe's legal prefix
+ * included) exactly when its edge is the tree edge of an entry on another
+ * case's source path. Marking source paths is linear and charged as emitted.
  */
-function compactEffects(candidates: readonly Candidate[]) {
-	const prefixes = new Set<string>()
-	for (const { value } of candidates) {
-		const legal = value.disabled === undefined ? value.events.length - 1 : value.events.length
-		for (let i = 0; i <= legal; i++)
-			prefixes.add(JSON.stringify(value.events.slice(0, i)))
+function coverPath(entry: Entry | undefined, budget: EngineBudget) {
+	for (let e = entry; e && !e.covered; e = e.previous) {
+		budget.consume()
+		e.covered = true
 	}
+}
+function compactEffects(candidates: readonly Candidate[]) {
 	for (const candidate of candidates) {
-		if (candidate.value.disabled === undefined && prefixes.has(JSON.stringify(candidate.value.events)))
+		if (candidate.node?.covered)
 			candidate.retained = false
 	}
 }
@@ -324,8 +330,11 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 		}
 		w.candidates.push(candidate)
 		counters.generatedCases++
-		if (effects)
+		if (effects) {
+			if (compact)
+				coverPath(entry, budget)
 			return candidate
+		}
 		w.counts.states.add(targetKey)
 		total.states.add(targetKey)
 		if (step) {
@@ -377,11 +386,12 @@ function analyze(v: VerifiedModel, w: WorkScope, initial: TestPlanObservation, i
 				continue
 			}
 			const effect = effectKey(v, event, step.source, step.snapshot, budget)
-			if (!seenEffects.has(effect)) {
-				seenEffects.add(effect)
-				emit(entry, key, step)
-			}
+			const candidate = seenEffects.has(effect) ? undefined : emit(entry, key, step)
+			seenEffects.add(effect)
 			discover(step.snapshot, key, undefined, entry, step)
+			const node = entries.get(key)!
+			if (candidate && node.previous === entry && node.step === step)
+				candidate.node = node
 		}
 		if (includeDisabled) {
 			for (const event of w.scope.events) {
