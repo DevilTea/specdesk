@@ -1,0 +1,448 @@
+import { readFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { JsonObject } from '../src/domain/validation'
+import type { FileNativePersistence } from '../src/persistence'
+import { DECISION_TABLE_MAX_COMBINATIONS, validateDecisionTable, type DecisionTable } from '../src/platform/semantic/decision-table'
+import {
+	analyzeDecisionTable,
+	checkDecisionTable,
+	NO_LIFECYCLES,
+	readDecisionTableReports,
+	type DecisionTableCombination,
+	type LifecycleDomainResolver,
+} from '../src/platform/semantic/decision-table-check'
+import { createSemanticNode, readSemanticNode, updateSemanticNode } from '../src/platform/semantic/nodes'
+import { SemanticValidationError } from '../src/platform/semantic/schema'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { makeStorageProject, NOTES } from './support/storage-project'
+
+// 驗收依據（P1-20，docs/plan/phase-1.md）：「結束條件 3 的決策表兩點；引用不存在的 Lifecycle 狀態照 D110；三種 hit policy 各有測試；
+// 超過上限的表拒絕寫入」。行為照 RFC：
+// - 11 §2（D250）寫入時拒絕表格本身的不一致：`when` 不在 domain 裡、引用不存在的條件或輸出、domain 是空的、規則 ID 重複、
+//   deny-overrides 沒有指定 deny 值、`guards[]` 引用不存在的輸出或不在輸出 domain 裡的值；引用 Lifecycle 的名稱不存在照 D110。
+// - 11 §8（D235、D241、D250）：格式；statement 照樣必填；完整性（宣告不可能的除外）、矛盾和重疊、到不了的規則、在這個 hit policy
+//   下不會生效的規則都是診斷，不擋寫入；笛卡兒積超過上限拒絕寫入；condition Rule 的 `guards[]`，發生和不發生都要有組合。
+// - 21 §2（D250）：引用 Lifecycle 的兩層解析，Lifecycle 存在但名稱不存在算目標不存在，Lifecycle 已軟刪除算已軟刪除。
+// - 結束條件 3：試作的兩張表（docs/research/2026-12-02-spikes/spike-rules/dt/）轉成 11 §8 的格式當 fixture，結果和試作的紀錄
+//   （`out/dt-*.json`）一致；git 失敗分類表拿掉 D237 的規則時找出 push 的 staleLease、refLocked 兩個缺口。
+
+const SPIKE_OUT = join(import.meta.dirname, '..', 'docs', 'research', '2026-12-02-spikes', 'spike-rules', 'out')
+const FIXTURES = join(import.meta.dirname, 'fixtures', 'decision-tables')
+const json = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T
+
+type GitFixture = { d237RuleIds: string[]; table: DecisionTable }
+type ProjectFixture = { lifecycleId: string; lifecycleStates: Record<string, string[]>; deny: { output: string; values: string[] }; table: DecisionTable }
+type SpikeResult = { total: number; infeasible: number; feasible: number; gaps: DecisionTableCombination[]; overlaps: { combo: string }[]; conflicts: { combo: string; rules: string[] }[]; unreachable: string[]; neverEffective: string[] }
+
+const LIFECYCLE = '019ae000-0000-7000-8000-000000000002'
+
+/** 一張小表：兩個條件、一個輸出。 */
+function small(rules: DecisionTable['rules'], extra: Partial<DecisionTable> = {}): DecisionTable {
+	return {
+		conditions: [{ name: 'role', domain: ['admin', 'member', 'guest'] }, { name: 'state', domain: ['open', 'closed'] }],
+		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+		hitPolicy: 'unique',
+		rules,
+		...extra,
+	}
+}
+
+/** 測試用的 Lifecycle 解析：`states` 是每個 member 的狀態；`deleted` 時是已軟刪除。 */
+function stubLifecycles(lifecycleId: string, states: Record<string, readonly string[]>, deleted = false): LifecycleDomainResolver {
+	return (ref) => {
+		if (ref.lifecycleId !== lifecycleId) return { status: 'lifecycle_missing' }
+		const found = ref.member === undefined ? undefined : states[ref.member]
+		return found ? { status: 'found', deleted, states: found } : { status: 'member_missing' }
+	}
+}
+
+const codes = (diagnostics: readonly { code: string; path: string }[]) => diagnostics.map(item => [item.code, item.path])
+
+describe('decision table format and write-time refusals (11 §2, §8, D250)', () => {
+	it('accepts a well-formed table, including Lifecycle conditions whose values it cannot check yet', () => {
+		expect(validateDecisionTable(small([{ id: 'r1', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'r2', then: { allowed: 'no' } }], {
+			hitPolicy: 'first',
+			infeasible: [{ when: { role: 'guest', state: 'closed' }, why: '訪客看不到關閉的項目' }],
+			guards: [{ event: 'accessDenied', output: 'allowed', values: ['no'] }],
+		}), '')).toEqual([])
+		expect(validateDecisionTable({
+			conditions: [{ name: 'phase', lifecycleId: LIFECYCLE, member: 'setup' }, { name: 'single', lifecycleId: LIFECYCLE }],
+			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+			hitPolicy: 'deny-overrides',
+			deny: { output: 'allowed', values: ['no'] },
+			rules: [{ id: 'r1', when: { phase: ['anything', 'goes'], single: 'idle' }, then: { allowed: 'no' } }],
+		}, '')).toEqual([])
+	})
+
+	it('refuses when-values outside the domain, unknown conditions and outputs, empty domains, duplicate rule IDs', () => {
+		expect(codes(validateDecisionTable(small([
+			{ id: 'r1', when: { role: 'owner', state: ['open', 'archived'] }, then: { allowed: 'maybe' } },
+			{ id: 'r1', when: { colour: 'red' }, then: { allowed: 'yes', reason: 'x' } },
+		], { infeasible: [{ when: { state: 'gone' }, why: 'x' }] }), ''))).toEqual([
+			['semantic.decision_table_value_outside_domain', '/infeasible/0/when/state'],
+			['semantic.decision_table_value_outside_domain', '/rules/0/when/role'],
+			['semantic.decision_table_value_outside_domain', '/rules/0/when/state/1'],
+			['semantic.decision_table_value_outside_domain', '/rules/0/then/allowed'],
+			['semantic.decision_table_duplicate_rule_id', '/rules/1/id'],
+			['semantic.decision_table_unknown_condition', '/rules/1/when/colour'],
+			['semantic.decision_table_unknown_output', '/rules/1/then/reason'],
+		])
+		expect(codes(validateDecisionTable({ conditions: [{ name: 'a', domain: [] }], outputs: [{ name: 'o', domain: [] }], hitPolicy: 'unique', rules: [] }, ''))).toEqual([
+			['semantic.decision_table_empty_domain', '/conditions/0/domain'],
+			['semantic.decision_table_empty_domain', '/outputs/0/domain'],
+		])
+		// 每條規則決定每個輸出；名稱、domain 的值不重複。
+		expect(codes(validateDecisionTable({
+			conditions: [{ name: 'a', domain: ['x', 'x'] }, { name: 'a', domain: ['y'] }],
+			outputs: [{ name: 'o', domain: ['1'] }, { name: 'p', domain: ['2'] }],
+			hitPolicy: 'unique',
+			rules: [{ id: 'r1', then: { o: '1' } }],
+		}, ''))).toEqual([
+			['semantic.decision_table_duplicate_value', '/conditions/0/domain/1'],
+			['semantic.decision_table_duplicate_name', '/conditions/1/name'],
+			['semantic.decision_table_missing_output', '/rules/0/then/p'],
+		])
+	})
+
+	it('refuses deny-overrides without deny values, and deny on another hit policy', () => {
+		expect(codes(validateDecisionTable(small([], { hitPolicy: 'deny-overrides' }), ''))).toEqual([['semantic.decision_table_missing_deny', '/deny']])
+		expect(codes(validateDecisionTable(small([], { hitPolicy: 'deny-overrides', deny: { output: 'verdict', values: ['no'] } }), ''))).toEqual([['semantic.decision_table_unknown_output', '/deny/output']])
+		expect(codes(validateDecisionTable(small([], { hitPolicy: 'deny-overrides', deny: { output: 'allowed', values: ['never'] } }), ''))).toEqual([['semantic.decision_table_value_outside_domain', '/deny/values/0']])
+		expect(codes(validateDecisionTable(small([], { hitPolicy: 'first', deny: { output: 'allowed', values: ['no'] } }), ''))).toEqual([['semantic.invalid_value', '/deny']])
+		expect(codes(validateDecisionTable(small([], { hitPolicy: 'collect' as never }), ''))).toEqual([['semantic.invalid_value', '/hitPolicy']])
+	})
+
+	it('refuses guards that name a missing output or a value outside its domain', () => {
+		expect(codes(validateDecisionTable(small([], { guards: [{ event: 'denied', output: 'verdict', values: ['no'] }, { event: 'denied', output: 'allowed', values: ['no', 'never'] }, { event: '', output: 'allowed', values: [] }] }), ''))).toEqual([
+			['semantic.decision_table_guard_unknown_output', '/guards/0/output'],
+			['semantic.decision_table_guard_value_outside_domain', '/guards/1/values/1'],
+			['semantic.required', '/guards/2/values'],
+			['semantic.required', '/guards/2/event'],
+		])
+	})
+
+	it('refuses a table whose own conditions make more combinations than the cap; Lifecycle conditions do not count at write time', () => {
+		const values = (count: number) => Array.from({ length: count }, (_, index) => `v${index}`)
+		const at = (first: number, second: number) => ({ conditions: [{ name: 'a', domain: values(first) }, { name: 'b', domain: values(second) }], outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'first', rules: [{ id: 'r', then: { o: 'x' } }] })
+		expect(DECISION_TABLE_MAX_COMBINATIONS).toBe(10_000)
+		expect(validateDecisionTable(at(100, 100), '')).toEqual([])
+		expect(codes(validateDecisionTable(at(101, 100), ''))).toEqual([['semantic.decision_table_too_large', '/conditions']])
+		const withLifecycle = { ...at(100, 100), conditions: [...at(100, 100).conditions, { name: 'phase', lifecycleId: LIFECYCLE, member: 'setup' }] }
+		expect(validateDecisionTable(withLifecycle, '')).toEqual([])
+	})
+
+	it('refuses malformed parts: unknown fields, a domain on a Lifecycle condition, a bad lifecycleId, empty value lists, missing why', () => {
+		expect(codes(validateDecisionTable({
+			conditions: [{ name: 'phase', lifecycleId: 'project', domain: ['a'] }],
+			outputs: [{ name: 'o', domain: ['x'] }],
+			hitPolicy: 'unique',
+			infeasible: [{ when: {} }],
+			rules: [{ id: 'r', when: { phase: [] }, then: { o: 'x' }, source: '23 §5' }],
+			title: 'x',
+		}, '/rules/0/decisionTable'))).toEqual([
+			['semantic.unknown_field', '/rules/0/decisionTable/title'],
+			['semantic.unknown_field', '/rules/0/decisionTable/conditions/0/domain'],
+			['semantic.invalid_id', '/rules/0/decisionTable/conditions/0/lifecycleId'],
+			['semantic.required', '/rules/0/decisionTable/infeasible/0/why'],
+			['semantic.unknown_field', '/rules/0/decisionTable/rules/0/source'],
+			['semantic.invalid_value', '/rules/0/decisionTable/rules/0/when/phase'],
+		])
+	})
+})
+
+describe('decision table checker: hit policies (11 §8, D235, D241)', () => {
+	const analyze = (table: DecisionTable) => analyzeDecisionTable(table, new Map(table.conditions.map(condition => [condition.name, 'domain' in condition ? condition.domain : []])))
+
+	it('unique: reports gaps, consistent overlaps, contradictions and rules that match only infeasible combinations', () => {
+		const result = analyze(small([
+			{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } },
+			{ id: 'open', when: { state: 'open' }, then: { allowed: 'yes' } },
+			{ id: 'member-closed', when: { role: 'member', state: 'closed' }, then: { allowed: 'no' } },
+			{ id: 'admin-closed', when: { role: 'admin', state: 'closed' }, then: { allowed: 'no' } },
+			{ id: 'guest-closed', when: { role: 'guest', state: 'closed' }, then: { allowed: 'no' } },
+		], { infeasible: [{ when: { role: 'guest', state: 'closed' }, why: '訪客看不到關閉的項目' }] }))
+		expect(result.combinations).toEqual({ total: 6, infeasible: 1, feasible: 5 })
+		expect(result.gaps).toEqual([])
+		expect(result.overlaps).toEqual([{ rules: ['admin', 'open'], combinations: [{ role: 'admin', state: 'open' }] }])
+		expect(result.contradictions).toEqual([{ rules: ['admin', 'admin-closed'], combinations: [{ role: 'admin', state: 'closed' }] }])
+		expect(result.unreachable).toEqual(['guest-closed'])
+		expect(result.ineffective).toEqual([])
+		// 拿掉 member-closed：member × closed 沒有答案。
+		expect(analyze(small([{ id: 'open', when: { state: 'open' }, then: { allowed: 'yes' } }, { id: 'admin', when: { role: 'admin' }, then: { allowed: 'no' } }])).gaps).toEqual([{ role: 'member', state: 'closed' }, { role: 'guest', state: 'closed' }])
+	})
+
+	it('first: overlaps are how the policy works; a rule always behind earlier ones never takes effect', () => {
+		const result = analyze(small([
+			{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } },
+			{ id: 'closed', when: { state: 'closed' }, then: { allowed: 'no' } },
+			{ id: 'admin-closed', when: { role: 'admin', state: 'closed' }, then: { allowed: 'no' } },
+			{ id: 'fallback', then: { allowed: 'yes' } },
+		], { hitPolicy: 'first' }))
+		expect(result.gaps).toEqual([])
+		expect(result.overlaps).toEqual([])
+		expect(result.contradictions).toEqual([])
+		expect(result.unreachable).toEqual([])
+		expect(result.ineffective).toEqual(['admin-closed'])
+		// 同一張表在 unique 下：矛盾、重疊都列出來，也沒有不會生效的規則（命中的規則都決定結果）。
+		const unique = analyze(small([
+			{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } },
+			{ id: 'closed', when: { state: 'closed' }, then: { allowed: 'no' } },
+		]))
+		expect(unique.contradictions).toEqual([{ rules: ['admin', 'closed'], combinations: [{ role: 'admin', state: 'closed' }] }])
+		expect(unique.gaps).toEqual([{ role: 'member', state: 'open' }, { role: 'guest', state: 'open' }])
+		expect(unique.ineffective).toEqual([])
+	})
+
+	it('deny-overrides: deny rules win without a contradiction; disagreeing deny rules contradict; overridden rules never take effect', () => {
+		const table: DecisionTable = {
+			conditions: [{ name: 'role', domain: ['admin', 'member'] }, { name: 'state', domain: ['open', 'closed', 'archived'] }],
+			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }, { name: 'reason', domain: ['ok', 'closed', 'archived'] }],
+			hitPolicy: 'deny-overrides',
+			deny: { output: 'allowed', values: ['no'] },
+			rules: [
+				{ id: 'everyone', then: { allowed: 'yes', reason: 'ok' } },
+				{ id: 'closed', when: { state: ['closed', 'archived'] }, then: { allowed: 'no', reason: 'closed' } },
+				{ id: 'archived', when: { state: 'archived' }, then: { allowed: 'no', reason: 'archived' } },
+				{ id: 'admin-archived', when: { role: 'admin', state: 'archived' }, then: { allowed: 'yes', reason: 'ok' } },
+			],
+		}
+		const result = analyze(table)
+		expect(result.gaps).toEqual([])
+		expect(result.overlaps).toEqual([])
+		// closed、archived 兩條 deny 規則在 archived 的理由不同；everyone 被 deny 蓋過不算矛盾。
+		expect(result.contradictions).toEqual([{ rules: ['closed', 'archived'], combinations: [{ role: 'admin', state: 'archived' }, { role: 'member', state: 'archived' }] }])
+		expect(result.ineffective).toEqual(['admin-archived'])
+		expect(result.unreachable).toEqual([])
+	})
+
+	it('turns the analysis into advisory findings with paths under the table, and caps long lists', async () => {
+		const check = await checkDecisionTable(small([
+			{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } },
+			{ id: 'admin-again', when: { role: 'admin', state: 'open' }, then: { allowed: 'yes' } },
+			{ id: 'admin-closed', when: { role: 'admin', state: 'closed' }, then: { allowed: 'no' } },
+		], { infeasible: [{ when: { role: 'guest' }, why: '訪客不能操作' }] }), NO_LIFECYCLES, '/decisionTable')
+		expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([
+			['advisory', 'decision_table.gap', '/decisionTable/rules'],
+			['advisory', 'decision_table.gap', '/decisionTable/rules'],
+			['advisory', 'decision_table.overlap', '/decisionTable/rules/0'],
+			['advisory', 'decision_table.contradiction', '/decisionTable/rules/0'],
+		])
+		expect(check.findings[0]!.message).toContain('role=member, state=open')
+		const wide = small([], { conditions: [{ name: 'a', domain: Array.from({ length: 150 }, (_, index) => `v${index}`) }] })
+		const findings = (await checkDecisionTable(wide)).findings
+		expect(findings.filter(item => item.code === 'decision_table.gap')).toHaveLength(100)
+		expect(findings.at(-1)).toMatchObject({ code: 'decision_table.more_findings', message: expect.stringContaining('50 more decision_table.gap') })
+	})
+})
+
+describe('condition Rule guards (11 §8, D232, D235)', () => {
+	const guarded = (rules: DecisionTable['rules'], hitPolicy: DecisionTable['hitPolicy'] = 'first') => small(rules, { hitPolicy, guards: [{ event: 'accessDenied', output: 'allowed', values: ['no'] }] })
+
+	it('passes when some combination produces the conditional event and some does not', async () => {
+		const check = await checkDecisionTable(guarded([{ id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } }, { id: 'rest', then: { allowed: 'yes' } }]))
+		expect(check.analysis!.guards).toEqual([{ index: 0, event: 'accessDenied', occurs: 2, absent: 4, undetermined: 0 }])
+		expect(check.findings).toEqual([])
+	})
+
+	it('reports an event that never happens and one that always happens', async () => {
+		expect(codes((await checkDecisionTable(guarded([{ id: 'all', then: { allowed: 'yes' } }]))).findings)).toEqual([['decision_table.guard_never_occurs', '/guards/0']])
+		expect(codes((await checkDecisionTable(guarded([{ id: 'all', then: { allowed: 'no' } }]))).findings)).toEqual([['decision_table.guard_always_occurs', '/guards/0']])
+	})
+
+	it('counts neither side for gaps and for combinations where the deciding rules disagree', async () => {
+		const check = await checkDecisionTable(guarded([
+			{ id: 'guest', when: { role: 'guest' }, then: { allowed: 'no' } },
+			{ id: 'open', when: { state: 'open' }, then: { allowed: 'yes' } },
+		], 'unique'))
+		// guest × open：兩條規則矛盾，不算發生也不算不發生；member、admin × closed 是缺口。
+		expect(check.analysis!.guards).toEqual([{ index: 0, event: 'accessDenied', occurs: 1, absent: 2, undetermined: 1 }])
+		expect(check.findings.filter(item => item.code.startsWith('decision_table.guard'))).toEqual([])
+	})
+})
+
+describe('conditions that name a Lifecycle (11 §2, §8, 21 §2, D110)', () => {
+	const table: DecisionTable = {
+		conditions: [{ name: 'op', domain: ['read', 'write'] }, { name: 'setup', lifecycleId: LIFECYCLE, member: 'setup' }],
+		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+		hitPolicy: 'unique',
+		infeasible: [{ when: { setup: 'gone' }, why: '已經沒有這個狀態' }],
+		rules: [
+			{ id: 'read', when: { op: 'read' }, then: { allowed: 'yes' } },
+			{ id: 'write-normal', when: { op: 'write', setup: ['normal', 'renamed'] }, then: { allowed: 'yes' } },
+		],
+	}
+
+	it('takes the domain from the Lifecycle member and reports names that do not exist as missing targets', async () => {
+		const check = await checkDecisionTable(table, stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }))
+		expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([
+			['missing_target', 'decision_table.state_missing', '/infeasible/0/when/setup'],
+			['missing_target', 'decision_table.state_missing', '/rules/1/when/setup/1'],
+			['advisory', 'decision_table.gap', '/rules'],
+		])
+		expect(check.analysis!.gaps).toEqual([{ op: 'write', setup: 'configuring' }])
+	})
+
+	it('reports a missing Lifecycle or member as a missing target and skips the analysis; a deleted Lifecycle only warns', async () => {
+		for (const resolve of [NO_LIFECYCLES, stubLifecycles(LIFECYCLE, { other: ['a'] })]) {
+			const check = await checkDecisionTable(table, resolve)
+			expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([['missing_target', 'decision_table.lifecycle_missing', '/conditions/1']])
+			expect(check.analysis).toBeUndefined()
+		}
+		const deleted = await checkDecisionTable(table, stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal', 'renamed', 'gone'] }, true))
+		expect(deleted.findings.map(item => [item.level, item.code])).toEqual([['deleted_target', 'decision_table.lifecycle_deleted'], ['advisory', 'decision_table.gap']])
+		expect(deleted.analysis!.combinations).toEqual({ total: 8, infeasible: 2, feasible: 6 })
+	})
+
+	it('reports "check not done" when the Lifecycle states push the combinations over the cap', async () => {
+		const wide: DecisionTable = { ...table, conditions: [{ name: 'op', domain: Array.from({ length: 5_001 }, (_, index) => `op${index}`) }, table.conditions[1]!], infeasible: [], rules: [{ id: 'r', then: { allowed: 'yes' } }] }
+		expect(validateDecisionTable(wide, '')).toEqual([])
+		const check = await checkDecisionTable(wide, stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }))
+		expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'decision_table.check_incomplete', '/conditions']])
+		expect(check.analysis).toBeUndefined()
+	})
+})
+
+describe('spike tables as fixtures (exit condition 3)', () => {
+	it('git failure table: without the D237 rules the checker finds the push staleLease and refLocked gaps, as the spike recorded', async () => {
+		const fixture = json<GitFixture>(join(FIXTURES, 'git-failure.json'))
+		expect(validateDecisionTable(fixture.table, '')).toEqual([])
+		const spike = json<SpikeResult>(join(SPIKE_OUT, 'dt-git-failure.json'))
+		const withoutD237: DecisionTable = { ...fixture.table, rules: fixture.table.rules.filter(rule => !fixture.d237RuleIds.includes(rule.id)) }
+		const before = (await checkDecisionTable(withoutD237)).analysis!
+		expect(before.combinations).toEqual({ total: spike.total, infeasible: spike.infeasible, feasible: spike.feasible })
+		expect(before.gaps).toEqual(spike.gaps)
+		expect(before.gaps).toEqual([{ gitOp: 'push', signal: 'staleLease' }, { gitOp: 'push', signal: 'refLocked' }])
+		expect(before.contradictions.flatMap(group => group.combinations.map(combination => [combination, group.rules]))).toEqual(spike.conflicts.map(conflict => [
+			Object.fromEntries(conflict.combo.split(' ').map(part => part.split('='))),
+			conflict.rules.map(rule => rule.split('→')[0]),
+		]))
+		expect([before.overlaps, before.unreachable, before.ineffective]).toEqual([spike.overlaps, spike.unreachable, spike.neverEffective])
+		// 加上 D237 的規則：沒有缺口，只剩試作就有的 R8、R9 矛盾。
+		const full = await checkDecisionTable(fixture.table)
+		expect(full.analysis!.gaps).toEqual([])
+		expect(codes(full.findings)).toEqual([['decision_table.contradiction', '/rules/9']])
+		// 當成條件事件 credentialsFailed 的 condition Rule：發生和不發生都有組合。
+		expect(full.analysis!.guards).toEqual([{ index: 0, event: 'credentialsFailed', occurs: 8, absent: 9, undetermined: 0 }])
+	})
+
+	it('project state × operation table: the unanswered combinations match the spike under unique and deny-overrides', async () => {
+		const fixture = json<ProjectFixture>(join(FIXTURES, 'project-state-ops.json'))
+		expect(validateDecisionTable(fixture.table, '')).toEqual([])
+		const resolve = stubLifecycles(fixture.lifecycleId, fixture.lifecycleStates)
+		const unique = (await checkDecisionTable(fixture.table, resolve)).analysis!
+		const spikeUnique = json<SpikeResult>(join(SPIKE_OUT, 'dt-project-unique.json'))
+		expect(unique.combinations).toEqual({ total: spikeUnique.total, infeasible: spikeUnique.infeasible, feasible: spikeUnique.feasible })
+		expect(unique.gaps).toEqual(spikeUnique.gaps)
+		expect(unique.gaps).toHaveLength(19)
+		expect(unique.overlaps.flatMap(group => group.combinations)).toHaveLength(spikeUnique.overlaps.length)
+		expect(unique.contradictions.flatMap(group => group.combinations)).toHaveLength(spikeUnique.conflicts.length)
+		expect([unique.unreachable, unique.ineffective]).toEqual([spikeUnique.unreachable, spikeUnique.neverEffective])
+
+		const denyTable: DecisionTable = { ...fixture.table, hitPolicy: 'deny-overrides', deny: fixture.deny }
+		expect(validateDecisionTable(denyTable, '')).toEqual([])
+		const deny = (await checkDecisionTable(denyTable, resolve)).analysis!
+		const spikeDeny = json<SpikeResult>(join(SPIKE_OUT, 'dt-project-deny-overrides.json'))
+		expect(deny.gaps).toEqual(spikeDeny.gaps)
+		expect([deny.unreachable, deny.ineffective]).toEqual([spikeDeny.unreachable, spikeDeny.neverEffective])
+		// 只有一個輸出：deny 規則一律勝出，沒有矛盾，重疊也不是 deny-overrides 的問題。
+		expect([deny.contradictions, deny.overlaps]).toEqual([[], []])
+	})
+
+	it('project table: renaming cred.failed in the Lifecycle without updating the table leaves missing targets (spike guard-demo)', async () => {
+		const fixture = json<ProjectFixture>(join(FIXTURES, 'project-state-ops.json'))
+		const renamed = stubLifecycles(fixture.lifecycleId, { ...fixture.lifecycleStates, cred: ['valid', 'credentialFailed'] })
+		const findings = (await checkDecisionTable(fixture.table, renamed)).findings.filter(item => item.level === 'missing_target')
+		// 試作記錄規則裡有 11 處；infeasible 裡的 cred=failed 也是同一個名稱。
+		expect(findings.filter(item => item.path.startsWith('/rules/'))).toHaveLength(11)
+		expect(findings.filter(item => item.path.startsWith('/infeasible/')).map(item => item.path)).toEqual(['/infeasible/0/when/cred'])
+	})
+})
+
+describe('decision tables on stored Rules and Clauses (P1-01 write and read paths)', () => {
+	const cleanup: string[] = []
+	afterEach(async () => {
+		await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	})
+
+	async function openEngine(): Promise<FileNativePersistence> {
+		const project = await makeStorageProject(cleanup)
+		return project.open(project.repo, { collections: [...PRODUCT_RESOURCE_COLLECTIONS, NOTES] })
+	}
+
+	async function refusal(promise: Promise<unknown>): Promise<SemanticValidationError> {
+		try {
+			await promise
+		}
+		catch (error) {
+			if (error instanceof SemanticValidationError) return error
+			throw error
+		}
+		throw new Error('expected a SemanticValidationError')
+	}
+
+	const gapTable = small([{ id: 'admin', when: { role: 'admin' }, then: { allowed: 'yes' } }])
+
+	it('stores a decision table on a Rule and a Clause, keeps the statement required, and reports advisory findings without refusing the write', async () => {
+		const engine = await openEngine()
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: '只有管理者可以操作', decisionTable: gapTable }, { statement: '沒有表的 Rule' }] })
+		expect((await readSemanticNode(engine, 'feature', feature.id))!).toMatchObject({ diagnostics: [], data: { rules: [{ decisionTable: gapTable }, { statement: '沒有表的 Rule' }] } })
+		const reports = (await readDecisionTableReports(engine, 'feature', feature.id))!
+		expect(reports.map(report => [report.nodeId, report.nodeKind])).toEqual([[feature.data.rules[0]!.id, 'rule']])
+		expect(reports[0]!.findings.map(item => [item.level, item.code, item.path])).toEqual(Array.from({ length: 4 }, () => ['advisory', 'decision_table.gap', '/decisionTable/rules']))
+		// statement 照樣必填（11 §8）。
+		expect(codes((await refusal(createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ decisionTable: gapTable } as never] }))).diagnostics)).toEqual([['semantic.required', '/rules/0/statement']])
+
+		const contract = await createSemanticNode(engine, 'contract', { title: 'C', summary: 'S', constrains: [feature.id], clauses: [{ statement: 'CLI 依角色拒絕', decisionTable: { ...gapTable, rules: [...gapTable.rules, { id: 'rest', when: { role: ['member', 'guest'] }, then: { allowed: 'no' } }] } }] })
+		const clauseReports = (await readDecisionTableReports(engine, 'contract', contract.id))!
+		expect(clauseReports).toEqual([expect.objectContaining({ nodeId: contract.data.clauses[0]!.id, nodeKind: 'clause', findings: [] })])
+		expect(await readDecisionTableReports(engine, 'feature', contract.id)).toBeUndefined()
+	})
+
+	it('refuses an inconsistent table through the service and directly through the storage engine, at the caller\'s path', async () => {
+		const engine = await openEngine()
+		const broken = small([{ id: 'r1', when: { role: 'owner' }, then: { allowed: 'yes' } }])
+		expect(codes((await refusal(createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: 'A' }, { statement: 'B', decisionTable: broken }] }))).diagnostics)).toEqual([['semantic.decision_table_value_outside_domain', '/rules/1/decisionTable/rules/0/when/role']])
+		const created = await createSemanticNode(engine, 'contract', { title: 'C', summary: 'S', constrains: [(await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [] })).id], clauses: [{ statement: 'A' }] })
+		const updated = await refusal(updateSemanticNode(engine, 'contract', { id: created.id, expectedRevision: created.revision, data: { title: 'C', summary: 'S', constrains: created.data.constrains, clauses: [{ id: created.data.clauses[0]!.id, statement: 'A', decisionTable: { ...gapTable, hitPolicy: 'deny-overrides' } }] } }))
+		expect(codes(updated.diagnostics)).toEqual([['semantic.decision_table_missing_deny', '/clauses/0/decisionTable/deny']])
+		const duplicated = { ...gapTable, rules: [...gapTable.rules, gapTable.rules[0]!] } as unknown as JsonObject
+		const direct = await refusal(engine.collection('feature').create({ title: 'F', summary: 'S', rules: [{ id: '019ae000-0000-7000-8000-0000000000aa', statement: 'A', decisionTable: duplicated }] }))
+		expect(codes(direct.diagnostics)).toEqual([['semantic.decision_table_duplicate_rule_id', '/rules/0/decisionTable/rules/1/id']])
+	})
+
+	it('writes a table that names a missing Lifecycle state (D110) and reports it on read with the given resolver', async () => {
+		const engine = await openEngine()
+		const table: DecisionTable = { conditions: [{ name: 'setup', lifecycleId: LIFECYCLE, member: 'setup' }], outputs: [{ name: 'allowed', domain: ['yes', 'no'] }], hitPolicy: 'first', rules: [{ id: 'normal', when: { setup: 'normal' }, then: { allowed: 'yes' } }, { id: 'typo', when: { setup: 'nromal' }, then: { allowed: 'no' } }] }
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: '正常狀態才能寫', decisionTable: table }] })
+		// 還沒有 Lifecycle 資源（P1-17）：預設的解析一律不存在。
+		expect((await readDecisionTableReports(engine, 'feature', feature.id))![0]!.findings.map(item => [item.level, item.code, item.path])).toEqual([['missing_target', 'decision_table.lifecycle_missing', '/decisionTable/conditions/0']])
+		const reports = (await readDecisionTableReports(engine, 'feature', feature.id, { lifecycles: stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal'] }) }))!
+		expect(reports[0]!.findings.map(item => [item.level, item.code, item.path])).toEqual([
+			['missing_target', 'decision_table.state_missing', '/decisionTable/rules/1/when/setup'],
+			['advisory', 'decision_table.gap', '/decisionTable/rules'],
+			['advisory', 'decision_table.unreachable_rule', '/decisionTable/rules/1'],
+		])
+	})
+
+	it('skips deleted Rules by default and reports a table broken outside the service as invalid', async () => {
+		const engine = await openEngine()
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: 'A', decisionTable: gapTable }, { statement: 'B' }] })
+		const [a, b] = feature.data.rules
+		const deleted = await updateSemanticNode(engine, 'feature', { id: feature.id, expectedRevision: feature.revision, data: { title: 'F', summary: 'S', rules: [{ id: a!.id, deleted: true }, { id: b!.id, statement: 'B' }] } })
+		if (!deleted.ok) throw new Error('unexpected conflict')
+		expect(await readDecisionTableReports(engine, 'feature', feature.id)).toEqual([])
+		expect((await readDecisionTableReports(engine, 'feature', feature.id, { includeDeletedNodes: true }))!.map(report => report.nodeId)).toEqual([a!.id])
+
+		const { writeFile } = await import('node:fs/promises')
+		const other = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [{ statement: 'A', decisionTable: gapTable }] })
+		const path = join(engine.worktreeRoot, '.specdesk', 'semantic', 'features', `${other.id}.json`)
+		const stored = JSON.parse(readFileSync(path, 'utf8')) as { rules: { decisionTable: { hitPolicy: string } }[] }
+		stored.rules[0]!.decisionTable.hitPolicy = 'collect'
+		await writeFile(path, `${JSON.stringify(stored)}\n`)
+		expect((await readDecisionTableReports(engine, 'feature', other.id))![0]!.findings.map(item => [item.level, item.code, item.path])).toEqual([['invalid', 'semantic.invalid_value', '/decisionTable/hitPolicy']])
+	})
+})

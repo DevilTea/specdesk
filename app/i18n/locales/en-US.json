@@ -476,7 +476,33 @@
       "duplicate_relation": "A relation names the same target more than once.",
       "relation_target_kind": "A relation points to a node of a kind it cannot target.",
       "step_order": "Scenario steps go Given (optional), then When, then Then.",
-      "embedded_node_omitted": "An embedded node is missing from the list; delete it explicitly instead of leaving it out."
+      "embedded_node_omitted": "An embedded node is missing from the list; delete it explicitly instead of leaving it out.",
+      "decision_table_too_large": "The decision table's conditions make more combinations than the limit; split the table or merge values.",
+      "decision_table_missing_deny": "A deny-overrides decision table must say which output values count as deny.",
+      "decision_table_duplicate_rule_id": "Two rules in the decision table share an ID.",
+      "decision_table_duplicate_name": "Two conditions or two outputs in the decision table share a name.",
+      "decision_table_empty_domain": "A condition or output in the decision table has no values.",
+      "decision_table_duplicate_value": "A value is listed twice in the same domain of the decision table.",
+      "decision_table_unknown_condition": "A rule in the decision table names a condition the table does not have.",
+      "decision_table_value_outside_domain": "A value in the decision table is not in its condition's or output's domain.",
+      "decision_table_unknown_output": "The decision table names an output it does not have.",
+      "decision_table_missing_output": "A rule in the decision table gives no value for one of the outputs.",
+      "decision_table_guard_unknown_output": "A guard in the decision table names an output the table does not have.",
+      "decision_table_guard_value_outside_domain": "A guard in the decision table uses a value outside its output's domain."
+    },
+    "decision_table": {
+      "gap": "No rule in the decision table answers this combination.",
+      "overlap": "More than one rule answers the same combination in a unique decision table.",
+      "contradiction": "Rules give different outputs for the same combination.",
+      "unreachable_rule": "This rule matches no possible combination.",
+      "ineffective_rule": "This rule never decides the result under the table's hit policy.",
+      "guard_never_occurs": "No combination produces this conditional event.",
+      "guard_always_occurs": "Every combination produces this conditional event; the table needs a case where it does not happen.",
+      "lifecycle_missing": "A condition names a Lifecycle or member that does not exist.",
+      "lifecycle_deleted": "A condition names a Lifecycle that has been deleted.",
+      "state_missing": "The decision table uses a state the Lifecycle does not have.",
+      "check_incomplete": "The decision table has too many combinations to check.",
+      "more_findings": "There are more findings of this kind than are listed."
     }
   },
   "diagnosticFallback": {
@@ -507,7 +533,8 @@
     "branch_merge": "The branch merge could not run.",
     "branch": "The long-lived branch could not be created.",
     "asset": "The Asset could not be changed.",
-    "semantic": "There is a problem with the semantic spec content."
+    "semantic": "There is a problem with the semantic spec content.",
+    "decision_table": "There is a problem with a decision table."
   },
   "projects": {
     "title": "Projects",

@@ -476,7 +476,33 @@
       "duplicate_relation": "同一個關係重複指向同一個目標。",
       "relation_target_kind": "關係指向了不允許的節點種類。",
       "step_order": "情境的步驟順序要先是前提（可以省略），再是至少一個動作，最後是至少一個結果。",
-      "embedded_node_omitted": "列表裡少了一個內嵌節點；要刪除請明確標記刪除，不能直接省略。"
+      "embedded_node_omitted": "列表裡少了一個內嵌節點；要刪除請明確標記刪除，不能直接省略。",
+      "decision_table_too_large": "決策表條件的組合數超過上限，請拆開表格或合併值。",
+      "decision_table_missing_deny": "deny-overrides 的決策表要指定哪些輸出值算拒絕。",
+      "decision_table_duplicate_rule_id": "決策表裡有兩條規則用了相同的 ID。",
+      "decision_table_duplicate_name": "決策表裡有兩個條件或兩個輸出同名。",
+      "decision_table_empty_domain": "決策表有條件或輸出沒有任何值。",
+      "decision_table_duplicate_value": "決策表的同一個值域裡有重複的值。",
+      "decision_table_unknown_condition": "決策表的規則引用了表裡沒有的條件。",
+      "decision_table_value_outside_domain": "決策表裡有值不在條件或輸出的值域裡。",
+      "decision_table_unknown_output": "決策表引用了表裡沒有的輸出。",
+      "decision_table_missing_output": "決策表有規則沒有給某個輸出的值。",
+      "decision_table_guard_unknown_output": "決策表的條件事件設定引用了表裡沒有的輸出。",
+      "decision_table_guard_value_outside_domain": "決策表的條件事件設定用了不在輸出值域裡的值。"
+    },
+    "decision_table": {
+      "gap": "決策表沒有規則回答這個組合。",
+      "overlap": "要求唯一命中的決策表裡，有多條規則回答同一個組合。",
+      "contradiction": "多條規則對同一個組合給出不同的輸出。",
+      "unreachable_rule": "這條規則不會命中任何可能的組合。",
+      "ineffective_rule": "在這張表的命中方式下，這條規則從來不會決定結果。",
+      "guard_never_occurs": "沒有任何組合會產生這個條件事件。",
+      "guard_always_occurs": "每個組合都會產生這個條件事件；表格要有它不發生的情況。",
+      "lifecycle_missing": "條件引用的生命週期模型或其中的成員不存在。",
+      "lifecycle_deleted": "條件引用的生命週期模型已經刪除。",
+      "state_missing": "決策表用了生命週期模型裡沒有的狀態。",
+      "check_incomplete": "決策表的組合太多，沒有完成檢查。",
+      "more_findings": "同一種問題還有更多筆沒有列出。"
     }
   },
   "diagnosticFallback": {
@@ -507,7 +533,8 @@
     "branch_merge": "無法執行分支合併。",
     "branch": "無法建立長期分支。",
     "asset": "無法變更這個 Asset。",
-    "semantic": "語意 Spec 的內容有問題。"
+    "semantic": "語意 Spec 的內容有問題。",
+    "decision_table": "決策表有問題。"
   },
   "projects": {
     "title": "專案",

@@ -1,0 +1,727 @@
+{
+	"$comment": "來源：docs/research/2026-12-02-spikes/spike-rules/dt/project-state-ops.table.json，轉成 11 §8 的格式：引用 Lifecycle project 的三個條件改寫成 { name, lifecycleId, member }、拿掉 domain（domain 由 Lifecycle 解析，測試用 lifecycleStates 當 stub）；拿掉 id、title、groupGapsBy、規則的 source、infeasible 的 derivedFrom；denyOutput、denyValues 改寫成 deny（只在測試切成 deny-overrides 時使用）。",
+	"lifecycleId": "019ae000-0000-7000-8000-000000000001",
+	"lifecycleStates": {
+		"setup": [
+			"configuring",
+			"uninitialized",
+			"normal"
+		],
+		"cred": [
+			"valid",
+			"failed"
+		],
+		"arch": [
+			"active",
+			"archived"
+		]
+	},
+	"deny": {
+		"output": "allowed",
+		"values": [
+			"no"
+		]
+	},
+	"table": {
+		"conditions": [
+			{
+				"name": "op",
+				"domain": [
+					"read",
+					"writeContent",
+					"writeWorkspaceConfig",
+					"comment",
+					"approve",
+					"finalizeThread",
+					"mergeChangeSet",
+					"branchMerge",
+					"createBranch",
+					"createReleaseTag",
+					"readHandoff",
+					"deliverHandoff",
+					"grantAccess",
+					"reduceAccess",
+					"changeG0Settings",
+					"periodicFetch",
+					"archive"
+				]
+			},
+			{
+				"name": "setup",
+				"lifecycleId": "019ae000-0000-7000-8000-000000000001",
+				"member": "setup"
+			},
+			{
+				"name": "cred",
+				"lifecycleId": "019ae000-0000-7000-8000-000000000001",
+				"member": "cred"
+			},
+			{
+				"name": "arch",
+				"lifecycleId": "019ae000-0000-7000-8000-000000000001",
+				"member": "arch"
+			}
+		],
+		"outputs": [
+			{
+				"name": "allowed",
+				"domain": [
+					"yes",
+					"no"
+				]
+			}
+		],
+		"hitPolicy": "unique",
+		"infeasible": [
+			{
+				"when": {
+					"setup": "configuring",
+					"cred": "failed"
+				},
+				"why": "Lifecycle project：credentialsFailed 只在 setup ∈ {uninitialized, normal} 發生（還沒 clone 就不會 fetch／push）"
+			}
+		],
+		"rules": [
+			{
+				"id": "read@configuring",
+				"when": {
+					"op": "read",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "read@normal",
+				"when": {
+					"op": "read",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "read@failed",
+				"when": {
+					"op": "read",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "read@archived",
+				"when": {
+					"op": "read",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "writeContent@configuring",
+				"when": {
+					"op": "writeContent",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "writeContent@uninitialized",
+				"when": {
+					"op": "writeContent",
+					"setup": "uninitialized"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "writeContent@normal",
+				"when": {
+					"op": "writeContent",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "writeContent@failed",
+				"when": {
+					"op": "writeContent",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "writeContent@archived",
+				"when": {
+					"op": "writeContent",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "writeWorkspaceConfig@configuring",
+				"when": {
+					"op": "writeWorkspaceConfig",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "writeWorkspaceConfig@uninitialized",
+				"when": {
+					"op": "writeWorkspaceConfig",
+					"setup": "uninitialized"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "writeWorkspaceConfig@normal",
+				"when": {
+					"op": "writeWorkspaceConfig",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "writeWorkspaceConfig@failed",
+				"when": {
+					"op": "writeWorkspaceConfig",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "writeWorkspaceConfig@archived",
+				"when": {
+					"op": "writeWorkspaceConfig",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "comment@configuring",
+				"when": {
+					"op": "comment",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "comment@normal",
+				"when": {
+					"op": "comment",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "comment@failed",
+				"when": {
+					"op": "comment",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "comment@archived",
+				"when": {
+					"op": "comment",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "approve@configuring",
+				"when": {
+					"op": "approve",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "approve@uninitialized",
+				"when": {
+					"op": "approve",
+					"setup": "uninitialized"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "approve@normal",
+				"when": {
+					"op": "approve",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "approve@failed",
+				"when": {
+					"op": "approve",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "approve@archived",
+				"when": {
+					"op": "approve",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "finalizeThread@configuring",
+				"when": {
+					"op": "finalizeThread",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "finalizeThread@normal",
+				"when": {
+					"op": "finalizeThread",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "finalizeThread@failed",
+				"when": {
+					"op": "finalizeThread",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "finalizeThread@archived",
+				"when": {
+					"op": "finalizeThread",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "mergeChangeSet@configuring",
+				"when": {
+					"op": "mergeChangeSet",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "mergeChangeSet@uninitialized",
+				"when": {
+					"op": "mergeChangeSet",
+					"setup": "uninitialized"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "mergeChangeSet@normal",
+				"when": {
+					"op": "mergeChangeSet",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "mergeChangeSet@failed",
+				"when": {
+					"op": "mergeChangeSet",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "mergeChangeSet@archived",
+				"when": {
+					"op": "mergeChangeSet",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "branchMerge@configuring",
+				"when": {
+					"op": "branchMerge",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "branchMerge@uninitialized",
+				"when": {
+					"op": "branchMerge",
+					"setup": "uninitialized"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "branchMerge@normal",
+				"when": {
+					"op": "branchMerge",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "branchMerge@failed",
+				"when": {
+					"op": "branchMerge",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "branchMerge@archived",
+				"when": {
+					"op": "branchMerge",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "createBranch@configuring",
+				"when": {
+					"op": "createBranch",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "createBranch@normal",
+				"when": {
+					"op": "createBranch",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "createBranch@archived",
+				"when": {
+					"op": "createBranch",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "createReleaseTag@configuring",
+				"when": {
+					"op": "createReleaseTag",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "createReleaseTag@normal",
+				"when": {
+					"op": "createReleaseTag",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "createReleaseTag@archived",
+				"when": {
+					"op": "createReleaseTag",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "readHandoff@configuring",
+				"when": {
+					"op": "readHandoff",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "readHandoff@normal",
+				"when": {
+					"op": "readHandoff",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "readHandoff@failed",
+				"when": {
+					"op": "readHandoff",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "readHandoff@archived",
+				"when": {
+					"op": "readHandoff",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "deliverHandoff@configuring",
+				"when": {
+					"op": "deliverHandoff",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "deliverHandoff@normal",
+				"when": {
+					"op": "deliverHandoff",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "grantAccess@normal",
+				"when": {
+					"op": "grantAccess",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "grantAccess@archived",
+				"when": {
+					"op": "grantAccess",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "reduceAccess@normal",
+				"when": {
+					"op": "reduceAccess",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "reduceAccess@archived",
+				"when": {
+					"op": "reduceAccess",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "changeG0Settings@configuring",
+				"when": {
+					"op": "changeG0Settings",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "changeG0Settings@normal",
+				"when": {
+					"op": "changeG0Settings",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "changeG0Settings@failed",
+				"when": {
+					"op": "changeG0Settings",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "changeG0Settings@archived",
+				"when": {
+					"op": "changeG0Settings",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "periodicFetch@configuring",
+				"when": {
+					"op": "periodicFetch",
+					"setup": "configuring"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "periodicFetch@uninitialized",
+				"when": {
+					"op": "periodicFetch",
+					"setup": "uninitialized"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "periodicFetch@normal",
+				"when": {
+					"op": "periodicFetch",
+					"setup": "normal"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "periodicFetch@failed",
+				"when": {
+					"op": "periodicFetch",
+					"cred": "failed"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "periodicFetch@archived",
+				"when": {
+					"op": "periodicFetch",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			},
+			{
+				"id": "archive@active",
+				"when": {
+					"op": "archive",
+					"arch": "active"
+				},
+				"then": {
+					"allowed": "yes"
+				}
+			},
+			{
+				"id": "archive@archived",
+				"when": {
+					"op": "archive",
+					"arch": "archived"
+				},
+				"then": {
+					"allowed": "no"
+				}
+			}
+		]
+	}
+}
