@@ -1,15 +1,15 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics as log } from '../../logging/diagnostics'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
-import { categoryOfResource } from '../../platform/change-sets/categories'
-import { ChangeSetError, type ChangeSetStore } from '../../platform/change-sets/store'
-import type { DerivedIndex, WorkspaceIndexConfig } from '../../platform/derived-index/index'
+import { ASSET_WRITE_SCOPE, categoryOfResource } from '../../platform/change-sets/categories'
+import { UNKNOWN_CATEGORY, type ChangeSetStore } from '../../platform/change-sets/store'
+import type { DerivedIndex, IndexedNode, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { ChangeSetGitError, resolveCommit } from '../../platform/git/change-sets'
-import { gitTemporaryDirectory, withGitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
-import { pinDigests, type ImpactPolicy } from '../../platform/impact/semantic-diff'
-import { CONTENT_CATEGORIES } from '../../platform/projects/permissions'
+import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
+import { pinDigestOf, type ImpactPolicy } from '../../platform/impact/semantic-diff'
+import { CONTENT_CATEGORIES, type ContentCategory } from '../../platform/projects/permissions'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
@@ -64,12 +64,17 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * - 定案之後不再改變，也不能再回覆（修改和撤回在等待時間內，P1-11，D75）。
  * 錨點所屬的分類（D167）：`{ node }` 是 `semantic`；`{ topicId }` 是 `topic`；`{ resourceId }` 是那種資源的分類，Asset 是任一內容
  * 分類（D154）；`{ changeSetId }` 是變更集改到的任一分類，改到 Asset 時任一內容分類也算（D167 的 Asset 規則〔推得〕），還沒改到
- * 任何資源時是 `changeset.merge`。
+ * 任何資源時是 `changeset.merge`。已經 merge 或放棄的變更集照資料庫記的寫入分類（作者，D178）判斷：base 到 head 的 commit 可能已經
+ * 不在（例如重新 clone 之後）；分類不明（從備份還原的 `*`）或沒有寫入時是 `changeset.merge`。
  *
  * **阻擋性**（27 §3、D126）：人開的留言串預設是阻擋性，開的時候可以選「只是建議」（`blocking: false`）；之後由發起人本人改
  * （{@link ReviewService.setBlocking}，只在 `open`、`ready`）。Agent token 開的一律不是阻擋性（要求阻擋性時拒絕），也不能改。
  * 擋 merge 的是屬於這個變更集的阻擋性留言串（{@link ReviewService.mergeBlockers}）：錨定在 `{ changeSetId }` 上，或在這個變更集的
  * 版本上開的；`open`、`ready` 都擋。在長期分支的內容上開的不擋 merge（它們擋 G2，P1-16）。
+ * 在變更集的版本上開留言串、把屬於變更集的留言串改成阻擋性，都在變更集的鎖裡（和 merge 同一把鎖，順序是變更集的鎖 → git 鎖），
+ * 並在鎖裡重新確認變更集還開著：merge 檢查合併前的限制到 push 完成之間，不會冒出它沒看到的阻擋性留言串。
+ *
+ * **讀取**：列表依 ID 分頁；一個留言串的訊息依位置分頁（`cursor`、`limit`）。
  *
  * **誰能留言**：所有成員（22 §1.1）。透過 token 時，token 目前有效的權限不能是空的（22 §1.2：權限是空的 token 只能讀〔推得：
  * D198〕）。不是成員的人一律得到 `project.not_found`。Agent token 不能定案（核准和定案不能授予 Agent token，22 §1.2；MCP 也不提供
@@ -142,7 +147,9 @@ export type ReviewThreadView = Readonly<{
 	closedBy: string | null
 }>
 
-export type ReviewThreadDetail = Readonly<{ thread: ReviewThreadView; messages: readonly ReviewMessageView[] }>
+/** 讀一個留言串：訊息依位置分頁（`nextCursor` 是這一頁最後一則的位置）。 */
+export type ReviewThreadDetail = Readonly<{ thread: ReviewThreadView; messages: readonly ReviewMessageView[]; nextCursor?: string }>
+export type ReviewMessagePage = Readonly<{ cursor?: string; limit?: number }>
 export type ReviewMessageOutcome = Readonly<{ thread: ReviewThreadView; message: ReviewMessageView }>
 
 export type OpenThreadInput = Readonly<{ anchor?: unknown; at?: unknown; body?: unknown; blocking?: unknown }>
@@ -160,7 +167,7 @@ export type ReviewListQuery = Readonly<{
 
 export type ReviewService = Readonly<{
 	list(idOrSlug: string, actor: ProjectActor, query?: ReviewListQuery): Promise<Readonly<{ threads: readonly ReviewThreadView[]; nextCursor?: string }>>
-	get(idOrSlug: string, threadId: string, actor: ProjectActor): Promise<ReviewThreadDetail>
+	get(idOrSlug: string, threadId: string, actor: ProjectActor, page?: ReviewMessagePage): Promise<ReviewThreadDetail>
 	open(idOrSlug: string, input: OpenThreadInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
 	reply(idOrSlug: string, threadId: string, input: ReplyInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
 	markReady(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
@@ -292,6 +299,8 @@ function normalizeBody(raw: unknown, required: boolean): string {
 	const body = raw.trim()
 	if (required && body === '') throw invalid('body is the message text; it cannot be empty.')
 	if (body.length > REVIEW_MESSAGE_MAX_LENGTH) throw invalid(`body is at most ${REVIEW_MESSAGE_MAX_LENGTH} characters.`)
+	// PostgreSQL 的 text 存不了 NUL（比照職責的撰寫指引）；換行照常保留。
+	if (body.includes('\u0000')) throw invalid('body cannot contain the NUL character (U+0000).')
 	return body
 }
 
@@ -355,17 +364,37 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		return { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
 	}
 
-	/** 開啟中的變更集的 head 和它的衍生索引（讀的權限和讀變更集相同，D122）。 */
-	async function changeSetVersion(projectId: string, changeSetId: string, actor: ProjectActor): Promise<Version> {
+	/** 這個 commit 的衍生索引（從 Git 物件讀，同一個 tree 的索引快取起來）。讀不到時是 `review.version_unavailable`。 */
+	async function indexAt(projectId: string, what: string, commitOf: (session: GitSession, clone: string) => Promise<string>): Promise<Readonly<{ commit: string; index: DerivedIndex }>> {
+		const repository = await (await options.repositories()).repository(projectId)
+		if (!repository) throw notFound()
+		const clone = projectDataLayout(options.dataDirectory, projectId).clone
+		const git = await gitOptions()
 		try {
-			const comparison = await options.changeSetService().compareIndexes(projectId, changeSetId, actor, config)
-			return { changeSetId, branch: null, commit: comparison.head.commit, writeSequence: comparison.changeSet.writeSequence, index: comparison.head.index }
+			return await options.gitLock.shared(projectId, () => withGitSession({ kind: 'none' }, async (session) => {
+				const commit = await commitOf(session, clone)
+				return { commit, index: await buildDerivedIndex(await gitTreeSnapshot(session, clone, { commit, workspacePath: repository.workspacePath }), config) }
+			}, git))
 		}
 		catch (error) {
-			if (error instanceof ChangeSetError && (error.code === 'change_set.not_found' || error.code === 'change_set.closed'))
-				throw new ReviewError('review.version_not_found', `No open change set ${JSON.stringify(changeSetId)} in this project to comment on; comment on the long-lived branch it was merged into with at: { branch } instead.`)
+			if (error instanceof SnapshotReadError || error instanceof ChangeSetGitError) {
+				log.warn(`specdesk: reading ${what} of project ${projectId} for a review thread failed: ${error.message}`)
+				throw new ReviewError('review.version_unavailable', `${what} cannot be read right now; try again.`)
+			}
 			throw error
 		}
+	}
+
+	/**
+	 * 開啟中的變更集的 head（資料庫記的 head commit 和寫入序號）和它的衍生索引，只建 head 的索引。呼叫端已經確認是成員（所有成員都能讀
+	 * 變更集，D122）。
+	 */
+	async function changeSetVersion(projectId: string, changeSetId: string): Promise<Version> {
+		const record = isUuidV7(changeSetId) ? await (await options.changeSets()).get(projectId, changeSetId) : undefined
+		if (!record || record.state !== 'open')
+			throw new ReviewError('review.version_not_found', `No open change set ${JSON.stringify(changeSetId)} in this project to comment on; comment on the long-lived branch it was merged into with at: { branch } instead.`)
+		const { commit, index } = await indexAt(projectId, `change set ${changeSetId}`, async () => record.headCommit)
+		return { changeSetId, branch: null, commit, writeSequence: record.writeSequence, index }
 	}
 
 	/** 長期分支在服務最近一次 fetch 的位置，和那個 commit 的衍生索引。 */
@@ -373,37 +402,28 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		const longLived = await options.workspaceSettings().longLivedBranches(projectId)
 		if (!matchesAnyBranchPattern(longLived, branch))
 			throw new ReviewError('review.version_not_found', `${branch} is not a long-lived branch (${longLived.join(', ')}; D83); comment on the change set version with at: { changeSetId } instead.`)
-		const repository = await (await options.repositories()).repository(projectId)
-		if (!repository) throw notFound()
-		const clone = projectDataLayout(options.dataDirectory, projectId).clone
-		const git = await gitOptions()
-		try {
-			return await options.gitLock.shared(projectId, () => withGitSession({ kind: 'none' }, async (session) => {
-				const commit = await resolveCommit(session, clone, `refs/remotes/origin/${branch}`)
-				if (commit === undefined) throw new ReviewError('review.version_not_found', `${branch} is not on the remote (as of the last fetch).`)
-				const index = await buildDerivedIndex(await gitTreeSnapshot(session, clone, { commit, workspacePath: repository.workspacePath }), config)
-				return { changeSetId: null, branch, commit, writeSequence: null, index }
-			}, git))
-		}
-		catch (error) {
-			if (error instanceof SnapshotReadError || error instanceof ChangeSetGitError) {
-				log.warn(`specdesk: reading ${branch} of project ${projectId} for a review thread failed: ${error.message}`)
-				throw new ReviewError('review.version_unavailable', `${branch} cannot be read right now; try again.`)
-			}
-			throw error
-		}
+		const { commit, index } = await indexAt(projectId, branch, async (session, clone) => {
+			const found = await resolveCommit(session, clone, `refs/remotes/origin/${branch}`)
+			if (found === undefined) throw new ReviewError('review.version_not_found', `${branch} is not on the remote (as of the last fetch).`)
+			return found
+		})
+		return { changeSetId: null, branch, commit, writeSequence: null, index }
 	}
 
-	function versionAt(projectId: string, at: ReviewAt, actor: ProjectActor): Promise<Version> {
-		return 'changeSetId' in at ? changeSetVersion(projectId, at.changeSetId, actor) : branchVersion(projectId, at.branch)
+	function versionAt(projectId: string, at: ReviewAt): Promise<Version> {
+		return 'changeSetId' in at ? changeSetVersion(projectId, at.changeSetId) : branchVersion(projectId, at.branch)
 	}
 
-	/** 錨點在這個版本的節點（語意節點、主題或資源）；種類不合這種錨點時是 undefined。 */
-	function anchorNode(index: DerivedIndex, kind: Exclude<ReviewAnchorKind, 'change_set'>, id: string) {
-		const nodes = index.resolve(id)
-		if (kind === 'node') return nodes.find(node => NODE_KINDS.includes(node.kind))
-		if (kind === 'topic') return nodes.find(node => node.kind === TOPIC_RESOURCE_KIND)
-		return nodes.find(node => !node.embedded && !NODE_KINDS.includes(node.kind) && node.kind !== TOPIC_RESOURCE_KIND)
+	/**
+	 * 錨點在這個版本的節點（語意節點、主題或資源）；種類不合這種錨點時是 undefined。同一個 ID 有好幾份時（D255 的重複，merge 前的驗證
+	 * 會擋）優先取沒有軟刪除的那一份，和 P1-05 的文字引用一樣。
+	 */
+	function anchorNode(index: DerivedIndex, kind: Exclude<ReviewAnchorKind, 'change_set'>, id: string): IndexedNode | undefined {
+		const matches = (node: IndexedNode) => kind === 'node'
+			? NODE_KINDS.includes(node.kind)
+			: kind === 'topic' ? node.kind === TOPIC_RESOURCE_KIND : !node.embedded && !NODE_KINDS.includes(node.kind) && node.kind !== TOPIC_RESOURCE_KIND
+		const nodes = index.resolve(id).filter(matches)
+		return nodes.find(node => !node.deleted) ?? nodes[0]
 	}
 
 	/** 錨點在這個版本的狀態和 digest（D58、D247）。 */
@@ -412,7 +432,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		if (kind === 'change_set') return { ...base, anchor: null, digest: null }
 		const node = anchorNode(version.index, kind, id)
 		if (!node) return { ...base, anchor: 'missing', digest: null }
-		return { ...base, anchor: node.deleted ? 'deleted' : 'present', digest: pinDigests(version.index, policy).get(id) ?? null }
+		return { ...base, anchor: node.deleted ? 'deleted' : 'present', digest: pinDigestOf(version.index, policy, id) ?? null }
 	}
 
 	/** 錨點解析不到時的說明：指出應該用哪一種寫法。 */
@@ -443,8 +463,18 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				return category === undefined ? [] : [`${category}.finalize`]
 			}
 			case 'change_set': {
-				const record = await (await options.changeSets()).get(projectId, thread.anchorId)
+				const store = await options.changeSets()
+				const record = await store.get(projectId, thread.anchorId)
 				if (!record) return ['changeset.merge']
+				if (record.state !== 'open') {
+					// 已經 merge 或放棄的變更集：base 到 head 的 commit 可能已經不在（例如重新 clone 之後），改用資料庫記的寫入分類（作者，D178）。
+					// 還原時不知道分類的（`*`）照「不知道改到什麼」處理，和沒有寫入一樣看 `changeset.merge`（D167）。
+					const written = new Set((await store.authors(record.id)).map(author => author.category))
+					if (written.has(UNKNOWN_CATEGORY)) return ['changeset.merge']
+					const keys = new Set([...written].filter((category): category is ContentCategory => (CONTENT_CATEGORIES as readonly string[]).includes(category)).map(category => `${category}.finalize`))
+					if (written.has(ASSET_WRITE_SCOPE)) for (const key of anyContentFinalize()) keys.add(key)
+					return keys.size > 0 ? [...keys] : ['changeset.merge']
+				}
 				let touched: Awaited<ReturnType<ChangeSetService['changedCategories']>>
 				try { touched = await options.changeSetService().changedCategories(projectId, record) }
 				catch (error) {
@@ -489,12 +519,12 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 	}
 
 	/** 狀態或阻擋性改變時的版本：有寫 `at` 就照它；錨定在開啟中的變更集上時是那個變更集；其他不記。 */
-	async function optionalSeen(projectId: string, thread: ReviewThreadRecord, rawAt: unknown, actor: ProjectActor): Promise<ReviewSeen | null> {
+	async function optionalSeen(projectId: string, thread: ReviewThreadRecord, rawAt: unknown): Promise<ReviewSeen | null> {
 		const at = normalizeAt(rawAt)
-		if (at) return seenOf(await versionAt(projectId, at, actor), thread.anchorKind, thread.anchorId)
+		if (at) return seenOf(await versionAt(projectId, at), thread.anchorKind, thread.anchorId)
 		if (thread.anchorKind === 'change_set') {
 			const record = await (await options.changeSets()).get(projectId, thread.anchorId)
-			if (record?.state === 'open') return seenOf(await changeSetVersion(projectId, thread.anchorId, actor), thread.anchorKind, thread.anchorId)
+			if (record?.state === 'open') return seenOf(await changeSetVersion(projectId, thread.anchorId), thread.anchorKind, thread.anchorId)
 		}
 		return null
 	}
@@ -512,7 +542,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			if (!ownResolve) await requireFinalize(projectId, thread, who, target === 'resolved' ? 'resolve' : 'dismiss')
 		}
 		else if (thread.state !== 'open') throw transitionRefused(thread, 'ready')
-		const seen = await optionalSeen(projectId, thread, input.at, actor)
+		const seen = await optionalSeen(projectId, thread, input.at)
 		return appendTo(projectId, thread, { kind: 'state', body, author: authorOf(who), seen, state: target }, {
 			from: target === 'ready' ? ['open'] : ACTIVE_REVIEW_STATES,
 			state: target,
@@ -542,11 +572,14 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			return { threads: shown.map(reviewThreadView), ...(found.length > limit ? { nextCursor: shown.at(-1)!.id } : {}) }
 		},
 
-		async get(idOrSlug: string, threadId: string, actor: ProjectActor) {
+		async get(idOrSlug: string, threadId: string, actor: ProjectActor, page: ReviewMessagePage = {}) {
 			const { projectId } = await begin(idOrSlug, actor, 'content.read')
 			const thread = await requireThread(projectId, threadId)
-			const messages = await (await options.reviews()).messages(projectId, thread.id)
-			return { thread: reviewThreadView(thread), messages: messages.map(messageView) }
+			const limit = Math.min(Math.max(page.limit ?? DEFAULT_REVIEW_LIST_LIMIT, 1), MAX_REVIEW_LIST_LIMIT)
+			if (page.cursor !== undefined && !/^(?:0|[1-9]\d{0,8})$/u.test(page.cursor)) throw invalid('cursor is the nextCursor of the previous page.')
+			const found = await (await options.reviews()).messages(projectId, thread.id, { ...(page.cursor !== undefined ? { after: Number(page.cursor) } : {}), limit: limit + 1 })
+			const shown = found.slice(0, limit)
+			return { thread: reviewThreadView(thread), messages: shown.map(messageView), ...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}) }
 		},
 
 		async open(idOrSlug: string, input: OpenThreadInput, actor: ProjectActor) {
@@ -564,26 +597,32 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				at = { changeSetId: anchor.id }
 			}
 			if (!at) throw invalid('at is the version you read: { changeSetId } for an open change set, or { branch } for a long-lived branch (27 §4, D73).')
-			const version = await versionAt(projectId, at, actor)
-			let anchorNodeKind = CHANGE_SET_ANCHOR_NODE_KIND
-			if (anchor.kind !== 'change_set') {
-				const node = anchorNode(version.index, anchor.kind, anchor.id)
-				if (!node) throw anchorMissing(version.index, anchor.kind, anchor.id)
-				anchorNodeKind = node.kind
+			const chosen = at
+			const write = async () => {
+				const version = await versionAt(projectId, chosen)
+				let anchorNodeKind = CHANGE_SET_ANCHOR_NODE_KIND
+				if (anchor.kind !== 'change_set') {
+					const node = anchorNode(version.index, anchor.kind, anchor.id)
+					if (!node) throw anchorMissing(version.index, anchor.kind, anchor.id)
+					anchorNodeKind = node.kind
+				}
+				return (await options.reviews()).open({
+					projectId,
+					anchorKind: anchor.kind,
+					anchorId: anchor.id,
+					anchorNodeKind,
+					blocking,
+					// 屬於哪個變更集（D126）：錨定的變更集，或開的時候看的變更集；在長期分支上開的不屬於任何變更集。
+					changeSetId: version.changeSetId,
+					openedBranch: version.branch,
+					opener: authorOf(who),
+					body,
+					seen: seenOf(version, anchor.kind, anchor.id),
+				})
 			}
-			const opened = await (await options.reviews()).open({
-				projectId,
-				anchorKind: anchor.kind,
-				anchorId: anchor.id,
-				anchorNodeKind,
-				blocking,
-				// 屬於哪個變更集（D126）：錨定的變更集，或開的時候看的變更集；在長期分支上開的不屬於任何變更集。
-				changeSetId: version.changeSetId,
-				openedBranch: version.branch,
-				opener: authorOf(who),
-				body,
-				seen: seenOf(version, anchor.kind, anchor.id),
-			})
+			// 屬於變更集的留言串在變更集的鎖裡開（和 merge 同一把鎖，順序也是變更集的鎖 → git 鎖）：merge 檢查合併前的限制到 push 完成之間
+			// 不會冒出新的阻擋性留言串；merge 之後變更集已經關閉，`changeSetVersion` 在鎖裡重新檢查時拒絕。
+			const opened = 'changeSetId' in chosen ? await options.changeSetService().withChangeSetLock(projectId, chosen.changeSetId, write) : await write()
 			if (!opened) throw notFound()
 			return { thread: reviewThreadView(opened.thread), message: messageView(opened.message) }
 		},
@@ -594,7 +633,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const body = normalizeBody(input.body, true)
 			const thread = await requireThread(projectId, threadId)
 			if (!ACTIVE_REVIEW_STATES.includes(thread.state)) throw new ReviewError('review.invalid_transition', `The thread is ${thread.state}; a finalized thread takes no more replies (27 §2).`)
-			const seen = await optionalSeen(projectId, thread, input.at, actor)
+			const seen = await optionalSeen(projectId, thread, input.at)
 			if (seen === null) throw invalid('at is the version you read: { changeSetId } for an open change set, or { branch } for a long-lived branch (27 §4, D73).')
 			return appendTo(projectId, thread, { kind: 'comment', body, author: authorOf(who), seen }, { from: ACTIVE_REVIEW_STATES })
 		},
@@ -613,7 +652,16 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			// 阻擋性由人設定（D126）：Agent 開的留言串不是阻擋性；人開的由發起人本人改。
 			if (thread.openedByAgent) throw new ReviewError('review.blocking_not_allowed', 'Threads opened by an Agent are never blocking (D126).')
 			if (thread.openedBy !== who.accountId) throw new ReviewError('review.blocking_not_allowed', 'Only the person who opened the thread changes whether it blocks (D126).')
-			return appendTo(projectId, thread, { kind: 'blocking', body, author: authorOf(who), seen: null, blocking: input.blocking }, { from: ACTIVE_REVIEW_STATES, blocking: input.blocking })
+			const blocking = input.blocking
+			const write = () => appendTo(projectId, thread, { kind: 'blocking', body, author: authorOf(who), seen: null, blocking }, { from: ACTIVE_REVIEW_STATES, blocking })
+			const changeSetId = thread.changeSetId
+			if (!blocking || changeSetId === null) return write()
+			// 改成阻擋性會影響那個變更集的 merge：和開留言串一樣在變更集的鎖裡，重新確認變更集還開著（已經 merge 或放棄時阻擋性沒有作用）。
+			return options.changeSetService().withChangeSetLock(projectId, changeSetId, async () => {
+				const record = await (await options.changeSets()).get(projectId, changeSetId)
+				if (record?.state !== 'open') throw new ReviewError('review.invalid_transition', `The change set this thread belongs to is ${record?.state ?? 'gone'}, so the thread can no longer block its merge.`)
+				return write()
+			})
 		},
 
 		async mergeBlockers(projectId: string, changeSetId: string) {

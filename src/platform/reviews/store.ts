@@ -227,8 +227,13 @@ export class ReviewThreadStore {
 		return row ? threadOf(row) : undefined
 	}
 
-	async messages(projectId: string, threadId: string): Promise<readonly ReviewMessageRecord[]> {
-		return (await this.#db.selectFrom('review_messages').selectAll().where('project_id', '=', projectId).where('thread_id', '=', threadId).orderBy('position').execute()).map(messageOf)
+	/** 訊息依位置排列；`after` 是上一頁最後一則的位置，`limit` 是這一頁最多幾則（沒給時全部）。 */
+	async messages(projectId: string, threadId: string, page: Readonly<{ after?: number; limit?: number }> = {}): Promise<readonly ReviewMessageRecord[]> {
+		let query = this.#db.selectFrom('review_messages').selectAll().where('project_id', '=', projectId).where('thread_id', '=', threadId)
+		if (page.after !== undefined) query = query.where('position', '>', page.after)
+		query = query.orderBy('position')
+		if (page.limit !== undefined) query = query.limit(page.limit)
+		return (await query.execute()).map(messageOf)
 	}
 
 	async list(projectId: string, filter: ReviewThreadFilter): Promise<readonly ReviewThreadRecord[]> {

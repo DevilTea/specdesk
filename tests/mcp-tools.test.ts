@@ -98,6 +98,9 @@ describe('the MCP tool catalog (P0-17)', () => {
 		// Review 留言串（P1-10）：所有成員都能留言（D122）；resolve、dismiss、改阻擋性沒有 MCP 工具（24 §1）。
 		for (const name of ['list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready']) expect(toolListed(byName(name), context({ permissions: ['semantic.write'] })), name).toBe(true)
 		expect(MCP_TOOLS.filter(item => /resolve|dismiss/u.test(item.name)).map(item => item.name)).toEqual([])
+		// 權限是空的 token 只能讀（22 §1.2〔推得：D198〕）：留言的工具不列，讀取的照列。
+		for (const name of ['open_review_thread', 'reply_review_thread', 'mark_review_thread_ready']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(false)
+		for (const name of ['list_review_threads', 'get_review_thread']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})

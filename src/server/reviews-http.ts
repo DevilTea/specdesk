@@ -18,7 +18,8 @@ import { getServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/review-threads`：`{ anchor, at?, body, blocking? }` 開留言串，201 `{ thread, message }`。`anchor` 是
  *   `{ node }`、`{ topicId }`、`{ changeSetId }` 或 `{ resourceId }`（27 §3）；`at` 是看的版本：`{ changeSetId }`（開啟中的變更集）
  *   或 `{ branch }`（長期分支），錨定在變更集上時可以不寫。
- * - `GET /api/projects/:slug/review-threads/:threadId`：`{ thread, messages }`；每則訊息帶 `seen`（看到的版本，27 §4 第 2 點）。
+ * - `GET /api/projects/:slug/review-threads/:threadId[?cursor=…&limit=…]`：`{ thread, messages, nextCursor? }`；訊息依位置分頁，每則訊息帶
+ *   `seen`（看到的版本，27 §4 第 2 點）。
  * - `POST /api/projects/:slug/review-threads/:threadId/messages`：`{ body, at? }` 回覆，201 `{ thread, message }`。
  * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`。
  * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人，D126），`{ thread, message }`。
@@ -50,6 +51,12 @@ export const openReviewThreadSchema = z.object({
 export const replyReviewThreadSchema = z.object({ body: body.describe('The reply.'), at: reviewAtSchema.optional() }).strict()
 
 export const reviewTransitionSchema = z.object({ body: body.optional().describe('An optional note.'), at: reviewAtSchema.optional() }).strict()
+
+/** 一個留言串的訊息分頁（MCP `get_review_thread` 也用）。 */
+export const reviewMessagePageSchema = z.object({
+	cursor: z.string().max(20).optional().describe('nextCursor of the previous page of messages.'),
+	limit: z.number().int().min(1).max(MAX_REVIEW_LIST_LIMIT).optional().describe('Messages per page (default 100).'),
+}).strict()
 
 const blockingSchema = z.object({ blocking: z.boolean(), body: body.optional() }).strict()
 
@@ -110,7 +117,11 @@ export async function openReviewThreadForHttp(event: H3Event, services: HttpRevi
 }
 
 export function getReviewThreadForHttp(event: H3Event, services: HttpReviewServices = defaults) {
-	return runProjectRoute(event, actor => services.reviews().get(routeParam(event, 'slug'), routeParam(event, 'threadId'), actor))
+	const raw = getQuery(event)
+	const limit = single(raw.limit)
+	const parsed = projectQuery(event, reviewMessagePageSchema, { cursor: raw.cursor, limit: limit !== undefined && /^\d+$/u.test(limit) ? Number(limit) : raw.limit })
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, actor => services.reviews().get(routeParam(event, 'slug'), routeParam(event, 'threadId'), actor, parsed.data))
 }
 
 export async function replyReviewThreadForHttp(event: H3Event, services: HttpReviewServices = defaults) {

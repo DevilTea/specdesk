@@ -126,14 +126,20 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		throw new Error('expected a refusal')
 	}
 
-	/** 走完 G0 的專案（遠端有主題和 Feature），加上和伺服器 runtime 一樣接起來的變更集、核准、merge（帶留言串的限制）和留言串。 */
-	async function harness() {
+	/**
+	 * 走完 G0 的專案（遠端有主題和 Feature），加上和伺服器 runtime 一樣接起來的變更集、核准、merge（帶留言串的限制）和留言串。`empty`：遠端只有
+	 * README（未初始化）；`prepare`：另外寫進遠端的 Workspace；`beforePush`：merge 每次 push 之前。留言串服務看到的變更集服務模擬重新 clone
+	 * 之後的狀態：已經關閉的變更集讀不到它改了什麼（base 到 head 的 commit 不在了）。
+	 */
+	async function harness(options: Readonly<{ empty?: boolean; prepare?: (workspace: string) => Promise<void>; beforePush?: (changeSetId: string) => Promise<void> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
 		const remote = await createBareRepository({ prepare: async (workTree) => {
+			if (options.empty) return writeFile(join(workTree, 'README.md'), '# spec\n')
 			await writeCurrentWorkspace(join(workTree, '.specdesk'))
 			await seed(join(workTree, '.specdesk'))
+			await options.prepare?.(join(workTree, '.specdesk'))
 		} })
 		cleanups.push(remote.dispose)
 		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
@@ -189,10 +195,14 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			writeGate,
 			rules: workspaceApprovalRules(settings),
 		})
+		const afterReclone: ChangeSetService = { ...service, changedCategories: async (projectId, record) => {
+			if (record.state !== 'open') throw new Error('The commits of a closed change set are gone after a re-clone.')
+			return service.changedCategories(projectId, record)
+		} }
 		const reviews = createReviewService({
 			projects: async () => projects,
 			changeSets: async () => store,
-			changeSetService: () => service,
+			changeSetService: () => afterReclone,
 			reviews: async () => reviewStore,
 			tokens: async () => tokens,
 			repositories: async () => repositories,
@@ -216,6 +226,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 			mergeSigner: () => keyring.changeSetMerges,
 			fetchNow: id => fetcher.fetchNow(id),
 			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
+			...(options.beforePush ? { beforePush: options.beforePush } : {}),
 		})
 		holder.merges = merges
 		cleanups.push(async () => {
@@ -474,5 +485,104 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		await database.db.transaction().execute(trx => deleteProjectReviewRows(trx, h.projectId))
 		expect(await reviewStore.get(h.projectId, opened.thread.id)).toBeUndefined()
 		expect(await reviewStore.messages(h.projectId, opened.thread.id)).toEqual([])
+	})
+
+	it('opens threads on a change set version and makes them blocking under the change set lock, so a merge in flight sees all of them (22 §3, D126)', async () => {
+		let reached!: () => void
+		let release!: () => void
+		const atPush = new Promise<void>((resolve) => { reached = resolve })
+		const gate = new Promise<void>((resolve) => { release = resolve })
+		const h = await harness({ beforePush: async () => {
+			reached()
+			await gate
+		} })
+		const pm = await h.member('pm')
+		const qa = await h.member('qa')
+		const changeSet = await h.topicChangeSet(pm)
+		const advisory = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '只是建議', blocking: false }, qa)
+		const merging = h.merges.merge(h.projectId, changeSet.id, h.admin)
+		// merge 已經通過合併前的限制、停在 push 之前：這時候開的阻擋性留言串、改成阻擋性，都要等 merge 結束，之後變更集已經關閉。
+		await atPush
+		const opening = refusal(h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { changeSetId: changeSet.id }, body: '等一下' }, qa))
+		const blocking = refusal(h.reviews.setBlocking(h.projectId, advisory.thread.id, { blocking: true }, qa))
+		release()
+		expect(await merging).toMatchObject({ changeSet: { state: 'merged' } })
+		expect(await opening).toMatchObject({ code: 'review.version_not_found' })
+		expect(await blocking).toMatchObject({ code: 'review.invalid_transition' })
+		expect((await h.reviews.list(h.projectId, qa, { changeSetId: changeSet.id })).threads.map(thread => [thread.id, thread.blocking])).toEqual([[advisory.thread.id, false]])
+	})
+
+	it('decides who finalizes a thread on a closed change set from the categories written into it, without its commits (D167, D178)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const qa = await h.member('qa')
+		const ux = await h.member('ux')
+		const changeSet = await h.topicChangeSet(pm)
+		const onMerged = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '之後再看', blocking: false }, ux)
+		await h.merges.merge(h.projectId, changeSet.id, h.admin)
+		// 留言串服務看到的 commit 已經不在：照寫入的分類（topic）判斷，不回 version_unavailable。
+		expect(await refusal(h.reviews.resolve(h.projectId, onMerged.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['topic.finalize'] })
+		expect((await h.reviews.resolve(h.projectId, onMerged.thread.id, {}, pm)).thread.state).toBe('resolved')
+		// 沒有寫入就放棄的變更集：`changeset.merge`。
+		const empty = await h.service.open(h.projectId, { title: '空的' }, pm)
+		const onAbandoned = await h.reviews.open(h.projectId, { anchor: { changeSetId: empty.id }, body: '還沒寫', blocking: false }, ux)
+		await h.service.abandon(h.projectId, empty.id, pm)
+		expect(await refusal(h.reviews.dismiss(h.projectId, onAbandoned.thread.id, {}, pm))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
+		expect((await h.reviews.dismiss(h.projectId, onAbandoned.thread.id, {}, h.admin)).thread.state).toBe('dismissed')
+	})
+
+	it('refuses NUL in a message, keeps newlines, and pages the messages of a thread (review)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const at = { branch: 'main' }
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at, body: 'a\u0000b' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at, body: '第一行\n第二行' }, pm)
+		expect(opened.message.body).toBe('第一行\n第二行')
+		expect(await refusal(h.reviews.reply(h.projectId, opened.thread.id, { body: '有\u0000', at }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		for (const body of ['二', '三']) await h.reviews.reply(h.projectId, opened.thread.id, { body, at }, pm)
+		const first = await h.reviews.get(h.projectId, opened.thread.id, pm, { limit: 2 })
+		expect(first.messages.map(message => message.position)).toEqual([0, 1])
+		expect(first.nextCursor).toBe('1')
+		const rest = await h.reviews.get(h.projectId, opened.thread.id, pm, { cursor: first.nextCursor!, limit: 2 })
+		expect(rest.messages.map(message => message.body)).toEqual(['三'])
+		expect(rest.nextCursor).toBeUndefined()
+		expect(await refusal(h.reviews.get(h.projectId, opened.thread.id, pm, { cursor: 'x' }))).toMatchObject({ code: 'review.invalid_input' })
+	})
+
+	it('anchors a duplicated Rule ID on its copy that is not deleted (D255, like P1-05)', async () => {
+		const older = '01936b3e-7d2a-7c4e-8f00-0000000000a0'
+		const newer = '01936b3e-7d2a-7c4e-8f00-0000000000c0'
+		const duplicate = '01936b3e-7d2a-7c4e-8f00-0000000000c1'
+		const h = await harness({ prepare: async (workspace) => {
+			// 已軟刪除的那一份在排序較前的檔案裡。
+			await writeFile(join(workspace, 'semantic', 'features', `${older}.json`), resourceJsonBytes({ id: older, title: '舊的', summary: '舊的', rules: [{ id: duplicate, statement: '舊的說法', deleted: true }] }))
+			await writeFile(join(workspace, 'semantic', 'features', `${newer}.json`), resourceJsonBytes({ id: newer, title: '新的', summary: '新的', rules: [{ id: duplicate, statement: '新的說法' }] }))
+		} })
+		const pm = await h.member('pm')
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: duplicate }, at: { branch: 'main' }, body: '哪一個？' }, pm)
+		expect(opened.thread.anchorKind).toBe('rule')
+		expect(opened.message.seen).toMatchObject({ anchor: 'present' })
+	})
+
+	it('follows the project state: no comments or finalizing while credentials failed or archived, reads go on; nothing before the Workspace exists (29 §8, D197, D236)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { branch: 'main' }, body: '問題' }, pm)
+		await projects.setCredentialsFailed(h.projectId, true, CLI)
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { branch: 'main' }, body: 'x' }, pm))).toMatchObject({ code: 'project.credentials_invalid' })
+		expect(await refusal(h.reviews.reply(h.projectId, opened.thread.id, { body: 'x', at: { branch: 'main' } }, pm))).toMatchObject({ code: 'project.credentials_invalid' })
+		expect(await refusal(h.reviews.resolve(h.projectId, opened.thread.id, {}, pm))).toMatchObject({ code: 'project.credentials_invalid' })
+		expect((await h.reviews.get(h.projectId, opened.thread.id, pm)).thread.state).toBe('open')
+		await projects.setCredentialsFailed(h.projectId, false, CLI)
+		await projects.archive(h.projectId, h.admin)
+		expect(await refusal(h.reviews.markReady(h.projectId, opened.thread.id, {}, pm))).toMatchObject({ code: 'project.archived' })
+		expect(await refusal(h.reviews.dismiss(h.projectId, opened.thread.id, {}, pm))).toMatchObject({ code: 'project.archived' })
+		expect(await refusal(h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: false }, pm))).toMatchObject({ code: 'project.archived' })
+		expect((await h.reviews.list(h.projectId, pm)).threads.map(thread => thread.id)).toEqual([opened.thread.id])
+
+		const fresh = await harness({ empty: true })
+		expect((await projects.projectState(fresh.projectId))?.phase).toBe('uninitialized')
+		expect(await refusal(fresh.reviews.list(fresh.projectId, fresh.admin))).toMatchObject({ code: 'project.uninitialized' })
+		expect(await refusal(fresh.reviews.open(fresh.projectId, { anchor: { topicId: TOPIC }, at: { branch: 'main' }, body: 'x' }, fresh.admin))).toMatchObject({ code: 'project.uninitialized' })
 	})
 })

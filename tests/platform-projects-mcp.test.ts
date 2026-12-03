@@ -875,4 +875,30 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			await client.close()
 		}
 	})
+	// P1-10、29 §7：刪除專案時，資料庫裡進行中的留言串和訊息跟著刪掉（runtime 的 `deleteTables`）。
+	it('deletes the review threads and their messages with the project through the runtime lifecycle (29 §7, P1-10)', async () => {
+		const platformAdmin = await createPasswordAccount({ admin: true, accounts: await getAccountService() })
+		const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
+		const doomed = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) })
+		try {
+			const runtime = getServerRuntime()
+			await runtime.fetcher.fetchNow(doomed.projectId)
+			const owner = { kind: 'account' as const, accountId: admin.id }
+			const changeSet = await runtime.changeSets.open(doomed.projectId, { title: '留言串' }, owner)
+			const opened = await runtime.reviews.open(doomed.projectId, { anchor: { changeSetId: changeSet.id }, body: '整體' }, owner)
+			await runtime.reviews.reply(doomed.projectId, opened.thread.id, { body: '補充' }, owner)
+			const db = (await getPlatformDatabase()).db
+			expect(await db.selectFrom('review_messages').select('id').where('project_id', '=', doomed.projectId).execute()).toHaveLength(2)
+			const project = (await (await getProjectService()).findProject(doomed.projectId))!
+			const operator = { kind: 'account' as const, accountId: platformAdmin.id }
+			await runtime.lifecycle.archive(doomed.projectId, operator)
+			await runtime.lifecycle.delete(doomed.projectId, { confirmName: project.name }, operator)
+			expect(await db.selectFrom('review_threads').select('id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
+			expect(await db.selectFrom('review_messages').select('id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
+			expect(await (await getProjectService()).findProject(doomed.projectId)).toBeUndefined()
+		}
+		finally {
+			await doomed.remote.dispose()
+		}
+	})
 })
