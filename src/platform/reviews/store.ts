@@ -1,17 +1,23 @@
 import type { Kysely, Selectable } from 'kysely'
 
 import { generateUuidV7 } from '../../domain/uuid-v7'
-import type { PlatformSchema, ReviewMessagesTable, ReviewThreadsTable } from '../database/schema'
+import { recordProjectOperation, type AuditEventInput } from '../accounts/audit'
+import { isUniqueViolation } from '../accounts/service'
+import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewThreadsTable, ReviewTombstonesTable } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
-import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
+import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
 /**
- * 進行中的 Review 留言串的資料（P1-10；27 §4 第 1、2 點，D72、D73）。誰能做什麼由 `src/server/projects/reviews.ts` 判斷；這裡只負責
- * 存取，以及「狀態改變和新增訊息在同一個交易」。
+ * 進行中的 Review 留言串的資料（P1-10、P1-11；27 §4 第 1、2、4、6 點，D72、D73、D75、D76）。誰能做什麼由
+ * `src/server/projects/reviews.ts` 判斷；這裡只負責存取，以及「狀態改變和新增訊息在同一個交易」。
  *
  * - 新增訊息先更新留言串那一列（拿到那一列的鎖），位置是 `message_count`；同一個留言串的訊息依序寫入，`(thread_id, position)`
  *   不重複。
- * - 狀態和阻擋性的改變帶「目前必須是哪些狀態」：條件不成立時什麼都不寫，回傳目前的留言串（並行的 resolve 只有一個成功）。
+ * - 狀態和阻擋性的改變帶「目前必須是哪些狀態」：條件不成立時什麼都不寫，回傳目前的留言串（並行的 resolve 只有一個成功）。resolve 時
+ *   記錄的 Decision 和狀態改變在同一個交易（D76）。
+ * - 修改和撤回（D75）也先更新留言串那一列，在拿到鎖之後交給呼叫端判斷（{@link ReviewThreadStore.mutateMessage}）：歸檔開始時同樣
+ *   先寫上留言串那一列（{@link ReviewThreadStore.claimArchive}），所以兩者依序執行，歸檔讀到的內容之後不會再被修改。
+ * - 歸檔落地之後，留言串、訊息、Decision 和刪除標記整個刪掉（{@link ReviewThreadStore.finishArchive}，D72）；之後從歸檔分支讀。
  * - 專案不存在或正在刪除時不寫（和刪除專案的交易依序執行，`lockLiveProject`）。
  */
 
@@ -54,6 +60,10 @@ export type ReviewThreadRecord = Readonly<{
 	closedBy: string | null
 	createdAt: number
 	updatedAt: number
+	/** 正在進行的歸檔（P1-11）。 */
+	archiveClaim: string | null
+	/** 上一次歸檔沒有自動歸檔它的原因（診斷碼）。 */
+	archiveHeld: readonly string[] | null
 }>
 
 export type ReviewMessageRecord = Readonly<{
@@ -61,13 +71,43 @@ export type ReviewMessageRecord = Readonly<{
 	threadId: string
 	position: number
 	kind: ReviewMessageKind
+	/** 撤回的訊息是空字串。 */
 	body: string
 	state: ReviewThreadState | null
 	blocking: boolean | null
 	author: ReviewAuthor
 	seen: ReviewSeen | null
 	createdAt: number
+	editedAt: number | null
+	withdrawnAt: number | null
 }>
+
+/** resolve 時記錄的 Decision（D76、D265）。 */
+export type ReviewDecisionRecord = Readonly<{
+	threadId: string
+	body: string
+	author: ReviewAuthor
+	seen: ReviewSeen | null
+	createdAt: number
+	editedAt: number | null
+}>
+
+export type NewReviewDecision = Readonly<{ body: string; author: ReviewAuthor; seen: ReviewSeen | null }>
+
+/** 歸檔之後的刪除標記（D75），還沒寫進 Git 的。`targetPosition` 是 -1 時指 Decision。 */
+export type ReviewTombstoneRecord = Readonly<{
+	id: string
+	threadId: string
+	targetPosition: number
+	author: ReviewAuthor
+	createdAt: number
+}>
+
+/** Decision 的 `targetPosition`。 */
+export const DECISION_TOMBSTONE_POSITION = -1
+
+/** 修改或撤回：新的內容，或撤回（內容清成空字串）。 */
+export type ReviewEdit = Readonly<{ body: string }> | Readonly<{ withdraw: true }>
 
 export type NewReviewMessage = Readonly<{
 	kind: ReviewMessageKind
@@ -114,6 +154,52 @@ export type ReviewThreadFilter = Readonly<{
 
 type ThreadRow = Selectable<ReviewThreadsTable>
 type MessageRow = Selectable<ReviewMessagesTable>
+type DecisionRow = Selectable<ReviewDecisionsTable>
+type TombstoneRow = Selectable<ReviewTombstonesTable>
+
+function heldOf(raw: string | null): readonly string[] | null {
+	if (raw === null) return null
+	try {
+		const parsed: unknown = JSON.parse(raw)
+		return Array.isArray(parsed) ? Object.freeze(parsed.filter((item): item is string => typeof item === 'string')) : null
+	}
+	catch {
+		return null
+	}
+}
+
+function authorOfRow(row: Pick<MessageRow, 'author_account_id' | 'author_via' | 'author_name' | 'author_token_name' | 'author_agent'>): ReviewAuthor {
+	return Object.freeze({ accountId: row.author_account_id, via: row.author_via, displayName: row.author_name, tokenName: row.author_token_name, agent: Number(row.author_agent) === 1 })
+}
+
+function seenOfRow(row: Pick<MessageRow, 'seen_change_set_id' | 'seen_branch' | 'seen_commit' | 'seen_write_sequence' | 'seen_anchor' | 'seen_digest'>): ReviewSeen | null {
+	return row.seen_commit === null
+		? null
+		: Object.freeze({ changeSetId: row.seen_change_set_id, branch: row.seen_branch, commit: row.seen_commit, writeSequence: row.seen_write_sequence === null ? null : Number(row.seen_write_sequence), anchor: row.seen_anchor as SeenAnchor | null, digest: row.seen_digest })
+}
+
+function seenColumns(seen: ReviewSeen | null) {
+	return {
+		seen_change_set_id: seen?.changeSetId ?? null,
+		seen_branch: seen?.branch ?? null,
+		seen_commit: seen?.commit ?? null,
+		seen_write_sequence: seen?.writeSequence ?? null,
+		seen_anchor: seen?.anchor ?? null,
+		seen_digest: seen?.digest ?? null,
+	}
+}
+
+function authorColumns(author: ReviewAuthor) {
+	return { author_account_id: author.accountId, author_via: author.via, author_name: author.displayName, author_token_name: author.tokenName, author_agent: author.agent ? 1 : 0 }
+}
+
+function decisionOf(row: DecisionRow): ReviewDecisionRecord {
+	return Object.freeze({ threadId: row.thread_id, body: row.body, author: authorOfRow(row), seen: seenOfRow(row), createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at) })
+}
+
+function tombstoneOf(row: TombstoneRow): ReviewTombstoneRecord {
+	return Object.freeze({ id: row.id, threadId: row.thread_id, targetPosition: Number(row.target_position), author: authorOfRow(row), createdAt: Number(row.created_at) })
+}
 
 function threadOf(row: ThreadRow): ReviewThreadRecord {
 	return Object.freeze({
@@ -135,6 +221,8 @@ function threadOf(row: ThreadRow): ReviewThreadRecord {
 		closedBy: row.closed_by,
 		createdAt: Number(row.created_at),
 		updatedAt: Number(row.updated_at),
+		archiveClaim: row.archive_claim,
+		archiveHeld: heldOf(row.archive_held),
 	})
 }
 
@@ -147,11 +235,11 @@ function messageOf(row: MessageRow): ReviewMessageRecord {
 		body: row.body,
 		state: row.state as ReviewThreadState | null,
 		blocking: row.blocking === null ? null : Number(row.blocking) === 1,
-		author: Object.freeze({ accountId: row.author_account_id, via: row.author_via, displayName: row.author_name, tokenName: row.author_token_name, agent: Number(row.author_agent) === 1 }),
-		seen: row.seen_commit === null
-			? null
-			: Object.freeze({ changeSetId: row.seen_change_set_id, branch: row.seen_branch, commit: row.seen_commit, writeSequence: row.seen_write_sequence === null ? null : Number(row.seen_write_sequence), anchor: row.seen_anchor as SeenAnchor | null, digest: row.seen_digest }),
+		author: authorOfRow(row),
+		seen: seenOfRow(row),
 		createdAt: Number(row.created_at),
+		editedAt: row.edited_at === null ? null : Number(row.edited_at),
+		withdrawnAt: row.withdrawn_at === null ? null : Number(row.withdrawn_at),
 	})
 }
 
@@ -165,18 +253,11 @@ function messageRow(projectId: string, threadId: string, position: number, messa
 		body: message.body,
 		state: message.state ?? null,
 		blocking: message.blocking === undefined ? null : message.blocking ? 1 : 0,
-		author_account_id: message.author.accountId,
-		author_via: message.author.via,
-		author_name: message.author.displayName,
-		author_token_name: message.author.tokenName,
-		author_agent: message.author.agent ? 1 : 0,
-		seen_change_set_id: message.seen?.changeSetId ?? null,
-		seen_branch: message.seen?.branch ?? null,
-		seen_commit: message.seen?.commit ?? null,
-		seen_write_sequence: message.seen?.writeSequence ?? null,
-		seen_anchor: message.seen?.anchor ?? null,
-		seen_digest: message.seen?.digest ?? null,
+		...authorColumns(message.author),
+		...seenColumns(message.seen),
 		created_at: now,
+		edited_at: null,
+		withdrawn_at: null,
 	}
 }
 
@@ -212,6 +293,8 @@ export class ReviewThreadStore {
 			closed_by: null,
 			created_at: now,
 			updated_at: now,
+			archive_claim: null,
+			archive_held: null,
 		}
 		const message = messageRow(input.projectId, id, 0, { kind: 'comment', body: input.body, author: input.opener, seen: input.seen }, now)
 		return this.#db.transaction().execute(async (trx) => {
@@ -266,7 +349,7 @@ export class ReviewThreadStore {
 	 * 新增一則訊息；給了 `change` 時同一個交易改狀態或阻擋性。留言串不在、專案正在刪除時回傳 `{ ok: false }`（沒有 `thread`）；
 	 * `change` 的條件不成立時什麼都不寫，回傳目前的留言串。
 	 */
-	async append(projectId: string, threadId: string, message: NewReviewMessage, change?: ReviewThreadChange): Promise<Readonly<{ ok: true; thread: ReviewThreadRecord; message: ReviewMessageRecord }> | Readonly<{ ok: false; thread?: ReviewThreadRecord }>> {
+	async append(projectId: string, threadId: string, message: NewReviewMessage, change?: ReviewThreadChange, decision?: NewReviewDecision): Promise<Readonly<{ ok: true; thread: ReviewThreadRecord; message: ReviewMessageRecord; decision?: ReviewDecisionRecord }> | Readonly<{ ok: false; thread?: ReviewThreadRecord }>> {
 		const now = this.#now()
 		return this.#db.transaction().execute(async (trx) => {
 			if (!await lockLiveProject(trx, projectId)) return { ok: false as const }
@@ -286,13 +369,183 @@ export class ReviewThreadStore {
 				...(change?.blocking !== undefined ? { blocking: change.blocking ? 1 : 0 } : {}),
 				...(change?.closedBy !== undefined ? { closed_at: now, closed_by: change.closedBy } : {}),
 			}).where('id', '=', threadId).execute()
+			// resolve 時記錄的 Decision（D76）：和狀態改變在同一個交易。
+			let recorded: DecisionRow | undefined
+			if (decision) {
+				recorded = { thread_id: threadId, project_id: projectId, body: decision.body, ...authorColumns(decision.author), ...seenColumns(decision.seen), created_at: now, edited_at: null }
+				await trx.insertInto('review_decisions').values(recorded).execute()
+			}
 			const thread = threadOf((await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()))
-			return { ok: true as const, thread, message: messageOf(row) }
+			return { ok: true as const, thread, message: messageOf(row), ...(recorded ? { decision: decisionOf(recorded) } : {}) }
 		}).catch((error: unknown) => {
 			// 條件不成立：交易已經回復（連同更新的 `updated_at`）。
 			if (error instanceof UnchangedThread) return { ok: false as const, thread: error.thread }
 			throw error
 		})
+	}
+
+	// ---- Decision、修改和撤回（P1-11，D75、D76） ----
+
+	async decision(projectId: string, threadId: string): Promise<ReviewDecisionRecord | undefined> {
+		const row = await this.#db.selectFrom('review_decisions').selectAll().where('project_id', '=', projectId).where('thread_id', '=', threadId).executeTakeFirst()
+		return row ? decisionOf(row) : undefined
+	}
+
+	/** 好幾個留言串的 Decision（列表用）。 */
+	async decisions(projectId: string, threadIds: readonly string[]): Promise<ReadonlyMap<string, ReviewDecisionRecord>> {
+		const found = new Map<string, ReviewDecisionRecord>()
+		for (let start = 0; start < threadIds.length; start += 200) {
+			const chunk = threadIds.slice(start, start + 200)
+			for (const row of await this.#db.selectFrom('review_decisions').selectAll().where('project_id', '=', projectId).where('thread_id', 'in', [...chunk]).execute()) found.set(row.thread_id, decisionOf(row))
+		}
+		return found
+	}
+
+	/**
+	 * 修改或撤回一則訊息（D75）。先更新留言串那一列（拿到鎖，和歸檔開始的 {@link claimArchive} 依序執行），再把留言串、訊息和現在的時間
+	 * 交給 `decide`：它判斷能不能改（不能改時丟出錯誤，交易回復），回傳要怎麼改。留言串或訊息不在、專案正在刪除時回傳 undefined。
+	 */
+	async mutateMessage(projectId: string, threadId: string, position: number, decide: (thread: ReviewThreadRecord, message: ReviewMessageRecord, now: number) => ReviewEdit): Promise<Readonly<{ thread: ReviewThreadRecord; message: ReviewMessageRecord }> | undefined> {
+		const now = this.#now()
+		return this.#db.transaction().execute(async (trx) => {
+			if (!await lockLiveProject(trx, projectId)) return undefined
+			const touched = await trx.updateTable('review_threads').set({ updated_at: now }).where('project_id', '=', projectId).where('id', '=', threadId).executeTakeFirst()
+			if (Number(touched.numUpdatedRows) === 0) return undefined
+			const thread = threadOf(await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow())
+			const row = await trx.selectFrom('review_messages').selectAll().where('thread_id', '=', threadId).where('position', '=', position).executeTakeFirst()
+			if (!row) return undefined
+			const edit = decide(thread, messageOf(row), now)
+			const change = 'withdraw' in edit ? { body: '', withdrawn_at: now, edited_at: null } : { body: edit.body, edited_at: now }
+			await trx.updateTable('review_messages').set(change).where('id', '=', row.id).execute()
+			const message = messageOf(await trx.selectFrom('review_messages').selectAll().where('id', '=', row.id).executeTakeFirstOrThrow())
+			return { thread: threadOf(await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()), message }
+		})
+	}
+
+	/**
+	 * 修改或撤回 Decision（D75、D76）：和 {@link mutateMessage} 一樣先拿到留言串那一列的鎖再交給 `decide`。撤回就是刪掉 Decision。留言串
+	 * 不在、沒有 Decision、專案正在刪除時回傳 undefined。
+	 */
+	async mutateDecision(projectId: string, threadId: string, decide: (thread: ReviewThreadRecord, decision: ReviewDecisionRecord, now: number) => ReviewEdit): Promise<Readonly<{ thread: ReviewThreadRecord; decision: ReviewDecisionRecord | null }> | undefined> {
+		const now = this.#now()
+		return this.#db.transaction().execute(async (trx) => {
+			if (!await lockLiveProject(trx, projectId)) return undefined
+			const touched = await trx.updateTable('review_threads').set({ updated_at: now }).where('project_id', '=', projectId).where('id', '=', threadId).executeTakeFirst()
+			if (Number(touched.numUpdatedRows) === 0) return undefined
+			const thread = threadOf(await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow())
+			const row = await trx.selectFrom('review_decisions').selectAll().where('thread_id', '=', threadId).executeTakeFirst()
+			if (!row) return undefined
+			const edit = decide(thread, decisionOf(row), now)
+			let decision: ReviewDecisionRecord | null = null
+			if ('withdraw' in edit) await trx.deleteFrom('review_decisions').where('thread_id', '=', threadId).execute()
+			else {
+				await trx.updateTable('review_decisions').set({ body: edit.body, edited_at: now }).where('thread_id', '=', threadId).execute()
+				decision = decisionOf(await trx.selectFrom('review_decisions').selectAll().where('thread_id', '=', threadId).executeTakeFirstOrThrow())
+			}
+			return { thread: threadOf(await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()), decision }
+		})
+	}
+
+	// ---- 刪除標記（P1-11，D75） ----
+
+	/** 還沒寫進 Git 的刪除標記（給了 `threadId` 時只看那個留言串）。 */
+	async tombstones(projectId: string, threadId?: string): Promise<readonly ReviewTombstoneRecord[]> {
+		let query = this.#db.selectFrom('review_tombstones').selectAll().where('project_id', '=', projectId)
+		if (threadId !== undefined) query = query.where('thread_id', '=', threadId)
+		return (await query.orderBy('id').execute()).map(tombstoneOf)
+	}
+
+	/** 新增刪除標記；同一個對象已經有（還沒寫進 Git 的）標記時回傳 `duplicate`，專案正在刪除時回傳 undefined。 */
+	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor }>): Promise<ReviewTombstoneRecord | 'duplicate' | undefined> {
+		const now = this.#now()
+		const row: TombstoneRow = { id: generateUuidV7(), project_id: projectId, thread_id: input.threadId, target_position: input.targetPosition, ...authorColumns(input.author), created_at: now, archive_claim: null }
+		try {
+			return await this.#db.transaction().execute(async (trx) => {
+				if (!await lockLiveProject(trx, projectId)) return undefined
+				const existing = await trx.selectFrom('review_tombstones').select('id').where('project_id', '=', projectId).where('thread_id', '=', input.threadId).where('target_position', '=', input.targetPosition).executeTakeFirst()
+				if (existing) return 'duplicate' as const
+				await trx.insertInto('review_tombstones').values(row).execute()
+				return tombstoneOf(row)
+			})
+		}
+		catch (error) {
+			// 同時有兩個相同的標記：後到的撞到唯一值。
+			if (isUniqueViolation(error)) return 'duplicate'
+			throw error
+		}
+	}
+
+	// ---- 歸檔（P1-11，27 §4 第 5 點、D74、D99） ----
+
+	/**
+	 * 歸檔開始：把要歸檔的留言串和刪除標記標上這次的 ID（`claim`），回傳標上的。留言串是定案的、`closed_at` 不晚於 `closedBefore`
+	 * （`null` 時不看時間：封存專案時立刻歸檔，29 §7、D136）；刪除標記全部。同一個專案的歸檔一次一個，所以之前留下的標記（中斷的那一次）
+	 * 一起改成這一次。
+	 */
+	async claimArchive(projectId: string, input: Readonly<{ claim: string; closedBefore: number | null }>): Promise<Readonly<{ threads: readonly string[]; tombstones: readonly ReviewTombstoneRecord[] }>> {
+		return this.#db.transaction().execute(async (trx) => {
+			if (!await lockLiveProject(trx, projectId)) return { threads: [], tombstones: [] }
+			let query = trx.updateTable('review_threads').set({ archive_claim: input.claim }).where('project_id', '=', projectId).where('state', 'in', [...FINALIZED_REVIEW_STATES])
+			if (input.closedBefore !== null) query = query.where('closed_at', '<=', input.closedBefore)
+			await query.execute()
+			await trx.updateTable('review_tombstones').set({ archive_claim: input.claim }).where('project_id', '=', projectId).execute()
+			const threads = (await trx.selectFrom('review_threads').select('id').where('project_id', '=', projectId).where('archive_claim', '=', input.claim).orderBy('id').execute()).map(row => row.id)
+			const tombstones = (await trx.selectFrom('review_tombstones').selectAll().where('project_id', '=', projectId).where('archive_claim', '=', input.claim).orderBy('id').execute()).map(tombstoneOf)
+			return { threads, tombstones }
+		})
+	}
+
+	/** 要歸檔的一個留言串：留言串、全部訊息和 Decision。 */
+	async archiveContent(projectId: string, threadId: string): Promise<Readonly<{ thread: ReviewThreadRecord; messages: readonly ReviewMessageRecord[]; decision: ReviewDecisionRecord | null }> | undefined> {
+		const thread = await this.get(projectId, threadId)
+		if (!thread) return undefined
+		return { thread, messages: await this.messages(projectId, threadId), decision: await this.decision(projectId, threadId) ?? null }
+	}
+
+	/**
+	 * 歸檔結束：`archived` 的留言串（連同訊息和 Decision）和 `archivedTombstones` 的刪除標記已經在歸檔分支上，從資料庫刪掉（D72）；
+	 * `held` 是沒有自動歸檔的留言串和原因（`evaluated` 時其他留言串的原因清掉）；這一次標上的其他留言串和刪除標記放開，下一次再歸檔。
+	 * 只動標著 `claim` 的列。
+	 */
+	async finishArchive(projectId: string, input: Readonly<{ claim: string; archived: readonly string[]; archivedTombstones: readonly string[]; held: ReadonlyMap<string, readonly string[]>; evaluated: boolean }>): Promise<void> {
+		await this.#db.transaction().execute(async (trx) => {
+			for (let start = 0; start < input.archived.length; start += 200) {
+				const chunk = [...input.archived.slice(start, start + 200)]
+				const claimed = (await trx.selectFrom('review_threads').select('id').where('project_id', '=', projectId).where('archive_claim', '=', input.claim).where('id', 'in', chunk).execute()).map(row => row.id)
+				if (claimed.length === 0) continue
+				await trx.deleteFrom('review_messages').where('project_id', '=', projectId).where('thread_id', 'in', claimed).execute()
+				await trx.deleteFrom('review_decisions').where('project_id', '=', projectId).where('thread_id', 'in', claimed).execute()
+				await trx.deleteFrom('review_threads').where('project_id', '=', projectId).where('id', 'in', claimed).execute()
+			}
+			for (let start = 0; start < input.archivedTombstones.length; start += 200)
+				await trx.deleteFrom('review_tombstones').where('project_id', '=', projectId).where('archive_claim', '=', input.claim).where('id', 'in', [...input.archivedTombstones.slice(start, start + 200)]).execute()
+			if (input.evaluated) await trx.updateTable('review_threads').set({ archive_held: null }).where('project_id', '=', projectId).where('archive_claim', '=', input.claim).execute()
+			for (const [threadId, codes] of input.held)
+				await trx.updateTable('review_threads').set({ archive_held: JSON.stringify([...new Set(codes)]) }).where('project_id', '=', projectId).where('id', '=', threadId).where('archive_claim', '=', input.claim).execute()
+			await trx.updateTable('review_threads').set({ archive_claim: null }).where('project_id', '=', projectId).where('archive_claim', '=', input.claim).execute()
+			await trx.updateTable('review_tombstones').set({ archive_claim: null }).where('project_id', '=', projectId).where('archive_claim', '=', input.claim).execute()
+		})
+	}
+
+	/** 有東西要歸檔的專案：有 `closed_at` 不晚於 `closedBefore` 的定案留言串，或有還沒寫進 Git 的刪除標記。 */
+	async projectsWithArchiveWork(closedBefore: number): Promise<readonly string[]> {
+		const threads = await this.#db.selectFrom('review_threads').select('project_id').distinct().where('state', 'in', [...FINALIZED_REVIEW_STATES]).where('closed_at', '<=', closedBefore).execute()
+		const tombstones = await this.#db.selectFrom('review_tombstones').select('project_id').distinct().execute()
+		return [...new Set([...threads, ...tombstones].map(row => row.project_id))].sort()
+	}
+
+	/** 歸檔的操作紀錄（22 §4、27 §4 第 5 點：系統歸檔記進操作紀錄），服務自己執行（`system`）。專案正在刪除時不記。 */
+	async audit(projectId: string, input: Readonly<{ action: 'review.archived' | 'review.archive_held' | 'review.archive_failed'; target: Readonly<{ kind: string; id: string }>; details: AuditEventInput['details'] }>): Promise<void> {
+		const now = this.#now()
+		await this.#db.transaction().execute(async (trx) => {
+			if (!await lockLiveProject(trx, projectId)) return
+			await recordProjectOperation(trx, { actor: { kind: 'system' }, action: input.action, projectId, target: input.target, ...(input.details ? { details: input.details } : {}) }, now)
+		})
+	}
+
+	/** 還在資料庫裡的定案留言串（封存專案時回報還沒歸檔的，D185）。 */
+	async finalizedThreadIds(projectId: string): Promise<readonly string[]> {
+		return (await this.#db.selectFrom('review_threads').select('id').where('project_id', '=', projectId).where('state', 'in', [...FINALIZED_REVIEW_STATES]).orderBy('id').execute()).map(row => row.id)
 	}
 }
 
@@ -306,8 +559,13 @@ class UnchangedThread extends Error {
 	}
 }
 
-/** 刪除專案時刪掉它的留言串和訊息（29 §7：資料庫裡進行中的留言串一併刪除；`lifecycle.ts` 的 `deleteTables`）。 */
+/**
+ * 刪除專案時刪掉它的留言串、訊息、Decision 和還沒寫進 Git 的刪除標記（29 §7：資料庫裡進行中的留言串一併刪除；`lifecycle.ts` 的
+ * `deleteTables`）。
+ */
 export async function deleteProjectReviewRows(trx: Kysely<PlatformSchema>, projectId: string): Promise<void> {
+	await trx.deleteFrom('review_tombstones').where('project_id', '=', projectId).execute()
+	await trx.deleteFrom('review_decisions').where('project_id', '=', projectId).execute()
 	await trx.deleteFrom('review_messages').where('project_id', '=', projectId).execute()
 	await trx.deleteFrom('review_threads').where('project_id', '=', projectId).execute()
 }

@@ -1,0 +1,589 @@
+import { generateUuidV7 } from '../../domain/uuid-v7'
+import type { Diagnostic } from '../../domain/validation'
+import { diagnostics as log } from '../../logging/diagnostics'
+import { MERGE_PUSH_ATTEMPTS } from '../../platform/change-sets/merge'
+import { signMergeMessage } from '../../platform/change-sets/signature'
+import { formatArchiveMessage } from '../../platform/change-sets/trailers'
+import { isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
+import { pushToBranch, remoteBranchCommit } from '../../platform/git/merge'
+import type { GitFailure } from '../../platform/git/operations'
+import type { ProjectService } from '../../platform/projects/service'
+import { projectRefusal } from '../../platform/projects/state'
+import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
+import { ARCHIVE_DIRECTORY, messageFile, threadFile, threadFilePath, tombstoneFile, validateArchiveFile, type ArchivedAuthor, type ArchivedSeen, type ArchiveFile } from '../../platform/reviews/archive-format'
+import { archiveCommitViolations, createArchiveCommit, listTreeEntries, writeArchiveBlobs } from '../../platform/reviews/archive-git'
+import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
+import { DEFAULT_REVIEW_ARCHIVE_WAIT_MS, REVIEW_ARCHIVE_COMMIT_MAX_BYTES } from '../../platform/reviews/threads'
+import type { BackupSigner } from '../../platform/secret-key'
+import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
+import type { ProjectGitLock } from './git-lock'
+import { projectDataLayout } from './layout'
+import { explicitRejection, type MergeService } from './merge'
+import { parseStoredRemote, type RemoteParseContext } from './setup'
+import type { WorkspaceSettingsService } from './workspace-settings'
+import type { ProjectWriteGate } from './write-gate'
+
+/**
+ * Review 的定期自動歸檔（P1-11；27 §4 第 3、5、6、9 點，22 §3「系統歸檔」那一欄、§4.1，23 §5 第 6 點，29 §7；D73–D75、D83、D99、D128、
+ * D136、D166、D185、D216、D224）。這是 D22「merge 需要人核准」唯一的例外（D74）。
+ *
+ * **什麼時候**（D99）：每天一次，在離峰時段（服務所在時區的凌晨 3 點，{@link DEFAULT_ARCHIVE_HOUR}）；沒有東西要歸檔時跳過，不產生
+ * commit。定案（resolve、dismiss）之後要等 24 小時（等待時間，D75）：例如週一 10:00 resolve 的留言串，週二凌晨還不滿 24 小時，週三凌晨
+ * 才歸檔。封存專案時立刻歸檔已經定案的留言串，不等 24 小時（29 §7、D136、D185，{@link ReviewArchiver.archiveFinalizedThreads}）。
+ * 〔待確認〕：三個值都應該能在 Workspace 設定調整（D99），Workspace 設定的欄位還沒有（`settings.ts`），目前是服務的選項。
+ *
+ * **歸檔到哪裡**：Workspace 設定的歸檔分支（`branches.archive`，以專案預設分支上的版本為準，D83、D166）。設定讀不到或不合法時不歸檔
+ * （不猜分支）；歸檔分支不是長期分支時也不歸檔（22 §3：merge 的方向只能是歸檔分支，長期分支的內容都經過人核准，D83）。
+ *
+ * **步驟**，每一次嘗試（和 P0-14 的分支合併同一個形狀）：
+ * 1. 排進歸檔分支的 merge 佇列（和變更集的 merge、分支合併序列化，23 §5 第 6 點；封存中、關閉中的專案不接受，D185），fetch 一次；fetch
+ *    失敗時這一次不歸檔。
+ * 2. 寫入閘門裡：專案狀態正常（G0 完成、認證沒有失效、沒有封存，22 §3）；歸檔分支在遠端；它的 Workspace 是目前的 schema 版本（22 §3，D62）。
+ * 3. 標上要歸檔的留言串和刪除標記（`claimArchive`）：之後到這一次結束，它們不能再修改或撤回，讀到的內容就是寫進 Git 的內容。
+ * 4. 每個留言串產生檔案（`archive-format.ts`，內容只由資料庫決定）、寫成 blob，和歸檔分支上已經有的檔案比對：
+ *    - 全部已經在、內容一樣 → 上一次其實已經歸檔（中斷或結果不明，23 §5 第 5 點的「以遠端 Git 為準」），只刪資料庫；
+ *    - 有同一個路徑、內容不同的檔案（繞過服務的修改），或產生的檔案驗不過 schema → 這個留言串不自動歸檔（`held`，退回一般流程，27 §4
+ *      第 5 點），留在資料庫，原因記在留言串上和操作紀錄；
+ *    - 其他 → 新增缺少的檔案（已經在、內容一樣的不算修改）。
+ *    刪除標記比照：它的留言串必須已經在歸檔分支上，或在這一次一起歸檔。
+ * 5. 依大小上限（{@link REVIEW_ARCHIVE_COMMIT_MAX_BYTES}，D74、D99）分成好幾個 commit，接成一串：每個 commit 的 parent 是前一個，第一個的
+ *    parent 是歸檔分支目前的 commit。同一個留言串的 `thread.json` 排在它的訊息後面。訊息帶 trailer（`Specdesk-Kind: archive`，22 §4.1、
+ *    D128），最後一行是服務的簽章（`Specdesk-Signature`，和 merge 同一把子金鑰，分支合併時才認得出是服務產生的，〔推得：D180、D216〕）。
+ *    author 和 committer 是 bot 的身分（D27）。
+ * 6. **強制檢查**（27 §4 第 5 點，`archiveCommitViolations`）：照每個 commit 實際的內容檢查只新增 `<Workspace>/reviews/` 底下的一般檔案、
+ *    每個檔案通過 schema 驗證。任何一項不符合時整串都不 merge，這一次的留言串全部退回一般流程（`held`）。
+ * 7. 一次 push 整串（只在歸檔分支還是第 1 個 commit 的 parent 時更新，`--force-with-lease`）：
+ *    - 落地 → 本機的遠端追蹤分支移過去，資料庫刪掉這些留言串、訊息、Decision 和刪除標記（D72），記 `review.archived`；
+ *    - 歸檔分支換了別的 commit（non-fast-forward）→ 從步驟 1 再做一次，最多 {@link MERGE_PUSH_ATTEMPTS} 次；
+ *    - 其他失敗（被拒絕、認證失敗、結果不明）→ 這一次不算歸檔，標記放開、記 `review.archive_failed`。結果不明的那一串如果之後落地，
+ *      下一次在步驟 4 照遠端的檔案確定，不會重複寫。認證失敗照 fetch 的條件把專案標成認證失效（D119、D202）。
+ *
+ * **「只限服務自己產生的歸檔變更集」**（27 §4 第 5 點）：這個流程只 push 它自己剛產生的那一串，沒有任何介面讓 Agent 或人交給它別的
+ * commit；Agent 和人寫的內容一律走變更集。
+ *
+ * **〔待確認〕退回一般流程**：RFC 寫「需要人核准」，但 `reviews/` 底下的檔案對不到任何內容分類（22 §2.1：對不到分類的檔案沒有人能
+ * 核准），開成變更集也 merge 不了。目前的做法是不 merge、留在資料庫、在留言串上標出原因（`archive.held`）並記進操作紀錄，每一次歸檔
+ * 都重新判斷（原因消失後自動歸檔）；人核准的流程要等 RFC 決定。
+ */
+
+/** 離峰時段：服務所在時區的凌晨 3 點（D99「每天一次，在離峰時段執行」〔待確認：哪一個鐘點、哪一個時區〕）。 */
+export const DEFAULT_ARCHIVE_HOUR = 3
+
+export type ArchiveRunResult = Readonly<{
+	/**
+	 * `archived`：有東西落地或確定已經在歸檔分支上；`nothing`：沒有要歸檔的；`held`：要歸檔的全部違反條件、沒有 merge；`skipped`：這一次
+	 * 不能歸檔（`reason`）；`failed`：push 沒有成功（`reason`、`failure`）。
+	 */
+	kind: 'archived' | 'nothing' | 'held' | 'skipped' | 'failed'
+	branch: string | null
+	commits: readonly string[]
+	archivedThreads: readonly string[]
+	archivedTombstones: readonly string[]
+	held: readonly Readonly<{ threadId: string; codes: readonly string[] }>[]
+	reason?: string
+	failure?: string
+}>
+
+export type ReviewArchiver = Readonly<{
+	/** 歸檔一個專案（`immediate`：不等等待時間，封存專案時用）。 */
+	runProject(projectId: string, options?: Readonly<{ immediate?: boolean }>): Promise<ArchiveRunResult>
+	/** 封存專案的第 3 步（D185）：立刻歸檔已經定案的留言串，回傳還沒歸檔的。歸檔沒有成功時丟出錯誤（封存照常完成）。 */
+	archiveFinalizedThreads(projectId: string): Promise<Readonly<{ unarchived: readonly string[] }>>
+	/** 排程到了：每個有東西要歸檔的專案各歸檔一次。 */
+	runDue(): Promise<void>
+	/** 實例守衛完成後開始排程。 */
+	start(ready?: Promise<void>): void
+	close(): Promise<void>
+}>
+
+export type ReviewArchiverOptions = Readonly<{
+	projects: () => Promise<ProjectService>
+	repositories: () => Promise<ProjectRepositoryStore>
+	reviews: () => Promise<ReviewThreadStore>
+	workspaceSettings: () => Pick<WorkspaceSettingsService, 'projectSettings' | 'longLivedBranches' | 'readAt' | 'recordLanded'>
+	merges: () => Pick<MergeService, 'runTracked' | 'withTargetQueue'>
+	/** `SPECDESK_HOME`。 */
+	dataDirectory: string
+	writeGate: ProjectWriteGate
+	gitLock: ProjectGitLock
+	allowLocalRemotes?: boolean
+	git?: GitSessionOptions
+	fetchNow: (projectId: string) => Promise<FetchOutcome>
+	/** 簽歸檔 commit 的金鑰（和 merge 同一把子金鑰，D216）。 */
+	mergeSigner: () => BackupSigner
+	/** 定案之後到歸檔前的等待時間（D99）；預設 24 小時。和留言串服務用同一個值。 */
+	waitMs?: number
+	/** 每個歸檔 commit 新增的檔案最多幾個位元組（D74）；預設 {@link REVIEW_ARCHIVE_COMMIT_MAX_BYTES}。 */
+	commitMaxBytes?: number
+	/** 排程的鐘點（服務所在時區）；預設 {@link DEFAULT_ARCHIVE_HOUR}。 */
+	hour?: number
+	now?: () => number
+	/** 測試用：每一次 push 之前（例如讓遠端在這時候前進）。 */
+	beforePush?: (projectId: string, attempt: number) => Promise<void>
+	/** 測試用：push 成功之後、刪資料庫之前（丟出錯誤模擬崩潰）。 */
+	afterPush?: (projectId: string, commit: string) => Promise<void>
+	/** 測試用：改動要寫進 commit 的檔案（驗證強制檢查擋得住產生錯的歸檔）。 */
+	adjustEntries?: (entries: readonly Readonly<{ path: string; oid: string }>[], blobOf: (content: string) => Promise<string>) => Promise<readonly Readonly<{ path: string; oid: string }>[]>
+}>
+
+/** 歸檔沒有成功（封存專案時回報）。`code` 和 `failure` 進操作紀錄（`auditErrorSummary`）。 */
+export class ReviewArchiveError extends Error {
+	readonly code: string
+	readonly failure: string | undefined
+
+	constructor(code: string, message: string, failure?: string) {
+		super(message)
+		this.name = 'ReviewArchiveError'
+		this.code = code
+		this.failure = failure
+	}
+}
+
+type Entry = Readonly<{ path: string; oid: string; size: number }>
+
+/** 一個留言串或刪除標記要新增的檔案（照順序）。 */
+type Unit = Readonly<{ owner: Readonly<{ kind: 'thread' | 'tombstone'; id: string }>; entries: readonly Entry[] }>
+
+type Attempt =
+	| Readonly<{ kind: 'done'; result: ArchiveRunResult }>
+	| Readonly<{ kind: 'retry' }>
+
+const iso = (value: number): string => new Date(value).toISOString()
+
+function authorOf(author: ReviewAuthor): ArchivedAuthor {
+	return { accountId: author.accountId, displayName: author.displayName, via: author.via, tokenName: author.tokenName, agent: author.agent }
+}
+
+function seenOf(seen: ReviewSeen | null): ArchivedSeen | null {
+	return seen === null ? null : { ...seen }
+}
+
+/** 一個定案的留言串要寫的檔案：訊息照位置，`thread.json` 最後。 */
+export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonly ReviewMessageRecord[], decision: ReviewDecisionRecord | null): readonly ArchiveFile[] {
+	const files = messages.map(message => messageFile({
+		format: 1,
+		thread: thread.id,
+		position: message.position,
+		id: message.id,
+		kind: message.kind,
+		body: message.withdrawnAt !== null ? null : message.body,
+		state: message.state,
+		blocking: message.blocking,
+		author: authorOf(message.author),
+		seen: seenOf(message.seen),
+		createdAt: iso(message.createdAt),
+		editedAt: message.editedAt === null ? null : iso(message.editedAt),
+		withdrawnAt: message.withdrawnAt === null ? null : iso(message.withdrawnAt),
+	}))
+	files.push(threadFile({
+		format: 1,
+		id: thread.id,
+		kind: thread.kind,
+		anchorKind: thread.anchorKind,
+		anchorId: thread.anchorId,
+		anchorNodeKind: thread.anchorNodeKind,
+		state: thread.state,
+		blocking: thread.blocking,
+		changeSetId: thread.changeSetId,
+		openedBranch: thread.openedBranch,
+		openedBy: { accountId: thread.openedBy, via: thread.openedVia, agent: thread.openedByAgent },
+		messageCount: thread.messageCount,
+		createdAt: iso(thread.createdAt),
+		updatedAt: iso(thread.updatedAt),
+		closedAt: iso(thread.closedAt ?? thread.updatedAt),
+		closedBy: thread.closedBy ?? '',
+		decision: decision === null
+			? null
+			: { body: decision.body, author: authorOf(decision.author), seen: seenOf(decision.seen), recordedAt: iso(decision.createdAt), editedAt: decision.editedAt === null ? null : iso(decision.editedAt) },
+	}))
+	return files
+}
+
+export function tombstoneArchiveFile(tombstone: ReviewTombstoneRecord): ArchiveFile {
+	return tombstoneFile({
+		format: 1,
+		id: tombstone.id,
+		thread: tombstone.threadId,
+		target: tombstone.targetPosition === DECISION_TOMBSTONE_POSITION ? { decision: true } : { message: tombstone.targetPosition },
+		author: authorOf(tombstone.author),
+		createdAt: iso(tombstone.createdAt),
+	})
+}
+
+/** `now` 之後下一個 `hour` 點整（服務所在時區）。 */
+export function nextArchiveRun(now: number, hour: number): number {
+	const next = new Date(now)
+	next.setHours(hour, 0, 0, 0)
+	if (next.getTime() <= now) next.setDate(next.getDate() + 1)
+	return next.getTime()
+}
+
+/** 依大小上限把檔案分成好幾個 commit（D74、D99）：照順序裝，裝不下就開新的一個；一個檔案永遠自己放得下（呼叫端先確認）。 */
+export function packArchiveCommits(units: readonly Unit[], maxBytes: number): readonly (readonly Entry[])[] {
+	const groups: Entry[][] = []
+	let current: Entry[] = []
+	let size = 0
+	for (const unit of units) {
+		for (const entry of unit.entries) {
+			if (current.length > 0 && size + entry.size > maxBytes) {
+				groups.push(current)
+				current = []
+				size = 0
+			}
+			current.push(entry)
+			size += entry.size
+		}
+	}
+	if (current.length > 0) groups.push(current)
+	return groups
+}
+
+export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArchiver {
+	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
+	const waitMs = options.waitMs ?? DEFAULT_REVIEW_ARCHIVE_WAIT_MS
+	const maxBytes = options.commitMaxBytes ?? REVIEW_ARCHIVE_COMMIT_MAX_BYTES
+	const hour = options.hour ?? DEFAULT_ARCHIVE_HOUR
+	const now = options.now ?? Date.now
+	const layoutOf = (projectId: string) => projectDataLayout(options.dataDirectory, projectId)
+	let timer: ReturnType<typeof setTimeout> | undefined
+	let closed = false
+	let running: Promise<void> | undefined
+
+	async function gitOptions(): Promise<GitSessionOptions> {
+		return { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
+	}
+
+	function session<T>(material: GitCredentialMaterial, work: (session: GitSession) => Promise<T>): Promise<T> {
+		return gitOptions().then(git => withGitSession(material, work, git))
+	}
+
+	function local<T>(projectId: string, work: (session: GitSession) => Promise<T>): Promise<T> {
+		return options.gitLock.shared(projectId, () => session({ kind: 'none' }, work))
+	}
+
+	const result = (kind: ArchiveRunResult['kind'], branch: string | null, extra: Partial<ArchiveRunResult> = {}): ArchiveRunResult => ({ kind, branch, commits: [], archivedThreads: [], archivedTombstones: [], held: [], ...extra })
+
+	/** 專案狀態正常（22 §3：G0 完成、認證沒有失效、沒有封存）；回傳不能歸檔的原因。 */
+	async function stateRefusal(projectId: string): Promise<string | undefined> {
+		const state = await (await options.projects()).projectState(projectId)
+		if (!state || state.deleted) return 'project_missing'
+		const refusal = projectRefusal(state, 'changeset.merge')
+		return refusal ? refusal.code : undefined
+	}
+
+	/** 歸檔分支（D83、D166）：專案預設分支上有效的設定裡的 `branches.archive`，而且是長期分支。 */
+	async function archiveBranch(projectId: string): Promise<Readonly<{ branch: string }> | Readonly<{ reason: string }>> {
+		const settings = options.workspaceSettings()
+		const read = await settings.projectSettings(projectId)
+		if (read.state !== 'valid') return { reason: 'settings_unreadable' }
+		const branch = read.settings.branches.archive
+		if (!matchesAnyBranchPattern(await settings.longLivedBranches(projectId), branch)) return { reason: 'archive_not_long_lived' }
+		return { branch }
+	}
+
+	async function remoteOf(projectId: string, repository: RepositoryRecord) {
+		const repositories = await options.repositories()
+		const stamp = await repositories.connectionStamp(projectId)
+		const remote = parseStoredRemote(repository, remoteContext)
+		const material = await repositories.credentialMaterial(projectId, repository)
+		return { stamp, material, target: { url: remote.gitUrl, local: remote.local } }
+	}
+
+	async function markCredentials(projectId: string, failed: GitFailure, stamp: Awaited<ReturnType<ProjectRepositoryStore['connectionStamp']>>): Promise<void> {
+		if (!(CREDENTIAL_FAILURES as readonly string[]).includes(failed.failure) || !stamp) return
+		try {
+			await (await options.projects()).markCredentialsFailedIf(projectId, { kind: 'system' }, (trx, projectRow) => holdsConnectionStamp(trx, projectRow, stamp), failed.failure)
+		}
+		catch (error) {
+			log.warn(`specdesk: could not mark the credentials of project ${projectId} as failed: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	async function moveTrackingRef(projectId: string, branch: string, parent: string, commit: string): Promise<void> {
+		try {
+			await local(projectId, async (s) => {
+				const clone = layoutOf(projectId).clone
+				const ref = `refs/remotes/origin/${branch}`
+				const current = await resolveCommit(s, clone, ref)
+				if (current === commit || (current !== undefined && current !== parent)) return
+				await updateRefs(s, clone, [{ ref, commit, expected: current ?? null }])
+			})
+		}
+		catch (error) {
+			log.info(`specdesk: refs/remotes/origin/${branch} of project ${projectId} moved during the archive; the next fetch brings it up to date: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	async function audit(projectId: string, action: 'review.archived' | 'review.archive_held' | 'review.archive_failed', branch: string, details: Readonly<Record<string, string | number | boolean | readonly string[]>>): Promise<void> {
+		try {
+			await (await options.reviews()).audit(projectId, { action, target: { kind: 'branch', id: branch }, details })
+		}
+		catch (error) {
+			log.warn(`specdesk: recording ${action} for project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	async function attemptOnce(projectId: string, branch: string, immediate: boolean, attempt: number): Promise<Attempt> {
+		const refused = await stateRefusal(projectId)
+		if (refused) return { kind: 'done', result: result('skipped', branch, { reason: refused }) }
+		const repository = await (await options.repositories()).repository(projectId)
+		if (!repository) return { kind: 'done', result: result('skipped', branch, { reason: 'project_not_configured' }) }
+		const clone = layoutOf(projectId).clone
+		const workspacePath = repository.workspacePath
+		const tip = await local(projectId, async s => await isSymbolicRef(s, clone, `refs/remotes/origin/${branch}`) ? undefined : resolveCommit(s, clone, `refs/remotes/origin/${branch}`))
+		if (tip === undefined) return { kind: 'done', result: result('skipped', branch, { reason: 'branch_missing' }) }
+		// 目標分支的 Workspace 是目前的 schema 版本（22 §3「系統歸檔」也要，D62）；設定的內容不合法不影響歸檔（只驗證歸檔檔案的 schema）。
+		const read = await options.workspaceSettings().readAt(projectId, { commit: tip })
+		if (read.state !== 'valid' && read.state !== 'invalid') return { kind: 'done', result: result('skipped', branch, { reason: read.state === 'unsupported' ? 'target_schema' : 'target_unreadable' }) }
+
+		const store = await options.reviews()
+		const claim = generateUuidV7()
+		const claimed = await store.claimArchive(projectId, { claim, closedBefore: immediate ? null : now() - waitMs })
+		const held = new Map<string, readonly string[]>()
+		let finished = false
+		const finish = async (archived: readonly string[], archivedTombstones: readonly string[], evaluated: boolean) => {
+			finished = true
+			await store.finishArchive(projectId, { claim, archived, archivedTombstones, held, evaluated })
+		}
+		try {
+			if (claimed.threads.length === 0 && claimed.tombstones.length === 0) {
+				await finish([], [], true)
+				return { kind: 'done', result: result('nothing', branch) }
+			}
+			// 產生檔案（內容只由資料庫決定），先各自驗證 schema：驗不過的留言串退回一般流程，其他照常。
+			const threadFiles = new Map<string, readonly ArchiveFile[]>()
+			for (const threadId of claimed.threads) {
+				const content = await store.archiveContent(projectId, threadId)
+				if (!content) continue
+				const files = threadArchiveFiles(content.thread, content.messages, content.decision)
+				const invalid = files.flatMap(file => { const checked = validateArchiveFile(file.path, file.bytes); return checked.ok ? [] : checked.diagnostics })
+				const oversize = files.some(file => file.bytes.length > maxBytes)
+				if (invalid.length > 0 || oversize) {
+					held.set(threadId, [...(invalid.length > 0 ? ['review_archive.invalid_schema'] : []), ...(oversize ? ['review_archive.too_large'] : [])])
+					log.warn(`specdesk: review thread ${threadId} of project ${projectId} is not archived automatically: ${invalid.slice(0, 3).map(item => `${item.path} ${item.message}`).join('; ') || 'a file is larger than the archive limit'}`)
+					continue
+				}
+				threadFiles.set(threadId, files)
+			}
+			const tombstoneFiles = new Map(claimed.tombstones.map(tombstone => [tombstone.id, { tombstone, file: tombstoneArchiveFile(tombstone) }]))
+			const ordered = [...threadFiles.values()].flat().concat([...tombstoneFiles.values()].map(item => item.file))
+			const repoPath = (file: ArchiveFile) => `${workspacePath}/${file.path}`
+			const { oids, existing } = await local(projectId, async s => ({
+				oids: await writeArchiveBlobs(s, clone, ordered),
+				existing: await listTreeEntries(s, clone, tip, [...new Set([...threadFiles.keys(), ...claimed.tombstones.map(item => item.threadId)])].map(id => `${workspacePath}/${ARCHIVE_DIRECTORY}/${id}`)),
+			}))
+			const oidOf = new Map(ordered.map((file, index) => [repoPath(file), oids[index]!]))
+			/** 和歸檔分支上已經有的比：`landed` 全部已經在；`differs` 有內容不同的；其他回傳要新增的。 */
+			const compare = (files: readonly ArchiveFile[]): Readonly<{ kind: 'landed' }> | Readonly<{ kind: 'differs' }> | Readonly<{ kind: 'add'; entries: readonly Entry[] }> => {
+				const entries: Entry[] = []
+				for (const file of files) {
+					const path = repoPath(file)
+					const present = existing.get(path)
+					if (present === undefined) entries.push({ path, oid: oidOf.get(path)!, size: file.bytes.length })
+					else if (present.type !== 'blob' || present.mode !== '100644' || present.oid !== oidOf.get(path)) return { kind: 'differs' }
+				}
+				return entries.length === 0 ? { kind: 'landed' } : { kind: 'add', entries }
+			}
+			const landedThreads: string[] = []
+			const units: Unit[] = []
+			for (const [threadId, files] of threadFiles) {
+				const compared = compare(files)
+				if (compared.kind === 'landed') landedThreads.push(threadId)
+				else if (compared.kind === 'differs') held.set(threadId, ['review_archive.existing_differs'])
+				else units.push({ owner: { kind: 'thread', id: threadId }, entries: compared.entries })
+			}
+			const archivedThreadIds = new Set([...landedThreads, ...units.map(unit => unit.owner.id)])
+			const landedTombstones: string[] = []
+			const heldTombstones: string[] = []
+			for (const { tombstone, file } of tombstoneFiles.values()) {
+				// 刪除標記的留言串要已經在歸檔分支上，或這一次一起歸檔。
+				const threadOnBranch = existing.has(`${workspacePath}/${threadFilePath(tombstone.threadId)}`)
+				if (!threadOnBranch && !archivedThreadIds.has(tombstone.threadId)) {
+					heldTombstones.push(tombstone.id)
+					continue
+				}
+				const compared = compare([file])
+				if (compared.kind === 'landed') landedTombstones.push(tombstone.id)
+				else if (compared.kind === 'differs') heldTombstones.push(tombstone.id)
+				else units.push({ owner: { kind: 'tombstone', id: tombstone.id }, entries: compared.entries })
+			}
+			const archivedTombstoneIds = [...landedTombstones, ...units.filter(unit => unit.owner.kind === 'tombstone').map(unit => unit.owner.id)]
+			const heldList = () => [...held].map(([threadId, codes]) => ({ threadId, codes }))
+			if (held.size > 0 || heldTombstones.length > 0)
+				await audit(projectId, 'review.archive_held', branch, { reason: 'conditions', codes: [...new Set([...held.values()].flat())], threads: [...held.keys()], tombstones: heldTombstones })
+			const groups = packArchiveCommits(units, maxBytes)
+			if (groups.length === 0) {
+				await finish(landedThreads, landedTombstones, true)
+				if (landedThreads.length > 0 || landedTombstones.length > 0)
+					await audit(projectId, 'review.archived', branch, { commits: [], threads: landedThreads.length, tombstones: landedTombstones.length, recovered: true })
+				return { kind: 'done', result: result(landedThreads.length > 0 || landedTombstones.length > 0 ? 'archived' : 'held', branch, { archivedThreads: landedThreads, archivedTombstones: landedTombstones, held: heldList() }) }
+			}
+			// 一串 commit（D99：超過上限就拆成好幾個）。
+			const project = await (await options.projects()).findProject(projectId)
+			if (!project) return { kind: 'done', result: result('skipped', branch, { reason: 'project_missing' }) }
+			const signer = { signer: options.mergeSigner(), project: project.slug }
+			const identity = repository.botIdentity ?? SERVICE_COMMIT_IDENTITY
+			const chain = await local(projectId, async (s) => {
+				const commits: string[] = []
+				let parent = tip
+				for (const [index, group] of groups.entries()) {
+					let entries: readonly Readonly<{ path: string; oid: string }>[] = group.map(entry => ({ path: entry.path, oid: entry.oid }))
+					if (options.adjustEntries) entries = await options.adjustEntries(entries, async content => (await writeArchiveBlobs(s, clone, [{ path: 'x', bytes: Buffer.from(content, 'utf8') }]))[0]!)
+					const commit = await createArchiveCommit(s, clone, {
+						parent,
+						entries,
+						message: (tree, parents) => signMergeMessage(signer, formatArchiveMessage({ target: branch, part: index + 1, parts: groups.length }), tree, parents),
+						identity,
+					})
+					commits.push(commit)
+					parent = commit
+				}
+				return commits
+			})
+			// 強制檢查（27 §4 第 5 點）：照 commit 實際的內容；任何一項不符合時整串都不 merge，這一次的留言串全部退回一般流程。
+			const violations: Diagnostic[] = await local(projectId, async (s) => {
+				const found: Diagnostic[] = []
+				let parent = tip
+				for (const commit of chain) {
+					found.push(...await archiveCommitViolations(s, clone, { parent, commit, workspacePath }))
+					parent = commit
+				}
+				return found
+			})
+			if (violations.length > 0) {
+				const codes = [...new Set(violations.map(item => item.code))]
+				for (const unit of units) if (unit.owner.kind === 'thread') held.set(unit.owner.id, codes)
+				log.warn(`specdesk: the review archive of project ${projectId} breaks the archive conditions and is not merged: ${violations.slice(0, 5).map(item => `${item.code} ${item.path}`).join('; ')}`)
+				await audit(projectId, 'review.archive_held', branch, { reason: 'violations', codes, threads: units.filter(unit => unit.owner.kind === 'thread').map(unit => unit.owner.id) })
+				await finish([], [], true)
+				return { kind: 'done', result: result('held', branch, { held: heldList() }) }
+			}
+			const head = chain.at(-1)!
+			const { stamp, material, target } = await remoteOf(projectId, repository)
+			await options.beforePush?.(projectId, attempt)
+			const pushed = await options.gitLock.shared(projectId, () => session(material, async (s) => {
+				const outcome = await pushToBranch(s, clone, target, head, branch, tip)
+				if (outcome.ok) return { landed: true as const }
+				if ((CREDENTIAL_FAILURES as readonly string[]).includes(outcome.failure)) return { landed: false as const, failure: outcome, remote: undefined }
+				return { landed: false as const, failure: outcome, remote: await remoteBranchCommit(s, clone, target, branch) }
+			}))
+			if (pushed.landed || (pushed.remote?.ok === true && pushed.remote.commit === head)) {
+				await moveTrackingRef(projectId, branch, tip, head)
+				await options.afterPush?.(projectId, head)
+				const archivedThreads = [...archivedThreadIds]
+				await finish(archivedThreads, archivedTombstoneIds, true)
+				await audit(projectId, 'review.archived', branch, { commits: chain, threads: archivedThreads.length, tombstones: archivedTombstoneIds.length, recovered: false })
+				await options.workspaceSettings().recordLanded(projectId, branch, head).catch(() => undefined)
+				return { kind: 'done', result: result('archived', branch, { commits: chain, archivedThreads, archivedTombstones: archivedTombstoneIds, held: heldList() }) }
+			}
+			const failure = pushed.failure
+			log.warn(`specdesk: pushing the review archive of project ${projectId} to ${branch} failed (${failure.failure}): ${failure.detail}`)
+			// 歸檔分支換了別的 commit：從 fetch 開始再做一次。
+			if (pushed.remote?.ok === true && pushed.remote.commit !== null && pushed.remote.commit !== tip) {
+				await finish([], [], true)
+				if (attempt < MERGE_PUSH_ATTEMPTS) return { kind: 'retry' }
+				await audit(projectId, 'review.archive_failed', branch, { reason: 'target_moving', attempt })
+				return { kind: 'done', result: result('failed', branch, { reason: 'target_moving', failure: failure.failure }) }
+			}
+			await finish([], [], true)
+			if (pushed.remote === undefined || (pushed.remote.ok === false)) await markCredentials(projectId, pushed.remote === undefined ? failure : pushed.remote, stamp)
+			const reason = pushed.remote === undefined
+				? 'credentials'
+				: !pushed.remote.ok
+					? 'result_unknown'
+					: pushed.remote.commit === null
+						? 'branch_missing'
+						: explicitRejection(failure.detail) === 'transient' ? 'push_failed' : explicitRejection(failure.detail) === 'refused' || failure.failure === 'push_denied' ? 'push_rejected' : 'result_unknown'
+			await audit(projectId, 'review.archive_failed', branch, { reason, failure: failure.failure, attempt })
+			return { kind: 'done', result: result('failed', branch, { reason, failure: failure.failure }) }
+		}
+		finally {
+			// 任何地方丟出錯誤：標記放開，下一次再歸檔。
+			if (!finished) await store.finishArchive(projectId, { claim, archived: [], archivedTombstones: [], held: new Map(), evaluated: false }).catch((error: unknown) => log.warn(`specdesk: releasing the review archive claim of project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`))
+		}
+	}
+
+	async function runQueued(projectId: string, branch: string, immediate: boolean): Promise<ArchiveRunResult> {
+		for (let attempt = 1; ; attempt++) {
+			const fetched = await options.fetchNow(projectId)
+			if (!fetched.fetched) {
+				const failure = fetchFailureCategory(fetched)
+				await audit(projectId, 'review.archive_failed', branch, { reason: 'fetch_failed', failure })
+				return result('failed', branch, { reason: 'fetch_failed', failure })
+			}
+			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt))
+			if (outcome.kind === 'done') return outcome.result
+		}
+	}
+
+	async function runProject(projectId: string, runOptions: Readonly<{ immediate?: boolean }> = {}): Promise<ArchiveRunResult> {
+		const refused = await stateRefusal(projectId)
+		if (refused) return result('skipped', null, { reason: refused })
+		const located = await archiveBranch(projectId)
+		if ('reason' in located) return result('skipped', null, { reason: located.reason })
+		const { branch } = located
+		const merges = options.merges()
+		const run = () => runQueued(projectId, branch, runOptions.immediate === true)
+		// 封存流程（D185）已經停止 merge、等佇列清空，所以直接排進佇列（不檢查停止）；定期歸檔照 merge 的規則（封存中、關閉中不接受）。
+		if (runOptions.immediate === true) return merges.withTargetQueue(projectId, branch, run)
+		return merges.runTracked(projectId, branch, () => new ReviewArchiveError('review_archive.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).'), run)
+	}
+
+	async function archiveFinalizedThreads(projectId: string): Promise<Readonly<{ unarchived: readonly string[] }>> {
+		const outcome = await runProject(projectId, { immediate: true })
+		const unarchived = await (await options.reviews()).finalizedThreadIds(projectId)
+		if ((outcome.kind === 'failed' || outcome.kind === 'skipped') && unarchived.length > 0)
+			throw new ReviewArchiveError(`review_archive.${outcome.reason ?? 'failed'}`, `The archive merge did not run (${outcome.reason ?? 'failed'}); the finalized threads stay in the database.`, outcome.failure)
+		return { unarchived }
+	}
+
+	async function runDue(): Promise<void> {
+		let projects: readonly string[]
+		try { projects = await (await options.reviews()).projectsWithArchiveWork(now() - waitMs) }
+		catch (error) {
+			log.warn(`specdesk: listing the projects to archive review threads for failed: ${error instanceof Error ? error.message : String(error)}`)
+			return
+		}
+		for (const projectId of projects) {
+			if (closed) return
+			try {
+				const outcome = await runProject(projectId)
+				if (outcome.kind === 'failed' || outcome.kind === 'skipped') log.info(`specdesk: the review archive of project ${projectId} did not run (${outcome.reason ?? outcome.kind}); it is retried at the next run.`)
+			}
+			catch (error) {
+				log.warn(`specdesk: archiving the review threads of project ${projectId} failed; it is retried at the next run: ${error instanceof Error ? error.message : String(error)}`)
+			}
+		}
+	}
+
+	function schedule(): void {
+		if (closed) return
+		const delay = Math.min(Math.max(nextArchiveRun(now(), hour) - now(), 1000), 2 ** 31 - 1)
+		timer = setTimeout(() => {
+			timer = undefined
+			running = runDue().finally(() => {
+				running = undefined
+				schedule()
+			})
+		}, delay)
+		timer.unref?.()
+	}
+
+	return Object.freeze({
+		runProject,
+		archiveFinalizedThreads,
+		runDue,
+		start(ready?: Promise<void>) {
+			if (timer !== undefined || closed) return
+			void (ready ?? Promise.resolve()).then(() => schedule(), () => {})
+		},
+		async close() {
+			closed = true
+			if (timer !== undefined) clearTimeout(timer)
+			timer = undefined
+			await running
+		},
+	})
+}

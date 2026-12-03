@@ -504,4 +504,50 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 14,
+		name: 'review-archive',
+		// 歸檔和 Decision（P1-11、27 §4；D73–D76、D99、D265）：resolve 時記錄的 Decision（一個留言串最多一筆）；訊息在等待時間內的修改和
+		// 撤回（D75）；歸檔進行中的標記和沒有自動歸檔的原因；歸檔之後的刪除標記（D75，還沒寫進 Git 的那些）。歸檔落地之後，留言串、訊息、
+		// Decision 和刪除標記從資料庫刪掉（D72），之後從歸檔分支讀。欄位的意思見 `schema.ts`。刪除標記不設留言串的外鍵：它指向的留言串已經
+		// 歸檔、不在資料庫裡。外鍵不設 ON DELETE，刪除專案時由 `deleteProjectReviewRows` 先刪。
+		up: async (db) => {
+			await db.schema.alterTable('review_threads').addColumn('archive_claim', 'text').execute()
+			await db.schema.alterTable('review_threads').addColumn('archive_held', 'text').execute()
+			await db.schema.alterTable('review_messages').addColumn('edited_at', 'bigint').execute()
+			await db.schema.alterTable('review_messages').addColumn('withdrawn_at', 'bigint').execute()
+			await db.schema.createTable('review_decisions')
+				.addColumn('thread_id', 'text', column => column.primaryKey().references('review_threads.id'))
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('body', 'text', column => column.notNull())
+				.addColumn('author_account_id', 'text', column => column.notNull())
+				.addColumn('author_via', 'text', column => column.notNull())
+				.addColumn('author_name', 'text', column => column.notNull())
+				.addColumn('author_token_name', 'text')
+				.addColumn('author_agent', 'integer', column => column.notNull())
+				.addColumn('seen_change_set_id', 'text')
+				.addColumn('seen_branch', 'text')
+				.addColumn('seen_commit', 'text')
+				.addColumn('seen_write_sequence', 'integer')
+				.addColumn('seen_anchor', 'text')
+				.addColumn('seen_digest', 'text')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('edited_at', 'bigint')
+				.execute()
+			await db.schema.createTable('review_tombstones')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('thread_id', 'text', column => column.notNull())
+				.addColumn('target_position', 'integer', column => column.notNull())
+				.addColumn('author_account_id', 'text', column => column.notNull())
+				.addColumn('author_via', 'text', column => column.notNull())
+				.addColumn('author_name', 'text', column => column.notNull())
+				.addColumn('author_token_name', 'text')
+				.addColumn('author_agent', 'integer', column => column.notNull())
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('archive_claim', 'text')
+				.addUniqueConstraint('review_tombstones_target', ['project_id', 'thread_id', 'target_position'])
+				.execute()
+		},
+	},
 ])

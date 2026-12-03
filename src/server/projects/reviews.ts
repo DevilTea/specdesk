@@ -14,11 +14,13 @@ import { ProjectError, type ProjectActor, type ProjectService } from '../../plat
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import { normalizeBranchName, type ProjectRepositoryStore } from '../../platform/repositories/store'
-import type { ReviewAuthor, ReviewMessageRecord, ReviewSeen, ReviewThreadRecord, ReviewThreadStore } from '../../platform/reviews/store'
+import type { ArchivedAuthor, ArchivedDecision, ArchivedMessage, ArchivedThread, ArchivedTombstone } from '../../platform/reviews/archive-format'
+import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
 import {
 	ACTIVE_REVIEW_STATES,
 	anchorOf,
 	CHANGE_SET_ANCHOR_NODE_KIND,
+	DEFAULT_REVIEW_ARCHIVE_WAIT_MS,
 	isReviewThreadState,
 	REVIEW_MESSAGE_MAX_LENGTH,
 	REVIEW_THREAD_KIND,
@@ -36,6 +38,7 @@ import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import type { ChangeSetService } from './change-sets'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
+import type { ArchiveReader, ArchiveSnapshot } from './review-archive-reader'
 import type { WorkspaceSettingsService } from './workspace-settings'
 
 /**
@@ -83,8 +86,28 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * **專案狀態**（29 §8、D197、D236）：讀 `content.read`；留言、標成 `ready`、改阻擋性 `content.comment`；resolve、dismiss
  * `thread.finalize`。未初始化、封存、認證失效時留言和定案都關閉；封存和認證失效時照樣可以讀。
  *
- * **接下來的工作項目接上的地方**：P1-11 在 resolve 時記錄 Decision、歸檔；P1-12 的 mention 從訊息內容來；P1-14 的影響確認串用另一個
- * `kind`（`ReviewThreadsTable.kind`），有自己的定案規則；P1-16 的 `readiness` 用 {@link ReviewService.list} 找範圍內開著的阻擋性留言串。
+ * **Decision**（P1-11；27 §4 第 4 點，D76、D125、D265）：resolve 時可以附上 Decision（`decision`）。記錄 Decision 要有定案權限（D125：
+ * 發起人自己 resolve 不算）；dismiss 不能附 Decision（Decision 是 resolve 時的紀錄，D76）。Decision 帶記錄當下看到的版本和錨點的 digest
+ * （和每則訊息相同，D247），所以錨點不是變更集時 `at` 必填：P1-16 的豁免綁定這個 digest，內容改變時失效（D265）。
+ *
+ * **修改和撤回**（P1-11；27 §4 第 6 點，D75）：歸檔前，訊息可以修改或撤回（{@link ReviewService.editMessage}、
+ * {@link ReviewService.removeMessage}），Decision 也是（{@link ReviewService.editDecision}、{@link ReviewService.removeDecision}）。
+ * 「歸檔前」是：還開著的留言串一直可以；定案之後只在等待時間內（`closedAt` 之後 `archiveWaitMs`，預設 24 小時，D99），而且這個留言串
+ * 不在進行中的歸檔裡。撤回的訊息只留位置、作者和時間；撤回 Decision 就是刪掉它。等待時間過了、或已經歸檔之後，只能標記刪除
+ * （`removeMessage`、`removeDecision` 改成新增一筆刪除標記，下一次歸檔寫進 Git，D75）：讀取時那則訊息或 Decision 標成已刪除、不顯示
+ * 內容，Git 歷史裡的內容照舊在。
+ * - 誰能改：訊息只有寫的人（同一個帳號；人可以改自己的 Agent 寫的訊息〔推得：D85、D178〕，Agent token 只能改同一個 token 寫的）；
+ *   Decision 只有記錄的人，而且現在還有定案權限（D125）。〔待確認〕：別人（例如專案管理）能不能標記刪除、撤回之後能不能重新記錄
+ *   Decision，RFC 沒有寫，先不開放。
+ * - 專案狀態：訊息照留言（`content.comment`），Decision 照定案（`thread.finalize`）。
+ *
+ * **已經歸檔的留言串**（P1-11；27 §4 第 3、8 點，D72、D83）：歸檔落地之後從資料庫刪掉，讀取時從歸檔分支讀（`review-archive-reader.ts`）。
+ * {@link ReviewService.list} 合併資料庫和歸檔分支（依 ID 排序，同一個 ID 以資料庫為準），{@link ReviewService.get} 先找資料庫再找歸檔。
+ * 每個留言串帶 `archive`：`pending`（還在資料庫；`editableUntil` 是修改和撤回的期限，還開著時是 null；`held` 是上一次沒有自動歸檔的
+ * 原因）或 `archived`。歸檔本身見 `review-archive.ts`。
+ *
+ * **接下來的工作項目接上的地方**：P1-12 的 mention 從訊息內容來；P1-14 的影響確認串用另一個 `kind`（`ReviewThreadsTable.kind`），有自己
+ * 的定案規則；P1-16 的 `readiness` 用 {@link ReviewService.list} 找範圍內開著的阻擋性留言串，豁免讀 Decision 的 `seen.digest`。
  */
 
 export const DEFAULT_REVIEW_LIST_LIMIT = 100
@@ -115,17 +138,45 @@ export type ReviewSeenView = Readonly<{
 	digest: string | null
 }>
 
+/** 歸檔之後的刪除標記（D75）：誰、什麼時候。 */
+export type ReviewDeletionView = Readonly<{ by: string; at: string }>
+
 export type ReviewMessageView = Readonly<{
 	id: string
 	position: number
 	kind: ReviewMessageRecord['kind']
+	/** 撤回或標記刪除的訊息是空字串。 */
 	body: string
 	state?: ReviewThreadState
 	blocking?: boolean
 	author: ReviewAuthorView
 	seen: ReviewSeenView | null
 	createdAt: string
+	/** 歸檔前最後一次修改的時間（D75）。 */
+	editedAt?: string
+	/** 歸檔前撤回（D75）。 */
+	withdrawn?: true
+	/** 歸檔之後標記刪除（D75）。 */
+	deleted?: ReviewDeletionView
 }>
+
+/** resolve 時記錄的 Decision（D76、D265）：`seen.digest` 是記錄當下錨點的 digest。 */
+export type ReviewDecisionView = Readonly<{
+	/** 標記刪除的 Decision 是空字串。 */
+	body: string
+	author: ReviewAuthorView
+	seen: ReviewSeenView | null
+	recordedAt: string
+	editedAt: string | null
+	deleted?: ReviewDeletionView
+}>
+
+/** 留言串在歸檔流程裡的位置（P1-11）。 */
+export type ReviewArchiveView =
+	/** 還在資料庫。`editableUntil`：修改和撤回的期限（還開著時是 null，D75）；`held`：上一次沒有自動歸檔的原因（27 §4 第 5 點）。 */
+	| Readonly<{ state: 'pending'; editableUntil: string | null; held?: readonly string[] }>
+	/** 已經歸檔進歸檔分支（D73）：只能標記刪除。 */
+	| Readonly<{ state: 'archived' }>
 
 export type ReviewThreadView = Readonly<{
 	id: string
@@ -145,16 +196,25 @@ export type ReviewThreadView = Readonly<{
 	updatedAt: string
 	closedAt: string | null
 	closedBy: string | null
+	/** resolve 時記錄的 Decision（P1-11）。 */
+	decision: ReviewDecisionView | null
+	archive: ReviewArchiveView
 }>
 
 /** 讀一個留言串：訊息依位置分頁（`nextCursor` 是這一頁最後一則的位置）。 */
 export type ReviewThreadDetail = Readonly<{ thread: ReviewThreadView; messages: readonly ReviewMessageView[]; nextCursor?: string }>
 export type ReviewMessagePage = Readonly<{ cursor?: string; limit?: number }>
 export type ReviewMessageOutcome = Readonly<{ thread: ReviewThreadView; message: ReviewMessageView }>
+/** 移除一則訊息：歸檔前是撤回（`withdrawn`），之後是標記刪除（`tombstone`，D75）。 */
+export type ReviewRemoval = 'withdrawn' | 'tombstone'
+export type ReviewMessageRemoval = Readonly<{ thread: ReviewThreadView; message: ReviewMessageView; removal: ReviewRemoval }>
+export type ReviewDecisionOutcome = Readonly<{ thread: ReviewThreadView; removal?: ReviewRemoval }>
 
 export type OpenThreadInput = Readonly<{ anchor?: unknown; at?: unknown; body?: unknown; blocking?: unknown }>
 export type ReplyInput = Readonly<{ at?: unknown; body?: unknown }>
-export type TransitionInput = Readonly<{ at?: unknown; body?: unknown }>
+/** `decision`：resolve 時記錄的 Decision（D76）；只有 resolve 接受。 */
+export type TransitionInput = Readonly<{ at?: unknown; body?: unknown; decision?: unknown }>
+export type EditInput = Readonly<{ body?: unknown }>
 export type BlockingInput = Readonly<{ blocking?: unknown; body?: unknown }>
 export type ReviewListQuery = Readonly<{
 	states?: readonly string[]
@@ -174,6 +234,14 @@ export type ReviewService = Readonly<{
 	resolve(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
 	dismiss(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
 	setBlocking(idOrSlug: string, threadId: string, input: BlockingInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
+	/** 歸檔前修改自己的訊息（D75）。 */
+	editMessage(idOrSlug: string, threadId: string, position: number, input: EditInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
+	/** 歸檔前撤回自己的訊息，之後標記刪除（D75）。 */
+	removeMessage(idOrSlug: string, threadId: string, position: number, actor: ProjectActor): Promise<ReviewMessageRemoval>
+	/** 歸檔前修改自己記錄的 Decision（D75、D76）。 */
+	editDecision(idOrSlug: string, threadId: string, input: EditInput, actor: ProjectActor): Promise<ReviewDecisionOutcome>
+	/** 歸檔前撤回自己記錄的 Decision，之後標記刪除（D75、D76）。 */
+	removeDecision(idOrSlug: string, threadId: string, actor: ProjectActor): Promise<ReviewDecisionOutcome>
 	/**
 	 * 擋這個變更集 merge 的留言串（22 §3「沒有開著的阻擋性留言串」、27 §3、D126）：屬於這個變更集、人開的阻擋性留言串，狀態是
 	 * `open` 或 `ready`。給 merge 服務在合併前的限制裡呼叫（呼叫端已經檢查過權限），只讀資料庫。
@@ -198,6 +266,12 @@ export type ReviewServiceOptions = Readonly<{
 	workspaceIndex?: WorkspaceIndexConfig
 	/** 節點 digest 的規則；預設是產品的設定（和交接的 pin 相同，D247）。 */
 	impactPolicy?: ImpactPolicy
+	/** 已經歸檔的留言串（P1-11）；沒給時只讀資料庫（只測留言串本身的測試）。伺服器一定給。 */
+	archive?: ArchiveReader
+	/** 定案之後到歸檔前的等待時間（D75、D99）；預設 24 小時。和歸檔用同一個值。 */
+	archiveWaitMs?: number
+	/** 現在的時間（測試用；判斷修改期限，資料庫的交易裡用留言串的資料存取自己的時鐘再判斷一次）。 */
+	now?: () => number
 }>
 
 type Who = Readonly<{
@@ -214,13 +288,91 @@ type Who = Readonly<{
 /** 解析好的版本：變更集或分支、commit 和那個 commit 的衍生索引。 */
 type Version = Readonly<{ changeSetId: string | null; branch: string | null; commit: string; writeSequence: number | null; index: DerivedIndex }>
 
+/** 判斷定案權限要的錨點（資料庫或歸檔裡的留言串都有）。 */
+type FinalizeTarget = Pick<ReviewThreadRecord, 'anchorKind' | 'anchorId' | 'anchorNodeKind'>
+
 const iso = (value: number | null): string | null => value === null ? null : new Date(value).toISOString()
 
 function authorOf(who: Who): ReviewAuthor {
 	return { accountId: who.accountId, via: who.via, displayName: who.displayName, tokenName: who.tokenName, agent: who.agent }
 }
 
-export function reviewThreadView(record: ReviewThreadRecord): ReviewThreadView {
+function authorView(author: ReviewAuthor | ArchivedAuthor): ReviewAuthorView {
+	return { accountId: author.accountId, displayName: author.displayName, via: author.via, tokenName: author.tokenName, agent: author.agent }
+}
+
+function deletionOf(tombstone: Pick<ReviewTombstoneRecord, 'author' | 'createdAt'> | ArchivedTombstone | undefined): ReviewDeletionView | undefined {
+	if (!tombstone) return undefined
+	return { by: tombstone.author.accountId, at: typeof tombstone.createdAt === 'number' ? iso(tombstone.createdAt)! : tombstone.createdAt }
+}
+
+function decisionView(decision: ReviewDecisionRecord | ArchivedDecision, deleted?: ReviewDeletionView): ReviewDecisionView {
+	const recorded = 'recordedAt' in decision ? decision.recordedAt : iso(decision.createdAt)!
+	const edited = typeof decision.editedAt === 'number' ? iso(decision.editedAt) : decision.editedAt
+	return Object.freeze({
+		body: deleted ? '' : decision.body,
+		author: authorView(decision.author),
+		seen: decision.seen === null ? null : { ...decision.seen },
+		recordedAt: recorded,
+		editedAt: edited,
+		...(deleted ? { deleted } : {}),
+	})
+}
+
+/** 刪除標記（資料庫裡還沒寫進 Git 的，加上歸檔分支上的）：位置 → 標記；Decision 是 {@link DECISION_TOMBSTONE_POSITION}。 */
+type Deletions = ReadonlyMap<number, ReviewDeletionView>
+
+function deletionsOf(archived: readonly ArchivedTombstone[], pending: readonly ReviewTombstoneRecord[]): Deletions {
+	const found = new Map<number, ReviewDeletionView>()
+	for (const tombstone of archived) {
+		const position = 'message' in tombstone.target ? tombstone.target.message : DECISION_TOMBSTONE_POSITION
+		if (!found.has(position)) found.set(position, deletionOf(tombstone)!)
+	}
+	for (const tombstone of pending) if (!found.has(tombstone.targetPosition)) found.set(tombstone.targetPosition, deletionOf(tombstone)!)
+	return found
+}
+
+/** 已經歸檔的留言串（D73）。 */
+export function archivedThreadView(thread: ArchivedThread, deletions: Deletions): ReviewThreadView {
+	return Object.freeze({
+		id: thread.id,
+		kind: thread.kind,
+		anchor: anchorOf(thread.anchorKind, thread.anchorId),
+		anchorKind: thread.anchorNodeKind,
+		state: thread.state,
+		blocking: thread.blocking,
+		changeSetId: thread.changeSetId,
+		openedOn: thread.openedBranch !== null ? { branch: thread.openedBranch } : { changeSetId: thread.changeSetId ?? '' },
+		openedBy: { ...thread.openedBy },
+		messageCount: thread.messageCount,
+		createdAt: thread.createdAt,
+		updatedAt: thread.updatedAt,
+		closedAt: thread.closedAt,
+		closedBy: thread.closedBy,
+		decision: thread.decision === null ? null : decisionView(thread.decision, deletions.get(DECISION_TOMBSTONE_POSITION)),
+		archive: { state: 'archived' as const },
+	})
+}
+
+function archivedMessageView(message: ArchivedMessage, deleted?: ReviewDeletionView): ReviewMessageView {
+	return Object.freeze({
+		id: message.id,
+		position: message.position,
+		kind: message.kind,
+		body: deleted || message.body === null ? '' : message.body,
+		...(message.state !== null ? { state: message.state } : {}),
+		...(message.blocking !== null ? { blocking: message.blocking } : {}),
+		author: authorView(message.author),
+		seen: message.seen === null ? null : { ...message.seen },
+		createdAt: message.createdAt,
+		...(message.editedAt !== null ? { editedAt: message.editedAt } : {}),
+		...(message.withdrawnAt !== null ? { withdrawn: true as const } : {}),
+		...(deleted ? { deleted } : {}),
+	})
+}
+
+export function reviewThreadView(record: ReviewThreadRecord, extra: Readonly<{ decision?: ReviewDecisionRecord | null; waitMs?: number; deletions?: Deletions }> = {}): ReviewThreadView {
+	const waitMs = extra.waitMs ?? DEFAULT_REVIEW_ARCHIVE_WAIT_MS
 	return Object.freeze({
 		id: record.id,
 		kind: record.kind,
@@ -236,20 +388,29 @@ export function reviewThreadView(record: ReviewThreadRecord): ReviewThreadView {
 		updatedAt: iso(record.updatedAt)!,
 		closedAt: iso(record.closedAt),
 		closedBy: record.closedBy,
+		decision: extra.decision ? decisionView(extra.decision, extra.deletions?.get(DECISION_TOMBSTONE_POSITION)) : null,
+		archive: {
+			state: 'pending' as const,
+			editableUntil: record.closedAt === null ? null : iso(record.closedAt + waitMs),
+			...(record.archiveHeld !== null && record.archiveHeld.length > 0 ? { held: record.archiveHeld } : {}),
+		},
 	})
 }
 
-function messageView(record: ReviewMessageRecord): ReviewMessageView {
+function messageView(record: ReviewMessageRecord, deleted?: ReviewDeletionView): ReviewMessageView {
 	return Object.freeze({
 		id: record.id,
 		position: record.position,
 		kind: record.kind,
-		body: record.body,
+		body: deleted ? '' : record.body,
 		...(record.state !== null ? { state: record.state } : {}),
 		...(record.blocking !== null ? { blocking: record.blocking } : {}),
-		author: { ...record.author },
+		author: authorView(record.author),
 		seen: record.seen === null ? null : { ...record.seen },
 		createdAt: iso(record.createdAt)!,
+		...(record.editedAt !== null ? { editedAt: iso(record.editedAt)! } : {}),
+		...(record.withdrawnAt !== null ? { withdrawn: true as const } : {}),
+		...(deleted ? { deleted } : {}),
 	})
 }
 
@@ -307,6 +468,8 @@ function normalizeBody(raw: unknown, required: boolean): string {
 export function createReviewService(options: ReviewServiceOptions): ReviewService {
 	const config = options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX
 	const policy = options.impactPolicy ?? PRODUCT_IMPACT_POLICY
+	const waitMs = options.archiveWaitMs ?? DEFAULT_REVIEW_ARCHIVE_WAIT_MS
+	const now = options.now ?? Date.now
 	const notFound = () => new ProjectError('project.not_found', 'No such project, or you are not a member of it.')
 	const threadNotFound = (id: string) => new ReviewError('review.not_found', `No review thread ${JSON.stringify(id)} in this project.`)
 
@@ -352,10 +515,13 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		return { projectId, who }
 	}
 
+	/** 資料庫裡的留言串。已經歸檔的（不在資料庫）是 `review.invalid_transition`：定案的留言串不再改變（27 §2）。 */
 	async function requireThread(projectId: string, threadId: string): Promise<ReviewThreadRecord> {
 		const thread = isUuidV7(threadId) ? await (await options.reviews()).get(projectId, threadId) : undefined
-		if (!thread) throw threadNotFound(threadId)
-		return thread
+		if (thread) return thread
+		const archived = isUuidV7(threadId) ? await archivedThread(projectId, threadId) : undefined
+		if (archived) throw new ReviewError('review.invalid_transition', `The thread is ${archived.thread.state} and archived; a finalized thread does not change (27 §2, D73).`)
+		throw threadNotFound(threadId)
 	}
 
 	// ---- 版本 ----
@@ -452,7 +618,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 	const anyContentFinalize = (): string[] => CONTENT_CATEGORIES.map(category => `${category}.finalize`)
 
 	/** 能定案這個錨點的權限 key，有其中任何一個就可以（22 §1.1、27 §2、D167）；空的是沒有人能定案。 */
-	async function finalizeKeys(projectId: string, thread: ReviewThreadRecord): Promise<readonly string[]> {
+	async function finalizeKeys(projectId: string, thread: FinalizeTarget): Promise<readonly string[]> {
 		switch (thread.anchorKind) {
 			case 'node': return ['semantic.finalize']
 			case 'topic': return ['topic.finalize']
@@ -494,7 +660,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		if (who.agent) throw new ReviewError('review.agent_not_allowed', `Agent tokens cannot ${what} a review thread; an Agent may only mark it ready (27 §2, D122). A person does this in the Workbench, or with a personal token through the API.`)
 	}
 
-	async function requireFinalize(projectId: string, thread: ReviewThreadRecord, who: Who, what: string): Promise<void> {
+	async function requireFinalize(projectId: string, thread: FinalizeTarget, who: Who, what: string): Promise<void> {
 		const keys = await finalizeKeys(projectId, thread)
 		if (who.permissions.some(key => keys.includes(key))) return
 		throw new ProjectError('auth.scope_denied', keys.length === 0
@@ -504,11 +670,97 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 
 	// ---- 寫入 ----
 
-	async function appendTo(projectId: string, thread: ReviewThreadRecord, message: Parameters<ReviewThreadStore['append']>[2], change?: Parameters<ReviewThreadStore['append']>[3]): Promise<ReviewMessageOutcome> {
-		const result = await (await options.reviews()).append(projectId, thread.id, message, change)
-		if (result.ok) return { thread: reviewThreadView(result.thread), message: messageView(result.message) }
+	async function appendTo(projectId: string, thread: ReviewThreadRecord, message: Parameters<ReviewThreadStore['append']>[2], change?: Parameters<ReviewThreadStore['append']>[3], decision?: Parameters<ReviewThreadStore['append']>[4]): Promise<ReviewMessageOutcome> {
+		const store = await options.reviews()
+		const result = await store.append(projectId, thread.id, message, change, decision)
+		if (result.ok) return { thread: reviewThreadView(result.thread, { decision: result.decision ?? await store.decision(projectId, thread.id) ?? null, waitMs }), message: messageView(result.message) }
 		if (!result.thread) throw threadNotFound(thread.id)
 		throw transitionRefused(result.thread, change?.state ?? (change?.blocking === undefined ? undefined : 'blocking'))
+	}
+
+	/** 資料庫裡的留言串的檢視（帶 Decision 和還沒寫進 Git 的刪除標記）。 */
+	async function dbThreadView(projectId: string, thread: ReviewThreadRecord): Promise<ReviewThreadView> {
+		const store = await options.reviews()
+		return reviewThreadView(thread, { decision: await store.decision(projectId, thread.id) ?? null, waitMs, deletions: deletionsOf([], await store.tombstones(projectId, thread.id)) })
+	}
+
+	async function archiveSnapshot(projectId: string): Promise<ArchiveSnapshot | undefined> {
+		return options.archive ? options.archive.snapshot(projectId) : undefined
+	}
+
+	/** 已經歸檔的留言串和它的刪除標記（歸檔分支上的，加上資料庫裡還沒寫進 Git 的）。不在歸檔裡時是 undefined。 */
+	async function archivedThread(projectId: string, threadId: string, snapshot?: ArchiveSnapshot): Promise<Readonly<{ thread: ArchivedThread; deletions: Deletions; snapshot: ArchiveSnapshot }> | undefined> {
+		const current = snapshot ?? await archiveSnapshot(projectId)
+		const thread = current?.threads.get(threadId)
+		if (!current || !thread) return undefined
+		return { thread, deletions: deletionsOf(current.tombstones.get(threadId) ?? [], await (await options.reviews()).tombstones(projectId, threadId)), snapshot: current }
+	}
+
+	/** 修改和撤回的期限已過，或這個留言串正在歸檔（D75）。 */
+	function editWindowClosed(thread: ReviewThreadRecord, now: number): boolean {
+		return thread.archiveClaim !== null || (thread.closedAt !== null && now >= thread.closedAt + waitMs)
+	}
+
+	function notEditable(thread: ReviewThreadRecord, what: string): ReviewError {
+		return new ReviewError('review.not_editable', thread.archiveClaim !== null
+			? `The thread is being archived right now, so ${what} can no longer change; once it is archived you can mark it deleted (D75).`
+			: `The waiting period after the thread was ${thread.state} has passed, so ${what} can no longer change; you can only mark it deleted, and the content stays in the Git history (D75).`)
+	}
+
+	/** 這個人可以改這則訊息：同一個帳號；Agent token 只能改同一個 token 寫的〔推得：D85、D178〕。 */
+	function requireMessageAuthor(who: Who, author: Readonly<{ accountId: string; via: string }>): void {
+		if (author.accountId !== who.accountId || (who.agent && author.via !== who.via))
+			throw new ReviewError('review.not_author', 'Only the person who wrote a message changes, withdraws or marks it deleted (D75); an Agent token only its own messages.')
+	}
+
+	/** Decision 只有記錄的人改（D75、D76），而且現在還要有定案權限（D125）。Agent token 不能定案，也不能改 Decision。 */
+	async function requireDecisionAuthor(projectId: string, who: Who, author: Readonly<{ accountId: string }>, target: FinalizeTarget, what: string): Promise<void> {
+		refuseAgent(who, what)
+		if (author.accountId !== who.accountId) throw new ReviewError('review.not_author', 'Only the person who recorded a Decision changes, withdraws or marks it deleted (D75, D76).')
+		await requireFinalize(projectId, target, who, what)
+	}
+
+	function requirePosition(position: number): number {
+		if (!Number.isSafeInteger(position) || position < 0) throw invalid('position is the position of a message in the thread (0, 1, …).')
+		return position
+	}
+
+	function messageNotFound(threadId: string, position: number): ReviewError {
+		return new ReviewError('review.not_found', `The review thread ${JSON.stringify(threadId)} has no message at position ${position}.`)
+	}
+
+	/** 修改：資料庫裡的留言串；已經歸檔的只能標記刪除（D75）。 */
+	async function requireEditableThread(projectId: string, threadId: string, what: string): Promise<ReviewThreadRecord> {
+		const thread = isUuidV7(threadId) ? await (await options.reviews()).get(projectId, threadId) : undefined
+		if (thread) return thread
+		if (isUuidV7(threadId) && await archivedThread(projectId, threadId)) throw new ReviewError('review.not_editable', `The thread is archived, so ${what} can no longer change; you can only mark it deleted, and the content stays in the Git history (D75).`)
+		throw threadNotFound(threadId)
+	}
+
+	/**
+	 * 標記刪除的對象（D75）：已經歸檔的留言串，或還在資料庫、但已經過了修改期限（等待時間已過或正在歸檔）的定案留言串，連同已經有的
+	 * 刪除標記。還能修改的留言串用撤回，不用標記刪除。
+	 */
+	async function tombstoneTarget(projectId: string, threadId: string): Promise<
+		| Readonly<{ kind: 'db'; thread: ReviewThreadRecord; anchor: FinalizeTarget; deletions: Deletions }>
+		| Readonly<{ kind: 'archived'; thread: ArchivedThread; anchor: FinalizeTarget; deletions: Deletions; snapshot: ArchiveSnapshot }>
+	> {
+		const store = await options.reviews()
+		const thread = isUuidV7(threadId) ? await store.get(projectId, threadId) : undefined
+		// 還在資料庫的：呼叫端只在修改期限已過時走到這裡，所以一定是定案的留言串（開著的留言串一直可以撤回）。
+		if (thread) return { kind: 'db', thread, anchor: thread, deletions: deletionsOf([], await store.tombstones(projectId, threadId)) }
+		const archived = isUuidV7(threadId) ? await archivedThread(projectId, threadId) : undefined
+		if (!archived) throw threadNotFound(threadId)
+		return { kind: 'archived', thread: archived.thread, anchor: archived.thread, deletions: archived.deletions, snapshot: archived.snapshot }
+	}
+
+	async function threadViewAfterTombstone(projectId: string, threadId: string): Promise<ReviewThreadView> {
+		const store = await options.reviews()
+		const thread = await store.get(projectId, threadId)
+		if (thread) return dbThreadView(projectId, thread)
+		const archived = await archivedThread(projectId, threadId)
+		if (!archived) throw threadNotFound(threadId)
+		return archivedThreadView(archived.thread, archived.deletions)
 	}
 
 	function transitionRefused(thread: ReviewThreadRecord, target: string | undefined): ReviewError {
@@ -533,21 +785,27 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		const { projectId, who } = await begin(idOrSlug, actor, target === 'ready' ? 'content.comment' : 'thread.finalize')
 		requireTokenCanAct(who)
 		const body = normalizeBody(input.body, false)
+		// Decision 只在 resolve 時記錄（D76）。
+		if (input.decision !== undefined && input.decision !== null && target !== 'resolved') throw invalid('A Decision is recorded when a thread is resolved (D76); leave out decision.')
+		const decisionBody = input.decision === undefined || input.decision === null ? undefined : normalizeBody(input.decision, true)
 		const thread = await requireThread(projectId, threadId)
 		if (target !== 'ready') {
 			refuseAgent(who, target === 'resolved' ? 'resolve' : 'dismiss')
 			if (!ACTIVE_REVIEW_STATES.includes(thread.state)) throw transitionRefused(thread, target)
-			// 人開的留言串，發起人本人可以 resolve（D125）；dismiss 和 Agent 開的留言串不適用。
-			const ownResolve = target === 'resolved' && !thread.openedByAgent && thread.openedBy === who.accountId
-			if (!ownResolve) await requireFinalize(projectId, thread, who, target === 'resolved' ? 'resolve' : 'dismiss')
+			// 人開的留言串，發起人本人可以 resolve（D125）；dismiss、記錄 Decision 和 Agent 開的留言串不適用。
+			const ownResolve = target === 'resolved' && !thread.openedByAgent && thread.openedBy === who.accountId && decisionBody === undefined
+			if (!ownResolve) await requireFinalize(projectId, thread, who, decisionBody !== undefined ? 'record a Decision on' : target === 'resolved' ? 'resolve' : 'dismiss')
 		}
 		else if (thread.state !== 'open') throw transitionRefused(thread, 'ready')
 		const seen = await optionalSeen(projectId, thread, input.at)
+		// Decision 綁定記錄當下錨點的 digest（D265）：錨點不是變更集時要寫看的版本。
+		if (decisionBody !== undefined && seen === null && thread.anchorKind !== 'change_set')
+			throw invalid('at is required with a decision: the Decision records the version you decided on and the anchor\'s digest in it (D265).')
 		return appendTo(projectId, thread, { kind: 'state', body, author: authorOf(who), seen, state: target }, {
 			from: target === 'ready' ? ['open'] : ACTIVE_REVIEW_STATES,
 			state: target,
 			...(target === 'ready' ? {} : { closedBy: who.accountId }),
-		})
+		}, decisionBody === undefined ? undefined : { body: decisionBody, author: authorOf(who), seen })
 	}
 
 	return Object.freeze({
@@ -560,7 +818,8 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const anchor = query.anchor === undefined ? undefined : normalizeAnchor(query.anchor)
 			const limit = Math.min(Math.max(query.limit ?? DEFAULT_REVIEW_LIST_LIMIT, 1), MAX_REVIEW_LIST_LIMIT)
 			if (query.cursor !== undefined && !isUuidV7(query.cursor)) throw invalid('cursor is the nextCursor of the previous page.')
-			const found = await (await options.reviews()).list(projectId, {
+			const store = await options.reviews()
+			const fromDatabase = await store.list(projectId, {
 				...(states ? { states } : {}),
 				...(query.changeSetId !== undefined ? { changeSetId: query.changeSetId } : {}),
 				...(anchor ? { anchor } : {}),
@@ -568,18 +827,152 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				...(query.cursor !== undefined ? { after: query.cursor } : {}),
 				limit: limit + 1,
 			})
-			const shown = found.slice(0, limit)
-			return { threads: shown.map(reviewThreadView), ...(found.length > limit ? { nextCursor: shown.at(-1)!.id } : {}) }
+			// 已經歸檔的（27 §4 第 8 點）：同樣的條件，依 ID 排序合併；同一個 ID 以資料庫為準（歸檔剛落地、資料庫還沒刪的那一下）。
+			const snapshot = await archiveSnapshot(projectId)
+			const inDatabase = new Set(fromDatabase.map(thread => thread.id))
+			const archived = [...(snapshot?.threads.values() ?? [])].filter(thread => !inDatabase.has(thread.id)
+				&& (query.cursor === undefined || thread.id > query.cursor)
+				&& (states === undefined || states.includes(thread.state))
+				&& (query.changeSetId === undefined || thread.changeSetId === query.changeSetId)
+				&& (anchor === undefined || (thread.anchorKind === anchor.kind && thread.anchorId === anchor.id))
+				&& (query.blocking === undefined || thread.blocking === query.blocking))
+			const merged: { id: string; db?: ReviewThreadRecord; archived?: ArchivedThread }[] = [...fromDatabase.map(thread => ({ id: thread.id, db: thread })), ...archived.map(thread => ({ id: thread.id, archived: thread }))]
+				.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+				.slice(0, limit + 1)
+			const shown = merged.slice(0, limit)
+			const decisions = await store.decisions(projectId, shown.flatMap(item => item.db ? [item.id] : []))
+			// 還沒寫進 Git 的刪除標記（數量很少：下一次歸檔就寫進 Git）。
+			const pending = await store.tombstones(projectId)
+			const pendingOf = (id: string) => pending.filter(tombstone => tombstone.threadId === id)
+			const threads = shown.map(item => item.db
+				? reviewThreadView(item.db, { decision: decisions.get(item.id) ?? null, waitMs, deletions: deletionsOf([], pendingOf(item.id)) })
+				: archivedThreadView(item.archived!, deletionsOf(snapshot?.tombstones.get(item.id) ?? [], pendingOf(item.id))))
+			return { threads, ...(merged.length > limit ? { nextCursor: shown.at(-1)!.id } : {}) }
 		},
 
 		async get(idOrSlug: string, threadId: string, actor: ProjectActor, page: ReviewMessagePage = {}) {
 			const { projectId } = await begin(idOrSlug, actor, 'content.read')
-			const thread = await requireThread(projectId, threadId)
 			const limit = Math.min(Math.max(page.limit ?? DEFAULT_REVIEW_LIST_LIMIT, 1), MAX_REVIEW_LIST_LIMIT)
 			if (page.cursor !== undefined && !/^(?:0|[1-9]\d{0,8})$/u.test(page.cursor)) throw invalid('cursor is the nextCursor of the previous page.')
-			const found = await (await options.reviews()).messages(projectId, thread.id, { ...(page.cursor !== undefined ? { after: Number(page.cursor) } : {}), limit: limit + 1 })
+			const after = page.cursor !== undefined ? Number(page.cursor) : -1
+			const store = await options.reviews()
+			const thread = isUuidV7(threadId) ? await store.get(projectId, threadId) : undefined
+			if (thread) {
+				const found = await store.messages(projectId, thread.id, { ...(page.cursor !== undefined ? { after } : {}), limit: limit + 1 })
+				const shown = found.slice(0, limit)
+				// 等待時間過了、還沒歸檔的留言串也可能有刪除標記（還沒寫進 Git）。
+				const deletions = deletionsOf([], await store.tombstones(projectId, thread.id))
+				return { thread: await dbThreadView(projectId, thread), messages: shown.map(message => messageView(message, deletions.get(message.position))), ...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}) }
+			}
+			// 已經歸檔的：從歸檔分支讀（27 §4 第 8 點）。
+			const archived = isUuidV7(threadId) ? await archivedThread(projectId, threadId) : undefined
+			if (!archived) throw threadNotFound(threadId)
+			const found = (await options.archive!.messages(projectId, archived.snapshot, threadId)).filter(message => message.position > after).slice(0, limit + 1)
 			const shown = found.slice(0, limit)
-			return { thread: reviewThreadView(thread), messages: shown.map(messageView), ...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}) }
+			return {
+				thread: archivedThreadView(archived.thread, archived.deletions),
+				messages: shown.map(message => archivedMessageView(message, archived.deletions.get(message.position))),
+				...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}),
+			}
+		},
+
+		async editMessage(idOrSlug: string, threadId: string, position: number, input: EditInput, actor: ProjectActor) {
+			const { projectId, who } = await begin(idOrSlug, actor, 'content.comment')
+			requireTokenCanAct(who)
+			const body = normalizeBody(input.body, false)
+			const thread = await requireEditableThread(projectId, threadId, 'the message')
+			const changed = await (await options.reviews()).mutateMessage(projectId, thread.id, requirePosition(position), (current, message, now) => {
+				if (editWindowClosed(current, now)) throw notEditable(current, 'the message')
+				requireMessageAuthor(who, message.author)
+				if (message.withdrawnAt !== null) throw new ReviewError('review.not_editable', 'The message was withdrawn, so it cannot be edited.')
+				if (message.kind === 'comment' && body === '') throw invalid('body is the message text; it cannot be empty.')
+				return { body }
+			})
+			if (!changed) throw messageNotFound(threadId, position)
+			return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message) }
+		},
+
+		async removeMessage(idOrSlug: string, threadId: string, position: number, actor: ProjectActor) {
+			const { projectId, who } = await begin(idOrSlug, actor, 'content.comment')
+			requireTokenCanAct(who)
+			requirePosition(position)
+			const store = await options.reviews()
+			const thread = isUuidV7(threadId) ? await store.get(projectId, threadId) : undefined
+			if (thread && !editWindowClosed(thread, now())) {
+				// 歸檔前：撤回（D75），內容清掉。期限在交易裡（拿到留言串的鎖之後）再判斷一次。
+				const changed = await store.mutateMessage(projectId, thread.id, position, (current, message, now) => {
+					if (editWindowClosed(current, now)) throw new RetryAsTombstone()
+					requireMessageAuthor(who, message.author)
+					if (message.withdrawnAt !== null) throw new ReviewError('review.not_editable', 'The message was already withdrawn.')
+					return { withdraw: true }
+				}).catch((error: unknown) => {
+					if (error instanceof RetryAsTombstone) return 'tombstone' as const
+					throw error
+				})
+				if (changed === undefined) throw messageNotFound(threadId, position)
+				if (changed !== 'tombstone') return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message), removal: 'withdrawn' as const }
+			}
+			// 期限過了或已經歸檔：標記刪除（D75）。
+			const target = await tombstoneTarget(projectId, threadId)
+			const message = target.kind === 'db'
+				? (await store.messages(projectId, threadId, { after: position - 1, limit: 1 })).find(item => item.position === position)
+				: (await options.archive!.messages(projectId, target.snapshot, threadId)).find(item => item.position === position)
+			if (!message) throw messageNotFound(threadId, position)
+			requireMessageAuthor(who, message.author)
+			if (message.withdrawnAt !== null) throw new ReviewError('review.not_editable', 'The message was withdrawn before it was archived; there is nothing to mark deleted.')
+			if (target.deletions.has(position)) throw new ReviewError('review.invalid_transition', 'The message is already marked deleted.')
+			const added = await store.addTombstone(projectId, { threadId, targetPosition: position, author: authorOf(who) })
+			if (added === undefined) throw notFound()
+			if (added === 'duplicate') throw new ReviewError('review.invalid_transition', 'The message is already marked deleted.')
+			const deleted = deletionOf(added)
+			const view = target.kind === 'db' ? messageView(message as ReviewMessageRecord, deleted) : archivedMessageView(message as ArchivedMessage, deleted)
+			return { thread: await threadViewAfterTombstone(projectId, threadId), message: view, removal: 'tombstone' as const }
+		},
+
+		async editDecision(idOrSlug: string, threadId: string, input: EditInput, actor: ProjectActor) {
+			const { projectId, who } = await begin(idOrSlug, actor, 'thread.finalize')
+			requireTokenCanAct(who)
+			const body = normalizeBody(input.body, true)
+			const thread = await requireEditableThread(projectId, threadId, 'the Decision')
+			const decision = await (await options.reviews()).decision(projectId, thread.id)
+			if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to edit.')
+			await requireDecisionAuthor(projectId, who, decision.author, thread, 'edit the Decision of')
+			const changed = await (await options.reviews()).mutateDecision(projectId, thread.id, (current, _recorded, now) => {
+				if (editWindowClosed(current, now)) throw notEditable(current, 'the Decision')
+				return { body }
+			})
+			if (!changed) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to edit.')
+			return { thread: reviewThreadView(changed.thread, { decision: changed.decision, waitMs }) }
+		},
+
+		async removeDecision(idOrSlug: string, threadId: string, actor: ProjectActor) {
+			const { projectId, who } = await begin(idOrSlug, actor, 'thread.finalize')
+			requireTokenCanAct(who)
+			const store = await options.reviews()
+			const thread = isUuidV7(threadId) ? await store.get(projectId, threadId) : undefined
+			if (thread && !editWindowClosed(thread, now())) {
+				const decision = await store.decision(projectId, thread.id)
+				if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to withdraw.')
+				await requireDecisionAuthor(projectId, who, decision.author, thread, 'withdraw the Decision of')
+				const changed = await store.mutateDecision(projectId, thread.id, (current, _recorded, now) => {
+					if (editWindowClosed(current, now)) throw new RetryAsTombstone()
+					return { withdraw: true }
+				}).catch((error: unknown) => {
+					if (error instanceof RetryAsTombstone) return 'tombstone' as const
+					throw error
+				})
+				if (changed === undefined) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to withdraw.')
+				if (changed !== 'tombstone') return { thread: reviewThreadView(changed.thread, { decision: null, waitMs }), removal: 'withdrawn' as const }
+			}
+			const target = await tombstoneTarget(projectId, threadId)
+			const decision = target.kind === 'db' ? await store.decision(projectId, threadId) : target.thread.decision
+			if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to mark deleted.')
+			await requireDecisionAuthor(projectId, who, decision.author, target.anchor, 'mark the Decision deleted on')
+			if (target.deletions.has(DECISION_TOMBSTONE_POSITION)) throw new ReviewError('review.invalid_transition', 'The Decision is already marked deleted.')
+			const added = await store.addTombstone(projectId, { threadId, targetPosition: DECISION_TOMBSTONE_POSITION, author: authorOf(who) })
+			if (added === undefined) throw notFound()
+			if (added === 'duplicate') throw new ReviewError('review.invalid_transition', 'The Decision is already marked deleted.')
+			return { thread: await threadViewAfterTombstone(projectId, threadId), removal: 'tombstone' as const }
 		},
 
 		async open(idOrSlug: string, input: OpenThreadInput, actor: ProjectActor) {
@@ -665,7 +1058,15 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		},
 
 		async mergeBlockers(projectId: string, changeSetId: string) {
-			return (await (await options.reviews()).mergeBlockers(projectId, changeSetId)).filter(thread => thread.kind === REVIEW_THREAD_KIND).map(reviewThreadView)
+			// 擋 merge 的都還開著（`open`、`ready`），一定在資料庫裡，也沒有 Decision。
+			return (await (await options.reviews()).mergeBlockers(projectId, changeSetId)).filter(thread => thread.kind === REVIEW_THREAD_KIND).map(thread => reviewThreadView(thread, { waitMs }))
 		},
 	})
+}
+
+/** 撤回時發現期限已經過了（在交易裡判斷）：改成標記刪除。 */
+class RetryAsTombstone extends Error {
+	constructor() {
+		super('The edit window closed; mark it deleted instead.')
+	}
 }

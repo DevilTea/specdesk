@@ -253,7 +253,18 @@
       "version_unavailable": "現在讀不到那個版本，請再試一次。",
       "invalid_transition": "留言串目前的狀態不能這樣改。",
       "agent_not_allowed": "Agent 只能把留言串標成可以確認，解決或駁回要由人執行。",
-      "blocking_not_allowed": "只有開留言串的人能決定它是否阻擋；Agent 開的留言串不會阻擋。"
+      "blocking_not_allowed": "只有開留言串的人能決定它是否阻擋；Agent 開的留言串不會阻擋。",
+      "not_editable": "已經不能修改或撤回。留言串歸檔之後只能標記刪除，內容仍會留在 Git 歷史裡。",
+      "not_author": "只有寫的人能修改、撤回或刪除。"
+    },
+    "review_archive": {
+      "invalid_schema": "歸檔檔案不符合格式，這個留言串沒有自動歸檔。",
+      "not_on_branch": "歸檔的 commit 不在歸檔分支上，這次沒有歸檔。",
+      "modifies_existing": "歸檔會改到既有的檔案，這次沒有歸檔。",
+      "outside_archive": "歸檔會在歸檔資料夾以外新增檔案，這次沒有歸檔。",
+      "existing_differs": "歸檔分支上已經有這個留言串的不同檔案，這個留言串沒有自動歸檔。",
+      "too_large": "這個留言串有檔案超過歸檔的大小上限，沒有自動歸檔。",
+      "stopped": "專案正在封存或伺服器正在關閉，這次沒有歸檔。"
     },
     "reference": {
       "invalid_absolute_uri": "請使用完整網址，例如 https://example.com/spec。"
@@ -647,6 +658,7 @@
     "persistence": "無法讀取或寫入 Workspace 檔案。",
     "request": "伺服器拒絕了這個請求。",
     "review": "無法更新 Review。",
+    "review_archive": "留言串無法自動歸檔。",
     "schema": "有值的格式不正確。",
     "transport": "無法傳送請求。",
     "workspace": "Workspace 設定有問題。",
