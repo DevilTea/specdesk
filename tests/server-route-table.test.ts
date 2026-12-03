@@ -66,6 +66,11 @@ describe('server route table', () => {
 		expect(await hit('GET', '/api/projects/p/inbox')).toBe('api/projects/[slug]/inbox.get.ts')
 		expect(await hit('GET', '/api/projects/p/inbox/unread-count')).toBe('api/projects/[slug]/inbox/unread-count.get.ts')
 		expect(await hit('POST', '/api/projects/p/inbox/mark')).toBe('api/projects/[slug]/inbox/mark.post.ts')
+		// 修改、撤回和標記刪除（P1-11，D75）。
+		for (const method of ['PATCH', 'DELETE'] as const) {
+			expect(await hit(method, `/api/projects/p/review-threads/${id}/messages/3`)).toBe(`api/projects/[slug]/review-threads/[threadId]/messages/[position].${method.toLowerCase()}.ts`)
+			expect(await hit(method, `/api/projects/p/review-threads/${id}/decision`)).toBe(`api/projects/[slug]/review-threads/[threadId]/decision.${method.toLowerCase()}.ts`)
+		}
 	})
 
 	it('serves the Workspace settings of the project and of a change set (P0-15)', async () => {

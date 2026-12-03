@@ -255,7 +255,18 @@
       "agent_not_allowed": "Agents can only mark a thread ready. A person resolves or dismisses it.",
       "blocking_not_allowed": "Only the person who opened the thread decides whether it blocks; threads opened by an Agent never block.",
       "mention_not_found": "You can only mention current members and roles of this project.",
-      "inbox_agent_not_allowed": "Agents can read the inbox but cannot mark items read. Mark them read in the Workbench."
+      "inbox_agent_not_allowed": "Agents can read the inbox but cannot mark items read. Mark them read in the Workbench.",
+      "not_editable": "This can no longer be changed or withdrawn. Once a thread is archived, you can only mark it deleted, and the content stays in the Git history.",
+      "not_author": "Only the person who wrote it can change, withdraw or delete it."
+    },
+    "review_archive": {
+      "invalid_schema": "An archive file is not in the review archive format, so the thread was not archived automatically.",
+      "not_on_branch": "The archive commit does not sit on the archive branch, so nothing was archived.",
+      "modifies_existing": "The archive would change an existing file, so nothing was archived.",
+      "outside_archive": "The archive would add a file outside the review archive folder, so nothing was archived.",
+      "existing_differs": "The archive branch already has a different file for this thread, so it was not archived automatically.",
+      "too_large": "A file of this thread is larger than the archive limit, so it was not archived automatically.",
+      "stopped": "The project is being archived or the server is shutting down, so the review archive did not run."
     },
     "reference": {
       "invalid_absolute_uri": "Use a full address, such as https://example.com/spec."
@@ -649,6 +660,7 @@
     "persistence": "The Workspace files could not be read or written.",
     "request": "The server refused this request.",
     "review": "The Review could not be updated.",
+    "review_archive": "The review threads could not be archived automatically.",
     "schema": "A value is not in the expected format.",
     "transport": "The request could not be delivered.",
     "workspace": "There is a problem with the Workspace settings.",

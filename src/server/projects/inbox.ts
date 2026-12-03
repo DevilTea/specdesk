@@ -1,11 +1,10 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
-import type { InboxItemRecord, InboxSelection, InboxStore } from '../../platform/reviews/mentions'
-import type { ReviewThreadStore } from '../../platform/reviews/store'
+import { mentionKey, type InboxItemRecord, type InboxSelection, type InboxStore } from '../../platform/reviews/mentions'
 import { ReviewError } from '../../platform/reviews/threads'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
-import { reviewMessageView, reviewThreadView, type ReviewMessageView, type ReviewThreadView } from './reviews'
+import type { ReviewMessageView, ReviewService, ReviewThreadView } from './reviews'
 
 /**
  * 收件匣（P1-12；27 §5、D150、24 §1）：mention 到自己的訊息和未讀數量。資料在平台資料庫（`src/platform/reviews/mentions.ts`），
@@ -22,6 +21,9 @@ import { reviewMessageView, reviewThreadView, type ReviewMessageView, type Revie
  *   收件匣的全部；回傳改變了幾則和新的未讀數量。
  * - **專案狀態**（29 §8）：讀取和標成已讀都照 `content.read`：封存和認證失效時照常，設定中和未初始化時關閉。標成已讀只改這個人自己的
  *   紀錄，不是規格內容，也不影響別人看到的東西。
+ * - **歸檔之後**（P1-11）：通知用「留言串 ID + 位置」指向訊息，留言串歸檔、從資料庫刪掉之後照樣留著，從歸檔分支讀訊息
+ *   （`ReviewService.messagesAt`）。讀不到時那一項是 `content: 'unavailable'`，照樣算未讀、可以標成已讀。標記刪除的訊息照樣列出，
+ *   內容是空的、帶 `deleted`；歸檔前撤回的訊息，通知已經刪掉。
  * - **mention 的對象**（{@link InboxService.mentionTargets}）：目前的成員和職責，給 Agent 查 `mentions` 要填的 ID（Workbench 用成員和
  *   職責的 API）。
  */
@@ -38,8 +40,13 @@ export type InboxItemView = Readonly<{
 	createdAt: string
 	/** 為什麼收到：直接 mention（`direct`），或經由哪些職責（`roleIds`，送出當下擁有的）。 */
 	reasons: Readonly<{ direct: boolean; roleIds: readonly string[] }>
-	thread: ReviewThreadView
-	message: ReviewMessageView
+	/** 訊息在哪裡：留言串 ID 和位置（歸檔前後都一樣）。 */
+	threadId: string
+	position: number
+	/** `available`：帶留言串和訊息；`unavailable`：訊息現在讀不到（例如歸檔分支暫時讀不到），`thread`、`message` 是 null。 */
+	content: 'available' | 'unavailable'
+	thread: ReviewThreadView | null
+	message: ReviewMessageView | null
 }>
 
 export type InboxPage = Readonly<{ items: readonly InboxItemView[]; unreadCount: number; nextCursor?: string }>
@@ -60,7 +67,8 @@ export type InboxService = Readonly<{
 
 export type InboxServiceOptions = Readonly<{
 	projects: () => Promise<ProjectService>
-	reviews: () => Promise<ReviewThreadStore>
+	/** 讀訊息和留言串（資料庫或歸檔分支，`ReviewService.messagesAt`）。 */
+	reviews: () => ReviewService
 	inbox: () => Promise<InboxStore>
 	tokens?: () => Promise<TokenService>
 }>
@@ -102,21 +110,22 @@ export function createInboxService(options: InboxServiceOptions): InboxService {
 	}
 
 	async function views(projectId: string, items: readonly InboxItemRecord[]): Promise<InboxItemView[]> {
-		const store = await options.reviews()
-		const threads = new Map((await store.threadsByIds(projectId, [...new Set(items.map(item => item.threadId))])).map(thread => [thread.id, thread]))
-		const messageIds = items.map(item => item.messageId)
-		const messages = new Map((await store.messagesByIds(projectId, messageIds)).map(message => [message.id, message]))
-		const mentions = await store.mentionsOf(projectId, messageIds)
-		// 留言串和訊息一定在（外鍵；刪除專案時通知先刪）。
-		return items.map(item => Object.freeze({
-			id: item.id,
-			read: item.readAt !== null,
-			readAt: item.readAt === null ? null : iso(item.readAt),
-			createdAt: iso(item.createdAt),
-			reasons: Object.freeze({ direct: item.direct, roleIds: item.viaRoles }),
-			thread: reviewThreadView(threads.get(item.threadId)!),
-			message: reviewMessageView(messages.get(item.messageId)!, mentions.get(item.messageId)),
-		}))
+		const found = await options.reviews().messagesAt(projectId, items.map(item => ({ threadId: item.threadId, position: item.position })))
+		return items.map((item) => {
+			const at = found.get(mentionKey(item.threadId, item.position))
+			return Object.freeze({
+				id: item.id,
+				read: item.readAt !== null,
+				readAt: item.readAt === null ? null : iso(item.readAt),
+				createdAt: iso(item.createdAt),
+				reasons: Object.freeze({ direct: item.direct, roleIds: item.viaRoles }),
+				threadId: item.threadId,
+				position: item.position,
+				content: at ? 'available' as const : 'unavailable' as const,
+				thread: at?.thread ?? null,
+				message: at?.message ?? null,
+			})
+		})
 	}
 
 	/** 標成已讀或未讀的範圍：`ids`、`threadId`、`all: true` 剛好一個。 */

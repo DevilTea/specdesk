@@ -1,0 +1,683 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+
+import { resourceJsonBytes } from '../src/persistence/file-native'
+import { listAudit } from '../src/platform/accounts/audit'
+import { AccountService } from '../src/platform/accounts/service'
+import { ApprovalStore } from '../src/platform/change-sets/approvals'
+import { verifyMergeMessage } from '../src/platform/change-sets/signature'
+import { ChangeSetStore } from '../src/platform/change-sets/store'
+import type { PlatformDatabase } from '../src/platform/database/connection'
+import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
+import { migrateToLatest } from '../src/platform/database/migrator'
+import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
+import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
+import { ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { ReviewThreadStore } from '../src/platform/reviews/store'
+import { SecretKeyring } from '../src/platform/secret-key'
+import { LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
+import { createApprovalService, workspaceApprovalRules } from '../src/server/projects/approvals'
+import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
+import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
+import { createProjectFetcher } from '../src/server/projects/fetcher'
+import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { createMergeService, type MergeService } from '../src/server/projects/merge'
+import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createReviewArchiver, type ReviewArchiverOptions } from '../src/server/projects/review-archive'
+import { createArchiveReader } from '../src/server/projects/review-archive-reader'
+import { createReviewService } from '../src/server/projects/reviews'
+import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
+import { createProjectWriteGate } from '../src/server/projects/write-gate'
+import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createBareRepository, createG0Project } from './support/g0'
+import { git, makeDirectoryOutsideGit } from './support/git'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { writeCurrentWorkspace } from './support/workspace-layout'
+
+// 驗收依據（P1-11，docs/plan/phase-1.md）：「違反任一條件的歸檔退回一般流程；同一批超過上限時拆成多個 commit；歸檔後只能用新的紀錄
+// 標記刪除」，加上工作項目的範圍：resolve 時記錄 Decision、等待時間內可以修改或撤回、系統歸檔只新增歸檔路徑下的檔案、trailer
+// `Specdesk-Kind: archive`、讀取時合併資料庫和歸檔分支。照 RFC：
+// - 27 §4（D73–D76、D99）：定案後歸檔進 Git；Decision 是 resolve 時的紀錄，跟著留言串歸檔；歸檔前的等待時間（預設 24 小時）內可以修改
+//   或撤回，之後只能用新的紀錄標記刪除；定期自動歸檔（預設每天一次、沒有東西時跳過），只限服務產生、只新增歸檔路徑下的檔案、通過
+//   schema 驗證，任何一項不符合就退回一般流程；trailer 標明系統歸檔；超過單次上限拆成多個 commit；讀取時合併資料庫和歸檔分支，已歸檔
+//   的部分讀歸檔分支的最新狀態。
+// - D125：記錄 Decision 要有定案權限；D265：Decision 綁定節點的 digest。
+// - 22 §3「系統歸檔」那一欄、§4.1：只能是歸檔分支、和其他 merge 序列化、簽章（〔推得：D180、D216〕）。29 §7、D185：封存專案時立刻歸檔。
+// SQLite 和 PostgreSQL 跑同一份。
+
+const CLI: ProjectActor = { kind: 'cli', label: 'test' }
+type Account = Extract<ProjectActor, { kind: 'account' }>
+const HOUR = 60 * 60 * 1000
+
+const FEATURE = '01936b3e-7d2a-7c4e-8f00-0000000000c2'
+const R0 = '01936b3e-7d2a-7c4e-8f00-0000000000c3'
+const R1 = '01936b3e-7d2a-7c4e-8f00-0000000000c4'
+
+async function seed(workspace: string): Promise<void> {
+	await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
+	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案', rules: [{ id: R0, statement: '收藏最多 50 個' }, { id: R1, statement: '收藏的順序可以調整' }] }))
+}
+
+describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS * 2 }, (kind) => {
+	let target: TestDatabaseTarget
+	let database: PlatformDatabase
+	let accounts: AccountService
+	let projects: ProjectService
+	let repositories: ProjectRepositoryStore
+	let store: ChangeSetStore
+	let approvalStore: ApprovalStore
+	let lastValidStore: LastValidSettingsStore
+	let tokens: TokenService
+	let keyring: SecretKeyring
+	let base: string
+	const cleanups: (() => Promise<void>)[] = []
+
+	beforeAll(async () => {
+		target = await createTestDatabase(kind)
+		database = await target.open()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		keyring = SecretKeyring.fromKeys(randomBytes(32))
+		accounts = new AccountService({ db: database.db, signer: keyring.sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
+		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
+		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
+		store = new ChangeSetStore({ db: database.db })
+		approvalStore = new ApprovalStore({ db: database.db })
+		lastValidStore = new LastValidSettingsStore({ db: database.db })
+		tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }) })
+		base = await makeDirectoryOutsideGit('specdesk-review-archive-')
+	})
+
+	afterEach(async () => {
+		for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+	})
+
+	afterAll(async () => {
+		await target.dispose()
+		await rm(base, { recursive: true, force: true })
+	})
+
+	async function account(): Promise<Account> {
+		const name = `u-${randomBytes(4).toString('hex')}`
+		const created = await accounts.createAccount({ username: name, displayName: `Person ${name}` }, { kind: 'system' })
+		return { kind: 'account', accountId: created.account.id }
+	}
+
+	async function refusal(promise: Promise<unknown>): Promise<Error> {
+		try {
+			await promise
+		}
+		catch (error) {
+			if (error instanceof Error) return error
+			throw error
+		}
+		throw new Error('expected a refusal')
+	}
+
+	/**
+	 * 走完 G0 的專案（遠端有一個 Feature，Rule R0、R1），接起和伺服器 runtime 一樣的變更集、merge、留言串、歸檔的讀取和定期歸檔。`clock` 是
+	 * 留言串的資料、服務和歸檔共用的時間（測試把它往後撥，跳過等待時間）。
+	 */
+	async function harness(options: Readonly<{ settings?: Readonly<Record<string, unknown>>; archiver?: Partial<ReviewArchiverOptions>; serviceLagMs?: number }> = {}) {
+		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
+		await mkdir(home, { recursive: true })
+		const admin = await account()
+		const remote = await createBareRepository({ prepare: async (workTree) => {
+			await writeCurrentWorkspace(join(workTree, '.specdesk'), options.settings ?? {})
+			await seed(join(workTree, '.specdesk'))
+		} })
+		cleanups.push(remote.dispose)
+		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
+		const clock = { now: Date.now() }
+		const now = () => clock.now
+		const reviewStore = new ReviewThreadStore({ db: database.db, now })
+		const writeGate = createProjectWriteGate()
+		const gitLock = createProjectGitLock()
+		const holder: { service?: ChangeSetService; merges?: MergeService; settings?: WorkspaceSettingsService } = {}
+		const registry = createProjectRuntimeRegistry({
+			dataDirectory: home,
+			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
+			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
+		})
+		const fetcher = createProjectFetcher({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			dataDirectory: home,
+			allowLocalRemotes: true,
+			gitLock,
+			onFetched: async (id) => {
+				await holder.merges!.afterFetch(id)
+				await holder.settings!.afterFetch(id)
+				await holder.service!.afterFetch(id)
+			},
+			onRecloned: async (id) => {
+				await registry.unload(id)
+				await holder.service!.afterReclone(id)
+			},
+		})
+		const settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.service!, lastValidSettings: async () => lastValidStore, dataDirectory: home, gitLock })
+		holder.settings = settings
+		const service = createChangeSetService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			tokens: async () => tokens,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			backupDelayMs: 20,
+			backupRetryMs: 50,
+			backupSigner: () => keyring.changeSetBackups,
+			fetchNow: id => fetcher.fetchNow(id),
+			defaultTargetBranch: id => settings.defaultTargetBranch(id),
+		})
+		holder.service = service
+		const approvals = createApprovalService({ projects: async () => projects, changeSets: async () => store, approvals: async () => approvalStore, tokens: async () => tokens, changeSetService: () => service, writeGate, rules: workspaceApprovalRules(settings) })
+		const archive = createArchiveReader({ repositories: async () => repositories, workspaceSettings: () => settings, dataDirectory: home, gitLock })
+		const reviews = createReviewService({
+			projects: async () => projects,
+			changeSets: async () => store,
+			changeSetService: () => service,
+			reviews: async () => reviewStore,
+			tokens: async () => tokens,
+			repositories: async () => repositories,
+			workspaceSettings: () => settings,
+			dataDirectory: home,
+			gitLock,
+			archive,
+			now: () => clock.now - (options.serviceLagMs ?? 0),
+		})
+		const merges = createMergeService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			tokens: async () => tokens,
+			changeSetService: () => service,
+			approvals: () => approvals,
+			workspaceSettings: () => settings,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			mergeSigner: () => keyring.changeSetMerges,
+			fetchNow: id => fetcher.fetchNow(id),
+			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
+		})
+		holder.merges = merges
+		const archiver = createReviewArchiver({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			reviews: async () => reviewStore,
+			workspaceSettings: () => settings,
+			merges: () => merges,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			fetchNow: id => fetcher.fetchNow(id),
+			mergeSigner: () => keyring.changeSetMerges,
+			now,
+			...options.archiver,
+		})
+		cleanups.push(async () => {
+			await archiver.close()
+			await fetcher.close()
+			await service.close()
+			await registry.close()
+		})
+		const roleId = async (template: string) => (await projects.listRoles(g0.projectId, CLI)).find(role => role.template === template)!.id
+		const member = async (template: string): Promise<Account> => {
+			const actor = await account()
+			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [await roleId(template)] }, CLI)
+			return actor
+		}
+		const agentOf = async (owner: Account, permissions: readonly string[]): Promise<ProjectActor> => {
+			const created = await tokens.create(g0.projectId, { name: 'Agent', type: 'agent', expiresAt: Date.now() + 30 * DAY_MS, permissions: [...permissions] }, owner)
+			return { kind: 'account', accountId: owner.accountId, via: { tokenId: created.token.id, projectId: g0.projectId, permissions } }
+		}
+		/** 在 main 上對 Rule 開一個留言串、由 PM resolve（`decision` 一起記錄）。 */
+		const resolvedThread = async (opener: Account, pm: Account, input: Readonly<{ node?: string; body?: string; decision?: string }> = {}) => {
+			const opened = await reviews.open(g0.projectId, { anchor: { node: input.node ?? R0 }, at: { branch: 'main' }, body: input.body ?? '上限要再確認' }, opener)
+			const resolved = await reviews.resolve(g0.projectId, opened.thread.id, { at: { branch: 'main' }, ...(input.decision !== undefined ? { decision: input.decision } : {}) }, pm)
+			return { opened, resolved, id: opened.thread.id }
+		}
+		const remoteTip = () => git(remote.path, 'rev-parse', 'refs/heads/main').trim()
+		const auditOf = async () => [...await listAudit(database.db, { scope: 'project', projectId: g0.projectId, limit: 1000 })].reverse()
+		return { ...g0, remote, home, admin, clock, reviewStore, service, merges, reviews, archiver, roleId, member, agentOf, resolvedThread, remoteTip, auditOf }
+	}
+
+	it('records a Decision on resolve with the digest of the version decided on; it needs the finalize permission and is not taken by dismiss (D76, D125, D265)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '上限要再確認' }, writer)
+		// 發起人可以自己 resolve，但記錄 Decision 仍然要定案權限（D125）。
+		expect(await refusal(h.reviews.resolve(h.projectId, opened.thread.id, { at: { branch: 'main' }, decision: '維持 50 個' }, writer))).toMatchObject({ code: 'auth.scope_denied' })
+		// Decision 綁定記錄當下的 digest（D265）：錨點不是變更集時要寫看的版本。
+		expect(await refusal(h.reviews.resolve(h.projectId, opened.thread.id, { decision: '維持 50 個' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		// dismiss 不帶 Decision（D76）。
+		expect(await refusal(h.reviews.dismiss(h.projectId, opened.thread.id, { at: { branch: 'main' }, decision: '不處理' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, { at: { branch: 'main' }, body: '確認過了', decision: '維持 50 個，超過時提示' }, pm)
+		expect(resolved.thread).toMatchObject({ state: 'resolved', decision: { body: '維持 50 個，超過時提示', author: { accountId: pm.accountId }, seen: { branch: 'main', anchor: 'present' }, editedAt: null }, archive: { state: 'pending' } })
+		// 和第一則訊息同一個版本、同一個 digest（P1-10 記下的 digest 就是交接的 pin，D247）。
+		expect(resolved.thread.decision!.seen!.digest).toMatch(/^sha256:[0-9a-f]{64}$/u)
+		expect(resolved.thread.decision!.seen).toMatchObject({ commit: opened.message.seen!.commit, digest: opened.message.seen!.digest })
+		expect(resolved.thread.archive).toEqual({ state: 'pending', editableUntil: new Date(resolved.thread.closedAt === null ? 0 : Date.parse(resolved.thread.closedAt) + 24 * HOUR).toISOString() })
+		expect((await h.reviews.get(h.projectId, opened.thread.id, pm)).thread.decision).toMatchObject({ body: '維持 50 個，超過時提示' })
+		// Decision 只有記錄的人能改，有定案權限的別人也不行。
+		const otherPm = await h.member('pm')
+		expect(await refusal(h.reviews.editDecision(h.projectId, opened.thread.id, { body: '改成 100 個' }, otherPm))).toMatchObject({ code: 'review.not_author' })
+		expect(await refusal(h.reviews.removeDecision(h.projectId, opened.thread.id, otherPm))).toMatchObject({ code: 'review.not_author' })
+		// 記錄的人要現在還有定案權限（D125）。
+		await projects.setMemberRoles(h.projectId, pm.accountId, [await h.roleId('qa')], CLI)
+		expect(await refusal(h.reviews.editDecision(h.projectId, opened.thread.id, { body: '改成 100 個' }, pm))).toMatchObject({ code: 'auth.scope_denied' })
+		await projects.setMemberRoles(h.projectId, pm.accountId, [await h.roleId('pm')], CLI)
+		// 等待時間內撤回 Decision：刪掉，不留內容。
+		expect(await h.reviews.removeDecision(h.projectId, opened.thread.id, pm)).toMatchObject({ removal: 'withdrawn', thread: { decision: null } })
+		expect((await h.reviews.get(h.projectId, opened.thread.id, pm)).thread.decision).toBeNull()
+		// 發起人自己 resolve、不帶 Decision 照樣可以（D125）。
+		const own = await h.reviews.open(h.projectId, { anchor: { node: R1 }, at: { branch: 'main' }, body: '順序存哪裡？' }, writer)
+		expect((await h.reviews.resolve(h.projectId, own.thread.id, {}, writer)).thread).toMatchObject({ state: 'resolved', decision: null })
+	})
+
+	it('keeps messages and the Decision editable within the waiting period, archives in the next run after it, then only marks them deleted (acceptance; D75, D99)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const other = await h.member('qa')
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '上限要再確認' }, writer)
+		await h.reviews.reply(h.projectId, opened.thread.id, { body: '補充：手機版也一樣', at: { branch: 'main' } }, writer)
+		// 還開著：寫的人可以改，別人不行。
+		expect((await h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '上限 50 要再確認' }, writer)).message).toMatchObject({ body: '上限 50 要再確認', editedAt: expect.any(String) })
+		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '改掉' }, other))).toMatchObject({ code: 'review.not_author' })
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, other))).toMatchObject({ code: 'review.not_author' })
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, { at: { branch: 'main' }, decision: '維持 50 個' }, pm)
+		const closedAt = Date.parse(resolved.thread.closedAt!)
+		const before = h.remoteTip()
+
+		// 23 小時後：還在等待時間內，歸檔跳過它、不產生 commit（D99）；Decision 可以改，訊息可以撤回。
+		h.clock.now = closedAt + 23 * HOUR
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'nothing', commits: [] })
+		expect(h.remoteTip()).toBe(before)
+		expect((await h.reviews.editDecision(h.projectId, opened.thread.id, { body: '維持 50 個，超過時提示' }, pm)).thread.decision).toMatchObject({ body: '維持 50 個，超過時提示', editedAt: expect.any(String) })
+		const withdrawn = await h.reviews.removeMessage(h.projectId, opened.thread.id, 1, writer)
+		expect(withdrawn).toMatchObject({ removal: 'withdrawn', message: { position: 1, body: '', withdrawn: true } })
+		// 撤回的訊息不能再改、再撤回；留言不能改成空的。
+		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 1, { body: '復活' }, writer))).toMatchObject({ code: 'review.not_editable' })
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 1, writer))).toMatchObject({ code: 'review.not_editable' })
+		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '   ' }, writer))).toMatchObject({ code: 'review.invalid_input' })
+
+		// 等待時間過了、還沒歸檔：不能再改，只能標記刪除（D75）。
+		h.clock.now = closedAt + 24 * HOUR
+		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '再改一次' }, writer))).toMatchObject({ code: 'review.not_editable' })
+		expect(await refusal(h.reviews.editDecision(h.projectId, opened.thread.id, { body: '改不了' }, pm))).toMatchObject({ code: 'review.not_editable' })
+
+		// 歸檔：一個 commit，只新增 `.specdesk/reviews/<留言串>/` 底下的檔案，trailer 是系統歸檔、簽章驗得過。
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', branch: 'main', archivedThreads: [opened.thread.id], held: [] })
+		expect(run.commits).toHaveLength(1)
+		const commit = run.commits[0]!
+		expect(h.remoteTip()).toBe(commit)
+		expect(git(h.remote.path, 'rev-parse', `${commit}^@`).trim()).toBe(before)
+		expect(git(h.remote.path, 'diff', '--name-status', before, commit).trim().split('\n').sort()).toEqual([
+			`A\t.specdesk/reviews/${opened.thread.id}/messages/0.json`,
+			`A\t.specdesk/reviews/${opened.thread.id}/messages/1.json`,
+			`A\t.specdesk/reviews/${opened.thread.id}/messages/2.json`,
+			`A\t.specdesk/reviews/${opened.thread.id}/thread.json`,
+		])
+		const body = git(h.remote.path, 'cat-file', 'commit', commit).split('\n\n').slice(1).join('\n\n')
+		expect(body).toMatch(/^Archive review threads\n\nSpecdesk-Format: 1\nSpecdesk-Kind: archive\nSpecdesk-Target: main\nSpecdesk-Signature: v1\./u)
+		expect(verifyMergeMessage({ signer: keyring.changeSetMerges, project: h.slug }, body, git(h.remote.path, 'rev-parse', `${commit}^{tree}`).trim(), [before])).toBe(true)
+		const archivedThread = JSON.parse(git(h.remote.path, 'show', `${commit}:.specdesk/reviews/${opened.thread.id}/thread.json`)) as Record<string, unknown>
+		expect(archivedThread).toMatchObject({ id: opened.thread.id, state: 'resolved', anchor: { node: R0 }, decision: { body: '維持 50 個，超過時提示', seen: { digest: resolved.thread.decision!.seen!.digest } } })
+		const withdrawnFile = JSON.parse(git(h.remote.path, 'show', `${commit}:.specdesk/reviews/${opened.thread.id}/messages/1.json`)) as Record<string, unknown>
+		expect(withdrawnFile).toMatchObject({ withdrawn: true })
+		expect(withdrawnFile).not.toHaveProperty('body')
+		expect((await h.auditOf()).filter(event => event.action === 'review.archived')).toMatchObject([{ actor: { kind: 'system' }, details: { commits: [commit], threads: 1 } }])
+
+		// 資料庫裡已經沒有它（D72）；讀取改從歸檔分支讀，內容一樣。
+		expect(await h.reviewStore.get(h.projectId, opened.thread.id)).toBeUndefined()
+		const read = await h.reviews.get(h.projectId, opened.thread.id, other)
+		expect(read.thread).toMatchObject({ id: opened.thread.id, state: 'resolved', archive: { state: 'archived' }, decision: { body: '維持 50 個，超過時提示' }, messageCount: 3 })
+		expect(read.messages.map(message => [message.position, message.body, message.withdrawn ?? false])).toEqual([[0, '上限 50 要再確認', false], [1, '', true], [2, '', false]])
+
+		// 歸檔之後：修改一律拒絕；移除變成新增一筆刪除標記，Git 裡的檔案不變（D75）。
+		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '改掉' }, writer))).toMatchObject({ code: 'review.not_editable' })
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, other))).toMatchObject({ code: 'review.not_author' })
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 1, writer))).toMatchObject({ code: 'review.not_editable' })
+		const deleted = await h.reviews.removeMessage(h.projectId, opened.thread.id, 0, writer)
+		expect(deleted).toMatchObject({ removal: 'tombstone', message: { position: 0, body: '', deleted: { by: writer.accountId } }, thread: { archive: { state: 'archived' } } })
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, writer))).toMatchObject({ code: 'review.invalid_transition' })
+		expect(await refusal(h.reviews.removeDecision(h.projectId, opened.thread.id, await h.member('pm')))).toMatchObject({ code: 'review.not_author' })
+		expect((await h.reviews.removeDecision(h.projectId, opened.thread.id, pm))).toMatchObject({ removal: 'tombstone', thread: { decision: { body: '', deleted: { by: pm.accountId } } } })
+		// 下一次歸檔把刪除標記寫成新的檔案，原本的檔案不動。
+		const second = await h.archiver.runProject(h.projectId)
+		expect(second).toMatchObject({ kind: 'archived', archivedThreads: [] })
+		expect(second.archivedTombstones).toHaveLength(2)
+		const added = git(h.remote.path, 'diff', '--name-status', commit, second.commits[0]!).trim().split('\n')
+		expect(added).toHaveLength(2)
+		for (const line of added) expect(line).toMatch(new RegExp(`^A\t\\.specdesk/reviews/${opened.thread.id}/tombstones/[0-9a-f-]{36}\\.json$`, 'u'))
+		expect(JSON.parse(git(h.remote.path, 'show', `${second.commits[0]}:.specdesk/reviews/${opened.thread.id}/messages/0.json`))).toMatchObject({ body: '上限 50 要再確認' })
+		expect(await h.reviewStore.tombstones(h.projectId)).toEqual([])
+		const after = await h.reviews.get(h.projectId, opened.thread.id, other)
+		expect(after.messages[0]).toMatchObject({ body: '', deleted: { by: writer.accountId } })
+		expect(after.thread.decision).toMatchObject({ body: '', deleted: { by: pm.accountId } })
+		// 已經寫進 Git 的刪除標記一樣算：不能再標一次。
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, writer))).toMatchObject({ code: 'review.invalid_transition' })
+		expect(await refusal(h.reviews.removeDecision(h.projectId, opened.thread.id, pm))).toMatchObject({ code: 'review.invalid_transition' })
+		// 歸檔的留言串不再改變（27 §2）。
+		expect(await refusal(h.reviews.reply(h.projectId, opened.thread.id, { body: 'x', at: { branch: 'main' } }, writer))).toMatchObject({ code: 'review.invalid_transition' })
+	})
+
+	it('merges the database and the archive branch when listing, in ID order with the same filters (27 §4 §8)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const first = await h.resolvedThread(writer, pm, { decision: '第一個' })
+		h.clock.now += 25 * HOUR
+		expect((await h.archiver.runProject(h.projectId)).archivedThreads).toEqual([first.id])
+		const second = await h.resolvedThread(writer, pm, { node: R1 })
+		const third = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '還開著' }, writer)
+		const all = await h.reviews.list(h.projectId, writer)
+		expect(all.threads.map(thread => [thread.id, thread.archive.state])).toEqual([[first.id, 'archived'], [second.id, 'pending'], [third.thread.id, 'pending']])
+		expect(all.threads[0]).toMatchObject({ decision: { body: '第一個' } })
+		expect((await h.reviews.list(h.projectId, writer, { states: ['resolved'] })).threads.map(thread => thread.id)).toEqual([first.id, second.id])
+		expect((await h.reviews.list(h.projectId, writer, { anchor: { node: R0 } })).threads.map(thread => thread.id)).toEqual([first.id, third.thread.id])
+		// 條件一樣套在已經歸檔的留言串上。
+		expect((await h.reviews.list(h.projectId, writer, { states: ['open'] })).threads.map(thread => thread.id)).toEqual([third.thread.id])
+		expect((await h.reviews.list(h.projectId, writer, { anchor: { node: R1 } })).threads.map(thread => thread.id)).toEqual([second.id])
+		expect((await h.reviews.list(h.projectId, writer, { blocking: false })).threads).toEqual([])
+		expect((await h.reviews.list(h.projectId, writer, { changeSetId: '01936b3e-7d2a-7c4e-8f00-0000000000ee' })).threads).toEqual([])
+		// 分頁跨兩邊。
+		const seen: string[] = []
+		let cursor: string | undefined
+		do {
+			const page = await h.reviews.list(h.projectId, writer, { limit: 1, ...(cursor ? { cursor } : {}) })
+			seen.push(...page.threads.map(thread => thread.id))
+			cursor = page.nextCursor
+		} while (cursor)
+		expect(seen).toEqual([first.id, second.id, third.thread.id])
+	})
+
+	it('splits a batch over the size limit into several commits, each signed, with thread.json after its messages (acceptance; D74, D99)', async () => {
+		const limit = 4000
+		const h = await harness({ archiver: { commitMaxBytes: limit } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const ids: string[] = []
+		for (const node of [R0, R1]) {
+			const opened = await h.reviews.open(h.projectId, { anchor: { node }, at: { branch: 'main' }, body: `長訊息 ${'甲'.repeat(600)}` }, writer)
+			for (let index = 0; index < 3; index++) await h.reviews.reply(h.projectId, opened.thread.id, { body: `回覆 ${index} ${'乙'.repeat(600)}`, at: { branch: 'main' } }, writer)
+			await h.reviews.resolve(h.projectId, opened.thread.id, { at: { branch: 'main' } }, pm)
+			ids.push(opened.thread.id)
+		}
+		const before = h.remoteTip()
+		h.clock.now += 25 * HOUR
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedThreads: ids })
+		expect(run.commits.length).toBeGreaterThan(2)
+		// 一串 commit：每個的 parent 是前一個，新增的內容不超過上限，trailer 標明第幾個，簽章驗得過。
+		const where = new Map<string, number>()
+		let parent = before
+		for (const [index, commit] of run.commits.entries()) {
+			expect(git(h.remote.path, 'rev-parse', `${commit}^@`).trim()).toBe(parent)
+			const files = git(h.remote.path, 'diff', '--name-status', parent, commit).trim().split('\n')
+			let bytes = 0
+			for (const line of files) {
+				const [status, path] = line.split('\t')
+				expect(status).toBe('A')
+				bytes += Number(git(h.remote.path, 'cat-file', '-s', `${commit}:${path}`).trim())
+				where.set(path!, index)
+			}
+			expect(bytes).toBeLessThanOrEqual(limit)
+			const body = git(h.remote.path, 'cat-file', 'commit', commit).split('\n\n').slice(1).join('\n\n')
+			expect(body.startsWith(`Archive review threads (${index + 1}/${run.commits.length})\n`)).toBe(true)
+			expect(verifyMergeMessage({ signer: keyring.changeSetMerges, project: h.slug }, body, git(h.remote.path, 'rev-parse', `${commit}^{tree}`).trim(), [parent])).toBe(true)
+			parent = commit
+		}
+		expect(h.remoteTip()).toBe(run.commits.at(-1))
+		for (const id of ids) {
+			const header = where.get(`.specdesk/reviews/${id}/thread.json`)!
+			for (let position = 0; position < 4; position++) expect(where.get(`.specdesk/reviews/${id}/messages/${position}.json`)).toBeLessThanOrEqual(header)
+			expect((await h.reviews.get(h.projectId, id, writer)).messages).toHaveLength(5)
+		}
+	})
+
+	it('falls back to the normal flow for a thread whose archive files would change an existing file or break the schema, and archives the rest (acceptance; 27 §4 §5)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const clash = await h.resolvedThread(writer, pm)
+		const broken = await h.resolvedThread(writer, pm, { node: R1 })
+		const fine = await h.resolvedThread(writer, pm)
+		// 繞過服務：有人直接在歸檔分支上放了同一個路徑、內容不同的檔案。
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		await mkdir(join(work, '.specdesk', 'reviews', clash.id, 'messages'), { recursive: true })
+		await writeFile(join(work, '.specdesk', 'reviews', clash.id, 'messages', '0.json'), '{"not":"ours"}\n')
+		// 歸檔分支上驗不過 schema 的留言串檔案：讀取時不採用。
+		const forged = '01936b3e-7d2a-7c4e-8f00-0000000000cf'
+		await mkdir(join(work, '.specdesk', 'reviews', forged), { recursive: true })
+		await writeFile(join(work, '.specdesk', 'reviews', forged, 'thread.json'), '{"id":"forged"}\n')
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'external')
+		git(work, 'push', '-q', 'origin', 'main')
+		// 資料庫裡的內容產生的檔案驗不過 schema（例如繞過服務改了資料）。
+		await database.db.updateTable('review_messages').set({ author_via: 'bogus' }).where('thread_id', '=', broken.id).where('position', '=', 0).execute()
+		h.clock.now += 25 * HOUR
+		// 等待時間過了：移除變成刪除標記；它的留言串這一次沒有歸檔，標記也留在資料庫，不寫進 Git。
+		expect(await h.reviews.removeMessage(h.projectId, clash.id, 0, writer)).toMatchObject({ removal: 'tombstone' })
+		const external = git(h.remote.path, 'rev-parse', 'refs/heads/main').trim()
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [fine.id], archivedTombstones: [] })
+		expect(await h.reviewStore.tombstones(h.projectId, clash.id)).toHaveLength(1)
+		expect(new Map(run.held.map(item => [item.threadId, item.codes]))).toEqual(new Map([[clash.id, ['review_archive.existing_differs']], [broken.id, ['review_archive.invalid_schema']]]))
+		// 外部的檔案沒有被改；退回的留言串留在資料庫，標出原因。
+		expect(git(h.remote.path, 'show', `${run.commits[0]}:.specdesk/reviews/${clash.id}/messages/0.json`)).toBe('{"not":"ours"}\n')
+		expect(git(h.remote.path, 'rev-parse', `${run.commits[0]}^@`).trim()).toBe(external)
+		expect((await h.reviews.get(h.projectId, clash.id, writer)).thread.archive).toMatchObject({ state: 'pending', held: ['review_archive.existing_differs'] })
+		expect((await h.reviews.get(h.projectId, broken.id, writer)).thread.archive).toMatchObject({ state: 'pending', held: ['review_archive.invalid_schema'] })
+		expect((await h.auditOf()).filter(event => event.action === 'review.archive_held')).toMatchObject([{ actor: { kind: 'system' }, details: { reason: 'conditions' } }])
+		expect((await h.reviews.list(h.projectId, writer)).threads.map(thread => thread.id)).toEqual([clash.id, broken.id, fine.id])
+		expect(await refusal(h.reviews.get(h.projectId, forged, writer))).toMatchObject({ code: 'review.not_found' })
+		// 原因消失後下一次自動歸檔。
+		await database.db.updateTable('review_messages').set({ author_via: '' }).where('thread_id', '=', broken.id).where('position', '=', 0).execute()
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [broken.id], held: [{ threadId: clash.id }] })
+	})
+
+	it('does not merge any of a batch whose commits break the archive conditions (the enforced check on the commits themselves; 27 §4 §5)', async () => {
+		for (const [adjust, code] of [
+			[async (entries: readonly { path: string; oid: string }[], blobOf: (content: string) => Promise<string>) => [...entries, { path: 'README.md', oid: await blobOf('# changed\n') }], 'review_archive.outside_archive'],
+			[async (entries: readonly { path: string; oid: string }[], blobOf: (content: string) => Promise<string>) => [...entries.slice(1), { path: entries[0]!.path, oid: await blobOf('{"not":"valid"}\n') }], 'review_archive.invalid_schema'],
+			[async (entries: readonly { path: string; oid: string }[], blobOf: (content: string) => Promise<string>) => [...entries, { path: '.specdesk/workspace.json', oid: await blobOf('{}\n') }], 'review_archive.modifies_existing'],
+		] as const) {
+			const h = await harness({ archiver: { adjustEntries: adjust } })
+			const pm = await h.member('pm')
+			const writer = await h.member('qa')
+			const one = await h.resolvedThread(writer, pm)
+			const two = await h.resolvedThread(writer, pm, { node: R1 })
+			const before = h.remoteTip()
+			h.clock.now += 25 * HOUR
+			const run = await h.archiver.runProject(h.projectId)
+			expect(run).toMatchObject({ kind: 'held', commits: [], archivedThreads: [] })
+			expect(run.held.map(item => item.threadId).sort()).toEqual([one.id, two.id].sort())
+			for (const item of run.held) expect(item.codes).toContain(code)
+			expect(h.remoteTip()).toBe(before)
+			expect((await h.reviews.get(h.projectId, one.id, writer)).thread.archive).toMatchObject({ state: 'pending', held: expect.arrayContaining([code]) })
+		}
+	})
+
+	it('settles an archive that landed before a crash by the files on the branch, without a second commit (23 §5 §5)', async () => {
+		let crash = true
+		const h = await harness({ archiver: { afterPush: async () => { if (crash) throw new Error('crash after the push') } } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm, { decision: '維持' })
+		h.clock.now += 25 * HOUR
+		expect(await refusal(h.archiver.runProject(h.projectId))).toMatchObject({ message: 'crash after the push' })
+		const landed = h.remoteTip()
+		expect(await h.reviewStore.get(h.projectId, thread.id)).toMatchObject({ archiveClaim: null })
+		// 兩邊都有同一個留言串的這段期間，列表只列一次（以資料庫為準）。
+		expect((await h.reviews.list(h.projectId, writer)).threads.map(item => [item.id, item.archive.state])).toEqual([[thread.id, 'pending']])
+		crash = false
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', commits: [], archivedThreads: [thread.id] })
+		expect(h.remoteTip()).toBe(landed)
+		expect(await h.reviewStore.get(h.projectId, thread.id)).toBeUndefined()
+		expect((await h.reviews.get(h.projectId, thread.id, writer)).thread).toMatchObject({ archive: { state: 'archived' }, decision: { body: '維持' } })
+	})
+
+	it('retries on top of the new commit when the archive branch moves during the push (D183)', async () => {
+		const holder: { push?: () => void } = {}
+		const h = await harness({ archiver: { beforePush: async (_projectId, attempt) => { if (attempt === 1) holder.push?.() } } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		holder.push = () => {
+			const work = h.remote.workTree
+			git(work, 'pull', '-q', 'origin', 'main')
+			git(work, 'commit', '-q', '--allow-empty', '-m', 'meanwhile')
+			git(work, 'push', '-q', 'origin', 'main')
+		}
+		h.clock.now += 25 * HOUR
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
+		expect(git(h.remote.path, 'log', '-1', '--format=%s', `${run.commits[0]}^`).trim()).toBe('meanwhile')
+	})
+
+	it('gives up after the archive branch keeps moving, releasing the threads and refreshing why a thread was held (D183)', async () => {
+		const holder: { push?: () => void } = {}
+		const h = await harness({ archiver: { beforePush: async () => holder.push?.() } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const broken = await h.resolvedThread(writer, pm)
+		await database.db.updateTable('review_messages').set({ author_via: 'bogus' }).where('thread_id', '=', broken.id).where('position', '=', 0).execute()
+		h.clock.now += 25 * HOUR
+		expect((await h.archiver.runProject(h.projectId)).held).toEqual([{ threadId: broken.id, codes: ['review_archive.invalid_schema'] }])
+		await database.db.updateTable('review_messages').set({ author_via: '' }).where('thread_id', '=', broken.id).where('position', '=', 0).execute()
+		holder.push = () => {
+			const work = h.remote.workTree
+			git(work, 'pull', '-q', 'origin', 'main')
+			git(work, 'commit', '-q', '--allow-empty', '-m', 'meanwhile')
+			git(work, 'push', '-q', 'origin', 'main')
+		}
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'failed', reason: 'target_moving' })
+		// 沒有歸檔：留在資料庫、標記放開；原因已經消失，不再標出。
+		expect(await h.reviewStore.get(h.projectId, broken.id)).toMatchObject({ archiveClaim: null, archiveHeld: null })
+		expect((await h.auditOf()).filter(event => event.action === 'review.archive_failed')).toMatchObject([{ details: { reason: 'target_moving' } }])
+	})
+
+	it('holds a tombstone whose file on the archive branch differs, leaving it in the database (27 §4 §5)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		h.clock.now += 25 * HOUR
+		await h.archiver.runProject(h.projectId)
+		await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)
+		const [tombstone] = await h.reviewStore.tombstones(h.projectId)
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		await mkdir(join(work, '.specdesk', 'reviews', thread.id, 'tombstones'), { recursive: true })
+		await writeFile(join(work, '.specdesk', 'reviews', thread.id, 'tombstones', `${tombstone!.id}.json`), '{"not":"ours"}\n')
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'external tombstone')
+		git(work, 'push', '-q', 'origin', 'main')
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'held', commits: [], archivedTombstones: [] })
+		expect(await h.reviewStore.tombstones(h.projectId)).toHaveLength(1)
+		expect((await h.auditOf()).filter(event => event.action === 'review.archive_held')).toMatchObject([{ details: { reason: 'conditions', tombstones: [tombstone!.id] } }])
+	})
+
+	it('decides the edit window again inside the transaction: a withdraw that arrives as the window closes becomes a tombstone (D75)', async () => {
+		// 服務的時間比資料存取的慢兩小時：服務以為還在等待時間內，交易裡的判斷已經過了。
+		const h = await harness({ serviceLagMs: 2 * HOUR })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm, { decision: '維持' })
+		const closedAt = Date.parse((await h.reviews.get(h.projectId, thread.id, writer)).thread.closedAt!)
+		h.clock.now = closedAt + 25 * HOUR
+		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'tombstone', message: { deleted: { by: writer.accountId } } })
+		expect(await h.reviews.removeDecision(h.projectId, thread.id, pm)).toMatchObject({ removal: 'tombstone', thread: { decision: { deleted: { by: pm.accountId } } } })
+		expect(await h.reviewStore.tombstones(h.projectId, thread.id)).toHaveLength(2)
+		// 還沒歸檔，讀取時照樣標成已刪除。
+		const read = await h.reviews.get(h.projectId, thread.id, writer)
+		expect(read.messages[0]).toMatchObject({ body: '', deleted: { by: writer.accountId } })
+		expect(read.thread.decision).toMatchObject({ body: '', deleted: { by: pm.accountId } })
+	})
+
+	it('refuses edits while the thread is being archived (the archive claim; D75)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm, { decision: '維持' })
+		await h.reviewStore.claimArchive(h.projectId, { claim: 'test-claim', closedBefore: null })
+		expect(await refusal(h.reviews.editMessage(h.projectId, thread.id, 0, { body: '改' }, writer))).toMatchObject({ code: 'review.not_editable' })
+		expect(await refusal(h.reviews.editDecision(h.projectId, thread.id, { body: '改' }, pm))).toMatchObject({ code: 'review.not_editable' })
+		await h.reviewStore.finishArchive(h.projectId, { claim: 'test-claim', archived: [], archivedTombstones: [], held: new Map(), evaluated: false })
+		expect((await h.reviews.editMessage(h.projectId, thread.id, 0, { body: '改' }, writer)).message.body).toBe('改')
+	})
+
+	it('lets a person change the messages of their own Agent, and an Agent only the messages of its own token (D85, D178)', async () => {
+		const h = await harness()
+		const writer = await h.member('qa')
+		const agent = await h.agentOf(writer, ['semantic.write'])
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '人寫的' }, writer)
+		await h.reviews.reply(h.projectId, opened.thread.id, { body: 'Agent 寫的', at: { branch: 'main' } }, agent)
+		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: 'Agent 改人寫的' }, agent))).toMatchObject({ code: 'review.not_author' })
+		expect((await h.reviews.editMessage(h.projectId, opened.thread.id, 1, { body: 'Agent 改自己的' }, agent)).message.body).toBe('Agent 改自己的')
+		expect((await h.reviews.editMessage(h.projectId, opened.thread.id, 1, { body: '人改 Agent 的' }, writer)).message.body).toBe('人改 Agent 的')
+	})
+
+	it('archives finalized threads at once when the project is archived, while merges are stopped (29 §7, D136, D185)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		const open = await h.reviews.open(h.projectId, { anchor: { node: R1 }, at: { branch: 'main' }, body: '還開著' }, writer)
+		h.merges.stopMerges(h.projectId)
+		// 定期歸檔照 merge 的規則拒絕；封存流程的那一次不等等待時間。
+		expect(await refusal(h.archiver.runProject(h.projectId))).toMatchObject({ code: 'review_archive.stopped' })
+		expect(await h.archiver.archiveFinalizedThreads(h.projectId)).toEqual({ unarchived: [] })
+		expect((await h.reviews.get(h.projectId, thread.id, writer)).thread.archive).toEqual({ state: 'archived' })
+		expect((await h.reviews.get(h.projectId, open.thread.id, writer)).thread.archive.state).toBe('pending')
+	})
+
+	it('does not archive while the project is archived, or when the archive branch has another Workspace schema version (22 §3)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		await h.resolvedThread(writer, pm)
+		h.clock.now += 25 * HOUR
+		// 歸檔分支上的 Workspace 是別的 schema 版本（D62：先升級）。
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		const manifest = join(work, '.specdesk', 'workspace.json')
+		const original = git(work, 'show', 'HEAD:.specdesk/workspace.json')
+		await writeFile(manifest, `${JSON.stringify({ ...JSON.parse(original) as Record<string, unknown>, schemaVersion: 999 }, null, 2)}\n`)
+		git(work, 'commit', '-q', '-am', 'future schema')
+		git(work, 'push', '-q', 'origin', 'main')
+		const before = h.remoteTip()
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'skipped', reason: 'target_schema' })
+		expect(h.remoteTip()).toBe(before)
+		// 封存的專案是唯讀的。
+		await writeFile(manifest, original)
+		git(work, 'commit', '-q', '-am', 'back')
+		git(work, 'push', '-q', 'origin', 'main')
+		await projects.archive(h.projectId, CLI)
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'skipped', reason: 'project.archived' })
+	})
+
+	it('does not archive into a branch that is not long-lived (22 §3: only the archive branch, D83)', async () => {
+		const h = await harness({ settings: { branches: { longLived: ['main'], changeSetTargets: ['main'], branchMerges: [], defaultTarget: 'main', archive: 'archive' } } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		await h.resolvedThread(writer, pm)
+		h.clock.now += 25 * HOUR
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'skipped', reason: 'archive_not_long_lived' })
+	})
+})

@@ -35,19 +35,23 @@ export interface PlatformSchema {
 	workspace_last_valid_settings: WorkspaceLastValidSettingsTable
 	review_threads: ReviewThreadsTable
 	review_messages: ReviewMessagesTable
+	review_decisions: ReviewDecisionsTable
+	review_tombstones: ReviewTombstonesTable
 	review_mentions: ReviewMentionsTable
 	inbox_items: InboxItemsTable
 }
 
 /**
  * 訊息 mention 的對象（P1-12、27 §5、D150；`src/platform/reviews/mentions.ts`）：一則訊息 mention 了哪些成員或職責，依 `position`
- * 排列。記下送出當時的名稱，之後成員離開、職責改名或刪除時照樣看得出當時 mention 的是誰。
+ * 排列。記下送出當時的名稱，之後成員離開、職責改名或刪除時照樣看得出當時 mention 的是誰。mention 是訊息內容：跟著訊息歸檔（P1-11），
+ * 歸檔落地之後從這裡刪掉。
  */
 export interface ReviewMentionsTable {
-	message_id: string
-	thread_id: string
 	project_id: string
-	/** 在這則訊息的 mention 裡的順序，從 0 開始；`(message_id, position)` 不重複。 */
+	/** 訊息：留言串 ID 和位置（不設外鍵，比照收件匣）。 */
+	thread_id: string
+	message_position: number
+	/** 在這則訊息的 mention 裡的順序，從 0 開始；`(thread_id, message_position, position)` 不重複。 */
 	position: number
 	/** `account`（成員）或 `role`（職責）。 */
 	target_kind: string
@@ -67,8 +71,9 @@ export interface InboxItemsTable {
 	project_id: string
 	/** 收到通知的帳號。 */
 	account_id: string
+	/** 訊息：留言串 ID 和位置（不設外鍵：留言串歸檔之後從資料庫刪掉，通知照樣留著，P1-11）。 */
 	thread_id: string
-	message_id: string
+	message_position: number
 	/** 1：直接 mention 這個成員。 */
 	direct: number
 	/** 經由哪些職責收到（職責 ID 的 JSON 陣列），沒有時是 `[]`。 */
@@ -79,8 +84,56 @@ export interface InboxItemsTable {
 }
 
 /**
+ * resolve 時記錄的 Decision（P1-11、27 §4 第 4 點；D76、D265）：一個留言串最多一筆，跟著留言串歸檔。帶記錄當下看到的版本和錨點的
+ * digest（D247，和交接的 pin 相同）：P1-16 的豁免綁定這個 digest，內容改變時失效。等待時間內可以修改或撤回（D75，撤回就是刪掉這一列）。
+ */
+export interface ReviewDecisionsTable {
+	thread_id: string
+	project_id: string
+	body: string
+	/** 記錄的人（透過 token 的算擁有者，D85）和當時的顯示名稱、token 的名稱。 */
+	author_account_id: string
+	author_via: string
+	author_name: string
+	author_token_name: string | null
+	author_agent: number
+	/** 記錄當下看到的版本（欄位的意思同 `review_messages.seen_*`）；錨定在已經關閉的變更集上時全是 null。 */
+	seen_change_set_id: string | null
+	seen_branch: string | null
+	seen_commit: string | null
+	seen_write_sequence: number | null
+	seen_anchor: string | null
+	seen_digest: string | null
+	created_at: number
+	/** 最後一次修改的時間（D75）。 */
+	edited_at: number | null
+}
+
+/**
+ * 歸檔之後的刪除標記（P1-11、27 §4 第 6 點；D75），還沒寫進 Git 的那些：下一次歸檔寫成 `reviews/<留言串>/tombstones/<ID>.json`
+ * 之後刪掉這一列。同一個對象只有一筆。
+ */
+export interface ReviewTombstonesTable {
+	/** UUIDv7。 */
+	id: string
+	project_id: string
+	/** 已經歸檔的留言串。 */
+	thread_id: string
+	/** 標記刪除的訊息位置；`-1` 是 Decision。 */
+	target_position: number
+	author_account_id: string
+	author_via: string
+	author_name: string
+	author_token_name: string | null
+	author_agent: number
+	created_at: number
+	/** 正在進行的歸檔（同 `review_threads.archive_claim`）。 */
+	archive_claim: string | null
+}
+
+/**
  * 進行中的 Review 留言串（P1-10、27 §2–§4；`src/platform/reviews/store.ts`）。留言串不綁分支（27 §1）；resolve、dismiss 之後也
- * 先留在這裡，等 P1-11 歸檔進 Git（D73、D74）。
+ * 先留在這裡，等待時間過後由 P1-11 的定期歸檔寫進 Git（D73、D74、D99），落地之後整列刪掉（D72）。
  */
 export interface ReviewThreadsTable {
 	/** UUIDv7。 */
@@ -118,6 +171,13 @@ export interface ReviewThreadsTable {
 	closed_by: string | null
 	created_at: number
 	updated_at: number
+	/**
+	 * 正在進行的歸檔（P1-11）：歸檔讀取內容之前寫上這次的 ID，結束時清掉（落地的留言串整列刪掉）。有值的時候不能修改、撤回（D75），
+	 * 歸檔讀到的內容就是寫進 Git 的內容。同一個專案的歸檔一次一個，所以下一次歸檔開始時還留著的都是中斷的那一次留下的。
+	 */
+	archive_claim: string | null
+	/** 上一次歸檔沒有自動歸檔它的原因（診斷碼的 JSON 陣列，27 §4 第 5 點：違反條件的退回，需要人處理）；歸檔成功或條件恢復時清掉。 */
+	archive_held: string | null
 }
 
 /**
@@ -154,6 +214,10 @@ export interface ReviewMessagesTable {
 	/** 錨點在那個版本的 digest（`sha256:…`，D247）；不存在或錨定在變更集上時是 null。 */
 	seen_digest: string | null
 	created_at: number
+	/** 歸檔前最後一次修改內容的時間（D75，P1-11）。 */
+	edited_at: number | null
+	/** 歸檔前撤回的時間（D75，P1-11）：內容清成空字串，歸檔時只留位置、作者和時間。 */
+	withdrawn_at: number | null
 }
 
 /**

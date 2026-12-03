@@ -986,7 +986,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			await runtime.lifecycle.archive(doomed.projectId, operator)
 			await runtime.lifecycle.delete(doomed.projectId, { confirmName: project.name }, operator)
 			expect(await db.selectFrom('inbox_items').select('id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
-			expect(await db.selectFrom('review_mentions').select('message_id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
+			expect(await db.selectFrom('review_mentions').select('thread_id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
 			expect(await (await getProjectService()).findProject(doomed.projectId)).toBeUndefined()
 		}
 		finally {

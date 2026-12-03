@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { AccountService } from '../src/platform/accounts/service'
+import { ApprovalStore } from '../src/platform/change-sets/approvals'
 import { ChangeSetStore } from '../src/platform/change-sets/store'
 import type { PlatformDatabase } from '../src/platform/database/connection'
 import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
@@ -18,18 +19,22 @@ import { ReviewThreadStore } from '../src/platform/reviews/store'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
 import { projectErrorReply } from '../src/server/project-error-body'
+import { createApprovalService, workspaceApprovalRules } from '../src/server/projects/approvals'
 import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
 import { createInboxService } from '../src/server/projects/inbox'
+import { createMergeService, type MergeService } from '../src/server/projects/merge'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createReviewArchiver } from '../src/server/projects/review-archive'
+import { createArchiveReader } from '../src/server/projects/review-archive-reader'
 import { createReviewService } from '../src/server/projects/reviews'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project } from './support/g0'
-import { makeDirectoryOutsideGit } from './support/git'
+import { git, makeDirectoryOutsideGit } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -59,8 +64,8 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 	let repositories: ProjectRepositoryStore
 	let store: ChangeSetStore
 	let lastValidStore: LastValidSettingsStore
-	let reviewStore: ReviewThreadStore
-	let inboxStore: InboxStore
+	let approvalStore: ApprovalStore
+	let keyring: SecretKeyring
 	let tokens: TokenService
 	let base: string
 	const cleanups: (() => Promise<void>)[] = []
@@ -69,14 +74,13 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		target = await createTestDatabase(kind)
 		database = await target.open()
 		await migrateToLatest(database, PLATFORM_MIGRATIONS)
-		const keyring = SecretKeyring.fromKeys(randomBytes(32))
+		keyring = SecretKeyring.fromKeys(randomBytes(32))
 		accounts = new AccountService({ db: database.db, signer: keyring.sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
 		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
 		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
 		store = new ChangeSetStore({ db: database.db })
 		lastValidStore = new LastValidSettingsStore({ db: database.db })
-		reviewStore = new ReviewThreadStore({ db: database.db })
-		inboxStore = new InboxStore({ db: database.db })
+		approvalStore = new ApprovalStore({ db: database.db })
 		tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }) })
 		base = await makeDirectoryOutsideGit('specdesk-inbox-')
 	})
@@ -120,7 +124,13 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		cleanups.push(remote.dispose)
 		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
 		const gitLock = createProjectGitLock()
-		const holder: { service?: ChangeSetService; settings?: WorkspaceSettingsService } = {}
+		const writeGate = createProjectWriteGate()
+		// 留言串、收件匣和歸檔共用的時間（測試把它往後撥，跳過歸檔前的等待時間，P1-11）。
+		const clock = { offset: 0 }
+		const now = () => Date.now() + clock.offset
+		const reviewStore = new ReviewThreadStore({ db: database.db, now })
+		const inboxStore = new InboxStore({ db: database.db, now })
+		const holder: { service?: ChangeSetService; settings?: WorkspaceSettingsService; merges?: MergeService } = {}
 		const registry = createProjectRuntimeRegistry({
 			dataDirectory: home,
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
@@ -133,6 +143,7 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 			allowLocalRemotes: true,
 			gitLock,
 			onFetched: async (id) => {
+				await holder.merges!.afterFetch(id)
 				await holder.settings!.afterFetch(id)
 				await holder.service!.afterFetch(id)
 			},
@@ -150,21 +161,17 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 			tokens: async () => tokens,
 			registry: () => registry,
 			dataDirectory: home,
-			writeGate: createProjectWriteGate(),
+			writeGate,
 			gitLock,
 			allowLocalRemotes: true,
 			backupDelayMs: 20,
 			backupRetryMs: 50,
-			backupSigner: () => SecretKeyring.fromKeys(randomBytes(32)).changeSetBackups,
+			backupSigner: () => keyring.changeSetBackups,
 			fetchNow: id => fetcher.fetchNow(id),
 			defaultTargetBranch: id => settings.defaultTargetBranch(id),
 		})
 		holder.service = service
-		cleanups.push(async () => {
-			await fetcher.close()
-			await service.close()
-			await registry.close()
-		})
+		const archive = createArchiveReader({ repositories: async () => repositories, workspaceSettings: () => settings, dataDirectory: home, gitLock })
 		const reviews = createReviewService({
 			projects: async () => projects,
 			changeSets: async () => store,
@@ -175,8 +182,49 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 			workspaceSettings: () => settings,
 			dataDirectory: home,
 			gitLock,
+			archive,
+			now,
 		})
-		const inbox = createInboxService({ projects: async () => projects, reviews: async () => reviewStore, inbox: async () => inboxStore, tokens: async () => tokens })
+		const approvals = createApprovalService({ projects: async () => projects, changeSets: async () => store, approvals: async () => approvalStore, tokens: async () => tokens, changeSetService: () => service, writeGate, rules: workspaceApprovalRules(settings) })
+		const merges = createMergeService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			tokens: async () => tokens,
+			changeSetService: () => service,
+			approvals: () => approvals,
+			workspaceSettings: () => settings,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			mergeSigner: () => keyring.changeSetMerges,
+			fetchNow: id => fetcher.fetchNow(id),
+			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
+		})
+		holder.merges = merges
+		const archiver = createReviewArchiver({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			reviews: async () => reviewStore,
+			workspaceSettings: () => settings,
+			merges: () => merges,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			fetchNow: id => fetcher.fetchNow(id),
+			mergeSigner: () => keyring.changeSetMerges,
+			now,
+		})
+		cleanups.push(async () => {
+			await archiver.close()
+			await fetcher.close()
+			await service.close()
+			await registry.close()
+		})
+		const inbox = createInboxService({ projects: async () => projects, reviews: () => reviews, inbox: async () => inboxStore, tokens: async () => tokens })
 		const roleId = async (template: string) => (await projects.listRoles(g0.projectId, CLI)).find(role => role.template === template)!.id
 		const member = async (...templates: string[]): Promise<Account> => {
 			const actor = await account()
@@ -190,7 +238,7 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		/** 在 main 上對主題開一個留言串。 */
 		const thread = (actor: ProjectActor, mentions?: unknown, body = '請看一下') => reviews.open(g0.projectId, { anchor: { topicId: TOPIC }, at: AT, body, ...(mentions !== undefined ? { mentions } : {}) }, actor)
 		const unread = async (actor: ProjectActor) => (await inbox.unreadCount(g0.projectId, actor)).unreadCount
-		return { ...g0, admin, reviews, inbox, roleId, member, tokenOf, thread, unread }
+		return { ...g0, remote, admin, clock, reviews, inbox, archiver, roleId, member, tokenOf, thread, unread }
 	}
 
 	it('notifies every member holding a mentioned role, and the unread count drops as items are read (acceptance; 27 §5, D150)', async () => {
@@ -214,12 +262,12 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		expect(reply.message.mentions).toEqual([{ accountId: pmA.accountId, name: expect.any(String) }, { roleId: pmRole, name: 'PM' }])
 		const second = await h.inbox.list(h.projectId, pmA)
 		expect(second.unreadCount).toBe(2)
-		expect(second.items.map(item => [item.message.id, item.reasons])).toEqual([[reply.message.id, { direct: true, roleIds: [pmRole] }], [opened.message.id, { direct: false, roleIds: [pmRole] }]])
+		expect(second.items.map(item => [item.message!.id, item.reasons])).toEqual([[reply.message.id, { direct: true, roleIds: [pmRole] }], [opened.message.id, { direct: false, roleIds: [pmRole] }]])
 		// 標成已讀：未讀數量減少；再標一次不算改變；只看未讀的不再列出。
 		const marked = await h.inbox.mark(h.projectId, pmA, { ids: [second.items[0]!.id] })
 		expect(marked).toEqual({ updated: 1, unreadCount: 1 })
 		expect(await h.inbox.mark(h.projectId, pmA, { ids: [second.items[0]!.id] })).toEqual({ updated: 0, unreadCount: 1 })
-		expect((await h.inbox.list(h.projectId, pmA, { unread: true })).items.map(item => item.message.id)).toEqual([opened.message.id])
+		expect((await h.inbox.list(h.projectId, pmA, { unread: true })).items.map(item => item.message!.id)).toEqual([opened.message.id])
 		expect((await h.inbox.list(h.projectId, pmA, { unread: false })).items[0]).toMatchObject({ read: true, readAt: expect.any(String) })
 		// 標回未讀、整個留言串標成已讀、全部標成已讀。
 		expect(await h.inbox.mark(h.projectId, pmA, { ids: [second.items[0]!.id], read: false })).toEqual({ updated: 1, unreadCount: 2 })
@@ -231,7 +279,7 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		// 只動自己的通知：別人的通知 ID 不受影響，也不會報錯透露它存在。
 		const qaThread = await h.thread(author, [{ accountId: qa.accountId }])
 		const qaItem = (await h.inbox.list(h.projectId, qa)).items[0]!
-		expect(qaItem.message.id).toBe(qaThread.message.id)
+		expect(qaItem.message!.id).toBe(qaThread.message.id)
 		expect(await h.inbox.mark(h.projectId, pmA, { ids: [qaItem.id] })).toEqual({ updated: 0, unreadCount: 0 })
 		expect(await h.unread(qa)).toBe(1)
 		// 讀留言串時每則訊息帶 mention；讀取不會標成已讀。
@@ -355,10 +403,10 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 			await h.reviews.reply(h.projectId, opened.thread.id, { body: bodies.at(-1)!, at: AT, mentions: [{ roleId: pmRole }] }, author)
 		}
 		const first = await h.inbox.list(h.projectId, pm, { limit: 2 })
-		expect(first.items.map(item => item.message.body)).toEqual(['第 2 則', '第 1 則'])
+		expect(first.items.map(item => item.message!.body)).toEqual(['第 2 則', '第 1 則'])
 		expect(first.unreadCount).toBe(3)
 		const rest = await h.inbox.list(h.projectId, pm, { limit: 2, cursor: first.nextCursor! })
-		expect(rest.items.map(item => item.message.body)).toEqual(['第 0 則'])
+		expect(rest.items.map(item => item.message!.body)).toEqual(['第 0 則'])
 		expect(rest.nextCursor).toBeUndefined()
 		expect(await refusal(h.inbox.list(h.projectId, pm, { cursor: 'x' }))).toMatchObject({ code: 'review.invalid_input' })
 		for (const input of [{}, { ids: [], all: true }, { threadId: opened.thread.id, all: true }, { ids: ['x'] }, { threadId: 'x' }, { all: false }, { all: true, read: 'yes' }])
@@ -381,6 +429,64 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		const fresh = await harness({ empty: true })
 		expect(await refusal(fresh.inbox.list(fresh.projectId, fresh.admin))).toMatchObject({ code: 'project.uninitialized' })
 		expect(await refusal(fresh.inbox.mark(fresh.projectId, fresh.admin, { all: true }))).toMatchObject({ code: 'project.uninitialized' })
+	})
+
+	// P1-11（27 §4、D72–D75）：mention 是訊息內容，跟著訊息歸檔；通知是每個人自己的狀態，歸檔之後照樣留著、從歸檔分支讀訊息。
+	it('archives mentions with their messages, keeps notifications after the thread leaves the database, and follows withdrawals, tombstones and edits (P1-11, D75)', async () => {
+		const h = await harness()
+		const author = await h.member('ux')
+		const pm = await h.member('pm')
+		const qa = await h.member('qa')
+		const qaRole = await h.roleId('qa')
+		const opened = await h.thread(author, [{ accountId: pm.accountId }, { roleId: qaRole }], '第一則')
+		const threadId = opened.thread.id
+		await h.reviews.reply(h.projectId, threadId, { body: '第二則', at: AT, mentions: [{ accountId: pm.accountId }] }, author)
+		await h.reviews.reply(h.projectId, threadId, { body: '第三則', at: AT, mentions: [{ accountId: pm.accountId }, { accountId: qa.accountId }] }, author)
+		expect([await h.unread(pm), await h.unread(qa)]).toEqual([3, 2])
+		// 修改不改 mention，也不再通知。
+		const edited = await h.reviews.editMessage(h.projectId, threadId, 0, { body: '第一則（改過）' }, author)
+		expect(edited.message.mentions).toEqual(opened.message.mentions)
+		expect([await h.unread(pm), await h.unread(qa)]).toEqual([3, 2])
+		// 歸檔前撤回：mention 和因為它收到的通知一起刪掉。
+		const withdrawn = await h.reviews.removeMessage(h.projectId, threadId, 2, author)
+		expect(withdrawn).toMatchObject({ removal: 'withdrawn', message: { position: 2, withdrawn: true, mentions: [] } })
+		expect([await h.unread(pm), await h.unread(qa)]).toEqual([2, 1])
+		expect((await h.reviews.get(h.projectId, threadId, author)).messages.map(message => message.mentions.length)).toEqual([2, 1, 0])
+		// resolve、過了等待時間之後歸檔：留言串從資料庫刪掉。
+		const resolved = await h.reviews.resolve(h.projectId, threadId, {}, pm)
+		h.clock.offset = Date.parse(resolved.thread.closedAt!) + 25 * 60 * 60 * 1000 - Date.now()
+		// 等待時間過了、還沒歸檔：標記刪除（資料庫裡的刪除標記）。內容和 mention 不顯示，通知留著、指向已刪除的訊息。
+		expect(await h.reviews.removeMessage(h.projectId, threadId, 1, author)).toMatchObject({ removal: 'tombstone', message: { body: '', mentions: [] } })
+		expect((await h.reviews.get(h.projectId, threadId, qa)).messages[1]).toMatchObject({ body: '', mentions: [], deleted: { by: author.accountId } })
+		expect((await h.inbox.list(h.projectId, pm)).items[0]).toMatchObject({ position: 1, content: 'available', message: { body: '', mentions: [], deleted: { by: author.accountId } } })
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [threadId] })
+		const rows = async (table: 'review_threads' | 'review_mentions' | 'inbox_items') => (await database.db.selectFrom(table).select('project_id').where('project_id', '=', h.projectId).execute()).length
+		expect([await rows('review_threads'), await rows('review_mentions'), await rows('inbox_items')]).toEqual([0, 0, 3])
+		// 歸檔檔案帶 mention 和送出當時的名稱（標記刪除只是另一個檔案，Git 裡的內容照舊）；撤回的訊息沒有。
+		const archived = (position: number) => JSON.parse(git(h.remote.path, 'show', `refs/heads/main:.specdesk/reviews/${threadId}/messages/${position}.json`)) as Record<string, unknown>
+		expect(archived(0).mentions).toEqual([{ accountId: pm.accountId, name: expect.stringMatching(/^Person /u) }, { name: 'QA', roleId: qaRole }])
+		expect(archived(1).mentions).toEqual([{ accountId: pm.accountId, name: expect.any(String) }])
+		expect(archived(2)).not.toHaveProperty('mentions')
+		// 讀已經歸檔的留言串和收件匣：訊息從歸檔分支讀，mention 照樣在。
+		expect((await h.reviews.get(h.projectId, threadId, qa)).messages.map(message => message.mentions)).toEqual([opened.message.mentions, [], [], []])
+		const pmInbox = await h.inbox.list(h.projectId, pm)
+		expect(pmInbox.unreadCount).toBe(2)
+		expect(pmInbox.items.map(item => [item.position, item.content, item.thread?.archive.state, item.message?.body])).toEqual([[1, 'available', 'archived', ''], [0, 'available', 'archived', '第一則（改過）']])
+		expect(pmInbox.items[1]!.message!.mentions).toEqual(opened.message.mentions)
+		// 歸檔之後標記刪除：內容和 mention 不顯示，通知留著、指向已刪除的訊息。
+		expect(await h.reviews.removeMessage(h.projectId, threadId, 0, author)).toMatchObject({ removal: 'tombstone' })
+		const afterTombstone = await h.inbox.list(h.projectId, pm)
+		expect(afterTombstone.items[1]).toMatchObject({ position: 0, content: 'available', read: false, message: { body: '', mentions: [], deleted: { by: author.accountId } } })
+		expect(await h.inbox.mark(h.projectId, pm, { threadId })).toEqual({ updated: 2, unreadCount: 0 })
+		// 讀不到的訊息（例如歸檔分支上沒有）照樣列出，標成 `unavailable`。
+		const missing = '01936b3e-7d2a-7c4e-8f00-0000000000ee'
+		await database.db.insertInto('inbox_items').values({ id: '01936b3e-7d2a-7c4e-8f00-0000000000ef', project_id: h.projectId, account_id: qa.accountId, thread_id: missing, message_position: 0, direct: 1, via_roles: '[]', read_at: null, created_at: Date.now() + h.clock.offset }).execute()
+		expect((await h.inbox.list(h.projectId, qa)).items.map(item => [item.threadId, item.content, item.thread, item.message])).toEqual([[threadId, 'available', expect.any(Object), expect.any(Object)], [missing, 'unavailable', null, null]])
+		// 留言串在（資料庫或歸檔分支），但沒有那個位置的訊息：也是 `unavailable`。
+		const open = await h.thread(author, undefined, '還開著')
+		for (const [index, thread] of [threadId, open.thread.id].entries())
+			await database.db.insertInto('inbox_items').values({ id: `01936b3e-7d2a-7c4e-8f00-00000000010${index}`, project_id: h.projectId, account_id: pm.accountId, thread_id: thread, message_position: 99, direct: 1, via_roles: '[]', read_at: null, created_at: Date.now() + h.clock.offset }).execute()
+		expect((await h.inbox.list(h.projectId, pm)).items.filter(item => item.position === 99).map(item => [item.threadId, item.content])).toEqual([[open.thread.id, 'unavailable'], [threadId, 'unavailable']])
 	})
 
 	it('deletes mentions and inbox items with the project before the threads they point at (29 §7)', async () => {

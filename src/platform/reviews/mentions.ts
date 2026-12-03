@@ -17,6 +17,10 @@ import { ReviewError } from './threads'
  * - **收件匣**一則通知是一列：同一則訊息同時 mention 本人和他的職責時只有一列，原因記在 `direct`、`via_roles`。未讀數量是還沒讀的
  *   列數。只列出成為成員之後收到的（`project_members.created_at` 之後）：移出專案再加入時，之前的通知不會回來（比照 token 和核准，
  *   22 §1.2、§2.1）。帳號停用期間成員關係失效，恢復後回來，通知也跟著回來。
+ * - **和歸檔（P1-11）的關係**：mention 和通知都用「留言串 ID + 訊息位置」指向訊息，不設留言串和訊息的外鍵。mention 是訊息內容：跟著
+ *   訊息寫進歸檔檔案，歸檔落地、留言串從資料庫刪掉時一起刪（{@link deleteThreadMentions}）。通知是每個人自己的狀態，歸檔之後照樣留著，
+ *   讀的時候從歸檔分支找訊息。歸檔前撤回訊息時，mention 和通知一起刪（{@link forgetMessageMentions}）；歸檔之後標記刪除只隱藏內容，
+ *   通知留著、指向已刪除的訊息。
  */
 
 /** 一則訊息最多 mention 幾個對象。 */
@@ -29,10 +33,26 @@ export type MentionTarget = Readonly<{ kind: MentionTargetKind; id: string }>
 /** 記下的 mention：對象和送出當時的名稱。 */
 export type MentionRecord = Readonly<{ kind: MentionTargetKind; id: string; name: string }>
 
+/** 一則訊息：留言串 ID 和訊息在留言串裡的位置（歸檔前後都一樣）。 */
+export type MessageRef = Readonly<{ threadId: string; position: number }>
+
+/** {@link MessageRef} 當成 Map 的鍵。 */
+export function mentionKey(threadId: string, position: number): string {
+	return `${threadId}#${position}`
+}
+
+/** 依留言串分組的位置（每個留言串查一次，不會把別的留言串同一個位置的訊息算進來）。 */
+export function positionsByThread(refs: readonly MessageRef[]): ReadonlyMap<string, number[]> {
+	const grouped = new Map<string, number[]>()
+	for (const ref of refs) grouped.set(ref.threadId, [...(grouped.get(ref.threadId) ?? []), ref.position])
+	return grouped
+}
+
 export type RecordMentionsInput = Readonly<{
 	projectId: string
 	threadId: string
-	messageId: string
+	/** 訊息在留言串裡的位置。 */
+	position: number
 	author: ReviewAuthor
 	targets: readonly MentionTarget[]
 	now: number
@@ -104,7 +124,7 @@ export async function recordMentions(trx: Kysely<PlatformSchema>, input: RecordM
 	for (const holder of [...holders].sort((a, b) => roleIds.indexOf(a.role_id) - roleIds.indexOf(b.role_id))) recipient(holder.account_id).roles.push(holder.role_id)
 	// 人自己寫的訊息不通知自己；Agent token 寫的照樣通知擁有者。
 	if (!input.author.agent) recipients.delete(input.author.accountId)
-	const base = { thread_id: input.threadId, project_id: input.projectId, message_id: input.messageId }
+	const base = { project_id: input.projectId, thread_id: input.threadId, message_position: input.position }
 	await trx.insertInto('review_mentions').values(mentions.map((mention, position) => ({ ...base, position, target_kind: mention.kind, target_id: mention.id, target_name: mention.name }))).execute()
 	const notified = [...recipients.keys()].sort()
 	if (notified.length > 0) {
@@ -126,7 +146,8 @@ export type InboxItemRecord = Readonly<{
 	projectId: string
 	accountId: string
 	threadId: string
-	messageId: string
+	/** 訊息在留言串裡的位置。 */
+	position: number
 	direct: boolean
 	viaRoles: readonly string[]
 	readAt: number | null
@@ -144,7 +165,7 @@ function itemOf(row: Selectable<InboxItemsTable>): InboxItemRecord {
 		projectId: row.project_id,
 		accountId: row.account_id,
 		threadId: row.thread_id,
-		messageId: row.message_id,
+		position: Number(row.message_position),
 		direct: Number(row.direct) === 1,
 		viaRoles: Object.freeze(viaRoles),
 		readAt: row.read_at === null ? null : Number(row.read_at),
@@ -201,20 +222,39 @@ export class InboxStore {
 
 }
 
-/** 這些訊息的 mention（依訊息 ID，每則依 mention 的順序）。 */
-export async function loadMentions(db: Kysely<PlatformSchema>, projectId: string, messageIds: readonly string[]): Promise<ReadonlyMap<string, readonly MentionRecord[]>> {
+/** 這些訊息（還在資料庫的）的 mention：鍵是 {@link mentionKey}，每則依 mention 的順序。 */
+export async function loadMentions(db: Kysely<PlatformSchema>, projectId: string, refs: readonly MessageRef[]): Promise<ReadonlyMap<string, readonly MentionRecord[]>> {
 	const found = new Map<string, MentionRecord[]>()
-	if (messageIds.length === 0) return found
-	const rows = await db.selectFrom('review_mentions').selectAll().where('project_id', '=', projectId).where('message_id', 'in', [...messageIds]).orderBy('message_id').orderBy('position').execute()
-	for (const row of rows) {
-		const list = found.get(row.message_id) ?? []
-		list.push(Object.freeze({ kind: row.target_kind as MentionTargetKind, id: row.target_id, name: row.target_name }))
-		found.set(row.message_id, list)
+	for (const [threadId, positions] of positionsByThread(refs)) {
+		const rows = await db.selectFrom('review_mentions').selectAll()
+			.where('project_id', '=', projectId)
+			.where('thread_id', '=', threadId)
+			.where('message_position', 'in', positions)
+			.orderBy('message_position').orderBy('position')
+			.execute()
+		for (const row of rows) {
+			const key = mentionKey(threadId, Number(row.message_position))
+			const list = found.get(key) ?? []
+			list.push(Object.freeze({ kind: row.target_kind as MentionTargetKind, id: row.target_id, name: row.target_name }))
+			found.set(key, list)
+		}
 	}
 	return found
 }
 
-/** 刪除專案時刪掉它的 mention 和收件匣（29 §7；在 `deleteProjectReviewRows` 之前，外鍵指向訊息和留言串）。 */
+/** 歸檔前撤回訊息（D75）：它的 mention 和因為它收到的通知一起刪掉（和撤回同一個交易）。 */
+export async function forgetMessageMentions(trx: Kysely<PlatformSchema>, projectId: string, ref: MessageRef): Promise<void> {
+	await trx.deleteFrom('inbox_items').where('project_id', '=', projectId).where('thread_id', '=', ref.threadId).where('message_position', '=', ref.position).execute()
+	await trx.deleteFrom('review_mentions').where('project_id', '=', projectId).where('thread_id', '=', ref.threadId).where('message_position', '=', ref.position).execute()
+}
+
+/** 歸檔落地、留言串從資料庫刪掉時（P1-11）：mention 已經寫進歸檔檔案，從資料庫刪掉；收件匣的通知留著。 */
+export async function deleteThreadMentions(trx: Kysely<PlatformSchema>, projectId: string, threadIds: readonly string[]): Promise<void> {
+	if (threadIds.length === 0) return
+	await trx.deleteFrom('review_mentions').where('project_id', '=', projectId).where('thread_id', 'in', [...threadIds]).execute()
+}
+
+/** 刪除專案時刪掉它的 mention 和收件匣（29 §7）。 */
 export async function deleteProjectInboxRows(trx: Kysely<PlatformSchema>, projectId: string): Promise<void> {
 	await trx.deleteFrom('inbox_items').where('project_id', '=', projectId).execute()
 	await trx.deleteFrom('review_mentions').where('project_id', '=', projectId).execute()

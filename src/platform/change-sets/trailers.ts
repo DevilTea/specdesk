@@ -313,6 +313,21 @@ export function formatBranchMergeMessage(input: Readonly<{ source: string; targe
 	].join('\n')
 }
 
+/**
+ * 系統歸檔的 commit 訊息（22 §4.1、D74、D128：`Specdesk-Kind: archive`，沒有人的欄位）。同一次歸檔拆成好幾個 commit 時（D99）標題帶
+ * 第幾個。呼叫端再加上簽章（`signMergeMessage`，最後一行，〔推得：D180、D216〕）。
+ */
+export function formatArchiveMessage(input: Readonly<{ target: string; part: number; parts: number }>): string {
+	return [
+		input.parts > 1 ? `Archive review threads (${input.part}/${input.parts})` : 'Archive review threads',
+		'',
+		`Specdesk-Format: ${TRAILER_FORMAT}`,
+		`Specdesk-Kind: ${ARCHIVE_KIND}`,
+		`Specdesk-Target: ${input.target}`,
+		'',
+	].join('\n')
+}
+
 /** Workspace 裡的相對路徑：`/` 分隔，沒有空的、`.`、`..` 的部分，沒有控制字元和反斜線。 */
 export function isSafeWorkspacePath(path: string): boolean {
 	if (path === '' || path.length > 1000 || path.startsWith('/') || /[\\\p{Cc}]/u.test(path)) return false

@@ -23,9 +23,18 @@ import { getServerRuntime } from './runtime'
  *   `seen`（看到的版本，27 §4 第 2 點）。
  * - `POST /api/projects/:slug/review-threads/:threadId/messages`：`{ body, at? }` 回覆，201 `{ thread, message }`。
  * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`。
+ *   resolve 另外可以帶 `decision`（P1-11：記錄 Decision，D76、D125、D265）。
  * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人，D126），`{ thread, message }`。
  * - 新增訊息的請求都可以帶 `mentions`（P1-12：`[{ accountId } | { roleId }]`），回應另外帶 `notified`（收到通知的帳號）；每則訊息
  *   帶 `mentions`（對象和送出當時的名稱）。收件匣見 `inbox-http.ts`。
+ *
+ * P1-11（27 §4 第 6 點，D75）：
+ * - `PATCH /api/projects/:slug/review-threads/:threadId/messages/:position`：`{ body }` 歸檔前修改自己的訊息，`{ thread, message }`。
+ * - `DELETE /api/projects/:slug/review-threads/:threadId/messages/:position`：歸檔前撤回自己的訊息，之後標記刪除，
+ *   `{ thread, message, removal: 'withdrawn' | 'tombstone' }`。
+ * - `PATCH /api/projects/:slug/review-threads/:threadId/decision`：`{ body }` 歸檔前修改自己記錄的 Decision，`{ thread }`。
+ * - `DELETE /api/projects/:slug/review-threads/:threadId/decision`：歸檔前撤回自己記錄的 Decision，之後標記刪除，`{ thread, removal }`。
+ * 這幾個 MCP 都不提供（Agent 只留言、標成 ready，24 §1）。
  */
 
 const id = z.string().min(1).max(100)
@@ -61,6 +70,13 @@ export const openReviewThreadSchema = z.object({
 export const replyReviewThreadSchema = z.object({ body: body.describe('The reply.'), at: reviewAtSchema.optional(), mentions: reviewMentionsSchema.optional() }).strict()
 
 export const reviewTransitionSchema = z.object({ body: body.optional().describe('An optional note.'), at: reviewAtSchema.optional(), mentions: reviewMentionsSchema.optional() }).strict()
+
+/** resolve 另外可以記錄 Decision（P1-11、D76）；MCP 不提供 resolve（24 §1）。 */
+const resolveSchema = reviewTransitionSchema.extend({
+	decision: body.optional().describe('A Decision recorded with the resolve (D76). Needs the finalize permission (D125); give at unless the thread is on a change set, so the Decision binds the anchor\'s digest (D265).'),
+}).strict()
+
+const editSchema = z.object({ body: body.describe('The new text.') }).strict()
 
 /** 一個留言串的訊息分頁（MCP `get_review_thread` 也用）。 */
 export const reviewMessagePageSchema = z.object({
@@ -142,7 +158,7 @@ export async function replyReviewThreadForHttp(event: H3Event, services: HttpRev
 
 export function transitionReviewThreadForHttp(target: 'ready' | 'resolve' | 'dismiss') {
 	return async (event: H3Event, services: HttpReviewServices = defaults) => {
-		const parsed = await projectPayload(event, reviewTransitionSchema)
+		const parsed = await projectPayload(event, target === 'resolve' ? resolveSchema : reviewTransitionSchema)
 		if (!parsed.ok) return parsed.response
 		return runProjectRoute(event, (actor) => {
 			const reviews = services.reviews()
@@ -156,4 +172,30 @@ export async function setReviewThreadBlockingForHttp(event: H3Event, services: H
 	const parsed = await projectPayload(event, blockingSchema)
 	if (!parsed.ok) return parsed.response
 	return runProjectRoute(event, actor => services.reviews().setBlocking(routeParam(event, 'slug'), routeParam(event, 'threadId'), parsed.data, actor))
+}
+
+/** 路徑上的訊息位置（十進位）；不合法時是 -1，由服務回應 `review.invalid_input`。 */
+function positionParam(event: H3Event): number {
+	const raw = routeParam(event, 'position')
+	return /^(?:0|[1-9]\d{0,8})$/u.test(raw) ? Number(raw) : -1
+}
+
+export async function editReviewMessageForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	const parsed = await projectPayload(event, editSchema)
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, actor => services.reviews().editMessage(routeParam(event, 'slug'), routeParam(event, 'threadId'), positionParam(event), parsed.data, actor))
+}
+
+export function removeReviewMessageForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	return runProjectRoute(event, actor => services.reviews().removeMessage(routeParam(event, 'slug'), routeParam(event, 'threadId'), positionParam(event), actor))
+}
+
+export async function editReviewDecisionForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	const parsed = await projectPayload(event, editSchema)
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, actor => services.reviews().editDecision(routeParam(event, 'slug'), routeParam(event, 'threadId'), parsed.data, actor))
+}
+
+export function removeReviewDecisionForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	return runProjectRoute(event, actor => services.reviews().removeDecision(routeParam(event, 'slug'), routeParam(event, 'threadId'), actor))
 }
