@@ -127,11 +127,14 @@
 - **View 的現況截圖**〔共識：D137〕：View 可以選擇性引用實際產品的截圖，審查時和渲染證據並排對照，主要用在既有專案導入時確認現況規格和產品一致（見 [01](../01-lifecycle.md) §5）。不是必要條件，G1 不檢查；截圖由人或 Agent 自己上傳，產品改版後不會自動更新。自動比對列入 [backlog](../backlog.md)。
 - **撰寫**〔共識：D154〕：沿用 uiux 的 Asset 撰寫工具，和其他寫入一樣落在變更集裡。
   - Asset 不另外設權限分類：有任何一個內容分類撰寫權限的人或 token，就能上傳和替換。
+  - 人可以在 Workbench 上傳、替換、軟刪除 Asset，權限、大小上限和類型檢查和 MCP 相同〔共識：D251〕。
   - 同一個 ID 可以替換內容（沿用 uiux 的 `replaceAsset`），例如換掉 logo，所有引用它的畫面一起更新。
   - 替換後，引用它的資源算受影響（D147，見 [21](21-relations.md) §5），照影響確認串處理（[27](27-review.md) §3.1）；Asset 本身不另外套用核准規則。
 - **沒有引用的 Asset**〔共識：D115〕：不自動清理。Workbench 列出沒有任何資源引用的 Asset，刪除走軟刪除（D58）；永久清除和其他資源一樣第一版不做（D97，見 [backlog](../backlog.md)）。
 - **只改 Asset 的變更集**〔共識：D249〕：Asset 的檔案需要 0 位核准（N = 0），所以只上傳或替換 Asset 的變更集不必核准，但 merge 仍然要「merge 變更集」權限；引用 Asset 的節點照常需要核准。這是 [22](22-access-approval.md) §2.1「對不到分類的檔案沒有人能核准」的例外。
 - **Asset 的大小和存放**〔共識：D249〕：Asset 是二進位檔，放在 Git 的 `assets/<id>/` 底下。單一檔案的大小上限是平台設定，超過時拒絕上傳；第一版不用 Git LFS。
+  - Asset 的位元組要原樣進 Git〔推得：D249、D59〕：服務對 Workspace 關掉 Git 的換行和 filter 轉換（不受規格 repo 的 `.gitattributes` 影響），否則記下的 digest 對不上 Git 裡的內容。
+  - merge 前的驗證（[22](22-access-approval.md) §3 的 schema）檢查 Asset 的中繼資料和內容一致〔推得：D249〕；合併變更集裡外部 commit 帶進來的 Asset 檔案同樣需要 0 位核准，由這個驗證擋下壞掉的 Asset。
 
 ## 9. 問題紀錄
 
