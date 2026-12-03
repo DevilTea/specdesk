@@ -169,7 +169,8 @@
       "resource_not_deleted": "這項資源沒有被刪除，不需要復原。",
       "resource_not_found": "這個 Workspace 中沒有這項資源。",
       "state_directory_rejected": "伺服器的資料目錄不能用在這個 Workspace。",
-      "write_failed": "無法將變更寫入磁碟。"
+      "write_failed": "無法將變更寫入磁碟。",
+      "json_too_deep": "檔案的 JSON 巢狀太深，讀不懂。"
     },
     "request": {
       "content_type_rejected": "請求必須以 JSON 傳送。",
@@ -550,7 +551,9 @@
       "target_deleted": "引用的目標已經刪除。",
       "embedded_node_vanished": "目標分支上的內嵌節點在 merge 的結果裡不見了。",
       "off_layout_file": "這個檔案不符合 Workspace 的版面，請移走或刪除。",
-      "resource_vanished": "目標分支上的資源檔在 merge 的結果裡整個不見了；資源只能軟刪除。"
+      "resource_vanished": "目標分支上的資源檔在 merge 的結果裡整個不見了；資源只能軟刪除。",
+      "more_diagnostics": "還有更多筆診斷沒有列出，請用驗證讀取完整的清單。",
+      "too_large": "Workspace 的資源檔案太多太大，有些沒有讀取和檢查。"
     }
   },
   "diagnosticFallback": {

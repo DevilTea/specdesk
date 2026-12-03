@@ -578,9 +578,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	}
 
 	/**
-	 * 合併前的限制（22 §3「變更集 → 長期分支」，第 0 階段生效的部分，D187）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
-	 * **不能**持有 git 鎖（讀 Workspace 設定和核准規則會拿共用區段）。回傳沒有通過的項目（空的就是全部通過）和核准的計算結果
-	 * （trailer 的 `Approved-By`）。
+	 * 合併前的限制（22 §3「變更集 → 長期分支」；第 0 階段生效的部分，D187，加上 P1-04 的衍生索引驗證）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
+	 * **不能**持有 git 鎖（讀 Workspace 設定和核准規則會拿共用區段；衍生索引的驗證自己在 `local` 裡拿 git 鎖）。回傳沒有通過的項目
+	 * （空的就是全部通過）、核准的計算結果（trailer 的 `Approved-By`），以及 merge 結果驗證裡只警告的診斷（`warnings`，最多列出
+	 * `MERGE_DIAGNOSTIC_LIST_LIMIT` 筆）。
 	 */
 	async function restrictions(projectId: string, record: ChangeSetRecord, repository: RepositoryRecord): Promise<Readonly<{ diagnostics: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[]; evaluation: ApprovalEvaluation; outerTree?: string }>> {
 		const found: Diagnostic[] = []

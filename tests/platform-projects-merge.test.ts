@@ -9,7 +9,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { resourceJsonBytes, type FileNativePersistence } from '../src/persistence/file-native'
+import { SnapshotReadError } from '../src/platform/derived-index/snapshot'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
+import { SEMANTIC_INDEX_CONTRIBUTORS } from '../src/platform/semantic/index-contributors'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
@@ -549,6 +552,17 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 			expect.objectContaining({ code: 'merge.invalid_result' }),
 			expect.objectContaining({ code: 'validation.embedded_node_vanished', level: 'error', node: ruleId, file: `semantic/features/${second}.json` }),
 		])
+		expect(remoteHead(h.remote)).toBe(before)
+	}, GIT_HEAVY_MS)
+
+	// P1-04（21 §4〔推得：D250、22 §3〕）：merge 結果讀不到（例如 git 逾時）時 fail closed，不當成通過。
+	it('blocks the merge when the result cannot be read for validation (P1-04; fail closed)', async () => {
+		const failing = { kind: 'note', directory: 'notes', extract: () => ({ diagnostics: [], nodes: [], references: [] }), check: async () => { throw new SnapshotReadError('git timed out') } }
+		const h = await harness({ merge: { workspaceIndex: { ...PRODUCT_WORKSPACE_INDEX, contributors: [...SEMANTIC_INDEX_CONTRIBUTORS, failing] } } })
+		const before = remoteHead(h.remote)
+		const changeSet = await approvedChangeSet(h)
+		const blocked = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)) as MergeError
+		expect(blocked.diagnostics).toEqual([expect.objectContaining({ code: 'merge.invalid_result', message: expect.stringContaining('could not be read') })])
 		expect(remoteHead(h.remote)).toBe(before)
 	}, GIT_HEAVY_MS)
 

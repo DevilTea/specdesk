@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import type { ResourceRevision, RevisionedResourceRead, RevisionConflict } from '../application/dto/revisions'
 import type { MutableResourceRepository } from '../application/ports/resources'
 import { generateUuidV7, isUuidV7 } from '../domain/uuid-v7'
-import { isFullUuid, isJsonObject, isJsonValue, isRecord, type Diagnostic, type JsonObject } from '../domain/validation'
+import { isFullUuid, isJsonObject, isJsonValue, isRecord, jsonNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../domain/validation'
 import { validateWorkspaceManifest, type WorkspaceManifest } from '../domain/workspace/schema'
 import { ASSET_DIRECTORY, ASSET_RESOURCE_KIND, AssetStore, classifyAssetPath, isAssetContentPath } from './assets'
 import { PersistenceError } from './errors'
@@ -1479,6 +1479,11 @@ function parseJsonBytes(bytes: Uint8Array, relativePath: string): unknown {
 			cause,
 		})
 	}
+	// 巢狀太深的檔案（繞過服務的修改）在解析之前擋下：之後的遞迴檢查會用完堆疊（P1-04，21 §4）。
+	if (jsonNestingExceeds(text))
+		throw new PersistenceError('persistence.invalid_json', `Canonical file ${relativePath} nests deeper than ${MAX_JSON_DEPTH} levels.`, {
+			diagnostics: [{ code: 'persistence.json_too_deep', path: `/${relativePath}`, message: `JSON nests deeper than ${MAX_JSON_DEPTH} levels.` }],
+		})
 	try {
 		return JSON.parse(text) as unknown
 	}

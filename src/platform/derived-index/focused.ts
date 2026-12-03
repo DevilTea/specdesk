@@ -56,7 +56,7 @@ export async function validateResources(snapshot: WorkspaceSnapshot, config: Wor
 	const focused: WorkspaceSnapshot = Object.freeze({
 		list: async (directory: string) => (listings.get(directory) ?? await snapshot.list(directory)).filter(entry => included.has(entry.path)),
 		read: (paths: readonly string[]) => read(paths.filter(path => included.has(path))),
-		digest: (path: string) => snapshot.digest(path),
+		digests: (paths: readonly string[]) => snapshot.digests(paths.filter(path => included.has(path))),
 	})
 	const index = await buildDerivedIndex(focused, config)
 	const written = new Set(files)

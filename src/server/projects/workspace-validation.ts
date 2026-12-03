@@ -20,6 +20,14 @@ import type { ChangeSetService } from './change-sets'
 
 export type MergeValidationOutcome = Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[] }>
 
+/** merge 的回應最多列出幾筆 error、幾筆 warning；其餘合成一筆 `validation.more_diagnostics`（帶總數），完整的清單用 `validate` 讀。 */
+export const MERGE_DIAGNOSTIC_LIST_LIMIT = 100
+
+function limited(list: readonly ValidationDiagnostic[], level: 'error' | 'warning'): readonly ValidationDiagnostic[] {
+	if (list.length <= MERGE_DIAGNOSTIC_LIST_LIMIT) return list
+	return [...list.slice(0, MERGE_DIAGNOSTIC_LIST_LIMIT), { level, code: 'validation.more_diagnostics', path: '/', message: `${list.length - MERGE_DIAGNOSTIC_LIST_LIMIT} more ${level === 'error' ? 'errors' : 'warnings'} are not listed (${list.length} in all); read them with validate.` }]
+}
+
 export async function workspaceValidationDiagnostics(input: Readonly<{ code: string; config: WorkspaceIndexConfig; read: (config: WorkspaceIndexConfig) => Promise<readonly ValidationDiagnostic[]> }>): Promise<MergeValidationOutcome> {
 	let diagnostics: readonly ValidationDiagnostic[]
 	try { diagnostics = await input.read(input.config) }
@@ -28,11 +36,11 @@ export async function workspaceValidationDiagnostics(input: Readonly<{ code: str
 		return { blocking: [{ code: input.code, path: '/', message: `The result of the merge could not be read from Git to validate it (${error.message}).` }], warnings: [] }
 	}
 	const errors = blocksMerge(diagnostics)
-	const warnings = diagnostics.filter(item => item.level === 'warning')
+	const warnings = limited(diagnostics.filter(item => item.level === 'warning'), 'warning')
 	if (errors.length === 0) return { blocking: [], warnings }
 	const shown = errors.slice(0, 3).map(item => `${item.code} ${item.file ?? ''}${item.path === '/' ? '' : item.path}`.trim()).join('; ')
 	return {
-		blocking: [{ code: input.code, path: '/', message: `The result of the merge does not pass validation: ${errors.length} problem(s) (${shown}${errors.length > 3 ? '; …' : ''}); fix them in a change set first (22 §3, D110).` }, ...errors],
+		blocking: [{ code: input.code, path: '/', message: `The result of the merge does not pass validation: ${errors.length} problem(s) (${shown}${errors.length > 3 ? '; …' : ''}); fix them in a change set first (22 §3, D110).` }, ...limited(errors, 'error')],
 		warnings,
 	}
 }

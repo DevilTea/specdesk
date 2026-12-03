@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
 import { resourceJsonBytes, type FileNativePersistence } from '../src/persistence/file-native'
+import { applySemanticBatch, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
@@ -659,6 +660,66 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			expect.objectContaining({ code: 'validation.resource_vanished', level: 'error', node: featureId, file: `semantic/features/${featureId}.json` }),
 		])
 		expect(remoteHead(h.remote, 'main')).toBe(before)
+	}, GIT_HEAVY_MS)
+
+	/** 讓「專案設定」職責也能寫和核准語意節點（changeOn 用它核准）。 */
+	async function allowSemantic(h: Harness): Promise<void> {
+		const role = (await projects.listRoles(h.projectId, CLI)).find(item => item.id === h.settingsRole)!
+		await projects.updateRole(h.projectId, h.settingsRole, { permissions: [...role.permissions, 'semantic.write', 'semantic.approve'] }, CLI)
+	}
+
+	/** 在 `branch` 上透過變更集寫一批語意節點（核准、merge）。 */
+	async function semanticOn(h: Harness, branch: string, batch: (engine: FileNativePersistence) => Promise<SemanticBatchInput>): Promise<void> {
+		// 直接 push 的內容要先 fetch 進來，變更集才看得到。
+		await h.fetcher.fetchNow(h.projectId)
+		await changeOn(h, branch, async (engine) => { await applySemanticBatch(engine, await batch(engine)) })
+	}
+
+	// P1-04：錯誤只在來源分支那一邊才看得到。main 上有人直接刪掉 Feature 檔；release 上（透過服務，那時 Feature 還在）新增指向它的
+	// Rule 的 Scenario。兩邊各自都通過驗證，合起來的結果裡 Scenario 指向不存在的 Rule，分支合併被擋。
+	it('blocks a branch merge whose result is broken only by combining both sides: a reference added on the source to a Rule deleted on the target (P1-04)', async () => {
+		const h = await harness()
+		await allowSemantic(h)
+		const featureId = generateUuidV7()
+		const ruleId = generateUuidV7()
+		const file = `.specdesk/semantic/features/${featureId}.json`
+		pushTo(h.remote, 'main', (workTree) => {
+			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
+			writeFileSync(join(workTree, file), resourceJsonBytes({ id: featureId, title: '表單', summary: '送出表單', rules: [{ id: ruleId, statement: '標題必填' }] }))
+		}, 'a Feature on main')
+		git(h.remote.workTree, 'fetch', '-q', 'origin')
+		git(h.remote.workTree, 'push', '-q', '--force', 'origin', `origin/main:refs/heads/${RELEASE}`)
+		pushTo(h.remote, 'main', workTree => rmSync(join(workTree, file)), 'delete the Feature on main outside specdesk')
+		await semanticOn(h, RELEASE, async () => ({ operations: [{ op: 'create', kind: 'scenario', data: { title: '送出', steps: [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到結果' }], demonstrates: [ruleId] } }] }))
+		const before = remoteHead(h.remote, 'main')
+		const refused = await refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)) as BranchMergeError
+		expect(refused.diagnostics).toEqual([
+			expect.objectContaining({ code: 'branch_merge.invalid_result' }),
+			expect.objectContaining({ code: 'validation.target_missing', level: 'error', target: ruleId }),
+		])
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+	}, GIT_HEAVY_MS)
+
+	// P1-04（11 §2〔推得：D252、D255〕）：重複的 Rule 在 release 拿掉一份、在 develop 拿掉另一份，分支合併的結果裡 Rule 完全不見了。
+	it('blocks a branch merge that makes an embedded ID on the target disappear: release and develop each dropped a different copy of a duplicate Rule (P1-04; 11 §2, D255)', async () => {
+		const h = await harness()
+		await allowSemantic(h)
+		const ruleId = generateUuidV7()
+		const [first, second] = [generateUuidV7(), generateUuidV7()].sort()
+		pushTo(h.remote, 'main', (workTree) => {
+			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
+			for (const id of [first!, second!]) writeFileSync(join(workTree, `.specdesk/semantic/features/${id}.json`), resourceJsonBytes({ id, title: `Feature ${id.slice(-4)}`, summary: '同一條 Rule 的兩份', rules: [{ id: ruleId, statement: '標題必填' }] }))
+		}, 'a duplicate Rule on main')
+		git(h.remote.workTree, 'fetch', '-q', 'origin')
+		git(h.remote.workTree, 'push', '-q', '--force', 'origin', `origin/main:refs/heads/${RELEASE}`, 'origin/main:refs/heads/develop')
+		const drop = (owner: string) => async (engine: FileNativePersistence): Promise<SemanticBatchInput> => ({ operations: [{ op: 'delete', id: ruleId, owner }], expectedRevisions: { [owner]: (await engine.collection('feature').read(owner))!.revision } })
+		await semanticOn(h, RELEASE, drop(first!))
+		await semanticOn(h, 'develop', drop(second!))
+		const refused = await refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'develop' }, h.admin)) as BranchMergeError
+		expect(refused.diagnostics).toEqual([
+			expect.objectContaining({ code: 'branch_merge.invalid_result' }),
+			expect.objectContaining({ code: 'validation.embedded_node_vanished', node: ruleId, file: `semantic/features/${first}.json` }),
+		])
 	}, GIT_HEAVY_MS)
 
 	it('refuses to merge a merge change set whose source the target already contains (nothing left to merge)', async () => {

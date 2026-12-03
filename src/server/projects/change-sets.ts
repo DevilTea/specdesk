@@ -59,7 +59,7 @@ import {
 import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeBases, planResourceMerge, withWholeAssets } from '../../platform/git/branch-merge'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../../platform/derived-index/index'
-import { engineSnapshot } from '../../platform/derived-index/snapshot'
+import { engineSnapshot, hashWorktreeFiles } from '../../platform/derived-index/snapshot'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
 import { localPathState } from '../../platform/git/operations'
@@ -305,10 +305,27 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 				},
 			}))
 		}),
-		derivedIndex: (config: WorkspaceIndexConfig) => engine.withReadLock(async () => {
-			await engine.assertWritableUnlocked()
-			return buildDerivedIndex(engineSnapshot(engine), config)
-		}),
+		derivedIndex: async (config: WorkspaceIndexConfig) => {
+			// 在共用鎖裡讀語意檔案和 Asset 的中繼資料；Asset 內容的雜湊（可能很多）在鎖外面算，比對不上的再回到鎖裡確認一次
+			// （中間有寫入替換了 Asset 時不誤報），寫入不必等雜湊算完（P1-04 review）。
+			const index = await engine.withReadLock(async () => {
+				await engine.assertWritableUnlocked()
+				return buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
+			})
+			if (index.pendingAssetContent.length === 0) return index
+			const matches = (digests: ReadonlyMap<string, Readonly<{ size: number; digest: string }>>, item: Readonly<{ file: string; size: number; digest: string }>) => digests.get(item.file)?.size === item.size && digests.get(item.file)?.digest === item.digest
+			const outside = await hashWorktreeFiles(engine.root, index.pendingAssetContent.map(item => item.file))
+			if (index.pendingAssetContent.every(item => matches(outside, item))) return index.withAssetContent(outside)
+			return engine.withReadLock(async () => {
+				await engine.assertWritableUnlocked()
+				const fresh = await buildDerivedIndex(engineSnapshot(engine), config, { deferAssetContent: true })
+				// 鎖外面算出來、和現在記下的一致的照用；其他的在鎖裡重算。
+				const digests = new Map([...outside].filter(([file]) => fresh.pendingAssetContent.some(item => item.file === file && matches(outside, item))))
+				const recheck = fresh.pendingAssetContent.filter(item => !digests.has(item.file)).map(item => item.file)
+				for (const [file, value] of await engineSnapshot(engine).digests(recheck)) digests.set(file, value)
+				return fresh.withAssetContent(digests)
+			})
+		},
 	})
 }
 

@@ -10,9 +10,11 @@ import { resourceJsonBytes } from '../src/persistence/file-native'
 import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type IndexContributor, type ValidationDiagnostic, type WorkspaceIndexConfig } from '../src/platform/derived-index/index'
 import { validateResources } from '../src/platform/derived-index/focused'
 import { validateMergeResult } from '../src/platform/derived-index/merge-check'
-import { clearSnapshotDigestCache, engineSnapshot, gitTreeSnapshot } from '../src/platform/derived-index/snapshot'
+import { clearSnapshotDigestCache, engineSnapshot, gitTreeSnapshot, hashWorktreeFiles, SnapshotReadError } from '../src/platform/derived-index/snapshot'
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
-import { withGitSession } from '../src/platform/git/isolated-git'
+import { withGitSession, type GitSession } from '../src/platform/git/isolated-git'
+import { PersistenceError } from '../src/persistence/errors'
+import { MERGE_DIAGNOSTIC_LIST_LIMIT, workspaceValidationDiagnostics } from '../src/server/projects/workspace-validation'
 import type { DecisionTable } from '../src/platform/semantic/decision-table'
 import type { LifecycleDomainResolver } from '../src/platform/semantic/decision-table-check'
 import { SEMANTIC_INDEX_CONTRIBUTORS } from '../src/platform/semantic/index-contributors'
@@ -159,13 +161,18 @@ describe('validate (21 §4, D110, D58, 20 §7, D255)', () => {
 	})
 
 	it('only warns about a missing target while its source is soft-deleted, and blocks again once the source is restored (D257)', async () => {
-		const { engine } = await setup()
+		const { engine, root } = await setup()
 		const missing = newId()
 		const created = await createSemanticNode(engine, 'scenario', scenario([missing]))
 		await deleteSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision })
 		const deleted = await validate(engine)
 		expect(deleted.map(item => [item.level, item.code, item.target])).toEqual([['warning', 'validation.target_missing', missing]])
 		expect(blocksMerge(deleted)).toEqual([])
+		// 已刪除的來源持有的種類不對的關係也只警告（21 §4〔推得：D257〕）。
+		const wrongKind = await createSemanticNode(engine, 'feature', feature([{ statement: 'r' }]))
+		const kindStory = newId()
+		await writeRaw(root, `semantic/stories/${kindStory}.json`, { ...story([wrongKind.data.rules[0]!.id]), id: kindStory, deleted: true })
+		expect((await validate(engine)).filter(item => item.code === 'validation.target_kind').map(item => item.level)).toEqual(['warning'])
 		// 已刪除的 Feature 裡的 Clause 一樣算已刪除的來源（Contract 的 constrains 指向不存在的 Feature）。
 		const contractNode = await createSemanticNode(engine, 'contract', contract([missing]))
 		await deleteSemanticNode(engine, 'contract', { id: contractNode.id, expectedRevision: contractNode.revision })
@@ -328,6 +335,18 @@ describe('merge-time checks on Git trees (22 §3, 11 §2, 20 §8)', () => {
 		])
 	})
 
+	it('counts an embedded ID that is now another kind of node as vanished (21 §4)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const base = commit(repo, 'base')
+		const file = `semantic/features/${ids.featureId}.json`
+		const stored = JSON.parse(await readFile(join(root, file), 'utf8')) as JsonObject & { rules: JsonObject[] }
+		await writeRaw(root, file, { ...stored, rules: stored.rules.filter(rule => rule.id !== ids.otherRuleId) })
+		await writeRaw(root, `semantic/stories/${ids.otherRuleId}.json`, { ...story([ids.featureId]), id: ids.otherRuleId })
+		const changed = commit(repo, 'the Rule ID is now a Story')
+		expect(pick(await check(repo, changed, base)).filter(item => item[1] === 'validation.embedded_node_vanished')).toEqual([['error', 'validation.embedded_node_vanished', file, '/rules/1/id']])
+	})
+
 	it('reports a dangling reference and a soft-deleted target in the result with their levels', async () => {
 		const { engine, repo } = await setup()
 		const ids = await graph(engine)
@@ -413,5 +432,108 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		// 讀的是 101 個 Feature、寫到的兩個 Scenario 和被引用的 Story；其他 Story 和 Scenario 不讀。
 		expect(focusedReads).toBe(104)
 		expect(new Set(reads).size).toBe(403)
+	})
+})
+
+describe('limits and failures of bypassing content (21 §4: fail closed, never crash)', () => {
+	it('reports a deeply nested file as unreadable instead of overflowing the stack, on both sources and on the engine read path', async () => {
+		const { engine, root, repo } = await setup()
+		const id = newId()
+		const deep = `{"id":"${id}","title":${'['.repeat(3000)}${']'.repeat(3000)}}`
+		await mkdir(join(root, 'semantic/stories'), { recursive: true })
+		await writeFile(join(root, `semantic/stories/${id}.json`), deep)
+		const expected = [['error', 'validation.unreadable_resource', `semantic/stories/${id}.json`, '/']]
+		expect(pick(await validate(engine))).toEqual(expected)
+		expect(pick(await validateDerivedIndex(await indexAt(repo, commit(repo, 'deep'))))).toEqual(expected)
+		const refused = await readSemanticNode(engine, 'story', id).catch((error: unknown) => error)
+		expect(refused).toBeInstanceOf(PersistenceError)
+		expect((refused as PersistenceError).diagnostics.map(item => item.code)).toEqual(['persistence.json_too_deep'])
+	})
+
+	it('does not read files over the size cap, and stops at the total budget with a blocking diagnostic', async () => {
+		const { engine, root, repo } = await setup()
+		await graph(engine)
+		const big = newId()
+		// 預設的上限：4 MiB 再多一點，大部分是空白（Git 會壓縮，讀進來卻很大）。
+		await writeFile(join(root, `semantic/stories/${big}.json`), `{"id":"${big}"${' '.repeat(4 * 1024 * 1024)}}`)
+		const head = commit(repo, 'big')
+		const expected = [['error', 'validation.unreadable_resource', `semantic/stories/${big}.json`, '/']]
+		expect(pick(await validate(engine))).toEqual(expected)
+		expect(pick(await validateDerivedIndex(await indexAt(repo, head)))).toEqual(expected)
+		// 總量的預算：調小之後其餘的檔案不讀，報一筆 validation.too_large；不讀的檔案照檔名算存在，不連帶報目標不存在。
+		const tight: WorkspaceIndexConfig = { ...PRODUCT_WORKSPACE_INDEX, limits: { snapshotBytes: 600 } }
+		const limited = await validate(engine, tight)
+		expect(limited.map(item => item.code)).toContain('validation.too_large')
+		expect(limited.map(item => item.code)).not.toContain('validation.target_missing')
+		expect(blocksMerge(limited).length).toBeGreaterThan(0)
+	})
+
+	function stubSession(answers: (args: readonly string[]) => Awaited<ReturnType<GitSession['run']>>): GitSession {
+		return { directory: '/nowhere', scratchGitDir: '/nowhere', redact: text => text, run: async args => answers(args) }
+	}
+	const ok = (stdout: string, bytes?: Buffer) => ({ ok: true as const, stdout, stderr: '', ...(bytes ? { stdoutBytes: bytes } : {}) })
+	const failed = { ok: false as const, stdout: '', stderr: 'git timed out', exitCode: null, timedOut: true }
+
+	it('fails closed when the Workspace tree OID cannot be resolved, instead of treating it as empty', async () => {
+		const oid = 'a'.repeat(40)
+		const listing = `100644 blob ${oid}     10\t.specdesk/semantic/stories/${newId()}.json\0`
+		await expect(gitTreeSnapshot(stubSession(args => args[0] === 'ls-tree' ? ok(listing) : failed), '/repo', { commit: 'c'.repeat(40), workspacePath: '.specdesk' })).rejects.toBeInstanceOf(SnapshotReadError)
+		// 沒有任何檔案時本來就是空的，不需要 tree OID。
+		const empty = await gitTreeSnapshot(stubSession(args => args[0] === 'ls-tree' ? ok('') : failed), '/repo', { commit: 'c'.repeat(40), workspacePath: '.specdesk' })
+		expect(empty.identity).toBe('empty')
+	})
+
+	it('fails closed when git reports an object missing, instead of calling the file unreadable', async () => {
+		const oid = 'b'.repeat(40)
+		const path = `semantic/stories/${newId()}.json`
+		const snapshot = await gitTreeSnapshot(stubSession((args) => {
+			if (args[0] === 'ls-tree') return ok(`100644 blob ${oid}     10\t.specdesk/${path}\0`)
+			if (args[0] === 'rev-parse') return ok(`${'d'.repeat(40)}\n`)
+			return ok('', Buffer.from(`${oid} missing\n`))
+		}), '/repo', { commit: 'c'.repeat(40), workspacePath: '.specdesk' })
+		await expect(snapshot.read([path])).rejects.toBeInstanceOf(SnapshotReadError)
+		await expect(buildDerivedIndex(snapshot, PRODUCT_WORKSPACE_INDEX)).rejects.toBeInstanceOf(SnapshotReadError)
+	})
+
+	it('blocks the merge when the result cannot be read, and lists at most a bounded number of diagnostics with the total', async () => {
+		const unreadable = await workspaceValidationDiagnostics({ code: 'merge.invalid_result', config: PRODUCT_WORKSPACE_INDEX, read: async () => { throw new SnapshotReadError('timed out') } })
+		expect(unreadable.blocking.map(item => item.code)).toEqual(['merge.invalid_result'])
+		const many: ValidationDiagnostic[] = Array.from({ length: 150 }, (_, index) => ({ level: index % 2 === 0 ? 'error' : 'warning', code: 'validation.target_missing', path: `/demonstrates/${index}`, message: 'x' }))
+		const outcome = await workspaceValidationDiagnostics({ code: 'merge.invalid_result', config: PRODUCT_WORKSPACE_INDEX, read: async () => [...many, ...many.map(item => ({ ...item, path: `${item.path}/again` }))] })
+		expect(outcome.blocking).toHaveLength(1 + MERGE_DIAGNOSTIC_LIST_LIMIT + 1)
+		expect(outcome.blocking.at(-1)).toMatchObject({ code: 'validation.more_diagnostics', message: expect.stringContaining('150 in all') })
+		expect(outcome.warnings.at(-1)).toMatchObject({ code: 'validation.more_diagnostics', level: 'warning' })
+	})
+
+	it('gives the same results from the worktree and from Git for a gitlink and for a semantic folder that is a file', async () => {
+		const { engine, root, repo } = await setup()
+		await graph(engine)
+		// gitlink：Git 裡是 160000 的項目，worktree 裡是空資料夾。
+		await mkdir(join(root, 'semantic/features/vendored'), { recursive: true })
+		git(repo, 'update-index', '--add', '--cacheinfo', `160000,${'e'.repeat(40)},.specdesk/semantic/features/vendored`)
+		const head = commit(repo, 'gitlink')
+		const fromWorktree = pick(await validate(engine))
+		expect(fromWorktree).toEqual([['error', 'validation.off_layout_file', 'semantic/features/vendored', '/']])
+		expect(pick(await validateDerivedIndex(await indexAt(repo, head)))).toEqual(fromWorktree)
+		// `semantic` 整個是一個檔案。
+		const other = await setup()
+		await writeFile(join(other.root, 'semantic'), 'not a folder')
+		const fileHead = commit(other.repo, 'semantic is a file')
+		const fileResult = pick(await validate(other.engine))
+		expect(fileResult).toEqual([['error', 'validation.off_layout_file', 'semantic', '/']])
+		expect(pick(await validateDerivedIndex(await indexAt(other.repo, fileHead)))).toEqual(fileResult)
+	})
+
+	it('checks Asset contents outside the lock to the same result as inside it', async () => {
+		const { engine, root } = await setup()
+		await engine.assets.create({ name: 'a.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 1]) })
+		const bad = await engine.assets.create({ name: 'b.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 2]) })
+		await writeFile(join(root, `assets/${bad.id}/content`), Buffer.from([0]))
+		const deferred = await engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, { deferAssetContent: true }))
+		expect(deferred.pendingAssetContent).toHaveLength(2)
+		await expect(validateDerivedIndex(deferred)).rejects.toThrow(TypeError)
+		const completed = deferred.withAssetContent(await hashWorktreeFiles(engine.root, deferred.pendingAssetContent.map(item => item.file)))
+		expect(await validateDerivedIndex(completed)).toEqual(await validate(engine))
+		expect(pick(await validateDerivedIndex(completed))).toEqual([['error', 'asset.content_mismatch', `assets/${bad.id}/content`, '/']])
 	})
 })

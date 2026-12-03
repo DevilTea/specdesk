@@ -169,7 +169,8 @@
       "resource_not_deleted": "That resource is not deleted, so there is nothing to restore.",
       "resource_not_found": "That resource does not exist in this Workspace.",
       "state_directory_rejected": "The server’s data directory cannot be used for this Workspace.",
-      "write_failed": "The change could not be written to disk."
+      "write_failed": "The change could not be written to disk.",
+      "json_too_deep": "The file nests its JSON too deeply to be read."
     },
     "request": {
       "content_type_rejected": "The request must be sent as JSON.",
@@ -550,7 +551,9 @@
       "target_deleted": "The reference names a deleted target.",
       "embedded_node_vanished": "A Rule or Clause on the target branch is missing from the result of the merge.",
       "off_layout_file": "This file is not part of the Workspace layout. Move or remove it.",
-      "resource_vanished": "A resource file on the target branch is gone from the result of the merge; resources are only soft-deleted."
+      "resource_vanished": "A resource file on the target branch is gone from the result of the merge; resources are only soft-deleted.",
+      "more_diagnostics": "More diagnostics are not listed. Run the validation to read all of them.",
+      "too_large": "The Workspace has too many bytes of resource files, so some were not read or checked."
     }
   },
   "diagnosticFallback": {
