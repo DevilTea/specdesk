@@ -37,7 +37,7 @@
 
 | 分組 | 增加的能力 |
 | --- | --- |
-| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule、Clause 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 `{{ref:<內部 ID>}}` 引用（[21](21-relations.md) §2）。`define()` 的 error 和 [11](../domains/11-semantic-spec.md) §2 的寫入錯誤讓整批寫入失敗，其他檢查結果附在回應的診斷裡；同一批裡新建的資源用暫時代號互相引用（見下方） |
+| 語意節點的批次寫入工具 | 操作種類加上 Lifecycle 的建立、修改、軟刪除；Rule、Clause 的 `anchors` 和決策表；Scenario 的 `eventPath`；statement 裡的 `{{ref:<內部 ID>}}` 引用（[21](21-relations.md) §2）。`define()` 的 error 和 [11](../domains/11-semantic-spec.md) §2 的寫入錯誤讓整批寫入失敗，其他檢查結果附在回應的診斷裡；同一批裡新建的資源用暫時代號互相引用（見下方）；代號只在同一次工具呼叫裡有效，範例資料、Asset 這些有自己工具的資源要先建立，再用它的 ID 引用〔推得：D250〕 |
 | 語意節點的讀取工具 | 讀一個 Lifecycle 時可以選檢視：模型、可用事件表、折疊後的抽象圖、mermaid 狀態圖、錨點對照（[11](../domains/11-semantic-spec.md) §7.5）；讀決策表時附上檢查器的結果 |
 | `validate(scope?)` | 包含 Lifecycle 和決策表的全部檢查（[11](../domains/11-semantic-spec.md) §7.4、§8） |
 | 衍生的 Scenario | 依 Lifecycle 和覆蓋方式回傳模型衍生的 Scenario 和測試路徑，不寫入任何資源；在模型上重放一條 `eventPath`，回傳走到的狀態或走不通的位置 |
