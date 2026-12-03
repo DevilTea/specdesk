@@ -67,6 +67,15 @@ describe('server route table', () => {
 		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
 	})
 
+	it('serves the Gherkin export of a Feature or a Contract in a change set (P1-06)', async () => {
+		const hit = await nitroLikeApp(await routeTable())
+		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
+		const node = '01936b3e-7d2a-7c4e-8f00-000000000002'
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/semantic/features/${node}/gherkin`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/semantic/features/[nodeId]/gherkin.get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/semantic/contracts/${node}/gherkin`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/semantic/contracts/[nodeId]/gherkin.get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}`)).toBe('api/projects/[slug]/change-sets/[changeSetId].get.ts')
+	})
+
 	it('serves the Assets of a change set (P1-07)', async () => {
 		const hit = await nitroLikeApp(await routeTable())
 		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
