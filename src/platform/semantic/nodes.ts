@@ -88,6 +88,11 @@ export type SemanticSource = Readonly<{
 		/** 資源 ID，不讀內容：逐一讀、讀不懂的檔案只略過那一個（{@link list} 遇到讀不懂的檔案整個失敗）。 */
 		ids(): Promise<readonly string[]>
 	}>
+	/** Asset 的 ID 和中繼資料（選用；`{{ref}}` 的顯示用來認出指向 Asset 的引用，P1-05）。 */
+	assets?: Readonly<{
+		ids(): Promise<readonly string[]>
+		read(id: string): Promise<Readonly<{ deleted: boolean; metadata: Readonly<{ name: string }> }> | undefined>
+	}>
 }>
 
 /** 讀一個語意節點，包括已軟刪除的節點本身；不存在時是 `undefined`。已軟刪除的內嵌節點預設不列出（D252）。 */

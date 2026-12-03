@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createUuidV7Generator } from '../src/domain/uuid-v7'
 import { validateSemanticData } from '../src/platform/semantic/schema'
-import { renderTextRefs, replaceTextRefAliases, statementLabel, textRefIds, textRefIssues, textRefMarkers, type TextRefTarget } from '../src/platform/semantic/text-refs'
+import { MAX_TEXT_REFS, renderTextRefs, replaceTextRefAliases, statementLabel, textRefCount, textRefIds, textRefIssues, textRefMarkers, type TextRefTarget } from '../src/platform/semantic/text-refs'
 
 // 驗收依據（P1-05，docs/plan/phase-1.md）：statement 裡的 `{{ref:<內部 ID>}}` 解析成結構性引用（21 §2〔共識：D243、D250〕）。
 // 寫法：`{{ref:` 一律是標記的開頭，到第一個 `}}` 為止，中間是內部 ID（UUIDv7，D57）；寫錯是資源本身看得出來的錯誤，寫入時拒絕
@@ -13,7 +13,7 @@ const newId = createUuidV7Generator()
 describe('{{ref:<ID>}} in statements (21 §2, D243, D250)', () => {
 	it('finds each reference once, in order of first appearance, and ignores text that is not a marker', () => {
 		const [a, b] = [newId(), newId()]
-		const text = `見 {{ref:${b}}} 和 {{ref:${a}}}，再看一次 {{ref:${b}}}；{ref:${a}} 和 {{ ref:${a} }} 不是標記`
+		const text = `見 {{ref:${b}}} 和 {{ref:${a}}}，再看一次 {{ref:${b}}}；{ref:${a}} 和 {{ref-${a}}}、{{refs:${a}}} 不是標記`
 		expect(textRefIds(text)).toEqual([b, a])
 		expect(textRefIssues(text, '/rules/0/statement')).toEqual([])
 		expect(textRefIds('沒有引用')).toEqual([])
@@ -33,6 +33,36 @@ describe('{{ref:<ID>}} in statements (21 §2, D243, D250)', () => {
 		expect(textRefIds(`{{ref:x}} {{ref:${id}}} {{ref:y}}`)).toEqual([id])
 		// 很長的錯誤標記在訊息裡截斷。
 		expect(textRefIssues(`{{ref:${'z'.repeat(500)}`, '/s')[0]!.message.length).toBeLessThan(400)
+	})
+
+	// 21 §2〔推得：D259〕：很像標記的寫法（大小寫、空白、零寬字元、全形的冒號、大括號和 ref）也在寫入時拒絕，跳脫規則相同。
+	it('refuses lookalike markers: other cases, spaces or zero-width characters inside, full-width colon, braces or letters (D259)', () => {
+		const id = newId()
+		const zw = (code: number) => String.fromCharCode(code)
+		const cases = [
+			`{{REF:${id}}}`, `{{Ref:${id}}}`, `{{ ref:${id}}}`, `{ {ref:${id}}}`, `{{ref :${id}}}`, `{{r e f:${id}}}`, `{{ref：${id}}}`, `｛｛ref:${id}}}`, `{｛ref:${id}}}`, `{{ｒｅｆ:${id}}}`, `{{ＲＥＦ:${id}}}`,
+			`{{${zw(0x200B)}ref:${id}}}`, `{${zw(0x2060)}{ref:${id}}}`, `{{r${zw(0xFEFF)}ef:${id}}}`, `{{ref${zw(0x200D)}:${id}}}`, `{{${zw(0x3000)}ref:${id}}}`, `{{\nref:${id}}}`,
+		]
+		for (const text of cases) {
+			expect(textRefIssues(`前文 ${text}`, '/s'), JSON.stringify(text)).toEqual([expect.objectContaining({ code: 'semantic.invalid_text_ref', message: expect.stringContaining('looks like a reference') })])
+			expect(textRefIds(text), JSON.stringify(text)).toEqual([])
+			// 跳脫之後是字面文字：不拒絕，顯示時去掉跳脫的反斜線。
+			expect(textRefIssues(`\\${text}`, '/s'), JSON.stringify(text)).toEqual([])
+			expect(renderTextRefs(`\\${text}`, () => undefined)).toEqual({ text, references: [] })
+		}
+		// 很像標記的寫法前面是偶數個反斜線：照樣拒絕。
+		expect(textRefIssues(`\\\\{{REF:${id}}}`, '/s')).toHaveLength(1)
+		// 這些不像標記：照樣只是文字。
+		for (const text of [`{ref:${id}}`, `{{refs:${id}}}`, `{{ref-${id}}}`, `{{re:${id}}}`, 'reference: {{ x }}']) expect(textRefIssues(text, '/s'), text).toEqual([])
+	})
+
+	it('refuses more than 100 different references in one statement, and counts repeats once (MAX_TEXT_REFS)', () => {
+		const ids = Array.from({ length: MAX_TEXT_REFS + 1 }, () => newId())
+		const marked = (list: readonly string[]) => list.map(item => `{{ref:${item}}}`).join(' ')
+		expect(textRefIssues(marked(ids.slice(0, MAX_TEXT_REFS)), '/s')).toEqual([])
+		expect(textRefIssues(marked([...ids.slice(0, MAX_TEXT_REFS), ...ids.slice(0, MAX_TEXT_REFS)]), '/s')).toEqual([])
+		expect(textRefIssues(marked(ids), '/rules/0/statement')).toEqual([expect.objectContaining({ code: 'semantic.too_many_text_refs', path: '/rules/0/statement' })])
+		expect(textRefCount(`${marked(ids.slice(0, 3))} {{ref:tmp:a}} {{ref:tmp:a}} {{ref:${ids[0]}}}`)).toBe(4)
 	})
 
 	it('replaces only the tmp: aliases it can resolve and leaves everything else as written', () => {
@@ -93,6 +123,15 @@ describe('{{ref:<ID>}} in statements (21 §2, D243, D250)', () => {
 		expect(statementLabel('字'.repeat(81))).toBe(`${'字'.repeat(80)}…`)
 		expect(statementLabel('字'.repeat(80))).toBe('字'.repeat(80))
 		expect(statementLabel('😀'.repeat(81))).toBe(`${'😀'.repeat(80)}…`)
+		// 以字素叢集計算，不切開一個家庭 emoji（ZWJ 序列）或帶附加符號的字。
+		const family = String.fromCodePoint(0x1F468, 0x200D, 0x1F469, 0x200D, 0x1F467)
+		expect(statementLabel(family.repeat(81))).toBe(`${family.repeat(80)}…`)
+		const accented = `e${String.fromCharCode(0x0301)}`
+		expect(statementLabel(accented.repeat(81))).toBe(`${accented.repeat(80)}…`)
+		// 截斷點落在標記中間時，改在標記前面截斷，不留下半個標記；跳脫的寫法連同反斜線一起。
+		expect(statementLabel(`${'字'.repeat(75)}{{ref:${id}}}`)).toBe(`${'字'.repeat(75)}…`)
+		expect(statementLabel(`${'字'.repeat(75)} \\{{ref:${'x'.repeat(10)}`)).toBe(`${'字'.repeat(75)}…`)
+		expect(statementLabel(`${'字'.repeat(70)}{{ref:${id}}}${'字'.repeat(20)}`)).toBe(`${'字'.repeat(70)}…`)
 	})
 
 	it('refuses a malformed marker in a Rule or Clause statement, and parses no other field (11 §2, 21 §2)', () => {

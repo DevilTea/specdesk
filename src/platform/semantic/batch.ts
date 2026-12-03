@@ -20,7 +20,7 @@ import {
 	type SemanticResourceKind,
 	type SemanticStoredKind,
 } from './schema'
-import { replaceTextRefAliases } from './text-refs'
+import { replaceTextRefAliases, textRefCount } from './text-refs'
 
 /**
  * 語意節點的批次寫入（P1-03；24 §1「語意節點的批次寫入工具」，D67、D250；11 §2「內嵌節點的 ID 和刪除」，D134、D252、D165）。
@@ -55,8 +55,8 @@ import { replaceTextRefAliases } from './text-refs'
  * - **重複的內嵌節點 ID**（D255：兩個檔案有同一個 ID，例如兩個變更集各自搬了同一條 Rule）：直接操作這個 ID 時要用 `owner` 指定
  *   是哪一份，沒有指定時拒絕（`semantic.ambiguous_node`）。`delete` 一份、而別的檔案還有沒刪除的一份時，直接從這個檔案拿掉，
  *   不留刪除標記；最後一份照 D252 軟刪除。兩個檔案在重複的狀態下都照樣寫得進去（只拒絕這次新加的重複，`collections.ts`）。
- * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標、
- *   {@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份 Lifecycle，
+ * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標（包括範例資料的引用和
+ *   statement 裡不同的 `{{ref:…}}`）、{@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份 Lifecycle，
  *   `expectedRevisions` 最多是操作數的兩倍再加 100；單一關係最多 1000 個目標，一個 Feature、Contract 最多 1000 個內嵌節點
  *   （`schema.ts`）。
  *
@@ -189,7 +189,7 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 		throw invalid(`A batch has 1 to ${MAX_SEMANTIC_BATCH_OPERATIONS} operations.`, [{ code: 'semantic.batch_size', path: '/operations', message: `A batch has 1 to ${MAX_SEMANTIC_BATCH_OPERATIONS} operations; split larger work into several batches.` }])
 	const targets = countTargets(input.operations)
 	if (targets > MAX_SEMANTIC_BATCH_TARGETS)
-		throw invalid('The batch names too many relation targets and example data references.', [{ code: 'semantic.batch_too_large', path: '/operations', message: `The batch names ${targets} relation targets and example data references; a batch has at most ${MAX_SEMANTIC_BATCH_TARGETS}. Split it into several batches.` }])
+		throw invalid('The batch names too many relation targets, example data references and statement references.', [{ code: 'semantic.batch_too_large', path: '/operations', message: `The batch names ${targets} relation targets, example data references and statement references ({{ref:…}}); a batch has at most ${MAX_SEMANTIC_BATCH_TARGETS}. Split it into several batches.` }])
 	const revisionKeys = Object.keys(input.expectedRevisions ?? {}).length
 	const maxRevisions = maxExpectedRevisions(input.operations.length)
 	if (revisionKeys > maxRevisions)
@@ -223,9 +223,12 @@ function countTargets(operations: readonly SemanticOperation[]): number {
 		if (operation.op !== 'create' && operation.op !== 'update') continue
 		for (const key of RELATION_KEYS) total += length(operation.data[key])
 		total += length(operation.data[SCENARIO_FIXTURES_FIELD])
+		// statement 裡不同的 `{{ref:…}}`（P1-05，`text-refs.ts`）。
+		const refs = (value: unknown) => typeof value === 'string' ? textRefCount(value) : 0
+		total += refs(operation.data.statement)
 		for (const key of EMBEDDED_KEYS) {
 			const list = operation.data[key]
-			for (const item of Array.isArray(list) ? list : []) if (isRecord(item)) total += length(item.constrains)
+			for (const item of Array.isArray(list) ? list : []) if (isRecord(item)) total += length(item.constrains) + refs(item.statement)
 		}
 	}
 	return total
@@ -300,13 +303,16 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 	}
 	const refs = (value: unknown, path: string, undefinedMessage?: (alias: unknown) => string): unknown => Array.isArray(value) ? value.map((item, index) => ref(item, `${path}/${index}`, undefinedMessage?.(item))) : value
 	// Rule、Clause 的 statement 裡的 `{{ref:tmp:…}}`（P1-05，24 §1 列出的寫內部 ID 的位置之一，`text-refs.ts`）。
-	// 沒有定義的代號照 `ref` 記下錯誤、整批拒絕。
-	const statement = (value: unknown, path: string): unknown => typeof value === 'string'
-		? replaceTextRefAliases(value, (alias) => {
-				ref(alias, path)
-				return aliases.get(alias)
-			})
-		: value
+	// 沒有定義的代號照 `ref` 記下錯誤、整批拒絕；同一段 statement 裡重複的同一個代號只報一次。
+	const statement = (value: unknown, path: string): unknown => {
+		if (typeof value !== 'string') return value
+		const reported = new Set<string>()
+		return replaceTextRefAliases(value, (alias) => {
+			if (!reported.has(alias)) ref(alias, path)
+			reported.add(alias)
+			return aliases.get(alias)
+		})
+	}
 	// 決策表條件引用 Lifecycle 的 `lifecycleId`（P1-20、11 §8；24 §1 列出的寫內部 ID 的位置之一）。
 	const table = (value: unknown, path: string): unknown => {
 		if (!isRecord(value) || !Array.isArray(value.conditions)) return value
