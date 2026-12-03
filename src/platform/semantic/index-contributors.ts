@@ -1,0 +1,81 @@
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { isRecord, jsonPointer } from '../../domain/validation'
+import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
+import { SEMANTIC_DIRECTORIES } from './collections'
+import { validateDecisionTable, type DecisionTable } from './decision-table'
+import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel } from './decision-table-check'
+import { EMBEDDED_FIELDS, embeddedNodes, relationFields, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+
+/**
+ * 語意節點的四個集合怎麼進衍生索引（P1-04；`src/platform/derived-index/index.ts`）：
+ *
+ * - **節點**：資源本身，加上 Feature 的 Rule、Contract 的 Clause（包括已軟刪除的，D252）。
+ * - **關聯**（21 §3）：Story 的 `motivates`、Scenario 的 `demonstrates`、Contract 和 Clause 的 `constrains`，允許的目標種類照
+ *   `schema.ts` 的 `RELATION_TARGET_KINDS`（11 §2）。Clause 的 `constrains` 的來源是那個 Clause。
+ * - **結構性引用**（21 §2）：Rule、Clause 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）。Lifecycle 本身、member 和狀態
+ *   名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），驗證不另外報目標不存在。
+ * - **schema**：`validateSemanticData`（寫入時的同一份檢查），只有繞過服務的檔案才會有；內容不合法時節點和引用照樣盡量取出，
+ *   引用只收 UUIDv7 的目標（不合法的 ID 已經在 schema 診斷裡）。
+ * - **檢查**：決策表的檢查器（`decision-table-check.ts`），等級對應 D110、D241：`missing_target` → error，`deleted_target` →
+ *   warning，`advisory` → advisory；已軟刪除的 Rule、Clause 只留 D110 的兩種（建議性診斷和讀取一樣排除已刪除的節點，D252）。
+ *   表格本身不合法的已經在 schema 診斷裡，不重複分析。
+ *
+ * **接下來要接上的地方**：P1-05 的 `{{ref:<ID>}}`（statement → Rule、Clause）、P1-18 的 `anchors`（→ Lifecycle，兩層解析）、
+ * P1-21 的 `eventPath`（Scenario → Lifecycle）、`derivedFrom`（→ 主題，P1-09）都在 {@link extract} 多取出一種引用；Lifecycle
+ * 的 domain 由 P1-17 透過 `ValidationContext.lifecycles` 提供。
+ */
+
+const LEVELS: Readonly<Record<DecisionTableFindingLevel, ValidationLevel>> = Object.freeze({ invalid: 'error', missing_target: 'error', deleted_target: 'warning', advisory: 'advisory' })
+
+function extract(kind: SemanticResourceKind, resource: IndexedResource): ContributedResource {
+	const data = resource.data
+	const diagnostics = validateSemanticData(kind, resource.id, data)
+	const field = EMBEDDED_FIELDS[kind]
+	const list = field && Array.isArray(data[field]) ? data[field] as unknown[] : []
+	const nodes = embeddedNodes(kind, data).filter(node => isUuidV7(node.id)).map(node => ({ id: node.id, kind: node.kind, deleted: node.deleted, pointer: `/${field}/${list.findIndex(item => isRecord(item) && item.id === node.id)}` }))
+	const references: ContributedResource['references'][number][] = []
+	for (const relation of relationFields(kind, data)) {
+		const source = relation.node === '' || !isUuidV7(relation.node) ? resource.id : relation.node
+		for (const [index, target] of relation.targets.entries()) {
+			if (isUuidV7(target)) references.push({ source, path: jsonPointer(relation.path, index), relation: relation.relation, category: 'relation', target, allowed: relation.allowed })
+		}
+	}
+	for (const [position, item] of list.entries()) {
+		if (!isRecord(item) || !isRecord(item.decisionTable) || !Array.isArray(item.decisionTable.conditions)) continue
+		const source = isUuidV7(item.id) ? item.id : resource.id
+		for (const [index, condition] of item.decisionTable.conditions.entries()) {
+			if (isRecord(condition) && isUuidV7(condition.lifecycleId))
+				references.push({ source, path: `/${field}/${position}/decisionTable/conditions/${index}/lifecycleId`, relation: 'decisionTable.lifecycle', category: 'structural', target: condition.lifecycleId, resolvedBy: 'contributor' })
+		}
+	}
+	return { diagnostics, nodes, references }
+}
+
+async function check(kind: SemanticResourceKind, resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]> {
+	const field = EMBEDDED_FIELDS[kind]
+	if (!field || !Array.isArray(resource.data[field])) return []
+	const lifecycles = context.lifecycles?.(index) ?? NO_LIFECYCLES
+	const found: ValidationDiagnostic[] = []
+	for (const [position, item] of (resource.data[field] as unknown[]).entries()) {
+		if (!isRecord(item) || !Object.hasOwn(item, 'decisionTable')) continue
+		const at = `/${field}/${position}/decisionTable`
+		// 表格本身不合法的已經在 schema 診斷裡（`validateSemanticData`）。
+		if (validateDecisionTable(item.decisionTable, at).length > 0) continue
+		const deleted = item.deleted === true || resource.deleted
+		const checked = await checkDecisionTable(item.decisionTable as DecisionTable, lifecycles, at)
+		for (const finding of checked.findings) {
+			if (deleted && finding.level === 'advisory') continue
+			const { level, ...diagnostic } = finding
+			found.push({ ...diagnostic, level: LEVELS[level], file: resource.file, ...(typeof item.id === 'string' ? { node: item.id } : {}) })
+		}
+	}
+	return found
+}
+
+/** 語意節點的四個集合（`story`、`feature`、`contract`、`scenario`）。 */
+export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map(kind => Object.freeze({
+	kind,
+	directory: SEMANTIC_DIRECTORIES[kind],
+	extract: (resource: IndexedResource) => extract(kind, resource),
+	...(EMBEDDED_FIELDS[kind] ? { check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => check(kind, resource, index, context) } : {}),
+})))

@@ -450,6 +450,7 @@
     },
     "asset": {
       "content_mismatch": "The Asset content does not match its recorded size and digest.",
+      "content_missing": "The Asset has no content file.",
       "deleted": "This Asset is deleted. Restore it first.",
       "empty": "The Asset content is empty.",
       "invalid_base64": "The content must be standard base64.",
@@ -458,6 +459,7 @@
       "invalid_name": "The Asset name must be one line of 1 to 200 characters.",
       "invalid_size": "The recorded size of the Asset is not valid.",
       "media_type_mismatch": "The file content does not match its declared media type.",
+      "metadata_missing": "The Asset has no metadata file.",
       "not_deleted": "This Asset is not deleted.",
       "not_found": "This Asset does not exist in the change set.",
       "revision_conflict": "This Asset changed since you read it. Reload and try again.",
@@ -539,6 +541,14 @@
       "state_missing": "The decision table uses a state the Lifecycle does not have.",
       "check_incomplete": "The decision table has too many combinations to check.",
       "more_findings": "There are more findings of this kind than are listed."
+    },
+    "validation": {
+      "unreadable_resource": "A Workspace file cannot be read; it was changed outside specdesk.",
+      "duplicate_id": "The same internal ID is in two places. Remove one copy.",
+      "target_missing": "The reference names a target that does not exist. Fix or remove it before merging.",
+      "target_kind": "The reference names a target of a kind this relation does not allow.",
+      "target_deleted": "The reference names a deleted target.",
+      "embedded_node_vanished": "A Rule or Clause on the target branch is missing from the result of the merge."
     }
   },
   "diagnosticFallback": {
@@ -571,7 +581,8 @@
     "asset": "The Asset could not be changed.",
     "semantic": "There is a problem with the semantic spec content.",
     "gherkin": "The Gherkin export could not run.",
-    "decision_table": "There is a problem with a decision table."
+    "decision_table": "There is a problem with a decision table.",
+    "validation": "Validation found a problem."
   },
   "projects": {
     "title": "Projects",

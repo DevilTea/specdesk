@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
-import type { FileNativePersistence } from '../src/persistence/file-native'
+import { resourceJsonBytes, type FileNativePersistence } from '../src/persistence/file-native'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
@@ -604,6 +604,34 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const commit = (merged as Extract<typeof merged, { kind: 'merged' }>).commit
 		expect(git(h.remote.path, 'show', `${commit}:.specdesk/access-presets.json`)).toBe('{ "presets": 5 }\n')
 		expect(JSON.parse(git(h.remote.path, 'show', `${commit}:.specdesk/workspace.json`))).toMatchObject({ modules: ['api'] })
+	}, GIT_HEAVY_MS)
+
+	// P1-04（22 §3「分支合併」那一欄、D110、D58）：分支合併的結果也要通過衍生索引的驗證。目的分支上有人直接 push 了指向不存在目標的
+	// Scenario：分支合併被擋；修正成指向已軟刪除的 Feature 之後照常 merge，回應帶警告。
+	it('blocks a branch merge whose result references a missing target, and only warns about a soft-deleted one (P1-04; 22 §3, D110, D58)', async () => {
+		const h = await harness()
+		const scenarioId = generateUuidV7()
+		const featureId = generateUuidV7()
+		const missing = generateUuidV7()
+		const scenario = (target: string) => resourceJsonBytes({ id: scenarioId, title: '送出', steps: [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到結果' }], demonstrates: [target] })
+		pushTo(h.remote, 'main', (workTree) => {
+			mkdirSync(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })
+			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
+			writeFileSync(join(workTree, `.specdesk/semantic/scenarios/${scenarioId}.json`), scenario(missing))
+			writeFileSync(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, deleted: true, title: '舊的', summary: '已刪除', rules: [] }))
+		}, 'a dangling reference pushed outside specdesk')
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		const before = remoteHead(h.remote, 'main')
+		const refused = await refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)) as BranchMergeError
+		expect(refused.code).toBe('branch_merge.restrictions')
+		expect(refused.diagnostics).toEqual([
+			expect.objectContaining({ code: 'branch_merge.invalid_result', path: '/' }),
+			expect.objectContaining({ code: 'validation.target_missing', level: 'error', file: `semantic/scenarios/${scenarioId}.json`, target: missing }),
+		])
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+		pushTo(h.remote, 'main', workTree => writeFileSync(join(workTree, `.specdesk/semantic/scenarios/${scenarioId}.json`), scenario(featureId)), 'point it at a deleted Feature')
+		const merged = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)
+		expect(merged).toMatchObject({ kind: 'merged', recovered: false, warnings: [{ code: 'validation.target_deleted', level: 'warning', target: featureId }] })
 	}, GIT_HEAVY_MS)
 
 	it('refuses to merge a merge change set whose source the target already contains (nothing left to merge)', async () => {

@@ -58,6 +58,8 @@ import {
 } from '../../platform/git/change-sets'
 import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeBases, planResourceMerge, withWholeAssets } from '../../platform/git/branch-merge'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../../platform/derived-index/index'
+import { engineSnapshot } from '../../platform/derived-index/snapshot'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
 import { localPathState } from '../../platform/git/operations'
@@ -280,6 +282,8 @@ export type ChangeSetReader = Readonly<{
 	 * 不會讓兩次讀取看到不一樣的版本（P1-03 的大綱、搜尋、用 ID 找節點）。`run` 裡不能再用外面的 `collection()`。
 	 */
 	snapshot<T>(run: (source: Pick<ChangeSetReader, 'collection'>) => Promise<T>): Promise<T>
+	/** 變更集內容的衍生索引（P1-04），在一把共用鎖裡讀完整個 Workspace。 */
+	derivedIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex>
 }>
 
 function readerOf(engine: FileNativePersistence): ChangeSetReader {
@@ -300,6 +304,10 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 					return Object.freeze({ read: (id: string) => collection.readUnlocked(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.listUnlocked(options), ids: () => collection.idsUnlocked() })
 				},
 			}))
+		}),
+		derivedIndex: (config: WorkspaceIndexConfig) => engine.withReadLock(async () => {
+			await engine.assertWritableUnlocked()
+			return buildDerivedIndex(engineSnapshot(engine), config)
 		}),
 	})
 }

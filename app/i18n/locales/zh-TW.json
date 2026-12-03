@@ -450,6 +450,7 @@
     },
     "asset": {
       "content_mismatch": "Asset 的內容和記錄的大小、雜湊值不符。",
+      "content_missing": "Asset 少了內容檔案。",
       "deleted": "這個 Asset 已刪除，請先復原。",
       "empty": "Asset 的內容是空的。",
       "invalid_base64": "內容的編碼格式不正確。",
@@ -458,6 +459,7 @@
       "invalid_name": "Asset 名稱必須是一行，1 到 200 個字元。",
       "invalid_size": "Asset 記錄的大小無效。",
       "media_type_mismatch": "檔案內容和宣告的媒體類型不符。",
+      "metadata_missing": "Asset 少了中繼資料檔案。",
       "not_deleted": "這個 Asset 沒有被刪除。",
       "not_found": "變更集裡沒有這個 Asset。",
       "revision_conflict": "這個 Asset 在你讀取之後改過了，請重新載入再試一次。",
@@ -539,6 +541,14 @@
       "state_missing": "決策表用了 Lifecycle 裡沒有的狀態。",
       "check_incomplete": "決策表的組合太多，沒有完成檢查。",
       "more_findings": "同一種問題還有更多筆沒有列出。"
+    },
+    "validation": {
+      "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
+      "duplicate_id": "同一個內部 ID 出現在兩個地方，請拿掉其中一份。",
+      "target_missing": "引用的目標不存在，merge 前要修正或拿掉這個引用。",
+      "target_kind": "引用的目標種類不在這個關係允許的範圍裡。",
+      "target_deleted": "引用的目標已經刪除。",
+      "embedded_node_vanished": "目標分支上的內嵌節點在 merge 的結果裡不見了。"
     }
   },
   "diagnosticFallback": {
@@ -571,7 +581,8 @@
     "asset": "無法變更這個 Asset。",
     "semantic": "語意 Spec 的內容有問題。",
     "gherkin": "無法匯出 Gherkin。",
-    "decision_table": "決策表有問題。"
+    "decision_table": "決策表有問題。",
+    "validation": "驗證發現問題。"
   },
   "projects": {
     "title": "專案",

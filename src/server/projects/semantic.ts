@@ -14,6 +14,7 @@ import {
 import { isSemanticResourceKind } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
+import { createWorkspaceValidationService, type WorkspaceValidationReport } from './workspace-validation'
 
 /**
  * 語意節點的服務（P1-03；24 §1、D9、D67、D223、D230）：批次寫入和聚焦的讀取，都在一個變更集裡。
@@ -23,6 +24,8 @@ import type { ChangeSetService, ChangeSetView } from './change-sets'
  *   （`content.write`）、作者紀錄、寫入序號和備份都照變更集的規則；整批失敗時 worktree 還原，什麼都不留下。
  * - 變更集服務交出衝突中的資源，批次寫入照 D230 要求它們帶目標版本的 revision（`batch.ts`）。
  * - **讀取**：所有成員都能讀（D122）；在變更集的唯讀檢視上讀，MCP 和 Workbench 的 HTTP 讀取（`semantic-http.ts`）共用。
+ * - **驗證**（P1-04；24 §1 的 `validate`）：變更集內容的衍生索引驗證（`workspace-validation.ts`），包括 Asset 的一致性；每一筆帶等級，
+ *   `error` 會擋 merge（D110），`warning` 只警告（D58），`advisory` 不擋（D241）。
  */
 
 export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
@@ -38,6 +41,7 @@ export type SemanticService = Readonly<{
 	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: Readonly<{ includeDeletedNodes?: boolean }>): Promise<SemanticNodeView>
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
+	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
 }>
 
 export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService }>): SemanticService {
@@ -67,5 +71,6 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
 		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
 		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
+		validate: createWorkspaceValidationService({ changeSets: options.changeSets }).validate,
 	})
 }

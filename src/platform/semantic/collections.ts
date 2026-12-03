@@ -53,8 +53,10 @@ function summary(diagnostics: readonly Readonly<{ code: string; path: string }>[
 }
 
 /**
- * 同一個 Workspace 裡、正在寫的這個檔案以外的資源和內嵌節點（包括已軟刪除的）。第 1 階段還沒有衍生索引（P1-04），內嵌節點
- * 要掃過所有 Feature 和 Contract，一次寫入最多掃一次。讀不懂的檔案（繞過服務的修改）不擋這次寫入：集合裡有那個檔名就算那個
+ * 同一個 Workspace 裡、正在寫的這個檔案以外的資源和內嵌節點（包括已軟刪除的）。內嵌節點要掃過所有 Feature 和 Contract，一次寫入
+ * 最多掃一次（批次寫入的整批共用一份讀取，`file-native.ts` 的 `lookupUnlocked`）。這裡不用衍生索引（P1-04，
+ * `src/platform/derived-index/`）：寫入時看的是「整批寫入之後」的狀態（同一批還沒寫進磁碟的內容），衍生索引從一個已經寫好的
+ * Workspace 建出來，不是增量的；要換成索引得先讓它疊上這一批的內容，留到有需要時再做。讀不懂的檔案（繞過服務的修改）不擋這次寫入：集合裡有那個檔名就算那個
  * 種類；讀不懂的 Feature、Contract 略過，它的內嵌節點當成不存在，由 validate 標出（D110）。
  */
 class WorkspaceIndex {

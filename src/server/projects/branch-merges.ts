@@ -20,6 +20,10 @@ import { holdsConnectionStamp, normalizeBranchName, RepositoryError, type Projec
 import type { BackupSigner } from '../../platform/secret-key'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import type { ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
+import { validateMergeResult } from '../../platform/derived-index/merge-check'
+import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
+import { workspaceValidationDiagnostics } from './workspace-validation'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
@@ -99,10 +103,13 @@ export type BranchMergeServiceOptions = Readonly<{
 	afterPush?: (commit: string) => Promise<void>
 	/** 測試用：建立長期分支的檢查之後、push 之前（例如讓別人先建立同名的分支）。 */
 	beforeCreatePush?: (branch: string) => Promise<void>
+	/** 衍生索引和 `validate` 的設定（P1-04）；預設是產品的設定（`src/product/workspace-index.ts`）。 */
+	workspaceIndex?: WorkspaceIndexConfig
 }>
 
 export type BranchMergeResult =
-	| Readonly<{ kind: 'merged'; commit: string; sourceCommit: string; recovered: boolean }>
+	/** `warnings`：merge 結果的驗證裡只警告的診斷（指向已軟刪除資源的引用，22 §3、D110；P1-04）；照遠端確認的（`recovered`）是空的。 */
+	| Readonly<{ kind: 'merged'; commit: string; sourceCommit: string; recovered: boolean; warnings: readonly ValidationDiagnostic[] }>
 	| Readonly<{ kind: 'change_set'; changeSet: ChangeSetView; externalCommits: readonly ExternalCommitFound[]; conflicts: readonly string[] }>
 
 /**
@@ -132,7 +139,7 @@ type Actor = Readonly<{ identity: TrailerIdentity; tokenType: 'agent' | 'persona
 type Plan = Readonly<{ base: string; head: string; source: string; mergeBase: string | null; conflicts: readonly string[]; externalCommits: readonly ExternalCommitFound[] }>
 
 type Attempt =
-	| Readonly<{ kind: 'merged'; commit: string; sourceCommit: string; recovered: boolean }>
+	| Readonly<{ kind: 'merged'; commit: string; sourceCommit: string; recovered: boolean; warnings: readonly ValidationDiagnostic[] }>
 	| Readonly<{ kind: 'open'; plan: Plan }>
 	| Readonly<{ kind: 'retry' }>
 
@@ -347,7 +354,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 				return repush(projectId, pending, who, attempt, repository)
 			}
 			if (settled === 'merged' && pending.sourceBranch === source && (request.expected === undefined || request.expected === pending.sourceCommit))
-				return { kind: 'merged', commit: pending.mergeCommit, sourceCommit: pending.sourceCommit, recovered: true }
+				return { kind: 'merged', commit: pending.mergeCommit, sourceCommit: pending.sourceCommit, recovered: true, warnings: [] }
 		}
 		if (attempt > MERGE_PUSH_ATTEMPTS)
 			throw new BranchMergeError('branch_merge.target_moving', `${target} kept moving while the branch merge was pushed (${MERGE_PUSH_ATTEMPTS} attempts), so nothing was merged; try again.`)
@@ -405,8 +412,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			return refuseRestrictions(projectId, request, [{ code: 'branch_merge.outside_conflict', path: '/', message: `Files outside the Workspace conflict between ${target} and ${source} (${outsideConflicts.slice(0, 5).join(', ')}); resolve them with the usual Git flow first (D220).` }], who)
 		if (computed.externalCommits.length > 0 || computed.plan.conflicts.length > 0)
 			return { kind: 'open', plan: { base: D, head: computed.head, source: S, mergeBase: bases[0] ?? null, conflicts: computed.plan.conflicts, externalCommits: computed.externalCommits } }
-		const invalid = await resultDiagnostics(projectId, computed.head)
-		if (invalid.length > 0) return refuseRestrictions(projectId, request, invalid, who)
+		const checked = await resultDiagnostics(projectId, computed.head, D, workspacePath)
+		if (checked.blocking.length > 0) return refuseRestrictions(projectId, request, checked.blocking, who)
 		// 遠端的連線在記下 commit 之前準備好：解析不了遠端或認證時什麼都不記。
 		await remoteOf(projectId, repository)
 		const commit = await local(projectId, async g => createMergeCommit(g, clone, {
@@ -416,7 +423,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			identity: repository.botIdentity ?? SERVICE_COMMIT_IDENTITY,
 		}))
 		const pending = await store.recordPending({ id: generateUuidV7(), projectId, sourceBranch: source, targetBranch: target, sourceCommit: S, baseCommit: D, mergeCommit: commit, mergedBy: who.identity.accountId })
-		return pushRecorded(projectId, pending, who, attempt, repository, false)
+		const pushed = await pushRecorded(projectId, pending, who, attempt, repository, false)
+		return pushed.kind === 'merged' ? { ...pushed, warnings: checked.warnings } : pushed
 	}
 
 	async function refuseRestrictions(projectId: string, request: Readonly<{ source: string; target: string }>, found: readonly Diagnostic[], who: Actor): Promise<never> {
@@ -424,15 +432,25 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		throw new BranchMergeError('branch_merge.restrictions', `The branch merge cannot run: ${found.map(item => item.message).join(' ')}`, { diagnostics: found })
 	}
 
-	/** merge 結果的驗證（22 §3「merge 之後的結果通過全部驗證」，第 0 階段生效的部分）：Workspace 設定。不屬於任何資源的檔案（例如 uiux 留下的 `access-presets.json`，D122）不驗證。 */
-	async function resultDiagnostics(projectId: string, commit: string): Promise<readonly Diagnostic[]> {
+	/**
+	 * merge 結果的驗證（22 §3「merge 之後的結果通過全部驗證」）：Workspace 設定，加上衍生索引的驗證（P1-04：schema、圖完整性、
+	 * 沒有目標不存在的引用，D110；目的分支 `base` 上的內嵌節點 ID 仍然存在，11 §2〔推得：D252、D255〕；Asset 的一致性，20 §8）。
+	 * 已軟刪除的目標只警告（`warnings`）。不屬於任何資源的檔案（例如 uiux 留下的 `access-presets.json`，D122）不驗證。
+	 */
+	async function resultDiagnostics(projectId: string, commit: string, base: string, workspacePath: string): Promise<Readonly<{ blocking: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[] }>> {
 		const found: Diagnostic[] = []
 		const read = await options.workspaceSettings().readAt(projectId, { commit })
 		if (read.state !== 'valid') {
 			const nested = 'diagnostics' in read ? read.diagnostics : []
 			found.push({ code: 'branch_merge.invalid_result', path: '/', message: `The Workspace settings in the result of the branch merge are not valid (${nested.slice(0, 3).map(item => `${item.code} ${item.path}`).join('; ') || read.state}).` }, ...nested)
 		}
-		return found
+		const clone = layoutOf(projectId).clone
+		const validation = await workspaceValidationDiagnostics({
+			code: 'branch_merge.invalid_result',
+			read: config => local(projectId, g => validateMergeResult(g, clone, { result: commit, base, workspacePath, config })),
+			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
+		})
+		return { blocking: [...found, ...validation.blocking], warnings: validation.warnings }
 	}
 
 	/** 結果不明之後再按：推同一個 commit（〔推得：D183〕）。本機找不到那個 commit 時推不出同一個 commit，回應結果不明。 */
@@ -464,7 +482,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 			await store.settle(projectId, pending.id, 'merged', 'branch_merge.merged', { ...details, recovered: repushed }, who.audit)
 			// merge commit 上驗證過的設定記成目的分支最後一份有效設定（23 §2〔推得：D225〕），不必等讀到最新 commit。
 			await options.workspaceSettings().recordLanded(projectId, target, pending.mergeCommit)
-			return { kind: 'merged', commit: pending.mergeCommit, sourceCommit: pending.sourceCommit, recovered: repushed }
+			return { kind: 'merged', commit: pending.mergeCommit, sourceCommit: pending.sourceCommit, recovered: repushed, warnings: [] }
 		}
 		const failure = pushed.failure
 		log.warn(`specdesk: pushing the branch merge ${pending.sourceBranch} → ${target} failed (${failure.failure}): ${failure.detail}`)
