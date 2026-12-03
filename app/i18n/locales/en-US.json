@@ -245,7 +245,15 @@
       "invalid_at": "A change set's settings can be read only as they are now or at its base."
     },
     "review": {
-      "message_body_empty": "Write a message first."
+      "message_body_empty": "Write a message first.",
+      "invalid_input": "The review request is not valid. Check the anchor, the version and the message.",
+      "not_found": "That review thread does not exist in this project.",
+      "anchor_not_found": "What the thread is about does not exist in that version.",
+      "version_not_found": "That version cannot be commented on: use an open change set or a long-lived branch.",
+      "version_unavailable": "That version cannot be read right now. Try again.",
+      "invalid_transition": "The thread cannot change that way in its current state.",
+      "agent_not_allowed": "Agents can only mark a thread ready. A person resolves or dismisses it.",
+      "blocking_not_allowed": "Only the person who opened the thread decides whether it blocks; threads opened by an Agent never block."
     },
     "reference": {
       "invalid_absolute_uri": "Use a full address, such as https://example.com/spec."
@@ -411,7 +419,8 @@
       "not_long_lived": "The target branch is not a long-lived branch, so change sets cannot be merged into it.",
       "source_merged": "The target branch already contains this merge change set's source; abandon it.",
       "outside_conflict": "Files outside the Workspace conflict between the two branches. Resolve them with the usual Git flow first.",
-      "content_lost": "This merge change set lost its content when the data directory was lost. Abandon it and run the branch merge again."
+      "content_lost": "This merge change set lost its content when the data directory was lost. Abandon it and run the branch merge again.",
+      "review_threads": "A blocking review thread of this change set is still open or ready. Resolve or dismiss it first."
     },
     "branch_merge": {
       "agent_token": "Agent tokens cannot run branch merges. Run it in the Workbench, or with a personal token through the API.",
