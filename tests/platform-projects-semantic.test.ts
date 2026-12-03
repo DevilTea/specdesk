@@ -451,6 +451,47 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(true)
 	})
 
+	// P1-18：Rule 的 `anchors` 在變更集裡用同一批的暫時代號引用 Lifecycle（24 §1）；不允許的種類 × 目標整批拒絕（11 §2）；寫入的回應
+	// 帶條件事件沒有 condition Rule 的建議性診斷（D241）；刪掉還被引用的名稱時寫入成功、merge 被擋（11 §7.3、D110，驗收）。
+	it('anchors Rules to a Lifecycle in a change set, refuses a disallowed kind × target, and blocks the merge once a referenced name is deleted (P1-18 acceptance; 11 §7.3, D110)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: 'anchors' }, pm)
+		const door = (states: Record<string, unknown>, events: Record<string, unknown>) => ({ subject: { title: '門', summary: '刷卡開門' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states }, events })
+		const full = door({ closed: { on: { open: 'checking' } }, checking: { on: { granted: 'opened', denied: 'closed' } }, opened: { on: { close: 'closed' } } }, { granted: { condition: true }, denied: { condition: true } })
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則', rules: [
+				{ statement: '刷卡成功才開門', alias: 'tmp:r', anchors: [{ lifecycleId: 'tmp:door', event: 'granted', kind: 'condition' }] },
+				{ statement: '只有住戶能關門', alias: 'tmp:p', anchors: [{ lifecycleId: 'tmp:door', event: 'close', kind: 'permission' }] },
+			] } },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: full },
+		] }, pm)
+		const lifecycleId = written.aliases['tmp:door']!
+		const featureId = written.aliases['tmp:f']!
+		// 寫到的 Lifecycle 的條件事件 denied 沒有 condition Rule：建議性診斷，不擋。
+		expect(written.validation.map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'lifecycle.condition_event_unanchored', '/events/denied/condition']])
+		expect(await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:r']!, pm)).toMatchObject({ node: { data: { anchors: [{ lifecycleId, event: 'granted', kind: 'condition' }] } } })
+
+		// condition 錨定在狀態上：寫入時整批拒絕。
+		const feature = await h.semantic.node(h.projectId, opened.id, featureId, pm)
+		const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'rule', owner: featureId, data: { statement: '刷卡失敗不開門', anchors: [{ lifecycleId, state: 'closed', kind: 'condition' }] } },
+		], expectedRevisions: { [featureId]: feature.resource.revision } }, pm))
+		expect(refused).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.anchor_kind_target', path: '/operations/0/data/anchors/0/state' })] })
+		const fixed = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'rule', owner: featureId, data: { statement: '刷卡失敗不開門', anchors: [{ lifecycleId, event: 'denied', kind: 'condition' }] } },
+		], expectedRevisions: { [featureId]: feature.resource.revision } }, pm)
+		expect(fixed.validation).toEqual([])
+		expect(await h.semantic.validate(h.projectId, opened.id, pm)).toMatchObject({ diagnostics: [], mergeBlocked: false })
+
+		// 改模型拿掉 close（外殼不用改）：寫入成功，validate 在錨定它的 Rule 上報「目標不存在」，擋 merge。
+		const lifecycleRevision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door({ closed: { on: { open: 'checking' } }, checking: { on: { granted: 'opened', denied: 'closed' } }, opened: { type: 'final' } }, { granted: { condition: true }, denied: { condition: true } }) }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
+		const report = await h.semantic.validate(h.projectId, opened.id, pm)
+		expect(report.diagnostics.map(item => [item.level, item.code, item.file, item.path])).toEqual([['error', 'anchor.event_missing', `semantic/features/${featureId}.json`, '/rules/1/anchors/0/event']])
+		expect(report.mergeBlocked).toBe(true)
+	})
+
 	it('lists the unreadable files it skipped in the diagnostics of a successful read by ID (P1-03)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')

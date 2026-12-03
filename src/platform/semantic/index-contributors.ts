@@ -3,6 +3,7 @@ import { isRecord, jsonPointer } from '../../domain/validation'
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
+import { anchorFindingsIn, ANCHOR_RELATION, conditionEventFindings } from './anchors'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
@@ -24,6 +25,9 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  * - **結構性引用**（21 §2）：Rule、Clause 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
  *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身、member、狀態和事件名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
  *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
+ * - **錨點**（P1-18，`anchors.ts`）：Rule、Clause 的 `anchors` → Lifecycle（`anchors.lifecycle`，結構性引用），兩層解析和 D257 的降級
+ *   在 Feature、Contract 的檢查裡；Lifecycle 的檢查列出沒有 condition Rule 的條件事件（D232，建議性診斷），它要讀引用它的 Rule、
+ *   Clause，所以 Lifecycle 的 contributor 標 `checksReferrers`。
  * - **`eventPath` 的重放**（P1-21，`event-path.ts`）：D110 的診斷加上重放走不通、沒有完成的建議性診斷；重放成功的 Scenario 在
  *   {@link checkedScenarioCells} 給出「經過檢查」的格子。
  * - **schema**：`validateSemanticData`（寫入時的同一份檢查），只有繞過服務的檔案才會有；內容不合法時節點和引用照樣盡量取出，
@@ -66,6 +70,15 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 				references.push({ source, path: `/${field}/${position}/decisionTable/conditions/${index}/lifecycleId`, relation: 'decisionTable.lifecycle', category: 'structural', target: condition.lifecycleId, resolvedBy: 'contributor' })
 		}
 	}
+	// Rule、Clause 的 `anchors` → Lifecycle（P1-18，21 §2）：Lifecycle 本身和事件、狀態名稱的兩層解析在 `anchors.ts` 的 `anchorFindingsIn`。
+	for (const [position, item] of list.entries()) {
+		if (!isRecord(item) || !Array.isArray(item.anchors)) continue
+		const source = isUuidV7(item.id) ? item.id : resource.id
+		for (const [index, anchor] of item.anchors.entries()) {
+			if (isRecord(anchor) && isUuidV7(anchor.lifecycleId))
+				references.push({ source, path: `/${field}/${position}/anchors/${index}/lifecycleId`, relation: ANCHOR_RELATION, category: 'structural', target: anchor.lifecycleId, resolvedBy: 'contributor' })
+		}
+	}
 	// Scenario 引用的範例資料（P1-08，D91）：結構性引用（21 §2），目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
 	if (kind === 'scenario') {
 		for (const [index, target] of scenarioFixtureRefs(data).entries()) {
@@ -95,6 +108,8 @@ async function check(kind: SemanticResourceKind, resource: IndexedResource, inde
 			found.push({ ...diagnostic, level: mapped, file: resource.file, ...(typeof item.id === 'string' ? { node: item.id } : {}) })
 		}
 	}
+	// 錨點的兩層解析（P1-18，`anchors.ts`；D110、D257）。
+	found.push(...anchorFindingsIn(resource, field, index))
 	return found
 }
 
@@ -163,7 +178,7 @@ export function checkedScenarioCells(index: DerivedIndex): readonly CheckedScena
 /**
  * Lifecycle 的集合（P1-17，`semantic/lifecycles/<id>.json`）：資源本身是節點，目前沒有往外的引用。schema 是寫入時的同一份檢查
  * （`validateLifecycleData` 和 merifold `define()` 的 error，`lifecycle-check.ts`），只有繞過服務的檔案才會有；超過檢查預算的
- * `define()` 和 assertion 是建議性的結果，不在這裡（D241）。
+ * `define()` 和 assertion 是建議性的結果，不在這裡（D241）。檢查列出沒有 condition Rule 的條件事件（P1-18，`anchors.ts`）。
  */
 export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	kind: LIFECYCLE_RESOURCE_KIND,
@@ -172,6 +187,9 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 		const local = validateLifecycleData(resource.data)
 		return { diagnostics: local.length > 0 ? local : lifecycleModelRefusals(resource.data.model), nodes: [], references: [] }
 	},
+	// 條件事件沒有 condition Rule（P1-18，11 §7.3、§7.4，D232、D241）：要看錨定它的 Rule、Clause。
+	checksReferrers: true,
+	check: async (resource: IndexedResource, index: DerivedIndex) => conditionEventFindings(resource, index),
 })
 
 /** 衍生索引裡的資源當成讀取的來源（只讀得到讀得懂的資源；`revision` 不需要，留空）。 */
