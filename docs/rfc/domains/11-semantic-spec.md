@@ -124,7 +124,7 @@
 | `subject` | 主體的 title、summary |
 | `model` | merifold 的 Config（單一 FSM 或合成），照 merifold 的格式原樣存放 |
 | `events` | 每個公開事件的 title（Gherkin 用語）、發動者（`user`、`service`、`environment`）、是否條件事件 |
-| `states` | 每個狀態的敘述、是否過渡步驟（會停留的狀態和中途步驟分開）；合成用 `<member>=<state>` 當 key，單一 FSM 直接用狀態名稱 |
+| `states` | 每個狀態的敘述、是否過渡步驟（會停留的狀態和中途步驟分開）；合成用 `<member>=<state>` 當 key（巢狀合成用以 `.` 連接的 member 路徑，例如 `outer.inner=state`〔共識：D256〕），單一 FSM 直接用狀態名稱 |
 | `fold` | 抽象檢視的設定：投影到哪個 member、哪些細狀態併進哪個粗狀態 |
 | `notes` | 和其他語意節點一樣不屬於規格（D69） |
 
@@ -132,6 +132,7 @@
 - **撰寫格式**〔共識：D243〕：第 1 階段直接寫 merifold 的合成加上上表的外殼。有 guard 寫法、再編譯成 merifold Config 的撰寫格式，等重寫完 specdesk 自己的規格再考慮。試作量到新增一條路徑要手改約 15 處（等價的文字版約 4 行），guard 寫法能減少其中一部分，代價是多一層編譯器和兩份格式。
 - **文字只放外殼**〔共識：D250〕：`model` 只放 merifold 解讀行為用的欄位。title、敘述、過渡步驟這類說明寫在外殼；`model` 裡出現這些欄位時拒絕寫入。這樣只改說明不會改到模型的 digest（[18](18-handoff.md) §2.1）。
 - **名稱**〔共識：D250〕：member、狀態、事件名稱是英文識別名稱（小寫開頭的 camelCase），屬於保留名稱（§7.6、[20](../cross-cutting/20-storage-identity.md) §3）；中文放在外殼的 title 和敘述。不重複的範圍分開算：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間，三者可以同名（試作的變更集模型就有同名的 member 和事件）。
+- **外殼和模型一致**〔推得：D250〕：外殼的 `events`、`states`、`fold` 寫了模型裡沒有的名稱時拒絕寫入（同一個資源本身的不一致，§2）；直接改模型拿掉名稱時，同一次寫入要一起改外殼。事件 title 和狀態敘述只能一行（衍生 Gherkin 的步驟用它們，§2、§7.5）。camelCase 的規則套用到所有事件名稱，包括 member 內部的事件。
 - **merifold 的格式改變**〔共識：D250〕：`model` 照 merifold 的格式原樣存放，所以 merifold 的 Config 格式改變（例如 0.1 到 0.2）就是 Workspace 的 schema 改變。第一次公開發佈之前照 D112 由 Agent 或一次性的腳本調整。
 - **檢查的預算**〔共識：D250〕：`define()`、`verifyAssertions` 和整合層檢查都帶上限（可達狀態數、時間），數值在實作時決定。模型本身有效、只是超過上限時，寫入照樣成功，產生「檢查沒有完成」的診斷，照 D241 處理。
 
@@ -140,7 +141,7 @@
 - Rule 和 Clause 可以錨定到 Lifecycle 的狀態或轉換〔共識：D231〕。
 - **寫法**〔共識：D250〕：Rule 和 Clause 上的 `anchors[]`，每一筆是 `{ lifecycleId, event, kind }` 或 `{ lifecycleId, state, kind }`。
   - `event` 只能是公開事件（合成的 `events` 裡的名稱；單一 FSM 的轉換事件），member 內部的事件不能錨定。「錨定在轉換上」就是 `event` 錨點。
-  - `state` 在合成裡寫成 `<member>=<state>`，單一 FSM 直接寫狀態名稱。
+  - `state` 在合成裡寫成 `<member>=<state>`（巢狀合成用 member 路徑，例如 `outer.inner=state`〔共識：D256〕），單一 FSM 直接寫狀態名稱。
   - 種類和允許的目標：
 
     | 種類 | 意思 | 目標 |
