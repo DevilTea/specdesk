@@ -24,7 +24,7 @@ import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
 import { validateMergeResult } from '../../platform/derived-index/merge-check'
 import type { ApprovalService } from './approvals'
-import { changeSetView, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
+import { changeSetView, closingCategories, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
@@ -481,7 +481,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			// 本機的遠端追蹤分支先跟上（有些 git 版本的 push 本來就會更新它）：之後不論在哪一步中斷，本機看到的目標分支都含有這個 merge。
 			await moveTrackingRef(projectId, record.targetBranch, base, commit)
 			await options.afterPush?.(id, commit)
-			const merged = await store.markMerged(projectId, id, { commit, recovered: context.repush, details: { ...context.details, attempt } }, merger.audit)
+			const merged = await store.markMerged(projectId, id, { commit, recovered: context.repush, details: { ...context.details, attempt }, categories: await closingCategories(options.changeSetService(), projectId, record) }, merger.audit)
 			return { kind: 'done', result: { changeSet: await viewOf(merged), commit, recovered: context.repush, warnings: context.warnings ?? [] }, target: record.targetBranch }
 		}
 		return refused(projectId, record, commit, base, pushed.failure, pushed.remote, { stamp, attempt, actor: merger.audit, repush: context.repush })
@@ -836,7 +836,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		const scanned = scans.get(queueKey(projectId, record.targetBranch))?.byChangeSet.get(record.id)
 		const mergedCommit = view.landed ? pending!.commit : scanned?.signed
 		if (mergedCommit !== undefined) {
-			const merged = await store.markMerged(projectId, record.id, { commit: mergedCommit, recovered: true }, { kind: 'system' })
+			const merged = await store.markMerged(projectId, record.id, { commit: mergedCommit, recovered: true, categories: await closingCategories(options.changeSetService(), projectId, record) }, { kind: 'system' })
 			log.info(`specdesk: change set ${record.id} of project ${projectId} was already merged into ${record.targetBranch} as ${mergedCommit}; it is marked as merged (23 §5, D216${record.state === 'abandoned' ? ', D219: it had been abandoned while the result was unknown' : ''}).`)
 			return { merged }
 		}

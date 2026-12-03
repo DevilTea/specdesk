@@ -1,15 +1,15 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics as log } from '../../logging/diagnostics'
 import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
-import { ASSET_WRITE_SCOPE, categoryOfResource } from '../../platform/change-sets/categories'
-import { UNKNOWN_CATEGORY, type ChangeSetStore } from '../../platform/change-sets/store'
+import { categoryOfResource } from '../../platform/change-sets/categories'
+import type { ChangeSetStore, ClosedCategories } from '../../platform/change-sets/store'
 import type { DerivedIndex, IndexedNode, WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { buildDerivedIndex } from '../../platform/derived-index/index'
 import { gitTreeSnapshot, SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { ChangeSetGitError, resolveCommit } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { pinDigestOf, type ImpactPolicy } from '../../platform/impact/semantic-diff'
-import { CONTENT_CATEGORIES, type ContentCategory } from '../../platform/projects/permissions'
+import { CONTENT_CATEGORIES } from '../../platform/projects/permissions'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
@@ -65,8 +65,8 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * - 定案之後不再改變，也不能再回覆（修改和撤回在等待時間內，P1-11，D75）。
  * 錨點所屬的分類（D167）：`{ node }` 是 `semantic`；`{ topicId }` 是 `topic`；`{ resourceId }` 是那種資源的分類，Asset 是任一內容
  * 分類（D154）；`{ changeSetId }` 是變更集改到的任一分類，改到 Asset 時任一內容分類也算（D167 的 Asset 規則〔推得〕），還沒改到
- * 任何資源時是 `changeset.merge`。已經 merge 或放棄的變更集照資料庫記的寫入分類（作者，D178）判斷：base 到 head 的 commit 可能已經
- * 不在（例如重新 clone 之後）；分類不明（從備份還原的 `*`）或沒有寫入時是 `changeset.merge`。
+ * 任何資源時是 `changeset.merge`。已經 merge 或放棄的變更集用關閉時記下的分類（`ChangeSetRecord.closedCategories`，和開啟中同一個
+ * 判斷，`closingCategories`）：base 到 head 的 commit 可能已經不在（例如重新 clone 之後）；沒有這份紀錄時是 `changeset.merge`。
  *
  * **阻擋性**（27 §3、D126）：人開的留言串預設是阻擋性，開的時候可以選「只是建議」（`blocking: false`）；之後由發起人本人改
  * （{@link ReviewService.setBlocking}，只在 `open`、`ready`）。Agent token 開的一律不是阻擋性（要求阻擋性時拒絕），也不能改。
@@ -493,6 +493,15 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 
 	const anyContentFinalize = (): string[] => CONTENT_CATEGORIES.map(category => `${category}.finalize`)
 
+	/** `{changeSetId}` 錨點的定案權限（D167）：開啟中和關閉之後都用這一個判斷，差別只在改到的分類從哪裡來。 */
+	function changeSetFinalizeKeys(touched: ClosedCategories): readonly string[] {
+		const keys = new Set(touched.categories.map(category => `${category}.finalize`))
+		// 改到 Asset：比照錨定在 Asset 上的規則（D167〔推得〕）。
+		if (touched.assets) for (const key of anyContentFinalize()) keys.add(key)
+		// 還沒改到任何資源：有「merge 變更集」權限的人（D167）。
+		return keys.size > 0 ? [...keys] : ['changeset.merge']
+	}
+
 	/** 能定案這個錨點的權限 key，有其中任何一個就可以（22 §1.1、27 §2、D167）；空的是沒有人能定案。 */
 	async function finalizeKeys(projectId: string, thread: ReviewThreadRecord): Promise<readonly string[]> {
 		switch (thread.anchorKind) {
@@ -505,29 +514,18 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				return category === undefined ? [] : [`${category}.finalize`]
 			}
 			case 'change_set': {
-				const store = await options.changeSets()
-				const record = await store.get(projectId, thread.anchorId)
+				const record = await (await options.changeSets()).get(projectId, thread.anchorId)
 				if (!record) return ['changeset.merge']
-				if (record.state !== 'open') {
-					// 已經 merge 或放棄的變更集：base 到 head 的 commit 可能已經不在（例如重新 clone 之後），改用資料庫記的寫入分類（作者，D178）。
-					// 還原時不知道分類的（`*`）照「不知道改到什麼」處理，和沒有寫入一樣看 `changeset.merge`（D167）。
-					const written = new Set((await store.authors(record.id)).map(author => author.category))
-					if (written.has(UNKNOWN_CATEGORY)) return ['changeset.merge']
-					const keys = new Set([...written].filter((category): category is ContentCategory => (CONTENT_CATEGORIES as readonly string[]).includes(category)).map(category => `${category}.finalize`))
-					if (written.has(ASSET_WRITE_SCOPE)) for (const key of anyContentFinalize()) keys.add(key)
-					return keys.size > 0 ? [...keys] : ['changeset.merge']
-				}
+				// 已經 merge 或放棄的變更集：base 到 head 的 commit 可能已經不在（例如重新 clone 之後），用關閉時記下的分類（同一個判斷，
+				// `closingCategories`）；沒有這份紀錄時看 `changeset.merge`。
+				if (record.state !== 'open') return record.closedCategories === null ? ['changeset.merge'] : changeSetFinalizeKeys(record.closedCategories)
 				let touched: Awaited<ReturnType<ChangeSetService['changedCategories']>>
 				try { touched = await options.changeSetService().changedCategories(projectId, record) }
 				catch (error) {
 					log.warn(`specdesk: reading what change set ${record.id} of project ${projectId} changes failed: ${error instanceof Error ? error.message : String(error)}`)
 					throw new ReviewError('review.version_unavailable', 'What this change set changes cannot be read right now, so who may finalize the thread is unknown; try again.')
 				}
-				const keys = new Set(touched.categories.map(category => `${category}.finalize`))
-				// 改到 Asset：比照錨定在 Asset 上的規則（D167〔推得〕）。
-				if (touched.assets === true) for (const key of anyContentFinalize()) keys.add(key)
-				// 還沒改到任何資源：有「merge 變更集」權限的人（D167）。
-				return keys.size > 0 ? [...keys] : ['changeset.merge']
+				return changeSetFinalizeKeys({ categories: touched.categories, assets: touched.assets === true })
 			}
 		}
 	}

@@ -506,6 +506,15 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 	},
 	{
 		version: 14,
+		name: 'change-set-closed-categories',
+		// 變更集關閉（merge、放棄）時記下它改到的分類（P1-10，D167）：關閉之後 base 到 head 的 commit 可能不在（例如重新 clone），錨定在
+		// `{changeSetId}` 上的留言串照這份紀錄判斷誰能定案。欄位的意思見 `schema.ts`。既有的關閉紀錄是 null（看 `changeset.merge`）。
+		up: async (db) => {
+			await db.schema.alterTable('change_sets').addColumn('closed_categories', 'text').execute()
+		},
+	},
+	{
+		version: 15,
 		name: 'review-mentions-inbox',
 		// mention 和收件匣（P1-12、27 §5、D150）：訊息 mention 的對象，和每個收到通知的帳號在收件匣裡的一列（mention 職責時在送出的當下
 		// 展開成擁有它的成員）。欄位的意思見 `schema.ts`。帳號和職責不設外鍵（紀錄要比成員關係和職責活得久，比照訊息的作者）。外鍵不設
