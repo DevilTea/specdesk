@@ -63,18 +63,23 @@ ImplementationContext
     enabled,                      # 可用事件表：每個可達狀態可以發生哪些事件、會到哪裡
     anchors: { [event|state]: ruleRef[] },   # 每個轉換、狀態錨定的 Rule 和種類
     derivedPaths[],               # 模型衍生的測試路徑，覆蓋方式同 11 §7.5
-    assertions,                   # verifyAssertions 的結果
-    diagnostics[]                 # 11 §7.4 整合層檢查的結果
-  }
+    assertions,                   # verifyAssertions 的結果；每個 assertion 標明必要或探索性（D265）
+    diagnostics[]                 # 11 §7.4 整合層檢查的結果，標明四種診斷的哪一種（D265）
+  }                               # 每一項分析結果都附上固定的假設說明（D263）
   ```
 
   決策表是 Rule、Clause 的內容，跟著 `items[]` 交付，附上檢查器的結果。
+- **假設說明**〔共識：D263〕：每一項 Lifecycle 分析結果都附上固定的假設說明：條件事件是環境的自由選擇；不含資料；不算次數，也沒有時間。
+- **證據的欄位**〔共識：D265〕：交接的每一項證據都帶種類（kind）、主張（claim）和假設（assumptions）；標示寫出實際檢查了什麼，不寫籠統的「經過檢查」（[11](11-semantic-spec.md) §6）。
+- **結構化內容是權威**〔共識：D261〕：交接寫明這條規則：Rule、Clause 有決策表或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[11](11-semantic-spec.md) §2）。
 - **衍生路徑和手寫 Scenario 的分工**：衍生路徑涵蓋順序和可達性；帶資料的例子仍然是手寫 Scenario，帶 `eventPath` 的會標明它對應的路徑。Developer Agent 用衍生路徑寫狀態轉換的測試，用手寫 Scenario 寫資料條件的測試。
-- **`readiness` 的核心檢查項目增加**（01 §3 的 G2 表已經補上 D241、D242 的部分）：
+- **`readiness` 的核心檢查項目增加**（01 §3 的 G2 表已經補上 D241、D242、D264、D265 的部分）：
   - 錨點、決策表條件、`eventPath` 的目標不存在或已軟刪除：照 D110 列為阻擋，和其他引用相同〔推得：D110、D241〕。
-  - 範圍內的 Lifecycle 有 `define()` 的 warning、條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷、「檢查沒有完成」，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋〔共識：D241〕。
-  - 「經過檢查」是另外的標示，不影響測試依據覆蓋（[11](11-semantic-spec.md) §6）。
-  - 測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」；錨定在狀態上的 invariant Rule，在那個狀態出現在衍生路徑上時也算（D248）；condition、data Rule 仍然要有 Scenario 或測試案例；預設不阻擋〔共識：D242〕。
+  - ~~範圍內的 Lifecycle 有 `define()` 的 warning、條件事件沒有 condition Rule（D232）、assertion FAIL、整合層 lint 的診斷、「檢查沒有完成」，或決策表有缺口、矛盾，或「狀態 × 操作」表有沒答案的格子：列進 `advisory`，不阻擋（D241）~~：2026-12-03 依 D265 改成下一條。
+  - 範圍內 Lifecycle 和決策表的診斷分成 [11](11-semantic-spec.md) §7.4 的四種，每一項標明種類〔共識：D265〕：已知矛盾（例如 unique 下的矛盾、必要 assertion 的 FAIL）列進 `blocking`，人已經用 Decision 豁免、而且節點內容沒有改變的除外；未完成和檢查沒有完成列進 `advisory`〔共識：D241、D265〕。
+  - 檢查標示寫出實際檢查了什麼，本身不影響測試依據覆蓋（[11](11-semantic-spec.md) §6）〔共識：D265〕。
+  - ~~測試依據覆蓋承認衍生路徑：錨定在轉換上的 permission、invariant Rule 可以由衍生路徑示範，顯示成「衍生」（D242、D248）~~：2026-12-03 依 D264 改成下一條。
+  - 測試依據覆蓋：每條 Rule、Clause 至少有一個被接受的驗證依據，回報依據的種類（Scenario、測試案例、通過檢查器的決策表、invariant 錨點、人在 review 接受的其他依據，見 [11](11-semantic-spec.md) §6）；permission Rule 的事件可達只顯示「事件可達」，不算覆蓋；預設不阻擋〔共識：D264〕。
 
 ## 3. 問題紀錄
 

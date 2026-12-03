@@ -8,6 +8,10 @@
 - **平台和專案**〔共識：D117〕：帳號屬於平台，成員關係和職責屬於專案。平台層見 [29 平台、帳號與登入](29-platform-accounts.md)。本章講專案內的權限和核准。
 - ~~**四個固定角色**〔#491 P2〕：`viewer`、`reviewer`、`editor`、`owner`~~：2026-11-20 改成可以自訂、可以同時擁有多個的職責（D122，見 §1.1）。
 - **編輯權分工**〔共識：2026-11-18〕：第一版和 uiux 一樣，人只透過留言給回饋；規格的撰寫只由 Agent 透過 MCP 進行。widget 程式碼例外：原本由 Agent 直接修改 `.uiux/kit/` 的原始碼，2026-11-19 改成在 specdesk 之外產製 Design System 套件、以單檔上傳（D30，見 [13 Design System](../domains/13-design-system.md)）；上傳可以由人在 Workbench 進行，也可以由 Agent 透過 MCP 進行。Asset 也是例外：人可以在 Workbench 上傳、替換、軟刪除 Asset〔共識：D251〕。
+- **D9 的兩個層次**〔共識：D269〕：第一版維持 D9，但分開記錄兩件事：
+  1. 所有寫入都經過服務。這是產品的必要條件：ID 配發、交易、寫入時的檢查、暫時代號、衍生索引和變更集都依賴它。
+  2. 規格撰寫只用 MCP 是第一版的範圍選擇，不是必要條件。為了匯入和遷移，透過 HTTP（個人 token）開放批次寫入，在 dogfood 之後評估（[24](24-mcp-skills.md) §3）。
+  - 降級路徑：平台停擺時，Workspace 的 JSON 仍然在 Git 裡讀得到；在服務以外做的修改，由 merge 的驗證抓出來（[21](21-relations.md) §4）。
 - **配置不受 D9 限制**〔共識：D56〕：Workspace 設定、模組、Partition 和指派屬於專案配置，不是規格內容。有「Workspace 配置：撰寫」權限的成員可以在 Workbench 完成，Agent 也可以透過 MCP 修改，都要經過核准和 merge（見 [20](20-storage-identity.md) §6）。
 - ~~**第一個 owner**〔D29〕：由 CLI 建立~~：改成第一位平台管理員由 CLI 建立；專案的建立者預設得到「專案管理」和「專案設定」職責，專案的 G0 由有「專案管理」的成員執行（D117、D131，見 [29](29-platform-accounts.md) §2、§6）。
 - **人核准 canonical 內容**〔共識：交接文件〕：Agent 可以分析、提案、協助修改，但不能擅自提升規格的權威性。

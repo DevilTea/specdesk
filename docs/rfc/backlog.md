@@ -99,7 +99,13 @@
 | 在 Workbench 修改平台設定 | D121，[29](cross-cutting/29-platform-accounts.md) §4 |
 | Workbench 收件匣以外的通知管道：Email、webhook、Slack | D150，[27](cross-cutting/27-review.md) §5 |
 
-## 11. 已決定不做（不是 backlog）
+## 11. 語意規格和 Lifecycle
+
+| 項目 | 來源 |
+| --- | --- |
+| 編譯成 merifold Config 的 Lifecycle 專用撰寫格式（長期研究） | D262，[11](domains/11-semantic-spec.md) §7.2 |
+
+## 12. 已決定不做（不是 backlog）
 
 這些項目討論後決定不做，原因寫在來源章節。除非前提改變，否則不再列入規劃。
 
@@ -115,3 +121,4 @@
 | 快照裡嵌入 Design System 套件做即時渲染 | D60，[28](cross-cutting/28-release-snapshot.md) §2 |
 | 需要長期維護的 reusable CI action（只提供範例設定） | D98，[28](cross-cutting/28-release-snapshot.md) §5 |
 | Variant 同時繼承多個父節點 | D108，[14](domains/14-ui-spec.md) §2.2 |
+| 會看資料的 model checking（data-aware model checking） | D263，[11](domains/11-semantic-spec.md) §7.4 |
