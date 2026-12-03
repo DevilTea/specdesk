@@ -179,7 +179,7 @@
 | D144 | 撰寫指引：主題要拆成多個變更集，或想先保留下來時，先開一個只含主題的變更集 merge 掉，之後各變更集再用 `derivedFrom` 指向它；避免主題跟著被放棄的變更集一起刪除。寫進 skill | [10](domains/10-ideas.md)、[23](cross-cutting/23-git-team-server.md) |
 | D145 | 合併前限制加上「變更集不是草稿」：變更集和合併變更集都要先標成「可以審查」才能 merge，不再只靠「核准只能在可以審查之後給」間接限制 | [22](cross-cutting/22-access-approval.md)、[23](cross-cutting/23-git-team-server.md) |
 | D146 | QA 模板加上 `semantic.write`，用來補 Scenario（D140：只驗證規則邏輯時直接用 Scenario）；語意規格的核准仍然只在 PM 模板 | [22](cross-cutting/22-access-approval.md)、[02](02-domain-map.md) |
-| D147 | Impact 的範圍：引用被改資源的一方受影響（關聯和結構性引用都算），`governedBy` 兩個方向都算；`derivedFrom` 不算；主題和草圖不算受影響；只改 `notes` 不讓引用方受影響，其他任何修改都算，不讓改動者宣告「不影響下游」。變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact；skill 教 Agent 改上游前先查 Impact | [21](cross-cutting/21-relations.md) |
+| D147 | Impact 的範圍：引用被改資源的一方受影響（關聯和結構性引用都算），`governedBy` 兩個方向都算；`derivedFrom` 不算；主題和草圖不算受影響；只改 `notes` 不讓引用方受影響（2026-12-03 補上只改順序，D254，和只改 `derivedFrom`，D271），其他任何修改都算，不讓改動者宣告「不影響下游」。變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact；skill 教 Agent 改上游前先查 Impact | [21](cross-cutting/21-relations.md) |
 | D148 | 影響確認串：錨定在變更集上，每個受影響的分類一串，系統帶入受影響資源清單，也顯示在每個受影響資源上；系統自動 mention 有該分類「定案」權限的職責，改動者可以再加；人和 Agent 都能開，一律是阻擋性（D126 的例外）；有受影響分類「定案」權限的一位 resolve 或 dismiss 即可，代表已經知道，不論有沒有修改；D125 不適用；改動者本人確認算不算照 D23 的設定；resolve 之後再寫入，已確認的仍然有效，只有新出現、還沒涵蓋的受影響資源要補確認（確認結果改成兩種、不能 dismiss，見 D151；再寫入的規則見 D152） | [27](cross-cutting/27-review.md)、[22](cross-cutting/22-access-approval.md) |
 | D149 | 合併前限制新增：Impact 裡每個受影響資源，要嘛這個變更集也改到它（照核准規則），要嘛列在已 resolve 或 dismiss 的影響確認串裡（改成只有 resolve，見 D151）；某個受影響分類沒有任何成員有定案權限時擋 merge，Workbench 提示專案管理者補上職責；分支合併不檢查，合併變更集只看重新撰寫的資源 | [22](cross-cutting/22-access-approval.md) |
 | D150 | 留言可以 mention 成員或職責，mention 職責時通知所有擁有它的成員；第一版的通知只有 Workbench 收件匣和未讀數量；Email、webhook、Slack 等管道列入 backlog | [27](cross-cutting/27-review.md) |
@@ -303,6 +303,8 @@
 | D268 | dogfood 期間跑一次小規模的對照試驗（2026-12-03）：拿一章 RFC 做歷史重播，分兩組：結構化 Markdown 加上同一套撰寫方法（D266），對上 specdesk；同一個模型、預算和驗收標準。量測漏掉的下游修改、Impact 的準確度、實作違反隱藏測試的情況、撰寫的 token 和時間、人的審查時間。結果決定第 6 階段發佈前要不要做完整的三組對照研究（含 ablation） | [26](cross-cutting/26-packaging-migration.md) |
 | D269 | 第一版維持 D9，但分開記錄兩件事（2026-12-03）：(1) 所有寫入都經過服務，這是產品的必要條件，ID 配發、交易、寫入時的檢查、暫時代號、衍生索引和變更集都依賴它；(2) 規格撰寫只用 MCP 是第一版的範圍選擇，不是必要條件；為了匯入和遷移，透過 HTTP（個人 token）開放批次寫入，在 dogfood 之後評估。降級路徑：平台停擺時，Workspace 的 JSON 仍然在 Git 裡讀得到；在服務以外做的修改由 merge 的驗證抓出來（21 §4） | [22](cross-cutting/22-access-approval.md)、[24](cross-cutting/24-mcp-skills.md) |
 | D270 | 暫時維持資源模型（2026-12-03）；dogfood 期間收集統計（各種資源建立的數量、Rule 和 Clause 互轉的次數、review 時被改掉的錨點種類、寫入被拒絕的原因），dogfood 之後重新評估。第 1 階段計畫：進行中的 P1-05、P1-09、P1-18 照常完成；不受影響的 P1-10、P1-11、P1-12、P1-14、P1-22、P1-23 繼續；P1-15、P1-16、P1-19、P1-25、P1-26、P1-29 要把修訂後的規則（D261–D266）納入範圍才開始 | [26](cross-cutting/26-packaging-migration.md)、[11](domains/11-semantic-spec.md)、[plan/phase-1](../plan/phase-1.md) |
+| D271 | 只改節點的 `derivedFrom`（來源主題），和只改 `notes`（D147）、只改順序（D254）一樣不讓引用方受影響（2026-12-03）；檔案改了，所以變更集照分類需要核准 | [21](cross-cutting/21-relations.md) |
+| D272 | `{{ref}}` 標記只在讀取單一節點和 Workbench 換成顯示文字（D258）；大綱和搜尋回傳原始的 statement，因為它們是用來找節點的（2026-12-03） | [21](cross-cutting/21-relations.md) |
 
 ## 既有、可以重用的決策
 

@@ -178,6 +178,7 @@
     不允許的組合在寫入時拒絕（§2 的寫入錯誤）。
   - 種類只描述用途，不再決定覆蓋；覆蓋照 §6 的驗證依據〔共識：D261〕。
   - 細節〔推得：D110、D250〕：重複的錨點寫入時拒絕；決策表 `guards[].event` 必須是同一條 Rule 的 condition 錨點的事件，否則寫入時拒絕（同一個節點本身的不一致）；condition 錨定的事件存在、但不是條件事件，要看 Lifecycle 才知道，算 validate 的 error（[21](../cross-cutting/21-relations.md) §4 的種類不對）；錨點清單是集合，只換順序不算修改；Clause 也可以是 condition Rule；已刪除的節點不算 condition Rule；已軟刪除的 Lifecycle 不檢查「條件事件沒有 condition Rule」。
+  - 一條 Rule 在兩份 Lifecycle 上有同名事件的 condition 錨點時，寫那個事件名稱的 `guards[].event` 指的是哪一個並不明確，寫入時拒絕〔推得：D250〕。
   - 語意節點和 Lifecycle 都可以用 `derivedFrom` 指向主題（21 §3「資源 → 主題」）；Rule、Clause 是內嵌節點，不帶 `derivedFrom`〔推得：D250〕。
 - 錨點存在 Rule、Clause 上（D95 的原則 1），是結構性引用，不是第十種關係〔推得：D95、D242〕；目標檢查、衍生索引、Impact 照 [21](../cross-cutting/21-relations.md) 處理。
 - ~~D242 的「衍生」算 `event` 錨點的 permission、invariant Rule，以及錨定在 `state`、而且那個狀態出現在衍生路徑上的 invariant Rule（D248）~~：2026-12-03 改成 §6 的驗證依據：invariant 錨點是一種驗證依據，permission 錨點只顯示「事件可達」，不算覆蓋（D264）。
