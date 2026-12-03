@@ -500,8 +500,18 @@ async function copyClaim(commit: string): Promise<void> {
         :title="t('changeSet.banner.merged', { branch: isolate(cs.targetBranch) })"
         data-change-set-merged
       />
+      <!-- 結果不明時放棄：之後確認那次 merge 落地就改成已 merge（D219、D245）。 -->
       <UAlert
-        v-if="cs.state === 'abandoned'"
+        v-if="cs.state === 'abandoned' && cs.mergePending"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-clock"
+        :title="t('changeSet.banner.abandonedPendingTitle')"
+        :description="t('changeSet.banner.abandonedPending', { branch: isolate(cs.mergePending.targetBranch), commit: short(cs.mergePending.commit), date: format.dateTime(cs.mergePending.since) })"
+        data-change-set-abandoned="pending"
+      />
+      <UAlert
+        v-else-if="cs.state === 'abandoned'"
         color="neutral"
         variant="subtle"
         icon="i-lucide-circle-x"

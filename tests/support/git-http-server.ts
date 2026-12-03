@@ -26,6 +26,11 @@ export type GitHttpServer = Readonly<{
 	 * undefined 恢復。
 	 */
 	setPushDenied(message: string | undefined, options?: Readonly<{ status?: 401 | 403; stage?: 'any' | 'post' }>): void
+	/**
+	 * 暫時連不上（D244 的測試）：之後每個請求都回 HTTP 503，git 回報 `unable to access`，分類成暫時性的網路錯誤（D202），不是認證
+	 * 失敗。false 恢復。
+	 */
+	setUnavailable(unavailable: boolean): void
 	/** 收到的、帶了正確 token 的 receive-pack 請求數（`info/refs?service=git-receive-pack` 和 POST 都算），測試用來確認有沒有重試。 */
 	readonly receivePackRequests: () => number
 	/** 每個 receive-pack 請求收到的時間（`Date.now()`），測試用來看重試的間隔。 */
@@ -73,6 +78,7 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 
 	let hold: Promise<void> | undefined
 	let held = false
+	let unavailable = false
 
 	function handle(request: IncomingMessage, response: ServerResponse): void {
 		if (hold && !held && request.headers.authorization) {
@@ -88,6 +94,11 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 
 	function serve(request: IncomingMessage, response: ServerResponse): void {
 		const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+		if (unavailable) {
+			response.writeHead(503, { 'Content-Type': 'text/plain' })
+			response.end('service unavailable\n')
+			return
+		}
 		const old = options.renamedFrom === undefined ? undefined : `/${options.renamedFrom}`
 		if (old !== undefined && (url.pathname === old || url.pathname.startsWith(`${old}/`))) {
 			// 改名的 repo：舊的路徑一律 301 到新的路徑（認證之前，像 GitHub）。
@@ -174,6 +185,7 @@ export async function startGitHttpServer(bareRepository: string, options: Readon
 		setPushDenied(message: string | undefined, denial: Readonly<{ status?: 401 | 403; stage?: 'any' | 'post' }> = {}) {
 			pushDenied = message === undefined ? undefined : { message, status: denial.status ?? 403, stage: denial.stage ?? 'any' }
 		},
+		setUnavailable(next: boolean) { unavailable = next },
 		receivePackRequests: () => receivePackTimes.length,
 		receivePackTimes: () => [...receivePackTimes],
 		holdNext() {

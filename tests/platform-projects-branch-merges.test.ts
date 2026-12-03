@@ -11,7 +11,7 @@ import type { FileNativePersistence } from '../src/persistence/file-native'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
-import { BranchMergeError, BranchMergeStore, deleteProjectBranchMergeRows } from '../src/platform/change-sets/branch-merges'
+import { BRANCH_MERGE_ERROR_HTTP_STATUS, BranchMergeError, BranchMergeStore, deleteProjectBranchMergeRows } from '../src/platform/change-sets/branch-merges'
 import { MergeError } from '../src/platform/change-sets/merge'
 import { signMergeMessage, verifyBackupMessage, verifyMergeMessage } from '../src/platform/change-sets/signature'
 import { ChangeSetError, ChangeSetStore, deleteProjectChangeSetRows } from '../src/platform/change-sets/store'
@@ -205,7 +205,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 	 * `remote`：沿用既有的遠端（不再建立分支）；`slug`：專案的 slug（重建專案時沿用同一個，D224）；`branches`：main 上的分支設定
 	 * （預設 {@link GIT_FLOW}）；`workspacePath`：Workspace 在 repo 裡的路徑。
 	 */
-	async function harness(options: Readonly<{ branchMerges?: Partial<BranchMergeServiceOptions>; merge?: Partial<MergeServiceOptions>; remote?: BareRepository; slug?: string; branches?: Record<string, unknown>; workspacePath?: string; branchNames?: readonly string[]; onQueued?: () => void; http?: boolean }> = {}) {
+	async function harness(options: Readonly<{ branchMerges?: Partial<BranchMergeServiceOptions>; merge?: Partial<MergeServiceOptions>; remote?: BareRepository; slug?: string; branches?: Record<string, unknown>; workspacePath?: string; branchNames?: readonly string[]; onQueued?: () => void; onFetchNow?: () => void; http?: boolean }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -325,7 +325,11 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 			gitLock,
 			allowLocalRemotes: true,
 			...gitOptions,
-			fetchNow: id => fetcher.fetchNow(id),
+			// 分支合併前的 fetch 開始之前通知測試（D244 的測試讓第二輪的 fetch 失敗）。
+			fetchNow: (id) => {
+				options.onFetchNow?.()
+				return fetcher.fetchNow(id)
+			},
 			mergeSigner: () => keyring.changeSetMerges,
 			...options.branchMerges,
 			...extra,
@@ -674,6 +678,90 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(remoteHead(h.remote, 'main')).toBe(before)
 		expect(await branchStore.pending(h.projectId)).toEqual([])
 		expect((await auditOf(h.projectId)).filter(event => event.action === 'branch_merge.refused').at(-1)).toMatchObject({ details: { reason: 'push_rejected' } })
+	}, GIT_HEAVY_MS)
+
+	/** 專案的 fetch 健康紀錄（`project.fetch_failing`／`project.fetch_recovered`，22 §4〔推得：D202〕），由舊到新。 */
+	async function fetchHealth(projectId: string) {
+		return (await auditOf(projectId)).filter(event => event.action.startsWith('project.fetch_')).map(event => [event.action, event.details])
+	}
+
+	it('stops a branch merge whose fetch fails for a reason other than the credentials: nothing is recorded or refused and the project keeps its credentials (〔推得：D244〕, D205, D202)', async () => {
+		const h = await harness({ http: true })
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		const before = remoteHead(h.remote, 'main')
+		const events = (await auditOf(h.projectId)).filter(event => event.action.startsWith('branch_merge.')).length
+		// 遠端暫時連不上（HTTP 503）：暫時性的網路錯誤（D202）。人重試一次，還是失敗。
+		h.http!.setUnavailable(true)
+		for (let round = 0; round < 2; round++) {
+			const refused = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
+			expect(refused).toMatchObject({ code: 'branch_merge.fetch_failed', failure: 'failed' })
+			expect(refused.message).toContain('nothing was merged')
+			expect(refused.message).not.toMatch(/unable to access|503|127\.0\.0\.1/u)
+		}
+		expect(BRANCH_MERGE_ERROR_HTTP_STATUS['branch_merge.fetch_failed']).toBe(502)
+		expect(await branchStore.pending(h.projectId)).toEqual([])
+		expect((await auditOf(h.projectId)).filter(event => event.action.startsWith('branch_merge.'))).toHaveLength(events)
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(await fetchHealth(h.projectId)).toEqual([['project.fetch_failing', { failure: 'network' }]])
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+		h.http!.setUnavailable(false)
+		expect(await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).toMatchObject({ kind: 'merged' })
+	}, GIT_HEAVY_MS)
+
+	it('keeps an unknown branch merge and answers branch_merge.result_unknown when the fetch before merging again fails, also in the round after a non-fast-forward push (〔推得：D244〕, D183)', async () => {
+		const crash = { before: true }
+		const ref: { h?: Harness; moved?: string; armed: boolean; moveOnPush: boolean } = { armed: false, moveOnPush: false }
+		const h = await harness({
+			http: true,
+			onFetchNow: () => {
+				if (ref.armed) ref.h!.http!.setUnavailable(true)
+			},
+			branchMerges: {
+				afterRecordPending: async () => { if (crash.before) throw new Error('crash before the push') },
+				beforePush: async (attempt) => {
+					// 第一次 push 之前有人推了別的 commit：non-fast-forward，紀錄留著，從 fetch 再做一次；第二輪的 fetch 連不上。
+					if (!ref.moveOnPush || attempt !== 1) return
+					ref.moveOnPush = false
+					ref.moved = pushTo(ref.h!.remote, 'main', workTree => writeFileSync(join(workTree, 'code.txt'), 'c\n'), 'code PR')
+					ref.armed = true
+				},
+			},
+		})
+		ref.h = h
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		const before = remoteHead(h.remote, 'main')
+		// 記下 commit 之後、push 之前中斷：結果不明（目的分支還是 base）。
+		await expect(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).rejects.toThrow('crash before the push')
+		crash.before = false
+		const [pending] = await branchStore.pending(h.projectId)
+		expect(pending).toMatchObject({ sourceBranch: RELEASE, targetBranch: 'main', baseCommit: before })
+		h.http!.setUnavailable(true)
+		const unknown = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
+		expect(unknown).toMatchObject({ code: 'branch_merge.result_unknown', failure: 'failed', recordedSourceCommit: pending!.sourceCommit })
+		expect(unknown.message).not.toContain('nothing was merged')
+		expect((await branchStore.pending(h.projectId)).map(item => item.id)).toEqual([pending!.id])
+		expect((await auditOf(h.projectId)).filter(event => event.action === 'branch_merge.refused')).toEqual([])
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		// 連線恢復：再按一次推同一個 commit。
+		h.http!.setUnavailable(false)
+		expect(await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).toMatchObject({ kind: 'merged', commit: pending!.mergeCommit, recovered: true })
+		// non-fast-forward 之後的第二輪 fetch 失敗：紀錄留著，回應結果不明。
+		await changeOn(h, RELEASE, engine => renameNote(engine, 'Second'))
+		ref.moveOnPush = true
+		const second = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
+		ref.armed = false
+		expect(second).toMatchObject({ code: 'branch_merge.result_unknown', failure: 'failed' })
+		const [kept] = await branchStore.pending(h.projectId)
+		expect(kept).toBeDefined()
+		expect(remoteHead(h.remote, 'main')).toBe(ref.moved)
+		expect((await auditOf(h.projectId)).filter(event => event.action === 'branch_merge.refused')).toEqual([])
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		// 連線恢復、fetch：目的分支已經移到不含記下的 commit 的地方，確定沒有落地，紀錄清掉；再合併照常進行。
+		h.http!.setUnavailable(false)
+		await h.fetcher.fetchNow(h.projectId)
+		expect(await branchStore.pending(h.projectId)).toEqual([])
+		const merged = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Extract<Awaited<ReturnType<BranchMergeService['merge']>>, { kind: 'merged' }>
+		expect(parentsOf(h.remote, merged.commit)[0]).toBe(ref.moved)
 	}, GIT_HEAVY_MS)
 
 	it('answers branch.push_rejected, not failed credentials, when branch protection refuses creating a branch (D24, 23 §5.1 item 5)', async () => {

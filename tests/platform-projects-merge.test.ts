@@ -11,7 +11,7 @@ import type { FileNativePersistence } from '../src/persistence/file-native'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
-import { MergeError } from '../src/platform/change-sets/merge'
+import { MERGE_ERROR_HTTP_STATUS, MergeError } from '../src/platform/change-sets/merge'
 import { signMergeMessage, verifyMergeMessage } from '../src/platform/change-sets/signature'
 import { ChangeSetError, ChangeSetStore, deleteProjectChangeSetRows } from '../src/platform/change-sets/store'
 import { formatMergeMessage } from '../src/platform/change-sets/trailers'
@@ -1340,6 +1340,121 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect((await auditOf(h.projectId, changeSet.id)).find(event => event.action === 'change_set.merge_refused')).toMatchObject({ details: { reason: 'target_missing' } })
 	}, GIT_HEAVY_MS)
 
+	/** 專案的 fetch 健康紀錄（`project.fetch_failing`／`project.fetch_recovered`，22 §4〔推得：D202〕），由舊到新。 */
+	async function fetchHealth(projectId: string) {
+		return [...await listAudit(database.db, { scope: 'project', projectId, limit: 1000 })].reverse().filter(event => event.action.startsWith('project.fetch_')).map(event => [event.action, event.details])
+	}
+
+	it('stops a merge whose fetch fails for a reason other than the credentials: the change set stays open with its approvals and write sequence, nothing counts as refused, and the project keeps its credentials (D244, D205, D206, D202)', async () => {
+		const h = await harness({ http: true })
+		// 備份關掉：背景的備份 push 也會遇到連不上，這裡只看 merge。
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const before = remoteHead(h.remote)
+		const changeSet = await approvedChangeSet(h)
+		const approvals = await approvalStore.list(changeSet.id)
+		expect(approvals).toHaveLength(1)
+		const events = (await auditOf(h.projectId, changeSet.id)).map(event => event.action)
+		// 遠端暫時連不上（HTTP 503，git 回報 `unable to access`）：暫時性的網路錯誤（D202），不是認證失敗。人重試一次，還是失敗。
+		h.http!.setUnavailable(true)
+		const first = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		const second = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		for (const error of [first, second]) {
+			expect(error).toMatchObject({ code: 'merge.fetch_failed', failure: 'failed' })
+			expect(error.message).toContain('nothing was merged')
+			// 回應只帶分類（D205），不帶 git 的輸出。
+			expect(error.message).not.toMatch(/unable to access|503|127\.0\.0\.1/u)
+		}
+		expect(MERGE_ERROR_HTTP_STATUS['merge.fetch_failed']).toBe(502)
+		// 變更集不變：維持開啟、不是草稿、核准保留、寫入序號和目標分支的世代不變，也沒有結果不明的紀錄。
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', draft: false, mergePending: null, writeSequence: changeSet.writeSequence, targetGeneration: changeSet.targetGeneration })
+		expect(await approvalStore.list(changeSet.id)).toEqual(approvals)
+		// 不記成「退回」（D206），變更集的操作紀錄沒有新增任何一筆。
+		expect((await auditOf(h.projectId, changeSet.id)).map(event => event.action)).toEqual(events)
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(h.fetcher.status(h.projectId)).toMatchObject({ ok: false, failure: 'network' })
+		// fetch 開始失敗只記一次（帶分類），重試不再記。
+		expect(await fetchHealth(h.projectId)).toEqual([['project.fetch_failing', { failure: 'network' }]])
+		expect(remoteHead(h.remote)).toBe(before)
+		// 連線恢復之後由人重試，照常 merge。
+		h.http!.setUnavailable(false)
+		const merged = await quietly(() => h.merges.merge(h.projectId, changeSet.id, h.admin))
+		expect(merged.changeSet.state).toBe('merged')
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([merged.commit])
+	}, GIT_HEAVY_MS)
+
+	it('keeps an unknown merge and answers merge.result_unknown, not "nothing was merged", when the fetch before merging again fails (D244, 23 §5 item 5)', async () => {
+		const crash = { before: true }
+		const h = await harness({ http: true, merge: { afterRecordPending: async () => {
+			if (crash.before) throw new Error('simulated crash before the push')
+		} } })
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const before = remoteHead(h.remote)
+		const changeSet = await approvedChangeSet(h)
+		// 記下 commit 之後、push 之前中斷：結果不明（目標分支還是 base）。
+		await expect(h.merges.merge(h.projectId, changeSet.id, h.admin)).rejects.toThrow('simulated crash')
+		crash.before = false
+		const pending = (await store.get(h.projectId, changeSet.id))!.mergePending!
+		expect(pending).not.toBeNull()
+		const approvals = await approvalStore.list(changeSet.id)
+		h.http!.setUnavailable(true)
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		expect(error).toMatchObject({ code: 'merge.result_unknown', failure: 'failed' })
+		expect(error.message).not.toContain('nothing was merged')
+		expect(error.message).not.toMatch(/unable to access|503|127\.0\.0\.1/u)
+		// 紀錄留著，寫入照樣擋住；核准不動，不記成「退回」，專案不進入認證失效。
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: { commit: pending.commit, base: pending.base } })
+		expect(await refusal(h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: engine => setModules(engine, ['api']) }))).toMatchObject({ code: 'change_set.merge_pending' })
+		expect(await approvalStore.list(changeSet.id)).toEqual(approvals)
+		expect((await auditOf(h.projectId, changeSet.id)).filter(event => event.action === 'change_set.merge_refused')).toEqual([])
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(await fetchHealth(h.projectId)).toEqual([['project.fetch_failing', { failure: 'network' }]])
+		expect(remoteHead(h.remote)).toBe(before)
+		// 連線恢復：再按一次推同一個 commit。
+		h.http!.setUnavailable(false)
+		expect(await quietly(() => h.merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ commit: pending.commit, changeSet: { state: 'merged' } })
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([pending.commit])
+	}, GIT_HEAVY_MS)
+
+	it('answers merge.result_unknown and keeps the record when the fetch of the round after a non-fast-forward push fails (D244, D183)', async () => {
+		const ref: { h?: Harness; moved?: string; armed: boolean } = { armed: false }
+		const h = await harness({
+			http: true,
+			// 第二輪的 fetch 之前遠端連不上。
+			onFetchNow: () => {
+				if (ref.armed) ref.h!.http!.setUnavailable(true)
+			},
+			merge: { beforePush: async (_id, attempt) => {
+				// 第一次 push 之前有人推了別的 commit（例如程式碼 PR）：這次 push 是 non-fast-forward，紀錄留著，從 fetch 再做一次。
+				if (attempt !== 1 || ref.moved !== undefined) return
+				ref.moved = pushToRemote(ref.h!.remote, workTree => writeFileSync(join(workTree, 'code.txt'), 'code\n'))
+				ref.armed = true
+			} },
+		})
+		ref.h = h
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const changeSet = await approvedChangeSet(h)
+		const approvals = await approvalStore.list(changeSet.id)
+		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
+		ref.armed = false
+		expect(error).toMatchObject({ code: 'merge.result_unknown', failure: 'failed' })
+		expect(error.message).not.toContain('nothing was merged')
+		const pending = (await store.get(h.projectId, changeSet.id))!.mergePending!
+		expect(pending).not.toBeNull()
+		expect(await refusal(h.service.write(h.projectId, changeSet.id, h.admin, { categories: ['config'], run: engine => setModules(engine, ['api']) }))).toMatchObject({ code: 'change_set.merge_pending' })
+		expect(await approvalStore.list(changeSet.id)).toEqual(approvals)
+		expect((await auditOf(h.projectId, changeSet.id)).filter(event => event.action === 'change_set.merge_refused')).toEqual([])
+		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
+		expect(await fetchHealth(h.projectId)).toEqual([['project.fetch_failing', { failure: 'network' }]])
+		expect(remoteHead(h.remote)).toBe(ref.moved)
+		// 連線恢復、fetch：目標分支已經移到不含記下的 commit 的地方，確定沒有落地，紀錄清掉，變更集維持開啟；再 merge 照常進行。
+		h.http!.setUnavailable(false)
+		await quietly(() => h.fetcher.fetchNow(h.projectId))
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		const merged = await quietly(() => h.merges.merge(h.projectId, changeSet.id, h.admin))
+		expect(git(h.remote.path, 'rev-parse', `${merged.commit}^`).trim()).toBe(ref.moved)
+		expect(mergesOf(h.remote, changeSet.id)).toEqual([merged.commit])
+	}, GIT_HEAVY_MS)
+
 	it('checks the direction against the last valid settings when the target\'s are not valid, and still validates the result (22 §3, D225)', async () => {
 		const h = await harness()
 		// 核准時讀到目標分支上的有效設定，記成最後一份有效設定（D225）。
@@ -1643,6 +1758,49 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'code.txt'), 'code\n'))
 		await quietly(() => h.fetcher.fetchNow(h.projectId))
 		expect(await store.get(h.projectId, other.id)).toMatchObject({ state: 'abandoned', mergePending: null })
+	}, GIT_HEAVY_MS)
+
+	it('keeps the unknown merge of an abandoned change set with no time limit while the target stays at the base, does not settle it while archived, and settles it by the rule after unarchiving (〔推得：D183、D219〕, 23 §5 item 5)', async () => {
+		const h = await harness()
+		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
+		const before = remoteHead(h.remote)
+		// 兩個變更集都在 merge 結果不明時放棄，記下的 commit 都建在同一個 base 上：之後一個落地，另一個就確定沒有落地。
+		const unknownThenAbandoned = async (changeSet: Awaited<ReturnType<typeof approvedChangeSet>>) => {
+			const remove = await breakOffPush(h)
+			expect(await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))).toMatchObject({ code: 'merge.result_unknown' })
+			await remove()
+			const pending = (await store.get(h.projectId, changeSet.id))!.mergePending!
+			expect(pending.base).toBe(before)
+			expect(await quietly(() => h.service.abandon(h.projectId, changeSet.id, h.admin))).toMatchObject({ state: 'abandoned' })
+			return pending
+		}
+		const landing = await approvedChangeSet(h)
+		const landingPending = await unknownThenAbandoned(landing)
+		const other = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Other') })
+		const otherPending = await unknownThenAbandoned(other)
+		const unsettled = async () => {
+			expect(await store.get(h.projectId, landing.id)).toMatchObject({ state: 'abandoned', mergePending: { commit: landingPending.commit, base: before } })
+			expect(await store.get(h.projectId, other.id)).toMatchObject({ state: 'abandoned', mergePending: { commit: otherPending.commit, base: before } })
+		}
+		// 目標分支一直停在 base：fetch 幾次都保留紀錄，維持已放棄（沒有期限）。
+		for (let round = 0; round < 3; round++) {
+			expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: true })
+			await unsettled()
+		}
+		// 封存期間不 fetch，所以不判定：伺服器在這段期間套用了其中一次 push，兩筆紀錄照樣留著。
+		expect((await quietly(() => h.lifecycle.archive(h.projectId, h.admin))).project.archived).toBe(true)
+		git(h.remote.path, 'update-ref', 'refs/heads/main', landingPending.commit, before)
+		expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: false })
+		await unsettled()
+		// 解除封存之後的 fetch 照規則判定：目標分支含有記下的 commit → 已 merge，操作紀錄帶 `previousState: 'abandoned'`；
+		// 目標分支離開 base、不含記下的 commit → 清掉紀錄，維持已放棄。
+		await h.lifecycle.unarchive(h.projectId, h.admin)
+		expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: true })
+		expect(await store.get(h.projectId, landing.id)).toMatchObject({ state: 'merged', mergedCommit: landingPending.commit, mergePending: null })
+		expect((await auditOf(h.projectId, landing.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ actor: { kind: 'system' }, details: { commit: landingPending.commit, recovered: true, previousState: 'abandoned' } }])
+		expect(await store.get(h.projectId, other.id)).toMatchObject({ state: 'abandoned', mergePending: null })
+		expect((await auditOf(h.projectId, other.id)).filter(event => event.action === 'change_set.merged')).toEqual([])
+		expect(mergesOf(h.remote, other.id)).toEqual([])
 	}, GIT_HEAVY_MS)
 
 	it('at startup never clears an unknown merge from local state before the fetch; the fetch decides (23 §5 item 5：先 fetch 一次再判定)', async () => {

@@ -43,7 +43,8 @@ import type { ProjectWriteGate } from './write-gate'
  * 之後的同步要拿寫入閘門，排在等待中的封存後面，在閘門裡 fetch 會互相等待。fetch 之後的同步遇到被持有的變更集會跳過。
  *
  * **步驟**（23 §5 第 2 點），每一次嘗試：
- * 1. fetch（`fetchNow`，和定期的 fetch 排隊）；失敗時不 merge（`merge.fetch_failed`）。
+ * 1. fetch（`fetchNow`，和定期的 fetch 排隊）；失敗時不 merge（`merge.fetch_failed`：變更集不變，不記成「退回」）。已經有結果不明的
+ *    紀錄時紀錄留著，回應 `merge.result_unknown`（D244）。
  * 2. 照剛 fetch 的遠端確定（{@link settle}）：記下的 commit 已經在目標分支上，或目標分支上有這個變更集簽章驗得過的 merge（D216；
  *    上一次結果不明，或資料庫比遠端舊）就標成已 merge、不再 push（不會 merge 兩次）。結果不明的紀錄還在、目標分支還是那次 push
  *    的 parent 時，推同一個 commit（同一個租約），不重新做下面的步驟（{@link repush}：按的人要有 `changeset.merge`，核准不重新
@@ -339,6 +340,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			if (!fetched.fetched) {
 				// 例如認證剛失效、專案剛封存：先回應狀態的拒絕。
 				await assertState(projectId, 'changeset.merge')
+				// 已經有結果不明的紀錄（之前那次 push 留下的，或這次 non-fast-forward 之後留著的）：紀錄留著，回應結果不明，不說「沒有
+				// merge」（D244）。沒有紀錄時這次 merge 停止：變更集不變（維持開啟、核准保留，不記成「退回」），回應只帶分類（D205）。
+				if ((await (await options.changeSets()).get(projectId, id))?.mergePending)
+					throw new MergeError('merge.result_unknown', 'Fetching the repository before the merge failed, and an earlier push of this change set has an unknown result, so whether it lands is still not known (D244); the change set cannot change until a fetch settles it, and merging again pushes the same commit.', { failure: fetched.reason })
 				throw new MergeError('merge.fetch_failed', 'Fetching the repository before the merge failed, so nothing was merged (23 §2: a merge always fetches first); try again later.', { failure: fetched.reason })
 			}
 			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, id, actor, attempt))

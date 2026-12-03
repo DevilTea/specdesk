@@ -1012,6 +1012,7 @@
       "merged": "Merged",
       "abandoned": "Abandoned",
       "pending": "Merge result unknown",
+      "abandonedPending": "Merge result unknown, may become merged",
       "claimed": "Claimed merge",
       "conflicts": "{n} conflict | {n} conflicts",
       "contentLost": "Content may be missing",
@@ -1135,6 +1136,8 @@
       "unavailable": "This change set is temporarily unavailable; the server retries after the next fetch.",
       "merged": "Merged into {branch}.",
       "abandoned": "This change set was abandoned.",
+      "abandonedPendingTitle": "Abandoned; the merge result is unknown (it may still become merged)",
+      "abandonedPending": "Before it was abandoned, commit {commit} was pushed to {branch} at {date}, and whether it landed is not known. If a later fetch finds the commit on {branch}, the change set becomes merged; if {branch} moves elsewhere or is deleted, it stays abandoned.",
       "contentResetTitle": "The content of this change set was lost",
       "contentReset": "The server's copy was lost on {date} and no usable backup was found, so the content went back to the target branch's version. Write the changes again, or abandon the change set.",
       "contentResetMerge": "The server's copy was lost on {date} and no usable backup was found. Merging it would record the source as merged without its Workspace changes, so it cannot be merged: abandon it and run the branch merge again."
