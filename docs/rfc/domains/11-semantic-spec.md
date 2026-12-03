@@ -52,7 +52,7 @@
   - 刪除 Rule 或 Clause 是軟刪除：帶刪除標記留在檔案裡，可以用同一個 ID 復原；指向它的關係照 D110 的「已軟刪除」只產生警告；讀取、匯出和交接預設排除已刪除的節點〔共識：D252〕。
 - **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario。~~獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況~~：2026-12-03 改成下一條的統一規則，拿掉「獨立治理」的說法，因為沒有機制支撐（D260）。
 - **Contract 的使用時機**〔共識：D260〕：Contract 只用在兩種情況，其他一律寫成所屬 Feature 的 Rule：
-  1. OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件（D141）。HTTP 介面一律寫在 OpenAPI（見 [16](16-api-contract.md)）；Clause 寫 schema 表達不了的行為約束，HTTP 相關的用 `governedBy` 指向 operation〔共識：D141〕。
+  1. OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件（D141）。HTTP 介面的形狀一律寫在 OpenAPI，不另外寫成 Contract；schema 表達不了的 HTTP 行為約束屬於這一種（OpenAPI 表達不了的外部契約），寫成 Clause，用 `governedBy` 指向 operation（見 [16](16-api-contract.md)）〔共識：D141、D260〕。
   2. 同時適用於多個 Feature 的義務，用 `constrains` 表達。
   - 這條規則取代原本三處互相衝突的說法：上一條的「跨 Feature、又需要獨立治理」、D141 的「只用在外部契約」，和 §7.4 lint 原本的「空的狀態機改寫成 Contract、Clause」。
   - Rule 和 Clause 要不要合併成一種節點，見 §9〔時機已定：D260〕。
@@ -178,7 +178,7 @@
     不允許的組合在寫入時拒絕（§2 的寫入錯誤）。
   - 種類只描述用途，不再決定覆蓋；覆蓋照 §6 的驗證依據〔共識：D261〕。
   - 細節〔推得：D110、D250〕：重複的錨點寫入時拒絕；決策表 `guards[].event` 必須是同一條 Rule 的 condition 錨點的事件，否則寫入時拒絕（同一個節點本身的不一致）；condition 錨定的事件存在、但不是條件事件，要看 Lifecycle 才知道，算 validate 的 error（[21](../cross-cutting/21-relations.md) §4 的種類不對）；錨點清單是集合，只換順序不算修改；Clause 也可以是 condition Rule；已刪除的節點不算 condition Rule；已軟刪除的 Lifecycle 不檢查「條件事件沒有 condition Rule」。
-  - 一條 Rule 在兩份 Lifecycle 上有同名事件的 condition 錨點時，寫那個事件名稱的 `guards[].event` 指的是哪一個並不明確，寫入時拒絕〔推得：D250〕。
+  - 一條 Rule 在兩份 Lifecycle 上有同名事件的 condition 錨點時，寫那個事件名稱的 `guards[].event` 指的是哪一個並不明確，寫入時拒絕；作者要改名或拆開這條 Rule，guard 的格式維持 §8 的寫法〔共識：D274〕。
   - 語意節點和 Lifecycle 都可以用 `derivedFrom` 指向主題（21 §3「資源 → 主題」）；Rule、Clause 是內嵌節點，不帶 `derivedFrom`〔推得：D250〕。
 - 錨點存在 Rule、Clause 上（D95 的原則 1），是結構性引用，不是第十種關係〔推得：D95、D242〕；目標檢查、衍生索引、Impact 照 [21](../cross-cutting/21-relations.md) 處理。
 - ~~D242 的「衍生」算 `event` 錨點的 permission、invariant Rule，以及錨定在 `state`、而且那個狀態出現在衍生路徑上的 invariant Rule（D248）~~：2026-12-03 改成 §6 的驗證依據：invariant 錨點是一種驗證依據，permission 錨點只顯示「事件可達」，不算覆蓋（D264）。
@@ -216,6 +216,7 @@
 
   - 未完成和檢查沒有完成永遠不擋 merge，理由同 D81〔共識：D265〕；在 G2 照 D241 列進 `advisory`〔推得：D241、D265〕。
   - 已知矛盾的例子：決策表在 unique hit policy 下的矛盾（§8）、必要 assertion 被推翻〔共識：D265〕。
+  - 「未完成」的定義，以及既有的診斷（上表的 `define()` warning 和整合層 lint、決策表的缺口和到不了的規則、`eventPath` 重放失敗、跨模型 guard 檢查的結果等）各屬於哪一種，還沒有決定〔待討論〕。
   - assertion 標成必要或探索性，只有必要 assertion 的 FAIL 算已知矛盾〔共識：D265〕。
   - G2 的閘門本身照計畫在第 6 階段實作；第 1 階段只在 `readiness` 呈現〔共識：D265〕。
 - **豁免已知矛盾**〔共識：D265〕：人可以 resolve 錨定在那個節點上的留言串，並記錄 Decision（D76，[27](../cross-cutting/27-review.md) §4）來豁免；Decision 綁定節點的 digest（D247），內容改變時豁免失效。
@@ -233,7 +234,7 @@
   - 步驟的寫法〔共識：D250〕：一條路徑 e1…en 對應一個案例，目標是最後一個轉換。Given 是 e1…e(n-1) 走到的狀態的敘述，When 是 en 的 title，Then 是 en 改變的那些狀態的敘述。
   - 識別〔共識：D250〕：衍生的 Scenario 沒有內部 ID，不帶 `@spec:id:`；改帶 `@spec:lifecycle:<Lifecycle ID>` 和 `@spec:path:<事件序列>`，路徑相同就是同一個案例。衍生的 Scenario 匯出到另一個檔案，手寫 Scenario 的檔案維持 spec-tool 的兩種 tag（§2）。
   - 計算量〔共識：D250〕：衍生的案例數量有上限，超過時截斷並附上診斷；數值在實作時決定。
-  - §6 的「衍生路徑的證據」和「事件可達」只需要知道錨定的事件出現在衍生路徑上；依事件效果的覆蓋涵蓋每個可達的公開事件，所以等於「錨定的事件可達」〔共識：D250、D264〕。
+  - 依事件效果的覆蓋涵蓋每個可達的公開事件，所以「錨定的事件出現在衍生路徑上」等於「錨定的事件可達」〔共識：D250〕。§6 的「事件可達」只看這一點；「衍生路徑的證據」另外涵蓋錨定的狀態出現在衍生路徑上，而且要求錨點所在的 Lifecycle 檢查通過（§6、[21](../cross-cutting/21-relations.md) §2）〔共識：D264〕。
 - **手寫 Scenario**〔共識：D250〕：保留。帶資料的例子照樣手寫，可以帶 `eventPath`（Lifecycle ID 和事件序列）；工具從模型的初始狀態開始重放，走不通時產生診斷。
   - 走不通、超過預算沒有完成的重放結果是建議性診斷，不擋 merge〔推得：D241〕；`eventPath` 的 Lifecycle 或事件名稱不存在是引用問題，照 D110 擋 merge，Lifecycle 已軟刪除只警告。
   - 重放的檢查標示（§6）只在 Lifecycle 沒有軟刪除、重放成功時標上，標在 `demonstrates` 的 Rule 和 Clause（追溯矩陣的列）；`demonstrates` Feature 或 Contract 時不展開〔推得：D110、D250〕。
@@ -270,7 +271,7 @@
 - **檢查**：完整性（宣告為不可能的組合除外）、矛盾和重疊、到不了的規則；引用的 Lifecycle 狀態不存在時報錯〔共識：D235〕。
   - 引用的 Lifecycle、member 或狀態不存在，照 D110 處理〔共識：D241〕。
   - 缺口、矛盾、到不了的規則產生診斷；在這個 hit policy 下永遠不會生效的規則也列出來〔共識：D250〕。
-    - 重疊和矛盾照 hit policy 的意思判斷〔推得：D235〕：unique 下命中多條規則就是重疊，輸出不同時是矛盾；first 只看第一條命中的規則，後面的規則改列成不會生效；deny-overrides 只看決定結果的那組規則是否一致。這些診斷不擋寫入和 merge，在交接範圍內列進 `readiness.advisory`〔共識：D241〕；unique 下的矛盾是已知矛盾，在交接範圍內擋正式交付（§7.4）〔共識：D265〕。
+    - 重疊和矛盾照 hit policy 的意思判斷〔推得：D235〕：unique 下命中多條規則就是重疊，輸出不同時是矛盾；first 只看第一條命中的規則，後面的規則改列成不會生效；deny-overrides 只看決定結果的那組規則是否一致。這些診斷不擋寫入和 merge〔共識：D241〕；在交接範圍內照 §7.4 的四種診斷處理，例如 unique 下的矛盾是已知矛盾，擋正式交付〔共識：D265〕。
   - 條件引用 Lifecycle 的決策表，缺口只回報可達的組合；guard 在可達快照上永遠成立或永遠不成立時產生診斷（§7.4 的跨模型檢查）〔共識：D263〕。
   - 表格本身不一致時拒絕寫入〔共識：D250〕，見 §2 的寫入錯誤。
   - 條件 domain 的笛卡兒積超過上限時拒絕寫入，上限在實作時決定〔共識：D250〕。寫入時只算表格自己寫的 domain；引用 Lifecycle 的條件的 domain 屬於另一個資源，讀取時加上它超過上限，就回報「檢查沒有完成」的建議性診斷，不做分析〔推得：D250、§7.2〕。

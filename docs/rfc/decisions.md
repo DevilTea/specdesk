@@ -305,6 +305,9 @@
 | D270 | 暫時維持資源模型（2026-12-03）；dogfood 期間收集統計（各種資源建立的數量、Rule 和 Clause 互轉的次數、review 時被改掉的錨點種類、寫入被拒絕的原因），dogfood 之後重新評估。第 1 階段計畫：進行中的 P1-05、P1-09、P1-18 照常完成；不受影響的 P1-10、P1-11、P1-12、P1-14、P1-22、P1-23 繼續；P1-15、P1-16、P1-19、P1-25、P1-26、P1-29 要把修訂後的規則（D261–D266）納入範圍才開始 | [26](cross-cutting/26-packaging-migration.md)、[11](domains/11-semantic-spec.md)、[plan/phase-1](../plan/phase-1.md) |
 | D271 | 只改節點的 `derivedFrom`（來源主題），和只改 `notes`（D147）、只改順序（D254）一樣不讓引用方受影響（2026-12-03）；檔案改了，所以變更集照分類需要核准 | [21](cross-cutting/21-relations.md) |
 | D272 | `{{ref}}` 標記只在讀取單一節點和 Workbench 換成顯示文字（D258）；大綱和搜尋回傳原始的 statement，因為它們是用來找節點的（2026-12-03） | [21](cross-cutting/21-relations.md) |
+| D273 | `{{ref}}` 的跳脫和近似標記（2026-12-03）：(1) 只有緊接在 `{{ref:` 前面的反斜線有特殊意義：數量是奇數時，最後一個反斜線跳脫標記，是字面文字；數量是偶數 2n 時是真的引用，顯示成 n 個反斜線（`\\{{ref:<id>}}` 是字面的反斜線加上引用）；(2) 近似的標記在寫入時拒絕：大小寫不同（`{{REF:`）、裡面有空白（`{{ ref:`）、全形冒號或全形大括號、大括號和 `ref` 之間有零寬字元 | [21](cross-cutting/21-relations.md) |
+| D274 | 一條 Rule 在兩份 Lifecycle 上有同名事件的 condition 錨點時，寫那個事件名稱的 `guards[].event` 在寫入時拒絕，作者要改名或拆開這條 Rule；guard 的格式維持 11 §8 的寫法（2026-12-03） | [11](domains/11-semantic-spec.md) |
+| D275 | D152 的「上游又被修改」和 Impact 用同一個「修改」的判斷：只改順序（D254）、只改 `derivedFrom`（D271）都不會重開影響確認串（2026-12-03） | [27](cross-cutting/27-review.md) |
 
 ## 既有、可以重用的決策
 
