@@ -27,8 +27,8 @@
    - D219 之前的變體：`escapeHatch` assertion FAIL，最終模型 PASS；D218 之前的變體：`define()` 出現 dead end 的 warning。整合層 lint 的輸出和試作紀錄（`out/a-07-final.lint.txt`、`out/a-variant-pre-D219.escape.txt`）逐行一致，名稱照轉換後的格式對照。
    - 空的狀態機被 lint 標出來，訊息照 D260 改成「不需要 Lifecycle，改寫成 Rule（或決策表）」（試作的 `slice-c` 輸出寫的是舊的「改寫成 Contract／Clause」，只比對有沒有標出來）。
    - git 失敗分類表拿掉 D237 的規則時，檢查器找出 push 的 `staleLease`、`refLocked` 兩個缺口；專案狀態 × 操作表找出的沒答案組合和試作一致（試作本來就寫成決策表，D262 之後這張權限類的表以決策表為權威）。
-   - 依事件效果的覆蓋對 slice A 的最終模型產生 52 個案例，加上 `compact` 是 40 個（merifold 的預設全部可達邊是 160 個）。
-   - 改一個狀態名稱（試作的 C2）：模型、錨點、決策表條件、`eventPath` 在同一個交易裡一起更新；改名後的舊模型和新模型比較的結果是「相同」，160 個案例都沒變。
+   - 依事件效果的覆蓋對 slice A 的最終模型產生 52 個案例，加上 `compact` 是 40 個（全部可達邊覆蓋加上 `compact` 是 160 個，0.2.0 不加 `compact` 是 188 個）。
+   - 改一個狀態名稱（試作的 C2）：模型、錨點、決策表條件、`eventPath` 在同一個交易裡一起更新；改名後的舊模型和新模型比較的結果是「相同」，全部可達邊覆蓋加上 `compact` 的 160 個案例都沒變。
    - 新增一個排序條件（試作的 C3）：用 `alignment: 'project'` 比較的結果是「相同」，68 個案例都沒變。
 
 ## 起點
