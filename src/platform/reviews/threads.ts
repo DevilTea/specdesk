@@ -97,6 +97,8 @@ export type ReviewErrorCode
 		| 'review.not_editable'
 	/** 只有寫的人能修改、撤回或標記刪除自己的訊息和 Decision（P1-11〔待確認〕）。 */
 		| 'review.not_author'
+	/** 留言串的訊息數到上限（和歸檔的上限相同，D74）；最後一個位置留給定案。 */
+		| 'review.too_many_messages'
 
 export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>> = Object.freeze({
 	'review.invalid_input': 400,
@@ -109,6 +111,7 @@ export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>>
 	'review.blocking_not_allowed': 403,
 	'review.not_editable': 409,
 	'review.not_author': 403,
+	'review.too_many_messages': 409,
 })
 
 export class ReviewError extends Error {

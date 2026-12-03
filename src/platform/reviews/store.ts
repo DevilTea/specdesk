@@ -5,6 +5,7 @@ import { recordProjectOperation, type AuditEventInput } from '../accounts/audit'
 import { isUniqueViolation } from '../accounts/service'
 import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewThreadsTable, ReviewTombstonesTable } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
+import { ARCHIVE_THREAD_MAX_MESSAGES } from './archive-format'
 import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
 /**
@@ -350,8 +351,11 @@ export class ReviewThreadStore {
 	/**
 	 * 新增一則訊息；給了 `change` 時同一個交易改狀態或阻擋性。留言串不在、專案正在刪除時回傳 `{ ok: false }`（沒有 `thread`）；
 	 * `change` 的條件不成立時什麼都不寫，回傳目前的留言串。
+	 *
+	 * 訊息數有上限（{@link ARCHIVE_THREAD_MAX_MESSAGES}，和歸檔的 schema 同一個，D74：超過的留言串歸檔不了）：最後一個位置留給定案
+	 * （resolve、dismiss），所以留言串一定能定案、歸檔。到上限時什麼都不寫，回傳 `full: true`。
 	 */
-	async append(projectId: string, threadId: string, message: NewReviewMessage, change?: ReviewThreadChange, decision?: NewReviewDecision): Promise<Readonly<{ ok: true; thread: ReviewThreadRecord; message: ReviewMessageRecord; decision?: ReviewDecisionRecord }> | Readonly<{ ok: false; thread?: ReviewThreadRecord }>> {
+	async append(projectId: string, threadId: string, message: NewReviewMessage, change?: ReviewThreadChange, decision?: NewReviewDecision): Promise<Readonly<{ ok: true; thread: ReviewThreadRecord; message: ReviewMessageRecord; decision?: ReviewDecisionRecord }> | Readonly<{ ok: false; thread?: ReviewThreadRecord; full?: true }>> {
 		const now = this.#now()
 		return this.#db.transaction().execute(async (trx) => {
 			if (!await lockLiveProject(trx, projectId)) return { ok: false as const }
@@ -363,6 +367,8 @@ export class ReviewThreadStore {
 				const allowed = change.from.includes(current.state) && (change.blocking === undefined || change.blocking !== current.blocking)
 				if (!allowed) throw new UnchangedThread(current)
 			}
+			const cap = change?.closedBy !== undefined ? ARCHIVE_THREAD_MAX_MESSAGES : ARCHIVE_THREAD_MAX_MESSAGES - 1
+			if (current.messageCount >= cap) throw new UnchangedThread(current, true)
 			const row = messageRow(projectId, threadId, current.messageCount, message, now)
 			await trx.insertInto('review_messages').values(row).execute()
 			await trx.updateTable('review_threads').set({
@@ -381,7 +387,7 @@ export class ReviewThreadStore {
 			return { ok: true as const, thread, message: messageOf(row), ...(recorded ? { decision: decisionOf(recorded) } : {}) }
 		}).catch((error: unknown) => {
 			// 條件不成立：交易已經回復（連同更新的 `updated_at`）。
-			if (error instanceof UnchangedThread) return { ok: false as const, thread: error.thread }
+			if (error instanceof UnchangedThread) return { ok: false as const, thread: error.thread, ...(error.full ? { full: true as const } : {}) }
 			throw error
 		})
 	}
@@ -573,10 +579,13 @@ async function lockThread(trx: Kysely<PlatformSchema>, projectId: string, thread
 /** `append` 的條件不成立時用來回復交易。 */
 class UnchangedThread extends Error {
 	readonly thread: ReviewThreadRecord
+	/** 訊息數到上限。 */
+	readonly full: boolean
 
-	constructor(thread: ReviewThreadRecord) {
+	constructor(thread: ReviewThreadRecord, full = false) {
 		super('The review thread did not change.')
 		this.thread = thread
+		this.full = full
 	}
 }
 
