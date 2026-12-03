@@ -16,6 +16,7 @@ import {
 	type NetworkConfig,
 	type NetworkProvenance,
 } from './network-access'
+import { acceptsBinaryBody } from './binary-body-routes'
 import { isMcpPath } from './mcp-path'
 
 /**
@@ -353,7 +354,9 @@ export function evaluateRequestGate(input: LoopbackRequestInput): RequestGateOut
 		const contentType = headerValue(input.headers, 'content-type')
 		if (contentType !== undefined || hasRequestBody(input.headers)) {
 			const mediaType = contentType?.split(';', 1)[0]?.trim().toLowerCase()
-			if (mediaType !== 'application/json') {
+			// 上傳、替換 Asset 的兩條路由另外接受原始位元組（D251）：octet-stream 一樣不是簡單請求，見 `binary-body-routes.ts`。
+			const binary = mediaType === 'application/octet-stream' && acceptsBinaryBody(method, input.path)
+			if (mediaType !== 'application/json' && !binary) {
 				return {
 					ok: false,
 					rejection: reject(

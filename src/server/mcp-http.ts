@@ -5,6 +5,7 @@ import { createSpecdeskMcpHttpHandler, mcpAuthInfo } from '../mcp/server'
 import type { McpCallContext, McpServices } from '../mcp/tools'
 import { PROJECT_STATE_HTTP_STATUS, projectRefusal } from '../platform/projects/state'
 import type { OptionalModule } from '../platform/workspace/settings'
+import { BODY_DRAIN_BYTES, BODY_DRAIN_MS, readCappedBody } from './capped-body'
 import { createSemanticService } from './projects/semantic'
 import { onServerRuntimeClose, peekServerRuntime, type ServerRuntime } from './runtime'
 
@@ -26,8 +27,8 @@ import { onServerRuntimeClose, peekServerRuntime, type ServerRuntime } from './r
 
 export const MCP_BODY_MAX_BYTES = 4 * 1024 * 1024
 /** 超過上限之後最多再讀多少丟掉；再多就不等了，回應之後關掉連線。 */
-export const MCP_BODY_DRAIN_BYTES = 16 * 1024 * 1024
-export const MCP_BODY_DRAIN_MS = 5_000
+export const MCP_BODY_DRAIN_BYTES = BODY_DRAIN_BYTES
+export const MCP_BODY_DRAIN_MS = BODY_DRAIN_MS
 
 const handlers = new WeakMap<ServerRuntime, McpHttpHandler>()
 
@@ -65,52 +66,6 @@ function refusal(event: H3Event, status: number, code: string, message: string, 
 
 function jsonRpcError(event: H3Event, status: number, id: unknown, code: number, message: string) {
 	return json(event, status, { jsonrpc: '2.0', id: id ?? null, error: { code, message } })
-}
-
-/**
- * 讀 body，超過上限時回傳 undefined。超過之後不再保留內容，但繼續讀完丟掉（最多 {@link MCP_BODY_DRAIN_BYTES}、
- * {@link MCP_BODY_DRAIN_MS}），免得 client 還在送 body 時連線就被關掉、收不到 413。
- */
-function readCappedBody(event: H3Event, max: number): Promise<Buffer | undefined> {
-	const req = event.node.req
-	const declared = Number(req.headers['content-length'])
-	if (Number.isFinite(declared) && declared > max + MCP_BODY_DRAIN_BYTES) return Promise.resolve(undefined)
-	return new Promise((resolve) => {
-		const chunks: Buffer[] = []
-		let size = 0
-		let over = false
-		let timer: NodeJS.Timeout | undefined
-		const finish = (value: Buffer | undefined) => {
-			if (timer) clearTimeout(timer)
-			req.off('data', onData)
-			req.off('end', onEnd)
-			req.off('error', onError)
-			resolve(value)
-		}
-		const startDraining = () => {
-			over = true
-			chunks.length = 0
-			timer = setTimeout(() => {
-				req.pause()
-				finish(undefined)
-			}, MCP_BODY_DRAIN_MS)
-		}
-		const onData = (chunk: Buffer | string) => {
-			size += chunk.length
-			if (!over && size > max) startDraining()
-			if (!over) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
-			else if (size > max + MCP_BODY_DRAIN_BYTES) {
-				req.pause()
-				finish(undefined)
-			}
-		}
-		const onEnd = () => finish(over ? undefined : Buffer.concat(chunks))
-		const onError = () => finish(undefined)
-		if (Number.isFinite(declared) && declared > max) startDraining()
-		req.on('data', onData)
-		req.on('end', onEnd)
-		req.on('error', onError)
-	})
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true })
@@ -170,7 +125,7 @@ export async function handleProjectMcp(event: H3Event): Promise<unknown> {
 		setResponseHeader(event, 'Allow', 'POST')
 		return jsonRpcError(event, 405, null, -32600, 'specdesk MCP serves POST only: it has no sessions, so there is no GET stream and no DELETE (D223).')
 	}
-	const body = await readCappedBody(event, MCP_BODY_MAX_BYTES)
+	const body = await readCappedBody(event.node.req, MCP_BODY_MAX_BYTES, { drainBytes: MCP_BODY_DRAIN_BYTES, drainMs: MCP_BODY_DRAIN_MS })
 	if (!body) {
 		setResponseHeader(event, 'Connection', 'close')
 		return refusal(event, 413, 'request.too_large', `An MCP request body is at most ${MCP_BODY_MAX_BYTES} bytes.`)

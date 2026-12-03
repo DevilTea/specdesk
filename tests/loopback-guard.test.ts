@@ -143,6 +143,27 @@ describe('loopback request policy', () => {
 		expect(evaluate('POST', '/api/views', { host, 'content-length': '10' })?.status).toBe(415)
 		expect(evaluate('POST', '/api/reviews/x/ready', { host, 'content-length': '0' })).toBeUndefined()
 	})
+
+	// D251：上傳、替換 Asset 的兩條路由另外接受原始位元組。octet-stream 不是 CORS 的簡單請求類型（跨站要先 preflight，specdesk 不回
+	// CORS header），所以只開這兩條，其他路由和其他簡單請求的類型照舊拒絕。
+	it('also takes application/octet-stream, and only it, on the two Asset upload routes (D251)', () => {
+		const host = `127.0.0.1:${PORT}`
+		const binary = { host, 'content-type': 'application/octet-stream', 'content-length': '10' }
+		const upload = '/api/projects/p/change-sets/01970000-0000-7000-8000-000000000001/assets'
+		const replace = `${upload}/01970000-0000-7000-8000-000000000002/content`
+		expect(evaluate('POST', `${upload}?name=a.png&mediaType=image%2Fpng`, binary)).toBeUndefined()
+		expect(evaluate('PUT', `${replace}?expectedRevision=r`, binary)).toBeUndefined()
+		expect(evaluate('POST', upload, { ...binary, 'transfer-encoding': 'chunked', 'content-length': undefined })).toBeUndefined()
+		// 其他方法、其他路徑（包括多一段、`..` 段落、去掉 query 之後才比對）：照舊只接受 JSON。
+		for (const [method, path] of [['PUT', upload], ['POST', replace], ['PATCH', `${upload}/x`], ['POST', '/api/projects/p/change-sets'], ['POST', `${upload}/x/restore`], ['POST', `${upload}/`], ['POST', `/api/projects/p/change-sets/../assets`], ['POST', `/api/projects/p/change-sets/%2E%2E/assets`], ['POST', `/api/x/projects/p/change-sets/c/assets`], ['POST', `/api/views?x=/api/projects/p/change-sets/c/assets`]] as const)
+			expect(evaluate(method, path, binary)?.body.code, `${method} ${path}`).toBe('request.content_type_rejected')
+		// 這兩條路由上，簡單請求的類型（表單、文字）一樣拒絕。
+		for (const contentType of ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x'])
+			expect(evaluate('POST', upload, { ...binary, 'content-type': contentType })?.body.code, contentType).toBe('request.content_type_rejected')
+		// Origin 和 Sec-Fetch-Site 照常檢查。
+		expect(evaluate('POST', upload, { ...binary, origin: 'https://attacker.test' })?.body.code).toBe('request.origin_rejected')
+		expect(evaluate('POST', upload, { ...binary, 'sec-fetch-site': 'cross-site' })?.body.code).toBe('request.cross_site_rejected')
+	})
 })
 
 describe('request gate with configured origins', () => {

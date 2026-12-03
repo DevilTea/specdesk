@@ -1362,6 +1362,64 @@
       "sourceTitle": "Source branch compared with this change set",
       "sourceDiscarded": "This merge change set keeps the target's Workspace settings: merging it records the source as merged but drops the source's changes shown below.",
       "sameAsSource": "The Workspace settings are the same as on the source."
+    },
+    "assets": {
+      "title": "Assets",
+      "description": "Shared files, such as screenshots, sketches and brand marks. Each file can be at most {size}. Assets need no approval of their own.",
+      "loadError": "Could not load the Assets.",
+      "filter": {
+        "legend": "Show",
+        "current": "Current",
+        "unreferenced": "Not referenced",
+        "all": "Including deleted"
+      },
+      "empty": "No Assets in this change set.",
+      "emptyUnreferenced": "Every Asset here is referenced by a resource.",
+      "deleted": "Deleted",
+      "open": "Open",
+      "download": "Download",
+      "file": "File",
+      "name": "Name",
+      "emptyFile": "This file is empty.",
+      "tooLarge": "This file is {size}; each file can be at most {max}.",
+      "upload": {
+        "button": "Upload Asset",
+        "title": "Upload an Asset",
+        "description": "The file is added to this change set. Each file can be at most {size}.",
+        "submit": "Upload",
+        "done": "Asset uploaded.",
+        "failed": "Could not upload the Asset."
+      },
+      "replace": {
+        "button": "Replace",
+        "title": "Replace {name}",
+        "description": "The Asset keeps its ID, so everything that refers to it shows the new file. Each file can be at most {size}.",
+        "submit": "Replace",
+        "done": "Asset replaced.",
+        "failed": "Could not replace the Asset."
+      },
+      "rename": {
+        "button": "Rename",
+        "title": "Rename the Asset",
+        "done": "Asset renamed.",
+        "failed": "Could not rename the Asset."
+      },
+      "delete": {
+        "button": "Delete",
+        "confirmTitle": "Delete {name}?",
+        "confirmDescription": "It leaves the list and can be restored in this change set. Resources that still refer to it get a warning.",
+        "submit": "Delete",
+        "done": "Asset deleted.",
+        "failed": "Could not delete the Asset."
+      },
+      "restore": {
+        "button": "Restore",
+        "done": "Asset restored.",
+        "failed": "Could not restore the Asset."
+      },
+      "type": "Type",
+      "typeHelp": "The browser could not tell what kind of file this is. Choose the type of its content.",
+      "typeDetected": "Type:"
     }
   },
   "branches": {

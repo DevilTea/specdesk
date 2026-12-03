@@ -315,6 +315,11 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.png', mediaType: 'image/png', contentBase64: b64(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')) }, h.admin))).toMatchObject({ code: 'asset.media_type_mismatch' })
 		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.png', mediaType: 'image/png', contentBase64: '' }, h.admin))).toMatchObject({ code: 'asset.empty' })
 		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.png', mediaType: 'image/png', contentBase64: 'AA AA' }, h.admin))).toMatchObject({ code: 'asset.invalid_base64' })
+		// 原始位元組（Workbench 的 HTTP 上傳，D251）：同樣的上限和簽章檢查；和 base64 只能二選一。
+		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'big.png', mediaType: 'image/png', content: big }, h.admin))).toMatchObject({ code: 'asset.too_large' })
+		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.pdf', mediaType: 'application/pdf', content: PNG }, h.admin))).toMatchObject({ code: 'asset.media_type_mismatch' })
+		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.png', mediaType: 'image/png', content: PNG, contentBase64: b64(PNG) }, h.admin))).toMatchObject({ code: 'asset.invalid_input' })
+		expect(h.assets.maxBytes()).toBe(1024)
 		// 被拒的寫入什麼都沒留下：只有剛好在上限內的那一次。
 		expect((await store.get(h.projectId, opened.id))!.writeSequence).toBe(1)
 		expect(await h.assets.list(h.projectId, opened.id, h.admin)).toHaveLength(1)
@@ -455,6 +460,16 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 		const stale = await refusal(h.assets.replace(h.projectId, opened.id, SEEDED_ID, { expectedRevision: ours.asset.revision, mediaType: 'image/png', contentBase64: b64(PNG2) }, h.admin))
 		expect(stale).toMatchObject({ code: 'asset.revision_conflict' })
 		expect(stale.message).toContain('conflicts with the target branch')
+		// 衝突中沒帶 revision：一樣是衝突的說明，不是輸入錯誤（D230：沒帶或帶舊的都回衝突的診斷）；MCP 的四個寫入工具都是。
+		const services = { assets: () => h.assets } as unknown as McpServices
+		const tool = (name: string) => MCP_TOOLS.find(item => item.name === name)!
+		for (const [name, input] of [['replace_asset', { mediaType: 'image/png', contentBase64: b64(PNG2) }], ['rename_asset', { name: 'x.png' }], ['delete_asset', {}], ['restore_asset', {}]] as const) {
+			const parsed = tool(name).input.parse({ changeSetId: opened.id, assetId: SEEDED_ID, ...input })
+			const omitted = await refusal(tool(name).run(parsed as never, mcpContext(h, h.admin), services) as Promise<unknown>)
+			expect(omitted, name).toMatchObject({ code: 'asset.revision_conflict' })
+			expect(omitted.message, name).toContain('conflicts with the target branch')
+		}
+		expect(await refusal(h.assets.rename(h.projectId, opened.id, SEEDED_ID, { expectedRevision: '', name: 'x.png' }, h.admin))).toMatchObject({ code: 'asset.revision_conflict' })
 		// 沒有任何撰寫權限的成員不能採用。
 		const reader = await memberWith(h, ['topic.approve'])
 		expect(await refusal(h.service.acceptTarget(h.projectId, opened.id, { path: `assets/${SEEDED_ID}/content` }, reader))).toMatchObject({ code: 'auth.scope_denied' })
@@ -480,6 +495,12 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 		expect((await h.assets.content(h.projectId, opened.id, asset.id, h.admin)).content).toEqual(PNG)
 		expect(await refusal(h.assets.rename(h.projectId, opened.id, asset.id, { expectedRevision: asset.revision, name: 'x.png' }, h.admin))).toMatchObject({ code: 'asset.revision_conflict' })
 		expect(await refusal(h.assets.rename(h.projectId, opened.id, asset.id, { expectedRevision: renamed.asset.revision, name: 'a\u202Egnp.exe' }, h.admin))).toMatchObject({ code: 'asset.invalid_name' })
+		// 沒有衝突時沒帶 revision：輸入錯誤（MCP 的工具也一樣，schema 不擋，交給服務判斷）。
+		const services = { assets: () => h.assets } as unknown as McpServices
+		const renameTool = MCP_TOOLS.find(item => item.name === 'rename_asset')!
+		const parsed = renameTool.input.parse({ changeSetId: opened.id, assetId: asset.id, name: 'x.png' })
+		expect(await refusal(renameTool.run(parsed as never, mcpContext(h, h.admin), services) as Promise<unknown>)).toMatchObject({ code: 'asset.invalid_input' })
+		expect(await refusal(h.assets.remove(h.projectId, opened.id, asset.id, {}, h.admin))).toMatchObject({ code: 'asset.invalid_input' })
 	}, GIT_HEAVY_MS)
 
 
