@@ -515,7 +515,8 @@
       "decision_table_unknown_output": "決策表引用了表裡沒有的輸出。",
       "decision_table_missing_output": "決策表有規則沒有給某個輸出的值。",
       "decision_table_guard_unknown_output": "決策表的條件事件設定引用了表裡沒有的輸出。",
-      "decision_table_guard_value_outside_domain": "決策表的條件事件設定用了不在輸出值域裡的值。"
+      "decision_table_guard_value_outside_domain": "決策表的條件事件設定用了不在輸出值域裡的值。",
+      "too_many_nodes": "功能或契約裡的內嵌節點（包括已刪除的）超過上限。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",

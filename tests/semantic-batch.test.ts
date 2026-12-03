@@ -7,6 +7,7 @@ import { createUuidV7Generator } from '../src/domain/uuid-v7'
 import type { FileNativePersistence, FileNativePersistenceOptions } from '../src/persistence'
 import { applySemanticBatch, MAX_SEMANTIC_BATCH_OPERATIONS, SemanticBatchError, type SemanticBatchInput, type SemanticOperation } from '../src/platform/semantic/batch'
 import { createSemanticNode, readSemanticNode } from '../src/platform/semantic/nodes'
+import { MAX_EMBEDDED_NODES } from '../src/platform/semantic/schema'
 import { readSemanticNodeById, searchSemanticNodes, semanticOutline } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { crashImage, listFiles, makeStorageProject } from './support/storage-project'
@@ -406,8 +407,6 @@ describe('expected revisions (ExpectedRevisionMutation, D230)', () => {
 		const two: SemanticOperation[] = [{ op: 'update', id: g.a1, data: { statement: 'x' } }, { op: 'update', id: g.b1, data: { statement: 'y' } }]
 		expect(await refusal(applySemanticBatch(engine, batch(two, { ...fresh, [g.c.id]: 'r_stale' })))).toMatchObject({ diagnostics: [expect.objectContaining({ path: `/expectedRevisions/${g.c.id}` })] })
 		expect(await refusal(applySemanticBatch(engine, batch(two, { ...fresh, [g.a1]: 'r' })))).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.node_not_found' })] })
-		// 一個操作最多改到兩個資源：expectedRevisions 比操作數的兩倍還多時整批拒絕（P1-03 review）。
-		expect(await refusal(applySemanticBatch(engine, batch([two[0]!], { ...fresh, [g.c.id]: 'r' })))).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.too_many_revisions', path: '/expectedRevisions' })] })
 		// 內容沒有改變的操作不寫入，也不需要 revision。
 		expect(await applySemanticBatch(engine, batch([{ op: 'move', id: g.a1, to: g.a.id }]))).toMatchObject({ resources: [] })
 	})
@@ -619,5 +618,79 @@ describe('acting on an alias before its create (P1-03 review)', () => {
 			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S', rules: [] } },
 		])))
 		expect(refused).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.alias_used_before_create', path: '/operations/0/owner', message: expect.stringContaining('tmp:f') })] })
+	})
+})
+
+// ---- PR #76 re-check ----
+
+describe('re-check follow-ups (P1-03)', () => {
+	it('soft-deletes a duplicated copy when the only other copy sits in a soft-deleted Feature (11 §2〔推得：D58、D255〕)', async () => {
+		const { engine, root } = await openEngine()
+		const g = await graph(engine)
+		const path = join(root, 'semantic', 'features', `${g.b.id}.json`)
+		const stored = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown> & { rules: unknown[] }
+		await writeFile(path, `${JSON.stringify({ ...stored, rules: [...stored.rules, { id: g.a2, statement: 'A2 的另一份' }] }, null, 2)}\n`)
+		// A（有另一份 A2）被軟刪除：那一份不算「還沒刪除」。
+		await applySemanticBatch(engine, batch([{ op: 'delete', id: g.a.id }], await revisionsOf(engine, g.a.id)))
+		const result = await applySemanticBatch(engine, batch([{ op: 'delete', id: g.a2, owner: g.b.id }], await revisionsOf(engine, g.b.id)))
+		expect(result.operations[0]).not.toHaveProperty('removedDuplicate')
+		expect((await readSemanticNode(engine, 'feature', g.b.id, { includeDeletedNodes: true }))!.data.rules).toEqual([{ id: g.b1, statement: 'B1' }, { id: g.a2, statement: 'A2 的另一份', deleted: true }])
+	})
+
+	it('caps the embedded nodes of a Feature or Contract at 1000, deleted ones included, on every write path', async () => {
+		const { engine } = await openEngine()
+		const rules = (count: number) => Array.from({ length: count }, (_, index) => ({ statement: `R${index}` }))
+		const full = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: rules(MAX_EMBEDDED_NODES) })
+		expect(full.data.rules).toHaveLength(1000)
+		await expect(createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: rules(MAX_EMBEDDED_NODES + 1) })).rejects.toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.too_many_nodes', path: '/rules' })] })
+		const refused = await refusal(applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', owner: full.id, data: { statement: 'one more' } }], { [full.id]: full.revision })))
+		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.too_many_nodes' })])
+	})
+
+	it('allows expectedRevisions up to two per operation plus 100 preconditions', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const extra = (count: number) => Object.fromEntries(Array.from({ length: count }, () => [missingId(), 'r']))
+		const operation: SemanticOperation = { op: 'update', id: g.a1, data: { statement: 'x' } }
+		// 102 個：上限之內，照樣比對（不存在的資源拒絕）。
+		expect(await refusal(applySemanticBatch(engine, batch([operation], { ...await revisionsOf(engine, g.a.id), ...extra(101) })))).toMatchObject({ diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'semantic.node_not_found' })]) })
+		expect(await refusal(applySemanticBatch(engine, batch([operation], { ...await revisionsOf(engine, g.a.id), ...extra(102) })))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.too_many_revisions' })] })
+	})
+
+	it('keeps a decision table through Rule → Clause → Rule (fields both kinds have survive a conversion)', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const decisionTable = {
+			conditions: [{ name: 'role', domain: ['admin', 'guest'] }],
+			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+			hitPolicy: 'first',
+			rules: [{ id: 'r1', when: { role: 'admin' }, then: { allowed: 'yes' } }, { id: 'r2', then: { allowed: 'no' } }],
+		}
+		const created = await applySemanticBatch(engine, batch([{ op: 'create', kind: 'rule', owner: g.b.id, alias: 'tmp:t', data: { statement: '只有管理者可以', decisionTable } }], await revisionsOf(engine, g.b.id)))
+		const id = created.aliases['tmp:t']!
+		await applySemanticBatch(engine, batch([{ op: 'move', id, to: g.c.id }], await revisionsOf(engine, g.b.id, g.c.id)))
+		expect(await nodeById(engine, id)).toMatchObject({ node: { kind: 'clause', data: { statement: '只有管理者可以', decisionTable } } })
+		await applySemanticBatch(engine, batch([{ op: 'move', id, to: g.b.id }], await revisionsOf(engine, g.b.id, g.c.id)))
+		expect(await nodeById(engine, id)).toMatchObject({ node: { kind: 'rule', data: { statement: '只有管理者可以', decisionTable } } })
+	})
+
+	it('replaces a tmp: alias in a decision table condition\'s lifecycleId before validation (24 §1, P1-20)', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const table = (lifecycleId: string) => ({
+			conditions: [{ name: 'phase', lifecycleId }],
+			outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+			hitPolicy: 'first',
+			rules: [{ id: 'r1', then: { allowed: 'no' } }],
+		})
+		// 第 1 階段還沒有 Lifecycle 資源（P1-17）：用另一個建立操作的代號代替，確認換成 ID 之後才檢查格式。
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', owner: g.b.id, data: { statement: 'R', decisionTable: table('tmp:later') } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:later', data: { title: 'L', summary: 'l', rules: [{ statement: 'X', decisionTable: table('tmp:later') }] } },
+		], await revisionsOf(engine, g.b.id)))
+		const rule = (await readSemanticNode(engine, 'feature', g.b.id))!.data.rules.at(-1)!
+		expect(rule.decisionTable).toMatchObject({ conditions: [{ name: 'phase', lifecycleId: written.aliases['tmp:later'] }] })
+		expect((await readSemanticNode(engine, 'feature', written.aliases['tmp:later']!))!.data.rules[0]!.decisionTable).toMatchObject({ conditions: [{ lifecycleId: written.aliases['tmp:later'] }] })
+		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.b1, data: { statement: 'B1', decisionTable: table('tmp:nowhere') } }], await revisionsOf(engine, g.b.id))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.alias_undefined', path: '/operations/0/data/decisionTable/conditions/0/lifecycleId' })] })
 	})
 })

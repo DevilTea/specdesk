@@ -315,4 +315,45 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] } })
 		expect((await h.semantic.node(h.projectId, opened.id, featureId, pm)).node.data).toMatchObject({ title: '目標分支改了標題', rules: [{ id: ruleId, statement: '我方' }] })
 	})
+
+	// P1-03 review：大綱、搜尋、用 ID 找節點在同一把共用鎖裡讀（`ChangeSetReader.snapshot`）。
+	it('makes a write that moves a Rule wait while a snapshot read is in progress, so the snapshot sees one consistent view, without a deadlock (P1-03)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '快照' }, pm)
+		const created = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'feature', alias: 'tmp:a', data: { title: 'A', summary: 'a', rules: [{ statement: 'R', alias: 'tmp:r' }] } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:b', data: { title: 'B', summary: 'b', rules: [] } },
+		] }, pm)
+		const [a, b, r] = [created.aliases['tmp:a']!, created.aliases['tmp:b']!, created.aliases['tmp:r']!]
+		const revisions = Object.fromEntries(created.resources.map(item => [item.id, item.revision]))
+		let settled = false
+		const seen = await h.service.read(h.projectId, opened.id, pm, reader => reader.snapshot(async (source) => {
+			const first = (await source.collection('feature').read(a))!.data.rules as { id: string }[]
+			const move = h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'move', id: r, to: b }], expectedRevisions: revisions }, pm).finally(() => { settled = true })
+			// 給寫入足夠的時間：沒有快照時它會在這段時間裡完成。
+			for (let index = 0; index < 30 && !settled; index++) await new Promise(resolve => setTimeout(resolve, 100))
+			const second = (await source.collection('feature').read(b))!.data.rules as { id: string }[]
+			return { first, second, settledDuringSnapshot: settled, move }
+		}))
+		expect(seen.settledDuringSnapshot).toBe(false)
+		expect(seen.first.map(rule => rule.id)).toEqual([r])
+		expect(seen.second).toEqual([])
+		expect(await seen.move).toMatchObject({ written: true })
+		expect(await h.semantic.node(h.projectId, opened.id, r, pm)).toMatchObject({ resource: { id: b } })
+	})
+
+	it('lists the unreadable files it skipped in the diagnostics of a successful read by ID (P1-03)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '壞掉的檔案' }, pm)
+		const created = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'feature', alias: 'tmp:a', data: { title: 'A', summary: 'a', rules: [] } },
+			{ op: 'create', kind: 'contract', data: { title: 'C', summary: 'c', constrains: ['tmp:a'], clauses: [{ statement: 'K', alias: 'tmp:k' }] } },
+		] }, pm)
+		const broken = join(projectDataLayout(h.home, h.projectId).worktrees, opened.id, '.specdesk', 'semantic', 'features', `${created.aliases['tmp:a']}.json`)
+		await writeFile(broken, '{ not json')
+		const read = await h.semantic.node(h.projectId, opened.id, created.aliases['tmp:k']!, pm)
+		expect(read).toMatchObject({ node: { kind: 'clause' }, diagnostics: [expect.objectContaining({ code: 'semantic.unreadable_resource', path: `semantic/features/${created.aliases['tmp:a']}.json` })] })
+	})
 })

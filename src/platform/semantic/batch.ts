@@ -53,11 +53,12 @@ import {
  *   （`schema.ts`）。
  *
  * **暫時代號**（24 §1、D250）：`tmp:` 開頭，例如 `tmp:feature1`。交易一開始先替每個代號配發 ID（D134），再把所有寫內部 ID
- * 的位置（操作的 `id`、`owner`、`to`、`add`、`remove`、`constrains`，`data` 裡的關係和內嵌節點的 `id`）換成 ID，所以代號可以
- * 寫在定義它的操作之前（關係的目標）；直接操作一個節點（`update`、`move` 的 `id` 等）時，它要在這一步之前已經建立。代號重複、
- * 用了沒有定義的代號時整批拒絕；在建立它的操作之前就直接操作它，回 `semantic.alias_used_before_create`。真正的 ID 一律是
- * UUIDv7，不會和 `tmp:` 代號混淆。回應附上代號 → ID 的對照表。之後的工作項目加上寫內部 ID 的欄位（例如 P1-20 決策表條件的
- * `lifecycleId`、錨點、`{{ref:…}}`、`eventPath`）時，要一起加進 {@link resolveAliases} 的換代號位置，代號才會在內容檢查之前換掉。
+ * 的位置（操作的 `id`、`owner`、`to`、`add`、`remove`、`constrains`，`data` 裡的關係、內嵌節點的 `id`、決策表條件的
+ * `lifecycleId`）換成 ID，所以代號可以寫在定義它的操作之前（關係的目標、`lifecycleId`）；直接操作一個節點（`update`、`move`
+ * 的 `id` 等）時，它要在這一步之前已經建立。代號重複、用了沒有定義的代號時整批拒絕；在建立它的操作之前就直接操作它，回
+ * `semantic.alias_used_before_create`。真正的 ID 一律是 UUIDv7，不會和 `tmp:` 代號混淆。回應附上代號 → ID 的對照表。之後的
+ * 工作項目加上寫內部 ID 的欄位（錨點、`{{ref:…}}`、`eventPath`）時，要一起加進 {@link resolveAliases} 的換代號位置，代號才會
+ * 在內容檢查之前換掉。
  *
  * **`expectedRevisions`**：每個這一批會改到的既有資源都要帶讀到的 revision（以資源 ID 為 key；Rule、Clause 用所在的 Feature、
  * Contract），沒帶或不是目前的 revision 都拒絕（`ExpectedRevisionMutation`、spec-tool）。衝突中的資源在 worktree 裡是目標分支的
@@ -262,11 +263,18 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		return id ?? value
 	}
 	const refs = (value: unknown, path: string): unknown => Array.isArray(value) ? value.map((item, index) => ref(item, `${path}/${index}`)) : value
+	// 決策表條件引用 Lifecycle 的 `lifecycleId`（P1-20、11 §8；24 §1 列出的寫內部 ID 的位置之一）。
+	const table = (value: unknown, path: string): unknown => {
+		if (!isRecord(value) || !Array.isArray(value.conditions)) return value
+		return { ...value, conditions: value.conditions.map((condition, index) => isRecord(condition) && Object.hasOwn(condition, 'lifecycleId') ? { ...condition, lifecycleId: ref(condition.lifecycleId, `${path}/conditions/${index}/lifecycleId`) } : condition) }
+	}
 	const data = (value: Data, path: string): Data => {
 		const copy: Record<string, unknown> = { ...value }
 		for (const key of RELATION_KEYS) {
 			if (Object.hasOwn(copy, key)) copy[key] = refs(copy[key], `${path}/${key}`)
 		}
+		// 新的 Rule、Clause（`create` 的 kind rule、clause）和單一 Rule、Clause 的 `update` 直接寫 `decisionTable`。
+		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`)
 		for (const key of EMBEDDED_KEYS) {
 			const list = copy[key]
 			if (!Array.isArray(list)) continue
@@ -282,6 +290,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 				}
 				else if (Object.hasOwn(node, 'id')) node.id = ref(node.id, `${at}/id`)
 				if (Object.hasOwn(node, 'constrains')) node.constrains = refs(node.constrains, `${at}/constrains`)
+				if (Object.hasOwn(node, 'decisionTable')) node.decisionTable = table(node.decisionTable, `${at}/decisionTable`)
 				return node
 			})
 		}

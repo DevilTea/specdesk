@@ -515,7 +515,8 @@
       "decision_table_unknown_output": "The decision table names an output it does not have.",
       "decision_table_missing_output": "A rule in the decision table gives no value for one of the outputs.",
       "decision_table_guard_unknown_output": "A guard in the decision table names an output the table does not have.",
-      "decision_table_guard_value_outside_domain": "A guard in the decision table uses a value outside its output's domain."
+      "decision_table_guard_value_outside_domain": "A guard in the decision table uses a value outside its output's domain.",
+      "too_many_nodes": "A Feature or Contract holds more Rules or Clauses than allowed, deleted ones included."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",

@@ -86,7 +86,7 @@ export const semanticBatchSchema = z.object({
 			kind: z.enum(SEMANTIC_NODE_KINDS),
 			alias: alias.optional(),
 			owner: nodeRef.optional().describe('For a new rule or clause: the Feature or Contract it is appended to.'),
-			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], notes? }; rule { statement, uiNotNeeded?, notes? }; clause { statement, constrains?, notes? }.'),
+			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], notes? }; rule { statement, uiNotNeeded?, decisionTable?, notes? }; clause { statement, constrains?, decisionTable?, notes? }. decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], ... } (11 §8); a lifecycleId may be a tmp: alias.'),
 		}).strict(),
 		z.object({
 			op: z.literal('update'),
