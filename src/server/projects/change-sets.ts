@@ -60,7 +60,7 @@ import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeB
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
-import { ensureVerbatimWorkspace, localPathState } from '../../platform/git/operations'
+import { localPathState } from '../../platform/git/operations'
 import { CONTENT_CATEGORIES, type ContentCategory } from '../../platform/projects/permissions'
 import { ProjectError, type ProjectActor, type ProjectService, type ProjectView } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
@@ -574,12 +574,6 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	const extension: ProjectContextExtension = Object.freeze({
 		name: 'change-sets',
 		async open(context: ProjectContext) {
-			// 這個版本之前建立的 clone：Workspace 的位元組原樣進出 Git 的升級（20 §8，`ensureVerbatimWorkspace`）在這裡做，這時還沒有任何
-			// 變更集的引擎在寫 worktree。失敗只記 log，之後每個 Git 入口都會再確認一次。
-			if (existsSync(join(context.persistence.worktreeRoot, '.git'))) {
-				await local(session => ensureVerbatimWorkspace(session, context.persistence.worktreeRoot, context.persistence.workspacePath))
-					.catch((error: unknown) => diagnostics.warn(`specdesk: could not set up verbatim Workspace bytes for project ${context.projectId}: ${error instanceof Error ? error.message : String(error)}`))
-			}
 			const map = new Map<string, Promise<FileNativePersistence>>()
 			engines.set(context, map)
 			return async () => {

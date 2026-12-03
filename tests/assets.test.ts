@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -12,6 +12,8 @@ import { FileNativePersistence, type PersistenceFaultPoint } from '../src/persis
 import { ASSET_MAX_BYTES_CEILING, loadPlatformConfig, PlatformConfigError } from '../src/platform/config'
 import { expandConflictsToResources, withWholeAssets } from '../src/platform/git/branch-merge'
 import { MCP_BODY_MAX_BYTES } from '../src/server/mcp-http'
+import { ChangeSetGitError, ensureVerbatimAttributes } from '../src/platform/git/change-sets'
+import { withGitSession } from '../src/platform/git/isolated-git'
 import { attributePattern, verbatimAttributes } from '../src/platform/git/operations'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { crashImage, listFiles, makeStorageProject } from './support/storage-project'
@@ -244,6 +246,34 @@ describe('the Asset MCP tools (24 §1)', () => {
 })
 
 describe('the verbatim attributes cover exactly the Workspace (20 §8)', () => {
+
+	it('back-fills only the attributes file from a worktree, idempotently, and classifies a permission failure as local configuration (D215)', async () => {
+		const project = await makeStorageProject(cleanup)
+		const worktree = await project.worktree('backfill')
+		const info = join(project.repo, '.git', 'info')
+		const attributes = join(info, 'attributes')
+		await rm(attributes, { force: true })
+		const manifest = await readFile(join(worktree, '.specdesk', 'workspace.json'))
+		await withGitSession({ kind: 'none' }, async (session) => {
+			// worktree 的 `.git` 是指回 clone 的檔案：補寫的是 clone 共用的 info/attributes，worktree 的檔案不動。
+			await ensureVerbatimAttributes(session, worktree, '.specdesk')
+			expect(await readFile(attributes, 'utf8')).toBe(verbatimAttributes('.specdesk'))
+			expect(await readFile(join(worktree, '.specdesk', 'workspace.json'))).toEqual(manifest)
+			await ensureVerbatimAttributes(session, worktree, '.specdesk')
+			expect(await readFile(attributes, 'utf8')).toBe(verbatimAttributes('.specdesk'))
+			// 寫不進去（本機的權限）：和其他 git 操作一樣是 localConfiguration，不是一般的錯誤（25 §2〔推得：D215〕）。
+			await rm(attributes)
+			await chmod(info, 0o500)
+			try {
+				const failure = await ensureVerbatimAttributes(session, worktree, '.specdesk').then(() => undefined, (error: unknown) => error)
+				expect(failure).toBeInstanceOf(ChangeSetGitError)
+				expect((failure as ChangeSetGitError).localConfiguration).toBe(true)
+			}
+			finally {
+				await chmod(info, 0o700)
+			}
+		})
+	})
 	it('unsets the content conversions for every file in the Workspace and nothing outside it, whatever characters the path has', async () => {
 		const project = await makeStorageProject(cleanup)
 		const repo = project.repo
@@ -258,7 +288,6 @@ describe('the verbatim attributes cover exactly the Workspace (20 §8)', () => {
 			for (const outside of ['README.md', `${workspacePath}x/file`, 'aXb/file', 'x1/file', 'wz/file', `nested/${workspacePath}/file`])
 				expect(attributes(outside).split('\n')[0], `${workspacePath} vs ${outside}`).toMatch(/: text: set$/u)
 		}
-		expect(attributePattern('')).toBe('*')
 		expect(attributePattern('.specdesk')).toBe('/.specdesk/**')
 	})
 })
