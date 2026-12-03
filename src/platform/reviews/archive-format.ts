@@ -37,6 +37,13 @@ export const ARCHIVE_FORMAT = 1
 /** Workspace 裡歸檔的資料夾（20 §2）。 */
 export const ARCHIVE_DIRECTORY = 'reviews'
 
+/**
+ * 一個歸檔的留言串最多幾則訊息（schema 的上限）。RFC 沒有規定一個留言串的訊息數〔待確認〕；這裡只防止繞過服務的 `thread.json` 寫了不合理的
+ * 數字。100,000 則一般長度的訊息大約 50 MB，遠超過實際的留言串。超過的留言串驗不過 schema，不自動歸檔（退回一般流程）。訊息檔名的位置也照
+ * 這個上限（最多 5 位數）。
+ */
+export const ARCHIVE_THREAD_MAX_MESSAGES = 100_000
+
 export type ArchivedAuthor = Readonly<{ accountId: string; displayName: string; via: string; tokenName: string | null; agent: boolean }>
 
 export type ArchivedSeen = Readonly<{
@@ -125,7 +132,7 @@ const MESSAGE_KINDS: readonly ReviewMessageKind[] = ['comment', 'state', 'blocki
 const SEEN_ANCHORS: readonly SeenAnchor[] = ['present', 'deleted', 'missing']
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
-const POSITION = /^(?:0|[1-9]\d{0,8})$/u
+const POSITION = /^(?:0|[1-9]\d{0,4})$/u
 const SHORT_TEXT_MAX = 255
 
 /** 檔案的內容（{@link validateArchiveFile} 要求一模一樣的位元組）。 */
@@ -290,9 +297,9 @@ class Checker {
 		return value
 	}
 
-	count(value: unknown, path: string, min = 0): number | undefined {
-		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min) {
-			this.issue(path, `must be an integer of at least ${min}.`)
+	count(value: unknown, path: string, min = 0, max = Number.MAX_SAFE_INTEGER): number | undefined {
+		if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+			this.issue(path, `must be an integer from ${min} to ${max}.`)
 			return undefined
 		}
 		return value
@@ -394,7 +401,7 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 		? { accountId: check.text(openedByRecord.accountId, '/openedBy/accountId', 100), agent: check.boolean(openedByRecord.agent, '/openedBy/agent'), via: isVia(openedByRecord.via) ? openedByRecord.via : undefined }
 		: undefined
 	if (openedByRecord && !isVia(openedByRecord.via)) check.issue('/openedBy/via', 'must be "", agent-token:<id> or personal-token:<id>.')
-	const messageCount = check.count(record.messageCount, '/messageCount', 1)
+	const messageCount = check.count(record.messageCount, '/messageCount', 1, ARCHIVE_THREAD_MAX_MESSAGES)
 	const createdAt = check.instant(record.createdAt, '/createdAt')
 	const updatedAt = check.instant(record.updatedAt, '/updatedAt')
 	const closedAt = check.instant(record.closedAt, '/closedAt')
@@ -457,7 +464,7 @@ function parseTombstone(value: unknown, thread: string, id: string, check: Check
 	if (raw) {
 		if (Object.keys(raw).length !== 1) check.issue('/target', 'has exactly one of message or decision.')
 		else if (Object.hasOwn(raw, 'message')) {
-			const position = check.count(raw.message, '/target/message')
+			const position = check.count(raw.message, '/target/message', 0, ARCHIVE_THREAD_MAX_MESSAGES - 1)
 			if (position !== undefined) target = { message: position }
 		}
 		else if (raw.decision === true) target = { decision: true }

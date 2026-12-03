@@ -120,7 +120,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 	 * 走完 G0 的專案（遠端有一個 Feature，Rule R0、R1），接起和伺服器 runtime 一樣的變更集、merge、留言串、歸檔的讀取和定期歸檔。`clock` 是
 	 * 留言串的資料、服務和歸檔共用的時間（測試把它往後撥，跳過等待時間）。
 	 */
-	async function harness(options: Readonly<{ settings?: Readonly<Record<string, unknown>>; archiver?: Partial<ReviewArchiverOptions>; serviceLagMs?: number }> = {}) {
+	async function harness(options: Readonly<{ settings?: Readonly<Record<string, unknown>>; archiver?: Partial<ReviewArchiverOptions>; serviceLagMs?: number; onList?: (projectId: string, tree: string) => void }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -177,7 +177,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		})
 		holder.service = service
 		const approvals = createApprovalService({ projects: async () => projects, changeSets: async () => store, approvals: async () => approvalStore, tokens: async () => tokens, changeSetService: () => service, writeGate, rules: workspaceApprovalRules(settings) })
-		const archive = createArchiveReader({ repositories: async () => repositories, workspaceSettings: () => settings, dataDirectory: home, gitLock })
+		const archive = createArchiveReader({ repositories: async () => repositories, workspaceSettings: () => settings, dataDirectory: home, gitLock, ...(options.onList ? { onList: options.onList } : {}) })
 		const reviews = createReviewService({
 			projects: async () => projects,
 			changeSets: async () => store,
@@ -488,6 +488,9 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		// 原因消失後下一次自動歸檔。
 		await database.db.updateTable('review_messages').set({ author_via: '' }).where('thread_id', '=', broken.id).where('position', '=', 0).execute()
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [broken.id], held: [{ threadId: clash.id }] })
+		// 原因沒變：操作紀錄不再記一次（不是每次歸檔都記）。
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'held', held: [{ threadId: clash.id }] })
+		expect((await h.auditOf()).filter(event => event.action === 'review.archive_held')).toHaveLength(1)
 	})
 
 	it('does not merge any of a batch whose commits break the archive conditions (the enforced check on the commits themselves; 27 §4 §5)', async () => {
@@ -521,7 +524,12 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		h.clock.now += 25 * HOUR
 		expect(await refusal(h.archiver.runProject(h.projectId))).toMatchObject({ message: 'crash after the push' })
 		const landed = h.remoteTip()
-		expect(await h.reviewStore.get(h.projectId, thread.id)).toMatchObject({ archiveClaim: null })
+		const kept = await h.reviewStore.get(h.projectId, thread.id)
+		expect(kept?.archiveClaim).not.toBeNull()
+		// push 之後中斷：標記留著，不能修改；不存在的訊息（404）也不改動留言串的任何東西。
+		expect(await refusal(h.reviews.editMessage(h.projectId, thread.id, 0, { body: '改' }, writer))).toMatchObject({ code: 'review.not_editable' })
+		expect(await refusal(h.reviews.editMessage(h.projectId, thread.id, 99, { body: '改' }, writer))).toMatchObject({ code: 'review.not_found' })
+		expect(await h.reviewStore.get(h.projectId, thread.id)).toEqual(kept)
 		// 兩邊都有同一個留言串的這段期間，列表只列一次（以資料庫為準）。
 		expect((await h.reviews.list(h.projectId, writer)).threads.map(item => [item.id, item.archive.state])).toEqual([[thread.id, 'pending']])
 		crash = false
@@ -550,7 +558,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(git(h.remote.path, 'log', '-1', '--format=%s', `${run.commits[0]}^`).trim()).toBe('meanwhile')
 	})
 
-	it('gives up after the archive branch keeps moving, releasing the threads and refreshing why a thread was held (D183)', async () => {
+	it('gives up after the archive branch keeps moving, keeping the claim and refreshing why a thread was held (D183)', async () => {
 		const holder: { push?: () => void } = {}
 		const h = await harness({ archiver: { beforePush: async () => holder.push?.() } })
 		const pm = await h.member('pm')
@@ -568,8 +576,11 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		}
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'failed', reason: 'target_moving' })
 		// 沒有歸檔：留在資料庫、標記放開；原因已經消失，不再標出。
-		expect(await h.reviewStore.get(h.projectId, broken.id)).toMatchObject({ archiveClaim: null, archiveHeld: null })
+		// 可能已經落地又被別人接上：標記留著，原因已經消失、不再標出；下一次照遠端確定。
+		expect(await h.reviewStore.get(h.projectId, broken.id)).toMatchObject({ archiveClaim: expect.any(String), archiveHeld: null })
 		expect((await h.auditOf()).filter(event => event.action === 'review.archive_failed')).toMatchObject([{ details: { reason: 'target_moving' } }])
+		holder.push = undefined
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [broken.id] })
 	})
 
 	it('holds a tombstone whose file on the archive branch differs, leaving it in the database (27 §4 §5)', async () => {
@@ -608,6 +619,107 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		const read = await h.reviews.get(h.projectId, thread.id, writer)
 		expect(read.messages[0]).toMatchObject({ body: '', deleted: { by: writer.accountId } })
 		expect(read.thread.decision).toMatchObject({ body: '', deleted: { by: pm.accountId } })
+	})
+
+	it('recovers a claim left by a crash during the immediate archive of a project archive, whatever the closing time (D185, 23 §5 §5)', async () => {
+		let crash = true
+		const h = await harness({ archiver: { afterPush: async () => { if (crash) throw new Error('process died after the push') } } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		// 剛 resolve、還在等待時間內：只有封存專案的那一次會歸檔它。
+		const thread = await h.resolvedThread(writer, pm, { decision: '維持' })
+		expect(await refusal(h.archiver.archiveFinalizedThreads(h.projectId))).toMatchObject({ message: 'process died after the push' })
+		const landed = h.remoteTip()
+		expect((await h.reviewStore.get(h.projectId, thread.id))?.archiveClaim).not.toBeNull()
+		// 標記留著：可能已經在 Git 裡，不能再改（等待時間還沒過也一樣）。
+		expect(await refusal(h.reviews.editDecision(h.projectId, thread.id, { body: '改' }, pm))).toMatchObject({ code: 'review.not_editable' })
+		crash = false
+		// 下一次定期歸檔（時間沒有往後撥）照樣重新歸檔它，照遠端確定，不產生新的 commit。
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', commits: [], archivedThreads: [thread.id] })
+		expect(h.remoteTip()).toBe(landed)
+		expect(await h.reviewStore.get(h.projectId, thread.id)).toBeUndefined()
+	})
+
+	it('holds only the deletion mark whose own file fails the schema (each tombstone validated alone)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '第一則' }, writer)
+		await h.reviews.reply(h.projectId, thread.thread.id, { body: '第二則', at: { branch: 'main' } }, writer)
+		await h.reviews.resolve(h.projectId, thread.thread.id, { at: { branch: 'main' } }, pm)
+		h.clock.now += 25 * HOUR
+		await h.archiver.runProject(h.projectId)
+		await h.reviews.removeMessage(h.projectId, thread.thread.id, 0, writer)
+		await h.reviews.removeMessage(h.projectId, thread.thread.id, 1, writer)
+		const [bad, good] = await h.reviewStore.tombstones(h.projectId)
+		await database.db.updateTable('review_tombstones').set({ author_via: 'bogus' }).where('id', '=', bad!.id).execute()
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedTombstones: [good!.id] })
+		expect(await h.reviewStore.tombstones(h.projectId)).toMatchObject([{ id: bad!.id, archiveHeld: ['review_archive.invalid_schema'] }])
+	})
+
+	it('runs due projects from the schedule at the configured UTC hour (D99)', async () => {
+		// 排程的鐘點是 25 小時後的那個整點（UTC）；時間撥到它的前一秒，排程一秒後跑一次。
+		const top = Math.ceil((Date.now() + 25 * HOUR) / HOUR) * HOUR
+		const h = await harness({ archiver: { hour: new Date(top).getUTCHours() } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		h.clock.now = top - 1000
+		const scheduled = h.archiver
+		scheduled.start()
+		const deadline = Date.now() + 30_000
+		while (await h.reviewStore.get(h.projectId, thread.id) !== undefined && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200))
+		await scheduled.close()
+		expect(await h.reviewStore.get(h.projectId, thread.id)).toBeUndefined()
+		expect((await h.reviews.get(h.projectId, thread.id, writer)).thread.archive).toEqual({ state: 'archived' })
+	})
+
+	it('archives a thread anchored on a change set (27 §3, D77)', async () => {
+		const h = await harness()
+		const writer = await h.member('qa')
+		const release = await h.member('release')
+		const changeSet = await h.service.open(h.projectId, { title: '方向討論' }, writer)
+		const opened = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '這批改動方向不對' }, writer)
+		// 還沒改到任何資源：有「merge 變更集」權限的人定案（D167）；Decision 的版本是那個變更集。
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, { decision: '改走另一個方案' }, release)
+		expect(resolved.thread.decision?.seen).toMatchObject({ changeSetId: changeSet.id, anchor: null, digest: null })
+		h.clock.now += 25 * HOUR
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [opened.thread.id] })
+		const file = JSON.parse(git(h.remote.path, 'show', `${run.commits[0]}:.specdesk/reviews/${opened.thread.id}/thread.json`)) as Record<string, unknown>
+		expect(file).toMatchObject({ anchor: { changeSetId: changeSet.id }, anchorKind: 'change-set', changeSetId: changeSet.id, openedOn: { changeSetId: changeSet.id } })
+		expect((await h.reviews.get(h.projectId, opened.thread.id, writer)).thread).toMatchObject({ anchor: { changeSetId: changeSet.id }, archive: { state: 'archived' }, decision: { body: '改走另一個方案' } })
+	})
+
+	it('reads only consistent archived threads and caches the parsed listing by tree (availability, performance)', async () => {
+		const listed: string[] = []
+		const h = await harness({ onList: (_projectId, tree) => listed.push(tree) })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		h.clock.now += 25 * HOUR
+		await h.archiver.runProject(h.projectId)
+		await h.reviews.list(h.projectId, writer)
+		await h.reviews.list(h.projectId, writer)
+		await h.reviews.get(h.projectId, thread.id, writer)
+		// 歸檔分支沒變：只列一次。
+		expect(listed).toHaveLength(1)
+		// 繞過服務：放一個 schema 合法、但訊息檔案和 messageCount 對不上的留言串。
+		const forged = '01936b3e-7d2a-7c4e-8f00-0000000000ce'
+		const header = JSON.parse(git(h.remote.path, 'show', `refs/heads/main:.specdesk/reviews/${thread.id}/thread.json`)) as Record<string, unknown>
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		await mkdir(join(work, '.specdesk', 'reviews', forged, 'messages'), { recursive: true })
+		await writeFile(join(work, '.specdesk', 'reviews', forged, 'thread.json'), resourceJsonBytes({ ...header, id: forged, messageCount: 100_000 }))
+		await writeFile(join(work, '.specdesk', 'reviews', forged, 'messages', '0.json'), git(h.remote.path, 'show', `refs/heads/main:.specdesk/reviews/${thread.id}/messages/0.json`))
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'forged')
+		git(work, 'push', '-q', 'origin', 'main')
+		await h.archiver.runProject(h.projectId)
+		expect((await h.reviews.list(h.projectId, writer)).threads.map(item => item.id)).toEqual([thread.id])
+		expect(await refusal(h.reviews.get(h.projectId, forged, writer))).toMatchObject({ code: 'review.not_found' })
+		expect(listed).toHaveLength(2)
 	})
 
 	it('refuses edits while the thread is being archived (the archive claim; D75)', async () => {

@@ -555,6 +555,7 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('author_agent', 'integer', column => column.notNull())
 				.addColumn('created_at', 'bigint', column => column.notNull())
 				.addColumn('archive_claim', 'text')
+				.addColumn('archive_held', 'text')
 				.addUniqueConstraint('review_tombstones_target', ['project_id', 'thread_id', 'target_position'])
 				.execute()
 		},

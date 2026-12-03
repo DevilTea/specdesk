@@ -30,7 +30,7 @@ import type { ProjectWriteGate } from './write-gate'
  * Review 的定期自動歸檔（P1-11；27 §4 第 3、5、6、9 點，22 §3「系統歸檔」那一欄、§4.1，23 §5 第 6 點，29 §7；D73–D75、D83、D99、D128、
  * D136、D166、D185、D216、D224）。這是 D22「merge 需要人核准」唯一的例外（D74）。
  *
- * **什麼時候**（D99）：每天一次，在離峰時段（服務所在時區的凌晨 3 點，{@link DEFAULT_ARCHIVE_HOUR}）；沒有東西要歸檔時跳過，不產生
+ * **什麼時候**（D99）：每天一次，在離峰時段（UTC 凌晨 3 點，{@link DEFAULT_ARCHIVE_HOUR}）；沒有東西要歸檔時跳過，不產生
  * commit。定案（resolve、dismiss）之後要等 24 小時（等待時間，D75）：例如週一 10:00 resolve 的留言串，週二凌晨還不滿 24 小時，週三凌晨
  * 才歸檔。封存專案時立刻歸檔已經定案的留言串，不等 24 小時（29 §7、D136、D185，{@link ReviewArchiver.archiveFinalizedThreads}）。
  * 〔待確認〕：三個值都應該能在 Workspace 設定調整（D99），Workspace 設定的欄位還沒有（`settings.ts`），目前是服務的選項。
@@ -58,8 +58,11 @@ import type { ProjectWriteGate } from './write-gate'
  * 7. 一次 push 整串（只在歸檔分支還是第 1 個 commit 的 parent 時更新，`--force-with-lease`）：
  *    - 落地 → 本機的遠端追蹤分支移過去，資料庫刪掉這些留言串、訊息、Decision 和刪除標記（D72），記 `review.archived`；
  *    - 歸檔分支換了別的 commit（non-fast-forward）→ 從步驟 1 再做一次，最多 {@link MERGE_PUSH_ATTEMPTS} 次；
- *    - 其他失敗（被拒絕、認證失敗、結果不明）→ 這一次不算歸檔，標記放開、記 `review.archive_failed`。結果不明的那一串如果之後落地，
- *      下一次在步驟 4 照遠端的檔案確定，不會重複寫。認證失敗照 fetch 的條件把專案標成認證失效（D119、D202）。
+ *    - 確定沒有落地（被拒絕、認證失敗、分支不見）→ 這一次不算歸檔，標記放開、記 `review.archive_failed`；
+ *    - 可能已經落地（結果不明、分支被別人接著推、push 開始之後中斷）→ 標記留著，這些留言串不能再修改；下一次（不論 `closed_at`）一定
+ *      重新歸檔它們，在步驟 4 照遠端的檔案確定，不會重複寫，也不會因為中間的修改變成「內容不同」。認證失敗照 fetch 的條件把專案標成
+ *      認證失效（D119、D202）。
+ * - 退回的原因記在留言串和刪除標記上，操作紀錄只在原因改變時記一次（不是每次重試、每天都記）。刪除標記各自驗證，一個壞掉只退回它自己。
  *
  * **「只限服務自己產生的歸檔變更集」**（27 §4 第 5 點）：這個流程只 push 它自己剛產生的那一串，沒有任何介面讓 Agent 或人交給它別的
  * commit；Agent 和人寫的內容一律走變更集。
@@ -69,7 +72,7 @@ import type { ProjectWriteGate } from './write-gate'
  * 都重新判斷（原因消失後自動歸檔）；人核准的流程要等 RFC 決定。
  */
 
-/** 離峰時段：服務所在時區的凌晨 3 點（D99「每天一次，在離峰時段執行」〔待確認：哪一個鐘點、哪一個時區〕）。 */
+/** 離峰時段：UTC 凌晨 3 點（D99「每天一次，在離峰時段執行」〔待確認：哪一個鐘點、要不要照團隊的時區〕）。不看伺服器的時區（容器裡通常是 UTC）。 */
 export const DEFAULT_ARCHIVE_HOUR = 3
 
 export type ArchiveRunResult = Readonly<{
@@ -118,7 +121,7 @@ export type ReviewArchiverOptions = Readonly<{
 	waitMs?: number
 	/** 每個歸檔 commit 新增的檔案最多幾個位元組（D74）；預設 {@link REVIEW_ARCHIVE_COMMIT_MAX_BYTES}。 */
 	commitMaxBytes?: number
-	/** 排程的鐘點（服務所在時區）；預設 {@link DEFAULT_ARCHIVE_HOUR}。 */
+	/** 排程的鐘點（UTC，0–23）；預設 {@link DEFAULT_ARCHIVE_HOUR}。 */
 	hour?: number
 	now?: () => number
 	/** 測試用：每一次 push 之前（例如讓遠端在這時候前進）。 */
@@ -214,11 +217,11 @@ export function tombstoneArchiveFile(tombstone: ReviewTombstoneRecord): ArchiveF
 	})
 }
 
-/** `now` 之後下一個 `hour` 點整（服務所在時區）。 */
+/** `now` 之後下一個 UTC `hour` 點整（不看伺服器的時區）。 */
 export function nextArchiveRun(now: number, hour: number): number {
 	const next = new Date(now)
-	next.setHours(hour, 0, 0, 0)
-	if (next.getTime() <= now) next.setDate(next.getDate() + 1)
+	next.setUTCHours(hour, 0, 0, 0)
+	if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1)
 	return next.getTime()
 }
 
@@ -344,10 +347,25 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		const claim = generateUuidV7()
 		const claimed = await store.claimArchive(projectId, { claim, closedBefore: immediate ? null : now() - waitMs })
 		const held = new Map<string, readonly string[]>()
+		const heldTombstones = new Map<string, readonly string[]>()
+		/** 上一次記下的退回原因（只在原因改變時記操作紀錄）。 */
+		const previousHeld = new Map<string, readonly string[] | null>()
+		const previousHeldTombstones = new Map(claimed.tombstones.map(tombstone => [tombstone.id, tombstone.archiveHeld]))
 		let finished = false
-		const finish = async (archived: readonly string[], archivedTombstones: readonly string[], evaluated: boolean) => {
+		/** push 已經開始、還沒確定沒有落地：這時候中斷（例外）不放開標記，留給下一次照遠端確定。 */
+		let pushInFlight = false
+		/** 結束這一次：`keepClaims` 時（push 的結果不明）標記留著，下一次一定重新歸檔這些留言串、照遠端確定，期間不能修改。 */
+		const finish = async (archived: readonly string[], archivedTombstones: readonly string[], evaluated: boolean, keepClaims = false) => {
 			finished = true
-			await store.finishArchive(projectId, { claim, archived, archivedTombstones, held, evaluated })
+			await store.finishArchive(projectId, { claim, archived, archivedTombstones, held, heldTombstones, evaluated, keepClaims })
+		}
+		/** 退回的留言串或刪除標記的原因和上一次不同時才記操作紀錄（不是每次重試、每天都記）。 */
+		const auditHeld = async (reason: string) => {
+			const same = (a: readonly string[] | null | undefined, b: readonly string[]) => a !== null && a !== undefined && a.length === b.length && [...a].sort().join() === [...b].sort().join()
+			const threads = [...held].filter(([id, codes]) => !same(previousHeld.get(id), codes))
+			const tombstones = [...heldTombstones].filter(([id, codes]) => !same(previousHeldTombstones.get(id), codes))
+			if (threads.length === 0 && tombstones.length === 0) return
+			await audit(projectId, 'review.archive_held', branch, { reason, codes: [...new Set([...threads, ...tombstones].flatMap(([, codes]) => codes))], threads: threads.map(([id]) => id), tombstones: tombstones.map(([id]) => id) })
 		}
 		try {
 			if (claimed.threads.length === 0 && claimed.tombstones.length === 0) {
@@ -359,6 +377,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			for (const threadId of claimed.threads) {
 				const content = await store.archiveContent(projectId, threadId)
 				if (!content) continue
+				previousHeld.set(threadId, content.thread.archiveHeld)
 				const files = threadArchiveFiles(content.thread, content.messages, content.decision, content.mentions)
 				const invalid = files.flatMap(file => { const checked = validateArchiveFile(file.path, file.bytes); return checked.ok ? [] : checked.diagnostics })
 				const oversize = files.some(file => file.bytes.length > maxBytes)
@@ -398,23 +417,26 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			}
 			const archivedThreadIds = new Set([...landedThreads, ...units.map(unit => unit.owner.id)])
 			const landedTombstones: string[] = []
-			const heldTombstones: string[] = []
 			for (const { tombstone, file } of tombstoneFiles.values()) {
+				// 每個刪除標記各自驗證：驗不過的只退回它自己。
+				if (!validateArchiveFile(file.path, file.bytes).ok) {
+					heldTombstones.set(tombstone.id, ['review_archive.invalid_schema'])
+					continue
+				}
 				// 刪除標記的留言串要已經在歸檔分支上，或這一次一起歸檔。
 				const threadOnBranch = existing.has(`${workspacePath}/${threadFilePath(tombstone.threadId)}`)
 				if (!threadOnBranch && !archivedThreadIds.has(tombstone.threadId)) {
-					heldTombstones.push(tombstone.id)
+					heldTombstones.set(tombstone.id, ['review_archive.thread_not_archived'])
 					continue
 				}
 				const compared = compare([file])
 				if (compared.kind === 'landed') landedTombstones.push(tombstone.id)
-				else if (compared.kind === 'differs') heldTombstones.push(tombstone.id)
+				else if (compared.kind === 'differs') heldTombstones.set(tombstone.id, ['review_archive.existing_differs'])
 				else units.push({ owner: { kind: 'tombstone', id: tombstone.id }, entries: compared.entries })
 			}
 			const archivedTombstoneIds = [...landedTombstones, ...units.filter(unit => unit.owner.kind === 'tombstone').map(unit => unit.owner.id)]
 			const heldList = () => [...held].map(([threadId, codes]) => ({ threadId, codes }))
-			if (held.size > 0 || heldTombstones.length > 0)
-				await audit(projectId, 'review.archive_held', branch, { reason: 'conditions', codes: [...new Set([...held.values()].flat())], threads: [...held.keys()], tombstones: heldTombstones })
+			await auditHeld('conditions')
 			const groups = packArchiveCommits(units, maxBytes)
 			if (groups.length === 0) {
 				await finish(landedThreads, landedTombstones, true)
@@ -458,13 +480,15 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				const codes = [...new Set(violations.map(item => item.code))]
 				for (const unit of units) if (unit.owner.kind === 'thread') held.set(unit.owner.id, codes)
 				log.warn(`specdesk: the review archive of project ${projectId} breaks the archive conditions and is not merged: ${violations.slice(0, 5).map(item => `${item.code} ${item.path}`).join('; ')}`)
-				await audit(projectId, 'review.archive_held', branch, { reason: 'violations', codes, threads: units.filter(unit => unit.owner.kind === 'thread').map(unit => unit.owner.id) })
+				for (const unit of units) if (unit.owner.kind === 'tombstone') heldTombstones.set(unit.owner.id, codes)
+				await auditHeld('violations')
 				await finish([], [], true)
 				return { kind: 'done', result: result('held', branch, { held: heldList() }) }
 			}
 			const head = chain.at(-1)!
 			const { stamp, material, target } = await remoteOf(projectId, repository)
 			await options.beforePush?.(projectId, attempt)
+			pushInFlight = true
 			const pushed = await options.gitLock.shared(projectId, () => session(material, async (s) => {
 				const outcome = await pushToBranch(s, clone, target, head, branch, tip)
 				if (outcome.ok) return { landed: true as const }
@@ -482,14 +506,13 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			}
 			const failure = pushed.failure
 			log.warn(`specdesk: pushing the review archive of project ${projectId} to ${branch} failed (${failure.failure}): ${failure.detail}`)
-			// 歸檔分支換了別的 commit：從 fetch 開始再做一次。
+			// 歸檔分支換了別的 commit：從 fetch 開始再做一次。這一串可能已經落地、之後又被別人接上，所以標記留著，下一次照遠端確定。
 			if (pushed.remote?.ok === true && pushed.remote.commit !== null && pushed.remote.commit !== tip) {
-				await finish([], [], true)
+				await finish([], [], true, true)
 				if (attempt < MERGE_PUSH_ATTEMPTS) return { kind: 'retry' }
 				await audit(projectId, 'review.archive_failed', branch, { reason: 'target_moving', attempt })
 				return { kind: 'done', result: result('failed', branch, { reason: 'target_moving', failure: failure.failure }) }
 			}
-			await finish([], [], true)
 			if (pushed.remote === undefined || (pushed.remote.ok === false)) await markCredentials(projectId, pushed.remote === undefined ? failure : pushed.remote, stamp)
 			const reason = pushed.remote === undefined
 				? 'credentials'
@@ -498,12 +521,14 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 					: pushed.remote.commit === null
 						? 'branch_missing'
 						: explicitRejection(failure.detail) === 'transient' ? 'push_failed' : explicitRejection(failure.detail) === 'refused' || failure.failure === 'push_denied' ? 'push_rejected' : 'result_unknown'
+			// 結果不明：可能已經落地，標記留著（下一次照遠端確定，期間不能修改）；確定沒有落地時放開。
+			await finish([], [], true, reason === 'result_unknown')
 			await audit(projectId, 'review.archive_failed', branch, { reason, failure: failure.failure, attempt })
 			return { kind: 'done', result: result('failed', branch, { reason, failure: failure.failure }) }
 		}
 		finally {
-			// 任何地方丟出錯誤：標記放開，下一次再歸檔。
-			if (!finished) await store.finishArchive(projectId, { claim, archived: [], archivedTombstones: [], held: new Map(), evaluated: false }).catch((error: unknown) => log.warn(`specdesk: releasing the review archive claim of project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`))
+			// 丟出錯誤：push 還沒開始時標記放開，下一次再歸檔；push 已經開始時可能已經落地，標記留著，下一次照遠端確定。
+			if (!finished) await store.finishArchive(projectId, { claim, archived: [], archivedTombstones: [], held: new Map(), heldTombstones: new Map(), evaluated: false, keepClaims: pushInFlight }).catch((error: unknown) => log.warn(`specdesk: releasing the review archive claim of project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`))
 		}
 	}
 
