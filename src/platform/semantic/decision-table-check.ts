@@ -44,8 +44,9 @@ import { EMBEDDED_FIELDS } from './schema'
  *   單一 FSM 省略 member），{@link readDecisionTableReports} 預設用它；改名（P1-23）依 `renameConfig` 的 `changes` 改寫條件和 `when` 的值。
  * - 錨點（P1-18）把 `guards[].event` 對到這條 Rule 錨定的條件事件，並在「條件事件沒有 condition Rule」的整合層檢查裡，
  *   把帶 guard 的決策表算成那個事件的 condition Rule。
- * - 衍生索引和 `validate`（P1-04）把 `missing_target` 接進合併前限制、`deleted_target` 當警告；決策表條件也是結構性引用
- *   （21 §2），要進衍生索引和 Impact。交接（P1-16）把 `advisory` 列進 `readiness.advisory`，表格和檢查結果跟著 `items[]`。
+ * - 衍生索引和 `validate`（P1-04，`index-contributors.ts`）：`missing_target` 擋 merge、`deleted_target` 只警告、`advisory`
+ *   不擋；決策表條件以結構性引用（`decisionTable.lifecycle`，21 §2）進衍生索引。交接（P1-16）把 `advisory` 列進
+ *   `readiness.advisory`，表格和檢查結果跟著 `items[]`。
  */
 
 /** 檢查結果的等級：表格本身不合法（只會出現在繞過服務的檔案）、D110 的目標不存在和已軟刪除、D241 的建議性診斷。 */
@@ -371,7 +372,7 @@ export type NodeDecisionTableReport = Readonly<{
 /**
  * 讀一個 Feature 或 Contract，檢查它的 Rule、Clause 裡的決策表（依節點分開回報，D247 的節點粒度）。不存在時是 `undefined`；
  * 已軟刪除的 Rule、Clause 預設不檢查（D252，和讀取一致）。檔案被繞過服務改壞時，那張表回報 `invalid`，不做分析。
- * 第 1 階段還沒有衍生索引和 `readiness`（P1-04、P1-16），這是它們之前取得檢查結果的地方。
+ * 整個 Workspace 的檢查結果（包括 D110 的等級）在 `validate`（P1-04，`index-contributors.ts`）；這裡是讀單一節點時附上的結果。
  */
 export async function readDecisionTableReports(engine: FileNativePersistence, kind: 'feature' | 'contract', id: string, options: Readonly<{ lifecycles?: LifecycleDomainResolver; includeDeletedNodes?: boolean }> = {}): Promise<readonly NodeDecisionTableReport[] | undefined> {
 	const node = await readSemanticNode(engine, kind, id, { includeDeletedNodes: options.includeDeletedNodes === true })

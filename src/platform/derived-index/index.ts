@@ -1,0 +1,519 @@
+import { validateAssetMetadata } from '../../domain/assets'
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { isJsonObject, jsonNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, ASSET_RESOURCE_KIND } from '../../persistence/assets'
+import type { AssetDigest, SnapshotEntry, WorkspaceSnapshot } from './snapshot'
+
+/**
+ * 衍生索引（P1-04；21 §1 第 3 點、§2–§4，D95、D72）：從 Workspace 的檔案算出來的節點表和引用表，加上反向查詢（誰引用了這個
+ * ID）。21 §1：反向關聯只靠可以重建的衍生索引計算，不寫進任何權威檔案。
+ *
+ * **放在哪裡**：只在記憶體裡，每次從一個 {@link WorkspaceSnapshot} 建出來，不寫進 Git，也不寫進資料庫。D72 允許可以重建的索引
+ * 放資料庫，但每個變更集、每個長期分支的 commit 各有一份內容，放資料庫要處理每一次寫入、同步、fetch 的失效；建一次只是讀一遍
+ * Workspace 的語意檔案（O(檔案數)），不值得那些失效的風險。Git 的 commit 不會變，所以 {@link buildDerivedIndex} 照
+ * `snapshot.identity`（Workspace 的 tree OID）快取最近幾份，merge 前的驗證反覆讀同一個目標分支時不重算。刪掉快取重建的結果
+ * 一定相同（{@link clearDerivedIndexCache}，測試比對）。
+ *
+ * **可以插拔**：每種集合登記一個 {@link IndexContributor}（目錄、怎麼從一個檔案取出節點和引用、需要整個索引的檢查）。目前是
+ * 語意節點的四個集合（`src/platform/semantic/index-contributors.ts`）；Lifecycle（P1-17）、主題（P1-09）等新的集合各自登記，
+ * 文字引用（P1-05 的 `{{ref}}`）、錨點（P1-18）、`eventPath`（P1-21）由所在集合的 contributor 多取出幾種引用。Asset
+ * （`assets/<id>/`，20 §8）是儲存引擎固定的版面，不用登記：它的節點和中繼資料、內容的一致性在這裡處理。
+ *
+ * **節點**：資源本身和內嵌的節點（Rule、Clause）都是節點，以內部 ID 查。同一個 ID 可以有好幾個節點（D255 的重複），由驗證
+ * 報出來。內嵌節點的 `deleted` 是「實際上已刪除」：自己帶刪除標記，或所在的資源已軟刪除（11 §2〔推得：D58、D255〕）。
+ *
+ * **引用**：關聯（21 §3 的關係詞彙）和結構性引用（21 §2）都是一筆 {@link IndexedReference}，記來源節點、在來源檔案裡的位置
+ * （JSON pointer）、關係名稱、目標 ID，以及允許的目標種類。目標的存在、種類和是否已軟刪除由驗證（`validate.ts`）照 D110
+ * 判斷；兩層解析的引用（Lifecycle 的 member、狀態名稱，21 §2）由所在集合自己的檢查處理（`resolvedBy: 'contributor'`），
+ * 索引照樣記下，給 Impact（P1-13）用。
+ */
+
+/** 驗證診斷的等級：`error` 擋 merge（D110 的目標不存在、圖完整性、schema）；`warning` 只警告（D58、D110 的已軟刪除）；`advisory` 從不擋（D241）。 */
+export type ValidationLevel = 'error' | 'warning' | 'advisory'
+
+/**
+ * 一筆驗證診斷：`path` 是在 `file`（Workspace 裡的相對路徑）裡的 JSON pointer；`node` 是相關的節點 ID（引用的來源、重複的 ID），
+ * `target` 是引用的目標。
+ */
+export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string }>
+
+export type IndexedNode = Readonly<{
+	id: string
+	/** 節點種類：集合的種類（`story`、`feature`…）、內嵌節點的種類（`rule`、`clause`）或 `asset`。 */
+	kind: string
+	/** 實際上已軟刪除（內嵌節點包括所在的資源已軟刪除）。 */
+	deleted: boolean
+	/** 所在的檔案（Workspace 裡的相對路徑）。 */
+	file: string
+	/** 在檔案裡的位置：資源本身是 `''`，內嵌節點例如 `/rules/3`。 */
+	pointer: string
+	/** 內嵌在另一個資源裡（Rule、Clause）：11 §2「內嵌節點的 ID」的規則只看這種節點。 */
+	embedded: boolean
+	/** 內嵌節點所在的資源 ID。 */
+	owner?: string
+}>
+
+export type IndexedReference = Readonly<{
+	/** 持有這個引用的節點（資源本身，或 Rule、Clause）。 */
+	source: Readonly<{ id: string; kind: string; deleted: boolean }>
+	file: string
+	/** 在來源檔案裡的 JSON pointer，例如 `/demonstrates/0`。 */
+	path: string
+	/** 關係（`motivates`、`demonstrates`、`constrains`）或結構性引用的名稱（例如 `decisionTable.lifecycle`）。 */
+	relation: string
+	category: 'relation' | 'structural'
+	target: string
+	/** 允許的目標種類；`undefined` 是不檢查種類。 */
+	allowed?: readonly string[]
+	/** `generic`（預設）：驗證照 D110 檢查目標；`contributor`：所在集合自己的檢查做兩層解析（21 §2），驗證不重複報。 */
+	resolvedBy?: 'generic' | 'contributor'
+}>
+
+/** contributor 從一個檔案取出的內容。節點和引用的 `file`、`deleted` 由索引補上。 */
+export type ContributedResource = Readonly<{
+	/** 內容本身的檢查（schema；只有繞過服務的檔案才會有），一律是 `error`。位置相對於檔案。 */
+	diagnostics: readonly Diagnostic[]
+	/** 資源本身以外的節點（內嵌節點）。`deleted` 是自己的刪除標記，所在的資源已軟刪除時索引另外算進去。 */
+	nodes: readonly Readonly<{ id: string; kind: string; deleted: boolean; pointer: string }>[]
+	/** 引用；`source` 是節點 ID（資源本身或內嵌節點）。 */
+	references: readonly Readonly<Omit<IndexedReference, 'source' | 'file'> & { source: string }>[]
+}>
+
+/** 讀得懂的一個集合資源（檔案是 JSON 物件、`id` 和檔名相同、刪除標記合法）。 */
+export type IndexedResource = Readonly<{ kind: string; id: string; deleted: boolean; data: JsonObject; file: string }>
+
+/** 驗證時交給 contributor 的檢查的東西。 */
+export type ValidationContext = Readonly<{
+	/**
+	 * 引用 Lifecycle 的條件怎麼解析 domain（決策表，`decision-table-check.ts` 的 `LifecycleDomainResolver`）。Lifecycle 資源
+	 * （P1-17）之前一律不存在。
+	 */
+	lifecycles?: (index: DerivedIndex) => import('../semantic/decision-table-check').LifecycleDomainResolver
+}>
+
+/**
+ * 一種集合怎麼進索引。`directory` 底下的每個 `<UUIDv7>.json` 是一個資源（和儲存引擎的集合相同，`file-native.ts`）；其他檔案
+ * 不符合版面，驗證報 `validation.off_layout_file`（21 §4〔推得：D250、22 §3〕）。
+ */
+export type IndexContributor = Readonly<{
+	kind: string
+	directory: string
+	/** 資源裡有內嵌節點（例如 Feature 的 Rule）：只看幾個資源的驗證（{@link validateResources}）要讀這種集合的全部檔案，才找得到內嵌節點。 */
+	embeds?: boolean
+	/** 從一個讀得懂的資源取出內嵌節點、引用和 schema 診斷（純函式）。內容不合法時盡量照樣取出，引用的目標只收 UUIDv7。 */
+	extract(resource: IndexedResource): ContributedResource
+	/** 需要整個索引的檢查（例如決策表引用的 Lifecycle）。 */
+	check?(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]>
+}>
+
+/**
+ * 索引和驗證用的設定：登記的 contributor 加上驗證的 context。`layoutRoots` 是整個資料夾都歸集合管的地方（例如 `semantic`）：
+ * 底下不在任何集合目錄、不是 `<UUIDv7>.json` 的檔案都不符合版面。產品的設定在 `src/product/workspace-index.ts`。
+ */
+export type WorkspaceIndexConfig = Readonly<{
+	contributors: readonly IndexContributor[]
+	context?: ValidationContext
+	layoutRoots?: readonly string[]
+	/** 上限（預設 {@link MAX_RESOURCE_BYTES}、{@link MAX_SNAPSHOT_JSON_BYTES}）；只給測試調小。 */
+	limits?: Readonly<{ resourceBytes?: number; snapshotBytes?: number; assetBytes?: number }>
+}>
+
+function compareCodeUnits(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** 一個 Asset 的內容要比對的大小和 digest（{@link BuildOptions.deferAssetContent} 時先記下來，之後再比對）。 */
+export type PendingAssetContent = Readonly<{ id: string; file: string; size: number; digest: string }>
+
+export class DerivedIndex {
+	/** ID → 節點（重複時有好幾個，依檔案排序）。 */
+	readonly nodes: ReadonlyMap<string, readonly IndexedNode[]>
+	/** 所有引用，依檔案、位置排序。 */
+	readonly references: readonly IndexedReference[]
+	/** 讀得懂的集合資源，依檔案排序。 */
+	readonly resources: readonly IndexedResource[]
+	/** 建索引時就看得出來的問題：讀不懂的檔案、schema、Asset 的一致性。 */
+	readonly diagnostics: readonly ValidationDiagnostic[]
+	readonly config: WorkspaceIndexConfig
+	/** 讀進來的 JSON 位元組數（快取照它限制記憶體）。 */
+	readonly bytes: number
+	/** 還沒比對內容的 Asset（只有 `deferAssetContent` 時才有）。 */
+	readonly pendingAssetContent: readonly PendingAssetContent[]
+	private readonly byTarget: ReadonlyMap<string, readonly IndexedReference[]>
+	private readonly bySource: ReadonlyMap<string, readonly IndexedReference[]>
+
+	constructor(input: Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; resources: readonly IndexedResource[]; diagnostics: readonly ValidationDiagnostic[]; config: WorkspaceIndexConfig; bytes?: number; pendingAssetContent?: readonly PendingAssetContent[] }>) {
+		const nodes = new Map<string, IndexedNode[]>()
+		for (const node of [...input.nodes].sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.pointer, b.pointer))) {
+			const list = nodes.get(node.id)
+			if (list) list.push(node)
+			else nodes.set(node.id, [node])
+		}
+		this.nodes = nodes
+		this.references = Object.freeze([...input.references].sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.path, b.path)))
+		this.resources = Object.freeze([...input.resources].sort((a, b) => compareCodeUnits(a.file, b.file)))
+		this.diagnostics = Object.freeze([...input.diagnostics])
+		this.config = input.config
+		this.bytes = input.bytes ?? 0
+		this.pendingAssetContent = Object.freeze([...input.pendingAssetContent ?? []])
+		const group = (key: (reference: IndexedReference) => string) => {
+			const map = new Map<string, IndexedReference[]>()
+			for (const reference of this.references) {
+				const list = map.get(key(reference))
+				if (list) list.push(reference)
+				else map.set(key(reference), [reference])
+			}
+			return map
+		}
+		this.byTarget = group(reference => reference.target)
+		this.bySource = group(reference => reference.source.id)
+	}
+
+	/** 這個 ID 的節點（沒有時是空的；重複時有好幾個）。 */
+	resolve(id: string): readonly IndexedNode[] {
+		return this.nodes.get(id) ?? []
+	}
+
+	/** 反向查詢：引用這個 ID 的引用（Impact、未被引用的 Asset 從這裡查）。 */
+	referencesTo(id: string): readonly IndexedReference[] {
+		return this.byTarget.get(id) ?? []
+	}
+
+	/** 這個節點持有的引用。 */
+	referencesFrom(id: string): readonly IndexedReference[] {
+		return this.bySource.get(id) ?? []
+	}
+
+	/** 補上延後比對的 Asset 內容（`digests` 是內容檔案 → 大小和 digest，讀不到的不在裡面），回傳新的索引。 */
+	withAssetContent(digests: ReadonlyMap<string, AssetDigest>): DerivedIndex {
+		const diagnostics = [...this.diagnostics]
+		for (const pending of this.pendingAssetContent) diagnostics.push(...assetContentDiagnostics(pending, digests.get(pending.file)))
+		return new DerivedIndex({ nodes: [...this.nodes.values()].flat(), references: this.references, resources: this.resources, diagnostics, config: this.config, bytes: this.bytes })
+	}
+
+	/** 可以比對的形式（排序過的節點和引用）：同樣的 Workspace 建出同樣的結果。 */
+	toJSON(): Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; diagnostics: readonly ValidationDiagnostic[] }> {
+		return { nodes: [...this.nodes.values()].flat(), references: this.references, diagnostics: this.diagnostics }
+	}
+}
+
+function unreadable(file: string, reason: string): ValidationDiagnostic {
+	return { level: 'error', code: 'validation.unreadable_resource', path: '/', file, message: `${file} cannot be read (${reason}); it was changed outside specdesk.` }
+}
+
+/**
+ * 繞過服務的內容的上限（21 §4〔推得：D250、22 §3〕：超過的檔案算讀不懂，驗證本身不崩潰、不耗盡記憶體）：
+ *
+ * - 一個集合資源或 `asset.json` 最多 {@link MAX_RESOURCE_BYTES}：服務寫出的最大的檔案是 1,000 條 Rule、每條帶決策表的 Feature，
+ *   遠小於這個數字。
+ * - 一次建索引最多讀 {@link MAX_SNAPSHOT_JSON_BYTES} 的 JSON、{@link MAX_SNAPSHOT_ASSET_BYTES} 的 Asset 內容：超過時其餘的不讀，報一筆
+ *   `validation.too_large`（fail closed）。
+ * - 巢狀深度上限是 `MAX_JSON_DEPTH`（`src/domain/validation.ts`），解析之前先掃過文字。
+ * - 每批最多讀 {@link READ_BATCH_BYTES}，解析完就丟掉位元組。
+ */
+export const MAX_RESOURCE_BYTES = 4 * 1024 * 1024
+export const MAX_SNAPSHOT_JSON_BYTES = 256 * 1024 * 1024
+/**
+ * Asset 內容的上限：大於它的內容不讀（比對結果一定是不一致）。平台設定的單一 Asset 上限最多是 `ASSET_MAX_BYTES_CEILING`
+ * （`src/platform/config.ts`，約 3 MiB），服務寫不出更大的 Asset（測試確認這個數字不小於它）。
+ */
+export const MAX_ASSET_CONTENT_BYTES = 4 * 1024 * 1024
+/** 一次驗證最多讀多少 Asset 內容來算 digest；超過時報 `validation.too_large`（fail closed）。 */
+export const MAX_SNAPSHOT_ASSET_BYTES = 2 * 1024 * 1024 * 1024
+const READ_BATCH_BYTES = 16 * 1024 * 1024
+
+/** 解析一個集合資源的檔案（和儲存引擎讀資源相同的規則，`file-native.ts` 的 `decode`）；讀不懂時回傳原因。 */
+function decodeResource(bytes: Uint8Array, id: string): Readonly<{ deleted: boolean; data: JsonObject }> | string {
+	let text: string
+	try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+	catch { return 'not valid UTF-8' }
+	if (jsonNestingExceeds(text)) return `it nests deeper than ${MAX_JSON_DEPTH} levels`
+	let value: unknown
+	try { value = JSON.parse(text) }
+	catch { return 'not valid JSON' }
+	if (!isJsonObject(value)) return 'not a JSON object'
+	if (value.id !== id) return 'its id is not its file name'
+	if (Object.hasOwn(value, 'deleted') && value.deleted !== true) return 'its deleted marker is not true'
+	const { id: _id, deleted: _deleted, ...data } = value
+	void _id
+	void _deleted
+	return { deleted: value.deleted === true, data: data as JsonObject }
+}
+
+/** 照 `config.contributors` 檢查登記：種類和目錄都不能重複。 */
+function assertContributors(contributors: readonly IndexContributor[]): void {
+	const kinds = new Set<string>()
+	const directories = new Set<string>()
+	for (const contributor of contributors) {
+		if (kinds.has(contributor.kind) || contributor.kind === ASSET_RESOURCE_KIND) throw new TypeError(`Index contributor kind ${contributor.kind} is registered twice.`)
+		if (directories.has(contributor.directory) || contributor.directory === ASSET_DIRECTORY) throw new TypeError(`Index contributor directory ${contributor.directory} is registered twice.`)
+		kinds.add(contributor.kind)
+		directories.add(contributor.directory)
+	}
+}
+
+/**
+ * 照 `snapshot.identity` 快取的索引：設定 → 識別 → 索引（最近用過的放後面）。設定是模組裡的常數，數量很少。快取照讀進來的
+ * JSON 位元組數限制（索引裡留著解析後的內容），太大的索引不快取。
+ */
+const indexCache = new Map<WorkspaceIndexConfig, Map<string, Promise<DerivedIndex>>>()
+const cachedBytes = new Map<Promise<DerivedIndex>, number>()
+const INDEX_CACHE_BYTES = 64 * 1024 * 1024
+
+/** 測試用：清掉索引的快取（重建的結果要和快取的相同）。 */
+export function clearDerivedIndexCache(): void {
+	indexCache.clear()
+	cachedBytes.clear()
+}
+
+function evict(): void {
+	let total = [...cachedBytes.values()].reduce((sum, value) => sum + value, 0)
+	for (const cache of indexCache.values()) {
+		for (const [key, entry] of cache) {
+			if (total <= INDEX_CACHE_BYTES) return
+			if (!cachedBytes.has(entry)) continue
+			total -= cachedBytes.get(entry)!
+			cachedBytes.delete(entry)
+			cache.delete(key)
+		}
+	}
+}
+
+export type BuildOptions = Readonly<{
+	/**
+	 * 先不比對 Asset 的內容，記在 `pendingAssetContent`，由呼叫端之後補上（{@link DerivedIndex.withAssetContent}）：worktree 上的讀取
+	 * 不在引擎的鎖裡算 digest（`src/server/projects/change-sets.ts` 的 `derivedIndex`）。只用在沒有識別的快照（不快取）。
+	 */
+	deferAssetContent?: boolean
+}>
+
+/**
+ * 從一個 Workspace 建衍生索引。`snapshot.identity` 有值時（Git 的 tree）照它快取，同一份內容只建一次。
+ */
+export function buildDerivedIndex(snapshot: WorkspaceSnapshot, config: WorkspaceIndexConfig, options: BuildOptions = {}): Promise<DerivedIndex> {
+	if (snapshot.identity === undefined || options.deferAssetContent === true) return buildUncached(snapshot, config, options)
+	let cache = indexCache.get(config)
+	if (!cache) indexCache.set(config, cache = new Map())
+	const key = snapshot.identity
+	const hit = cache.get(key)
+	if (hit) {
+		cache.delete(key)
+		cache.set(key, hit)
+		return hit
+	}
+	const built = buildUncached(snapshot, config, options)
+	cache.set(key, built)
+	const settled = cache
+	built.then((index) => {
+		if (settled.get(key) !== built) return
+		if (index.bytes > INDEX_CACHE_BYTES / 2) settled.delete(key)
+		else {
+			cachedBytes.set(built, index.bytes)
+			evict()
+		}
+	}, () => {
+		// 失敗的不留在快取裡（例如 Git 暫時讀不到）。
+		if (settled.get(key) === built) settled.delete(key)
+	})
+	return built
+}
+
+async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndexConfig, options: BuildOptions): Promise<DerivedIndex> {
+	assertContributors(config.contributors)
+	const nodes: IndexedNode[] = []
+	const references: IndexedReference[] = []
+	const resources: IndexedResource[] = []
+	const diagnostics: ValidationDiagnostic[] = []
+	const maxResource = config.limits?.resourceBytes ?? MAX_RESOURCE_BYTES
+	const budget = { remaining: config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES, read: 0, exceeded: false }
+	/** 照預算讀一組檔案；超過預算的不讀（`budget.exceeded`）。 */
+	const take = (size: number) => {
+		if (budget.exceeded || size > budget.remaining) {
+			budget.exceeded = true
+			return false
+		}
+		budget.remaining -= size
+		budget.read += size
+		return true
+	}
+
+	for (const contributor of config.contributors) {
+		const prefix = `${contributor.directory}/`
+		const files: { file: string; id: string; size: number }[] = []
+		for (const entry of await snapshot.list(contributor.directory)) {
+			const name = entry.path.slice(prefix.length)
+			// 不是 `<UUIDv7>.json` 一般檔案的項目不符合版面，由 checkLayout 報（21 §4）。
+			if (!entry.regular || name.includes('/') || !name.endsWith('.json')) continue
+			const id = name.slice(0, -'.json'.length)
+			if (!isUuidV7(id)) continue
+			const size = entry.size ?? 0
+			// 檔名就是 ID：讀不懂照樣算這個種類的資源（和寫入時的種類解析一致，`collections.ts`），內嵌節點當成不存在。
+			if (size > maxResource || !take(size)) {
+				if (size > maxResource) diagnostics.push(unreadable(entry.path, `it is larger than ${maxResource} bytes`))
+				nodes.push({ id, kind: contributor.kind, deleted: false, file: entry.path, pointer: '', embedded: false })
+				continue
+			}
+			files.push({ file: entry.path, id, size })
+		}
+		for (const batch of batches(files)) {
+			const contents = await snapshot.read(batch.map(item => item.file))
+			for (const { file, id } of batch) {
+				const bytes = contents.get(file)
+				const decoded = bytes ? decodeResource(bytes, id) : 'the file could not be read'
+				if (typeof decoded === 'string') {
+					diagnostics.push(unreadable(file, decoded))
+					nodes.push({ id, kind: contributor.kind, deleted: false, file, pointer: '', embedded: false })
+					continue
+				}
+				const resource: IndexedResource = Object.freeze({ kind: contributor.kind, id, deleted: decoded.deleted, data: decoded.data, file })
+				resources.push(resource)
+				nodes.push({ id, kind: contributor.kind, deleted: decoded.deleted, file, pointer: '', embedded: false })
+				const extracted = contributor.extract(resource)
+				for (const item of extracted.diagnostics) diagnostics.push({ ...item, level: 'error', file })
+				const states = new Map<string, Readonly<{ kind: string; deleted: boolean }>>([[id, { kind: contributor.kind, deleted: decoded.deleted }]])
+				for (const node of extracted.nodes) {
+					const deleted = node.deleted || decoded.deleted
+					nodes.push({ id: node.id, kind: node.kind, deleted, file, pointer: node.pointer, embedded: true, owner: id })
+					if (!states.has(node.id)) states.set(node.id, { kind: node.kind, deleted })
+				}
+				for (const reference of extracted.references) {
+					const source = states.get(reference.source) ?? states.get(id)!
+					references.push({ ...reference, source: { id: states.has(reference.source) ? reference.source : id, kind: source.kind, deleted: source.deleted }, file })
+				}
+			}
+		}
+	}
+
+	await checkLayout(snapshot, config, diagnostics)
+	const assetBudget = { remaining: config.limits?.assetBytes ?? MAX_SNAPSHOT_ASSET_BYTES }
+	const takeAsset = (size: number) => {
+		if (budget.exceeded || size > assetBudget.remaining) {
+			budget.exceeded = true
+			return false
+		}
+		assetBudget.remaining -= size
+		return true
+	}
+	const pendingAssetContent = await indexAssets(snapshot, nodes, diagnostics, take, takeAsset, maxResource, options)
+	if (budget.exceeded) diagnostics.push({ level: 'error', code: 'validation.too_large', path: '/', message: `The Workspace has more than ${config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES} bytes of resource files, so some were not read or checked; the merge is blocked until it is smaller (21 §4).` })
+	return new DerivedIndex({ nodes, references, resources, diagnostics, config, bytes: budget.read, pendingAssetContent })
+}
+
+/** 每批最多 {@link READ_BATCH_BYTES}（至少一個檔案）。 */
+function batches<Item extends Readonly<{ size: number }>>(items: readonly Item[]): Item[][] {
+	const result: Item[][] = []
+	let current: Item[] = []
+	let bytes = 0
+	for (const item of items) {
+		if (current.length > 0 && bytes + item.size > READ_BATCH_BYTES) {
+			result.push(current)
+			current = []
+			bytes = 0
+		}
+		current.push(item)
+		bytes += item.size
+	}
+	if (current.length > 0) result.push(current)
+	return result
+}
+
+function offLayout(file: string): ValidationDiagnostic {
+	return { level: 'error', code: 'validation.off_layout_file', path: '/', file, message: `${file} is not part of the Workspace layout (a resource is <collection>/<internal ID>.json, an Asset is assets/<internal ID>/asset.json and content); remove or move it (21 §4).` }
+}
+
+/**
+ * 語意資料夾和集合目錄底下不符合版面的項目（21 §4〔推得：D250、22 §3〕）：只有登記的集合目錄的直接子項、是一般檔案的
+ * `<UUIDv7>.json` 合法；README、`.gitkeep`、子資料夾裡的檔案、符號連結、gitlink 都不合法。worktree 裡空的集合目錄不算（Git 不記空資料夾）。
+ */
+async function checkLayout(snapshot: WorkspaceSnapshot, config: WorkspaceIndexConfig, diagnostics: ValidationDiagnostic[]): Promise<void> {
+	const directories = new Set(config.contributors.map(contributor => contributor.directory))
+	const seen = new Set<string>()
+	for (const root of [...config.layoutRoots ?? [], ...directories]) {
+		for (const entry of await snapshot.list(root)) {
+			if (seen.has(entry.path)) continue
+			seen.add(entry.path)
+			if (!entry.regular && directories.has(entry.path)) continue
+			const slash = entry.path.lastIndexOf('/')
+			const name = entry.path.slice(slash + 1)
+			const valid = entry.regular && directories.has(entry.path.slice(0, slash)) && name.endsWith('.json') && isUuidV7(name.slice(0, -'.json'.length))
+			if (!valid) diagnostics.push(offLayout(entry.path))
+		}
+	}
+}
+
+function assetContentDiagnostics(pending: PendingAssetContent, content: AssetDigest | undefined): readonly ValidationDiagnostic[] {
+	if (!content) return [{ level: 'error', code: 'validation.unreadable_resource', path: '/', file: pending.file, node: pending.id, message: `${pending.file} cannot be read; it was changed outside specdesk.` }]
+	if (content.size !== pending.size || content.digest !== pending.digest)
+		return [{ level: 'error', code: 'asset.content_mismatch', path: '/', file: pending.file, node: pending.id, message: `The content of Asset ${pending.id} does not match the size and digest in ${ASSET_METADATA_FILENAME} (20 §8).` }]
+	return []
+}
+
+/**
+ * Asset（20 §8）：每個 `assets/<UUIDv7>/` 是一個節點（種類 `asset`，刪除標記在 `asset.json`）。merge 前的驗證檢查中繼資料和
+ * 內容一致〔推得：D249〕：`asset.json` 讀得懂、`id` 和資料夾相同、中繼資料合法；`content` 存在，大小和 digest 和記下的相同（所有
+ * Asset 的內容一次交給 `snapshot.digests`）。不是 `<UUIDv7>/asset.json`、`<UUIDv7>/content` 一般檔案的項目不符合版面
+ * （`validation.off_layout_file`，21 §4〔推得：D250、22 §3〕）。回傳延後比對的內容（`deferAssetContent` 時）。
+ */
+async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], diagnostics: ValidationDiagnostic[], take: (size: number) => boolean, takeAsset: (size: number) => boolean, maxResource: number, options: BuildOptions): Promise<readonly PendingAssetContent[]> {
+	const directories = new Map<string, { metadata?: SnapshotEntry; content?: SnapshotEntry }>()
+	for (const entry of await snapshot.list(ASSET_DIRECTORY)) {
+		const [, id, name, ...rest] = entry.path.split('/')
+		if (!entry.regular || !id || !isUuidV7(id) || rest.length > 0 || (name !== ASSET_METADATA_FILENAME && name !== ASSET_CONTENT_FILENAME)) {
+			diagnostics.push(offLayout(entry.path))
+			continue
+		}
+		const item = directories.get(id) ?? {}
+		directories.set(id, item)
+		if (name === ASSET_METADATA_FILENAME) item.metadata = entry
+		else item.content = entry
+	}
+	const ids = [...directories.keys()].sort(compareCodeUnits)
+	const readable = ids.filter((id) => {
+		const metadata = directories.get(id)!.metadata
+		return metadata !== undefined && (metadata.size ?? 0) <= maxResource && take(metadata.size ?? 0)
+	})
+	const metadataFiles = new Map<string, Uint8Array>()
+	for (const batch of batches(readable.map(id => ({ id, size: directories.get(id)!.metadata!.size ?? 0 })))) {
+		for (const [path, bytes] of await snapshot.read(batch.map(item => `${ASSET_DIRECTORY}/${item.id}/${ASSET_METADATA_FILENAME}`))) metadataFiles.set(path, bytes)
+	}
+	const pending: PendingAssetContent[] = []
+	for (const id of ids) {
+		const state = directories.get(id)!
+		const file = `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}`
+		const contentFile = `${ASSET_DIRECTORY}/${id}/${ASSET_CONTENT_FILENAME}`
+		const fail = (code: string, message: string, at = file) => diagnostics.push({ level: 'error', code, path: '/', file: at, node: id, message })
+		if (state.metadata === undefined) {
+			fail('asset.metadata_missing', `Asset ${id} has no ${ASSET_METADATA_FILENAME} (20 §8).`)
+			nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file, pointer: '', embedded: false })
+			continue
+		}
+		const bytes = metadataFiles.get(file)
+		const decoded = (state.metadata.size ?? 0) > maxResource ? `it is larger than ${maxResource} bytes` : bytes ? decodeResource(bytes, id) : 'the file could not be read'
+		if (typeof decoded === 'string') {
+			fail('validation.unreadable_resource', `${file} cannot be read (${decoded}); it was changed outside specdesk.`)
+			nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file, pointer: '', embedded: false })
+			continue
+		}
+		nodes.push({ id, kind: ASSET_RESOURCE_KIND, deleted: decoded.deleted, file, pointer: '', embedded: false })
+		const metadata = validateAssetMetadata(decoded.data)
+		if (!metadata.ok) {
+			for (const item of metadata.diagnostics) diagnostics.push({ ...item, level: 'error', file, node: id })
+			continue
+		}
+		if (state.content === undefined) {
+			fail('asset.content_missing', `Asset ${id} has no ${ASSET_CONTENT_FILENAME} (20 §8).`, contentFile)
+			continue
+		}
+		// 列出的大小和記下的不同時不必讀就知道不一致；太大的內容不讀（21 §4〔推得：D250、22 §3〕）。
+		if (state.content.size !== metadata.value.size || metadata.value.size > MAX_ASSET_CONTENT_BYTES) {
+			fail('asset.content_mismatch', `The content of Asset ${id} does not match the size and digest in ${ASSET_METADATA_FILENAME} (20 §8).`, contentFile)
+			continue
+		}
+		if (!takeAsset(metadata.value.size)) continue
+		pending.push({ id, file: contentFile, size: metadata.value.size, digest: metadata.value.digest })
+	}
+	if (options.deferAssetContent === true) return pending
+	const digests = await snapshot.digests(pending.map(item => item.file), MAX_ASSET_CONTENT_BYTES)
+	for (const item of pending) diagnostics.push(...assetContentDiagnostics(item, digests.get(item.file)))
+	return []
+}

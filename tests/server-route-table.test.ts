@@ -78,6 +78,14 @@ describe('server route table', () => {
 		expect(table.filter(item => item.route.includes('/semantic') && item.method !== 'get')).toEqual([])
 	})
 
+	it('serves the validation of a change set (P1-04)', async () => {
+		const table = await routeTable()
+		const hit = await nitroLikeApp(table)
+		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/validation`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/validation.get.ts')
+		expect(table.filter(item => item.route.endsWith('/validation') && item.method !== 'get')).toEqual([])
+	})
+
 	it('serves the Gherkin export of a Feature or a Contract in a change set (P1-06)', async () => {
 		const hit = await nitroLikeApp(await routeTable())
 		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'

@@ -20,6 +20,7 @@ import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[change
 import semanticOutlineRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic.get'
 import semanticNodeRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/nodes/[nodeId].get'
 import semanticSearchRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/search.get'
+import validationRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/validation.get'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
@@ -146,6 +147,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic', semanticOutlineRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/search', semanticSearchRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/nodes/:nodeId', semanticNodeRoute)
+		router.get('/api/projects/:slug/change-sets/:changeSetId/validation', validationRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -610,7 +612,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		try {
 			expect(await toolNames(client)).toEqual(expect.arrayContaining(['write_semantic_nodes', 'get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes']))
 			const readerTools = await toolNames(readerClient)
-			expect(readerTools).toEqual(expect.arrayContaining(['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes']))
+			expect(readerTools).toEqual(expect.arrayContaining(['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes', 'validate_change_set']))
 			expect(readerTools).not.toContain('write_semantic_nodes')
 
 			const changeSetId = (await tool(client, 'open_change_set', { title: '語意規格' })).body.changeSet.id as string
@@ -620,6 +622,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 				{ op: 'create', kind: 'scenario', data: { title: '送出', steps, demonstrates: ['tmp:r'] } },
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 1 }, aliases: { 'tmp:f': expect.any(String), 'tmp:r': expect.any(String) } } })
+			expect(written.body.validation).toEqual([])
 			const featureId = written.body.aliases['tmp:f'] as string
 			const ruleId = written.body.aliases['tmp:r'] as string
 
@@ -655,6 +658,16 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(await tool(readerClient, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'delete', id: featureId }], expectedRevisions: {} })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied', requiredKeys: ['semantic.write'] } })
 			const detail = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}`, adminHeaders)
 			expect(detail.body.changeSet).toMatchObject({ writeSequence: 2, authors: [{ accountId: pm.id, via: `agent-token:${writer.id}`, categories: ['semantic'] }] })
+
+			// P1-04（D110）：目標不存在的引用照樣寫得進去；validate 回報 error（merge 會被擋），MCP 和 HTTP 是同一份結果。
+			expect((await tool(readerClient, 'validate_change_set', { changeSetId })).body).toEqual({ diagnostics: [], summary: { errors: 0, warnings: 0, advisories: 0 }, mergeBlocked: false })
+			const missing = generateUuidV7()
+			const dangling = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '懸空', steps, demonstrates: [missing] } }] })
+			// 24 §1：寫入成功，其他檢查結果附在回應的診斷裡（只看這一批寫到的資源）。
+			expect(dangling, JSON.stringify(dangling.body)).toMatchObject({ isError: false, body: { written: true, validation: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0' }] } })
+			const validation = await tool(readerClient, 'validate_change_set', { changeSetId })
+			expect(validation).toMatchObject({ isError: false, body: { mergeBlocked: true, summary: { errors: 1, warnings: 0, advisories: 0 }, diagnostics: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0', file: `semantic/scenarios/${dangling.body.aliases['tmp:s']}.json` }] } })
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/validation`, adminHeaders)).body).toEqual(validation.body)
 			await tool(client, 'abandon_change_set', { changeSetId })
 		}
 		finally {

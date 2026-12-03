@@ -28,6 +28,12 @@ import { getServerRuntime } from './runtime'
  * - Lifecycle（P1-17）：大綱的 `kinds` 和搜尋的 `kinds` 多了 `lifecycle`；用 ID 讀到的 Lifecycle 附上 `lifecycle`（digest 和 merifold
  *   的檢查結果，`src/platform/semantic/lifecycle-check.ts`）。
  *
+ * 驗證（P1-04；24 §1 的 `validate`，MCP 的 `validate_change_set` 呼叫同一個服務）：
+ *
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/validation`：`{ diagnostics, summary: { errors, warnings, advisories }, mergeBlocked }`。
+ *   每一筆診斷帶 `level`（`error` 擋 merge，D110；`warning` 是已軟刪除的目標，D58；`advisory` 不擋，D241）、`file`（Workspace 裡的
+ *   路徑）和 `path`（檔案裡的 JSON pointer）。merge 時另外和目標分支比對內嵌節點 ID（11 §2）。
+ *
  * Gherkin 匯出（P1-06；11 §2「第 1 階段的最小匯出」、D59、D250）。從長期分支讀等交接（P1-16）需要從 Git 物件讀語意集合時一起做
  * （11 §2〔推得：D250〕）。
  *
@@ -151,6 +157,11 @@ export async function searchSemanticNodesForHttp(event: H3Event, services: HttpS
 	const parsed = projectQuery(event, searchQuerySchema, { query: query.q, kinds: list(query.kinds), limit: integer(query.limit) })
 	if (!parsed.ok) return parsed.response
 	return runProjectRoute(event, async actor => semanticOf(services).search(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
+}
+
+/** 變更集內容的驗證（P1-04，24 §1 的 `validate`；MCP `validate_change_set`）。 */
+export async function getChangeSetValidationForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
+	return runProjectRoute(event, async actor => semanticOf(services).validate(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
 }
 
 export function exportGherkinForHttp(event: H3Event, kind: GherkinScopeKind, services: HttpSemanticServices = defaults) {

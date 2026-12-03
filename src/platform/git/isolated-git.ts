@@ -48,7 +48,11 @@ export type GitCredentialMaterial =
 	/** `origin` 是遠端的 `<scheme>://<host>[:port]`：token 只回應給這個 origin（23 §2〔推得：D171〕）。 */
 	| Readonly<{ kind: 'https'; username: string; token: string; origin: string }>
 
-export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
+/**
+ * `stdoutBytes` 只在呼叫時帶 `binary: true` 才有：標準輸出原樣的位元組，不經過遮蔽（只給讀本機 Git 物件用，例如
+ * `cat-file --batch` 讀 Asset 的內容，P1-04；這類輸出不會有這次認證的機密）。
+ */
+export type GitResult = Readonly<{ ok: true; stdout: string; stderr: string; stdoutBytes?: Buffer }> | Readonly<{ ok: false; stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>
 
 /**
  * 失敗的分類：認證、主機金鑰、找不到 repo、連線、push 被拒（個別 ref）、認證通過但沒有寫入權限的 push 拒絕（`push_denied`，
@@ -251,9 +255,9 @@ export type GitSession = Readonly<{
 	/**
 	 * 執行 `git <args>`；`cwd` 預設是暫存目錄。`indexFile` 讓這次呼叫用另一個 index 檔（`GIT_INDEX_FILE`），變更集
 	 * 同步時在暫時的 index 組出新的樹，不動 worktree 的 index 和檔案（P0-11）。`input` 寫進 git 的標準輸入（例如
-	 * `update-ref --stdin` 一次原子地改好幾個 ref）。
+	 * `update-ref --stdin` 一次原子地改好幾個 ref）。`binary` 時成功的結果另外帶原樣的位元組（`stdoutBytes`）。
 	 */
-	run(args: readonly string[], options?: Readonly<{ cwd?: string; timeoutMs?: number; indexFile?: string; input?: string }>): Promise<GitResult>
+	run(args: readonly string[], options?: Readonly<{ cwd?: string; timeoutMs?: number; indexFile?: string; input?: string; binary?: boolean }>): Promise<GitResult>
 	/** 遮掉這次認證的機密。 */
 	redact(text: string): string
 }>
@@ -315,9 +319,9 @@ export async function withGitSession<T>(credential: GitCredentialMaterial, work:
 		}
 		const redact = (text: string) => redactGitOutput(text, secrets)
 		const scratchGitDir = join(directory, 'scratch.git')
-		const run = (args: readonly string[], runOptions: Readonly<{ cwd?: string; timeoutMs?: number; indexFile?: string; input?: string }> = {}) => {
+		const run = (args: readonly string[], runOptions: Readonly<{ cwd?: string; timeoutMs?: number; indexFile?: string; input?: string; binary?: boolean }> = {}) => {
 			const cwd = runOptions.cwd ?? directory
-			return execGit([...baseConfig, ...args], { cwd, env: { ...env, GIT_CEILING_DIRECTORIES: dirname(cwd), ...(runOptions.indexFile !== undefined ? { GIT_INDEX_FILE: runOptions.indexFile } : {}) }, timeoutMs: runOptions.timeoutMs ?? options.timeoutMs ?? GIT_NETWORK_TIMEOUT_MS, redact, ...(runOptions.input !== undefined ? { input: runOptions.input } : {}) })
+			return execGit([...baseConfig, ...args], { cwd, env: { ...env, GIT_CEILING_DIRECTORIES: dirname(cwd), ...(runOptions.indexFile !== undefined ? { GIT_INDEX_FILE: runOptions.indexFile } : {}) }, timeoutMs: runOptions.timeoutMs ?? options.timeoutMs ?? GIT_NETWORK_TIMEOUT_MS, redact, ...(runOptions.input !== undefined ? { input: runOptions.input } : {}), ...(runOptions.binary === true ? { binary: true } : {}) })
 		}
 		const init = await run(['init', '--quiet', '--bare', scratchGitDir])
 		if (!init.ok) throw new Error(`git could not create a scratch repository: ${errorTail(init.stderr)}`)
@@ -365,7 +369,7 @@ function sshCommand(keyFile: string, knownHostsFile: string): string {
  * 執行一次 git。git 在自己的程序群組裡執行（`detached`），逾時時整個群組一起砍掉：git 會再開 `git-remote-https`、`ssh`，本機遠端
  * 時還有 `git-receive-pack` 和它的 hook，只砍 git 本身的話它們會繼續跑，push 可能在回報失敗之後才落地（P0-13，23 §5 第 5 點）。
  */
-function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string; input?: string }>): Promise<GitResult> {
+function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: Record<string, string>; timeoutMs: number; redact: (text: string) => string; input?: string; binary?: boolean }>): Promise<GitResult> {
 	return new Promise((resolve) => {
 		let expired = false
 		let overflow = false
@@ -399,12 +403,15 @@ function execGit(args: readonly string[], options: Readonly<{ cwd: string; env: 
 			resolve(result)
 		}
 		const complete = (code: number | null) => {
-			const out = options.redact(Buffer.concat(stdout).toString('utf8'))
+			const bytes = Buffer.concat(stdout)
 			const err = options.redact(Buffer.concat(stderr).toString('utf8'))
 			if (code === 0 && !expired && !overflow) {
-				finish({ ok: true, stdout: out, stderr: err })
+				// 二進位的輸出不轉成文字（轉成 UTF-8 再遮蔽沒有意義，也可能很大）。
+				if (options.binary === true) finish({ ok: true, stdout: '', stderr: err, stdoutBytes: bytes })
+				else finish({ ok: true, stdout: options.redact(bytes.toString('utf8')), stderr: err })
 				return
 			}
+			const out = options.redact(bytes.toString('utf8'))
 			finish({
 				ok: false,
 				stdout: out,

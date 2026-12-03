@@ -1,4 +1,11 @@
+import { diagnostics as log } from '../../logging/diagnostics'
+import type { FileNativePersistence } from '../../persistence/file-native'
+import { validateResources } from '../../platform/derived-index/focused'
+import type { ValidationDiagnostic } from '../../platform/derived-index/index'
+import { engineSnapshot } from '../../platform/derived-index/snapshot'
 import type { ProjectActor } from '../../platform/projects/service'
+import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
+import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import {
 	readSemanticNodeById,
@@ -14,6 +21,7 @@ import {
 import { isSemanticStoredKind } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
+import { createWorkspaceValidationService, type WorkspaceValidationReport } from './workspace-validation'
 
 /**
  * 語意節點的服務（P1-03；24 §1、D9、D67、D223、D230）：批次寫入和聚焦的讀取，都在一個變更集裡。
@@ -23,6 +31,11 @@ import type { ChangeSetService, ChangeSetView } from './change-sets'
  *   （`content.write`）、作者紀錄、寫入序號和備份都照變更集的規則；整批失敗時 worktree 還原，什麼都不留下。
  * - 變更集服務交出衝突中的資源，批次寫入照 D230 要求它們帶目標版本的 revision（`batch.ts`）。
  * - **讀取**：所有成員都能讀（D122）；在變更集的唯讀檢視上讀，MCP 和 Workbench 的 HTTP 讀取（`semantic-http.ts`）共用。
+ * - **驗證**（P1-04；24 §1 的 `validate`）：變更集內容的衍生索引驗證（`workspace-validation.ts`），包括 Asset 的一致性；每一筆帶等級，
+ *   `error` 會擋 merge（D110），`warning` 只警告（D58），`advisory` 不擋（D241）。
+ * - **寫入的回應帶診斷**（24 §1：寫入錯誤讓整批失敗，其他檢查結果附在回應的診斷裡）：寫入之後，對這一批寫到的資源做只看它們的驗證
+ *   （`focused.ts` 的 `validateResources`：它們的 schema、持有的引用、決策表、牽涉到它們的重複 ID），放在 `validation`。例如目標
+ *   不存在的引用照樣寫得進去，回應裡就有 `validation.target_missing`。這個檢查失敗時只記 log，不讓已經成功的寫入失敗。
  */
 
 export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
@@ -31,6 +44,11 @@ export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
 	changeSet: ChangeSetView
 	/** 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案，只是提示。 */
 	overlaps: readonly ChangeSetOverlap[]
+	/**
+	 * 這一批寫到的資源的驗證診斷（P1-04；24 §1「其他檢查結果附在回應的診斷裡」；等級的意思和 `validate` 相同），寫入之後的狀態。
+	 * `diagnostics` 是批次寫入自己的檢查結果（Lifecycle 的 `define()` warning 等，P1-17）。
+	 */
+	validation: readonly ValidationDiagnostic[]
 }>
 
 export type SemanticService = Readonly<{
@@ -38,17 +56,35 @@ export type SemanticService = Readonly<{
 	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: Readonly<{ includeDeletedNodes?: boolean }>): Promise<SemanticNodeView>
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
+	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
 }>
 
 export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService }>): SemanticService {
 	async function write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome> {
 		const outcome = await options.changeSets().write(projectId, changeSetId, actor, {
 			categories: ['semantic'],
-			run: (engine, { conflicts }) => applySemanticBatch(engine, input, {
-				conflicted: new Set(conflicts.filter(conflict => isSemanticStoredKind(conflict.kind)).map(conflict => conflict.key)),
-			}),
+			run: async (engine, { conflicts }) => {
+				const result = await applySemanticBatch(engine, input, {
+					conflicted: new Set(conflicts.filter(conflict => isSemanticStoredKind(conflict.kind)).map(conflict => conflict.key)),
+				})
+				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
+				return { ...result, validation: await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`)) }
+			},
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
+	}
+
+	async function writtenDiagnostics(engine: FileNativePersistence, files: readonly string[]): Promise<readonly ValidationDiagnostic[]> {
+		try {
+			return await engine.withReadLock(async () => {
+				await engine.assertWritableUnlocked()
+				return validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files)
+			})
+		}
+		catch (error) {
+			log.warn(`specdesk: checking the resources a semantic write changed failed; the write itself succeeded: ${error instanceof Error ? error.message : String(error)}`)
+			return []
+		}
 	}
 
 	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<SemanticNodeView> {
@@ -67,5 +103,6 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
 		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
 		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
+		validate: createWorkspaceValidationService({ changeSets: options.changeSets }).validate,
 	})
 }

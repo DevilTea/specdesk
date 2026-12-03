@@ -169,7 +169,8 @@
       "resource_not_deleted": "這項資源沒有被刪除，不需要復原。",
       "resource_not_found": "這個 Workspace 中沒有這項資源。",
       "state_directory_rejected": "伺服器的資料目錄不能用在這個 Workspace。",
-      "write_failed": "無法將變更寫入磁碟。"
+      "write_failed": "無法將變更寫入磁碟。",
+      "json_too_deep": "檔案的 JSON 巢狀太深，讀不懂。"
     },
     "request": {
       "content_type_rejected": "請求必須以 JSON 傳送。",
@@ -450,6 +451,7 @@
     },
     "asset": {
       "content_mismatch": "Asset 的內容和記錄的大小、雜湊值不符。",
+      "content_missing": "Asset 少了內容檔案。",
       "deleted": "這個 Asset 已刪除，請先復原。",
       "empty": "Asset 的內容是空的。",
       "invalid_base64": "內容的編碼格式不正確。",
@@ -458,6 +460,7 @@
       "invalid_name": "Asset 名稱必須是一行，1 到 200 個字元。",
       "invalid_size": "Asset 記錄的大小無效。",
       "media_type_mismatch": "檔案內容和宣告的媒體類型不符。",
+      "metadata_missing": "Asset 少了中繼資料檔案。",
       "not_deleted": "這個 Asset 沒有被刪除。",
       "not_found": "變更集裡沒有這個 Asset。",
       "revision_conflict": "這個 Asset 在你讀取之後改過了，請重新載入再試一次。",
@@ -552,6 +555,18 @@
       "assertion_failed": "Lifecycle 模型宣告的一條檢查條件不成立。",
       "model_unverified": "Lifecycle 的模型太深或太大，沒辦法檢查，所以不能儲存。請把它縮小。",
       "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。"
+    },
+    "validation": {
+      "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
+      "duplicate_id": "同一個內部 ID 出現在兩個地方，請拿掉其中一份。",
+      "target_missing": "引用的目標不存在，merge 前要修正或拿掉這個引用。",
+      "target_kind": "引用的目標種類不在這個關係允許的範圍裡。",
+      "target_deleted": "引用的目標已經刪除。",
+      "embedded_node_vanished": "目標分支上的內嵌節點在 merge 的結果裡不見了。",
+      "off_layout_file": "這個檔案不符合 Workspace 的版面，請移走或刪除。",
+      "resource_vanished": "目標分支上的資源檔在 merge 的結果裡整個不見了；資源只能軟刪除。",
+      "more_diagnostics": "還有更多筆診斷沒有列出，請用驗證讀取完整的清單。",
+      "too_large": "Workspace 的資源檔案太多太大，有些沒有讀取和檢查。"
     }
   },
   "diagnosticFallback": {
@@ -585,7 +600,8 @@
     "semantic": "語意 Spec 的內容有問題。",
     "gherkin": "無法匯出 Gherkin。",
     "decision_table": "決策表有問題。",
-    "lifecycle": "Lifecycle 有問題。"
+    "lifecycle": "Lifecycle 有問題。",
+    "validation": "驗證發現問題。"
   },
   "projects": {
     "title": "專案",

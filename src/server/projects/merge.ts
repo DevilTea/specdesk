@@ -12,13 +12,17 @@ import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type
 import { checkedOutBranch, createSquashCommit, mergeCandidates, pushToBranch, remoteBranchCommit, resetCheckoutKeep } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
 import { ProjectError, type ProjectActor, type ProjectService } from '../../platform/projects/service'
+import { workspaceValidationDiagnostics } from './workspace-validation'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import type { BackupSigner } from '../../platform/secret-key'
 import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import type { ValidationDiagnostic, WorkspaceIndexConfig } from '../../platform/derived-index/index'
+import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { combineWorkspace, createMergeCommit, gitMergeTree, insideWorkspace, workspacePathBlocked } from '../../platform/git/branch-merge'
+import { validateMergeResult } from '../../platform/derived-index/merge-check'
 import type { ApprovalService } from './approvals'
 import { changeSetView, requireTokenAuthorRight, type ChangeSetService, type ChangeSetView } from './change-sets'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
@@ -125,6 +129,8 @@ export type MergeServiceOptions = Readonly<{
 	afterPush?: (changeSetId: string, commit: string) => Promise<void>
 	/** 測試用：掃描目標分支找 merge 時（`full` 是整段歷史，`incremental` 只看上次之後新增的）。 */
 	onScan?: (projectId: string, branch: string, kind: 'full' | 'incremental') => void
+	/** 衍生索引和 `validate` 的設定（P1-04）；預設是產品的設定（`src/product/workspace-index.ts`）。 */
+	workspaceIndex?: WorkspaceIndexConfig
 }>
 
 export type MergeResult = Readonly<{
@@ -133,6 +139,11 @@ export type MergeResult = Readonly<{
 	commit: string
 	/** true：這次沒有 push，是照遠端 Git 確認了上一次結果不明的 merge（23 §5 第 5 點）。 */
 	recovered: boolean
+	/**
+	 * merge 結果的驗證裡只警告、不擋 merge 的診斷（22 §3：指向已軟刪除資源的引用，D58、D110；P1-04）。照遠端確認的 merge
+	 * （`recovered`）沒有重新驗證，是空的。
+	 */
+	warnings: readonly ValidationDiagnostic[]
 }>
 
 export type MergeService = Readonly<{
@@ -364,7 +375,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// 復原已經掃過目標分支時，這裡的掃描什麼都不做。
 		await scanTarget(projectId, record.targetBranch, await settleableIds(projectId))
 		const settled = await settle(projectId, record, { fetched: true })
-		if (settled.merged) return { kind: 'done', result: { changeSet: await viewOf(settled.merged), commit: settled.merged.mergedCommit!, recovered: true }, target: settled.merged.targetBranch }
+		if (settled.merged) return { kind: 'done', result: { changeSet: await viewOf(settled.merged), commit: settled.merged.mergedCommit!, recovered: true, warnings: [] }, target: settled.merged.targetBranch }
 		record = await requireOpen(projectId, id)
 		const repository = await requireRepository(projectId)
 		if (record.mergePending !== null) {
@@ -413,7 +424,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// 記下之後就以遠端為準：寫進去了、回應卻遺失（丟出錯誤）時，紀錄照樣留著，下一次 merge 或 fetch 照一般的規則確定。
 		await store.setMergePending(projectId, id, { commit, target: record.targetBranch, expected: { writeSequence: record.writeSequence, targetGeneration: record.targetGeneration, headCommit: record.headCommit, baseCommit: record.baseCommit } })
 		const approvers = [...new Set(checked.evaluation.approvedBy.map(entry => entry.identity.accountId))]
-		return pushRecorded(projectId, record, commit, { base: record.baseCommit, details: { approvers, mergedBy: merger.identity.accountId }, merger, attempt, repository, repush: false })
+		return pushRecorded(projectId, record, commit, { base: record.baseCommit, details: { approvers, mergedBy: merger.identity.accountId }, merger, attempt, repository, repush: false, warnings: checked.warnings })
 	}
 
 	/** 遠端的連線（每次照目前的平台設定重新解析遠端 URL 和認證）。 */
@@ -446,7 +457,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	 * 推記下的 commit（只在目標分支還是 `base`，也就是它的 parent 時更新），照結果標成已 merge 或判斷是哪一種失敗。`repush` 是
 	 * 結果不明之後再推同一個 commit。
 	 */
-	async function pushRecorded(projectId: string, record: ChangeSetRecord, commit: string, context: Readonly<{ base: string; details: NonNullable<AuditEventInput['details']>; merger: Merger; attempt: number; repository: RepositoryRecord; repush: boolean }>): Promise<AttemptOutcome> {
+	async function pushRecorded(projectId: string, record: ChangeSetRecord, commit: string, context: Readonly<{ base: string; details: NonNullable<AuditEventInput['details']>; merger: Merger; attempt: number; repository: RepositoryRecord; repush: boolean; warnings?: readonly ValidationDiagnostic[] }>): Promise<AttemptOutcome> {
 		const { merger, attempt, base } = context
 		const id = record.id
 		const store = await options.changeSets()
@@ -466,7 +477,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			await moveTrackingRef(projectId, record.targetBranch, base, commit)
 			await options.afterPush?.(id, commit)
 			const merged = await store.markMerged(projectId, id, { commit, recovered: context.repush, details: { ...context.details, attempt } }, merger.audit)
-			return { kind: 'done', result: { changeSet: await viewOf(merged), commit, recovered: context.repush }, target: record.targetBranch }
+			return { kind: 'done', result: { changeSet: await viewOf(merged), commit, recovered: context.repush, warnings: context.warnings ?? [] }, target: record.targetBranch }
 		}
 		return refused(projectId, record, commit, base, pushed.failure, pushed.remote, { stamp, attempt, actor: merger.audit, repush: context.repush })
 	}
@@ -567,11 +578,12 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	}
 
 	/**
-	 * 合併前的限制（22 §3「變更集 → 長期分支」，第 0 階段生效的部分，D187）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
-	 * **不能**持有 git 鎖（讀 Workspace 設定和核准規則會拿共用區段）。回傳沒有通過的項目（空的就是全部通過）和核准的計算結果
-	 * （trailer 的 `Approved-By`）。
+	 * 合併前的限制（22 §3「變更集 → 長期分支」；第 0 階段生效的部分，D187，加上 P1-04 的衍生索引驗證）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
+	 * **不能**持有 git 鎖（讀 Workspace 設定和核准規則會拿共用區段；衍生索引的驗證自己在 `local` 裡拿 git 鎖）。回傳沒有通過的項目
+	 * （空的就是全部通過）、核准的計算結果（trailer 的 `Approved-By`），以及 merge 結果驗證裡只警告的診斷（`warnings`，最多列出
+	 * `MERGE_DIAGNOSTIC_LIST_LIMIT` 筆）。
 	 */
-	async function restrictions(projectId: string, record: ChangeSetRecord, repository: RepositoryRecord): Promise<Readonly<{ diagnostics: readonly Diagnostic[]; evaluation: ApprovalEvaluation; outerTree?: string }>> {
+	async function restrictions(projectId: string, record: ChangeSetRecord, repository: RepositoryRecord): Promise<Readonly<{ diagnostics: readonly Diagnostic[]; warnings: readonly ValidationDiagnostic[]; evaluation: ApprovalEvaluation; outerTree?: string }>> {
 		const found: Diagnostic[] = []
 		const store = await options.changeSets()
 		const settings = options.workspaceSettings()
@@ -652,7 +664,16 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			found.push(diagnostic('merge.invalid_result', `The Workspace settings in the result of the merge are not valid (${nested.slice(0, 3).map(item => `${item.code} ${item.path}`).join('; ') || resultRead.state}).`))
 			for (const item of nested) found.push(item)
 		}
-		return { diagnostics: found, evaluation, ...(outerTree !== undefined ? { outerTree } : {}) }
+		// merge 之後的結果的衍生索引驗證（P1-04；22 §3 的 schema、圖完整性、沒有目標不存在的引用，D110；11 §2 的內嵌節點 ID〔推得：
+		// D252、D255〕；20 §8 的 Asset〔推得：D249〕）。不論變更集有沒有改到（目標分支上原本就壞掉的內容也擋下，修正它的變更集照樣能
+		// merge）。已軟刪除的目標只警告（D58），merge 成功時放在回應的 `warnings`。
+		const validation = await workspaceValidationDiagnostics({
+			code: 'merge.invalid_result',
+			read: config => local(projectId, s => validateMergeResult(s, clone, { result: record.headCommit, base: record.baseCommit, workspacePath, config })),
+			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
+		})
+		found.push(...validation.blocking)
+		return { diagnostics: found, warnings: validation.warnings, evaluation, ...(outerTree !== undefined ? { outerTree } : {}) }
 	}
 
 	// ---- push 之後 ----

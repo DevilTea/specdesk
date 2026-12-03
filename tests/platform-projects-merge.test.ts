@@ -6,8 +6,13 @@ import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
-import type { FileNativePersistence } from '../src/persistence/file-native'
+import { resourceJsonBytes, type FileNativePersistence } from '../src/persistence/file-native'
+import { SnapshotReadError } from '../src/platform/derived-index/snapshot'
+import { applySemanticBatch } from '../src/platform/semantic/batch'
+import { SEMANTIC_INDEX_CONTRIBUTORS } from '../src/platform/semantic/index-contributors'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
@@ -479,6 +484,86 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(bad.diagnostics.map(item => item.code)).toEqual(expect.arrayContaining(['merge.invalid_result', 'workspace.unknown_field']))
 		expect(remoteHead(h.remote)).toBe(before)
 		for (const id of [empty.id, unapproved.id, invalid.id]) expect(await store.get(h.projectId, id)).toMatchObject({ state: 'open', mergePending: null })
+	}, GIT_HEAVY_MS)
+
+	// P1-04（22 §3、D110、D58）：merge 之後的結果要通過衍生索引的驗證。目標分支上已經有繞過服務 push 的語意檔案，變更集本身沒有
+	// 改到它，merge 照樣被擋（和 Workspace 設定一樣看整個結果）；之後有人直接 push 修正成指向已軟刪除的 Feature，merge 成功、回應帶警告。
+	it('blocks a merge whose result references a missing target, and only warns about a soft-deleted target (P1-04; 22 §3, D110, D58)', async () => {
+		const featureId = generateUuidV7()
+		const scenarioId = generateUuidV7()
+		const missing = generateUuidV7()
+		const scenarioFile = (demonstrates: string) => ({ id: scenarioId, title: '送出', steps: [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到結果' }], demonstrates: [demonstrates] })
+		const h = await harness({ prepare: async (workTree) => {
+			await WORKSPACE(workTree)
+			await mkdir(join(workTree, '.specdesk/semantic/scenarios'), { recursive: true })
+			await mkdir(join(workTree, '.specdesk/semantic/features'), { recursive: true })
+			await writeFile(join(workTree, `.specdesk/semantic/scenarios/${scenarioId}.json`), resourceJsonBytes(scenarioFile(missing)))
+			await writeFile(join(workTree, `.specdesk/semantic/features/${featureId}.json`), resourceJsonBytes({ id: featureId, deleted: true, title: '舊的', summary: '已刪除', rules: [] }))
+		} })
+		const before = remoteHead(h.remote)
+		const changeSet = await approvedChangeSet(h)
+		const blocked = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)) as MergeError
+		expect(blocked.code).toBe('merge.restrictions')
+		expect(blocked.diagnostics).toEqual([
+			expect.objectContaining({ code: 'merge.invalid_result', path: '/' }),
+			expect.objectContaining({ code: 'validation.target_missing', level: 'error', file: `semantic/scenarios/${scenarioId}.json`, path: '/demonstrates/0', target: missing }),
+		])
+		expect(remoteHead(h.remote)).toBe(before)
+		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'open', mergePending: null })
+		pushToRemote(h.remote, (workTree) => {
+			writeFileSync(join(workTree, `.specdesk/semantic/scenarios/${scenarioId}.json`), resourceJsonBytes(scenarioFile(featureId)))
+		}, { message: 'fix the reference outside specdesk' })
+		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
+		expect(merged).toMatchObject({ recovered: false, changeSet: { state: 'merged' }, warnings: [{ code: 'validation.target_deleted', level: 'warning', target: featureId, file: `semantic/scenarios/${scenarioId}.json` }] })
+		expect(remoteHead(h.remote)).toBe(merged.commit)
+	}, GIT_HEAVY_MS)
+
+	// P1-04（11 §2〔推得：D252、D255〕）：兩個檔案有同一條 Rule（例如兩個變更集各自搬了它）時，可以從其中一個直接拿掉那一份；兩個
+	// 變更集各拿掉不同的一份，合起來讓 ID 完全消失。第一個 merge 得了（另一份還在），第二個同步之後 merge 被擋。
+	it('blocks the merge that would make an embedded ID on the target branch disappear: two change sets each drop a different copy of a duplicate Rule (P1-04; 11 §2, D255)', async () => {
+		const ruleId = generateUuidV7()
+		const [first, second] = [generateUuidV7(), generateUuidV7()].sort()
+		const feature = (id: string) => resourceJsonBytes({ id, title: `Feature ${id.slice(-4)}`, summary: '同一條 Rule 的兩份', rules: [{ id: ruleId, statement: '標題必填' }] })
+		// 產品的語意集合一律登記在專案的引擎上（`context.ts`），測試只多登記 note。
+		const h = await harness({ prepare: async (workTree) => {
+			await WORKSPACE(workTree)
+			await mkdir(join(workTree, '.specdesk/semantic/features'), { recursive: true })
+			for (const id of [first!, second!]) await writeFile(join(workTree, `.specdesk/semantic/features/${id}.json`), feature(id))
+		} })
+		const role = (await projects.listRoles(h.projectId, CLI)).find(item => item.id === h.settingsRole)!
+		await projects.updateRole(h.projectId, h.settingsRole, { permissions: [...role.permissions, 'semantic.write', 'semantic.approve'] }, CLI)
+		const drop = async (owner: string) => {
+			const opened = await h.service.open(h.projectId, { title: `拿掉 ${owner.slice(-4)} 的那一份` }, h.admin)
+			const written = await h.service.write(h.projectId, opened.id, h.admin, { categories: ['semantic'], run: async (engine) => {
+				const revision = (await engine.collection('feature').read(owner))!.revision
+				return applySemanticBatch(engine, { operations: [{ op: 'delete', id: ruleId, owner }], expectedRevisions: { [owner]: revision } })
+			} })
+			await h.service.markReady(h.projectId, opened.id, h.admin)
+			await h.approvals.approve(h.projectId, opened.id, { writeSequence: written.changeSet.writeSequence, targetGeneration: written.changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
+			return opened.id
+		}
+		const a = await drop(first!)
+		const b = await drop(second!)
+		// 第一個：merge 結果裡另一份還在（也不再重複），照常 merge。
+		expect(await h.merges.merge(h.projectId, a, h.admin)).toMatchObject({ changeSet: { state: 'merged' }, warnings: [] })
+		const before = remoteHead(h.remote)
+		const blocked = await refusal(h.merges.merge(h.projectId, b, h.admin)) as MergeError
+		expect(blocked.diagnostics).toEqual([
+			expect.objectContaining({ code: 'merge.invalid_result' }),
+			expect.objectContaining({ code: 'validation.embedded_node_vanished', level: 'error', node: ruleId, file: `semantic/features/${second}.json` }),
+		])
+		expect(remoteHead(h.remote)).toBe(before)
+	}, GIT_HEAVY_MS)
+
+	// P1-04（21 §4〔推得：D250、22 §3〕）：merge 結果讀不到（例如 git 逾時）時 fail closed，不當成通過。
+	it('blocks the merge when the result cannot be read for validation (P1-04; fail closed)', async () => {
+		const failing = { kind: 'note', directory: 'notes', extract: () => ({ diagnostics: [], nodes: [], references: [] }), check: async () => { throw new SnapshotReadError('git timed out') } }
+		const h = await harness({ merge: { workspaceIndex: { ...PRODUCT_WORKSPACE_INDEX, contributors: [...SEMANTIC_INDEX_CONTRIBUTORS, failing] } } })
+		const before = remoteHead(h.remote)
+		const changeSet = await approvedChangeSet(h)
+		const blocked = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)) as MergeError
+		expect(blocked.diagnostics).toEqual([expect.objectContaining({ code: 'merge.invalid_result', message: expect.stringContaining('could not be read') })])
+		expect(remoteHead(h.remote)).toBe(before)
 	}, GIT_HEAVY_MS)
 
 	it('checks the merge direction and the schema version on the target branch (D28, D83, D189, D166, D62)', async () => {

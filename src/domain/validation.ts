@@ -124,6 +124,45 @@ export function isJsonValue(value: unknown, seen = new Set<object>()): value is 
 	return valid
 }
 
+/**
+ * 資源檔案的 JSON 最多幾層巢狀（P1-04；21 §4〔推得：D250、22 §3〕）：繞過服務的檔案可以很深，遞迴檢查（{@link isJsonValue}）
+ * 會用完堆疊。服務寫出的內容遠低於這個深度（最深的是決策表，約十層）。
+ */
+export const MAX_JSON_DEPTH = 64
+
+/** JSON 文字的巢狀深度是否超過 `max`（逐字掃過，不遞迴；字串裡的括號不算）。 */
+export function jsonNestingExceeds(text: string, max = MAX_JSON_DEPTH): boolean {
+	let depth = 0
+	let inString = false
+	for (let index = 0; index < text.length; index++) {
+		const code = text.charCodeAt(index)
+		if (inString) {
+			if (code === 0x5C) index++
+			else if (code === 0x22) inString = false
+		}
+		else if (code === 0x22) inString = true
+		else if (code === 0x7B || code === 0x5B) {
+			if (++depth > max) return true
+		}
+		else if (code === 0x7D || code === 0x5D) depth--
+	}
+	return false
+}
+
+/** 一個 JS 值（還沒序列化的 JSON）巢狀是否超過 `max` 層（用堆疊逐一走，不遞迴；循環參照只走一次）。 */
+export function jsonValueNestingExceeds(value: unknown, max = MAX_JSON_DEPTH): boolean {
+	const stack: [unknown, number][] = [[value, 0]]
+	const seen = new Set<object>()
+	while (stack.length > 0) {
+		const [item, depth] = stack.pop()!
+		if (typeof item !== 'object' || item === null || seen.has(item)) continue
+		if (depth + 1 > max) return true
+		seen.add(item)
+		for (const child of Array.isArray(item) ? item : Object.values(item)) stack.push([child, depth + 1])
+	}
+	return false
+}
+
 export function isJsonObject(value: unknown): value is JsonObject {
 	return isRecord(value) && isJsonValue(value)
 }
