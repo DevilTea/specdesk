@@ -322,6 +322,54 @@ describe.each(TEST_DATABASE_KINDS)('project tokens on %s', (kind) => {
 			expect(await permissionsOf(elevated.secret, p.id)).toEqual(['api.write', 'api.approve', 'changeset.merge'])
 		})
 
+		it('applies the policy per request without touching the selected keys: forbidding stops them at once, allowing again brings them back, unlike lowering the maximum lifetime (D239, D199)', async () => {
+			const p = await project()
+			const selected = ['api.write', 'api.approve', 'changeset.merge'] as const
+			const elevated = await create(p.id, p.owner.actor, { type: 'personal', permissions: [...selected], expiresAt: inDays(300) })
+			const view = async () => (await tokens.list(p.id, p.owner.actor)).find(token => token.id === elevated.token.id)
+			// 驗證之後的每次請求重新計算（22 §1.2，例如 merge 用的 `recheck`）。
+			const recheckedOf = async () => {
+				const result = await tokens.recheck(elevated.token.id, p.id)
+				return result.ok ? result.identity.permissions : result.reason
+			}
+			const events = await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: elevated.token.id, limit: 1000 })
+			const sources = [
+				['platform', (value: 'allow' | 'deny') => { policy.personalTokenElevatedPermissions = value }],
+				['workspace', (value: 'allow' | 'deny') => { workspacePolicy = value }],
+			] as const
+			for (const [source, set] of sources) {
+				try {
+					// 禁止：選定的權限立即失效，只剩一般的權限；token 本身和選定的權限不變。
+					set('deny')
+					expect(await permissionsOf(elevated.secret, p.id), source).toEqual(['api.write'])
+					expect(await recheckedOf(), source).toEqual(['api.write'])
+					expect(await view(), source).toMatchObject({ status: 'active', selected: [...selected], permissions: ['api.write'] })
+					// 改回允許：原本選定的權限照常生效，不必重新選。
+					set('allow')
+					expect(await permissionsOf(elevated.secret, p.id), source).toEqual([...selected])
+					expect(await recheckedOf(), source).toEqual([...selected])
+					expect(await view(), source).toMatchObject({ status: 'active', selected: [...selected], permissions: [...selected] })
+				}
+				finally {
+					policy.personalTokenElevatedPermissions = 'allow'
+					workspacePolicy = 'allow'
+				}
+			}
+			// 政策的變化沒有撤銷或改動 token，操作紀錄沒有新的一筆。
+			expect(await listAudit(database.db, { scope: 'project', projectId: p.id, targetId: elevated.token.id, limit: 1000 })).toEqual(events)
+			// 對照 D199：調低最長效期是撤銷，調回來也不會恢復。
+			try {
+				policy.tokenMaxLifetimeDays = 30
+				expect(await permissionsOf(elevated.secret, p.id)).toBe('revoked')
+				policy.tokenMaxLifetimeDays = 365
+				expect(await permissionsOf(elevated.secret, p.id)).toBe('revoked')
+				expect(await view()).toMatchObject({ status: 'revoked', revokedReason: 'max_lifetime', permissions: [] })
+			}
+			finally {
+				policy.tokenMaxLifetimeDays = 365
+			}
+		})
+
 		it('tells a member the effective policy, with the platform maximum lifetime, and nobody else (P0-18)', async () => {
 			const p = await project()
 			policy.tokenMaxLifetimeDays = 30

@@ -144,9 +144,9 @@ describe('project states (29 §8, D181)', () => {
 		'project.fetch': [x, o, o, x, x, x],
 		// G0 在設定中進行（R）；認證失效由專案管理者更新認證（R）；封存時不能改 G0 設定（D197）。
 		'project.setup': [o, o, o, o, x, x],
-		// 新增成員、給職責、發 token：精靈裡指派職責（R：D131）；封存時不行（D197）。
+		// 新增成員、給職責、發 token：精靈裡指派職責（R：D131）；認證失效時照常，只動資料庫（D246）；封存時不行（D197）。
 		'project.admin': [o, o, o, o, x, x],
-		// 縮減存取（移除成員、拿掉職責、撤銷 token）：封存時也可以（D197）。
+		// 縮減存取（移除成員、拿掉職責、撤銷 token）：認證失效時照常（D246）；封存時也可以（D197）。
 		'project.access_reduce': [o, o, o, o, o, x],
 		// 設定中的專案可以封存（D197）。
 		'project.archive': [o, o, o, o, x, x],

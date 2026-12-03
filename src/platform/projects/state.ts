@@ -110,6 +110,9 @@ const READY: readonly ProjectPhase[] = ['ready']
  *   仍受「最後一位專案管理」的限制；
  * - 設定中的專案可以封存。
  *
+ * 認證失效時，增加和縮減存取（`project.admin`、`project.access_reduce`：成員、職責、token）照常開放，因為只動資料庫；
+ * 縮減照 D197（D246）。
+ *
  * 29 §8 標成〔推得：D119、D181〕的格子：認證失效時不做定期 fetch（`project.fetch`），認證更新後恢復。
  */
 export const PROJECT_OPERATION_RULES: Readonly<Record<ProjectOperation, ProjectOperationRule>> = Object.freeze({

@@ -27,7 +27,9 @@ import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
  * 5. `registry.unload`：關掉舊的 context（它的事件串流、租約跟著結束），之後的請求開新的 context；
  * 6. 停止定期 fetch（`hooks.stopFetch`，P0-09；P0-09 的 fetch 迴圈也要檢查狀態，`project.fetch`）。
  *
- * 第 4 步 commit 之前失敗時恢復 merge（`hooks.resumeMerges`）；commit 之後專案已經封存，不恢復 merge，照樣停止 fetch。
+ * 第 4 步 commit 之前失敗時恢復 merge（`hooks.resumeMerges`）；commit 之後專案已經封存，不恢復 merge，照樣停止 fetch。解除封存時
+ * 恢復 fetch，以及這個程序裡封存成功時停下的 merge：不然同一個程序裡解除封存之後，merge 和分支合併會一直回應 `merge.stopped`，
+ * 直到重新啟動。解除封存和封存排在同一個序列裡，不會跑在封存 commit 之後的步驟前面。
  *
  * 刪除的順序（29 §7）：
  * 1. 權限、已封存、輸入的名稱先檢查（不進閘門），通過後在寫入閘門的獨占區段裡再檢查一次、標成刪除進行中：端點從這時起
@@ -45,7 +47,7 @@ import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
  */
 export type ProjectLifecycleHooks = Readonly<{
 	stopMerges?: (projectId: string) => void | Promise<void>
-	/** 封存在寫入 `archived_at` 之前失敗時恢復 merge。 */
+	/** 封存在寫入 `archived_at` 之前失敗時，以及解除封存這個程序裡封存成功的專案時恢復 merge（每次 `stopMerges` 只對應一次）。 */
 	resumeMerges?: (projectId: string) => void | Promise<void>
 	drainMergeQueue?: (projectId: string) => Promise<void>
 	/** 回傳還沒歸檔的留言串；丟出錯誤也算失敗，封存照常完成。 */
@@ -109,14 +111,21 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 	const stopped = new Map<string, number>()
 	const removeDirectory = options.removeDirectory ?? (path => rm(path, { recursive: true, force: true, maxRetries: 3 }))
 
-	/** 同一個專案的封存一次一個：後到的等前一個結束，再重新檢查（多半是已經封存了）。 */
+	/**
+	 * 同一個專案的封存和解除封存一次一個：後到的等前一個整個結束（包括封存 commit 之後的 `unload`、`stopFetch`），再重新檢查
+	 * （多半是已經封存了）。解除封存的 `resumeFetch`、`resumeMerges` 不會跑在封存的 `stopFetch` 前面。
+	 */
 	const archiving = new Map<string, Promise<unknown>>()
+	/**
+	 * 在這個程序裡封存成功、merge 服務還停著的專案（封存 commit 之後不恢復 merge）。解除封存時只恢復這裡記下的：程序在封存期間
+	 * 重新啟動過時，新的 merge 服務本來就沒有停，不能再減一次。
+	 */
+	const mergesHeldByArchive = new Set<string>()
 
-	async function archive(idOrSlug: string, actor: ProjectActor): Promise<ArchiveOutcome> {
-		const projects = await options.projects()
+	async function serialized<T>(projects: ProjectService, idOrSlug: string, work: () => Promise<T>): Promise<T> {
 		const key = (await projects.resolveProjectId(idOrSlug)) ?? idOrSlug
 		const previous = archiving.get(key) ?? Promise.resolve()
-		const current = previous.catch(() => undefined).then(() => archiveNow(projects, idOrSlug, actor))
+		const current = previous.catch(() => undefined).then(work)
 		archiving.set(key, current)
 		try {
 			return await current
@@ -124,6 +133,11 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 		finally {
 			if (archiving.get(key) === current) archiving.delete(key)
 		}
+	}
+
+	async function archive(idOrSlug: string, actor: ProjectActor): Promise<ArchiveOutcome> {
+		const projects = await options.projects()
+		return serialized(projects, idOrSlug, () => archiveNow(projects, idOrSlug, actor))
 	}
 
 	async function archiveNow(projects: ProjectService, idOrSlug: string, actor: ProjectActor): Promise<ArchiveOutcome> {
@@ -146,6 +160,7 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 					diagnostics.warn(`specdesk: the archive merge of project ${target.slug} failed; its finalized threads stay in the database: ${errorMessage(error)}`)
 				}
 				project = await gate.exclusive(target.id, () => projects.archive(target.id, actor, { unarchivedThreads, archiveMergeError }))
+				mergesHeldByArchive.add(target.id)
 			}
 			catch (error) {
 				// 還沒封存：恢復 merge。
@@ -171,9 +186,13 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 
 	async function unarchive(idOrSlug: string, actor: ProjectActor): Promise<ProjectView> {
 		const projects = await options.projects()
-		const project = await projects.unarchive(idOrSlug, actor)
-		await hooks.resumeFetch?.(project.id)
-		return project
+		return serialized(projects, idOrSlug, async () => {
+			const project = await projects.unarchive(idOrSlug, actor)
+			// 這個程序裡封存成功時停下的 merge（commit 之後不恢復）在這裡恢復；封存之後重新啟動過就沒有要恢復的。
+			if (mergesHeldByArchive.delete(project.id)) await hooks.resumeMerges?.(project.id)
+			await hooks.resumeFetch?.(project.id)
+			return project
+		})
 	}
 
 	async function remove(idOrSlug: string, input: Readonly<{ confirmName: unknown }>, actor: ProjectActor): Promise<DeleteOutcome> {
@@ -182,6 +201,7 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 		// 回傳的是專案 ID（閘門以 ID 為單位，請求可能帶 slug）。獨占區段裡 beginDelete 會再檢查一次。
 		const projectId = await projects.checkDelete(idOrSlug, input, actor)
 		const target = await gate.exclusive(projectId, () => projects.beginDelete(idOrSlug, input, actor))
+		mergesHeldByArchive.delete(target.id)
 		// 停止 fetch、等進行中的 fetch（包括重新 clone）結束：不靠「封存時已經停了」，封存可能不是經過這個程序的
 		// lifecycle（例如重新啟動之後），刪掉的目錄也就不會被進行中的重新 clone 再建出來。
 		await hooks.stopFetch?.(target.id)
