@@ -71,11 +71,11 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
     | 目標根本不存在（解析不到任何資源，代表有人繞過工具改檔案或有 bug） | 擋 | 擋 |
     | 目標已被軟刪除（例如變更集 A 刪除 X，變更集 B 同時新增指向 X 的引用，D58） | 只警告 | 在交接範圍內就擋 |
 
-  - 結構性引用（§2）套用同樣的規則。
+  - 結構性引用（§2）套用同樣的規則。結構性引用的目標種類不對（例如 Scenario 的範例資料引用指向 Rule）也照這張表處理：寫入成功，validate 回報 error 擋 merge〔推得：D110、D250〕。
   - 來源節點本身已軟刪除時，它持有的引用指向不存在的目標只警告，不擋 merge；來源復原後照上表檢查〔共識：D257〕。已刪除來源持有的其他引用問題（種類不對、Lifecycle 名稱不存在）也一樣只警告〔推得：D257〕。
   - 種類不對的關係：寫入時只拒絕新加的（[11](../domains/11-semantic-spec.md) §2），既有的照 [20](20-storage-identity.md) §7「關係合法」和 [22](22-access-approval.md) §3 的圖完整性擋 merge〔推得：D110、D250〕。
   - 目標分支上存在的資源檔，在 merge 結果裡整個不見（不是軟刪除，例如繞過服務直接刪檔）時擋 merge，和內嵌節點 ID 一樣（D58、D252）〔推得：D58、D252〕。Asset 的資料夾 `assets/<id>/` 也算資源；讀不懂的檔案算存在，但本身是 error。內嵌節點 ID「仍然存在」指仍是 Rule 或 Clause（兩者互轉可以），變成其他種類的節點算不見；資源也一樣，同一個 ID 換成另一種資源（例如 Story 檔刪掉、同 ID 的 Feature 檔出現）算不見，因為 ID 由工具配發、種類不會改變（D134）。
-  - Workspace 的語意資料夾和 `assets/` 底下不符合版面的檔案，validate 回報 error、擋 merge（merge 結果要通過全部驗證，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。範圍是語意集合資料夾裡不是 `<集合>/<UUIDv7>.json` 的任何項目（README、`.gitkeep`、子資料夾、符號連結、gitlink 都算），和 `assets/` 底下不是 `<UUIDv7>/asset.json`、`<UUIDv7>/content` 的項目。
+  - Workspace 的語意資料夾和 `assets/` 底下不符合版面的檔案，validate 回報 error、擋 merge（merge 結果要通過全部驗證，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。範圍是語意集合資料夾，以及其他登記的集合資料夾（例如範例資料的 `fixtures/`），裡面不是 `<集合>/<UUIDv7>.json` 的任何項目；集合資料夾本身變成一般檔案或符號連結也算（README、`.gitkeep`、子資料夾、符號連結、gitlink 都算），和 `assets/` 底下不是 `<UUIDv7>/asset.json`、`<UUIDv7>/content` 的項目。
   - 繞過服務的內容可能很大或很深：單檔大小、巢狀深度和一次驗證的總量都有上限，數值在實作時決定；超過上限的檔案回報成讀不懂的 error，驗證本身不能因此崩潰或耗盡記憶體（fail closed，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。
   - merge 的驗證看整個結果：目標分支上本來就有的 error 也會擋住這次 merge，和 Workspace 設定一致（[22](22-access-approval.md) §3「merge 結果要通過全部驗證」）〔推得：D250、22 §3〕。
 - **語意一致性**：由 Agent 審查，結果標為 review finding，不算驗證結果。
@@ -89,6 +89,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   - `governedBy` 兩個方向都算：Rule 改了，後端也要知道。
   - 不算：`derivedFrom`（只記來源）；主題和草圖（不是權威內容）。
   - 只改 `notes` 不讓引用方受影響；只調整 Rule 或 Clause 的順序也不算〔共識：D254〕；其他任何修改都算，改動者不能宣告「不影響下游」。
+  - 細節〔推得：D147、D247、D254〕：比對的單位是節點（D247），所以 Rule 搬到另一個 Feature、內容不變時不算修改；Rule 和 Clause 互轉算修改（種類變了）。關係目標的清單是集合，只換順序不算修改。Asset 只改名稱算修改（D147 只排除 notes）。已軟刪除的引用方照樣列出並標明；引用方以變更集 head 的內容為準。
 - **事先知道**〔共識：D147〕：變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact。skill 教 Agent 改上游前先查 Impact，再決定一起修改下游，或開影響確認串（見 [27](27-review.md) §3.1）。
 - **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。Partition 指定 Design System 和字典是結構性引用，照 D147 一樣算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串（D172）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
 - **第 1 階段新增的引用怎麼算**〔推得：D147、D243〕：引用方受影響。改了 Rule，在 statement 裡引用它的 Rule、Clause 受影響；改了 Lifecycle，錨定到它的 Rule、Clause 受影響。
