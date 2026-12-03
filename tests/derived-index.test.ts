@@ -8,6 +8,7 @@ import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type IndexContributor, type ValidationDiagnostic, type WorkspaceIndexConfig } from '../src/platform/derived-index/index'
+import { validateResources } from '../src/platform/derived-index/focused'
 import { validateMergeResult } from '../src/platform/derived-index/merge-check'
 import { clearSnapshotDigestCache, engineSnapshot, gitTreeSnapshot } from '../src/platform/derived-index/snapshot'
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
@@ -157,6 +158,46 @@ describe('validate (21 §4, D110, D58, 20 §7, D255)', () => {
 		expect(blocksMerge(diagnostics)).toHaveLength(1)
 	})
 
+	it('only warns about a missing target while its source is soft-deleted, and blocks again once the source is restored (D257)', async () => {
+		const { engine } = await setup()
+		const missing = newId()
+		const created = await createSemanticNode(engine, 'scenario', scenario([missing]))
+		await deleteSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision })
+		const deleted = await validate(engine)
+		expect(deleted.map(item => [item.level, item.code, item.target])).toEqual([['warning', 'validation.target_missing', missing]])
+		expect(blocksMerge(deleted)).toEqual([])
+		// 已刪除的 Feature 裡的 Clause 一樣算已刪除的來源（Contract 的 constrains 指向不存在的 Feature）。
+		const contractNode = await createSemanticNode(engine, 'contract', contract([missing]))
+		await deleteSemanticNode(engine, 'contract', { id: contractNode.id, expectedRevision: contractNode.revision })
+		expect((await validate(engine)).every(item => item.level === 'warning')).toBe(true)
+		const stored = (await readSemanticNode(engine, 'scenario', created.id))!
+		expect((await engine.collection('scenario').restore({ id: created.id, expectedRevision: stored.revision })).ok).toBe(true)
+		expect(pick(blocksMerge(await validate(engine)))).toEqual([['error', 'validation.target_missing', `semantic/scenarios/${created.id}.json`, '/demonstrates/0']])
+	})
+
+	it('reports files that do not fit the layout of the semantic folders and assets/ as errors', async () => {
+		const { engine, root, repo } = await setup()
+		const asset = await engine.assets.create({ name: 'a.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47]) })
+		const stray = [
+			'semantic/README.md',
+			'semantic/features/notes.txt',
+			`semantic/features/${newId().toUpperCase()}.json`,
+			`semantic/lifecycles/${newId()}.json`,
+			`semantic/stories/nested/${newId()}.json`,
+			'assets/readme.txt',
+			`assets/${asset.id}/thumbnail.png`,
+			'assets/not-an-id/content',
+		].sort()
+		for (const path of stray) {
+			await mkdir(join(root, path, '..'), { recursive: true })
+			await writeFile(join(root, path), 'x')
+		}
+		const expected = stray.map(path => ['error', 'validation.off_layout_file', path, '/'])
+		expect(pick(await validate(engine))).toEqual(expected)
+		const head = commit(repo, 'stray files')
+		expect(pick(await validateDerivedIndex(await indexAt(repo, head)))).toEqual(expected)
+	})
+
 	it('only warns about soft-deleted targets: a deleted resource, a deleted Rule, and a Rule of a deleted Feature', async () => {
 		const { engine } = await setup()
 		const ids = await graph(engine)
@@ -234,13 +275,13 @@ describe('decision tables in validate (11 §8, D110, D241)', () => {
 		expect(blocksMerge(deleted)).toEqual([])
 	})
 
-	it('drops advisory findings of a deleted Rule but keeps its D110 findings', async () => {
+	it('drops advisory findings of a deleted Rule and only warns about its missing Lifecycle (D252, D257)', async () => {
 		const { engine } = await setup()
 		const f = await createSemanticNode(engine, 'feature', feature([{ statement: '誰可以改', decisionTable: table() }, { statement: '另一條' }]))
 		const current = (await readSemanticNode(engine, 'feature', f.id))!
 		const rules = current.data.rules.map((rule, index) => index === 0 ? { id: rule.id, deleted: true as const } : rule)
 		expect((await updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: current.revision, data: { ...current.data, rules } })).ok).toBe(true)
-		expect((await validate(engine)).map(item => item.code)).toEqual(['decision_table.lifecycle_missing'])
+		expect((await validate(engine)).map(item => [item.level, item.code])).toEqual([['warning', 'decision_table.lifecycle_missing']])
 		expect(await validate(engine, { ...PRODUCT_WORKSPACE_INDEX, context: { lifecycles: () => lifecycles(false) } })).toEqual([])
 	})
 })
@@ -269,6 +310,22 @@ describe('merge-time checks on Git trees (22 §3, 11 §2, 20 §8)', () => {
 		await writeRaw(root, `semantic/features/${other}.json`, { id: other, title: '另一個', summary: '搬過來', rules: [stored.rules[1]] })
 		const moved = commit(repo, 'move it')
 		expect(await check(repo, moved, base)).toEqual([])
+	})
+
+	it('blocks when a resource file on the target branch is gone from the result, but not when it is soft-deleted (21 §4)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const asset = await engine.assets.create({ name: 'a.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47]) })
+		const base = commit(repo, 'base')
+		await deleteSemanticNode(engine, 'story', { id: ids.storyId, expectedRevision: (await readSemanticNode(engine, 'story', ids.storyId))!.revision })
+		expect(await check(repo, commit(repo, 'soft-delete the Story'), base)).toEqual([])
+		await rm(join(root, `semantic/stories/${ids.storyId}.json`))
+		await rm(join(root, `assets/${asset.id}`), { recursive: true })
+		const removed = commit(repo, 'delete files outside specdesk')
+		expect(pick(await check(repo, removed, base))).toEqual([
+			['error', 'validation.resource_vanished', `assets/${asset.id}/asset.json`, '/'],
+			['error', 'validation.resource_vanished', `semantic/stories/${ids.storyId}.json`, '/'],
+		])
 	})
 
 	it('reports a dangling reference and a soft-deleted target in the result with their levels', async () => {
@@ -304,5 +361,57 @@ describe('merge-time checks on Git trees (22 §3, 11 §2, 20 §8)', () => {
 		await writeRaw(root, metadataFile, { ...metadata, size: -1 })
 		const invalid = commit(repo, 'break the metadata')
 		expect(pick(await check(repo, invalid, base))).toEqual([['error', 'asset.invalid_size', metadataFile, '/size']])
+	})
+})
+
+describe('diagnostics of the resources a write changed (24 §1)', () => {
+	it('matches the whole-Workspace validation for those resources while reading only them, the Features and Contracts, and their targets', async () => {
+		const { engine, root } = await setup()
+		// 幾百個檔案：100 個 Feature（各 3 條 Rule）、100 個 Story、200 個 Scenario。
+		const features: { id: string; rules: string[] }[] = []
+		for (let index = 0; index < 100; index++) {
+			const id = newId()
+			const rules = [newId(), newId(), newId()]
+			await writeRaw(root, `semantic/features/${id}.json`, { id, title: `F${index}`, summary: 's', rules: rules.map(rule => ({ id: rule, statement: 'r' })) })
+			features.push({ id, rules })
+		}
+		const stories: string[] = []
+		for (let index = 0; index < 100; index++) {
+			const id = newId()
+			await writeRaw(root, `semantic/stories/${id}.json`, { ...story([features[index]!.id]), id })
+			stories.push(id)
+		}
+		for (let index = 0; index < 200; index++) {
+			const id = newId()
+			await writeRaw(root, `semantic/scenarios/${id}.json`, { ...scenario([features[index % 100]!.rules[0]!]), id })
+		}
+		const missing = newId()
+		const written = await createSemanticNode(engine, 'scenario', scenario([features[0]!.rules[1]!, features[1]!.id, missing]))
+		const duplicate = newId()
+		await writeRaw(root, `semantic/features/${duplicate}.json`, { id: duplicate, title: '複本', summary: 's', rules: [{ id: features[2]!.rules[0], statement: 'r' }] })
+		// 繞過服務、指向一個 Story 的 Scenario：目標是不讀內容的集合，照檔名找到它，報種類不對（不是目標不存在）。
+		const wrongKind = newId()
+		await writeRaw(root, `semantic/scenarios/${wrongKind}.json`, { ...scenario([stories[5]!]), id: wrongKind })
+		const files = [`semantic/scenarios/${written.id}.json`, `semantic/scenarios/${wrongKind}.json`, `semantic/features/${duplicate}.json`]
+		const reads: string[] = []
+		const counting = (snapshot: ReturnType<typeof engineSnapshot>) => ({ ...snapshot, read: async (paths: readonly string[]) => {
+			reads.push(...paths)
+			return snapshot.read(paths)
+		} })
+		const focused = await engine.withReadLock(() => validateResources(counting(engineSnapshot(engine)), PRODUCT_WORKSPACE_INDEX, files))
+		const focusedReads = new Set(reads).size
+		reads.length = 0
+		const full = await engine.withReadLock(async () => validateDerivedIndex(await buildDerivedIndex(counting(engineSnapshot(engine)), PRODUCT_WORKSPACE_INDEX)))
+		const nodes = new Set([written.id, wrongKind, duplicate, features[2]!.rules[0]!])
+		expect(focused).toEqual(full.filter(item => files.includes(item.file ?? '') || (item.code === 'validation.duplicate_id' && nodes.has(item.node ?? ''))))
+		expect(pick(focused)).toEqual([
+			['error', 'validation.duplicate_id', `semantic/features/${duplicate}.json`, '/rules/0/id'],
+			['error', 'validation.duplicate_id', `semantic/features/${features[2]!.id}.json`, '/rules/0/id'],
+			['error', 'validation.target_missing', `semantic/scenarios/${written.id}.json`, '/demonstrates/2'],
+			['error', 'validation.target_kind', `semantic/scenarios/${wrongKind}.json`, '/demonstrates/0'],
+		].sort((a, b) => String(a[2]).localeCompare(String(b[2])) || String(a[1]).localeCompare(String(b[1]))))
+		// 讀的是 101 個 Feature、寫到的兩個 Scenario 和被引用的 Story；其他 Story 和 Scenario 不讀。
+		expect(focusedReads).toBe(104)
+		expect(new Set(reads).size).toBe(403)
 	})
 })

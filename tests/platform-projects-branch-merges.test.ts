@@ -634,6 +634,33 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(merged).toMatchObject({ kind: 'merged', recovered: false, warnings: [{ code: 'validation.target_deleted', level: 'warning', target: featureId }] })
 	}, GIT_HEAVY_MS)
 
+	// P1-04（21 §4〔推得：D58、D252〕）：資源一律軟刪除；有人直接在來源分支 push 刪掉整個 Feature 檔（外部 commit，D180），開出的
+	// 合併變更集核准之後，merge 照樣被擋：目的分支上的 Feature 在 merge 結果裡整個不見了。
+	it('blocks merging a merge change set whose external commit deleted a Feature file outright (P1-04; 21 §4)', async () => {
+		const h = await harness()
+		const featureId = generateUuidV7()
+		const file = `.specdesk/semantic/features/${featureId}.json`
+		pushTo(h.remote, 'main', (workTree) => {
+			mkdirSync(join(workTree, '.specdesk/semantic/features'), { recursive: true })
+			writeFileSync(join(workTree, file), resourceJsonBytes({ id: featureId, title: '表單', summary: '送出表單', rules: [] }))
+		}, 'a Feature on main')
+		git(h.remote.workTree, 'fetch', '-q', 'origin')
+		git(h.remote.workTree, 'push', '-q', '--force', 'origin', `origin/main:refs/heads/${RELEASE}`)
+		const external = pushTo(h.remote, RELEASE, workTree => rmSync(join(workTree, file)), 'delete the Feature file outside specdesk')
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		expect(opened.externalCommits).toEqual([{ commit: external, paths: [file] }])
+		const role = (await projects.listRoles(h.projectId, CLI)).find(item => item.id === h.settingsRole)!
+		await projects.updateRole(h.projectId, h.settingsRole, { permissions: [...role.permissions, 'semantic.write', 'semantic.approve'] }, CLI)
+		await h.approvals.approve(h.projectId, opened.changeSet.id, { writeSequence: opened.changeSet.writeSequence, targetGeneration: opened.changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
+		const before = remoteHead(h.remote, 'main')
+		const blocked = await refusal(h.merges.merge(h.projectId, opened.changeSet.id, h.admin)) as MergeError
+		expect(blocked.diagnostics).toEqual([
+			expect.objectContaining({ code: 'merge.invalid_result' }),
+			expect.objectContaining({ code: 'validation.resource_vanished', level: 'error', node: featureId, file: `semantic/features/${featureId}.json` }),
+		])
+		expect(remoteHead(h.remote, 'main')).toBe(before)
+	}, GIT_HEAVY_MS)
+
 	it('refuses to merge a merge change set whose source the target already contains (nothing left to merge)', async () => {
 		const h = await harness()
 		const external = pushTo(h.remote, RELEASE, workTree => editNote(workTree, 'Pushed'))

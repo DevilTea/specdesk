@@ -17,7 +17,8 @@ import { EMBEDDED_FIELDS, embeddedNodes, relationFields, SEMANTIC_RESOURCE_KINDS
  * - **schema**：`validateSemanticData`（寫入時的同一份檢查），只有繞過服務的檔案才會有；內容不合法時節點和引用照樣盡量取出，
  *   引用只收 UUIDv7 的目標（不合法的 ID 已經在 schema 診斷裡）。
  * - **檢查**：決策表的檢查器（`decision-table-check.ts`），等級對應 D110、D241：`missing_target` → error，`deleted_target` →
- *   warning，`advisory` → advisory；已軟刪除的 Rule、Clause 只留 D110 的兩種（建議性診斷和讀取一樣排除已刪除的節點，D252）。
+ *   warning，`advisory` → advisory；已軟刪除的 Rule、Clause 只留 D110 的兩種（建議性診斷和讀取一樣排除已刪除的節點，D252），
+ *   而且 `missing_target` 降成 warning（21 §4〔共識：D257〕）。
  *   表格本身不合法的已經在 schema 診斷裡，不重複分析。
  *
  * **接下來要接上的地方**：P1-05 的 `{{ref:<ID>}}`（statement → Rule、Clause）、P1-18 的 `anchors`（→ Lifecycle，兩層解析）、
@@ -66,7 +67,9 @@ async function check(kind: SemanticResourceKind, resource: IndexedResource, inde
 		for (const finding of checked.findings) {
 			if (deleted && finding.level === 'advisory') continue
 			const { level, ...diagnostic } = finding
-			found.push({ ...diagnostic, level: LEVELS[level], file: resource.file, ...(typeof item.id === 'string' ? { node: item.id } : {}) })
+			// 已軟刪除的 Rule、Clause 持有的引用指向不存在的目標只警告（21 §4〔共識：D257〕，結構性引用同樣適用）。
+			const mapped = deleted && level === 'missing_target' ? 'warning' : LEVELS[level]
+			found.push({ ...diagnostic, level: mapped, file: resource.file, ...(typeof item.id === 'string' ? { node: item.id } : {}) })
 		}
 	}
 	return found
@@ -76,6 +79,7 @@ async function check(kind: SemanticResourceKind, resource: IndexedResource, inde
 export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map(kind => Object.freeze({
 	kind,
 	directory: SEMANTIC_DIRECTORIES[kind],
+	embeds: EMBEDDED_FIELDS[kind] !== undefined,
 	extract: (resource: IndexedResource) => extract(kind, resource),
 	...(EMBEDDED_FIELDS[kind] ? { check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => check(kind, resource, index, context) } : {}),
 })))

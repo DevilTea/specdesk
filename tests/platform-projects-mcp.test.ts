@@ -622,6 +622,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 				{ op: 'create', kind: 'scenario', data: { title: '送出', steps, demonstrates: ['tmp:r'] } },
 			] })
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 1 }, aliases: { 'tmp:f': expect.any(String), 'tmp:r': expect.any(String) } } })
+			expect(written.body.diagnostics).toEqual([])
 			const featureId = written.body.aliases['tmp:f'] as string
 			const ruleId = written.body.aliases['tmp:r'] as string
 
@@ -662,7 +663,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect((await tool(readerClient, 'validate_change_set', { changeSetId })).body).toEqual({ diagnostics: [], summary: { errors: 0, warnings: 0, advisories: 0 }, mergeBlocked: false })
 			const missing = generateUuidV7()
 			const dangling = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '懸空', steps, demonstrates: [missing] } }] })
-			expect(dangling, JSON.stringify(dangling.body)).toMatchObject({ isError: false, body: { written: true } })
+			// 24 §1：寫入成功，其他檢查結果附在回應的診斷裡（只看這一批寫到的資源）。
+			expect(dangling, JSON.stringify(dangling.body)).toMatchObject({ isError: false, body: { written: true, diagnostics: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0' }] } })
 			const validation = await tool(readerClient, 'validate_change_set', { changeSetId })
 			expect(validation).toMatchObject({ isError: false, body: { mergeBlocked: true, summary: { errors: 1, warnings: 0, advisories: 0 }, diagnostics: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0', file: `semantic/scenarios/${dangling.body.aliases['tmp:s']}.json` }] } })
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/validation`, adminHeaders)).body).toEqual(validation.body)

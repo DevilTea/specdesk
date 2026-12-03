@@ -8,21 +8,24 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `validation.unreadable_resource` | error | 檔案讀不懂（不是 UTF-8 JSON 物件、`id` 不是檔名、刪除標記不對、不是一般檔案） | 22 §3 的 schema、23 §4 第 4 點 |
  * | 各集合的 schema 診斷（例如 `semantic.*`、`decision_table.*` 的表格不一致、`asset.*`） | error | 繞過服務的內容不合法；Asset 的中繼資料和內容不一致 | 22 §3 的 schema、20 §8〔推得：D249〕 |
  * | `validation.duplicate_id` | error | 同一個內部 ID 出現在兩個以上的地方（包括兩個檔案裡同一個內嵌節點 ID） | 20 §7「ID 唯一」、11 §2〔共識：D255〕 |
+ * | `validation.off_layout_file` | error | 語意資料夾（`semantic/` 和登記的集合目錄）、`assets/` 底下不符合版面的檔案 | 21 §4〔推得：D250、22 §3〕 |
  * | `validation.target_missing` | error | 引用的目標解析不到任何節點 | 21 §4、D110 |
- * | `validation.target_kind` | error | 目標存在、但種類不在這個關係允許的範圍（例如 Rule 和 Clause 互轉之後留下的關係） | 21 §4、20 §7「關係合法」、22 §3「圖完整性」；寫入時不擋（11 §2〔推得：D110、D250〕） |
+ * | `validation.target_missing` | warning | 同上，但持有引用的來源節點本身已軟刪除；來源復原之後照上一列 | 21 §4〔共識：D257〕 |
+ * | `validation.target_kind` | error | 目標存在、但種類不在這個關係允許的範圍（例如 Rule 和 Clause 互轉之後留下的關係） | 21 §4〔推得：D110、D250〕（20 §7「關係合法」、22 §3「圖完整性」）；寫入時只拒絕新加的（11 §2） |
  * | `validation.target_deleted` | warning | 目標存在、但已軟刪除（內嵌節點包括所在的資源已軟刪除） | 21 §4、D58、D110 |
  * | 決策表的 `missing_target`（`decision_table.lifecycle_missing`、`state_missing`） | error | 條件引用的 Lifecycle、member 或狀態不存在 | 11 §8、D110、D241 |
  * | 決策表的 `deleted_target`（`decision_table.lifecycle_deleted`） | warning | 條件引用的 Lifecycle 已軟刪除 | 11 §8、D110 |
  * | 決策表的 `advisory`（缺口、重疊、矛盾…） | advisory | 檢查器的建議性診斷，不擋 merge | 11 §8、D241 |
  *
- * merge 前的驗證另外比對目標分支（{@link vanishedEmbeddedNodes}）：
+ * merge 前的驗證另外比對目標分支（{@link vanishedNodes}）：
  *
  * | 診斷碼 | 等級 | 檢查 | 依據 |
  * | --- | --- | --- | --- |
  * | `validation.embedded_node_vanished` | error | 目標分支上存在的內嵌節點 ID 在 merge 結果裡不見了（軟刪除的照樣算存在） | 11 §2〔推得：D252、D255〕 |
+ * | `validation.resource_vanished` | error | 目標分支上存在的資源檔（集合資源、Asset）在 merge 結果裡整個不見了（不是軟刪除） | 21 §4〔推得：D58、D252〕 |
  *
- * - 已軟刪除的來源持有的引用照樣檢查：D110 和 22 §3 沒有依來源的狀態區分（見回報的 RFC 缺口）。決策表的建議性診斷只算沒有
- *   刪除的 Rule、Clause（和讀取一致，D252）。
+ * - 已軟刪除的來源（內嵌節點包括所在的資源已軟刪除）持有的引用：目標不存在只警告（D257）；種類不對照樣是 error（D257 只放寬
+ *   目標不存在）。決策表的建議性診斷只算沒有刪除的 Rule、Clause（和讀取一致，D252）。
  * - 合併前的限制只看 `error`（{@link blocksMerge}）；`warning` 照 22 §3 只警告；`advisory` 從不擋。
  * - 結果依檔案、位置、診斷碼排序，同樣的 Workspace 一定得到同樣的結果。
  */
@@ -58,9 +61,13 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 		const targets = index.resolve(reference.target)
 		const at = { file: reference.file, path: reference.path, node: reference.source.id, target: reference.target }
 		if (targets.length === 0) {
-			found.push({ level: 'error', code: 'validation.target_missing', ...at, message: `${reference.relation} names ${reference.target}, which does not exist (D110); fix or remove the reference before merging.` })
+			// 來源本身已軟刪除時只警告，來源復原之後照 D110 擋 merge（21 §4〔共識：D257〕）。
+			found.push(reference.source.deleted
+				? { level: 'warning', code: 'validation.target_missing', ...at, message: `${reference.relation} of the deleted ${reference.source.kind} ${reference.source.id} names ${reference.target}, which does not exist; it only warns while the source is deleted, and blocks the merge once the source is restored (D257).` }
+				: { level: 'error', code: 'validation.target_missing', ...at, message: `${reference.relation} names ${reference.target}, which does not exist (D110); fix or remove the reference before merging.` })
 			continue
 		}
+		// 既有的種類不對的關係擋 merge：21 §4〔推得：D110、D250〕（20 §7「關係合法」、22 §3 圖完整性）；寫入時只拒絕新加的（11 §2）。
 		if (reference.allowed && !targets.some(target => reference.allowed!.includes(target.kind))) {
 			found.push({ level: 'error', code: 'validation.target_kind', ...at, message: `${reference.relation} from a ${reference.source.kind} names ${reference.target}, a ${[...new Set(targets.map(target => target.kind))].join(' and ')}; it targets ${reference.allowed.join(', ')} (21 §3, 11 §2).` })
 			continue
@@ -80,17 +87,22 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 }
 
 /**
- * merge 前的驗證：目標分支（`base`）上存在的內嵌節點 ID，在 merge 結果（`result`）裡仍然要存在，軟刪除的、換成另一種節點
- * （Rule 和 Clause 互轉）、搬到另一個檔案的都算存在（11 §2〔推得：D252、D255〕：兩個變更集各拿掉重複的一份，合起來讓 ID
- * 完全消失）。
+ * merge 前的驗證：目標分支（`base`）上存在的節點 ID，在 merge 結果（`result`）裡仍然要存在，軟刪除的照樣算存在。
+ *
+ * - 內嵌節點（`validation.embedded_node_vanished`）：換成另一種節點（Rule 和 Clause 互轉）、搬到另一個檔案的都算存在（11 §2
+ *   〔推得：D252、D255〕：兩個變更集各拿掉重複的一份，合起來讓 ID 完全消失）。
+ * - 資源檔（`validation.resource_vanished`）：集合資源和 Asset 整個不見（例如繞過服務直接刪檔），21 §4〔推得：D58、D252〕。
+ *   讀不懂的檔案照樣算存在（由 `validation.unreadable_resource` 報）。
  */
-export function vanishedEmbeddedNodes(base: DerivedIndex, result: DerivedIndex): readonly ValidationDiagnostic[] {
+export function vanishedNodes(base: DerivedIndex, result: DerivedIndex): readonly ValidationDiagnostic[] {
 	const found: ValidationDiagnostic[] = []
 	for (const [id, nodes] of base.nodes) {
-		const embedded = nodes.filter(node => node.embedded)
-		if (embedded.length === 0 || result.resolve(id).length > 0) continue
-		const node = embedded[0]!
-		found.push({ level: 'error', code: 'validation.embedded_node_vanished', path: `${node.pointer}/id`, file: node.file, node: id, message: `The ${node.kind} ${id} is on the target branch (${node.file}) but not in the result of the merge; a Rule or Clause is soft-deleted, not removed, unless another copy of it remains (11 §2, D252, D255).` })
+		if (result.resolve(id).length > 0) continue
+		const node = nodes.find(item => !item.embedded) ?? nodes[0]!
+		if (node.embedded)
+			found.push({ level: 'error', code: 'validation.embedded_node_vanished', path: `${node.pointer}/id`, file: node.file, node: id, message: `The ${node.kind} ${id} is on the target branch (${node.file}) but not in the result of the merge; a Rule or Clause is soft-deleted, not removed, unless another copy of it remains (11 §2, D252, D255).` })
+		else
+			found.push({ level: 'error', code: 'validation.resource_vanished', path: '/', file: node.file, node: id, message: `The ${node.kind} ${id} is on the target branch (${node.file}) but its file is gone from the result of the merge; resources are soft-deleted, not removed (21 §4, D58).` })
 	}
 	return sortDiagnostics(found)
 }

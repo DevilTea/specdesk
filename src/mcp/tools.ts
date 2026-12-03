@@ -409,7 +409,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'validate_change_set',
 		title: 'Validate the content of a change set',
-		description: 'Runs the structural checks on the Workspace in a change set (24 §1 validate): relation and reference targets exist, have an allowed kind and are not deleted; internal IDs are unique; files changed outside specdesk are well-formed; Asset metadata matches its content; decision tables, including the Lifecycles they name. Each diagnostic has a level: error blocks the merge (D110), warning only warns (a deleted target, D58), advisory never blocks (D241); file is the Workspace path and path a JSON pointer in it. A write that leaves an error still succeeds; fix it before merging. The merge also checks that no Rule or Clause ID on the target branch disappears.',
+		description: 'Runs the structural checks on the Workspace in a change set (24 §1 validate): relation and reference targets exist, have an allowed kind and are not deleted; internal IDs are unique; files changed outside specdesk are well-formed and fit the layout; Asset metadata matches its content; decision tables, including the Lifecycles they name. Each diagnostic has a level: error blocks the merge (D110), warning only warns (a deleted target, D58, or a missing target held by a deleted source, D257), advisory never blocks (D241); file is the Workspace path and path a JSON pointer in it. A write that leaves an error still succeeds; fix it before merging. The merge also checks that no resource file or Rule or Clause ID on the target branch disappears.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
@@ -426,7 +426,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 			'IDs are assigned by the tool: give a create an alias such as "tmp:f1" (also on Rules and Clauses inside a new Feature or Contract) and use it anywhere this batch writes an ID; the response maps aliases to IDs. A duplicate or undefined alias refuses the whole batch.',
 			'expectedRevisions: the revision you read (get_semantic_outline, get_semantic_node) of every existing resource the batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). A conflicted resource needs the revision of the target version (D230).',
 			'If a Rule or Clause ID is in several Features or Contracts (a duplicate), name the one to act on with owner; delete with owner removes that copy outright while another live copy remains.',
-			'Refused on write: malformed content, Scenario steps not Given* → When+ → Then+, a relation naming the same target twice, or a relation this write adds to a target of the wrong kind (11 §2). A target that does not exist or is deleted is allowed: validate_change_set reports it, and a missing target blocks the merge (D110). Limits: 200 operations, 10000 relation targets per batch, 1000 per relation.',
+			'Refused on write: malformed content, Scenario steps not Given* → When+ → Then+, a relation naming the same target twice, or a relation this write adds to a target of the wrong kind (11 §2). A target that does not exist or is deleted is allowed: the diagnostics in the response list the problems of the resources this batch wrote (same levels as validate_change_set), and a missing target blocks the merge (D110). Limits: 200 operations, 10000 relation targets per batch, 1000 per relation.',
 		].join(' '),
 		module: CORE_MODULE,
 		operation: 'content.write',

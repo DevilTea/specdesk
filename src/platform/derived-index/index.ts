@@ -92,20 +92,25 @@ export type ValidationContext = Readonly<{
 }>
 
 /**
- * 一種集合怎麼進索引。`directory` 底下的每個 `<UUIDv7>.json` 是一個資源（和儲存引擎的集合相同，`file-native.ts`）；其他檔名
- * 不是這個集合的資源，索引不看（變更集改到它們時由核准規則擋下，`approval.unknown_resource`）。
+ * 一種集合怎麼進索引。`directory` 底下的每個 `<UUIDv7>.json` 是一個資源（和儲存引擎的集合相同，`file-native.ts`）；其他檔案
+ * 不符合版面，驗證報 `validation.off_layout_file`（21 §4〔推得：D250、22 §3〕）。
  */
 export type IndexContributor = Readonly<{
 	kind: string
 	directory: string
+	/** 資源裡有內嵌節點（例如 Feature 的 Rule）：只看幾個資源的驗證（{@link validateResources}）要讀這種集合的全部檔案，才找得到內嵌節點。 */
+	embeds?: boolean
 	/** 從一個讀得懂的資源取出內嵌節點、引用和 schema 診斷（純函式）。內容不合法時盡量照樣取出，引用的目標只收 UUIDv7。 */
 	extract(resource: IndexedResource): ContributedResource
 	/** 需要整個索引的檢查（例如決策表引用的 Lifecycle）。 */
 	check?(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]>
 }>
 
-/** 索引和驗證用的設定：登記的 contributor 加上驗證的 context。產品的設定在 `src/product/workspace-index.ts`。 */
-export type WorkspaceIndexConfig = Readonly<{ contributors: readonly IndexContributor[]; context?: ValidationContext }>
+/**
+ * 索引和驗證用的設定：登記的 contributor 加上驗證的 context。`layoutRoots` 是整個資料夾都歸集合管的地方（例如 `semantic`）：
+ * 底下不在任何集合目錄、不是 `<UUIDv7>.json` 的檔案都不符合版面。產品的設定在 `src/product/workspace-index.ts`。
+ */
+export type WorkspaceIndexConfig = Readonly<{ contributors: readonly IndexContributor[]; context?: ValidationContext; layoutRoots?: readonly string[] }>
 
 function compareCodeUnits(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0
@@ -281,20 +286,44 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		}
 	}
 
+	await checkLayout(snapshot, config, diagnostics)
 	await indexAssets(snapshot, nodes, diagnostics)
 	return new DerivedIndex({ nodes, references, resources, diagnostics, config })
+}
+
+function offLayout(file: string): ValidationDiagnostic {
+	return { level: 'error', code: 'validation.off_layout_file', path: '/', file, message: `${file} is not part of the Workspace layout (a resource is <collection>/<internal ID>.json, an Asset is assets/<internal ID>/asset.json and content); remove or move it (21 §4).` }
+}
+
+/** 語意資料夾和集合目錄底下不符合版面的檔案（21 §4〔推得：D250、22 §3〕）：只有登記的集合目錄的直接子項 `<UUIDv7>.json` 合法。 */
+async function checkLayout(snapshot: WorkspaceSnapshot, config: WorkspaceIndexConfig, diagnostics: ValidationDiagnostic[]): Promise<void> {
+	const directories = new Set(config.contributors.map(contributor => contributor.directory))
+	const seen = new Set<string>()
+	for (const root of [...config.layoutRoots ?? [], ...directories]) {
+		for (const entry of await snapshot.list(root)) {
+			if (seen.has(entry.path)) continue
+			seen.add(entry.path)
+			const slash = entry.path.lastIndexOf('/')
+			const name = entry.path.slice(slash + 1)
+			const valid = directories.has(entry.path.slice(0, slash)) && name.endsWith('.json') && isUuidV7(name.slice(0, -'.json'.length))
+			if (!valid) diagnostics.push(offLayout(entry.path))
+		}
+	}
 }
 
 /**
  * Asset（20 §8）：每個 `assets/<UUIDv7>/` 是一個節點（種類 `asset`，刪除標記在 `asset.json`）。merge 前的驗證檢查中繼資料和
  * 內容一致〔推得：D249〕：`asset.json` 讀得懂、`id` 和資料夾相同、中繼資料合法；`content` 存在，大小和 digest 和記下的相同。
- * 不是 UUIDv7 的資料夾、`assets/` 底下其他的檔案不屬於任何資源，不看（由核准規則擋下）。
+ * 不是 UUIDv7 的資料夾、`assets/` 底下其他的檔案不符合版面（`validation.off_layout_file`，21 §4〔推得：D250、22 §3〕）。
  */
 async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], diagnostics: ValidationDiagnostic[]): Promise<void> {
 	const directories = new Map<string, { metadata?: boolean; content?: boolean }>()
 	for (const entry of await snapshot.list(ASSET_DIRECTORY)) {
 		const [, id, name, ...rest] = entry.path.split('/')
-		if (!id || !isUuidV7(id) || rest.length > 0) continue
+		if (!id || !isUuidV7(id) || rest.length > 0 || (name !== ASSET_METADATA_FILENAME && name !== ASSET_CONTENT_FILENAME)) {
+			diagnostics.push(offLayout(entry.path))
+			continue
+		}
 		const item = directories.get(id) ?? {}
 		directories.set(id, item)
 		if (name === ASSET_METADATA_FILENAME) item.metadata = entry.regular

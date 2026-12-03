@@ -12,4 +12,6 @@ import { SEMANTIC_INDEX_CONTRIBUTORS } from '../platform/semantic/index-contribu
 export const PRODUCT_WORKSPACE_INDEX: WorkspaceIndexConfig = Object.freeze({
 	contributors: Object.freeze([...SEMANTIC_INDEX_CONTRIBUTORS]),
 	context: Object.freeze({}),
+	// 語意資料夾整個歸語意集合管（20 §2）：底下不符合版面的檔案擋 merge（21 §4〔推得：D250、22 §3〕）。
+	layoutRoots: Object.freeze(['semantic']),
 })

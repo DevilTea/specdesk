@@ -548,7 +548,9 @@
       "target_missing": "The reference names a target that does not exist. Fix or remove it before merging.",
       "target_kind": "The reference names a target of a kind this relation does not allow.",
       "target_deleted": "The reference names a deleted target.",
-      "embedded_node_vanished": "A Rule or Clause on the target branch is missing from the result of the merge."
+      "embedded_node_vanished": "A Rule or Clause on the target branch is missing from the result of the merge.",
+      "off_layout_file": "This file is not part of the Workspace layout. Move or remove it.",
+      "resource_vanished": "A resource file on the target branch is gone from the result of the merge; resources are only soft-deleted."
     }
   },
   "diagnosticFallback": {

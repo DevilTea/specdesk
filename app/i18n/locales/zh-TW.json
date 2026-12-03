@@ -548,7 +548,9 @@
       "target_missing": "引用的目標不存在，merge 前要修正或拿掉這個引用。",
       "target_kind": "引用的目標種類不在這個關係允許的範圍裡。",
       "target_deleted": "引用的目標已經刪除。",
-      "embedded_node_vanished": "目標分支上的內嵌節點在 merge 的結果裡不見了。"
+      "embedded_node_vanished": "目標分支上的內嵌節點在 merge 的結果裡不見了。",
+      "off_layout_file": "這個檔案不符合 Workspace 的版面，請移走或刪除。",
+      "resource_vanished": "目標分支上的資源檔在 merge 的結果裡整個不見了；資源只能軟刪除。"
     }
   },
   "diagnosticFallback": {
