@@ -291,7 +291,7 @@
 | D256 | Lifecycle 的模型可以巢狀合成（2026-12-03）：外殼的狀態 key、錨點的 `state`、決策表條件的 `member`、`fold` 的 member 都用 member 路徑，以 `.` 連接各層 member 名稱，例如 `outer.inner=state`；一層的寫法 `<member>=<state>` 不變 | [11](domains/11-semantic-spec.md) |
 | D257 | 已軟刪除的來源節點持有的引用指向不存在的目標時，merge 只警告，不擋（2026-12-03）；來源復原之後照一般規則（D110）檢查 | [21](cross-cutting/21-relations.md) |
 | D258 | `{{ref}}` 在讀取和 Workbench 顯示時，用目標 statement 的第一行（截短、裡面的引用不再展開）代替 title；Rule、Clause 不加 title 欄位（2026-12-03） | [21](cross-cutting/21-relations.md) |
-| D259 | statement 裡用 `\\{{ref:` 表示字面文字，不當引用標記；其他以 `{{ref:` 開頭但格式不對的標記在寫入時拒絕，避免打錯的引用默默失去追蹤（2026-12-03） | [21](cross-cutting/21-relations.md)、[11](domains/11-semantic-spec.md) |
+| D259 | statement 裡用 `\{{ref:` 表示字面文字，不當引用標記；其他以 `{{ref:` 開頭但格式不對的標記在寫入時拒絕，避免打錯的引用默默失去追蹤（2026-12-03） | [21](cross-cutting/21-relations.md)、[11](domains/11-semantic-spec.md) |
 
 ## 既有、可以重用的決策
 
