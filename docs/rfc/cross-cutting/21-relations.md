@@ -89,6 +89,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   - `governedBy` 兩個方向都算：Rule 改了，後端也要知道。
   - 不算：`derivedFrom`（只記來源）；主題和草圖（不是權威內容）。
   - 只改 `notes` 不讓引用方受影響；只調整 Rule 或 Clause 的順序也不算〔共識：D254〕；其他任何修改都算，改動者不能宣告「不影響下游」。
+  - 細節〔推得：D147、D247、D254〕：比對的單位是節點（D247），所以 Rule 搬到另一個 Feature、內容不變時不算修改；Rule 和 Clause 互轉算修改（種類變了）。關係目標的清單是集合，只換順序不算修改。Asset 只改名稱算修改（D147 只排除 notes）。已軟刪除的引用方照樣列出並標明；引用方以變更集 head 的內容為準。
 - **事先知道**〔共識：D147〕：變更集撰寫期間，Workbench 的變更集頁和 MCP 都能隨時查詢目前的 Impact。skill 教 Agent 改上游前先查 Impact，再決定一起修改下游，或開影響確認串（見 [27](27-review.md) §3.1）。
 - **納入 Design System 的變更**〔共識：D95〕：例如新版本刪掉一個 widget，列出用到它的 View（從 IR 計算，見 [13](../domains/13-design-system.md) §6）。切換 Design System 版本時，指定它的 Partition 底下所有正式 View 都算受影響，因為從 manifest 看不出哪個 widget 的實作改了（D161）。Partition 指定 Design System 和字典是結構性引用，照 D147 一樣算受影響：切換 Design System 版本或修改字典時，指定它的 Partition 算受影響，開 `config` 分類的影響確認串（D172）。結構性引用也一起納入，例如刪掉一份範例資料時，列出引用它的 Scenario 和 Variant。
 - **第 1 階段新增的引用怎麼算**〔推得：D147、D243〕：引用方受影響。改了 Rule，在 statement 裡引用它的 Rule、Clause 受影響；改了 Lifecycle，錨定到它的 Rule、Clause 受影響。
