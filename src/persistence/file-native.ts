@@ -55,16 +55,18 @@ export type ResourceCollectionDefinition = Readonly<{
 	directory: string
 	/**
 	 * 寫入前檢查內容（建立和改寫；軟刪除和復原不改內容，不檢查）。在獨占鎖裡、revision 比對之後執行，丟出錯誤時這次寫入
-	 * （批次寫入時整批）都不算，錯誤原樣傳給呼叫端。
+	 * （批次寫入時整批）都不算，錯誤原樣傳給呼叫端。批次寫入時，整批的 revision 都比對過才開始檢查，每個操作看到的是整批
+	 * 寫入之後的狀態（見 {@link FileNativePersistence.writeBatch}）。
 	 */
 	validate?: ResourceValidator
 }>
 
 /**
- * 集合的內容檢查。`workspace` 讀同一個 Workspace 的其他集合資源（包括已軟刪除的），批次寫入時也看得到同一批前面的操作；
- * 讀到的是磁碟上的版本，正在寫的這個資源本身以 `data` 為準。
+ * 集合的內容檢查。`workspace` 讀同一個 Workspace 的其他集合資源（包括已軟刪除的），批次寫入時看到的是整批寫入之後的版本
+ * （同一批的其他操作，不論前後）；其他資源是磁碟上的版本，正在寫的這個資源本身以 `data` 為準。`previous` 是改寫前存著的內容
+ * （建立時沒有），讓檢查分得出這次寫入新加的內容和原本就在的內容（例如語意節點只拒絕這次新加的、種類不對的關係，11 §2）。
  */
-export type ResourceValidator = (input: Readonly<{ id: string; data: JsonObject; workspace: ResourceLookup }>) => Promise<void> | void
+export type ResourceValidator = (input: Readonly<{ id: string; data: JsonObject; previous?: JsonObject; workspace: ResourceLookup }>) => Promise<void> | void
 
 /** 檢查時用的唯讀查詢（呼叫端持有獨占鎖）。 */
 export type ResourceLookup = Readonly<{
@@ -141,9 +143,13 @@ export type ResourceWriteResult =
 	| Readonly<{ ok: true; id: string; revision: ResourceRevision }>
 	| Readonly<{ ok: false; conflict: RevisionConflict }>
 
-/** 跨資源原子寫入的一個操作（20 §7：跨資源寫入走交易日誌）。 */
+/**
+ * 跨資源原子寫入的一個操作（20 §7：跨資源寫入走交易日誌）。建立時的 `id` 只給服務內部用：呼叫端先用
+ * {@link FileNativePersistence.generateId} 配發（D134：ID 一律由工具配發），同一批的其他內容才能引用它（批次寫入的暫時代號，
+ * 24 §1、D250）；沒有給時由引擎配發。同一批裡一個資源只能出現一次。
+ */
 export type BatchOperation =
-	| Readonly<{ action: 'create'; kind: string; data: JsonObject }>
+	| Readonly<{ action: 'create'; kind: string; data: JsonObject; id?: string }>
 	| Readonly<{ action: 'update'; kind: string; id: string; expectedRevision: ResourceRevision; data: JsonObject }>
 	| Readonly<{ action: 'delete' | 'restore'; kind: string; id: string; expectedRevision: ResourceRevision }>
 
@@ -606,7 +612,11 @@ export class FileNativePersistence {
 
 	/**
 	 * 跨資源的原子寫入：所有操作在同一把獨占鎖下檢查 revision，任何一個衝突就什麼都不寫，回傳全部衝突；
-	 * 否則透過交易日誌一次套用（20 §7）。新資源的 ID 由引擎配發。
+	 * 否則照集合登記的 `validate` 檢查每個建立和改寫，再透過交易日誌一次套用（20 §7）。新資源的 ID 由引擎配發
+	 * （或呼叫端先用 {@link generateId} 配發）。
+	 *
+	 * 內容檢查在整批都算好之後才做，每個操作看到的是整批寫入之後的狀態，不論操作的先後：例如把內嵌節點從一個檔案搬到另一個
+	 * 檔案（P1-03），不論哪一個檔案排在前面，都不會被當成同一個 ID 出現在兩個檔案；兩個檔案互換節點也一樣。
 	 */
 	async writeBatch(operations: readonly BatchOperation[]): Promise<BatchResult> {
 		return this.withLock(async () => {
@@ -614,20 +624,27 @@ export class FileNativePersistence {
 			const changes: FileChange[] = []
 			const results: { kind: string; id: string; revision: ResourceRevision }[] = []
 			const conflicts: { index: number; id: string; conflict: RevisionConflict }[] = []
-			// 同一批前面已經算好的內容：後面操作的內容檢查讀得到它們（例如同一批新建的資源）。
+			const checks: ((lookup: ResourceLookup) => Promise<void>)[] = []
+			// 整批算好的內容：內容檢查讀得到同一批的其他操作（例如同一批新建的資源）。
 			const pending = new Map<string, Buffer>()
 			for (const [index, operation] of operations.entries()) {
 				const collection = this.collection(operation.kind)
-				const planned = await collection.planUnlocked(operation, pending)
+				const planned = await collection.planUnlocked(operation, pending, false)
 				if (!planned.ok) {
 					conflicts.push({ index, id: planned.id, conflict: planned.conflict })
 					continue
 				}
+				if (pending.has(planned.path))
+					throw new PersistenceError('persistence.path_rejected', `A batch writes ${planned.path} more than once.`)
 				pending.set(planned.path, planned.bytes)
 				changes.push({ path: planned.path, bytes: planned.bytes })
 				results.push({ kind: operation.kind, id: planned.id, revision: revisionForBytes(planned.bytes) })
+				if (operation.action === 'create' || operation.action === 'update')
+					checks.push(lookup => collection.validateUnlocked(planned.id, operation.data, pending, lookup, planned.previousData))
 			}
 			if (conflicts.length > 0) return { ok: false, conflicts }
+			const lookup = this.cachedLookupUnlocked(pending)
+			for (const check of checks) await check(lookup)
 			if (changes.length === 0) return { ok: true, results }
 			await commitCanonicalWrite(this, changes, () => this.applyFileTransaction(changes, 'batch'))
 			return { ok: true, results }
@@ -644,6 +661,27 @@ export class FileNativePersistence {
 			kinds: Object.freeze([...this.collections.keys()]),
 			read: (kind: string, id: string) => this.collection(kind).readUnlocked(id, pending),
 			ids: (kind: string) => this.collection(kind).idsUnlocked(pending),
+		})
+	}
+
+	/**
+	 * 批次寫入的內容檢查共用的查詢：整批算好之後內容不再改變，每個資源和每個集合的 ID 一批只讀一次。沒有這一層時，每個操作的
+	 * 檢查都要重新讀過其他資源（例如語意節點的內嵌 ID 要掃過所有 Feature 和 Contract，`collections.ts`），一批 100 個操作在幾百個
+	 * 檔案上要好幾秒（P1-03 量過）。讀到的內容是共用的，檢查只能讀、不能改。
+	 */
+	private cachedLookupUnlocked(pending: ReadonlyMap<string, Buffer>): ResourceLookup {
+		const inner = this.lookupUnlocked(pending)
+		const reads = new Map<string, Promise<StoredResource | undefined>>()
+		const ids = new Map<string, Promise<readonly string[]>>()
+		const memo = <T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> => {
+			let found = cache.get(key)
+			if (!found) cache.set(key, found = load())
+			return found
+		}
+		return Object.freeze({
+			kinds: inner.kinds,
+			read: (kind: string, id: string) => memo(reads, `${kind}\0${id}`, () => inner.read(kind, id)),
+			ids: (kind: string) => memo(ids, kind, () => inner.ids(kind)),
 		})
 	}
 
@@ -1044,7 +1082,7 @@ function lockBusyError(): PersistenceError {
 }
 
 type PlannedWrite =
-	| Readonly<{ ok: true; id: string; path: string; bytes: Buffer; previous?: Buffer }>
+	| Readonly<{ ok: true; id: string; path: string; bytes: Buffer; previous?: Buffer; previousData?: JsonObject }>
 	| Readonly<{ ok: false; id: string; conflict: RevisionConflict }>
 
 /**
@@ -1149,18 +1187,19 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	}
 
 	/**
-	 * 算出一個操作要寫的內容（呼叫端持有獨占鎖）；revision 不符時回傳衝突，不寫入。建立和改寫照集合登記的
-	 * `validate` 檢查內容，`pending` 是同一批前面已經算好的內容（見 {@link FileNativePersistence.writeBatch}）。
+	 * 算出一個操作要寫的內容（呼叫端持有獨占鎖）；revision 不符時回傳衝突，不寫入。`validate` 時建立和改寫照集合登記的
+	 * `validate` 檢查內容，`pending` 是同一批已經算好的內容；批次寫入傳 `false`，整批算好之後才檢查
+	 * （見 {@link FileNativePersistence.writeBatch}）。
 	 */
-	async planUnlocked(operation: BatchOperation, pending: ReadonlyMap<string, Buffer> = new Map()): Promise<PlannedWrite> {
+	async planUnlocked(operation: BatchOperation, pending: ReadonlyMap<string, Buffer> = new Map(), validate = true): Promise<PlannedWrite> {
 		if (operation.action === 'create') {
-			const id = this.persistence.generateId()
-			if (!isUuidV7(id)) throw new TypeError('The ID generator must return a UUIDv7.')
+			const id = operation.id ?? this.persistence.generateId()
+			if (!isUuidV7(id)) throw new TypeError(operation.id === undefined ? 'The ID generator must return a UUIDv7.' : 'A pre-assigned resource ID must be a UUIDv7 from generateId().')
 			const path = this.pathFor(id)
 			if (pending.has(path) || await this.persistence.readOptionalBytesUnlocked(path))
 				throw new PersistenceError('persistence.resource_exists', `Resource ${path} already exists.`)
 			const bytes = this.encode(id, operation.data, false, path)
-			await this.validateUnlocked(id, operation.data, pending)
+			if (validate) await this.validateUnlocked(id, operation.data, pending)
 			return { ok: true, id, path, bytes }
 		}
 		const path = this.pathFor(operation.id)
@@ -1171,12 +1210,12 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 		if (operation.expectedRevision !== currentRevision)
 			return { ok: false, id: operation.id, conflict: { code: 'revision_conflict', currentRevision } }
 		const current = this.decode(operation.id, currentBytes, path)
-		const write = (data: unknown, deleted: boolean): PlannedWrite => ({ ok: true, id: operation.id, path, bytes: this.encode(operation.id, data, deleted, path), previous: currentBytes })
+		const write = (data: unknown, deleted: boolean): PlannedWrite => ({ ok: true, id: operation.id, path, bytes: this.encode(operation.id, data, deleted, path), previous: currentBytes, previousData: current.data })
 		switch (operation.action) {
 			case 'update': {
 				if (current.deleted) throw resourceDeleted(path)
 				const planned = write(operation.data, false)
-				await this.validateUnlocked(operation.id, operation.data, pending)
+				if (validate) await this.validateUnlocked(operation.id, operation.data, pending, undefined, current.data)
 				return planned
 			}
 			case 'delete':
@@ -1189,10 +1228,10 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 		}
 	}
 
-	/** 照登記的 `validate` 檢查內容；呼叫前 `encode` 已經確認 `data` 是 JSON object。 */
-	private async validateUnlocked(id: string, data: unknown, pending: ReadonlyMap<string, Buffer>): Promise<void> {
+	/** 照登記的 `validate` 檢查內容（呼叫端持有獨占鎖）；呼叫前 `encode` 已經確認 `data` 是 JSON object。 */
+	async validateUnlocked(id: string, data: unknown, pending: ReadonlyMap<string, Buffer>, lookup?: ResourceLookup, previous?: JsonObject): Promise<void> {
 		if (!this.validate) return
-		await this.validate({ id, data: data as JsonObject, workspace: this.persistence.lookupUnlocked(pending) })
+		await this.validate({ id, data: data as JsonObject, ...(previous ? { previous } : {}), workspace: lookup ?? this.persistence.lookupUnlocked(pending) })
 	}
 
 	private pathFor(id: string): string {

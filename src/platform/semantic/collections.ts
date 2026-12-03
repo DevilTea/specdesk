@@ -16,7 +16,7 @@ import {
  * 語意節點在儲存引擎裡的集合（20 §2：`semantic/stories`、`features`、`contracts`、`scenarios`，每個節點一個檔案、檔名是內部
  * ID）。分類是 `semantic`（`src/platform/change-sets/categories.ts`）。
  *
- * 每個集合登記內容檢查（`validate`），所以經過儲存引擎的每一次建立和改寫，包括之後的批次寫入（P1-03），都在獨占鎖裡照
+ * 每個集合登記內容檢查（`validate`），所以經過儲存引擎的每一次建立和改寫，包括批次寫入（P1-03，`batch.ts`），都在獨占鎖裡照
  * 11 §2、D250 的寫入錯誤拒絕：先檢查內容本身（`validateSemanticData`），通過之後才讀其他資源，判斷關係目標的種類
  * （`checkRelationKinds`），並確認內嵌節點的 ID 沒有和其他資源或其他檔案裡的內嵌節點重複。
  *
@@ -31,15 +31,16 @@ export const SEMANTIC_DIRECTORIES: Readonly<Record<SemanticResourceKind, string>
 })
 
 function validatorFor(kind: SemanticResourceKind): ResourceValidator {
-	return async ({ id, data, workspace }) => {
+	return async ({ id, data, previous, workspace }) => {
+		const resource = { kind, id }
 		const local = validateSemanticData(kind, id, data)
-		if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid: ${summary(local)}.`, local)
+		if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid: ${summary(local)}.`, local, resource)
 		const others = new WorkspaceIndex(workspace, id)
 		const collisions = await embeddedCollisions(kind, data, others)
-		if (collisions.length > 0) throw new SemanticValidationError(`The ${kind} reuses IDs that already belong to other resources: ${summary(collisions)}.`, collisions)
+		if (collisions.length > 0) throw new SemanticValidationError(`The ${kind} reuses IDs that already belong to other resources: ${summary(collisions)}.`, collisions, resource)
 		if (relationFields(kind, data).every(field => field.targets.length === 0)) return
-		const kinds = await checkRelationKinds(kind, data, kindResolver(kind, id, data, others))
-		if (kinds.length > 0) throw new SemanticValidationError(`The ${kind} has a relation to a target of the wrong kind: ${summary(kinds)}.`, kinds)
+		const kinds = await checkRelationKinds(kind, data, kindResolver(kind, id, data, others), previous)
+		if (kinds.length > 0) throw new SemanticValidationError(`The ${kind} has a relation to a target of the wrong kind: ${summary(kinds)}.`, kinds, resource)
 	}
 }
 

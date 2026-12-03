@@ -130,6 +130,12 @@ export async function projectPayload<T>(event: H3Event, schema: z.ZodType<T>): P
 	return parsed.ok ? { ok: true, data: parsed.data } : { ok: false, response: respond(event, parsed.result.status, parsed.result.body) }
 }
 
+/** 已經整理成物件的查詢參數，照 body 一樣的 schema 驗證，得到一樣的 `malformed_payload`（P1-03 的語意節點讀取）。 */
+export function projectQuery<T>(event: H3Event, schema: z.ZodType<T>, query: Record<string, unknown>): Readonly<{ ok: true; data: T }> | Readonly<{ ok: false; response: unknown }> {
+	const parsed = parseHttpPayload(schema, Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined)))
+	return parsed.ok ? { ok: true, data: parsed.data } : { ok: false, response: respond(event, parsed.result.status, parsed.result.body) }
+}
+
 export const routeParam = (event: H3Event, name: string): string => getRouterParam(event, name, { decode: true }) ?? ''
 
 /**

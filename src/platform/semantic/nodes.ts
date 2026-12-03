@@ -19,7 +19,7 @@ import {
  * - **內部 ID 一律由工具配發**（D57、D134，11 §2）：節點本身的 ID 由儲存引擎配發；內嵌的 Rule、Clause 沒有 `id` 時在這裡配發。
  *   建立時不接受呼叫端帶來的內嵌 ID；改寫時帶 `id` 的內嵌節點必須是這個節點目前版本裡已經有的（保留它的 ID，改內容或順序）。
  *   沒有 `id` 的一律是新的節點、拿到新的 ID：拿讀到的內容改寫時要把 `id` 帶回來，否則等於刪掉原本的節點再新增一個（照下一點，
- *   原本的節點被省略時整個寫入拒絕）。把 Rule 搬到另一個 Feature、Rule 和 Clause 互轉是批次寫入的操作（P1-03）。
+ *   原本的節點被省略時整個寫入拒絕）。把 Rule 搬到另一個 Feature、Rule 和 Clause 互轉是批次寫入的操作（P1-03，`batch.ts`）。
  * - **內嵌節點的軟刪除**（D252）：改寫是整份內容取代，但刪除要明確：
  *   - `{ id, deleted: true }` 刪除這個節點：保留它原本的內容，加上刪除標記留在檔案裡（只能寫這兩個欄位；原樣帶回已存的完整
  *     內容加上 `deleted: true` 也算，內容不能改）；
@@ -77,15 +77,25 @@ export async function updateSemanticNode<Kind extends SemanticResourceKind>(engi
 	return { ok: true, id: result.id, revision: result.revision, data: prepared.data as unknown as SemanticData[Kind] }
 }
 
+/**
+ * 讀取語意節點需要的最小介面：儲存引擎本身，或變更集服務交出來的唯讀檢視（`ChangeSetReader`），讀取工具（P1-03）用後者。
+ */
+export type SemanticSource = Readonly<{
+	collection(kind: string): Readonly<{
+		read(id: string): Promise<StoredResource | undefined>
+		list(options?: Readonly<{ includeDeleted?: boolean }>): Promise<readonly StoredResource[]>
+	}>
+}>
+
 /** 讀一個語意節點，包括已軟刪除的節點本身；不存在時是 `undefined`。已軟刪除的內嵌節點預設不列出（D252）。 */
-export async function readSemanticNode<Kind extends SemanticResourceKind>(engine: FileNativePersistence, kind: Kind, id: string, options: SemanticReadOptions = {}): Promise<SemanticNodeRead<Kind> | undefined> {
-	const stored = await engine.collection<SemanticData[Kind] & JsonObject>(kind).read(id)
+export async function readSemanticNode<Kind extends SemanticResourceKind>(source: SemanticSource, kind: Kind, id: string, options: SemanticReadOptions = {}): Promise<SemanticNodeRead<Kind> | undefined> {
+	const stored = await source.collection(kind).read(id) as StoredResource<SemanticData[Kind] & JsonObject> | undefined
 	return stored && present(kind, stored, options)
 }
 
 /** 依 ID 列出一種語意節點；已軟刪除的節點預設不列出（D58），已軟刪除的內嵌節點也是（D252）。 */
-export async function listSemanticNodes<Kind extends SemanticResourceKind>(engine: FileNativePersistence, kind: Kind, options: Readonly<{ includeDeleted?: boolean }> & SemanticReadOptions = {}): Promise<readonly SemanticNodeRead<Kind>[]> {
-	const stored = await engine.collection<SemanticData[Kind] & JsonObject>(kind).list(options)
+export async function listSemanticNodes<Kind extends SemanticResourceKind>(source: SemanticSource, kind: Kind, options: Readonly<{ includeDeleted?: boolean }> & SemanticReadOptions = {}): Promise<readonly SemanticNodeRead<Kind>[]> {
+	const stored = await source.collection(kind).list(options) as readonly StoredResource<SemanticData[Kind] & JsonObject>[]
 	return stored.map(item => present(kind, item, options))
 }
 
@@ -129,15 +139,62 @@ type Prepared = Readonly<{
 }>
 
 /**
+ * 批次寫入（P1-03，`batch.ts`）準備內容時的額外條件。批次寫入把同一批對一個資源的操作依序套在記憶體裡的版本上，每一步都經過
+ * {@link prepareSemanticData}，所以內嵌 ID 的配發、刪除和省略的規則和單一寫入完全相同。
+ */
+export type SemanticPrepareOptions = Readonly<{
+	/** 這個資源本身的 ID（建立時是預先配發的 ID），內嵌節點不能和它相同；沒有給時用 `current` 的 ID。 */
+	ownId?: string
+	/**
+	 * 工具自己配發或帶過來的內嵌 ID：同一批暫時代號預先配發的 ID（24 §1、D250），以及從其他 Feature、Contract 搬進來的節點
+	 * （11 §2：換 Feature、Rule 和 Clause 互轉都不改 ID）。這個資源目前沒有、又帶著這些 ID 的節點是新的節點，保留這個 ID；
+	 * 這些 ID 不是呼叫端挑的（D134）。
+	 */
+	carriedIds?: ReadonlySet<string>
+	/**
+	 * 這一次搬到其他檔案的內嵌節點：從這個資源省略時直接拿掉，不留刪除標記。搬移不是刪除（11 §2），節點在目的地以同一個 ID
+	 * 繼續存在。
+	 */
+	movedOut?: ReadonlySet<string>
+}>
+
+/** {@link prepareSemanticData} 的結果：正規化之後要寫的內容，以及把內容裡的位置換回呼叫端寫的位置的函式。 */
+export type PreparedSemanticData = Readonly<{ data: JsonObject; mapPath: (path: string) => string }>
+
+/**
+ * 準備一份要寫入的語意節點內容（P1-03 的批次寫入用；單一寫入的 {@link createSemanticNode}、{@link updateSemanticNode} 走同一段
+ * 程式）：配發內嵌節點的 ID、套用刪除和復原、檢查內容本身、正規化。`current` 是改寫前的版本（建立時是 undefined）。內容不合法時
+ * 丟出 {@link SemanticValidationError}，診斷的位置是呼叫端寫的位置。
+ */
+export function prepareSemanticData(generateId: () => string, kind: SemanticResourceKind, input: unknown, current: Readonly<{ id: string; data: JsonObject }> | undefined, options: SemanticPrepareOptions = {}): PreparedSemanticData {
+	const prepared = prepareWith(generateId, kind, input, current, options)
+	return { data: prepared.data, mapPath: prepared.remap }
+}
+
+function prepare(engine: FileNativePersistence, kind: SemanticResourceKind, input: unknown, current: StoredResource | undefined): Prepared {
+	const prepared = prepareWith(() => engine.generateId(), kind, input, current, {})
+	return {
+		data: prepared.data,
+		write: async (run) => {
+			try { return await run() }
+			catch (error) {
+				if (!(error instanceof SemanticValidationError)) throw error
+				throw new SemanticValidationError(error.message, error.diagnostics.map(item => ({ ...item, path: prepared.remap(item.path) })))
+			}
+		},
+	}
+}
+
+/**
  * 配發內嵌節點的 ID、套用刪除和復原、檢查內容本身、正規化。`current` 是改寫前的資源（建立時是 undefined）。檢查在排序之前做，
  * 診斷的位置就是呼叫端寫的位置。
  */
-function prepare(engine: FileNativePersistence, kind: SemanticResourceKind, input: unknown, current: StoredResource | undefined): Prepared {
+function prepareWith(generateId: () => string, kind: SemanticResourceKind, input: unknown, current: Readonly<{ id: string; data: JsonObject }> | undefined, options: SemanticPrepareOptions): Readonly<{ data: JsonObject; remap: (path: string) => string }> {
 	if (!isRecord(input)) throw new SemanticValidationError(`The ${kind} is not a JSON object.`, [{ code: 'semantic.invalid_value', path: '', message: 'A semantic node is a JSON object.' }])
 	const data: Record<string, unknown> = { ...input }
 	const field = EMBEDDED_FIELDS[kind]
-	if (field && Array.isArray(data[field])) data[field] = embeddedFor(engine, kind, field, data[field] as unknown[], current)
-	const local = validateSemanticData(kind, current?.id ?? '', data)
+	if (field && Array.isArray(data[field])) data[field] = embeddedFor(generateId, kind, field, data[field] as unknown[], current, options)
+	const local = validateSemanticData(kind, options.ownId ?? current?.id ?? '', data)
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)
 	// 已刪除的內嵌節點一律放在最後、依 ID 排序（D252）：不論是就地刪除、省略或原樣帶回，讀到的內容原樣寫回時位元組不變。
 	// `embeddedOrigin[i]` 是正規化之後第 i 個節點在呼叫端寫的列表裡的位置（省略而保留的節點沒有位置）。
@@ -180,20 +237,11 @@ function prepare(engine: FileNativePersistence, kind: SemanticResourceKind, inpu
 		const origin = embeddedOrigin[Number(embedded[1])]
 		return origin === undefined || origin >= inputLength ? `/${field}` : `/${field}/${origin}${embedded[2] ?? ''}`
 	}
-	return {
-		data: data as JsonObject,
-		write: async (run) => {
-			try { return await run() }
-			catch (error) {
-				if (!(error instanceof SemanticValidationError)) throw error
-				throw new SemanticValidationError(error.message, error.diagnostics.map(item => ({ ...item, path: remap(item.path) })))
-			}
-		},
-	}
+	return { data: data as JsonObject, remap }
 }
 
 /** 內嵌節點的列表：配發新 ID、套用刪除和復原、保留省略的已刪除節點；違反規則時丟出 {@link SemanticValidationError}。 */
-function embeddedFor(engine: FileNativePersistence, kind: SemanticResourceKind, field: 'rules' | 'clauses', items: readonly unknown[], current: StoredResource | undefined): unknown[] {
+function embeddedFor(generateId: () => string, kind: SemanticResourceKind, field: 'rules' | 'clauses', items: readonly unknown[], current: Readonly<{ data: JsonObject }> | undefined, options: SemanticPrepareOptions): unknown[] {
 	const previous = new Map<string, Record<string, unknown>>()
 	for (const item of current && Array.isArray(current.data[field]) ? current.data[field] as unknown[] : []) {
 		if (isRecord(item) && typeof item.id === 'string') previous.set(item.id, item)
@@ -205,9 +253,11 @@ function embeddedFor(engine: FileNativePersistence, kind: SemanticResourceKind, 
 		if (!isRecord(item)) return item
 		const at = (key: string) => jsonPointer(jsonPointer(jsonPointer('', field), index), key)
 		const node: Record<string, unknown> = { ...item }
-		if (node.id === undefined) {
+		if (node.id === undefined || (typeof node.id === 'string' && !previous.has(node.id) && options.carriedIds?.has(node.id) === true && !mentioned.has(node.id))) {
+			// 新的節點：沒有 `id`，或帶著工具配發、帶過來的 ID（暫時代號、搬進來的節點）。
 			if (node.deleted !== undefined) issues.push({ code: 'semantic.invalid_value', path: at('deleted'), message: `A new ${label} cannot be written as deleted.` })
-			node.id = engine.generateId()
+			if (node.id === undefined) node.id = generateId()
+			else mentioned.add(node.id)
 		}
 		else if (typeof node.id !== 'string' || !previous.has(node.id)) {
 			issues.push(current
@@ -229,7 +279,7 @@ function embeddedFor(engine: FileNativePersistence, kind: SemanticResourceKind, 
 	})
 	// 省略的節點：已刪除的照原樣保留在最後；沒有刪除的拒絕（刪除要明確，D252）。
 	for (const [id, node] of previous) {
-		if (mentioned.has(id)) continue
+		if (mentioned.has(id) || options.movedOut?.has(id) === true) continue
 		if (node.deleted === true) result.push(node)
 		else issues.push({ code: 'semantic.embedded_node_omitted', path: jsonPointer('', field), message: `The ${label} ${id} is missing from ${field}; write { id, deleted: true } to delete it, or include it to keep it (D252).` })
 	}

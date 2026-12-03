@@ -5,6 +5,7 @@ import { createSpecdeskMcpHttpHandler, mcpAuthInfo } from '../mcp/server'
 import type { McpCallContext, McpServices } from '../mcp/tools'
 import { PROJECT_STATE_HTTP_STATUS, projectRefusal } from '../platform/projects/state'
 import type { OptionalModule } from '../platform/workspace/settings'
+import { createSemanticService } from './projects/semantic'
 import { onServerRuntimeClose, peekServerRuntime, type ServerRuntime } from './runtime'
 
 /**
@@ -34,11 +35,13 @@ const handlers = new WeakMap<ServerRuntime, McpHttpHandler>()
 function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 	let handler = handlers.get(runtime)
 	if (!handler) {
+		const semantic = createSemanticService({ changeSets: () => runtime.changeSets })
 		const services: McpServices = {
 			projects: runtime.projectService,
 			tokens: runtime.tokens,
 			changeSets: () => runtime.changeSets,
 			workspaceSettings: () => runtime.workspaceSettings,
+			semantic: () => semantic,
 		}
 		const created = createSpecdeskMcpHttpHandler(services)
 		handler = created
