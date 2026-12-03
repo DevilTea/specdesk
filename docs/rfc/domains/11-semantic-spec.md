@@ -44,6 +44,8 @@
   - Rule 和 Clause 的 ID 也由工具配發，呼叫端不能指定〔推得：D134、D165〕；換 Feature、Rule 和 Clause 互轉都不改 ID（spec-tool 的規則，見 [spec-tool 調查](../research/spec-tool.md)）〔推得：D165〕。
   - Rule 和 Clause 互轉之後，其他節點指向它、但種類不再允許的關係（例如 Clause 的 `constrains` 指向轉成 Clause 的節點），牽涉其他資源，照 D110 只產生診斷，不擋這次寫入〔推得：D110、D250〕。
   - 兩個檔案有同一個內嵌節點 ID 時，寫入只拒絕這次新加進來的重複；既有的重複由 validate 產生診斷、擋 merge，可以從其中一個檔案直接拿掉那一份（另一份還沒刪除時），不留刪除標記〔共識：D255〕。
+    - 「另一份還沒刪除」指那一份本身沒有刪除標記，而且所在的 Feature 或 Contract 也沒有軟刪除〔推得：D58、D255〕。
+    - 兩個變更集可能各拿掉不同的一份，合起來讓 ID 完全消失；所以 merge 前的驗證要確認目標分支上存在的內嵌節點 ID，在 merge 結果裡仍然存在（可以是軟刪除），否則擋 merge〔推得：D252、D255〕。
   - 「新加的關係」以節點判斷：搬到另一個檔案的 Rule 或 Clause，原本就有的關係不算新加〔推得：D110、D250〕。
   - 刪除 Rule 或 Clause 是軟刪除：帶刪除標記留在檔案裡，可以用同一個 ID 復原；指向它的關係照 D110 的「已軟刪除」只產生警告；讀取、匯出和交接預設排除已刪除的節點〔共識：D252〕。
 - **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
