@@ -11,7 +11,8 @@ import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derive
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
-import { MAX_EVENT_PATH_EVENTS, replayEventPath, validateEventPathField } from '../src/platform/semantic/event-path'
+import { clearEventPathReplayCache, MAX_EVENT_PATH_EVENTS, replayEventPath, validateEventPathField } from '../src/platform/semantic/event-path'
+import { defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import { checkedScenarioCells } from '../src/platform/semantic/index-contributors'
 import { createSemanticNode, deleteSemanticNode, readSemanticNode, updateSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
@@ -38,6 +39,7 @@ afterEach(async () => {
 	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
 	clearDerivedIndexCache()
 	clearSnapshotDigestCache()
+	clearEventPathReplayCache()
 })
 
 async function setup() {
@@ -102,6 +104,13 @@ function ringModel(size: number): Model {
 	for (let index = 0; index < size; index++) members[`m${index}`] = 'toggle'
 	for (let index = 0; index < size; index++) events[`e${index}`] = [{ member: `m${index}`, event: 'flip' }, { member: `m${(index + 1) % size}`, event: 'flip' }]
 	return { kind: 'composition', id: 'ring', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events }
+}
+
+/** 很寬的合成：`size` 個切換都收公開事件 `flip`（每一步改到每一個 member）。 */
+function wideModel(size: number): Model {
+	const members: Record<string, string> = {}
+	for (let index = 0; index < size; index++) members[`m${index}`] = 'toggle'
+	return { kind: 'composition', id: 'wide', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events: { flip: Object.keys(members).map(member => ({ member, event: 'flip' })) } }
 }
 
 const steps: SemanticInput['scenario']['steps'] = [{ keyword: 'when', text: '開門再關門' }, { keyword: 'then', text: '門是關的' }]
@@ -251,7 +260,7 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 			['error', 'event_path.lifecycle_missing', fileOf(orphan.id), '/eventPath/lifecycleId'],
 			['error', 'event_path.event_missing', fileOf(ghost.id), '/eventPath/events/1'],
 		]))
-		expect((await readSemanticNodeById(engine, orphan.id)).view!.replay).toMatchObject({ status: 'unresolved', checked: false, findings: [{ level: 'missing_target', code: 'event_path.lifecycle_missing' }] })
+		expect((await readSemanticNodeById(engine, orphan.id)).view!.replay).toMatchObject({ status: 'unresolved', checked: false, findings: [{ level: 'error', code: 'event_path.lifecycle_missing' }] })
 
 		// 軟刪除 Lifecycle：只警告；裡面沒有的事件也只算「已軟刪除」；照樣重放，但不標「經過檢查」。
 		const stored = (await engine.collection('lifecycle').read(lifecycleId))!
@@ -263,7 +272,7 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 			['warning', 'event_path.lifecycle_deleted', fileOf(ghost.id), '/eventPath/lifecycleId'],
 		]))
 		expect(deleted.find(item => item.file === fileOf(ghost.id))!.message).toContain('teleport')
-		expect((await readSemanticNodeById(engine, onDoor.id)).view!.replay).toEqual({ lifecycleId, status: 'walked', lifecycleDeleted: true, checked: false, reached: ['opened'], findings: [expect.objectContaining({ level: 'deleted_target', code: 'event_path.lifecycle_deleted' })] })
+		expect((await readSemanticNodeById(engine, onDoor.id)).view!.replay).toEqual({ lifecycleId, status: 'walked', lifecycleDeleted: true, checked: false, reached: ['opened'], findings: [expect.objectContaining({ level: 'warning', code: 'event_path.lifecycle_deleted' })] })
 		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
 
 		// 讀不懂的 Lifecycle 檔案算不存在（D110），它自己另有 error。
@@ -292,6 +301,11 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		}
 		expect(pick(await validate(engine))).toEqual([['warning', 'event_path.lifecycle_missing', `semantic/scenarios/${orphan.id}.json`, '/eventPath/lifecycleId']])
 		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
+		// 讀取和 validate 一致：同樣的等級（D257 降級後）、沒有建議性診斷、不標「經過檢查」。
+		const read = async (id: string) => (await readSemanticNodeById(engine, id)).view!
+		expect(await read(walked.id)).toMatchObject({ node: { deleted: true }, replay: { status: 'walked', checked: false, findings: [] } })
+		expect((await read(blocked.id)).replay).toMatchObject({ status: 'blocked', checked: false, findings: [] })
+		expect((await read(orphan.id)).replay).toMatchObject({ status: 'unresolved', findings: [{ level: 'warning', code: 'event_path.lifecycle_missing', path: '/eventPath/lifecycleId' }] })
 	})
 
 	it('reports an unfinished check when define() runs out of budget, and does not mark checked (11 §7.2)', async () => {
@@ -306,6 +320,48 @@ describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => 
 		expect(replayEventPath({ lifecycleId, events: ['e0'] }, { deleted: false, model: ringModel(8) })).toMatchObject({ status: 'walked', checked: true })
 		// 模型本身無效（繞過服務的檔案）：不重放。
 		expect(replayEventPath({ lifecycleId, events: ['open'] }, { deleted: false, model: { ...doorModel(), initial: 'nowhere' } })).toMatchObject({ status: 'unknown', reason: 'invalid', findings: [{ level: 'advisory', code: 'event_path.replay_incomplete' }] })
+	})
+
+	it('does not replay a path whose estimated work exceeds the replay budget, quickly, even though define() finished (11 §7.2)', async () => {
+		const { engine } = await setup()
+		const { ruleId } = await targets(engine)
+		// 很寬的合成：3000 個切換都收同一個公開事件；`define()` 在預算內完成，但一步要約 3 萬的工作量。
+		const lifecycleId = await createLifecycle(engine, wideModel(3000))
+		const long = Array.from({ length: MAX_EVENT_PATH_EVENTS }, () => 'flip')
+		const created = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: long }))
+		clearEventPathReplayCache()
+		const started = performance.now()
+		const replay = (await readSemanticNodeById(engine, created.id)).view!.replay!
+		const validated = await validate(engine)
+		// 沒有預算時這兩次各要十幾秒（1000 步 × 每步約 10 ms）。
+		expect(performance.now() - started).toBeLessThan(5000)
+		expect(replay).toMatchObject({ status: 'unknown', reason: 'budget', checked: false, findings: [{ level: 'advisory', code: 'event_path.replay_incomplete', path: '/eventPath' }] })
+		expect(replay.findings[0]!.message).toContain('replay budget')
+		expect(pick(validated)).toEqual([['advisory', 'event_path.replay_incomplete', `semantic/scenarios/${created.id}.json`, '/eventPath']])
+		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
+		// 估計值是步數 ×（量到的最大 macrostep 工作量 + 葉子數）：同一個模型上短的路徑照樣重放。
+		expect(replayEventPath({ lifecycleId, events: ['flip', 'flip', 'flip'] }, { deleted: false, model: wideModel(3000) })).toMatchObject({ status: 'walked', reached: expect.arrayContaining(['m0=on', 'm2999=on']) })
+		// 上限就在估計值上：剛好等於時重放，少一點就不重放。
+		const definition = defineLifecycleModel(wideModel(50))
+		const perStep = (definition.valid ? definition.statistics.maxMacrostepWork : Number.NaN) + 50
+		expect(replayEventPath({ lifecycleId, events: ['flip', 'flip'] }, { deleted: false, model: wideModel(50) }, { maxWork: 2 * perStep })).toMatchObject({ status: 'walked' })
+		expect(replayEventPath({ lifecycleId, events: ['flip', 'flip'] }, { deleted: false, model: wideModel(50) }, { maxWork: 2 * perStep - 1 })).toMatchObject({ status: 'unknown', reason: 'budget' })
+	})
+
+	it('caches replays by model digest and events (11 §7.2)', () => {
+		clearEventPathReplayCache()
+		const lifecycleId = '019a0000-0000-7000-8000-000000000001'
+		const model = wideModel(2000)
+		const events = Array.from({ length: 40 }, () => 'flip')
+		const first = replayEventPath({ lifecycleId, events }, { deleted: false, model })
+		expect(first).toMatchObject({ status: 'walked' })
+		// 不同的物件、同樣的內容：digest 相同，命中快取（拿到的是同一份重放結果）。
+		const again = replayEventPath({ lifecycleId, events: [...events] }, { deleted: false, model: wideModel(2000) })
+		expect(again.reached).toBe(first.reached)
+		clearEventPathReplayCache()
+		expect(replayEventPath({ lifecycleId, events }, { deleted: false, model }).reached).not.toBe(first.reached)
+		// 換了事件序列就重算：40 步 flip 回到 off，41 步是 on。
+		expect(replayEventPath({ lifecycleId, events: [...events, 'flip'] }, { deleted: false, model })).toMatchObject({ status: 'walked', reached: expect.arrayContaining(['m0=on']) })
 	})
 
 	it('lists only live Rules and Clauses as checked cells (11 §6, D252)', async () => {

@@ -5,7 +5,7 @@ import type { ResourceRevision } from '../../application/dto/revisions'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
-import { eventPathOf, replayEventPath, type EventPathFindingLevel, type EventPathLifecycle, type EventPathReplay } from './event-path'
+import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { validateLifecycleData } from './lifecycle'
 import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import type { SemanticSource } from './nodes'
@@ -86,8 +86,6 @@ async function check(kind: SemanticResourceKind, resource: IndexedResource, inde
 	return found
 }
 
-const EVENT_PATH_LEVELS: Readonly<Record<EventPathFindingLevel, ValidationLevel>> = Object.freeze({ missing_target: 'error', deleted_target: 'warning', advisory: 'advisory' })
-
 /** 索引裡的 Lifecycle（讀不懂的檔案不在 `resources` 裡，算不存在，D110）。每份索引建一次。 */
 function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
 	let map = lifecycleMaps.get(index)
@@ -100,24 +98,18 @@ const lifecycleMaps = new WeakMap<DerivedIndex, ReadonlyMap<string, IndexedResou
 /** 一個 Scenario 的 `eventPath` 在這份索引上的重放（沒有寫或格式不合法時是 `undefined`；格式錯誤已經在 schema 診斷裡）。 */
 function replayIn(index: DerivedIndex, resource: IndexedResource): EventPathReplay | undefined {
 	const eventPath = eventPathOf(resource.data)
-	return eventPath && replayEventPath(eventPath, indexedLifecycle(index, eventPath.lifecycleId))
+	return eventPath && replayEventPath(eventPath, indexedLifecycle(index, eventPath.lifecycleId), { scenarioDeleted: resource.deleted })
 }
 
 /**
- * Scenario 的 `eventPath`（P1-21，`event-path.ts`）：D110 的兩層解析和重放的結果。等級：`missing_target` → error、`deleted_target`
- * → warning、建議性的 → advisory；已軟刪除的 Scenario 只留 D110 的兩種，`missing_target` 降成 warning（21 §4〔共識：D257〕），
- * 建議性診斷不列（和決策表一致，D252）。
+ * Scenario 的 `eventPath`（P1-21，`event-path.ts`）：D110 的兩層解析和重放的結果，等級已經是 `validate` 的用詞；已軟刪除的
+ * Scenario 只留 D110 的兩種、`error` 降成 `warning`（21 §4〔共識：D257〕），建議性診斷不列（和決策表一致，D252），都在
+ * `replayEventPath` 裡套用，讀取拿到同一份結果。
  */
 async function checkEventPath(resource: IndexedResource, index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
 	const replay = replayIn(index, resource)
 	if (!replay) return []
-	const found: ValidationDiagnostic[] = []
-	for (const { level, ...diagnostic } of replay.findings) {
-		if (resource.deleted && level === 'advisory') continue
-		const mapped = resource.deleted && level === 'missing_target' ? 'warning' : EVENT_PATH_LEVELS[level]
-		found.push({ ...diagnostic, level: mapped, file: resource.file, node: resource.id, target: replay.lifecycleId })
-	}
-	return found
+	return replay.findings.map(finding => ({ ...finding, file: resource.file, node: resource.id, target: replay.lifecycleId }))
 }
 
 /** 語意節點的四個集合（`story`、`feature`、`contract`、`scenario`）。 */

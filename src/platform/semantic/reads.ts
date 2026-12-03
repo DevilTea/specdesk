@@ -92,13 +92,17 @@ export type SemanticNodeView = Readonly<{
 	lifecycle?: LifecycleCheck
 	/**
 	 * 帶 `eventPath` 的 Scenario 才有（P1-21，`event-path.ts`）：在目前的 Lifecycle 上從初始狀態重放的結果（走到的狀態、走不通的
-	 * 位置或沒有重放的原因）、D110 和建議性的診斷（`findings`，位置是 `/eventPath/...`），以及是否標「經過檢查」（`checked`）。
+	 * 位置或沒有重放的原因）、診斷（`findings`，位置是 `/eventPath/...`，等級和 `validate` 相同，已軟刪除的 Scenario 照 D257），以及
+	 * 是否標「經過檢查」（`checked`）。
 	 */
 	replay?: EventPathReplay
 }>
 
-/** Scenario 的 `eventPath` 在這個來源上的重放；Lifecycle 的檔案讀不懂時算不存在（D110）。 */
-async function scenarioReplay(source: SemanticSource, data: JsonObject): Promise<EventPathReplay | undefined> {
+/**
+ * Scenario 的 `eventPath` 在這個來源上的重放；Lifecycle 的檔案讀不懂時算不存在（D110）。已軟刪除的 Scenario 照 D257 降級、
+ * 不標「經過檢查」，和 `validate` 的結果一致。
+ */
+async function scenarioReplay(source: SemanticSource, data: JsonObject, scenarioDeleted: boolean): Promise<EventPathReplay | undefined> {
 	const eventPath = eventPathOf(data)
 	if (!eventPath) return undefined
 	let lifecycle: EventPathLifecycle
@@ -110,7 +114,7 @@ async function scenarioReplay(source: SemanticSource, data: JsonObject): Promise
 		if (!(error instanceof PersistenceError)) throw error
 		lifecycle = undefined
 	}
-	return replayEventPath(eventPath, lifecycle)
+	return replayEventPath(eventPath, lifecycle, { scenarioDeleted })
 }
 
 /**
@@ -128,7 +132,7 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
 			throw new SemanticReadError('semantic.unreadable_resource', `The ${kind} ${id} cannot be read (${error.code}); it was changed outside specdesk.`)
 		}
 		if (read) {
-			const replay = kind === 'scenario' ? await scenarioReplay(source, read.data) : undefined
+			const replay = kind === 'scenario' ? await scenarioReplay(source, read.data, read.deleted) : undefined
 			return { view: { node: { kind, id, deleted: read.deleted, data: read.data }, resource: refOf(kind, read), diagnostics: read.diagnostics, ...(replay ? { replay } : {}) }, diagnostics: skipped }
 		}
 	}
