@@ -23,7 +23,8 @@ import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
  * - **引用 Lifecycle 的條件**：domain 是那個 member 目前的全部狀態，屬於另一個資源，寫入時不檢查 `when` 的值，也不算進笛卡兒積；
  *   Lifecycle、member、狀態不存在照 D110 只產生診斷（11 §2 的例外，21 §2 的兩層解析），由檢查器（`decision-table-check.ts`）處理。
  *   Lifecycle 的 domain 讓組合數超過上限時，寫入已經成功，檢查器回報「檢查沒有完成」（照 11 §7.2 檢查預算的做法，D241）。
- * - `guards[].event` 是 Lifecycle 的條件事件名稱；它屬於哪個 Lifecycle、事件存不存在，要等錨點（P1-18）才能解析，這裡只檢查格式。
+ * - `guards[].event` 是 Lifecycle 的條件事件名稱，這裡只檢查格式。它要是同一條 Rule、Clause 的 condition 錨點的事件（寫入時拒絕，
+ *   `anchors.ts` 的 `validateGuardAnchors`）；屬於哪個 Lifecycle、事件存不存在由那個錨點解析（P1-18）。
  */
 
 export const DECISION_TABLE_HIT_POLICIES = Object.freeze(['unique', 'first', 'deny-overrides'] as const)

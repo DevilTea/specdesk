@@ -16,14 +16,16 @@ import { validateDerivedIndex } from './validate'
  * - 內嵌節點（Rule、Clause）只能從檔案內容找到，每個有內嵌節點的檔案解析一次就依內容戳記（`SnapshotEntry.stamp`：Git 的 blob
  *   OID、worktree 的大小、修改時間、ctime 和 inode）快取節點，之後的寫入只重讀改過的檔案。ctime 不能用 utimes 設回去，所以同樣
  *   大小、修改時間被設回原值的改寫也不會拿到舊的節點。
+ * - 寫到的資源所在的集合標了 `checksReferrers`（它的檢查要讀引用方，例如 Lifecycle 的條件事件要有 condition 錨點，P1-18）時，
+ *   有內嵌節點的檔案裡引用它的也一起讀進索引；快取同時記下每個檔案引用的目標，所以不必多讀。
  *
  * 不做的檢查：不符合版面的檔案、Asset 的一致性、和目標分支比對節點 ID（那些在 `validate` 和 merge 時做）。`too_large` 照列出的
  * 大小估算（Asset 的內容只看列出的大小）。
  */
 
-type CachedFile = Readonly<{ deleted: boolean; nodes: readonly Readonly<{ id: string; kind: string; deleted: boolean; pointer: string }>[] }> | null
+type CachedFile = Readonly<{ deleted: boolean; nodes: readonly Readonly<{ id: string; kind: string; deleted: boolean; pointer: string }>[]; targets: readonly string[] }> | null
 
-/** 有內嵌節點的檔案：路徑和內容戳記 → 解析出來的節點（讀不懂的是 `null`）。只放在記憶體，數量有上限。 */
+/** 有內嵌節點的檔案：路徑和內容戳記 → 解析出來的節點和引用的目標（讀不懂的是 `null`）。只放在記憶體，數量有上限。 */
 const embeddedCache = new Map<string, CachedFile>()
 const EMBEDDED_CACHE_LIMIT = 50_000
 
@@ -81,17 +83,52 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	// 這些檔案持有的引用的目標裡是資源檔的：照檔名找，一起讀（要知道種類和是否已軟刪除）。
 	const included = new Set(files)
 	const writtenContents = await snapshot.read(files)
+	// 寫到的資源裡，檢查要讀引用方的（`checksReferrers`）。
+	const watched = new Set<string>()
 	for (const file of files) {
 		const contributor = config.contributors.find(item => file.startsWith(`${item.directory}/`))
 		const bytes = writtenContents.get(file)
 		const id = file.slice(file.lastIndexOf('/') + 1, -'.json'.length)
 		const decoded = contributor && bytes ? decode(bytes, id) : undefined
 		if (!contributor || !decoded) continue
+		if (contributor.checksReferrers === true) watched.add(id)
 		for (const reference of contributor.extract({ kind: contributor.kind, id, deleted: decoded.deleted, data: decoded.data, file }).references) {
 			for (const [other, entries] of listings) {
 				const path = `${other.directory}/${reference.target}.json`
 				if (entries.some(entry => entry.path === path)) included.add(path)
 			}
+		}
+	}
+
+	// 有內嵌節點的其他檔案：照戳記快取（沒有快取的才讀），記下內嵌節點和引用的目標。
+	const embedded = new Map<string, CachedFile>()
+	for (const [contributor, entries] of listings) {
+		if (!contributor.embeds) continue
+		const stale: { entry: SnapshotEntry; id: string; key: string }[] = []
+		for (const entry of entries) {
+			const id = resourceId(entry, contributor.directory)
+			if (id === undefined || included.has(entry.path) || (entry.size ?? 0) > maxResource) continue
+			const key = `${entry.path}\0${entry.stamp ?? ''}`
+			if (entry.stamp !== undefined && embeddedCache.has(key)) embedded.set(entry.path, embeddedCache.get(key)!)
+			else stale.push({ entry, id, key })
+		}
+		for (let start = 0; start < stale.length; start += 500) {
+			const batch = stale.slice(start, start + 500)
+			const contents = await snapshot.read(batch.map(item => item.entry.path))
+			for (const { entry, id, key } of batch) {
+				const bytes = contents.get(entry.path)
+				const decoded = bytes ? decode(bytes, id) : undefined
+				const extracted = decoded ? contributor.extract({ kind: contributor.kind, id, deleted: decoded.deleted, data: decoded.data, file: entry.path }) : undefined
+				const parsed: CachedFile = decoded && extracted ? { deleted: decoded.deleted, nodes: extracted.nodes, targets: [...new Set(extracted.references.map(reference => reference.target))] } : null
+				if (entry.stamp !== undefined) remember(key, parsed)
+				embedded.set(entry.path, parsed)
+			}
+		}
+	}
+	// 引用寫到的 `checksReferrers` 資源的檔案一起讀進索引（例如錨定在寫到的 Lifecycle 上的 Rule、Clause）。
+	if (watched.size > 0) {
+		for (const [path, parsed] of embedded) {
+			if (parsed?.targets.some(target => watched.has(target))) included.add(path)
 		}
 	}
 	const focused: WorkspaceSnapshot = Object.freeze({
@@ -102,33 +139,18 @@ export async function validateResources(source: WorkspaceSnapshot, config: Works
 	// 不符合版面的檔案不在這裡檢查（`layoutRoots` 不列，省掉整個語意資料夾的走訪）。
 	const core = await buildDerivedIndex(focused, { ...config, layoutRoots: [] })
 
-	// 其他節點：資源和 Asset 照名稱，內嵌節點照戳記快取（沒有快取的才讀）。
+	// 其他節點：資源和 Asset 照名稱，內嵌節點用上面解析的結果。
 	const extra: IndexedNode[] = []
 	let jsonBytes = 0
 	let assetBytes = 0
 	for (const [contributor, entries] of listings) {
-		const stale: { entry: SnapshotEntry; id: string; key: string }[] = []
 		for (const entry of entries) {
 			const id = resourceId(entry, contributor.directory)
 			if (id === undefined) continue
 			if ((entry.size ?? 0) <= maxResource) jsonBytes += entry.size ?? 0
 			if (included.has(entry.path)) continue
 			extra.push({ id, kind: contributor.kind, deleted: false, file: entry.path, pointer: '', embedded: false })
-			if (!contributor.embeds || (entry.size ?? 0) > maxResource) continue
-			const key = `${entry.path}\0${entry.stamp ?? ''}`
-			if (entry.stamp !== undefined && embeddedCache.has(key)) addEmbedded(extra, embeddedCache.get(key)!, entry.path, id)
-			else stale.push({ entry, id, key })
-		}
-		for (let start = 0; start < stale.length; start += 500) {
-			const batch = stale.slice(start, start + 500)
-			const contents = await snapshot.read(batch.map(item => item.entry.path))
-			for (const { entry, id, key } of batch) {
-				const bytes = contents.get(entry.path)
-				const decoded = bytes ? decode(bytes, id) : undefined
-				const parsed: CachedFile = decoded ? { deleted: decoded.deleted, nodes: contributor.extract({ kind: contributor.kind, id, deleted: decoded.deleted, data: decoded.data, file: entry.path }).nodes } : null
-				if (entry.stamp !== undefined) remember(key, parsed)
-				addEmbedded(extra, parsed, entry.path, id)
-			}
+			if (embedded.has(entry.path)) addEmbedded(extra, embedded.get(entry.path)!, entry.path, id)
 		}
 	}
 	// 每個有 asset.json 或內容檔的 `assets/<UUIDv7>/` 是一個節點（和整個索引相同）。

@@ -110,6 +110,11 @@ export type IndexContributor = Readonly<{
 	extract(resource: IndexedResource): ContributedResource
 	/** 需要整個索引的檢查（例如決策表引用的 Lifecycle）。 */
 	check?(resource: IndexedResource, index: DerivedIndex, context: ValidationContext): Promise<readonly ValidationDiagnostic[]>
+	/**
+	 * {@link check} 也讀引用這個資源的其他資源（例如 Lifecycle 的條件事件要有 Rule 的 condition 錨點，P1-18）。只看幾個資源的驗證
+	 * 寫到這種資源時，一起讀引用它的資源；引用方只能在 {@link embeds} 的集合裡（那些集合本來就整個讀過）。
+	 */
+	checksReferrers?: boolean
 }>
 
 /**

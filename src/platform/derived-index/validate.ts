@@ -10,7 +10,7 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `validation.duplicate_id` | error | 同一個內部 ID 出現在兩個以上的地方（包括兩個檔案裡同一個內嵌節點 ID） | 20 §7「ID 唯一」、11 §2〔共識：D255〕 |
  * | `validation.off_layout_file` | error | 語意資料夾（`semantic/` 和登記的集合目錄）、`assets/` 底下不符合版面的檔案 | 21 §4〔推得：D250、22 §3〕 |
  * | `validation.target_missing` | error | 引用的目標解析不到任何節點 | 21 §4、D110 |
- * | `validation.target_missing`、`validation.target_kind`、決策表的 `missing_target` | warning | 持有引用的來源節點本身已軟刪除；來源復原之後照 error 那一列 | 21 §4〔共識：D257〕、〔推得：D257〕 |
+ * | `validation.target_missing`、`validation.target_kind`、決策表的 `missing_target`、`anchor.*` 的 error | warning | 持有引用的來源節點本身已軟刪除；來源復原之後照 error 那一列 | 21 §4〔共識：D257〕、〔推得：D257〕 |
  * | `validation.target_kind` | error | 目標存在、但種類不在這個關係允許的範圍（例如 Rule 和 Clause 互轉之後留下的關係） | 21 §4〔推得：D110、D250〕（20 §7「關係合法」、22 §3「圖完整性」）；寫入時只拒絕新加的（11 §2） |
  * | `validation.target_deleted` | warning | 目標存在、但已軟刪除（內嵌節點包括所在的資源已軟刪除） | 21 §4、D58、D110 |
  * | 決策表的 `missing_target`（`decision_table.lifecycle_missing`、`member_missing`、`state_missing`） | error | 條件引用的 Lifecycle、member 或狀態不存在 | 11 §8、D110、D241 |
@@ -19,6 +19,10 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `event_path.lifecycle_missing`、`event_path.event_missing` | error | Scenario 的 `eventPath` 引用的 Lifecycle 或公開事件不存在 | 11 §7.5、21 §2、D110 |
  * | `event_path.lifecycle_deleted` | warning | `eventPath` 引用的 Lifecycle 已軟刪除 | 21 §4、D110 |
  * | `event_path.blocked`、`event_path.replay_incomplete` | advisory | `eventPath` 從初始狀態重放走不通，或超過檢查預算沒有重放 | 11 §7.5〔推得：D241〕 |
+ * | `anchor.lifecycle_missing`、`anchor.event_missing`、`anchor.state_missing` | error | Rule、Clause 的錨點引用的 Lifecycle、公開事件或狀態不存在 | 11 §7.3、§7.4、21 §2、D110 |
+ * | `anchor.not_condition_event` | error | condition 錨點的事件存在、但不是條件事件（結構性引用的目標種類不對） | 11 §7.3、21 §4〔推得：D110、D250〕 |
+ * | `anchor.lifecycle_deleted` | warning | 錨點引用的 Lifecycle 已軟刪除（裡面的名稱不存在也只算這個） | 11 §7.4、D110 |
+ * | `lifecycle.condition_event_unanchored` | advisory | 條件事件沒有 condition Rule | 11 §7.3、§7.4、D232、D241 |
  *
  * merge 前的驗證另外比對目標分支（{@link vanishedNodes}）：
  *
