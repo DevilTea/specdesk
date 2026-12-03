@@ -269,6 +269,11 @@ export type RemoteBackup = Readonly<{
 	source: Readonly<{ branch: string; commit: string }> | null
 }>
 
+/** {@link ChangeSetReader.snapshot} 交給 `run` 的來源：集合資源，加上 Asset 的 ID 和中繼資料（P1-05 的 `{{ref}}` 顯示）。 */
+export type ChangeSetSnapshotSource = Pick<ChangeSetReader, 'collection'> & Readonly<{
+	assets: Readonly<{ ids: () => Promise<readonly string[]>; read: FileNativePersistence['assets']['read'] }>
+}>
+
 /** 唯讀的檢視：讀取變更集的內容，不能寫入（`read`）。 */
 export type ChangeSetReader = Readonly<{
 	workspace: Readonly<{ read: FileNativePersistence['workspace']['read']; readInspected: FileNativePersistence['workspace']['readInspected'] }>
@@ -281,7 +286,7 @@ export type ChangeSetReader = Readonly<{
 	 * 在同一把共用鎖裡讀好幾個集合資源：交給 `run` 的 `collection()` 讀到的是同一個時間點的內容，並行的寫入（例如搬移內嵌節點）
 	 * 不會讓兩次讀取看到不一樣的版本（P1-03 的大綱、搜尋、用 ID 找節點）。`run` 裡不能再用外面的 `collection()`。
 	 */
-	snapshot<T>(run: (source: Pick<ChangeSetReader, 'collection'>) => Promise<T>): Promise<T>
+	snapshot<T>(run: (source: ChangeSetSnapshotSource) => Promise<T>): Promise<T>
 	/** 變更集內容的衍生索引（P1-04），在一把共用鎖裡讀完整個 Workspace。 */
 	derivedIndex(config: WorkspaceIndexConfig): Promise<DerivedIndex>
 }>
@@ -296,13 +301,15 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 			const collection = engine.collection(kind)
 			return Object.freeze({ read: (id: string) => collection.read(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.list(options), ids: () => collection.ids() })
 		},
-		snapshot: <T>(run: (source: Pick<ChangeSetReader, 'collection'>) => Promise<T>) => engine.withReadLock(async () => {
+		snapshot: <T>(run: (source: ChangeSetSnapshotSource) => Promise<T>) => engine.withReadLock(async () => {
 			await engine.assertWritableUnlocked()
 			return run(Object.freeze({
 				collection: (kind: string) => {
 					const collection = engine.collection(kind)
 					return Object.freeze({ read: (id: string) => collection.readUnlocked(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.listUnlocked(options), ids: () => collection.idsUnlocked() })
 				},
+				// Asset 的 ID 和中繼資料（`{{ref}}` 的顯示認出指向 Asset 的引用，P1-05）。
+				assets: Object.freeze({ ids: () => engine.assets.idsUnlocked(), read: (id: string) => engine.assets.readInLock(id) }),
 			}))
 		}),
 		derivedIndex: async (config: WorkspaceIndexConfig) => {

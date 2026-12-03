@@ -583,12 +583,16 @@ describe('the rename map (pure)', () => {
 			states: { 'a=on': { narrative: 'A 亮' }, 'b=off': { narrative: 'B 暗' } },
 			events: { both: { title: '一起切換' } },
 			fold: { member: 'b', merge: { on: 'off' } },
+			derivedFrom: ['019a0000-0000-7000-8000-0000000000aa'],
 		} as unknown as JsonObject
 		const outcome = renameLifecycle(data, [{ kind: 'state', path: ['defs', 'bit'], from: 'on', to: 'lit' }, { kind: 'member', from: 'a', to: 'left' }, { kind: 'event', from: 'both', to: 'all' }])
 		if (!outcome.ok) throw new Error(JSON.stringify(outcome.diagnostics))
 		expect(outcome.data.states).toEqual({ 'left=lit': { narrative: 'A 亮' }, 'b=off': { narrative: 'B 暗' } })
 		expect(outcome.data.events).toEqual({ all: { title: '一起切換' } })
 		expect(outcome.data.fold).toEqual({ member: 'b', merge: { lit: 'off' } })
+		// 外殼的其他欄位（主體、主題的 derivedFrom，P1-09）原樣保留。
+		expect(outcome.data.derivedFrom).toEqual(['019a0000-0000-7000-8000-0000000000aa'])
+		expect(outcome.data.subject).toEqual({ title: 't', summary: 's' })
 		expect(outcome.map.stateKey('a=on')).toBe('left=lit')
 		expect(outcome.map.stateKey('b=on')).toBe('b=lit')
 		expect(outcome.map.stateKey('ghost=on')).toBe('ghost=on')
