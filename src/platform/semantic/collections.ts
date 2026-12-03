@@ -1,10 +1,13 @@
 import type { Diagnostic, JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { ResourceCollectionDefinition, ResourceLookup, ResourceValidator } from '../../persistence/file-native'
+import { validateLifecycleData } from './lifecycle'
+import { lifecycleModelRefusals, type LifecycleLimits } from './lifecycle-check'
 import {
 	checkRelationKinds,
 	EMBEDDED_FIELDS,
 	embeddedNodes,
+	LIFECYCLE_RESOURCE_KIND,
 	relationFields,
 	SemanticValidationError,
 	validateSemanticData,
@@ -170,3 +173,23 @@ function kindResolver(kind: SemanticResourceKind, id: string, data: JsonObject, 
 export const SEMANTIC_COLLECTIONS: readonly ResourceCollectionDefinition[] = Object.freeze(
 	(Object.keys(SEMANTIC_DIRECTORIES) as SemanticResourceKind[]).map(kind => Object.freeze({ kind, directory: SEMANTIC_DIRECTORIES[kind], validate: validatorFor(kind) })),
 )
+
+/** Lifecycle 的集合（P1-17，20 §2：`semantic/lifecycles/<id>.json`），分類也是 `semantic`（D243）。 */
+export const LIFECYCLE_DIRECTORY = 'semantic/lifecycles'
+
+/**
+ * Lifecycle 的內容檢查（11 §2、§7.2、§7.4）：先檢查內容本身（`lifecycle.ts`：外殼、`model` 裡多出來的欄位、名稱、外殼引用的名稱），
+ * 通過之後跑帶預算的 `define()`，error 拒絕寫入；超過預算不拒絕（11 §7.2）。不讀其他資源：引用 Lifecycle 的錨點、決策表條件
+ * 照 D110 在讀取和 validate 時處理。`limits` 只給測試換上限。
+ */
+export function lifecycleValidator(limits?: LifecycleLimits): ResourceValidator {
+	return ({ id, data }) => {
+		const resource = { kind: LIFECYCLE_RESOURCE_KIND, id } as const
+		const local = validateLifecycleData(data)
+		if (local.length > 0) throw new SemanticValidationError(`The lifecycle is not valid: ${summary(local)}.`, local, resource)
+		const refusals = lifecycleModelRefusals(data.model, limits)
+		if (refusals.length > 0) throw new SemanticValidationError(`The lifecycle model is not a valid merifold Config: ${summary(refusals)}.`, refusals, resource)
+	}
+}
+
+export const LIFECYCLE_COLLECTION: ResourceCollectionDefinition = Object.freeze({ kind: LIFECYCLE_RESOURCE_KIND, directory: LIFECYCLE_DIRECTORY, validate: lifecycleValidator() })

@@ -1,5 +1,5 @@
 import type { ResourceCollectionDefinition } from '../persistence/file-native'
-import { SEMANTIC_COLLECTIONS } from '../platform/semantic/collections'
+import { LIFECYCLE_COLLECTION, SEMANTIC_COLLECTIONS } from '../platform/semantic/collections'
 
 /**
  * 產品的儲存引擎登記的集合資源（20 §2）。專案的每個 worktree 開引擎時都登記同一份（`src/server/projects/context.ts`），
@@ -7,7 +7,9 @@ import { SEMANTIC_COLLECTIONS } from '../platform/semantic/collections'
  * `categories.ts` 登記，否則寫入一律拒絕。
  *
  * - 語意節點（P1-01）：`semantic/stories`、`features`、`contracts`、`scenarios`，分類 `semantic`。
+ * - Lifecycle（P1-17）：`semantic/lifecycles`，分類 `semantic`（D243）。
  */
 export const PRODUCT_RESOURCE_COLLECTIONS: readonly ResourceCollectionDefinition[] = Object.freeze([
 	...SEMANTIC_COLLECTIONS,
+	LIFECYCLE_COLLECTION,
 ])

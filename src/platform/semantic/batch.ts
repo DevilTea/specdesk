@@ -4,15 +4,20 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { BatchOperation, FileNativePersistence, StoredResource } from '../../persistence/file-native'
+import { prepareLifecycleData } from './lifecycle'
+import { checkLifecycle, type LifecycleFinding } from './lifecycle-check'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import {
 	EMBEDDED_FIELDS,
+	LIFECYCLE_RESOURCE_KIND,
 	SEMANTIC_RESOURCE_KINDS,
 	SemanticValidationError,
 	type EmbeddedNodeKind,
+	type LifecycleResourceKind,
 	type SemanticNodeKind,
 	type SemanticRelation,
 	type SemanticResourceKind,
+	type SemanticStoredKind,
 } from './schema'
 
 /**
@@ -48,7 +53,8 @@ import {
  * - **重複的內嵌節點 ID**（D255：兩個檔案有同一個 ID，例如兩個變更集各自搬了同一條 Rule）：直接操作這個 ID 時要用 `owner` 指定
  *   是哪一份，沒有指定時拒絕（`semantic.ambiguous_node`）。`delete` 一份、而別的檔案還有沒刪除的一份時，直接從這個檔案拿掉，
  *   不留刪除標記；最後一份照 D252 軟刪除。兩個檔案在重複的狀態下都照樣寫得進去（只拒絕這次新加的重複，`collections.ts`）。
- * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標，
+ * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標、
+ *   {@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份 Lifecycle，
  *   `expectedRevisions` 最多是操作數的兩倍再加 100；單一關係最多 1000 個目標，一個 Feature、Contract 最多 1000 個內嵌節點
  *   （`schema.ts`）。
  *
@@ -66,6 +72,12 @@ import {
  * 的前提；`expectedRevisions` 最多 {@link maxExpectedRevisions}（操作數的兩倍、再加 100 個這種前提）。
  *
  * **不擋寫入的**（D110）：關係的目標不存在、已軟刪除。這一批裡的其他問題照 11 §2、D250 在寫入時拒絕。
+ *
+ * **Lifecycle**（P1-17；24 §1 第 1 階段補充：「操作種類加上 Lifecycle 的建立、修改、軟刪除」）：`create` 的 `kind: 'lifecycle'`
+ * （`data` 是 `lifecycle.ts` 的格式，可以帶 `alias`，同一批的決策表條件用代號寫 `lifecycleId`）、`update`（整份內容取代）、
+ * `delete`、`restore`；`move`、`relate` 不適用。內容檢查的錯誤和 `define()` 的 error 讓整批失敗（`semantic.invalid_node`，位置是
+ * `/operations/<i>/data/...`）；`define()` 的 warning、assertion FAIL 和「檢查沒有完成」不擋寫入，附在回應的 `diagnostics`
+ * （D241，11 §7.4）。一批裡建立或改寫的每一份 Lifecycle 都附上，內容和原本相同、沒有產生寫入時也附上。
  */
 
 /** 暫時代號的格式（24 §1、D250）。 */
@@ -81,10 +93,22 @@ export const MAX_SEMANTIC_BATCH_OPERATIONS = 200
  */
 export const MAX_SEMANTIC_BATCH_TARGETS = 10_000
 
+/**
+ * 一批最多改到幾份 Lifecycle（建立、改寫、軟刪除、復原都算，同一份算一次）。每一份建立或改寫的 Lifecycle 都要在儲存引擎的獨占
+ * 鎖裡跑帶預算的 `define()`（`lifecycle-check.ts`，滿載約 0.1 秒），回應前再跑 `verifyAssertions`；沒有上限時一批 200 個操作
+ * 可能佔住鎖幾十秒。超過時整批拒絕（`semantic.batch_too_many_lifecycles`）。實作的上限，不是規格。開發機上實測一批 20 份：每份都
+ * 在探索時用完 `define()` 預算約 2.7 秒，每份都完整檢查（含 assertion）約 2.5 秒，試作的最終模型約 0.7 秒；寫入時的 `define()`
+ * 結果在同一批的回應沿用（`lifecycle-check.ts`），不會跑兩次。
+ */
+export const MAX_SEMANTIC_BATCH_LIFECYCLES = 20
+
 type Data = Readonly<Record<string, unknown>>
 
+/** 批次寫入操作的節點種類：六種語意節點和 Lifecycle（P1-17）。 */
+export type SemanticBatchKind = SemanticNodeKind | LifecycleResourceKind
+
 export type SemanticOperation =
-	| Readonly<{ op: 'create'; kind: SemanticNodeKind; alias?: string; owner?: string; data: Data }>
+	| Readonly<{ op: 'create'; kind: SemanticBatchKind; alias?: string; owner?: string; data: Data }>
 	| Readonly<{ op: 'update'; id: string; owner?: string; data: Data }>
 	| Readonly<{ op: 'delete' | 'restore'; id: string; owner?: string }>
 	| Readonly<{ op: 'move'; id: string; owner?: string; to: string; constrains?: readonly string[]; dropConstrains?: boolean }>
@@ -104,9 +128,9 @@ export type SemanticBatchOptions = Readonly<{
 export type SemanticOperationResult = Readonly<{
 	index: number
 	op: SemanticOperation['op']
-	kind: SemanticNodeKind
+	kind: SemanticBatchKind
 	id: string
-	owner?: Readonly<{ kind: SemanticResourceKind; id: string }>
+	owner?: Readonly<{ kind: SemanticStoredKind; id: string }>
 	/** `delete` 拿掉的是重複的一份（同一個 ID 在別的檔案還有沒刪除的一份），沒有留刪除標記（D255）。 */
 	removedDuplicate?: true
 }>
@@ -116,8 +140,15 @@ export type SemanticBatchResult = Readonly<{
 	aliases: Readonly<Record<string, string>>
 	operations: readonly SemanticOperationResult[]
 	/** 實際寫入的資源和寫入後的 revision；內容沒有改變的資源不列出。 */
-	resources: readonly Readonly<{ kind: SemanticResourceKind; id: string; action: BatchOperation['action']; revision: ResourceRevision }>[]
+	resources: readonly Readonly<{ kind: SemanticStoredKind; id: string; action: BatchOperation['action']; revision: ResourceRevision }>[]
+	/**
+	 * 不擋寫入的檢查結果（D241）：這一批建立或改寫的 Lifecycle 的 `define()` warning、assertion FAIL、「檢查沒有完成」
+	 * （`lifecycle-check.ts`）。`path` 是資源內容裡的位置（`/model/...`），`resource` 是哪一份。
+	 */
+	diagnostics: readonly SemanticBatchDiagnostic[]
 }>
+
+export type SemanticBatchDiagnostic = LifecycleFinding & Readonly<{ resource: Readonly<{ kind: LifecycleResourceKind; id: string }> }>
 
 export type SemanticBatchErrorCode =
 	| 'semantic.invalid_batch'
@@ -165,9 +196,10 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const batch = new Batch(engine, generateId, resolved.carried, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])))
 	const results: SemanticOperationResult[] = []
 	for (const [index, operation] of resolved.operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
+	batch.checkLifecycleCount()
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
 	const resources = await batch.write(writes)
-	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources }
+	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources, diagnostics: batch.lifecycleDiagnostics() }
 }
 
 /** `expectedRevisions` 裡沒有改到、只當前提的資源最多幾個（另外加上每個操作最多改到的兩個資源）。 */
@@ -326,7 +358,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 // ---- 套用 ----
 
 type Working = {
-	readonly kind: SemanticResourceKind
+	readonly kind: SemanticStoredKind
 	readonly id: string
 	/** 寫入前的版本；這一批新建的資源沒有。 */
 	readonly base?: StoredResource
@@ -463,8 +495,8 @@ class Batch {
 	private async relate(index: number, operation: Extract<SemanticOperation, { op: 'relate' }>): Promise<SemanticOperationResult> {
 		const at = `/operations/${index}`
 		const target = await this.resolve(operation.id, `${at}/id`, operation.owner)
-		const kind: SemanticNodeKind = target.type === 'resource' ? target.working.kind : target.kind
-		const expected: Readonly<Partial<Record<SemanticNodeKind, SemanticRelation>>> = { story: 'motivates', scenario: 'demonstrates', contract: 'constrains', clause: 'constrains' }
+		const kind: SemanticBatchKind = target.type === 'resource' ? target.working.kind : target.kind
+		const expected: Readonly<Partial<Record<SemanticBatchKind, SemanticRelation>>> = { story: 'motivates', scenario: 'demonstrates', contract: 'constrains', clause: 'constrains' }
 		if (expected[kind] !== operation.relation)
 			throw invalid(`A ${kind} has no ${operation.relation}.`, [{ code: 'semantic.invalid_relation', path: `${at}/relation`, message: expected[kind] ? `A ${kind} has ${expected[kind]}, not ${operation.relation} (11 §2).` : `A ${kind} has no relations of its own (11 §2).` }])
 		if ((operation.add ?? []).length === 0 && (operation.remove ?? []).length === 0)
@@ -550,7 +582,7 @@ class Batch {
 				continue
 			}
 			const current = working?.base ?? (isUuidV7(id) ? (await this.loadResource(id))?.base : undefined)
-			if (!current) issues.push({ code: 'semantic.node_not_found', path: jsonPointer('/expectedRevisions', id), message: `${id} is not a Story, Feature, Contract or Scenario in this change set; expectedRevisions is keyed by resource ID (the owner of a Rule or Clause).` })
+			if (!current) issues.push({ code: 'semantic.node_not_found', path: jsonPointer('/expectedRevisions', id), message: `${id} is not a Story, Feature, Contract, Scenario or Lifecycle in this change set; expectedRevisions is keyed by resource ID (the owner of a Rule or Clause).` })
 			else if (current.revision !== revision) issues.push({ code: 'semantic.revision_conflict', path: jsonPointer('/expectedRevisions', id), message: `${id} changed since it was read; read it again.` })
 		}
 		if (issues.length > 0) {
@@ -581,7 +613,27 @@ class Batch {
 		if (!result.ok) {
 			throw new SemanticBatchError('semantic.revision_conflict', 'A resource changed while the batch was being written; nothing was written. Read it again.', result.conflicts.map(conflict => ({ code: 'semantic.revision_conflict', path: jsonPointer('/expectedRevisions', conflict.id), message: `${conflict.id} changed while the batch was being written; read it again.` })))
 		}
-		return result.results.map((item, index) => ({ kind: item.kind as SemanticResourceKind, id: item.id, action: writes[index]!.operation.action, revision: item.revision }))
+		return result.results.map((item, index) => ({ kind: item.kind as SemanticStoredKind, id: item.id, action: writes[index]!.operation.action, revision: item.revision }))
+	}
+
+	/**
+	 * 這一批建立或改寫（不是軟刪除、復原）的每一份 Lifecycle 的建議性檢查結果（D241）。寫入時的內容檢查已經跑過同一份模型的
+	 * `define()`（依 digest 快取），這裡多跑的是 `verifyAssertions`。
+	 */
+	/** 這一批改到的 Lifecycle 不超過 {@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份；在交給儲存引擎（跑 `define()`）之前檢查。 */
+	checkLifecycleCount(): void {
+		const touched = [...this.resources.values()].filter(working => working.kind === LIFECYCLE_RESOURCE_KIND && working.touched.length > 0)
+		if (touched.length > MAX_SEMANTIC_BATCH_LIFECYCLES)
+			throw invalid('The batch changes too many Lifecycles.', [{ code: 'semantic.batch_too_many_lifecycles', path: '/operations', message: `The batch creates or changes ${touched.length} Lifecycles; a batch changes at most ${MAX_SEMANTIC_BATCH_LIFECYCLES}, because each one is checked by merifold before it is written. Split it into several batches.` }])
+	}
+
+	lifecycleDiagnostics(): readonly SemanticBatchDiagnostic[] {
+		const result: SemanticBatchDiagnostic[] = []
+		for (const working of this.resources.values()) {
+			if (working.kind !== LIFECYCLE_RESOURCE_KIND || working.touched.length === 0 || working.lifecycle !== undefined) continue
+			for (const finding of checkLifecycle(working.data).findings) result.push({ ...finding, resource: { kind: LIFECYCLE_RESOURCE_KIND, id: working.id } })
+		}
+		return result
 	}
 
 	// ---- 節點的查詢 ----
@@ -624,7 +676,7 @@ class Batch {
 	private async loadResource(id: string): Promise<Working | undefined> {
 		const existing = this.resources.get(id)
 		if (existing) return existing
-		for (const kind of SEMANTIC_RESOURCE_KINDS) {
+		for (const kind of [...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND] as const) {
 			let stored: StoredResource | undefined
 			try { stored = await this.engine.collection(kind).read(id) }
 			catch (error) {
@@ -728,9 +780,11 @@ class Batch {
 		working.lastFull = undefined
 	}
 
-	private prepare(index: number, kind: SemanticResourceKind, input: unknown, current: Working | undefined, options: SemanticPrepareOptions, map: (path: string) => string): ReturnType<typeof prepareSemanticData> {
+	private prepare(index: number, kind: SemanticStoredKind, input: unknown, current: Working | undefined, options: SemanticPrepareOptions, map: (path: string) => string): ReturnType<typeof prepareSemanticData> {
 		const carriedIds = options.carriedIds ? new Set([...this.carried, ...options.carriedIds]) : this.carried
 		try {
+			// Lifecycle 沒有內嵌節點和關係，內容原樣寫入（`lifecycle.ts`）；`define()` 由儲存引擎的內容檢查跑。
+			if (kind === LIFECYCLE_RESOURCE_KIND) return prepareLifecycleData(input)
 			return prepareSemanticData(this.generateId, kind, input, current && { id: current.id, data: current.data }, { ...options, carriedIds })
 		}
 		catch (error) {
@@ -748,7 +802,7 @@ class Batch {
 	 * `/operations/<i>/data/…`；其他診斷指向整個操作，訊息帶上資源裡的位置。
 	 */
 	private editEmbedded(index: number, owner: Working, nodes: readonly Readonly<Record<string, unknown>>[], focus: string | undefined, options: SemanticPrepareOptions): void {
-		const field = EMBEDDED_FIELDS[owner.kind]!
+		const field = embeddedField(owner.kind)!
 		const position = focus === undefined ? -1 : nodes.findIndex(node => node.id === focus)
 		const pattern = new RegExp(`^/${field}/(\\d+)(/.*)?$`, 'u')
 		const prepared = this.prepare(index, owner.kind, { ...liveInput(owner), [field]: nodes }, owner, options, (path) => {
@@ -765,8 +819,13 @@ class Batch {
 	}
 }
 
-function nodesOf(working: Readonly<{ kind: SemanticResourceKind; data: JsonObject }>): readonly Readonly<Record<string, unknown>>[] {
-	const field = EMBEDDED_FIELDS[working.kind]
+/** 內嵌節點所在的欄位（Feature 的 `rules`、Contract 的 `clauses`）；其他資源（包括 Lifecycle）沒有。 */
+function embeddedField(kind: SemanticStoredKind): 'rules' | 'clauses' | undefined {
+	return kind === LIFECYCLE_RESOURCE_KIND ? undefined : EMBEDDED_FIELDS[kind]
+}
+
+function nodesOf(working: Readonly<{ kind: SemanticStoredKind; data: JsonObject }>): readonly Readonly<Record<string, unknown>>[] {
+	const field = embeddedField(working.kind)
 	const list = field ? working.data[field] : undefined
 	return Array.isArray(list) ? (list as unknown[]).filter(isRecord) : []
 }
@@ -777,7 +836,7 @@ function liveNodes(working: Working): readonly Readonly<Record<string, unknown>>
 
 /** `nodes.ts` 的輸入：已刪除的內嵌節點省略（照原樣保留），其他照目前的版本。 */
 function liveInput(working: Working): Record<string, unknown> {
-	const field = EMBEDDED_FIELDS[working.kind]
+	const field = embeddedField(working.kind)
 	return field ? { ...working.data, [field]: liveNodes(working) } : { ...working.data }
 }
 

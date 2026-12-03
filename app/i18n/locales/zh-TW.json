@@ -500,6 +500,7 @@
       "expected_revision_required": "這一批修改了節點，卻沒有帶讀到的版本。",
       "conflict_revision_required": "這個節點和目標分支衝突，請以目標分支的版本為基礎撰寫。",
       "batch_too_large": "這一批的關係目標太多，請拆成幾批。",
+      "batch_too_many_lifecycles": "一批最多改 20 份 Lifecycle，請拆成幾批。",
       "too_many_revisions": "expectedRevisions 列的資源比這一批能修改的還多。",
       "alias_used_before_create": "有操作在建立暫時代號的操作之前就用了它。",
       "ambiguous_node": "這個內嵌節點 ID 出現在好幾個節點裡，請指定要操作哪一份。",
@@ -539,6 +540,18 @@
       "state_missing": "決策表用了 Lifecycle 裡沒有的狀態。",
       "check_incomplete": "決策表的組合太多，沒有完成檢查。",
       "more_findings": "同一種問題還有更多筆沒有列出。"
+    },
+    "lifecycle": {
+      "model_invalid": "Lifecycle 的模型無效，模型檢查拒絕了它。",
+      "model_extra_field": "Lifecycle 的模型裡有模型檢查不讀的欄位。標題和說明請寫在外殼。",
+      "invalid_name": "member、狀態或事件的名稱不是小寫開頭的英文識別名稱。",
+      "unknown_event": "外殼描述了模型裡沒有的事件。",
+      "unknown_state": "外殼寫了模型裡沒有的狀態。",
+      "unknown_member": "外殼寫了模型裡沒有的 member。",
+      "define_warning": "模型檢查發現需要留意的地方，例如走不出去的狀態。",
+      "assertion_failed": "Lifecycle 模型宣告的一條檢查條件不成立。",
+      "model_unverified": "Lifecycle 的模型太深或太大，沒辦法檢查，所以不能儲存。請把它縮小。",
+      "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。"
     }
   },
   "diagnosticFallback": {
@@ -571,7 +584,8 @@
     "asset": "無法變更這個 Asset。",
     "semantic": "語意 Spec 的內容有問題。",
     "gherkin": "無法匯出 Gherkin。",
-    "decision_table": "決策表有問題。"
+    "decision_table": "決策表有問題。",
+    "lifecycle": "Lifecycle 有問題。"
   },
   "projects": {
     "title": "專案",

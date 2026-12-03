@@ -46,6 +46,21 @@ export function isSemanticResourceKind(value: unknown): value is SemanticResourc
 	return typeof value === 'string' && (SEMANTIC_RESOURCE_KINDS as readonly string[]).includes(value)
 }
 
+/**
+ * Lifecycle（P1-17，11 §7）：屬於語意規格分類（D243），在儲存引擎裡是另一個集合（`semantic/lifecycles`，20 §2），格式和檢查在
+ * `lifecycle.ts`、`lifecycle-check.ts`。它不在 {@link SEMANTIC_RESOURCE_KINDS} 裡：那四種節點共用 `validateSemanticData` 和關係的
+ * 規則，Lifecycle 沒有關係，內容是 merifold 的 Config 加外殼。
+ */
+export const LIFECYCLE_RESOURCE_KIND = 'lifecycle'
+export type LifecycleResourceKind = typeof LIFECYCLE_RESOURCE_KIND
+
+/** 語意規格分類裡以檔案儲存的資源：四種語意節點和 Lifecycle。 */
+export type SemanticStoredKind = SemanticResourceKind | LifecycleResourceKind
+
+export function isSemanticStoredKind(value: unknown): value is SemanticStoredKind {
+	return value === LIFECYCLE_RESOURCE_KIND || isSemanticResourceKind(value)
+}
+
 export const STEP_KEYWORDS = Object.freeze(['given', 'when', 'then'] as const)
 export type StepKeyword = typeof STEP_KEYWORDS[number]
 
@@ -99,9 +114,9 @@ export type RelationField = Readonly<{ path: string; node: string; relation: Sem
 export class SemanticValidationError extends Error {
 	readonly code = 'semantic.invalid_node'
 	readonly diagnostics: readonly Diagnostic[]
-	readonly resource?: Readonly<{ kind: SemanticResourceKind; id: string }>
+	readonly resource?: Readonly<{ kind: SemanticStoredKind; id: string }>
 
-	constructor(message: string, diagnostics: readonly Diagnostic[], resource?: Readonly<{ kind: SemanticResourceKind; id: string }>) {
+	constructor(message: string, diagnostics: readonly Diagnostic[], resource?: Readonly<{ kind: SemanticStoredKind; id: string }>) {
 		super(message)
 		this.name = 'SemanticValidationError'
 		this.diagnostics = diagnostics
