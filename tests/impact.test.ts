@@ -372,6 +372,33 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 	})
 })
 
+describe('example data references (P1-08, D91, D147)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
+	it('treats a Scenario\'s fixtures as a set, counts adding or removing one, and affects the Scenario when a dataset it uses changes', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const [f1, f2, f3] = [newId(), newId(), newId()]
+		for (const [id, name] of [[f1, '一'], [f2, '二'], [f3, '三']] as const) await writeRaw(root, `fixtures/${id}.json`, { id, name, value: { n: name } })
+		await edit(root, `semantic/scenarios/${ids.s0}.json`, data => ({ ...data, fixtures: [f1, f2] }))
+		const base = commit(repo, 'base')
+		// 只換順序：不算修改（21 §5〔推得〕）。
+		await edit(root, `semantic/scenarios/${ids.s0}.json`, data => ({ ...data, fixtures: [f2, f1] }))
+		const reordered = commit(repo, 'reorder fixtures')
+		expect((await compare(repo, base, reordered)).diff).toEqual([])
+		// 加一個、拿掉一個：修改。
+		await edit(root, `semantic/scenarios/${ids.s0}.json`, data => ({ ...data, fixtures: [f2, f1, f3] }))
+		const added = commit(repo, 'add a fixture')
+		expect(summary((await compare(repo, reordered, added)).diff)).toEqual([[ids.s0, 'modified', true]])
+		await edit(root, `semantic/scenarios/${ids.s0}.json`, data => ({ ...data, fixtures: [f2, f3] }))
+		const removed = commit(repo, 'remove a fixture')
+		expect(summary((await compare(repo, added, removed)).diff)).toEqual([[ids.s0, 'modified', true]])
+		// 範例資料改了：用 `fixtures` 引用它的 Scenario 受影響（D147：改了範例資料，用到它的資源受影響）。
+		await edit(root, `fixtures/${f2}.json`, data => ({ ...data, value: { n: '二（改）' } }))
+		const changed = await compare(repo, removed, commit(repo, 'change a dataset'))
+		expect(summary(changed.diff)).toEqual([[f2, 'modified', true]])
+		expect(changed.affected).toEqual([expect.objectContaining({ id: ids.s0, kind: 'scenario', category: 'semantic', via: [expect.objectContaining({ changed: f2, relation: 'fixtures', category: 'structural', path: '/fixtures/0' })] })])
+	})
+})
+
 describe('details of node digests (D247, D255, 18 §2.1, D152)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
 	it('sees a change to the second copy of a Rule ID repeated in one Feature (D255)', async () => {
 		const { root, repo } = await setup()
