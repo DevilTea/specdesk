@@ -78,7 +78,7 @@ export type McpTool = Readonly<{
 const changeSetId = z.string().min(1).max(100).describe('The change set ID (D223: there is no default change set).')
 const fixtureId = z.string().min(1).max(100).describe('The internal ID of an example dataset.')
 const fixtureName = z.string().max(1000).describe('The display name: one line, 1–200 characters.')
-const fixtureValue = z.unknown().describe('The dataset itself: any JSON value, at most 1 MiB.')
+const fixtureValue = z.unknown().describe('The dataset itself: any JSON value. The stored file (indented JSON) is at most 2 MiB, so deeply nested values hold less.')
 // 和 Asset 一樣在 schema 裡是選填，由服務判斷：衝突中沒帶時回 D230 的說明（`src/server/projects/fixtures.ts`）。
 const expectedRevision = z.string().max(200).optional().describe('The revision read before the change (list_fixtures or get_fixture); always required, and while the example dataset is conflicted it must be the revision of the target version (D230).')
 
@@ -472,7 +472,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'create_fixture',
 		title: 'Create an example dataset',
-		description: 'Creates an example dataset in a change set (fixture.write): a display name (one line, 1–200 characters) and value, the data itself as any JSON value (at most 1 MiB). The tool assigns the id; a Scenario refers to it with fixtures: [id] (write_semantic_nodes). Example data belongs to no Partition and does not refer to other example data.',
+		description: 'Creates an example dataset in a change set (fixture.write): a display name (one line, 1–200 characters) and value, the data itself as any JSON value (stored as indented JSON of at most 2 MiB). The tool assigns the id; a Scenario refers to it with fixtures: [id] (write_semantic_nodes). Example data belongs to no Partition and does not refer to other example data.',
 		module: CORE_MODULE,
 		operation: 'content.write',
 		listing: 'fixture.write',

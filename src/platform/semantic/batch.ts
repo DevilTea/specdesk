@@ -187,7 +187,7 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 		throw invalid(`A batch has 1 to ${MAX_SEMANTIC_BATCH_OPERATIONS} operations.`, [{ code: 'semantic.batch_size', path: '/operations', message: `A batch has 1 to ${MAX_SEMANTIC_BATCH_OPERATIONS} operations; split larger work into several batches.` }])
 	const targets = countTargets(input.operations)
 	if (targets > MAX_SEMANTIC_BATCH_TARGETS)
-		throw invalid('The batch names too many relation targets.', [{ code: 'semantic.batch_too_large', path: '/operations', message: `The batch names ${targets} relation targets; a batch has at most ${MAX_SEMANTIC_BATCH_TARGETS}. Split it into several batches.` }])
+		throw invalid('The batch names too many relation targets and example data references.', [{ code: 'semantic.batch_too_large', path: '/operations', message: `The batch names ${targets} relation targets and example data references; a batch has at most ${MAX_SEMANTIC_BATCH_TARGETS}. Split it into several batches.` }])
 	const revisionKeys = Object.keys(input.expectedRevisions ?? {}).length
 	const maxRevisions = maxExpectedRevisions(input.operations.length)
 	if (revisionKeys > maxRevisions)
@@ -290,13 +290,13 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		}
 	}
 	// 第二輪：換掉代號。
-	const ref = (value: unknown, path: string): unknown => {
+	const ref = (value: unknown, path: string, undefinedMessage?: string): unknown => {
 		if (typeof value !== 'string' || !value.startsWith(ALIAS_PREFIX)) return value
 		const id = aliases.get(value)
-		if (id === undefined) issues.push({ code: 'semantic.alias_undefined', path, message: `${value} is not defined in this batch; define it with alias on a create operation (D250).` })
+		if (id === undefined) issues.push({ code: 'semantic.alias_undefined', path, message: undefinedMessage ?? `${value} is not defined in this batch; define it with alias on a create operation (D250).` })
 		return id ?? value
 	}
-	const refs = (value: unknown, path: string): unknown => Array.isArray(value) ? value.map((item, index) => ref(item, `${path}/${index}`)) : value
+	const refs = (value: unknown, path: string, undefinedMessage?: (alias: unknown) => string): unknown => Array.isArray(value) ? value.map((item, index) => ref(item, `${path}/${index}`, undefinedMessage?.(item))) : value
 	// 決策表條件引用 Lifecycle 的 `lifecycleId`（P1-20、11 §8；24 §1 列出的寫內部 ID 的位置之一）。
 	const table = (value: unknown, path: string): unknown => {
 		if (!isRecord(value) || !Array.isArray(value.conditions)) return value
@@ -307,8 +307,9 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		for (const key of RELATION_KEYS) {
 			if (Object.hasOwn(copy, key)) copy[key] = refs(copy[key], `${path}/${key}`)
 		}
-		// Scenario 引用的範例資料（P1-08，D91；結構性引用）。範例資料不在這個工具建立，代號只會換成這一批的語意節點，種類不對由 validate 報。
-		if (Object.hasOwn(copy, SCENARIO_FIXTURES_FIELD)) copy[SCENARIO_FIXTURES_FIELD] = refs(copy[SCENARIO_FIXTURES_FIELD], `${path}/${SCENARIO_FIXTURES_FIELD}`)
+		// Scenario 引用的範例資料（P1-08，D91；結構性引用）。範例資料不在這個工具建立（24 §1〔推得：D250〕：先用自己的工具建立、
+		// 再用 ID 引用），代號只會換成這一批的語意節點，種類不對由 validate 報；沒有定義的代號說明要先用 create_fixture。
+		if (Object.hasOwn(copy, SCENARIO_FIXTURES_FIELD)) copy[SCENARIO_FIXTURES_FIELD] = refs(copy[SCENARIO_FIXTURES_FIELD], `${path}/${SCENARIO_FIXTURES_FIELD}`, alias => `${String(alias)} is not defined in this batch. Example data is not created by this tool: create it first with create_fixture and put its ID in fixtures (24 §1).`)
 		// 新的 Rule、Clause（`create` 的 kind rule、clause）和單一 Rule、Clause 的 `update` 直接寫 `decisionTable`。
 		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`)
 		for (const key of EMBEDDED_KEYS) {

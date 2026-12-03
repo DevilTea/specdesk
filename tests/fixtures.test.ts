@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -6,18 +6,20 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createUuidV7Generator, isUuidV7 } from '../src/domain/uuid-v7'
 import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
-import { resourceJsonBytes } from '../src/persistence/file-native'
+import { resourceJsonByteLength, resourceJsonBytes } from '../src/persistence/file-native'
 import { categoryOfResource } from '../src/platform/change-sets/categories'
-import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { buildDerivedIndex, clearDerivedIndexCache, MAX_RESOURCE_BYTES, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
-import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { engineSnapshot, gitTreeSnapshot } from '../src/platform/derived-index/snapshot'
+import { withGitSession } from '../src/platform/git/isolated-git'
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
-import { FIXTURE_DIRECTORY, FIXTURE_RESOURCE_KIND, FixtureValidationError, MAX_FIXTURE_VALUE_BYTES, validateFixtureData } from '../src/platform/fixtures/fixture'
+import { FIXTURE_DIRECTORY, FIXTURE_RESOURCE_KIND, FixtureValidationError, MAX_FIXTURE_FILE_BYTES, validateFixtureData } from '../src/platform/fixtures/fixture'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
 import { createSemanticNode, deleteSemanticNode, readSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
 import { SemanticValidationError, validateSemanticData } from '../src/platform/semantic/schema'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { commitAll, git } from './support/git'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-08，docs/plan/phase-1.md）：「Scenario 引用已軟刪除的範例資料時出現警告；範例資料不屬於任何 Partition」。其他行為照 RFC：
@@ -101,15 +103,64 @@ describe('example data resources (19 §4, D91, D58, D114)', () => {
 			[{ name: ' x', value: 1 }, 'fixture.invalid_name', '/name'],
 			[{ name: 'a\nb', value: 1 }, 'fixture.invalid_name', '/name'],
 			[{ name: 'x'.repeat(201), value: 1 }, 'fixture.invalid_name', '/name'],
-			[{ name: 'x', value: 'y'.repeat(MAX_FIXTURE_VALUE_BYTES) }, 'fixture.too_large', '/value'],
+			[{ name: 'x', value: 'y'.repeat(MAX_FIXTURE_FILE_BYTES) }, 'fixture.too_large', '/value'],
 			[{ name: 'x', value: JSON.parse(`${'['.repeat(70)}${']'.repeat(70)}`) as unknown }, 'fixture.too_deep', '/value'],
 		]
 		for (const [data, code, path] of cases) expect(validateFixtureData(data), JSON.stringify(data).slice(0, 80)).toEqual([expect.objectContaining({ code, path })])
-		expect(validateFixtureData({ name: 'x', value: 'y'.repeat(MAX_FIXTURE_VALUE_BYTES - 2) })).toEqual([])
+		expect(validateFixtureData({ name: 'x', value: 'y'.repeat(MAX_FIXTURE_FILE_BYTES - 200) })).toEqual([])
 		const created = await fixtures(engine).create({ name: 'x', value: 1 })
 		const error = await refusal(fixtures(engine).update({ id: created.id, expectedRevision: created.revision, data: { name: 'x' } }))
 		expect(error).toBeInstanceOf(FixtureValidationError)
 		expect((await fixtures(engine).read(created.id))!.data).toEqual({ name: 'x', value: 1 })
+	})
+
+	it('measures the size of the file it writes, not the canonical JSON, so whatever it accepts stays readable by validation (21 §4, 22 §3)', async () => {
+		const { engine, root } = await setup()
+		// 縮排把巢狀的小陣列放大很多：52 萬個 0 的二維陣列，canonical JSON 約 1 MB，寫出來約 4.7 MB，超過衍生索引單檔的上限。
+		const amplified = Array.from({ length: 520 }, () => Array.from({ length: 1000 }, () => 0))
+		expect(JSON.stringify(amplified).length).toBeLessThan(MAX_FIXTURE_FILE_BYTES)
+		expect(resourceJsonBytes({ name: 'x', value: amplified }).length).toBeGreaterThan(MAX_RESOURCE_BYTES)
+		expect(validateFixtureData({ name: 'x', value: amplified })).toEqual([expect.objectContaining({ code: 'fixture.too_large', path: '/value' })])
+		expect(await refusal(fixtures(engine).create({ name: 'x', value: amplified }))).toBeInstanceOf(FixtureValidationError)
+		// 同樣形狀、剛好在上限內的內容寫得進去，連軟刪除之後，檔案都在上限內，驗證讀得懂。
+		const accepted = Array.from({ length: 200 }, () => Array.from({ length: 1000 }, () => 0))
+		const created = await fixtures(engine).create({ name: 'x', value: accepted })
+		await fixtures(engine).delete({ id: created.id, expectedRevision: created.revision })
+		const size = (await readFile(join(root, FIXTURE_DIRECTORY, `${created.id}.json`))).length
+		expect(size).toBeLessThanOrEqual(MAX_FIXTURE_FILE_BYTES)
+		expect(MAX_FIXTURE_FILE_BYTES).toBeLessThan(MAX_RESOURCE_BYTES)
+		expect(await validate(engine)).toEqual([])
+	})
+
+	it('counts the written bytes exactly like the writer formats them (resourceJsonByteLength)', () => {
+		const samples: unknown[] = [0, 'é😀"\\\n', null, [], {}, [[], {}], { b: [1, { 'ключ': 'значение' }], a: true }, Array.from({ length: 5 }, (_, i) => ({ i, nested: [[[i]]] })), { deleted: true, id: newId(), name: '三個專案', value: [{ slug: 'a' }] }]
+		for (const sample of samples) expect(resourceJsonByteLength(sample), JSON.stringify(sample)).toBe(resourceJsonBytes(sample).length)
+		const big = { value: Array.from({ length: 100 }, () => [1, 2, 3]) }
+		const exact = resourceJsonBytes(big).length
+		expect(resourceJsonByteLength(big, exact)).toBe(exact)
+		expect(resourceJsonByteLength(big, exact - 1)).toBe(exact)
+	})
+
+	it('reports a fixtures folder that is a file or a symbolic link as off the layout, in the worktree and in the Git tree; an empty folder is fine (21 §4)', async () => {
+		for (const make of ['file', 'symlink'] as const) {
+			const project = await makeStorageProject(cleanup)
+			const engine = project.open(project.repo, { collections: [...PRODUCT_RESOURCE_COLLECTIONS] })
+			const root = join(project.repo, '.specdesk')
+			await mkdir(join(root, FIXTURE_DIRECTORY), { recursive: true })
+			expect(await validate(engine), make).toEqual([])
+			await rm(join(root, FIXTURE_DIRECTORY), { recursive: true })
+			if (make === 'file') await writeFile(join(root, FIXTURE_DIRECTORY), 'x')
+			else {
+				await mkdir(join(project.base, 'elsewhere'), { recursive: true })
+				await symlink(join(project.base, 'elsewhere'), join(root, FIXTURE_DIRECTORY))
+			}
+			const expected = [['error', 'validation.off_layout_file', FIXTURE_DIRECTORY, '/']]
+			expect(pick(await validate(engine)), make).toEqual(expected)
+			commitAll(project.repo, make)
+			const head = git(project.repo, 'rev-parse', 'HEAD').trim()
+			const fromGit = await withGitSession({ kind: 'none' }, async session => buildDerivedIndex(await gitTreeSnapshot(session, project.repo, { commit: head, workspacePath: '.specdesk' }), PRODUCT_WORKSPACE_INDEX))
+			expect(pick(await validateDerivedIndex(fromGit)), make).toEqual(expected)
+		}
 	})
 
 	it('soft-deletes and restores a dataset, keeping its ID and value (D58)', async () => {
@@ -223,10 +274,22 @@ describe('Scenario references to example data (11 §2, 21 §2, §4, D91, D110, D
 		const scenarioId = result.aliases['tmp:s']!
 		expect((await readSemanticNode(engine, 'scenario', scenarioId))!.data.fixtures).toEqual([fixture.id, result.aliases['tmp:f']])
 		// 代號換成的是語意節點，不是範例資料：寫入照樣成功，validate 報種類不對（D110）。
-		expect(pick(await validate(engine))).toEqual([['error', 'validation.target_kind', `semantic/scenarios/${scenarioId}.json`, '/fixtures/1']])
+		const kind = await validate(engine)
+		expect(pick(kind)).toEqual([['error', 'validation.target_kind', `semantic/scenarios/${scenarioId}.json`, '/fixtures/1']])
+		expect(kind[0]!.message).toContain('21 §2: a structural reference')
+		// 範例資料不在這個工具建立：沒有定義的代號說明要先用 create_fixture（24 §1〔推得：D250〕）。
 		const error = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'scenario', data: { ...scenario(), fixtures: ['tmp:nowhere'] } }] }))
 		expect(error).toBeInstanceOf(SemanticBatchError)
-		expect(error).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.alias_undefined', path: '/operations/0/data/fixtures/0' })] })
+		expect(error).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.alias_undefined', path: '/operations/0/data/fixtures/0', message: expect.stringContaining('create_fixture') })] })
+		// 關係的代號照原本的說明。
+		const relationAlias = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'scenario', data: { ...scenario(), demonstrates: ['tmp:nowhere'] } }] }))
+		expect((relationAlias as SemanticBatchError).diagnostics[0]!.message).not.toContain('create_fixture')
+		// 範例資料的引用的訊息不說「relation」。
+		for (const value of [[fixture.id, fixture.id], Array.from({ length: 1001 }, () => newId()), ['x']]) {
+			const messages = validateSemanticData('scenario', newId(), { ...scenario(), fixtures: value }).map(item => item.message)
+			expect(messages.length, JSON.stringify(value).slice(0, 40)).toBeGreaterThan(0)
+			for (const message of messages) expect(message).not.toMatch(/relation/iu)
+		}
 		// 改寫 Scenario 時，內容檢查的診斷對回請求的位置。
 		const stored = (await readSemanticNode(engine, 'scenario', scenarioId))!
 		const invalid = await refusal(applySemanticBatch(engine, { operations: [{ op: 'update', id: scenarioId, data: { ...scenario(), demonstrates: [result.aliases['tmp:f']!], fixtures: [fixture.id, fixture.id] } }], expectedRevisions: { [scenarioId]: stored.revision } }))

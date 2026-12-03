@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'
+import { resourceJsonBytes } from '../src/persistence/file-native'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
 import { ChangeSetStore } from '../src/platform/change-sets/store'
@@ -26,7 +27,7 @@ import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createSemanticService } from '../src/server/projects/semantic'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
-import { createBareRepository, createG0Project } from './support/g0'
+import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
@@ -39,6 +40,14 @@ import { writeCurrentWorkspace } from './support/workspace-layout'
 // SQLite 和 PostgreSQL 跑同一份。
 
 const CLI: ProjectActor = { kind: 'cli', label: 'test' }
+
+/** 遠端一開始就有的一份範例資料（D230 的衝突測試用）。 */
+const SEEDED = '01936b3e-7d2a-7c4e-8f00-0000000000f1'
+
+async function seed(workspace: string, name: string): Promise<void> {
+	await mkdir(join(workspace, 'fixtures'), { recursive: true })
+	await writeFile(join(workspace, 'fixtures', `${SEEDED}.json`), resourceJsonBytes({ id: SEEDED, name, value: 1 }))
+}
 type Account = Extract<ProjectActor, { kind: 'account' }>
 
 describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
@@ -82,11 +91,14 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 	}
 
 	/** 走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、核准、語意節點和範例資料的服務。 */
-	async function harness() {
+	async function harness(options: Readonly<{ prepare?: (workspace: string) => Promise<void> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
-		const remote = await createBareRepository({ prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) })
+		const remote = await createBareRepository({ prepare: async (workTree) => {
+			await writeCurrentWorkspace(join(workTree, '.specdesk'))
+			await options.prepare?.(join(workTree, '.specdesk'))
+		} })
 		cleanups.push(remote.dispose)
 		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
 		const writeGate = createProjectWriteGate()
@@ -143,7 +155,18 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [await roleId(template)] }, CLI)
 			return actor
 		}
-		return { ...g0, home, admin, service, approvals, roleId, member, fixtures: createFixtureService({ changeSets: () => service }), semantic: createSemanticService({ changeSets: () => service }) }
+		return { ...g0, remote, home, admin, service, approvals, roleId, member, fixtures: createFixtureService({ changeSets: () => service }), semantic: createSemanticService({ changeSets: () => service }) }
+	}
+
+	/** 有人直接在遠端的 main 上改了 Workspace（繞過服務）。 */
+	async function pushToRemote(remote: BareRepository, mutate: (workspace: string) => Promise<void>): Promise<void> {
+		git(remote.workTree, 'checkout', '-q', 'main')
+		git(remote.workTree, 'fetch', '-q', 'origin')
+		git(remote.workTree, 'reset', '-q', '--hard', 'origin/main')
+		await mutate(join(remote.workTree, '.specdesk'))
+		git(remote.workTree, 'add', '-A')
+		git(remote.workTree, 'commit', '-q', '-m', 'outside change')
+		git(remote.workTree, 'push', '-q', 'origin', 'main')
 	}
 
 	async function refusal(promise: Promise<unknown>): Promise<Error> {
@@ -249,5 +272,69 @@ describe.each(TEST_DATABASE_KINDS)('example data in change sets on %s', { timeou
 		const missing = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'scenario', data: { title: '另一個', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: [written.aliases['tmp:f']!], fixtures: [generateUuidV7()] } }] }, qa)
 		expect(missing.validation.map(item => [item.level, item.code])).toEqual([['error', 'validation.target_missing']])
 		expect((await h.semantic.validate(h.projectId, opened.id, qa)).mergeBlocked).toBe(true)
+	})
+
+	// D230（23 §4 第 1 點）：衝突中的範例資料要帶目標分支版本的 revision；接受目標版本也要 `fixture.write`。
+	it('refuses a write to a conflicted dataset without the target version\'s revision or with the change set\'s old one; the target revision resolves it (D230)', async () => {
+		const h = await harness({ prepare: workspace => seed(workspace, '原本') })
+		const qa = await h.member('qa')
+		const opened = await h.service.open(h.projectId, { title: '衝突' }, qa)
+		const base = await h.fixtures.get(h.projectId, opened.id, SEEDED, qa)
+		const ours = await h.fixtures.update(h.projectId, opened.id, SEEDED, { expectedRevision: base.fixture.revision, value: 2 }, qa)
+		await pushToRemote(h.remote, workspace => seed(workspace, '目標分支改了名稱'))
+		const synced = await h.service.sync(h.projectId, opened.id, qa)
+		expect(synced.conflicts).toEqual([{ path: `fixtures/${SEEDED}.json`, kind: 'fixture', key: SEEDED }])
+		const stale = await refusal(h.fixtures.update(h.projectId, opened.id, SEEDED, { expectedRevision: ours.fixture.revision, value: 3 }, qa))
+		expect(stale).toMatchObject({ code: 'fixture.revision_conflict', message: expect.stringContaining('D230') })
+		const omitted = await refusal(h.fixtures.remove(h.projectId, opened.id, SEEDED, {}, qa))
+		expect(omitted).toMatchObject({ code: 'fixture.revision_conflict', message: expect.stringContaining('D230') })
+		expect(await h.service.get(h.projectId, opened.id, qa)).toMatchObject({ writeSequence: synced.writeSequence, conflicts: [{ key: SEEDED }] })
+		const target = await h.fixtures.get(h.projectId, opened.id, SEEDED, qa)
+		expect(target.fixture).toMatchObject({ name: '目標分支改了名稱', value: 1 })
+		const resolved = await h.fixtures.update(h.projectId, opened.id, SEEDED, { expectedRevision: target.fixture.revision, value: 4 }, qa)
+		expect(resolved).toMatchObject({ written: true, changeSet: { conflicts: [] }, fixture: { name: '目標分支改了名稱' } })
+	})
+
+	it('lets only someone with fixture.write take the target version of a conflicted dataset (D230, 22 §1.1)', async () => {
+		const h = await harness({ prepare: workspace => seed(workspace, '原本') })
+		const qa = await h.member('qa')
+		const opened = await h.service.open(h.projectId, { title: '接受目標版本' }, qa)
+		const base = await h.fixtures.get(h.projectId, opened.id, SEEDED, qa)
+		await h.fixtures.update(h.projectId, opened.id, SEEDED, { expectedRevision: base.fixture.revision, value: 2 }, qa)
+		await pushToRemote(h.remote, workspace => seed(workspace, '目標分支'))
+		await h.service.sync(h.projectId, opened.id, qa)
+		const pm = await h.member('pm')
+		expect(await refusal(h.service.acceptTarget(h.projectId, opened.id, { path: `fixtures/${SEEDED}.json` }, pm))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['fixture.write'] })
+		const accepted = await h.service.acceptTarget(h.projectId, opened.id, { path: `fixtures/${SEEDED}.json` }, qa)
+		expect(accepted.conflicts).toEqual([])
+	})
+
+	it('refuses with a clear error when the fixtures folder was turned into a symbolic link outside specdesk, and names the alias of a wrong-kind reference in the write response', async () => {
+		const h = await harness()
+		const qa = await h.member('qa')
+		const opened = await h.service.open(h.projectId, { title: '資料夾被改過' }, qa)
+		// Scenario 的 fixtures 寫了這一批的 Feature 的代號：寫入成功，回應的診斷說出呼叫端寫的代號和 21 §2。
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S', rules: [] } },
+			{ op: 'create', kind: 'scenario', data: { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: ['tmp:f'], fixtures: ['tmp:f'] } },
+		] }, qa)
+		expect(written.validation).toEqual([expect.objectContaining({ level: 'error', code: 'validation.target_kind', path: '/fixtures/0', message: expect.stringMatching(/21 §2.*is tmp:f of this batch\.$/u) })])
+
+		const worktree = join(projectDataLayout(h.home, h.projectId).worktrees, opened.id)
+		await mkdir(join(h.home, 'elsewhere'), { recursive: true })
+		await symlink(join(h.home, 'elsewhere'), join(worktree, '.specdesk', 'fixtures'))
+		const refused = await refusal(h.fixtures.create(h.projectId, opened.id, { name: 'x', value: 1 }, qa))
+		expect(refused).toBeInstanceOf(FixtureError)
+		expect(refused).toMatchObject({ code: 'fixture.unreadable', message: expect.stringContaining('fixtures/') })
+		expect(projectErrorReply(refused)).toMatchObject({ status: 422 })
+		// 失敗的寫入把 worktree 還原（拿掉沒有追蹤的符號連結），所以再放一次，讀取和驗證也看得到。
+		await rm(join(worktree, '.specdesk', 'fixtures'), { recursive: true, force: true })
+		await symlink(join(h.home, 'elsewhere'), join(worktree, '.specdesk', 'fixtures'))
+		expect(await refusal(h.fixtures.list(h.projectId, opened.id, qa))).toMatchObject({ code: 'fixture.unreadable' })
+		expect((await h.semantic.validate(h.projectId, opened.id, qa)).diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'validation.off_layout_file', file: 'fixtures' })]))
+		// 變成一般檔案時也一樣。
+		await rm(join(worktree, '.specdesk', 'fixtures'), { recursive: true, force: true })
+		await writeFile(join(worktree, '.specdesk', 'fixtures'), 'x')
+		expect(await refusal(h.fixtures.create(h.projectId, opened.id, { name: 'x', value: 1 }, qa))).toMatchObject({ code: 'fixture.unreadable' })
 	})
 })

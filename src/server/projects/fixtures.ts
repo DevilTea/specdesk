@@ -125,6 +125,8 @@ function translated(error: unknown, id: string): unknown {
 		case 'persistence.invalid_resource':
 		case 'persistence.identity_mismatch':
 		case 'persistence.invalid_json': return new FixtureError('fixture.unreadable', `Example dataset ${id} cannot be read: ${error.message}`)
+		// `fixtures/` 被繞過服務改成符號連結（或路徑上有符號連結）：儲存引擎不跟隨，讀寫都不行（21 §4 也把它報成不符合版面）。
+		case 'persistence.path_rejected': return new FixtureError('fixture.unreadable', `The example data folder ${FIXTURE_DIRECTORY}/ was changed outside specdesk (it is not a plain folder), so example data cannot be read or written in this change set; validate_change_set reports it. Fix the folder first.`)
 		default: return error
 	}
 }

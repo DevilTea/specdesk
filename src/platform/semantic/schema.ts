@@ -182,7 +182,7 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			text(issues, data, '', 'title', true)
 			steps(issues, data)
 			targets(issues, data, '', 'demonstrates', true)
-			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, 'An example data reference')
+			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, FIXTURE_REFERENCES)
 			break
 	}
 	notes(issues, data, '')
@@ -298,8 +298,13 @@ function notes(issues: Issues, value: Record<string, unknown>, path: string): vo
 		issues.add('semantic.invalid_value', jsonPointer(path, 'notes'), 'notes is text.')
 }
 
+/** {@link targets} 診斷裡的用語：關係的目標，或 Scenario 引用的範例資料（結構性引用，不是關係，21 §2）。 */
+type TargetWords = Readonly<{ item: string; one: string; items: string; holder: string }>
+const RELATION_TARGETS: TargetWords = Object.freeze({ item: 'A relation target', one: 'target', items: 'targets', holder: 'a relation' })
+const FIXTURE_REFERENCES: TargetWords = Object.freeze({ item: 'An example data reference', one: 'example dataset', items: 'example datasets', holder: 'a Scenario\'s fixtures' })
+
 /** 關係目標：UUIDv7 的陣列（D57、D134），同一個目標不能重複（D250）；`required` 時至少一個，選填的有寫也至少一個（spec-tool）。 */
-function targets(issues: Issues, value: Record<string, unknown>, path: string, field: string, required: boolean, label = 'A relation target'): void {
+function targets(issues: Issues, value: Record<string, unknown>, path: string, field: string, required: boolean, words: TargetWords = RELATION_TARGETS): void {
 	const item = value[field]
 	const at = jsonPointer(path, field)
 	if (item === undefined) {
@@ -310,14 +315,14 @@ function targets(issues: Issues, value: Record<string, unknown>, path: string, f
 		issues.add('semantic.invalid_value', at, `${field} is a list of internal IDs.`)
 		return
 	}
-	if (item.length === 0) issues.add('semantic.required', at, `${field} needs at least one target${required ? '' : '; leave it out instead'}.`)
+	if (item.length === 0) issues.add('semantic.required', at, `${field} needs at least one ${words.one}${required ? '' : '; leave it out instead'}.`)
 	if (item.length > MAX_RELATION_TARGETS) {
-		issues.add('semantic.too_many_targets', at, `${field} names ${item.length} targets; a relation has at most ${MAX_RELATION_TARGETS}.`)
+		issues.add('semantic.too_many_targets', at, `${field} names ${item.length} ${words.items}; ${words.holder} names at most ${MAX_RELATION_TARGETS}.`)
 		return
 	}
 	const seen = new Set<string>()
 	for (const [index, target] of item.entries()) {
-		if (!isUuidV7(target)) issues.add('semantic.invalid_id', jsonPointer(at, index), `${label} is a lowercase UUIDv7 internal ID (D57).`)
+		if (!isUuidV7(target)) issues.add('semantic.invalid_id', jsonPointer(at, index), `${words.item} is a lowercase UUIDv7 internal ID (D57).`)
 		else if (seen.has(target)) issues.add('semantic.duplicate_relation', jsonPointer(at, index), `${field} names ${target} more than once (D250).`)
 		else seen.add(target)
 	}

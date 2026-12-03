@@ -1,8 +1,7 @@
 import { normalizeAssetName } from '../../domain/assets'
-import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isJsonValue, isRecord, jsonValueNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonValue } from '../../domain/validation'
-import type { ResourceCollectionDefinition } from '../../persistence/file-native'
-import type { ContributedResource, IndexContributor, IndexedResource } from '../derived-index/index'
+import { resourceJsonByteLength, type ResourceCollectionDefinition } from '../../persistence/file-native'
+import { MAX_RESOURCE_BYTES, type ContributedResource, type IndexContributor, type IndexedResource } from '../derived-index/index'
 
 /**
  * 範例資料（P1-08；19 §4、D91、D114、D58、20 §2）：具名的 JSON 資料集，核心共用資源。
@@ -15,15 +14,20 @@ import type { ContributedResource, IndexContributor, IndexedResource } from '../
  * - **schema 驗證**（19 §4：啟用 API 模組時可以指定 OpenAPI 的 schema）留到第 4 階段（P1-08）；現在沒有 `schema` 欄位，寫了就拒絕。
  * - **軟刪除**（D58）：儲存引擎的刪除標記，保留 ID 和內容，可以復原；指向已刪除資料集的引用只警告（D110，`validate`）。
  * - **分類**：`fixture`（22 §1.1、D130，`src/platform/change-sets/categories.ts`），寫入要 `fixture.write`。
- * - **大小**：`value` 的 canonical JSON 最多 {@link MAX_FIXTURE_VALUE_BYTES} 位元組、巢狀深度在檔案的上限之內。實作的上限，不是規格：
- *   衍生索引讀一個資源檔最多 4 MiB（`MAX_RESOURCE_BYTES`），MCP 的請求最多 4 MiB。
+ * - **大小**：寫出來的檔案（縮排的 JSON，連同 `id` 和刪除標記）最多 {@link MAX_FIXTURE_FILE_BYTES} 位元組，巢狀深度在檔案的上限之內。
+ *   上限從衍生索引讀一個資源檔的上限（`MAX_RESOURCE_BYTES`）推出來、留一半的餘裕：服務寫得進去的範例資料，驗證一定讀得懂，
+ *   不會變成「在 specdesk 之外被改過」的讀不懂的檔案、擋住 merge。量的是實際寫出的位元組，不是 canonical JSON：縮排會讓巢狀很深
+ *   的小陣列放大好幾倍。實作的上限，不是規格。
  */
 
 export const FIXTURE_RESOURCE_KIND = 'fixture'
 export const FIXTURE_DIRECTORY = 'fixtures'
 
-/** `value` 的 canonical JSON 最多幾個位元組（UTF-8）。 */
-export const MAX_FIXTURE_VALUE_BYTES = 1024 * 1024
+/** 範例資料的檔案最多幾個位元組（寫出來的樣子，UTF-8）：衍生索引單一資源檔上限的一半。 */
+export const MAX_FIXTURE_FILE_BYTES = MAX_RESOURCE_BYTES / 2
+
+/** 算檔案大小時代表 `id` 的值（長度和真的 UUIDv7 相同）。 */
+const SIZING_ID = '00000000-0000-7000-8000-000000000000'
 
 export type FixtureData = Readonly<{ name: string; value: JsonValue }>
 
@@ -40,16 +44,17 @@ export function validateFixtureData(data: unknown): readonly Diagnostic[] {
 	if (!Object.hasOwn(data, 'name')) issues.push({ code: 'fixture.required', path: '/name', message: 'name is required.' })
 	else if (normalizeAssetName(data.name) !== data.name) issues.push({ code: 'fixture.invalid_name', path: '/name', message: 'name is one line of 1–200 characters without surrounding spaces.' })
 	if (!Object.hasOwn(data, 'value')) issues.push({ code: 'fixture.required', path: '/value', message: 'value is required: the dataset itself, any JSON value.' })
-	else issues.push(...valueIssues(data.value))
+	else issues.push(...valueIssues(data.value, typeof data.name === 'string' ? data.name : ''))
 	return issues
 }
 
-function valueIssues(value: unknown): readonly Diagnostic[] {
+function valueIssues(value: unknown, name: string): readonly Diagnostic[] {
 	// 檔案本身是一層物件，所以 `value` 最多比檔案的上限少一層。先查深度，避免遞迴的檢查用完堆疊。
 	if (jsonValueNestingExceeds(value, MAX_JSON_DEPTH - 1)) return [{ code: 'fixture.too_deep', path: '/value', message: `value nests deeper than ${MAX_JSON_DEPTH - 1} levels.` }]
 	if (!isJsonValue(value)) return [{ code: 'fixture.invalid_value', path: '/value', message: 'value is a JSON value.' }]
-	const bytes = Buffer.byteLength(canonicalJsonStringify(value), 'utf8')
-	if (bytes > MAX_FIXTURE_VALUE_BYTES) return [{ code: 'fixture.too_large', path: '/value', message: `value is ${bytes} bytes of JSON; an example dataset holds at most ${MAX_FIXTURE_VALUE_BYTES}.` }]
+	// 軟刪除不再檢查內容，所以連刪除標記一起算。
+	const bytes = resourceJsonByteLength({ deleted: true, id: SIZING_ID, name, value }, MAX_FIXTURE_FILE_BYTES)
+	if (bytes > MAX_FIXTURE_FILE_BYTES) return [{ code: 'fixture.too_large', path: '/value', message: `The example dataset would be stored as more than ${MAX_FIXTURE_FILE_BYTES} bytes of indented JSON (deeply nested values grow most); make value smaller or flatter.` }]
 	return []
 }
 
