@@ -1,6 +1,7 @@
 import { categoryOfResource } from '../platform/change-sets/categories'
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
 import type { JsonObject } from '../domain/validation'
+import { ANCHOR_RELATION } from '../platform/semantic/anchors'
 import { lifecycleDigest } from '../platform/semantic/lifecycle'
 import { EMBEDDED_FIELDS, LIFECYCLE_RESOURCE_KIND, SCENARIO_FIXTURES_FIELD } from '../platform/semantic/schema'
 
@@ -22,8 +23,9 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	bidirectionalRelations: Object.freeze(['governedBy']),
 	unaffectedKinds: Object.freeze(['topic', 'sketch']),
 	categoryOf: (kind: string) => categoryOfResource(kind) ?? null,
-	// 目標清單是集合的結構性引用（關聯一律是，不必列）：Scenario 引用範例資料的 `fixtures`（P1-08，D91）。
-	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD]),
+	// 目標清單是集合的結構性引用（關聯一律是，不必列）：Scenario 引用範例資料的 `fixtures`（P1-08，D91）；Rule、Clause 的
+	// `anchors`（P1-18，11 §7.3：一條 Rule 可以錨定多個事件，順序沒有意義，和 `fixtures` 一樣只換順序不算修改）。
+	unorderedStructuralRelations: Object.freeze([SCENARIO_FIXTURES_FIELD, ANCHOR_RELATION]),
 	// 交接的 pin：Lifecycle 只算 model（18 §2.1、21 §5〔推得〕），其他種類用 Impact 的 digest。
 	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleDigest(data.model) : undefined,
 })

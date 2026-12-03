@@ -42,8 +42,9 @@ import { EMBEDDED_FIELDS } from './schema'
  * **接下來要接上的地方**：
  * - 真正的 {@link LifecycleDomainResolver} 是 Lifecycle 資源（P1-17）的 `lifecycleDomainResolver`（`lifecycle-check.ts`：合成的 member、
  *   單一 FSM 省略 member），{@link readDecisionTableReports} 預設用它；改名（P1-23）依 `renameConfig` 的 `changes` 改寫條件和 `when` 的值。
- * - 錨點（P1-18）把 `guards[].event` 對到這條 Rule 錨定的條件事件，並在「條件事件沒有 condition Rule」的整合層檢查裡，
- *   把帶 guard 的決策表算成那個事件的 condition Rule。
+ * - 錨點（P1-18，`anchors.ts`）：`guards[].event` 要是同一條 Rule 的 condition 錨點的事件（寫入時拒絕，`validateGuardAnchors`），
+ *   guard 的 Lifecycle 就是那個錨點的 Lifecycle；所以帶 guard 的決策表一定伴隨 condition 錨點，「條件事件沒有 condition Rule」
+ *   的檢查只看錨點。
  * - 衍生索引和 `validate`（P1-04，`index-contributors.ts`）：`missing_target` 擋 merge、`deleted_target` 只警告、`advisory`
  *   不擋；決策表條件以結構性引用（`decisionTable.lifecycle`，21 §2）進衍生索引。交接（P1-16）把 `advisory` 列進
  *   `readiness.advisory`，表格和檢查結果跟著 `items[]`。
