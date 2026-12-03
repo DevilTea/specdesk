@@ -47,13 +47,34 @@ export type PersistenceFaultHook = (point: PersistenceFaultPoint, details: Reado
 
 /**
  * 一種以 ID 定址的資源：每個資源一個檔案 `<directory>/<id>.json`，ID 是工具配發的 UUIDv7（D57）。
- * 第 0 階段還沒有領域登記集合；之後的領域（語意節點、View 等）建立引擎時登記自己的目錄（20 §2）。
+ * 產品登記的集合在 `src/product/workspace-collections.ts`（第 1 階段起是語意節點，20 §2）；測試可以另外登記自己的集合。
  */
 export type ResourceCollectionDefinition = Readonly<{
 	/** 資源種類，小寫英數字和 `-`。 */
 	kind: string
 	/** 相對於 Workspace 根目錄的目錄，例如 `semantic/stories`。 */
 	directory: string
+	/**
+	 * 寫入前檢查內容（建立和改寫；軟刪除和復原不改內容，不檢查）。在獨占鎖裡、revision 比對之後執行，丟出錯誤時這次寫入
+	 * （批次寫入時整批）都不算，錯誤原樣傳給呼叫端。
+	 */
+	validate?: ResourceValidator
+}>
+
+/**
+ * 集合的內容檢查。`workspace` 讀同一個 Workspace 的其他集合資源（包括已軟刪除的），批次寫入時也看得到同一批前面的操作；
+ * 讀到的是磁碟上的版本，正在寫的這個資源本身以 `data` 為準。
+ */
+export type ResourceValidator = (input: Readonly<{ id: string; data: JsonObject; workspace: ResourceLookup }>) => Promise<void> | void
+
+/** 檢查時用的唯讀查詢（呼叫端持有獨占鎖）。 */
+export type ResourceLookup = Readonly<{
+	/** 登記過的集合種類。 */
+	kinds: readonly string[]
+	/** 讀一個資源，包括已軟刪除的；不存在時是 `undefined`。沒有登記的種類拋出 `TypeError`。 */
+	read(kind: string, id: string): Promise<StoredResource | undefined>
+	/** 一個集合裡所有資源的 ID（依 ID 排序，包括已軟刪除的）；只看檔名，不讀內容。 */
+	ids(kind: string): Promise<readonly string[]>
 }>
 
 export type FileNativePersistenceOptions = Readonly<{
@@ -599,13 +620,16 @@ export class FileNativePersistence {
 			const changes: FileChange[] = []
 			const results: { kind: string; id: string; revision: ResourceRevision }[] = []
 			const conflicts: { index: number; id: string; conflict: RevisionConflict }[] = []
+			// 同一批前面已經算好的內容：後面操作的內容檢查讀得到它們（例如同一批新建的資源）。
+			const pending = new Map<string, Buffer>()
 			for (const [index, operation] of operations.entries()) {
 				const collection = this.collection(operation.kind)
-				const planned = await collection.planUnlocked(operation)
+				const planned = await collection.planUnlocked(operation, pending)
 				if (!planned.ok) {
 					conflicts.push({ index, id: planned.id, conflict: planned.conflict })
 					continue
 				}
+				pending.set(planned.path, planned.bytes)
 				changes.push({ path: planned.path, bytes: planned.bytes })
 				results.push({ kind: operation.kind, id: planned.id, revision: revisionForBytes(planned.bytes) })
 			}
@@ -626,6 +650,15 @@ export class FileNativePersistence {
 
 	async hitFault(point: PersistenceFaultPoint, details: Readonly<{ path?: string; index?: number; operation?: TransactionOperation }>): Promise<void> {
 		await this.fault?.(point, details)
+	}
+
+	/** 內容檢查用的查詢（呼叫端持有獨占鎖）；`pending` 是同一批前面已經算好、還沒寫入的內容。 */
+	lookupUnlocked(pending: ReadonlyMap<string, Buffer> = new Map()): ResourceLookup {
+		return Object.freeze({
+			kinds: Object.freeze([...this.collections.keys()]),
+			read: (kind: string, id: string) => this.collection(kind).readUnlocked(id, pending),
+			ids: (kind: string) => this.collection(kind).idsUnlocked(pending),
+		})
 	}
 
 	/**
@@ -1040,10 +1073,12 @@ type PlannedWrite =
 export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	readonly kind: string
 	readonly directory: string
+	private readonly validate?: ResourceValidator
 
 	constructor(private readonly persistence: FileNativePersistence, definition: ResourceCollectionDefinition) {
 		this.kind = definition.kind
 		this.directory = definition.directory
+		this.validate = definition.validate
 	}
 
 	/** 建立新資源，ID 由引擎配發（呼叫端不能指定，D134）。 */
@@ -1063,9 +1098,7 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 		return this.persistence.withReadLock(async () => {
 			// D62：只讀目前格式；manifest 宣告別的版本時不把集合當成目前格式解讀。
 			await this.persistence.assertWritableUnlocked()
-			const path = this.pathFor(id)
-			const bytes = await this.persistence.readOptionalBytesUnlocked(path)
-			return bytes && this.decode(id, bytes, path)
+			return this.readUnlocked(id)
 		})
 	}
 
@@ -1073,20 +1106,40 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	async list(options: Readonly<{ includeDeleted?: boolean }> = {}): Promise<readonly StoredResource<Data>[]> {
 		return this.persistence.withReadLock(async () => {
 			await this.persistence.assertWritableUnlocked()
-			const entries = await this.persistence.listDirectoryUnlocked(this.directory) ?? []
-			const ids = entries
-				.filter(entry => entry.isFile() && entry.name.endsWith('.json'))
-				.map(entry => entry.name.slice(0, -'.json'.length))
-				.filter(isUuidV7)
-				.sort(compareCodeUnits)
-			const resources: StoredResource<Data>[] = []
-			for (const id of ids) {
-				const path = this.pathFor(id)
-				const resource = this.decode(id, await this.persistence.readBytesUnlocked(path), path)
-				if (options.includeDeleted === true || !resource.deleted) resources.push(resource)
-			}
-			return resources
+			return this.listUnlocked(options)
 		})
+	}
+
+	/** {@link read} 的本體（呼叫端持有鎖）；`pending` 裡有的路徑以它為準（批次寫入裡還沒寫入的內容）。 */
+	async readUnlocked(id: string, pending: ReadonlyMap<string, Buffer> = new Map()): Promise<StoredResource<Data> | undefined> {
+		const path = this.pathFor(id)
+		const bytes = pending.get(path) ?? await this.persistence.readOptionalBytesUnlocked(path)
+		return bytes && this.decode(id, bytes, path)
+	}
+
+	/** {@link list} 的本體（呼叫端持有鎖）。 */
+	async listUnlocked(options: Readonly<{ includeDeleted?: boolean }> = {}): Promise<readonly StoredResource<Data>[]> {
+		const resources: StoredResource<Data>[] = []
+		for (const id of await this.idsUnlocked()) {
+			const resource = await this.readUnlocked(id)
+			if (resource && (options.includeDeleted === true || !resource.deleted)) resources.push(resource)
+		}
+		return resources
+	}
+
+	/** 集合裡的資源 ID，依 ID 排序（呼叫端持有鎖）；`pending` 裡這個集合的路徑也算進來。 */
+	async idsUnlocked(pending: ReadonlyMap<string, Buffer> = new Map()): Promise<readonly string[]> {
+		const entries = await this.persistence.listDirectoryUnlocked(this.directory) ?? []
+		const prefix = `${this.directory}/`
+		const names = [
+			...entries.filter(entry => entry.isFile()).map(entry => entry.name),
+			...[...pending.keys()].filter(path => path.startsWith(prefix) && !path.slice(prefix.length).includes('/')).map(path => path.slice(prefix.length)),
+		]
+		return [...new Set(names
+			.filter(name => name.endsWith('.json'))
+			.map(name => name.slice(0, -'.json'.length))
+			.filter(isUuidV7))]
+			.sort(compareCodeUnits)
 	}
 
 	/** 以 revision CAS 改寫資源內容；已刪除的資源要先復原才能改。 */
@@ -1114,15 +1167,20 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 		})
 	}
 
-	/** 算出一個操作要寫的內容（呼叫端持有獨占鎖）；revision 不符時回傳衝突，不寫入。 */
-	async planUnlocked(operation: BatchOperation): Promise<PlannedWrite> {
+	/**
+	 * 算出一個操作要寫的內容（呼叫端持有獨占鎖）；revision 不符時回傳衝突，不寫入。建立和改寫照集合登記的
+	 * `validate` 檢查內容，`pending` 是同一批前面已經算好的內容（見 {@link FileNativePersistence.writeBatch}）。
+	 */
+	async planUnlocked(operation: BatchOperation, pending: ReadonlyMap<string, Buffer> = new Map()): Promise<PlannedWrite> {
 		if (operation.action === 'create') {
 			const id = this.persistence.generateId()
 			if (!isUuidV7(id)) throw new TypeError('The ID generator must return a UUIDv7.')
 			const path = this.pathFor(id)
-			if (await this.persistence.readOptionalBytesUnlocked(path))
+			if (pending.has(path) || await this.persistence.readOptionalBytesUnlocked(path))
 				throw new PersistenceError('persistence.resource_exists', `Resource ${path} already exists.`)
-			return { ok: true, id, path, bytes: this.encode(id, operation.data, false, path) }
+			const bytes = this.encode(id, operation.data, false, path)
+			await this.validateUnlocked(id, operation.data, pending)
+			return { ok: true, id, path, bytes }
 		}
 		const path = this.pathFor(operation.id)
 		const currentBytes = await this.persistence.readOptionalBytesUnlocked(path)
@@ -1134,9 +1192,12 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 		const current = this.decode(operation.id, currentBytes, path)
 		const write = (data: unknown, deleted: boolean): PlannedWrite => ({ ok: true, id: operation.id, path, bytes: this.encode(operation.id, data, deleted, path), previous: currentBytes })
 		switch (operation.action) {
-			case 'update':
+			case 'update': {
 				if (current.deleted) throw resourceDeleted(path)
-				return write(operation.data, false)
+				const planned = write(operation.data, false)
+				await this.validateUnlocked(operation.id, operation.data, pending)
+				return planned
+			}
 			case 'delete':
 				if (current.deleted) throw resourceDeleted(path)
 				return write(current.data, true)
@@ -1145,6 +1206,12 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 					throw new PersistenceError('persistence.resource_not_deleted', `Resource ${path} is not deleted.`)
 				return write(current.data, false)
 		}
+	}
+
+	/** 照登記的 `validate` 檢查內容；呼叫前 `encode` 已經確認 `data` 是 JSON object。 */
+	private async validateUnlocked(id: string, data: unknown, pending: ReadonlyMap<string, Buffer>): Promise<void> {
+		if (!this.validate) return
+		await this.validate({ id, data: data as JsonObject, workspace: this.persistence.lookupUnlocked(pending) })
 	}
 
 	private pathFor(id: string): string {
