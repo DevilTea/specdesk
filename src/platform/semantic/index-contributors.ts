@@ -12,6 +12,7 @@ import { validateLifecycleData } from './lifecycle'
 import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import type { SemanticSource } from './nodes'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, EMBEDDED_FIELDS, LIFECYCLE_RESOURCE_KIND, relationFields, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { TEXT_REF_RELATION, TEXT_REF_TARGET_KINDS, textRefIds } from './text-refs'
 
 /** Scenario 的 `fixtures` 允許的目標種類：範例資料（P1-08）。 */
 const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_RESOURCE_KIND])
@@ -25,6 +26,7 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  * - **結構性引用**（21 §2）：Rule、Clause 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
  *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身、member、狀態和事件名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
  *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
+ *   Rule、Clause 的 statement 裡的 `{{ref:<ID>}}` → Rule、Clause（P1-05，`statement.ref`，`text-refs.ts`），由驗證照 D110、D257 檢查。
  * - **錨點**（P1-18，`anchors.ts`）：Rule、Clause 的 `anchors` → Lifecycle（`anchors.lifecycle`，結構性引用），兩層解析和 D257 的降級
  *   在 Feature、Contract 的檢查裡；Lifecycle 的檢查列出沒有 condition Rule 的條件事件（D232，建議性診斷），它要讀引用它的 Rule、
  *   Clause，所以 Lifecycle 的 contributor 標 `checksReferrers`。
@@ -37,8 +39,7 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   而且 `missing_target` 降成 warning（21 §4〔共識：D257〕）。
  *   表格本身不合法的已經在 schema 診斷裡，不重複分析。
  *
- * **接下來要接上的地方**：P1-05 的 `{{ref:<ID>}}`（statement → Rule、Clause）、P1-18 的 `anchors`（→ Lifecycle，兩層解析）、
- * `derivedFrom`（→ 主題，P1-09）都在 {@link extract} 多取出一種引用；Lifecycle
+ * **接下來要接上的地方**：`derivedFrom`（→ 主題，P1-09）在 {@link extract} 多取出一種引用；Lifecycle
  * 的 domain 由 P1-17 透過 `ValidationContext.lifecycles` 提供。
  */
 
@@ -69,6 +70,14 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			if (isRecord(condition) && isUuidV7(condition.lifecycleId))
 				references.push({ source, path: `/${field}/${position}/decisionTable/conditions/${index}/lifecycleId`, relation: 'decisionTable.lifecycle', category: 'structural', target: condition.lifecycleId, resolvedBy: 'contributor' })
 		}
+	}
+	// Rule、Clause 的 statement 裡的 `{{ref:<內部 ID>}}`（P1-05，21 §2〔共識：D243、D250〕，`text-refs.ts`）：每個不同的目標一筆
+	// 結構性引用，目標的存在、種類（Rule、Clause）和軟刪除由 validate 照 D110、D257 判斷。
+	for (const [position, item] of list.entries()) {
+		if (!isRecord(item) || typeof item.statement !== 'string') continue
+		const source = isUuidV7(item.id) ? item.id : resource.id
+		for (const target of textRefIds(item.statement))
+			references.push({ source, path: `/${field}/${position}/statement`, relation: TEXT_REF_RELATION, category: 'structural', target, allowed: TEXT_REF_TARGET_KINDS })
 	}
 	// Rule、Clause 的 `anchors` → Lifecycle（P1-18，21 §2）：Lifecycle 本身和事件、狀態名稱的兩層解析在 `anchors.ts` 的 `anchorFindingsIn`。
 	for (const [position, item] of list.entries()) {

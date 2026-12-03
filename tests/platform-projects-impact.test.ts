@@ -333,4 +333,34 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		// 第 1 階段到目前為止沒有能引用 Asset 的資源（P1-07），所以沒有受影響的一方；引用的規則在 impact.test.ts。
 		expect(await h.semantic.impact(h.projectId, opened.id, pm)).toMatchObject({ sources: [{ id: assetId, kind: 'asset' }], affected: [] })
 	})
+
+	// P1-05 的驗收（docs/plan/phase-1.md）：「引用到不存在的 Rule 時 merge 被擋；被引用的 Rule 改了，引用它的 Rule 出現在 Impact 裡」
+	// （21 §2、§4、§5，D110、D243、D250）；同一批用 `{{ref:tmp:…}}`（24 §1）。規則本身在 derived-index.test.ts、impact.test.ts。
+	it('lists the Rule whose statement names a changed Rule in the Impact, and blocks the merge on a reference to a missing Rule (acceptance; P1-05)', async () => {
+		const ids = { featureId: generateUuidV7(), r0: generateUuidV7(), r1: generateUuidV7() }
+		const h = await harness(async (workspace) => {
+			await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
+			await writeFile(join(workspace, 'semantic', 'features', `${ids.featureId}.json`), resourceJsonBytes({ id: ids.featureId, title: '變更集', summary: '開、寫、merge', rules: [{ id: ids.r0, statement: '標題必填' }, { id: ids.r1, statement: `標題的規則見 {{ref:${ids.r0}}}` }] }))
+		})
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '文字引用' }, pm)
+		const feature = await h.semantic.node(h.projectId, opened.id, ids.featureId, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ids.r0, data: { statement: '標題必填，不能只有空白' } }], expectedRevisions: { [ids.featureId]: feature.resource.revision } }, pm)
+		const impact = await h.semantic.impact(h.projectId, opened.id, pm)
+		expect(impact.affected).toEqual([expect.objectContaining({ id: ids.r1, kind: 'rule', category: 'semantic', via: [expect.objectContaining({ changed: ids.r0, relation: 'statement.ref', category: 'structural', path: '/rules/1/statement' })] })])
+		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(false)
+		// 同一批新建的 Rule 用暫時代號互相引用，寫進檔案的是 ID；另一條引用不存在的 Rule：寫入成功，回應附上 error，merge 被擋（D110）。
+		const missing = generateUuidV7()
+		const after = await h.semantic.node(h.projectId, opened.id, ids.featureId, pm)
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'rule', owner: ids.featureId, alias: 'tmp:new', data: { statement: `依 {{ref:${ids.r1}}}` } },
+			{ op: 'create', kind: 'rule', owner: ids.featureId, data: { statement: '見 {{ref:tmp:new}} 和 {{ref:' + missing + '}}' } },
+		], expectedRevisions: { [ids.featureId]: after.resource.revision } }, pm)
+		const created = written.aliases['tmp:new']!
+		expect(written.validation.map(item => [item.level, item.code, item.path, item.target])).toEqual([['error', 'validation.target_missing', '/rules/3/statement', missing]])
+		expect((await h.semantic.node(h.projectId, opened.id, ids.featureId, pm)).node.data.rules).toEqual(expect.arrayContaining([expect.objectContaining({ statement: `見 {{ref:${created}}} 和 {{ref:${missing}}}` })]))
+		const report = await h.semantic.validate(h.projectId, opened.id, pm)
+		expect(report).toMatchObject({ mergeBlocked: true, summary: { errors: 1 } })
+		expect(report.diagnostics.map(item => [item.level, item.code, item.target])).toEqual([['error', 'validation.target_missing', missing]])
+	})
 })
