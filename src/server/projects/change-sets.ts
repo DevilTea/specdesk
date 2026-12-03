@@ -474,9 +474,10 @@ export type ChangeSetService = Readonly<{
 	/**
 	 * 變更集這個版本（`record` 的 base 到 head）改到的分類（P0-12 的核准規則：「變更集改到的每個分類」，D124）：照改到的
 	 * Workspace 檔案對應的資源種類推出（`categories.ts`）；對不到分類的檔案（Workspace 相對路徑）另外列出，由呼叫端 fail closed。
-	 * 只讀 commit，不動 worktree，不需要持有鎖。
+	 * 只讀 commit，不動 worktree，不需要持有鎖。`assets`：有沒有改到 Asset 的檔案（不屬於任何分類，D154；P1-10 的 `{changeSetId}`
+	 * 錨點照它判斷誰能定案，D167）。
 	 */
-	changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[] }>>
+	changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[]; assets?: boolean }>>
 	/** 變更集的 ref 現在指到的 commit（P0-12 比對資料庫記的 head）；ref 不在時是 undefined。只讀，不需要鎖。 */
 	refHead(projectId: string, id: string): Promise<string | undefined>
 	/**
@@ -1252,7 +1253,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		})
 	}
 
-	async function changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[] }>> {
+	async function changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[]; assets?: boolean }>> {
 		const repository = await requireRepository(projectId)
 		const clone = layoutOf(projectId).clone
 		// 合併變更集的 head 和 base 相同時也要算：把來源的修改全部改回目的分支的版本也是寫入（{@link reviewPaths}）。
@@ -1265,7 +1266,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const entries = await classified(projectId, repository.workspacePath, paths)
 		const categories = new Set(entries.flatMap(entry => entry.category === null ? [] : [entry.category]))
 		// Asset 的檔案需要 0 位核准（D249）：不算進任何分類，也不算對不到分類（fail closed 只留給其他檔案）。
-		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified: entries.filter(entry => entry.category === null && !entry.asset).map(entry => entry.path) }
+		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified: entries.filter(entry => entry.category === null && !entry.asset).map(entry => entry.path), assets: entries.some(entry => entry.asset) }
 	}
 
 	/**

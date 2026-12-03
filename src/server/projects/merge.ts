@@ -131,6 +131,11 @@ export type MergeServiceOptions = Readonly<{
 	onScan?: (projectId: string, branch: string, kind: 'full' | 'incremental') => void
 	/** 衍生索引和 `validate` 的設定（P1-04）；預設是產品的設定（`src/product/workspace-index.ts`）。 */
 	workspaceIndex?: WorkspaceIndexConfig
+	/**
+	 * 擋這個變更集 merge 的 Review 留言串（P1-10，`reviews.ts` 的 `mergeBlockers`；22 §3、27 §3、D126）。沒給（只測 merge 本身的測試）時
+	 * 這一項視為通過；伺服器一定給。
+	 */
+	reviewBlockers?: (projectId: string, changeSetId: string) => Promise<readonly Readonly<{ id: string; state: string; anchor: Readonly<Record<string, string>> }>[]>
 }>
 
 export type MergeResult = Readonly<{
@@ -578,7 +583,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 	}
 
 	/**
-	 * 合併前的限制（22 §3「變更集 → 長期分支」；第 0 階段生效的部分，D187，加上 P1-04 的衍生索引驗證）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
+	 * 合併前的限制（22 §3「變更集 → 長期分支」；第 0 階段生效的部分，D187，加上 P1-04 的衍生索引驗證和 P1-10 的阻擋性留言串）。呼叫端持有變更集的鎖、在寫入閘門裡、已經同步，
 	 * **不能**持有 git 鎖（讀 Workspace 設定和核准規則會拿共用區段；衍生索引的驗證自己在 `local` 裡拿 git 鎖）。回傳沒有通過的項目
 	 * （空的就是全部通過）、核准的計算結果（trailer 的 `Approved-By`），以及 merge 結果驗證裡只警告的診斷（`warnings`，最多列出
 	 * `MERGE_DIAGNOSTIC_LIST_LIMIT` 筆）。
@@ -673,6 +678,10 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 			config: options.workspaceIndex ?? PRODUCT_WORKSPACE_INDEX,
 		})
 		found.push(...validation.blocking)
+		// 沒有開著的阻擋性留言串（22 §3、27 §3、D126）：屬於這個變更集（錨定在它上面，或在它的版本上開的）、人開的阻擋性留言串，
+		// `open` 和 `ready` 都擋（`ready` 要等人接受）。在長期分支的內容上開的不擋。
+		const threads = options.reviewBlockers ? await options.reviewBlockers(projectId, record.id) : []
+		for (const thread of threads) found.push(diagnostic('merge.review_threads', `Review thread ${thread.id} (on ${JSON.stringify(thread.anchor)}) is a blocking thread of this change set and still ${thread.state}; someone who may finalize it resolves or dismisses it${thread.state === 'ready' ? ' (accepting ready)' : ''}, or its author resolves it or makes it a suggestion, first (27 §3, D126).`, `/reviewThreads/${thread.id}`))
 		return { diagnostics: found, warnings: validation.warnings, evaluation, ...(outerTree !== undefined ? { outerTree } : {}) }
 	}
 

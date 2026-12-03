@@ -1,0 +1,478 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+
+import { resourceJsonBytes } from '../src/persistence/file-native'
+import { AccountService } from '../src/platform/accounts/service'
+import { ApprovalStore } from '../src/platform/change-sets/approvals'
+import { ChangeSetStore } from '../src/platform/change-sets/store'
+import type { PlatformDatabase } from '../src/platform/database/connection'
+import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
+import { migrateToLatest } from '../src/platform/database/migrator'
+import { pinDigests } from '../src/platform/impact/semantic-diff'
+import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
+import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
+import { ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { deleteProjectReviewRows, ReviewThreadStore } from '../src/platform/reviews/store'
+import { SecretKeyring } from '../src/platform/secret-key'
+import { LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { projectErrorReply } from '../src/server/project-error-body'
+import { createApprovalService, workspaceApprovalRules } from '../src/server/projects/approvals'
+import { createAssetService } from '../src/server/projects/assets'
+import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
+import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
+import { createProjectFetcher } from '../src/server/projects/fetcher'
+import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { createMergeService, type MergeService } from '../src/server/projects/merge'
+import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createReviewService } from '../src/server/projects/reviews'
+import { createSemanticService } from '../src/server/projects/semantic'
+import { createTopicService } from '../src/server/projects/topics'
+import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
+import { createProjectWriteGate } from '../src/server/projects/write-gate'
+import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createBareRepository, createG0Project } from './support/g0'
+import { makeDirectoryOutsideGit } from './support/git'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { writeCurrentWorkspace } from './support/workspace-layout'
+
+// 驗收依據（P1-10，docs/plan/phase-1.md）：「Agent 只能標成 `ready`；人開的阻擋性留言串在 `open`、`ready` 時都擋 merge；長期分支
+// 內容上的留言串不擋 merge」。照 RFC：
+// - 27 §2（D165、D122、D125、D167）：四種狀態；resolve、dismiss、接受 ready 只能由人、而且要錨點分類的定案權限；人開的留言串發起人
+//   可以自己 resolve，dismiss 不行；Agent 開的不適用。沒有內容分類的錨點：`{changeSetId}` 看變更集改到的分類，還沒改到任何資源時看
+//   `changeset.merge`；Asset 看任一內容分類。
+// - 27 §3（D153、D155、D247、D73、D58）：錨點 `{node}`（Rule、Clause 以節點本身為單位）、`{topicId}`、`{changeSetId}`、`{resourceId}`；
+//   錨點用內部 ID，軟刪除的仍然解析得到。阻擋性（D126）：人開的預設是阻擋性、可以改成只是建議；Agent 開的不是。擋 merge 的是屬於
+//   這個變更集的（在它的版本上開的，或錨定在它上面的）；長期分支內容上的不擋。
+// - 27 §4 第 2 點（D73）：每則訊息記錄看到的版本；D247：節點的 digest（和交接的 pin 相同）。
+// - 22 §1.2：Agent token 不能定案；權限是空的 token 只能讀。22 §3：合併前的限制「沒有開著的阻擋性留言串」。
+// SQLite 和 PostgreSQL 跑同一份。
+
+const CLI: ProjectActor = { kind: 'cli', label: 'test' }
+type Account = Extract<ProjectActor, { kind: 'account' }>
+const PNG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 1, 2, 3, 4])
+
+/** 遠端一開始就有的主題、Feature（Rule R0、R1）。 */
+const TOPIC = '01936b3e-7d2a-7c4e-8f00-0000000000b1'
+const FEATURE = '01936b3e-7d2a-7c4e-8f00-0000000000b2'
+const R0 = '01936b3e-7d2a-7c4e-8f00-0000000000b3'
+const R1 = '01936b3e-7d2a-7c4e-8f00-0000000000b4'
+
+async function seed(workspace: string): Promise<void> {
+	await mkdir(join(workspace, 'topics'), { recursive: true })
+	await writeFile(join(workspace, 'topics', `${TOPIC}.json`), resourceJsonBytes({ id: TOPIC, title: '收藏', status: 'active' }))
+	await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
+	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案', rules: [{ id: R0, statement: '收藏最多 50 個' }, { id: R1, statement: '收藏的順序可以調整' }] }))
+}
+
+describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
+	let target: TestDatabaseTarget
+	let database: PlatformDatabase
+	let accounts: AccountService
+	let projects: ProjectService
+	let repositories: ProjectRepositoryStore
+	let store: ChangeSetStore
+	let approvalStore: ApprovalStore
+	let lastValidStore: LastValidSettingsStore
+	let reviewStore: ReviewThreadStore
+	let tokens: TokenService
+	let keyring: SecretKeyring
+	let base: string
+	const cleanups: (() => Promise<void>)[] = []
+
+	beforeAll(async () => {
+		target = await createTestDatabase(kind)
+		database = await target.open()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		keyring = SecretKeyring.fromKeys(randomBytes(32))
+		accounts = new AccountService({ db: database.db, signer: keyring.sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
+		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
+		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
+		store = new ChangeSetStore({ db: database.db })
+		approvalStore = new ApprovalStore({ db: database.db })
+		lastValidStore = new LastValidSettingsStore({ db: database.db })
+		reviewStore = new ReviewThreadStore({ db: database.db })
+		tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }) })
+		base = await makeDirectoryOutsideGit('specdesk-reviews-')
+	})
+
+	afterEach(async () => {
+		for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+	})
+
+	afterAll(async () => {
+		await target.dispose()
+		await rm(base, { recursive: true, force: true })
+	})
+
+	async function account(): Promise<Account> {
+		const name = `u-${randomBytes(4).toString('hex')}`
+		const created = await accounts.createAccount({ username: name, displayName: `Person ${name}` }, { kind: 'system' })
+		return { kind: 'account', accountId: created.account.id }
+	}
+
+	async function refusal(promise: Promise<unknown>): Promise<Error> {
+		try {
+			await promise
+		}
+		catch (error) {
+			if (error instanceof Error) return error
+			throw error
+		}
+		throw new Error('expected a refusal')
+	}
+
+	/** 走完 G0 的專案（遠端有主題和 Feature），加上和伺服器 runtime 一樣接起來的變更集、核准、merge（帶留言串的限制）和留言串。 */
+	async function harness() {
+		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
+		await mkdir(home, { recursive: true })
+		const admin = await account()
+		const remote = await createBareRepository({ prepare: async (workTree) => {
+			await writeCurrentWorkspace(join(workTree, '.specdesk'))
+			await seed(join(workTree, '.specdesk'))
+		} })
+		cleanups.push(remote.dispose)
+		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
+		const writeGate = createProjectWriteGate()
+		const gitLock = createProjectGitLock()
+		const holder: { service?: ChangeSetService; merges?: MergeService; settings?: WorkspaceSettingsService } = {}
+		const registry = createProjectRuntimeRegistry({
+			dataDirectory: home,
+			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
+			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
+		})
+		const fetcher = createProjectFetcher({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			dataDirectory: home,
+			allowLocalRemotes: true,
+			gitLock,
+			onFetched: async (id) => {
+				await holder.merges!.afterFetch(id)
+				await holder.settings!.afterFetch(id)
+				await holder.service!.afterFetch(id)
+			},
+			onRecloned: async (id) => {
+				await registry.unload(id)
+				await holder.service!.afterReclone(id)
+			},
+		})
+		const settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.service!, lastValidSettings: async () => lastValidStore, dataDirectory: home, gitLock })
+		holder.settings = settings
+		const service = createChangeSetService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			tokens: async () => tokens,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			backupDelayMs: 20,
+			backupRetryMs: 50,
+			backupSigner: () => keyring.changeSetBackups,
+			fetchNow: id => fetcher.fetchNow(id),
+			defaultTargetBranch: id => settings.defaultTargetBranch(id),
+		})
+		holder.service = service
+		const approvals = createApprovalService({
+			projects: async () => projects,
+			changeSets: async () => store,
+			approvals: async () => approvalStore,
+			tokens: async () => tokens,
+			changeSetService: () => service,
+			writeGate,
+			rules: workspaceApprovalRules(settings),
+		})
+		const reviews = createReviewService({
+			projects: async () => projects,
+			changeSets: async () => store,
+			changeSetService: () => service,
+			reviews: async () => reviewStore,
+			tokens: async () => tokens,
+			repositories: async () => repositories,
+			workspaceSettings: () => settings,
+			dataDirectory: home,
+			gitLock,
+		})
+		const merges = createMergeService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			tokens: async () => tokens,
+			changeSetService: () => service,
+			approvals: () => approvals,
+			workspaceSettings: () => settings,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			mergeSigner: () => keyring.changeSetMerges,
+			fetchNow: id => fetcher.fetchNow(id),
+			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
+		})
+		holder.merges = merges
+		cleanups.push(async () => {
+			await fetcher.close()
+			await service.close()
+			await registry.close()
+		})
+		const roleId = async (template: string) => (await projects.listRoles(g0.projectId, CLI)).find(role => role.template === template)!.id
+		const member = async (template: string): Promise<Account> => {
+			const actor = await account()
+			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [await roleId(template)] }, CLI)
+			return actor
+		}
+		const memberWith = async (permissions: readonly string[]): Promise<Account> => {
+			const role = await projects.createRole(g0.projectId, { name: `r-${randomBytes(3).toString('hex')}`, permissions }, CLI)
+			const actor = await account()
+			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [role.id] }, CLI)
+			return actor
+		}
+		/** 這個人的 Agent token（權限從本人的職責裡選）。 */
+		const agentOf = async (owner: Account, permissions: readonly string[]): Promise<ProjectActor> => {
+			const created = await tokens.create(g0.projectId, { name: 'Agent', type: 'agent', expiresAt: Date.now() + 30 * DAY_MS, permissions: [...permissions] }, owner)
+			return { kind: 'account', accountId: owner.accountId, via: { tokenId: created.token.id, projectId: g0.projectId, permissions } }
+		}
+		const topics = createTopicService({ changeSets: () => service })
+		/** 只改主題的變更集（核准預設 0 位，D143），標成可以審查。 */
+		const topicChangeSet = async (actor: Account, title = '改主題') => {
+			const opened = await service.open(g0.projectId, { title }, actor)
+			const current = await topics.get(g0.projectId, opened.id, TOPIC, actor)
+			await topics.update(g0.projectId, opened.id, TOPIC, { expectedRevision: current.topic.revision, title: `${title} ${randomBytes(2).toString('hex')}` }, actor)
+			await service.markReady(g0.projectId, opened.id, actor)
+			return opened
+		}
+		return {
+			...g0, remote, home, admin, service, approvals, merges, reviews, roleId, member, memberWith, agentOf, topics, topicChangeSet,
+			semantic: createSemanticService({ changeSets: () => service }),
+			assets: createAssetService({ changeSets: () => service, maxBytes: () => 1024 * 1024 }),
+		}
+	}
+
+	it('blocks the merge with a person\'s blocking thread while it is open and while it is ready, and lets it merge once resolved (acceptance; D126, 22 §3)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const reviewer = await h.member('qa')
+		const changeSet = await h.topicChangeSet(pm)
+		// 審查人在變更集的版本上對主題留言：人開的預設是阻擋性（D126），屬於這個變更集。
+		const opened = await h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { changeSetId: changeSet.id }, body: '標題要再想一下' }, reviewer)
+		expect(opened.thread).toMatchObject({ anchor: { topicId: TOPIC }, anchorKind: 'topic', state: 'open', blocking: true, changeSetId: changeSet.id, openedOn: { changeSetId: changeSet.id }, openedBy: { accountId: reviewer.accountId, agent: false } })
+		const blocked = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))
+		expect(blocked).toMatchObject({ code: 'merge.restrictions' })
+		expect((blocked as unknown as { diagnostics: readonly { code: string; path: string }[] }).diagnostics).toEqual([expect.objectContaining({ code: 'merge.review_threads', path: `/reviewThreads/${opened.thread.id}` })])
+		// Agent 標成 ready：還是擋（ready 要等人接受）。
+		const agent = await h.agentOf(pm, ['topic.write'])
+		const ready = await h.reviews.markReady(h.projectId, opened.thread.id, { body: '已改標題', at: { changeSetId: changeSet.id } }, agent)
+		expect(ready.thread.state).toBe('ready')
+		expect(ready.message).toMatchObject({ kind: 'state', state: 'ready', author: { accountId: pm.accountId, agent: true, tokenName: 'Agent' } })
+		expect(await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ code: 'merge.restrictions' })
+		// 接受 ready：有 `topic.finalize` 的人 resolve 之後就能 merge。
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, {}, pm)
+		expect(resolved.thread).toMatchObject({ state: 'resolved', closedBy: pm.accountId })
+		expect(resolved.thread.closedAt).not.toBeNull()
+		expect(await h.merges.merge(h.projectId, changeSet.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
+	})
+
+	it('does not block with threads on long-lived branch content, advisory threads or Agent threads (acceptance; D126)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		// 長期分支（main）的內容上開的阻擋性留言串：不屬於任何變更集，不擋修正它的變更集。
+		const onMain = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '上限要再確認' }, pm)
+		expect(onMain.thread).toMatchObject({ blocking: true, changeSetId: null, openedOn: { branch: 'main' }, anchorKind: 'rule' })
+		const changeSet = await h.topicChangeSet(pm)
+		// 只是建議的、Agent 開的：屬於這個變更集，但不擋。
+		const advisory = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '可以考慮拆小一點', blocking: false }, pm)
+		expect(advisory.thread).toMatchObject({ blocking: false, changeSetId: changeSet.id, anchorKind: 'change-set' })
+		const agent = await h.agentOf(pm, ['topic.write'])
+		const byAgent = await h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { changeSetId: changeSet.id }, body: '我注意到標題重複' }, agent)
+		expect(byAgent.thread).toMatchObject({ blocking: false, changeSetId: changeSet.id, openedBy: { agent: true } })
+		expect(await h.reviews.mergeBlockers(h.projectId, changeSet.id)).toEqual([])
+		expect(await h.merges.merge(h.projectId, changeSet.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
+		// 長期分支上的留言串照樣開著（它擋 G2，P1-16）。
+		expect((await h.reviews.get(h.projectId, onMain.thread.id, pm)).thread.state).toBe('open')
+	})
+
+	it('lets an Agent open, reply and mark ready only: never blocking, never resolve, dismiss or change blocking (acceptance; 27 §2, D122, D126)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const changeSet = await h.topicChangeSet(pm)
+		const agent = await h.agentOf(pm, ['topic.write', 'semantic.write'])
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { changeSetId: changeSet.id }, body: 'x', blocking: true }, agent))).toMatchObject({ code: 'review.blocking_not_allowed' })
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R1 }, at: { changeSetId: changeSet.id }, body: '順序要存在哪裡？' }, agent)
+		const reply = await h.reviews.reply(h.projectId, opened.thread.id, { body: '補充：要跨裝置', at: { changeSetId: changeSet.id } }, agent)
+		expect(reply.message).toMatchObject({ kind: 'comment', position: 1, author: { agent: true } })
+		for (const run of [() => h.reviews.resolve(h.projectId, opened.thread.id, {}, agent), () => h.reviews.dismiss(h.projectId, opened.thread.id, {}, agent), () => h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: true }, agent)]) {
+			const refused = await refusal(run())
+			expect(refused).toMatchObject({ code: 'review.agent_not_allowed' })
+			expect(projectErrorReply(refused)).toMatchObject({ status: 403 })
+		}
+		// 人開的留言串，Agent 也只能標成 ready。
+		const human = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { changeSetId: changeSet.id }, body: '上限的理由？' }, pm)
+		expect(await refusal(h.reviews.resolve(h.projectId, human.thread.id, {}, agent))).toMatchObject({ code: 'review.agent_not_allowed' })
+		expect((await h.reviews.markReady(h.projectId, human.thread.id, {}, agent)).thread.state).toBe('ready')
+		// ready 只能從 open 來。
+		expect(await refusal(h.reviews.markReady(h.projectId, human.thread.id, {}, agent))).toMatchObject({ code: 'review.invalid_transition' })
+		// Agent 開的留言串：擁有者本人不能用「發起人自己 resolve」（D125：Agent 開的不適用），要有定案權限。
+		const qa = await h.member('qa')
+		const qaAgent = await h.agentOf(qa, ['semantic.write'])
+		const qaThread = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { changeSetId: changeSet.id }, body: 'Agent 開的' }, qaAgent)
+		expect(await refusal(h.reviews.resolve(h.projectId, qaThread.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['semantic.finalize'] })
+		expect((await h.reviews.resolve(h.projectId, qaThread.thread.id, {}, pm)).thread.state).toBe('resolved')
+	})
+
+	it('decides who may resolve and dismiss by the anchor\'s category; the opener may resolve but not dismiss their own (27 §2, D125, D167)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const qa = await h.member('qa')
+		const ux = await h.member('ux')
+		const changeSet = await h.topicChangeSet(pm)
+		// QA 對語意節點留言：QA 沒有 `semantic.finalize`，可以 resolve 自己開的，不能 dismiss。
+		const own = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { changeSetId: changeSet.id }, body: '問題' }, qa)
+		expect(await refusal(h.reviews.dismiss(h.projectId, own.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['semantic.finalize'] })
+		expect((await h.reviews.resolve(h.projectId, own.thread.id, { body: '已得到解答' }, qa)).thread.state).toBe('resolved')
+		// 別人開的：UX 沒有 `semantic.finalize`，不能 resolve；PM 可以 dismiss。
+		const other = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { changeSetId: changeSet.id }, body: '另一個問題' }, qa)
+		expect(await refusal(h.reviews.resolve(h.projectId, other.thread.id, {}, ux))).toMatchObject({ code: 'auth.scope_denied' })
+		expect((await h.reviews.dismiss(h.projectId, other.thread.id, {}, pm)).thread.state).toBe('dismissed')
+		// 定案之後不再改變，也不能回覆。
+		expect(await refusal(h.reviews.resolve(h.projectId, other.thread.id, {}, pm))).toMatchObject({ code: 'review.invalid_transition' })
+		expect(await refusal(h.reviews.reply(h.projectId, other.thread.id, { body: 'x', at: { changeSetId: changeSet.id } }, pm))).toMatchObject({ code: 'review.invalid_transition' })
+		// 主題：`topic.finalize`（PM 有，QA 沒有）。
+		const onTopic = await h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { changeSetId: changeSet.id }, body: '主題的問題' }, ux)
+		expect(await refusal(h.reviews.resolve(h.projectId, onTopic.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['topic.finalize'] })
+		// `{changeSetId}`（D167）：變更集改到的分類（這裡是 topic）。
+		const onChangeSet = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '方向不對' }, ux)
+		expect(await refusal(h.reviews.dismiss(h.projectId, onChangeSet.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['topic.finalize'] })
+		expect((await h.reviews.dismiss(h.projectId, onChangeSet.thread.id, {}, pm)).thread.state).toBe('dismissed')
+		// 還沒改到任何資源的變更集：`changeset.merge`（PM 沒有，管理者有）。
+		const empty = await h.service.open(h.projectId, { title: '空的' }, pm)
+		const onEmpty = await h.reviews.open(h.projectId, { anchor: { changeSetId: empty.id }, body: '還沒寫' }, ux)
+		expect(await refusal(h.reviews.dismiss(h.projectId, onEmpty.thread.id, {}, pm))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
+		expect((await h.reviews.dismiss(h.projectId, onEmpty.thread.id, {}, h.admin)).thread.state).toBe('dismissed')
+		// 個人 token 帶定案權限可以（22 §1.2）；權限是空的 token 只能讀。
+		const finalizer = await h.memberWith(['semantic.finalize'])
+		const personal = await tokens.create(h.projectId, { name: 'script', type: 'personal', expiresAt: Date.now() + 30 * DAY_MS, permissions: ['semantic.finalize'] }, finalizer)
+		const viaPersonal: ProjectActor = { kind: 'account', accountId: finalizer.accountId, via: { tokenId: personal.token.id, projectId: h.projectId, permissions: ['semantic.finalize'] } }
+		const third = await h.reviews.open(h.projectId, { anchor: { node: R1 }, at: { changeSetId: changeSet.id }, body: '第三個' }, qa)
+		const viaToken = await h.reviews.resolve(h.projectId, third.thread.id, {}, viaPersonal)
+		expect(viaToken.message.author).toEqual({ accountId: finalizer.accountId, displayName: expect.any(String), via: `personal-token:${personal.token.id}`, tokenName: 'script', agent: false })
+		const readOnly = await tokens.create(h.projectId, { name: 'reader', type: 'personal', expiresAt: Date.now() + 30 * DAY_MS, permissions: [] }, finalizer)
+		const reader: ProjectActor = { kind: 'account', accountId: finalizer.accountId, via: { tokenId: readOnly.token.id, projectId: h.projectId, permissions: [] } }
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R1 }, at: { changeSetId: changeSet.id }, body: 'x' }, reader))).toMatchObject({ code: 'auth.scope_denied' })
+		expect((await h.reviews.get(h.projectId, third.thread.id, reader)).messages).toHaveLength(2)
+		// 不是成員：找不到專案。
+		expect(await refusal(h.reviews.list(h.projectId, await account()))).toMatchObject({ code: 'project.not_found' })
+	})
+
+	it('lets only the person who opened it change whether it blocks, and counts the change for the merge (D126)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const qa = await h.member('qa')
+		const changeSet = await h.topicChangeSet(pm)
+		const opened = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '先看一下', blocking: false }, qa)
+		expect(await h.reviews.mergeBlockers(h.projectId, changeSet.id)).toEqual([])
+		// 別人（即使有定案權限）不能改阻擋性。
+		expect(await refusal(h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: true }, pm))).toMatchObject({ code: 'review.blocking_not_allowed' })
+		const changed = await h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: true, body: '其實要擋' }, qa)
+		expect(changed.thread.blocking).toBe(true)
+		expect(changed.message).toMatchObject({ kind: 'blocking', blocking: true, body: '其實要擋', seen: null })
+		expect((await h.reviews.mergeBlockers(h.projectId, changeSet.id)).map(thread => thread.id)).toEqual([opened.thread.id])
+		expect(await refusal(h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: true }, qa))).toMatchObject({ code: 'review.invalid_transition' })
+		expect(await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ code: 'merge.restrictions' })
+		await h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: false }, qa)
+		expect(await h.merges.merge(h.projectId, changeSet.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
+		// Agent 開的留言串不能變成阻擋性。
+		const agent = await h.agentOf(pm, ['topic.write'])
+		const byAgent = await h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { branch: 'main' }, body: 'Agent 的' }, agent)
+		expect(await refusal(h.reviews.setBlocking(h.projectId, byAgent.thread.id, { blocking: true }, pm))).toMatchObject({ code: 'review.blocking_not_allowed' })
+	})
+
+	it('validates anchors in the version read: nodes by their own ID (Rules too), topics, change sets and other resources; deleted ones still resolve (27 §3, D247, D58)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '錨點' }, pm)
+		const at = { changeSetId: opened.id }
+		const asset = (await h.assets.upload(h.projectId, opened.id, { name: 'sketch.png', mediaType: 'image/png', contentBase64: PNG.toString('base64') }, pm)).asset
+		expect((await h.reviews.open(h.projectId, { anchor: { resourceId: asset.id }, at, body: '這張圖' }, pm)).thread).toMatchObject({ anchorKind: 'asset', anchor: { resourceId: asset.id } })
+		expect((await h.reviews.open(h.projectId, { anchor: { node: FEATURE }, at, body: 'Feature 本身' }, pm)).thread.anchorKind).toBe('feature')
+		// 寫法要對：主題用 `{topicId}`、語意節點用 `{node}`；不存在的 ID、只在變更集裡的 Asset 在 main 上都解析不到。
+		const wrong = await refusal(h.reviews.open(h.projectId, { anchor: { resourceId: TOPIC }, at, body: 'x' }, pm))
+		expect(wrong).toMatchObject({ code: 'review.anchor_not_found' })
+		expect(wrong.message).toContain('{ topicId }')
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { topicId: R0 }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.anchor_not_found' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: '01936b3e-7d2a-7c4e-8f00-0000000000ff' }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.anchor_not_found' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { resourceId: asset.id }, at: { branch: 'main' }, body: 'x' }, pm))).toMatchObject({ code: 'review.anchor_not_found' })
+		// 版本：沒有寫、不是長期分支、不是開啟中的變更集都拒絕。
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'feature/x' }, body: 'x' }, pm))).toMatchObject({ code: 'review.version_not_found' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { changeSetId: '01936b3e-7d2a-7c4e-8f00-0000000000fe' }, body: 'x' }, pm))).toMatchObject({ code: 'review.version_not_found' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { changeSetId: opened.id }, at: { branch: 'main' }, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0, topicId: TOPIC }, at, body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		expect(await refusal(h.reviews.open(h.projectId, { anchor: { node: R0 }, at, body: '   ' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		// 軟刪除的 Rule 仍然解析得到（D58），記成 `deleted`。
+		const feature = await h.semantic.node(h.projectId, opened.id, FEATURE, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'delete', id: R1 }], expectedRevisions: { [FEATURE]: feature.resource.revision } }, pm)
+		const onDeleted = await h.reviews.open(h.projectId, { anchor: { node: R1 }, at, body: '為什麼刪掉' }, pm)
+		expect(onDeleted.thread.anchorKind).toBe('rule')
+		expect(onDeleted.message.seen).toMatchObject({ anchor: 'deleted' })
+		// 列表：依錨點、變更集、狀態篩選，分頁。
+		const listed = await h.reviews.list(h.projectId, pm, { anchor: { node: R1 } })
+		expect(listed.threads.map(thread => thread.id)).toEqual([onDeleted.thread.id])
+		const page = await h.reviews.list(h.projectId, pm, { changeSetId: opened.id, limit: 2 })
+		expect(page.threads).toHaveLength(2)
+		const rest = await h.reviews.list(h.projectId, pm, { changeSetId: opened.id, cursor: page.nextCursor! })
+		expect(rest.threads).toHaveLength(1)
+		expect(rest.nextCursor).toBeUndefined()
+		expect((await h.reviews.list(h.projectId, pm, { states: ['resolved'] })).threads).toEqual([])
+	})
+
+	it('records the version each message saw: change set or branch, commit and the node digest (27 §4, D73, D247)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '改 Rule' }, pm)
+		const before = await h.service.compareIndexes(h.projectId, opened.id, pm, PRODUCT_WORKSPACE_INDEX)
+		const first = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { changeSetId: opened.id }, body: '上限太低' }, pm)
+		expect(first.message.seen).toEqual({ changeSetId: opened.id, branch: null, commit: before.head.commit, writeSequence: 0, anchor: 'present', digest: pinDigests(before.head.index, PRODUCT_IMPACT_POLICY).get(R0) })
+		// 改了 Rule 之後的回覆看到新的 digest；main 上還是舊的。
+		const feature = await h.semantic.node(h.projectId, opened.id, FEATURE, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: R0, data: { statement: '收藏最多 100 個' } }], expectedRevisions: { [FEATURE]: feature.resource.revision } }, pm)
+		const after = await h.service.compareIndexes(h.projectId, opened.id, pm, PRODUCT_WORKSPACE_INDEX)
+		const reply = await h.reviews.reply(h.projectId, first.thread.id, { body: '改成 100 了', at: { changeSetId: opened.id } }, pm)
+		expect(reply.message.seen).toMatchObject({ changeSetId: opened.id, commit: after.head.commit, writeSequence: 1, anchor: 'present' })
+		expect(reply.message.seen!.digest).not.toBe(first.message.seen!.digest)
+		const onMain = await h.reviews.reply(h.projectId, first.thread.id, { body: 'main 上還是 50', at: { branch: 'main' } }, pm)
+		expect(onMain.message.seen).toMatchObject({ changeSetId: null, branch: 'main', commit: before.base.commit, anchor: 'present', digest: first.message.seen!.digest })
+		// 回覆一定要寫版本（錨定在開啟中的變更集上時預設是那個變更集）。
+		expect(await refusal(h.reviews.reply(h.projectId, first.thread.id, { body: 'x' }, pm))).toMatchObject({ code: 'review.invalid_input' })
+		const whole = await h.reviews.open(h.projectId, { anchor: { changeSetId: opened.id }, body: '整體' }, pm)
+		expect(whole.message.seen).toEqual({ changeSetId: opened.id, branch: null, commit: after.head.commit, writeSequence: 1, anchor: null, digest: null })
+		expect((await h.reviews.reply(h.projectId, whole.thread.id, { body: '同意' }, pm)).message.seen).toMatchObject({ changeSetId: opened.id })
+		// 留言串和全部的訊息依序讀得到；狀態改變沒寫版本時不記。
+		await h.reviews.markReady(h.projectId, first.thread.id, {}, pm)
+		const detail = await h.reviews.get(h.projectId, first.thread.id, pm)
+		expect(detail.messages.map(message => [message.position, message.kind, message.seen?.branch ?? message.seen?.changeSetId ?? null])).toEqual([[0, 'comment', opened.id], [1, 'comment', opened.id], [2, 'comment', 'main'], [3, 'state', null]])
+		expect(detail.thread).toMatchObject({ state: 'ready', messageCount: 4 })
+	})
+
+	it('stores threads with conditional state changes and deletes them with the project (store; 29 §7)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const changeSet = await h.topicChangeSet(pm)
+		const opened = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '整體' }, pm)
+		// 兩個人同時定案：只有一個成功，另一個拿到目前的狀態。
+		const results = await Promise.allSettled([h.reviews.resolve(h.projectId, opened.thread.id, {}, pm), h.reviews.dismiss(h.projectId, opened.thread.id, {}, pm)])
+		expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+		expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { code: 'review.invalid_transition' } })
+		expect((await h.reviews.get(h.projectId, opened.thread.id, pm)).thread.messageCount).toBe(2)
+		await database.db.transaction().execute(trx => deleteProjectReviewRows(trx, h.projectId))
+		expect(await reviewStore.get(h.projectId, opened.thread.id)).toBeUndefined()
+		expect(await reviewStore.messages(h.projectId, opened.thread.id)).toEqual([])
+	})
+})

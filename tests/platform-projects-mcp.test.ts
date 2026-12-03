@@ -24,6 +24,11 @@ import validationRoute from '../server/api/projects/[slug]/change-sets/[changeSe
 import changesRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/changes.get'
 import impactRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/impact.get'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
+import reviewThreadsGetRoute from '../server/api/projects/[slug]/review-threads.get'
+import reviewThreadsPostRoute from '../server/api/projects/[slug]/review-threads.post'
+import reviewThreadGetRoute from '../server/api/projects/[slug]/review-threads/[threadId].get'
+import reviewThreadPatchRoute from '../server/api/projects/[slug]/review-threads/[threadId].patch'
+import reviewThreadResolveRoute from '../server/api/projects/[slug]/review-threads/[threadId]/resolve.post'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { resourceJsonBytes } from '../src/persistence/file-native'
@@ -152,6 +157,11 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.get('/api/projects/:slug/change-sets/:changeSetId/validation', validationRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/changes', changesRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/impact', impactRoute)
+		router.get('/api/projects/:slug/review-threads', reviewThreadsGetRoute)
+		router.post('/api/projects/:slug/review-threads', reviewThreadsPostRoute)
+		router.get('/api/projects/:slug/review-threads/:threadId', reviewThreadGetRoute)
+		router.patch('/api/projects/:slug/review-threads/:threadId', reviewThreadPatchRoute)
+		router.post('/api/projects/:slug/review-threads/:threadId/resolve', reviewThreadResolveRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -818,6 +828,51 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		finally {
 			await client.close()
 			await semanticClient.close()
+		}
+	})
+
+	// P1-10（24 §1 的 Review 工具、27 §2–§3、D122、D126）：Agent 透過 MCP 開留言串、回覆、標成 ready；resolve、dismiss 和改阻擋性不在
+	// MCP，Agent token 透過 HTTP 也不行；人在 Workbench（HTTP）resolve。兩個介面回傳同樣的 body。
+	it('lets an Agent open, reply to and mark review threads ready through MCP; people resolve them over HTTP (P1-10)', async () => {
+		const pm = await member(ready, ['pm'])
+		const agentToken = await createToken(ready.slug, pm.headers, { permissions: ['topic.write', 'semantic.write'] })
+		const client = await connect(ready.slug, agentToken.secret)
+		const bearer = { 'authorization': `Bearer ${agentToken.secret}`, 'content-type': 'application/json' }
+		try {
+			const names = await toolNames(client)
+			expect(names).toEqual(expect.arrayContaining(['list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready']))
+			expect(names.filter(name => /resolve|dismiss|blocking/u.test(name))).toEqual([])
+			const changeSetId = (await tool(client, 'open_change_set', { title: '留言串' })).body.changeSet.id as string
+			// 人在 Workbench 對整個變更集留言：預設是阻擋性。
+			const opened = await call('POST', `/api/projects/${ready.slug}/review-threads`, pm.headers, { anchor: { changeSetId }, body: '方向要再討論' })
+			expect(opened.status, JSON.stringify(opened.body)).toBe(201)
+			expect(opened.body.thread).toMatchObject({ anchor: { changeSetId }, state: 'open', blocking: true, changeSetId })
+			const threadId = opened.body.thread.id as string
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads`, pm.headers, { anchor: { view: 'x' }, body: 'x' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			// Agent 開的不是阻擋性，要求阻擋性時拒絕。
+			const byAgent = await tool(client, 'open_review_thread', { anchor: { changeSetId }, body: '我注意到還沒有 Scenario' })
+			expect(byAgent, JSON.stringify(byAgent.body)).toMatchObject({ isError: false, body: { thread: { blocking: false, openedBy: { agent: true } }, message: { author: { agent: true, tokenName: 'Agent' } } } })
+			expect(await tool(client, 'open_review_thread', { anchor: { changeSetId }, body: 'x', blocking: true })).toMatchObject({ isError: true, body: { code: 'review.blocking_not_allowed' } })
+			const replied = await tool(client, 'reply_review_thread', { threadId, body: '已經拆成兩個 Feature' })
+			expect(replied, JSON.stringify(replied.body)).toMatchObject({ isError: false, body: { message: { kind: 'comment', seen: { changeSetId } } } })
+			expect((await tool(client, 'mark_review_thread_ready', { threadId, body: '請確認' })).body.thread.state).toBe('ready')
+			// Agent token 透過 HTTP 也不能定案、改阻擋性。
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/resolve`, bearer, {})).toMatchObject({ status: 403, body: { code: 'review.agent_not_allowed' } })
+			expect(await call('PATCH', `/api/projects/${ready.slug}/review-threads/${threadId}`, bearer, { blocking: false })).toMatchObject({ status: 403, body: { code: 'review.agent_not_allowed' } })
+			// 發起人以外的人不能改阻擋性；PM（變更集還沒改到資源，D167 要 changeset.merge）不能定案，管理者可以。
+			expect(await call('PATCH', `/api/projects/${ready.slug}/review-threads/${byAgent.body.thread.id}`, pm.headers, { blocking: true })).toMatchObject({ status: 403, body: { code: 'review.blocking_not_allowed' } })
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/resolve`, adminHeaders, { body: '接受' })).toMatchObject({ status: 200, body: { thread: { state: 'resolved' } } })
+			const listed = await call('GET', `/api/projects/${ready.slug}/review-threads?changeSetId=${changeSetId}&states=resolved`, pm.headers)
+			expect(listed.body.threads.map((thread: Json) => thread.id)).toEqual([threadId])
+			expect((await call('GET', `/api/projects/${ready.slug}/review-threads?states=open,nope`, pm.headers)).status).toBe(400)
+			const viaHttp = await call('GET', `/api/projects/${ready.slug}/review-threads/${threadId}`, pm.headers)
+			expect(viaHttp.body.messages.map((message: Json) => [message.kind, message.state ?? null])).toEqual([['comment', null], ['comment', null], ['state', 'ready'], ['state', 'resolved']])
+			expect((await tool(client, 'get_review_thread', { threadId })).body).toEqual(viaHttp.body)
+			expect((await tool(client, 'list_review_threads', { changeSetId, blocking: false })).body.threads.map((thread: Json) => thread.id)).toEqual([byAgent.body.thread.id])
+			await tool(client, 'abandon_change_set', { changeSetId })
+		}
+		finally {
+			await client.close()
 		}
 	})
 })

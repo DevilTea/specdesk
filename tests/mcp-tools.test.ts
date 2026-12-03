@@ -53,10 +53,11 @@ describe('the MCP tool catalog (P0-17)', () => {
 	})
 
 	it('takes a changeSetId on every tool that acts on a change set; there is no default change set (D223)', () => {
-		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings'])
+		// Review 留言串（P1-10）不綁分支和變更集（27 §1）：看的版本寫在 `at`，不是 `changeSetId` 參數。
+		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready'])
 		for (const definition of MCP_TOOLS) {
 			const shape = definition.input.shape as Record<string, z.ZodType>
-			if (projectWide.has(definition.name)) expect(Object.hasOwn(shape, 'changeSetId'), definition.name).toBe(false)
+			if (projectWide.has(definition.name)) expect(Object.hasOwn(shape, 'changeSetId') && definition.name !== 'list_review_threads', definition.name).toBe(false)
 			else expect(definition.input.safeParse({}).success, definition.name).toBe(false)
 			if (!projectWide.has(definition.name)) expect(Object.hasOwn(shape, 'changeSetId'), definition.name).toBe(true)
 		}
@@ -94,6 +95,9 @@ describe('the MCP tool catalog (P0-17)', () => {
 			expect(toolListed(byName(name), context({ permissions: ['semantic.write', 'fixture.write'] })), name).toBe(false)
 		}
 		for (const name of ['list_topics', 'get_topic']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
+		// Review 留言串（P1-10）：所有成員都能留言（D122）；resolve、dismiss、改阻擋性沒有 MCP 工具（24 §1）。
+		for (const name of ['list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready']) expect(toolListed(byName(name), context({ permissions: ['semantic.write'] })), name).toBe(true)
+		expect(MCP_TOOLS.filter(item => /resolve|dismiss/u.test(item.name)).map(item => item.name)).toEqual([])
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})
@@ -104,9 +108,10 @@ describe('the MCP tool catalog (P0-17)', () => {
 			expect(listed).toEqual(MCP_TOOLS.filter(item => item.readOnly && item.operation !== 'changeset.manage').map(item => item.name))
 			expect(toolCallRefusal(MCP_TOOLS.find(item => item.name === 'open_change_set')!, context(overrides))).toMatchObject({ code })
 		}
-		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）；內容的寫入（例如 Asset、語意節點，P1-07、P1-03）要等專案正常。
+		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）；內容的寫入（例如 Asset、語意節點，P1-07、P1-03）、
+		// 留言串的讀取和留言（P1-10，D236：未初始化時不開放讀取、留言）要等專案正常。
 		const uninitialized = context({ phase: 'uninitialized', permissions: ['config.write', 'semantic.write'] })
-		expect(MCP_TOOLS.filter(item => !toolListed(item, uninitialized)).map(item => item.name)).toEqual(MCP_TOOLS.filter(item => item.operation === 'content.write').map(item => item.name))
+		expect(MCP_TOOLS.filter(item => !toolListed(item, uninitialized)).map(item => item.name)).toEqual(MCP_TOOLS.filter(item => ['content.write', 'content.read', 'content.comment'].includes(item.operation)).map(item => item.name))
 		expect(MCP_TOOLS.some(item => item.operation === 'content.write')).toBe(true)
 	})
 

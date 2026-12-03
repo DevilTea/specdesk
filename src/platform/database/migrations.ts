@@ -448,4 +448,60 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 13,
+		name: 'review-threads',
+		// 進行中的 Review 留言串（P1-10、27 §2–§4；D73、D77、D125、D126、D153、D155、D167、D247）：留言串和它的訊息。欄位的意思見
+		// `schema.ts`。留言串不綁分支（27 §1），所以不設變更集的外鍵：`change_set_id` 是它屬於的變更集（D126），變更集關閉之後留言串
+		// 照樣留著。帳號不設外鍵（訊息要比成員關係活得久，比照核准）。外鍵不設 ON DELETE，刪除專案時由 `deleteProjectReviewRows` 先刪。
+		// 歸檔（P1-11）、mention（P1-12）、影響確認串（P1-14，用 `kind` 區分）之後各自加欄位或表格。
+		up: async (db) => {
+			await db.schema.createTable('review_threads')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('kind', 'text', column => column.notNull())
+				.addColumn('anchor_kind', 'text', column => column.notNull())
+				.addColumn('anchor_id', 'text', column => column.notNull())
+				.addColumn('anchor_node_kind', 'text', column => column.notNull())
+				.addColumn('state', 'text', column => column.notNull())
+				.addColumn('blocking', 'integer', column => column.notNull())
+				.addColumn('change_set_id', 'text')
+				.addColumn('opened_branch', 'text')
+				.addColumn('opened_by', 'text', column => column.notNull())
+				.addColumn('opened_via', 'text', column => column.notNull())
+				.addColumn('opened_by_agent', 'integer', column => column.notNull())
+				.addColumn('message_count', 'integer', column => column.notNull())
+				.addColumn('closed_at', 'bigint')
+				.addColumn('closed_by', 'text')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('updated_at', 'bigint', column => column.notNull())
+				.execute()
+			await db.schema.createIndex('review_threads_project_state').on('review_threads').columns(['project_id', 'state']).execute()
+			await db.schema.createIndex('review_threads_change_set').on('review_threads').columns(['project_id', 'change_set_id']).execute()
+			await db.schema.createIndex('review_threads_anchor').on('review_threads').columns(['project_id', 'anchor_kind', 'anchor_id']).execute()
+			await db.schema.createTable('review_messages')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('thread_id', 'text', column => column.notNull().references('review_threads.id'))
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('position', 'integer', column => column.notNull())
+				.addColumn('kind', 'text', column => column.notNull())
+				.addColumn('body', 'text', column => column.notNull())
+				.addColumn('state', 'text')
+				.addColumn('blocking', 'integer')
+				.addColumn('author_account_id', 'text', column => column.notNull())
+				.addColumn('author_via', 'text', column => column.notNull())
+				.addColumn('author_name', 'text', column => column.notNull())
+				.addColumn('author_token_name', 'text')
+				.addColumn('author_agent', 'integer', column => column.notNull())
+				.addColumn('seen_change_set_id', 'text')
+				.addColumn('seen_branch', 'text')
+				.addColumn('seen_commit', 'text')
+				.addColumn('seen_write_sequence', 'integer')
+				.addColumn('seen_anchor', 'text')
+				.addColumn('seen_digest', 'text')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addUniqueConstraint('review_messages_thread_position', ['thread_id', 'position'])
+				.execute()
+		},
+	},
 ])

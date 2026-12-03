@@ -19,6 +19,7 @@ import type { Diagnostic } from '../../domain/validation'
  * | `merge.target_schema` | 目標分支的 Workspace 是目前的 schema 版本（D62）；還沒有 Workspace 時（初始化變更集）視為通過（D181） |
  * | `merge.target_unreadable` | 讀不到目標分支上的 Workspace 設定（開不了、不合法），也沒有那個分支最後一份有效設定可以用（D225），無法判斷方向和規則 |
  * | `merge.not_long_lived` | 目標分支是長期分支（23 §5.1〔推得：D83〕，長期分支清單以專案預設分支上的版本為準，D166） |
+ * | `merge.review_threads` | 沒有開著的阻擋性留言串（P1-10，27 §3、D126）：屬於這個變更集（錨定在 `{changeSetId}`，或在它的版本上開的）、人開的阻擋性留言串，`open`、`ready` 都擋；每個留言串一筆，`path` 是 `/reviewThreads/<ID>` |
  *
  * 目標分支上的設定讀不到或不合法時，方向、核准規則和長期分支清單用服務記下的最後一份有效設定判斷（D225），所以修正設定的變更集
  * 照常核准後可以 merge；`merge.invalid_result` 照樣檢查 merge 之後的結果本身。
@@ -33,7 +34,7 @@ import type { Diagnostic } from '../../domain/validation'
  * | `merge.content_lost` | 內容沒有在資料目錄遺失時整個回到目的分支的版本（D208，沒有任何備份：head 已經沒有來源的 Workspace 變更；從比較舊的備份還原的照常可以 merge，23 §5.1） |
  *
  * 權限（`changeset.merge`）、專案狀態（G0 完成、認證沒有失效、沒有封存）各自丟出原本的錯誤（`auth.scope_denied`、
- * `project.*`）。阻擋性留言串和影響確認在第 1 階段、G1 在第 2 階段才有（D187），這三項目前視為通過；指向已軟刪除資源的
+ * `project.*`）。影響確認（P1-14）、G1（第 2 階段）還沒有（D187），這兩項目前視為通過；指向已軟刪除資源的
  * 引用只警告（P1-04：不擋 merge，merge 成功時放在回應的 `warnings`）。
  */
 
@@ -85,6 +86,7 @@ export type MergeRestrictionCode
 		| 'merge.source_merged'
 		| 'merge.outside_conflict'
 		| 'merge.content_lost'
+		| 'merge.review_threads'
 
 export class MergeError extends Error {
 	readonly code: MergeErrorCode
