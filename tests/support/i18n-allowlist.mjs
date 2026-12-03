@@ -35,6 +35,8 @@ export const ALLOWED_WORDS = [
 	'English',
 	// Proper nouns and standard terms zh-TW software keeps in Latin script.
 	'Git', 'Vue', 'Playwright', 'Cookie',
+	// The test format the semantic spec exports to (11 §2, D66); its keywords are themselves localized, the name is not.
+	'Gherkin',
 	// The HTTP auth scheme an MCP client must send literally (`Authorization: Bearer <token>`).
 	'Bearer',
 	// specdesk 的 RFC（docs/rfc，台灣繁體中文）照用英文的詞：專案的 slug（29 §1，端點路徑的一段）、規格 repo、merge（23）、token 和 release tag（22 §1.1、§1.2）。
