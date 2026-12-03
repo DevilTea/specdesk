@@ -1,6 +1,7 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { validateDecisionTableField, type DecisionTable } from './decision-table'
+import { validateEventPathField, type EventPath } from './event-path'
 
 /**
  * 語意節點的內容格式和寫入時的檢查（P1-01；11 §2–§4，D59、D66、D69、D84、D153、D165、D250）。
@@ -16,7 +17,7 @@ import { validateDecisionTableField, type DecisionTable } from './decision-table
  * | Rule | `id`、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`） | 11 §2、D84 |
  * | Contract | `title`、`summary`；`constrains`（Feature，至少一個）；`clauses[]` | 11 §2、spec-tool |
  * | Clause | `id`、`statement`；`constrains`（Feature 或 Rule；有寫就是完整取代 Contract 的範圍，至少一個） | 11 §2、spec-tool |
- * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Clause、Feature、Contract，至少一個） | 11 §2、D66、spec-tool |
+ * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Clause、Feature、Contract，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，格式和重放在 `event-path.ts`） | 11 §2、§7.5、D66、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）。語意節點沒有狀態欄位（11 §4、D153）。
  * - 刪除 Rule、Clause 是軟刪除（D252，11 §2「內嵌節點的 ID 和刪除」）：節點帶 `deleted: true` 留在檔案裡，保留 ID 和內容，
@@ -74,7 +75,7 @@ export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: t
 export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string }>
 export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
 export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string }>
-export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; notes?: string; fixtures?: readonly string[] }>
+export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; fixtures?: readonly string[] }>
 
 export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; contract: ContractData; scenario: ScenarioData }>
 
@@ -178,10 +179,11 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			})
 			break
 		case 'scenario':
-			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'notes', SCENARIO_FIXTURES_FIELD])
+			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'eventPath', 'notes', SCENARIO_FIXTURES_FIELD])
 			text(issues, data, '', 'title', true)
 			steps(issues, data)
 			targets(issues, data, '', 'demonstrates', true)
+			issues.list.push(...validateEventPathField(data))
 			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, FIXTURE_REFERENCES)
 			break
 	}

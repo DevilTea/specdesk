@@ -391,7 +391,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_semantic_node',
 		title: 'Read one semantic node',
-		description: 'Returns one node by internal ID: a Story, Feature, Contract, Scenario or Lifecycle with its whole content, or a single Rule or Clause. A Lifecycle also carries lifecycle: the model digest and the merifold checks (define() warnings, assertion results, check incomplete), which never block writing (D241). resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes.',
+		description: 'Returns one node by internal ID: a Story, Feature, Contract, Scenario or Lifecycle with its whole content, or a single Rule or Clause. A Lifecycle also carries lifecycle: the model digest and the merifold checks (define() warnings, assertion results, check incomplete), which never block writing (D241). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when a name is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',

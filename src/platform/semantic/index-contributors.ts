@@ -6,6 +6,7 @@ import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
+import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { validateLifecycleData } from './lifecycle'
 import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import type { SemanticSource } from './nodes'
@@ -20,9 +21,11 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  * - **節點**：資源本身，加上 Feature 的 Rule、Contract 的 Clause（包括已軟刪除的，D252）。
  * - **關聯**（21 §3）：Story 的 `motivates`、Scenario 的 `demonstrates`、Contract 和 Clause 的 `constrains`，允許的目標種類照
  *   `schema.ts` 的 `RELATION_TARGET_KINDS`（11 §2）。Clause 的 `constrains` 的來源是那個 Clause。
- * - **結構性引用**（21 §2）：Rule、Clause 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）。Lifecycle 本身、member 和狀態
- *   名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料
- *   （P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
+ * - **結構性引用**（21 §2）：Rule、Clause 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
+ *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身、member、狀態和事件名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
+ *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
+ * - **`eventPath` 的重放**（P1-21，`event-path.ts`）：D110 的診斷加上重放走不通、沒有完成的建議性診斷；重放成功的 Scenario 在
+ *   {@link checkedScenarioCells} 給出「經過檢查」的格子。
  * - **schema**：`validateSemanticData`（寫入時的同一份檢查），只有繞過服務的檔案才會有；內容不合法時節點和引用照樣盡量取出，
  *   引用只收 UUIDv7 的目標（不合法的 ID 已經在 schema 診斷裡）。
  * - **檢查**：決策表的檢查器（`decision-table-check.ts`），等級對應 D110、D241：`missing_target` → error，`deleted_target` →
@@ -31,7 +34,7 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   表格本身不合法的已經在 schema 診斷裡，不重複分析。
  *
  * **接下來要接上的地方**：P1-05 的 `{{ref:<ID>}}`（statement → Rule、Clause）、P1-18 的 `anchors`（→ Lifecycle，兩層解析）、
- * P1-21 的 `eventPath`（Scenario → Lifecycle）、`derivedFrom`（→ 主題，P1-09）都在 {@link extract} 多取出一種引用；Lifecycle
+ * `derivedFrom`（→ 主題，P1-09）都在 {@link extract} 多取出一種引用；Lifecycle
  * 的 domain 由 P1-17 透過 `ValidationContext.lifecycles` 提供。
  */
 
@@ -50,6 +53,9 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			if (isUuidV7(target)) references.push({ source, path: jsonPointer(relation.path, index), relation: relation.relation, category: 'relation', target, allowed: relation.allowed })
 		}
 	}
+	// Scenario 的 `eventPath` → Lifecycle（P1-21，21 §2）：Lifecycle 本身和事件名稱的兩層解析在 {@link checkEventPath}。
+	if (kind === 'scenario' && isRecord(data.eventPath) && isUuidV7(data.eventPath.lifecycleId))
+		references.push({ source: resource.id, path: '/eventPath/lifecycleId', relation: 'eventPath.lifecycle', category: 'structural', target: data.eventPath.lifecycleId, resolvedBy: 'contributor' })
 	for (const [position, item] of list.entries()) {
 		if (!isRecord(item) || !isRecord(item.decisionTable) || !Array.isArray(item.decisionTable.conditions)) continue
 		const source = isUuidV7(item.id) ? item.id : resource.id
@@ -90,6 +96,32 @@ async function check(kind: SemanticResourceKind, resource: IndexedResource, inde
 	return found
 }
 
+/** 索引裡的 Lifecycle（讀不懂的檔案不在 `resources` 裡，算不存在，D110）。每份索引建一次。 */
+function indexedLifecycle(index: DerivedIndex, id: string): EventPathLifecycle {
+	let map = lifecycleMaps.get(index)
+	if (!map) lifecycleMaps.set(index, map = new Map(index.resources.filter(resource => resource.kind === LIFECYCLE_RESOURCE_KIND).map(resource => [resource.id, resource])))
+	const found = map.get(id)
+	return found ? { deleted: found.deleted, model: found.data.model } : undefined
+}
+const lifecycleMaps = new WeakMap<DerivedIndex, ReadonlyMap<string, IndexedResource>>()
+
+/** 一個 Scenario 的 `eventPath` 在這份索引上的重放（沒有寫或格式不合法時是 `undefined`；格式錯誤已經在 schema 診斷裡）。 */
+function replayIn(index: DerivedIndex, resource: IndexedResource): EventPathReplay | undefined {
+	const eventPath = eventPathOf(resource.data)
+	return eventPath && replayEventPath(eventPath, indexedLifecycle(index, eventPath.lifecycleId), { scenarioDeleted: resource.deleted })
+}
+
+/**
+ * Scenario 的 `eventPath`（P1-21，`event-path.ts`）：D110 的兩層解析和重放的結果，等級已經是 `validate` 的用詞；已軟刪除的
+ * Scenario 只留 D110 的兩種、`error` 降成 `warning`（21 §4〔共識：D257〕），建議性診斷不列（和決策表一致，D252），都在
+ * `replayEventPath` 裡套用，讀取拿到同一份結果。
+ */
+async function checkEventPath(resource: IndexedResource, index: DerivedIndex): Promise<readonly ValidationDiagnostic[]> {
+	const replay = replayIn(index, resource)
+	if (!replay) return []
+	return replay.findings.map(finding => ({ ...finding, file: resource.file, node: resource.id, target: replay.lifecycleId }))
+}
+
 /** 語意節點的四個集合（`story`、`feature`、`contract`、`scenario`）。 */
 export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.freeze(SEMANTIC_RESOURCE_KINDS.map(kind => Object.freeze({
 	kind,
@@ -97,7 +129,34 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	embeds: EMBEDDED_FIELDS[kind] !== undefined,
 	extract: (resource: IndexedResource) => extract(kind, resource),
 	...(EMBEDDED_FIELDS[kind] ? { check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => check(kind, resource, index, context) } : {}),
+	...(kind === 'scenario' ? { check: (resource: IndexedResource, index: DerivedIndex) => checkEventPath(resource, index) } : {}),
 })))
+
+/**
+ * 追溯矩陣 Scenario 格的「經過檢查」（11 §6〔共識：D250〕；給 P1-15 的覆蓋計算和 P1-26 的矩陣）：帶 `eventPath` 的 Scenario 重放
+ * 成功（`checked`：`walked`，而且 Lifecycle 沒有軟刪除），標在它 `demonstrates` 的每一個 Rule、Clause 上（矩陣一列是一條 Rule 或
+ * Clause，11 §6）。
+ * - 已軟刪除的 Scenario 不標；目標已軟刪除（Rule、Clause 本身或所在的資源）、不存在或不是 Rule、Clause（Feature、Contract 不是矩陣
+ *   的列）的不列。
+ * - 依 Scenario 檔案、`demonstrates` 的順序排列；同一個節點有重複的 ID（D255）時，只要有一份沒有刪除的 Rule、Clause 就列一次。
+ * 「經過檢查」不改變測試依據覆蓋算不算通過（11 §6、21 §2）。
+ */
+export type CheckedScenarioCell = Readonly<{ nodeId: string; nodeKind: 'rule' | 'clause'; scenarioId: string; lifecycleId: string }>
+
+export function checkedScenarioCells(index: DerivedIndex): readonly CheckedScenarioCell[] {
+	const cells: CheckedScenarioCell[] = []
+	for (const resource of index.resources) {
+		if (resource.kind !== 'scenario' || resource.deleted) continue
+		const replay = replayIn(index, resource)
+		if (!replay?.checked) continue
+		const targets = Array.isArray(resource.data.demonstrates) ? resource.data.demonstrates : []
+		for (const target of new Set(targets.filter((item): item is string => typeof item === 'string'))) {
+			const node = index.resolve(target).find(item => !item.deleted && (item.kind === 'rule' || item.kind === 'clause'))
+			if (node) cells.push({ nodeId: target, nodeKind: node.kind as 'rule' | 'clause', scenarioId: resource.id, lifecycleId: replay.lifecycleId })
+		}
+	}
+	return cells
+}
 
 /**
  * Lifecycle 的集合（P1-17，`semantic/lifecycles/<id>.json`）：資源本身是節點，目前沒有往外的引用。schema 是寫入時的同一份檢查
