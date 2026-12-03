@@ -369,7 +369,8 @@
       "merge_change_set_retarget": "A merge change set cannot change its target branch. Abandon it and run the branch merge you want instead.",
       "not_long_lived": "Change sets can only target long-lived branches.",
       "backup_unverified": "This merge change set backup has no valid signature of this project, so it cannot be restored as a merge change set. Run the branch merge again instead.",
-      "merge_change_set_mcp": "Merge change set backups are not restored through MCP. Restore it in the Workbench, or with a personal token through the API."
+      "merge_change_set_mcp": "Merge change set backups are not restored through MCP. Restore it in the Workbench, or with a personal token through the API.",
+      "invalid_base": "The base to compare with is not a commit in this project. Give a full commit ID, or leave it out to compare with the target branch."
     },
     "approval": {
       "stale": "The change set changed after you looked at it. Look at the current version and approve again.",
@@ -539,7 +540,8 @@
       "ineffective_rule": "This rule never decides the result under the table's hit policy.",
       "guard_never_occurs": "No combination produces this conditional event.",
       "guard_always_occurs": "Every combination produces this conditional event; the table needs a case where it does not happen.",
-      "lifecycle_missing": "A condition names a Lifecycle or member that does not exist.",
+      "lifecycle_missing": "A condition names a Lifecycle that does not exist.",
+      "member_missing": "A condition names a member the Lifecycle does not have, or names no member of a Lifecycle that has members.",
       "lifecycle_deleted": "A condition names a Lifecycle that has been deleted.",
       "state_missing": "The decision table uses a state the Lifecycle does not have.",
       "check_incomplete": "The decision table has too many combinations to check.",

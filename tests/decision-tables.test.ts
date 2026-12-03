@@ -287,9 +287,10 @@ describe('conditions that name a Lifecycle (11 §2, §8, 21 §2, D110)', () => {
 	})
 
 	it('reports a missing Lifecycle or member as a missing target and skips the analysis; a deleted Lifecycle only warns', async () => {
-		for (const resolve of [NO_LIFECYCLES, stubLifecycles(LIFECYCLE, { other: ['a'] })]) {
+		// Lifecycle 不存在和 member 不存在各有自己的代碼，等級一樣是 missing_target（D110；P1-04 review）。
+		for (const [resolve, code] of [[NO_LIFECYCLES, 'decision_table.lifecycle_missing'], [stubLifecycles(LIFECYCLE, { other: ['a'] }), 'decision_table.member_missing']] as const) {
 			const check = await checkDecisionTable(table, resolve)
-			expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([['missing_target', 'decision_table.lifecycle_missing', '/conditions/1']])
+			expect(check.findings.map(item => [item.level, item.code, item.path])).toEqual([['missing_target', code, '/conditions/1']])
 			expect(check.analysis).toBeUndefined()
 		}
 		const deleted = await checkDecisionTable(table, stubLifecycles(LIFECYCLE, { setup: ['configuring', 'normal', 'renamed', 'gone'] }, true))

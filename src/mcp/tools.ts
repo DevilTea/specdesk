@@ -11,7 +11,7 @@ import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
 import type { SemanticService } from '../server/projects/semantic'
-import { nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -423,6 +423,34 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		readOnly: true,
 		input: z.object({ changeSetId }).strict(),
 		run: async (input, context, services) => services.semantic().validate(context.projectId, input.changeSetId, context.actor),
+	}),
+	tool({
+		name: 'get_changes',
+		title: 'Read the semantic diff of a change set',
+		description: 'Compares the change set\'s content with its base, the target branch commit it is synced to (24 §1 get_changes; base: another full commit ID in this project). One entry per node that differs: a resource, an embedded Rule or Clause (its own node, D247), or an Asset. status is added, removed, deleted, restored, modified or unchanged; affectsReferrers is false only for unchanged, where just notes (notesChanged), the position (movedFrom: the Rule moved from another Feature, ID kept) or the order of Rules or Clauses (reordered) changed, which never affect referrers (D147, D254). A Feature or Contract is modified only when its own fields change, not its Rules or Clauses. Conflicted resources hold the target branch version until resolved, so this change set\'s edits to them are not listed (conflicts). Relation target lists are sets: reordering them is no change. Paged like get_semantic_outline: limit (default 100, at most 500) and cursor (nextCursor of the previous page); total counts all nodes that differ. Each page is computed on the change set\'s current content: if changeSet.headCommit or writeSequence differs between pages, start again from the first page.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...changesQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().changes(context.projectId, id, context.actor, options)
+		},
+	}),
+	tool({
+		name: 'get_impact',
+		title: 'Read who is affected by a change set',
+		description: 'Change impact (21 §5, D147): the nodes that reference what this change set changed (sources, from get_changes with affectsReferrers), through relations and structural references, at node level (D247: changing one Rule affects only who references that Rule; who references the Feature is affected only when the Feature\'s own fields change). Not affected: derivedFrom, topics and sketches, notes-only and order-only changes; governedBy counts both ways. Each affected node has its content category (impact confirmation threads are per category, 27 §3.1), changed (this change set changes it too, D149), deleted, and via (the changed node, relation, file and JSON pointer of each reference). Check before changing upstream: refs lists who references those nodes now, as if they changed (unknownRefs: IDs not in the change set). Give refs or base, not both. affected is paged like get_semantic_outline: limit (default 100, at most 500) and cursor (nextCursor of the previous page), totalAffected counts them all; sources lists at most 500 (totalSources; read them all with get_changes). Each page is computed on the change set\'s current content: if changeSet.headCommit or writeSequence differs between pages, start again from the first page.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...impactQuerySchema.shape }).strict().refine(value => value.refs === undefined || value.base === undefined, { message: 'Give refs or base, not both.' }),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().impact(context.projectId, id, context.actor, options)
+		},
 	}),
 	tool({
 		name: 'write_semantic_nodes',

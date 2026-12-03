@@ -734,7 +734,7 @@ describe('the Lifecycle domain resolver for decision tables (11 §8, 21 §2, D11
 		const nestedId = written.aliases['tmp:n']!
 		const featureId = written.aliases['tmp:f']!
 		const findings = async () => (await readDecisionTableReports(engine, 'feature', featureId))![0]!.findings.map(item => [item.level, item.code])
-		expect(await findings()).toEqual([['missing_target', 'decision_table.lifecycle_missing']])
+		expect(await findings()).toEqual([['missing_target', 'decision_table.member_missing']])
 		expect(await lifecycleDomainResolver(engine)({ lifecycleId: nestedId, member: 'outer.gone' })).toEqual({ status: 'member_missing', deleted: false })
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: nestedId }], expectedRevisions: { [nestedId]: written.resources.find(item => item.id === nestedId)!.revision } })
 		expect(await lifecycleDomainResolver(engine)({ lifecycleId: nestedId, member: 'outer.gone' })).toEqual({ status: 'member_missing', deleted: true })

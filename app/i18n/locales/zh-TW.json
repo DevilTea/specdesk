@@ -369,7 +369,8 @@
       "merge_change_set_retarget": "合併變更集不能改目標分支。請放棄它，再執行你要的分支合併。",
       "not_long_lived": "變更集只能以長期分支為目標。",
       "backup_unverified": "這個合併變更集的備份沒有這個專案驗得過的簽章，不能還原成合併變更集。請重新執行分支合併。",
-      "merge_change_set_mcp": "合併變更集的備份不能透過 MCP 還原。請在 Workbench 還原，或用個人 token 透過 API 還原。"
+      "merge_change_set_mcp": "合併變更集的備份不能透過 MCP 還原。請在 Workbench 還原，或用個人 token 透過 API 還原。",
+      "invalid_base": "比較的基準不是這個專案裡的 commit。請給完整的 commit ID，或不指定，直接和目標分支比較。"
     },
     "approval": {
       "stale": "你看過之後變更集又改了。請看過目前的版本再核准一次。",
@@ -539,7 +540,8 @@
       "ineffective_rule": "在這張表的命中方式下，這條規則從來不會決定結果。",
       "guard_never_occurs": "沒有任何組合會產生這個條件事件。",
       "guard_always_occurs": "每個組合都會產生這個條件事件；表格要有它不發生的情況。",
-      "lifecycle_missing": "條件引用的 Lifecycle 或 member 不存在。",
+      "lifecycle_missing": "條件引用的 Lifecycle 不存在。",
+      "member_missing": "條件引用的 member 不在 Lifecycle 裡，或 Lifecycle 有多個 member、條件卻沒有指定是哪一個。",
       "lifecycle_deleted": "條件引用的 Lifecycle 已經刪除。",
       "state_missing": "決策表用了 Lifecycle 裡沒有的狀態。",
       "check_incomplete": "決策表的組合太多，沒有完成檢查。",

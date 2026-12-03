@@ -10,7 +10,7 @@ import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathRe
 import { validateLifecycleData } from './lifecycle'
 import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import type { SemanticSource } from './nodes'
-import { EMBEDDED_FIELDS, embeddedNodes, LIFECYCLE_RESOURCE_KIND, relationFields, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { EMBEDDED_FIELDS, LIFECYCLE_RESOURCE_KIND, relationFields, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 
 /** Scenario 的 `fixtures` 允許的目標種類：範例資料（P1-08）。 */
 const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_RESOURCE_KIND])
@@ -45,7 +45,9 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 	const diagnostics = validateSemanticData(kind, resource.id, data)
 	const field = EMBEDDED_FIELDS[kind]
 	const list = field && Array.isArray(data[field]) ? data[field] as unknown[] : []
-	const nodes = embeddedNodes(kind, data).filter(node => isUuidV7(node.id)).map(node => ({ id: node.id, kind: node.kind, deleted: node.deleted, pointer: `/${field}/${list.findIndex(item => isRecord(item) && item.id === node.id)}` }))
+	// 每一份各自的位置：繞過服務的檔案裡同一個 ID 出現兩次時（D255），第二份的內容也要讀得到（P1-13 的 diff 以節點內容比對）。
+	const nodeKind = kind === 'feature' ? 'rule' : 'clause'
+	const nodes = list.flatMap((item, position) => isRecord(item) && isUuidV7(item.id) ? [{ id: item.id, kind: nodeKind, deleted: item.deleted === true, pointer: `/${field}/${position}` }] : [])
 	const references: ContributedResource['references'][number][] = []
 	for (const relation of relationFields(kind, data)) {
 		const source = relation.node === '' || !isUuidV7(relation.node) ? resource.id : relation.node

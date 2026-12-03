@@ -286,7 +286,7 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 			resolved = false
 		}
 		else if (result.status === 'member_missing') {
-			add('missing_target', 'decision_table.lifecycle_missing', path, condition.member === undefined
+			add('missing_target', 'decision_table.member_missing', path, condition.member === undefined
 				? `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId} without a member, but that Lifecycle has members; name one (11 §8, D110).`
 				: `The condition ${condition.name} names the member ${condition.member}, which the Lifecycle ${condition.lifecycleId} does not have (D110).`)
 			resolved = false

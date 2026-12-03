@@ -82,6 +82,12 @@ export type ContributedResource = Readonly<{
 /** 讀得懂的一個集合資源（檔案是 JSON 物件、`id` 和檔名相同、刪除標記合法）。 */
 export type IndexedResource = Readonly<{ kind: string; id: string; deleted: boolean; data: JsonObject; file: string }>
 
+/**
+ * 讀得懂、中繼資料合法的一個 Asset（`asset.json` 去掉 `id` 和刪除標記，20 §8）。語意 diff 和 Impact（P1-13）照它判斷 Asset 改了
+ * 沒有：替換內容一定改到 `digest`（D154）。
+ */
+export type IndexedAsset = Readonly<{ id: string; deleted: boolean; data: JsonObject; file: string }>
+
 /** 驗證時交給 contributor 的檢查的東西。 */
 export type ValidationContext = Readonly<{
 	/**
@@ -139,10 +145,12 @@ export class DerivedIndex {
 	readonly bytes: number
 	/** 還沒比對內容的 Asset（只有 `deferAssetContent` 時才有）。 */
 	readonly pendingAssetContent: readonly PendingAssetContent[]
+	/** 讀得懂、中繼資料合法的 Asset，依 ID 查（P1-13 的語意 diff）。 */
+	readonly assets: ReadonlyMap<string, IndexedAsset>
 	private readonly byTarget: ReadonlyMap<string, readonly IndexedReference[]>
 	private readonly bySource: ReadonlyMap<string, readonly IndexedReference[]>
 
-	constructor(input: Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; resources: readonly IndexedResource[]; diagnostics: readonly ValidationDiagnostic[]; config: WorkspaceIndexConfig; bytes?: number; pendingAssetContent?: readonly PendingAssetContent[] }>) {
+	constructor(input: Readonly<{ nodes: readonly IndexedNode[]; references: readonly IndexedReference[]; resources: readonly IndexedResource[]; diagnostics: readonly ValidationDiagnostic[]; config: WorkspaceIndexConfig; bytes?: number; pendingAssetContent?: readonly PendingAssetContent[]; assets?: readonly IndexedAsset[] }>) {
 		const nodes = new Map<string, IndexedNode[]>()
 		for (const node of [...input.nodes].sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.pointer, b.pointer))) {
 			const list = nodes.get(node.id)
@@ -156,6 +164,7 @@ export class DerivedIndex {
 		this.config = input.config
 		this.bytes = input.bytes ?? 0
 		this.pendingAssetContent = Object.freeze([...input.pendingAssetContent ?? []])
+		this.assets = new Map((input.assets ?? []).map(asset => [asset.id, asset]))
 		const group = (key: (reference: IndexedReference) => string) => {
 			const map = new Map<string, IndexedReference[]>()
 			for (const reference of this.references) {
@@ -188,7 +197,7 @@ export class DerivedIndex {
 	withAssetContent(digests: ReadonlyMap<string, AssetDigest>): DerivedIndex {
 		const diagnostics = [...this.diagnostics]
 		for (const pending of this.pendingAssetContent) diagnostics.push(...assetContentDiagnostics(pending, digests.get(pending.file)))
-		return new DerivedIndex({ nodes: [...this.nodes.values()].flat(), references: this.references, resources: this.resources, diagnostics, config: this.config, bytes: this.bytes })
+		return new DerivedIndex({ nodes: [...this.nodes.values()].flat(), references: this.references, resources: this.resources, diagnostics, config: this.config, bytes: this.bytes, assets: [...this.assets.values()] })
 	}
 
 	/** 可以比對的形式（排序過的節點和引用）：同樣的 Workspace 建出同樣的結果。 */
@@ -394,9 +403,10 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 		assetBudget.remaining -= size
 		return true
 	}
-	const pendingAssetContent = await indexAssets(snapshot, nodes, diagnostics, take, takeAsset, maxResource, options)
+	const assets: IndexedAsset[] = []
+	const pendingAssetContent = await indexAssets(snapshot, nodes, diagnostics, take, takeAsset, maxResource, options, assets)
 	if (budget.exceeded) diagnostics.push({ level: 'error', code: 'validation.too_large', path: '/', message: `The Workspace has more than ${config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES} bytes of resource files, so some were not read or checked; the merge is blocked until it is smaller (21 §4).` })
-	return new DerivedIndex({ nodes, references, resources, diagnostics, config, bytes: budget.read, pendingAssetContent })
+	return new DerivedIndex({ nodes, references, resources, diagnostics, config, bytes: budget.read, pendingAssetContent, assets })
 }
 
 /** 每批最多 {@link READ_BATCH_BYTES}（至少一個檔案）。 */
@@ -457,7 +467,7 @@ function assetContentDiagnostics(pending: PendingAssetContent, content: AssetDig
  * Asset 的內容一次交給 `snapshot.digests`）。不是 `<UUIDv7>/asset.json`、`<UUIDv7>/content` 一般檔案的項目不符合版面
  * （`validation.off_layout_file`，21 §4〔推得：D250、22 §3〕）。回傳延後比對的內容（`deferAssetContent` 時）。
  */
-async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], diagnostics: ValidationDiagnostic[], take: (size: number) => boolean, takeAsset: (size: number) => boolean, maxResource: number, options: BuildOptions): Promise<readonly PendingAssetContent[]> {
+async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], diagnostics: ValidationDiagnostic[], take: (size: number) => boolean, takeAsset: (size: number) => boolean, maxResource: number, options: BuildOptions, assets: IndexedAsset[]): Promise<readonly PendingAssetContent[]> {
 	const directories = new Map<string, { metadata?: SnapshotEntry; content?: SnapshotEntry }>()
 	for (const entry of await snapshot.list(ASSET_DIRECTORY)) {
 		const [, id, name, ...rest] = entry.path.split('/')
@@ -503,6 +513,7 @@ async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], di
 			for (const item of metadata.diagnostics) diagnostics.push({ ...item, level: 'error', file, node: id })
 			continue
 		}
+		assets.push(Object.freeze({ id, deleted: decoded.deleted, data: decoded.data, file }))
 		if (state.content === undefined) {
 			fail('asset.content_missing', `Asset ${id} has no ${ASSET_CONTENT_FILENAME} (20 §8).`, contentFile)
 			continue

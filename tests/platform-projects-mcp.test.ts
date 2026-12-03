@@ -21,6 +21,8 @@ import semanticOutlineRoute from '../server/api/projects/[slug]/change-sets/[cha
 import semanticNodeRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/nodes/[nodeId].get'
 import semanticSearchRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/search.get'
 import validationRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/validation.get'
+import changesRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/changes.get'
+import impactRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/impact.get'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
@@ -148,6 +150,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/search', semanticSearchRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/nodes/:nodeId', semanticNodeRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/validation', validationRoute)
+		router.get('/api/projects/:slug/change-sets/:changeSetId/changes', changesRoute)
+		router.get('/api/projects/:slug/change-sets/:changeSetId/impact', impactRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -668,6 +672,55 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const validation = await tool(readerClient, 'validate_change_set', { changeSetId })
 			expect(validation).toMatchObject({ isError: false, body: { mergeBlocked: true, summary: { errors: 1, warnings: 0, advisories: 0 }, diagnostics: [{ level: 'error', code: 'validation.target_missing', target: missing, path: '/demonstrates/0', file: `semantic/scenarios/${dangling.body.aliases['tmp:s']}.json` }] } })
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/validation`, adminHeaders)).body).toEqual(validation.body)
+			await tool(client, 'abandon_change_set', { changeSetId })
+		}
+		finally {
+			await client.close()
+			await readerClient.close()
+		}
+	})
+
+	// P1-13（21 §5、24 §1、D147）：變更集撰寫期間，Agent 透過 MCP、Workbench 透過 HTTP 隨時查語意 diff 和 Impact，是同一份結果；
+	// 所有成員都看得到（D122）。diff 和 Impact 的規則在 impact.test.ts，接線和各種情況在 platform-projects-impact.test.ts。
+	it('serves the semantic diff and the impact of a change set through MCP and the same body over HTTP (P1-13)', async () => {
+		const pm = await member(ready, ['pm'])
+		const writer = await createToken(ready.slug, pm.headers, { permissions: ['semantic.write'] })
+		const reader = await createToken(ready.slug, adminHeaders, { permissions: [] })
+		const client = await connect(ready.slug, writer.secret)
+		const readerClient = await connect(ready.slug, reader.secret)
+		try {
+			expect(await toolNames(readerClient)).toEqual(expect.arrayContaining(['get_changes', 'get_impact']))
+			const changeSetId = (await tool(client, 'open_change_set', { title: 'Impact' })).body.changeSet.id as string
+			const steps = [{ keyword: 'when', text: '送出' }, { keyword: 'then', text: '看到' }]
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單', rules: [{ statement: '標題必填', alias: 'tmp:r' }] } },
+				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '送出', steps, demonstrates: ['tmp:r'] } },
+			] })
+			const [featureId, ruleId, scenarioId] = (['tmp:f', 'tmp:r', 'tmp:s'] as const).map(alias => written.body.aliases[alias] as string)
+
+			const changes = await tool(readerClient, 'get_changes', { changeSetId })
+			expect(changes.isError).toBe(false)
+			expect(changes.body.nodes.map((node: Json) => [node.id, node.status]).sort()).toEqual([[featureId, 'added'], [ruleId, 'added'], [scenarioId, 'added']].sort())
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes`, adminHeaders)).body).toEqual(changes.body)
+			const paged = await tool(readerClient, 'get_changes', { changeSetId, limit: 2 })
+			expect(paged.body).toMatchObject({ total: 3, nodes: [expect.anything(), expect.anything()], nextCursor: expect.any(String) })
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes?limit=2`, adminHeaders)).body).toEqual(paged.body)
+			const rest = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes?limit=2&cursor=${encodeURIComponent(paged.body.nextCursor)}`, adminHeaders)
+			expect(rest.body).toEqual({ ...changes.body, nodes: changes.body.nodes.slice(2) })
+			expect(await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes?limit=0`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+
+			const impact = await tool(readerClient, 'get_impact', { changeSetId })
+			expect(impact).toMatchObject({ isError: false, body: { base: changes.body.base, head: changes.body.head, affected: [{ id: scenarioId, kind: 'scenario', category: 'semantic', changed: true, via: [{ changed: ruleId, relation: 'demonstrates' }] }], unknownRefs: [] } })
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/impact`, adminHeaders)).body).toEqual(impact.body)
+			const refs = await tool(readerClient, 'get_impact', { changeSetId, refs: [featureId, ruleId] })
+			expect(refs.body).toMatchObject({ base: null, affected: [{ id: scenarioId }] })
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/impact?refs=${featureId},${ruleId}`, adminHeaders)).body).toEqual(refs.body)
+
+			// refs 和 base 擇一；base 要是這個專案裡的 commit。
+			expect(await tool(readerClient, 'get_impact', { changeSetId, refs: [ruleId], base: changes.body.base })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/impact?refs=${ruleId}&base=${changes.body.base}`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect(await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes?base=main`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'change_set.invalid_base' } })
+			expect(await tool(readerClient, 'get_changes', { changeSetId, base: 'f'.repeat(40) })).toMatchObject({ isError: true, body: { code: 'change_set.invalid_base' } })
 			await tool(client, 'abandon_change_set', { changeSetId })
 		}
 		finally {
