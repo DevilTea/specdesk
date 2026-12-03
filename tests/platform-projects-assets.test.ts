@@ -339,7 +339,7 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 		// 已軟刪除的不在清單裡（已經處理過了）。
 		await h.assets.remove(h.projectId, opened.id, b.id, { expectedRevision: b.revision }, h.admin)
 		expect(await h.assets.list(h.projectId, opened.id, h.admin, { unreferenced: true })).toEqual([])
-		// 產品目前沒有任何能引用 Asset 的資源：預設的來源是空的，每個 Asset 都算沒有引用。
+		// 產品預設的來源是主題的參考資料（P1-09，`platform-projects-topics.test.ts`）：這裡沒有主題，每個 Asset 都算沒有引用。
 		const plain = createAssetService({ changeSets: () => h.service, maxBytes: () => 1024 })
 		expect((await plain.list(h.projectId, opened.id, h.admin, { unreferenced: true })).map(item => item.id)).toEqual([a.id])
 	}, GIT_HEAVY_MS)

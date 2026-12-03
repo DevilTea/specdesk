@@ -3,6 +3,7 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
 import { validateAnchorsField, validateGuardAnchors, type Anchor } from './anchors'
 import { validateDecisionTableField, type DecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
+import { textRefIssues } from './text-refs'
 
 /**
  * 語意節點的內容格式和寫入時的檢查（P1-01；11 §2–§4，D59、D66、D69、D84、D153、D165、D250）。
@@ -34,6 +35,8 @@ import { validateEventPathField, type EventPath } from './event-path'
  * - Scenario 選填的 `fixtures`（P1-08）：引用的範例資料（11 §2 的表格、D91），內部 ID 的列表，是結構性引用，不是關係（21 §2）。
  *   格式和關係目標相同（UUIDv7、不重複、有寫就至少一個），順序照寫入的保留。目標不存在、已軟刪除、不是範例資料都牽涉其他資源，
  *   照 D110 只產生診斷（`validate`），寫入時不檢查。
+ * - Rule、Clause 的 `statement` 裡的 `{{ref:<內部 ID>}}`（P1-05，21 §2）：寫法和解析在 `text-refs.ts`。標記本身寫錯（中間不是
+ *   UUIDv7、沒有收尾）寫入時拒絕（`semantic.invalid_text_ref`）；目標不存在、已軟刪除、種類不對牽涉其他資源，照 D110 只產生診斷。
  *
  * **寫入時就拒絕**（11 §2、D250：資源本身看得出來、和其他資源無關的錯誤）：上面的格式錯誤、步驟順序不是
  * `Given* → When+ → Then+`、同一個關係重複同一個目標，以及關係的目標存在但種類不在允許範圍內（{@link checkRelationKinds}）。
@@ -72,17 +75,40 @@ export type StepKeyword = typeof STEP_KEYWORDS[number]
 
 export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
 
-export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string }>
+export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
 export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
-export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string }>
+export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string; derivedFrom?: readonly string[] }>
 export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
-export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string }>
-export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; fixtures?: readonly string[] }>
+export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string; derivedFrom?: readonly string[] }>
+export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
 
 export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; contract: ContractData; scenario: ScenarioData }>
 
 /** 三種關係（11 §2、21 §3）。 */
-export type SemanticRelation = 'motivates' | 'demonstrates' | 'constrains'
+export type SemanticRelation = 'motivates' | 'demonstrates' | 'constrains' | 'derivedFrom'
+
+/**
+ * `derivedFrom`（P1-09；21 §3、D63）：語意節點的來源。Story、Feature、Contract、Scenario 這四種資源和 Lifecycle 都可以帶（21 §3「資源 → 主題、
+ * 草圖、View」，存在來源資源上；11 §7.3〔推得：D250〕；Rule、Clause 是內嵌節點，不是資源）。Lifecycle 的格式在 `lifecycle.ts`。內部 ID 的列表，格式和其他關係相同（UUIDv7、不重複、有寫就
+ * 至少一個），選填。目標種類目前只有主題（`topic`）：草圖和 View 在之後的階段，加上時在 {@link DERIVED_FROM_TARGET_KINDS} 補上。
+ * 目標存在但不是主題時寫入拒絕（11 §2、D250）；不存在、已軟刪除只產生診斷（D110）。Impact 不沿 `derivedFrom` 擴散（D147，
+ * `src/product/workspace-impact.ts`）。
+ */
+export const DERIVED_FROM_FIELD = 'derivedFrom'
+export const DERIVED_FROM_TARGET_KINDS: readonly string[] = Object.freeze(['topic'])
+
+/** `derivedFrom` 欄位的格式（選填；Lifecycle 的外殼也用，11 §7.3〔推得：D250〕）。 */
+export function validateDerivedFromField(data: Record<string, unknown>): readonly Diagnostic[] {
+	const issues = new Issues()
+	targets(issues, data, '', DERIVED_FROM_FIELD, false)
+	return issues.list
+}
+
+/** 一份內容裡 `derivedFrom` 的目標（照寫入的順序；不是字串的項目略過）。 */
+export function derivedFromRefs(data: Readonly<Record<string, unknown>>): readonly string[] {
+	const list = data[DERIVED_FROM_FIELD]
+	return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
+}
 
 /**
  * 每個關係欄位允許的目標種類（11 §2、21 §3，沿用 spec-tool）：`motivates` Story → Feature；`demonstrates` Scenario → Rule、
@@ -111,7 +137,7 @@ export const MAX_EMBEDDED_NODES = 1000
  * 一個節點內容裡的一組關係目標：JSON pointer、關係、允許的目標種類和目標 ID。`node` 是這組關係所屬的節點（資源本身是
  * `''`，Clause 是它的 ID），用來和改寫前的版本對照。
  */
-export type RelationField = Readonly<{ path: string; node: string; relation: SemanticRelation; allowed: readonly SemanticNodeKind[]; targets: readonly string[] }>
+export type RelationField = Readonly<{ path: string; node: string; relation: SemanticRelation; allowed: readonly string[]; targets: readonly string[] }>
 
 /**
  * 內容檢查不通過：寫入時拒絕（11 §2、D250），`diagnostics` 列出每一個問題。儲存引擎的內容檢查（`collections.ts`）丟出的錯誤
@@ -150,12 +176,12 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 	}
 	switch (kind) {
 		case 'story':
-			fields(issues, data, '', ['title', 'actor', 'goal', 'value', 'motivates', 'notes'])
+			fields(issues, data, '', ['title', 'actor', 'goal', 'value', 'motivates', 'notes', DERIVED_FROM_FIELD])
 			for (const field of ['title', 'actor', 'goal', 'value']) text(issues, data, '', field)
 			targets(issues, data, '', 'motivates', true)
 			break
 		case 'feature':
-			fields(issues, data, '', ['title', 'summary', 'rules', 'notes'])
+			fields(issues, data, '', ['title', 'summary', 'rules', 'notes', DERIVED_FROM_FIELD])
 			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
 			embedded(issues, data, id, 'rules', (item, path) => {
@@ -170,7 +196,7 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			})
 			break
 		case 'contract':
-			fields(issues, data, '', ['title', 'summary', 'constrains', 'clauses', 'notes'])
+			fields(issues, data, '', ['title', 'summary', 'constrains', 'clauses', 'notes', DERIVED_FROM_FIELD])
 			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
 			targets(issues, data, '', 'constrains', true)
@@ -185,7 +211,7 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			})
 			break
 		case 'scenario':
-			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'eventPath', 'notes', SCENARIO_FIXTURES_FIELD])
+			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'eventPath', 'notes', SCENARIO_FIXTURES_FIELD, DERIVED_FROM_FIELD])
 			text(issues, data, '', 'title', true)
 			steps(issues, data)
 			targets(issues, data, '', 'demonstrates', true)
@@ -193,12 +219,23 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, FIXTURE_REFERENCES)
 			break
 	}
+	targets(issues, data, '', DERIVED_FROM_FIELD, false)
+	// Rule、Clause 的 statement 裡的 `{{ref:<內部 ID>}}`（P1-05，`text-refs.ts`）：標記本身寫錯時寫入拒絕（11 §2）。
+	statementRefs(issues, kind, data)
 	notes(issues, data, '')
 	return issues.list
 }
 
 /** 一份（已經通過 {@link validateSemanticData} 的）節點內容裡的所有關係目標。 */
 export function relationFields(kind: SemanticResourceKind, data: JsonObject): readonly RelationField[] {
+	const own = kindRelationFields(kind, data)
+	// 四種資源都可以帶 `derivedFrom`（P1-09）：資源本身的關係，所以 `node` 是 `''`。
+	if (!Object.hasOwn(data, DERIVED_FROM_FIELD)) return own
+	const targets = Array.isArray(data[DERIVED_FROM_FIELD]) ? (data[DERIVED_FROM_FIELD] as unknown[]).filter((item): item is string => typeof item === 'string') : []
+	return [...own, { path: `/${DERIVED_FROM_FIELD}`, node: '', relation: DERIVED_FROM_FIELD, allowed: DERIVED_FROM_TARGET_KINDS, targets }]
+}
+
+function kindRelationFields(kind: SemanticResourceKind, data: JsonObject): readonly RelationField[] {
 	const list = (value: unknown): readonly string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 	switch (kind) {
 		case 'story':
@@ -263,7 +300,7 @@ export async function checkRelationKinds(kind: SemanticResourceKind, data: JsonO
 			if (kept?.has(target)) continue
 			const targetKind = await resolve(target)
 			if (targetKind !== undefined && !(field.allowed as readonly string[]).includes(targetKind))
-				issues.add('semantic.relation_target_kind', jsonPointer(field.path, index), `${field.relation} from a ${kind === 'contract' && field.path !== '/constrains' ? 'clause' : kind} cannot target a ${targetKind} (${target}); it targets ${field.allowed.join(', ')} (11 §2).`)
+				issues.add('semantic.relation_target_kind', jsonPointer(field.path, index), `${field.relation} from a ${field.node !== '' ? 'clause' : kind} cannot target a ${targetKind} (${target}); it targets ${field.allowed.join(', ')} (11 §2).`)
 		}
 	}
 	return issues.list
@@ -365,6 +402,16 @@ function embedded(issues: Issues, value: Record<string, unknown>, ownerId: strin
 		if (Object.hasOwn(item, 'deleted') && item.deleted !== true)
 			issues.add('semantic.invalid_value', jsonPointer(path, 'deleted'), 'deleted is stored only as true (D252); leave it out for a live node.')
 		check(item, path)
+	}
+}
+
+/** Rule、Clause 的 statement 裡不合法的 `{{ref:…}}`（`text-refs.ts`）。內嵌節點的列表本身不合法時由 {@link embedded} 報出，這裡只看讀得到的 statement。 */
+function statementRefs(issues: Issues, kind: SemanticResourceKind, data: Record<string, unknown>): void {
+	const field = EMBEDDED_FIELDS[kind]
+	const list = field === undefined ? undefined : data[field]
+	if (!Array.isArray(list) || list.length > MAX_EMBEDDED_NODES) return
+	for (const [index, item] of list.entries()) {
+		if (isRecord(item) && typeof item.statement === 'string') issues.list.push(...textRefIssues(item.statement, jsonPointer(jsonPointer(`/${field}`, index), 'statement')))
 	}
 }
 

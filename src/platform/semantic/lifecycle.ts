@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { SemanticValidationError } from './schema'
+import { DERIVED_FROM_FIELD, SemanticValidationError, validateDerivedFromField } from './schema'
 
 /**
  * Lifecycle 資源的格式和寫入時的內容檢查（P1-17；11 §7.1–§7.2，D231、D232、D234、D241、D243、D250）。merifold 的檢查（`define()`、
@@ -80,6 +80,8 @@ export type LifecycleData = Readonly<{
 	states?: Readonly<Record<string, LifecycleStateEntry>>
 	fold?: LifecycleFold
 	notes?: string
+	/** 來源主題（P1-09，11 §7.3〔推得：D250〕）。 */
+	derivedFrom?: readonly string[]
 }>
 
 /** 合成的 `states` key 裡 member 和狀態之間的分隔（11 §7.2）。 */
@@ -182,7 +184,9 @@ export function validateLifecycleData(data: unknown): readonly Diagnostic[] {
 		issues.add('semantic.invalid_value', '', 'A Lifecycle is a JSON object.')
 		return issues.list
 	}
-	fields(issues, data, '', ['subject', 'model', 'events', 'states', 'fold', 'notes'])
+	fields(issues, data, '', ['subject', 'model', 'events', 'states', 'fold', 'notes', DERIVED_FROM_FIELD])
+	// 外殼選填的 `derivedFrom`：來源主題（P1-09；11 §7.3、21 §3〔推得：D250〕），格式和語意節點的相同；目標的種類在寫入時檢查（`collections.ts`）。
+	issues.list.push(...validateDerivedFromField(data))
 	if (data.subject === undefined) issues.add('semantic.required', '/subject', 'subject is required: { title, summary } of the subject this Lifecycle describes (11 §7.2).')
 	else if (!isRecord(data.subject)) issues.add('semantic.invalid_value', '/subject', 'subject is an object { title, summary }.')
 	else {

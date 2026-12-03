@@ -1,6 +1,7 @@
 import type { ResourceCollectionDefinition } from '../persistence/file-native'
 import { FIXTURE_COLLECTION } from '../platform/fixtures/fixture'
 import { LIFECYCLE_COLLECTION, SEMANTIC_COLLECTIONS } from '../platform/semantic/collections'
+import { TOPIC_COLLECTION } from '../platform/topics/topic'
 
 /**
  * 產品的儲存引擎登記的集合資源（20 §2）。專案的每個 worktree 開引擎時都登記同一份（`src/server/projects/context.ts`），
@@ -10,9 +11,11 @@ import { LIFECYCLE_COLLECTION, SEMANTIC_COLLECTIONS } from '../platform/semantic
  * - 語意節點（P1-01）：`semantic/stories`、`features`、`contracts`、`scenarios`，分類 `semantic`。
  * - Lifecycle（P1-17）：`semantic/lifecycles`，分類 `semantic`（D243）。
  * - 範例資料（P1-08）：`fixtures`，分類 `fixture`（20 §2、22 §1.1、D91）。
+ * - 主題（P1-09）：`topics`，分類 `topic`（20 §2、22 §1.1、D64）。
  */
 export const PRODUCT_RESOURCE_COLLECTIONS: readonly ResourceCollectionDefinition[] = Object.freeze([
 	...SEMANTIC_COLLECTIONS,
 	LIFECYCLE_COLLECTION,
 	FIXTURE_COLLECTION,
+	TOPIC_COLLECTION,
 ])

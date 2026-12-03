@@ -8,6 +8,7 @@ import type { OptionalModule } from '../platform/workspace/settings'
 import { BODY_DRAIN_BYTES, BODY_DRAIN_MS, readCappedBody } from './capped-body'
 import { createFixtureService } from './projects/fixtures'
 import { createSemanticService } from './projects/semantic'
+import { createTopicService } from './projects/topics'
 import { onServerRuntimeClose, peekServerRuntime, type ServerRuntime } from './runtime'
 
 /**
@@ -39,6 +40,7 @@ function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 	if (!handler) {
 		const semantic = createSemanticService({ changeSets: () => runtime.changeSets })
 		const fixtures = createFixtureService({ changeSets: () => runtime.changeSets })
+		const topics = createTopicService({ changeSets: () => runtime.changeSets })
 		const services: McpServices = {
 			projects: runtime.projectService,
 			tokens: runtime.tokens,
@@ -47,6 +49,7 @@ function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 			assets: () => runtime.assets,
 			semantic: () => semantic,
 			fixtures: () => fixtures,
+			topics: () => topics,
 		}
 		const created = createSpecdeskMcpHttpHandler(services)
 		handler = created

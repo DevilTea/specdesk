@@ -88,6 +88,12 @@ describe('the MCP tool catalog (P0-17)', () => {
 			expect(toolListed(byName(name), context({ permissions: ['semantic.write', 'api.write'] })), name).toBe(false)
 		}
 		for (const name of ['list_fixtures', 'get_fixture']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
+		// 主題（P1-09）：24 §1 自己的一組寫入工具，只列給有 `topic.write` 的 token。
+		for (const name of ['create_topic', 'update_topic', 'delete_topic', 'restore_topic']) {
+			expect(toolListed(byName(name), context({ permissions: ['topic.write'] })), name).toBe(true)
+			expect(toolListed(byName(name), context({ permissions: ['semantic.write', 'fixture.write'] })), name).toBe(false)
+		}
+		for (const name of ['list_topics', 'get_topic']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 衍生的 Scenario（P1-22，24 §1）：只讀、不寫入，所有成員都能用。
 		for (const name of ['get_derived_scenarios', 'replay_event_path']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
