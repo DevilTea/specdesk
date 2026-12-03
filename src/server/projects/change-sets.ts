@@ -58,7 +58,7 @@ import {
 } from '../../platform/git/change-sets'
 import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeBases, planResourceMerge, withWholeAssets } from '../../platform/git/branch-merge'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
-import { buildDerivedIndex, type DerivedIndex, type WorkspaceIndexConfig } from '../../platform/derived-index/index'
+import { buildDerivedIndex, MAX_ASSET_CONTENT_BYTES, type DerivedIndex, type WorkspaceIndexConfig } from '../../platform/derived-index/index'
 import { engineSnapshot, hashWorktreeFiles } from '../../platform/derived-index/snapshot'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
@@ -314,7 +314,7 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 			})
 			if (index.pendingAssetContent.length === 0) return index
 			const matches = (digests: ReadonlyMap<string, Readonly<{ size: number; digest: string }>>, item: Readonly<{ file: string; size: number; digest: string }>) => digests.get(item.file)?.size === item.size && digests.get(item.file)?.digest === item.digest
-			const outside = await hashWorktreeFiles(engine.root, index.pendingAssetContent.map(item => item.file))
+			const outside = await hashWorktreeFiles(engine.root, index.pendingAssetContent.map(item => item.file), MAX_ASSET_CONTENT_BYTES)
 			if (index.pendingAssetContent.every(item => matches(outside, item))) return index.withAssetContent(outside)
 			return engine.withReadLock(async () => {
 				await engine.assertWritableUnlocked()
@@ -322,7 +322,7 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 				// 鎖外面算出來、和現在記下的一致的照用；其他的在鎖裡重算。
 				const digests = new Map([...outside].filter(([file]) => fresh.pendingAssetContent.some(item => item.file === file && matches(outside, item))))
 				const recheck = fresh.pendingAssetContent.filter(item => !digests.has(item.file)).map(item => item.file)
-				for (const [file, value] of await engineSnapshot(engine).digests(recheck)) digests.set(file, value)
+				for (const [file, value] of await engineSnapshot(engine).digests(recheck, MAX_ASSET_CONTENT_BYTES)) digests.set(file, value)
 				return fresh.withAssetContent(digests)
 			})
 		},

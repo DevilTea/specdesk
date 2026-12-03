@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import type { ResourceRevision, RevisionedResourceRead, RevisionConflict } from '../application/dto/revisions'
 import type { MutableResourceRepository } from '../application/ports/resources'
 import { generateUuidV7, isUuidV7 } from '../domain/uuid-v7'
-import { isFullUuid, isJsonObject, isJsonValue, isRecord, jsonNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../domain/validation'
+import { isFullUuid, isJsonObject, isJsonValue, isRecord, jsonNestingExceeds, jsonValueNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../domain/validation'
 import { validateWorkspaceManifest, type WorkspaceManifest } from '../domain/workspace/schema'
 import { ASSET_DIRECTORY, ASSET_RESOURCE_KIND, AssetStore, classifyAssetPath, isAssetContentPath } from './assets'
 import { PersistenceError } from './errors'
@@ -1291,6 +1291,8 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	}
 
 	private encode(id: string, data: unknown, deleted: boolean, path: string): Buffer {
+		// 先擋巢狀太深的內容（`isJsonObject` 是遞迴的）。
+		assertNesting(data, path)
 		if (!isJsonObject(data))
 			throw new PersistenceError('persistence.invalid_resource', `Resource data for ${path} must be a JSON object.`)
 		for (const field of RESERVED_RESOURCE_FIELDS) {
@@ -1443,7 +1445,19 @@ export function revisionForBytes(bytes: Uint8Array): ResourceRevision {
  * 資源檔案的位元組（D59）：pretty-printed JSON，縮排兩個空白，物件成員依 key 的 UTF-16 code unit
  * 排序，最後一個換行。陣列保留順序。
  */
+/**
+ * 寫得出來就要讀得回去：讀取時拒絕巢狀超過 `MAX_JSON_DEPTH` 的檔案（P1-04），寫入時先擋下（`persistence.json_too_deep`），也避免
+ * 之後的遞迴檢查用完堆疊。
+ */
+function assertNesting(value: unknown, label: string): void {
+	if (jsonValueNestingExceeds(value))
+		throw new PersistenceError('persistence.invalid_resource', `The ${label} nests deeper than ${MAX_JSON_DEPTH} levels.`, {
+			diagnostics: [{ code: 'persistence.json_too_deep', path: '/', message: `JSON nests deeper than ${MAX_JSON_DEPTH} levels.` }],
+		})
+}
+
 export function resourceJsonBytes(value: unknown, label = 'value'): Buffer {
+	assertNesting(value, label)
 	if (!isJsonValue(value))
 		throw new PersistenceError('persistence.invalid_resource', `The ${label} is not a JSON-compatible value.`)
 	return Buffer.from(`${prettyStableStringify(value, '')}\n`, 'utf8')

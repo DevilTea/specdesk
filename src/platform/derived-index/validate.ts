@@ -94,7 +94,8 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
  * - 內嵌節點（`validation.embedded_node_vanished`）：仍是 Rule 或 Clause（兩者互轉可以）、搬到另一個檔案的都算存在；變成其他種類
  *   的節點算不見（11 §2
  *   〔推得：D252、D255〕：兩個變更集各拿掉重複的一份，合起來讓 ID 完全消失）。
- * - 資源檔（`validation.resource_vanished`）：集合資源和 Asset 整個不見（例如繞過服務直接刪檔），21 §4〔推得：D58、D252〕。
+ * - 資源檔（`validation.resource_vanished`）：集合資源和 Asset 整個不見（例如繞過服務直接刪檔），或同一個 ID 換成另一種資源
+ *   （例如 Story 檔刪掉、同 ID 的 Feature 檔出現），21 §4〔推得：D58、D252〕。
  *   讀不懂的檔案照樣算存在（由 `validation.unreadable_resource` 報）。
  */
 export function vanishedNodes(base: DerivedIndex, result: DerivedIndex): readonly ValidationDiagnostic[] {
@@ -102,11 +103,14 @@ export function vanishedNodes(base: DerivedIndex, result: DerivedIndex): readonl
 	for (const [id, nodes] of base.nodes) {
 		const node = nodes.find(item => !item.embedded) ?? nodes[0]!
 		// 內嵌節點要仍然是內嵌節點（Rule 或 Clause，互轉可以）；資源要仍然有它的檔案。變成別種節點算不見（21 §4〔推得：D58、D252〕）。
-		if (result.resolve(id).some(item => item.embedded === node.embedded)) continue
+		// 資源還要是同一個種類：ID 由工具配發、種類不會變（21 §4〔推得：D58、D252、D134〕）。
+		if (result.resolve(id).some(item => node.embedded ? item.embedded : !item.embedded && item.kind === node.kind)) continue
 		if (node.embedded)
 			found.push({ level: 'error', code: 'validation.embedded_node_vanished', path: `${node.pointer}/id`, file: node.file, node: id, message: `The ${node.kind} ${id} is on the target branch (${node.file}) but not in the result of the merge; a Rule or Clause is soft-deleted, not removed, unless another copy of it remains (11 §2, D252, D255).` })
 		else
-			found.push({ level: 'error', code: 'validation.resource_vanished', path: '/', file: node.file, node: id, message: `The ${node.kind} ${id} is on the target branch (${node.file}) but its file is gone from the result of the merge; resources are soft-deleted, not removed (21 §4, D58).` })
+			found.push({ level: 'error', code: 'validation.resource_vanished', path: '/', file: node.file, node: id, message: result.resolve(id).some(item => !item.embedded)
+				? `The ${node.kind} ${id} is on the target branch (${node.file}) but in the result of the merge that ID is a ${result.resolve(id).filter(item => !item.embedded).map(item => item.kind).join(' and ')}; an ID keeps its kind, so the ${node.kind} is gone (21 §4, D134).`
+				: `The ${node.kind} ${id} is on the target branch (${node.file}) but its file is gone from the result of the merge; resources are soft-deleted, not removed (21 §4, D58).` })
 	}
 	return sortDiagnostics(found)
 }

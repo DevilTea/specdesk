@@ -12,8 +12,11 @@ import type { GitSession } from '../git/isolated-git'
  * 項目和位元組，所以同樣的內容建出同樣的索引（測試比對）：
  *
  * - 一般檔案帶大小，索引照大小決定讀不讀（超過上限的不讀，21 §4〔推得：D250、22 §3〕）。
- * - 不是一般檔案的項目（符號連結、Git 的 gitlink）照樣列出，`regular: false`。worktree 裡的 gitlink 是空資料夾，所以空資料夾也列成
- *   一個不是一般檔案的項目；Git 不記空資料夾，兩邊一致。
+ * - 不是一般檔案的項目（符號連結、Git 的 gitlink）照樣列出，`regular: false`。worktree 裡的空資料夾不列：Git 不記空資料夾（例如
+ *   建立 Asset 失敗留下的 `assets/<id>/`），列出來會讓 worktree 上的驗證永遠擋住；gitlink 在 worktree 裡也是空資料夾，由 merge 時
+ *   讀 Git 物件的驗證抓到。
+ * - `stamp` 是內容的戳記：Git 是 blob OID，worktree 是大小、修改時間和 inode。戳記相同就是同一份內容，可以重用解析的結果
+ *   （`focused.ts`）。
  * - 要列的資料夾本身不是資料夾（例如 `semantic` 是一個檔案）時，列出它自己。
  *
  * 路徑一律是 Workspace 裡的相對路徑（`semantic/features/<id>.json`、`assets/<id>/content`）。
@@ -23,6 +26,8 @@ export type SnapshotEntry = Readonly<{
 	regular: boolean
 	/** 一般檔案的位元組數。 */
 	size?: number
+	/** 一般檔案內容的戳記（見上方說明）。 */
+	stamp?: string
 }>
 
 export type AssetDigest = Readonly<{ size: number; digest: string }>
@@ -32,8 +37,11 @@ export type WorkspaceSnapshot = Readonly<{
 	list(directory: string): Promise<readonly SnapshotEntry[]>
 	/** 一組一般檔案的位元組；讀不到的（不存在、路徑不安全）不在結果裡。Git 讀不到物件時丟出 {@link SnapshotReadError}。 */
 	read(paths: readonly string[]): Promise<ReadonlyMap<string, Uint8Array>>
-	/** 一組一般檔案的大小和 `sha256:<hex>`（Asset 的內容，20 §8）；讀不到的不在結果裡。不一次把所有內容留在記憶體裡。 */
-	digests(paths: readonly string[]): Promise<ReadonlyMap<string, AssetDigest>>
+	/**
+	 * 一組一般檔案的大小和 `sha256:<hex>`（Asset 的內容，20 §8）；讀不到的不在結果裡。不一次把所有內容留在記憶體裡；大於 `maxBytes`
+	 * 的檔案不讀，回傳它的大小和空的 digest（一定比對不上）。
+	 */
+	digests(paths: readonly string[], maxBytes: number): Promise<ReadonlyMap<string, AssetDigest>>
 	/**
 	 * 內容的識別：同一個識別一定是同樣的內容（Git 的 Workspace tree OID），索引可以照它快取；worktree 會變，沒有識別。
 	 */
@@ -81,12 +89,12 @@ export function engineSnapshot(engine: FileNativePersistence): WorkspaceSnapshot
 		for (const entry of entries) {
 			const path = `${directory}/${entry.name}`
 			if (entry.isDirectory()) {
-				// 空資料夾（例如沒有 checkout 的 gitlink）列成一個不是一般檔案的項目，和 Git 的 gitlink 一致。
-				if (!await walk(path, into)) into.push({ path, regular: false })
+				// 空資料夾不列（Git 不記空資料夾）。
+				await walk(path, into)
 			}
 			else if (entry.isFile()) {
-				const size = (await lstat(join(engine.root, path))).size
-				into.push({ path, regular: true, size })
+				const stat = await lstat(join(engine.root, path), { bigint: true })
+				into.push({ path, regular: true, size: Number(stat.size), stamp: `${stat.size}:${stat.mtimeNs}:${stat.ino}` })
 			}
 			else into.push({ path, regular: false })
 		}
@@ -113,9 +121,15 @@ export function engineSnapshot(engine: FileNativePersistence): WorkspaceSnapshot
 			}
 			return result
 		},
-		async digests(paths: readonly string[]) {
+		async digests(paths: readonly string[], maxBytes: number) {
 			const result = new Map<string, AssetDigest>()
 			for (const path of paths) {
+				const size = await regularFileSize(join(engine.root, path))
+				if (size === undefined) continue
+				if (size > maxBytes) {
+					result.set(path, { size, digest: '' })
+					continue
+				}
 				const bytes = await readOne(path)
 				if (bytes) result.set(path, { size: bytes.length, digest: sha256Digest(bytes) })
 			}
@@ -129,12 +143,17 @@ export function engineSnapshot(engine: FileNativePersistence): WorkspaceSnapshot
  * `derivedIndex`）。只讀一般檔案（`lstat`，不跟隨符號連結）；讀不到的不在結果裡。呼叫端對比對不上的再在鎖裡確認一次（期間可能
  * 有寫入替換了 Asset）。
  */
-export async function hashWorktreeFiles(root: string, paths: readonly string[]): Promise<ReadonlyMap<string, AssetDigest>> {
+export async function hashWorktreeFiles(root: string, paths: readonly string[], maxBytes: number): Promise<ReadonlyMap<string, AssetDigest>> {
 	const result = new Map<string, AssetDigest>()
 	for (const path of paths) {
 		const absolute = join(root, path)
 		try {
-			if (!(await lstat(absolute)).isFile()) continue
+			const size = await regularFileSize(absolute)
+			if (size === undefined) continue
+			if (size > maxBytes) {
+				result.set(path, { size, digest: '' })
+				continue
+			}
 			const bytes = await readFile(absolute)
 			result.set(path, { size: bytes.length, digest: sha256Digest(bytes) })
 		}
@@ -144,6 +163,18 @@ export async function hashWorktreeFiles(root: string, paths: readonly string[]):
 		}
 	}
 	return result
+}
+
+/** 一般檔案的大小（`lstat`，不跟隨符號連結）；不存在或不是一般檔案時是 `undefined`。 */
+async function regularFileSize(absolute: string): Promise<number | undefined> {
+	try {
+		const stat = await lstat(absolute)
+		return stat.isFile() ? stat.size : undefined
+	}
+	catch (error) {
+		if (errorCode(error) === 'ENOENT' || errorCode(error) === 'ENOTDIR') return undefined
+		throw error
+	}
 }
 
 /** 一次 `cat-file --batch` 最多讀幾個位元組（session 的輸出上限是 64 MiB）。 */
@@ -234,7 +265,7 @@ export async function gitTreeSnapshot(session: GitSession, cwd: string, input: R
 			const within = `${directory}/`
 			return sorted.filter(path => path === directory || path.startsWith(within)).map((path) => {
 				const entry = tree.get(path)!
-				return isRegular(entry) ? { path, regular: true, size: entry.size } : { path, regular: false }
+				return isRegular(entry) ? { path, regular: true, size: entry.size, stamp: entry.oid } : { path, regular: false }
 			})
 		},
 		async read(paths: readonly string[]) {
@@ -248,8 +279,10 @@ export async function gitTreeSnapshot(session: GitSession, cwd: string, input: R
 			}
 			return result
 		},
-		async digests(paths: readonly string[]) {
-			const wanted = regularEntries(paths)
+		async digests(paths: readonly string[], maxBytes: number) {
+			const result = new Map<string, AssetDigest>()
+			for (const item of regularEntries(paths)) if (item.size > maxBytes) result.set(item.path, { size: item.size, digest: '' })
+			const wanted = regularEntries(paths).filter(item => item.size <= maxBytes)
 			// 這一次要用的先記在這裡：快取滿了也不會在同一次驗證裡被擠掉、重算。
 			const found = new Map<string, AssetDigest>()
 			for (const item of wanted) {
@@ -261,7 +294,6 @@ export async function gitTreeSnapshot(session: GitSession, cwd: string, input: R
 				found.set(oid, value)
 				rememberDigest(oid, value)
 			})
-			const result = new Map<string, AssetDigest>()
 			for (const item of wanted) {
 				const value = found.get(item.oid)
 				if (value) result.set(item.path, value)

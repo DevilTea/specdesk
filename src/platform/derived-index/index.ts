@@ -115,7 +115,7 @@ export type WorkspaceIndexConfig = Readonly<{
 	context?: ValidationContext
 	layoutRoots?: readonly string[]
 	/** 上限（預設 {@link MAX_RESOURCE_BYTES}、{@link MAX_SNAPSHOT_JSON_BYTES}）；只給測試調小。 */
-	limits?: Readonly<{ resourceBytes?: number; snapshotBytes?: number }>
+	limits?: Readonly<{ resourceBytes?: number; snapshotBytes?: number; assetBytes?: number }>
 }>
 
 function compareCodeUnits(a: string, b: string): number {
@@ -206,12 +206,20 @@ function unreadable(file: string, reason: string): ValidationDiagnostic {
  *
  * - 一個集合資源或 `asset.json` 最多 {@link MAX_RESOURCE_BYTES}：服務寫出的最大的檔案是 1,000 條 Rule、每條帶決策表的 Feature，
  *   遠小於這個數字。
- * - 一次建索引最多讀 {@link MAX_SNAPSHOT_JSON_BYTES} 的 JSON：超過時其餘的檔案不讀，報一筆 `validation.too_large`（fail closed）。
+ * - 一次建索引最多讀 {@link MAX_SNAPSHOT_JSON_BYTES} 的 JSON、{@link MAX_SNAPSHOT_ASSET_BYTES} 的 Asset 內容：超過時其餘的不讀，報一筆
+ *   `validation.too_large`（fail closed）。
  * - 巢狀深度上限是 `MAX_JSON_DEPTH`（`src/domain/validation.ts`），解析之前先掃過文字。
  * - 每批最多讀 {@link READ_BATCH_BYTES}，解析完就丟掉位元組。
  */
 export const MAX_RESOURCE_BYTES = 4 * 1024 * 1024
 export const MAX_SNAPSHOT_JSON_BYTES = 256 * 1024 * 1024
+/**
+ * Asset 內容的上限：大於它的內容不讀（比對結果一定是不一致）。平台設定的單一 Asset 上限最多是 `ASSET_MAX_BYTES_CEILING`
+ * （`src/platform/config.ts`，約 3 MiB），服務寫不出更大的 Asset（測試確認這個數字不小於它）。
+ */
+export const MAX_ASSET_CONTENT_BYTES = 4 * 1024 * 1024
+/** 一次驗證最多讀多少 Asset 內容來算 digest；超過時報 `validation.too_large`（fail closed）。 */
+export const MAX_SNAPSHOT_ASSET_BYTES = 2 * 1024 * 1024 * 1024
 const READ_BATCH_BYTES = 16 * 1024 * 1024
 
 /** 解析一個集合資源的檔案（和儲存引擎讀資源相同的規則，`file-native.ts` 的 `decode`）；讀不懂時回傳原因。 */
@@ -377,7 +385,16 @@ async function buildUncached(snapshot: WorkspaceSnapshot, config: WorkspaceIndex
 	}
 
 	await checkLayout(snapshot, config, diagnostics)
-	const pendingAssetContent = await indexAssets(snapshot, nodes, diagnostics, take, maxResource, options)
+	const assetBudget = { remaining: config.limits?.assetBytes ?? MAX_SNAPSHOT_ASSET_BYTES }
+	const takeAsset = (size: number) => {
+		if (budget.exceeded || size > assetBudget.remaining) {
+			budget.exceeded = true
+			return false
+		}
+		assetBudget.remaining -= size
+		return true
+	}
+	const pendingAssetContent = await indexAssets(snapshot, nodes, diagnostics, take, takeAsset, maxResource, options)
 	if (budget.exceeded) diagnostics.push({ level: 'error', code: 'validation.too_large', path: '/', message: `The Workspace has more than ${config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES} bytes of resource files, so some were not read or checked; the merge is blocked until it is smaller (21 §4).` })
 	return new DerivedIndex({ nodes, references, resources, diagnostics, config, bytes: budget.read, pendingAssetContent })
 }
@@ -437,7 +454,7 @@ function assetContentDiagnostics(pending: PendingAssetContent, content: AssetDig
  * Asset 的內容一次交給 `snapshot.digests`）。不是 `<UUIDv7>/asset.json`、`<UUIDv7>/content` 一般檔案的項目不符合版面
  * （`validation.off_layout_file`，21 §4〔推得：D250、22 §3〕）。回傳延後比對的內容（`deferAssetContent` 時）。
  */
-async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], diagnostics: ValidationDiagnostic[], take: (size: number) => boolean, maxResource: number, options: BuildOptions): Promise<readonly PendingAssetContent[]> {
+async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], diagnostics: ValidationDiagnostic[], take: (size: number) => boolean, takeAsset: (size: number) => boolean, maxResource: number, options: BuildOptions): Promise<readonly PendingAssetContent[]> {
 	const directories = new Map<string, { metadata?: SnapshotEntry; content?: SnapshotEntry }>()
 	for (const entry of await snapshot.list(ASSET_DIRECTORY)) {
 		const [, id, name, ...rest] = entry.path.split('/')
@@ -487,10 +504,16 @@ async function indexAssets(snapshot: WorkspaceSnapshot, nodes: IndexedNode[], di
 			fail('asset.content_missing', `Asset ${id} has no ${ASSET_CONTENT_FILENAME} (20 §8).`, contentFile)
 			continue
 		}
+		// 列出的大小和記下的不同時不必讀就知道不一致；太大的內容不讀（21 §4〔推得：D250、22 §3〕）。
+		if (state.content.size !== metadata.value.size || metadata.value.size > MAX_ASSET_CONTENT_BYTES) {
+			fail('asset.content_mismatch', `The content of Asset ${id} does not match the size and digest in ${ASSET_METADATA_FILENAME} (20 §8).`, contentFile)
+			continue
+		}
+		if (!takeAsset(metadata.value.size)) continue
 		pending.push({ id, file: contentFile, size: metadata.value.size, digest: metadata.value.digest })
 	}
 	if (options.deferAssetContent === true) return pending
-	const digests = await snapshot.digests(pending.map(item => item.file))
+	const digests = await snapshot.digests(pending.map(item => item.file), MAX_ASSET_CONTENT_BYTES)
 	for (const item of pending) diagnostics.push(...assetContentDiagnostics(item, digests.get(item.file)))
 	return []
 }

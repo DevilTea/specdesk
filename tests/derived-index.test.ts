@@ -7,8 +7,9 @@ import { createUuidV7Generator } from '../src/domain/uuid-v7'
 import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
 import { resourceJsonBytes } from '../src/persistence/file-native'
-import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type IndexContributor, type ValidationDiagnostic, type WorkspaceIndexConfig } from '../src/platform/derived-index/index'
-import { validateResources } from '../src/platform/derived-index/focused'
+import { buildDerivedIndex, clearDerivedIndexCache, MAX_ASSET_CONTENT_BYTES, type DerivedIndex, type IndexContributor, type ValidationDiagnostic, type WorkspaceIndexConfig } from '../src/platform/derived-index/index'
+import { clearFocusedCache, validateResources } from '../src/platform/derived-index/focused'
+import { ASSET_MAX_BYTES_CEILING } from '../src/platform/config'
 import { validateMergeResult } from '../src/platform/derived-index/merge-check'
 import { clearSnapshotDigestCache, engineSnapshot, gitTreeSnapshot, hashWorktreeFiles, SnapshotReadError } from '../src/platform/derived-index/snapshot'
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
@@ -335,6 +336,16 @@ describe('merge-time checks on Git trees (22 §3, 11 §2, 20 §8)', () => {
 		])
 	})
 
+	it('counts a resource whose ID is now another kind of resource as vanished (21 §4, D134)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const base = commit(repo, 'base')
+		await rm(join(root, `semantic/stories/${ids.storyId}.json`))
+		await writeRaw(root, `semantic/features/${ids.storyId}.json`, { id: ids.storyId, title: '原本是 Story', summary: 's', rules: [] })
+		const changed = commit(repo, 'the Story ID is now a Feature')
+		expect(pick(await check(repo, changed, base)).filter(item => item[1] === 'validation.resource_vanished')).toEqual([['error', 'validation.resource_vanished', `semantic/stories/${ids.storyId}.json`, '/']])
+	})
+
 	it('counts an embedded ID that is now another kind of node as vanished (21 §4)', async () => {
 		const { engine, root, repo } = await setup()
 		const ids = await graph(engine)
@@ -384,6 +395,34 @@ describe('merge-time checks on Git trees (22 §3, 11 §2, 20 §8)', () => {
 })
 
 describe('diagnostics of the resources a write changed (24 §1)', () => {
+	it('reports duplicates with any resource or Asset by name, keeps too_large, and does not reparse unchanged Features', async () => {
+		const { engine, root } = await setup()
+		const ids = await graph(engine)
+		const asset = await engine.assets.create({ name: 'a.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47]) })
+		// 繞過服務：一個 Feature 的 Rule 用了 Asset 的 ID，另一個用了 Story 的 ID（沒有被引用的 Story）。
+		const sharesAsset = newId()
+		await writeRaw(root, `semantic/features/${sharesAsset}.json`, { id: sharesAsset, title: 'a', summary: 's', rules: [{ id: asset.id, statement: 'r' }, { id: ids.storyId, statement: 'r' }] })
+		const files = [`semantic/features/${sharesAsset}.json`]
+		const full = await validate(engine)
+		const reads: string[] = []
+		const counting = (snapshot: ReturnType<typeof engineSnapshot>) => ({ ...snapshot, read: async (paths: readonly string[]) => {
+			reads.push(...paths)
+			return snapshot.read(paths)
+		} })
+		clearFocusedCache()
+		const focused = await engine.withReadLock(() => validateResources(counting(engineSnapshot(engine)), PRODUCT_WORKSPACE_INDEX, files))
+		const nodes = new Set([sharesAsset, asset.id, ids.storyId])
+		expect(focused).toEqual(full.filter(item => files.includes(item.file ?? '') || (item.code === 'validation.duplicate_id' && nodes.has(item.node ?? ''))))
+		expect(focused.filter(item => item.code === 'validation.duplicate_id').map(item => item.node).sort()).toEqual([asset.id, asset.id, ids.storyId, ids.storyId].sort())
+		// 第二次：只讀寫到的檔案（沒改過的 Feature 用快取）。
+		reads.length = 0
+		await engine.withReadLock(() => validateResources(counting(engineSnapshot(engine)), PRODUCT_WORKSPACE_INDEX, files))
+		expect(new Set(reads)).toEqual(new Set(files))
+		// too_large 照列出的大小保留。
+		const tight: WorkspaceIndexConfig = { ...PRODUCT_WORKSPACE_INDEX, limits: { snapshotBytes: 600 } }
+		expect((await engine.withReadLock(() => validateResources(engineSnapshot(engine), tight, files))).map(item => item.code)).toContain('validation.too_large')
+	})
+
 	it('matches the whole-Workspace validation for those resources while reading only them, the Features and Contracts, and their targets', async () => {
 		const { engine, root } = await setup()
 		// 幾百個檔案：100 個 Feature（各 3 條 Rule）、100 個 Story、200 個 Scenario。
@@ -505,16 +544,19 @@ describe('limits and failures of bypassing content (21 §4: fail closed, never c
 		expect(outcome.warnings.at(-1)).toMatchObject({ code: 'validation.more_diagnostics', level: 'warning' })
 	})
 
-	it('gives the same results from the worktree and from Git for a gitlink and for a semantic folder that is a file', async () => {
+	it('ignores empty folders in the worktree (Git does not keep them), catches a gitlink in the Git tree, and treats a semantic folder that is a file alike', async () => {
 		const { engine, root, repo } = await setup()
 		await graph(engine)
-		// gitlink：Git 裡是 160000 的項目，worktree 裡是空資料夾。
+		// 建立 Asset 失敗留下的空資料夾、集合目錄裡的空資料夾：worktree 上不算不符合版面。
+		await mkdir(join(root, `assets/${newId()}`), { recursive: true })
+		await mkdir(join(root, 'semantic/features/empty'), { recursive: true })
+		expect(await validate(engine)).toEqual([])
+		// gitlink：Git 裡是 160000 的項目（merge 時讀 Git 物件會擋），worktree 裡只是空資料夾。
 		await mkdir(join(root, 'semantic/features/vendored'), { recursive: true })
 		git(repo, 'update-index', '--add', '--cacheinfo', `160000,${'e'.repeat(40)},.specdesk/semantic/features/vendored`)
 		const head = commit(repo, 'gitlink')
-		const fromWorktree = pick(await validate(engine))
-		expect(fromWorktree).toEqual([['error', 'validation.off_layout_file', 'semantic/features/vendored', '/']])
-		expect(pick(await validateDerivedIndex(await indexAt(repo, head)))).toEqual(fromWorktree)
+		expect(await validate(engine)).toEqual([])
+		expect(pick(await validateDerivedIndex(await indexAt(repo, head)))).toEqual([['error', 'validation.off_layout_file', 'semantic/features/vendored', '/']])
 		// `semantic` 整個是一個檔案。
 		const other = await setup()
 		await writeFile(join(other.root, 'semantic'), 'not a folder')
@@ -524,15 +566,55 @@ describe('limits and failures of bypassing content (21 §4: fail closed, never c
 		expect(pick(await validateDerivedIndex(await indexAt(other.repo, fileHead)))).toEqual(fileResult)
 	})
 
+	it('does not read Asset content whose size differs from its metadata or is over the cap', async () => {
+		const { engine, root, repo } = await setup()
+		const asset = await engine.assets.create({ name: 'a.bin', mediaType: 'application/octet-stream', content: Buffer.from([1, 2, 3]) })
+		const contentFile = `assets/${asset.id}/content`
+		// 大小和記下的不同：不必讀內容就是不一致（讀取計數為零）。
+		await writeFile(join(root, contentFile), Buffer.alloc(MAX_ASSET_CONTENT_BYTES + 1))
+		const digests: string[] = []
+		const counting = (snapshot: ReturnType<typeof engineSnapshot>) => ({ ...snapshot, digests: async (paths: readonly string[], maxBytes: number) => {
+			digests.push(...paths)
+			return snapshot.digests(paths, maxBytes)
+		} })
+		const expected = [['error', 'asset.content_mismatch', contentFile, '/']]
+		expect(pick(await engine.withReadLock(async () => validateDerivedIndex(await buildDerivedIndex(counting(engineSnapshot(engine)), PRODUCT_WORKSPACE_INDEX))))).toEqual(expected)
+		expect(digests).toEqual([])
+		expect(pick(await validateDerivedIndex(await indexAt(repo, commit(repo, 'oversized content'))))).toEqual(expected)
+		// 記下的大小本身超過上限：同樣不讀。
+		const metadataFile = `assets/${asset.id}/asset.json`
+		const metadata = JSON.parse(await readFile(join(root, metadataFile), 'utf8')) as JsonObject
+		await writeRaw(root, metadataFile, { ...metadata, size: MAX_ASSET_CONTENT_BYTES + 1 })
+		expect(pick(await validate(engine))).toEqual(expected)
+		// 鎖外的雜湊照上限，不讀大檔。
+		expect((await hashWorktreeFiles(engine.root, [contentFile], MAX_ASSET_CONTENT_BYTES)).get(contentFile)).toEqual({ size: MAX_ASSET_CONTENT_BYTES + 1, digest: '' })
+		expect(MAX_ASSET_CONTENT_BYTES).toBeGreaterThanOrEqual(ASSET_MAX_BYTES_CEILING)
+	})
+
+	it('refuses to write a resource nested deeper than it could read back', async () => {
+		const { engine } = await setup()
+		let deep: unknown = 'leaf'
+		for (let level = 0; level < 3000; level++) deep = [deep]
+		const refused = await engine.collection('note').create({ title: 'deep', body: deep as JsonObject['x'] }).catch((error: unknown) => error)
+		expect(refused).toBeInstanceOf(PersistenceError)
+		expect((refused as PersistenceError).diagnostics.map(item => item.code)).toEqual(['persistence.json_too_deep'])
+		// 剛好在上限內的照樣寫得進去、讀得回來。
+		let edge: unknown = 'leaf'
+		for (let level = 0; level < 62; level++) edge = [edge]
+		const created = await engine.collection('note').create({ title: 'edge', body: edge as JsonObject['x'] })
+		expect((await engine.collection('note').read(created.id))?.data).toMatchObject({ title: 'edge' })
+	})
+
 	it('checks Asset contents outside the lock to the same result as inside it', async () => {
 		const { engine, root } = await setup()
 		await engine.assets.create({ name: 'a.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 1]) })
 		const bad = await engine.assets.create({ name: 'b.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 2]) })
-		await writeFile(join(root, `assets/${bad.id}/content`), Buffer.from([0]))
+		// 大小相同、位元組不同：要算 digest 才看得出來。
+		await writeFile(join(root, `assets/${bad.id}/content`), Buffer.from([0x89, 0x50, 0x4E, 0x47, 9]))
 		const deferred = await engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, { deferAssetContent: true }))
 		expect(deferred.pendingAssetContent).toHaveLength(2)
 		await expect(validateDerivedIndex(deferred)).rejects.toThrow(TypeError)
-		const completed = deferred.withAssetContent(await hashWorktreeFiles(engine.root, deferred.pendingAssetContent.map(item => item.file)))
+		const completed = deferred.withAssetContent(await hashWorktreeFiles(engine.root, deferred.pendingAssetContent.map(item => item.file), MAX_ASSET_CONTENT_BYTES))
 		expect(await validateDerivedIndex(completed)).toEqual(await validate(engine))
 		expect(pick(await validateDerivedIndex(completed))).toEqual([['error', 'asset.content_mismatch', `assets/${bad.id}/content`, '/']])
 	})
