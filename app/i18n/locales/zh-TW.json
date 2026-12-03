@@ -1298,6 +1298,61 @@
       "sourceTitle": "來源分支和這個變更集比較",
       "sourceDiscarded": "這個合併變更集保留目的分支的 Workspace 設定：merge 之後來源會記成已經合併，但下面列出的來源修改不會進來。",
       "sameAsSource": "Workspace 設定和來源相同。"
+    },
+    "assets": {
+      "title": "Asset",
+      "description": "共用的檔案，例如截圖、草圖和品牌標誌。每個檔案最多 {size}。Asset 本身不需要核准。",
+      "loadError": "無法載入 Asset。",
+      "filter": {
+        "legend": "顯示",
+        "current": "目前的",
+        "unreferenced": "沒有引用的",
+        "all": "包括已刪除的"
+      },
+      "empty": "這個變更集裡沒有 Asset。",
+      "emptyUnreferenced": "這裡的每個 Asset 都有資源引用。",
+      "deleted": "已刪除",
+      "open": "開啟",
+      "download": "下載",
+      "file": "檔案",
+      "name": "名稱",
+      "emptyFile": "這個檔案是空的。",
+      "tooLarge": "這個檔案有 {size}，每個檔案最多 {max}。",
+      "upload": {
+        "button": "上傳 Asset",
+        "title": "上傳 Asset",
+        "description": "檔案會加進這個變更集。每個檔案最多 {size}。",
+        "submit": "上傳",
+        "done": "已上傳 Asset。",
+        "failed": "無法上傳 Asset。"
+      },
+      "replace": {
+        "button": "替換",
+        "title": "替換 {name}",
+        "description": "Asset 的 ID 不變，引用它的地方都會改成新的檔案。每個檔案最多 {size}。",
+        "submit": "替換",
+        "done": "已替換 Asset。",
+        "failed": "無法替換 Asset。"
+      },
+      "rename": {
+        "button": "改名",
+        "title": "修改 Asset 名稱",
+        "done": "已修改 Asset 名稱。",
+        "failed": "無法修改 Asset 名稱。"
+      },
+      "delete": {
+        "button": "刪除",
+        "confirmTitle": "要刪除 {name} 嗎？",
+        "confirmDescription": "刪除後不會出現在清單裡，可以在這個變更集裡復原。仍然引用它的資源會出現警告。",
+        "submit": "刪除",
+        "done": "已刪除 Asset。",
+        "failed": "無法刪除 Asset。"
+      },
+      "restore": {
+        "button": "復原",
+        "done": "已復原 Asset。",
+        "failed": "無法復原 Asset。"
+      }
     }
   },
   "branches": {

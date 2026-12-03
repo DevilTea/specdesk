@@ -11,6 +11,7 @@ import MergeChecklist from '../../../../components/change-sets/MergeChecklist.vu
 import ApprovalPanel from '../../../../components/change-sets/ApprovalPanel.vue'
 import ConflictPanel from '../../../../components/change-sets/ConflictPanel.vue'
 import ChangeSetContent from '../../../../components/change-sets/ChangeSetContent.vue'
+import AssetPanel from '../../../../components/change-sets/AssetPanel.vue'
 import { useProject } from '../../../../composables/useProject'
 import { useResource } from '../../../../composables/useResource'
 import { useAction } from '../../../../composables/useAction'
@@ -35,6 +36,8 @@ import { copyText } from '../../../../utils/copy-text'
  * - 內容（D182）：目標分支和這個變更集的 Workspace 設定的差異，照目前的寫入序號；核准帶的就是這裡看到的序號。
  * - 提早提示（23 §4 第 3 點）：同一個目標分支上也改到同一個檔案的其他變更集，只是提示，不擋 merge。
  * - 合併變更集（23 §5.1）另外列出來源、外部 commit 和要核准的資源（`reviewPaths`，對不到分類的標出來）。
+ * - Asset（D251）：開著的變更集列出 Asset；有任何一個內容分類撰寫權限的人（D154）可以上傳、替換、改名、軟刪除和復原
+ *   （`AssetPanel.vue`），和其他寫入一樣在結果不明時暫停。
  *
  * 標題、分支、路徑和 commit 訊息都是資料：只用插值顯示（`<bdi>`；放進字串的分支名稱用 Unicode 的隔離字元包起來），不當 HTML，
  * 不產生到 Git 平台的連結（D22）。
@@ -666,6 +669,14 @@ async function copyClaim(commit: string): Promise<void> {
           </ul>
         </template>
       </UAlert>
+
+      <AssetPanel
+        v-if="open"
+        :api="path('/assets')"
+        :version="contentVersion"
+        :can-write="writable && canWrite"
+        @changed="refreshAll()"
+      />
 
       <!-- 檔案和作者 -->
       <section

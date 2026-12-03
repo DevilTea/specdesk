@@ -204,6 +204,8 @@ async function fakeChangeSet(page: Page, detail: () => Record<string, unknown>, 
 	await page.route(`${base}/approvals`, route => route.request().method() === 'GET' ? route.fulfill({ json: { evaluation: approvals() } }) : route.fallback())
 	await page.route(`${base}/workspace`, route => route.request().method() === 'GET' ? route.fulfill({ json: { workspace: { state: 'valid', revision: 'r1', settings: { schemaVersion: 1, approvals: { config: 2 } } } } }) : route.fallback())
 	await page.route(`${base}/workspace?at=base`, route => route.fulfill({ json: { workspace: { state: 'valid', commit: 'a'.repeat(40), settings: { schemaVersion: 1, approvals: { config: 1 } } } } }))
+	// Asset 的清單（D251）：固定的變更集沒有 Asset，不打到真正的伺服器。
+	await page.route(url => url.pathname.endsWith(`/change-sets/${FAKE_ID}/assets`), route => route.request().method() === 'GET' ? route.fulfill({ json: { assets: [], maxBytes: 2 * 1024 * 1024 } }) : route.fallback())
 }
 
 /** 等頁面把最新的資料畫出來（兩個 animation frame）。 */
