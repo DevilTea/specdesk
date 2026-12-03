@@ -132,9 +132,11 @@
 - **撰寫格式**〔共識：D243〕：第 1 階段直接寫 merifold 的合成加上上表的外殼。有 guard 寫法、再編譯成 merifold Config 的撰寫格式，等重寫完 specdesk 自己的規格再考慮。試作量到新增一條路徑要手改約 15 處（等價的文字版約 4 行），guard 寫法能減少其中一部分，代價是多一層編譯器和兩份格式。
 - **文字只放外殼**〔共識：D250〕：`model` 只放 merifold 解讀行為用的欄位。title、敘述、過渡步驟這類說明寫在外殼；`model` 裡出現這些欄位時拒絕寫入。這樣只改說明不會改到模型的 digest（[18](18-handoff.md) §2.1）。
 - **名稱**〔共識：D250〕：member、狀態、事件名稱是英文識別名稱（小寫開頭的 camelCase），屬於保留名稱（§7.6、[20](../cross-cutting/20-storage-identity.md) §3）；中文放在外殼的 title 和敘述。不重複的範圍分開算：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間，三者可以同名（試作的變更集模型就有同名的 member 和事件）。
+- **模型裡的識別名稱**〔推得：D250〕：「文字只放外殼」也涵蓋名稱，所以 `model` 裡所有的識別名稱（根的 `id`、`defs` 的名稱、assertion、observable、signal 的名稱）和 member、狀態、事件一樣用英文識別名稱。主體的 title 和 Feature、Contract 一樣只能一行（D253）。
 - **外殼和模型一致**〔推得：D250〕：外殼的 `events`、`states`、`fold` 寫了模型裡沒有的名稱時拒絕寫入（同一個資源本身的不一致，§2）；直接改模型拿掉名稱時，同一次寫入要一起改外殼。事件 title 和狀態敘述只能一行（衍生 Gherkin 的步驟用它們，§2、§7.5）。camelCase 的規則套用到所有事件名稱，包括 member 內部的事件。
 - **merifold 的格式改變**〔共識：D250〕：`model` 照 merifold 的格式原樣存放，所以 merifold 的 Config 格式改變（例如 0.1 到 0.2）就是 Workspace 的 schema 改變。第一次公開發佈之前照 D112 由 Agent 或一次性的腳本調整。
 - **檢查的預算**〔共識：D250〕：`define()`、`verifyAssertions` 和整合層檢查都帶上限（可達狀態數、時間），數值在實作時決定。模型本身有效、只是超過上限時，寫入照樣成功，產生「檢查沒有完成」的診斷，照 D241 處理。
+  - 「模型本身有效」要先確定〔推得：D250〕：上限在編譯完成之前就用完（例如資料太深、節點太多），有效性根本沒有檢查，這時拒絕寫入；只有編譯完成、探索可達狀態時超過上限，才寫入並回報「檢查沒有完成」。
 
 ### 7.3 錨點
 
@@ -166,7 +168,7 @@
 | merifold `define()` 的 error | merifold | 擋寫入，和 schema 錯誤一樣 |
 | `define()` 的 warning（例如 dead end） | merifold | 診斷 |
 | assertion FAIL（`verifyAssertions`） | merifold | 診斷 |
-| 錨點的目標不存在、已軟刪除 | specdesk | 照 D110（[21](../cross-cutting/21-relations.md) §4） |
+| 錨點的目標不存在、已軟刪除 | specdesk | 照 D110（[21](../cross-cutting/21-relations.md) §4）；Lifecycle 已軟刪除時，裡面的 member 或狀態不存在也只算「已軟刪除」〔推得：D110〕 |
 | 條件事件沒有 condition Rule；事件沒有 title 或發動者；狀態沒有敘述 | specdesk 整合層 | 診斷 |
 | 空的狀態機（沒有會改變狀態的轉換）：應該改寫成 Contract、Clause | specdesk 整合層 | 診斷 |
 | 過渡步驟只有一種結果（等於宣稱這一步不會失敗，要人確認） | specdesk 整合層 | 診斷 |
