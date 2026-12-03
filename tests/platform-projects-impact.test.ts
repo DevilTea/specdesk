@@ -1,0 +1,266 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+
+import { assetDigest } from '../src/domain/assets'
+import { generateUuidV7 } from '../src/domain/uuid-v7'
+import { resourceJsonBytes } from '../src/persistence/file-native'
+import { AccountService } from '../src/platform/accounts/service'
+import { ASSET_WRITE_SCOPE } from '../src/platform/change-sets/categories'
+import { ChangeSetStore } from '../src/platform/change-sets/store'
+import type { PlatformDatabase } from '../src/platform/database/connection'
+import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
+import { migrateToLatest } from '../src/platform/database/migrator'
+import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
+import { ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { SecretKeyring } from '../src/platform/secret-key'
+import { createChangeSetService } from '../src/server/projects/change-sets'
+import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
+import { createProjectFetcher } from '../src/server/projects/fetcher'
+import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createSemanticService } from '../src/server/projects/semantic'
+import { createProjectWriteGate } from '../src/server/projects/write-gate'
+import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
+import { git, makeDirectoryOutsideGit } from './support/git'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { writeCurrentWorkspace } from './support/workspace-layout'
+
+// 驗收依據（P1-13，docs/plan/phase-1.md）：「改 Rule 時，`demonstrates` 它的 Scenario 受影響；只改 `notes` 時沒有受影響的資源；…；
+// 改 Feature 裡的一條 Rule 時，只有引用那條 Rule 的一方受影響」，在變更集裡（D147：變更集撰寫期間隨時可以查）。其他照 RFC：
+// - 24 §1：`get_changes(base?)` 預設比較變更集和目標分支；`get_impact(refs | base)`。
+// - 23 §4、D230：衝突中的資源在 worktree 裡是目標分支的版本，所以這個變更集對它的修改在解決之前不在 diff 裡。
+// - D154、D249：Asset 替換是 Asset 的修改。D122：所有成員都能讀，不是成員的人看不到專案。
+// diff 和 Impact 的規則本身在 impact.test.ts；這裡測接線（從 Git 讀變更集的 base 和 head）。SQLite 和 PostgreSQL 跑同一份。
+
+const CLI: ProjectActor = { kind: 'cli', label: 'test' }
+type Account = Extract<ProjectActor, { kind: 'account' }>
+
+describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %s', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
+	let target: TestDatabaseTarget
+	let database: PlatformDatabase
+	let accounts: AccountService
+	let projects: ProjectService
+	let repositories: ProjectRepositoryStore
+	let store: ChangeSetStore
+	let keyring: SecretKeyring
+	let base: string
+	const cleanups: (() => Promise<void>)[] = []
+
+	beforeAll(async () => {
+		target = await createTestDatabase(kind)
+		database = await target.open()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		keyring = SecretKeyring.fromKeys(randomBytes(32))
+		accounts = new AccountService({ db: database.db, signer: keyring.sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
+		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
+		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
+		store = new ChangeSetStore({ db: database.db })
+		base = await makeDirectoryOutsideGit('specdesk-impact-')
+	})
+
+	afterEach(async () => {
+		for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+	})
+
+	afterAll(async () => {
+		await target.dispose()
+		await rm(base, { recursive: true, force: true })
+	})
+
+	async function account(): Promise<Account> {
+		const name = `u-${randomBytes(4).toString('hex')}`
+		const created = await accounts.createAccount({ username: name, displayName: `Person ${name}` }, { kind: 'system' })
+		return { kind: 'account', accountId: created.account.id }
+	}
+
+	/** 走完 G0 的專案（遠端的 main 已經有 Workspace 和 `prepare` 寫的內容），加上和伺服器 runtime 一樣接起來的變更集服務。 */
+	async function harness(prepare: (workspace: string) => Promise<void>) {
+		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
+		await mkdir(home, { recursive: true })
+		const admin = await account()
+		const remote = await createBareRepository({ prepare: async (workTree) => {
+			await writeCurrentWorkspace(join(workTree, '.specdesk'))
+			await prepare(join(workTree, '.specdesk'))
+		} })
+		cleanups.push(remote.dispose)
+		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
+		const gitLock = createProjectGitLock()
+		const holder: { service?: ReturnType<typeof createChangeSetService> } = {}
+		const registry = createProjectRuntimeRegistry({
+			dataDirectory: home,
+			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
+			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
+		})
+		const fetcher = createProjectFetcher({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			dataDirectory: home,
+			allowLocalRemotes: true,
+			gitLock,
+			onFetched: async (id) => { await holder.service!.afterFetch(id) },
+			onRecloned: async (id) => {
+				await registry.unload(id)
+				await holder.service!.afterReclone(id)
+			},
+		})
+		const service = createChangeSetService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate: createProjectWriteGate(),
+			gitLock,
+			allowLocalRemotes: true,
+			backupDelayMs: 20,
+			backupRetryMs: 50,
+			backupSigner: () => keyring.changeSetBackups,
+			fetchNow: id => fetcher.fetchNow(id),
+		})
+		holder.service = service
+		cleanups.push(async () => {
+			await fetcher.close()
+			await service.close()
+			await registry.close()
+		})
+		const member = async (template: string): Promise<Account> => {
+			const actor = await account()
+			const roleId = (await projects.listRoles(g0.projectId, CLI)).find(role => role.template === template)!.id
+			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [roleId] }, CLI)
+			return actor
+		}
+		return { ...g0, remote, fetcher, service, semantic: createSemanticService({ changeSets: () => service }), member }
+	}
+
+	/** 有人直接在遠端的 main 上改了 Workspace（繞過服務）。 */
+	async function pushToRemote(remote: BareRepository, mutate: (workspace: string) => Promise<void>): Promise<void> {
+		git(remote.workTree, 'checkout', '-q', 'main')
+		git(remote.workTree, 'fetch', '-q', 'origin')
+		git(remote.workTree, 'reset', '-q', '--hard', 'origin/main')
+		await mutate(join(remote.workTree, '.specdesk'))
+		git(remote.workTree, 'add', '-A')
+		git(remote.workTree, 'commit', '-q', '-m', 'outside change')
+		git(remote.workTree, 'push', '-q', 'origin', 'main')
+	}
+
+	async function refusal(promise: Promise<unknown>): Promise<Error> {
+		try { await promise }
+		catch (error) {
+			if (error instanceof Error) return error
+			throw error
+		}
+		throw new Error('expected a refusal')
+	}
+
+	/** 目標分支上的規格：Feature（Rule r0、r1），Scenario s0 demonstrates r0、s1 demonstrates r1、sf demonstrates Feature。 */
+	function spec() {
+		const ids = { featureId: generateUuidV7(), r0: generateUuidV7(), r1: generateUuidV7(), s0: generateUuidV7(), s1: generateUuidV7(), sf: generateUuidV7() }
+		const write = async (workspace: string, path: string, value: unknown) => {
+			await mkdir(join(workspace, path, '..'), { recursive: true })
+			await writeFile(join(workspace, path), resourceJsonBytes(value))
+		}
+		const featureFile = (title: string) => ({ id: ids.featureId, title, summary: '開、寫、merge', rules: [{ id: ids.r0, statement: '標題必填' }, { id: ids.r1, statement: '標題不超過 200 字' }] })
+		const scenarioFile = (id: string, demonstrates: string) => ({ id, title: `示範 ${demonstrates.slice(-4)}`, steps: [{ keyword: 'when', text: '開' }, { keyword: 'then', text: '看到' }], demonstrates: [demonstrates] })
+		return {
+			ids,
+			writeFeature: (workspace: string, title: string) => write(workspace, `semantic/features/${ids.featureId}.json`, featureFile(title)),
+			prepare: async (workspace: string) => {
+				await write(workspace, `semantic/features/${ids.featureId}.json`, featureFile('變更集'))
+				for (const [id, demonstrates] of [[ids.s0, ids.r0], [ids.s1, ids.r1], [ids.sf, ids.featureId]] as const) await write(workspace, `semantic/scenarios/${id}.json`, scenarioFile(id, demonstrates))
+			},
+		}
+	}
+
+	it('lists the Scenario of a changed Rule while the change set is written, and nothing for notes; any member can read it (acceptance; D147, D247, D122)', async () => {
+		const s = spec()
+		const h = await harness(s.prepare)
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '改 Rule' }, pm)
+		// 還沒寫入：沒有差別，也沒有受影響的節點。
+		expect(await h.semantic.changes(h.projectId, opened.id, pm)).toMatchObject({ changeSet: { id: opened.id, writeSequence: 0, conflicts: [] }, base: opened.baseCommit, head: opened.headCommit, nodes: [] })
+		const feature = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '標題必填，不能只有空白' } }], expectedRevisions: { [s.ids.featureId]: feature.resource.revision } }, pm)
+		const changes = await h.semantic.changes(h.projectId, opened.id, pm)
+		expect(changes).toMatchObject({ changeSet: { writeSequence: 1, headCommit: written.changeSet.headCommit }, base: opened.baseCommit, head: written.changeSet.headCommit })
+		expect(changes.nodes.map(node => [node.id, node.kind, node.status, node.owner])).toEqual([[s.ids.r0, 'rule', 'modified', s.ids.featureId]])
+		const impact = await h.semantic.impact(h.projectId, opened.id, pm)
+		expect(impact.sources).toEqual([expect.objectContaining({ id: s.ids.r0, kind: 'rule', status: 'modified' })])
+		expect(impact.affected).toEqual([expect.objectContaining({ id: s.ids.s0, kind: 'scenario', category: 'semantic', changed: false, via: [expect.objectContaining({ changed: s.ids.r0, relation: 'demonstrates' })] })])
+		// 只改 r1 的 notes：r1 列在 diff 裡（只改了 notes），但不讓 s1 受影響。
+		const after = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r1, data: { statement: '標題不超過 200 字', notes: '只是備註' } }], expectedRevisions: { [s.ids.featureId]: after.resource.revision } }, pm)
+		expect((await h.semantic.changes(h.projectId, opened.id, pm)).nodes.find(node => node.id === s.ids.r1)).toMatchObject({ status: 'unchanged', affectsReferrers: false, notesChanged: true })
+		expect((await h.semantic.impact(h.projectId, opened.id, pm)).affected.map(item => item.id)).toEqual([s.ids.s0])
+		// 改之前先查：`refs` 列出現在引用那些節點的一方（以節點為單位：r1 只有 s1，Feature 本身只有 sf）。
+		const before = await h.semantic.impact(h.projectId, opened.id, pm, { refs: [s.ids.r1, s.ids.featureId, 'no-such-id'] })
+		expect(before).toMatchObject({ base: null, unknownRefs: ['no-such-id'], sources: [{ id: s.ids.r1, status: 'given' }, { id: s.ids.featureId, status: 'given' }] })
+		expect(before.affected.map(item => item.id).sort()).toEqual([s.ids.s1, s.ids.sf].sort())
+		// 所有成員都能讀（D122）；不是成員的人看不到專案。
+		const reader = await h.member('qa')
+		expect((await h.semantic.impact(h.projectId, opened.id, reader)).affected.map(item => item.id)).toEqual([s.ids.s0])
+		expect(await refusal(h.semantic.changes(h.projectId, opened.id, await account()))).toMatchObject({ code: 'project.not_found' })
+	})
+
+	it('compares with a given base commit, refuses one that is not a commit of the project, and reads only open change sets (24 §1)', async () => {
+		const s = spec()
+		const h = await harness(s.prepare)
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '指定基準' }, pm)
+		const feature = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		const first = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '第一次' } }], expectedRevisions: { [s.ids.featureId]: feature.resource.revision } }, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r1, data: { statement: '第二次' } }], expectedRevisions: { [s.ids.featureId]: first.resources[0]!.revision } }, pm)
+		// 和第一次寫入之後比：只有第二次的修改（例如「自上次確認以來」，D152）。
+		const since = await h.semantic.impact(h.projectId, opened.id, pm, { base: first.changeSet.headCommit })
+		expect(since).toMatchObject({ base: first.changeSet.headCommit, sources: [{ id: s.ids.r1, status: 'modified' }], affected: [{ id: s.ids.s1 }] })
+		expect((await h.semantic.changes(h.projectId, opened.id, pm)).nodes.map(node => node.id).sort()).toEqual([s.ids.r0, s.ids.r1].sort())
+		for (const bad of ['HEAD', 'main', '0'.repeat(40), `${first.changeSet.headCommit}^`])
+			expect(await refusal(h.semantic.changes(h.projectId, opened.id, pm, { base: bad })), bad).toMatchObject({ code: 'change_set.invalid_base' })
+		await h.service.abandon(h.projectId, opened.id, pm)
+		expect(await refusal(h.semantic.impact(h.projectId, opened.id, pm))).toMatchObject({ code: 'change_set.closed' })
+	})
+
+	it('leaves a conflicted resource out until it is resolved, and lists the conflict (23 §4, D230)', async () => {
+		const s = spec()
+		const h = await harness(s.prepare)
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '衝突' }, pm)
+		const feature = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '我方' } }], expectedRevisions: { [s.ids.featureId]: feature.resource.revision } }, pm)
+		expect((await h.semantic.impact(h.projectId, opened.id, pm)).affected.map(item => item.id)).toEqual([s.ids.s0])
+		await pushToRemote(h.remote, workspace => s.writeFeature(workspace, '目標分支改了標題'))
+		await h.fetcher.fetchNow(h.projectId)
+		// 同步之後 base 是目標分支的新 commit，衝突中的 Feature 是目標分支的版本：這個變更集對 r0 的修改還不在 head 裡。
+		const conflicted = await h.semantic.impact(h.projectId, opened.id, pm)
+		expect(conflicted.changeSet.conflicts).toEqual([{ path: `semantic/features/${s.ids.featureId}.json`, kind: 'feature', key: s.ids.featureId }])
+		expect(conflicted).toMatchObject({ sources: [], affected: [] })
+		expect((await h.semantic.changes(h.projectId, opened.id, pm)).nodes).toEqual([])
+		// 帶目標版本的 revision 寫回我方的 Rule：衝突解決，r0 的修改回到 diff，s0 又受影響。
+		const target = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '我方' } }], expectedRevisions: { [s.ids.featureId]: target.resource.revision } }, pm)
+		const resolved = await h.semantic.impact(h.projectId, opened.id, pm)
+		expect(resolved).toMatchObject({ changeSet: { conflicts: [] }, sources: [{ id: s.ids.r0 }], affected: [{ id: s.ids.s0 }] })
+	})
+
+	it('lists a replaced Asset as modified (D154, D249)', async () => {
+		const assetId = generateUuidV7()
+		const content = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1])
+		const h = await harness(async (workspace) => {
+			await mkdir(join(workspace, 'assets', assetId), { recursive: true })
+			await writeFile(join(workspace, 'assets', assetId, 'content'), content)
+			await writeFile(join(workspace, 'assets', assetId, 'asset.json'), resourceJsonBytes({ id: assetId, name: 'logo.png', mediaType: 'image/png', size: content.length, digest: assetDigest(content) }))
+		})
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '換圖' }, pm)
+		await h.service.write(h.projectId, opened.id, pm, {
+			categories: [ASSET_WRITE_SCOPE],
+			run: async engine => engine.assets.replace({ id: assetId, expectedRevision: (await engine.assets.read(assetId))!.revision, mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 2]) }),
+		})
+		expect((await h.semantic.changes(h.projectId, opened.id, pm)).nodes).toEqual([expect.objectContaining({ id: assetId, kind: 'asset', status: 'modified', affectsReferrers: true, file: `assets/${assetId}/asset.json` })])
+		// 第 1 階段到目前為止沒有能引用 Asset 的資源（P1-07），所以沒有受影響的一方；引用的規則在 impact.test.ts。
+		expect(await h.semantic.impact(h.projectId, opened.id, pm)).toMatchObject({ sources: [{ id: assetId, kind: 'asset' }], affected: [] })
+	})
+})

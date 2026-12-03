@@ -34,6 +34,15 @@ import { getServerRuntime } from './runtime'
  *   每一筆診斷帶 `level`（`error` 擋 merge，D110；`warning` 是已軟刪除的目標，D58；`advisory` 不擋，D241）、`file`（Workspace 裡的
  *   路徑）和 `path`（檔案裡的 JSON pointer）。merge 時另外和目標分支比對內嵌節點 ID（11 §2）。
  *
+ * 語意 diff 和 Impact（P1-13；21 §5、24 §1，D147：變更集頁隨時可以查；MCP 的 `get_changes`、`get_impact` 呼叫同一個服務，
+ * `src/server/projects/impact.ts`）：
+ *
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/changes[?base=<commit>]`：`{ changeSet, base, head, nodes }`，每個有差別的節點
+ *   （資源、Rule、Clause、Asset）一筆，帶 `status`、`affectsReferrers`、`notesChanged`、`movedFrom`、`reordered`。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/impact[?base=<commit> | ?refs=<id>,<id>]`：`{ changeSet, base, head, sources,
+ *   affected, unknownRefs }`；`affected` 每一筆帶分類、`changed`（這個變更集也改到它）和造成影響的引用（`via`）。`refs` 和 `base`
+ *   擇一，兩個都給回 400 `malformed_payload`；`base` 不是這個專案裡的 commit 回 400 `change_set.invalid_base`。
+ *
  * Gherkin 匯出（P1-06；11 §2「第 1 階段的最小匯出」、D59、D250）。從長期分支讀等交接（P1-16）需要從 Git 物件讀語意集合時一起做
  * （11 §2〔推得：D250〕）。
  *
@@ -84,6 +93,17 @@ export const searchQuerySchema = z.object({
 	kinds: z.array(z.enum(SEMANTIC_NODE_KINDS)).min(1).max(SEMANTIC_NODE_KINDS.length).optional(),
 	limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional(),
 }).strict()
+
+const baseCommit = z.string().min(1).max(100).describe('A full commit ID in this project to compare with instead of the change set\'s base (the target branch commit it is synced to).')
+
+/** 語意 diff（MCP `get_changes`）。 */
+export const changesQuerySchema = z.object({ base: baseCommit.optional() }).strict()
+
+/** Impact（MCP `get_impact`）：`refs` 和 `base` 擇一（24 §1 的 `get_impact(refs | base)`）。 */
+export const impactQuerySchema = z.object({
+	refs: z.array(nodeId).min(1).max(200).optional().describe('Internal IDs to check before changing them: lists who references these nodes now, as if they changed. A Rule or Clause is its own node (D247): give the Rule ID, not its Feature.'),
+	base: baseCommit.optional(),
+}).strict().refine(value => value.refs === undefined || value.base === undefined, { message: 'Give refs or base, not both.' })
 
 /**
  * 批次寫入的輸入（只給 MCP 的 `write_semantic_nodes`，D9）。內容（`data`）的欄位在這裡不展開，由 `nodes.ts` 檢查，診斷的位置
@@ -162,6 +182,21 @@ export async function searchSemanticNodesForHttp(event: H3Event, services: HttpS
 /** 變更集內容的驗證（P1-04，24 §1 的 `validate`；MCP `validate_change_set`）。 */
 export async function getChangeSetValidationForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
 	return runProjectRoute(event, async actor => semanticOf(services).validate(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor))
+}
+
+/** 變更集的語意 diff（P1-13，24 §1 的 `get_changes`；MCP `get_changes`）。 */
+export async function getChangeSetChangesForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
+	const parsed = projectQuery(event, changesQuerySchema, { base: getQuery(event).base })
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, async actor => semanticOf(services).changes(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
+}
+
+/** 變更集的 Impact（P1-13，24 §1 的 `get_impact`；MCP `get_impact`）。 */
+export async function getChangeSetImpactForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
+	const query = getQuery(event)
+	const parsed = projectQuery(event, impactQuerySchema, { refs: list(query.refs), base: query.base })
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, async actor => semanticOf(services).impact(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
 }
 
 export function exportGherkinForHttp(event: H3Event, kind: GherkinScopeKind, services: HttpSemanticServices = defaults) {

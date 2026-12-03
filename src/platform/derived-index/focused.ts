@@ -14,7 +14,8 @@ import { validateDerivedIndex } from './validate'
  * - 這些檔案和它們引用的資源檔照常讀、解析；
  * - 其他資源和 Asset 只看檔名和資料夾名稱（`list`，不讀內容）；
  * - 內嵌節點（Rule、Clause）只能從檔案內容找到，每個有內嵌節點的檔案解析一次就依內容戳記（`SnapshotEntry.stamp`：Git 的 blob
- *   OID、worktree 的大小、修改時間和 inode）快取節點，之後的寫入只重讀改過的檔案。
+ *   OID、worktree 的大小、修改時間、ctime 和 inode）快取節點，之後的寫入只重讀改過的檔案。ctime 不能用 utimes 設回去，所以同樣
+ *   大小、修改時間被設回原值的改寫也不會拿到舊的節點。
  *
  * 不做的檢查：不符合版面的檔案、Asset 的一致性、和目標分支比對節點 ID（那些在 `validate` 和 merge 時做）。`too_large` 照列出的
  * 大小估算（Asset 的內容只看列出的大小）。

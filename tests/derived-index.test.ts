@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -463,6 +463,25 @@ describe('diagnostics of the resources a write changed (24 §1)', () => {
 		// too_large 照列出的大小保留。
 		const tight: WorkspaceIndexConfig = { ...PRODUCT_WORKSPACE_INDEX, limits: { snapshotBytes: 600 } }
 		expect((await engine.withReadLock(() => validateResources(engineSnapshot(engine), tight, files))).map(item => item.code)).toContain('validation.too_large')
+	})
+
+	// P1-04 review：內嵌節點的快取照內容戳記。同樣大小、修改時間被設回原值的改寫（同一個 inode）也要重新解析，否則拿到舊的 Rule ID。
+	it('reparses a Feature rewritten in place with the same size and modification time', async () => {
+		const { engine, root } = await setup()
+		const featureId = newId()
+		const [before, after] = [newId(), newId()]
+		const path = join(root, `semantic/features/${featureId}.json`)
+		const fixed = new Date('2026-01-01T00:00:00Z')
+		await writeRaw(root, `semantic/features/${featureId}.json`, { id: featureId, title: 'F', summary: 's', rules: [{ id: before, statement: 'r' }] })
+		await utimes(path, fixed, fixed)
+		const written = await createSemanticNode(engine, 'scenario', scenario([before]))
+		const files = [`semantic/scenarios/${written.id}.json`]
+		clearFocusedCache()
+		expect(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files))).toEqual([])
+		// 改寫成另一個同樣長度的 Rule ID，把修改時間設回原值。
+		await writeFile(path, resourceJsonBytes({ id: featureId, title: 'F', summary: 's', rules: [{ id: after, statement: 'r' }] }))
+		await utimes(path, fixed, fixed)
+		expect(pick(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files)))).toEqual([['error', 'validation.target_missing', files[0], '/demonstrates/0']])
 	})
 
 	it('matches the whole-Workspace validation for those resources while reading only them, the Features and Contracts, and their targets', async () => {

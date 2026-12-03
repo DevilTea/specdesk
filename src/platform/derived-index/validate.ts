@@ -13,7 +13,7 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `validation.target_missing`、`validation.target_kind`、決策表的 `missing_target` | warning | 持有引用的來源節點本身已軟刪除；來源復原之後照 error 那一列 | 21 §4〔共識：D257〕、〔推得：D257〕 |
  * | `validation.target_kind` | error | 目標存在、但種類不在這個關係允許的範圍（例如 Rule 和 Clause 互轉之後留下的關係） | 21 §4〔推得：D110、D250〕（20 §7「關係合法」、22 §3「圖完整性」）；寫入時只拒絕新加的（11 §2） |
  * | `validation.target_deleted` | warning | 目標存在、但已軟刪除（內嵌節點包括所在的資源已軟刪除） | 21 §4、D58、D110 |
- * | 決策表的 `missing_target`（`decision_table.lifecycle_missing`、`state_missing`） | error | 條件引用的 Lifecycle、member 或狀態不存在 | 11 §8、D110、D241 |
+ * | 決策表的 `missing_target`（`decision_table.lifecycle_missing`、`member_missing`、`state_missing`） | error | 條件引用的 Lifecycle、member 或狀態不存在 | 11 §8、D110、D241 |
  * | 決策表的 `deleted_target`（`decision_table.lifecycle_deleted`） | warning | 條件引用的 Lifecycle 已軟刪除 | 11 §8、D110 |
  * | 決策表的 `advisory`（缺口、重疊、矛盾…） | advisory | 檢查器的建議性診斷，不擋 merge | 11 §8、D241 |
  *

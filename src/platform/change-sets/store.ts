@@ -73,6 +73,8 @@ export type ChangeSetErrorCode
 		| 'change_set.backup_unverified'
 		/** 從 MCP 還原合併變更集的備份：要 `branch.merge`，MCP 不提供（22 §2〔推得〕）。 */
 		| 'change_set.merge_change_set_mcp'
+		/** 語意 diff、Impact 指定的比較基準不是這個專案 clone 裡的 commit（P1-13，24 §1 的 `get_changes(base?)`）。 */
+		| 'change_set.invalid_base'
 
 export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, number>> = Object.freeze({
 	'change_set.no_conflict': 409,
@@ -87,6 +89,7 @@ export const CHANGE_SET_ERROR_HTTP_STATUS: Readonly<Record<ChangeSetErrorCode, n
 	'change_set.not_long_lived': 409,
 	'change_set.backup_unverified': 409,
 	'change_set.merge_change_set_mcp': 403,
+	'change_set.invalid_base': 400,
 	'change_set.not_found': 404,
 	'change_set.closed': 409,
 	'change_set.invalid_title': 400,

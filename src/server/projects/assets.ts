@@ -30,7 +30,8 @@ import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } f
  *
  * **替換後引用方算受影響**（D147、D154）是 Impact（P1-13）的工作：P1-13 從衍生索引找出引用某個 Asset 的資源，Asset 被改到的判斷照
  * 變更集差異裡的檔案（`assets/<id>/asset.json`、`assets/<id>/content`，兩者都對到 `{ kind: 'asset', key: <id> }`）或 revision 的
- * 改變；替換一定改到 `asset.json`（digest），只改名稱也會改到它（是不是「受影響」由 P1-13 依 D147 決定）。
+ * 改變；替換一定改到 `asset.json`（digest），只改名稱也會改到它。P1-13 照 `asset.json` 的中繼資料比對（`src/platform/impact/semantic-diff.ts`）：
+ * D147 只排除 `notes`，所以替換、改名、軟刪除和復原都讓引用方受影響〔推得：D147、D154〕。
  *
  * **沒有引用的 Asset**（D115）：Workbench 列出沒有任何資源引用的 Asset，刪除走軟刪除；不自動清理。引用的來源是可以登記的
  * {@link AssetReferenceSource}：第 1 階段到目前為止還沒有任何資源能引用 Asset（主題的參考資料是 P1-09，View 的圖片、草圖的手繪稿

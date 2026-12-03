@@ -15,7 +15,7 @@ import type { GitSession } from '../git/isolated-git'
  * - 不是一般檔案的項目（符號連結、Git 的 gitlink）照樣列出，`regular: false`。worktree 裡的空資料夾不列：Git 不記空資料夾（例如
  *   建立 Asset 失敗留下的 `assets/<id>/`），列出來會讓 worktree 上的驗證永遠擋住；gitlink 在 worktree 裡也是空資料夾，由 merge 時
  *   讀 Git 物件的驗證抓到。
- * - `stamp` 是內容的戳記：Git 是 blob OID，worktree 是大小、修改時間和 inode。戳記相同就是同一份內容，可以重用解析的結果
+ * - `stamp` 是內容的戳記：Git 是 blob OID，worktree 是大小、修改時間、變更時間（ctime）和 inode。戳記相同就是同一份內容，可以重用解析的結果
  *   （`focused.ts`）。
  * - 要列的資料夾本身不是資料夾（例如 `semantic` 是一個檔案）時，列出它自己。
  *
@@ -94,7 +94,8 @@ export function engineSnapshot(engine: FileNativePersistence): WorkspaceSnapshot
 			}
 			else if (entry.isFile()) {
 				const stat = await lstat(join(engine.root, path), { bigint: true })
-				into.push({ path, regular: true, size: Number(stat.size), stamp: `${stat.size}:${stat.mtimeNs}:${stat.ino}` })
+				// ctime 每次寫入都會變，而且不能用 utimes 設回去：同樣大小、修改時間被設回原值的改寫也換戳記（P1-04 review）。
+				into.push({ path, regular: true, size: Number(stat.size), stamp: `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}` })
 			}
 			else into.push({ path, regular: false })
 		}

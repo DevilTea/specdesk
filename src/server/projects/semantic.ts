@@ -21,6 +21,7 @@ import {
 import { isSemanticStoredKind } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
+import { createImpactService, type ImpactService } from './impact'
 import { createWorkspaceValidationService, type WorkspaceValidationReport } from './workspace-validation'
 
 /**
@@ -36,6 +37,7 @@ import { createWorkspaceValidationService, type WorkspaceValidationReport } from
  * - **寫入的回應帶診斷**（24 §1：寫入錯誤讓整批失敗，其他檢查結果附在回應的診斷裡）：寫入之後，對這一批寫到的資源做只看它們的驗證
  *   （`focused.ts` 的 `validateResources`：它們的 schema、持有的引用、決策表、牽涉到它們的重複 ID），放在 `validation`。例如目標
  *   不存在的引用照樣寫得進去，回應裡就有 `validation.target_missing`。這個檢查失敗時只記 log，不讓已經成功的寫入失敗。
+ * - **語意 diff 和 Impact**（P1-13；24 §1 的 `get_changes`、`get_impact`）：`impact.ts`，變更集的 head 和 base 從 Git 物件讀。
  */
 
 export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
@@ -57,6 +59,10 @@ export type SemanticService = Readonly<{
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
 	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
+	/** 語意 diff（P1-13，24 §1 的 `get_changes(base?)`）。 */
+	changes: ImpactService['changes']
+	/** Impact（P1-13，24 §1 的 `get_impact(refs | base)`）。 */
+	impact: ImpactService['impact']
 }>
 
 export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService }>): SemanticService {
@@ -104,5 +110,6 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
 		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
 		validate: createWorkspaceValidationService({ changeSets: options.changeSets }).validate,
+		...createImpactService({ changeSets: options.changeSets }),
 	})
 }

@@ -59,7 +59,7 @@ import {
 import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeBases, planResourceMerge, withWholeAssets } from '../../platform/git/branch-merge'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { buildDerivedIndex, MAX_ASSET_CONTENT_BYTES, type DerivedIndex, type WorkspaceIndexConfig } from '../../platform/derived-index/index'
-import { engineSnapshot, hashWorktreeFiles } from '../../platform/derived-index/snapshot'
+import { engineSnapshot, gitTreeSnapshot, hashWorktreeFiles, SnapshotReadError } from '../../platform/derived-index/snapshot'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
 import { localPathState } from '../../platform/git/operations'
@@ -329,6 +329,13 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 	})
 }
 
+/** {@link ChangeSetService.compareIndexes} 的結果：變更集（讀的當下）和兩個 commit 的衍生索引。 */
+export type ChangeSetComparison = Readonly<{
+	changeSet: ChangeSetView
+	base: Readonly<{ commit: string; index: DerivedIndex }>
+	head: Readonly<{ commit: string; index: DerivedIndex }>
+}>
+
 export type WriteRequest<T> = Readonly<{
 	/**
 	 * 這次預計寫到的分類（D130），或 Asset 的 `asset`（`categories.ts` 的 `ASSET_WRITE_SCOPE`，D154），用來提早拒絕；最後照實際寫到的
@@ -405,6 +412,12 @@ export type ChangeSetService = Readonly<{
 	overlaps(projectId: string, id: string): Promise<readonly ChangeSetOverlap[]>
 	/** 在變更集的 worktree 讀取（MCP 的讀取工具）：唯讀的檢視。 */
 	read<T>(idOrSlug: string, id: string, actor: ProjectActor, run: (reader: ChangeSetReader) => Promise<T>): Promise<T>
+	/**
+	 * 語意 diff 和 Impact（P1-13）用的兩份衍生索引：變更集的 head 和比較的基準（預設是變更集的 base，也就是目標分支同步到的 commit；
+	 * `base` 可以指定這個專案 clone 裡的另一個 commit，24 §1 的 `get_changes(base?)`）。從 Git 物件讀，不碰 worktree，同一個 tree
+	 * 的索引快取起來。只給開啟中的變更集；讀的權限和讀變更集相同（D122）。
+	 */
+	compareIndexes(idOrSlug: string, id: string, actor: ProjectActor, config: WorkspaceIndexConfig, options?: Readonly<{ base?: string }>): Promise<ChangeSetComparison>
 	abandon(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	sync(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	/**
@@ -1163,6 +1176,38 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const engine = context.openWorktreeEngine(worktree)
 		try { return await run(readerOf(engine)) }
 		finally { await engine.close() }
+	}
+
+	/**
+	 * P1-13：從 Git 物件讀變更集的 head（資料庫記的 head，每次寫入都 commit）和比較的基準。只拿 git 鎖的共用（重新 clone 時等待），
+	 * 不拿變更集的鎖：commit 不會變，讀的是資料庫在這一刻記的 base 和 head。指定的 `base` 只接受完整的 commit ID（不接受 rev 的寫法），
+	 * 要是這個專案 clone 裡的 commit；所有成員都讀得到專案裡所有的變更集（D122），所以不另外限制是哪個分支上的 commit。
+	 */
+	async function compareIndexes(idOrSlug: string, id: string, actor: ProjectActor, config: WorkspaceIndexConfig, compare: Readonly<{ base?: string }> = {}): Promise<ChangeSetComparison> {
+		const project = await requireProject(idOrSlug)
+		await resolveActor(project.id, actor)
+		await assertState(project.id, 'changeset.read')
+		const record = await requireChangeSet(project.id, id)
+		const repository = await requireRepository(project.id)
+		const clone = layoutOf(project.id).clone
+		const changeSet = await viewFor(record)
+		const invalidBase = () => new ChangeSetError('change_set.invalid_base', `The base ${JSON.stringify(compare.base)} is not a commit in this project; give a full commit ID, or leave it out to compare with the target branch (24 §1).`)
+		if (compare.base !== undefined && !isCommitId(compare.base)) throw invalidBase()
+		return options.gitLock.shared(project.id, () => local(async (session) => {
+			const baseCommit = compare.base === undefined ? record.baseCommit : await resolveCommit(session, clone, compare.base)
+			if (baseCommit === undefined) throw invalidBase()
+			try {
+				const index = async (commit: string) => buildDerivedIndex(await gitTreeSnapshot(session, clone, { commit, workspacePath: repository.workspacePath }), config)
+				const head = await index(record.headCommit)
+				const base = await index(baseCommit)
+				return { changeSet, base: { commit: baseCommit, index: base }, head: { commit: record.headCommit, index: head } }
+			}
+			catch (error) {
+				// commit 讀不到（例如 Git 資料遺失、還沒從備份還原）：和讀 worktree 一樣是暫時無法使用。
+				if (error instanceof SnapshotReadError) throw unavailable()
+				throw error
+			}
+		}))
 	}
 
 	/**
@@ -2839,6 +2884,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		write,
 		acceptTarget,
 		read,
+		compareIndexes,
 		abandon,
 		sync,
 		syncHeld,
