@@ -510,6 +510,9 @@
       "ambiguous_node": "這個內嵌節點 ID 出現在好幾個節點裡，請指定要操作哪一份。",
       "too_many_targets": "關係的目標超過上限。",
       "too_many_events": "情境的事件序列超過上限。",
+      "too_many_anchors": "錨點超過上限。",
+      "anchor_kind_target": "這種錨點不能指向那裡：條件、資料、權限錨點只能指向事件，不變條件錨點可以指向事件或狀態。",
+      "duplicate_anchor": "同一個錨點寫了兩次。",
       "decision_table_too_large": "決策表條件的組合數超過上限，請拆開表格或合併值。",
       "decision_table_missing_deny": "deny-overrides 的決策表要指定哪些輸出值算拒絕。",
       "decision_table_duplicate_rule_id": "決策表裡有兩條規則用了相同的 ID。",
@@ -522,6 +525,8 @@
       "decision_table_missing_output": "決策表有規則沒有給某個輸出的值。",
       "decision_table_guard_unknown_output": "決策表的條件事件設定引用了表裡沒有的輸出。",
       "decision_table_guard_value_outside_domain": "決策表的條件事件設定用了不在輸出值域裡的值。",
+      "decision_table_guard_unanchored": "決策表的條件事件設定產生的事件，沒有對應的條件錨點。",
+      "decision_table_guard_ambiguous": "決策表的條件事件設定產生的事件，錨定到不只一個 Lifecycle，分不出指的是哪一個。",
       "too_many_nodes": "功能或契約裡的內嵌節點（包括已刪除的）超過上限。"
     },
     "gherkin": {
@@ -557,7 +562,8 @@
       "define_warning": "模型檢查發現需要留意的地方，例如走不出去的狀態。",
       "assertion_failed": "Lifecycle 模型宣告的一條檢查條件不成立。",
       "model_unverified": "Lifecycle 的模型太深或太大，沒辦法檢查，所以不能儲存。請把它縮小。",
-      "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。"
+      "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。",
+      "condition_event_unanchored": "Lifecycle 的條件事件沒有連到條件規則。"
     },
     "event_path": {
       "lifecycle_missing": "情境的事件序列引用的 Lifecycle 不存在。",
@@ -565,6 +571,13 @@
       "event_missing": "情境的事件序列用了 Lifecycle 裡沒有的公開事件。",
       "blocked": "情境的事件序列在 Lifecycle 上走不通：有一個事件在那個時候不能發生。",
       "replay_incomplete": "Lifecycle 在上限內沒有完成檢查，所以沒有重放情境的事件序列。"
+    },
+    "anchor": {
+      "lifecycle_missing": "錨點引用的 Lifecycle 不存在。",
+      "lifecycle_deleted": "錨點引用的 Lifecycle 已經刪除。",
+      "event_missing": "錨點用了 Lifecycle 裡沒有的公開事件。",
+      "state_missing": "錨點用了 Lifecycle 裡沒有的狀態或 member。",
+      "not_condition_event": "條件錨點指向的事件沒有標成條件事件。"
     },
     "validation": {
       "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
@@ -649,6 +662,7 @@
     "decision_table": "決策表有問題。",
     "lifecycle": "Lifecycle 有問題。",
     "event_path": "情境的事件序列有問題。",
+    "anchor": "錨點有問題。",
     "validation": "驗證發現問題。",
     "fixture": "無法變更範例資料。",
     "topic": "無法變更主題。"

@@ -3,6 +3,7 @@ import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence, ResourceWriteResult, StoredResource } from '../../persistence/file-native'
+import type { Anchor } from './anchors'
 import type { DecisionTable } from './decision-table'
 import {
 	EMBEDDED_FIELDS,
@@ -33,7 +34,7 @@ import {
  *   排序之前做，儲存引擎回報的關係種類錯誤換回排序前的位置。
  */
 
-type EmbeddedInput = Readonly<{ id?: string; statement: string; decisionTable?: DecisionTable; notes?: string }> | Readonly<{ id: string; deleted: true }>
+type EmbeddedInput = Readonly<{ id?: string; statement: string; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string }> | Readonly<{ id: string; deleted: true }>
 
 /** 寫入的內容：和儲存的格式相同，只是內嵌節點的 `id` 可以省略（新的節點）、可以寫成 `{ id, deleted: true }`（刪除），`uiNotNeeded` 可以是 `false`。 */
 export type SemanticInput = Readonly<{

@@ -1,5 +1,6 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { validateAnchorsField, validateGuardAnchors, type Anchor } from './anchors'
 import { validateDecisionTableField, type DecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
 
@@ -14,9 +15,9 @@ import { validateEventPathField, type EventPath } from './event-path'
  * | --- | --- | --- |
  * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
  * | Feature | `title`、`summary`；`rules[]`（可以是空的） | 11 §2、spec-tool |
- * | Rule | `id`、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`） | 11 §2、D84 |
+ * | Rule | `id`、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `anchors`（P1-18，格式和解析在 `anchors.ts`） | 11 §2、§7.3、D84 |
  * | Contract | `title`、`summary`；`constrains`（Feature，至少一個）；`clauses[]` | 11 §2、spec-tool |
- * | Clause | `id`、`statement`；`constrains`（Feature 或 Rule；有寫就是完整取代 Contract 的範圍，至少一個） | 11 §2、spec-tool |
+ * | Clause | `id`、`statement`；`constrains`（Feature 或 Rule；有寫就是完整取代 Contract 的範圍，至少一個）；選填的 `anchors`（P1-18） | 11 §2、§7.3、spec-tool |
  * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Clause、Feature、Contract，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，格式和重放在 `event-path.ts`） | 11 §2、§7.5、D66、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）。語意節點沒有狀態欄位（11 §4、D153）。
@@ -28,7 +29,8 @@ import { validateEventPathField, type EventPath } from './event-path'
  *   要寫成 And 是匯出（P1-06）的呈現。
  * - 驗證是嚴格的：不認得的欄位不通過。之後的工作項目加上的欄位（`anchors`、`decisionTable`、`eventPath`、範例資料的引用、
  *   `derivedFrom`）在各自的工作項目加進這裡。Rule、Clause 選填的 `decisionTable`（P1-20，11 §8）的格式和寫入時的拒絕在
- *   `decision-table.ts`。
+ *   `decision-table.ts`。Rule、Clause 選填的 `anchors`（P1-18，11 §7.3）的格式、寫入時的拒絕（種類和目標的組合、名稱的寫法、
+ *   重複），以及決策表的 `guards[].event` 要是同一條 Rule 的 condition 錨點的事件，在 `anchors.ts`。
  * - Scenario 選填的 `fixtures`（P1-08）：引用的範例資料（11 §2 的表格、D91），內部 ID 的列表，是結構性引用，不是關係（21 §2）。
  *   格式和關係目標相同（UUIDv7、不重複、有寫就至少一個），順序照寫入的保留。目標不存在、已軟刪除、不是範例資料都牽涉其他資源，
  *   照 D110 只產生診斷（`validate`），寫入時不檢查。
@@ -71,9 +73,9 @@ export type StepKeyword = typeof STEP_KEYWORDS[number]
 export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
-export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
+export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
 export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string; derivedFrom?: readonly string[] }>
-export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
+export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
 export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string; derivedFrom?: readonly string[] }>
 export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; eventPath?: EventPath; notes?: string; derivedFrom?: readonly string[]; fixtures?: readonly string[] }>
 
@@ -180,9 +182,11 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
 			embedded(issues, data, id, 'rules', (item, path) => {
-				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'decisionTable', 'notes', 'deleted'])
+				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'anchors', 'decisionTable', 'notes', 'deleted'])
 				text(issues, item, path, 'statement')
+				issues.list.push(...validateAnchorsField(item, path))
 				issues.list.push(...validateDecisionTableField(item, path))
+				issues.list.push(...validateGuardAnchors(item, path))
 				if (Object.hasOwn(item, 'uiNotNeeded') && item.uiNotNeeded !== true)
 					issues.add('semantic.invalid_value', jsonPointer(path, 'uiNotNeeded'), 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
 				notes(issues, item, path)
@@ -194,9 +198,11 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			text(issues, data, '', 'summary')
 			targets(issues, data, '', 'constrains', true)
 			embedded(issues, data, id, 'clauses', (item, path) => {
-				fields(issues, item, path, ['id', 'statement', 'constrains', 'decisionTable', 'notes', 'deleted'])
+				fields(issues, item, path, ['id', 'statement', 'constrains', 'anchors', 'decisionTable', 'notes', 'deleted'])
 				text(issues, item, path, 'statement')
+				issues.list.push(...validateAnchorsField(item, path))
 				issues.list.push(...validateDecisionTableField(item, path))
+				issues.list.push(...validateGuardAnchors(item, path))
 				targets(issues, item, path, 'constrains', false)
 				notes(issues, item, path)
 			})

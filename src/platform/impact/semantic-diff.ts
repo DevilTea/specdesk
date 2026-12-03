@@ -68,8 +68,9 @@ export type ImpactPolicy = Readonly<{
 	categoryOf: (kind: string) => string | null
 	/**
 	 * 目標清單是集合、順序沒有意義的結構性引用（例如範例資料的引用清單）。關聯（21 §3）的目標清單一律是集合，不必列在這裡
-	 * （21 §5〔推得：D147、D247、D254〕）。限制：只排序「引用位置的最後一段是索引」的那一層字串陣列（例如 `/fixtures/2`）；目標放在物件裡
-	 * （例如 `/fixtures/2/id`）或陣列裡混了其他值時不排序，照原本的順序算 digest。這種格式要用時，在這裡另外處理。
+	 * （21 §5〔推得：D147、D247、D254〕）。排序的是引用位置裡最後一個索引所在的那一層陣列：字串陣列（例如 `/fixtures/2`）依字串排序，
+	 * 物件陣列（例如錨點 `/anchors/2/lifecycleId`，P1-18）依每一筆的 canonical JSON 排序；陣列裡混了字串和物件以外的值時不排序，照原本
+	 * 的順序算 digest。
 	 */
 	unorderedStructuralRelations?: readonly string[]
 	/**
@@ -130,27 +131,36 @@ function embeddedContent(data: JsonObject, pointer: string): Readonly<Record<str
 
 /**
  * 節點持有的、目標清單是集合的引用所在的陣列（相對於節點內容的 pointer，例如 `/demonstrates`、Clause 的 `/constrains`）：關聯一律是，
- * 結構性引用照 {@link ImpactPolicy.unorderedStructuralRelations}。只收位置的最後一段是索引的引用（`/demonstrates/0`）。
+ * 結構性引用照 {@link ImpactPolicy.unorderedStructuralRelations}。陣列是引用位置裡最後一個索引之前的部分（`/demonstrates/0` →
+ * `/demonstrates`，`/anchors/2/lifecycleId` → `/anchors`）。
  */
 function unorderedLists(index: DerivedIndex, node: IndexedNode, policy: ImpactPolicy): readonly string[] {
 	const lists = new Set<string>()
 	for (const reference of index.referencesFrom(node.id)) {
 		if (reference.file !== node.file || !reference.path.startsWith(`${node.pointer}/`)) continue
 		if (reference.category !== 'relation' && !(policy.unorderedStructuralRelations ?? []).includes(reference.relation)) continue
-		const relative = reference.path.slice(node.pointer.length)
-		const slash = relative.lastIndexOf('/')
-		if (slash > 0 && /^\d+$/u.test(relative.slice(slash + 1))) lists.add(relative.slice(0, slash))
+		const segments = reference.path.slice(node.pointer.length).split('/').slice(1)
+		const last = segments.findLastIndex(segment => /^\d+$/u.test(segment))
+		if (last > 0) lists.add(`/${segments.slice(0, last).join('/')}`)
 	}
 	return [...lists]
 }
 
-/** 把 `pointers` 指到的字串陣列排序（只複製路徑上的物件，不改原本的內容）。 */
+/** 陣列當成集合排序：字串依字串，物件依 canonical JSON；混了其他值時不排序。 */
+function sortedSet(value: unknown): unknown {
+	if (!Array.isArray(value)) return value
+	if (value.every(item => typeof item === 'string')) return [...value].sort()
+	if (value.every(item => isRecord(item))) return value.map(item => [canonicalJsonStringify(item), item] as const).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(([, item]) => item)
+	return value
+}
+
+/** 把 `pointers` 指到的陣列當成集合排序（{@link sortedSet}；只複製路徑上的物件，不改原本的內容）。 */
 function sortLists(content: Readonly<Record<string, unknown>>, pointers: readonly string[]): Readonly<Record<string, unknown>> {
 	let result = content
 	for (const pointer of pointers) {
 		const segments = pointer.split('/').slice(1)
 		const replace = (value: unknown, depth: number): unknown => {
-			if (depth === segments.length) return Array.isArray(value) && value.every(item => typeof item === 'string') ? [...value].sort() : value
+			if (depth === segments.length) return sortedSet(value)
 			if (!isRecord(value) || !Object.hasOwn(value, segments[depth]!)) return value
 			return { ...value, [segments[depth]!]: replace(value[segments[depth]!], depth + 1) }
 		}
