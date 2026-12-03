@@ -32,7 +32,10 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  * - 其他任何欄位改了都算（D147：改動者不能宣告「不影響下游」），包括 title、敘述這類用語欄位（21 §5〔推得：D147、D243〕）和 Asset 的
  *   名稱〔推得：D147、D154〕。
  * - 同一個 ID 有好幾個節點時（D255 的重複），digest 是每一份的 digest 排序後再雜湊；驗證本來就擋 merge。
- * - 交接的 pin（D247：`pinned.resources` 另外記每個節點的 digest，18 §2.1）用同一個 digest，版本一致和 Impact 的判斷一致。
+ * - 交接的 pin（D247：`pinned.resources` 另外記每個節點的 digest，18 §2.1）用 {@link pinDigests}：Rule、Clause 和其他資源用這裡的
+ *   digest；Lifecycle 例外，用 18 §2.1 只算 `model` 的 digest（{@link ImpactPolicy.pinDigestOf}），所以只改外殼的說明會讓引用方受影響
+ *   （D147 只排除 notes），但不會讓交接過期（21 §5〔推得〕）。
+ * - 每份索引的結果快取起來（{@link nodeDigests}；索引照 Git tree 快取，所以同一個 base 不重算）。
  *
  * **diff**（{@link semanticDiff}）：兩份索引（base、head）的節點逐一比對 digest。只列出有差別的節點，每一筆的 `status`：
  *
@@ -66,6 +69,11 @@ export type ImpactPolicy = Readonly<{
 	 * （21 §5〔推得：D147、D247、D254〕）。
 	 */
 	unorderedStructuralRelations?: readonly string[]
+	/**
+	 * 交接 pin 用的 digest 和 Impact 不同的種類（Lifecycle：只算 `model`，18 §2.1）：回傳 undefined 時用 Impact 的 digest。`data` 是資源的
+	 * 內容（不含 `id`、刪除標記）。
+	 */
+	pinDigestOf?: (kind: string, data: JsonObject) => string | undefined
 }>
 
 /** 一個節點在一份索引裡的狀態。 */
@@ -157,6 +165,31 @@ function stateOf(node: IndexedNode, content: Readonly<Record<string, unknown>> |
  * 合成一筆（`duplicate`）。
  */
 export function nodeDigests(index: DerivedIndex, policy: ImpactPolicy): ReadonlyMap<string, NodeState> {
+	let byPolicy = digestCache.get(index)
+	if (!byPolicy) digestCache.set(index, byPolicy = new Map())
+	let found = byPolicy.get(policy)
+	if (!found) byPolicy.set(policy, found = computeDigests(index, policy))
+	return found
+}
+
+/** 索引 → 規則 → digest（索引不再被引用時一起回收）。 */
+const digestCache = new WeakMap<DerivedIndex, Map<ImpactPolicy, ReadonlyMap<string, NodeState>>>()
+
+/**
+ * 交接 pin 用的節點 digest（D247、18 §2.1）：Rule、Clause 和資源用 {@link nodeDigests} 的 digest；{@link ImpactPolicy.pinDigestOf} 給了
+ * 值的種類（Lifecycle：只算 `model`）用它。讀不懂的資源用 Impact 的 digest（「讀不懂」的標記）。
+ */
+export function pinDigests(index: DerivedIndex, policy: ImpactPolicy): ReadonlyMap<string, string> {
+	const resources = new Map(index.resources.map(resource => [resource.id, resource]))
+	const result = new Map<string, string>()
+	for (const [id, state] of nodeDigests(index, policy)) {
+		const resource = state.embedded || state.duplicate ? undefined : resources.get(id)
+		result.set(id, (resource && resource.kind === state.kind ? policy.pinDigestOf?.(resource.kind, resource.data) : undefined) ?? state.digest)
+	}
+	return result
+}
+
+function computeDigests(index: DerivedIndex, policy: ImpactPolicy): ReadonlyMap<string, NodeState> {
 	const byFile = new Map<string, IndexedResource>(index.resources.map(resource => [resource.file, resource]))
 	const result = new Map<string, NodeState>()
 	for (const [id, nodes] of index.nodes) {
@@ -226,7 +259,8 @@ function embeddedOrder(index: DerivedIndex, policy: ImpactPolicy): ReadonlyMap<s
 /** 兩邊都有的節點，相對順序是否改變（新增、刪掉的不算：只看共同的節點）。 */
 function reorderedBetween(before: readonly string[] | undefined, after: readonly string[] | undefined): boolean {
 	if (!before || !after) return false
-	const common = new Set(before.filter(id => after.includes(id)))
+	const later = new Set(after)
+	const common = new Set(before.filter(id => later.has(id)))
 	const a = before.filter(id => common.has(id))
 	const b = after.filter(id => common.has(id))
 	return a.some((id, position) => b[position] !== id)
@@ -271,4 +305,33 @@ export function semanticDiff(base: DerivedIndex, head: DerivedIndex, policy: Imp
 	}
 	changes.sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.id, b.id))
 	return { nodes: changes }
+}
+
+/** 變更集在某個時間點的內容：base（目標分支同步到的 commit）和 head。 */
+export type ChangeSetPoint = Readonly<{ base: DerivedIndex; head: DerivedIndex }>
+
+/**
+ * D152「自上次確認以來」的修改：只看這個變更集自己的修改，同步帶進來的目標分支修改不算（21 §5〔推得：D147、D149、D152〕）。
+ *
+ * 每個節點在一個時間點的「自己的修改」是：head 和 base 的 digest 相同（或兩邊都沒有）時是「沒有修改」，否則是 head 的 digest（head 沒有
+ * 這個節點時是「不見了」）。上次確認時（`previous`，P1-14 確認時記下 base 和 head 兩個 commit）和現在（`current`）的「自己的修改」不同的
+ * 節點才列出，內容是上次的 head 和現在的 head 之間的 diff（{@link semanticDiff} 的格式）。所以：
+ *
+ * - 這個變更集沒動過、同步帶進來目標分支修改的節點：兩個時間點都是「沒有修改」，不列。
+ * - 確認之後又改了：列出。只改 notes（digest 不變）不列（D152）。
+ * - 同步時衝突、採用了目標分支的版本，讓這個變更集原本的修改不見了：「自己的修改」從有變成沒有，列出（保守：變更集對它做的事改變了）。
+ */
+export function ownChangesSince(previous: ChangeSetPoint, current: ChangeSetPoint, policy: ImpactPolicy): SemanticDiff {
+	const own = (point: ChangeSetPoint) => {
+		const base = nodeDigests(point.base, policy)
+		const head = nodeDigests(point.head, policy)
+		return (id: string) => {
+			const before = base.get(id)?.digest
+			const after = head.get(id)?.digest
+			return before === after ? 'none' : after ?? 'gone'
+		}
+	}
+	const was = own(previous)
+	const now = own(current)
+	return { nodes: semanticDiff(previous.head, current.head, policy).nodes.filter(node => was(node.id) !== now(node.id)) }
 }

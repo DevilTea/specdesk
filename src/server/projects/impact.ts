@@ -1,5 +1,5 @@
 import { computeImpact, type AffectedNode } from '../../platform/impact/impact'
-import { semanticDiff, type NodeChange, type NodeChangeStatus } from '../../platform/impact/semantic-diff'
+import { ownChangesSince, semanticDiff, type NodeChange, type NodeChangeStatus } from '../../platform/impact/semantic-diff'
 import type { ProjectActor } from '../../platform/projects/service'
 import { SemanticReadError } from '../../platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
@@ -12,7 +12,9 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  * - **事先知道**（D147）：變更集撰寫期間隨時可以查，MCP（`get_changes`、`get_impact`）和 Workbench 的 HTTP（`semantic-http.ts`）
  *   呼叫同一組函式，回傳同樣的 body。讀的權限和讀變更集相同（所有成員，D122）。
  * - **比較什麼**：變更集的 head 和 base（目標分支同步到的 commit，24 §1「預設比較變更集和目標分支」）；`base` 可以指定專案 clone 裡
- *   的另一個 commit（例如影響確認之後的「自上次確認以來」，D152，P1-14）。兩邊都從 Git 物件讀（`ChangeSetService.compareIndexes`）。
+ *   的另一個 commit，單純比較兩份內容（包括同步帶進來的目標分支修改）。D152 的「自上次確認以來」不用 `base`，用 `since`（{@link SincePoint}）：
+ *   只看這個變更集自己的修改。全部從 Git 物件讀（`ChangeSetService.compareIndexes`）。
+ * - **`changed`**（D149「這個變更集也改到它」）：受影響的節點和 base 比有任何差別就算，包括只改 notes、順序或位置（21 §5〔推得〕）。
  * - **衝突中的資源**：worktree 裡衝突中的資源是目標分支的版本（D230），還沒解決之前這個變更集對它的修改不在 head 裡，所以不在 diff
  *   和 Impact 裡；回應帶 `conflicts`，提醒解決之後再查一次。
  * - **`refs`**（24 §1 的 `get_impact(refs)`）：改上游之前先查（skill 教 Agent 這麼做，D147）。把這些節點當成被改的節點，列出 head 裡
@@ -35,6 +37,8 @@ export type ChangeSetChanges = Readonly<{
 	/** 比較的兩個 commit。 */
 	base: string
 	head: string
+	/** 給了 `since` 時：那個時間點的兩個 commit（D152）。 */
+	since?: SincePoint
 	/** 這一頁的節點。 */
 	nodes: readonly NodeChange[]
 	/** 有差別的節點總數。 */
@@ -50,6 +54,8 @@ export type ChangeSetImpact = Readonly<{
 	/** 比較的基準；給 `refs` 時沒有比較，是 null。 */
 	base: string | null
 	head: string
+	/** 給了 `since` 時：那個時間點的兩個 commit（D152）。 */
+	since?: SincePoint
 	/** 出發點，最多 {@link MAX_IMPACT_LIMIT} 筆。 */
 	sources: readonly ImpactSource[]
 	totalSources: number
@@ -62,8 +68,13 @@ export type ChangeSetImpact = Readonly<{
 }>
 
 export type PageQuery = Readonly<{ cursor?: string; limit?: number }>
-export type ChangesQuery = PageQuery & Readonly<{ base?: string }>
-export type ImpactQuery = PageQuery & Readonly<{ base?: string; refs?: readonly string[] }>
+/**
+ * D152 的「上次確認」那個時間點：P1-14 確認時記下的變更集 base 和 head 兩個 commit。給了它就只列出那之後這個變更集自己的修改
+ * （`ownChangesSince`），同步帶進來的目標分支修改不算（21 §5〔推得〕）。只給服務內部用（P1-14），MCP 和 HTTP 不提供；和 `base` 不一起用。
+ */
+export type SincePoint = Readonly<{ base: string; head: string }>
+export type ChangesQuery = PageQuery & Readonly<{ base?: string; since?: SincePoint }>
+export type ImpactQuery = PageQuery & Readonly<{ base?: string; refs?: readonly string[]; since?: SincePoint }>
 
 export type ImpactService = Readonly<{
 	changes(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: ChangesQuery): Promise<ChangeSetChanges>
@@ -95,22 +106,30 @@ function page<Item extends Readonly<{ file: string; id: string }>>(items: readon
 }
 
 export function createImpactService(options: Readonly<{ changeSets: () => ChangeSetService }>): ImpactService {
-	const compare = (idOrSlug: string, changeSetId: string, actor: ProjectActor, base: string | undefined) =>
-		options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX, base === undefined ? {} : { base })
+	const compare = (idOrSlug: string, changeSetId: string, actor: ProjectActor, query: Readonly<{ base?: string; since?: SincePoint }>) =>
+		options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX, query.since ? { since: query.since } : query.base === undefined ? {} : { base: query.base })
+
+	/** 要列出的 diff：一般是 base 和 head 之間；給 `since` 時是那個時間點以來這個變更集自己的修改（D152）。 */
+	const diffOf = (comparison: ChangeSetComparison) => comparison.since
+		? ownChangesSince({ base: comparison.since.base.index, head: comparison.since.head.index }, { base: comparison.base.index, head: comparison.head.index }, PRODUCT_IMPACT_POLICY)
+		: semanticDiff(comparison.base.index, comparison.head.index, PRODUCT_IMPACT_POLICY)
+
+	const sinceOf = (comparison: ChangeSetComparison) => comparison.since ? { since: { base: comparison.since.base.commit, head: comparison.since.head.commit } } : {}
 
 	return Object.freeze({
 		async changes(idOrSlug: string, changeSetId: string, actor: ProjectActor, query: ChangesQuery = {}): Promise<ChangeSetChanges> {
-			const comparison = await compare(idOrSlug, changeSetId, actor, query.base)
-			const diff = semanticDiff(comparison.base.index, comparison.head.index, PRODUCT_IMPACT_POLICY)
+			const comparison = await compare(idOrSlug, changeSetId, actor, query)
+			const diff = diffOf(comparison)
 			const shown = page(diff.nodes, query)
-			return { changeSet: changeSetOf(comparison), base: comparison.base.commit, head: comparison.head.commit, nodes: shown.items, total: diff.nodes.length, ...(shown.nextCursor === undefined ? {} : { nextCursor: shown.nextCursor }) }
+			return { changeSet: changeSetOf(comparison), base: comparison.base.commit, head: comparison.head.commit, ...sinceOf(comparison), nodes: shown.items, total: diff.nodes.length, ...(shown.nextCursor === undefined ? {} : { nextCursor: shown.nextCursor }) }
 		},
 
 		async impact(idOrSlug: string, changeSetId: string, actor: ProjectActor, query: ImpactQuery = {}): Promise<ChangeSetImpact> {
-			const comparison = await compare(idOrSlug, changeSetId, actor, query.base)
+			const comparison = await compare(idOrSlug, changeSetId, actor, query)
 			const head = comparison.head.index
-			const diff = semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY)
-			const changed = new Set(diff.nodes.filter(node => node.affectsReferrers).map(node => node.id))
+			const diff = diffOf(comparison)
+			// D149「這個變更集也改到它」照核准規則：和 base 比，只改 notes、順序或位置也算（21 §5〔推得〕）。
+			const changed = new Set(semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY).nodes.map(node => node.id))
 			let sources: readonly ImpactSource[]
 			let unknownRefs: readonly string[] = []
 			if (query.refs !== undefined) {
@@ -122,12 +141,15 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 				unknownRefs = refs.filter(id => !sources.some(source => source.id === id))
 			}
 			else sources = diff.nodes.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, status: node.status }))
-			const affected = computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed)
+			// 這次拿掉的 governedBy：和比較的起點（base，或給 `since` 時那個時間點的 head）比。
+			const previous = query.refs !== undefined ? undefined : comparison.since?.head.index ?? comparison.base.index
+			const affected = computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed, previous)
 			const shown = page(affected, query)
 			return {
 				changeSet: changeSetOf(comparison),
 				base: query.refs !== undefined ? null : comparison.base.commit,
 				head: comparison.head.commit,
+				...(query.refs !== undefined ? {} : sinceOf(comparison)),
 				sources: sources.slice(0, MAX_IMPACT_LIMIT),
 				totalSources: sources.length,
 				affected: shown.items,

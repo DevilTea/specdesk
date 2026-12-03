@@ -194,7 +194,11 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		const after = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r1, data: { statement: '標題不超過 200 字', notes: '只是備註' } }], expectedRevisions: { [s.ids.featureId]: after.resource.revision } }, pm)
 		expect((await h.semantic.changes(h.projectId, opened.id, pm)).nodes.find(node => node.id === s.ids.r1)).toMatchObject({ status: 'unchanged', affectsReferrers: false, notesChanged: true })
-		expect((await h.semantic.impact(h.projectId, opened.id, pm)).affected.map(item => item.id)).toEqual([s.ids.s0])
+		expect((await h.semantic.impact(h.projectId, opened.id, pm)).affected.map(item => [item.id, item.changed])).toEqual([[s.ids.s0, false]])
+		// D149 照核准規則：受影響的 s0 只改了 notes，也算「這個變更集也改到它」（21 §5〔推得〕）。
+		const scenario = await h.semantic.node(h.projectId, opened.id, s.ids.s0, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.s0, data: { ...scenario.node.data, notes: '備註' } }], expectedRevisions: { [s.ids.s0]: scenario.resource.revision } }, pm)
+		expect((await h.semantic.impact(h.projectId, opened.id, pm)).affected.map(item => [item.id, item.changed])).toEqual([[s.ids.s0, true]])
 		// 改之前先查：`refs` 列出現在引用那些節點的一方（以節點為單位：r1 只有 s1，Feature 本身只有 sf）。
 		const before = await h.semantic.impact(h.projectId, opened.id, pm, { refs: [s.ids.r1, s.ids.featureId, 'no-such-id'] })
 		expect(before).toMatchObject({ base: null, unknownRefs: ['no-such-id'], sources: [{ id: s.ids.r1, status: 'given' }, { id: s.ids.featureId, status: 'given' }] })
@@ -256,6 +260,34 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '我方' } }], expectedRevisions: { [s.ids.featureId]: target.resource.revision } }, pm)
 		const resolved = await h.semantic.impact(h.projectId, opened.id, pm)
 		expect(resolved).toMatchObject({ changeSet: { conflicts: [] }, sources: [{ id: s.ids.r0 }], affected: [{ id: s.ids.s0 }] })
+	})
+
+	it('lists only the change set\'s own modifications since a confirmation point, not what a sync brought in (D152, 21 §5〔推得〕)', async () => {
+		const s = spec()
+		const h = await harness(s.prepare)
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '確認之後' }, pm)
+		const feature = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		const confirmed = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '確認時的內容' } }], expectedRevisions: { [s.ids.featureId]: feature.resource.revision } }, pm)
+		// P1-14 確認時記下 base 和 head。
+		const since = { base: confirmed.changeSet.baseCommit, head: confirmed.changeSet.headCommit }
+		// 目標分支改了 sf 的標題（別的檔案，沒有衝突），同步進來。
+		await pushToRemote(h.remote, async (workspace) => {
+			const path = join(workspace, 'semantic', 'scenarios', `${s.ids.sf}.json`)
+			await writeFile(path, resourceJsonBytes({ id: s.ids.sf, title: '目標分支改了標題', steps: [{ keyword: 'when', text: '開' }, { keyword: 'then', text: '看到' }], demonstrates: [s.ids.featureId] }))
+		})
+		await h.fetcher.fetchNow(h.projectId)
+		const synced = await h.service.get(h.projectId, opened.id, pm)
+		expect(synced.baseCommit).not.toBe(since.base)
+		expect(await h.semantic.impact(h.projectId, opened.id, pm, { since })).toMatchObject({ since, sources: [], affected: [] })
+		expect((await h.semantic.changes(h.projectId, opened.id, pm, { since })).nodes).toEqual([])
+		// 單純用 base 比較確認時的 head，會看到同步帶進來的 sf。
+		expect((await h.semantic.changes(h.projectId, opened.id, pm, { base: since.head })).nodes.map(node => node.id)).toEqual([s.ids.sf])
+		// 確認之後變更集又改了 r1：只列 r1。
+		const now = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r1, data: { statement: '確認之後改的' } }], expectedRevisions: { [s.ids.featureId]: now.resource.revision } }, pm)
+		expect(await h.semantic.impact(h.projectId, opened.id, pm, { since })).toMatchObject({ sources: [{ id: s.ids.r1, status: 'modified' }], affected: [{ id: s.ids.s1 }] })
+		expect(await refusal(h.semantic.changes(h.projectId, opened.id, pm, { since: { base: since.base, head: 'HEAD' } }))).toMatchObject({ code: 'change_set.invalid_base' })
 	})
 
 	it('lists a replaced Asset as modified (D154, D249)', async () => {

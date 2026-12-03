@@ -334,7 +334,15 @@ export type ChangeSetComparison = Readonly<{
 	changeSet: ChangeSetView
 	base: Readonly<{ commit: string; index: DerivedIndex }>
 	head: Readonly<{ commit: string; index: DerivedIndex }>
+	/** 給了 `since` 時：那個時間點的 base 和 head（D152，P1-14 確認時記下的兩個 commit）。 */
+	since?: Readonly<{ base: Readonly<{ commit: string; index: DerivedIndex }>; head: Readonly<{ commit: string; index: DerivedIndex }> }>
 }>
+
+/**
+ * {@link ChangeSetService.compareIndexes} 的選項：`base` 換掉比較的基準；`since` 另外讀一個較早時間點的 base 和 head（D152 的「自上次確認
+ * 以來」只看這個變更集自己的修改，要兩個 commit 才分得出同步帶進來的修改，21 §5〔推得〕）。都只接受這個專案 clone 裡的完整 commit ID。
+ */
+export type CompareOptions = Readonly<{ base?: string; since?: Readonly<{ base: string; head: string }> }>
 
 export type WriteRequest<T> = Readonly<{
 	/**
@@ -417,7 +425,7 @@ export type ChangeSetService = Readonly<{
 	 * `base` 可以指定這個專案 clone 裡的另一個 commit，24 §1 的 `get_changes(base?)`）。從 Git 物件讀，不碰 worktree，同一個 tree
 	 * 的索引快取起來。只給開啟中的變更集；讀的權限和讀變更集相同（D122）。
 	 */
-	compareIndexes(idOrSlug: string, id: string, actor: ProjectActor, config: WorkspaceIndexConfig, options?: Readonly<{ base?: string }>): Promise<ChangeSetComparison>
+	compareIndexes(idOrSlug: string, id: string, actor: ProjectActor, config: WorkspaceIndexConfig, options?: CompareOptions): Promise<ChangeSetComparison>
 	abandon(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	sync(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	/**
@@ -1183,7 +1191,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 不拿變更集的鎖：commit 不會變，讀的是資料庫在這一刻記的 base 和 head。指定的 `base` 只接受完整的 commit ID（不接受 rev 的寫法），
 	 * 要是這個專案 clone 裡的 commit；所有成員都讀得到專案裡所有的變更集（D122），所以不另外限制是哪個分支上的 commit。
 	 */
-	async function compareIndexes(idOrSlug: string, id: string, actor: ProjectActor, config: WorkspaceIndexConfig, compare: Readonly<{ base?: string }> = {}): Promise<ChangeSetComparison> {
+	async function compareIndexes(idOrSlug: string, id: string, actor: ProjectActor, config: WorkspaceIndexConfig, compare: CompareOptions = {}): Promise<ChangeSetComparison> {
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		await assertState(project.id, 'changeset.read')
@@ -1191,16 +1199,27 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const repository = await requireRepository(project.id)
 		const clone = layoutOf(project.id).clone
 		const changeSet = await viewFor(record)
-		const invalidBase = () => new ChangeSetError('change_set.invalid_base', `The base ${JSON.stringify(compare.base)} is not a commit in this project; give a full commit ID, or leave it out to compare with the target branch (24 §1).`)
-		if (compare.base !== undefined && !isCommitId(compare.base)) throw invalidBase()
+		const invalidBase = (value: string | undefined) => new ChangeSetError('change_set.invalid_base', `The base ${JSON.stringify(value)} is not a commit in this project; give a full commit ID, or leave it out to compare with the target branch (24 §1).`)
+		const given = [compare.base, compare.since?.base, compare.since?.head].filter((value): value is string => value !== undefined)
+		for (const value of given) if (!isCommitId(value)) throw invalidBase(value)
 		return options.gitLock.shared(project.id, () => local(async (session) => {
-			const baseCommit = compare.base === undefined ? record.baseCommit : await resolveCommit(session, clone, compare.base)
-			if (baseCommit === undefined) throw invalidBase()
+			const resolve = async (value: string) => {
+				const commit = await resolveCommit(session, clone, value)
+				if (commit === undefined) throw invalidBase(value)
+				return commit
+			}
+			const baseCommit = compare.base === undefined ? record.baseCommit : await resolve(compare.base)
+			const since = compare.since ? { base: await resolve(compare.since.base), head: await resolve(compare.since.head) } : undefined
 			try {
 				const index = async (commit: string) => buildDerivedIndex(await gitTreeSnapshot(session, clone, { commit, workspacePath: repository.workspacePath }), config)
 				const head = await index(record.headCommit)
 				const base = await index(baseCommit)
-				return { changeSet, base: { commit: baseCommit, index: base }, head: { commit: record.headCommit, index: head } }
+				return {
+					changeSet,
+					base: { commit: baseCommit, index: base },
+					head: { commit: record.headCommit, index: head },
+					...(since ? { since: { base: { commit: since.base, index: await index(since.base) }, head: { commit: since.head, index: await index(since.head) } } } : {}),
+				}
 			}
 			catch (error) {
 				// commit 讀不到（例如 Git 資料遺失、還沒從備份還原）：和讀 worktree 一樣是暫時無法使用。

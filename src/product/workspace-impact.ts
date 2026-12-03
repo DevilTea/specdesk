@@ -1,6 +1,8 @@
 import { categoryOfResource } from '../platform/change-sets/categories'
 import type { ImpactPolicy } from '../platform/impact/semantic-diff'
-import { EMBEDDED_FIELDS } from '../platform/semantic/schema'
+import type { JsonObject } from '../domain/validation'
+import { lifecycleDigest } from '../platform/semantic/lifecycle'
+import { EMBEDDED_FIELDS, LIFECYCLE_RESOURCE_KIND } from '../platform/semantic/schema'
 
 /**
  * 產品的語意 diff 和 Impact 規則（P1-13；21 §5、D147、D247、D254）。索引的設定在 `workspace-index.ts`，這裡只放 Impact 自己的規則：
@@ -22,4 +24,6 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	categoryOf: (kind: string) => categoryOfResource(kind) ?? null,
 	// 目標清單是集合的結構性引用（關聯一律是，不必列）：範例資料的引用清單（P1-08）登記在這裡。
 	unorderedStructuralRelations: Object.freeze([]),
+	// 交接的 pin：Lifecycle 只算 model（18 §2.1、21 §5〔推得〕），其他種類用 Impact 的 digest。
+	pinDigestOf: (kind: string, data: JsonObject) => kind === LIFECYCLE_RESOURCE_KIND ? lifecycleDigest(data.model) : undefined,
 })

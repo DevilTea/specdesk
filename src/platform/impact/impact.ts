@@ -8,7 +8,8 @@ import type { ImpactPolicy } from './semantic-diff'
  *
  * - 以節點為單位（D247）：引用 Rule 的一方只在那條 Rule 改了時受影響；引用 Feature 本身的一方只在 Feature 自己的欄位改了時受影響
  *   （改過的節點由語意 diff 決定，`semantic-diff.ts`）。受影響的也是節點：Clause 的 `constrains` 讓那個 Clause 受影響，不是整個 Contract。
- * - 兩個方向都算的關係（`governedBy`）：被改的節點持有這種引用時，目標也受影響（「Rule 改了，後端也要知道」）。
+ * - 兩個方向都算的關係（`governedBy`）：被改的節點持有這種引用時，目標也受影響（「Rule 改了，後端也要知道」）；這次拿掉的、或持有它的
+ *   節點整個不見了的，原本的目標也受影響（給 `base` 時從 base 的索引找，21 §5〔推得：D147〕）。
  * - 不算：`derivedFrom`（只記來源）；主題、草圖不會受影響（不是權威內容）。被改的節點本身不列為受影響（它在 diff 裡）。
  * - 引用方用 head（變更集現在的內容）的索引找：引用存在來源資源上（21 §1），這個變更集拿掉的引用代表來源也在這個變更集裡改過，
  *   照核准規則處理。已軟刪除的引用方照樣列出，標 `deleted`，由影響確認（P1-14）決定怎麼呈現。
@@ -30,6 +31,8 @@ export type ImpactVia = Readonly<{
 	path: string
 	/** `referrer`：受影響的一方引用了被改的節點；`target`：被改的節點用兩個方向都算的關係引用了受影響的一方（`governedBy`）。 */
 	direction: 'referrer' | 'target'
+	/** 引用只在 base 裡（這次被拿掉，或持有它的節點整個不見了）：`file`、`path` 是 base 裡的位置。 */
+	removed?: true
 }>
 
 export type AffectedNode = Readonly<{
@@ -42,7 +45,10 @@ export type AffectedNode = Readonly<{
 	category: string | null
 	/** 已軟刪除（內嵌節點包括所在的資源已軟刪除）。 */
 	deleted: boolean
-	/** 這個節點自己也在這個變更集裡改過（D149：「這個變更集也改到它」，以節點為單位，D247）。 */
+	/**
+	 * 這個節點自己也在這個變更集裡改過（D149：「這個變更集也改到它」，以節點為單位，D247）：照核准規則，只改 notes、順序或位置也算
+	 * （21 §5〔推得〕）。由呼叫端給（語意 diff 列出的所有節點）。
+	 */
 	changed: boolean
 	via: readonly ImpactVia[]
 }>
@@ -52,10 +58,11 @@ function compareCodeUnits(a: string, b: string): number {
 }
 
 /**
- * `sources` 是改過的節點（或呼叫端想先查的節點）；`changed` 是這個變更集裡改過、會影響引用方的節點（標在受影響的節點上）。回傳受影響的
+ * `sources` 是改過的節點（或呼叫端想先查的節點）；`changed` 是這個變更集裡改過的節點（標在受影響的節點上）；`base` 是比較的基準
+ * 的索引（找這次拿掉的 `governedBy`）。回傳受影響的
  * 節點，依檔案、ID 排序；每一筆列出所有造成影響的引用（依被改的節點、檔案、位置排序）。
  */
-export function computeImpact(head: DerivedIndex, sources: Iterable<string>, policy: ImpactPolicy, changed: ReadonlySet<string> = new Set()): readonly AffectedNode[] {
+export function computeImpact(head: DerivedIndex, sources: Iterable<string>, policy: ImpactPolicy, changed: ReadonlySet<string> = new Set(), base?: DerivedIndex): readonly AffectedNode[] {
 	const affected = new Map<string, { node: IndexedNode; via: ImpactVia[] }>()
 	const kindOf = (id: string) => (head.resolve(id).find(node => !node.embedded) ?? head.resolve(id)[0])?.kind
 	const counts = (node: IndexedNode) => !policy.unaffectedKinds.includes(node.kind) && !(node.owner !== undefined && policy.unaffectedKinds.includes(kindOf(node.owner) ?? ''))
@@ -72,12 +79,16 @@ export function computeImpact(head: DerivedIndex, sources: Iterable<string>, pol
 			if (!node || !counts(node)) continue
 			add(node, { changed: source, relation: reference.relation, category: reference.category, file: reference.file, path: reference.path, direction: 'referrer' })
 		}
-		for (const reference of head.referencesFrom(source)) {
-			if (!policy.bidirectionalRelations.includes(reference.relation) || reference.target === source) continue
+		// 兩個方向都算的關係：head 裡被改的節點持有的，加上 base 裡持有、這次被拿掉的（或持有它的節點整個不見了），原本的目標也要知道
+		// （21 §5〔推得：D147〕）。
+		const held = head.referencesFrom(source).filter(reference => policy.bidirectionalRelations.includes(reference.relation))
+		const dropped = (base?.referencesFrom(source) ?? []).filter(reference => policy.bidirectionalRelations.includes(reference.relation) && !held.some(item => item.relation === reference.relation && item.target === reference.target))
+		for (const [reference, previous] of [...held.map(item => [item, false] as const), ...dropped.map(item => [item, true] as const)]) {
+			if (reference.target === source) continue
 			const node = head.resolve(reference.target).find(item => !item.embedded) ?? head.resolve(reference.target)[0]
 			// 目標不存在時沒有東西受影響（引用本身是驗證的 error，D110）。
 			if (!node || !counts(node)) continue
-			add(node, { changed: source, relation: reference.relation, category: reference.category, file: reference.file, path: reference.path, direction: 'target' })
+			add(node, { changed: source, relation: reference.relation, category: reference.category, file: reference.file, path: reference.path, direction: 'target', ...(previous ? { removed: true as const } : {}) })
 		}
 	}
 	return [...affected.values()]
