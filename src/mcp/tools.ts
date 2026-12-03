@@ -9,6 +9,7 @@ import { acceptTargetSchema, openSchema, renameSchema, retargetSchema } from '..
 import { assetIdSchema, listAssetsQuerySchema, renameAssetSchema, replaceAssetSchema, revisionOnlySchema, uploadAssetSchema } from '../server/assets-http'
 import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
+import type { FixtureService } from '../server/projects/fixtures'
 import type { SemanticService } from '../server/projects/semantic'
 import { nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
@@ -55,6 +56,7 @@ export type McpServices = Readonly<{
 	workspaceSettings: () => WorkspaceSettingsService
 	assets: () => AssetService
 	semantic: () => SemanticService
+	fixtures: () => FixtureService
 }>
 
 type Listing = 'everyone' | 'any-write' | 'any-write-or-merge' | `${string}.write`
@@ -74,6 +76,11 @@ export type McpTool = Readonly<{
 }>
 
 const changeSetId = z.string().min(1).max(100).describe('The change set ID (D223: there is no default change set).')
+const fixtureId = z.string().min(1).max(100).describe('The internal ID of an example dataset.')
+const fixtureName = z.string().max(1000).describe('The display name: one line, 1–200 characters.')
+const fixtureValue = z.unknown().describe('The dataset itself: any JSON value. The stored file (indented JSON) is at most 2 MiB, so deeply nested values hold less.')
+// 和 Asset 一樣在 schema 裡是選填，由服務判斷：衝突中沒帶時回 D230 的說明（`src/server/projects/fixtures.ts`）。
+const expectedRevision = z.string().max(200).optional().describe('The revision read before the change (list_fixtures or get_fixture); always required, and while the example dataset is conflicted it must be the revision of the target version (D230).')
 
 function tool<S extends z.ZodObject>(definition: Omit<McpTool, 'input' | 'run'> & Readonly<{ input: S; run: (input: z.infer<S>, context: McpCallContext, services: McpServices) => Promise<unknown> }>): McpTool {
 	return Object.freeze(definition as unknown as McpTool)
@@ -422,6 +429,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		title: 'Write semantic nodes in one batch',
 		description: [
 			'Applies a list of operations to the semantic spec in a change set as one transaction (semantic.write): all of them or none. Operations run in order, each on the result of the ones before it.',
+				'A Scenario may name the example data its steps use in fixtures: [ids of example datasets] (create_fixture); a missing one blocks the merge, a deleted one only warns.',
 			'op: create { kind: story|feature|contract|scenario|lifecycle, data, alias? } or { kind: rule|clause, owner, data, alias? } (appended to the Feature or Contract); update { id, data } (a resource: its whole content, keeping existing Rules and Clauses by id; a Rule or Clause: its content); delete / restore { id } (soft; a deleted Rule or Clause stays in its file and comes back with the same ID); move { id, to, constrains?, dropConstrains? } (a Rule or Clause into another Feature or Contract, keeping its ID; moving into a Contract makes a Rule a Clause and back, constrains is the new Clause\'s own scope, dropConstrains: true confirms a Clause loses its own constrains); relate { id, relation: motivates|demonstrates|constrains, add?, remove? }.',
 			'IDs are assigned by the tool: give a create an alias such as "tmp:f1" (also on Rules and Clauses inside a new Feature or Contract) and use it anywhere this batch writes an ID; the response maps aliases to IDs. A duplicate or undefined alias refuses the whole batch.',
 			'expectedRevisions: the revision you read (get_semantic_outline, get_semantic_node) of every existing resource the batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). A conflicted resource needs the revision of the target version (D230).',
@@ -437,6 +445,75 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 			const { changeSetId: id, ...batch } = input
 			return services.semantic().write(context.projectId, id, batch, context.actor)
 		},
+	}),
+	// 範例資料（P1-08；24 §1「範例資料的寫入工具」：建立、修改、軟刪除，D91）。寫入的列出條件是 `fixture.write`（D122），讀取所有成員。
+	tool({
+		name: 'list_fixtures',
+		title: 'List the example data in a change set',
+		description: 'Lists the example datasets (named JSON data that Scenarios refer to in fixtures) in a change set, without their value: id, name, deleted and the revision to pass as expectedRevision. Deleted ones are left out unless includeDeleted is true.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, includeDeleted: z.boolean().optional() }).strict(),
+		run: async (input, context, services) => services.fixtures().list(context.projectId, input.changeSetId, context.actor, { includeDeleted: input.includeDeleted === true }),
+	}),
+	tool({
+		name: 'get_fixture',
+		title: 'Read one example dataset',
+		description: 'Returns one example dataset with its value and revision (a deleted one too, with deleted: true), and referencedBy: the Scenarios that name it in fixtures.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, fixtureId }).strict(),
+		run: async (input, context, services) => services.fixtures().get(context.projectId, input.changeSetId, input.fixtureId, context.actor),
+	}),
+	tool({
+		name: 'create_fixture',
+		title: 'Create an example dataset',
+		description: 'Creates an example dataset in a change set (fixture.write): a display name (one line, 1–200 characters) and value, the data itself as any JSON value (stored as indented JSON of at most 2 MiB). The tool assigns the id; a Scenario refers to it with fixtures: [id] (write_semantic_nodes). Example data belongs to no Partition and does not refer to other example data.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'fixture.write',
+		readOnly: false,
+		input: z.object({ changeSetId, name: fixtureName, value: fixtureValue }).strict(),
+		run: async (input, context, services) => services.fixtures().create(context.projectId, input.changeSetId, { name: input.name, value: input.value }, context.actor),
+	}),
+	tool({
+		name: 'update_fixture',
+		title: 'Change an example dataset',
+		description: 'Changes the name, the value or both of an example dataset, keeping its id; what is left out stays. Pass expectedRevision from list_fixtures or get_fixture; while it is conflicted in the change set it must be the revision of the target version (D230).',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'fixture.write',
+		readOnly: false,
+		idempotent: true,
+		input: z.object({ changeSetId, fixtureId, expectedRevision, name: fixtureName.optional(), value: fixtureValue }).strict(),
+		run: async (input, context, services) => services.fixtures().update(context.projectId, input.changeSetId, input.fixtureId, { expectedRevision: input.expectedRevision, name: input.name, value: input.value }, context.actor),
+	}),
+	tool({
+		name: 'delete_fixture',
+		title: 'Delete an example dataset (soft)',
+		description: 'Marks an example dataset as deleted in a change set. It keeps its id and value and can be restored with restore_fixture; Scenarios that still name it get a warning (D58, D110). Pass expectedRevision from list_fixtures or get_fixture.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'fixture.write',
+		readOnly: false,
+		destructive: true,
+		input: z.object({ changeSetId, fixtureId, expectedRevision }).strict(),
+		run: async (input, context, services) => services.fixtures().remove(context.projectId, input.changeSetId, input.fixtureId, { expectedRevision: input.expectedRevision }, context.actor),
+	}),
+	tool({
+		name: 'restore_fixture',
+		title: 'Restore a deleted example dataset',
+		description: 'Restores an example dataset deleted with delete_fixture. Pass expectedRevision from list_fixtures (includeDeleted: true) or get_fixture.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'fixture.write',
+		readOnly: false,
+		input: z.object({ changeSetId, fixtureId, expectedRevision }).strict(),
+		run: async (input, context, services) => services.fixtures().restore(context.projectId, input.changeSetId, input.fixtureId, { expectedRevision: input.expectedRevision }, context.actor),
 	}),
 ])
 

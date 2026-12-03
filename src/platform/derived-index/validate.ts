@@ -74,7 +74,7 @@ export async function validateDerivedIndex(index: DerivedIndex): Promise<readonl
 		// 既有的種類不對的關係擋 merge：21 §4〔推得：D110、D250〕（20 §7「關係合法」、22 §3 圖完整性）；寫入時只拒絕新加的（11 §2）。
 		if (reference.allowed && !targets.some(target => reference.allowed!.includes(target.kind))) {
 			// 已刪除的來源持有的種類不對的關係也只警告（21 §4〔推得：D257〕）。
-			found.push({ level: reference.source.deleted ? 'warning' : 'error', code: 'validation.target_kind', ...at, message: `${reference.relation} from a ${reference.source.kind} names ${reference.target}, a ${[...new Set(targets.map(target => target.kind))].join(' and ')}; it targets ${reference.allowed.join(', ')} (21 §3, 11 §2).` })
+			found.push({ level: reference.source.deleted ? 'warning' : 'error', code: 'validation.target_kind', ...at, message: `${reference.relation} from a ${reference.source.kind} names ${reference.target}, a ${[...new Set(targets.map(target => target.kind))].join(' and ')}; it targets ${reference.allowed.join(', ')} (${reference.category === 'structural' ? '21 §2: a structural reference' : '21 §3, 11 §2'}).` })
 			continue
 		}
 		if (targets.every(target => target.deleted))

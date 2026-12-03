@@ -1477,6 +1477,34 @@ function prettyStableStringify(value: unknown, indent: string): string {
 	return JSON.stringify(value)
 }
 
+/**
+ * {@link resourceJsonBytes} 寫出的位元組數，不產生字串（縮排會讓巢狀很深的小內容變成很大的檔案）。超過 `limit` 就停下，回傳
+ * `limit + 1`。呼叫端先確認 `value` 是 JSON 值、巢狀不超過上限。和 {@link prettyStableStringify} 的格式一起改（測試比對兩者）。
+ */
+export function resourceJsonByteLength(value: unknown, limit = Number.MAX_SAFE_INTEGER): number {
+	let total = 1 // 最後的換行
+	/** 加上 `bytes`；超過上限時回傳 true。 */
+	const add = (bytes: number): boolean => (total += bytes) > limit
+	/** 超過上限時回傳 true。 */
+	const walk = (item: unknown, indent: number): boolean => {
+		const inner = indent + 2
+		if (Array.isArray(item)) {
+			if (item.length === 0) return add(2)
+			// `[\n`、`\n<indent>]`、項目之間的 `,\n`。
+			if (add(2 + indent + 2 + (item.length - 1) * 2)) return true
+			return item.some(child => add(inner) || walk(child, inner))
+		}
+		if (isRecord(item)) {
+			const keys = Object.keys(item)
+			if (keys.length === 0) return add(2)
+			if (add(2 + indent + 2 + (keys.length - 1) * 2)) return true
+			return keys.some(key => add(inner + Buffer.byteLength(JSON.stringify(key), 'utf8') + 2) || walk(item[key], inner))
+		}
+		return add(Buffer.byteLength(JSON.stringify(item), 'utf8'))
+	}
+	return walk(value, 0) ? limit + 1 : total
+}
+
 /** 資源檔案的 JSON（必須是合法的 UTF-8）；不合法時丟出 `persistence.invalid_json`，不猜測、不修補。 */
 export function parseResourceJsonBytes(bytes: Uint8Array, relativePath: string): unknown {
 	return parseJsonBytes(bytes, relativePath)

@@ -1,4 +1,5 @@
 import type { WorkspaceIndexConfig } from '../platform/derived-index/index'
+import { FIXTURE_INDEX_CONTRIBUTOR } from '../platform/fixtures/fixture'
 import { indexLifecycleResolver, LIFECYCLE_INDEX_CONTRIBUTOR, SEMANTIC_INDEX_CONTRIBUTORS } from '../platform/semantic/index-contributors'
 
 /**
@@ -7,10 +8,12 @@ import { indexLifecycleResolver, LIFECYCLE_INDEX_CONTRIBUTOR, SEMANTIC_INDEX_CON
  *
  * - 語意節點（P1-01）：`story`、`feature`、`contract`、`scenario`。
  * - Lifecycle（P1-17）：`lifecycle`，另外在 `context.lifecycles` 提供決策表條件的 domain。
- * - 之後的集合（範例資料 P1-08、主題 P1-09）各自加上自己的 contributor。
+ * - 範例資料（P1-08）：`fixture`，被 Scenario 的 `fixtures` 引用（結構性引用，21 §2），自己不持有引用（D114）。集合目錄
+ *   `fixtures/` 底下不符合版面的檔案照樣擋 merge（集合目錄一律檢查）。
+ * - 之後的集合（主題 P1-09）各自加上自己的 contributor。
  */
 export const PRODUCT_WORKSPACE_INDEX: WorkspaceIndexConfig = Object.freeze({
-	contributors: Object.freeze([...SEMANTIC_INDEX_CONTRIBUTORS, LIFECYCLE_INDEX_CONTRIBUTOR]),
+	contributors: Object.freeze([...SEMANTIC_INDEX_CONTRIBUTORS, LIFECYCLE_INDEX_CONTRIBUTOR, FIXTURE_INDEX_CONTRIBUTOR]),
 	// 決策表條件引用的 Lifecycle 從索引裡的 Lifecycle 資源解析（P1-17）。
 	context: Object.freeze({ lifecycles: indexLifecycleResolver }),
 	// 語意資料夾整個歸語意集合管（20 §2）：底下不符合版面的檔案擋 merge（21 §4〔推得：D250、22 §3〕）。
