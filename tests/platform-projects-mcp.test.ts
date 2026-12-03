@@ -774,4 +774,53 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			await semanticClient.close()
 		}
 	})
+
+	// P1-22（24 §1「衍生的 Scenario」、11 §7.5、D122）：所有成員都能用；依 Lifecycle 和覆蓋方式回傳衍生的 Scenario 和測試路徑，不寫入
+	// 任何資源；在模型上重放一串事件。規則在 derived-paths.test.ts。
+	it('derives Scenarios and test paths from a Lifecycle and replays events on it through MCP, writing nothing (P1-22)', async () => {
+		const pm = await member(ready, ['pm'])
+		const writer = await createToken(ready.slug, pm.headers, { permissions: ['semantic.write'] })
+		const reader = await createToken(ready.slug, adminHeaders, { permissions: [] })
+		const client = await connect(ready.slug, writer.secret)
+		const readerClient = await connect(ready.slug, reader.secret)
+		try {
+			expect(await toolNames(readerClient)).toEqual(expect.arrayContaining(['get_derived_scenarios', 'replay_event_path']))
+			const changeSetId = (await tool(client, 'open_change_set', { title: '衍生' })).body.changeSet.id as string
+			const door = {
+				subject: { title: '門', summary: '開、關、敲門' },
+				model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened', knock: 'closed' } }, opened: { on: { close: 'closed' } } } },
+				events: { open: { title: '開門' }, close: { title: '關門' }, knock: { title: '敲門' } },
+				states: { closed: { narrative: '門是關的' }, opened: { narrative: '門是開的' } },
+			}
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: door }] })
+			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true } })
+			const lifecycleId = written.body.aliases['tmp:l'] as string
+			const before = (await tool(readerClient, 'get_change_set', { changeSetId })).body.changeSet.writeSequence
+
+			const derived = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId })
+			expect(derived, JSON.stringify(derived.body)).toMatchObject({ isError: false, body: { lifecycle: { id: lifecycleId, title: '門', deleted: false }, coverage: 'effects', compact: false, status: 'complete', cases: 3, diagnostics: [] } })
+			expect(derived.body.scenarios).toEqual([
+				{ id: 'open.close', tags: [`@spec:lifecycle:${lifecycleId}`, '@spec:path:open.close'], title: '關門', events: ['open', 'close'], given: ['opened'], then: ['closed'] },
+				{ id: 'knock', tags: [`@spec:lifecycle:${lifecycleId}`, '@spec:path:knock'], title: '敲門', events: ['knock'], given: ['closed'], then: ['closed'] },
+				{ id: 'open', tags: [`@spec:lifecycle:${lifecycleId}`, '@spec:path:open'], title: '開門', events: ['open'], given: ['closed'], then: ['opened'] },
+			])
+			expect(derived.body.claim).toContain('not executed')
+			expect(derived.body.file).toMatchObject({ name: `${lifecycleId}.derived.feature`, content: expect.stringContaining('  @spec:path:knock\n  Scenario: 敲門\n    Given 門是關的\n    When 敲門\n    Then 門是關的\n') })
+			expect((await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, compact: true, language: 'zh-TW' })).body).toMatchObject({ compact: true, cases: 2, file: { content: expect.stringMatching(/^# language: zh-TW\n功能: 門\n/u) } })
+			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId: generateUuidV7() })).toMatchObject({ isError: true, body: { code: 'gherkin.node_not_found' } })
+			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, coverage: 'edges' })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+
+			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['open', 'close'] })).toMatchObject({ isError: false, body: { lifecycle: { id: lifecycleId }, status: 'walked', reached: ['closed'], findings: [] } })
+			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['close'] })).toMatchObject({ isError: false, body: { status: 'blocked', blocked: { step: 0, event: 'close', at: ['closed'], enabled: ['knock', 'open'] } } })
+			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: ['Open'] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(readerClient, 'replay_event_path', { changeSetId, lifecycleId, events: [] })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			// 11 §7.5：不儲存，讀取不產生寫入。
+			expect((await tool(readerClient, 'get_change_set', { changeSetId })).body.changeSet.writeSequence).toBe(before)
+			await tool(client, 'abandon_change_set', { changeSetId })
+		}
+		finally {
+			await client.close()
+			await readerClient.close()
+		}
+	})
 })

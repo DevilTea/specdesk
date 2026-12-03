@@ -88,6 +88,8 @@ describe('the MCP tool catalog (P0-17)', () => {
 			expect(toolListed(byName(name), context({ permissions: ['semantic.write', 'api.write'] })), name).toBe(false)
 		}
 		for (const name of ['list_fixtures', 'get_fixture']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
+		// 衍生的 Scenario（P1-22，24 §1）：只讀、不寫入，所有成員都能用。
+		for (const name of ['get_derived_scenarios', 'replay_event_path']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})

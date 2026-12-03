@@ -535,7 +535,16 @@
       "node_deleted": "要匯出的節點已經刪除，已刪除的節點不匯出。",
       "invalid_source": "匯出範圍裡有語意 Spec 的內容不正確，匯出的檔案會不完整。請先執行檢查。",
       "ambiguous_step": "用這個關鍵字語言寫出來，有一步會被讀成別的關鍵字。請改寫那一步的開頭，或換一種語言匯出。",
-      "unreadable_source": "有語意 Spec 的檔案讀不懂，匯出時略過了它。"
+      "unreadable_source": "有語意 Spec 的檔案讀不懂，匯出時略過了它。",
+      "invalid_option": "衍生情境的參數不正確。只有要求衍生情境時，才能指定覆蓋方式和是否精簡。",
+      "derived_skipped": "匯出範圍裡有 Lifecycle 不存在或已經刪除，所以沒有它衍生的情境。",
+      "derived_unavailable": "有 Lifecycle 的模型沒有完成檢查，所以沒有從它衍生情境。",
+      "derived_truncated": "衍生的情境超過上限，只列出一部分。",
+      "derived_text_missing": "Lifecycle 缺少事件的標題或狀態的敘述，衍生的步驟有些改用識別名稱。"
+    },
+    "derived": {
+      "truncated": "衍生的測試路徑超過上限，或衍生時用完檢查的預算，只列出一部分。",
+      "unavailable": "Lifecycle 的模型沒有完成檢查，所以沒有衍生測試路徑。"
     },
     "decision_table": {
       "gap": "決策表沒有規則回答這個組合。",
@@ -641,6 +650,7 @@
     "decision_table": "決策表有問題。",
     "lifecycle": "Lifecycle 有問題。",
     "event_path": "情境的事件序列有問題。",
+    "derived": "從 Lifecycle 衍生的測試路徑有問題。",
     "anchor": "錨點有問題。",
     "validation": "驗證發現問題。",
     "fixture": "無法變更範例資料。"
