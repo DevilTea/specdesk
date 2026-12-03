@@ -1,0 +1,603 @@
+import { readFileSync } from 'node:fs'
+import { readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { analyzeTestPlanImpact, assertValidDefinition, compareBehavior, define, generateTestPlan, renameConfig, type Config } from '@deviltea/merifold'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { JsonObject } from '../src/domain/validation'
+import type { FileNativePersistence } from '../src/persistence'
+import { buildDerivedIndex, clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { clearSnapshotDigestCache, engineSnapshot, gitTreeSnapshot } from '../src/platform/derived-index/snapshot'
+import { validateDerivedIndex } from '../src/platform/derived-index/validate'
+import { withGitSession } from '../src/platform/git/isolated-git'
+import { computeImpact } from '../src/platform/impact/impact'
+import { semanticDiff } from '../src/platform/impact/semantic-diff'
+import { applyLifecycleRename, applySemanticBatch, SemanticBatchError, type LifecycleRenameInput } from '../src/platform/semantic/batch'
+import { renameLifecycle, resolveMemberDeclarations } from '../src/platform/semantic/lifecycle-rename'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { contractRenameSchema } from '../src/server/semantic-http'
+import { commitAll, git } from './support/git'
+import { crashImage, listFiles, makeStorageProject } from './support/storage-project'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+
+// 驗收依據（P1-23，docs/plan/phase-1.md）：「Lifecycle 的原子改名：member、狀態、事件名稱；`renameConfig` 改模型，依它回傳的 `changes`
+// 在同一個交易更新外殼、錨點、決策表條件、`eventPath`；`renameConfig` 失敗時整批拒絕」，驗收是結束條件 3 的改名（試作的 C2：改一個
+// 狀態名稱，模型、錨點、決策表條件、`eventPath` 在同一個交易裡一起更新；改名後的舊模型和新模型比較是「相同」，160 個案例都沒變），
+// 以及「改名中途崩潰時依交易日誌復原，不留下一半的引用」。其他行為照 RFC：
+// - 11 §7.6（D234）：`renames` 是 `{ kind, path?, from, to }`，`path` 是宣告的位置；三個命名空間分開，可以互換；失敗時沒有任何部分
+//   被套用。比較時先對舊的 Config 套用同樣的改名。
+// - 11 §7.2、20 §3（D250、D256）：名稱是 camelCase；合成的狀態 key 是 `<member 路徑>=<state>`；member、同一個 member 的狀態、公開
+//   事件三個範圍分開（試作的 member `merge` 和事件 `merge` 同名）。
+// - 11 §7.3、§8：錨點的 `event` 只能是公開事件；決策表條件的 `member`、`when` 的狀態值；`guards[].event` 是 condition 錨點的事件。
+// - 20 §7：跨資源寫入走交易日誌。D230：衝突中的資源要帶目標版本的 revision。D257：已刪除的來源持有不存在的名稱只警告。
+// 變更集、兩種資料庫和 MCP 的部分在 platform-projects-semantic.test.ts、platform-projects-mcp.test.ts。
+
+// 「merifold 回報的 changes 一定包含宣告那一層的 key」的防護要能被測到：用旗標讓 renameConfig 回傳拿掉 changes 的結果。
+const merifold = vi.hoisted(() => ({ dropChanges: false }))
+vi.mock('@deviltea/merifold', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('@deviltea/merifold')>()
+	return {
+		...actual,
+		renameConfig: (...args: Parameters<typeof actual.renameConfig>) => {
+			const result = actual.renameConfig(...args)
+			return merifold.dropChanges && result.ok ? { ...result, changes: [] } : result
+		},
+	}
+})
+
+const FIXTURES = join(import.meta.dirname, 'fixtures', 'lifecycles')
+type Model = Record<string, unknown>
+type LifecycleData = Record<string, unknown> & { model: Model }
+const sliceA = (): LifecycleData => structuredClone((JSON.parse(readFileSync(join(FIXTURES, 'slice-a-final.json'), 'utf8')) as { data: LifecycleData }).data)
+
+const cleanup: string[] = []
+afterEach(async () => {
+	merifold.dropChanges = false
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	clearDerivedIndexCache()
+	clearSnapshotDigestCache()
+})
+
+async function setup() {
+	const project = await makeStorageProject(cleanup)
+	const engine = project.open(project.repo, { collections: PRODUCT_RESOURCE_COLLECTIONS })
+	return { engine, project, repo: project.repo, root: join(project.repo, '.specdesk') }
+}
+
+async function refusal(promise: Promise<unknown>): Promise<SemanticBatchError> {
+	try {
+		await promise
+	}
+	catch (error) {
+		if (error instanceof SemanticBatchError) return error
+		throw error
+	}
+	throw new Error('expected a SemanticBatchError')
+}
+
+const codes = (diagnostics: readonly { code: string; path: string }[]) => diagnostics.map(item => [item.code, item.path])
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = Record<string, any>
+
+/** 存在檔案裡的內容（包括已刪除的內嵌節點），測試直接取深層的欄位。 */
+async function stored(engine: FileNativePersistence, kind: 'lifecycle' | 'feature' | 'contract' | 'scenario', id: string): Promise<Json> {
+	return (await engine.collection(kind).read(id))!.data as Json
+}
+
+async function revision(engine: FileNativePersistence, kind: 'lifecycle' | 'feature' | 'contract' | 'scenario', id: string): Promise<string> {
+	return (await engine.collection(kind).read(id))!.revision
+}
+
+async function validate(engine: FileNativePersistence): Promise<readonly ValidationDiagnostic[]> {
+	return validateDerivedIndex(await engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX)))
+}
+
+/** 每個檔案的位元組，用來確認拒絕或復原之後什麼都沒變。 */
+async function bytes(root: string): Promise<Map<string, Buffer>> {
+	const result = new Map<string, Buffer>()
+	for (const file of await listFiles(root)) result.set(file, await readFile(join(root, file)))
+	return result
+}
+
+async function rename(engine: FileNativePersistence, lifecycleId: string, renames: LifecycleRenameInput['renames'], extra: Readonly<Record<string, string>> = {}, conflicted?: ReadonlySet<string>) {
+	return applyLifecycleRename(engine, { lifecycleId, renames, expectedRevisions: { [lifecycleId]: await revision(engine, 'lifecycle', lifecycleId), ...extra } }, conflicted ? { conflicted } : {})
+}
+
+const STEPS = [{ keyword: 'when' as const, text: '推送' }, { keyword: 'then' as const, text: '結果不明' }]
+
+/**
+ * slice A 的最終模型，加上錨定它的 Rule（狀態和條件事件的錨點、引用 member `merge` 的決策表和 guard）、Clause，以及帶 `eventPath` 的
+ * Scenario。
+ */
+async function sliceAGraph(engine: FileNativePersistence) {
+	const written = await applySemanticBatch(engine, { operations: [
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: sliceA() },
+		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'merge', summary: 'merge 的規則', rules: [
+			{
+				statement: '推送結果不明時要先確認',
+				alias: 'tmp:unknown',
+				anchors: [{ lifecycleId: 'tmp:l', state: 'merge=unknown', kind: 'invariant' }, { lifecycleId: 'tmp:l', event: 'pushOutcomeUnknown', kind: 'condition' }],
+				decisionTable: {
+					conditions: [{ name: 'attempt', lifecycleId: 'tmp:l', member: 'merge' }, { name: 'remote', domain: ['reachable', 'unreachable'] }],
+					outputs: [{ name: 'outcome', domain: ['occurs', 'absent'] }],
+					hitPolicy: 'first',
+					infeasible: [{ when: { attempt: 'unknown', remote: 'reachable' }, why: '結果不明時才會連不上遠端' }],
+					rules: [
+						{ id: 'lost', when: { attempt: 'pushing', remote: 'unreachable' }, then: { outcome: 'occurs' } },
+						{ id: 'waiting', when: { attempt: ['unknown', 'repushing'] }, then: { outcome: 'absent' } },
+						{ id: 'otherwise', then: { outcome: 'absent' } },
+					],
+					guards: [{ event: 'pushOutcomeUnknown', output: 'outcome', values: ['occurs'] }],
+				},
+			},
+			{ statement: '開著的變更集才能 merge', alias: 'tmp:open', anchors: [{ lifecycleId: 'tmp:l', state: 'lifecycle=open', kind: 'invariant' }, { lifecycleId: 'tmp:l', event: 'merge', kind: 'permission' }] },
+		] } },
+		{ op: 'create', kind: 'contract', alias: 'tmp:c', data: { title: 'merge API', summary: 'merge 的回應', constrains: ['tmp:f'], clauses: [
+			{ statement: '結果不明時回應 202', alias: 'tmp:k', anchors: [{ lifecycleId: 'tmp:l', state: 'merge=unknown', kind: 'invariant' }] },
+		] } },
+		{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '推送結果不明', steps: STEPS, demonstrates: ['tmp:unknown'], eventPath: { lifecycleId: 'tmp:l', events: ['markReviewable', 'approvalsSatisfied', 'merge', 'fetched', 'syncClean', 'checksPass', 'committed', 'pushOutcomeUnknown'] } } },
+	] })
+	const id = (alias: string) => written.aliases[alias]!
+	return { lifecycle: id('tmp:l'), feature: id('tmp:f'), unknownRule: id('tmp:unknown'), openRule: id('tmp:open'), contract: id('tmp:c'), clause: id('tmp:k'), scenario: id('tmp:s') }
+}
+
+describe('renaming a state of slice A (結束條件 3, the spike\'s C2)', () => {
+	it('renames the model, the envelope, the anchors and the decision table conditions in one write, and compares as the same behavior with 160 unchanged cases (acceptance)', async () => {
+		const { engine } = await setup()
+		const g = await sliceAGraph(engine)
+		const before = await stored(engine, 'lifecycle', g.lifecycle)
+		const diagnosticsBefore = await validate(engine)
+		expect(diagnosticsBefore.filter(item => item.level === 'error')).toEqual([])
+		const result = await rename(engine, g.lifecycle, [{ kind: 'state', path: ['defs', 'mergeAttempt'], from: 'unknown', to: 'outcomePending' }])
+
+		// 一次寫入：Lifecycle、Feature、Contract；Scenario 的事件沒有改名，不寫。
+		expect(result.resources.map(item => [item.kind, item.id, item.action]).sort()).toEqual([['contract', g.contract, 'update'], ['feature', g.feature, 'update'], ['lifecycle', g.lifecycle, 'update']].sort())
+		expect(result.references).toEqual(expect.arrayContaining([{ kind: 'rule', id: g.unknownRule, owner: { kind: 'feature', id: g.feature } }, { kind: 'clause', id: g.clause, owner: { kind: 'contract', id: g.contract } }]))
+		expect(result.references).toHaveLength(2)
+		expect(result.skipped).toEqual([])
+		expect(result.changes).toContainEqual({ path: '/model/defs/mergeAttempt/states/outcomePending', before: 'unknown', after: 'outcomePending' })
+		expect(result.changes).toContainEqual({ path: '/model/observables/outcomeUnknown/of/0/is', before: 'unknown', after: 'outcomePending' })
+
+		const after = await stored(engine, 'lifecycle', g.lifecycle)
+		// 檔案的 key 一律依字典序存放，所以比對集合。
+		expect(Object.keys(after.model.defs.mergeAttempt.states).sort()).toEqual(Object.keys(before.model.defs.mergeAttempt.states).map((key: string) => key === 'unknown' ? 'outcomePending' : key).sort())
+		// 外殼的 key 改名、內容不變；其他 member 的狀態不受影響。
+		expect(Object.keys(after.states).sort()).toEqual(Object.keys(before.states).map((key: string) => key === 'merge=unknown' ? 'merge=outcomePending' : key).sort())
+		expect(after.states['merge=outcomePending']).toEqual(before.states['merge=unknown'])
+		expect(after.events).toEqual(before.events)
+		expect(after.fold).toEqual(before.fold)
+		expect(after.subject).toEqual(before.subject)
+
+		const feature = await stored(engine, 'feature', g.feature)
+		const rule = feature.rules.find((item: { id: string }) => item.id === g.unknownRule)
+		expect(rule.anchors).toEqual([{ lifecycleId: g.lifecycle, state: 'merge=outcomePending', kind: 'invariant' }, { lifecycleId: g.lifecycle, event: 'pushOutcomeUnknown', kind: 'condition' }])
+		expect(rule.decisionTable.conditions).toEqual([{ name: 'attempt', lifecycleId: g.lifecycle, member: 'merge' }, { name: 'remote', domain: ['reachable', 'unreachable'] }])
+		expect(rule.decisionTable.rules.map((item: { when?: unknown }) => item.when)).toEqual([{ attempt: 'pushing', remote: 'unreachable' }, { attempt: ['outcomePending', 'repushing'] }, undefined])
+		expect(rule.decisionTable.infeasible).toEqual([{ when: { attempt: 'outcomePending', remote: 'reachable' }, why: '結果不明時才會連不上遠端' }])
+		expect(rule.decisionTable.guards).toEqual([{ event: 'pushOutcomeUnknown', output: 'outcome', values: ['occurs'] }])
+		expect(feature.rules.find((item: { id: string }) => item.id === g.openRule).anchors).toEqual([{ lifecycleId: g.lifecycle, state: 'lifecycle=open', kind: 'invariant' }, { lifecycleId: g.lifecycle, event: 'merge', kind: 'permission' }])
+		expect((await stored(engine, 'contract', g.contract)).clauses[0].anchors).toEqual([{ lifecycleId: g.lifecycle, state: 'merge=outcomePending', kind: 'invariant' }])
+
+		// 沒有留下解析不到的名稱：驗證結果和改名之前一樣（只有建議性的診斷）。
+		expect(codes(await validate(engine))).toEqual(codes(diagnosticsBefore))
+
+		// 11 §7.6：先對舊的 Config 套用同樣的改名，再和新的比較，結果是「相同」，160 個案例都沒變。
+		const renamedOld = renameConfig(before.model, [{ kind: 'state', path: ['defs', 'mergeAttempt'], from: 'unknown', to: 'outcomePending' }])
+		if (!renamedOld.ok) throw new Error('rename failed')
+		const aligned = define(renamedOld.config as Config)
+		const current = define(after.model as Config)
+		assertValidDefinition(aligned)
+		assertValidDefinition(current)
+		expect(compareBehavior(aligned, current).status).toBe('same')
+		const original = define(before.model as Config)
+		assertValidDefinition(original)
+		expect(compareBehavior(original, current).status).toBe('different')
+		// 試作的 160 個案例在 merifold 0.2.0 對應 `compact: true` 的全部可達邊（merifold 自己的 C2 fixture 測試也這樣量；不加 compact 是 188 個，
+		// 一樣全部沒變）。
+		const plan = generateTestPlan(aligned, { compact: true })
+		const impact = analyzeTestPlanImpact(aligned, current, plan)
+		expect({ status: impact.status, unchanged: impact.unchanged, changed: impact.changed.length, notAnalyzed: impact.notAnalyzed }).toEqual({ status: 'complete', unchanged: 160, changed: 0, notAnalyzed: 0 })
+	})
+
+	it('renames a public event in the envelope, condition anchors, guards and eventPath, leaving the same-named member event alone (11 §7.3, §7.5)', async () => {
+		const { engine } = await setup()
+		const g = await sliceAGraph(engine)
+		const before = await stored(engine, 'lifecycle', g.lifecycle)
+		const result = await rename(engine, g.lifecycle, [{ kind: 'event', from: 'pushOutcomeUnknown', to: 'pushResultUnknown' }])
+		expect(result.references).toEqual(expect.arrayContaining([{ kind: 'rule', id: g.unknownRule, owner: { kind: 'feature', id: g.feature } }, { kind: 'scenario', id: g.scenario }]))
+		expect(result.references).toHaveLength(2)
+		const after = await stored(engine, 'lifecycle', g.lifecycle)
+		expect(Object.keys(after.model.events).sort()).toEqual(Object.keys(before.model.events).map((key: string) => key === 'pushOutcomeUnknown' ? 'pushResultUnknown' : key).sort())
+		// 公開事件的路由仍然指向 member 自己的事件（member 內部的事件名稱沒有改）。
+		expect(after.model.events.pushResultUnknown).toEqual([{ member: 'merge', event: 'pushOutcomeUnknown' }])
+		expect(after.model.defs.mergeAttempt).toEqual(before.model.defs.mergeAttempt)
+		expect(after.events.pushResultUnknown).toEqual(before.events.pushOutcomeUnknown)
+		expect(after.events.pushOutcomeUnknown).toBeUndefined()
+		const rule = (await stored(engine, 'feature', g.feature)).rules.find((item: { id: string }) => item.id === g.unknownRule)
+		expect(rule.anchors[1]).toEqual({ lifecycleId: g.lifecycle, event: 'pushResultUnknown', kind: 'condition' })
+		expect(rule.decisionTable.guards).toEqual([{ event: 'pushResultUnknown', output: 'outcome', values: ['occurs'] }])
+		expect((await stored(engine, 'scenario', g.scenario)).eventPath.events.at(-1)).toBe('pushResultUnknown')
+		expect((await validate(engine)).filter(item => item.level === 'error')).toEqual([])
+	})
+
+	it('keeps the member, state and event namespaces apart: renaming the member merge does not touch the event merge, and back (11 §7.2)', async () => {
+		const { engine } = await setup()
+		const g = await sliceAGraph(engine)
+		await rename(engine, g.lifecycle, [{ kind: 'member', from: 'merge', to: 'mergeRun' }])
+		let lifecycle = await stored(engine, 'lifecycle', g.lifecycle)
+		expect(lifecycle.model.members.mergeRun).toBe('mergeAttempt')
+		expect(Object.keys(lifecycle.model.events)).toContain('merge')
+		expect(Object.keys(lifecycle.states).filter((key: string) => key.startsWith('merge'))).toEqual(expect.arrayContaining(['mergeRun=unknown', 'mergeRun=idle']))
+		expect(Object.keys(lifecycle.states).some((key: string) => key.startsWith('merge='))).toBe(false)
+		let feature = await stored(engine, 'feature', g.feature)
+		expect(feature.rules[0].anchors[0]).toEqual({ lifecycleId: g.lifecycle, state: 'mergeRun=unknown', kind: 'invariant' })
+		expect(feature.rules[0].decisionTable.conditions[0]).toEqual({ name: 'attempt', lifecycleId: g.lifecycle, member: 'mergeRun' })
+		// 狀態值不受 member 改名影響。
+		expect(feature.rules[0].decisionTable.rules[1].when).toEqual({ attempt: ['unknown', 'repushing'] })
+		expect(feature.rules[1].anchors[1]).toEqual({ lifecycleId: g.lifecycle, event: 'merge', kind: 'permission' })
+		expect((await stored(engine, 'scenario', g.scenario)).eventPath.events[2]).toBe('merge')
+
+		await rename(engine, g.lifecycle, [{ kind: 'event', from: 'merge', to: 'startMerge' }])
+		lifecycle = await stored(engine, 'lifecycle', g.lifecycle)
+		expect(lifecycle.model.members.mergeRun).toBe('mergeAttempt')
+		feature = await stored(engine, 'feature', g.feature)
+		expect(feature.rules[1].anchors[1]).toEqual({ lifecycleId: g.lifecycle, event: 'startMerge', kind: 'permission' })
+		expect(feature.rules[0].anchors[0]).toEqual({ lifecycleId: g.lifecycle, state: 'mergeRun=unknown', kind: 'invariant' })
+		expect((await stored(engine, 'scenario', g.scenario)).eventPath.events[2]).toBe('startMerge')
+		expect((await validate(engine)).filter(item => item.level === 'error')).toEqual([])
+	})
+})
+
+/** 門：closed —open→ checking；checking —granted→ opened、—denied→ closed；opened —close→ closed。 */
+function door(): LifecycleData {
+	return {
+		subject: { title: '門', summary: '刷卡開門' },
+		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'checking' } }, checking: { on: { granted: 'opened', denied: 'closed' } }, opened: { on: { close: 'closed' } } } },
+		events: { granted: { title: '刷卡成功', condition: true }, denied: { title: '刷卡失敗', condition: true } },
+		states: { closed: { narrative: '門關著' }, opened: { narrative: '門開著' } },
+		fold: { merge: { checking: 'closed' } },
+	}
+}
+
+async function doorGraph(engine: FileNativePersistence) {
+	const written = await applySemanticBatch(engine, { operations: [
+		{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: door() },
+		{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則', rules: [
+			{
+				statement: '刷卡的結果',
+				alias: 'tmp:r',
+				anchors: [{ lifecycleId: 'tmp:l', event: 'granted', kind: 'condition' }, { lifecycleId: 'tmp:l', event: 'denied', kind: 'condition' }, { lifecycleId: 'tmp:l', state: 'closed', kind: 'invariant' }],
+				decisionTable: {
+					conditions: [{ name: 'door', lifecycleId: 'tmp:l' }, { name: 'card', domain: ['valid', 'invalid'] }],
+					outputs: [{ name: 'ok', domain: ['yes', 'no'] }],
+					hitPolicy: 'first',
+					rules: [{ id: 'pass', when: { door: 'closed', card: 'valid' }, then: { ok: 'yes' } }, { id: 'stop', when: { door: ['opened', 'checking'] }, then: { ok: 'no' } }, { id: 'rest', then: { ok: 'no' } }],
+					guards: [{ event: 'granted', output: 'ok', values: ['yes'] }, { event: 'denied', output: 'ok', values: ['no'] }],
+				},
+			},
+			{ statement: '已刪除的規則', alias: 'tmp:gone', anchors: [{ lifecycleId: 'tmp:l', state: 'closed', kind: 'invariant' }] },
+			{ statement: '只錨定在開門上', alias: 'tmp:o', anchors: [{ lifecycleId: 'tmp:l', state: 'opened', kind: 'invariant' }] },
+		] } },
+		{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '刷卡', steps: STEPS, demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:l', events: ['open', 'granted', 'close'] } } },
+		{ op: 'create', kind: 'scenario', alias: 'tmp:old', data: { title: '已刪除的情境', steps: STEPS, demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:l', events: ['open', 'denied'] } } },
+	] })
+	const id = (alias: string) => written.aliases[alias]!
+	return { lifecycle: id('tmp:l'), feature: id('tmp:f'), rule: id('tmp:r'), gone: id('tmp:gone'), opened: id('tmp:o'), scenario: id('tmp:s'), oldScenario: id('tmp:old') }
+}
+
+describe('swaps and nested member paths (11 §7.6, D256)', () => {
+	it('swaps two states and two events of a single FSM, with the envelope, fold, anchors, decision table values, guards and eventPath following', async () => {
+		const { engine } = await setup()
+		const g = await doorGraph(engine)
+		await rename(engine, g.lifecycle, [
+			{ kind: 'state', from: 'closed', to: 'opened' },
+			{ kind: 'state', from: 'opened', to: 'closed' },
+			{ kind: 'event', from: 'granted', to: 'denied' },
+			{ kind: 'event', from: 'denied', to: 'granted' },
+		])
+		const lifecycle = await stored(engine, 'lifecycle', g.lifecycle)
+		expect(lifecycle.model).toEqual({ kind: 'fsm', id: 'door', initial: 'opened', states: { opened: { on: { open: 'checking' } }, checking: { on: { denied: 'closed', granted: 'opened' } }, closed: { on: { close: 'opened' } } } })
+		expect(lifecycle.events).toEqual({ denied: { title: '刷卡成功', condition: true }, granted: { title: '刷卡失敗', condition: true } })
+		expect(lifecycle.states).toEqual({ opened: { narrative: '門關著' }, closed: { narrative: '門開著' } })
+		expect(lifecycle.fold).toEqual({ merge: { checking: 'opened' } })
+		const feature = await stored(engine, 'feature', g.feature)
+		expect(feature.rules[0].anchors).toEqual([{ lifecycleId: g.lifecycle, event: 'denied', kind: 'condition' }, { lifecycleId: g.lifecycle, event: 'granted', kind: 'condition' }, { lifecycleId: g.lifecycle, state: 'opened', kind: 'invariant' }])
+		expect(feature.rules[0].decisionTable.rules.map((item: { when?: unknown }) => item.when)).toEqual([{ door: 'opened', card: 'valid' }, { door: ['closed', 'checking'] }, undefined])
+		expect(feature.rules[0].decisionTable.guards).toEqual([{ event: 'denied', output: 'ok', values: ['yes'] }, { event: 'granted', output: 'ok', values: ['no'] }])
+		expect(feature.rules[2].anchors).toEqual([{ lifecycleId: g.lifecycle, state: 'closed', kind: 'invariant' }])
+		expect((await stored(engine, 'scenario', g.scenario)).eventPath).toEqual({ lifecycleId: g.lifecycle, events: ['open', 'denied', 'close'] })
+		expect((await validate(engine)).filter(item => item.level !== 'advisory')).toEqual([])
+	})
+
+	it('renames a state of a declaration for every member path that uses it, a member of a nested composition inside member paths, and leaves a member event rename inside the model', async () => {
+		const { engine } = await setup()
+		const model = {
+			kind: 'composition',
+			id: 'nested',
+			defs: {
+				gate: { kind: 'fsm', id: 'gate', initial: 'shut', states: { shut: { on: { knock: 'open' } }, open: { on: { knock: 'shut' } } } },
+				mid: { kind: 'composition', id: 'mid', members: { inner: 'gate' }, events: { knock: [{ member: 'inner', event: 'knock' }] } },
+			},
+			members: { outer: 'mid', side: 'gate' },
+			events: { knock: [{ member: 'outer', event: 'knock' }], tap: [{ member: 'side', event: 'knock' }] },
+		}
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: { subject: { title: '閘門', summary: '巢狀' }, model, states: { 'outer.inner=shut': { narrative: '內門關著' }, 'side=shut': { narrative: '側門關著' }, 'side=open': { narrative: '側門開著' } }, fold: { member: 'outer.inner', merge: { open: 'shut' } } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '閘門', summary: '規則', rules: [{
+				statement: '兩道門',
+				alias: 'tmp:r',
+				anchors: [{ lifecycleId: 'tmp:l', state: 'outer.inner=shut', kind: 'invariant' }, { lifecycleId: 'tmp:l', state: 'side=open', kind: 'invariant' }, { lifecycleId: 'tmp:l', event: 'knock', kind: 'data' }],
+				decisionTable: {
+					conditions: [{ name: 'inner', lifecycleId: 'tmp:l', member: 'outer.inner' }, { name: 'side', lifecycleId: 'tmp:l', member: 'side' }],
+					outputs: [{ name: 'pass', domain: ['yes', 'no'] }],
+					hitPolicy: 'unique',
+					rules: [{ id: 'both', when: { inner: 'open', side: 'open' }, then: { pass: 'yes' } }, { id: 'shut', when: { inner: 'shut' }, then: { pass: 'no' } }, { id: 'side', when: { inner: 'open', side: 'shut' }, then: { pass: 'no' } }],
+				},
+			}] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '敲門', steps: STEPS, demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:l', events: ['knock', 'tap'] } } },
+		] })
+		const lifecycleId = written.aliases['tmp:l']!
+		const featureId = written.aliases['tmp:f']!
+		const result = await rename(engine, lifecycleId, [
+			{ kind: 'state', path: ['defs', 'gate'], from: 'shut', to: 'closed' },
+			{ kind: 'member', path: ['defs', 'mid'], from: 'inner', to: 'latch' },
+		])
+		expect(result.references).toEqual([{ kind: 'rule', id: written.aliases['tmp:r']!, owner: { kind: 'feature', id: featureId } }])
+		const lifecycle = await stored(engine, 'lifecycle', lifecycleId)
+		expect(Object.keys(lifecycle.states)).toEqual(['outer.latch=closed', 'side=closed', 'side=open'])
+		expect(lifecycle.fold).toEqual({ member: 'outer.latch', merge: { open: 'closed' } })
+		const rule = (await stored(engine, 'feature', featureId)).rules[0]
+		expect(rule.anchors).toEqual([{ lifecycleId, state: 'outer.latch=closed', kind: 'invariant' }, { lifecycleId, state: 'side=open', kind: 'invariant' }, { lifecycleId, event: 'knock', kind: 'data' }])
+		expect(rule.decisionTable.conditions).toEqual([{ name: 'inner', lifecycleId, member: 'outer.latch' }, { name: 'side', lifecycleId, member: 'side' }])
+		expect(rule.decisionTable.rules.map((item: { when?: unknown }) => item.when)).toEqual([{ inner: 'open', side: 'open' }, { inner: 'closed' }, { inner: 'open', side: 'closed' }])
+		expect((await validate(engine)).filter(item => item.level !== 'advisory')).toEqual([])
+
+		// member 內部的事件改名只改模型：公開事件 knock、tap 的名稱不變，沒有引用方要改。
+		const internal = await rename(engine, lifecycleId, [{ kind: 'event', path: ['defs', 'gate'], from: 'knock', to: 'rap' }])
+		expect(internal.references).toEqual([])
+		expect(internal.resources.map(item => item.kind)).toEqual(['lifecycle'])
+		const renamed = await stored(engine, 'lifecycle', lifecycleId)
+		expect(renamed.model.events).toEqual({ knock: [{ member: 'outer', event: 'knock' }], tap: [{ member: 'side', event: 'rap' }] })
+		expect(renamed.model.defs.mid.events).toEqual({ knock: [{ member: 'latch', event: 'rap' }] })
+		expect((await stored(engine, 'scenario', written.aliases['tmp:s']!)).eventPath.events).toEqual(['knock', 'tap'])
+	})
+
+	it('rewrites only references to the renamed Lifecycle, not the same names in another Lifecycle', async () => {
+		const { engine } = await setup()
+		const g = await doorGraph(engine)
+		const other = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:other', data: door() },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '兩扇門', summary: '同名的狀態', rules: [{
+				statement: '兩扇門都關著',
+				alias: 'tmp:r',
+				anchors: [{ lifecycleId: g.lifecycle, state: 'closed', kind: 'invariant' }, { lifecycleId: 'tmp:other', state: 'closed', kind: 'invariant' }, { lifecycleId: 'tmp:other', event: 'granted', kind: 'condition' }],
+				decisionTable: {
+					conditions: [{ name: 'front', lifecycleId: g.lifecycle }, { name: 'back', lifecycleId: 'tmp:other' }],
+					outputs: [{ name: 'ok', domain: ['yes', 'no'] }],
+					hitPolicy: 'first',
+					rules: [{ id: 'both', when: { front: 'closed', back: 'closed' }, then: { ok: 'yes' } }, { id: 'rest', then: { ok: 'no' } }],
+					guards: [{ event: 'granted', output: 'ok', values: ['yes'] }],
+				},
+			}] } },
+			// notes 裡寫了被改名的 Lifecycle 的 ID：照樣只改指向它的 eventPath。
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '另一扇門', steps: STEPS, demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:other', events: ['open', 'granted'] }, notes: `和 ${g.lifecycle} 是同一種門` } },
+		] })
+		const otherId = other.aliases['tmp:other']!
+		const result = await rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }, { kind: 'event', from: 'granted', to: 'accepted' }])
+		expect(result.references.map(item => item.id)).not.toContain(other.aliases['tmp:s'])
+		const rule = (await stored(engine, 'feature', other.aliases['tmp:f']!)).rules[0]
+		expect(rule.anchors).toEqual([{ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' }, { lifecycleId: otherId, state: 'closed', kind: 'invariant' }, { lifecycleId: otherId, event: 'granted', kind: 'condition' }])
+		expect(rule.decisionTable.rules[0].when).toEqual({ front: 'shut', back: 'closed' })
+		expect(rule.decisionTable.guards).toEqual([{ event: 'granted', output: 'ok', values: ['yes'] }])
+		expect((await stored(engine, 'scenario', other.aliases['tmp:s']!)).eventPath.events).toEqual(['open', 'granted'])
+		expect((await stored(engine, 'lifecycle', otherId)).model).toEqual(door().model)
+	})
+
+	it('resolves member paths to declarations with merifold\'s lexical lookup, including shadowing (D256)', () => {
+		const model = {
+			kind: 'composition',
+			defs: {
+				leaf: { kind: 'fsm' },
+				group: { kind: 'composition', defs: { leaf: { kind: 'fsm' } }, members: { x: 'leaf' } },
+				outerOnly: { kind: 'composition', members: { y: 'leaf' } },
+			},
+			members: { a: 'group', b: 'outerOnly', c: 'leaf' },
+		}
+		expect(resolveMemberDeclarations(model, 'a.x')).toEqual({ containers: ['[]', '["defs","group"]'], target: '["defs","group","defs","leaf"]' })
+		expect(resolveMemberDeclarations(model, 'b.y')).toEqual({ containers: ['[]', '["defs","outerOnly"]'], target: '["defs","leaf"]' })
+		expect(resolveMemberDeclarations(model, 'c')).toEqual({ containers: ['[]'], target: '["defs","leaf"]' })
+		expect(resolveMemberDeclarations(model, 'a')).toEqual({ containers: ['[]'] })
+		expect(resolveMemberDeclarations(model, 'a.nope')).toBeUndefined()
+		expect(resolveMemberDeclarations(model, 'c.x')).toBeUndefined()
+	})
+})
+
+describe('refusals: all of it or nothing (11 §7.6)', () => {
+	it('refuses the whole rename when renameConfig fails and writes nothing', async () => {
+		const { engine, root } = await setup()
+		const g = await doorGraph(engine)
+		const before = await bytes(root)
+		const cases: [LifecycleRenameInput['renames'], [string, string][]][] = [
+			[[{ kind: 'state', from: 'closed', to: 'opened' }], [['lifecycle.invalid_rename', '/renames/0/to']]],
+			[[{ kind: 'state', from: 'ghost', to: 'spirit' }], [['lifecycle.invalid_rename', '/renames/0/from']]],
+			[[{ kind: 'member', from: 'closed', to: 'shut' }], [['lifecycle.invalid_rename', '/renames/0/kind']]],
+			[[{ kind: 'state', path: ['defs', 'nope'], from: 'closed', to: 'shut' }], [['lifecycle.invalid_rename', '/renames/0/path']]],
+			// 第一筆可以套用，第二筆衝突：沒有任何部分被套用。
+			[[{ kind: 'event', from: 'close', to: 'shut' }, { kind: 'state', from: 'opened', to: 'checking' }], [['lifecycle.invalid_rename', '/renames/1/to']]],
+			[[{ kind: 'state', from: 'closed', to: 'Closed' }], [['lifecycle.invalid_name', '/renames/0/to']]],
+		]
+		for (const [renames, expected] of cases) {
+			const refused = await refusal(rename(engine, g.lifecycle, renames))
+			expect(refused.code, JSON.stringify(renames)).toBe('semantic.invalid_batch')
+			expect(codes(refused.diagnostics), JSON.stringify(renames)).toEqual(expected)
+		}
+		expect(await bytes(root)).toEqual(before)
+	})
+
+	it('refuses a rename past the check budget as incomplete and writes nothing (11 §7.2, §7.6)', async () => {
+		const { engine, root } = await setup()
+		// merifold 把改名的資料也算進預算（README：`VALIDATION_BUDGET_EXCEEDED`）；MCP 的輸入另有長度上限，這裡直接呼叫平台層。
+		const g = await doorGraph(engine)
+		const before = await bytes(root)
+		const refused = await refusal(rename(engine, g.lifecycle, [{ kind: 'state', path: Array.from({ length: 200_000 }, () => 'defs'), from: 'closed', to: 'shut' }]))
+		expect(refused.code).toBe('semantic.invalid_batch')
+		expect(codes(refused.diagnostics)).toEqual([['lifecycle.check_incomplete', '/renames/0/path']])
+		expect(await bytes(root)).toEqual(before)
+	})
+
+	it('refuses a deleted Lifecycle, a target that is not a Lifecycle, and a rename without the Lifecycle\'s revision or with a stale referrer revision', async () => {
+		const { engine, root } = await setup()
+		const g = await doorGraph(engine)
+		const swap = [{ kind: 'state' as const, from: 'closed', to: 'shut' }]
+		const notLifecycle = await refusal(applyLifecycleRename(engine, { lifecycleId: g.feature, renames: swap, expectedRevisions: { [g.feature]: await revision(engine, 'feature', g.feature) } }))
+		expect(codes(notLifecycle.diagnostics)).toEqual([['semantic.invalid_target', '/target/id']])
+		const missing = await refusal(applyLifecycleRename(engine, { lifecycleId: g.lifecycle, renames: swap }))
+		expect(missing.code).toBe('semantic.revision_conflict')
+		expect(codes(missing.diagnostics)).toEqual([['semantic.expected_revision_required', '/expectedRevisions']])
+		const stale = await refusal(rename(engine, g.lifecycle, swap, { [g.feature]: 'r_stale' }))
+		expect(codes(stale.diagnostics)).toEqual([['semantic.revision_conflict', `/expectedRevisions/${g.feature}`]])
+		const before = await bytes(root)
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: g.lifecycle }], expectedRevisions: { [g.lifecycle]: await revision(engine, 'lifecycle', g.lifecycle) } })
+		const deleted = await refusal(rename(engine, g.lifecycle, swap))
+		expect(deleted.code).toBe('semantic.resource_deleted')
+		expect(codes(deleted.diagnostics)).toEqual([['semantic.resource_deleted', '/target/id']])
+		expect((await bytes(root)).size).toBe(before.size)
+	})
+
+	it('requires the target version\'s revision for a conflicted referrer and accepts it (D230)', async () => {
+		const { engine } = await setup()
+		const g = await doorGraph(engine)
+		const conflicted = new Set([g.feature])
+		const swap = [{ kind: 'state' as const, from: 'closed', to: 'shut' }]
+		const refused = await refusal(rename(engine, g.lifecycle, swap, {}, conflicted))
+		expect(refused.code).toBe('semantic.revision_conflict')
+		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.conflict_revision_required', message: expect.stringContaining('D230') })])
+		expect((await stored(engine, 'lifecycle', g.lifecycle)).model.initial).toBe('closed')
+		await rename(engine, g.lifecycle, swap, { [g.feature]: await revision(engine, 'feature', g.feature) }, conflicted)
+		expect((await stored(engine, 'feature', g.feature)).rules[0].anchors[2]).toEqual({ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' })
+	})
+
+	it('stops before writing when merifold does not report the declaration it renamed, rather than guessing the references', async () => {
+		const { engine, root } = await setup()
+		const g = await doorGraph(engine)
+		const before = await bytes(root)
+		merifold.dropChanges = true
+		await expect(rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }])).rejects.toThrow(/did not report the declaration/u)
+		expect(await bytes(root)).toEqual(before)
+	})
+
+	it('validates the MCP input: at least one rename, a known kind, and only a Lifecycle target (24 §1)', () => {
+		const target = { kind: 'lifecycle', id: '019a0000-0000-7000-8000-000000000001' }
+		expect(contractRenameSchema.safeParse({ target, renames: [{ kind: 'state', from: 'a', to: 'b' }] }).success).toBe(true)
+		expect(contractRenameSchema.safeParse({ target, renames: [] }).success).toBe(false)
+		expect(contractRenameSchema.safeParse({ target, renames: [{ kind: 'def', from: 'a', to: 'b' }] }).success).toBe(false)
+		expect(contractRenameSchema.safeParse({ target: { kind: 'feature', id: target.id }, renames: [{ kind: 'state', from: 'a', to: 'b' }] }).success).toBe(false)
+	})
+})
+
+describe('soft-deleted referrers (D58, D252, D257)', () => {
+	it('leaves deleted Rules and Scenarios as they were, lists them in skipped, and they only warn until restored', async () => {
+		const { engine } = await setup()
+		const g = await doorGraph(engine)
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: g.gone }], expectedRevisions: { [g.feature]: await revision(engine, 'feature', g.feature) } })
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: g.oldScenario }], expectedRevisions: { [g.oldScenario]: await revision(engine, 'scenario', g.oldScenario) } })
+		const deletedRule = (await stored(engine, 'feature', g.feature)).rules.find((item: { id: string }) => item.id === g.gone)
+		const deletedScenario = await stored(engine, 'scenario', g.oldScenario)
+		const result = await rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }, { kind: 'event', from: 'denied', to: 'refused' }])
+		expect(result.skipped).toEqual(expect.arrayContaining([{ kind: 'rule', id: g.gone, owner: { kind: 'feature', id: g.feature }, reason: 'deleted' }, { kind: 'scenario', id: g.oldScenario, reason: 'deleted' }]))
+		expect(result.skipped).toHaveLength(2)
+		const feature = await stored(engine, 'feature', g.feature)
+		expect(feature.rules.find((item: { id: string }) => item.id === g.gone)).toEqual(deletedRule)
+		expect(feature.rules[0].anchors[2]).toEqual({ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' })
+		expect(await stored(engine, 'scenario', g.oldScenario)).toEqual(deletedScenario)
+		const diagnostics = await validate(engine)
+		expect(diagnostics.filter(item => item.level === 'error')).toEqual([])
+		expect(diagnostics.filter(item => item.level === 'warning').map(item => item.code).sort()).toEqual(['anchor.state_missing', 'event_path.event_missing'])
+	})
+})
+
+describe('crash recovery (20 §7)', () => {
+	it.each([
+		['after the first file is applied: rolled back to before the rename', 'transaction.after_apply', 'before'],
+		['after the commit mark: the whole rename', 'transaction.after_commit', 'after'],
+	] as const)('recovers a rename interrupted %s, never with half-updated references', async (_label, point, expected) => {
+		const { engine, project, root } = await setup()
+		const g = await doorGraph(engine)
+		const before = await bytes(root)
+		const revisionBefore = await revision(engine, 'lifecycle', g.lifecycle)
+		const image = crashImage(project.base, point)
+		const crashing: FileNativePersistence = project.open(project.repo, {
+			collections: PRODUCT_RESOURCE_COLLECTIONS,
+			async fault(at) {
+				if (at !== point || image.captured) return
+				await image.capture(root, crashing.stateDirectory)
+				throw new Error('simulated crash')
+			},
+		})
+		await applyLifecycleRename(crashing, { lifecycleId: g.lifecycle, renames: [{ kind: 'state', from: 'closed', to: 'shut' }, { kind: 'event', from: 'granted', to: 'accepted' }], expectedRevisions: { [g.lifecycle]: revisionBefore } }).catch(() => undefined)
+		expect(image.captured).toBe(true)
+		await image.restore()
+		const reopened = project.open(project.repo, { collections: PRODUCT_RESOURCE_COLLECTIONS })
+		await reopened.recover()
+		if (expected === 'before') {
+			expect(await bytes(root)).toEqual(before)
+			return
+		}
+		expect((await stored(reopened, 'lifecycle', g.lifecycle)).model.initial).toBe('shut')
+		const rule = (await stored(reopened, 'feature', g.feature)).rules[0]
+		expect(rule.anchors).toEqual([{ lifecycleId: g.lifecycle, event: 'accepted', kind: 'condition' }, { lifecycleId: g.lifecycle, event: 'denied', kind: 'condition' }, { lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' }])
+		expect((await stored(reopened, 'scenario', g.scenario)).eventPath.events).toEqual(['open', 'accepted', 'close'])
+		expect((await validate(reopened)).filter(item => item.level !== 'advisory')).toEqual([])
+	})
+})
+
+describe('Impact after a rename (21 §5, D147)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
+	it('lists the renamed Lifecycle and the rewritten nodes as modified, and their referrers as affected', async () => {
+		const { engine, repo } = await setup()
+		const g = await doorGraph(engine)
+		commitAll(repo, 'base')
+		const base = git(repo, 'rev-parse', 'HEAD').trim()
+		await rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }])
+		commitAll(repo, 'rename')
+		const head = git(repo, 'rev-parse', 'HEAD').trim()
+		const indexAt = (at: string) => withGitSession({ kind: 'none' }, async session => buildDerivedIndex(await gitTreeSnapshot(session, repo, { commit: at, workspacePath: '.specdesk' }), PRODUCT_WORKSPACE_INDEX))
+		const [before, after] = [await indexAt(base), await indexAt(head)]
+		const diff = semanticDiff(before, after, PRODUCT_IMPACT_POLICY)
+		expect(diff.nodes.filter(node => node.status !== 'unchanged').map(node => [node.id, node.status]).sort()).toEqual([[g.lifecycle, 'modified'], [g.rule, 'modified'], [g.gone, 'modified']].sort())
+		const changed = new Set(diff.nodes.filter(node => node.affectsReferrers).map(node => node.id))
+		const affected = computeImpact(after, changed, PRODUCT_IMPACT_POLICY, new Set(diff.nodes.map(node => node.id)), before)
+		// 錨定 Lifecycle 的 Rule、引用被改的 Rule 的 Scenario 都受影響（行為差異是 P1-24 的附加資訊）。
+		expect(affected.map(item => item.id)).toEqual(expect.arrayContaining([g.rule, g.opened, g.scenario]))
+	})
+})
+
+describe('the rename map (pure)', () => {
+	it('maps the envelope, fold and state keys of a composition and leaves unresolved names as they are', () => {
+		const data = {
+			subject: { title: 't', summary: 's' },
+			model: { kind: 'composition', id: 'pair', defs: { bit: { kind: 'fsm', id: 'bit', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members: { a: 'bit', b: 'bit' }, events: { flip: [{ member: 'a', event: 'flip' }], both: [{ member: 'a', event: 'flip' }, { member: 'b', event: 'flip' }] } },
+			states: { 'a=on': { narrative: 'A 亮' }, 'b=off': { narrative: 'B 暗' } },
+			events: { both: { title: '一起切換' } },
+			fold: { member: 'b', merge: { on: 'off' } },
+		} as unknown as JsonObject
+		const outcome = renameLifecycle(data, [{ kind: 'state', path: ['defs', 'bit'], from: 'on', to: 'lit' }, { kind: 'member', from: 'a', to: 'left' }, { kind: 'event', from: 'both', to: 'all' }])
+		if (!outcome.ok) throw new Error(JSON.stringify(outcome.diagnostics))
+		expect(outcome.data.states).toEqual({ 'left=lit': { narrative: 'A 亮' }, 'b=off': { narrative: 'B 暗' } })
+		expect(outcome.data.events).toEqual({ all: { title: '一起切換' } })
+		expect(outcome.data.fold).toEqual({ member: 'b', merge: { lit: 'off' } })
+		expect(outcome.map.stateKey('a=on')).toBe('left=lit')
+		expect(outcome.map.stateKey('b=on')).toBe('b=lit')
+		expect(outcome.map.stateKey('ghost=on')).toBe('ghost=on')
+		expect(outcome.map.stateKey('a=ghost')).toBe('left=ghost')
+		expect(outcome.map.stateKey('noSeparator')).toBe('noSeparator')
+		expect(outcome.map.event('flip')).toBe('flip')
+		expect(outcome.map.memberPath('a')).toBe('left')
+		expect(outcome.map.memberState('b', 'on')).toBe('lit')
+		// 輸入不被修改（`lifecycle-check.ts` 依物件快取 define() 的結果）。
+		expect((data.model as Model).members).toEqual({ a: 'bit', b: 'bit' })
+	})
+})

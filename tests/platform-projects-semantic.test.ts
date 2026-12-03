@@ -505,4 +505,88 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const read = await h.semantic.node(h.projectId, opened.id, created.aliases['tmp:k']!, pm)
 		expect(read).toMatchObject({ node: { kind: 'clause' }, diagnostics: [expect.objectContaining({ code: 'semantic.unreadable_resource', path: `semantic/features/${created.aliases['tmp:a']}.json` })] })
 	})
+
+	// P1-23：Lifecycle 的原子改名在變更集裡是一次寫入（分類 `semantic`）：模型、外殼、錨點、決策表條件、`eventPath` 一起改；`renameConfig`
+	// 失敗時整批拒絕、什麼都不留（11 §7.6）。平台層的細節（slice A、互換、崩潰復原）在 lifecycle-rename.test.ts。
+	const doorLifecycle = () => ({
+		subject: { title: '門', summary: '刷卡開門' },
+		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'checking' } }, checking: { on: { granted: 'opened', denied: 'closed' } }, opened: { on: { close: 'closed' } } } },
+		events: { granted: { condition: true }, denied: { condition: true } },
+	})
+	const doorRule = (lifecycleId: string) => ({
+		statement: '刷卡的結果決定開不開門',
+		anchors: [{ lifecycleId, event: 'granted', kind: 'condition' }, { lifecycleId, event: 'denied', kind: 'condition' }, { lifecycleId, state: 'closed', kind: 'invariant' }],
+		decisionTable: {
+			conditions: [{ name: 'door', lifecycleId }, { name: 'card', domain: ['valid', 'invalid'] }],
+			outputs: [{ name: 'ok', domain: ['yes', 'no'] }],
+			hitPolicy: 'first',
+			rules: [{ id: 'pass', when: { door: 'checking', card: 'valid' }, then: { ok: 'yes' } }, { id: 'rest', then: { ok: 'no' } }],
+			guards: [{ event: 'granted', output: 'ok', values: ['yes'] }, { event: 'denied', output: 'ok', values: ['no'] }],
+		},
+	})
+
+	it('renames Lifecycle names and every reference in one change set write with semantic authorship, and keeps nothing of a refused rename (P1-23 acceptance; 11 §7.6, 20 §7)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '改名' }, pm)
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: doorLifecycle() },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: '門的規則', rules: [{ ...doorRule('tmp:door'), alias: 'tmp:r' }] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '刷卡開門', steps: [{ keyword: 'when', text: '刷卡' }, { keyword: 'then', text: '門開了' }], demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:door', events: ['open', 'granted'] } } },
+		] }, pm)
+		const lifecycleId = written.aliases['tmp:door']!
+		const featureId = written.aliases['tmp:f']!
+		const scenarioId = written.aliases['tmp:s']!
+		const sequence = (await h.service.get(h.projectId, opened.id, pm)).writeSequence
+		const revision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
+
+		// 名稱衝突：整批拒絕，變更集沒有新的寫入。
+		const refused = await refusal(h.semantic.rename(h.projectId, opened.id, { lifecycleId, renames: [{ kind: 'state', from: 'closed', to: 'opened' }], expectedRevisions: { [lifecycleId]: revision } }, pm))
+		expect(refused).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'lifecycle.invalid_rename', path: '/renames/0/to' })] })
+		expect((await h.service.get(h.projectId, opened.id, pm)).writeSequence).toBe(sequence)
+
+		const renamed = await h.semantic.rename(h.projectId, opened.id, { lifecycleId, renames: [{ kind: 'state', from: 'checking', to: 'verifying' }, { kind: 'event', from: 'granted', to: 'accepted' }], expectedRevisions: { [lifecycleId]: revision } }, pm)
+		expect(renamed).toMatchObject({ written: true, changeSet: { writeSequence: sequence + 1 }, skipped: [], validation: [] })
+		expect(renamed.resources.map(item => item.kind).sort()).toEqual(['feature', 'lifecycle', 'scenario'])
+		expect(await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).toMatchObject({ node: { data: { model: { states: { verifying: { on: { accepted: 'opened', denied: 'closed' } } } }, events: { accepted: { condition: true } } } } })
+		const rule = await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:r']!, pm)
+		expect(rule.node.data).toMatchObject({ anchors: [{ event: 'accepted' }, { event: 'denied' }, { state: 'closed' }], decisionTable: { rules: [{ when: { door: 'verifying' } }, {}], guards: [{ event: 'accepted' }, { event: 'denied' }] } })
+		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ node: { data: { eventPath: { events: ['open', 'accepted'] } } }, replay: { status: 'walked' } })
+		expect(await h.semantic.validate(h.projectId, opened.id, pm)).toMatchObject({ mergeBlocked: false })
+		const detail = await h.service.get(h.projectId, opened.id, pm)
+		expect(detail.changedPaths).toEqual(expect.arrayContaining([`semantic/lifecycles/${lifecycleId}.json`, `semantic/features/${featureId}.json`, `semantic/scenarios/${scenarioId}.json`]))
+		expect(detail.authors).toEqual([expect.objectContaining({ accountId: pm.accountId, categories: ['semantic'] })])
+	})
+
+	it('requires the target version\'s revision of a conflicted resource the rename rewrites, and keeps nothing without it (P1-23, D230)', async () => {
+		const lifecycleId = generateUuidV7()
+		const featureId = generateUuidV7()
+		const ruleId = generateUuidV7()
+		const writeFeature = async (workTree: string, title: string) => {
+			await mkdir(join(workTree, '.specdesk', 'semantic', 'features'), { recursive: true })
+			await writeFile(join(workTree, '.specdesk', 'semantic', 'features', `${featureId}.json`), resourceJsonBytes({ id: featureId, title, summary: 'S', rules: [{ id: ruleId, ...doorRule(lifecycleId) }] }))
+		}
+		const h = await harness({ prepare: async (workTree) => {
+			await mkdir(join(workTree, '.specdesk', 'semantic', 'lifecycles'), { recursive: true })
+			await writeFile(join(workTree, '.specdesk', 'semantic', 'lifecycles', `${lifecycleId}.json`), resourceJsonBytes({ id: lifecycleId, ...doorLifecycle() }))
+			await writeFeature(workTree, '原本')
+		} })
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '衝突中改名' }, pm)
+		const base = await h.semantic.node(h.projectId, opened.id, featureId, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: featureId, data: { ...(base.node.data as Record<string, unknown>), title: '我方' } }], expectedRevisions: { [featureId]: base.resource.revision } }, pm)
+		await pushToRemote(h.remote, workTree => writeFeature(workTree, '目標分支'))
+		await h.fetcher.fetchNow(h.projectId)
+		const conflicted = await h.service.get(h.projectId, opened.id, pm)
+		expect(conflicted.conflicts).toEqual([{ path: `semantic/features/${featureId}.json`, kind: 'feature', key: featureId }])
+		const lifecycleRevision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
+		const input = { lifecycleId, renames: [{ kind: 'state' as const, from: 'closed', to: 'shut' }] }
+		const refused = await refusal(h.semantic.rename(h.projectId, opened.id, { ...input, expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm))
+		expect(refused).toMatchObject({ code: 'semantic.revision_conflict', diagnostics: [expect.objectContaining({ code: 'semantic.conflict_revision_required', message: expect.stringContaining('D230') })] })
+		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: conflicted.writeSequence })
+		const target = await h.semantic.node(h.projectId, opened.id, featureId, pm)
+		const resolved = await h.semantic.rename(h.projectId, opened.id, { ...input, expectedRevisions: { [lifecycleId]: lifecycleRevision, [featureId]: target.resource.revision } }, pm)
+		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] } })
+		expect((await h.semantic.node(h.projectId, opened.id, ruleId, pm)).node.data).toMatchObject({ anchors: [{ event: 'granted' }, { event: 'denied' }, { state: 'shut' }] })
+	})
 })

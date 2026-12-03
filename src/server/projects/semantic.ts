@@ -6,7 +6,7 @@ import { engineSnapshot } from '../../platform/derived-index/snapshot'
 import type { ProjectActor } from '../../platform/projects/service'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
-import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
+import { applyLifecycleRename, applySemanticBatch, type LifecycleRenameInput, type LifecycleRenameResult, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import {
 	readSemanticNodeById,
 	searchSemanticNodes,
@@ -37,6 +37,9 @@ import { createWorkspaceValidationService, type WorkspaceValidationReport } from
  * - **寫入的回應帶診斷**（24 §1：寫入錯誤讓整批失敗，其他檢查結果附在回應的診斷裡）：寫入之後，對這一批寫到的資源做只看它們的驗證
  *   （`focused.ts` 的 `validateResources`：它們的 schema、持有的引用、決策表、牽涉到它們的重複 ID），放在 `validation`。例如目標
  *   不存在的引用照樣寫得進去，回應裡就有 `validation.target_missing`。這個檢查失敗時只記 log，不讓已經成功的寫入失敗。
+ * - **原子改名**（P1-23；24 §1「通用的原子改名」、11 §7.6）：{@link SemanticService.rename} 和批次寫入一樣只有 MCP 工具呼叫
+ *   （`rename_contract_names`），落在變更集裡、分類 `semantic`；Lifecycle 和所有改寫到的引用方在同一個交易裡寫入（`batch.ts` 的
+ *   `applyLifecycleRename`），回應同樣帶寫到的資源的驗證。
  * - **語意 diff 和 Impact**（P1-13；24 §1 的 `get_changes`、`get_impact`）：`impact.ts`，變更集的 head 和 base 從 Git 物件讀。
  */
 
@@ -66,8 +69,18 @@ function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Read
 	})
 }
 
+/** 原子改名的回應（P1-23）：改名的結果加上和批次寫入相同的變更集資訊和驗證。 */
+export type SemanticRenameOutcome = LifecycleRenameResult & Readonly<{
+	written: boolean
+	changeSet: ChangeSetView
+	overlaps: readonly ChangeSetOverlap[]
+	validation: readonly ValidationDiagnostic[]
+}>
+
 export type SemanticService = Readonly<{
 	write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome>
+	/** Lifecycle 名稱的原子改名（P1-23，24 §1「通用的原子改名」）。 */
+	rename(projectId: string, changeSetId: string, input: LifecycleRenameInput, actor: ProjectActor): Promise<SemanticRenameOutcome>
 	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: Readonly<{ includeDeletedNodes?: boolean }>): Promise<SemanticNodeView>
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
@@ -89,6 +102,20 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
 				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
 				return { ...result, validation: withAliases(validation, result.aliases) }
+			},
+		})
+		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
+	}
+
+	async function rename(projectId: string, changeSetId: string, input: LifecycleRenameInput, actor: ProjectActor): Promise<SemanticRenameOutcome> {
+		const outcome = await options.changeSets().write(projectId, changeSetId, actor, {
+			categories: ['semantic'],
+			run: async (engine, { conflicts }) => {
+				const result = await applyLifecycleRename(engine, input, {
+					conflicted: new Set(conflicts.filter(conflict => isSemanticStoredKind(conflict.kind)).map(conflict => conflict.key)),
+				})
+				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
+				return { ...result, validation }
 			},
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
@@ -119,6 +146,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 
 	return Object.freeze({
 		write,
+		rename,
 		node,
 		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
 		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),

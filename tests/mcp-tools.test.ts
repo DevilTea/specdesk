@@ -80,6 +80,9 @@ describe('the MCP tool catalog (P0-17)', () => {
 		expect(toolListed(byName('write_semantic_nodes'), context({ permissions: ['semantic.write'] }))).toBe(true)
 		expect(toolListed(byName('write_semantic_nodes'), context({ permissions: ['config.write', 'ui.write'] }))).toBe(false)
 		for (const name of ['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes', 'validate_change_set']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
+		// 通用的原子改名（P1-23）：第 1 階段改的是 Lifecycle 的名稱，和批次寫入一樣只列給有 `semantic.write` 的 token。
+		expect(toolListed(byName('rename_contract_names'), context({ permissions: ['semantic.write'] }))).toBe(true)
+		expect(toolListed(byName('rename_contract_names'), context({ permissions: ['config.write', 'ui.write'] }))).toBe(false)
 		// 語意 diff 和 Impact（P1-13）：所有成員都能查（D147：撰寫期間隨時可以查；D122）。
 		for (const name of ['get_changes', 'get_impact']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 範例資料（P1-08）：24 §1 自己的一組寫入工具，只列給有 `fixture.write` 的 token（只有它、沒有 `semantic.write` 也列得出來）。

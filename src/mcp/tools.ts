@@ -11,7 +11,7 @@ import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
 import type { SemanticService } from '../server/projects/semantic'
-import { changesQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, contractRenameSchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -473,6 +473,25 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 			const { changeSetId: id, ...batch } = input
 			return services.semantic().write(context.projectId, id, batch, context.actor)
 		},
+	}),
+	// 通用的原子改名（P1-23；24 §1「通用的原子改名」：名稱就是契約的識別名稱透過原子改名修改，同時更新所有引用，D57；第 1 階段是
+	// Lifecycle 的 member、狀態和事件名稱，11 §7.6、20 §3）。
+	tool({
+		name: 'rename_contract_names',
+		title: 'Rename contract names and every reference to them',
+		description: [
+			'Atomically renames names that are contracts (20 §3) and rewrites every reference to them in the change set, in one transaction (semantic.write): all of it or nothing. In this phase the target is a Lifecycle: target { kind: lifecycle, id }, renames [{ kind: state|event|member|signal|observable, path?, from, to }].',
+			'The model is renamed by merifold renameConfig (11 §7.6): path is the declaration in model (such as ["defs", "mergeAttempt"]; the top level when left out), so renaming a state of a declaration renames it for every member using it. Members, states of one declaration and public events are separate namespaces; renames apply at once, so names can be swapped. A collision, an unknown name or path, or an exhausted check budget refuses the whole rename.',
+			'Rewritten together: the Lifecycle envelope (events and states keys, fold), every anchor on it in Rules and Clauses (event; state as <member path>=<state>), decision table conditions on it (member, and state values in rules[].when and infeasible[].when; guards[].event of the Rule\'s condition anchors), and Scenario eventPath events. Only top-level public events are referenced outside the model; renaming a member\'s own event changes the model only.',
+			'expectedRevisions: the revision you read of the Lifecycle; a conflicted resource that the rename rewrites needs the target version\'s revision (D230). Deleted Rules, Clauses and Scenarios are not rewritten and are listed in skipped: they keep the old names, which only warns while they are deleted and must be fixed after restoring them (D257). Other change sets keep the old names; a missing name blocks their merge (D110).',
+			'The response lists changes (each rewritten place in model), references (the Rules, Clauses and Scenarios rewritten), resources with their new revisions, diagnostics of the renamed Lifecycle, and validation of the written resources.',
+		].join(' '),
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'semantic.write',
+		readOnly: false,
+		input: z.object({ changeSetId, ...contractRenameSchema.shape }).strict(),
+		run: async (input, context, services) => services.semantic().rename(context.projectId, input.changeSetId, { lifecycleId: input.target.id, renames: input.renames, ...(input.expectedRevisions ? { expectedRevisions: input.expectedRevisions } : {}) }, context.actor),
 	}),
 	// 範例資料（P1-08；24 §1「範例資料的寫入工具」：建立、修改、軟刪除，D91）。寫入的列出條件是 `fixture.write`（D122），讀取所有成員。
 	tool({

@@ -488,6 +488,7 @@
       "node_deleted": "The embedded node is deleted; restore it first.",
       "node_not_deleted": "The embedded node is not deleted.",
       "invalid_move": "Only embedded nodes can be moved.",
+      "invalid_target": "Only the names of a Lifecycle can be renamed here.",
       "invalid_owner": "The node cannot go into a node of this kind.",
       "conversion_drops_field": "The conversion would drop a field the new kind does not have.",
       "conversion_drops_relation": "The conversion would drop the node's own relations; confirm it explicitly.",
@@ -563,7 +564,8 @@
       "assertion_failed": "An assertion in the Lifecycle model does not hold.",
       "model_unverified": "The Lifecycle model is too deep or too large to check, so it cannot be saved. Make it smaller.",
       "check_incomplete": "The Lifecycle is too large to check within the limit, so the check did not finish.",
-      "condition_event_unanchored": "A condition event of the Lifecycle has no condition Rule anchored to it."
+      "condition_event_unanchored": "A condition event of the Lifecycle has no condition Rule anchored to it.",
+      "invalid_rename": "The rename cannot be applied, for example because the new name is already used or the old name does not exist. Nothing was renamed."
     },
     "event_path": {
       "lifecycle_missing": "The Scenario's event path names a Lifecycle that does not exist.",
