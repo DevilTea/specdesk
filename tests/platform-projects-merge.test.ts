@@ -1531,6 +1531,46 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect((await quietly(() => h.merges.merge(h.projectId, third.id, h.admin))).changeSet.state).toBe('merged')
 	}, GIT_HEAVY_MS)
 
+	it('after a restart while archived, unarchiving does not resume merges again, so a later archive still refuses merges while it drains (D185)', async () => {
+		const h = await harness()
+		const changeSet = await approvedChangeSet(h)
+		await quietly(() => h.lifecycle.archive(h.projectId, h.admin))
+		// 重新啟動：新的 merge 服務和新的封存流程，程序裡什麼都沒記。
+		const merges = h.makeMerges()
+		h.holder.merges = merges
+		const hold = { armed: false }
+		const draining = deferred()
+		const release = deferred()
+		const lifecycle = createProjectLifecycle({
+			projects: async () => projects,
+			registry: h.registry,
+			dataDirectory: h.home,
+			hooks: {
+				stopMerges: id => merges.stopMerges(id),
+				resumeMerges: id => merges.resumeMerges(id),
+				drainMergeQueue: async (id) => {
+					if (hold.armed) {
+						draining.resolve()
+						await release.promise
+					}
+					await merges.drainMergeQueue(id)
+				},
+				stopFetch: id => h.fetcher.stopFetch(id),
+				resumeFetch: id => h.fetcher.resumeFetch(id),
+			},
+		})
+		await lifecycle.unarchive(h.projectId, h.admin)
+		// 再封存：停在等佇列清空的時候，新的 merge 被擋下。
+		hold.armed = true
+		const archiving = quietly(() => lifecycle.archive(h.projectId, h.admin))
+		await draining.promise
+		expect(await refusal(merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ code: 'merge.stopped' })
+		release.resolve()
+		expect((await archiving).project.archived).toBe(true)
+		await lifecycle.unarchive(h.projectId, h.admin)
+		expect((await quietly(() => merges.merge(h.projectId, changeSet.id, h.admin))).changeSet.state).toBe('merged')
+	}, GIT_HEAVY_MS)
+
 	it('keeps an unknown merge of a credentials-failed project at startup, and settles it once the credentials work again (23 §5 item 5, 29 §8)', async () => {
 		const h = await harness()
 		const changeSet = await approvedChangeSet(h)
@@ -1834,6 +1874,17 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		expect(await store.get(h.projectId, other.id)).toMatchObject({ state: 'abandoned', mergePending: null })
 		expect((await auditOf(h.projectId, other.id)).filter(event => event.action === 'change_set.merged')).toEqual([])
 		expect(mergesOf(h.remote, other.id)).toEqual([])
+		// 第三個：放棄之後目標分支被刪除（預設分支先換到別的分支，bare repo 的 HEAD 不能指向刪掉的分支）；fetch 之後確定沒有落地，
+		// 清掉紀錄，維持已放棄。
+		const third = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Third') })
+		const thirdPending = await unknownThenAbandoned(third)
+		git(h.remote.path, 'branch', 'other', 'refs/heads/main')
+		git(h.remote.path, 'symbolic-ref', 'HEAD', 'refs/heads/other')
+		git(h.remote.path, 'update-ref', '-d', 'refs/heads/main')
+		expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: true })
+		expect(await store.get(h.projectId, third.id)).toMatchObject({ state: 'abandoned', mergePending: null })
+		expect((await auditOf(h.projectId, third.id)).filter(event => event.action === 'change_set.merged')).toEqual([])
+		expect(git(h.remote.path, 'branch', '--contains', thirdPending.commit).trim()).toBe('')
 	}, GIT_HEAVY_MS)
 
 	it('at startup never clears an unknown merge from local state before the fetch; the fetch decides (23 §5 item 5：先 fetch 一次再判定)', async () => {
