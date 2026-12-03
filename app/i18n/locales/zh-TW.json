@@ -459,6 +459,13 @@
       "relation_target_kind": "關係指向了不允許的節點種類。",
       "step_order": "情境的步驟順序要先是前提（可以省略），再是至少一個動作，最後是至少一個結果。",
       "embedded_node_omitted": "列表裡少了一個內嵌節點；要刪除請明確標記刪除，不能直接省略。"
+    },
+    "gherkin": {
+      "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
+      "node_not_found": "這個變更集裡沒有要匯出的節點。",
+      "node_deleted": "要匯出的節點已經刪除，已刪除的節點不匯出。",
+      "invalid_source": "匯出範圍裡有語意 Spec 的內容不正確，匯出的檔案會不完整。請先執行檢查。",
+      "multiline_title": "標題有好幾行，Gherkin 檔案的標頭只能有一行。"
     }
   },
   "diagnosticFallback": {
@@ -488,7 +495,8 @@
     "merge": "無法 merge 這個變更集。",
     "branch_merge": "無法執行分支合併。",
     "branch": "無法建立長期分支。",
-    "semantic": "語意 Spec 的內容有問題。"
+    "semantic": "語意 Spec 的內容有問題。",
+    "gherkin": "無法匯出 Gherkin。"
   },
   "projects": {
     "title": "專案",
