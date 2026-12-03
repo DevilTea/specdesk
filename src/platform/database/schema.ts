@@ -85,6 +85,8 @@ export interface ReviewTombstonesTable {
 	created_at: number
 	/** 正在進行的歸檔（同 `review_threads.archive_claim`）。 */
 	archive_claim: string | null
+	/** 上一次歸檔沒有寫進 Git 的原因（診斷碼的 JSON 陣列）。 */
+	archive_held: string | null
 }
 
 /**

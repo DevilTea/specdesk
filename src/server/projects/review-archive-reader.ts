@@ -2,8 +2,8 @@ import { diagnostics as log } from '../../logging/diagnostics'
 import { ChangeSetGitError, isSymbolicRef, resolveCommit } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { ProjectRepositoryStore } from '../../platform/repositories/store'
-import { messageFilePath, validateArchiveFile, type ArchivedMessage, type ArchivedThread, type ArchivedTombstone, ARCHIVE_DIRECTORY } from '../../platform/reviews/archive-format'
-import { readArchiveListing, readBlobs } from '../../platform/reviews/archive-git'
+import { ARCHIVE_DIRECTORY, classifyArchivePath, messageFilePath, validateArchiveFile, type ArchivedMessage, type ArchivedThread, type ArchivedTombstone } from '../../platform/reviews/archive-format'
+import { archiveTreeOf, listArchiveTree, readBlobs } from '../../platform/reviews/archive-git'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import type { WorkspaceSettingsService } from './workspace-settings'
@@ -13,9 +13,11 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * 不管留言的人當時看的是哪個分支，因為留言不綁分支（27 §1）。歸檔分支照專案預設分支上的 Workspace 設定（D166）；設定讀不到或不合法時
  * 用專案預設分支（歸檔分支的初始值，D83）。
  *
- * - 只認有 `thread.json` 的留言串（`archive-format.ts`：同一個留言串的 `thread.json` 一定在訊息之後寫進去）。
+ * - 只認有 `thread.json` 的留言串（`archive-format.ts`：同一個留言串的 `thread.json` 一定在訊息之後寫進去），而且它的訊息檔案剛好是
+ *   位置 `0` 到 `messageCount - 1`（照實際列出的檔案判斷，不照 `messageCount` 跑迴圈）；不一致的當成格式錯誤，不採用。
  * - 驗不過 schema 的檔案（繞過服務的修改）不採用，只記 log。
- * - `thread.json` 和刪除標記照 `reviews/` 的 tree ID 快取，歸檔分支沒有變時不重新讀；訊息在讀一個留言串時才讀。
+ * - 快取：每次讀取只跑一個 `ls-tree` 拿 `reviews/` 的 tree ID；tree 沒變時用快取裡解析好的留言串、刪除標記和訊息檔案的清單，不重新列。
+ *   訊息的內容在讀一個留言串時才讀。
  */
 
 export type ArchiveSnapshot = Readonly<{
@@ -24,8 +26,8 @@ export type ArchiveSnapshot = Readonly<{
 	threads: ReadonlyMap<string, ArchivedThread>
 	/** 留言串 ID → 刪除標記。 */
 	tombstones: ReadonlyMap<string, readonly ArchivedTombstone[]>
-	/** 相對於 `reviews/` 的路徑 → blob ID。 */
-	files: ReadonlyMap<string, string>
+	/** 留言串 ID → 位置 → 訊息檔案的 blob ID（只有採用的留言串）。 */
+	messageFiles: ReadonlyMap<string, ReadonlyMap<number, string>>
 }>
 
 export type ArchiveReader = Readonly<{
@@ -44,12 +46,16 @@ export type ArchiveReaderOptions = Readonly<{
 	dataDirectory: string
 	gitLock: ProjectGitLock
 	git?: GitSessionOptions
+	/** 測試用：每次真的列出 `reviews/` 的 tree 時（確認快取）。 */
+	onList?: (projectId: string, tree: string) => void
 }>
 
-const EMPTY: ArchiveSnapshot = Object.freeze({ branch: null, commit: null, threads: new Map(), tombstones: new Map(), files: new Map() })
+type Parsed = Pick<ArchiveSnapshot, 'threads' | 'tombstones' | 'messageFiles'>
+
+const EMPTY: ArchiveSnapshot = Object.freeze({ branch: null, commit: null, threads: new Map(), tombstones: new Map(), messageFiles: new Map() })
 
 export function createArchiveReader(options: ArchiveReaderOptions): ArchiveReader {
-	const cache = new Map<string, Readonly<{ tree: string; threads: ReadonlyMap<string, ArchivedThread>; tombstones: ReadonlyMap<string, readonly ArchivedTombstone[]> }>>()
+	const cache = new Map<string, Readonly<{ tree: string; parsed: Parsed }>>()
 
 	async function gitOptions(): Promise<GitSessionOptions> {
 		return { ...options.git, temporaryDirectory: options.git?.temporaryDirectory ?? await gitTemporaryDirectory(options.dataDirectory) }
@@ -68,6 +74,44 @@ export function createArchiveReader(options: ArchiveReaderOptions): ArchiveReade
 		return repository.defaultBranchOverride ?? repository.defaultBranch
 	}
 
+	/** 解析列出的檔案：留言串、刪除標記和訊息檔案的清單。不一致的留言串不採用。 */
+	function parse(projectId: string, branch: string, files: ReadonlyMap<string, string>, blobs: ReadonlyMap<string, Buffer>): Parsed {
+		const threads = new Map<string, ArchivedThread>()
+		const tombstones = new Map<string, ArchivedTombstone[]>()
+		const messages = new Map<string, Map<number, string>>()
+		const ignore = (path: string, why: string) => log.warn(`specdesk: the review archive file ${path} on ${branch} of project ${projectId} is not valid and is ignored: ${why}`)
+		for (const [path, oid] of files) {
+			const where = classifyArchivePath(`${ARCHIVE_DIRECTORY}/${path}`)
+			if (where?.kind === 'message') {
+				messages.set(where.thread, (messages.get(where.thread) ?? new Map<number, string>()).set(where.position, oid))
+				continue
+			}
+			if (where === undefined) continue
+			const bytes = blobs.get(oid)
+			const checked = bytes ? validateArchiveFile(`${ARCHIVE_DIRECTORY}/${path}`, bytes) : undefined
+			if (!checked?.ok) {
+				ignore(path, checked && !checked.ok ? checked.diagnostics.slice(0, 3).map(item => `${item.path} ${item.message}`).join('; ') : 'unreadable')
+				continue
+			}
+			if (checked.file.kind === 'thread') threads.set(checked.file.thread.id, checked.file.thread)
+			else if (checked.file.kind === 'tombstone') tombstones.set(checked.file.tombstone.thread, [...(tombstones.get(checked.file.tombstone.thread) ?? []), checked.file.tombstone])
+		}
+		// 訊息檔案要剛好是 0 到 messageCount - 1。
+		const messageFiles = new Map<string, ReadonlyMap<number, string>>()
+		for (const [id, thread] of threads) {
+			const listed = messages.get(id) ?? new Map<number, string>()
+			const complete = listed.size === thread.messageCount && [...listed.keys()].every(position => position < thread.messageCount)
+			if (!complete) {
+				threads.delete(id)
+				ignore(`${id}/thread.json`, `it counts ${thread.messageCount} messages, but ${listed.size} message files are on the branch`)
+				continue
+			}
+			messageFiles.set(id, listed)
+		}
+		for (const list of tombstones.values()) list.sort((a, b) => a.id.localeCompare(b.id))
+		return { threads, tombstones, messageFiles }
+	}
+
 	async function snapshot(projectId: string): Promise<ArchiveSnapshot> {
 		const repository = await (await options.repositories()).repository(projectId)
 		const branch = await archiveBranch(projectId)
@@ -78,27 +122,16 @@ export function createArchiveReader(options: ArchiveReaderOptions): ArchiveReade
 				const ref = `refs/remotes/origin/${branch}`
 				const commit = await isSymbolicRef(session, clone, ref) ? undefined : await resolveCommit(session, clone, ref)
 				if (commit === undefined) return { ...EMPTY, branch }
-				const listing = await readArchiveListing(session, clone, { commit, workspacePath: repository.workspacePath })
-				if (listing.tree === null) return { ...EMPTY, branch, commit }
+				const tree = await archiveTreeOf(session, clone, { commit, workspacePath: repository.workspacePath })
+				if (tree === null) return { ...EMPTY, branch, commit }
 				const cached = cache.get(projectId)
-				if (cached?.tree === listing.tree) return { branch, commit, threads: cached.threads, tombstones: cached.tombstones, files: listing.files }
-				const wanted = [...listing.files].filter(([path]) => /^[^/]+\/thread\.json$/u.test(path) || /^[^/]+\/tombstones\/[^/]+\.json$/u.test(path))
-				const blobs = await readBlobs(session, clone, wanted.map(([, oid]) => oid))
-				const threads = new Map<string, ArchivedThread>()
-				const tombstones = new Map<string, ArchivedTombstone[]>()
-				for (const [path, oid] of wanted) {
-					const bytes = blobs.get(oid)
-					const checked = bytes ? validateArchiveFile(`${ARCHIVE_DIRECTORY}/${path}`, bytes) : undefined
-					if (!checked?.ok) {
-						log.warn(`specdesk: the review archive file ${path} on ${branch} of project ${projectId} is not valid and is ignored: ${checked && !checked.ok ? checked.diagnostics.slice(0, 3).map(item => `${item.path} ${item.message}`).join('; ') : 'unreadable'}`)
-						continue
-					}
-					if (checked.file.kind === 'thread') threads.set(checked.file.thread.id, checked.file.thread)
-					else if (checked.file.kind === 'tombstone') tombstones.set(checked.file.tombstone.thread, [...(tombstones.get(checked.file.tombstone.thread) ?? []), checked.file.tombstone])
-				}
-				for (const list of tombstones.values()) list.sort((a, b) => a.id.localeCompare(b.id))
-				cache.set(projectId, { tree: listing.tree, threads, tombstones })
-				return { branch, commit, threads, tombstones, files: listing.files }
+				if (cached?.tree === tree) return { branch, commit, ...cached.parsed }
+				options.onList?.(projectId, tree)
+				const files = await listArchiveTree(session, clone, tree)
+				const wanted = [...files].filter(([path]) => { const kind = classifyArchivePath(`${ARCHIVE_DIRECTORY}/${path}`)?.kind; return kind === 'thread' || kind === 'tombstone' })
+				const parsed = parse(projectId, branch, files, await readBlobs(session, clone, wanted.map(([, oid]) => oid)))
+				cache.set(projectId, { tree, parsed })
+				return { branch, commit, ...parsed }
 			}, await gitOptions()))
 		}
 		catch (error) {
@@ -112,21 +145,17 @@ export function createArchiveReader(options: ArchiveReaderOptions): ArchiveReade
 	}
 
 	async function messages(projectId: string, current: ArchiveSnapshot, threadId: string): Promise<readonly ArchivedMessage[]> {
-		const thread = current.threads.get(threadId)
-		if (!thread || current.commit === null) return []
-		const wanted: { position: number; oid: string }[] = []
-		for (let position = 0; position < thread.messageCount; position++) {
-			const oid = current.files.get(messageFilePath(threadId, position).slice(ARCHIVE_DIRECTORY.length + 1))
-			if (oid) wanted.push({ position, oid })
-		}
+		const listed = current.messageFiles.get(threadId)
+		if (!listed || current.commit === null) return []
+		const wanted = [...listed].sort((a, b) => a[0] - b[0])
 		const clone = projectDataLayout(options.dataDirectory, projectId).clone
-		const blobs = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, session => readBlobs(session, clone, wanted.map(item => item.oid)), await gitOptions()))
+		const blobs = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, session => readBlobs(session, clone, wanted.map(([, oid]) => oid)), await gitOptions()))
 		const found: ArchivedMessage[] = []
-		for (const item of wanted) {
-			const bytes = blobs.get(item.oid)
-			const checked = bytes ? validateArchiveFile(messageFilePath(threadId, item.position), bytes) : undefined
+		for (const [position, oid] of wanted) {
+			const bytes = blobs.get(oid)
+			const checked = bytes ? validateArchiveFile(messageFilePath(threadId, position), bytes) : undefined
 			if (checked?.ok && checked.file.kind === 'message') found.push(checked.file.message)
-			else log.warn(`specdesk: the review archive message ${threadId}/${item.position} of project ${projectId} is not valid and is ignored.`)
+			else log.warn(`specdesk: the review archive message ${threadId}/${position} of project ${projectId} is not valid and is ignored.`)
 		}
 		return found
 	}

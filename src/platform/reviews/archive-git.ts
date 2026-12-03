@@ -145,15 +145,19 @@ export async function archiveCommitViolations(session: GitSession, cwd: string, 
 }
 
 /**
- * 讀歸檔分支上的歸檔（P1-11，27 §4 第 8 點）：`<Workspace>/reviews` 的 tree ID 和底下全部的檔案（相對於 `reviews/` 的路徑 → blob ID）。
- * 沒有歸檔的資料夾時 `tree` 是 null。tree ID 可以當作快取的 key。
+ * 歸檔分支上 `<Workspace>/reviews` 的 tree ID（P1-11，27 §4 第 8 點）；沒有這個資料夾（或不是資料夾）時是 null。只跑一個 `ls-tree`，讀取時拿它
+ * 當作快取的 key，歸檔分支沒變就不用再列一次。
  */
-export async function readArchiveListing(session: GitSession, cwd: string, input: Readonly<{ commit: string; workspacePath: string }>): Promise<Readonly<{ tree: string | null; files: ReadonlyMap<string, string> }>> {
-	const located = await session.run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${input.commit}:${input.workspacePath}/${ARCHIVE_DIRECTORY}`], { cwd })
-	const tree = located.ok ? located.stdout.trim() : ''
-	if (tree === '') return { tree: null, files: new Map() }
-	const type = check('read the archive folder', await session.run(['cat-file', '-t', tree], { cwd })).trim()
-	if (type !== 'tree') return { tree: null, files: new Map() }
+export async function archiveTreeOf(session: GitSession, cwd: string, input: Readonly<{ commit: string; workspacePath: string }>): Promise<string | null> {
+	const path = `${input.workspacePath}/${ARCHIVE_DIRECTORY}`
+	const listed = check('find the archive folder', await session.run(['ls-tree', '-z', '--full-tree', input.commit, '--', path], { cwd }))
+	const entry = listed.split('\0').find(item => item.endsWith(`\t${path}`))
+	const [, type, oid] = (entry?.split('\t')[0] ?? '').split(' ')
+	return type === 'tree' && oid ? oid : null
+}
+
+/** `reviews` 的 tree 底下全部的一般檔案：相對於 `reviews/` 的路徑 → blob ID。 */
+export async function listArchiveTree(session: GitSession, cwd: string, tree: string): Promise<ReadonlyMap<string, string>> {
 	const files = new Map<string, string>()
 	const listed = check('list the archive', await session.run(['ls-tree', '-r', '-z', tree], { cwd }))
 	for (const entry of listed.split('\0')) {
@@ -162,5 +166,5 @@ export async function readArchiveListing(session: GitSession, cwd: string, input
 		const [mode, kind, oid] = entry.slice(0, tab).split(' ')
 		if ((mode === '100644' || mode === '100755') && kind === 'blob' && oid) files.set(entry.slice(tab + 1), oid)
 	}
-	return { tree, files }
+	return files
 }

@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 
 import { withGitSession } from '../src/platform/git/isolated-git'
-import { archiveBytes, messageFile, threadFile, tombstoneFile, validateArchiveFile, type ArchivedMessage, type ArchivedThread } from '../src/platform/reviews/archive-format'
+import { ARCHIVE_THREAD_MAX_MESSAGES, archiveBytes, messageFile, threadFile, tombstoneFile, validateArchiveFile, type ArchivedMessage, type ArchivedThread } from '../src/platform/reviews/archive-format'
 import { archiveCommitViolations, createArchiveCommit, writeArchiveBlobs } from '../src/platform/reviews/archive-git'
 import { REVIEW_ARCHIVE_COMMIT_MAX_BYTES, REVIEW_MESSAGE_MAX_LENGTH } from '../src/platform/reviews/threads'
 import { nextArchiveRun, packArchiveCommits } from '../src/server/projects/review-archive'
@@ -68,11 +68,29 @@ describe('review archive files (P1-11)', () => {
 		for (const group of groups) expect(group.reduce((sum, item) => sum + item.size, 0)).toBeLessThanOrEqual(100)
 	})
 
-	it('runs once a day at the off-peak hour (D99)', () => {
-		const at = (h: number, m = 0) => new Date(2026, 11, 7, h, m).getTime()
-		expect(nextArchiveRun(at(1), 3)).toBe(at(3))
-		expect(nextArchiveRun(at(3), 3)).toBe(new Date(2026, 11, 8, 3).getTime())
-		expect(nextArchiveRun(at(10, 30), 3)).toBe(new Date(2026, 11, 8, 3).getTime())
+	it('runs once a day at the off-peak hour in UTC, whatever the server time zone (D99)', () => {
+		// 伺服器在 UTC 以外的時區時結果一樣（CI 和容器是 UTC，換成別的時區才驗得出來）。
+		const zone = process.env.TZ
+		process.env.TZ = 'Asia/Taipei'
+		onTestFinished(() => { if (zone === undefined) delete process.env.TZ
+		else process.env.TZ = zone })
+		const at = (day: number, h: number, m = 0) => Date.UTC(2026, 11, day, h, m)
+		expect(nextArchiveRun(at(7, 1), 3)).toBe(at(7, 3))
+		expect(nextArchiveRun(at(7, 3), 3)).toBe(at(8, 3))
+		expect(nextArchiveRun(at(7, 10, 30), 3)).toBe(at(8, 3))
+		expect(nextArchiveRun(at(31, 23, 59), 0)).toBe(Date.UTC(2027, 0, 1, 0))
+	})
+
+	it('bounds the message count of an archived thread and the message positions (availability)', () => {
+		const file = threadFile(thread({ messageCount: ARCHIVE_THREAD_MAX_MESSAGES }))
+		expect(validateArchiveFile(file.path, file.bytes).ok).toBe(true)
+		const over = threadFile(thread({ messageCount: ARCHIVE_THREAD_MAX_MESSAGES + 1 }))
+		expect(validateArchiveFile(over.path, over.bytes).ok).toBe(false)
+		const huge = threadFile(thread({ messageCount: Number.MAX_SAFE_INTEGER }))
+		expect(validateArchiveFile(huge.path, huge.bytes).ok).toBe(false)
+		expect(validateArchiveFile(`reviews/${THREAD}/messages/${ARCHIVE_THREAD_MAX_MESSAGES}.json`, messageFile(message({ position: ARCHIVE_THREAD_MAX_MESSAGES })).bytes).ok).toBe(false)
+		const mark = tombstoneFile({ format: 1, id: TOMBSTONE, thread: THREAD, target: { message: ARCHIVE_THREAD_MAX_MESSAGES }, author: AUTHOR, createdAt: AT })
+		expect(validateArchiveFile(mark.path, mark.bytes).ok).toBe(false)
 	})
 })
 

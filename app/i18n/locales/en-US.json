@@ -264,6 +264,7 @@
       "outside_archive": "The archive would add a file outside the review archive folder, so nothing was archived.",
       "existing_differs": "The archive branch already has a different file for this thread, so it was not archived automatically.",
       "too_large": "A file of this thread is larger than the archive limit, so it was not archived automatically.",
+      "thread_not_archived": "The thread of this deletion mark is not on the archive branch yet, so the mark waits for it.",
       "stopped": "The project is being archived or the server is shutting down, so the review archive did not run."
     },
     "reference": {
