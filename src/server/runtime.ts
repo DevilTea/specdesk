@@ -15,6 +15,7 @@ import { createBranchMergeService, type BranchMergeService } from './projects/br
 import { deleteProjectBranchMergeRows, type BranchMergeStore } from '../platform/change-sets/branch-merges'
 import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tokens'
 import { createApprovalService, workspaceApprovalRules, type ApprovalService } from './projects/approvals'
+import { createAssetService, type AssetService } from './projects/assets'
 import { createChangeSetService, type ChangeSetService } from './projects/change-sets'
 import { createProjectGitLock } from './projects/git-lock'
 import type { ProjectContextExtension } from './projects/context'
@@ -72,6 +73,8 @@ export type ServerRuntime = Readonly<{
 	merges: MergeService
 	/** 分支合併和建立長期分支（P0-14，`projects/branch-merges.ts`）：伺服器在實例守衛完成後呼叫 `recoverOnStartup`。 */
 	branchMerges: BranchMergeService
+	/** Asset（P1-07，`projects/assets.ts`）：變更集裡的上傳、替換、軟刪除和讀取。 */
+	assets: AssetService
 }>
 
 export type ServerRuntimeOptions = Readonly<{
@@ -326,6 +329,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		approvals,
 		merges,
 		branchMerges,
+		// Asset（P1-07）：寫入都經過變更集服務；單檔大小上限是平台設定（D249），每次寫入讀一次。
+		assets: createAssetService({ changeSets: () => changeSets, maxBytes: () => getPlatformConfig().policy.assetMaxBytes }),
 	})
 	return current
 }

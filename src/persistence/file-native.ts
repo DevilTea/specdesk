@@ -8,6 +8,7 @@ import type { MutableResourceRepository } from '../application/ports/resources'
 import { generateUuidV7, isUuidV7 } from '../domain/uuid-v7'
 import { isFullUuid, isJsonObject, isJsonValue, isRecord, type Diagnostic, type JsonObject } from '../domain/validation'
 import { validateWorkspaceManifest, type WorkspaceManifest } from '../domain/workspace/schema'
+import { ASSET_DIRECTORY, ASSET_RESOURCE_KIND, AssetStore, classifyAssetPath, isAssetContentPath } from './assets'
 import { PersistenceError } from './errors'
 import { DEFAULT_WORKSPACE_DIRECTORY, resolveWorkspacePath, WORKSPACE_LAYOUT, type VersionedResourceIdentity, type WorkspaceLayout } from './paths'
 import {
@@ -151,7 +152,9 @@ export type BatchResult =
 	| Readonly<{ ok: true; results: readonly Readonly<{ kind: string; id: string; revision: ResourceRevision }>[] }>
 	| Readonly<{ ok: false; conflicts: readonly Readonly<{ index: number; id: string; conflict: RevisionConflict }>[] }>
 
-type FileChange = Readonly<{ path: string; bytes?: Uint8Array }>
+/** 一個 Workspace 檔案的變更：新的位元組，或 `bytes` 省略時刪除。 */
+export type WorkspaceFileChange = Readonly<{ path: string; bytes?: Uint8Array }>
+type FileChange = WorkspaceFileChange
 type JournalEntry = Readonly<{ path: string; existed: boolean }>
 type TransactionJournal = Readonly<{ changes: readonly JournalEntry[] }>
 
@@ -193,6 +196,8 @@ export class FileNativePersistence {
 	readonly layout: WorkspaceLayout
 	readonly schemaPolicy: WorkspaceSchemaPolicy
 	readonly workspace: WorkspaceFileRepository
+	/** Asset（20 §8）：`assets/<id>/` 是固定版面的一部分，不必登記（`assets.ts`）。 */
+	readonly assets: AssetStore
 	private readonly collections = new Map<string, ResourceCollection>()
 	private readonly fault?: PersistenceFaultHook
 	private readonly lockWaitMilliseconds: number
@@ -216,6 +221,7 @@ export class FileNativePersistence {
 		this.lockWaitMilliseconds = options.lockWaitMilliseconds ?? MAX_LOCK_WAIT_MS
 		this.generateId = options.generateId ?? generateUuidV7
 		this.workspace = new WorkspaceFileRepository(this)
+		this.assets = new AssetStore(this)
 		const directories = new Set<string>()
 		for (const definition of options.collections ?? []) {
 			assertCollectionDefinition(definition, this.layout)
@@ -634,6 +640,14 @@ export class FileNativePersistence {
 		})
 	}
 
+	/**
+	 * 給引擎裡的其他資源儲存（Asset，`assets.ts`）提交一次寫入：呼叫端持有獨占鎖，已經檢查過 CAS；透過交易日誌原子地套用
+	 * （20 §7），再通知提交監聽。路徑都要對得到資源。
+	 */
+	async commitFileChangesUnlocked(changes: readonly WorkspaceFileChange[], operation: TransactionOperation): Promise<void> {
+		await commitCanonicalWrite(this, changes, () => this.applyFileTransaction(changes, operation))
+	}
+
 	async hitFault(point: PersistenceFaultPoint, details: Readonly<{ path?: string; index?: number; operation?: TransactionOperation }>): Promise<void> {
 		await this.fault?.(point, details)
 	}
@@ -647,10 +661,15 @@ export class FileNativePersistence {
 		})
 	}
 
-	/** 一個 Workspace 相對路徑對應的資源：單檔資源，或登記過的集合裡的 `<id>.json`。 */
+	/**
+	 * 一個 Workspace 相對路徑對應的資源：單檔資源、Asset 的兩個檔案（`assets/<id>/asset.json`、`assets/<id>/content`），或登記過的
+	 * 集合裡的 `<id>.json`。
+	 */
 	classifyResourcePath(path: string): VersionedResourceIdentity | undefined {
 		const singleton = this.layout.classifySingletonPath(path)
 		if (singleton) return singleton
+		const asset = classifyAssetPath(path)
+		if (asset) return asset
 		const slash = path.lastIndexOf('/')
 		if (slash < 0) return undefined
 		const directory = path.slice(0, slash)
@@ -1308,7 +1327,9 @@ function notifyCommitListeners(persistence: FileNativePersistence, changes: read
 	const committed: CommittedResourceChange[] = []
 	try {
 		const seen = new Set<string>()
-		for (const change of changes) {
+		// Asset 的 revision 是 `asset.json` 的雜湊：同一個 Asset 的內容檔案排在後面，不拿它的位元組當 revision。
+		const ordered = [...changes].sort((left, right) => Number(isAssetContentPath(left.path)) - Number(isAssetContentPath(right.path)))
+		for (const change of ordered) {
 			const resource = persistence.classifyResourcePath(change.path)
 			if (!resource) continue
 			const identity = `${resource.kind}\0${resource.key}`
@@ -1334,8 +1355,10 @@ function compareCodeUnits(left: string, right: string): number {
 
 function assertCollectionDefinition(definition: ResourceCollectionDefinition, layout: WorkspaceLayout): void {
 	const singletonKinds = layout.singletonFiles.map(path => layout.classifySingletonPath(path)?.kind)
-	if (!COLLECTION_KIND_PATTERN.test(definition.kind) || singletonKinds.includes(definition.kind))
+	if (!COLLECTION_KIND_PATTERN.test(definition.kind) || singletonKinds.includes(definition.kind) || definition.kind === ASSET_RESOURCE_KIND)
 		throw new TypeError(`Resource collection kind ${definition.kind} is not a lowercase identifier free for collections.`)
+	if (definition.directory === ASSET_DIRECTORY || definition.directory.startsWith(`${ASSET_DIRECTORY}/`))
+		throw new TypeError(`Resource collection directory ${definition.directory} is inside the Asset directory ${ASSET_DIRECTORY}/.`)
 	const segments = definition.directory.split('/')
 	if (segments.length === 0 || segments.some(segment => !COLLECTION_SEGMENT_PATTERN.test(segment)))
 		throw new TypeError(`Resource collection directory ${definition.directory} must be lowercase relative path segments.`)
@@ -1368,6 +1391,11 @@ function prettyStableStringify(value: unknown, indent: string): string {
 		return `{\n${keys.map(key => `${inner}${JSON.stringify(key)}: ${prettyStableStringify(value[key], inner)}`).join(',\n')}\n${indent}}`
 	}
 	return JSON.stringify(value)
+}
+
+/** 資源檔案的 JSON（必須是合法的 UTF-8）；不合法時丟出 `persistence.invalid_json`，不猜測、不修補。 */
+export function parseResourceJsonBytes(bytes: Uint8Array, relativePath: string): unknown {
+	return parseJsonBytes(bytes, relativePath)
 }
 
 function parseJsonBytes(bytes: Uint8Array, relativePath: string): unknown {

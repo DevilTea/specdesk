@@ -67,6 +67,15 @@ describe('server route table', () => {
 		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
 	})
 
+	it('serves the Assets of a change set (P1-07)', async () => {
+		const hit = await nitroLikeApp(await routeTable())
+		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
+		const asset = '01936b3e-7d2a-7c4e-8f00-000000000002'
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/assets`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets.get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/assets/${asset}`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId].get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/assets/${asset}/content`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId]/content.get.ts')
+	})
+
 	it('serves one MCP endpoint per project, next to the project API (P0-17, 29 §1)', async () => {
 		const table = await routeTable()
 		expect(table.map(item => item.route)).toContain('/projects/:slug/mcp')

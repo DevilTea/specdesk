@@ -711,7 +711,9 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 				const remote = await resolveCommit(s, clone, ref)
 				if (remote === undefined || remote === await resolveCommit(s, clone, 'HEAD')) return
 				const context = options.registry().peek(projectId)
-				const reset = () => resetCheckoutKeep(s, clone, remote)
+				const workspacePath = (await (await options.repositories()).repository(projectId))?.workspacePath
+				if (workspacePath === undefined) return
+				const reset = () => resetCheckoutKeep(s, clone, remote, workspacePath)
 				const result = context ? await context.persistence.withLock(reset) : await reset()
 				if (!result.ok) log.warn(`specdesk: the checkout of project ${projectId} could not follow ${ref} (${result.failure}); it keeps its local changes: ${result.detail}`)
 			})

@@ -39,6 +39,7 @@ function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 			tokens: runtime.tokens,
 			changeSets: () => runtime.changeSets,
 			workspaceSettings: () => runtime.workspaceSettings,
+			assets: () => runtime.assets,
 		}
 		const created = createSpecdeskMcpHttpHandler(services)
 		handler = created

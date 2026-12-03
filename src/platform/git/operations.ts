@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 
 import { classifyGitFailure, errorTail, isLocalConfigurationFailure, type GitFailureClass, type GitResult, type GitSession } from './isolated-git'
 
@@ -216,10 +218,72 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 	return { ok: true, backupRefKind, warnings, cleanupDetails, workspace }
 }
 
-/** clone 到 `target`，checkout `branch`（23 §2 第 5 點）。本機的 repo 也走一般的傳輸（`--no-local`），不用 hard link。 */
-export async function cloneRepository(session: GitSession, input: Readonly<{ url: string; local: boolean; branch: string; target: string; timeoutMs?: number }>): Promise<Readonly<{ ok: true }> | GitFailure> {
-	const result = await session.run(['clone', '--quiet', '--no-local', ...uploadPackArgs(input), '--origin', 'origin', '--branch', input.branch, '--', input.url, input.target], input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
-	return result.ok ? { ok: true } : failureOf(result)
+/**
+ * 服務的 clone 裡，Git 對 Workspace 的檔案內容不做轉換（20 §8〔推得：D249、D59〕）：規格 repo 的 `.gitattributes`（`text`、`eol`、
+ * `filter`、`ident`、`working-tree-encoding`）不能改寫服務寫進 Git、或從 Git 取出的 Workspace 位元組，否則 Asset 記下的 digest 對不上
+ * Git 裡的內容，JSON 資源的 revision 也會因為換行而變動。`$GIT_DIR/info/attributes` 的優先順序高於 repo 裡的 `.gitattributes`，而且
+ * 所有 worktree 共用（它在 common dir）。範圍只有 Workspace 資料夾：Workspace 以外的檔案照 repo 的設定（D70），也只關掉內容轉換，
+ * `merge`、`diff` 這類屬性照舊。這個檔案只有服務寫，內容整份由服務管理。Workspace 路徑在 G0 完成後不能改（`setup.ts`），G0 期間
+ * 改了路徑會重新 clone，所以一個 clone 只對應一個路徑。
+ *
+ * **限制**：clone 時先寫這個檔案再取出檔案（{@link cloneRepository}），所以新的 clone 從一開始就是原樣。這個版本之前建立的 clone，
+ * 之後每個 Git 入口會補上這個檔案，但已經照 repo 的 `.gitattributes` 轉換取出的檔案不會重新取出（owner 2026-12-03：還沒有實際的部署）；
+ * 規格 repo 的 `.gitattributes` 會轉換換行或編碼時，這樣的專案要重新建立（`deploy/README.md` 的「加入 Asset 之前建立的專案」）。
+ */
+export function verbatimAttributes(workspacePath: string): string {
+	return `# specdesk: the service writes and reads the Workspace byte for byte (20 §8).\n${attributePattern(workspacePath)} -text -eol -crlf -filter -ident -working-tree-encoding\n`
+}
+
+/**
+ * Workspace 資料夾底下所有檔案的 gitattributes pattern：`/<路徑>/**`（從 repo 根目錄算起；Workspace 一定是 repo 裡的一個資料夾，
+ * `normalizeWorkspacePath` 不接受 repo 根目錄）。路徑裡的 glob 字元（`\`、`*`、`?`、`[`、`]`）用反斜線跳脫；有空白、`"`、`#` 或
+ * 反斜線時整個 pattern 用 C 語言的引號寫（gitattributes 的規則：雙引號開頭的 pattern 照 C 的寫法解讀）。Workspace 路徑不會有控制字元。
+ */
+export function attributePattern(workspacePath: string): string {
+	const pattern = `/${workspacePath.replace(/[\\*?[\]]/gu, character => `\\${character}`)}/**`
+	if (!/[\s"#\\]/u.test(pattern)) return pattern
+	return `"${pattern.replace(/[\\"]/gu, character => `\\${character}`)}"`
+}
+
+/** 把 `<gitCommonDir>/info/attributes` 寫成 {@link verbatimAttributes}；已經是這個內容時不動。只寫這個檔案，不碰任何 worktree。 */
+export async function writeVerbatimAttributes(gitCommonDir: string, workspacePath: string): Promise<void> {
+	const path = join(gitCommonDir, 'info', 'attributes')
+	const wanted = verbatimAttributes(workspacePath)
+	if (await readFile(path, 'utf8').catch(() => undefined) === wanted) return
+	await mkdir(join(gitCommonDir, 'info'), { recursive: true })
+	const temporary = `${path}.specdesk-${randomBytes(6).toString('hex')}.tmp`
+	await writeFile(temporary, wanted)
+	await rename(temporary, path)
+}
+
+/**
+ * 不啟動 git 找出 common dir（每個 Git 入口都要確認，省下一次程序）：clone 的 `.git` 是資料夾；`git worktree add` 建立的 worktree 的
+ * `.git` 是 `gitdir: <clone>/.git/worktrees/<名稱>` 一行，那個資料夾的 `commondir` 指回 common dir。看不懂時回傳 undefined，由呼叫端問 git。
+ */
+export async function commonDirectoryOf(cwd: string): Promise<string | undefined> {
+	const dotGit = join(cwd, '.git')
+	try {
+		if (statSync(dotGit).isDirectory()) return dotGit
+		const pointer = /^gitdir: (.+)$/mu.exec(await readFile(dotGit, 'utf8'))?.[1]?.trim()
+		if (!pointer) return undefined
+		const gitDir = resolve(cwd, pointer)
+		return resolve(gitDir, (await readFile(join(gitDir, 'commondir'), 'utf8')).trim())
+	}
+	catch {
+		return undefined
+	}
+}
+
+/**
+ * clone 到 `target`，checkout `branch`（23 §2 第 5 點）。本機的 repo 也走一般的傳輸（`--no-local`），不用 hard link。先不 checkout，
+ * 寫好 {@link writeVerbatimAttributes} 再取出檔案，連第一次 checkout 都不經過 repo 的 `.gitattributes` 轉換。
+ */
+export async function cloneRepository(session: GitSession, input: Readonly<{ url: string; local: boolean; branch: string; target: string; workspacePath: string; timeoutMs?: number }>): Promise<Readonly<{ ok: true }> | GitFailure> {
+	const result = await session.run(['clone', '--quiet', '--no-local', '--no-checkout', ...uploadPackArgs(input), '--origin', 'origin', '--branch', input.branch, '--', input.url, input.target], input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
+	if (!result.ok) return failureOf(result)
+	await writeVerbatimAttributes(join(input.target, '.git'), input.workspacePath)
+	const checkout = await session.run(['-c', 'core.autocrlf=false', 'reset', '--quiet', '--hard', 'HEAD'], { cwd: input.target })
+	return checkout.ok ? { ok: true } : failureOf(checkout)
 }
 
 /**

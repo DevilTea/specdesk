@@ -1,8 +1,8 @@
 import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { isLocalConfigurationFailure, withoutRemoteLines, type GitResult, type GitSession } from './isolated-git'
-import { failureOf, type GitFailure, type RemoteTarget } from './operations'
+import { commonDirectoryOf, failureOf, writeVerbatimAttributes, type GitFailure, type RemoteTarget } from './operations'
 
 /**
  * 變更集用到的 git 操作（23 §3–§4；D21、D87、D133、D176、D184，P0-11），都在隔離的 git session 裡執行
@@ -59,9 +59,28 @@ export const WRITE_CONFIG: readonly string[] = Object.freeze([
 	'-c', 'core.packedRefsTimeout=10000',
 	'-c', `user.name=${SERVICE_COMMIT_IDENTITY.name}`,
 	'-c', `user.email=${SERVICE_COMMIT_IDENTITY.email}`,
-	// 專案 repo 的 `.gitattributes` 不能讓 git 去跑沒有設定的 filter，也不改換行。
+	// 不改換行。專案 repo 的 `.gitattributes` 的內容轉換（`text`、`eol`、`filter` 等）由 clone 的 `info/attributes` 關掉
+	// （`operations.ts` 的 `verbatimAttributes`：clone 時寫好，加 worktree、重設、取出和 commit 之前都補寫，{@link ensureVerbatimAttributes}，20 §8）。
 	'-c', 'core.autocrlf=false',
 ])
+
+/**
+ * 確認 clone 的 `info/attributes` 關掉 Workspace 的內容轉換（`operations.ts` 的 `verbatimAttributes`，20 §8）：只補寫這個檔案，冪等，
+ * 不碰任何 worktree 的檔案（這個版本之前建立的 clone 的限制見那裡）。找 common dir 或寫檔案失敗時丟出 {@link ChangeSetGitError}，
+ * 本機的擁有者或權限問題照樣分類成 `localConfiguration`（25 §2〔推得：D215〕）。
+ */
+export async function ensureVerbatimAttributes(session: GitSession, cwd: string, workspacePath: string): Promise<void> {
+	const common = await commonDirectoryOf(cwd) ?? resolve(cwd, check('find the repository', await session.run(['rev-parse', '--git-common-dir'], { cwd })).trim())
+	try {
+		await writeVerbatimAttributes(common, workspacePath)
+	}
+	catch (error) {
+		// 權限問題寫成 git 自己的說法，照同一條規則分類成 localConfiguration（`isLocalConfigurationFailure`）。
+		const code = (error as NodeJS.ErrnoException | undefined)?.code
+		const detail = code === 'EACCES' || code === 'EPERM' ? `unable to access '${join(common, 'info', 'attributes')}': Permission denied` : error instanceof Error ? error.message : String(error)
+		throw new ChangeSetGitError('write the verbatim Workspace attributes', { ok: false, failure: 'other', detail })
+	}
+}
 
 /** 失敗時丟出的錯誤：帶失敗的分類和已經遮掉機密的 git 輸出（只給 log）。 */
 export class ChangeSetGitError extends Error {
@@ -141,7 +160,8 @@ export async function listRefs(session: GitSession, cwd: string, prefix: string)
  * 在 clone 裡加一個 worktree，detached HEAD 指在 `commit`（23 §3 第 2 點：每個變更集在服務的 clone 裡有一個
  * worktree）。先清掉指向已經不存在的目錄的 worktree 紀錄。
  */
-export async function addWorktree(session: GitSession, clone: string, path: string, commit: string): Promise<void> {
+export async function addWorktree(session: GitSession, clone: string, path: string, commit: string, workspacePath: string): Promise<void> {
+	await ensureVerbatimAttributes(session, clone, workspacePath)
 	await session.run([...WRITE_CONFIG, 'worktree', 'prune'], { cwd: clone })
 	check('add a worktree', await session.run([...WRITE_CONFIG, 'worktree', 'add', '--quiet', '--detach', '--force', '--', path, commit], { cwd: clone }))
 }
@@ -176,6 +196,8 @@ export async function dirtyPaths(session: GitSession, worktree: string, workspac
  * 呼叫端再用條件更新移動變更集的 ref。
  */
 export async function commitWorkspace(session: GitSession, worktree: string, workspacePath: string, message: string): Promise<string | undefined> {
+	// clone 可能是這個版本之前建立的：確認位元組原樣進 Git（20 §8）。
+	await ensureVerbatimAttributes(session, worktree, workspacePath)
 	const added = await session.run([...WRITE_CONFIG, 'add', '--all', '--force', '--', workspacePath], { cwd: worktree })
 	if (!added.ok) {
 		// Workspace 資料夾整個不存在（例如還沒建立）：只把已經追蹤的檔案標成刪除。
@@ -193,7 +215,8 @@ export async function commitWorkspace(session: GitSession, worktree: string, wor
  * worktree 換到 `commit`（`reset --hard`）：同步、改目標、還原之後，或交易日誌復原之前同步就中斷時。只動 Workspace
  * 以外的檔案和 Workspace 裡追蹤的檔案；沒有追蹤的檔案由儲存引擎的復原清掉（暫存檔）。
  */
-export async function resetWorktree(session: GitSession, worktree: string, commit: string): Promise<void> {
+export async function resetWorktree(session: GitSession, worktree: string, commit: string, workspacePath: string): Promise<void> {
+	await ensureVerbatimAttributes(session, worktree, workspacePath)
 	check('reset the worktree', await session.run([...WRITE_CONFIG, 'reset', '--quiet', '--hard', commit], { cwd: worktree }))
 }
 
@@ -210,7 +233,8 @@ export async function changedPaths(session: GitSession, cwd: string, from: strin
  * worktree 裡的一個檔案換成 `commit` 的版本（`commit` 沒有那個檔案就刪掉）：採用目標分支的版本解衝突（23 §4 第 2 點）。
  * 呼叫端持有儲存引擎的鎖。
  */
-export async function takeFileFrom(session: GitSession, worktree: string, commit: string, path: string): Promise<void> {
+export async function takeFileFrom(session: GitSession, worktree: string, commit: string, path: string, workspacePath: string): Promise<void> {
+	await ensureVerbatimAttributes(session, worktree, workspacePath)
 	const listed = check('list a file', await session.run(['ls-tree', '--full-tree', '--name-only', commit, '--', path], { cwd: worktree }))
 	if (listed.split('\n').includes(path)) check('take the target version', await session.run([...WRITE_CONFIG, 'checkout', '--quiet', commit, '--', path], { cwd: worktree }))
 	else check('take the target deletion', await session.run([...WRITE_CONFIG, 'rm', '-q', '-f', '--ignore-unmatch', '--', path], { cwd: worktree }))
@@ -257,6 +281,7 @@ export async function readCommittedFile(session: GitSession, cwd: string, commit
  */
 export async function commitDirectoryOnto(session: GitSession, cwd: string, input: Readonly<{ base: string; directory: string; workspacePath: string; message: string }>): Promise<string> {
 	const indexFile = join(session.directory, `salvage-${Date.now()}-${Math.random().toString(16).slice(2)}.index`)
+	await ensureVerbatimAttributes(session, cwd, input.workspacePath)
 	check('read the base tree', await session.run(['read-tree', input.base], { cwd, indexFile }))
 	check('stage the kept Workspace', await session.run([...WRITE_CONFIG, '--work-tree', input.directory, 'add', '--all', '--force', '--', input.workspacePath], { cwd, indexFile }))
 	const tree = check('write the tree', await session.run(['write-tree'], { cwd, indexFile })).trim()
@@ -350,6 +375,7 @@ export async function isSymbolicRef(session: GitSession, cwd: string, ref: strin
  * 資料夾裡沒有追蹤的檔案刪掉。呼叫端持有儲存引擎的鎖。
  */
 export async function discardWorktreeChanges(session: GitSession, worktree: string, workspacePath: string): Promise<void> {
+	await ensureVerbatimAttributes(session, worktree, workspacePath)
 	check('reset the worktree', await session.run([...WRITE_CONFIG, 'reset', '--quiet', '--hard', 'HEAD'], { cwd: worktree }))
 	check('clean the Workspace', await session.run([...WRITE_CONFIG, 'clean', '-q', '-f', '-d', '-x', '--', workspacePath], { cwd: worktree }))
 }
