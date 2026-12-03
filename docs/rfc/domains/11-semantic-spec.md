@@ -230,7 +230,7 @@
   - 例外：權限類的「狀態 × 操作」表可以寫成決策表，這時決策表是權威，不用 Lifecycle 的自我迴圈表達；順序仍然以 Lifecycle 為準（§8）〔共識：D262〕。
 - **Gherkin 和測試路徑**：從模型的路徑衍生〔共識：D231〕。
   - 衍生的 Scenario 不儲存，匯出和檢視時計算〔共識：D250〕。
-  - 覆蓋方式由 specdesk 選定，預設是「每個公開事件 × 它在 member 層造成的每個轉換」一個案例，用 merifold 0.2.0 的 `generateTestPlan(def, { coverage: { kind: 'effects' } })`，每個不同的事件效果一個最短案例（D234）。試作的變更集模型用 merifold 預設的全部可達邊是 160 個案例，用這個覆蓋是 52 個，加上 `compact` 是 40 個〔共識：D250〕。
+  - 覆蓋方式由 specdesk 選定，預設是「每個公開事件 × 它在 member 層造成的每個轉換」一個案例，用 merifold 0.2.0 的 `generateTestPlan(def, { coverage: { kind: 'effects' } })`，每個不同的事件效果一個最短案例（D234）。試作的變更集模型用 merifold 的全部可達邊覆蓋加上 `compact` 是 160 個案例（0.2.0 不加 `compact` 是 188 個），用這個覆蓋是 52 個，加上 `compact` 是 40 個〔共識：D250〕。（數字依 P1-23 在 merifold 0.2.0 上實測更正，2026-12-04）
   - 步驟的寫法〔共識：D250〕：一條路徑 e1…en 對應一個案例，目標是最後一個轉換。Given 是 e1…e(n-1) 走到的狀態的敘述，When 是 en 的 title，Then 是 en 改變的那些狀態的敘述。
   - 識別〔共識：D250〕：衍生的 Scenario 沒有內部 ID，不帶 `@spec:id:`；改帶 `@spec:lifecycle:<Lifecycle ID>` 和 `@spec:path:<事件序列>`，路徑相同就是同一個案例。衍生的 Scenario 匯出到另一個檔案，手寫 Scenario 的檔案維持 spec-tool 的兩種 tag（§2）。
   - 計算量〔共識：D250〕：衍生的案例數量有上限，超過時截斷並附上診斷；數值在實作時決定。
@@ -250,7 +250,7 @@
   - 成功時回傳新的 Config 和 `changes`（每一處被改寫的 key 和值，附上路徑）；specdesk 依 `changes` 在同一個交易裡更新外殼的 key、所有錨點、決策表的條件和 `eventPath`。
   - 失敗時（例如名稱衝突、超過檢查預算）回傳診斷，沒有任何部分被套用，specdesk 整批拒絕。
   - 直接修改模型、不透過改名操作時，等於刪掉舊名稱、新增新名稱，引用照 §7.3「名稱被刪掉時」處理。
-  - 改名之後的 Impact 和行為差異：先對舊的 Config 套用同樣的改名，再和新的比較（`compareBehavior(define(改名後的舊 Config), 新的)`）；試作的 C2（改一個狀態名稱）這樣比較的結果是「相同」，160 個案例都沒變。
+  - 改名之後的 Impact 和行為差異：先對舊的 Config 套用同樣的改名，再和新的比較（`compareBehavior(define(改名後的舊 Config), 新的)`）；試作的 C2（改一個狀態名稱）這樣比較的結果是「相同」，全部可達邊覆蓋加上 `compact` 的 160 個案例都沒變。
 
 ## 8. 決策表〔共識：D250〕
 
