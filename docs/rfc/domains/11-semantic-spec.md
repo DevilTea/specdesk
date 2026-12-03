@@ -39,6 +39,9 @@
   - 關係至少要有一個目標：Story 的 `motivates`、Scenario 的 `demonstrates`、Contract 的 `constrains`；Clause 的 `constrains` 有寫就不能是空的。
   - Scenario 的 title 和每一步的文字都只能一行。
   - 步驟的關鍵字只存 `given`、`when`、`then`；And、But 是匯出時的呈現。
+- **內嵌節點的 ID 和刪除**：
+  - Rule 和 Clause 的 ID 也由工具配發，呼叫端不能指定〔推得：D134、D165〕；換 Feature、Rule 和 Clause 互轉都不改 ID（spec-tool 的規則，見 [spec-tool 調查](../research/spec-tool.md)）〔推得：D165〕。
+  - 刪除 Rule 或 Clause 是軟刪除：帶刪除標記留在檔案裡，可以用同一個 ID 復原；指向它的關係照 D110 的「已軟刪除」只產生警告；讀取、匯出和交接預設排除已刪除的節點〔共識：D252〕。
 - **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
 - **Contract 的使用時機**〔共識：D141〕：HTTP 介面一律寫在 OpenAPI（見 [16](16-api-contract.md)）；Contract 只用在 OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件。Clause 寫 schema 表達不了的行為約束，HTTP 相關的用 `governedBy` 指向 operation。
 - **Gherkin 限制**：步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。

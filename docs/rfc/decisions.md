@@ -283,6 +283,8 @@
 | D248 | 錨定在狀態上的 invariant Rule，在那個狀態出現在衍生路徑上時，算由衍生路徑示範（修訂 D242）（2026-12-03） | [11](domains/11-semantic-spec.md)、[21](cross-cutting/21-relations.md) |
 | D249 | Asset 的檔案需要 0 位核准（N = 0）；只改 Asset 的變更集仍然要「merge 變更集」權限；引用 Asset 的節點照常需要核准；單一檔案的大小上限是平台設定；第一版不用 Git LFS（2026-12-03） | [20](cross-cutting/20-storage-identity.md)、[22](cross-cutting/22-access-approval.md) |
 | D250 | 第 1 階段計畫和 PR #66 裡其餘的草案照建議確認：11 §2、§6、§7、§8，18 §2.1，20 §2、§3，21 §2、§5，24 §1。包括：關係的目標種類不對和重複的關係在寫入時拒絕（D110 的「不擋寫入」只適用目標不存在和已軟刪除）；刪掉還被引用的 Lifecycle 名稱照 D110（寫入成功、merge 被擋）；批次寫入用 `tmp:` 暫時代號；Gherkin 的 tag 是 `@spec:id:`，衍生的 Scenario 用 `@spec:lifecycle:`、`@spec:path:`。數量不固定的主體在重寫 specdesk 自己的規格時決定；認證失效和封存時的正式交付在第 6 階段決定（2026-12-03） | [11](domains/11-semantic-spec.md)、[18](domains/18-handoff.md)、[20](cross-cutting/20-storage-identity.md)、[21](cross-cutting/21-relations.md)、[24](cross-cutting/24-mcp-skills.md)、[29](cross-cutting/29-platform-accounts.md)、[plan/phase-1](../plan/phase-1.md) |
+| D251 | 人也可以在 Workbench 上傳、替換、軟刪除 Asset（2026-12-03）：比照 Design System 套件，是「規格內容只由 Agent 透過 MCP 撰寫」（D9）的例外；HTTP 寫入的權限和 MCP 相同（D154），大小上限和類型檢查也相同（D249） | [20](cross-cutting/20-storage-identity.md)、[22](cross-cutting/22-access-approval.md)、[24](cross-cutting/24-mcp-skills.md) |
+| D252 | 內嵌的 Rule 和 Clause 也軟刪除（2026-12-03）：從 Feature 或 Contract 刪掉時帶刪除標記留在檔案裡，可以用同一個 ID 復原；指向它的關係照 D110 的「已軟刪除」只產生警告，錨定在它上面的 Review 留言仍然看得到（D58、D247）；讀取、匯出和交接預設排除已刪除的節點 | [11](domains/11-semantic-spec.md)、[20](cross-cutting/20-storage-identity.md) |
 
 ## 既有、可以重用的決策
 
