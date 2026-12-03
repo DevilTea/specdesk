@@ -62,7 +62,7 @@
 | P1-06 | **Gherkin 的最小匯出**（必做 3）：API 依 Feature 或 Contract 匯出手寫 Scenario、`@spec:id:` 和 `@spec:demonstrates:` 兩種 tag、選關鍵字語言；加上 `@cucumber/gherkin` devDependency 做解析測試 | D59、D66、11 §2 | 匯出結果能被 `@cucumber/gherkin` 解析；tag 的寫法和 spec-tool 相同；關鍵字語言可以切換 | P1-01 |
 | P1-07 | **Asset**：上傳、替換、軟刪除；有任何一個內容分類的撰寫權限就能寫；列出沒有引用的 Asset；替換後引用方算受影響；Asset 的檔案需要 0 位核准；單檔大小上限是平台設定，不用 Git LFS | D31、D115、D154、D249、20 §8 | 只有 `topic.write` 的 token 也能上傳；替換後同一個 ID 的內容更新；沒有引用的 Asset 出現在清單裡；只改 Asset 的變更集 0 位核准就能 merge（仍然要「merge 變更集」權限）；引用 Asset 的節點照常需要核准；超過大小上限的上傳被拒 | 第 0 階段 |
 | P1-08 | **範例資料**：具名 JSON 資料集、軟刪除、Scenario 引用（結構性引用）；分類 `fixture`；schema 驗證留到第 4 階段 | D91、D114、19 §4 | Scenario 引用已軟刪除的範例資料時出現警告；範例資料不屬於任何 Partition | P1-04 |
-| P1-09 | **主題**：標題、想法簡述、user story 草稿、參考資料（Asset）；進行中、已封存；語意節點用 `derivedFrom` 指向主題（加上 `derivedFrom` 欄位，關聯見 21 §3；Impact 比對節點的 digest 時排除它，只改 `derivedFrom` 不算修改，D271）；分類 `topic` | D63、D64、D65、D143、D144、D271、10 §2–§4、21 §3、§5 | 只含主題的變更集預設不需要核准就能 merge；主題不算受影響（D147） | P1-04、P1-07 |
+| P1-09 | **主題**：標題、想法簡述、user story 草稿、參考資料（`links` 欄位放 https 連結，截圖和手繪稿用 Asset，10 §2）；進行中、已封存；語意節點用 `derivedFrom` 指向主題（加上 `derivedFrom` 欄位，關聯見 21 §3；Impact 比對節點的 digest 時排除它，只改 `derivedFrom` 不算修改，D271）；分類 `topic` | D63、D64、D65、D143、D144、D271、10 §2–§4、21 §3、§5 | 只含主題的變更集預設不需要核准就能 merge；主題不算受影響（D147） | P1-04、P1-07 |
 | P1-10 | **Review 留言串**：四種狀態、錨點（`node`、`topicId`、`changeSetId`、`resourceId`）、每則訊息記錄看到的版本、阻擋性、定案權限的判斷、發起人 resolve 自己的留言串；合併前限制的「阻擋性留言串」一列改成實際檢查 | D32、D73、D77、D122、D125、D126、D153、D155、D167、27 §2–§3 | Agent 只能標成 `ready`；人開的阻擋性留言串在 `open`、`ready` 時都擋 merge；長期分支內容上的留言串不擋 merge | P1-01、P1-09 |
 | P1-11 | **歸檔和 Decision**：resolve 時記錄 Decision；等待時間內可以修改或撤回；系統歸檔變更集定期 merge 到歸檔分支，只新增歸檔路徑下的檔案，trailer `Specdesk-Kind: archive`；讀取時合併資料庫和歸檔分支；單則訊息和每次歸檔的大小上限（數值在實作時決定，D74） | D73–D76、D99、D128、27 §4 | 違反任一條件的歸檔退回一般流程；同一批超過上限時拆成多個 commit；歸檔後只能用新的紀錄標記刪除 | P1-10 |
 | P1-12 | **mention 和收件匣**：mention 成員或職責、收件匣和未讀數量 | D150、27 §5 | mention 職責時，擁有它的每個成員都收到；已讀後未讀數量減少 | P1-10 |
@@ -159,3 +159,8 @@ owner 在 2026-12-03 決定：
 | 要不要比較 specdesk 和結構化 Markdown | dogfood 期間跑一次兩組的小規模對照試驗，結果決定發佈前要不要做完整的三組研究（D268） |
 | 規格撰寫只用 MCP（D9） | 第一版維持；所有寫入經過服務是必要條件，只用 MCP 是範圍選擇；透過 HTTP 開放批次寫入 dogfood 之後評估（D269） |
 | 資源模型和第 1 階段計畫 | 暫時維持資源模型，dogfood 期間收集統計後重新評估；工作項目的處理見「架構審查的影響」（D270） |
+| 只改節點的 `derivedFrom` 算不算影響 | 不算，和只改 `notes`、只改順序一樣；檔案改了，變更集照分類需要核准（D271） |
+| `{{ref}}` 在哪裡換成顯示文字 | 只在讀取單一節點和 Workbench；大綱和搜尋回傳原始的 statement（D272） |
+| `{{ref}}` 的跳脫和打錯的標記 | 緊接在 `{{ref:` 前面的反斜線照奇偶判斷跳脫；大小寫不同、有空白、全形符號、零寬字元的近似標記在寫入時拒絕（D273） |
+| 兩份 Lifecycle 有同名事件時的 guard | 寫那個事件名稱的 `guards[].event` 在寫入時拒絕，作者改名或拆開 Rule；guard 格式不變（D274） |
+| 影響確認串的「上游又被修改」 | 和 Impact 用同一個判斷，只改順序或 `derivedFrom` 不重開（D275） |
