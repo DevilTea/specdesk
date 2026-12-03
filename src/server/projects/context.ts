@@ -1,4 +1,5 @@
 import { FileNativePersistence, type FileNativePersistenceOptions, type RecoveryReport } from '../../persistence/file-native'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../../product/workspace-collections'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../../product/workspace-schema'
 import { projectDataLayout, type ProjectDataLayout } from './layout'
 import type { ProjectRuntimeRecord } from './lookup'
@@ -55,8 +56,8 @@ export type ProjectContextOptions = Readonly<{
 	/** `SPECDESK_HOME`。 */
 	dataDirectory: string
 	/**
-	 * 儲存引擎的額外選項；只給測試（例如 `fault`、`lockWaitMilliseconds`）。`collections` 讓測試登記第二種 Workspace 資源：
-	 * 第 0 階段的產品只有 manifest 一個資源，測試需要兩個彼此不衝突的資源時用它（見 tests/support/test-resource.ts）。
+	 * 儲存引擎的額外選項；只給測試（例如 `fault`、`lockWaitMilliseconds`）。`collections` 讓測試在產品的集合
+	 * （`PRODUCT_RESOURCE_COLLECTIONS`）之外再登記測試用的 Workspace 資源（見 tests/support/test-resource.ts）。
 	 */
 	engine?: Partial<Pick<FileNativePersistenceOptions, 'fault' | 'lockWaitMilliseconds' | 'collections'>>
 }>
@@ -78,6 +79,8 @@ export async function openProjectContext(record: ProjectRuntimeRecord, options: 
 		dataDirectory: layout.root,
 		schemaPolicy: PRODUCT_WORKSPACE_SCHEMA_POLICY,
 		...options.engine,
+		// 產品的集合一律登記；測試的集合加在後面。
+		collections: [...PRODUCT_RESOURCE_COLLECTIONS, ...options.engine?.collections ?? []],
 	})
 	const persistence = engineFor(record.mainWorktree.root)
 	// 程序啟動後先依交易日誌復原，才做任何讀寫或 Git 操作（D115、23 §5.5、PR #7 的說明）。

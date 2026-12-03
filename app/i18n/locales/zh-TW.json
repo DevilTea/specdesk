@@ -445,6 +445,20 @@
       "push_rejected": "Git 主機拒絕建立這條分支。請讓服務的金鑰或 token 能 push 新的分支。",
       "push_failed": "在 Git 主機上建立分支失敗了。請再試一次。",
       "name_conflict": "已經有同名的分支或它底下的分支，Git 不能兩者同時存在，請換一個名稱。"
+    },
+    "semantic": {
+      "invalid_node": "語意 Spec 節點的內容不正確。",
+      "invalid_value": "有欄位的值不正確。",
+      "required": "有必填欄位沒有填或是空的。",
+      "unknown_field": "節點帶了不支援的欄位。",
+      "invalid_id": "內部 ID 不正確。",
+      "duplicate_node_id": "同一個節點裡有兩個內嵌節點用了相同的 ID。",
+      "unknown_node_id": "內嵌節點的 ID 不屬於這個節點。",
+      "id_assigned_by_caller": "新的內嵌節點的 ID 由 specdesk 配發，請不要指定。",
+      "duplicate_relation": "同一個關係重複指向同一個目標。",
+      "relation_target_kind": "關係指向了不允許的節點種類。",
+      "step_order": "情境的步驟順序要先是前提（可以省略），再是至少一個動作，最後是至少一個結果。",
+      "embedded_node_omitted": "列表裡少了一個內嵌節點；要刪除請明確標記刪除，不能直接省略。"
     }
   },
   "diagnosticFallback": {
@@ -473,7 +487,8 @@
     "approval": "無法記下這份核准。",
     "merge": "無法 merge 這個變更集。",
     "branch_merge": "無法執行分支合併。",
-    "branch": "無法建立長期分支。"
+    "branch": "無法建立長期分支。",
+    "semantic": "語意 Spec 的內容有問題。"
   },
   "projects": {
     "title": "專案",

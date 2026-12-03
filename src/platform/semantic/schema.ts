@@ -1,0 +1,315 @@
+import { isUuidV7 } from '../../domain/uuid-v7'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+
+/**
+ * 語意節點的內容格式和寫入時的檢查（P1-01；11 §2–§4，D59、D66、D69、D84、D153、D165、D250）。
+ *
+ * 六種節點沿用 spec-tool 的模型（D165，11 §2、research/spec-tool.md）。Story、Feature、Contract、Scenario 各自是一個檔案
+ * （`semantic/<集合>/<id>.json`，20 §2）；Rule 內嵌在 Feature、Clause 內嵌在 Contract，各自帶內部 ID（D57），所以之後 Impact、
+ * Review 錨點和交接的 pin 可以以節點為單位（D247）。檔案是內部格式（D54），欄位名稱是實作的細節：
+ *
+ * | 種類 | 欄位 | 依據 |
+ * | --- | --- | --- |
+ * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
+ * | Feature | `title`、`summary`；`rules[]`（可以是空的） | 11 §2、spec-tool |
+ * | Rule | `id`、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`） | 11 §2、D84 |
+ * | Contract | `title`、`summary`；`constrains`（Feature，至少一個）；`clauses[]` | 11 §2、spec-tool |
+ * | Clause | `id`、`statement`；`constrains`（Feature 或 Rule；有寫就是完整取代 Contract 的範圍，至少一個） | 11 §2、spec-tool |
+ * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Clause、Feature、Contract，至少一個） | 11 §2、D66、spec-tool |
+ *
+ * - 每種節點都可以帶 `notes`（不屬於規格，D69）。語意節點沒有狀態欄位（11 §4、D153）。
+ * - 刪除 Rule、Clause 是軟刪除（D252，11 §2「內嵌節點的 ID 和刪除」）：節點帶 `deleted: true` 留在檔案裡，保留 ID 和內容，
+ *   可以用同一個 ID 復原；它仍然存在，所以指向它的關係照 D110 的「已軟刪除」處理（不擋寫入，種類照樣檢查）。
+ * - 文字欄位必填、去掉空白後不能是空的（spec-tool）。Scenario 的 title 和步驟文字只能有一行（11 §2「每一步一行」；spec-tool
+ *   的 `Scenario:` 行）。
+ * - 步驟關鍵字只有 `given`、`when`、`then`（D66）：spec-tool 的 And、But 讀進來時就換成前一步的種類，儲存的也只有這三種；
+ *   要寫成 And 是匯出（P1-06）的呈現。
+ * - 驗證是嚴格的：不認得的欄位不通過。之後的工作項目加上的欄位（`anchors`、`decisionTable`、`eventPath`、範例資料的引用、
+ *   `derivedFrom`）在各自的工作項目加進這裡。
+ *
+ * **寫入時就拒絕**（11 §2、D250：資源本身看得出來、和其他資源無關的錯誤）：上面的格式錯誤、步驟順序不是
+ * `Given* → When+ → Then+`、同一個關係重複同一個目標，以及關係的目標存在但種類不在允許範圍內（{@link checkRelationKinds}）。
+ * 目標不存在、已軟刪除只產生診斷，不擋寫入（D110），這裡不檢查；同一個 ID 出現在兩個檔案也是 validate 的檢查（20 §7）。
+ */
+
+/** 以檔案儲存的四種語意節點，也是它們在儲存引擎裡的集合種類。 */
+export const SEMANTIC_RESOURCE_KINDS = Object.freeze(['story', 'feature', 'contract', 'scenario'] as const)
+export type SemanticResourceKind = typeof SEMANTIC_RESOURCE_KINDS[number]
+
+/** 內嵌在 Feature、Contract 裡的節點種類。 */
+export type EmbeddedNodeKind = 'rule' | 'clause'
+export type SemanticNodeKind = SemanticResourceKind | EmbeddedNodeKind
+
+export function isSemanticResourceKind(value: unknown): value is SemanticResourceKind {
+	return typeof value === 'string' && (SEMANTIC_RESOURCE_KINDS as readonly string[]).includes(value)
+}
+
+export const STEP_KEYWORDS = Object.freeze(['given', 'when', 'then'] as const)
+export type StepKeyword = typeof STEP_KEYWORDS[number]
+
+export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
+
+export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string }>
+export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; notes?: string; deleted?: true }>
+export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string }>
+export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; notes?: string; deleted?: true }>
+export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string }>
+export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; notes?: string }>
+
+export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; contract: ContractData; scenario: ScenarioData }>
+
+/** 三種關係（11 §2、21 §3）。 */
+export type SemanticRelation = 'motivates' | 'demonstrates' | 'constrains'
+
+/**
+ * 每個關係欄位允許的目標種類（11 §2、21 §3，沿用 spec-tool）：`motivates` Story → Feature；`demonstrates` Scenario → Rule、
+ * Clause、Feature、Contract；`constrains` Contract → Feature，Clause → Feature 或 Rule（research/spec-tool.md）。
+ */
+export const RELATION_TARGET_KINDS: Readonly<Record<'story.motivates' | 'scenario.demonstrates' | 'contract.constrains' | 'clause.constrains', readonly SemanticNodeKind[]>> = Object.freeze({
+	'story.motivates': Object.freeze(['feature'] as const),
+	'scenario.demonstrates': Object.freeze(['rule', 'clause', 'feature', 'contract'] as const),
+	'contract.constrains': Object.freeze(['feature'] as const),
+	'clause.constrains': Object.freeze(['feature', 'rule'] as const),
+})
+
+/** 一個節點內容裡的一組關係目標：JSON pointer、關係、允許的目標種類和目標 ID。 */
+export type RelationField = Readonly<{ path: string; relation: SemanticRelation; allowed: readonly SemanticNodeKind[]; targets: readonly string[] }>
+
+/** 內容檢查不通過：寫入時拒絕（11 §2、D250），`diagnostics` 列出每一個問題。 */
+export class SemanticValidationError extends Error {
+	readonly code = 'semantic.invalid_node'
+	readonly diagnostics: readonly Diagnostic[]
+
+	constructor(message: string, diagnostics: readonly Diagnostic[]) {
+		super(message)
+		this.name = 'SemanticValidationError'
+		this.diagnostics = diagnostics
+	}
+}
+
+class Issues {
+	readonly list: Diagnostic[] = []
+
+	add(code: string, path: string, message: string): void {
+		this.list.push({ code, path, message })
+	}
+}
+
+/**
+ * 檢查一份節點內容本身（不讀其他資源）：格式、步驟順序、重複的關係、內嵌節點的 ID。`id` 是這個資源的 ID，內嵌節點不能和它
+ * 相同。回傳的診斷是空的就通過。
+ */
+export function validateSemanticData(kind: SemanticResourceKind, id: string, data: unknown): readonly Diagnostic[] {
+	const issues = new Issues()
+	if (!isRecord(data)) {
+		issues.add('semantic.invalid_value', '', 'A semantic node is a JSON object.')
+		return issues.list
+	}
+	switch (kind) {
+		case 'story':
+			fields(issues, data, '', ['title', 'actor', 'goal', 'value', 'motivates', 'notes'])
+			for (const field of ['title', 'actor', 'goal', 'value']) text(issues, data, '', field)
+			targets(issues, data, '', 'motivates', true)
+			break
+		case 'feature':
+			fields(issues, data, '', ['title', 'summary', 'rules', 'notes'])
+			text(issues, data, '', 'title')
+			text(issues, data, '', 'summary')
+			embedded(issues, data, id, 'rules', (item, path) => {
+				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'notes', 'deleted'])
+				text(issues, item, path, 'statement')
+				if (Object.hasOwn(item, 'uiNotNeeded') && item.uiNotNeeded !== true)
+					issues.add('semantic.invalid_value', jsonPointer(path, 'uiNotNeeded'), 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
+				notes(issues, item, path)
+			})
+			break
+		case 'contract':
+			fields(issues, data, '', ['title', 'summary', 'constrains', 'clauses', 'notes'])
+			text(issues, data, '', 'title')
+			text(issues, data, '', 'summary')
+			targets(issues, data, '', 'constrains', true)
+			embedded(issues, data, id, 'clauses', (item, path) => {
+				fields(issues, item, path, ['id', 'statement', 'constrains', 'notes', 'deleted'])
+				text(issues, item, path, 'statement')
+				targets(issues, item, path, 'constrains', false)
+				notes(issues, item, path)
+			})
+			break
+		case 'scenario':
+			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'notes'])
+			text(issues, data, '', 'title', true)
+			steps(issues, data)
+			targets(issues, data, '', 'demonstrates', true)
+			break
+	}
+	notes(issues, data, '')
+	return issues.list
+}
+
+/** 一份（已經通過 {@link validateSemanticData} 的）節點內容裡的所有關係目標。 */
+export function relationFields(kind: SemanticResourceKind, data: JsonObject): readonly RelationField[] {
+	const list = (value: unknown): readonly string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+	switch (kind) {
+		case 'story':
+			return [{ path: '/motivates', relation: 'motivates', allowed: RELATION_TARGET_KINDS['story.motivates'], targets: list(data.motivates) }]
+		case 'scenario':
+			return [{ path: '/demonstrates', relation: 'demonstrates', allowed: RELATION_TARGET_KINDS['scenario.demonstrates'], targets: list(data.demonstrates) }]
+		case 'contract': {
+			const result: RelationField[] = [{ path: '/constrains', relation: 'constrains', allowed: RELATION_TARGET_KINDS['contract.constrains'], targets: list(data.constrains) }]
+			for (const [index, clause] of (Array.isArray(data.clauses) ? data.clauses : []).entries()) {
+				if (isRecord(clause) && Object.hasOwn(clause, 'constrains'))
+					result.push({ path: `/clauses/${index}/constrains`, relation: 'constrains', allowed: RELATION_TARGET_KINDS['clause.constrains'], targets: list(clause.constrains) })
+			}
+			return result
+		}
+		case 'feature':
+			return []
+	}
+}
+
+/** 一份節點內容裡內嵌節點的 ID 和種類（Feature 的 Rule、Contract 的 Clause）。 */
+export function embeddedNodes(kind: SemanticResourceKind, data: JsonObject): readonly Readonly<{ id: string; kind: EmbeddedNodeKind; deleted: boolean }>[] {
+	const field = EMBEDDED_FIELDS[kind]
+	if (!field || !Array.isArray(data[field])) return []
+	const nodeKind: EmbeddedNodeKind = kind === 'feature' ? 'rule' : 'clause'
+	return (data[field] as unknown[]).flatMap(item => isRecord(item) && typeof item.id === 'string' ? [{ id: item.id, kind: nodeKind, deleted: item.deleted === true }] : [])
+}
+
+/** 內嵌節點所在的欄位：Feature 的 `rules`、Contract 的 `clauses`。 */
+export const EMBEDDED_FIELDS: Readonly<Partial<Record<SemanticResourceKind, 'rules' | 'clauses'>>> = Object.freeze({ feature: 'rules', contract: 'clauses' })
+
+/** 找出一個 ID 是哪一種節點或資源；不存在時是 `undefined`（D110：不擋寫入）。 */
+export type NodeKindResolver = (id: string) => Promise<string | undefined>
+
+/**
+ * 關係的目標存在、但種類不在允許範圍內時寫入拒絕（11 §2、D250）。目標不存在不在這裡處理（D110）；已軟刪除的目標仍然存在，
+ * 照樣檢查種類。`resolve` 回傳的種類可以是語意節點以外的資源（例如其他集合），一樣不允許。
+ */
+export async function checkRelationKinds(kind: SemanticResourceKind, data: JsonObject, resolve: NodeKindResolver): Promise<readonly Diagnostic[]> {
+	const issues = new Issues()
+	for (const field of relationFields(kind, data)) {
+		for (const [index, target] of field.targets.entries()) {
+			const targetKind = await resolve(target)
+			if (targetKind !== undefined && !(field.allowed as readonly string[]).includes(targetKind))
+				issues.add('semantic.relation_target_kind', jsonPointer(field.path, index), `${field.relation} from a ${kind === 'contract' && field.path !== '/constrains' ? 'clause' : kind} cannot target a ${targetKind} (${target}); it targets ${field.allowed.join(', ')} (11 §2).`)
+		}
+	}
+	return issues.list
+}
+
+/** 步驟順序是否為 `Given* → When+ → Then+`（11 §2，spec-tool）。 */
+export function isValidStepOrder(keywords: readonly StepKeyword[]): boolean {
+	let phase = 0
+	let whens = 0
+	let thens = 0
+	for (const keyword of keywords) {
+		const next = STEP_KEYWORDS.indexOf(keyword)
+		if (next < phase) return false
+		phase = next
+		if (keyword === 'when') whens += 1
+		if (keyword === 'then') thens += 1
+	}
+	return whens > 0 && thens > 0
+}
+
+// ---- 內部的檢查 ----
+
+function fields(issues: Issues, value: Record<string, unknown>, path: string, allowed: readonly string[]): void {
+	for (const key of Object.keys(value)) {
+		if (!allowed.includes(key)) issues.add('semantic.unknown_field', jsonPointer(path, key), `${key} is not a field of this node.`)
+	}
+}
+
+function text(issues: Issues, value: Record<string, unknown>, path: string, field: string, singleLine = false): void {
+	const item = value[field]
+	const at = jsonPointer(path, field)
+	if (item === undefined) issues.add('semantic.required', at, `${field} is required.`)
+	else if (typeof item !== 'string') issues.add('semantic.invalid_value', at, `${field} is text.`)
+	else if (item.trim() === '') issues.add('semantic.required', at, `${field} cannot be empty.`)
+	else if (singleLine && /[\r\n]/u.test(item)) issues.add('semantic.invalid_value', at, `${field} is a single line.`)
+}
+
+function notes(issues: Issues, value: Record<string, unknown>, path: string): void {
+	if (Object.hasOwn(value, 'notes') && typeof value.notes !== 'string')
+		issues.add('semantic.invalid_value', jsonPointer(path, 'notes'), 'notes is text.')
+}
+
+/** 關係目標：UUIDv7 的陣列（D57、D134），同一個目標不能重複（D250）；`required` 時至少一個，選填的有寫也至少一個（spec-tool）。 */
+function targets(issues: Issues, value: Record<string, unknown>, path: string, field: string, required: boolean): void {
+	const item = value[field]
+	const at = jsonPointer(path, field)
+	if (item === undefined) {
+		if (required) issues.add('semantic.required', at, `${field} is required.`)
+		return
+	}
+	if (!Array.isArray(item)) {
+		issues.add('semantic.invalid_value', at, `${field} is a list of internal IDs.`)
+		return
+	}
+	if (item.length === 0) issues.add('semantic.required', at, `${field} needs at least one target${required ? '' : '; leave it out instead'}.`)
+	const seen = new Set<string>()
+	for (const [index, target] of item.entries()) {
+		if (!isUuidV7(target)) issues.add('semantic.invalid_id', jsonPointer(at, index), 'A relation target is a lowercase UUIDv7 internal ID (D57).')
+		else if (seen.has(target)) issues.add('semantic.duplicate_relation', jsonPointer(at, index), `${field} names ${target} more than once (D250).`)
+		else seen.add(target)
+	}
+}
+
+/** 內嵌節點的陣列：每一個都是 object、ID 是 UUIDv7，在檔案裡不重複，也不等於檔案本身的 ID。 */
+function embedded(issues: Issues, value: Record<string, unknown>, ownerId: string, field: string, check: (item: Record<string, unknown>, path: string) => void): void {
+	const list = value[field]
+	const at = jsonPointer('', field)
+	if (list === undefined) {
+		issues.add('semantic.required', at, `${field} is required (it may be empty).`)
+		return
+	}
+	if (!Array.isArray(list)) {
+		issues.add('semantic.invalid_value', at, `${field} is a list.`)
+		return
+	}
+	const seen = new Set<string>([ownerId])
+	for (const [index, item] of list.entries()) {
+		const path = jsonPointer(at, index)
+		if (!isRecord(item)) {
+			issues.add('semantic.invalid_value', path, 'An embedded node is an object.')
+			continue
+		}
+		if (!isUuidV7(item.id)) issues.add('semantic.invalid_id', jsonPointer(path, 'id'), 'An embedded node has a lowercase UUIDv7 internal ID (D57).')
+		else if (seen.has(item.id)) issues.add('semantic.duplicate_node_id', jsonPointer(path, 'id'), `${item.id} is used more than once in this node.`)
+		else seen.add(item.id)
+		if (Object.hasOwn(item, 'deleted') && item.deleted !== true)
+			issues.add('semantic.invalid_value', jsonPointer(path, 'deleted'), 'deleted is stored only as true (D252); leave it out for a live node.')
+		check(item, path)
+	}
+}
+
+function steps(issues: Issues, value: Record<string, unknown>): void {
+	const list = value.steps
+	if (list === undefined) {
+		issues.add('semantic.required', '/steps', 'steps is required.')
+		return
+	}
+	if (!Array.isArray(list)) {
+		issues.add('semantic.invalid_value', '/steps', 'steps is a list.')
+		return
+	}
+	const keywords: StepKeyword[] = []
+	let wellFormed = true
+	for (const [index, step] of list.entries()) {
+		const path = jsonPointer('/steps', index)
+		if (!isRecord(step)) {
+			issues.add('semantic.invalid_value', path, 'A step is an object with keyword and text.')
+			wellFormed = false
+			continue
+		}
+		fields(issues, step, path, ['keyword', 'text'])
+		if (!(STEP_KEYWORDS as readonly unknown[]).includes(step.keyword)) {
+			issues.add('semantic.invalid_value', jsonPointer(path, 'keyword'), `keyword is one of ${STEP_KEYWORDS.join(', ')}, without a language (D66).`)
+			wellFormed = false
+		}
+		else keywords.push(step.keyword as StepKeyword)
+		text(issues, step, path, 'text', true)
+	}
+	if (wellFormed && !isValidStepOrder(keywords))
+		issues.add('semantic.step_order', '/steps', 'Steps go Given* → When+ → Then+: any givens first, then at least one when, then at least one then (11 §2).')
+}
