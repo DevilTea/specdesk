@@ -74,6 +74,12 @@ describe('server route table', () => {
 		expect(await hit('GET', `/api/projects/p/change-sets/${id}/assets`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets.get.ts')
 		expect(await hit('GET', `/api/projects/p/change-sets/${id}/assets/${asset}`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId].get.ts')
 		expect(await hit('GET', `/api/projects/p/change-sets/${id}/assets/${asset}/content`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId]/content.get.ts')
+		// Workbench 的寫入（D251）。
+		expect(await hit('POST', `/api/projects/p/change-sets/${id}/assets`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets.post.ts')
+		expect(await hit('PATCH', `/api/projects/p/change-sets/${id}/assets/${asset}`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId].patch.ts')
+		expect(await hit('DELETE', `/api/projects/p/change-sets/${id}/assets/${asset}`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId].delete.ts')
+		expect(await hit('PUT', `/api/projects/p/change-sets/${id}/assets/${asset}/content`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId]/content.put.ts')
+		expect(await hit('POST', `/api/projects/p/change-sets/${id}/assets/${asset}/restore`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/assets/[assetId]/restore.post.ts')
 	})
 
 	it('serves one MCP endpoint per project, next to the project API (P0-17, 29 §1)', async () => {

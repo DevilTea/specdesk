@@ -11,13 +11,15 @@ import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } f
 /**
  * Asset 的服務（P1-07；20 §8、24 §1；D31、D58、D115、D154、D230、D249）。
  *
- * **寫入**（上傳、替換、軟刪除、復原）都在變更集裡（D21），透過變更集服務的 `write`：權限照實際寫到的資源判斷，Asset 是「有任何一個
+ * **寫入**（上傳、替換、改名、軟刪除、復原）都在變更集裡（D21），MCP 和 Workbench 的 HTTP（D251）呼叫同一組函式，透過變更集服務的 `write`：權限照實際寫到的資源判斷，Asset 是「有任何一個
  * 內容分類的撰寫權限」（D154，`categories.ts`），專案狀態照內容寫入（`content.write`）。不是成員的人先得到 `project.not_found`，
  * 沒有撰寫權限的人得到 `auth.scope_denied`，之後才檢查輸入（輸入的檢查在寫入裡，所以順序和其他寫入一樣）。
  *
  * **大小上限**（D249）：單一檔案的上限是平台設定（`SPECDESK_ASSET_MAX_BYTES`），每次寫入讀一次。先從 base64 的長度算出位元組數，
  * 超過時不解碼就拒絕（`asset.too_large`）；嚴格的 base64 只有一種寫法，所以這就是實際的位元組數。內容一律當成不透明的位元組：不解壓縮、不轉檔，所以壓縮炸彈
  * 這類攻擊碰不到；上限是存進 Git 的大小。
+ * Workbench 的 HTTP 上傳（D251）帶原始位元組：路由讀 body 時就照 {@link AssetService.maxBytes} 停下（`assets-http.ts`），這裡照
+ * 長度再檢查一次。
  *
  * **宣告的類型**：`mediaType` 由呼叫端宣告；內容的簽章認得出來（常見的圖片、PDF、SVG）而和宣告不同時拒絕（`asset.media_type_mismatch`）。
  * 認不出的照宣告保存；下載時另外防護（`assets-http.ts`：只有點陣圖照宣告的類型顯示，其他一律當成附件、`nosniff`、CSP sandbox）。
@@ -97,8 +99,13 @@ export type AssetView = Readonly<{
 
 export type AssetWriteOutcome = Readonly<{ written: boolean; changeSet: ChangeSetView; asset: AssetView }>
 
-export type AssetUploadInput = Readonly<{ name?: unknown; mediaType?: unknown; contentBase64?: unknown }>
-export type AssetReplaceInput = Readonly<{ expectedRevision?: unknown; mediaType?: unknown; contentBase64?: unknown; name?: unknown }>
+/**
+ * 內容二選一：MCP 帶 `contentBase64`（JSON-RPC 裡只能放文字），Workbench 的 HTTP 上傳帶原始位元組 `content`（D251，
+ * `assets-http.ts`）。兩個都帶或都沒帶時拒絕。
+ */
+export type AssetContentInput = Readonly<{ mediaType?: unknown; contentBase64?: unknown; content?: Uint8Array }>
+export type AssetUploadInput = AssetContentInput & Readonly<{ name?: unknown }>
+export type AssetReplaceInput = AssetContentInput & Readonly<{ expectedRevision?: unknown; name?: unknown }>
 
 export type AssetService = Readonly<{
 	upload(idOrSlug: string, changeSetId: string, input: AssetUploadInput, actor: ProjectActor): Promise<AssetWriteOutcome>
@@ -111,6 +118,8 @@ export type AssetService = Readonly<{
 	list(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: Readonly<{ includeDeleted?: boolean; unreferenced?: boolean }>): Promise<readonly AssetView[]>
 	get(idOrSlug: string, changeSetId: string, assetId: string, actor: ProjectActor): Promise<AssetView>
 	content(idOrSlug: string, changeSetId: string, assetId: string, actor: ProjectActor): Promise<Readonly<{ asset: AssetView; content: Buffer }>>
+	/** 單一檔案目前的大小上限（位元組，D249）；HTTP 上傳在讀 body 之前用它擋下太大的內容。 */
+	maxBytes(): number
 }>
 
 export type AssetServiceOptions = Readonly<{
@@ -138,22 +147,33 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 		return raw as ResourceRevision
 	}
 
-	/** 內容和宣告的類型：大小上限先照 base64 的長度判斷，超過時不解碼（D249）。 */
-	function contentOf(input: Readonly<{ mediaType?: unknown; contentBase64?: unknown }>): Readonly<{ mediaType: string; content: Buffer }> {
+	/** 內容和宣告的類型：大小上限先照 base64 的長度判斷，超過時不解碼（D249）；原始位元組照長度判斷。 */
+	function contentOf(input: AssetContentInput): Readonly<{ mediaType: string; content: Buffer }> {
 		const mediaType = normalizeMediaType(input.mediaType)
 		if (mediaType === undefined) throw new AssetError('asset.invalid_media_type', 'mediaType is a type/subtype such as image/png, without parameters.')
-		if (typeof input.contentBase64 !== 'string') throw new AssetError('asset.invalid_base64', 'contentBase64 is the content in standard base64 (RFC 4648 §4, with padding, no whitespace).')
 		const max = options.maxBytes()
+		if (input.content !== undefined) {
+			if (input.contentBase64 !== undefined || !(input.content instanceof Uint8Array)) throw new AssetError('asset.invalid_input', 'Send the content once: as raw bytes over HTTP, or as contentBase64 over MCP.')
+			return { mediaType, content: checkedContent(mediaType, Buffer.from(input.content.buffer, input.content.byteOffset, input.content.byteLength), max) }
+		}
+		if (typeof input.contentBase64 !== 'string') throw new AssetError('asset.invalid_base64', 'contentBase64 is the content in standard base64 (RFC 4648 §4, with padding, no whitespace).')
 		const declared = base64DecodedLength(input.contentBase64)
 		if (declared === undefined) throw new AssetError('asset.invalid_base64', 'contentBase64 is not valid standard base64 (RFC 4648 §4, with padding, no whitespace).')
-		if (declared > max) throw new AssetError('asset.too_large', `The Asset is ${declared} bytes; this platform accepts at most ${max} bytes per Asset file (SPECDESK_ASSET_MAX_BYTES, D249).`)
+		if (declared > max) throw new AssetError('asset.too_large', tooLargeMessage(declared, max))
 		if (declared === 0) throw new AssetError('asset.empty', 'The Asset content is empty.')
 		const content = decodeStrictBase64(input.contentBase64)
 		// 嚴格的 base64 只有一種寫法，解出來的位元組數就是上面從長度算出來的數字，不必再比一次。
 		if (content === undefined) throw new AssetError('asset.invalid_base64', 'contentBase64 is not valid standard base64 (RFC 4648 §4, with padding, no whitespace).')
+		return { mediaType, content: checkedContent(mediaType, content, max) }
+	}
+
+	/** 解出來的位元組：大小上限、空的內容、簽章和宣告的類型不符（兩種寫法共用）。 */
+	function checkedContent(mediaType: string, content: Buffer, max: number): Buffer {
+		if (content.length > max) throw new AssetError('asset.too_large', tooLargeMessage(content.length, max))
+		if (content.length === 0) throw new AssetError('asset.empty', 'The Asset content is empty.')
 		const detected = detectSignatureMediaType(content)
 		if (detected !== undefined && detected !== mediaType) throw new AssetError('asset.media_type_mismatch', `The content is ${detected}, but mediaType says ${mediaType}.`)
-		return { mediaType, content }
+		return content
 	}
 
 	function nameOf(raw: unknown): string {
@@ -274,7 +294,12 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 		})
 	}
 
-	return Object.freeze({ upload, replace, rename, remove, restore, list, get, content })
+	return Object.freeze({ upload, replace, rename, remove, restore, list, get, content, maxBytes: () => options.maxBytes() })
+}
+
+/** 超過大小上限的說明（MCP 和 HTTP 共用）；`size` 不知道時（例如 chunked 的 body 讀到一半就超過）只說上限。 */
+export function tooLargeMessage(size: number | undefined, max: number): string {
+	return `${size === undefined ? 'The Asset is too large' : `The Asset is ${size} bytes`}; this platform accepts at most ${max} bytes per Asset file (SPECDESK_ASSET_MAX_BYTES, D249).`
 }
 
 /**

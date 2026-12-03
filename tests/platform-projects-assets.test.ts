@@ -315,6 +315,11 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.png', mediaType: 'image/png', contentBase64: b64(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')) }, h.admin))).toMatchObject({ code: 'asset.media_type_mismatch' })
 		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.png', mediaType: 'image/png', contentBase64: '' }, h.admin))).toMatchObject({ code: 'asset.empty' })
 		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.png', mediaType: 'image/png', contentBase64: 'AA AA' }, h.admin))).toMatchObject({ code: 'asset.invalid_base64' })
+		// 原始位元組（Workbench 的 HTTP 上傳，D251）：同樣的上限和簽章檢查；和 base64 只能二選一。
+		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'big.png', mediaType: 'image/png', content: big }, h.admin))).toMatchObject({ code: 'asset.too_large' })
+		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.pdf', mediaType: 'application/pdf', content: PNG }, h.admin))).toMatchObject({ code: 'asset.media_type_mismatch' })
+		expect(await refusal(h.assets.upload(h.projectId, opened.id, { name: 'x.png', mediaType: 'image/png', content: PNG, contentBase64: b64(PNG) }, h.admin))).toMatchObject({ code: 'asset.invalid_input' })
+		expect(h.assets.maxBytes()).toBe(1024)
 		// 被拒的寫入什麼都沒留下：只有剛好在上限內的那一次。
 		expect((await store.get(h.projectId, opened.id))!.writeSequence).toBe(1)
 		expect(await h.assets.list(h.projectId, opened.id, h.admin)).toHaveLength(1)

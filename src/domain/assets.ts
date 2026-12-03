@@ -88,11 +88,7 @@ export function detectSignatureMediaType(bytes: Uint8Array): string | undefined 
 	return undefined
 }
 
-/**
- * 下載時可以照宣告的類型直接在瀏覽器裡顯示的 media type：只有不會執行程式的點陣圖。其他類型（包括 SVG、HTML、PDF）一律當成附件
- * 下載，避免上傳的內容在 specdesk 的 origin 執行（content-type spoofing、stored XSS）。
- */
-export const INLINE_ASSET_MEDIA_TYPES: readonly string[] = Object.freeze(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+export { INLINE_ASSET_MEDIA_TYPES } from './asset-inline'
 
 /** `asset.json` 裡的中繼資料（引擎管理的 `id`、`deleted` 另外檢查）：讀檔和寫檔前都檢查形狀。 */
 export function validateAssetMetadata(input: unknown): ValidationResult<AssetMetadata> {
