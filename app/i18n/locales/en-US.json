@@ -508,6 +508,7 @@
       "alias_used_before_create": "An operation acts on a temporary alias before the operation that creates it.",
       "ambiguous_node": "This embedded node ID is in several nodes; say which one to act on.",
       "too_many_targets": "A relation names more targets than allowed.",
+      "too_many_events": "A Scenario's event path has more events than allowed.",
       "decision_table_too_large": "The decision table's conditions make more combinations than the limit; split the table or merge values.",
       "decision_table_missing_deny": "A deny-overrides decision table must say which output values count as deny.",
       "decision_table_duplicate_rule_id": "Two rules in the decision table share an ID.",
@@ -556,6 +557,13 @@
       "model_unverified": "The Lifecycle model is too deep or too large to check, so it cannot be saved. Make it smaller.",
       "check_incomplete": "The Lifecycle is too large to check within the limit, so the check did not finish."
     },
+    "event_path": {
+      "lifecycle_missing": "The Scenario's event path names a Lifecycle that does not exist.",
+      "lifecycle_deleted": "The Scenario's event path names a Lifecycle that has been deleted.",
+      "event_missing": "The Scenario's event path uses an event that is not a public event of the Lifecycle.",
+      "blocked": "The Scenario's event path cannot be walked on the Lifecycle: one of its events cannot happen at that point.",
+      "replay_incomplete": "The Lifecycle could not be checked within the limit, so the Scenario's event path was not replayed."
+    },
     "validation": {
       "unreadable_resource": "A Workspace file cannot be read; it was changed outside specdesk.",
       "duplicate_id": "The same internal ID is in two places. Remove one copy.",
@@ -601,6 +609,7 @@
     "gherkin": "The Gherkin export could not run.",
     "decision_table": "There is a problem with a decision table.",
     "lifecycle": "There is a problem with a Lifecycle.",
+    "event_path": "There is a problem with a Scenario's event path.",
     "validation": "Validation found a problem."
   },
   "projects": {

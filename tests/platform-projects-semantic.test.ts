@@ -417,6 +417,40 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] } })
 	})
 
+	// P1-21：Scenario 的 `eventPath` 在變更集裡用同一批的暫時代號引用 Lifecycle（24 §1）；讀取附上重放結果，改模型讓路徑走不通時
+	// validate 在那個 Scenario 上出現診斷（驗收），事件不存在照 D110 擋 merge，寫入的回應也帶診斷。
+	it('replays a Scenario\'s eventPath in a change set and reports a diagnostic once a model change breaks it (P1-21 acceptance; 11 §7.5, D110)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: 'eventPath' }, pm)
+		const door = (initial: string) => ({
+			subject: { title: '門', summary: '開和關' },
+			model: { kind: 'fsm', id: 'door', initial, states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
+		})
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'feature', data: { title: '門', summary: '門的規則', rules: [{ statement: '關著的門可以開', alias: 'tmp:r' }] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:r'], eventPath: { lifecycleId: 'tmp:door', events: ['open', 'close'] } } },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door('closed') },
+		] }, pm)
+		const scenarioId = written.aliases['tmp:s']!
+		const lifecycleId = written.aliases['tmp:door']!
+		expect(written.validation).toEqual([])
+		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ node: { data: { eventPath: { lifecycleId, events: ['open', 'close'] } } }, replay: { status: 'walked', checked: true, reached: ['closed'] } })
+
+		const lifecycleRevision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('opened') }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
+		const report = await h.semantic.validate(h.projectId, opened.id, pm)
+		expect(report.diagnostics.map(item => [item.level, item.code, item.file, item.path])).toEqual([['advisory', 'event_path.blocked', `semantic/scenarios/${scenarioId}.json`, '/eventPath/events/0']])
+		expect(report.mergeBlocked).toBe(false)
+		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ replay: { status: 'blocked', checked: false, blocked: { step: 0, event: 'open' } } })
+
+		// 不存在的事件：寫得進去，寫入的回應和 validate 都報 D110 的 error。
+		const scenarioRevision = (await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).resource.revision
+		const missing = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: scenarioId, data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [written.aliases['tmp:r']!], eventPath: { lifecycleId, events: ['close', 'slam'] } } }], expectedRevisions: { [scenarioId]: scenarioRevision } }, pm)
+		expect(missing.validation.map(item => [item.level, item.code, item.path])).toEqual([['error', 'event_path.event_missing', '/eventPath/events/1']])
+		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(true)
+	})
+
 	it('lists the unreadable files it skipped in the diagnostics of a successful read by ID (P1-03)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
