@@ -51,14 +51,14 @@
 | C3 | enforces Story relations and exposes graph queries, edge deltas and outgoing cleanup | `motivates` 的種類和數量檢查保留；edge 的查詢和差異換成反向索引 | 改寫 | D250、E | P1-03、P1-04 |
 | C4 | rejects duplicate or empty relations, wrong target kind and invalid request keys | 重複、空的關係、種類不對、不認得的欄位都在寫入時拒絕 | 保留 | 11 §2、D250 | P1-01（已有）、P1-03 |
 | C5 | serializes simultaneous local mutations with the same expected revision | 兩個寫入帶同一個 revision 改同一個資源：一個成功、一個 `revision_conflict` | 保留 | D134、R | P1-03 |
-| C6 | blocks semantic reads and writes for invalid persistence while allowing validation | 一個檔案壞掉不擋其他資源的讀寫；讀到壞掉的資源附診斷，validate 標出 | 改寫：方向相反（spec-tool 整個 workspace 停擺） | D110、R | P1-04 |
+| C6 | blocks semantic reads and writes for invalid persistence while allowing validation | 一個檔案壞掉不擋其他資源的讀寫；讀到壞掉的資源附診斷，validate 標出；Gherkin 匯出略過讀不懂的檔案、列在回應的 `diagnostics`（P1-06 已有） | 改寫：方向相反（spec-tool 整個 workspace 停擺） | D110、R | P1-04、P1-06（已有） |
 
 ### client-gate.unit.test.ts
 
 | # | 測試案例 | specdesk 的行為 | 處理 | 依據 | 落點 |
 | --- | --- | --- | --- | --- | --- |
-| G1 | rejects malformed request shapes, semantic text, UUIDs and revisions before mutation（29 個子案例） | 請求形狀、空白文字、不是 UUIDv7 的 ID、步驟順序、Scenario 的 title 和步驟只能一行：寫入時拒絕，什麼都沒寫。revision 格式和 `graph.*` 參數的子案例改成 MCP 工具的參數驗證。「一行」不含任何換行字元，包括 U+2028、U+2029（P1-06 補上，Feature、Contract 的 title 也只能一行，D253） | 保留（子案例逐一對照） | 11 §2、D250、D253、C | P1-01（已有）、P1-03 |
-| G2 | rejects wrong semantic relation kinds, duplicate targets, missing nodes and invalid ownership（46 個子案例） | 種類不對、重複、空的關係：寫入時拒絕（保留）。目標不存在（`missing … target`）：寫入成功、產生診斷（改寫）。操作的對象不存在（`missing feature update` 等）：資源不存在（保留）。`referenced_unit`（刪除被引用的 Feature、Rule，有 Clause 的 Contract）：刪除成功、引用方產生「已軟刪除」的警告（改寫）。`deleteWithChildren` 的子節點清單：沒有對應的操作（不搬） | 保留＋改寫＋不搬 | D110、D250、D | P1-01（已有）、P1-03、P1-04 |
+| G1 | rejects malformed request shapes, semantic text, UUIDs and revisions before mutation（28 個子案例） | 請求形狀、空白文字、不是 UUIDv7 的 ID、步驟順序、Scenario 的 title 和步驟只能一行：寫入時拒絕，什麼都沒寫。revision 格式和 `graph.*` 參數的子案例改成 MCP 工具的參數驗證。「一行」不含任何換行字元，包括 U+2028、U+2029（P1-06 補上，Feature、Contract 的 title 也只能一行，D253） | 保留（子案例逐一對照） | 11 §2、D250、D253、C | P1-01（已有）、P1-03 |
+| G2 | rejects wrong semantic relation kinds, duplicate targets, missing nodes and invalid ownership（47 個子案例） | 種類不對、重複、空的關係：寫入時拒絕（保留）。目標不存在（`missing … target`）：寫入成功、產生診斷（改寫）。操作的對象不存在（`missing feature update` 等）：資源不存在（保留）。`referenced_unit`（刪除被引用的 Feature、Rule，有 Clause 的 Contract）：刪除成功、引用方產生「已軟刪除」的警告（改寫）。`deleteWithChildren` 的子節點清單：沒有對應的操作（不搬） | 保留＋改寫＋不搬 | D110、D250、D | P1-01（已有）、P1-03、P1-04 |
 | G3 | returns empty change sets for idempotent updates, relations, reorder and same-owner reparent | 內容沒變的寫入不產生 commit、revision 不變（`written: false`）；同一個 Feature 裡搬移 Rule 不算修改 | 改寫：「沒有修改」以檔案位元組判斷，重新排序 Rule 會改變位元組 | R、20 §2 | P1-03 |
 
 ### rule.unit.test.ts
