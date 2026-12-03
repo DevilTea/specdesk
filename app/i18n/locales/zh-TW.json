@@ -508,6 +508,7 @@
       "alias_used_before_create": "有操作在建立暫時代號的操作之前就用了它。",
       "ambiguous_node": "這個內嵌節點 ID 出現在好幾個節點裡，請指定要操作哪一份。",
       "too_many_targets": "關係的目標超過上限。",
+      "too_many_events": "情境的事件序列超過上限。",
       "decision_table_too_large": "決策表條件的組合數超過上限，請拆開表格或合併值。",
       "decision_table_missing_deny": "deny-overrides 的決策表要指定哪些輸出值算拒絕。",
       "decision_table_duplicate_rule_id": "決策表裡有兩條規則用了相同的 ID。",
@@ -556,6 +557,13 @@
       "model_unverified": "Lifecycle 的模型太深或太大，沒辦法檢查，所以不能儲存。請把它縮小。",
       "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。"
     },
+    "event_path": {
+      "lifecycle_missing": "情境的事件序列引用的 Lifecycle 不存在。",
+      "lifecycle_deleted": "情境的事件序列引用的 Lifecycle 已經刪除。",
+      "event_missing": "情境的事件序列用了 Lifecycle 裡沒有的公開事件。",
+      "blocked": "情境的事件序列在 Lifecycle 上走不通：有一個事件在那個時候不能發生。",
+      "replay_incomplete": "Lifecycle 在上限內沒有完成檢查，所以沒有重放情境的事件序列。"
+    },
     "validation": {
       "unreadable_resource": "有 Workspace 檔案讀不懂，它是在 specdesk 之外改的。",
       "duplicate_id": "同一個內部 ID 出現在兩個地方，請拿掉其中一份。",
@@ -601,6 +609,7 @@
     "gherkin": "無法匯出 Gherkin。",
     "decision_table": "決策表有問題。",
     "lifecycle": "Lifecycle 有問題。",
+    "event_path": "情境的事件序列有問題。",
     "validation": "驗證發現問題。"
   },
   "projects": {
