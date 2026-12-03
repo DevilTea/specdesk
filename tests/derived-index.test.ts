@@ -20,6 +20,7 @@ import type { DecisionTable } from '../src/platform/semantic/decision-table'
 import type { LifecycleDomainResolver } from '../src/platform/semantic/decision-table-check'
 import { SEMANTIC_INDEX_CONTRIBUTORS } from '../src/platform/semantic/index-contributors'
 import { createSemanticNode, deleteSemanticNode, readSemanticNode, updateSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
+import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { commitAll, git } from './support/git'
@@ -190,7 +191,7 @@ describe('validate (21 §4, D110, D58, 20 §7, D255)', () => {
 			'semantic/README.md',
 			'semantic/features/notes.txt',
 			`semantic/features/${newId().toUpperCase()}.json`,
-			`semantic/lifecycles/${newId()}.json`,
+			`semantic/unknown/${newId()}.json`,
 			`semantic/stories/nested/${newId()}.json`,
 			'assets/readme.txt',
 			`assets/${asset.id}/thumbnail.png`,
@@ -291,6 +292,47 @@ describe('decision tables in validate (11 §8, D110, D241)', () => {
 		expect((await updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: current.revision, data: { ...current.data, rules } })).ok).toBe(true)
 		expect((await validate(engine)).map(item => [item.level, item.code])).toEqual([['warning', 'decision_table.lifecycle_missing']])
 		expect(await validate(engine, { ...PRODUCT_WORKSPACE_INDEX, context: { lifecycles: () => lifecycles(false) } })).toEqual([])
+	})
+})
+
+describe('decision tables against real Lifecycles (P1-17; 11 §8, D110, D256)', () => {
+	const door = () => ({
+		subject: { title: '門', summary: '開和關' },
+		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
+	})
+	const doorTable = (lifecycleId: string, state: string): DecisionTable => ({
+		conditions: [{ name: 'door', lifecycleId }],
+		outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+		hitPolicy: 'unique',
+		rules: [{ id: 'r1', when: { door: state }, then: { allowed: 'yes' } }, { id: 'r2', when: { door: 'opened' }, then: { allowed: 'no' } }],
+	} as DecisionTable)
+
+	it('resolves a Lifecycle in the Workspace: an existing state passes, a missing state blocks (also at merge), a deleted Lifecycle only warns', async () => {
+		const { engine, repo } = await setup()
+		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door() }] })
+		const lifecycleId = created.aliases['tmp:door']!
+		const index = await indexOf(engine)
+		expect(index.resolve(lifecycleId)).toEqual([expect.objectContaining({ kind: 'lifecycle', embedded: false, file: `semantic/lifecycles/${lifecycleId}.json` })])
+		const f = await createSemanticNode(engine, 'feature', feature([{ statement: '開著的門', decisionTable: doorTable(lifecycleId, 'closed') }]))
+		expect(blocksMerge(await validate(engine))).toEqual([])
+		expect(await validate(engine)).toEqual([])
+		const base = commit(repo, 'a table on the door')
+		// 不存在的狀態：目標不存在（D110），worktree 和 merge 都擋。
+		const current = (await readSemanticNode(engine, 'feature', f.id))!
+		const rules = current.data.rules.map(rule => ({ ...rule, decisionTable: doorTable(lifecycleId, 'ajar') }))
+		expect((await updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: current.revision, data: { ...current.data, rules } })).ok).toBe(true)
+		const file = `semantic/features/${f.id}.json`
+		expect(pick(blocksMerge(await validate(engine)))).toEqual([['error', 'decision_table.state_missing', file, '/rules/0/decisionTable/rules/0/when/door']])
+		const broken = commit(repo, 'a state the door does not have')
+		const merge = await withGitSession({ kind: 'none' }, session => validateMergeResult(session, repo, { result: broken, base, workspacePath: '.specdesk', config: PRODUCT_WORKSPACE_INDEX }))
+		expect(pick(blocksMerge(merge))).toEqual([['error', 'decision_table.state_missing', file, '/rules/0/decisionTable/rules/0/when/door']])
+		// 已軟刪除的 Lifecycle：只警告。
+		const fixed = (await readSemanticNode(engine, 'feature', f.id))!
+		expect((await updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: fixed.revision, data: { ...fixed.data, rules: fixed.data.rules.map(rule => ({ ...rule, decisionTable: doorTable(lifecycleId, 'closed') })) } })).ok).toBe(true)
+		const stored = (await engine.collection('lifecycle').read(lifecycleId))!
+		expect((await engine.collection('lifecycle').delete({ id: lifecycleId, expectedRevision: stored.revision })).ok).toBe(true)
+		const deleted = await validate(engine)
+		expect(pick(deleted)).toEqual([['warning', 'decision_table.lifecycle_deleted', file, '/rules/0/decisionTable/conditions/0']])
 	})
 })
 

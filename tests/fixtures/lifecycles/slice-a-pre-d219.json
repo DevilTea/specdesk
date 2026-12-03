@@ -1,0 +1,1021 @@
+{
+	"$comment": "來源：slice-a/variants/pre-D219.model.json（D219 之前的變體，escapeHatch assertion FAIL）。試作的 slice A，轉成 11 §7.2 的格式：model 拿掉 title、transient（狀態的 title 搬到外殼的 narrative，transient 搬到外殼的 transient）；外殼取自 08-lifecycle.resource.json：events 的 phrase 改叫 title、actor 改叫 initiator，states 的字串改成 { narrative }，fold 的 hide 改叫 merge。模型裡沒有的事件、狀態（包括 fold 的 merge）不放進外殼。",
+	"data": {
+		"subject": {
+			"title": "變更集",
+			"summary": "一批要一起核准、一起 merge 進目標分支的規格修改"
+		},
+		"model": {
+			"kind": "composition",
+			"id": "changeSet",
+			"defs": {
+				"lifecycle": {
+					"kind": "fsm",
+					"id": "lifecycle",
+					"initial": "open",
+					"states": {
+						"open": {
+							"on": {
+								"touch": "open",
+								"merged": "merged",
+								"abandon": "abandoned"
+							}
+						},
+						"merged": {
+							"type": "final"
+						},
+						"abandoned": {
+							"type": "final"
+						}
+					}
+				},
+				"review": {
+					"kind": "fsm",
+					"id": "review",
+					"initial": "draft",
+					"states": {
+						"draft": {
+							"on": {
+								"markReviewable": "reviewable"
+							}
+						},
+						"reviewable": {
+							"on": {
+								"requireReviewable": "reviewable"
+							}
+						}
+					}
+				},
+				"approval": {
+					"kind": "fsm",
+					"id": "approval",
+					"initial": "unsatisfied",
+					"states": {
+						"unsatisfied": {
+							"on": {
+								"void": "unsatisfied",
+								"satisfied": "satisfied"
+							}
+						},
+						"satisfied": {
+							"on": {
+								"void": "unsatisfied",
+								"withdrawn": "unsatisfied",
+								"requireSatisfied": "satisfied"
+							}
+						}
+					}
+				},
+				"sync": {
+					"kind": "fsm",
+					"id": "sync",
+					"initial": "inSync",
+					"states": {
+						"inSync": {
+							"on": {
+								"advancedClean": "inSync",
+								"conflictFound": "conflicted",
+								"requireInSync": "inSync"
+							}
+						},
+						"conflicted": {
+							"on": {
+								"advancedClean": "conflicted",
+								"conflictFound": "conflicted",
+								"resolveSome": "conflicted",
+								"resolveLast": "inSync"
+							}
+						}
+					}
+				},
+				"claim": {
+					"kind": "fsm",
+					"id": "claim",
+					"initial": "clear",
+					"states": {
+						"clear": {
+							"on": {
+								"flag": "claimed",
+								"requireClear": "clear"
+							}
+						},
+						"claimed": {
+							"on": {
+								"clear": "clear"
+							}
+						}
+					}
+				},
+				"mergeAttempt": {
+					"kind": "fsm",
+					"id": "mergeAttempt",
+					"initial": "idle",
+					"states": {
+						"idle": {
+							"on": {
+								"start": "fetching",
+								"requireIdle": "idle",
+								"allowAbandon": "idle",
+								"detectedOnRemote": "done"
+							}
+						},
+						"fetching": {
+							"on": {
+								"fetched": "syncing",
+								"crashed": "idle"
+							}
+						},
+						"syncing": {
+							"on": {
+								"syncClean": "checking",
+								"syncConflict": "idle",
+								"crashed": "idle"
+							}
+						},
+						"checking": {
+							"on": {
+								"checksPass": "committing",
+								"checksFail": "idle",
+								"crashed": "idle"
+							}
+						},
+						"committing": {
+							"on": {
+								"committed": "pushing",
+								"crashed": "idle"
+							}
+						},
+						"pushing": {
+							"on": {
+								"pushAccepted": "done",
+								"pushRejectedNonFastForward": "fetching",
+								"pushRetryExhausted": "idle",
+								"pushRejectedPermission": "idle",
+								"pushOutcomeUnknown": "unknown",
+								"crashed": "unknown"
+							}
+						},
+						"unknown": {
+							"on": {
+								"retryPush": "repushing",
+								"landed": "done",
+								"notLanded": "idle"
+							}
+						},
+						"repushing": {
+							"on": {
+								"pushAccepted": "done",
+								"repushRejected": "unknown",
+								"pushOutcomeUnknown": "unknown",
+								"crashed": "unknown"
+							}
+						},
+						"done": {
+							"type": "final"
+						}
+					}
+				}
+			},
+			"members": {
+				"lifecycle": "lifecycle",
+				"review": "review",
+				"approval": "approval",
+				"sync": "sync",
+				"claim": "claim",
+				"merge": "mergeAttempt"
+			},
+			"events": {
+				"write": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "approval",
+						"event": "void"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"resolveConflict": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "approval",
+						"event": "void"
+					},
+					{
+						"member": "sync",
+						"event": "resolveSome"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"resolveLastConflict": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "approval",
+						"event": "void"
+					},
+					{
+						"member": "sync",
+						"event": "resolveLast"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"markReviewable": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "review",
+						"event": "markReviewable"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"approvalsSatisfied": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "review",
+						"event": "requireReviewable"
+					},
+					{
+						"member": "approval",
+						"event": "satisfied"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"approvalWithdrawn": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "approval",
+						"event": "withdrawn"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"changeTargetClean": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "approval",
+						"event": "void"
+					},
+					{
+						"member": "sync",
+						"event": "advancedClean"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"changeTargetConflict": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "approval",
+						"event": "void"
+					},
+					{
+						"member": "sync",
+						"event": "conflictFound"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"targetAdvancedClean": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "sync",
+						"event": "advancedClean"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"targetAdvancedConflict": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "sync",
+						"event": "conflictFound"
+					},
+					{
+						"member": "merge",
+						"event": "requireIdle"
+					}
+				],
+				"abandon": [
+					{
+						"member": "lifecycle",
+						"event": "abandon"
+					},
+					{
+						"member": "merge",
+						"event": "allowAbandon"
+					}
+				],
+				"unverifiedMergeTrailerSeen": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "claim",
+						"event": "flag"
+					}
+				],
+				"claimCleared": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "claim",
+						"event": "clear"
+					}
+				],
+				"verifiedMergeCommitSeen": [
+					{
+						"member": "lifecycle",
+						"event": "merged"
+					},
+					{
+						"member": "merge",
+						"event": "detectedOnRemote"
+					}
+				],
+				"merge": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "review",
+						"event": "requireReviewable"
+					},
+					{
+						"member": "approval",
+						"event": "requireSatisfied"
+					},
+					{
+						"member": "sync",
+						"event": "requireInSync"
+					},
+					{
+						"member": "claim",
+						"event": "requireClear"
+					},
+					{
+						"member": "merge",
+						"event": "start"
+					}
+				],
+				"fetched": [
+					{
+						"member": "merge",
+						"event": "fetched"
+					}
+				],
+				"syncClean": [
+					{
+						"member": "merge",
+						"event": "syncClean"
+					}
+				],
+				"syncConflict": [
+					{
+						"member": "merge",
+						"event": "syncConflict"
+					},
+					{
+						"member": "sync",
+						"event": "conflictFound"
+					}
+				],
+				"checksPass": [
+					{
+						"member": "merge",
+						"event": "checksPass"
+					}
+				],
+				"checksFail": [
+					{
+						"member": "merge",
+						"event": "checksFail"
+					}
+				],
+				"committed": [
+					{
+						"member": "merge",
+						"event": "committed"
+					}
+				],
+				"pushAccepted": [
+					{
+						"member": "merge",
+						"event": "pushAccepted"
+					},
+					{
+						"member": "lifecycle",
+						"event": "merged"
+					}
+				],
+				"pushRejectedNonFastForward": [
+					{
+						"member": "merge",
+						"event": "pushRejectedNonFastForward"
+					}
+				],
+				"pushRetryExhausted": [
+					{
+						"member": "merge",
+						"event": "pushRetryExhausted"
+					}
+				],
+				"pushRejectedPermission": [
+					{
+						"member": "merge",
+						"event": "pushRejectedPermission"
+					}
+				],
+				"pushOutcomeUnknown": [
+					{
+						"member": "merge",
+						"event": "pushOutcomeUnknown"
+					}
+				],
+				"retryMerge": [
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					},
+					{
+						"member": "merge",
+						"event": "retryPush"
+					}
+				],
+				"repushRejected": [
+					{
+						"member": "merge",
+						"event": "repushRejected"
+					}
+				],
+				"mergeLandedDetected": [
+					{
+						"member": "merge",
+						"event": "landed"
+					},
+					{
+						"member": "lifecycle",
+						"event": "merged"
+					}
+				],
+				"mergeNotLandedConfirmed": [
+					{
+						"member": "merge",
+						"event": "notLanded"
+					},
+					{
+						"member": "lifecycle",
+						"event": "touch"
+					}
+				],
+				"serviceCrashed": [
+					{
+						"member": "merge",
+						"event": "crashed"
+					}
+				]
+			},
+			"finalMembers": [
+				"lifecycle"
+			],
+			"observables": {
+				"open": {
+					"kind": "state",
+					"member": "lifecycle",
+					"is": "open"
+				},
+				"merged": {
+					"kind": "state",
+					"member": "lifecycle",
+					"is": "merged"
+				},
+				"abandoned": {
+					"kind": "state",
+					"member": "lifecycle",
+					"is": "abandoned"
+				},
+				"outcomeUnknown": {
+					"kind": "any",
+					"of": [
+						{
+							"kind": "state",
+							"member": "merge",
+							"is": "unknown"
+						},
+						{
+							"kind": "state",
+							"member": "merge",
+							"is": "repushing"
+						}
+					]
+				},
+				"mergeInProgress": {
+					"kind": "any",
+					"of": [
+						{
+							"kind": "state",
+							"member": "merge",
+							"is": "fetching"
+						},
+						{
+							"kind": "state",
+							"member": "merge",
+							"is": "syncing"
+						},
+						{
+							"kind": "state",
+							"member": "merge",
+							"is": "checking"
+						},
+						{
+							"kind": "state",
+							"member": "merge",
+							"is": "committing"
+						},
+						{
+							"kind": "state",
+							"member": "merge",
+							"is": "pushing"
+						},
+						{
+							"kind": "state",
+							"member": "merge",
+							"is": "repushing"
+						}
+					]
+				}
+			},
+			"assertions": {
+				"canAlwaysFinish": {
+					"kind": "recoverability",
+					"assert": {
+						"kind": "final"
+					}
+				},
+				"escapeHatch": {
+					"kind": "invariant",
+					"when": {
+						"kind": "all",
+						"of": [
+							{
+								"kind": "observable",
+								"name": "open"
+							},
+							{
+								"kind": "not",
+								"of": {
+									"kind": "observable",
+									"name": "mergeInProgress"
+								}
+							}
+						]
+					},
+					"assert": {
+						"kind": "enabled",
+						"event": "abandon"
+					}
+				},
+				"draftCannotMerge": {
+					"kind": "invariant",
+					"when": {
+						"kind": "state",
+						"member": "review",
+						"is": "draft"
+					},
+					"assert": {
+						"kind": "not",
+						"of": {
+							"kind": "enabled",
+							"event": "merge"
+						}
+					}
+				},
+				"conflictedCannotMerge": {
+					"kind": "invariant",
+					"when": {
+						"kind": "state",
+						"member": "sync",
+						"is": "conflicted"
+					},
+					"assert": {
+						"kind": "not",
+						"of": {
+							"kind": "enabled",
+							"event": "merge"
+						}
+					}
+				},
+				"claimedCannotMerge": {
+					"kind": "invariant",
+					"when": {
+						"kind": "state",
+						"member": "claim",
+						"is": "claimed"
+					},
+					"assert": {
+						"kind": "not",
+						"of": {
+							"kind": "enabled",
+							"event": "merge"
+						}
+					}
+				},
+				"claimCanBeLifted": {
+					"kind": "recoverability",
+					"when": {
+						"kind": "all",
+						"of": [
+							{
+								"kind": "state",
+								"member": "claim",
+								"is": "claimed"
+							},
+							{
+								"kind": "observable",
+								"name": "open"
+							}
+						]
+					},
+					"assert": {
+						"kind": "state",
+						"member": "claim",
+						"is": "clear"
+					}
+				},
+				"writeVoidsApproval": {
+					"kind": "transition",
+					"event": "write",
+					"assert": {
+						"kind": "state",
+						"member": "approval",
+						"is": "unsatisfied"
+					}
+				},
+				"resolveVoidsApproval": {
+					"kind": "transition",
+					"event": "resolveLastConflict",
+					"assert": {
+						"kind": "state",
+						"member": "approval",
+						"is": "unsatisfied"
+					}
+				},
+				"cleanSyncKeepsApproval": {
+					"kind": "transition",
+					"event": "targetAdvancedClean",
+					"assert": {
+						"kind": "unchanged",
+						"member": "approval"
+					}
+				},
+				"writeLockedDuringMergeAndUnknown": {
+					"kind": "invariant",
+					"when": {
+						"kind": "not",
+						"of": {
+							"kind": "state",
+							"member": "merge",
+							"is": "idle"
+						}
+					},
+					"assert": {
+						"kind": "not",
+						"of": {
+							"kind": "any",
+							"of": [
+								{
+									"kind": "enabled",
+									"event": "write"
+								},
+								{
+									"kind": "enabled",
+									"event": "resolveConflict"
+								},
+								{
+									"kind": "enabled",
+									"event": "approvalWithdrawn"
+								}
+							]
+						}
+					}
+				},
+				"conflictCanBeResolved": {
+					"kind": "recoverability",
+					"when": {
+						"kind": "all",
+						"of": [
+							{
+								"kind": "state",
+								"member": "sync",
+								"is": "conflicted"
+							},
+							{
+								"kind": "observable",
+								"name": "open"
+							}
+						]
+					},
+					"assert": {
+						"kind": "state",
+						"member": "sync",
+						"is": "inSync"
+					}
+				},
+				"ownMergeNeverConflicted": {
+					"kind": "transition",
+					"event": "pushAccepted",
+					"assert": {
+						"kind": "state",
+						"member": "sync",
+						"is": "inSync"
+					}
+				},
+				"mergeAttemptCanTerminate": {
+					"kind": "recoverability",
+					"when": {
+						"kind": "observable",
+						"name": "mergeInProgress"
+					},
+					"assert": {
+						"kind": "not",
+						"of": {
+							"kind": "observable",
+							"name": "mergeInProgress"
+						}
+					},
+					"within": 6
+				}
+			}
+		},
+		"events": {
+			"write": {
+				"title": "作者寫入一個沒有衝突的資源",
+				"initiator": "user"
+			},
+			"resolveConflict": {
+				"title": "作者解掉一個衝突中的資源，還有其他衝突",
+				"initiator": "user"
+			},
+			"resolveLastConflict": {
+				"title": "作者解掉最後一個衝突中的資源",
+				"initiator": "user",
+				"condition": true
+			},
+			"markReviewable": {
+				"title": "作者把變更集標成可以審查",
+				"initiator": "user"
+			},
+			"approvalsSatisfied": {
+				"title": "最後一個需要的核准給出，核准規則滿足",
+				"initiator": "user",
+				"condition": true
+			},
+			"approvalWithdrawn": {
+				"title": "核准人撤回核准，核准規則不再滿足",
+				"initiator": "user",
+				"condition": true
+			},
+			"changeTargetClean": {
+				"title": "改目標分支，同步後沒有衝突",
+				"initiator": "user",
+				"condition": true
+			},
+			"changeTargetConflict": {
+				"title": "改目標分支，同步後有衝突",
+				"initiator": "user",
+				"condition": true
+			},
+			"targetAdvancedClean": {
+				"title": "目標分支前進，同步後沒有衝突",
+				"initiator": "environment",
+				"condition": true
+			},
+			"targetAdvancedConflict": {
+				"title": "目標分支前進，同步後有衝突",
+				"initiator": "environment",
+				"condition": true
+			},
+			"abandon": {
+				"title": "有權限的人放棄變更集",
+				"initiator": "user"
+			},
+			"unverifiedMergeTrailerSeen": {
+				"title": "fetch 之後，目標分支上出現帶這個變更集 trailer、簽章驗不過的 commit",
+				"initiator": "environment",
+				"condition": true
+			},
+			"claimCleared": {
+				"title": "有權限的人確認那個 commit 不是這個變更集的 merge，解除標記",
+				"initiator": "user"
+			},
+			"verifiedMergeCommitSeen": {
+				"title": "fetch 之後，目標分支上出現這個變更集、簽章驗得過的 merge commit",
+				"initiator": "environment",
+				"condition": true
+			},
+			"merge": {
+				"title": "有「merge 變更集」權限的人執行 merge",
+				"initiator": "user"
+			},
+			"fetched": {
+				"title": "服務 fetch 目標分支完成",
+				"initiator": "service"
+			},
+			"syncClean": {
+				"title": "同步到最新的目標分支，沒有衝突",
+				"initiator": "service",
+				"condition": true
+			},
+			"syncConflict": {
+				"title": "同步到最新的目標分支，發現衝突",
+				"initiator": "service",
+				"condition": true
+			},
+			"checksPass": {
+				"title": "合併前的限制全部通過",
+				"initiator": "service",
+				"condition": true
+			},
+			"checksFail": {
+				"title": "合併前的限制有一項沒通過",
+				"initiator": "service",
+				"condition": true
+			},
+			"committed": {
+				"title": "服務把變更集 squash 成一個 commit 並記下它",
+				"initiator": "service"
+			},
+			"pushAccepted": {
+				"title": "遠端接受 push",
+				"initiator": "service"
+			},
+			"pushRejectedNonFastForward": {
+				"title": "push 因為 non-fast-forward 被拒絕，還沒到重試上限",
+				"initiator": "service",
+				"condition": true
+			},
+			"pushRetryExhausted": {
+				"title": "push 因為 non-fast-forward 被拒絕，已到重試上限",
+				"initiator": "service",
+				"condition": true
+			},
+			"pushRejectedPermission": {
+				"title": "push 因為權限或分支保護被拒絕",
+				"initiator": "service",
+				"condition": true
+			},
+			"pushOutcomeUnknown": {
+				"title": "push 沒有得到明確的結果",
+				"initiator": "service",
+				"condition": true
+			},
+			"retryMerge": {
+				"title": "有「merge 變更集」權限的人重按 merge",
+				"initiator": "user"
+			},
+			"repushRejected": {
+				"title": "重推被遠端明確拒絕",
+				"initiator": "service"
+			},
+			"mergeLandedDetected": {
+				"title": "遠端的目標分支含有記下的那個 commit",
+				"initiator": "environment",
+				"condition": true
+			},
+			"mergeNotLandedConfirmed": {
+				"title": "目標分支移到不含那個 commit 的地方，或被刪除",
+				"initiator": "environment",
+				"condition": true
+			},
+			"serviceCrashed": {
+				"title": "服務在 merge 中途崩潰後重新啟動",
+				"initiator": "environment"
+			}
+		},
+		"states": {
+			"approval=satisfied": {
+				"narrative": "核准規則已滿足"
+			},
+			"approval=unsatisfied": {
+				"narrative": "核准規則未滿足"
+			},
+			"claim=claimed": {
+				"narrative": "標著「自稱已 merge」"
+			},
+			"claim=clear": {
+				"narrative": "沒有「自稱已 merge」的標記"
+			},
+			"lifecycle=abandoned": {
+				"narrative": "變更集已放棄"
+			},
+			"lifecycle=merged": {
+				"narrative": "變更集已 merge"
+			},
+			"lifecycle=open": {
+				"narrative": "變更集是開啟的"
+			},
+			"merge=checking": {
+				"narrative": "merge 正在檢查合併前的限制",
+				"transient": true
+			},
+			"merge=committing": {
+				"narrative": "merge 正在產生 commit",
+				"transient": true
+			},
+			"merge=done": {
+				"narrative": "merge 已經落地"
+			},
+			"merge=fetching": {
+				"narrative": "merge 正在 fetch",
+				"transient": true
+			},
+			"merge=idle": {
+				"narrative": "沒有進行中的 merge"
+			},
+			"merge=pushing": {
+				"narrative": "merge 正在 push",
+				"transient": true
+			},
+			"merge=repushing": {
+				"narrative": "merge 正在重推同一個 commit",
+				"transient": true
+			},
+			"merge=syncing": {
+				"narrative": "merge 正在同步",
+				"transient": true
+			},
+			"merge=unknown": {
+				"narrative": "merge 的結果不明"
+			},
+			"review=draft": {
+				"narrative": "變更集是草稿"
+			},
+			"review=reviewable": {
+				"narrative": "變更集可以審查"
+			},
+			"sync=conflicted": {
+				"narrative": "有衝突中的資源"
+			},
+			"sync=inSync": {
+				"narrative": "沒有衝突中的資源"
+			}
+		},
+		"fold": {
+			"member": "lifecycle",
+			"merge": {}
+		}
+	}
+}

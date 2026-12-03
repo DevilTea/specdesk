@@ -9,6 +9,7 @@ import {
 	type DecisionTableHitPolicy,
 	type DecisionTableWhen,
 } from './decision-table'
+import { lifecycleDomainResolver } from './lifecycle-check'
 import { readSemanticNode } from './nodes'
 import { EMBEDDED_FIELDS } from './schema'
 
@@ -39,8 +40,8 @@ import { EMBEDDED_FIELDS } from './schema'
  * （`decision_table.check_incomplete`，照 11 §7.2 檢查預算的做法；寫入時只算得到表格本身的 domain）。
  *
  * **接下來要接上的地方**：
- * - Lifecycle 資源（P1-17）提供真正的 {@link LifecycleDomainResolver}（composite 的 member、單一 FSM 省略 member），
- *   之前一律是 {@link NO_LIFECYCLES}；改名（P1-23）依 `renameConfig` 的 `changes` 改寫條件和 `when` 的值。
+ * - 真正的 {@link LifecycleDomainResolver} 是 Lifecycle 資源（P1-17）的 `lifecycleDomainResolver`（`lifecycle-check.ts`：合成的 member、
+ *   單一 FSM 省略 member），{@link readDecisionTableReports} 預設用它；改名（P1-23）依 `renameConfig` 的 `changes` 改寫條件和 `when` 的值。
  * - 錨點（P1-18）把 `guards[].event` 對到這條 Rule 錨定的條件事件，並在「條件事件沒有 condition Rule」的整合層檢查裡，
  *   把帶 guard 的決策表算成那個事件的 condition Rule。
  * - 衍生索引和 `validate`（P1-04，`index-contributors.ts`）：`missing_target` 擋 merge、`deleted_target` 只警告、`advisory`
@@ -58,10 +59,11 @@ export type LifecycleConditionRef = Readonly<{ lifecycleId: string; member?: str
 export type LifecycleDomainResolution =
 	| Readonly<{ status: 'found'; deleted: boolean; states: readonly string[] }>
 	| Readonly<{ status: 'lifecycle_missing' }>
-	| Readonly<{ status: 'member_missing' }>
+	/** `deleted`：Lifecycle 已軟刪除；這時 member、狀態不存在也只算「已軟刪除」（11 §7.4〔推得：D110〕）。 */
+	| Readonly<{ status: 'member_missing'; deleted?: boolean }>
 export type LifecycleDomainResolver = (ref: LifecycleConditionRef) => LifecycleDomainResolution | Promise<LifecycleDomainResolution>
 
-/** Lifecycle 資源（P1-17）出現之前的解析：一律不存在。 */
+/** 一律不存在的解析（沒有 Lifecycle 可以讀時，例如只檢查表格本身的單元測試）。 */
 export const NO_LIFECYCLES: LifecycleDomainResolver = () => ({ status: 'lifecycle_missing' })
 
 /** 一個條件組合：條件名稱 → 值。 */
@@ -264,6 +266,7 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 	const findings: DecisionTableFinding[] = []
 	const add = (level: DecisionTableFindingLevel, code: string, path: string, message: string) => findings.push({ level, code, path, message })
 	const domains = new Map<string, readonly string[]>()
+	const deletedConditions = new Set<string>()
 	let resolved = true
 	for (const [index, condition] of table.conditions.entries()) {
 		const path = jsonPointer(jsonPointer(at, 'conditions'), index)
@@ -277,6 +280,11 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 			add('missing_target', 'decision_table.lifecycle_missing', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which does not exist (D110).`)
 			resolved = false
 		}
+		else if (result.status === 'member_missing' && result.deleted === true) {
+			// 已軟刪除的 Lifecycle 裡找不到 member：整個 Lifecycle 已經刪除，只算「已軟刪除」（11 §7.4〔推得：D110〕）。
+			add('deleted_target', 'decision_table.lifecycle_deleted', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which is deleted${condition.member === undefined ? '' : ` (and has no member ${condition.member})`} (D110).`)
+			resolved = false
+		}
 		else if (result.status === 'member_missing') {
 			add('missing_target', 'decision_table.lifecycle_missing', path, condition.member === undefined
 				? `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId} without a member, but that Lifecycle has members; name one (11 §8, D110).`
@@ -284,19 +292,24 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 			resolved = false
 		}
 		else {
-			if (result.deleted) add('deleted_target', 'decision_table.lifecycle_deleted', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which is deleted (D110).`)
+			if (result.deleted) {
+				add('deleted_target', 'decision_table.lifecycle_deleted', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which is deleted (D110).`)
+				deletedConditions.add(condition.name)
+			}
 			domains.set(condition.name, result.states)
 		}
 	}
-	// `when` 裡引用 Lifecycle 的值要是那個 member 目前的狀態；不是的算目標不存在（21 §2、D110）。
+	// `when` 裡引用 Lifecycle 的值要是那個 member 目前的狀態；不是的算目標不存在（21 §2、D110）。Lifecycle 已軟刪除時只算「已軟刪除」
+	// （11 §7.4〔推得：D110〕）。
 	const lifecycleConditions = new Set(table.conditions.filter(isLifecycleCondition).map(condition => condition.name))
 	const states = (when: DecisionTableWhen | undefined, path: string) => {
 		for (const [name, entry] of Object.entries(when ?? {})) {
 			const domain = lifecycleConditions.has(name) ? domains.get(name) : undefined
 			if (!domain) continue
+			const level = deletedConditions.has(name) ? 'deleted_target' : 'missing_target'
 			for (const [index, value] of (typeof entry === 'string' ? [entry] : entry).entries()) {
 				if (!domain.includes(value))
-					add('missing_target', 'decision_table.state_missing', typeof entry === 'string' ? jsonPointer(path, name) : jsonPointer(jsonPointer(path, name), index), `${value} is not a state of the Lifecycle that the condition ${name} names (D110).`)
+					add(level, 'decision_table.state_missing', typeof entry === 'string' ? jsonPointer(path, name) : jsonPointer(jsonPointer(path, name), index), `${value} is not a state of the Lifecycle that the condition ${name} names (D110).`)
 			}
 		}
 	}
@@ -367,6 +380,8 @@ export async function readDecisionTableReports(engine: FileNativePersistence, ki
 	const field = EMBEDDED_FIELDS[kind]!
 	const nodeKind = kind === 'feature' ? 'rule' : 'clause'
 	const reports: NodeDecisionTableReport[] = []
+	// 同一個 Feature、Contract 的表格共用一個解析器，每個 Lifecycle 只讀一次（P1-17）。
+	const resolver = options.lifecycles ?? lifecycleDomainResolver(engine)
 	const items = (node.data as Record<string, unknown>)[field]
 	for (const item of Array.isArray(items) ? items : []) {
 		if (!isRecord(item) || typeof item.id !== 'string' || !Object.hasOwn(item, 'decisionTable')) continue
@@ -375,7 +390,7 @@ export async function readDecisionTableReports(engine: FileNativePersistence, ki
 			reports.push({ nodeId: item.id, nodeKind, findings: invalid.map(diagnostic => ({ ...diagnostic, level: 'invalid' as const })) })
 			continue
 		}
-		const check = await checkDecisionTable(item.decisionTable as DecisionTable, options.lifecycles ?? NO_LIFECYCLES, '/decisionTable')
+		const check = await checkDecisionTable(item.decisionTable as DecisionTable, resolver, '/decisionTable')
 		reports.push({ nodeId: item.id, nodeKind, ...check })
 	}
 	return reports

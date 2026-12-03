@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { MAX_SEMANTIC_BATCH_OPERATIONS, SEMANTIC_ALIAS_PATTERN } from '../platform/semantic/batch'
 import { exportGherkin, type GherkinScopeKind } from '../platform/semantic/gherkin'
 import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT } from '../platform/semantic/reads'
-import { SEMANTIC_RESOURCE_KINDS } from '../platform/semantic/schema'
+import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../platform/semantic/schema'
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
 import type { ChangeSetService } from './projects/change-sets'
 import { createSemanticService } from './projects/semantic'
@@ -25,6 +25,8 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/search?q=…[&kinds=rule,clause&limit=…]`：搜尋文字欄位，
  *   `{ matches, truncated }`。
  * - 讀取都帶 `diagnostics`：讀不懂、所以略過的檔案（繞過服務的修改），不讓一個壞掉的檔案擋住整個讀取。
+ * - Lifecycle（P1-17）：大綱的 `kinds` 和搜尋的 `kinds` 多了 `lifecycle`；用 ID 讀到的 Lifecycle 附上 `lifecycle`（digest 和 merifold
+ *   的檢查結果，`src/platform/semantic/lifecycle-check.ts`）。
  *
  * 驗證（P1-04；24 §1 的 `validate`，MCP 的 `validate_change_set` 呼叫同一個服務）：
  *
@@ -51,7 +53,9 @@ const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().ch
 
 const semanticOf = (services: HttpSemanticServices) => createSemanticService({ changeSets: services.changeSets })
 
-const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, 'rule', 'clause'] as const
+const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, 'rule', 'clause', LIFECYCLE_RESOURCE_KIND] as const
+/** 大綱的種類：四種語意節點和 Lifecycle（P1-17）。 */
+const OUTLINE_KIND_VALUES = [...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND] as const
 
 const nodeId = z.string().min(1).max(100)
 const nodeRef = z.string().min(1).max(100).describe('An internal ID (lowercase UUIDv7) or a tmp: alias defined by a create in this batch.')
@@ -62,13 +66,13 @@ const embeddedOwner = nodeRef.optional().describe('Only when this Rule or Clause
 
 /** 讀一個節點（MCP `get_semantic_node`）。 */
 export const nodeQuerySchema = z.object({
-	id: nodeId.describe('The internal ID of a Story, Feature, Contract, Scenario, Rule or Clause.'),
+	id: nodeId.describe('The internal ID of a Story, Feature, Contract, Scenario, Rule, Clause or Lifecycle.'),
 	includeDeletedNodes: z.boolean().optional().describe('Also return the deleted Rules or Clauses of a Feature or Contract (D252).'),
 }).strict()
 
 /** 大綱（MCP `get_semantic_outline`）。 */
 export const outlineQuerySchema = z.object({
-	kinds: z.array(z.enum(SEMANTIC_RESOURCE_KINDS)).min(1).max(4).optional(),
+	kinds: z.array(z.enum(OUTLINE_KIND_VALUES)).min(1).max(OUTLINE_KIND_VALUES.length).optional(),
 	includeDeleted: z.boolean().optional().describe('Also list deleted resources and deleted Rules and Clauses (D58, D252).'),
 	cursor: z.string().max(200).optional().describe('nextCursor of the previous page.'),
 	limit: z.number().int().min(1).max(MAX_OUTLINE_LIMIT).optional(),
@@ -76,8 +80,8 @@ export const outlineQuerySchema = z.object({
 
 /** 搜尋（MCP `search_semantic_nodes`）。 */
 export const searchQuerySchema = z.object({
-	query: z.string().min(1).max(200).describe('Text to find, case-insensitive, in titles, summaries, statements, step texts and notes.'),
-	kinds: z.array(z.enum(SEMANTIC_NODE_KINDS)).min(1).max(6).optional(),
+	query: z.string().min(1).max(200).describe('Text to find, case-insensitive, in titles, summaries, statements, step texts, Lifecycle event titles and state narratives, and notes.'),
+	kinds: z.array(z.enum(SEMANTIC_NODE_KINDS)).min(1).max(SEMANTIC_NODE_KINDS.length).optional(),
 	limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional(),
 }).strict()
 
@@ -92,13 +96,13 @@ export const semanticBatchSchema = z.object({
 			kind: z.enum(SEMANTIC_NODE_KINDS),
 			alias: alias.optional(),
 			owner: nodeRef.optional().describe('For a new rule or clause: the Feature or Contract it is appended to.'),
-			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], notes? }; rule { statement, uiNotNeeded?, decisionTable?, notes? }; clause { statement, constrains?, decisionTable?, notes? }. decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], ... } (11 §8); a lifecycleId may be a tmp: alias.'),
+			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], notes? }; rule { statement, uiNotNeeded?, decisionTable?, notes? }; clause { statement, constrains?, decisionTable?, notes? }. decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], ... } (11 §8); a lifecycleId may be a tmp: alias. lifecycle { subject { title, summary }, model (a merifold 0.2.0 Config, only fields merifold reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
 		}).strict(),
 		z.object({
 			op: z.literal('update'),
 			id: nodeRef,
 			owner: embeddedOwner,
-			data: content('A Story, Feature, Contract or Scenario: its whole content. Keep each existing Rule or Clause by writing its id; one without id is new; leaving out a live one is refused (delete it instead). A Rule or Clause: its whole content, without id.'),
+			data: content('A Story, Feature, Contract, Scenario or Lifecycle: its whole content. Keep each existing Rule or Clause by writing its id; one without id is new; leaving out a live one is refused (delete it instead). A Rule or Clause: its whole content, without id.'),
 		}).strict(),
 		z.object({ op: z.literal('delete'), id: nodeRef, owner: embeddedOwner }).strict(),
 		z.object({ op: z.literal('restore'), id: nodeRef, owner: embeddedOwner }).strict(),

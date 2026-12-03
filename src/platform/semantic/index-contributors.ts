@@ -1,10 +1,14 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer } from '../../domain/validation'
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
-import { SEMANTIC_DIRECTORIES } from './collections'
+import type { ResourceRevision } from '../../application/dto/revisions'
+import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
-import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel } from './decision-table-check'
-import { EMBEDDED_FIELDS, embeddedNodes, relationFields, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
+import { validateLifecycleData } from './lifecycle'
+import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
+import type { SemanticSource } from './nodes'
+import { EMBEDDED_FIELDS, embeddedNodes, LIFECYCLE_RESOURCE_KIND, relationFields, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 
 /**
  * 語意節點的四個集合怎麼進衍生索引（P1-04；`src/platform/derived-index/index.ts`）：
@@ -83,3 +87,43 @@ export const SEMANTIC_INDEX_CONTRIBUTORS: readonly IndexContributor[] = Object.f
 	extract: (resource: IndexedResource) => extract(kind, resource),
 	...(EMBEDDED_FIELDS[kind] ? { check: (resource: IndexedResource, index: DerivedIndex, context: ValidationContext) => check(kind, resource, index, context) } : {}),
 })))
+
+/**
+ * Lifecycle 的集合（P1-17，`semantic/lifecycles/<id>.json`）：資源本身是節點，目前沒有往外的引用。schema 是寫入時的同一份檢查
+ * （`validateLifecycleData` 和 merifold `define()` 的 error，`lifecycle-check.ts`），只有繞過服務的檔案才會有；超過檢查預算的
+ * `define()` 和 assertion 是建議性的結果，不在這裡（D241）。
+ */
+export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
+	kind: LIFECYCLE_RESOURCE_KIND,
+	directory: LIFECYCLE_DIRECTORY,
+	extract: (resource: IndexedResource): ContributedResource => {
+		const local = validateLifecycleData(resource.data)
+		return { diagnostics: local.length > 0 ? local : lifecycleModelRefusals(resource.data.model), nodes: [], references: [] }
+	},
+})
+
+/** 衍生索引裡的資源當成讀取的來源（只讀得到讀得懂的資源；`revision` 不需要，留空）。 */
+function indexSource(index: DerivedIndex): SemanticSource {
+	return Object.freeze({
+		collection: (kind: string) => {
+			const resources = new Map(index.resources.filter(resource => resource.kind === kind).map(resource => [resource.id, { id: resource.id, deleted: resource.deleted, data: resource.data, revision: '' as ResourceRevision }]))
+			return Object.freeze({
+				read: async (id: string) => resources.get(id),
+				list: async (options?: Readonly<{ includeDeleted?: boolean }>) => [...resources.values()].filter(resource => options?.includeDeleted === true || !resource.deleted),
+				ids: async () => [...resources.keys()].sort(),
+			})
+		},
+	})
+}
+
+/**
+ * 決策表條件引用 Lifecycle 時的 domain，從衍生索引裡的 Lifecycle 解析（P1-17 的 `lifecycleDomainResolver`：兩層解析、D256 的
+ * member 路徑、已軟刪除的 Lifecycle 照樣解析並標 `deleted`）。讀不懂的 Lifecycle 檔案算不存在（D110），本身另有 error。
+ */
+export function indexLifecycleResolver(index: DerivedIndex): LifecycleDomainResolver {
+	// 每份索引一個解析器（每個 Lifecycle 只解析一次），不必每個 Feature、Contract 各建一個。
+	let resolver = resolvers.get(index)
+	if (!resolver) resolvers.set(index, resolver = lifecycleDomainResolver(indexSource(index)))
+	return resolver
+}
+const resolvers = new WeakMap<DerivedIndex, LifecycleDomainResolver>()

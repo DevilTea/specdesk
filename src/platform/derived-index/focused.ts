@@ -59,8 +59,18 @@ const resourceId = (entry: SnapshotEntry, directory: string): string | undefined
 	return isUuidV7(id) ? id : undefined
 }
 
-export async function validateResources(snapshot: WorkspaceSnapshot, config: WorkspaceIndexConfig, files: readonly string[]): Promise<readonly ValidationDiagnostic[]> {
+export async function validateResources(source: WorkspaceSnapshot, config: WorkspaceIndexConfig, files: readonly string[]): Promise<readonly ValidationDiagnostic[]> {
 	if (files.length === 0) return []
+	// 每個資料夾只列一次（建索引時會再列一次集合目錄）。
+	const listed = new Map<string, Promise<readonly SnapshotEntry[]>>()
+	const snapshot: WorkspaceSnapshot = Object.freeze({
+		...source,
+		list: (directory: string) => {
+			let found = listed.get(directory)
+			if (!found) listed.set(directory, found = source.list(directory))
+			return found
+		},
+	})
 	const maxResource = config.limits?.resourceBytes ?? MAX_RESOURCE_BYTES
 	const listings = new Map<IndexContributor, readonly SnapshotEntry[]>()
 	for (const contributor of config.contributors) listings.set(contributor, await snapshot.list(contributor.directory))
@@ -88,7 +98,8 @@ export async function validateResources(snapshot: WorkspaceSnapshot, config: Wor
 		read: (paths: readonly string[]) => snapshot.read(paths.filter(path => included.has(path))),
 		digests: (paths: readonly string[], maxBytes: number) => snapshot.digests(paths.filter(path => included.has(path)), maxBytes),
 	})
-	const core = await buildDerivedIndex(focused, config)
+	// 不符合版面的檔案不在這裡檢查（`layoutRoots` 不列，省掉整個語意資料夾的走訪）。
+	const core = await buildDerivedIndex(focused, { ...config, layoutRoots: [] })
 
 	// 其他節點：資源和 Asset 照名稱，內嵌節點照戳記快取（沒有快取的才讀）。
 	const extra: IndexedNode[] = []
@@ -132,7 +143,7 @@ export async function validateResources(snapshot: WorkspaceSnapshot, config: Wor
 	}
 	for (const id of assetIds) extra.push({ id, kind: ASSET_RESOURCE_KIND, deleted: false, file: `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}`, pointer: '', embedded: false })
 
-	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config })
+	const index = new DerivedIndex({ nodes: [...[...core.nodes.values()].flat(), ...extra], references: core.references, resources: core.resources, diagnostics: core.diagnostics, config: core.config })
 	const nodes = new Set([...index.nodes.values()].flat().filter(node => written.has(node.file)).map(node => node.id))
 	const found = (await validateDerivedIndex(index)).filter(item => (item.file !== undefined && written.has(item.file)) || (item.code === 'validation.duplicate_id' && item.node !== undefined && nodes.has(item.node)))
 	if (jsonBytes > (config.limits?.snapshotBytes ?? MAX_SNAPSHOT_JSON_BYTES) || assetBytes > (config.limits?.assetBytes ?? MAX_SNAPSHOT_ASSET_BYTES))
