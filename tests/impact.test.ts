@@ -11,7 +11,7 @@ import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type Inde
 import { clearSnapshotDigestCache, engineSnapshot, gitTreeSnapshot } from '../src/platform/derived-index/snapshot'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { computeImpact } from '../src/platform/impact/impact'
-import { nodeDigests, ownChangesSince, pinDigests, semanticDiff, type ImpactPolicy, type NodeChange } from '../src/platform/impact/semantic-diff'
+import { nodeDigests, ownChangesSince, pinDigestOf, pinDigests, semanticDiff, type ImpactPolicy, type NodeChange } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { createSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
@@ -463,6 +463,27 @@ describe('details of node digests (D247, D255, 18 §2.1, D152)', { timeout: HEAV
 		expect(pinDigests(second, PRODUCT_IMPACT_POLICY).get(doorId)).toBe(pins.get(doorId))
 		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('大門', 'opened') }], expectedRevisions: { [doorId]: await revision() } })
 		expect(pinDigests(await indexAt(repo, commit(repo, 'change the model')), PRODUCT_IMPACT_POLICY).get(doorId)).not.toBe(pins.get(doorId))
+	})
+
+	it('gives the same pin digest for one node as the whole map: embedded, Lifecycle, deleted and duplicated nodes (P1-10 pinDigestOf, D247, D255)', async () => {
+		const { engine, root, repo } = await setup()
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: { subject: { title: '門', summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } } } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's', rules: [{ statement: '留著', alias: 'tmp:r0' }, { statement: '刪掉', alias: 'tmp:r1' }] } },
+		] })
+		const featureId = written.aliases['tmp:f']!
+		const revision = (await engine.collection('feature').read(featureId))!.revision
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: written.aliases['tmp:r1']! }], expectedRevisions: { [featureId]: revision } })
+		// 同一個 ID 的 Rule 在兩個 Feature 裡（D255），其中一份已軟刪除；另一個整個已軟刪除的 Feature。
+		const [duplicate, g, deletedFeature] = [newId(), newId(), newId()]
+		await writeRaw(root, `semantic/features/${g}.json`, { id: g, title: 'G', summary: 's', rules: [{ id: duplicate, statement: '一份' }] })
+		await writeRaw(root, `semantic/features/${deletedFeature}.json`, { id: deletedFeature, title: 'H', summary: 's', deleted: true, rules: [{ id: duplicate, statement: '另一份', deleted: true }] })
+		const index = await indexAt(repo, commit(repo, 'nodes of every kind'))
+		const pins = pinDigests(index, PRODUCT_IMPACT_POLICY)
+		expect([...index.nodes.keys()]).toEqual(expect.arrayContaining([written.aliases['tmp:door']!, featureId, written.aliases['tmp:r0']!, written.aliases['tmp:r1']!, duplicate, g, deletedFeature]))
+		expect(nodeDigests(index, PRODUCT_IMPACT_POLICY).get(duplicate)!.duplicate).toBe(true)
+		for (const id of index.nodes.keys()) expect(pinDigestOf(index, PRODUCT_IMPACT_POLICY, id), id).toBe(pins.get(id))
+		expect(pinDigestOf(index, PRODUCT_IMPACT_POLICY, newId())).toBeUndefined()
 	})
 
 	it('counts only the change set\'s own modifications since a confirmation, not what a sync brought in (D152, 21 §5〔推得〕)', async () => {

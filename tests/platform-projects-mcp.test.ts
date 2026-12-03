@@ -868,6 +868,21 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const viaHttp = await call('GET', `/api/projects/${ready.slug}/review-threads/${threadId}`, pm.headers)
 			expect(viaHttp.body.messages.map((message: Json) => [message.kind, message.state ?? null])).toEqual([['comment', null], ['comment', null], ['state', 'ready'], ['state', 'resolved']])
 			expect((await tool(client, 'get_review_thread', { threadId })).body).toEqual(viaHttp.body)
+			// 分頁的查詢參數：訊息依位置、列表依 ID；不合法的值回 400。
+			const threadPath = `/api/projects/${ready.slug}/review-threads/${threadId}`
+			const firstPage = await call('GET', `${threadPath}?limit=2`, pm.headers)
+			expect([firstPage.body.messages.map((message: Json) => message.position), firstPage.body.nextCursor]).toEqual([[0, 1], '1'])
+			const secondPage = await call('GET', `${threadPath}?cursor=1&limit=5`, pm.headers)
+			expect([secondPage.body.messages.map((message: Json) => message.position), secondPage.body.nextCursor]).toEqual([[2, 3], undefined])
+			expect((await tool(client, 'get_review_thread', { threadId, cursor: '1', limit: 5 })).body).toEqual(secondPage.body)
+			expect(await call('GET', `${threadPath}?limit=0`, pm.headers)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect(await call('GET', `${threadPath}?limit=abc`, pm.headers)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect(await call('GET', `${threadPath}?cursor=x`, pm.headers)).toMatchObject({ status: 400, body: { code: 'review.invalid_input' } })
+			const listPage = await call('GET', `/api/projects/${ready.slug}/review-threads?changeSetId=${changeSetId}&limit=1`, pm.headers)
+			expect(listPage.body.threads).toHaveLength(1)
+			const listRest = await call('GET', `/api/projects/${ready.slug}/review-threads?changeSetId=${changeSetId}&cursor=${listPage.body.nextCursor as string}`, pm.headers)
+			expect([...listPage.body.threads, ...listRest.body.threads].map((thread: Json) => thread.id).sort()).toEqual([threadId, byAgent.body.thread.id].sort())
+			expect(await call('GET', `/api/projects/${ready.slug}/review-threads?limit=-1`, pm.headers)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 			expect((await tool(client, 'list_review_threads', { changeSetId, blocking: false })).body.threads.map((thread: Json) => thread.id)).toEqual([byAgent.body.thread.id])
 			await tool(client, 'abandon_change_set', { changeSetId })
 		}

@@ -457,9 +457,13 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(blocked).toMatchObject({ code: 'branch_merge.merge_change_set_open', changeSetId: changeSet.id })
 		expect(await refusal(h.service.retarget(h.projectId, changeSet.id, { targetBranch: 'develop' }, h.admin))).toMatchObject({ code: 'change_set.merge_change_set_retarget' })
 		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: changeSet.writeSequence, targetGeneration: changeSet.targetGeneration, roleIds: [h.settingsRole] }, h.admin)
+		// P1-10（D167）：關閉時記下改到的分類，和開啟中同一個判斷（合併變更集照它的核准範圍）。
+		const whileOpen = await h.service.changedCategories(h.projectId, (await store.get(h.projectId, changeSet.id))!)
 		// main 不在 changeSetTargets 裡也能 merge：合併變更集的方向是分支合併的方向（22 §3）。
 		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
 		expect(merged.changeSet.state).toBe('merged')
+		expect((await store.get(h.projectId, changeSet.id))!.closedCategories).toEqual({ categories: whileOpen.categories, assets: false })
+		expect(whileOpen.categories).toEqual(['config'])
 		expect(parentsOf(h.remote, merged.commit)).toEqual([mainBefore, external])
 		const body = messageOf(h.remote, merged.commit)
 		expect(body).toContain(`\n\nSpecdesk-Format: 1\nSpecdesk-Kind: merge-change-set\nSpecdesk-Change-Set: ${changeSet.id}\nSpecdesk-Source: ${RELEASE}\nSpecdesk-Target: main\n`)
@@ -605,6 +609,23 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		const commit = (merged as Extract<typeof merged, { kind: 'merged' }>).commit
 		expect(git(h.remote.path, 'show', `${commit}:.specdesk/access-presets.json`)).toBe('{ "presets": 5 }\n')
 		expect(JSON.parse(git(h.remote.path, 'show', `${commit}:.specdesk/workspace.json`))).toMatchObject({ modules: ['api'] })
+	}, GIT_HEAVY_MS)
+
+	// P1-10（D167）：合併變更集裡不屬於任何資源的檔案（`file`）採用目的分支的版本解衝突之後放棄，關閉時記下的分類和開啟中相同。
+	it('records what a merge change set changed when it is abandoned after taking the target version of a file of no resource (P1-10, D167)', async () => {
+		const h = await harness()
+		pushTo(h.remote, 'main', workTree => writeFileSync(join(workTree, '.specdesk', 'access-presets.json'), '{ "presets": 5 }\n'), 'leftover on main')
+		git(h.remote.workTree, 'fetch', '-q', 'origin')
+		git(h.remote.workTree, 'push', '-q', '--force', 'origin', `origin/main:refs/heads/${RELEASE}`)
+		pushTo(h.remote, 'main', workTree => writeFileSync(join(workTree, '.specdesk', 'access-presets.json'), '{ "presets": 7 }\n'), 'main changes it')
+		pushTo(h.remote, RELEASE, workTree => writeFileSync(join(workTree, '.specdesk', 'access-presets.json'), '{ "presets": 6 }\n'), 'release changes it')
+		const opened = await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin) as Opened
+		expect(opened.changeSet.conflicts).toEqual([expect.objectContaining({ path: 'access-presets.json', kind: 'file' })])
+		await h.service.acceptTarget(h.projectId, opened.changeSet.id, { path: 'access-presets.json' }, h.admin)
+		expect((await store.authors(opened.changeSet.id)).map(author => author.category)).toContain('*')
+		const whileOpen = await h.service.changedCategories(h.projectId, (await store.get(h.projectId, opened.changeSet.id))!)
+		await h.service.abandon(h.projectId, opened.changeSet.id, h.admin)
+		expect((await store.get(h.projectId, opened.changeSet.id))!.closedCategories).toEqual({ categories: whileOpen.categories, assets: false })
 	}, GIT_HEAVY_MS)
 
 	// P1-04（22 §3「分支合併」那一欄、D110、D58）：分支合併的結果也要通過衍生索引的驗證。目的分支上有人直接 push 了指向不存在目標的

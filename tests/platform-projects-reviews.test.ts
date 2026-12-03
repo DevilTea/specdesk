@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { AccountService } from '../src/platform/accounts/service'
@@ -36,7 +36,7 @@ import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '.
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project } from './support/g0'
-import { makeDirectoryOutsideGit } from './support/git'
+import { git, makeDirectoryOutsideGit } from './support/git'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -512,23 +512,60 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect((await h.reviews.list(h.projectId, qa, { changeSetId: changeSet.id })).threads.map(thread => [thread.id, thread.blocking])).toEqual([[advisory.thread.id, false]])
 	})
 
-	it('decides who finalizes a thread on a closed change set from the categories written into it, without its commits (D167, D178)', async () => {
+	it('decides who finalizes a thread on a closed change set from what it changed when it closed, the same as while it was open, without its commits (D167)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
 		const qa = await h.member('qa')
 		const ux = await h.member('ux')
+		// 誰能定案：沒有定案權限的人被拒絕時回傳的 `requiredKeys`。
+		const finalizers = async (threadId: string) => ((await refusal(h.reviews.resolve(h.projectId, threadId, {}, qa))) as unknown as { requiredKeys: readonly string[] }).requiredKeys
 		const changeSet = await h.topicChangeSet(pm)
 		const onMerged = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '之後再看', blocking: false }, ux)
+		const whileOpen = await finalizers(onMerged.thread.id)
+		expect(whileOpen).toEqual(['topic.finalize'])
 		await h.merges.merge(h.projectId, changeSet.id, h.admin)
-		// 留言串服務看到的 commit 已經不在：照寫入的分類（topic）判斷，不回 version_unavailable。
-		expect(await refusal(h.reviews.resolve(h.projectId, onMerged.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['topic.finalize'] })
+		// 留言串服務看到的 commit 已經不在：照關閉時記下的分類判斷，不回 version_unavailable，結果和開啟中相同。
+		expect(await finalizers(onMerged.thread.id)).toEqual(whileOpen)
 		expect((await h.reviews.resolve(h.projectId, onMerged.thread.id, {}, pm)).thread.state).toBe('resolved')
+		// 寫了又改回原樣：改到的分類（淨差異）是空的，開啟中和關閉之後都看 `changeset.merge`，不看寫入過的分類。
+		const reverted = await h.service.open(h.projectId, { title: '改了又改回來' }, pm)
+		const original = await h.topics.get(h.projectId, reverted.id, TOPIC, pm)
+		const changed = await h.topics.update(h.projectId, reverted.id, TOPIC, { expectedRevision: original.topic.revision, title: '暫時' }, pm)
+		await h.topics.update(h.projectId, reverted.id, TOPIC, { expectedRevision: changed.topic.revision, title: original.topic.title }, pm)
+		const onReverted = await h.reviews.open(h.projectId, { anchor: { changeSetId: reverted.id }, body: '還是一樣', blocking: false }, ux)
+		expect(await finalizers(onReverted.thread.id)).toEqual(['changeset.merge'])
+		await h.service.abandon(h.projectId, reverted.id, pm)
+		expect(await finalizers(onReverted.thread.id)).toEqual(['changeset.merge'])
 		// 沒有寫入就放棄的變更集：`changeset.merge`。
 		const empty = await h.service.open(h.projectId, { title: '空的' }, pm)
 		const onAbandoned = await h.reviews.open(h.projectId, { anchor: { changeSetId: empty.id }, body: '還沒寫', blocking: false }, ux)
 		await h.service.abandon(h.projectId, empty.id, pm)
 		expect(await refusal(h.reviews.dismiss(h.projectId, onAbandoned.thread.id, {}, pm))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
 		expect((await h.reviews.dismiss(h.projectId, onAbandoned.thread.id, {}, h.admin)).thread.state).toBe('dismissed')
+	})
+
+	it('gives a change set restored from its backup the same finalizers while open and after it closes (D184, D167)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const qa = await h.member('qa')
+		const finalizers = async (threadId: string) => ((await refusal(h.reviews.resolve(h.projectId, threadId, {}, qa))) as unknown as { requiredKeys: readonly string[] }).requiredKeys
+		const opened = await h.service.open(h.projectId, { title: '會遺失' }, pm)
+		const current = await h.topics.get(h.projectId, opened.id, TOPIC, pm)
+		await h.topics.update(h.projectId, opened.id, TOPIC, { expectedRevision: current.topic.revision, title: '改過' }, pm)
+		// 等寫入之後的備份推上去（備份的 tree 就是 head 的 tree）。
+		const headTree = git(h.clone, 'rev-parse', `${(await store.get(h.projectId, opened.id))!.headCommit}^{tree}`).trim()
+		await vi.waitFor(() => expect(git(h.remote.path, 'for-each-ref', '--format=%(objectname)', `refs/specdesk/change-sets/${opened.id}`).trim() === '' ? '' : git(h.remote.path, 'rev-parse', `refs/specdesk/change-sets/${opened.id}^{tree}`).trim()).toBe(headTree), { timeout: 20_000, interval: 50 })
+		// 資料庫遺失這個變更集，再從備份還原：寫入的紀錄照備份重建，改到的分類照內容算。
+		await h.service.close()
+		await database.db.deleteFrom('change_set_authors').where('change_set_id', '=', opened.id).execute()
+		await database.db.deleteFrom('change_set_conflicts').where('change_set_id', '=', opened.id).execute()
+		await database.db.deleteFrom('change_sets').where('id', '=', opened.id).execute()
+		await h.service.restoreBackup(h.projectId, opened.id, pm)
+		expect((await store.get(h.projectId, opened.id))?.restoredAt).not.toBeNull()
+		const thread = await h.reviews.open(h.projectId, { anchor: { changeSetId: opened.id }, body: '還原的', blocking: false }, pm)
+		expect(await finalizers(thread.thread.id)).toEqual(['topic.finalize'])
+		await h.service.abandon(h.projectId, opened.id, pm)
+		expect(await finalizers(thread.thread.id)).toEqual(['topic.finalize'])
 	})
 
 	it('refuses NUL in a message, keeps newlines, and pages the messages of a thread (review)', async () => {
