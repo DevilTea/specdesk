@@ -1,0 +1,207 @@
+{
+	"$comment": "來源：docs/research/2026-12-02-spikes/spike-rules/dt/git-failure.table.json，轉成 11 §8 的格式：拿掉 id、title、groupGapsBy 和規則的 source；加上 D237 的兩條規則（R1b-stale-lease、R1c-ref-locked，試作故意沒寫）；試作裡 guard-demo.mjs 的連結改寫成 guards[]（Lifecycle project 的條件事件 credentialsFailed，D232）。",
+	"d237RuleIds": [
+		"R1b-stale-lease",
+		"R1c-ref-locked"
+	],
+	"table": {
+		"conditions": [
+			{
+				"name": "gitOp",
+				"domain": [
+					"fetch",
+					"push"
+				]
+			},
+			{
+				"name": "signal",
+				"domain": [
+					"nonFastForward",
+					"staleLease",
+					"refLocked",
+					"protectedBranch",
+					"authOkNoWrite",
+					"authRejected",
+					"repoNotFound",
+					"hostKeyChanged",
+					"credDecryptFailed",
+					"transientNetwork",
+					"localOwnership"
+				]
+			}
+		],
+		"outputs": [
+			{
+				"name": "projectEvent",
+				"domain": [
+					"credentialsFailed",
+					"none"
+				]
+			},
+			{
+				"name": "action",
+				"domain": [
+					"retryFromSync",
+					"stopWithDiagnostic",
+					"suspendWrites",
+					"logAndRetry",
+					"resultUnknown",
+					"logAndFlag"
+				]
+			}
+		],
+		"hitPolicy": "unique",
+		"infeasible": [
+			{
+				"when": {
+					"gitOp": "fetch",
+					"signal": [
+						"nonFastForward",
+						"staleLease",
+						"refLocked",
+						"protectedBranch",
+						"authOkNoWrite"
+					]
+				},
+				"why": "只有 push 會被這些理由拒絕"
+			}
+		],
+		"rules": [
+			{
+				"id": "R1-nonff",
+				"when": {
+					"gitOp": "push",
+					"signal": "nonFastForward"
+				},
+				"then": {
+					"projectEvent": "none",
+					"action": "retryFromSync"
+				}
+			},
+			{
+				"id": "R1b-stale-lease",
+				"when": {
+					"gitOp": "push",
+					"signal": "staleLease"
+				},
+				"then": {
+					"projectEvent": "none",
+					"action": "retryFromSync"
+				}
+			},
+			{
+				"id": "R1c-ref-locked",
+				"when": {
+					"gitOp": "push",
+					"signal": "refLocked"
+				},
+				"then": {
+					"projectEvent": "none",
+					"action": "retryFromSync"
+				}
+			},
+			{
+				"id": "R2-protected",
+				"when": {
+					"gitOp": "push",
+					"signal": "protectedBranch"
+				},
+				"then": {
+					"projectEvent": "none",
+					"action": "stopWithDiagnostic"
+				}
+			},
+			{
+				"id": "R3-nowrite",
+				"when": {
+					"gitOp": "push",
+					"signal": "authOkNoWrite"
+				},
+				"then": {
+					"projectEvent": "none",
+					"action": "stopWithDiagnostic"
+				}
+			},
+			{
+				"id": "R4-auth",
+				"when": {
+					"signal": "authRejected"
+				},
+				"then": {
+					"projectEvent": "credentialsFailed",
+					"action": "suspendWrites"
+				}
+			},
+			{
+				"id": "R5-404",
+				"when": {
+					"signal": "repoNotFound"
+				},
+				"then": {
+					"projectEvent": "credentialsFailed",
+					"action": "suspendWrites"
+				}
+			},
+			{
+				"id": "R6-hostkey",
+				"when": {
+					"signal": "hostKeyChanged"
+				},
+				"then": {
+					"projectEvent": "credentialsFailed",
+					"action": "suspendWrites"
+				}
+			},
+			{
+				"id": "R7-decrypt",
+				"when": {
+					"signal": "credDecryptFailed"
+				},
+				"then": {
+					"projectEvent": "credentialsFailed",
+					"action": "suspendWrites"
+				}
+			},
+			{
+				"id": "R8-transient",
+				"when": {
+					"signal": "transientNetwork"
+				},
+				"then": {
+					"projectEvent": "none",
+					"action": "logAndRetry"
+				}
+			},
+			{
+				"id": "R9-push-unknown",
+				"when": {
+					"gitOp": "push",
+					"signal": "transientNetwork"
+				},
+				"then": {
+					"projectEvent": "none",
+					"action": "resultUnknown"
+				}
+			},
+			{
+				"id": "R10-owner",
+				"when": {
+					"signal": "localOwnership"
+				},
+				"then": {
+					"projectEvent": "none",
+					"action": "logAndFlag"
+				}
+			}
+		],
+		"guards": [
+			{
+				"event": "credentialsFailed",
+				"output": "projectEvent",
+				"values": [
+					"credentialsFailed"
+				]
+			}
+		]
+	}
+}

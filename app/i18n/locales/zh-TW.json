@@ -503,7 +503,19 @@
       "too_many_revisions": "expectedRevisions 列的資源比這一批能修改的還多。",
       "alias_used_before_create": "有操作在建立暫時代號的操作之前就用了它。",
       "ambiguous_node": "這個內嵌節點 ID 出現在好幾個節點裡，請指定要操作哪一份。",
-      "too_many_targets": "關係的目標超過上限。"
+      "too_many_targets": "關係的目標超過上限。",
+      "decision_table_too_large": "決策表條件的組合數超過上限，請拆開表格或合併值。",
+      "decision_table_missing_deny": "deny-overrides 的決策表要指定哪些輸出值算拒絕。",
+      "decision_table_duplicate_rule_id": "決策表裡有兩條規則用了相同的 ID。",
+      "decision_table_duplicate_name": "決策表裡有兩個條件或兩個輸出同名。",
+      "decision_table_empty_domain": "決策表有條件或輸出沒有任何值。",
+      "decision_table_duplicate_value": "決策表的同一個值域裡有重複的值。",
+      "decision_table_unknown_condition": "決策表的規則引用了表裡沒有的條件。",
+      "decision_table_value_outside_domain": "決策表裡有值不在條件或輸出的值域裡。",
+      "decision_table_unknown_output": "決策表引用了表裡沒有的輸出。",
+      "decision_table_missing_output": "決策表有規則沒有給某個輸出的值。",
+      "decision_table_guard_unknown_output": "決策表的條件事件設定引用了表裡沒有的輸出。",
+      "decision_table_guard_value_outside_domain": "決策表的條件事件設定用了不在輸出值域裡的值。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
@@ -512,6 +524,20 @@
       "invalid_source": "匯出範圍裡有語意 Spec 的內容不正確，匯出的檔案會不完整。請先執行檢查。",
       "ambiguous_step": "用這個關鍵字語言寫出來，有一步會被讀成別的關鍵字。請改寫那一步的開頭，或換一種語言匯出。",
       "unreadable_source": "有語意 Spec 的檔案讀不懂，匯出時略過了它。"
+    },
+    "decision_table": {
+      "gap": "決策表沒有規則回答這個組合。",
+      "overlap": "要求唯一命中的決策表裡，有多條規則回答同一個組合。",
+      "contradiction": "多條規則對同一個組合給出不同的輸出。",
+      "unreachable_rule": "這條規則不會命中任何可能的組合。",
+      "ineffective_rule": "在這張表的命中方式下，這條規則從來不會決定結果。",
+      "guard_never_occurs": "沒有任何組合會產生這個條件事件。",
+      "guard_always_occurs": "每個組合都會產生這個條件事件；表格要有它不發生的情況。",
+      "lifecycle_missing": "條件引用的 Lifecycle 或 member 不存在。",
+      "lifecycle_deleted": "條件引用的 Lifecycle 已經刪除。",
+      "state_missing": "決策表用了 Lifecycle 裡沒有的狀態。",
+      "check_incomplete": "決策表的組合太多，沒有完成檢查。",
+      "more_findings": "同一種問題還有更多筆沒有列出。"
     }
   },
   "diagnosticFallback": {
@@ -543,7 +569,8 @@
     "branch": "無法建立長期分支。",
     "asset": "無法變更這個 Asset。",
     "semantic": "語意 Spec 的內容有問題。",
-    "gherkin": "無法匯出 Gherkin。"
+    "gherkin": "無法匯出 Gherkin。",
+    "decision_table": "決策表有問題。"
   },
   "projects": {
     "title": "專案",

@@ -77,7 +77,8 @@ describe('zh-TW glossary', () => {
 	})
 
 	it('never translates a domain noun', () => {
-		const offenders = [...zh].filter(([, value]) => FORBIDDEN_TRANSLATIONS.some(word => value.includes(word)))
+		// 「決策表」是 RFC 的用詞（D235、11 §8，Rule、Clause 的決策表內文），和 Review 的 Decision 是不同的東西，不算翻譯 Decision。
+		const offenders = [...zh].filter(([, value]) => FORBIDDEN_TRANSLATIONS.some(word => value.replaceAll('決策表', '').includes(word)))
 		expect(offenders).toEqual([])
 	})
 

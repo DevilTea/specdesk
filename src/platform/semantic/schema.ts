@@ -1,5 +1,6 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { validateDecisionTableField, type DecisionTable } from './decision-table'
 
 /**
  * 語意節點的內容格式和寫入時的檢查（P1-01；11 §2–§4，D59、D66、D69、D84、D153、D165、D250）。
@@ -25,7 +26,8 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  * - 步驟關鍵字只有 `given`、`when`、`then`（D66）：spec-tool 的 And、But 讀進來時就換成前一步的種類，儲存的也只有這三種；
  *   要寫成 And 是匯出（P1-06）的呈現。
  * - 驗證是嚴格的：不認得的欄位不通過。之後的工作項目加上的欄位（`anchors`、`decisionTable`、`eventPath`、範例資料的引用、
- *   `derivedFrom`）在各自的工作項目加進這裡。
+ *   `derivedFrom`）在各自的工作項目加進這裡。Rule、Clause 選填的 `decisionTable`（P1-20，11 §8）的格式和寫入時的拒絕在
+ *   `decision-table.ts`。
  *
  * **寫入時就拒絕**（11 §2、D250：資源本身看得出來、和其他資源無關的錯誤）：上面的格式錯誤、步驟順序不是
  * `Given* → When+ → Then+`、同一個關係重複同一個目標，以及關係的目標存在但種類不在允許範圍內（{@link checkRelationKinds}）。
@@ -50,9 +52,9 @@ export type StepKeyword = typeof STEP_KEYWORDS[number]
 export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string }>
-export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; notes?: string; deleted?: true }>
+export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
 export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string }>
-export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; notes?: string; deleted?: true }>
+export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
 export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string }>
 export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; notes?: string }>
 
@@ -136,8 +138,9 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
 			embedded(issues, data, id, 'rules', (item, path) => {
-				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'notes', 'deleted'])
+				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'decisionTable', 'notes', 'deleted'])
 				text(issues, item, path, 'statement')
+				issues.list.push(...validateDecisionTableField(item, path))
 				if (Object.hasOwn(item, 'uiNotNeeded') && item.uiNotNeeded !== true)
 					issues.add('semantic.invalid_value', jsonPointer(path, 'uiNotNeeded'), 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
 				notes(issues, item, path)
@@ -149,8 +152,9 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			text(issues, data, '', 'summary')
 			targets(issues, data, '', 'constrains', true)
 			embedded(issues, data, id, 'clauses', (item, path) => {
-				fields(issues, item, path, ['id', 'statement', 'constrains', 'notes', 'deleted'])
+				fields(issues, item, path, ['id', 'statement', 'constrains', 'decisionTable', 'notes', 'deleted'])
 				text(issues, item, path, 'statement')
+				issues.list.push(...validateDecisionTableField(item, path))
 				targets(issues, item, path, 'constrains', false)
 				notes(issues, item, path)
 			})
