@@ -82,6 +82,12 @@ describe('the MCP tool catalog (P0-17)', () => {
 		for (const name of ['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes', 'validate_change_set']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 語意 diff 和 Impact（P1-13）：所有成員都能查（D147：撰寫期間隨時可以查；D122）。
 		for (const name of ['get_changes', 'get_impact']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
+		// 範例資料（P1-08）：24 §1 自己的一組寫入工具，只列給有 `fixture.write` 的 token（只有它、沒有 `semantic.write` 也列得出來）。
+		for (const name of ['create_fixture', 'update_fixture', 'delete_fixture', 'restore_fixture']) {
+			expect(toolListed(byName(name), context({ permissions: ['fixture.write'] })), name).toBe(true)
+			expect(toolListed(byName(name), context({ permissions: ['semantic.write', 'api.write'] })), name).toBe(false)
+		}
+		for (const name of ['list_fixtures', 'get_fixture']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})

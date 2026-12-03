@@ -442,7 +442,10 @@ async function checkLayout(snapshot: WorkspaceSnapshot, config: WorkspaceIndexCo
 		for (const entry of await snapshot.list(root)) {
 			if (seen.has(entry.path)) continue
 			seen.add(entry.path)
-			if (!entry.regular && directories.has(entry.path)) continue
+			// 集合資料夾本身不是資料夾（一般檔案、符號連結、gitlink）時，快照列出它自己：不符合版面（21 §4〔推得：D250、22 §3〕）。
+			// 真的資料夾不會出現在列表裡，空的也不會。上一層已經報過（例如 `semantic` 是一個檔案，worktree 列 `semantic/features`
+			// 時也列出它自己）就不重複報。
+			if (!entry.regular && directories.has(entry.path) && [...seen].some(path => entry.path.startsWith(`${path}/`))) continue
 			const slash = entry.path.lastIndexOf('/')
 			const name = entry.path.slice(slash + 1)
 			const valid = entry.regular && directories.has(entry.path.slice(0, slash)) && name.endsWith('.json') && isUuidV7(name.slice(0, -'.json'.length))

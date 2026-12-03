@@ -53,6 +53,19 @@ export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
 	validation: readonly ValidationDiagnostic[]
 }>
 
+/**
+ * 診斷的目標是這一批的暫時代號配發的 ID 時，訊息補上呼叫端寫的代號（例如 Scenario 的 `fixtures` 寫了 `tmp:f`，換成的是這一批的
+ * Feature，種類不對）：呼叫端看到的是自己寫的代號，不是剛配發的 ID。
+ */
+function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Readonly<Record<string, string>>): readonly ValidationDiagnostic[] {
+	const byId = new Map(Object.entries(aliases).map(([alias, id]) => [id, alias]))
+	if (byId.size === 0) return diagnostics
+	return diagnostics.map((item) => {
+		const alias = item.target === undefined ? undefined : byId.get(item.target)
+		return alias === undefined ? item : { ...item, message: `${item.message} ${item.target} is ${alias} of this batch.` }
+	})
+}
+
 export type SemanticService = Readonly<{
 	write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome>
 	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: Readonly<{ includeDeletedNodes?: boolean }>): Promise<SemanticNodeView>
@@ -74,7 +87,8 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 					conflicted: new Set(conflicts.filter(conflict => isSemanticStoredKind(conflict.kind)).map(conflict => conflict.key)),
 				})
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
-				return { ...result, validation: await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`)) }
+				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
+				return { ...result, validation: withAliases(validation, result.aliases) }
 			},
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }

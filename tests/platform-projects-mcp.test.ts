@@ -728,4 +728,50 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			await readerClient.close()
 		}
 	})
+
+	// P1-08（24 §1「範例資料的寫入工具」、D91、D122、D58、D110）：只有 `fixture.write` 的 token 看得到範例資料的寫入工具；Scenario
+	// 用 `fixtures` 引用範例資料，範例資料軟刪除後 validate 只警告。
+	it('lets an Agent write example data through its own tools and a Scenario refer to it; a deleted dataset only warns (P1-08)', async () => {
+		const qa = await member(ready, ['qa'])
+		const writer = await createToken(ready.slug, qa.headers, { permissions: ['fixture.write', 'semantic.write'] })
+		const semanticOnly = await createToken(ready.slug, qa.headers, { permissions: ['semantic.write'] })
+		const client = await connect(ready.slug, writer.secret)
+		const semanticClient = await connect(ready.slug, semanticOnly.secret)
+		try {
+			expect(await toolNames(client)).toEqual(expect.arrayContaining(['create_fixture', 'update_fixture', 'delete_fixture', 'restore_fixture', 'list_fixtures', 'get_fixture']))
+			const semanticTools = await toolNames(semanticClient)
+			expect(semanticTools).toEqual(expect.arrayContaining(['list_fixtures', 'get_fixture']))
+			expect(semanticTools).not.toContain('create_fixture')
+
+			const changeSetId = (await tool(client, 'open_change_set', { title: '範例資料' })).body.changeSet.id as string
+			const created = await tool(client, 'create_fixture', { changeSetId, name: '三個專案', value: [{ slug: 'a' }, { slug: 'b' }, { slug: 'c' }] })
+			expect(created, JSON.stringify(created.body)).toMatchObject({ isError: false, body: { written: true, fixture: { name: '三個專案', deleted: false } } })
+			const fixtureId = created.body.fixture.id as string
+			expect(await tool(client, 'create_fixture', { changeSetId, name: 'x', value: 1, partitionId: generateUuidV7() })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+			expect(await tool(semanticClient, 'create_fixture', { changeSetId, name: 'x', value: 1 })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied', requiredKeys: ['fixture.write'] } })
+
+			const steps = [{ keyword: 'given', text: '有三個專案' }, { keyword: 'when', text: '打開列表' }, { keyword: 'then', text: '看到三個' }]
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '專案列表', summary: '列出專案', rules: [] } },
+				{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { title: '列出', steps, demonstrates: ['tmp:f'], fixtures: [fixtureId] } },
+			] })
+			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, validation: [] } })
+			const scenarioId = written.body.aliases['tmp:s'] as string
+			const read = await tool(semanticClient, 'get_fixture', { changeSetId, fixtureId })
+			expect(read.body).toMatchObject({ fixture: { id: fixtureId, value: [{ slug: 'a' }, { slug: 'b' }, { slug: 'c' }] }, referencedBy: [{ kind: 'scenario', id: scenarioId, path: '/fixtures/0' }] })
+
+			const deleted = await tool(client, 'delete_fixture', { changeSetId, fixtureId, expectedRevision: read.body.fixture.revision })
+			expect(deleted).toMatchObject({ isError: false, body: { fixture: { id: fixtureId, deleted: true } } })
+			expect((await tool(client, 'list_fixtures', { changeSetId })).body.fixtures).toEqual([])
+			const validation = await tool(semanticClient, 'validate_change_set', { changeSetId })
+			expect(validation.body).toMatchObject({ mergeBlocked: false, summary: { errors: 0, warnings: 1 }, diagnostics: [{ level: 'warning', code: 'validation.target_deleted', target: fixtureId, path: '/fixtures/0' }] })
+			const detail = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}`, adminHeaders)
+			expect(detail.body.changeSet.authors).toEqual([expect.objectContaining({ accountId: qa.id, categories: ['semantic', 'fixture'].sort() })])
+			await tool(client, 'abandon_change_set', { changeSetId })
+		}
+		finally {
+			await client.close()
+			await semanticClient.close()
+		}
+	})
 })
