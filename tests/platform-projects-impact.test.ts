@@ -290,6 +290,31 @@ describe.each(TEST_DATABASE_KINDS)('semantic diff and impact of change sets on %
 		expect(await refusal(h.semantic.changes(h.projectId, opened.id, pm, { since: { base: since.base, head: 'HEAD' } }))).toMatchObject({ code: 'change_set.invalid_base' })
 	})
 
+	it('leaves an unresolved conflicted resource out of the changes since a confirmation, and lists it after it is resolved with different content (D152, D230)', async () => {
+		const s = spec()
+		const h = await harness(s.prepare)
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '確認之後衝突' }, pm)
+		const feature = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		const confirmed = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '確認時的內容' } }], expectedRevisions: { [s.ids.featureId]: feature.resource.revision } }, pm)
+		const since = { base: confirmed.changeSet.baseCommit, head: confirmed.changeSet.headCommit }
+		// 目標分支改了同一個 Feature：同步時衝突，worktree 裡是目標分支的版本。
+		await pushToRemote(h.remote, workspace => s.writeFeature(workspace, '目標分支改了標題'))
+		await h.fetcher.fetchNow(h.projectId)
+		const pending = await h.semantic.impact(h.projectId, opened.id, pm, { since })
+		expect(pending.changeSet.conflicts).toEqual([{ path: `semantic/features/${s.ids.featureId}.json`, kind: 'feature', key: s.ids.featureId }])
+		expect(pending).toMatchObject({ sources: [], affected: [] })
+		expect((await h.semantic.changes(h.projectId, opened.id, pm, { since })).nodes).toEqual([])
+		// 解決時寫回確認時的內容：不算確認之後的修改。
+		const target = await h.semantic.node(h.projectId, opened.id, s.ids.featureId, pm)
+		const resolved = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '確認時的內容' } }], expectedRevisions: { [s.ids.featureId]: target.resource.revision } }, pm)
+		expect(resolved.changeSet.conflicts).toEqual([])
+		expect((await h.semantic.changes(h.projectId, opened.id, pm, { since })).nodes).toEqual([])
+		// 之後改成別的內容：列出。
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: s.ids.r0, data: { statement: '確認之後改的' } }], expectedRevisions: { [s.ids.featureId]: resolved.resources[0]!.revision } }, pm)
+		expect(await h.semantic.impact(h.projectId, opened.id, pm, { since })).toMatchObject({ sources: [{ id: s.ids.r0, status: 'modified' }], affected: [{ id: s.ids.s0 }] })
+	})
+
 	it('lists a replaced Asset as modified (D154, D249)', async () => {
 		const assetId = generateUuidV7()
 		const content = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1])

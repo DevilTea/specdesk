@@ -109,10 +109,18 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 	const compare = (idOrSlug: string, changeSetId: string, actor: ProjectActor, query: Readonly<{ base?: string; since?: SincePoint }>) =>
 		options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX, query.since ? { since: query.since } : query.base === undefined ? {} : { base: query.base })
 
-	/** 要列出的 diff：一般是 base 和 head 之間；給 `since` 時是那個時間點以來這個變更集自己的修改（D152）。 */
-	const diffOf = (comparison: ChangeSetComparison) => comparison.since
-		? ownChangesSince({ base: comparison.since.base.index, head: comparison.since.head.index }, { base: comparison.base.index, head: comparison.head.index }, PRODUCT_IMPACT_POLICY)
-		: semanticDiff(comparison.base.index, comparison.head.index, PRODUCT_IMPACT_POLICY)
+	/**
+	 * 要列出的 diff：一般是 base 和 head 之間；給 `since` 時是那個時間點以來這個變更集自己的修改（D152）。`since` 不列還沒解決的衝突資源
+	 * （和它的 Rule、Clause）：worktree 裡是目標分支的版本（D230），看起來像這個變更集改了它，其實是還沒決定。回應的 `changeSet.conflicts`
+	 * 列出它們，P1-14 等衝突解決之後再判斷（解決時寫回確認時的內容就不算修改）。一般的比較本來就看不到它們（head 和 base 相同）。
+	 */
+	const diffOf = (comparison: ChangeSetComparison) => {
+		if (!comparison.since) return semanticDiff(comparison.base.index, comparison.head.index, PRODUCT_IMPACT_POLICY)
+		const own = ownChangesSince({ base: comparison.since.base.index, head: comparison.since.head.index }, { base: comparison.base.index, head: comparison.head.index }, PRODUCT_IMPACT_POLICY)
+		const files = new Set(comparison.changeSet.conflicts.map(conflict => conflict.path))
+		const keys = new Set(comparison.changeSet.conflicts.map(conflict => conflict.key))
+		return { nodes: own.nodes.filter(node => !files.has(node.file) && !keys.has(node.id) && !(node.owner !== undefined && keys.has(node.owner))) }
+	}
 
 	const sinceOf = (comparison: ChangeSetComparison) => comparison.since ? { since: { base: comparison.since.base.commit, head: comparison.since.head.commit } } : {}
 
