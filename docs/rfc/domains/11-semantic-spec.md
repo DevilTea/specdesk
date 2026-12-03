@@ -43,6 +43,8 @@
 - **內嵌節點的 ID 和刪除**：
   - Rule 和 Clause 的 ID 也由工具配發，呼叫端不能指定〔推得：D134、D165〕；換 Feature、Rule 和 Clause 互轉都不改 ID（spec-tool 的規則，見 [spec-tool 調查](../research/spec-tool.md)）〔推得：D165〕。
   - Rule 和 Clause 互轉之後，其他節點指向它、但種類不再允許的關係（例如 Clause 的 `constrains` 指向轉成 Clause 的節點），牽涉其他資源，照 D110 只產生診斷，不擋這次寫入〔推得：D110、D250〕。
+  - 兩個檔案有同一個內嵌節點 ID 時，寫入只拒絕這次新加進來的重複；既有的重複由 validate 產生診斷、擋 merge，可以從其中一個檔案直接拿掉那一份（另一份還沒刪除時），不留刪除標記〔共識：D255〕。
+  - 「新加的關係」以節點判斷：搬到另一個檔案的 Rule 或 Clause，原本就有的關係不算新加〔推得：D110、D250〕。
   - 刪除 Rule 或 Clause 是軟刪除：帶刪除標記留在檔案裡，可以用同一個 ID 復原；指向它的關係照 D110 的「已軟刪除」只產生警告；讀取、匯出和交接預設排除已刪除的節點〔共識：D252〕。
 - **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
 - **Contract 的使用時機**〔共識：D141〕：HTTP 介面一律寫在 OpenAPI（見 [16](16-api-contract.md)）；Contract 只用在 OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件。Clause 寫 schema 表達不了的行為約束，HTTP 相關的用 `governedBy` 指向 operation。
@@ -213,9 +215,11 @@
 - Rule 的 statement 照樣必填，寫一句話的摘要；決策表是內文〔共識：D250〕。
 - **檢查**：完整性（宣告為不可能的組合除外）、矛盾和重疊、到不了的規則；引用的 Lifecycle 狀態不存在時報錯〔共識：D235〕。
   - 引用的 Lifecycle、member 或狀態不存在，照 D110 處理〔共識：D241〕。
-  - 缺口、矛盾、到不了的規則產生診斷；在這個 hit policy 下永遠不會生效的規則也列出來〔共識：D250〕。這些診斷不擋寫入和 merge，在交接範圍內列進 `readiness.advisory`〔共識：D241〕。
+  - 缺口、矛盾、到不了的規則產生診斷；在這個 hit policy 下永遠不會生效的規則也列出來〔共識：D250〕。
+    - 重疊和矛盾照 hit policy 的意思判斷〔推得：D235〕：unique 下命中多條規則就是重疊，輸出不同時是矛盾；first 只看第一條命中的規則，後面的規則改列成不會生效；deny-overrides 只看決定結果的那組規則是否一致。這些診斷不擋寫入和 merge，在交接範圍內列進 `readiness.advisory`〔共識：D241〕。
   - 表格本身不一致時拒絕寫入〔共識：D250〕，見 §2 的寫入錯誤。
-  - 條件 domain 的笛卡兒積超過上限時拒絕寫入，上限在實作時決定〔共識：D250〕。
+  - 條件 domain 的笛卡兒積超過上限時拒絕寫入，上限在實作時決定〔共識：D250〕。寫入時只算表格自己寫的 domain；引用 Lifecycle 的條件的 domain 屬於另一個資源，讀取時加上它超過上限，就回報「檢查沒有完成」的建議性診斷，不做分析〔推得：D250、§7.2〕。
+  - 也算表格本身不一致〔推得：D250〕：`then` 的值不在輸出 domain 裡、規則沒有決定每個輸出、`infeasible[]` 的 `when` 超出 domain 或沒寫 `why`、`deny` 出現在 deny-overrides 以外、名稱或 domain 的值重複、`when` 是空陣列、沒有任何輸出。
 - **和 Lifecycle 的連結**：D232 的 condition Rule 也接受決策表，用指定的輸出值當條件事件的 guard，並檢查「發生」和「不發生」都有規則產生〔共識：D235〕。
   - 寫法〔共識：D250〕：condition Rule 的錨點指向條件事件，決策表另外寫 `guards[]`：`{ event, output, values }`。檢查器確認每個條件事件至少有一個組合產生它，也至少有一個組合不產生它。
 - **Gherkin**〔共識：D250〕：決策表的列不自動轉成 Scenario。§2 的 Gherkin 限制（沿用 spec-tool）不支援表格和 Outline；每一列是一個條件組合，不是有步驟的情境，展開成 Scenario 只會產生大量重複的步驟。交接和 MCP 直接提供表格本身。

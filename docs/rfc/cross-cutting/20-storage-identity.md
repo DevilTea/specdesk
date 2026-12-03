@@ -127,7 +127,8 @@
 - **View 的現況截圖**〔共識：D137〕：View 可以選擇性引用實際產品的截圖，審查時和渲染證據並排對照，主要用在既有專案導入時確認現況規格和產品一致（見 [01](../01-lifecycle.md) §5）。不是必要條件，G1 不檢查；截圖由人或 Agent 自己上傳，產品改版後不會自動更新。自動比對列入 [backlog](../backlog.md)。
 - **撰寫**〔共識：D154〕：沿用 uiux 的 Asset 撰寫工具，和其他寫入一樣落在變更集裡。
   - Asset 不另外設權限分類：有任何一個內容分類撰寫權限的人或 token，就能上傳和替換。
-  - 人可以在 Workbench 上傳、替換、軟刪除 Asset，權限、大小上限和類型檢查和 MCP 相同〔共識：D251〕。
+  - 人可以在 Workbench 上傳、替換、軟刪除 Asset，權限、大小上限和類型檢查和 MCP 相同〔共識：D251〕；改名（D57）和復原（D58）也一樣。上傳一定落在已經開著的變更集裡，不會自動建立〔推得：D251〕。
+  - HTTP 上傳直接送原始位元組（`application/octet-stream`），不用 multipart：改變狀態的請求只收 `application/json`〔實作：uiux Rule 01a11485〕，用來擋跨站的簡單請求；只有 Asset 的上傳和替換兩條路由例外收 `application/octet-stream`，它不在 CORS safelist 裡，跨站送出一定要 preflight，所以防護不變〔推得：D251〕。
   - 同一個 ID 可以替換內容（沿用 uiux 的 `replaceAsset`），例如換掉 logo，所有引用它的畫面一起更新。
   - 替換後，引用它的資源算受影響（D147，見 [21](21-relations.md) §5），照影響確認串處理（[27](27-review.md) §3.1）；Asset 本身不另外套用核准規則。
 - **沒有引用的 Asset**〔共識：D115〕：不自動清理。Workbench 列出沒有任何資源引用的 Asset，刪除走軟刪除（D58）；永久清除和其他資源一樣第一版不做（D97，見 [backlog](../backlog.md)）。
