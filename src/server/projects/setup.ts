@@ -234,7 +234,7 @@ export async function replaceClone(input: Readonly<{
 			const commit = listed.refs.heads.get(branch)!
 			if (input.shouldClone && !input.shouldClone(commit)) return { skipped: true as const, commit }
 			await input.beforeClone?.()
-			const cloned = await cloneRepository(session, { url: input.remote.gitUrl, local: input.remote.local, branch, target: partial, timeoutMs: input.timeoutMs ?? CLONE_TIMEOUT_MS })
+			const cloned = await cloneRepository(session, { url: input.remote.gitUrl, local: input.remote.local, branch, target: partial, workspacePath: input.workspacePath, timeoutMs: input.timeoutMs ?? CLONE_TIMEOUT_MS })
 			if (!cloned.ok) throw new RepositoryError('repository.clone_failed', `Cloning the repository failed. ${connectionMessage('read', cloned.failure)}`, { failure: cloned.failure, ...(input.remote.local ? {} : { detail: cloned.detail }) })
 			const workspace = await inspectWorkspaceInTree(session, { gitArgs: [], cwd: partial, revision: 'HEAD', workspacePath: input.workspacePath })
 			if (input.checkWorkspace !== false) {

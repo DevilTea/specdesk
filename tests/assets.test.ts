@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -11,6 +12,7 @@ import { FileNativePersistence, type PersistenceFaultPoint } from '../src/persis
 import { ASSET_MAX_BYTES_CEILING, loadPlatformConfig, PlatformConfigError } from '../src/platform/config'
 import { expandConflictsToResources, withWholeAssets } from '../src/platform/git/branch-merge'
 import { MCP_BODY_MAX_BYTES } from '../src/server/mcp-http'
+import { attributePattern, verbatimAttributes } from '../src/platform/git/operations'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { crashImage, listFiles, makeStorageProject } from './support/storage-project'
 
@@ -238,5 +240,25 @@ describe('the Asset MCP tools (24 §1)', () => {
 		expect(upload.safeParse({ name: 'a', mediaType: 'image/png', contentBase64: 'AAAA' }).success).toBe(false)
 		expect(upload.safeParse({ changeSetId: 'c', name: 'a', mediaType: 'image/png', contentBase64: 'AAAA', path: '../x' }).success).toBe(false)
 		expect((byName('replace_asset').input.shape as Record<string, z.ZodType>).expectedRevision).toBeDefined()
+	})
+})
+
+describe('the verbatim attributes cover exactly the Workspace (20 §8)', () => {
+	it('unsets the content conversions for every file in the Workspace and nothing outside it, whatever characters the path has', async () => {
+		const project = await makeStorageProject(cleanup)
+		const repo = project.repo
+		await writeFile(join(repo, '.gitattributes'), '* text eol=crlf filter=evil\n')
+		for (const workspacePath of ['.specdesk', 'docs/spec', 'my spec', 'a*b', 'x[1]', 'q"t', 'h#ash', 'w?']) {
+			await writeFile(join(repo, '.git', 'info', 'attributes'), verbatimAttributes(workspacePath))
+			const attributes = (path: string) => execFileSync('git', ['check-attr', 'text', 'eol', 'filter', '--', path], { cwd: repo, encoding: 'utf8' })
+			const inside = attributes(`${workspacePath}/assets/${ID}/content`)
+			// check-attr 會把特殊字元的路徑加上引號，所以只看每一行的屬性。
+			expect(inside.trim().split('\n').map(line => line.replace(/^.*: (\w+): (\w+)$/u, '$1=$2')), workspacePath).toEqual(['text=unset', 'eol=unset', 'filter=unset'])
+			// Workspace 以外（包括名稱只差一點的資料夾和 glob 會誤配的名稱）照 repo 的設定。
+			for (const outside of ['README.md', `${workspacePath}x/file`, 'aXb/file', 'x1/file', 'wz/file', `nested/${workspacePath}/file`])
+				expect(attributes(outside).split('\n')[0], `${workspacePath} vs ${outside}`).toMatch(/: text: set$/u)
+		}
+		expect(attributePattern('')).toBe('*')
+		expect(attributePattern('.specdesk')).toBe('/.specdesk/**')
 	})
 })

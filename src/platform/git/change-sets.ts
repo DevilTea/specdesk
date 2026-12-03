@@ -1,8 +1,8 @@
 import { writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 
 import { isLocalConfigurationFailure, withoutRemoteLines, type GitResult, type GitSession } from './isolated-git'
-import { ensureVerbatimAttributes, failureOf, type GitFailure, type RemoteTarget } from './operations'
+import { ensureVerbatimWorkspace, failureOf, type GitFailure, type RemoteTarget } from './operations'
 
 /**
  * 變更集用到的 git 操作（23 §3–§4；D21、D87、D133、D176、D184，P0-11），都在隔離的 git session 裡執行
@@ -60,7 +60,7 @@ export const WRITE_CONFIG: readonly string[] = Object.freeze([
 	'-c', `user.name=${SERVICE_COMMIT_IDENTITY.name}`,
 	'-c', `user.email=${SERVICE_COMMIT_IDENTITY.email}`,
 	// 不改換行。專案 repo 的 `.gitattributes` 的內容轉換（`text`、`eol`、`filter` 等）由 clone 的 `info/attributes` 關掉
-	// （`operations.ts` 的 `ensureVerbatimAttributes`：clone、加 worktree 和 commit 之前都確認，20 §8）。
+	// （`operations.ts` 的 `ensureVerbatimWorkspace`：clone、開專案、加 worktree、重設、取出和 commit 之前都確認，20 §8）。
 	'-c', 'core.autocrlf=false',
 ])
 
@@ -142,8 +142,8 @@ export async function listRefs(session: GitSession, cwd: string, prefix: string)
  * 在 clone 裡加一個 worktree，detached HEAD 指在 `commit`（23 §3 第 2 點：每個變更集在服務的 clone 裡有一個
  * worktree）。先清掉指向已經不存在的目錄的 worktree 紀錄。
  */
-export async function addWorktree(session: GitSession, clone: string, path: string, commit: string): Promise<void> {
-	await ensureVerbatimAttributes(join(clone, '.git'))
+export async function addWorktree(session: GitSession, clone: string, path: string, commit: string, workspacePath: string): Promise<void> {
+	await ensureVerbatimWorkspace(session, clone, workspacePath)
 	await session.run([...WRITE_CONFIG, 'worktree', 'prune'], { cwd: clone })
 	check('add a worktree', await session.run([...WRITE_CONFIG, 'worktree', 'add', '--quiet', '--detach', '--force', '--', path, commit], { cwd: clone }))
 }
@@ -179,7 +179,7 @@ export async function dirtyPaths(session: GitSession, worktree: string, workspac
  */
 export async function commitWorkspace(session: GitSession, worktree: string, workspacePath: string, message: string): Promise<string | undefined> {
 	// clone 可能是這個版本之前建立的：確認位元組原樣進 Git（20 §8）。
-	await ensureVerbatimAttributes(await commonDirectory(session, worktree))
+	await ensureVerbatimWorkspace(session, worktree, workspacePath)
 	const added = await session.run([...WRITE_CONFIG, 'add', '--all', '--force', '--', workspacePath], { cwd: worktree })
 	if (!added.ok) {
 		// Workspace 資料夾整個不存在（例如還沒建立）：只把已經追蹤的檔案標成刪除。
@@ -197,7 +197,8 @@ export async function commitWorkspace(session: GitSession, worktree: string, wor
  * worktree 換到 `commit`（`reset --hard`）：同步、改目標、還原之後，或交易日誌復原之前同步就中斷時。只動 Workspace
  * 以外的檔案和 Workspace 裡追蹤的檔案；沒有追蹤的檔案由儲存引擎的復原清掉（暫存檔）。
  */
-export async function resetWorktree(session: GitSession, worktree: string, commit: string): Promise<void> {
+export async function resetWorktree(session: GitSession, worktree: string, commit: string, workspacePath: string): Promise<void> {
+	await ensureVerbatimWorkspace(session, worktree, workspacePath)
 	check('reset the worktree', await session.run([...WRITE_CONFIG, 'reset', '--quiet', '--hard', commit], { cwd: worktree }))
 }
 
@@ -214,7 +215,8 @@ export async function changedPaths(session: GitSession, cwd: string, from: strin
  * worktree 裡的一個檔案換成 `commit` 的版本（`commit` 沒有那個檔案就刪掉）：採用目標分支的版本解衝突（23 §4 第 2 點）。
  * 呼叫端持有儲存引擎的鎖。
  */
-export async function takeFileFrom(session: GitSession, worktree: string, commit: string, path: string): Promise<void> {
+export async function takeFileFrom(session: GitSession, worktree: string, commit: string, path: string, workspacePath: string): Promise<void> {
+	await ensureVerbatimWorkspace(session, worktree, workspacePath)
 	const listed = check('list a file', await session.run(['ls-tree', '--full-tree', '--name-only', commit, '--', path], { cwd: worktree }))
 	if (listed.split('\n').includes(path)) check('take the target version', await session.run([...WRITE_CONFIG, 'checkout', '--quiet', commit, '--', path], { cwd: worktree }))
 	else check('take the target deletion', await session.run([...WRITE_CONFIG, 'rm', '-q', '-f', '--ignore-unmatch', '--', path], { cwd: worktree }))
@@ -261,16 +263,11 @@ export async function readCommittedFile(session: GitSession, cwd: string, commit
  */
 export async function commitDirectoryOnto(session: GitSession, cwd: string, input: Readonly<{ base: string; directory: string; workspacePath: string; message: string }>): Promise<string> {
 	const indexFile = join(session.directory, `salvage-${Date.now()}-${Math.random().toString(16).slice(2)}.index`)
-	await ensureVerbatimAttributes(await commonDirectory(session, cwd))
+	await ensureVerbatimWorkspace(session, cwd, input.workspacePath)
 	check('read the base tree', await session.run(['read-tree', input.base], { cwd, indexFile }))
 	check('stage the kept Workspace', await session.run([...WRITE_CONFIG, '--work-tree', input.directory, 'add', '--all', '--force', '--', input.workspacePath], { cwd, indexFile }))
 	const tree = check('write the tree', await session.run(['write-tree'], { cwd, indexFile })).trim()
 	return check('commit the kept Workspace', await session.run([...WRITE_CONFIG, 'commit-tree', tree, '-p', input.base, '-m', input.message], { cwd })).trim()
-}
-
-/** repo（或 worktree）的 common dir 的絕對路徑：`info/attributes` 在那裡，所有 worktree 共用。 */
-async function commonDirectory(session: GitSession, cwd: string): Promise<string> {
-	return resolve(cwd, check('find the repository', await session.run(['rev-parse', '--git-common-dir'], { cwd })).trim())
 }
 
 /** 一個 Git 物件的大小（位元組）；讀不到時是 undefined。 */
@@ -360,6 +357,7 @@ export async function isSymbolicRef(session: GitSession, cwd: string, ref: strin
  * 資料夾裡沒有追蹤的檔案刪掉。呼叫端持有儲存引擎的鎖。
  */
 export async function discardWorktreeChanges(session: GitSession, worktree: string, workspacePath: string): Promise<void> {
+	await ensureVerbatimWorkspace(session, worktree, workspacePath)
 	check('reset the worktree', await session.run([...WRITE_CONFIG, 'reset', '--quiet', '--hard', 'HEAD'], { cwd: worktree }))
 	check('clean the Workspace', await session.run([...WRITE_CONFIG, 'clean', '-q', '-f', '-d', '-x', '--', workspacePath], { cwd: worktree }))
 }

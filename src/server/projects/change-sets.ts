@@ -60,7 +60,7 @@ import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeB
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
-import { localPathState } from '../../platform/git/operations'
+import { ensureVerbatimWorkspace, localPathState } from '../../platform/git/operations'
 import { CONTENT_CATEGORIES, type ContentCategory } from '../../platform/projects/permissions'
 import { ProjectError, type ProjectActor, type ProjectService, type ProjectView } from '../../platform/projects/service'
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
@@ -574,6 +574,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	const extension: ProjectContextExtension = Object.freeze({
 		name: 'change-sets',
 		async open(context: ProjectContext) {
+			// 這個版本之前建立的 clone：Workspace 的位元組原樣進出 Git 的升級（20 §8，`ensureVerbatimWorkspace`）在這裡做，這時還沒有任何
+			// 變更集的引擎在寫 worktree。失敗只記 log，之後每個 Git 入口都會再確認一次。
+			if (existsSync(join(context.persistence.worktreeRoot, '.git'))) {
+				await local(session => ensureVerbatimWorkspace(session, context.persistence.worktreeRoot, context.persistence.workspacePath))
+					.catch((error: unknown) => diagnostics.warn(`specdesk: could not set up verbatim Workspace bytes for project ${context.projectId}: ${error instanceof Error ? error.message : String(error)}`))
+			}
 			const map = new Map<string, Promise<FileNativePersistence>>()
 			engines.set(context, map)
 			return async () => {
@@ -793,7 +799,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			if (!head) throw unavailable()
 			// worktree 目錄在、但已經不是有效的 worktree：搬開保留，不刪掉。
 			const moved = existsSync(worktree) ? await moveAside(projectId, id) : undefined
-			await addWorktree(session, clone, worktree, head)
+			await addWorktree(session, clone, worktree, head, context.persistence.workspacePath)
 			await removeStaleState(context, worktree)
 			return moved
 		}))
@@ -988,7 +994,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					head = status.head
 				}
 				else {
-					await engine.withLock(() => resetWorktree(session, worktree, head!))
+					await engine.withLock(() => resetWorktree(session, worktree, head!, workspacePath))
 				}
 			}
 			let discarded: Readonly<{ reason: string; paths: readonly string[] }> | undefined
@@ -1253,7 +1259,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const base = await options.gitLock.shared(project.id, () => local(async (session) => {
 				const commit = await targetCommit(session, project.id, target)
 				await updateRefs(session, clone, [{ ref: changeSetRef(id), commit }, { ref: baseRef(id), commit }])
-				await addWorktree(session, clone, worktree, commit)
+				await addWorktree(session, clone, worktree, commit, context.persistence.workspacePath)
 				await removeStaleState(context, worktree)
 				return commit
 			}))
@@ -1286,7 +1292,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					// 衝突的雙方版本都在 Git ref 裡（D176）：我方是來源 commit，對方是 base（目的分支）。
 					...(input.conflicts.length > 0 ? [{ ref: conflictRef(id, n, 'ours'), commit: input.source.commit }, { ref: conflictRef(id, n, 'base'), commit: input.mergeBase ?? input.base }] : []),
 				])
-				await addWorktree(session, clone, worktree, input.head)
+				await addWorktree(session, clone, worktree, input.head, repository.workspacePath)
 				await removeStaleState(context, worktree)
 			}))
 			const conflicts = input.conflicts.map(path => conflictEntry(context.persistence, repository.workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: input.source.commit, theirsCommit: input.base }))
@@ -1396,7 +1402,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				if (committed !== undefined && await resolveCommit(session, clone, changeSetRef(id)) === committed)
 					await updateRefs(session, clone, [{ ref: changeSetRef(id), commit: previous, expected: committed }])
 				await engine.withLock(async () => {
-					await resetWorktree(session, worktreeOf(projectId, id), previous)
+					await resetWorktree(session, worktreeOf(projectId, id), previous, workspacePath)
 					await discardWorktreeChanges(session, worktreeOf(projectId, id), workspacePath)
 				})
 			})
@@ -1517,7 +1523,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				try {
 					// 衝突的資源在 worktree 裡本來就是目標分支的版本；不是時（理論上不會）換成 base 的版本。
 					await engine.withLock(() => local(async (session) => {
-						for (const item of paths) await takeFileFrom(session, worktreeOf(project.id, id), record.baseCommit, `${repository.workspacePath}/${item}`)
+						for (const item of paths) await takeFileFrom(session, worktreeOf(project.id, id), record.baseCommit, `${repository.workspacePath}/${item}`, repository.workspacePath)
 					}))
 				}
 				catch (error) {
@@ -1633,7 +1639,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			])
 			refsMoved = true
 			await options.afterSyncRefs?.(id)
-			await engine.withLock(() => resetWorktree(session, worktree, head))
+			await engine.withLock(() => resetWorktree(session, worktree, head, workspacePath))
 			return {
 				head,
 				conflicts: conflicted.map(path => conflictEntry(engine, workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: record.headCommit, theirsCommit: onto })),
@@ -2331,7 +2337,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				{ ref: conflictRef(id, n, 'base'), commit: base, expected: null },
 			]),
 		])
-		await addWorktree(session, clone, worktree, head)
+		await addWorktree(session, clone, worktree, head, workspacePath)
 		await removeStaleState(context, worktree)
 		const classifier = context.openWorktreeEngine(worktree)
 		try {
@@ -2614,7 +2620,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				if (!base) throw new ChangeSetError('change_set.target_missing', `The target branch ${record.targetBranch} of change set ${id} no longer exists.`)
 				const head = headKnown ? record.headCommit : base
 				await updateRefs(session, clone, [{ ref: changeSetRef(id), commit: head, expected: null }, { ref: baseRef(id), commit: base, expected: null }])
-				await addWorktree(session, clone, worktree, head)
+				await addWorktree(session, clone, worktree, head, context.persistence.workspacePath)
 				await removeStaleState(context, worktree)
 				result = { base, head, source: salvageable ? 'salvage' : 'none', lostReason: headKnown ? null : foreign ? 'foreign_backup' : malformedOwn ? 'malformed_backup' : 'no_backup', conflicts: [], syncCount: 0, ignoredPaths: [], droppedConflicts: [] }
 			}
@@ -2626,7 +2632,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				discarded = merged.discarded
 				if (merged.head) {
 					await updateRefs(session, clone, [{ ref: changeSetRef(id), commit: merged.head, expected: result.head }])
-					await resetWorktree(session, worktree, merged.head)
+					await resetWorktree(session, worktree, merged.head, context.persistence.workspacePath)
 					// 採用的差異包括 commit 過、沒推上去的寫入：內容沒有丟失。
 					result = { ...result, head: merged.head, lostReason: merged.restoresCommitted ? null : result.lostReason }
 					author = merged.author

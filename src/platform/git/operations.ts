@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { accessSync, constants, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { classifyGitFailure, errorTail, isLocalConfigurationFailure, type GitFailureClass, type GitResult, type GitSession } from './isolated-git'
 
@@ -219,34 +219,79 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 }
 
 /**
- * 服務的 clone 裡，Git 對檔案內容一律不做轉換（20 §8〔推得：D249、D59〕）：規格 repo 的 `.gitattributes`（`text`、`eol`、`filter`、
- * `ident`、`working-tree-encoding`）不能改寫服務寫進 Git、或從 Git 取出的位元組，否則 Asset 記下的 digest 對不上 Git 裡的內容，JSON
- * 資源的 revision 也會因為換行而變動。`$GIT_DIR/info/attributes` 的優先順序高於 repo 裡的 `.gitattributes`，而且所有 worktree 共用
- * （它在 common dir）。只關掉內容轉換：`merge`、`diff` 這類屬性照舊，所以 Workspace 以外的檔案在分支合併時照 repo 的 merge driver
- * 合併（D220）。這個 clone 只有服務使用，檔案整份由服務管理。
+ * 服務的 clone 裡，Git 對 Workspace 的檔案內容不做轉換（20 §8〔推得：D249、D59〕）：規格 repo 的 `.gitattributes`（`text`、`eol`、
+ * `filter`、`ident`、`working-tree-encoding`）不能改寫服務寫進 Git、或從 Git 取出的 Workspace 位元組，否則 Asset 記下的 digest 對不上
+ * Git 裡的內容，JSON 資源的 revision 也會因為換行而變動。`$GIT_DIR/info/attributes` 的優先順序高於 repo 裡的 `.gitattributes`，而且
+ * 所有 worktree 共用（它在 common dir）。範圍只有 Workspace 資料夾：Workspace 以外的檔案照 repo 的設定（D70），也只關掉內容轉換，
+ * `merge`、`diff` 這類屬性照舊。這個檔案只有服務寫，內容整份由服務管理。Workspace 路徑在 G0 完成後不能改（`setup.ts`），G0 期間
+ * 改了路徑會重新 clone，所以一個 clone 只對應一個路徑；萬一不同，下一次 {@link ensureVerbatimWorkspace} 照新的路徑改寫。
  */
-export const VERBATIM_ATTRIBUTES = '# specdesk: the service writes and reads every file byte for byte (20 §8).\n* -text -eol -crlf -filter -ident -working-tree-encoding\n'
+export function verbatimAttributes(workspacePath: string): string {
+	return `# specdesk: the service writes and reads the Workspace byte for byte (20 §8).\n${attributePattern(workspacePath)} -text -eol -crlf -filter -ident -working-tree-encoding\n`
+}
 
-/** 寫好（或改正）`<gitCommonDir>/info/attributes`（{@link VERBATIM_ATTRIBUTES}）。已經是這個內容時不動。 */
-export async function ensureVerbatimAttributes(gitCommonDir: string): Promise<void> {
-	const info = join(gitCommonDir, 'info')
-	const path = join(info, 'attributes')
+/**
+ * Workspace 資料夾底下所有檔案的 gitattributes pattern：`/<路徑>/**`（從 repo 根目錄算起）；Workspace 是 repo 根目錄本身時是 `*`。
+ * 路徑裡的 glob 字元（`\`、`*`、`?`、`[`、`]`）用反斜線跳脫；有空白、`"`、`#` 或反斜線時整個 pattern 用 C 語言的引號寫
+ * （gitattributes 的規則：雙引號開頭的 pattern 照 C 的寫法解讀）。Workspace 路徑不會有控制字元（`normalizeWorkspacePath`）。
+ */
+export function attributePattern(workspacePath: string): string {
+	if (workspacePath === '') return '*'
+	const pattern = `/${workspacePath.replace(/[\\*?[\]]/gu, character => `\\${character}`)}/**`
+	if (!/[\s"#\\]/u.test(pattern)) return pattern
+	return `"${pattern.replace(/[\\"]/gu, character => `\\${character}`)}"`
+}
+
+/**
+ * 確認 clone 的 `info/attributes` 是 {@link verbatimAttributes}（`cwd` 是 clone 或它的任何一個 worktree）。已經是時什麼都不做。
+ *
+ * **升級**：這個版本之前建立的 clone 沒有這個檔案，它的 worktree 裡的 Workspace 檔案是照 repo 的 `.gitattributes` 轉換過才取出的
+ * （例如 `eol=crlf` 加上 CR）。只寫檔案的話，這些檔案在新的設定下會變成「已修改」：主要 worktree 的 `reset --keep` 會失敗，變更集
+ * 的下一次 commit 也會把沒有人寫的轉換結果 commit 進去。所以寫檔案之前，先在每個 worktree 用**舊的**設定找出和 index 一致的 Workspace
+ * 檔案（它們只是轉換過的取出結果），寫好之後把這些檔案從 index 原樣重新取出；和 index 不一致的檔案（崩潰留下、還沒 commit 的寫入）
+ * 不動，照原本的流程處理（它們是儲存引擎寫的原始位元組）。呼叫端要確定這段期間沒有別的請求在寫這些 worktree（變更集服務在開啟
+ * 專案的 context 時做，那時還沒有任何變更集的引擎）。
+ */
+export async function ensureVerbatimWorkspace(session: GitSession, cwd: string, workspacePath: string): Promise<void> {
+	const common = resolve(cwd, checkOk(await session.run(['rev-parse', '--git-common-dir'], { cwd })).trim())
+	const path = join(common, 'info', 'attributes')
+	const wanted = verbatimAttributes(workspacePath)
 	const current = await readFile(path, 'utf8').catch(() => undefined)
-	if (current === VERBATIM_ATTRIBUTES) return
-	await mkdir(info, { recursive: true })
+	if (current === wanted) return
+	const pathspec = workspacePath === '' ? '.' : workspacePath
+	const listed = checkOk(await session.run(['worktree', 'list', '--porcelain', '-z'], { cwd })).split('\0')
+	const worktrees = listed.filter(line => line.startsWith('worktree ')).map(line => line.slice('worktree '.length)).filter(directory => existsSync(join(directory, '.git')))
+	const clean = new Map<string, string[]>()
+	for (const worktree of worktrees) {
+		const tracked = checkOk(await session.run(['ls-files', '-z', '--', pathspec], { cwd: worktree })).split('\0').filter(item => item !== '')
+		if (tracked.length === 0) continue
+		const dirty = new Set(checkOk(await session.run(['diff', '--name-only', '-z', '--no-ext-diff', '--', pathspec], { cwd: worktree })).split('\0').filter(item => item !== ''))
+		clean.set(worktree, tracked.filter(item => !dirty.has(item)))
+	}
+	await mkdir(join(common, 'info'), { recursive: true })
 	const temporary = `${path}.specdesk-${randomBytes(6).toString('hex')}.tmp`
-	await writeFile(temporary, VERBATIM_ATTRIBUTES)
+	await writeFile(temporary, wanted)
 	await rename(temporary, path)
+	for (const [worktree, files] of clean) {
+		if (files.length === 0) continue
+		// `--index`：index 也記下新的 stat（檔案大小變了，只靠 refresh 會一直被當成已修改）。
+		checkOk(await session.run(['checkout-index', '--force', '--index', '-z', '--stdin'], { cwd: worktree, input: `${files.join('\0')}\0` }))
+	}
+}
+
+function checkOk(result: GitResult): string {
+	if (!result.ok) throw new Error(`git failed while setting up verbatim Workspace bytes: ${errorTail(result.stderr)}`)
+	return result.stdout
 }
 
 /**
  * clone 到 `target`，checkout `branch`（23 §2 第 5 點）。本機的 repo 也走一般的傳輸（`--no-local`），不用 hard link。先不 checkout，
- * 寫好 {@link ensureVerbatimAttributes} 再取出檔案，連第一次 checkout 都不經過 repo 的 `.gitattributes` 轉換。
+ * 寫好 {@link ensureVerbatimWorkspace} 再取出檔案，連第一次 checkout 都不經過 repo 的 `.gitattributes` 轉換。
  */
-export async function cloneRepository(session: GitSession, input: Readonly<{ url: string; local: boolean; branch: string; target: string; timeoutMs?: number }>): Promise<Readonly<{ ok: true }> | GitFailure> {
+export async function cloneRepository(session: GitSession, input: Readonly<{ url: string; local: boolean; branch: string; target: string; workspacePath: string; timeoutMs?: number }>): Promise<Readonly<{ ok: true }> | GitFailure> {
 	const result = await session.run(['clone', '--quiet', '--no-local', '--no-checkout', ...uploadPackArgs(input), '--origin', 'origin', '--branch', input.branch, '--', input.url, input.target], input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
 	if (!result.ok) return failureOf(result)
-	await ensureVerbatimAttributes(join(input.target, '.git'))
+	await ensureVerbatimWorkspace(session, input.target, input.workspacePath)
 	const checkout = await session.run(['-c', 'core.autocrlf=false', 'reset', '--quiet', '--hard', 'HEAD'], { cwd: input.target })
 	return checkout.ok ? { ok: true } : failureOf(checkout)
 }

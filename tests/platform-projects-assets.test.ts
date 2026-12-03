@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { createApp, createRouter, eventHandler, toWebHandler } from 'h3'
@@ -29,6 +29,7 @@ import { createChangeSetService, type ChangeSetService } from '../src/server/pro
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { projectDataLayout } from '../src/server/projects/layout'
 import { createMergeService, type MergeService } from '../src/server/projects/merge'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
@@ -480,6 +481,51 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 		expect((await h.assets.content(h.projectId, opened.id, asset.id, h.admin)).content).toEqual(PNG)
 		expect(await refusal(h.assets.rename(h.projectId, opened.id, asset.id, { expectedRevision: asset.revision, name: 'x.png' }, h.admin))).toMatchObject({ code: 'asset.revision_conflict' })
 		expect(await refusal(h.assets.rename(h.projectId, opened.id, asset.id, { expectedRevision: renamed.asset.revision, name: 'a\u202Egnp.exe' }, h.admin))).toMatchObject({ code: 'asset.invalid_name' })
+	}, GIT_HEAVY_MS)
+
+
+	it('upgrades a clone made before verbatim Workspace bytes: converted checkouts come back clean, uncommitted edits stay, merges and later commits have no spurious changes (20 §8)', async () => {
+		const h = await harness({ gitattributes: '* text=auto eol=crlf\n' })
+		const lf = Buffer.from('a,b\nc,d\n')
+		const opened = await h.service.open(h.projectId, { title: '升級前' }, h.admin)
+		const table = (await h.assets.upload(h.projectId, opened.id, { name: 'table.csv', mediaType: 'text/csv', contentBase64: b64(lf) }, h.admin)).asset
+		await h.assets.upload(h.projectId, opened.id, { name: 'logo.png', mediaType: 'image/png', contentBase64: b64(PNG) }, h.admin)
+		// 模擬這個版本之前的 clone：沒有 info/attributes，Workspace 照 repo 的 `.gitattributes` 轉換後取出（JSON 和 CSV 變成 CRLF）。
+		await h.registry.unload(h.projectId)
+		const worktree = join(projectDataLayout(h.home, h.projectId).worktrees, opened.id)
+		await rm(join(h.clone, '.git', 'info', 'attributes'))
+		for (const directory of [h.clone, worktree]) {
+			await rm(join(directory, '.specdesk'), { recursive: true, force: true })
+			git(directory, 'checkout', '--', '.specdesk')
+			expect(git(directory, 'status', '--porcelain', '--', '.specdesk'), directory).toBe('')
+		}
+		expect(await readFile(join(worktree, '.specdesk', 'assets', table.id, 'content'))).toEqual(Buffer.from('a,b\r\nc,d\r\n'))
+		expect((await readFile(join(h.clone, '.specdesk', 'workspace.json'))).includes(0x0D)).toBe(true)
+		// 崩潰留下、還沒 commit 的寫入（和 index 不一致）：升級不能蓋掉它。
+		const edited = join(worktree, '.specdesk', 'assets', table.id, 'asset.json')
+		const uncommitted = Buffer.concat([await readFile(edited), Buffer.from(' ')])
+		await writeFile(edited, uncommitted)
+		// 開專案的 context 時升級（還沒有任何變更集的引擎）。
+		await h.registry.open(h.projectId)
+		expect(await readFile(join(h.clone, '.git', 'info', 'attributes'), 'utf8')).toContain('/.specdesk/** -text')
+		expect(git(h.clone, 'status', '--porcelain')).toBe('')
+		expect((await readFile(join(h.clone, '.specdesk', 'workspace.json'))).includes(0x0D)).toBe(false)
+		expect(git(worktree, 'status', '--porcelain')).toBe(` M .specdesk/assets/${table.id}/asset.json\n`)
+		expect(await readFile(edited)).toEqual(uncommitted)
+		expect(await readFile(join(worktree, '.specdesk', 'assets', table.id, 'content'))).toEqual(lf)
+		// 拿掉那筆模擬的寫入之後照常使用：內容讀得到、merge 成功、主要 worktree 跟上遠端。
+		git(worktree, 'checkout', '--', `.specdesk/assets/${table.id}/asset.json`)
+		expect((await h.assets.content(h.projectId, opened.id, table.id, h.admin)).content).toEqual(lf)
+		await h.service.markReady(h.projectId, opened.id, h.admin)
+		const merged = await h.merges.merge(h.projectId, opened.id, h.admin)
+		expect(git(h.clone, 'rev-parse', 'HEAD').trim()).toBe(merged.commit)
+		expect(git(h.clone, 'status', '--porcelain')).toBe('')
+		// 之後的寫入只改到寫的東西。
+		const next = await h.service.open(h.projectId, { title: '升級後' }, h.admin)
+		const before = (await store.get(h.projectId, next.id))!.headCommit
+		const current = await h.assets.get(h.projectId, next.id, table.id, h.admin)
+		const renamed = await h.assets.rename(h.projectId, next.id, table.id, { expectedRevision: current.revision, name: 'renamed.csv' }, h.admin)
+		expect(git(h.clone, 'diff', '--name-only', before, renamed.changeSet.headCommit).trim()).toBe(`.specdesk/assets/${table.id}/asset.json`)
 	}, GIT_HEAVY_MS)
 
 	// 20 §8〔推得：D249、D59〕：Asset 的位元組原樣進 Git，不受規格 repo 的 `.gitattributes` 影響（換行、filter、ident）。
