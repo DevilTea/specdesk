@@ -1,12 +1,12 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { base64DecodedLength, decodeStrictBase64, detectSignatureMediaType, normalizeAssetName, normalizeMediaType } from '../../domain/assets'
 import { isUuidV7 } from '../../domain/uuid-v7'
-import type { StoredAsset } from '../../persistence/assets'
+import { ASSET_RESOURCE_KIND, type StoredAsset } from '../../persistence/assets'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence } from '../../persistence/file-native'
 import { ASSET_WRITE_SCOPE } from '../../platform/change-sets/categories'
 import type { ProjectActor } from '../../platform/projects/service'
-import type { ChangeSetReader, ChangeSetService, ChangeSetView } from './change-sets'
+import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
 
 /**
  * Asset 的服務（P1-07；20 §8、24 §1；D31、D58、D115、D154、D230、D249）。
@@ -105,6 +105,8 @@ export type AssetService = Readonly<{
 	replace(idOrSlug: string, changeSetId: string, assetId: string, input: AssetReplaceInput, actor: ProjectActor): Promise<AssetWriteOutcome>
 	remove(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome>
 	restore(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome>
+	/** 只改顯示名稱（D57），內容和 digest 不變。 */
+	rename(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown; name?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome>
 	/** 變更集裡的 Asset；`unreferenced` 只列出沒有任何資源引用的（D115），已刪除的預設不列出（D58）。 */
 	list(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: Readonly<{ includeDeleted?: boolean; unreferenced?: boolean }>): Promise<readonly AssetView[]>
 	get(idOrSlug: string, changeSetId: string, assetId: string, actor: ProjectActor): Promise<AssetView>
@@ -174,12 +176,12 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 		}
 	}
 
-	async function writeAsset(idOrSlug: string, changeSetId: string, actor: ProjectActor, assetId: string, run: (engine: FileNativePersistence) => Promise<StoredAsset>): Promise<AssetWriteOutcome> {
+	async function writeAsset(idOrSlug: string, changeSetId: string, actor: ProjectActor, assetId: string, run: (engine: FileNativePersistence, context: WriteContext) => Promise<StoredAsset>): Promise<AssetWriteOutcome> {
 		let stored: StoredAsset | undefined
 		try {
 			const outcome = await options.changeSets().write(idOrSlug, changeSetId, actor, {
 				categories: [ASSET_WRITE_SCOPE],
-				run: async (engine) => { stored = await run(engine) },
+				run: async (engine, context) => { stored = await run(engine, context) },
 			})
 			return { written: outcome.written, changeSet: outcome.changeSet, asset: viewOf(stored!) }
 		}
@@ -198,31 +200,41 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 	}
 
 	async function replace(idOrSlug: string, changeSetId: string, assetId: string, input: AssetReplaceInput, actor: ProjectActor): Promise<AssetWriteOutcome> {
-		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine) => {
+		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine, context) => {
 			const id = requireAssetId(assetId)
 			const expectedRevision = requireRevision(input.expectedRevision)
 			const name = input.name === undefined ? undefined : nameOf(input.name)
 			const { mediaType, content } = contentOf(input)
 			const result = await engine.assets.replace({ id, expectedRevision, mediaType, content, ...(name !== undefined ? { name } : {}) })
-			if (!result.ok) throw conflict(id)
+			if (!result.ok) throw conflict(id, context)
+			return (await engine.assets.read(id))!
+		})
+	}
+
+	async function rename(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown; name?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome> {
+		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine, context) => {
+			const id = requireAssetId(assetId)
+			const expectedRevision = requireRevision(input.expectedRevision)
+			const result = await engine.assets.rename({ id, expectedRevision, name: nameOf(input.name) })
+			if (!result.ok) throw conflict(id, context)
 			return (await engine.assets.read(id))!
 		})
 	}
 
 	async function remove(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome> {
-		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine) => {
+		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine, context) => {
 			const id = requireAssetId(assetId)
 			const result = await engine.assets.delete({ id, expectedRevision: requireRevision(input.expectedRevision) })
-			if (!result.ok) throw conflict(id)
+			if (!result.ok) throw conflict(id, context)
 			return (await engine.assets.read(id))!
 		})
 	}
 
 	async function restore(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome> {
-		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine) => {
+		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine, context) => {
 			const id = requireAssetId(assetId)
 			const result = await engine.assets.restore({ id, expectedRevision: requireRevision(input.expectedRevision) })
-			if (!result.ok) throw conflict(id)
+			if (!result.ok) throw conflict(id, context)
 			return (await engine.assets.read(id))!
 		})
 	}
@@ -262,9 +274,15 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 		})
 	}
 
-	return Object.freeze({ upload, replace, remove, restore, list, get, content })
+	return Object.freeze({ upload, replace, rename, remove, restore, list, get, content })
 }
 
-function conflict(id: string): AssetError {
+/**
+ * revision 不符。Asset 和目標分支衝突中時（D230，23 §4 第 1 點）說清楚要帶的是目標分支版本的 revision：worktree 裡衝突中的 Asset 就是
+ * 目標分支的版本，我方的版本在變更集的衝突裡。比照 Workspace 設定，不附上目前的 revision，要寫的人自己讀。
+ */
+function conflict(id: string, context: WriteContext): AssetError {
+	if (context.conflicts.some(item => item.kind === ASSET_RESOURCE_KIND && item.key === id))
+		return new AssetError('asset.revision_conflict', `Asset ${id} conflicts with the target branch. Read the target version in the change set (MCP get_asset, HTTP GET …/change-sets/:changeSetId/assets/:assetId) and pass its revision as expectedRevision; the change set's own version is in its conflicts (D230, 23 §4).`)
 	return new AssetError('asset.revision_conflict', `Asset ${id} changed since it was read; read it again and pass its current revision as expectedRevision.`)
 }

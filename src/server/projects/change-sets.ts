@@ -56,7 +56,7 @@ import {
 	updateRefs,
 	worktreeStatus,
 } from '../../platform/git/change-sets'
-import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeBases, planResourceMerge } from '../../platform/git/branch-merge'
+import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeBases, planResourceMerge, withWholeAssets } from '../../platform/git/branch-merge'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
@@ -1492,8 +1492,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const who = await resolveActor(project.id, actor)
 			await requireChangeSet(project.id, id)
 			const store = await options.changeSets()
-			const conflict = (await store.conflicts(id)).find(item => item.path === path)
+			const rows = await store.conflicts(id)
+			const conflict = rows.find(item => item.path === path)
 			if (!conflict) throw new ChangeSetError('change_set.no_conflict', `${JSON.stringify(path)} is not a conflicted resource of this change set.`)
+			// 以資源為單位（D176）：Asset 的 `asset.json` 和 `content` 是同一個資源，採用目標的版本時兩個衝突一起解決，不會留下一半。
+			const paths = isAssetResource(conflict.kind) ? rows.filter(item => item.kind === conflict.kind && item.key === conflict.key).map(item => item.path) : [path]
 			// 引擎認得的資源要有那個分類的撰寫權限（Asset 是任何一個分類的撰寫權限，D154）；不屬於任何資源的檔案（`file`）不知道分類，
 			// 有任何撰寫權限就能採用目標的版本，作者記成不知道分類（`*`，算作每個分類的作者）。
 			const category = scopeOfResource(conflict.kind)
@@ -1513,13 +1516,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				await store.recordAuthors(id, who.identity, [authored], true)
 				try {
 					// 衝突的資源在 worktree 裡本來就是目標分支的版本；不是時（理論上不會）換成 base 的版本。
-					await engine.withLock(() => local(session => takeFileFrom(session, worktreeOf(project.id, id), record.baseCommit, `${repository.workspacePath}/${path}`)))
+					await engine.withLock(() => local(async (session) => {
+						for (const item of paths) await takeFileFrom(session, worktreeOf(project.id, id), record.baseCommit, `${repository.workspacePath}/${item}`)
+					}))
 				}
 				catch (error) {
 					await rollbackWrite(project.id, id, engine, record.headCommit, undefined)
 					throw error
 				}
-				const updated = await commitWrite(project.id, id, engine, record, { categories: category ? [category] : [], changes: [], actor: who.audit, resolved: async () => [path], acceptedTarget: true })
+				const updated = await commitWrite(project.id, id, engine, record, { categories: category ? [category] : [], changes: [], actor: who.audit, resolved: async () => paths, acceptedTarget: true })
 				scheduleBackup(project.id, id)
 				return viewFor(updated!)
 			})
@@ -2520,7 +2525,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				else author = { categories }
 			}
 			if (apply.length === 0) return { head: undefined, restoresCommitted: false, discarded, author: null }
-			const head = await replayOnto(session, clone, { onto, head: snapshot, apply, message: `specdesk: salvage the kept worktree of change set ${record.id}` })
+			// Asset 的兩個檔案一起從快照取（D176），不會一半是快照、一半是重建的 head。
+			const head = await replayOnto(session, clone, { onto, head: snapshot, apply: withWholeAssets({ workspacePath, apply }), message: `specdesk: salvage the kept worktree of change set ${record.id}` })
 			if ((await changedPaths(session, clone, onto, head, workspacePath)).length === 0) return { head: undefined, restoresCommitted: false, discarded, author: null }
 			// 資料庫記的 head 找不到時，採用的差異也包括 commit 過、沒推上去的寫入。
 			return { head, restoresCommitted: !headKnown, discarded, author }

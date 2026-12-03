@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 
-import { resourceUnitOfPath } from '../../persistence/assets'
+import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, classifyAssetPath, resourceUnitOfPath } from '../../persistence/assets'
 import { isSignedSpecdeskCommit, type ProjectSigner } from '../change-sets/signature'
 import { MERGE_CHANGE_SET_KIND, specdeskKindOf } from '../change-sets/trailers'
 import { changedPaths, ChangeSetGitError, isCommitId, listRemoteRefsUnder, replayOnto, WRITE_CONFIG } from './change-sets'
@@ -90,13 +90,31 @@ export async function planResourceMerge(session: GitSession, cwd: string, input:
 }
 
 /**
+ * 把一份快照的差異套用到另一個 commit 時（`replayOnto`），Asset 只要有一個檔案要套用，兩個檔案都從同一份快照取（D176）：
+ * 快照裡只改了 `asset.json`（例如改名）、而要套用到的 commit 裡內容是別的版本時，只套用一個檔案會留下 digest 和內容對不起來的
+ * Asset。快照裡兩個檔案本來就一致，所以一起取一定一致（快照沒有的檔案照 `replayOnto` 刪掉）。其他資源不變。
+ */
+export function withWholeAssets(input: Readonly<{ workspacePath: string; apply: readonly string[] }>): readonly string[] {
+	const prefix = input.workspacePath === '' ? '' : `${input.workspacePath}/`
+	const result = new Set(input.apply)
+	for (const path of input.apply) {
+		// Workspace 以外的 `assets/` 不是 Asset。
+		const asset = path.startsWith(prefix) ? classifyAssetPath(path.slice(prefix.length)) : undefined
+		if (!asset) continue
+		for (const file of [ASSET_METADATA_FILENAME, ASSET_CONTENT_FILENAME]) result.add(`${prefix}${ASSET_DIRECTORY}/${asset.key}/${file}`)
+	}
+	return [...result]
+}
+
+/**
  * 衝突以資源為單位（D176）：一個資源可能有好幾個檔案（Asset 的 `asset.json` 和 `content`，`src/persistence/assets.ts`）。其中一個
  * 檔案衝突時，要套用的那一方只改到的同一個資源的其他檔案也算衝突、不套用，衝突的資源整個保留目標的版本，不會一半是一方、一半是
  * 另一方（例如 `asset.json` 記的 digest 和內容對不起來）。一個檔案一個資源的情況結果不變。路徑是 repo 裡的路徑，順序照輸入。
  */
 export function expandConflictsToResources(input: Readonly<{ workspacePath: string; conflicted: readonly string[]; apply: readonly string[] }>): Readonly<{ conflicted: readonly string[]; apply: readonly string[] }> {
-	const prefix = `${input.workspacePath}/`
-	const unitOf = (path: string) => resourceUnitOfPath(path.startsWith(prefix) ? path.slice(prefix.length) : path)
+	const prefix = input.workspacePath === '' ? '' : `${input.workspacePath}/`
+	// Workspace 以外的路徑一個檔案一個單位（那裡的 `assets/` 不是 Asset）。
+	const unitOf = (path: string) => path.startsWith(prefix) ? resourceUnitOfPath(path.slice(prefix.length)) : `outside\0${path}`
 	const units = new Set(input.conflicted.map(unitOf))
 	const moved = input.apply.filter(path => units.has(unitOf(path)))
 	if (moved.length === 0) return { conflicted: [...input.conflicted], apply: [...input.apply] }

@@ -9,7 +9,7 @@ import { MCP_TOOLS, toolListed, type McpCallContext } from '../src/mcp/tools'
 import { classifyAssetPath, resourceUnitOfPath } from '../src/persistence/assets'
 import { FileNativePersistence, type PersistenceFaultPoint } from '../src/persistence'
 import { ASSET_MAX_BYTES_CEILING, loadPlatformConfig, PlatformConfigError } from '../src/platform/config'
-import { expandConflictsToResources } from '../src/platform/git/branch-merge'
+import { expandConflictsToResources, withWholeAssets } from '../src/platform/git/branch-merge'
 import { MCP_BODY_MAX_BYTES } from '../src/server/mcp-http'
 import { PRODUCT_WORKSPACE_SCHEMA_POLICY } from '../src/product/workspace-schema'
 import { crashImage, listFiles, makeStorageProject } from './support/storage-project'
@@ -34,6 +34,10 @@ describe('the Asset content model', () => {
 		expect(normalizeAssetName('')).toBeUndefined()
 		expect(normalizeAssetName('a\nb')).toBeUndefined()
 		expect(normalizeAssetName('x'.repeat(201))).toBeUndefined()
+		// 落單的 surrogate（不是合法的 Unicode，`encodeURIComponent` 會丟錯）和雙向文字的覆寫、隔離控制字元都不接受；成對的 surrogate 可以。
+		for (const name of ['a\uD800b', 'logo\uDC00.png', 'x\u202Egnp.exe', 'a\u202Ab', 'a\u2066b', 'a\u2069b'])
+			expect(normalizeAssetName(name), JSON.stringify(name)).toBeUndefined()
+		expect(normalizeAssetName('笑😀.png')).toBe('笑😀.png')
 		expect(normalizeMediaType('Image/PNG')).toBe('image/png')
 		expect(normalizeMediaType('image/png; charset=binary')).toBeUndefined()
 		expect(normalizeMediaType('png')).toBeUndefined()
@@ -50,12 +54,18 @@ describe('the Asset content model', () => {
 		expect(decodeStrictBase64('AA AA')).toBeUndefined()
 		expect(decodeStrictBase64('-_-_')).toBeUndefined()
 		expect(decodeStrictBase64('AB==')).toBeUndefined()
+		expect(decodeStrictBase64('AA=A')).toBeUndefined()
+		// 最大的 Asset（上限的上限）和更大的字串都不會讓檢查本身失敗（回溯的正規表示式在 4.47M 字元左右丟 RangeError）。
+		const largest = Buffer.alloc(ASSET_MAX_BYTES_CEILING, 0xAB)
+		expect(decodeStrictBase64(largest.toString('base64'))?.length).toBe(ASSET_MAX_BYTES_CEILING)
+		expect(decodeStrictBase64(Buffer.alloc(4_000_000, 1).toString('base64'))?.length).toBe(4_000_000)
+		expect(decodeStrictBase64(`${'A'.repeat(6_000_000)}A A`)).toBeUndefined()
 	})
 
 	it('recognizes common signatures so a declared type cannot hide the real one, and nothing else', () => {
 		expect(detectSignatureMediaType(PNG)).toBe('image/png')
 		expect(detectSignatureMediaType(Buffer.from('%PDF-1.7'))).toBe('application/pdf')
-		expect(detectSignatureMediaType(Buffer.from('﻿<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'))).toBe('image/svg+xml')
+		expect(detectSignatureMediaType(Buffer.from('\uFEFF<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'))).toBe('image/svg+xml')
 		expect(detectSignatureMediaType(Buffer.from('<html><script>alert(1)</script></html>'))).toBeUndefined()
 		expect(detectSignatureMediaType(Buffer.from([0x50, 0x4B, 0x03, 0x04]))).toBeUndefined()
 	})
@@ -78,8 +88,10 @@ describe('the Asset layout (20 §2, §8)', () => {
 		const other = '.specdesk/notes/01936b3e-7d2a-7c4e-8f00-0000000000b2.json'
 		expect(expandConflictsToResources({ workspacePath: '.specdesk', conflicted: [meta], apply: [content, other] })).toEqual({ conflicted: [meta, content], apply: [other] })
 		expect(expandConflictsToResources({ workspacePath: '.specdesk', conflicted: ['.specdesk/workspace.json'], apply: [content, other] })).toEqual({ conflicted: ['.specdesk/workspace.json'], apply: [content, other] })
-		// Workspace 是 worktree 根目錄本身時也一樣。
-		expect(expandConflictsToResources({ workspacePath: '', conflicted: [`assets/${ID}/content`], apply: [`assets/${ID}/asset.json`] })).toEqual({ conflicted: [`assets/${ID}/content`, `assets/${ID}/asset.json`], apply: [] })
+		// 巢狀的 Workspace 路徑也一樣；Workspace 以外剛好叫 `assets/<id>/` 的檔案不是 Asset，不跟著擴大。
+		expect(expandConflictsToResources({ workspacePath: 'docs/spec', conflicted: [`docs/spec/assets/${ID}/content`], apply: [`docs/spec/assets/${ID}/asset.json`, `assets/${ID}/asset.json`] })).toEqual({ conflicted: [`docs/spec/assets/${ID}/content`, `docs/spec/assets/${ID}/asset.json`], apply: [`assets/${ID}/asset.json`] })
+		expect(expandConflictsToResources({ workspacePath: 'docs/spec', conflicted: [`assets/${ID}/content`], apply: [`assets/${ID}/asset.json`] })).toEqual({ conflicted: [`assets/${ID}/content`], apply: [`assets/${ID}/asset.json`] })
+		expect(withWholeAssets({ workspacePath: 'docs/spec', apply: [`docs/spec/assets/${ID}/content`, `assets/${ID}/content`] })).toEqual([`docs/spec/assets/${ID}/content`, `assets/${ID}/content`, `docs/spec/assets/${ID}/asset.json`])
 	})
 
 	it('keeps collections out of the Asset directory and the asset kind', async () => {
@@ -213,7 +225,7 @@ describe('the Asset MCP tools (24 §1)', () => {
 	const byName = (name: string) => MCP_TOOLS.find(item => item.name === name)!
 
 	it('lists the write tools to a token with any write permission, including only topic.write (D154), and the reads to everyone', () => {
-		for (const name of ['upload_asset', 'replace_asset', 'delete_asset', 'restore_asset']) {
+		for (const name of ['upload_asset', 'replace_asset', 'rename_asset', 'delete_asset', 'restore_asset']) {
 			expect(toolListed(byName(name), context(['topic.write'])), name).toBe(true)
 			expect(toolListed(byName(name), context([])), name).toBe(false)
 		}

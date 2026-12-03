@@ -35,6 +35,8 @@ const expectedRevision = z.string().max(200).describe('The revision read before 
 export const uploadAssetSchema = z.object({ name: z.string().max(1000), mediaType, contentBase64 }).strict()
 /** 替換（MCP 的 `replace_asset`）。 */
 export const replaceAssetSchema = z.object({ expectedRevision, mediaType, contentBase64, name: z.string().max(1000).optional() }).strict()
+/** 只改名稱（MCP 的 `rename_asset`，D57）。 */
+export const renameAssetSchema = z.object({ expectedRevision, name: z.string().max(1000) }).strict()
 /** 軟刪除、復原（MCP 的 `delete_asset`、`restore_asset`）。 */
 export const revisionOnlySchema = z.object({ expectedRevision }).strict()
 /** 列出（MCP 的 `list_assets`）。 */

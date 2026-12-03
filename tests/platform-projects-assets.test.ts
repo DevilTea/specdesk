@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -138,7 +139,7 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 	}
 
 	/** 走完 G0 的專案，加上和伺服器 runtime 一樣接起來的變更集、Workspace 設定、核准（讀目標分支上的規則）、merge 和 Asset。 */
-	async function harness(options: Readonly<{ maxBytes?: number; referenceSources?: readonly AssetReferenceSource[]; seed?: boolean }> = {}) {
+	async function harness(options: Readonly<{ maxBytes?: number; referenceSources?: readonly AssetReferenceSource[]; seed?: boolean; gitattributes?: string }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -146,6 +147,8 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 			prepare: async (workTree) => {
 				await writeCurrentWorkspace(join(workTree, '.specdesk'))
 				if (options.seed) await seedAsset(join(workTree, '.specdesk'))
+				// 規格 repo 的 `.gitattributes`（人維護的檔案，D70）。
+				if (options.gitattributes !== undefined) await writeFile(join(workTree, '.gitattributes'), options.gitattributes)
 			},
 		})
 		cleanups.push(remote.dispose)
@@ -439,4 +442,70 @@ describe.each(TEST_DATABASE_KINDS)('Assets in change sets on %s (P1-07)', (kind)
 		expect(image.headers.get('content-disposition')).toBe('inline; filename*=UTF-8\'\'logo.png')
 		expect(Buffer.from(await image.arrayBuffer())).toEqual(PNG)
 	})
+
+	it('resolves both conflicted files of an Asset when the target version is accepted, with any write permission, recording the author as asset (D176, D154, D178)', async () => {
+		const h = await harness({ seed: true })
+		const opened = await h.service.open(h.projectId, { title: '採用目標' }, h.admin)
+		const seeded = await h.assets.get(h.projectId, opened.id, SEEDED_ID, h.admin)
+		const ours = await h.assets.replace(h.projectId, opened.id, SEEDED_ID, { expectedRevision: seeded.revision, mediaType: 'image/png', contentBase64: b64(PNG2) }, h.admin)
+		await pushToRemote(h.remote, workTree => seedAsset(join(workTree, '.specdesk'), 'renamed.png'))
+		const synced = await h.service.sync(h.projectId, opened.id, h.admin)
+		expect(synced.conflicts).toHaveLength(2)
+		// 衝突中時帶我方的舊 revision：說明要帶目標分支版本的 revision（D230）。
+		const stale = await refusal(h.assets.replace(h.projectId, opened.id, SEEDED_ID, { expectedRevision: ours.asset.revision, mediaType: 'image/png', contentBase64: b64(PNG2) }, h.admin))
+		expect(stale).toMatchObject({ code: 'asset.revision_conflict' })
+		expect(stale.message).toContain('conflicts with the target branch')
+		// 沒有任何撰寫權限的成員不能採用。
+		const reader = await memberWith(h, ['topic.approve'])
+		expect(await refusal(h.service.acceptTarget(h.projectId, opened.id, { path: `assets/${SEEDED_ID}/content` }, reader))).toMatchObject({ code: 'auth.scope_denied' })
+		// 只有 topic.write 的成員採用內容那一列：兩列一起解決。
+		const writer = await memberWith(h, ['topic.write'])
+		const accepted = await h.service.acceptTarget(h.projectId, opened.id, { path: `assets/${SEEDED_ID}/content` }, writer)
+		expect(accepted.conflicts).toEqual([])
+		expect(await h.assets.content(h.projectId, opened.id, SEEDED_ID, h.admin)).toMatchObject({ asset: { name: 'renamed.png', digest: assetDigest(PNG) }, content: PNG })
+		expect((await store.authors(opened.id)).filter(author => author.accountId === writer.accountId).map(author => author.category)).toEqual(['asset'])
+	}, GIT_HEAVY_MS)
+
+	it('renames an Asset without touching its content or digest (D57)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '改名' }, h.admin)
+		const { asset } = await h.assets.upload(h.projectId, opened.id, { name: 'logo.png', mediaType: 'image/png', contentBase64: b64(PNG) }, h.admin)
+		const head = (await store.get(h.projectId, opened.id))!.headCommit
+		const renamed = await h.assets.rename(h.projectId, opened.id, asset.id, { expectedRevision: asset.revision, name: '品牌標誌.png' }, h.admin)
+		expect(renamed.asset).toMatchObject({ id: asset.id, name: '品牌標誌.png', digest: asset.digest, size: asset.size })
+		expect(renamed.asset.revision).not.toBe(asset.revision)
+		// 這次 commit 只改到 asset.json。
+		const after = (await store.get(h.projectId, opened.id))!.headCommit
+		expect(git(h.clone, 'diff', '--name-only', head, after).trim().split('\n')).toEqual([`.specdesk/assets/${asset.id}/asset.json`])
+		expect((await h.assets.content(h.projectId, opened.id, asset.id, h.admin)).content).toEqual(PNG)
+		expect(await refusal(h.assets.rename(h.projectId, opened.id, asset.id, { expectedRevision: asset.revision, name: 'x.png' }, h.admin))).toMatchObject({ code: 'asset.revision_conflict' })
+		expect(await refusal(h.assets.rename(h.projectId, opened.id, asset.id, { expectedRevision: renamed.asset.revision, name: 'a\u202Egnp.exe' }, h.admin))).toMatchObject({ code: 'asset.invalid_name' })
+	}, GIT_HEAVY_MS)
+
+	// 20 §8〔推得：D249、D59〕：Asset 的位元組原樣進 Git，不受規格 repo 的 `.gitattributes` 影響（換行、filter、ident）。
+	for (const [label, attributes] of [['text=auto with a filter and ident', '* text=auto\n*.json filter=evil ident\n*.csv ident\n'], ['text with eol=crlf', '* text eol=crlf\n']] as const) {
+		it(`keeps Asset and JSON bytes verbatim through upload, merge and a fresh change set despite .gitattributes (${label})`, async () => {
+			const h = await harness({ gitattributes: attributes })
+			const csv = Buffer.from('a,b\r\nc,d\n$Id$\r\n')
+			const opened = await h.service.open(h.projectId, { title: '原樣' }, h.admin)
+			const table = (await h.assets.upload(h.projectId, opened.id, { name: 'table.csv', mediaType: 'text/csv', contentBase64: b64(csv) }, h.admin)).asset
+			const image = (await h.assets.upload(h.projectId, opened.id, { name: 'logo.png', mediaType: 'image/png', contentBase64: b64(PNG) }, h.admin)).asset
+			await h.service.markReady(h.projectId, opened.id, h.admin)
+			await h.merges.merge(h.projectId, opened.id, h.admin)
+			const merged = git(h.remote.path, 'rev-parse', 'refs/heads/main').trim()
+			// Git 裡的物件就是上傳的位元組（`cat-file blob` 不經過任何轉換）。
+			const blob = (path: string) => execFileSync('git', ['cat-file', 'blob', `${merged}:.specdesk/${path}`], { cwd: h.remote.path })
+			expect(blob(`assets/${table.id}/content`)).toEqual(csv)
+			expect(blob(`assets/${image.id}/content`)).toEqual(PNG)
+			expect(blob('workspace.json').includes(0x0D)).toBe(false)
+			// 新的變更集（新的 worktree）讀得到同樣的內容；主要 worktree 的 JSON 也沒有被轉換。
+			const fresh = await h.service.open(h.projectId, { title: '讀回來' }, h.admin)
+			expect((await h.assets.content(h.projectId, fresh.id, table.id, h.admin)).content).toEqual(csv)
+			expect((await h.assets.content(h.projectId, fresh.id, image.id, h.admin)).content).toEqual(PNG)
+			expect(execFileSync('cat', [join(h.clone, '.specdesk', 'workspace.json')]).includes(0x0D)).toBe(false)
+			// 再寫一次（commit 經過 `git add`）也一樣。
+			const replaced = await h.assets.replace(h.projectId, fresh.id, table.id, { expectedRevision: (await h.assets.get(h.projectId, fresh.id, table.id, h.admin)).revision, mediaType: 'text/csv', contentBase64: b64(Buffer.concat([csv, csv])) }, h.admin)
+			expect(execFileSync('git', ['cat-file', 'blob', `${replaced.changeSet.headCommit}:.specdesk/assets/${table.id}/content`], { cwd: h.clone })).toEqual(Buffer.concat([csv, csv]))
+		}, GIT_HEAVY_MS)
+	}
 })

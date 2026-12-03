@@ -155,6 +155,14 @@ export class AssetStore {
 		})
 	}
 
+	/** 只改顯示名稱（D57：名稱可以隨時修改）：只寫 `asset.json`，內容和 digest 不變。已刪除的要先復原。 */
+	async rename(input: Readonly<{ id: string; expectedRevision: ResourceRevision; name: string }>): Promise<ResourceWriteResult> {
+		return this.write(input.id, input.expectedRevision, (current) => {
+			if (current.deleted) throw deleted(input.id)
+			return { metadata: { ...current.metadata, name: input.name }, deleted: false }
+		})
+	}
+
 	/** 軟刪除（D58）：只加上已刪除的標記，內容保留。 */
 	async delete(input: Readonly<{ id: string; expectedRevision: ResourceRevision }>): Promise<ResourceWriteResult> {
 		return this.write(input.id, input.expectedRevision, (current) => {

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import { join } from 'node:path'
 
 import { ChangeSetGitError, isCommitId, listRemoteRefsUnder, WRITE_CONFIG } from './change-sets'
 import type { GitResult, GitSession } from './isolated-git'
-import { failureOf, type GitFailure, type RemoteTarget } from './operations'
+import { ensureVerbatimAttributes, failureOf, type GitFailure, type RemoteTarget } from './operations'
 
 /**
  * merge 用到的 git 操作（23 §5；D22、D86、D183，P0-13），在隔離的 git session 裡執行（`isolated-git.ts`）。這裡只組指令和
@@ -62,6 +63,7 @@ export async function checkedOutBranch(session: GitSession, clone: string): Prom
  * 只換掉兩個 commit 之間不同的檔案；那些檔案在 worktree 裡有沒有 commit 的修改時不動、回傳失敗，不丟掉任何東西。
  */
 export async function resetCheckoutKeep(session: GitSession, clone: string, commit: string): Promise<Readonly<{ ok: true }> | GitFailure> {
+	await ensureVerbatimAttributes(join(clone, '.git'))
 	const result = await session.run([...WRITE_CONFIG, 'reset', '--quiet', '--keep', commit], { cwd: clone })
 	return result.ok ? { ok: true } : failureOf(result)
 }

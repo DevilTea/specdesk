@@ -21,18 +21,21 @@ export type AssetMetadata = Readonly<{
 /** 顯示名稱最多幾個字元（UTF-16 code unit），和變更集標題同一個上限。 */
 export const ASSET_NAME_MAX_LENGTH = 200
 
-/** 換行、控制字元和行、段落分隔字元：名稱只能是一行。 */
-const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/u
+/**
+ * 名稱裡不接受的字元：換行、控制字元和行、段落分隔字元（名稱只能是一行）；落單的 surrogate（不是合法的 Unicode，
+ * `encodeURIComponent` 會丟出錯誤）；雙向文字的覆寫和隔離控制字元 U+202A–U+202E、U+2066–U+2069（可以讓顯示的檔名和副檔名
+ * 看起來和實際不同）。
+ */
+const REFUSED_NAME_CHARACTERS = /[\p{Cc}\p{Zl}\p{Zp}\p{Cs}\u202A-\u202E\u2066-\u2069]/u
 /** RFC 9110 的 token 字元；media type 寫成 `type/subtype`，不帶參數，比對時一律小寫。 */
 const MEDIA_TYPE_PATTERN = /^[!#$%&'*+.^`|~0-9a-z-]+\/[!#$%&'*+.^`|~0-9a-z-]+$/u
 const MEDIA_TYPE_MAX_LENGTH = 127
-const STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u
 
 /** 顯示名稱：去掉前後空白，1–{@link ASSET_NAME_MAX_LENGTH} 個字元，一行；不合法時回傳 undefined。 */
 export function normalizeAssetName(raw: unknown): string | undefined {
 	if (typeof raw !== 'string') return undefined
 	const name = raw.trim()
-	if (name === '' || name.length > ASSET_NAME_MAX_LENGTH || LINE_BREAKING.test(name)) return undefined
+	if (name === '' || name.length > ASSET_NAME_MAX_LENGTH || REFUSED_NAME_CHARACTERS.test(name)) return undefined
 	return name
 }
 
@@ -54,9 +57,13 @@ export function base64DecodedLength(text: string): number | undefined {
 	return text.length / 4 * 3 - padding
 }
 
-/** 嚴格解碼 base64；格式不對或不是唯一的寫法（多餘的位元不是 0）時回傳 undefined。 */
+/**
+ * 嚴格解碼 base64；格式不對或不是唯一的寫法（多餘的位元不是 0）時回傳 undefined。不用正規表示式（幾 MB 的字串會讓回溯的
+ * 正規表示式丟出 RangeError）：Node 解碼時略過不認得的字元、也接受 URL-safe 字元，但重新編碼一定是標準的寫法，所以「重新編碼後
+ * 和輸入完全相同」就排除了空白、URL-safe 字元、錯位的 `=` 和多餘的位元。
+ */
 export function decodeStrictBase64(text: string): Buffer | undefined {
-	if (base64DecodedLength(text) === undefined || !STRICT_BASE64.test(text)) return undefined
+	if (base64DecodedLength(text) === undefined) return undefined
 	const bytes = Buffer.from(text, 'base64')
 	return bytes.toString('base64') === text ? bytes : undefined
 }

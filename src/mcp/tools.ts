@@ -6,7 +6,7 @@ import { projectRefusal, type ProjectOperation, type ProjectStateFlags } from '.
 import type { TokenIdentity, TokenService } from '../platform/projects/tokens'
 import { CORE_MODULE, isModuleEnabled, type OptionalModule, type WorkspaceModule, type WorkspaceSettingsChange } from '../platform/workspace/settings'
 import { acceptTargetSchema, openSchema, renameSchema, retargetSchema } from '../server/change-sets-http'
-import { assetIdSchema, listAssetsQuerySchema, replaceAssetSchema, revisionOnlySchema, uploadAssetSchema } from '../server/assets-http'
+import { assetIdSchema, listAssetsQuerySchema, renameAssetSchema, replaceAssetSchema, revisionOnlySchema, uploadAssetSchema } from '../server/assets-http'
 import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
@@ -327,6 +327,18 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		readOnly: false,
 		input: z.object({ changeSetId, assetId: assetIdSchema, ...replaceAssetSchema.shape }).strict(),
 		run: async (input, context, services) => services.assets().replace(context.projectId, input.changeSetId, input.assetId, input, context.actor),
+	}),
+	tool({
+		name: 'rename_asset',
+		title: 'Rename an Asset',
+		description: 'Changes only the display name of an Asset; its id, content and digest stay the same. Pass expectedRevision from list_assets or get_asset.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'any-write',
+		readOnly: false,
+		idempotent: true,
+		input: z.object({ changeSetId, assetId: assetIdSchema, ...renameAssetSchema.shape }).strict(),
+		run: async (input, context, services) => services.assets().rename(context.projectId, input.changeSetId, input.assetId, input, context.actor),
 	}),
 	tool({
 		name: 'delete_asset',

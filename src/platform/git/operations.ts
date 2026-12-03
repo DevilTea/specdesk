@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { classifyGitFailure, errorTail, isLocalConfigurationFailure, type GitFailureClass, type GitResult, type GitSession } from './isolated-git'
 
@@ -216,10 +218,37 @@ export async function checkWriteAccess(session: GitSession, input: Readonly<{ ur
 	return { ok: true, backupRefKind, warnings, cleanupDetails, workspace }
 }
 
-/** clone 到 `target`，checkout `branch`（23 §2 第 5 點）。本機的 repo 也走一般的傳輸（`--no-local`），不用 hard link。 */
+/**
+ * 服務的 clone 裡，Git 對檔案內容一律不做轉換（20 §8〔推得：D249、D59〕）：規格 repo 的 `.gitattributes`（`text`、`eol`、`filter`、
+ * `ident`、`working-tree-encoding`）不能改寫服務寫進 Git、或從 Git 取出的位元組，否則 Asset 記下的 digest 對不上 Git 裡的內容，JSON
+ * 資源的 revision 也會因為換行而變動。`$GIT_DIR/info/attributes` 的優先順序高於 repo 裡的 `.gitattributes`，而且所有 worktree 共用
+ * （它在 common dir）。只關掉內容轉換：`merge`、`diff` 這類屬性照舊，所以 Workspace 以外的檔案在分支合併時照 repo 的 merge driver
+ * 合併（D220）。這個 clone 只有服務使用，檔案整份由服務管理。
+ */
+export const VERBATIM_ATTRIBUTES = '# specdesk: the service writes and reads every file byte for byte (20 §8).\n* -text -eol -crlf -filter -ident -working-tree-encoding\n'
+
+/** 寫好（或改正）`<gitCommonDir>/info/attributes`（{@link VERBATIM_ATTRIBUTES}）。已經是這個內容時不動。 */
+export async function ensureVerbatimAttributes(gitCommonDir: string): Promise<void> {
+	const info = join(gitCommonDir, 'info')
+	const path = join(info, 'attributes')
+	const current = await readFile(path, 'utf8').catch(() => undefined)
+	if (current === VERBATIM_ATTRIBUTES) return
+	await mkdir(info, { recursive: true })
+	const temporary = `${path}.specdesk-${randomBytes(6).toString('hex')}.tmp`
+	await writeFile(temporary, VERBATIM_ATTRIBUTES)
+	await rename(temporary, path)
+}
+
+/**
+ * clone 到 `target`，checkout `branch`（23 §2 第 5 點）。本機的 repo 也走一般的傳輸（`--no-local`），不用 hard link。先不 checkout，
+ * 寫好 {@link ensureVerbatimAttributes} 再取出檔案，連第一次 checkout 都不經過 repo 的 `.gitattributes` 轉換。
+ */
 export async function cloneRepository(session: GitSession, input: Readonly<{ url: string; local: boolean; branch: string; target: string; timeoutMs?: number }>): Promise<Readonly<{ ok: true }> | GitFailure> {
-	const result = await session.run(['clone', '--quiet', '--no-local', ...uploadPackArgs(input), '--origin', 'origin', '--branch', input.branch, '--', input.url, input.target], input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
-	return result.ok ? { ok: true } : failureOf(result)
+	const result = await session.run(['clone', '--quiet', '--no-local', '--no-checkout', ...uploadPackArgs(input), '--origin', 'origin', '--branch', input.branch, '--', input.url, input.target], input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs })
+	if (!result.ok) return failureOf(result)
+	await ensureVerbatimAttributes(join(input.target, '.git'))
+	const checkout = await session.run(['-c', 'core.autocrlf=false', 'reset', '--quiet', '--hard', 'HEAD'], { cwd: input.target })
+	return checkout.ok ? { ok: true } : failureOf(checkout)
 }
 
 /**
