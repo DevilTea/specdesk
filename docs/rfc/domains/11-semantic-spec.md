@@ -21,7 +21,9 @@
 | Contract | title、summary | 自己的檔案；Clause 內嵌在裡面 |
 | Clause | statement | 內嵌在 Contract |
 
-- Rule 和 Clause 可以選擇用決策表當內文，D232 的 condition Rule 也接受決策表〔共識：D235〕；細節見 §8。
+- Rule 和 Clause 可以選擇用決策表當內文，D232 的 condition Rule 也接受決策表〔共識：D235〕；權限類的「狀態 × 操作」表也可以寫成決策表〔共識：D262〕；細節見 §8。
+- **結構化內容是權威**〔共識：D261〕：Rule、Clause 有結構化內容（決策表）或受 Lifecycle 約束時，結構化內容是權威，statement 是摘要；兩者不一致是 review finding（[21](../cross-cutting/21-relations.md) §4 的語意一致性），交接寫明這條規則（[18](18-handoff.md) §2.1）。
+  - 也就是說，決策表涵蓋的條件以決策表為準，順序以 Lifecycle 為準（D232）〔推得：D232、D261〕。
 - **第 1 階段新增的欄位**〔共識：D250〕：表格的欄位之外，Rule 和 Clause 選填 `anchors`（錨定到 Lifecycle 的事件或狀態，見 §7.3）和 `decisionTable`（決策表內文，見 §8）；Scenario 選填 `eventPath`（Lifecycle 的事件序列，見 §7.5）。三者都是結構性引用或資源內容，不是新的關係（[21](../cross-cutting/21-relations.md) §2）。同一批寫入裡新建的節點用暫時代號互相引用（[24](../cross-cutting/24-mcp-skills.md) §1）。
 - **寫入時就拒絕的錯誤**〔共識：D250〕：資源本身就看得出來、和其他資源無關的錯誤，寫入時拒絕；牽涉其他資源的照 D110 只產生診斷。拒絕的有：
   - Scenario 的步驟順序不是 `Given* → When+ → Then+`（spec-tool 也是寫入時拒絕）；
@@ -48,8 +50,16 @@
     - 兩個變更集可能各拿掉不同的一份，合起來讓 ID 完全消失；所以 merge 前的驗證要確認目標分支上存在的內嵌節點 ID，在 merge 結果裡仍然存在（可以是軟刪除），否則擋 merge〔推得：D252、D255〕。
   - 「新加的關係」以節點判斷：搬到另一個檔案的 Rule 或 Clause，原本就有的關係不算新加〔推得：D110、D250〕。
   - 刪除 Rule 或 Clause 是軟刪除：帶刪除標記留在檔案裡，可以用同一個 ID 復原；指向它的關係照 D110 的「已軟刪除」只產生警告；讀取、匯出和交接預設排除已刪除的節點〔共識：D252〕。
-- **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
-- **Contract 的使用時機**〔共識：D141〕：HTTP 介面一律寫在 OpenAPI（見 [16](16-api-contract.md)）；Contract 只用在 OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件。Clause 寫 schema 表達不了的行為約束，HTTP 相關的用 `governedBy` 指向 operation。
+- **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario。~~獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況~~：2026-12-03 改成下一條的統一規則，拿掉「獨立治理」的說法，因為沒有機制支撐（D260）。
+- **Contract 的使用時機**〔共識：D260〕：Contract 只用在兩種情況，其他一律寫成所屬 Feature 的 Rule：
+  1. OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件（D141）。HTTP 介面的形狀一律寫在 OpenAPI，不另外寫成 Contract；schema 表達不了的 HTTP 行為約束屬於這一種（OpenAPI 表達不了的外部契約），寫成 Clause，用 `governedBy` 指向 operation（見 [16](16-api-contract.md)）〔共識：D141、D260〕。
+  2. 同時適用於多個 Feature 的義務，用 `constrains` 表達。
+  - 這條規則取代原本三處互相衝突的說法：上一條的「跨 Feature、又需要獨立治理」、D141 的「只用在外部契約」，和 §7.4 lint 原本的「空的狀態機改寫成 Contract、Clause」。
+  - Rule 和 Clause 要不要合併成一種節點，見 §9〔時機已定：D260〕。
+- **領域定義和非功能需求**〔共識：D267〕：
+  - dogfood 期間，領域定義寫成定義類的 Rule，集中在一個 Feature，加上一個最小的標示，讓覆蓋排除這些 Rule（§6）。
+  - 非功能需求寫成 Rule，驗證依據是「其他、人接受」（§6，D264）。
+  - 要不要有專用的定義資源，見 §9〔時機已定：D267〕。
 - **Gherkin 限制**：步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。
   - 〔共識：D66〕D59 之後 Gherkin 只是匯出格式。內部用 JSON 儲存步驟，關鍵字是一個不帶語言的欄位（例如 `"keyword": "given"`）；匯出時可以選擇關鍵字的語言，預設英文；步驟文字不限語言。
   - **第 1 階段的最小匯出**〔共識：D250〕：
@@ -96,15 +106,26 @@
 
 - 不做全域關聯圖：節點一多就無法閱讀。
 - 沒啟用的模組，追溯矩陣不顯示對應的欄位（D46）。
-- **測試依據覆蓋**〔共識：D242〕：決定一條 Rule 算不算有測試依據，是 G2 的檢查項目：
-  - **有宣告**：有 Scenario `demonstrates` 它，或有測試案例 `verifies` 它（D84、D90）。
-  - **衍生**：錨定在轉換上的 permission、invariant Rule，可以由模型衍生的路徑示範，顯示成「衍生」，和手寫 Scenario 分開；錨定在狀態上的 invariant Rule，在那個狀態出現在衍生路徑上時也算（D248）。condition、data Rule 只能靠「有宣告」。
-  - 測試依據覆蓋預設不阻擋 G2。
-- **「經過檢查」**〔共識：D250〕：另一個標示，有機械檢查支撐的格子加上它；不影響測試依據覆蓋算不算通過。第 1 階段的來源有三種：
+- ~~**測試依據覆蓋**〔D242〕：有宣告（Scenario `demonstrates`、測試案例 `verifies`），加上錨定在轉換上的 permission、invariant Rule 和錨定在狀態上的 invariant Rule 由衍生路徑示範的「衍生」~~：2026-12-03 改成下一條（D264，修訂 D242、D248）。
+- **測試依據覆蓋**〔共識：D264〕：決定一條 Rule 或 Clause 算不算有測試依據，是 G2 的檢查項目。每條 Rule、Clause 至少要有一個被接受的驗證依據，並回報依據的種類：
+
+  | 種類 | 條件 |
+  | --- | --- |
+  | Scenario | 有 Scenario `demonstrates` 它（D84） |
+  | 測試案例 | 有測試案例 `verifies` 它（D90） |
+  | 決策表 | 它的決策表通過檢查器（§8） |
+  | invariant 錨點 | 錨點所在的 Lifecycle 檢查通過。和 merifold assertion 的精確連結照 D261 的時機決定（§9）；在那之前只對錨定在狀態或事件上的 invariant Rule，描述成「衍生路徑的證據」：錨定的事件或狀態出現在衍生路徑上（§7.5） |
+  | 其他 | 人在 review 接受的其他依據，例如指標和門檻、人工檢查 |
+
+  - permission Rule 不再算「衍生」覆蓋：錨定的事件可達時顯示「事件可達」，不算示範。錨點的種類只描述用途，不再決定覆蓋（D261）。
+  - 標成領域定義的 Rule 不算進覆蓋（§2，D267）。
+  - 測試依據覆蓋預設不阻擋 G2〔共識：D90、D242〕。
+- **檢查標示**〔共識：D250、D265〕：另一個標示，有機械檢查支撐的格子加上它。標示寫出實際檢查了什麼（例如「路徑在模型上重放成功」），不寫籠統的「經過檢查」〔共識：D265〕。標示本身不改變覆蓋算不算通過；通過檢查器的決策表另外是上表的一種驗證依據〔推得：D264、D265〕。第 1 階段的來源有三種：
   - 帶 `eventPath` 的 Scenario 在 Lifecycle 上重放成功：標在這個 Scenario `demonstrates` 的那些 Rule 的 Scenario 格；
   - 錨定的事件出現在衍生路徑上，而且錨定處沒有 assertion FAIL：標在 Lifecycle 格；
   - 決策表通過檢查器，沒有缺口和矛盾（§8）：標在 Rule 本身那一列。
-- **追溯矩陣的欄位**〔共識：D250〕：「Scenario」欄列手寫的 Scenario（有宣告）；新增「Lifecycle」欄，列這條 Rule 的錨點，衍生路徑示範它時標「衍生」。兩種標示（有宣告或衍生、經過檢查）都在格子裡分開顯示，只有宣告的格子和空白的格子看得出差別。
+- **追溯矩陣的欄位**〔共識：D250〕：「Scenario」欄列手寫的 Scenario；新增「Lifecycle」欄，列這條 Rule 的錨點。依據的種類和檢查標示都在格子裡分開顯示，只有宣告的格子和空白的格子看得出差別。
+  - 每一列標出被接受的驗證依據和它的種類〔共識：D264〕。Lifecycle 欄的 invariant 錨點標「衍生路徑的證據」，permission 錨點的事件可達標「事件可達」〔共識：D264〕。決策表和「其他」兩種依據沒有對應的欄，標在 Rule 本身那一列〔推得：D250、D264〕。
 
 ## 7. Lifecycle〔共識：D250〕
 
@@ -130,6 +151,7 @@
 
 - 每個 Lifecycle 一個檔案，有內部 ID（D57），可以軟刪除（D58）；放在 `semantic/lifecycles/<id>.json`（[20](../cross-cutting/20-storage-identity.md) §2）。
 - **撰寫格式**〔共識：D243〕：第 1 階段直接寫 merifold 的合成加上上表的外殼。有 guard 寫法、再編譯成 merifold Config 的撰寫格式，等重寫完 specdesk 自己的規格再考慮。試作量到新增一條路徑要手改約 15 處（等價的文字版約 4 行），guard 寫法能減少其中一部分，代價是多一層編譯器和兩份格式。
+  - 編譯成 merifold Config 的專用撰寫格式列入 [backlog](../backlog.md)，當長期研究；常見 Lifecycle 修改的 MCP 巨集操作在 dogfood 之後評估（[24](../cross-cutting/24-mcp-skills.md) §3）〔共識：D262〕。
 - **文字只放外殼**〔共識：D250〕：`model` 只放 merifold 解讀行為用的欄位。title、敘述、過渡步驟這類說明寫在外殼；`model` 裡出現這些欄位時拒絕寫入。這樣只改說明不會改到模型的 digest（[18](18-handoff.md) §2.1）。
 - **名稱**〔共識：D250〕：member、狀態、事件名稱是英文識別名稱（小寫開頭的 camelCase），屬於保留名稱（§7.6、[20](../cross-cutting/20-storage-identity.md) §3）；中文放在外殼的 title 和敘述。不重複的範圍分開算：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間，三者可以同名（試作的變更集模型就有同名的 member 和事件）。
 - **模型裡的識別名稱**〔推得：D250〕：「文字只放外殼」也涵蓋名稱，所以 `model` 裡所有的識別名稱（根的 `id`、`defs` 的名稱、assertion、observable、signal 的名稱）和 member、狀態、事件一樣用英文識別名稱。主體的 title 和 Feature、Contract 一樣只能一行（D253）。
@@ -154,13 +176,15 @@
     | `invariant` | 某個狀態下、或某個事件之後一定成立 | `state` 或 `event` |
 
     不允許的組合在寫入時拒絕（§2 的寫入錯誤）。
+  - 種類只描述用途，不再決定覆蓋；覆蓋照 §6 的驗證依據〔共識：D261〕。
   - 細節〔推得：D110、D250〕：重複的錨點寫入時拒絕；決策表 `guards[].event` 必須是同一條 Rule 的 condition 錨點的事件，否則寫入時拒絕（同一個節點本身的不一致）；condition 錨定的事件存在、但不是條件事件，要看 Lifecycle 才知道，算 validate 的 error（[21](../cross-cutting/21-relations.md) §4 的種類不對）；錨點清單是集合，只換順序不算修改；Clause 也可以是 condition Rule；已刪除的節點不算 condition Rule；已軟刪除的 Lifecycle 不檢查「條件事件沒有 condition Rule」。
+  - 一條 Rule 在兩份 Lifecycle 上有同名事件的 condition 錨點時，寫那個事件名稱的 `guards[].event` 指的是哪一個並不明確，寫入時拒絕；作者要改名或拆開這條 Rule，guard 的格式維持 §8 的寫法〔共識：D274〕。
   - 語意節點和 Lifecycle 都可以用 `derivedFrom` 指向主題（21 §3「資源 → 主題」）；Rule、Clause 是內嵌節點，不帶 `derivedFrom`〔推得：D250〕。
 - 錨點存在 Rule、Clause 上（D95 的原則 1），是結構性引用，不是第十種關係〔推得：D95、D242〕；目標檢查、衍生索引、Impact 照 [21](../cross-cutting/21-relations.md) 處理。
-- D242 的「衍生」算 `event` 錨點的 permission、invariant Rule〔推得：D242〕，以及錨定在 `state`、而且那個狀態出現在衍生路徑上的 invariant Rule〔共識：D248〕。
+- ~~D242 的「衍生」算 `event` 錨點的 permission、invariant Rule，以及錨定在 `state`、而且那個狀態出現在衍生路徑上的 invariant Rule（D248）~~：2026-12-03 改成 §6 的驗證依據：invariant 錨點是一種驗證依據，permission 錨點只顯示「事件可達」，不算覆蓋（D264）。
 - 一條 Rule 可以錨定多個事件，例如同一個條件的「發生」和「不發生」兩個條件事件〔共識：D250〕。
 - 每個條件事件都要連到一條 condition Rule〔共識：D232〕；沒有的話產生診斷（§7.4）。
-- Rule 的文字和模型對順序的說法不一致時，以模型為準，要修的是 Rule 或模型其中之一〔推得：D232〕。
+- Rule 的文字和模型對順序的說法不一致時，以模型為準，要修的是 Rule 或模型其中之一〔推得：D232〕；這種不一致是 review finding（§2「結構化內容是權威」）〔推得：D261〕。
 - **名稱被刪掉時**〔共識：D250〕：修改模型可以刪掉還被引用的名稱；引用照 D110 處理，寫入成功、merge 被擋，Agent 在同一個變更集裡修正引用。兩個變更集同時一個刪名稱、一個新增引用時，後 merge 的那個被擋，這是刻意的。另一個做法是寫入時拒絕刪除還被引用的名稱，但它擋不住並行的變更集，最後仍然要靠 D110。
 
 ### 7.4 檢查
@@ -172,29 +196,48 @@
 | assertion FAIL（`verifyAssertions`） | merifold | 診斷 |
 | 錨點的目標不存在、已軟刪除 | specdesk | 照 D110（[21](../cross-cutting/21-relations.md) §4）；Lifecycle 已軟刪除時，裡面的 member 或狀態不存在也只算「已軟刪除」〔推得：D110〕 |
 | 條件事件沒有 condition Rule；事件沒有 title 或發動者；狀態沒有敘述 | specdesk 整合層 | 診斷 |
-| 空的狀態機（沒有會改變狀態的轉換）：應該改寫成 Contract、Clause | specdesk 整合層 | 診斷 |
+| 空的狀態機（沒有會改變狀態的轉換）：不需要 Lifecycle，改寫成 Rule（或決策表）〔共識：D260〕 | specdesk 整合層 | 診斷 |
 | 過渡步驟只有一種結果（等於宣稱這一步不會失敗，要人確認） | specdesk 整合層 | 診斷 |
 | 只用使用者能無條件發動的事件，走不到 final 的可達狀態；只檢查有 final 狀態的模型 | specdesk 整合層 | 診斷 |
 | 折疊檢視出現非決定性（同一個粗狀態、同一個事件，折疊後到不同的粗狀態） | specdesk 整合層 | 診斷 |
+| 跨模型的 guard 檢查：在可達、而且條件事件可以發生的快照上評估決策表的 guard，在那裡永遠成立或永遠不成立的 guard（§8）〔共識：D263〕 | specdesk 整合層 | 診斷 |
 
-- 能力的歸屬照 D234：上表 merifold 那幾列和原子改名、新增 member 時的比較對齊、依事件效果選的測試覆蓋在 merifold；其餘在 specdesk 的整合層，用 merifold 的公開 API 實作〔推得：D234〕。
-- 上表的「診斷」在寫入和 merge 時都只是診斷，在交接範圍內列進 `readiness.advisory`；`define()` 的 error 擋寫入；目標不存在照 D110〔共識：D241〕。
+- 能力的歸屬照 D234：上表 merifold 那幾列和原子改名、新增 member 時的比較對齊、依事件效果選的測試覆蓋在 merifold；其餘在 specdesk 的整合層，用 merifold 的公開 API 實作〔推得：D234〕。跨模型的 guard 檢查也用 merifold 的公開 API 做，由 specdesk 負責〔共識：D263〕。
+- 不做 data-aware 的 model checking〔共識：D263〕。
+- ~~上表的「診斷」在寫入和 merge 時都只是診斷，在交接範圍內列進 `readiness.advisory`~~：2026-12-03 依 D265 改成下面的四種診斷（修訂 D241）。`define()` 的 error 擋寫入；目標不存在照 D110〔共識：D241〕。
+- **診斷的種類**〔共識：D265〕：readiness 的診斷分成四種：
+
+  | 種類 | merge | G2 |
+  | --- | --- | --- |
+  | 未完成 | 不擋 | 列進 `advisory` |
+  | 檢查沒有完成（超過檢查的預算，§7.2） | 不擋 | 列進 `advisory` |
+  | 已知矛盾 | 不擋 | 擋正式交付，可以由人豁免（見下方） |
+  | 覆蓋缺口（§6） | 不擋 | 由 Workspace 設定決定，預設不擋（D90） |
+
+  - 未完成和檢查沒有完成永遠不擋 merge，理由同 D81〔共識：D265〕；在 G2 照 D241 列進 `advisory`〔推得：D241、D265〕。
+  - 已知矛盾的例子：決策表在 unique hit policy 下的矛盾（§8）、必要 assertion 被推翻〔共識：D265〕。
+  - 「未完成」的定義，以及既有的診斷（上表的 `define()` warning 和整合層 lint、決策表的缺口和到不了的規則、`eventPath` 重放失敗、跨模型 guard 檢查的結果等）各屬於哪一種，還沒有決定〔待討論〕。
+  - assertion 標成必要或探索性，只有必要 assertion 的 FAIL 算已知矛盾〔共識：D265〕。
+  - G2 的閘門本身照計畫在第 6 階段實作；第 1 階段只在 `readiness` 呈現〔共識：D265〕。
+- **豁免已知矛盾**〔共識：D265〕：人可以 resolve 錨定在那個節點上的留言串，並記錄 Decision（D76，[27](../cross-cutting/27-review.md) §4）來豁免；Decision 綁定節點的 digest（D247），內容改變時豁免失效。
+  - 記錄 Decision 需要那個分類的「定案」權限，所以 Agent 和沒有定案權限的發起人都不能豁免（[27](../cross-cutting/27-review.md) §2）〔推得：D122、D125、D265〕。
 - 和手寫的抽象模型比對細化關係，第 1 階段不做〔共識：D250〕。merifold 0.2.0 的 `alignment: 'project'` 檢查的是保守擴充（新版只多了名稱、舊的行為不變），不是細化，不能拿來代替細化檢查。
 
 ### 7.5 衍生物
 
 - **檢視**〔共識：D250〕：每個 member 一張狀態圖；依 `fold` 算出的抽象圖；可用事件表（狀態 × 事件，每格是能不能發生、會到哪裡）。這些都從模型計算，不另外存。
 - 「狀態 × 操作」這類表屬於 Lifecycle 的權威範圍，只當 Lifecycle 的呈現或撰寫方式〔共識：D235〕。不要求每格都有答案，沒有答案的格子是診斷〔共識：D241〕。
+  - 例外：權限類的「狀態 × 操作」表可以寫成決策表，這時決策表是權威，不用 Lifecycle 的自我迴圈表達；順序仍然以 Lifecycle 為準（§8）〔共識：D262〕。
 - **Gherkin 和測試路徑**：從模型的路徑衍生〔共識：D231〕。
   - 衍生的 Scenario 不儲存，匯出和檢視時計算〔共識：D250〕。
   - 覆蓋方式由 specdesk 選定，預設是「每個公開事件 × 它在 member 層造成的每個轉換」一個案例，用 merifold 0.2.0 的 `generateTestPlan(def, { coverage: { kind: 'effects' } })`，每個不同的事件效果一個最短案例（D234）。試作的變更集模型用 merifold 預設的全部可達邊是 160 個案例，用這個覆蓋是 52 個，加上 `compact` 是 40 個〔共識：D250〕。
   - 步驟的寫法〔共識：D250〕：一條路徑 e1…en 對應一個案例，目標是最後一個轉換。Given 是 e1…e(n-1) 走到的狀態的敘述，When 是 en 的 title，Then 是 en 改變的那些狀態的敘述。
   - 識別〔共識：D250〕：衍生的 Scenario 沒有內部 ID，不帶 `@spec:id:`；改帶 `@spec:lifecycle:<Lifecycle ID>` 和 `@spec:path:<事件序列>`，路徑相同就是同一個案例。衍生的 Scenario 匯出到另一個檔案，手寫 Scenario 的檔案維持 spec-tool 的兩種 tag（§2）。
   - 計算量〔共識：D250〕：衍生的案例數量有上限，超過時截斷並附上診斷；數值在實作時決定。
-  - D242 的「衍生」只需要知道錨定的事件出現在衍生路徑上；依事件效果的覆蓋涵蓋每個可達的公開事件，所以等於「錨定的事件可達」〔共識：D250〕。
+  - 依事件效果的覆蓋涵蓋每個可達的公開事件，所以「錨定的事件出現在衍生路徑上」等於「錨定的事件可達」〔共識：D250〕。§6 的「事件可達」只看這一點；「衍生路徑的證據」另外涵蓋錨定的狀態出現在衍生路徑上，而且要求錨點所在的 Lifecycle 檢查通過（§6、[21](../cross-cutting/21-relations.md) §2）〔共識：D264〕。
 - **手寫 Scenario**〔共識：D250〕：保留。帶資料的例子照樣手寫，可以帶 `eventPath`（Lifecycle ID 和事件序列）；工具從模型的初始狀態開始重放，走不通時產生診斷。
   - 走不通、超過預算沒有完成的重放結果是建議性診斷，不擋 merge〔推得：D241〕；`eventPath` 的 Lifecycle 或事件名稱不存在是引用問題，照 D110 擋 merge，Lifecycle 已軟刪除只警告。
-  - 「經過檢查」只在 Lifecycle 沒有軟刪除、重放成功時標上，標在 `demonstrates` 的 Rule 和 Clause（追溯矩陣的列）；`demonstrates` Feature 或 Contract 時不展開〔推得：D110、D250〕。
+  - 重放的檢查標示（§6）只在 Lifecycle 沒有軟刪除、重放成功時標上，標在 `demonstrates` 的 Rule 和 Clause（追溯矩陣的列）；`demonstrates` Feature 或 Contract 時不展開〔推得：D110、D250〕。
   - `events` 不能是空的，事件名稱不是英文識別名稱時寫入拒絕（不可能存在於任何模型，§7.2）〔推得：D250〕。
 - **次數和時間**〔共識：D243〕：模型數不了次數，也沒有時間。次數、重試和時間一律用具名事件代表結果（例如「已到重試上限」「已逾時」），這條指引寫進 skill。
 - **數量不固定的主體**（例如 N 個變更集）由 specdesk 的整合層處理（D234）；做法在重寫 specdesk 自己的規格時決定〔時機已定：D250〕。
@@ -222,11 +265,14 @@
   | `infeasible[]` | 宣告不可能的組合和理由 |
   | `rules[]` | `id`、`when`（單一值、值的陣列，或省略代表任何值）、`then` |
 
-- Rule 的 statement 照樣必填，寫一句話的摘要；決策表是內文〔共識：D250〕。
+- Rule 的 statement 照樣必填，寫一句話的摘要；決策表是內文〔共識：D250〕。決策表是權威，statement 和決策表不一致是 review finding（§2）〔共識：D261〕。
+- **權限類的「狀態 × 操作」表**〔共識：D262，修訂 D235〕：可以寫成決策表，這時決策表是權威，不用 Lifecycle 的自我迴圈表達；順序仍然以 Lifecycle 為準。
+  - 會寫成自我迴圈的操作不改變主體的狀態，所以這類表只問「在某個狀態下准不准」〔推得：D262〕。
 - **檢查**：完整性（宣告為不可能的組合除外）、矛盾和重疊、到不了的規則；引用的 Lifecycle 狀態不存在時報錯〔共識：D235〕。
   - 引用的 Lifecycle、member 或狀態不存在，照 D110 處理〔共識：D241〕。
   - 缺口、矛盾、到不了的規則產生診斷；在這個 hit policy 下永遠不會生效的規則也列出來〔共識：D250〕。
-    - 重疊和矛盾照 hit policy 的意思判斷〔推得：D235〕：unique 下命中多條規則就是重疊，輸出不同時是矛盾；first 只看第一條命中的規則，後面的規則改列成不會生效；deny-overrides 只看決定結果的那組規則是否一致。這些診斷不擋寫入和 merge，在交接範圍內列進 `readiness.advisory`〔共識：D241〕。
+    - 重疊和矛盾照 hit policy 的意思判斷〔推得：D235〕：unique 下命中多條規則就是重疊，輸出不同時是矛盾；first 只看第一條命中的規則，後面的規則改列成不會生效；deny-overrides 只看決定結果的那組規則是否一致。這些診斷不擋寫入和 merge〔共識：D241〕；在交接範圍內照 §7.4 的四種診斷處理，例如 unique 下的矛盾是已知矛盾，擋正式交付〔共識：D265〕。
+  - 條件引用 Lifecycle 的決策表，缺口只回報可達的組合；guard 在可達快照上永遠成立或永遠不成立時產生診斷（§7.4 的跨模型檢查）〔共識：D263〕。
   - 表格本身不一致時拒絕寫入〔共識：D250〕，見 §2 的寫入錯誤。
   - 條件 domain 的笛卡兒積超過上限時拒絕寫入，上限在實作時決定〔共識：D250〕。寫入時只算表格自己寫的 domain；引用 Lifecycle 的條件的 domain 屬於另一個資源，讀取時加上它超過上限，就回報「檢查沒有完成」的建議性診斷，不做分析〔推得：D250、§7.2〕。
   - 也算表格本身不一致〔推得：D250〕：`then` 的值不在輸出 domain 裡、規則沒有決定每個輸出、`infeasible[]` 的 `when` 超出 domain 或沒寫 `why`、`deny` 出現在 deny-overrides 以外、名稱或 domain 的值重複、`when` 是空陣列、沒有任何輸出。
@@ -239,10 +285,15 @@
 1. ~~Gherkin 要不要支援中文關鍵字~~：內部不帶語言，匯出時選擇（D66）。
 2. ~~`notes` 要不要結構化~~：維持不屬於規格。來源用 `derivedFrom` 加上 Git 歷史；實作缺口不由 specdesk 追蹤（D69，D90 修訂）。
 3. ~~撰寫工具的粒度~~：一個原子的批次寫入工具，加上幾個聚焦的讀取工具（D67，見 [24 MCP](../cross-cutting/24-mcp-skills.md)）。
-4. ~~Lifecycle 和決策表的診斷擋不擋 merge、擋不擋 G2~~：寫入和 merge 時都只是診斷，在交接範圍內列進 `readiness.advisory`；`define()` 的 error 擋寫入；目標不存在照 D110（D241）。
-5. ~~G2 的測試依據覆蓋要不要承認模型衍生的路徑~~：承認，只限錨定在轉換上的 permission、invariant Rule，顯示成「衍生」；condition、data Rule 仍然要有 Scenario 或測試案例；預設不阻擋（D242）。
-6. ~~Lifecycle 的撰寫格式~~：第 1 階段直接寫 merifold 的合成加外殼，guard 寫法等重寫完 specdesk 自己的規格再考慮（D243）。
+4. ~~Lifecycle 和決策表的診斷擋不擋 merge、擋不擋 G2~~：寫入和 merge 時都只是診斷，在交接範圍內列進 `readiness.advisory`；`define()` 的 error 擋寫入；目標不存在照 D110（D241）。2026-12-03 依 D265 修訂：診斷分成四種，已知矛盾擋 G2、不擋 merge，可以由人豁免（§7.4）。
+5. ~~G2 的測試依據覆蓋要不要承認模型衍生的路徑~~：承認，只限錨定在轉換上的 permission、invariant Rule，顯示成「衍生」；condition、data Rule 仍然要有 Scenario 或測試案例；預設不阻擋（D242）。2026-12-03 依 D264 修訂：改成「至少有一個被接受的驗證依據」，permission Rule 不再算（§6）。
+6. ~~Lifecycle 的撰寫格式~~：第 1 階段直接寫 merifold 的合成加外殼，guard 寫法等重寫完 specdesk 自己的規格再考慮（D243）。2026-12-03 依 D262：專用的撰寫格式列入 backlog，當長期研究；MCP 巨集操作在 dogfood 之後評估。
 7. ~~次數、重試、時間怎麼表達~~：一律用具名事件，寫進 skill（D243）。數量不固定的主體仍是 §7.5 的草案。
-8. ~~「狀態 × 操作」表是否要求每格都有答案~~：不要求，沒有答案的格子是診斷（D241）。
+8. ~~「狀態 × 操作」表是否要求每格都有答案~~：不要求，沒有答案的格子是診斷（D241）。權限類的表可以寫成決策表，這時決策表是權威（D262，§8）。
 9. ~~§2「刻意排除的範圍」裡的「生命週期」~~：指語意節點本身的狀態，§2 已寫明（D243）。
-10. ~~錨定在 `state` 的 invariant Rule 算不算 D242 的「衍生」~~：算，那個狀態出現在衍生路徑上時（D248，修訂 D242）。
+10. ~~錨定在 `state` 的 invariant Rule 算不算 D242 的「衍生」~~：算，那個狀態出現在衍生路徑上時（D248，修訂 D242）。2026-12-03 依 D264 修訂：改成 invariant 錨點這種驗證依據，描述成衍生路徑的證據（§6）。
+11. ~~Contract 的使用時機有三處互相衝突的說法~~：統一成「OpenAPI 表達不了的外部契約，或同時適用於多個 Feature 的義務」，其他寫成 Rule（D260，§2）。
+12. Rule 和 Clause 要不要合併成一種節點〔時機已定：D260〕：dogfood 之後、第 6 階段發佈之前，依 dogfood 的資料（互轉次數、分類爭議）決定。
+13. invariant 錨點要不要連到 merifold 的 assertion〔時機已定：D261〕：dogfood 之後決定；在那之前照 §6 描述成衍生路徑的證據。
+14. 要不要有專用的領域定義資源〔時機已定：D267〕：dogfood 之後決定；在那之前用集中在一個 Feature 的定義類 Rule（§2）。
+15. 資源模型要不要調整〔時機已定：D270〕：暫時維持；dogfood 期間收集統計，dogfood 之後重新評估（見 [26](../cross-cutting/26-packaging-migration.md) §3）。

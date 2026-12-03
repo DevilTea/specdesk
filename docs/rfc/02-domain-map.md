@@ -17,7 +17,7 @@
 | 0 意圖 | 為什麼做、想做什麼；粗略、可以丟棄 | 已經確定的行為（寫進第 1 層） | 主題、待確認問題（留言串） | 核心 | PM | 預設不需要（D143） |
 | 1 行為 | 不論介面怎麼呈現都必須成立的行為和約束，以及跨多個 View 的產品 UI 要求 | 畫面細節、API 的 schema、實作方式（[11](domains/11-semantic-spec.md) §5） | Story、Feature、Rule、Scenario、Contract、Clause；選用的 Lifecycle（D231） | 核心 | PM；UX（UI 層級的 Rule）；後端（`governedBy`）；QA（Scenario） | PM |
 | 2 介面：UI | 畫面結構、狀態、只屬於某個 View 的呈現、使用者旅程 | 已經有 Rule 的行為（用 `realizes` 引用）；整套視覺政策 | 草圖、View、Variant、Flow | UI | UX | UX、前端；草圖預設不需要（D143） |
-| 2 介面：API | HTTP 介面的形狀 | 行為約束（寫成 Clause，用 `governedBy` 指向 operation，D141） | OpenAPI 文件 | API | 前端、後端 | 前端、後端 |
+| 2 介面：API | HTTP 介面的形狀 | schema 表達不了的 HTTP 行為約束（屬於 OpenAPI 表達不了的外部契約，寫成 Clause，用 `governedBy` 指向 operation，D141、D260） | OpenAPI 文件 | API | 前端、後端 | 前端、後端 |
 | 2 介面：文案 | 畫面上的文字 | 翻譯怎麼執行（交給 renderer） | 字典 | i18n | UX | UX、前端 |
 | 基礎 | 元件、tokens、主題、整套視覺政策、widget 共通的語意 | 只屬於某個畫面的事 | Design System 套件（在 specdesk 之外產製） | UI | UX（上傳） | UX |
 | 共用 | 被各層引用的具名資料 | mock 的行為 | 範例資料 | 核心 | 前端、後端、QA | 後端、QA |
