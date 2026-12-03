@@ -2,8 +2,9 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import type { Diagnostic } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { StoredResource } from '../../persistence/file-native'
+import { SEMANTIC_DIRECTORIES } from './collections'
 import { DEFAULT_GHERKIN_LANGUAGE, GHERKIN_KEYWORDS, isGherkinLanguage, type GherkinKeywords } from './gherkin-keywords'
-import { embeddedNodes, validateSemanticData, type ScenarioData, type StepKeyword } from './schema'
+import { embeddedNodes, validateSemanticData, type ScenarioData, type SemanticResourceKind, type StepKeyword } from './schema'
 
 /**
  * Gherkin 的最小匯出（P1-06；11 §2「第 1 階段的最小匯出」，D59、D66、D250、D252）。
@@ -12,8 +13,8 @@ import { embeddedNodes, validateSemanticData, type ScenarioData, type StepKeywor
  * - 內容是 `demonstrates` 範圍內的手寫 Scenario：範圍是 Feature 本身和它沒有刪除的 Rule，或 Contract 本身和它沒有刪除的
  *   Clause（D252：匯出預設排除已刪除的節點）。只指向已刪除的 Rule、Clause 的 Scenario 不在範圍內；已軟刪除的 Scenario 不列出。
  * - 每個 Scenario 前面是 `@spec:id:<id>`，接著每個 `demonstrates` 目標一個 `@spec:demonstrates:<id>`，依 ID 排序；只有這兩種
- *   tag，寫法和 spec-tool 相同（`src/v1/scenario.ts` 的 `renderMetadata`）。tag 列出 Scenario 的全部目標，包括範圍以外、
- *   已刪除或不存在的目標：tag 是 Scenario 本身的關係，不因匯出的範圍改變。
+ *   tag，寫法和 spec-tool 相同（`src/v1/scenario.ts` 的 `renderMetadata`）。已軟刪除的目標（Feature、Contract 和它們裡面的
+ *   Rule、Clause）不列；範圍以外、沒有刪除的目標照列（11 §2〔推得：D252〕），不存在的目標也照列（之後由 validate 標出）。
  * - 版面照 spec-tool 產生的檔案：標頭後面直接接第一個 Scenario，Scenario 之間空一行；tag 和 `Scenario:` 縮排 2 格、步驟縮排
  *   4 格，結尾有換行。Scenario 依 ID（UUIDv7，建立的順序）排序，同樣的內容一律產生同樣的位元組。
  * - 關鍵字語言是參數，預設英文，只接受 Gherkin 官方支援的語言代碼（`gherkin-keywords.ts`）；英文以外的檔案第一行是
@@ -21,9 +22,14 @@ import { embeddedNodes, validateSemanticData, type ScenarioData, type StepKeywor
  *   `when`、`then`（D66）；連續同一種類的步驟從第二步起寫成 And（11 §2：And、But 是匯出時的呈現；spec-tool 匯出時每一步都寫
  *   自己的關鍵字，讀進來時才接受 And、But）。儲存的內容沒有 But，所以不會產生 But。
  * - title 和步驟文字去掉前後的空白（parser 讀的時候也會去掉），所以匯出的檔案讀回來的文字和寫出去的相同。
+ * - 步驟寫出來會被讀成另一個更長的關鍵字時（例如 `ht` 的 When `Lè ` 接上以 `sa a ` 開頭的文字，會讀成 Then 的
+ *   `Lè sa a `）拒絕匯出（`gherkin.ambiguous_step`，帶步驟的位置），不產生讀回來意思不同的檔案（{@link ambiguousSteps}）。
  *
- * 步驟順序在寫入時就檢查（D250），正常情況下匯出不會遇到不合法的內容；繞過服務修改的檔案讀不懂、或範圍內的節點內容不合法
- * 時整個匯出拒絕（`gherkin.invalid_source`），不默默略過，給測試工具的檔案不會少了 Scenario。
+ * 步驟順序在寫入時就檢查（D250），正常情況下匯出不會遇到不合法的內容。繞過服務修改的檔案：
+ * - 範圍本身（Feature、Contract）讀不懂或不合法，或範圍內的 Scenario 讀得懂但不合法：整個匯出拒絕（`gherkin.invalid_source`），
+ *   給測試工具的檔案不會少了 Scenario；
+ * - 讀不懂的 Scenario、Feature、Contract 檔案不擋匯出（一個壞掉的檔案不擋其他資源，D110），但列在回應的 `diagnostics`
+ *   （`gherkin.unreadable_source`），不默默略過。
  *
  * Feature、Contract 的 title 只能一行，寫入時就拒絕多行（D253），所以 `Feature:` 標頭一定是一行；繞過服務改成多行的檔案
  * 照上面的規則不通過內容檢查，回 `gherkin.invalid_source`。
@@ -37,7 +43,7 @@ export type GherkinScopeKind = 'feature' | 'contract'
 export type GherkinSource = Readonly<{
 	collection(kind: string): Readonly<{
 		read(id: string): Promise<StoredResource | undefined>
-		list(options?: Readonly<{ includeDeleted?: boolean }>): Promise<readonly StoredResource[]>
+		ids(): Promise<readonly string[]>
 	}>
 }>
 
@@ -47,6 +53,11 @@ export type GherkinExport = Readonly<{
 	language: string
 	/** 第 1 階段只有手寫 Scenario 的一個檔案；模型衍生的 Scenario（11 §7.5，P1-22）之後由參數另外要求，輸出成另一個檔案。 */
 	files: readonly GherkinFile[]
+	/**
+	 * 讀不懂、所以略過的檔案（`gherkin.unreadable_source`，`path` 是 Workspace 裡的路徑）：裡面的 Scenario 可能屬於這個範圍，
+	 * 讀不懂的 Feature、Contract 裡可能有已刪除的目標。明確列出來，不默默少掉。
+	 */
+	diagnostics: readonly Diagnostic[]
 }>
 
 export const GHERKIN_EXPORT_ERROR_HTTP_STATUS = Object.freeze({
@@ -54,6 +65,7 @@ export const GHERKIN_EXPORT_ERROR_HTTP_STATUS = Object.freeze({
 	'gherkin.node_not_found': 404,
 	'gherkin.node_deleted': 404,
 	'gherkin.invalid_source': 422,
+	'gherkin.ambiguous_step': 422,
 } as const)
 
 export type GherkinExportErrorCode = keyof typeof GHERKIN_EXPORT_ERROR_HTTP_STATUS
@@ -87,9 +99,11 @@ export async function exportGherkin(source: GherkinSource, input: Readonly<{ kin
 	if (ownerIssues.length > 0) throw invalidSource([{ kind: input.kind, id: owner.id, issues: ownerIssues }])
 	const title = (owner.data.title as string).trim()
 	const scope = new Set([owner.id, ...embeddedNodes(input.kind, owner.data).filter(node => !node.deleted).map(node => node.id)])
+	const skipped: Diagnostic[] = []
 	const scenarios: (ScenarioData & Readonly<{ id: string }>)[] = []
 	const broken: Readonly<{ kind: string; id: string; issues: readonly Diagnostic[] }>[] = []
-	for (const stored of await readable(() => source.collection('scenario').list())) {
+	for (const stored of await readEach(source, 'scenario', skipped)) {
+		if (stored.deleted) continue
 		const targets = Array.isArray(stored.data.demonstrates) ? stored.data.demonstrates : []
 		if (!targets.some(target => typeof target === 'string' && scope.has(target))) continue
 		const issues = validateSemanticData('scenario', stored.id, stored.data)
@@ -97,8 +111,62 @@ export async function exportGherkin(source: GherkinSource, input: Readonly<{ kin
 		else scenarios.push({ id: stored.id, ...(stored.data as unknown as ScenarioData) })
 	}
 	if (broken.length > 0) throw invalidSource(broken)
+	const keywords = GHERKIN_KEYWORDS[language]!
+	const ambiguous = scenarios.flatMap(scenario => ambiguousSteps(scenario.steps, keywords).map(index => ({ code: 'gherkin.ambiguous_step', path: `/steps/${index}/text`, message: `scenario ${scenario.id}: written in ${language}, this step reads back as a different keyword; reword its start or export in another language.` })))
+	if (ambiguous.length > 0)
+		throw new GherkinExportError('gherkin.ambiguous_step', `Some steps would read back as a different keyword in ${language} (the step text starts with the rest of a longer keyword), so the file would not mean what the Scenarios say.`, ambiguous)
+	// tag 不列已軟刪除的目標（11 §2〔推得：D252〕）；範圍外、沒有刪除的目標和不存在的目標照列。
+	const deleted = await deletedTargets(source, skipped)
 	scenarios.sort((left, right) => compareCodeUnits(left.id, right.id))
-	return { language, files: [{ name: `${owner.id}.feature`, content: renderFeatureFile(title, scenarios, language) }] }
+	const tagged = scenarios.map(scenario => ({ ...scenario, demonstrates: scenario.demonstrates.filter(target => !deleted.has(target)) }))
+	return { language, files: [{ name: `${owner.id}.feature`, content: renderFeatureFile(title, tagged, language) }], diagnostics: skipped }
+}
+
+/**
+ * 寫出來會被讀成別的關鍵字的步驟位置：關鍵字加上步驟文字開頭剛好是另一個更長的步驟關鍵字（`GherkinKeywords.longer`）時，
+ * parser 用最長的關鍵字比對，步驟種類和文字都會變。
+ */
+export function ambiguousSteps(steps: ScenarioData['steps'], keywords: GherkinKeywords): readonly number[] {
+	const result: number[] = []
+	let previous: StepKeyword | undefined
+	steps.forEach((step, index) => {
+		const type = step.keyword === previous ? 'and' : step.keyword
+		previous = step.keyword
+		const line = `${keywords[type]}${step.text.trim()}`
+		if ((keywords.longer?.[type] ?? []).some(longer => line.startsWith(longer))) result.push(index)
+	})
+	return result
+}
+
+/** 一種集合裡的資源，逐一讀；讀不懂的檔案略過，記進 `skipped`（只有列不出集合時整個匯出拒絕）。 */
+async function readEach(source: GherkinSource, kind: SemanticResourceKind, skipped: Diagnostic[]): Promise<readonly StoredResource[]> {
+	const collection = source.collection(kind)
+	const result: StoredResource[] = []
+	for (const id of await readable(() => collection.ids())) {
+		try {
+			const stored = await collection.read(id)
+			if (stored) result.push(stored)
+		}
+		catch (error) {
+			if (!(error instanceof PersistenceError)) throw error
+			skipped.push({ code: 'gherkin.unreadable_source', path: `${SEMANTIC_DIRECTORIES[kind]}/${id}.json`, message: `This file cannot be read, so it was left out of the export: ${error.message}` })
+		}
+	}
+	return result
+}
+
+/** 已軟刪除的 Feature、Contract，和它們裡面的 Rule、Clause；沒有刪除的 Feature、Contract 裡已刪除的 Rule、Clause（D58、D252）。 */
+async function deletedTargets(source: GherkinSource, skipped: Diagnostic[]): Promise<ReadonlySet<string>> {
+	const deleted = new Set<string>()
+	for (const kind of ['feature', 'contract'] as const) {
+		for (const stored of await readEach(source, kind, skipped)) {
+			if (stored.deleted) deleted.add(stored.id)
+			for (const node of embeddedNodes(kind, stored.data)) {
+				if (stored.deleted || node.deleted) deleted.add(node.id)
+			}
+		}
+	}
+	return deleted
 }
 
 /**
@@ -130,7 +198,7 @@ function compareCodeUnits(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0
 }
 
-/** 讀不懂的檔案（繞過服務的修改）讓匯出拒絕，帶儲存引擎的診斷。 */
+/** 範圍本身讀不懂、或集合列不出來時匯出拒絕，帶儲存引擎的診斷。 */
 async function readable<T>(read: () => Promise<T>): Promise<T> {
 	try { return await read() }
 	catch (error) {

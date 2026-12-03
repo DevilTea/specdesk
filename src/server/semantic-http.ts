@@ -17,10 +17,11 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/features/:nodeId/gherkin[?language=<代碼>]`
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/contracts/:nodeId/gherkin[?language=<代碼>]`
  *
- * 回傳 `{ language, files: [{ name, content }] }`：`name` 是 `<nodeId>.feature`，`content` 是檔案內容。`language` 預設 `en`，
+ * 回傳 `{ language, files: [{ name, content }], diagnostics }`（`diagnostics` 列出讀不懂、所以略過的檔案）：`name` 是 `<nodeId>.feature`，`content` 是檔案內容。`language` 預設 `en`，
  * 只接受 Gherkin 官方支援的語言代碼，其他值（包括重複的參數）回 400 `gherkin.unsupported_language`；這個檢查在讀變更集的權限
  * 檢查之後，不能拿參數探測專案或變更集。節點不存在回 404 `gherkin.node_not_found`，已軟刪除回 404 `gherkin.node_deleted`；
- * 內容讀不懂或不合法（包括繞過服務改成多行的 title）回 422 `gherkin.invalid_source`。
+ * 範圍本身讀不懂或不合法、範圍內的 Scenario 不合法（包括繞過服務改成多行的 title）回 422 `gherkin.invalid_source`；步驟寫出來會被
+ * 讀成另一個關鍵字時回 422 `gherkin.ambiguous_step`。
  */
 
 export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService }>

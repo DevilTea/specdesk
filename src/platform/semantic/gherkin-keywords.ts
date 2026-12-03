@@ -2,8 +2,8 @@
  * Gherkin 官方支援的關鍵字語言（P1-06；11 §2「第 1 階段的最小匯出」、D66、D250：關鍵字語言是參數，預設英文，只接受 Gherkin
  * 官方支援的語言代碼）。
  *
- * 資料來自 `@cucumber/gherkin` 43.0.0 的 `gherkin-languages.json`（MIT License，Copyright (c) 2017 Cucumber Ltd, Gaspar Nagy,
- * Björn Rasmusson, Peter Sergeant, and contributors）。`@cucumber/gherkin` 只是 devDependency（RFC 指定只用在測試），所以這裡
+ * 資料來自 `@cucumber/gherkin` 43.0.0 的 `gherkin-languages.json`，授權條款原文在這段說明的最後。`@cucumber/gherkin` 只是
+ * devDependency（RFC 指定只用在測試），所以這裡
  * 收一份匯出要用的關鍵字；tests/semantic-gherkin.test.ts 照下面的規則從套件的 `dialects` 重新算一次，和這份表比對，升級套件
  * 之後語言或關鍵字有變就會失敗，照測試印出的差異更新這份表。
  *
@@ -12,10 +12,46 @@
  *   的寫法相同）。
  * - 步驟（`given`、`when`、`then`、`and`）：跳過 `* `，只考慮屬於單一種類的關鍵字，再優先選不是其他步驟關鍵字前綴的那一個，
  *   沒有時選第一個。parser 用最長的關鍵字比對（`GherkinClassicTokenMatcher`），選到其他關鍵字的前綴時，以那個關鍵字剩下的
- *   部分開頭的步驟文字會被讀成另一個關鍵字。目前只有 `ht` 的 `when` 沒有別的選擇（`Lè ` 是 `then` 的 `Lè sa a ` 的前綴）。
+ *   部分開頭的步驟文字會被讀成另一個關鍵字。`longer` 列出這種比選到的關鍵字更長、以它開頭的步驟關鍵字（任何種類），匯出時
+ *   步驟寫出來會被它們吃掉就拒絕（`gherkin.ts`）。目前只有 `ht` 的 `when` 沒有別的選擇（`Lè ` 是 `then` 的 `Lè sa a ` 的前綴）。
  * - 關鍵字原樣保留結尾的空白：中文、日文等語言的步驟關鍵字後面不接空白（例如 `假如`）。
+ *
+ * `@cucumber/gherkin` 的授權條款：
+ *
+ * MIT License
+ *
+ * Copyright (c) 2017 Cucumber Ltd, Gaspar Nagy, Björn Rasmusson, Peter Sergeant, and contributors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
  */
-export type GherkinKeywords = Readonly<{ feature: string; scenario: string; given: string; when: string; then: string; and: string }>
+export type GherkinStepType = 'given' | 'when' | 'then' | 'and'
+
+export type GherkinKeywords = Readonly<{
+	feature: string
+	scenario: string
+	given: string
+	when: string
+	then: string
+	and: string
+	/** 比這個種類選到的關鍵字更長、以它開頭的其他步驟關鍵字；沒有就省略。 */
+	longer?: Readonly<Partial<Record<GherkinStepType, readonly string[]>>>
+}>
 
 export const DEFAULT_GHERKIN_LANGUAGE = 'en'
 
@@ -57,7 +93,7 @@ export const GHERKIN_KEYWORDS: Readonly<Record<string, GherkinKeywords>> = Objec
 	"he": { feature: "תכונה", scenario: "תרחיש", given: "בהינתן ", when: "כאשר ", then: "אז ", and: "וגם " },
 	"hi": { feature: "रूप लेख", scenario: "परिदृश्य", given: "अगर ", when: "जब ", then: "तब ", and: "और " },
 	"hr": { feature: "Osobina", scenario: "Scenarij", given: "Zadan ", when: "Kada ", then: "Onda ", and: "I " },
-	"ht": { feature: "Karakteristik", scenario: "Senaryo", given: "Sipoze ke ", when: "Lè ", then: "Lè sa a ", and: "Ak " },
+	"ht": { feature: "Karakteristik", scenario: "Senaryo", given: "Sipoze ke ", when: "Lè ", then: "Lè sa a ", and: "Ak ", longer: { when: ["Lè sa a "] } },
 	"hu": { feature: "Jellemző", scenario: "Forgatókönyv", given: "Amennyiben ", when: "Majd ", then: "Akkor ", and: "És " },
 	"id": { feature: "Fitur", scenario: "Skenario", given: "Dengan ", when: "Ketika ", then: "Maka ", and: "Dan " },
 	"is": { feature: "Eiginleiki", scenario: "Atburðarás", given: "Ef ", when: "Þegar ", then: "Þá ", and: "Og " },

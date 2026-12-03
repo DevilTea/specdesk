@@ -482,7 +482,9 @@
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
       "node_not_found": "The Feature or Contract to export does not exist in this change set.",
       "node_deleted": "The Feature or Contract to export is deleted; deleted nodes are not exported.",
-      "invalid_source": "Some semantic spec content in the export scope is not valid, so the export would be incomplete. Run validate."
+      "invalid_source": "Some semantic spec content in the export scope is not valid, so the export would be incomplete. Run validate.",
+      "ambiguous_step": "In this keyword language, a step would read back as a different keyword. Reword the start of the step or export in another language.",
+      "unreadable_source": "A semantic spec file cannot be read, so it was left out of the export."
     }
   },
   "diagnosticFallback": {

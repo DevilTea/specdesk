@@ -128,7 +128,7 @@ describe('Gherkin export over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS },
 		const spec = await changeSetWithSpec()
 		const base = `/api/projects/${g0.slug}/change-sets/${spec.id}/semantic`
 		const english = await call('GET', `${base}/features/${spec.feature}/gherkin`, adminHeaders)
-		expect(english).toMatchObject({ status: 200, body: { language: 'en', files: [{ name: `${spec.feature}.feature` }] } })
+		expect(english).toMatchObject({ status: 200, body: { language: 'en', files: [{ name: `${spec.feature}.feature` }], diagnostics: [] } })
 		expect(english.body.files).toHaveLength(1)
 		expect(english.body.files[0].content).toBe([
 			'Feature: 變更集',

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { PersistenceError, type FileNativePersistence, type StoredResource } from '../src/persistence'
-import { exportGherkin, GherkinExportError, type GherkinSource } from '../src/platform/semantic/gherkin'
+import { ambiguousSteps, exportGherkin, GherkinExportError, renderFeatureFile, type GherkinSource } from '../src/platform/semantic/gherkin'
 import { GHERKIN_KEYWORDS, type GherkinKeywords } from '../src/platform/semantic/gherkin-keywords'
 import { createSemanticNode, deleteSemanticNode, updateSemanticNode } from '../src/platform/semantic/nodes'
 import type { ScenarioStep } from '../src/platform/semantic/schema'
@@ -82,7 +82,9 @@ function selectKeywords(): Record<string, GherkinKeywords> {
 			const unique = dialect[type].filter(keyword => keyword !== '* ' && STEP.filter(other => dialect[other].includes(keyword)).length === 1)
 			return unique.find(keyword => !all.some(other => other !== keyword && other.startsWith(keyword))) ?? unique[0]!
 		}
-		result[code] = { feature: dialect.feature[0]!, scenario: dialect.scenario.at(-1)!, given: pick('given'), when: pick('when'), then: pick('then'), and: pick('and') }
+		const chosen = { given: pick('given'), when: pick('when'), then: pick('then'), and: pick('and') }
+		const longer = Object.fromEntries(Object.entries(chosen).map(([type, keyword]) => [type, all.filter(other => other !== keyword && other.startsWith(keyword))]).filter(([, found]) => found!.length > 0))
+		result[code] = { feature: dialect.feature[0]!, scenario: dialect.scenario.at(-1)!, ...chosen, ...(Object.keys(longer).length > 0 ? { longer } : {}) }
 	}
 	return result
 }
@@ -212,49 +214,116 @@ describe('Gherkin export (P1-06)', () => {
 	})
 })
 
+describe('Gherkin export of tags, ambiguous steps and content changed outside specdesk', () => {
+	it('leaves soft-deleted demonstrates targets out of the tags and keeps live ones outside the scope (11 §2〔推得：D252〕)', async () => {
+		const engine = await openEngine()
+		const f = await fixture(engine)
+		const clause = f.contract.data.clauses[0]!.id
+		const otherRule = f.other.data.rules[0]!.id
+		const mixed = await createSemanticNode(engine, 'scenario', { title: '各種目標', steps: steps(['when', 'a'], ['then', 'b']), demonstrates: [f.feature.id, f.removed.id, f.other.id, otherRule, clause] })
+		const other = (await engine.collection('feature').read(f.other.id))!
+		expect((await deleteSemanticNode(engine, 'feature', { id: f.other.id, expectedRevision: other.revision })).ok).toBe(true)
+		const exported = await exportGherkin(engine, { kind: 'feature', id: f.feature.id })
+		const block = parse(exported.files[0]!.content).document.feature!.children.map(child => child.scenario!).find(item => item.name === '各種目標')!
+		// 刪掉的 Rule、刪掉的 Feature 和它裡面的 Rule 都不列；範圍外、沒有刪除的 Clause 照列。
+		expect(block.tags.map(tag => tag.name)).toEqual([`@spec:id:${mixed.id}`, ...[f.feature.id, clause].sort().map(id => `@spec:demonstrates:${id}`)])
+		// 原本指向別的 Feature 的 Rule 的 Scenario，那個目標也不列了。
+		expect(exported.files[0]!.content).not.toContain(`@spec:demonstrates:${otherRule}`)
+		expect(exported.diagnostics).toEqual([])
+	})
+
+	it('refuses a step that would read back as a longer keyword of another type, with the step\'s position (ht When "Lè " + "sa a …" reads as Then "Lè sa a ")', async () => {
+		const engine = await openEngine()
+		const feature = await createSemanticNode(engine, 'feature', { title: 'F', summary: 'S', rules: [] })
+		const risky = await createSemanticNode(engine, 'scenario', { title: 'S', steps: steps(['given', 'x'], ['when', 'sa a fèt'], ['then', 'y']), demonstrates: [feature.id] })
+		// 沒有這個檢查時，parser 會把 When 讀成 Then、文字少了開頭（證明這個檢查是必要的）。
+		const unguarded = renderFeatureFile('F', [{ id: risky.id, ...risky.data }], 'ht')
+		expect(parse(unguarded).pickles[0]!.steps.map(step => [step.type, step.text])).toEqual([['Context', 'x'], ['Outcome', 'fèt'], ['Outcome', 'y']])
+		const error = await refusal(exportGherkin(engine, { kind: 'feature', id: feature.id, language: 'ht' }))
+		expect(error).toMatchObject({ code: 'gherkin.ambiguous_step', diagnostics: [expect.objectContaining({ code: 'gherkin.ambiguous_step', path: '/steps/1/text' })] })
+		expect(error.diagnostics[0]!.message).toContain(risky.id)
+		// 其他語言照常匯出；同一個語言裡文字不是這樣開頭的步驟也照常。
+		expect((await exportGherkin(engine, { kind: 'feature', id: feature.id, language: 'fr' })).files).toHaveLength(1)
+		expect(ambiguousSteps(steps(['when', 'fèt sa a'], ['then', 'y']), GHERKIN_KEYWORDS.ht!)).toEqual([])
+	})
+
+	it('checks every rendered step type, And included, against the longer keywords of the language', () => {
+		const keywords: GherkinKeywords = { feature: 'F', scenario: 'S', given: 'G ', when: 'W ', then: 'T ', and: 'A ', longer: { and: ['A b '], given: ['G x '] } }
+		// 第二個 Given 寫成 And，「A b c」會被讀成更長的「A b 」；第一個 Given 是「G y」，沒有問題。
+		expect(ambiguousSteps(steps(['given', 'y'], ['given', 'b c'], ['when', 'b c'], ['then', 'z']), keywords)).toEqual([1])
+		expect(ambiguousSteps(steps(['given', 'x 1'], ['when', 'w'], ['then', 'z']), keywords)).toEqual([0])
+		// 步驟文字前後的空白照匯出時去掉之後判斷。
+		expect(ambiguousSteps(steps(['given', '  x 1'], ['when', 'w'], ['then', 'z']), keywords)).toEqual([0])
+	})
+})
+
 describe('Gherkin export from content changed outside specdesk', () => {
 	const featureId = generateUuidV7()
+	type Entry = StoredResource | Readonly<{ id: string; unreadable: true }>
 	const stored = (id: string, data: Record<string, unknown>, deleted = false): StoredResource => ({ id, revision: 'r' as StoredResource['revision'], deleted, data: data as StoredResource['data'] })
-	const scenario = (id: string, data: Record<string, unknown>) => stored(id, { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: [featureId], ...data })
-	const source = (scenarios: () => Promise<readonly StoredResource[]>, feature: StoredResource = stored(featureId, { title: 'F', summary: 'S', rules: [] })): GherkinSource => ({
-		collection: kind => ({
-			read: async id => (kind === 'feature' && id === featureId ? feature : undefined),
-			list: kind === 'scenario' ? scenarios : async () => [],
-		}),
-	})
+	const scenario = (id: string, data: Record<string, unknown> = {}) => stored(id, { title: 'S', steps: [{ keyword: 'when', text: 'a' }, { keyword: 'then', text: 'b' }], demonstrates: [featureId], ...data })
+	const unreadable = (id: string): Entry => ({ id, unreadable: true })
+	/** 一個假的資料來源：`ids` 照給的順序列出，讀到 `unreadable` 時丟出儲存引擎的錯誤。 */
+	const source = (scenarios: readonly Entry[], feature: StoredResource = stored(featureId, { title: 'F', summary: 'S', rules: [] }), others: Readonly<Record<string, readonly Entry[]>> = {}): GherkinSource => {
+		const all: Record<string, readonly Entry[]> = { ...others, feature: [feature, ...(others.feature ?? [])], scenario: scenarios }
+		return {
+			collection: kind => ({
+				ids: async () => (all[kind] ?? []).map(entry => entry.id),
+				read: async (id) => {
+					const entry = (all[kind] ?? []).find(item => item.id === id)
+					if (entry && 'unreadable' in entry) throw new PersistenceError('persistence.invalid_resource', `Resource ${id}.json is not a JSON object.`)
+					return entry
+				},
+			}),
+		}
+	}
 
 	it('orders Scenarios and their demonstrates tags by ID whatever order the storage has them in', async () => {
 		const ids = [generateUuidV7(), generateUuidV7(), generateUuidV7()]
 		const later = generateUuidV7()
-		const reversed = source(async () => [...ids].reverse().map((id, index) => scenario(id, { title: `S${index}`, demonstrates: [later, featureId] })))
+		const reversed = source([...ids].reverse().map((id, index) => scenario(id, { title: `S${index}`, demonstrates: [later, featureId] })))
 		const content = (await exportGherkin(reversed, { kind: 'feature', id: featureId })).files[0]!.content
 		expect([...content.matchAll(/@spec:id:(\S+)/gu)].map(match => match[1])).toEqual(ids)
 		expect(content.split('\n').slice(1, 4)).toEqual([`  @spec:id:${ids[0]}`, `  @spec:demonstrates:${featureId}`, `  @spec:demonstrates:${later}`])
 	})
 
-	it('refuses the whole export when a Scenario in scope is not valid, instead of leaving it out', async () => {
+	it('refuses the whole export when a readable Scenario in scope is not valid, instead of leaving it out', async () => {
 		const broken = generateUuidV7()
 		const outside = generateUuidV7()
-		const error = await refusal(exportGherkin(source(async () => [
+		const error = await refusal(exportGherkin(source([
 			scenario(broken, { steps: [{ keyword: 'then', text: 'b' }, { keyword: 'when', text: 'a' }] }),
 			scenario(outside, { steps: 'nope', demonstrates: [generateUuidV7()] }),
 		]), { kind: 'feature', id: featureId }))
 		expect(error.code).toBe('gherkin.invalid_source')
 		expect(error.diagnostics.map(item => [item.code, item.message.startsWith(`scenario ${broken}:`)])).toEqual([['semantic.step_order', true]])
 		// 範圍外的不合法 Scenario 不影響匯出。
-		expect((await exportGherkin(source(async () => [scenario(outside, { steps: 'nope', demonstrates: [generateUuidV7()] })]), { kind: 'feature', id: featureId })).files[0]!.content).toBe('Feature: F\n')
+		expect((await exportGherkin(source([scenario(outside, { steps: 'nope', demonstrates: [generateUuidV7()] })]), { kind: 'feature', id: featureId })).files[0]!.content).toBe('Feature: F\n')
 	})
 
-	it('refuses the export when the scope itself is not valid or a file cannot be read', async () => {
-		expect(await refusal(exportGherkin(source(async () => [], stored(featureId, { summary: 'S', rules: [] })), { kind: 'feature', id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/title' })] })
+	it('skips an unreadable Scenario, Feature or Contract file and lists it in the diagnostics, exporting the rest (D110, P1-02 C6)', async () => {
+		const good = generateUuidV7()
+		const badScenario = generateUuidV7()
+		const badFeature = generateUuidV7()
+		const badContract = generateUuidV7()
+		const exported = await exportGherkin(source([unreadable(badScenario), scenario(good)], undefined, { feature: [unreadable(badFeature)], contract: [unreadable(badContract)] }), { kind: 'feature', id: featureId })
+		expect(exported.files[0]!.content).toContain(`@spec:id:${good}`)
+		expect(exported.diagnostics.map(item => [item.code, item.path])).toEqual([
+			['gherkin.unreadable_source', `semantic/scenarios/${badScenario}.json`],
+			['gherkin.unreadable_source', `semantic/features/${badFeature}.json`],
+			['gherkin.unreadable_source', `semantic/contracts/${badContract}.json`],
+		])
+	})
+
+	it('refuses the export when the scope itself is not valid or cannot be read, or a collection cannot be listed', async () => {
+		expect(await refusal(exportGherkin(source([], stored(featureId, { summary: 'S', rules: [] })), { kind: 'feature', id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/title' })] })
 		// 寫入時就拒絕多行的 title（D253）；繞過服務改成多行的檔案匯出時一樣不通過，Feature: 標頭不會斷成兩行。
 		for (const title of ['第一行\n第二行', 'A B']) {
-			expect(await refusal(exportGherkin(source(async () => [], stored(featureId, { title, summary: 'S', rules: [] })), { kind: 'feature', id: featureId })), JSON.stringify(title))
+			expect(await refusal(exportGherkin(source([], stored(featureId, { title, summary: 'S', rules: [] })), { kind: 'feature', id: featureId })), JSON.stringify(title))
 				.toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/title' })] })
 		}
-		const unreadable = source(async () => {
-			throw new PersistenceError('persistence.invalid_resource', 'Resource semantic/scenarios/x.json is not a JSON object.')
-		})
-		expect(await refusal(exportGherkin(unreadable, { kind: 'feature', id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'persistence.invalid_resource' })] })
+		const ownerUnreadable: GherkinSource = { collection: () => ({ ids: async () => [], read: async () => { throw new PersistenceError('persistence.invalid_resource', 'not JSON') } }) }
+		expect(await refusal(exportGherkin(ownerUnreadable, { kind: 'feature', id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'persistence.invalid_resource' })] })
+		const unlisted: GherkinSource = { collection: kind => ({ ids: async () => { throw new PersistenceError('persistence.invalid_resource', 'cannot list') }, read: async id => (kind === 'feature' && id === featureId ? stored(featureId, { title: 'F', summary: 'S', rules: [] }) : undefined) }) }
+		expect(await refusal(exportGherkin(unlisted, { kind: 'feature', id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source' })
 	})
 })
