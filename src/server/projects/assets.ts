@@ -25,8 +25,8 @@ import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } f
  * 認不出的照宣告保存；下載時另外防護（`assets-http.ts`：只有點陣圖照宣告的類型顯示，其他一律當成附件、`nosniff`、CSP sandbox）。
  *
  * **替換**（20 §8）：同一個 ID 換掉內容（和名稱），revision 一定改變（`asset.json` 記著內容的 digest）。D230：衝突中的 Asset 要帶目標
- * 分支版本的 `expectedRevision`；每個替換、軟刪除和復原本來就要帶 `expectedRevision`，worktree 裡衝突中的資源就是目標分支的版本，
- * 所以自然滿足。
+ * 分支版本的 `expectedRevision`；每個替換、改名、軟刪除和復原本來就要帶 `expectedRevision`，worktree 裡衝突中的資源就是目標分支的
+ * 版本，所以自然滿足。衝突中沒帶時回和舊 revision 一樣的衝突說明（D230），沒有衝突時沒帶是 `asset.invalid_input`。
  *
  * **替換後引用方算受影響**（D147、D154）是 Impact（P1-13）的工作：P1-13 從衍生索引找出引用某個 Asset 的資源，Asset 被改到的判斷照
  * 變更集差異裡的檔案（`assets/<id>/asset.json`、`assets/<id>/content`，兩者都對到 `{ kind: 'asset', key: <id> }`）或 revision 的
@@ -142,7 +142,12 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 		return raw
 	}
 
-	function requireRevision(raw: unknown): ResourceRevision {
+	/**
+	 * 寫入要帶的 revision。沒帶時：Asset 和目標分支衝突中，回和舊 revision 一樣的衝突說明（D230：沒帶或帶我方的舊 revision 都回衝突
+	 * 的診斷，HTTP 和 MCP 相同）；沒有衝突時是輸入錯誤。
+	 */
+	function requireRevision(raw: unknown, id: string, context: WriteContext): ResourceRevision {
+		if ((raw === undefined || raw === '') && inConflict(id, context)) throw conflict(id, context)
 		if (typeof raw !== 'string' || raw === '' || raw.length > 200) throw new AssetError('asset.invalid_input', 'expectedRevision is the revision of the Asset read before the change.')
 		return raw as ResourceRevision
 	}
@@ -222,7 +227,7 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 	async function replace(idOrSlug: string, changeSetId: string, assetId: string, input: AssetReplaceInput, actor: ProjectActor): Promise<AssetWriteOutcome> {
 		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine, context) => {
 			const id = requireAssetId(assetId)
-			const expectedRevision = requireRevision(input.expectedRevision)
+			const expectedRevision = requireRevision(input.expectedRevision, id, context)
 			const name = input.name === undefined ? undefined : nameOf(input.name)
 			const { mediaType, content } = contentOf(input)
 			const result = await engine.assets.replace({ id, expectedRevision, mediaType, content, ...(name !== undefined ? { name } : {}) })
@@ -234,7 +239,7 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 	async function rename(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown; name?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome> {
 		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine, context) => {
 			const id = requireAssetId(assetId)
-			const expectedRevision = requireRevision(input.expectedRevision)
+			const expectedRevision = requireRevision(input.expectedRevision, id, context)
 			const result = await engine.assets.rename({ id, expectedRevision, name: nameOf(input.name) })
 			if (!result.ok) throw conflict(id, context)
 			return (await engine.assets.read(id))!
@@ -244,7 +249,7 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 	async function remove(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome> {
 		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine, context) => {
 			const id = requireAssetId(assetId)
-			const result = await engine.assets.delete({ id, expectedRevision: requireRevision(input.expectedRevision) })
+			const result = await engine.assets.delete({ id, expectedRevision: requireRevision(input.expectedRevision, id, context) })
 			if (!result.ok) throw conflict(id, context)
 			return (await engine.assets.read(id))!
 		})
@@ -253,7 +258,7 @@ export function createAssetService(options: AssetServiceOptions): AssetService {
 	async function restore(idOrSlug: string, changeSetId: string, assetId: string, input: Readonly<{ expectedRevision?: unknown }>, actor: ProjectActor): Promise<AssetWriteOutcome> {
 		return writeAsset(idOrSlug, changeSetId, actor, assetId, async (engine, context) => {
 			const id = requireAssetId(assetId)
-			const result = await engine.assets.restore({ id, expectedRevision: requireRevision(input.expectedRevision) })
+			const result = await engine.assets.restore({ id, expectedRevision: requireRevision(input.expectedRevision, id, context) })
 			if (!result.ok) throw conflict(id, context)
 			return (await engine.assets.read(id))!
 		})
@@ -302,12 +307,16 @@ export function tooLargeMessage(size: number | undefined, max: number): string {
 	return `${size === undefined ? 'The Asset is too large' : `The Asset is ${size} bytes`}; this platform accepts at most ${max} bytes per Asset file (SPECDESK_ASSET_MAX_BYTES, D249).`
 }
 
+function inConflict(id: string, context: WriteContext): boolean {
+	return context.conflicts.some(item => item.kind === ASSET_RESOURCE_KIND && item.key === id)
+}
+
 /**
- * revision 不符。Asset 和目標分支衝突中時（D230，23 §4 第 1 點）說清楚要帶的是目標分支版本的 revision：worktree 裡衝突中的 Asset 就是
+ * revision 不符（或衝突中沒帶 revision）。Asset 和目標分支衝突中時（D230，23 §4 第 1 點）說清楚要帶的是目標分支版本的 revision：worktree 裡衝突中的 Asset 就是
  * 目標分支的版本，我方的版本在變更集的衝突裡。比照 Workspace 設定，不附上目前的 revision，要寫的人自己讀。
  */
 function conflict(id: string, context: WriteContext): AssetError {
-	if (context.conflicts.some(item => item.kind === ASSET_RESOURCE_KIND && item.key === id))
+	if (inConflict(id, context))
 		return new AssetError('asset.revision_conflict', `Asset ${id} conflicts with the target branch. Read the target version in the change set (MCP get_asset, HTTP GET …/change-sets/:changeSetId/assets/:assetId) and pass its revision as expectedRevision; the change set's own version is in its conflicts (D230, 23 §4).`)
 	return new AssetError('asset.revision_conflict', `Asset ${id} changed since it was read; read it again and pass its current revision as expectedRevision.`)
 }

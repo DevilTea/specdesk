@@ -49,7 +49,8 @@ export const assetIdSchema = z.string().min(1).max(100).describe('The Asset ID.'
 
 const contentBase64 = z.string().describe('The content in standard base64 (RFC 4648 §4: padding, no whitespace).')
 const mediaType = z.string().max(200).describe('The media type, type/subtype without parameters, such as image/png.')
-const expectedRevision = z.string().max(200).describe('The revision read before the change.')
+// 服務檢查有沒有帶：沒帶時，衝突中的 Asset 回 D230 的衝突說明，其他是輸入錯誤（MCP 和 HTTP 相同）。
+const expectedRevision = z.string().max(200).optional().describe('The revision read before the change (list_assets or get_asset); always required, and while the Asset is conflicted it must be the revision of the target version (D230).')
 
 /** 上傳（MCP 的 `upload_asset`）。 */
 export const uploadAssetSchema = z.object({ name: z.string().max(1000), mediaType, contentBase64 }).strict()

@@ -305,9 +305,10 @@ describe.each(TEST_DATABASE_KINDS)('Assets over HTTP on %s (D251)', { timeout: H
 		expect(stale.body.message).toContain('changed since it was read')
 		expect(await call('PATCH', `${base}/change-sets/${id}/assets/${asset.id as string}`, admin, { expectedRevision: asset.revision, name: 'x.png' })).toMatchObject({ status: 409, body: { code: 'asset.revision_conflict' } })
 		expect(await call('DELETE', `${base}/change-sets/${id}/assets/${asset.id as string}`, admin, { expectedRevision: asset.revision })).toMatchObject({ status: 409, body: { code: 'asset.revision_conflict' } })
-		// 沒帶 revision、body 的欄位不對：400。
+		// 沒有衝突時沒帶 revision：400 asset.invalid_input；body 的欄位不對：400。
 		expect(await replace(id, asset.id as string, admin, PNG, { mediaType: 'image/png' })).toMatchObject({ status: 400, body: { code: 'asset.invalid_input' } })
-		expect((await call('PATCH', `${base}/change-sets/${id}/assets/${asset.id as string}`, admin, { name: 'x.png' })).status).toBe(400)
+		expect(await call('PATCH', `${base}/change-sets/${id}/assets/${asset.id as string}`, admin, { name: 'x.png' })).toMatchObject({ status: 400, body: { code: 'asset.invalid_input' } })
+		expect(await call('DELETE', `${base}/change-sets/${id}/assets/${asset.id as string}`, admin, {})).toMatchObject({ status: 400, body: { code: 'asset.invalid_input' } })
 		expect((await call('DELETE', `${base}/change-sets/${id}/assets/${asset.id as string}`, admin, { expectedRevision: replaced.body.asset.revision, extra: 1 })).status).toBe(400)
 		// 不存在的 Asset。
 		expect(await call('POST', `${base}/change-sets/${id}/assets/01936b3e-7d2a-7c4e-8f00-0000000000ff/restore`, admin, { expectedRevision: 'r' })).toMatchObject({ status: 404, body: { code: 'asset.not_found' } })
@@ -335,6 +336,15 @@ describe.each(TEST_DATABASE_KINDS)('Assets over HTTP on %s (D251)', { timeout: H
 		expect(refused).toMatchObject({ status: 409, body: { code: 'asset.revision_conflict' } })
 		expect(refused.body.message).toContain('conflicts with the target branch')
 		expect((await call('PATCH', `${base}/change-sets/${id}/assets/${SEEDED_ID}`, admin, { expectedRevision: ours.body.asset.revision, name: 'x.png' })).body.message).toContain('conflicts with the target branch')
+		// 沒帶 revision：一樣是 409 的衝突說明，不是 400（D230）。
+		for (const omitted of [
+			await replace(id, SEEDED_ID, admin, PNG2, { mediaType: 'image/png' }),
+			await call('PATCH', `${base}/change-sets/${id}/assets/${SEEDED_ID}`, admin, { name: 'x.png' }),
+			await call('DELETE', `${base}/change-sets/${id}/assets/${SEEDED_ID}`, admin, {}),
+		]) {
+			expect(omitted).toMatchObject({ status: 409, body: { code: 'asset.revision_conflict' } })
+			expect(omitted.body.message).toContain('conflicts with the target branch')
+		}
 		// 讀目標分支的版本、帶它的 revision：解決衝突。
 		const target = (await call('GET', `${base}/change-sets/${id}/assets/${SEEDED_ID}`, admin)).body.asset as Json
 		expect(target).toMatchObject({ name: 'renamed.png', digest: assetDigest(PNG) })
