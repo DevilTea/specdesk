@@ -578,6 +578,11 @@ export interface ChangeSetsTable {
 	closed_at: number | null
 	/** 放棄或 merge 的人：帳號 ID，或 `system`。 */
 	closed_by: string | null
+	/**
+	 * 關閉時改到的分類（P1-10，D167）：JSON `{ categories: [分類 ID], assets: boolean }`，和開啟中用的 `changedCategories` 同一個判斷（合併變更集
+	 * 照它的核准範圍）。關閉之後 base 到 head 的 commit 可能不在，錨定在這個變更集上的留言串照它判斷誰能定案；算不出來或關閉早於這個欄位時是 null。
+	 */
+	closed_categories: string | null
 	created_at: number
 	updated_at: number
 }

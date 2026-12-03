@@ -10,7 +10,7 @@ import type { FileNativePersistence, CommittedResourceChange } from '../../persi
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
-import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
+import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
 import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatBackupMessage, LINE_BREAKING, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import {
@@ -526,6 +526,22 @@ function permitsScopes(permissions: readonly string[], scopes: readonly (WriteSc
  * 做這些動作時，token 目前有效的權限（選定的權限和上限的交集，D198）至少要有一個分類的撰寫權限，或這個動作本來就接受的
  * `changeset.merge`；權限是空的 token 只能讀（22 §1.2〔推得：D198〕）。在 Workbench 登入的人不受這條限制。merge 服務也用它。
  */
+/**
+ * 變更集關閉（merge、放棄）前記下它改到的分類（P1-10、D167）：和開啟中用的 {@link ChangeSetService.changedCategories} 同一個判斷，合併變更集照
+ * 它的核准範圍。關閉之後 base 到 head 的 commit 可能不在，錨定在這個變更集上的留言串照這份紀錄判斷誰能定案。算不出來時回傳 null（記 log），
+ * 不擋關閉；之後那個留言串看 `changeset.merge`。
+ */
+export async function closingCategories(service: Pick<ChangeSetService, 'changedCategories'>, projectId: string, record: ChangeSetRecord): Promise<ClosedCategories | null> {
+	try {
+		const touched = await service.changedCategories(projectId, record)
+		return { categories: touched.categories, assets: touched.assets === true }
+	}
+	catch (error) {
+		diagnostics.warn(`specdesk: could not record what change set ${record.id} of project ${projectId} changed before closing it; review threads on it fall back to changeset.merge: ${error instanceof Error ? error.message : String(error)}`)
+		return null
+	}
+}
+
 export function requireTokenAuthorRight(who: Readonly<{ identity: Readonly<{ via: string }>; permissions: readonly string[] }>, what: string, acceptsMerge: boolean): void {
 	if (who.identity.via === '') return
 	if (who.permissions.some(key => key.endsWith('.write'))) return
@@ -1675,7 +1691,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const current = await requireChangeSet(project.id, id)
 			if (current.createdBy.accountId !== who.identity.accountId && !who.permissions.includes('changeset.merge'))
 				throw new ProjectError('auth.scope_denied', 'Only the change set\'s creator or someone with `changeset.merge` can abandon it (23 §3).', { requiredKeys: ['changeset.merge'] })
-			return (await options.changeSets()).close(project.id, id, 'abandoned', who.audit)
+			return (await options.changeSets()).close(project.id, id, 'abandoned', who.audit, {}, await closingCategories({ changedCategories }, project.id, current))
 		}, {
 			// merge 的結果不明時也可以放棄（D219）：內容都在記下的 commit 裡；merge 的紀錄留著，之後發現落地了就改成已 merge。
 			allowPendingMerge: true,

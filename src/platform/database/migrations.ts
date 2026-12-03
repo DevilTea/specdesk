@@ -504,4 +504,13 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 14,
+		name: 'change-set-closed-categories',
+		// 變更集關閉（merge、放棄）時記下它改到的分類（P1-10，D167）：關閉之後 base 到 head 的 commit 可能不在（例如重新 clone），錨定在
+		// `{changeSetId}` 上的留言串照這份紀錄判斷誰能定案。欄位的意思見 `schema.ts`。既有的關閉紀錄是 null（看 `changeset.merge`）。
+		up: async (db) => {
+			await db.schema.alterTable('change_sets').addColumn('closed_categories', 'text').execute()
+		},
+	},
 ])
