@@ -694,3 +694,45 @@ describe('re-check follow-ups (P1-03)', () => {
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.b1, data: { statement: 'B1', decisionTable: table('tmp:nowhere') } }], await revisionsOf(engine, g.b.id))))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.alias_undefined', path: '/operations/0/data/decisionTable/conditions/0/lifecycleId' })] })
 	})
 })
+
+// P1-05：statement 裡的 `{{ref:tmp:…}}`（24 §1：代號可以寫在任何寫內部 ID 的地方，包括 `{{ref:…}}`；寫進檔案的一律是內部 ID；
+// 沒有定義的代號整批拒絕）。標記本身寫錯是 11 §2 的寫入錯誤，整批失敗（24 §1）。
+describe('{{ref}} text references in a batch (P1-05; 24 §1, D250, 11 §2)', () => {
+	it('replaces tmp: aliases inside statements with IDs before validation: new Rules, Rules inside a new Feature, Clauses and updates', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const written = await applySemanticBatch(engine, batch([
+			// 代號可以寫在定義它的操作之前。
+			{ op: 'create', kind: 'rule', owner: g.b.id, alias: 'tmp:early', data: { statement: '見 {{ref:tmp:late}} 和 {{ref:tmp:inner}}' } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'f', rules: [{ alias: 'tmp:inner', statement: `依 {{ref:tmp:early}}、{{ref:${g.a1}}}` }] } },
+			{ op: 'create', kind: 'clause', owner: g.c.id, alias: 'tmp:late', data: { statement: '{{ref:tmp:inner}}{{ref:tmp:inner}}' } },
+			{ op: 'update', id: g.a2, data: { statement: '改成引用 {{ref:tmp:late}}', notes: '備註' } },
+		], await revisionsOf(engine, g.a.id, g.b.id, g.c.id)))
+		const { 'tmp:early': early, 'tmp:inner': inner, 'tmp:late': late } = written.aliases as Record<string, string>
+		expect((await nodeById(engine, early!))?.node.data.statement).toBe(`見 {{ref:${late}}} 和 {{ref:${inner}}}`)
+		expect((await nodeById(engine, inner!))?.node.data.statement).toBe(`依 {{ref:${early}}}、{{ref:${g.a1}}}`)
+		expect((await nodeById(engine, late!))?.node).toMatchObject({ kind: 'clause', data: { statement: `{{ref:${inner}}}{{ref:${inner}}}` } })
+		expect((await nodeById(engine, g.a2))?.node.data.statement).toBe(`改成引用 {{ref:${late}}}`)
+	})
+
+	it('refuses the whole batch for an undefined alias or a malformed marker in a statement, and writes nothing', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const before = await revisionsOf(engine, g.a.id, g.b.id)
+		const undefinedAlias = await refusal(applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', owner: g.b.id, data: { statement: 'ok' } },
+			{ op: 'update', id: g.a1, data: { statement: '見 {{ref:tmp:nowhere}}' } },
+			{ op: 'create', kind: 'feature', data: { title: 'F', summary: 'f', rules: [{ statement: '{{ref:tmp:also}}' }] } },
+		], before)))
+		expect(undefinedAlias.diagnostics.map(item => [item.code, item.path])).toEqual([
+			['semantic.alias_undefined', '/operations/1/data/statement'],
+			['semantic.alias_undefined', '/operations/2/data/rules/0/statement'],
+		])
+		const malformed = await refusal(applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', owner: g.b.id, data: { statement: 'ok' } },
+			{ op: 'update', id: g.a1, data: { statement: `見 {{ref:${g.b1}` } },
+		], before)))
+		expect(malformed.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.invalid_text_ref', path: '/operations/1/data/statement' })])
+		expect(await revisionsOf(engine, g.a.id, g.b.id)).toEqual(before)
+	})
+})

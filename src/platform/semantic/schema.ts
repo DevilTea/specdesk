@@ -2,6 +2,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { validateDecisionTableField, type DecisionTable } from './decision-table'
 import { validateEventPathField, type EventPath } from './event-path'
+import { textRefIssues } from './text-refs'
 
 /**
  * 語意節點的內容格式和寫入時的檢查（P1-01；11 §2–§4，D59、D66、D69、D84、D153、D165、D250）。
@@ -32,6 +33,8 @@ import { validateEventPathField, type EventPath } from './event-path'
  * - Scenario 選填的 `fixtures`（P1-08）：引用的範例資料（11 §2 的表格、D91），內部 ID 的列表，是結構性引用，不是關係（21 §2）。
  *   格式和關係目標相同（UUIDv7、不重複、有寫就至少一個），順序照寫入的保留。目標不存在、已軟刪除、不是範例資料都牽涉其他資源，
  *   照 D110 只產生診斷（`validate`），寫入時不檢查。
+ * - Rule、Clause 的 `statement` 裡的 `{{ref:<內部 ID>}}`（P1-05，21 §2）：寫法和解析在 `text-refs.ts`。標記本身寫錯（中間不是
+ *   UUIDv7、沒有收尾）寫入時拒絕（`semantic.invalid_text_ref`）；目標不存在、已軟刪除、種類不對牽涉其他資源，照 D110 只產生診斷。
  *
  * **寫入時就拒絕**（11 §2、D250：資源本身看得出來、和其他資源無關的錯誤）：上面的格式錯誤、步驟順序不是
  * `Given* → When+ → Then+`、同一個關係重複同一個目標，以及關係的目標存在但種類不在允許範圍內（{@link checkRelationKinds}）。
@@ -187,6 +190,8 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, FIXTURE_REFERENCES)
 			break
 	}
+	// Rule、Clause 的 statement 裡的 `{{ref:<內部 ID>}}`（P1-05，`text-refs.ts`）：標記本身寫錯時寫入拒絕（11 §2）。
+	statementRefs(issues, kind, data)
 	notes(issues, data, '')
 	return issues.list
 }
@@ -359,6 +364,16 @@ function embedded(issues: Issues, value: Record<string, unknown>, ownerId: strin
 		if (Object.hasOwn(item, 'deleted') && item.deleted !== true)
 			issues.add('semantic.invalid_value', jsonPointer(path, 'deleted'), 'deleted is stored only as true (D252); leave it out for a live node.')
 		check(item, path)
+	}
+}
+
+/** Rule、Clause 的 statement 裡不合法的 `{{ref:…}}`（`text-refs.ts`）。內嵌節點的列表本身不合法時由 {@link embedded} 報出，這裡只看讀得到的 statement。 */
+function statementRefs(issues: Issues, kind: SemanticResourceKind, data: Record<string, unknown>): void {
+	const field = EMBEDDED_FIELDS[kind]
+	const list = field === undefined ? undefined : data[field]
+	if (!Array.isArray(list) || list.length > MAX_EMBEDDED_NODES) return
+	for (const [index, item] of list.entries()) {
+		if (isRecord(item) && typeof item.statement === 'string') issues.list.push(...textRefIssues(item.statement, jsonPointer(jsonPointer(`/${field}`, index), 'statement')))
 	}
 }
 

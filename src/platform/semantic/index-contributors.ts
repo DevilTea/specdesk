@@ -11,6 +11,7 @@ import { validateLifecycleData } from './lifecycle'
 import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import type { SemanticSource } from './nodes'
 import { EMBEDDED_FIELDS, LIFECYCLE_RESOURCE_KIND, relationFields, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { TEXT_REF_RELATION, TEXT_REF_TARGET_KINDS, textRefIds } from './text-refs'
 
 /** Scenario 的 `fixtures` 允許的目標種類：範例資料（P1-08）。 */
 const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_RESOURCE_KIND])
@@ -24,6 +25,7 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  * - **結構性引用**（21 §2）：Rule、Clause 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）；Scenario 的 `eventPath` → Lifecycle
  *   （`eventPath.lifecycle`，P1-21）。Lifecycle 本身、member、狀態和事件名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），
  *   驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料（P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
+ *   Rule、Clause 的 statement 裡的 `{{ref:<ID>}}` → Rule、Clause（P1-05，`statement.ref`，`text-refs.ts`），由驗證照 D110、D257 檢查。
  * - **`eventPath` 的重放**（P1-21，`event-path.ts`）：D110 的診斷加上重放走不通、沒有完成的建議性診斷；重放成功的 Scenario 在
  *   {@link checkedScenarioCells} 給出「經過檢查」的格子。
  * - **schema**：`validateSemanticData`（寫入時的同一份檢查），只有繞過服務的檔案才會有；內容不合法時節點和引用照樣盡量取出，
@@ -65,6 +67,14 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 			if (isRecord(condition) && isUuidV7(condition.lifecycleId))
 				references.push({ source, path: `/${field}/${position}/decisionTable/conditions/${index}/lifecycleId`, relation: 'decisionTable.lifecycle', category: 'structural', target: condition.lifecycleId, resolvedBy: 'contributor' })
 		}
+	}
+	// Rule、Clause 的 statement 裡的 `{{ref:<內部 ID>}}`（P1-05，21 §2〔共識：D243、D250〕，`text-refs.ts`）：每個不同的目標一筆
+	// 結構性引用，目標的存在、種類（Rule、Clause）和軟刪除由 validate 照 D110、D257 判斷。
+	for (const [position, item] of list.entries()) {
+		if (!isRecord(item) || typeof item.statement !== 'string') continue
+		const source = isUuidV7(item.id) ? item.id : resource.id
+		for (const target of textRefIds(item.statement))
+			references.push({ source, path: `/${field}/${position}/statement`, relation: TEXT_REF_RELATION, category: 'structural', target, allowed: TEXT_REF_TARGET_KINDS })
 	}
 	// Scenario 引用的範例資料（P1-08，D91）：結構性引用（21 §2），目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
 	if (kind === 'scenario') {

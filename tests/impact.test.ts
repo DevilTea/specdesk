@@ -463,3 +463,40 @@ describe('details of node digests (D247, D255, 18 §2.1, D152)', { timeout: HEAV
 		expect(summary(ownChangesSince(await at(b0, h0), await at(b1, h2), PRODUCT_IMPACT_POLICY).nodes)).toEqual([[ids.storyId, 'modified', true]])
 	})
 })
+
+// P1-05 的驗收：「被引用的 Rule 改了，引用它的 Rule 出現在 Impact 裡」（21 §5〔推得：D147、D243〕：改了 Rule，在 statement 裡引用它的
+// Rule、Clause 受影響）。以節點為單位（D247）：只有引用那條 Rule 的一方受影響。
+describe('{{ref}} text references in impact (P1-05; 21 §5, D147, D243, D247)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, () => {
+	it('affects the Rule and the Clause whose statements name a changed Rule, and nobody for a change to another Rule (acceptance)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const referring = await createSemanticNode(engine, 'feature', feature([{ statement: `依 {{ref:${ids.r0}}}，兩次 {{ref:${ids.r0}}}` }, { statement: '不引用' }]))
+		const [referringRule, plainRule] = referring.data.rules.map(rule => rule.id) as [string, string]
+		const c = await createSemanticNode(engine, 'contract', { title: 'API', summary: 'HTTP 以外', constrains: [ids.featureId], clauses: [{ statement: `見 {{ref:${ids.r0}}}` }] })
+		const referringClause = c.data.clauses[0]!.id
+		const base = commit(repo, 'base')
+		await edit(root, `semantic/features/${ids.featureId}.json`, data => ({ ...data, rules: rulesOf(data).map(rule => rule.id === ids.r0 ? { ...rule, statement: '標題必填，不能只有空白' } : rule) }))
+		const { affected, affectedIds } = await compare(repo, base, commit(repo, 'change r0'))
+		expect(affectedIds).toEqual(sorted([ids.s0, ids.clauseId, referringRule, referringClause]))
+		expect(affected.find(item => item.id === referringRule)).toMatchObject({ kind: 'rule', embedded: true, owner: referring.id, category: 'semantic', via: [{ changed: ids.r0, relation: 'statement.ref', category: 'structural', path: '/rules/0/statement', direction: 'referrer' }] })
+		expect(affected.find(item => item.id === referringClause)).toMatchObject({ kind: 'clause', owner: c.id, via: [{ changed: ids.r0, relation: 'statement.ref', path: '/clauses/0/statement' }] })
+		expect(affectedIds).not.toContain(plainRule)
+		// 改 r1：沒有 statement 引用它，只有 s1 受影響。
+		await edit(root, `semantic/features/${ids.featureId}.json`, data => ({ ...data, rules: rulesOf(data).map(rule => rule.id === ids.r1 ? { ...rule, statement: '改了' } : rule) }))
+		const before = git(repo, 'rev-parse', 'HEAD').trim()
+		expect((await compare(repo, before, commit(repo, 'change r1'))).affectedIds).toEqual([ids.s1])
+	})
+
+	it('counts adding, removing or moving a reference in a statement as a change to the referring Rule (the statement is text)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const referring = await createSemanticNode(engine, 'feature', feature([{ statement: `先 {{ref:${ids.r0}}} 再 {{ref:${ids.r1}}}` }]))
+		const ruleId = referring.data.rules[0]!.id
+		const base = commit(repo, 'base')
+		await edit(root, `semantic/features/${referring.id}.json`, data => ({ ...data, rules: [{ id: ruleId, statement: `先 {{ref:${ids.r1}}} 再 {{ref:${ids.r0}}}` }] }))
+		const swapped = await compare(repo, base, commit(repo, 'swap the references'))
+		expect(summary(swapped.diff)).toEqual([[ruleId, 'modified', true]])
+		// 引用方自己改了，不讓它引用的 Rule 受影響（引用存在來源上，21 §1）。
+		expect(swapped.affectedIds).toEqual([])
+	})
+})

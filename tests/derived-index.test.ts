@@ -680,3 +680,74 @@ describe('limits and failures of bypassing content (21 §4: fail closed, never c
 		expect(pick(await validateDerivedIndex(completed))).toEqual([['error', 'asset.content_mismatch', `assets/${bad.id}/content`, '/']])
 	})
 })
+
+// P1-05（21 §2〔共識：D243、D250〕、§4）：Rule、Clause 的 statement 裡的 `{{ref:<ID>}}` 是結構性引用，目標是 Rule、Clause；
+// 驗收：「引用到不存在的 Rule 時 merge 被擋」。
+describe('{{ref}} text references in validate (P1-05; 21 §2, §4, D110, D257)', () => {
+	it('indexes each referenced Rule or Clause once per statement, and passes when the targets exist', async () => {
+		const { engine } = await setup()
+		const ids = await graph(engine)
+		const referring = await createSemanticNode(engine, 'feature', feature([{ statement: `見 {{ref:${ids.ruleId}}} 和 {{ref:${ids.clauseId}}}，再見 {{ref:${ids.ruleId}}}` }]))
+		const referringRule = referring.data.rules[0]!.id
+		const index = await indexOf(engine)
+		expect(index.referencesFrom(referringRule).map(item => [item.relation, item.category, item.target, item.path, item.allowed])).toEqual([
+			['statement.ref', 'structural', ids.ruleId, '/rules/0/statement', ['rule', 'clause']],
+			['statement.ref', 'structural', ids.clauseId, '/rules/0/statement', ['rule', 'clause']],
+		])
+		expect(index.referencesTo(ids.ruleId).filter(item => item.relation === 'statement.ref').map(item => [item.source.id, item.source.kind])).toEqual([[referringRule, 'rule']])
+		expect(await validateDerivedIndex(index)).toEqual([])
+		// Clause 的 statement 也一樣，來源是那個 Clause。
+		const c = await createSemanticNode(engine, 'contract', contract([ids.featureId], [{ statement: `依 {{ref:${referringRule}}}` }]))
+		expect((await indexOf(engine)).referencesTo(referringRule).map(item => [item.source.id, item.source.kind, item.path])).toEqual([[c.data.clauses[0]!.id, 'clause', '/clauses/0/statement']])
+	})
+
+	it('writes a reference to a missing Rule and blocks the merge; a deleted target only warns; a wrong kind blocks (acceptance; D110, 21 §4〔推得：D110、D250〕)', async () => {
+		const { engine } = await setup()
+		const ids = await graph(engine)
+		const missing = newId()
+		const created = await createSemanticNode(engine, 'feature', feature([{ statement: `見 {{ref:${missing}}}` }]))
+		const file = `semantic/features/${created.id}.json`
+		const diagnostics = await validate(engine)
+		expect(pick(diagnostics)).toEqual([['error', 'validation.target_missing', file, '/rules/0/statement']])
+		expect(diagnostics[0]).toMatchObject({ node: created.data.rules[0]!.id, target: missing })
+		expect(blocksMerge(diagnostics)).toHaveLength(1)
+		// 指向 Feature、Scenario、Story（不是 Rule、Clause）：寫入成功，validate 回報種類不對、擋 merge。
+		const wrong = await createSemanticNode(engine, 'contract', contract([ids.featureId], [{ statement: `{{ref:${ids.featureId}}} {{ref:${ids.scenarioId}}} {{ref:${ids.storyId}}}` }]))
+		const kinds = (await validate(engine)).filter(item => item.file === `semantic/contracts/${wrong.id}.json`)
+		expect(kinds.map(item => [item.level, item.code, item.path]).sort()).toEqual([0, 1, 2].map(() => ['error', 'validation.target_kind', '/clauses/0/statement']))
+		expect(kinds.map(item => item.target).sort()).toEqual([ids.featureId, ids.scenarioId, ids.storyId].sort())
+		// 目標已軟刪除（所在的 Feature 已軟刪除）：只警告。
+		const third = await createSemanticNode(engine, 'feature', feature([{ statement: '會被刪掉' }]))
+		const deletedRule = third.data.rules[0]!.id
+		const pointing = await createSemanticNode(engine, 'feature', feature([{ statement: `見 {{ref:${deletedRule}}}` }]))
+		await deleteSemanticNode(engine, 'feature', { id: third.id, expectedRevision: third.revision })
+		expect((await validate(engine)).filter(item => item.file === `semantic/features/${pointing.id}.json`).map(item => [item.level, item.code, item.target])).toEqual([['warning', 'validation.target_deleted', deletedRule]])
+	})
+
+	it('only warns about a missing target while the referring Rule is soft-deleted, and blocks again once it is restored (D257)', async () => {
+		const { engine } = await setup()
+		const missing = newId()
+		const created = await createSemanticNode(engine, 'feature', feature([{ statement: `見 {{ref:${missing}}}` }, { statement: '另一條' }]))
+		const [ruleId, otherId] = created.data.rules.map(rule => rule.id) as [string, string]
+		const deleted = await updateSemanticNode(engine, 'feature', { id: created.id, expectedRevision: created.revision, data: { ...created.data, rules: [{ id: ruleId, deleted: true }, { id: otherId, statement: '另一條' }] } })
+		expect(deleted.ok).toBe(true)
+		const whileDeleted = await validate(engine)
+		expect(whileDeleted.map(item => [item.level, item.code, item.target])).toEqual([['warning', 'validation.target_missing', missing]])
+		expect(blocksMerge(whileDeleted)).toEqual([])
+		const current = (await readSemanticNode(engine, 'feature', created.id, { includeDeletedNodes: true }))!
+		const restored = await updateSemanticNode(engine, 'feature', { id: created.id, expectedRevision: current.revision, data: { ...current.data, rules: [{ id: ruleId, statement: `見 {{ref:${missing}}}` }, { id: otherId, statement: '另一條' }] } })
+		expect(restored.ok).toBe(true)
+		expect(pick(blocksMerge(await validate(engine)))).toEqual([['error', 'validation.target_missing', `semantic/features/${created.id}.json`, '/rules/0/statement']])
+	})
+
+	it('refuses a malformed marker on write and reports one that bypassed the service as an error (11 §2, 22 §3)', async () => {
+		const { engine, root } = await setup()
+		await expect(createSemanticNode(engine, 'feature', feature([{ statement: '見 {{ref:tmp:r1}}' }]))).rejects.toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_text_ref', path: '/rules/0/statement' })] })
+		const featureId = newId()
+		const ruleId = newId()
+		await writeRaw(root, `semantic/features/${featureId}.json`, { id: featureId, ...feature([]), rules: [{ id: ruleId, statement: '見 {{ref:not-an-id}}' }] })
+		const diagnostics = await validate(engine)
+		expect(pick(diagnostics)).toEqual([['error', 'semantic.invalid_text_ref', `semantic/features/${featureId}.json`, '/rules/0/statement']])
+		expect((await indexOf(engine)).referencesFrom(ruleId)).toEqual([])
+	})
+})

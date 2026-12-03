@@ -20,6 +20,7 @@ import {
 	type SemanticResourceKind,
 	type SemanticStoredKind,
 } from './schema'
+import { replaceTextRefAliases } from './text-refs'
 
 /**
  * 語意節點的批次寫入（P1-03；24 §1「語意節點的批次寫入工具」，D67、D250；11 §2「內嵌節點的 ID 和刪除」，D134、D252、D165）。
@@ -65,7 +66,8 @@ import {
  * 的 `id` 等）時，它要在這一步之前已經建立。代號重複、用了沒有定義的代號時整批拒絕；在建立它的操作之前就直接操作它，回
  * `semantic.alias_used_before_create`。真正的 ID 一律是 UUIDv7，不會和 `tmp:` 代號混淆。回應附上代號 → ID 的對照表。之後的
  * 工作項目加上寫內部 ID 的欄位（錨點、`{{ref:…}}`）時，要一起加進 {@link resolveAliases} 的換代號位置，代號才會
- * 在內容檢查之前換掉。
+ * 在內容檢查之前換掉。Rule、Clause 的 `statement` 裡的 `{{ref:tmp:…}}`（P1-05，`text-refs.ts`）也在這一步換成
+ * `{{ref:<ID>}}`，沒有定義的代號一樣整批拒絕（`semantic.alias_undefined`，位置是那個 `statement`）。
  *
  * **`expectedRevisions`**：每個這一批會改到的既有資源都要帶讀到的 revision（以資源 ID 為 key；Rule、Clause 用所在的 Feature、
  * Contract），沒帶或不是目前的 revision 都拒絕（`ExpectedRevisionMutation`、spec-tool）。衝突中的資源在 worktree 裡是目標分支的
@@ -297,6 +299,14 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		return id ?? value
 	}
 	const refs = (value: unknown, path: string, undefinedMessage?: (alias: unknown) => string): unknown => Array.isArray(value) ? value.map((item, index) => ref(item, `${path}/${index}`, undefinedMessage?.(item))) : value
+	// Rule、Clause 的 statement 裡的 `{{ref:tmp:…}}`（P1-05，24 §1 列出的寫內部 ID 的位置之一，`text-refs.ts`）。
+	// 沒有定義的代號照 `ref` 記下錯誤、整批拒絕。
+	const statement = (value: unknown, path: string): unknown => typeof value === 'string'
+		? replaceTextRefAliases(value, (alias) => {
+				ref(alias, path)
+				return aliases.get(alias)
+			})
+		: value
 	// 決策表條件引用 Lifecycle 的 `lifecycleId`（P1-20、11 §8；24 §1 列出的寫內部 ID 的位置之一）。
 	const table = (value: unknown, path: string): unknown => {
 		if (!isRecord(value) || !Array.isArray(value.conditions)) return value
@@ -312,6 +322,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		if (Object.hasOwn(copy, SCENARIO_FIXTURES_FIELD)) copy[SCENARIO_FIXTURES_FIELD] = refs(copy[SCENARIO_FIXTURES_FIELD], `${path}/${SCENARIO_FIXTURES_FIELD}`, alias => `${String(alias)} is not defined in this batch. Example data is not created by this tool: create it first with create_fixture and put its ID in fixtures (24 §1).`)
 		// 新的 Rule、Clause（`create` 的 kind rule、clause）和單一 Rule、Clause 的 `update` 直接寫 `decisionTable`。
 		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`)
+		if (Object.hasOwn(copy, 'statement')) copy.statement = statement(copy.statement, `${path}/statement`)
 		// Scenario 的 `eventPath.lifecycleId`（P1-21、11 §7.5；24 §1 列出的寫內部 ID 的位置之一）。
 		if (isRecord(copy.eventPath) && Object.hasOwn(copy.eventPath, 'lifecycleId')) copy.eventPath = { ...copy.eventPath, lifecycleId: ref(copy.eventPath.lifecycleId, `${path}/eventPath/lifecycleId`) }
 		for (const key of EMBEDDED_KEYS) {
@@ -330,6 +341,7 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 				else if (Object.hasOwn(node, 'id')) node.id = ref(node.id, `${at}/id`)
 				if (Object.hasOwn(node, 'constrains')) node.constrains = refs(node.constrains, `${at}/constrains`)
 				if (Object.hasOwn(node, 'decisionTable')) node.decisionTable = table(node.decisionTable, `${at}/decisionTable`)
+				if (Object.hasOwn(node, 'statement')) node.statement = statement(node.statement, `${at}/statement`)
 				return node
 			})
 		}

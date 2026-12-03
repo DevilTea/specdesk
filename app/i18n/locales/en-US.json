@@ -485,6 +485,7 @@
       "invalid_alias": "A temporary alias is not valid, or it names a node that keeps its ID.",
       "alias_duplicate": "The same temporary alias is defined more than once in the batch.",
       "alias_undefined": "The batch uses a temporary alias it does not define.",
+      "invalid_text_ref": "A reference in a statement does not name an internal ID, or it is not closed.",
       "node_deleted": "The embedded node is deleted; restore it first.",
       "node_not_deleted": "The embedded node is not deleted.",
       "invalid_move": "Only embedded nodes can be moved.",
