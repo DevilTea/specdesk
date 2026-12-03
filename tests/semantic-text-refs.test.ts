@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createUuidV7Generator } from '../src/domain/uuid-v7'
 import { validateSemanticData } from '../src/platform/semantic/schema'
-import { replaceTextRefAliases, textRefIds, textRefIssues, textRefMarkers } from '../src/platform/semantic/text-refs'
+import { renderTextRefs, replaceTextRefAliases, statementLabel, textRefIds, textRefIssues, textRefMarkers, type TextRefTarget } from '../src/platform/semantic/text-refs'
 
 // 驗收依據（P1-05，docs/plan/phase-1.md）：statement 裡的 `{{ref:<內部 ID>}}` 解析成結構性引用（21 §2〔共識：D243、D250〕）。
 // 寫法：`{{ref:` 一律是標記的開頭，到第一個 `}}` 為止，中間是內部 ID（UUIDv7，D57）；寫錯是資源本身看得出來的錯誤，寫入時拒絕
@@ -48,6 +48,51 @@ describe('{{ref:<ID>}} in statements (21 §2, D243, D250)', () => {
 			return undefined
 		})
 		expect(asked).toEqual(['tmp:a'])
+	})
+
+	it('treats \\{{ref: as literal text: an odd run of backslashes escapes it, an even run is backslashes before a reference (D259)', () => {
+		const id = newId()
+		// 跳脫的 `{{ref:` 不是標記：中間不是 ID 也不拒絕、不取出引用。
+		for (const text of ['寫法是 \\{{ref:<內部 ID>}}', '\\{{ref:', `\\{{ref:${id}}}`, '\\\\\\{{ref:x}}']) {
+			expect(textRefIssues(text, '/s'), text).toEqual([])
+			expect(textRefIds(text), text).toEqual([])
+		}
+		// 偶數個反斜線：後面是標記。
+		expect(textRefIds(`\\\\{{ref:${id}}}`)).toEqual([id])
+		expect(textRefIssues('\\\\{{ref:x}}', '/s')).toHaveLength(1)
+		// 跳脫之後緊接著的真正標記照樣取出；暫時代號只換沒有跳脫的。
+		expect(textRefIds(`\\{{ref:{{ref:${id}}}`)).toEqual([id])
+		expect(replaceTextRefAliases('\\{{ref:tmp:a}} {{ref:tmp:a}}', () => id)).toBe(`\\{{ref:tmp:a}} {{ref:${id}}}`)
+	})
+
+	it('renders references as the first line of the target statement, marks deleted and missing targets, and unescapes literal text (D258, D259)', () => {
+		const [live, gone, nowhere] = [newId(), newId(), newId()]
+		const targets = new Map<string, TextRefTarget>([[live, { kind: 'rule', label: '標題必填', deleted: false }], [gone, { kind: 'clause', label: '舊規則', deleted: true }]])
+		const asked: string[] = []
+		const rendered = renderTextRefs(`見 {{ref:${live}}}、{{ref:${gone}}}、{{ref:${nowhere}}}，再見 {{ref:${live}}}；寫法 \\{{ref:<ID>}}、\\\\{{ref:${live}}}、\\\\\\{{ref:、a\\b`, (target) => {
+			asked.push(target)
+			return targets.get(target)
+		})
+		expect(rendered.text).toBe(`見 標題必填、舊規則 (deleted)、${nowhere} (missing)，再見 標題必填；寫法 {{ref:<ID>}}、\\標題必填、\\{{ref:、a\\b`)
+		expect(rendered.references).toEqual([
+			{ id: live, kind: 'rule', label: '標題必填', deleted: false, missing: false },
+			{ id: gone, kind: 'clause', label: '舊規則', deleted: true, missing: false },
+			{ id: nowhere, label: nowhere, deleted: false, missing: true },
+		])
+		// 每個目標只查一次。
+		expect(asked).toEqual([live, gone, nowhere])
+		// 寫錯的標記（繞過服務的檔案）照原樣留著。
+		expect(renderTextRefs('{{ref:x}} 和 {{ref:', () => undefined)).toEqual({ text: '{{ref:x}} 和 {{ref:', references: [] })
+		expect(renderTextRefs('沒有引用', () => undefined)).toEqual({ text: '沒有引用', references: [] })
+	})
+
+	it('labels a target by the first line of its statement, cut to 80 characters, without expanding its own references (D258)', () => {
+		const id = newId()
+		expect(statementLabel(`  第一行 {{ref:${id}}}\n第二行`)).toBe(`第一行 {{ref:${id}}}`)
+		expect(statementLabel('a\u2028b')).toBe('a')
+		expect(statementLabel('字'.repeat(81))).toBe(`${'字'.repeat(80)}…`)
+		expect(statementLabel('字'.repeat(80))).toBe('字'.repeat(80))
+		expect(statementLabel('😀'.repeat(81))).toBe(`${'😀'.repeat(80)}…`)
 	})
 
 	it('refuses a malformed marker in a Rule or Clause statement, and parses no other field (11 §2, 21 §2)', () => {

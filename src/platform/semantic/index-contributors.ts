@@ -35,7 +35,7 @@ const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_
  *   而且 `missing_target` 降成 warning（21 §4〔共識：D257〕）。
  *   表格本身不合法的已經在 schema 診斷裡，不重複分析。
  *
- * **接下來要接上的地方**：P1-05 的 `{{ref:<ID>}}`（statement → Rule、Clause）、P1-18 的 `anchors`（→ Lifecycle，兩層解析）、
+ * **接下來要接上的地方**：P1-18 的 `anchors`（→ Lifecycle，兩層解析）、
  * `derivedFrom`（→ 主題，P1-09）都在 {@link extract} 多取出一種引用；Lifecycle
  * 的 domain 由 P1-17 透過 `ValidationContext.lifecycles` 提供。
  */

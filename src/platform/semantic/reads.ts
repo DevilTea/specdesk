@@ -16,6 +16,7 @@ import {
 	type SemanticResourceKind,
 	type SemanticStoredKind,
 } from './schema'
+import { hasTextRefSyntax, renderTextRefs, statementLabel, textRefIds, type TextRefRendering, type TextRefTarget } from './text-refs'
 
 /**
  * 語意節點的聚焦讀取（P1-03；24 §1「另外提供幾個聚焦的讀取工具」，D67）：讀單一節點、大綱、搜尋。MCP 的讀取工具和 Workbench
@@ -33,6 +34,9 @@ import {
  *   title 是主體的 title）；搜尋也找主體的 title、summary、事件的 title、狀態的敘述和 notes。24 §1 的其他檢視（可用事件表、折疊後的
  *   抽象圖、mermaid 狀態圖、錨點對照）是 P1-19、P1-18 的工作，之後加在用 ID 讀的回應裡。
  * - **Scenario 的 `eventPath`**（P1-21）：用 ID 讀到帶 `eventPath` 的 Scenario 時附上 `replay`（`event-path.ts` 的重放結果）。
+ * - **`{{ref}}` 的顯示**（P1-05，21 §2〔共識：D250、D258、D259〕）：用 ID 讀到的 Rule、Clause（或 Feature、Contract 裡的 Rule、
+ *   Clause）statement 有 `{{ref:` 時附上 `statements`（顯示文字和引用清單），`data.statement` 保留原文供寫回。大綱和搜尋只回原文：
+ *   它們是找節點用的，要看換好的文字時用 ID 讀；大綱是分頁的，每頁都換要多讀一遍所有 Feature、Contract。
  */
 
 /** 用 ID 讀得到的節點種類：六種語意節點和 Lifecycle。 */
@@ -96,7 +100,15 @@ export type SemanticNodeView = Readonly<{
 	 * 是否標「經過檢查」（`checked`）。
 	 */
 	replay?: EventPathReplay
+	/**
+	 * Rule、Clause 的 statement 裡有 `{{ref:` 時才有（P1-05，21 §2〔共識：D250、D258、D259〕，`text-refs.ts`）：每段 statement 的
+	 * 顯示文字（標記換成目標 statement 的第一行，已刪除、不存在的加上標示，跳脫的 `\{{ref:` 換成字面文字）和它的引用（id、kind、
+	 * label、deleted、missing）。`node` 是 Rule、Clause 的 ID，`path` 相對於 `node.data`。`node.data.statement` 保留原文，寫回時用它。
+	 */
+	statements?: readonly StatementDisplay[]
 }>
+
+export type StatementDisplay = Readonly<{ node: string; path: string } & TextRefRendering>
 
 /**
  * Scenario 的 `eventPath` 在這個來源上的重放；Lifecycle 的檔案讀不懂時算不存在（D110）。已軟刪除的 Scenario 照 D257 降級、
@@ -122,6 +134,65 @@ async function scenarioReplay(source: SemanticSource, data: JsonObject, scenario
  * 的資源檔案本身讀不懂時丟出 {@link SemanticReadError}（`semantic.unreadable_resource`）。
  */
 export async function readSemanticNodeById(source: SemanticSource, id: string, options: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+	const found = await findNodeById(source, id, options)
+	if (!found.view) return found
+	const statements = statementTexts(found.view.node.kind, found.view.node.data, found.view.node.id)
+	if (statements.length === 0) return found
+	const skipped = [...found.diagnostics]
+	const resolve = await textRefTargets(source, statements.flatMap(item => textRefIds(item.raw)), skipped)
+	const displayed = statements.map(({ node, path, raw }) => ({ node, path, ...renderTextRefs(raw, resolve) }))
+	return { view: { ...found.view, statements: displayed }, diagnostics: skipped }
+}
+
+/** 節點內容裡有 `{{ref:` 的 statement（Rule、Clause 本身，或 Feature、Contract 裡讀到的 Rule、Clause），位置相對於節點。 */
+function statementTexts(kind: SemanticReadKind, data: JsonObject, id: string): readonly Readonly<{ node: string; path: string; raw: string }>[] {
+	if (kind === 'rule' || kind === 'clause') return typeof data.statement === 'string' && hasTextRefSyntax(data.statement) ? [{ node: id, path: '/statement', raw: data.statement }] : []
+	const field = kind === 'feature' || kind === 'contract' ? EMBEDDED_FIELDS[kind]! : undefined
+	const list = field === undefined ? undefined : data[field]
+	if (!Array.isArray(list)) return []
+	return list.flatMap((item, position) => isRecord(item) && typeof item.id === 'string' && typeof item.statement === 'string' && hasTextRefSyntax(item.statement) ? [{ node: item.id, path: `/${field}/${position}/statement`, raw: item.statement }] : [])
+}
+
+/**
+ * 引用目標的顯示內容（D258）：Rule、Clause 用 statement 的第一行；種類不對的目標（validate 會報 error）用資源的 title，沒有 title 時用
+ * ID。同一個 ID 有好幾份時（D255）優先用沒有刪除的那一份。讀不懂的檔案略過（記進 `skipped`），裡面的節點算不存在。
+ */
+async function textRefTargets(source: SemanticSource, ids: readonly string[], skipped: Diagnostic[]): Promise<(id: string) => TextRefTarget | undefined> {
+	const targets = new Map<string, TextRefTarget>()
+	const wanted = new Set(ids)
+	if (wanted.size === 0) return () => undefined
+	for (const kind of ['feature', 'contract'] as const) {
+		const nodeKind: EmbeddedNodeKind = kind === 'feature' ? 'rule' : 'clause'
+		for (const owner of await readEach(source, kind, { includeDeleted: true, includeDeletedNodes: true }, skipped)) {
+			const list = owner.data[EMBEDDED_FIELDS[kind] as keyof typeof owner.data]
+			for (const node of (Array.isArray(list) ? list as unknown[] : [])) {
+				if (!isRecord(node) || typeof node.id !== 'string' || !wanted.has(node.id)) continue
+				const target = { kind: nodeKind, label: statementLabel(typeof node.statement === 'string' ? node.statement : ''), deleted: node.deleted === true || owner.deleted }
+				const known = targets.get(node.id)
+				if (!known || (known.deleted && !target.deleted)) targets.set(node.id, target)
+			}
+		}
+	}
+	for (const id of wanted) {
+		if (targets.has(id)) continue
+		for (const kind of OUTLINE_KINDS) {
+			let read: StoredRead | undefined
+			try { read = await source.collection(kind).read(id) }
+			catch (error) {
+				if (!(error instanceof PersistenceError)) throw error
+				targets.set(id, { kind, label: id, deleted: false })
+				break
+			}
+			if (read) {
+				targets.set(id, { kind, label: titleOf(kind, read.data) || id, deleted: read.deleted })
+				break
+			}
+		}
+	}
+	return id => targets.get(id)
+}
+
+async function findNodeById(source: SemanticSource, id: string, options: Readonly<{ includeDeletedNodes?: boolean }>): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
 	const skipped: Diagnostic[] = []
 	if (!isUuidV7(id)) return { diagnostics: skipped }
 	for (const kind of SEMANTIC_RESOURCE_KINDS) {

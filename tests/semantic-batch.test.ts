@@ -735,4 +735,49 @@ describe('{{ref}} text references in a batch (P1-05; 24 §1, D250, 11 §2)', () 
 		expect(malformed.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.invalid_text_ref', path: '/operations/1/data/statement' })])
 		expect(await revisionsOf(engine, g.a.id, g.b.id)).toEqual(before)
 	})
+
+	// 21 §2〔共識：D250、D258、D259〕：讀取時把標記換成目標 statement 的第一行，已軟刪除的加上標示、不存在的顯示 ID 標成不存在；
+	// 讀取回應保留原始標記供寫回；`\{{ref:` 是字面文字。
+	it('reads a statement with display text and references, keeps the raw text for writing back, and round-trips an escaped literal (D258, D259)', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const missing = missingId()
+		const gone = await createSemanticNode(engine, 'feature', { title: 'D', summary: 'd', rules: [{ statement: 'D1' }] })
+		const d1 = gone.data.rules[0]!.id
+		const raw = `見 {{ref:${g.a1}}}、{{ref:${g.c1}}}、{{ref:${g.b1}}}、{{ref:${missing}}}、{{ref:${g.a.id}}}、{{ref:${d1}}}；寫法是 \\{{ref:<內部 ID>}}`
+		const written = await applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', owner: g.a.id, alias: 'tmp:r', data: { statement: raw } },
+			{ op: 'update', id: g.c1, data: { statement: 'Clause 第一行\n第二行' } },
+			{ op: 'delete', id: g.b1 },
+			// 所在的 Feature 已軟刪除的 Rule 也算已刪除。
+			{ op: 'delete', id: gone.id },
+		], await revisionsOf(engine, g.a.id, g.b.id, g.c.id, gone.id)))
+		const ruleId = written.aliases['tmp:r']!
+		const view = (await readSemanticNodeById(engine, ruleId)).view!
+		expect(view.node.data.statement).toBe(raw)
+		expect(view.statements).toEqual([{
+			node: ruleId,
+			path: '/statement',
+			text: `見 A1、Clause 第一行、B1 (deleted)、${missing} (missing)、A、D1 (deleted)；寫法是 {{ref:<內部 ID>}}`,
+			references: [
+				{ id: g.a1, kind: 'rule', label: 'A1', deleted: false, missing: false },
+				{ id: g.c1, kind: 'clause', label: 'Clause 第一行', deleted: false, missing: false },
+				{ id: g.b1, kind: 'rule', label: 'B1', deleted: true, missing: false },
+				{ id: missing, label: missing, deleted: false, missing: true },
+				{ id: g.a.id, kind: 'feature', label: 'A', deleted: false, missing: false },
+				{ id: d1, kind: 'rule', label: 'D1', deleted: true, missing: false },
+			],
+		}])
+		// Feature 讀到的每條 Rule 一樣附上，位置相對於 Feature；沒有 `{{ref:` 的 statement 不列。
+		const feature = (await readSemanticNodeById(engine, g.a.id)).view!
+		expect(feature.statements?.map(item => [item.node, item.path])).toEqual([[ruleId, '/rules/2/statement']])
+		expect((await readSemanticNodeById(engine, g.a1)).view!.statements).toBeUndefined()
+		// 讀到的原文直接寫回：內容不變（跳脫和標記都還在）。
+		await applySemanticBatch(engine, batch([{ op: 'update', id: ruleId, data: view.node.data }], await revisionsOf(engine, g.a.id)))
+		expect((await readSemanticNodeById(engine, ruleId)).view!.node.data.statement).toBe(raw)
+		// 大綱和搜尋只回原文。
+		const outline = await semanticOutline(engine, { kinds: ['feature'] })
+		expect(outline.entries.find(entry => entry.id === g.a.id)!.rules!.find(rule => rule.id === ruleId)!.statement).toBe(raw)
+		expect((await searchSemanticNodes(engine, { query: '寫法是' })).matches).toEqual([expect.objectContaining({ id: ruleId, label: raw })])
+	})
 })
