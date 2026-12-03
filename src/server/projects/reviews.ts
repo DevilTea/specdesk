@@ -14,7 +14,7 @@ import { ProjectError, type ProjectActor, type ProjectService } from '../../plat
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import { normalizeBranchName, type ProjectRepositoryStore } from '../../platform/repositories/store'
-import type { ArchivedAuthor, ArchivedDecision, ArchivedMessage, ArchivedThread, ArchivedTombstone } from '../../platform/reviews/archive-format'
+import { ARCHIVE_THREAD_MAX_MESSAGES, type ArchivedAuthor, type ArchivedDecision, type ArchivedMessage, type ArchivedThread, type ArchivedTombstone } from '../../platform/reviews/archive-format'
 import { mentionKey, REVIEW_MENTION_MAX, type MentionRecord, type MentionTarget, type MessageRef } from '../../platform/reviews/mentions'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
 import {
@@ -728,6 +728,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		const result = await store.append(projectId, thread.id, message, change, decision)
 		if (result.ok) return { thread: reviewThreadView(result.thread, { decision: result.decision ?? await store.decision(projectId, thread.id) ?? null, waitMs }), message: reviewMessageView(result.message, undefined, result.mentions), notified: result.notified }
 		if (!result.thread) throw threadNotFound(thread.id)
+		if (result.full) throw new ReviewError('review.too_many_messages', `The thread has reached ${ARCHIVE_THREAD_MAX_MESSAGES} messages, the most an archived thread holds (D74); the last one is kept for resolving or dismissing it. Open a new thread to continue.`)
 		throw transitionRefused(result.thread, change?.state ?? (change?.blocking === undefined ? undefined : 'blocking'))
 	}
 

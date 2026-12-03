@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -16,6 +17,7 @@ import { migrateToLatest } from '../src/platform/database/migrator'
 import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
 import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
 import { ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { ARCHIVE_THREAD_MAX_MESSAGES } from '../src/platform/reviews/archive-format'
 import { ReviewThreadStore } from '../src/platform/reviews/store'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
@@ -720,6 +722,48 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect((await h.reviews.list(h.projectId, writer)).threads.map(item => item.id)).toEqual([thread.id])
 		expect(await refusal(h.reviews.get(h.projectId, forged, writer))).toMatchObject({ code: 'review.not_found' })
 		expect(listed).toHaveLength(2)
+	})
+
+	it('refuses new messages once a thread reaches the archive limit, keeping the last place for resolving it (D74)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '很長的討論' }, writer)
+		await database.db.updateTable('review_threads').set({ message_count: ARCHIVE_THREAD_MAX_MESSAGES - 1 }).where('id', '=', opened.thread.id).execute()
+		for (const run of [
+			() => h.reviews.reply(h.projectId, opened.thread.id, { body: '再一則', at: { branch: 'main' } }, writer),
+			() => h.reviews.markReady(h.projectId, opened.thread.id, {}, writer),
+			() => h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: false }, writer),
+		]) expect(await refusal(run())).toMatchObject({ code: 'review.too_many_messages' })
+		// 最後一個位置留給定案：resolve 照樣可以，之後訊息數剛好是上限，歸檔的 schema 接受。
+		expect((await h.reviews.resolve(h.projectId, opened.thread.id, { at: { branch: 'main' } }, pm)).thread).toMatchObject({ state: 'resolved', messageCount: ARCHIVE_THREAD_MAX_MESSAGES })
+	})
+
+	it('keeps the claim when the push breaks off with an unknown result, and settles at the next run (D183)', async () => {
+		// 在 git 前面放一層：旗標在的時候 push 直接斷掉（沒有明確的拒絕，遠端沒有動），其他照常交給真的 git。
+		const bin = join(base, `git-${randomBytes(4).toString('hex')}`)
+		const flag = join(bin, 'break-push')
+		const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+		await mkdir(bin, { recursive: true })
+		await writeFile(join(bin, 'git'), `#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = push ] && [ -f '${flag}' ]; then echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128; fi; done\nexec '${real}' "$@"\n`)
+		await chmod(join(bin, 'git'), 0o755)
+		const path = process.env.PATH
+		process.env.PATH = `${bin}:${path ?? ''}`
+		cleanups.push(async () => { process.env.PATH = path })
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		h.clock.now += 25 * HOUR
+		const before = h.remoteTip()
+		await writeFile(flag, '')
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'failed', reason: 'result_unknown' })
+		expect(h.remoteTip()).toBe(before)
+		// 可能已經落地：標記留著，不能修改。
+		expect((await h.reviewStore.get(h.projectId, thread.id))?.archiveClaim).not.toBeNull()
+		expect(await refusal(h.reviews.editMessage(h.projectId, thread.id, 0, { body: '改' }, writer))).toMatchObject({ code: 'review.not_editable' })
+		await rm(flag)
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
 	})
 
 	it('refuses edits while the thread is being archived (the archive claim; D75)', async () => {
