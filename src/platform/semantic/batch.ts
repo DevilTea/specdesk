@@ -49,7 +49,8 @@ import {
  *   是哪一份，沒有指定時拒絕（`semantic.ambiguous_node`）。`delete` 一份、而別的檔案還有沒刪除的一份時，直接從這個檔案拿掉，
  *   不留刪除標記；最後一份照 D252 軟刪除。兩個檔案在重複的狀態下都照樣寫得進去（只拒絕這次新加的重複，`collections.ts`）。
  * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標，
- *   `expectedRevisions` 最多是操作數的兩倍（一個操作最多改到兩個資源）；單一關係最多 1000 個目標（`schema.ts`）。
+ *   `expectedRevisions` 最多是操作數的兩倍再加 100；單一關係最多 1000 個目標，一個 Feature、Contract 最多 1000 個內嵌節點
+ *   （`schema.ts`）。
  *
  * **暫時代號**（24 §1、D250）：`tmp:` 開頭，例如 `tmp:feature1`。交易一開始先替每個代號配發 ID（D134），再把所有寫內部 ID
  * 的位置（操作的 `id`、`owner`、`to`、`add`、`remove`、`constrains`，`data` 裡的關係和內嵌節點的 `id`）換成 ID，所以代號可以
@@ -61,7 +62,7 @@ import {
  * **`expectedRevisions`**：每個這一批會改到的既有資源都要帶讀到的 revision（以資源 ID 為 key；Rule、Clause 用所在的 Feature、
  * Contract），沒帶或不是目前的 revision 都拒絕（`ExpectedRevisionMutation`、spec-tool）。衝突中的資源在 worktree 裡是目標分支的
  * 版本，所以照樣要帶它的 revision，帶我方的舊 revision 拒絕並標出衝突（D230）。也可以帶沒有改到的資源，當作「讀到的內容沒有變」
- * 的前提。
+ * 的前提；`expectedRevisions` 最多 {@link maxExpectedRevisions}（操作數的兩倍、再加 100 個這種前提）。
  *
  * **不擋寫入的**（D110）：關係的目標不存在、已軟刪除。這一批裡的其他問題照 11 §2、D250 在寫入時拒絕。
  */
@@ -154,10 +155,10 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const targets = countTargets(input.operations)
 	if (targets > MAX_SEMANTIC_BATCH_TARGETS)
 		throw invalid('The batch names too many relation targets.', [{ code: 'semantic.batch_too_large', path: '/operations', message: `The batch names ${targets} relation targets; a batch has at most ${MAX_SEMANTIC_BATCH_TARGETS}. Split it into several batches.` }])
-	// 一個操作最多改到兩個資源（搬移的來源和目的地），expectedRevisions 不會需要更多。
 	const revisionKeys = Object.keys(input.expectedRevisions ?? {}).length
-	if (revisionKeys > input.operations.length * 2)
-		throw invalid('expectedRevisions names more resources than the batch can touch.', [{ code: 'semantic.too_many_revisions', path: '/expectedRevisions', message: `expectedRevisions has ${revisionKeys} entries; a batch of ${input.operations.length} operations touches at most ${input.operations.length * 2} resources.` }])
+	const maxRevisions = maxExpectedRevisions(input.operations.length)
+	if (revisionKeys > maxRevisions)
+		throw invalid('expectedRevisions names too many resources.', [{ code: 'semantic.too_many_revisions', path: '/expectedRevisions', message: `expectedRevisions has ${revisionKeys} entries; a batch of ${input.operations.length} operations takes at most ${maxRevisions} (two per operation for the resources it changes, plus ${EXTRA_EXPECTED_REVISIONS} unchanged ones as preconditions).` }])
 	const generateId = () => engine.generateId()
 	const resolved = resolveAliases(input.operations, generateId)
 	const batch = new Batch(engine, generateId, resolved.carried, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])))
@@ -166,6 +167,14 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
 	const resources = await batch.write(writes)
 	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources }
+}
+
+/** `expectedRevisions` 裡沒有改到、只當前提的資源最多幾個（另外加上每個操作最多改到的兩個資源）。 */
+export const EXTRA_EXPECTED_REVISIONS = 100
+
+/** 一批 `count` 個操作的 `expectedRevisions` 最多幾個：一個操作最多改到兩個資源（搬移的來源和目的地），再加前提用的資源。 */
+export function maxExpectedRevisions(count: number): number {
+	return count * 2 + EXTRA_EXPECTED_REVISIONS
 }
 
 /** 一批裡寫關係目標的位置總數（{@link MAX_SEMANTIC_BATCH_TARGETS}）。 */
@@ -372,7 +381,8 @@ class Batch {
 				}
 				const owner = this.editable(target.owner, index)
 				// D255：同一個 ID 在別的檔案還有沒刪除的一份時，從這個檔案直接拿掉這一份，不留刪除標記（ID 沒有消失，不違反 D252）。
-				if (operation.op === 'delete' && target.others.some(other => other.node.deleted !== true)) {
+				// 「沒刪除」指那一份沒有刪除標記，所在的 Feature、Contract 也沒有軟刪除（11 §2〔推得：D58、D255〕）。
+				if (operation.op === 'delete' && target.others.some(other => other.node.deleted !== true && !other.owner.deleted)) {
 					this.editEmbedded(index, owner, liveNodes(owner).filter(node => node.id !== operation.id), undefined, { movedOut: new Set([operation.id]) })
 					return { index, op: 'delete', kind: target.kind, id: operation.id, owner: { kind: owner.kind, id: owner.id }, removedDuplicate: true }
 				}

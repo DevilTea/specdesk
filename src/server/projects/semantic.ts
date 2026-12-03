@@ -57,7 +57,8 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''
 			throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node in this change set.${skipped}`)
 		}
-		return found.view
+		// 找的時候略過的、讀不懂的檔案也附在診斷裡（`semantic.unreadable_resource`，`path` 是 Workspace 裡的路徑）。
+		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
 	}
 
 	return Object.freeze({

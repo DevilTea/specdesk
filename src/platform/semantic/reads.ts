@@ -46,7 +46,7 @@ export type SemanticResourceRef = Readonly<{ kind: SemanticResourceKind; id: str
 export type SemanticNodeView = Readonly<{
 	node: Readonly<{ kind: SemanticNodeKind; id: string; deleted: boolean; data: JsonObject }>
 	resource: SemanticResourceRef
-	/** 內容本身的檢查結果（只有繞過服務修改過的檔案才會有）。 */
+	/** 內容本身的檢查結果（只有繞過服務修改過的檔案才會有）；透過服務讀時也附上找的時候略過的、讀不懂的檔案（`semantic.unreadable_resource`）。 */
 	diagnostics: readonly Diagnostic[]
 }>
 

@@ -79,6 +79,12 @@ export const RELATION_TARGET_KINDS: Readonly<Record<'story.motivates' | 'scenari
 export const MAX_RELATION_TARGETS = 1000
 
 /**
+ * 一個 Feature、Contract 最多幾個內嵌節點（包括已軟刪除的，它們也留在檔案裡）：每一次改寫都要處理整份列表，沒有上限時一批
+ * 操作在上萬條 Rule 的檔案上會佔住鎖十幾秒（P1-03 review）。每一條寫入路徑都檢查；數字是實作的上限，不是規格。
+ */
+export const MAX_EMBEDDED_NODES = 1000
+
+/**
  * 一個節點內容裡的一組關係目標：JSON pointer、關係、允許的目標種類和目標 ID。`node` 是這組關係所屬的節點（資源本身是
  * `''`，Clause 是它的 ID），用來和改寫前的版本對照。
  */
@@ -295,6 +301,10 @@ function embedded(issues: Issues, value: Record<string, unknown>, ownerId: strin
 	}
 	if (!Array.isArray(list)) {
 		issues.add('semantic.invalid_value', at, `${field} is a list.`)
+		return
+	}
+	if (list.length > MAX_EMBEDDED_NODES) {
+		issues.add('semantic.too_many_nodes', at, `${field} has ${list.length} entries, deleted ones included; a Feature or Contract holds at most ${MAX_EMBEDDED_NODES}.`)
 		return
 	}
 	const seen = new Set<string>([ownerId])
