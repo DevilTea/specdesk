@@ -1,4 +1,5 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
+import { canonicalJsonStringify } from '../../domain/canonical-json'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence, ResourceWriteResult, StoredResource } from '../../persistence/file-native'
@@ -20,10 +21,12 @@ import {
  *   沒有 `id` 的一律是新的節點、拿到新的 ID：拿讀到的內容改寫時要把 `id` 帶回來，否則等於刪掉原本的節點再新增一個（照下一點，
  *   原本的節點被省略時整個寫入拒絕）。把 Rule 搬到另一個 Feature、Rule 和 Clause 互轉是批次寫入的操作（P1-03）。
  * - **內嵌節點的軟刪除**（D252）：改寫是整份內容取代，但刪除要明確：
- *   - `{ id, deleted: true }` 刪除這個節點：保留它原本的內容，加上刪除標記留在檔案裡（只能寫這兩個欄位）；
+ *   - `{ id, deleted: true }` 刪除這個節點：保留它原本的內容，加上刪除標記留在檔案裡（只能寫這兩個欄位；原樣帶回已存的完整
+ *     內容加上 `deleted: true` 也算，內容不能改）；
  *   - 帶已刪除節點的 `id` 和完整內容（沒有 `deleted`）就是復原，內容以這次寫的為準；
  *   - 省略一個沒有刪除的節點：拒絕（`semantic.embedded_node_omitted`），不會默默刪掉，也不會默默保留；
- *   - 省略一個已刪除的節點：照原樣保留（讀取預設不列出已刪除的節點，拿讀到的內容改寫時本來就不會有它們），放在列表最後。
+ *   - 省略一個已刪除的節點：照原樣保留（讀取預設不列出已刪除的節點，拿讀到的內容改寫時本來就不會有它們）；
+ *   - 已刪除的節點一律放在列表最後、依 ID 排序，所以讀到的內容原樣寫回時 revision 不變。
  * - **正規化**：關係目標依 ID 排序（目標是集合，順序沒有意義；spec-tool 也排序），所以同樣的內容寫出同樣的位元組；
  *   `uiNotNeeded: false` 等於沒有寫。重複的目標不合併，照 D250 拒絕。診斷的 `path` 一律對應呼叫端寫的位置：內容本身的檢查在
  *   排序之前做，儲存引擎回報的關係種類錯誤換回排序前的位置。
@@ -103,8 +106,20 @@ function present<Kind extends SemanticResourceKind>(kind: Kind, stored: StoredRe
 	const field = EMBEDDED_FIELDS[kind]
 	const list = field ? (stored.data as JsonObject)[field] : undefined
 	if (options.includeDeletedNodes === true || !field || !Array.isArray(list)) return { ...stored, kind, diagnostics }
-	const data = { ...stored.data, [field]: list.filter(item => !(isRecord(item) && item.deleted === true)) }
-	return { ...stored, data, kind, diagnostics }
+	// 排除已刪除的內嵌節點：診斷的位置換成排除之後的位置，指向已刪除節點的診斷不列出（它們不在回傳的內容裡）。
+	const isDeleted = (item: unknown) => isRecord(item) && item.deleted === true
+	const filteredIndex: (number | undefined)[] = []
+	let next = 0
+	for (const item of list) filteredIndex.push(isDeleted(item) ? undefined : next++)
+	const pattern = new RegExp(`^/${field}/(\\d+)(/.*)?$`, 'u')
+	const visible = diagnostics.flatMap((item) => {
+		const match = pattern.exec(item.path)
+		if (!match) return [item]
+		const index = filteredIndex[Number(match[1])]
+		return index === undefined ? [] : [{ ...item, path: `/${field}/${index}${match[2] ?? ''}` }]
+	})
+	const data = { ...stored.data, [field]: list.filter(item => !isDeleted(item)) }
+	return { ...stored, data, kind, diagnostics: visible }
 }
 
 type Prepared = Readonly<{
@@ -124,6 +139,17 @@ function prepare(engine: FileNativePersistence, kind: SemanticResourceKind, inpu
 	if (field && Array.isArray(data[field])) data[field] = embeddedFor(engine, kind, field, data[field] as unknown[], current)
 	const local = validateSemanticData(kind, current?.id ?? '', data)
 	if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid.`, local)
+	// 已刪除的內嵌節點一律放在最後、依 ID 排序（D252）：不論是就地刪除、省略或原樣帶回，讀到的內容原樣寫回時位元組不變。
+	// `embeddedOrigin[i]` 是正規化之後第 i 個節點在呼叫端寫的列表裡的位置（省略而保留的節點沒有位置）。
+	let embeddedOrigin: readonly number[] = []
+	if (field && Array.isArray(data[field])) {
+		const nodes = data[field] as Record<string, unknown>[]
+		const positions = nodes.map((_, index) => index)
+		const live = positions.filter(index => nodes[index]!.deleted !== true)
+		const deleted = positions.filter(index => nodes[index]!.deleted === true).sort((left, right) => String(nodes[left]!.id) < String(nodes[right]!.id) ? -1 : 1)
+		embeddedOrigin = [...live, ...deleted]
+		data[field] = embeddedOrigin.map(index => nodes[index]!)
+	}
 	// 關係目標排序，記下每個位置原本在哪裡。
 	const orders = new Map<string, readonly number[]>()
 	const sortAt = (path: string, holder: Record<string, unknown>, key: string): void => {
@@ -143,10 +169,16 @@ function prepare(engine: FileNativePersistence, kind: SemanticResourceKind, inpu
 			return copy
 		})
 	}
+	const inputLength = Array.isArray(input[field ?? '']) ? (input[field ?? ''] as unknown[]).length : 0
 	const remap = (path: string): string => {
 		const match = /^(.*)\/(\d+)$/u.exec(path)
 		const order = match ? orders.get(match[1]!) : undefined
-		return order && match ? `${match[1]}/${order[Number(match[2])] ?? match[2]}` : path
+		const unsorted = order && match ? `${match[1]}/${order[Number(match[2])] ?? match[2]}` : path
+		// 再把內嵌節點的位置換回呼叫端寫的列表；省略而保留的節點（位置超出呼叫端的列表）指向整個列表。
+		const embedded = field ? new RegExp(`^/${field}/(\\d+)(/.*)?$`, 'u').exec(unsorted) : null
+		if (!embedded) return unsorted
+		const origin = embeddedOrigin[Number(embedded[1])]
+		return origin === undefined || origin >= inputLength ? `/${field}` : `/${field}/${origin}${embedded[2] ?? ''}`
 	}
 	return {
 		data: data as JsonObject,
@@ -185,9 +217,11 @@ function embeddedFor(engine: FileNativePersistence, kind: SemanticResourceKind, 
 		else {
 			mentioned.add(node.id)
 			if (Object.hasOwn(node, 'deleted')) {
-				if (node.deleted !== true || Object.keys(node).some(key => key !== 'id' && key !== 'deleted'))
-					issues.push({ code: 'semantic.invalid_value', path: at('deleted'), message: `Delete a ${label} with exactly { id, deleted: true }; its content is kept (D252).` })
-				else return { ...previous.get(node.id), deleted: true }
+				const kept = { ...previous.get(node.id), deleted: true }
+				// `{ id, deleted: true }`，或原樣帶回已存的完整內容（`includeDeletedNodes` 讀到的節點寫回去）：都是「刪除、內容不變」。
+				const onlyMarker = Object.keys(node).every(key => key === 'id' || key === 'deleted')
+				if (node.deleted === true && (onlyMarker || canonicalJsonStringify(node) === canonicalJsonStringify(kept))) return kept
+				issues.push({ code: 'semantic.invalid_value', path: at('deleted'), message: `Delete a ${label} with exactly { id, deleted: true }, or write back its stored content unchanged; a deleted ${label}'s content cannot change (D252).` })
 			}
 		}
 		if (node.uiNotNeeded === false) delete node.uiNotNeeded

@@ -410,9 +410,10 @@ describe('embedded Rules and Clauses are soft-deleted (D252, 11 §2)', () => {
 		const deleted = await updateSemanticNode(engine, 'contract', { id: c.id, expectedRevision: c.revision, data: contract([g.featureId], [{ id: first!.id, deleted: true }, { id: second!.id, statement: '乙' }]) })
 		if (!deleted.ok) throw new Error('unexpected conflict')
 		const stored = JSON.parse(await readFile(join(root, 'semantic', 'contracts', `${c.id}.json`), 'utf8')) as { clauses: unknown[] }
-		expect(stored.clauses).toEqual([{ id: first!.id, statement: '甲', notes: '備註', deleted: true }, { id: second!.id, statement: '乙' }])
+		// 已刪除的節點移到最後（D252 的正規化）。
+		expect(stored.clauses).toEqual([{ id: second!.id, statement: '乙' }, { id: first!.id, statement: '甲', notes: '備註', deleted: true }])
 		expect((await readSemanticNode(engine, 'contract', c.id))!.data.clauses.map(clause => clause.id)).toEqual([second!.id])
-		expect((await readSemanticNode(engine, 'contract', c.id, { includeDeletedNodes: true }))!.data.clauses.map(clause => [clause.id, clause.deleted])).toEqual([[first!.id, true], [second!.id, undefined]])
+		expect((await readSemanticNode(engine, 'contract', c.id, { includeDeletedNodes: true }))!.data.clauses.map(clause => [clause.id, clause.deleted])).toEqual([[second!.id, undefined], [first!.id, true]])
 		expect((await listSemanticNodes(engine, 'contract')).find(item => item.id === c.id)!.data.clauses).toHaveLength(1)
 		expect((await listSemanticNodes(engine, 'contract', { includeDeletedNodes: true })).find(item => item.id === c.id)!.data.clauses).toHaveLength(2)
 		// 拿預設的讀取結果整份改寫：省略的已刪除節點照原樣保留（在最後）。
@@ -424,6 +425,46 @@ describe('embedded Rules and Clauses are soft-deleted (D252, 11 §2)', () => {
 		const restored = await updateSemanticNode(engine, 'contract', { id: c.id, expectedRevision: rewritten.revision, data: contract([g.featureId], [{ id: first!.id, statement: '甲（復原）' }, { id: second!.id, statement: '乙' }]) })
 		if (!restored.ok) throw new Error('unexpected conflict')
 		expect((await readSemanticNode(engine, 'contract', c.id))!.data.clauses).toEqual([{ id: first!.id, statement: '甲（復原）' }, { id: second!.id, statement: '乙' }])
+	})
+
+	it('writes back a read unchanged without a new revision, whether deleted nodes were left out or included (D252)', async () => {
+		const { engine, root } = await openEngine()
+		const f = await createSemanticNode(engine, 'feature', feature([{ statement: 'A' }, { statement: 'B' }, { statement: 'C' }]))
+		const [a, b, c] = f.data.rules
+		expect(a!.id < b!.id && b!.id < c!.id).toBe(true)
+		// 就地刪除 C 和 A（寫的順序和 ID 的順序相反）：已刪除的節點移到最後、依 ID 排序。
+		const deleted = await updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: f.revision, data: feature([{ id: c!.id, deleted: true }, { id: b!.id, statement: 'B' }, { id: a!.id, deleted: true }]) })
+		if (!deleted.ok) throw new Error('unexpected conflict')
+		const path = join(root, 'semantic', 'features', `${f.id}.json`)
+		const bytes = await readFile(path, 'utf8')
+		expect((JSON.parse(bytes) as { rules: { id: string }[] }).rules.map(rule => rule.id)).toEqual([b!.id, a!.id, c!.id])
+		// 預設的讀取（排除已刪除的節點）原樣寫回。
+		const read = (await readSemanticNode(engine, 'feature', f.id))!
+		expect(read.data.rules.map(rule => rule.id)).toEqual([b!.id])
+		const same = await updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: read.revision, data: read.data })
+		expect(same).toMatchObject({ ok: true, revision: deleted.revision })
+		// 包含已刪除節點的讀取原樣寫回，已刪除的節點放在前面也一樣：完整內容加上 deleted 算「刪除、內容不變」。
+		const all = (await readSemanticNode(engine, 'feature', f.id, { includeDeletedNodes: true }))!
+		const shuffled = [all.data.rules[2]!, all.data.rules[1]!, all.data.rules[0]!]
+		const again = await updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: all.revision, data: { ...all.data, rules: shuffled } })
+		expect(again).toMatchObject({ ok: true, revision: deleted.revision })
+		expect(await readFile(path, 'utf8')).toBe(bytes)
+		// 已刪除節點的內容不能改。
+		const changed = await refusal(updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: all.revision, data: { ...all.data, rules: [all.data.rules[0]!, { ...all.data.rules[1]!, statement: '改過' }, all.data.rules[2]!] } }))
+		expect(changed.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.invalid_value', '/rules/1/deleted']])
+	})
+
+	it('maps read diagnostics to the positions of the nodes it returns and leaves out those inside deleted nodes', async () => {
+		const { engine, root } = await openEngine()
+		const f = await createSemanticNode(engine, 'feature', feature([{ statement: 'A' }, { statement: 'B' }]))
+		const [a, b] = f.data.rules
+		// 繞過服務改檔案：已刪除的 A 和沒刪除的 B 都缺 statement。
+		const path = join(root, 'semantic', 'features', `${f.id}.json`)
+		const raw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+		await writeFile(path, `${JSON.stringify({ ...raw, rules: [{ id: a!.id, statement: '', deleted: true }, { id: b!.id, statement: '' }] }, null, 2)}\n`)
+		expect((await readSemanticNode(engine, 'feature', f.id))!.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.required', '/rules/0/statement']])
+		expect((await readSemanticNode(engine, 'feature', f.id, { includeDeletedNodes: true }))!.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.required', '/rules/0/statement'], ['semantic.required', '/rules/1/statement']])
+		expect((await listSemanticNodes(engine, 'feature'))[0]!.diagnostics.map(item => item.path)).toEqual(['/rules/0/statement'])
 	})
 
 	it('refuses an update that leaves out a live Rule instead of deleting it, and malformed deletions', async () => {
