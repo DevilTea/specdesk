@@ -1,0 +1,17 @@
+{
+	"$comment": "來源：slice-c/02-forced-empty.model.json（空的狀態機，反例）。model 拿掉 title，subject 取自原本的 title。",
+	"data": {
+		"subject": {
+			"title": "Workspace 檔案格式",
+			"summary": "硬把檔案格式做成狀態機的反例：一個狀態、沒有事件"
+		},
+		"model": {
+			"kind": "fsm",
+			"id": "workspaceFormat",
+			"initial": "valid",
+			"states": {
+				"valid": {}
+			}
+		}
+	}
+}

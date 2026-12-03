@@ -11,7 +11,7 @@ import {
 	type SemanticOutline,
 	type SemanticSearch,
 } from '../../platform/semantic/reads'
-import { isSemanticResourceKind } from '../../platform/semantic/schema'
+import { isSemanticStoredKind } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
 
@@ -45,7 +45,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		const outcome = await options.changeSets().write(projectId, changeSetId, actor, {
 			categories: ['semantic'],
 			run: (engine, { conflicts }) => applySemanticBatch(engine, input, {
-				conflicted: new Set(conflicts.filter(conflict => isSemanticResourceKind(conflict.kind)).map(conflict => conflict.key)),
+				conflicted: new Set(conflicts.filter(conflict => isSemanticStoredKind(conflict.kind)).map(conflict => conflict.key)),
 			}),
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }

@@ -9,6 +9,7 @@ import {
 	type DecisionTableHitPolicy,
 	type DecisionTableWhen,
 } from './decision-table'
+import { lifecycleDomainResolver } from './lifecycle-check'
 import { readSemanticNode } from './nodes'
 import { EMBEDDED_FIELDS } from './schema'
 
@@ -39,8 +40,8 @@ import { EMBEDDED_FIELDS } from './schema'
  * （`decision_table.check_incomplete`，照 11 §7.2 檢查預算的做法；寫入時只算得到表格本身的 domain）。
  *
  * **接下來要接上的地方**：
- * - Lifecycle 資源（P1-17）提供真正的 {@link LifecycleDomainResolver}（composite 的 member、單一 FSM 省略 member），
- *   之前一律是 {@link NO_LIFECYCLES}；改名（P1-23）依 `renameConfig` 的 `changes` 改寫條件和 `when` 的值。
+ * - 真正的 {@link LifecycleDomainResolver} 是 Lifecycle 資源（P1-17）的 `lifecycleDomainResolver`（`lifecycle-check.ts`：合成的 member、
+ *   單一 FSM 省略 member），{@link readDecisionTableReports} 預設用它；改名（P1-23）依 `renameConfig` 的 `changes` 改寫條件和 `when` 的值。
  * - 錨點（P1-18）把 `guards[].event` 對到這條 Rule 錨定的條件事件，並在「條件事件沒有 condition Rule」的整合層檢查裡，
  *   把帶 guard 的決策表算成那個事件的 condition Rule。
  * - 衍生索引和 `validate`（P1-04）把 `missing_target` 接進合併前限制、`deleted_target` 當警告；決策表條件也是結構性引用
@@ -60,7 +61,7 @@ export type LifecycleDomainResolution =
 	| Readonly<{ status: 'member_missing' }>
 export type LifecycleDomainResolver = (ref: LifecycleConditionRef) => LifecycleDomainResolution | Promise<LifecycleDomainResolution>
 
-/** Lifecycle 資源（P1-17）出現之前的解析：一律不存在。 */
+/** 一律不存在的解析（沒有 Lifecycle 可以讀時，例如只檢查表格本身的單元測試）。 */
 export const NO_LIFECYCLES: LifecycleDomainResolver = () => ({ status: 'lifecycle_missing' })
 
 /** 一個條件組合：條件名稱 → 值。 */
@@ -366,6 +367,8 @@ export async function readDecisionTableReports(engine: FileNativePersistence, ki
 	const field = EMBEDDED_FIELDS[kind]!
 	const nodeKind = kind === 'feature' ? 'rule' : 'clause'
 	const reports: NodeDecisionTableReport[] = []
+	// 同一個 Feature、Contract 的表格共用一個解析器，每個 Lifecycle 只讀一次（P1-17）。
+	const resolver = options.lifecycles ?? lifecycleDomainResolver(engine)
 	const items = (node.data as Record<string, unknown>)[field]
 	for (const item of Array.isArray(items) ? items : []) {
 		if (!isRecord(item) || typeof item.id !== 'string' || !Object.hasOwn(item, 'decisionTable')) continue
@@ -374,7 +377,7 @@ export async function readDecisionTableReports(engine: FileNativePersistence, ki
 			reports.push({ nodeId: item.id, nodeKind, findings: invalid.map(diagnostic => ({ ...diagnostic, level: 'invalid' as const })) })
 			continue
 		}
-		const check = await checkDecisionTable(item.decisionTable as DecisionTable, options.lifecycles ?? NO_LIFECYCLES, '/decisionTable')
+		const check = await checkDecisionTable(item.decisionTable as DecisionTable, resolver, '/decisionTable')
 		reports.push({ nodeId: item.id, nodeKind, ...check })
 	}
 	return reports

@@ -539,6 +539,17 @@
       "state_missing": "The decision table uses a state the Lifecycle does not have.",
       "check_incomplete": "The decision table has too many combinations to check.",
       "more_findings": "There are more findings of this kind than are listed."
+    },
+    "lifecycle": {
+      "model_invalid": "The Lifecycle model is not a valid merifold model.",
+      "model_extra_field": "The Lifecycle model has a field merifold does not read. Put titles and descriptions in the envelope.",
+      "invalid_name": "A member, state or event name is not an English identifier in camelCase.",
+      "unknown_event": "The envelope describes an event the model does not have.",
+      "unknown_state": "The envelope names a state the model does not have.",
+      "unknown_member": "The envelope names a member the model does not have.",
+      "define_warning": "The model check found something to look at, such as a state with no way out.",
+      "assertion_failed": "An assertion in the Lifecycle model does not hold.",
+      "check_incomplete": "The Lifecycle is too large to check within the limit, so the check did not finish."
     }
   },
   "diagnosticFallback": {
@@ -571,7 +582,8 @@
     "asset": "The Asset could not be changed.",
     "semantic": "There is a problem with the semantic spec content.",
     "gherkin": "The Gherkin export could not run.",
-    "decision_table": "There is a problem with a decision table."
+    "decision_table": "There is a problem with a decision table.",
+    "lifecycle": "There is a problem with a Lifecycle."
   },
   "projects": {
     "title": "Projects",

@@ -539,6 +539,17 @@
       "state_missing": "決策表用了 Lifecycle 裡沒有的狀態。",
       "check_incomplete": "決策表的組合太多，沒有完成檢查。",
       "more_findings": "同一種問題還有更多筆沒有列出。"
+    },
+    "lifecycle": {
+      "model_invalid": "Lifecycle 的模型無效，模型檢查拒絕了它。",
+      "model_extra_field": "Lifecycle 的模型裡有模型檢查不讀的欄位。標題和說明請寫在外殼。",
+      "invalid_name": "member、狀態或事件的名稱不是小寫開頭的英文識別名稱。",
+      "unknown_event": "外殼描述了模型裡沒有的事件。",
+      "unknown_state": "外殼寫了模型裡沒有的狀態。",
+      "unknown_member": "外殼寫了模型裡沒有的 member。",
+      "define_warning": "模型檢查發現需要留意的地方，例如走不出去的狀態。",
+      "assertion_failed": "Lifecycle 模型宣告的一條檢查條件不成立。",
+      "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。"
     }
   },
   "diagnosticFallback": {
@@ -571,7 +582,8 @@
     "asset": "無法變更這個 Asset。",
     "semantic": "語意 Spec 的內容有問題。",
     "gherkin": "無法匯出 Gherkin。",
-    "decision_table": "決策表有問題。"
+    "decision_table": "決策表有問題。",
+    "lifecycle": "Lifecycle 有問題。"
   },
   "projects": {
     "title": "專案",

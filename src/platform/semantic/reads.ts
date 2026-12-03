@@ -1,10 +1,20 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { isUuidV7 } from '../../domain/uuid-v7'
-import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
-import { SEMANTIC_DIRECTORIES } from './collections'
+import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
+import { readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
-import { EMBEDDED_FIELDS, SEMANTIC_RESOURCE_KINDS, type EmbeddedNodeKind, type SemanticNodeKind, type SemanticResourceKind } from './schema'
+import {
+	EMBEDDED_FIELDS,
+	LIFECYCLE_RESOURCE_KIND,
+	SEMANTIC_RESOURCE_KINDS,
+	type EmbeddedNodeKind,
+	type LifecycleResourceKind,
+	type SemanticNodeKind,
+	type SemanticResourceKind,
+	type SemanticStoredKind,
+} from './schema'
 
 /**
  * 語意節點的聚焦讀取（P1-03；24 §1「另外提供幾個聚焦的讀取工具」，D67）：讀單一節點、大綱、搜尋。MCP 的讀取工具和 Workbench
@@ -17,7 +27,35 @@ import { EMBEDDED_FIELDS, SEMANTIC_RESOURCE_KINDS, type EmbeddedNodeKind, type S
  * - 每個節點都附上所在資源的 revision：寫入時放進 `expectedRevisions`（Rule、Clause 用所在的 Feature、Contract）。
  * - 讀不懂的檔案（繞過服務的修改）只略過那一個，列在回應的 `diagnostics`（`semantic.unreadable_resource`，`path` 是 Workspace
  *   裡的路徑），不讓一個壞掉的檔案擋住整個讀取（D110）。
+ * - **Lifecycle**（P1-17；24 §1 第 1 階段補充的讀取工具）：用 ID 讀到的 Lifecycle 附上 `lifecycle`（digest 和 `lifecycle-check.ts`
+ *   的檢查結果：`define()` 的 warning、assertion 的結果、「檢查沒有完成」）；大綱在四種節點之後列出 Lifecycle（`kind: 'lifecycle'`，
+ *   title 是主體的 title）；搜尋也找主體的 title、summary、事件的 title、狀態的敘述和 notes。24 §1 的其他檢視（可用事件表、折疊後的
+ *   抽象圖、mermaid 狀態圖、錨點對照）是 P1-19、P1-18 的工作，之後加在用 ID 讀的回應裡。
  */
+
+/** 用 ID 讀得到的節點種類：六種語意節點和 Lifecycle。 */
+export type SemanticReadKind = SemanticNodeKind | LifecycleResourceKind
+
+/** 大綱依這個順序列出種類（四種語意節點，再來是 Lifecycle）。 */
+export const OUTLINE_KINDS: readonly SemanticStoredKind[] = Object.freeze([...SEMANTIC_RESOURCE_KINDS, LIFECYCLE_RESOURCE_KIND])
+
+type StoredRead = Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>
+
+/** 所有 Lifecycle，逐一讀（不做 merifold 的檢查，大綱和搜尋用不到）；讀不懂的檔案略過，記進 `skipped`。 */
+async function readLifecycles(source: SemanticSource, options: Readonly<{ includeDeleted?: boolean }>, skipped: Diagnostic[]): Promise<readonly StoredRead[]> {
+	const result: StoredRead[] = []
+	for (const id of await source.collection(LIFECYCLE_RESOURCE_KIND).ids()) {
+		let read: StoredRead | undefined
+		try { read = await source.collection(LIFECYCLE_RESOURCE_KIND).read(id) }
+		catch (error) {
+			if (!(error instanceof PersistenceError)) throw error
+			skipped.push({ code: 'semantic.unreadable_resource', path: `${LIFECYCLE_DIRECTORY}/${id}.json`, message: `This file cannot be read (${error.code}), so it was left out; it was changed outside specdesk.` })
+			continue
+		}
+		if (read && (options.includeDeleted === true || !read.deleted)) result.push(read)
+	}
+	return result
+}
 
 /** 一種集合裡的語意節點，逐一讀；讀不懂的檔案略過，記進 `skipped`。 */
 async function readEach<Kind extends SemanticResourceKind>(source: SemanticSource, kind: Kind, options: Readonly<{ includeDeleted?: boolean; includeDeletedNodes?: boolean }>, skipped: Diagnostic[]): Promise<readonly SemanticNodeRead<Kind>[]> {
@@ -41,13 +79,15 @@ export const DEFAULT_SEARCH_LIMIT = 50
 export const MAX_SEARCH_LIMIT = 200
 
 /** 節點所在的資源：寫入時 `expectedRevisions` 用它的 ID 和 revision。 */
-export type SemanticResourceRef = Readonly<{ kind: SemanticResourceKind; id: string; revision: ResourceRevision; deleted: boolean; title: string }>
+export type SemanticResourceRef = Readonly<{ kind: SemanticStoredKind; id: string; revision: ResourceRevision; deleted: boolean; title: string }>
 
 export type SemanticNodeView = Readonly<{
-	node: Readonly<{ kind: SemanticNodeKind; id: string; deleted: boolean; data: JsonObject }>
+	node: Readonly<{ kind: SemanticReadKind; id: string; deleted: boolean; data: JsonObject }>
 	resource: SemanticResourceRef
 	/** 內容本身的檢查結果（只有繞過服務修改過的檔案才會有）；透過服務讀時也附上找的時候略過的、讀不懂的檔案（`semantic.unreadable_resource`）。 */
 	diagnostics: readonly Diagnostic[]
+	/** Lifecycle 才有：模型的 digest 和 merifold 的檢查結果（`lifecycle-check.ts`；D241 的建議性診斷在 `findings`）。 */
+	lifecycle?: LifecycleCheck
 }>
 
 /**
@@ -65,6 +105,17 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
 			throw new SemanticReadError('semantic.unreadable_resource', `The ${kind} ${id} cannot be read (${error.code}); it was changed outside specdesk.`)
 		}
 		if (read) return { view: { node: { kind, id, deleted: read.deleted, data: read.data }, resource: refOf(kind, read), diagnostics: read.diagnostics }, diagnostics: skipped }
+	}
+	let lifecycle: LifecycleRead | undefined
+	try { lifecycle = await readLifecycle(source, id) }
+	catch (error) {
+		if (!(error instanceof PersistenceError)) throw error
+		throw new SemanticReadError('semantic.unreadable_resource', `The lifecycle ${id} cannot be read (${error.code}); it was changed outside specdesk.`)
+	}
+	if (lifecycle) {
+		// 外殼和模型本身不合法（繞過服務的修改）時，和其他節點一樣列在 `diagnostics`；建議性診斷只在 `lifecycle.findings`。
+		const invalid = lifecycle.check.findings.filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
+		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: lifecycle.check }, diagnostics: skipped }
 	}
 	for (const kind of ['feature', 'contract'] as const) {
 		for (const owner of await readEach(source, kind, { includeDeleted: true, includeDeletedNodes: true }, skipped)) {
@@ -91,7 +142,7 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
 export type OutlineEmbedded = Readonly<{ id: string; kind: EmbeddedNodeKind; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true }>
 
 export type OutlineEntry = Readonly<{
-	kind: SemanticResourceKind
+	kind: SemanticStoredKind
 	id: string
 	revision: ResourceRevision
 	deleted?: true
@@ -106,21 +157,24 @@ export type OutlineEntry = Readonly<{
 /** `diagnostics`：讀不懂、所以略過的檔案。 */
 export type SemanticOutline = Readonly<{ entries: readonly OutlineEntry[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
 
-export type OutlineOptions = Readonly<{ kinds?: readonly SemanticResourceKind[]; includeDeleted?: boolean; cursor?: string; limit?: number }>
+export type OutlineOptions = Readonly<{ kinds?: readonly SemanticStoredKind[]; includeDeleted?: boolean; cursor?: string; limit?: number }>
 
 /**
- * 大綱：依種類（Story、Feature、Contract、Scenario）再依 ID 排列。`cursor` 是上一頁的 `nextCursor`（`<種類>:<ID>`），從它之後
+ * 大綱：依種類（Story、Feature、Contract、Scenario、Lifecycle）再依 ID 排列。`cursor` 是上一頁的 `nextCursor`（`<種類>:<ID>`），從它之後
  * 接著列；頁和頁之間不保證是同一個版本（每一筆都帶 revision，寫入時照樣比對）。
  */
 export async function semanticOutline(source: SemanticSource, options: OutlineOptions = {}): Promise<SemanticOutline> {
-	const kinds = SEMANTIC_RESOURCE_KINDS.filter(kind => !options.kinds || options.kinds.includes(kind))
+	const kinds = OUTLINE_KINDS.filter(kind => !options.kinds || options.kinds.includes(kind))
 	const limit = Math.min(Math.max(options.limit ?? DEFAULT_OUTLINE_LIMIT, 1), MAX_OUTLINE_LIMIT)
 	const after = parseCursor(options.cursor)
 	const entries: OutlineEntry[] = []
 	const skipped: Diagnostic[] = []
 	for (const kind of kinds) {
-		if (after && SEMANTIC_RESOURCE_KINDS.indexOf(kind) < SEMANTIC_RESOURCE_KINDS.indexOf(after.kind)) continue
-		for (const read of await readEach(source, kind, { includeDeleted: options.includeDeleted === true, includeDeletedNodes: options.includeDeleted === true }, skipped)) {
+		if (after && OUTLINE_KINDS.indexOf(kind) < OUTLINE_KINDS.indexOf(after.kind)) continue
+		const reads = kind === LIFECYCLE_RESOURCE_KIND
+			? await readLifecycles(source, { includeDeleted: options.includeDeleted === true }, skipped)
+			: await readEach(source, kind, { includeDeleted: options.includeDeleted === true, includeDeletedNodes: options.includeDeleted === true }, skipped)
+		for (const read of reads) {
 			if (after && kind === after.kind && read.id <= after.id) continue
 			if (entries.length === limit) return { entries, nextCursor: `${entries.at(-1)!.kind}:${entries.at(-1)!.id}`, diagnostics: skipped }
 			entries.push(outlineEntry(kind, read))
@@ -130,15 +184,15 @@ export async function semanticOutline(source: SemanticSource, options: OutlineOp
 }
 
 /** 游標格式不對時丟出 {@link SemanticReadError}。 */
-function parseCursor(cursor: string | undefined): Readonly<{ kind: SemanticResourceKind; id: string }> | undefined {
+function parseCursor(cursor: string | undefined): Readonly<{ kind: SemanticStoredKind; id: string }> | undefined {
 	if (cursor === undefined) return undefined
 	const [kind, id, ...rest] = cursor.split(':')
-	if (rest.length > 0 || !(SEMANTIC_RESOURCE_KINDS as readonly string[]).includes(kind ?? '') || !isUuidV7(id))
+	if (rest.length > 0 || !(OUTLINE_KINDS as readonly string[]).includes(kind ?? '') || !isUuidV7(id))
 		throw new SemanticReadError('semantic.invalid_cursor', 'cursor is the nextCursor of the previous page.')
-	return { kind: kind as SemanticResourceKind, id: id! }
+	return { kind: kind as SemanticStoredKind, id: id! }
 }
 
-function outlineEntry(kind: SemanticResourceKind, read: Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>): OutlineEntry {
+function outlineEntry(kind: SemanticStoredKind, read: Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>): OutlineEntry {
 	const data = read.data as Record<string, unknown>
 	const ids = (value: unknown): readonly string[] | undefined => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined
 	const embedded = (value: unknown, nodeKind: EmbeddedNodeKind): readonly OutlineEmbedded[] => (Array.isArray(value) ? value : []).filter(isRecord).map(node => ({
@@ -154,7 +208,7 @@ function outlineEntry(kind: SemanticResourceKind, read: Readonly<{ id: string; r
 		id: read.id,
 		revision: read.revision,
 		...(read.deleted ? { deleted: true as const } : {}),
-		title: typeof data.title === 'string' ? data.title : '',
+		title: titleOf(kind, read.data),
 		...(kind === 'story' ? { motivates: ids(data.motivates) ?? [] } : {}),
 		...(kind === 'scenario' ? { demonstrates: ids(data.demonstrates) ?? [] } : {}),
 		...(kind === 'contract' ? { constrains: ids(data.constrains) ?? [] } : {}),
@@ -164,9 +218,9 @@ function outlineEntry(kind: SemanticResourceKind, read: Readonly<{ id: string; r
 }
 
 export type SearchMatch = Readonly<{
-	kind: SemanticNodeKind
+	kind: SemanticReadKind
 	id: string
-	/** 資源的 title，或 Rule、Clause 的 statement。 */
+	/** 資源的 title（Lifecycle 是主體的 title），或 Rule、Clause 的 statement。 */
 	label: string
 	/** 符合的欄位（JSON pointer，相對於節點）。 */
 	fields: readonly string[]
@@ -176,16 +230,18 @@ export type SearchMatch = Readonly<{
 /** `diagnostics`：讀不懂、所以略過的檔案。 */
 export type SemanticSearch = Readonly<{ matches: readonly SearchMatch[]; truncated: boolean; diagnostics: readonly Diagnostic[] }>
 
-export type SearchOptions = Readonly<{ query: string; kinds?: readonly SemanticNodeKind[]; limit?: number }>
+export type SearchOptions = Readonly<{ query: string; kinds?: readonly SemanticReadKind[]; limit?: number }>
 
 /**
- * 在節點的文字欄位裡找子字串（不分大小寫）：title、summary、actor、goal、value、statement、步驟文字、notes。不列出已軟刪除的
+ * 在節點的文字欄位裡找子字串（不分大小寫）：title、summary、actor、goal、value、statement、步驟文字、notes；Lifecycle 是主體的
+ * title、summary、事件的 title、狀態的敘述和 notes（`fields` 是 `/subject/title`、`/events/<事件>/title`、`/states/<key>/narrative`
+ * 這類位置）。不列出已軟刪除的
  * 資源和內嵌節點（D58、D252）。結果依種類、ID 排列，超過 `limit` 時 `truncated`。
  */
 export async function searchSemanticNodes(source: SemanticSource, options: SearchOptions): Promise<SemanticSearch> {
 	const needle = options.query.toLowerCase()
 	const limit = Math.min(Math.max(options.limit ?? DEFAULT_SEARCH_LIMIT, 1), MAX_SEARCH_LIMIT)
-	const wanted = (kind: SemanticNodeKind) => !options.kinds || options.kinds.includes(kind)
+	const wanted = (kind: SemanticReadKind) => !options.kinds || options.kinds.includes(kind)
 	const matches: SearchMatch[] = []
 	const skipped: Diagnostic[] = []
 	let truncated = false
@@ -221,15 +277,45 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 			}
 		}
 	}
+	if (wanted(LIFECYCLE_RESOURCE_KIND)) {
+		for (const read of await readLifecycles(source, {}, skipped)) {
+			const fields = lifecycleTextFields(read.data, needle)
+			const resource = refOf(LIFECYCLE_RESOURCE_KIND, read)
+			if (fields.length > 0 && !push({ kind: LIFECYCLE_RESOURCE_KIND, id: read.id, label: resource.title, fields, resource })) return { matches, truncated, diagnostics: skipped }
+		}
+	}
 	return { matches, truncated, diagnostics: skipped }
+}
+
+/** Lifecycle 外殼裡符合的文字欄位。 */
+function lifecycleTextFields(data: JsonObject, needle: string): string[] {
+	const fields: string[] = []
+	const hit = (value: unknown) => typeof value === 'string' && value.toLowerCase().includes(needle)
+	if (isRecord(data.subject)) {
+		for (const key of ['title', 'summary']) if (hit(data.subject[key])) fields.push(`/subject/${key}`)
+	}
+	for (const [event, entry] of Object.entries(isRecord(data.events) ? data.events : {})) {
+		if (isRecord(entry) && hit(entry.title)) fields.push(jsonPointer(jsonPointer('/events', event), 'title'))
+	}
+	for (const [key, entry] of Object.entries(isRecord(data.states) ? data.states : {})) {
+		if (isRecord(entry) && hit(entry.narrative)) fields.push(jsonPointer(jsonPointer('/states', key), 'narrative'))
+	}
+	if (hit(data.notes)) fields.push('/notes')
+	return fields
+}
+
+/** 資源的 title：語意節點的 `title`，Lifecycle 的 `subject.title`。 */
+function titleOf(kind: SemanticStoredKind, data: JsonObject): string {
+	const holder = kind === LIFECYCLE_RESOURCE_KIND ? data.subject : data
+	return isRecord(holder) && typeof holder.title === 'string' ? holder.title : ''
 }
 
 function textFields(value: Readonly<Record<string, unknown>>, needle: string, keys: readonly string[]): string[] {
 	return keys.filter(key => typeof value[key] === 'string' && (value[key] as string).toLowerCase().includes(needle)).map(key => `/${key}`)
 }
 
-function refOf(kind: SemanticResourceKind, read: Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>): SemanticResourceRef {
-	return { kind, id: read.id, revision: read.revision, deleted: read.deleted, title: typeof read.data.title === 'string' ? read.data.title : '' }
+function refOf(kind: SemanticStoredKind, read: Readonly<{ id: string; revision: ResourceRevision; deleted: boolean; data: JsonObject }>): SemanticResourceRef {
+	return { kind, id: read.id, revision: read.revision, deleted: read.deleted, title: titleOf(kind, read.data) }
 }
 
 /** 讀取的參數不對。 */

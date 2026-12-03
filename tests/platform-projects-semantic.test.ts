@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -341,6 +342,48 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(seen.second).toEqual([])
 		expect(await seen.move).toMatchObject({ written: true })
 		expect(await h.semantic.node(h.projectId, opened.id, r, pm)).toMatchObject({ resource: { id: b } })
+	})
+
+	// P1-17：Lifecycle 屬於 `semantic` 分類（D243），在變更集裡用同一個批次寫入（24 §1）；`define()` 的 error 擋寫入、warning 和
+	// assertion FAIL 只附在回應的診斷（11 §7.4、D241）。
+	it('writes a Lifecycle as a semantic resource in a change set, returns its advisory diagnostics, refuses an invalid model and keeps nothing (P1-17; D243, D241)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: 'Lifecycle' }, pm)
+		const lifecycle = (JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'lifecycles', 'slice-a-pre-d218.json'), 'utf8')) as { data: Record<string, unknown> & { model: Record<string, unknown> } }).data
+		const written = await h.semantic.write(h.projectId, opened.id, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:cs', data: lifecycle },
+			{ op: 'create', kind: 'feature', data: { title: '變更集', summary: '寫入', rules: [{ statement: '開啟時才能寫', decisionTable: {
+				conditions: [{ name: 'phase', lifecycleId: 'tmp:cs', member: 'lifecycle' }],
+				outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+				hitPolicy: 'first',
+				rules: [{ id: 'open', when: { phase: 'open' }, then: { allowed: 'yes' } }, { id: 'rest', then: { allowed: 'no' } }],
+			} }] } },
+		] }, pm)
+		const id = written.aliases['tmp:cs']!
+		expect(written).toMatchObject({ written: true, changeSet: { writeSequence: 1 } })
+		expect(written.diagnostics.map(item => [item.code, item.resource.id])).toEqual([['lifecycle.define_warning', id], ['lifecycle.assertion_failed', id]])
+		const detail = await h.service.get(h.projectId, opened.id, pm)
+		expect(detail.changedPaths).toContain(`semantic/lifecycles/${id}.json`)
+		expect(detail.authors).toEqual([expect.objectContaining({ accountId: pm.accountId, categories: ['semantic'] })])
+		await h.service.markReady(h.projectId, opened.id, pm)
+		expect(await h.approvals.status(h.projectId, opened.id, pm)).toMatchObject({ changedCategories: ['semantic'] })
+
+		const read = await h.semantic.node(h.projectId, opened.id, id, pm)
+		expect(read).toMatchObject({ node: { kind: 'lifecycle', id }, resource: { kind: 'lifecycle', title: '變更集' }, lifecycle: { status: 'complete', digest: expect.stringMatching(/^sha256:/u) } })
+		expect((await h.semantic.outline(h.projectId, opened.id, pm, { kinds: ['lifecycle'] })).entries.map(entry => entry.id)).toEqual([id])
+
+		// `define()` 無效的模型：整批不留，寫入序號不變、worktree 乾淨。
+		const invalid = { ...lifecycle, model: { ...lifecycle.model, finalMembers: ['nobody'] } }
+		const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id, data: invalid }], expectedRevisions: { [id]: read.resource.revision } }, pm))
+		expect(refused).toBeInstanceOf(SemanticBatchError)
+		expect(refused).toMatchObject({ code: 'semantic.invalid_node', diagnostics: [expect.objectContaining({ code: 'lifecycle.model_invalid', path: expect.stringMatching(/^\/operations\/0\/data\/model\//u) })] })
+		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: 1 })
+		expect(git(join(projectDataLayout(h.home, h.projectId).worktrees, opened.id), 'status', '--porcelain')).toBe('')
+
+		// 沒有 `semantic.write` 的人不能寫 Lifecycle（22 §1.1）。
+		const denied = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'lifecycle', data: lifecycle }] }, h.admin))
+		expect(denied).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['semantic.write'] })
 	})
 
 	it('lists the unreadable files it skipped in the diagnostics of a successful read by ID (P1-03)', async () => {

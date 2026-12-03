@@ -15,6 +15,8 @@ const RESOURCE_CATEGORIES: Readonly<Record<string, ContentCategory>> = Object.fr
 	feature: 'semantic',
 	contract: 'semantic',
 	scenario: 'semantic',
+	// Lifecycle（P1-17）也屬於語意規格，不新增分類 ID（D243）。
+	lifecycle: 'semantic',
 })
 
 export function categoryOfResource(kind: string): ContentCategory | undefined {

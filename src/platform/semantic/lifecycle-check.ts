@@ -1,0 +1,213 @@
+import {
+	define,
+	verifyAssertions,
+	type AssertionLimits,
+	type AssertionReport,
+	type AssertionResult,
+	type Definition,
+	type Diagnostic as MerifoldDiagnostic,
+	type ValidationLimits,
+} from '@deviltea/merifold'
+
+import type { ResourceRevision } from '../../application/dto/revisions'
+import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
+import { PersistenceError } from '../../persistence/errors'
+import type { LifecycleConditionRef, LifecycleDomainResolution, LifecycleDomainResolver } from './decision-table-check'
+import { lifecycleDigest, lifecycleNames, validateLifecycleData, type LifecycleData } from './lifecycle'
+import type { SemanticSource } from './nodes'
+import { LIFECYCLE_RESOURCE_KIND } from './schema'
+
+/**
+ * Lifecycle 的 merifold 檢查（P1-17；11 §7.2「檢查的預算」、§7.4，D234、D241）：帶預算的 `define()`、`verifyAssertions`，以及兩者
+ * 轉成 specdesk 的診斷。格式和寫入時的其他檢查在 `lifecycle.ts`。
+ *
+ * **預算**（11 §7.2：`define()`、`verifyAssertions` 都帶上限，數值在實作時決定）：用 merifold 自己的上限，不另外計時：
+ * - 可達狀態數是 merifold 的 `maxSnapshots`，時間用 merifold 的工作量（`maxWork`、`maxTransitions`）代表。merifold 的工作量是確定的
+ *   計數，不是牆上時間：同一份模型在任何機器、SQLite 或 PostgreSQL 上都得到同樣的結果，`define()` 是同步的，計時也停不下來。
+ * - 數值見 {@link LIFECYCLE_DEFINE_LIMITS}、{@link LIFECYCLE_ASSERTION_LIMITS}。試作裡最大的模型（專案加變更集，
+ *   `cross/project-with-change-set.model.json`）`define()` 用了約 21 萬工作量、468 個 snapshot，`verifyAssertions` 約 22 萬工作量；
+ *   上限留約 5 倍的餘裕。在開發機上 100 萬工作量約 0.1 秒，`define()` 在儲存引擎的獨占鎖裡執行，所以不用 merifold 的預設（1000 萬）。
+ * - 超過上限時 merifold 回報 `incomplete`（`VALIDATION_BUDGET_EXCEEDED`，或 assertion 的 `status: 'incomplete'`）。模型沒有
+ *   `error`、只是超過上限時，寫入照樣成功，產生 `lifecycle.check_incomplete`（11 §7.2、D241）；有 `error` 一律拒絕寫入。
+ *
+ * **診斷**（{@link LifecycleFinding}，位置是資源內容裡的 JSON pointer，`/model/...` 對應 merifold 的 `path`）：
+ * - `lifecycle.model_invalid`（`level: 'invalid'`）：`define()` 的 error。寫入時拒絕（{@link lifecycleModelRefusals}）；讀取時只會出現
+ *   在繞過服務修改的檔案。
+ * - `lifecycle.define_warning`（`advisory`）：`define()` 的 warning，例如 dead end（11 §7.4）。
+ * - `lifecycle.assertion_failed`（`advisory`）：`verifyAssertions` 的 FAIL，附上見證的事件序列。
+ * - `lifecycle.check_incomplete`（`advisory`）：`define()` 或 `verifyAssertions` 超過預算。`define()` 沒有完成時沒有 genuine 的
+ *   definition，assertion 也不會檢查。
+ *
+ * 結果只取決於模型和上限，依 digest 和上限快取最近的幾份（{@link CACHE_SIZE}），寫入時的檢查、批次寫入的回應和讀取共用。
+ */
+
+/** `define()` 的上限（11 §7.2）。其他上限（`maxDataNodes`、`maxDepth`、`maxMacrostepWork`）用 merifold 的預設。 */
+export const LIFECYCLE_DEFINE_LIMITS: Readonly<Partial<ValidationLimits>> = Object.freeze({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
+
+/** `verifyAssertions` 的上限（11 §7.2）：所有 assertion 共用。 */
+export const LIFECYCLE_ASSERTION_LIMITS: Readonly<Partial<AssertionLimits>> = Object.freeze({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
+
+export type LifecycleLimits = Readonly<{ define?: Readonly<Partial<ValidationLimits>>; assertions?: Readonly<Partial<AssertionLimits>> }>
+
+/** 檢查結果的等級：模型無效（只會出現在繞過服務的檔案），或 D241 的建議性診斷。 */
+export type LifecycleFindingLevel = 'invalid' | 'advisory'
+export type LifecycleFinding = Diagnostic & Readonly<{ level: LifecycleFindingLevel }>
+
+export type LifecycleCheck = Readonly<{
+	/** `model` 的 digest（18 §2.1）。 */
+	digest: string
+	/**
+	 * `complete`：`define()` 和 `verifyAssertions` 都在預算內完成；`incomplete`：其中之一超過預算（有 `lifecycle.check_incomplete`）；
+	 * `invalid`：外殼或模型本身不合法（只會出現在繞過服務的檔案）。
+	 */
+	status: 'complete' | 'incomplete' | 'invalid'
+	findings: readonly LifecycleFinding[]
+	/** `verifyAssertions` 的結果（`define()` 完成時才有）；FAIL 也列在 `findings`。 */
+	assertions?: AssertionReport
+}>
+
+const CACHE_SIZE = 16
+
+type Cached = { definition: Definition; assertions?: AssertionReport }
+const cache = new Map<string, Cached>()
+
+function cacheKey(model: unknown, limits: LifecycleLimits | undefined): string {
+	return limits ? `${lifecycleDigest(model)}\0${JSON.stringify(limits)}` : lifecycleDigest(model)
+}
+
+function cached(model: unknown, limits: LifecycleLimits | undefined): Cached {
+	const key = cacheKey(model, limits)
+	const hit = cache.get(key)
+	if (hit) {
+		// 最近用過的移到最後。
+		cache.delete(key)
+		cache.set(key, hit)
+		return hit
+	}
+	const entry: Cached = { definition: define(model, { validation: limits?.define ?? LIFECYCLE_DEFINE_LIMITS }) }
+	cache.set(key, entry)
+	while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
+	return entry
+}
+
+/** 帶預算的 `define()`（快取）。P1-19、P1-21、P1-22 在它回傳的 genuine definition 上計算檢視、重放和衍生路徑。 */
+export function defineLifecycleModel(model: unknown, limits?: LifecycleLimits): Definition {
+	return cached(model, limits).definition
+}
+
+/**
+ * 寫入時拒絕的 `define()` error（11 §7.4：「擋寫入，和 schema 錯誤一樣」）。超過預算（`incomplete`）不在這裡，照 11 §7.2 寫入照樣
+ * 成功。
+ */
+export function lifecycleModelRefusals(model: unknown, limits?: LifecycleLimits): readonly Diagnostic[] {
+	return defineLifecycleModel(model, limits).diagnostics.filter(item => item.severity === 'error').map(item => ({ code: 'lifecycle.model_invalid', path: modelPath(item.path), message: describe(item) }))
+}
+
+/**
+ * 一份 Lifecycle 內容的檢查結果（寫入之後的回應、讀取）：外殼本身的檢查（繞過服務的檔案才會不通過）、`define()` 的 error 和
+ * warning、`verifyAssertions` 的 FAIL、「檢查沒有完成」。
+ */
+export function checkLifecycle(data: unknown, limits?: LifecycleLimits): LifecycleCheck {
+	const model = isRecord(data) ? data.model : undefined
+	const digest = lifecycleDigest(model ?? null)
+	const local = validateLifecycleData(data)
+	if (local.length > 0 || !isRecord(model)) return { digest, status: 'invalid', findings: local.map(item => ({ ...item, level: 'invalid' as const })) }
+	const entry = cached(model, limits)
+	const findings: LifecycleFinding[] = []
+	for (const item of entry.definition.diagnostics) {
+		if (item.severity === 'error') findings.push({ code: 'lifecycle.model_invalid', path: modelPath(item.path), message: describe(item), level: 'invalid' })
+		else if (item.severity === 'warning') findings.push({ code: 'lifecycle.define_warning', path: modelPath(item.path), message: describe(item), level: 'advisory' })
+	}
+	if (findings.some(item => item.level === 'invalid')) return { digest, status: 'invalid', findings }
+	if (!entry.definition.valid) {
+		const reason = entry.definition.diagnostics.filter(item => item.severity === 'incomplete').map(item => item.message).join(' ')
+		findings.push({ code: 'lifecycle.check_incomplete', path: '/model', message: `merifold define() did not finish within the check budget (${reason || 'limit reached'}); the model has no known error, but its behavior and assertions were not verified (11 §7.2, D241).`, level: 'advisory' })
+		return { digest, status: 'incomplete', findings }
+	}
+	entry.assertions ??= verifyAssertions(entry.definition, { analysis: limits?.assertions ?? LIFECYCLE_ASSERTION_LIMITS })
+	const assertions = entry.assertions
+	const incomplete: AssertionResult[] = []
+	for (const result of assertions.results) {
+		if (result.status === 'fail') findings.push({ code: 'lifecycle.assertion_failed', path: modelPath(result.path), message: assertionFailure(result), level: 'advisory' })
+		if (result.status === 'incomplete') incomplete.push(result)
+	}
+	if (incomplete.length > 0)
+		findings.push({ code: 'lifecycle.check_incomplete', path: '/model/assertions', message: `verifyAssertions did not finish within the check budget: ${incomplete.length} assertion(s) not verified (${incomplete.slice(0, 5).map(result => `${result.path.join('/')}: ${result.status === 'incomplete' ? result.reason : ''}`).join('; ')}${incomplete.length > 5 ? '; …' : ''}) (11 §7.2, D241).`, level: 'advisory' })
+	return { digest, status: incomplete.length > 0 ? 'incomplete' : 'complete', findings, assertions }
+}
+
+function modelPath(path: readonly string[]): string {
+	return path.reduce((pointer, segment) => jsonPointer(pointer, segment), '/model')
+}
+
+function describe(item: MerifoldDiagnostic): string {
+	const parts = [`merifold ${item.code}: ${item.message}`]
+	if (item.snapshot !== undefined) parts.push(`at ${JSON.stringify(item.snapshot)}`)
+	if (item.counterexample) parts.push(`after events [${item.counterexample.events.join(', ')}]`)
+	return parts.join(' ')
+}
+
+function assertionFailure(result: AssertionResult): string {
+	const witness = result.status === 'fail' ? result.witness : undefined
+	const path = result.path.at(-1) ?? result.path.join('/')
+	if (!witness) return `The ${result.kind} assertion ${path} fails (verifyAssertions; no witness, D241).`
+	const at = 'snapshot' in witness ? ` reaching ${JSON.stringify(witness.snapshot)}` : 'transition' in witness ? ` on ${JSON.stringify(witness.transition)}` : ''
+	return `The ${result.kind} assertion ${path} fails: witness events [${witness.events.join(', ')}]${at} (verifyAssertions, D241).`
+}
+
+// ---- 讀取 ----
+
+export type LifecycleRead = Readonly<{
+	id: string
+	revision: ResourceRevision
+	deleted: boolean
+	data: LifecycleData & JsonObject
+	check: LifecycleCheck
+}>
+
+/**
+ * 讀一個 Lifecycle（包括已軟刪除的）和它的檢查結果；不存在時是 `undefined`。檔案讀不懂時照儲存引擎丟出 `PersistenceError`。
+ */
+export async function readLifecycle(source: SemanticSource, id: string, limits?: LifecycleLimits): Promise<LifecycleRead | undefined> {
+	const stored = await source.collection(LIFECYCLE_RESOURCE_KIND).read(id)
+	if (!stored) return undefined
+	return { id: stored.id, revision: stored.revision, deleted: stored.deleted, data: stored.data as LifecycleData & JsonObject, check: checkLifecycle(stored.data, limits) }
+}
+
+/**
+ * 決策表條件引用 Lifecycle 時的 domain（P1-20 的 {@link LifecycleDomainResolver}；11 §8、21 §2 的兩層解析、D110）：
+ * - Lifecycle 不存在 → `lifecycle_missing`。檔案讀不懂（繞過服務改壞）也算：解析不到任何資源，是 D110 的資料損壞。
+ * - 單一 FSM：條件省略 `member`，domain 是宣告的全部狀態；寫了 `member` → `member_missing`。
+ * - 合成：條件要寫 `member`，domain 是那個 member 宣告的全部狀態（11 §8「那個 member 目前的全部狀態」，包括到不了的狀態）；
+ *   沒寫 `member`、member 不存在，或 member 是巢狀的合成（沒有一層的狀態可以當 domain）→ `member_missing`。
+ * - 已軟刪除的 Lifecycle 照樣解析（`deleted: true`，D110：merge 只警告）。
+ * 狀態從 Config 的結構讀，不需要 `define()` 完成。同一個解析器裡每個 Lifecycle 只讀一次。
+ */
+export function lifecycleDomainResolver(source: SemanticSource): LifecycleDomainResolver {
+	const seen = new Map<string, Promise<Readonly<{ deleted: boolean; names: ReturnType<typeof lifecycleNames> }> | undefined>>()
+	const load = (id: string) => {
+		let found = seen.get(id)
+		if (!found) {
+			found = (async () => {
+				try {
+					const stored = await source.collection(LIFECYCLE_RESOURCE_KIND).read(id)
+					return stored ? { deleted: stored.deleted, names: lifecycleNames(isRecord(stored.data) ? stored.data.model : undefined) } : undefined
+				}
+				catch (error) {
+					if (error instanceof PersistenceError) return undefined
+					throw error
+				}
+			})()
+			seen.set(id, found)
+		}
+		return found
+	}
+	return async (ref: LifecycleConditionRef): Promise<LifecycleDomainResolution> => {
+		const lifecycle = await load(ref.lifecycleId)
+		if (!lifecycle) return { status: 'lifecycle_missing' }
+		const { names } = lifecycle
+		if (names.kind === 'fsm') return ref.member === undefined ? { status: 'found', deleted: lifecycle.deleted, states: [...names.states] } : { status: 'member_missing' }
+		const states = ref.member === undefined ? undefined : names.members.get(ref.member)
+		return states ? { status: 'found', deleted: lifecycle.deleted, states: [...states] } : { status: 'member_missing' }
+	}
+}
