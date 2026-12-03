@@ -4,8 +4,8 @@ import type { Diagnostic, JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { FileNativePersistence, StoredResource } from '../../persistence/file-native'
 import type { ProjectActor } from '../../platform/projects/service'
-import { SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
-import { DERIVED_FROM_FIELD, SEMANTIC_RESOURCE_KINDS, type SemanticResourceKind } from '../../platform/semantic/schema'
+import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
+import { DERIVED_FROM_FIELD, LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS, type SemanticStoredKind } from '../../platform/semantic/schema'
 import { TOPIC_DIRECTORY, TOPIC_RESOURCE_KIND, TopicValidationError, topicAssetRefs, type TopicStatus } from '../../platform/topics/topic'
 import type { AssetReferenceSource } from './assets'
 import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
@@ -62,7 +62,7 @@ export type TopicView = Readonly<{ id: string; title: string; status: string; re
 export type TopicRead = Readonly<{
 	topic: TopicView & Readonly<{ summary?: string; userStories?: readonly string[]; references?: readonly string[] }>
 	/** 用 `derivedFrom` 指向它的語意節點（沒有軟刪除的），`path` 是那個檔案裡的 JSON pointer。 */
-	derivedBy: readonly Readonly<{ kind: SemanticResourceKind; id: string; file: string; path: string }>[]
+	derivedBy: readonly Readonly<{ kind: SemanticStoredKind; id: string; file: string; path: string }>[]
 	/** 找引用時略過的、讀不懂的檔案（`path` 是 Workspace 裡的路徑）。 */
 	diagnostics: readonly Diagnostic[]
 }>
@@ -238,12 +238,14 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
 			if (!stored) throw new TopicError('topic.not_found', `No topic ${JSON.stringify(topicId)} in this change set.`)
 			const derivedBy: TopicRead['derivedBy'][number][] = []
 			const diagnostics: Diagnostic[] = []
-			for (const kind of SEMANTIC_RESOURCE_KINDS) {
-				for (const node of await readAll(source.collection(kind), SEMANTIC_DIRECTORIES[kind], diagnostics)) {
+			// 四種語意資源和 Lifecycle 都可以帶 derivedFrom（11 §7.3〔推得：D250〕）。
+			const holders: readonly (readonly [SemanticStoredKind, string])[] = [...SEMANTIC_RESOURCE_KINDS.map(kind => [kind, SEMANTIC_DIRECTORIES[kind]] as const), [LIFECYCLE_RESOURCE_KIND, LIFECYCLE_DIRECTORY]]
+			for (const [kind, directory] of holders) {
+				for (const node of await readAll(source.collection(kind), directory, diagnostics)) {
 					if (node.deleted) continue
 					const list = node.data[DERIVED_FROM_FIELD]
 					for (const [index, target] of (Array.isArray(list) ? list : []).entries()) {
-						if (target === topicId) derivedBy.push({ kind, id: node.id, file: `${SEMANTIC_DIRECTORIES[kind]}/${node.id}.json`, path: `/${DERIVED_FROM_FIELD}/${index}` })
+						if (target === topicId) derivedBy.push({ kind, id: node.id, file: `${directory}/${node.id}.json`, path: `/${DERIVED_FROM_FIELD}/${index}` })
 					}
 				}
 			}

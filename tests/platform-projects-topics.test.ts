@@ -248,14 +248,22 @@ describe.each(TEST_DATABASE_KINDS)('topics in change sets on %s (P1-09)', { time
 
 		// 之後的變更集用 derivedFrom 指向已 merge 的主題（D144）：語意節點照語意規格的規則核准。
 		const next = await h.service.open(h.projectId, { title: '從主題建立 Feature' }, pm)
-		const written = await h.semantic.write(h.projectId, next.id, { operations: [{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '收藏', summary: '收藏專案', rules: [], derivedFrom: [created.topic.id] } }] }, pm)
+		const written = await h.semantic.write(h.projectId, next.id, { operations: [
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '收藏', summary: '收藏專案', rules: [], derivedFrom: [created.topic.id] } },
+			// Lifecycle 也可以帶 derivedFrom（11 §7.3〔推得：D250〕）。
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: { subject: { title: '收藏', summary: '收藏、取消' }, model: { kind: 'fsm', id: 'favorite', initial: 'off', states: { off: { on: { add: 'on' } }, on: { on: { remove: 'off' } } } }, derivedFrom: [created.topic.id] } },
+		] }, pm)
 		expect(written.validation).toEqual([])
 		const featureId = written.aliases['tmp:f']!
-		expect((await h.topics.get(h.projectId, next.id, created.topic.id, pm)).derivedBy).toEqual([{ kind: 'feature', id: featureId, file: `semantic/features/${featureId}.json`, path: '/derivedFrom/0' }])
+		const lifecycleId = written.aliases['tmp:l']!
+		expect((await h.topics.get(h.projectId, next.id, created.topic.id, pm)).derivedBy).toEqual([
+			{ kind: 'feature', id: featureId, file: `semantic/features/${featureId}.json`, path: '/derivedFrom/0' },
+			{ kind: 'lifecycle', id: lifecycleId, file: `semantic/lifecycles/${lifecycleId}.json`, path: '/derivedFrom/0' },
+		])
 		// 已軟刪除的語意節點不列（D58）。
 		const node = await h.semantic.node(h.projectId, next.id, featureId, pm)
 		await h.semantic.write(h.projectId, next.id, { operations: [{ op: 'delete', id: featureId }], expectedRevisions: { [featureId]: node.resource.revision } }, pm)
-		expect((await h.topics.get(h.projectId, next.id, created.topic.id, pm)).derivedBy).toEqual([])
+		expect((await h.topics.get(h.projectId, next.id, created.topic.id, pm)).derivedBy.map(item => item.id)).toEqual([lifecycleId])
 		await h.service.markReady(h.projectId, next.id, pm)
 		expect(await h.approvals.evaluateForMerge(h.projectId, next.id)).toMatchObject({ satisfied: false, changedCategories: ['semantic'] })
 	})

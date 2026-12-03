@@ -83,14 +83,27 @@ export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; co
 export type SemanticRelation = 'motivates' | 'demonstrates' | 'constrains' | 'derivedFrom'
 
 /**
- * `derivedFrom`（P1-09；21 §3、D63）：語意節點的來源。Story、Feature、Contract、Scenario 這四種資源都可以帶（21 §3「資源 → 主題、
- * 草圖、View」，存在來源資源上；Rule、Clause 是內嵌節點，不是資源）。內部 ID 的列表，格式和其他關係相同（UUIDv7、不重複、有寫就
+ * `derivedFrom`（P1-09；21 §3、D63）：語意節點的來源。Story、Feature、Contract、Scenario 這四種資源和 Lifecycle 都可以帶（21 §3「資源 → 主題、
+ * 草圖、View」，存在來源資源上；11 §7.3〔推得：D250〕；Rule、Clause 是內嵌節點，不是資源）。Lifecycle 的格式在 `lifecycle.ts`。內部 ID 的列表，格式和其他關係相同（UUIDv7、不重複、有寫就
  * 至少一個），選填。目標種類目前只有主題（`topic`）：草圖和 View 在之後的階段，加上時在 {@link DERIVED_FROM_TARGET_KINDS} 補上。
  * 目標存在但不是主題時寫入拒絕（11 §2、D250）；不存在、已軟刪除只產生診斷（D110）。Impact 不沿 `derivedFrom` 擴散（D147，
  * `src/product/workspace-impact.ts`）。
  */
 export const DERIVED_FROM_FIELD = 'derivedFrom'
 export const DERIVED_FROM_TARGET_KINDS: readonly string[] = Object.freeze(['topic'])
+
+/** `derivedFrom` 欄位的格式（選填；Lifecycle 的外殼也用，11 §7.3〔推得：D250〕）。 */
+export function validateDerivedFromField(data: Record<string, unknown>): readonly Diagnostic[] {
+	const issues = new Issues()
+	targets(issues, data, '', DERIVED_FROM_FIELD, false)
+	return issues.list
+}
+
+/** 一份內容裡 `derivedFrom` 的目標（照寫入的順序；不是字串的項目略過）。 */
+export function derivedFromRefs(data: Readonly<Record<string, unknown>>): readonly string[] {
+	const list = data[DERIVED_FROM_FIELD]
+	return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
+}
 
 /**
  * 每個關係欄位允許的目標種類（11 §2、21 §3，沿用 spec-tool）：`motivates` Story → Feature；`demonstrates` Scenario → Rule、

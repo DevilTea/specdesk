@@ -5,6 +5,9 @@ import { validateLifecycleData } from './lifecycle'
 import { lifecycleModelRefusals, type LifecycleLimits } from './lifecycle-check'
 import {
 	checkRelationKinds,
+	DERIVED_FROM_FIELD,
+	DERIVED_FROM_TARGET_KINDS,
+	derivedFromRefs,
 	EMBEDDED_FIELDS,
 	embeddedNodes,
 	LIFECYCLE_RESOURCE_KIND,
@@ -183,14 +186,28 @@ export const LIFECYCLE_DIRECTORY = 'semantic/lifecycles'
  * Lifecycle 的內容檢查（11 §2、§7.2、§7.4）：先檢查內容本身（`lifecycle.ts`：外殼、`model` 裡多出來的欄位、名稱、外殼引用的名稱），
  * 通過之後跑帶預算的 `define()`，error 拒絕寫入；超過預算不拒絕（11 §7.2）。不讀其他資源：引用 Lifecycle 的錨點、決策表條件
  * 照 D110 在讀取和 validate 時處理。`limits` 只給測試換上限。
+ *
+ * 例外是外殼的 `derivedFrom`（P1-09，11 §7.3〔推得：D250〕）：和語意節點的關係一樣，這次新加的目標存在但不是主題時拒絕（11 §2、
+ * D250），原本就有的目標不再檢查；目標不存在、已軟刪除照 D110 只產生診斷。
  */
 export function lifecycleValidator(limits?: LifecycleLimits): ResourceValidator {
-	return ({ id, data }) => {
+	return async ({ id, data, previous, workspace }) => {
 		const resource = { kind: LIFECYCLE_RESOURCE_KIND, id } as const
 		const local = validateLifecycleData(data)
 		if (local.length > 0) throw new SemanticValidationError(`The lifecycle is not valid: ${summary(local)}.`, local, resource)
 		const refusals = lifecycleModelRefusals(data.model, limits)
 		if (refusals.length > 0) throw new SemanticValidationError(`The lifecycle model is not a valid merifold Config: ${summary(refusals)}.`, refusals, resource)
+		const kept = new Set(previous ? derivedFromRefs(previous) : [])
+		const added = derivedFromRefs(data).map((target, index) => ({ target, index })).filter(item => !kept.has(item.target))
+		if (added.length === 0) return
+		const others = new WorkspaceIndex(workspace, id)
+		const kinds: Diagnostic[] = []
+		for (const { target, index } of added) {
+			const targetKind = await others.kindOf(target)
+			if (targetKind !== undefined && !DERIVED_FROM_TARGET_KINDS.includes(targetKind))
+				kinds.push({ code: 'semantic.relation_target_kind', path: `/${DERIVED_FROM_FIELD}/${index}`, message: `derivedFrom from a lifecycle cannot target a ${targetKind} (${target}); it targets ${DERIVED_FROM_TARGET_KINDS.join(', ')} (11 §2, 21 §3).` })
+		}
+		if (kinds.length > 0) throw new SemanticValidationError(`The lifecycle has a relation to a target of the wrong kind: ${summary(kinds)}.`, kinds, resource)
 	}
 }
 

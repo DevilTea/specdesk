@@ -9,11 +9,13 @@ import { categoryOfResource } from '../src/platform/change-sets/categories'
 import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { validateDerivedIndex } from '../src/platform/derived-index/validate'
+import { computeImpact } from '../src/platform/impact/impact'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
 import { createSemanticNode, readSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
 import { SemanticValidationError, validateSemanticData } from '../src/platform/semantic/schema'
 import { MAX_TOPIC_FILE_BYTES, TOPIC_DIRECTORY, TOPIC_RESOURCE_KIND, TopicValidationError, validateTopicData } from '../src/platform/topics/topic'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { makeStorageProject } from './support/storage-project'
 
@@ -200,5 +202,42 @@ describe('derivedFrom from semantic nodes to topics (10 §4, 21 §3, D63, D110)'
 		// Rule 沒有 derivedFrom（只有資源有）。
 		const rule = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'rule', owner: featureId, alias: 'tmp:r', data: { statement: 's' } }, { op: 'relate', id: 'tmp:r', relation: 'derivedFrom', add: [topic] }], expectedRevisions: { [featureId]: await revisionOf('feature', featureId) } }))
 		expect((rule as SemanticBatchError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.invalid_relation' })])
+	})
+})
+
+describe('derivedFrom on a Lifecycle (11 §7.3〔推得：D250〕, 21 §3)', () => {
+	const door = (extra: Record<string, unknown> = {}) => ({
+		subject: { title: '門', summary: '開、關' },
+		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
+		...extra,
+	})
+
+	it('lets a Lifecycle name its topics in derivedFrom, checks the kind on write and D110 on validate, and never makes it affected (D147)', async () => {
+		const { engine } = await setup()
+		const topic = await topics(engine).create({ title: '門禁', status: 'active' })
+		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door({ derivedFrom: [topic.id] }) }] })
+		const lifecycleId = created.aliases['tmp:door']!
+		expect((await engine.collection('lifecycle').read(lifecycleId))!.data.derivedFrom).toEqual([topic.id])
+		expect(await validate(engine)).toEqual([])
+		// 改主題（被 derivedFrom 指向）不讓 Lifecycle 受影響。
+		const index = await indexOf(engine)
+		expect(index.references.filter(reference => reference.source.id === lifecycleId)).toEqual([expect.objectContaining({ relation: 'derivedFrom', category: 'relation', target: topic.id, path: '/derivedFrom/0' })])
+		expect(computeImpact(index, [topic.id], PRODUCT_IMPACT_POLICY)).toEqual([])
+
+		// 格式錯誤和種類不對在寫入時拒絕；代號沒有定義時說明要先用 create_topic。
+		const other = await createSemanticNode(engine, 'feature', feature())
+		for (const [value, code, path] of [[[], 'semantic.required', '/derivedFrom'], [['x'], 'semantic.invalid_id', '/derivedFrom/0'], [[other.id], 'semantic.relation_target_kind', '/derivedFrom/0']] as const) {
+			const error = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', data: door({ derivedFrom: value }) }] }))
+			expect(error, code).toBeInstanceOf(SemanticBatchError)
+			expect((error as SemanticBatchError).diagnostics, code).toEqual([expect.objectContaining({ code, path: `/operations/0/data${path}` })])
+		}
+		const alias = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', data: door({ derivedFrom: ['tmp:idea'] }) }] }))
+		expect((alias as SemanticBatchError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.alias_undefined', message: expect.stringContaining('create_topic') })])
+
+		// 目標不存在擋 merge，已軟刪除只警告（D110）。
+		const missing = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:m', data: door({ derivedFrom: [newId()] }) }] })
+		expect(pick(await validate(engine))).toEqual([['error', 'validation.target_missing', `semantic/lifecycles/${missing.aliases['tmp:m']}.json`, '/derivedFrom/0']])
+		await topics(engine).delete({ id: topic.id, expectedRevision: topic.revision })
+		expect(pick(await validate(engine))).toContainEqual(['warning', 'validation.target_deleted', `semantic/lifecycles/${lifecycleId}.json`, '/derivedFrom/0'])
 	})
 })

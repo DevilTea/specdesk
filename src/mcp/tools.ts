@@ -468,7 +468,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		description: [
 			'Applies a list of operations to the semantic spec in a change set as one transaction (semantic.write): all of them or none. Operations run in order, each on the result of the ones before it.',
 				'A Scenario may name the example data its steps use in fixtures: [ids of example datasets] (create_fixture); a missing one blocks the merge, a deleted one only warns.',
-			'A Story, Feature, Contract or Scenario may name the topics it comes from in derivedFrom: [topic ids] (create_topic; D63); derivedFrom never makes anything affected in get_impact (D147).',
+			'A Story, Feature, Contract, Scenario or Lifecycle (not a Rule or Clause) may name the topics it comes from in derivedFrom: [topic ids] (create_topic; D63); derivedFrom never makes anything affected in get_impact (D147).',
 			'op: create { kind: story|feature|contract|scenario|lifecycle, data, alias? } or { kind: rule|clause, owner, data, alias? } (appended to the Feature or Contract); update { id, data } (a resource: its whole content, keeping existing Rules and Clauses by id; a Rule or Clause: its content); delete / restore { id } (soft; a deleted Rule or Clause stays in its file and comes back with the same ID); move { id, to, constrains?, dropConstrains? } (a Rule or Clause into another Feature or Contract, keeping its ID; moving into a Contract makes a Rule a Clause and back, constrains is the new Clause\'s own scope, dropConstrains: true confirms a Clause loses its own constrains); relate { id, relation: motivates|demonstrates|constrains|derivedFrom, add?, remove? } (removing the last derivedFrom target removes the field).',
 			'IDs are assigned by the tool: give a create an alias such as "tmp:f1" (also on Rules and Clauses inside a new Feature or Contract) and use it anywhere this batch writes an ID; the response maps aliases to IDs. A duplicate or undefined alias refuses the whole batch.',
 			'expectedRevisions: the revision you read (get_semantic_outline, get_semantic_node) of every existing resource the batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). A conflicted resource needs the revision of the target version (D230).',
@@ -569,7 +569,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_topic',
 		title: 'Read one topic',
-		description: 'Returns one topic with its whole content and revision (a deleted one too, with deleted: true), and derivedBy: the Stories, Features, Contracts and Scenarios that name it in derivedFrom. Open questions about a topic are Review threads anchored on it (D65), not part of the topic.',
+		description: 'Returns one topic with its whole content and revision (a deleted one too, with deleted: true), and derivedBy: the Stories, Features, Contracts, Scenarios and Lifecycles that name it in derivedFrom. Open questions about a topic are Review threads anchored on it (D65), not part of the topic.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
