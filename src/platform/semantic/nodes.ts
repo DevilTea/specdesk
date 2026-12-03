@@ -219,7 +219,7 @@ function prepareWith(generateId: () => string, kind: SemanticResourceKind, input
 		holder[key] = order.map(index => value[index]!)
 		orders.set(path, order)
 	}
-	for (const relation of ['motivates', 'demonstrates', 'constrains']) {
+	for (const relation of ['motivates', 'demonstrates', 'constrains', 'derivedFrom']) {
 		if (Array.isArray(data[relation])) sortAt(`/${relation}`, data, relation)
 	}
 	if (field && Array.isArray(data[field])) {

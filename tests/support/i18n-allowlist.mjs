@@ -49,6 +49,8 @@ export const ALLOWED_WORDS = [
 	'Partition',
 	// 同一份 RFC 照用英文的 Lifecycle 用語：合成模型裡的 member（11 §7.2、§8），P1-20 的決策表訊息。
 	'member',
+	// 同一份 RFC 照用英文的「user story 草稿」（10 §2、§4），P1-09 的主題訊息。
+	'user', 'story',
 	// The canonical Handoff readiness claim, a literal value (PRODUCT.md terminology).
 	'implementation-ready',
 	// Units.

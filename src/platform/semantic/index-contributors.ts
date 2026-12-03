@@ -11,7 +11,7 @@ import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathRe
 import { validateLifecycleData } from './lifecycle'
 import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import type { SemanticSource } from './nodes'
-import { EMBEDDED_FIELDS, LIFECYCLE_RESOURCE_KIND, relationFields, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, EMBEDDED_FIELDS, LIFECYCLE_RESOURCE_KIND, relationFields, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 
 /** Scenario 的 `fixtures` 允許的目標種類：範例資料（P1-08）。 */
 const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_RESOURCE_KIND])
@@ -185,7 +185,9 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	directory: LIFECYCLE_DIRECTORY,
 	extract: (resource: IndexedResource): ContributedResource => {
 		const local = validateLifecycleData(resource.data)
-		return { diagnostics: local.length > 0 ? local : lifecycleModelRefusals(resource.data.model), nodes: [], references: [] }
+		// 外殼的 `derivedFrom` → 主題（P1-09，11 §7.3〔推得：D250〕）：關係，目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷；Impact 不沿它擴散（D147）。
+		const references = derivedFromRefs(resource.data).flatMap((target, index) => isUuidV7(target) ? [{ source: resource.id, path: `/${DERIVED_FROM_FIELD}/${index}`, relation: DERIVED_FROM_FIELD, category: 'relation' as const, target, allowed: DERIVED_FROM_TARGET_KINDS }] : [])
+		return { diagnostics: local.length > 0 ? local : lifecycleModelRefusals(resource.data.model), nodes: [], references }
 	},
 	// 條件事件沒有 condition Rule（P1-18，11 §7.3、§7.4，D232、D241）：要看錨定它的 Rule、Clause。
 	checksReferrers: true,

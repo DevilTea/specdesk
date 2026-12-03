@@ -16,6 +16,7 @@ import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS, WorkspaceSettingsError } from '..
 import { auditQueryErrorBody } from './audit-http'
 import { ASSET_ERROR_HTTP_STATUS, AssetError } from './projects/assets'
 import { FIXTURE_ERROR_HTTP_STATUS, FixtureError } from './projects/fixtures'
+import { TOPIC_ERROR_HTTP_STATUS, TopicError } from './projects/topics'
 
 /**
  * 專案服務的錯誤轉成回應的 body（HTTP 的 `/api/projects/:slug/*` 和 P0-17 的 MCP 工具共用）：同一個錯誤在兩個介面得到同一個
@@ -115,6 +116,11 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 	if (error instanceof FixtureError) {
 		// 範例資料（P1-08）：內容不合法時帶每一項的診斷（位置相對於範例資料的內容）。
 		const status = FIXTURE_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics } }
+	}
+	if (error instanceof TopicError) {
+		// 主題（P1-09）：內容不合法時帶每一項的診斷（位置相對於主題的內容）。
+		const status = TOPIC_ERROR_HTTP_STATUS[error.code]
 		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics } }
 	}
 	if (error instanceof TokenError) {
