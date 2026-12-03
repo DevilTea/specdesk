@@ -546,7 +546,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect((await h.service.get(h.projectId, opened.id, pm)).writeSequence).toBe(sequence)
 
 		const renamed = await h.semantic.rename(h.projectId, opened.id, { lifecycleId, renames: [{ kind: 'state', from: 'checking', to: 'verifying' }, { kind: 'event', from: 'granted', to: 'accepted' }], expectedRevisions: { [lifecycleId]: revision } }, pm)
-		expect(renamed).toMatchObject({ written: true, changeSet: { writeSequence: sequence + 1 }, skipped: [], validation: [] })
+		expect(renamed).toMatchObject({ written: true, changeSet: { writeSequence: sequence + 1 }, referrerFiles: 2, skipped: [], validation: [] })
 		expect(renamed.resources.map(item => item.kind).sort()).toEqual(['feature', 'lifecycle', 'scenario'])
 		expect(await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).toMatchObject({ node: { data: { model: { states: { verifying: { on: { accepted: 'opened', denied: 'closed' } } } }, events: { accepted: { condition: true } } } } })
 		const rule = await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:r']!, pm)

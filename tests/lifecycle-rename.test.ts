@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { readFile, rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { analyzeTestPlanImpact, assertValidDefinition, compareBehavior, define, generateTestPlan, renameConfig, type Config } from '@deviltea/merifold'
@@ -158,6 +158,7 @@ describe('renaming a state of slice A (結束條件 3, the spike\'s C2)', () => 
 		expect(result.resources.map(item => [item.kind, item.id, item.action]).sort()).toEqual([['contract', g.contract, 'update'], ['feature', g.feature, 'update'], ['lifecycle', g.lifecycle, 'update']].sort())
 		expect(result.references).toEqual(expect.arrayContaining([{ kind: 'rule', id: g.unknownRule, owner: { kind: 'feature', id: g.feature } }, { kind: 'clause', id: g.clause, owner: { kind: 'contract', id: g.contract } }]))
 		expect(result.references).toHaveLength(2)
+		expect(result.referrerFiles).toBe(2)
 		expect(result.skipped).toEqual([])
 		expect(result.changes).toContainEqual({ path: '/model/defs/mergeAttempt/states/outcomePending', before: 'unknown', after: 'outcomePending' })
 		expect(result.changes).toContainEqual({ path: '/model/observables/outcomeUnknown/of/0/is', before: 'unknown', after: 'outcomePending' })
@@ -347,6 +348,7 @@ describe('swaps and nested member paths (11 §7.6, D256)', () => {
 			{ kind: 'member', path: ['defs', 'mid'], from: 'inner', to: 'latch' },
 		])
 		expect(result.references).toEqual([{ kind: 'rule', id: written.aliases['tmp:r']!, owner: { kind: 'feature', id: featureId } }])
+		expect(result.referrerFiles).toBe(1)
 		const lifecycle = await stored(engine, 'lifecycle', lifecycleId)
 		expect(Object.keys(lifecycle.states)).toEqual(['outer.latch=closed', 'side=closed', 'side=open'])
 		expect(lifecycle.fold).toEqual({ member: 'outer.latch', merge: { open: 'closed' } })
@@ -359,6 +361,7 @@ describe('swaps and nested member paths (11 §7.6, D256)', () => {
 		// member 內部的事件改名只改模型：公開事件 knock、tap 的名稱不變，沒有引用方要改。
 		const internal = await rename(engine, lifecycleId, [{ kind: 'event', path: ['defs', 'gate'], from: 'knock', to: 'rap' }])
 		expect(internal.references).toEqual([])
+		expect(internal.referrerFiles).toBe(0)
 		expect(internal.resources.map(item => item.kind)).toEqual(['lifecycle'])
 		const renamed = await stored(engine, 'lifecycle', lifecycleId)
 		expect(renamed.model.events).toEqual({ knock: [{ member: 'outer', event: 'knock' }], tap: [{ member: 'side', event: 'rap' }] })
@@ -413,6 +416,46 @@ describe('swaps and nested member paths (11 §7.6, D256)', () => {
 		expect(resolveMemberDeclarations(model, 'a')).toEqual({ containers: ['[]'] })
 		expect(resolveMemberDeclarations(model, 'a.nope')).toBeUndefined()
 		expect(resolveMemberDeclarations(model, 'c.x')).toBeUndefined()
+	})
+
+	it('resolves a referenced composition\'s members where it is declared, not where it is used (lexical, not dynamic scope)', () => {
+		// `group` 有自己的 `leaf`，而且用了最上層的 `outerOnly`；`outerOnly` 的 `y: 'leaf'` 照宣告的位置解析成最上層的 `leaf`，
+		// 不是使用它的 `group` 裡的 `leaf`。
+		const model = {
+			kind: 'composition',
+			defs: {
+				leaf: { kind: 'fsm' },
+				outerOnly: { kind: 'composition', members: { y: 'leaf' } },
+				group: { kind: 'composition', defs: { leaf: { kind: 'fsm' } }, members: { o: 'outerOnly', own: 'leaf' } },
+			},
+			members: { g: 'group' },
+		}
+		expect(resolveMemberDeclarations(model, 'g.o.y')).toEqual({ containers: ['[]', '["defs","group"]', '["defs","outerOnly"]'], target: '["defs","leaf"]' })
+		expect(resolveMemberDeclarations(model, 'g.own')).toEqual({ containers: ['[]', '["defs","group"]'], target: '["defs","group","defs","leaf"]' })
+	})
+
+	it('renames a state for a member path through a composition declared outside the one that uses it, as merifold resolves it', async () => {
+		const { engine } = await setup()
+		const leaf = (initial: string) => ({ kind: 'fsm', id: 'leaf', initial, states: { [initial]: { on: { go: initial } } } })
+		const model = {
+			kind: 'composition',
+			id: 'root',
+			defs: {
+				leaf: leaf('idle'),
+				outerOnly: { kind: 'composition', id: 'outerOnly', members: { y: 'leaf' }, events: { go: [{ member: 'y', event: 'go' }] } },
+				group: { kind: 'composition', id: 'group', defs: { leaf: leaf('busy') }, members: { o: 'outerOnly', own: 'leaf' }, events: { go: [{ member: 'o', event: 'go' }, { member: 'own', event: 'go' }] } },
+			},
+			members: { g: 'group' },
+			events: { go: [{ member: 'g', event: 'go' }] },
+		}
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: { subject: { title: '範圍', summary: 'lexical' }, model, states: { 'g.o.y=idle': { narrative: '外層的 leaf' }, 'g.own=busy': { narrative: '內層的 leaf' } } } },
+		] })
+		const lifecycleId = written.aliases['tmp:l']!
+		await rename(engine, lifecycleId, [{ kind: 'state', path: ['defs', 'leaf'], from: 'idle', to: 'resting' }])
+		const lifecycle = await stored(engine, 'lifecycle', lifecycleId)
+		expect(Object.keys(lifecycle.states).sort()).toEqual(['g.o.y=resting', 'g.own=busy'])
+		expect(lifecycle.model.defs.group.defs.leaf).toEqual(leaf('busy'))
 	})
 })
 
@@ -481,6 +524,33 @@ describe('refusals: all of it or nothing (11 §7.6)', () => {
 		expect((await stored(engine, 'feature', g.feature)).rules[0].anchors[2]).toEqual({ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' })
 	})
 
+	it('refuses the whole rename when a rewritten Rule would break a write-time rule: a duplicate anchor or an ambiguous guard (11 §7.3, D274)', async () => {
+		const { engine, root } = await setup()
+		const g = await doorGraph(engine)
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:other', data: { ...door(), model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'checking' } }, checking: { on: { accepted: 'opened', rejected: 'closed' } }, opened: { on: { close: 'closed' } } } }, events: { accepted: { condition: true }, rejected: { condition: true } } } },
+			{ op: 'create', kind: 'feature', data: { title: '邊界', summary: '改名會撞到的規則', rules: [
+				// `shut` 還解析不到（D110）；把 closed 改成 shut 之後兩筆錨點相同。
+				{ statement: '關著的門', anchors: [{ lifecycleId: g.lifecycle, state: 'closed', kind: 'invariant' }, { lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' }] },
+				// guard 的 accepted 指另一份 Lifecycle；把這份的 granted 改成 accepted 之後，同名的條件事件在兩份 Lifecycle 上。
+				{
+					statement: '兩扇門',
+					anchors: [{ lifecycleId: g.lifecycle, event: 'granted', kind: 'condition' }, { lifecycleId: 'tmp:other', event: 'accepted', kind: 'condition' }],
+					decisionTable: { conditions: [{ name: 'card', domain: ['valid', 'invalid'] }], outputs: [{ name: 'ok', domain: ['yes', 'no'] }], hitPolicy: 'first', rules: [{ id: 'pass', when: { card: 'valid' }, then: { ok: 'yes' } }, { id: 'rest', then: { ok: 'no' } }], guards: [{ event: 'accepted', output: 'ok', values: ['yes'] }] },
+				},
+			] } },
+		] })
+		expect(written.aliases['tmp:other']).toBeDefined()
+		const before = await bytes(root)
+		const duplicate = await refusal(rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }]))
+		expect(duplicate.code).toBe('semantic.invalid_node')
+		expect(duplicate.diagnostics.map(item => item.code)).toContain('semantic.duplicate_anchor')
+		const ambiguous = await refusal(rename(engine, g.lifecycle, [{ kind: 'event', from: 'granted', to: 'accepted' }]))
+		expect(ambiguous.code).toBe('semantic.invalid_node')
+		expect(ambiguous.diagnostics.map(item => item.code)).toContain('semantic.decision_table_guard_ambiguous')
+		expect(await bytes(root)).toEqual(before)
+	})
+
 	it('stops before writing when merifold does not report the declaration it renamed, rather than guessing the references', async () => {
 		const { engine, root } = await setup()
 		const g = await doorGraph(engine)
@@ -517,6 +587,32 @@ describe('soft-deleted referrers (D58, D252, D257)', () => {
 		const diagnostics = await validate(engine)
 		expect(diagnostics.filter(item => item.level === 'error')).toEqual([])
 		expect(diagnostics.filter(item => item.level === 'warning').map(item => item.code).sort()).toEqual(['anchor.state_missing', 'event_path.event_missing'])
+	})
+
+	it('leaves the Clauses of a soft-deleted Contract as they were, live or not, and lists them in skipped', async () => {
+		const { engine } = await setup()
+		const g = await doorGraph(engine)
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'contract', alias: 'tmp:c', data: { title: '門的 API', summary: '回應', constrains: [g.feature], clauses: [{ statement: '關著時回應 423', alias: 'tmp:k', anchors: [{ lifecycleId: g.lifecycle, state: 'closed', kind: 'invariant' }] }] } },
+		] })
+		const contractId = written.aliases['tmp:c']!
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: contractId }], expectedRevisions: { [contractId]: await revision(engine, 'contract', contractId) } })
+		const before = await stored(engine, 'contract', contractId)
+		const result = await rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }])
+		expect(result.skipped).toEqual([{ kind: 'clause', id: written.aliases['tmp:k']!, owner: { kind: 'contract', id: contractId }, reason: 'deleted' }])
+		expect(result.resources.map(item => item.id)).not.toContain(contractId)
+		expect(await stored(engine, 'contract', contractId)).toEqual(before)
+	})
+
+	it('lists referrer files it cannot read in skipped, since they may still hold old names', async () => {
+		const { engine, root } = await setup()
+		const g = await doorGraph(engine)
+		const broken = '019a0000-0000-7000-8000-0000000000bb'
+		await writeFile(join(root, 'semantic', 'features', `${broken}.json`), '{ not json')
+		const result = await rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }])
+		expect(result.skipped).toEqual([{ kind: 'feature', id: broken, reason: 'unreadable' }])
+		expect(result.referrerFiles).toBe(1)
+		expect((await stored(engine, 'feature', g.feature)).rules[0].anchors[2]).toEqual({ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' })
 	})
 })
 

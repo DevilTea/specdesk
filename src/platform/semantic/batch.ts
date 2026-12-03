@@ -228,7 +228,7 @@ export function maxExpectedRevisions(count: number): number {
  *   衝突中的資源照 D230 一律要帶目標版本的 revision，沒帶或帶舊的都整批拒絕。呼叫端也可以帶其他資源的 revision 當前提。
  * - **已軟刪除的引用方不改**〔推得：D58、D252、D257〕：已軟刪除的 Rule、Clause（包括所在的 Feature、Contract 已軟刪除）和 Scenario
  *   保留刪除當時的內容，要先復原才能修改；21 §4（D257）已經規定已刪除的來源持有不存在的 Lifecycle 名稱只警告，復原之後照一般的
- *   規則檢查（名稱不存在就擋 merge，作者在同一個變更集裡修正）。回應的 `skipped` 列出這些節點。
+ *   規則檢查（名稱不存在就擋 merge，作者在同一個變更集裡修正）。回應的 `skipped` 列出這些節點，也列出讀不懂的檔案。
  * - **其他變更集**不在這次交易的範圍：它們之後 merge 或同步時，引用舊名稱的地方照 D110 是「目標不存在」，擋 merge（11 §7.3
  *   「名稱被刪掉時」同樣的處理）。
  * - 已軟刪除的 Lifecycle 不能改名（`semantic.resource_deleted`，先復原）。
@@ -248,13 +248,22 @@ export type LifecycleRenameResult = Readonly<{
 	changes: LifecycleRenameOutcomeChanges
 	/** 這次改寫到的 Rule、Clause、Scenario。 */
 	references: readonly LifecycleRenameReference[]
-	/** 引用了被改的名稱、但已軟刪除而沒有改寫的節點（D257：只警告，復原之後要修正）。 */
-	skipped: readonly (LifecycleRenameReference & Readonly<{ reason: 'deleted' }>)[]
+	/**
+	 * 沒有改寫的引用方：`deleted` 是引用了被改的名稱、但已軟刪除的節點（D257：只警告，復原之後要修正）；`unreadable` 是讀不懂的
+	 * Feature、Contract、Scenario 檔案（不知道有沒有引用，裡面可能留著舊名稱）。
+	 */
+	skipped: readonly LifecycleRenameSkipped[]
+	/** 這次改寫到的引用方檔案數（Feature、Contract、Scenario，不含 Lifecycle 本身）。 */
+	referrerFiles: number
 	/** 實際寫入的資源和寫入後的 revision。 */
 	resources: SemanticBatchResult['resources']
 	/** 改名之後的 Lifecycle 的建議性檢查結果（和批次寫入相同，D241）。 */
 	diagnostics: readonly SemanticBatchDiagnostic[]
 }>
+
+export type LifecycleRenameSkipped =
+	| (LifecycleRenameReference & Readonly<{ reason: 'deleted' }>)
+	| Readonly<{ kind: 'feature' | 'contract' | 'scenario'; id: string; reason: 'unreadable' }>
 
 type LifecycleRenameOutcomeChanges = Extract<ReturnType<typeof renameLifecycle>, { ok: true }>['changes']
 
@@ -552,7 +561,7 @@ class Batch {
 	}
 
 	/** 改名（P1-23，{@link applyLifecycleRename}）：改 Lifecycle，再改寫每個引用方；寫入在 `plan`、`write`。 */
-	async rename(input: LifecycleRenameInput): Promise<Pick<LifecycleRenameResult, 'changes' | 'references' | 'skipped'>> {
+	async rename(input: LifecycleRenameInput): Promise<Pick<LifecycleRenameResult, 'changes' | 'references' | 'skipped' | 'referrerFiles'>> {
 		const target = await this.resolve(input.lifecycleId, '/target/id')
 		if (target.type !== 'resource' || target.working.kind !== LIFECYCLE_RESOURCE_KIND)
 			throw invalid('Only Lifecycle names are renamed here.', [{ code: 'semantic.invalid_target', path: '/target/id', message: `${input.lifecycleId} is ${target.type === 'resource' ? `a ${target.working.kind}` : `a ${target.kind}`}; the contract names renamed here are a Lifecycle's members, states and events (20 §3).` }])
@@ -563,9 +572,12 @@ class Batch {
 		if (!outcome.ok) throw invalid('merifold renameConfig refused the renames; nothing was written (11 §7.6).', outcome.diagnostics)
 		this.commit(lifecycle, 0, this.prepare(0, LIFECYCLE_RESOURCE_KIND, outcome.data, lifecycle, {}, () => RENAME_OPERATION).data, undefined)
 		const references: LifecycleRenameReference[] = []
-		const skipped: (LifecycleRenameReference & Readonly<{ reason: 'deleted' }>)[] = []
-		if (!outcome.map.changed) return { changes: outcome.changes, references, skipped }
-		for (const working of await this.referrers(lifecycle.id)) {
+		const skipped: LifecycleRenameSkipped[] = []
+		if (!outcome.map.changed) return { changes: outcome.changes, references, skipped, referrerFiles: 0 }
+		const { found, unreadable } = await this.referrers(lifecycle.id)
+		// 讀不懂的檔案不知道有沒有引用這份 Lifecycle，照樣列出：裡面可能留著舊名稱（validate 另外回報檔案本身的問題）。
+		for (const file of unreadable) skipped.push({ ...file, reason: 'unreadable' })
+		for (const working of found) {
 			if (working.kind === 'scenario') {
 				const next = renameScenarioReferences(working.data, lifecycle.id, outcome.map)
 				if (!next) continue
@@ -596,15 +608,16 @@ class Batch {
 			this.editEmbedded(0, working, nodes.filter(node => node.deleted !== true), undefined, {})
 			this.implicit.add(working.id)
 		}
-		return { changes: outcome.changes, references, skipped }
+		return { changes: outcome.changes, references, skipped, referrerFiles: this.implicit.size }
 	}
 
 	/**
 	 * 可能引用這份 Lifecycle 的 Feature、Contract、Scenario（包括已軟刪除的）：內容裡出現這個 ID 的都算，實際有沒有引用由
 	 * `lifecycle-rename.ts` 的改寫判斷。讀不懂的檔案略過（和 {@link diskResources} 一樣）；它們的引用照 D110 由 validate 回報。
 	 */
-	private async referrers(lifecycleId: string): Promise<readonly Working[]> {
+	private async referrers(lifecycleId: string): Promise<Readonly<{ found: readonly Working[]; unreadable: readonly Readonly<{ kind: 'feature' | 'contract' | 'scenario'; id: string }>[] }>> {
 		const found: Working[] = []
+		const unreadable: { kind: 'feature' | 'contract' | 'scenario'; id: string }[] = []
 		await this.engine.withReadLock(async () => {
 			for (const kind of ['feature', 'contract', 'scenario'] as const) {
 				const collection = this.engine.collection(kind)
@@ -618,6 +631,7 @@ class Batch {
 					try { stored = await collection.readUnlocked(id) }
 					catch (error) {
 						if (!(error instanceof PersistenceError)) throw error
+						unreadable.push({ kind, id })
 						continue
 					}
 					if (!stored || !canonicalJsonStringify(stored.data).includes(lifecycleId)) continue
@@ -627,7 +641,7 @@ class Batch {
 				}
 			}
 		})
-		return found
+		return { found, unreadable }
 	}
 
 	private async createEmbedded(index: number, operation: Extract<SemanticOperation, { op: 'create' }>, aliasId: string | undefined): Promise<SemanticOperationResult> {
