@@ -457,7 +457,8 @@
       "id_assigned_by_caller": "新的內嵌節點的 ID 由 specdesk 配發，請不要指定。",
       "duplicate_relation": "同一個關係重複指向同一個目標。",
       "relation_target_kind": "關係指向了不允許的節點種類。",
-      "step_order": "情境的步驟順序要先是前提（可以省略），再是至少一個動作，最後是至少一個結果。"
+      "step_order": "情境的步驟順序要先是前提（可以省略），再是至少一個動作，最後是至少一個結果。",
+      "embedded_node_omitted": "列表裡少了一個內嵌節點；要刪除請明確標記刪除，不能直接省略。"
     }
   },
   "diagnosticFallback": {

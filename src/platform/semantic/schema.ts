@@ -18,6 +18,8 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Clause、Feature、Contract，至少一個） | 11 §2、D66、spec-tool |
  *
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）。語意節點沒有狀態欄位（11 §4、D153）。
+ * - 刪除 Rule、Clause 是軟刪除（D252，11 §2「內嵌節點的 ID 和刪除」）：節點帶 `deleted: true` 留在檔案裡，保留 ID 和內容，
+ *   可以用同一個 ID 復原；它仍然存在，所以指向它的關係照 D110 的「已軟刪除」處理（不擋寫入，種類照樣檢查）。
  * - 文字欄位必填、去掉空白後不能是空的（spec-tool）。Scenario 的 title 和步驟文字只能有一行（11 §2「每一步一行」；spec-tool
  *   的 `Scenario:` 行）。
  * - 步驟關鍵字只有 `given`、`when`、`then`（D66）：spec-tool 的 And、But 讀進來時就換成前一步的種類，儲存的也只有這三種；
@@ -48,9 +50,9 @@ export type StepKeyword = typeof STEP_KEYWORDS[number]
 export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string }>
-export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; notes?: string }>
+export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; notes?: string; deleted?: true }>
 export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string }>
-export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; notes?: string }>
+export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; notes?: string; deleted?: true }>
 export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string }>
 export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; notes?: string }>
 
@@ -114,7 +116,7 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			text(issues, data, '', 'title')
 			text(issues, data, '', 'summary')
 			embedded(issues, data, id, 'rules', (item, path) => {
-				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'notes'])
+				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'notes', 'deleted'])
 				text(issues, item, path, 'statement')
 				if (Object.hasOwn(item, 'uiNotNeeded') && item.uiNotNeeded !== true)
 					issues.add('semantic.invalid_value', jsonPointer(path, 'uiNotNeeded'), 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
@@ -127,7 +129,7 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			text(issues, data, '', 'summary')
 			targets(issues, data, '', 'constrains', true)
 			embedded(issues, data, id, 'clauses', (item, path) => {
-				fields(issues, item, path, ['id', 'statement', 'constrains', 'notes'])
+				fields(issues, item, path, ['id', 'statement', 'constrains', 'notes', 'deleted'])
 				text(issues, item, path, 'statement')
 				targets(issues, item, path, 'constrains', false)
 				notes(issues, item, path)
@@ -166,12 +168,15 @@ export function relationFields(kind: SemanticResourceKind, data: JsonObject): re
 }
 
 /** 一份節點內容裡內嵌節點的 ID 和種類（Feature 的 Rule、Contract 的 Clause）。 */
-export function embeddedNodes(kind: SemanticResourceKind, data: JsonObject): readonly Readonly<{ id: string; kind: EmbeddedNodeKind }>[] {
-	const field = kind === 'feature' ? 'rules' : kind === 'contract' ? 'clauses' : undefined
+export function embeddedNodes(kind: SemanticResourceKind, data: JsonObject): readonly Readonly<{ id: string; kind: EmbeddedNodeKind; deleted: boolean }>[] {
+	const field = EMBEDDED_FIELDS[kind]
 	if (!field || !Array.isArray(data[field])) return []
 	const nodeKind: EmbeddedNodeKind = kind === 'feature' ? 'rule' : 'clause'
-	return (data[field] as unknown[]).flatMap(item => isRecord(item) && typeof item.id === 'string' ? [{ id: item.id, kind: nodeKind }] : [])
+	return (data[field] as unknown[]).flatMap(item => isRecord(item) && typeof item.id === 'string' ? [{ id: item.id, kind: nodeKind, deleted: item.deleted === true }] : [])
 }
+
+/** 內嵌節點所在的欄位：Feature 的 `rules`、Contract 的 `clauses`。 */
+export const EMBEDDED_FIELDS: Readonly<Partial<Record<SemanticResourceKind, 'rules' | 'clauses'>>> = Object.freeze({ feature: 'rules', contract: 'clauses' })
 
 /** 找出一個 ID 是哪一種節點或資源；不存在時是 `undefined`（D110：不擋寫入）。 */
 export type NodeKindResolver = (id: string) => Promise<string | undefined>
@@ -272,6 +277,8 @@ function embedded(issues: Issues, value: Record<string, unknown>, ownerId: strin
 		if (!isUuidV7(item.id)) issues.add('semantic.invalid_id', jsonPointer(path, 'id'), 'An embedded node has a lowercase UUIDv7 internal ID (D57).')
 		else if (seen.has(item.id)) issues.add('semantic.duplicate_node_id', jsonPointer(path, 'id'), `${item.id} is used more than once in this node.`)
 		else seen.add(item.id)
+		if (Object.hasOwn(item, 'deleted') && item.deleted !== true)
+			issues.add('semantic.invalid_value', jsonPointer(path, 'deleted'), 'deleted is stored only as true (D252); leave it out for a live node.')
 		check(item, path)
 	}
 }

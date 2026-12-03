@@ -457,7 +457,8 @@
       "id_assigned_by_caller": "IDs for new embedded nodes are assigned by specdesk; leave them out.",
       "duplicate_relation": "A relation names the same target more than once.",
       "relation_target_kind": "A relation points to a node of a kind it cannot target.",
-      "step_order": "Scenario steps go Given (optional), then When, then Then."
+      "step_order": "Scenario steps go Given (optional), then When, then Then.",
+      "embedded_node_omitted": "An embedded node is missing from the list; delete it explicitly instead of leaving it out."
     }
   },
   "diagnosticFallback": {

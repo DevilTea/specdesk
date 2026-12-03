@@ -116,7 +116,7 @@ describe('semantic node storage (11 §2, 20 §2, D57, D59, D134)', () => {
 		expect([a!.id, b!.id]).not.toContain(updated.data.rules[1]!.id)
 		// 不是這個 Feature 的 Rule 的 ID：拒絕。
 		const foreign = missingId()
-		expect((await refusal(updateSemanticNode(engine, 'feature', { id: created.id, expectedRevision: updated.revision, data: feature([{ id: foreign, statement: 'X' }]) }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.unknown_node_id', path: '/rules/0/id' })])
+		expect((await refusal(updateSemanticNode(engine, 'feature', { id: created.id, expectedRevision: updated.revision, data: feature([...updated.data.rules, { id: foreign, statement: 'X' }]) }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.unknown_node_id', path: '/rules/3/id' })])
 		// 建立時帶 ID：拒絕。
 		expect((await refusal(createSemanticNode(engine, 'contract', contract([created.id], [{ id: foreign, statement: 'X' }])))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.id_assigned_by_caller', path: '/clauses/0/id' })])
 		expect((await readSemanticNode(engine, 'feature', created.id))!.revision).toBe(updated.revision)
@@ -309,9 +309,8 @@ describe('relation targets are checked at write time (11 §2, 21 §3–§4, D110
 		]
 		for (const [attempt, path] of cases) {
 			const error = await refusal(attempt)
-			// 排序之後重複的目標相鄰，第二個是重複的那一個。
-			expect(error.diagnostics.map(item => item.code)).toEqual(['semantic.duplicate_relation'])
-			expect(error.diagnostics[0]!.path.replace(/\d+$/u, '')).toBe(path.replace(/\d+$/u, ''))
+			// 位置是呼叫端寫的位置（排序之前）：重複的是第二次出現的那一個。
+			expect(error.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.duplicate_relation', path]])
 		}
 		// 不同的目標、Clause 覆寫和 Contract 的範圍相同都不算重複。
 		await createSemanticNode(engine, 'contract', contract([g.featureId], [{ statement: 'X', constrains: [g.featureId] }]))
@@ -366,8 +365,142 @@ describe('semantic writes follow revision CAS (20 §7, D134)', () => {
 		await expect(updateSemanticNode(engine, 'story', { id: missingId(), expectedRevision: created.revision, data: story([missingId()]) })).rejects.toMatchObject({ code: 'persistence.resource_not_found' })
 		const deleted = await deleteSemanticNode(engine, 'story', { id: created.id, expectedRevision: created.revision })
 		if (!deleted.ok) throw new Error('unexpected conflict')
+		// revision 不對時先回報衝突（和儲存引擎同樣的順序），不論節點有沒有被刪除、內容合不合法。
+		expect(await updateSemanticNode(engine, 'story', { id: created.id, expectedRevision: created.revision, data: { title: '' } as never })).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: deleted.revision } })
 		const error = await updateSemanticNode(engine, 'story', { id: created.id, expectedRevision: deleted.revision, data: story([missingId()]) }).catch((caught: unknown) => caught)
 		expect(error).toBeInstanceOf(PersistenceError)
 		expect(error).toMatchObject({ code: 'persistence.resource_deleted' })
+	})
+
+	it('checks the revision before the content in the storage engine: a stale write with invalid content is a conflict', async () => {
+		const { engine } = await openEngine()
+		const created = await createSemanticNode(engine, 'scenario', scenario([missingId()]))
+		const updated = await updateSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision, data: scenario(created.data.demonstrates, { title: '第二版' }) })
+		if (!updated.ok) throw new Error('unexpected conflict')
+		const invalid = { title: '', steps: [{ keyword: 'then', text: 'x' }], demonstrates: [] }
+		expect(await engine.collection('scenario').update({ id: created.id, expectedRevision: created.revision, data: invalid })).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: updated.revision } })
+		expect(await updateSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: created.revision, data: invalid as never })).toEqual({ ok: false, conflict: { code: 'revision_conflict', currentRevision: updated.revision } })
+	})
+})
+
+describe('diagnostic paths point at what the caller wrote (11 §2, D250)', () => {
+	it('reports relation errors at the caller\'s index, before relation targets are sorted', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		// UUIDv7 依建立順序遞增：Story 的 ID 比 Feature 的大，排序之後順序相反。
+		expect(g.storyId > g.featureId && g.contractId > g.featureId && g.storyId > g.ruleId).toBe(true)
+		// 種類錯誤（儲存引擎回報、換回排序前的位置）：服務函式和直接用儲存引擎寫都指向呼叫端的第 0 個。
+		expect((await refusal(createSemanticNode(engine, 'story', story([g.storyId, g.featureId])))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.relation_target_kind', '/motivates/0']])
+		expect((await refusal(engine.collection('story').create({ ...story([g.storyId, g.featureId]) } as unknown as JsonObject))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.relation_target_kind', '/motivates/0']])
+		expect((await refusal(createSemanticNode(engine, 'contract', contract([g.featureId], [{ statement: 'X', constrains: [g.storyId, g.ruleId] }])))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.relation_target_kind', '/clauses/0/constrains/0']])
+		// 重複（排序之前檢查）：第二次出現的位置，排序之後它會在別的位置。
+		expect((await refusal(createSemanticNode(engine, 'scenario', scenario([g.contractId, g.contractId, g.featureId])))).diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.duplicate_relation', '/demonstrates/1']])
+		// 寫進去的內容仍然排序。
+		const written = await createSemanticNode(engine, 'scenario', scenario([g.contractId, g.featureId]))
+		expect((await readSemanticNode(engine, 'scenario', written.id))!.data.demonstrates).toEqual([g.featureId, g.contractId])
+	})
+})
+
+describe('embedded Rules and Clauses are soft-deleted (D252, 11 §2)', () => {
+	it('keeps a deleted Clause in the file with its content, hides it from reads by default, and restores it with the same ID', async () => {
+		const { engine, root } = await openEngine()
+		const g = await graph(engine)
+		const c = await createSemanticNode(engine, 'contract', contract([g.featureId], [{ statement: '甲', notes: '備註' }, { statement: '乙' }]))
+		const [first, second] = c.data.clauses
+		const deleted = await updateSemanticNode(engine, 'contract', { id: c.id, expectedRevision: c.revision, data: contract([g.featureId], [{ id: first!.id, deleted: true }, { id: second!.id, statement: '乙' }]) })
+		if (!deleted.ok) throw new Error('unexpected conflict')
+		const stored = JSON.parse(await readFile(join(root, 'semantic', 'contracts', `${c.id}.json`), 'utf8')) as { clauses: unknown[] }
+		expect(stored.clauses).toEqual([{ id: first!.id, statement: '甲', notes: '備註', deleted: true }, { id: second!.id, statement: '乙' }])
+		expect((await readSemanticNode(engine, 'contract', c.id))!.data.clauses.map(clause => clause.id)).toEqual([second!.id])
+		expect((await readSemanticNode(engine, 'contract', c.id, { includeDeletedNodes: true }))!.data.clauses.map(clause => [clause.id, clause.deleted])).toEqual([[first!.id, true], [second!.id, undefined]])
+		expect((await listSemanticNodes(engine, 'contract')).find(item => item.id === c.id)!.data.clauses).toHaveLength(1)
+		expect((await listSemanticNodes(engine, 'contract', { includeDeletedNodes: true })).find(item => item.id === c.id)!.data.clauses).toHaveLength(2)
+		// 拿預設的讀取結果整份改寫：省略的已刪除節點照原樣保留（在最後）。
+		const read = (await readSemanticNode(engine, 'contract', c.id))!
+		const rewritten = await updateSemanticNode(engine, 'contract', { id: c.id, expectedRevision: read.revision, data: { ...read.data, title: '新標題' } })
+		if (!rewritten.ok) throw new Error('unexpected conflict')
+		expect(rewritten.data.clauses).toEqual([{ id: second!.id, statement: '乙' }, { id: first!.id, statement: '甲', notes: '備註', deleted: true }])
+		// 用同一個 ID 再寫一次完整內容就是復原。
+		const restored = await updateSemanticNode(engine, 'contract', { id: c.id, expectedRevision: rewritten.revision, data: contract([g.featureId], [{ id: first!.id, statement: '甲（復原）' }, { id: second!.id, statement: '乙' }]) })
+		if (!restored.ok) throw new Error('unexpected conflict')
+		expect((await readSemanticNode(engine, 'contract', c.id))!.data.clauses).toEqual([{ id: first!.id, statement: '甲（復原）' }, { id: second!.id, statement: '乙' }])
+	})
+
+	it('refuses an update that leaves out a live Rule instead of deleting it, and malformed deletions', async () => {
+		const { engine } = await openEngine()
+		const f = await createSemanticNode(engine, 'feature', feature([{ statement: 'A' }, { statement: 'B' }]))
+		const [a, b] = f.data.rules
+		const omitted = await refusal(updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: f.revision, data: feature([{ id: a!.id, statement: 'A' }]) }))
+		expect(omitted.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.embedded_node_omitted', path: '/rules' })])
+		expect(omitted.diagnostics[0]!.message).toContain(b!.id)
+		// 刪除只能寫 id 和 deleted；新的節點不能寫成已刪除；deleted 只能是 true。
+		const malformed = await refusal(updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: f.revision, data: feature([{ id: a!.id, deleted: true, statement: '改內容' } as never, { id: b!.id, deleted: false } as never, { statement: 'C', deleted: true } as never]) }))
+		expect(malformed.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.invalid_value', '/rules/0/deleted'], ['semantic.invalid_value', '/rules/1/deleted'], ['semantic.invalid_value', '/rules/2/deleted']])
+		expect((await refusal(engine.collection('feature').update({ id: f.id, expectedRevision: f.revision, data: { ...f.data, rules: [{ ...a!, deleted: false }, b!] } as unknown as JsonObject }))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.invalid_value', path: '/rules/0/deleted' })])
+		expect((await readSemanticNode(engine, 'feature', f.id))!.revision).toBe(f.revision)
+	})
+
+	it('treats a deleted embedded node as soft-deleted for relations: accepted when the kind is allowed, refused when it is not (D110, D250)', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const f = (await readSemanticNode(engine, 'feature', g.featureId))!
+		const deleted = await updateSemanticNode(engine, 'feature', { id: f.id, expectedRevision: f.revision, data: feature([{ id: g.ruleId, deleted: true }, { id: g.otherRuleId, statement: '標題不超過 200 字' }]) })
+		if (!deleted.ok) throw new Error('unexpected conflict')
+		await createSemanticNode(engine, 'scenario', scenario([g.ruleId]))
+		await createSemanticNode(engine, 'contract', contract([g.featureId], [{ statement: 'X', constrains: [g.ruleId] }]))
+		expect((await refusal(createSemanticNode(engine, 'story', story([g.ruleId])))).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/motivates/0' })])
+		// 同一個 Contract 裡刪除的 Clause 也還是 Clause：另一條 Clause 不能約束它。
+		const c = (await readSemanticNode(engine, 'contract', g.contractId))!
+		const own = await refusal(updateSemanticNode(engine, 'contract', { id: c.id, expectedRevision: c.revision, data: contract([g.featureId], [{ id: g.clauseId, deleted: true }, { statement: 'Y', constrains: [g.clauseId] }]) }))
+		expect(own.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/clauses/1/constrains/0' })])
+	})
+})
+
+describe('the storage engine enforces what it can of tool-assigned embedded IDs (D57, D134)', () => {
+	it('refuses an embedded ID that is already another resource or another file\'s embedded node', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const cases: readonly [string, string][] = [['story', g.storyId], ['contract', g.contractId], ['rule', g.ruleId], ['clause', g.clauseId]]
+		for (const [kind, id] of cases) {
+			const error = await refusal(engine.collection('feature').create({ title: 'F', summary: 'S', rules: [{ id: missingId(), statement: 'A' }, { id, statement: 'B' }] }))
+			expect(error.diagnostics, kind).toEqual([expect.objectContaining({ code: 'semantic.duplicate_node_id', path: '/rules/1/id' })])
+			expect(error.diagnostics[0]!.message, kind).toContain(`ID of a ${kind}`)
+		}
+		// 同一個檔案改寫時，自己原本的節點不算重複。
+		const f = (await readSemanticNode(engine, 'feature', g.featureId))!
+		expect((await engine.collection('feature').update({ id: f.id, expectedRevision: f.revision, data: f.data })).ok).toBe(true)
+	})
+
+	it('accepts a relation to an embedded node the same write removes from its file entirely (target does not exist, D110)', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		const c = (await readSemanticNode(engine, 'contract', g.contractId))!
+		// 直接用儲存引擎把 Clause 從檔案拿掉（例如 P1-03 搬到別處），另一條 Clause 指向它：目標不存在，不擋寫入。
+		const result = await engine.collection('contract').update({ id: c.id, expectedRevision: c.revision, data: { ...c.data, clauses: [{ id: missingId(), statement: 'Y', constrains: [g.clauseId] }] } as unknown as JsonObject })
+		expect(result.ok).toBe(true)
+	})
+
+	it('sees an embedded node created earlier in the same batch when it checks a target kind', async () => {
+		const { engine } = await openEngine()
+		const ruleId = missingId()
+		const batch = engine.writeBatch([
+			{ action: 'create', kind: 'feature', data: { title: 'F', summary: 'S', rules: [{ id: ruleId, statement: 'A' }] } },
+			{ action: 'create', kind: 'story', data: story([ruleId]) as unknown as JsonObject },
+		])
+		expect((await refusal(batch)).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/motivates/0' })])
+		expect(await listSemanticNodes(engine, 'feature', { includeDeleted: true })).toEqual([])
+	})
+
+	it('runs a collection\'s validate on create and update only, not on soft delete or restore', async () => {
+		const calls: string[] = []
+		const checked = { kind: 'checked', directory: 'checked', validate: ({ data }: { data: JsonObject }) => { calls.push(String(data.title)) } }
+		const { engine } = await openEngine({ collections: [checked] })
+		const created = await engine.collection('checked').create({ title: 'create' })
+		const updated = await engine.collection('checked').update({ id: created.id, expectedRevision: created.revision, data: { title: 'update' } })
+		if (!updated.ok) throw new Error('unexpected conflict')
+		const deleted = await engine.collection('checked').delete({ id: created.id, expectedRevision: updated.revision })
+		if (!deleted.ok) throw new Error('unexpected conflict')
+		expect((await engine.collection('checked').restore({ id: created.id, expectedRevision: deleted.revision })).ok).toBe(true)
+		expect(calls).toEqual(['create', 'update'])
 	})
 })
