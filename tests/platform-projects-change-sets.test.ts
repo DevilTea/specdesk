@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { WorkspaceManifest } from '../src/domain/workspace/schema'
-import type { FileNativePersistence } from '../src/persistence/file-native'
+import { assetDigest } from '../src/domain/assets'
+import { resourceJsonBytes, type FileNativePersistence } from '../src/persistence/file-native'
 import { resolveStorageStatePlacement } from '../src/persistence/state-directory'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
@@ -102,6 +103,20 @@ function pushToRemote(remote: BareRepository, mutate: (workTree: string) => void
 	git(remote.workTree, 'commit', '-q', '-m', message)
 	git(remote.workTree, 'push', '-q', 'origin', branch)
 	return git(remote.workTree, 'rev-parse', 'HEAD').trim()
+}
+
+/** Asset（P1-07）：遠端一開始就有、或在 worktree 裡直接改的一個 Asset。 */
+const ASSET_ID = '01936b3e-7d2a-7c4e-8f00-0000000000c1'
+const ASSET_PNG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])
+const ASSET_PNG2 = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 7, 7])
+const ASSET_FILES = [`assets/${ASSET_ID}/asset.json`, `assets/${ASSET_ID}/content`]
+
+/** 在 Workspace 根目錄放一個 Asset（引擎寫出的格式）。 */
+function writeAssetFiles(workspaceRoot: string, name: string, content: Buffer = ASSET_PNG): void {
+	const directory = join(workspaceRoot, 'assets', ASSET_ID)
+	execFileSync('mkdir', ['-p', directory])
+	writeFileSync(join(directory, 'content'), content)
+	writeFileSync(join(directory, 'asset.json'), resourceJsonBytes({ id: ASSET_ID, name, mediaType: 'image/png', size: content.length, digest: assetDigest(content) }))
 }
 
 function editJson(path: string, edit: (value: Record<string, unknown>) => void): void {
@@ -2845,5 +2860,86 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		const keptRefs = (kept?.details?.keptRefs ?? []) as string[]
 		expect(keptRefs).toEqual([expect.stringMatching(/\/backup$/u)])
 		expect(git(h.clone, 'rev-parse', keptRefs[0]!).trim()).toBe(chain)
+	}, 60_000)
+
+	// ---- Asset（P1-07）：寫入範圍、崩潰後重算衝突、補救流程 ----
+
+	/** 專案裡加一位成員，給他一個只有這些權限的職責。 */
+	async function memberWithPermissions(projectId: string, permissions: readonly string[]): Promise<Extract<ProjectActor, { kind: 'account' }>> {
+		const role = await projects.createRole(projectId, { name: `r-${randomBytes(3).toString('hex')}`, permissions }, CLI)
+		const actor = await account()
+		await projects.addMember(projectId, { accountId: actor.accountId, roleIds: [role.id] }, CLI)
+		return actor
+	}
+
+	const ASSET_WORKSPACE = async (workTree: string) => {
+		await WORKSPACE(workTree)
+		writeAssetFiles(join(workTree, '.specdesk'), 'seed.png')
+	}
+
+	async function replaceAsset(h: Harness, id: string, content: Buffer, actor: ProjectActor = h.admin) {
+		return h.service.write(h.projectId, id, actor, { categories: ['asset'], run: async (engine) => {
+			const current = (await engine.assets.read(ASSET_ID))!
+			const result = await engine.assets.replace({ id: ASSET_ID, expectedRevision: current.revision, mediaType: 'image/png', content })
+			if (!result.ok) throw new Error('revision conflict')
+		} })
+	}
+
+	it('recovers both files of an Asset as conflicts when a sync was interrupted after its refs moved (D176)', async () => {
+		const crash = { on: false }
+		const h = await harness({ prepare: ASSET_WORKSPACE, service: { afterSyncRefs: async () => { if (crash.on) throw new Error('simulated crash') } } })
+		const opened = await h.service.open(h.projectId, { title: 'asset sync crash' }, h.admin)
+		await replaceAsset(h, opened.id, ASSET_PNG2)
+		// 目標分支只改了名稱（只有 asset.json）。
+		pushToRemote(h.remote, workTree => writeAssetFiles(join(workTree, '.specdesk'), 'renamed.png'))
+		crash.on = true
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		crash.on = false
+		await h.registry.unload(h.projectId)
+		// 重算衝突（reconcile）：兩個檔案都是衝突，worktree 裡是目標分支的一整個 Asset。
+		const content = await h.service.read(h.projectId, opened.id, h.admin, async reader => (await reader.assets.readContent(ASSET_ID))!)
+		expect(content).toMatchObject({ content: ASSET_PNG, asset: { metadata: { name: 'renamed.png' } } })
+		const record = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(record.conflicts.map(conflict => conflict.path).sort()).toEqual(ASSET_FILES)
+	}, 60_000)
+
+	it('recovers an interrupted Asset write for a writer with any write permission, and rolls it back for one without (D154, review L1)', async () => {
+		const h = await harness({ prepare: ASSET_WORKSPACE })
+		const writer = await memberWithPermissions(h.projectId, ['topic.write'])
+		const reader = await memberWithPermissions(h.projectId, ['topic.approve'])
+		const kept = await h.service.open(h.projectId, { title: 'asset crash kept' }, h.admin)
+		const dropped = await h.service.open(h.projectId, { title: 'asset crash dropped' }, h.admin)
+		await h.registry.unload(h.projectId)
+		// 引擎寫完、還沒 commit 就中斷：worktree 裡的 Asset 改了名稱，進行中的寫入者記在資料庫。
+		for (const [record, who] of [[kept, writer], [dropped, reader]] as const) {
+			writeAssetFiles(join(h.layout.worktrees, record.id, '.specdesk'), 'renamed while crashing.png')
+			await database.db.updateTable('change_sets').set({ pending_writer: JSON.stringify({ accountId: who.accountId, via: '', displayName: 'w', inserted: [] }) }).where('id', '=', record.id).execute()
+		}
+		const nameIn = (id: string) => h.service.read(h.projectId, id, h.admin, async view => (await view.assets.read(ASSET_ID))!.metadata.name)
+		expect(await nameIn(kept.id)).toBe('renamed while crashing.png')
+		const keptDetail = await h.service.get(h.projectId, kept.id, h.admin)
+		expect(keptDetail.writeSequence).toBe(1)
+		expect(keptDetail.authors).toEqual([expect.objectContaining({ accountId: writer.accountId, categories: ['asset'] })])
+		expect(await nameIn(dropped.id)).toBe('seed.png')
+		expect(await h.service.get(h.projectId, dropped.id, h.admin)).toMatchObject({ writeSequence: 0, authors: [] })
+		expect((await auditOf(h.projectId, 'change_set.recovered')).find(item => item.target?.id === dropped.id)?.details).toMatchObject({ discarded: true, reason: 'permission' })
+	}, 60_000)
+
+	it('adopts a kept worktree\'s uncommitted Asset change when the interrupted writer has any write permission (23 §5.5, D154)', async () => {
+		const h = await harness({ prepare: ASSET_WORKSPACE })
+		const writer = await memberWithPermissions(h.projectId, ['topic.write'])
+		const opened = await h.service.open(h.projectId, { title: 'asset salvage' }, h.admin)
+		await writeMarker(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await h.registry.unload(h.projectId)
+		const worktree = join(h.layout.worktrees, opened.id)
+		await database.db.updateTable('change_sets').set({ pending_writer: JSON.stringify({ accountId: writer.accountId, via: '', displayName: 'w', inserted: [] }) }).where('id', '=', opened.id).execute()
+		writeAssetFiles(join(worktree, '.specdesk'), 'salvaged.png', ASSET_PNG2)
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		const read = await h.service.read(h.projectId, opened.id, h.admin, async view => (await view.assets.readContent(ASSET_ID))!)
+		expect(read).toMatchObject({ content: ASSET_PNG2, asset: { metadata: { name: 'salvaged.png' } } })
+		expect(after.authors.find(author => author.accountId === writer.accountId)?.categories).toEqual(['asset'])
 	}, 60_000)
 })

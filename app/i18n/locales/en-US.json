@@ -193,9 +193,11 @@
       "invalid_json_object": "This value must be a JSON object.",
       "invalid_json_value": "This value must be valid JSON.",
       "required_field": "This field is required.",
-      "unknown_field": "This field is not recognized."
+      "unknown_field": "This field is not recognized.",
+      "unknown_key": "This field is not allowed here."
     },
     "identity": {
+      "directory_id_mismatch": "A folder name does not match the identity inside it.",
       "duplicate": "This identity is used more than once.",
       "duplicate_uuid": "Two resources share the same identity.",
       "filename_id_mismatch": "A file name does not match the identity inside it.",
@@ -446,6 +448,22 @@
       "push_failed": "Creating the branch on the Git host failed. Try again.",
       "name_conflict": "A branch with this name and branches under it cannot both exist; pick another name."
     },
+    "asset": {
+      "content_mismatch": "The Asset content does not match its recorded size and digest.",
+      "deleted": "This Asset is deleted. Restore it first.",
+      "empty": "The Asset content is empty.",
+      "invalid_base64": "The content must be standard base64.",
+      "invalid_input": "Pass the revision you read before the change.",
+      "invalid_media_type": "The media type must be a type/subtype such as image/png, without parameters.",
+      "invalid_name": "The Asset name must be one line of 1 to 200 characters.",
+      "invalid_size": "The recorded size of the Asset is not valid.",
+      "media_type_mismatch": "The file content does not match its declared media type.",
+      "not_deleted": "This Asset is not deleted.",
+      "not_found": "This Asset does not exist in the change set.",
+      "revision_conflict": "This Asset changed since you read it. Reload and try again.",
+      "too_large": "The file is larger than this platform allows for one Asset.",
+      "unreadable": "This Asset cannot be read."
+    },
     "semantic": {
       "invalid_node": "The semantic spec node is not valid.",
       "invalid_value": "A field has a value of the wrong kind.",
@@ -494,6 +512,7 @@
     "merge": "The change set could not be merged.",
     "branch_merge": "The branch merge could not run.",
     "branch": "The long-lived branch could not be created.",
+    "asset": "The Asset could not be changed.",
     "semantic": "There is a problem with the semantic spec content.",
     "gherkin": "The Gherkin export could not run."
   },

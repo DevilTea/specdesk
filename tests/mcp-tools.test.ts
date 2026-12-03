@@ -86,8 +86,9 @@ describe('the MCP tool catalog (P0-17)', () => {
 			expect(listed).toEqual(MCP_TOOLS.filter(item => item.readOnly && item.operation !== 'changeset.manage').map(item => item.name))
 			expect(toolCallRefusal(MCP_TOOLS.find(item => item.name === 'open_change_set')!, context(overrides))).toMatchObject({ code })
 		}
-		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）。
-		expect(MCP_TOOLS.filter(item => !toolListed(item, context({ phase: 'uninitialized' }))).map(item => item.name)).toEqual([])
+		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）；內容的寫入（例如 Asset，P1-07）要等專案正常。
+		expect(MCP_TOOLS.filter(item => !toolListed(item, context({ phase: 'uninitialized' }))).map(item => item.name)).toEqual(MCP_TOOLS.filter(item => item.operation === 'content.write').map(item => item.name))
+		expect(MCP_TOOLS.some(item => item.operation === 'content.write')).toBe(true)
 	})
 
 	it('hides the tools of a module that is not enabled and refuses a call to them with a code (D46, D82)', async () => {

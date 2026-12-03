@@ -193,9 +193,11 @@
       "invalid_json_object": "此值必須是 JSON 物件。",
       "invalid_json_value": "此值必須是有效的 JSON。",
       "required_field": "此欄位為必填。",
-      "unknown_field": "無法辨識這個欄位。"
+      "unknown_field": "無法辨識這個欄位。",
+      "unknown_key": "這裡不允許這個欄位。"
     },
     "identity": {
+      "directory_id_mismatch": "資料夾名稱和裡面記錄的識別碼不符。",
       "duplicate": "這個識別碼重複使用。",
       "duplicate_uuid": "有兩項資源使用相同的識別碼。",
       "filename_id_mismatch": "檔案名稱與其中的識別碼不一致。",
@@ -446,6 +448,22 @@
       "push_failed": "在 Git 主機上建立分支失敗了。請再試一次。",
       "name_conflict": "已經有同名的分支或它底下的分支，Git 不能兩者同時存在，請換一個名稱。"
     },
+    "asset": {
+      "content_mismatch": "Asset 的內容和記錄的大小、雜湊值不符。",
+      "deleted": "這個 Asset 已刪除，請先復原。",
+      "empty": "Asset 的內容是空的。",
+      "invalid_base64": "內容的編碼格式不正確。",
+      "invalid_input": "請帶上修改前讀到的版本。",
+      "invalid_media_type": "媒體類型必須寫成 type/subtype（例如 image/png），不帶參數。",
+      "invalid_name": "Asset 名稱必須是一行，1 到 200 個字元。",
+      "invalid_size": "Asset 記錄的大小無效。",
+      "media_type_mismatch": "檔案內容和宣告的媒體類型不符。",
+      "not_deleted": "這個 Asset 沒有被刪除。",
+      "not_found": "變更集裡沒有這個 Asset。",
+      "revision_conflict": "這個 Asset 在你讀取之後改過了，請重新載入再試一次。",
+      "too_large": "檔案超過這個平台允許的單一 Asset 大小。",
+      "unreadable": "無法讀取這個 Asset。"
+    },
     "semantic": {
       "invalid_node": "語意 Spec 節點的內容不正確。",
       "invalid_value": "有欄位的值不正確。",
@@ -494,6 +512,7 @@
     "merge": "無法 merge 這個變更集。",
     "branch_merge": "無法執行分支合併。",
     "branch": "無法建立長期分支。",
+    "asset": "無法變更這個 Asset。",
     "semantic": "語意 Spec 的內容有問題。",
     "gherkin": "無法匯出 Gherkin。"
   },

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { ChangeSetGitError, isCommitId, listRemoteRefsUnder, WRITE_CONFIG } from './change-sets'
+import { ChangeSetGitError, ensureVerbatimAttributes, isCommitId, listRemoteRefsUnder, WRITE_CONFIG } from './change-sets'
 import type { GitResult, GitSession } from './isolated-git'
 import { failureOf, type GitFailure, type RemoteTarget } from './operations'
 
@@ -61,7 +61,8 @@ export async function checkedOutBranch(session: GitSession, clone: string): Prom
  * clone 的主要 worktree 換到 `commit`（23 §5 第 5 點：本機的目標分支一律重設成遠端的位置）：`reset --keep` 移動目前的分支，
  * 只換掉兩個 commit 之間不同的檔案；那些檔案在 worktree 裡有沒有 commit 的修改時不動、回傳失敗，不丟掉任何東西。
  */
-export async function resetCheckoutKeep(session: GitSession, clone: string, commit: string): Promise<Readonly<{ ok: true }> | GitFailure> {
+export async function resetCheckoutKeep(session: GitSession, clone: string, commit: string, workspacePath: string): Promise<Readonly<{ ok: true }> | GitFailure> {
+	await ensureVerbatimAttributes(session, clone, workspacePath)
 	const result = await session.run([...WRITE_CONFIG, 'reset', '--quiet', '--keep', commit], { cwd: clone })
 	return result.ok ? { ok: true } : failureOf(result)
 }
