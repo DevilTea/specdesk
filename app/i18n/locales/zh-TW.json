@@ -253,7 +253,9 @@
       "version_unavailable": "現在讀不到那個版本，請再試一次。",
       "invalid_transition": "留言串目前的狀態不能這樣改。",
       "agent_not_allowed": "Agent 只能把留言串標成可以確認，解決或駁回要由人執行。",
-      "blocking_not_allowed": "只有開留言串的人能決定它是否阻擋；Agent 開的留言串不會阻擋。"
+      "blocking_not_allowed": "只有開留言串的人能決定它是否阻擋；Agent 開的留言串不會阻擋。",
+      "mention_not_found": "只能提及這個專案目前的成員和職責。",
+      "inbox_agent_not_allowed": "Agent 可以讀收件匣，但不能標成已讀。請在 Workbench 標成已讀。"
     },
     "reference": {
       "invalid_absolute_uri": "請使用完整網址，例如 https://example.com/spec。"

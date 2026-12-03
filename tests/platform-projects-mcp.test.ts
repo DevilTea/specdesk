@@ -29,6 +29,10 @@ import reviewThreadsPostRoute from '../server/api/projects/[slug]/review-threads
 import reviewThreadGetRoute from '../server/api/projects/[slug]/review-threads/[threadId].get'
 import reviewThreadPatchRoute from '../server/api/projects/[slug]/review-threads/[threadId].patch'
 import reviewThreadResolveRoute from '../server/api/projects/[slug]/review-threads/[threadId]/resolve.post'
+import reviewThreadMessagesRoute from '../server/api/projects/[slug]/review-threads/[threadId]/messages.post'
+import inboxRoute from '../server/api/projects/[slug]/inbox.get'
+import inboxUnreadCountRoute from '../server/api/projects/[slug]/inbox/unread-count.get'
+import inboxMarkRoute from '../server/api/projects/[slug]/inbox/mark.post'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { resourceJsonBytes } from '../src/persistence/file-native'
@@ -162,6 +166,10 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.get('/api/projects/:slug/review-threads/:threadId', reviewThreadGetRoute)
 		router.patch('/api/projects/:slug/review-threads/:threadId', reviewThreadPatchRoute)
 		router.post('/api/projects/:slug/review-threads/:threadId/resolve', reviewThreadResolveRoute)
+		router.post('/api/projects/:slug/review-threads/:threadId/messages', reviewThreadMessagesRoute)
+		router.get('/api/projects/:slug/inbox', inboxRoute)
+		router.get('/api/projects/:slug/inbox/unread-count', inboxUnreadCountRoute)
+		router.post('/api/projects/:slug/inbox/mark', inboxMarkRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -895,6 +903,75 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			await runtime.lifecycle.delete(doomed.projectId, { confirmName: project.name }, operator)
 			expect(await db.selectFrom('review_threads').select('id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
 			expect(await db.selectFrom('review_messages').select('id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
+			expect(await (await getProjectService()).findProject(doomed.projectId)).toBeUndefined()
+		}
+		finally {
+			await doomed.remote.dispose()
+		}
+	})
+
+	// P1-12（24 §1「mention 成員或職責、讀取收件匣」、27 §5、D150）：Agent 透過 MCP 查 mention 的對象、留言時 mention、讀擁有者的收件匣；
+	// 人在 Workbench（HTTP）讀收件匣、標成已讀，Agent token 透過 HTTP 也不能標。兩個介面回傳同樣的 body。
+	it('lets an Agent mention members and roles and read its owner\'s inbox through MCP; people mark it read over HTTP (P1-12)', async () => {
+		const pm = await member(ready, ['pm'])
+		const qa = await member(ready, ['qa'])
+		const agentToken = await createToken(ready.slug, pm.headers, { permissions: ['topic.write'] })
+		const client = await connect(ready.slug, agentToken.secret)
+		const bearer = { 'authorization': `Bearer ${agentToken.secret}`, 'content-type': 'application/json' }
+		try {
+			expect(await toolNames(client)).toEqual(expect.arrayContaining(['list_mention_targets', 'list_inbox']))
+			const targets = (await tool(client, 'list_mention_targets')).body
+			const qaRole = (targets.roles as Json[]).find(role => role.name === 'QA')!.roleId as string
+			expect((targets.members as Json[]).map(item => item.accountId)).toEqual(expect.arrayContaining([pm.id, qa.id]))
+			const changeSetId = (await tool(client, 'open_change_set', { title: 'mention' })).body.changeSet.id as string
+			// Agent mention QA 職責和擁有者本人：兩個人都收到（Agent 寫的訊息照樣通知擁有者）。
+			const opened = await tool(client, 'open_review_thread', { anchor: { changeSetId }, body: '請 QA 看一下', mentions: [{ roleId: qaRole }, { accountId: pm.id }] })
+			expect(opened.body.notified).toEqual(expect.arrayContaining([pm.id, qa.id]))
+			expect(opened, JSON.stringify(opened.body)).toMatchObject({ isError: false, body: { message:{ mentions: [{ roleId: qaRole, name: 'QA' }, { accountId: pm.id }] } } })
+			const threadId = opened.body.thread.id as string
+			expect(await tool(client, 'reply_review_thread', { threadId, body: 'x', mentions: [{ accountId: generateUuidV7() }] })).toMatchObject({ isError: true, body: { code: 'review.mention_not_found' } })
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/messages`, qa.headers, { body: 'x', mentions: [{ accountId: pm.id, roleId: qaRole }] })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			// QA 在 Workbench 讀收件匣、標成已讀。
+			expect(await call('GET', `/api/projects/${ready.slug}/inbox/unread-count`, qa.headers)).toMatchObject({ status: 200, body: { unreadCount: 1 } })
+			const qaInbox = await call('GET', `/api/projects/${ready.slug}/inbox?unread=true`, qa.headers)
+			expect(qaInbox).toMatchObject({ status: 200, body: { unreadCount: 1, items: [{ reasons: { direct: false, roleIds: [qaRole] }, thread: { id: threadId }, message: { body: '請 QA 看一下' } }] } })
+			expect(await call('POST', `/api/projects/${ready.slug}/inbox/mark`, qa.headers, { ids: [qaInbox.body.items[0].id] })).toMatchObject({ status: 200, body: { updated: 1, unreadCount: 0 } })
+			expect(await call('POST', `/api/projects/${ready.slug}/inbox/mark`, qa.headers, { ids: ['x'], all: false })).toMatchObject({ status: 400 })
+			// Agent 讀擁有者的收件匣（和 HTTP 同樣的 body），不能標成已讀。
+			const viaHttp = await call('GET', `/api/projects/${ready.slug}/inbox`, pm.headers)
+			expect(viaHttp.body).toMatchObject({ unreadCount: 1, items: [{ reasons: { direct: true, roleIds: [] } }] })
+			expect((await tool(client, 'list_inbox')).body).toEqual(viaHttp.body)
+			expect(await call('POST', `/api/projects/${ready.slug}/inbox/mark`, bearer, { all: true })).toMatchObject({ status: 403, body: { code: 'review.inbox_agent_not_allowed' } })
+			expect(await call('POST', `/api/projects/${ready.slug}/inbox/mark`, pm.headers, { threadId })).toMatchObject({ status: 200, body: { updated: 1, unreadCount: 0 } })
+			await tool(client, 'abandon_change_set', { changeSetId })
+		}
+		finally {
+			await client.close()
+		}
+	})
+
+	// P1-12、29 §7：刪除專案時，mention 和收件匣在它們指向的留言串之前刪掉（runtime 的 `deleteTables`，外鍵的順序）。
+	it('deletes mentions and inbox items with the project through the runtime lifecycle (29 §7, P1-12)', async () => {
+		const platformAdmin = await createPasswordAccount({ admin: true, accounts: await getAccountService() })
+		const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
+		const doomed = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) })
+		try {
+			const runtime = getServerRuntime()
+			await runtime.fetcher.fetchNow(doomed.projectId)
+			const owner = { kind: 'account' as const, accountId: admin.id }
+			const other = await createPasswordAccount({ accounts: await getAccountService() })
+			await (await getProjectService()).addMember(doomed.projectId, { accountId: other.id }, cli)
+			const changeSet = await runtime.changeSets.open(doomed.projectId, { title: 'mention' }, owner)
+			const opened = await runtime.reviews.open(doomed.projectId, { anchor: { changeSetId: changeSet.id }, body: '請看', mentions: [{ accountId: other.id }] }, owner)
+			expect(opened.notified).toEqual([other.id])
+			expect((await runtime.inbox.unreadCount(doomed.projectId, { kind: 'account', accountId: other.id })).unreadCount).toBe(1)
+			const db = (await getPlatformDatabase()).db
+			const project = (await (await getProjectService()).findProject(doomed.projectId))!
+			const operator = { kind: 'account' as const, accountId: platformAdmin.id }
+			await runtime.lifecycle.archive(doomed.projectId, operator)
+			await runtime.lifecycle.delete(doomed.projectId, { confirmName: project.name }, operator)
+			expect(await db.selectFrom('inbox_items').select('id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
+			expect(await db.selectFrom('review_mentions').select('message_id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
 			expect(await (await getProjectService()).findProject(doomed.projectId)).toBeUndefined()
 		}
 		finally {

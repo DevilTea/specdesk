@@ -11,6 +11,8 @@ import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
 import type { TopicService } from '../server/projects/topics'
+import type { InboxService } from '../server/projects/inbox'
+import { inboxQuerySchema } from '../server/inbox-http'
 import type { ReviewService } from '../server/projects/reviews'
 import { listReviewThreadsSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
@@ -32,7 +34,8 @@ import { configureSchema } from '../server/workspace-settings-http'
  * resolve、dismiss、接受 `ready` 和改阻擋性（24 §1：定案權限不能給 Agent token，D122、D126）。
  *
  * **Review 留言串**（P1-10）的工具不帶 `changeSetId` 參數：留言串不綁分支和變更集（27 §1），看的版本寫在 `at`，錨定在變更集上時寫在
- * `anchor`。
+ * `anchor`。開留言串、回覆和標成 `ready` 可以帶 `mentions`（P1-12）；`list_inbox` 讀擁有者的收件匣，標成已讀只由人在 Workbench
+ * 做（`projects/inbox.ts`）。
  *
  * **列出的條件**（每個請求重新判斷）：
  * - 專案狀態開放 `operation`（29 §8；封存和認證失效時只剩讀取工具）；
@@ -67,6 +70,7 @@ export type McpServices = Readonly<{
 	fixtures: () => FixtureService
 	topics: () => TopicService
 	reviews: () => ReviewService
+	inbox: () => InboxService
 }>
 
 type Listing = 'everyone' | 'any-permission' | 'any-write' | 'any-write-or-merge' | `${string}.write`
@@ -684,7 +688,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		listing: 'any-permission',
 		readOnly: false,
 		input: replyReviewThreadSchema.extend({ threadId }),
-		run: async (input, context, services) => services.reviews().reply(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+		run: async (input, context, services) => services.reviews().reply(context.projectId, input.threadId, { body: input.body, at: input.at, mentions: input.mentions }, context.actor),
 	}),
 	tool({
 		name: 'mark_review_thread_ready',
@@ -695,7 +699,29 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		listing: 'any-permission',
 		readOnly: false,
 		input: reviewTransitionSchema.extend({ threadId }),
-		run: async (input, context, services) => services.reviews().markReady(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+		run: async (input, context, services) => services.reviews().markReady(context.projectId, input.threadId, { body: input.body, at: input.at, mentions: input.mentions }, context.actor),
+	}),
+	tool({
+		name: 'list_mention_targets',
+		title: 'List members and roles to mention',
+		description: 'Lists who a review message can mention (27 §5, D150): the project\'s current members (accountId, username, displayName) and its roles (roleId, name). Put them in mentions as { accountId } or { roleId } when you open, reply to or mark a thread ready; a role notifies every member holding it when the message is sent. Agents are not on the roster: mention the person who owns the Agent.',
+		module: CORE_MODULE,
+		operation: 'content.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({}).strict(),
+		run: async (_input, context, services) => services.inbox().mentionTargets(context.projectId, context.actor),
+	}),
+	tool({
+		name: 'list_inbox',
+		title: 'Read the inbox',
+		description: 'Lists the inbox of the person who owns this token in this project (27 §5, D150): every message that mentioned them, directly or through a role they held when it was sent, newest first, with its thread, whether it is read, and the unread count. Paged by cursor; unread: true lists only unread items. Reading does not mark anything read: the person marks items read in the Workbench.',
+		module: CORE_MODULE,
+		operation: 'content.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: inboxQuerySchema,
+		run: async (input, context, services) => services.inbox().list(context.projectId, context.actor, input),
 	}),
 ])
 

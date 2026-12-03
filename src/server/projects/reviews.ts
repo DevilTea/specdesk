@@ -14,6 +14,7 @@ import { ProjectError, type ProjectActor, type ProjectService } from '../../plat
 import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../platform/projects/state'
 import type { TokenService } from '../../platform/projects/tokens'
 import { normalizeBranchName, type ProjectRepositoryStore } from '../../platform/repositories/store'
+import { REVIEW_MENTION_MAX, type MentionRecord, type MentionTarget } from '../../platform/reviews/mentions'
 import type { ReviewAuthor, ReviewMessageRecord, ReviewSeen, ReviewThreadRecord, ReviewThreadStore } from '../../platform/reviews/store'
 import {
 	ACTIVE_REVIEW_STATES,
@@ -83,7 +84,12 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * **專案狀態**（29 §8、D197、D236）：讀 `content.read`；留言、標成 `ready`、改阻擋性 `content.comment`；resolve、dismiss
  * `thread.finalize`。未初始化、封存、認證失效時留言和定案都關閉；封存和認證失效時照樣可以讀。
  *
- * **接下來的工作項目接上的地方**：P1-11 在 resolve 時記錄 Decision、歸檔；P1-12 的 mention 從訊息內容來；P1-14 的影響確認串用另一個
+ * **mention**（P1-12，27 §5、D150）：開留言串、回覆和改狀態、阻擋性時可以帶 `mentions`（`{ accountId }` 目前的成員、`{ roleId }`
+ * 這個專案的職責，最多 {@link REVIEW_MENTION_MAX} 個，重複的只算一次），不從內容文字解析。和訊息在同一個交易記下、在送出的當下把
+ * 職責展開成擁有它的成員，寫進他們的收件匣（`src/platform/reviews/mentions.ts`、`inbox.ts`）。對象不對時整則訊息拒絕
+ * （`review.mention_not_found`），不會默默少通知一個人。回應的 `notified` 是收到通知的帳號。
+ *
+ * **接下來的工作項目接上的地方**：P1-11 在 resolve 時記錄 Decision、歸檔；P1-14 的影響確認串用另一個
  * `kind`（`ReviewThreadsTable.kind`），有自己的定案規則；P1-16 的 `readiness` 用 {@link ReviewService.list} 找範圍內開著的阻擋性留言串。
  */
 
@@ -115,6 +121,9 @@ export type ReviewSeenView = Readonly<{
 	digest: string | null
 }>
 
+/** 訊息 mention 的對象（P1-12）和送出當時的名稱。 */
+export type ReviewMentionView = Readonly<{ accountId: string; name: string }> | Readonly<{ roleId: string; name: string }>
+
 export type ReviewMessageView = Readonly<{
 	id: string
 	position: number
@@ -124,6 +133,8 @@ export type ReviewMessageView = Readonly<{
 	blocking?: boolean
 	author: ReviewAuthorView
 	seen: ReviewSeenView | null
+	/** mention 的對象（P1-12），依 mention 的順序。 */
+	mentions: readonly ReviewMentionView[]
 	createdAt: string
 }>
 
@@ -150,12 +161,13 @@ export type ReviewThreadView = Readonly<{
 /** 讀一個留言串：訊息依位置分頁（`nextCursor` 是這一頁最後一則的位置）。 */
 export type ReviewThreadDetail = Readonly<{ thread: ReviewThreadView; messages: readonly ReviewMessageView[]; nextCursor?: string }>
 export type ReviewMessagePage = Readonly<{ cursor?: string; limit?: number }>
-export type ReviewMessageOutcome = Readonly<{ thread: ReviewThreadView; message: ReviewMessageView }>
+/** 新增訊息的結果；`notified` 是因為這則訊息的 mention 收到通知的帳號（P1-12，依帳號 ID 排序）。 */
+export type ReviewMessageOutcome = Readonly<{ thread: ReviewThreadView; message: ReviewMessageView; notified: readonly string[] }>
 
-export type OpenThreadInput = Readonly<{ anchor?: unknown; at?: unknown; body?: unknown; blocking?: unknown }>
-export type ReplyInput = Readonly<{ at?: unknown; body?: unknown }>
-export type TransitionInput = Readonly<{ at?: unknown; body?: unknown }>
-export type BlockingInput = Readonly<{ blocking?: unknown; body?: unknown }>
+export type OpenThreadInput = Readonly<{ anchor?: unknown; at?: unknown; body?: unknown; blocking?: unknown; mentions?: unknown }>
+export type ReplyInput = Readonly<{ at?: unknown; body?: unknown; mentions?: unknown }>
+export type TransitionInput = Readonly<{ at?: unknown; body?: unknown; mentions?: unknown }>
+export type BlockingInput = Readonly<{ blocking?: unknown; body?: unknown; mentions?: unknown }>
 export type ReviewListQuery = Readonly<{
 	states?: readonly string[]
 	changeSetId?: string
@@ -239,7 +251,11 @@ export function reviewThreadView(record: ReviewThreadRecord): ReviewThreadView {
 	})
 }
 
-function messageView(record: ReviewMessageRecord): ReviewMessageView {
+function mentionView(record: MentionRecord): ReviewMentionView {
+	return Object.freeze(record.kind === 'account' ? { accountId: record.id, name: record.name } : { roleId: record.id, name: record.name })
+}
+
+export function reviewMessageView(record: ReviewMessageRecord, mentions: readonly MentionRecord[] = []): ReviewMessageView {
 	return Object.freeze({
 		id: record.id,
 		position: record.position,
@@ -249,6 +265,7 @@ function messageView(record: ReviewMessageRecord): ReviewMessageView {
 		...(record.blocking !== null ? { blocking: record.blocking } : {}),
 		author: { ...record.author },
 		seen: record.seen === null ? null : { ...record.seen },
+		mentions: Object.freeze(mentions.map(mentionView)),
 		createdAt: iso(record.createdAt)!,
 	})
 }
@@ -302,6 +319,31 @@ function normalizeBody(raw: unknown, required: boolean): string {
 	// PostgreSQL 的 text 存不了 NUL（比照職責的撰寫指引）；換行照常保留。
 	if (body.includes('\u0000')) throw invalid('body cannot contain the NUL character (U+0000).')
 	return body
+}
+
+/**
+ * mention 的對象（P1-12，27 §5）：`{ accountId }` 或 `{ roleId }` 的陣列，各剛好一個欄位；重複的只留第一個，去掉重複之後最多
+ * {@link REVIEW_MENTION_MAX} 個。是不是目前的成員、這個專案的職責，在寫入的交易裡檢查。
+ */
+function normalizeMentions(raw: unknown): readonly MentionTarget[] {
+	if (raw === undefined || raw === null) return []
+	const shape = 'mentions is a list of { accountId } (a current member) or { roleId } (a role of this project) (27 §5, D150).'
+	if (!Array.isArray(raw)) throw invalid(shape)
+	const targets: MentionTarget[] = []
+	const seen = new Set<string>()
+	for (const item of raw as unknown[]) {
+		if (item === null || typeof item !== 'object' || Array.isArray(item)) throw invalid(shape)
+		const entries = Object.entries(item as Record<string, unknown>)
+		if (entries.length !== 1 || (entries[0]![0] !== 'accountId' && entries[0]![0] !== 'roleId')) throw invalid(shape)
+		const [field, value] = entries[0]!
+		const target: MentionTarget = { kind: field === 'accountId' ? 'account' : 'role', id: requireId(value, `mentions[].${field}`) }
+		const key = `${target.kind}:${target.id}`
+		if (seen.has(key)) continue
+		seen.add(key)
+		targets.push(target)
+	}
+	if (targets.length > REVIEW_MENTION_MAX) throw invalid(`A message mentions at most ${REVIEW_MENTION_MAX} members or roles.`)
+	return targets
 }
 
 export function createReviewService(options: ReviewServiceOptions): ReviewService {
@@ -506,7 +548,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 
 	async function appendTo(projectId: string, thread: ReviewThreadRecord, message: Parameters<ReviewThreadStore['append']>[2], change?: Parameters<ReviewThreadStore['append']>[3]): Promise<ReviewMessageOutcome> {
 		const result = await (await options.reviews()).append(projectId, thread.id, message, change)
-		if (result.ok) return { thread: reviewThreadView(result.thread), message: messageView(result.message) }
+		if (result.ok) return { thread: reviewThreadView(result.thread), message: reviewMessageView(result.message, result.mentions), notified: result.notified }
 		if (!result.thread) throw threadNotFound(thread.id)
 		throw transitionRefused(result.thread, change?.state ?? (change?.blocking === undefined ? undefined : 'blocking'))
 	}
@@ -533,6 +575,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		const { projectId, who } = await begin(idOrSlug, actor, target === 'ready' ? 'content.comment' : 'thread.finalize')
 		requireTokenCanAct(who)
 		const body = normalizeBody(input.body, false)
+		const mentions = normalizeMentions(input.mentions)
 		const thread = await requireThread(projectId, threadId)
 		if (target !== 'ready') {
 			refuseAgent(who, target === 'resolved' ? 'resolve' : 'dismiss')
@@ -543,7 +586,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		}
 		else if (thread.state !== 'open') throw transitionRefused(thread, 'ready')
 		const seen = await optionalSeen(projectId, thread, input.at)
-		return appendTo(projectId, thread, { kind: 'state', body, author: authorOf(who), seen, state: target }, {
+		return appendTo(projectId, thread, { kind: 'state', body, author: authorOf(who), seen, state: target, mentions }, {
 			from: target === 'ready' ? ['open'] : ACTIVE_REVIEW_STATES,
 			state: target,
 			...(target === 'ready' ? {} : { closedBy: who.accountId }),
@@ -577,9 +620,11 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const thread = await requireThread(projectId, threadId)
 			const limit = Math.min(Math.max(page.limit ?? DEFAULT_REVIEW_LIST_LIMIT, 1), MAX_REVIEW_LIST_LIMIT)
 			if (page.cursor !== undefined && !/^(?:0|[1-9]\d{0,8})$/u.test(page.cursor)) throw invalid('cursor is the nextCursor of the previous page.')
-			const found = await (await options.reviews()).messages(projectId, thread.id, { ...(page.cursor !== undefined ? { after: Number(page.cursor) } : {}), limit: limit + 1 })
+			const store = await options.reviews()
+			const found = await store.messages(projectId, thread.id, { ...(page.cursor !== undefined ? { after: Number(page.cursor) } : {}), limit: limit + 1 })
 			const shown = found.slice(0, limit)
-			return { thread: reviewThreadView(thread), messages: shown.map(messageView), ...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}) }
+			const mentions = await store.mentionsOf(projectId, shown.map(message => message.id))
+			return { thread: reviewThreadView(thread), messages: shown.map(message => reviewMessageView(message, mentions.get(message.id))), ...(found.length > limit ? { nextCursor: String(shown.at(-1)!.position) } : {}) }
 		},
 
 		async open(idOrSlug: string, input: OpenThreadInput, actor: ProjectActor) {
@@ -588,6 +633,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const anchor = normalizeAnchor(input.anchor)
 			let at = normalizeAt(input.at)
 			const body = normalizeBody(input.body, true)
+			const mentions = normalizeMentions(input.mentions)
 			if (input.blocking !== undefined && typeof input.blocking !== 'boolean') throw invalid('blocking is true or false.')
 			// 阻擋性（D126）：人開的預設是阻擋性，可以選「只是建議」；Agent 開的不是阻擋性。
 			if (who.agent && input.blocking === true) throw new ReviewError('review.blocking_not_allowed', 'Threads opened by an Agent are never blocking (D126); a person decides what blocks a merge.')
@@ -618,24 +664,26 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 					opener: authorOf(who),
 					body,
 					seen: seenOf(version, anchor.kind, anchor.id),
+					mentions,
 				})
 			}
 			// 屬於變更集的留言串在變更集的鎖裡開（和 merge 同一把鎖，順序也是變更集的鎖 → git 鎖）：merge 檢查合併前的限制到 push 完成之間
 			// 不會冒出新的阻擋性留言串；merge 之後變更集已經關閉，`changeSetVersion` 在鎖裡重新檢查時拒絕。
 			const opened = 'changeSetId' in chosen ? await options.changeSetService().withChangeSetLock(projectId, chosen.changeSetId, write) : await write()
 			if (!opened) throw notFound()
-			return { thread: reviewThreadView(opened.thread), message: messageView(opened.message) }
+			return { thread: reviewThreadView(opened.thread), message: reviewMessageView(opened.message, opened.mentions), notified: opened.notified }
 		},
 
 		async reply(idOrSlug: string, threadId: string, input: ReplyInput, actor: ProjectActor) {
 			const { projectId, who } = await begin(idOrSlug, actor, 'content.comment')
 			requireTokenCanAct(who)
 			const body = normalizeBody(input.body, true)
+			const mentions = normalizeMentions(input.mentions)
 			const thread = await requireThread(projectId, threadId)
 			if (!ACTIVE_REVIEW_STATES.includes(thread.state)) throw new ReviewError('review.invalid_transition', `The thread is ${thread.state}; a finalized thread takes no more replies (27 §2).`)
 			const seen = await optionalSeen(projectId, thread, input.at)
 			if (seen === null) throw invalid('at is the version you read: { changeSetId } for an open change set, or { branch } for a long-lived branch (27 §4, D73).')
-			return appendTo(projectId, thread, { kind: 'comment', body, author: authorOf(who), seen }, { from: ACTIVE_REVIEW_STATES })
+			return appendTo(projectId, thread, { kind: 'comment', body, author: authorOf(who), seen, mentions }, { from: ACTIVE_REVIEW_STATES })
 		},
 
 		markReady: (idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor) => transition(idOrSlug, threadId, input, actor, 'ready'),
@@ -647,13 +695,14 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			requireTokenCanAct(who)
 			if (typeof input.blocking !== 'boolean') throw invalid('blocking is true (blocking) or false (only a suggestion).')
 			const body = normalizeBody(input.body, false)
+			const mentions = normalizeMentions(input.mentions)
 			refuseAgent(who, 'change whether it blocks')
 			const thread = await requireThread(projectId, threadId)
 			// 阻擋性由人設定（D126）：Agent 開的留言串不是阻擋性；人開的由發起人本人改。
 			if (thread.openedByAgent) throw new ReviewError('review.blocking_not_allowed', 'Threads opened by an Agent are never blocking (D126).')
 			if (thread.openedBy !== who.accountId) throw new ReviewError('review.blocking_not_allowed', 'Only the person who opened the thread changes whether it blocks (D126).')
 			const blocking = input.blocking
-			const write = () => appendTo(projectId, thread, { kind: 'blocking', body, author: authorOf(who), seen: null, blocking }, { from: ACTIVE_REVIEW_STATES, blocking })
+			const write = () => appendTo(projectId, thread, { kind: 'blocking', body, author: authorOf(who), seen: null, blocking, mentions }, { from: ACTIVE_REVIEW_STATES, blocking })
 			const changeSetId = thread.changeSetId
 			if (!blocking || changeSetId === null) return write()
 			// 改成阻擋性會影響那個變更集的 merge：和開留言串一樣在變更集的鎖裡，重新確認變更集還開著（已經 merge 或放棄時阻擋性沒有作用）。

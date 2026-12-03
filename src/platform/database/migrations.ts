@@ -504,4 +504,37 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 14,
+		name: 'review-mentions-inbox',
+		// mention 和收件匣（P1-12、27 §5、D150）：訊息 mention 的對象，和每個收到通知的帳號在收件匣裡的一列（mention 職責時在送出的當下
+		// 展開成擁有它的成員）。欄位的意思見 `schema.ts`。帳號和職責不設外鍵（紀錄要比成員關係和職責活得久，比照訊息的作者）。外鍵不設
+		// ON DELETE，刪除專案時由 `deleteProjectInboxRows` 先刪。
+		up: async (db) => {
+			await db.schema.createTable('review_mentions')
+				.addColumn('message_id', 'text', column => column.notNull().references('review_messages.id'))
+				.addColumn('thread_id', 'text', column => column.notNull().references('review_threads.id'))
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('position', 'integer', column => column.notNull())
+				.addColumn('target_kind', 'text', column => column.notNull())
+				.addColumn('target_id', 'text', column => column.notNull())
+				.addColumn('target_name', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('review_mentions_pk', ['message_id', 'position'])
+				.execute()
+			await db.schema.createIndex('review_mentions_project').on('review_mentions').columns(['project_id']).execute()
+			await db.schema.createTable('inbox_items')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('account_id', 'text', column => column.notNull())
+				.addColumn('thread_id', 'text', column => column.notNull().references('review_threads.id'))
+				.addColumn('message_id', 'text', column => column.notNull().references('review_messages.id'))
+				.addColumn('direct', 'integer', column => column.notNull())
+				.addColumn('via_roles', 'text', column => column.notNull())
+				.addColumn('read_at', 'bigint')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addUniqueConstraint('inbox_items_account_message', ['account_id', 'message_id'])
+				.execute()
+			await db.schema.createIndex('inbox_items_recipient').on('inbox_items').columns(['project_id', 'account_id', 'id']).execute()
+		},
+	},
 ])

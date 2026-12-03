@@ -62,6 +62,10 @@ describe('server route table', () => {
 		expect(await hit('GET', `/api/projects/p/review-threads/${id}`)).toBe('api/projects/[slug]/review-threads/[threadId].get.ts')
 		expect(await hit('PATCH', `/api/projects/p/review-threads/${id}`)).toBe('api/projects/[slug]/review-threads/[threadId].patch.ts')
 		for (const action of ['messages', 'ready', 'resolve', 'dismiss']) expect(await hit('POST', `/api/projects/p/review-threads/${id}/${action}`)).toBe(`api/projects/[slug]/review-threads/[threadId]/${action}.post.ts`)
+		// 收件匣（P1-12）。
+		expect(await hit('GET', '/api/projects/p/inbox')).toBe('api/projects/[slug]/inbox.get.ts')
+		expect(await hit('GET', '/api/projects/p/inbox/unread-count')).toBe('api/projects/[slug]/inbox/unread-count.get.ts')
+		expect(await hit('POST', '/api/projects/p/inbox/mark')).toBe('api/projects/[slug]/inbox/mark.post.ts')
 	})
 
 	it('serves the Workspace settings of the project and of a change set (P0-15)', async () => {

@@ -3,6 +3,7 @@ import type { Kysely, Selectable } from 'kysely'
 import { generateUuidV7 } from '../../domain/uuid-v7'
 import type { PlatformSchema, ReviewMessagesTable, ReviewThreadsTable } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
+import { loadMentions, recordMentions, type MentionRecord, type MentionTarget, type RecordedMentions } from './mentions'
 import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
 /**
@@ -13,6 +14,7 @@ import { ACTIVE_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type R
  *   不重複。
  * - 狀態和阻擋性的改變帶「目前必須是哪些狀態」：條件不成立時什麼都不寫，回傳目前的留言串（並行的 resolve 只有一個成功）。
  * - 專案不存在或正在刪除時不寫（和刪除專案的交易依序執行，`lockLiveProject`）。
+ * - 訊息帶 mention 時，同一個交易記下 mention、展開成收件匣的通知（P1-12，`mentions.ts`）；對象不對時整個交易回復。
  */
 
 export type ReviewAuthor = Readonly<{
@@ -76,6 +78,8 @@ export type NewReviewMessage = Readonly<{
 	seen: ReviewSeen | null
 	state?: ReviewThreadState
 	blocking?: boolean
+	/** mention 的對象（P1-12，`mentions.ts`）：和訊息在同一個交易記下、展開成收件匣的通知。 */
+	mentions?: readonly MentionTarget[]
 }>
 
 export type NewReviewThread = Readonly<{
@@ -90,6 +94,8 @@ export type NewReviewThread = Readonly<{
 	/** 第一則留言。 */
 	body: string
 	seen: ReviewSeen
+	/** 第一則留言 mention 的對象（P1-12）。 */
+	mentions?: readonly MentionTarget[]
 }>
 
 /** 狀態或阻擋性的改變：目前的狀態必須是 `from` 之一（阻擋性另外必須和 `blocking` 不同），否則不寫。 */
@@ -190,7 +196,7 @@ export class ReviewThreadStore {
 	}
 
 	/** 開一個留言串和它的第一則留言。專案不存在或正在刪除時回傳 undefined。 */
-	async open(input: NewReviewThread): Promise<Readonly<{ thread: ReviewThreadRecord; message: ReviewMessageRecord }> | undefined> {
+	async open(input: NewReviewThread): Promise<Readonly<{ thread: ReviewThreadRecord; message: ReviewMessageRecord } & RecordedMentions> | undefined> {
 		const now = this.#now()
 		const id = generateUuidV7()
 		const row: ThreadRow = {
@@ -218,7 +224,8 @@ export class ReviewThreadStore {
 			if (!await lockLiveProject(trx, input.projectId)) return undefined
 			await trx.insertInto('review_threads').values(row).execute()
 			await trx.insertInto('review_messages').values(message).execute()
-			return { thread: threadOf(row), message: messageOf(message) }
+			const recorded = await recordMentions(trx, { projectId: input.projectId, threadId: id, messageId: message.id, author: input.opener, targets: input.mentions ?? [], now })
+			return { thread: threadOf(row), message: messageOf(message), ...recorded }
 		})
 	}
 
@@ -234,6 +241,23 @@ export class ReviewThreadStore {
 		query = query.orderBy('position')
 		if (page.limit !== undefined) query = query.limit(page.limit)
 		return (await query.execute()).map(messageOf)
+	}
+
+	/** 這些留言串（找不到的不列）。 */
+	async threadsByIds(projectId: string, ids: readonly string[]): Promise<readonly ReviewThreadRecord[]> {
+		if (ids.length === 0) return []
+		return (await this.#db.selectFrom('review_threads').selectAll().where('project_id', '=', projectId).where('id', 'in', [...ids]).execute()).map(threadOf)
+	}
+
+	/** 這些訊息（找不到的不列）。 */
+	async messagesByIds(projectId: string, ids: readonly string[]): Promise<readonly ReviewMessageRecord[]> {
+		if (ids.length === 0) return []
+		return (await this.#db.selectFrom('review_messages').selectAll().where('project_id', '=', projectId).where('id', 'in', [...ids]).execute()).map(messageOf)
+	}
+
+	/** 這些訊息 mention 的對象（P1-12）。 */
+	mentionsOf(projectId: string, messageIds: readonly string[]): Promise<ReadonlyMap<string, readonly MentionRecord[]>> {
+		return loadMentions(this.#db, projectId, messageIds)
 	}
 
 	async list(projectId: string, filter: ReviewThreadFilter): Promise<readonly ReviewThreadRecord[]> {
@@ -266,7 +290,7 @@ export class ReviewThreadStore {
 	 * 新增一則訊息；給了 `change` 時同一個交易改狀態或阻擋性。留言串不在、專案正在刪除時回傳 `{ ok: false }`（沒有 `thread`）；
 	 * `change` 的條件不成立時什麼都不寫，回傳目前的留言串。
 	 */
-	async append(projectId: string, threadId: string, message: NewReviewMessage, change?: ReviewThreadChange): Promise<Readonly<{ ok: true; thread: ReviewThreadRecord; message: ReviewMessageRecord }> | Readonly<{ ok: false; thread?: ReviewThreadRecord }>> {
+	async append(projectId: string, threadId: string, message: NewReviewMessage, change?: ReviewThreadChange): Promise<Readonly<{ ok: true; thread: ReviewThreadRecord; message: ReviewMessageRecord } & RecordedMentions> | Readonly<{ ok: false; thread?: ReviewThreadRecord }>> {
 		const now = this.#now()
 		return this.#db.transaction().execute(async (trx) => {
 			if (!await lockLiveProject(trx, projectId)) return { ok: false as const }
@@ -280,6 +304,7 @@ export class ReviewThreadStore {
 			}
 			const row = messageRow(projectId, threadId, current.messageCount, message, now)
 			await trx.insertInto('review_messages').values(row).execute()
+			const recorded = await recordMentions(trx, { projectId, threadId, messageId: row.id, author: message.author, targets: message.mentions ?? [], now })
 			await trx.updateTable('review_threads').set({
 				message_count: current.messageCount + 1,
 				...(change?.state !== undefined ? { state: change.state } : {}),
@@ -287,7 +312,7 @@ export class ReviewThreadStore {
 				...(change?.closedBy !== undefined ? { closed_at: now, closed_by: change.closedBy } : {}),
 			}).where('id', '=', threadId).execute()
 			const thread = threadOf((await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()))
-			return { ok: true as const, thread, message: messageOf(row) }
+			return { ok: true as const, thread, message: messageOf(row), ...recorded }
 		}).catch((error: unknown) => {
 			// 條件不成立：交易已經回復（連同更新的 `updated_at`）。
 			if (error instanceof UnchangedThread) return { ok: false as const, thread: error.thread }

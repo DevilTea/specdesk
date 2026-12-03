@@ -1,6 +1,7 @@
 import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
+import { REVIEW_MENTION_MAX } from '../platform/reviews/mentions'
 import { REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES } from '../platform/reviews/threads'
 import { projectPayload, projectQuery, routeParam, runProjectRoute } from './projects-http'
 import { MAX_REVIEW_LIST_LIMIT, type ReviewService } from './projects/reviews'
@@ -23,6 +24,8 @@ import { getServerRuntime } from './runtime'
  * - `POST /api/projects/:slug/review-threads/:threadId/messages`：`{ body, at? }` 回覆，201 `{ thread, message }`。
  * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`。
  * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人，D126），`{ thread, message }`。
+ * - 新增訊息的請求都可以帶 `mentions`（P1-12：`[{ accountId } | { roleId }]`），回應另外帶 `notified`（收到通知的帳號）；每則訊息
+ *   帶 `mentions`（對象和送出當時的名稱）。收件匣見 `inbox-http.ts`。
  */
 
 const id = z.string().min(1).max(100)
@@ -41,16 +44,23 @@ export const reviewAtSchema = z.union([
 
 const body = z.string().max(REVIEW_MESSAGE_MAX_LENGTH)
 
+/** mention 的對象（P1-12，27 §5、D150）：目前的成員（帳號 ID）或這個專案的職責（職責 ID）。 */
+export const reviewMentionsSchema = z.array(z.union([
+	z.object({ accountId: id.describe('The account ID of a current member of this project.') }).strict(),
+	z.object({ roleId: id.describe('The ID of a role of this project: every member holding it right now is notified.') }).strict(),
+])).max(REVIEW_MENTION_MAX).describe('Members or roles to notify (27 §5, D150; list_mention_targets lists them): each lands in their inbox. A role notifies every member holding it when the message is sent. People get no notification for their own messages; a message written by an Agent token does notify its owner.')
+
 export const openReviewThreadSchema = z.object({
 	anchor: reviewAnchorSchema,
 	at: reviewAtSchema.optional(),
 	body: body.describe('The first message.'),
 	blocking: z.boolean().optional().describe('People only: false makes it only a suggestion (default true, D126). Threads opened by an Agent are never blocking.'),
+	mentions: reviewMentionsSchema.optional(),
 }).strict()
 
-export const replyReviewThreadSchema = z.object({ body: body.describe('The reply.'), at: reviewAtSchema.optional() }).strict()
+export const replyReviewThreadSchema = z.object({ body: body.describe('The reply.'), at: reviewAtSchema.optional(), mentions: reviewMentionsSchema.optional() }).strict()
 
-export const reviewTransitionSchema = z.object({ body: body.optional().describe('An optional note.'), at: reviewAtSchema.optional() }).strict()
+export const reviewTransitionSchema = z.object({ body: body.optional().describe('An optional note.'), at: reviewAtSchema.optional(), mentions: reviewMentionsSchema.optional() }).strict()
 
 /** 一個留言串的訊息分頁（MCP `get_review_thread` 也用）。 */
 export const reviewMessagePageSchema = z.object({
@@ -58,7 +68,7 @@ export const reviewMessagePageSchema = z.object({
 	limit: z.number().int().min(1).max(MAX_REVIEW_LIST_LIMIT).optional().describe('Messages per page (default 100).'),
 }).strict()
 
-const blockingSchema = z.object({ blocking: z.boolean(), body: body.optional() }).strict()
+const blockingSchema = z.object({ blocking: z.boolean(), body: body.optional(), mentions: reviewMentionsSchema.optional() }).strict()
 
 const ANCHOR_KINDS = ['node', 'topicId', 'changeSetId', 'resourceId'] as const
 

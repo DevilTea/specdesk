@@ -35,6 +35,47 @@ export interface PlatformSchema {
 	workspace_last_valid_settings: WorkspaceLastValidSettingsTable
 	review_threads: ReviewThreadsTable
 	review_messages: ReviewMessagesTable
+	review_mentions: ReviewMentionsTable
+	inbox_items: InboxItemsTable
+}
+
+/**
+ * 訊息 mention 的對象（P1-12、27 §5、D150；`src/platform/reviews/mentions.ts`）：一則訊息 mention 了哪些成員或職責，依 `position`
+ * 排列。記下送出當時的名稱，之後成員離開、職責改名或刪除時照樣看得出當時 mention 的是誰。
+ */
+export interface ReviewMentionsTable {
+	message_id: string
+	thread_id: string
+	project_id: string
+	/** 在這則訊息的 mention 裡的順序，從 0 開始；`(message_id, position)` 不重複。 */
+	position: number
+	/** `account`（成員）或 `role`（職責）。 */
+	target_kind: string
+	/** 帳號 ID 或職責 ID。 */
+	target_id: string
+	/** 送出當時的顯示名稱（成員）或職責名稱。 */
+	target_name: string
+}
+
+/**
+ * 收件匣（P1-12、27 §5、D150）：一個帳號在一個專案收到的一則通知，對應一則 mention 到他的訊息。mention 職責時在送出的當下展開成
+ * 擁有它的成員，每人一列；同一則訊息同時 mention 本人和他的職責時只有一列，`direct`、`via_roles` 記下原因。
+ */
+export interface InboxItemsTable {
+	/** UUIDv7（收件匣依它排列）。 */
+	id: string
+	project_id: string
+	/** 收到通知的帳號。 */
+	account_id: string
+	thread_id: string
+	message_id: string
+	/** 1：直接 mention 這個成員。 */
+	direct: number
+	/** 經由哪些職責收到（職責 ID 的 JSON 陣列），沒有時是 `[]`。 */
+	via_roles: string
+	/** 已讀的時間；未讀是 null。 */
+	read_at: number | null
+	created_at: number
 }
 
 /**

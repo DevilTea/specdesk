@@ -75,6 +75,10 @@ export type ReviewErrorCode
 		| 'review.agent_not_allowed'
 	/** 只有人開的留言串可以是阻擋性（D126）；阻擋性只能由發起人改。 */
 		| 'review.blocking_not_allowed'
+	/** mention 的對象不是這個專案目前的成員，或不是這個專案的職責（P1-12，D150）。 */
+		| 'review.mention_not_found'
+	/** Agent token 不能把收件匣的通知標成已讀或未讀：通知是給擁有者本人的（P1-12）。 */
+		| 'review.inbox_agent_not_allowed'
 
 export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>> = Object.freeze({
 	'review.invalid_input': 400,
@@ -85,6 +89,8 @@ export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>>
 	'review.invalid_transition': 409,
 	'review.agent_not_allowed': 403,
 	'review.blocking_not_allowed': 403,
+	'review.mention_not_found': 404,
+	'review.inbox_agent_not_allowed': 403,
 })
 
 export class ReviewError extends Error {
