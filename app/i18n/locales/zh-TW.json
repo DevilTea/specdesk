@@ -485,6 +485,8 @@
       "invalid_alias": "暫時代號的格式不正確，或是指向了保留原本 ID 的節點。",
       "alias_duplicate": "同一批裡重複定義了同一個暫時代號。",
       "alias_undefined": "這一批用了沒有定義的暫時代號。",
+      "invalid_text_ref": "規則內文裡的引用寫法不正確：要寫內部 ID、要有收尾，也不能用看起來很像的寫法。",
+      "too_many_text_refs": "規則內文引用的規則超過上限。",
       "node_deleted": "這個內嵌節點已經刪除，請先復原。",
       "node_not_deleted": "這個內嵌節點沒有被刪除。",
       "invalid_move": "只有內嵌節點可以搬移。",

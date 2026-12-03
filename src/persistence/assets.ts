@@ -200,6 +200,25 @@ export class AssetStore {
 		return { ok: true, id, changes, metadataBytes }
 	}
 
+	/** Asset 的 ID（資料夾名稱），不讀內容。 */
+	async ids(): Promise<readonly string[]> {
+		return this.persistence.withReadLock(async () => {
+			await this.persistence.assertWritableUnlocked()
+			return this.idsUnlocked()
+		})
+	}
+
+	/** {@link ids}，給已經持有讀取鎖的呼叫端（例如變更集的 `snapshot`）。 */
+	async idsUnlocked(): Promise<readonly string[]> {
+		const entries = await this.persistence.listDirectoryUnlocked(ASSET_DIRECTORY) ?? []
+		return entries.filter(entry => entry.isDirectory() && isUuidV7(entry.name)).map(entry => entry.name).sort()
+	}
+
+	/** {@link read}，給已經持有讀取鎖的呼叫端（例如變更集的 `snapshot`）。 */
+	readInLock(id: string): Promise<StoredAsset | undefined> {
+		return this.readUnlocked(id)
+	}
+
 	private async readUnlocked(id: string): Promise<StoredAsset | undefined> {
 		const path = assetMetadataPath(id)
 		const bytes = await this.persistence.readOptionalBytesUnlocked(path)
