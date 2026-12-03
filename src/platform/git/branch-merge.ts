@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 
+import { resourceUnitOfPath } from '../../persistence/assets'
 import { isSignedSpecdeskCommit, type ProjectSigner } from '../change-sets/signature'
 import { MERGE_CHANGE_SET_KIND, specdeskKindOf } from '../change-sets/trailers'
 import { changedPaths, ChangeSetGitError, isCommitId, listRemoteRefsUnder, replayOnto, WRITE_CONFIG } from './change-sets'
@@ -80,10 +81,26 @@ export async function planResourceMerge(session: GitSession, cwd: string, input:
 	}
 	const both = [...theirs].filter(path => mine.has(path)).sort()
 	const same = await identicalPaths(session, cwd, input.target, input.source, both)
-	return {
+	const expanded = expandConflictsToResources({
+		workspacePath: input.workspacePath,
+		conflicted: both.filter(path => !same.has(path)),
 		apply: [...theirs].filter(path => !mine.has(path)).sort(),
-		conflicts: both.filter(path => !same.has(path)),
-	}
+	})
+	return { apply: expanded.apply, conflicts: expanded.conflicted }
+}
+
+/**
+ * 衝突以資源為單位（D176）：一個資源可能有好幾個檔案（Asset 的 `asset.json` 和 `content`，`src/persistence/assets.ts`）。其中一個
+ * 檔案衝突時，要套用的那一方只改到的同一個資源的其他檔案也算衝突、不套用，衝突的資源整個保留目標的版本，不會一半是一方、一半是
+ * 另一方（例如 `asset.json` 記的 digest 和內容對不起來）。一個檔案一個資源的情況結果不變。路徑是 repo 裡的路徑，順序照輸入。
+ */
+export function expandConflictsToResources(input: Readonly<{ workspacePath: string; conflicted: readonly string[]; apply: readonly string[] }>): Readonly<{ conflicted: readonly string[]; apply: readonly string[] }> {
+	const prefix = `${input.workspacePath}/`
+	const unitOf = (path: string) => resourceUnitOfPath(path.startsWith(prefix) ? path.slice(prefix.length) : path)
+	const units = new Set(input.conflicted.map(unitOf))
+	const moved = input.apply.filter(path => units.has(unitOf(path)))
+	if (moved.length === 0) return { conflicted: [...input.conflicted], apply: [...input.apply] }
+	return { conflicted: [...input.conflicted, ...moved], apply: input.apply.filter(path => !units.has(unitOf(path))) }
 }
 
 /**

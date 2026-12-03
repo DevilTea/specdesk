@@ -85,6 +85,8 @@ describe('defaults', () => {
 			personalTokenElevatedPermissions: 'allow',
 			passwordMinLength: 12,
 			signInRateLimit: { maxAttempts: 10, windowSeconds: 60 },
+			// D249：Asset 的單檔大小上限，預設 2 MiB。
+			assetMaxBytes: 2 * 1024 * 1024,
 		})
 		// 本機路徑當遠端預設關閉（23 §2〔推得：D26〕）；`specdesk dev` 也不會打開它。
 		expect(config.git).toEqual({ allowLocalRemotes: false })
@@ -109,6 +111,7 @@ describe('defaults', () => {
 			SPECDESK_PASSWORD_MIN_LENGTH: '16',
 			SPECDESK_SIGN_IN_MAX_ATTEMPTS: '5',
 			SPECDESK_SIGN_IN_WINDOW_SECONDS: '300',
+			SPECDESK_ASSET_MAX_BYTES: '1048576',
 			SPECDESK_TRUST_PROXY: 'true',
 			SPECDESK_ALLOW_LOCAL_REMOTES: 'true',
 			PORT: '4000',
@@ -124,6 +127,7 @@ describe('defaults', () => {
 			personalTokenElevatedPermissions: 'deny',
 			passwordMinLength: 16,
 			signInRateLimit: { maxAttempts: 5, windowSeconds: 300 },
+			assetMaxBytes: 1048576,
 		})
 	})
 })

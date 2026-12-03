@@ -6,6 +6,8 @@ import { projectRefusal, type ProjectOperation, type ProjectStateFlags } from '.
 import type { TokenIdentity, TokenService } from '../platform/projects/tokens'
 import { CORE_MODULE, isModuleEnabled, type OptionalModule, type WorkspaceModule, type WorkspaceSettingsChange } from '../platform/workspace/settings'
 import { acceptTargetSchema, openSchema, renameSchema, retargetSchema } from '../server/change-sets-http'
+import { assetIdSchema, listAssetsQuerySchema, replaceAssetSchema, revisionOnlySchema, uploadAssetSchema } from '../server/assets-http'
+import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
@@ -49,6 +51,7 @@ export type McpServices = Readonly<{
 	tokens: () => Promise<TokenService>
 	changeSets: () => ChangeSetService
 	workspaceSettings: () => WorkspaceSettingsService
+	assets: () => AssetService
 }>
 
 type Listing = 'everyone' | 'any-write' | 'any-write-or-merge' | `${string}.write`
@@ -275,6 +278,78 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		readOnly: false,
 		input: z.object({ changeSetId, ...configureSchema.shape }).strict(),
 		run: async (input, context, services) => services.workspaceSettings().configure(context.projectId, input.changeSetId, input.change as WorkspaceSettingsChange, context.actor, input.expectedRevision === undefined ? {} : { expectedRevision: input.expectedRevision }),
+	}),
+	// Asset（P1-07；20 §8、24 §1「Asset 的寫入工具」；D154：有任何一個內容分類的撰寫權限就能寫，所以列出條件是 `any-write`）。
+	tool({
+		name: 'list_assets',
+		title: 'List the Assets in a change set',
+		description: 'Lists the Assets (shared binary files such as screenshots, sketches and logos) in a change set, without their content: id, name, mediaType, size, digest and the revision to pass as expectedRevision. Deleted Assets are left out unless includeDeleted is true. unreferenced: true lists only the Assets no resource refers to (candidates for soft deletion; nothing is cleaned up automatically).',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...listAssetsQuerySchema.shape }).strict(),
+		run: async (input, context, services) => ({ assets: await services.assets().list(context.projectId, input.changeSetId, context.actor, { includeDeleted: input.includeDeleted === true, unreferenced: input.unreferenced === true }) }),
+	}),
+	tool({
+		name: 'get_asset',
+		title: 'Read an Asset in a change set',
+		description: 'Returns one Asset in a change set: its metadata and revision, and with includeContent: true its content as base64 (contentBase64).',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, assetId: assetIdSchema, includeContent: z.boolean().optional() }).strict(),
+		run: async (input, context, services) => {
+			if (input.includeContent !== true) return { asset: await services.assets().get(context.projectId, input.changeSetId, input.assetId, context.actor) }
+			const read = await services.assets().content(context.projectId, input.changeSetId, input.assetId, context.actor)
+			return { asset: read.asset, contentBase64: read.content.toString('base64') }
+		},
+	}),
+	tool({
+		name: 'upload_asset',
+		title: 'Upload an Asset into a change set',
+		description: 'Uploads a new Asset into a change set: a display name, its media type (type/subtype, such as image/png) and the content as standard base64. Any write permission in the project is enough (Assets have no category of their own). The platform limits the size of one file; larger content is refused. The returned id is how other resources refer to it. An Asset needs no approval of its own, but the change set still needs people to merge it.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'any-write',
+		readOnly: false,
+		input: z.object({ changeSetId, ...uploadAssetSchema.shape }).strict(),
+		run: async (input, context, services) => services.assets().upload(context.projectId, input.changeSetId, input, context.actor),
+	}),
+	tool({
+		name: 'replace_asset',
+		title: 'Replace the content of an Asset',
+		description: 'Replaces the content (and optionally the name) of an existing Asset, keeping its id, so everything that refers to it shows the new content; the resources referring to it count as affected. Pass expectedRevision from list_assets or get_asset; while the Asset is conflicted in the change set it must be the revision of the target version (D230).',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'any-write',
+		readOnly: false,
+		input: z.object({ changeSetId, assetId: assetIdSchema, ...replaceAssetSchema.shape }).strict(),
+		run: async (input, context, services) => services.assets().replace(context.projectId, input.changeSetId, input.assetId, input, context.actor),
+	}),
+	tool({
+		name: 'delete_asset',
+		title: 'Delete an Asset (soft)',
+		description: 'Marks an Asset as deleted in a change set. It keeps its id and content and can be restored with restore_asset; references to it become warnings. Pass expectedRevision from list_assets or get_asset.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'any-write',
+		readOnly: false,
+		destructive: true,
+		input: z.object({ changeSetId, assetId: assetIdSchema, ...revisionOnlySchema.shape }).strict(),
+		run: async (input, context, services) => services.assets().remove(context.projectId, input.changeSetId, input.assetId, input, context.actor),
+	}),
+	tool({
+		name: 'restore_asset',
+		title: 'Restore a deleted Asset',
+		description: 'Restores an Asset deleted with delete_asset. Pass expectedRevision from list_assets (includeDeleted: true) or get_asset.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'any-write',
+		readOnly: false,
+		input: z.object({ changeSetId, assetId: assetIdSchema, ...revisionOnlySchema.shape }).strict(),
+		run: async (input, context, services) => services.assets().restore(context.projectId, input.changeSetId, input.assetId, input, context.actor),
 	}),
 ])
 
