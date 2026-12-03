@@ -104,6 +104,8 @@ export type PlatformPolicy = Readonly<{
 	passwordMinLength: number
 	/** 登入頻率限制：`windowSeconds` 秒內最多 `maxAttempts` 次失敗（29 §3）。 */
 	signInRateLimit: Readonly<{ maxAttempts: number; windowSeconds: number }>
+	/** Asset 單一檔案的大小上限，以位元組計（D249）；超過時拒絕上傳和替換。 */
+	assetMaxBytes: number
 }>
 
 export type PlatformConfig = Readonly<{
@@ -133,6 +135,17 @@ export type PlatformConfigEntry = Readonly<{
 	value: string
 }>
 
+/**
+ * Asset 單一檔案的大小上限（D249：平台設定；第一版不用 Git LFS，內容直接進 Git 歷史，所以預設保守）。預設 2 MiB。
+ *
+ * 上限的上限（{@link ASSET_MAX_BYTES_CEILING}）來自上傳的路徑：Asset 透過 MCP 的寫入工具上傳（24 §1），內容是 base64，放在 JSON-RPC
+ * 的 body 裡，而 MCP 的 body 最多 4 MiB（`src/server/mcp-http.ts` 的 `MCP_BODY_MAX_BYTES`）。保留 64 KiB 給 JSON 的其他部分，base64
+ * 的 3/4 是位元組數：(4 MiB − 64 KiB) ÷ 4 × 3 = 3,096,576。設得更大也上傳不了，所以不接受。
+ */
+export const ASSET_MAX_BYTES_DEFAULT = 2 * 1024 * 1024
+export const ASSET_MAX_BYTES_MIN = 1024
+export const ASSET_MAX_BYTES_CEILING = (4 * 1024 * 1024 - 64 * 1024) / 4 * 3
+
 /** 支援 `_FILE` 的機密變數。 */
 export const SECRET_VARIABLES = Object.freeze(['SPECDESK_SECRET_KEY', 'SPECDESK_SECRET_KEY_PREVIOUS', 'SPECDESK_DATABASE_URL'] as const)
 
@@ -156,6 +169,7 @@ export const CONFIG_VARIABLES: readonly Readonly<{ name: string; category: Confi
 	{ name: 'SPECDESK_PASSWORD_MIN_LENGTH', category: 'policy', secret: false },
 	{ name: 'SPECDESK_SIGN_IN_MAX_ATTEMPTS', category: 'policy', secret: false },
 	{ name: 'SPECDESK_SIGN_IN_WINDOW_SECONDS', category: 'policy', secret: false },
+	{ name: 'SPECDESK_ASSET_MAX_BYTES', category: 'policy', secret: false },
 ])
 
 export const DEFAULT_SQLITE_FILE_NAME = 'specdesk.sqlite'
@@ -496,6 +510,7 @@ export function loadPlatformConfig(env: Env = process.env, options: LoadOptions 
 			maxAttempts: reader.integer('SPECDESK_SIGN_IN_MAX_ATTEMPTS', 10, 1, 1000),
 			windowSeconds: reader.integer('SPECDESK_SIGN_IN_WINDOW_SECONDS', 60, 1, 86400),
 		}),
+		assetMaxBytes: reader.integer('SPECDESK_ASSET_MAX_BYTES', ASSET_MAX_BYTES_DEFAULT, ASSET_MAX_BYTES_MIN, ASSET_MAX_BYTES_CEILING),
 	})
 	if (providers.length === 0 && reader.problems.every(problem => !problem.startsWith('SPECDESK_AUTH_PROVIDERS')))
 		reader.problems.push('SPECDESK_AUTH_PROVIDERS lists no sign-in provider.')
@@ -543,6 +558,7 @@ function displayValue(config: PlatformConfig, name: string): string {
 		case 'SPECDESK_PASSWORD_MIN_LENGTH': return String(config.policy.passwordMinLength)
 		case 'SPECDESK_SIGN_IN_MAX_ATTEMPTS': return String(config.policy.signInRateLimit.maxAttempts)
 		case 'SPECDESK_SIGN_IN_WINDOW_SECONDS': return String(config.policy.signInRateLimit.windowSeconds)
+		case 'SPECDESK_ASSET_MAX_BYTES': return String(config.policy.assetMaxBytes)
 		default: throw new Error(`Unknown platform configuration variable ${name}.`)
 	}
 }

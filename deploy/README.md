@@ -121,6 +121,12 @@ docker compose -f compose.yaml -f compose.postgres.yaml up -d
 2. 把 `.env` 的 `SPECDESK_IMAGE` 改成新版本。
 3. `docker compose pull && docker compose up -d`。compose 會先停掉舊容器，再用同一個資料目錄啟動新容器；新容器啟動時完成資料庫的 migration，`/api/health` 回 200 之後 Caddy 才會轉送。
 
+### 加入 Asset 之前建立的專案
+
+從加入 Asset 的版本（第 1 階段 P1-07）起，服務的 clone 對 Workspace 資料夾關掉 Git 的內容轉換：規格 repo 的 `.gitattributes` 裡的換行（`text`、`eol`）、`filter`、`ident`、`working-tree-encoding` 不再改寫 Workspace 的檔案（20 §8）。新建立的專案從 clone 的第一次取出就是原樣。
+
+更早建立的專案只會補上設定，不會把已經照 `.gitattributes` 轉換取出的檔案重新取出。如果那個專案的規格 repo 的 `.gitattributes` 會轉換 Workspace 裡檔案的換行或編碼（例如 `* text=auto eol=crlf`），服務的 clone 會看到沒有人寫過的修改：主要 worktree 跟不上遠端，變更集的下一次寫入也可能 commit 這些轉換。這種專案請重新建立：先 merge 或放棄開著的變更集，刪除專案，再用同一個 repo 重新建立並完成 G0。規格 repo 沒有 `.gitattributes`，或沒有轉換 Workspace 裡的檔案時，不必處理。
+
 ## 備份和還原
 
 資料庫（帳號、成員、職責、token、加密的 Git 認證、進行中的留言串、操作紀錄）不在遠端的變更集備份裡（D87、D134），要定期備份：

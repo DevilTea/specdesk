@@ -90,7 +90,7 @@ describe('the MCP tool catalog (P0-17)', () => {
 			expect(listed).toEqual(MCP_TOOLS.filter(item => item.readOnly && item.operation !== 'changeset.manage').map(item => item.name))
 			expect(toolCallRefusal(MCP_TOOLS.find(item => item.name === 'open_change_set')!, context(overrides))).toMatchObject({ code })
 		}
-		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）；內容的寫入（例如語意節點，P1-03）要等專案正常。
+		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）；內容的寫入（例如 Asset、語意節點，P1-07、P1-03）要等專案正常。
 		const uninitialized = context({ phase: 'uninitialized', permissions: ['config.write', 'semantic.write'] })
 		expect(MCP_TOOLS.filter(item => !toolListed(item, uninitialized)).map(item => item.name)).toEqual(MCP_TOOLS.filter(item => item.operation === 'content.write').map(item => item.name))
 		expect(MCP_TOOLS.some(item => item.operation === 'content.write')).toBe(true)

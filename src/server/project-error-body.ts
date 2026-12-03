@@ -13,6 +13,7 @@ import { SEMANTIC_BATCH_ERROR_HTTP_STATUS, SemanticBatchError } from '../platfor
 import { SemanticReadError } from '../platform/semantic/reads'
 import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS, WorkspaceSettingsError } from '../platform/workspace/settings'
 import { auditQueryErrorBody } from './audit-http'
+import { ASSET_ERROR_HTTP_STATUS, AssetError } from './projects/assets'
 
 /**
  * 專案服務的錯誤轉成回應的 body（HTTP 的 `/api/projects/:slug/*` 和 P0-17 的 MCP 工具共用）：同一個錯誤在兩個介面得到同一個
@@ -98,6 +99,11 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 	if (error instanceof SemanticReadError) {
 		const status = error.code === 'semantic.node_not_found' ? 404 : 400
 		return { status, body: { status: status === 404 ? 'not_found' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (error instanceof AssetError) {
+		// Asset（P1-07）的錯誤。
+		const status = ASSET_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
 	}
 	if (error instanceof TokenError) {
 		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400

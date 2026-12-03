@@ -5,10 +5,11 @@ import { basename, join, relative } from 'node:path'
 
 import { generateUuidV7, isUuidV7 } from '../../domain/uuid-v7'
 import { diagnostics } from '../../logging/diagnostics'
+import { isAssetContentPath } from '../../persistence/assets'
 import type { FileNativePersistence, CommittedResourceChange } from '../../persistence/file-native'
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
-import { categoryOfResource } from '../../platform/change-sets/categories'
+import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
 import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
 import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatBackupMessage, LINE_BREAKING, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
@@ -55,7 +56,7 @@ import {
 	updateRefs,
 	worktreeStatus,
 } from '../../platform/git/change-sets'
-import { findExternalCommits, identicalPaths, mergeBases, planResourceMerge } from '../../platform/git/branch-merge'
+import { expandConflictsToResources, findExternalCommits, identicalPaths, mergeBases, planResourceMerge, withWholeAssets } from '../../platform/git/branch-merge'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitFailureClass, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import type { GitFailure, RemoteTarget } from '../../platform/git/operations'
@@ -269,6 +270,8 @@ export type RemoteBackup = Readonly<{
 /** 唯讀的檢視：讀取變更集的內容，不能寫入（`read`）。 */
 export type ChangeSetReader = Readonly<{
 	workspace: Readonly<{ read: FileNativePersistence['workspace']['read']; readInspected: FileNativePersistence['workspace']['readInspected'] }>
+	/** Asset（20 §8）的唯讀檢視。 */
+	assets: Readonly<{ read: FileNativePersistence['assets']['read']; readContent: FileNativePersistence['assets']['readContent']; list: FileNativePersistence['assets']['list'] }>
 	inspectWorkspace: FileNativePersistence['inspectWorkspace']
 	classifyResourcePath: FileNativePersistence['classifyResourcePath']
 	collection(kind: string): Readonly<{ read: (id: string) => ReturnType<ReturnType<FileNativePersistence['collection']>['read']>; list: (options?: Readonly<{ includeDeleted?: boolean }>) => ReturnType<ReturnType<FileNativePersistence['collection']>['list']> }>
@@ -277,6 +280,7 @@ export type ChangeSetReader = Readonly<{
 function readerOf(engine: FileNativePersistence): ChangeSetReader {
 	return Object.freeze({
 		workspace: Object.freeze({ read: engine.workspace.read.bind(engine.workspace), readInspected: engine.workspace.readInspected.bind(engine.workspace) }),
+		assets: Object.freeze({ read: engine.assets.read.bind(engine.assets), readContent: engine.assets.readContent.bind(engine.assets), list: engine.assets.list.bind(engine.assets) }),
 		inspectWorkspace: engine.inspectWorkspace.bind(engine),
 		classifyResourcePath: engine.classifyResourcePath.bind(engine),
 		collection: (kind: string) => {
@@ -287,7 +291,10 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 }
 
 export type WriteRequest<T> = Readonly<{
-	/** 這次預計寫到的分類（D130），用來提早拒絕；最後照實際寫到的資源判斷權限和記錄作者。 */
+	/**
+	 * 這次預計寫到的分類（D130），或 Asset 的 `asset`（`categories.ts` 的 `ASSET_WRITE_SCOPE`，D154），用來提早拒絕；最後照實際寫到的
+	 * 資源判斷權限和記錄作者。
+	 */
 	categories: readonly string[]
 	/** 在變更集的 worktree 用儲存引擎寫入。丟出錯誤時整個寫入不算：worktree 還原、不 commit、不記寫入者。 */
 	run: (engine: FileNativePersistence, context: WriteContext) => Promise<T>
@@ -432,6 +439,19 @@ type Actor = Readonly<{ identity: TrailerIdentity; permissions: readonly string[
 type FetchedBackup = Readonly<{ id: string; commit: string; metadata: BackupMetadata | undefined; parents: readonly string[]; unreadable?: boolean }>
 
 const iso = (value: number | null): string | null => value === null ? null : new Date(value).toISOString()
+
+/** 寫入的範圍：內容分類，或 Asset（`categories.ts`，D154）。作者和寫入紀錄記的就是它。 */
+type WriteScope = ContentCategory | typeof ASSET_WRITE_SCOPE
+
+/** 一種資源寫入時的範圍；對不到時是 undefined（fail closed）。 */
+function scopeOfResource(kind: string): WriteScope | undefined {
+	return isAssetResource(kind) ? ASSET_WRITE_SCOPE : categoryOfResource(kind)
+}
+
+/** 這組權限能不能寫這些範圍：分類要有 `<分類>.write`；Asset 要有任何一個內容分類的撰寫權限（D154）。對不到範圍的一律不能。 */
+function permitsScopes(permissions: readonly string[], scopes: readonly (WriteScope | undefined)[]): boolean {
+	return scopes.every(scope => scope !== undefined && (scope === ASSET_WRITE_SCOPE ? permissions.some(key => key.endsWith('.write')) : permissions.includes(`${scope}.write`)))
+}
 
 /**
  * 沒有自己權限 key 的作者動作：改標題、標成可以審查、放棄（23 §3 第 1 點）、重新備份（D209）、解除自稱的 merge（D218）。透過 token
@@ -674,12 +694,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		throw new ProjectError('auth.scope_denied', `${what} needs a write permission (<category>.write) in this project (23 §3).`, { requiredKeys: CONTENT_CATEGORIES.map(category => `${category}.write`) })
 	}
 
-	function requireCategories(who: Actor, categories: readonly ContentCategory[]): void {
-		const missing = categories.filter(category => !who.permissions.includes(`${category}.write`))
+	function requireCategories(who: Actor, scopes: readonly WriteScope[]): void {
+		// Asset 不另外設分類：有任何一個內容分類的撰寫權限就能寫（D154）。
+		if (scopes.includes(ASSET_WRITE_SCOPE)) requireAnyWrite(who, 'Writing an Asset')
+		const missing = scopes.filter((scope): scope is ContentCategory => scope !== ASSET_WRITE_SCOPE && !who.permissions.includes(`${scope}.write`))
 		if (missing.length > 0) throw new ProjectError('auth.scope_denied', `This write needs ${missing.map(category => `\`${category}.write\``).join(', ')} in this project.`, { requiredKeys: missing.map(category => `${category}.write`) })
 	}
 
-	const writeOperation = (categories: readonly ContentCategory[]): ProjectOperation => categories.every(category => category === 'config') ? 'config.write' : 'content.write'
+	const writeOperation = (categories: readonly WriteScope[]): ProjectOperation => categories.every(category => category === 'config') ? 'config.write' : 'content.write'
 
 	async function requireChangeSet(projectId: string, id: string, open = true): Promise<ChangeSetRecord> {
 		const record = isUuidV7(id) ? await (await options.changeSets()).get(projectId, id) : undefined
@@ -771,7 +793,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			if (!head) throw unavailable()
 			// worktree 目錄在、但已經不是有效的 worktree：搬開保留，不刪掉。
 			const moved = existsSync(worktree) ? await moveAside(projectId, id) : undefined
-			await addWorktree(session, clone, worktree, head)
+			await addWorktree(session, clone, worktree, head, context.persistence.workspacePath)
 			await removeStaleState(context, worktree)
 			return moved
 		}))
@@ -966,7 +988,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					head = status.head
 				}
 				else {
-					await engine.withLock(() => resetWorktree(session, worktree, head!))
+					await engine.withLock(() => resetWorktree(session, worktree, head!, workspacePath))
 				}
 			}
 			let discarded: Readonly<{ reason: string; paths: readonly string[] }> | undefined
@@ -974,15 +996,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const paths = await dirtyPaths(session, worktree, workspacePath)
 				const writer = record.pendingWriter
 				const kinds = paths.map(path => conflictEntry(engine, workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' }).kind)
-				const categories = [...new Set(kinds.map(kind => categoryOfResource(kind)))]
+				const categories = [...new Set(kinds.map(kind => scopeOfResource(kind)))]
 				const permissions = writer ? await permissionsOfWriter(projectId, writer) : undefined
-				const allowed = writer !== null && permissions !== undefined && categories.every(category => category !== undefined && permissions.includes(`${category}.write`))
+				const allowed = writer !== null && permissions !== undefined && permitsScopes(permissions, categories)
 				if (!allowed) {
 					await engine.withLock(() => discardWorktreeChanges(session, worktree, workspacePath))
 					discarded = { reason: writer === null ? 'unknown_writer' : 'permission', paths: paths.map(path => path.slice(workspacePath.length + 1)) }
 				}
 				else {
-					await store.recordAuthors(id, { accountId: writer.accountId, via: writer.via, displayName: writer.displayName }, categories as ContentCategory[], true)
+					await store.recordAuthors(id, { accountId: writer.accountId, via: writer.via, displayName: writer.displayName }, categories as WriteScope[], true)
 					const committed = await commitWorkspace(session, worktree, workspacePath, `specdesk: recover an interrupted write to change set ${id}`)
 					if (committed) {
 						await updateRefs(session, clone, [{ ref: changeSetRef(id), commit: committed, expected: head }])
@@ -1001,9 +1023,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const ours = conflictRefs.find(item => item.ref === conflictRef(id, n, 'ours'))?.commit
 				const preBase = conflictRefs.find(item => item.ref === conflictRef(id, n, 'base'))?.commit
 				if (!ours || !preBase) continue
-				const mine = new Set(await changedPaths(session, clone, preBase, ours, workspacePath))
-				const theirs = await changedPaths(session, clone, preBase, base, workspacePath)
-				for (const path of theirs.filter(item => mine.has(item))) pending.push(conflictEntry(engine, workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: ours, theirsCommit: base }))
+				const mine = await changedPaths(session, clone, preBase, ours, workspacePath)
+				const theirs = new Set(await changedPaths(session, clone, preBase, base, workspacePath))
+				// 和同步一樣以資源為單位（D176）：Asset 有一個檔案衝突時，我方改到的另一個檔案也算衝突。
+				const { conflicted } = expandConflictsToResources({ workspacePath, conflicted: mine.filter(path => theirs.has(path)), apply: mine.filter(path => !theirs.has(path)) })
+				for (const path of conflicted) pending.push(conflictEntry(engine, workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: ours, theirsCommit: base }))
 				syncCount = n
 			}
 			return { discarded, fixed: { head, base, syncCount, conflicts: pending } }
@@ -1137,19 +1161,20 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		if (paths.length === 0) return { categories: [], unclassified: [] }
 		const entries = await classified(projectId, repository.workspacePath, paths)
 		const categories = new Set(entries.flatMap(entry => entry.category === null ? [] : [entry.category]))
-		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified: entries.filter(entry => entry.category === null).map(entry => entry.path) }
+		// Asset 的檔案需要 0 位核准（D249）：不算進任何分類，也不算對不到分類（fail closed 只留給其他檔案）。
+		return { categories: CONTENT_CATEGORIES.filter(category => categories.has(category)), unclassified: entries.filter(entry => entry.category === null && !entry.asset).map(entry => entry.path) }
 	}
 
 	/**
-	 * repo 裡的路徑對應的 Workspace 相對路徑和分類（D130；對不到分類時是 null）。資源種類只看路徑和登記的集合（每個 worktree 都一樣），
+	 * repo 裡的路徑對應的 Workspace 相對路徑和分類（D130；對不到分類時是 null，Asset 的檔案另外標出來，D154）。資源種類只看路徑和登記的集合（每個 worktree 都一樣），
 	 * 用專案主要 worktree 的引擎分類，不開變更集的引擎。
 	 */
-	async function classified(projectId: string, workspacePath: string, paths: readonly string[]): Promise<readonly Readonly<{ path: string; category: ContentCategory | null }>[]> {
+	async function classified(projectId: string, workspacePath: string, paths: readonly string[]): Promise<readonly Readonly<{ path: string; category: ContentCategory | null; asset: boolean }>[]> {
 		if (paths.length === 0) return []
 		const engine = (await options.registry().open(projectId)).persistence
 		return paths.map((path) => {
 			const entry = conflictEntry(engine, workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' })
-			return { path: entry.path, category: categoryOfResource(entry.kind) ?? null }
+			return { path: entry.path, category: categoryOfResource(entry.kind) ?? null, asset: isAssetResource(entry.kind) }
 		})
 	}
 
@@ -1164,8 +1189,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const clone = layoutOf(project.id).clone
 		return local(async session => Promise.all(rows.map(async (row) => {
 			const repoPath = `${repository.workspacePath}/${row.path}`
-			const ours = await readCommittedFile(session, clone, row.oursCommit, repoPath, CONFLICT_FILE_MAX_BYTES)
-			const theirs = await readCommittedFile(session, clone, row.theirsCommit, repoPath, CONFLICT_FILE_MAX_BYTES)
+			// Asset 的內容是二進位檔，不當成文字回傳（只回傳存不存在）；兩個版本的中繼資料在 `asset.json` 那一列。
+			const limit = isAssetContentPath(row.path) ? -1 : CONFLICT_FILE_MAX_BYTES
+			const ours = await readCommittedFile(session, clone, row.oursCommit, repoPath, limit)
+			const theirs = await readCommittedFile(session, clone, row.theirsCommit, repoPath, limit)
 			return Object.freeze({
 				path: row.path,
 				kind: row.kind,
@@ -1226,7 +1253,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const base = await options.gitLock.shared(project.id, () => local(async (session) => {
 				const commit = await targetCommit(session, project.id, target)
 				await updateRefs(session, clone, [{ ref: changeSetRef(id), commit }, { ref: baseRef(id), commit }])
-				await addWorktree(session, clone, worktree, commit)
+				await addWorktree(session, clone, worktree, commit, context.persistence.workspacePath)
 				await removeStaleState(context, worktree)
 				return commit
 			}))
@@ -1259,7 +1286,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					// 衝突的雙方版本都在 Git ref 裡（D176）：我方是來源 commit，對方是 base（目的分支）。
 					...(input.conflicts.length > 0 ? [{ ref: conflictRef(id, n, 'ours'), commit: input.source.commit }, { ref: conflictRef(id, n, 'base'), commit: input.mergeBase ?? input.base }] : []),
 				])
-				await addWorktree(session, clone, worktree, input.head)
+				await addWorktree(session, clone, worktree, input.head, repository.workspacePath)
 				await removeStaleState(context, worktree)
 			}))
 			const conflicts = input.conflicts.map(path => conflictEntry(context.persistence, repository.workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: input.source.commit, theirsCommit: input.base }))
@@ -1321,18 +1348,18 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	// ---- 寫入 ----
 
-	function normalizeCategories(raw: readonly string[]): readonly ContentCategory[] {
+	function normalizeCategories(raw: readonly string[]): readonly WriteScope[] {
 		const categories = [...new Set(raw)]
-		if (categories.length === 0 || categories.some(category => !(CONTENT_CATEGORIES as readonly string[]).includes(category)))
-			throw new ChangeSetError('change_set.invalid_categories', `A write names the categories it writes, from ${CONTENT_CATEGORIES.join(', ')} (D130).`)
-		return categories as ContentCategory[]
+		if (categories.length === 0 || categories.some(category => category !== ASSET_WRITE_SCOPE && !(CONTENT_CATEGORIES as readonly string[]).includes(category)))
+			throw new ChangeSetError('change_set.invalid_categories', `A write names the categories it writes, from ${CONTENT_CATEGORIES.join(', ')} (D130), or ${ASSET_WRITE_SCOPE} for Assets (D154).`)
+		return categories as WriteScope[]
 	}
 
-	/** 實際寫到的資源推出的分類；對不到分類的資源丟出 `change_set.unknown_resource`。 */
-	function categoriesOfChanges(changes: readonly CommittedResourceChange[]): readonly ContentCategory[] {
-		const categories = new Set<ContentCategory>()
+	/** 實際寫到的資源推出的範圍（分類或 Asset）；對不到的資源丟出 `change_set.unknown_resource`。 */
+	function categoriesOfChanges(changes: readonly CommittedResourceChange[]): readonly WriteScope[] {
+		const categories = new Set<WriteScope>()
 		for (const change of changes) {
-			const category = categoryOfResource(change.kind)
+			const category = scopeOfResource(change.kind)
 			if (!category) throw new ChangeSetError('change_set.unknown_resource', `The write changed a ${change.kind} resource, which belongs to no content category this version knows, so it is refused.`)
 			categories.add(category)
 		}
@@ -1369,7 +1396,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				if (committed !== undefined && await resolveCommit(session, clone, changeSetRef(id)) === committed)
 					await updateRefs(session, clone, [{ ref: changeSetRef(id), commit: previous, expected: committed }])
 				await engine.withLock(async () => {
-					await resetWorktree(session, worktreeOf(projectId, id), previous)
+					await resetWorktree(session, worktreeOf(projectId, id), previous, workspacePath)
 					await discardWorktreeChanges(session, worktreeOf(projectId, id), workspacePath)
 				})
 			})
@@ -1386,7 +1413,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 和資料庫的寫入序號是一個單位：任何一步失敗都照 {@link rollbackWrite} 還原，回報失敗的寫入不會之後才變成內容。
 	 * 沒有改到任何東西時回傳 undefined。
 	 */
-	async function commitWrite(projectId: string, id: string, engine: FileNativePersistence, record: ChangeSetRecord, input: Readonly<{ categories: readonly ContentCategory[]; resolved: (changes: readonly CommittedResourceChange[]) => Promise<readonly string[]>; changes: readonly CommittedResourceChange[]; actor: AuditActor; acceptedTarget?: boolean }>): Promise<ChangeSetRecord | undefined> {
+	async function commitWrite(projectId: string, id: string, engine: FileNativePersistence, record: ChangeSetRecord, input: Readonly<{ categories: readonly WriteScope[]; resolved: (changes: readonly CommittedResourceChange[]) => Promise<readonly string[]>; changes: readonly CommittedResourceChange[]; actor: AuditActor; acceptedTarget?: boolean }>): Promise<ChangeSetRecord | undefined> {
 		const repository = await requireRepository(projectId)
 		const clone = layoutOf(projectId).clone
 		let committed: string | undefined
@@ -1421,7 +1448,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const changes: CommittedResourceChange[] = []
 				const stop = engine.onCanonicalCommit(committed => changes.push(...committed))
 				let result: T
-				let derived: readonly ContentCategory[]
+				let derived: readonly WriteScope[]
 				try {
 					result = await request.run(engine, context)
 					stop()
@@ -1440,7 +1467,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					return { result, written: false, changeSet: await viewFor(record) }
 				}
 				await store.recordAuthors(id, who.identity, derived, true)
-				await store.removeAuthors(id, who.identity, declaredInserted.filter(category => !derived.includes(category as ContentCategory)))
+				await store.removeAuthors(id, who.identity, declaredInserted.filter(category => !derived.includes(category as WriteScope)))
 				const updated = await commitWrite(project.id, id, engine, record, {
 					categories: derived,
 					changes,
@@ -1465,11 +1492,14 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const who = await resolveActor(project.id, actor)
 			await requireChangeSet(project.id, id)
 			const store = await options.changeSets()
-			const conflict = (await store.conflicts(id)).find(item => item.path === path)
+			const rows = await store.conflicts(id)
+			const conflict = rows.find(item => item.path === path)
 			if (!conflict) throw new ChangeSetError('change_set.no_conflict', `${JSON.stringify(path)} is not a conflicted resource of this change set.`)
-			// 引擎認得的資源要有那個分類的撰寫權限；不屬於任何資源的檔案（`file`）不知道分類，有任何撰寫權限就能採用目標的版本，
-			// 作者記成不知道分類（`*`，算作每個分類的作者）。
-			const category = categoryOfResource(conflict.kind)
+			// 以資源為單位（D176）：Asset 的 `asset.json` 和 `content` 是同一個資源，採用目標的版本時兩個衝突一起解決，不會留下一半。
+			const paths = isAssetResource(conflict.kind) ? rows.filter(item => item.kind === conflict.kind && item.key === conflict.key).map(item => item.path) : [path]
+			// 引擎認得的資源要有那個分類的撰寫權限（Asset 是任何一個分類的撰寫權限，D154）；不屬於任何資源的檔案（`file`）不知道分類，
+			// 有任何撰寫權限就能採用目標的版本，作者記成不知道分類（`*`，算作每個分類的作者）。
+			const category = scopeOfResource(conflict.kind)
 			if (category) {
 				requireCategories(who, [category])
 				await assertState(project.id, writeOperation([category]))
@@ -1486,13 +1516,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				await store.recordAuthors(id, who.identity, [authored], true)
 				try {
 					// 衝突的資源在 worktree 裡本來就是目標分支的版本；不是時（理論上不會）換成 base 的版本。
-					await engine.withLock(() => local(session => takeFileFrom(session, worktreeOf(project.id, id), record.baseCommit, `${repository.workspacePath}/${path}`)))
+					await engine.withLock(() => local(async (session) => {
+						for (const item of paths) await takeFileFrom(session, worktreeOf(project.id, id), record.baseCommit, `${repository.workspacePath}/${item}`, repository.workspacePath)
+					}))
 				}
 				catch (error) {
 					await rollbackWrite(project.id, id, engine, record.headCommit, undefined)
 					throw error
 				}
-				const updated = await commitWrite(project.id, id, engine, record, { categories: category ? [category] : [], changes: [], actor: who.audit, resolved: async () => [path], acceptedTarget: true })
+				const updated = await commitWrite(project.id, id, engine, record, { categories: category ? [category] : [], changes: [], actor: who.audit, resolved: async () => paths, acceptedTarget: true })
 				scheduleBackup(project.id, id)
 				return viewFor(updated!)
 			})
@@ -1589,8 +1621,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const theirs = new Set(await changedPaths(session, clone, record.baseCommit, onto, workspacePath))
 			// 雙方把同一個資源改成相同的內容不算衝突，也不用再套用（新的 base 已經是這個內容，D221）。
 			const same = await identicalPaths(session, clone, record.headCommit, onto, mine.filter(path => theirs.has(path)))
-			const conflicted = mine.filter(path => theirs.has(path) && !same.has(path))
-			const apply = mine.filter(path => !theirs.has(path))
+			// 以資源為單位（D176）：多檔的資源（Asset 的中繼資料和內容）有一個檔案衝突時，我方只改到的其他檔案也算衝突、保留目標分支的
+			// 版本，不會留下一半是我方、一半是目標分支的資源。
+			const { conflicted, apply } = expandConflictsToResources({ workspacePath, conflicted: mine.filter(path => theirs.has(path) && !same.has(path)), apply: mine.filter(path => !theirs.has(path)) })
 			const head = await replayOnto(session, clone, { onto, head: record.headCommit, apply, message: `specdesk: sync change set ${id} onto ${record.targetBranch} ${onto}` })
 			const n = record.syncCount + 1
 			await updateRefs(session, clone, [
@@ -1600,7 +1633,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			])
 			refsMoved = true
 			await options.afterSyncRefs?.(id)
-			await engine.withLock(() => resetWorktree(session, worktree, head))
+			await engine.withLock(() => resetWorktree(session, worktree, head, workspacePath))
 			return {
 				head,
 				conflicts: conflicted.map(path => conflictEntry(engine, workspacePath, path, { oursRef: conflictRef(id, n, 'ours'), oursCommit: record.headCommit, theirsCommit: onto })),
@@ -2298,7 +2331,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				{ ref: conflictRef(id, n, 'base'), commit: base, expected: null },
 			]),
 		])
-		await addWorktree(session, clone, worktree, head)
+		await addWorktree(session, clone, worktree, head, workspacePath)
 		await removeStaleState(context, worktree)
 		const classifier = context.openWorktreeEngine(worktree)
 		try {
@@ -2455,7 +2488,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 權限時不採用（留在保留的位置），記進操作紀錄。對不到分類的資源一律不採用。採用的部分以檔案為單位 replay 到重建的
 	 * head 上。回傳新的 head（沒有要採用的就是 undefined）、丟掉的部分和要記成作者的分類。
 	 */
-	async function salvage(session: GitSession, context: ProjectContext, projectId: string, record: ChangeSetRecord, kept: string, onto: string): Promise<Readonly<{ head: string | undefined; restoresCommitted: boolean; discarded: Readonly<{ reason: string; paths: readonly string[] }> | null; author: Readonly<{ categories: readonly ContentCategory[] }> | null }>> {
+	async function salvage(session: GitSession, context: ProjectContext, projectId: string, record: ChangeSetRecord, kept: string, onto: string): Promise<Readonly<{ head: string | undefined; restoresCommitted: boolean; discarded: Readonly<{ reason: string; paths: readonly string[] }> | null; author: Readonly<{ categories: readonly WriteScope[] }> | null }>> {
 		const none = { head: undefined, restoresCommitted: false, discarded: null, author: null }
 		const workspacePath = (await requireRepository(projectId)).workspacePath
 		const source = join(kept, ...workspacePath.split('/'))
@@ -2472,27 +2505,28 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const changed = await changedPaths(session, clone, from, snapshot, workspacePath)
 			if (changed.length === 0) return none
 			const classifier = context.openWorktreeEngine(kept)
-			let entries: readonly Readonly<{ path: string; category: ContentCategory | undefined }>[]
-			try { entries = changed.map(path => ({ path, category: categoryOfResource(conflictEntry(classifier, workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' }).kind) })) }
+			let entries: readonly Readonly<{ path: string; category: WriteScope | undefined }>[]
+			try { entries = changed.map(path => ({ path, category: scopeOfResource(conflictEntry(classifier, workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' }).kind) })) }
 			finally { await classifier.close() }
 			const unknownKinds = entries.filter(entry => entry.category === undefined).map(entry => entry.path)
 			const relativeOf = (paths: readonly string[]) => paths.map(path => path.slice(workspacePath.length + 1))
 			const uncommitted = headKnown || record.pendingWriter !== null
 			let apply = entries.filter(entry => entry.category !== undefined).map(entry => entry.path)
 			let discarded: { reason: string; paths: readonly string[] } | null = unknownKinds.length > 0 ? { reason: 'unknown_resource', paths: relativeOf(unknownKinds) } : null
-			let author: { categories: readonly ContentCategory[] } | null = null
+			let author: { categories: readonly WriteScope[] } | null = null
 			if (uncommitted && apply.length > 0) {
 				const writer = record.pendingWriter
 				const categories = [...new Set(entries.filter(entry => entry.category !== undefined).map(entry => entry.category!))]
 				const permissions = writer ? await permissionsOfWriter(projectId, writer) : undefined
-				if (writer === null || permissions === undefined || !categories.every(category => permissions.includes(`${category}.write`))) {
+				if (writer === null || permissions === undefined || !permitsScopes(permissions, categories)) {
 					discarded = { reason: writer === null ? 'unknown_writer' : 'permission', paths: relativeOf(changed) }
 					apply = []
 				}
 				else author = { categories }
 			}
 			if (apply.length === 0) return { head: undefined, restoresCommitted: false, discarded, author: null }
-			const head = await replayOnto(session, clone, { onto, head: snapshot, apply, message: `specdesk: salvage the kept worktree of change set ${record.id}` })
+			// Asset 的兩個檔案一起從快照取（D176），不會一半是快照、一半是重建的 head。
+			const head = await replayOnto(session, clone, { onto, head: snapshot, apply: withWholeAssets({ workspacePath, apply }), message: `specdesk: salvage the kept worktree of change set ${record.id}` })
 			if ((await changedPaths(session, clone, onto, head, workspacePath)).length === 0) return { head: undefined, restoresCommitted: false, discarded, author: null }
 			// 資料庫記的 head 找不到時，採用的差異也包括 commit 過、沒推上去的寫入。
 			return { head, restoresCommitted: !headKnown, discarded, author }
@@ -2580,19 +2614,19 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				if (!base) throw new ChangeSetError('change_set.target_missing', `The target branch ${record.targetBranch} of change set ${id} no longer exists.`)
 				const head = headKnown ? record.headCommit : base
 				await updateRefs(session, clone, [{ ref: changeSetRef(id), commit: head, expected: null }, { ref: baseRef(id), commit: base, expected: null }])
-				await addWorktree(session, clone, worktree, head)
+				await addWorktree(session, clone, worktree, head, context.persistence.workspacePath)
 				await removeStaleState(context, worktree)
 				result = { base, head, source: salvageable ? 'salvage' : 'none', lostReason: headKnown ? null : foreign ? 'foreign_backup' : malformedOwn ? 'malformed_backup' : 'no_backup', conflicts: [], syncCount: 0, ignoredPaths: [], droppedConflicts: [] }
 			}
 			let salvaged = false
 			let discarded: Readonly<{ reason: string; paths: readonly string[] }> | null = null
-			let author: Readonly<{ categories: readonly ContentCategory[] }> | null = null
+			let author: Readonly<{ categories: readonly WriteScope[] }> | null = null
 			if (recovered && moved !== null) {
 				const merged = await salvage(session, context, projectId, record, moved.absolute, result.head)
 				discarded = merged.discarded
 				if (merged.head) {
 					await updateRefs(session, clone, [{ ref: changeSetRef(id), commit: merged.head, expected: result.head }])
-					await resetWorktree(session, worktree, merged.head)
+					await resetWorktree(session, worktree, merged.head, context.persistence.workspacePath)
 					// 採用的差異包括 commit 過、沒推上去的寫入：內容沒有丟失。
 					result = { ...result, head: merged.head, lostReason: merged.restoresCommitted ? null : result.lostReason }
 					author = merged.author

@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { signMergeMessage } from '../src/platform/change-sets/signature'
 import { formatMergeMessage } from '../src/platform/change-sets/trailers'
-import { ChangeSetGitError } from '../src/platform/git/change-sets'
-import { combineWorkspace, findExternalCommits, gitMergeTree, workspacePathBlocked } from '../src/platform/git/branch-merge'
+import { ChangeSetGitError, replayOnto } from '../src/platform/git/change-sets'
+import { combineWorkspace, findExternalCommits, gitMergeTree, planResourceMerge, withWholeAssets, workspacePathBlocked } from '../src/platform/git/branch-merge'
 import { SecretKeyring } from '../src/platform/secret-key'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { git, makeDirectoryOutsideGit } from './support/git'
@@ -238,5 +238,48 @@ describe('which merge commits change the Workspace (23 §5.1, efd17b01)', () => 
 		const mg = c([q, p2], { p: 'c', q: 'd' })
 		const r3 = c([mg], { p: 'c', q: 'd2' }, 'change-set')
 		expect(await flagged(p2, r3)).toEqual(['p'])
+	})
+})
+
+// P1-07（D176、20 §8）：Asset 的 `asset.json` 和 `content` 是同一個資源。
+describe('an Asset is one resource across its two files when merging branches and replaying snapshots (D176)', () => {
+	const ID = '01936b3e-7d2a-7c4e-8f00-0000000000c1'
+	const META = `.specdesk/assets/${ID}/asset.json`
+	const CONTENT = `.specdesk/assets/${ID}/content`
+	const write = (dir: string, path: string, text: string) => {
+		mkdirSync(join(dir, path, '..'), { recursive: true })
+		writeFileSync(join(dir, path), text)
+	}
+	const commit = (dir: string, message: string) => {
+		git(dir, 'add', '-A')
+		git(dir, 'commit', '-qm', message)
+		return git(dir, 'rev-parse', 'HEAD').trim()
+	}
+
+	it('plans a conflict on both files when one side renames and the other replaces, and replays a whole Asset from a snapshot', async () => {
+		const dir = await repo()
+		write(dir, META, '{"name":"a","digest":"1"}\n')
+		write(dir, CONTENT, 'one')
+		const base = commit(dir, 'base')
+		git(dir, 'checkout', '-q', '-b', 'src')
+		write(dir, META, '{"name":"a","digest":"2"}\n')
+		write(dir, CONTENT, 'two')
+		const source = commit(dir, 'source replaces')
+		git(dir, 'checkout', '-q', 'main')
+		write(dir, META, '{"name":"renamed","digest":"1"}\n')
+		const target = commit(dir, 'target renames')
+		await withGitSession({ kind: 'none' }, async (session) => {
+			const plan = await planResourceMerge(session, dir, { target, source, bases: [base], workspacePath: '.specdesk' })
+			// 以檔案為單位會只把 asset.json 當衝突、把來源的 content 套用過去，留下 digest 1 配 content two。
+			expect({ apply: plan.apply, conflicts: [...plan.conflicts].sort() }).toEqual({ apply: [], conflicts: [META, CONTENT] })
+			// 從快照套用只改了 asset.json 的差異：content 也從同一份快照取。
+			const replayed = await replayOnto(session, dir, { onto: target, head: source, apply: withWholeAssets({ workspacePath: '.specdesk', apply: [META] }), message: 'replay' })
+			expect(git(dir, 'show', `${replayed}:${CONTENT}`)).toBe('two')
+			expect(git(dir, 'show', `${replayed}:${META}`)).toContain('"digest":"2"')
+			// 兩邊都沒有的檔案只是不存在，不會失敗。
+			const other = `.specdesk/assets/01936b3e-7d2a-7c4e-8f00-0000000000c2/asset.json`
+			expect(withWholeAssets({ workspacePath: '.specdesk', apply: [other] })).toEqual([other, other.replace('asset.json', 'content')])
+			await expect(replayOnto(session, dir, { onto: target, head: source, apply: withWholeAssets({ workspacePath: '.specdesk', apply: [other] }), message: 'replay missing' })).resolves.toMatch(/^[0-9a-f]{40}$/u)
+		}, { temporaryDirectory: await sessionDirectory() })
 	})
 })
