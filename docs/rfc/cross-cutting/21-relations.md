@@ -72,6 +72,10 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
     | 目標已被軟刪除（例如變更集 A 刪除 X，變更集 B 同時新增指向 X 的引用，D58） | 只警告 | 在交接範圍內就擋 |
 
   - 結構性引用（§2）套用同樣的規則。
+  - 來源節點本身已軟刪除時，它持有的引用指向不存在的目標只警告，不擋 merge；來源復原後照上表檢查〔共識：D257〕。
+  - 種類不對的關係：寫入時只拒絕新加的（[11](../domains/11-semantic-spec.md) §2），既有的照 [20](20-storage-identity.md) §7「關係合法」和 [22](22-access-approval.md) §3 的圖完整性擋 merge〔推得：D110、D250〕。
+  - 目標分支上存在的資源檔，在 merge 結果裡整個不見（不是軟刪除，例如繞過服務直接刪檔）時擋 merge，和內嵌節點 ID 一樣（D58、D252）〔推得：D58、D252〕。
+  - Workspace 的語意資料夾和 `assets/` 底下不符合版面的檔案，validate 回報 error、擋 merge（merge 結果要通過全部驗證，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。
 - **語意一致性**：由 Agent 審查，結果標為 review finding，不算驗證結果。
 
 ## 5. Semantic Diff 和 Change Impact〔共識：見各條〕
