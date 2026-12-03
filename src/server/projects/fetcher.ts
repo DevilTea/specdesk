@@ -68,9 +68,19 @@ export type FetchStatus = Readonly<{
 	recloned?: boolean
 }>
 
+/**
+ * fetch 的結果。`reason: 'failed'` 帶失敗的分類（`failure`，和 {@link FetchStatus} 相同，D205：不帶 git 的原始輸出），merge 的回應
+ * 用它（{@link fetchFailureCategory}）。
+ */
 export type FetchOutcome =
 	| Readonly<{ fetched: true; recloned?: boolean }>
-	| Readonly<{ fetched: false; reason: 'stopped' | 'not_fetchable' | 'not_configured' | 'failed' | 'credentials_failed' | 'closed' }>
+	| Readonly<{ fetched: false; reason: 'stopped' | 'not_fetchable' | 'not_configured' | 'credentials_failed' | 'closed' }>
+	| Readonly<{ fetched: false; reason: 'failed'; failure: FetchFailure }>
+
+/** 沒有 fetch 成功時給回應用的分類（D205）：失敗時是分類過的原因（例如 `network`），其他是沒有 fetch 的原因（例如 `stopped`）。 */
+export function fetchFailureCategory(outcome: Extract<FetchOutcome, { fetched: false }>): string {
+	return outcome.reason === 'failed' ? outcome.failure : outcome.reason
+}
 
 export type ProjectFetcherOptions = Readonly<{
 	projects: () => Promise<ProjectService>
@@ -212,10 +222,10 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 			if (failure !== 'credential' && !(CREDENTIAL_FAILURES as readonly string[]).includes(failure)) {
 				// 暫時性的錯誤（D202）：開始失敗時記進操作紀錄，之後的重試不記。
 				await noteHealth(projectId, previous, { ok: false, failure })
-				return { fetched: false, reason: 'failed' }
+				return { fetched: false, reason: 'failed', failure }
 			}
 			// 認證失敗記成狀態的轉換（認證失效，`markCredentialsFailedIf`），不另外記 fetch 開始失敗。
-			return await markCredentialsFailed(projectId, stamp, failure) ? { fetched: false, reason: 'credentials_failed' } : { fetched: false, reason: 'failed' }
+			return await markCredentialsFailed(projectId, stamp, failure) ? { fetched: false, reason: 'credentials_failed' } : { fetched: false, reason: 'failed', failure }
 		}
 		// 遠端 URL 每次都照目前的平台設定重新檢查（本機路徑可能已經關掉，D26）。
 		let remote: ParsedRemote
@@ -291,7 +301,7 @@ export function createProjectFetcher(options: ProjectFetcherOptions): ProjectFet
 				if (error instanceof RepositoryError && error.failure !== undefined) return failed(error.failure as GitFailureClass, error.detail)
 				return failed('other', error instanceof Error ? error.message : String(error))
 			}
-			if (cloned.skipped) return { fetched: false, reason: 'failed' }
+			if (cloned.skipped) return { fetched: false, reason: 'failed', failure: 'workspace' }
 			unopenable.delete(projectId)
 			await noteHealth(projectId, record(projectId, { at: new Date(now()).toISOString(), ok: true, recloned: true }), { ok: true })
 			try {

@@ -1031,6 +1031,7 @@
       "merged": "已 merge",
       "abandoned": "已放棄",
       "pending": "merge 結果不明",
+      "abandonedPending": "merge 結果不明，之後可能變成已 merge",
       "claimed": "有自稱的 merge",
       "conflicts": "{n} 個衝突 | {n} 個衝突",
       "contentLost": "可能少了內容",
@@ -1154,6 +1155,8 @@
       "unavailable": "這個變更集暫時無法使用；伺服器會在下一次從遠端更新後重試。",
       "merged": "已經 merge 進 {branch}。",
       "abandoned": "這個變更集已經放棄。",
+      "abandonedPendingTitle": "已放棄，merge 結果不明（之後可能變成已 merge）",
+      "abandonedPending": "放棄之前，commit {commit} 在 {date} 推到 {branch}，不知道有沒有落地。之後從遠端更新時，{branch} 含有這個 commit，變更集就改成已 merge；{branch} 移到不含它的地方或被刪除，就維持已放棄。",
       "contentResetTitle": "這個變更集的內容遺失了",
       "contentReset": "伺服器的副本在 {date} 遺失，也找不到可以用的備份，內容回到目標分支的版本。請重新寫入，或放棄這個變更集。",
       "contentResetMerge": "伺服器的副本在 {date} 遺失，也找不到可以用的備份。merge 它會把來源記成已 merge、卻沒有它的 Workspace 修改，所以不能 merge：請放棄它，重新做一次分支合併。"

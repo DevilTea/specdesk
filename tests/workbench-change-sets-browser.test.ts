@@ -48,13 +48,13 @@ async function api(account: Readonly<{ username: string; password: string }>, me
 	return fetch(`${server.origin}${path}`, { method, headers: { cookie: `${cookie.name}=${cookie.value}`, origin: server.origin, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
 }
 
-async function signedIn(account: Readonly<{ username: string; password: string }>, touch = false): Promise<{ context: BrowserContext; page: Page }> {
+async function signedIn(account: Readonly<{ username: string; password: string }>, touch = false, locale: 'en-US' | 'zh-TW' = 'en-US'): Promise<{ context: BrowserContext; page: Page }> {
 	const cookie = await signIn(server.origin, account)
 	const context = await browser.newContext({ viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 }, colorScheme: 'light', ...(touch ? { hasTouch: true, isMobile: true } : {}) })
-	await context.addInitScript(() => {
+	await context.addInitScript((chosen) => {
 		localStorage.setItem('nuxt-color-mode', 'light')
-		localStorage.setItem('specdesk.workbench.locale', 'en-US')
-	})
+		localStorage.setItem('specdesk.workbench.locale', chosen)
+	}, locale)
 	await context.addCookies([{ ...cookie, url: server.origin, httpOnly: true, sameSite: 'Lax' }])
 	return { context, page: await context.newPage() }
 }
@@ -770,6 +770,68 @@ describe('the initialization entry and list badges (D56, D208)', () => {
 		}
 		finally { await close(context, page) }
 	}, 90_000)
+})
+
+describe('abandoned while the merge result is unknown (D219, D245)', () => {
+	const PENDING = { commit: 'e'.repeat(40), targetBranch: 'main', since: NOW }
+	const UNKNOWN = '01970000-0000-7000-8000-0000000000d1'
+	const PLAIN = '01970000-0000-7000-8000-0000000000d2'
+	const OPEN = '01970000-0000-7000-8000-0000000000d3'
+
+	it('marks it in the list as possibly becoming merged, apart from a plain abandoned one and an open one with an unknown result', async () => {
+		for (const [locale, label] of [['en-US', 'Merge result unknown, may become merged'], ['zh-TW', 'merge 結果不明，之後可能變成已 merge']] as const) {
+			const { context, page } = await signedIn(server.account, false, locale)
+			try {
+				await page.route(`**/api/projects/${server.project.slug}/change-sets?*`, route => route.fulfill({ json: { changeSets: [
+					detailOf({ id: UNKNOWN, title: 'Abandoned, unknown', state: 'abandoned', mergePending: PENDING, closedAt: NOW }),
+					detailOf({ id: PLAIN, title: 'Abandoned', state: 'abandoned', closedAt: NOW }),
+					detailOf({ id: OPEN, title: 'Open, unknown', mergePending: PENDING }),
+				] } }))
+				await go(page, `/projects/${server.project.slug}/change-sets`)
+				await page.locator('[data-change-sets-list]').waitFor({ timeout: 15_000 })
+				const states = (id: string) => page.locator(`[data-change-set-link="${id}"] [data-change-set-state]`).evaluateAll(elements => elements.map(element => element.getAttribute('data-change-set-state')))
+				await expect.poll(() => states(UNKNOWN), { timeout: 10_000 }).toEqual(['abandoned', 'abandoned-pending'])
+				expect(await states(PLAIN), locale).toEqual(['abandoned'])
+				expect(await states(OPEN), locale).toEqual(['ready', 'pending'])
+				expect(await page.locator(`[data-change-set-link="${UNKNOWN}"] [data-change-set-state="abandoned-pending"]`).innerText(), locale).toBe(label)
+			}
+			finally { await close(context, page) }
+		}
+	}, 120_000)
+
+	it('says on the detail page that it may still become merged, and shows the merged or plain abandoned banner once settled', async () => {
+		for (const [locale, title] of [['en-US', 'Abandoned; the merge result is unknown (it may still become merged)'], ['zh-TW', '已放棄，merge 結果不明（之後可能變成已 merge）']] as const) {
+			const { context, page } = await signedIn(server.account, false, locale)
+			try {
+				let detail = detailOf({ state: 'abandoned', mergePending: PENDING, closedAt: NOW })
+				await fakeChangeSet(page, () => detail)
+				await go(page, detailPath())
+				const banner = page.locator('[data-change-set-abandoned="pending"]')
+				await banner.waitFor({ timeout: 15_000 })
+				const text = await banner.innerText()
+				expect(text, locale).toContain(title)
+				expect(text, locale).toContain(PENDING.commit.slice(0, 12))
+				expect(text, locale).toContain('main')
+				expect(await page.locator('[data-change-set-state="abandoned-pending"]').count(), locale).toBe(1)
+				// 已經關閉：不是開啟中的「結果不明」，沒有動作。
+				expect(await page.locator('[data-change-set-pending]').count(), locale).toBe(0)
+				expect(await page.locator('[data-change-set-actions]').count(), locale).toBe(0)
+				if (locale !== 'en-US') continue
+				// 之後的 fetch 確定落地：重新讀到已 merge。
+				detail = detailOf({ state: 'merged', mergedCommit: PENDING.commit, closedAt: NOW })
+				await page.reload({ waitUntil: 'networkidle' })
+				await page.locator('[data-change-set-merged]').waitFor({ timeout: 15_000 })
+				expect(await page.locator('[data-change-set-abandoned]').count()).toBe(0)
+				// 確定沒有落地：紀錄清掉，只剩一般的已放棄。
+				detail = detailOf({ state: 'abandoned', closedAt: NOW })
+				await page.reload({ waitUntil: 'networkidle' })
+				await page.locator('[data-change-set-abandoned=""]').waitFor({ timeout: 15_000 })
+				expect(await page.locator('[data-change-set-abandoned="pending"]').count()).toBe(0)
+				expect(await page.locator('[data-change-set-state="abandoned-pending"]').count()).toBe(0)
+			}
+			finally { await close(context, page) }
+		}
+	}, 120_000)
 })
 
 describe('merge change sets that discard the source\'s changes (D127, D180)', () => {

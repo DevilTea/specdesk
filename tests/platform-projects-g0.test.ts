@@ -619,7 +619,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 				await p.setup.setCredential(p.id, { kind: 'https_token', token: newToken }, p.admin)
 				await p.setup.verify(p.id, p.admin)
 				release()
-				expect(await fetching).toEqual({ fetched: false, reason: 'failed' })
+				expect(await fetching).toEqual({ fetched: false, reason: 'failed', failure: 'auth' })
 			}
 			finally {
 				warn.mockRestore()
@@ -642,13 +642,13 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			await server.close()
 			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 			try {
-				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'network' })
 				expect(fetcher.status(p.id)).toMatchObject({ ok: false, failure: 'network' })
 				// 給成員看的狀態只有分類（D205）；git 的輸出只寫進伺服器的 log。
 				expect(Object.keys(fetcher.status(p.id)!).sort()).toEqual(['at', 'failure', 'ok'])
 				expect(warn.mock.calls.flat().join('\n')).toContain('unable to access')
 				// 操作紀錄只記開始失敗（帶分類），重試不再記（22 §4〔推得：D202〕）。
-				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+				expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'network' })
 				const health = (await listAudit(database.db, { scope: 'project', projectId: p.id })).filter(event => event.action.startsWith('project.fetch_'))
 				expect(health.map(event => [event.action, event.details])).toEqual([['project.fetch_failing', { failure: 'network' }]])
 				expect(JSON.stringify(health)).not.toContain('unable to access')
@@ -765,12 +765,12 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		cleanups.push(() => refusing.close())
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 		try {
-			expect(await refusing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
-			expect(await refusing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await refusing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'configuration' })
+			expect(await refusing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'configuration' })
 			// 重新啟動（新的 fetcher，程序裡沒有狀態）：資料庫已經記了開始失敗，不再記。
 			const restarted = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: false })
 			cleanups.push(() => restarted.close())
-			expect(await restarted.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await restarted.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'configuration' })
 		}
 		finally {
 			warn.mockRestore()
@@ -940,7 +940,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			// fetch 失敗之後、寫入之前，專案管理者換了認證。
 			const racing = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: true, beforeMarkCredentialsFailed: async (id) => { await repositories.saveCredential(id, { kind: 'none' }, { kind: 'system' }) } })
 			cleanups.push(() => racing.close())
-			expect(await racing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await racing.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'not_found' })
 			expect((await projects.projectState(p.id))?.credentialsFailed).toBe(false)
 			// 設定沒有變：照樣標。
 			expect(await fetcher(p).fetchNow(p.id)).toEqual({ fetched: false, reason: 'credentials_failed' })
@@ -975,11 +975,11 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 		try {
 			const watching = fetcher(p)
-			expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'local' })
 			expect(watching.status(p.id)).toMatchObject({ ok: false, failure: 'local' })
 			expect(warn.mock.calls.flat().join('\n')).toMatch(/dubious ownership[\s\S]*D215/u)
 			// 再試一次也一樣：不重新 clone，clone 和標記都還在。
-			expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'local' })
 			expect(existsSync(marker)).toBe(true)
 			expect(recloned).toEqual([])
 		}
@@ -1006,7 +1006,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 			try {
 				const watching = fetcher(p)
-				expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+				expect(await watching.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'local' })
 				expect(watching.status(p.id)).toMatchObject({ ok: false, failure: 'local' })
 				expect(warn.mock.calls.flat().join('\n')).toMatch(/D215/u)
 			}
@@ -1094,14 +1094,14 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		cleanups.push(() => fetcher.close())
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 		try {
-			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'workspace' })
 			expect(fetcher.status(p.id)).toMatchObject({ ok: false, failure: 'workspace' })
-			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
-			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'workspace' })
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'workspace' })
 			expect(clones).toBe(1)
 			// 專案管理者重新驗證：再試一次。
 			await p.setup.verify(p.id, p.admin)
-			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await fetcher.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'workspace' })
 			expect(clones).toBe(2)
 			// 遠端修好了（commit 改變）：重新 clone 成功。
 			await rm(join(origin.workTree, '.specdesk', 'workspace.json'))
@@ -1156,7 +1156,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 		try {
 			const off = createProjectFetcher({ projects: async () => projects, repositories: async () => repositories, dataDirectory: p.home, allowLocalRemotes: false })
 			cleanups.push(() => off.close())
-			expect(await off.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await off.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'configuration' })
 			expect(off.status(p.id)).toMatchObject({ ok: false, failure: 'configuration' })
 			// 遠端改指到資料目錄底下（例如資料庫被直接改過）：一樣不 fetch。
 			const inside = join(p.home, 'projects', 'other', 'clone')
@@ -1164,7 +1164,7 @@ describe.each(TEST_DATABASE_KINDS)('project G0 on %s', (kind) => {
 			git(inside, 'init', '-q', '--bare')
 			await database.db.updateTable('project_repositories').set({ remote_url: inside }).where('project_id', '=', p.id).execute()
 			const on = fetcher(p)
-			expect(await on.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed' })
+			expect(await on.fetchNow(p.id)).toEqual({ fetched: false, reason: 'failed', failure: 'configuration' })
 			expect(on.status(p.id)).toMatchObject({ ok: false, failure: 'configuration' })
 		}
 		finally {

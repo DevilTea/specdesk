@@ -5,7 +5,8 @@ import type { ChangeSetView } from '../../../src/server/projects/change-sets'
 import KitBadge from '~/components/kit/ui/Badge.vue'
 
 /**
- * 變更集的狀態徽章（23 §3、§5）：開啟中（草稿或可以審查）、已 merge、已放棄；另外標出合併變更集、merge 結果不明（D219）、
+ * 變更集的狀態徽章（23 §3、§5）：開啟中（草稿或可以審查）、已 merge、已放棄；另外標出合併變更集、merge 結果不明（D183；
+ * 放棄之後結果仍然不明的另外標成「之後可能變成已 merge」，D219、D245）、
  * 自稱的 merge（D216）、衝突和內容遺失（D208：內容整個回到目標版本，或可能少了部分內容）。每個徽章都帶文字和圖示，不只靠顏色。
  */
 const props = defineProps<{ changeSet: Pick<ChangeSetView, 'state' | 'draft' | 'kind' | 'mergePending' | 'mergeClaimCommit' | 'conflicts' | 'contentLostAt' | 'contentResetAt'> }>()
@@ -20,6 +21,8 @@ const badges = computed(() => {
 	else list.push(cs.draft ? { key: 'draft', tone: 'neutral', icon: 'pencil', label: t('changeSets.state.draft') } : { key: 'ready', tone: 'info', icon: 'eye', label: t('changeSets.state.ready') })
 	if (cs.kind === 'merge-change-set') list.push({ key: 'merge-change-set', tone: 'neutral', icon: 'layers', label: t('changeSets.kind.merge') })
 	if (cs.state === 'open' && cs.mergePending) list.push({ key: 'pending', tone: 'warning', icon: 'clock', label: t('changeSets.state.pending') })
+	// 結果不明時放棄的變更集：之後確認那次 merge 落地就改成已 merge（D219、D245）。
+	if (cs.state === 'abandoned' && cs.mergePending) list.push({ key: 'abandoned-pending', tone: 'warning', icon: 'clock', label: t('changeSets.state.abandonedPending') })
 	if (cs.state === 'open' && cs.mergeClaimCommit) list.push({ key: 'claimed', tone: 'warning', icon: 'shield-alert', label: t('changeSets.state.claimed') })
 	if (cs.state === 'open' && cs.conflicts.length) list.push({ key: 'conflicts', tone: 'danger', icon: 'triangle-alert', label: t('changeSets.state.conflicts', { n: cs.conflicts.length }, cs.conflicts.length) })
 	// 和詳細頁的橫幅一樣分兩種：內容整個回到目標分支的版本，或可能少了部分內容（D208）。

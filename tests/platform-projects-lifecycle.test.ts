@@ -66,7 +66,7 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 	}
 
 	/** 一個完成 G0 的專案（本機 bare repo 的 `.specdesk/`，clone 在資料目錄裡），runtime 從資料庫查它。 */
-	async function setup(options: Readonly<{ hooks?: ProjectLifecycleHooks; extensions?: readonly ProjectContextExtension[]; removeDirectory?: (path: string) => Promise<void>; writeGate?: ProjectWriteGate }> = {}) {
+	async function setup(options: Readonly<{ hooks?: ProjectLifecycleHooks; extensions?: readonly ProjectContextExtension[]; removeDirectory?: (path: string) => Promise<void>; writeGate?: ProjectWriteGate; wrapProjects?: (service: ProjectService) => ProjectService }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		const actor = await admin()
 		const g0 = await createG0Project({ projects, repositories }, {
@@ -79,7 +79,8 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		const project = (await projects.findProject(g0.projectId))!
 		const registry = createProjectRuntimeRegistry({ dataDirectory: home, lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }), ...(options.extensions ? { extensions: options.extensions } : {}) })
 		registries.push(registry)
-		const lifecycle = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, hooks: { deleteTables: [deleteProjectRepositoryRows], ...options.hooks }, ...(options.removeDirectory ? { removeDirectory: options.removeDirectory } : {}), ...(options.writeGate ? { writeGate: options.writeGate } : {}) })
+		const service = options.wrapProjects ? options.wrapProjects(projects) : projects
+		const lifecycle = createProjectLifecycle({ projects: async () => service, registry, dataDirectory: home, hooks: { deleteTables: [deleteProjectRepositoryRows], ...options.hooks }, ...(options.removeDirectory ? { removeDirectory: options.removeDirectory } : {}), ...(options.writeGate ? { writeGate: options.writeGate } : {}) })
 		return { project, registry, lifecycle, actor, home, remote: g0.remote, layout: projectDataLayout(home, project.id) }
 	}
 
@@ -95,6 +96,7 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 				return { unarchived: [] }
 			},
 			stopFetch: async () => { order.push(`stopFetch:${(await projects.projectState(projectId))!.archived ? 'archived' : 'writable'}`) },
+			resumeMerges: () => { order.push('resumeMerges') },
 			resumeFetch: () => { order.push('resumeFetch') },
 		}
 		const unloads: string[] = []
@@ -111,7 +113,8 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		expect((await registry.open(project.id)).projectId).toBe(project.id)
 		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.archived', details: { unarchivedThreads: [], archiveMergeError: null } })
 		expect(await lifecycle.unarchive(project.slug, actor)).toMatchObject({ archived: false })
-		expect(order.at(-1)).toBe('resumeFetch')
+		// 解除封存時恢復封存成功時停下的 merge（commit 之後不恢復），再恢復 fetch：同一個程序不必重新啟動就能 merge。
+		expect(order.slice(-2)).toEqual(['resumeMerges', 'resumeFetch'])
 	})
 
 	it('still archives when the archive merge fails, and says which threads stayed in the database (D185)', async () => {
@@ -189,6 +192,60 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		await expect(second).rejects.toMatchObject({ code: 'project.archived' })
 		expect(calls).toEqual(['stop', 'drain'])
 		expect(lifecycle.mergesStopped(project.id)).toBe(false)
+	})
+
+	it('runs an unarchive only after the archive that is still stopping fetching has finished (D185)', async () => {
+		const order: string[] = []
+		const entered = deferred()
+		const release = deferred()
+		const { project, lifecycle, actor } = await setup({
+			hooks: {
+				stopMerges: () => { order.push('stopMerges') },
+				resumeMerges: () => { order.push('resumeMerges') },
+				stopFetch: async () => {
+					order.push('stopFetch')
+					entered.resolve()
+					await release.promise
+					order.push('stopFetch:done')
+				},
+				resumeFetch: () => { order.push('resumeFetch') },
+			},
+			// 記下解除封存寫進資料庫的時間點。
+			wrapProjects: service => new Proxy(service, { get(target, key) {
+				if (key === 'unarchive') return (...args: Parameters<ProjectService['unarchive']>) => {
+					order.push('unarchive')
+					return target.unarchive(...args)
+				}
+				const value: unknown = Reflect.get(target, key, target)
+				return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+			} }),
+		})
+		const archiving = lifecycle.archive(project.slug, actor)
+		// 封存已經 commit，停在 commit 之後的 stopFetch。
+		await entered.promise
+		const unarchiving = lifecycle.unarchive(project.slug, actor)
+		// 只讓微任務跑完（不等時間）：沒有排在封存後面的話，解除封存這時已經呼叫 ProjectService.unarchive。
+		for (let tick = 0; tick < 20; tick++) await Promise.resolve()
+		release.resolve()
+		await archiving
+		expect(await unarchiving).toMatchObject({ archived: false })
+		expect(order).toEqual(['stopMerges', 'stopFetch', 'stopFetch:done', 'unarchive', 'resumeMerges', 'resumeFetch'])
+	})
+
+	it('resumes merges on unarchive only for an archive done in this process, not after a restart while archived (D185)', async () => {
+		const calls: string[] = []
+		const hooks: ProjectLifecycleHooks = { stopMerges: () => { calls.push('stop') }, resumeMerges: () => { calls.push('resume') } }
+		const { project, registry, home, lifecycle, actor } = await setup({ hooks })
+		await lifecycle.archive(project.slug, actor)
+		expect(calls).toEqual(['stop'])
+		// 重新啟動：新的 lifecycle（程序裡沒有記錄），新的 merge 服務本來就沒有停，解除封存不恢復。
+		const restarted = createProjectLifecycle({ projects: async () => projects, registry, dataDirectory: home, hooks })
+		await restarted.unarchive(project.slug, actor)
+		expect(calls).toEqual(['stop'])
+		// 同一個程序裡封存、解除封存：恢復一次。
+		await restarted.archive(project.slug, actor)
+		await restarted.unarchive(project.slug, actor)
+		expect(calls).toEqual(['stop', 'stop', 'resume'])
 	})
 
 	it('keeps merges stopped and still stops fetching when the unload fails after the project is archived', async () => {

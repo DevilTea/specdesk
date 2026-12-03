@@ -21,7 +21,7 @@ import type { BackupSigner } from '../../platform/secret-key'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
-import { CREDENTIAL_FAILURES, type FetchOutcome } from './fetcher'
+import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import { explicitRejection, type MergeService } from './merge'
@@ -42,7 +42,8 @@ import type { ProjectWriteGate } from './write-gate'
  * 寫入閘門和 git 鎖都不巢狀取得）。merge 前的 fetch 在寫入閘門外面。
  *
  * **分支合併的步驟**，每一次嘗試：
- * 1. fetch（`fetchNow`）；失敗時不 merge（`branch_merge.fetch_failed`）。
+ * 1. fetch（`fetchNow`）；失敗時不 merge（`branch_merge.fetch_failed`）。這一組已經有結果不明的紀錄時紀錄留著，回應
+ *    `branch_merge.result_unknown`（〔推得：D244〕）。
  * 2. 照剛 fetch 的遠端確定這一組上一次結果不明的 merge（{@link settle}，〔推得：D183〕）：記下的 commit 已經在目的分支上 → 已 merge；
  *    目的分支已經不是記下的 base → 確定沒有落地；還是 base → 推同一個 commit（不重建）。
  * 3. 固定這次的目的分支 commit D 和來源 commit S（請求帶 `expectedSourceCommit` 而來源已經不是它時 `branch_merge.source_moved`）。
@@ -290,7 +291,11 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 					const fetched = await options.fetchNow(projectId)
 					if (!fetched.fetched) {
 						await assertState(projectId, 'branch.merge')
-						throw new BranchMergeError('branch_merge.fetch_failed', 'Fetching the repository before the branch merge failed, so nothing was merged (23 §2); try again later.', { failure: fetched.reason })
+						// 這一組來源和目的已經有結果不明的紀錄：紀錄留著，回應結果不明，不說「沒有 merge」（〔推得：D244〕）。
+						const pending = (await (await options.branchMerges()).pending(projectId)).find(record => record.sourceBranch === source && record.targetBranch === target)
+						if (pending)
+							throw new BranchMergeError('branch_merge.result_unknown', `Fetching the repository before the branch merge failed, and an earlier branch merge of ${source} into ${target} has an unknown result, so whether it lands is still not known (D244); a later fetch settles it, and merging again pushes the same commit.`, { failure: fetchFailureCategory(fetched), recordedSourceCommit: pending.sourceCommit })
+						throw new BranchMergeError('branch_merge.fetch_failed', 'Fetching the repository before the branch merge failed, so nothing was merged (23 §2); try again later.', { failure: fetchFailureCategory(fetched) })
 					}
 					const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, { source, target, expected }, actor, attempt))
 					if (outcome.kind === 'retry') continue
@@ -583,7 +588,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		const fetched = await options.fetchNow(projectId)
 		if (!fetched.fetched) {
 			await assertState(projectId, 'branch.create')
-			throw new BranchMergeError('branch.push_failed', 'Fetching the repository failed, so the branch was not created; try again later.', { failure: fetched.reason })
+			throw new BranchMergeError('branch.push_failed', 'Fetching the repository failed, so the branch was not created; try again later.', { failure: fetchFailureCategory(fetched) })
 		}
 		const created = await options.writeGate.shared(projectId, async () => {
 			await assertState(projectId, 'branch.create')
