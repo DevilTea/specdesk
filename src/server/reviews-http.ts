@@ -1,7 +1,7 @@
 import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
-import { REVIEW_MENTION_MAX } from '../platform/reviews/mentions'
+import { REVIEW_MENTION_MAX, REVIEW_MENTION_RAW_MAX } from '../platform/reviews/mentions'
 import { REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES } from '../platform/reviews/threads'
 import { projectPayload, projectQuery, routeParam, runProjectRoute } from './projects-http'
 import { MAX_REVIEW_LIST_LIMIT, type ReviewService } from './projects/reviews'
@@ -57,7 +57,7 @@ const body = z.string().max(REVIEW_MESSAGE_MAX_LENGTH)
 export const reviewMentionsSchema = z.array(z.union([
 	z.object({ accountId: id.describe('The account ID of a current member of this project.') }).strict(),
 	z.object({ roleId: id.describe('The ID of a role of this project: every member holding it right now is notified.') }).strict(),
-])).max(REVIEW_MENTION_MAX).describe('Members or roles to notify (27 §5, D150; list_mention_targets lists them): each lands in their inbox. A role notifies every member holding it when the message is sent. People get no notification for their own messages; a message written by an Agent token does notify its owner.')
+])).max(REVIEW_MENTION_RAW_MAX).describe(`Members or roles to notify (27 §5, D150; list_mention_targets lists them), at most ${REVIEW_MENTION_MAX} after repeats are dropped: each lands in their inbox. A role notifies every member holding it when the message is sent. People get no notification for their own messages; a message written by an Agent token does notify its owner.`)
 
 export const openReviewThreadSchema = z.object({
 	anchor: reviewAnchorSchema,

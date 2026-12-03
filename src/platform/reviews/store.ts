@@ -5,7 +5,7 @@ import { recordProjectOperation, type AuditEventInput } from '../accounts/audit'
 import { isUniqueViolation } from '../accounts/service'
 import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewThreadsTable, ReviewTombstonesTable } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
-import { deleteThreadMentions, forgetMessageMentions, loadMentions, mentionKey, positionsByThread, recordMentions, type MentionRecord, type MentionTarget, type MessageRef, type RecordedMentions } from './mentions'
+import { deleteThreadMentions, forgetMessageMentions, loadMentions, chunkedByThread, mentionKey, recordMentions, type MentionRecord, type MentionTarget, type MessageRef, type RecordedMentions } from './mentions'
 import { ARCHIVE_THREAD_MAX_MESSAGES } from './archive-format'
 import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
@@ -338,9 +338,22 @@ export class ReviewThreadStore {
 	/** 這些訊息（還在資料庫的；找不到的不列），鍵是 `mentionKey`。 */
 	async messagesAt(projectId: string, refs: readonly MessageRef[]): Promise<ReadonlyMap<string, ReviewMessageRecord>> {
 		const found = new Map<string, ReviewMessageRecord>()
-		for (const [threadId, positions] of positionsByThread(refs)) {
-			const rows = await this.#db.selectFrom('review_messages').selectAll().where('project_id', '=', projectId).where('thread_id', '=', threadId).where('position', 'in', positions).execute()
-			for (const row of rows) found.set(mentionKey(threadId, Number(row.position)), messageOf(row))
+		for (const groups of chunkedByThread(refs)) {
+			const rows = await this.#db.selectFrom('review_messages').selectAll()
+				.where('project_id', '=', projectId)
+				.where(eb => eb.or(groups.map(([threadId, positions]) => eb.and([eb('thread_id', '=', threadId), eb('position', 'in', positions)]))))
+				.execute()
+			for (const row of rows) found.set(mentionKey(row.thread_id, Number(row.position)), messageOf(row))
+		}
+		return found
+	}
+
+	/** 這些留言串還沒寫進 Git 的刪除標記（一次查完），留言串 ID → 標記。 */
+	async tombstonesOf(projectId: string, threadIds: readonly string[]): Promise<ReadonlyMap<string, readonly ReviewTombstoneRecord[]>> {
+		const found = new Map<string, ReviewTombstoneRecord[]>()
+		for (let start = 0; start < threadIds.length; start += 200) {
+			const rows = await this.#db.selectFrom('review_tombstones').selectAll().where('project_id', '=', projectId).where('thread_id', 'in', [...threadIds.slice(start, start + 200)]).orderBy('id').execute()
+			for (const row of rows) found.set(row.thread_id, [...(found.get(row.thread_id) ?? []), tombstoneOf(row)])
 		}
 		return found
 	}

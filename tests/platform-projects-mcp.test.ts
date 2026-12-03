@@ -946,6 +946,14 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			const threadId = opened.body.thread.id as string
 			expect(await tool(client, 'reply_review_thread', { threadId, body: 'x', mentions: [{ accountId: generateUuidV7() }] })).toMatchObject({ isError: true, body: { code: 'review.mention_not_found' } })
 			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/messages`, qa.headers, { body: 'x', mentions: [{ accountId: pm.id, roleId: qaRole }] })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			// 每個入口都先去重複再算上限（審查發現：HTTP、MCP 的 schema 原本在去重複之前就限制 50 個）。
+			const repeated = await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/messages`, qa.headers, { body: '重複的只算一次', mentions: Array.from({ length: 55 }, () => ({ accountId: qa.id })) })
+			expect(repeated, JSON.stringify(repeated.body)).toMatchObject({ status: 201, body: { message: { mentions: [{ accountId: qa.id }] }, notified: [] } })
+			const distinct = Array.from({ length: 51 }, () => ({ accountId: generateUuidV7() }))
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/messages`, qa.headers, { body: 'x', mentions: distinct })).toMatchObject({ status: 400, body: { code: 'review.invalid_input' } })
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/messages`, qa.headers, { body: 'x', mentions: Array.from({ length: 1001 }, () => ({ accountId: qa.id })) })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect(await tool(client, 'reply_review_thread', { threadId, body: 'x', mentions: distinct })).toMatchObject({ isError: true, body: { code: 'review.invalid_input' } })
+			expect(await tool(client, 'reply_review_thread', { threadId, body: 'x', mentions: Array.from({ length: 55 }, () => distinct[0]) })).toMatchObject({ isError: true, body: { code: 'review.mention_not_found' } })
 			// QA 在 Workbench 讀收件匣、標成已讀。
 			expect(await call('GET', `/api/projects/${ready.slug}/inbox/unread-count`, qa.headers)).toMatchObject({ status: 200, body: { unreadCount: 1 } })
 			const qaInbox = await call('GET', `/api/projects/${ready.slug}/inbox?unread=true`, qa.headers)

@@ -15,7 +15,7 @@ import { projectRefusal, ProjectStateError, type ProjectOperation } from '../../
 import type { TokenService } from '../../platform/projects/tokens'
 import { normalizeBranchName, type ProjectRepositoryStore } from '../../platform/repositories/store'
 import { ARCHIVE_THREAD_MAX_MESSAGES, type ArchivedAuthor, type ArchivedDecision, type ArchivedMessage, type ArchivedThread, type ArchivedTombstone } from '../../platform/reviews/archive-format'
-import { mentionKey, REVIEW_MENTION_MAX, type MentionRecord, type MentionTarget, type MessageRef } from '../../platform/reviews/mentions'
+import { mentionKey, uniqueMentionTargets, type MentionRecord, type MentionTarget, type MessageRef } from '../../platform/reviews/mentions'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
 import {
 	ACTIVE_REVIEW_STATES,
@@ -88,7 +88,7 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * `thread.finalize`。未初始化、封存、認證失效時留言和定案都關閉；封存和認證失效時照樣可以讀。
  *
  * **mention**（P1-12，27 §5、D150）：開留言串、回覆和改狀態、阻擋性時可以帶 `mentions`（`{ accountId }` 目前的成員、`{ roleId }`
- * 這個專案的職責，最多 {@link REVIEW_MENTION_MAX} 個，重複的只算一次），不從內容文字解析。和訊息在同一個交易記下、在送出的當下把
+ * 這個專案的職責，最多 50 個（`REVIEW_MENTION_MAX`），重複的只算一次），不從內容文字解析。和訊息在同一個交易記下、在送出的當下把
  * 職責展開成擁有它的成員，寫進他們的收件匣（`src/platform/reviews/mentions.ts`、`inbox.ts`）。對象不對時整則訊息拒絕
  * （`review.mention_not_found`），不會默默少通知一個人。回應的 `notified` 是收到通知的帳號。mention 是訊息內容的一部分：跟著訊息歸檔
  * （含送出當時的名稱），撤回時一起清掉（通知也刪掉），標記刪除之後不顯示（通知留著，指向已刪除的訊息）；修改訊息不改 mention。
@@ -497,27 +497,21 @@ function normalizeBody(raw: unknown, required: boolean): string {
 
 /**
  * mention 的對象（P1-12，27 §5）：`{ accountId }` 或 `{ roleId }` 的陣列，各剛好一個欄位；重複的只留第一個，去掉重複之後最多
- * {@link REVIEW_MENTION_MAX} 個。是不是目前的成員、這個專案的職責，在寫入的交易裡檢查。
+ * `REVIEW_MENTION_MAX` 個。是不是目前的成員、這個專案的職責，在寫入的交易裡檢查。
  */
 function normalizeMentions(raw: unknown): readonly MentionTarget[] {
 	if (raw === undefined || raw === null) return []
 	const shape = 'mentions is a list of { accountId } (a current member) or { roleId } (a role of this project) (27 §5, D150).'
 	if (!Array.isArray(raw)) throw invalid(shape)
-	const targets: MentionTarget[] = []
-	const seen = new Set<string>()
-	for (const item of raw as unknown[]) {
+	const targets = (raw as unknown[]).map((item): MentionTarget => {
 		if (item === null || typeof item !== 'object' || Array.isArray(item)) throw invalid(shape)
 		const entries = Object.entries(item as Record<string, unknown>)
 		if (entries.length !== 1 || (entries[0]![0] !== 'accountId' && entries[0]![0] !== 'roleId')) throw invalid(shape)
 		const [field, value] = entries[0]!
-		const target: MentionTarget = { kind: field === 'accountId' ? 'account' : 'role', id: requireId(value, `mentions[].${field}`) }
-		const key = `${target.kind}:${target.id}`
-		if (seen.has(key)) continue
-		seen.add(key)
-		targets.push(target)
-	}
-	if (targets.length > REVIEW_MENTION_MAX) throw invalid(`A message mentions at most ${REVIEW_MENTION_MAX} members or roles.`)
-	return targets
+		return { kind: field === 'accountId' ? 'account' : 'role', id: requireId(value, `mentions[].${field}`) }
+	})
+	// 先去重複再算上限（和資料庫的寫入同一份規則，`uniqueMentionTargets`）。
+	return uniqueMentionTargets(targets)
 }
 
 export function createReviewService(options: ReviewServiceOptions): ReviewService {
@@ -1132,39 +1126,42 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const threadIds = [...new Set(refs.map(ref => ref.threadId))]
 			// 還在資料庫的。
 			const dbThreads = new Map((await store.threadsByIds(projectId, threadIds)).map(thread => [thread.id, thread]))
+			// 一頁的查詢次數固定：留言串、刪除標記、Decision、訊息、mention 各一次，歸檔分支上的訊息一次讀完。
+			const pending = await store.tombstonesOf(projectId, threadIds)
 			const dbRefs = refs.filter(ref => dbThreads.has(ref.threadId))
 			if (dbRefs.length > 0) {
 				const messages = await store.messagesAt(projectId, dbRefs)
 				const mentions = await store.mentionsOf(projectId, dbRefs)
+				const decisions = await store.decisions(projectId, [...new Set(dbRefs.map(ref => ref.threadId))])
 				const views = new Map<string, Readonly<{ view: ReviewThreadView; deletions: Deletions }>>()
 				for (const ref of dbRefs) {
 					const message = messages.get(mentionKey(ref.threadId, ref.position))
 					if (!message) continue
 					let thread = views.get(ref.threadId)
 					if (!thread) {
-						const record = dbThreads.get(ref.threadId)!
-						const deletions = deletionsOf([], await store.tombstones(projectId, record.id))
-						thread = { view: reviewThreadView(record, { decision: await store.decision(projectId, record.id) ?? null, waitMs, deletions }), deletions }
+						const deletions = deletionsOf([], pending.get(ref.threadId) ?? [])
+						thread = { view: reviewThreadView(dbThreads.get(ref.threadId)!, { decision: decisions.get(ref.threadId) ?? null, waitMs, deletions }), deletions }
 						views.set(ref.threadId, thread)
 					}
 					found.set(mentionKey(ref.threadId, ref.position), { thread: thread.view, message: reviewMessageView(message, thread.deletions.get(ref.position), mentions.get(mentionKey(ref.threadId, ref.position))) })
 				}
 			}
-			// 已經歸檔的：從歸檔分支讀（27 §4 第 8 點）。讀不到的不列，收件匣標成 `unavailable`。
+			// 已經歸檔的：從歸檔分支讀（27 §4 第 8 點），只讀列在這一頁的訊息。讀不到的不列，收件匣標成 `unavailable`。
 			const archivedRefs = refs.filter(ref => !dbThreads.has(ref.threadId))
 			if (archivedRefs.length > 0 && options.archive) {
 				const snapshot = await options.archive.snapshot(projectId)
-				const byThread = new Map<string, number[]>()
-				for (const ref of archivedRefs) byThread.set(ref.threadId, [...(byThread.get(ref.threadId) ?? []), ref.position])
-				for (const [threadId, positions] of byThread) {
-					const archived = await archivedThread(projectId, threadId, snapshot)
-					if (!archived) continue
-					const view = archivedThreadView(archived.thread, archived.deletions)
-					const messages = new Map((await options.archive.messages(projectId, snapshot, threadId)).map(message => [message.position, message]))
-					for (const position of positions) {
-						const message = messages.get(position)
-						if (message) found.set(mentionKey(threadId, position), { thread: view, message: archivedMessageView(message, archived.deletions.get(position)) })
+				const messages = await options.archive.messagesAt(projectId, snapshot, archivedRefs)
+				const views = new Map<string, Readonly<{ view: ReviewThreadView; deletions: Deletions }>>()
+				for (const ref of archivedRefs) {
+					const message = messages.get(mentionKey(ref.threadId, ref.position))
+					if (!message) continue
+					let thread = views.get(ref.threadId)
+					if (!thread) {
+						const deletions = deletionsOf(snapshot.tombstones.get(ref.threadId) ?? [], pending.get(ref.threadId) ?? [])
+						thread = { view: archivedThreadView(snapshot.threads.get(ref.threadId)!, deletions), deletions }
+						views.set(ref.threadId, thread)
 					}
+					found.set(mentionKey(ref.threadId, ref.position), { thread: thread.view, message: archivedMessageView(message, thread.deletions.get(ref.position)) })
 				}
 			}
 			return found

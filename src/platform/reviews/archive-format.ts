@@ -134,6 +134,8 @@ const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
 const POSITION = /^(?:0|[1-9]\d{0,4})$/u
 const SHORT_TEXT_MAX = 255
+/** mention 的名稱最多幾個 code point：和帳號的顯示名稱相同（`DISPLAY_NAME_MAX_LENGTH`；職責名稱更短）。 */
+const MENTION_NAME_MAX_CODE_POINTS = 100
 
 /** 檔案的內容（{@link validateArchiveFile} 要求一模一樣的位元組）。 */
 export function archiveBytes(value: unknown): Buffer {
@@ -334,6 +336,15 @@ class Checker {
 		return { changeSetId, branch, commit: record.commit, writeSequence, anchor, digest }
 	}
 
+	/** mention 的名稱：1 到 {@link MENTION_NAME_MAX_CODE_POINTS} 個 code point，沒有控制字元。 */
+	mentionName(value: unknown, path: string): string | undefined {
+		if (typeof value !== 'string' || value === '' || [...value].length > MENTION_NAME_MAX_CODE_POINTS || /\p{Cc}/u.test(value)) {
+			this.issue(path, `must be a name of 1 to ${MENTION_NAME_MAX_CODE_POINTS} characters without control characters.`)
+			return undefined
+		}
+		return value
+	}
+
 	/** mention（P1-12）：寫了就不能是空的、最多 {@link REVIEW_MENTION_MAX} 個；每一項是 `{ accountId, name }` 或 `{ roleId, name }`，不重複。 */
 	mentions(value: unknown, path: string): MentionRecord[] | undefined {
 		if (!Array.isArray(value) || value.length === 0 || value.length > REVIEW_MENTION_MAX) {
@@ -348,8 +359,9 @@ class Checker {
 			const record = this.keys(item, at, [account ? 'accountId' : 'roleId', 'name'])
 			if (!record) continue
 			const id = this.text(account ? record.accountId : record.roleId, `${at}/${account ? 'accountId' : 'roleId'}`, 100)
-			// 顯示名稱最多 100 個字元、職責名稱最多 50 個（`DISPLAY_NAME_MAX_LENGTH`、`ROLE_NAME_MAX_LENGTH`）。
-			const name = this.text(record.name, `${at}/name`, 100)
+			// 和來源一樣照 code point 算：顯示名稱最多 100 個、職責名稱最多 50 個，都沒有控制字元（`DISPLAY_NAME_MAX_LENGTH`、
+			// `ROLE_NAME_MAX_LENGTH`）。照 UTF-16 算的話，emoji 多的名稱會讓整個留言串永遠無法歸檔（名稱是送出當時的快照，之後改不了）。
+			const name = this.mentionName(record.name, `${at}/name`)
 			if (id === undefined || name === undefined) continue
 			const kind = account ? 'account' as const : 'role' as const
 			if (seen.has(`${kind}:${id}`)) this.issue(at, 'repeats a mention.')

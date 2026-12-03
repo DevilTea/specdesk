@@ -171,7 +171,20 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 			defaultTargetBranch: id => settings.defaultTargetBranch(id),
 		})
 		holder.service = service
-		const archive = createArchiveReader({ repositories: async () => repositories, workspaceSettings: () => settings, dataDirectory: home, gitLock })
+		const reader = createArchiveReader({ repositories: async () => repositories, workspaceSettings: () => settings, dataDirectory: home, gitLock })
+		// 記下從歸檔分支讀了哪些訊息（收件匣只讀列在那一頁的訊息，審查發現的成本問題）。
+		const archiveReads = { threads: [] as string[], refs: [] as string[] }
+		const archive: typeof reader = {
+			...reader,
+			messages: async (projectId, snapshot, threadId) => {
+				archiveReads.threads.push(threadId)
+				return reader.messages(projectId, snapshot, threadId)
+			},
+			messagesAt: async (projectId, snapshot, refs) => {
+				archiveReads.refs.push(...refs.map(ref => `${ref.threadId}#${ref.position}`))
+				return reader.messagesAt(projectId, snapshot, refs)
+			},
+		}
 		const reviews = createReviewService({
 			projects: async () => projects,
 			changeSets: async () => store,
@@ -238,7 +251,7 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		/** 在 main 上對主題開一個留言串。 */
 		const thread = (actor: ProjectActor, mentions?: unknown, body = '請看一下') => reviews.open(g0.projectId, { anchor: { topicId: TOPIC }, at: AT, body, ...(mentions !== undefined ? { mentions } : {}) }, actor)
 		const unread = async (actor: ProjectActor) => (await inbox.unreadCount(g0.projectId, actor)).unreadCount
-		return { ...g0, remote, admin, clock, reviews, inbox, archiver, roleId, member, tokenOf, thread, unread }
+		return { ...g0, remote, admin, clock, reviewStore, archiveReads, reader, reviews, inbox, archiver, roleId, member, tokenOf, thread, unread }
 	}
 
 	it('notifies every member holding a mentioned role, and the unread count drops as items are read (acceptance; 27 §5, D150)', async () => {
@@ -333,7 +346,7 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		expect(await h.unread(pm)).toBe(0)
 		// 寫法不對。
 		const tooMany = Array.from({ length: REVIEW_MENTION_MAX + 1 }, (_, index) => ({ roleId: `r${index}` }))
-		for (const mentions of [{ roleId: 'x' }, [{ accountId: pm.accountId, roleId: 'x' }], [{ name: 'pm' }], ['pm'], [{ roleId: '' }], tooMany]) {
+		for (const mentions of [{ roleId: 'x' }, [{ accountId: pm.accountId, roleId: 'x' }], [{ name: 'pm' }], ['pm'], [{ roleId: '' }], tooMany, Array.from({ length: 1001 }, () => ({ accountId: pm.accountId }))]) {
 			expect(await refusal(h.reviews.reply(h.projectId, opened.thread.id, { body: 'x', at: AT, mentions }, author)), JSON.stringify(mentions).slice(0, 80)).toMatchObject({ code: 'review.invalid_input' })
 		}
 		// 重複的只算一次：數量照去掉重複之後算。
@@ -397,6 +410,10 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		// 移出專案再加入：之前的通知不會回來（比照 token 和核准）。
 		await projects.addMember(h.projectId, { accountId: pm.accountId, roleIds: [pmRole] }, CLI)
 		expect(await h.inbox.list(h.projectId, pm)).toEqual({ items: [], unreadCount: 0 })
+		// 加入前的通知也標不到（審查發現：標成已讀原本沒有套用「成為成員之後」的條件）。
+		expect(await h.inbox.mark(h.projectId, pm, { all: true })).toEqual({ updated: 0, unreadCount: 0 })
+		expect(await h.inbox.mark(h.projectId, pm, { threadId: opened.thread.id })).toEqual({ updated: 0, unreadCount: 0 })
+		expect((await database.db.selectFrom('inbox_items').select('read_at').where('project_id', '=', h.projectId).where('account_id', '=', pm.accountId).execute()).map(row => row.read_at)).toEqual([null])
 		const bodies: string[] = []
 		for (let index = 0; index < 3; index += 1) {
 			bodies.push(`第 ${index} 則`)
@@ -453,12 +470,12 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		expect([await h.unread(pm), await h.unread(qa)]).toEqual([2, 1])
 		expect((await h.reviews.get(h.projectId, threadId, author)).messages.map(message => message.mentions.length)).toEqual([2, 1, 0])
 		// resolve、過了等待時間之後歸檔：留言串從資料庫刪掉。
-		const resolved = await h.reviews.resolve(h.projectId, threadId, {}, pm)
+		const resolved = await h.reviews.resolve(h.projectId, threadId, { at: AT, decision: '維持原樣' }, pm)
 		h.clock.offset = Date.parse(resolved.thread.closedAt!) + 25 * 60 * 60 * 1000 - Date.now()
 		// 等待時間過了、還沒歸檔：標記刪除（資料庫裡的刪除標記）。內容和 mention 不顯示，通知留著、指向已刪除的訊息。
 		expect(await h.reviews.removeMessage(h.projectId, threadId, 1, author)).toMatchObject({ removal: 'tombstone', message: { body: '', mentions: [] } })
 		expect((await h.reviews.get(h.projectId, threadId, qa)).messages[1]).toMatchObject({ body: '', mentions: [], deleted: { by: author.accountId } })
-		expect((await h.inbox.list(h.projectId, pm)).items[0]).toMatchObject({ position: 1, content: 'available', message: { body: '', mentions: [], deleted: { by: author.accountId } } })
+		expect((await h.inbox.list(h.projectId, pm)).items[0]).toMatchObject({ position: 1, content: 'available', thread: { decision: { body: '維持原樣' } }, message: { body: '', mentions: [], deleted: { by: author.accountId } } })
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [threadId] })
 		const rows = async (table: 'review_threads' | 'review_mentions' | 'inbox_items') => (await database.db.selectFrom(table).select('project_id').where('project_id', '=', h.projectId).execute()).length
 		expect([await rows('review_threads'), await rows('review_mentions'), await rows('inbox_items')]).toEqual([0, 0, 3])
@@ -469,7 +486,12 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		expect(archived(2)).not.toHaveProperty('mentions')
 		// 讀已經歸檔的留言串和收件匣：訊息從歸檔分支讀，mention 照樣在。
 		expect((await h.reviews.get(h.projectId, threadId, qa)).messages.map(message => message.mentions)).toEqual([opened.message.mentions, [], [], []])
+		h.archiveReads.threads.length = 0
+		h.archiveReads.refs.length = 0
 		const pmInbox = await h.inbox.list(h.projectId, pm)
+		// 只讀這一頁列出的訊息（位置 1、0），不讀整個留言串。
+		expect(h.archiveReads).toEqual({ threads: [], refs: [`${threadId}#1`, `${threadId}#0`] })
+		expect([...(await h.reader.messagesAt(h.projectId, await h.reader.snapshot(h.projectId), [{ threadId, position: 3 }])).keys()]).toEqual([`${threadId}#3`])
 		expect(pmInbox.unreadCount).toBe(2)
 		expect(pmInbox.items.map(item => [item.position, item.content, item.thread?.archive.state, item.message?.body])).toEqual([[1, 'available', 'archived', ''], [0, 'available', 'archived', '第一則（改過）']])
 		expect(pmInbox.items[1]!.message!.mentions).toEqual(opened.message.mentions)
@@ -478,6 +500,8 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		const afterTombstone = await h.inbox.list(h.projectId, pm)
 		expect(afterTombstone.items[1]).toMatchObject({ position: 0, content: 'available', read: false, message: { body: '', mentions: [], deleted: { by: author.accountId } } })
 		expect(await h.inbox.mark(h.projectId, pm, { threadId })).toEqual({ updated: 2, unreadCount: 0 })
+		// 收件匣的帳號有外鍵（帳號不會被刪掉）。
+		expect(await refusal(database.db.insertInto('inbox_items').values({ id: '01936b3e-7d2a-7c4e-8f00-0000000000ed', project_id: h.projectId, account_id: 'no-such-account', thread_id: threadId, message_position: 0, direct: 1, via_roles: '[]', read_at: null, created_at: 0 }).execute())).toBeInstanceOf(Error)
 		// 讀不到的訊息（例如歸檔分支上沒有）照樣列出，標成 `unavailable`。
 		const missing = '01936b3e-7d2a-7c4e-8f00-0000000000ee'
 		await database.db.insertInto('inbox_items').values({ id: '01936b3e-7d2a-7c4e-8f00-0000000000ef', project_id: h.projectId, account_id: qa.accountId, thread_id: missing, message_position: 0, direct: 1, via_roles: '[]', read_at: null, created_at: Date.now() + h.clock.offset }).execute()
@@ -487,6 +511,36 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		for (const [index, thread] of [threadId, open.thread.id].entries())
 			await database.db.insertInto('inbox_items').values({ id: `01936b3e-7d2a-7c4e-8f00-00000000010${index}`, project_id: h.projectId, account_id: pm.accountId, thread_id: thread, message_position: 99, direct: 1, via_roles: '[]', read_at: null, created_at: Date.now() + h.clock.offset }).execute()
 		expect((await h.inbox.list(h.projectId, pm)).items.filter(item => item.position === 99).map(item => [item.threadId, item.content])).toEqual([[open.thread.id, 'unavailable'], [threadId, 'unavailable']])
+	})
+
+	// 審查發現：mention 的名稱照 code point 算（和顯示名稱的上限相同），emoji 多的名稱照樣歸檔得了。
+	it('archives a mention of a person whose display name is 60 emoji (code points, not UTF-16 units)', async () => {
+		const h = await harness()
+		const author = await h.member('ux')
+		const created = await accounts.createAccount({ username: `e-${randomBytes(4).toString('hex')}`, displayName: '😀'.repeat(60) }, { kind: 'system' })
+		await projects.addMember(h.projectId, { accountId: created.account.id, roleIds: [await h.roleId('pm')] }, CLI)
+		const emoji: Account = { kind: 'account', accountId: created.account.id }
+		const opened = await h.thread(author, [{ accountId: emoji.accountId }])
+		expect(opened.message.mentions).toEqual([{ accountId: emoji.accountId, name: '😀'.repeat(60) }])
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, {}, emoji)
+		h.clock.offset = Date.parse(resolved.thread.closedAt!) + 25 * 60 * 60 * 1000 - Date.now()
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [opened.thread.id], held: [] })
+		expect((await h.inbox.list(h.projectId, emoji)).items[0]).toMatchObject({ content: 'available', message: { mentions: [{ accountId: emoji.accountId, name: '😀'.repeat(60) }] } })
+	})
+
+	// 審查發現：資料庫的寫入自己去重複、檢查上限（P1-14 的系統 mention 加上使用者的 mention 也歸檔得了）。
+	it('dedupes and caps mentions in the store itself, whatever the caller passes', async () => {
+		const h = await harness()
+		const author = await h.member('ux')
+		const pm = await h.member('pm')
+		const opened = await h.thread(author)
+		const by = { accountId: author.accountId, via: '', displayName: 'Author', tokenName: null, agent: false }
+		const appended = await h.reviewStore.append(h.projectId, opened.thread.id, { kind: 'comment', body: 'x', author: by, seen: null, mentions: [{ kind: 'account', id: pm.accountId }, { kind: 'role', id: await h.roleId('pm') }, { kind: 'account', id: pm.accountId }] })
+		expect(appended.ok && appended.mentions.map(mention => mention.id)).toEqual([pm.accountId, await h.roleId('pm')])
+		const tooMany = Array.from({ length: REVIEW_MENTION_MAX + 1 }, (_, index) => ({ kind: 'role' as const, id: `role-${index}` }))
+		expect(await refusal(h.reviewStore.append(h.projectId, opened.thread.id, { kind: 'comment', body: 'x', author: by, seen: null, mentions: tooMany }))).toMatchObject({ code: 'review.invalid_input' })
+		expect(await refusal(h.reviewStore.open({ projectId: h.projectId, anchorKind: 'topic', anchorId: TOPIC, anchorNodeKind: 'topic', blocking: false, changeSetId: null, openedBranch: 'main', opener: by, body: 'x', seen: opened.message.seen!, mentions: tooMany }))).toMatchObject({ code: 'review.invalid_input' })
+		expect((await h.reviews.get(h.projectId, opened.thread.id, author)).thread.messageCount).toBe(2)
 	})
 
 	it('deletes mentions and inbox items with the project before the threads they point at (29 §7)', async () => {

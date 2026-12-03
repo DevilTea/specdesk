@@ -59,11 +59,17 @@ describe('review archive files (P1-11)', () => {
 			{ ...good, mentions: [{ accountId: 'acc-2', name: 'a' }, { accountId: 'acc-2', name: 'b' }] },
 			{ ...good, mentions: [{ accountId: 'acc-2', roleId: 'role-1', name: 'a' }] },
 			{ ...good, mentions: [{ roleId: 'role-1', name: 'x'.repeat(101) }] },
+			{ ...good, mentions: [{ roleId: 'role-1', name: '😀'.repeat(101) }] },
+			{ ...good, mentions: [{ roleId: 'role-1', name: 'a\u0007b' }] },
 			{ ...good, mentions: Array.from({ length: REVIEW_MENTION_MAX + 1 }, (_, index) => ({ roleId: `r${index}`, name: 'r' })) },
 			{ ...good, mentions: [{ roleId: 'role-1' }] },
 		]) expect(bad(value), JSON.stringify(value.mentions).slice(0, 80)).toBe(false)
-		// 帶滿 mention 的最大訊息（最壞的跳脫寫法）仍然放得進一個 commit 至少四次。
-		const worst = messageFile(message({ body: '\u0001'.repeat(REVIEW_MESSAGE_MAX_LENGTH), mentions: Array.from({ length: REVIEW_MENTION_MAX }, (_, index) => ({ kind: 'role' as const, id: `${index}`.padStart(100, '\u0001'), name: '\u0001'.repeat(100) })) }))
+		// 名稱照 code point 算，和顯示名稱的上限相同：100 個 emoji（UTF-16 是 200 個單位）照樣驗得過（審查發現：照 UTF-16 算會讓留言串
+		// 永遠無法歸檔）。
+		const astral = messageFile(message({ mentions: [{ kind: 'account', id: 'acc-2', name: '😀'.repeat(100) }] }))
+		expect(validateArchiveFile(astral.path, astral.bytes).ok).toBe(true)
+		// 帶滿 mention 的最大訊息（內文最壞的跳脫寫法、名稱每個字元 4 個位元組）仍然放得進一個 commit 至少四次。
+		const worst = messageFile(message({ body: '\u0001'.repeat(REVIEW_MESSAGE_MAX_LENGTH), mentions: Array.from({ length: REVIEW_MENTION_MAX }, (_, index) => ({ kind: 'role' as const, id: `${index}`.padStart(100, '\u0001'), name: '😀'.repeat(100) })) }))
 		expect(validateArchiveFile(worst.path, worst.bytes).ok).toBe(true)
 		expect(worst.bytes.length).toBeLessThan(REVIEW_ARCHIVE_COMMIT_MAX_BYTES / 4)
 	})

@@ -23,8 +23,27 @@ import { ReviewError } from './threads'
  *   通知留著、指向已刪除的訊息。
  */
 
-/** 一則訊息最多 mention 幾個對象。 */
+/** 一則訊息最多 mention 幾個對象（去掉重複之後）。 */
 export const REVIEW_MENTION_MAX = 50
+/** 請求裡 `mentions` 最多幾項（去掉重複之前）：HTTP、MCP 和服務都一樣，只是擋掉不合理的大小，真正的上限是 {@link REVIEW_MENTION_MAX}。 */
+export const REVIEW_MENTION_RAW_MAX = 1000
+
+/**
+ * 去掉重複的對象（留第一個），檢查數量：所有入口（HTTP、MCP、服務、資料庫的寫入）都用這一份，先去重複再算上限。超過時丟出
+ * `review.invalid_input`。
+ */
+export function uniqueMentionTargets(targets: readonly MentionTarget[]): readonly MentionTarget[] {
+	if (targets.length > REVIEW_MENTION_RAW_MAX) throw new ReviewError('review.invalid_input', `mentions lists at most ${REVIEW_MENTION_RAW_MAX} entries.`)
+	const seen = new Set<string>()
+	const unique = targets.filter((target) => {
+		const key = `${target.kind}:${target.id}`
+		if (seen.has(key)) return false
+		seen.add(key)
+		return true
+	})
+	if (unique.length > REVIEW_MENTION_MAX) throw new ReviewError('review.invalid_input', `A message mentions at most ${REVIEW_MENTION_MAX} members or roles.`)
+	return unique
+}
 
 export type MentionTargetKind = 'account' | 'role'
 
@@ -41,11 +60,17 @@ export function mentionKey(threadId: string, position: number): string {
 	return `${threadId}#${position}`
 }
 
-/** 依留言串分組的位置（每個留言串查一次，不會把別的留言串同一個位置的訊息算進來）。 */
-export function positionsByThread(refs: readonly MessageRef[]): ReadonlyMap<string, number[]> {
+/**
+ * 依留言串分組的位置，每 100 個留言串一組：一組查一次（`(thread_id = ? and position in (…)) or …`），不會把別的留言串同一個位置的訊息
+ * 算進來，條件也不會太長。
+ */
+export function chunkedByThread(refs: readonly MessageRef[]): readonly (readonly (readonly [string, number[]])[])[] {
 	const grouped = new Map<string, number[]>()
 	for (const ref of refs) grouped.set(ref.threadId, [...(grouped.get(ref.threadId) ?? []), ref.position])
-	return grouped
+	const entries = [...grouped]
+	const chunks: (readonly [string, number[]])[][] = []
+	for (let start = 0; start < entries.length; start += 100) chunks.push(entries.slice(start, start + 100))
+	return chunks
 }
 
 export type RecordMentionsInput = Readonly<{
@@ -75,12 +100,14 @@ const ITEM_ID = 'i.id' as const
 
 /**
  * 在新增訊息的交易裡記下 mention、展開成收件匣的通知。對象不是目前的成員或這個專案的職責時丟出 `review.mention_not_found`，整個交易
- * 回復（訊息也不寫）。呼叫端已經去掉重複的對象、檢查過數量。
+ * 回復（訊息也不寫）。這裡自己再去掉重複的對象、檢查數量（`review.invalid_input`），所以不管從哪裡來的 mention（例如 P1-14 系統
+ * 自動 mention 的職責加上改動者自己加的），寫進去的都歸檔得了（歸檔格式不接受重複，最多 {@link REVIEW_MENTION_MAX} 個）。
  */
 export async function recordMentions(trx: Kysely<PlatformSchema>, input: RecordMentionsInput): Promise<RecordedMentions> {
-	if (input.targets.length === 0) return { mentions: [], notified: [] }
-	const accountIds = input.targets.filter(target => target.kind === 'account').map(target => target.id)
-	const roleIds = input.targets.filter(target => target.kind === 'role').map(target => target.id)
+	const targets = uniqueMentionTargets(input.targets)
+	if (targets.length === 0) return { mentions: [], notified: [] }
+	const accountIds = targets.filter(target => target.kind === 'account').map(target => target.id)
+	const roleIds = targets.filter(target => target.kind === 'role').map(target => target.id)
 	const members = accountIds.length === 0
 		? []
 		: await trx.selectFrom('project_members as m')
@@ -94,7 +121,7 @@ export async function recordMentions(trx: Kysely<PlatformSchema>, input: RecordM
 		? []
 		: await trx.selectFrom('project_roles').select(['id', 'name']).where('project_id', '=', input.projectId).where('id', 'in', roleIds).execute()
 	const names = new Map<string, string>([...members.map(row => [`account:${row.account_id}`, row.display_name] as const), ...roles.map(row => [`role:${row.id}`, row.name] as const)])
-	const mentions = input.targets.map((target) => {
+	const mentions = targets.map((target) => {
 		const name = names.get(`${target.kind}:${target.id}`)
 		if (name === undefined) {
 			throw new ReviewError('review.mention_not_found', target.kind === 'account'
@@ -207,13 +234,14 @@ export class InboxStore {
 
 	/**
 	 * 把選到的通知標成已讀（`read`）或未讀，回傳改變了幾則。只動這個帳號自己的通知；已經是那個狀態的不算，已讀的時間不會被改掉。
-	 * `ids` 不能是空的（呼叫端檢查）。
+	 * `ids` 不能是空的（呼叫端檢查）。和列表一樣只動看得到的通知（成為成員之後收到的），移出再加入的人碰不到之前的通知。
 	 */
 	async mark(projectId: string, accountId: string, selection: InboxSelection, read: boolean): Promise<number> {
 		let query = this.#db.updateTable('inbox_items')
 			.set({ read_at: read ? this.#now() : null })
 			.where('project_id', '=', projectId)
 			.where('account_id', '=', accountId)
+			.where('id', 'in', this.#visible(projectId, accountId).select(ITEM_ID))
 			.where('read_at', read ? 'is' : 'is not', null)
 		if ('ids' in selection) query = query.where('id', 'in', [...selection.ids])
 		else if ('threadId' in selection) query = query.where('thread_id', '=', selection.threadId)
@@ -225,15 +253,14 @@ export class InboxStore {
 /** 這些訊息（還在資料庫的）的 mention：鍵是 {@link mentionKey}，每則依 mention 的順序。 */
 export async function loadMentions(db: Kysely<PlatformSchema>, projectId: string, refs: readonly MessageRef[]): Promise<ReadonlyMap<string, readonly MentionRecord[]>> {
 	const found = new Map<string, MentionRecord[]>()
-	for (const [threadId, positions] of positionsByThread(refs)) {
+	for (const groups of chunkedByThread(refs)) {
 		const rows = await db.selectFrom('review_mentions').selectAll()
 			.where('project_id', '=', projectId)
-			.where('thread_id', '=', threadId)
-			.where('message_position', 'in', positions)
-			.orderBy('message_position').orderBy('position')
+			.where(eb => eb.or(groups.map(([threadId, positions]) => eb.and([eb('thread_id', '=', threadId), eb('message_position', 'in', positions)]))))
+			.orderBy('thread_id').orderBy('message_position').orderBy('position')
 			.execute()
 		for (const row of rows) {
-			const key = mentionKey(threadId, Number(row.message_position))
+			const key = mentionKey(row.thread_id, Number(row.message_position))
 			const list = found.get(key) ?? []
 			list.push(Object.freeze({ kind: row.target_kind as MentionTargetKind, id: row.target_id, name: row.target_name }))
 			found.set(key, list)

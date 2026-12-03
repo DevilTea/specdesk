@@ -4,6 +4,7 @@ import { gitTemporaryDirectory, withGitSession, type GitSessionOptions } from '.
 import type { ProjectRepositoryStore } from '../../platform/repositories/store'
 import { ARCHIVE_DIRECTORY, classifyArchivePath, messageFilePath, validateArchiveFile, type ArchivedMessage, type ArchivedThread, type ArchivedTombstone } from '../../platform/reviews/archive-format'
 import { archiveTreeOf, listArchiveTree, readBlobs } from '../../platform/reviews/archive-git'
+import { mentionKey, type MessageRef } from '../../platform/reviews/mentions'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import type { WorkspaceSettingsService } from './workspace-settings'
@@ -36,6 +37,11 @@ export type ArchiveReader = Readonly<{
 	snapshot(projectId: string): Promise<ArchiveSnapshot>
 	/** 一個已經歸檔的留言串的訊息，照位置排列（驗不過的檔案不在裡面）。 */
 	messages(projectId: string, snapshot: ArchiveSnapshot, threadId: string): Promise<readonly ArchivedMessage[]>
+	/**
+	 * 指定的幾則訊息（P1-12 的收件匣）：只讀這些訊息的檔案，一次讀完。鍵是 `mentionKey`；留言串沒有採用、沒有那個位置或檔案驗不過的
+	 * 不在結果裡。
+	 */
+	messagesAt(projectId: string, snapshot: ArchiveSnapshot, refs: readonly MessageRef[]): Promise<ReadonlyMap<string, ArchivedMessage>>
 	forget(projectId: string): void
 }>
 
@@ -160,5 +166,23 @@ export function createArchiveReader(options: ArchiveReaderOptions): ArchiveReade
 		return found
 	}
 
-	return Object.freeze({ archiveBranch, snapshot, messages, forget: (projectId: string) => { cache.delete(projectId) } })
+	async function messagesAt(projectId: string, current: ArchiveSnapshot, refs: readonly MessageRef[]): Promise<ReadonlyMap<string, ArchivedMessage>> {
+		const found = new Map<string, ArchivedMessage>()
+		const wanted = refs.flatMap((ref) => {
+			const oid = current.messageFiles.get(ref.threadId)?.get(ref.position)
+			return oid === undefined ? [] : [{ ...ref, oid }]
+		})
+		if (wanted.length === 0 || current.commit === null) return found
+		const clone = projectDataLayout(options.dataDirectory, projectId).clone
+		const blobs = await options.gitLock.shared(projectId, async () => withGitSession({ kind: 'none' }, session => readBlobs(session, clone, [...new Set(wanted.map(item => item.oid))]), await gitOptions()))
+		for (const item of wanted) {
+			const bytes = blobs.get(item.oid)
+			const checked = bytes ? validateArchiveFile(messageFilePath(item.threadId, item.position), bytes) : undefined
+			if (checked?.ok && checked.file.kind === 'message') found.set(mentionKey(item.threadId, item.position), checked.file.message)
+			else log.warn(`specdesk: the review archive message ${item.threadId}/${item.position} of project ${projectId} is not valid and is ignored.`)
+		}
+		return found
+	}
+
+	return Object.freeze({ archiveBranch, snapshot, messages, messagesAt, forget: (projectId: string) => { cache.delete(projectId) } })
 }
