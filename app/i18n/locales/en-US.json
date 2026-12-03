@@ -445,6 +445,19 @@
       "push_rejected": "The Git host refused creating the branch. Allow the service's key or token to push new branches.",
       "push_failed": "Creating the branch on the Git host failed. Try again.",
       "name_conflict": "A branch with this name and branches under it cannot both exist; pick another name."
+    },
+    "semantic": {
+      "invalid_node": "The semantic spec node is not valid.",
+      "invalid_value": "A field has a value of the wrong kind.",
+      "required": "A required field is missing or empty.",
+      "unknown_field": "The node has a field it does not support.",
+      "invalid_id": "An internal ID is not valid.",
+      "duplicate_node_id": "Two embedded nodes in the same node share an ID.",
+      "unknown_node_id": "An embedded node ID does not belong to this node.",
+      "id_assigned_by_caller": "IDs for new embedded nodes are assigned by specdesk; leave them out.",
+      "duplicate_relation": "A relation names the same target more than once.",
+      "relation_target_kind": "A relation points to a node of a kind it cannot target.",
+      "step_order": "Scenario steps go Given (optional), then When, then Then."
     }
   },
   "diagnosticFallback": {
@@ -473,7 +486,8 @@
     "approval": "The approval could not be recorded.",
     "merge": "The change set could not be merged.",
     "branch_merge": "The branch merge could not run.",
-    "branch": "The long-lived branch could not be created."
+    "branch": "The long-lived branch could not be created.",
+    "semantic": "There is a problem with the semantic spec content."
   },
   "projects": {
     "title": "Projects",
