@@ -2,7 +2,7 @@
 
 [← 第 1 階段計畫](phase-1.md)
 
-- 狀態：對照表（P1-02 可以先寫的部分）。測試還沒搬：寫入和讀取要經過 P1-03 的批次寫入工具和讀取工具，等 P1-03 合併之後再照這張表改寫。
+- 狀態：對照表（P1-02 可以先寫的部分）；寫表時找到的問題已經決定（見最後一節）。測試還沒搬：寫入和讀取要經過 P1-03 的批次寫入工具和讀取工具，等 P1-03 合併之後再照這張表改寫。
 - 來源：deviltea-labs `packages/spec-tool` c153b6b 的 `src/v1/*.unit.test.ts`，15 個檔案、73 個測試案例（取得方式見[第 1 階段計畫的起點](phase-1.md#起點)）。
 - 依據：D113（spec-tool 的測試當回歸基準）、D153（不沿用的機制，11 §3）、D165（沿用的模型和結構驗證，11 §2）。
 
@@ -36,7 +36,7 @@
 | --- | --- | --- | --- | --- | --- |
 | W1 | initializes only the exact manifest and validates an empty semantic graph | Workspace 由變更集初始化（第 0 階段）；空的語意內容 `validate` 沒有診斷 | 改寫：只留「空的語意內容通過 validate」 | 20 §6、F | P1-04 |
 | W2 | refuses to replace an existing workspace even if empty | 已經有 Workspace 時拒絕初始化（`workspace.already_initialized`，第 0 階段已有測試） | 不搬 | 20 §6 | — |
-| W3 | uses globally canonical UUIDv7 and excludes Markdown notes from semantic revision | ID 是小寫 UUIDv7（P1-01 已有）。revision 是檔案位元組的雜湊，改 `notes` 會改 revision；`notes` 不屬於規格，Impact 要不要忽略只改 `notes` 的修改見下方待確認 1 | 改寫 | D57、D69、D134、R | P1-01（已有）、P1-14 |
+| W3 | uses globally canonical UUIDv7 and excludes Markdown notes from semantic revision | ID 是小寫 UUIDv7（P1-01 已有）。revision 是檔案位元組的雜湊，改 `notes` 會改 revision；只改 `notes` 不讓引用方受影響，但檔案改了，變更集照分類需要核准 | 改寫 | D57、D69、D134、D254、R | P1-01（已有）、P1-14 |
 | W4 | materializes Story motivates edges only to existing Features | `motivates` 指向不存在的 Feature 時寫入成功、產生診斷；反向索引只列存在的目標 | 改寫 | D110、E | P1-04 |
 | W5 | rejects unknown layout entries, invalid frontmatter, bad IDs and symbolic links | 檔名不是 UUIDv7 的檔案不算資源；符號連結和讀不懂的檔案由儲存引擎處理；frontmatter 不存在 | 改寫：只留「讀不懂的語意檔案讓讀取附診斷、validate 標出」 | F、20 §2、D110 | P1-04 |
 | W6 | rejects non-string frontmatter keys rather than silently ignoring unknown fields | 不認得的欄位寫入時拒絕（`semantic.unknown_field`）；JSON 沒有非字串的 key | 改寫 | F、D250 | P1-01（已有） |
@@ -57,7 +57,7 @@
 
 | # | 測試案例 | specdesk 的行為 | 處理 | 依據 | 落點 |
 | --- | --- | --- | --- | --- | --- |
-| G1 | rejects malformed request shapes, semantic text, UUIDs and revisions before mutation（29 個子案例） | 請求形狀、空白文字、不是 UUIDv7 的 ID、步驟順序、Scenario 的 title 和步驟只能一行：寫入時拒絕，什麼都沒寫。revision 格式和 `graph.*` 參數的子案例改成 MCP 工具的參數驗證。「title 含 Unicode 行分隔字元」見待確認 2 | 保留（子案例逐一對照） | 11 §2、D250、C | P1-01（已有）、P1-03 |
+| G1 | rejects malformed request shapes, semantic text, UUIDs and revisions before mutation（29 個子案例） | 請求形狀、空白文字、不是 UUIDv7 的 ID、步驟順序、Scenario 的 title 和步驟只能一行：寫入時拒絕，什麼都沒寫。revision 格式和 `graph.*` 參數的子案例改成 MCP 工具的參數驗證。「一行」不含任何換行字元，包括 U+2028、U+2029（P1-06 補上，Feature、Contract 的 title 也只能一行，D253） | 保留（子案例逐一對照） | 11 §2、D250、D253、C | P1-01（已有）、P1-03 |
 | G2 | rejects wrong semantic relation kinds, duplicate targets, missing nodes and invalid ownership（46 個子案例） | 種類不對、重複、空的關係：寫入時拒絕（保留）。目標不存在（`missing … target`）：寫入成功、產生診斷（改寫）。操作的對象不存在（`missing feature update` 等）：資源不存在（保留）。`referenced_unit`（刪除被引用的 Feature、Rule，有 Clause 的 Contract）：刪除成功、引用方產生「已軟刪除」的警告（改寫）。`deleteWithChildren` 的子節點清單：沒有對應的操作（不搬） | 保留＋改寫＋不搬 | D110、D250、D | P1-01（已有）、P1-03、P1-04 |
 | G3 | returns empty change sets for idempotent updates, relations, reorder and same-owner reparent | 內容沒變的寫入不產生 commit、revision 不變（`written: false`）；同一個 Feature 裡搬移 Rule 不算修改 | 改寫：「沒有修改」以檔案位元組判斷，重新排序 Rule 會改變位元組 | R、20 §2 | P1-03 |
 
@@ -66,7 +66,7 @@
 | # | 測試案例 | specdesk 的行為 | 處理 | 依據 | 落點 |
 | --- | --- | --- | --- | --- | --- |
 | U1 | creates, reads, updates and deletes globally addressable Rule nodes | Rule 的 ID 由工具配發、可以用 ID 讀到；刪除是軟刪除，可以用同一個 ID 復原 | 改寫：刪除換成軟刪除 | D134、D252 | P1-01（已有）、P1-03 |
-| U2 | reorders with complete sets without semantic revision changes | 重新排序要列出全部的 Rule（保留）；Feature 檔案的 revision 會改變（改寫）。Impact 要不要把只改順序算成修改，見待確認 1 | 改寫 | R、D134 | P1-03、P1-14 |
+| U2 | reorders with complete sets without semantic revision changes | 重新排序要列出全部的 Rule（保留）；Feature 檔案的 revision 會改變（改寫）；只改順序不讓引用方受影響，變更集照分類需要核准 | 改寫 | R、D134、D254 | P1-03、P1-14 |
 | U3 | reparents a stable Rule to another Feature tail and preserves both bodies | 把 Rule 搬到另一個 Feature，ID 不變，放在最後；兩個檔案在同一個交易裡改 | 保留 | 11 §2、D67 | P1-03 |
 | U4 | rejects duplicate Rule IDs across Features and invalid embedded schemas | 另一個 Feature 已經有同一個 Rule ID 時寫入拒絕；內嵌節點的格式錯誤拒絕 | 保留 | 20 §7、D250 | P1-01（已有） |
 | U5 | rolls back both original files when post-publish verification fails | 批次寫入任一步失敗，整批都沒有寫入；崩潰後依交易日誌復原 | 改寫：機制換成交易日誌，只測結果 | L、D67 | P1-03 |
@@ -94,7 +94,7 @@
 | S4 | supports multiple Scenarios per manually authored container and preserves an unaffected sibling | 一個 Scenario 一個檔案，沒有容器 | 不搬 | F | — |
 | S5 | rejects unsupported Gherkin grammar, incorrect metadata and illegal step phases | 不解析 Gherkin（沒有反向匯入）；步驟順序寫入時拒絕（保留）；匯出只產生 spec-tool 的子集，`@cucumber/gherkin` 解析得了（P1-06 已有） | 改寫 | D59、D250 | P1-01（已有）、P1-06（已有） |
 | S6 | rejects multiline Gherkin title and step injection without changing persistence | Scenario 的 title 和步驟有換行時寫入拒絕，什麼都沒寫 | 保留 | 11 §2 | P1-01（已有） |
-| S7 | rejects Unicode line separators and diagnoses malformed demonstrates without persisting a file | 格式錯誤的 `demonstrates` 寫入拒絕（保留）；Unicode 行分隔字元見待確認 2 | 保留＋待確認 | 11 §2 | P1-01 |
+| S7 | rejects Unicode line separators and diagnoses malformed demonstrates without persisting a file | 格式錯誤的 `demonstrates` 寫入拒絕（保留）；U+2028、U+2029 和其他換行字元寫入時拒絕（P1-06 補上） | 保留 | 11 §2〔推得：D165〕 | P1-01（已有） |
 | S8 | makes Scenario resource commands available through JSON-stdin CLI | 沒有 CLI | 不搬 | C | — |
 
 ### lifecycle.unit.test.ts
@@ -105,7 +105,7 @@ spec-tool 的「lifecycle」指 Rule、Clause 互轉和連同子節點刪除，�
 | --- | --- | --- | --- | --- | --- |
 | Y1 | promotes Rule to inherited Clause with stable identity and keeps Scenario demonstrations | Rule 轉成 Clause，ID 不變，Scenario 的 `demonstrates` 不用改 | 保留 | 11 §2、D165 | P1-03 |
 | Y2 | requires explicit final constrains on promotion and rejects illegal self-target or wrong owners | 轉換時的 `constrains` 種類和目標檢查：寫入時拒絕；目標不存在只產生診斷 | 保留＋改寫 | D250、D110 | P1-03 |
-| Y3 | blocks promotion of a Rule constrained by another Clause without modifying persistence | 有其他 Clause `constrains` 這條 Rule 時轉成 Clause，原本的引用變成種類不對（Clause → Clause）。寫入時拒絕還是只產生診斷，見待確認 3 | 待確認 | D110、D250 | P1-03 |
+| Y3 | blocks promotion of a Rule constrained by another Clause without modifying persistence | 有其他 Clause `constrains` 這條 Rule 時轉成 Clause，原本的引用變成種類不對（Clause → Clause）。轉換照常寫入，原本的 `constrains` 照 D110 只產生診斷，不擋這次寫入 | 改寫：方向相反（spec-tool 拒絕轉換） | 11 §2〔推得：D110、D250〕 | P1-03、P1-04 |
 | Y4 | demotes Clause to Rule with explicit empty relations and removes Clause-only edges | Clause 轉成 Rule，ID 不變，拿掉 `constrains` | 保留 | 11 §2 | P1-03、P1-04 |
 | Y5 | requires exact child sets and guards each inbound reference on Feature compound delete | 軟刪除 Feature 時 Rule 留在檔案裡，不需要列出子節點；被引用照樣刪除，產生警告 | 改寫 | D、D58 | P1-03、P1-04 |
 | Y6 | atomically compound-deletes a Contract and all Clauses, removing outgoing effective edges | 軟刪除 Contract；反向索引不再列它的有效範圍 | 改寫 | D58、E | P1-03、P1-04 |
@@ -167,14 +167,13 @@ spec-tool 的「lifecycle」指 Rule、Clause 互轉和連同子節點刪除，�
 | 處理 | 案例數 |
 | --- | --- |
 | 保留 | 15 |
-| 改寫 | 31 |
+| 改寫 | 32 |
 | 不搬 | 26 |
-| 待確認 | 1（Y3） |
 
-## 待確認
+## 已決定的問題
 
-這些地方 RFC 沒有寫清楚，搬測試之前要由 owner 決定，記進 `decisions.md`：
+寫對照表時找到的 3 個 RFC 沒寫清楚的地方，2026-12-03 都已經定下來，寫進 11 §2 和 `decisions.md`：
 
-1. **只改 `notes` 或只改順序算不算修改**（W3、U2、K4）：spec-tool 的語意 revision 不含備註和 Rule 的順序。specdesk 的 revision 是檔案位元組（D134），兩者都會改 revision；D69 說 `notes` 不屬於規格。Impact（P1-14）和核准要不要忽略這兩種修改，RFC 沒寫。
-2. **Unicode 行分隔字元**（G1、S7）：spec-tool 把 U+2028、U+2029 當成換行，拒絕放在 Scenario 的 title 和步驟裡。P1-01 只拒絕 `\r`、`\n`。`@cucumber/gherkin` 只用 `\r?\n` 分行，匯出的檔案不受影響；要不要照 spec-tool 一起拒絕，11 §2 的「只能一行」沒有說明。
-3. **Rule 轉成 Clause 時，指向它的 Clause `constrains` 怎麼辦**（Y3）：spec-tool 拒絕轉換。specdesk 裡，轉換之後原本的 `constrains` 變成指向 Clause，種類不對（D250 是寫入時拒絕的錯誤），但錯誤發生在另一個資源上，D250 的例外只寫了 Lifecycle 名稱。要整批拒絕，還是只產生診斷？
+1. **只改 `notes` 或只改順序**（W3、U2、K4）：不讓引用方受影響，不進 Impact；檔案改了，變更集照分類需要核准（D254）。
+2. **Unicode 行分隔字元**（G1、S7）：「一行」不含任何換行字元，包括 U+2028、U+2029，和 spec-tool 相同（11 §2〔推得：D165〕）；Feature、Contract 的 title 也只能一行（D253）。P1-06 已經在寫入檢查裡補上。
+3. **Rule 轉成 Clause 後，指向它的 Clause `constrains`**（Y3）：牽涉其他資源，照 D110 只產生診斷，不擋這次寫入（11 §2〔推得：D110、D250〕）。
