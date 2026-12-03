@@ -37,17 +37,19 @@
 - **沿用 spec-tool 的結構驗證**〔推得：D165〕（spec-tool `src/v1/storage.ts`、`client.ts`、`scenario.ts`，見 [spec-tool 調查](../research/spec-tool.md)）：
   - `constrains` 的目標：Contract 只能指向 Feature；Clause 可以指向 Feature 或 Rule。Clause 寫了 `constrains` 時完整取代 Contract 的範圍，不是聯集。
   - 關係至少要有一個目標：Story 的 `motivates`、Scenario 的 `demonstrates`、Contract 的 `constrains`；Clause 的 `constrains` 有寫就不能是空的。
-  - Scenario 的 title 和每一步的文字都只能一行。
+  - Scenario 的 title 和每一步的文字都只能一行；「一行」不含任何換行字元，包括 U+2028、U+2029（spec-tool 也拒絕）〔推得：D165〕。
+  - Feature 和 Contract 的 title 也只能一行〔共識：D253〕。
   - 步驟的關鍵字只存 `given`、`when`、`then`；And、But 是匯出時的呈現。
 - **內嵌節點的 ID 和刪除**：
   - Rule 和 Clause 的 ID 也由工具配發，呼叫端不能指定〔推得：D134、D165〕；換 Feature、Rule 和 Clause 互轉都不改 ID（spec-tool 的規則，見 [spec-tool 調查](../research/spec-tool.md)）〔推得：D165〕。
+  - Rule 和 Clause 互轉之後，其他節點指向它、但種類不再允許的關係（例如 Clause 的 `constrains` 指向轉成 Clause 的節點），牽涉其他資源，照 D110 只產生診斷，不擋這次寫入〔推得：D110、D250〕。
   - 刪除 Rule 或 Clause 是軟刪除：帶刪除標記留在檔案裡，可以用同一個 ID 復原；指向它的關係照 D110 的「已軟刪除」只產生警告；讀取、匯出和交接預設排除已刪除的節點〔共識：D252〕。
 - **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
 - **Contract 的使用時機**〔共識：D141〕：HTTP 介面一律寫在 OpenAPI（見 [16](16-api-contract.md)）；Contract 只用在 OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件。Clause 寫 schema 表達不了的行為約束，HTTP 相關的用 `governedBy` 指向 operation。
 - **Gherkin 限制**：步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。
   - 〔共識：D66〕D59 之後 Gherkin 只是匯出格式。內部用 JSON 儲存步驟，關鍵字是一個不帶語言的欄位（例如 `"keyword": "given"`）；匯出時可以選擇關鍵字的語言，預設英文；步驟文字不限語言。
   - **第 1 階段的最小匯出**〔共識：D250〕：
-    - 透過 API 匯出，範圍是一個 Feature 或一個 Contract；一個範圍一個 `.feature` 檔，`Feature:` 標頭用 Feature 或 Contract 的 title。
+    - 透過 API 匯出，範圍是一個 Feature 或一個 Contract；第 1 階段從變更集讀，從長期分支讀等交接（P1-16）需要讀 Git 物件時一起做〔推得：D250〕；一個範圍一個 `.feature` 檔，`Feature:` 標頭用 Feature 或 Contract 的 title。
     - 內容是 `demonstrates` 範圍內節點（Feature 本身和它的 Rule；Contract 本身和它的 Clause）的手寫 Scenario。每個 Scenario 帶 `@spec:id:<id>` 和每個 `demonstrates` 目標的 `@spec:demonstrates:<id>` tag，沿用 spec-tool 的寫法和只有這兩種 tag 的限制。
     - 關鍵字語言是參數，預設英文；只接受 Gherkin 官方支援的語言代碼。
     - 步驟順序在寫入時就檢查（見下方「寫入時就拒絕的錯誤」），匯出時不會遇到不合法的 Scenario。
