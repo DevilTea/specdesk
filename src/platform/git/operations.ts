@@ -253,7 +253,7 @@ export function attributePattern(workspacePath: string): string {
  * 專案的 context 時做，那時還沒有任何變更集的引擎）。
  */
 export async function ensureVerbatimWorkspace(session: GitSession, cwd: string, workspacePath: string): Promise<void> {
-	const common = resolve(cwd, checkOk(await session.run(['rev-parse', '--git-common-dir'], { cwd })).trim())
+	const common = await commonDirectory(cwd) ?? resolve(cwd, checkOk(await session.run(['rev-parse', '--git-common-dir'], { cwd })).trim())
 	const path = join(common, 'info', 'attributes')
 	const wanted = verbatimAttributes(workspacePath)
 	const current = await readFile(path, 'utf8').catch(() => undefined)
@@ -276,6 +276,25 @@ export async function ensureVerbatimWorkspace(session: GitSession, cwd: string, 
 		if (files.length === 0) continue
 		// `--index`：index 也記下新的 stat（檔案大小變了，只靠 refresh 會一直被當成已修改）。
 		checkOk(await session.run(['checkout-index', '--force', '--index', '-z', '--stdin'], { cwd: worktree, input: `${files.join('\0')}\0` }))
+	}
+}
+
+/**
+ * 不啟動 git 找出 common dir（每個 Git 入口都要確認，省下一次程序）：clone 的 `.git` 是資料夾；`git worktree add` 建立的 worktree 的
+ * `.git` 是 `gitdir: <clone>/.git/worktrees/<名稱>` 一行，那個資料夾的 `commondir` 指回 common dir。看不懂時回傳 undefined，改問 git。
+ */
+async function commonDirectory(cwd: string): Promise<string | undefined> {
+	const dotGit = join(cwd, '.git')
+	try {
+		if (statSync(dotGit).isDirectory()) return dotGit
+		const pointer = /^gitdir: (.+)$/mu.exec(await readFile(dotGit, 'utf8'))?.[1]?.trim()
+		if (!pointer) return undefined
+		const gitDir = resolve(cwd, pointer)
+		const common = (await readFile(join(gitDir, 'commondir'), 'utf8')).trim()
+		return resolve(gitDir, common)
+	}
+	catch {
+		return undefined
 	}
 }
 
