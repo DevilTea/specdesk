@@ -10,6 +10,7 @@ import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import {
 	EMBEDDED_FIELDS,
 	LIFECYCLE_RESOURCE_KIND,
+	SCENARIO_FIXTURES_FIELD,
 	SEMANTIC_RESOURCE_KINDS,
 	SemanticValidationError,
 	type EmbeddedNodeKind,
@@ -60,7 +61,7 @@ import {
  *
  * **暫時代號**（24 §1、D250）：`tmp:` 開頭，例如 `tmp:feature1`。交易一開始先替每個代號配發 ID（D134），再把所有寫內部 ID
  * 的位置（操作的 `id`、`owner`、`to`、`add`、`remove`、`constrains`，`data` 裡的關係、內嵌節點的 `id`、決策表條件的
- * `lifecycleId`）換成 ID，所以代號可以寫在定義它的操作之前（關係的目標、`lifecycleId`）；直接操作一個節點（`update`、`move`
+ * `lifecycleId`、Scenario 的 `fixtures`）換成 ID，所以代號可以寫在定義它的操作之前（關係的目標、`lifecycleId`）；直接操作一個節點（`update`、`move`
  * 的 `id` 等）時，它要在這一步之前已經建立。代號重複、用了沒有定義的代號時整批拒絕；在建立它的操作之前就直接操作它，回
  * `semantic.alias_used_before_create`。真正的 ID 一律是 UUIDv7，不會和 `tmp:` 代號混淆。回應附上代號 → ID 的對照表。之後的
  * 工作項目加上寫內部 ID 的欄位（錨點、`{{ref:…}}`、`eventPath`）時，要一起加進 {@link resolveAliases} 的換代號位置，代號才會
@@ -219,6 +220,7 @@ function countTargets(operations: readonly SemanticOperation[]): number {
 		if (operation.op === 'move') total += length(operation.constrains)
 		if (operation.op !== 'create' && operation.op !== 'update') continue
 		for (const key of RELATION_KEYS) total += length(operation.data[key])
+		total += length(operation.data[SCENARIO_FIXTURES_FIELD])
 		for (const key of EMBEDDED_KEYS) {
 			const list = operation.data[key]
 			for (const item of Array.isArray(list) ? list : []) if (isRecord(item)) total += length(item.constrains)
@@ -305,6 +307,8 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		for (const key of RELATION_KEYS) {
 			if (Object.hasOwn(copy, key)) copy[key] = refs(copy[key], `${path}/${key}`)
 		}
+		// Scenario 引用的範例資料（P1-08，D91；結構性引用）。範例資料不在這個工具建立，代號只會換成這一批的語意節點，種類不對由 validate 報。
+		if (Object.hasOwn(copy, SCENARIO_FIXTURES_FIELD)) copy[SCENARIO_FIXTURES_FIELD] = refs(copy[SCENARIO_FIXTURES_FIELD], `${path}/${SCENARIO_FIXTURES_FIELD}`)
 		// 新的 Rule、Clause（`create` 的 kind rule、clause）和單一 Rule、Clause 的 `update` 直接寫 `decisionTable`。
 		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`)
 		for (const key of EMBEDDED_KEYS) {

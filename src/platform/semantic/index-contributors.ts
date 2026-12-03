@@ -2,13 +2,17 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer } from '../../domain/validation'
 import type { ContributedResource, DerivedIndex, IndexContributor, IndexedResource, ValidationContext, ValidationDiagnostic, ValidationLevel } from '../derived-index/index'
 import type { ResourceRevision } from '../../application/dto/revisions'
+import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { validateLifecycleData } from './lifecycle'
 import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import type { SemanticSource } from './nodes'
-import { EMBEDDED_FIELDS, embeddedNodes, LIFECYCLE_RESOURCE_KIND, relationFields, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+import { EMBEDDED_FIELDS, embeddedNodes, LIFECYCLE_RESOURCE_KIND, relationFields, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
+
+/** Scenario 的 `fixtures` 允許的目標種類：範例資料（P1-08）。 */
+const SCENARIO_FIXTURE_TARGET_KINDS: readonly string[] = Object.freeze([FIXTURE_RESOURCE_KIND])
 
 /**
  * 語意節點的四個集合怎麼進衍生索引（P1-04；`src/platform/derived-index/index.ts`）：
@@ -17,7 +21,8 @@ import { EMBEDDED_FIELDS, embeddedNodes, LIFECYCLE_RESOURCE_KIND, relationFields
  * - **關聯**（21 §3）：Story 的 `motivates`、Scenario 的 `demonstrates`、Contract 和 Clause 的 `constrains`，允許的目標種類照
  *   `schema.ts` 的 `RELATION_TARGET_KINDS`（11 §2）。Clause 的 `constrains` 的來源是那個 Clause。
  * - **結構性引用**（21 §2）：Rule、Clause 的決策表條件 → Lifecycle（`decisionTable.lifecycle`）。Lifecycle 本身、member 和狀態
- *   名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），驗證不另外報目標不存在。
+ *   名稱的兩層解析由這裡的檢查做（`resolvedBy: 'contributor'`），驗證不另外報目標不存在。Scenario 的 `fixtures` → 範例資料
+ *   （P1-08，D91），允許的種類是 `fixture`，由驗證照 D110、D257 檢查。
  * - **schema**：`validateSemanticData`（寫入時的同一份檢查），只有繞過服務的檔案才會有；內容不合法時節點和引用照樣盡量取出，
  *   引用只收 UUIDv7 的目標（不合法的 ID 已經在 schema 診斷裡）。
  * - **檢查**：決策表的檢查器（`decision-table-check.ts`），等級對應 D110、D241：`missing_target` → error，`deleted_target` →
@@ -51,6 +56,12 @@ function extract(kind: SemanticResourceKind, resource: IndexedResource): Contrib
 		for (const [index, condition] of item.decisionTable.conditions.entries()) {
 			if (isRecord(condition) && isUuidV7(condition.lifecycleId))
 				references.push({ source, path: `/${field}/${position}/decisionTable/conditions/${index}/lifecycleId`, relation: 'decisionTable.lifecycle', category: 'structural', target: condition.lifecycleId, resolvedBy: 'contributor' })
+		}
+	}
+	// Scenario 引用的範例資料（P1-08，D91）：結構性引用（21 §2），目標的存在、種類和軟刪除由 validate 照 D110、D257 判斷。
+	if (kind === 'scenario') {
+		for (const [index, target] of scenarioFixtureRefs(data).entries()) {
+			if (isUuidV7(target)) references.push({ source: resource.id, path: `/${SCENARIO_FIXTURES_FIELD}/${index}`, relation: SCENARIO_FIXTURES_FIELD, category: 'structural', target, allowed: SCENARIO_FIXTURE_TARGET_KINDS })
 		}
 	}
 	return { diagnostics, nodes, references }

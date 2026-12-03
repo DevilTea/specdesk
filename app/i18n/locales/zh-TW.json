@@ -567,6 +567,22 @@
       "resource_vanished": "目標分支上的資源檔在 merge 的結果裡整個不見了；資源只能軟刪除。",
       "more_diagnostics": "還有更多筆診斷沒有列出，請用驗證讀取完整的清單。",
       "too_large": "Workspace 的資源檔案太多太大，有些沒有讀取和檢查。"
+    },
+    "fixture": {
+      "deleted": "這份範例資料已刪除，請先復原。",
+      "invalid": "範例資料的內容不正確，沒有寫入任何東西。",
+      "invalid_input": "請帶上修改前讀到的版本，以及名稱、資料或兩者。",
+      "invalid_name": "範例資料的名稱必須是一行，1 到 200 個字元。",
+      "invalid_value": "範例資料的內容必須是合法的資料格式。",
+      "not_deleted": "這份範例資料沒有被刪除。",
+      "not_found": "變更集裡沒有這份範例資料。",
+      "required": "範例資料需要名稱和內容。",
+      "revision_conflict": "這份範例資料在你讀取之後改過了，請重新載入再試一次。",
+      "too_deep": "範例資料的內容巢狀層數太多。",
+      "too_large": "範例資料的內容太大。",
+      "unknown_field": "範例資料只有名稱和內容，不屬於任何 Partition。",
+      "unreadable": "這份範例資料在 specdesk 之外被改過，讀不懂。",
+      "unreadable_resource": "有檔案在 specdesk 之外被改過、讀不懂，已經略過。"
     }
   },
   "diagnosticFallback": {
@@ -601,7 +617,8 @@
     "gherkin": "無法匯出 Gherkin。",
     "decision_table": "決策表有問題。",
     "lifecycle": "Lifecycle 有問題。",
-    "validation": "驗證發現問題。"
+    "validation": "驗證發現問題。",
+    "fixture": "無法變更範例資料。"
   },
   "projects": {
     "title": "專案",

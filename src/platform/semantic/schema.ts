@@ -28,6 +28,9 @@ import { validateDecisionTableField, type DecisionTable } from './decision-table
  * - 驗證是嚴格的：不認得的欄位不通過。之後的工作項目加上的欄位（`anchors`、`decisionTable`、`eventPath`、範例資料的引用、
  *   `derivedFrom`）在各自的工作項目加進這裡。Rule、Clause 選填的 `decisionTable`（P1-20，11 §8）的格式和寫入時的拒絕在
  *   `decision-table.ts`。
+ * - Scenario 選填的 `fixtures`（P1-08）：引用的範例資料（11 §2 的表格、D91），內部 ID 的列表，是結構性引用，不是關係（21 §2）。
+ *   格式和關係目標相同（UUIDv7、不重複、有寫就至少一個），順序照寫入的保留。目標不存在、已軟刪除、不是範例資料都牽涉其他資源，
+ *   照 D110 只產生診斷（`validate`），寫入時不檢查。
  *
  * **寫入時就拒絕**（11 §2、D250：資源本身看得出來、和其他資源無關的錯誤）：上面的格式錯誤、步驟順序不是
  * `Given* → When+ → Then+`、同一個關係重複同一個目標，以及關係的目標存在但種類不在允許範圍內（{@link checkRelationKinds}）。
@@ -71,7 +74,7 @@ export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: t
 export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string }>
 export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
 export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string }>
-export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; notes?: string }>
+export type ScenarioData = Readonly<{ title: string; steps: readonly ScenarioStep[]; demonstrates: readonly string[]; notes?: string; fixtures?: readonly string[] }>
 
 export type SemanticData = Readonly<{ story: StoryData; feature: FeatureData; contract: ContractData; scenario: ScenarioData }>
 
@@ -175,10 +178,11 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			})
 			break
 		case 'scenario':
-			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'notes'])
+			fields(issues, data, '', ['title', 'steps', 'demonstrates', 'notes', SCENARIO_FIXTURES_FIELD])
 			text(issues, data, '', 'title', true)
 			steps(issues, data)
 			targets(issues, data, '', 'demonstrates', true)
+			targets(issues, data, '', SCENARIO_FIXTURES_FIELD, false, 'An example data reference')
 			break
 	}
 	notes(issues, data, '')
@@ -212,6 +216,15 @@ export function embeddedNodes(kind: SemanticResourceKind, data: JsonObject): rea
 	if (!field || !Array.isArray(data[field])) return []
 	const nodeKind: EmbeddedNodeKind = kind === 'feature' ? 'rule' : 'clause'
 	return (data[field] as unknown[]).flatMap(item => isRecord(item) && typeof item.id === 'string' ? [{ id: item.id, kind: nodeKind, deleted: item.deleted === true }] : [])
+}
+
+/** Scenario 引用範例資料的欄位（P1-08，D91；結構性引用，21 §2）。 */
+export const SCENARIO_FIXTURES_FIELD = 'fixtures'
+
+/** 一份 Scenario 內容裡引用的範例資料 ID（照寫入的順序；不是字串的項目略過）。 */
+export function scenarioFixtureRefs(data: JsonObject): readonly string[] {
+	const list = data[SCENARIO_FIXTURES_FIELD]
+	return Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
 }
 
 /** 內嵌節點所在的欄位：Feature 的 `rules`、Contract 的 `clauses`。 */
@@ -286,7 +299,7 @@ function notes(issues: Issues, value: Record<string, unknown>, path: string): vo
 }
 
 /** 關係目標：UUIDv7 的陣列（D57、D134），同一個目標不能重複（D250）；`required` 時至少一個，選填的有寫也至少一個（spec-tool）。 */
-function targets(issues: Issues, value: Record<string, unknown>, path: string, field: string, required: boolean): void {
+function targets(issues: Issues, value: Record<string, unknown>, path: string, field: string, required: boolean, label = 'A relation target'): void {
 	const item = value[field]
 	const at = jsonPointer(path, field)
 	if (item === undefined) {
@@ -304,7 +317,7 @@ function targets(issues: Issues, value: Record<string, unknown>, path: string, f
 	}
 	const seen = new Set<string>()
 	for (const [index, target] of item.entries()) {
-		if (!isUuidV7(target)) issues.add('semantic.invalid_id', jsonPointer(at, index), 'A relation target is a lowercase UUIDv7 internal ID (D57).')
+		if (!isUuidV7(target)) issues.add('semantic.invalid_id', jsonPointer(at, index), `${label} is a lowercase UUIDv7 internal ID (D57).`)
 		else if (seen.has(target)) issues.add('semantic.duplicate_relation', jsonPointer(at, index), `${field} names ${target} more than once (D250).`)
 		else seen.add(target)
 	}

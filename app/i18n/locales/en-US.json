@@ -567,6 +567,22 @@
       "resource_vanished": "A resource file on the target branch is gone from the result of the merge; resources are only soft-deleted.",
       "more_diagnostics": "More diagnostics are not listed. Run the validation to read all of them.",
       "too_large": "The Workspace has too many bytes of resource files, so some were not read or checked."
+    },
+    "fixture": {
+      "deleted": "This example dataset is deleted. Restore it first.",
+      "invalid": "The example dataset is not valid; nothing was written.",
+      "invalid_input": "Pass the revision you read before the change, and the name, the value or both.",
+      "invalid_name": "The name of example data must be one line of 1 to 200 characters.",
+      "invalid_value": "The value of example data must be JSON.",
+      "not_deleted": "This example dataset is not deleted.",
+      "not_found": "The change set has no such example dataset.",
+      "required": "Example data needs a name and a value.",
+      "revision_conflict": "This example dataset changed after you read it. Reload and try again.",
+      "too_deep": "The value of example data nests too deeply.",
+      "too_large": "The value of example data is too large.",
+      "unknown_field": "Example data has only a name and a value; it belongs to no Partition.",
+      "unreadable": "This example dataset was changed outside specdesk and cannot be read.",
+      "unreadable_resource": "A file was changed outside specdesk and cannot be read, so it was left out."
     }
   },
   "diagnosticFallback": {
@@ -601,7 +617,8 @@
     "gherkin": "The Gherkin export could not run.",
     "decision_table": "There is a problem with a decision table.",
     "lifecycle": "There is a problem with a Lifecycle.",
-    "validation": "Validation found a problem."
+    "validation": "Validation found a problem.",
+    "fixture": "The example data could not be changed."
   },
   "projects": {
     "title": "Projects",
