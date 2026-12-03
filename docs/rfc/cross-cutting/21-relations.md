@@ -75,7 +75,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
   - 來源節點本身已軟刪除時，它持有的引用指向不存在的目標只警告，不擋 merge；來源復原後照上表檢查〔共識：D257〕。已刪除來源持有的其他引用問題（種類不對、Lifecycle 名稱不存在）也一樣只警告〔推得：D257〕。
   - 種類不對的關係：寫入時只拒絕新加的（[11](../domains/11-semantic-spec.md) §2），既有的照 [20](20-storage-identity.md) §7「關係合法」和 [22](22-access-approval.md) §3 的圖完整性擋 merge〔推得：D110、D250〕。
   - 目標分支上存在的資源檔，在 merge 結果裡整個不見（不是軟刪除，例如繞過服務直接刪檔）時擋 merge，和內嵌節點 ID 一樣（D58、D252）〔推得：D58、D252〕。Asset 的資料夾 `assets/<id>/` 也算資源；讀不懂的檔案算存在，但本身是 error。內嵌節點 ID「仍然存在」指仍是 Rule 或 Clause（兩者互轉可以），變成其他種類的節點算不見；資源也一樣，同一個 ID 換成另一種資源（例如 Story 檔刪掉、同 ID 的 Feature 檔出現）算不見，因為 ID 由工具配發、種類不會改變（D134）。
-  - Workspace 的語意資料夾和 `assets/` 底下不符合版面的檔案，validate 回報 error、擋 merge（merge 結果要通過全部驗證，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。範圍是語意集合資料夾裡不是 `<集合>/<UUIDv7>.json` 的任何項目（README、`.gitkeep`、子資料夾、符號連結、gitlink 都算），和 `assets/` 底下不是 `<UUIDv7>/asset.json`、`<UUIDv7>/content` 的項目。
+  - Workspace 的語意資料夾和 `assets/` 底下不符合版面的檔案，validate 回報 error、擋 merge（merge 結果要通過全部驗證，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。範圍是語意集合資料夾，以及其他登記的集合資料夾（例如範例資料的 `fixtures/`），裡面不是 `<集合>/<UUIDv7>.json` 的任何項目；集合資料夾本身變成一般檔案或符號連結也算（README、`.gitkeep`、子資料夾、符號連結、gitlink 都算），和 `assets/` 底下不是 `<UUIDv7>/asset.json`、`<UUIDv7>/content` 的項目。
   - 繞過服務的內容可能很大或很深：單檔大小、巢狀深度和一次驗證的總量都有上限，數值在實作時決定；超過上限的檔案回報成讀不懂的 error，驗證本身不能因此崩潰或耗盡記憶體（fail closed，[22](22-access-approval.md) §3）〔推得：D250、22 §3〕。
   - merge 的驗證看整個結果：目標分支上本來就有的 error 也會擋住這次 merge，和 Workspace 設定一致（[22](22-access-approval.md) §3「merge 結果要通過全部驗證」）〔推得：D250、22 §3〕。
 - **語意一致性**：由 Agent 審查，結果標為 review finding，不算驗證結果。
