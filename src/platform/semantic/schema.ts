@@ -20,8 +20,8 @@ import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../d
  * - 每種節點都可以帶 `notes`（不屬於規格，D69）。語意節點沒有狀態欄位（11 §4、D153）。
  * - 刪除 Rule、Clause 是軟刪除（D252，11 §2「內嵌節點的 ID 和刪除」）：節點帶 `deleted: true` 留在檔案裡，保留 ID 和內容，
  *   可以用同一個 ID 復原；它仍然存在，所以指向它的關係照 D110 的「已軟刪除」處理（不擋寫入，種類照樣檢查）。
- * - 文字欄位必填、去掉空白後不能是空的（spec-tool）。Scenario 的 title 和步驟文字只能有一行（11 §2「每一步一行」；spec-tool
- *   的 `Scenario:` 行）。
+ * - 文字欄位必填、去掉空白後不能是空的（spec-tool）。Feature、Contract、Scenario 的 title 和步驟文字只能有一行，不含任何換行字元（包括 U+2028、U+2029）
+ *   （11 §2、D253；spec-tool 的 `Scenario:` 行）。
  * - 步驟關鍵字只有 `given`、`when`、`then`（D66）：spec-tool 的 And、But 讀進來時就換成前一步的種類，儲存的也只有這三種；
  *   要寫成 And 是匯出（P1-06）的呈現。
  * - 驗證是嚴格的：不認得的欄位不通過。之後的工作項目加上的欄位（`anchors`、`decisionTable`、`eventPath`、範例資料的引用、
@@ -121,7 +121,7 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			break
 		case 'feature':
 			fields(issues, data, '', ['title', 'summary', 'rules', 'notes'])
-			text(issues, data, '', 'title')
+			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
 			embedded(issues, data, id, 'rules', (item, path) => {
 				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'notes', 'deleted'])
@@ -133,7 +133,7 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			break
 		case 'contract':
 			fields(issues, data, '', ['title', 'summary', 'constrains', 'clauses', 'notes'])
-			text(issues, data, '', 'title')
+			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
 			targets(issues, data, '', 'constrains', true)
 			embedded(issues, data, id, 'clauses', (item, path) => {
@@ -242,7 +242,7 @@ function text(issues: Issues, value: Record<string, unknown>, path: string, fiel
 	if (item === undefined) issues.add('semantic.required', at, `${field} is required.`)
 	else if (typeof item !== 'string') issues.add('semantic.invalid_value', at, `${field} is text.`)
 	else if (item.trim() === '') issues.add('semantic.required', at, `${field} cannot be empty.`)
-	else if (singleLine && /[\r\n]/u.test(item)) issues.add('semantic.invalid_value', at, `${field} is a single line.`)
+	else if (singleLine && /[\n\v\f\r\u0085\u2028\u2029]/u.test(item)) issues.add('semantic.invalid_value', at, `${field} is a single line.`)
 }
 
 function notes(issues: Issues, value: Record<string, unknown>, path: string): void {

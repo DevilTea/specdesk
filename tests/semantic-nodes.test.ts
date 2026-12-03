@@ -562,3 +562,24 @@ describe('the storage engine enforces what it can of tool-assigned embedded IDs 
 		expect(calls).toEqual(['create', 'update'])
 	})
 })
+
+describe('titles and step text are a single line (11 §2, D165, D253)', () => {
+	// 「一行」不含任何換行字元，包括 U+2028、U+2029（11 §2〔推得：D165〕，spec-tool 也拒絕）；Feature、Contract 的 title 也只能一行（D253）。
+	const breaks = ['\n', '\r', '\r\n', '\v', '\f', '\u0085', ' ', ' ']
+
+	it('refuses a Feature, Contract or Scenario title, or a step, that spans more than one line', async () => {
+		const { engine } = await openEngine()
+		const f = await createSemanticNode(engine, 'feature', feature([]))
+		const at = (path: string) => [expect.objectContaining({ code: 'semantic.invalid_value', path })]
+		for (const line of breaks) {
+			const label = JSON.stringify(line)
+			expect((await refusal(createSemanticNode(engine, 'feature', { ...feature([]), title: `第一行${line}第二行` }))).diagnostics, label).toEqual(at('/title'))
+			expect((await refusal(createSemanticNode(engine, 'contract', { ...contract([f.id], []), title: `A${line}B` }))).diagnostics, label).toEqual(at('/title'))
+			expect((await refusal(createSemanticNode(engine, 'scenario', scenario([f.id], { title: `A${line}B` })))).diagnostics, label).toEqual(at('/title'))
+			expect((await refusal(createSemanticNode(engine, 'scenario', scenario([f.id], { steps: [{ keyword: 'when', text: `a${line}b` }, { keyword: 'then', text: 'c' }] })))).diagnostics, label).toEqual(at('/steps/0/text'))
+		}
+		// summary、statement 和 notes 可以有好幾行。
+		const multi = await createSemanticNode(engine, 'feature', { title: 'F', summary: '一\n二', rules: [{ statement: '一 二', notes: '一\n二' }] })
+		expect(multi.data.summary).toBe('一\n二')
+	})
+})

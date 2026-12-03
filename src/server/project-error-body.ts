@@ -11,6 +11,7 @@ import { TOKEN_ERROR_HTTP_STATUS, TokenError } from '../platform/projects/tokens
 import { REPOSITORY_ERROR_HTTP_STATUS, RepositoryError } from '../platform/repositories/store'
 import { SEMANTIC_BATCH_ERROR_HTTP_STATUS, SemanticBatchError } from '../platform/semantic/batch'
 import { SemanticReadError } from '../platform/semantic/reads'
+import { GHERKIN_EXPORT_ERROR_HTTP_STATUS, GherkinExportError } from '../platform/semantic/gherkin'
 import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS, WorkspaceSettingsError } from '../platform/workspace/settings'
 import { auditQueryErrorBody } from './audit-http'
 import { ASSET_ERROR_HTTP_STATUS, AssetError } from './projects/assets'
@@ -99,6 +100,11 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 	if (error instanceof SemanticReadError) {
 		const status = error.code === 'semantic.node_not_found' ? 404 : 400
 		return { status, body: { status: status === 404 ? 'not_found' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
+	}
+	if (error instanceof GherkinExportError) {
+		// Gherkin 匯出（P1-06）：內容不合法時帶每一項的診斷。
+		const status = GHERKIN_EXPORT_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }] } }
 	}
 	if (error instanceof AssetError) {
 		// Asset（P1-07）的錯誤。

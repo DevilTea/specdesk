@@ -1148,6 +1148,17 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 		})
 	}
 
+	/**
+	 * 集合裡的資源 ID，依 ID 排序，不讀內容（包括已刪除的）。給要逐一讀取、讀不懂的檔案只略過那一個的呼叫端（{@link list}
+	 * 遇到讀不懂的檔案整個失敗）。
+	 */
+	async ids(): Promise<readonly string[]> {
+		return this.persistence.withReadLock(async () => {
+			await this.persistence.assertWritableUnlocked()
+			return this.idsUnlocked()
+		})
+	}
+
 	/** {@link read} 的本體（呼叫端持有鎖）；`pending` 裡有的路徑以它為準（批次寫入裡還沒寫入的內容）。 */
 	async readUnlocked(id: string, pending: ReadonlyMap<string, Buffer> = new Map()): Promise<StoredResource<Data> | undefined> {
 		const path = this.pathFor(id)

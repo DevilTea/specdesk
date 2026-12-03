@@ -2,19 +2,21 @@ import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
 import { MAX_SEMANTIC_BATCH_OPERATIONS, SEMANTIC_ALIAS_PATTERN } from '../platform/semantic/batch'
+import { exportGherkin, type GherkinScopeKind } from '../platform/semantic/gherkin'
 import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT } from '../platform/semantic/reads'
 import { SEMANTIC_RESOURCE_KINDS } from '../platform/semantic/schema'
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
-import type { SemanticService } from './projects/semantic'
+import type { ChangeSetService } from './projects/change-sets'
 import { createSemanticService } from './projects/semantic'
 import { getServerRuntime } from './runtime'
 
 /**
- * 語意節點的 HTTP 讀取（P1-03，給 Workbench；D9：規格內容由 Agent 透過 MCP 撰寫，所以**沒有寫入的路由**，批次寫入只有 MCP 的
- * `write_semantic_nodes`）。MCP 的讀取工具呼叫同一個服務（`src/server/projects/semantic.ts`），輸入用這裡同一份 schema。
+ * 語意規格的 HTTP 讀取：P1-03 的聚焦讀取（給 Workbench）和 P1-06 的 Gherkin 匯出。D9：規格內容由 Agent 透過 MCP 撰寫，所以
+ * **沒有寫入的路由**，批次寫入只有 MCP 的 `write_semantic_nodes`。MCP 的讀取工具呼叫同一個服務（`src/server/projects/semantic.ts`），
+ * 輸入用這裡同一份 schema；Gherkin 匯出只走 API，不另外提供 MCP 工具（24 §1、D250）。
  *
- * 和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的 session cookie 或那個專案的 Bearer token；所有成員都能讀（D122），
- * 不是成員的人得到 404。
+ * 和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的 session cookie 或那個專案的 Bearer token；能讀變更集的人（所有成員，
+ * D122）就能讀，不是成員的人（包括沒有加進專案的平台管理員）得到 404。讀的是變更集 worktree 裡的內容（`ChangeSetService.read`）。
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic[?kinds=story,feature&includeDeleted=true&cursor=…&limit=…]`：
  *   大綱，`{ entries, nextCursor? }`；每一筆帶 revision、標題、關係，Feature 和 Contract 帶 Rule、Clause 的 ID 和 statement。
@@ -22,11 +24,26 @@ import { getServerRuntime } from './runtime'
  *   Clause），`{ node, resource, diagnostics }`；`resource` 是所在的資源和它的 revision。
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/search?q=…[&kinds=rule,clause&limit=…]`：搜尋文字欄位，
  *   `{ matches, truncated }`。
+ * - 讀取都帶 `diagnostics`：讀不懂、所以略過的檔案（繞過服務的修改），不讓一個壞掉的檔案擋住整個讀取。
+ *
+ * Gherkin 匯出（P1-06；11 §2「第 1 階段的最小匯出」、D59、D250）。從長期分支讀等交接（P1-16）需要從 Git 物件讀語意集合時一起做
+ * （11 §2〔推得：D250〕）。
+ *
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/features/:nodeId/gherkin[?language=<代碼>]`
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/contracts/:nodeId/gherkin[?language=<代碼>]`
+ *
+ * 回傳 `{ language, files: [{ name, content }], diagnostics }`（`diagnostics` 列出讀不懂、所以略過的檔案）：`name` 是 `<nodeId>.feature`，`content` 是檔案內容。`language` 預設 `en`，
+ * 只接受 Gherkin 官方支援的語言代碼，其他值（包括重複的參數）回 400 `gherkin.unsupported_language`；這個檢查在讀變更集的權限
+ * 檢查之後，不能拿參數探測專案或變更集。節點不存在回 404 `gherkin.node_not_found`，已軟刪除回 404 `gherkin.node_deleted`；
+ * 範圍本身讀不懂或不合法、範圍內的 Scenario 不合法（包括繞過服務改成多行的 title）回 422 `gherkin.invalid_source`；步驟寫出來會被
+ * 讀成另一個關鍵字時回 422 `gherkin.ambiguous_step`。
  */
 
-export type HttpSemanticServices = Readonly<{ semantic: () => SemanticService }>
+export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService }>
 
-const defaults: HttpSemanticServices = { semantic: () => createSemanticService({ changeSets: () => getServerRuntime().changeSets }) }
+const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().changeSets }
+
+const semanticOf = (services: HttpSemanticServices) => createSemanticService({ changeSets: services.changeSets })
 
 const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, 'rule', 'clause'] as const
 
@@ -111,19 +128,25 @@ export async function getSemanticOutlineForHttp(event: H3Event, services: HttpSe
 	const query = getQuery(event)
 	const parsed = projectQuery(event, outlineQuerySchema, { kinds: list(query.kinds), includeDeleted: flag(query.includeDeleted), cursor: query.cursor, limit: integer(query.limit) })
 	if (!parsed.ok) return parsed.response
-	return runProjectRoute(event, async actor => services.semantic().outline(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
+	return runProjectRoute(event, async actor => semanticOf(services).outline(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
 }
 
 export async function getSemanticNodeForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
 	const query = getQuery(event)
 	const parsed = projectQuery(event, nodeQuerySchema, { id: routeParam(event, 'nodeId'), includeDeletedNodes: flag(query.includeDeletedNodes) })
 	if (!parsed.ok) return parsed.response
-	return runProjectRoute(event, async actor => services.semantic().node(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, actor, parsed.data.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}))
+	return runProjectRoute(event, async actor => semanticOf(services).node(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, actor, parsed.data.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}))
 }
 
 export async function searchSemanticNodesForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
 	const query = getQuery(event)
 	const parsed = projectQuery(event, searchQuerySchema, { query: query.q, kinds: list(query.kinds), limit: integer(query.limit) })
 	if (!parsed.ok) return parsed.response
-	return runProjectRoute(event, async actor => services.semantic().search(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
+	return runProjectRoute(event, async actor => semanticOf(services).search(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
+}
+
+export function exportGherkinForHttp(event: H3Event, kind: GherkinScopeKind, services: HttpSemanticServices = defaults) {
+	const language = getQuery(event).language
+	return runProjectRoute(event, async actor => services.changeSets().read(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, reader =>
+		exportGherkin(reader, { kind, id: routeParam(event, 'nodeId'), language })))
 }
