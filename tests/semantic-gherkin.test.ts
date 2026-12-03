@@ -188,7 +188,7 @@ describe('Gherkin export (P1-06)', () => {
 
 	it('exports a Feature without Scenarios as just its header, and trims titles and step text the way the parser reads them', async () => {
 		const engine = await openEngine()
-		const lonely = await createSemanticNode(engine, 'feature', { title: '  沒有 Scenario  \n', summary: 'S', rules: [] })
+		const lonely = await createSemanticNode(engine, 'feature', { title: '  沒有 Scenario  ', summary: 'S', rules: [] })
 		const empty = await exportGherkin(engine, { kind: 'feature', id: lonely.id })
 		expect(empty.files[0]!.content).toBe('Feature: 沒有 Scenario\n')
 		expect(parse(empty.files[0]!.content).document.feature?.name).toBe('沒有 Scenario')
@@ -196,14 +196,6 @@ describe('Gherkin export (P1-06)', () => {
 		const content = (await exportGherkin(engine, { kind: 'feature', id: lonely.id, language: 'ja' })).files[0]!.content
 		expect(content).toContain('  シナリオ: 前後有空白\n    もし做\n    ならば結果\n')
 		expect(parse(content).pickles[0]!.steps.map(step => step.text)).toEqual(['做', '結果'])
-	})
-
-	it('refuses a Feature or Contract title with more than one line until the owner decides how to export it', async () => {
-		const engine = await openEngine()
-		const feature = await createSemanticNode(engine, 'feature', { title: '第一行\n第二行', summary: 'S', rules: [] })
-		expect(await refusal(exportGherkin(engine, { kind: 'feature', id: feature.id }))).toMatchObject({ code: 'gherkin.multiline_title' })
-		const contract = await createSemanticNode(engine, 'contract', { title: 'A\r\nB', summary: 'S', constrains: [feature.id], clauses: [] })
-		expect(await refusal(exportGherkin(engine, { kind: 'contract', id: contract.id }))).toMatchObject({ code: 'gherkin.multiline_title' })
 	})
 
 	it('reports a missing, mistyped or deleted scope as not found (D252)', async () => {
@@ -255,6 +247,11 @@ describe('Gherkin export from content changed outside specdesk', () => {
 
 	it('refuses the export when the scope itself is not valid or a file cannot be read', async () => {
 		expect(await refusal(exportGherkin(source(async () => [], stored(featureId, { summary: 'S', rules: [] })), { kind: 'feature', id: featureId }))).toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.required', path: '/title' })] })
+		// 寫入時就拒絕多行的 title（D253）；繞過服務改成多行的檔案匯出時一樣不通過，Feature: 標頭不會斷成兩行。
+		for (const title of ['第一行\n第二行', 'A B']) {
+			expect(await refusal(exportGherkin(source(async () => [], stored(featureId, { title, summary: 'S', rules: [] })), { kind: 'feature', id: featureId })), JSON.stringify(title))
+				.toMatchObject({ code: 'gherkin.invalid_source', diagnostics: [expect.objectContaining({ code: 'semantic.invalid_value', path: '/title' })] })
+		}
 		const unreadable = source(async () => {
 			throw new PersistenceError('persistence.invalid_resource', 'Resource semantic/scenarios/x.json is not a JSON object.')
 		})

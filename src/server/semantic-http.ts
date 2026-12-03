@@ -11,8 +11,8 @@ import { getServerRuntime } from './runtime'
  *
  * 和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的 session cookie 或那個專案的 Bearer token；能讀變更集的人（所有成員，
  * D122）就能匯出，不是成員的人（包括沒有加進專案的平台管理員）得到 404。讀的是變更集 worktree 裡的內容，和
- * `GET …/change-sets/:changeSetId/workspace` 相同（`ChangeSetService.read`）。長期分支上的內容還沒有讀取的路徑：Workspace 設定的
- * `GET /api/projects/:slug/workspace?branch=` 只讀 manifest，語意節點要另外從 Git 物件讀集合。
+ * `GET …/change-sets/:changeSetId/workspace` 相同（`ChangeSetService.read`）。從長期分支讀等交接（P1-16）需要從 Git 物件讀
+ * 語意集合時一起做（11 §2〔推得：D250〕）。
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/features/:nodeId/gherkin[?language=<代碼>]`
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/contracts/:nodeId/gherkin[?language=<代碼>]`
@@ -20,7 +20,7 @@ import { getServerRuntime } from './runtime'
  * 回傳 `{ language, files: [{ name, content }] }`：`name` 是 `<nodeId>.feature`，`content` 是檔案內容。`language` 預設 `en`，
  * 只接受 Gherkin 官方支援的語言代碼，其他值（包括重複的參數）回 400 `gherkin.unsupported_language`；這個檢查在讀變更集的權限
  * 檢查之後，不能拿參數探測專案或變更集。節點不存在回 404 `gherkin.node_not_found`，已軟刪除回 404 `gherkin.node_deleted`；
- * 內容讀不懂或不合法回 422 `gherkin.invalid_source`，Feature、Contract 的 title 有好幾行回 422 `gherkin.multiline_title`。
+ * 內容讀不懂或不合法（包括繞過服務改成多行的 title）回 422 `gherkin.invalid_source`。
  */
 
 export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService }>

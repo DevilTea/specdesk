@@ -464,8 +464,7 @@
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
       "node_not_found": "這個變更集裡沒有要匯出的節點。",
       "node_deleted": "要匯出的節點已經刪除，已刪除的節點不匯出。",
-      "invalid_source": "匯出範圍裡有語意 Spec 的內容不正確，匯出的檔案會不完整。請先執行檢查。",
-      "multiline_title": "標題有好幾行，Gherkin 檔案的標頭只能有一行。"
+      "invalid_source": "匯出範圍裡有語意 Spec 的內容不正確，匯出的檔案會不完整。請先執行檢查。"
     }
   },
   "diagnosticFallback": {

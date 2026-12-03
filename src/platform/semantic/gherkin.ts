@@ -25,9 +25,10 @@ import { embeddedNodes, validateSemanticData, type ScenarioData, type StepKeywor
  * 步驟順序在寫入時就檢查（D250），正常情況下匯出不會遇到不合法的內容；繞過服務修改的檔案讀不懂、或範圍內的節點內容不合法
  * 時整個匯出拒絕（`gherkin.invalid_source`），不默默略過，給測試工具的檔案不會少了 Scenario。
  *
- * Feature、Contract 的 title 可以有好幾行（11 §2 只限制 Scenario 的 title 和步驟），Gherkin 的標頭只有一行；RFC 和 spec-tool
- * 都沒有規定怎麼處理（spec-tool 的 `Feature:` 標頭是檔案的標籤，不是 Feature 節點的 title）。在 owner 決定之前先拒絕匯出
- * （`gherkin.multiline_title`），不自己決定換行要怎麼呈現。
+ * Feature、Contract 的 title 只能一行，寫入時就拒絕多行（D253），所以 `Feature:` 標頭一定是一行；繞過服務改成多行的檔案
+ * 照上面的規則不通過內容檢查，回 `gherkin.invalid_source`。
+ *
+ * 長期分支上的內容等交接（P1-16）需要讀 Git 物件時一起做（11 §2〔推得：D250〕），第 1 階段只從變更集讀。
  */
 
 export type GherkinScopeKind = 'feature' | 'contract'
@@ -53,7 +54,6 @@ export const GHERKIN_EXPORT_ERROR_HTTP_STATUS = Object.freeze({
 	'gherkin.node_not_found': 404,
 	'gherkin.node_deleted': 404,
 	'gherkin.invalid_source': 422,
-	'gherkin.multiline_title': 422,
 } as const)
 
 export type GherkinExportErrorCode = keyof typeof GHERKIN_EXPORT_ERROR_HTTP_STATUS
@@ -86,8 +86,6 @@ export async function exportGherkin(source: GherkinSource, input: Readonly<{ kin
 	const ownerIssues = validateSemanticData(input.kind, owner.id, owner.data)
 	if (ownerIssues.length > 0) throw invalidSource([{ kind: input.kind, id: owner.id, issues: ownerIssues }])
 	const title = (owner.data.title as string).trim()
-	if (/[\r\n]/u.test(title))
-		throw new GherkinExportError('gherkin.multiline_title', `The ${label}'s title has more than one line, and a Gherkin Feature: header has one; how to export it is not decided yet.`, [{ code: 'gherkin.multiline_title', path: '/title', message: 'The title spans more than one line.' }])
 	const scope = new Set([owner.id, ...embeddedNodes(input.kind, owner.data).filter(node => !node.deleted).map(node => node.id)])
 	const scenarios: (ScenarioData & Readonly<{ id: string }>)[] = []
 	const broken: Readonly<{ kind: string; id: string; issues: readonly Diagnostic[] }>[] = []

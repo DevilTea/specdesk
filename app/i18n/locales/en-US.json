@@ -464,8 +464,7 @@
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",
       "node_not_found": "The Feature or Contract to export does not exist in this change set.",
       "node_deleted": "The Feature or Contract to export is deleted; deleted nodes are not exported.",
-      "invalid_source": "Some semantic spec content in the export scope is not valid, so the export would be incomplete. Run validate.",
-      "multiline_title": "The title spans more than one line, and a Gherkin Feature header has only one."
+      "invalid_source": "Some semantic spec content in the export scope is not valid, so the export would be incomplete. Run validate."
     }
   },
   "diagnosticFallback": {
