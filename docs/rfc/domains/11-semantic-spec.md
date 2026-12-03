@@ -34,6 +34,11 @@
   - `motivates`：Story→Feature。
   - `demonstrates`：Scenario→Rule、Clause、Feature、Contract。這是規格關係，不代表測試覆蓋。
   - `constrains`：Contract／Clause→Feature／Rule。
+- **沿用 spec-tool 的結構驗證**〔推得：D165〕（spec-tool `src/v1/storage.ts`、`client.ts`、`scenario.ts`，見 [spec-tool 調查](../research/spec-tool.md)）：
+  - `constrains` 的目標：Contract 只能指向 Feature；Clause 可以指向 Feature 或 Rule。Clause 寫了 `constrains` 時完整取代 Contract 的範圍，不是聯集。
+  - 關係至少要有一個目標：Story 的 `motivates`、Scenario 的 `demonstrates`、Contract 的 `constrains`；Clause 的 `constrains` 有寫就不能是空的。
+  - Scenario 的 title 和每一步的文字都只能一行。
+  - 步驟的關鍵字只存 `given`、`when`、`then`；And、But 是匯出時的呈現。
 - **規則**：Rule 和 Clause 有明確的 owner；Feature 不一定要有 Story 或 Scenario；獨立的 Contract 只用在跨 Feature、又需要獨立治理的情況。
 - **Contract 的使用時機**〔共識：D141〕：HTTP 介面一律寫在 OpenAPI（見 [16](16-api-contract.md)）；Contract 只用在 OpenAPI 表達不了的外部契約，例如 CLI、檔案格式、SDK 介面、事件。Clause 寫 schema 表達不了的行為約束，HTTP 相關的用 `governedBy` 指向 operation。
 - **Gherkin 限制**：步驟順序是 `Given* → When+ → Then+`，每一步一行；不支援 Background、Outline、表格。
