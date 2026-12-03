@@ -1,0 +1,71 @@
+import type { ProjectActor } from '../../platform/projects/service'
+import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
+import {
+	readSemanticNodeById,
+	searchSemanticNodes,
+	semanticOutline,
+	SemanticReadError,
+	type OutlineOptions,
+	type SearchOptions,
+	type SemanticNodeView,
+	type SemanticOutline,
+	type SemanticSearch,
+} from '../../platform/semantic/reads'
+import { isSemanticResourceKind } from '../../platform/semantic/schema'
+import type { ChangeSetOverlap } from './change-set-overlaps'
+import type { ChangeSetService, ChangeSetView } from './change-sets'
+
+/**
+ * 語意節點的服務（P1-03；24 §1、D9、D67、D223、D230）：批次寫入和聚焦的讀取，都在一個變更集裡。
+ *
+ * - **寫入只透過 MCP**（D9：規格內容由 Agent 撰寫）：{@link SemanticService.write} 只有 MCP 工具呼叫，沒有 HTTP 路由。寫入落在
+ *   變更集裡（`ChangeSetService.write`，分類 `semantic`），所以權限（`semantic.write`，照實際寫到的資源判斷）、專案狀態
+ *   （`content.write`）、作者紀錄、寫入序號和備份都照變更集的規則；整批失敗時 worktree 還原，什麼都不留下。
+ * - 變更集服務交出衝突中的資源，批次寫入照 D230 要求它們帶目標版本的 revision（`batch.ts`）。
+ * - **讀取**：所有成員都能讀（D122）；在變更集的唯讀檢視上讀，MCP 和 Workbench 的 HTTP 讀取（`semantic-http.ts`）共用。
+ */
+
+export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
+	/** false：整批的內容都和原本相同，沒有產生寫入。 */
+	written: boolean
+	changeSet: ChangeSetView
+	/** 提早提示（23 §4 第 3 點）：同一個目標分支上其他開啟中的變更集也改到的檔案，只是提示。 */
+	overlaps: readonly ChangeSetOverlap[]
+}>
+
+export type SemanticService = Readonly<{
+	write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome>
+	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: Readonly<{ includeDeletedNodes?: boolean }>): Promise<SemanticNodeView>
+	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
+	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
+}>
+
+export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService }>): SemanticService {
+	async function write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome> {
+		const outcome = await options.changeSets().write(projectId, changeSetId, actor, {
+			categories: ['semantic'],
+			run: (engine, { conflicts }) => applySemanticBatch(engine, input, {
+				conflicted: new Set(conflicts.filter(conflict => isSemanticResourceKind(conflict.kind)).map(conflict => conflict.key)),
+			}),
+		})
+		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
+	}
+
+	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<SemanticNodeView> {
+		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => readSemanticNodeById(source, id, readOptions)))
+		if (!found.view) {
+			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''
+			throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node in this change set.${skipped}`)
+		}
+		// 找的時候略過的、讀不懂的檔案也附在診斷裡（`semantic.unreadable_resource`，`path` 是 Workspace 裡的路徑）。
+		return found.diagnostics.length > 0 ? { ...found.view, diagnostics: [...found.view.diagnostics, ...found.diagnostics] } : found.view
+	}
+
+	return Object.freeze({
+		write,
+		node,
+		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
+		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
+		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
+	})
+}

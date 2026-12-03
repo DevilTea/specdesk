@@ -9,6 +9,8 @@ import { PROJECT_ERROR_HTTP_STATUS, ProjectError } from '../platform/projects/se
 import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projects/state'
 import { TOKEN_ERROR_HTTP_STATUS, TokenError } from '../platform/projects/tokens'
 import { REPOSITORY_ERROR_HTTP_STATUS, RepositoryError } from '../platform/repositories/store'
+import { SEMANTIC_BATCH_ERROR_HTTP_STATUS, SemanticBatchError } from '../platform/semantic/batch'
+import { SemanticReadError } from '../platform/semantic/reads'
 import { GHERKIN_EXPORT_ERROR_HTTP_STATUS, GherkinExportError } from '../platform/semantic/gherkin'
 import { WORKSPACE_SETTINGS_ERROR_HTTP_STATUS, WorkspaceSettingsError } from '../platform/workspace/settings'
 import { auditQueryErrorBody } from './audit-http'
@@ -89,6 +91,15 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 				diagnostics: error.diagnostics.length > 0 ? error.diagnostics : [{ code: error.code, path: '/', message: error.message }],
 			},
 		}
+	}
+	if (error instanceof SemanticBatchError) {
+		// 語意節點的批次寫入（P1-03）：每個問題一個診斷，位置對應請求（`/operations/<i>/…`、`/expectedRevisions/<id>`）。
+		const status = SEMANTIC_BATCH_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics } }
+	}
+	if (error instanceof SemanticReadError) {
+		const status = error.code === 'semantic.node_not_found' ? 404 : error.code === 'semantic.unreadable_resource' ? 409 : 400
+		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
 	}
 	if (error instanceof GherkinExportError) {
 		// Gherkin 匯出（P1-06）：內容不合法時帶每一項的診斷。

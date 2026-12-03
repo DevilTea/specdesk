@@ -9,6 +9,7 @@ import {
 	SemanticValidationError,
 	validateSemanticData,
 	type NodeKindResolver,
+	type PreviousRelations,
 	type SemanticResourceKind,
 } from './schema'
 
@@ -16,7 +17,7 @@ import {
  * 語意節點在儲存引擎裡的集合（20 §2：`semantic/stories`、`features`、`contracts`、`scenarios`，每個節點一個檔案、檔名是內部
  * ID）。分類是 `semantic`（`src/platform/change-sets/categories.ts`）。
  *
- * 每個集合登記內容檢查（`validate`），所以經過儲存引擎的每一次建立和改寫，包括之後的批次寫入（P1-03），都在獨占鎖裡照
+ * 每個集合登記內容檢查（`validate`），所以經過儲存引擎的每一次建立和改寫，包括批次寫入（P1-03，`batch.ts`），都在獨占鎖裡照
  * 11 §2、D250 的寫入錯誤拒絕：先檢查內容本身（`validateSemanticData`），通過之後才讀其他資源，判斷關係目標的種類
  * （`checkRelationKinds`），並確認內嵌節點的 ID 沒有和其他資源或其他檔案裡的內嵌節點重複。
  *
@@ -31,15 +32,19 @@ export const SEMANTIC_DIRECTORIES: Readonly<Record<SemanticResourceKind, string>
 })
 
 function validatorFor(kind: SemanticResourceKind): ResourceValidator {
-	return async ({ id, data, workspace }) => {
+	return async ({ id, data, previous, workspace }) => {
+		const resource = { kind, id }
 		const local = validateSemanticData(kind, id, data)
-		if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid: ${summary(local)}.`, local)
+		if (local.length > 0) throw new SemanticValidationError(`The ${kind} is not valid: ${summary(local)}.`, local, resource)
 		const others = new WorkspaceIndex(workspace, id)
-		const collisions = await embeddedCollisions(kind, data, others)
-		if (collisions.length > 0) throw new SemanticValidationError(`The ${kind} reuses IDs that already belong to other resources: ${summary(collisions)}.`, collisions)
+		// 新建的資源：ID 不能已經是別的檔案裡內嵌節點的 ID（其他資源的檔名由儲存引擎檢查）。
+		const embeddedKind = previous === undefined ? await others.embeddedKind(id) : undefined
+		if (embeddedKind !== undefined) throw new SemanticValidationError(`The ${kind} ID ${id} is already the ID of a ${embeddedKind}.`, [{ code: 'semantic.duplicate_node_id', path: '', message: `${id} is already the ID of a ${embeddedKind} elsewhere; IDs are assigned by the tool (D57, D134).` }], resource)
+		const collisions = await embeddedCollisions(kind, data, previous, others)
+		if (collisions.length > 0) throw new SemanticValidationError(`The ${kind} reuses IDs that already belong to other resources: ${summary(collisions)}.`, collisions, resource)
 		if (relationFields(kind, data).every(field => field.targets.length === 0)) return
-		const kinds = await checkRelationKinds(kind, data, kindResolver(kind, id, data, others))
-		if (kinds.length > 0) throw new SemanticValidationError(`The ${kind} has a relation to a target of the wrong kind: ${summary(kinds)}.`, kinds)
+		const kinds = await checkRelationKinds(kind, data, kindResolver(kind, id, data, others), previousRelations(kind, previous, workspace))
+		if (kinds.length > 0) throw new SemanticValidationError(`The ${kind} has a relation to a target of the wrong kind: ${summary(kinds)}.`, kinds, resource)
 	}
 }
 
@@ -57,6 +62,12 @@ class WorkspaceIndex {
 	private embedded: Map<string, string> | undefined
 
 	constructor(private readonly workspace: ResourceLookup, private readonly ownId: string) {}
+
+	/** 這個 ID 是不是其他檔案裡的內嵌節點（包括已軟刪除的），是哪一種。 */
+	async embeddedKind(target: string): Promise<string | undefined> {
+		this.embedded ??= await this.embeddedIndex()
+		return this.embedded.get(target)
+	}
 
 	/** 這個 ID 在其他地方是哪一種資源或內嵌節點；正在寫的這個檔案本身不算。 */
 	async kindOf(target: string): Promise<string | undefined> {
@@ -92,15 +103,59 @@ class WorkspaceIndex {
 	}
 }
 
-/** 內嵌節點的 ID 已經是其他資源或其他檔案裡內嵌節點的 ID（跨檔案的其他重複是 validate 的檢查，P1-04）。 */
-async function embeddedCollisions(kind: SemanticResourceKind, data: JsonObject, others: WorkspaceIndex): Promise<readonly Diagnostic[]> {
+/**
+ * 這次寫入**新加進來**的內嵌節點 ID 已經是其他資源或其他檔案裡內嵌節點的 ID。改寫前就在這個檔案裡的 ID 不算新加：兩個檔案已經
+ * 有同一個 ID（例如兩個變更集各自搬了同一條 Rule，先後 merge 和同步）時，照 20 §7 由 validate 產生診斷、擋 merge，兩個檔案都
+ * 照樣寫得進去，才能從其中一個拿掉那一份（11 §2、D255）。
+ */
+async function embeddedCollisions(kind: SemanticResourceKind, data: JsonObject, previous: JsonObject | undefined, others: WorkspaceIndex): Promise<readonly Diagnostic[]> {
 	const field = EMBEDDED_FIELDS[kind]
 	const found: Diagnostic[] = []
+	const before = new Set(previous ? embeddedNodes(kind, previous).map(node => node.id) : [])
 	for (const [index, node] of embeddedNodes(kind, data).entries()) {
+		if (before.has(node.id)) continue
 		const existing = await others.kindOf(node.id)
 		if (existing !== undefined) found.push({ code: 'semantic.duplicate_node_id', path: `/${field}/${index}/id`, message: `${node.id} is already the ID of a ${existing}; embedded node IDs are assigned by the tool (D57, D134).` })
 	}
 	return found
+}
+
+/**
+ * 每組關係在這次寫入之前的目標，以節點判斷（11 §2〔推得：D110、D250〕）：資源本身的關係和留在原檔案的 Clause 看 `previous`；
+ * 這次搬進來的 Clause 看它在其他 Contract 裡存著的版本（搬家不讓原本的關係變成「新加的」）。讀不懂的檔案略過。
+ */
+function previousRelations(kind: SemanticResourceKind, previous: JsonObject | undefined, workspace: ResourceLookup): PreviousRelations {
+	const key = (node: string, relation: string) => `${node}\0${relation}`
+	const own = new Map<string, ReadonlySet<string>>()
+	for (const field of previous ? relationFields(kind, previous) : []) own.set(key(field.node, field.relation), new Set(field.targets))
+	const ownNodes = new Set(previous ? embeddedNodes(kind, previous).map(node => node.id) : [])
+	let elsewhere: Map<string, Set<string>> | undefined
+	return async (field) => {
+		const mine = own.get(key(field.node, field.relation))
+		if (mine || field.node === '' || ownNodes.has(field.node) || kind !== 'contract') return mine
+		elsewhere ??= await storedClauseRelations(workspace)
+		return elsewhere.get(field.node)
+	}
+}
+
+/** 寫入之前存著的每個 Clause 的 `constrains`（同一個 ID 在幾個檔案裡時取聯集）。 */
+async function storedClauseRelations(workspace: ResourceLookup): Promise<Map<string, Set<string>>> {
+	const result = new Map<string, Set<string>>()
+	for (const id of await workspace.ids('contract')) {
+		let stored: Awaited<ReturnType<ResourceLookup['stored']>>
+		try { stored = await workspace.stored('contract', id) }
+		catch (error) {
+			if (error instanceof PersistenceError) continue
+			throw error
+		}
+		for (const field of stored ? relationFields('contract', stored.data) : []) {
+			if (field.node === '') continue
+			let targets = result.get(field.node)
+			if (!targets) result.set(field.node, targets = new Set())
+			for (const target of field.targets) targets.add(target)
+		}
+	}
+	return result
 }
 
 /**

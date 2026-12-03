@@ -9,6 +9,8 @@ import { acceptTargetSchema, openSchema, renameSchema, retargetSchema } from '..
 import { assetIdSchema, listAssetsQuerySchema, renameAssetSchema, replaceAssetSchema, revisionOnlySchema, uploadAssetSchema } from '../server/assets-http'
 import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
+import type { SemanticService } from '../server/projects/semantic'
+import { nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -52,6 +54,7 @@ export type McpServices = Readonly<{
 	changeSets: () => ChangeSetService
 	workspaceSettings: () => WorkspaceSettingsService
 	assets: () => AssetService
+	semantic: () => SemanticService
 }>
 
 type Listing = 'everyone' | 'any-write' | 'any-write-or-merge' | `${string}.write`
@@ -362,6 +365,67 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		readOnly: false,
 		input: z.object({ changeSetId, assetId: assetIdSchema, ...revisionOnlySchema.shape }).strict(),
 		run: async (input, context, services) => services.assets().restore(context.projectId, input.changeSetId, input.assetId, input, context.actor),
+	}),
+	// 語意節點（P1-03；24 §1「語意節點的批次寫入工具」：一個批次寫入工具加上幾個聚焦的讀取工具，D67、D250）。
+	tool({
+		name: 'get_semantic_outline',
+		title: 'Outline the semantic spec in a change set',
+		description: 'Lists the Stories, Features, Contracts and Scenarios in a change set by kind and ID: each with its revision (for expectedRevisions), title and relations (motivates, demonstrates, constrains); Features and Contracts with the IDs and statements of their Rules and Clauses. Deleted resources, Rules and Clauses are left out unless includeDeleted is true. Pages with cursor and limit; read full content with get_semantic_node.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...outlineQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().outline(context.projectId, id, context.actor, options)
+		},
+	}),
+	tool({
+		name: 'get_semantic_node',
+		title: 'Read one semantic node',
+		description: 'Returns one node by internal ID: a Story, Feature, Contract or Scenario with its whole content, or a single Rule or Clause. resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...nodeQuerySchema.shape }).strict(),
+		run: async (input, context, services) => services.semantic().node(context.projectId, input.changeSetId, input.id, context.actor, input.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}),
+	}),
+	tool({
+		name: 'search_semantic_nodes',
+		title: 'Search the semantic spec in a change set',
+		description: 'Finds nodes whose text contains query (case-insensitive): titles, summaries, Story fields, Rule and Clause statements, Scenario step texts and notes. Returns each match with its kind, ID, the matching fields and the resource it lives in; deleted nodes are left out.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...searchQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().search(context.projectId, id, context.actor, options)
+		},
+	}),
+	tool({
+		name: 'write_semantic_nodes',
+		title: 'Write semantic nodes in one batch',
+		description: [
+			'Applies a list of operations to the semantic spec in a change set as one transaction (semantic.write): all of them or none. Operations run in order, each on the result of the ones before it.',
+			'op: create { kind: story|feature|contract|scenario, data, alias? } or { kind: rule|clause, owner, data, alias? } (appended to the Feature or Contract); update { id, data } (a resource: its whole content, keeping existing Rules and Clauses by id; a Rule or Clause: its content); delete / restore { id } (soft; a deleted Rule or Clause stays in its file and comes back with the same ID); move { id, to, constrains?, dropConstrains? } (a Rule or Clause into another Feature or Contract, keeping its ID; moving into a Contract makes a Rule a Clause and back, constrains is the new Clause\'s own scope, dropConstrains: true confirms a Clause loses its own constrains); relate { id, relation: motivates|demonstrates|constrains, add?, remove? }.',
+			'IDs are assigned by the tool: give a create an alias such as "tmp:f1" (also on Rules and Clauses inside a new Feature or Contract) and use it anywhere this batch writes an ID; the response maps aliases to IDs. A duplicate or undefined alias refuses the whole batch.',
+			'expectedRevisions: the revision you read (get_semantic_outline, get_semantic_node) of every existing resource the batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). A conflicted resource needs the revision of the target version (D230).',
+			'If a Rule or Clause ID is in several Features or Contracts (a duplicate), name the one to act on with owner; delete with owner removes that copy outright while another live copy remains.',
+			'Refused on write: malformed content, Scenario steps not Given* → When+ → Then+, a relation naming the same target twice, or a relation this write adds to a target of the wrong kind (11 §2). A target that does not exist or is deleted is allowed. Limits: 200 operations, 10000 relation targets per batch, 1000 per relation.',
+		].join(' '),
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'semantic.write',
+		readOnly: false,
+		input: z.object({ changeSetId, ...semanticBatchSchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...batch } = input
+			return services.semantic().write(context.projectId, id, batch, context.actor)
+		},
 	}),
 ])
 

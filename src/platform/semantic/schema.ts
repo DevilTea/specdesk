@@ -74,18 +74,38 @@ export const RELATION_TARGET_KINDS: Readonly<Record<'story.motivates' | 'scenari
 	'clause.constrains': Object.freeze(['feature', 'rule'] as const),
 })
 
-/** 一個節點內容裡的一組關係目標：JSON pointer、關係、允許的目標種類和目標 ID。 */
-export type RelationField = Readonly<{ path: string; relation: SemanticRelation; allowed: readonly SemanticNodeKind[]; targets: readonly string[] }>
+/**
+ * 一個關係最多幾個目標（每一條寫入路徑都檢查）：防止一次寫入或一批操作在單一節點上堆出幾萬個目標、讓寫入佔住鎖太久（P1-03
+ * review）。數字是實作的上限，不是規格。
+ */
+export const MAX_RELATION_TARGETS = 1000
 
-/** 內容檢查不通過：寫入時拒絕（11 §2、D250），`diagnostics` 列出每一個問題。 */
+/**
+ * 一個 Feature、Contract 最多幾個內嵌節點（包括已軟刪除的，它們也留在檔案裡）：每一次改寫都要處理整份列表，沒有上限時一批
+ * 操作在上萬條 Rule 的檔案上會佔住鎖十幾秒（P1-03 review）。每一條寫入路徑都檢查；數字是實作的上限，不是規格。
+ */
+export const MAX_EMBEDDED_NODES = 1000
+
+/**
+ * 一個節點內容裡的一組關係目標：JSON pointer、關係、允許的目標種類和目標 ID。`node` 是這組關係所屬的節點（資源本身是
+ * `''`，Clause 是它的 ID），用來和改寫前的版本對照。
+ */
+export type RelationField = Readonly<{ path: string; node: string; relation: SemanticRelation; allowed: readonly SemanticNodeKind[]; targets: readonly string[] }>
+
+/**
+ * 內容檢查不通過：寫入時拒絕（11 §2、D250），`diagnostics` 列出每一個問題。儲存引擎的內容檢查（`collections.ts`）丟出的錯誤
+ * 帶 `resource`，標出是哪一個資源，批次寫入（P1-03）用它把診斷對回操作。
+ */
 export class SemanticValidationError extends Error {
 	readonly code = 'semantic.invalid_node'
 	readonly diagnostics: readonly Diagnostic[]
+	readonly resource?: Readonly<{ kind: SemanticResourceKind; id: string }>
 
-	constructor(message: string, diagnostics: readonly Diagnostic[]) {
+	constructor(message: string, diagnostics: readonly Diagnostic[], resource?: Readonly<{ kind: SemanticResourceKind; id: string }>) {
 		super(message)
 		this.name = 'SemanticValidationError'
 		this.diagnostics = diagnostics
+		if (resource) this.resource = resource
 	}
 }
 
@@ -155,14 +175,14 @@ export function relationFields(kind: SemanticResourceKind, data: JsonObject): re
 	const list = (value: unknown): readonly string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 	switch (kind) {
 		case 'story':
-			return [{ path: '/motivates', relation: 'motivates', allowed: RELATION_TARGET_KINDS['story.motivates'], targets: list(data.motivates) }]
+			return [{ path: '/motivates', node: '', relation: 'motivates', allowed: RELATION_TARGET_KINDS['story.motivates'], targets: list(data.motivates) }]
 		case 'scenario':
-			return [{ path: '/demonstrates', relation: 'demonstrates', allowed: RELATION_TARGET_KINDS['scenario.demonstrates'], targets: list(data.demonstrates) }]
+			return [{ path: '/demonstrates', node: '', relation: 'demonstrates', allowed: RELATION_TARGET_KINDS['scenario.demonstrates'], targets: list(data.demonstrates) }]
 		case 'contract': {
-			const result: RelationField[] = [{ path: '/constrains', relation: 'constrains', allowed: RELATION_TARGET_KINDS['contract.constrains'], targets: list(data.constrains) }]
+			const result: RelationField[] = [{ path: '/constrains', node: '', relation: 'constrains', allowed: RELATION_TARGET_KINDS['contract.constrains'], targets: list(data.constrains) }]
 			for (const [index, clause] of (Array.isArray(data.clauses) ? data.clauses : []).entries()) {
 				if (isRecord(clause) && Object.hasOwn(clause, 'constrains'))
-					result.push({ path: `/clauses/${index}/constrains`, relation: 'constrains', allowed: RELATION_TARGET_KINDS['clause.constrains'], targets: list(clause.constrains) })
+					result.push({ path: `/clauses/${index}/constrains`, node: typeof clause.id === 'string' ? clause.id : `#${index}`, relation: 'constrains', allowed: RELATION_TARGET_KINDS['clause.constrains'], targets: list(clause.constrains) })
 			}
 			return result
 		}
@@ -182,17 +202,29 @@ export function embeddedNodes(kind: SemanticResourceKind, data: JsonObject): rea
 /** 內嵌節點所在的欄位：Feature 的 `rules`、Contract 的 `clauses`。 */
 export const EMBEDDED_FIELDS: Readonly<Partial<Record<SemanticResourceKind, 'rules' | 'clauses'>>> = Object.freeze({ feature: 'rules', contract: 'clauses' })
 
+/**
+ * 一組關係在這次寫入之前的目標（以節點判斷：搬到另一個檔案的 Clause，看它原本所在檔案裡的關係，11 §2〔推得：D110、D250〕）；
+ * 這個節點原本沒有這個關係時是 `undefined`。
+ */
+export type PreviousRelations = (field: RelationField) => Promise<ReadonlySet<string> | undefined>
+
 /** 找出一個 ID 是哪一種節點或資源；不存在時是 `undefined`（D110：不擋寫入）。 */
 export type NodeKindResolver = (id: string) => Promise<string | undefined>
 
 /**
  * 關係的目標存在、但種類不在允許範圍內時寫入拒絕（11 §2、D250）。目標不存在不在這裡處理（D110）；已軟刪除的目標仍然存在，
  * 照樣檢查種類。`resolve` 回傳的種類可以是語意節點以外的資源（例如其他集合），一樣不允許。
+ *
+ * 只檢查這次寫入**新加**的關係：同一個節點在這次寫入之前已經有的同一個目標（`previous`，以節點判斷）不再檢查。原本合法的關係可能因為
+ * 目標改了種類（Rule 和 Clause 互轉）而變成種類不對，那牽涉其他節點，照 D110 只產生診斷，不擋寫入（11 §2〔推得：D110、
+ * D250〕）；不然轉換的那一次寫入，以及之後任何一次改寫這個資源，都會因為不是這次寫的關係被拒絕。
  */
-export async function checkRelationKinds(kind: SemanticResourceKind, data: JsonObject, resolve: NodeKindResolver): Promise<readonly Diagnostic[]> {
+export async function checkRelationKinds(kind: SemanticResourceKind, data: JsonObject, resolve: NodeKindResolver, previous?: PreviousRelations): Promise<readonly Diagnostic[]> {
 	const issues = new Issues()
 	for (const field of relationFields(kind, data)) {
+		const kept = await previous?.(field)
 		for (const [index, target] of field.targets.entries()) {
+			if (kept?.has(target)) continue
 			const targetKind = await resolve(target)
 			if (targetKind !== undefined && !(field.allowed as readonly string[]).includes(targetKind))
 				issues.add('semantic.relation_target_kind', jsonPointer(field.path, index), `${field.relation} from a ${kind === 'contract' && field.path !== '/constrains' ? 'clause' : kind} cannot target a ${targetKind} (${target}); it targets ${field.allowed.join(', ')} (11 §2).`)
@@ -251,6 +283,10 @@ function targets(issues: Issues, value: Record<string, unknown>, path: string, f
 		return
 	}
 	if (item.length === 0) issues.add('semantic.required', at, `${field} needs at least one target${required ? '' : '; leave it out instead'}.`)
+	if (item.length > MAX_RELATION_TARGETS) {
+		issues.add('semantic.too_many_targets', at, `${field} names ${item.length} targets; a relation has at most ${MAX_RELATION_TARGETS}.`)
+		return
+	}
 	const seen = new Set<string>()
 	for (const [index, target] of item.entries()) {
 		if (!isUuidV7(target)) issues.add('semantic.invalid_id', jsonPointer(at, index), 'A relation target is a lowercase UUIDv7 internal ID (D57).')
@@ -269,6 +305,10 @@ function embedded(issues: Issues, value: Record<string, unknown>, ownerId: strin
 	}
 	if (!Array.isArray(list)) {
 		issues.add('semantic.invalid_value', at, `${field} is a list.`)
+		return
+	}
+	if (list.length > MAX_EMBEDDED_NODES) {
+		issues.add('semantic.too_many_nodes', at, `${field} has ${list.length} entries, deleted ones included; a Feature or Contract holds at most ${MAX_EMBEDDED_NODES}.`)
 		return
 	}
 	const seen = new Set<string>([ownerId])

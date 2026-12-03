@@ -275,6 +275,11 @@ export type ChangeSetReader = Readonly<{
 	inspectWorkspace: FileNativePersistence['inspectWorkspace']
 	classifyResourcePath: FileNativePersistence['classifyResourcePath']
 	collection(kind: string): Readonly<{ read: (id: string) => ReturnType<ReturnType<FileNativePersistence['collection']>['read']>; list: (options?: Readonly<{ includeDeleted?: boolean }>) => ReturnType<ReturnType<FileNativePersistence['collection']>['list']>; ids: () => ReturnType<ReturnType<FileNativePersistence['collection']>['ids']> }>
+	/**
+	 * 在同一把共用鎖裡讀好幾個集合資源：交給 `run` 的 `collection()` 讀到的是同一個時間點的內容，並行的寫入（例如搬移內嵌節點）
+	 * 不會讓兩次讀取看到不一樣的版本（P1-03 的大綱、搜尋、用 ID 找節點）。`run` 裡不能再用外面的 `collection()`。
+	 */
+	snapshot<T>(run: (source: Pick<ChangeSetReader, 'collection'>) => Promise<T>): Promise<T>
 }>
 
 function readerOf(engine: FileNativePersistence): ChangeSetReader {
@@ -287,6 +292,15 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 			const collection = engine.collection(kind)
 			return Object.freeze({ read: (id: string) => collection.read(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.list(options), ids: () => collection.ids() })
 		},
+		snapshot: <T>(run: (source: Pick<ChangeSetReader, 'collection'>) => Promise<T>) => engine.withReadLock(async () => {
+			await engine.assertWritableUnlocked()
+			return run(Object.freeze({
+				collection: (kind: string) => {
+					const collection = engine.collection(kind)
+					return Object.freeze({ read: (id: string) => collection.readUnlocked(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.listUnlocked(options), ids: () => collection.idsUnlocked() })
+				},
+			}))
+		}),
 	})
 }
 

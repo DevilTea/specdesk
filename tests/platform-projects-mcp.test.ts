@@ -17,6 +17,9 @@ import readyRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/
 import abandonRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/abandon.post'
 import rebackupRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/backup/overwrite.post'
 import dismissClaimRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/merge-claim/dismiss.post'
+import semanticOutlineRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic.get'
+import semanticNodeRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/nodes/[nodeId].get'
+import semanticSearchRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/semantic/search.get'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
@@ -140,6 +143,9 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.post('/api/projects/:slug/change-sets/:changeSetId/abandon', abandonRoute)
 		router.post('/api/projects/:slug/change-sets/:changeSetId/backup/overwrite', rebackupRoute)
 		router.post('/api/projects/:slug/change-sets/:changeSetId/merge-claim/dismiss', dismissClaimRoute)
+		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic', semanticOutlineRoute)
+		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/search', semanticSearchRoute)
+		router.get('/api/projects/:slug/change-sets/:changeSetId/semantic/nodes/:nodeId', semanticNodeRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -591,5 +597,69 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			await tool(client, 'abandon_change_set', { changeSetId })
 		}
 		finally { await client.close() }
+	})
+
+	// P1-03（24 §1、D9、D67、D122、D250）：Agent 透過 MCP 批次寫入語意節點、用聚焦的工具讀回；Workbench 透過 HTTP 讀同一份內容，
+	// 沒有 HTTP 的寫入路由；沒有 `semantic.write` 的 token 看不到寫入工具。
+	it('lets an Agent write semantic nodes in one batch with aliases and read them back through MCP; the Workbench reads them over HTTP (P1-03)', async () => {
+		const pm = await member(ready, ['pm'])
+		const writer = await createToken(ready.slug, pm.headers, { permissions: ['semantic.write'] })
+		const reader = await createToken(ready.slug, adminHeaders, { permissions: ['config.write'] })
+		const client = await connect(ready.slug, writer.secret)
+		const readerClient = await connect(ready.slug, reader.secret)
+		try {
+			expect(await toolNames(client)).toEqual(expect.arrayContaining(['write_semantic_nodes', 'get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes']))
+			const readerTools = await toolNames(readerClient)
+			expect(readerTools).toEqual(expect.arrayContaining(['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes']))
+			expect(readerTools).not.toContain('write_semantic_nodes')
+
+			const changeSetId = (await tool(client, 'open_change_set', { title: '語意規格' })).body.changeSet.id as string
+			const steps = [{ keyword: 'when', text: '送出表單' }, { keyword: 'then', text: '看到結果' }]
+			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '表單', summary: '送出表單', rules: [{ statement: '標題必填', alias: 'tmp:r' }] } },
+				{ op: 'create', kind: 'scenario', data: { title: '送出', steps, demonstrates: ['tmp:r'] } },
+			] })
+			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 1 }, aliases: { 'tmp:f': expect.any(String), 'tmp:r': expect.any(String) } } })
+			const featureId = written.body.aliases['tmp:f'] as string
+			const ruleId = written.body.aliases['tmp:r'] as string
+
+			const outline = await tool(client, 'get_semantic_outline', { changeSetId, kinds: ['feature'] })
+			expect(outline.body.entries).toEqual([expect.objectContaining({ id: featureId, title: '表單', rules: [{ id: ruleId, kind: 'rule', statement: '標題必填' }] })])
+			const node = await tool(readerClient, 'get_semantic_node', { changeSetId, id: ruleId })
+			expect(node).toMatchObject({ isError: false, body: { node: { kind: 'rule', id: ruleId, data: { statement: '標題必填' } }, resource: { kind: 'feature', id: featureId } } })
+			expect((await tool(client, 'search_semantic_nodes', { changeSetId, query: '送出' })).body.matches.map((match: Json) => match.kind)).toEqual(['feature', 'scenario'])
+
+			// Workbench 的 HTTP 讀取：同一個服務、同一份內容；沒有寫入的路由（D9）。
+			const http = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic?kinds=feature`, adminHeaders)
+			expect(http.status).toBe(200)
+			expect(http.body).toEqual(outline.body)
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/nodes/${ruleId}`, adminHeaders)).body).toEqual(node.body)
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/search?q=${encodeURIComponent('送出')}&kinds=scenario`, adminHeaders)).body.matches).toHaveLength(1)
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic?limit=0`, adminHeaders))).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/semantic/nodes/${generateUuidV7()}`, adminHeaders))).toMatchObject({ status: 404, body: { code: 'semantic.node_not_found' } })
+
+			// 移動 Rule 到新的 Feature（同一批用代號），ID 不變；沒帶 expectedRevisions 時整批拒絕。
+			const move = [
+				{ op: 'create', kind: 'feature', alias: 'tmp:g', data: { title: '另一個', summary: 'g', rules: [] } },
+				{ op: 'move', id: ruleId, to: 'tmp:g' },
+			]
+			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: move })).toMatchObject({ isError: true, body: { code: 'semantic.revision_conflict', diagnostics: [{ code: 'semantic.expected_revision_required' }] } })
+			const moved = await tool(client, 'write_semantic_nodes', { changeSetId, operations: move, expectedRevisions: { [featureId]: node.body.resource.revision } })
+			expect(moved, JSON.stringify(moved.body)).toMatchObject({ isError: false, body: { written: true, changeSet: { writeSequence: 2 }, operations: [{ op: 'create' }, { op: 'move', kind: 'rule', id: ruleId, owner: { id: moved.body.aliases['tmp:g'] } }] } })
+			// 代號沒有定義：整批拒絕；超過上限的批次在輸入檢查就拒絕。
+			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'relate', id: 'tmp:nowhere', relation: 'motivates', add: [featureId] }] })).toMatchObject({ isError: true, body: { code: 'semantic.invalid_batch', diagnostics: [{ code: 'semantic.alias_undefined', path: '/operations/0/id' }] } })
+			const many = Array.from({ length: 201 }, () => ({ op: 'delete', id: featureId }))
+			expect(await tool(client, 'write_semantic_nodes', { changeSetId, operations: many })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
+
+			// 沒有 semantic.write 的 token 呼叫寫入工具：和服務一樣的權限拒絕。
+			expect(await tool(readerClient, 'write_semantic_nodes', { changeSetId, operations: [{ op: 'delete', id: featureId }], expectedRevisions: {} })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied', requiredKeys: ['semantic.write'] } })
+			const detail = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}`, adminHeaders)
+			expect(detail.body.changeSet).toMatchObject({ writeSequence: 2, authors: [{ accountId: pm.id, via: `agent-token:${writer.id}`, categories: ['semantic'] }] })
+			await tool(client, 'abandon_change_set', { changeSetId })
+		}
+		finally {
+			await client.close()
+			await readerClient.close()
+		}
 	})
 })

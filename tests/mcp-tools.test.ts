@@ -76,6 +76,10 @@ describe('the MCP tool catalog (P0-17)', () => {
 		}
 		expect(toolListed(byName('mark_change_set_ready'), context({ permissions: ['changeset.merge'] }))).toBe(false)
 		expect(toolListed(byName('mark_change_set_ready'), context({ permissions: ['config.write'] }))).toBe(true)
+		// 語意節點（P1-03）：批次寫入只列給有 `semantic.write` 的 token，讀取工具所有成員都看得到。
+		expect(toolListed(byName('write_semantic_nodes'), context({ permissions: ['semantic.write'] }))).toBe(true)
+		expect(toolListed(byName('write_semantic_nodes'), context({ permissions: ['config.write', 'ui.write'] }))).toBe(false)
+		for (const name of ['get_semantic_outline', 'get_semantic_node', 'search_semantic_nodes']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})
@@ -86,8 +90,9 @@ describe('the MCP tool catalog (P0-17)', () => {
 			expect(listed).toEqual(MCP_TOOLS.filter(item => item.readOnly && item.operation !== 'changeset.manage').map(item => item.name))
 			expect(toolCallRefusal(MCP_TOOLS.find(item => item.name === 'open_change_set')!, context(overrides))).toMatchObject({ code })
 		}
-		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）；內容的寫入（例如 Asset，P1-07）要等專案正常。
-		expect(MCP_TOOLS.filter(item => !toolListed(item, context({ phase: 'uninitialized' }))).map(item => item.name)).toEqual(MCP_TOOLS.filter(item => item.operation === 'content.write').map(item => item.name))
+		// 未初始化：初始化變更集要的工具（配置寫入、變更集）和身分都開放（29 §8、D181）；內容的寫入（例如 Asset、語意節點，P1-07、P1-03）要等專案正常。
+		const uninitialized = context({ phase: 'uninitialized', permissions: ['config.write', 'semantic.write'] })
+		expect(MCP_TOOLS.filter(item => !toolListed(item, uninitialized)).map(item => item.name)).toEqual(MCP_TOOLS.filter(item => item.operation === 'content.write').map(item => item.name))
 		expect(MCP_TOOLS.some(item => item.operation === 'content.write')).toBe(true)
 	})
 

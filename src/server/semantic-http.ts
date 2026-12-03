@@ -1,18 +1,33 @@
 import { getQuery, type H3Event } from 'h3'
+import { z } from 'zod'
 
+import { MAX_SEMANTIC_BATCH_OPERATIONS, SEMANTIC_ALIAS_PATTERN } from '../platform/semantic/batch'
 import { exportGherkin, type GherkinScopeKind } from '../platform/semantic/gherkin'
-import { routeParam, runProjectRoute } from './projects-http'
+import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT } from '../platform/semantic/reads'
+import { SEMANTIC_RESOURCE_KINDS } from '../platform/semantic/schema'
+import { projectQuery, routeParam, runProjectRoute } from './projects-http'
 import type { ChangeSetService } from './projects/change-sets'
+import { createSemanticService } from './projects/semantic'
 import { getServerRuntime } from './runtime'
 
 /**
- * 語意規格的 HTTP 讀取（P1-06 的 Gherkin 匯出；11 §2「第 1 階段的最小匯出」、D59、D250）。Gherkin 匯出只走 API，不另外提供
- * MCP 工具（24 §1、D250）。
+ * 語意規格的 HTTP 讀取：P1-03 的聚焦讀取（給 Workbench）和 P1-06 的 Gherkin 匯出。D9：規格內容由 Agent 透過 MCP 撰寫，所以
+ * **沒有寫入的路由**，批次寫入只有 MCP 的 `write_semantic_nodes`。MCP 的讀取工具呼叫同一個服務（`src/server/projects/semantic.ts`），
+ * 輸入用這裡同一份 schema；Gherkin 匯出只走 API，不另外提供 MCP 工具（24 §1、D250）。
  *
  * 和其他 `/api/projects/:slug/*` 一樣接受 Workbench 的 session cookie 或那個專案的 Bearer token；能讀變更集的人（所有成員，
- * D122）就能匯出，不是成員的人（包括沒有加進專案的平台管理員）得到 404。讀的是變更集 worktree 裡的內容，和
- * `GET …/change-sets/:changeSetId/workspace` 相同（`ChangeSetService.read`）。從長期分支讀等交接（P1-16）需要從 Git 物件讀
- * 語意集合時一起做（11 §2〔推得：D250〕）。
+ * D122）就能讀，不是成員的人（包括沒有加進專案的平台管理員）得到 404。讀的是變更集 worktree 裡的內容（`ChangeSetService.read`）。
+ *
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic[?kinds=story,feature&includeDeleted=true&cursor=…&limit=…]`：
+ *   大綱，`{ entries, nextCursor? }`；每一筆帶 revision、標題、關係，Feature 和 Contract 帶 Rule、Clause 的 ID 和 statement。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/nodes/:nodeId[?includeDeletedNodes=true]`：一個節點（資源或 Rule、
+ *   Clause），`{ node, resource, diagnostics }`；`resource` 是所在的資源和它的 revision。
+ * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/search?q=…[&kinds=rule,clause&limit=…]`：搜尋文字欄位，
+ *   `{ matches, truncated }`。
+ * - 讀取都帶 `diagnostics`：讀不懂、所以略過的檔案（繞過服務的修改），不讓一個壞掉的檔案擋住整個讀取。
+ *
+ * Gherkin 匯出（P1-06；11 §2「第 1 階段的最小匯出」、D59、D250）。從長期分支讀等交接（P1-16）需要從 Git 物件讀語意集合時一起做
+ * （11 §2〔推得：D250〕）。
  *
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/features/:nodeId/gherkin[?language=<代碼>]`
  * - `GET /api/projects/:slug/change-sets/:changeSetId/semantic/contracts/:nodeId/gherkin[?language=<代碼>]`
@@ -27,6 +42,112 @@ import { getServerRuntime } from './runtime'
 export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService }>
 
 const defaults: HttpSemanticServices = { changeSets: () => getServerRuntime().changeSets }
+
+const semanticOf = (services: HttpSemanticServices) => createSemanticService({ changeSets: services.changeSets })
+
+const SEMANTIC_NODE_KINDS = [...SEMANTIC_RESOURCE_KINDS, 'rule', 'clause'] as const
+
+const nodeId = z.string().min(1).max(100)
+const nodeRef = z.string().min(1).max(100).describe('An internal ID (lowercase UUIDv7) or a tmp: alias defined by a create in this batch.')
+const nodeRefs = z.array(nodeRef).max(1000)
+const alias = z.string().regex(SEMANTIC_ALIAS_PATTERN).describe('A temporary alias for the new node, such as tmp:feature1; other operations of this batch can use it wherever they write an internal ID.')
+const content = (description: string) => z.object({}).passthrough().describe(description)
+const embeddedOwner = nodeRef.optional().describe('Only when this Rule or Clause ID is in several Features or Contracts (a duplicate, D255): the one to act on.')
+
+/** 讀一個節點（MCP `get_semantic_node`）。 */
+export const nodeQuerySchema = z.object({
+	id: nodeId.describe('The internal ID of a Story, Feature, Contract, Scenario, Rule or Clause.'),
+	includeDeletedNodes: z.boolean().optional().describe('Also return the deleted Rules or Clauses of a Feature or Contract (D252).'),
+}).strict()
+
+/** 大綱（MCP `get_semantic_outline`）。 */
+export const outlineQuerySchema = z.object({
+	kinds: z.array(z.enum(SEMANTIC_RESOURCE_KINDS)).min(1).max(4).optional(),
+	includeDeleted: z.boolean().optional().describe('Also list deleted resources and deleted Rules and Clauses (D58, D252).'),
+	cursor: z.string().max(200).optional().describe('nextCursor of the previous page.'),
+	limit: z.number().int().min(1).max(MAX_OUTLINE_LIMIT).optional(),
+}).strict()
+
+/** 搜尋（MCP `search_semantic_nodes`）。 */
+export const searchQuerySchema = z.object({
+	query: z.string().min(1).max(200).describe('Text to find, case-insensitive, in titles, summaries, statements, step texts and notes.'),
+	kinds: z.array(z.enum(SEMANTIC_NODE_KINDS)).min(1).max(6).optional(),
+	limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).optional(),
+}).strict()
+
+/**
+ * 批次寫入的輸入（只給 MCP 的 `write_semantic_nodes`，D9）。內容（`data`）的欄位在這裡不展開，由 `nodes.ts` 檢查，診斷的位置
+ * 照樣對應請求。
+ */
+export const semanticBatchSchema = z.object({
+	operations: z.array(z.discriminatedUnion('op', [
+		z.object({
+			op: z.literal('create'),
+			kind: z.enum(SEMANTIC_NODE_KINDS),
+			alias: alias.optional(),
+			owner: nodeRef.optional().describe('For a new rule or clause: the Feature or Contract it is appended to.'),
+			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], notes? }; rule { statement, uiNotNeeded?, decisionTable?, notes? }; clause { statement, constrains?, decisionTable?, notes? }. decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], ... } (11 §8); a lifecycleId may be a tmp: alias.'),
+		}).strict(),
+		z.object({
+			op: z.literal('update'),
+			id: nodeRef,
+			owner: embeddedOwner,
+			data: content('A Story, Feature, Contract or Scenario: its whole content. Keep each existing Rule or Clause by writing its id; one without id is new; leaving out a live one is refused (delete it instead). A Rule or Clause: its whole content, without id.'),
+		}).strict(),
+		z.object({ op: z.literal('delete'), id: nodeRef, owner: embeddedOwner }).strict(),
+		z.object({ op: z.literal('restore'), id: nodeRef, owner: embeddedOwner }).strict(),
+		z.object({
+			op: z.literal('move'),
+			id: nodeRef.describe('The Rule or Clause to move; it keeps its ID.'),
+			owner: embeddedOwner,
+			to: nodeRef.describe('A Feature (the node becomes a Rule) or a Contract (it becomes a Clause).'),
+			constrains: nodeRefs.optional().describe('Rule becoming a Clause: its own constrains (Features or Rules); leave out to follow the Contract\'s scope.'),
+			dropConstrains: z.literal(true).optional().describe('Clause becoming a Rule: confirms that its own constrains are removed.'),
+		}).strict(),
+		z.object({
+			op: z.literal('relate'),
+			id: nodeRef,
+			owner: embeddedOwner,
+			relation: z.enum(['motivates', 'demonstrates', 'constrains']),
+			add: nodeRefs.optional(),
+			remove: nodeRefs.optional(),
+		}).strict(),
+	])).min(1).max(MAX_SEMANTIC_BATCH_OPERATIONS),
+	expectedRevisions: z.record(z.string().max(100), z.string().max(200)).optional().describe('The revision you read of every existing resource this batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). Required; a conflicted resource needs the revision of the target version (D230).'),
+}).strict()
+
+function list(value: unknown): unknown {
+	return typeof value === 'string' && value !== '' ? value.split(',') : value
+}
+
+function flag(value: unknown): unknown {
+	return value === 'true' ? true : value === 'false' ? false : value
+}
+
+function integer(value: unknown): unknown {
+	return typeof value === 'string' && /^\d{1,6}$/u.test(value) ? Number(value) : value
+}
+
+export async function getSemanticOutlineForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
+	const query = getQuery(event)
+	const parsed = projectQuery(event, outlineQuerySchema, { kinds: list(query.kinds), includeDeleted: flag(query.includeDeleted), cursor: query.cursor, limit: integer(query.limit) })
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, async actor => semanticOf(services).outline(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
+}
+
+export async function getSemanticNodeForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
+	const query = getQuery(event)
+	const parsed = projectQuery(event, nodeQuerySchema, { id: routeParam(event, 'nodeId'), includeDeletedNodes: flag(query.includeDeletedNodes) })
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, async actor => semanticOf(services).node(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, actor, parsed.data.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}))
+}
+
+export async function searchSemanticNodesForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
+	const query = getQuery(event)
+	const parsed = projectQuery(event, searchQuerySchema, { query: query.q, kinds: list(query.kinds), limit: integer(query.limit) })
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, async actor => semanticOf(services).search(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, parsed.data))
+}
 
 export function exportGherkinForHttp(event: H3Event, kind: GherkinScopeKind, services: HttpSemanticServices = defaults) {
 	const language = getQuery(event).language

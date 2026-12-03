@@ -512,6 +512,23 @@ describe('the storage engine enforces what it can of tool-assigned embedded IDs 
 		expect((await engine.collection('feature').update({ id: f.id, expectedRevision: f.revision, data: f.data })).ok).toBe(true)
 	})
 
+	it('checks the kind of the relations a write adds, not the ones the stored version already had (11 §2〔推得：D110、D250〕)', async () => {
+		const { engine, root } = await openEngine()
+		const g = await graph(engine)
+		// 繞過服務把 Clause 的 constrains 改成指向另一個 Clause（例如 Rule 轉成 Clause 之後留下的關係）。
+		const path = join(root, 'semantic', 'contracts', `${g.contractId}.json`)
+		const stored = JSON.parse(await readFile(path, 'utf8')) as JsonObject & { clauses: JsonObject[] }
+		const otherClause = missingId()
+		await writeFile(path, `${JSON.stringify({ ...stored, clauses: [{ ...stored.clauses[0], constrains: [otherClause] }, { id: otherClause, statement: 'K2' }] }, null, 2)}\n`)
+		const current = (await readSemanticNode(engine, 'contract', g.contractId))!
+		// 原本就在的關係不擋改寫；這次新加的、種類不對的關係照樣拒絕。
+		const kept = await updateSemanticNode(engine, 'contract', { id: g.contractId, expectedRevision: current.revision, data: { ...contract([g.featureId], [{ id: g.clauseId, statement: '改過', constrains: [otherClause] }, { id: otherClause, statement: 'K2' }]) } })
+		expect(kept.ok).toBe(true)
+		const revision = kept.ok ? kept.revision : current.revision
+		const added = await refusal(updateSemanticNode(engine, 'contract', { id: g.contractId, expectedRevision: revision, data: contract([g.featureId], [{ id: g.clauseId, statement: '改過', constrains: [otherClause] }, { id: otherClause, statement: 'K2', constrains: [g.clauseId] }]) }))
+		expect(added.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/clauses/1/constrains/0' })])
+	})
+
 	it('accepts a relation to an embedded node the same write removes from its file entirely (target does not exist, D110)', async () => {
 		const { engine } = await openEngine()
 		const g = await graph(engine)

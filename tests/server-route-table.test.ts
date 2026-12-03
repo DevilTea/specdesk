@@ -67,6 +67,17 @@ describe('server route table', () => {
 		expect(await hit('GET', '/api/projects/p')).toBe('api/projects/[slug].get.ts')
 	})
 
+	it('serves the semantic reads of a change set, and no semantic write route (P1-03, D9)', async () => {
+		const table = await routeTable()
+		const hit = await nitroLikeApp(table)
+		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
+		const node = '01936b3e-7d2a-7c4e-8f00-000000000002'
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/semantic`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/semantic.get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/semantic/search`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/semantic/search.get.ts')
+		expect(await hit('GET', `/api/projects/p/change-sets/${id}/semantic/nodes/${node}`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/semantic/nodes/[nodeId].get.ts')
+		expect(table.filter(item => item.route.includes('/semantic') && item.method !== 'get')).toEqual([])
+	})
+
 	it('serves the Gherkin export of a Feature or a Contract in a change set (P1-06)', async () => {
 		const hit = await nitroLikeApp(await routeTable())
 		const id = '01936b3e-7d2a-7c4e-8f00-000000000001'
