@@ -27,14 +27,17 @@ import { defineLifecycleModel } from './lifecycle-check'
  *   和數字（11 §7.2），所以 `.` 不會和名稱混淆，也不含 Gherkin tag 不能有的空白。
  *
  * **上限**（11 §7.5「衍生的案例數量有上限，超過時截斷並附上診斷；數值在實作時決定」；11 §7.2 的檢查預算）：
- * - 案例數最多 {@link DERIVED_MAX_CASES}，用 merifold 的 `maxCases`（算的是 `compact` 之前產生的案例，所以加上 `compact` 時保留的
- *   可能比上限少）。超過時 merifold 停下來、回傳已經產生的案例，這裡標成 `truncated`（`reason: 'cases'`），附上
- *   `derived.truncated`。
+ * - 案例數上限 {@link DERIVED_MAX_CASES}，用 merifold 的 `maxCases`。merifold 算的是 `compact` 之前產生的候選案例，`global` 還包括
+ *   沒有事件的初始案例；這裡替 `global` 多要一個，所以沒有 `compact` 時列出的案例數最多剛好是上限。加上 `compact` 時，上限套用在
+ *   `compact` 之前：merifold 在產生到上限時停下來，再拿掉前綴案例，列出的可能比上限少，訊息照實寫出這兩個數字。超過時回傳已經
+ *   產生的案例，標成 `truncated`（`reason: 'cases'`），附上 `derived.truncated`。
  * - 工作量、snapshot、轉換數用 {@link DERIVED_PLAN_LIMITS}（和 `define()` 同一個量級，試作的變更集模型用約 1.7 萬工作量）。超過時
  *   同樣截斷（`reason: 'budget'`），附上 `derived.truncated`：merifold 回傳的部分案例仍然是合法的路徑。
  * - `define()` 沒有完成（超過預算，或模型無效：只會出現在繞過服務的檔案）時沒有 genuine 的 definition，不衍生任何路徑：
  *   `status: 'unavailable'`，附上 `derived.unavailable`。
- * - 結果只取決於模型、選項和上限，依 digest 快取最近的 {@link CACHE_SIZE} 份。
+ * - 結果只取決於模型、選項和上限，依 digest 快取最近的 {@link CACHE_SIZE} 份，而且所有快取的步驟數合計不超過
+ *   {@link CACHE_MAX_STEPS}。同一個狀態的狀態 key 陣列在一次衍生裡共用同一個（凍結的）陣列：記憶體和可達狀態數成正比，不是和
+ *   步驟數乘上 member 數成正比。
  *
  * **主張**（11 §6、D264、D265：標示寫出實際檢查了什麼）：衍生路徑是在模型上算出來的計畫，不是執行過的測試；{@link DERIVED_PATHS_CLAIM}
  * 隨結果一起回傳。路徑上出現某個事件或狀態，表示它在模型上可達、而且有一條最短的事件序列走到它。
@@ -45,8 +48,12 @@ import { defineLifecycleModel } from './lifecycle-check'
 export const DERIVED_COVERAGES = Object.freeze(['effects', 'global'] as const)
 export type DerivedCoverage = typeof DERIVED_COVERAGES[number]
 
-/** 衍生的案例數上限（11 §7.5，實作時決定的值）：試作最大的模型（全部可達邊）是 188 個，留兩倍多的餘裕。 */
-export const DERIVED_MAX_CASES = 500
+/**
+ * 衍生的案例數上限（11 §7.5，實作時決定的值）。預設的 `effects` 要留餘裕：試作最大的模型（專案加變更集，
+ * `cross/project-with-change-set.model.json`）是 217 個（`compact` 之後 180 個），上限約是它的 4.6 倍。`global` 只是給比較用，
+ * 同一個模型是 1193 個，超過上限就截斷（slice A 的 187 個在上限內）。
+ */
+export const DERIVED_MAX_CASES = 1000
 
 /** `generateTestPlan` 的其他上限（11 §7.2）：和 `define()` 的上限同一個量級（`lifecycle-check.ts`）。 */
 export const DERIVED_PLAN_LIMITS: Readonly<Omit<TestPlanLimits, 'maxCases'>> = Object.freeze({ maxWork: 1_000_000, maxSnapshots: 20_000, maxTransitions: 100_000 })
@@ -99,11 +106,20 @@ export type DerivedPaths = Readonly<{
 }>
 
 const CACHE_SIZE = 64
-const cache = new Map<string, DerivedPaths>()
+/** 所有快取的結果合計最多幾個步驟（試作最大的模型，`global` 截斷在上限時約 7 千步）；單一結果超過時不快取。 */
+const CACHE_MAX_STEPS = 100_000
+const cache = new Map<string, Readonly<{ result: DerivedPaths; steps: number }>>()
+let cachedSteps = 0
 
 /** 測試用：清掉衍生路徑的快取。 */
 export function clearDerivedPathsCache(): void {
 	cache.clear()
+	cachedSteps = 0
+}
+
+/** 測試用：快取裡有幾份結果、合計幾個步驟。 */
+export function derivedPathsCacheSize(): Readonly<{ entries: number; steps: number }> {
+	return { entries: cache.size, steps: cachedSteps }
 }
 
 /** 從一份 Lifecycle 的 `model` 衍生測試路徑（純函式，依 digest、選項和上限快取）。 */
@@ -118,13 +134,24 @@ export function deriveLifecyclePaths(model: unknown, options: DerivedPathOptions
 	if (hit) {
 		cache.delete(key)
 		cache.set(key, hit)
-		return hit
+		return hit.result
 	}
 	const result = derive(model, digest, coverage, compact, limits)
-	cache.set(key, result)
-	while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
+	const steps = result.paths.reduce((sum, path) => sum + path.steps.length, 0)
+	if (steps <= CACHE_MAX_STEPS) {
+		cache.set(key, { result, steps })
+		cachedSteps += steps
+		while (cache.size > CACHE_SIZE || cachedSteps > CACHE_MAX_STEPS) {
+			const oldest = cache.keys().next().value!
+			cachedSteps -= cache.get(oldest)!.steps
+			cache.delete(oldest)
+		}
+	}
 	return result
 }
+
+/** 一個狀態的葉子和狀態 key；同一次衍生裡相同的狀態共用同一份（{@link snapshotStates}）。 */
+type SnapshotStates = Readonly<{ entries: readonly StateEntry[]; keys: readonly string[] }>
 
 function derive(model: unknown, digest: string, coverage: DerivedCoverage, compact: boolean, limits: TestPlanLimits): DerivedPaths {
 	const base = { digest, coverage, compact, claim: DERIVED_PATHS_CLAIM } as const
@@ -142,39 +169,57 @@ function derive(model: unknown, digest: string, coverage: DerivedCoverage, compa
 				: 'define() did not finish within the check budget, so no test paths were derived from the model (11 §7.2, D241).' }],
 		}
 	}
-	const plan = generateTestPlan(definition, { coverage: { kind: coverage }, compact, analysis: limits })
+	// merifold 的 maxCases 也算 global 沒有事件的初始案例，多要一個，讓列出的案例數最多剛好是上限（compact 之前）。
+	const requested = coverage === 'global' ? limits.maxCases + 1 : limits.maxCases
+	const plan = generateTestPlan(definition, { coverage: { kind: coverage }, compact, analysis: { ...limits, maxCases: requested } })
 	const fsm = isRecord(model) && model.kind === 'fsm'
 	const receivers = receivingMembers(model)
+	const interned = new Map<string, SnapshotStates>()
+	const snapshotStates = (snapshot: Snapshot): SnapshotStates => {
+		const entries = stateEntries(snapshot, fsm)
+		const keys = entries.map(entryKey)
+		const id = keys.join('\n')
+		let found = interned.get(id)
+		if (!found) {
+			found = Object.freeze({ entries: Object.freeze(entries), keys: Object.freeze(keys) })
+			interned.set(id, found)
+		}
+		return found
+	}
 	const paths = plan.scopes
 		.flatMap(scope => scope.cases)
 		.filter(item => item.events.length > 0 && item.disabled === undefined && item.steps.every(step => step.accepted))
 		.map((item): DerivedPath => {
-			const steps = item.steps.map(step => ({ event: step.event, source: stateEntries(step.source, fsm), target: stateEntries(step.snapshot, fsm) }))
+			const steps = item.steps.map(step => ({ event: step.event, source: snapshotStates(step.source), target: snapshotStates(step.snapshot) }))
 			const last = steps.at(-1)!
 			return {
 				id: derivedPathId(item.events),
 				events: [...item.events],
-				given: last.source.map(entryKey),
-				then: thenEntries(last, receivers(last.event), fsm).map(entryKey),
-				steps: steps.map(step => ({ event: step.event, source: step.source.map(entryKey), target: step.target.map(entryKey) })),
+				given: last.source.keys,
+				then: thenEntries({ source: last.source.entries, target: last.target.entries }, receivers(last.event), fsm).map(entryKey),
+				steps: steps.map(step => ({ event: step.event, source: step.source.keys, target: step.target.keys })),
 			}
 		})
 	paths.sort((left, right) => compareEventPaths(left.events, right.events))
 	const truncated = plan.status === 'incomplete'
 	const reason = plan.reason === 'cases' ? 'cases' : 'budget'
-	const findings: DerivedFinding[] = truncated
-		? [{ level: 'advisory', code: 'derived.truncated', path: '/model', message: reason === 'cases'
-				? `The ${coverage} coverage needs more than ${limits.maxCases} derived cases, so only ${paths.length} are listed (11 §7.5).`
-				: `Deriving test paths did not finish within the check budget (${plan.reason ?? 'a limit was reached'}), so only the ${paths.length} path(s) found so far are listed (11 §7.2, §7.5, D241).` }]
-		: []
 	return {
 		...base,
 		status: truncated ? 'truncated' : 'complete',
 		...(truncated ? { reason } : {}),
 		paths,
 		visited: visitedOf(paths),
-		findings,
+		findings: truncated ? [{ level: 'advisory', code: 'derived.truncated', path: '/model', message: truncationMessage(coverage, compact, reason, limits.maxCases, paths.length, plan.reason) }] : [],
 	}
+}
+
+/** 截斷的說明：照實寫出上限算的是什麼（compact 之前的候選案例）和列出幾個。 */
+function truncationMessage(coverage: DerivedCoverage, compact: boolean, reason: 'cases' | 'budget', maxCases: number, listed: number, limit: string | undefined): string {
+	if (reason === 'budget')
+		return `Deriving test paths did not finish within the check budget (${limit ?? 'a limit was reached'}), so only the ${listed} path(s) found so far are listed${compact ? ' after compaction' : ''} (11 §7.2, §7.5, D241).`
+	if (!compact)
+		return `The ${coverage} coverage needs more than ${maxCases} derived cases, so only ${listed} are listed (11 §7.5).`
+	return `The case limit of ${maxCases} applies before compaction: the ${coverage} coverage needs more than ${maxCases} candidate cases, so derivation stopped there and ${listed} remain after compaction; the full compacted set was not computed (11 §7.5).`
 }
 
 /** 穩定的路徑識別（11 §7.5 的 `@spec:path:<事件序列>`）：事件名稱以 `.` 連接。 */

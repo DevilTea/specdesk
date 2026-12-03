@@ -541,7 +541,7 @@
       "invalid_option": "衍生情境的參數不正確。只有要求衍生情境時，才能指定覆蓋方式和是否精簡。",
       "derived_skipped": "匯出範圍裡有 Lifecycle 不存在或已經刪除，所以沒有它衍生的情境。",
       "derived_unavailable": "有 Lifecycle 的模型沒有完成檢查，所以沒有從它衍生情境。",
-      "derived_truncated": "衍生的情境超過上限，只列出一部分。",
+      "derived_truncated": "衍生的情境超過上限，或衍生時用完檢查的預算，只列出一部分。",
       "derived_text_missing": "Lifecycle 缺少事件的標題或狀態的敘述，衍生的步驟有些改用識別名稱。"
     },
     "derived": {

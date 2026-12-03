@@ -11,10 +11,10 @@ import { generateUuidV7 } from '../src/domain/uuid-v7'
 import type { FileNativePersistence } from '../src/persistence'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
-import { clearDerivedPathsCache, compareEventPaths, DERIVED_MAX_CASES, DERIVED_PATHS_CLAIM, deriveLifecyclePaths, derivedPathId } from '../src/platform/semantic/derived-paths'
+import { clearDerivedPathsCache, compareEventPaths, DERIVED_MAX_CASES, DERIVED_PATHS_CLAIM, deriveLifecyclePaths, derivedPathId, derivedPathsCacheSize } from '../src/platform/semantic/derived-paths'
 import { readDerivedScenarios, replayLifecycleEvents } from '../src/platform/semantic/derived-scenarios'
 import { clearEventPathReplayCache } from '../src/platform/semantic/event-path'
-import { exportGherkin, GherkinExportError, renderDerivedFeatureFile } from '../src/platform/semantic/gherkin'
+import { derivedScenarios, exportGherkin, GherkinExportError, renderDerivedFeatureFile } from '../src/platform/semantic/gherkin'
 import { defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import type { LifecycleData } from '../src/platform/semantic/lifecycle'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
@@ -39,6 +39,7 @@ afterEach(async () => {
 })
 
 const FIXTURES = join(import.meta.dirname, 'fixtures', 'lifecycles')
+const CROSS_MODEL = join(import.meta.dirname, '..', 'docs', 'research', '2026-12-02-spikes', 'spike-lifecycle', 'cross', 'project-with-change-set.model.json')
 const SPIKE_FEATURE = join(import.meta.dirname, '..', 'docs', 'research', '2026-12-02-spikes', 'spike-lifecycle', 'slice-a', '09-generated', 'generated.declared.feature')
 
 type Model = Record<string, unknown>
@@ -59,7 +60,10 @@ function door(): Data {
 	}
 }
 
-/** 兩層巢狀的合成（D256）：`top` 是切換；`outer` 是合成 mid，裡面的 `inner` 是門閂。`ping` 送到 `top` 的自我迴圈。 */
+/**
+ * 兩層巢狀的合成（D256）：`top` 是切換；`outer` 是合成 mid，裡面的 `inner` 是門閂。`ping` 送到 `top` 的自我迴圈；`poke` 送到 `outer`，
+ * 再送到 `inner` 的自我迴圈（收到事件的直接 member 是合成，Then 要列它底下的葉子）。
+ */
 function nested(): Data {
 	return {
 		subject: { title: '巢狀', summary: '兩層' },
@@ -68,11 +72,11 @@ function nested(): Data {
 			id: 'nested',
 			defs: {
 				toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on', ping: 'off' } }, on: { on: { flip: 'off' } } } },
-				gate: { kind: 'fsm', id: 'gate', initial: 'shut', states: { shut: { on: { knock: 'open' } }, open: { on: { knock: 'shut' } } } },
-				mid: { kind: 'composition', id: 'mid', members: { inner: 'gate' }, events: { knock: [{ member: 'inner', event: 'knock' }] } },
+				gate: { kind: 'fsm', id: 'gate', initial: 'shut', states: { shut: { on: { knock: 'open', poke: 'shut' } }, open: { on: { knock: 'shut' } } } },
+				mid: { kind: 'composition', id: 'mid', members: { inner: 'gate' }, events: { knock: [{ member: 'inner', event: 'knock' }], poke: [{ member: 'inner', event: 'poke' }] } },
 			},
 			members: { top: 'toggle', outer: 'mid' },
-			events: { switch: [{ member: 'top', event: 'flip' }], knock: [{ member: 'outer', event: 'knock' }], ping: [{ member: 'top', event: 'ping' }] },
+			events: { switch: [{ member: 'top', event: 'flip' }], knock: [{ member: 'outer', event: 'knock' }], ping: [{ member: 'top', event: 'ping' }], poke: [{ member: 'outer', event: 'poke' }] },
 		},
 	}
 }
@@ -179,12 +183,27 @@ describe('deriving test paths from a Lifecycle model (11 §7.5)', () => {
 		const again = deriveLifecyclePaths(sliceA().model)
 		expect(again).not.toBe(first)
 		expect(again.paths.map(path => path.id)).toEqual(first.paths.map(path => path.id))
-		for (const path of first.paths) expect(path.id).toBe(derivedPathId(path.events))
 		expect(new Set(first.paths.map(path => path.id)).size).toBe(first.paths.length)
 		expect(derivedPathId(['markReviewable', 'approvalsSatisfied'])).toBe('markReviewable.approvalsSatisfied')
-		// 同一條路徑在不同的覆蓋方式下也是同一個 id。
-		const global = new Map(deriveLifecyclePaths(sliceA().model, { coverage: 'global' }).paths.map(path => [path.id, path]))
-		for (const path of first.paths.filter(item => global.has(item.id))) expect(global.get(path.id)!.events).toEqual(path.events)
+		// 同一條路徑在其他覆蓋方式、compact、截斷之下，id 和事件序列一一對應（不是依位置編號）。
+		const byId = new Map(first.paths.map(path => [path.id, path.events]))
+		const variants = [{ compact: true }, { coverage: 'global' as const }, { coverage: 'global' as const, compact: true }, { maxCases: 7 }]
+		let shared = 0
+		for (const options of variants) {
+			for (const path of deriveLifecyclePaths(sliceA().model, options).paths) {
+				if (!byId.has(path.id)) continue
+				shared++
+				expect(path.events, JSON.stringify(options)).toEqual(byId.get(path.id))
+			}
+		}
+		expect(shared).toBeGreaterThan(52)
+		// 和模型無關的修改（加一個事件）不改既有路徑的 id 和事件。
+		const before = new Map(deriveLifecyclePaths(door().model).paths.map(path => [path.id, path]))
+		const edited = door()
+		;(edited.model.states as Record<string, { on: Record<string, string> }>).opened!.on.slam = 'closed'
+		const after = new Map(deriveLifecyclePaths(edited.model).paths.map(path => [path.id, path]))
+		expect(after.size).toBe(before.size + 1)
+		for (const [id, path] of before) expect(after.get(id), id).toMatchObject({ events: path.events, given: path.given, then: path.then })
 		// 排序：最後一個事件、再整條路徑。
 		expect([...first.paths].sort((left, right) => compareEventPaths(left.events, right.events))).toEqual(first.paths)
 		expect(compareEventPaths(['b', 'a'], ['a'])).toBeGreaterThan(0)
@@ -202,6 +221,8 @@ describe('deriving test paths from a Lifecycle model (11 §7.5)', () => {
 		expect(composition.paths.find(path => path.id === 'knock')).toMatchObject({ given: ['outer.inner=shut', 'top=off'], then: ['outer.inner=open'] })
 		// `ping` 是 `top` 的自我迴圈：Then 是收到它的 member 的狀態。
 		expect(composition.paths.find(path => path.id === 'ping')).toMatchObject({ then: ['top=off'] })
+		// `poke` 送到合成 `outer`（再到 `inner` 的自我迴圈）：Then 是 `outer` 底下的葉子，不含沒收到事件的 `top`。
+		expect(composition.paths.find(path => path.id === 'poke')).toMatchObject({ given: ['outer.inner=shut', 'top=off'], then: ['outer.inner=shut'] })
 		expect(composition.visited.states).toEqual(['outer.inner=open', 'outer.inner=shut', 'top=off', 'top=on'])
 	})
 
@@ -213,12 +234,24 @@ describe('deriving test paths from a Lifecycle model (11 §7.5)', () => {
 		expect(byCases.findings[0]!.message).toContain('more than 10 derived cases')
 		// 剛好在上限時是完整的。
 		expect(deriveLifecyclePaths(model, { maxCases: 52 })).toMatchObject({ status: 'complete', findings: [] })
+		// global：merifold 的上限也算沒有事件的初始案例，這裡多要一個，列出的剛好是上限；187 個時剛好完整。
+		const global = deriveLifecyclePaths(model, { coverage: 'global', maxCases: 10 })
+		expect(global).toMatchObject({ status: 'truncated', reason: 'cases' })
+		expect(global.paths).toHaveLength(10)
+		expect(global.findings[0]!.message).toBe('The global coverage needs more than 10 derived cases, so only 10 are listed (11 §7.5).')
+		expect(deriveLifecyclePaths(model, { coverage: 'global', maxCases: 187 })).toMatchObject({ status: 'complete' })
+		// compact：上限算的是 compact 之前的候選案例，訊息照實寫出來（完整的 compact 結果是 40 個，上限 40 時沒有算完）。
+		const compact = deriveLifecyclePaths(model, { compact: true, maxCases: 40 })
+		expect(compact).toMatchObject({ status: 'truncated', reason: 'cases' })
+		expect(compact.paths.length).toBeLessThan(40)
+		expect(compact.findings[0]!.message).toBe(`The case limit of 40 applies before compaction: the effects coverage needs more than 40 candidate cases, so derivation stopped there and ${compact.paths.length} remain after compaction; the full compacted set was not computed (11 §7.5).`)
+		expect(deriveLifecyclePaths(model, { compact: true, maxCases: 52 })).toMatchObject({ status: 'complete' })
+		expect(deriveLifecyclePaths(model, { compact: true, maxCases: 52 }).paths).toHaveLength(40)
 		const byWork = deriveLifecyclePaths(model, { limits: { maxWork: 5_000 } })
 		expect(byWork).toMatchObject({ status: 'truncated', reason: 'budget', findings: [{ code: 'derived.truncated' }] })
 		expect(byWork.paths.length).toBeGreaterThan(0)
 		expect(byWork.paths.length).toBeLessThan(52)
-		// 預設的上限容得下試作最大的模型（全部可達邊 188 個）。
-		expect(DERIVED_MAX_CASES).toBeGreaterThanOrEqual(188)
+		expect(byWork.findings[0]!.message).toMatch(/^Deriving test paths did not finish within the check budget \(work\)/u)
 
 		const huge = ring(12).model
 		expect(defineLifecycleModel(huge).valid).toBe(false)
@@ -226,11 +259,40 @@ describe('deriving test paths from a Lifecycle model (11 §7.5)', () => {
 		expect(deriveLifecyclePaths({ kind: 'fsm', id: 'x', initial: 'a', states: { a: { on: { go: 'nowhere' } } } })).toMatchObject({ status: 'unavailable', reason: 'invalid' })
 	})
 
-	it('caches by model digest and options (11 §7.2)', () => {
+	it('fits the effects coverage of the largest spike model with margin; global, for comparison only, may truncate (11 §7.5)', () => {
+		const cross = JSON.parse(readFileSync(CROSS_MODEL, 'utf8')) as Model
+		expect(deriveLifecyclePaths(cross)).toMatchObject({ status: 'complete' })
+		expect(deriveLifecyclePaths(cross).paths).toHaveLength(217)
+		expect(deriveLifecyclePaths(cross, { compact: true }).paths).toHaveLength(180)
+		expect(DERIVED_MAX_CASES).toBeGreaterThanOrEqual(4 * 217)
+		// 全部可達邊是 1193 個，超過上限：列出剛好上限的數量並標明截斷。
+		const global = deriveLifecyclePaths(cross, { coverage: 'global' })
+		expect(global).toMatchObject({ status: 'truncated', reason: 'cases' })
+		expect(global.paths).toHaveLength(DERIVED_MAX_CASES)
+		expect(deriveLifecyclePaths(cross, { coverage: 'global', maxCases: 1193 })).toMatchObject({ status: 'complete' })
+	})
+
+	it('caches by model digest and options, sharing one state-key array per state and bounding the cached steps (11 §7.2)', () => {
 		const model = sliceA().model
 		const first = deriveLifecyclePaths(model)
 		expect(deriveLifecyclePaths(structuredClone(model))).toBe(first)
 		expect(deriveLifecyclePaths(model, { compact: true })).not.toBe(first)
+		// 同一個狀態共用同一個陣列：初始狀態出現在每條路徑的第一步。
+		const initial = first.paths[0]!.steps[0]!.source
+		for (const path of first.paths) expect(path.steps[0]!.source).toBe(initial)
+		expect(first.paths.find(path => path.id === 'write')!.given).toBe(initial)
+		expect(Object.isFrozen(initial)).toBe(true)
+		// 快取記下的步驟數有上限：塞進很多份之後合計不超過上限，最舊的先丟。
+		clearDerivedPathsCache()
+		const cross = JSON.parse(readFileSync(CROSS_MODEL, 'utf8')) as Model
+		const big = deriveLifecyclePaths(cross, { coverage: 'global' })
+		const bigSteps = big.paths.reduce((sum, path) => sum + path.steps.length, 0)
+		expect(derivedPathsCacheSize()).toEqual({ entries: 1, steps: bigSteps })
+		for (let maxCases = 900; maxCases < 1000; maxCases += 6) deriveLifecyclePaths(cross, { coverage: 'global', maxCases })
+		expect(derivedPathsCacheSize().steps).toBeLessThanOrEqual(100_000)
+		expect(derivedPathsCacheSize().entries).toBeLessThan(18)
+		// 最舊的那份已經被丟掉：再要一次是新算的。
+		expect(deriveLifecyclePaths(cross, { coverage: 'global' })).not.toBe(big)
 	})
 
 	it('uses merifold effects coverage itself: the paths are exactly the merifold plan cases (D234)', () => {
@@ -314,7 +376,15 @@ describe('derived Scenarios in Gherkin (11 §7.5)', () => {
 		// `ht` 的 When 是 `Lè `，`Lè sa a ` 是 Then：以 `sa a ` 開頭的事件 title 寫出來會被讀成 Then。
 		data.events!.open = { title: 'sa a louvri pòt la' }
 		const { ambiguous } = render('0193b2c4-1111-7000-8000-000000000001', data, deriveLifecyclePaths(data.model), 'ht')
-		expect(ambiguous.map(item => [item.code, item.path])).toEqual([['gherkin.ambiguous_step', '/paths/open/steps/1']])
+		expect(ambiguous.map(item => [item.code, item.path])).toEqual([['gherkin.ambiguous_step', '/events/open/title']])
+		expect(ambiguous[0]!.message).toContain('Lifecycle 0193b2c4-1111-7000-8000-000000000001 (semantic/lifecycles/0193b2c4-1111-7000-8000-000000000001.json)')
+		// 每個來源只有一筆：slice A 的 changeTargetClean 有 4 個案例，title 只回報一次。
+		const slice = sliceA()
+		slice.events!.changeTargetClean = { title: 'sa a chanje sib la' }
+		expect(render('0193b2c4-1111-7000-8000-000000000001', slice, deriveLifecyclePaths(slice.model), 'ht').ambiguous.map(item => item.path)).toEqual(['/events/changeTargetClean/title'])
+		// 每一步文字的來源：Given、Then 是狀態敘述，When 是事件 title（目前只有 ht 的 When 會被讀成別的關鍵字，所以狀態敘述用來源對照驗證）。
+		const open = derivedScenarios('0193b2c4-1111-7000-8000-000000000001', door() as unknown as LifecycleData, deriveLifecyclePaths(door().model)).scenarios.find(item => item.pathId === 'open')!
+		expect(open.sources).toEqual(['/states/closed/narrative', '/events/open/title', '/states/opened/narrative'])
 		expect(render('0193b2c4-1111-7000-8000-000000000001', data, deriveLifecyclePaths(data.model), 'en').ambiguous).toEqual([])
 	})
 })
@@ -430,7 +500,7 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		const { featureId } = await spec(engine, data)
 		const error = await refusal(exportGherkin(engine, { kind: 'feature', id: featureId, derived: true, language: 'ht' }))
 		expect(error.code).toBe('gherkin.ambiguous_step')
-		expect(error.diagnostics.map(item => item.path)).toEqual(['/paths/open/steps/1'])
+		expect(error.diagnostics.map(item => item.path)).toEqual(['/events/open/title'])
 		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true, language: 'en' })).files).toHaveLength(2)
 	})
 })
@@ -450,6 +520,27 @@ describe('the derived-Scenarios read and event replay (24 §1)', () => {
 		expect(compact.file!.content).toMatch(/^# language: zh-TW\n/u)
 		expect(await engine.collection('scenario').ids()).toEqual([])
 
+		// 回應大小（24 §1）：scenarios 分頁，.feature 檔可以不附。
+		expect(view.nextCursor).toBeUndefined()
+		const pages: string[] = []
+		let cursor: string | undefined
+		let calls = 0
+		do {
+			const page = await readDerivedScenarios(engine, { lifecycleId, limit: 20, includeFile: false, ...(cursor === undefined ? {} : { cursor }) })
+			expect(page).toMatchObject({ cases: 52, file: null })
+			pages.push(...page.scenarios.map(scenario => scenario.id))
+			cursor = page.nextCursor
+			calls++
+		} while (cursor !== undefined)
+		expect(calls).toBe(3)
+		expect(pages).toEqual(view.scenarios.map(scenario => scenario.id))
+		// 最後一頁剛好收完時沒有下一頁。
+		const half = await readDerivedScenarios(engine, { lifecycleId, limit: 26 })
+		expect((await readDerivedScenarios(engine, { lifecycleId, limit: 26, cursor: half.nextCursor! })).nextCursor).toBeUndefined()
+		const second = await readDerivedScenarios(engine, { lifecycleId, limit: 20 })
+		for (const bad of ['nope', `99.${second.nextCursor!.split('.')[1]}`, '20.0000000000000000'])
+			expect((await refusal(readDerivedScenarios(engine, { lifecycleId, cursor: bad }))).code, bad).toBe('gherkin.invalid_option')
+
 		const global = await readDerivedScenarios(engine, { lifecycleId, coverage: 'global' })
 		expect(global).toMatchObject({ coverage: 'global', status: 'complete', cases: 187 })
 
@@ -460,6 +551,15 @@ describe('the derived-Scenarios read and event replay (24 §1)', () => {
 		const stored = (await engine.collection('lifecycle').read(lifecycleId))!
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: lifecycleId }], expectedRevisions: { [lifecycleId]: stored.revision } })
 		expect(await readDerivedScenarios(engine, { lifecycleId })).toMatchObject({ lifecycle: { deleted: true }, cases: 52 })
+		// 模型改了之後，舊的 cursor 不能用。
+		const current = (await engine.collection('lifecycle').read(lifecycleId))!
+		await applySemanticBatch(engine, { operations: [{ op: 'restore', id: lifecycleId }], expectedRevisions: { [lifecycleId]: current.revision } })
+		const restored = (await engine.collection('lifecycle').read(lifecycleId))!
+		const changed = sliceA()
+		;(changed.model.events as Record<string, unknown>).write = [{ member: 'lifecycle', event: 'touch' }]
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: lifecycleId, data: changed }], expectedRevisions: { [lifecycleId]: restored.revision } })
+		const stale = await refusal(readDerivedScenarios(engine, { lifecycleId, cursor: second.nextCursor! }))
+		expect([stale.code, stale.message]).toEqual(['gherkin.invalid_option', 'The Lifecycle model changed since the previous page; start again without cursor.'])
 	})
 
 	it('reports unavailable paths with no file when define() did not finish', async () => {

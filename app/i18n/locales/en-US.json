@@ -541,7 +541,7 @@
       "invalid_option": "The options for model-derived Scenarios are not valid. Coverage and compact need derived=true.",
       "derived_skipped": "A Lifecycle in the export scope does not exist or is deleted, so it has no derived Scenarios.",
       "derived_unavailable": "A Lifecycle model was not fully checked, so no Scenarios were derived from it.",
-      "derived_truncated": "There are more derived Scenarios than the limit, so only part of them is listed.",
+      "derived_truncated": "There are more derived Scenarios than the limit, or deriving ran out of its check budget, so only part of them is listed.",
       "derived_text_missing": "Some derived steps show an identifier because the Lifecycle has no event title or state description for it."
     },
     "derived": {

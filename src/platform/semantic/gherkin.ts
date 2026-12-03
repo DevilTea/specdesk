@@ -1,5 +1,5 @@
 import { isUuidV7 } from '../../domain/uuid-v7'
-import type { Diagnostic } from '../../domain/validation'
+import { jsonPointer, type Diagnostic } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { StoredResource } from '../../persistence/file-native'
 import { anchorsOf } from './anchors'
@@ -293,8 +293,11 @@ export function renderDerivedLifecycle(lifecycleId: string, data: unknown, reque
 	return { kind: 'rendered', paths, file, ambiguous, diagnostics }
 }
 
-/** 一條衍生路徑寫成的 Scenario（語言無關）：tag、title 和步驟。 */
-export type DerivedScenario = Readonly<{ pathId: string; tags: readonly string[]; title: string; steps: readonly ScenarioStep[] }>
+/**
+ * 一條衍生路徑寫成的 Scenario（語言無關）：tag、title 和步驟。`sources` 和 `steps` 一一對應，是每一步的文字在 Lifecycle 內容裡的來源
+ * （`/events/<事件>/title` 或 `/states/<狀態 key>/narrative`，JSON pointer）。
+ */
+export type DerivedScenario = Readonly<{ pathId: string; tags: readonly string[]; title: string; steps: readonly ScenarioStep[]; sources: readonly string[] }>
 
 /**
  * 衍生路徑對應的 Scenario（11 §7.5〔共識：D250〕）：Given 是 e1…e(n-1) 走到的狀態的敘述，When 是 en 的 title，Then 是 en 改變的
@@ -318,6 +321,8 @@ export function derivedScenarios(lifecycleId: string, lifecycle: LifecycleData, 
 		missingStates.add(key)
 		return key
 	}
+	const eventSource = (event: string) => jsonPointer(jsonPointer('/events', event), 'title')
+	const stateSource = (key: string) => jsonPointer(jsonPointer('/states', key), 'narrative')
 	const counts = new Map<string, number>()
 	for (const path of paths.paths) counts.set(path.events.at(-1)!, (counts.get(path.events.at(-1)!) ?? 0) + 1)
 	const seen = new Map<string, number>()
@@ -336,6 +341,7 @@ export function derivedScenarios(lifecycleId: string, lifecycle: LifecycleData, 
 				{ keyword: 'when' as const, text: when },
 				...path.then.map(key => ({ keyword: 'then' as const, text: stateText(key) })),
 			],
+			sources: [...path.given.map(stateSource), eventSource(last), ...path.then.map(stateSource)],
 		}
 	})
 	return { scenarios, missing: { events: [...missingEvents].sort(compareCodeUnits), states: [...missingStates].sort(compareCodeUnits) } }
@@ -343,15 +349,24 @@ export function derivedScenarios(lifecycleId: string, lifecycle: LifecycleData, 
 
 /**
  * 衍生 Scenario 的 `.feature` 檔（P1-22）：版面和手寫 Scenario 的檔案相同（{@link renderFeatureFile}），`Feature:` 標頭用 Lifecycle
- * 主體的 title（一行，D253）。截斷時標頭下面多一行註解，讓只拿到檔案的測試工具也看得到。`ambiguous` 是步驟寫出來會被讀成另一個
- * 關鍵字的位置（`path` 是 `/paths/<路徑>/steps/<i>`）。
+ * 主體的 title（一行，D253）。截斷時標頭下面多一行註解，讓只拿到檔案的測試工具也看得到。`ambiguous` 是寫出來會被讀成另一個關鍵字
+ * 的步驟文字，每個來源一筆：`path` 指向 Lifecycle 外殼裡要改寫的事件 title 或狀態敘述，訊息寫出 Lifecycle 和一條用到它的路徑。
  */
 export function renderDerivedFeatureFile(lifecycleId: string, lifecycle: LifecycleData, paths: DerivedPaths, language: string): Readonly<{ content: string; ambiguous: readonly Diagnostic[]; missing: Readonly<{ events: readonly string[]; states: readonly string[] }> }> {
 	const keywords: GherkinKeywords = GHERKIN_KEYWORDS[language]!
 	const { scenarios, missing } = derivedScenarios(lifecycleId, lifecycle, paths)
-	const ambiguous = scenarios.flatMap(scenario => ambiguousSteps(scenario.steps, keywords).map(index => ({ code: 'gherkin.ambiguous_step', path: `/paths/${scenario.pathId}/steps/${index}`, message: `Lifecycle ${lifecycleId}, derived path ${scenario.pathId}: written in ${language}, the step "${scenario.steps[index]!.text}" reads back as a different keyword.` })))
+	const ambiguousBySource = new Map<string, Diagnostic>()
+	for (const scenario of scenarios) {
+		for (const index of ambiguousSteps(scenario.steps, keywords)) {
+			const source = scenario.sources[index]!
+			if (ambiguousBySource.has(source)) continue
+			const what = source.endsWith('/title') ? 'event title' : 'state narrative'
+			ambiguousBySource.set(source, { code: 'gherkin.ambiguous_step', path: source, message: `Lifecycle ${lifecycleId} (${LIFECYCLE_DIRECTORY}/${lifecycleId}.json): written in ${language}, the ${what} "${scenario.steps[index]!.text}" at ${source} reads back as a different keyword in derived steps (for example on the path ${scenario.pathId}); reword it in the Lifecycle or export in another language.` })
+		}
+	}
+	const ambiguous = [...ambiguousBySource.values()]
 	const header = language === DEFAULT_GHERKIN_LANGUAGE ? [] : [`# language: ${language}`]
-	const notice = paths.status === 'truncated' ? [`  # Truncated: only ${paths.paths.length} derived case(s) are listed; ${paths.reason === 'cases' ? 'the coverage needs more than the case limit' : 'deriving did not finish within the check budget'} (11 §7.5).`] : []
+	const notice = paths.status === 'truncated' ? [`  # Truncated: only ${paths.paths.length} derived case(s) are listed; ${paths.reason === 'cases' ? (paths.compact ? 'the case limit was reached before compaction' : 'the coverage needs more than the case limit') : 'deriving did not finish within the check budget'} (11 §7.5).`] : []
 	const blocks = scenarios.map(scenario => [
 		...scenario.tags.map(tag => `  ${tag}`),
 		`  ${keywords.scenario}: ${scenario.title}`,

@@ -19,9 +19,15 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * - 衍生：路徑、截斷和主張照 `derived-paths.ts`，Gherkin 照 `gherkin.ts` 的 {@link renderDerivedLifecycle}。
  * - 重放：`event-path.ts` 的 {@link replayEventPath}，和 Scenario 的 `eventPath` 同一套規則和預算；這裡不是 Scenario，所以沒有
  *   「經過檢查」（`checked`）。事件名稱的格式由輸入的 schema 檢查（`semantic-http.ts`）。
+ * - 回應大小（24 §1 的設計原則：考慮上下文大小和分頁）：`scenarios` 分頁（`limit`，預設 {@link DEFAULT_DERIVED_SCENARIOS_LIMIT}、
+ *   最多 {@link MAX_DERIVED_SCENARIOS_LIMIT}；`cursor` 是上一頁的 `nextCursor`，綁定模型的 digest，模型改了就要從第一頁重來）。
+ *   `.feature` 檔可能很大（試作最大的模型用 `global` 約 600 KB），`includeFile: false` 時不附。
  */
 
-export type DerivedScenariosInput = Readonly<{ lifecycleId: string; coverage?: unknown; compact?: unknown; language?: unknown }>
+export const DEFAULT_DERIVED_SCENARIOS_LIMIT = 100
+export const MAX_DERIVED_SCENARIOS_LIMIT = 1000
+
+export type DerivedScenariosInput = Readonly<{ lifecycleId: string; coverage?: unknown; compact?: unknown; language?: unknown; includeFile?: boolean; cursor?: string; limit?: number }>
 
 export type DerivedScenarioView = Readonly<{
 	/** 穩定的路徑識別（`@spec:path:<id>`）。 */
@@ -44,9 +50,12 @@ export type DerivedScenariosView = Readonly<{
 	reason?: 'cases' | 'budget' | 'invalid'
 	/** 衍生路徑是什麼、不是什麼（D264、D265）。 */
 	claim: string
+	/** 全部的案例數；`scenarios` 是這一頁。 */
 	cases: number
 	scenarios: readonly DerivedScenarioView[]
-	/** 衍生的 `.feature` 檔；`define()` 沒有完成（`unavailable`）時是 `null`。 */
+	/** 還有下一頁時，傳給下一次呼叫的 `cursor`。 */
+	nextCursor?: string
+	/** 衍生的 `.feature` 檔（全部的案例）；`define()` 沒有完成（`unavailable`）或 `includeFile: false` 時是 `null`。 */
 	file: GherkinFile | null
 	/** `derived.*` 和 `gherkin.derived_*`；位置是 Lifecycle 內容裡的 JSON pointer。 */
 	diagnostics: readonly Diagnostic[]
@@ -77,6 +86,9 @@ export async function readDerivedScenarios(source: GherkinSource, input: Derived
 	const lifecycle = stored.data as unknown as LifecycleData
 	const { paths } = rendered
 	const titles = new Map(derivedScenarios(stored.id, lifecycle, paths).scenarios.map(scenario => [scenario.pathId, scenario]))
+	const limit = Math.min(Math.max(input.limit ?? DEFAULT_DERIVED_SCENARIOS_LIMIT, 1), MAX_DERIVED_SCENARIOS_LIMIT)
+	const offset = pageOffset(input.cursor, paths.digest, paths.paths.length)
+	const next = offset + limit < paths.paths.length ? `${offset + limit}.${cursorTag(paths.digest)}` : undefined
 	const view = (path: DerivedPath): DerivedScenarioView => ({ id: path.id, tags: titles.get(path.id)!.tags, title: titles.get(path.id)!.title, events: path.events, given: path.given, then: path.then })
 	return {
 		lifecycle: { id: stored.id, title: lifecycle.subject.title, deleted: stored.deleted, digest: lifecycleDigest(lifecycle.model) },
@@ -87,11 +99,26 @@ export async function readDerivedScenarios(source: GherkinSource, input: Derived
 		...(paths.reason === undefined ? {} : { reason: paths.reason }),
 		claim: paths.claim,
 		cases: paths.paths.length,
-		scenarios: paths.paths.map(view),
-		file: rendered.file ?? null,
+		scenarios: paths.paths.slice(offset, offset + limit).map(view),
+		...(next === undefined ? {} : { nextCursor: next }),
+		file: input.includeFile === false ? null : rendered.file ?? null,
 		// 截斷和沒有路徑已經在 `derived.*` 裡，`gherkin.*` 只多了步驟文字退回識別名稱。
 		diagnostics: [...paths.findings.map(item => ({ code: item.code, path: item.path, message: item.message })), ...rendered.diagnostics.filter(item => item.code === 'gherkin.derived_text_missing')],
 	}
+}
+
+/** cursor 綁定的模型：digest 的一段，模型改了就認得出來。 */
+function cursorTag(digest: string): string {
+	return digest.replace(/^sha256:/u, '').slice(0, 16)
+}
+
+/** cursor 是 `<位置>.<digest 的一段>`；不認得、或模型已經改了時丟出 `gherkin.invalid_option`。 */
+function pageOffset(cursor: string | undefined, digest: string, total: number): number {
+	if (cursor === undefined) return 0
+	const match = /^(\d{1,6})\.([0-9a-f]{16})$/u.exec(cursor)
+	if (!match || Number(match[1]) >= total) throw new GherkinExportError('gherkin.invalid_option', 'cursor is the nextCursor of the previous page.')
+	if (match[2] !== cursorTag(digest)) throw new GherkinExportError('gherkin.invalid_option', 'The Lifecycle model changed since the previous page; start again without cursor.')
+	return Number(match[1])
 }
 
 export type EventReplayInput = Readonly<{ lifecycleId: string; events: readonly string[] }>

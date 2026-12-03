@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import { MAX_SEMANTIC_BATCH_OPERATIONS, SEMANTIC_ALIAS_PATTERN } from '../platform/semantic/batch'
 import { DERIVED_COVERAGES } from '../platform/semantic/derived-paths'
+import { DEFAULT_DERIVED_SCENARIOS_LIMIT, MAX_DERIVED_SCENARIOS_LIMIT } from '../platform/semantic/derived-scenarios'
 import { MAX_EVENT_PATH_EVENTS } from '../platform/semantic/event-path'
 import { exportGherkin, type GherkinScopeKind } from '../platform/semantic/gherkin'
 import { LIFECYCLE_NAME_PATTERN } from '../platform/semantic/lifecycle'
@@ -233,6 +234,9 @@ export const derivedScenariosQuerySchema = z.object({
 	coverage: z.enum(DERIVED_COVERAGES).optional().describe('effects (default): one shortest case per distinct event effect (merifold effects coverage, 11 §7.5); global: one case per reachable edge, for comparison.'),
 	compact: z.boolean().optional().describe('Drop a case whose path is a strict prefix of another kept case.'),
 	language: z.string().max(20).optional().describe('Gherkin keyword language of the file, such as en (default) or zh-TW.'),
+	includeFile: z.boolean().optional().describe('Include the whole derived .feature file (default true); pass false for a large model and read the scenarios page by page.'),
+	cursor: z.string().max(100).optional().describe('nextCursor of the previous page of scenarios.'),
+	limit: z.number().int().min(1).max(MAX_DERIVED_SCENARIOS_LIMIT).optional().describe(`Scenarios per page (default ${DEFAULT_DERIVED_SCENARIOS_LIMIT}).`),
 }).strict()
 
 /** 在模型上重放一串事件（MCP `replay_event_path`）。 */

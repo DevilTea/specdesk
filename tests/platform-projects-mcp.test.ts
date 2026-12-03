@@ -807,6 +807,14 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(derived.body.claim).toContain('not executed')
 			expect(derived.body.file).toMatchObject({ name: `${lifecycleId}.derived.feature`, content: expect.stringContaining('  @spec:path:knock\n  Scenario: 敲門\n    Given 門是關的\n    When 敲門\n    Then 門是關的\n') })
 			expect((await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, compact: true, language: 'zh-TW' })).body).toMatchObject({ compact: true, cases: 2, file: { content: expect.stringMatching(/^# language: zh-TW\n功能: 門\n/u) } })
+			// 分頁、不附檔案（24 §1：考慮上下文大小）。
+			const firstPage = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 2, includeFile: false })
+			expect(firstPage.body).toMatchObject({ cases: 3, file: null, nextCursor: expect.any(String) })
+			expect(firstPage.body.scenarios.map((scenario: Json) => scenario.id)).toEqual(['open.close', 'knock'])
+			const lastPage = await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 2, cursor: firstPage.body.nextCursor })
+			expect(lastPage.body.scenarios.map((scenario: Json) => scenario.id)).toEqual(['open'])
+			expect(lastPage.body.nextCursor).toBeUndefined()
+			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, limit: 0 })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId: generateUuidV7() })).toMatchObject({ isError: true, body: { code: 'gherkin.node_not_found' } })
 			expect(await tool(readerClient, 'get_derived_scenarios', { changeSetId, lifecycleId, coverage: 'edges' })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 
