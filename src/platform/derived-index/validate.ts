@@ -16,6 +16,9 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | 決策表的 `missing_target`（`decision_table.lifecycle_missing`、`member_missing`、`state_missing`） | error | 條件引用的 Lifecycle、member 或狀態不存在 | 11 §8、D110、D241 |
  * | 決策表的 `deleted_target`（`decision_table.lifecycle_deleted`） | warning | 條件引用的 Lifecycle 已軟刪除 | 11 §8、D110 |
  * | 決策表的 `advisory`（缺口、重疊、矛盾…） | advisory | 檢查器的建議性診斷，不擋 merge | 11 §8、D241 |
+ * | `event_path.lifecycle_missing`、`event_path.event_missing` | error | Scenario 的 `eventPath` 引用的 Lifecycle 或公開事件不存在 | 11 §7.5、21 §2、D110 |
+ * | `event_path.lifecycle_deleted` | warning | `eventPath` 引用的 Lifecycle 已軟刪除 | 21 §4、D110 |
+ * | `event_path.blocked`、`event_path.replay_incomplete` | advisory | `eventPath` 從初始狀態重放走不通，或超過檢查預算沒有重放 | 11 §7.5〔推得：D241〕 |
  *
  * merge 前的驗證另外比對目標分支（{@link vanishedNodes}）：
  *

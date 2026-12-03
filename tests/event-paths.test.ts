@@ -1,0 +1,399 @@
+import { rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { FileNativePersistence } from '../src/persistence'
+import { resourceJsonBytes } from '../src/persistence/file-native'
+import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { validateMergeResult } from '../src/platform/derived-index/merge-check'
+import { clearSnapshotDigestCache, engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
+import { withGitSession } from '../src/platform/git/isolated-git'
+import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
+import { clearEventPathReplayCache, MAX_EVENT_PATH_EVENTS, replayEventPath, validateEventPathField } from '../src/platform/semantic/event-path'
+import { defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
+import { checkedScenarioCells } from '../src/platform/semantic/index-contributors'
+import { createSemanticNode, deleteSemanticNode, readSemanticNode, updateSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
+import { readSemanticNodeById } from '../src/platform/semantic/reads'
+import { SemanticValidationError } from '../src/platform/semantic/schema'
+import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { semanticBatchSchema } from '../src/server/semantic-http'
+import { commitAll, git } from './support/git'
+import { makeStorageProject } from './support/storage-project'
+
+// 驗收依據（P1-21，docs/plan/phase-1.md）：「改模型讓某條 `eventPath` 走不通時，那個 Scenario 出現診斷」。其他行為照 RFC：
+// - 11 §2、§7.5：Scenario 選填 `eventPath`（Lifecycle ID 和事件序列），從模型的初始狀態重放，走不通時產生診斷；資源本身看得出來的
+//   錯誤在寫入時拒絕，牽涉其他資源的（Lifecycle、事件名稱不存在）照 D110 只產生診斷。
+// - 21 §2、§4（D110、D257）：結構性引用、兩層解析；目標不存在擋 merge，已軟刪除只警告；已軟刪除的來源只警告。11 §7.4：Lifecycle 已軟
+//   刪除時，裡面的名稱不存在也只算「已軟刪除」。
+// - 11 §7.3：只有公開事件（member 內部的事件不能用）。D256：巢狀合成的狀態 key 用 member 路徑。
+// - 11 §6（D250）：重放成功時，在它 `demonstrates` 的 Rule（矩陣的列，也包括 Clause）的 Scenario 格標「經過檢查」。
+// - 11 §7.2：檢查帶預算，超過時回報「檢查沒有完成」。D241〔推得〕：重放的結果是建議性診斷。
+// - 24 §1：批次寫入的 `eventPath` 可以用同一批的暫時代號寫 Lifecycle ID。
+// 兩種資料庫、變更集裡的寫入回應在 platform-projects-semantic.test.ts。
+
+const cleanup: string[] = []
+afterEach(async () => {
+	await Promise.all(cleanup.splice(0).map(path => rm(path, { recursive: true, force: true })))
+	clearDerivedIndexCache()
+	clearSnapshotDigestCache()
+	clearEventPathReplayCache()
+})
+
+async function setup() {
+	const project = await makeStorageProject(cleanup)
+	const engine = project.open(project.repo, { collections: PRODUCT_RESOURCE_COLLECTIONS })
+	return { engine, repo: project.repo, root: join(project.repo, '.specdesk') }
+}
+
+function indexOf(engine: FileNativePersistence): Promise<DerivedIndex> {
+	return engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX))
+}
+
+async function validate(engine: FileNativePersistence): Promise<readonly ValidationDiagnostic[]> {
+	return validateDerivedIndex(await indexOf(engine))
+}
+
+const pick = (list: readonly ValidationDiagnostic[]) => list.map(item => [item.level, item.code, item.file, item.path])
+/** validate 依檔案排序。 */
+const byFile = (rows: readonly (readonly string[])[]) => [...rows].sort((a, b) => a[2]! < b[2]! ? -1 : a[2]! > b[2]! ? 1 : 0)
+
+async function refusal<T extends Error>(promise: Promise<unknown>, type: new (...args: never[]) => T): Promise<T> {
+	try {
+		await promise
+	}
+	catch (error) {
+		if (error instanceof type) return error
+		throw error
+	}
+	throw new Error('expected a refusal')
+}
+
+type Model = Record<string, unknown>
+
+/** 門：closed —open→ opened —close→ closed；opened —lock→ locked（鎖住之後只能 unlock）。`initial` 可以換。 */
+function doorModel(initial = 'closed'): Model {
+	return { kind: 'fsm', id: 'door', initial, states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed', lock: 'locked' } }, locked: { on: { unlock: 'opened' } } } }
+}
+const lifecycle = (model: Model = doorModel()) => ({ subject: { title: '門', summary: '開、關、鎖' }, model })
+
+/**
+ * 兩層巢狀的合成（D256）：最上層的 member `top`（切換）、`outer`（合成 mid，裡面的 member `inner` 是門閂）。最上層的公開事件
+ * `switch` 送到 `top` 的 `flip`；`flip` 是 member 內部的事件，不是公開事件（11 §7.3）。
+ */
+function nestedModel(): Model {
+	return {
+		kind: 'composition',
+		id: 'nested',
+		defs: {
+			toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } },
+			gate: { kind: 'fsm', id: 'gate', initial: 'shut', states: { shut: { on: { knock: 'open' } }, open: { on: { knock: 'shut' } } } },
+			mid: { kind: 'composition', id: 'mid', members: { inner: 'gate' }, events: { knock: [{ member: 'inner', event: 'knock' }] } },
+		},
+		members: { top: 'toggle', outer: 'mid' },
+		events: { switch: [{ member: 'top', event: 'flip' }], knock: [{ member: 'outer', event: 'knock' }] },
+	}
+}
+
+/** 超過 `define()` 預算的合成（和 lifecycles.test.ts 的 ring 相同：12 個耦合的切換）。 */
+function ringModel(size: number): Model {
+	const members: Record<string, string> = {}
+	const events: Record<string, unknown> = {}
+	for (let index = 0; index < size; index++) members[`m${index}`] = 'toggle'
+	for (let index = 0; index < size; index++) events[`e${index}`] = [{ member: `m${index}`, event: 'flip' }, { member: `m${(index + 1) % size}`, event: 'flip' }]
+	return { kind: 'composition', id: 'ring', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events }
+}
+
+/** 很寬的合成：`size` 個切換都收公開事件 `flip`（每一步改到每一個 member）。 */
+function wideModel(size: number): Model {
+	const members: Record<string, string> = {}
+	for (let index = 0; index < size; index++) members[`m${index}`] = 'toggle'
+	return { kind: 'composition', id: 'wide', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events: { flip: Object.keys(members).map(member => ({ member, event: 'flip' })) } }
+}
+
+const steps: SemanticInput['scenario']['steps'] = [{ keyword: 'when', text: '開門再關門' }, { keyword: 'then', text: '門是關的' }]
+const scenario = (demonstrates: readonly string[], eventPath?: unknown) => ({ title: '開門再關門', steps, demonstrates, ...(eventPath === undefined ? {} : { eventPath }) }) as SemanticInput['scenario']
+
+async function createLifecycle(engine: FileNativePersistence, model: Model = doorModel()): Promise<string> {
+	const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: lifecycle(model) }] })
+	return created.aliases['tmp:l']!
+}
+
+async function updateModel(engine: FileNativePersistence, id: string, model: Model): Promise<void> {
+	const stored = (await engine.collection('lifecycle').read(id))!
+	await applySemanticBatch(engine, { operations: [{ op: 'update', id, data: lifecycle(model) }], expectedRevisions: { [id]: stored.revision } })
+}
+
+/** 一個 Feature（兩條 Rule）、一個 Contract（一條 Clause）。 */
+async function targets(engine: FileNativePersistence) {
+	const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '鎖住的門打不開' }, { statement: '關著的門可以開' }] })
+	const contract = await createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'door CLI', constrains: [feature.id], clauses: [{ statement: 'CLI 回報門的狀態' }] })
+	return { featureId: feature.id, ruleId: feature.data.rules[0]!.id, otherRuleId: feature.data.rules[1]!.id, contractId: contract.id, clauseId: contract.data.clauses[0]!.id }
+}
+
+describe('the eventPath format and write-time refusals (11 §2, §7.5)', () => {
+	it('refuses format errors the Scenario shows by itself, and only those', () => {
+		const ok = { lifecycleId: '019a0000-0000-7000-8000-000000000001', events: ['open', 'close', 'open'] }
+		expect(validateEventPathField({})).toEqual([])
+		expect(validateEventPathField({ eventPath: ok })).toEqual([])
+		const codes = (value: unknown) => validateEventPathField({ eventPath: value }).map(item => [item.code, item.path])
+		expect(codes('open')).toEqual([['semantic.invalid_value', '/eventPath']])
+		expect(codes({ ...ok, extra: 1 })).toEqual([['semantic.unknown_field', '/eventPath/extra']])
+		expect(codes({ events: ['open'] })).toEqual([['semantic.required', '/eventPath/lifecycleId']])
+		expect(codes({ ...ok, lifecycleId: 'tmp:door' })).toEqual([['semantic.invalid_id', '/eventPath/lifecycleId']])
+		expect(codes({ lifecycleId: ok.lifecycleId })).toEqual([['semantic.required', '/eventPath/events']])
+		expect(codes({ ...ok, events: 'open' })).toEqual([['semantic.invalid_value', '/eventPath/events']])
+		// 空的路徑什麼都沒檢查：有寫就至少一個事件。
+		expect(codes({ ...ok, events: [] })).toEqual([['semantic.required', '/eventPath/events']])
+		expect(codes({ ...ok, events: Array.from({ length: MAX_EVENT_PATH_EVENTS + 1 }, () => 'open') })).toEqual([['semantic.too_many_events', '/eventPath/events']])
+		expect(codes({ ...ok, events: Array.from({ length: MAX_EVENT_PATH_EVENTS }, () => 'open') })).toEqual([])
+		// 不是 camelCase 的名稱在任何模型裡都不可能存在（11 §7.2）。
+		expect(codes({ ...ok, events: ['open', 'Close', 'allow_push', 3] })).toEqual([['semantic.invalid_value', '/eventPath/events/1'], ['semantic.invalid_value', '/eventPath/events/2'], ['semantic.invalid_value', '/eventPath/events/3']])
+	})
+
+	it('stores an eventPath on a Scenario, refuses a malformed one, and does not refuse a missing Lifecycle or event (D110)', async () => {
+		const { engine } = await setup()
+		const { ruleId } = await targets(engine)
+		const refused = await refusal(createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId: '019a0000-0000-7000-8000-000000000001', events: [] })), SemanticValidationError)
+		expect(refused.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.required', '/eventPath/events']])
+		// 不存在的 Lifecycle、不存在的事件：寫得進去，由 validate 回報（D110）。
+		const created = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId: '019a0000-0000-7000-8000-000000000001', events: ['teleport'] }))
+		expect((await readSemanticNode(engine, 'scenario', created.id))!.data.eventPath).toEqual({ lifecycleId: '019a0000-0000-7000-8000-000000000001', events: ['teleport'] })
+	})
+
+	it('resolves a tmp: alias in eventPath.lifecycleId within the batch, even before the Lifecycle is created (24 §1)', async () => {
+		const { engine } = await setup()
+		const { ruleId } = await targets(engine)
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario([ruleId], { lifecycleId: 'tmp:door', events: ['open'] }) },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: lifecycle() },
+		] })
+		const stored = (await readSemanticNode(engine, 'scenario', written.aliases['tmp:s']!))!
+		expect(stored.data.eventPath).toEqual({ lifecycleId: written.aliases['tmp:door'], events: ['open'] })
+		const undefinedAlias = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'scenario', data: scenario([ruleId], { lifecycleId: 'tmp:nowhere', events: ['open'] }) }] }), SemanticBatchError)
+		expect(undefinedAlias.diagnostics.map(item => [item.code, item.path])).toEqual([['semantic.alias_undefined', '/operations/0/data/eventPath/lifecycleId']])
+		// MCP 的輸入格式接受 eventPath（Scenario 的 data 是內容本身）。
+		expect(semanticBatchSchema.safeParse({ operations: [{ op: 'create', kind: 'scenario', data: scenario([ruleId], { lifecycleId: 'tmp:door', events: ['open'] }) }] }).success).toBe(true)
+	})
+})
+
+describe('replaying an eventPath from the initial state (11 §7.5, §6)', () => {
+	it('marks the demonstrated Rules as checked when the path walks, and reports a diagnostic on the Scenario once a model change breaks it (acceptance)', async () => {
+		const { engine, repo } = await setup()
+		const ids = await targets(engine)
+		const lifecycleId = await createLifecycle(engine)
+		const created = await createSemanticNode(engine, 'scenario', scenario([ids.ruleId, ids.clauseId, ids.featureId], { lifecycleId, events: ['open', 'lock', 'unlock', 'close'] }))
+		const file = `semantic/scenarios/${created.id}.json`
+		expect(await validate(engine)).toEqual([])
+		const read = await readSemanticNodeById(engine, created.id)
+		expect(read.view!.replay).toEqual({ lifecycleId, status: 'walked', checked: true, reached: ['closed'], findings: [] })
+		// 「經過檢查」標在 Rule 和 Clause 的 Scenario 格；Feature 不是矩陣的列。
+		expect(checkedScenarioCells(await indexOf(engine))).toEqual([
+			{ nodeId: ids.ruleId, nodeKind: 'rule', scenarioId: created.id, lifecycleId },
+			{ nodeId: ids.clauseId, nodeKind: 'clause', scenarioId: created.id, lifecycleId },
+		].sort((a, b) => a.nodeId < b.nodeId ? -1 : 1))
+		// 結構性引用進衍生索引（Impact 用），兩層解析由 contributor 做，不另外報 validation.target_missing。
+		expect((await indexOf(engine)).referencesTo(lifecycleId).map(item => [item.relation, item.category, item.source.id, item.path, item.resolvedBy])).toEqual([['eventPath.lifecycle', 'structural', created.id, '/eventPath/lifecycleId', 'contributor']])
+		commitAll(repo, 'a walked path')
+		const base = git(repo, 'rev-parse', 'HEAD').trim()
+
+		// 改模型：門一開始就是開著的，第一個事件 open 走不通。
+		await updateModel(engine, lifecycleId, doorModel('opened'))
+		const broken = await validate(engine)
+		expect(pick(broken)).toEqual([['advisory', 'event_path.blocked', file, '/eventPath/events/0']])
+		expect(broken[0]).toMatchObject({ node: created.id, target: lifecycleId, message: expect.stringContaining('opened') })
+		// 建議性診斷（D241〔推得〕）不擋 merge。
+		expect(blocksMerge(broken)).toEqual([])
+		const replay = (await readSemanticNodeById(engine, created.id)).view!.replay!
+		expect(replay).toMatchObject({ status: 'blocked', checked: false, blocked: { step: 0, event: 'open', at: ['opened'], enabled: ['close', 'lock'] } })
+		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
+
+		// 走到一半才走不通：鎖住之後不能 close。
+		await updateModel(engine, lifecycleId, doorModel())
+		const scenarioNow = (await readSemanticNode(engine, 'scenario', created.id))!
+		expect((await updateSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: scenarioNow.revision, data: { ...scenarioNow.data, eventPath: { lifecycleId, events: ['open', 'lock', 'close'] } } })).ok).toBe(true)
+		expect((await readSemanticNodeById(engine, created.id)).view!.replay).toMatchObject({ status: 'blocked', blocked: { step: 2, event: 'close', at: ['locked'], enabled: ['unlock'] } })
+		expect(pick(await validate(engine))).toEqual([['advisory', 'event_path.blocked', file, '/eventPath/events/2']])
+
+		// 模型拿掉事件：名稱不存在（D110），擋 merge。
+		const fixed = (await readSemanticNode(engine, 'scenario', created.id))!
+		expect((await updateSemanticNode(engine, 'scenario', { id: created.id, expectedRevision: fixed.revision, data: { ...fixed.data, eventPath: { lifecycleId, events: ['open', 'lock', 'unlock'] } } })).ok).toBe(true)
+		expect(await validate(engine)).toEqual([])
+		await updateModel(engine, lifecycleId, { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } })
+		const missing = await validate(engine)
+		expect(pick(missing)).toEqual([['error', 'event_path.event_missing', file, '/eventPath/events/1'], ['error', 'event_path.event_missing', file, '/eventPath/events/2']])
+		expect((await readSemanticNodeById(engine, created.id)).view!.replay).toMatchObject({ status: 'unresolved', checked: false })
+		commitAll(repo, 'a missing event')
+		const result = git(repo, 'rev-parse', 'HEAD').trim()
+		const merge = await withGitSession({ kind: 'none' }, session => validateMergeResult(session, repo, { result, base, workspacePath: '.specdesk', config: PRODUCT_WORKSPACE_INDEX }))
+		expect(pick(blocksMerge(merge))).toEqual([['error', 'event_path.event_missing', file, '/eventPath/events/1'], ['error', 'event_path.event_missing', file, '/eventPath/events/2']])
+	})
+
+	it('replays on a nested composition and reports the reached states with member paths; member events are not public (D256, 11 §7.3)', async () => {
+		const { engine } = await setup()
+		const { ruleId } = await targets(engine)
+		const lifecycleId = await createLifecycle(engine, nestedModel())
+		const walked = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ['knock', 'switch'] }))
+		expect((await readSemanticNodeById(engine, walked.id)).view!.replay).toEqual({ lifecycleId, status: 'walked', checked: true, reached: ['outer.inner=open', 'top=on'], findings: [] })
+		const internal = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ['knock', 'flip'] }))
+		expect(pick(await validate(engine))).toEqual([['error', 'event_path.event_missing', `semantic/scenarios/${internal.id}.json`, '/eventPath/events/1']])
+		expect((await validate(engine))[0]!.message).toContain('member events cannot be replayed')
+		expect(replayEventPath({ lifecycleId, events: ['switch', 'switch', 'knock', 'knock', 'knock'] }, { deleted: false, model: nestedModel() })).toMatchObject({ status: 'walked', reached: ['outer.inner=open', 'top=off'] })
+		// 走不通時的狀態也用 member 路徑：門閂打開之後就不能再敲。
+		const latch = nestedModel() as { defs: Record<string, unknown> }
+		latch.defs.gate = { kind: 'fsm', id: 'gate', initial: 'shut', states: { shut: { on: { knock: 'open' } }, open: { type: 'final' } } }
+		expect(replayEventPath({ lifecycleId, events: ['knock', 'knock'] }, { deleted: false, model: latch })).toMatchObject({ status: 'blocked', blocked: { step: 1, event: 'knock', at: ['outer.inner=open', 'top=off'], enabled: ['switch'] } })
+	})
+
+	it('reports a missing Lifecycle as missing (blocks merge) and a deleted one only as a warning; a deleted Lifecycle does not mark checked (D110, 11 §7.4)', async () => {
+		const { engine, root } = await setup()
+		const { ruleId } = await targets(engine)
+		const lifecycleId = await createLifecycle(engine)
+		const missingId = '019a0000-0000-7000-8000-0000000000aa'
+		const orphan = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId: missingId, events: ['open'] }))
+		const onDoor = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ['open'] }))
+		const ghost = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ['open', 'teleport'] }))
+		const fileOf = (id: string) => `semantic/scenarios/${id}.json`
+		expect(pick(await validate(engine))).toEqual(byFile([
+			['error', 'event_path.lifecycle_missing', fileOf(orphan.id), '/eventPath/lifecycleId'],
+			['error', 'event_path.event_missing', fileOf(ghost.id), '/eventPath/events/1'],
+		]))
+		expect((await readSemanticNodeById(engine, orphan.id)).view!.replay).toMatchObject({ status: 'unresolved', checked: false, findings: [{ level: 'error', code: 'event_path.lifecycle_missing' }] })
+
+		// 軟刪除 Lifecycle：只警告；裡面沒有的事件也只算「已軟刪除」；照樣重放，但不標「經過檢查」。
+		const stored = (await engine.collection('lifecycle').read(lifecycleId))!
+		expect((await engine.collection('lifecycle').delete({ id: lifecycleId, expectedRevision: stored.revision })).ok).toBe(true)
+		const deleted = await validate(engine)
+		expect(pick(deleted)).toEqual(byFile([
+			['error', 'event_path.lifecycle_missing', fileOf(orphan.id), '/eventPath/lifecycleId'],
+			['warning', 'event_path.lifecycle_deleted', fileOf(onDoor.id), '/eventPath/lifecycleId'],
+			['warning', 'event_path.lifecycle_deleted', fileOf(ghost.id), '/eventPath/lifecycleId'],
+		]))
+		expect(deleted.find(item => item.file === fileOf(ghost.id))!.message).toContain('teleport')
+		expect((await readSemanticNodeById(engine, onDoor.id)).view!.replay).toEqual({ lifecycleId, status: 'walked', lifecycleDeleted: true, checked: false, reached: ['opened'], findings: [expect.objectContaining({ level: 'warning', code: 'event_path.lifecycle_deleted' })] })
+		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
+
+		// 讀不懂的 Lifecycle 檔案算不存在（D110），它自己另有 error。
+		await writeFile(join(root, 'semantic', 'lifecycles', `${lifecycleId}.json`), '{ not json')
+		clearDerivedIndexCache()
+		const unreadable = await validate(engine)
+		expect(pick(unreadable.filter(item => item.file === fileOf(onDoor.id)))).toEqual([['error', 'event_path.lifecycle_missing', fileOf(onDoor.id), '/eventPath/lifecycleId']])
+		expect((await readSemanticNodeById(engine, onDoor.id)).view!.replay).toMatchObject({ status: 'unresolved', findings: [{ code: 'event_path.lifecycle_missing' }] })
+	})
+
+	it('only warns about the references of a deleted Scenario, drops its advisory findings and does not mark checked (D257, D252)', async () => {
+		const { engine } = await setup()
+		const { ruleId } = await targets(engine)
+		const lifecycleId = await createLifecycle(engine)
+		const orphan = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId: '019a0000-0000-7000-8000-0000000000aa', events: ['open'] }))
+		const blocked = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ['close'] }))
+		const walked = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ['open'] }))
+		expect(pick(await validate(engine))).toEqual(byFile([
+			['error', 'event_path.lifecycle_missing', `semantic/scenarios/${orphan.id}.json`, '/eventPath/lifecycleId'],
+			['advisory', 'event_path.blocked', `semantic/scenarios/${blocked.id}.json`, '/eventPath/events/0'],
+		]))
+		expect(checkedScenarioCells(await indexOf(engine)).map(cell => cell.scenarioId)).toEqual([walked.id])
+		for (const id of [orphan.id, blocked.id, walked.id]) {
+			const stored = (await readSemanticNode(engine, 'scenario', id))!
+			expect((await deleteSemanticNode(engine, 'scenario', { id, expectedRevision: stored.revision })).ok).toBe(true)
+		}
+		expect(pick(await validate(engine))).toEqual([['warning', 'event_path.lifecycle_missing', `semantic/scenarios/${orphan.id}.json`, '/eventPath/lifecycleId']])
+		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
+		// 讀取和 validate 一致：同樣的等級（D257 降級後）、沒有建議性診斷、不標「經過檢查」。
+		const read = async (id: string) => (await readSemanticNodeById(engine, id)).view!
+		expect(await read(walked.id)).toMatchObject({ node: { deleted: true }, replay: { status: 'walked', checked: false, findings: [] } })
+		expect((await read(blocked.id)).replay).toMatchObject({ status: 'blocked', checked: false, findings: [] })
+		expect((await read(orphan.id)).replay).toMatchObject({ status: 'unresolved', findings: [{ level: 'warning', code: 'event_path.lifecycle_missing', path: '/eventPath/lifecycleId' }] })
+	})
+
+	it('reports an unfinished check when define() runs out of budget, and does not mark checked (11 §7.2)', async () => {
+		const { engine } = await setup()
+		const { ruleId } = await targets(engine)
+		const lifecycleId = await createLifecycle(engine, ringModel(12))
+		const created = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: ['e0'] }))
+		expect(pick(await validate(engine))).toEqual([['advisory', 'event_path.replay_incomplete', `semantic/scenarios/${created.id}.json`, '/eventPath']])
+		expect((await readSemanticNodeById(engine, created.id)).view!.replay).toMatchObject({ status: 'unknown', reason: 'budget', checked: false })
+		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
+		// 同樣的路徑在預算內的模型上走得通（上限是真的在起作用）。
+		expect(replayEventPath({ lifecycleId, events: ['e0'] }, { deleted: false, model: ringModel(8) })).toMatchObject({ status: 'walked', checked: true })
+		// 模型本身無效（繞過服務的檔案）：不重放。
+		expect(replayEventPath({ lifecycleId, events: ['open'] }, { deleted: false, model: { ...doorModel(), initial: 'nowhere' } })).toMatchObject({ status: 'unknown', reason: 'invalid', findings: [{ level: 'advisory', code: 'event_path.replay_incomplete' }] })
+	})
+
+	it('does not replay a path whose estimated work exceeds the replay budget, quickly, even though define() finished (11 §7.2)', async () => {
+		const { engine } = await setup()
+		const { ruleId } = await targets(engine)
+		// 很寬的合成：3000 個切換都收同一個公開事件；`define()` 在預算內完成，但一步要約 3 萬的工作量。
+		const lifecycleId = await createLifecycle(engine, wideModel(3000))
+		const long = Array.from({ length: MAX_EVENT_PATH_EVENTS }, () => 'flip')
+		const created = await createSemanticNode(engine, 'scenario', scenario([ruleId], { lifecycleId, events: long }))
+		clearEventPathReplayCache()
+		const started = performance.now()
+		const replay = (await readSemanticNodeById(engine, created.id)).view!.replay!
+		const validated = await validate(engine)
+		// 沒有預算時這兩次各要十幾秒（1000 步 × 每步約 10 ms）。
+		expect(performance.now() - started).toBeLessThan(5000)
+		expect(replay).toMatchObject({ status: 'unknown', reason: 'budget', checked: false, findings: [{ level: 'advisory', code: 'event_path.replay_incomplete', path: '/eventPath' }] })
+		expect(replay.findings[0]!.message).toContain('replay budget')
+		expect(pick(validated)).toEqual([['advisory', 'event_path.replay_incomplete', `semantic/scenarios/${created.id}.json`, '/eventPath']])
+		expect(checkedScenarioCells(await indexOf(engine))).toEqual([])
+		// 估計值是步數 ×（量到的最大 macrostep 工作量 + 葉子數）：同一個模型上短的路徑照樣重放。
+		expect(replayEventPath({ lifecycleId, events: ['flip', 'flip', 'flip'] }, { deleted: false, model: wideModel(3000) })).toMatchObject({ status: 'walked', reached: expect.arrayContaining(['m0=on', 'm2999=on']) })
+		// 上限就在估計值上：剛好等於時重放，少一點就不重放。
+		const definition = defineLifecycleModel(wideModel(50))
+		const perStep = (definition.valid ? definition.statistics.maxMacrostepWork : Number.NaN) + 50
+		expect(replayEventPath({ lifecycleId, events: ['flip', 'flip'] }, { deleted: false, model: wideModel(50) }, { maxWork: 2 * perStep })).toMatchObject({ status: 'walked' })
+		expect(replayEventPath({ lifecycleId, events: ['flip', 'flip'] }, { deleted: false, model: wideModel(50) }, { maxWork: 2 * perStep - 1 })).toMatchObject({ status: 'unknown', reason: 'budget' })
+	})
+
+	it('caches replays by model digest and events (11 §7.2)', () => {
+		clearEventPathReplayCache()
+		const lifecycleId = '019a0000-0000-7000-8000-000000000001'
+		const model = wideModel(2000)
+		const events = Array.from({ length: 40 }, () => 'flip')
+		const first = replayEventPath({ lifecycleId, events }, { deleted: false, model })
+		expect(first).toMatchObject({ status: 'walked' })
+		// 不同的物件、同樣的內容：digest 相同，命中快取（拿到的是同一份重放結果）。
+		const again = replayEventPath({ lifecycleId, events: [...events] }, { deleted: false, model: wideModel(2000) })
+		expect(again.reached).toBe(first.reached)
+		clearEventPathReplayCache()
+		expect(replayEventPath({ lifecycleId, events }, { deleted: false, model }).reached).not.toBe(first.reached)
+		// 換了事件序列就重算：40 步 flip 回到 off，41 步是 on。
+		expect(replayEventPath({ lifecycleId, events: [...events, 'flip'] }, { deleted: false, model })).toMatchObject({ status: 'walked', reached: expect.arrayContaining(['m0=on']) })
+	})
+
+	it('lists only live Rules and Clauses as checked cells (11 §6, D252)', async () => {
+		const { engine } = await setup()
+		const ids = await targets(engine)
+		const lifecycleId = await createLifecycle(engine)
+		await createSemanticNode(engine, 'scenario', scenario([ids.ruleId, ids.otherRuleId, ids.contractId], { lifecycleId, events: ['open'] }))
+		const cells = () => indexOf(engine).then(index => checkedScenarioCells(index).map(cell => cell.nodeId).sort())
+		expect(await cells()).toEqual([ids.ruleId, ids.otherRuleId].sort())
+		// 軟刪除一條 Rule：它的格子不列。
+		const feature = (await readSemanticNode(engine, 'feature', ids.featureId))!
+		expect((await updateSemanticNode(engine, 'feature', { id: ids.featureId, expectedRevision: feature.revision, data: { ...feature.data, rules: [{ id: ids.ruleId, deleted: true }, ...feature.data.rules.filter(rule => rule.id !== ids.ruleId)] } })).ok).toBe(true)
+		expect(await cells()).toEqual([ids.otherRuleId])
+		// 整個 Feature 軟刪除：裡面的 Rule 都不列。
+		const current = (await readSemanticNode(engine, 'feature', ids.featureId))!
+		expect((await deleteSemanticNode(engine, 'feature', { id: ids.featureId, expectedRevision: current.revision })).ok).toBe(true)
+		expect(await cells()).toEqual([])
+	})
+
+	it('reports event_path diagnostics in the response check of a batch write (focused validation, 24 §1)', async () => {
+		const { engine, root } = await setup()
+		const { ruleId } = await targets(engine)
+		const lifecycleId = await createLifecycle(engine)
+		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: scenario([ruleId], { lifecycleId, events: ['close'] }) }] })
+		const { validateResources } = await import('../src/platform/derived-index/focused')
+		const file = `semantic/scenarios/${written.aliases['tmp:s']}.json`
+		const found = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))
+		expect(pick(found)).toEqual([['advisory', 'event_path.blocked', file, '/eventPath/events/0']])
+		// 繞過服務寫壞 eventPath：schema 錯誤，不重放。
+		const raw = { id: written.aliases['tmp:s'], ...scenario([ruleId], { lifecycleId, events: [] }) }
+		await writeFile(join(root, file), resourceJsonBytes(raw))
+		clearDerivedIndexCache()
+		expect(pick(await validate(engine))).toEqual([['error', 'semantic.required', file, '/eventPath/events']])
+	})
+})
