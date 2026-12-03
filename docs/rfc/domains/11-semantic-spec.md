@@ -37,7 +37,7 @@
 - **沿用 spec-tool 的結構驗證**〔推得：D165〕（spec-tool `src/v1/storage.ts`、`client.ts`、`scenario.ts`，見 [spec-tool 調查](../research/spec-tool.md)）：
   - `constrains` 的目標：Contract 只能指向 Feature；Clause 可以指向 Feature 或 Rule。Clause 寫了 `constrains` 時完整取代 Contract 的範圍，不是聯集。
   - 關係至少要有一個目標：Story 的 `motivates`、Scenario 的 `demonstrates`、Contract 的 `constrains`；Clause 的 `constrains` 有寫就不能是空的。
-  - Scenario 的 title 和每一步的文字都只能一行；「一行」不含任何換行字元，包括 U+2028、U+2029（spec-tool 也拒絕）〔推得：D165〕。
+  - Scenario 的 title 和每一步的文字都只能一行；「一行」不含任何換行字元（Unicode 的強制斷行字元：LF、VT、FF、CR、NEL、U+2028、U+2029；spec-tool 拒絕其中的 CR、LF、U+2028、U+2029）〔推得：D165〕。
   - Feature 和 Contract 的 title 也只能一行〔共識：D253〕。
   - 步驟的關鍵字只存 `given`、`when`、`then`；And、But 是匯出時的呈現。
 - **內嵌節點的 ID 和刪除**：
@@ -50,7 +50,7 @@
   - 〔共識：D66〕D59 之後 Gherkin 只是匯出格式。內部用 JSON 儲存步驟，關鍵字是一個不帶語言的欄位（例如 `"keyword": "given"`）；匯出時可以選擇關鍵字的語言，預設英文；步驟文字不限語言。
   - **第 1 階段的最小匯出**〔共識：D250〕：
     - 透過 API 匯出，範圍是一個 Feature 或一個 Contract；第 1 階段從變更集讀，從長期分支讀等交接（P1-16）需要讀 Git 物件時一起做〔推得：D250〕；一個範圍一個 `.feature` 檔，`Feature:` 標頭用 Feature 或 Contract 的 title。
-    - 內容是 `demonstrates` 範圍內節點（Feature 本身和它的 Rule；Contract 本身和它的 Clause）的手寫 Scenario。每個 Scenario 帶 `@spec:id:<id>` 和每個 `demonstrates` 目標的 `@spec:demonstrates:<id>` tag，沿用 spec-tool 的寫法和只有這兩種 tag 的限制。
+    - 內容是 `demonstrates` 範圍內節點（Feature 本身和它的 Rule；Contract 本身和它的 Clause）的手寫 Scenario。每個 Scenario 帶 `@spec:id:<id>` 和每個 `demonstrates` 目標的 `@spec:demonstrates:<id>` tag（已軟刪除的目標不列，範圍外的目標照列〔推得：D252〕），沿用 spec-tool 的寫法和只有這兩種 tag 的限制。
     - 關鍵字語言是參數，預設英文；只接受 Gherkin 官方支援的語言代碼。
     - 步驟順序在寫入時就檢查（見下方「寫入時就拒絕的錯誤」），匯出時不會遇到不合法的 Scenario。
     - 匯出結果要能被標準的 Gherkin parser（`@cucumber/gherkin`，當 devDependency 用在測試）解析。
