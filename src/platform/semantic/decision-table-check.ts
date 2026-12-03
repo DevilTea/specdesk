@@ -2,6 +2,7 @@ import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { FileNativePersistence } from '../../persistence/file-native'
 import {
 	DECISION_TABLE_MAX_COMBINATIONS,
+	exceedsCombinationCap,
 	isLifecycleCondition,
 	validateDecisionTable,
 	type DecisionTable,
@@ -24,9 +25,10 @@ import { EMBEDDED_FIELDS } from './schema'
  * - **到不了的規則**（`decision_table.unreachable_rule`）：沒有任何可能的組合命中它（例如只命中宣告不可能的組合）。
  * - **不會生效的規則**（`decision_table.ineffective_rule`）：有命中的組合，但在這個 hit policy 下從來不是決定結果的規則
  *   （first 下永遠排在別的規則後面；deny-overrides 下每次都被 deny 規則蓋過）。
- * - **condition Rule 的 guard**（11 §8、D232）：`guards[]` 的每一筆，至少一個組合產生條件事件（決定的輸出值在 `values` 裡），
- *   也至少一個組合不產生（`decision_table.guard_never_occurs`、`decision_table.guard_always_occurs`）。缺口和決定的規則
- *   輸出不一致的組合兩邊都不算。
+ * - **condition Rule 的 guard**（11 §8、D232）：`guards[]` 的每一筆，至少一個組合產生條件事件，也至少一個組合不產生
+ *   （`decision_table.guard_never_occurs`、`decision_table.guard_always_occurs`）。只看 guard 指定的那個輸出：決定結果的
+ *   規則在這個輸出上的值全部在 `values` 裡算產生，全部不在算不產生；一部分在、一部分不在（例如 unique 下兩條規則在這個
+ *   輸出上給不同的值）和缺口兩邊都不算。其他輸出不一致不影響 guard。
  *
  * 上面的結果都是 D241 的建議性診斷（`level: 'advisory'`）：不擋寫入和 merge，在交接範圍內列進 `readiness.advisory`。
  *
@@ -84,81 +86,103 @@ export const DECISION_TABLE_FINDING_LIST_LIMIT = 100
 
 /**
  * 在給定的 domain 上分析一張表（純函式）。`domains` 給每個條件的 domain（一般條件就是自己的 `domain`）；呼叫端負責讓組合數
- * 不超過上限。複雜度是 組合數 ×（規則數 + 不可能的組合數）× 條件數。
+ * 不超過 {@link DECISION_TABLE_MAX_COMBINATIONS}。
+ *
+ * 做法：先替每個條件的每個值算出一個位元遮罩（哪些規則、哪些不可能的組合在這個值上成立），再用里程表逐一列舉組合（不遞迴，
+ * 條件再多也不會用完堆疊），每個組合把各條件的遮罩 AND 起來，就是命中的規則。成本的上限由寫入時的上限決定
+ * （`decision-table.ts`）：組合數 × 條件數 ×（規則數 + 不可能的組合數）/ 32 次位元運算，加上每個組合列出命中的規則
+ * （最多規則數）和每個 guard 的位元計數。上限全滿時大約是 10⁸ 次簡單運算，測試裡最大的表在一秒上下完成。
  */
 export function analyzeDecisionTable(table: DecisionTable, domains: ReadonlyMap<string, readonly string[]>): DecisionTableAnalysis {
 	const names = table.conditions.map(condition => condition.name)
 	const values = names.map(name => domains.get(name) ?? [])
-	const matcher = (when: DecisionTableWhen | undefined) => names.map((name) => {
-		const entry = when?.[name]
-		return entry === undefined ? undefined : new Set(typeof entry === 'string' ? [entry] : entry)
-	})
-	const rules = table.rules.map(rule => ({ rule, match: matcher(rule.when) }))
-	const infeasible = (table.infeasible ?? []).map(item => matcher(item.when))
-	const outputs = table.outputs.map(output => output.name)
-	const deny = table.deny
-	const isDeny = (then: Readonly<Record<string, string>>) => deny !== undefined && deny.values.includes(then[deny.output]!)
-	const sameOutputs = (group: readonly typeof rules[number][]) => group.every(item => outputs.every(name => item.rule.then[name] === group[0]!.rule.then[name]))
+	const rules = table.rules
+	const ruleWords = Math.ceil(rules.length / 32)
+	const ruleMasks = conditionMasks(names, values, rules.map(rule => rule.when))
+	const infeasibleList = table.infeasible ?? []
+	const infeasibleWords = Math.ceil(infeasibleList.length / 32)
+	const infeasibleMasks = conditionMasks(names, values, infeasibleList.map(item => item.when))
 
-	const hits = new Map(table.rules.map(rule => [rule.id, 0]))
-	const effective = new Map(table.rules.map(rule => [rule.id, 0]))
-	const guards = (table.guards ?? []).map((guard, index) => ({ index, event: guard.event, occurs: 0, absent: 0, undetermined: 0 }))
+	const outputs = table.outputs.map(output => output.name)
+	const signature = rules.map(rule => JSON.stringify(outputs.map(name => rule.then[name])))
+	const deny = table.deny
+	const isDeny = rules.map(rule => deny !== undefined && deny.values.includes(rule.then[deny.output]!))
+	const denyMask = bitmask(ruleWords, isDeny)
+	const guardList = table.guards ?? []
+	const produces = guardList.map(guard => rules.map(rule => guard.values.includes(rule.then[guard.output]!)))
+	const produceMasks = produces.map(flags => bitmask(ruleWords, flags))
+
+	const hits = new Int32Array(rules.length)
+	const effective = new Int32Array(rules.length)
+	const guards = guardList.map((guard, index) => ({ index, event: guard.event, occurs: 0, absent: 0, undetermined: 0 }))
 	const gaps: DecisionTableCombination[] = []
 	const overlaps = new Map<string, { rules: string[]; combinations: DecisionTableCombination[] }>()
 	const contradictions = new Map<string, { rules: string[]; combinations: DecisionTableCombination[] }>()
-	const group = (into: typeof overlaps, ids: string[], combination: DecisionTableCombination) => {
-		const key = ids.join('\u0000')
-		let entry = into.get(key)
-		if (!entry) into.set(key, entry = { rules: ids, combinations: [] })
-		entry.combinations.push(combination)
-	}
 	let total = 0
 	let infeasibleCount = 0
 
-	const current = names.map(() => '')
-	const matches = (match: readonly (ReadonlySet<string> | undefined)[]) => match.every((set, index) => set === undefined || set.has(current[index]!))
-	const combination = (): DecisionTableCombination => Object.fromEntries(names.map((name, index) => [name, current[index]!]))
-	const visit = () => {
+	const position = names.map(() => 0)
+	const hitWords = new Uint32Array(ruleWords)
+	const chosenWords = new Uint32Array(ruleWords)
+	const infeasibleHit = new Uint32Array(infeasibleWords)
+	const combination = (): DecisionTableCombination => Object.fromEntries(names.map((name, index) => [name, values[index]![position[index]!]!]))
+	const group = (into: typeof overlaps, chosen: readonly number[]) => {
+		const key = chosenWords.join(',')
+		let entry = into.get(key)
+		if (!entry) into.set(key, entry = { rules: chosen.map(index => rules[index]!.id), combinations: [] })
+		entry.combinations.push(combination())
+	}
+	// 有條件的 domain 是空的就沒有任何組合；沒有條件時只有一個空的組合。
+	let more = values.every(domain => domain.length > 0)
+	while (more) {
 		total += 1
-		if (infeasible.some(matches)) {
-			infeasibleCount += 1
-			return
+		intersect(infeasibleHit, infeasibleMasks, position, infeasibleList.length)
+		if (infeasibleHit.some(word => word !== 0)) infeasibleCount += 1
+		else {
+			intersect(hitWords, ruleMasks, position, rules.length)
+			const hit = setBits(hitWords)
+			for (const index of hit) hits[index]! += 1
+			if (hit.length === 0) gaps.push(combination())
+			else {
+				let chosen = hit
+				chosenWords.set(hitWords)
+				if (table.hitPolicy === 'first') {
+					chosen = [hit[0]!]
+					chosenWords.fill(0)
+					chosenWords[hit[0]! >>> 5] = (1 << (hit[0]! & 31)) >>> 0
+				}
+				else if (table.hitPolicy === 'deny-overrides') {
+					const denying = hit.filter(index => isDeny[index])
+					if (denying.length > 0) {
+						chosen = denying
+						for (let word = 0; word < ruleWords; word++) chosenWords[word] = (hitWords[word]! & denyMask[word]!) >>> 0
+					}
+				}
+				if (chosen.length > 1) {
+					if (chosen.some(index => signature[index] !== signature[chosen[0]!])) group(contradictions, chosen)
+					else if (table.hitPolicy === 'unique') group(overlaps, chosen)
+				}
+				for (const index of chosen) effective[index]! += 1
+				// guard 只看它指定的輸出：決定結果的規則在這個輸出上的值是否在 `values` 裡，用位元計數算有幾條。
+				for (const [g, result] of guards.entries()) {
+					let produced = 0
+					for (let word = 0; word < ruleWords; word++) produced += popcount(chosenWords[word]! & produceMasks[g]![word]!)
+					if (produced === chosen.length) result.occurs += 1
+					else if (produced === 0) result.absent += 1
+					else result.undetermined += 1
+				}
+			}
 		}
-		const hit = rules.filter(item => matches(item.match))
-		for (const item of hit) hits.set(item.rule.id, hits.get(item.rule.id)! + 1)
-		if (hit.length === 0) {
-			gaps.push(combination())
-			return
+		// 里程表：最後一個條件先進位。
+		let depth = names.length - 1
+		while (depth >= 0) {
+			position[depth]! += 1
+			if (position[depth]! < values[depth]!.length) break
+			position[depth] = 0
+			depth -= 1
 		}
-		let chosen = hit
-		if (table.hitPolicy === 'first') chosen = [hit[0]!]
-		else if (table.hitPolicy === 'deny-overrides') {
-			const denying = hit.filter(item => isDeny(item.rule.then))
-			if (denying.length > 0) chosen = denying
-		}
-		if (chosen.length > 1) {
-			const ids = chosen.map(item => item.rule.id)
-			if (!sameOutputs(chosen)) group(contradictions, ids, combination())
-			else if (table.hitPolicy === 'unique') group(overlaps, ids, combination())
-		}
-		for (const item of chosen) effective.set(item.rule.id, effective.get(item.rule.id)! + 1)
-		for (const result of guards) {
-			const guard = table.guards![result.index]!
-			const produced = chosen.map(item => guard.values.includes(item.rule.then[guard.output]!))
-			if (produced.every(Boolean)) result.occurs += 1
-			else if (produced.some(Boolean)) result.undetermined += 1
-			else result.absent += 1
-		}
+		more = depth >= 0
 	}
-	// 依條件的順序逐一列舉組合（里程表）；沒有條件時只有一個空的組合。
-	const walk = (depth: number) => {
-		if (depth === names.length) return visit()
-		for (const value of values[depth]!) {
-			current[depth] = value
-			walk(depth + 1)
-		}
-	}
-	walk(0)
 
 	return {
 		hitPolicy: table.hitPolicy,
@@ -166,10 +190,63 @@ export function analyzeDecisionTable(table: DecisionTable, domains: ReadonlyMap<
 		gaps,
 		overlaps: [...overlaps.values()],
 		contradictions: [...contradictions.values()],
-		unreachable: table.rules.filter(rule => hits.get(rule.id) === 0).map(rule => rule.id),
-		ineffective: table.rules.filter(rule => hits.get(rule.id)! > 0 && effective.get(rule.id) === 0).map(rule => rule.id),
+		unreachable: rules.filter((_, index) => hits[index] === 0).map(rule => rule.id),
+		ineffective: rules.filter((_, index) => hits[index]! > 0 && effective[index] === 0).map(rule => rule.id),
 		guards,
 	}
+}
+
+/** 每個條件的每個值一個遮罩：第 r 位是 1 代表第 r 筆（規則或不可能的組合）在這個值上成立（沒寫這個條件就是任何值）。 */
+function conditionMasks(names: readonly string[], values: readonly (readonly string[])[], entries: readonly (DecisionTableWhen | undefined)[]): Uint32Array[][] {
+	const words = Math.ceil(entries.length / 32)
+	return names.map((name, condition) => {
+		const sets = entries.map((when) => {
+			const entry = when?.[name]
+			return entry === undefined ? undefined : new Set(typeof entry === 'string' ? [entry] : entry)
+		})
+		return values[condition]!.map(value => bitmask(words, sets.map(set => set === undefined || set.has(value))))
+	})
+}
+
+function bitmask(words: number, flags: readonly boolean[]): Uint32Array {
+	const mask = new Uint32Array(words)
+	for (const [index, flag] of flags.entries()) {
+		if (flag) mask[index >>> 5] = (mask[index >>> 5]! | (1 << (index & 31))) >>> 0
+	}
+	return mask
+}
+
+/** 把目前組合各條件的遮罩 AND 起來；沒有條件時是全部 `count` 筆。 */
+function intersect(into: Uint32Array, masks: readonly Uint32Array[][], position: readonly number[], count: number): void {
+	for (let word = 0; word < into.length; word++) {
+		const remaining = count - word * 32
+		into[word] = remaining >= 32 ? 0xFFFFFFFF : ((1 << remaining) - 1) >>> 0
+	}
+	for (const [condition, byValue] of masks.entries()) {
+		const mask = byValue[position[condition]!]!
+		for (let word = 0; word < into.length; word++) into[word] = (into[word]! & mask[word]!) >>> 0
+	}
+}
+
+/** 遮罩裡為 1 的位置，由小到大（也就是規則的順序）。 */
+function setBits(words: Uint32Array): number[] {
+	const result: number[] = []
+	for (let word = 0; word < words.length; word++) {
+		let bits = words[word]!
+		while (bits !== 0) {
+			const lowest = bits & -bits
+			result.push(word * 32 + 31 - Math.clz32(lowest))
+			bits = (bits ^ lowest) >>> 0
+		}
+	}
+	return result
+}
+
+function popcount(value: number): number {
+	let bits = value >>> 0
+	bits -= (bits >>> 1) & 0x55555555
+	bits = (bits & 0x33333333) + ((bits >>> 2) & 0x33333333)
+	return Math.imul((bits + (bits >>> 4)) & 0x0F0F0F0F, 0x01010101) >>> 24
 }
 
 export type DecisionTableCheck = Readonly<{
@@ -226,9 +303,8 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 	for (const [index, rule] of table.rules.entries()) states(rule.when, jsonPointer(jsonPointer(jsonPointer(at, 'rules'), index), 'when'))
 	if (!resolved) return { findings }
 
-	const total = table.conditions.reduce((product, condition) => product * domains.get(condition.name)!.length, 1)
-	if (total > DECISION_TABLE_MAX_COMBINATIONS) {
-		add('advisory', 'decision_table.check_incomplete', jsonPointer(at, 'conditions'), `With the Lifecycle's current states the conditions make ${total} combinations, more than the ${DECISION_TABLE_MAX_COMBINATIONS} the checker examines; the table was not checked (11 §7.2, §8).`)
+	if (exceedsCombinationCap(table.conditions.map(condition => domains.get(condition.name)!.length))) {
+		add('advisory', 'decision_table.check_incomplete', jsonPointer(at, 'conditions'), `With the Lifecycle's current states the conditions make more than the ${DECISION_TABLE_MAX_COMBINATIONS} combinations the checker examines; the table was not checked (11 §7.2, §8).`)
 		return { findings }
 	}
 	const analysis = analyzeDecisionTable(table, domains)
@@ -239,7 +315,8 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 /** 把分析結果轉成 D241 的建議性診斷；同一種類超過 {@link DECISION_TABLE_FINDING_LIST_LIMIT} 筆時，其餘合成一筆。 */
 export function analysisFindings(table: DecisionTable, analysis: DecisionTableAnalysis, at = ''): readonly DecisionTableFinding[] {
 	const findings: DecisionTableFinding[] = []
-	const rulePath = (id: string) => jsonPointer(jsonPointer(at, 'rules'), table.rules.findIndex(rule => rule.id === id))
+	const ruleIndex = new Map(table.rules.map((rule, index) => [rule.id, index]))
+	const rulePath = (id: string) => jsonPointer(jsonPointer(at, 'rules'), ruleIndex.get(id)!)
 	const limited = <Item>(code: string, items: readonly Item[], make: (item: Item) => Readonly<{ path: string; message: string }>) => {
 		for (const item of items.slice(0, DECISION_TABLE_FINDING_LIST_LIMIT)) findings.push({ level: 'advisory', code, ...make(item) })
 		if (items.length > DECISION_TABLE_FINDING_LIST_LIMIT)
@@ -248,8 +325,8 @@ export function analysisFindings(table: DecisionTable, analysis: DecisionTableAn
 	limited('decision_table.gap', analysis.gaps, combination => ({ path: jsonPointer(at, 'rules'), message: `No rule answers ${describe(combination)} (11 §8).` }))
 	limited('decision_table.overlap', analysis.overlaps, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${group.rules.join(', ')} all answer ${count(group.combinations)} with the same outputs; a unique table answers each combination with one rule.` }))
 	limited('decision_table.contradiction', analysis.contradictions, group => ({ path: rulePath(group.rules[0]!), message: `The rules ${group.rules.join(', ')} give different outputs for ${count(group.combinations)} under the ${analysis.hitPolicy} hit policy.` }))
-	for (const id of analysis.unreachable) findings.push({ level: 'advisory', code: 'decision_table.unreachable_rule', path: rulePath(id), message: `The rule ${id} matches no possible combination (11 §8).` })
-	for (const id of analysis.ineffective) findings.push({ level: 'advisory', code: 'decision_table.ineffective_rule', path: rulePath(id), message: `The rule ${id} matches combinations but never decides the result under the ${analysis.hitPolicy} hit policy (11 §8).` })
+	limited('decision_table.unreachable_rule', analysis.unreachable, id => ({ path: rulePath(id), message: `The rule ${id} matches no possible combination (11 §8).` }))
+	limited('decision_table.ineffective_rule', analysis.ineffective, id => ({ path: rulePath(id), message: `The rule ${id} matches combinations but never decides the result under the ${analysis.hitPolicy} hit policy (11 §8).` }))
 	for (const guard of analysis.guards) {
 		const path = jsonPointer(jsonPointer(at, 'guards'), guard.index)
 		if (guard.occurs === 0) findings.push({ level: 'advisory', code: 'decision_table.guard_never_occurs', path, message: `No combination produces the conditional event ${guard.event}; the table must have combinations where it happens and where it does not (11 §8, D235).` })

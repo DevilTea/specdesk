@@ -23,6 +23,8 @@ export const GLOSSARY_NOUNS = [
 	// Owner ruling, 2026-10-15 (Discussion #139, https://github.com/DevilTea/uiux/discussions/139#discussioncomment-18942505):
 	// a kit Component stays English too, since 「元件」 is reserved for Widget.
 	'Component',
+	// specdesk 的 RFC 照用英文的資源名稱（11 §7、D243）：「生命週期」保留給語意節點本身的狀態，所以 Lifecycle 不翻譯。
+	'Lifecycle',
 ]
 
 /** Other English words a zh-TW string may carry, each a name or a literal rather than prose. */
@@ -45,6 +47,8 @@ export const ALLOWED_WORDS = [
 	'push', 'commit', 'clone', 'README',
 	// 同一份 RFC 照用英文的領域名詞：Partition（20 §5、D51），P0-15 的 Workspace 設定訊息。
 	'Partition',
+	// 同一份 RFC 照用英文的 Lifecycle 用語：合成模型裡的 member（11 §7.2、§8），P1-20 的決策表訊息。
+	'member',
 	// The canonical Handoff readiness claim, a literal value (PRODUCT.md terminology).
 	'implementation-ready',
 	// Units.

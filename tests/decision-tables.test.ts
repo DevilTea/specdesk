@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { JsonObject } from '../src/domain/validation'
 import type { FileNativePersistence } from '../src/persistence'
-import { DECISION_TABLE_MAX_COMBINATIONS, validateDecisionTable, type DecisionTable } from '../src/platform/semantic/decision-table'
+import { DECISION_TABLE_MAX_COMBINATIONS, validateDecisionTable, type DecisionTable, type DecisionTableWhen } from '../src/platform/semantic/decision-table'
 import {
 	analyzeDecisionTable,
 	checkDecisionTable,
@@ -444,5 +444,173 @@ describe('decision tables on stored Rules and Clauses (P1-01 write and read path
 		stored.rules[0]!.decisionTable.hitPolicy = 'collect'
 		await writeFile(path, `${JSON.stringify(stored)}\n`)
 		expect((await readDecisionTableReports(engine, 'feature', other.id))![0]!.findings.map(item => [item.level, item.code, item.path])).toEqual([['invalid', 'semantic.invalid_value', '/decisionTable/hitPolicy']])
+	})
+})
+
+describe('decision table size limits and checker budget (11 §8)', () => {
+	const range = (count: number, make: (index: number) => string) => Array.from({ length: count }, (_, index) => make(index))
+
+	/** 每個上限全滿的表：64 個條件（13 個二值、51 個單值，8,192 個組合）、64 個輸出、1,000 條規則、1,000 個不可能的組合、64 個 guard。 */
+	function maxTable(hitPolicy: DecisionTable['hitPolicy']): DecisionTable {
+		const binary = range(13, index => `b${index}`)
+		const single = range(51, index => `s${index}`)
+		const outputs = range(64, index => `o${index}`)
+		return {
+			conditions: [...binary.map(name => ({ name, domain: ['0', '1'] })), ...single.map(name => ({ name, domain: ['only'] }))],
+			outputs: outputs.map(name => ({ name, domain: ['x', 'y'] })),
+			hitPolicy,
+			...(hitPolicy === 'deny-overrides' ? { deny: { output: 'o0', values: ['y'] } } : {}),
+			// 每個不可能的組合把 13 個二值條件寫死成一個不同的組合。
+			infeasible: range(1_000, String).map((_, index) => ({ when: Object.fromEntries(binary.map((name, bit) => [name, String((index >> bit) & 1)])), why: '測試' })),
+			// 每條規則寫滿 64 個條件，只限制一個二值條件，所以每個組合命中大約一半的規則。
+			rules: range(1_000, index => `r${index}`).map((id, index) => ({
+				id,
+				when: { ...Object.fromEntries(single.map(name => [name, 'only'])), [binary[index % 13]!]: String(index % 2) },
+				then: Object.fromEntries(outputs.map((name, output) => [name, (index + output) % 2 === 0 ? 'x' : 'y'])),
+			})),
+			guards: outputs.map(output => ({ event: `event${output}`, output, values: ['x'] })),
+		}
+	}
+
+	it('refuses more conditions, outputs, rules, infeasible entries or guards than the limits, and accepts exactly the limits', () => {
+		for (const hitPolicy of ['unique', 'first', 'deny-overrides'] as const) expect(validateDecisionTable(maxTable(hitPolicy), '')).toEqual([])
+		const table = maxTable('first')
+		const over = (patch: Partial<DecisionTable>) => codes(validateDecisionTable({ ...table, ...patch }, ''))
+		expect(over({ conditions: [...table.conditions, { name: 'extra', domain: ['only'] }] })).toEqual([['semantic.decision_table_too_large', '/conditions']])
+		expect(over({ outputs: [...table.outputs, { name: 'extra', domain: ['x'] }], rules: table.rules.map(rule => ({ ...rule, then: { ...rule.then, extra: 'x' } })) })).toEqual([['semantic.decision_table_too_large', '/outputs']])
+		expect(over({ rules: [...table.rules, { id: 'extra', then: table.rules[0]!.then }] })).toEqual([['semantic.decision_table_too_large', '/rules']])
+		expect(over({ infeasible: [...table.infeasible!, table.infeasible![0]!] })).toEqual([['semantic.decision_table_too_large', '/infeasible']])
+		expect(over({ guards: [...table.guards!, table.guards![0]!] })).toEqual([['semantic.decision_table_too_large', '/guards']])
+	})
+
+	it('refuses thousands of single-value conditions, and still enumerates them iteratively (no stack overflow) if a file has them', () => {
+		const conditions = range(5_000, index => `c${index}`).map(name => ({ name, domain: ['only'] }))
+		const table: DecisionTable = { conditions, outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'first', rules: [{ id: 'r', when: { c4999: 'only' }, then: { o: 'x' } }] }
+		expect(codes(validateDecisionTable(table, ''))).toEqual([['semantic.decision_table_too_large', '/conditions']])
+		const analysis = analyzeDecisionTable(table, new Map(conditions.map(condition => [condition.name, condition.domain])))
+		expect([analysis.combinations, analysis.gaps, analysis.unreachable]).toEqual([{ total: 1, infeasible: 0, feasible: 1 }, [], []])
+	})
+
+	it('says "more than" the combination limit instead of printing the product', async () => {
+		const huge = range(64, index => `c${index}`).map(name => ({ name, domain: range(10_000, value => `v${value}`) }))
+		const refused = validateDecisionTable({ conditions: huge, outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'first', rules: [] }, '')
+		expect(refused.map(item => [item.code, item.message])).toEqual([['semantic.decision_table_too_large', expect.stringContaining('more than 10000 combinations')]])
+		expect(refused[0]!.message).not.toMatch(/Infinity|e\+/)
+		const lifecycle: DecisionTable = { conditions: [{ name: 'a', domain: ['x', 'y'] }, { name: 'phase', lifecycleId: LIFECYCLE }], outputs: [{ name: 'o', domain: ['x'] }], hitPolicy: 'first', rules: [] }
+		const check = await checkDecisionTable(lifecycle, () => ({ status: 'found', deleted: false, states: range(6_000, value => `s${value}`) }))
+		expect(check.findings.map(item => [item.code, item.message])).toEqual([['decision_table.check_incomplete', expect.stringContaining('more than the 10000 combinations')]])
+	})
+
+	it('analyses a table at every limit within the budget under each hit policy', async () => {
+		for (const hitPolicy of ['unique', 'first', 'deny-overrides'] as const) {
+			const table = maxTable(hitPolicy)
+			const started = performance.now()
+			const check = await checkDecisionTable(table)
+			const elapsed = performance.now() - started
+			expect(check.analysis!.combinations).toEqual({ total: 8_192, infeasible: 1_000, feasible: 7_192 })
+			expect(check.analysis!.guards).toHaveLength(64)
+			// 寬鬆的上限：本機約一秒內完成，CI 和平行測試留足空間。
+			expect(elapsed).toBeLessThan(20_000)
+		}
+	}, 120_000)
+
+	it('caps the listed unreachable and ineffective rules like the other kinds', async () => {
+		const rules = [{ id: 'all', then: { allowed: 'yes' } }, ...range(150, index => `never${index}`).map(id => ({ id, when: { role: 'guest', state: 'closed' }, then: { allowed: 'no' } }))]
+		const unreachable = (await checkDecisionTable(small(rules, { hitPolicy: 'first', infeasible: [{ when: { role: 'guest', state: 'closed' }, why: '不可能' }] }))).findings
+		expect(unreachable.filter(item => item.code === 'decision_table.unreachable_rule')).toHaveLength(100)
+		expect(unreachable.at(-1)).toMatchObject({ code: 'decision_table.more_findings', message: expect.stringContaining('50 more decision_table.unreachable_rule') })
+		const ineffective = (await checkDecisionTable(small(rules, { hitPolicy: 'first' }))).findings
+		expect(ineffective.filter(item => item.code === 'decision_table.ineffective_rule')).toHaveLength(100)
+		expect(ineffective.at(-1)).toMatchObject({ code: 'decision_table.more_findings', message: expect.stringContaining('50 more decision_table.ineffective_rule') })
+	})
+})
+
+describe('decision table checker agrees with a direct reference implementation', () => {
+	/** 逐條規則、逐個組合直接判斷的參考實作（照模組註解的定義），用來對照位元遮罩的做法。 */
+	function reference(table: DecisionTable) {
+		const conditions = table.conditions as readonly { name: string; domain: readonly string[] }[]
+		const matches = (when: DecisionTableWhen | undefined, combination: Record<string, string>) => Object.entries(when ?? {}).every(([name, entry]) => typeof entry === 'string' ? entry === combination[name] : entry.includes(combination[name]!))
+		const combinations = conditions.reduce<Record<string, string>[]>((list, condition) => list.flatMap(prefix => condition.domain.map(value => ({ ...prefix, [condition.name]: value }))), [{}])
+		const outputs = table.outputs.map(output => output.name)
+		const same = (a: DecisionTable['rules'][number], b: DecisionTable['rules'][number]) => outputs.every(name => a.then[name] === b.then[name])
+		const hits = new Map(table.rules.map(rule => [rule.id, 0]))
+		const effective = new Map(table.rules.map(rule => [rule.id, 0]))
+		const guards = (table.guards ?? []).map(() => ({ occurs: 0, absent: 0, undetermined: 0 }))
+		const gaps: Record<string, string>[] = []
+		let overlaps = 0
+		let contradictions = 0
+		let infeasible = 0
+		for (const combination of combinations) {
+			if ((table.infeasible ?? []).some(item => matches(item.when, combination))) {
+				infeasible += 1
+				continue
+			}
+			const hit = table.rules.filter(rule => matches(rule.when, combination))
+			for (const rule of hit) hits.set(rule.id, hits.get(rule.id)! + 1)
+			if (hit.length === 0) {
+				gaps.push(combination)
+				continue
+			}
+			let chosen = hit
+			if (table.hitPolicy === 'first') chosen = [hit[0]!]
+			if (table.hitPolicy === 'deny-overrides') {
+				const denying = hit.filter(rule => table.deny!.values.includes(rule.then[table.deny!.output]!))
+				if (denying.length > 0) chosen = denying
+			}
+			if (chosen.length > 1 && chosen.some(rule => !same(rule, chosen[0]!))) contradictions += 1
+			else if (chosen.length > 1 && table.hitPolicy === 'unique') overlaps += 1
+			for (const rule of chosen) effective.set(rule.id, effective.get(rule.id)! + 1)
+			for (const [index, guard] of (table.guards ?? []).entries()) {
+				const produced = chosen.filter(rule => guard.values.includes(rule.then[guard.output]!)).length
+				if (produced === chosen.length) guards[index]!.occurs += 1
+				else if (produced === 0) guards[index]!.absent += 1
+				else guards[index]!.undetermined += 1
+			}
+		}
+		return {
+			infeasible,
+			gaps,
+			overlaps,
+			contradictions,
+			unreachable: table.rules.filter(rule => hits.get(rule.id) === 0).map(rule => rule.id),
+			ineffective: table.rules.filter(rule => hits.get(rule.id)! > 0 && effective.get(rule.id) === 0).map(rule => rule.id),
+			guards,
+		}
+	}
+
+	it('matches on random tables under all three hit policies', () => {
+		let seed = 20_261_203
+		const random = (limit: number) => {
+			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0
+			return (seed >>> 8) % limit
+		}
+		const pick = <T>(items: readonly T[]) => items[random(items.length)]!
+		for (let round = 0; round < 400; round++) {
+			const conditions = Array.from({ length: random(4) }, (_, index) => ({ name: `c${index}`, domain: Array.from({ length: 1 + random(3) }, (_, value) => `v${value}`) }))
+			const outputs = Array.from({ length: 1 + random(2) }, (_, index) => ({ name: `o${index}`, domain: ['x', 'y', 'z'] }))
+			const when = () => Object.fromEntries(conditions.filter(() => random(2) === 0).map(condition => [condition.name, random(3) === 0 ? [...new Set([condition.domain[0]!, ...condition.domain.filter(() => random(2) === 0)])] : pick(condition.domain)]))
+			const hitPolicy = pick(['unique', 'first', 'deny-overrides'] as const)
+			const table: DecisionTable = {
+				conditions,
+				outputs,
+				hitPolicy,
+				...(hitPolicy === 'deny-overrides' ? { deny: { output: 'o0', values: ['z'] } } : {}),
+				infeasible: Array.from({ length: random(2) }, () => ({ when: when(), why: '測試' })),
+				// 規則數有時跨過 32，涵蓋遮罩的第二個字。
+				rules: Array.from({ length: random(3) === 0 ? 33 + random(8) : random(6) }, (_, index) => ({ id: `r${index}`, when: when(), then: Object.fromEntries(outputs.map(output => [output.name, pick(output.domain)])) })),
+				guards: Array.from({ length: random(3) }, () => ({ event: 'e', output: pick(outputs).name, values: ['x', 'z'].slice(0, 1 + random(2)) })),
+			}
+			expect(validateDecisionTable(table, '')).toEqual([])
+			const actual = analyzeDecisionTable(table, new Map(conditions.map(condition => [condition.name, condition.domain])))
+			expect({
+				infeasible: actual.combinations.infeasible,
+				gaps: actual.gaps,
+				overlaps: actual.overlaps.reduce((sum, group) => sum + group.combinations.length, 0),
+				contradictions: actual.contradictions.reduce((sum, group) => sum + group.combinations.length, 0),
+				unreachable: actual.unreachable,
+				ineffective: actual.ineffective,
+				guards: actual.guards.map(({ occurs, absent, undetermined }) => ({ occurs, absent, undetermined })),
+			}).toEqual(reference(table))
+		}
 	})
 })

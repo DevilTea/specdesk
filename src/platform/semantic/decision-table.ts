@@ -18,7 +18,7 @@ import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
  * - 值一律是不空的字串（Lifecycle 的狀態名稱也是字串）；domain 裡不能重複。名稱在 `conditions`、`outputs` 各自不重複。
  * - **寫入時拒絕**（11 §2、§8，D250：表格本身看得出來的不一致）：`when` 用了不在 domain 裡的值、引用不存在的條件或輸出、
  *   domain 是空的、規則 ID 重複、deny-overrides 沒有指定 deny 值、`guards[]` 引用不存在的輸出或不在輸出 domain 裡的值、
- *   條件 domain 的笛卡兒積超過 {@link DECISION_TABLE_MAX_COMBINATIONS}。`infeasible[].when` 和 `rules[].when` 同樣檢查；`then`
+ *   條件 domain 的笛卡兒積或條件、輸出、規則、不可能的組合、guard 的數量超過上限（{@link DECISION_TABLE_MAX_COMBINATIONS}）。`infeasible[].when` 和 `rules[].when` 同樣檢查；`then`
  *   的值不在輸出 domain 裡、少了某個輸出，也是表格本身的不一致（11 §2 的原則：資源本身看得出來的錯誤）。
  * - **引用 Lifecycle 的條件**：domain 是那個 member 目前的全部狀態，屬於另一個資源，寫入時不檢查 `when` 的值，也不算進笛卡兒積；
  *   Lifecycle、member、狀態不存在照 D110 只產生診斷（11 §2 的例外，21 §2 的兩層解析），由檢查器（`decision-table-check.ts`）處理。
@@ -30,10 +30,31 @@ export const DECISION_TABLE_HIT_POLICIES = Object.freeze(['unique', 'first', 'de
 export type DecisionTableHitPolicy = typeof DECISION_TABLE_HIT_POLICIES[number]
 
 /**
- * 條件 domain 的笛卡兒積上限（11 §8「上限在實作時決定」）。試作的兩張表分別是 22、204 個組合；檢查器的成本是
- * 組合數 ×（規則數 + 不可能的組合數）× 條件數，一萬個組合在幾百條規則下仍是毫秒到百毫秒等級。
+ * 寫入時的大小上限（11 §8「上限在實作時決定」），超過時拒絕（`semantic.decision_table_too_large`）。試作的兩張表最大是
+ * 204 個組合、4 個條件、85 條規則，這些上限留了很大的空間；它們一起決定檢查器的成本上限（`decision-table-check.ts` 的
+ * `analyzeDecisionTable`）：組合數 × 條件數 ×（規則數 + 不可能的組合數）/ 32 次位元運算，加上每個組合列出命中的規則
+ * 和每個 guard 的位元計數，全滿時大約 10⁸ 次簡單運算（測試裡最大的表約一秒）。
+ *
+ * - 組合數：條件 domain 的笛卡兒積，只算表格自己寫的 domain（引用 Lifecycle 的條件在讀取時才算，見檢查器）。
+ * - 條件、輸出、guard 各最多 64 個；規則、不可能的組合各最多 1,000 筆。
  */
 export const DECISION_TABLE_MAX_COMBINATIONS = 10_000
+export const DECISION_TABLE_MAX_CONDITIONS = 64
+export const DECISION_TABLE_MAX_OUTPUTS = 64
+export const DECISION_TABLE_MAX_RULES = 1_000
+export const DECISION_TABLE_MAX_INFEASIBLE = 1_000
+export const DECISION_TABLE_MAX_GUARDS = 64
+
+/** 這些 domain 大小的笛卡兒積是否超過 {@link DECISION_TABLE_MAX_COMBINATIONS}；一超過就停，不會算出 Infinity。 */
+export function exceedsCombinationCap(sizes: readonly number[]): boolean {
+	if (sizes.includes(0)) return false
+	let product = 1
+	for (const size of sizes) {
+		product *= size
+		if (product > DECISION_TABLE_MAX_COMBINATIONS) return true
+	}
+	return false
+}
 
 export type DecisionTableValueCondition = Readonly<{ name: string; domain: readonly string[] }>
 export type DecisionTableLifecycleCondition = Readonly<{ name: string; lifecycleId: string; member?: string }>
@@ -85,8 +106,8 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 	// 條件：名稱不重複；一般條件的 domain 不空、值不重複；引用 Lifecycle 的條件不寫 domain（11 §8）。
 	// 名稱 → domain；`null` 是這裡查不了值的條件（引用 Lifecycle，或 domain 本身已經回報錯誤）。
 	const conditions = new Map<string, ReadonlySet<string> | null>()
-	let localCombinations = 1
-	for (const [index, item] of list(value, 'conditions', at, add).entries()) {
+	const localSizes: number[] = []
+	for (const [index, item] of list(value, 'conditions', at, add, DECISION_TABLE_MAX_CONDITIONS).entries()) {
 		const path = jsonPointer(jsonPointer(at, 'conditions'), index)
 		if (!isRecord(item)) {
 			add('semantic.invalid_value', path, 'A condition is an object.')
@@ -104,12 +125,12 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 			fields(item, path, ['name', 'domain'], add)
 			const domain = domainOf(item, path, add)
 			if (name !== undefined) conditions.set(name, domain ?? null)
-			if (domain) localCombinations *= domain.size
+			if (domain) localSizes.push(domain.size)
 		}
 	}
 
 	const outputs = new Map<string, ReadonlySet<string> | null>()
-	for (const [index, item] of list(value, 'outputs', at, add).entries()) {
+	for (const [index, item] of list(value, 'outputs', at, add, DECISION_TABLE_MAX_OUTPUTS).entries()) {
 		const path = jsonPointer(jsonPointer(at, 'outputs'), index)
 		if (!isRecord(item)) {
 			add('semantic.invalid_value', path, 'An output is an object.')
@@ -122,8 +143,8 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 	}
 	if (Array.isArray(value.outputs) && value.outputs.length === 0) add('semantic.required', jsonPointer(at, 'outputs'), 'A decision table has at least one output.')
 
-	if (localCombinations > DECISION_TABLE_MAX_COMBINATIONS)
-		add('semantic.decision_table_too_large', jsonPointer(at, 'conditions'), `The conditions' domains make ${localCombinations} combinations; a decision table has at most ${DECISION_TABLE_MAX_COMBINATIONS} (11 §8). Split the table or merge values.`)
+	if (exceedsCombinationCap(localSizes))
+		add('semantic.decision_table_too_large', jsonPointer(at, 'conditions'), `The conditions' domains make more than ${DECISION_TABLE_MAX_COMBINATIONS} combinations, the most a decision table may have (11 §8). Split the table or merge values.`)
 
 	// hit policy 和 deny（11 §8：deny-overrides 另外指定哪個輸出的哪些值算 deny）。
 	const hitPolicy = value.hitPolicy
@@ -140,7 +161,7 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 
 	// 不可能的組合和規則：`when` 只能引用存在的條件，一般條件的值要在 domain 裡。
 	if (Object.hasOwn(value, 'infeasible')) {
-		for (const [index, item] of list(value, 'infeasible', at, add).entries()) {
+		for (const [index, item] of list(value, 'infeasible', at, add, DECISION_TABLE_MAX_INFEASIBLE).entries()) {
 			const path = jsonPointer(jsonPointer(at, 'infeasible'), index)
 			if (!isRecord(item)) {
 				add('semantic.invalid_value', path, 'An infeasible entry is an object with when and why.')
@@ -153,7 +174,7 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 		}
 	}
 	const ruleIds = new Set<string>()
-	for (const [index, item] of list(value, 'rules', at, add).entries()) {
+	for (const [index, item] of list(value, 'rules', at, add, DECISION_TABLE_MAX_RULES).entries()) {
 		const path = jsonPointer(jsonPointer(at, 'rules'), index)
 		if (!isRecord(item)) {
 			add('semantic.invalid_value', path, 'A rule is an object with id, when and then.')
@@ -168,7 +189,7 @@ export function validateDecisionTable(value: unknown, at: string): readonly Diag
 	}
 
 	if (Object.hasOwn(value, 'guards')) {
-		for (const [index, item] of list(value, 'guards', at, add).entries()) {
+		for (const [index, item] of list(value, 'guards', at, add, DECISION_TABLE_MAX_GUARDS).entries()) {
 			const path = jsonPointer(jsonPointer(at, 'guards'), index)
 			outputValues(item, path, ['event', 'output', 'values'], outputs, 'semantic.decision_table_guard_unknown_output', 'semantic.decision_table_guard_value_outside_domain', add)
 			if (isRecord(item) && !nonEmptyString(item.event)) add('semantic.required', jsonPointer(path, 'event'), 'event is the conditional event this guard produces (11 §8).')
@@ -191,8 +212,8 @@ function fields(value: Record<string, unknown>, path: string, allowed: readonly 
 	}
 }
 
-/** 必填的陣列欄位；不是陣列時回報並當成空的。 */
-function list(value: Record<string, unknown>, field: string, at: string, add: Add): readonly unknown[] {
+/** 必填的陣列欄位；不是陣列時回報並當成空的；超過 `max` 筆時拒絕（大小上限，見 {@link DECISION_TABLE_MAX_COMBINATIONS}）。 */
+function list(value: Record<string, unknown>, field: string, at: string, add: Add, max: number): readonly unknown[] {
 	const item = value[field]
 	if (item === undefined) {
 		add('semantic.required', jsonPointer(at, field), `${field} is required.`)
@@ -202,6 +223,7 @@ function list(value: Record<string, unknown>, field: string, at: string, add: Ad
 		add('semantic.invalid_value', jsonPointer(at, field), `${field} is a list.`)
 		return []
 	}
+	if (item.length > max) add('semantic.decision_table_too_large', jsonPointer(at, field), `${field} has ${item.length} entries; a decision table has at most ${max} (11 §8). Split the table.`)
 	return item
 }
 
