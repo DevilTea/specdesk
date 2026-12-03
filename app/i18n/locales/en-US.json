@@ -500,6 +500,7 @@
       "expected_revision_required": "The batch changes a node without the revision it was read at.",
       "conflict_revision_required": "The node conflicts with the target branch; write on top of the target version.",
       "batch_too_large": "The batch names too many relation targets; split it into several batches.",
+      "batch_too_many_lifecycles": "A batch changes at most 20 Lifecycles; split it into several batches.",
       "too_many_revisions": "expectedRevisions names more resources than the batch can change.",
       "alias_used_before_create": "An operation acts on a temporary alias before the operation that creates it.",
       "ambiguous_node": "This embedded node ID is in several nodes; say which one to act on.",
@@ -549,6 +550,7 @@
       "unknown_member": "The envelope names a member the model does not have.",
       "define_warning": "The model check found something to look at, such as a state with no way out.",
       "assertion_failed": "An assertion in the Lifecycle model does not hold.",
+      "model_unverified": "The Lifecycle model is too deep or too large to check, so it cannot be saved. Make it smaller.",
       "check_incomplete": "The Lifecycle is too large to check within the limit, so the check did not finish."
     }
   },

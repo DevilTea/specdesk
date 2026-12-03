@@ -53,7 +53,8 @@ import {
  * - **重複的內嵌節點 ID**（D255：兩個檔案有同一個 ID，例如兩個變更集各自搬了同一條 Rule）：直接操作這個 ID 時要用 `owner` 指定
  *   是哪一份，沒有指定時拒絕（`semantic.ambiguous_node`）。`delete` 一份、而別的檔案還有沒刪除的一份時，直接從這個檔案拿掉，
  *   不留刪除標記；最後一份照 D252 軟刪除。兩個檔案在重複的狀態下都照樣寫得進去（只拒絕這次新加的重複，`collections.ts`）。
- * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標，
+ * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標、
+ *   {@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份 Lifecycle，
  *   `expectedRevisions` 最多是操作數的兩倍再加 100；單一關係最多 1000 個目標，一個 Feature、Contract 最多 1000 個內嵌節點
  *   （`schema.ts`）。
  *
@@ -91,6 +92,15 @@ export const MAX_SEMANTIC_BATCH_OPERATIONS = 200
  * `MAX_RELATION_TARGETS`（`schema.ts`，每一條寫入路徑都檢查）。都是實作的上限，不是規格（P1-03 review）。
  */
 export const MAX_SEMANTIC_BATCH_TARGETS = 10_000
+
+/**
+ * 一批最多改到幾份 Lifecycle（建立、改寫、軟刪除、復原都算，同一份算一次）。每一份建立或改寫的 Lifecycle 都要在儲存引擎的獨占
+ * 鎖裡跑帶預算的 `define()`（`lifecycle-check.ts`，滿載約 0.1 秒），回應前再跑 `verifyAssertions`；沒有上限時一批 200 個操作
+ * 可能佔住鎖幾十秒。超過時整批拒絕（`semantic.batch_too_many_lifecycles`）。實作的上限，不是規格。開發機上實測一批 20 份：每份都
+ * 在探索時用完 `define()` 預算約 2.7 秒，每份都完整檢查（含 assertion）約 2.5 秒，試作的最終模型約 0.7 秒；寫入時的 `define()`
+ * 結果在同一批的回應沿用（`lifecycle-check.ts`），不會跑兩次。
+ */
+export const MAX_SEMANTIC_BATCH_LIFECYCLES = 20
 
 type Data = Readonly<Record<string, unknown>>
 
@@ -186,6 +196,7 @@ export async function applySemanticBatch(engine: FileNativePersistence, input: S
 	const batch = new Batch(engine, generateId, resolved.carried, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])))
 	const results: SemanticOperationResult[] = []
 	for (const [index, operation] of resolved.operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
+	batch.checkLifecycleCount()
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
 	const resources = await batch.write(writes)
 	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources, diagnostics: batch.lifecycleDiagnostics() }
@@ -609,6 +620,13 @@ class Batch {
 	 * 這一批建立或改寫（不是軟刪除、復原）的每一份 Lifecycle 的建議性檢查結果（D241）。寫入時的內容檢查已經跑過同一份模型的
 	 * `define()`（依 digest 快取），這裡多跑的是 `verifyAssertions`。
 	 */
+	/** 這一批改到的 Lifecycle 不超過 {@link MAX_SEMANTIC_BATCH_LIFECYCLES} 份；在交給儲存引擎（跑 `define()`）之前檢查。 */
+	checkLifecycleCount(): void {
+		const touched = [...this.resources.values()].filter(working => working.kind === LIFECYCLE_RESOURCE_KIND && working.touched.length > 0)
+		if (touched.length > MAX_SEMANTIC_BATCH_LIFECYCLES)
+			throw invalid('The batch changes too many Lifecycles.', [{ code: 'semantic.batch_too_many_lifecycles', path: '/operations', message: `The batch creates or changes ${touched.length} Lifecycles; a batch changes at most ${MAX_SEMANTIC_BATCH_LIFECYCLES}, because each one is checked by merifold before it is written. Split it into several batches.` }])
+	}
+
 	lifecycleDiagnostics(): readonly SemanticBatchDiagnostic[] {
 		const result: SemanticBatchDiagnostic[] = []
 		for (const working of this.resources.values()) {

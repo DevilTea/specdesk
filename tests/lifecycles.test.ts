@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { define } from '@deviltea/merifold'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { FileNativePersistence } from '../src/persistence'
 import { categoryOfResource } from '../src/platform/change-sets/categories'
-import { applySemanticBatch, SemanticBatchError, type SemanticBatchInput } from '../src/platform/semantic/batch'
+import { applySemanticBatch, MAX_SEMANTIC_BATCH_LIFECYCLES, SemanticBatchError, type SemanticBatchInput } from '../src/platform/semantic/batch'
 import { LIFECYCLE_COLLECTION, lifecycleValidator } from '../src/platform/semantic/collections'
 import { readDecisionTableReports } from '../src/platform/semantic/decision-table-check'
 import {
@@ -34,6 +35,12 @@ import { makeStorageProject } from './support/storage-project'
 // - D243：Lifecycle 屬於 `semantic` 分類。
 // fixture 是試作（docs/research/2026-12-02-spikes/spike-lifecycle/）轉成 11 §7.2 格式的資料（結束條件 3），轉換方式寫在每個檔案的 `$comment`。
 // 變更集、權限、兩種資料庫的部分在 platform-projects-semantic.test.ts。
+
+// 數 `define()` 被呼叫幾次（行為不變，只是包一層）：確認同一批寫入不會對同一份模型跑兩次。
+vi.mock('@deviltea/merifold', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('@deviltea/merifold')>()
+	return { ...actual, define: vi.fn(actual.define) }
+})
 
 const FIXTURES = join(import.meta.dirname, 'fixtures', 'lifecycles')
 type Fixture = { $comment: string; data: Record<string, unknown> & { model: Record<string, unknown> } }
@@ -90,6 +97,39 @@ function sameNames(): Record<string, unknown> & { model: Record<string, unknown>
 		// 兩個 member 都有 `idle`：key 帶 member，不會重複。
 		states: { 'merge=idle': { narrative: '沒有 merge' }, 'merge=merge': { narrative: '正在 merge', transient: true }, 'other=idle': { narrative: '旗標' } },
 		fold: { member: 'merge', merge: { merge: 'idle' } },
+	}
+}
+
+/**
+ * 兩層巢狀的合成（D256）：最上層的 member `top`、`outer`；`outer` 是合成 mid，裡面有 `flag`（mid 自己的 `toggle`，遮住最上層的
+ * 同名宣告）和 `inner`（合成 leafComp，宣告在 mid 的 `defs`）；`inner` 的 member `gate` 指向最上層的 `gateFsm`（往外層找）。
+ */
+function nested(): Record<string, unknown> & { model: Record<string, unknown> } {
+	return {
+		subject: { title: '巢狀', summary: '兩層合成' },
+		model: {
+			kind: 'composition',
+			id: 'nested',
+			defs: {
+				toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } },
+				gateFsm: { kind: 'fsm', id: 'gate', initial: 'shut', states: { shut: { on: { knock: 'open' } }, open: { on: { knock: 'shut' } } } },
+				mid: {
+					kind: 'composition',
+					id: 'mid',
+					defs: {
+						toggle: { kind: 'fsm', id: 'midToggle', initial: 'x', states: { x: { on: { flip: 'y' } }, y: { on: { flip: 'x' } } } },
+						leafComp: { kind: 'composition', id: 'leaf', members: { gate: 'gateFsm' }, events: { knock: [{ member: 'gate', event: 'knock' }] } },
+					},
+					members: { flag: 'toggle', inner: 'leafComp' },
+					events: { pulse: [{ member: 'flag', event: 'flip' }], knock: [{ member: 'inner', event: 'knock' }] },
+				},
+			},
+			members: { top: 'toggle', outer: 'mid' },
+			events: { flip: [{ member: 'top', event: 'flip' }], pulse: [{ member: 'outer', event: 'pulse' }], knock: [{ member: 'outer', event: 'knock' }] },
+		},
+		events: { knock: { title: '敲門', initiator: 'user' } },
+		states: { 'top=on': { narrative: '開著' }, 'outer.flag=x': { narrative: '旗標是 x' }, 'outer.inner.gate=open': { narrative: '門開了' } },
+		fold: { member: 'outer.inner.gate', merge: { open: 'shut' } },
 	}
 }
 
@@ -157,6 +197,29 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 		expect(validateLifecycleData(digits)).toEqual([])
 	})
 
+	it('refuses every other identifier in model that is not camelCase: declaration ids, defs names, signals, observables and assertions (11 §7.2)', () => {
+		const data = fixture('slice-a-final')
+		const model = data.model as Record<string, unknown> & { defs: Record<string, Record<string, unknown>>; members: Record<string, string>; observables: Record<string, unknown>; assertions: Record<string, unknown> }
+		model.id = '變更集'
+		model.defs.lifecycle!.id = 'Life Cycle'
+		model.defs['合併'] = model.defs.mergeAttempt!
+		delete model.defs.mergeAttempt
+		model.members.merge = '合併'
+		model.observables['開啟中'] = model.observables.open
+		model.assertions['不能在草稿時合併'] = model.assertions.draftCannotMerge
+		model.defs.claim!.emits = { '已標記': { target: 'claimed' } }
+		expect(codes(validateLifecycleData(data))).toEqual([
+			['lifecycle.invalid_name', '/model/id'],
+			['lifecycle.invalid_name', '/model/observables/開啟中'],
+			['lifecycle.invalid_name', '/model/assertions/不能在草稿時合併'],
+			['lifecycle.invalid_name', '/model/defs/lifecycle/id'],
+			['lifecycle.invalid_name', '/model/defs/claim/emits/已標記'],
+			['lifecycle.invalid_name', '/model/defs/合併'],
+		])
+		// merifold 本身接受這些名稱，所以要由 specdesk 拒絕。
+		expect(lifecycleModelRefusals(data.model)).toEqual([])
+	})
+
 	it('refuses description fields inside model wherever merifold keeps metadata: the declaration and its states (11 §7.2)', () => {
 		const data = fixture('slice-a-final')
 		const model = data.model as { defs: Record<string, { states: Record<string, Record<string, unknown>> } & Record<string, unknown>> } & Record<string, unknown>
@@ -179,6 +242,21 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 		const configKeys = new Set([...Object.keys(schema.definitions.fsm!.properties), ...Object.keys(schema.definitions.composition!.properties)])
 		expect([...MERIFOLD_CONFIG_KEYS].sort()).toEqual([...configKeys].sort())
 		expect([...MERIFOLD_STATE_KEYS].sort()).toEqual(Object.keys(schema.definitions.state!.properties).sort())
+		// 其他位置的物件都不接受多出來的欄位（merifold 自己拒絕），所以只有 Config 和狀態要由 specdesk 檢查；merifold 之後在別的位置
+		// 開放中繼資料時，這裡會失敗。
+		const open: string[] = []
+		const walk = (value: unknown, path: string) => {
+			if (Array.isArray(value)) value.forEach((item, index) => walk(item, `${path}/${index}`))
+			if (typeof value !== 'object' || value === null || Array.isArray(value)) return
+			const node = value as Record<string, unknown>
+			const metadataAllowed = ['/definitions/fsm', '/definitions/composition', '/definitions/state'].includes(path) || path.startsWith('/definitions/state/') // state 的 if/then 是同一個物件的條件
+			if (node.properties !== undefined && node.additionalProperties !== false && !metadataAllowed) open.push(path)
+			for (const [key, child] of Object.entries(node)) walk(child, `${path}/${key}`)
+		}
+		walk(schema, '')
+		expect(open).toEqual([])
+		expect(schema.definitions.fsm).not.toHaveProperty('additionalProperties', false)
+		expect(schema.definitions.state).not.toHaveProperty('additionalProperties', false)
 		const installed = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'node_modules', '@deviltea', 'merifold', 'package.json'), 'utf8')) as { version: string }
 		expect(installed.version).toBe('0.2.0')
 		const declared = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
@@ -213,17 +291,28 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 		expect(codes(validateLifecycleData(noMember))).toEqual([['semantic.required', '/fold/member']])
 	})
 
-	it('cannot key the states of a member that is a nested composition (11 §7.2 addresses one level)', () => {
-		const data = sameNames()
-		const model = data.model as { defs: Record<string, unknown>; members: Record<string, string>; events: Record<string, unknown> }
-		model.defs.inner = { kind: 'composition', id: 'inner', defs: { leaf: { kind: 'fsm', id: 'leaf', initial: 'a', states: { a: { on: { go: 'a' } } } } }, members: { leaf: 'leaf' }, events: { go: [{ member: 'leaf', event: 'go' }] } }
-		model.members.nested = 'inner'
-		model.events.go = [{ member: 'nested', event: 'go' }]
+	it('addresses the members of nested compositions by member path, with merifold\'s lexical lookup (D256)', () => {
+		const data = nested()
 		expect(lifecycleModelRefusals(data.model)).toEqual([])
-		expect(lifecycleNames(data.model).members.get('nested')).toBeNull()
-		data.states = { 'nested=a': {} }
-		data.fold = { member: 'nested' }
-		expect(codes(validateLifecycleData(data))).toEqual([['lifecycle.unknown_member', '/states/nested=a'], ['lifecycle.unknown_member', '/fold/member']])
+		// `outer.flag` 用的是 mid 自己的 `toggle`（遮住最上層的同名宣告）；`outer.inner.gate` 的宣告在最上層，往外層找到。
+		expect(Object.fromEntries([...lifecycleNames(data.model).members].map(([path, states]) => [path, states && [...states]]))).toEqual({
+			'top': ['off', 'on'],
+			'outer': null,
+			'outer.flag': ['x', 'y'],
+			'outer.inner': null,
+			'outer.inner.gate': ['shut', 'open'],
+		})
+		expect(validateLifecycleData(data)).toEqual([])
+		data.states = { 'outer.inner=open': {}, 'outer.flag=off': {}, 'outer.ghost=x': {}, 'outer=x': {}, 'outer..flag=x': {} }
+		data.fold = { member: 'outer.inner' }
+		expect(codes(validateLifecycleData(data))).toEqual([
+			['lifecycle.unknown_member', '/states/outer.inner=open'],
+			['lifecycle.unknown_state', '/states/outer.flag=off'],
+			['lifecycle.unknown_member', '/states/outer.ghost=x'],
+			['lifecycle.unknown_member', '/states/outer=x'],
+			['lifecycle.unknown_member', '/states/outer..flag=x'],
+			['lifecycle.unknown_member', '/fold/member'],
+		])
 	})
 
 	it('checks the envelope fields: subject is required, wording is single-line text, initiator is one of three, flags are stored only as true', () => {
@@ -406,6 +495,23 @@ describe('storing Lifecycles through the storage engine and the batch write (24 
 		expect(codes(related.diagnostics)).toEqual([['semantic.relation_target_kind', '/operations/0/data/motivates/0']])
 	})
 
+	it('refuses a batch that changes more Lifecycles than the cap before checking any of them, and accepts one at the cap', async () => {
+		const engine = await openEngine()
+		const creates = (count: number) => Array.from({ length: count }, (_, index) => ({ op: 'create' as const, kind: 'lifecycle' as const, alias: `tmp:l${index}`, data: door() }))
+		const refused = await refusal(applySemanticBatch(engine, { operations: creates(MAX_SEMANTIC_BATCH_LIFECYCLES + 1) }), SemanticBatchError)
+		expect(refused).toMatchObject({ code: 'semantic.invalid_batch' })
+		expect(codes(refused.diagnostics)).toEqual([['semantic.batch_too_many_lifecycles', '/operations']])
+		expect(await engine.collection('lifecycle').ids()).toEqual([])
+		const written = await applySemanticBatch(engine, { operations: creates(MAX_SEMANTIC_BATCH_LIFECYCLES) })
+		expect(written.resources).toHaveLength(MAX_SEMANTIC_BATCH_LIFECYCLES)
+		// 軟刪除也算；同一份 Lifecycle 改兩次只算一次。
+		const ids = Object.values(written.aliases)
+		const revisions = Object.fromEntries(written.resources.map(item => [item.id, item.revision]))
+		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:x', data: door() }, { op: 'update', id: 'tmp:x', data: door() }] })
+		const deletes = await refusal(applySemanticBatch(engine, { operations: [...ids, created.aliases['tmp:x']!].map(id => ({ op: 'delete' as const, id })), expectedRevisions: { ...revisions, [created.aliases['tmp:x']!]: created.resources[0]!.revision } }), SemanticBatchError)
+		expect(codes(deletes.diagnostics)).toEqual([['semantic.batch_too_many_lifecycles', '/operations']])
+	})
+
 	it('writes a model over the check budget and reports check incomplete in the response (11 §7.2)', async () => {
 		const engine = await openEngine()
 		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:r', data: ring(12) }] })
@@ -413,13 +519,62 @@ describe('storing Lifecycles through the storage engine and the batch write (24 
 		expect(written.diagnostics.map(item => [item.code, item.path, item.resource.id])).toEqual([['lifecycle.check_incomplete', '/model', written.aliases['tmp:r']]])
 	})
 
-	it('keeps a write over the define() budget even when the validator runs with a tiny budget, but refuses a real error', async () => {
-		const validate = lifecycleValidator({ define: { maxWork: 10 } })
+	it('refuses a model whose budget runs out before it compiles, keeps one that runs out while exploring, and refuses a real error (11 §7.2)', async () => {
 		const workspace = { kinds: [], read: async () => undefined, ids: async () => [], stored: async () => undefined }
-		await validate({ id: 'x', data: fixture('slice-a-final') as never, workspace })
+		const validate = (data: unknown, limits?: Parameters<typeof lifecycleValidator>[0]) => (async () => lifecycleValidator(limits)({ id: 'x', data: data as never, workspace }))()
+		// 上限在編譯之前就用完（工作量 10 連 Config 的 snapshot 都做不完）：有效性沒有檢查過，拒絕。
+		const early = await refusal(validate(fixture('slice-a-final'), { define: { maxWork: 10 } }), SemanticValidationError)
+		expect(codes(early.diagnostics)).toEqual([['lifecycle.model_unverified', '/model']])
+		// 編譯完成、探索可達狀態時才超過上限：寫入成功（check_incomplete 在回應裡）。
+		await validate(ring(12))
 		const invalid = door()
 		invalid.model.initial = 'missing'
-		await expect((async () => lifecycleValidator()({ id: 'x', data: invalid as never, workspace }))()).rejects.toBeInstanceOf(SemanticValidationError)
+		expect(codes((await refusal(validate(invalid), SemanticValidationError)).diagnostics)).toEqual([['lifecycle.model_invalid', '/model/initial']])
+	})
+
+	it('refuses models that hit merifold\'s depth or size limits before compiling, even though they would have an error (11 §7.2)', () => {
+		// 一個轉換的目標不存在，加上 140 層的 not：深度上限在編譯之前用完，error 根本沒有被找到。
+		let predicate: Record<string, unknown> = { kind: 'state', is: 'closed' }
+		for (let index = 0; index < 140; index++) predicate = { kind: 'not', of: predicate }
+		const deepAssertion = door()
+		;(deepAssertion.model.states as Record<string, { on: Record<string, string> }>).opened!.on.close = 'nowhere'
+		deepAssertion.model.assertions = { deep: { kind: 'invariant', assert: predicate } }
+		expect(validateLifecycleData(deepAssertion)).toEqual([])
+		expect(codes(lifecycleModelRefusals(deepAssertion.model))).toEqual([['lifecycle.model_unverified', '/model']])
+		expect(checkLifecycle(deepAssertion)).toMatchObject({ status: 'invalid', findings: [expect.objectContaining({ code: 'lifecycle.model_unverified', level: 'invalid' })] })
+		// 70 層的巢狀合成。
+		let config: Record<string, unknown> = { kind: 'fsm', id: 'leaf', initial: 'a', states: { a: { on: { go: 'a' } } } }
+		for (let index = 0; index < 70; index++) config = { kind: 'composition', id: `level${index}`, defs: { child: config }, members: { child: 'child' }, events: { go: [{ member: 'child', event: 'go' }] } }
+		expect(codes(lifecycleModelRefusals(config))).toEqual([['lifecycle.model_unverified', '/model']])
+		// 節點太多（merifold 的 maxDataNodes 預設 10 萬）。
+		const states: Record<string, unknown> = {}
+		for (let index = 0; index < 40_000; index++) states[`s${index}`] = { on: { go: `s${(index + 1) % 40_000}` } }
+		expect(codes(lifecycleModelRefusals({ kind: 'fsm', id: 'wide', initial: 's0', states }))).toEqual([['lifecycle.model_unverified', '/model']])
+		// 10 層的巢狀合成在上限內，照樣檢查。
+		let shallow: Record<string, unknown> = { kind: 'fsm', id: 'leaf', initial: 'a', states: { a: { on: { go: 'a' } } } }
+		for (let index = 0; index < 10; index++) shallow = { kind: 'composition', id: `level${index}`, defs: { child: shallow }, members: { child: 'child' }, events: { go: [{ member: 'child', event: 'go' }] } }
+		expect(lifecycleModelRefusals(shallow)).toEqual([])
+	})
+
+	it('reuses the write-time define() of the same model object in the batch response, beyond the digest cache (P1-17 review)', async () => {
+		const engine = await openEngine()
+		const doors = Array.from({ length: MAX_SEMANTIC_BATCH_LIFECYCLES }, (_, index) => {
+			const data = door()
+			data.model.id = `door${index}x${Date.now()}`
+			return data
+		})
+		const calls = vi.mocked(define).mock.calls.length
+		await applySemanticBatch(engine, { operations: doors.map((data, index) => ({ op: 'create' as const, kind: 'lifecycle' as const, alias: `tmp:d${index}`, data })) })
+		// 每一份新的模型只跑一次 define()：寫入時的內容檢查跑一次，回應的檢查沿用。
+		expect(vi.mocked(define).mock.calls.length - calls).toBe(MAX_SEMANTIC_BATCH_LIFECYCLES)
+		// 同一個物件在 digest 快取被擠掉之後仍然沿用。
+		const kept = door()
+		kept.model.id = `kept${Date.now()}`
+		lifecycleModelRefusals(kept.model)
+		for (let index = 0; index < 80; index++) lifecycleModelRefusals({ ...door().model, id: `flood${index}x${Date.now()}` })
+		const before = vi.mocked(define).mock.calls.length
+		checkLifecycle(kept)
+		expect(vi.mocked(define).mock.calls.length).toBe(before)
 	})
 
 	it('accepts Lifecycle operations and kinds in the MCP and HTTP input schemas', () => {
@@ -484,14 +639,7 @@ describe('the Lifecycle domain resolver for decision tables (11 §8, 21 §2, D11
 		const written = await applySemanticBatch(engine, { operations: [
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:cs', data: fixture('slice-a-final') },
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:d', data: door() },
-			{ op: 'create', kind: 'lifecycle', alias: 'tmp:n', data: (() => {
-				const data = sameNames()
-				const model = data.model as { defs: Record<string, unknown>; members: Record<string, string>; events: Record<string, unknown> }
-				model.defs.inner = { kind: 'composition', id: 'inner', defs: { leaf: { kind: 'fsm', id: 'leaf', initial: 'a', states: { a: { on: { go: 'a' } } } } }, members: { leaf: 'leaf' }, events: { go: [{ member: 'leaf', event: 'go' }] } }
-				model.members.nested = 'inner'
-				model.events.go = [{ member: 'nested', event: 'go' }]
-				return data
-			})() },
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:n', data: nested() },
 		] })
 		const resolve = lifecycleDomainResolver(engine)
 		const cs = written.aliases['tmp:cs']!
@@ -499,11 +647,15 @@ describe('the Lifecycle domain resolver for decision tables (11 §8, 21 §2, D11
 		// 儲存引擎把 key 依字典序寫出，domain 的順序跟著檔案。
 		expect(await resolve({ lifecycleId: cs, member: 'lifecycle' })).toEqual({ status: 'found', deleted: false, states: ['abandoned', 'abandonedPendingOutcome', 'merged', 'open'] })
 		expect(await resolve({ lifecycleId: cs, member: 'merge' })).toMatchObject({ status: 'found', states: expect.arrayContaining(['idle', 'unknown', 'done']) })
-		expect(await resolve({ lifecycleId: cs, member: 'mergeAttempt' })).toEqual({ status: 'member_missing' })
-		expect(await resolve({ lifecycleId: cs })).toEqual({ status: 'member_missing' })
+		expect(await resolve({ lifecycleId: cs, member: 'mergeAttempt' })).toEqual({ status: 'member_missing', deleted: false })
+		expect(await resolve({ lifecycleId: cs })).toEqual({ status: 'member_missing', deleted: false })
 		expect(await resolve({ lifecycleId: doorId })).toEqual({ status: 'found', deleted: false, states: ['closed', 'opened'] })
-		expect(await resolve({ lifecycleId: doorId, member: 'door' })).toEqual({ status: 'member_missing' })
-		expect(await resolve({ lifecycleId: written.aliases['tmp:n']!, member: 'nested' })).toEqual({ status: 'member_missing' })
+		expect(await resolve({ lifecycleId: doorId, member: 'door' })).toEqual({ status: 'member_missing', deleted: false })
+		// 巢狀合成用 member 路徑（D256）；停在合成上、或只寫最後一層的名稱都不是 domain。
+		const nestedId = written.aliases['tmp:n']!
+		expect(await resolve({ lifecycleId: nestedId, member: 'outer.inner.gate' })).toEqual({ status: 'found', deleted: false, states: ['open', 'shut'] })
+		expect(await resolve({ lifecycleId: nestedId, member: 'outer.flag' })).toEqual({ status: 'found', deleted: false, states: ['x', 'y'] })
+		for (const member of ['outer', 'outer.inner', 'gate', 'inner.gate']) expect(await resolve({ lifecycleId: nestedId, member }), member).toEqual({ status: 'member_missing', deleted: false })
 		expect(await resolve({ lifecycleId: '019ae000-0000-7000-8000-00000000ffff' })).toEqual({ status: 'lifecycle_missing' })
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: doorId }], expectedRevisions: { [doorId]: written.resources[1]!.revision } })
 		expect(await lifecycleDomainResolver(engine)({ lifecycleId: doorId })).toEqual({ status: 'found', deleted: true, states: ['closed', 'opened'] })
@@ -526,6 +678,29 @@ describe('the Lifecycle domain resolver for decision tables (11 §8, 21 §2, D11
 		expect(findings.filter(item => item.level === 'missing_target').map(item => [item.code, item.path])).toEqual([['decision_table.state_missing', '/decisionTable/rules/1/when/door']])
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: doorId }], expectedRevisions: { [doorId]: written.resources.find(item => item.id === doorId)!.revision } })
 		const after = (await readDecisionTableReports(engine, 'feature', featureId))![0]!.findings
-		expect(after.filter(item => item.level === 'deleted_target').map(item => item.code)).toEqual(['decision_table.lifecycle_deleted'])
+		// Lifecycle 已軟刪除時，不存在的狀態也只算「已軟刪除」（11 §7.4〔推得：D110〕）。
+		expect(after.map(item => [item.level, item.code])).toEqual(expect.arrayContaining([['deleted_target', 'decision_table.lifecycle_deleted'], ['deleted_target', 'decision_table.state_missing']]))
+		expect(after.filter(item => item.level === 'missing_target')).toEqual([])
+	})
+
+	it('treats a member missing from a soft-deleted Lifecycle as deleted, not missing (11 §7.4, D110)', async () => {
+		const engine = await openEngine()
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:n', data: nested() },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 's', rules: [{ statement: '旗標', decisionTable: {
+				conditions: [{ name: 'flag', lifecycleId: 'tmp:n', member: 'outer.gone' }],
+				outputs: [{ name: 'allowed', domain: ['yes', 'no'] }],
+				hitPolicy: 'first',
+				rules: [{ id: 'all', then: { allowed: 'yes' } }],
+			} }] } },
+		] })
+		const nestedId = written.aliases['tmp:n']!
+		const featureId = written.aliases['tmp:f']!
+		const findings = async () => (await readDecisionTableReports(engine, 'feature', featureId))![0]!.findings.map(item => [item.level, item.code])
+		expect(await findings()).toEqual([['missing_target', 'decision_table.lifecycle_missing']])
+		expect(await lifecycleDomainResolver(engine)({ lifecycleId: nestedId, member: 'outer.gone' })).toEqual({ status: 'member_missing', deleted: false })
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: nestedId }], expectedRevisions: { [nestedId]: written.resources.find(item => item.id === nestedId)!.revision } })
+		expect(await lifecycleDomainResolver(engine)({ lifecycleId: nestedId, member: 'outer.gone' })).toEqual({ status: 'member_missing', deleted: true })
+		expect(await findings()).toEqual([['deleted_target', 'decision_table.lifecycle_deleted']])
 	})
 })

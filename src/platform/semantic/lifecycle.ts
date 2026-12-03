@@ -12,11 +12,11 @@ import { SemanticValidationError } from './schema'
  *
  * | 欄位 | 內容 | 依據 |
  * | --- | --- | --- |
- * | `subject` | `{ title, summary }`：主體的 title（一行）和摘要，都必填 | 11 §7.2 |
+ * | `subject` | `{ title, summary }`：主體的 title（一行，D253）和摘要，都必填 | 11 §7.2、D253 |
  * | `model` | merifold 0.2.0 的 Config（`kind: 'fsm'` 或 `'composition'`），原樣存放 | 11 §7.2、D243 |
  * | `events` | 選填，公開事件名稱 → `{ title?, initiator?, condition? }`：title 是 Gherkin 用語（一行）、發動者是 `user`、`service`、`environment`、條件事件只存 `true` | 11 §7.2、D232 |
- * | `states` | 選填，狀態 key → `{ narrative?, transient? }`：敘述（一行，Gherkin 的 Given、Then）、過渡步驟只存 `true`；合成用 `<member>=<state>`，單一 FSM 直接用狀態名稱 | 11 §7.2 |
- * | `fold` | 選填，`{ member?, merge? }`：投影到哪個 member（合成必填、單一 FSM 不寫），`merge` 是細狀態 → 粗狀態 | 11 §7.2、§7.5 |
+ * | `states` | 選填，狀態 key → `{ narrative?, transient? }`：敘述（一行，Gherkin 的 Given、Then）、過渡步驟只存 `true`；合成用 `<member 路徑>=<state>`（巢狀合成以 `.` 連接各層，例如 `outer.inner=state`），單一 FSM 直接用狀態名稱 | 11 §7.2、D256 |
+ * | `fold` | 選填，`{ member?, merge? }`：投影到哪個 member（member 路徑，要指到 FSM；合成必填、單一 FSM 不寫），`merge` 是細狀態 → 粗狀態 | 11 §7.2、§7.5、D256 |
  * | `notes` | 選填，不屬於規格（D69） | 11 §7.2 |
  *
  * 外殼的條目都是選填：事件沒有 title 或發動者、狀態沒有敘述是整合層的診斷（11 §7.4，P1-19），不擋寫入。
@@ -27,8 +27,8 @@ import { SemanticValidationError } from './schema'
  *   只在 Config（最上層和 `defs` 裡的每個宣告）和狀態上保留不認得的欄位（README「Config/state metadata is preserved」），其他位置
  *   本來就由 `define()` 拒絕，所以這裡只檢查這兩種位置，用的是 merifold 0.2.0 的欄位（{@link MERIFOLD_CONFIG_KEYS}、
  *   {@link MERIFOLD_STATE_KEYS}，測試對照 merifold 的 `schema.json`）。title、敘述、過渡步驟都屬於這一類，要寫在外殼。
- * - member、狀態、事件名稱不是小寫開頭的 camelCase（`lifecycle.invalid_name`，11 §7.2、20 §3）。檢查每個宣告（包括 `defs` 裡的）
- *   的狀態名稱、FSM 轉換的事件名稱（公開和 member 內部的事件都算事件名稱）、合成的 member 名稱和公開事件名稱。
+ * - `model` 裡的識別名稱不是小寫開頭的 camelCase（`lifecycle.invalid_name`，11 §7.2、20 §3）。檢查每個宣告（包括 `defs` 裡的）
+ *   的 `id`、`defs` 的名稱、狀態名稱、FSM 轉換的事件名稱（公開和 member 內部的事件都算）、合成的 member 名稱和公開事件名稱、signal（`emits` 的 key）、observable 和 assertion 的名稱（〔推得：D250〕）。
  * - **名稱的三個不重複範圍**（11 §7.2）：member 名稱之間、同一個 member 的狀態名稱之間、公開事件名稱之間。三者在 Config 和外殼
  *   裡都是 JSON object 的 key（`members`、`states`、`events`），範圍內的重複在格式上就不可能；不同範圍同名（例如試作變更集模型的
  *   member `merge` 和事件 `merge`）照 RFC 允許，這裡不拒絕。
@@ -48,7 +48,7 @@ import { SemanticValidationError } from './schema'
  *   純函式，依 digest 快取，同一份模型不重算。
  *
  * **接下來的工作項目接上的地方**：
- * - P1-18 錨點：{@link lifecycleNames} 給出公開事件和每個 member 的狀態（`<member>=<state>` 的兩層解析），外殼的 `events[e].condition`
+ * - P1-18 錨點：{@link lifecycleNames} 給出公開事件和每個 member 路徑的狀態（`<member 路徑>=<state>`，D256），外殼的 `events[e].condition`
  *   是條件事件的標示。
  * - P1-19 整合層的檢查和檢視：{@link checkLifecycle} 的 `findings` 是加上 lint 診斷的地方；`fold` 這裡只檢查名稱存在，折疊、非決定性
  *   和細狀態的鏈（a 併進 b、b 又併進 c）在 P1-19 決定；`defineLifecycleModel` 給出快取的 merifold definition。
@@ -90,8 +90,9 @@ export const LIFECYCLE_STATE_KEY_SEPARATOR = '='
  * - `kind`：最上層是單一 FSM 或合成；不是兩者時是 `undefined`（`define()` 會拒絕）。
  * - `events`：公開事件。合成是 `events` 的 key；單一 FSM 是所有狀態的轉換事件（11 §7.3）。
  * - `states`：單一 FSM 的狀態。
- * - `members`：合成的每個 member → 它的狀態。member 指向的宣告不是 FSM（巢狀的合成）或找不到時是 `null`：`<member>=<state>`
- *   只能寫到一層（11 §7.2），巢狀合成裡的狀態沒有 key 可以寫。
+ * - `members`：合成的每個 member 路徑 → 它的狀態（D256：巢狀合成用 `.` 連接各層 member 名稱，例如 `outer.inner`；一層就是
+ *   member 名稱）。指向 FSM 的路徑對到它宣告的全部狀態；指向合成（還要往下寫）或找不到宣告的路徑是 `null`。
+ *   路徑最多列 {@link MAX_LIFECYCLE_MEMBER_PATHS} 個（同一個合成被很多 member 引用時路徑數會相乘），超過的不列出。
  */
 export type LifecycleNames = Readonly<{
 	kind: 'fsm' | 'composition' | undefined
@@ -100,18 +101,37 @@ export type LifecycleNames = Readonly<{
 	members: ReadonlyMap<string, ReadonlySet<string> | null>
 }>
 
+/** member 路徑各層之間的分隔（D256）。 */
+export const LIFECYCLE_MEMBER_PATH_SEPARATOR = '.'
+
+/** {@link lifecycleNames} 最多列出幾個 member 路徑（實作的上限，防止宣告互相引用時路徑數爆炸）。 */
+export const MAX_LIFECYCLE_MEMBER_PATHS = 10_000
+
 export function lifecycleNames(model: unknown): LifecycleNames {
 	const empty: LifecycleNames = { kind: undefined, events: new Set(), states: new Set(), members: new Map() }
 	if (!isRecord(model)) return empty
 	if (model.kind === 'fsm') return { kind: 'fsm', events: fsmEvents(model), states: new Set(keys(model.states)), members: new Map() }
 	if (model.kind !== 'composition') return empty
-	const defs = isRecord(model.defs) ? model.defs : {}
 	const members = new Map<string, ReadonlySet<string> | null>()
-	for (const [member, reference] of Object.entries(isRecord(model.members) ? model.members : {})) {
-		// 最上層的 member 在最上層的 `defs` 裡找宣告（merifold 的 lexical lookup；最上層外面沒有其他宣告）。
-		const declaration = typeof reference === 'string' && Object.hasOwn(defs, reference) ? defs[reference] : undefined
-		members.set(member, isRecord(declaration) && declaration.kind === 'fsm' ? new Set(keys(declaration.states)) : null)
+	// merifold 的 lexical lookup：member 先在所在合成自己的 `defs` 找宣告，再往外層找。`active` 是目前這條路徑上的合成，
+	// 遇到循環引用（`define()` 會拒絕）時停下來。
+	const walk = (composition: Record<string, unknown>, scopes: readonly Record<string, unknown>[], prefix: string, active: ReadonlySet<unknown>) => {
+		const inner = [isRecord(composition.defs) ? composition.defs : {}, ...scopes]
+		for (const [member, reference] of Object.entries(isRecord(composition.members) ? composition.members : {})) {
+			if (members.size >= MAX_LIFECYCLE_MEMBER_PATHS) return
+			const path = prefix === '' ? member : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${member}`
+			const scope = typeof reference === 'string' ? inner.find(defs => Object.hasOwn(defs, reference)) : undefined
+			const declaration = scope ? scope[reference as string] : undefined
+			if (isRecord(declaration) && declaration.kind === 'fsm') {
+				members.set(path, new Set(keys(declaration.states)))
+				continue
+			}
+			members.set(path, null)
+			if (isRecord(declaration) && declaration.kind === 'composition' && !active.has(declaration))
+				walk(declaration, inner.slice(inner.indexOf(scope!)), path, new Set([...active, declaration]))
+		}
 	}
+	walk(model, [], '', new Set([model]))
 	return { kind: 'composition', events: new Set(keys(model.events)), states: new Set(), members }
 }
 
@@ -204,6 +224,8 @@ function declaration(issues: Issues, config: Record<string, unknown>, path: stri
 	for (const key of Object.keys(config)) {
 		if (!MERIFOLD_CONFIG_KEYS.includes(key)) issues.add('lifecycle.model_extra_field', jsonPointer(path, key), extraField(key))
 	}
+	// 每個宣告的 `id`（根的 `id` 和 `defs` 裡的）也是識別名稱（11 §7.2〔推得：D250〕）；不是字串時由 `define()` 拒絕。
+	if (typeof config.id === 'string') name(issues, jsonPointer(path, 'id'), config.id, 'id')
 	if (isRecord(config.states)) {
 		for (const [state, value] of Object.entries(config.states)) {
 			const at = jsonPointer(jsonPointer(path, 'states'), state)
@@ -219,9 +241,15 @@ function declaration(issues: Issues, config: Record<string, unknown>, path: stri
 		for (const member of keys(config.members)) name(issues, jsonPointer(jsonPointer(path, 'members'), member), member, 'member')
 		for (const event of keys(config.events)) name(issues, jsonPointer(jsonPointer(path, 'events'), event), event, 'event')
 	}
+	// 模型裡其他的識別名稱（11 §7.2〔推得：D250〕）：signal（`emits` 的 key）、observable、assertion 的名稱。
+	for (const signal of keys(config.emits)) name(issues, jsonPointer(jsonPointer(path, 'emits'), signal), signal, 'signal')
+	for (const observable of keys(config.observables)) name(issues, jsonPointer(jsonPointer(path, 'observables'), observable), observable, 'observable')
+	for (const assertion of keys(config.assertions)) name(issues, jsonPointer(jsonPointer(path, 'assertions'), assertion), assertion, 'assertion')
 	if (isRecord(config.defs)) {
 		for (const [key, value] of Object.entries(config.defs)) {
-			if (isRecord(value)) declaration(issues, value, jsonPointer(jsonPointer(path, 'defs'), key))
+			const at = jsonPointer(jsonPointer(path, 'defs'), key)
+			name(issues, at, key, 'declaration')
+			if (isRecord(value)) declaration(issues, value, at)
 		}
 	}
 }
@@ -230,9 +258,9 @@ function extraField(key: string): string {
 	return `${key} is not a field merifold reads. model holds only what merifold uses to interpret behavior; titles, narratives and transient flags go in the envelope (events, states, subject) so that editing them does not change the model digest (11 §7.2).`
 }
 
-function name(issues: Issues, path: string, value: string, kind: 'member' | 'state' | 'event'): void {
+function name(issues: Issues, path: string, value: string, kind: 'member' | 'state' | 'event' | 'id' | 'declaration' | 'signal' | 'observable' | 'assertion'): void {
 	if (!LIFECYCLE_NAME_PATTERN.test(value))
-		issues.add('lifecycle.invalid_name', path, `The ${kind} name ${JSON.stringify(value)} is not an English identifier in camelCase starting with a lowercase letter (11 §7.2, 20 §3); put the wording in the envelope instead.`)
+		issues.add('lifecycle.invalid_name', path, `The ${kind} name ${JSON.stringify(value)} is not an English identifier in camelCase starting with a lowercase letter (11 §7.2, 20 §3); every identifier in model is, and the wording goes in the envelope.`)
 }
 
 function events(issues: Issues, value: unknown, names: LifecycleNames): void {
@@ -290,10 +318,10 @@ function stateKey(issues: Issues, path: string, key: string, names: LifecycleNam
 	if (resolved.missing === 'member') {
 		const known = resolved.member !== undefined && names.members.has(resolved.member)
 		issues.add('lifecycle.unknown_member', path, resolved.member === undefined
-			? `${key} is not <member>=<state>; a composition's state keys name the member (11 §7.2).`
+			? `${key} is not <member path>=<state>; a composition's state keys name the member, with nested members joined by . such as outer.inner=state (11 §7.2, D256).`
 			: known
-				? `The member ${resolved.member} is a nested composition; <member>=<state> addresses only members that are FSMs (11 §7.2).`
-				: `${resolved.member} is not a member of the model (11 §7.2).`)
+				? `The member ${resolved.member} is a composition; continue the member path down to an FSM member, such as ${resolved.member}.<member>=<state> (11 §7.2, D256).`
+				: `${resolved.member} is not a member path of the model (member names joined by ., D256).`)
 		return
 	}
 	issues.add('lifecycle.unknown_state', path, `${key.slice(key.indexOf(LIFECYCLE_STATE_KEY_SEPARATOR) + 1)} is not a state of the member ${resolved.member} (11 §7.2).`)
@@ -312,8 +340,8 @@ function fold(issues: Issues, value: unknown, names: LifecycleNames): void {
 		else if (typeof value.member !== 'string') issues.add('semantic.invalid_value', '/fold/member', 'fold.member is a member name.')
 		else {
 			const found = names.members.get(value.member)
-			if (found === undefined) issues.add('lifecycle.unknown_member', '/fold/member', `${value.member} is not a member of the model (11 §7.2).`)
-			else if (found === null) issues.add('lifecycle.unknown_member', '/fold/member', `The member ${value.member} is a nested composition; the abstract view projects onto a member that is an FSM (11 §7.2).`)
+			if (found === undefined) issues.add('lifecycle.unknown_member', '/fold/member', `${value.member} is not a member path of the model (member names joined by ., D256).`)
+			else if (found === null) issues.add('lifecycle.unknown_member', '/fold/member', `The member ${value.member} is a composition; the abstract view projects onto an FSM member, so continue the member path (11 §7.2, D256).`)
 			else states = found
 		}
 	}

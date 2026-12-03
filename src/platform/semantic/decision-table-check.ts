@@ -58,7 +58,8 @@ export type LifecycleConditionRef = Readonly<{ lifecycleId: string; member?: str
 export type LifecycleDomainResolution =
 	| Readonly<{ status: 'found'; deleted: boolean; states: readonly string[] }>
 	| Readonly<{ status: 'lifecycle_missing' }>
-	| Readonly<{ status: 'member_missing' }>
+	/** `deleted`：Lifecycle 已軟刪除；這時 member、狀態不存在也只算「已軟刪除」（11 §7.4〔推得：D110〕）。 */
+	| Readonly<{ status: 'member_missing'; deleted?: boolean }>
 export type LifecycleDomainResolver = (ref: LifecycleConditionRef) => LifecycleDomainResolution | Promise<LifecycleDomainResolution>
 
 /** 一律不存在的解析（沒有 Lifecycle 可以讀時，例如只檢查表格本身的單元測試）。 */
@@ -264,6 +265,7 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 	const findings: DecisionTableFinding[] = []
 	const add = (level: DecisionTableFindingLevel, code: string, path: string, message: string) => findings.push({ level, code, path, message })
 	const domains = new Map<string, readonly string[]>()
+	const deletedConditions = new Set<string>()
 	let resolved = true
 	for (const [index, condition] of table.conditions.entries()) {
 		const path = jsonPointer(jsonPointer(at, 'conditions'), index)
@@ -277,6 +279,11 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 			add('missing_target', 'decision_table.lifecycle_missing', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which does not exist (D110).`)
 			resolved = false
 		}
+		else if (result.status === 'member_missing' && result.deleted === true) {
+			// 已軟刪除的 Lifecycle 裡找不到 member：整個 Lifecycle 已經刪除，只算「已軟刪除」（11 §7.4〔推得：D110〕）。
+			add('deleted_target', 'decision_table.lifecycle_deleted', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which is deleted${condition.member === undefined ? '' : ` (and has no member ${condition.member})`} (D110).`)
+			resolved = false
+		}
 		else if (result.status === 'member_missing') {
 			add('missing_target', 'decision_table.lifecycle_missing', path, condition.member === undefined
 				? `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId} without a member, but that Lifecycle has members; name one (11 §8, D110).`
@@ -284,19 +291,24 @@ export async function checkDecisionTable(table: DecisionTable, resolve: Lifecycl
 			resolved = false
 		}
 		else {
-			if (result.deleted) add('deleted_target', 'decision_table.lifecycle_deleted', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which is deleted (D110).`)
+			if (result.deleted) {
+				add('deleted_target', 'decision_table.lifecycle_deleted', path, `The condition ${condition.name} names the Lifecycle ${condition.lifecycleId}, which is deleted (D110).`)
+				deletedConditions.add(condition.name)
+			}
 			domains.set(condition.name, result.states)
 		}
 	}
-	// `when` 裡引用 Lifecycle 的值要是那個 member 目前的狀態；不是的算目標不存在（21 §2、D110）。
+	// `when` 裡引用 Lifecycle 的值要是那個 member 目前的狀態；不是的算目標不存在（21 §2、D110）。Lifecycle 已軟刪除時只算「已軟刪除」
+	// （11 §7.4〔推得：D110〕）。
 	const lifecycleConditions = new Set(table.conditions.filter(isLifecycleCondition).map(condition => condition.name))
 	const states = (when: DecisionTableWhen | undefined, path: string) => {
 		for (const [name, entry] of Object.entries(when ?? {})) {
 			const domain = lifecycleConditions.has(name) ? domains.get(name) : undefined
 			if (!domain) continue
+			const level = deletedConditions.has(name) ? 'deleted_target' : 'missing_target'
 			for (const [index, value] of (typeof entry === 'string' ? [entry] : entry).entries()) {
 				if (!domain.includes(value))
-					add('missing_target', 'decision_table.state_missing', typeof entry === 'string' ? jsonPointer(path, name) : jsonPointer(jsonPointer(path, name), index), `${value} is not a state of the Lifecycle that the condition ${name} names (D110).`)
+					add(level, 'decision_table.state_missing', typeof entry === 'string' ? jsonPointer(path, name) : jsonPointer(jsonPointer(path, name), index), `${value} is not a state of the Lifecycle that the condition ${name} names (D110).`)
 			}
 		}
 	}

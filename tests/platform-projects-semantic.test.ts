@@ -386,6 +386,37 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(denied).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['semantic.write'] })
 	})
 
+	// D230 也適用於 Lifecycle：衝突中的 Lifecycle 要帶目標分支版本的 revision。
+	it('refuses a batch that changes a conflicted Lifecycle without the target version\'s revision or with the change set\'s old one; the target revision resolves it (P1-17, D230)', async () => {
+		const lifecycleId = generateUuidV7()
+		const door = (title: string) => ({
+			subject: { title, summary: '開和關' },
+			model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
+		})
+		const writeLifecycle = async (workTree: string, title: string) => {
+			await mkdir(join(workTree, '.specdesk', 'semantic', 'lifecycles'), { recursive: true })
+			await writeFile(join(workTree, '.specdesk', 'semantic', 'lifecycles', `${lifecycleId}.json`), resourceJsonBytes({ id: lifecycleId, ...door(title) }))
+		}
+		const h = await harness({ prepare: workTree => writeLifecycle(workTree, '原本') })
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: 'Lifecycle 衝突' }, pm)
+		const base = await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)
+		const ours = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('我方') }], expectedRevisions: { [lifecycleId]: base.resource.revision } }, pm)
+		await pushToRemote(h.remote, workTree => writeLifecycle(workTree, '目標分支'))
+		await h.fetcher.fetchNow(h.projectId)
+		const conflicted = await h.service.get(h.projectId, opened.id, pm)
+		expect(conflicted.conflicts).toEqual([{ path: `semantic/lifecycles/${lifecycleId}.json`, kind: 'lifecycle', key: lifecycleId }])
+		const target = await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)
+		expect(target.node.data).toMatchObject({ subject: { title: '目標分支' } })
+		for (const expectedRevisions of [{}, { [lifecycleId]: ours.resources[0]!.revision }]) {
+			const refused = await refusal(h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('我方') }], expectedRevisions }, pm))
+			expect(refused, JSON.stringify(expectedRevisions)).toMatchObject({ code: 'semantic.revision_conflict', diagnostics: [expect.objectContaining({ code: expectedRevisions[lifecycleId] ? 'semantic.revision_conflict' : 'semantic.conflict_revision_required', message: expect.stringContaining('D230') })] })
+		}
+		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: conflicted.writeSequence, conflicts: [{ key: lifecycleId }] })
+		const resolved = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('我方') }], expectedRevisions: { [lifecycleId]: target.resource.revision } }, pm)
+		expect(resolved).toMatchObject({ written: true, changeSet: { writeSequence: conflicted.writeSequence + 1, conflicts: [] } })
+	})
+
 	it('lists the unreadable files it skipped in the diagnostics of a successful read by ID (P1-03)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
