@@ -274,7 +274,7 @@ export type ChangeSetReader = Readonly<{
 	assets: Readonly<{ read: FileNativePersistence['assets']['read']; readContent: FileNativePersistence['assets']['readContent']; list: FileNativePersistence['assets']['list'] }>
 	inspectWorkspace: FileNativePersistence['inspectWorkspace']
 	classifyResourcePath: FileNativePersistence['classifyResourcePath']
-	collection(kind: string): Readonly<{ read: (id: string) => ReturnType<ReturnType<FileNativePersistence['collection']>['read']>; list: (options?: Readonly<{ includeDeleted?: boolean }>) => ReturnType<ReturnType<FileNativePersistence['collection']>['list']> }>
+	collection(kind: string): Readonly<{ read: (id: string) => ReturnType<ReturnType<FileNativePersistence['collection']>['read']>; list: (options?: Readonly<{ includeDeleted?: boolean }>) => ReturnType<ReturnType<FileNativePersistence['collection']>['list']>; ids: () => ReturnType<ReturnType<FileNativePersistence['collection']>['ids']> }>
 }>
 
 function readerOf(engine: FileNativePersistence): ChangeSetReader {
@@ -285,7 +285,7 @@ function readerOf(engine: FileNativePersistence): ChangeSetReader {
 		classifyResourcePath: engine.classifyResourcePath.bind(engine),
 		collection: (kind: string) => {
 			const collection = engine.collection(kind)
-			return Object.freeze({ read: (id: string) => collection.read(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.list(options) })
+			return Object.freeze({ read: (id: string) => collection.read(id), list: (options?: Readonly<{ includeDeleted?: boolean }>) => collection.list(options), ids: () => collection.ids() })
 		},
 	})
 }

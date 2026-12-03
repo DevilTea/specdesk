@@ -490,6 +490,14 @@
       "decision_table_guard_unknown_output": "決策表的條件事件設定引用了表裡沒有的輸出。",
       "decision_table_guard_value_outside_domain": "決策表的條件事件設定用了不在輸出值域裡的值。"
     },
+    "gherkin": {
+      "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",
+      "node_not_found": "這個變更集裡沒有要匯出的節點。",
+      "node_deleted": "要匯出的節點已經刪除，已刪除的節點不匯出。",
+      "invalid_source": "匯出範圍裡有語意 Spec 的內容不正確，匯出的檔案會不完整。請先執行檢查。",
+      "ambiguous_step": "用這個關鍵字語言寫出來，有一步會被讀成別的關鍵字。請改寫那一步的開頭，或換一種語言匯出。",
+      "unreadable_source": "有語意 Spec 的檔案讀不懂，匯出時略過了它。"
+    },
     "decision_table": {
       "gap": "決策表沒有規則回答這個組合。",
       "overlap": "要求唯一命中的決策表裡，有多條規則回答同一個組合。",
@@ -498,9 +506,9 @@
       "ineffective_rule": "在這張表的命中方式下，這條規則從來不會決定結果。",
       "guard_never_occurs": "沒有任何組合會產生這個條件事件。",
       "guard_always_occurs": "每個組合都會產生這個條件事件；表格要有它不發生的情況。",
-      "lifecycle_missing": "條件引用的生命週期模型或其中的成員不存在。",
-      "lifecycle_deleted": "條件引用的生命週期模型已經刪除。",
-      "state_missing": "決策表用了生命週期模型裡沒有的狀態。",
+      "lifecycle_missing": "條件引用的 Lifecycle 或 member 不存在。",
+      "lifecycle_deleted": "條件引用的 Lifecycle 已經刪除。",
+      "state_missing": "決策表用了 Lifecycle 裡沒有的狀態。",
       "check_incomplete": "決策表的組合太多，沒有完成檢查。",
       "more_findings": "同一種問題還有更多筆沒有列出。"
     }
@@ -534,6 +542,7 @@
     "branch": "無法建立長期分支。",
     "asset": "無法變更這個 Asset。",
     "semantic": "語意 Spec 的內容有問題。",
+    "gherkin": "無法匯出 Gherkin。",
     "decision_table": "決策表有問題。"
   },
   "projects": {

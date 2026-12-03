@@ -55,7 +55,7 @@
 | 編號 | 工作 | 依據 | 驗收 | 依賴 |
 | --- | --- | --- | --- | --- |
 | P1-01 | **語意節點的儲存和驗證**：Story、Feature（內嵌 Rule）、Contract（內嵌 Clause）、Scenario 的 JSON schema 和集合；Gherkin 步驟用不帶語言的關鍵字；`motivates`、`demonstrates`、`constrains` 的目標種類；`notes`；「不需要 UI」欄位；分類登記成 `semantic`；寫入時就拒絕的錯誤 | D59、D66、D69、D84、D153、D165、11 §2–§4；寫入錯誤是 11 §2、D250 | 步驟順序不合法、關係目標種類不對、重複關係在寫入時拒絕（D250）；寫入照 revision CAS；寫到語意節點的變更集算 `semantic` 分類 | 第 0 階段 |
-| P1-02 | **spec-tool 回歸基準**：從 deviltea-labs 取得 spec-tool c153b6b 的原始碼（見起點），搬 v1 模型層的單元測試和 fixture，改寫成打 specdesk 的寫入和讀取介面；建立逐案對照表 | D113、D153 | 結束條件 1 | P1-01、P1-03（可以先寫對照表） |
+| P1-02 | **spec-tool 回歸基準**：從 deviltea-labs 取得 spec-tool c153b6b 的原始碼（見起點），搬 v1 模型層的單元測試和 fixture，改寫成打 specdesk 的寫入和讀取介面；建立逐案對照表（[對照表](p1-02-spec-tool-regression.md)） | D113、D153 | 結束條件 1 | P1-01、P1-03（可以先寫對照表） |
 | P1-03 | **批次寫入工具和聚焦的讀取工具**：一次呼叫一組操作（建立 Feature 連同 Rule、搬移 Rule、調整關聯），同一個交易；讀單一節點、大綱、搜尋。寫入只透過 MCP（D9：規格內容由 Agent 撰寫），HTTP 只提供 Workbench 用的讀取；衝突中的資源要帶目標版本的 `expectedRevision`；同一批裡用暫時代號互相引用 | D9、D67、D54、D122、D223、D230、24 §1；暫時代號是 24 §1、D250 | 一批操作中任一個失敗，整批都沒有寫入；崩潰後依交易日誌復原；沒有 `semantic.write` 的 token 看不到寫入工具；代號重複或沒有定義時整批拒絕，回應附上代號 → ID 對照表 | P1-01 |
 | P1-04 | **衍生索引和引用驗證**：關聯和結構性引用的反向索引（可重建）；目標存在、種類、重複的檢查；目標不存在擋 merge，已軟刪除只警告；接進合併前限制和 `validate` | D95、D110、D58、D72、21 §2–§4、22 §3 | 引用不存在的目標時 merge 被擋、寫入照樣成功；指向已軟刪除資源只出現警告；刪掉索引後重建的結果相同 | P1-01、P1-03 |
 | P1-05 | **Rule、Clause 之間的文字引用**（必做 1）：statement 裡的 `{{ref:<內部 ID>}}` 解析成結構性引用，進衍生索引、Impact 和失效檢查；讀取時換成 title | D95、D110、D147、D243；解析和顯示是 21 §2、D250 | 引用到不存在的 Rule 時 merge 被擋；被引用的 Rule 改了，引用它的 Rule 出現在 Impact 裡 | P1-03、P1-04 |
