@@ -90,49 +90,61 @@ export const LIFECYCLE_STATE_KEY_SEPARATOR = '='
  * - `kind`：最上層是單一 FSM 或合成；不是兩者時是 `undefined`（`define()` 會拒絕）。
  * - `events`：公開事件。合成是 `events` 的 key；單一 FSM 是所有狀態的轉換事件（11 §7.3）。
  * - `states`：單一 FSM 的狀態。
- * - `members`：合成的每個 member 路徑 → 它的狀態（D256：巢狀合成用 `.` 連接各層 member 名稱，例如 `outer.inner`；一層就是
- *   member 名稱）。指向 FSM 的路徑對到它宣告的全部狀態；指向合成（還要往下寫）或找不到宣告的路徑是 `null`。
- *   路徑最多列 {@link MAX_LIFECYCLE_MEMBER_PATHS} 個（同一個合成被很多 member 引用時路徑數會相乘），超過的不列出。
+ * - `member(path)`：合成的一個 member 路徑（D256：巢狀合成用 `.` 連接各層 member 名稱，例如 `outer.inner`；一層就是 member
+ *   名稱）指到哪裡。指向 FSM 時是它宣告的全部狀態；指向合成（還要往下寫）或找不到宣告時是 `null`；不是模型裡的 member 路徑時是
+ *   `undefined`。路徑逐層解析、不先列出全部路徑：同一個合成被很多 member 引用時，路徑數是各層 member 數的乘積（8 層 × 4 個就是
+ *   65,536 條），列舉會爆炸。
  */
 export type LifecycleNames = Readonly<{
 	kind: 'fsm' | 'composition' | undefined
 	events: ReadonlySet<string>
 	states: ReadonlySet<string>
-	members: ReadonlyMap<string, ReadonlySet<string> | null>
+	member(path: string): ReadonlySet<string> | null | undefined
 }>
 
 /** member 路徑各層之間的分隔（D256）。 */
 export const LIFECYCLE_MEMBER_PATH_SEPARATOR = '.'
 
-/** {@link lifecycleNames} 最多列出幾個 member 路徑（實作的上限，防止宣告互相引用時路徑數爆炸）。 */
-export const MAX_LIFECYCLE_MEMBER_PATHS = 10_000
+/** member 路徑最多幾層（merifold 的 `maxDepth` 上限也是 128；更深的模型在編譯前就用完預算，寫不進去）。 */
+export const MAX_LIFECYCLE_MEMBER_PATH_DEPTH = 128
 
 export function lifecycleNames(model: unknown): LifecycleNames {
-	const empty: LifecycleNames = { kind: undefined, events: new Set(), states: new Set(), members: new Map() }
+	const none = () => undefined
+	const empty: LifecycleNames = { kind: undefined, events: new Set(), states: new Set(), member: none }
 	if (!isRecord(model)) return empty
-	if (model.kind === 'fsm') return { kind: 'fsm', events: fsmEvents(model), states: new Set(keys(model.states)), members: new Map() }
+	if (model.kind === 'fsm') return { kind: 'fsm', events: fsmEvents(model), states: new Set(keys(model.states)), member: none }
 	if (model.kind !== 'composition') return empty
-	const members = new Map<string, ReadonlySet<string> | null>()
-	// merifold 的 lexical lookup：member 先在所在合成自己的 `defs` 找宣告，再往外層找。`active` 是目前這條路徑上的合成，
-	// 遇到循環引用（`define()` 會拒絕）時停下來。
-	const walk = (composition: Record<string, unknown>, scopes: readonly Record<string, unknown>[], prefix: string, active: ReadonlySet<unknown>) => {
-		const inner = [isRecord(composition.defs) ? composition.defs : {}, ...scopes]
-		for (const [member, reference] of Object.entries(isRecord(composition.members) ? composition.members : {})) {
-			if (members.size >= MAX_LIFECYCLE_MEMBER_PATHS) return
-			const path = prefix === '' ? member : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${member}`
-			const scope = typeof reference === 'string' ? inner.find(defs => Object.hasOwn(defs, reference)) : undefined
-			const declaration = scope ? scope[reference as string] : undefined
-			if (isRecord(declaration) && declaration.kind === 'fsm') {
-				members.set(path, new Set(keys(declaration.states)))
-				continue
-			}
-			members.set(path, null)
-			if (isRecord(declaration) && declaration.kind === 'composition' && !active.has(declaration))
-				walk(declaration, inner.slice(inner.indexOf(scope!)), path, new Set([...active, declaration]))
-		}
+	const resolved = new Map<string, ReadonlySet<string> | null | undefined>()
+	const member = (path: string): ReadonlySet<string> | null | undefined => {
+		if (!resolved.has(path)) resolved.set(path, resolveMemberPath(model, path))
+		return resolved.get(path)
 	}
-	walk(model, [], '', new Set([model]))
-	return { kind: 'composition', events: new Set(keys(model.events)), states: new Set(), members }
+	return { kind: 'composition', events: new Set(keys(model.events)), states: new Set(), member }
+}
+
+/**
+ * 逐層解析一個 member 路徑，照 merifold 的 lexical lookup：member 先在所在合成自己的 `defs` 找宣告，再往外層找；被引用的合成在
+ * 它宣告的位置解析自己的 member。路徑中間的一層要是合成，最後一層是 FSM（回傳狀態）或合成（`null`）。
+ */
+function resolveMemberPath(model: Record<string, unknown>, path: string): ReadonlySet<string> | null | undefined {
+	const segments = path.split(LIFECYCLE_MEMBER_PATH_SEPARATOR)
+	if (segments.length > MAX_LIFECYCLE_MEMBER_PATH_DEPTH) return undefined
+	let composition: Record<string, unknown> = model
+	let scopes: readonly Record<string, unknown>[] = []
+	for (const [index, segment] of segments.entries()) {
+		const members = isRecord(composition.members) ? composition.members : {}
+		if (!Object.hasOwn(members, segment)) return undefined
+		const reference = members[segment]
+		const inner = [isRecord(composition.defs) ? composition.defs : {}, ...scopes]
+		const scope = typeof reference === 'string' ? inner.find(defs => Object.hasOwn(defs, reference)) : undefined
+		const declaration = scope ? scope[reference as string] : undefined
+		const last = index === segments.length - 1
+		if (last) return isRecord(declaration) && declaration.kind === 'fsm' ? new Set(keys(declaration.states)) : null
+		if (!isRecord(declaration) || declaration.kind !== 'composition') return undefined
+		composition = declaration
+		scopes = inner.slice(inner.indexOf(scope!))
+	}
+	return undefined
 }
 
 /** 一個 Lifecycle 的狀態 key（`states` 外殼、錨點的 `state`）指到哪裡；不存在時說明是 member 還是狀態不存在。 */
@@ -142,7 +154,7 @@ export function resolveLifecycleStateKey(names: LifecycleNames, key: string): Re
 	if (at < 0) return { ok: false, missing: 'member' }
 	const member = key.slice(0, at)
 	const state = key.slice(at + 1)
-	const states = names.members.get(member)
+	const states = names.member(member)
 	if (states === undefined || states === null) return { ok: false, missing: 'member', member }
 	return states.has(state) ? { ok: true, member, state } : { ok: false, missing: 'state', member }
 }
@@ -316,7 +328,7 @@ function stateKey(issues: Issues, path: string, key: string, names: LifecycleNam
 		return
 	}
 	if (resolved.missing === 'member') {
-		const known = resolved.member !== undefined && names.members.has(resolved.member)
+		const known = resolved.member !== undefined && names.member(resolved.member) !== undefined
 		issues.add('lifecycle.unknown_member', path, resolved.member === undefined
 			? `${key} is not <member path>=<state>; a composition's state keys name the member, with nested members joined by . such as outer.inner=state (11 §7.2, D256).`
 			: known
@@ -339,7 +351,7 @@ function fold(issues: Issues, value: unknown, names: LifecycleNames): void {
 		if (value.member === undefined) issues.add('semantic.required', '/fold/member', 'fold.member names the member the abstract view projects onto (11 §7.2).')
 		else if (typeof value.member !== 'string') issues.add('semantic.invalid_value', '/fold/member', 'fold.member is a member name.')
 		else {
-			const found = names.members.get(value.member)
+			const found = names.member(value.member)
 			if (found === undefined) issues.add('lifecycle.unknown_member', '/fold/member', `${value.member} is not a member path of the model (member names joined by ., D256).`)
 			else if (found === null) issues.add('lifecycle.unknown_member', '/fold/member', `The member ${value.member} is a composition; the abstract view projects onto an FSM member, so continue the member path (11 §7.2, D256).`)
 			else states = found

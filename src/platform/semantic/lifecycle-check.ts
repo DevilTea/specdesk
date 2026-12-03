@@ -76,29 +76,28 @@ const cache = new Map<string, Cached>()
 /**
  * 同一份 `model` 物件的結果（P1-17 review）：批次寫入交給儲存引擎的內容物件，就是內容檢查拿到的物件，所以寫入時的 `define()`
  * 結果在同一批的回應（`batch.ts` 的 `lifecycleDiagnostics`）直接沿用，不受 {@link CACHE_SIZE} 的淘汰影響。WeakMap 不留住物件。
+ * 物件可能在檢查之後被就地修改（例如之後的改名改寫 Config），所以每一筆記下當時的 digest，拿出來時重算比對，不一致就重新檢查；
+ * 算 digest 的成本比 `define()` 小得多。
  */
-const byModel = new WeakMap<object, Cached>()
-
-function cacheKey(model: unknown, limits: LifecycleLimits | undefined): string {
-	return limits ? `${lifecycleDigest(model)}\0${JSON.stringify(limits)}` : lifecycleDigest(model)
-}
+const byModel = new WeakMap<object, Readonly<{ digest: string; entry: Cached }>>()
 
 function cached(model: unknown, limits: LifecycleLimits | undefined): Cached {
 	const object = limits === undefined && isRecord(model) ? model : undefined
+	const digest = lifecycleDigest(model)
 	const same = object && byModel.get(object)
-	if (same) return same
-	const key = cacheKey(model, limits)
+	if (same && same.digest === digest) return same.entry
+	const key = limits ? `${digest}\0${JSON.stringify(limits)}` : digest
 	const hit = cache.get(key)
 	if (hit) {
 		// 最近用過的移到最後。
 		cache.delete(key)
 		cache.set(key, hit)
-		if (object) byModel.set(object, hit)
+		if (object) byModel.set(object, { digest, entry: hit })
 		return hit
 	}
 	const entry: Cached = { definition: define(model, { validation: limits?.define ?? LIFECYCLE_DEFINE_LIMITS }) }
 	cache.set(key, entry)
-	if (object) byModel.set(object, entry)
+	if (object) byModel.set(object, { digest, entry })
 	while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
 	return entry
 }
@@ -250,7 +249,7 @@ export function lifecycleDomainResolver(source: SemanticSource): LifecycleDomain
 		if (!lifecycle) return { status: 'lifecycle_missing' }
 		const { names } = lifecycle
 		if (names.kind === 'fsm') return ref.member === undefined ? { status: 'found', deleted: lifecycle.deleted, states: [...names.states] } : { status: 'member_missing', deleted: lifecycle.deleted }
-		const states = ref.member === undefined ? undefined : names.members.get(ref.member)
+		const states = ref.member === undefined ? undefined : names.member(ref.member)
 		return states ? { status: 'found', deleted: lifecycle.deleted, states: [...states] } : { status: 'member_missing', deleted: lifecycle.deleted }
 	}
 }

@@ -295,12 +295,19 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 		const data = nested()
 		expect(lifecycleModelRefusals(data.model)).toEqual([])
 		// `outer.flag` 用的是 mid 自己的 `toggle`（遮住最上層的同名宣告）；`outer.inner.gate` 的宣告在最上層，往外層找到。
-		expect(Object.fromEntries([...lifecycleNames(data.model).members].map(([path, states]) => [path, states && [...states]]))).toEqual({
+		const names = lifecycleNames(data.model)
+		const paths = ['top', 'outer', 'outer.flag', 'outer.inner', 'outer.inner.gate', 'flag', 'inner.gate', 'top.x', 'outer.inner.gate.x', 'outer.']
+		expect(Object.fromEntries(paths.map(path => [path, names.member(path) && [...names.member(path)!]]))).toEqual({
 			'top': ['off', 'on'],
 			'outer': null,
 			'outer.flag': ['x', 'y'],
 			'outer.inner': null,
 			'outer.inner.gate': ['shut', 'open'],
+			'flag': undefined,
+			'inner.gate': undefined,
+			'top.x': undefined,
+			'outer.inner.gate.x': undefined,
+			'outer.': undefined,
 		})
 		expect(validateLifecycleData(data)).toEqual([])
 		data.states = { 'outer.inner=open': {}, 'outer.flag=off': {}, 'outer.ghost=x': {}, 'outer=x': {}, 'outer..flag=x': {} }
@@ -313,6 +320,32 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 			['lifecycle.unknown_member', '/states/outer..flag=x'],
 			['lifecycle.unknown_member', '/fold/member'],
 		])
+	})
+
+	it('resolves deep member paths without enumerating every path: 8 levels of 4 members each (65,536 paths) (P1-17 review)', async () => {
+		// 每一層的合成都有 4 個 member，全部引用下一層的同一個宣告；最底層是 FSM。
+		const defs: Record<string, unknown> = { leaf: { kind: 'fsm', id: 'leaf', initial: 'a', states: { a: { on: { go: 'b' } }, b: { on: { go: 'a' } } } } }
+		let below = 'leaf'
+		for (let level = 0; level < 8; level++) {
+			const name = `level${level}`
+			defs[name] = { kind: 'composition', id: name, members: { a: below, b: below, c: below, d: below }, events: { go: [{ member: 'd', event: 'go' }] } }
+			below = name
+		}
+		const data = {
+			subject: { title: '很深', summary: '8 層，每層 4 個 member' },
+			model: { kind: 'composition', id: 'deep', defs, members: { top: below }, events: { go: [{ member: 'top', event: 'go' }] } },
+			states: { 'top.d.d.d.d.d.d.d.d=a': { narrative: '最底層的 a' }, 'top.a.b.c.d.a.b.c.d=b': { narrative: '另一條路徑' } },
+			fold: { member: 'top.d.d.d.d.d.d.d.d', merge: { b: 'a' } },
+		}
+		expect(JSON.stringify(data.model).length).toBeLessThan(2_000)
+		expect(validateLifecycleData(data)).toEqual([])
+		expect(codes(validateLifecycleData({ ...data, states: { 'top.d.d.d.d.d.d.d=a': {}, 'top.d.d.d.d.d.d.d.d.d=a': {} } }))).toEqual([
+			['lifecycle.unknown_member', '/states/top.d.d.d.d.d.d.d=a'],
+			['lifecycle.unknown_member', '/states/top.d.d.d.d.d.d.d.d.d=a'],
+		])
+		const engine = await openEngine()
+		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:deep', data }] })
+		expect(await lifecycleDomainResolver(engine)({ lifecycleId: written.aliases['tmp:deep']!, member: 'top.d.d.d.d.d.d.d.d' })).toEqual({ status: 'found', deleted: false, states: ['a', 'b'] })
 	})
 
 	it('checks the envelope fields: subject is required, wording is single-line text, initiator is one of three, flags are stored only as true', () => {
@@ -575,6 +608,10 @@ describe('storing Lifecycles through the storage engine and the batch write (24 
 		const before = vi.mocked(define).mock.calls.length
 		checkLifecycle(kept)
 		expect(vi.mocked(define).mock.calls.length).toBe(before)
+		// 檢查之後就地改了同一個物件：不能沿用舊的結果。
+		expect(lifecycleModelRefusals(kept.model)).toEqual([])
+		;(kept.model.states as Record<string, { on: Record<string, string> }>).opened!.on.close = 'nowhere'
+		expect(codes(lifecycleModelRefusals(kept.model))).toEqual([['lifecycle.model_invalid', '/model/states/opened/on/close']])
 	})
 
 	it('accepts Lifecycle operations and kinds in the MCP and HTTP input schemas', () => {
