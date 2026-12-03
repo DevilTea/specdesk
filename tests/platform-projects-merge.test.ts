@@ -1359,7 +1359,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const first = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
 		const second = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
 		for (const error of [first, second]) {
-			expect(error).toMatchObject({ code: 'merge.fetch_failed', failure: 'failed' })
+			expect(error).toMatchObject({ code: 'merge.fetch_failed', failure: 'network' })
 			expect(error.message).toContain('nothing was merged')
 			// 回應只帶分類（D205），不帶 git 的輸出。
 			expect(error.message).not.toMatch(/unable to access|503|127\.0\.0\.1/u)
@@ -1398,7 +1398,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const approvals = await approvalStore.list(changeSet.id)
 		h.http!.setUnavailable(true)
 		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
-		expect(error).toMatchObject({ code: 'merge.result_unknown', failure: 'failed' })
+		expect(error).toMatchObject({ code: 'merge.result_unknown', failure: 'network' })
 		expect(error.message).not.toContain('nothing was merged')
 		expect(error.message).not.toMatch(/unable to access|503|127\.0\.0\.1/u)
 		// 紀錄留著，寫入照樣擋住；核准不動，不記成「退回」，專案不進入認證失效。
@@ -1436,7 +1436,7 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		const approvals = await approvalStore.list(changeSet.id)
 		const error = await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))
 		ref.armed = false
-		expect(error).toMatchObject({ code: 'merge.result_unknown', failure: 'failed' })
+		expect(error).toMatchObject({ code: 'merge.result_unknown', failure: 'network' })
 		expect(error.message).not.toContain('nothing was merged')
 		const pending = (await store.get(h.projectId, changeSet.id))!.mergePending!
 		expect(pending).not.toBeNull()
@@ -1500,6 +1500,35 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 		await h.lifecycle.unarchive(h.projectId, h.admin)
 		await quietly(() => h.fetcher.fetchNow(h.projectId))
 		expect(await store.get(h.projectId, changeSet.id)).toMatchObject({ state: 'merged', mergedCommit: landed })
+	}, GIT_HEAVY_MS)
+
+	it('merges in the same process after the project is unarchived, and after an archive that failed (D185)', async () => {
+		const fail = { armed: false }
+		const h = await harness({ hooks: { stopMerges: () => {
+			if (fail.armed) throw new Error('simulated failure while archiving')
+		} } })
+		const first = await approvedChangeSet(h)
+		expect((await quietly(() => h.lifecycle.archive(h.projectId, h.admin))).project.archived).toBe(true)
+		// 封存中由專案狀態擋下。
+		expect(await refusal(h.merges.merge(h.projectId, first.id, h.admin))).toMatchObject({ code: 'project.archived' })
+		// 解除封存之後不必重新啟動就能 merge（以前會一直回應 merge.stopped）。
+		await h.lifecycle.unarchive(h.projectId, h.admin)
+		const merged = await quietly(() => h.merges.merge(h.projectId, first.id, h.admin))
+		expect(merged.changeSet.state).toBe('merged')
+		expect(mergesOf(h.remote, first.id)).toEqual([merged.commit])
+		// 封存在 commit 之前失敗：專案沒有封存，merge 照常。
+		const second = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Second') })
+		fail.armed = true
+		await expect(quietly(() => h.lifecycle.archive(h.projectId, h.admin))).rejects.toThrow('simulated failure while archiving')
+		fail.armed = false
+		expect((await projects.projectState(h.projectId))?.archived).toBe(false)
+		const again = await quietly(() => h.merges.merge(h.projectId, second.id, h.admin))
+		expect(again.changeSet.state).toBe('merged')
+		// 再封存、解除封存一次：計數不會累積。
+		const third = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Third') })
+		await quietly(() => h.lifecycle.archive(h.projectId, h.admin))
+		await h.lifecycle.unarchive(h.projectId, h.admin)
+		expect((await quietly(() => h.merges.merge(h.projectId, third.id, h.admin))).changeSet.state).toBe('merged')
 	}, GIT_HEAVY_MS)
 
 	it('keeps an unknown merge of a credentials-failed project at startup, and settles it once the credentials work again (23 §5 item 5, 29 §8)', async () => {
@@ -1763,41 +1792,45 @@ describe.each(TEST_DATABASE_KINDS)('change set merges on %s', (kind) => {
 	it('keeps the unknown merge of an abandoned change set with no time limit while the target stays at the base, does not settle it while archived, and settles it by the rule after unarchiving (〔推得：D183、D219〕, 23 §5 item 5)', async () => {
 		const h = await harness()
 		await h.setup.configure(h.projectId, { changeSetBackups: false }, CLI)
-		const before = remoteHead(h.remote)
-		// 兩個變更集都在 merge 結果不明時放棄，記下的 commit 都建在同一個 base 上：之後一個落地，另一個就確定沒有落地。
+		// 在 merge 結果不明時放棄。
 		const unknownThenAbandoned = async (changeSet: Awaited<ReturnType<typeof approvedChangeSet>>) => {
+			const base = remoteHead(h.remote)
 			const remove = await breakOffPush(h)
 			expect(await quietly(() => refusal(h.merges.merge(h.projectId, changeSet.id, h.admin)))).toMatchObject({ code: 'merge.result_unknown' })
 			await remove()
 			const pending = (await store.get(h.projectId, changeSet.id))!.mergePending!
-			expect(pending.base).toBe(before)
+			expect(pending.base).toBe(base)
 			expect(await quietly(() => h.service.abandon(h.projectId, changeSet.id, h.admin))).toMatchObject({ state: 'abandoned' })
 			return pending
 		}
+		const before = remoteHead(h.remote)
 		const landing = await approvedChangeSet(h)
-		const landingPending = await unknownThenAbandoned(landing)
-		const other = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Other') })
-		const otherPending = await unknownThenAbandoned(other)
-		const unsettled = async () => {
-			expect(await store.get(h.projectId, landing.id)).toMatchObject({ state: 'abandoned', mergePending: { commit: landingPending.commit, base: before } })
-			expect(await store.get(h.projectId, other.id)).toMatchObject({ state: 'abandoned', mergePending: { commit: otherPending.commit, base: before } })
-		}
+		const pending = await unknownThenAbandoned(landing)
 		// 目標分支一直停在 base：fetch 幾次都保留紀錄，維持已放棄（沒有期限）。
 		for (let round = 0; round < 3; round++) {
 			expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: true })
-			await unsettled()
+			expect(await store.get(h.projectId, landing.id)).toMatchObject({ state: 'abandoned', mergePending: { commit: pending.commit, base: before } })
 		}
-		// 封存期間不 fetch，所以不判定：伺服器在這段期間套用了其中一次 push，兩筆紀錄照樣留著。
+		// 封存期間不 fetch，所以不判定：伺服器在這段期間套用了那次 push，紀錄照樣留著。
 		expect((await quietly(() => h.lifecycle.archive(h.projectId, h.admin))).project.archived).toBe(true)
-		git(h.remote.path, 'update-ref', 'refs/heads/main', landingPending.commit, before)
+		git(h.remote.path, 'update-ref', 'refs/heads/main', pending.commit, before)
 		expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: false })
-		await unsettled()
-		// 解除封存之後的 fetch 照規則判定：目標分支含有記下的 commit → 已 merge，操作紀錄帶 `previousState: 'abandoned'`；
-		// 目標分支離開 base、不含記下的 commit → 清掉紀錄，維持已放棄。
+		expect(await store.get(h.projectId, landing.id)).toMatchObject({ state: 'abandoned', mergePending: { commit: pending.commit } })
+		// 解除封存之後的 fetch 照規則判定：目標分支含有記下的 commit → 已 merge，操作紀錄帶 `previousState: 'abandoned'`。
 		await h.lifecycle.unarchive(h.projectId, h.admin)
 		expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: true })
-		expect(await store.get(h.projectId, landing.id)).toMatchObject({ state: 'merged', mergedCommit: landingPending.commit, mergePending: null })
-		expect((await auditOf(h.projectId, landing.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ actor: { kind: 'system' }, details: { commit: landingPending.commit, recovered: true, previousState: 'abandoned' } }])
+		expect(await store.get(h.projectId, landing.id)).toMatchObject({ state: 'merged', mergedCommit: pending.commit, mergePending: null })
+		expect((await auditOf(h.projectId, landing.id)).filter(event => event.action === 'change_set.merged')).toMatchObject([{ actor: { kind: 'system' }, details: { commit: pending.commit, recovered: true, previousState: 'abandoned' } }])
+		// 另一個（解除封存之後在同一個程序裡 merge）：放棄、封存，封存期間目標分支移到別的地方；解除封存之後的 fetch 確定沒有落地，
+		// 清掉紀錄，維持已放棄。
+		const other = await approvedChangeSet(h, { write: engine => renameNote(engine, 'Other') })
+		const otherPending = await unknownThenAbandoned(other)
+		await quietly(() => h.lifecycle.archive(h.projectId, h.admin))
+		pushToRemote(h.remote, workTree => writeFileSync(join(workTree, 'code.txt'), 'code\n'))
+		expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: false })
+		expect(await store.get(h.projectId, other.id)).toMatchObject({ state: 'abandoned', mergePending: { commit: otherPending.commit } })
+		await h.lifecycle.unarchive(h.projectId, h.admin)
+		expect(await quietly(() => h.fetcher.fetchNow(h.projectId))).toMatchObject({ fetched: true })
 		expect(await store.get(h.projectId, other.id)).toMatchObject({ state: 'abandoned', mergePending: null })
 		expect((await auditOf(h.projectId, other.id)).filter(event => event.action === 'change_set.merged')).toEqual([])
 		expect(mergesOf(h.remote, other.id)).toEqual([])

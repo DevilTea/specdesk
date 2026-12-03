@@ -27,7 +27,8 @@ import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
  * 5. `registry.unload`：關掉舊的 context（它的事件串流、租約跟著結束），之後的請求開新的 context；
  * 6. 停止定期 fetch（`hooks.stopFetch`，P0-09；P0-09 的 fetch 迴圈也要檢查狀態，`project.fetch`）。
  *
- * 第 4 步 commit 之前失敗時恢復 merge（`hooks.resumeMerges`）；commit 之後專案已經封存，不恢復 merge，照樣停止 fetch。
+ * 第 4 步 commit 之前失敗時恢復 merge（`hooks.resumeMerges`）；commit 之後專案已經封存，不恢復 merge，照樣停止 fetch。解除封存時
+ * 恢復 merge 和 fetch：不然同一個程序裡解除封存之後，merge 和分支合併會一直回應 `merge.stopped`，直到重新啟動。
  *
  * 刪除的順序（29 §7）：
  * 1. 權限、已封存、輸入的名稱先檢查（不進閘門），通過後在寫入閘門的獨占區段裡再檢查一次、標成刪除進行中：端點從這時起
@@ -45,7 +46,7 @@ import { createProjectWriteGate, type ProjectWriteGate } from './write-gate'
  */
 export type ProjectLifecycleHooks = Readonly<{
 	stopMerges?: (projectId: string) => void | Promise<void>
-	/** 封存在寫入 `archived_at` 之前失敗時恢復 merge。 */
+	/** 封存在寫入 `archived_at` 之前失敗時，以及解除封存時恢復 merge（merge 服務的計數不會小於 0，重新啟動之後解除封存也沒關係）。 */
 	resumeMerges?: (projectId: string) => void | Promise<void>
 	drainMergeQueue?: (projectId: string) => Promise<void>
 	/** 回傳還沒歸檔的留言串；丟出錯誤也算失敗，封存照常完成。 */
@@ -172,6 +173,8 @@ export function createProjectLifecycle(options: ProjectLifecycleOptions): Projec
 	async function unarchive(idOrSlug: string, actor: ProjectActor): Promise<ProjectView> {
 		const projects = await options.projects()
 		const project = await projects.unarchive(idOrSlug, actor)
+		// 封存成功時停下的 merge（commit 之後不恢復）在這裡恢復。
+		await hooks.resumeMerges?.(project.id)
 		await hooks.resumeFetch?.(project.id)
 		return project
 	}

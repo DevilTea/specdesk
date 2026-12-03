@@ -21,7 +21,7 @@ import type { BackupSigner } from '../../platform/secret-key'
 import { branchMergeDirection } from '../../platform/workspace/branch-model'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
 import type { ChangeSetService, ChangeSetView } from './change-sets'
-import { CREDENTIAL_FAILURES, type FetchOutcome } from './fetcher'
+import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
 import { explicitRejection, type MergeService } from './merge'
@@ -294,8 +294,8 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 						// 這一組來源和目的已經有結果不明的紀錄：紀錄留著，回應結果不明，不說「沒有 merge」（〔推得：D244〕）。
 						const pending = (await (await options.branchMerges()).pending(projectId)).find(record => record.sourceBranch === source && record.targetBranch === target)
 						if (pending)
-							throw new BranchMergeError('branch_merge.result_unknown', `Fetching the repository before the branch merge failed, and an earlier branch merge of ${source} into ${target} has an unknown result, so whether it lands is still not known (D244); a later fetch settles it, and merging again pushes the same commit.`, { failure: fetched.reason, recordedSourceCommit: pending.sourceCommit })
-						throw new BranchMergeError('branch_merge.fetch_failed', 'Fetching the repository before the branch merge failed, so nothing was merged (23 §2); try again later.', { failure: fetched.reason })
+							throw new BranchMergeError('branch_merge.result_unknown', `Fetching the repository before the branch merge failed, and an earlier branch merge of ${source} into ${target} has an unknown result, so whether it lands is still not known (D244); a later fetch settles it, and merging again pushes the same commit.`, { failure: fetchFailureCategory(fetched), recordedSourceCommit: pending.sourceCommit })
+						throw new BranchMergeError('branch_merge.fetch_failed', 'Fetching the repository before the branch merge failed, so nothing was merged (23 §2); try again later.', { failure: fetchFailureCategory(fetched) })
 					}
 					const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, { source, target, expected }, actor, attempt))
 					if (outcome.kind === 'retry') continue
@@ -588,7 +588,7 @@ export function createBranchMergeService(options: BranchMergeServiceOptions): Br
 		const fetched = await options.fetchNow(projectId)
 		if (!fetched.fetched) {
 			await assertState(projectId, 'branch.create')
-			throw new BranchMergeError('branch.push_failed', 'Fetching the repository failed, so the branch was not created; try again later.', { failure: fetched.reason })
+			throw new BranchMergeError('branch.push_failed', 'Fetching the repository failed, so the branch was not created; try again later.', { failure: fetchFailureCategory(fetched) })
 		}
 		const created = await options.writeGate.shared(projectId, async () => {
 			await assertState(projectId, 'branch.create')

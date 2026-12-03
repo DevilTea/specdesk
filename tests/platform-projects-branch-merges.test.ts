@@ -31,6 +31,7 @@ import { createChangeSetService, type ChangeSetService } from '../src/server/pro
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { createProjectLifecycle } from '../src/server/projects/lifecycle'
 import { createMergeService, type MergeService, type MergeServiceOptions } from '../src/server/projects/merge'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
@@ -694,7 +695,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		h.http!.setUnavailable(true)
 		for (let round = 0; round < 2; round++) {
 			const refused = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
-			expect(refused).toMatchObject({ code: 'branch_merge.fetch_failed', failure: 'failed' })
+			expect(refused).toMatchObject({ code: 'branch_merge.fetch_failed', failure: 'network' })
 			expect(refused.message).toContain('nothing was merged')
 			expect(refused.message).not.toMatch(/unable to access|503|127\.0\.0\.1/u)
 		}
@@ -737,8 +738,10 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		expect(pending).toMatchObject({ sourceBranch: RELEASE, targetBranch: 'main', baseCommit: before })
 		h.http!.setUnavailable(true)
 		const unknown = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
-		expect(unknown).toMatchObject({ code: 'branch_merge.result_unknown', failure: 'failed', recordedSourceCommit: pending!.sourceCommit })
+		expect(unknown).toMatchObject({ code: 'branch_merge.result_unknown', failure: 'network', recordedSourceCommit: pending!.sourceCommit })
 		expect(unknown.message).not.toContain('nothing was merged')
+		// 只有同一組來源和目的的紀錄算數：同一個目的分支、別的來源，這次請求確實沒有 merge 任何東西，照樣回應 fetch_failed。
+		expect(await quietly(() => refusal(h.branches.merge(h.projectId, { source: 'develop', target: 'main' }, h.admin)))).toMatchObject({ code: 'branch_merge.fetch_failed', failure: 'network' })
 		expect((await branchStore.pending(h.projectId)).map(item => item.id)).toEqual([pending!.id])
 		expect((await auditOf(h.projectId)).filter(event => event.action === 'branch_merge.refused')).toEqual([])
 		expect((await projects.projectState(h.projectId))?.credentialsFailed).toBe(false)
@@ -750,7 +753,7 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		ref.moveOnPush = true
 		const second = await quietly(() => refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)))
 		ref.armed = false
-		expect(second).toMatchObject({ code: 'branch_merge.result_unknown', failure: 'failed' })
+		expect(second).toMatchObject({ code: 'branch_merge.result_unknown', failure: 'network' })
 		const [kept] = await branchStore.pending(h.projectId)
 		expect(kept).toBeDefined()
 		expect(remoteHead(h.remote, 'main')).toBe(ref.moved)
@@ -827,6 +830,28 @@ describe.each(TEST_DATABASE_KINDS)('branch merges on %s', (kind) => {
 		h.merges.stopMerges(h.projectId)
 		expect(await refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin))).toMatchObject({ code: 'branch_merge.stopped' })
 		h.merges.resumeMerges(h.projectId)
+	}, GIT_HEAVY_MS)
+
+	it('merges branches in the same process after the project is unarchived (D185)', async () => {
+		const h = await harness()
+		// 和伺服器 runtime 一樣接起來的封存流程（`runtime.ts` 的 hooks）。
+		const lifecycle = createProjectLifecycle({
+			projects: async () => projects,
+			registry: h.registry,
+			dataDirectory: h.home,
+			hooks: {
+				stopMerges: id => h.merges.stopMerges(id),
+				resumeMerges: id => h.merges.resumeMerges(id),
+				drainMergeQueue: id => h.merges.drainMergeQueue(id),
+				stopFetch: id => h.fetcher.stopFetch(id),
+				resumeFetch: id => h.fetcher.resumeFetch(id),
+			},
+		})
+		await changeOn(h, RELEASE, engine => setModules(engine, ['ui']))
+		await quietly(() => lifecycle.archive(h.projectId, h.admin))
+		expect(await refusal(h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin))).toMatchObject({ code: 'project.archived' })
+		await lifecycle.unarchive(h.projectId, h.admin)
+		expect(await h.branches.merge(h.projectId, { source: RELEASE, target: 'main' }, h.admin)).toMatchObject({ kind: 'merged' })
 	}, GIT_HEAVY_MS)
 
 	it('queues a branch merge behind a change set merge into the same target (22 §3, 23 §5 item 6)', async () => {

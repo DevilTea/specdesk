@@ -95,6 +95,7 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 				return { unarchived: [] }
 			},
 			stopFetch: async () => { order.push(`stopFetch:${(await projects.projectState(projectId))!.archived ? 'archived' : 'writable'}`) },
+			resumeMerges: () => { order.push('resumeMerges') },
 			resumeFetch: () => { order.push('resumeFetch') },
 		}
 		const unloads: string[] = []
@@ -111,7 +112,8 @@ describe.each(TEST_DATABASE_KINDS)('archiving and deleting a project on the serv
 		expect((await registry.open(project.id)).projectId).toBe(project.id)
 		expect((await listAudit(database.db, { projectId: project.id }))[0]).toMatchObject({ action: 'project.archived', details: { unarchivedThreads: [], archiveMergeError: null } })
 		expect(await lifecycle.unarchive(project.slug, actor)).toMatchObject({ archived: false })
-		expect(order.at(-1)).toBe('resumeFetch')
+		// 解除封存時恢復封存成功時停下的 merge（commit 之後不恢復），再恢復 fetch：同一個程序不必重新啟動就能 merge。
+		expect(order.slice(-2)).toEqual(['resumeMerges', 'resumeFetch'])
 	})
 
 	it('still archives when the archive merge fails, and says which threads stayed in the database (D185)', async () => {
