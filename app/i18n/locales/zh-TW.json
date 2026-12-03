@@ -498,7 +498,12 @@
       "invalid_batch": "這一批操作無法照寫的內容套用。",
       "invalid_cursor": "分頁游標不正確，請從第一頁開始。",
       "expected_revision_required": "這一批修改了節點，卻沒有帶讀到的版本。",
-      "conflict_revision_required": "這個節點和目標分支衝突，請以目標分支的版本為基礎撰寫。"
+      "conflict_revision_required": "這個節點和目標分支衝突，請以目標分支的版本為基礎撰寫。",
+      "batch_too_large": "這一批的關係目標太多，請拆成幾批。",
+      "too_many_revisions": "expectedRevisions 列的資源比這一批能修改的還多。",
+      "alias_used_before_create": "有操作在建立暫時代號的操作之前就用了它。",
+      "ambiguous_node": "這個內嵌節點 ID 出現在好幾個節點裡，請指定要操作哪一份。",
+      "too_many_targets": "關係的目標超過上限。"
     },
     "gherkin": {
       "unsupported_language": "關鍵字語言不是 Gherkin 官方支援的語言代碼（例如 en、zh-TW）。",

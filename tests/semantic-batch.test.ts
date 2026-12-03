@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -48,6 +48,9 @@ async function refusal(promise: Promise<unknown>): Promise<SemanticBatchError> {
 	throw new Error('expected a SemanticBatchError')
 }
 
+/** 用 ID 讀一個節點，只取找到的那一個（讀取略過的檔案另外測）。 */
+const nodeById = async (engine: FileNativePersistence, id: string) => (await readSemanticNodeById(engine, id)).view
+
 const steps = [{ keyword: 'when' as const, text: '送出' }, { keyword: 'then' as const, text: '看到結果' }]
 const missingId = () => createUuidV7Generator()()
 
@@ -65,7 +68,7 @@ async function graph(engine: FileNativePersistence) {
 async function revisionsOf(engine: FileNativePersistence, ...ids: string[]): Promise<Record<string, string>> {
 	const result: Record<string, string> = {}
 	for (const id of ids) {
-		const found = await readSemanticNodeById(engine, id)
+		const found = await nodeById(engine, id)
 		if (!found) throw new Error(`no ${id}`)
 		result[found.resource.id] = found.resource.revision
 	}
@@ -232,7 +235,7 @@ describe('every batch write goes through nodes.ts (P1-01 review)', () => {
 		expect(added.operations[0]).toMatchObject({ kind: 'clause', id: c2, owner: { kind: 'contract', id: g.c.id } })
 		expect((await readSemanticNode(engine, 'contract', g.c.id))!.data.clauses).toEqual([{ id: g.c1, statement: 'C1 改過', notes: '為什麼' }, { id: c2, statement: 'C2', constrains: [g.a1] }])
 		expect((await readSemanticNode(engine, 'feature', g.a.id))!.data.rules.map(rule => rule.id)).toEqual([g.a1])
-		expect(await readSemanticNodeById(engine, g.a2)).toMatchObject({ node: { kind: 'rule', deleted: true, data: { statement: 'A2', notes: '備註' } } })
+		expect(await nodeById(engine, g.a2)).toMatchObject({ node: { kind: 'rule', deleted: true, data: { statement: 'A2', notes: '備註' } } })
 		// 已刪除的節點不能改、不能再刪；復原用同一個 ID，內容不變。
 		const revisions = await revisionsOf(engine, g.a.id)
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.a2, data: { statement: 'x' } }], revisions)))).toMatchObject({ code: 'semantic.resource_deleted', diagnostics: [expect.objectContaining({ code: 'semantic.node_deleted' })] })
@@ -308,7 +311,7 @@ describe('moving Rules and Clauses keeps their IDs (11 §2, spec-tool reparent, 
 		const promoted = await applySemanticBatch(engine, batch([{ op: 'move', id: g.a2, to: g.c.id, constrains: [g.b.id] }], await revisionsOf(engine, g.a.id, g.c.id)))
 		expect(promoted.operations[0]).toMatchObject({ kind: 'clause', id: g.a2, owner: { kind: 'contract', id: g.c.id } })
 		expect((await readSemanticNode(engine, 'contract', g.c.id))!.data.clauses).toEqual([{ id: g.c1, statement: 'C1' }, { id: g.a2, statement: 'A2', notes: '備註', constrains: [g.b.id] }])
-		expect(await readSemanticNodeById(engine, g.a2)).toMatchObject({ node: { kind: 'clause' } })
+		expect(await nodeById(engine, g.a2)).toMatchObject({ node: { kind: 'clause' } })
 		// Clause → Rule：自己的 constrains 要明確拿掉。
 		const revisions = await revisionsOf(engine, g.c.id, g.b.id)
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'move', id: g.a2, to: g.b.id }], revisions)))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.conversion_drops_relation', path: '/operations/0/dropConstrains' })] })
@@ -331,7 +334,7 @@ describe('moving Rules and Clauses keeps their IDs (11 §2, spec-tool reparent, 
 			{ op: 'move', id: g.a2, to: other.id },
 			{ op: 'create', kind: 'clause', owner: g.c.id, data: { statement: 'C2' } },
 		], await revisionsOf(engine, g.a.id, g.c.id, other.id)))
-		expect(await readSemanticNodeById(engine, g.a2)).toMatchObject({ node: { kind: 'clause' }, resource: { id: other.id } })
+		expect(await nodeById(engine, g.a2)).toMatchObject({ node: { kind: 'clause' }, resource: { id: other.id } })
 		expect((await readSemanticNode(engine, 'contract', g.c.id))!.data.clauses[0]).toEqual({ id: g.c1, statement: 'C1', constrains: [g.a2] })
 		// 目的地自己的 Clause（D1）指向的 Rule 搬進同一個 Contract：一樣寫得進去。
 		await applySemanticBatch(engine, batch([{ op: 'move', id: g.a1, to: other.id }], await revisionsOf(engine, g.a.id, other.id)))
@@ -400,8 +403,11 @@ describe('expected revisions (ExpectedRevisionMutation, D230)', () => {
 		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'move', id: g.a1, to: g.b.id }], stale)))).toMatchObject({ code: 'semantic.revision_conflict', diagnostics: [expect.objectContaining({ path: `/expectedRevisions/${g.b.id}` })] })
 		// 沒有改到的資源也照樣比對；不是資源的 key 拒絕。
 		const fresh = await revisionsOf(engine, g.a.id, g.b.id)
-		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.a1, data: { statement: 'x' } }], { ...fresh, [g.c.id]: 'r_stale' })))).toMatchObject({ diagnostics: [expect.objectContaining({ path: `/expectedRevisions/${g.c.id}` })] })
-		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.a1, data: { statement: 'x' } }], { ...fresh, [g.a1]: 'r' })))).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.node_not_found' })] })
+		const two: SemanticOperation[] = [{ op: 'update', id: g.a1, data: { statement: 'x' } }, { op: 'update', id: g.b1, data: { statement: 'y' } }]
+		expect(await refusal(applySemanticBatch(engine, batch(two, { ...fresh, [g.c.id]: 'r_stale' })))).toMatchObject({ diagnostics: [expect.objectContaining({ path: `/expectedRevisions/${g.c.id}` })] })
+		expect(await refusal(applySemanticBatch(engine, batch(two, { ...fresh, [g.a1]: 'r' })))).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.node_not_found' })] })
+		// 一個操作最多改到兩個資源：expectedRevisions 比操作數的兩倍還多時整批拒絕（P1-03 review）。
+		expect(await refusal(applySemanticBatch(engine, batch([two[0]!], { ...fresh, [g.c.id]: 'r' })))).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.too_many_revisions', path: '/expectedRevisions' })] })
 		// 內容沒有改變的操作不寫入，也不需要 revision。
 		expect(await applySemanticBatch(engine, batch([{ op: 'move', id: g.a1, to: g.a.id }]))).toMatchObject({ resources: [] })
 	})
@@ -462,11 +468,11 @@ describe('focused reads (P1-03; 24 §1, D252)', () => {
 		const g = await graph(engine)
 		await applySemanticBatch(engine, batch([{ op: 'delete', id: g.a2 }], await revisionsOf(engine, g.a.id)))
 		await applySemanticBatch(engine, batch([{ op: 'delete', id: g.c.id }], await revisionsOf(engine, g.c.id)))
-		const rule = await readSemanticNodeById(engine, g.a1)
+		const rule = await nodeById(engine, g.a1)
 		const feature = await readSemanticNode(engine, 'feature', g.a.id)
 		expect(rule).toEqual({ node: { kind: 'rule', id: g.a1, deleted: false, data: { statement: 'A1' } }, resource: { kind: 'feature', id: g.a.id, revision: feature!.revision, deleted: false, title: 'A' }, diagnostics: [] })
-		expect((await readSemanticNodeById(engine, g.a.id))!.node.data).toEqual({ title: 'A', summary: 'a', rules: [{ id: g.a1, statement: 'A1' }] })
-		expect(await readSemanticNodeById(engine, missingId())).toBeUndefined()
+		expect((await nodeById(engine, g.a.id))!.node.data).toEqual({ title: 'A', summary: 'a', rules: [{ id: g.a1, statement: 'A1' }] })
+		expect(await nodeById(engine, missingId())).toBeUndefined()
 		const outline = await semanticOutline(engine)
 		expect(outline.entries.map(entry => entry.id)).toEqual([g.a.id, g.b.id].sort())
 		expect(outline.entries.find(entry => entry.id === g.a.id)).toEqual({ kind: 'feature', id: g.a.id, revision: feature!.revision, title: 'A', rules: [{ id: g.a1, kind: 'rule', statement: 'A1' }] })
@@ -476,9 +482,9 @@ describe('focused reads (P1-03; 24 §1, D252)', () => {
 		const first = await semanticOutline(engine, { limit: 1 })
 		expect(first.entries).toHaveLength(1)
 		const second = await semanticOutline(engine, { limit: 1, cursor: first.nextCursor! })
-		expect(second).toEqual({ entries: [expect.objectContaining({ id: [g.a.id, g.b.id].sort()[1] })] })
+		expect(second).toEqual({ entries: [expect.objectContaining({ id: [g.a.id, g.b.id].sort()[1] })], diagnostics: [] })
 		const found = await searchSemanticNodes(engine, { query: 'a2' })
-		expect(found).toEqual({ matches: [], truncated: false })
+		expect(found).toEqual({ matches: [], truncated: false, diagnostics: [] })
 		const a = await searchSemanticNodes(engine, { query: 'a' })
 		expect(a.matches.map(match => [match.kind, match.id, match.fields])).toEqual([['feature', g.a.id, ['/title', '/summary']], ['rule', g.a1, ['/statement']]])
 		expect((await searchSemanticNodes(engine, { query: 'a', limit: 1 })).truncated).toBe(true)
@@ -486,3 +492,132 @@ describe('focused reads (P1-03; 24 §1, D252)', () => {
 	})
 })
 
+
+// ---- PR #76 review ----
+
+describe('limits keep one batch from holding the change set for long (P1-03 review)', () => {
+	it('keeps relation edits on a node with 1000 targets fast, and refuses over-cap relations and batches', async () => {
+		const { engine } = await openEngine()
+		const targets = Array.from({ length: 1000 }, () => missingId())
+		const story = await createSemanticNode(engine, 'story', { title: 'T', actor: 'A', goal: 'G', value: 'V', motivates: targets })
+		// 每個操作換掉一半的目標：一批最多 10000 個目標，這就是同一個節點上能做到的最壞情況（review 量到 N=40 要 19 秒）。
+		let current = targets
+		const operations: SemanticOperation[] = Array.from({ length: 10 }, () => {
+			const remove = current.slice(0, 500)
+			const add = Array.from({ length: 500 }, () => missingId())
+			current = [...current.slice(500), ...add]
+			return { op: 'relate', id: story.id, relation: 'motivates', remove, add }
+		})
+		const started = performance.now()
+		await applySemanticBatch(engine, batch(operations, { [story.id]: story.revision }))
+		// 寬鬆的上限：review 量到的二次方行為在這個量級要幾十秒。
+		expect(performance.now() - started).toBeLessThan(15_000)
+		expect((await readSemanticNode(engine, 'story', story.id))!.data.motivates).toHaveLength(1000)
+		// 單一關係最多 1000 個目標，每一條寫入路徑都檢查（單一寫入也是）。
+		const tooMany = await refusal(applySemanticBatch(engine, batch([{ op: 'relate', id: story.id, relation: 'motivates', add: [missingId()] }], await revisionsOf(engine, story.id))))
+		expect(tooMany.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.too_many_targets' })])
+		// 一批的關係目標總數有上限。
+		const big: SemanticOperation[] = Array.from({ length: 11 }, () => ({ op: 'create', kind: 'story', data: { title: 'T', actor: 'A', goal: 'G', value: 'V', motivates: Array.from({ length: 1000 }, () => missingId()) } }))
+		expect(await refusal(applySemanticBatch(engine, batch(big)))).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.batch_too_large', path: '/operations' })] })
+	})
+})
+
+describe('duplicate embedded IDs across files (D255)', () => {
+	/** 兩個 Feature 都有沒刪除的同一條 Rule（例如兩個變更集各自搬了它，先後 merge）：直接在磁碟上做出這個狀態。 */
+	async function duplicated() {
+		const opened = await openEngine()
+		const g = await graph(opened.engine)
+		const path = join(opened.root, 'semantic', 'features', `${g.b.id}.json`)
+		const stored = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown> & { rules: unknown[] }
+		await writeFile(path, `${JSON.stringify({ ...stored, rules: [...stored.rules, { id: g.a2, statement: 'A2 的另一份' }] }, null, 2)}\n`)
+		return { ...opened, g }
+	}
+
+	it('keeps both files writable, asks which copy to act on, and removes one copy without a deletion mark while another live copy remains', async () => {
+		const { engine, g } = await duplicated()
+		// 兩個檔案都照樣寫得進去（只拒絕這次新加的重複）。
+		await applySemanticBatch(engine, batch([
+			{ op: 'update', id: g.a.id, data: { title: 'A 改過', summary: 'a', rules: [{ id: g.a1, statement: 'A1' }, { id: g.a2, statement: 'A2', notes: '備註' }] } },
+			{ op: 'update', id: g.b1, data: { statement: 'B1 改過' } },
+		], await revisionsOf(engine, g.a.id, g.b.id)))
+		const revisions = await revisionsOf(engine, g.a.id, g.b.id)
+		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'update', id: g.a2, data: { statement: 'x' } }], revisions)))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.ambiguous_node', path: '/operations/0/id' })] })
+		expect(await refusal(applySemanticBatch(engine, batch([{ op: 'delete', id: g.a2, owner: g.c.id }], revisions)))).toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.invalid_owner', path: '/operations/0/owner' })] })
+		// 拿掉 B 裡的那一份：不留刪除標記；A 的那一份不受影響。
+		const removed = await applySemanticBatch(engine, batch([{ op: 'delete', id: g.a2, owner: g.b.id }], revisions))
+		expect(removed.operations[0]).toMatchObject({ op: 'delete', removedDuplicate: true, owner: { id: g.b.id } })
+		expect((await readSemanticNode(engine, 'feature', g.b.id, { includeDeletedNodes: true }))!.data.rules).toEqual([{ id: g.b1, statement: 'B1 改過' }])
+		expect((await readSemanticNode(engine, 'feature', g.a.id))!.data.rules.map(rule => rule.id)).toEqual([g.a1, g.a2])
+		// 最後一份照 D252 軟刪除，不需要 owner。
+		await applySemanticBatch(engine, batch([{ op: 'delete', id: g.a2 }], await revisionsOf(engine, g.a.id)))
+		expect(await nodeById(engine, g.a2)).toMatchObject({ node: { deleted: true }, resource: { id: g.a.id } })
+	})
+
+	it('still refuses a duplicate this write introduces', async () => {
+		const { engine, g } = await duplicated()
+		// 把 A 的 A2 搬進已經有一份的 B：同一個檔案裡重複。
+		const moved = await refusal(applySemanticBatch(engine, batch([{ op: 'move', id: g.a2, owner: g.a.id, to: g.b.id }], await revisionsOf(engine, g.a.id, g.b.id))))
+		expect(moved.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.duplicate_node_id' })])
+		// 繞過批次工具，直接把 A1 寫進 C 當成 Clause：A1 是新加進 C 的、已經是 A 的 Rule。
+		const c = (await readSemanticNode(engine, 'contract', g.c.id))!
+		const direct = engine.collection('contract').update({ id: g.c.id, expectedRevision: c.revision, data: { ...c.data, clauses: [...c.data.clauses, { id: g.a1, statement: 'X' }] } as never })
+		await expect(direct).rejects.toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.duplicate_node_id' })] })
+	})
+})
+
+describe('newly added relations are judged by node (11 §2〔推得：D110、D250〕)', () => {
+	it('keeps a moved Clause\'s own relations, even to a node that became a Clause', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		await applySemanticBatch(engine, batch([{ op: 'relate', id: g.c1, relation: 'constrains', add: [g.a1] }], await revisionsOf(engine, g.c.id)))
+		const d = await createSemanticNode(engine, 'contract', { title: 'D', summary: 'd', constrains: [g.b.id], clauses: [] })
+		const e = await createSemanticNode(engine, 'contract', { title: 'E', summary: 'e', constrains: [g.b.id], clauses: [] })
+		// A1 轉成 Clause（C1 的 constrains 留下種類不對的關係，之後由 validate 標出）。
+		await applySemanticBatch(engine, batch([{ op: 'move', id: g.a1, to: d.id }], await revisionsOf(engine, g.a.id, d.id)))
+		// 再把 C1 從 C 搬到 E：C1 原本就有這個關係，不算新加。
+		await applySemanticBatch(engine, batch([{ op: 'move', id: g.c1, to: e.id }], await revisionsOf(engine, g.c.id, e.id)))
+		expect((await readSemanticNode(engine, 'contract', e.id))!.data.clauses).toEqual([{ id: g.c1, statement: 'C1', constrains: [g.a1] }])
+	})
+})
+
+describe('focused reads skip an unreadable file (P1-03 review)', () => {
+	it('lists the other nodes and names the broken file in diagnostics; a direct read of it is a clear refusal', async () => {
+		const { engine, root } = await openEngine()
+		const g = await graph(engine)
+		await writeFile(join(root, 'semantic', 'features', `${g.b.id}.json`), '{ not json')
+		const outline = await semanticOutline(engine)
+		expect(outline.entries.map(entry => entry.id).sort()).toEqual([g.a.id, g.c.id].sort())
+		expect(outline.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.unreadable_resource', path: `semantic/features/${g.b.id}.json` })])
+		expect((await searchSemanticNodes(engine, { query: 'C1' })).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.unreadable_resource' })])
+		const clause = await readSemanticNodeById(engine, g.c1)
+		expect(clause.view).toMatchObject({ node: { kind: 'clause' } })
+		const missing = await readSemanticNodeById(engine, missingId())
+		expect(missing).toEqual({ diagnostics: [expect.objectContaining({ path: `semantic/features/${g.b.id}.json` })] })
+		await expect(readSemanticNodeById(engine, g.b.id)).rejects.toMatchObject({ code: 'semantic.unreadable_resource' })
+		// 批次寫入也不被它擋住（找內嵌節點時略過）。
+		await applySemanticBatch(engine, batch([{ op: 'update', id: g.c1, data: { statement: 'C1 改過' } }], await revisionsOf(engine, g.c.id)))
+	})
+})
+
+describe('pre-assigned IDs in the storage engine (P1-03 review)', () => {
+	it('refuses a pre-assigned ID that is another resource (even soft-deleted, in another collection) or an embedded node', async () => {
+		const { engine } = await openEngine()
+		const g = await graph(engine)
+		await applySemanticBatch(engine, batch([{ op: 'delete', id: g.b.id }], await revisionsOf(engine, g.b.id)))
+		const story = { title: 'T', actor: 'A', goal: 'G', value: 'V', motivates: [g.a.id] }
+		await expect(engine.writeBatch([{ action: 'create', kind: 'story', id: g.b.id, data: story }])).rejects.toMatchObject({ code: 'persistence.resource_exists' })
+		await expect(engine.writeBatch([{ action: 'create', kind: 'story', id: g.c.id, data: story }])).rejects.toMatchObject({ code: 'persistence.resource_exists' })
+		await expect(engine.writeBatch([{ action: 'create', kind: 'story', id: g.a1, data: story }])).rejects.toMatchObject({ diagnostics: [expect.objectContaining({ code: 'semantic.duplicate_node_id' })] })
+	})
+})
+
+describe('acting on an alias before its create (P1-03 review)', () => {
+	it('names the alias instead of answering not found', async () => {
+		const { engine } = await openEngine()
+		const refused = await refusal(applySemanticBatch(engine, batch([
+			{ op: 'create', kind: 'rule', owner: 'tmp:f', data: { statement: 'R' } },
+			{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: 'F', summary: 'S', rules: [] } },
+		])))
+		expect(refused).toMatchObject({ code: 'semantic.invalid_batch', diagnostics: [expect.objectContaining({ code: 'semantic.alias_used_before_create', path: '/operations/0/owner', message: expect.stringContaining('tmp:f') })] })
+	})
+})

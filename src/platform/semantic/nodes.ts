@@ -84,6 +84,8 @@ export type SemanticSource = Readonly<{
 	collection(kind: string): Readonly<{
 		read(id: string): Promise<StoredResource | undefined>
 		list(options?: Readonly<{ includeDeleted?: boolean }>): Promise<readonly StoredResource[]>
+		/** 資源 ID，不讀內容：逐一讀、讀不懂的檔案只略過那一個（{@link list} 遇到讀不懂的檔案整個失敗）。 */
+		ids(): Promise<readonly string[]>
 	}>
 }>
 

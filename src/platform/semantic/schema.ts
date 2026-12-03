@@ -73,6 +73,12 @@ export const RELATION_TARGET_KINDS: Readonly<Record<'story.motivates' | 'scenari
 })
 
 /**
+ * 一個關係最多幾個目標（每一條寫入路徑都檢查）：防止一次寫入或一批操作在單一節點上堆出幾萬個目標、讓寫入佔住鎖太久（P1-03
+ * review）。數字是實作的上限，不是規格。
+ */
+export const MAX_RELATION_TARGETS = 1000
+
+/**
  * 一個節點內容裡的一組關係目標：JSON pointer、關係、允許的目標種類和目標 ID。`node` 是這組關係所屬的節點（資源本身是
  * `''`，Clause 是它的 ID），用來和改寫前的版本對照。
  */
@@ -186,6 +192,12 @@ export function embeddedNodes(kind: SemanticResourceKind, data: JsonObject): rea
 /** 內嵌節點所在的欄位：Feature 的 `rules`、Contract 的 `clauses`。 */
 export const EMBEDDED_FIELDS: Readonly<Partial<Record<SemanticResourceKind, 'rules' | 'clauses'>>> = Object.freeze({ feature: 'rules', contract: 'clauses' })
 
+/**
+ * 一組關係在這次寫入之前的目標（以節點判斷：搬到另一個檔案的 Clause，看它原本所在檔案裡的關係，11 §2〔推得：D110、D250〕）；
+ * 這個節點原本沒有這個關係時是 `undefined`。
+ */
+export type PreviousRelations = (field: RelationField) => Promise<ReadonlySet<string> | undefined>
+
 /** 找出一個 ID 是哪一種節點或資源；不存在時是 `undefined`（D110：不擋寫入）。 */
 export type NodeKindResolver = (id: string) => Promise<string | undefined>
 
@@ -193,16 +205,14 @@ export type NodeKindResolver = (id: string) => Promise<string | undefined>
  * 關係的目標存在、但種類不在允許範圍內時寫入拒絕（11 §2、D250）。目標不存在不在這裡處理（D110）；已軟刪除的目標仍然存在，
  * 照樣檢查種類。`resolve` 回傳的種類可以是語意節點以外的資源（例如其他集合），一樣不允許。
  *
- * 只檢查這次寫入**新加**的關係：`previous`（改寫前的內容）裡同一個節點已經有的同一個目標不再檢查。原本合法的關係可能因為
+ * 只檢查這次寫入**新加**的關係：同一個節點在這次寫入之前已經有的同一個目標（`previous`，以節點判斷）不再檢查。原本合法的關係可能因為
  * 目標改了種類（Rule 和 Clause 互轉）而變成種類不對，那牽涉其他節點，照 D110 只產生診斷，不擋寫入（11 §2〔推得：D110、
  * D250〕）；不然轉換的那一次寫入，以及之後任何一次改寫這個資源，都會因為不是這次寫的關係被拒絕。
  */
-export async function checkRelationKinds(kind: SemanticResourceKind, data: JsonObject, resolve: NodeKindResolver, previous?: JsonObject): Promise<readonly Diagnostic[]> {
+export async function checkRelationKinds(kind: SemanticResourceKind, data: JsonObject, resolve: NodeKindResolver, previous?: PreviousRelations): Promise<readonly Diagnostic[]> {
 	const issues = new Issues()
-	const existing = new Map<string, ReadonlySet<string>>()
-	for (const field of previous ? relationFields(kind, previous) : []) existing.set(`${field.node}\0${field.relation}`, new Set(field.targets))
 	for (const field of relationFields(kind, data)) {
-		const kept = existing.get(`${field.node}\0${field.relation}`)
+		const kept = await previous?.(field)
 		for (const [index, target] of field.targets.entries()) {
 			if (kept?.has(target)) continue
 			const targetKind = await resolve(target)
@@ -263,6 +273,10 @@ function targets(issues: Issues, value: Record<string, unknown>, path: string, f
 		return
 	}
 	if (item.length === 0) issues.add('semantic.required', at, `${field} needs at least one target${required ? '' : '; leave it out instead'}.`)
+	if (item.length > MAX_RELATION_TARGETS) {
+		issues.add('semantic.too_many_targets', at, `${field} names ${item.length} targets; a relation has at most ${MAX_RELATION_TARGETS}.`)
+		return
+	}
 	const seen = new Set<string>()
 	for (const [index, target] of item.entries()) {
 		if (!isUuidV7(target)) issues.add('semantic.invalid_id', jsonPointer(at, index), 'A relation target is a lowercase UUIDv7 internal ID (D57).')

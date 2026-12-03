@@ -41,14 +41,22 @@ import {
  *     spec-tool 的 promote（拒絕）不同。
  *   - Clause → Rule：Clause 有自己的 `constrains` 時要帶 `dropConstrains: true` 才拿掉（spec-tool 的 demote 要明確的空關係）。
  *   - Rule 的 `uiNotNeeded`（D84）在 Clause 沒有對應的欄位，帶著它的 Rule 不能轉成 Clause（RFC 沒有規定，先拒絕，見回報）；
- *     `notes` 兩邊都有，照樣帶過去。已刪除的節點要先復原才能搬（同上，先拒絕）。
+ *     兩種節點都有的欄位（`statement`、`notes`，以及之後加上的共同欄位）原樣帶過去，只處理單邊才有的欄位。已刪除的節點要先
+ *     復原才能搬（同上，先拒絕）。
  * - `relate`：在 `motivates`（Story）、`demonstrates`（Scenario）、`constrains`（Contract、Clause）加上或拿掉目標；加上已經有的
  *   目標、拿掉沒有的目標都拒絕。Clause 本來沒有 `constrains` 時，加上目標就是寫自己的範圍（完整取代 Contract 的範圍，11 §2）。
+ * - **重複的內嵌節點 ID**（D255：兩個檔案有同一個 ID，例如兩個變更集各自搬了同一條 Rule）：直接操作這個 ID 時要用 `owner` 指定
+ *   是哪一份，沒有指定時拒絕（`semantic.ambiguous_node`）。`delete` 一份、而別的檔案還有沒刪除的一份時，直接從這個檔案拿掉，
+ *   不留刪除標記；最後一份照 D252 軟刪除。兩個檔案在重複的狀態下都照樣寫得進去（只拒絕這次新加的重複，`collections.ts`）。
+ * - **上限**：一批最多 {@link MAX_SEMANTIC_BATCH_OPERATIONS} 個操作、{@link MAX_SEMANTIC_BATCH_TARGETS} 個關係目標，
+ *   `expectedRevisions` 最多是操作數的兩倍（一個操作最多改到兩個資源）；單一關係最多 1000 個目標（`schema.ts`）。
  *
  * **暫時代號**（24 §1、D250）：`tmp:` 開頭，例如 `tmp:feature1`。交易一開始先替每個代號配發 ID（D134），再把所有寫內部 ID
  * 的位置（操作的 `id`、`owner`、`to`、`add`、`remove`、`constrains`，`data` 裡的關係和內嵌節點的 `id`）換成 ID，所以代號可以
  * 寫在定義它的操作之前（關係的目標）；直接操作一個節點（`update`、`move` 的 `id` 等）時，它要在這一步之前已經建立。代號重複、
- * 用了沒有定義的代號時整批拒絕。真正的 ID 一律是 UUIDv7，不會和 `tmp:` 代號混淆。回應附上代號 → ID 的對照表。
+ * 用了沒有定義的代號時整批拒絕；在建立它的操作之前就直接操作它，回 `semantic.alias_used_before_create`。真正的 ID 一律是
+ * UUIDv7，不會和 `tmp:` 代號混淆。回應附上代號 → ID 的對照表。之後的工作項目加上寫內部 ID 的欄位（例如 P1-20 決策表條件的
+ * `lifecycleId`、錨點、`{{ref:…}}`、`eventPath`）時，要一起加進 {@link resolveAliases} 的換代號位置，代號才會在內容檢查之前換掉。
  *
  * **`expectedRevisions`**：每個這一批會改到的既有資源都要帶讀到的 revision（以資源 ID 為 key；Rule、Clause 用所在的 Feature、
  * Contract），沒帶或不是目前的 revision 都拒絕（`ExpectedRevisionMutation`、spec-tool）。衝突中的資源在 worktree 裡是目標分支的
@@ -65,14 +73,20 @@ const ALIAS_PREFIX = 'tmp:'
 /** 一批最多幾個操作（防止一次呼叫佔住 worktree 太久；MCP 的請求另有 4 MiB 的上限）。 */
 export const MAX_SEMANTIC_BATCH_OPERATIONS = 200
 
+/**
+ * 一批裡所有寫關係目標的位置加起來最多幾個（`data` 裡的關係、`add`、`remove`、`constrains`）。單一關係另有
+ * `MAX_RELATION_TARGETS`（`schema.ts`，每一條寫入路徑都檢查）。都是實作的上限，不是規格（P1-03 review）。
+ */
+export const MAX_SEMANTIC_BATCH_TARGETS = 10_000
+
 type Data = Readonly<Record<string, unknown>>
 
 export type SemanticOperation =
 	| Readonly<{ op: 'create'; kind: SemanticNodeKind; alias?: string; owner?: string; data: Data }>
-	| Readonly<{ op: 'update'; id: string; data: Data }>
-	| Readonly<{ op: 'delete' | 'restore'; id: string }>
-	| Readonly<{ op: 'move'; id: string; to: string; constrains?: readonly string[]; dropConstrains?: boolean }>
-	| Readonly<{ op: 'relate'; id: string; relation: SemanticRelation; add?: readonly string[]; remove?: readonly string[] }>
+	| Readonly<{ op: 'update'; id: string; owner?: string; data: Data }>
+	| Readonly<{ op: 'delete' | 'restore'; id: string; owner?: string }>
+	| Readonly<{ op: 'move'; id: string; owner?: string; to: string; constrains?: readonly string[]; dropConstrains?: boolean }>
+	| Readonly<{ op: 'relate'; id: string; owner?: string; relation: SemanticRelation; add?: readonly string[]; remove?: readonly string[] }>
 
 export type SemanticBatchInput = Readonly<{
 	operations: readonly SemanticOperation[]
@@ -85,7 +99,15 @@ export type SemanticBatchOptions = Readonly<{
 }>
 
 /** 一個操作作用到的節點（Rule、Clause 帶所在的資源）。 */
-export type SemanticOperationResult = Readonly<{ index: number; op: SemanticOperation['op']; kind: SemanticNodeKind; id: string; owner?: Readonly<{ kind: SemanticResourceKind; id: string }> }>
+export type SemanticOperationResult = Readonly<{
+	index: number
+	op: SemanticOperation['op']
+	kind: SemanticNodeKind
+	id: string
+	owner?: Readonly<{ kind: SemanticResourceKind; id: string }>
+	/** `delete` 拿掉的是重複的一份（同一個 ID 在別的檔案還有沒刪除的一份），沒有留刪除標記（D255）。 */
+	removedDuplicate?: true
+}>
 
 export type SemanticBatchResult = Readonly<{
 	/** 暫時代號 → 配發的 ID。 */
@@ -129,14 +151,38 @@ export class SemanticBatchError extends Error {
 export async function applySemanticBatch(engine: FileNativePersistence, input: SemanticBatchInput, options: SemanticBatchOptions = {}): Promise<SemanticBatchResult> {
 	if (input.operations.length === 0 || input.operations.length > MAX_SEMANTIC_BATCH_OPERATIONS)
 		throw invalid(`A batch has 1 to ${MAX_SEMANTIC_BATCH_OPERATIONS} operations.`, [{ code: 'semantic.batch_size', path: '/operations', message: `A batch has 1 to ${MAX_SEMANTIC_BATCH_OPERATIONS} operations; split larger work into several batches.` }])
+	const targets = countTargets(input.operations)
+	if (targets > MAX_SEMANTIC_BATCH_TARGETS)
+		throw invalid('The batch names too many relation targets.', [{ code: 'semantic.batch_too_large', path: '/operations', message: `The batch names ${targets} relation targets; a batch has at most ${MAX_SEMANTIC_BATCH_TARGETS}. Split it into several batches.` }])
+	// 一個操作最多改到兩個資源（搬移的來源和目的地），expectedRevisions 不會需要更多。
+	const revisionKeys = Object.keys(input.expectedRevisions ?? {}).length
+	if (revisionKeys > input.operations.length * 2)
+		throw invalid('expectedRevisions names more resources than the batch can touch.', [{ code: 'semantic.too_many_revisions', path: '/expectedRevisions', message: `expectedRevisions has ${revisionKeys} entries; a batch of ${input.operations.length} operations touches at most ${input.operations.length * 2} resources.` }])
 	const generateId = () => engine.generateId()
 	const resolved = resolveAliases(input.operations, generateId)
-	const batch = new Batch(engine, generateId, resolved.carried)
+	const batch = new Batch(engine, generateId, resolved.carried, new Map([...resolved.aliases].map(([alias, id]) => [id, alias])))
 	const results: SemanticOperationResult[] = []
 	for (const [index, operation] of resolved.operations.entries()) results.push(await batch.apply(index, operation, resolved.assigned.get(index)))
 	const writes = await batch.plan(input.expectedRevisions ?? {}, options.conflicted ?? new Set())
 	const resources = await batch.write(writes)
 	return { aliases: Object.fromEntries(resolved.aliases), operations: results, resources }
+}
+
+/** 一批裡寫關係目標的位置總數（{@link MAX_SEMANTIC_BATCH_TARGETS}）。 */
+function countTargets(operations: readonly SemanticOperation[]): number {
+	const length = (value: unknown) => Array.isArray(value) ? value.length : 0
+	let total = 0
+	for (const operation of operations) {
+		if (operation.op === 'relate') total += length(operation.add) + length(operation.remove)
+		if (operation.op === 'move') total += length(operation.constrains)
+		if (operation.op !== 'create' && operation.op !== 'update') continue
+		for (const key of RELATION_KEYS) total += length(operation.data[key])
+		for (const key of EMBEDDED_KEYS) {
+			const list = operation.data[key]
+			for (const item of Array.isArray(list) ? list : []) if (isRecord(item)) total += length(item.constrains)
+		}
+	}
+	return total
 }
 
 // ---- 暫時代號 ----
@@ -232,21 +278,23 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		}
 		return copy
 	}
+	const owner = (operation: Readonly<{ owner?: string }>, at: string) => operation.owner !== undefined ? { owner: ref(operation.owner, `${at}/owner`) as string } : {}
 	const result = operations.map((operation, index): SemanticOperation => {
 		const at = `/operations/${index}`
 		switch (operation.op) {
 			case 'create':
 				return { ...operation, ...(operation.owner !== undefined ? { owner: ref(operation.owner, `${at}/owner`) as string } : {}), data: data(operation.data, `${at}/data`) }
 			case 'update':
-				return { ...operation, id: ref(operation.id, `${at}/id`) as string, data: data(operation.data, `${at}/data`) }
+				return { ...operation, ...owner(operation, at), id: ref(operation.id, `${at}/id`) as string, data: data(operation.data, `${at}/data`) }
 			case 'delete':
 			case 'restore':
-				return { ...operation, id: ref(operation.id, `${at}/id`) as string }
+				return { ...operation, ...owner(operation, at), id: ref(operation.id, `${at}/id`) as string }
 			case 'move':
-				return { ...operation, id: ref(operation.id, `${at}/id`) as string, to: ref(operation.to, `${at}/to`) as string, ...(operation.constrains ? { constrains: refs(operation.constrains, `${at}/constrains`) as string[] } : {}) }
+				return { ...operation, ...owner(operation, at), id: ref(operation.id, `${at}/id`) as string, to: ref(operation.to, `${at}/to`) as string, ...(operation.constrains ? { constrains: refs(operation.constrains, `${at}/constrains`) as string[] } : {}) }
 			case 'relate':
 				return {
 					...operation,
+					...owner(operation, at),
 					id: ref(operation.id, `${at}/id`) as string,
 					...(operation.add ? { add: refs(operation.add, `${at}/add`) as string[] } : {}),
 					...(operation.remove ? { remove: refs(operation.remove, `${at}/remove`) as string[] } : {}),
@@ -275,14 +323,16 @@ type Working = {
 }
 
 type EmbeddedHit = Readonly<{ owner: Working; kind: EmbeddedNodeKind; node: Readonly<Record<string, unknown>> }>
-type Target = Readonly<{ type: 'resource'; working: Working }> | (Readonly<{ type: 'embedded' }> & EmbeddedHit)
+/** `others`：同一個 ID 在其他檔案裡的另外幾份（D255）。 */
+type Target = Readonly<{ type: 'resource'; working: Working }> | (Readonly<{ type: 'embedded'; others: readonly EmbeddedHit[] }> & EmbeddedHit)
 
 class Batch {
 	private readonly resources = new Map<string, Working>()
 	private disk: Map<string, StoredResource & Readonly<{ kind: SemanticResourceKind }>> | undefined
-	private embeddedOwners: Map<string, string> | undefined
+	private embeddedOwners: Map<string, string[]> | undefined
 
-	constructor(private readonly engine: FileNativePersistence, private readonly generateId: () => string, private readonly carried: ReadonlySet<string>) {}
+	/** `aliasOf`：暫時代號配發的 ID → 代號，讓「在建立之前就操作」得到明確的錯誤。 */
+	constructor(private readonly engine: FileNativePersistence, private readonly generateId: () => string, private readonly carried: ReadonlySet<string>, private readonly aliasOf: ReadonlyMap<string, string>) {}
 
 	async apply(index: number, operation: SemanticOperation, aliasId: string | undefined): Promise<SemanticOperationResult> {
 		const at = `/operations/${index}`
@@ -297,7 +347,7 @@ class Batch {
 				return { index, op: 'create', kind: operation.kind, id }
 			}
 			case 'update': {
-				const target = await this.resolve(operation.id, `${at}/id`)
+				const target = await this.resolve(operation.id, `${at}/id`, operation.owner)
 				if (target.type === 'resource') {
 					const working = this.editable(target.working, index)
 					const prepared = this.prepare(index, working.kind, operation.data, working, {}, path => `${at}/data${path}`)
@@ -315,12 +365,17 @@ class Batch {
 			}
 			case 'delete':
 			case 'restore': {
-				const target = await this.resolve(operation.id, `${at}/id`)
+				const target = await this.resolve(operation.id, `${at}/id`, operation.owner)
 				if (target.type === 'resource') {
 					this.lifecycle(target.working, index, operation.op)
 					return { index, op: operation.op, kind: target.working.kind, id: target.working.id }
 				}
 				const owner = this.editable(target.owner, index)
+				// D255：同一個 ID 在別的檔案還有沒刪除的一份時，從這個檔案直接拿掉這一份，不留刪除標記（ID 沒有消失，不違反 D252）。
+				if (operation.op === 'delete' && target.others.some(other => other.node.deleted !== true)) {
+					this.editEmbedded(index, owner, liveNodes(owner).filter(node => node.id !== operation.id), undefined, { movedOut: new Set([operation.id]) })
+					return { index, op: 'delete', kind: target.kind, id: operation.id, owner: { kind: owner.kind, id: owner.id }, removedDuplicate: true }
+				}
 				const deleted = target.node.deleted === true
 				if (operation.op === 'delete' && deleted) throw new SemanticBatchError('semantic.resource_deleted', `The ${target.kind} is already deleted.`, [{ code: 'semantic.node_deleted', path: `${at}/id`, message: `The ${target.kind} ${operation.id} is already deleted (D252).` }])
 				if (operation.op === 'restore' && !deleted) throw invalid(`The ${target.kind} is not deleted.`, [{ code: 'semantic.node_not_deleted', path: `${at}/id`, message: `The ${target.kind} ${operation.id} is not deleted.` }])
@@ -351,7 +406,7 @@ class Batch {
 
 	private async move(index: number, operation: Extract<SemanticOperation, { op: 'move' }>): Promise<SemanticOperationResult> {
 		const at = `/operations/${index}`
-		const found = await this.resolve(operation.id, `${at}/id`)
+		const found = await this.resolve(operation.id, `${at}/id`, operation.owner)
 		if (found.type !== 'embedded') throw invalid('Only Rules and Clauses move.', [{ code: 'semantic.invalid_move', path: `${at}/id`, message: `${operation.id} is a ${found.working.kind}; move takes a Rule or a Clause (11 §2).` }])
 		this.liveNode(found, index)
 		const source = this.editable(found.owner, index)
@@ -373,9 +428,13 @@ class Batch {
 			throw invalid('The Clause has its own constrains, which a Rule cannot keep.', [{ code: 'semantic.conversion_drops_relation', path: `${at}/dropConstrains`, message: `The Clause ${operation.id} has its own constrains, and a Rule has none; pass dropConstrains: true to remove them when it becomes a Rule (spec-tool demote).` }])
 		const result: SemanticOperationResult = { index, op: 'move', kind: becomes, id: operation.id, owner: { kind: destination.kind, id: destination.id } }
 		if (source === destination) return result
-		const moved: Record<string, unknown> = toClause || toRule
-			? { id: operation.id, statement: node.statement, ...(Object.hasOwn(node, 'notes') ? { notes: node.notes } : {}), ...(toClause && operation.constrains !== undefined ? { constrains: operation.constrains } : {}) }
-			: { ...node }
+		// 兩種節點都有的欄位（statement、notes，以及之後加上的共同欄位）原樣帶過去；只處理單邊才有的欄位：Rule 的 `uiNotNeeded`
+		// 上面已經拒絕，Clause 的 `constrains` 照 `dropConstrains` 拿掉，轉成的 Clause 照 `constrains` 寫自己的範圍。
+		const { constrains: _ownConstrains, ...shared } = node
+		void _ownConstrains
+		const moved: Record<string, unknown> = toRule ? shared
+			: toClause ? { ...node, ...(operation.constrains !== undefined ? { constrains: operation.constrains } : {}) }
+				: { ...node }
 		// 先從來源拿掉（不留刪除標記），再加到目的地的最後；兩個檔案在同一個交易裡寫入，儲存引擎看到的是整批之後的狀態。
 		this.editEmbedded(index, source, liveNodes(source).filter(item => item.id !== operation.id), undefined, { movedOut: new Set([operation.id]) })
 		this.editEmbedded(index, destination, [...liveNodes(destination), moved], undefined, { carriedIds: new Set([operation.id]) })
@@ -384,7 +443,7 @@ class Batch {
 
 	private async relate(index: number, operation: Extract<SemanticOperation, { op: 'relate' }>): Promise<SemanticOperationResult> {
 		const at = `/operations/${index}`
-		const target = await this.resolve(operation.id, `${at}/id`)
+		const target = await this.resolve(operation.id, `${at}/id`, operation.owner)
 		const kind: SemanticNodeKind = target.type === 'resource' ? target.working.kind : target.kind
 		const expected: Readonly<Partial<Record<SemanticNodeKind, SemanticRelation>>> = { story: 'motivates', scenario: 'demonstrates', contract: 'constrains', clause: 'constrains' }
 		if (expected[kind] !== operation.relation)
@@ -398,17 +457,23 @@ class Batch {
 		}
 		const holder = target.type === 'resource' ? target.working.data as Readonly<Record<string, unknown>> : target.node
 		const current = Array.isArray(holder[operation.relation]) ? holder[operation.relation] as string[] : []
+		const present = new Set(current)
 		const issues: Diagnostic[] = []
 		const removed = new Set<string>()
 		for (const [position, item] of (operation.remove ?? []).entries()) {
-			if (!current.includes(item) || removed.has(item)) issues.push({ code: 'semantic.relation_not_found', path: `${at}/remove/${position}`, message: `${operation.relation} does not name ${item}.` })
+			if (!present.has(item) || removed.has(item)) issues.push({ code: 'semantic.relation_not_found', path: `${at}/remove/${position}`, message: `${operation.relation} does not name ${item}.` })
 			removed.add(item)
 		}
 		const kept = current.filter(item => !removed.has(item))
+		const keptSet = new Set(kept)
 		const added: string[] = []
+		const addedSet = new Set<string>()
 		for (const [position, item] of (operation.add ?? []).entries()) {
-			if (kept.includes(item) || added.includes(item)) issues.push({ code: 'semantic.duplicate_relation', path: `${at}/add/${position}`, message: `${operation.relation} already names ${item} (D250).` })
-			else added.push(item)
+			if (keptSet.has(item) || addedSet.has(item)) issues.push({ code: 'semantic.duplicate_relation', path: `${at}/add/${position}`, message: `${operation.relation} already names ${item} (D250).` })
+			else {
+				added.push(item)
+				addedSet.add(item)
+			}
 		}
 		if (issues.length > 0) throw invalid('The relation edit does not match the current relations.', issues)
 		const next = [...kept, ...added]
@@ -502,14 +567,32 @@ class Batch {
 
 	// ---- 節點的查詢 ----
 
-	/** 找出一個 ID：這一批的資源 → 其他資源 → 內嵌節點（先看這一批改過的版本）。 */
-	private async resolve(id: string, path: string): Promise<Target> {
+	/**
+	 * 找出一個 ID：這一批的資源 → 其他資源 → 內嵌節點（先看這一批改過的版本）。同一個內嵌節點 ID 在幾個檔案裡（D255）時要用
+	 * `owner` 指定是哪一份。
+	 */
+	private async resolve(id: string, path: string, owner?: string): Promise<Target> {
 		if (!isUuidV7(id)) throw invalid('An internal ID is a lowercase UUIDv7 or a tmp: alias.', [{ code: 'semantic.invalid_id', path, message: `${id} is not an internal ID (a lowercase UUIDv7, D57) or a tmp: alias of this batch.` }])
+		const ownerPath = path.replace(/\/[^/]+$/u, '/owner')
 		const working = this.resources.get(id) ?? await this.loadResource(id)
-		if (working) return { type: 'resource', working }
-		const hit = await this.findEmbedded(id)
-		if (hit) return { type: 'embedded', ...hit }
-		throw new SemanticBatchError('semantic.node_not_found', `${id} is not a semantic node in this change set.`, [{ code: 'semantic.node_not_found', path, message: `${id} is not a semantic node in this change set. A node created in this batch can be addressed by an operation after the one that creates it.` }])
+		if (working) {
+			if (owner !== undefined) throw invalid('owner is only for a Rule or Clause.', [{ code: 'semantic.invalid_value', path: ownerPath, message: `${id} is a ${working.kind}; owner only says which Feature or Contract a Rule or Clause is in.` }])
+			return { type: 'resource', working }
+		}
+		const copies = await this.findEmbedded(id)
+		if (copies.length === 0) {
+			const alias = this.aliasOf.get(id)
+			if (alias !== undefined) throw invalid(`${alias} is used before the operation that creates it.`, [{ code: 'semantic.alias_used_before_create', path, message: `${alias} is created by a later operation of this batch; an operation can act on a node only after the one that creates it (a relation may name it anywhere).` }])
+			throw new SemanticBatchError('semantic.node_not_found', `${id} is not a semantic node in this change set.`, [{ code: 'semantic.node_not_found', path, message: `${id} is not a semantic node in this change set.` }])
+		}
+		if (owner !== undefined) {
+			const chosen = copies.find(copy => copy.owner.id === owner)
+			if (!chosen) throw invalid(`${id} is not in ${owner}.`, [{ code: 'semantic.invalid_owner', path: ownerPath, message: `${id} is not in ${owner}; it is in ${copies.map(copy => `${copy.owner.kind} ${copy.owner.id}`).join(', ')}.` }])
+			return { type: 'embedded', ...chosen, others: copies.filter(copy => copy !== chosen) }
+		}
+		if (copies.length > 1)
+			throw invalid(`${id} is in several files.`, [{ code: 'semantic.ambiguous_node', path, message: `${id} is in ${copies.map(copy => `${copy.owner.kind} ${copy.owner.id}`).join(' and ')} (D255); say which with owner. Delete one copy (op: delete with owner) to remove the duplicate.` }])
+		return { type: 'embedded', ...copies[0]!, others: [] }
 	}
 
 	private async ownerOf(id: string, kind: 'feature' | 'contract', path: string): Promise<Working> {
@@ -537,28 +620,36 @@ class Batch {
 		return undefined
 	}
 
-	private async findEmbedded(id: string): Promise<EmbeddedHit | undefined> {
-		const inBatch = (working: Working): EmbeddedHit | undefined => {
+	/** 這個 ID 的每一份內嵌節點（通常只有一份；D255 的重複有好幾份）。 */
+	private async findEmbedded(id: string): Promise<readonly EmbeddedHit[]> {
+		const inWorking = (working: Working): EmbeddedHit | undefined => {
 			const node = nodesOf(working).find(item => item.id === id)
 			return node && { owner: working, kind: working.kind === 'feature' ? 'rule' : 'clause', node }
 		}
+		const hits: EmbeddedHit[] = []
 		for (const working of this.resources.values()) {
-			const hit = inBatch(working)
-			if (hit) return hit
+			const hit = inWorking(working)
+			if (hit) hits.push(hit)
 		}
 		if (!this.embeddedOwners) {
 			this.embeddedOwners = new Map()
 			for (const [ownerId, stored] of await this.diskResources()) {
 				for (const node of nodesOf({ kind: stored.kind, data: stored.data })) {
-					if (typeof node.id === 'string' && !this.embeddedOwners.has(node.id)) this.embeddedOwners.set(node.id, ownerId)
+					if (typeof node.id !== 'string') continue
+					const owners = this.embeddedOwners.get(node.id)
+					if (owners) owners.push(ownerId)
+					else this.embeddedOwners.set(node.id, [ownerId])
 				}
 			}
 		}
-		const ownerId = this.embeddedOwners.get(id)
-		// 所在的資源已經在這一批裡、而且不再有這個節點（例如已經搬走）：前面已經找過這一批的版本。
-		if (ownerId === undefined || this.resources.has(ownerId)) return undefined
-		const owner = await this.loadResource(ownerId)
-		return owner && inBatch(owner)
+		// 已經在這一批裡的資源以這一批的版本為準（例如已經搬走），前面找過了。
+		for (const ownerId of this.embeddedOwners.get(id) ?? []) {
+			if (this.resources.has(ownerId)) continue
+			const owner = await this.loadResource(ownerId)
+			const hit = owner && inWorking(owner)
+			if (hit) hits.push(hit)
+		}
+		return hits
 	}
 
 	/**

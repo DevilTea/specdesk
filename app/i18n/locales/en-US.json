@@ -498,7 +498,12 @@
       "invalid_batch": "The batch cannot be applied as written.",
       "invalid_cursor": "The page cursor is not valid; start from the first page.",
       "expected_revision_required": "The batch changes a node without the revision it was read at.",
-      "conflict_revision_required": "The node conflicts with the target branch; write on top of the target version."
+      "conflict_revision_required": "The node conflicts with the target branch; write on top of the target version.",
+      "batch_too_large": "The batch names too many relation targets; split it into several batches.",
+      "too_many_revisions": "expectedRevisions names more resources than the batch can change.",
+      "alias_used_before_create": "An operation acts on a temporary alias before the operation that creates it.",
+      "ambiguous_node": "This embedded node ID is in several nodes; say which one to act on.",
+      "too_many_targets": "A relation names more targets than allowed."
     },
     "gherkin": {
       "unsupported_language": "The keyword language is not an official Gherkin language code (for example en or zh-TW).",

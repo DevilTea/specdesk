@@ -77,6 +77,11 @@ export type ResourceLookup = Readonly<{
 	read(kind: string, id: string): Promise<StoredResource | undefined>
 	/** 一個集合裡所有資源的 ID（依 ID 排序，包括已軟刪除的）；只看檔名，不讀內容。 */
 	ids(kind: string): Promise<readonly string[]>
+	/**
+	 * 讀一個資源在這次寫入**之前**存著的版本（不看同一批的內容）；這一批新建的資源是 `undefined`。給要分辨「這次新加的」和
+	 * 「原本就在的」內容檢查用（例如搬到另一個檔案的語意節點，原本的關係不算新加，11 §2）。
+	 */
+	stored(kind: string, id: string): Promise<StoredResource | undefined>
 }>
 
 export type FileNativePersistenceOptions = Readonly<{
@@ -675,7 +680,17 @@ export class FileNativePersistence {
 			kinds: Object.freeze([...this.collections.keys()]),
 			read: (kind: string, id: string) => this.collection(kind).readUnlocked(id, pending),
 			ids: (kind: string) => this.collection(kind).idsUnlocked(pending),
+			stored: (kind: string, id: string) => this.collection(kind).readUnlocked(id),
 		})
+	}
+
+	/** 這個 ID 是不是已經是任何一個登記過的集合裡的資源（包括已軟刪除的，以及同一批前面算好的；呼叫端持有鎖）。 */
+	async resourceIdTakenUnlocked(id: string, pending: ReadonlyMap<string, Buffer>): Promise<boolean> {
+		for (const collection of this.collections.values()) {
+			const path = `${collection.directory}/${id}.json`
+			if (pending.has(path) || await this.readOptionalBytesUnlocked(path)) return true
+		}
+		return false
 	}
 
 	/**
@@ -686,6 +701,7 @@ export class FileNativePersistence {
 	private cachedLookupUnlocked(pending: ReadonlyMap<string, Buffer>): ResourceLookup {
 		const inner = this.lookupUnlocked(pending)
 		const reads = new Map<string, Promise<StoredResource | undefined>>()
+		const stored = new Map<string, Promise<StoredResource | undefined>>()
 		const ids = new Map<string, Promise<readonly string[]>>()
 		const memo = <T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> => {
 			let found = cache.get(key)
@@ -696,6 +712,7 @@ export class FileNativePersistence {
 			kinds: inner.kinds,
 			read: (kind: string, id: string) => memo(reads, `${kind}\0${id}`, () => inner.read(kind, id)),
 			ids: (kind: string) => memo(ids, kind, () => inner.ids(kind)),
+			stored: (kind: string, id: string) => memo(stored, `${kind}\0${id}`, () => inner.stored(kind, id)),
 		})
 	}
 
@@ -1224,10 +1241,13 @@ export class ResourceCollection<Data extends JsonObject = JsonObject> {
 	async planUnlocked(operation: BatchOperation, pending: ReadonlyMap<string, Buffer> = new Map(), validate = true): Promise<PlannedWrite> {
 		if (operation.action === 'create') {
 			const id = operation.id ?? this.persistence.generateId()
-			if (!isUuidV7(id)) throw new TypeError(operation.id === undefined ? 'The ID generator must return a UUIDv7.' : 'A pre-assigned resource ID must be a UUIDv7 from generateId().')
+			if (!isUuidV7(id)) throw new TypeError(operation.id === undefined ? 'The ID generator must return a UUIDv7.' : 'A pre-assigned resource ID must be a lowercase UUIDv7.')
 			const path = this.pathFor(id)
 			if (pending.has(path) || await this.persistence.readOptionalBytesUnlocked(path))
 				throw new PersistenceError('persistence.resource_exists', `Resource ${path} already exists.`)
+			// 預先配發的 ID 不能是任何集合裡已經有的資源（包括已軟刪除的）；內嵌節點的 ID 由集合的 `validate` 檢查（語意節點）。
+			if (operation.id !== undefined && await this.persistence.resourceIdTakenUnlocked(id, pending))
+				throw new PersistenceError('persistence.resource_exists', `The pre-assigned ID ${id} is already the ID of another resource.`)
 			const bytes = this.encode(id, operation.data, false, path)
 			if (validate) await this.validateUnlocked(id, operation.data, pending)
 			return { ok: true, id, path, bytes }

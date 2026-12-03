@@ -1,7 +1,9 @@
 import type { ResourceRevision } from '../../application/dto/revisions'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, type Diagnostic, type JsonObject } from '../../domain/validation'
-import { listSemanticNodes, readSemanticNode, type SemanticSource } from './nodes'
+import { PersistenceError } from '../../persistence/errors'
+import { SEMANTIC_DIRECTORIES } from './collections'
+import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import { EMBEDDED_FIELDS, SEMANTIC_RESOURCE_KINDS, type EmbeddedNodeKind, type SemanticNodeKind, type SemanticResourceKind } from './schema'
 
 /**
@@ -13,7 +15,25 @@ import { EMBEDDED_FIELDS, SEMANTIC_RESOURCE_KINDS, type EmbeddedNodeKind, type S
  * - 已軟刪除的資源預設不列出（D58），已軟刪除的 Rule、Clause 也是（D252）；`includeDeleted` 時一起列出，帶 `deleted: true`。
  *   用 ID 讀單一節點時一律讀得到，帶 `deleted`（和儲存引擎讀已刪除的資源一樣）。
  * - 每個節點都附上所在資源的 revision：寫入時放進 `expectedRevisions`（Rule、Clause 用所在的 Feature、Contract）。
+ * - 讀不懂的檔案（繞過服務的修改）只略過那一個，列在回應的 `diagnostics`（`semantic.unreadable_resource`，`path` 是 Workspace
+ *   裡的路徑），不讓一個壞掉的檔案擋住整個讀取（D110）。
  */
+
+/** 一種集合裡的語意節點，逐一讀；讀不懂的檔案略過，記進 `skipped`。 */
+async function readEach<Kind extends SemanticResourceKind>(source: SemanticSource, kind: Kind, options: Readonly<{ includeDeleted?: boolean; includeDeletedNodes?: boolean }>, skipped: Diagnostic[]): Promise<readonly SemanticNodeRead<Kind>[]> {
+	const result: SemanticNodeRead<Kind>[] = []
+	for (const id of await source.collection(kind).ids()) {
+		let read: SemanticNodeRead<Kind> | undefined
+		try { read = await readSemanticNode(source, kind, id, options) }
+		catch (error) {
+			if (!(error instanceof PersistenceError)) throw error
+			skipped.push({ code: 'semantic.unreadable_resource', path: `${SEMANTIC_DIRECTORIES[kind]}/${id}.json`, message: `This file cannot be read (${error.code}), so it was left out; it was changed outside specdesk.` })
+			continue
+		}
+		if (read && (options.includeDeleted === true || !read.deleted)) result.push(read)
+	}
+	return result
+}
 
 export const DEFAULT_OUTLINE_LIMIT = 100
 export const MAX_OUTLINE_LIMIT = 500
@@ -30,15 +50,24 @@ export type SemanticNodeView = Readonly<{
 	diagnostics: readonly Diagnostic[]
 }>
 
-/** 用 ID 讀一個節點（資源或 Rule、Clause）；找不到時是 undefined。 */
-export async function readSemanticNodeById(source: SemanticSource, id: string, options: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<SemanticNodeView | undefined> {
-	if (!isUuidV7(id)) return undefined
+/**
+ * 用 ID 讀一個節點（資源或 Rule、Clause）；找不到時 `view` 是 undefined。`diagnostics` 是找的時候略過的、讀不懂的檔案。這個 ID
+ * 的資源檔案本身讀不懂時丟出 {@link SemanticReadError}（`semantic.unreadable_resource`）。
+ */
+export async function readSemanticNodeById(source: SemanticSource, id: string, options: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+	const skipped: Diagnostic[] = []
+	if (!isUuidV7(id)) return { diagnostics: skipped }
 	for (const kind of SEMANTIC_RESOURCE_KINDS) {
-		const read = await readSemanticNode(source, kind, id, options)
-		if (read) return { node: { kind, id, deleted: read.deleted, data: read.data }, resource: refOf(kind, read), diagnostics: read.diagnostics }
+		let read: SemanticNodeRead<typeof kind> | undefined
+		try { read = await readSemanticNode(source, kind, id, options) }
+		catch (error) {
+			if (!(error instanceof PersistenceError)) throw error
+			throw new SemanticReadError('semantic.unreadable_resource', `The ${kind} ${id} cannot be read (${error.code}); it was changed outside specdesk.`)
+		}
+		if (read) return { view: { node: { kind, id, deleted: read.deleted, data: read.data }, resource: refOf(kind, read), diagnostics: read.diagnostics }, diagnostics: skipped }
 	}
 	for (const kind of ['feature', 'contract'] as const) {
-		for (const owner of await listSemanticNodes(source, kind, { includeDeleted: true, includeDeletedNodes: true })) {
+		for (const owner of await readEach(source, kind, { includeDeleted: true, includeDeletedNodes: true }, skipped)) {
 			const field = EMBEDDED_FIELDS[kind]!
 			const list = owner.data[field as keyof typeof owner.data]
 			const position = Array.isArray(list) ? list.findIndex(item => isRecord(item) && item.id === id) : -1
@@ -47,13 +76,16 @@ export async function readSemanticNodeById(source: SemanticSource, id: string, o
 			void _id
 			const prefix = `/${field}/${position}`
 			return {
-				node: { kind: kind === 'feature' ? 'rule' : 'clause', id, deleted: deleted === true, data },
-				resource: refOf(kind, owner),
-				diagnostics: owner.diagnostics.filter(item => item.path === prefix || item.path.startsWith(`${prefix}/`)).map(item => ({ ...item, path: item.path.slice(prefix.length) })),
+				view: {
+					node: { kind: kind === 'feature' ? 'rule' : 'clause', id, deleted: deleted === true, data },
+					resource: refOf(kind, owner),
+					diagnostics: owner.diagnostics.filter(item => item.path === prefix || item.path.startsWith(`${prefix}/`)).map(item => ({ ...item, path: item.path.slice(prefix.length) })),
+				},
+				diagnostics: skipped,
 			}
 		}
 	}
-	return undefined
+	return { diagnostics: skipped }
 }
 
 export type OutlineEmbedded = Readonly<{ id: string; kind: EmbeddedNodeKind; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true }>
@@ -71,7 +103,8 @@ export type OutlineEntry = Readonly<{
 	clauses?: readonly OutlineEmbedded[]
 }>
 
-export type SemanticOutline = Readonly<{ entries: readonly OutlineEntry[]; nextCursor?: string }>
+/** `diagnostics`：讀不懂、所以略過的檔案。 */
+export type SemanticOutline = Readonly<{ entries: readonly OutlineEntry[]; nextCursor?: string; diagnostics: readonly Diagnostic[] }>
 
 export type OutlineOptions = Readonly<{ kinds?: readonly SemanticResourceKind[]; includeDeleted?: boolean; cursor?: string; limit?: number }>
 
@@ -84,15 +117,16 @@ export async function semanticOutline(source: SemanticSource, options: OutlineOp
 	const limit = Math.min(Math.max(options.limit ?? DEFAULT_OUTLINE_LIMIT, 1), MAX_OUTLINE_LIMIT)
 	const after = parseCursor(options.cursor)
 	const entries: OutlineEntry[] = []
+	const skipped: Diagnostic[] = []
 	for (const kind of kinds) {
 		if (after && SEMANTIC_RESOURCE_KINDS.indexOf(kind) < SEMANTIC_RESOURCE_KINDS.indexOf(after.kind)) continue
-		for (const read of await listSemanticNodes(source, kind, { includeDeleted: options.includeDeleted === true, includeDeletedNodes: options.includeDeleted === true })) {
+		for (const read of await readEach(source, kind, { includeDeleted: options.includeDeleted === true, includeDeletedNodes: options.includeDeleted === true }, skipped)) {
 			if (after && kind === after.kind && read.id <= after.id) continue
-			if (entries.length === limit) return { entries, nextCursor: `${entries.at(-1)!.kind}:${entries.at(-1)!.id}` }
+			if (entries.length === limit) return { entries, nextCursor: `${entries.at(-1)!.kind}:${entries.at(-1)!.id}`, diagnostics: skipped }
 			entries.push(outlineEntry(kind, read))
 		}
 	}
-	return { entries }
+	return { entries, diagnostics: skipped }
 }
 
 /** 游標格式不對時丟出 {@link SemanticReadError}。 */
@@ -139,7 +173,8 @@ export type SearchMatch = Readonly<{
 	resource: SemanticResourceRef
 }>
 
-export type SemanticSearch = Readonly<{ matches: readonly SearchMatch[]; truncated: boolean }>
+/** `diagnostics`：讀不懂、所以略過的檔案。 */
+export type SemanticSearch = Readonly<{ matches: readonly SearchMatch[]; truncated: boolean; diagnostics: readonly Diagnostic[] }>
 
 export type SearchOptions = Readonly<{ query: string; kinds?: readonly SemanticNodeKind[]; limit?: number }>
 
@@ -152,6 +187,7 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 	const limit = Math.min(Math.max(options.limit ?? DEFAULT_SEARCH_LIMIT, 1), MAX_SEARCH_LIMIT)
 	const wanted = (kind: SemanticNodeKind) => !options.kinds || options.kinds.includes(kind)
 	const matches: SearchMatch[] = []
+	const skipped: Diagnostic[] = []
 	let truncated = false
 	const push = (match: SearchMatch): boolean => {
 		if (matches.length === limit) {
@@ -164,7 +200,7 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 	for (const kind of SEMANTIC_RESOURCE_KINDS) {
 		const embeddedKind: EmbeddedNodeKind | undefined = kind === 'feature' ? 'rule' : kind === 'contract' ? 'clause' : undefined
 		if (!wanted(kind) && !(embeddedKind && wanted(embeddedKind))) continue
-		for (const read of await listSemanticNodes(source, kind)) {
+		for (const read of await readEach(source, kind, {}, skipped)) {
 			const resource = refOf(kind, read)
 			const data = read.data as Record<string, unknown>
 			if (wanted(kind)) {
@@ -174,18 +210,18 @@ export async function searchSemanticNodes(source: SemanticSource, options: Searc
 						if (isRecord(step) && typeof step.text === 'string' && step.text.toLowerCase().includes(needle)) fields.push(`/steps/${index}/text`)
 					}
 				}
-				if (fields.length > 0 && !push({ kind, id: read.id, label: resource.title, fields, resource })) return { matches, truncated }
+				if (fields.length > 0 && !push({ kind, id: read.id, label: resource.title, fields, resource })) return { matches, truncated, diagnostics: skipped }
 			}
 			if (embeddedKind && wanted(embeddedKind)) {
 				const list = data[EMBEDDED_FIELDS[kind]!]
 				for (const node of (Array.isArray(list) ? list : []).filter(isRecord)) {
 					const fields = textFields(node, needle, ['statement', 'notes'])
-					if (fields.length > 0 && !push({ kind: embeddedKind, id: String(node.id), label: String(node.statement), fields, resource })) return { matches, truncated }
+					if (fields.length > 0 && !push({ kind: embeddedKind, id: String(node.id), label: String(node.statement), fields, resource })) return { matches, truncated, diagnostics: skipped }
 				}
 			}
 		}
 	}
-	return { matches, truncated }
+	return { matches, truncated, diagnostics: skipped }
 }
 
 function textFields(value: Readonly<Record<string, unknown>>, needle: string, keys: readonly string[]): string[] {
@@ -198,7 +234,7 @@ function refOf(kind: SemanticResourceKind, read: Readonly<{ id: string; revision
 
 /** 讀取的參數不對。 */
 export class SemanticReadError extends Error {
-	readonly code: 'semantic.invalid_cursor' | 'semantic.node_not_found'
+	readonly code: 'semantic.invalid_cursor' | 'semantic.node_not_found' | 'semantic.unreadable_resource'
 
 	constructor(code: SemanticReadError['code'], message: string) {
 		super(message)

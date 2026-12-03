@@ -52,6 +52,7 @@ const nodeRef = z.string().min(1).max(100).describe('An internal ID (lowercase U
 const nodeRefs = z.array(nodeRef).max(1000)
 const alias = z.string().regex(SEMANTIC_ALIAS_PATTERN).describe('A temporary alias for the new node, such as tmp:feature1; other operations of this batch can use it wherever they write an internal ID.')
 const content = (description: string) => z.object({}).passthrough().describe(description)
+const embeddedOwner = nodeRef.optional().describe('Only when this Rule or Clause ID is in several Features or Contracts (a duplicate, D255): the one to act on.')
 
 /** 讀一個節點（MCP `get_semantic_node`）。 */
 export const nodeQuerySchema = z.object({
@@ -90,13 +91,15 @@ export const semanticBatchSchema = z.object({
 		z.object({
 			op: z.literal('update'),
 			id: nodeRef,
+			owner: embeddedOwner,
 			data: content('A Story, Feature, Contract or Scenario: its whole content. Keep each existing Rule or Clause by writing its id; one without id is new; leaving out a live one is refused (delete it instead). A Rule or Clause: its whole content, without id.'),
 		}).strict(),
-		z.object({ op: z.literal('delete'), id: nodeRef }).strict(),
-		z.object({ op: z.literal('restore'), id: nodeRef }).strict(),
+		z.object({ op: z.literal('delete'), id: nodeRef, owner: embeddedOwner }).strict(),
+		z.object({ op: z.literal('restore'), id: nodeRef, owner: embeddedOwner }).strict(),
 		z.object({
 			op: z.literal('move'),
 			id: nodeRef.describe('The Rule or Clause to move; it keeps its ID.'),
+			owner: embeddedOwner,
 			to: nodeRef.describe('A Feature (the node becomes a Rule) or a Contract (it becomes a Clause).'),
 			constrains: nodeRefs.optional().describe('Rule becoming a Clause: its own constrains (Features or Rules); leave out to follow the Contract\'s scope.'),
 			dropConstrains: z.literal(true).optional().describe('Clause becoming a Rule: confirms that its own constrains are removed.'),
@@ -104,6 +107,7 @@ export const semanticBatchSchema = z.object({
 		z.object({
 			op: z.literal('relate'),
 			id: nodeRef,
+			owner: embeddedOwner,
 			relation: z.enum(['motivates', 'demonstrates', 'constrains']),
 			add: nodeRefs.optional(),
 			remove: nodeRefs.optional(),

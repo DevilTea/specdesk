@@ -52,15 +52,19 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	}
 
 	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<SemanticNodeView> {
-		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => readSemanticNodeById(reader, id, readOptions))
-		if (!found) throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node in this change set.`)
-		return found
+		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => readSemanticNodeById(source, id, readOptions)))
+		if (!found.view) {
+			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''
+			throw new SemanticReadError('semantic.node_not_found', `${id} is not a semantic node in this change set.${skipped}`)
+		}
+		return found.view
 	}
 
 	return Object.freeze({
 		write,
 		node,
-		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => semanticOutline(reader, readOptions)),
-		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => searchSemanticNodes(reader, readOptions)),
+		// 好幾個集合的讀取在同一把共用鎖裡（`snapshot`），並行的搬移不會讓同一個節點出現兩次或找不到。
+		outline: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: OutlineOptions = {}) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => semanticOutline(source, readOptions))),
+		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
 	})
 }
