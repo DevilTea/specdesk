@@ -26,6 +26,7 @@ import { loadPlatformConfig, resolveSpecdeskHome, setPlatformConfig } from '../s
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
 import type { ProjectActor } from '../src/platform/projects/service'
 import { createAccessGuardHandler } from '../src/server/access/http'
+import { BODY_DRAIN_MS } from '../src/server/capped-body'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
 import { getAccountService, resetAccountService } from '../src/server/platform-accounts'
 import { getProjectRepositoryStore, getProjectService, resetProjectService } from '../src/server/platform-projects'
@@ -254,7 +255,9 @@ describe.each(TEST_DATABASE_KINDS)('Assets over HTTP on %s (D251)', { timeout: H
 
 	it('refuses a body over the platform limit before reading it, chunked bodies included, and writes nothing (D249)', async () => {
 		const id = await openChangeSet()
-		// 宣告的長度遠超過上限、body 一直沒送：不等 body 就回答 413。
+		// 宣告的長度遠超過上限、body 一直沒送：不等 body 就回答 413。超過上限之後的丟棄最多等 BODY_DRAIN_MS，所以回答一定要遠早於
+		// 它，否則就是伺服器在等 body（丟棄的期限到了才回答），而不是一個位元組都不讀。
+		const started = performance.now()
 		const early = await new Promise<Readonly<{ status: number; body: Json; connection: string | undefined }>>((resolve, reject) => {
 			const url = new URL(`${origin}${base}/change-sets/${id}/assets?name=big.png&mediaType=image%2Fpng`)
 			const pending = httpRequest(url, { method: 'POST', headers: { ...admin, 'content-type': 'application/octet-stream', 'content-length': String(200 * 1024 * 1024) } }, (response) => {
@@ -267,9 +270,10 @@ describe.each(TEST_DATABASE_KINDS)('Assets over HTTP on %s (D251)', { timeout: H
 				})
 			})
 			pending.on('error', reject)
-			pending.setTimeout(10_000, () => reject(new Error('the server waited for the body instead of refusing it')))
+			pending.setTimeout(BODY_DRAIN_MS * 2, () => reject(new Error('the server waited for the body instead of refusing it')))
 			pending.write(PNG)
 		})
+		expect(performance.now() - started).toBeLessThan(BODY_DRAIN_MS / 2)
 		expect(early).toMatchObject({ status: 413, body: { code: 'asset.too_large' }, connection: 'close' })
 		expect(early.body.message).toContain(`at most ${MAX} bytes`)
 		// chunked（沒有 Content-Length）、讀到超過上限：413。

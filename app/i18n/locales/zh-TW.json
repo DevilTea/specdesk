@@ -1361,7 +1361,10 @@
         "button": "復原",
         "done": "已復原 Asset。",
         "failed": "無法復原 Asset。"
-      }
+      },
+      "type": "類型",
+      "typeHelp": "瀏覽器認不出這個檔案的類型，請選擇內容的類型。",
+      "typeDetected": "類型："
     }
   },
   "branches": {

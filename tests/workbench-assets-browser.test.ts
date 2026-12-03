@@ -77,6 +77,17 @@ async function openChangeSet(title: string): Promise<string> {
 const detailPath = (id: string) => `/projects/${server.project.slug}/change-sets/${id}`
 const assetsApi = (id: string) => `/api/projects/${server.project.slug}/change-sets/${id}/assets`
 
+/** 選一個瀏覽器不知道類型的檔案（`File.type` 是空字串）：在頁面裡建立 File，不經過 Playwright 照檔名猜類型。 */
+async function pickUntyped(page: Page, name: string, bytes: Buffer): Promise<void> {
+	await page.locator('[data-asset-file-input]').evaluate((input: HTMLInputElement, [fileName, data]) => {
+		const transfer = new DataTransfer()
+		transfer.items.add(new File([new Uint8Array(data)], fileName, { type: '' }))
+		input.files = transfer.files
+		input.dispatchEvent(new Event('change', { bubbles: true }))
+	}, [name, [...bytes]] as const)
+	expect(await page.locator('[data-asset-file-input]').evaluate((input: HTMLInputElement) => input.files?.[0]?.type)).toBe('')
+}
+
 type ListedAsset = { id: string; name: string; digest: string; deleted: boolean; revision: string }
 async function listed(id: string, query = ''): Promise<ListedAsset[]> {
 	return (await (await api(server.account, 'GET', `${assetsApi(id)}${query}`)).json() as { assets: ListedAsset[] }).assets
@@ -195,7 +206,7 @@ describe('Assets on the change set page (D251)', () => {
 		finally { await close(context, page) }
 	}, 120_000)
 
-	it('shows the server\'s refusal and reloads the list when the Asset changed meanwhile', async () => {
+	it('shows the server\'s refusal, reloads the list and lets the same dialog retry with the new revision when the Asset changed meanwhile', async () => {
 		const id = await openChangeSet('Stale')
 		const upload = await fetch(`${server.origin}${assetsApi(id)}?name=a.png&mediaType=image%2Fpng`, { method: 'POST', headers: { ...server.headers, 'content-type': 'application/octet-stream' }, body: PNG })
 		expect(upload.status, await upload.clone().text()).toBe(201)
@@ -205,6 +216,13 @@ describe('Assets on the change set page (D251)', () => {
 			await go(page, detailPath(id))
 			const row = page.locator(`[data-asset="${asset.id}"]`)
 			await row.waitFor({ timeout: 15_000 })
+			const sent: { method: string; revision: string | null }[] = []
+			page.on('request', (request) => {
+				const url = new URL(request.url())
+				if (!url.pathname.startsWith(`${assetsApi(id)}/`)) return
+				if (request.method() === 'PATCH') sent.push({ method: 'PATCH', revision: (request.postDataJSON() as { expectedRevision: string }).expectedRevision })
+				if (request.method() === 'PUT') sent.push({ method: 'PUT', revision: url.searchParams.get('expectedRevision') })
+			})
 			// 頁面讀到之後，有人（例如 Agent）改了名稱。
 			const renamed = await api(server.account, 'PATCH', `${assetsApi(id)}/${asset.id}`, { expectedRevision: asset.revision, name: 'by-agent.png' })
 			expect(renamed.status).toBe(200)
@@ -215,6 +233,64 @@ describe('Assets on the change set page (D251)', () => {
 			await page.getByText(/changed since it was read/u).first().waitFor({ timeout: 15_000 })
 			await row.locator('[data-asset-name]', { hasText: 'by-agent.png' }).waitFor({ timeout: 15_000 })
 			expect((await listed(id))[0]?.name).toBe('by-agent.png')
+			// 對話框還開著、輸入的保留；再按一次帶重新讀到的 revision，成功。
+			expect(await page.locator('[data-asset-rename-input]').inputValue()).toBe('mine.png')
+			await page.locator('[data-asset-rename-submit]').click()
+			await row.locator('[data-asset-name]', { hasText: 'mine.png' }).waitFor({ timeout: 15_000 })
+			await dialog(page).waitFor({ state: 'hidden' })
+			const afterAgent = (await (await api(server.account, 'GET', `${assetsApi(id)}/${asset.id}`)).json() as { asset: ListedAsset }).asset
+			expect(afterAgent.name).toBe('mine.png')
+			expect(sent.map(item => item.method)).toEqual(['PATCH', 'PATCH'])
+			expect(sent[0]!.revision).toBe(asset.revision)
+			expect(sent[1]!.revision).not.toBe(asset.revision)
+
+			// 替換也一樣：選好檔案之後有人又改了，第一次 409，同一個對話框再按一次成功。
+			await row.locator('[data-asset-replace]').click()
+			await page.locator('[data-asset-file-input]').setInputFiles({ name: 'other.png', mimeType: 'image/png', buffer: PNG2 })
+			expect((await api(server.account, 'PATCH', `${assetsApi(id)}/${asset.id}`, { expectedRevision: afterAgent.revision, name: 'agent-again.png' })).status).toBe(200)
+			await page.locator('[data-asset-file-submit]').click()
+			await row.locator('[data-asset-name]', { hasText: 'agent-again.png' }).waitFor({ timeout: 15_000 })
+			expect(await dialog(page).isVisible()).toBe(true)
+			await page.locator('[data-asset-file-submit]').click()
+			await dialog(page).waitFor({ state: 'hidden', timeout: 15_000 })
+			const content = await api(server.account, 'GET', `${assetsApi(id)}/${asset.id}/content`)
+			expect(Buffer.from(await content.arrayBuffer())).toEqual(PNG2)
+			expect(sent.slice(2).map(item => item.method)).toEqual(['PUT', 'PUT'])
+			expect(sent[2]!.revision).toBe(afterAgent.revision)
+			expect(sent[3]!.revision).not.toBe(afterAgent.revision)
+		}
+		finally { await close(context, page) }
+	}, 120_000)
+
+	it('declares the type from the extension when the browser gives none, and asks for it when that is unknown too', async () => {
+		const id = await openChangeSet('Types')
+		const { context, page } = await signedIn(server.account)
+		try {
+			const declared: (string | null)[] = []
+			page.on('request', (request) => {
+				const url = new URL(request.url())
+				if (request.method() === 'POST' && url.pathname === assetsApi(id)) declared.push(url.searchParams.get('mediaType'))
+			})
+			await go(page, detailPath(id))
+			// 瀏覽器沒給類型、副檔名認得：照副檔名宣告，不必選。
+			await page.locator('[data-asset-upload]').click()
+			await pickUntyped(page, 'photo.PNG', PNG)
+			expect(await page.locator('[data-asset-type-detected]').innerText()).toContain('image/png')
+			expect(await page.locator('[data-asset-type-select]').count()).toBe(0)
+			await page.locator('[data-asset-file-submit]').click()
+			await page.locator('[data-asset-name]', { hasText: 'photo.PNG' }).waitFor({ timeout: 15_000 })
+			await dialog(page).waitFor({ state: 'hidden' })
+			// 沒有副檔名：要選類型才能送出；選了 PNG，認得出的 PNG 內容就不會因為宣告成 octet-stream 被拒絕。
+			await page.locator('[data-asset-upload]').click()
+			await pickUntyped(page, 'logo', PNG)
+			expect(await page.locator('[data-asset-type-detected]').count()).toBe(0)
+			expect(await page.locator('[data-asset-file-submit]').isDisabled()).toBe(true)
+			await page.locator('[data-asset-type-select]').click()
+			await page.getByRole('option', { name: 'image/png', exact: true }).click()
+			await page.locator('[data-asset-file-submit]').click()
+			await page.locator('[data-asset-name]', { hasText: /^logo$/u }).waitFor({ timeout: 15_000 })
+			expect(declared).toEqual(['image/png', 'image/png'])
+			expect((await listed(id)).map(item => item.name).sort()).toEqual(['logo', 'photo.PNG'])
 		}
 		finally { await close(context, page) }
 	}, 120_000)

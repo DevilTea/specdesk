@@ -1361,7 +1361,10 @@
         "button": "Restore",
         "done": "Asset restored.",
         "failed": "Could not restore the Asset."
-      }
+      },
+      "type": "Type",
+      "typeHelp": "The browser could not tell what kind of file this is. Choose the type of its content.",
+      "typeDetected": "Type:"
     }
   },
   "branches": {

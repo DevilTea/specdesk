@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream'
 import { createApp, createRouter, eventHandler, toNodeListener } from 'h3'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { inferMediaType } from '../app/utils/asset-media-type'
 import { acceptsBinaryBody } from '../src/server/binary-body-routes'
 import { readCappedBody } from '../src/server/capped-body'
 import { replaceAssetForHttp, uploadAssetForHttp } from '../src/server/assets-http'
@@ -139,5 +140,16 @@ describe('the routes that take raw bytes (D251)', () => {
 			expect(await response.json()).toMatchObject({ code: 'request.content_type_rejected' })
 		}
 		expect(calls).toEqual([])
+	})
+})
+
+describe('the type the Workbench declares for an upload (D249)', () => {
+	it('takes the browser\'s type, else the extension\'s, else none so the person chooses', () => {
+		expect(inferMediaType({ name: 'a.bin', type: 'image/png' })).toBe('image/png')
+		expect(inferMediaType({ name: 'photo.PNG', type: '' })).toBe('image/png')
+		expect(inferMediaType({ name: 'scan.jpeg', type: 'application/octet-stream' })).toBe('image/jpeg')
+		expect(inferMediaType({ name: 'logo', type: '' })).toBeUndefined()
+		expect(inferMediaType({ name: 'data.xyz', type: '' })).toBeUndefined()
+		expect(inferMediaType({ name: 'x.constructor', type: '' })).toBeUndefined()
 	})
 })

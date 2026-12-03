@@ -62,38 +62,53 @@ async function act<T>(work: () => Promise<T>, fallback: string, success: string)
 	return done
 }
 
+/** 檔案的原始位元組；宣告的類型由對話框決定（瀏覽器給的、照副檔名推斷的或使用者選的），伺服器認得出簽章時會檢查兩者一致。 */
 const binary = (file: File) => ({ body: file, headers: { 'content-type': 'application/octet-stream' } })
-/** 瀏覽器不知道類型時宣告成 octet-stream；伺服器認得出簽章（常見的圖片、PDF、SVG）時會檢查兩者一致。 */
-const mediaTypeOf = (file: File) => file.type || 'application/octet-stream'
+type Picked = Readonly<{ file: File; name: string; mediaType: string }>
 
 const uploading = shallowRef(false)
-async function upload(picked: Readonly<{ file: File; name: string }>): Promise<void> {
-	const done = await act(() => $fetch(props.api, { method: 'POST', query: { name: picked.name, mediaType: mediaTypeOf(picked.file) }, ...binary(picked.file) }), t('changeSet.assets.upload.failed'), t('changeSet.assets.upload.done'))
+async function upload(picked: Picked): Promise<void> {
+	const done = await act(() => $fetch(props.api, { method: 'POST', query: { name: picked.name, mediaType: picked.mediaType }, ...binary(picked.file) }), t('changeSet.assets.upload.failed'), t('changeSet.assets.upload.done'))
 	if (done) uploading.value = false
 }
 
-const replacing = shallowRef<AssetView>()
-const replaceOpen = computed({ get: () => replacing.value !== undefined, set: (value) => { if (!value) replacing.value = undefined } })
-async function replace(picked: Readonly<{ file: File }>): Promise<void> {
+/**
+ * 替換和改名的對話框只記 Asset 的 ID，送出時用重新讀到的列表裡最新的那一筆（revision、名稱）：被拒絕（例如 409，有人先改過）時
+ * 對話框不關、使用者輸入的保留，列表重新讀之後再按一次就帶新的 revision。那筆不在列表裡了（被刪除、換了篩選）時關掉對話框。
+ */
+const latest = (id: string | undefined) => id === undefined ? undefined : assets.value?.find(asset => asset.id === id)
+
+const replacingId = shallowRef<string>()
+const replacing = computed(() => latest(replacingId.value))
+const replaceOpen = computed({ get: () => replacingId.value !== undefined, set: (value) => { if (!value) replacingId.value = undefined } })
+async function replace(picked: Picked): Promise<void> {
 	const target = replacing.value
-	if (!target) return
-	const done = await act(() => $fetch(itemUrl(target, '/content'), { method: 'PUT', query: { expectedRevision: target.revision, mediaType: mediaTypeOf(picked.file) }, ...binary(picked.file) }), t('changeSet.assets.replace.failed'), t('changeSet.assets.replace.done'))
-	if (done) replacing.value = undefined
+	if (!target) {
+		replacingId.value = undefined
+		return
+	}
+	const done = await act(() => $fetch(itemUrl(target, '/content'), { method: 'PUT', query: { expectedRevision: target.revision, mediaType: picked.mediaType }, ...binary(picked.file) }), t('changeSet.assets.replace.failed'), t('changeSet.assets.replace.done'))
+	if (done) replacingId.value = undefined
 }
 
-const renaming = shallowRef<AssetView>()
-const renameOpen = computed({ get: () => renaming.value !== undefined, set: (value) => { if (!value) renaming.value = undefined } })
+const renamingId = shallowRef<string>()
+const renaming = computed(() => latest(renamingId.value))
+const renameOpen = computed({ get: () => renamingId.value !== undefined, set: (value) => { if (!value) renamingId.value = undefined } })
 const newName = shallowRef('')
 function startRename(asset: AssetView): void {
 	newName.value = asset.name
-	renaming.value = asset
+	renamingId.value = asset.id
 }
 async function rename(): Promise<void> {
 	const target = renaming.value
+	if (!target) {
+		renamingId.value = undefined
+		return
+	}
 	const name = newName.value.trim()
-	if (!target || !name || name === target.name) return
+	if (!name || name === target.name) return
 	const done = await act(() => $fetch(itemUrl(target), { method: 'PATCH', body: { expectedRevision: target.revision, name } }), t('changeSet.assets.rename.failed'), t('changeSet.assets.rename.done'))
-	if (done) renaming.value = undefined
+	if (done) renamingId.value = undefined
 }
 
 const deleting = shallowRef<AssetView>()
@@ -234,7 +249,7 @@ const restore = (asset: AssetView) => act(() => $fetch(itemUrl(asset, '/restore'
               :label="t('changeSet.assets.replace.button')"
               :disabled="acting.pending.value"
               data-asset-replace
-              @click="replacing = asset"
+              @click="replacingId = asset.id"
             />
             <UButton
               size="sm"
@@ -318,7 +333,7 @@ const restore = (asset: AssetView) => act(() => $fetch(itemUrl(asset, '/restore'
               color="neutral"
               variant="outline"
               :label="t('common.cancel')"
-              @click="renaming = undefined"
+              @click="renamingId = undefined"
             />
             <UButton
               type="submit"
