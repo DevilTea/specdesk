@@ -526,6 +526,7 @@
       "decision_table_guard_unknown_output": "決策表的條件事件設定引用了表裡沒有的輸出。",
       "decision_table_guard_value_outside_domain": "決策表的條件事件設定用了不在輸出值域裡的值。",
       "decision_table_guard_unanchored": "決策表的條件事件設定產生的事件，沒有對應的條件錨點。",
+      "decision_table_guard_ambiguous": "決策表的條件事件設定產生的事件，錨定到不只一個 Lifecycle，分不出指的是哪一個。",
       "too_many_nodes": "功能或契約裡的內嵌節點（包括已刪除的）超過上限。"
     },
     "gherkin": {

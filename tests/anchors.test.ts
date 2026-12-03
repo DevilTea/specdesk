@@ -234,6 +234,12 @@ describe('the anchors format and write-time refusals (11 §2, §7.3)', () => {
 		// data 錨點不算：guard 產生的是條件事件，要錨定成 condition。
 		expect(codes(validateGuardAnchors({ decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'data', { event: 'granted' })] }))).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
 		expect(codes(validateGuardAnchors({ decisionTable: table('denied'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' })] }))).toEqual([['semantic.decision_table_guard_unanchored', '/decisionTable/guards/0/event']])
+		// 同一個事件名稱錨定在兩個 Lifecycle 上：guard 分不出指的是哪一個，拒絕（11 §8〔推得〕）。別的事件同名不影響。
+		const other = '019a0000-0000-7000-8000-000000000002'
+		const ambiguous = validateGuardAnchors({ decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), anchor(other, 'condition', { event: 'granted' })] })
+		expect(codes(ambiguous)).toEqual([['semantic.decision_table_guard_ambiguous', '/decisionTable/guards/0/event']])
+		expect(ambiguous[0]!.message).toContain(other)
+		expect(validateGuardAnchors({ decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), anchor(other, 'condition', { event: 'denied' }), anchor(other, 'data', { event: 'granted' })] })).toEqual([])
 
 		const { engine } = await setup()
 		const refused = await refusal(createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '有效的卡才開門', decisionTable: table('granted') }] }), SemanticValidationError)
@@ -241,6 +247,8 @@ describe('the anchors format and write-time refusals (11 §2, §7.3)', () => {
 		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '有效的卡才開門', decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' })] }] })
 		const clause = await refusal(createSemanticNode(engine, 'contract', { title: 'CLI', summary: 'door CLI', constrains: [feature.id], clauses: [{ statement: 'CLI 用卡片狀態決定', decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'invariant', { event: 'granted' })] }] }), SemanticValidationError)
 		expect(codes(clause.diagnostics)).toEqual([['semantic.decision_table_guard_unanchored', '/clauses/0/decisionTable/guards/0/event']])
+		const twoLifecycles = await refusal(createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '有效的卡才開門', decisionTable: table('granted'), anchors: [anchor(LIFECYCLE, 'condition', { event: 'granted' }), anchor(other, 'condition', { event: 'granted' })] }] }), SemanticValidationError)
+		expect(codes(twoLifecycles.diagnostics)).toEqual([['semantic.decision_table_guard_ambiguous', '/rules/0/decisionTable/guards/0/event']])
 	})
 })
 
@@ -411,14 +419,26 @@ describe('condition events without a condition Rule (11 §7.3, §7.4, D232, D241
 		const stored = (await readSemanticNode(engine, 'contract', contract.id))!
 		expect((await updateSemanticNode(engine, 'contract', { id: contract.id, expectedRevision: stored.revision, data: { ...stored.data, clauses: [{ id: stored.data.clauses[0]!.id, deleted: true }] } })).ok).toBe(true)
 		expect(pick(await validate(engine))).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/denied/condition']])
+		// 所在的 Contract 整個軟刪除（Clause 本身沒有刪除標記）：也不算。
+		const another = await createSemanticNode(engine, 'contract', { title: 'API', summary: 'door API', constrains: [feature.id], clauses: [{ statement: 'API 回報刷卡失敗', anchors: [anchor(doorId, 'condition', { event: 'denied' })] }] })
+		expect(await validate(engine)).toEqual([])
+		const anotherStored = (await readSemanticNode(engine, 'contract', another.id))!
+		expect((await deleteSemanticNode(engine, 'contract', { id: another.id, expectedRevision: anotherStored.revision })).ok).toBe(true)
+		expect(pick((await validate(engine)).filter(item => item.file === lifecycleFile))).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/denied/condition']])
+		const anotherDeleted = (await engine.collection('contract').read(another.id))!
+		expect((await engine.collection('contract').restore({ id: another.id, expectedRevision: anotherDeleted.revision })).ok).toBe(true)
+		expect(await validate(engine)).toEqual([])
+		const restored = (await readSemanticNode(engine, 'contract', another.id))!
+		expect((await deleteSemanticNode(engine, 'contract', { id: another.id, expectedRevision: restored.revision })).ok).toBe(true)
 		// 已軟刪除的 Lifecycle 不檢查（建議性診斷只看沒有刪除的內容，D252）；錨定它的 Rule 和已刪除的 Clause 照 D110 只警告。
 		const door = (await engine.collection('lifecycle').read(doorId))!
 		expect((await engine.collection('lifecycle').delete({ id: doorId, expectedRevision: door.revision })).ok).toBe(true)
 		expect(pick(await validate(engine)).map(row => [row[0], row[1], row[2]])).toEqual([
+			['warning', 'anchor.lifecycle_deleted', `semantic/contracts/${another.id}.json`],
 			['warning', 'anchor.lifecycle_deleted', `semantic/contracts/${contract.id}.json`],
 			['warning', 'anchor.lifecycle_deleted', `semantic/features/${feature.id}.json`],
 			['warning', 'anchor.lifecycle_deleted', `semantic/features/${feature.id}.json`],
-		])
+		].sort((a, b) => a[2]! < b[2]! ? -1 : a[2]! > b[2]! ? 1 : 0))
 	})
 
 	it('reports it in the focused validation of a written Lifecycle, reading the Rules that anchor to it, the same as the whole Workspace (24 §1)', async () => {
@@ -539,5 +559,34 @@ describe('anchor data for coverage, reading and handoff (P1-15, P1-22, P1-25 sea
 		const after = await indexOf(engine)
 		expect(lifecycleAnchorTable(after, doorId).events.open).toEqual([{ nodeId: r1, nodeKind: 'rule', kind: 'permission' }, { nodeId: r1, nodeKind: 'rule', kind: 'invariant' }])
 		expect(anchorsOnLifecycle(after, doorId).filter(entry => entry.deleted).map(entry => entry.nodeId)).toEqual([r3])
+	})
+
+	it('handles event and state names that Object.prototype also has (constructor, toString, hasOwnProperty, valueOf)', async () => {
+		const { engine } = await setup()
+		const model = { kind: 'fsm', id: 'proto', initial: 'valueOf', states: { valueOf: { on: { constructor: 'toString' } }, toString: { on: { hasOwnProperty: 'valueOf' } } } }
+		const protoId = await createLifecycle(engine, lifecycle(model, { constructor: { condition: true } }, '原型'))
+		const lifecycleFile = `semantic/lifecycles/${protoId}.json`
+		expect(pick(await validate(engine))).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/constructor/condition']])
+		const feature = await createSemanticNode(engine, 'feature', { title: '原型', summary: '名稱和 prototype 同名', rules: [
+			{ statement: '條件', anchors: [anchor(protoId, 'condition', { event: 'constructor' })], decisionTable: {
+				conditions: [{ name: 'ok', domain: ['yes', 'no'] }],
+				outputs: [{ name: 'go', domain: ['yes', 'no'] }],
+				hitPolicy: 'first',
+				rules: [{ id: 'yes', when: { ok: 'yes' }, then: { go: 'yes' } }, { id: 'no', then: { go: 'no' } }],
+				guards: [{ event: 'constructor', output: 'go', values: ['yes'] }],
+			} },
+			{ statement: '狀態和權限', anchors: [anchor(protoId, 'invariant', { state: 'toString' }), anchor(protoId, 'permission', { event: 'hasOwnProperty' }), anchor(protoId, 'condition', { event: 'hasOwnProperty' })] },
+		] })
+		const [r0, r1] = feature.data.rules.map(rule => rule.id) as [string, string]
+		// hasOwnProperty 沒有標成條件事件；constructor 有。
+		expect(pick(await validate(engine))).toEqual([['error', 'anchor.not_condition_event', `semantic/features/${feature.id}.json`, '/rules/1/anchors/2/event']])
+		const table = lifecycleAnchorTable(await indexOf(engine), protoId)
+		expect(table.events.constructor).toEqual([{ nodeId: r0, nodeKind: 'rule', kind: 'condition' }])
+		expect(table.events.hasOwnProperty).toEqual([{ nodeId: r1, nodeKind: 'rule', kind: 'permission' }, { nodeId: r1, nodeKind: 'rule', kind: 'condition' }])
+		expect(table.states.toString).toEqual([{ nodeId: r1, nodeKind: 'rule', kind: 'invariant' }])
+		// 沒有錨點的名稱查不到繼承來的東西。
+		expect(table.events.toString).toBeUndefined()
+		expect(table.states.valueOf).toBeUndefined()
+		expect(Object.keys(table.events)).toEqual(['constructor', 'hasOwnProperty'])
 	})
 })

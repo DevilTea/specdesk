@@ -27,7 +27,8 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STAT
  *   〔推得：11 §2、D250〕。同一個目標不同種類（例如同一個事件的 permission 和 invariant）不算重複。
  * - 決策表的 `guards[].event` 不是這條 Rule 的 condition 錨點的事件（`semantic.decision_table_guard_unanchored`，{@link validateGuardAnchors}）：
  *   11 §8「condition Rule 的錨點指向條件事件，決策表另外寫 `guards[]`」，guard 只寫事件名稱，它屬於哪個 Lifecycle 要從同一條 Rule
- *   的 condition 錨點找；兩者在同一個節點裡，照 11 §2 是寫入時拒絕的錯誤〔推得：11 §2、§8〕。
+ *   的 condition 錨點找；兩者在同一個節點裡，照 11 §2 是寫入時拒絕的錯誤〔推得：11 §2、§8〕。同一個事件名稱有兩個以上 Lifecycle 的
+ *   condition 錨點時，guard 分不出指的是哪一個，同樣拒絕（`semantic.decision_table_guard_ambiguous`）。
  *
  * **引用**（21 §2 的結構性引用、兩層解析；11 §2 的例外、§7.3「名稱被刪掉時」、§7.4，D110），{@link resolveAnchors}：
  * - Lifecycle 不存在（包括讀不懂的檔案）→ `anchor.lifecycle_missing`（`error`：擋 merge）。
@@ -152,11 +153,14 @@ export function validateAnchorsField(holder: Readonly<Record<string, unknown>>, 
 	return issues
 }
 
-/** 一條 Rule、Clause 的 condition 錨點的事件名稱（格式不合法的筆略過）。 */
-function conditionAnchorEvents(anchors: unknown): ReadonlySet<string> {
-	const events = new Set<string>()
+/** 一條 Rule、Clause 的 condition 錨點：事件名稱 → 錨定的 Lifecycle ID（格式不合法的筆略過；用 `Map`，事件名稱可以是 `constructor` 這類名稱）。 */
+function conditionAnchorEvents(anchors: unknown): ReadonlyMap<string, ReadonlySet<string>> {
+	const events = new Map<string, Set<string>>()
 	for (const item of Array.isArray(anchors) ? anchors : []) {
-		if (isRecord(item) && item.kind === 'condition' && typeof item.event === 'string') events.add(item.event)
+		if (!isRecord(item) || item.kind !== 'condition' || typeof item.event !== 'string') continue
+		let lifecycles = events.get(item.event)
+		if (!lifecycles) events.set(item.event, lifecycles = new Set())
+		lifecycles.add(String(item.lifecycleId))
 	}
 	return events
 }
@@ -164,6 +168,9 @@ function conditionAnchorEvents(anchors: unknown): ReadonlySet<string> {
 /**
  * 決策表的 `guards[].event` 要是同一條 Rule、Clause 的 condition 錨點的事件（11 §8；寫入時拒絕〔推得：11 §2、§8〕）。`holder` 是
  * Rule 或 Clause 的內容。決策表本身的格式在 `decision-table.ts` 檢查，這裡只看格式上像 guard 的筆。
+ * - 沒有對應的 condition 錨點 → `semantic.decision_table_guard_unanchored`。
+ * - 同一個事件名稱有兩個以上 Lifecycle 的 condition 錨點 → `semantic.decision_table_guard_ambiguous`：guard 只寫事件名稱，分不出指的是
+ *   哪一個 Lifecycle 的條件事件；同一個節點本身的不一致，和沒有錨點同樣在寫入時拒絕〔推得：11 §2、§8〕。
  */
 export function validateGuardAnchors(holder: Readonly<Record<string, unknown>>, path = ''): readonly Diagnostic[] {
 	const table = holder.decisionTable
@@ -171,12 +178,23 @@ export function validateGuardAnchors(holder: Readonly<Record<string, unknown>>, 
 	const anchored = conditionAnchorEvents(holder.anchors)
 	const issues: Diagnostic[] = []
 	for (const [index, guard] of table.guards.entries()) {
-		if (!isRecord(guard) || typeof guard.event !== 'string' || guard.event.trim() === '' || anchored.has(guard.event)) continue
-		issues.push({
-			code: 'semantic.decision_table_guard_unanchored',
-			path: jsonPointer(jsonPointer(jsonPointer(jsonPointer(path, 'decisionTable'), 'guards'), index), 'event'),
-			message: `The guard produces the condition event ${guard.event}, but this ${anchored.size === 0 ? 'Rule has no condition anchor' : `Rule's condition anchors name ${[...anchored].join(', ')}`}; add an anchor { lifecycleId, event: ${JSON.stringify(guard.event)}, kind: "condition" } so the guard knows its Lifecycle (11 §8).`,
-		})
+		if (!isRecord(guard) || typeof guard.event !== 'string' || guard.event.trim() === '') continue
+		const at = jsonPointer(jsonPointer(jsonPointer(jsonPointer(path, 'decisionTable'), 'guards'), index), 'event')
+		const lifecycles = anchored.get(guard.event)
+		if (!lifecycles) {
+			issues.push({
+				code: 'semantic.decision_table_guard_unanchored',
+				path: at,
+				message: `The guard produces the condition event ${guard.event}, but this ${anchored.size === 0 ? 'Rule has no condition anchor' : `Rule's condition anchors name ${[...anchored.keys()].join(', ')}`}; add an anchor { lifecycleId, event: ${JSON.stringify(guard.event)}, kind: "condition" } so the guard knows its Lifecycle (11 §8).`,
+			})
+		}
+		else if (lifecycles.size > 1) {
+			issues.push({
+				code: 'semantic.decision_table_guard_ambiguous',
+				path: at,
+				message: `The guard produces the condition event ${guard.event}, but this Rule anchors ${guard.event} as a condition on ${lifecycles.size} Lifecycles (${[...lifecycles].sort().join(', ')}), so the guard cannot tell which one it means; keep one of those condition anchors, or split the Rule (11 §8).`,
+			})
+		}
 	}
 	return issues
 }
@@ -331,17 +349,26 @@ export type LifecycleAnchorEntry = Readonly<{ nodeId: string; nodeKind: 'rule' |
  * 一個 Lifecycle 的錨點對照（18 §2.1 的 `anchors: { [event|state]: ruleRef[] }`、24 §1 讀取工具的「錨點對照」）：每個事件、狀態錨定的
  * Rule、Clause 和種類。只列沒有軟刪除的 Rule、Clause（讀取、交接預設排除已刪除的節點，D252）；key 依字典序，每個 key 底下依檔案、
  * 位置排列。名稱解析不到的錨點照樣列出（D110 的診斷另外報）。
+ *
+ * 事件、狀態名稱可以是 `constructor`、`toString` 這類 `Object.prototype` 上也有的名稱（camelCase、merifold 也接受），所以先用 `Map`
+ * 累積，回傳的兩個物件沒有 prototype：沒有錨點的名稱查到的是 `undefined`，不是繼承來的函式。
  */
 export function lifecycleAnchorTable(index: DerivedIndex, lifecycleId: string): Readonly<{ events: Readonly<Record<string, readonly LifecycleAnchorEntry[]>>; states: Readonly<Record<string, readonly LifecycleAnchorEntry[]>> }> {
-	const events: Record<string, LifecycleAnchorEntry[]> = {}
-	const states: Record<string, LifecycleAnchorEntry[]> = {}
+	const events = new Map<string, LifecycleAnchorEntry[]>()
+	const states = new Map<string, LifecycleAnchorEntry[]>()
 	for (const entry of anchorsOnLifecycle(index, lifecycleId)) {
 		if (entry.deleted) continue
 		const into = typeof entry.anchor.event === 'string' ? events : states
 		const key = entry.anchor.event ?? entry.anchor.state!
-		;(into[key] ??= []).push({ nodeId: entry.nodeId, nodeKind: entry.nodeKind, kind: entry.anchor.kind })
+		let list = into.get(key)
+		if (!list) into.set(key, list = [])
+		list.push({ nodeId: entry.nodeId, nodeKind: entry.nodeKind, kind: entry.anchor.kind })
 	}
-	const sorted = (record: Record<string, LifecycleAnchorEntry[]>) => Object.fromEntries(Object.keys(record).sort().map(key => [key, record[key]!]))
+	const sorted = (map: ReadonlyMap<string, LifecycleAnchorEntry[]>): Record<string, readonly LifecycleAnchorEntry[]> => {
+		const record = Object.create(null) as Record<string, readonly LifecycleAnchorEntry[]>
+		for (const key of [...map.keys()].sort()) record[key] = map.get(key)!
+		return record
+	}
 	return { events: sorted(events), states: sorted(states) }
 }
 
