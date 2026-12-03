@@ -88,6 +88,7 @@ const topicId = z.string().min(1).max(100).describe('The internal ID of a topic.
 const topicTitle = z.string().describe('A short name: one line, not empty.')
 const topicSummary = z.string().describe('The idea in natural language: what problem it solves, for whom, roughly how. Not empty.')
 const topicUserStories = z.array(z.string()).max(1000).describe('Draft user stories as free text ("As a … I want … so that …"), at least one when given; not Story nodes yet (10 §4).')
+const topicLinks = z.array(z.string().max(2048)).max(1000).describe('Reference material: https links (pages, documents, designs elsewhere), no repeats, at least one when given.')
 const topicReferences = z.array(z.string().max(100)).max(1000).describe('Reference material: IDs of Assets (screenshots, hand drawings; upload_asset), no repeats, at least one when given.')
 const topicStatus = z.enum(['active', 'archived']).describe('active: in progress; archived (10 §3, D64).')
 const topicRevision = z.string().max(200).optional().describe('The revision read before the change (list_topics or get_topic); always required, and while the topic is conflicted it must be the revision of the target version (D230).')
@@ -303,7 +304,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'list_assets',
 		title: 'List the Assets in a change set',
-		description: 'Lists the Assets (shared binary files such as screenshots, sketches and logos) in a change set, without their content: id, name, mediaType, size, digest and the revision to pass as expectedRevision. Deleted Assets are left out unless includeDeleted is true. unreferenced: true lists only the Assets no resource refers to (candidates for soft deletion; nothing is cleaned up automatically).',
+		description: 'Lists the Assets (shared binary files such as screenshots, sketches and logos) in a change set, without their content: id, name, mediaType, size, digest and the revision to pass as expectedRevision. Deleted Assets are left out unless includeDeleted is true. unreferenced: true lists only the Assets no resource refers to (candidates for soft deletion; nothing is cleaned up automatically). References from topics (their references) count; topic files that cannot be read count as referring to nothing, and validate_change_set reports them.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
@@ -437,7 +438,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_changes',
 		title: 'Read the semantic diff of a change set',
-		description: 'Compares the change set\'s content with its base, the target branch commit it is synced to (24 §1 get_changes; base: another full commit ID in this project). One entry per node that differs: a resource, an embedded Rule or Clause (its own node, D247), or an Asset. status is added, removed, deleted, restored, modified or unchanged; affectsReferrers is false only for unchanged, where just notes (notesChanged), the position (movedFrom: the Rule moved from another Feature, ID kept) or the order of Rules or Clauses (reordered) changed, which never affect referrers (D147, D254). A Feature or Contract is modified only when its own fields change, not its Rules or Clauses. Conflicted resources hold the target branch version until resolved, so this change set\'s edits to them are not listed (conflicts). Relation target lists are sets: reordering them is no change. Paged like get_semantic_outline: limit (default 100, at most 500) and cursor (nextCursor of the previous page); total counts all nodes that differ. Each page is computed on the change set\'s current content: if changeSet.headCommit or writeSequence differs between pages, start again from the first page.',
+		description: 'Compares the change set\'s content with its base, the target branch commit it is synced to (24 §1 get_changes; base: another full commit ID in this project). One entry per node that differs: a resource, an embedded Rule or Clause (its own node, D247), or an Asset. status is added, removed, deleted, restored, modified or unchanged; affectsReferrers is false only for unchanged, where just notes (notesChanged), derivedFrom (sourceChanged: true, D271), the position (movedFrom: the Rule moved from another Feature, ID kept) or the order of Rules or Clauses (reordered) changed, which never affect referrers (D147, D254, D271). A Feature or Contract is modified only when its own fields change, not its Rules or Clauses. Conflicted resources hold the target branch version until resolved, so this change set\'s edits to them are not listed (conflicts). Relation target lists are sets: reordering them is no change. Paged like get_semantic_outline: limit (default 100, at most 500) and cursor (nextCursor of the previous page); total counts all nodes that differ. Each page is computed on the change set\'s current content: if changeSet.headCommit or writeSequence differs between pages, start again from the first page.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
@@ -451,7 +452,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_impact',
 		title: 'Read who is affected by a change set',
-		description: 'Change impact (21 §5, D147): the nodes that reference what this change set changed (sources, from get_changes with affectsReferrers), through relations and structural references, at node level (D247: changing one Rule affects only who references that Rule; who references the Feature is affected only when the Feature\'s own fields change). Not affected: derivedFrom, topics and sketches, notes-only and order-only changes; governedBy counts both ways. Each affected node has its content category (impact confirmation threads are per category, 27 §3.1), changed (this change set changes it too, D149), deleted, and via (the changed node, relation, file and JSON pointer of each reference). Check before changing upstream: refs lists who references those nodes now, as if they changed (unknownRefs: IDs not in the change set). Give refs or base, not both. affected is paged like get_semantic_outline: limit (default 100, at most 500) and cursor (nextCursor of the previous page), totalAffected counts them all; sources lists at most 500 (totalSources; read them all with get_changes). Each page is computed on the change set\'s current content: if changeSet.headCommit or writeSequence differs between pages, start again from the first page.',
+		description: 'Change impact (21 §5, D147): the nodes that reference what this change set changed (sources, from get_changes with affectsReferrers), through relations and structural references, at node level (D247: changing one Rule affects only who references that Rule; who references the Feature is affected only when the Feature\'s own fields change). Not affected: derivedFrom (neither followed nor a change by itself, D271), topics and sketches, notes-only and order-only changes; governedBy counts both ways. Each affected node has its content category (impact confirmation threads are per category, 27 §3.1), changed (this change set changes it too, D149), deleted, and via (the changed node, relation, file and JSON pointer of each reference). Check before changing upstream: refs lists who references those nodes now, as if they changed (unknownRefs: IDs not in the change set). Give refs or base, not both. affected is paged like get_semantic_outline: limit (default 100, at most 500) and cursor (nextCursor of the previous page), totalAffected counts them all; sources lists at most 500 (totalSources; read them all with get_changes). Each page is computed on the change set\'s current content: if changeSet.headCommit or writeSequence differs between pages, start again from the first page.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
@@ -581,7 +582,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		name: 'create_topic',
 		title: 'Create a topic',
 		description: [
-			'Creates a topic in a change set (topic.write): a rough idea before it becomes semantic nodes (10 §2). title: a short name, one line; summary?: what problem it solves, for whom and roughly how; userStories?: draft "As a … I want … so that …" sentences as free text (not Story nodes yet); references?: IDs of Assets such as screenshots and hand drawings (upload_asset first); status?: active (default) or archived.',
+			'Creates a topic in a change set (topic.write): a rough idea before it becomes semantic nodes (10 §2). title: a short name, one line; summary?: what problem it solves, for whom and roughly how; userStories?: draft "As a … I want … so that …" sentences as free text (not Story nodes yet); links?: https URLs of reference material; references?: IDs of Assets such as screenshots and hand drawings (upload_asset first); status?: active (default) or archived.',
 			'The tool assigns the id. Semantic nodes created from the topic name it in derivedFrom (write_semantic_nodes, D63). A topic belongs to no Partition (D64).',
 			'Topics need no approval by default (D143): to keep a topic, or to split it over several change sets, merge a change set holding only the topic first and point the later change sets at it; a topic that exists only in a change set goes away with that change set if it is abandoned (D144, D132).',
 		].join(' '),
@@ -589,20 +590,20 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		operation: 'content.write',
 		listing: 'topic.write',
 		readOnly: false,
-		input: z.object({ changeSetId, title: topicTitle, summary: topicSummary.optional(), userStories: topicUserStories.optional(), references: topicReferences.optional(), status: topicStatus.optional() }).strict(),
-		run: async (input, context, services) => services.topics().create(context.projectId, input.changeSetId, { title: input.title, summary: input.summary, userStories: input.userStories, references: input.references, status: input.status }, context.actor),
+		input: z.object({ changeSetId, title: topicTitle, summary: topicSummary.optional(), userStories: topicUserStories.optional(), links: topicLinks.optional(), references: topicReferences.optional(), status: topicStatus.optional() }).strict(),
+		run: async (input, context, services) => services.topics().create(context.projectId, input.changeSetId, { title: input.title, summary: input.summary, userStories: input.userStories, links: input.links, references: input.references, status: input.status }, context.actor),
 	}),
 	tool({
 		name: 'update_topic',
 		title: 'Change a topic',
-		description: 'Changes a topic, keeping its id: what is left out stays, and null removes summary, userStories or references. Archive or reopen it with status: archived or active (10 §3). Pass expectedRevision from list_topics or get_topic; while it is conflicted in the change set it must be the revision of the target version (D230).',
+		description: 'Changes a topic, keeping its id: what is left out stays, and null removes summary, userStories, links or references. Archive or reopen it with status: archived or active (10 §3). Pass expectedRevision from list_topics or get_topic; while it is conflicted in the change set it must be the revision of the target version (D230).',
 		module: CORE_MODULE,
 		operation: 'content.write',
 		listing: 'topic.write',
 		readOnly: false,
 		idempotent: true,
-		input: z.object({ changeSetId, topicId, expectedRevision: topicRevision, title: topicTitle.optional(), summary: topicSummary.nullable().optional(), userStories: topicUserStories.nullable().optional(), references: topicReferences.nullable().optional(), status: topicStatus.optional() }).strict(),
-		run: async (input, context, services) => services.topics().update(context.projectId, input.changeSetId, input.topicId, { expectedRevision: input.expectedRevision, title: input.title, summary: input.summary, userStories: input.userStories, references: input.references, status: input.status }, context.actor),
+		input: z.object({ changeSetId, topicId, expectedRevision: topicRevision, title: topicTitle.optional(), summary: topicSummary.nullable().optional(), userStories: topicUserStories.nullable().optional(), links: topicLinks.nullable().optional(), references: topicReferences.nullable().optional(), status: topicStatus.optional() }).strict(),
+		run: async (input, context, services) => services.topics().update(context.projectId, input.changeSetId, input.topicId, { expectedRevision: input.expectedRevision, title: input.title, summary: input.summary, userStories: input.userStories, links: input.links, references: input.references, status: input.status }, context.actor),
 	}),
 	tool({
 		name: 'delete_topic',

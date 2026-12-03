@@ -596,10 +596,12 @@
     },
     "topic": {
       "deleted": "This topic is deleted. Restore it first.",
+      "duplicate_link": "The topic lists the same link more than once.",
       "duplicate_reference": "The topic names the same Asset more than once in its references.",
       "invalid": "The topic is not valid; nothing was written.",
       "invalid_id": "A reference of a topic must be the ID of an Asset.",
       "invalid_input": "Pass the revision you read before the change, and at least one field to change.",
+      "invalid_link": "A link of a topic must be an https address without spaces or a user name and password.",
       "invalid_status": "The status of a topic is either in progress or archived.",
       "invalid_value": "A field of the topic has the wrong form: the title is one line of text, the summary and drafts are text, and references are Asset IDs.",
       "not_deleted": "This topic is not deleted.",
@@ -607,9 +609,10 @@
       "required": "A topic needs a title and a status, and fields that are given cannot be empty.",
       "revision_conflict": "This topic changed after you read it. Reload and try again.",
       "too_large": "The topic would be stored as too large a file; shorten the summary or the drafts.",
-      "too_many_items": "The topic has too many draft user stories or references.",
-      "unknown_field": "A topic has only a title, summary, draft user stories, references and status; it belongs to no Partition.",
+      "too_many_items": "The topic has too many draft user stories, links or references.",
+      "unknown_field": "A topic has only a title, summary, draft user stories, links, references and status; it belongs to no Partition.",
       "unreadable": "This topic was changed outside specdesk and cannot be read.",
+      "unreadable_folder": "A folder was changed outside specdesk, so nothing in it was read.",
       "unreadable_resource": "A file was changed outside specdesk and cannot be read, so it was left out."
     }
   },

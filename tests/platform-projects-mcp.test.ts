@@ -790,11 +790,12 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(semanticTools).not.toContain('create_topic')
 
 			const changeSetId = (await tool(client, 'open_change_set', { title: '主題' })).body.changeSet.id as string
-			const created = await tool(client, 'create_topic', { changeSetId, title: '專案收藏', summary: '收藏常用的專案', userStories: ['身為 PM，我想要收藏專案，以便快速打開'] })
+			const created = await tool(client, 'create_topic', { changeSetId, title: '專案收藏', summary: '收藏常用的專案', userStories: ['身為 PM，我想要收藏專案，以便快速打開'], links: ['https://example.com/research'] })
 			expect(created, JSON.stringify(created.body)).toMatchObject({ isError: false, body: { written: true, topic: { title: '專案收藏', status: 'active', deleted: false } } })
 			const topicId = created.body.topic.id as string
 			expect(await tool(client, 'create_topic', { changeSetId, title: 'x', partitionId: generateUuidV7() })).toMatchObject({ isError: true, body: { code: 'malformed_payload' } })
 			expect(await tool(client, 'create_topic', { changeSetId, title: 'a\nb' })).toMatchObject({ isError: true, body: { code: 'topic.invalid', diagnostics: [{ code: 'topic.invalid_value', path: '/title' }] } })
+			expect(await tool(client, 'create_topic', { changeSetId, title: 'x', links: ['http://example.com'] })).toMatchObject({ isError: true, body: { code: 'topic.invalid', diagnostics: [{ code: 'topic.invalid_link', path: '/links/0' }] } })
 			expect(await tool(semanticClient, 'create_topic', { changeSetId, title: 'x' })).toMatchObject({ isError: true, body: { code: 'auth.scope_denied', requiredKeys: ['topic.write'] } })
 
 			const written = await tool(client, 'write_semantic_nodes', { changeSetId, operations: [
@@ -803,7 +804,7 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(written, JSON.stringify(written.body)).toMatchObject({ isError: false, body: { written: true, validation: [] } })
 			const featureId = written.body.aliases['tmp:f'] as string
 			const read = await tool(semanticClient, 'get_topic', { changeSetId, topicId })
-			expect(read.body).toMatchObject({ topic: { id: topicId, summary: '收藏常用的專案' }, derivedBy: [{ kind: 'feature', id: featureId, path: '/derivedFrom/0' }] })
+			expect(read.body).toMatchObject({ topic: { id: topicId, summary: '收藏常用的專案', links: ['https://example.com/research'] }, derivedBy: [{ kind: 'feature', id: featureId, path: '/derivedFrom/0' }] })
 			const archived = await tool(client, 'update_topic', { changeSetId, topicId, expectedRevision: read.body.topic.revision, status: 'archived', summary: null })
 			expect(archived, JSON.stringify(archived.body)).toMatchObject({ isError: false, body: { topic: { status: 'archived' } } })
 			expect((await tool(client, 'list_topics', { changeSetId, status: 'active' })).body.topics).toEqual([])

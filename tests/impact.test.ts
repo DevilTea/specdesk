@@ -271,6 +271,39 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		expect(affected).toEqual([expect.objectContaining({ id: written.aliases['tmp:r']!, kind: 'rule', via: [expect.objectContaining({ relation: 'decisionTable.lifecycle', category: 'structural', path: '/rules/0/decisionTable/conditions/0/lifecycleId' })] })])
 	})
 
+	it('does not count a change of only derivedFrom on a Feature or Lifecycle as a modification; other edits still affect referrers (D271)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const topic = await engine.collection('topic').create({ title: '想法', status: 'active' })
+		const door = (title: string, extra: Record<string, unknown> = {}) => ({ subject: { title, summary: '開和關' }, model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } }, ...extra })
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door('門') },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:s', data: { ...scenario([ids.featureId], '開門'), eventPath: { lifecycleId: 'tmp:door', events: ['open'] } } },
+		] })
+		const [doorId, scenarioId] = [written.aliases['tmp:door']!, written.aliases['tmp:s']!]
+		const revision = async () => (await engine.collection('lifecycle').read(doorId))!.revision
+		const base = commit(repo, 'base')
+		// 加上 derivedFrom：Feature 和 Lifecycle 都只標 sourceChanged，不算修改，沒有受影響的一方。
+		await edit(root, `semantic/features/${ids.featureId}.json`, data => ({ ...data, derivedFrom: [topic.id] }))
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('門', { derivedFrom: [topic.id] }) }], expectedRevisions: { [doorId]: await revision() } })
+		const gained = commit(repo, 'gain derivedFrom')
+		const first = await compare(repo, base, gained)
+		expect(first.diff.map(node => [node.id, node.status, node.affectsReferrers, node.sourceChanged]).sort()).toEqual(sorted([ids.featureId, doorId]).map(id => [id, 'unchanged', false, true]))
+		expect(first.affected).toEqual([])
+		// 拿掉 derivedFrom 也一樣。
+		await edit(root, `semantic/features/${ids.featureId}.json`, ({ derivedFrom: _dropped, ...data }) => (void _dropped, data))
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('門') }], expectedRevisions: { [doorId]: await revision() } })
+		const lost = await compare(repo, gained, commit(repo, 'lose derivedFrom'))
+		expect(lost.affected).toEqual([])
+		expect(lost.diff.every(node => node.status === 'unchanged' && node.sourceChanged === true)).toBe(true)
+		// 其他修改照樣讓引用方受影響：改 Lifecycle 的用語，帶它 eventPath 的 Scenario 受影響；改 Feature 的標題，demonstrates 它的 Scenario 受影響。
+		const before = git(repo, 'rev-parse', 'HEAD').trim()
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id: doorId, data: door('大門', { derivedFrom: [topic.id] }) }], expectedRevisions: { [doorId]: await revision() } })
+		await edit(root, `semantic/features/${ids.featureId}.json`, data => ({ ...data, title: '變更集（改）' }))
+		const other = await compare(repo, before, commit(repo, 'other edits'))
+		expect(other.affectedIds).toEqual(sorted([scenarioId, ids.sf, ids.contractId, ids.storyId]))
+	})
+
 	// 其他集合的引用（範例資料 P1-08、主題 P1-09、`{{ref}}` P1-05 等）由各自的 contributor 加進索引，Impact 不用改。這裡用測試用的集合
 	// 代表：`note` 用 `uses` 引用 Asset、`about` 引用 Rule、`derivedFrom` 引用主題、`governedBy` 引用 Rule。主題是產品的集合（P1-09）。
 	const notes: IndexContributor = {

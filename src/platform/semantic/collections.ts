@@ -1,4 +1,5 @@
 import type { Diagnostic, JsonObject } from '../../domain/validation'
+import { ASSET_RESOURCE_KIND } from '../../persistence/assets'
 import { PersistenceError } from '../../persistence/errors'
 import type { ResourceCollectionDefinition, ResourceLookup, ResourceValidator } from '../../persistence/file-native'
 import { validateLifecycleData } from './lifecycle'
@@ -86,7 +87,10 @@ class WorkspaceIndex {
 			if (ids.has(target)) return candidate
 		}
 		this.embedded ??= await this.embeddedIndex()
-		return this.embedded.get(target)
+		const embedded = this.embedded.get(target)
+		if (embedded !== undefined) return embedded
+		// Asset 不是登記的集合（20 §8 固定的版面），另外問：指向 Asset 的關係也要判斷得出種類不對（11 §2，P1-09 review）。
+		return await this.workspace.isAsset(target) ? ASSET_RESOURCE_KIND : undefined
 	}
 
 	private async embeddedIndex(): Promise<Map<string, string>> {
@@ -203,7 +207,8 @@ export function lifecycleValidator(limits?: LifecycleLimits): ResourceValidator 
 		const others = new WorkspaceIndex(workspace, id)
 		const kinds: Diagnostic[] = []
 		for (const { target, index } of added) {
-			const targetKind = await others.kindOf(target)
+			// 指向自己時種類就是 Lifecycle（`kindOf` 不算正在寫的檔案本身），和語意節點一樣拒絕。
+			const targetKind = target === id ? LIFECYCLE_RESOURCE_KIND : await others.kindOf(target)
 			if (targetKind !== undefined && !DERIVED_FROM_TARGET_KINDS.includes(targetKind))
 				kinds.push({ code: 'semantic.relation_target_kind', path: `/${DERIVED_FROM_FIELD}/${index}`, message: `derivedFrom from a lifecycle cannot target a ${targetKind} (${target}); it targets ${DERIVED_FROM_TARGET_KINDS.join(', ')} (11 §2, 21 §3).` })
 		}

@@ -18,7 +18,7 @@ import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } f
  *   （`src/mcp/tools.ts`），沒有 HTTP 路由；24 §1 把主題的寫入列成自己的一組工具，只有 `topic.write` 的 token 也列得出來。
  * - **內容檢查**在儲存引擎的集合裡（`src/platform/topics/topic.ts`），不通過時整次寫入不算，回 `topic.invalid` 和每一項診斷。
  * - **建立**：`status` 沒帶時是 `active`（進行中）。狀態由 Agent 設定（10 §3）：封存、取消封存都是修改 `status`。
- * - **修改**：沒帶的欄位沿用目前的內容；選填的 `summary`、`userStories`、`references` 帶 `null` 是拿掉。修改、軟刪除、復原都要帶讀到的
+ * - **修改**：沒帶的欄位沿用目前的內容；選填的 `summary`、`userStories`、`links`、`references` 帶 `null` 是拿掉。修改、軟刪除、復原都要帶讀到的
  *   `expectedRevision`。D230：衝突中的主題在 worktree 裡是目標分支的版本，沒帶或帶我方的舊 revision 都回衝突的說明。
  * - **讀取**：所有成員都能讀（D122）。列表不含想法簡述和草稿（可能很長），已軟刪除的預設不列出（D58），可以只列某個狀態；讀一個時
  *   附上完整內容，以及用 `derivedFrom` 指向它的語意節點（10 §4；已軟刪除的不列）。
@@ -60,7 +60,7 @@ export type TopicView = Readonly<{ id: string; title: string; status: string; re
 
 /** 讀一個主題：完整內容和用 `derivedFrom` 指向它的語意節點。 */
 export type TopicRead = Readonly<{
-	topic: TopicView & Readonly<{ summary?: string; userStories?: readonly string[]; references?: readonly string[] }>
+	topic: TopicView & Readonly<{ summary?: string; userStories?: readonly string[]; links?: readonly string[]; references?: readonly string[] }>
 	/** 用 `derivedFrom` 指向它的語意節點（沒有軟刪除的），`path` 是那個檔案裡的 JSON pointer。 */
 	derivedBy: readonly Readonly<{ kind: SemanticStoredKind; id: string; file: string; path: string }>[]
 	/** 找引用時略過的、讀不懂的檔案（`path` 是 Workspace 裡的路徑）。 */
@@ -69,7 +69,7 @@ export type TopicRead = Readonly<{
 
 export type TopicWriteOutcome = Readonly<{ written: boolean; changeSet: ChangeSetView; topic: TopicView }>
 
-export type TopicContentInput = Readonly<{ title?: unknown; summary?: unknown; userStories?: unknown; references?: unknown; status?: unknown }>
+export type TopicContentInput = Readonly<{ title?: unknown; summary?: unknown; userStories?: unknown; links?: unknown; references?: unknown; status?: unknown }>
 export type TopicUpdateInput = TopicContentInput & Readonly<{ expectedRevision?: unknown }>
 export type TopicRevisionInput = Readonly<{ expectedRevision?: unknown }>
 export type TopicListOptions = Readonly<{ includeDeleted?: boolean; status?: TopicStatus }>
@@ -83,9 +83,9 @@ export type TopicService = Readonly<{
 	get(idOrSlug: string, changeSetId: string, topicId: string, actor: ProjectActor): Promise<TopicRead>
 }>
 
-const CONTENT_FIELDS = ['title', 'summary', 'userStories', 'references', 'status'] as const
+const CONTENT_FIELDS = ['title', 'summary', 'userStories', 'links', 'references', 'status'] as const
 /** 修改時帶 `null` 就拿掉的選填欄位。 */
-const CLEARABLE_FIELDS: readonly string[] = Object.freeze(['summary', 'userStories', 'references'])
+const CLEARABLE_FIELDS: readonly string[] = Object.freeze(['summary', 'userStories', 'links', 'references'])
 
 function viewOf(stored: StoredResource): TopicView {
 	const data = stored.data
@@ -144,7 +144,15 @@ function unreadable(path: string, error: PersistenceError): Diagnostic {
 /** 讀一個集合裡所有讀得懂的資源；讀不懂的檔案記成診斷、略過。 */
 async function readAll(collection: Readonly<{ ids(): Promise<readonly string[]>; read(id: string): Promise<StoredResource | undefined> }>, directory: string, diagnostics: Diagnostic[]): Promise<readonly StoredResource[]> {
 	const found: StoredResource[] = []
-	for (const id of await collection.ids()) {
+	let ids: readonly string[]
+	// 整個集合資料夾讀不到（例如被換成符號連結或一般檔案，21 §4 報成不符合版面）：記一筆指名那個資料夾的診斷，其他集合照常讀。
+	try { ids = await collection.ids() }
+	catch (error) {
+		if (!(error instanceof PersistenceError)) throw error
+		diagnostics.push({ code: 'topic.unreadable_folder', path: directory, message: `The folder ${directory}/ was changed outside specdesk (${error.code}), so nothing in it was read; validate_change_set reports it.` })
+		return found
+	}
+	for (const id of ids) {
 		try {
 			const stored = await collection.read(id)
 			if (stored) found.push(stored)
@@ -191,7 +199,7 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
 			const id = requireId(topicId)
 			const expectedRevision = requireRevision(input.expectedRevision, id, context)
 			const changes = content(input)
-			if (Object.keys(changes).length === 0) throw new TopicError('topic.invalid_input', 'Pass at least one of title, summary, userStories, references and status; what is left out stays as it is.')
+			if (Object.keys(changes).length === 0) throw new TopicError('topic.invalid_input', 'Pass at least one of title, summary, userStories, links, references and status; what is left out stays as it is.')
 			const current = await readStored(engine, id)
 			const data: Record<string, unknown> = { ...current.data, ...changes }
 			for (const field of CLEARABLE_FIELDS) if (changes[field] === null) delete data[field]
@@ -238,7 +246,8 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
 			if (!stored) throw new TopicError('topic.not_found', `No topic ${JSON.stringify(topicId)} in this change set.`)
 			const derivedBy: TopicRead['derivedBy'][number][] = []
 			const diagnostics: Diagnostic[] = []
-			// 四種語意資源和 Lifecycle 都可以帶 derivedFrom（11 §7.3〔推得：D250〕）。
+			// 四種語意資源和 Lifecycle 都可以帶 derivedFrom（11 §7.3〔推得：D250〕）。這裡直接讀這幾個集合，不用衍生索引的 `referencesTo`：
+			// 變更集的 worktree 快照沒有 tree OID，索引不能快取，每次建索引要讀整個 Workspace 加上算 Asset 內容的雜湊，比只讀語意集合更貴。
 			const holders: readonly (readonly [SemanticStoredKind, string])[] = [...SEMANTIC_RESOURCE_KINDS.map(kind => [kind, SEMANTIC_DIRECTORIES[kind]] as const), [LIFECYCLE_RESOURCE_KIND, LIFECYCLE_DIRECTORY]]
 			for (const [kind, directory] of holders) {
 				for (const node of await readAll(source.collection(kind), directory, diagnostics)) {
@@ -254,6 +263,7 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
 				...viewOf(stored),
 				...(typeof data.summary === 'string' ? { summary: data.summary } : {}),
 				...(Array.isArray(data.userStories) ? { userStories: data.userStories.filter((item): item is string => typeof item === 'string') } : {}),
+				...(Array.isArray(data.links) ? { links: data.links.filter((item): item is string => typeof item === 'string') } : {}),
 				...(Array.isArray(data.references) ? { references: topicAssetRefs(data) } : {}),
 			}
 			return { topic, derivedBy, diagnostics }
@@ -265,8 +275,8 @@ export function createTopicService(options: Readonly<{ changeSets: () => ChangeS
 
 /**
  * 主題的參考資料是 Asset 的引用來源（20 §8 第 2 點、D115）：「沒有引用的 Asset」不列出被主題引用的 Asset。已軟刪除的主題不算（D58：
- * 已刪除的資源預設不出現；它要復原時，引用已刪除的 Asset 照 D110 只警告）；讀不懂的主題檔案略過，它引用的 Asset 算沒有引用
- * （validate 另外報那個檔案）。
+ * 已刪除的資源預設不出現；它要復原時，引用已刪除的 Asset 照 D110 只警告）。讀不懂的主題檔案，或整個 `topics/` 資料夾讀不到（例如被換成
+ * 符號連結）時，那些主題的引用無從得知：清單照樣列出，但這些 Asset 可能其實有人引用，validate 另外報那些檔案或資料夾（21 §4）。
  */
 export const TOPIC_ASSET_REFERENCES: AssetReferenceSource = Object.freeze({
 	name: 'topic.references',

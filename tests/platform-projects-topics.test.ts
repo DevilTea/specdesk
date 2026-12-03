@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -24,6 +24,7 @@ import { createChangeSetService, type ChangeSetService } from '../src/server/pro
 import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
 import { createProjectFetcher } from '../src/server/projects/fetcher'
 import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { projectDataLayout } from '../src/server/projects/layout'
 import { createMergeService, type MergeService } from '../src/server/projects/merge'
 import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
 import { createSemanticService } from '../src/server/projects/semantic'
@@ -308,16 +309,16 @@ describe.each(TEST_DATABASE_KINDS)('topics in change sets on %s (P1-09)', { time
 		expect((invalid as TopicError).diagnostics.map(item => [item.code, item.path])).toEqual([['topic.invalid_value', '/title'], ['topic.invalid_status', '/status']])
 		expect(projectErrorReply(invalid)).toMatchObject({ status: 400, body: { code: 'topic.invalid' } })
 
-		const created = await h.topics.create(h.projectId, opened.id, { title: '原本', summary: '想法簡述', userStories: ['草稿'] }, pm)
+		const created = await h.topics.create(h.projectId, opened.id, { title: '原本', summary: '想法簡述', userStories: ['草稿'], links: ['https://example.com/research'] }, pm)
 		const id = created.topic.id
 		// 封存：只改狀態，其他內容沿用；帶 null 拿掉選填的欄位；什麼都沒帶時拒絕；revision 不對時拒絕。
 		const archived = await h.topics.update(h.projectId, opened.id, id, { expectedRevision: created.topic.revision, status: 'archived' }, pm)
-		expect((await h.topics.get(h.projectId, opened.id, id, pm)).topic).toEqual({ id, title: '原本', summary: '想法簡述', userStories: ['草稿'], status: 'archived', revision: archived.topic.revision, deleted: false })
+		expect((await h.topics.get(h.projectId, opened.id, id, pm)).topic).toEqual({ id, title: '原本', summary: '想法簡述', userStories: ['草稿'], links: ['https://example.com/research'], status: 'archived', revision: archived.topic.revision, deleted: false })
 		expect(await refusal(h.topics.update(h.projectId, opened.id, id, { expectedRevision: archived.topic.revision }, pm))).toMatchObject({ code: 'topic.invalid_input' })
 		const stale = await refusal(h.topics.update(h.projectId, opened.id, id, { expectedRevision: created.topic.revision, title: 'x' }, pm))
 		expect(stale).toMatchObject({ code: 'topic.revision_conflict' })
 		expect(projectErrorReply(stale)).toMatchObject({ status: 409 })
-		const cleared = await h.topics.update(h.projectId, opened.id, id, { expectedRevision: archived.topic.revision, summary: null, userStories: null, status: 'active' }, pm)
+		const cleared = await h.topics.update(h.projectId, opened.id, id, { expectedRevision: archived.topic.revision, summary: null, userStories: null, links: null, status: 'active' }, pm)
 		expect((await h.topics.get(h.projectId, opened.id, id, pm)).topic).toEqual({ id, title: '原本', status: 'active', revision: cleared.topic.revision, deleted: false })
 		// 必填的標題不能拿掉。
 		expect(await refusal(h.topics.update(h.projectId, opened.id, id, { expectedRevision: cleared.topic.revision, title: null }, pm))).toMatchObject({ code: 'topic.invalid' })
@@ -358,6 +359,34 @@ describe.each(TEST_DATABASE_KINDS)('topics in change sets on %s (P1-09)', { time
 		const report = await h.semantic.validate(h.projectId, opened.id, pm)
 		expect(report.diagnostics.map(item => [item.level, item.code, item.path])).toEqual([['error', 'validation.target_missing', '/references/0']])
 		expect(report.mergeBlocked).toBe(true)
+	})
+
+	it('keeps the Asset listing and topic reads working, with a diagnostic naming the right folder, when a folder was turned into a symbolic link outside specdesk (21 §4)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '資料夾被改過' }, pm)
+		const asset = (await h.assets.upload(h.projectId, opened.id, { name: 'sketch.png', mediaType: 'image/png', contentBase64: PNG.toString('base64') }, pm)).asset
+		const topic = await h.topics.create(h.projectId, opened.id, { title: '想法', references: [asset.id] }, pm)
+		const workspace = join(projectDataLayout(h.home, h.projectId).worktrees, opened.id, '.specdesk')
+		const elsewhere = join(h.home, 'elsewhere')
+		await mkdir(elsewhere, { recursive: true })
+
+		// 語意資料夾讀不到：get_topic 照樣回應，診斷指名那個資料夾，不怪到 topics/。
+		await mkdir(join(workspace, 'semantic'), { recursive: true })
+		await rm(join(workspace, 'semantic', 'features'), { recursive: true, force: true })
+		await symlink(elsewhere, join(workspace, 'semantic', 'features'))
+		const read = await h.topics.get(h.projectId, opened.id, topic.topic.id, pm)
+		expect(read.derivedBy).toEqual([])
+		expect(read.diagnostics).toEqual([expect.objectContaining({ code: 'topic.unreadable_folder', path: 'semantic/features' })])
+		await rm(join(workspace, 'semantic', 'features'))
+
+		// topics/ 讀不到：Asset 清單照樣列出（主題的引用無從得知），列主題回診斷，讀一個主題回指名 topics/ 的錯誤。
+		await rm(join(workspace, 'topics'), { recursive: true, force: true })
+		await symlink(elsewhere, join(workspace, 'topics'))
+		expect((await h.assets.list(h.projectId, opened.id, pm, { unreferenced: true })).map(item => item.id)).toEqual([asset.id])
+		expect(await h.topics.list(h.projectId, opened.id, pm)).toEqual({ topics: [], diagnostics: [expect.objectContaining({ code: 'topic.unreadable_folder', path: 'topics', message: expect.stringContaining('topics/') })] })
+		const refused = await refusal(h.topics.get(h.projectId, opened.id, topic.topic.id, pm))
+		expect(refused).toMatchObject({ code: 'topic.unreadable', message: expect.stringContaining('topics/') })
 	})
 
 	// D230（23 §4 第 1 點）：衝突中的主題要帶目標分支版本的 revision。

@@ -15,6 +15,7 @@ import { MAX_RESOURCE_BYTES, type ContributedResource, type IndexContributor, ty
  *   | `title` | 標題：簡短的名稱 | 必填，一行，去掉空白後不能是空的 |
  *   | `summary` | 想法簡述：自然語言描述 | 選填的文字，可以多行；有寫就不能是空的 |
  *   | `userStories` | user story 草稿：自由文字（10 §4），還不是正式的 Story 節點 | 選填的文字列表；有寫就至少一句，每一句不能是空的 |
+ *   | `links` | 參考資料：連結 | 選填的 https 網址列表；不重複，有寫就至少一個，每個最多 {@link MAX_TOPIC_LINK_LENGTH} 字元 |
  *   | `references` | 參考資料：截圖、手繪稿（Asset） | 選填的 Asset 內部 ID 列表；UUIDv7、不重複，有寫就至少一個 |
  *   | `status` | 狀態（10 §3〔共識：D64〕）：進行中、已封存 | 必填，`active` 或 `archived`；服務建立時預設 `active` |
  *
@@ -47,15 +48,18 @@ export const TOPIC_REFERENCES_RELATION = 'topic.references'
 /** 主題的檔案最多幾個位元組（寫出來的樣子，UTF-8）：衍生索引單一資源檔上限的一半。 */
 export const MAX_TOPIC_FILE_BYTES = MAX_RESOURCE_BYTES / 2
 
-/** `userStories`、`references` 最多幾項。 */
+/** `userStories`、`links`、`references` 最多幾項。 */
 export const MAX_TOPIC_LIST_ITEMS = 1000
 
 /** 算檔案大小時代表 `id` 的值（長度和真的 UUIDv7 相同）。 */
 const SIZING_ID = '00000000-0000-7000-8000-000000000000'
 
-export type TopicData = Readonly<{ title: string; summary?: string; userStories?: readonly string[]; references?: readonly string[]; status: TopicStatus }>
+/** 一個連結最多幾個字元。實作的上限，不是規格。 */
+export const MAX_TOPIC_LINK_LENGTH = 2048
 
-const FIELDS = ['title', 'summary', 'userStories', 'references', 'status'] as const
+export type TopicData = Readonly<{ title: string; summary?: string; userStories?: readonly string[]; links?: readonly string[]; references?: readonly string[]; status: TopicStatus }>
+
+const FIELDS = ['title', 'summary', 'userStories', 'links', 'references', 'status'] as const
 
 /** 參考資料允許的目標種類：Asset（10 §2、20 §8）。 */
 const REFERENCE_TARGET_KINDS: readonly string[] = Object.freeze([ASSET_RESOURCE_KIND])
@@ -67,7 +71,7 @@ export function validateTopicData(data: unknown): readonly Diagnostic[] {
 	if (!isRecord(data)) return [{ code: 'topic.invalid_value', path: '', message: 'A topic is a JSON object with title and status.' }]
 	for (const key of Object.keys(data)) {
 		if (!(FIELDS as readonly string[]).includes(key))
-			add('topic.unknown_field', `/${key}`, key === 'partitionId' || key === 'partition' ? 'A topic belongs to no Partition (10 §1, D64).' : `${key} is not a field of a topic; it has title, summary, userStories, references and status.`)
+			add('topic.unknown_field', `/${key}`, key === 'partitionId' || key === 'partition' ? 'A topic belongs to no Partition (10 §1, D64).' : `${key} is not a field of a topic; it has title, summary, userStories, links, references and status.`)
 	}
 	text(data, 'title', true, true, add)
 	text(data, 'summary', false, false, add)
@@ -95,6 +99,22 @@ export function validateTopicData(data: unknown): readonly Diagnostic[] {
 			}
 		}
 	}
+	if (Object.hasOwn(data, 'links')) {
+		// 參考資料的連結（10 §2「連結」）：外部網址，不是 Asset，也不是引用（不進衍生索引）。只收 https，不帶帳號密碼。
+		const list = data.links
+		if (!Array.isArray(list)) add('topic.invalid_value', '/links', 'links is a list of https URLs.')
+		else if (list.length === 0) add('topic.required', '/links', 'links needs at least one URL; leave it out instead.')
+		else if (list.length > MAX_TOPIC_LIST_ITEMS) add('topic.too_many_items', '/links', `links has ${list.length} URLs; a topic holds at most ${MAX_TOPIC_LIST_ITEMS}.`)
+		else {
+			const seen = new Set<string>()
+			for (const [index, item] of list.entries()) {
+				const at = jsonPointer('/links', index)
+				if (!isHttpsLink(item)) add('topic.invalid_link', at, `A link is an absolute https URL of at most ${MAX_TOPIC_LINK_LENGTH} characters, without spaces or a user name and password.`)
+				else if (seen.has(item)) add('topic.duplicate_link', at, `links names ${item} more than once.`)
+				else seen.add(item)
+			}
+		}
+	}
 	if (!Object.hasOwn(data, 'status')) add('topic.required', '/status', 'status is required: active or archived (10 §3).')
 	else if (!(TOPIC_STATUSES as readonly unknown[]).includes(data.status)) add('topic.invalid_status', '/status', 'status is active (in progress) or archived (10 §3, D64).')
 	if (issues.length === 0) {
@@ -114,6 +134,14 @@ function text(data: Record<string, unknown>, field: string, required: boolean, s
 	if (typeof value !== 'string') add('topic.invalid_value', `/${field}`, `${field} is text.`)
 	else if (value.trim() === '') add('topic.required', `/${field}`, required ? `${field} cannot be empty.` : `${field} cannot be empty; leave it out instead.`)
 	else if (singleLine && /[\n\v\f\r\u0085\u2028\u2029]/u.test(value)) add('topic.invalid_value', `/${field}`, `${field} is a single line.`)
+}
+
+function isHttpsLink(value: unknown): value is string {
+	if (typeof value !== 'string' || value.length === 0 || value.length > MAX_TOPIC_LINK_LENGTH || /\s/u.test(value) || [...value].some(char => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7F)) return false
+	let url: URL
+	try { url = new URL(value) }
+	catch { return false }
+	return url.protocol === 'https:' && url.hostname !== '' && url.username === '' && url.password === ''
 }
 
 /** 一個主題內容裡的參考資料（Asset ID，照寫入的順序；不是字串的項目略過）。 */

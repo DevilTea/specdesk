@@ -8,7 +8,7 @@ import type { MutableResourceRepository } from '../application/ports/resources'
 import { generateUuidV7, isUuidV7 } from '../domain/uuid-v7'
 import { isFullUuid, isJsonObject, isJsonValue, isRecord, jsonNestingExceeds, jsonValueNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../domain/validation'
 import { validateWorkspaceManifest, type WorkspaceManifest } from '../domain/workspace/schema'
-import { ASSET_DIRECTORY, ASSET_RESOURCE_KIND, AssetStore, classifyAssetPath, isAssetContentPath } from './assets'
+import { ASSET_DIRECTORY, ASSET_METADATA_FILENAME, ASSET_RESOURCE_KIND, AssetStore, classifyAssetPath, isAssetContentPath } from './assets'
 import { PersistenceError } from './errors'
 import { DEFAULT_WORKSPACE_DIRECTORY, resolveWorkspacePath, WORKSPACE_LAYOUT, type VersionedResourceIdentity, type WorkspaceLayout } from './paths'
 import {
@@ -82,6 +82,11 @@ export type ResourceLookup = Readonly<{
 	 * 「原本就在的」內容檢查用（例如搬到另一個檔案的語意節點，原本的關係不算新加，11 §2）。
 	 */
 	stored(kind: string, id: string): Promise<StoredResource | undefined>
+	/**
+	 * 這個 ID 是不是 Asset（`assets/<id>/asset.json` 存在，包括已軟刪除的和同一批前面算好的）。給關係目標的種類檢查用：指向 Asset 的
+	 * 關係也要能判斷種類不對（11 §2）。
+	 */
+	isAsset(id: string): Promise<boolean>
 }>
 
 export type FileNativePersistenceOptions = Readonly<{
@@ -681,6 +686,17 @@ export class FileNativePersistence {
 			read: (kind: string, id: string) => this.collection(kind).readUnlocked(id, pending),
 			ids: (kind: string) => this.collection(kind).idsUnlocked(pending),
 			stored: (kind: string, id: string) => this.collection(kind).readUnlocked(id),
+			isAsset: async (id: string) => {
+				if (!isUuidV7(id)) return false
+				const path = `${ASSET_DIRECTORY}/${id}/${ASSET_METADATA_FILENAME}`
+				if (pending.has(path)) return true
+				// 讀不到（例如 `assets/` 被換成符號連結）時當成不是 Asset：目標的問題由 validate 報（D110），不擋這次寫入。
+				try { return await this.readOptionalBytesUnlocked(path) !== undefined }
+				catch (error) {
+					if (error instanceof PersistenceError) return false
+					throw error
+				}
+			},
 		})
 	}
 
@@ -703,6 +719,7 @@ export class FileNativePersistence {
 		const reads = new Map<string, Promise<StoredResource | undefined>>()
 		const stored = new Map<string, Promise<StoredResource | undefined>>()
 		const ids = new Map<string, Promise<readonly string[]>>()
+		const assets = new Map<string, Promise<boolean>>()
 		const memo = <T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> => {
 			let found = cache.get(key)
 			if (!found) cache.set(key, found = load())
@@ -713,6 +730,7 @@ export class FileNativePersistence {
 			read: (kind: string, id: string) => memo(reads, `${kind}\0${id}`, () => inner.read(kind, id)),
 			ids: (kind: string) => memo(ids, kind, () => inner.ids(kind)),
 			stored: (kind: string, id: string) => memo(stored, `${kind}\0${id}`, () => inner.stored(kind, id)),
+			isAsset: (id: string) => memo(assets, id, () => inner.isAsset(id)),
 		})
 	}
 

@@ -1,4 +1,4 @@
-import { readFile, rm } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -9,11 +9,13 @@ import { categoryOfResource } from '../src/platform/change-sets/categories'
 import { buildDerivedIndex, clearDerivedIndexCache, type DerivedIndex, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { validateDerivedIndex } from '../src/platform/derived-index/validate'
+import { resourceJsonBytes } from '../src/persistence/file-native'
 import { computeImpact } from '../src/platform/impact/impact'
+import { nodeDigests } from '../src/platform/impact/semantic-diff'
 import { applySemanticBatch, SemanticBatchError } from '../src/platform/semantic/batch'
 import { createSemanticNode, readSemanticNode, type SemanticInput } from '../src/platform/semantic/nodes'
 import { SemanticValidationError, validateSemanticData } from '../src/platform/semantic/schema'
-import { MAX_TOPIC_FILE_BYTES, TOPIC_DIRECTORY, TOPIC_RESOURCE_KIND, TopicValidationError, validateTopicData } from '../src/platform/topics/topic'
+import { MAX_TOPIC_FILE_BYTES, MAX_TOPIC_LINK_LENGTH, TOPIC_DIRECTORY, TOPIC_RESOURCE_KIND, TopicValidationError, validateTopicData } from '../src/platform/topics/topic'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -68,10 +70,10 @@ const pick = (list: readonly ValidationDiagnostic[]) => list.map(item => [item.l
 const feature = (extra: Partial<SemanticInput['feature']> = {}): SemanticInput['feature'] => ({ title: '專案列表', summary: '列出專案', rules: [], ...extra })
 
 describe('topic resources (10 §2–§3, 20 §2, D64, D58)', () => {
-	it('stores a topic at topics/<tool-assigned id>.json with title, summary, draft user stories, Asset references and status, in the topic category (acceptance; 10 §2, D57, D130)', async () => {
+	it('stores a topic at topics/<tool-assigned id>.json with title, summary, draft user stories, links, Asset references and status, in the topic category (acceptance; 10 §2, D57, D130)', async () => {
 		const { engine, root } = await setup()
 		const asset = await engine.assets.create({ name: 'sketch.png', mediaType: 'image/png', content: PNG })
-		const data = { title: '專案收藏', summary: '讓使用者收藏常用的專案。\n先只做個人收藏。', userStories: ['身為 PM，我想要收藏專案，以便快速打開'], references: [asset.id], status: 'active' }
+		const data = { title: '專案收藏', summary: '讓使用者收藏常用的專案。\n先只做個人收藏。', userStories: ['身為 PM，我想要收藏專案，以便快速打開'], links: ['https://example.com/research?q=收藏#結果'], references: [asset.id], status: 'active' }
 		const created = await topics(engine).create(data)
 		expect(isUuidV7(created.id)).toBe(true)
 		expect(JSON.parse(await readFile(join(root, TOPIC_DIRECTORY, `${created.id}.json`), 'utf8'))).toEqual({ id: created.id, ...data })
@@ -103,6 +105,18 @@ describe('topic resources (10 §2–§3, 20 §2, D64, D58)', () => {
 			[{ title: 't', status: 'active', partitionId: newId() }, 'topic.unknown_field', '/partitionId'],
 			[{ title: 't', status: 'active', questions: ['?'] }, 'topic.unknown_field', '/questions'],
 			[{ title: 't', status: 'active', summary: 'y'.repeat(MAX_TOPIC_FILE_BYTES) }, 'topic.too_large', ''],
+			// 參考資料的連結（10 §2「連結」）：https 網址、不重複、有寫就至少一個。
+			[{ title: 't', status: 'active', links: [] }, 'topic.required', '/links'],
+			[{ title: 't', status: 'active', links: 'https://example.com' }, 'topic.invalid_value', '/links'],
+			[{ title: 't', status: 'active', links: ['http://example.com'] }, 'topic.invalid_link', '/links/0'],
+			[{ title: 't', status: 'active', links: ['javascript:alert(1)'] }, 'topic.invalid_link', '/links/0'],
+			[{ title: 't', status: 'active', links: ['https://user:pass@example.com'] }, 'topic.invalid_link', '/links/0'],
+			[{ title: 't', status: 'active', links: ['https://example.com/a b'] }, 'topic.invalid_link', '/links/0'],
+			[{ title: 't', status: 'active', links: ['example.com'] }, 'topic.invalid_link', '/links/0'],
+			[{ title: 't', status: 'active', links: [`https://example.com/${String.fromCharCode(1)}`] }, 'topic.invalid_link', '/links/0'],
+			[{ title: 't', status: 'active', links: [`https://example.com/${'a'.repeat(MAX_TOPIC_LINK_LENGTH)}`] }, 'topic.invalid_link', '/links/0'],
+			[{ title: 't', status: 'active', links: ['https://example.com/x', 'https://example.com/x'] }, 'topic.duplicate_link', '/links/1'],
+			[{ title: 't', status: 'active', links: Array.from({ length: 1001 }, (_, index) => `https://example.com/${index}`) }, 'topic.too_many_items', '/links'],
 		]
 		for (const [data, code, path] of cases) {
 			expect(validateTopicData(data), JSON.stringify(data).slice(0, 80)).toEqual([expect.objectContaining({ code, path })])
@@ -239,5 +253,63 @@ describe('derivedFrom on a Lifecycle (11 §7.3〔推得：D250〕, 21 §3)', () 
 		expect(pick(await validate(engine))).toEqual([['error', 'validation.target_missing', `semantic/lifecycles/${missing.aliases['tmp:m']}.json`, '/derivedFrom/0']])
 		await topics(engine).delete({ id: topic.id, expectedRevision: topic.revision })
 		expect(pick(await validate(engine))).toContainEqual(['warning', 'validation.target_deleted', `semantic/lifecycles/${lifecycleId}.json`, '/derivedFrom/0'])
+	})
+})
+
+describe('derivedFrom refusals and set semantics found in review (11 §2, D250, 21 §5)', () => {
+	const door = (extra: Record<string, unknown> = {}) => ({
+		subject: { title: '門', summary: '開、關' },
+		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
+		...extra,
+	})
+	const lifecycleRevision = async (engine: FileNativePersistence, id: string) => (await engine.collection('lifecycle').read(id))!.revision
+
+	it('relates derivedFrom on a Lifecycle (and only derivedFrom), dropping the field with the last target', async () => {
+		const { engine } = await setup()
+		const topic = (await topics(engine).create({ title: '門禁', status: 'active' })).id
+		const id = (await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door() }] })).aliases['tmp:door']!
+		await applySemanticBatch(engine, { operations: [{ op: 'relate', id, relation: 'derivedFrom', add: [topic] }], expectedRevisions: { [id]: await lifecycleRevision(engine, id) } })
+		expect((await engine.collection('lifecycle').read(id))!.data.derivedFrom).toEqual([topic])
+		const other = await refusal(applySemanticBatch(engine, { operations: [{ op: 'relate', id, relation: 'demonstrates', add: [topic] }], expectedRevisions: { [id]: await lifecycleRevision(engine, id) } }))
+		expect((other as SemanticBatchError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.invalid_relation', message: expect.stringContaining('only derivedFrom') })])
+		await applySemanticBatch(engine, { operations: [{ op: 'relate', id, relation: 'derivedFrom', remove: [topic] }], expectedRevisions: { [id]: await lifecycleRevision(engine, id) } })
+		expect(Object.hasOwn((await engine.collection('lifecycle').read(id))!.data, 'derivedFrom')).toBe(false)
+	})
+
+	it('refuses a Lifecycle derivedFrom pointing to itself, and a Feature or Lifecycle derivedFrom pointing to an Asset', async () => {
+		const { engine } = await setup()
+		const id = (await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: door() }] })).aliases['tmp:door']!
+		const self = await refusal(applySemanticBatch(engine, { operations: [{ op: 'relate', id, relation: 'derivedFrom', add: [id] }], expectedRevisions: { [id]: await lifecycleRevision(engine, id) } }))
+		expect((self as SemanticBatchError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', message: expect.stringContaining('cannot target a lifecycle') })])
+		const asset = await engine.assets.create({ name: 'sketch.png', mediaType: 'image/png', content: PNG })
+		const featureError = await refusal(createSemanticNode(engine, 'feature', feature({ derivedFrom: [asset.id] })))
+		expect((featureError as SemanticValidationError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/derivedFrom/0', message: expect.stringContaining('cannot target a asset') })])
+		const lifecycleError = await refusal(applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', data: door({ derivedFrom: [asset.id] }) }] }))
+		expect((lifecycleError as SemanticBatchError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/operations/0/data/derivedFrom/0' })])
+		// 其他關係也一樣：Story 的 motivates 指向 Asset 在寫入時拒絕（11 §2）。
+		const story = await refusal(createSemanticNode(engine, 'story', { title: 's', actor: 'a', goal: 'g', value: 'v', motivates: [asset.id] }))
+		expect((story as SemanticValidationError).diagnostics).toEqual([expect.objectContaining({ code: 'semantic.relation_target_kind', path: '/motivates/0' })])
+	})
+
+	it('still updates other fields of a Lifecycle whose existing derivedFrom already names a wrong kind (only newly added targets are checked)', async () => {
+		const { engine, root } = await setup()
+		const f = await createSemanticNode(engine, 'feature', feature())
+		const id = newId()
+		await mkdir(join(root, 'semantic', 'lifecycles'), { recursive: true })
+		await writeFile(join(root, 'semantic', 'lifecycles', `${id}.json`), resourceJsonBytes({ id, ...door({ derivedFrom: [f.id] }) }))
+		await applySemanticBatch(engine, { operations: [{ op: 'update', id, data: door({ subject: { title: '門（改）', summary: '開、關' }, derivedFrom: [f.id] }) }], expectedRevisions: { [id]: await lifecycleRevision(engine, id) } })
+		expect((await engine.collection('lifecycle').read(id))!.data.subject).toEqual({ title: '門（改）', summary: '開、關' })
+		expect(pick(await validate(engine))).toEqual([['error', 'validation.target_kind', `semantic/lifecycles/${id}.json`, '/derivedFrom/0']])
+	})
+
+	it('treats the references of a topic as a set: only reordering them is not a change (21 §5〔推得：D147、D254〕)', async () => {
+		const { engine } = await setup()
+		const [a, b] = [await engine.assets.create({ name: 'a.png', mediaType: 'image/png', content: PNG }), await engine.assets.create({ name: 'b.png', mediaType: 'image/png', content: Buffer.concat([PNG, Buffer.from([2])]) })]
+		const topic = await topics(engine).create({ title: '想法', status: 'active', references: [a.id, b.id] })
+		const before = nodeDigests(await indexOf(engine), PRODUCT_IMPACT_POLICY).get(topic.id)
+		expect(before).toBeDefined()
+		await topics(engine).update({ id: topic.id, expectedRevision: topic.revision, data: { title: '想法', status: 'active', references: [b.id, a.id] } })
+		clearDerivedIndexCache()
+		expect(nodeDigests(await indexOf(engine), PRODUCT_IMPACT_POLICY).get(topic.id)).toEqual(before)
 	})
 })
