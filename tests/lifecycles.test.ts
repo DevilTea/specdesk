@@ -553,7 +553,7 @@ describe('storing Lifecycles through the storage engine and the batch write (24 
 	})
 
 	it('refuses a model whose budget runs out before it compiles, keeps one that runs out while exploring, and refuses a real error (11 §7.2)', async () => {
-		const workspace = { kinds: [], read: async () => undefined, ids: async () => [], stored: async () => undefined }
+		const workspace = { kinds: [], read: async () => undefined, ids: async () => [], stored: async () => undefined, isAsset: async () => false }
 		const validate = (data: unknown, limits?: Parameters<typeof lifecycleValidator>[0]) => (async () => lifecycleValidator(limits)({ id: 'x', data: data as never, workspace }))()
 		// 上限在編譯之前就用完（工作量 10 連 Config 的 snapshot 都做不完）：有效性沒有檢查過，拒絕。
 		const early = await refusal(validate(fixture('slice-a-final'), { define: { maxWork: 10 } }), SemanticValidationError)

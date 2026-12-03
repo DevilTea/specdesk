@@ -7,6 +7,7 @@ import type { FileNativePersistence } from '../../persistence/file-native'
 import { ASSET_WRITE_SCOPE } from '../../platform/change-sets/categories'
 import type { ProjectActor } from '../../platform/projects/service'
 import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
+import { TOPIC_ASSET_REFERENCES } from './topics'
 
 /**
  * Asset 的服務（P1-07；20 §8、24 §1；D31、D58、D115、D154、D230、D249）。
@@ -34,9 +35,8 @@ import type { ChangeSetReader, ChangeSetService, ChangeSetView, WriteContext } f
  * D147 只排除 `notes`，所以替換、改名、軟刪除和復原都讓引用方受影響〔推得：D147、D154〕。
  *
  * **沒有引用的 Asset**（D115）：Workbench 列出沒有任何資源引用的 Asset，刪除走軟刪除；不自動清理。引用的來源是可以登記的
- * {@link AssetReferenceSource}：第 1 階段到目前為止還沒有任何資源能引用 Asset（主題的參考資料是 P1-09，View 的圖片、草圖的手繪稿
- * 在之後的階段），所以 {@link ASSET_REFERENCE_SOURCES} 是空的，每個 Asset 都算沒有引用。之後的資源在那裡加上自己的來源（或改成讀
- * P1-04 的衍生索引）。
+ * {@link AssetReferenceSource}：第 1 階段只有主題的參考資料（P1-09，`topics.ts` 的 `TOPIC_ASSET_REFERENCES`）引用 Asset；View 的圖片、
+ * 草圖的手繪稿在之後的階段，各自在 {@link ASSET_REFERENCE_SOURCES} 加上自己的來源（或改成讀 P1-04 的衍生索引）。
  */
 
 /** 一種會引用 Asset 的資源：在變更集的內容裡找出它引用的 Asset ID（包括已軟刪除的引用方要不要算，由來源自己決定）。 */
@@ -46,8 +46,8 @@ export type AssetReferenceSource = Readonly<{
 	referencedAssetIds(reader: ChangeSetReader): Promise<Iterable<string>>
 }>
 
-/** 產品登記的引用來源：第 1 階段到目前為止還沒有能引用 Asset 的資源（見上方說明）。 */
-export const ASSET_REFERENCE_SOURCES: readonly AssetReferenceSource[] = Object.freeze([])
+/** 產品登記的引用來源：主題的參考資料（P1-09，10 §2）。 */
+export const ASSET_REFERENCE_SOURCES: readonly AssetReferenceSource[] = Object.freeze([TOPIC_ASSET_REFERENCES])
 
 export type AssetErrorCode =
 	| 'asset.invalid_input'

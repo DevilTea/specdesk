@@ -8,6 +8,7 @@ import { prepareLifecycleData } from './lifecycle'
 import { checkLifecycle, type LifecycleFinding } from './lifecycle-check'
 import { prepareSemanticData, type SemanticPrepareOptions } from './nodes'
 import {
+	DERIVED_FROM_FIELD,
 	EMBEDDED_FIELDS,
 	LIFECYCLE_RESOURCE_KIND,
 	SCENARIO_FIXTURES_FIELD,
@@ -50,7 +51,8 @@ import { replaceTextRefAliases, textRefCount } from './text-refs'
  *   - Rule 的 `uiNotNeeded`（D84）在 Clause 沒有對應的欄位，帶著它的 Rule 不能轉成 Clause（RFC 沒有規定，先拒絕，見回報）；
  *     兩種節點都有的欄位（`statement`、`notes`，以及之後加上的共同欄位）原樣帶過去，只處理單邊才有的欄位。已刪除的節點要先
  *     復原才能搬（同上，先拒絕）。
- * - `relate`：在 `motivates`（Story）、`demonstrates`（Scenario）、`constrains`（Contract、Clause）加上或拿掉目標；加上已經有的
+ * - `relate`：在 `motivates`（Story）、`demonstrates`（Scenario）、`constrains`（Contract、Clause）、`derivedFrom`（四種資源和 Lifecycle，P1-09；拿掉最後一個目標時
+ *   整個欄位拿掉）加上或拿掉目標；加上已經有的
  *   目標、拿掉沒有的目標都拒絕。Clause 本來沒有 `constrains` 時，加上目標就是寫自己的範圍（完整取代 Contract 的範圍，11 §2）。
  * - **重複的內嵌節點 ID**（D255：兩個檔案有同一個 ID，例如兩個變更集各自搬了同一條 Rule）：直接操作這個 ID 時要用 `owner` 指定
  *   是哪一份，沒有指定時拒絕（`semantic.ambiguous_node`）。`delete` 一份、而別的檔案還有沒刪除的一份時，直接從這個檔案拿掉，
@@ -78,7 +80,7 @@ import { replaceTextRefAliases, textRefCount } from './text-refs'
  *
  * **Lifecycle**（P1-17；24 §1 第 1 階段補充：「操作種類加上 Lifecycle 的建立、修改、軟刪除」）：`create` 的 `kind: 'lifecycle'`
  * （`data` 是 `lifecycle.ts` 的格式，可以帶 `alias`，同一批的決策表條件用代號寫 `lifecycleId`）、`update`（整份內容取代）、
- * `delete`、`restore`；`move`、`relate` 不適用。內容檢查的錯誤和 `define()` 的 error 讓整批失敗（`semantic.invalid_node`，位置是
+ * `delete`、`restore`；`move` 不適用，`relate` 只有 `derivedFrom`（P1-09）。內容檢查的錯誤和 `define()` 的 error 讓整批失敗（`semantic.invalid_node`，位置是
  * `/operations/<i>/data/...`）；`define()` 的 warning、assertion FAIL 和「檢查沒有完成」不擋寫入，附在回應的 `diagnostics`
  * （D241，11 §7.4）。一批裡建立或改寫的每一份 Lifecycle 都附上，內容和原本相同、沒有產生寫入時也附上。
  */
@@ -223,6 +225,7 @@ function countTargets(operations: readonly SemanticOperation[]): number {
 		if (operation.op !== 'create' && operation.op !== 'update') continue
 		for (const key of RELATION_KEYS) total += length(operation.data[key])
 		total += length(operation.data[SCENARIO_FIXTURES_FIELD])
+		total += length(operation.data[DERIVED_FROM_FIELD])
 		// statement 裡不同的 `{{ref:…}}`（P1-05，`text-refs.ts`）。
 		const refs = (value: unknown) => typeof value === 'string' ? textRefCount(value) : 0
 		total += refs(operation.data.statement)
@@ -330,6 +333,9 @@ function resolveAliases(operations: readonly SemanticOperation[], generateId: ()
 		// Scenario 引用的範例資料（P1-08，D91；結構性引用）。範例資料不在這個工具建立（24 §1〔推得：D250〕：先用自己的工具建立、
 		// 再用 ID 引用），代號只會換成這一批的語意節點，種類不對由 validate 報；沒有定義的代號說明要先用 create_fixture。
 		if (Object.hasOwn(copy, SCENARIO_FIXTURES_FIELD)) copy[SCENARIO_FIXTURES_FIELD] = refs(copy[SCENARIO_FIXTURES_FIELD], `${path}/${SCENARIO_FIXTURES_FIELD}`, alias => `${String(alias)} is not defined in this batch. Example data is not created by this tool: create it first with create_fixture and put its ID in fixtures (24 §1).`)
+		// 語意節點的來源主題（P1-09，D63）。主題不在這個工具建立（和範例資料一樣有自己的工具，24 §1），代號只會換成這一批的語意節點，
+		// 種類不對在寫入時拒絕；沒有定義的代號說明要先用 create_topic。
+		if (Object.hasOwn(copy, DERIVED_FROM_FIELD)) copy[DERIVED_FROM_FIELD] = refs(copy[DERIVED_FROM_FIELD], `${path}/${DERIVED_FROM_FIELD}`, alias => `${String(alias)} is not defined in this batch. Topics are not created by this tool: create the topic first with create_topic and put its ID in derivedFrom (24 §1).`)
 		// 新的 Rule、Clause（`create` 的 kind rule、clause）和單一 Rule、Clause 的 `update` 直接寫 `decisionTable`。
 		if (Object.hasOwn(copy, 'decisionTable')) copy.decisionTable = table(copy.decisionTable, `${path}/decisionTable`)
 		if (Object.hasOwn(copy, 'statement')) copy.statement = statement(copy.statement, `${path}/statement`)
@@ -528,8 +534,10 @@ class Batch {
 		const target = await this.resolve(operation.id, `${at}/id`, operation.owner)
 		const kind: SemanticBatchKind = target.type === 'resource' ? target.working.kind : target.kind
 		const expected: Readonly<Partial<Record<SemanticBatchKind, SemanticRelation>>> = { story: 'motivates', scenario: 'demonstrates', contract: 'constrains', clause: 'constrains' }
-		if (expected[kind] !== operation.relation)
-			throw invalid(`A ${kind} has no ${operation.relation}.`, [{ code: 'semantic.invalid_relation', path: `${at}/relation`, message: expected[kind] ? `A ${kind} has ${expected[kind]}, not ${operation.relation} (11 §2).` : `A ${kind} has no relations of its own (11 §2).` }])
+		// `derivedFrom`（P1-09）：四種資源和 Lifecycle 都有（11 §7.3〔推得：D250〕），Rule、Clause 沒有（`schema.ts`）。Lifecycle 只有這一種關係。
+		const derivedFrom = operation.relation === DERIVED_FROM_FIELD && (kind === LIFECYCLE_RESOURCE_KIND || (SEMANTIC_RESOURCE_KINDS as readonly string[]).includes(kind))
+		if (!derivedFrom && expected[kind] !== operation.relation)
+			throw invalid(`A ${kind} has no ${operation.relation}.`, [{ code: 'semantic.invalid_relation', path: `${at}/relation`, message: expected[kind] ? `A ${kind} has ${expected[kind]}${kind === 'clause' ? '' : ' and derivedFrom'}, not ${operation.relation} (11 §2).` : kind === LIFECYCLE_RESOURCE_KIND ? `A lifecycle has only derivedFrom, not ${operation.relation} (11 §7.3).` : kind === 'feature' ? `A feature has only derivedFrom, not ${operation.relation} (11 §2).` : `A ${kind} has no relations of its own (11 §2).` }])
 		if ((operation.add ?? []).length === 0 && (operation.remove ?? []).length === 0)
 			throw invalid('relate needs add or remove.', [{ code: 'semantic.required', path: at, message: 'Name the targets to add or remove.' }])
 		if (target.type === 'resource') this.editable(target.working, index)
@@ -561,7 +569,9 @@ class Batch {
 		const next = [...kept, ...added]
 		if (target.type === 'resource') {
 			const working = target.working
-			const input = { ...liveInput(working), [operation.relation]: next }
+			const input: Record<string, unknown> = { ...liveInput(working), [operation.relation]: next }
+			// 選填的 `derivedFrom` 拿掉最後一個目標時整個欄位拿掉（有寫就至少一個，`schema.ts`）。
+			if (derivedFrom && next.length === 0) delete input[operation.relation]
 			const prepared = this.prepare(index, working.kind, input, working, {}, () => at)
 			this.commit(working, index, prepared.data, undefined)
 			return { index, op: 'relate', kind, id: working.id }

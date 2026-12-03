@@ -608,6 +608,27 @@
       "unknown_field": "範例資料只有名稱和內容，不屬於任何 Partition。",
       "unreadable": "這份範例資料在 specdesk 之外被改過，讀不懂。",
       "unreadable_resource": "有檔案在 specdesk 之外被改過、讀不懂，已經略過。"
+    },
+    "topic": {
+      "deleted": "這個主題已刪除，請先復原。",
+      "duplicate_link": "主題重複列了同一個連結。",
+      "duplicate_reference": "主題的參考資料重複列了同一個 Asset。",
+      "invalid": "主題的內容不正確，沒有寫入任何東西。",
+      "invalid_id": "主題的參考資料必須是 Asset 的 ID。",
+      "invalid_input": "請帶上修改前讀到的版本，以及至少一個要修改的欄位。",
+      "invalid_link": "主題的連結必須是加密連線（以「https:」開頭）的網址，不能有空白或帳號密碼。",
+      "invalid_status": "主題的狀態只有進行中和已封存兩種。",
+      "invalid_value": "主題的欄位格式不正確：標題是一行文字，想法簡述和草稿是文字，參考資料是 Asset 的 ID。",
+      "not_deleted": "這個主題沒有被刪除。",
+      "not_found": "變更集裡沒有這個主題。",
+      "required": "主題需要標題和狀態，有寫的欄位不能是空的。",
+      "revision_conflict": "這個主題在你讀取之後改過了，請重新載入再試一次。",
+      "too_large": "主題存起來的檔案太大，請縮短想法簡述或草稿。",
+      "too_many_items": "主題的 user story 草稿、連結或參考資料太多。",
+      "unknown_field": "主題只有標題、想法簡述、user story 草稿、連結、參考資料和狀態，不屬於任何 Partition。",
+      "unreadable": "這個主題在 specdesk 之外被改過，讀不懂。",
+      "unreadable_folder": "有資料夾在 specdesk 之外被改過，裡面的檔案都沒有讀取。",
+      "unreadable_resource": "有檔案在 specdesk 之外被改過、讀不懂，已經略過。"
     }
   },
   "diagnosticFallback": {
@@ -645,7 +666,8 @@
     "event_path": "情境的事件序列有問題。",
     "anchor": "錨點有問題。",
     "validation": "驗證發現問題。",
-    "fixture": "無法變更範例資料。"
+    "fixture": "無法變更範例資料。",
+    "topic": "無法變更主題。"
   },
   "projects": {
     "title": "專案",

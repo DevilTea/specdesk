@@ -5,7 +5,7 @@
 ## 1. 定位〔共識：交接文件 §6.3〕
 
 - 正式確認的 OpenAPI 文件，就是 HTTP API 契約的權威來源。
-- 語意規格只寫行為和約束，不重複 request／response schema。HTTP 介面不另外寫成 Contract；schema 表達不了的行為約束寫成 Clause，用 `governedBy` 指向 operation（D141）。
+- 語意規格只寫行為和約束，不重複 request／response schema。HTTP 介面的形狀一律寫在 OpenAPI，不另外寫成 Contract；schema 表達不了的 HTTP 行為約束屬於 OpenAPI 表達不了的外部契約（[11](11-semantic-spec.md) §2「Contract 的使用時機」的第 1 種，D260），寫成 Clause，用 `governedBy` 指向 operation（D141）。
 - 不假設每個 UI 動作都對應一個 HTTP API。
 
 ## 2. 撰寫和儲存〔共識：D79、D80〕

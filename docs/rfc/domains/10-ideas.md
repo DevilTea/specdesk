@@ -18,6 +18,8 @@
 | 參考資料 | 連結、截圖、手繪稿（Asset） |
 | 草圖 | 啟用 UI 模組時，草圖 View 用 `derivedFrom` 指向主題，草圖板依此反查出同一個主題的草圖；草圖本身屬於某個 Partition（見 [12 線框草圖](12-wireframes.md)） |
 
+- 「參考資料」讀成兩部分：連結（`links`，https URL），以及截圖、手繪稿這類用 Asset 存放的檔案〔推得：D64、D153〕。
+
 - **待確認問題**〔共識：D65〕：不另外做問題清單，改用錨定在主題上的 Review thread。待確認問題就是「需要人決定的事」，正好符合 Review thread 的語意：resolve 只能由人執行，resolve 時可以記錄 Decision。這也少一種資源（見 [27 審查](../cross-cutting/27-review.md)）。
 
 ## 3. 狀態〔共識：D64〕
