@@ -10,6 +10,7 @@ import { EMBEDDED_FIELDS } from '../platform/semantic/schema'
  * - 不讓來源受影響的關係：`derivedFrom`（D147；主題 P1-09 加上這個關係時不用改這裡）。
  * - 兩個方向都算的關係：`governedBy`（D147；API 契約在之後的階段）。
  * - 不會受影響的種類：主題（`topic`，P1-09）、草圖（`sketch`，之後的階段），D147：不是權威內容。
+ * - 關係目標的清單是集合，只換順序不算修改（21 §5〔推得：D147、D247、D254〕）；結構性引用的清單要登記才算集合。
  * - 分類照 `categories.ts`；Asset 沒有分類（D154）。之後的集合（範例資料 P1-08 等）登記分類後自動帶上。
  */
 export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
@@ -19,4 +20,6 @@ export const PRODUCT_IMPACT_POLICY: ImpactPolicy = Object.freeze({
 	bidirectionalRelations: Object.freeze(['governedBy']),
 	unaffectedKinds: Object.freeze(['topic', 'sketch']),
 	categoryOf: (kind: string) => categoryOfResource(kind) ?? null,
+	// 目標清單是集合的結構性引用（關聯一律是，不必列）：範例資料的引用清單（P1-08）登記在這裡。
+	unorderedStructuralRelations: Object.freeze([]),
 })

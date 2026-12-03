@@ -153,6 +153,26 @@ describe('semantic diff and impact at node level (21 §5, D147, D247)', { timeou
 		expect(affected).toEqual([])
 	})
 
+	it('treats relation target lists as sets: reordering the targets of demonstrates, motivates or constrains is no change, adding one is (21 §5〔推得：D147、D247、D254〕)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const other = await createSemanticNode(engine, 'feature', feature([]))
+		await edit(root, `semantic/scenarios/${ids.s0}.json`, data => ({ ...data, demonstrates: [ids.r0, ids.r1, ids.featureId] }))
+		await edit(root, `semantic/stories/${ids.storyId}.json`, data => ({ ...data, motivates: [ids.featureId, other.id] }))
+		await edit(root, `semantic/contracts/${ids.contractId}.json`, data => ({ ...data, constrains: [ids.featureId, other.id], clauses: (data.clauses as JsonObject[]).map(clause => ({ ...clause, constrains: [ids.r0, ids.r1] })) }))
+		const base = commit(repo, 'base')
+		const reverse = (list: unknown) => [...(list as string[])].reverse()
+		await edit(root, `semantic/scenarios/${ids.s0}.json`, data => ({ ...data, demonstrates: reverse(data.demonstrates) }))
+		await edit(root, `semantic/stories/${ids.storyId}.json`, data => ({ ...data, motivates: reverse(data.motivates) }))
+		await edit(root, `semantic/contracts/${ids.contractId}.json`, data => ({ ...data, constrains: reverse(data.constrains), clauses: (data.clauses as JsonObject[]).map(clause => ({ ...clause, constrains: reverse(clause.constrains) })) }))
+		const reordered = commit(repo, 'reorder targets')
+		expect((await compare(repo, base, reordered)).diff).toEqual([])
+		// 加一個目標是修改。
+		await edit(root, `semantic/scenarios/${ids.s0}.json`, data => ({ ...data, demonstrates: [...(data.demonstrates as string[]), ids.clauseId] }))
+		const added = await compare(repo, reordered, commit(repo, 'add a target'))
+		expect(summary(added.diff)).toEqual([[ids.s0, 'modified', true]])
+	})
+
 	it('treats a soft delete and a restore as changes, including the Rules of a deleted Feature (D58, D252)', async () => {
 		const { engine, root, repo } = await setup()
 		const ids = await graph(engine)
@@ -285,6 +305,18 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		const deleted = await compare(repo, renamed, commit(repo, 'delete'), config)
 		expect(summary(deleted.diff)).toEqual([[asset.id, 'deleted', true]])
 		expect(deleted.affectedIds).toEqual([noteId])
+	})
+
+	it('treats a structural reference list as a set only when the policy says so (some orders matter, such as decision table conditions)', async () => {
+		const { engine, root, repo } = await setup()
+		const ids = await graph(engine)
+		const noteId = newId()
+		await writeRaw(root, `notes/${noteId}.json`, { id: noteId, uses: [ids.r0, ids.r1] })
+		const base = commit(repo, 'base')
+		await edit(root, `notes/${noteId}.json`, data => ({ ...data, uses: [ids.r1, ids.r0] }))
+		const head = commit(repo, 'reorder uses')
+		expect(summary((await compare(repo, base, head, config)).diff)).toEqual([[noteId, 'modified', true]])
+		expect((await compare(repo, base, head, config, { ...PRODUCT_IMPACT_POLICY, unorderedStructuralRelations: ['uses'] })).diff).toEqual([])
 	})
 
 	it('never lists a topic, does not follow derivedFrom, and follows governedBy both ways (acceptance; D147)', async () => {

@@ -26,6 +26,9 @@ import type { DerivedIndex, IndexedNode, IndexedResource } from '../derived-inde
  * - Rule、Clause 的位置（順序、在哪個 Feature 或 Contract）不算進 digest：只調整順序不讓引用方受影響（D254）；搬移只改位置，節點的
  *   內容不變，D247 說「比對檔案裡每個節點的內容」，所以也不算〔推得：D247、D254〕。Feature、Contract 自己的 digest 不含內嵌節點
  *   （D247：「引用 Feature、Contract 本身，而它自己的欄位改了」才受影響）。
+ * - 關係目標的清單是集合（21 §5〔推得：D147、D247、D254〕）：算 digest 之前先排序，只換順序不算修改。關聯（`motivates`、
+ *   `demonstrates`、`constrains`）一律如此；結構性引用的清單要在 {@link ImpactPolicy.unorderedStructuralRelations} 登記（例如範例
+ *   資料的引用），因為有些結構性引用的順序有意義（例如決策表的條件）。
  * - 其他任何欄位改了都算（D147：改動者不能宣告「不影響下游」），包括 title、敘述這類用語欄位（21 §5〔推得：D147、D243〕）和 Asset 的
  *   名稱〔推得：D147、D154〕。
  * - 同一個 ID 有好幾個節點時（D255 的重複），digest 是每一份的 digest 排序後再雜湊；驗證本來就擋 merge。
@@ -58,6 +61,11 @@ export type ImpactPolicy = Readonly<{
 	unaffectedKinds: readonly string[]
 	/** 資源種類的內容分類（影響確認串依分類開，27 §3.1）；沒有分類（例如 Asset，D154）是 null。 */
 	categoryOf: (kind: string) => string | null
+	/**
+	 * 目標清單是集合、順序沒有意義的結構性引用（例如之後範例資料的引用清單）。關聯（21 §3）的目標清單一律是集合，不必列在這裡
+	 * （21 §5〔推得：D147、D247、D254〕）。
+	 */
+	unorderedStructuralRelations?: readonly string[]
 }>
 
 /** 一個節點在一份索引裡的狀態。 */
@@ -103,12 +111,43 @@ function embeddedContent(data: JsonObject, pointer: string): Readonly<Record<str
 	return isRecord(item) ? item : undefined
 }
 
-function stateOf(node: IndexedNode, content: Readonly<Record<string, unknown>> | undefined, policy: ImpactPolicy, drop: readonly string[]): Omit<NodeState, 'duplicate'> {
+/**
+ * 節點持有的、目標清單是集合的引用所在的陣列（相對於節點內容的 pointer，例如 `/demonstrates`、Clause 的 `/constrains`）：關聯一律是，
+ * 結構性引用照 {@link ImpactPolicy.unorderedStructuralRelations}。只收位置的最後一段是索引的引用（`/demonstrates/0`）。
+ */
+function unorderedLists(index: DerivedIndex, node: IndexedNode, policy: ImpactPolicy): readonly string[] {
+	const lists = new Set<string>()
+	for (const reference of index.referencesFrom(node.id)) {
+		if (reference.file !== node.file || !reference.path.startsWith(`${node.pointer}/`)) continue
+		if (reference.category !== 'relation' && !(policy.unorderedStructuralRelations ?? []).includes(reference.relation)) continue
+		const relative = reference.path.slice(node.pointer.length)
+		const slash = relative.lastIndexOf('/')
+		if (slash > 0 && /^\d+$/u.test(relative.slice(slash + 1))) lists.add(relative.slice(0, slash))
+	}
+	return [...lists]
+}
+
+/** 把 `pointers` 指到的字串陣列排序（只複製路徑上的物件，不改原本的內容）。 */
+function sortLists(content: Readonly<Record<string, unknown>>, pointers: readonly string[]): Readonly<Record<string, unknown>> {
+	let result = content
+	for (const pointer of pointers) {
+		const segments = pointer.split('/').slice(1)
+		const replace = (value: unknown, depth: number): unknown => {
+			if (depth === segments.length) return Array.isArray(value) && value.every(item => typeof item === 'string') ? [...value].sort() : value
+			if (!isRecord(value) || !Object.hasOwn(value, segments[depth]!)) return value
+			return { ...value, [segments[depth]!]: replace(value[segments[depth]!], depth + 1) }
+		}
+		result = replace(result, 0) as Readonly<Record<string, unknown>>
+	}
+	return result
+}
+
+function stateOf(node: IndexedNode, content: Readonly<Record<string, unknown>> | undefined, policy: ImpactPolicy, drop: readonly string[], lists: readonly string[] = []): Omit<NodeState, 'duplicate'> {
 	const base = { id: node.id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, deleted: node.deleted }
 	if (content === undefined) return { ...base, digest: sha256(canonicalJsonStringify({ kind: node.kind, unreadable: true })), notesDigest: sha256('') }
 	return {
 		...base,
-		digest: sha256(canonicalJsonStringify({ kind: node.kind, deleted: node.deleted, content: omit(content, [...drop, ...policy.ignoredFields]) })),
+		digest: sha256(canonicalJsonStringify({ kind: node.kind, deleted: node.deleted, content: omit(sortLists(content, lists), [...drop, ...policy.ignoredFields]) })),
 		notesDigest: sha256(canonicalJsonStringify(pick(content, policy.ignoredFields))),
 	}
 }
@@ -129,9 +168,9 @@ export function nodeDigests(index: DerivedIndex, policy: ImpactPolicy): Readonly
 			const resource = byFile.get(node.file)
 			if (!node.embedded) {
 				const field = resource ? policy.embeddedFields[resource.kind] : undefined
-				return stateOf(node, resource?.data, policy, field === undefined ? [] : [field])
+				return stateOf(node, resource?.data, policy, field === undefined ? [] : [field], unorderedLists(index, node, policy))
 			}
-			return stateOf(node, resource ? embeddedContent(resource.data, node.pointer) : undefined, policy, ['id', 'deleted'])
+			return stateOf(node, resource ? embeddedContent(resource.data, node.pointer) : undefined, policy, ['id', 'deleted'], unorderedLists(index, node, policy))
 		})
 		const first = states.find(state => !state.embedded) ?? states[0]!
 		result.set(id, states.length === 1

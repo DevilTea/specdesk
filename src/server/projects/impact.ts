@@ -1,6 +1,7 @@
 import { computeImpact, type AffectedNode } from '../../platform/impact/impact'
 import { semanticDiff, type NodeChange, type NodeChangeStatus } from '../../platform/impact/semantic-diff'
 import type { ProjectActor } from '../../platform/projects/service'
+import { SemanticReadError } from '../../platform/semantic/reads'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './change-sets'
@@ -16,7 +17,15 @@ import type { ChangeSetComparison, ChangeSetService, ChangeSetView } from './cha
  *   和 Impact 裡；回應帶 `conflicts`，提醒解決之後再查一次。
  * - **`refs`**（24 §1 的 `get_impact(refs)`）：改上游之前先查（skill 教 Agent 這麼做，D147）。把這些節點當成被改的節點，列出 head 裡
  *   引用它們的一方；不在 head 裡的 ID 列在 `unknownRefs`。以節點為單位（D247）：要查 Rule 就給 Rule 的 ID。
+ * - **分頁**（24 §1：考慮上下文大小和分頁）：和語意大綱一樣用 `limit`（預設 {@link DEFAULT_IMPACT_LIMIT}、最多
+ *   {@link MAX_IMPACT_LIMIT}）和 `cursor`（上一頁的 `nextCursor`）。`get_changes` 分頁的是 `nodes`，`get_impact` 分頁的是 `affected`，
+ *   兩者都依檔案、ID 排序，`cursor` 是最後一筆的 `<檔案>#<ID>`，帶總數（`total`、`totalAffected`）。`get_impact` 的 `sources` 不分頁，
+ *   最多列 {@link MAX_IMPACT_LIMIT} 筆，`totalSources` 是總數（完整的清單用 `get_changes` 分頁讀）。每一頁都重新比較，頁與頁之間有寫入時
+ *   照新的內容接著列。
  */
+
+export const DEFAULT_IMPACT_LIMIT = 100
+export const MAX_IMPACT_LIMIT = 500
 
 /** 回應裡的變更集：讀的當下的 base、head 和還沒解決的衝突。 */
 export type ImpactChangeSet = Readonly<{ id: string; writeSequence: number; baseCommit: string; headCommit: string; conflicts: ChangeSetView['conflicts'] }>
@@ -26,7 +35,11 @@ export type ChangeSetChanges = Readonly<{
 	/** 比較的兩個 commit。 */
 	base: string
 	head: string
+	/** 這一頁的節點。 */
 	nodes: readonly NodeChange[]
+	/** 有差別的節點總數。 */
+	total: number
+	nextCursor?: string
 }>
 
 /** Impact 的出發點：改過的節點（或 `refs` 給的節點，`status: 'given'`）。 */
@@ -37,16 +50,23 @@ export type ChangeSetImpact = Readonly<{
 	/** 比較的基準；給 `refs` 時沒有比較，是 null。 */
 	base: string | null
 	head: string
+	/** 出發點，最多 {@link MAX_IMPACT_LIMIT} 筆。 */
 	sources: readonly ImpactSource[]
+	totalSources: number
+	/** 這一頁受影響的節點。 */
 	affected: readonly AffectedNode[]
+	totalAffected: number
+	nextCursor?: string
 	/** `refs` 裡不在 head 的 ID。 */
 	unknownRefs: readonly string[]
 }>
 
-export type ImpactQuery = Readonly<{ base?: string; refs?: readonly string[] }>
+export type PageQuery = Readonly<{ cursor?: string; limit?: number }>
+export type ChangesQuery = PageQuery & Readonly<{ base?: string }>
+export type ImpactQuery = PageQuery & Readonly<{ base?: string; refs?: readonly string[] }>
 
 export type ImpactService = Readonly<{
-	changes(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: Readonly<{ base?: string }>): Promise<ChangeSetChanges>
+	changes(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: ChangesQuery): Promise<ChangeSetChanges>
 	impact(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: ImpactQuery): Promise<ChangeSetImpact>
 }>
 
@@ -55,15 +75,35 @@ function changeSetOf(comparison: ChangeSetComparison): ImpactChangeSet {
 	return { id, writeSequence, baseCommit, headCommit, conflicts }
 }
 
+function compareCodeUnits(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** 依檔案、ID 排好的清單的一頁。`cursor` 不是 `<檔案>#<ID>` 時拒絕（和語意大綱同一個代碼）。 */
+function page<Item extends Readonly<{ file: string; id: string }>>(items: readonly Item[], query: PageQuery): Readonly<{ items: readonly Item[]; nextCursor?: string }> {
+	const limit = Math.min(Math.max(query.limit ?? DEFAULT_IMPACT_LIMIT, 1), MAX_IMPACT_LIMIT)
+	let start = 0
+	if (query.cursor !== undefined) {
+		const mark = query.cursor.lastIndexOf('#')
+		if (mark <= 0 || mark === query.cursor.length - 1) throw new SemanticReadError('semantic.invalid_cursor', 'cursor is the nextCursor of the previous page.')
+		const [file, id] = [query.cursor.slice(0, mark), query.cursor.slice(mark + 1)]
+		start = items.findIndex(item => (compareCodeUnits(item.file, file) || compareCodeUnits(item.id, id)) > 0)
+		if (start < 0) start = items.length
+	}
+	const chosen = items.slice(start, start + limit)
+	return start + limit < items.length ? { items: chosen, nextCursor: `${chosen.at(-1)!.file}#${chosen.at(-1)!.id}` } : { items: chosen }
+}
+
 export function createImpactService(options: Readonly<{ changeSets: () => ChangeSetService }>): ImpactService {
 	const compare = (idOrSlug: string, changeSetId: string, actor: ProjectActor, base: string | undefined) =>
 		options.changeSets().compareIndexes(idOrSlug, changeSetId, actor, PRODUCT_WORKSPACE_INDEX, base === undefined ? {} : { base })
 
 	return Object.freeze({
-		async changes(idOrSlug: string, changeSetId: string, actor: ProjectActor, query: Readonly<{ base?: string }> = {}): Promise<ChangeSetChanges> {
+		async changes(idOrSlug: string, changeSetId: string, actor: ProjectActor, query: ChangesQuery = {}): Promise<ChangeSetChanges> {
 			const comparison = await compare(idOrSlug, changeSetId, actor, query.base)
 			const diff = semanticDiff(comparison.base.index, comparison.head.index, PRODUCT_IMPACT_POLICY)
-			return { changeSet: changeSetOf(comparison), base: comparison.base.commit, head: comparison.head.commit, nodes: diff.nodes }
+			const shown = page(diff.nodes, query)
+			return { changeSet: changeSetOf(comparison), base: comparison.base.commit, head: comparison.head.commit, nodes: shown.items, total: diff.nodes.length, ...(shown.nextCursor === undefined ? {} : { nextCursor: shown.nextCursor }) }
 		},
 
 		async impact(idOrSlug: string, changeSetId: string, actor: ProjectActor, query: ImpactQuery = {}): Promise<ChangeSetImpact> {
@@ -71,29 +111,29 @@ export function createImpactService(options: Readonly<{ changeSets: () => Change
 			const head = comparison.head.index
 			const diff = semanticDiff(comparison.base.index, head, PRODUCT_IMPACT_POLICY)
 			const changed = new Set(diff.nodes.filter(node => node.affectsReferrers).map(node => node.id))
+			let sources: readonly ImpactSource[]
+			let unknownRefs: readonly string[] = []
 			if (query.refs !== undefined) {
 				const refs = [...new Set(query.refs)]
-				const sources = refs.flatMap((id) => {
+				sources = refs.flatMap((id) => {
 					const node = head.resolve(id).find(item => !item.embedded) ?? head.resolve(id)[0]
 					return node ? [{ id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, status: 'given' as const }] : []
 				})
-				return {
-					changeSet: changeSetOf(comparison),
-					base: null,
-					head: comparison.head.commit,
-					sources,
-					affected: computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed),
-					unknownRefs: refs.filter(id => !sources.some(source => source.id === id)),
-				}
+				unknownRefs = refs.filter(id => !sources.some(source => source.id === id))
 			}
-			const sources = diff.nodes.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, status: node.status }))
+			else sources = diff.nodes.filter(node => node.affectsReferrers).map(node => ({ id: node.id, kind: node.kind, embedded: node.embedded, ...(node.owner === undefined ? {} : { owner: node.owner }), file: node.file, status: node.status }))
+			const affected = computeImpact(head, sources.map(source => source.id), PRODUCT_IMPACT_POLICY, changed)
+			const shown = page(affected, query)
 			return {
 				changeSet: changeSetOf(comparison),
-				base: comparison.base.commit,
+				base: query.refs !== undefined ? null : comparison.base.commit,
 				head: comparison.head.commit,
-				sources,
-				affected: computeImpact(head, changed, PRODUCT_IMPACT_POLICY, changed),
-				unknownRefs: [],
+				sources: sources.slice(0, MAX_IMPACT_LIMIT),
+				totalSources: sources.length,
+				affected: shown.items,
+				totalAffected: affected.length,
+				...(shown.nextCursor === undefined ? {} : { nextCursor: shown.nextCursor }),
+				unknownRefs,
 			}
 		},
 	})

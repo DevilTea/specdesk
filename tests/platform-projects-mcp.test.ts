@@ -702,6 +702,12 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect(changes.isError).toBe(false)
 			expect(changes.body.nodes.map((node: Json) => [node.id, node.status]).sort()).toEqual([[featureId, 'added'], [ruleId, 'added'], [scenarioId, 'added']].sort())
 			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes`, adminHeaders)).body).toEqual(changes.body)
+			const paged = await tool(readerClient, 'get_changes', { changeSetId, limit: 2 })
+			expect(paged.body).toMatchObject({ total: 3, nodes: [expect.anything(), expect.anything()], nextCursor: expect.any(String) })
+			expect((await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes?limit=2`, adminHeaders)).body).toEqual(paged.body)
+			const rest = await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes?limit=2&cursor=${encodeURIComponent(paged.body.nextCursor)}`, adminHeaders)
+			expect(rest.body).toEqual({ ...changes.body, nodes: changes.body.nodes.slice(2) })
+			expect(await call('GET', `/api/projects/${ready.slug}/change-sets/${changeSetId}/changes?limit=0`, adminHeaders)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
 
 			const impact = await tool(readerClient, 'get_impact', { changeSetId })
 			expect(impact).toMatchObject({ isError: false, body: { base: changes.body.base, head: changes.body.head, affected: [{ id: scenarioId, kind: 'scenario', category: 'semantic', changed: true, via: [{ changed: ruleId, relation: 'demonstrates' }] }], unknownRefs: [] } })
