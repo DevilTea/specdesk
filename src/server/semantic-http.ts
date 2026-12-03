@@ -125,7 +125,7 @@ export const semanticBatchSchema = z.object({
 			kind: z.enum(SEMANTIC_NODE_KINDS),
 			alias: alias.optional(),
 			owner: nodeRef.optional().describe('For a new rule or clause: the Feature or Contract it is appended to.'),
-			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], eventPath?{ lifecycleId, events[<public event>] }, fixtures?[example dataset IDs], notes? }; rule { statement, uiNotNeeded?, decisionTable?, notes? }; clause { statement, constrains?, decisionTable?, notes? }. decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], ... } (11 §8); a lifecycleId (also eventPath.lifecycleId, 11 §7.5) may be a tmp: alias. lifecycle { subject { title, summary }, model (a merifold 0.2.0 Config, only fields merifold reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
+			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], eventPath?{ lifecycleId, events[<public event>] }, fixtures?[example dataset IDs], notes? }; Story, Feature, Contract and Scenario may also carry derivedFrom?[topic IDs] (the topics they come from, create_topic); rule { statement, uiNotNeeded?, decisionTable?, notes? }; clause { statement, constrains?, decisionTable?, notes? }. decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], ... } (11 §8); a lifecycleId (also eventPath.lifecycleId, 11 §7.5) may be a tmp: alias. lifecycle { subject { title, summary }, model (a merifold 0.2.0 Config, only fields merifold reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
 		}).strict(),
 		z.object({
 			op: z.literal('update'),
@@ -147,7 +147,7 @@ export const semanticBatchSchema = z.object({
 			op: z.literal('relate'),
 			id: nodeRef,
 			owner: embeddedOwner,
-			relation: z.enum(['motivates', 'demonstrates', 'constrains']),
+			relation: z.enum(['motivates', 'demonstrates', 'constrains', 'derivedFrom']),
 			add: nodeRefs.optional(),
 			remove: nodeRefs.optional(),
 		}).strict(),

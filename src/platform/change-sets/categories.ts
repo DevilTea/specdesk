@@ -19,6 +19,8 @@ const RESOURCE_CATEGORIES: Readonly<Record<string, ContentCategory>> = Object.fr
 	lifecycle: 'semantic',
 	// 範例資料（P1-08，`fixtures/<id>.json`）：分類 `fixture`（22 §1.1、D130）。
 	fixture: 'fixture',
+	// 主題（P1-09，`topics/<id>.json`）：分類 `topic`（22 §1.1、D130），核准規則預設 0（D143）。
+	topic: 'topic',
 })
 
 export function categoryOfResource(kind: string): ContentCategory | undefined {

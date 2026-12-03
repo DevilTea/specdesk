@@ -272,18 +272,13 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 	})
 
 	// 其他集合的引用（範例資料 P1-08、主題 P1-09、`{{ref}}` P1-05 等）由各自的 contributor 加進索引，Impact 不用改。這裡用測試用的集合
-	// 代表：`note` 用 `uses` 引用 Asset、`about` 引用 Rule、`derivedFrom` 引用主題、`governedBy` 引用 Rule；`topic` 用 `about` 引用 Rule。
+	// 代表：`note` 用 `uses` 引用 Asset、`about` 引用 Rule、`derivedFrom` 引用主題、`governedBy` 引用 Rule。主題是產品的集合（P1-09）。
 	const notes: IndexContributor = {
 		kind: 'note',
 		directory: 'notes',
 		extract: resource => ({ diagnostics: [], nodes: [], references: (['uses', 'about', 'derivedFrom', 'governedBy'] as const).flatMap(relation => ((resource.data[relation] ?? []) as string[]).map((target, index) => ({ source: resource.id, path: `/${relation}/${index}`, relation, category: relation === 'uses' || relation === 'about' ? 'structural' as const : 'relation' as const, target }))) }),
 	}
-	const topics: IndexContributor = {
-		kind: 'topic',
-		directory: 'topics',
-		extract: resource => ({ diagnostics: [], nodes: [], references: ((resource.data.about ?? []) as string[]).map((target, index) => ({ source: resource.id, path: `/about/${index}`, relation: 'about', category: 'structural' as const, target })) }),
-	}
-	const config: WorkspaceIndexConfig = { ...PRODUCT_WORKSPACE_INDEX, contributors: [...PRODUCT_WORKSPACE_INDEX.contributors, notes, topics] }
+	const config: WorkspaceIndexConfig = { ...PRODUCT_WORKSPACE_INDEX, contributors: [...PRODUCT_WORKSPACE_INDEX.contributors, notes] }
 
 	it('affects whoever uses an Asset when it is replaced, renamed or soft-deleted (D154, D147)', async () => {
 		const { engine, root, repo } = await setup()
@@ -324,15 +319,19 @@ describe('impact through other references (21 §5, D147, D154, D243)', { timeout
 		const ids = await graph(engine)
 		const topicId = newId()
 		const noteId = newId()
-		await writeRaw(root, `topics/${topicId}.json`, { id: topicId, about: [ids.r0], title: '想法' })
-		// note 從主題衍生（derivedFrom），而且受 r1 約束（governedBy）。
+		const asset = await engine.assets.create({ name: 'sketch.png', mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1]) })
+		// 主題用參考資料引用 Asset（P1-09）；Story 和 note 從主題衍生（derivedFrom），note 另外受 r1 約束（governedBy）。
+		await writeRaw(root, `topics/${topicId}.json`, { id: topicId, title: '想法', status: 'active', references: [asset.id] })
+		await edit(root, `semantic/stories/${ids.storyId}.json`, data => ({ ...data, derivedFrom: [topicId] }))
 		await writeRaw(root, `notes/${noteId}.json`, { id: noteId, derivedFrom: [topicId], governedBy: [ids.r1], text: 'a' })
 		const base = commit(repo, 'base')
-		// 改 r0（主題引用它）和主題本身（note 的 derivedFrom 指向它）。
+		// 改 r0、主題本身（Story 和 note 的 derivedFrom 指向它）和主題引用的 Asset。
 		await edit(root, `semantic/features/${ids.featureId}.json`, data => ({ ...data, rules: rulesOf(data).map(rule => rule.id === ids.r0 ? { ...rule, statement: '改了' } : rule) }))
-		await edit(root, `topics/${topicId}.json`, data => ({ ...data, title: '想法（改）' }))
-		const first = await compare(repo, base, commit(repo, 'change r0 and the topic'), config)
-		expect(sorted(first.diff.map(node => node.id))).toEqual(sorted([ids.r0, topicId]))
+		await edit(root, `topics/${topicId}.json`, data => ({ ...data, title: '想法（改）', status: 'archived' }))
+		await engine.assets.replace({ id: asset.id, expectedRevision: (await engine.assets.read(asset.id))!.revision, mediaType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 2]) })
+		const first = await compare(repo, base, commit(repo, 'change r0, the topic and its Asset'), config)
+		expect(first.head.diagnostics).toEqual([])
+		expect(sorted(first.diff.map(node => node.id))).toEqual(sorted([ids.r0, topicId, asset.id]))
 		expect(first.affectedIds).toEqual(sorted([ids.s0, ids.clauseId]))
 		// governedBy 兩個方向：改 r1，note 受影響（它引用 r1）；改 note，r1 也受影響（被改的一方的 governedBy 目標）。
 		await edit(root, `semantic/features/${ids.featureId}.json`, data => ({ ...data, rules: rulesOf(data).map(rule => rule.id === ids.r1 ? { ...rule, statement: '改了' } : rule) }))

@@ -10,6 +10,7 @@ import { assetIdSchema, listAssetsQuerySchema, renameAssetSchema, replaceAssetSc
 import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
+import type { TopicService } from '../server/projects/topics'
 import type { SemanticService } from '../server/projects/semantic'
 import { changesQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
@@ -57,6 +58,7 @@ export type McpServices = Readonly<{
 	assets: () => AssetService
 	semantic: () => SemanticService
 	fixtures: () => FixtureService
+	topics: () => TopicService
 }>
 
 type Listing = 'everyone' | 'any-write' | 'any-write-or-merge' | `${string}.write`
@@ -81,6 +83,14 @@ const fixtureName = z.string().max(1000).describe('The display name: one line, 1
 const fixtureValue = z.unknown().describe('The dataset itself: any JSON value. The stored file (indented JSON) is at most 2 MiB, so deeply nested values hold less.')
 // 和 Asset 一樣在 schema 裡是選填，由服務判斷：衝突中沒帶時回 D230 的說明（`src/server/projects/fixtures.ts`）。
 const expectedRevision = z.string().max(200).optional().describe('The revision read before the change (list_fixtures or get_fixture); always required, and while the example dataset is conflicted it must be the revision of the target version (D230).')
+// 主題（P1-09）：內容的規則由服務檢查（`src/platform/topics/topic.ts`），這裡只限型別和列表的長度。
+const topicId = z.string().min(1).max(100).describe('The internal ID of a topic.')
+const topicTitle = z.string().describe('A short name: one line, not empty.')
+const topicSummary = z.string().describe('The idea in natural language: what problem it solves, for whom, roughly how. Not empty.')
+const topicUserStories = z.array(z.string()).max(1000).describe('Draft user stories as free text ("As a … I want … so that …"), at least one when given; not Story nodes yet (10 §4).')
+const topicReferences = z.array(z.string().max(100)).max(1000).describe('Reference material: IDs of Assets (screenshots, hand drawings; upload_asset), no repeats, at least one when given.')
+const topicStatus = z.enum(['active', 'archived']).describe('active: in progress; archived (10 §3, D64).')
+const topicRevision = z.string().max(200).optional().describe('The revision read before the change (list_topics or get_topic); always required, and while the topic is conflicted it must be the revision of the target version (D230).')
 
 function tool<S extends z.ZodObject>(definition: Omit<McpTool, 'input' | 'run'> & Readonly<{ input: S; run: (input: z.infer<S>, context: McpCallContext, services: McpServices) => Promise<unknown> }>): McpTool {
 	return Object.freeze(definition as unknown as McpTool)
@@ -458,7 +468,8 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		description: [
 			'Applies a list of operations to the semantic spec in a change set as one transaction (semantic.write): all of them or none. Operations run in order, each on the result of the ones before it.',
 				'A Scenario may name the example data its steps use in fixtures: [ids of example datasets] (create_fixture); a missing one blocks the merge, a deleted one only warns.',
-			'op: create { kind: story|feature|contract|scenario|lifecycle, data, alias? } or { kind: rule|clause, owner, data, alias? } (appended to the Feature or Contract); update { id, data } (a resource: its whole content, keeping existing Rules and Clauses by id; a Rule or Clause: its content); delete / restore { id } (soft; a deleted Rule or Clause stays in its file and comes back with the same ID); move { id, to, constrains?, dropConstrains? } (a Rule or Clause into another Feature or Contract, keeping its ID; moving into a Contract makes a Rule a Clause and back, constrains is the new Clause\'s own scope, dropConstrains: true confirms a Clause loses its own constrains); relate { id, relation: motivates|demonstrates|constrains, add?, remove? }.',
+			'A Story, Feature, Contract or Scenario may name the topics it comes from in derivedFrom: [topic ids] (create_topic; D63); derivedFrom never makes anything affected in get_impact (D147).',
+			'op: create { kind: story|feature|contract|scenario|lifecycle, data, alias? } or { kind: rule|clause, owner, data, alias? } (appended to the Feature or Contract); update { id, data } (a resource: its whole content, keeping existing Rules and Clauses by id; a Rule or Clause: its content); delete / restore { id } (soft; a deleted Rule or Clause stays in its file and comes back with the same ID); move { id, to, constrains?, dropConstrains? } (a Rule or Clause into another Feature or Contract, keeping its ID; moving into a Contract makes a Rule a Clause and back, constrains is the new Clause\'s own scope, dropConstrains: true confirms a Clause loses its own constrains); relate { id, relation: motivates|demonstrates|constrains|derivedFrom, add?, remove? } (removing the last derivedFrom target removes the field).',
 			'IDs are assigned by the tool: give a create an alias such as "tmp:f1" (also on Rules and Clauses inside a new Feature or Contract) and use it anywhere this batch writes an ID; the response maps aliases to IDs. A duplicate or undefined alias refuses the whole batch.',
 			'expectedRevisions: the revision you read (get_semantic_outline, get_semantic_node) of every existing resource the batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). A conflicted resource needs the revision of the target version (D230).',
 			'If a Rule or Clause ID is in several Features or Contracts (a duplicate), name the one to act on with owner; delete with owner removes that copy outright while another live copy remains.',
@@ -542,6 +553,79 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		readOnly: false,
 		input: z.object({ changeSetId, fixtureId, expectedRevision }).strict(),
 		run: async (input, context, services) => services.fixtures().restore(context.projectId, input.changeSetId, input.fixtureId, { expectedRevision: input.expectedRevision }, context.actor),
+	}),
+	// 主題（P1-09；24 §1「主題的寫入工具」：建立、修改、軟刪除，D63–D65）。寫入的列出條件是 `topic.write`（D122），讀取所有成員。
+	tool({
+		name: 'list_topics',
+		title: 'List the topics in a change set',
+		description: 'Lists the topics (rough ideas, 10 §2) in a change set without their summary and drafts: id, title, status (active or archived), deleted and the revision to pass as expectedRevision. Deleted ones are left out unless includeDeleted is true; status keeps only active or only archived ones.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, includeDeleted: z.boolean().optional(), status: topicStatus.optional() }).strict(),
+		run: async (input, context, services) => services.topics().list(context.projectId, input.changeSetId, context.actor, { includeDeleted: input.includeDeleted === true, ...(input.status ? { status: input.status } : {}) }),
+	}),
+	tool({
+		name: 'get_topic',
+		title: 'Read one topic',
+		description: 'Returns one topic with its whole content and revision (a deleted one too, with deleted: true), and derivedBy: the Stories, Features, Contracts and Scenarios that name it in derivedFrom. Open questions about a topic are Review threads anchored on it (D65), not part of the topic.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, topicId }).strict(),
+		run: async (input, context, services) => services.topics().get(context.projectId, input.changeSetId, input.topicId, context.actor),
+	}),
+	tool({
+		name: 'create_topic',
+		title: 'Create a topic',
+		description: [
+			'Creates a topic in a change set (topic.write): a rough idea before it becomes semantic nodes (10 §2). title: a short name, one line; summary?: what problem it solves, for whom and roughly how; userStories?: draft "As a … I want … so that …" sentences as free text (not Story nodes yet); references?: IDs of Assets such as screenshots and hand drawings (upload_asset first); status?: active (default) or archived.',
+			'The tool assigns the id. Semantic nodes created from the topic name it in derivedFrom (write_semantic_nodes, D63). A topic belongs to no Partition (D64).',
+			'Topics need no approval by default (D143): to keep a topic, or to split it over several change sets, merge a change set holding only the topic first and point the later change sets at it; a topic that exists only in a change set goes away with that change set if it is abandoned (D144, D132).',
+		].join(' '),
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'topic.write',
+		readOnly: false,
+		input: z.object({ changeSetId, title: topicTitle, summary: topicSummary.optional(), userStories: topicUserStories.optional(), references: topicReferences.optional(), status: topicStatus.optional() }).strict(),
+		run: async (input, context, services) => services.topics().create(context.projectId, input.changeSetId, { title: input.title, summary: input.summary, userStories: input.userStories, references: input.references, status: input.status }, context.actor),
+	}),
+	tool({
+		name: 'update_topic',
+		title: 'Change a topic',
+		description: 'Changes a topic, keeping its id: what is left out stays, and null removes summary, userStories or references. Archive or reopen it with status: archived or active (10 §3). Pass expectedRevision from list_topics or get_topic; while it is conflicted in the change set it must be the revision of the target version (D230).',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'topic.write',
+		readOnly: false,
+		idempotent: true,
+		input: z.object({ changeSetId, topicId, expectedRevision: topicRevision, title: topicTitle.optional(), summary: topicSummary.nullable().optional(), userStories: topicUserStories.nullable().optional(), references: topicReferences.nullable().optional(), status: topicStatus.optional() }).strict(),
+		run: async (input, context, services) => services.topics().update(context.projectId, input.changeSetId, input.topicId, { expectedRevision: input.expectedRevision, title: input.title, summary: input.summary, userStories: input.userStories, references: input.references, status: input.status }, context.actor),
+	}),
+	tool({
+		name: 'delete_topic',
+		title: 'Delete a topic (soft)',
+		description: 'Marks a topic as deleted in a change set (not the same as archiving it). It keeps its id and content and can be restored with restore_topic; semantic nodes that still name it in derivedFrom get a warning (D58, D110). Pass expectedRevision from list_topics or get_topic.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'topic.write',
+		readOnly: false,
+		destructive: true,
+		input: z.object({ changeSetId, topicId, expectedRevision: topicRevision }).strict(),
+		run: async (input, context, services) => services.topics().remove(context.projectId, input.changeSetId, input.topicId, { expectedRevision: input.expectedRevision }, context.actor),
+	}),
+	tool({
+		name: 'restore_topic',
+		title: 'Restore a deleted topic',
+		description: 'Restores a topic deleted with delete_topic. Pass expectedRevision from list_topics (includeDeleted: true) or get_topic.',
+		module: CORE_MODULE,
+		operation: 'content.write',
+		listing: 'topic.write',
+		readOnly: false,
+		input: z.object({ changeSetId, topicId, expectedRevision: topicRevision }).strict(),
+		run: async (input, context, services) => services.topics().restore(context.projectId, input.changeSetId, input.topicId, { expectedRevision: input.expectedRevision }, context.actor),
 	}),
 ])
 
