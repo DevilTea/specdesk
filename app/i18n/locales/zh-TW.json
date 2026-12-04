@@ -253,7 +253,7 @@
       "version_unavailable": "現在讀不到那個版本，請再試一次。",
       "invalid_transition": "留言串目前的狀態不能這樣改。",
       "agent_not_allowed": "Agent 只能把留言串標成可以確認，解決或駁回要由人執行。",
-      "blocking_not_allowed": "只有開留言串的人能決定它是否阻擋；Agent 開的留言串不會阻擋。",
+      "blocking_not_allowed": "只有開留言串的人，或有這個留言串定案權限的人，能改它是否阻擋；Agent 開的留言串不能要求阻擋。",
       "mention_not_found": "只能提及這個專案目前的成員和職責。",
       "inbox_agent_not_allowed": "Agent 可以讀收件匣，但不能標成已讀。請在 Workbench 標成已讀。",
       "not_editable": "已經不能修改或撤回。留言串歸檔之後只能標記刪除，內容仍會留在 Git 歷史裡。",
@@ -561,7 +561,19 @@
       "node_deleted": "要匯出的節點已經刪除，已刪除的節點不匯出。",
       "invalid_source": "匯出範圍裡有語意 Spec 的內容不正確，匯出的檔案會不完整。請先執行檢查。",
       "ambiguous_step": "用這個關鍵字語言寫出來，有一步會被讀成別的關鍵字。請改寫那一步的開頭，或換一種語言匯出。",
-      "unreadable_source": "有語意 Spec 的檔案讀不懂，匯出時略過了它。"
+      "unreadable_source": "有語意 Spec 的檔案讀不懂，匯出時略過了它。",
+      "invalid_option": "衍生情境的參數不正確。只有要求衍生情境時，才能指定覆蓋方式和是否精簡。",
+      "derived_skipped": "匯出範圍裡有 Lifecycle 不存在或已經刪除，所以沒有它衍生的情境。",
+      "derived_unavailable": "有 Lifecycle 的模型沒有完成檢查，所以沒有從它衍生情境。",
+      "derived_truncated": "衍生的情境超過上限，或衍生時用完檢查的預算，只列出一部分。",
+      "derived_text_missing": "Lifecycle 缺少事件的標題或狀態的敘述，衍生的步驟有些改用識別名稱。"
+    },
+    "derived": {
+      "truncated": "衍生的測試路徑超過上限，或衍生時用完檢查的預算，只列出一部分。",
+      "unavailable": "Lifecycle 的模型沒有完成檢查，所以沒有衍生測試路徑。"
+    },
+    "coverage": {
+      "no_evidence": "這條規則或條款還沒有被接受的驗證依據：沒有情境示範它、沒有通過檢查器的決策表、沒有衍生路徑的依據，也沒有人在 Review 接受其他依據。"
     },
     "decision_table": {
       "gap": "決策表沒有規則回答這個組合。",
@@ -589,7 +601,16 @@
       "assertion_failed": "Lifecycle 模型宣告的一條檢查條件不成立。",
       "model_unverified": "Lifecycle 的模型太深或太大，沒辦法檢查，所以不能儲存。請把它縮小。",
       "check_incomplete": "Lifecycle 太大，在上限內沒有完成檢查。",
-      "condition_event_unanchored": "Lifecycle 的條件事件沒有連到條件規則。"
+      "condition_event_unanchored": "Lifecycle 的條件事件沒有連到條件規則。",
+      "event_wording_missing": "Lifecycle 的事件在外殼沒有標題或發動者。",
+      "state_wording_missing": "Lifecycle 的狀態在外殼沒有敘述。",
+      "single_outcome_step": "過渡步驟只有一種結果，等於說這一步不會失敗。請確認，或補上其他結果。",
+      "interrupt_only_step": "過渡步驟只有崩潰這類中斷會離開，沒有自己的結果。請補上這一步怎麼結束。",
+      "fold_chain": "折疊把一個狀態併進另一個也被併掉的狀態。請把每個狀態直接併進留下的狀態。",
+      "empty_state_machine": "沒有任何轉換會改變狀態。這不需要 Lifecycle，請改寫成規則或決策表。",
+      "user_cannot_finish": "只用使用者隨時能發動的事件，有些狀態走不到結束。這只是資訊。",
+      "fold_nondeterministic": "折疊後的圖裡，同一個狀態的同一個事件會到不同的狀態。這只是資訊。",
+      "more_findings": "同一種診斷還有更多筆沒有列出。"
     },
     "event_path": {
       "lifecycle_missing": "情境的事件序列引用的 Lifecycle 不存在。",
@@ -689,6 +710,8 @@
     "decision_table": "決策表有問題。",
     "lifecycle": "Lifecycle 有問題。",
     "event_path": "情境的事件序列有問題。",
+    "derived": "從 Lifecycle 衍生的測試路徑有問題。",
+    "coverage": "測試依據覆蓋有缺口。",
     "anchor": "錨點有問題。",
     "validation": "驗證發現問題。",
     "fixture": "無法變更範例資料。",

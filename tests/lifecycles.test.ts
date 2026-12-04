@@ -69,13 +69,18 @@ async function refusal<T extends Error>(promise: Promise<unknown>, type: new (..
 
 const codes = (diagnostics: readonly { code: string; path: string }[]) => diagnostics.map(item => [item.code, item.path])
 
+// slice A 的三份 fixture 共有的整合層診斷（P1-19）：崩潰標成中斷（D300）之後 fetching、committing 只有一種結果；只用使用者無條件事件
+// 到不了 final 的狀態只是資訊（D296）。細節在 lifecycle-lint.test.ts。
+const SLICE_A_LINTS = [['lifecycle.single_outcome_step', '/model/defs/mergeAttempt/states/fetching'], ['lifecycle.single_outcome_step', '/model/defs/mergeAttempt/states/committing'], ['lifecycle.user_cannot_finish', '/model']]
+
 /** 一個小的單一 FSM。 */
 function door(): Record<string, unknown> & { model: Record<string, unknown> } {
 	return {
 		subject: { title: '門', summary: '開和關' },
 		model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
-		events: { open: { title: '使用者開門', initiator: 'user' } },
-		states: { closed: { narrative: '門是關的' } },
+		// 外殼寫齊用語，整合層檢查（P1-19）沒有診斷。
+		events: { open: { title: '使用者開門', initiator: 'user' }, close: { title: '使用者關門', initiator: 'user' } },
+		states: { closed: { narrative: '門是關的' }, opened: { narrative: '門是開的' } },
 	}
 }
 
@@ -142,6 +147,9 @@ function ring(size: number): Record<string, unknown> & { model: Record<string, u
 	return {
 		subject: { title: '環', summary: '耦合的切換' },
 		model: { kind: 'composition', id: 'ring', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events },
+		// 外殼寫齊用語，整合層檢查（P1-19）沒有缺用語的診斷。
+		events: Object.fromEntries(Object.keys(events).map(event => [event, { title: `切換 ${event}`, initiator: 'user' }])),
+		states: Object.fromEntries(Object.keys(members).flatMap(member => [[`${member}=off`, { narrative: `${member} 關` }], [`${member}=on`, { narrative: `${member} 開` }]])),
 	}
 }
 
@@ -174,6 +182,7 @@ describe('the Lifecycle format and write-time refusals (11 §7.2, §2)', () => {
 		expect(codes(validateLifecycleData(state))).toEqual([['lifecycle.invalid_name', '/model/states/Closed']])
 		const event = door()
 		;(event.model.states as Record<string, { on: Record<string, string> }>).opened!.on = { allow_close: 'closed' }
+		event.events = { open: { title: '使用者開門' } }
 		expect(codes(validateLifecycleData(event))).toEqual([['lifecycle.invalid_name', '/model/states/opened/on/allow_close']])
 		const composite = sameNames()
 		const model = composite.model as { members: Record<string, string>; events: Record<string, unknown>; defs: Record<string, { states: Record<string, unknown> }> }
@@ -401,9 +410,11 @@ describe('the model digest (18 §2.1, 11 §7.2)', () => {
 })
 
 describe('merifold checks as advisory diagnostics (11 §7.4, D241)', () => {
-	it('passes the final slice A model with every assertion verified and no diagnostics', () => {
+	it('passes the final slice A model with every assertion verified; the only findings are the integration-layer lints shared by slice A', () => {
 		const check = checkLifecycle(fixture('slice-a-final'))
-		expect(check).toMatchObject({ status: 'complete', findings: [], assertions: { status: 'pass' } })
+		expect(check).toMatchObject({ status: 'complete', assertions: { status: 'pass' } })
+		// 只用使用者無條件事件到不了 final 的狀態（試作紀錄 out/a-08-escape.txt），只是資訊（D296）；細節在 lifecycle-lint.test.ts。
+		expect(codes(check.findings)).toEqual(SLICE_A_LINTS)
 		expect(check.assertions!.results).toHaveLength(13)
 	})
 
@@ -411,20 +422,22 @@ describe('merifold checks as advisory diagnostics (11 §7.4, D241)', () => {
 		const check = checkLifecycle(fixture('slice-a-pre-d218'))
 		expect(check.status).toBe('complete')
 		// 試作紀錄 out/a-variant-pre-D218.check.json：DEAD_END_STATE 一個、claimCanBeLifted FAIL。
-		expect(codes(check.findings)).toEqual([['lifecycle.define_warning', expect.stringMatching(/^\/model/u)], ['lifecycle.assertion_failed', '/model/assertions/claimCanBeLifted']])
-		expect(check.findings[0]).toMatchObject({ level: 'advisory', message: expect.stringContaining('DEAD_END_STATE') })
+		expect(codes(check.findings)).toEqual([['lifecycle.define_warning', expect.stringMatching(/^\/model/u)], ['lifecycle.assertion_failed', '/model/assertions/claimCanBeLifted'], ...SLICE_A_LINTS])
+		// dead end 是未完成（D276）；探索性 assertion 的 FAIL 是資訊，以限定路徑識別〔推得：D265、D277〕。
+		expect(check.findings[0]).toMatchObject({ level: 'advisory', kind: 'unfinished', message: expect.stringContaining('DEAD_END_STATE') })
+		expect(check.findings[1]).toMatchObject({ kind: 'information', assertion: 'claimCanBeLifted', message: expect.stringContaining('assertion claimCanBeLifted fails') })
 	})
 
 	it('reports the failed escapeHatch assertion of the pre-D219 variant with its witness; the final model passes it (exit condition 3)', () => {
 		const check = checkLifecycle(fixture('slice-a-pre-d219'))
-		expect(codes(check.findings)).toEqual([['lifecycle.assertion_failed', '/model/assertions/escapeHatch']])
+		expect(codes(check.findings)).toEqual([['lifecycle.assertion_failed', '/model/assertions/escapeHatch'], ...SLICE_A_LINTS])
 		expect(check.findings[0]!.message).toContain('pushOutcomeUnknown')
 		expect(check.assertions!.results.find(result => result.path.join('/') === 'assertions/escapeHatch')).toMatchObject({ status: 'fail' })
 		expect(checkLifecycle(fixture('slice-a-final')).assertions!.results.find(result => result.path.join('/') === 'assertions/escapeHatch')).toMatchObject({ status: 'pass' })
 	})
 
-	it('reports the empty state machine\'s dead end from define() (the integration-layer lint is P1-19)', () => {
-		expect(checkLifecycle(fixture('slice-c-forced-empty')).findings.map(item => item.code)).toEqual(['lifecycle.define_warning'])
+	it('reports the empty state machine\'s dead end from define(), followed by the integration-layer lints (P1-19)', () => {
+		expect(checkLifecycle(fixture('slice-c-forced-empty')).findings.map(item => item.code)).toEqual(['lifecycle.define_warning', 'lifecycle.state_wording_missing', 'lifecycle.empty_state_machine'])
 	})
 
 	it('reports a model over the define() budget as check incomplete, without refusing it (11 §7.2)', () => {
@@ -442,8 +455,8 @@ describe('merifold checks as advisory diagnostics (11 §7.4, D241)', () => {
 	it('reports assertions over their budget as check incomplete', () => {
 		const check = checkLifecycle(fixture('slice-a-final'), { assertions: { maxWork: 1_000 } })
 		expect(check.status).toBe('incomplete')
-		expect(codes(check.findings)).toEqual([['lifecycle.check_incomplete', '/model/assertions']])
-		expect(check.findings[0]!.message).toContain('13 assertion(s) not verified')
+		expect(codes(check.findings)).toEqual([['lifecycle.check_incomplete', '/model/assertions'], ...SLICE_A_LINTS])
+		expect(check.findings[0]).toMatchObject({ kind: 'checkIncomplete', message: expect.stringContaining('13 assertion(s) not verified') })
 	})
 })
 
@@ -491,7 +504,7 @@ describe('storing Lifecycles through the storage engine and the batch write (24 
 		const id = written.aliases['tmp:cs']!
 		expect(written.operations[1]).toMatchObject({ op: 'create', kind: 'lifecycle', id })
 		expect(written.resources.map(item => [item.kind, item.action])).toEqual([['feature', 'create'], ['lifecycle', 'create']])
-		expect(written.diagnostics.map(item => [item.code, item.level, item.resource.id])).toEqual([['lifecycle.define_warning', 'advisory', id], ['lifecycle.assertion_failed', 'advisory', id]])
+		expect(written.diagnostics.map(item => [item.code, item.level, item.resource.id])).toEqual([['lifecycle.define_warning', 'advisory', id], ['lifecycle.assertion_failed', 'advisory', id], ['lifecycle.single_outcome_step', 'advisory', id], ['lifecycle.single_outcome_step', 'advisory', id], ['lifecycle.user_cannot_finish', 'advisory', id]])
 		const feature = (await engine.collection('feature').read(written.aliases['tmp:f']!))!
 		expect((feature.data.rules as { decisionTable: typeof table }[])[0]!.decisionTable.conditions[0]!.lifecycleId).toBe(id)
 		// 預設的解析器讀真的 Lifecycle：member 的狀態就是 domain，沒有目標不存在的診斷。
@@ -632,7 +645,7 @@ describe('reading Lifecycles (24 §1, D58)', () => {
 		const id = written.aliases['tmp:a']!
 		const view = (await readSemanticNodeById(engine, id)).view!
 		expect(view).toMatchObject({ node: { kind: 'lifecycle', id, deleted: false }, resource: { kind: 'lifecycle', id, title: '變更集' }, diagnostics: [] })
-		expect(view.lifecycle).toMatchObject({ digest: lifecycleDigest(fixture('slice-a-pre-d219').model), findings: [expect.objectContaining({ code: 'lifecycle.assertion_failed' })] })
+		expect(view.lifecycle).toMatchObject({ digest: lifecycleDigest(fixture('slice-a-pre-d219').model), findings: [expect.objectContaining({ code: 'lifecycle.assertion_failed' }), expect.objectContaining({ code: 'lifecycle.single_outcome_step' }), expect.objectContaining({ code: 'lifecycle.single_outcome_step' }), expect.objectContaining({ code: 'lifecycle.user_cannot_finish', kind: 'information' })] })
 		const outline = await semanticOutline(engine)
 		expect(outline.entries.map(entry => entry.kind)).toEqual(['feature', 'lifecycle', 'lifecycle'])
 		expect(outline.entries.find(entry => entry.id === id)).toMatchObject({ title: '變更集', revision: expect.any(String) })
@@ -644,7 +657,7 @@ describe('reading Lifecycles (24 §1, D58)', () => {
 		const search = await searchSemanticNodes(engine, { query: '門' })
 		expect(search.matches.map(match => [match.kind, match.label])).toEqual([['feature', '門的規則'], ['lifecycle', '門']])
 		const doorId = written.aliases['tmp:d']!
-		expect(search.matches[1]!.fields).toEqual(['/subject/title', '/events/open/title', '/states/closed/narrative'])
+		expect(search.matches[1]!.fields).toEqual(['/subject/title', '/events/close/title', '/events/open/title', '/states/closed/narrative', '/states/opened/narrative'])
 		expect((await searchSemanticNodes(engine, { query: 'merge 正在 push', kinds: ['lifecycle'] })).matches).toEqual([expect.objectContaining({ id, fields: ['/states/merge=pushing/narrative'] })])
 		// 已軟刪除的 Lifecycle 不出現在大綱和搜尋，用 ID 讀得到（D58）。
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: doorId }], expectedRevisions: { [doorId]: written.resources[2]!.revision } })
@@ -661,7 +674,7 @@ describe('reading Lifecycles (24 §1, D58)', () => {
 		const path = (alias: string) => join(project.repo, '.specdesk', 'semantic', 'lifecycles', `${written.aliases[alias]}.json`)
 		await writeFile(path('tmp:d'), `${JSON.stringify({ id: written.aliases['tmp:d'], ...door(), model: { kind: 'fsm', id: 'door', initial: 'gone', states: { closed: { title: '關' } } } })}\n`)
 		const view = (await readSemanticNodeById(engine, written.aliases['tmp:d']!)).view!
-		expect(codes(view.diagnostics)).toEqual([['lifecycle.model_extra_field', '/model/states/closed/title'], ['lifecycle.unknown_event', '/events/open']])
+		expect(codes(view.diagnostics)).toEqual([['lifecycle.model_extra_field', '/model/states/closed/title'], ['lifecycle.unknown_event', '/events/open'], ['lifecycle.unknown_event', '/events/close'], ['lifecycle.unknown_state', '/states/opened']])
 		expect(view.lifecycle).toMatchObject({ status: 'invalid' })
 		await writeFile(path('tmp:e'), '{ not json')
 		const outline = await semanticOutline(engine, { kinds: ['lifecycle'] })

@@ -19,8 +19,9 @@ import { ReviewError } from './threads'
  *   22 §1.2、§2.1）。帳號停用期間成員關係失效，恢復後回來，通知也跟著回來。
  * - **和歸檔（P1-11）的關係**：mention 和通知都用「留言串 ID + 訊息位置」指向訊息，不設留言串和訊息的外鍵。mention 是訊息內容：跟著
  *   訊息寫進歸檔檔案，歸檔落地、留言串從資料庫刪掉時一起刪（{@link deleteThreadMentions}）。通知是每個人自己的狀態，歸檔之後照樣留著，
- *   讀的時候從歸檔分支找訊息。歸檔前撤回訊息時，mention 和通知一起刪（{@link forgetMessageMentions}）；歸檔之後標記刪除只隱藏內容，
- *   通知留著、指向已刪除的訊息。
+ *   讀的時候從歸檔分支找訊息。歸檔前撤回訊息時，mention 和通知一起刪（{@link forgetMessageMentions}）。標記刪除時通知留著、指向已刪除
+ *   的訊息：歸檔前標記刪除的，mention 和內文一起清掉、不寫進 Git（D297，{@link redactMessageMentions}）；內容已經在 Git 歷史裡的
+ *   （已經歸檔，或歸檔其實落地了，D292）只在讀取時不顯示，Git 歷史裡的 mention 照舊。
  */
 
 /** 一則訊息最多 mention 幾個對象（去掉重複之後）。 */
@@ -272,6 +273,14 @@ export async function loadMentions(db: Kysely<PlatformSchema>, projectId: string
 /** 歸檔前撤回訊息（D75）：它的 mention 和因為它收到的通知一起刪掉（和撤回同一個交易）。 */
 export async function forgetMessageMentions(trx: Kysely<PlatformSchema>, projectId: string, ref: MessageRef): Promise<void> {
 	await trx.deleteFrom('inbox_items').where('project_id', '=', projectId).where('thread_id', '=', ref.threadId).where('message_position', '=', ref.position).execute()
+	await trx.deleteFrom('review_mentions').where('project_id', '=', projectId).where('thread_id', '=', ref.threadId).where('message_position', '=', ref.position).execute()
+}
+
+/**
+ * 歸檔前標記刪除、清掉內容時（D297）：它的 mention 也是內容，一起刪掉，歸檔時不寫進 Git。因為它收到的通知照樣留著，指向已刪除的訊息
+ * （標記刪除不撤回通知；撤回才刪，見 {@link forgetMessageMentions}）。
+ */
+export async function redactMessageMentions(trx: Kysely<PlatformSchema>, projectId: string, ref: MessageRef): Promise<void> {
 	await trx.deleteFrom('review_mentions').where('project_id', '=', projectId).where('thread_id', '=', ref.threadId).where('message_position', '=', ref.position).execute()
 }
 

@@ -7,6 +7,7 @@ import type { ProjectActor } from '../../platform/projects/service'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { applySemanticBatch, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
+import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
 import {
 	readSemanticNodeById,
 	searchSemanticNodes,
@@ -14,6 +15,7 @@ import {
 	SemanticReadError,
 	type OutlineOptions,
 	type SearchOptions,
+	type SemanticNodeReadOptions,
 	type SemanticNodeView,
 	type SemanticOutline,
 	type SemanticSearch,
@@ -38,6 +40,8 @@ import { createWorkspaceValidationService, type WorkspaceValidationReport } from
  *   （`focused.ts` 的 `validateResources`：它們的 schema、持有的引用、決策表、牽涉到它們的重複 ID），放在 `validation`。例如目標
  *   不存在的引用照樣寫得進去，回應裡就有 `validation.target_missing`。這個檢查失敗時只記 log，不讓已經成功的寫入失敗。
  * - **語意 diff 和 Impact**（P1-13；24 §1 的 `get_changes`、`get_impact`）：`impact.ts`，變更集的 head 和 base 從 Git 物件讀。
+ * - **衍生的 Scenario**（P1-22；24 §1）：一個 Lifecycle 衍生的 Scenario 和測試路徑、在模型上重放一串事件，都不寫入任何資源
+ *   （`derived-scenarios.ts`）；所有成員都能讀。
  */
 
 export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
@@ -66,9 +70,19 @@ function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Read
 	})
 }
 
+/**
+ * 每一筆 Lifecycle 的檢查結果在寫入回應裡只出現一次（24 §1：其他檢查結果附在回應的診斷裡）：已經在批次寫入的 `diagnostics`
+ * （`checkLifecycle`）裡的同一筆（同一份 Lifecycle、診斷碼、位置），不再列在 `validation`（P1-19 review）。`validation` 只留
+ * 其他的驗證結果，例如引用和「條件事件沒有 condition Rule」。
+ */
+function withoutBatchDiagnostics(validation: readonly ValidationDiagnostic[], diagnostics: SemanticBatchResult['diagnostics']): readonly ValidationDiagnostic[] {
+	const reported = new Set(diagnostics.map(item => `${item.resource.id}\0${item.code}\0${item.path}`))
+	return reported.size === 0 ? validation : validation.filter(item => !reported.has(`${item.node ?? ''}\0${item.code}\0${item.path}`))
+}
+
 export type SemanticService = Readonly<{
 	write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome>
-	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: Readonly<{ includeDeletedNodes?: boolean }>): Promise<SemanticNodeView>
+	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
 	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
@@ -76,6 +90,10 @@ export type SemanticService = Readonly<{
 	changes: ImpactService['changes']
 	/** Impact（P1-13，24 §1 的 `get_impact(refs | base)`）。 */
 	impact: ImpactService['impact']
+	/** 一個 Lifecycle 衍生的 Scenario 和測試路徑（P1-22，24 §1「衍生的 Scenario」）。 */
+	derivedScenarios(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput): Promise<DerivedScenariosView>
+	/** 在 Lifecycle 的模型上重放一串事件（P1-22，24 §1「衍生的 Scenario」）。 */
+	replayEvents(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput): Promise<EventReplayView>
 }>
 
 export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService }>): SemanticService {
@@ -88,7 +106,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 				})
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
 				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
-				return { ...result, validation: withAliases(validation, result.aliases) }
+				return { ...result, validation: withAliases(withoutBatchDiagnostics(validation, result.diagnostics), result.aliases) }
 			},
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
@@ -107,7 +125,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		}
 	}
 
-	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<SemanticNodeView> {
+	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
 		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => readSemanticNodeById(source, id, readOptions)))
 		if (!found.view) {
 			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''
@@ -125,5 +143,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
 		validate: createWorkspaceValidationService({ changeSets: options.changeSets }).validate,
 		...createImpactService({ changeSets: options.changeSets }),
+		derivedScenarios: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => readDerivedScenarios(reader, input)),
+		replayEvents: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => replayLifecycleEvents(reader, input)),
 	})
 }

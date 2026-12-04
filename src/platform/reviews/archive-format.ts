@@ -23,8 +23,11 @@ import { REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES, t
  *   已經歸檔），不會重複或寫出不同的版本。
  * - **格式**：`resourceJsonBytes`（key 排序、兩格縮排、最後一個換行），讀取和驗證時要求位元組完全一樣，同一份內容只有一種寫法。
  * - **撤回的訊息**（D75）：歸檔前撤回的訊息只留位置、作者和時間，不留內容（`withdrawn: true`），也沒有 mention。
+ * - **歸檔前標記刪除的訊息**（D297）：只留位置、作者和時間，不留內容（`redacted: true`），也沒有 mention；誰、什麼時候刪的在刪除標記的檔案。Decision 也一樣
+ *   （D298）：只拿掉說明（`redacted: true`），記錄的人、版本和 digest 照舊。歸檔之後才標記刪除的照舊只在讀取時不顯示（D292）。
  * - **mention**（P1-12、27 §5）：訊息內容的一部分，寫成 `mentions: [{ accountId, name } | { roleId, name }]`（送出當時的名稱，依
- *   mention 的順序）；沒有 mention 時不寫這個欄位（同一份內容只有一種寫法）。收件匣的通知不歸檔，是每個人自己的狀態。
+ *   mention 的順序）；沒有 mention 時不寫這個欄位（同一份內容只有一種寫法）。撤回和歸檔前標記刪除的訊息不寫（D297：只留已刪除、誰刪的
+ *   和時間）。收件匣的通知不歸檔，是每個人自己的狀態。
  * - **Decision**（D76、D265）：resolve 時記錄，帶記錄當下看到的版本和錨點的 digest（和交接的 pin 相同，D247），之後的豁免照 digest
  *   判斷是否還有效。
  * - **刪除標記**（D75）：指向一則訊息（`{ message: <位置> }`）或 Decision（`{ decision: true }`）；讀取時那則訊息或 Decision 標成已刪除、
@@ -38,7 +41,7 @@ export const ARCHIVE_FORMAT = 1
 export const ARCHIVE_DIRECTORY = 'reviews'
 
 /**
- * 一個歸檔的留言串最多幾則訊息（schema 的上限）。RFC 沒有規定一個留言串的訊息數〔待確認〕；這裡只防止繞過服務的 `thread.json` 寫了不合理的
+ * 一個歸檔的留言串最多幾則訊息（schema 的上限）。RFC 沒有規定一個留言串的訊息數（D74 把大小上限留給實作）；這裡防止繞過服務的 `thread.json` 寫了不合理的
  * 數字。100,000 則一般長度的訊息大約 50 MB，遠超過實際的留言串。超過的留言串驗不過 schema，不自動歸檔（退回一般流程）。訊息檔名的位置也照
  * 這個上限（最多 5 位數）。
  */
@@ -56,11 +59,13 @@ export type ArchivedSeen = Readonly<{
 }>
 
 export type ArchivedDecision = Readonly<{
-	body: string
+	/** 歸檔前標記刪除的 Decision 沒有說明（D298）。 */
+	body: string | null
 	author: ArchivedAuthor
 	seen: ArchivedSeen | null
 	recordedAt: string
 	editedAt: string | null
+	redactedAt: string | null
 }>
 
 export type ArchivedThread = Readonly<{
@@ -98,7 +103,9 @@ export type ArchivedMessage = Readonly<{
 	createdAt: string
 	editedAt: string | null
 	withdrawnAt: string | null
-	/** mention 的對象和送出當時的名稱（P1-12）；撤回的訊息是空的。 */
+	/** 歸檔前標記刪除、內容清掉的時間（D297）。 */
+	redactedAt: string | null
+	/** mention 的對象和送出當時的名稱（P1-12）；撤回和歸檔前標記刪除的訊息是空的。 */
 	mentions: readonly MentionRecord[]
 }>
 
@@ -179,13 +186,21 @@ export function threadFile(thread: ArchivedThread): ArchiveFile {
 			closedBy: thread.closedBy,
 			decision: thread.decision === null
 				? null
-				: { author: authorJson(thread.decision.author), body: thread.decision.body, editedAt: thread.decision.editedAt, recordedAt: thread.decision.recordedAt, seen: seenJson(thread.decision.seen) },
+				: {
+						author: authorJson(thread.decision.author),
+						...(thread.decision.redactedAt !== null ? { redacted: true, redactedAt: thread.decision.redactedAt } : { body: thread.decision.body ?? '' }),
+						editedAt: thread.decision.editedAt,
+						recordedAt: thread.decision.recordedAt,
+						seen: seenJson(thread.decision.seen),
+					},
 		}),
 	}
 }
 
 export function messageFile(message: ArchivedMessage): ArchiveFile {
 	const withdrawn = message.withdrawnAt !== null
+	const redacted = !withdrawn && message.redactedAt !== null
+	const content = withdrawn ? { withdrawn: true, withdrawnAt: message.withdrawnAt } : redacted ? { redacted: true, redactedAt: message.redactedAt } : { body: message.body ?? '' }
 	return {
 		path: messageFilePath(message.thread, message.position),
 		bytes: archiveBytes({
@@ -194,14 +209,14 @@ export function messageFile(message: ArchivedMessage): ArchiveFile {
 			position: message.position,
 			id: message.id,
 			kind: message.kind,
-			...(withdrawn ? { withdrawn: true, withdrawnAt: message.withdrawnAt } : { body: message.body ?? '' }),
+			...content,
 			...(message.state !== null ? { state: message.state } : {}),
 			...(message.blocking !== null ? { blocking: message.blocking } : {}),
 			author: authorJson(message.author),
 			seen: seenJson(message.seen),
 			createdAt: message.createdAt,
-			...(message.editedAt !== null && !withdrawn ? { editedAt: message.editedAt } : {}),
-			...(message.mentions.length > 0 && !withdrawn ? { mentions: message.mentions.map(mention => mention.kind === 'account' ? { accountId: mention.id, name: mention.name } : { name: mention.name, roleId: mention.id }) } : {}),
+			...(message.editedAt !== null && !withdrawn && !redacted ? { editedAt: message.editedAt } : {}),
+			...(message.mentions.length > 0 && !withdrawn && !redacted ? { mentions: message.mentions.map(mention => mention.kind === 'account' ? { accountId: mention.id, name: mention.name } : { name: mention.name, roleId: mention.id }) } : {}),
 		}),
 	}
 }
@@ -420,16 +435,19 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 	const closedBy = check.text(record.closedBy, '/closedBy', 100)
 	let decision: ArchivedDecision | null | undefined = null
 	if (record.decision !== null) {
-		const raw = check.keys(record.decision, '/decision', ['author', 'body', 'editedAt', 'recordedAt', 'seen'])
+		const redacted = isRecord(record.decision) && Object.hasOwn(record.decision, 'redacted')
+		const raw = check.keys(record.decision, '/decision', ['author', 'editedAt', 'recordedAt', 'seen', ...(redacted ? ['redacted', 'redactedAt'] : ['body'])])
 		decision = undefined
 		if (raw) {
 			if (state !== undefined && state !== 'resolved') check.issue('/decision', 'is recorded only when a thread is resolved (D76).')
+			if (redacted && raw.redacted !== true) check.issue('/decision/redacted', 'must be true when present.')
 			const author = check.author(raw.author, '/decision/author')
-			const body = check.body(raw.body, '/decision/body', false)
+			const body = redacted ? null : check.body(raw.body, '/decision/body', false)
+			const redactedAt = redacted ? check.instant(raw.redactedAt, '/decision/redactedAt') : null
 			const editedAt = check.nullableInstant(raw.editedAt, '/decision/editedAt')
 			const recordedAt = check.instant(raw.recordedAt, '/decision/recordedAt')
 			const seen = check.seen(raw.seen, '/decision/seen')
-			if (author && body !== undefined && editedAt !== undefined && recordedAt && seen !== undefined) decision = { author, body, editedAt, recordedAt, seen }
+			if (author && body !== undefined && redactedAt !== undefined && editedAt !== undefined && recordedAt && seen !== undefined) decision = { author, body, editedAt, recordedAt, seen, redactedAt }
 		}
 	}
 	if (check.found.length > 0 || kind === undefined || anchorKind === undefined || anchorId === undefined || anchorNodeKind === undefined || state === undefined || blocking === undefined || changeSetId === undefined || openedBranch === undefined || !openedBy || openedBy.accountId === undefined || openedBy.agent === undefined || openedBy.via === undefined || messageCount === undefined || !createdAt || !updatedAt || !closedAt || closedBy === undefined || decision === undefined)
@@ -440,7 +458,8 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 
 function parseMessage(value: unknown, thread: string, position: number, check: Checker): ArchivedMessage | undefined {
 	const withdrawn = isRecord(value) && Object.hasOwn(value, 'withdrawn')
-	const record = check.keys(value, '', ['format', 'thread', 'position', 'id', 'kind', 'author', 'seen', 'createdAt', ...(withdrawn ? ['withdrawn', 'withdrawnAt'] : ['body'])], ['state', 'blocking', ...(withdrawn ? [] : ['editedAt', 'mentions'])])
+	const redacted = !withdrawn && isRecord(value) && Object.hasOwn(value, 'redacted')
+	const record = check.keys(value, '', ['format', 'thread', 'position', 'id', 'kind', 'author', 'seen', 'createdAt', ...(withdrawn ? ['withdrawn', 'withdrawnAt'] : redacted ? ['redacted', 'redactedAt'] : ['body'])], ['state', 'blocking', ...(withdrawn || redacted ? [] : ['editedAt', 'mentions'])])
 	if (!record) return undefined
 	if (record.format !== ARCHIVE_FORMAT) check.issue('/format', `must be ${ARCHIVE_FORMAT}.`)
 	if (record.thread !== thread) check.issue('/thread', 'must be the thread ID in the path.')
@@ -449,8 +468,10 @@ function parseMessage(value: unknown, thread: string, position: number, check: C
 	const kind = MESSAGE_KINDS.includes(record.kind as ReviewMessageKind) ? record.kind as ReviewMessageKind : undefined
 	if (kind === undefined) check.issue('/kind', 'must be comment, state or blocking.')
 	if (withdrawn && record.withdrawn !== true) check.issue('/withdrawn', 'must be true when present.')
-	const body = withdrawn ? null : check.body(record.body, '/body', kind !== 'comment')
+	if (redacted && record.redacted !== true) check.issue('/redacted', 'must be true when present.')
+	const body = withdrawn || redacted ? null : check.body(record.body, '/body', kind !== 'comment')
 	const withdrawnAt = withdrawn ? check.instant(record.withdrawnAt, '/withdrawnAt') : null
+	const redactedAt = redacted ? check.instant(record.redactedAt, '/redactedAt') : null
 	const state = record.state === undefined ? null : (REVIEW_THREAD_STATES as readonly unknown[]).includes(record.state) ? record.state as ReviewThreadState : undefined
 	if (state === undefined) check.issue('/state', 'must be a thread state.')
 	if ((kind === 'state') !== (state !== null)) check.issue('/state', 'is present exactly on state messages.')
@@ -461,8 +482,8 @@ function parseMessage(value: unknown, thread: string, position: number, check: C
 	const createdAt = check.instant(record.createdAt, '/createdAt')
 	const editedAt = record.editedAt === undefined ? null : check.instant(record.editedAt, '/editedAt')
 	const mentions = record.mentions === undefined ? [] : check.mentions(record.mentions, '/mentions')
-	if (check.found.length > 0 || !id || !kind || body === undefined || withdrawnAt === undefined || state === undefined || blocking === undefined || !author || seen === undefined || !createdAt || editedAt === undefined || mentions === undefined) return undefined
-	return { format: ARCHIVE_FORMAT, thread, position, id, kind, body, state, blocking, author, seen, createdAt, editedAt, withdrawnAt, mentions }
+	if (check.found.length > 0 || !id || !kind || body === undefined || withdrawnAt === undefined || redactedAt === undefined || state === undefined || blocking === undefined || !author || seen === undefined || !createdAt || editedAt === undefined || mentions === undefined) return undefined
+	return { format: ARCHIVE_FORMAT, thread, position, id, kind, body, state, blocking, author, seen, createdAt, editedAt, withdrawnAt, redactedAt, mentions }
 }
 
 function parseTombstone(value: unknown, thread: string, id: string, check: Checker): ArchivedTombstone | undefined {

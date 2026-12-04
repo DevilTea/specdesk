@@ -76,7 +76,9 @@ import { PROJECT_TOKEN_SCAN_PATTERN, SESSION_COOKIE_SCAN_PATTERN, SETUP_TOKEN_SC
  *
  * P1-11 記下的事件（專案層級，`actor` 是 `system`，`target` 是歸檔分支，見 `src/server/projects/review-archive.ts`）：`review.archived`
  * （系統歸檔落地：commit、留言串和刪除標記的數量，27 §4 第 5 點）、`review.archive_held`（違反歸檔的條件、沒有自動 merge 的留言串和
- * 診斷碼，需要人處理）、`review.archive_failed`（這一次沒有歸檔：push 被拒絕、結果不明、fetch 失敗等，下一次再試）。
+ * 診斷碼，需要人處理）、`review.archive_failed`（這一次沒有歸檔：push 被拒絕、結果不明、fetch 失敗等，下一次再試）。管理者標記刪除別人的
+ * 訊息時記 `review.message_deleted`（`actor` 是刪的人，`target` 是留言串，`details` 是位置和原本寫的人，D292），刪別人的 Decision 時記
+ * `review.decision_deleted`（D298）。都不記內容。
  *
  * **不記的**：登入成功或失敗（D195，失敗交給頻率限制）；登出和 session 到期；平台設定的修改（29 §4：環境變數，改了
  * 要重新啟動，不進 audit log）；fetch 每一次的重試（只記失敗和恢復的轉換）。
@@ -170,6 +172,8 @@ export type AuditAction
 		| 'review.archived'
 		| 'review.archive_held'
 		| 'review.archive_failed'
+		| 'review.message_deleted'
+		| 'review.decision_deleted'
 
 /** 紀錄屬於平台還是某個專案（`audit_log.scope`）。 */
 export type AuditScope = 'platform' | 'project'

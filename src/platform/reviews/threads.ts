@@ -73,6 +73,9 @@ export const REVIEW_ARCHIVE_COMMIT_MAX_BYTES = 1024 * 1024
 /** resolve、dismiss 之後到歸檔前的等待時間（D75、D99 的預設值：24 小時）。這段時間內留言和 Decision 可以修改或撤回。 */
 export const DEFAULT_REVIEW_ARCHIVE_WAIT_MS = 24 * 60 * 60 * 1000
 
+/** 每天歸檔的鐘點（UTC 的整點，D99 的「離峰時段」，D291 的預設值）。 */
+export const DEFAULT_REVIEW_ARCHIVE_HOUR = 3
+
 /** 定案的狀態（歸檔的對象）。 */
 export const FINALIZED_REVIEW_STATES: readonly ReviewThreadState[] = Object.freeze(['resolved', 'dismissed'])
 
@@ -99,7 +102,7 @@ export type ReviewErrorCode
 		| 'review.inbox_agent_not_allowed'
 	/** 已經不能修改或撤回（D75）：等待時間已過、正在歸檔，或已經歸檔（歸檔之後只能標記刪除）。 */
 		| 'review.not_editable'
-	/** 只有寫的人能修改、撤回或標記刪除自己的訊息和 Decision（P1-11〔待確認〕）。 */
+	/** 只有寫的人能修改、撤回自己的訊息和 Decision；標記刪除另外開放給管理者（D292）。 */
 		| 'review.not_author'
 	/** 留言串的訊息數到上限（和歸檔的上限相同，D74）；最後一個位置留給定案。 */
 		| 'review.too_many_messages'

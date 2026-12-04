@@ -16,7 +16,7 @@ import { inboxQuerySchema } from '../server/inbox-http'
 import type { ReviewService } from '../server/projects/reviews'
 import { listReviewThreadsSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
-import { changesQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -305,7 +305,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'update_workspace_settings',
 		title: 'Change the Workspace configuration in a change set',
-		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules? }; enable_module / disable_module { module: ui | i18n | api | test }; add_partition { name }; rename_partition { partitionId, name }; remove_partition { partitionId }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write; while the settings are conflicted in the change set it is required and must be that revision of the target version (D230). Like every change, it takes effect only after people approve and merge the change set.',
+		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules?, review? } (review.archive: waitHours 1–168, offPeakHour 0–23 in UTC, maxCommitBytes 262144–8388608); enable_module / disable_module { module: ui | i18n | api | test }; add_partition { name }; rename_partition { partitionId, name }; remove_partition { partitionId }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write; while the settings are conflicted in the change set it is required and must be that revision of the target version (D230). Like every change, it takes effect only after people approve and merge the change set.',
 		module: CORE_MODULE,
 		operation: 'config.write',
 		listing: 'config.write',
@@ -415,13 +415,16 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_semantic_node',
 		title: 'Read one semantic node',
-		description: 'Returns one node by internal ID: a Story, Feature, Contract, Scenario or Lifecycle with its whole content, or a single Rule or Clause. A Lifecycle also carries lifecycle: the model digest and the merifold checks (define() warnings, assertion results, check incomplete), which never block writing (D241). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when a name is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes. When a Rule or Clause statement contains {{ref:<id>}}, statements carries its display text (each reference replaced by the first line of the target statement, marked (deleted) or shown as the ID marked (missing); \\{{ref: shown as literal text) and its references (id, kind, label, deleted, missing); data.statement stays as written, so write that back.',
+		description: 'Returns one node by internal ID: a Story, Feature, Contract, Scenario or Lifecycle with its whole content, or a single Rule or Clause. A Lifecycle also carries lifecycle: the model digest, the merifold checks (define() warnings, assertion results, check incomplete) and the integration checks (missing event titles, initiators or state narratives, a transient step with one outcome, an empty state machine, states a user alone cannot finish from, nondeterminism in the folded view), none of which block writing (D241); each finding has a kind (unfinished, checkIncomplete, knownContradiction, coverageGap or information; 11 §7.4, D265, D276), left out where the RFC has not classified it yet. lifecycleViews [diagrams, folded, enabled] adds lifecycleViews: one state diagram per FSM member, the folded abstract view and the available events table (11 §7.5). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when a name is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes. When a Rule or Clause statement contains {{ref:<id>}}, statements carries its display text (each reference replaced by the first line of the target statement, marked (deleted) or shown as the ID marked (missing); \\{{ref: shown as literal text) and its references (id, kind, label, deleted, missing); data.statement stays as written, so write that back.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
 		input: z.object({ changeSetId, ...nodeQuerySchema.shape }).strict(),
-		run: async (input, context, services) => services.semantic().node(context.projectId, input.changeSetId, input.id, context.actor, input.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...query } = input
+			return services.semantic().node(context.projectId, id, query.id, context.actor, nodeReadOptions(query))
+		},
 	}),
 	tool({
 		name: 'search_semantic_nodes',
@@ -474,6 +477,35 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		run: async (input, context, services) => {
 			const { changeSetId: id, ...options } = input
 			return services.semantic().impact(context.projectId, id, context.actor, options)
+		},
+	}),
+	// 衍生的 Scenario（P1-22；24 §1 第 1 階段補充的工具：依 Lifecycle 和覆蓋方式回傳衍生的 Scenario 和測試路徑；重放一條 eventPath）。
+	tool({
+		name: 'get_derived_scenarios',
+		title: 'Derive Scenarios and test paths from a Lifecycle',
+		description: 'Computes the Scenarios and test paths derived from a Lifecycle model in a change set (11 §7.5); nothing is written or stored. coverage effects (default) gives one shortest case per distinct event effect (merifold generateTestPlan effects coverage); global one per reachable edge; compact drops a case whose path is a strict prefix of another. Each scenario has its stable path id (the event names joined by "."), tags @spec:lifecycle:<id> and @spec:path:<path id>, events, given (state keys reached before the last event) and then (state keys the last event changes; for a self-loop, the receiving members\' states). file is the derived .feature (Given: state narratives, When: the last event\'s title, Then: narratives of the changed states), in language (default en); includeFile: false leaves it out. scenarios is paged: limit (default 100) and cursor (nextCursor of the previous page); cases counts them all. status truncated means the case limit (counted before compaction) or the check budget was reached and only part is listed; unavailable means define() did not finish, so there are no paths. claim says what the paths are: planned from the model, not executed tests. A deleted Lifecycle is still read, with lifecycle.deleted: true.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...derivedScenariosQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().derivedScenarios(context.projectId, id, context.actor, options)
+		},
+	}),
+	tool({
+		name: 'replay_event_path',
+		title: 'Replay events on a Lifecycle model',
+		description: 'Replays public events in order from the initial state of a Lifecycle model in a change set, the same way a Scenario eventPath is replayed (11 §7.5); nothing is written. status walked returns reached (the state keys at the end); blocked returns the step (from 0), the event, the state keys there and the events that could happen; unknown means the check or the replay did not finish within its budget or the model is not valid; unresolved means an event is not a public event of the Lifecycle (findings name each one).',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...replayEventsQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().replayEvents(context.projectId, id, context.actor, options)
 		},
 	}),
 	tool({
@@ -670,7 +702,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		description: [
 			'Opens a review thread with its first message (27 §2, §3). anchor is what it is about: { node } a semantic node (a Rule or Clause by its own ID, not its Feature or Contract, D247), { topicId } a topic (open questions, D65), { changeSetId } a whole open change set, or { resourceId } any other resource such as an example dataset or an Asset.',
 			'at is the version you read: { changeSetId } of the open change set you work in, or { branch } of a long-lived branch; the anchor must exist there (a deleted one counts, D58). Leave at out for a { changeSetId } anchor.',
-			'With an Agent token the thread is never blocking (D126) and blocking: true is refused; with a personal token it blocks by default and blocking: false makes it only a suggestion. People resolve or dismiss threads in the Workbench or over the API; an Agent may only mark them ready (mark_review_thread_ready).',
+			'With an Agent token the thread starts as a suggestion and blocking: true is refused (D126); later only someone who may finalize it can make it blocking (D288). With a personal token it blocks by default and blocking: false makes it only a suggestion. People resolve or dismiss threads in the Workbench or over the API; an Agent may mark them ready (mark_review_thread_ready) and take back a ready that an Agent marked (reopen_review_thread).',
 		].join(' '),
 		module: CORE_MODULE,
 		operation: 'content.comment',
@@ -693,7 +725,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'mark_review_thread_ready',
 		title: 'Mark a review thread ready',
-		description: 'Marks an open review thread ready: you think it is addressed, for example after writing the fix into a change set; say where in body and pass at (the change set you wrote it in). A person accepts it (resolve) or not; a ready blocking thread still keeps its change set from merging until then (27 §3). This is the only state change an Agent may make (27 §2).',
+		description: 'Marks an open review thread ready: you think it is addressed, for example after writing the fix into a change set; say where in body and pass at (the change set you wrote it in). A person accepts it (resolve) or not; a ready blocking thread still keeps its change set from merging until then (27 §3). Besides this, an Agent may only take back a ready that an Agent marked (reopen_review_thread, D288); resolving and dismissing are for people (27 §2).',
 		module: CORE_MODULE,
 		operation: 'content.comment',
 		listing: 'any-permission',
@@ -722,6 +754,17 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		readOnly: true,
 		input: inboxQuerySchema,
 		run: async (input, context, services) => services.inbox().list(context.projectId, context.actor, input),
+	}),
+	tool({
+		name: 'reopen_review_thread',
+		title: 'Take a review thread back from ready to open',
+		description: 'Moves a ready review thread back to open, with a note in body saying why (required): it is not addressed after all. An Agent may only take back a ready that an Agent marked; a ready a person marked stays until a person decides (D288). A blocking thread blocks its change set in both states.',
+		module: CORE_MODULE,
+		operation: 'content.comment',
+		listing: 'any-permission',
+		readOnly: false,
+		input: replyReviewThreadSchema.extend({ threadId }),
+		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
 	}),
 ])
 

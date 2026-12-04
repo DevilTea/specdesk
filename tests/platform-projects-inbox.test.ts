@@ -493,17 +493,21 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		// resolve、過了等待時間之後歸檔：留言串從資料庫刪掉。
 		const resolved = await h.reviews.resolve(h.projectId, threadId, { at: AT, decision: '維持原樣' }, pm)
 		h.clock.offset = Date.parse(resolved.thread.closedAt!) + 25 * 60 * 60 * 1000 - Date.now()
-		// 等待時間過了、還沒歸檔：標記刪除（資料庫裡的刪除標記）。內容和 mention 不顯示，通知留著、指向已刪除的訊息。
-		expect(await h.reviews.removeMessage(h.projectId, threadId, 1, author)).toMatchObject({ removal: 'tombstone', message: { body: '', mentions: [] } })
+		// 等待時間過了、還沒歸檔：標記刪除，內文和 mention 一起清掉（D297）；通知留著、指向已刪除的訊息。
+		expect(await h.reviews.removeMessage(h.projectId, threadId, 1, author)).toMatchObject({ removal: 'tombstone', contentInGitHistory: false, message: { body: '', mentions: [] } })
+		expect(await database.db.selectFrom('review_mentions').select('position').where('thread_id', '=', threadId).where('message_position', '=', 1).execute()).toEqual([])
+		expect(await database.db.selectFrom('inbox_items').select('account_id').where('thread_id', '=', threadId).where('message_position', '=', 1).execute()).toEqual([{ account_id: pm.accountId }])
 		expect((await h.reviews.get(h.projectId, threadId, qa)).messages[1]).toMatchObject({ body: '', mentions: [], deleted: { by: author.accountId } })
 		expect((await h.inbox.list(h.projectId, pm)).items[0]).toMatchObject({ position: 1, content: 'available', thread: { decision: { body: '維持原樣' } }, message: { body: '', mentions: [], deleted: { by: author.accountId } } })
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [threadId] })
 		const rows = async (table: 'review_threads' | 'review_mentions' | 'inbox_items') => (await database.db.selectFrom(table).select('project_id').where('project_id', '=', h.projectId).execute()).length
 		expect([await rows('review_threads'), await rows('review_mentions'), await rows('inbox_items')]).toEqual([0, 0, 3])
-		// 歸檔檔案帶 mention 和送出當時的名稱（標記刪除只是另一個檔案，Git 裡的內容照舊）；撤回的訊息沒有。
+		// 歸檔檔案帶 mention 和送出當時的名稱；撤回的、歸檔前標記刪除的訊息沒有（D297：只留已刪除、誰刪的和時間）。
 		const archived = (position: number) => JSON.parse(git(h.remote.path, 'show', `refs/heads/main:.specdesk/reviews/${threadId}/messages/${position}.json`)) as Record<string, unknown>
 		expect(archived(0).mentions).toEqual([{ accountId: pm.accountId, name: expect.stringMatching(/^Person /u) }, { name: 'QA', roleId: qaRole }])
-		expect(archived(1).mentions).toEqual([{ accountId: pm.accountId, name: expect.any(String) }])
+		expect(archived(1)).toMatchObject({ redacted: true })
+		expect(archived(1)).not.toHaveProperty('mentions')
+		expect(archived(1)).not.toHaveProperty('body')
 		expect(archived(2)).not.toHaveProperty('mentions')
 		// 讀已經歸檔的留言串和收件匣：訊息從歸檔分支讀，mention 照樣在。
 		expect((await h.reviews.get(h.projectId, threadId, qa)).messages.map(message => message.mentions)).toEqual([opened.message.mentions, [], [], []])
@@ -562,6 +566,22 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		expect(await refusal(h.reviewStore.append(h.projectId, opened.thread.id, { kind: 'comment', body: 'x', author: by, seen: null, mentions: tooMany }))).toMatchObject({ code: 'review.invalid_input' })
 		expect(await refusal(h.reviewStore.open({ projectId: h.projectId, anchorKind: 'topic', anchorId: TOPIC, anchorNodeKind: 'topic', blocking: false, changeSetId: null, openedBranch: 'main', opener: by, body: 'x', seen: opened.message.seen!, mentions: tooMany }))).toMatchObject({ code: 'review.invalid_input' })
 		expect((await h.reviews.get(h.projectId, opened.thread.id, author)).thread.messageCount).toBe(2)
+	})
+
+	// D297、D292：mention 是訊息內容。歸檔前標記刪除時和內文一起清掉、不寫進 Git；內容已經在 Git 歷史裡（落地）時只在讀取時不顯示，資料庫
+	// 和 Git 歷史裡的 mention 照舊。兩種情況收件匣的通知都留著，指向已刪除的訊息。
+	it('only hides the mentions of a message whose content is already in the Git history (D292), and clears them otherwise (D297)', async () => {
+		const h = await harness()
+		const author = await h.member('ux')
+		const pm = await h.member('pm')
+		const opened = await h.thread(author, [{ accountId: pm.accountId }], 'IN-HISTORY')
+		await h.reviews.resolve(h.projectId, opened.thread.id, {}, pm)
+		// 例如封存專案時立刻歸檔：等待時間還沒過，內容已經在歷史裡。
+		await database.db.updateTable('review_threads').set({ archive_landed: Date.now() }).where('id', '=', opened.thread.id).execute()
+		expect(await h.reviews.removeMessage(h.projectId, opened.thread.id, 0, author)).toMatchObject({ removal: 'tombstone', contentInGitHistory: true, message: { body: '', mentions: [] } })
+		expect(await database.db.selectFrom('review_mentions').select('target_id').where('thread_id', '=', opened.thread.id).execute()).toEqual([{ target_id: pm.accountId }])
+		expect((await h.reviews.get(h.projectId, opened.thread.id, author)).messages[0]).toMatchObject({ body: '', mentions: [], deleted: { by: author.accountId } })
+		expect((await h.inbox.list(h.projectId, pm)).items).toMatchObject([{ position: 0, content: 'available', read: false, message: { body: '', mentions: [], deleted: { by: author.accountId } } }])
 	})
 
 	it('deletes mentions and inbox items with the project before the threads they point at (29 §7)', async () => {

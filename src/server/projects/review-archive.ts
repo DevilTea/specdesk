@@ -12,12 +12,13 @@ import type { ProjectService } from '../../platform/projects/service'
 import { projectRefusal } from '../../platform/projects/state'
 import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import { ARCHIVE_DIRECTORY, messageFile, threadFile, threadFilePath, tombstoneFile, validateArchiveFile, type ArchivedAuthor, type ArchivedSeen, type ArchiveFile } from '../../platform/reviews/archive-format'
-import { archiveCommitViolations, createArchiveCommit, listTreeEntries, writeArchiveBlobs } from '../../platform/reviews/archive-git'
+import { archiveCommitViolations, createArchiveCommit, listTreeEntries, remoteHistoryBlobs, removeLooseObjects, writeArchiveBlobs } from '../../platform/reviews/archive-git'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
 import type { MentionRecord } from '../../platform/reviews/mentions'
-import { DEFAULT_REVIEW_ARCHIVE_WAIT_MS, REVIEW_ARCHIVE_COMMIT_MAX_BYTES } from '../../platform/reviews/threads'
+import { DEFAULT_REVIEW_ARCHIVE_HOUR } from '../../platform/reviews/threads'
 import type { BackupSigner } from '../../platform/secret-key'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import { REVIEW_ARCHIVE_SETTING_LIMITS, reviewArchiveSettingsOf } from '../../platform/workspace/settings'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
@@ -30,10 +31,11 @@ import type { ProjectWriteGate } from './write-gate'
  * Review 的定期自動歸檔（P1-11；27 §4 第 3、5、6、9 點，22 §3「系統歸檔」那一欄、§4.1，23 §5 第 6 點，29 §7；D73–D75、D83、D99、D128、
  * D136、D166、D185、D216、D224）。這是 D22「merge 需要人核准」唯一的例外（D74）。
  *
- * **什麼時候**（D99）：每天一次，在離峰時段（UTC 凌晨 3 點，{@link DEFAULT_ARCHIVE_HOUR}）；沒有東西要歸檔時跳過，不產生
- * commit。定案（resolve、dismiss）之後要等 24 小時（等待時間，D75）：例如週一 10:00 resolve 的留言串，週二凌晨還不滿 24 小時，週三凌晨
- * 才歸檔。封存專案時立刻歸檔已經定案的留言串，不等 24 小時（29 §7、D136、D185，{@link ReviewArchiver.archiveFinalizedThreads}）。
- * 〔待確認〕：三個值都應該能在 Workspace 設定調整（D99），Workspace 設定的欄位還沒有（`settings.ts`），目前是服務的選項。
+ * **什麼時候**（D99、D291）：每天一次，在專案的離峰時段（Workspace 設定 `review.archive.offPeakHour`，UTC 的整點，預設 3 點，
+ * {@link DEFAULT_ARCHIVE_HOUR}）；排程每個 UTC 整點看一次，只跑離峰時段是這個整點的專案。沒有東西要歸檔時跳過，不產生 commit。定案
+ * （resolve、dismiss）之後要等 `review.archive.waitHours`（預設 24 小時，D75）：例如週一 10:00 resolve 的留言串，週二凌晨還不滿
+ * 24 小時，週三凌晨才歸檔。每個 commit 的上限是 `review.archive.maxCommitBytes`（預設 1 MiB）。三個值都照專案預設分支上的設定（D166），
+ * 每次歸檔重新讀。封存專案時立刻歸檔已經定案的留言串，不等等待時間（29 §7、D136、D185，{@link ReviewArchiver.archiveFinalizedThreads}）。
  *
  * **歸檔到哪裡**：Workspace 設定的歸檔分支（`branches.archive`，以專案預設分支上的版本為準，D83、D166）。設定讀不到或不合法時不歸檔
  * （不猜分支）；歸檔分支不是長期分支時也不歸檔（22 §3：merge 的方向只能是歸檔分支，長期分支的內容都經過人核准，D83）。
@@ -67,13 +69,13 @@ import type { ProjectWriteGate } from './write-gate'
  * **「只限服務自己產生的歸檔變更集」**（27 §4 第 5 點）：這個流程只 push 它自己剛產生的那一串，沒有任何介面讓 Agent 或人交給它別的
  * commit；Agent 和人寫的內容一律走變更集。
  *
- * **〔待確認〕退回一般流程**：RFC 寫「需要人核准」，但 `reviews/` 底下的檔案對不到任何內容分類（22 §2.1：對不到分類的檔案沒有人能
- * 核准），開成變更集也 merge 不了。目前的做法是不 merge、留在資料庫、在留言串上標出原因（`archive.held`）並記進操作紀錄，每一次歸檔
- * 都重新判斷（原因消失後自動歸檔）；人核准的流程要等 RFC 決定。
+ * **退回一般流程**（D290，修改 D99 的寫法）：不 merge、留在資料庫、在留言串和刪除標記上標出原因（`archive.held`，列表可以用
+ * `archiveHeld` 篩出來）並記進操作紀錄，每一次歸檔都重新判斷，原因排除後自動歸檔。不開成變更集：`reviews/` 不屬於任何內容分類，違反
+ * 條件通常代表有人手動動過歸檔分支，由人查明。
  */
 
-/** 離峰時段：UTC 凌晨 3 點（D99「每天一次，在離峰時段執行」〔待確認：哪一個鐘點、要不要照團隊的時區〕）。不看伺服器的時區（容器裡通常是 UTC）。 */
-export const DEFAULT_ARCHIVE_HOUR = 3
+/** 離峰時段的預設：UTC 凌晨 3 點（D99、D291）。不看伺服器的時區。 */
+export const DEFAULT_ARCHIVE_HOUR = DEFAULT_REVIEW_ARCHIVE_HOUR
 
 export type ArchiveRunResult = Readonly<{
 	/**
@@ -95,8 +97,15 @@ export type ReviewArchiver = Readonly<{
 	runProject(projectId: string, options?: Readonly<{ immediate?: boolean }>): Promise<ArchiveRunResult>
 	/** 封存專案的第 3 步（D185）：立刻歸檔已經定案的留言串，回傳還沒歸檔的。歸檔沒有成功時丟出錯誤（封存照常完成）。 */
 	archiveFinalizedThreads(projectId: string): Promise<Readonly<{ unarchived: readonly string[] }>>
-	/** 排程到了：每個有東西要歸檔的專案各歸檔一次。 */
+	/** 排程到了：離峰時段剛過、還沒處理過的專案各處理一次（D291）。 */
 	runDue(): Promise<void>
+	/** 這個標記是不是一次正在進行的歸檔（D297：只有正在進行時才拒絕新增刪除標記，結果不明留下的標記不算）。 */
+	isActiveClaim(claim: string): boolean
+	/**
+	 * 從這個專案的 clone 刪掉內容被清掉、修改或撤回的檔案寫進去過的 blob（D297，只刪那些 loose 物件）；刪不掉的之後再試。這個專案的歸檔正在
+	 * 進行時跳過（`busy`），那一次歸檔結束時會刪。
+	 */
+	cleanupObjects(projectId: string): Promise<'done' | 'busy'>
 	/** 實例守衛完成後開始排程。 */
 	start(ready?: Promise<void>): void
 	close(): Promise<void>
@@ -117,13 +126,15 @@ export type ReviewArchiverOptions = Readonly<{
 	fetchNow: (projectId: string) => Promise<FetchOutcome>
 	/** 簽歸檔 commit 的金鑰（和 merge 同一把子金鑰，D216）。 */
 	mergeSigner: () => BackupSigner
-	/** 定案之後到歸檔前的等待時間（D99）；預設 24 小時。和留言串服務用同一個值。 */
+	/** 測試用：蓋過 Workspace 設定的等待時間（`review.archive.waitHours`，D99、D291）。 */
 	waitMs?: number
-	/** 每個歸檔 commit 新增的檔案最多幾個位元組（D74）；預設 {@link REVIEW_ARCHIVE_COMMIT_MAX_BYTES}。 */
+	/** 測試用：蓋過 Workspace 設定的每個 commit 上限（`review.archive.maxCommitBytes`，D74）。 */
 	commitMaxBytes?: number
-	/** 排程的鐘點（UTC，0–23）；預設 {@link DEFAULT_ARCHIVE_HOUR}。 */
+	/** 測試用：蓋過 Workspace 設定的離峰 UTC 整點（`review.archive.offPeakHour`）。 */
 	hour?: number
 	now?: () => number
+	/** 測試用：排程看的專案（預設是所有還在的專案；共用資料庫的測試只看自己的專案）。 */
+	listProjects?: () => Promise<readonly string[]>
 	/** 測試用：每一次 push 之前（例如讓遠端在這時候前進）。 */
 	beforePush?: (projectId: string, attempt: number) => Promise<void>
 	/** 測試用：push 成功之後、刪資料庫之前（丟出錯誤模擬崩潰）。 */
@@ -172,7 +183,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		position: message.position,
 		id: message.id,
 		kind: message.kind,
-		body: message.withdrawnAt !== null ? null : message.body,
+		body: message.withdrawnAt !== null || message.redactedAt !== null ? null : message.body,
 		state: message.state,
 		blocking: message.blocking,
 		author: authorOf(message.author),
@@ -180,6 +191,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		createdAt: iso(message.createdAt),
 		editedAt: message.editedAt === null ? null : iso(message.editedAt),
 		withdrawnAt: message.withdrawnAt === null ? null : iso(message.withdrawnAt),
+		redactedAt: message.redactedAt === null ? null : iso(message.redactedAt),
 		mentions: mentions.get(message.position) ?? [],
 	}))
 	files.push(threadFile({
@@ -201,7 +213,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		closedBy: thread.closedBy ?? '',
 		decision: decision === null
 			? null
-			: { body: decision.body, author: authorOf(decision.author), seen: seenOf(decision.seen), recordedAt: iso(decision.createdAt), editedAt: decision.editedAt === null ? null : iso(decision.editedAt) },
+			: { body: decision.body, author: authorOf(decision.author), seen: seenOf(decision.seen), recordedAt: iso(decision.createdAt), editedAt: decision.editedAt === null ? null : iso(decision.editedAt), redactedAt: decision.redactedAt === null ? null : iso(decision.redactedAt) },
 	}))
 	return files
 }
@@ -217,12 +229,21 @@ export function tombstoneArchiveFile(tombstone: ReviewTombstoneRecord): ArchiveF
 	})
 }
 
-/** `now` 之後下一個 UTC `hour` 點整（不看伺服器的時區）。 */
-export function nextArchiveRun(now: number, hour: number): number {
-	const next = new Date(now)
-	next.setUTCHours(hour, 0, 0, 0)
-	if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1)
-	return next.getTime()
+const DAY_MS = 24 * 3_600_000
+
+/** `at` 當下或之前最近的一個 UTC `hour` 點整（不看伺服器的時區）：這個專案最近一次該歸檔的時間。 */
+export function latestArchiveSlot(at: number, hour: number): number {
+	const slot = Math.floor(at / DAY_MS) * DAY_MS + hour * 3_600_000
+	return slot <= at ? slot : slot - DAY_MS
+}
+
+/**
+ * 該不該歸檔（D99、D291〔推得：第一版每天在離峰時段跑一次〕）：最近一次離峰時段落在（上一次處理過的時段, 現在］裡。離峰時段過了就算用掉，
+ * 不論當時有沒有東西要歸檔；前一批跑太久、程序暫停或重新啟動而錯過的時段在下一次排程補跑，但不會補一個已經處理過的時段。沒有紀錄時
+ * （第一次看到這個專案）只算最近一小時內的時段。
+ */
+export function archiveDue(now: number, hour: number, lastSlot: number | undefined): boolean {
+	return latestArchiveSlot(now, hour) > (lastSlot ?? now - 3_600_000)
 }
 
 /** 依大小上限把檔案分成好幾個 commit（D74、D99）：照順序裝，裝不下就開新的一個；一個檔案永遠自己放得下（呼叫端先確認）。 */
@@ -245,14 +266,23 @@ export function packArchiveCommits(units: readonly Unit[], maxBytes: number): re
 	return groups
 }
 
+/** push 的結果不確定（可能已經落地）：這時候不刪 clone 裡的 blob，等下一次 fetch 之後再判斷。 */
+const UNCERTAIN_PUSH = new Set(['result_unknown', 'target_moving'])
+
 export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArchiver {
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
-	const waitMs = options.waitMs ?? DEFAULT_REVIEW_ARCHIVE_WAIT_MS
-	const maxBytes = options.commitMaxBytes ?? REVIEW_ARCHIVE_COMMIT_MAX_BYTES
-	const hour = options.hour ?? DEFAULT_ARCHIVE_HOUR
+	const HOUR_MS = 3_600_000
 	const now = options.now ?? Date.now
 	const layoutOf = (projectId: string) => projectDataLayout(options.dataDirectory, projectId)
 	let timer: ReturnType<typeof setTimeout> | undefined
+	/** 正在進行的歸檔的標記（D297）。 */
+	const activeClaims = new Set<string>()
+	/** 每個專案的歸檔和刪 blob 的鎖（D297）。 */
+	const objectLocks = new Map<string, Promise<unknown>>()
+	/** 正在歸檔（含排隊等鎖）的專案：這時候請求的路徑不等鎖，由歸檔自己刪。 */
+	const archiving = new Map<string, number>()
+	/** 設定讀不到而跳過、已經記過 log 的那一天（UTC 的日序）。 */
+	const skipLogged = new Map<string, number>()
 	let closed = false
 	let running: Promise<void> | undefined
 
@@ -278,14 +308,23 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		return refusal ? refusal.code : undefined
 	}
 
-	/** 歸檔分支（D83、D166）：專案預設分支上有效的設定裡的 `branches.archive`，而且是長期分支。 */
-	async function archiveBranch(projectId: string): Promise<Readonly<{ branch: string }> | Readonly<{ reason: string }>> {
+	/**
+	 * 這個專案的歸檔設定（D83、D99、D166、D291）：專案預設分支上有效的設定裡的歸檔分支（要是長期分支）、等待時間、離峰的 UTC
+	 * 整點和每個 commit 的上限（`review.archive`，省略的用預設）。服務的選項（測試用）蓋過設定。設定讀不到或不合法時不歸檔。
+	 */
+	async function archiveSettings(projectId: string): Promise<Readonly<{ branch: string; waitMs: number; hour: number; maxBytes: number }> | Readonly<{ reason: string }>> {
 		const settings = options.workspaceSettings()
 		const read = await settings.projectSettings(projectId)
 		if (read.state !== 'valid') return { reason: 'settings_unreadable' }
 		const branch = read.settings.branches.archive
 		if (!matchesAnyBranchPattern(await settings.longLivedBranches(projectId), branch)) return { reason: 'archive_not_long_lived' }
-		return { branch }
+		const configured = reviewArchiveSettingsOf(read.settings)
+		return {
+			branch,
+			waitMs: options.waitMs ?? configured.waitHours * HOUR_MS,
+			hour: options.hour ?? configured.offPeakHour,
+			maxBytes: options.commitMaxBytes ?? configured.maxCommitBytes,
+		}
 	}
 
 	async function remoteOf(projectId: string, repository: RepositoryRecord) {
@@ -330,7 +369,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		}
 	}
 
-	async function attemptOnce(projectId: string, branch: string, immediate: boolean, attempt: number): Promise<Attempt> {
+	async function attemptOnce(projectId: string, branch: string, immediate: boolean, attempt: number, limits: Readonly<{ waitMs: number; maxBytes: number }>): Promise<Attempt> {
+		const { waitMs, maxBytes } = limits
 		const refused = await stateRefusal(projectId)
 		if (refused) return { kind: 'done', result: result('skipped', branch, { reason: refused }) }
 		const repository = await (await options.repositories()).repository(projectId)
@@ -345,6 +385,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 
 		const store = await options.reviews()
 		const claim = generateUuidV7()
+		// 標上之前先登記：新增刪除標記時看到這個標記就知道歸檔正在進行（D297）。
+		activeClaims.add(claim)
 		const claimed = await store.claimArchive(projectId, { claim, closedBefore: immediate ? null : now() - waitMs })
 		const held = new Map<string, readonly string[]>()
 		const heldTombstones = new Map<string, readonly string[]>()
@@ -357,8 +399,10 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		/** 結束這一次：`keepClaims` 時（push 的結果不明）標記留著，下一次一定重新歸檔這些留言串、照遠端確定，期間不能修改。 */
 		const finish = async (archived: readonly string[], archivedTombstones: readonly string[], evaluated: boolean, keepClaims = false) => {
 			finished = true
-			await store.finishArchive(projectId, { claim, archived, archivedTombstones, held, heldTombstones, evaluated, keepClaims })
+			await store.finishArchive(projectId, { claim, archived, archivedTombstones, held, heldTombstones, evaluated, keepClaims, landed: [...landedInHistory] })
 		}
+		/** 內容已經在遠端的 Git 歷史裡、但這一次沒有歸檔的留言串（D292、D297）：結束時記下來。 */
+		const landedInHistory = new Set<string>()
 		/** 退回的留言串或刪除標記的原因和上一次不同時才記操作紀錄（不是每次重試、每天都記）。 */
 		const auditHeld = async (reason: string) => {
 			const same = (a: readonly string[] | null | undefined, b: readonly string[]) => a !== null && a !== undefined && a.length === b.length && [...a].sort().join() === [...b].sort().join()
@@ -389,13 +433,26 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				threadFiles.set(threadId, files)
 			}
 			const tombstoneFiles = new Map(claimed.tombstones.map(tombstone => [tombstone.id, { tombstone, file: tombstoneArchiveFile(tombstone) }]))
-			const ordered = [...threadFiles.values()].flat().concat([...tombstoneFiles.values()].map(item => item.file))
+			// 前一次結果不明之後新增、還沒清掉內容的刪除標記（D297）：那些留言串的內容先只算 ID，不寫進 clone，照遠端確定之後再決定。
+			const pendingThreads = new Set<string>()
+			for (const threadId of threadFiles.keys()) if (await store.pendingRedactions(projectId, threadId) > 0) pendingThreads.add(threadId)
+			const ordered = [...threadFiles].filter(([id]) => !pendingThreads.has(id)).flatMap(([, files]) => files).concat([...tombstoneFiles.values()].map(item => item.file))
+			const pendingFiles = [...threadFiles].filter(([id]) => pendingThreads.has(id)).flatMap(([, files]) => files)
 			const repoPath = (file: ArchiveFile) => `${workspacePath}/${file.path}`
-			const { oids, existing } = await local(projectId, async s => ({
+			// 帶留言內容的 blob：先算 ID、記進資料庫，再寫進 clone（D297：崩潰也不會留下沒有紀錄的內容）。
+			const contentOf = (ids: Iterable<string>) => [...ids].flatMap(id => (threadFiles.get(id) ?? []).map(file => ({ threadId: id, file })))
+			const recordThenWrite = async (entries: readonly Readonly<{ threadId: string; file: ArchiveFile }>[]): Promise<readonly string[]> => {
+				const hashed = await local(projectId, s => writeArchiveBlobs(s, clone, entries.map(entry => entry.file), { write: false }))
+				await store.recordArchiveObjects(projectId, entries.map((entry, index) => ({ threadId: entry.threadId, path: entry.file.path, oid: hashed[index]! })))
+				return local(projectId, s => writeArchiveBlobs(s, clone, entries.map(entry => entry.file)))
+			}
+			await recordThenWrite(contentOf([...threadFiles.keys()].filter(id => !pendingThreads.has(id))))
+			const { oids, pendingOids, existing } = await local(projectId, async s => ({
 				oids: await writeArchiveBlobs(s, clone, ordered),
+				pendingOids: await writeArchiveBlobs(s, clone, pendingFiles, { write: false }),
 				existing: await listTreeEntries(s, clone, tip, [...new Set([...threadFiles.keys(), ...claimed.tombstones.map(item => item.threadId)])].map(id => `${workspacePath}/${ARCHIVE_DIRECTORY}/${id}`)),
 			}))
-			const oidOf = new Map(ordered.map((file, index) => [repoPath(file), oids[index]!]))
+			const oidOf = new Map([...ordered.map((file, index) => [repoPath(file), oids[index]!] as const), ...pendingFiles.map((file, index) => [repoPath(file), pendingOids[index]!] as const)])
 			/** 和歸檔分支上已經有的比：`landed` 全部已經在；`differs` 有內容不同的；其他回傳要新增的。 */
 			const compare = (files: readonly ArchiveFile[]): Readonly<{ kind: 'landed' }> | Readonly<{ kind: 'differs' }> | Readonly<{ kind: 'add'; entries: readonly Entry[] }> => {
 				const entries: Entry[] = []
@@ -407,6 +464,33 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				}
 				return entries.length === 0 ? { kind: 'landed' } : { kind: 'add', entries }
 			}
+			// 等著清掉內容的留言串：前一次已經落地就是歸檔後的刪除（D292，只是不顯示）；沒有落地時先清掉內容，照清掉之後的狀態重新產生（D297）。
+			// 落地與否看遠端歷史：清掉之前的每個檔案都在歷史裡出現過就是落地了（落地之後檔案可能又被別人改掉，這時候分支上的檔案不同，但內容
+			// 已經在 Git 裡，不清、也不刪 clone 裡的 blob）。
+			const history = pendingFiles.length === 0 ? new Map<string, ReadonlySet<string>>() : await local(projectId, s => remoteHistoryBlobs(s, clone, pendingFiles.map(repoPath)))
+			const landedBefore = (files: readonly ArchiveFile[]) => compare(files).kind === 'landed' || files.every(file => history.get(repoPath(file))?.has(oidOf.get(repoPath(file))!) === true)
+			for (const threadId of pendingThreads) {
+				if (compare(threadFiles.get(threadId)!).kind === 'landed') continue
+				if (landedBefore(threadFiles.get(threadId)!)) {
+					landedInHistory.add(threadId)
+					continue
+				}
+				await store.applyRedactions(projectId, threadId)
+				const content = await store.archiveContent(projectId, threadId)
+				if (!content) {
+					threadFiles.delete(threadId)
+					continue
+				}
+				const files = threadArchiveFiles(content.thread, content.messages, content.decision)
+				if (files.some(file => !validateArchiveFile(file.path, file.bytes).ok)) {
+					threadFiles.delete(threadId)
+					held.set(threadId, ['review_archive.invalid_schema'])
+					continue
+				}
+				threadFiles.set(threadId, files)
+				const written = await recordThenWrite(files.map(file => ({ threadId, file })))
+				files.forEach((file, index) => oidOf.set(repoPath(file), written[index]!))
+			}
 			const landedThreads: string[] = []
 			const units: Unit[] = []
 			for (const [threadId, files] of threadFiles) {
@@ -414,6 +498,13 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				if (compared.kind === 'landed') landedThreads.push(threadId)
 				else if (compared.kind === 'differs') held.set(threadId, ['review_archive.existing_differs'])
 				else units.push({ owner: { kind: 'thread', id: threadId }, entries: compared.entries })
+			}
+			// 照分支上的檔案不同而退回的：內容可能已經在歷史裡（結果不明的歸檔其實落地了，之後檔案又被改掉）。是的話記下來（D292、D297）。
+			const differing = [...held].filter(([, codes]) => codes.includes('review_archive.existing_differs')).map(([threadId]) => threadId).filter(threadId => threadFiles.has(threadId) && !landedInHistory.has(threadId))
+			if (differing.length > 0) {
+				const files = differing.flatMap(threadId => threadFiles.get(threadId)!)
+				const seen = await local(projectId, s => remoteHistoryBlobs(s, clone, files.map(repoPath)))
+				for (const threadId of differing) if (threadFiles.get(threadId)!.every(file => seen.get(repoPath(file))?.has(oidOf.get(repoPath(file))!) === true)) landedInHistory.add(threadId)
 			}
 			const archivedThreadIds = new Set([...landedThreads, ...units.map(unit => unit.owner.id)])
 			const landedTombstones: string[] = []
@@ -423,10 +514,13 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 					heldTombstones.set(tombstone.id, ['review_archive.invalid_schema'])
 					continue
 				}
+				// 留言串這一次被退回（還在資料庫）：標記留在資料庫等它一起處理，資料庫裡的內容才照舊隱藏（D292）。
+				if (held.has(tombstone.threadId)) continue
 				// 刪除標記的留言串要已經在歸檔分支上，或這一次一起歸檔。
 				const threadOnBranch = existing.has(`${workspacePath}/${threadFilePath(tombstone.threadId)}`)
 				if (!threadOnBranch && !archivedThreadIds.has(tombstone.threadId)) {
-					heldTombstones.set(tombstone.id, ['review_archive.thread_not_archived'])
+					// 留言串還在資料庫（還開著、還在等待時間內，或自己被退回）：標記等它一起歸檔，不算退回（D292：管理者可以刪還沒歸檔的訊息）。
+					if (!await store.get(projectId, tombstone.threadId)) heldTombstones.set(tombstone.id, ['review_archive.thread_not_archived'])
 					continue
 				}
 				const compared = compare([file])
@@ -529,10 +623,45 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		finally {
 			// 丟出錯誤：push 還沒開始時標記放開，下一次再歸檔；push 已經開始時可能已經落地，標記留著，下一次照遠端確定。
 			if (!finished) await store.finishArchive(projectId, { claim, archived: [], archivedTombstones: [], held: new Map(), heldTombstones: new Map(), evaluated: false, keepClaims: pushInFlight }).catch((error: unknown) => log.warn(`specdesk: releasing the review archive claim of project ${projectId} failed: ${error instanceof Error ? error.message : String(error)}`))
+			activeClaims.delete(claim)
 		}
 	}
 
 	async function runQueued(projectId: string, branch: string, immediate: boolean): Promise<ArchiveRunResult> {
+		// 歸檔和刪 blob 依序執行（同一個專案）：歸檔要用到的 blob 不會在中途被刪（D297）。
+		archiving.set(projectId, (archiving.get(projectId) ?? 0) + 1)
+		let settled = false
+		try {
+			const outcome = await exclusiveObjects(projectId, () => runQueuedLocked(projectId, branch, immediate))
+			settled = !(outcome.kind === 'failed' && (outcome.reason === 'fetch_failed' || UNCERTAIN_PUSH.has(outcome.reason ?? '')))
+			return outcome
+		}
+		finally {
+			const left = (archiving.get(projectId) ?? 1) - 1
+			if (left > 0) archiving.set(projectId, left)
+			else archiving.delete(projectId)
+			// 歸檔期間跳過（busy）的刪除：放開之後再刪，直到沒有能處理的紀錄。fetch 失敗、push 結果不明或中途丟出錯誤時不刪（遠端的狀態
+			// 不確定），留給之後的歸檔（有要刪的紀錄就算有工作，`projectsWithArchiveWork`）。
+			if (settled && left <= 0) await drainCleanup(projectId)
+		}
+	}
+
+	/** 反覆刪到沒有能處理的紀錄（剩下的是被打包的，或又開始歸檔了）。 */
+	async function drainCleanup(projectId: string): Promise<void> {
+		try {
+			const store = await options.reviews()
+			for (let pass = 0; pass < 5; pass++) {
+				const before = (await store.doomedArchiveObjects(projectId)).length
+				if (before === 0 || await cleanupObjects(projectId) === 'busy') return
+				if ((await store.doomedArchiveObjects(projectId)).length >= before) return
+			}
+		}
+		catch (error) {
+			log.warn(`specdesk: removing review archive objects from the clone of project ${projectId} failed; it is retried at the next archive run: ${error instanceof Error ? error.message : String(error)}`)
+		}
+	}
+
+	async function runQueuedLocked(projectId: string, branch: string, immediate: boolean): Promise<ArchiveRunResult> {
 		for (let attempt = 1; ; attempt++) {
 			const fetched = await options.fetchNow(projectId)
 			if (!fetched.fetched) {
@@ -540,17 +669,85 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				await audit(projectId, 'review.archive_failed', branch, { reason: 'fetch_failed', failure })
 				return result('failed', branch, { reason: 'fetch_failed', failure })
 			}
-			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt))
-			if (outcome.kind === 'done') return outcome.result
+			// 之前刪不掉的（例如中途失敗、結果不明）先再試一次：fetch 之後，遠端的狀態（落地的不刪）是最新的。
+			await cleanupQuietly(projectId, true)
+			// fetch 之後重新讀設定（D291）：等待時間和 commit 上限照剛 fetch 的專案預設分支；讀不到、或歸檔分支換了時這一次不歸檔。
+			const limits = await archiveSettings(projectId)
+			if ('reason' in limits) return result('skipped', branch, { reason: limits.reason })
+			if (limits.branch !== branch) return result('skipped', branch, { reason: 'archive_branch_changed' })
+			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt, limits))
+			// 這一次清掉了內容（結果不明之後新增的刪除標記）：刪掉之前寫進 clone 的那些 blob（D297）。push 的結果不明時先不刪：遠端追蹤分支
+			// 還沒反映可能已經落地的 commit，留到下一次歸檔 fetch 之後再判斷。
+			// 歸檔分支在 push 時換了 commit（重試，或重試到最後放棄的 `target_moving`）也一樣：可能已經落地又被別人接上，fetch 之後再刪。
+			if (outcome.kind !== 'done') continue
+			if (!(outcome.result.kind === 'failed' && UNCERTAIN_PUSH.has(outcome.result.reason ?? ''))) await cleanupQuietly(projectId, true)
+			return outcome.result
 		}
+	}
+
+	/**
+	 * 刪 blob 的對外入口（請求的路徑、啟動時）：這個專案正在歸檔時不等鎖、跳過（回傳 `busy`），那一次歸檔放開之後會再刪（fetch 失敗、push
+	 * 結果不明或丟出錯誤時留到下一次歸檔）；只有別的刪除在跑時排在後面。
+	 */
+	async function cleanupObjects(projectId: string): Promise<'done' | 'busy'> {
+		if (archiving.has(projectId)) return 'busy'
+		await exclusiveObjects(projectId, () => cleanupLocked(projectId))
+		return 'done'
+	}
+
+	/** 同一個專案的歸檔和刪 blob 依序執行（程序內的鎖）。 */
+	async function exclusiveObjects<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+		const previous = objectLocks.get(projectId) ?? Promise.resolve()
+		const current = previous.catch(() => undefined).then(work)
+		objectLocks.set(projectId, current)
+		try {
+			return await current
+		}
+		finally {
+			if (objectLocks.get(projectId) === current) objectLocks.delete(projectId)
+		}
+	}
+
+	/**
+	 * 刪掉標成要刪的 blob（D297）：只刪 loose 物件、只在 git 鎖的共用區段，不做整個 clone 的 prune。在遠端追蹤分支的歷史裡出現過的（已經
+	 * 落地，D292 只是不顯示）不刪。被打包的刪不掉：記 log、留著紀錄，之後的歸檔和啟動時再試。呼叫端要拿著這個專案的鎖。
+	 */
+	async function cleanupLocked(projectId: string): Promise<void> {
+		const store = await options.reviews()
+		const doomed = await store.doomedArchiveObjects(projectId)
+		if (doomed.length === 0) return
+		const repository = await (await options.repositories()).repository(projectId)
+		if (!repository) return
+		const clone = layoutOf(projectId).clone
+		const { onBranch, outcome } = await local(projectId, async (s) => {
+			// 落地的不刪：看所有遠端追蹤分支的歷史（專案用過的歸檔分支都在裡面；落地之後又被改掉的檔案，舊的 blob 仍然被歷史引用）。
+			const pathOf = (item: (typeof doomed)[number]) => `${repository.workspacePath}/${item.path}`
+			const history = await remoteHistoryBlobs(s, clone, [...new Set(doomed.map(pathOf))])
+			const onBranch = new Set(doomed.filter(item => history.get(pathOf(item))?.has(item.oid) === true).map(item => item.oid))
+			return { onBranch, outcome: await removeLooseObjects(s, clone, doomed.map(item => item.oid).filter(oid => !onBranch.has(oid))) }
+		})
+		const packed = [...outcome].filter(([, state]) => state === 'packed').map(([oid]) => oid)
+		// 被打包的：標成終止狀態（不再每次編輯都走一遍歷史，也不算歸檔的工作）；要清掉只能在 clone 裡手動 gc。
+		if (packed.length > 0) await store.markPackedArchiveObjects(projectId, packed)
+		if (packed.length > 0) log.warn(`specdesk: ${packed.length} review archive object(s) of project ${projectId} whose content was removed are packed in the clone and cannot be deleted one by one (D297); they are no longer retried, and only a manual git gc in the clone removes them: ${packed.slice(0, 5).join(', ')}`)
+		await store.forgetArchiveObjects(projectId, doomed.map(item => item.oid).filter(oid => onBranch.has(oid) || (outcome.get(oid) !== undefined && outcome.get(oid) !== 'packed')))
+	}
+
+	/** `locked`：呼叫端已經在這個專案的鎖裡（歸檔進行中）。 */
+	async function cleanupQuietly(projectId: string, locked = false): Promise<void> {
+		await (locked ? cleanupLocked(projectId) : cleanupObjects(projectId)).catch((error: unknown) => log.warn(`specdesk: removing review archive objects from the clone of project ${projectId} failed; it is retried at the next archive run: ${error instanceof Error ? error.message : String(error)}`))
 	}
 
 	async function runProject(projectId: string, runOptions: Readonly<{ immediate?: boolean }> = {}): Promise<ArchiveRunResult> {
 		const refused = await stateRefusal(projectId)
 		if (refused) return result('skipped', null, { reason: refused })
-		const located = await archiveBranch(projectId)
+		const located = await archiveSettings(projectId)
 		if ('reason' in located) return result('skipped', null, { reason: located.reason })
-		const { branch } = located
+		return runLocated(projectId, located.branch, runOptions)
+	}
+
+	/** 排進歸檔分支的佇列（設定已經讀過，決定了分支）。 */
+	async function runLocated(projectId: string, branch: string, runOptions: Readonly<{ immediate?: boolean }>): Promise<ArchiveRunResult> {
 		const merges = options.merges()
 		const run = () => runQueued(projectId, branch, runOptions.immediate === true)
 		// 封存流程（D185）已經停止 merge、等佇列清空，所以直接排進佇列（不檢查停止）；定期歸檔照 merge 的規則（封存中、關閉中不接受）。
@@ -566,9 +763,19 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		return { unarchived }
 	}
 
+	/**
+	 * 排程到了：每個專案的離峰時段（`review.archive.offPeakHour`）落在（上一次處理過的時段, 現在］裡時，記下這個時段（用掉了），有東西要
+	 * 歸檔就歸檔一次（{@link archiveDue}）。處理過的時段記在資料庫，重新啟動之後同一個時段不會再跑。一律照現在的時間判斷（計時器晚到也
+	 * 一樣）。設定讀不到、又有東西要歸檔的專案跳過，同一天只記一次 log。
+	 */
 	async function runDue(): Promise<void> {
+		const store = await options.reviews()
 		let projects: readonly string[]
-		try { projects = await (await options.reviews()).projectsWithArchiveWork(now() - waitMs) }
+		let work: ReadonlySet<string>
+		try {
+			projects = options.listProjects ? await options.listProjects() : await store.liveProjectIds()
+			work = new Set(await store.projectsWithArchiveWork(now() - (options.waitMs ?? REVIEW_ARCHIVE_SETTING_LIMITS.waitHours.min * HOUR_MS)))
+		}
 		catch (error) {
 			log.warn(`specdesk: listing the projects to archive review threads for failed: ${error instanceof Error ? error.message : String(error)}`)
 			return
@@ -576,18 +783,39 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		for (const projectId of projects) {
 			if (closed) return
 			try {
-				const outcome = await runProject(projectId)
-				if (outcome.kind === 'failed' || outcome.kind === 'skipped') log.info(`specdesk: the review archive of project ${projectId} did not run (${outcome.reason ?? outcome.kind}); it is retried at the next run.`)
+				const located = await archiveSettings(projectId)
+				if ('reason' in located) {
+					const today = Math.floor(now() / DAY_MS)
+					if (work.has(projectId) && skipLogged.get(projectId) !== today) log.info(`specdesk: the review archive of project ${projectId} is skipped (${located.reason}); it is checked again every hour.`)
+					skipLogged.set(projectId, today)
+					continue
+				}
+				const at = now()
+				const slot = latestArchiveSlot(at, located.hour)
+				const last = await store.lastArchiveSlot(projectId)
+				if (!archiveDue(at, located.hour, last)) {
+					// 第一次看到這個專案：記下最近的時段當作起點。
+					if (last === undefined) await store.recordArchiveSlot(projectId, slot)
+					continue
+				}
+				// 時段用掉了：先記下（跑到一半中斷也不會在同一個時段再跑），有東西要歸檔才跑。
+				await store.recordArchiveSlot(projectId, slot)
+				if (!work.has(projectId)) continue
+				const refused = await stateRefusal(projectId)
+				const outcome = refused ? result('skipped', null, { reason: refused }) : await runLocated(projectId, located.branch, {})
+				if (outcome.kind === 'failed' || outcome.kind === 'skipped') log.info(`specdesk: the review archive of project ${projectId} did not run (${outcome.reason ?? outcome.kind}); it runs again at its next off-peak hour.`)
 			}
 			catch (error) {
-				log.warn(`specdesk: archiving the review threads of project ${projectId} failed; it is retried at the next run: ${error instanceof Error ? error.message : String(error)}`)
+				log.warn(`specdesk: archiving the review threads of project ${projectId} failed; it runs again at its next off-peak hour: ${error instanceof Error ? error.message : String(error)}`)
 			}
 		}
 	}
 
+	/** 每個 UTC 整點看一次（每個專案的離峰時段不同，D291）。 */
 	function schedule(): void {
 		if (closed) return
-		const delay = Math.min(Math.max(nextArchiveRun(now(), hour) - now(), 1000), 2 ** 31 - 1)
+		const next = Math.floor(now() / HOUR_MS) * HOUR_MS + HOUR_MS
+		const delay = Math.min(Math.max(next - now(), 1000), 2 ** 31 - 1)
 		timer = setTimeout(() => {
 			timer = undefined
 			running = runDue().finally(() => {
@@ -602,9 +830,22 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		runProject,
 		archiveFinalizedThreads,
 		runDue,
+		isActiveClaim: (claim: string) => activeClaims.has(claim),
+		cleanupObjects,
 		start(ready?: Promise<void>) {
 			if (timer !== undefined || closed) return
-			void (ready ?? Promise.resolve()).then(() => schedule(), () => {})
+			void (ready ?? Promise.resolve()).then(async () => {
+				// 啟動時把之前沒刪完的 blob 再刪一次（D297）：先 fetch，遠端的狀態（落地的不刪）是最新的；fetch 失敗時留給之後的歸檔。
+				try {
+					for (const projectId of new Set((await (await options.reviews()).doomedArchiveObjects()).map(item => item.projectId))) {
+						if ((await options.fetchNow(projectId).catch(() => ({ fetched: false }))).fetched) await cleanupQuietly(projectId)
+					}
+				}
+				catch (error) {
+					log.warn(`specdesk: listing the review archive objects to remove at startup failed: ${error instanceof Error ? error.message : String(error)}`)
+				}
+				schedule()
+			}, () => {})
 		},
 		async close() {
 			closed = true

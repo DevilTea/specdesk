@@ -3,7 +3,7 @@ import { getEnabledEvents, getInitialState, transition, type Snapshot, type Vali
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, jsonPointer, type Diagnostic } from '../../domain/validation'
 import type { ValidationLevel } from '../derived-index/index'
-import { LIFECYCLE_NAME_PATTERN, LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleDigest, lifecycleNames } from './lifecycle'
+import { LIFECYCLE_NAME_PATTERN, lifecycleDigest, lifecycleNames, snapshotStateKeys } from './lifecycle'
 import { defineLifecycleModel } from './lifecycle-check'
 
 /**
@@ -255,19 +255,9 @@ export function clearEventPathReplayCache(): void {
 
 /**
  * merifold 的 snapshot 換成 specdesk 的狀態 key（11 §7.2、D256）：單一 FSM 的 snapshot 是 `{ <根的 id>: <state> }`，換成狀態名稱；
- * 合成是 member → 狀態或下一層合成，換成 `<member 路徑>=<state>`，巢狀以 `.` 連接各層 member 名稱。
+ * 合成是 member → 狀態或下一層合成，換成 `<member 路徑>=<state>`，巢狀以 `.` 連接各層 member 名稱。寫法共用 `lifecycle.ts` 的
+ * {@link snapshotStateKeys}。
  */
 function stateKeys(definition: ValidDefinition, snapshot: Snapshot): readonly string[] {
-	const config = definition.data as Readonly<{ kind?: unknown }>
-	if (config.kind === 'fsm') return Object.values(snapshot).filter((value): value is string => typeof value === 'string')
-	const keys: string[] = []
-	const walk = (node: Snapshot, prefix: string) => {
-		for (const [member, value] of Object.entries(node)) {
-			const path = prefix === '' ? member : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${member}`
-			if (typeof value === 'string') keys.push(`${path}${LIFECYCLE_STATE_KEY_SEPARATOR}${value}`)
-			else walk(value, path)
-		}
-	}
-	walk(snapshot, '')
-	return keys
+	return snapshotStateKeys(snapshot, (definition.data as Readonly<{ kind?: unknown }>).kind === 'fsm')
 }

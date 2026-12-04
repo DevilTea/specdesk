@@ -24,6 +24,7 @@ import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { commitAll, git } from './support/git'
+import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { makeStorageProject, NOTES } from './support/storage-project'
 
 // 驗收依據（P1-04，docs/plan/phase-1.md）：「引用不存在的目標時 merge 被擋、寫入照樣成功；指向已軟刪除資源只出現警告；刪掉索引後
@@ -71,7 +72,7 @@ function indexOf(engine: FileNativePersistence, config: WorkspaceIndexConfig = P
 }
 
 async function validate(engine: FileNativePersistence, config: WorkspaceIndexConfig = PRODUCT_WORKSPACE_INDEX): Promise<readonly ValidationDiagnostic[]> {
-	return validateDerivedIndex(await indexOf(engine, config))
+	return withoutLifecycleChecks(await validateDerivedIndex(await indexOf(engine, config)))
 }
 
 function indexAt(repo: string, commit: string, config: WorkspaceIndexConfig = PRODUCT_WORKSPACE_INDEX): Promise<DerivedIndex> {
