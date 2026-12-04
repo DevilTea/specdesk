@@ -586,7 +586,16 @@
       "assertion_failed": "An assertion in the Lifecycle model does not hold.",
       "model_unverified": "The Lifecycle model is too deep or too large to check, so it cannot be saved. Make it smaller.",
       "check_incomplete": "The Lifecycle is too large to check within the limit, so the check did not finish.",
-      "condition_event_unanchored": "A condition event of the Lifecycle has no condition Rule anchored to it."
+      "condition_event_unanchored": "A condition event of the Lifecycle has no condition Rule anchored to it.",
+      "event_wording_missing": "An event of the Lifecycle has no title or initiator in the envelope.",
+      "state_wording_missing": "A state of the Lifecycle has no description in the envelope.",
+      "single_outcome_step": "A transient step has only one outcome, as if it could never fail. Confirm that, or add its other outcomes.",
+      "interrupt_only_step": "A transient step is left only by interruptions such as a crash, so it has no outcome of its own. Model how the step finishes.",
+      "fold_chain": "The fold folds a state into a state that is itself folded. Fold each state straight into the state that stays.",
+      "empty_state_machine": "No transition changes the state. This does not need a Lifecycle; write it as Rules or a decision table.",
+      "user_cannot_finish": "Using only events a user can always raise, some states cannot reach the end. This is for information only.",
+      "fold_nondeterministic": "In the folded view, one event leads from one state to different states. This is for information only.",
+      "more_findings": "There are more findings of the same kind than are listed."
     },
     "event_path": {
       "lifecycle_missing": "The Scenario's event path names a Lifecycle that does not exist.",

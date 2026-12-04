@@ -15,6 +15,7 @@ import {
 	SemanticReadError,
 	type OutlineOptions,
 	type SearchOptions,
+	type SemanticNodeReadOptions,
 	type SemanticNodeView,
 	type SemanticOutline,
 	type SemanticSearch,
@@ -69,9 +70,19 @@ function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Read
 	})
 }
 
+/**
+ * 每一筆 Lifecycle 的檢查結果在寫入回應裡只出現一次（24 §1：其他檢查結果附在回應的診斷裡）：已經在批次寫入的 `diagnostics`
+ * （`checkLifecycle`）裡的同一筆（同一份 Lifecycle、診斷碼、位置），不再列在 `validation`（P1-19 review）。`validation` 只留
+ * 其他的驗證結果，例如引用和「條件事件沒有 condition Rule」。
+ */
+function withoutBatchDiagnostics(validation: readonly ValidationDiagnostic[], diagnostics: SemanticBatchResult['diagnostics']): readonly ValidationDiagnostic[] {
+	const reported = new Set(diagnostics.map(item => `${item.resource.id}\0${item.code}\0${item.path}`))
+	return reported.size === 0 ? validation : validation.filter(item => !reported.has(`${item.node ?? ''}\0${item.code}\0${item.path}`))
+}
+
 export type SemanticService = Readonly<{
 	write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome>
-	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: Readonly<{ includeDeletedNodes?: boolean }>): Promise<SemanticNodeView>
+	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
 	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
@@ -95,7 +106,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 				})
 				// 在變更集的鎖裡讀（還沒有別的寫入），整批寫入已經提交。
 				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
-				return { ...result, validation: withAliases(validation, result.aliases) }
+				return { ...result, validation: withAliases(withoutBatchDiagnostics(validation, result.diagnostics), result.aliases) }
 			},
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
@@ -114,7 +125,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		}
 	}
 
-	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<SemanticNodeView> {
+	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
 		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => readSemanticNodeById(source, id, readOptions)))
 		if (!found.view) {
 			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''

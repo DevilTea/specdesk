@@ -14,7 +14,7 @@ import { DERIVED_FROM_FIELD, SemanticValidationError, validateDerivedFromField }
  * | --- | --- | --- |
  * | `subject` | `{ title, summary }`：主體的 title（一行，D253）和摘要，都必填 | 11 §7.2、D253 |
  * | `model` | merifold 0.2.0 的 Config（`kind: 'fsm'` 或 `'composition'`），原樣存放 | 11 §7.2、D243 |
- * | `events` | 選填，公開事件名稱 → `{ title?, initiator?, condition? }`：title 是 Gherkin 用語（一行）、發動者是 `user`、`service`、`environment`、條件事件只存 `true` | 11 §7.2、D232 |
+ * | `events` | 選填，公開事件名稱 → `{ title?, initiator?, condition?, interrupt? }`：title 是 Gherkin 用語（一行）、發動者是 `user`、`service`、`environment`、條件事件只存 `true`；`interrupt` 只存 `true`，標示任何一步都可能發生的中斷（例如崩潰、取消），不算過渡步驟的一種結果（P1-19 的 `single_outcome_step`） | 11 §7.2、D232、D300 |
  * | `states` | 選填，狀態 key → `{ narrative?, transient? }`：敘述（一行，Gherkin 的 Given、Then）、過渡步驟只存 `true`；合成用 `<member 路徑>=<state>`（巢狀合成以 `.` 連接各層，例如 `outer.inner=state`），單一 FSM 直接用狀態名稱 | 11 §7.2、D256 |
  * | `fold` | 選填，`{ member?, merge? }`：投影到哪個 member（member 路徑，要指到 FSM；合成必填、單一 FSM 不寫），`merge` 是細狀態 → 粗狀態 | 11 §7.2、§7.5、D256 |
  * | `notes` | 選填，不屬於規格（D69） | 11 §7.2 |
@@ -50,8 +50,8 @@ import { DERIVED_FROM_FIELD, SemanticValidationError, validateDerivedFromField }
  * **接下來的工作項目接上的地方**：
  * - P1-18 錨點：{@link lifecycleNames} 給出公開事件和每個 member 路徑的狀態（`<member 路徑>=<state>`，D256），外殼的 `events[e].condition`
  *   是條件事件的標示。
- * - P1-19 整合層的檢查和檢視：{@link checkLifecycle} 的 `findings` 是加上 lint 診斷的地方；`fold` 這裡只檢查名稱存在，折疊、非決定性
- *   和細狀態的鏈（a 併進 b、b 又併進 c）在 P1-19 決定；`defineLifecycleModel` 給出快取的 merifold definition。
+ * - P1-19 整合層的檢查和檢視（`lifecycle-lint.ts`）：`fold` 這裡檢查名稱存在，細狀態的鏈（a 併進 b、b 又併進 c）不拒絕，由整合層照 D301 處理；折疊、
+ *   非決定性和其他 lint 在 `lifecycle-lint.ts`，member 的列舉用 {@link lifecycleMemberDeclarations}。
  * - P1-21 `eventPath`：在 `defineLifecycleModel` 的 definition 上用 merifold 的 `transition()` 重放。
  * - P1-22 衍生 Gherkin：`generateTestPlan(definition, { coverage: { kind: 'effects' } })` 加上外殼的 title 和敘述。
  * - P1-23 改名：`renameConfig` 回傳的 `changes` 對應到外殼的 `events` key、`states` key（`<member>=<state>`）和 `fold` 的名稱。
@@ -69,7 +69,7 @@ export const LIFECYCLE_NAME_PATTERN = /^[a-z][A-Za-z0-9]*$/u
 export const LIFECYCLE_INITIATORS = Object.freeze(['user', 'service', 'environment'] as const)
 export type LifecycleInitiator = typeof LIFECYCLE_INITIATORS[number]
 
-export type LifecycleEventEntry = Readonly<{ title?: string; initiator?: LifecycleInitiator; condition?: true }>
+export type LifecycleEventEntry = Readonly<{ title?: string; initiator?: LifecycleInitiator; condition?: true; interrupt?: true }>
 export type LifecycleStateEntry = Readonly<{ narrative?: string; transient?: true }>
 export type LifecycleFold = Readonly<{ member?: string; merge?: Readonly<Record<string, string>> }>
 
@@ -147,6 +147,97 @@ function resolveMemberPath(model: Record<string, unknown>, path: string): Readon
 		scopes = inner.slice(inner.indexOf(scope!))
 	}
 	return undefined
+}
+
+/**
+ * 模型裡的一個 FSM（P1-19 的狀態圖、缺用語和過渡步驟的檢查）：`member` 是 member 路徑（D256；單一 FSM 是 `undefined`），
+ * `declaration` 是它的 FSM 宣告，`pointer` 是宣告在 Lifecycle 內容裡的 JSON pointer（例如 `/model/defs/mergeAttempt`）。
+ * `origins` 是這個 FSM 的每個事件由哪些公開事件送來（沿著每一層合成的 `events` 往下走；單一 FSM 的事件就是公開事件）；只由
+ * signal（`routes`）觸發的事件不在裡面。
+ */
+export type LifecycleMemberDeclaration = Readonly<{ member: string | undefined; declaration: Record<string, unknown>; pointer: string; origins: ReadonlyMap<string, ReadonlySet<string>> }>
+
+/**
+ * 列出模型裡的每個 FSM member 路徑（依 Config 裡 `members` 的順序，深度優先）和它的宣告，照 {@link resolveMemberPath} 的 lexical
+ * lookup。路徑數是各層 member 數的乘積，所以最多列 `limit` 個，超過時 `truncated`。解析不到的 member 略過（`define()` 會拒絕）。
+ */
+export function lifecycleMemberDeclarations(model: unknown, limit: number): Readonly<{ members: readonly LifecycleMemberDeclaration[]; truncated: boolean }> {
+	if (!isRecord(model)) return { members: [], truncated: false }
+	if (model.kind === 'fsm') return { members: [{ member: undefined, declaration: model, pointer: '/model', origins: new Map([...fsmEvents(model)].map(event => [event, new Set([event])])) }], truncated: false }
+	if (model.kind !== 'composition') return { members: [], truncated: false }
+	type Scope = Readonly<{ defs: Record<string, unknown>; pointer: string }>
+	const members: LifecycleMemberDeclaration[] = []
+	let truncated = false
+	/** `incoming`：這個合成的每個事件（它自己的 `events` 的 key）由哪些公開事件送來。 */
+	const walk = (composition: Record<string, unknown>, pointer: string, prefix: string, scopes: readonly Scope[], depth: number, incoming: ReadonlyMap<string, ReadonlySet<string>>) => {
+		const inner: Scope[] = [{ defs: isRecord(composition.defs) ? composition.defs : {}, pointer: jsonPointer(pointer, 'defs') }, ...scopes]
+		// 這個合成的事件送到 member 的哪些事件（`events` 的 destinations）：每個 member 的事件由哪些公開事件送來。
+		const toMember = new Map<string, Map<string, Set<string>>>()
+		for (const [event, destinations] of Object.entries(isRecord(composition.events) ? composition.events : {})) {
+			for (const destination of Array.isArray(destinations) ? destinations : []) {
+				if (!isRecord(destination) || typeof destination.member !== 'string' || typeof destination.event !== 'string') continue
+				const byEvent = toMember.get(destination.member) ?? new Map<string, Set<string>>()
+				const origins = byEvent.get(destination.event) ?? new Set<string>()
+				for (const origin of incoming.get(event) ?? []) origins.add(origin)
+				byEvent.set(destination.event, origins)
+				toMember.set(destination.member, byEvent)
+			}
+		}
+		for (const [name, reference] of Object.entries(isRecord(composition.members) ? composition.members : {})) {
+			if (truncated) return
+			if (typeof reference !== 'string') continue
+			const scope = inner.find(item => Object.hasOwn(item.defs, reference))
+			const declaration = scope?.defs[reference]
+			if (!scope || !isRecord(declaration)) continue
+			const path = prefix === '' ? name : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${name}`
+			const at = jsonPointer(scope.pointer, reference)
+			if (declaration.kind === 'fsm') {
+				if (members.length >= limit) {
+					truncated = true
+					return
+				}
+				members.push({ member: path, declaration, pointer: at, origins: toMember.get(name) ?? new Map() })
+			}
+			else if (declaration.kind === 'composition' && depth < MAX_LIFECYCLE_MEMBER_PATH_DEPTH) {
+				walk(declaration, at, path, inner.slice(inner.indexOf(scope)), depth + 1, toMember.get(name) ?? new Map())
+			}
+		}
+	}
+	walk(model, '/model', '', [], 1, new Map(keys(model.events).map(event => [event, new Set([event])])))
+	return { members, truncated }
+}
+
+/** snapshot 裡的一個 FSM 葉子：member 路徑（單一 FSM 是 `undefined`）和狀態。 */
+export type SnapshotLeaf = Readonly<{ member: string | undefined; state: string }>
+
+/**
+ * merifold 的 snapshot 換成 FSM 葉子，依 snapshot 的 member 順序：單一 FSM 的 snapshot 是 `{ <根的 id>: <state> }`；合成以 `.`
+ * 連接各層 member（D256）。snapshot 換成狀態 key 只有這一份寫法：衍生路徑（`derived-paths.ts`）、`eventPath` 重放
+ * （`event-path.ts`）、整合層的可用事件表和折疊（`lifecycle-lint.ts`）都用它，彼此不會不一致。
+ */
+export function snapshotStateEntries(snapshot: unknown, fsm: boolean): readonly SnapshotLeaf[] {
+	if (!isRecord(snapshot)) return []
+	if (fsm) return Object.values(snapshot).filter((value): value is string => typeof value === 'string').map(state => ({ member: undefined, state }))
+	const entries: SnapshotLeaf[] = []
+	const walk = (node: Record<string, unknown>, prefix: string) => {
+		for (const [member, value] of Object.entries(node)) {
+			const path = prefix === '' ? member : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${member}`
+			if (typeof value === 'string') entries.push({ member: path, state: value })
+			else if (isRecord(value)) walk(value, path)
+		}
+	}
+	walk(snapshot, '')
+	return entries
+}
+
+/** 一個葉子的狀態 key：單一 FSM 是狀態名稱，合成是 `<member 路徑>=<state>`（11 §7.2、D256）。 */
+export function stateEntryKey(entry: SnapshotLeaf): string {
+	return entry.member === undefined ? entry.state : `${entry.member}${LIFECYCLE_STATE_KEY_SEPARATOR}${entry.state}`
+}
+
+/** merifold 的 snapshot 換成狀態 key（{@link snapshotStateEntries} 加上 {@link stateEntryKey}）。 */
+export function snapshotStateKeys(snapshot: unknown, fsm: boolean): readonly string[] {
+	return snapshotStateEntries(snapshot, fsm).map(stateEntryKey)
 }
 
 /** 一個 Lifecycle 的狀態 key（`states` 外殼、錨點的 `state`）指到哪裡；不存在時說明是 member 還是狀態不存在。 */
@@ -282,7 +373,7 @@ function name(issues: Issues, path: string, value: string, kind: 'member' | 'sta
 function events(issues: Issues, value: unknown, names: LifecycleNames): void {
 	if (value === undefined) return
 	if (!isRecord(value)) {
-		issues.add('semantic.invalid_value', '/events', 'events maps each public event name to { title?, initiator?, condition? }.')
+		issues.add('semantic.invalid_value', '/events', 'events maps each public event name to { title?, initiator?, condition?, interrupt? }.')
 		return
 	}
 	for (const [event, entry] of Object.entries(value)) {
@@ -292,15 +383,17 @@ function events(issues: Issues, value: unknown, names: LifecycleNames): void {
 				? `${event} is not a public event of the model (a key of the composition's events); member events cannot be described here (11 §7.2, §7.3).`
 				: `${event} is not an event of the model (an event on a transition of the FSM) (11 §7.2).`)
 		if (!isRecord(entry)) {
-			issues.add('semantic.invalid_value', at, 'An event entry is an object { title?, initiator?, condition? }.')
+			issues.add('semantic.invalid_value', at, 'An event entry is an object { title?, initiator?, condition?, interrupt? }.')
 			continue
 		}
-		fields(issues, entry, at, ['title', 'initiator', 'condition'])
+		fields(issues, entry, at, ['title', 'initiator', 'condition', 'interrupt'])
 		text(issues, entry, at, 'title', false, true)
 		if (entry.initiator !== undefined && !(LIFECYCLE_INITIATORS as readonly unknown[]).includes(entry.initiator))
 			issues.add('semantic.invalid_value', jsonPointer(at, 'initiator'), `initiator is one of ${LIFECYCLE_INITIATORS.join(', ')} (11 §7.2).`)
 		if (Object.hasOwn(entry, 'condition') && entry.condition !== true)
 			issues.add('semantic.invalid_value', jsonPointer(at, 'condition'), 'condition is stored only as true (a condition event, D232); leave it out otherwise.')
+		if (Object.hasOwn(entry, 'interrupt') && entry.interrupt !== true)
+			issues.add('semantic.invalid_value', jsonPointer(at, 'interrupt'), 'interrupt is stored only as true (an interruption that can happen at any step, such as a crash; it is not an outcome of a transient step, D300); leave it out otherwise.')
 	}
 }
 

@@ -7,6 +7,7 @@ import { DEFAULT_DERIVED_SCENARIOS_LIMIT, MAX_DERIVED_SCENARIOS_LIMIT } from '..
 import { MAX_EVENT_PATH_EVENTS } from '../platform/semantic/event-path'
 import { exportGherkin, type GherkinScopeKind } from '../platform/semantic/gherkin'
 import { LIFECYCLE_NAME_PATTERN } from '../platform/semantic/lifecycle'
+import { LIFECYCLE_VIEW_NAMES } from '../platform/semantic/lifecycle-lint'
 import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT } from '../platform/semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../platform/semantic/schema'
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
@@ -32,6 +33,8 @@ import { getServerRuntime } from './runtime'
  * - 讀取都帶 `diagnostics`：讀不懂、所以略過的檔案（繞過服務的修改），不讓一個壞掉的檔案擋住整個讀取。
  * - Lifecycle（P1-17）：大綱的 `kinds` 和搜尋的 `kinds` 多了 `lifecycle`；用 ID 讀到的 Lifecycle 附上 `lifecycle`（digest 和 merifold
  *   的檢查結果，`src/platform/semantic/lifecycle-check.ts`）。
+ *   `?lifecycleViews=diagrams,folded,enabled` 時另外附上 `lifecycleViews`（P1-19，11 §7.5、24 §1：每個 member 的狀態圖、折疊後的
+ *   抽象圖、可用事件表，`src/platform/semantic/lifecycle-lint.ts`）；讀到的不是 Lifecycle 時不理會。
  *
  * 驗證（P1-04；24 §1 的 `validate`，MCP 的 `validate_change_set` 呼叫同一個服務）：
  *
@@ -89,6 +92,7 @@ const embeddedOwner = nodeRef.optional().describe('Only when this Rule or Clause
 export const nodeQuerySchema = z.object({
 	id: nodeId.describe('The internal ID of a Story, Feature, Contract, Scenario, Rule, Clause or Lifecycle.'),
 	includeDeletedNodes: z.boolean().optional().describe('Also return the deleted Rules or Clauses of a Feature or Contract (D252).'),
+	lifecycleViews: z.array(z.enum(LIFECYCLE_VIEW_NAMES)).min(1).max(LIFECYCLE_VIEW_NAMES.length).optional().describe('For a Lifecycle, the views to compute from its model (11 §7.5): diagrams (one state diagram per FSM member, with mermaid), folded (the abstract view by fold, with its nondeterminism; null without fold), enabled (the available events table: for each reachable state, the events that can happen and the state they lead to). Ignored for other nodes.'),
 }).strict()
 
 /** 大綱（MCP `get_semantic_outline`）。 */
@@ -134,7 +138,7 @@ export const semanticBatchSchema = z.object({
 			kind: z.enum(SEMANTIC_NODE_KINDS),
 			alias: alias.optional(),
 			owner: nodeRef.optional().describe('For a new rule or clause: the Feature or Contract it is appended to.'),
-			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, definition? (true marks a domain definition Rule, left out of coverage, D280), anchors?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, anchors?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], eventPath?{ lifecycleId, events[<public event>] }, fixtures?[example dataset IDs], notes? }; Story, Feature, Contract, Scenario and lifecycle may also carry derivedFrom?[topic IDs] (the topics they come from, create_topic); rule { statement, uiNotNeeded?, definition?, anchors?, decisionTable?, notes? }; clause { statement, constrains?, anchors?, decisionTable?, notes? }. anchors[{ lifecycleId, event: <public event> or state: <state> or <member path>=<state>, kind: condition|data|permission|invariant }]: condition (on a condition event), data and permission anchor an event only, invariant an event or a state (11 §7.3). decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], guards?[{ event, output, values }] (each event is the event of one of the Rule\'s condition anchors), ... } (11 §8); a lifecycleId (also anchors[].lifecycleId and eventPath.lifecycleId) may be a tmp: alias. lifecycle { subject { title, summary }, model (a merifold 0.2.0 Config, only fields merifold reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
+			data: content('The node\'s content without ids. Story { title, actor, goal, value, motivates[], notes? }; Feature { title, summary, rules[{ statement, uiNotNeeded?, definition? (true marks a domain definition Rule, left out of coverage, D280), anchors?, decisionTable?, notes?, alias? }], notes? }; Contract { title, summary, constrains[], clauses[{ statement, constrains?, anchors?, decisionTable?, notes?, alias? }], notes? }; Scenario { title, steps[{ keyword: given|when|then, text }], demonstrates[], eventPath?{ lifecycleId, events[<public event>] }, fixtures?[example dataset IDs], notes? }; Story, Feature, Contract, Scenario and lifecycle may also carry derivedFrom?[topic IDs] (the topics they come from, create_topic); rule { statement, uiNotNeeded?, definition?, anchors?, decisionTable?, notes? }; clause { statement, constrains?, anchors?, decisionTable?, notes? }. anchors[{ lifecycleId, event: <public event> or state: <state> or <member path>=<state>, kind: condition|data|permission|invariant }]: condition (on a condition event), data and permission anchor an event only, invariant an event or a state (11 §7.3). decisionTable { conditions[{ name, domain } or { name, lifecycleId, member? }], outputs[{ name, domain }], hitPolicy: unique|first|deny-overrides, deny?, rules[{ id, when, then }], guards?[{ event, output, values }] (each event is the event of one of the Rule\'s condition anchors), ... } (11 §8); a lifecycleId (also anchors[].lifecycleId and eventPath.lifecycleId) may be a tmp: alias. lifecycle { subject { title, summary }, model (a merifold 0.2.0 Config, only fields merifold reads; names in camelCase), events?{ <public event>: { title?, initiator?: user|service|environment, condition?: true, interrupt?: true (an interruption at any step, such as a crash; not an outcome of a transient step) } }, states?{ <member>=<state> or <state>: { narrative?, transient?: true } }, fold?{ member?, merge?{ <fine>: <coarse> } }, notes? } (11 §7.2).'),
 		}).strict(),
 		z.object({
 			op: z.literal('update'),
@@ -164,6 +168,11 @@ export const semanticBatchSchema = z.object({
 	expectedRevisions: z.record(z.string().max(100), z.string().max(200)).optional().describe('The revision you read of every existing resource this batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). Required; a conflicted resource needs the revision of the target version (D230).'),
 }).strict()
 
+/** 讀一個節點的選項（HTTP 和 MCP 共用）。 */
+export function nodeReadOptions(input: z.infer<typeof nodeQuerySchema>): Readonly<{ includeDeletedNodes?: true; lifecycleViews?: typeof input.lifecycleViews }> {
+	return { ...(input.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}), ...(input.lifecycleViews ? { lifecycleViews: input.lifecycleViews } : {}) }
+}
+
 function list(value: unknown): unknown {
 	return typeof value === 'string' && value !== '' ? value.split(',') : value
 }
@@ -185,9 +194,9 @@ export async function getSemanticOutlineForHttp(event: H3Event, services: HttpSe
 
 export async function getSemanticNodeForHttp(event: H3Event, services: HttpSemanticServices = defaults) {
 	const query = getQuery(event)
-	const parsed = projectQuery(event, nodeQuerySchema, { id: routeParam(event, 'nodeId'), includeDeletedNodes: flag(query.includeDeletedNodes) })
+	const parsed = projectQuery(event, nodeQuerySchema, { id: routeParam(event, 'nodeId'), includeDeletedNodes: flag(query.includeDeletedNodes), lifecycleViews: list(query.lifecycleViews) })
 	if (!parsed.ok) return parsed.response
-	return runProjectRoute(event, async actor => semanticOf(services).node(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, actor, parsed.data.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}))
+	return runProjectRoute(event, async actor => semanticOf(services).node(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), parsed.data.id, actor, nodeReadOptions(parsed.data)))
 }
 
 export async function searchSemanticNodesForHttp(event: H3Event, services: HttpSemanticServices = defaults) {

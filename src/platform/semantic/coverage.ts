@@ -7,7 +7,7 @@ import { checkDecisionTable, type DecisionTableAnalysis, type LifecycleDomainRes
 import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
 import { checkedScenarioCells, indexLifecycleResolver } from './index-contributors'
 import { lifecycleDigest, validateLifecycleData } from './lifecycle'
-import { checkLifecycle, type LifecycleCheck } from './lifecycle-check'
+import { assertionKey, checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { LIFECYCLE_RESOURCE_KIND } from './schema'
 
 /**
@@ -38,9 +38,9 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  *   產生警告），Lifecycle 欄標 `lifecycle_deleted`。
  * - 衍生路徑被截斷（`truncated`，預算或案例數上限）時，已經列出的路徑仍然是模型上合法的路徑，所以路徑上出現的事件、狀態照樣算；
  *   沒出現的是預算用完、沒有查完，照 D276 標成檢查沒有完成（`check_incomplete`），不是 `not_on_derived_path`。permission 錨點相同。
- * - 必要 assertion 的標示在 Lifecycle 外殼的 `assertions`（11 §7.2〔共識：D277〕，P1-25 做寫入），以 assertion 名稱當 key，
- *   `necessary: true` 才算必要；對照的是 `verifyAssertions` 的最上層 assertion（結果的 `path` 是 `['assertions', <名稱>]`）。外殼還沒有
- *   這個欄位時，所有 assertion 都是探索性的（D277），這個條件一定成立。
+ * - 必要 assertion 的標示在 Lifecycle 外殼的 `assertions`（11 §7.2〔共識：D277〕，P1-25 做寫入），以 assertion 的完整路徑當 key
+ *   （巢狀 `defs` 的名稱加上 assertion 名稱，`lifecycle-check.ts` 的 `assertionKey`：最上層是名稱，巢狀的例如 `left/stayOff`），
+ *   `necessary: true` 才算必要。外殼還沒有這個欄位時，所有 assertion 都是探索性的（D277），這個條件一定成立。
  * - 豁免（D278）是 Lifecycle 上的 Decision，種類是「豁免」，綁定 `model` 的 digest（18 §2.1）：只改外殼的說明不會讓豁免失效。一份
  *   豁免涵蓋這個 digest 的全部必要 assertion FAIL；依據靠豁免成立時，主張寫出那個 Decision（D265）。
  *
@@ -261,16 +261,15 @@ export function lifecycleFacts(data: unknown, derivedOptions?: DerivedPathOption
 
 /**
  * 外殼標成必要（`assertions[<key>].necessary === true`，11 §7.2、D277）而且 FAIL 的 assertion（排序）。11 §7.2 的 key 是 assertion 的
- * 完整路徑（巢狀 `defs` 的路徑加上名稱）；巢狀的寫法由 P1-25 決定，這裡只對照最上層的 assertion（`path` 是 `['assertions', <名稱>]`，
- * key 就是名稱）。外殼沒有 `assertions` 時是空的。
+ * 完整路徑（巢狀 `defs` 的路徑加上名稱），用 `assertionKey` 從 merifold 結果的 `path` 算：最上層是名稱，巢狀的例如 `left/stayOff`。
+ * 外殼沒有 `assertions` 時是空的。
  */
 export function necessaryAssertionFailures(data: unknown, facts: LifecycleFacts): readonly string[] {
 	const marks = isRecord(data) && isRecord(data.assertions) ? data.assertions : undefined
 	if (!marks) return []
 	const names = new Set<string>()
 	for (const path of facts.failing) {
-		if (path.length !== 2 || path[0] !== 'assertions') continue
-		const name = path[1]!
+		const name = assertionKey(path)
 		const mark = Object.hasOwn(marks, name) ? marks[name] : undefined
 		if (isRecord(mark) && mark.necessary === true) names.add(name)
 	}

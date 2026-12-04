@@ -6,7 +6,8 @@ import { PersistenceError } from '../../persistence/errors'
 import { FIXTURE_RESOURCE_KIND } from '../fixtures/fixture'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from './collections'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
-import { readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
+import { defineLifecycleModel, readLifecycle, type LifecycleCheck, type LifecycleRead } from './lifecycle-check'
+import { lifecycleViews, type LifecycleViewName, type LifecycleViews } from './lifecycle-lint'
 import { readSemanticNode, type SemanticNodeRead, type SemanticSource } from './nodes'
 import {
 	EMBEDDED_FIELDS,
@@ -97,6 +98,11 @@ export type SemanticNodeView = Readonly<{
 	/** Lifecycle 才有：模型的 digest 和 merifold 的檢查結果（`lifecycle-check.ts`；D241 的建議性診斷在 `findings`）。 */
 	lifecycle?: LifecycleCheck
 	/**
+	 * Lifecycle 才有、而且要求了檢視時才有（P1-19，`lifecycle-lint.ts`；11 §7.5、24 §1 讀取工具的檢視）：每個 member 的狀態圖、折疊後的
+	 * 抽象圖、可用事件表。外殼或模型本身不合法（繞過服務的檔案）時不算。
+	 */
+	lifecycleViews?: LifecycleViews
+	/**
 	 * 帶 `eventPath` 的 Scenario 才有（P1-21，`event-path.ts`）：在目前的 Lifecycle 上從初始狀態重放的結果（走到的狀態、走不通的
 	 * 位置或沒有重放的原因）、診斷（`findings`，位置是 `/eventPath/...`，等級和 `validate` 相同，已軟刪除的 Scenario 照 D257），以及
 	 * 是否標「經過檢查」（`checked`）。
@@ -135,7 +141,9 @@ async function scenarioReplay(source: SemanticSource, data: JsonObject, scenario
  * 用 ID 讀一個節點（資源或 Rule、Clause）；找不到時 `view` 是 undefined。`diagnostics` 是找的時候略過的、讀不懂的檔案。這個 ID
  * 的資源檔案本身讀不懂時丟出 {@link SemanticReadError}（`semantic.unreadable_resource`）。
  */
-export async function readSemanticNodeById(source: SemanticSource, id: string, options: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+export type SemanticNodeReadOptions = Readonly<{ includeDeletedNodes?: boolean; lifecycleViews?: readonly LifecycleViewName[] }>
+
+export async function readSemanticNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions = {}): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
 	const scanned: Diagnostic[] = []
 	const owners = ownerScan(source, scanned)
 	const found = await findNodeById(source, id, options, owners, scanned)
@@ -249,7 +257,7 @@ function labelOf(kind: string, data: JsonObject): string {
 }
 
 /** `owners` 和 `scanned` 和顯示共用（Feature、Contract 只讀一次）；回傳的 `diagnostics` 是找內嵌節點時略過的、讀不懂的檔案。 */
-async function findNodeById(source: SemanticSource, id: string, options: Readonly<{ includeDeletedNodes?: boolean }>, owners: OwnerScan, scanned: readonly Diagnostic[]): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
+async function findNodeById(source: SemanticSource, id: string, options: SemanticNodeReadOptions, owners: OwnerScan, scanned: readonly Diagnostic[]): Promise<Readonly<{ view?: SemanticNodeView; diagnostics: readonly Diagnostic[] }>> {
 	const skipped: Diagnostic[] = []
 	if (!isUuidV7(id)) return { diagnostics: skipped }
 	for (const kind of SEMANTIC_RESOURCE_KINDS) {
@@ -273,7 +281,10 @@ async function findNodeById(source: SemanticSource, id: string, options: Readonl
 	if (lifecycle) {
 		// 外殼和模型本身不合法（繞過服務的修改）時，和其他節點一樣列在 `diagnostics`；建議性診斷只在 `lifecycle.findings`。
 		const invalid = lifecycle.check.findings.filter(item => item.level === 'invalid').map(item => ({ code: item.code, path: item.path, message: item.message }))
-		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: lifecycle.check }, diagnostics: skipped }
+		const views = options.lifecycleViews !== undefined && options.lifecycleViews.length > 0 && lifecycle.check.status !== 'invalid'
+			? lifecycleViews(lifecycle.data, defineLifecycleModel(lifecycle.data.model), options.lifecycleViews)
+			: undefined
+		return { view: { node: { kind: LIFECYCLE_RESOURCE_KIND, id, deleted: lifecycle.deleted, data: lifecycle.data }, resource: refOf(LIFECYCLE_RESOURCE_KIND, lifecycle), diagnostics: invalid, lifecycle: lifecycle.check, ...(views ? { lifecycleViews: views } : {}) }, diagnostics: skipped }
 	}
 	for (const kind of ['feature', 'contract'] as const) {
 		for (const owner of await owners(kind)) {

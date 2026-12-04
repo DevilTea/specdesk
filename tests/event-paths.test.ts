@@ -21,6 +21,7 @@ import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collectio
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { semanticBatchSchema } from '../src/server/semantic-http'
 import { commitAll, git } from './support/git'
+import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-21，docs/plan/phase-1.md）：「改模型讓某條 `eventPath` 走不通時，那個 Scenario 出現診斷」。其他行為照 RFC：
@@ -53,7 +54,7 @@ function indexOf(engine: FileNativePersistence): Promise<DerivedIndex> {
 }
 
 async function validate(engine: FileNativePersistence): Promise<readonly ValidationDiagnostic[]> {
-	return validateDerivedIndex(await indexOf(engine))
+	return withoutLifecycleChecks(await validateDerivedIndex(await indexOf(engine)))
 }
 
 const pick = (list: readonly ValidationDiagnostic[]) => list.map(item => [item.level, item.code, item.file, item.path])
