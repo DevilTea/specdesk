@@ -173,7 +173,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		position: message.position,
 		id: message.id,
 		kind: message.kind,
-		body: message.withdrawnAt !== null ? null : message.body,
+		body: message.withdrawnAt !== null || message.redactedAt !== null ? null : message.body,
 		state: message.state,
 		blocking: message.blocking,
 		author: authorOf(message.author),
@@ -181,6 +181,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		createdAt: iso(message.createdAt),
 		editedAt: message.editedAt === null ? null : iso(message.editedAt),
 		withdrawnAt: message.withdrawnAt === null ? null : iso(message.withdrawnAt),
+		redactedAt: message.redactedAt === null ? null : iso(message.redactedAt),
 	}))
 	files.push(threadFile({
 		format: 1,
@@ -201,7 +202,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		closedBy: thread.closedBy ?? '',
 		decision: decision === null
 			? null
-			: { body: decision.body, author: authorOf(decision.author), seen: seenOf(decision.seen), recordedAt: iso(decision.createdAt), editedAt: decision.editedAt === null ? null : iso(decision.editedAt) },
+			: { body: decision.body, author: authorOf(decision.author), seen: seenOf(decision.seen), recordedAt: iso(decision.createdAt), editedAt: decision.editedAt === null ? null : iso(decision.editedAt), redactedAt: decision.redactedAt === null ? null : iso(decision.redactedAt) },
 	}))
 	return files
 }

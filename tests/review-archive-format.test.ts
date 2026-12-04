@@ -24,11 +24,11 @@ const AUTHOR = { accountId: 'acc-1', displayName: '王小明', via: '', tokenNam
 const AT = '2026-12-04T03:00:00.000Z'
 
 function message(overrides: Partial<ArchivedMessage> = {}): ArchivedMessage {
-	return { format: 1, thread: THREAD, position: 0, id: MESSAGE, kind: 'comment', body: '上限要再確認', state: null, blocking: null, author: AUTHOR, seen: { changeSetId: null, branch: 'main', commit: 'a'.repeat(40), writeSequence: null, anchor: 'present', digest: `sha256:${'b'.repeat(64)}` }, createdAt: AT, editedAt: null, withdrawnAt: null, ...overrides }
+	return { format: 1, thread: THREAD, position: 0, id: MESSAGE, kind: 'comment', body: '上限要再確認', state: null, blocking: null, author: AUTHOR, seen: { changeSetId: null, branch: 'main', commit: 'a'.repeat(40), writeSequence: null, anchor: 'present', digest: `sha256:${'b'.repeat(64)}` }, createdAt: AT, editedAt: null, withdrawnAt: null, redactedAt: null, ...overrides }
 }
 
 function thread(overrides: Partial<ArchivedThread> = {}): ArchivedThread {
-	return { format: 1, id: THREAD, kind: 'review', anchorKind: 'node', anchorId: 'rule-1', anchorNodeKind: 'rule', state: 'resolved', blocking: true, changeSetId: null, openedBranch: 'main', openedBy: { accountId: 'acc-1', via: '', agent: false }, messageCount: 1, createdAt: AT, updatedAt: AT, closedAt: AT, closedBy: 'acc-2', decision: { body: '維持 50 個', author: AUTHOR, seen: null, recordedAt: AT, editedAt: null }, ...overrides }
+	return { format: 1, id: THREAD, kind: 'review', anchorKind: 'node', anchorId: 'rule-1', anchorNodeKind: 'rule', state: 'resolved', blocking: true, changeSetId: null, openedBranch: 'main', openedBy: { accountId: 'acc-1', via: '', agent: false }, messageCount: 1, createdAt: AT, updatedAt: AT, closedAt: AT, closedBy: 'acc-2', decision: { body: '維持 50 個', author: AUTHOR, seen: null, recordedAt: AT, editedAt: null, redactedAt: null }, ...overrides }
 }
 
 describe('review archive files (P1-11)', () => {

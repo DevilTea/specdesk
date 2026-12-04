@@ -63,6 +63,8 @@ export interface ReviewDecisionsTable {
 	created_at: number
 	/** 最後一次修改的時間（D75）。 */
 	edited_at: number | null
+	/** 歸檔前被標記刪除、說明清掉的時間（D297、D298）：說明清成空字串，錨點的 digest 和效力不變。 */
+	redacted_at: number | null
 }
 
 /**
@@ -176,6 +178,8 @@ export interface ReviewMessagesTable {
 	edited_at: number | null
 	/** 歸檔前撤回的時間（D75，P1-11）：內容清成空字串，歸檔時只留位置、作者和時間。 */
 	withdrawn_at: number | null
+	/** 歸檔前被標記刪除、內容清掉的時間（D297）：內容清成空字串，歸檔時不寫內容。 */
+	redacted_at: number | null
 }
 
 /**

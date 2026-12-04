@@ -833,9 +833,10 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		const byProjectAdmin = await h.reviews.removeMessage(h.projectId, opened.thread.id, 0, projectAdmin)
 		expect(byProjectAdmin).toMatchObject({ removal: 'tombstone', message: { body: '', deleted: { by: projectAdmin.accountId } } })
 		expect((await h.reviews.get(h.projectId, opened.thread.id, other)).messages[0]).toMatchObject({ body: '', deleted: { by: projectAdmin.accountId } })
-		expect(await h.reviewStore.messages(h.projectId, opened.thread.id)).toMatchObject([{ body: '不小心貼了 token: abc', withdrawnAt: null }, {}])
-		// 寫的人照舊可以修改（規則不變），回應和讀取一樣標成已刪除、不顯示內容。
-		expect((await h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '已經拿掉 token' }, writer)).message).toMatchObject({ body: '', deleted: { by: projectAdmin.accountId } })
+		// 還沒歸檔：內容同時從資料庫清掉（D297），specdesk 裡找不回來。
+		expect(await h.reviewStore.messages(h.projectId, opened.thread.id)).toMatchObject([{ body: '', redactedAt: expect.any(Number), withdrawnAt: null }, { body: '另一則', redactedAt: null }])
+		// 沒有內容可以改：寫的人的修改被拒絕（撤回照舊可以）。
+		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '已經拿掉 token' }, writer))).toMatchObject({ code: 'review.not_editable' })
 		const byPlatformAdmin = await h.reviews.removeMessage(h.projectId, opened.thread.id, 1, platformAdmin)
 		expect(byPlatformAdmin).toMatchObject({ removal: 'tombstone', message: { deleted: { by: platformAdmin.accountId } } })
 		const deletions = (await h.auditOf()).filter(event => event.action === 'review.message_deleted')
@@ -850,6 +851,60 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [opened.thread.id] })
 		expect(run.archivedTombstones).toHaveLength(2)
 		expect((await h.reviews.get(h.projectId, opened.thread.id, other)).messages.map(message => message.deleted?.by)).toEqual([projectAdmin.accountId, platformAdmin.accountId, undefined])
+		// 歸檔前就標記刪除：Git 裡沒有內容，只有刪除的事實（D297）；操作紀錄也不記內容。
+		for (const position of [0, 1]) {
+			const file = JSON.parse(git(h.remote.path, 'show', `${run.commits[0]}:.specdesk/reviews/${opened.thread.id}/messages/${position}.json`)) as Record<string, unknown>
+			expect(file).toMatchObject({ redacted: true })
+			expect(file).not.toHaveProperty('body')
+		}
+		expect(git(h.remote.path, 'log', '-p', 'refs/heads/main')).not.toContain('不小心貼了 token')
+		expect(JSON.stringify(await h.auditOf())).not.toContain('不小心貼了 token')
+	})
+
+	it('lets administrators mark someone\'s Decision deleted: only its explanation goes, cleared before the archive; the Decision and its digest stay (D298, D297)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const projectAdmin = await h.member('project-admin')
+		const thread = await h.resolvedThread(writer, pm, { decision: '豁免：理由裡不小心貼了密碼 hunter2' })
+		const digest = (await h.reviews.get(h.projectId, thread.id, writer)).thread.decision!.seen!.digest
+		// 一般成員不行；管理者也不能修改別人的 Decision。
+		expect(await refusal(h.reviews.removeDecision(h.projectId, thread.id, writer))).toMatchObject({ code: 'review.not_author' })
+		// 還在等待時間內：管理者移除是標記刪除，不是撤回；說明立刻從資料庫清掉。
+		const removed = await h.reviews.removeDecision(h.projectId, thread.id, projectAdmin)
+		expect(removed).toMatchObject({ removal: 'tombstone', thread: { decision: { body: '', deleted: { by: projectAdmin.accountId }, seen: { digest } } } })
+		expect(await h.reviewStore.decision(h.projectId, thread.id)).toMatchObject({ body: '', redactedAt: expect.any(Number), seen: { digest }, author: { accountId: pm.accountId } })
+		expect(await refusal(h.reviews.editDecision(h.projectId, thread.id, { body: '重寫' }, pm))).toMatchObject({ code: 'review.not_editable' })
+		expect((await h.auditOf()).filter(event => event.action === 'review.decision_deleted')).toMatchObject([{ actor: { accountId: projectAdmin.accountId }, details: { decisionAuthor: pm.accountId } }])
+		// 歸檔：thread.json 的 Decision 沒有說明，記錄的人和 digest 照舊；Git 歷史裡找不到原本的說明。
+		h.clock.now += 25 * HOUR
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
+		const file = JSON.parse(git(h.remote.path, 'show', `${run.commits[0]}:.specdesk/reviews/${thread.id}/thread.json`)) as { decision: Record<string, unknown> }
+		expect(file.decision).toMatchObject({ redacted: true, author: { accountId: pm.accountId }, seen: { digest } })
+		expect(file.decision).not.toHaveProperty('body')
+		expect(git(h.remote.path, 'log', '-p', 'refs/heads/main')).not.toContain('hunter2')
+		expect((await h.reviews.get(h.projectId, thread.id, writer)).thread.decision).toMatchObject({ body: '', deleted: { by: projectAdmin.accountId }, seen: { digest } })
+	})
+
+	it('removes the content of a message marked deleted before the archive, by its author too; refuses while the thread is being archived (D297)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm, { body: '貼錯的機密 s3cr3t' })
+		// 等待時間過了、還沒歸檔：寫的人標記刪除，內容同時清掉。
+		h.clock.now += 25 * HOUR
+		await h.reviewStore.claimArchive(h.projectId, { claim: 'running', closedBefore: null })
+		expect(await refusal(h.reviews.removeMessage(h.projectId, thread.id, 0, writer))).toMatchObject({ code: 'review.not_editable' })
+		expect(await h.reviewStore.messages(h.projectId, thread.id)).toMatchObject([{ body: '貼錯的機密 s3cr3t' }, {}])
+		await h.reviewStore.finishArchive(h.projectId, { claim: 'running', archived: [], archivedTombstones: [], held: new Map(), evaluated: false })
+		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'tombstone' })
+		expect(await h.reviewStore.messages(h.projectId, thread.id)).toMatchObject([{ body: '', redactedAt: expect.any(Number) }, {}])
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
+		expect(run.archivedTombstones).toHaveLength(1)
+		expect(git(h.remote.path, 'log', '-p', 'refs/heads/main')).not.toContain('s3cr3t')
+		expect((await h.reviews.get(h.projectId, thread.id, writer)).messages[0]).toMatchObject({ body: '', deleted: { by: writer.accountId } })
 	})
 
 	it('lists a thread as held when only its deletion mark was held back, the same as its view (D290)', async () => {

@@ -98,9 +98,12 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * 不在進行中的歸檔裡。撤回的訊息只留位置、作者和時間；撤回 Decision 就是刪掉它。等待時間過了、或已經歸檔之後，只能標記刪除
  * （`removeMessage`、`removeDecision` 改成新增一筆刪除標記，下一次歸檔寫進 Git，D75）：讀取時那則訊息或 Decision 標成已刪除、不顯示
  * 內容，Git 歷史裡的內容照舊在。
+ * - **歸檔前標記刪除**（D297、D298）：留言串還在資料庫時，標記刪除同時清掉那則訊息的內容或 Decision 的說明，歸檔時不寫進 Git；寫的人
+ *   之後不能再修改那則訊息（沒有內容可以改，也不在刪除標記底下寫回內容），撤回照舊可以。Decision 被標記刪除只拿掉說明，記錄的人、版本和
+ *   綁定的 digest 照舊。留言串正在歸檔時不新增刪除標記（那一次已經讀了內容），歸檔結束後再刪就是歸檔後的標記刪除（D292：只是不顯示）。
  * - 誰能改：修改和撤回只有寫的人（同一個帳號；人可以改自己的 Agent 寫的訊息〔推得：D85、D178〕，Agent token 只能改同一個 token
  *   寫的）；Decision 只有記錄的人，而且現在還有定案權限（D125）。專案管理（`project.admin`，不是透過 Agent token）和平台管理員（在
- *   Workbench 登入操作）可以標記刪除任何訊息，包括別人的、還在等待時間內的（D292，例如誤貼機密），記進操作紀錄
+ *   Workbench 登入操作）可以標記刪除任何訊息和 Decision，包括別人的、還在等待時間內的（D292、D298，例如誤貼機密），記進操作紀錄
  *   （`review.message_deleted`，誰刪的、原本是誰寫的）；管理者不能修改別人的內容。撤回之後能不能重新記錄 Decision，RFC 沒有寫，先不開放。
  * - 專案狀態：訊息照留言（`content.comment`），Decision 照定案（`thread.finalize`）。
  *
@@ -318,7 +321,7 @@ function decisionView(decision: ReviewDecisionRecord | ArchivedDecision, deleted
 	const recorded = 'recordedAt' in decision ? decision.recordedAt : iso(decision.createdAt)!
 	const edited = typeof decision.editedAt === 'number' ? iso(decision.editedAt) : decision.editedAt
 	return Object.freeze({
-		body: deleted ? '' : decision.body,
+		body: deleted ? '' : decision.body ?? '',
 		author: authorView(decision.author),
 		seen: decision.seen === null ? null : { ...decision.seen },
 		recordedAt: recorded,
@@ -732,6 +735,11 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		return thread.archiveClaim !== null || (thread.closedAt !== null && now >= thread.closedAt + waitOf(thread.projectId))
 	}
 
+	/** 留言串正在歸檔（那一次已經讀了內容）：這時候不新增刪除標記，等歸檔結束再刪（D297）。 */
+	function beingArchived(what: string): ReviewError {
+		return new ReviewError('review.not_editable', `The thread is being archived right now, so ${what} cannot be marked deleted at this moment; try again once the archive has finished.`)
+	}
+
 	function notEditable(thread: ReviewThreadRecord, what: string): ReviewError {
 		return new ReviewError('review.not_editable', thread.archiveClaim !== null
 			? `The thread is being archived right now, so ${what} can no longer change; once it is archived you can mark it deleted (D75).`
@@ -933,13 +941,14 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				if (editWindowClosed(current, now)) throw notEditable(current, 'the message')
 				requireMessageAuthor(who, message.author)
 				if (message.withdrawnAt !== null) throw new ReviewError('review.not_editable', 'The message was withdrawn, so it cannot be edited.')
+				// 標記刪除時內容已經清掉（D297）：沒有東西可以改，也不能在刪除標記底下寫回新的內容。
+				if (message.redactedAt !== null) throw new ReviewError('review.not_editable', 'The message was marked deleted and its content removed (D297), so it cannot be edited. Write a new message instead.')
 				if (message.kind === 'comment' && body === '') throw invalid('body is the message text; it cannot be empty.')
 				return { body }
 			})
 			if (!changed) throw messageNotFound(threadId, position)
-			// 和讀取一樣套上刪除標記（例如管理者標記刪除之後寫的人還在等待時間內修改）。
-			const deletions = deletionsOf([], await (await options.reviews()).tombstones(projectId, thread.id))
-			return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message, deletions.get(position)) }
+			// 標記刪除的訊息不能修改（上面的 redactedAt），所以回應的訊息不會有刪除標記。
+			return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message) }
 		},
 
 		async removeMessage(idOrSlug: string, threadId: string, position: number, actor: ProjectActor) {
@@ -979,11 +988,12 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				threadId,
 				targetPosition: position,
 				author: authorOf(who),
-				// 刪的不是自己的訊息：記進操作紀錄，誰刪的、原本是誰寫的（D292）。
-				...(byAdmin ? { audit: { actor: actor as AuditActor, details: { position, messageAuthor: message.author.accountId, messageVia: message.author.via } } } : {}),
+				// 刪的不是自己的訊息：記進操作紀錄，誰刪的、原本是誰寫的（D292），不記內容。
+				...(byAdmin ? { audit: { action: 'review.message_deleted' as const, actor: actor as AuditActor, details: { position, messageAuthor: message.author.accountId, messageVia: message.author.via } } } : {}),
 			})
 			if (added === undefined) throw notFound()
 			if (added === 'duplicate') throw new ReviewError('review.invalid_transition', 'The message is already marked deleted.')
+			if (added === 'claimed') throw beingArchived('the message')
 			const deleted = deletionOf(added)
 			const view = target.kind === 'db' ? messageView(message as ReviewMessageRecord, deleted) : archivedMessageView(message as ArchivedMessage, deleted)
 			return { thread: await threadViewAfterTombstone(projectId, threadId), message: view, removal: 'tombstone' as const }
@@ -997,8 +1007,9 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const decision = await (await options.reviews()).decision(projectId, thread.id)
 			if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to edit.')
 			await requireDecisionAuthor(projectId, who, decision.author, thread, 'edit the Decision of')
-			const changed = await (await options.reviews()).mutateDecision(projectId, thread.id, (current, _recorded, now) => {
+			const changed = await (await options.reviews()).mutateDecision(projectId, thread.id, (current, recorded, now) => {
 				if (editWindowClosed(current, now)) throw notEditable(current, 'the Decision')
+				if (recorded.redactedAt !== null) throw new ReviewError('review.not_editable', 'The Decision was marked deleted and its explanation removed (D298), so it cannot be edited.')
 				return { body }
 			})
 			if (!changed) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to edit.')
@@ -1010,7 +1021,10 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			requireTokenCanAct(who)
 			const store = await options.reviews()
 			const thread = isUuidV7(threadId) ? await store.get(projectId, threadId) : undefined
-			if (thread && !editWindowClosed(thread, now())) {
+			// 管理者標記刪除別人的 Decision 一律是標記刪除（D298）：撤回只有記錄的人能做。
+			const recordedHere = thread ? await store.decision(projectId, thread.id) : undefined
+			const adminOnOthers = recordedHere !== undefined && recordedHere.author.accountId !== who.accountId && await isMessageAdmin(who, actor)
+			if (thread && !adminOnOthers && !editWindowClosed(thread, now())) {
 				const decision = await store.decision(projectId, thread.id)
 				if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to withdraw.')
 				await requireDecisionAuthor(projectId, who, decision.author, thread, 'withdraw the Decision of')
@@ -1027,11 +1041,19 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const target = await tombstoneTarget(projectId, threadId)
 			const decision = target.kind === 'db' ? await store.decision(projectId, threadId) : target.thread.decision
 			if (!decision) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to mark deleted.')
-			await requireDecisionAuthor(projectId, who, decision.author, target.anchor, 'mark the Decision deleted on')
+			// 記錄的人（要有定案權限），或管理者（D298：只拿掉說明，Decision 本身、綁定的 digest 和效力不變）。
+			const byAdmin = decision.author.accountId !== who.accountId && await isMessageAdmin(who, actor)
+			if (!byAdmin) await requireDecisionAuthor(projectId, who, decision.author, target.anchor, 'mark the Decision deleted on')
 			if (target.deletions.has(DECISION_TOMBSTONE_POSITION)) throw new ReviewError('review.invalid_transition', 'The Decision is already marked deleted.')
-			const added = await store.addTombstone(projectId, { threadId, targetPosition: DECISION_TOMBSTONE_POSITION, author: authorOf(who) })
+			const added = await store.addTombstone(projectId, {
+				threadId,
+				targetPosition: DECISION_TOMBSTONE_POSITION,
+				author: authorOf(who),
+				...(byAdmin ? { audit: { action: 'review.decision_deleted' as const, actor: actor as AuditActor, details: { decisionAuthor: decision.author.accountId } } } : {}),
+			})
 			if (added === undefined) throw notFound()
 			if (added === 'duplicate') throw new ReviewError('review.invalid_transition', 'The Decision is already marked deleted.')
+			if (added === 'claimed') throw beingArchived('the Decision')
 			return { thread: await threadViewAfterTombstone(projectId, threadId), removal: 'tombstone' as const }
 		},
 

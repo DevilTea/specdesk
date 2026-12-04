@@ -81,6 +81,8 @@ export type ReviewMessageRecord = Readonly<{
 	createdAt: number
 	editedAt: number | null
 	withdrawnAt: number | null
+	/** 歸檔前被標記刪除、內容已經清掉的時間（D297）。 */
+	redactedAt: number | null
 }>
 
 /** resolve 時記錄的 Decision（D76、D265）。 */
@@ -91,6 +93,8 @@ export type ReviewDecisionRecord = Readonly<{
 	seen: ReviewSeen | null
 	createdAt: number
 	editedAt: number | null
+	/** 歸檔前被標記刪除、說明已經清掉的時間（D297、D298）。 */
+	redactedAt: number | null
 }>
 
 export type NewReviewDecision = Readonly<{ body: string; author: ReviewAuthor; seen: ReviewSeen | null }>
@@ -206,7 +210,7 @@ function authorColumns(author: ReviewAuthor) {
 }
 
 function decisionOf(row: DecisionRow): ReviewDecisionRecord {
-	return Object.freeze({ threadId: row.thread_id, body: row.body, author: authorOfRow(row), seen: seenOfRow(row), createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at) })
+	return Object.freeze({ threadId: row.thread_id, body: row.body, author: authorOfRow(row), seen: seenOfRow(row), createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at), redactedAt: row.redacted_at === null ? null : Number(row.redacted_at) })
 }
 
 function tombstoneOf(row: TombstoneRow): ReviewTombstoneRecord {
@@ -252,6 +256,7 @@ function messageOf(row: MessageRow): ReviewMessageRecord {
 		createdAt: Number(row.created_at),
 		editedAt: row.edited_at === null ? null : Number(row.edited_at),
 		withdrawnAt: row.withdrawn_at === null ? null : Number(row.withdrawn_at),
+		redactedAt: row.redacted_at === null ? null : Number(row.redacted_at),
 	})
 }
 
@@ -270,6 +275,7 @@ function messageRow(projectId: string, threadId: string, position: number, messa
 		created_at: now,
 		edited_at: null,
 		withdrawn_at: null,
+		redacted_at: null,
 	}
 }
 
@@ -397,7 +403,7 @@ export class ReviewThreadStore {
 			// resolve 時記錄的 Decision（D76）：和狀態改變在同一個交易。
 			let recorded: DecisionRow | undefined
 			if (decision) {
-				recorded = { thread_id: threadId, project_id: projectId, body: decision.body, ...authorColumns(decision.author), ...seenColumns(decision.seen), created_at: now, edited_at: null }
+				recorded = { thread_id: threadId, project_id: projectId, body: decision.body, ...authorColumns(decision.author), ...seenColumns(decision.seen), created_at: now, edited_at: null, redacted_at: null }
 				await trx.insertInto('review_decisions').values(recorded).execute()
 			}
 			const thread = threadOf((await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()))
@@ -483,7 +489,12 @@ export class ReviewThreadStore {
 	}
 
 	/** 新增刪除標記；同一個對象已經有（還沒寫進 Git 的）標記時回傳 `duplicate`，專案正在刪除時回傳 undefined。 */
-	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor; audit?: Readonly<{ actor: AuditActor; details: AuditEventInput['details'] }> }>): Promise<ReviewTombstoneRecord | 'duplicate' | undefined> {
+	/**
+	 * 新增刪除標記。留言串還在資料庫（還沒歸檔）時，同一個交易把那則訊息的內容或 Decision 的說明清掉（D297、D298：歸檔時不寫進 Git，
+	 * specdesk 裡也找不回來）；已經歸檔的只是新增標記（D292：Git 裡的內容照舊在）。留言串正在歸檔（有歸檔的標記）時不新增，回傳 `claimed`：
+	 * 那一次歸檔已經讀了內容。
+	 */
+	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor; audit?: Readonly<{ action: 'review.message_deleted' | 'review.decision_deleted'; actor: AuditActor; details: AuditEventInput['details'] }> }>): Promise<ReviewTombstoneRecord | 'duplicate' | 'claimed' | undefined> {
 		const now = this.#now()
 		const row: TombstoneRow = { id: generateUuidV7(), project_id: projectId, thread_id: input.threadId, target_position: input.targetPosition, ...authorColumns(input.author), created_at: now, archive_claim: null, archive_held: null }
 		try {
@@ -491,9 +502,16 @@ export class ReviewThreadStore {
 				if (!await lockLiveProject(trx, projectId)) return undefined
 				const existing = await trx.selectFrom('review_tombstones').select('id').where('project_id', '=', projectId).where('thread_id', '=', input.threadId).where('target_position', '=', input.targetPosition).executeTakeFirst()
 				if (existing) return 'duplicate' as const
+				if (await lockThread(trx, projectId, input.threadId)) {
+					const thread = await trx.selectFrom('review_threads').select('archive_claim').where('id', '=', input.threadId).executeTakeFirstOrThrow()
+					if (thread.archive_claim !== null) return 'claimed' as const
+					if (input.targetPosition === DECISION_TOMBSTONE_POSITION)
+						await trx.updateTable('review_decisions').set({ body: '', redacted_at: now }).where('thread_id', '=', input.threadId).execute()
+					else await trx.updateTable('review_messages').set({ body: '', redacted_at: now }).where('thread_id', '=', input.threadId).where('position', '=', input.targetPosition).execute()
+				}
 				await trx.insertInto('review_tombstones').values(row).execute()
-				// 管理者刪別人的訊息（D292）：同一個交易記進操作紀錄。
-				if (input.audit) await recordProjectOperation(trx, { actor: input.audit.actor, action: 'review.message_deleted', projectId, target: { kind: 'review_thread', id: input.threadId }, ...(input.audit.details ? { details: input.audit.details } : {}) }, now)
+				// 管理者刪別人的訊息或 Decision（D292、D298）：同一個交易記進操作紀錄。
+				if (input.audit) await recordProjectOperation(trx, { actor: input.audit.actor, action: input.audit.action, projectId, target: { kind: 'review_thread', id: input.threadId }, ...(input.audit.details ? { details: input.audit.details } : {}) }, now)
 				return tombstoneOf(row)
 			})
 		}
