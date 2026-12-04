@@ -425,7 +425,7 @@ describe('merifold checks as advisory diagnostics (11 §7.4, D241)', () => {
 		expect(codes(check.findings)).toEqual([['lifecycle.define_warning', expect.stringMatching(/^\/model/u)], ['lifecycle.assertion_failed', '/model/assertions/claimCanBeLifted'], ...SLICE_A_LINTS])
 		// dead end 是未完成（D276）；探索性 assertion 的 FAIL 是資訊，以限定路徑識別〔推得：D265、D277〕。
 		expect(check.findings[0]).toMatchObject({ level: 'advisory', kind: 'unfinished', message: expect.stringContaining('DEAD_END_STATE') })
-		expect(check.findings[1]).toMatchObject({ kind: 'information', assertion: 'assertions/claimCanBeLifted', message: expect.stringContaining('assertion assertions/claimCanBeLifted fails') })
+		expect(check.findings[1]).toMatchObject({ kind: 'information', assertion: 'claimCanBeLifted', message: expect.stringContaining('assertion claimCanBeLifted fails') })
 	})
 
 	it('reports the failed escapeHatch assertion of the pre-D219 variant with its witness; the final model passes it (exit condition 3)', () => {

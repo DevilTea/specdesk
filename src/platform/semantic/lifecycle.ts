@@ -50,7 +50,7 @@ import { DERIVED_FROM_FIELD, SemanticValidationError, validateDerivedFromField }
  * **接下來的工作項目接上的地方**：
  * - P1-18 錨點：{@link lifecycleNames} 給出公開事件和每個 member 路徑的狀態（`<member 路徑>=<state>`，D256），外殼的 `events[e].condition`
  *   是條件事件的標示。
- * - P1-19 整合層的檢查和檢視（`lifecycle-lint.ts`）：`fold` 這裡檢查名稱存在，細狀態的鏈（a 併進 b、b 又併進 c）寫入時拒絕；折疊、
+ * - P1-19 整合層的檢查和檢視（`lifecycle-lint.ts`）：`fold` 這裡檢查名稱存在，細狀態的鏈（a 併進 b、b 又併進 c）不拒絕，由整合層照 D301 處理；折疊、
  *   非決定性和其他 lint 在 `lifecycle-lint.ts`，member 的列舉用 {@link lifecycleMemberDeclarations}。
  * - P1-21 `eventPath`：在 `defineLifecycleModel` 的 definition 上用 merifold 的 `transition()` 重放。
  * - P1-22 衍生 Gherkin：`generateTestPlan(definition, { coverage: { kind: 'effects' } })` 加上外殼的 title 和敘述。
@@ -207,24 +207,37 @@ export function lifecycleMemberDeclarations(model: unknown, limit: number): Read
 	return { members, truncated }
 }
 
+/** snapshot 裡的一個 FSM 葉子：member 路徑（單一 FSM 是 `undefined`）和狀態。 */
+export type SnapshotLeaf = Readonly<{ member: string | undefined; state: string }>
+
 /**
- * merifold 的 snapshot 換成狀態 key，依 snapshot 的 member 順序（P1-19 的可用事件表和折疊）：單一 FSM 的 snapshot 是
- * `{ <根的 id>: <state> }`，key 是狀態名稱；合成以 `.` 連接各層 member，key 是 `<member 路徑>=<state>`（D256）。和
- * `derived-paths.ts`、`event-path.ts` 的寫法相同。
+ * merifold 的 snapshot 換成 FSM 葉子，依 snapshot 的 member 順序：單一 FSM 的 snapshot 是 `{ <根的 id>: <state> }`；合成以 `.`
+ * 連接各層 member（D256）。snapshot 換成狀態 key 只有這一份寫法：衍生路徑（`derived-paths.ts`）、`eventPath` 重放
+ * （`event-path.ts`）、整合層的可用事件表和折疊（`lifecycle-lint.ts`）都用它，彼此不會不一致。
  */
-export function snapshotStateKeys(snapshot: unknown, fsm: boolean): readonly string[] {
+export function snapshotStateEntries(snapshot: unknown, fsm: boolean): readonly SnapshotLeaf[] {
 	if (!isRecord(snapshot)) return []
-	if (fsm) return Object.values(snapshot).filter((value): value is string => typeof value === 'string')
-	const keys: string[] = []
+	if (fsm) return Object.values(snapshot).filter((value): value is string => typeof value === 'string').map(state => ({ member: undefined, state }))
+	const entries: SnapshotLeaf[] = []
 	const walk = (node: Record<string, unknown>, prefix: string) => {
 		for (const [member, value] of Object.entries(node)) {
 			const path = prefix === '' ? member : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${member}`
-			if (typeof value === 'string') keys.push(`${path}${LIFECYCLE_STATE_KEY_SEPARATOR}${value}`)
+			if (typeof value === 'string') entries.push({ member: path, state: value })
 			else if (isRecord(value)) walk(value, path)
 		}
 	}
 	walk(snapshot, '')
-	return keys
+	return entries
+}
+
+/** 一個葉子的狀態 key：單一 FSM 是狀態名稱，合成是 `<member 路徑>=<state>`（11 §7.2、D256）。 */
+export function stateEntryKey(entry: SnapshotLeaf): string {
+	return entry.member === undefined ? entry.state : `${entry.member}${LIFECYCLE_STATE_KEY_SEPARATOR}${entry.state}`
+}
+
+/** merifold 的 snapshot 換成狀態 key（{@link snapshotStateEntries} 加上 {@link stateEntryKey}）。 */
+export function snapshotStateKeys(snapshot: unknown, fsm: boolean): readonly string[] {
+	return snapshotStateEntries(snapshot, fsm).map(stateEntryKey)
 }
 
 /** 一個 Lifecycle 的狀態 key（`states` 外殼、錨點的 `state`）指到哪裡；不存在時說明是 member 還是狀態不存在。 */
@@ -455,9 +468,6 @@ function fold(issues: Issues, value: unknown, names: LifecycleNames): void {
 		if (states && !states.has(fine)) issues.add('lifecycle.unknown_state', at, `${fine} is not a state of ${typeof value.member === 'string' ? `the member ${value.member}` : 'the model'} (11 §7.2).`)
 		if (typeof coarse !== 'string') issues.add('semantic.invalid_value', at, 'A fold maps a fine state to the name of a coarse state.')
 		else if (coarse === fine) issues.add('semantic.invalid_value', at, `${fine} cannot fold into itself; leave it out.`)
-		// 粗狀態本身又被併進別的狀態（a 併進 b、b 又併進 c）：同一份 fold 裡 b 同時是留下的粗狀態和被併掉的細狀態，是資源本身的
-		// 不一致，寫入時拒絕（P1-19；11 §2〔推得：11 §2〕）。直接寫 a 併進 c。
-		else if (Object.hasOwn(value.merge, coarse)) issues.add('semantic.invalid_value', at, `${coarse} is itself folded into ${String(value.merge[coarse])}; fold ${fine} straight into the coarse state that stays (11 §7.2).`)
 		else if (states && !states.has(coarse)) issues.add('lifecycle.unknown_state', at, `${coarse} is not a state of ${typeof value.member === 'string' ? `the member ${value.member}` : 'the model'} (11 §7.2).`)
 	}
 }

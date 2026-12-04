@@ -31,7 +31,7 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
-import { withoutLifecycleChecks } from './support/lifecycle-checks'
+import { LIFECYCLE_CHECK_CODES, withoutLifecycleChecks } from './support/lifecycle-checks'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -364,6 +364,8 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const id = written.aliases['tmp:cs']!
 		expect(written).toMatchObject({ written: true, changeSet: { writeSequence: 1 } })
 		expect(written.diagnostics.map(item => [item.code, item.resource.id])).toEqual([['lifecycle.define_warning', id], ['lifecycle.assertion_failed', id], ['lifecycle.single_outcome_step', id], ['lifecycle.single_outcome_step', id], ['lifecycle.user_cannot_finish', id]])
+		// 每一筆 Lifecycle 的檢查結果只在 diagnostics 出現一次（24 §1），validation 不重複列出。
+		expect(written.validation.filter(item => item.node === id && LIFECYCLE_CHECK_CODES.has(item.code))).toEqual([])
 		const detail = await h.service.get(h.projectId, opened.id, pm)
 		expect(detail.changedPaths).toContain(`semantic/lifecycles/${id}.json`)
 		expect(detail.authors).toEqual([expect.objectContaining({ accountId: pm.accountId, categories: ['semantic'] })])
@@ -435,7 +437,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		] }, pm)
 		const scenarioId = written.aliases['tmp:s']!
 		const lifecycleId = written.aliases['tmp:door']!
-		expect(withoutLifecycleChecks(written.validation)).toEqual([])
+		expect(written.validation).toEqual([])
 		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ node: { data: { eventPath: { lifecycleId, events: ['open', 'close'] } } }, replay: { status: 'walked', checked: true, reached: ['closed'] } })
 
 		const lifecycleRevision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
@@ -448,7 +450,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		// 不存在的事件：寫得進去，寫入的回應和 validate 都報 D110 的 error。
 		const scenarioRevision = (await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).resource.revision
 		const missing = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: scenarioId, data: { title: '開門', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [written.aliases['tmp:r']!], eventPath: { lifecycleId, events: ['close', 'slam'] } } }], expectedRevisions: { [scenarioId]: scenarioRevision } }, pm)
-		expect(withoutLifecycleChecks(missing.validation).map(item => [item.level, item.code, item.path])).toEqual([['error', 'event_path.event_missing', '/eventPath/events/1']])
+		expect(missing.validation.map(item => [item.level, item.code, item.path])).toEqual([['error', 'event_path.event_missing', '/eventPath/events/1']])
 		expect((await h.semantic.validate(h.projectId, opened.id, pm)).mergeBlocked).toBe(true)
 	})
 
@@ -470,7 +472,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const lifecycleId = written.aliases['tmp:door']!
 		const featureId = written.aliases['tmp:f']!
 		// 寫到的 Lifecycle 的條件事件 denied 沒有 condition Rule：建議性診斷，不擋。
-		expect(withoutLifecycleChecks(written.validation).map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'lifecycle.condition_event_unanchored', '/events/denied/condition']])
+		expect(written.validation.map(item => [item.level, item.code, item.path])).toEqual([['advisory', 'lifecycle.condition_event_unanchored', '/events/denied/condition']])
 		expect(await h.semantic.node(h.projectId, opened.id, written.aliases['tmp:r']!, pm)).toMatchObject({ node: { data: { anchors: [{ lifecycleId, event: 'granted', kind: 'condition' }] } } })
 
 		// condition 錨定在狀態上：寫入時整批拒絕。
@@ -482,7 +484,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const fixed = await h.semantic.write(h.projectId, opened.id, { operations: [
 			{ op: 'create', kind: 'rule', owner: featureId, data: { statement: '刷卡失敗不開門', anchors: [{ lifecycleId, event: 'denied', kind: 'condition' }] } },
 		], expectedRevisions: { [featureId]: feature.resource.revision } }, pm)
-		expect(withoutLifecycleChecks(fixed.validation)).toEqual([])
+		expect(fixed.validation).toEqual([])
 		const clean = await h.semantic.validate(h.projectId, opened.id, pm)
 		expect(withoutLifecycleChecks(clean.diagnostics)).toEqual([])
 		expect(clean.mergeBlocked).toBe(false)

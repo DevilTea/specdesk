@@ -15,11 +15,13 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
  * | --- | --- | --- | --- |
  * | `lifecycle.event_wording_missing` | 公開事件在外殼沒有 title 或發動者 | 未完成 | 11 §7.4〔推得：D276〕 |
  * | `lifecycle.state_wording_missing` | 狀態在外殼沒有敘述 | 未完成 | 11 §7.4〔推得：D276〕 |
- * | `lifecycle.single_outcome_step` | 過渡步驟只有一種結果 | 未完成 | 11 §7.4、D276 |
+ * | `lifecycle.single_outcome_step` | 過渡步驟只有一種結果 | 未完成 | 11 §7.4、D276、D300 |
+ * | `lifecycle.interrupt_only_step` | 過渡步驟只有中斷事件離開，沒有一般的結果 | 未完成 | 11 §7.4〔推得：D276、D300〕 |
  * | `lifecycle.empty_state_machine` | 空的狀態機：沒有會改變狀態的轉換；不需要 Lifecycle，改寫成 Rule（或決策表） | 未完成 | 11 §7.4、D260、D276 |
  * | `lifecycle.user_cannot_finish` | 只用使用者能無條件發動的事件，有走不到 final 的可達狀態（只檢查有 final 的模型） | 資訊 | 11 §7.4、D296 |
+ * | `lifecycle.fold_chain` | `fold.merge` 的鏈（a 併進 b、b 又併進 c）或循環，請作者改寫 | 未完成 | D301 |
  * | `lifecycle.fold_nondeterministic` | 折疊檢視裡同一個粗狀態、同一個事件到不同的粗狀態 | 資訊 | 11 §7.4、D276 |
- * | `lifecycle.check_incomplete` | 可達狀態或轉換超過整合層檢查的上限，或 FSM member 太多 | 檢查沒有完成 | 11 §7.2、D276 |
+ * | `lifecycle.check_incomplete` | 可達狀態或轉換超過整合層檢查的上限，或 FSM member 太多；不改變 `checkLifecycle` 的 `status`（只看 `define()` 和 `verifyAssertions`，D279） | 檢查沒有完成 | 11 §7.2、D276 |
  * | `lifecycle.more_findings` | 同一種診斷超過 {@link LIFECYCLE_FINDING_LIST_LIMIT} 筆，其餘合成一筆 | 同那一種 | — |
  *
  * 各項的細節：
@@ -37,8 +39,9 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
  *   是服務做到一半的中途步驟，主體不會停在那裡，所以只列出不是過渡步驟的狀態，訊息另外寫出包括過渡步驟的總數（和試作
  *   `lib/escape.mjs`、`out/a-variant-pre-D219.escape.txt` 相同）；沒有這種狀態時不產生診斷。
  * - **折疊**（11 §7.5「依 `fold` 算出的抽象圖」）：外殼有 `fold` 時，把每個可達的轉換投影到 `fold.member`（單一 FSM 是根的狀態），
- *   細狀態依 `fold.merge` 換成粗狀態。非決定性照 11 §7.4 的字面：同一個粗狀態、同一個事件，折疊後到的粗狀態不只一個；留在原來的
- *   粗狀態也算一個（試作 `lib/fold.mjs` 畫圖時略過自我迴圈，所以沒有算它）。
+ *   細狀態依 `fold.merge` 換成粗狀態；merge 的鏈照鏈走到最後的粗狀態，另外產生 `fold_chain`，鏈形成循環時沒有折疊檢視、也不檢查
+ *   非決定性（D301）。非決定性照 11 §7.4 的字面：同一個粗狀態、同一個事件，折疊後到的粗狀態不只一個；留在原來的粗狀態也算一個
+ *   （試作 `lib/fold.mjs` 畫圖時略過自我迴圈，所以沒有算它）。
  *
  * **檢視**（{@link lifecycleViews}；11 §7.5「每個 member 一張狀態圖；依 `fold` 算出的抽象圖；可用事件表」；24 §1 讀取工具的檢視）：
  * 都從模型計算，不另外存。
@@ -120,6 +123,8 @@ function buildGraph(definition: ValidDefinition, fsm: boolean): LifecycleGraph {
 // ---- 檢查 ----
 
 export type SingleOutcomeStep = Readonly<{ key: string; path: string; event: string; target: string }>
+/** 只有中斷事件離開的過渡步驟：`events` 是那些中斷（member 的事件名稱）。 */
+export type InterruptOnlyStep = Readonly<{ key: string; path: string; events: readonly string[] }>
 export type UserCannotFinish = Readonly<{ reachable: number; stuck: number; stable: readonly (readonly string[])[] }>
 export type FoldNondeterminism = Readonly<{ source: string; event: string; targets: readonly string[] }>
 
@@ -127,6 +132,8 @@ export type LifecycleLint = Readonly<{
 	findings: readonly LifecycleLintFinding[]
 	/** 過渡步驟只有一種結果（`single_outcome_step` 的內容）。 */
 	singleOutcome: readonly SingleOutcomeStep[]
+	/** 只有中斷、沒有一般結果的過渡步驟（`interrupt_only_step` 的內容）。 */
+	interruptOnly: readonly InterruptOnlyStep[]
 	/** 只用使用者無條件事件到不了 final：只有在有 final、可達的圖在上限內時才有（`stable` 是空的時候沒有診斷）。 */
 	userCannotFinish?: UserCannotFinish
 	/** 空的狀態機：可達的圖在上限內時才有。 */
@@ -166,15 +173,23 @@ export function lintLifecycle(data: LifecycleData, definition: Definition): Life
 	}
 	listed(findings, stateItems)
 
-	// 過渡步驟只有一種結果（11 §7.4、D276）。
-	const singleOutcome = singleOutcomeSteps(data, members)
+	// 過渡步驟只有一種結果（11 §7.4、D276）；只有中斷、沒有一般結果的過渡步驟也算未完成〔推得：D276、D300〕。
+	const { singleOutcome, interruptOnly } = transientSteps(data, members)
 	listed(findings, singleOutcome.map(step => ({ level: 'advisory', kind: 'unfinished', code: 'lifecycle.single_outcome_step', path: step.path, message: `The transient step ${step.key} has only one outcome: it is left only on ${step.event} (to ${step.target}), which claims this step never fails; confirm that, or model its other outcomes (11 §7.4).` })))
+	listed(findings, interruptOnly.map(step => ({ level: 'advisory', kind: 'unfinished', code: 'lifecycle.interrupt_only_step', path: step.path, message: `The transient step ${step.key} is left only by interrupt events (${step.events.join(', ')}), so it has no outcome of its own; model how the step finishes (11 §7.4, D300).` })))
 
-	if (!definition.valid) return { findings, singleOutcome }
+	// fold.merge 的鏈（D301）：折疊檢視照鏈走到最後的粗狀態，診斷請作者改寫；有循環時沒有折疊檢視。
+	const fold = foldMerge(data)
+	listed(findings, fold.chains.map(chain => ({ level: 'advisory', kind: 'unfinished', code: 'lifecycle.fold_chain', path: jsonPointer('/fold/merge', chain.fine), message: chain.cycle
+		? `fold.merge folds ${chain.fine} into ${chain.via[1]}, and following the merges (${chain.via.join(' → ')}) runs into a cycle, so there is no folded view; fold each fine state straight into a coarse state that stays (11 §7.2, D301).`
+		: `fold.merge folds ${chain.fine} into ${chain.via[1]}, which is itself folded (${chain.via.join(' → ')}); the folded view follows the chain to ${chain.via.at(-1)}, but write ${chain.fine}: ${chain.via.at(-1)} directly (11 §7.2, D301).` })))
+
+	const base = { singleOutcome, interruptOnly }
+	if (!definition.valid) return { findings, ...base }
 	const graph = lifecycleGraph(definition, fsm)
 	if (graph.status === 'incomplete') {
 		findings.push({ level: 'advisory', kind: 'checkIncomplete', code: 'lifecycle.check_incomplete', path: '/model', message: `The integration checks over reachable states (empty state machine, events a user can raise, folded view) did not run: ${graph.message} (11 §7.2, §7.4).` })
-		return { findings, singleOutcome }
+		return { findings, ...base }
 	}
 
 	// 空的狀態機（11 §7.4，訊息照 D260）。
@@ -195,11 +210,11 @@ export function lintLifecycle(data: LifecycleData, definition: Definition): Life
 
 	// 折疊的非決定性（11 §7.4；D276：只是資訊）。
 	let nondeterministic: readonly FoldNondeterminism[] | undefined
-	if (data.fold !== undefined) {
-		nondeterministic = foldGraph(data, graph).nondeterministic
+	if (data.fold !== undefined && fold.resolved) {
+		nondeterministic = foldGraph(data, fold.resolved, graph).nondeterministic
 		listed(findings, nondeterministic.map(item => ({ level: 'advisory', kind: 'information', code: 'lifecycle.fold_nondeterministic', path: '/fold', message: `In the folded view${data.fold?.member === undefined ? '' : ` on ${data.fold.member}`}, the event ${item.event} from the coarse state ${item.source} leads to different coarse states (${item.targets.join(', ')}); the abstract view cannot tell them apart, so the difference needs its own coarse state or event (11 §7.4).` })))
 	}
-	return { findings, singleOutcome, empty, ...(userCannotFinish ? { userCannotFinish } : {}), ...(nondeterministic ? { nondeterministic } : {}) }
+	return { findings, ...base, empty, ...(userCannotFinish ? { userCannotFinish } : {}), ...(nondeterministic ? { nondeterministic } : {}) }
 }
 
 /** 同一種診斷超過 {@link LIFECYCLE_FINDING_LIST_LIMIT} 筆時，其餘合成一筆。 */
@@ -219,19 +234,26 @@ function stateKey(member: LifecycleMemberDeclaration, state: string): string {
 	return member.member === undefined ? state : `${member.member}${LIFECYCLE_STATE_KEY_SEPARATOR}${state}`
 }
 
-/** 過渡步驟只有一種結果：外殼標成過渡步驟的狀態，宣告裡離開它（目標不是自己）的事件只有一個。 */
-export function singleOutcomeSteps(data: LifecycleData, members: readonly LifecycleMemberDeclaration[]): readonly SingleOutcomeStep[] {
-	const steps: SingleOutcomeStep[] = []
+/**
+ * 外殼標成過渡步驟的狀態，看宣告裡離開它（目標不是自己）的事件：不算中斷（D300）的只有一個時是「只有一種結果」；有離開的事件、
+ * 但全部是中斷時是「只有中斷」〔推得：D276、D300〕。都沒有離開的事件時不在這裡（dead end 由 `define()` 報）。
+ */
+export function transientSteps(data: LifecycleData, members: readonly LifecycleMemberDeclaration[]): Readonly<{ singleOutcome: readonly SingleOutcomeStep[]; interruptOnly: readonly InterruptOnlyStep[] }> {
+	const singleOutcome: SingleOutcomeStep[] = []
+	const interruptOnly: InterruptOnlyStep[] = []
 	for (const member of members) {
 		const states = isRecord(member.declaration.states) ? member.declaration.states : {}
 		for (const [state, value] of Object.entries(states)) {
 			const key = stateKey(member, state)
 			if (data.states?.[key]?.transient !== true || !isRecord(value) || value.type === 'final') continue
-			const exits = Object.entries(isRecord(value.on) ? value.on : {}).filter(([event, target]) => target !== state && !interrupt(data, member, event))
-			if (exits.length === 1) steps.push({ key, path: jsonPointer(jsonPointer(member.pointer, 'states'), state), event: exits[0]![0], target: String(exits[0]![1]) })
+			const path = jsonPointer(jsonPointer(member.pointer, 'states'), state)
+			const leaving = Object.entries(isRecord(value.on) ? value.on : {}).filter(([, target]) => target !== state)
+			const exits = leaving.filter(([event]) => !interrupt(data, member, event))
+			if (exits.length === 1) singleOutcome.push({ key, path, event: exits[0]![0], target: String(exits[0]![1]) })
+			else if (exits.length === 0 && leaving.length > 0) interruptOnly.push({ key, path, events: leaving.map(([event]) => event) })
 		}
 	}
-	return steps
+	return { singleOutcome, interruptOnly }
 }
 
 /**
@@ -284,20 +306,52 @@ export function userOnlyFinish(data: LifecycleData, graph: Extract<LifecycleGrap
 
 type FoldEdge = Readonly<{ source: string; target: string; events: readonly string[] }>
 
-/** 狀態 key 投影到 `fold.member`（單一 FSM 是根的狀態），再依 `fold.merge` 換成粗狀態。 */
-function foldProjection(data: LifecycleData): (keys: readonly string[]) => string {
-	const member = data.fold?.member
+/** `fold.merge` 的一條鏈（D301）：`via` 從細狀態沿著 merge 走到的狀態；`cycle` 時最後一個是重複出現的狀態。 */
+export type FoldChain = Readonly<{ fine: string; via: readonly string[]; cycle: boolean }>
+
+/**
+ * `fold.merge` 照鏈走到底（D301）：a 併進 b、b 又併進 c 時，a 的粗狀態是 c，並列出這條鏈。鏈形成循環時 `resolved` 是
+ * `undefined`，沒有折疊檢視。
+ */
+export function foldMerge(data: LifecycleData): Readonly<{ resolved?: ReadonlyMap<string, string>; chains: readonly FoldChain[] }> {
 	const merge = data.fold?.merge ?? {}
+	const resolved = new Map<string, string>()
+	const chains: FoldChain[] = []
+	let cyclic = false
+	for (const [fine, coarse] of Object.entries(merge)) {
+		const via = [fine, coarse]
+		const seen = new Set(via)
+		let current = coarse
+		let cycle = false
+		while (Object.hasOwn(merge, current)) {
+			current = merge[current]!
+			via.push(current)
+			if (seen.has(current)) {
+				cycle = true
+				break
+			}
+			seen.add(current)
+		}
+		if (via.length > 2) chains.push({ fine, via, cycle })
+		cyclic ||= cycle
+		resolved.set(fine, current)
+	}
+	return { ...(cyclic ? {} : { resolved }), chains }
+}
+
+/** 狀態 key 投影到 `fold.member`（單一 FSM 是根的狀態），再換成粗狀態（`resolved` 是照鏈走到底的 merge）。 */
+function foldProjection(data: LifecycleData, resolved: ReadonlyMap<string, string>): (keys: readonly string[]) => string {
+	const member = data.fold?.member
 	const prefix = member === undefined ? undefined : `${member}${LIFECYCLE_STATE_KEY_SEPARATOR}`
 	return (keys) => {
 		const key = prefix === undefined ? keys[0]! : keys.find(item => item.startsWith(prefix))!
 		const state = prefix === undefined ? key : key.slice(prefix.length)
-		return Object.hasOwn(merge, state) ? merge[state]! : state
+		return resolved.get(state) ?? state
 	}
 }
 
-function foldGraph(data: LifecycleData, graph: Extract<LifecycleGraph, { status: 'complete' }>): Readonly<{ initial: string; states: readonly string[]; edges: readonly FoldEdge[]; nondeterministic: readonly FoldNondeterminism[] }> {
-	const project = foldProjection(data)
+function foldGraph(data: LifecycleData, resolved: ReadonlyMap<string, string>, graph: Extract<LifecycleGraph, { status: 'complete' }>): Readonly<{ initial: string; states: readonly string[]; edges: readonly FoldEdge[]; nondeterministic: readonly FoldNondeterminism[] }> {
+	const project = foldProjection(data, resolved)
 	const coarse = graph.states.map(project)
 	const edges = new Map<string, { source: string; target: string; events: Set<string> }>()
 	const outcomes = new Map<string, { source: string; event: string; targets: Set<string> }>()
@@ -324,7 +378,8 @@ function foldGraph(data: LifecycleData, graph: Extract<LifecycleGraph, { status:
 export const LIFECYCLE_VIEW_NAMES = Object.freeze(['diagrams', 'folded', 'enabled'] as const)
 export type LifecycleViewName = typeof LIFECYCLE_VIEW_NAMES[number]
 
-export type Unavailable = Readonly<{ status: 'unavailable'; reason: 'budget' | 'invalid'; message: string }>
+/** 檢視算不出來：`budget` 超過上限，`invalid` 模型無效，`fold_cycle` 是 `fold.merge` 的鏈形成循環（D301，只有折疊檢視）。 */
+export type Unavailable = Readonly<{ status: 'unavailable'; reason: 'budget' | 'invalid' | 'fold_cycle'; message: string }>
 
 export type MemberDiagram = Readonly<{
 	/** member 路徑；單一 FSM 是 `undefined`。 */
@@ -404,9 +459,11 @@ function memberDiagrams(data: LifecycleData): Readonly<{ members: readonly Membe
 
 function foldedView(data: LifecycleData, graph: () => Extract<LifecycleGraph, { status: 'complete' }> | Unavailable): FoldedView | null {
 	if (data.fold === undefined) return null
+	const { resolved } = foldMerge(data)
+	if (!resolved) return { status: 'unavailable', reason: 'fold_cycle', message: 'fold.merge folds states into each other in a cycle, so there is no folded view (11 §7.2, D301).' }
 	const found = graph()
 	if (found.status === 'unavailable') return found
-	const folded = foldGraph(data, found)
+	const folded = foldGraph(data, resolved, found)
 	const edges = folded.edges.flatMap(edge => edge.events.map(event => ({ source: edge.source, event, target: edge.target })))
 	return {
 		status: 'complete',
@@ -416,7 +473,7 @@ function foldedView(data: LifecycleData, graph: () => Extract<LifecycleGraph, { 
 		states: folded.states,
 		edges: folded.edges,
 		nondeterministic: folded.nondeterministic,
-		mermaid: mermaid(folded.initial, edges, [...new Set(found.states.map(foldProjection(data)).filter((_, index) => found.finals[index]))], false),
+		mermaid: mermaid(folded.initial, edges, [...new Set(found.states.map(foldProjection(data, resolved)).filter((_, index) => found.finals[index]))], false),
 	}
 }
 

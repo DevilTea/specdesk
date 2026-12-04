@@ -1,7 +1,7 @@
 import { generateTestPlan, type Snapshot, type TestPlanLimits } from '@deviltea/merifold'
 
 import { isRecord, type Diagnostic } from '../../domain/validation'
-import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleDigest } from './lifecycle'
+import { LIFECYCLE_MEMBER_PATH_SEPARATOR, lifecycleDigest, snapshotStateEntries, stateEntryKey, type SnapshotLeaf } from './lifecycle'
 import { defineLifecycleModel } from './lifecycle-check'
 
 /**
@@ -151,7 +151,7 @@ export function deriveLifecyclePaths(model: unknown, options: DerivedPathOptions
 }
 
 /** 一個狀態的葉子和狀態 key；同一次衍生裡相同的狀態共用同一份（{@link snapshotStates}）。 */
-type SnapshotStates = Readonly<{ entries: readonly StateEntry[]; keys: readonly string[] }>
+type SnapshotStates = Readonly<{ entries: readonly SnapshotLeaf[]; keys: readonly string[] }>
 
 function derive(model: unknown, digest: string, coverage: DerivedCoverage, compact: boolean, limits: TestPlanLimits): DerivedPaths {
 	const base = { digest, coverage, compact, claim: DERIVED_PATHS_CLAIM } as const
@@ -176,8 +176,8 @@ function derive(model: unknown, digest: string, coverage: DerivedCoverage, compa
 	const receivers = receivingMembers(model)
 	const interned = new Map<string, SnapshotStates>()
 	const snapshotStates = (snapshot: Snapshot): SnapshotStates => {
-		const entries = stateEntries(snapshot, fsm)
-		const keys = entries.map(entryKey)
+		const entries = snapshotStateEntries(snapshot, fsm)
+		const keys = entries.map(stateEntryKey)
 		const id = keys.join('\n')
 		let found = interned.get(id)
 		if (!found) {
@@ -196,7 +196,7 @@ function derive(model: unknown, digest: string, coverage: DerivedCoverage, compa
 				id: derivedPathId(item.events),
 				events: [...item.events],
 				given: last.source.keys,
-				then: thenEntries({ source: last.source.entries, target: last.target.entries }, receivers(last.event), fsm).map(entryKey),
+				then: thenEntries({ source: last.source.entries, target: last.target.entries }, receivers(last.event), fsm).map(stateEntryKey),
 				steps: steps.map(step => ({ event: step.event, source: step.source.keys, target: step.target.keys })),
 			}
 		})
@@ -242,28 +242,6 @@ function compareCodeUnits(left: string, right: string): number {
 	return left < right ? -1 : left > right ? 1 : 0
 }
 
-/** snapshot 裡的一個 FSM 葉子：member 路徑（單一 FSM 是 `undefined`）和狀態。 */
-type StateEntry = Readonly<{ member: string | undefined; state: string }>
-
-function entryKey(entry: StateEntry): string {
-	return entry.member === undefined ? entry.state : `${entry.member}${LIFECYCLE_STATE_KEY_SEPARATOR}${entry.state}`
-}
-
-/** merifold 的 snapshot 換成狀態 key 的葉子（和 `event-path.ts` 的重放一樣：單一 FSM 是 `{ <根的 id>: <state> }`；合成以 `.` 連接各層 member）。 */
-function stateEntries(snapshot: Snapshot, fsm: boolean): readonly StateEntry[] {
-	if (fsm) return Object.values(snapshot).filter((value): value is string => typeof value === 'string').map(state => ({ member: undefined, state }))
-	const entries: StateEntry[] = []
-	const walk = (node: Snapshot, prefix: string) => {
-		for (const [member, value] of Object.entries(node)) {
-			const path = prefix === '' ? member : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${member}`
-			if (typeof value === 'string') entries.push({ member: path, state: value })
-			else walk(value, path)
-		}
-	}
-	walk(snapshot, '')
-	return entries
-}
-
 /** 合成的公開事件送到哪些直接 member（Config 的 `events`）；單一 FSM 沒有 member。 */
 function receivingMembers(model: unknown): (event: string) => readonly string[] {
 	const events = isRecord(model) && isRecord(model.events) ? model.events : {}
@@ -277,7 +255,7 @@ function receivingMembers(model: unknown): (event: string) => readonly string[] 
  * Then 的狀態（11 §7.5「en 改變的那些狀態」）：走到之後和之前不同的葉子。沒有任何葉子改變（自我迴圈）時，改列收到 en 的直接 member
  * 底下的葉子（巢狀合成是那個 member 路徑底下的全部葉子）；單一 FSM 是根的狀態。
  */
-function thenEntries(step: Readonly<{ source: readonly StateEntry[]; target: readonly StateEntry[] }>, receivers: readonly string[], fsm: boolean): readonly StateEntry[] {
+function thenEntries(step: Readonly<{ source: readonly SnapshotLeaf[]; target: readonly SnapshotLeaf[] }>, receivers: readonly string[], fsm: boolean): readonly SnapshotLeaf[] {
 	const before = new Map(step.source.map(entry => [entry.member ?? '', entry.state]))
 	const changed = step.target.filter(entry => before.get(entry.member ?? '') !== entry.state)
 	if (changed.length > 0) return changed

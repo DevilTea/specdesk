@@ -10,9 +10,11 @@ import { validateResources } from '../src/platform/derived-index/focused'
 import { buildDerivedIndex, clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
 import { engineSnapshot } from '../src/platform/derived-index/snapshot'
 import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
+import type { Anchor } from '../src/platform/semantic/anchors'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
+import { anchorCell, lifecycleFacts, necessaryAssertionFailures, type LifecycleView } from '../src/platform/semantic/coverage'
 import { lifecycleMemberDeclarations, validateLifecycleData, type LifecycleData } from '../src/platform/semantic/lifecycle'
-import { checkLifecycle, defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
+import { assertionKey, checkLifecycle, defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import { LIFECYCLE_FINDING_LIST_LIMIT, LIFECYCLE_GRAPH_MAX_STATES, lifecycleViews, lintLifecycle } from '../src/platform/semantic/lifecycle-lint'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
@@ -318,10 +320,32 @@ describe('the folded view and its nondeterminism (11 §7.4, §7.5, D276)', () =>
 		expect(lifecycleViews(asData(data), defineLifecycleModel(data.model), ['folded']).folded).toBeNull()
 	})
 
-	it('refuses a fold that folds a coarse state into another one (a into b, b into c) at write time', () => {
-		const data = fsm({ a: { on: { next: 'b' } }, b: { on: { next: 'c' } }, c: { on: { next: 'a' } } }, 'a', { fold: { merge: { a: 'b', b: 'c' } } })
-		expect(codes(validateLifecycleData(data))).toEqual([['semantic.invalid_value', '/fold/merge/a']])
-		expect(validateLifecycleData({ ...data, fold: { merge: { a: 'c', b: 'c' } } })).toEqual([])
+	it('accepts a fold.merge chain, folds it transitively and asks the author to rewrite it; a cycle gives no folded view (D301)', () => {
+		const ring = { a: { on: { next: 'b' } }, b: { on: { next: 'c' } }, c: { on: { next: 'd' } }, d: { on: { next: 'a' } } }
+		const chained = fsm(ring, 'a', { fold: { merge: { a: 'b', b: 'c' } } })
+		// 寫入時不拒絕（D301）。
+		expect(validateLifecycleData(chained)).toEqual([])
+		const result = lint(chained)
+		expect(result.findings.filter(item => item.code === 'lifecycle.fold_chain')).toEqual([
+			expect.objectContaining({ level: 'advisory', kind: 'unfinished', path: '/fold/merge/a', message: expect.stringContaining('(a → b → c); the folded view follows the chain to c, but write a: c directly') }),
+		])
+		const folded = lifecycleViews(asData(chained), defineLifecycleModel(chained.model), ['folded']).folded
+		// a、b 都照鏈併進 c：粗狀態只剩 c、d。
+		expect(folded).toMatchObject({ status: 'complete', initial: 'c', states: ['c', 'd'] })
+		// 非決定性也在照鏈併好的粗狀態上算：c 的 next 有時留在 c（從 a、b 出發），有時到 d。
+		expect(result.nondeterministic).toEqual([{ source: 'c', event: 'next', targets: ['c', 'd'] }])
+		// 循環：沒有折疊檢視，只有 fold_chain 的診斷，也不檢查非決定性。
+		const cyclic = fsm(ring, 'a', { fold: { merge: { a: 'b', b: 'a' } } })
+		expect(validateLifecycleData(cyclic)).toEqual([])
+		const cycle = lint(cyclic)
+		expect(cycle.findings.filter(item => item.code.startsWith('lifecycle.fold_'))).toEqual([
+			expect.objectContaining({ code: 'lifecycle.fold_chain', kind: 'unfinished', path: '/fold/merge/a', message: expect.stringContaining('(a → b → a) runs into a cycle') }),
+			expect.objectContaining({ code: 'lifecycle.fold_chain', path: '/fold/merge/b' }),
+		])
+		expect(cycle.nondeterministic).toBeUndefined()
+		expect(lifecycleViews(asData(cyclic), defineLifecycleModel(cyclic.model), ['folded']).folded).toMatchObject({ status: 'unavailable', reason: 'fold_cycle' })
+		// 直接寫成留下的粗狀態時沒有診斷。
+		expect(lint(fsm(ring, 'a', { fold: { merge: { a: 'c', b: 'c' } } })).findings.map(item => item.code)).not.toContain('lifecycle.fold_chain')
 	})
 })
 
@@ -363,32 +387,26 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		expect(enabled.rows.filter(row => row.final).every(row => row.transitions.length === 0)).toBe(true)
 	})
 
-	it('reports the views as unavailable when the model is over the check budget, and the checks as incomplete', () => {
-		// 16 個互不相干的開關：merifold 分解計算，define() 在預算內完成，但可達狀態有 65,536 個，超過整合層檢查的上限。
-		const members: Record<string, string> = {}
-		const events: Record<string, unknown> = {}
-		const states: Record<string, { narrative: string }> = {}
-		for (let index = 0; index < 16; index++) {
-			members[`m${index}`] = 'toggle'
-			events[`e${index}`] = [{ member: `m${index}`, event: 'flip' }]
-			states[`m${index}=off`] = { narrative: '關' }
-			states[`m${index}=on`] = { narrative: '開' }
-		}
-		const data: Data = {
-			subject: { title: '開關', summary: '很多' },
-			model: { kind: 'composition', id: 'switches', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events },
-			events: Object.fromEntries(Object.keys(events).map(event => [event, { title: event, initiator: 'user' }])),
-			states,
-		}
+	it('reports the views as unavailable when the model is over the lint\'s own limit, without marking a model merifold verified as incomplete (D279)', () => {
+		// 16 個互不相干的開關：merifold 分解計算，define() 和 verifyAssertions 在預算內完成，但可達狀態有 65,536 個，超過整合層檢查的上限。
+		const data = switches(16)
 		const definition = defineLifecycleModel(data.model)
 		expect(definition.valid).toBe(true)
 		expect(2 ** 16).toBeGreaterThan(LIFECYCLE_GRAPH_MAX_STATES)
 		const check = checkLifecycle(data)
-		expect(check.status).toBe('incomplete')
+		// `status` 只看 define() 和 verifyAssertions：整合層的上限只多一筆「檢查沒有完成」。
+		expect(check.status).toBe('complete')
 		expect(check.findings).toEqual([expect.objectContaining({ code: 'lifecycle.check_incomplete', kind: 'checkIncomplete', path: '/model', message: expect.stringContaining('65536 reachable states') })])
 		const views = lifecycleViews(asData(data), definition, ['enabled', 'diagrams'])
 		expect(views.enabled).toMatchObject({ status: 'unavailable', reason: 'budget' })
 		expect(views.diagrams!.members).toHaveLength(16)
+		// 覆蓋（P1-15，D279 的條件 2）照樣把 invariant 錨點算成衍生路徑的證據。
+		const lifecycleId = '019a0000-0000-7000-8000-0000000000aa'
+		const view: LifecycleView = { deleted: false, facts: lifecycleFacts(data), necessaryFailures: [] }
+		expect(view.facts.status).toBe('complete')
+		const covered = anchorCell({ lifecycleId, kind: 'invariant', state: 'm3=on' } as Anchor, view)
+		expect(covered.cell.status).toBe('derived_path_evidence')
+		expect(covered.evidence).toMatchObject({ kind: 'invariant_anchor', state: 'm3=on' })
 	})
 
 	it('reads the views with a Lifecycle by ID only when asked (24 §1)', async () => {
@@ -471,11 +489,39 @@ describe('kinds of the merifold findings (D276, D265, D277)', () => {
 			states: { 'a=off': { narrative: 'A 關' }, 'a=on': { narrative: 'A 開' }, 'b=off': { narrative: 'B 關' }, 'b=on': { narrative: 'B 開' } },
 		}
 		const failed = checkLifecycle(data).findings.filter(item => item.code === 'lifecycle.assertion_failed')
+		// 11 §7.2 的 key：巢狀 defs 的路徑加上名稱，以 / 連接。
 		expect(failed.map(item => [item.assertion, item.path, item.kind])).toEqual([
-			['defs/left/assertions/stayOff', '/model/defs/left/assertions/stayOff', 'information'],
-			['defs/right/assertions/stayOff', '/model/defs/right/assertions/stayOff', 'information'],
+			['left/stayOff', '/model/defs/left/assertions/stayOff', 'information'],
+			['right/stayOff', '/model/defs/right/assertions/stayOff', 'information'],
 		])
-		expect(failed[0]!.message).toContain('assertion defs/left/assertions/stayOff fails')
+		expect(failed[0]!.message).toContain('assertion left/stayOff fails')
+		// 覆蓋計算用同一個 key 對照外殼的必要標示（D277；外殼的 assertions 欄位由 P1-25 做寫入）。
+		const facts = lifecycleFacts(data)
+		expect(necessaryAssertionFailures({ ...data, assertions: { 'left/stayOff': { necessary: true }, 'stayOff': { necessary: true } } }, facts)).toEqual(['left/stayOff'])
+	})
+
+	it('keys a top-level assertion by its bare name (11 §7.2)', () => {
+		expect(assertionKey(['assertions', 'escapeHatch'])).toBe('escapeHatch')
+		expect(assertionKey(['defs', 'outer', 'defs', 'inner', 'assertions', 'x'])).toBe('outer/inner/x')
+		const failed = checkLifecycle(fixture('slice-a-pre-d219')).findings.find(item => item.code === 'lifecycle.assertion_failed')!
+		expect(failed).toMatchObject({ assertion: 'escapeHatch', path: '/model/assertions/escapeHatch' })
+	})
+})
+
+describe('a transient step left only by interrupts (D276, D300)', () => {
+	it('flags a transient step whose only exits are interrupt events as unfinished', () => {
+		const data = fsm({ idle: { on: { start: 'working' } }, working: { on: { crash: 'idle', abort: 'idle', tick: 'working' } } }, 'idle')
+		data.events = { ...data.events, crash: { title: '崩潰', initiator: 'environment', interrupt: true }, abort: { title: '取消', initiator: 'user', interrupt: true } }
+		data.states = { ...data.states, working: { narrative: '進行中', transient: true } }
+		const result = lint(data)
+		expect(result.interruptOnly).toEqual([{ key: 'working', path: '/model/states/working', events: ['crash', 'abort'] }])
+		expect(result.singleOutcome).toEqual([])
+		expect(result.findings.filter(item => item.code === 'lifecycle.interrupt_only_step')).toEqual([
+			expect.objectContaining({ level: 'advisory', kind: 'unfinished', path: '/model/states/working', message: expect.stringContaining('is left only by interrupt events (crash, abort)') }),
+		])
+		// 有一個離開的事件不是中斷時，回到「只有一種結果」。
+		data.events = { ...data.events, abort: { title: '取消', initiator: 'user' } }
+		expect(lint(data)).toMatchObject({ interruptOnly: [], singleOutcome: [{ key: 'working', event: 'abort' }] })
 	})
 })
 
@@ -508,3 +554,22 @@ describe('validate covers the Lifecycle checks (24 §1)', () => {
 		expect(lifecycleChecks(await whole())).toEqual([])
 	})
 })
+
+/** `count` 個互不相干的開關（merifold 分解計算），外殼寫齊用語。 */
+function switches(count: number): Data {
+	const members: Record<string, string> = {}
+	const events: Record<string, unknown> = {}
+	const states: Record<string, { narrative: string }> = {}
+	for (let index = 0; index < count; index++) {
+		members[`m${index}`] = 'toggle'
+		events[`e${index}`] = [{ member: `m${index}`, event: 'flip' }]
+		states[`m${index}=off`] = { narrative: '關' }
+		states[`m${index}=on`] = { narrative: '開' }
+	}
+	return {
+		subject: { title: '開關', summary: '很多' },
+		model: { kind: 'composition', id: 'switches', defs: { toggle: { kind: 'fsm', id: 'toggle', initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } } } }, members, events },
+		events: Object.fromEntries(Object.keys(events).map(event => [event, { title: event, initiator: 'user' }])),
+		states,
+	}
+}

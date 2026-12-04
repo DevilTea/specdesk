@@ -10,6 +10,8 @@ export const LIFECYCLE_CHECK_CODES: ReadonlySet<string> = new Set([
 	'lifecycle.event_wording_missing',
 	'lifecycle.state_wording_missing',
 	'lifecycle.single_outcome_step',
+	'lifecycle.interrupt_only_step',
+	'lifecycle.fold_chain',
 	'lifecycle.empty_state_machine',
 	'lifecycle.user_cannot_finish',
 	'lifecycle.fold_nondeterministic',

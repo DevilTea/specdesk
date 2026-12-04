@@ -34,7 +34,6 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
-import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -255,7 +254,7 @@ describe.each(TEST_DATABASE_KINDS)('topics in change sets on %s (P1-09)', { time
 			// Lifecycle 也可以帶 derivedFrom（11 §7.3〔推得：D250〕）。
 			{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: { subject: { title: '收藏', summary: '收藏、取消' }, model: { kind: 'fsm', id: 'favorite', initial: 'off', states: { off: { on: { add: 'on' } }, on: { on: { remove: 'off' } } } }, derivedFrom: [created.topic.id] } },
 		] }, pm)
-		expect(withoutLifecycleChecks(written.validation)).toEqual([])
+		expect(written.validation).toEqual([])
 		const featureId = written.aliases['tmp:f']!
 		const lifecycleId = written.aliases['tmp:l']!
 		expect((await h.topics.get(h.projectId, next.id, created.topic.id, pm)).derivedBy).toEqual([
