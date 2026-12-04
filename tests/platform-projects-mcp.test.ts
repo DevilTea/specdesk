@@ -29,6 +29,8 @@ import reviewThreadsPostRoute from '../server/api/projects/[slug]/review-threads
 import reviewThreadGetRoute from '../server/api/projects/[slug]/review-threads/[threadId].get'
 import reviewThreadPatchRoute from '../server/api/projects/[slug]/review-threads/[threadId].patch'
 import reviewThreadResolveRoute from '../server/api/projects/[slug]/review-threads/[threadId]/resolve.post'
+import reviewThreadReadyRoute from '../server/api/projects/[slug]/review-threads/[threadId]/ready.post'
+import reviewThreadReopenRoute from '../server/api/projects/[slug]/review-threads/[threadId]/reopen.post'
 import reviewThreadMessagesRoute from '../server/api/projects/[slug]/review-threads/[threadId]/messages.post'
 import inboxRoute from '../server/api/projects/[slug]/inbox.get'
 import inboxUnreadCountRoute from '../server/api/projects/[slug]/inbox/unread-count.get'
@@ -166,6 +168,8 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.get('/api/projects/:slug/review-threads/:threadId', reviewThreadGetRoute)
 		router.patch('/api/projects/:slug/review-threads/:threadId', reviewThreadPatchRoute)
 		router.post('/api/projects/:slug/review-threads/:threadId/resolve', reviewThreadResolveRoute)
+		router.post('/api/projects/:slug/review-threads/:threadId/ready', reviewThreadReadyRoute)
+		router.post('/api/projects/:slug/review-threads/:threadId/reopen', reviewThreadReopenRoute)
 		router.post('/api/projects/:slug/review-threads/:threadId/messages', reviewThreadMessagesRoute)
 		router.get('/api/projects/:slug/inbox', inboxRoute)
 		router.get('/api/projects/:slug/inbox/unread-count', inboxUnreadCountRoute)
@@ -1023,6 +1027,14 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 			expect((await tool(client, 'list_inbox')).body).toEqual(viaHttp.body)
 			expect(await call('POST', `/api/projects/${ready.slug}/inbox/mark`, bearer, { all: true })).toMatchObject({ status: 403, body: { code: 'review.inbox_agent_not_allowed' } })
 			expect(await call('POST', `/api/projects/${ready.slug}/inbox/mark`, pm.headers, { threadId })).toMatchObject({ status: 200, body: { updated: 1, unreadCount: 0 } })
+			// 退回 open（D288）也可以帶 mention：MCP 和 HTTP 都一樣通知（審查發現 MCP 的 reopen 原本把 mentions 丟掉）。
+			expect((await tool(client, 'mark_review_thread_ready', { threadId, body: '改好了' })).body.thread.state).toBe('ready')
+			const reopenedByAgent = await tool(client, 'reopen_review_thread', { threadId, body: '還沒改完', mentions: [{ accountId: qa.id }] })
+			expect(reopenedByAgent, JSON.stringify(reopenedByAgent.body)).toMatchObject({ isError: false, body: { thread: { state: 'open' }, notified: [qa.id], message: { kind: 'state', state: 'open', mentions: [{ accountId: qa.id }] } } })
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/ready`, pm.headers, { body: '改好了' })).toMatchObject({ status: 200, body: { thread: { state: 'ready' } } })
+			const reopenedOverHttp = await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/reopen`, pm.headers, { body: '還要再看', mentions: [{ accountId: qa.id }] })
+			expect(reopenedOverHttp, JSON.stringify(reopenedOverHttp.body)).toMatchObject({ status: 200, body: { thread: { state: 'open' }, notified: [qa.id], message: { mentions: [{ accountId: qa.id }] } } })
+			expect(await call('GET', `/api/projects/${ready.slug}/inbox/unread-count`, qa.headers)).toMatchObject({ status: 200, body: { unreadCount: 2 } })
 			await tool(client, 'abandon_change_set', { changeSetId })
 		}
 		finally {

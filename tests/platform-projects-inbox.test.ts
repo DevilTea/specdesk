@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -130,7 +131,7 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		const now = () => Date.now() + clock.offset
 		const reviewStore = new ReviewThreadStore({ db: database.db, now })
 		const inboxStore = new InboxStore({ db: database.db, now })
-		const holder: { service?: ChangeSetService; settings?: WorkspaceSettingsService; merges?: MergeService } = {}
+		const holder: { service?: ChangeSetService; settings?: WorkspaceSettingsService; merges?: MergeService; archiver?: ReturnType<typeof createReviewArchiver> } = {}
 		const registry = createProjectRuntimeRegistry({
 			dataDirectory: home,
 			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
@@ -197,6 +198,8 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 			gitLock,
 			archive,
 			now,
+			// 和伺服器一樣：標記刪除時問歸檔服務這個標記還在不在進行（結果不明留下的標記不算）。
+			archiveClaims: { isActive: claim => holder.archiver!.isActiveClaim(claim), cleanup: projectId => holder.archiver!.cleanupObjects(projectId) },
 		})
 		const approvals = createApprovalService({ projects: async () => projects, changeSets: async () => store, approvals: async () => approvalStore, tokens: async () => tokens, changeSetService: () => service, writeGate, rules: workspaceApprovalRules(settings) })
 		const merges = createMergeService({
@@ -217,7 +220,7 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
 		})
 		holder.merges = merges
-		const archiver = createReviewArchiver({
+		const archiver = holder.archiver = createReviewArchiver({
 			projects: async () => projects,
 			repositories: async () => repositories,
 			reviews: async () => reviewStore,
@@ -582,6 +585,39 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		expect(await database.db.selectFrom('review_mentions').select('target_id').where('thread_id', '=', opened.thread.id).execute()).toEqual([{ target_id: pm.accountId }])
 		expect((await h.reviews.get(h.projectId, opened.thread.id, author)).messages[0]).toMatchObject({ body: '', mentions: [], deleted: { by: author.accountId } })
 		expect((await h.inbox.list(h.projectId, pm)).items).toMatchObject([{ position: 0, content: 'available', read: false, message: { body: '', mentions: [], deleted: { by: author.accountId } } }])
+	})
+
+	// 審查發現：push 結果不明、之後標記刪除、下一次確定沒有落地時，歸檔清掉內容後重新產生檔案（D297、D183）。這條路徑也要帶 mention，否則
+	// 其他訊息的 mention 不會寫進 Git，落地之後資料庫的那一份又被刪掉，就永遠遺失了。
+	it('keeps the mentions of the other messages when an archive with an unknown push result is regenerated after a deletion (D297, D183)', async () => {
+		const bin = join(base, `git-${randomBytes(4).toString('hex')}`)
+		const flag = join(bin, 'break-push')
+		const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+		await mkdir(bin, { recursive: true })
+		await writeFile(join(bin, 'git'), `#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = push ] && [ -f '${flag}' ]; then echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128; fi; done\nexec '${real}' "$@"\n`)
+		await chmod(join(bin, 'git'), 0o755)
+		const path = process.env.PATH
+		process.env.PATH = `${bin}:${path ?? ''}`
+		cleanups.push(async () => { process.env.PATH = path })
+		const h = await harness()
+		const author = await h.member('ux')
+		const pm = await h.member('pm')
+		const opened = await h.thread(author, [{ accountId: pm.accountId }], '第一則')
+		const threadId = opened.thread.id
+		await h.reviews.reply(h.projectId, threadId, { body: '第二則', at: AT, mentions: [{ accountId: pm.accountId }] }, author)
+		const resolved = await h.reviews.resolve(h.projectId, threadId, {}, pm)
+		h.clock.offset = Date.parse(resolved.thread.closedAt!) + 25 * 60 * 60 * 1000 - Date.now()
+		await writeFile(flag, '')
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'failed', reason: 'result_unknown' })
+		// 結果不明之後標記刪除第二則：下一次歸檔照遠端確定（沒有落地），清掉內容、重新產生檔案再歸檔。
+		expect(await h.reviews.removeMessage(h.projectId, threadId, 1, author)).toMatchObject({ removal: 'tombstone' })
+		await rm(flag)
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [threadId] })
+		const archived = (position: number) => JSON.parse(git(h.remote.path, 'show', `refs/heads/main:.specdesk/reviews/${threadId}/messages/${position}.json`)) as Record<string, unknown>
+		expect(archived(0).mentions).toEqual([{ accountId: pm.accountId, name: expect.any(String) }])
+		expect(archived(1)).toMatchObject({ redacted: true })
+		expect(archived(1)).not.toHaveProperty('mentions')
+		expect((await h.reviews.get(h.projectId, threadId, pm)).messages[0]!.mentions).toEqual([{ accountId: pm.accountId, name: expect.any(String) }])
 	})
 
 	it('deletes mentions and inbox items with the project before the threads they point at (29 §7)', async () => {

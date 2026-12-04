@@ -736,7 +736,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'list_mention_targets',
 		title: 'List members and roles to mention',
-		description: 'Lists who a review message can mention (27 §5, D150): the project\'s current members (accountId, username, displayName) and its roles (roleId, name). Put them in mentions as { accountId } or { roleId } when you open, reply to or mark a thread ready; a role notifies every member holding it when the message is sent. Agents are not on the roster: mention the person who owns the Agent.',
+		description: 'Lists who a review message can mention (27 §5, D150): the project\'s current members (accountId, username, displayName) and its roles (roleId, name). Put them in mentions as { accountId } or { roleId } when you open, reply to, mark ready or reopen a thread; a role notifies every member holding it when the message is sent. Agents are not on the roster: mention the person who owns the Agent.',
 		module: CORE_MODULE,
 		operation: 'content.read',
 		listing: 'everyone',
@@ -764,7 +764,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		listing: 'any-permission',
 		readOnly: false,
 		input: replyReviewThreadSchema.extend({ threadId }),
-		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at, mentions: input.mentions }, context.actor),
 	}),
 ])
 

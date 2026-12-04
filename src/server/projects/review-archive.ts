@@ -175,8 +175,11 @@ function seenOf(seen: ReviewSeen | null): ArchivedSeen | null {
 	return seen === null ? null : { ...seen }
 }
 
-/** 一個定案的留言串要寫的檔案：訊息照位置（帶 mention，P1-12），`thread.json` 最後。 */
-export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonly ReviewMessageRecord[], decision: ReviewDecisionRecord | null, mentions: ReadonlyMap<number, readonly MentionRecord[]> = new Map()): readonly ArchiveFile[] {
+/**
+ * 一個定案的留言串要寫的檔案：訊息照位置（帶 mention，P1-12），`thread.json` 最後。`mentions` 必填（位置 → mention，`archiveContent` 給的）：
+ * 歸檔落地之後資料庫裡的 mention 就刪掉了（`deleteThreadMentions`），漏傳等於永遠遺失。
+ */
+export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonly ReviewMessageRecord[], decision: ReviewDecisionRecord | null, mentions: ReadonlyMap<number, readonly MentionRecord[]>): readonly ArchiveFile[] {
 	const files = messages.map(message => messageFile({
 		format: 1,
 		thread: thread.id,
@@ -481,7 +484,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 					threadFiles.delete(threadId)
 					continue
 				}
-				const files = threadArchiveFiles(content.thread, content.messages, content.decision)
+				const files = threadArchiveFiles(content.thread, content.messages, content.decision, content.mentions)
 				if (files.some(file => !validateArchiveFile(file.path, file.bytes).ok)) {
 					threadFiles.delete(threadId)
 					held.set(threadId, ['review_archive.invalid_schema'])

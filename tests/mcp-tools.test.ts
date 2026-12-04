@@ -105,7 +105,7 @@ describe('the MCP tool catalog (P0-17)', () => {
 		// mention 和收件匣（P1-12、24 §1「mention 成員或職責、讀取收件匣」）：讀取的工具所有成員都看得到；mention 跟著留言的工具；
 		// 標成已讀沒有 MCP 工具（通知是給擁有者本人的）。
 		for (const name of ['list_mention_targets', 'list_inbox']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
-		for (const name of ['open_review_thread', 'reply_review_thread', 'mark_review_thread_ready']) expect(Object.hasOwn(byName(name).input.shape, 'mentions'), name).toBe(true)
+		for (const name of ['open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread']) expect(Object.hasOwn(byName(name).input.shape, 'mentions'), name).toBe(true)
 		expect(MCP_TOOLS.filter(item => /inbox|mention/u.test(item.name) && !item.readOnly).map(item => item.name)).toEqual([])
 		// 衍生的 Scenario（P1-22，24 §1）：只讀、不寫入，所有成員都能用。
 		for (const name of ['get_derived_scenarios', 'replay_event_path']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
