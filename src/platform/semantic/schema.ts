@@ -16,7 +16,7 @@ import { textRefIssues } from './text-refs'
  * | --- | --- | --- |
  * | Story | `title`、`actor`、`goal`、`value`；`motivates`（Feature，至少一個） | 11 §2、spec-tool |
  * | Feature | `title`、`summary`；`rules[]`（可以是空的） | 11 §2、spec-tool |
- * | Rule | `id`、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`）；選填的 `anchors`（P1-18，格式和解析在 `anchors.ts`） | 11 §2、§7.3、D84 |
+ * | Rule | `id`、`statement`；`uiNotNeeded`（「不需要 UI」，只存 `true`）；`definition`（領域定義，只存 `true`，P1-15）；選填的 `anchors`（P1-18，格式和解析在 `anchors.ts`） | 11 §2、§7.3、D84、D280 |
  * | Contract | `title`、`summary`；`constrains`（Feature，至少一個）；`clauses[]` | 11 §2、spec-tool |
  * | Clause | `id`、`statement`；`constrains`（Feature 或 Rule；有寫就是完整取代 Contract 的範圍，至少一個）；選填的 `anchors`（P1-18） | 11 §2、§7.3、spec-tool |
  * | Scenario | `title`；`steps[]`（`{ keyword, text }`，關鍵字不帶語言）；`demonstrates`（Rule、Clause、Feature、Contract，至少一個）；選填的 `eventPath`（`{ lifecycleId, events }`，P1-21，格式和重放在 `event-path.ts`） | 11 §2、§7.5、D66、spec-tool |
@@ -76,7 +76,7 @@ export type StepKeyword = typeof STEP_KEYWORDS[number]
 export type ScenarioStep = Readonly<{ keyword: StepKeyword; text: string }>
 
 export type StoryData = Readonly<{ title: string; actor: string; goal: string; value: string; motivates: readonly string[]; notes?: string; derivedFrom?: readonly string[] }>
-export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
+export type RuleData = Readonly<{ id: string; statement: string; uiNotNeeded?: true; definition?: true; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
 export type FeatureData = Readonly<{ title: string; summary: string; rules: readonly RuleData[]; notes?: string; derivedFrom?: readonly string[] }>
 export type ClauseData = Readonly<{ id: string; statement: string; constrains?: readonly string[]; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string; deleted?: true }>
 export type ContractData = Readonly<{ title: string; summary: string; constrains: readonly string[]; clauses: readonly ClauseData[]; notes?: string; derivedFrom?: readonly string[] }>
@@ -185,13 +185,16 @@ export function validateSemanticData(kind: SemanticResourceKind, id: string, dat
 			text(issues, data, '', 'title', true)
 			text(issues, data, '', 'summary')
 			embedded(issues, data, id, 'rules', (item, path) => {
-				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'anchors', 'decisionTable', 'notes', 'deleted'])
+				fields(issues, item, path, ['id', 'statement', 'uiNotNeeded', 'definition', 'anchors', 'decisionTable', 'notes', 'deleted'])
 				text(issues, item, path, 'statement')
 				issues.list.push(...validateAnchorsField(item, path))
 				issues.list.push(...validateDecisionTableField(item, path))
 				issues.list.push(...validateGuardAnchors(item, path))
 				if (Object.hasOwn(item, 'uiNotNeeded') && item.uiNotNeeded !== true)
 					issues.add('semantic.invalid_value', jsonPointer(path, 'uiNotNeeded'), 'uiNotNeeded is stored only as true; leave it out when the Rule needs UI.')
+				// 領域定義的標示（D267、D280）：只存 `true`；Clause 沒有這個欄位（不在 Clause 的欄位清單裡，寫了是不認得的欄位）。
+				if (Object.hasOwn(item, 'definition') && item.definition !== true)
+					issues.add('semantic.invalid_value', jsonPointer(path, 'definition'), 'definition is stored only as true: it marks a domain definition Rule, which test-basis and UI requirement coverage leave out (D267, D280); leave it out otherwise.')
 				notes(issues, item, path)
 			})
 			break

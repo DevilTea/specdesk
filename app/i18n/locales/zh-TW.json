@@ -557,6 +557,9 @@
       "truncated": "衍生的測試路徑超過上限，或衍生時用完檢查的預算，只列出一部分。",
       "unavailable": "Lifecycle 的模型沒有完成檢查，所以沒有衍生測試路徑。"
     },
+    "coverage": {
+      "no_evidence": "這條規則或條款還沒有被接受的驗證依據：沒有情境示範它、沒有通過檢查器的決策表、沒有衍生路徑的依據，也沒有人在 Review 接受其他依據。"
+    },
     "decision_table": {
       "gap": "決策表沒有規則回答這個組合。",
       "overlap": "要求唯一命中的決策表裡，有多條規則回答同一個組合。",
@@ -690,6 +693,7 @@
     "lifecycle": "Lifecycle 有問題。",
     "event_path": "情境的事件序列有問題。",
     "derived": "從 Lifecycle 衍生的測試路徑有問題。",
+    "coverage": "測試依據覆蓋有缺口。",
     "anchor": "錨點有問題。",
     "validation": "驗證發現問題。",
     "fixture": "無法變更範例資料。",

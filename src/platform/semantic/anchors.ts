@@ -47,8 +47,8 @@ import { LIFECYCLE_MEMBER_PATH_SEPARATOR, LIFECYCLE_NAME_PATTERN, LIFECYCLE_STAT
  * `readiness.advisory`（18 §2.1）。帶 `guards[]` 的決策表一定伴隨同一個事件的 condition 錨點（上面的寫入檢查），所以不另外算。
  *
  * **接下來的工作項目接上的地方**：
- * - P1-15 覆蓋計算（D242、D248）：{@link anchoredNodes} 列出每個 Lifecycle 上的錨點，{@link isDerivableAnchor} 判斷哪些錨點可以由
- *   衍生路徑示範（`event` 錨點的 permission、invariant，`state` 錨點的 invariant）；那個事件、狀態在衍生路徑上（可達）由 P1-15、P1-22 算。
+ * - P1-15 覆蓋計算（D264、D279，`coverage.ts`）：{@link isDerivableAnchor} 判斷哪些錨點有衍生路徑的標示（invariant 的「衍生路徑的
+ *   證據」、permission 的「事件可達」）；那個事件、狀態在不在衍生路徑上由 `derived-paths.ts`（P1-22）算。
  * - P1-22 讀取工具的「錨點對照」、P1-25 交接的 `lifecycles[].anchors`（18 §2.1：每個轉換、狀態錨定的 Rule 和種類）：
  *   {@link lifecycleAnchorTable}。
  * - P1-23 改名：依 `renameConfig` 的 `changes` 改寫 `event`（`kind: 'event'`，最上層）和 `state`（member 路徑、狀態名稱）。
@@ -336,8 +336,9 @@ export function anchorsOnLifecycle(index: DerivedIndex, lifecycleId: string): re
 }
 
 /**
- * 錨點能不能由衍生路徑示範（D242、D248，11 §6、§7.3）：`event` 錨點的 permission、invariant，和 `state` 錨點的 invariant。那個事件
- * 或狀態要出現在衍生路徑上（可達）才算「衍生」，由 P1-15、P1-22 判斷；condition、data 錨點只能靠「有宣告」。
+ * 錨點在追溯矩陣的 Lifecycle 欄有沒有衍生路徑的標示（11 §6，D264 修訂 D242、D248）：`event` 錨點的 permission、invariant，和 `state`
+ * 錨點的 invariant。invariant 照 D279 的三個條件算「衍生路徑的證據」（驗證依據），permission 只顯示「事件可達」、不算覆蓋；
+ * condition、data 錨點沒有這種標示。判斷在 `coverage.ts`（P1-15）。
  */
 export function isDerivableAnchor(anchor: Anchor): boolean {
 	return typeof anchor.event === 'string' ? anchor.kind === 'permission' || anchor.kind === 'invariant' : anchor.kind === 'invariant'
