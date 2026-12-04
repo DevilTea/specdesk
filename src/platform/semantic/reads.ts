@@ -297,7 +297,7 @@ async function findNodeById(source: SemanticSource, id: string, options: Readonl
 	return { diagnostics: [...scanned] }
 }
 
-export type OutlineEmbedded = Readonly<{ id: string; kind: EmbeddedNodeKind; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true }>
+export type OutlineEmbedded = Readonly<{ id: string; kind: EmbeddedNodeKind; statement: string; deleted?: true; constrains?: readonly string[]; uiNotNeeded?: true; definition?: true }>
 
 export type OutlineEntry = Readonly<{
 	kind: SemanticStoredKind
@@ -360,6 +360,7 @@ function outlineEntry(kind: SemanticStoredKind, read: Readonly<{ id: string; rev
 		...(node.deleted === true ? { deleted: true as const } : {}),
 		...(ids(node.constrains) ? { constrains: ids(node.constrains)! } : {}),
 		...(node.uiNotNeeded === true ? { uiNotNeeded: true as const } : {}),
+		...(node.definition === true ? { definition: true as const } : {}),
 	}))
 	return {
 		kind,
