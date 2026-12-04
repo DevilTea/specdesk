@@ -12,7 +12,7 @@ import { getServerRuntime } from './runtime'
  * `open_review_thread`、`reply_review_thread`、`mark_review_thread_ready`、`list_review_threads`、`get_review_thread` 呼叫同一個服務、
  * 用這裡同一份 schema。resolve、dismiss 和改阻擋性只在這裡（人在 Workbench，或用個人 token），MCP 不提供（24 §1、22 §2）。
  *
- * - `GET /api/projects/:slug/review-threads[?states=open,ready&changeSetId=…&anchorKind=node&anchorId=…&blocking=true&cursor=…&limit=…]`：
+ * - `GET /api/projects/:slug/review-threads[?states=open,ready&changeSetId=…&anchorKind=node&anchorId=…&blocking=true&archiveHeld=true&cursor=…&limit=…]`：
  *   `{ threads, nextCursor? }`。`changeSetId` 是屬於這個變更集的留言串（D126）；`anchorKind`（`node`、`topicId`、`changeSetId`、
  *   `resourceId`）和 `anchorId` 一起給，列出錨定在它上面的。依 ID 排序，`cursor` 是上一頁的 `nextCursor`。
  * - `POST /api/projects/:slug/review-threads`：`{ anchor, at?, body, blocking? }` 開留言串，201 `{ thread, message }`。`anchor` 是
@@ -84,6 +84,7 @@ export const listReviewThreadsSchema = z.object({
 	anchorKind: z.enum(ANCHOR_KINDS).optional(),
 	anchorId: id.optional(),
 	blocking: z.boolean().optional(),
+	archiveHeld: z.boolean().optional().describe('true: only the threads the archive held back, with archive.held saying why (D290); false: only the others.'),
 	cursor: z.string().max(100).optional().describe('nextCursor of the previous page.'),
 	limit: z.number().int().min(1).max(MAX_REVIEW_LIST_LIMIT).optional(),
 }).strict().refine(value => (value.anchorKind === undefined) === (value.anchorId === undefined), { message: 'Give anchorKind and anchorId together.' })
@@ -95,6 +96,7 @@ export function reviewListQuery(query: z.infer<typeof listReviewThreadsSchema>) 
 		...(query.changeSetId !== undefined ? { changeSetId: query.changeSetId } : {}),
 		...(query.anchorKind !== undefined && query.anchorId !== undefined ? { anchor: { [query.anchorKind]: query.anchorId } } : {}),
 		...(query.blocking !== undefined ? { blocking: query.blocking } : {}),
+		...(query.archiveHeld !== undefined ? { archiveHeld: query.archiveHeld } : {}),
 		...(query.cursor !== undefined ? { cursor: query.cursor } : {}),
 		...(query.limit !== undefined ? { limit: query.limit } : {}),
 	}
@@ -112,6 +114,7 @@ export function listReviewThreadsForHttp(event: H3Event, services: HttpReviewSer
 	const raw = getQuery(event)
 	const states = single(raw.states)
 	const blocking = single(raw.blocking)
+	const archiveHeld = single(raw.archiveHeld)
 	const limit = single(raw.limit)
 	const parsed = projectQuery(event, listReviewThreadsSchema, {
 		states: states === undefined ? raw.states : states.split(','),
@@ -119,6 +122,7 @@ export function listReviewThreadsForHttp(event: H3Event, services: HttpReviewSer
 		anchorKind: raw.anchorKind,
 		anchorId: raw.anchorId,
 		blocking: blocking === 'true' ? true : blocking === 'false' ? false : raw.blocking,
+		archiveHeld: archiveHeld === 'true' ? true : archiveHeld === 'false' ? false : raw.archiveHeld,
 		cursor: raw.cursor,
 		limit: limit !== undefined && /^\d+$/u.test(limit) ? Number(limit) : raw.limit,
 	})

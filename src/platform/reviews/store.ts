@@ -1,7 +1,7 @@
 import type { Kysely, Selectable } from 'kysely'
 
 import { generateUuidV7 } from '../../domain/uuid-v7'
-import { recordProjectOperation, type AuditEventInput } from '../accounts/audit'
+import { recordProjectOperation, type AuditActor, type AuditEventInput } from '../accounts/audit'
 import { isUniqueViolation } from '../accounts/service'
 import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewThreadsTable, ReviewTombstonesTable } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
@@ -148,6 +148,8 @@ export type ReviewThreadFilter = Readonly<{
 	states?: readonly ReviewThreadState[]
 	/** 屬於這個變更集的（D126）。 */
 	changeSetId?: string
+	/** true：上一次歸檔沒有自動歸檔的（有 `archive_held`，D290）；false：沒有的。 */
+	archiveHeld?: boolean
 	anchor?: Readonly<{ kind: ReviewAnchorKind; id: string }>
 	blocking?: boolean
 	/** 上一頁最後一個留言串的 ID（依 ID 排序，UUIDv7 大致是建立的順序）。 */
@@ -328,6 +330,7 @@ export class ReviewThreadStore {
 		if (filter.changeSetId !== undefined) query = query.where('change_set_id', '=', filter.changeSetId)
 		if (filter.anchor !== undefined) query = query.where('anchor_kind', '=', filter.anchor.kind).where('anchor_id', '=', filter.anchor.id)
 		if (filter.blocking !== undefined) query = query.where('blocking', '=', filter.blocking ? 1 : 0)
+		if (filter.archiveHeld !== undefined) query = query.where('archive_held', filter.archiveHeld ? 'is not' : 'is', null)
 		if (filter.after !== undefined) query = query.where('id', '>', filter.after)
 		return (await query.orderBy('id').limit(filter.limit).execute()).map(threadOf)
 	}
@@ -466,7 +469,7 @@ export class ReviewThreadStore {
 	}
 
 	/** 新增刪除標記；同一個對象已經有（還沒寫進 Git 的）標記時回傳 `duplicate`，專案正在刪除時回傳 undefined。 */
-	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor }>): Promise<ReviewTombstoneRecord | 'duplicate' | undefined> {
+	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor; audit?: Readonly<{ actor: AuditActor; details: AuditEventInput['details'] }> }>): Promise<ReviewTombstoneRecord | 'duplicate' | undefined> {
 		const now = this.#now()
 		const row: TombstoneRow = { id: generateUuidV7(), project_id: projectId, thread_id: input.threadId, target_position: input.targetPosition, ...authorColumns(input.author), created_at: now, archive_claim: null, archive_held: null }
 		try {
@@ -475,6 +478,8 @@ export class ReviewThreadStore {
 				const existing = await trx.selectFrom('review_tombstones').select('id').where('project_id', '=', projectId).where('thread_id', '=', input.threadId).where('target_position', '=', input.targetPosition).executeTakeFirst()
 				if (existing) return 'duplicate' as const
 				await trx.insertInto('review_tombstones').values(row).execute()
+				// 管理者刪別人的訊息（D292）：同一個交易記進操作紀錄。
+				if (input.audit) await recordProjectOperation(trx, { actor: input.audit.actor, action: 'review.message_deleted', projectId, target: { kind: 'review_thread', id: input.threadId }, ...(input.audit.details ? { details: input.audit.details } : {}) }, now)
 				return tombstoneOf(row)
 			})
 		}

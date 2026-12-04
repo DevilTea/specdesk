@@ -35,7 +35,7 @@ export const ARCHIVE_FORMAT = 1
 export const ARCHIVE_DIRECTORY = 'reviews'
 
 /**
- * 一個歸檔的留言串最多幾則訊息（schema 的上限）。RFC 沒有規定一個留言串的訊息數〔待確認〕；這裡只防止繞過服務的 `thread.json` 寫了不合理的
+ * 一個歸檔的留言串最多幾則訊息（schema 的上限）。RFC 沒有規定一個留言串的訊息數（D74 把大小上限留給實作）；這裡防止繞過服務的 `thread.json` 寫了不合理的
  * 數字。100,000 則一般長度的訊息大約 50 MB，遠超過實際的留言串。超過的留言串驗不過 schema，不自動歸檔（退回一般流程）。訊息檔名的位置也照
  * 這個上限（最多 5 位數）。
  */

@@ -766,6 +766,102 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
 	})
 
+	it('reads the wait period, the off-peak UTC hour and the commit limit from the Workspace settings of each project (D291)', async () => {
+		// 等待 1 小時、離峰是 UTC 5 點、每個 commit 256 KiB。
+		const h = await harness({ settings: { review: { archive: { waitHours: 1, offPeakHour: 5, maxCommitBytes: 256 * 1024 } } } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '甲'.repeat(20_000) }, writer)
+		for (let index = 0; index < 4; index++) await h.reviews.reply(h.projectId, opened.thread.id, { body: '乙'.repeat(20_000), at: { branch: 'main' } }, writer)
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, { at: { branch: 'main' } }, pm)
+		const closedAt = Date.parse(resolved.thread.closedAt!)
+		// 等待時間照設定（1 小時）：editableUntil 也一樣。
+		expect(resolved.thread.archive).toMatchObject({ editableUntil: new Date(closedAt + HOUR).toISOString() })
+		h.clock.now = closedAt + 2 * HOUR
+		// 排程只跑離峰時段是這個整點的專案。
+		const day = Math.floor(h.clock.now / (24 * HOUR)) * 24 * HOUR
+		await h.archiver.runDue(day + 4 * HOUR)
+		expect(await h.reviewStore.get(h.projectId, opened.thread.id)).toBeDefined()
+		await h.archiver.runDue(day + 5 * HOUR)
+		expect(await h.reviewStore.get(h.projectId, opened.thread.id)).toBeUndefined()
+		// 每則約 60 KB，五則超過 256 KiB：拆成兩個以上的 commit，每個不超過上限。
+		const commits = git(h.remote.path, 'log', '--format=%H', '--grep=Specdesk-Kind: archive', 'refs/heads/main').trim().split('\n')
+		expect(commits.length).toBeGreaterThan(1)
+		for (const commit of commits) {
+			const sizes = git(h.remote.path, 'diff', '--name-only', `${commit}^`, commit).trim().split('\n').map(path => Number(git(h.remote.path, 'cat-file', '-s', `${commit}:${path}`).trim()))
+			expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(256 * 1024)
+		}
+	})
+
+	it('skips a project whose Workspace settings cannot be read (D291)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		await h.resolvedThread(writer, pm)
+		h.clock.now += 25 * HOUR
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		const manifest = join(work, '.specdesk', 'workspace.json')
+		await writeFile(manifest, `${JSON.stringify({ ...JSON.parse(git(work, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>, review: { archive: { waitHours: 0 } } }, null, 2)}\n`)
+		git(work, 'commit', '-q', '-am', 'out of range')
+		git(work, 'push', '-q', 'origin', 'main')
+		// fetch 之後設定讀起來不合法：不歸檔。
+		await h.archiver.runProject(h.projectId)
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'skipped', reason: 'settings_unreadable' })
+	})
+
+	it('lets project and platform administrators mark anyone\'s message deleted, recorded with who did it, but not edit or withdraw it (D292)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const other = await h.member('qa')
+		const projectAdmin = await h.member('project-admin')
+		const platformAdmin = await account()
+		await accounts.setAdmin(platformAdmin.accountId, true, { kind: 'system' })
+		await projects.addMember(h.projectId, { accountId: platformAdmin.accountId, roleIds: [await h.roleId('qa')] }, CLI)
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '不小心貼了 token: abc' }, writer)
+		await h.reviews.reply(h.projectId, opened.thread.id, { body: '另一則', at: { branch: 'main' } }, writer)
+		// 一般成員不行；管理者也不能修改別人的內容。
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, other))).toMatchObject({ code: 'review.not_author' })
+		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '改掉' }, projectAdmin))).toMatchObject({ code: 'review.not_author' })
+		// 管理者的 Agent token 不算管理者。
+		const agent = await h.agentOf(projectAdmin, [])
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, agent))).toMatchObject({ code: expect.stringMatching(/^(review\.not_author|auth\.scope_denied)$/u) })
+		// 還開著的留言串：管理者移除別人的訊息是標記刪除（不是撤回），讀取時不顯示內容。
+		const byProjectAdmin = await h.reviews.removeMessage(h.projectId, opened.thread.id, 0, projectAdmin)
+		expect(byProjectAdmin).toMatchObject({ removal: 'tombstone', message: { body: '', deleted: { by: projectAdmin.accountId } } })
+		expect((await h.reviews.get(h.projectId, opened.thread.id, other)).messages[0]).toMatchObject({ body: '', deleted: { by: projectAdmin.accountId } })
+		expect(await h.reviewStore.messages(h.projectId, opened.thread.id)).toMatchObject([{ body: '不小心貼了 token: abc', withdrawnAt: null }, {}])
+		const byPlatformAdmin = await h.reviews.removeMessage(h.projectId, opened.thread.id, 1, platformAdmin)
+		expect(byPlatformAdmin).toMatchObject({ removal: 'tombstone', message: { deleted: { by: platformAdmin.accountId } } })
+		const deletions = (await h.auditOf()).filter(event => event.action === 'review.message_deleted')
+		expect(deletions).toMatchObject([
+			{ actor: { accountId: projectAdmin.accountId }, target: { kind: 'review_thread', id: opened.thread.id }, details: { position: 0, messageAuthor: writer.accountId } },
+			{ actor: { accountId: platformAdmin.accountId }, details: { position: 1, messageAuthor: writer.accountId } },
+		])
+		// 留言串定案、歸檔時，刪除標記跟著寫進 Git。
+		await h.reviews.resolve(h.projectId, opened.thread.id, { at: { branch: 'main' } }, pm)
+		h.clock.now += 25 * HOUR
+		const run = await h.archiver.runProject(h.projectId)
+		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [opened.thread.id] })
+		expect(run.archivedTombstones).toHaveLength(2)
+		expect((await h.reviews.get(h.projectId, opened.thread.id, other)).messages.map(message => message.deleted?.by)).toEqual([projectAdmin.accountId, platformAdmin.accountId, undefined])
+	})
+
+	it('lists the threads the archive held back, with the reason, for administrators to look into (D290)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const broken = await h.resolvedThread(writer, pm)
+		const fine = await h.resolvedThread(writer, pm, { node: R1 })
+		const open = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '還開著' }, writer)
+		await database.db.updateTable('review_messages').set({ author_via: 'bogus' }).where('thread_id', '=', broken.id).where('position', '=', 0).execute()
+		h.clock.now += 25 * HOUR
+		await h.archiver.runProject(h.projectId)
+		expect((await h.reviews.list(h.projectId, writer, { archiveHeld: true })).threads).toMatchObject([{ id: broken.id, archive: { state: 'pending', held: ['review_archive.invalid_schema'] } }])
+		expect((await h.reviews.list(h.projectId, writer, { archiveHeld: false })).threads.map(thread => thread.id)).toEqual([fine.id, open.thread.id])
+	})
+
 	it('refuses edits while the thread is being archived (the archive claim; D75)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')

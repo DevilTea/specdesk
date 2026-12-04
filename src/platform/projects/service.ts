@@ -539,6 +539,11 @@ export class ProjectService {
 		return row !== undefined && Number(row.is_admin) === 1 && row.deactivated_at === null
 	}
 
+	/** 操作的人是不是啟用中的平台管理員；透過專案 token 操作時一律不是。給其他服務判斷平台管理員的例外（例如D292 的標記刪除）。 */
+	async actorIsPlatformAdmin(actor: ProjectActor): Promise<boolean> {
+		return this.#actorIsPlatformAdmin(this.#db, actor)
+	}
+
 	/** 操作的人是不是啟用中的平台管理員；透過專案 token 操作時一律不是（token 只屬於一個專案，不帶平台的身分）。 */
 	async #actorIsPlatformAdmin(executor: Executor, actor: ProjectActor): Promise<boolean> {
 		return actor.kind === 'account' && !actor.via && await this.#isActiveAdmin(executor, actor.accountId)

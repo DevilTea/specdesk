@@ -8,7 +8,9 @@ import { withGitSession } from '../src/platform/git/isolated-git'
 import { ARCHIVE_THREAD_MAX_MESSAGES, archiveBytes, messageFile, threadFile, tombstoneFile, validateArchiveFile, type ArchivedMessage, type ArchivedThread } from '../src/platform/reviews/archive-format'
 import { archiveCommitViolations, createArchiveCommit, writeArchiveBlobs } from '../src/platform/reviews/archive-git'
 import { REVIEW_ARCHIVE_COMMIT_MAX_BYTES, REVIEW_MESSAGE_MAX_LENGTH } from '../src/platform/reviews/threads'
+import { applySettingsChange, REVIEW_ARCHIVE_SETTING_LIMITS, reviewArchiveSettingsOf, validateWorkspaceSettings } from '../src/platform/workspace/settings'
 import { nextArchiveRun, packArchiveCommits } from '../src/server/projects/review-archive'
+import { currentManifest } from './support/workspace-layout'
 import { git, initGit } from './support/git'
 
 // 歸檔檔案的格式和強制檢查（P1-11；27 §4 第 5 點、20 §2，D74、D99）：大小上限的數值讓每個檔案都放得進一個 commit；schema 驗證
@@ -91,6 +93,41 @@ describe('review archive files (P1-11)', () => {
 		expect(validateArchiveFile(`reviews/${THREAD}/messages/${ARCHIVE_THREAD_MAX_MESSAGES}.json`, messageFile(message({ position: ARCHIVE_THREAD_MAX_MESSAGES })).bytes).ok).toBe(false)
 		const mark = tombstoneFile({ format: 1, id: TOMBSTONE, thread: THREAD, target: { message: ARCHIVE_THREAD_MAX_MESSAGES }, author: AUTHOR, createdAt: AT })
 		expect(validateArchiveFile(mark.path, mark.bytes).ok).toBe(false)
+	})
+})
+
+describe('the review archive settings in the Workspace (D291)', () => {
+	const withArchive = (archive: unknown) => currentManifest({ review: { archive } })
+
+	it('accepts the three fields in range, each optional, and applies the defaults', () => {
+		expect(validateWorkspaceSettings(currentManifest()).ok).toBe(true)
+		expect(reviewArchiveSettingsOf({})).toEqual({ waitHours: 24, offPeakHour: 3, maxCommitBytes: 1024 * 1024 })
+		for (const archive of [{}, { waitHours: 1 }, { waitHours: 168, offPeakHour: 0, maxCommitBytes: 256 * 1024 }, { offPeakHour: 23, maxCommitBytes: 8 * 1024 * 1024 }]) {
+			const checked = validateWorkspaceSettings(withArchive(archive))
+			expect(checked.ok, JSON.stringify(archive)).toBe(true)
+			if (checked.ok) expect(reviewArchiveSettingsOf(checked.settings)).toEqual({ waitHours: 24, offPeakHour: 3, maxCommitBytes: 1024 * 1024, ...archive })
+		}
+		expect(validateWorkspaceSettings(currentManifest({ review: {} })).ok).toBe(true)
+	})
+
+	it('refuses values out of range, non-integers and unknown fields', () => {
+		for (const archive of [{ waitHours: 0 }, { waitHours: 169 }, { waitHours: 1.5 }, { offPeakHour: -1 }, { offPeakHour: 24 }, { offPeakHour: '3' }, { maxCommitBytes: 256 * 1024 - 1 }, { maxCommitBytes: 8 * 1024 * 1024 + 1 }, { timeZone: 'Asia/Taipei' }]) {
+			const checked = validateWorkspaceSettings(withArchive(archive))
+			expect(checked.ok, JSON.stringify(archive)).toBe(false)
+		}
+		expect(validateWorkspaceSettings(currentManifest({ review: { other: true } })).ok).toBe(false)
+	})
+
+	it('fits the largest message file into the smallest allowed commit (D74, D291)', () => {
+		const worst = messageFile(message({ body: '\u0001'.repeat(REVIEW_MESSAGE_MAX_LENGTH) }))
+		expect(worst.bytes.length).toBeLessThan(REVIEW_ARCHIVE_SETTING_LIMITS.maxCommitBytes.min)
+	})
+
+	it('changes only the given archive fields with update { review } (D291)', () => {
+		const current = withArchive({ waitHours: 48, offPeakHour: 5 }) as never
+		const changed = applySettingsChange(current, { op: 'update', review: { archive: { offPeakHour: 1 } } }, () => '01936b3e-7d2a-7c4e-8f00-0000000000a9')
+		expect(changed.settings.review).toEqual({ archive: { waitHours: 48, offPeakHour: 1 } })
+		expect(() => applySettingsChange(current, { op: 'update', review: { archive: { offPeakHour: 24 } } }, () => 'x')).toThrow(/offPeakHour/u)
 	})
 })
 

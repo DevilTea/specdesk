@@ -14,9 +14,10 @@ import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecor
 import { ARCHIVE_DIRECTORY, messageFile, threadFile, threadFilePath, tombstoneFile, validateArchiveFile, type ArchivedAuthor, type ArchivedSeen, type ArchiveFile } from '../../platform/reviews/archive-format'
 import { archiveCommitViolations, createArchiveCommit, listTreeEntries, writeArchiveBlobs } from '../../platform/reviews/archive-git'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
-import { DEFAULT_REVIEW_ARCHIVE_WAIT_MS, REVIEW_ARCHIVE_COMMIT_MAX_BYTES } from '../../platform/reviews/threads'
+import { DEFAULT_REVIEW_ARCHIVE_HOUR } from '../../platform/reviews/threads'
 import type { BackupSigner } from '../../platform/secret-key'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
+import { REVIEW_ARCHIVE_SETTING_LIMITS, reviewArchiveSettingsOf } from '../../platform/workspace/settings'
 import { CREDENTIAL_FAILURES, fetchFailureCategory, type FetchOutcome } from './fetcher'
 import type { ProjectGitLock } from './git-lock'
 import { projectDataLayout } from './layout'
@@ -29,10 +30,11 @@ import type { ProjectWriteGate } from './write-gate'
  * Review 的定期自動歸檔（P1-11；27 §4 第 3、5、6、9 點，22 §3「系統歸檔」那一欄、§4.1，23 §5 第 6 點，29 §7；D73–D75、D83、D99、D128、
  * D136、D166、D185、D216、D224）。這是 D22「merge 需要人核准」唯一的例外（D74）。
  *
- * **什麼時候**（D99）：每天一次，在離峰時段（UTC 凌晨 3 點，{@link DEFAULT_ARCHIVE_HOUR}）；沒有東西要歸檔時跳過，不產生
- * commit。定案（resolve、dismiss）之後要等 24 小時（等待時間，D75）：例如週一 10:00 resolve 的留言串，週二凌晨還不滿 24 小時，週三凌晨
- * 才歸檔。封存專案時立刻歸檔已經定案的留言串，不等 24 小時（29 §7、D136、D185，{@link ReviewArchiver.archiveFinalizedThreads}）。
- * 〔待確認〕：三個值都應該能在 Workspace 設定調整（D99），Workspace 設定的欄位還沒有（`settings.ts`），目前是服務的選項。
+ * **什麼時候**（D99、D291）：每天一次，在專案的離峰時段（Workspace 設定 `review.archive.offPeakHour`，UTC 的整點，預設 3 點，
+ * {@link DEFAULT_ARCHIVE_HOUR}）；排程每個 UTC 整點看一次，只跑離峰時段是這個整點的專案。沒有東西要歸檔時跳過，不產生 commit。定案
+ * （resolve、dismiss）之後要等 `review.archive.waitHours`（預設 24 小時，D75）：例如週一 10:00 resolve 的留言串，週二凌晨還不滿
+ * 24 小時，週三凌晨才歸檔。每個 commit 的上限是 `review.archive.maxCommitBytes`（預設 1 MiB）。三個值都照專案預設分支上的設定（D166），
+ * 每次歸檔重新讀。封存專案時立刻歸檔已經定案的留言串，不等等待時間（29 §7、D136、D185，{@link ReviewArchiver.archiveFinalizedThreads}）。
  *
  * **歸檔到哪裡**：Workspace 設定的歸檔分支（`branches.archive`，以專案預設分支上的版本為準，D83、D166）。設定讀不到或不合法時不歸檔
  * （不猜分支）；歸檔分支不是長期分支時也不歸檔（22 §3：merge 的方向只能是歸檔分支，長期分支的內容都經過人核准，D83）。
@@ -66,13 +68,13 @@ import type { ProjectWriteGate } from './write-gate'
  * **「只限服務自己產生的歸檔變更集」**（27 §4 第 5 點）：這個流程只 push 它自己剛產生的那一串，沒有任何介面讓 Agent 或人交給它別的
  * commit；Agent 和人寫的內容一律走變更集。
  *
- * **〔待確認〕退回一般流程**：RFC 寫「需要人核准」，但 `reviews/` 底下的檔案對不到任何內容分類（22 §2.1：對不到分類的檔案沒有人能
- * 核准），開成變更集也 merge 不了。目前的做法是不 merge、留在資料庫、在留言串上標出原因（`archive.held`）並記進操作紀錄，每一次歸檔
- * 都重新判斷（原因消失後自動歸檔）；人核准的流程要等 RFC 決定。
+ * **退回一般流程**（D290，修改 D99 的寫法）：不 merge、留在資料庫、在留言串和刪除標記上標出原因（`archive.held`，列表可以用
+ * `archiveHeld` 篩出來）並記進操作紀錄，每一次歸檔都重新判斷，原因排除後自動歸檔。不開成變更集：`reviews/` 不屬於任何內容分類，違反
+ * 條件通常代表有人手動動過歸檔分支，由人查明。
  */
 
-/** 離峰時段：UTC 凌晨 3 點（D99「每天一次，在離峰時段執行」〔待確認：哪一個鐘點、要不要照團隊的時區〕）。不看伺服器的時區（容器裡通常是 UTC）。 */
-export const DEFAULT_ARCHIVE_HOUR = 3
+/** 離峰時段的預設：UTC 凌晨 3 點（D99、D291）。不看伺服器的時區。 */
+export const DEFAULT_ARCHIVE_HOUR = DEFAULT_REVIEW_ARCHIVE_HOUR
 
 export type ArchiveRunResult = Readonly<{
 	/**
@@ -94,8 +96,8 @@ export type ReviewArchiver = Readonly<{
 	runProject(projectId: string, options?: Readonly<{ immediate?: boolean }>): Promise<ArchiveRunResult>
 	/** 封存專案的第 3 步（D185）：立刻歸檔已經定案的留言串，回傳還沒歸檔的。歸檔沒有成功時丟出錯誤（封存照常完成）。 */
 	archiveFinalizedThreads(projectId: string): Promise<Readonly<{ unarchived: readonly string[] }>>
-	/** 排程到了：每個有東西要歸檔的專案各歸檔一次。 */
-	runDue(): Promise<void>
+	/** 排程到了（`at` 是這一次的 UTC 整點）：離峰時段是這個整點、有東西要歸檔的專案各歸檔一次。 */
+	runDue(at?: number): Promise<void>
 	/** 實例守衛完成後開始排程。 */
 	start(ready?: Promise<void>): void
 	close(): Promise<void>
@@ -116,11 +118,11 @@ export type ReviewArchiverOptions = Readonly<{
 	fetchNow: (projectId: string) => Promise<FetchOutcome>
 	/** 簽歸檔 commit 的金鑰（和 merge 同一把子金鑰，D216）。 */
 	mergeSigner: () => BackupSigner
-	/** 定案之後到歸檔前的等待時間（D99）；預設 24 小時。和留言串服務用同一個值。 */
+	/** 測試用：蓋過 Workspace 設定的等待時間（`review.archive.waitHours`，D99、D291）。 */
 	waitMs?: number
-	/** 每個歸檔 commit 新增的檔案最多幾個位元組（D74）；預設 {@link REVIEW_ARCHIVE_COMMIT_MAX_BYTES}。 */
+	/** 測試用：蓋過 Workspace 設定的每個 commit 上限（`review.archive.maxCommitBytes`，D74）。 */
 	commitMaxBytes?: number
-	/** 排程的鐘點（UTC，0–23）；預設 {@link DEFAULT_ARCHIVE_HOUR}。 */
+	/** 測試用：蓋過 Workspace 設定的離峰 UTC 整點（`review.archive.offPeakHour`）。 */
 	hour?: number
 	now?: () => number
 	/** 測試用：每一次 push 之前（例如讓遠端在這時候前進）。 */
@@ -245,9 +247,7 @@ export function packArchiveCommits(units: readonly Unit[], maxBytes: number): re
 
 export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArchiver {
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
-	const waitMs = options.waitMs ?? DEFAULT_REVIEW_ARCHIVE_WAIT_MS
-	const maxBytes = options.commitMaxBytes ?? REVIEW_ARCHIVE_COMMIT_MAX_BYTES
-	const hour = options.hour ?? DEFAULT_ARCHIVE_HOUR
+	const HOUR_MS = 3_600_000
 	const now = options.now ?? Date.now
 	const layoutOf = (projectId: string) => projectDataLayout(options.dataDirectory, projectId)
 	let timer: ReturnType<typeof setTimeout> | undefined
@@ -276,14 +276,23 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		return refusal ? refusal.code : undefined
 	}
 
-	/** 歸檔分支（D83、D166）：專案預設分支上有效的設定裡的 `branches.archive`，而且是長期分支。 */
-	async function archiveBranch(projectId: string): Promise<Readonly<{ branch: string }> | Readonly<{ reason: string }>> {
+	/**
+	 * 這個專案的歸檔設定（D83、D99、D166、D291）：專案預設分支上有效的設定裡的歸檔分支（要是長期分支）、等待時間、離峰的 UTC
+	 * 整點和每個 commit 的上限（`review.archive`，省略的用預設）。服務的選項（測試用）蓋過設定。設定讀不到或不合法時不歸檔。
+	 */
+	async function archiveSettings(projectId: string): Promise<Readonly<{ branch: string; waitMs: number; hour: number; maxBytes: number }> | Readonly<{ reason: string }>> {
 		const settings = options.workspaceSettings()
 		const read = await settings.projectSettings(projectId)
 		if (read.state !== 'valid') return { reason: 'settings_unreadable' }
 		const branch = read.settings.branches.archive
 		if (!matchesAnyBranchPattern(await settings.longLivedBranches(projectId), branch)) return { reason: 'archive_not_long_lived' }
-		return { branch }
+		const configured = reviewArchiveSettingsOf(read.settings)
+		return {
+			branch,
+			waitMs: options.waitMs ?? configured.waitHours * HOUR_MS,
+			hour: options.hour ?? configured.offPeakHour,
+			maxBytes: options.commitMaxBytes ?? configured.maxCommitBytes,
+		}
 	}
 
 	async function remoteOf(projectId: string, repository: RepositoryRecord) {
@@ -328,7 +337,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		}
 	}
 
-	async function attemptOnce(projectId: string, branch: string, immediate: boolean, attempt: number): Promise<Attempt> {
+	async function attemptOnce(projectId: string, branch: string, immediate: boolean, attempt: number, limits: Readonly<{ waitMs: number; maxBytes: number }>): Promise<Attempt> {
+		const { waitMs, maxBytes } = limits
 		const refused = await stateRefusal(projectId)
 		if (refused) return { kind: 'done', result: result('skipped', branch, { reason: refused }) }
 		const repository = await (await options.repositories()).repository(projectId)
@@ -424,7 +434,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				// 刪除標記的留言串要已經在歸檔分支上，或這一次一起歸檔。
 				const threadOnBranch = existing.has(`${workspacePath}/${threadFilePath(tombstone.threadId)}`)
 				if (!threadOnBranch && !archivedThreadIds.has(tombstone.threadId)) {
-					heldTombstones.set(tombstone.id, ['review_archive.thread_not_archived'])
+					// 留言串還在資料庫（還開著、還在等待時間內，或自己被退回）：標記等它一起歸檔，不算退回（D292：管理者可以刪還沒歸檔的訊息）。
+					if (!await store.get(projectId, tombstone.threadId)) heldTombstones.set(tombstone.id, ['review_archive.thread_not_archived'])
 					continue
 				}
 				const compared = compare([file])
@@ -530,7 +541,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		}
 	}
 
-	async function runQueued(projectId: string, branch: string, immediate: boolean): Promise<ArchiveRunResult> {
+	async function runQueued(projectId: string, branch: string, immediate: boolean, limits: Readonly<{ waitMs: number; maxBytes: number }>): Promise<ArchiveRunResult> {
 		for (let attempt = 1; ; attempt++) {
 			const fetched = await options.fetchNow(projectId)
 			if (!fetched.fetched) {
@@ -538,7 +549,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				await audit(projectId, 'review.archive_failed', branch, { reason: 'fetch_failed', failure })
 				return result('failed', branch, { reason: 'fetch_failed', failure })
 			}
-			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt))
+			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt, limits))
 			if (outcome.kind === 'done') return outcome.result
 		}
 	}
@@ -546,11 +557,11 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	async function runProject(projectId: string, runOptions: Readonly<{ immediate?: boolean }> = {}): Promise<ArchiveRunResult> {
 		const refused = await stateRefusal(projectId)
 		if (refused) return result('skipped', null, { reason: refused })
-		const located = await archiveBranch(projectId)
+		const located = await archiveSettings(projectId)
 		if ('reason' in located) return result('skipped', null, { reason: located.reason })
 		const { branch } = located
 		const merges = options.merges()
-		const run = () => runQueued(projectId, branch, runOptions.immediate === true)
+		const run = () => runQueued(projectId, branch, runOptions.immediate === true, located)
 		// 封存流程（D185）已經停止 merge、等佇列清空，所以直接排進佇列（不檢查停止）；定期歸檔照 merge 的規則（封存中、關閉中不接受）。
 		if (runOptions.immediate === true) return merges.withTargetQueue(projectId, branch, run)
 		return merges.runTracked(projectId, branch, () => new ReviewArchiveError('review_archive.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).'), run)
@@ -564,9 +575,14 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		return { unarchived }
 	}
 
-	async function runDue(): Promise<void> {
+	/**
+	 * 排程到了（`at` 是這一次的 UTC 整點）：每個有東西要歸檔、離峰時段（`review.archive.offPeakHour`）就是這個整點的專案各歸檔一次。
+	 * 先用最短的等待時間（1 小時）找出可能有東西的專案，實際的等待時間由各專案的設定決定。
+	 */
+	async function runDue(at: number = now()): Promise<void> {
+		const hourNow = new Date(at).getUTCHours()
 		let projects: readonly string[]
-		try { projects = await (await options.reviews()).projectsWithArchiveWork(now() - waitMs) }
+		try { projects = await (await options.reviews()).projectsWithArchiveWork(now() - (options.waitMs ?? REVIEW_ARCHIVE_SETTING_LIMITS.waitHours.min * HOUR_MS)) }
 		catch (error) {
 			log.warn(`specdesk: listing the projects to archive review threads for failed: ${error instanceof Error ? error.message : String(error)}`)
 			return
@@ -574,6 +590,9 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		for (const projectId of projects) {
 			if (closed) return
 			try {
+				const located = await archiveSettings(projectId)
+				// 設定讀不到時照樣交給 runProject（它回應 skipped）；不是這個專案的離峰時段時不跑。
+				if (!('reason' in located) && located.hour !== hourNow) continue
 				const outcome = await runProject(projectId)
 				if (outcome.kind === 'failed' || outcome.kind === 'skipped') log.info(`specdesk: the review archive of project ${projectId} did not run (${outcome.reason ?? outcome.kind}); it is retried at the next run.`)
 			}
@@ -583,12 +602,14 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		}
 	}
 
+	/** 每個 UTC 整點看一次（每個專案的離峰時段不同，D291）。 */
 	function schedule(): void {
 		if (closed) return
-		const delay = Math.min(Math.max(nextArchiveRun(now(), hour) - now(), 1000), 2 ** 31 - 1)
+		const next = Math.floor(now() / HOUR_MS) * HOUR_MS + HOUR_MS
+		const delay = Math.min(Math.max(next - now(), 1000), 2 ** 31 - 1)
 		timer = setTimeout(() => {
 			timer = undefined
-			running = runDue().finally(() => {
+			running = runDue(next).finally(() => {
 				running = undefined
 				schedule()
 			})
