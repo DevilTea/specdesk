@@ -1,5 +1,5 @@
-import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 
 import type { Diagnostic } from '../../domain/validation'
 import { ChangeSetGitError, WRITE_CONFIG } from '../git/change-sets'
@@ -74,11 +74,27 @@ export async function createArchiveCommit(session: GitSession, cwd: string, inpu
 }
 
 /**
- * 清掉 clone 裡沒有被任何東西引用的物件（D297：沒有落地的歸檔留下的 blob 和 commit，裡面可能有之後清掉的內容）。`git prune` 照 ref、
- * reflog、每個 worktree 的 HEAD 和 index 判斷引用，引用得到的一律保留。呼叫端持有這個專案的獨占 git 鎖（沒有進行中的寫入）。
+ * 從 clone 的物件庫刪掉這些 loose 物件（D297：歸檔寫進去、之後內容被清掉的 blob）。只刪指名的物件，不做整個 clone 的 prune：別的流程只存在
+ * 資料庫裡、還沒 push 的 commit（merge、分支合併、歸檔本身）不受影響。這些 blob 只出現在歸檔分支的 `reviews/` 底下，不會被其他東西引用；
+ * 指向它們的、沒有落地的歸檔 tree 和 commit 留著也無害（重試一律從資料庫重新產生）。回傳每個物件的結果：`removed` 刪掉了、`missing` 本來
+ * 就不在、`packed` 被打包了（刪不掉，呼叫端記 log、留著紀錄）。
  */
-export async function pruneUnreachableObjects(session: GitSession, cwd: string): Promise<void> {
-	check('prune unreachable objects', await session.run([...WRITE_CONFIG, 'prune', '--expire=now'], { cwd }))
+export async function removeLooseObjects(session: GitSession, cwd: string, oids: readonly string[]): Promise<ReadonlyMap<string, 'removed' | 'missing' | 'packed'>> {
+	const result = new Map<string, 'removed' | 'missing' | 'packed'>()
+	if (oids.length === 0) return result
+	const objects = resolve(cwd, check('find the object store', await session.run(['rev-parse', '--git-path', 'objects'], { cwd })).trim())
+	for (const oid of oids) {
+		if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oid)) continue
+		try {
+			await unlink(join(objects, oid.slice(0, 2), oid.slice(2)))
+			result.set(oid, 'removed')
+		}
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+			result.set(oid, (await session.run(['cat-file', '-e', oid], { cwd })).ok ? 'packed' : 'missing')
+		}
+	}
+	return result
 }
 
 /** 好幾個 blob 的內容（`cat-file --batch`，照位元組讀）。讀不到的不在結果裡。 */

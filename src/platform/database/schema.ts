@@ -38,6 +38,7 @@ export interface PlatformSchema {
 	review_decisions: ReviewDecisionsTable
 	review_tombstones: ReviewTombstonesTable
 	review_archive_slots: ReviewArchiveSlotsTable
+	review_archive_objects: ReviewArchiveObjectsTable
 }
 
 /**
@@ -101,6 +102,20 @@ export interface ReviewTombstonesTable {
  * 每個專案上一次處理過的離峰時段（D99、D291）：那個 UTC 整點的時間。離峰時段過了就算處理過，不論有沒有東西要歸檔；重新啟動之後照這裡判斷，
  * 同一個時段不會跑兩次。
  */
+/**
+ * 歸檔寫進本機 clone 的、帶留言內容的 blob（D297）：寫之前先記下 ID（崩潰也不會留下沒有紀錄的內容）。清掉那個留言串的內容時同一個交易
+ * 標成 `doomed`，之後只刪這些 loose 物件（不做整個 clone 的 prune，也不碰其他東西）；刪不掉的（例如被打包了）紀錄留著，之後再試。歸檔落地
+ * 之後沒有標成 `doomed` 的紀錄刪掉（內容已經在 Git 裡，D292）。
+ */
+export interface ReviewArchiveObjectsTable {
+	project_id: string
+	oid: string
+	thread_id: string
+	/** 1：要從 clone 刪掉。 */
+	doomed: number
+	created_at: number
+}
+
 export interface ReviewArchiveSlotsTable {
 	project_id: string
 	last_slot: number
@@ -153,10 +168,6 @@ export interface ReviewThreadsTable {
 	archive_claim: string | null
 	/** 上一次歸檔沒有自動歸檔它的原因（診斷碼的 JSON 陣列，27 §4 第 5 點：違反條件的退回，需要人處理）；歸檔成功或條件恢復時清掉。 */
 	archive_held: string | null
-	/**
-	 * 歸檔曾經把它的內容寫進本機 clone 的物件、但還沒落地的時間（D297）：之後清掉內容時，順便清掉 clone 裡沒有被引用的物件。
-	 */
-	archive_attempted_at: number | null
 }
 
 /**

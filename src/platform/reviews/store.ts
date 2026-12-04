@@ -65,8 +65,6 @@ export type ReviewThreadRecord = Readonly<{
 	archiveClaim: string | null
 	/** 上一次歸檔沒有自動歸檔它的原因（診斷碼）。 */
 	archiveHeld: readonly string[] | null
-	/** 歸檔把內容寫進本機 clone、但還沒落地的時間（D297）。 */
-	archiveAttemptedAt: number | null
 }>
 
 export type ReviewMessageRecord = Readonly<{
@@ -246,7 +244,6 @@ function threadOf(row: ThreadRow): ReviewThreadRecord {
 		updatedAt: Number(row.updated_at),
 		archiveClaim: row.archive_claim,
 		archiveHeld: heldOf(row.archive_held),
-		archiveAttemptedAt: row.archive_attempted_at === null ? null : Number(row.archive_attempted_at),
 	})
 }
 
@@ -321,7 +318,6 @@ export class ReviewThreadStore {
 			updated_at: now,
 			archive_claim: null,
 			archive_held: null,
-			archive_attempted_at: null,
 		}
 		const message = messageRow(input.projectId, id, 0, { kind: 'comment', body: input.body, author: input.opener, seen: input.seen }, now)
 		return this.#db.transaction().execute(async (trx) => {
@@ -512,7 +508,7 @@ export class ReviewThreadStore {
 	 * specdesk 裡也找不回來）；已經歸檔的只是新增標記（D292：Git 裡的內容照舊在）。留言串正在歸檔（有歸檔的標記）時不新增，回傳 `claimed`：
 	 * 那一次歸檔已經讀了內容。
 	 */
-	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor; audit?: Readonly<{ action: 'review.message_deleted' | 'review.decision_deleted'; actor: AuditActor; details: AuditEventInput['details'] }>; claimActive?: (claim: string) => boolean }>): Promise<Readonly<{ tombstone: ReviewTombstoneRecord; pruneClone: boolean }> | 'duplicate' | 'claimed' | undefined> {
+	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor; audit?: Readonly<{ action: 'review.message_deleted' | 'review.decision_deleted'; actor: AuditActor; details: AuditEventInput['details'] }>; claimActive?: (claim: string) => boolean }>): Promise<Readonly<{ tombstone: ReviewTombstoneRecord; cleanup: boolean }> | 'duplicate' | 'claimed' | undefined> {
 		const now = this.#now()
 		const row: TombstoneRow = { id: generateUuidV7(), project_id: projectId, thread_id: input.threadId, target_position: input.targetPosition, ...authorColumns(input.author), created_at: now, archive_claim: null, archive_held: null, redact_pending: 0 }
 		try {
@@ -520,10 +516,10 @@ export class ReviewThreadStore {
 				if (!await lockLiveProject(trx, projectId)) return undefined
 				const existing = await trx.selectFrom('review_tombstones').select('id').where('project_id', '=', projectId).where('thread_id', '=', input.threadId).where('target_position', '=', input.targetPosition).executeTakeFirst()
 				if (existing) return 'duplicate' as const
-				let pruneClone = false
+				let cleanup = false
 				let tombstone = row
 				if (await lockThread(trx, projectId, input.threadId)) {
-					const thread = await trx.selectFrom('review_threads').select(['archive_claim', 'archive_attempted_at']).where('id', '=', input.threadId).executeTakeFirstOrThrow()
+					const thread = await trx.selectFrom('review_threads').select('archive_claim').where('id', '=', input.threadId).executeTakeFirstOrThrow()
 					// 歸檔正在進行（那一次已經讀了內容）：不新增（D297）。沒有給判斷的方法時一律當成進行中。
 					if (thread.archive_claim !== null && (input.claimActive?.(thread.archive_claim) ?? true)) return 'claimed' as const
 					if (thread.archive_claim !== null) {
@@ -531,14 +527,14 @@ export class ReviewThreadStore {
 						tombstone = { ...row, redact_pending: 1 }
 					}
 					else {
-						await redact(trx, input.threadId, input.targetPosition, now)
-						pruneClone = thread.archive_attempted_at !== null
+						await redact(trx, projectId, input.threadId, input.targetPosition, now)
+						cleanup = true
 					}
 				}
 				await trx.insertInto('review_tombstones').values(tombstone).execute()
 				// 管理者刪別人的訊息或 Decision（D292、D298）：同一個交易記進操作紀錄。
 				if (input.audit) await recordProjectOperation(trx, { actor: input.audit.actor, action: input.audit.action, projectId, target: { kind: 'review_thread', id: input.threadId }, ...(input.audit.details ? { details: input.audit.details } : {}) }, now)
-				return { tombstone: tombstoneOf(tombstone), pruneClone }
+				return { tombstone: tombstoneOf(tombstone), cleanup }
 			})
 		}
 		catch (error) {
@@ -590,6 +586,8 @@ export class ReviewThreadStore {
 				await trx.deleteFrom('review_messages').where('project_id', '=', projectId).where('thread_id', 'in', claimed).execute()
 				await trx.deleteFrom('review_decisions').where('project_id', '=', projectId).where('thread_id', 'in', claimed).execute()
 				await trx.deleteFrom('review_threads').where('project_id', '=', projectId).where('id', 'in', claimed).execute()
+				// 落地了：內容在 Git 裡（D292），寫進 clone 的 blob 不用再追；要刪的（doomed）照舊留著等刪。
+				await trx.deleteFrom('review_archive_objects').where('project_id', '=', projectId).where('thread_id', 'in', claimed).where('doomed', '=', 0).execute()
 			}
 			for (let start = 0; start < input.archivedTombstones.length; start += 200)
 				await trx.deleteFrom('review_tombstones').where('project_id', '=', projectId).where('archive_claim', '=', input.claim).where('id', 'in', [...input.archivedTombstones.slice(start, start + 200)]).execute()
@@ -624,11 +622,28 @@ export class ReviewThreadStore {
 		})
 	}
 
-	/** 歸檔把這些留言串的內容寫進了本機 clone 的物件（D297：之後清掉內容時要順便清掉 clone 裡沒有被引用的物件）。 */
-	async markArchiveAttempt(projectId: string, threadIds: readonly string[]): Promise<void> {
+	/**
+	 * 歸檔要把這些帶留言內容的 blob 寫進本機 clone（D297）：寫之前記下，崩潰或失敗也不會留下沒有紀錄的內容。已經有的不重複記。
+	 */
+	async recordArchiveObjects(projectId: string, objects: readonly Readonly<{ threadId: string; oid: string }>[]): Promise<void> {
 		const now = this.#now()
-		for (let start = 0; start < threadIds.length; start += 200)
-			await this.#db.updateTable('review_threads').set({ archive_attempted_at: now }).where('project_id', '=', projectId).where('id', 'in', [...threadIds.slice(start, start + 200)]).execute()
+		for (let start = 0; start < objects.length; start += 200) {
+			const chunk = objects.slice(start, start + 200).map(item => ({ project_id: projectId, oid: item.oid, thread_id: item.threadId, doomed: 0, created_at: now }))
+			await this.#db.insertInto('review_archive_objects').values(chunk).onConflict(oc => oc.columns(['project_id', 'oid']).doNothing()).execute()
+		}
+	}
+
+	/** 要從 clone 刪掉的 blob（D297）；給了 `projectId` 時只看那個專案。 */
+	async doomedArchiveObjects(projectId?: string): Promise<readonly Readonly<{ projectId: string; threadId: string; oid: string }>[]> {
+		let query = this.#db.selectFrom('review_archive_objects').select(['project_id', 'thread_id', 'oid']).where('doomed', '=', 1)
+		if (projectId !== undefined) query = query.where('project_id', '=', projectId)
+		return (await query.orderBy('project_id').orderBy('oid').execute()).map(row => ({ projectId: row.project_id, threadId: row.thread_id, oid: row.oid }))
+	}
+
+	/** 這些 blob 已經從 clone 刪掉（或確定不用刪）：刪掉紀錄。 */
+	async forgetArchiveObjects(projectId: string, oids: readonly string[]): Promise<void> {
+		for (let start = 0; start < oids.length; start += 200)
+			await this.#db.deleteFrom('review_archive_objects').where('project_id', '=', projectId).where('oid', 'in', [...oids.slice(start, start + 200)]).execute()
 	}
 
 	/** 這個留言串還沒清掉內容的刪除標記（D297：前一次歸檔結果不明時新增的）。 */
@@ -644,7 +659,7 @@ export class ReviewThreadStore {
 			if (!await lockThread(trx, projectId, threadId)) return false
 			const pending = await trx.selectFrom('review_tombstones').select(['id', 'target_position']).where('project_id', '=', projectId).where('thread_id', '=', threadId).where('redact_pending', '=', 1).execute()
 			for (const item of pending) {
-				await redact(trx, threadId, Number(item.target_position), now)
+				await redact(trx, projectId, threadId, Number(item.target_position), now)
 				await trx.updateTable('review_tombstones').set({ redact_pending: 0 }).where('id', '=', item.id).execute()
 			}
 			return pending.length > 0
@@ -687,8 +702,11 @@ async function lockThread(trx: Kysely<PlatformSchema>, projectId: string, thread
 	return Number(locked.numUpdatedRows) > 0
 }
 
-/** 清掉一則訊息的內容或 Decision 的說明（D297、D298）。 */
-async function redact(trx: Kysely<PlatformSchema>, threadId: string, targetPosition: number, now: number): Promise<void> {
+/**
+ * 清掉一則訊息的內容或 Decision 的說明（D297、D298），同一個交易把這個留言串之前寫進 clone 的 blob 標成要刪（之後只刪這些 loose 物件）。
+ */
+async function redact(trx: Kysely<PlatformSchema>, projectId: string, threadId: string, targetPosition: number, now: number): Promise<void> {
+	await trx.updateTable('review_archive_objects').set({ doomed: 1 }).where('project_id', '=', projectId).where('thread_id', '=', threadId).execute()
 	if (targetPosition === DECISION_TOMBSTONE_POSITION)
 		await trx.updateTable('review_decisions').set({ body: '', redacted_at: now }).where('thread_id', '=', threadId).execute()
 	else await trx.updateTable('review_messages').set({ body: '', redacted_at: now }).where('thread_id', '=', threadId).where('position', '=', targetPosition).execute()
@@ -712,6 +730,7 @@ class UnchangedThread extends Error {
  * `deleteTables`）。
  */
 export async function deleteProjectReviewRows(trx: Kysely<PlatformSchema>, projectId: string): Promise<void> {
+	await trx.deleteFrom('review_archive_objects').where('project_id', '=', projectId).execute()
 	await trx.deleteFrom('review_archive_slots').where('project_id', '=', projectId).execute()
 	await trx.deleteFrom('review_tombstones').where('project_id', '=', projectId).execute()
 	await trx.deleteFrom('review_decisions').where('project_id', '=', projectId).execute()

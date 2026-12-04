@@ -33,6 +33,7 @@ import { createArchiveReader } from '../src/server/projects/review-archive-reade
 import { createReviewService } from '../src/server/projects/reviews'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
 import { createProjectWriteGate } from '../src/server/projects/write-gate'
+import { createTopicService } from '../src/server/projects/topics'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
@@ -58,7 +59,11 @@ const FEATURE = '01936b3e-7d2a-7c4e-8f00-0000000000c2'
 const R0 = '01936b3e-7d2a-7c4e-8f00-0000000000c3'
 const R1 = '01936b3e-7d2a-7c4e-8f00-0000000000c4'
 
+const TOPIC = '01936b3e-7d2a-7c4e-8f00-0000000000c5'
+
 async function seed(workspace: string): Promise<void> {
+	await mkdir(join(workspace, 'topics'), { recursive: true })
+	await writeFile(join(workspace, 'topics', `${TOPIC}.json`), resourceJsonBytes({ id: TOPIC, title: '收藏', status: 'active' }))
 	await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
 	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案', rules: [{ id: R0, statement: '收藏最多 50 個' }, { id: R1, statement: '收藏的順序可以調整' }] }))
 }
@@ -122,7 +127,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 	 * 走完 G0 的專案（遠端有一個 Feature，Rule R0、R1），接起和伺服器 runtime 一樣的變更集、merge、留言串、歸檔的讀取和定期歸檔。`clock` 是
 	 * 留言串的資料、服務和歸檔共用的時間（測試把它往後撥，跳過等待時間）。
 	 */
-	async function harness(options: Readonly<{ settings?: Readonly<Record<string, unknown>>; archiver?: Partial<ReviewArchiverOptions>; serviceLagMs?: number; onList?: (projectId: string, tree: string) => void }> = {}) {
+	async function harness(options: Readonly<{ settings?: Readonly<Record<string, unknown>>; archiver?: Partial<ReviewArchiverOptions>; serviceLagMs?: number; onList?: (projectId: string, tree: string) => void; mergeBeforePush?: (changeSetId: string, attempt: number) => Promise<void> }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -192,7 +197,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 			gitLock,
 			archive,
 			now: () => clock.now - (options.serviceLagMs ?? 0),
-			archiveClaims: { isActive: claim => holder.archiver!.isActiveClaim(claim), prune: projectId => holder.archiver!.pruneClone(projectId) },
+			archiveClaims: { isActive: claim => holder.archiver!.isActiveClaim(claim), cleanup: projectId => holder.archiver!.cleanupObjects(projectId) },
 		})
 		const merges = createMergeService({
 			projects: async () => projects,
@@ -210,6 +215,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 			mergeSigner: () => keyring.changeSetMerges,
 			fetchNow: id => fetcher.fetchNow(id),
 			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
+			...(options.mergeBeforePush ? { beforePush: options.mergeBeforePush } : {}),
 		})
 		holder.merges = merges
 		/** 和這個專案共用資料庫、clone 和佇列的歸檔服務（`makeArchiver` 模擬重新啟動）。 */
@@ -538,6 +544,12 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(await refusal(h.reviews.editMessage(h.projectId, thread.id, 0, { body: '改' }, writer))).toMatchObject({ code: 'review.not_editable' })
 		expect(await refusal(h.reviews.editMessage(h.projectId, thread.id, 99, { body: '改' }, writer))).toMatchObject({ code: 'review.not_found' })
 		expect(await h.reviewStore.get(h.projectId, thread.id)).toEqual(kept)
+		// 已經落地的 blob 就算被標成要刪也不刪（D292：落地的內容只是不顯示），紀錄照樣清掉。
+		await database.db.updateTable('review_archive_objects').set({ doomed: 1 }).where('thread_id', '=', thread.id).execute()
+		await h.archiver.cleanupObjects(h.projectId)
+		const landedBlob = git(h.clone, 'rev-parse', `${landed}:.specdesk/reviews/${thread.id}/messages/0.json`).trim()
+		expect(git(h.clone, 'cat-file', '-t', landedBlob).trim()).toBe('blob')
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
 		// 兩邊都有同一個留言串的這段期間，列表只列一次（以資料庫為準）。
 		expect((await h.reviews.list(h.projectId, writer)).threads.map(item => [item.id, item.archive.state])).toEqual([[thread.id, 'pending']])
 		crash = false
@@ -978,6 +990,96 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.thread.id] })
 		expect(objects()).not.toContain(secret)
 		expect(git(h.remote.path, 'log', '-p', 'refs/heads/main')).not.toContain(secret)
+	})
+
+	it('removes the plaintext an uncertain push wrote into the clone once the deletion mark is applied, and archives afterwards (D297)', async () => {
+		// push 斷掉、遠端沒有動：結果不明（同 D183 的測試，在 git 前面放一層）。
+		const bin = join(base, `git-${randomBytes(4).toString('hex')}`)
+		const flag = join(bin, 'break-push')
+		const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+		await mkdir(bin, { recursive: true })
+		await writeFile(join(bin, 'git'), `#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = push ] && [ -f '${flag}' ]; then echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128; fi; done\nexec '${real}' "$@"\n`)
+		await chmod(join(bin, 'git'), 0o755)
+		const path = process.env.PATH
+		process.env.PATH = `${bin}:${path ?? ''}`
+		cleanups.push(async () => { process.env.PATH = path })
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const projectAdmin = await h.member('project-admin')
+		const secret = 'UNCERTAIN-PUSH-SECRET-7c1d'
+		const thread = await h.resolvedThread(writer, pm, { body: `token ${secret}` })
+		h.clock.now += 25 * HOUR
+		await writeFile(flag, '')
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'failed', reason: 'result_unknown' })
+		const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: h.clone, maxBuffer: 256 * 1024 * 1024 }).toString('latin1')
+		expect(objects()).toContain(secret)
+		// 結果不明之後標記刪除：下一次歸檔照遠端確定（沒有落地），先清掉內容、刪掉之前寫進 clone 的 blob，再歸檔。
+		await h.reviews.removeMessage(h.projectId, thread.id, 0, projectAdmin)
+		await rm(flag)
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
+		expect(objects()).not.toContain(secret)
+		expect(git(h.remote.path, 'log', '-p', 'refs/heads/main')).not.toContain(secret)
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
+	})
+
+	it('keeps a recorded cleanup when the attempt throws after writing the blobs, and finishes it when the content is removed (D297)', async () => {
+		let fail = true
+		const h = await harness({ archiver: { beforePush: async () => { if (fail) throw new Error('boom before the push') } } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const secret = 'THROWN-ATTEMPT-SECRET-91e0'
+		const thread = await h.resolvedThread(writer, pm, { body: `token ${secret}` })
+		h.clock.now += 25 * HOUR
+		expect(await refusal(h.archiver.runProject(h.projectId))).toMatchObject({ message: 'boom before the push' })
+		const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: h.clone, maxBuffer: 256 * 1024 * 1024 }).toString('latin1')
+		expect(objects()).toContain(secret)
+		// 寫進 clone 之前就記下了：紀錄在，標記刪除時照紀錄刪掉。
+		const recorded = await database.db.selectFrom('review_archive_objects').select('oid').where('thread_id', '=', thread.id).execute()
+		expect(recorded.length).toBeGreaterThan(0)
+		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'tombstone' })
+		expect(objects()).not.toContain(secret)
+		fail = false
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
+		expect(objects()).not.toContain(secret)
+		expect(await database.db.selectFrom('review_archive_objects').select('oid').where('thread_id', '=', thread.id).execute()).toEqual([])
+	})
+
+	it('leaves a pending merge commit alone while removing review content, so the merge still pushes it (D297, D183)', async () => {
+		const holder: { during?: () => Promise<void> } = {}
+		const h = await harness({ mergeBeforePush: async () => { await holder.during?.() } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const projectAdmin = await h.member('project-admin')
+		// 一個被退回的留言串：內容寫進了 clone（有紀錄）。
+		const thread = await h.resolvedThread(writer, pm, { body: 'held secret H3' })
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		await mkdir(join(work, '.specdesk', 'reviews', thread.id, 'messages'), { recursive: true })
+		await writeFile(join(work, '.specdesk', 'reviews', thread.id, 'messages', '1.json'), '{"not":"ours"}\n')
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'external')
+		git(work, 'push', '-q', 'origin', 'main')
+		h.clock.now += 25 * HOUR
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'held' })
+		// 變更集 merge：squash commit 已經做好、記在資料庫，還沒 push 的時候，管理者標記刪除那則訊息（刪 clone 裡的 blob）。
+		const topics = createTopicService({ changeSets: () => h.service })
+		const changeSet = await h.service.open(h.projectId, { title: '改主題' }, pm)
+		const current = await topics.get(h.projectId, changeSet.id, TOPIC, pm)
+		await topics.update(h.projectId, changeSet.id, TOPIC, { expectedRevision: current.topic.revision, title: '收藏（改）' }, pm)
+		await h.service.markReady(h.projectId, changeSet.id, pm)
+		let pendingCommit: string | undefined
+		holder.during = async () => {
+			holder.during = undefined
+			pendingCommit = (await store.get(h.projectId, changeSet.id))?.mergePending?.commit
+			await h.reviews.removeMessage(h.projectId, thread.id, 0, projectAdmin)
+			// 只刪了那些 blob：記下的 squash commit 還在（還能推、能重推）。
+			expect(execFileSync('git', ['cat-file', '-t', pendingCommit!], { cwd: h.clone }).toString().trim()).toBe('commit')
+		}
+		const merged = await h.merges.merge(h.projectId, changeSet.id, h.admin)
+		expect(pendingCommit).toBeDefined()
+		expect(merged).toMatchObject({ commit: pendingCommit, changeSet: { state: 'merged' } })
+		expect(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: h.clone, maxBuffer: 256 * 1024 * 1024 }).toString('latin1')).not.toContain('held secret H3')
 	})
 
 	it('takes a deletion mark during a stale claim: if the earlier archive landed it only hides the content, otherwise the content is removed before archiving (D297, D292)', async () => {
