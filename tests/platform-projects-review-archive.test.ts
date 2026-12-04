@@ -9,6 +9,7 @@ import { resourceJsonBytes } from '../src/persistence/file-native'
 import { listAudit } from '../src/platform/accounts/audit'
 import { AccountService } from '../src/platform/accounts/service'
 import { ApprovalStore } from '../src/platform/change-sets/approvals'
+import { MERGE_PUSH_ATTEMPTS } from '../src/platform/change-sets/merge'
 import { verifyMergeMessage } from '../src/platform/change-sets/signature'
 import { ChangeSetStore } from '../src/platform/change-sets/store'
 import type { PlatformDatabase } from '../src/platform/database/connection'
@@ -948,7 +949,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		const thread = await h.resolvedThread(writer, pm, { body: '貼錯的機密 s3cr3t' })
 		// 等待時間過了、還沒歸檔：寫的人標記刪除，內容同時清掉。
 		h.clock.now += 25 * HOUR
-		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'tombstone' })
+		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'tombstone', contentInGitHistory: false })
 		expect(await h.reviewStore.messages(h.projectId, thread.id)).toMatchObject([{ body: '', redactedAt: expect.any(Number) }, {}])
 		const run = await h.archiver.runProject(h.projectId)
 		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
@@ -1307,27 +1308,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
 	})
 
-	it('removes the blobs of a superseded version that a deletion during an archive run skipped as busy, by the end of that run (D297)', async () => {
-		const holder: { during?: () => Promise<void> } = {}
-		const h = await harness({ archiver: { waitMs: HOUR, beforePush: async () => { await holder.during?.() } } })
-		const pm = await h.member('pm')
-		const writer = await h.member('qa')
-		const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: h.clone, maxBuffer: 256 * 1024 * 1024 }).toString('latin1')
-		const { b, a } = await busyThreads(h, writer, pm, 'BUSY-OLD-A')
-		let during: unknown
-		holder.during = async () => {
-			holder.during = undefined
-			// A 還在等待時間內（這一次不歸檔）：作者修改，舊版本寫進過 clone。
-			await h.reviews.editMessage(h.projectId, a.id, 0, { body: '新的版本' }, writer)
-			during = await h.archiver.cleanupObjects(h.projectId)
-		}
-		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [b.id] })
-		expect(during).toBe('busy')
-		expect(objects()).not.toContain('BUSY-OLD-A')
-		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
-	})
-
-	it('removes the blobs a deletion marked after the run\'s last cleanup read its list, once the run lets go (D297)', async () => {
+	it('removes the blobs of a superseded version that a deletion during an archive run skipped as busy (after the run\'s last cleanup read its list), once the run lets go (D297)', async () => {
 		const flag = { on: false }
 		const h = await harness({ archiver: { waitMs: HOUR, afterPush: async () => { flag.on = true } } })
 		const pm = await h.member('pm')
@@ -1342,13 +1323,13 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 			if (flag.on && projectId !== undefined) {
 				flag.on = false
 				await h.reviews.editMessage(h.projectId, a.id, 0, { body: '新的版本' }, writer)
-				during = 'edited'
+				during = await h.archiver.cleanupObjects(h.projectId)
 			}
 			return listed
 		}
 		cleanups.push(async () => { h.reviewStore.doomedArchiveObjects = original })
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [b.id] })
-		expect(during).toBe('edited')
+		expect(during).toBe('busy')
 		expect(objects()).not.toContain('LATE-OLD-A')
 		expect(await original(h.projectId)).toEqual([])
 	})
@@ -1461,6 +1442,153 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		const oid = git(h.remote.path, 'rev-parse', `refs/heads/main:.specdesk/reviews/${thread.id}/thread.json`).trim()
 		expect(git(h.clone, 'cat-file', '-t', oid).trim()).toBe('blob')
 		execFileSync('git', ['rev-list', '--objects', 'refs/remotes/origin/main'], { cwd: h.clone, stdio: 'ignore' })
+	})
+
+	it('treats content that landed under an unknown push result as archived once a run sees it in the history: later deletions only hide it (D292, D297)', async () => {
+		// push 其實落地了，但回報失敗、遠端追蹤分支沒有更新，也查不到遠端：結果不明。
+		const bin = join(base, `git-${randomBytes(4).toString('hex')}`)
+		const flag = join(bin, 'break-push')
+		const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+		await mkdir(bin, { recursive: true })
+		await writeFile(join(bin, 'git'), `#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = ls-remote ] && [ -f '${flag}' ]; then echo 'fatal: unable to access the remote' >&2; exit 128; fi; if [ "$arg" = push ] && [ -f '${flag}' ]; then old=$('${real}' rev-parse refs/remotes/origin/main); '${real}' "$@" >/dev/null 2>&1; '${real}' update-ref refs/remotes/origin/main "$old"; echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128; fi; done\nexec '${real}' "$@"\n`)
+		await chmod(join(bin, 'git'), 0o755)
+		const path = process.env.PATH
+		process.env.PATH = `${bin}:${path ?? ''}`
+		cleanups.push(async () => { process.env.PATH = path })
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const projectAdmin = await h.member('project-admin')
+		const thread = await h.resolvedThread(writer, pm, { body: 'LANDED-MESSAGE', decision: 'LANDED-DECISION' })
+		h.clock.now += 25 * HOUR
+		await writeFile(flag, '')
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'failed', reason: 'result_unknown' })
+		await rm(flag)
+		// 落地之後，有人在歸檔分支上改了一則訊息的檔案。
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		await writeFile(join(work, '.specdesk', 'reviews', thread.id, 'messages', '0.json'), '{"touched":"by a person"}\n')
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'someone edits the archived file')
+		git(work, 'push', '-q', 'origin', 'main')
+		// 下一次歸檔：照分支上的檔案不同退回（要人把遠端的檔案改回來），但記下內容已經在歷史裡。
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'held', held: [{ threadId: thread.id, codes: ['review_archive.existing_differs'] }] })
+		expect(await h.reviewStore.get(h.projectId, thread.id)).toMatchObject({ archiveClaim: null, archiveLanded: expect.any(Number) })
+		expect((await h.reviews.get(h.projectId, thread.id, writer)).thread.archive).toMatchObject({ state: 'pending', inGitHistory: true })
+		// 之後的刪除標記只是不顯示：內容已經在 Git 的歷史裡，要換掉裡面的秘密。
+		expect(await h.reviews.removeDecision(h.projectId, thread.id, pm)).toMatchObject({ removal: 'tombstone', contentInGitHistory: true })
+		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, projectAdmin)).toMatchObject({ removal: 'tombstone', contentInGitHistory: true })
+		expect(await database.db.selectFrom('review_decisions').select(['body', 'redacted_at']).where('thread_id', '=', thread.id).executeTakeFirstOrThrow()).toEqual({ body: 'LANDED-DECISION', redacted_at: null })
+		expect(await database.db.selectFrom('review_messages').select(['body', 'redacted_at']).where('thread_id', '=', thread.id).where('position', '=', 0).executeTakeFirstOrThrow()).toEqual({ body: 'LANDED-MESSAGE', redacted_at: null })
+		expect(git(h.remote.path, 'log', '-p', 'refs/heads/main')).toContain('LANDED-DECISION')
+		// 檢視裡照樣不顯示。
+		const detail = await h.reviews.get(h.projectId, thread.id, writer)
+		expect(detail.thread.decision).toMatchObject({ body: '', deleted: { by: pm.accountId } })
+		expect(detail.messages[0]).toMatchObject({ body: '', deleted: { by: projectAdmin.accountId } })
+	})
+
+	it('does not remove blobs after the archive gives up on a moving branch, since the last push may have landed (D297, D183)', async () => {
+		// 前幾次：別人一直在歸檔分支上加 commit。最後一次：push 其實落地，接著別人又加 commit，push 回報失敗、追蹤分支沒有更新。
+		const bin = join(base, `git-${randomBytes(4).toString('hex')}`)
+		const flag = join(bin, 'land-then-move')
+		const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+		await mkdir(bin, { recursive: true })
+		const holder: { threadId?: string } = {}
+		const h = await harness({ archiver: { beforePush: async (_projectId, attempt) => {
+			if (holder.threadId === undefined) return
+			if (attempt < MERGE_PUSH_ATTEMPTS) {
+				const work = h.remote.workTree
+				git(work, 'pull', '-q', 'origin', 'main')
+				git(work, 'commit', '-q', '--allow-empty', '-m', 'meanwhile')
+				git(work, 'push', '-q', 'origin', 'main')
+				return
+			}
+			await writeFile(flag, '')
+			// 防線：最後一次 push 前把要 push 的 thread.json 標成要刪（模擬 push 中的 blob 被標記）。
+			await database.db.updateTable('review_archive_objects').set({ doomed: 1 }).where('thread_id', '=', holder.threadId).where('path', '=', `reviews/${holder.threadId}/thread.json`).execute()
+		} } })
+		const remote = h.remote.path
+		await writeFile(join(bin, 'git'), `#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = push ] && [ -f '${flag}' ]; then rm -f '${flag}'; old=$('${real}' rev-parse refs/remotes/origin/main); '${real}' "$@" >/dev/null 2>&1; top=$('${real}' --git-dir='${remote}' rev-parse refs/heads/main); tree=$('${real}' --git-dir='${remote}' rev-parse "$top^{tree}"); next=$(echo meanwhile | GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.com GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.com '${real}' --git-dir='${remote}' commit-tree "$tree" -p "$top"); '${real}' --git-dir='${remote}' update-ref refs/heads/main "$next"; '${real}' update-ref refs/remotes/origin/main "$old"; echo ' ! [rejected] main -> main (stale info)' >&2; exit 1; fi; done\nexec '${real}' "$@"\n`)
+		await chmod(join(bin, 'git'), 0o755)
+		const path = process.env.PATH
+		process.env.PATH = `${bin}:${path ?? ''}`
+		cleanups.push(async () => { process.env.PATH = path })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		holder.threadId = thread.id
+		h.clock.now += 25 * HOUR
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'failed', reason: 'target_moving' })
+		holder.threadId = undefined
+		const oid = git(h.remote.path, 'rev-parse', `refs/heads/main:.specdesk/reviews/${thread.id}/thread.json`).trim()
+		expect(git(h.clone, 'cat-file', '-t', oid).trim()).toBe('blob')
+		// 下一次照遠端確定：已經落地。
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.id], commits: [] })
+		expect(git(h.clone, 'cat-file', '-t', oid).trim()).toBe('blob')
+		execFileSync('git', ['rev-list', '--objects', 'refs/remotes/origin/main'], { cwd: h.clone, stdio: 'ignore' })
+	})
+
+	it('keeps a blob that only a merged side branch refers to, even when the merge kept the other side (full history; D297)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		const relative = `reviews/${thread.id}/thread.json`
+		await mkdir(join(work, '.specdesk', 'reviews', thread.id), { recursive: true })
+		await writeFile(join(work, '.specdesk', relative), '{"on":"main"}\n')
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'main version')
+		// 旁支上有另一個版本，合併時保留 main 這邊（-s ours）：歷史簡化會略過旁支。
+		git(work, 'checkout', '-q', '-b', 'side', 'HEAD~1')
+		await mkdir(join(work, '.specdesk', 'reviews', thread.id), { recursive: true })
+		await writeFile(join(work, '.specdesk', relative), '{"on":"side"}\n')
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'side version')
+		const oid = git(work, 'rev-parse', `HEAD:.specdesk/${relative}`).trim()
+		git(work, 'checkout', '-q', 'main')
+		git(work, 'merge', '-q', '-s', 'ours', '--no-edit', 'side')
+		git(work, 'branch', '-q', '-D', 'side')
+		git(work, 'push', '-q', 'origin', 'main')
+		expect((await h.fetcher.fetchNow(h.projectId)).fetched).toBe(true)
+		await h.reviewStore.recordArchiveObjects(h.projectId, [{ threadId: thread.id, path: relative, oid }])
+		await database.db.updateTable('review_archive_objects').set({ doomed: 1 }).where('oid', '=', oid).execute()
+		expect(await h.archiver.cleanupObjects(h.projectId)).toBe('done')
+		expect(git(h.clone, 'cat-file', '-t', oid).trim()).toBe('blob')
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
+	})
+
+	it('marks a packed blob as a terminal state: no more retries, not archive work (D297)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		// clone 裡一個被打包的 blob（例如有人手動 gc 過）。
+		const oid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: h.clone, input: 'PACKED-SECRET\n' }).toString().trim()
+		const objects = resolve(h.clone, git(h.clone, 'rev-parse', '--git-path', 'objects').trim())
+		execFileSync('git', ['pack-objects', '-q', join(objects, 'pack', 'pack')], { cwd: h.clone, input: `${oid}\n` })
+		git(h.clone, 'prune-packed')
+		await h.reviewStore.recordArchiveObjects(h.projectId, [{ threadId: thread.id, path: `reviews/${thread.id}/messages/0.json`, oid }])
+		await database.db.updateTable('review_archive_objects').set({ doomed: 1 }).where('oid', '=', oid).execute()
+		expect(await h.reviewStore.projectsWithArchiveWork(0)).toContain(h.projectId)
+		expect(await h.archiver.cleanupObjects(h.projectId)).toBe('done')
+		expect(await database.db.selectFrom('review_archive_objects').select('doomed').where('oid', '=', oid).executeTakeFirstOrThrow()).toEqual({ doomed: 2 })
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
+		expect(await h.reviewStore.projectsWithArchiveWork(0)).not.toContain(h.projectId)
+		expect(git(h.clone, 'cat-file', '-t', oid).trim()).toBe('blob')
+	})
+
+	it('refuses edits and turns a withdraw into a hide-only deletion while the content is known to be in the Git history, even within the waiting period (D75, D292)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm, { body: 'IN-HISTORY' })
+		// 例如封存專案的立刻歸檔：等待時間還沒過，但內容已經在歷史裡。
+		await database.db.updateTable('review_threads').set({ archive_landed: h.clock.now }).where('id', '=', thread.id).execute()
+		expect(await refusal(h.reviews.editMessage(h.projectId, thread.id, 0, { body: '改掉' }, writer))).toMatchObject({ code: 'review.not_editable' })
+		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'tombstone', contentInGitHistory: true })
+		expect(await database.db.selectFrom('review_messages').select(['body', 'redacted_at']).where('thread_id', '=', thread.id).where('position', '=', 0).executeTakeFirstOrThrow()).toEqual({ body: 'IN-HISTORY', redacted_at: null })
 	})
 
 	it('records a blob again as needed when the same content comes back (D297)', async () => {

@@ -110,7 +110,7 @@ export interface ReviewArchiveObjectsTable {
 	thread_id: string
 	/** 檔案在 Workspace 裡的路徑（`reviews/<留言串>/messages/<位置>.json` 或 `reviews/<留言串>/thread.json`）。 */
 	path: string
-	/** 1：要從 clone 刪掉。 */
+	/** 1：要從 clone 刪掉。2：被打包了、一個一個刪不掉（終止狀態，記過 log；之後不再處理，也不算歸檔的工作）。 */
 	doomed: number
 	created_at: number
 }
@@ -171,6 +171,11 @@ export interface ReviewThreadsTable {
 	archive_claim: string | null
 	/** 上一次歸檔沒有自動歸檔它的原因（診斷碼的 JSON 陣列，27 §4 第 5 點：違反條件的退回，需要人處理）；歸檔成功或條件恢復時清掉。 */
 	archive_held: string | null
+	/**
+	 * 歸檔看到這個留言串的內容已經在遠端的 Git 歷史裡的時間（D292、D297）：結果不明的歸檔其實落地了，之後歸檔分支上的檔案又被改掉，所以
+	 * 留言串照「既有檔案不同」退回、還在資料庫。有值時算已經歸檔：不能修改、撤回，之後的刪除標記只是不顯示，不清內容。
+	 */
+	archive_landed: number | null
 }
 
 /**

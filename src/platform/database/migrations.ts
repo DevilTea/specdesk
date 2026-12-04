@@ -523,6 +523,7 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 		up: async (db) => {
 			await db.schema.alterTable('review_threads').addColumn('archive_claim', 'text').execute()
 			await db.schema.alterTable('review_threads').addColumn('archive_held', 'text').execute()
+			await db.schema.alterTable('review_threads').addColumn('archive_landed', 'bigint').execute()
 			await db.schema.alterTable('review_messages').addColumn('edited_at', 'bigint').execute()
 			await db.schema.alterTable('review_messages').addColumn('withdrawn_at', 'bigint').execute()
 			await db.schema.alterTable('review_messages').addColumn('redacted_at', 'bigint').execute()

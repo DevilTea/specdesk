@@ -264,6 +264,9 @@ export function packArchiveCommits(units: readonly Unit[], maxBytes: number): re
 	return groups
 }
 
+/** push 的結果不確定（可能已經落地）：這時候不刪 clone 裡的 blob，等下一次 fetch 之後再判斷。 */
+const UNCERTAIN_PUSH = new Set(['result_unknown', 'target_moving'])
+
 export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArchiver {
 	const remoteContext: RemoteParseContext = { allowInsecureHttp: options.git?.allowInsecureHttp === true, allowLocal: options.allowLocalRemotes === true, dataDirectory: options.dataDirectory }
 	const HOUR_MS = 3_600_000
@@ -394,8 +397,10 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		/** 結束這一次：`keepClaims` 時（push 的結果不明）標記留著，下一次一定重新歸檔這些留言串、照遠端確定，期間不能修改。 */
 		const finish = async (archived: readonly string[], archivedTombstones: readonly string[], evaluated: boolean, keepClaims = false) => {
 			finished = true
-			await store.finishArchive(projectId, { claim, archived, archivedTombstones, held, heldTombstones, evaluated, keepClaims })
+			await store.finishArchive(projectId, { claim, archived, archivedTombstones, held, heldTombstones, evaluated, keepClaims, landed: [...landedInHistory] })
 		}
+		/** 內容已經在遠端的 Git 歷史裡、但這一次沒有歸檔的留言串（D292、D297）：結束時記下來。 */
+		const landedInHistory = new Set<string>()
 		/** 退回的留言串或刪除標記的原因和上一次不同時才記操作紀錄（不是每次重試、每天都記）。 */
 		const auditHeld = async (reason: string) => {
 			const same = (a: readonly string[] | null | undefined, b: readonly string[]) => a !== null && a !== undefined && a.length === b.length && [...a].sort().join() === [...b].sort().join()
@@ -463,7 +468,11 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			const history = pendingFiles.length === 0 ? new Map<string, ReadonlySet<string>>() : await local(projectId, s => remoteHistoryBlobs(s, clone, pendingFiles.map(repoPath)))
 			const landedBefore = (files: readonly ArchiveFile[]) => compare(files).kind === 'landed' || files.every(file => history.get(repoPath(file))?.has(oidOf.get(repoPath(file))!) === true)
 			for (const threadId of pendingThreads) {
-				if (landedBefore(threadFiles.get(threadId)!)) continue
+				if (compare(threadFiles.get(threadId)!).kind === 'landed') continue
+				if (landedBefore(threadFiles.get(threadId)!)) {
+					landedInHistory.add(threadId)
+					continue
+				}
 				await store.applyRedactions(projectId, threadId)
 				const content = await store.archiveContent(projectId, threadId)
 				if (!content) {
@@ -487,6 +496,13 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				if (compared.kind === 'landed') landedThreads.push(threadId)
 				else if (compared.kind === 'differs') held.set(threadId, ['review_archive.existing_differs'])
 				else units.push({ owner: { kind: 'thread', id: threadId }, entries: compared.entries })
+			}
+			// 照分支上的檔案不同而退回的：內容可能已經在歷史裡（結果不明的歸檔其實落地了，之後檔案又被改掉）。是的話記下來（D292、D297）。
+			const differing = [...held].filter(([, codes]) => codes.includes('review_archive.existing_differs')).map(([threadId]) => threadId).filter(threadId => threadFiles.has(threadId) && !landedInHistory.has(threadId))
+			if (differing.length > 0) {
+				const files = differing.flatMap(threadId => threadFiles.get(threadId)!)
+				const seen = await local(projectId, s => remoteHistoryBlobs(s, clone, files.map(repoPath)))
+				for (const threadId of differing) if (threadFiles.get(threadId)!.every(file => seen.get(repoPath(file))?.has(oidOf.get(repoPath(file))!) === true)) landedInHistory.add(threadId)
 			}
 			const archivedThreadIds = new Set([...landedThreads, ...units.map(unit => unit.owner.id)])
 			const landedTombstones: string[] = []
@@ -615,7 +631,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		let settled = false
 		try {
 			const outcome = await exclusiveObjects(projectId, () => runQueuedLocked(projectId, branch, immediate))
-			settled = !(outcome.kind === 'failed' && (outcome.reason === 'result_unknown' || outcome.reason === 'fetch_failed'))
+			settled = !(outcome.kind === 'failed' && (outcome.reason === 'fetch_failed' || UNCERTAIN_PUSH.has(outcome.reason ?? '')))
 			return outcome
 		}
 		finally {
@@ -660,9 +676,9 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt, limits))
 			// 這一次清掉了內容（結果不明之後新增的刪除標記）：刪掉之前寫進 clone 的那些 blob（D297）。push 的結果不明時先不刪：遠端追蹤分支
 			// 還沒反映可能已經落地的 commit，留到下一次歸檔 fetch 之後再判斷。
-			// 歸檔分支在 push 時換了 commit（重試）也一樣，重試 fetch 之後再刪。
+			// 歸檔分支在 push 時換了 commit（重試，或重試到最後放棄的 `target_moving`）也一樣：可能已經落地又被別人接上，fetch 之後再刪。
 			if (outcome.kind !== 'done') continue
-			if (!(outcome.result.kind === 'failed' && outcome.result.reason === 'result_unknown')) await cleanupQuietly(projectId, true)
+			if (!(outcome.result.kind === 'failed' && UNCERTAIN_PUSH.has(outcome.result.reason ?? ''))) await cleanupQuietly(projectId, true)
 			return outcome.result
 		}
 	}
@@ -709,7 +725,9 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			return { onBranch, outcome: await removeLooseObjects(s, clone, doomed.map(item => item.oid).filter(oid => !onBranch.has(oid))) }
 		})
 		const packed = [...outcome].filter(([, state]) => state === 'packed').map(([oid]) => oid)
-		if (packed.length > 0) log.warn(`specdesk: ${packed.length} review archive object(s) of project ${projectId} whose content was removed are packed in the clone and cannot be deleted one by one (D297); they stay recorded: ${packed.slice(0, 5).join(', ')}`)
+		// 被打包的：標成終止狀態（不再每次編輯都走一遍歷史，也不算歸檔的工作）；要清掉只能在 clone 裡手動 gc。
+		if (packed.length > 0) await store.markPackedArchiveObjects(projectId, packed)
+		if (packed.length > 0) log.warn(`specdesk: ${packed.length} review archive object(s) of project ${projectId} whose content was removed are packed in the clone and cannot be deleted one by one (D297); they are no longer retried, and only a manual git gc in the clone removes them: ${packed.slice(0, 5).join(', ')}`)
 		await store.forgetArchiveObjects(projectId, doomed.map(item => item.oid).filter(oid => onBranch.has(oid) || (outcome.get(oid) !== undefined && outcome.get(oid) !== 'packed')))
 	}
 

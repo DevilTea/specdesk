@@ -181,8 +181,12 @@ export type ReviewDecisionView = Readonly<{
 
 /** 留言串在歸檔流程裡的位置（P1-11）。 */
 export type ReviewArchiveView =
-	/** 還在資料庫。`editableUntil`：修改和撤回的期限（還開著時是 null，D75）；`held`：上一次沒有自動歸檔的原因（27 §4 第 5 點）。 */
-	| Readonly<{ state: 'pending'; editableUntil: string | null; held?: readonly string[] }>
+	/**
+	 * 還在資料庫。`editableUntil`：修改和撤回的期限（還開著時是 null，D75）；`held`：上一次沒有自動歸檔的原因（27 §4 第 5 點）；
+	 * `inGitHistory`：內容已經在遠端的 Git 歷史裡（結果不明的歸檔其實落地了，之後歸檔分支上的檔案又被改掉；D292、D297），算已經歸檔：
+	 * 不能修改、撤回，標記刪除只是不顯示，內容裡的秘密要換掉。
+	 */
+	| Readonly<{ state: 'pending'; editableUntil: string | null; held?: readonly string[]; inGitHistory?: true }>
 	/** 已經歸檔進歸檔分支（D73）：只能標記刪除。`held`：還沒寫進 Git 的刪除標記上一次沒有寫進去的原因（D290）。 */
 	| Readonly<{ state: 'archived'; held?: readonly string[] }>
 
@@ -215,8 +219,12 @@ export type ReviewMessagePage = Readonly<{ cursor?: string; limit?: number }>
 export type ReviewMessageOutcome = Readonly<{ thread: ReviewThreadView; message: ReviewMessageView }>
 /** 移除一則訊息：歸檔前是撤回（`withdrawn`），之後是標記刪除（`tombstone`，D75）。 */
 export type ReviewRemoval = 'withdrawn' | 'tombstone'
-export type ReviewMessageRemoval = Readonly<{ thread: ReviewThreadView; message: ReviewMessageView; removal: ReviewRemoval }>
-export type ReviewDecisionOutcome = Readonly<{ thread: ReviewThreadView; removal?: ReviewRemoval }>
+/**
+ * 標記刪除時 `contentInGitHistory`：true 是內容已經在 Git 的歷史裡（已經歸檔，或結果不明的歸檔其實落地了），標記只是不顯示（D292），內容
+ * 裡的秘密要換掉；false 是內容在歸檔之前清掉了（D297）。
+ */
+export type ReviewMessageRemoval = Readonly<{ thread: ReviewThreadView; message: ReviewMessageView; removal: ReviewRemoval; contentInGitHistory?: boolean }>
+export type ReviewDecisionOutcome = Readonly<{ thread: ReviewThreadView; removal?: ReviewRemoval; contentInGitHistory?: boolean }>
 
 export type OpenThreadInput = Readonly<{ anchor?: unknown; at?: unknown; body?: unknown; blocking?: unknown }>
 export type ReplyInput = Readonly<{ at?: unknown; body?: unknown }>
@@ -420,6 +428,7 @@ export function reviewThreadView(record: ReviewThreadRecord, extra: Readonly<{ d
 			state: 'pending' as const,
 			editableUntil: record.closedAt === null ? null : iso(record.closedAt + waitMs),
 			...(held.length > 0 ? { held } : {}),
+			...(record.archiveLanded !== null ? { inGitHistory: true as const } : {}),
 		},
 	})
 }
@@ -739,9 +748,9 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		return { thread, deletions: deletionsOf(current.tombstones.get(threadId) ?? [], pending), held: tombstonesHeld(pending), snapshot: current }
 	}
 
-	/** 修改和撤回的期限已過，或這個留言串正在歸檔（D75）。 */
+	/** 修改和撤回的期限已過，或這個留言串正在歸檔，或內容已經在 Git 的歷史裡（D75、D292）。 */
 	function editWindowClosed(thread: ReviewThreadRecord, now: number): boolean {
-		return thread.archiveClaim !== null || (thread.closedAt !== null && now >= thread.closedAt + waitOf(thread.projectId))
+		return thread.archiveClaim !== null || thread.archiveLanded !== null || (thread.closedAt !== null && now >= thread.closedAt + waitOf(thread.projectId))
 	}
 
 	/** 留言串正在歸檔（那一次已經讀了內容）：這時候不新增刪除標記，等歸檔結束再刪（D297）。 */
@@ -1028,7 +1037,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			if (added === 'claimed') throw beingArchived('the message')
 			const deleted = deletionOf(added.tombstone)
 			const view = target.kind === 'db' ? messageView(message as ReviewMessageRecord, deleted) : archivedMessageView(message as ArchivedMessage, deleted)
-			return { thread: await threadViewAfterTombstone(projectId, threadId), message: view, removal: 'tombstone' as const }
+			return { thread: await threadViewAfterTombstone(projectId, threadId), message: view, removal: 'tombstone' as const, contentInGitHistory: added.inGitHistory }
 		},
 
 		async editDecision(idOrSlug: string, threadId: string, input: EditInput, actor: ProjectActor) {
@@ -1095,7 +1104,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			if (added === undefined) throw notFound()
 			if (added === 'duplicate') throw new ReviewError('review.invalid_transition', 'The Decision is already marked deleted.')
 			if (added === 'claimed') throw beingArchived('the Decision')
-			return { thread: await threadViewAfterTombstone(projectId, threadId), removal: 'tombstone' as const }
+			return { thread: await threadViewAfterTombstone(projectId, threadId), removal: 'tombstone' as const, contentInGitHistory: added.inGitHistory }
 		},
 
 		async open(idOrSlug: string, input: OpenThreadInput, actor: ProjectActor) {

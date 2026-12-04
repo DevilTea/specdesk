@@ -66,7 +66,7 @@ export async function listTreeEntries(session: GitSession, cwd: string, commit: 
 export async function remoteHistoryBlobs(session: GitSession, cwd: string, paths: readonly string[]): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
 	const found = new Map<string, Set<string>>()
 	for (let start = 0; start < paths.length; start += 200) {
-		const listed = check('read the archive history', await session.run(['log', '--remotes=origin', '-m', '--no-renames', '--format=', '--raw', '--no-abbrev', '-z', '--', ...paths.slice(start, start + 200)], { cwd }))
+		const listed = check('read the archive history', await session.run(['log', '--remotes=origin', '--full-history', '-m', '--no-renames', '--format=', '--raw', '--no-abbrev', '-z', '--', ...paths.slice(start, start + 200)], { cwd }))
 		const tokens = listed.split('\0')
 		for (let index = 0; index < tokens.length; index++) {
 			const meta = tokens[index]!.replace(/^\n+/u, '')

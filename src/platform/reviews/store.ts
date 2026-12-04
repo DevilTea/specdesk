@@ -65,6 +65,8 @@ export type ReviewThreadRecord = Readonly<{
 	archiveClaim: string | null
 	/** 上一次歸檔沒有自動歸檔它的原因（診斷碼）。 */
 	archiveHeld: readonly string[] | null
+	/** 內容已經在遠端的 Git 歷史裡（D292、D297，見 `schema.ts` 的 `archive_landed`）。 */
+	archiveLanded: number | null
 }>
 
 export type ReviewMessageRecord = Readonly<{
@@ -244,6 +246,7 @@ function threadOf(row: ThreadRow): ReviewThreadRecord {
 		updatedAt: Number(row.updated_at),
 		archiveClaim: row.archive_claim,
 		archiveHeld: heldOf(row.archive_held),
+		archiveLanded: row.archive_landed === null ? null : Number(row.archive_landed),
 	})
 }
 
@@ -318,6 +321,7 @@ export class ReviewThreadStore {
 			updated_at: now,
 			archive_claim: null,
 			archive_held: null,
+			archive_landed: null,
 		}
 		const message = messageRow(input.projectId, id, 0, { kind: 'comment', body: input.body, author: input.opener, seen: input.seen }, now)
 		return this.#db.transaction().execute(async (trx) => {
@@ -511,7 +515,7 @@ export class ReviewThreadStore {
 	 * specdesk 裡也找不回來）；已經歸檔的只是新增標記（D292：Git 裡的內容照舊在）。留言串正在歸檔（有歸檔的標記）時不新增，回傳 `claimed`：
 	 * 那一次歸檔已經讀了內容。同一個對象已經有（還沒寫進 Git 的）標記時回傳 `duplicate`，專案正在刪除時回傳 undefined。
 	 */
-	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor; audit?: Readonly<{ action: 'review.message_deleted' | 'review.decision_deleted'; actor: AuditActor; details: AuditEventInput['details'] }>; claimActive?: (claim: string) => boolean }>): Promise<Readonly<{ tombstone: ReviewTombstoneRecord; cleanup: boolean }> | 'duplicate' | 'claimed' | undefined> {
+	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor; audit?: Readonly<{ action: 'review.message_deleted' | 'review.decision_deleted'; actor: AuditActor; details: AuditEventInput['details'] }>; claimActive?: (claim: string) => boolean }>): Promise<Readonly<{ tombstone: ReviewTombstoneRecord; cleanup: boolean; inGitHistory: boolean }> | 'duplicate' | 'claimed' | undefined> {
 		const now = this.#now()
 		const row: TombstoneRow = { id: generateUuidV7(), project_id: projectId, thread_id: input.threadId, target_position: input.targetPosition, ...authorColumns(input.author), created_at: now, archive_claim: null, archive_held: null, redact_pending: 0 }
 		try {
@@ -520,12 +524,17 @@ export class ReviewThreadStore {
 				const existing = await trx.selectFrom('review_tombstones').select('id').where('project_id', '=', projectId).where('thread_id', '=', input.threadId).where('target_position', '=', input.targetPosition).executeTakeFirst()
 				if (existing) return 'duplicate' as const
 				let cleanup = false
+				// 留言串已經歸檔（不在資料庫）時內容在 Git 裡。
+				let inGitHistory = true
 				let tombstone = row
 				if (await lockThread(trx, projectId, input.threadId)) {
-					const thread = await trx.selectFrom('review_threads').select('archive_claim').where('id', '=', input.threadId).executeTakeFirstOrThrow()
+					const thread = await trx.selectFrom('review_threads').select(['archive_claim', 'archive_landed']).where('id', '=', input.threadId).executeTakeFirstOrThrow()
 					// 歸檔正在進行（那一次已經讀了內容）：不新增（D297）。沒有給判斷的方法時一律當成進行中。
 					if (thread.archive_claim !== null && (input.claimActive?.(thread.archive_claim) ?? true)) return 'claimed' as const
-					if (thread.archive_claim !== null) {
+					// 內容已經在遠端的 Git 歷史裡（D292、D297）：算已經歸檔，只是不顯示，不清內容。
+					inGitHistory = thread.archive_landed !== null
+					if (inGitHistory) cleanup = false
+					else if (thread.archive_claim !== null) {
 						// 前一次結果不明留下的標記：先不清內容，下一次歸檔照遠端確定之後再處理（落地就是歸檔後的刪除，沒落地就清掉再重新產生）。
 						tombstone = { ...row, redact_pending: 1 }
 					}
@@ -537,7 +546,7 @@ export class ReviewThreadStore {
 				await trx.insertInto('review_tombstones').values(tombstone).execute()
 				// 管理者刪別人的訊息或 Decision（D292、D298）：同一個交易記進操作紀錄。
 				if (input.audit) await recordProjectOperation(trx, { actor: input.audit.actor, action: input.audit.action, projectId, target: { kind: 'review_thread', id: input.threadId }, ...(input.audit.details ? { details: input.audit.details } : {}) }, now)
-				return { tombstone: tombstoneOf(tombstone), cleanup }
+				return { tombstone: tombstoneOf(tombstone), cleanup, inGitHistory }
 			})
 		}
 		catch (error) {
@@ -580,8 +589,12 @@ export class ReviewThreadStore {
 	 * `held` 是沒有自動歸檔的留言串和原因（`evaluated` 時其他留言串的原因清掉）；這一次標上的其他留言串和刪除標記放開，下一次再歸檔。
 	 * 只動標著 `claim` 的列。
 	 */
-	async finishArchive(projectId: string, input: Readonly<{ claim: string; archived: readonly string[]; archivedTombstones: readonly string[]; held: ReadonlyMap<string, readonly string[]>; heldTombstones?: ReadonlyMap<string, readonly string[]>; evaluated: boolean; keepClaims?: boolean }>): Promise<void> {
+	async finishArchive(projectId: string, input: Readonly<{ claim: string; archived: readonly string[]; archivedTombstones: readonly string[]; held: ReadonlyMap<string, readonly string[]>; heldTombstones?: ReadonlyMap<string, readonly string[]>; evaluated: boolean; keepClaims?: boolean; landed?: readonly string[] }>): Promise<void> {
+		const now = this.#now()
 		await this.#db.transaction().execute(async (trx) => {
+			// 內容已經在遠端的 Git 歷史裡、但這一次沒有歸檔（退回）的留言串：記下來，之後的刪除標記只是不顯示（D292、D297）。
+			for (let start = 0; start < (input.landed ?? []).length; start += 200)
+				await trx.updateTable('review_threads').set({ archive_landed: now }).where('project_id', '=', projectId).where('archive_claim', '=', input.claim).where('archive_landed', 'is', null).where('id', 'in', [...input.landed!.slice(start, start + 200)]).execute()
 			for (let start = 0; start < input.archived.length; start += 200) {
 				const chunk = [...input.archived.slice(start, start + 200)]
 				const claimed = (await trx.selectFrom('review_threads').select('id').where('project_id', '=', projectId).where('archive_claim', '=', input.claim).where('id', 'in', chunk).execute()).map(row => row.id)
@@ -615,6 +628,7 @@ export class ReviewThreadStore {
 		const tombstones = await this.#db.selectFrom('review_tombstones').select('project_id').distinct().execute()
 		// 還有要從 clone 刪的 blob（D297）：之前沒刪成的，下一次歸檔 fetch 之後刪。
 		const doomed = await this.#db.selectFrom('review_archive_objects').select('project_id').distinct().where('doomed', '=', 1).execute()
+		// 被打包的（doomed = 2）是終止狀態，不算。
 		return [...new Set([...threads, ...tombstones, ...doomed].map(row => row.project_id))].sort()
 	}
 
@@ -644,6 +658,12 @@ export class ReviewThreadStore {
 		let query = this.#db.selectFrom('review_archive_objects').select(['project_id', 'thread_id', 'path', 'oid']).where('doomed', '=', 1)
 		if (projectId !== undefined) query = query.where('project_id', '=', projectId)
 		return (await query.orderBy('project_id').orderBy('oid').execute()).map(row => ({ projectId: row.project_id, threadId: row.thread_id, path: row.path, oid: row.oid }))
+	}
+
+	/** 被打包、一個一個刪不掉的 blob（D297）：標成終止狀態，之後不再處理。 */
+	async markPackedArchiveObjects(projectId: string, oids: readonly string[]): Promise<void> {
+		for (let start = 0; start < oids.length; start += 200)
+			await this.#db.updateTable('review_archive_objects').set({ doomed: 2 }).where('project_id', '=', projectId).where('doomed', '=', 1).where('oid', 'in', [...oids.slice(start, start + 200)]).execute()
 	}
 
 	/** 這些 blob 已經從 clone 刪掉（或確定不用刪）：刪掉紀錄。 */
