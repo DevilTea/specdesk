@@ -11,6 +11,8 @@ import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
 import type { TopicService } from '../server/projects/topics'
+import type { ReviewService } from '../server/projects/reviews'
+import { listReviewThreadsSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
 import { changesQuerySchema, contractRenameSchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
@@ -26,12 +28,17 @@ import { configureSchema } from '../server/workspace-settings-http'
  * **D223**：MCP 沒有 session，寫入和變更集操作的工具一律帶 `changeSetId`，沒有預設的變更集。
  *
  * **不提供的工具**：核准、merge、分支合併、建立長期分支（22 §2：MCP 不提供不能授予 Agent token 的動作）；token 的管理（22 §1.2：
- * 不能用 token 管理 token）；專案的 G0（24 §1）；用本機的內容覆蓋遠端備份和解除自稱的 merge（由人判斷，D209、D218）。
+ * 不能用 token 管理 token）；專案的 G0（24 §1）；用本機的內容覆蓋遠端備份和解除自稱的 merge（由人判斷，D209、D218）；Review 留言串的
+ * resolve、dismiss、接受 `ready` 和改阻擋性（24 §1：定案權限不能給 Agent token，D122、D126）。
+ *
+ * **Review 留言串**（P1-10）的工具不帶 `changeSetId` 參數：留言串不綁分支和變更集（27 §1），看的版本寫在 `at`，錨定在變更集上時寫在
+ * `anchor`。
  *
  * **列出的條件**（每個請求重新判斷）：
  * - 專案狀態開放 `operation`（29 §8；封存和認證失效時只剩讀取工具）；
  * - `module` 已經啟用（D46、D82；看專案預設分支上的設定，23 §2〔推得：D166〕；讀不到時只算核心）；
- * - `listing`：`everyone` 所有成員；`any-write` 有任何一個分類的撰寫權限（23 §3 第 1 點：開變更集要撰寫權限；標成可以審查
+ * - `listing`：`everyone` 所有成員；`any-permission` token 目前有效的權限不是空的（權限是空的 token 只能讀，22 §1.2〔推得：D198〕，例如
+ *   留言）；`any-write` 有任何一個分類的撰寫權限（23 §3 第 1 點：開變更集要撰寫權限；標成可以審查
  *   透過 token 也要，22 §1.2〔推得：D198〕）；`any-write-or-merge` 撰寫權限或 `changeset.merge`（改標題、放棄，22 §1.2〔推得：
  *   D198〕）；權限 key（例如 `config.write`）是那個分類的寫入工具（D122）。
  *
@@ -59,9 +66,10 @@ export type McpServices = Readonly<{
 	semantic: () => SemanticService
 	fixtures: () => FixtureService
 	topics: () => TopicService
+	reviews: () => ReviewService
 }>
 
-type Listing = 'everyone' | 'any-write' | 'any-write-or-merge' | `${string}.write`
+type Listing = 'everyone' | 'any-permission' | 'any-write' | 'any-write-or-merge' | `${string}.write`
 
 export type McpTool = Readonly<{
 	name: string
@@ -91,6 +99,7 @@ const topicUserStories = z.array(z.string()).max(1000).describe('Draft user stor
 const topicLinks = z.array(z.string().max(2048)).max(1000).describe('Reference material: https links (pages, documents, designs elsewhere), no repeats, at least one when given.')
 const topicReferences = z.array(z.string().max(100)).max(1000).describe('Reference material: IDs of Assets (screenshots, hand drawings; upload_asset), no repeats, at least one when given.')
 const topicStatus = z.enum(['active', 'archived']).describe('active: in progress; archived (10 §3, D64).')
+const threadId = z.string().min(1).max(100).describe('The ID of a review thread.')
 const topicRevision = z.string().max(200).optional().describe('The revision read before the change (list_topics or get_topic); always required, and while the topic is conflicted it must be the revision of the target version (D230).')
 
 function tool<S extends z.ZodObject>(definition: Omit<McpTool, 'input' | 'run'> & Readonly<{ input: S; run: (input: z.infer<S>, context: McpCallContext, services: McpServices) => Promise<unknown> }>): McpTool {
@@ -679,6 +688,76 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		input: z.object({ changeSetId, topicId, expectedRevision: topicRevision }).strict(),
 		run: async (input, context, services) => services.topics().restore(context.projectId, input.changeSetId, input.topicId, { expectedRevision: input.expectedRevision }, context.actor),
 	}),
+	tool({
+		name: 'list_review_threads',
+		title: 'List review threads',
+		description: 'Lists the project\'s review threads (27 §2): id, anchor, state (open, ready, resolved, dismissed), blocking, the change set it belongs to (null when it was opened on a long-lived branch) and how many messages it has. Filter by states, changeSetId (threads of that change set: anchored on it or opened on its version; their blocking open or ready ones keep it from merging, D126), anchorKind with anchorId (node, topicId, changeSetId or resourceId) and blocking. Paged by cursor.',
+		module: CORE_MODULE,
+		operation: 'content.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: listReviewThreadsSchema,
+		run: async (input, context, services) => services.reviews().list(context.projectId, context.actor, reviewListQuery(input)),
+	}),
+	tool({
+		name: 'get_review_thread',
+		title: 'Read one review thread',
+		description: 'Returns a review thread with its messages in order (paged: pass nextCursor as cursor for more): comments, state changes and blocking changes. Each message records the version its author read (seen: the change set or branch, the commit, and whether the anchor was present, deleted or missing there with its digest, 27 §4, D73), so you can tell whether a message is about an older version than the one you are working on.',
+		module: CORE_MODULE,
+		operation: 'content.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: reviewMessagePageSchema.extend({ threadId }),
+		run: async (input, context, services) => services.reviews().get(context.projectId, input.threadId, context.actor, { ...(input.cursor !== undefined ? { cursor: input.cursor } : {}), ...(input.limit !== undefined ? { limit: input.limit } : {}) }),
+	}),
+	tool({
+		name: 'open_review_thread',
+		title: 'Open a review thread',
+		description: [
+			'Opens a review thread with its first message (27 §2, §3). anchor is what it is about: { node } a semantic node (a Rule or Clause by its own ID, not its Feature or Contract, D247), { topicId } a topic (open questions, D65), { changeSetId } a whole open change set, or { resourceId } any other resource such as an example dataset or an Asset.',
+			'at is the version you read: { changeSetId } of the open change set you work in, or { branch } of a long-lived branch; the anchor must exist there (a deleted one counts, D58). Leave at out for a { changeSetId } anchor.',
+			'With an Agent token the thread starts as a suggestion and blocking: true is refused (D126); later only someone who may finalize it can make it blocking (D288). With a personal token it blocks by default and blocking: false makes it only a suggestion. People resolve or dismiss threads in the Workbench or over the API; an Agent may mark them ready (mark_review_thread_ready) and take back a ready that an Agent marked (reopen_review_thread).',
+		].join(' '),
+		module: CORE_MODULE,
+		operation: 'content.comment',
+		listing: 'any-permission',
+		readOnly: false,
+		input: openReviewThreadSchema,
+		run: async (input, context, services) => services.reviews().open(context.projectId, input, context.actor),
+	}),
+	tool({
+		name: 'reply_review_thread',
+		title: 'Reply to a review thread',
+		description: 'Adds a message to an open or ready review thread. at is the version you read ({ changeSetId } or { branch }); for a thread anchored on a change set that is still open it may be left out. Resolved and dismissed threads take no more replies.',
+		module: CORE_MODULE,
+		operation: 'content.comment',
+		listing: 'any-permission',
+		readOnly: false,
+		input: replyReviewThreadSchema.extend({ threadId }),
+		run: async (input, context, services) => services.reviews().reply(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+	}),
+	tool({
+		name: 'mark_review_thread_ready',
+		title: 'Mark a review thread ready',
+		description: 'Marks an open review thread ready: you think it is addressed, for example after writing the fix into a change set; say where in body and pass at (the change set you wrote it in). A person accepts it (resolve) or not; a ready blocking thread still keeps its change set from merging until then (27 §3). Besides this, an Agent may only take back a ready that an Agent marked (reopen_review_thread, D288); resolving and dismissing are for people (27 §2).',
+		module: CORE_MODULE,
+		operation: 'content.comment',
+		listing: 'any-permission',
+		readOnly: false,
+		input: reviewTransitionSchema.extend({ threadId }),
+		run: async (input, context, services) => services.reviews().markReady(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+	}),
+	tool({
+		name: 'reopen_review_thread',
+		title: 'Take a review thread back from ready to open',
+		description: 'Moves a ready review thread back to open, with a note in body saying why (required): it is not addressed after all. An Agent may only take back a ready that an Agent marked; a ready a person marked stays until a person decides (D288). A blocking thread blocks its change set in both states.',
+		module: CORE_MODULE,
+		operation: 'content.comment',
+		listing: 'any-permission',
+		readOnly: false,
+		input: replyReviewThreadSchema.extend({ threadId }),
+		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+	}),
 ])
 
 export type ToolRefusal = Readonly<{ status: 'blocked'; code: string; message: string; diagnostics: readonly Readonly<{ code: string; path: string; message: string }>[] }>
@@ -703,6 +782,7 @@ export function toolListed(definition: McpTool, context: McpCallContext): boolea
 	if (toolCallRefusal(definition, context)) return false
 	const permissions = context.identity.permissions
 	if (definition.listing === 'everyone') return true
+	if (definition.listing === 'any-permission') return permissions.length > 0
 	const anyWrite = permissions.some(key => key.endsWith('.write'))
 	if (definition.listing === 'any-write') return anyWrite
 	if (definition.listing === 'any-write-or-merge') return anyWrite || permissions.includes('changeset.merge')

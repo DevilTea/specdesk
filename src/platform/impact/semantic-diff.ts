@@ -211,6 +211,18 @@ export function pinDigests(index: DerivedIndex, policy: ImpactPolicy): ReadonlyM
 	return result
 }
 
+/**
+ * 一個節點的 {@link pinDigests}（不在索引裡時是 undefined），和 {@link pinDigests} 的結果相同（P1-10 每則留言記下錨點的 digest）。
+ * 每個節點的狀態照樣由 {@link nodeDigests} 算（每份索引算一次、快取起來）；省下的是每次呼叫都重建整份 ID → pin digest 的對照表，
+ * 以及對每個資源呼叫 {@link ImpactPolicy.pinDigestOf}。
+ */
+export function pinDigestOf(index: DerivedIndex, policy: ImpactPolicy, id: string): string | undefined {
+	const state = nodeDigests(index, policy).get(id)
+	if (!state) return undefined
+	const resource = state.embedded || state.duplicate ? undefined : index.resources.findLast(item => item.id === id)
+	return (resource && resource.kind === state.kind ? policy.pinDigestOf?.(resource.kind, resource.data) : undefined) ?? state.digest
+}
+
 function computeDigests(index: DerivedIndex, policy: ImpactPolicy): ReadonlyMap<string, NodeState> {
 	const byFile = new Map<string, IndexedResource>(index.resources.map(resource => [resource.file, resource]))
 	const result = new Map<string, NodeState>()

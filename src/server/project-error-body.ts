@@ -9,6 +9,7 @@ import { PROJECT_ERROR_HTTP_STATUS, ProjectError } from '../platform/projects/se
 import { PROJECT_STATE_HTTP_STATUS, ProjectStateError } from '../platform/projects/state'
 import { TOKEN_ERROR_HTTP_STATUS, TokenError } from '../platform/projects/tokens'
 import { REPOSITORY_ERROR_HTTP_STATUS, RepositoryError } from '../platform/repositories/store'
+import { REVIEW_ERROR_HTTP_STATUS, ReviewError } from '../platform/reviews/threads'
 import { SEMANTIC_BATCH_ERROR_HTTP_STATUS, SemanticBatchError } from '../platform/semantic/batch'
 import { SemanticReadError } from '../platform/semantic/reads'
 import { GHERKIN_EXPORT_ERROR_HTTP_STATUS, GherkinExportError } from '../platform/semantic/gherkin'
@@ -122,6 +123,11 @@ export function projectErrorReply(error: unknown): ProjectErrorReply | undefined
 		// 主題（P1-09）：內容不合法時帶每一項的診斷（位置相對於主題的內容）。
 		const status = TOPIC_ERROR_HTTP_STATUS[error.code]
 		return { status, body: { status: status === 404 ? 'not_found' : status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: error.diagnostics } }
+	}
+	if (error instanceof ReviewError) {
+		// Review 留言串（P1-10）的錯誤。
+		const status = REVIEW_ERROR_HTTP_STATUS[error.code]
+		return { status, body: { status: status === 404 ? 'not_found' : status === 403 || status === 409 ? 'blocked' : 'invalid', code: error.code, message: error.message, diagnostics: [{ code: error.code, path: '/', message: error.message }] } }
 	}
 	if (error instanceof TokenError) {
 		const status = TOKEN_ERROR_HTTP_STATUS[error.code] ?? 400

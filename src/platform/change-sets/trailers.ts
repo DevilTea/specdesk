@@ -15,7 +15,7 @@
  * Specdesk-Conflict: <我方版本的 commit> <Workspace 裡的路徑>（每個還沒解的衝突一行，23 §3 第 7 點〔推得：D87、D176〕）
  * Specdesk-Sequence: <備份當時的寫入序號>（D182；簽在簽章裡，擋住重新推回去的舊備份，23 §3 第 7 點〔推得：D87、D182、D210〕）
  * Specdesk-Lifecycle-Rename: <JSON>（每一次 Lifecycle 改名一行，照順序：{"lifecycleId","renames","digestBefore","digestAfter","writeSequence"}，
- *   D287：改名紀錄跟著變更集的紀錄，資料目錄連同資料庫遺失、照備份還原時跟著還原；P1-23 review）
+ *   D287、D299：改名紀錄隨變更集的備份保存，照備份還原（D184、D208）時一起復原；沒有這行的舊備份照樣讀得到）
  * Specdesk-Signature: v1.<key id>.<HMAC>（最後一行，服務的簽章，D210，見 `signature.ts`）
  * ```
  *

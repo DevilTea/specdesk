@@ -3,6 +3,7 @@ import type { Kysely, Transaction } from 'kysely'
 import { recordProjectOperation, type AuditActor, type AuditAction, type AuditEventInput } from '../accounts/audit'
 import type { ChangeSetAuthorsTable, ChangeSetConflictsTable, ChangeSetsTable, PlatformSchema } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
+import { CONTENT_CATEGORIES, type ContentCategory } from '../projects/permissions'
 import { ProjectError } from '../projects/service'
 import { deleteApprovalRows, invalidateApprovals } from './approval-rows'
 import type { TrailerIdentity, Via } from './trailers'
@@ -123,6 +124,26 @@ export class ChangeSetError extends Error {
 	}
 }
 
+/**
+ * 變更集關閉時改到的分類（P1-10、D167）：和開啟中用的 `changedCategories` 同一個判斷（合併變更集照它的核准範圍），`assets` 是有沒有改到 Asset（只是紀錄：Asset 不算定案用的分類，D289）。
+ * 關閉之後 base 到 head 的 commit 可能不在（例如重新 clone），錨定在這個變更集上的 Review 留言串照它判斷誰能定案。
+ */
+export type ClosedCategories = Readonly<{ categories: readonly ContentCategory[]; assets: boolean }>
+
+function parseClosedCategories(raw: string | null): ClosedCategories | null {
+	if (raw === null) return null
+	try {
+		const value = JSON.parse(raw) as unknown
+		if (typeof value !== 'object' || value === null) return null
+		const { categories, assets } = value as Record<string, unknown>
+		if (!Array.isArray(categories) || !categories.every(item => (CONTENT_CATEGORIES as readonly unknown[]).includes(item)) || typeof assets !== 'boolean') return null
+		return Object.freeze({ categories: Object.freeze([...categories] as ContentCategory[]), assets })
+	}
+	catch {
+		return null
+	}
+}
+
 export type ChangeSetRecord = Readonly<{
 	id: string
 	projectId: string
@@ -174,6 +195,8 @@ export type ChangeSetRecord = Readonly<{
 	source: Readonly<{ branch: string; commit: string }> | null
 	closedAt: number | null
 	closedBy: string | null
+	/** 關閉時改到的分類（P1-10、D167，{@link ClosedCategories}）；開啟中、算不出來或關閉早於這份紀錄時是 null。 */
+	closedCategories: ClosedCategories | null
 	createdAt: number
 	updatedAt: number
 }>
@@ -268,6 +291,7 @@ function recordOf(row: ChangeSetsTable): ChangeSetRecord {
 		source: row.kind === 'merge-change-set' && row.source_branch !== null && row.source_commit !== null ? Object.freeze({ branch: row.source_branch, commit: row.source_commit }) : null,
 		closedAt: row.closed_at === null ? null : Number(row.closed_at),
 		closedBy: row.closed_by,
+		closedCategories: parseClosedCategories(row.closed_categories ?? null),
 		createdAt: Number(row.created_at),
 		updatedAt: Number(row.updated_at),
 	})
@@ -699,13 +723,13 @@ export class ChangeSetStore {
 		})
 	}
 
-	/** 放棄（D132）或 merge（P0-13）：狀態改掉、衝突的紀錄刪掉。 */
-	async close(projectId: string, id: string, state: Exclude<ChangeSetState, 'open'>, actor: AuditActor, details: AuditEventInput['details'] = {}): Promise<ChangeSetRecord> {
+	/** 放棄（D132）或 merge（P0-13）：狀態改掉、衝突的紀錄刪掉，記下關閉時改到的分類（`categories`，呼叫端在關閉前算好；算不出來是 null）。 */
+	async close(projectId: string, id: string, state: Exclude<ChangeSetState, 'open'>, actor: AuditActor, details: AuditEventInput['details'] = {}, categories: ClosedCategories | null = null): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
 			if (before.state !== 'open') throw closed(before)
-			await trx.updateTable('change_sets').set({ state, closed_at: now, closed_by: actor.kind === 'account' ? actor.accountId : actor.kind, updated_at: now }).where('id', '=', id).execute()
+			await trx.updateTable('change_sets').set({ state, closed_at: now, closed_by: actor.kind === 'account' ? actor.accountId : actor.kind, closed_categories: categories === null ? null : JSON.stringify(categories), updated_at: now }).where('id', '=', id).execute()
 			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
 			// 進行中的核准（P0-12）：merge 時已經寫進 trailer（22 §4.1），放棄之後沒有意義。
 			await deleteApprovalRows(trx, [id])
@@ -934,7 +958,7 @@ export class ChangeSetStore {
 	 * 結果不明的期間放棄的變更集（還留著 merge 的紀錄），之後發現那次 merge 落地了也改成已 merge（D219），操作紀錄帶
 	 * `previousState: 'abandoned'`；其他已經關閉的變更集拒絕。
 	 */
-	async markMerged(projectId: string, id: string, input: Readonly<{ commit: string; recovered: boolean; details?: AuditEventInput['details'] }>, actor: AuditActor): Promise<ChangeSetRecord> {
+	async markMerged(projectId: string, id: string, input: Readonly<{ commit: string; recovered: boolean; details?: AuditEventInput['details']; categories?: ClosedCategories | null }>, actor: AuditActor): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
@@ -950,6 +974,8 @@ export class ChangeSetStore {
 				merge_pending_at: null,
 				closed_at: now,
 				closed_by: actor.kind === 'account' ? actor.accountId : actor.kind,
+				// 算不出來時（null、沒給）留著原本的紀錄：結果不明時放棄、之後才確認落地的變更集，放棄時已經記過（D219）。
+				...(input.categories ? { closed_categories: JSON.stringify(input.categories) } : {}),
 				updated_at: now,
 			}).where('id', '=', id).execute()
 			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()

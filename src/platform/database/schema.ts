@@ -34,6 +34,86 @@ export interface PlatformSchema {
 	change_set_lifecycle_renames: ChangeSetLifecycleRenamesTable
 	branch_merges: BranchMergesTable
 	workspace_last_valid_settings: WorkspaceLastValidSettingsTable
+	review_threads: ReviewThreadsTable
+	review_messages: ReviewMessagesTable
+}
+
+/**
+ * 進行中的 Review 留言串（P1-10、27 §2–§4；`src/platform/reviews/store.ts`）。留言串不綁分支（27 §1）；resolve、dismiss 之後也
+ * 先留在這裡，等 P1-11 歸檔進 Git（D73、D74）。
+ */
+export interface ReviewThreadsTable {
+	/** UUIDv7。 */
+	id: string
+	project_id: string
+	/** `review`（一般的留言串）；P1-14 的影響確認串另外一種。 */
+	kind: string
+	/** 錨點的寫法（27 §3）：`node`、`topic`、`change_set`、`resource`。 */
+	anchor_kind: string
+	/** 錨點的內部 ID（D57、D73）：語意節點（內嵌的 Rule、Clause 是節點本身，D247）、主題、變更集或資源的 ID。 */
+	anchor_id: string
+	/** 開的時候解析到的種類（例如 `rule`、`feature`、`topic`、`fixture`、`asset`；變更集是 `change-set`）：定案權限照它的分類判斷（22 §1.1、D167）。 */
+	anchor_node_kind: string
+	/** `open`、`ready`、`resolved`、`dismissed`（27 §2、D165）。 */
+	state: string
+	/** 1：阻擋性（D126）。只由人設定：人開的預設是 1；Agent 開的開的時候是 0，之後只有定案權限能改（D288）。 */
+	blocking: number
+	/**
+	 * 屬於哪個變更集（D126）：錨定在 `{changeSetId}` 上的是那個變更集；在變更集的版本上開的是那個變更集；在長期分支的內容上開的是
+	 * null（不擋 merge，改成擋 G2）。
+	 */
+	change_set_id: string | null
+	/** 在長期分支的內容上開的：那個分支的名稱。 */
+	opened_branch: string | null
+	/** 發起人的帳號 ID（透過 token 的算擁有者，D85）。 */
+	opened_by: string
+	/** `''`、`agent-token:<id>` 或 `personal-token:<id>`（D129）。 */
+	opened_via: string
+	/** 1：Agent token 開的（D125：發起人自己 resolve 不適用；D126：開的時候不是阻擋性）。 */
+	opened_by_agent: number
+	/** 訊息的數量（下一則訊息的位置）。 */
+	message_count: number
+	/** resolve 或 dismiss 的時間和執行的帳號。 */
+	closed_at: number | null
+	closed_by: string | null
+	created_at: number
+	updated_at: number
+}
+
+/**
+ * 留言串的訊息（27 §4 第 2 點、D73）：留言、狀態的改變和阻擋性的改變，依 `position` 排列。每則訊息記下留言當下看到的版本：
+ * 哪個變更集或分支、哪個 commit，錨點是節點或資源時另外記它在那個版本的 digest（D247，`pinDigests`）。
+ */
+export interface ReviewMessagesTable {
+	/** UUIDv7。 */
+	id: string
+	thread_id: string
+	project_id: string
+	/** 在留言串裡的位置，從 0 開始；`(thread_id, position)` 不重複。 */
+	position: number
+	/** `comment`（留言）、`state`（狀態改變，`state` 是新的狀態）、`blocking`（阻擋性改變，`blocking` 是新的值）。 */
+	kind: string
+	/** 內容；狀態或阻擋性的改變可以不附說明（空字串）。 */
+	body: string
+	state: string | null
+	blocking: number | null
+	/** 留言的人（透過 token 的算擁有者，D85）和當時的顯示名稱、token 的名稱（22 §1.2：token 的名稱是它在留言裡的顯示名稱）。 */
+	author_account_id: string
+	author_via: string
+	author_name: string
+	author_token_name: string | null
+	/** 1：Agent token。 */
+	author_agent: number
+	/** 看到的版本：變更集（`seen_change_set_id`、寫入序號）或長期分支（`seen_branch`），和那個 commit。沒有記版本的狀態改變全是 null。 */
+	seen_change_set_id: string | null
+	seen_branch: string | null
+	seen_commit: string | null
+	seen_write_sequence: number | null
+	/** 錨點在那個版本：`present`、`deleted`（軟刪除，D58）、`missing`；錨定在變更集上時是 null。 */
+	seen_anchor: string | null
+	/** 錨點在那個版本的 digest（`sha256:…`，D247）；不存在或錨定在變更集上時是 null。 */
+	seen_digest: string | null
+	created_at: number
 }
 
 /**
@@ -515,6 +595,11 @@ export interface ChangeSetsTable {
 	closed_at: number | null
 	/** 放棄或 merge 的人：帳號 ID，或 `system`。 */
 	closed_by: string | null
+	/**
+	 * 關閉時改到的分類（P1-10，D167）：JSON `{ categories: [分類 ID], assets: boolean }`，和開啟中用的 `changedCategories` 同一個判斷（合併變更集
+	 * 照它的核准範圍）。關閉之後 base 到 head 的 commit 可能不在，錨定在這個變更集上的留言串照它判斷誰能定案；算不出來或關閉早於這個欄位時是 null。
+	 */
+	closed_categories: string | null
 	created_at: number
 	updated_at: number
 }

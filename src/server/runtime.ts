@@ -10,7 +10,8 @@ import { deleteProjectTokens, type TokenService } from '../platform/projects/tok
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
 import { diagnostics } from '../logging/diagnostics'
 import { deleteProjectLastValidSettingsRows, type LastValidSettingsStore } from '../platform/workspace/last-valid-settings'
-import { getApprovalStore, getBranchMergeStore, getChangeSetStore, getLastValidSettingsStore, getProjectRepositoryStore, getProjectService } from './platform-projects'
+import { deleteProjectReviewRows, type ReviewThreadStore } from '../platform/reviews/store'
+import { getApprovalStore, getBranchMergeStore, getChangeSetStore, getLastValidSettingsStore, getProjectRepositoryStore, getProjectService, getReviewThreadStore } from './platform-projects'
 import { createBranchMergeService, type BranchMergeService } from './projects/branch-merges'
 import { deleteProjectBranchMergeRows, type BranchMergeStore } from '../platform/change-sets/branch-merges'
 import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tokens'
@@ -27,6 +28,7 @@ import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHoo
 import { createMergeService, type MergeService } from './projects/merge'
 import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
+import { createReviewService, type ReviewService } from './projects/reviews'
 import { createProjectSetup, type ProjectSetup } from './projects/setup'
 import { createProjectWriteGate, type ProjectWriteGate } from './projects/write-gate'
 import { createWorkspaceSettingsService, type WorkspaceSettingsService } from './projects/workspace-settings'
@@ -75,6 +77,8 @@ export type ServerRuntime = Readonly<{
 	branchMerges: BranchMergeService
 	/** Asset（P1-07，`projects/assets.ts`）：變更集裡的上傳、替換、軟刪除和讀取。 */
 	assets: AssetService
+	/** Review 留言串（P1-10，`projects/reviews.ts`）。 */
+	reviews: ReviewService
 }>
 
 export type ServerRuntimeOptions = Readonly<{
@@ -114,6 +118,8 @@ export type ServerRuntimeOptions = Readonly<{
 	branchMergeStore?: () => Promise<BranchMergeStore>
 	/** 每個分支最後一份有效的 Workspace 設定（D225）；預設是伺服器共用的那一份。 */
 	lastValidSettingsStore?: () => Promise<LastValidSettingsStore>
+	/** 進行中的 Review 留言串（P1-10）；預設是伺服器共用的那一份。 */
+	reviewThreadStore?: () => Promise<ReviewThreadStore>
 	/**
 	 * 核准規則的來源（測試用）；沒有給時讀目標分支上的 Workspace 設定（`workspaceSettings.rulesAt`，D124、D166、D225）。
 	 */
@@ -184,6 +190,19 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// 核准的各個路徑都不在 git 鎖裡呼叫。
 		rules: options.approvalRules ?? workspaceApprovalRules(workspaceSettings),
 	})
+	// Review 留言串（P1-10）：資料在平台資料庫；版本從變更集（`compareIndexes`）或長期分支的 Git 物件讀。
+	const reviews: ReviewService = createReviewService({
+		projects: projectService,
+		changeSets: options.changeSetStore ?? getChangeSetStore,
+		changeSetService: () => changeSets,
+		reviews: options.reviewThreadStore ?? getReviewThreadStore,
+		tokens: options.tokens ?? getTokenService,
+		repositories,
+		workspaceSettings: () => workspaceSettings,
+		dataDirectory,
+		gitLock,
+		...(options.git ? { git: options.git } : {}),
+	})
 	// merge（P0-13）：和變更集共用變更集的鎖、寫入閘門和 git 鎖；merge 前的 fetch 和定期的排隊。
 	const merges: MergeService = createMergeService({
 		projects: projectService,
@@ -201,6 +220,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		fetchNow: projectId => fetcher.fetchNow(projectId),
 		// merge commit 的簽章（D216）用平台設定的 `SPECDESK_SECRET_KEY` 導出的另一把子金鑰；簽或驗證時才讀。
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
+		// 合併前的限制「沒有開著的阻擋性留言串」（P1-10，22 §3、D126）。
+		reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
 		...(options.git ? { git: options.git } : {}),
 	})
 	// 分支合併（P0-14）：排進 merge 的目的分支佇列（23 §5 第 6 點），合併變更集交給變更集服務。
@@ -290,9 +311,9 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			const theirs = await extra.deleteRemoteBackups?.(projectId)
 			return { remaining: [...ours.remaining, ...(theirs?.remaining ?? [])] }
 		},
-		// 刪除專案時刪掉它的 token（P0-07）、變更集（P0-11）、最後一份有效設定（D225），以及 repo 設定和 Git 認證（P0-09，之後
+		// 刪除專案時刪掉它的 token（P0-07）、進行中的留言串（P1-10）、變更集（P0-11）、最後一份有效設定（D225），以及 repo 設定和 Git 認證（P0-09，之後
 		// 同一個 repo 可以重新綁定，D136），29 §7。
-		deleteTables: [deleteProjectTokens, deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectLastValidSettingsRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
+		deleteTables: [deleteProjectTokens, deleteProjectReviewRows, deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectLastValidSettingsRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
 		// 刪除專案先等進行中的 G0 步驟（驗證、clone）結束。
 		holdSetup: (projectId, run) => setup.lock(projectId, run),
 	}
@@ -331,6 +352,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		branchMerges,
 		// Asset（P1-07）：寫入都經過變更集服務；單檔大小上限是平台設定（D249），每次寫入讀一次。
 		assets: createAssetService({ changeSets: () => changeSets, maxBytes: () => getPlatformConfig().policy.assetMaxBytes }),
+		reviews,
 	})
 	return current
 }
