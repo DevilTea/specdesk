@@ -338,6 +338,7 @@
 | D298 | 補充 D292：管理者也可以標記刪除 Decision，只隱藏說明文字（歸檔前照 D297 清掉）；Decision 的種類、綁定的 digest 和效力（豁免、接受為驗證依據，D278）不變（2026-12-04） | [27](cross-cutting/27-review.md) |
 | D299 | 釐清 D287：改名紀錄不進規格分支，但隨變更集的備份保存；`change-set-backup` 每次改名多一行 `Specdesk-Lifecycle-Rename: <JSON>`（Lifecycle ID、`renames`、改名前後的 `model` digest），照備份還原（D184、D208）時一起復原；沒有這行的舊備份照樣讀得到（2026-12-04） | [22](cross-cutting/22-access-approval.md)、[11](domains/11-semantic-spec.md) |
 | D300 | Lifecycle 外殼的事件可以標選填的 `interrupt: true`，代表任何一步都可能發生的中斷（例如崩潰、取消）；這種事件不算過渡步驟的一種結果，「過渡步驟只有一種結果」的 lint 不把它算進去（2026-12-04） | [11](domains/11-semantic-spec.md) |
+| D301 | Lifecycle 外殼的 `fold.merge` 寫成鏈（a 併進 b、b 又併進 c）時不擋寫入：折疊檢視遞移合併（a 最後落在 c），另外列一個「未完成」診斷提醒作者改寫；形成循環時不產生折疊檢視，只留診斷（2026-12-04） | [11](domains/11-semantic-spec.md) |
 
 ## 既有、可以重用的決策
 

@@ -154,7 +154,7 @@
 | `model` | merifold 的 Config（單一 FSM 或合成），照 merifold 的格式原樣存放 |
 | `events` | 每個公開事件的 title（Gherkin 用語）、發動者（`user`、`service`、`environment`）、是否條件事件、是否中斷事件（`interrupt: true`，D300） |
 | `states` | 每個狀態的敘述、是否過渡步驟（會停留的狀態和中途步驟分開）；合成用 `<member>=<state>` 當 key（巢狀合成用以 `.` 連接的 member 路徑，例如 `outer.inner=state`〔共識：D256〕），單一 FSM 直接用狀態名稱 |
-| `fold` | 抽象檢視的設定：投影到哪個 member、哪些細狀態併進哪個粗狀態 |
+| `fold` | 抽象檢視的設定：投影到哪個 member、哪些細狀態併進哪個粗狀態；寫成鏈時遞移合併並列「未完成」診斷，循環時不產生折疊檢視（D301） |
 | `assertions` | 以 assertion 的完整路徑（巢狀 `defs` 的路徑加上名稱）當 key，同名的 assertion 分得開〔推得：D277〕；`necessary: true` 標成必要；沒標示算探索性（D277） |
 | `notes` | 和其他語意節點一樣不屬於規格（D69） |
 
@@ -239,6 +239,8 @@
     - 事件沒有 title 或發動者、狀態沒有敘述，照「作者還沒寫完」的定義算未完成〔推得：D276〕。
     - `define()` 除了 dead end 以外的 warning（到不了的狀態、不會發生的事件、沒有用到的宣告）也算未完成，比照「到不了的規則」〔推得：D276〕。
     - 探索性 assertion 的 FAIL 只列成資訊，不屬於四種〔推得：D265、D277〕。
+    - 過渡步驟的出口全部是 `interrupt` 事件（沒有正常的結果）也算未完成〔推得：D276、D300〕。
+    - D279 的「檢查有完成」只看 `define()` 和 `verifyAssertions`；整合層 lint 或檢視自己的列舉超過上限時，另外列「檢查沒有完成」的診斷，不改變這個判斷〔推得：D279〕。
     - 「只用使用者能無條件發動的事件，走不到 final」這項整合層 lint 只列成資訊，不屬於四種：很多模型本來就要靠系統事件或有條件的事件才走得到 final〔共識：D296〕。
   - assertion 標成必要或探索性，只有必要 assertion 的 FAIL 算已知矛盾〔共識：D265〕。標示放在 Lifecycle 外殼的 `assertions`（§7.2），作者明確標成必要才算必要，沒標示算探索性，避免既有模型一升級就擋交付〔共識：D277〕。
   - G2 的閘門本身照計畫在第 6 階段實作；第 1 階段只在 `readiness` 呈現〔共識：D265〕。
