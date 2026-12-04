@@ -43,7 +43,7 @@ import { embeddedNodes, LIFECYCLE_RESOURCE_KIND, validateSemanticData, type Scen
  *
  * **模型衍生的 Scenario**（P1-22；11 §2「由參數另外要求，輸出成另一個檔案」、§7.5，D231、D250）：`derived` 為 true 時，在手寫
  * Scenario 的檔案之後，範圍牽涉的每個 Lifecycle 各加一個檔案 `<Lifecycle ID>.derived.feature`（{@link renderDerivedFeatureFile}）。
- * - 範圍牽涉的 Lifecycle（**RFC 沒有寫，暫照 18 §2.1 交接的展開規則**，見 PR 的 RFC 缺口）：範圍內沒有刪除的 Rule、Clause 的錨點和
+ * - 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則〔共識：D285〕）：範圍內沒有刪除的 Rule、Clause 的錨點和
  *   決策表條件引用的 Lifecycle，加上這次匯出的手寫 Scenario 的 `eventPath` 引用的 Lifecycle；依 ID 排序。
  * - 不存在、已軟刪除（D252）的 Lifecycle 不輸出，列在 `diagnostics`（`gherkin.derived_skipped`）；讀不懂的檔案照上面的規則列
  *   `gherkin.unreadable_source`。外殼或模型不合法（繞過服務的修改）時整個匯出拒絕（`gherkin.invalid_source`），和手寫 Scenario
@@ -199,7 +199,7 @@ export async function exportGherkin(source: GherkinSource, input: GherkinExportI
 }
 
 /**
- * 範圍牽涉的 Lifecycle（**RFC 沒有寫，暫照 18 §2.1 交接的展開規則**）：範圍內沒有刪除的 Rule、Clause 的錨點和決策表條件，加上
+ * 範圍牽涉的 Lifecycle（照 18 §2.1 交接的展開規則，D285）：範圍內沒有刪除的 Rule、Clause 的錨點和決策表條件，加上
  * 這次匯出的手寫 Scenario 的 `eventPath`。依 ID 排序。
  */
 function scopeLifecycles(kind: GherkinScopeKind, owner: Readonly<Record<string, unknown>>, scenarios: readonly ScenarioData[]): readonly string[] {
@@ -303,7 +303,7 @@ export type DerivedScenario = Readonly<{ pathId: string; tags: readonly string[]
  * 衍生路徑對應的 Scenario（11 §7.5〔共識：D250〕）：Given 是 e1…e(n-1) 走到的狀態的敘述，When 是 en 的 title，Then 是 en 改變的
  * 那些狀態的敘述（自我迴圈見 `derived-paths.ts`）。tag 是 `@spec:lifecycle:<Lifecycle ID>` 和 `@spec:path:<事件序列>`，不帶
  * `@spec:id:`。
- * - title 是 en 的 title；同一個事件有好幾個案例時加上「(k/n)」（**RFC 沒有寫 title**，照試作的寫法）。
+ * - title 是 en 的 title；同一個事件有好幾個案例時加上「(k/n)」〔共識：D284〕。
  * - 外殼沒有事件 title 或狀態敘述時（整合層的診斷，11 §7.4），步驟用識別名稱代替，記進 `missing`。
  */
 export function derivedScenarios(lifecycleId: string, lifecycle: LifecycleData, paths: DerivedPaths): Readonly<{ scenarios: readonly DerivedScenario[]; missing: Readonly<{ events: readonly string[]; states: readonly string[] }> }> {

@@ -21,7 +21,7 @@ import { defineLifecycleModel } from './lifecycle-check'
  *   D256），依 merifold snapshot 的 member 順序。
  * - `then`：en 改變的那些狀態，寫成走到之後的狀態 key。en 沒有改變任何狀態（自我迴圈，例如試作模型的 `write`）時，11 §7.5 的
  *   Then 是空的，但 Scenario 至少要有一個 Then（11 §2 的步驟順序）；這時改列收到 en 的 member 的狀態（merifold 事件效果的
- *   定義也包括收到事件、狀態沒變的 member；單一 FSM 是根的狀態）。**這一條 RFC 沒有寫**，見 PR 的 RFC 缺口。
+ *   定義也包括收到事件、狀態沒變的 member；單一 FSM 是根的狀態）〔共識：D284〕。
  * - `steps`：每一步的事件和前後的狀態 key，給覆蓋計算（P1-15：錨定的事件或狀態有沒有出現在衍生路徑上）和交接（P1-25）。
  * - `id`：穩定的路徑識別，事件名稱以 `.` 連接（11 §7.5：`@spec:path:<事件序列>`，路徑相同就是同一個案例）。事件名稱只有英文字母
  *   和數字（11 §7.2），所以 `.` 不會和名稱混淆，也不含 Gherkin tag 不能有的空白。
@@ -49,8 +49,8 @@ export const DERIVED_COVERAGES = Object.freeze(['effects', 'global'] as const)
 export type DerivedCoverage = typeof DERIVED_COVERAGES[number]
 
 /**
- * 衍生的案例數上限（11 §7.5，實作時決定的值）。預設的 `effects` 要留餘裕：試作最大的模型（專案加變更集，
- * `cross/project-with-change-set.model.json`）是 217 個（`compact` 之後 180 個），上限約是它的 4.6 倍。`global` 只是給比較用，
+ * 衍生的案例數上限：一份 Lifecycle 最多 1000 個（11 §7.5〔推得：D250〕）。預設的 `effects` 要留餘裕：試作最大的模型（專案加
+ * 變更集，`cross/project-with-change-set.model.json`）是 217 個（`compact` 之後 180 個），上限約是它的 4.6 倍。`global` 只是給比較用，
  * 同一個模型是 1193 個，超過上限就截斷（slice A 的 187 個在上限內）。
  */
 export const DERIVED_MAX_CASES = 1000

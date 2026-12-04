@@ -454,6 +454,17 @@ describe('exporting derived Scenarios with the Gherkin export (11 §2, §7.5)', 
 		] })
 		const contract = await exportGherkin(engine, { kind: 'contract', id: third.aliases['tmp:c']!, derived: true })
 		expect(contract.files.map(file => file.derived?.lifecycleId)).toEqual([undefined, third.aliases['tmp:third']])
+		// 只看這次匯出的手寫 Scenario（D285）：範圍外的 Scenario、已刪除的 Scenario 的 eventPath 不算。
+		const fourthId = third.aliases['tmp:third']!
+		const outside = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'feature', alias: 'tmp:elsewhere', data: { title: '別的', summary: 'S', rules: [] } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:out', data: { title: '範圍外', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: ['tmp:elsewhere'], eventPath: { lifecycleId: fourthId, events: ['open'] } } },
+			{ op: 'create', kind: 'scenario', alias: 'tmp:gone', data: { title: '刪掉的', steps: [{ keyword: 'when', text: '開門' }, { keyword: 'then', text: '門是開的' }], demonstrates: [ruleId], eventPath: { lifecycleId: fourthId, events: ['open'] } } },
+		] })
+		const goneId = outside.aliases['tmp:gone']!
+		const gone = (await engine.collection('scenario').read(goneId))!
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: goneId }], expectedRevisions: { [goneId]: gone.revision } })
+		expect((await exportGherkin(engine, { kind: 'feature', id: featureId, derived: true })).files.map(file => file.derived?.lifecycleId)).toEqual([undefined, ...[lifecycleId, otherId].sort()])
 	})
 
 	it('leaves out missing and deleted Lifecycles with a diagnostic, and refuses a Lifecycle changed into an invalid one outside specdesk (D110, D252)', async () => {
