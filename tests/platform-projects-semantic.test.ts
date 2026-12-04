@@ -85,7 +85,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 	}
 
 	/** 走完 G0 的專案（遠端已經有 Workspace），加上和伺服器 runtime 一樣接起來的變更集和核准服務（核准規則用預設）。 */
-	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<void> }> = {}) {
+	async function harness(options: Readonly<{ prepare?: (workTree: string) => Promise<void>; backupMessageMaxBytes?: number }> = {}) {
 		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
 		await mkdir(home, { recursive: true })
 		const admin = await account()
@@ -128,6 +128,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			backupRetryMs: 50,
 			backupSigner: () => keyring.changeSetBackups,
 			fetchNow: id => fetcher.fetchNow(id),
+			...(options.backupMessageMaxBytes !== undefined ? { backupMessageMaxBytes: options.backupMessageMaxBytes } : {}),
 		})
 		holder.service = service
 		const approvals = createApprovalService({
@@ -633,6 +634,34 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		await store.markMerged(h.projectId, merging.id, { commit: renamed.changeSet.headCommit, recovered: false }, { kind: 'system' })
 		expect((await store.get(h.projectId, merging.id))?.state).toBe('merged')
 		expect(await store.lifecycleRenames(merging.id)).toEqual(kept)
+	}, 60_000)
+
+	it('refuses a rename whose records would make the change set\'s backup too large to restore, and writes nothing (P1-23, D287, D208)', async () => {
+		// 上限調小（預設接近 1 MiB）：每一次改名在備份裡多一行紀錄，幾次之後放不下。
+		const limit = 2000
+		const h = await harness({ backupMessageMaxBytes: limit })
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '改名紀錄的上限' }, pm)
+		const created = await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: doorLifecycle() }] }, pm)
+		const lifecycleId = created.aliases['tmp:door']!
+		const swap = [{ kind: 'state' as const, from: 'closed', to: 'opened' }, { kind: 'state' as const, from: 'opened', to: 'closed' }]
+		let refused: Error | undefined
+		let succeeded = 0
+		for (let attempt = 0; attempt < 10 && !refused; attempt++) {
+			const sequence = (await h.service.get(h.projectId, opened.id, pm)).writeSequence
+			const revision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
+			try {
+				await h.semantic.rename(h.projectId, opened.id, { lifecycleId, renames: swap, expectedRevisions: { [lifecycleId]: revision } }, pm)
+				succeeded++
+			}
+			catch (error) {
+				refused = error as Error
+				expect((await h.service.get(h.projectId, opened.id, pm)).writeSequence).toBe(sequence)
+			}
+		}
+		expect(succeeded).toBeGreaterThan(0)
+		expect(refused).toMatchObject({ code: 'semantic.rename_backup_too_large', diagnostics: [expect.objectContaining({ code: 'semantic.rename_backup_too_large', path: '/renames', message: expect.stringContaining(String(limit)) })] })
+		expect(await store.lifecycleRenames(opened.id)).toHaveLength(succeeded)
 	}, 60_000)
 
 	it('refuses a rename while a conflicted resource references the Lifecycle only in this change set\'s version (P1-23, D286, review M2)', async () => {

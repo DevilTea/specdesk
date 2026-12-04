@@ -126,9 +126,19 @@ function parseLifecycleRename(raw: string): BackupLifecycleRename | undefined {
 	const record = value as Record<string, unknown>
 	const keys = Object.keys(record).sort().join(',')
 	if (keys !== 'digestAfter,digestBefore,lifecycleId,renames,writeSequence') return undefined
-	if (typeof record.lifecycleId !== 'string' || typeof record.digestBefore !== 'string' || typeof record.digestAfter !== 'string' || !Array.isArray(record.renames)) return undefined
+	if (typeof record.lifecycleId !== 'string' || typeof record.digestBefore !== 'string' || typeof record.digestAfter !== 'string' || !Array.isArray(record.renames) || !record.renames.every(isRenameEntry)) return undefined
 	if (typeof record.writeSequence !== 'number' || !Number.isSafeInteger(record.writeSequence) || record.writeSequence < 0) return undefined
 	return { lifecycleId: record.lifecycleId, renames: record.renames, digestBefore: record.digestBefore, digestAfter: record.digestAfter, writeSequence: record.writeSequence }
+}
+
+/** merifold `renameConfig` 的一筆改名的形狀：`{ kind, path?, from, to }`，`kind` 是五種之一，`path` 是字串陣列，沒有其他欄位。 */
+const RENAME_KINDS: readonly string[] = ['state', 'event', 'member', 'signal', 'observable']
+function isRenameEntry(value: unknown): boolean {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+	const entry = value as Record<string, unknown>
+	if (!Object.keys(entry).every(key => key === 'kind' || key === 'path' || key === 'from' || key === 'to')) return false
+	if (typeof entry.kind !== 'string' || !RENAME_KINDS.includes(entry.kind) || typeof entry.from !== 'string' || typeof entry.to !== 'string') return false
+	return entry.path === undefined || (Array.isArray(entry.path) && entry.path.every(segment => typeof segment === 'string'))
 }
 
 /** 一筆改名紀錄寫成一行 JSON（key 依固定順序；字串裡的換行一律跳脫，不會斷開 trailer）。 */
@@ -219,10 +229,13 @@ export function parseBackupMessage(message: string): BackupMetadata | undefined 
 	const sourceCommit = fields.get('Specdesk-Source-Commit')
 	if ((sourceBranch === undefined) !== (sourceCommit === undefined)) return undefined
 	if (sourceBranch !== undefined && (sourceBranch.length !== 1 || sourceCommit!.length !== 1 || sourceBranch[0] === '' || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(sourceCommit![0]!))) return undefined
+	// 改名紀錄的寫入序號照順序嚴格遞增（一次寫入記一次改名，D287），而且不超過備份的寫入序號；不符合就和其他壞掉的 trailer 一樣
+	// 不讀這份備份（P1-23 review）。
 	const lifecycleRenames: BackupLifecycleRename[] = []
 	for (const raw of fields.get('Specdesk-Lifecycle-Rename') ?? []) {
 		const record = parseLifecycleRename(raw)
-		if (!record) return undefined
+		if (!record || rawSequence === undefined || record.writeSequence > Number(rawSequence[0])) return undefined
+		if (lifecycleRenames.length > 0 && record.writeSequence <= lifecycleRenames.at(-1)!.writeSequence) return undefined
 		lifecycleRenames.push(record)
 	}
 	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}), ...(sourceBranch ? { source: { branch: sourceBranch[0]!, commit: sourceCommit![0]! } } : {}), ...(lifecycleRenames.length > 0 ? { lifecycleRenames } : {}) }

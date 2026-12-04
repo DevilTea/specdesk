@@ -6,7 +6,7 @@ import { engineSnapshot } from '../../platform/derived-index/snapshot'
 import type { ProjectActor } from '../../platform/projects/service'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
-import { applyLifecycleRename, applySemanticBatch, type ConflictedOursReference, type LifecycleRenameInput, type LifecycleRenameResult, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
+import { applyLifecycleRename, applySemanticBatch, SemanticBatchError, type ConflictedOursReference, type LifecycleRenameInput, type LifecycleRenameResult, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { referencesLifecycle } from '../../platform/semantic/lifecycle-rename'
 import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
 import {
@@ -125,6 +125,13 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 					conflicted: new Set(semanticConflicts.map(conflict => conflict.key)),
 					conflictedOurs: await conflictedOursReferences(context, semanticConflicts, input.lifecycleId),
 				})
+				// 改名紀錄跟著變更集的備份（D287）：加上這一筆之後備份讀不回來（超過大小上限，D208 的內容丟失）時拒絕，什麼都不寫
+				// （丟出錯誤讓變更集的寫入還原）。
+				if (result.resources.length > 0) {
+					const size = await context.backupMessageSize([{ lifecycleId: result.lifecycleId, renames: input.renames, digestBefore: result.digestBefore, digestAfter: result.digestAfter }])
+					if (size.bytes > size.limit)
+						throw new SemanticBatchError('semantic.rename_backup_too_large', 'The change set\'s rename records would no longer fit in its backup; nothing was written.', [{ code: 'semantic.rename_backup_too_large', path: '/renames', message: `With this rename, the backup of the change set would hold ${size.bytes} bytes of records, more than the ${size.limit} a backup can hold, so it could not be restored (D287, D208). Merge this change set first, or do further renames in another change set.` }])
+				}
 				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
 				return { ...result, validation }
 			},

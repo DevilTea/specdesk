@@ -522,6 +522,33 @@ export class ChangeSetStore {
 		}))).execute()
 	}
 
+	/**
+	 * 改名紀錄和採用的備份對齊（{@link recordRebuilt}）：留下寫入序號不超過備份的紀錄，加上備份裡有、資料庫沒有的（同一個寫入序號、
+	 * Lifecycle、`renames` 和 digest 算同一筆），依寫入序號重新排順序。
+	 */
+	async #alignLifecycleRenames(trx: Executor, id: string, backup: Readonly<{ sequence: number; records: readonly (LifecycleRenameRecord & Readonly<{ writeSequence: number }>)[] }>, now: number): Promise<void> {
+		const rows = await trx.selectFrom('change_set_lifecycle_renames').selectAll().where('change_set_id', '=', id).orderBy('position').execute()
+		const keyOf = (record: Readonly<{ writeSequence: number; lifecycleId: string; renames: unknown; digestBefore: string; digestAfter: string }>) => JSON.stringify([record.writeSequence, record.lifecycleId, record.renames, record.digestBefore, record.digestAfter])
+		const kept = rows.filter(row => row.write_sequence <= backup.sequence).map(row => ({ writeSequence: row.write_sequence, lifecycleId: row.lifecycle_id, renames: JSON.parse(row.renames) as unknown[], digestBefore: row.digest_before, digestAfter: row.digest_after, recordedAt: Number(row.recorded_at) }))
+		const known = new Set(kept.map(keyOf))
+		const imported = backup.records.filter(record => record.writeSequence <= backup.sequence && !known.has(keyOf(record))).map(record => ({ ...record, recordedAt: now }))
+		if (kept.length === rows.length && imported.length === 0) return
+		// 依寫入序號排（同一個序號照原本的順序：資料庫的在前）。
+		const merged = [...kept, ...imported].map((record, index) => ({ record, index })).sort((left, right) => left.record.writeSequence - right.record.writeSequence || left.index - right.index).map(item => item.record)
+		await trx.deleteFrom('change_set_lifecycle_renames').where('change_set_id', '=', id).execute()
+		if (merged.length === 0) return
+		await trx.insertInto('change_set_lifecycle_renames').values(merged.map((record, position) => ({
+			change_set_id: id,
+			position,
+			write_sequence: record.writeSequence,
+			lifecycle_id: record.lifecycleId,
+			renames: JSON.stringify(record.renames),
+			digest_before: record.digestBefore,
+			digest_after: record.digestAfter,
+			recorded_at: record.recordedAt,
+		}))).execute()
+	}
+
 	/** 進行中的寫入結束（沒有改到東西、或整個放棄）：刪掉這次新加的作者，清掉進行中的紀錄。 */
 	async endPendingWrite(id: string, removeInserted: boolean): Promise<void> {
 		await this.#transaction(async (trx) => {
@@ -717,6 +744,11 @@ export class ChangeSetStore {
 		foreignBackup: string | null
 		/** 保留的舊 worktree 裡採用的那次中斷寫入是 Lifecycle 改名時，它的紀錄（D287）。 */
 		lifecycleRenames?: readonly LifecycleRenameRecord[]
+		/**
+		 * 採用了備份時，改名紀錄和它對齊（D287、D208、D210〔推得〕）：寫入序號比備份大的紀錄刪掉（那些寫入的內容沒有回來），備份裡有、
+		 * 資料庫沒有的紀錄加回來（資料庫比備份舊）。保留的 worktree 把 commit 過、沒推上去的寫入也採用回來時不給，紀錄維持原樣。
+		 */
+		alignLifecycleRenames?: Readonly<{ sequence: number; records: readonly (LifecycleRenameRecord & Readonly<{ writeSequence: number }>)[] }>
 		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */
 		salvageDiscarded?: Readonly<{ reason: string; paths: readonly string[] }> | null
 	}>): Promise<ChangeSetRecord> {
@@ -747,6 +779,7 @@ export class ChangeSetStore {
 			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
 			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
 			const after = await this.#locked(trx, projectId, id)
+			if (input.alignLifecycleRenames) await this.#alignLifecycleRenames(trx, id, input.alignLifecycleRenames, now)
 			await this.#insertLifecycleRenames(trx, id, (input.lifecycleRenames ?? []).map(record => ({ ...record, writeSequence: after.writeSequence })), now)
 			const details = {
 				sequence: after.writeSequence,

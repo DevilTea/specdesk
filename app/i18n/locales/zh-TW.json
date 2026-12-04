@@ -492,6 +492,7 @@
       "invalid_move": "只有內嵌節點可以搬移。",
       "invalid_target": "這裡只能改 Lifecycle 的名稱。",
       "rename_conflicted": "改名會改到和目標分支衝突中的內容。請先解決這些衝突，再改名。",
+      "rename_backup_too_large": "這個變更集的改名太多，備份放不下。請先 merge，或在另一個變更集繼續改名。",
       "invalid_owner": "節點不能放進這種節點裡。",
       "conversion_drops_field": "轉換種類會失去新種類沒有的欄位。",
       "conversion_drops_relation": "轉換種類會拿掉節點自己的關係，需要明確確認。",

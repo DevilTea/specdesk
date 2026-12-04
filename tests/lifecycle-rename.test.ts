@@ -780,8 +780,29 @@ describe('rename records in the backup trailers (D287, D184)', () => {
 
 	it('does not read a backup whose rename record is malformed', () => {
 		const good = formatBackupMessage({ ...metadata, lifecycleRenames: [record] })
-		for (const bad of ['not json', JSON.stringify({ ...record, extra: 1 }), JSON.stringify({ ...record, writeSequence: -1 }), JSON.stringify({ ...record, renames: 'x' }), '[]'])
+		const malformed = [
+			'not json',
+			JSON.stringify({ ...record, extra: 1 }),
+			JSON.stringify({ ...record, writeSequence: -1 }),
+			JSON.stringify({ ...record, renames: 'x' }),
+			'[]',
+			// renames 每一筆的形狀（review 第 3 點）。
+			JSON.stringify({ ...record, renames: [{ kind: 'def', from: 'a', to: 'b' }] }),
+			JSON.stringify({ ...record, renames: [{ kind: 'state', from: 'a' }] }),
+			JSON.stringify({ ...record, renames: [{ kind: 'state', from: 'a', to: 'b', extra: true }] }),
+			JSON.stringify({ ...record, renames: [{ kind: 'state', path: 'defs', from: 'a', to: 'b' }] }),
+			JSON.stringify({ ...record, renames: ['state'] }),
+			// 寫入序號超過備份的寫入序號。
+			JSON.stringify({ ...record, writeSequence: 4 }),
+		]
+		for (const bad of malformed)
 			expect(parseBackupMessage(good.replace(/Specdesk-Lifecycle-Rename: .*/u, `Specdesk-Lifecycle-Rename: ${bad}`)), bad).toBeUndefined()
+		// 寫入序號要照順序嚴格遞增；備份沒有寫入序號時紀錄無從比對，也不讀。
+		expect(parseBackupMessage(formatBackupMessage({ ...metadata, lifecycleRenames: [{ ...record, writeSequence: 3 }, record] }))).toBeUndefined()
+		expect(parseBackupMessage(formatBackupMessage({ ...metadata, lifecycleRenames: [record, record] }))).toBeUndefined()
+		const { sequence: _sequence, ...unsequenced } = metadata
+		void _sequence
+		expect(parseBackupMessage(formatBackupMessage({ ...unsequenced, lifecycleRenames: [record] }))).toBeUndefined()
 	})
 })
 

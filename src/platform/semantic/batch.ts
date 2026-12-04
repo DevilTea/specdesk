@@ -172,6 +172,7 @@ export type SemanticBatchErrorCode =
 	| 'semantic.revision_conflict'
 	| 'semantic.unreadable_resource'
 	| 'semantic.rename_conflicted'
+	| 'semantic.rename_backup_too_large'
 
 export const SEMANTIC_BATCH_ERROR_HTTP_STATUS: Readonly<Record<SemanticBatchErrorCode, number>> = Object.freeze({
 	'semantic.invalid_batch': 400,
@@ -181,6 +182,7 @@ export const SEMANTIC_BATCH_ERROR_HTTP_STATUS: Readonly<Record<SemanticBatchErro
 	'semantic.revision_conflict': 409,
 	'semantic.unreadable_resource': 409,
 	'semantic.rename_conflicted': 409,
+	'semantic.rename_backup_too_large': 409,
 })
 
 /** 整批拒絕：`diagnostics` 的位置對應請求（`/operations/<i>/…`、`/expectedRevisions/<id>`）。 */

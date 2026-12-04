@@ -169,6 +169,11 @@ const CONFLICT_FILE_MAX_BYTES = 1024 * 1024
 const ENGINE_TEMPORARY_FILE = /\.specdesk-[0-9a-f-]{36}\.tmp$/u
 /** 讀遠端備份的 commit 最多幾個位元組（訊息裡的 trailer 用不到更多；更大的當成壞掉的備份，不讀）。 */
 const BACKUP_COMMIT_MAX_BYTES = 1024 * 1024
+/**
+ * 備份訊息（簽章之前）最多幾個位元組：commit 物件還有 tree、parents、作者這幾行和簽章那一行，留 16 KiB 的餘裕，簽好的 commit 一定
+ * 讀得回來（{@link BACKUP_COMMIT_MAX_BYTES}）。改名紀錄讓訊息變大（D287）：超過時改名拒絕、備份不推（P1-23 review）。
+ */
+export const BACKUP_MESSAGE_MAX_BYTES = BACKUP_COMMIT_MAX_BYTES - 16 * 1024
 /** 列出遠端備份時最多讀幾個（ID 新的優先）；更多的只列出 ID 和 commit（`skipped`），照 ID 還原時才讀。 */
 export const LIST_BACKUPS_MAX = 100
 
@@ -377,6 +382,11 @@ export type WriteContext = Readonly<{
 	 * 或太大讀不了時是 `undefined`。Lifecycle 改名照它判斷我方的版本有沒有引用那份 Lifecycle（D286〔推得〕）。
 	 */
 	readConflictOurs(path: string): Promise<string | null | undefined>
+	/**
+	 * 這次寫入再加上這些 Lifecycle 改名紀錄之後，下一份備份的訊息有多大、上限多少（D287：改名紀錄跟著備份）。超過上限的備份讀不回來
+	 * （D208 的內容丟失），所以改名要先檢查，超過就拒絕。
+	 */
+	backupMessageSize(renames: readonly LifecycleRenameRecord[]): Promise<Readonly<{ bytes: number; limit: number }>>
 }>
 
 /** {@link WriteContext.readConflictOurs} 最多讀多大的檔案（和衝突檢視的上限同一個量級）。 */
@@ -424,6 +434,8 @@ export type ChangeSetServiceOptions = Readonly<{
 	afterWriteCommit?: (changeSetId: string) => Promise<void>
 	/** 測試用：引擎寫完、進行中的紀錄記好之後，commit 之前（模擬崩潰）。 */
 	beforeWriteCommit?: (changeSetId: string) => Promise<void>
+	/** 測試用：備份訊息的大小上限（預設 {@link BACKUP_MESSAGE_MAX_BYTES}）。 */
+	backupMessageMaxBytes?: number
 }>
 
 export type ChangeSetService = Readonly<{
@@ -1585,6 +1597,11 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 						const read = await local(session => readCommittedFile(session, layoutOf(project.id).clone, row.oursCommit, `${workspacePath}/${conflictPath}`, MAX_CONFLICT_OURS_BYTES))
 						return read === null ? null : read.content ?? undefined
 					},
+					backupMessageSize: async (renames) => {
+						const metadata = await metadataOf({ ...record, writeSequence: record.writeSequence + 1 }, conflictRows)
+						const next = [...(metadata.lifecycleRenames ?? []), ...renames.map(item => ({ ...item, writeSequence: record.writeSequence + 1 }))]
+						return { bytes: Buffer.byteLength(formatBackupMessage({ ...metadata, lifecycleRenames: next }), 'utf8'), limit: backupMessageLimit() }
+					},
 				}
 				const declaredInserted = await store.recordAuthors(id, who.identity, declared, true)
 				// Lifecycle 改名（D287）：先記下「改名紀錄還不知道」，崩潰時復原照它丟掉這次寫入，不補進一個沒有紀錄的改名。
@@ -1923,9 +1940,20 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 備份的訊息（trailer），簽之前確認讀回來和寫進去的一樣（ID、標題、建立者、寫入序號、每個衝突的路徑都解析得出來，
 	 * D210）：讀不回來的不簽、不推，否則重建時會一直讀不到自己的備份。
 	 */
+	function backupMessageLimit(): number {
+		return options.backupMessageMaxBytes ?? BACKUP_MESSAGE_MAX_BYTES
+	}
+
 	async function backupMessageOf(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]): Promise<string | undefined> {
 		const metadata = await metadataOf(record, conflicts)
 		const message = formatBackupMessage(metadata)
+		// 太大的訊息簽好推上去也讀不回來（{@link BACKUP_COMMIT_MAX_BYTES}，重建時當成壞掉的備份、內容丟失，D208）：不簽、不推，記下來。
+		// 改名在寫入前就照同一個上限拒絕（`WriteContext.backupMessageSize`），這裡是最後一道防線。
+		const bytes = Buffer.byteLength(message, 'utf8')
+		if (bytes > backupMessageLimit()) {
+			diagnostics.warn(`specdesk: the backup records of change set ${record.id} are ${bytes} bytes, more than the ${backupMessageLimit()} a backup can hold, so it is not backed up; merge or split the change set.`)
+			return undefined
+		}
 		const parsed = parseBackupMessage(message)
 		const same = parsed !== undefined && parsed.changeSetId === metadata.changeSetId && parsed.targetBranch === metadata.targetBranch && parsed.baseCommit === metadata.baseCommit
 			&& parsed.createdBy.accountId === metadata.createdBy.accountId && parsed.sequence === metadata.sequence
@@ -2774,6 +2802,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				result = { base, head, source: salvageable ? 'salvage' : 'none', lostReason: headKnown ? null : foreign ? 'foreign_backup' : malformedOwn ? 'malformed_backup' : 'no_backup', conflicts: [], syncCount: 0, ignoredPaths: [], droppedConflicts: [] }
 			}
 			let salvaged = false
+			let restoredCommitted = false
 			let discarded: Readonly<{ reason: string; paths: readonly string[] }> | null = null
 			let author: Readonly<{ categories: readonly WriteScope[] }> | null = null
 			if (recovered && moved !== null) {
@@ -2786,11 +2815,15 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					result = { ...result, head: merged.head, lostReason: merged.restoresCommitted ? null : result.lostReason }
 					author = merged.author
 					salvaged = true
+					restoredCommitted = merged.restoresCommitted
 				}
 			}
 			// 寫入序號從採用的備份簽進的序號接下去，資料庫記下那個序號（23 §3 第 7 點〔推得：D182、D210〕）。
 			const signedSequence = backup?.metadata.sequence ?? null
-			return { ...result, salvagedPath: moved?.relative ?? null, salvaged, discarded, author, foreign, keptRefs: leftover.keptRefs, sequenceFloor: signedSequence, backupCommit: backup?.commit ?? null, backupSequence: signedSequence ?? (backup && !salvaged ? record.writeSequence + 1 : backup ? record.writeSequence : null) }
+			// 改名紀錄和採用的備份對齊（D287、D208、D210〔推得〕）：內容回到備份的版本，紀錄也一樣；保留的 worktree 把 commit 過、沒推上去
+			// 的寫入採用回來時，那些寫入的紀錄照樣有效，不動。
+			const alignRenames = backup && backup.metadata.sequence !== undefined && !restoredCommitted ? { sequence: backup.metadata.sequence, records: backup.metadata.lifecycleRenames ?? [] } : null
+			return { ...result, alignRenames, salvagedPath: moved?.relative ?? null, salvaged, discarded, author, foreign, keptRefs: leftover.keptRefs, sequenceFloor: signedSequence, backupCommit: backup?.commit ?? null, backupSequence: signedSequence ?? (backup && !salvaged ? record.writeSequence + 1 : backup ? record.writeSequence : null) }
 		}))
 		if (!rebuilt) return
 		const writer = record.pendingWriter
@@ -2811,6 +2844,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			droppedConflicts: rebuilt.droppedConflicts,
 			salvagedPath: rebuilt.salvagedPath,
 			salvaged: rebuilt.salvaged,
+			...(rebuilt.alignRenames ? { alignLifecycleRenames: rebuilt.alignRenames } : {}),
 			// 採用的中斷寫入是 Lifecycle 改名時連同紀錄（D287）。
 			...(rebuilt.author && Array.isArray(writer?.lifecycleRenames) ? { lifecycleRenames: writer.lifecycleRenames as readonly LifecycleRenameRecord[] } : {}),
 			backupCommit: rebuilt.backupCommit,
