@@ -2,14 +2,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { diagnostics } from '../src/logging/diagnostics'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { ARCHIVE_THREAD_MAX_MESSAGES, archiveBytes, messageFile, threadFile, tombstoneFile, validateArchiveFile, type ArchivedMessage, type ArchivedThread } from '../src/platform/reviews/archive-format'
 import { archiveCommitViolations, createArchiveCommit, writeArchiveBlobs } from '../src/platform/reviews/archive-git'
 import { REVIEW_ARCHIVE_COMMIT_MAX_BYTES, REVIEW_MESSAGE_MAX_LENGTH } from '../src/platform/reviews/threads'
 import { applySettingsChange, REVIEW_ARCHIVE_SETTING_LIMITS, reviewArchiveSettingsOf, validateWorkspaceSettings } from '../src/platform/workspace/settings'
-import { nextArchiveRun, packArchiveCommits } from '../src/server/projects/review-archive'
+import { archiveDue, createReviewArchiver, latestArchiveSlot, packArchiveCommits } from '../src/server/projects/review-archive'
 import { currentManifest } from './support/workspace-layout'
 import { git, initGit } from './support/git'
 
@@ -70,17 +71,100 @@ describe('review archive files (P1-11)', () => {
 		for (const group of groups) expect(group.reduce((sum, item) => sum + item.size, 0)).toBeLessThanOrEqual(100)
 	})
 
-	it('runs once a day at the off-peak hour in UTC, whatever the server time zone (D99)', () => {
+	it('is due once per UTC day at or after the off-peak hour, catching up missed hours, whatever the server time zone (D99, D291)', () => {
 		// 伺服器在 UTC 以外的時區時結果一樣（CI 和容器是 UTC，換成別的時區才驗得出來）。
 		const zone = process.env.TZ
 		process.env.TZ = 'Asia/Taipei'
 		onTestFinished(() => { if (zone === undefined) delete process.env.TZ
 		else process.env.TZ = zone })
 		const at = (day: number, h: number, m = 0) => Date.UTC(2026, 11, day, h, m)
-		expect(nextArchiveRun(at(7, 1), 3)).toBe(at(7, 3))
-		expect(nextArchiveRun(at(7, 3), 3)).toBe(at(8, 3))
-		expect(nextArchiveRun(at(7, 10, 30), 3)).toBe(at(8, 3))
-		expect(nextArchiveRun(at(31, 23, 59), 0)).toBe(Date.UTC(2027, 0, 1, 0))
+		expect(latestArchiveSlot(at(7, 3), 3)).toBe(at(7, 3))
+		expect(latestArchiveSlot(at(7, 2, 59), 3)).toBe(at(6, 3))
+		expect(latestArchiveSlot(at(31, 23, 59), 23)).toBe(at(31, 23))
+		// 服務剛啟動（沒有紀錄）：今天的離峰時段之前不跑，之後補跑；不會在凌晨補跑前一天的。
+		expect(archiveDue(at(7, 1), 3, undefined)).toBe(false)
+		expect(archiveDue(at(7, 3), 3, undefined)).toBe(true)
+		expect(archiveDue(at(7, 5), 3, undefined)).toBe(true)
+		// 跑過之後同一天不再跑，第二天的離峰時段（或之後）再跑一次。
+		expect(archiveDue(at(7, 5), 3, at(7, 3))).toBe(false)
+		expect(archiveDue(at(8, 2), 3, at(7, 3))).toBe(false)
+		expect(archiveDue(at(8, 4), 3, at(7, 3))).toBe(true)
+		// 離峰時段是 23 點、前一批跑過午夜：第二天凌晨照樣補跑前一天的。
+		expect(archiveDue(at(8, 0), 23, at(6, 23))).toBe(true)
+	})
+
+	it('still runs every project daily when the batch before it overruns its hour (fake timers; D291)', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 11, 5, 2, 59) })
+		onTestFinished(() => { vi.useRealTimers() })
+		const runs: string[] = []
+		const hours: Record<string, number> = { p1: 3, p2: 4 }
+		const settings = { ...currentManifest(), review: { archive: {} } }
+		const archiver = createReviewArchiver({
+			projects: async () => ({ projectState: async () => ({ phase: 'ready', archived: false, credentialsFailed: false, deleted: false }) }) as never,
+			repositories: async () => ({}) as never,
+			reviews: async () => ({ projectsWithArchiveWork: async () => ['p1', 'p2'] }) as never,
+			workspaceSettings: () => ({
+				projectSettings: async (projectId: string) => ({ state: 'valid', settings: { ...settings, review: { archive: { offPeakHour: hours[projectId] } } } }),
+				longLivedBranches: async () => ['main'],
+			}) as never,
+			merges: () => ({
+				runTracked: async (projectId: string) => {
+					runs.push(`${projectId}@${new Date().toISOString()}`)
+					// p1 每次跑 70 分鐘，蓋過 p2 的 4 點。
+					if (projectId === 'p1') await new Promise(resolve => setTimeout(resolve, 70 * 60 * 1000))
+					return { kind: 'nothing', branch: 'main', commits: [], archivedThreads: [], archivedTombstones: [], held: [] }
+				},
+				withTargetQueue: async () => { throw new Error('not used') },
+			}) as never,
+			dataDirectory: '/nonexistent',
+			writeGate: {} as never,
+			gitLock: {} as never,
+			fetchNow: async () => ({ fetched: true }),
+			mergeSigner: () => ({}) as never,
+		})
+		archiver.start()
+		await vi.advanceTimersByTimeAsync(2 * 24 * 3_600_000)
+		await archiver.close()
+		expect(runs).toEqual([
+			'p1@2026-12-05T03:00:00.000Z',
+			'p2@2026-12-05T05:00:00.000Z',
+			'p1@2026-12-06T03:00:00.000Z',
+			'p2@2026-12-06T05:00:00.000Z',
+		])
+	})
+
+	it('reads the settings of a project it cannot read once an hour and logs the skip once a day (D291)', async () => {
+		vi.useFakeTimers({ now: Date.UTC(2026, 11, 5, 0, 30) })
+		const logged = vi.spyOn(diagnostics, 'info').mockImplementation(() => {})
+		onTestFinished(() => {
+			logged.mockRestore()
+			vi.useRealTimers()
+		})
+		let reads = 0
+		const archiver = createReviewArchiver({
+			projects: async () => ({ projectState: async () => ({ phase: 'ready', archived: false, credentialsFailed: false, deleted: false }) }) as never,
+			repositories: async () => ({}) as never,
+			reviews: async () => ({ projectsWithArchiveWork: async () => ['p3'] }) as never,
+			workspaceSettings: () => ({
+				projectSettings: async () => {
+					reads++
+					return { state: 'invalid', diagnostics: [] }
+				},
+				longLivedBranches: async () => ['main'],
+			}) as never,
+			merges: () => ({ runTracked: async () => { throw new Error('not reached') }, withTargetQueue: async () => { throw new Error('not reached') } }) as never,
+			dataDirectory: '/nonexistent',
+			writeGate: {} as never,
+			gitLock: {} as never,
+			fetchNow: async () => ({ fetched: true }),
+			mergeSigner: () => ({}) as never,
+		})
+		archiver.start()
+		await vi.advanceTimersByTimeAsync(2 * 24 * 3_600_000)
+		await archiver.close()
+		// 48 次整點（12/5 01:00 到 12/7 00:00）：每次讀一次設定；跨了三個 UTC 日期，每天記一次。
+		expect(reads).toBe(48)
+		expect(logged.mock.calls.filter(call => String(call[0]).includes('project p3 is skipped'))).toHaveLength(3)
 	})
 
 	it('bounds the message count of an archived thread and the message positions (availability)', () => {

@@ -805,9 +805,10 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		await writeFile(manifest, `${JSON.stringify({ ...JSON.parse(git(work, 'show', 'HEAD:.specdesk/workspace.json')) as Record<string, unknown>, review: { archive: { waitHours: 0 } } }, null, 2)}\n`)
 		git(work, 'commit', '-q', '-am', 'out of range')
 		git(work, 'push', '-q', 'origin', 'main')
-		// fetch 之後設定讀起來不合法：不歸檔。
-		await h.archiver.runProject(h.projectId)
+		// 歸檔前的 fetch 讀到不合法的設定：第一次就不歸檔（不照 fetch 之前的設定歸檔）。
+		const before = h.remoteTip()
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'skipped', reason: 'settings_unreadable' })
+		expect(h.remoteTip()).toBe(before)
 	})
 
 	it('lets project and platform administrators mark anyone\'s message deleted, recorded with who did it, but not edit or withdraw it (D292)', async () => {
@@ -825,13 +826,16 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, other))).toMatchObject({ code: 'review.not_author' })
 		expect(await refusal(h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '改掉' }, projectAdmin))).toMatchObject({ code: 'review.not_author' })
 		// 管理者的 Agent token 不算管理者。
-		const agent = await h.agentOf(projectAdmin, [])
-		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, agent))).toMatchObject({ code: expect.stringMatching(/^(review\.not_author|auth\.scope_denied)$/u) })
+		await projects.setMemberRoles(h.projectId, projectAdmin.accountId, [await h.roleId('project-admin'), await h.roleId('qa')], CLI)
+		const agent = await h.agentOf(projectAdmin, ['semantic.write'])
+		expect(await refusal(h.reviews.removeMessage(h.projectId, opened.thread.id, 0, agent))).toMatchObject({ code: 'review.not_author' })
 		// 還開著的留言串：管理者移除別人的訊息是標記刪除（不是撤回），讀取時不顯示內容。
 		const byProjectAdmin = await h.reviews.removeMessage(h.projectId, opened.thread.id, 0, projectAdmin)
 		expect(byProjectAdmin).toMatchObject({ removal: 'tombstone', message: { body: '', deleted: { by: projectAdmin.accountId } } })
 		expect((await h.reviews.get(h.projectId, opened.thread.id, other)).messages[0]).toMatchObject({ body: '', deleted: { by: projectAdmin.accountId } })
 		expect(await h.reviewStore.messages(h.projectId, opened.thread.id)).toMatchObject([{ body: '不小心貼了 token: abc', withdrawnAt: null }, {}])
+		// 寫的人照舊可以修改（規則不變），回應和讀取一樣標成已刪除、不顯示內容。
+		expect((await h.reviews.editMessage(h.projectId, opened.thread.id, 0, { body: '已經拿掉 token' }, writer)).message).toMatchObject({ body: '', deleted: { by: projectAdmin.accountId } })
 		const byPlatformAdmin = await h.reviews.removeMessage(h.projectId, opened.thread.id, 1, platformAdmin)
 		expect(byPlatformAdmin).toMatchObject({ removal: 'tombstone', message: { deleted: { by: platformAdmin.accountId } } })
 		const deletions = (await h.auditOf()).filter(event => event.action === 'review.message_deleted')
@@ -846,6 +850,19 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(run).toMatchObject({ kind: 'archived', archivedThreads: [opened.thread.id] })
 		expect(run.archivedTombstones).toHaveLength(2)
 		expect((await h.reviews.get(h.projectId, opened.thread.id, other)).messages.map(message => message.deleted?.by)).toEqual([projectAdmin.accountId, platformAdmin.accountId, undefined])
+	})
+
+	it('lists a thread as held when only its deletion mark was held back, the same as its view (D290)', async () => {
+		const h = await harness()
+		const writer = await h.member('qa')
+		const projectAdmin = await h.member('project-admin')
+		const opened = await h.reviews.open(h.projectId, { anchor: { node: R0 }, at: { branch: 'main' }, body: '誤貼' }, writer)
+		await h.reviews.removeMessage(h.projectId, opened.thread.id, 0, projectAdmin)
+		await database.db.updateTable('review_tombstones').set({ author_via: 'bogus' }).where('thread_id', '=', opened.thread.id).execute()
+		await h.archiver.runProject(h.projectId)
+		expect((await h.reviews.get(h.projectId, opened.thread.id, writer)).thread.archive).toMatchObject({ held: ['review_archive.invalid_schema'] })
+		expect((await h.reviews.list(h.projectId, writer, { archiveHeld: true })).threads.map(thread => thread.id)).toEqual([opened.thread.id])
+		expect((await h.reviews.list(h.projectId, writer, { archiveHeld: false })).threads).toEqual([])
 	})
 
 	it('lists the threads the archive held back, with the reason, for administrators to look into (D290)', async () => {
@@ -900,7 +917,8 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 	})
 
 	it('does not archive while the project is archived, or when the archive branch has another Workspace schema version (22 §3)', async () => {
-		const h = await harness()
+		// 歸檔分支是另一條長期分支 `archive`（設定照專案預設分支 main 讀，D166）。
+		const h = await harness({ settings: { branches: { longLived: ['main', 'archive'], changeSetTargets: ['main'], branchMerges: [], defaultTarget: 'main', archive: 'archive' } } })
 		const pm = await h.member('pm')
 		const writer = await h.member('qa')
 		await h.resolvedThread(writer, pm)
@@ -908,18 +926,17 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		// 歸檔分支上的 Workspace 是別的 schema 版本（D62：先升級）。
 		const work = h.remote.workTree
 		git(work, 'pull', '-q', 'origin', 'main')
+		git(work, 'checkout', '-q', '-b', 'archive')
 		const manifest = join(work, '.specdesk', 'workspace.json')
 		const original = git(work, 'show', 'HEAD:.specdesk/workspace.json')
 		await writeFile(manifest, `${JSON.stringify({ ...JSON.parse(original) as Record<string, unknown>, schemaVersion: 999 }, null, 2)}\n`)
 		git(work, 'commit', '-q', '-am', 'future schema')
-		git(work, 'push', '-q', 'origin', 'main')
-		const before = h.remoteTip()
+		git(work, 'push', '-q', 'origin', 'archive')
+		const before = git(h.remote.path, 'rev-parse', 'refs/heads/archive').trim()
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'skipped', reason: 'target_schema' })
-		expect(h.remoteTip()).toBe(before)
+		expect(git(h.remote.path, 'rev-parse', 'refs/heads/archive').trim()).toBe(before)
+		git(work, 'checkout', '-q', 'main')
 		// 封存的專案是唯讀的。
-		await writeFile(manifest, original)
-		git(work, 'commit', '-q', '-am', 'back')
-		git(work, 'push', '-q', 'origin', 'main')
 		await projects.archive(h.projectId, CLI)
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'skipped', reason: 'project.archived' })
 	})

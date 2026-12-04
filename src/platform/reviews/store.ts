@@ -148,7 +148,7 @@ export type ReviewThreadFilter = Readonly<{
 	states?: readonly ReviewThreadState[]
 	/** 屬於這個變更集的（D126）。 */
 	changeSetId?: string
-	/** true：上一次歸檔沒有自動歸檔的（有 `archive_held`，D290）；false：沒有的。 */
+	/** true：上一次歸檔沒有自動歸檔的（留言串或它還沒寫進 Git 的刪除標記有 `archive_held`，D290）；false：都沒有的。 */
 	archiveHeld?: boolean
 	anchor?: Readonly<{ kind: ReviewAnchorKind; id: string }>
 	blocking?: boolean
@@ -330,7 +330,14 @@ export class ReviewThreadStore {
 		if (filter.changeSetId !== undefined) query = query.where('change_set_id', '=', filter.changeSetId)
 		if (filter.anchor !== undefined) query = query.where('anchor_kind', '=', filter.anchor.kind).where('anchor_id', '=', filter.anchor.id)
 		if (filter.blocking !== undefined) query = query.where('blocking', '=', filter.blocking ? 1 : 0)
-		if (filter.archiveHeld !== undefined) query = query.where('archive_held', filter.archiveHeld ? 'is not' : 'is', null)
+		if (filter.archiveHeld !== undefined) {
+			// 和檢視的 `archive.held` 一樣：留言串自己的原因，加上它的刪除標記的原因。
+			const held = filter.archiveHeld
+			query = query.where(eb => {
+				const tombstoneHeld = eb.exists(eb.selectFrom('review_tombstones as t').select('t.id').whereRef('t.thread_id', '=', 'review_threads.id').where('t.project_id', '=', projectId).where('t.archive_held', 'is not', null))
+				return held ? eb.or([eb('archive_held', 'is not', null), tombstoneHeld]) : eb.and([eb('archive_held', 'is', null), eb.not(tombstoneHeld)])
+			})
+		}
 		if (filter.after !== undefined) query = query.where('id', '>', filter.after)
 		return (await query.orderBy('id').limit(filter.limit).execute()).map(threadOf)
 	}

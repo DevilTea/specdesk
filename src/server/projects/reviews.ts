@@ -937,7 +937,9 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				return { body }
 			})
 			if (!changed) throw messageNotFound(threadId, position)
-			return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message) }
+			// 和讀取一樣套上刪除標記（例如管理者標記刪除之後寫的人還在等待時間內修改）。
+			const deletions = deletionsOf([], await (await options.reviews()).tombstones(projectId, thread.id))
+			return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message, deletions.get(position)) }
 		},
 
 		async removeMessage(idOrSlug: string, threadId: string, position: number, actor: ProjectActor) {

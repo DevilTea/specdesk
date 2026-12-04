@@ -217,12 +217,20 @@ export function tombstoneArchiveFile(tombstone: ReviewTombstoneRecord): ArchiveF
 	})
 }
 
-/** `now` 之後下一個 UTC `hour` 點整（不看伺服器的時區）。 */
-export function nextArchiveRun(now: number, hour: number): number {
-	const next = new Date(now)
-	next.setUTCHours(hour, 0, 0, 0)
-	if (next.getTime() <= now) next.setUTCDate(next.getUTCDate() + 1)
-	return next.getTime()
+const DAY_MS = 24 * 3_600_000
+
+/** `at` 當下或之前最近的一個 UTC `hour` 點整（不看伺服器的時區）：這個專案最近一次該歸檔的時間。 */
+export function latestArchiveSlot(at: number, hour: number): number {
+	const slot = Math.floor(at / DAY_MS) * DAY_MS + hour * 3_600_000
+	return slot <= at ? slot : slot - DAY_MS
+}
+
+/**
+ * 該不該歸檔（D99、D291〔推得：第一版每天在離峰時段跑一次〕）：上一次歸檔（`lastRun`）之後，又經過了一次這個專案的離峰時段。沒有上一次的
+ * 紀錄（服務剛啟動）時當作今天（UTC）還沒跑過：錯過的離峰時段在同一天補跑，不會在凌晨補跑前一天的。
+ */
+export function archiveDue(at: number, hour: number, lastRun: number | undefined): boolean {
+	return latestArchiveSlot(at, hour) > (lastRun ?? Math.floor(at / DAY_MS) * DAY_MS - 1)
 }
 
 /** 依大小上限把檔案分成好幾個 commit（D74、D99）：照順序裝，裝不下就開新的一個；一個檔案永遠自己放得下（呼叫端先確認）。 */
@@ -251,6 +259,10 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	const now = options.now ?? Date.now
 	const layoutOf = (projectId: string) => projectDataLayout(options.dataDirectory, projectId)
 	let timer: ReturnType<typeof setTimeout> | undefined
+	/** 每個專案上一次排程歸檔的時間（排程的那個整點，{@link archiveDue}）。 */
+	const lastRuns = new Map<string, number>()
+	/** 設定讀不到而跳過、已經記過 log 的那一天（UTC 的日序）。 */
+	const skipLogged = new Map<string, number>()
 	let closed = false
 	let running: Promise<void> | undefined
 
@@ -541,7 +553,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		}
 	}
 
-	async function runQueued(projectId: string, branch: string, immediate: boolean, limits: Readonly<{ waitMs: number; maxBytes: number }>): Promise<ArchiveRunResult> {
+	async function runQueued(projectId: string, branch: string, immediate: boolean): Promise<ArchiveRunResult> {
 		for (let attempt = 1; ; attempt++) {
 			const fetched = await options.fetchNow(projectId)
 			if (!fetched.fetched) {
@@ -549,6 +561,10 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				await audit(projectId, 'review.archive_failed', branch, { reason: 'fetch_failed', failure })
 				return result('failed', branch, { reason: 'fetch_failed', failure })
 			}
+			// fetch 之後重新讀設定（D291）：等待時間和 commit 上限照剛 fetch 的專案預設分支；讀不到、或歸檔分支換了時這一次不歸檔。
+			const limits = await archiveSettings(projectId)
+			if ('reason' in limits) return result('skipped', branch, { reason: limits.reason })
+			if (limits.branch !== branch) return result('skipped', branch, { reason: 'archive_branch_changed' })
 			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt, limits))
 			if (outcome.kind === 'done') return outcome.result
 		}
@@ -559,9 +575,13 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		if (refused) return result('skipped', null, { reason: refused })
 		const located = await archiveSettings(projectId)
 		if ('reason' in located) return result('skipped', null, { reason: located.reason })
-		const { branch } = located
+		return runLocated(projectId, located.branch, runOptions)
+	}
+
+	/** 排進歸檔分支的佇列（設定已經讀過，決定了分支）。 */
+	async function runLocated(projectId: string, branch: string, runOptions: Readonly<{ immediate?: boolean }>): Promise<ArchiveRunResult> {
 		const merges = options.merges()
-		const run = () => runQueued(projectId, branch, runOptions.immediate === true, located)
+		const run = () => runQueued(projectId, branch, runOptions.immediate === true)
 		// 封存流程（D185）已經停止 merge、等佇列清空，所以直接排進佇列（不檢查停止）；定期歸檔照 merge 的規則（封存中、關閉中不接受）。
 		if (runOptions.immediate === true) return merges.withTargetQueue(projectId, branch, run)
 		return merges.runTracked(projectId, branch, () => new ReviewArchiveError('review_archive.stopped', 'The project is being archived or the server is shutting down, so it accepts no new merges (D185).'), run)
@@ -576,11 +596,12 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	}
 
 	/**
-	 * 排程到了（`at` 是這一次的 UTC 整點）：每個有東西要歸檔、離峰時段（`review.archive.offPeakHour`）就是這個整點的專案各歸檔一次。
-	 * 先用最短的等待時間（1 小時）找出可能有東西的專案，實際的等待時間由各專案的設定決定。
+	 * 排程到了（`at` 是這一次的 UTC 整點）：每個有東西要歸檔的專案，上一次歸檔之後又經過了它的離峰時段（`review.archive.offPeakHour`）
+	 * 時歸檔一次（{@link archiveDue}）。前一批跑太久、程序暫停或計時器晚到而錯過的離峰時段，在下一次排程補跑，每個專案每天（UTC）一次。
+	 * 先用最短的等待時間（1 小時）找出可能有東西的專案，實際的等待時間由各專案的設定決定。設定讀不到的專案跳過，同一天只記一次 log。
 	 */
 	async function runDue(at: number = now()): Promise<void> {
-		const hourNow = new Date(at).getUTCHours()
+		const today = Math.floor(at / DAY_MS)
 		let projects: readonly string[]
 		try { projects = await (await options.reviews()).projectsWithArchiveWork(now() - (options.waitMs ?? REVIEW_ARCHIVE_SETTING_LIMITS.waitHours.min * HOUR_MS)) }
 		catch (error) {
@@ -591,10 +612,16 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			if (closed) return
 			try {
 				const located = await archiveSettings(projectId)
-				// 設定讀不到時照樣交給 runProject（它回應 skipped）；不是這個專案的離峰時段時不跑。
-				if (!('reason' in located) && located.hour !== hourNow) continue
-				const outcome = await runProject(projectId)
-				if (outcome.kind === 'failed' || outcome.kind === 'skipped') log.info(`specdesk: the review archive of project ${projectId} did not run (${outcome.reason ?? outcome.kind}); it is retried at the next run.`)
+				if ('reason' in located) {
+					if (skipLogged.get(projectId) !== today) log.info(`specdesk: the review archive of project ${projectId} is skipped (${located.reason}); it is checked again every hour.`)
+					skipLogged.set(projectId, today)
+					continue
+				}
+				if (!archiveDue(at, located.hour, lastRuns.get(projectId))) continue
+				lastRuns.set(projectId, at)
+				const refused = await stateRefusal(projectId)
+				const outcome = refused ? result('skipped', null, { reason: refused }) : await runLocated(projectId, located.branch, {})
+				if (outcome.kind === 'failed' || outcome.kind === 'skipped') log.info(`specdesk: the review archive of project ${projectId} did not run (${outcome.reason ?? outcome.kind}); it is retried the next day.`)
 			}
 			catch (error) {
 				log.warn(`specdesk: archiving the review threads of project ${projectId} failed; it is retried at the next run: ${error instanceof Error ? error.message : String(error)}`)
