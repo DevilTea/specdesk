@@ -172,7 +172,7 @@ export const contractRenameSchema = z.object({
 		from: z.string().min(1).max(200),
 		to: z.string().min(1).max(200).describe('The new name: camelCase starting with a lowercase letter.'),
 	}).strict()).min(1).max(MAX_LIFECYCLE_RENAMES),
-	expectedRevisions: z.record(z.string().max(100), z.string().max(200)).optional().describe('The revision you read of the Lifecycle (required), keyed by its ID; plus the target version\'s revision of any conflicted resource the rename rewrites (D230). Other referrers are rewritten from their current content and need none.'),
+	expectedRevisions: z.record(z.string().max(100), z.string().max(200)).optional().describe('The revision you read of the Lifecycle (required), keyed by its ID. Referrers are rewritten from their current content and need none; other revisions may be given as preconditions. A rename never resolves a conflict: if the Lifecycle or a conflicted resource that references it is involved, the rename is refused until the conflict is resolved (D286).'),
 }).strict()
 
 function list(value: unknown): unknown {

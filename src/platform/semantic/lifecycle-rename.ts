@@ -305,6 +305,20 @@ function renameDecisionTable(table: Readonly<Record<string, unknown>>, lifecycle
 	return changed ? next : undefined
 }
 
+/**
+ * 一份 Feature、Contract、Scenario 的內容有沒有結構性地引用這份 Lifecycle（錨點、決策表條件、`eventPath`；包括已刪除的內嵌節點）。
+ * 衝突中的資源兩邊的版本都用它判斷（D286〔推得〕）。
+ */
+export function referencesLifecycle(data: unknown, lifecycleId: string): boolean {
+	if (!isRecord(data)) return false
+	if (isRecord(data.eventPath) && data.eventPath.lifecycleId === lifecycleId) return true
+	const nodes = [...(Array.isArray(data.rules) ? data.rules : []), ...(Array.isArray(data.clauses) ? data.clauses : [])]
+	return nodes.some(node => isRecord(node) && (
+		(Array.isArray(node.anchors) && node.anchors.some(anchor => isRecord(anchor) && anchor.lifecycleId === lifecycleId))
+		|| (isRecord(node.decisionTable) && Array.isArray(node.decisionTable.conditions) && node.decisionTable.conditions.some(condition => isRecord(condition) && condition.lifecycleId === lifecycleId))
+	))
+}
+
 /** 改寫一個 Scenario 的 `eventPath`（指向這份 Lifecycle 時）。沒有任何改變時回傳 `undefined`。 */
 export function renameScenarioReferences(data: Readonly<Record<string, unknown>>, lifecycleId: string, map: LifecycleRenameMap): Record<string, unknown> | undefined {
 	if (!map.changed) return undefined

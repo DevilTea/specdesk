@@ -14,6 +14,8 @@
  * Specdesk-Author: …（每位寫入者一行；同一個人透過同一種管道只列一次）
  * Specdesk-Conflict: <我方版本的 commit> <Workspace 裡的路徑>（每個還沒解的衝突一行，23 §3 第 7 點〔推得：D87、D176〕）
  * Specdesk-Sequence: <備份當時的寫入序號>（D182；簽在簽章裡，擋住重新推回去的舊備份，23 §3 第 7 點〔推得：D87、D182、D210〕）
+ * Specdesk-Lifecycle-Rename: <JSON>（每一次 Lifecycle 改名一行，照順序：{"lifecycleId","renames","digestBefore","digestAfter","writeSequence"}，
+ *   D287：改名紀錄跟著變更集的紀錄，資料目錄連同資料庫遺失、照備份還原時跟著還原；P1-23 review）
  * Specdesk-Signature: v1.<key id>.<HMAC>（最後一行，服務的簽章，D210，見 `signature.ts`）
  * ```
  *
@@ -109,7 +111,30 @@ export type BackupMetadata = Readonly<{
 	 * 來源 commit 也是備份 commit 的 parent 之一。一般的變更集沒有。
 	 */
 	source?: Readonly<{ branch: string; commit: string }>
+	/** Lifecycle 改名紀錄（D287），照記下的順序；`renames` 是交給 merifold `renameConfig` 的原樣資料。沒有改名時省略。 */
+	lifecycleRenames?: readonly BackupLifecycleRename[]
 }>
+
+export type BackupLifecycleRename = Readonly<{ lifecycleId: string; renames: readonly unknown[]; digestBefore: string; digestAfter: string; writeSequence: number }>
+
+/** 一行 `Specdesk-Lifecycle-Rename` 的 JSON；格式不對時是 undefined。 */
+function parseLifecycleRename(raw: string): BackupLifecycleRename | undefined {
+	let value: unknown
+	try { value = JSON.parse(raw) }
+	catch { return undefined }
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+	const record = value as Record<string, unknown>
+	const keys = Object.keys(record).sort().join(',')
+	if (keys !== 'digestAfter,digestBefore,lifecycleId,renames,writeSequence') return undefined
+	if (typeof record.lifecycleId !== 'string' || typeof record.digestBefore !== 'string' || typeof record.digestAfter !== 'string' || !Array.isArray(record.renames)) return undefined
+	if (typeof record.writeSequence !== 'number' || !Number.isSafeInteger(record.writeSequence) || record.writeSequence < 0) return undefined
+	return { lifecycleId: record.lifecycleId, renames: record.renames, digestBefore: record.digestBefore, digestAfter: record.digestAfter, writeSequence: record.writeSequence }
+}
+
+/** 一筆改名紀錄寫成一行 JSON（key 依固定順序；字串裡的換行一律跳脫，不會斷開 trailer）。 */
+function formatLifecycleRename(record: BackupLifecycleRename): string {
+	return JSON.stringify({ lifecycleId: record.lifecycleId, renames: record.renames, digestBefore: record.digestBefore, digestAfter: record.digestAfter, writeSequence: record.writeSequence })
+}
 
 /** 一行文字（標題）：換行、控制字元和行、段落分隔字元換成空白。 */
 function oneLine(text: string): string {
@@ -148,6 +173,7 @@ export function formatBackupMessage(metadata: BackupMetadata): string {
 		...authors.map(author => `Specdesk-Author: ${author}`),
 		...metadata.conflicts.map(conflict => `Specdesk-Conflict: ${conflict.oursCommit} ${conflict.path}`),
 		...(metadata.sequence !== undefined ? [`Specdesk-Sequence: ${metadata.sequence}`] : []),
+		...(metadata.lifecycleRenames ?? []).map(record => `Specdesk-Lifecycle-Rename: ${formatLifecycleRename(record)}`),
 		'',
 	].join('\n')
 }
@@ -193,7 +219,13 @@ export function parseBackupMessage(message: string): BackupMetadata | undefined 
 	const sourceCommit = fields.get('Specdesk-Source-Commit')
 	if ((sourceBranch === undefined) !== (sourceCommit === undefined)) return undefined
 	if (sourceBranch !== undefined && (sourceBranch.length !== 1 || sourceCommit!.length !== 1 || sourceBranch[0] === '' || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(sourceCommit![0]!))) return undefined
-	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}), ...(sourceBranch ? { source: { branch: sourceBranch[0]!, commit: sourceCommit![0]! } } : {}) }
+	const lifecycleRenames: BackupLifecycleRename[] = []
+	for (const raw of fields.get('Specdesk-Lifecycle-Rename') ?? []) {
+		const record = parseLifecycleRename(raw)
+		if (!record) return undefined
+		lifecycleRenames.push(record)
+	}
+	return { changeSetId, targetBranch, baseCommit, createdBy, title, authors, conflicts, ...(rawSequence ? { sequence: Number(rawSequence[0]) } : {}), ...(sourceBranch ? { source: { branch: sourceBranch[0]!, commit: sourceCommit![0]! } } : {}), ...(lifecycleRenames.length > 0 ? { lifecycleRenames } : {}) }
 }
 
 /** 變更集 merge 後的 squash commit 的 `Specdesk-Kind`（22 §4.1、D128）。 */

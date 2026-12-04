@@ -856,6 +856,85 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId })).map(item => item.action)).toContain('change_set.recovered')
 	})
 
+	// P1-23 review M1（D287）：Lifecycle 改名的寫入在崩潰之後復原時，連同改名紀錄補進來；紀錄還不知道的中斷寫入丟掉，不補進一個沒有
+	// 紀錄的改名。服務只是照 `lifecycleRenames` 處理，所以這裡用 Workspace 設定的寫入代表改名的內容。
+	const RENAME_RECORD = { lifecycleId: '019a0000-0000-7000-8000-0000000000dd', renames: [{ kind: 'state', from: 'closed', to: 'shut' }], digestBefore: 'sha256:before', digestAfter: 'sha256:after' }
+
+	function renameWrite(h: Harness, id: string, locale: string, run: (engine: FileNativePersistence) => Promise<void> = engine => setMarker(engine, locale)) {
+		return h.service.write(h.projectId, id, h.admin, { categories: ['config'], run, lifecycleRenames: () => [RENAME_RECORD] })
+	}
+
+	it('recovers a rename write that crashed after its commit together with its rename record (D287, review M1)', async () => {
+		const crash = { on: false }
+		const h = await harness({ service: { afterWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })
+		const opened = await h.service.open(h.projectId, { title: 'rename crash after commit' }, h.admin)
+		crash.on = true
+		void renameWrite(h, opened.id, 'zh-TW').catch(() => {})
+		await eventually(() => git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim() !== opened.headCommit, 'the commit')
+		await h.close()
+		expect(await store.lifecycleRenames(opened.id)).toEqual([])
+		const h2 = await reopen(h)
+		expect((await writeMarker(h2, opened.id, 'ja-JP')).changeSet.writeSequence).toBe(2)
+		expect(await store.lifecycleRenames(opened.id)).toEqual([{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) }])
+	})
+
+	it('recovers an uncommitted rename write found in the worktree together with its rename record (D287, review M1)', async () => {
+		const crash = { on: false }
+		const h = await harness({ service: { beforeWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })
+		const opened = await h.service.open(h.projectId, { title: 'rename crash before commit' }, h.admin)
+		crash.on = true
+		void renameWrite(h, opened.id, 'zh-TW').catch(() => {})
+		await eventually(async () => Array.isArray((await store.get(h.projectId, opened.id))?.pendingWriter?.lifecycleRenames), 'the pending rename record')
+		await h.close()
+		const h2 = await reopen(h)
+		const read = await h2.service.read(h2.projectId, opened.id, h2.admin, async reader => partitionNameOf((await reader.workspace.read('workspace'))!.resource))
+		expect(read).toBe('zh-TW')
+		expect((await store.get(h.projectId, opened.id))?.writeSequence).toBe(1)
+		expect(await store.lifecycleRenames(opened.id)).toEqual([{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) }])
+	})
+
+	it('discards an interrupted rename write whose rename record is not known yet, rather than folding it in without one (D287, review M1)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'rename crash in run' }, h.admin)
+		const started: string[] = []
+		void renameWrite(h, opened.id, 'zh-TW', async (engine) => {
+			await setMarker(engine, 'zh-TW')
+			started.push('written')
+			await new Promise(() => {})
+		}).catch(() => {})
+		await eventually(() => started.length === 1, 'the engine write')
+		expect((await store.get(h.projectId, opened.id))?.pendingWriter?.lifecycleRenames).toBe('awaiting')
+		await h.close()
+		const h2 = await reopen(h)
+		const read = await h2.service.read(h2.projectId, opened.id, h2.admin, async reader => partitionNameOf((await reader.workspace.read('workspace'))!.resource))
+		expect(read).toBe('en-US')
+		expect(await h2.service.get(h2.projectId, opened.id, h2.admin)).toMatchObject({ writeSequence: 0, authors: [] })
+		expect(await store.lifecycleRenames(opened.id)).toEqual([])
+		const discarded = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.recovered' && item.target?.id === opened.id)
+		expect(discarded?.details).toMatchObject({ discarded: true, reason: 'lifecycle_rename_unrecorded', paths: ['workspace.json'] })
+	})
+
+	it('carries the rename records in the signed backup and restores them with the change set; deleting the project rows removes them (D287, D184, review M1)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '帶改名紀錄的備份' }, h.admin)
+		await renameWrite(h, opened.id, 'zh-TW')
+		const ref = `refs/specdesk/change-sets/${opened.id}`
+		const head = git(h.clone, 'rev-parse', ref).trim()
+		await eventually(() => remoteRefs(h.remote)[ref] !== undefined && git(h.remote.path, 'rev-parse', `${remoteRefs(h.remote)[ref]}^`).trim() === head, 'the latest backup')
+		const message = git(h.remote.path, 'show', '-s', '--format=%B', remoteRefs(h.remote)[ref]!)
+		expect(parseBackupMessage(message)?.lifecycleRenames).toEqual([{ ...RENAME_RECORD, writeSequence: 1 }])
+		await h.close()
+		// 資料庫也遺失：刪掉這個專案的變更集資料列（連同改名紀錄）。
+		await database.db.transaction().execute(async (trx) => {
+			await deleteProjectChangeSetRows(trx, h.projectId)
+			await deleteProjectRepositoryRows(trx, h.projectId)
+		})
+		expect(await store.lifecycleRenames(opened.id)).toEqual([])
+		const fresh = await harness({ remote: h.remote })
+		await fresh.service.restoreBackup(fresh.projectId, opened.id, fresh.admin)
+		expect(await store.lifecycleRenames(opened.id)).toEqual([{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) }])
+	}, 60_000)
+
 	it('reconciles a change set whose ref is ahead of the database at the next fetch, so its backup catches up (review L2)', async () => {
 		const crash = { on: false }
 		const h = await harness({ service: { afterWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })

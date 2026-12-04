@@ -13,8 +13,9 @@ import { validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { computeImpact } from '../src/platform/impact/impact'
 import { semanticDiff } from '../src/platform/impact/semantic-diff'
-import { applyLifecycleRename, applySemanticBatch, SemanticBatchError, type LifecycleRenameInput } from '../src/platform/semantic/batch'
+import { applyLifecycleRename, applySemanticBatch, SemanticBatchError, type ConflictedOursReference, type LifecycleRenameInput } from '../src/platform/semantic/batch'
 import { renameLifecycle, resolveMemberDeclarations } from '../src/platform/semantic/lifecycle-rename'
+import { formatBackupMessage, parseBackupMessage } from '../src/platform/change-sets/trailers'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
@@ -32,7 +33,8 @@ import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 // - 11 §7.2、20 §3（D250、D256）：名稱是 camelCase；合成的狀態 key 是 `<member 路徑>=<state>`；member、同一個 member 的狀態、公開
 //   事件三個範圍分開（試作的 member `merge` 和事件 `merge` 同名）。
 // - 11 §7.3、§8：錨點的 `event` 只能是公開事件；決策表條件的 `member`、`when` 的狀態值；`guards[].event` 是 condition 錨點的事件。
-// - 20 §7：跨資源寫入走交易日誌。D230：衝突中的資源要帶目標版本的 revision。D257：已刪除的來源持有不存在的名稱只警告。
+// - 20 §7：跨資源寫入走交易日誌。D286：已軟刪除的引用方一起改寫（D252 的例外）、引用方不設上限、衝突中的資源（任一邊引用這份
+//   Lifecycle、讀不出來，或 Lifecycle 本身衝突中）整批拒絕，不照 D230 以目標版本改寫。D287：改名紀錄（服務層）。
 // 變更集、兩種資料庫和 MCP 的部分在 platform-projects-semantic.test.ts、platform-projects-mcp.test.ts。
 
 // 「merifold 回報的 changes 一定包含宣告那一層的 key」的防護要能被測到：用旗標讓 renameConfig 回傳拿掉 changes 的結果。
@@ -511,22 +513,43 @@ describe('refusals: all of it or nothing (11 §7.6)', () => {
 		expect((await bytes(root)).size).toBe(before.size)
 	})
 
-	it('refuses the whole rename while a resource it would rewrite is conflicted, even with the target version\'s revision (D286)', async () => {
+	it('refuses the whole rename while a conflicted resource references the Lifecycle on either side or cannot be read, or the Lifecycle itself is conflicted, even with the target version\'s revision (D286)', async () => {
 		const { engine, root } = await setup()
 		const g = await doorGraph(engine)
+		const unrelated = (await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'feature', alias: 'tmp:u', data: { title: '無關', summary: '沒有錨點', rules: [{ statement: '和門無關' }] } }] })).aliases['tmp:u']!
 		const swap = [{ kind: 'state' as const, from: 'closed', to: 'shut' }]
 		const before = await bytes(root)
-		for (const extra of [{}, { [g.feature]: await revision(engine, 'feature', g.feature) }]) {
-			const refused = await refusal(rename(engine, g.lifecycle, swap, extra, new Set([g.feature])))
-			expect(refused.code, JSON.stringify(extra)).toBe('semantic.rename_conflicted')
-			expect(refused.diagnostics, JSON.stringify(extra)).toEqual([expect.objectContaining({ code: 'semantic.rename_conflicted', path: '/renames', message: expect.stringContaining(g.feature) })])
+		const refusedWith = async (conflicted: ReadonlySet<string>, ours: ReadonlyMap<string, ConflictedOursReference> = new Map(), extra: Readonly<Record<string, string>> = {}) => {
+			const refused = await refusal(applyLifecycleRename(engine, { lifecycleId: g.lifecycle, renames: swap, expectedRevisions: { [g.lifecycle]: await revision(engine, 'lifecycle', g.lifecycle), ...extra } }, { conflicted, conflictedOurs: ours }))
+			expect(refused.code).toBe('semantic.rename_conflicted')
+			return refused.diagnostics
 		}
-		// Lifecycle 本身衝突中也一樣；衝突中、但這次不會改寫的資源不擋（Scenario 的事件沒有改名）。
-		const own = await refusal(rename(engine, g.lifecycle, swap, {}, new Set([g.lifecycle])))
-		expect(codes(own.diagnostics)).toEqual([['semantic.rename_conflicted', '/target/id']])
+		// 目標版本引用、會被改寫：帶不帶目標版本的 revision 都拒絕。
+		for (const extra of [{}, { [g.feature]: await revision(engine, 'feature', g.feature) }])
+			expect(await refusedWith(new Set([g.feature]), new Map(), extra)).toEqual([expect.objectContaining({ code: 'semantic.rename_conflicted', path: '/renames', message: expect.stringContaining('target branch\'s version') })])
+		// 目標版本引用、但這次不會改寫（Scenario 的事件沒有改名）也拒絕：解決衝突時兩邊都可能留下來。
+		expect(await refusedWith(new Set([g.scenario]))).toEqual([expect.objectContaining({ message: expect.stringContaining(g.scenario) })])
+		// 目標版本沒有引用、我方版本引用或讀不出來。
+		expect(await refusedWith(new Set([unrelated]), new Map([[unrelated, 'references']]))).toEqual([expect.objectContaining({ message: expect.stringContaining('this change set\'s version') })])
+		expect(await refusedWith(new Set([unrelated]), new Map([[unrelated, 'unreadable']]))).toEqual([expect.objectContaining({ message: expect.stringContaining('cannot be read in this change set\'s version') })])
+		// Lifecycle 本身。
+		expect(codes(await refusedWith(new Set([g.lifecycle])))).toEqual([['semantic.rename_conflicted', '/target/id']])
 		expect(await bytes(root)).toEqual(before)
-		await rename(engine, g.lifecycle, swap, {}, new Set([g.scenario]))
+		// 衝突中、兩邊都沒有引用的資源不擋。
+		await applyLifecycleRename(engine, { lifecycleId: g.lifecycle, renames: swap, expectedRevisions: { [g.lifecycle]: await revision(engine, 'lifecycle', g.lifecycle) } }, { conflicted: new Set([unrelated]), conflictedOurs: new Map([[unrelated, 'none']]) })
 		expect((await stored(engine, 'feature', g.feature)).rules[0].anchors[2]).toEqual({ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' })
+	})
+
+	it('refuses a rename while a conflicted resource cannot be read in the target branch\'s version (D286)', async () => {
+		const { engine, root } = await setup()
+		const g = await doorGraph(engine)
+		const broken = '019a0000-0000-7000-8000-0000000000cc'
+		await writeFile(join(root, 'semantic', 'features', `${broken}.json`), '{ not json')
+		const before = await bytes(root)
+		const refused = await refusal(applyLifecycleRename(engine, { lifecycleId: g.lifecycle, renames: [{ kind: 'state', from: 'closed', to: 'shut' }], expectedRevisions: { [g.lifecycle]: await revision(engine, 'lifecycle', g.lifecycle) } }, { conflicted: new Set([broken]) }))
+		expect(refused.code).toBe('semantic.rename_conflicted')
+		expect(refused.diagnostics).toEqual([expect.objectContaining({ message: expect.stringContaining('cannot be read in the target branch\'s version') })])
+		expect(await bytes(root)).toEqual(before)
 	})
 
 	it('refuses the whole rename when a rewritten Rule would break a write-time rule: a duplicate anchor or an ambiguous guard (11 §7.3, D274)', async () => {
@@ -553,6 +576,23 @@ describe('refusals: all of it or nothing (11 §7.6)', () => {
 		const ambiguous = await refusal(rename(engine, g.lifecycle, [{ kind: 'event', from: 'granted', to: 'accepted' }]))
 		expect(ambiguous.code).toBe('semantic.invalid_node')
 		expect(ambiguous.diagnostics.map(item => item.code)).toContain('semantic.decision_table_guard_ambiguous')
+		expect(await bytes(root)).toEqual(before)
+	})
+
+	it('says the node is deleted when rewriting a deleted referrer would break a write-time rule, and how to fix it (D286, review L3)', async () => {
+		const { engine, root } = await setup()
+		const g = await doorGraph(engine)
+		const written = await applySemanticBatch(engine, { operations: [
+			{ op: 'create', kind: 'rule', owner: g.feature, alias: 'tmp:dup', data: { statement: '已刪除、而且會撞名', anchors: [{ lifecycleId: g.lifecycle, state: 'closed', kind: 'invariant' }, { lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' }] } },
+		], expectedRevisions: { [g.feature]: await revision(engine, 'feature', g.feature) } })
+		const dup = written.aliases['tmp:dup']!
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: dup }], expectedRevisions: { [g.feature]: await revision(engine, 'feature', g.feature) } })
+		const before = await bytes(root)
+		const refused = await refusal(rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }]))
+		expect(refused.code).toBe('semantic.invalid_node')
+		const duplicate = refused.diagnostics.find(item => item.code === 'semantic.duplicate_anchor')
+		expect(duplicate?.message).toContain(`deleted nodes (rule ${dup}`)
+		expect(duplicate?.message).toContain('restore the deleted node, fix it, delete it again')
 		expect(await bytes(root)).toEqual(before)
 	})
 
@@ -715,6 +755,33 @@ describe('Impact after a rename (21 §5, D147)', { timeout: HEAVY_SERVER_SUITE_T
 		const affected = computeImpact(after, changed, PRODUCT_IMPACT_POLICY, new Set(diff.nodes.map(node => node.id)), before)
 		// 錨定 Lifecycle 的 Rule、引用被改的 Rule 的 Scenario 都受影響（行為差異是 P1-24 的附加資訊）。
 		expect(affected.map(item => item.id)).toEqual(expect.arrayContaining([g.rule, g.opened, g.scenario]))
+	})
+})
+
+describe('rename records in the backup trailers (D287, D184)', () => {
+	const metadata = {
+		changeSetId: '019a0000-0000-7000-8000-0000000000ee',
+		targetBranch: 'main',
+		baseCommit: 'a'.repeat(40),
+		createdBy: { displayName: 'PM', accountId: '019a0000-0000-7000-8000-0000000000ef', via: '' as const },
+		title: '改名',
+		authors: [],
+		conflicts: [],
+		sequence: 3,
+	}
+	const record = { lifecycleId: '019a0000-0000-7000-8000-0000000000dd', renames: [{ kind: 'state', path: ['defs', 'gate'], from: 'closed', to: 'shut' }], digestBefore: 'sha256:a', digestAfter: 'sha256:b', writeSequence: 2 }
+
+	it('round-trips the rename records in order and leaves them out when there are none', () => {
+		const message = formatBackupMessage({ ...metadata, lifecycleRenames: [record, { ...record, writeSequence: 3 }] })
+		expect(message.split('\n').filter(line => line.startsWith('Specdesk-Lifecycle-Rename: '))).toHaveLength(2)
+		expect(parseBackupMessage(message)?.lifecycleRenames).toEqual([record, { ...record, writeSequence: 3 }])
+		expect(parseBackupMessage(formatBackupMessage(metadata))).not.toHaveProperty('lifecycleRenames')
+	})
+
+	it('does not read a backup whose rename record is malformed', () => {
+		const good = formatBackupMessage({ ...metadata, lifecycleRenames: [record] })
+		for (const bad of ['not json', JSON.stringify({ ...record, extra: 1 }), JSON.stringify({ ...record, writeSequence: -1 }), JSON.stringify({ ...record, renames: 'x' }), '[]'])
+			expect(parseBackupMessage(good.replace(/Specdesk-Lifecycle-Rename: .*/u, `Specdesk-Lifecycle-Rename: ${bad}`)), bad).toBeUndefined()
 	})
 })
 

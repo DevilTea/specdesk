@@ -370,7 +370,17 @@ export type WriteRequest<T> = Readonly<{
  * 寫入當下變更集的狀態，在變更集的鎖裡讀，寫入期間不會改變。`conflicts` 是還沒解決的衝突資源：寫入衝突中的資源一律要帶
  * 目標分支版本的 `expectedRevision`（D230，23 §4 第 1 點），由各個寫入的入口照這份清單檢查。
  */
-export type WriteContext = Readonly<{ conflicts: readonly Readonly<{ path: string; kind: string; key: string }>[] }>
+export type WriteContext = Readonly<{
+	conflicts: readonly Readonly<{ path: string; kind: string; key: string; oursCommit: string }>[]
+	/**
+	 * 一個衝突中的資源在這個變更集自己那一邊（`oursCommit`）的內容（Workspace 裡的路徑）：那一邊沒有這個檔案時是 `null`，不是一般檔案
+	 * 或太大讀不了時是 `undefined`。Lifecycle 改名照它判斷我方的版本有沒有引用那份 Lifecycle（D286〔推得〕）。
+	 */
+	readConflictOurs(path: string): Promise<string | null | undefined>
+}>
+
+/** {@link WriteContext.readConflictOurs} 最多讀多大的檔案（和衝突檢視的上限同一個量級）。 */
+const MAX_CONFLICT_OURS_BYTES = 4 * 1024 * 1024
 
 export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView }>
 
@@ -412,6 +422,8 @@ export type ChangeSetServiceOptions = Readonly<{
 	afterSyncRefs?: (changeSetId: string) => Promise<void>
 	/** 測試用：寫入 commit 之後、資料庫加寫入序號之前（模擬崩潰）。 */
 	afterWriteCommit?: (changeSetId: string) => Promise<void>
+	/** 測試用：引擎寫完、進行中的紀錄記好之後，commit 之前（模擬崩潰）。 */
+	beforeWriteCommit?: (changeSetId: string) => Promise<void>
 }>
 
 export type ChangeSetService = Readonly<{
@@ -1070,10 +1082,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const kinds = paths.map(path => conflictEntry(engine, workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' }).kind)
 				const categories = [...new Set(kinds.map(kind => scopeOfResource(kind)))]
 				const permissions = writer ? await permissionsOfWriter(projectId, writer) : undefined
-				const allowed = writer !== null && permissions !== undefined && permitsScopes(permissions, categories)
+				// Lifecycle 改名的紀錄還不知道（D287）：補進來就是沒有紀錄的改名，丟掉。
+				const renameUnrecorded = writer?.lifecycleRenames === 'awaiting'
+				const allowed = writer !== null && permissions !== undefined && permitsScopes(permissions, categories) && !renameUnrecorded
 				if (!allowed) {
 					await engine.withLock(() => discardWorktreeChanges(session, worktree, workspacePath))
-					discarded = { reason: writer === null ? 'unknown_writer' : 'permission', paths: paths.map(path => path.slice(workspacePath.length + 1)) }
+					discarded = { reason: writer === null ? 'unknown_writer' : renameUnrecorded ? 'lifecycle_rename_unrecorded' : 'permission', paths: paths.map(path => path.slice(workspacePath.length + 1)) }
 				}
 				else {
 					await store.recordAuthors(id, { accountId: writer.accountId, via: writer.via, displayName: writer.displayName }, categories as WriteScope[], true)
@@ -1110,7 +1124,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		if (outcome.discarded) await store.recordDiscarded(projectId, id, { reason: outcome.discarded.reason, paths: [...outcome.discarded.paths] })
 		if (outcome.fixed) {
-			await store.recordRecovered(projectId, id, { expectedHead: record.headCommit, headCommit: outcome.fixed.head, baseCommit: outcome.fixed.base, syncCount: outcome.fixed.syncCount, conflicts: outcome.fixed.conflicts, reason: 'git and the database disagreed after an interruption' })
+			// 補進來的寫入是 Lifecycle 改名時連同紀錄（D287）；紀錄在 commit 之前就記在進行中的寫入上，所以 commit 過的改名一定有紀錄。
+			const pendingRenames = record.pendingWriter?.lifecycleRenames
+			await store.recordRecovered(projectId, id, { expectedHead: record.headCommit, headCommit: outcome.fixed.head, baseCommit: outcome.fixed.base, syncCount: outcome.fixed.syncCount, conflicts: outcome.fixed.conflicts, reason: 'git and the database disagreed after an interruption', ...(Array.isArray(pendingRenames) && !outcome.discarded ? { lifecycleRenames: pendingRenames as readonly LifecycleRenameRecord[] } : {}) })
 			scheduleBackup(projectId, id)
 		}
 		else if (!outcome.discarded && record.pendingWriter) {
@@ -1533,6 +1549,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const clone = layoutOf(projectId).clone
 		let committed: string | undefined
 		try {
+			await options.beforeWriteCommit?.(id)
 			committed = await local(session => commitWorkspace(session, worktreeOf(projectId, id), repository.workspacePath, `specdesk: write to change set ${id} (sequence ${record.writeSequence + 1})`))
 			if (committed) await local(session => updateRefs(session, clone, [{ ref: changeSetRef(id), commit: committed!, expected: record.headCommit }]))
 			await options.afterWriteCommit?.(id)
@@ -1558,12 +1575,25 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const store = await options.changeSets()
 			return options.gitLock.shared(project.id, async () => {
 				const record = await assertWritable(project.id, id, engine)
-				const context: WriteContext = { conflicts: (await store.conflicts(id)).map(conflict => ({ path: conflict.path, kind: conflict.kind, key: conflict.key })) }
+				const conflictRows = await store.conflicts(id)
+				const workspacePath = (await requireRepository(project.id)).workspacePath
+				const context: WriteContext = {
+					conflicts: conflictRows.map(conflict => ({ path: conflict.path, kind: conflict.kind, key: conflict.key, oursCommit: conflict.oursCommit })),
+					readConflictOurs: async (conflictPath) => {
+						const row = conflictRows.find(conflict => conflict.path === conflictPath)
+						if (!row) return undefined
+						const read = await local(session => readCommittedFile(session, layoutOf(project.id).clone, row.oursCommit, `${workspacePath}/${conflictPath}`, MAX_CONFLICT_OURS_BYTES))
+						return read === null ? null : read.content ?? undefined
+					},
+				}
 				const declaredInserted = await store.recordAuthors(id, who.identity, declared, true)
+				// Lifecycle 改名（D287）：先記下「改名紀錄還不知道」，崩潰時復原照它丟掉這次寫入，不補進一個沒有紀錄的改名。
+				if (request.lifecycleRenames) await store.setPendingLifecycleRenames(id, 'awaiting')
 				const changes: CommittedResourceChange[] = []
 				const stop = engine.onCanonicalCommit(committed => changes.push(...committed))
 				let result: T
 				let derived: readonly WriteScope[]
+				let lifecycleRenames: readonly LifecycleRenameRecord[] | undefined
 				try {
 					result = await request.run(engine, context)
 					stop()
@@ -1571,6 +1601,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					derived = categoriesOfChanges(changes)
 					requireCategories(who, derived)
 					if (derived.length > 0) await assertState(project.id, writeOperation(derived))
+					lifecycleRenames = request.lifecycleRenames?.(result)
+					// commit 之前把紀錄記在進行中的寫入上：commit 之後、資料庫加寫入序號之前崩潰時，復原連同紀錄補進來。
+					if (lifecycleRenames && changes.length > 0) await store.setPendingLifecycleRenames(id, lifecycleRenames)
 				}
 				catch (error) {
 					stop()
@@ -1586,7 +1619,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const updated = await commitWrite(project.id, id, engine, record, {
 					categories: derived,
 					changes,
-					...(request.lifecycleRenames ? { lifecycleRenames: request.lifecycleRenames(result) } : {}),
+					...(lifecycleRenames ? { lifecycleRenames } : {}),
 					actor: who.audit,
 					resolved: async touched => (await store.conflicts(id)).filter(conflict => touched.some(change => change.kind === conflict.kind && change.key === conflict.key)).map(conflict => conflict.path),
 				})
@@ -1898,6 +1931,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			&& parsed.createdBy.accountId === metadata.createdBy.accountId && parsed.sequence === metadata.sequence
 			&& parsed.source?.branch === metadata.source?.branch && parsed.source?.commit === metadata.source?.commit
 			&& parsed.conflicts.length === metadata.conflicts.length && parsed.conflicts.every((conflict, index) => conflict.path === metadata.conflicts[index]!.path && conflict.oursCommit === metadata.conflicts[index]!.oursCommit)
+			&& JSON.stringify(parsed.lifecycleRenames ?? []) === JSON.stringify(metadata.lifecycleRenames ?? [])
 		if (!same) {
 			diagnostics.warn(`specdesk: the backup records of change set ${record.id} do not read back the same, so it is not backed up.`)
 			return undefined
@@ -1907,6 +1941,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	async function metadataOf(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]): Promise<BackupMetadata> {
 		const authors = await (await options.changeSets()).authors(record.id)
+		const renames = await (await options.changeSets()).lifecycleRenames(record.id)
 		return {
 			changeSetId: record.id,
 			targetBranch: record.targetBranch,
@@ -1917,6 +1952,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			conflicts: conflicts.map(conflict => ({ path: conflict.path, oursCommit: conflict.oursCommit })),
 			sequence: record.writeSequence,
 			...(record.source ? { source: record.source } : {}),
+			// Lifecycle 改名紀錄（D287）：資料目錄連同資料庫遺失、照備份還原時跟著還原。
+			...(renames.length > 0 ? { lifecycleRenames: renames.map(item => ({ lifecycleId: item.lifecycleId, renames: item.renames, digestBefore: item.digestBefore, digestAfter: item.digestAfter, writeSequence: item.writeSequence })) } : {}),
 		}
 	}
 
@@ -2558,7 +2595,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					baseCommit: metadata.baseCommit,
 					headCommit: built.head,
 					createdBy,
-					restored: { authors: metadata.authors, conflicts: built.conflicts, syncCount: built.syncCount, ignoredPaths: built.ignoredPaths, droppedConflicts: built.droppedConflicts, creatorFallback, backupCommit: backup.commit, kept: built.kept, sequence: metadata.sequence ?? 0 },
+					restored: { authors: metadata.authors, conflicts: built.conflicts, syncCount: built.syncCount, ignoredPaths: built.ignoredPaths, droppedConflicts: built.droppedConflicts, creatorFallback, backupCommit: backup.commit, kept: built.kept, sequence: metadata.sequence ?? 0, ...(metadata.lifecycleRenames ? { lifecycleRenames: metadata.lifecycleRenames } : {}) },
 					// 還原之後仍然是合併變更集（22 §4.1、23 §5.1〔推得：D128、D184〕），merge 時照樣產生兩個 parent 的 merge commit。
 					...(metadata.source ? { merge: { sourceBranch: metadata.source.branch, sourceCommit: metadata.source.commit, externalCommits: built.externalCommits } } : {}),
 				}, who.audit)
@@ -2634,8 +2671,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const writer = record.pendingWriter
 				const categories = [...new Set(entries.filter(entry => entry.category !== undefined).map(entry => entry.category!))]
 				const permissions = writer ? await permissionsOfWriter(projectId, writer) : undefined
-				if (writer === null || permissions === undefined || !permitsScopes(permissions, categories)) {
-					discarded = { reason: writer === null ? 'unknown_writer' : 'permission', paths: relativeOf(changed) }
+				// Lifecycle 改名的紀錄還不知道（D287）：不採用，不留下沒有紀錄的改名。
+				const renameUnrecorded = writer?.lifecycleRenames === 'awaiting'
+				if (writer === null || permissions === undefined || !permitsScopes(permissions, categories) || renameUnrecorded) {
+					discarded = { reason: writer === null ? 'unknown_writer' : renameUnrecorded ? 'lifecycle_rename_unrecorded' : 'permission', paths: relativeOf(changed) }
 					apply = []
 				}
 				else author = { categories }
@@ -2772,6 +2811,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			droppedConflicts: rebuilt.droppedConflicts,
 			salvagedPath: rebuilt.salvagedPath,
 			salvaged: rebuilt.salvaged,
+			// 採用的中斷寫入是 Lifecycle 改名時連同紀錄（D287）。
+			...(rebuilt.author && Array.isArray(writer?.lifecycleRenames) ? { lifecycleRenames: writer.lifecycleRenames as readonly LifecycleRenameRecord[] } : {}),
 			backupCommit: rebuilt.backupCommit,
 			backupSequence: rebuilt.backupSequence,
 			sequenceFloor: rebuilt.sequenceFloor,

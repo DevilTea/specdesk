@@ -594,7 +594,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const renamed = await h.semantic.rename(h.projectId, opened.id, { ...input, expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
 		expect(renamed).toMatchObject({ written: true, changeSet: { conflicts: [] } })
 		expect((await h.semantic.node(h.projectId, opened.id, featureId, pm)).node.data).toMatchObject({ title: '我方', rules: [{ anchors: [{ event: 'granted' }, { event: 'denied' }, { state: 'shut' }] }] })
-	})
+	}, 60_000)
 
 	it('records every rename in the change set, in order with the model digests, keeps no record of a refused rename, and keeps them after the change set closes (P1-23, D287, D73)', async () => {
 		const h = await harness()
@@ -623,5 +623,43 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		expect(digest1).not.toBe(digest0)
 		await h.service.abandon(h.projectId, opened.id, pm)
 		expect(await store.lifecycleRenames(opened.id)).toEqual(records)
-	})
+		// merge 之後也留著（D73）：merge 關閉變更集的那一步（`markMerged`）不刪改名紀錄。
+		const merging = await h.service.open(h.projectId, { title: '要 merge 的改名' }, pm)
+		const created = await h.semantic.write(h.projectId, merging.id, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:door', data: doorLifecycle() }] }, pm)
+		const mergingLifecycle = created.aliases['tmp:door']!
+		const renamed = await h.semantic.rename(h.projectId, merging.id, { lifecycleId: mergingLifecycle, renames: swap, expectedRevisions: { [mergingLifecycle]: (await h.semantic.node(h.projectId, merging.id, mergingLifecycle, pm)).resource.revision } }, pm)
+		const kept = await store.lifecycleRenames(merging.id)
+		expect(kept).toHaveLength(1)
+		await store.markMerged(h.projectId, merging.id, { commit: renamed.changeSet.headCommit, recovered: false }, { kind: 'system' })
+		expect((await store.get(h.projectId, merging.id))?.state).toBe('merged')
+		expect(await store.lifecycleRenames(merging.id)).toEqual(kept)
+	}, 60_000)
+
+	it('refuses a rename while a conflicted resource references the Lifecycle only in this change set\'s version (P1-23, D286, review M2)', async () => {
+		const lifecycleId = generateUuidV7()
+		const featureId = generateUuidV7()
+		const ruleId = generateUuidV7()
+		const writeFeature = async (workTree: string, title: string) => {
+			await mkdir(join(workTree, '.specdesk', 'semantic', 'features'), { recursive: true })
+			await writeFile(join(workTree, '.specdesk', 'semantic', 'features', `${featureId}.json`), resourceJsonBytes({ id: featureId, title, summary: 'S', rules: [{ id: ruleId, statement: '還沒有錨點' }] }))
+		}
+		const h = await harness({ prepare: async (workTree) => {
+			await mkdir(join(workTree, '.specdesk', 'semantic', 'lifecycles'), { recursive: true })
+			await writeFile(join(workTree, '.specdesk', 'semantic', 'lifecycles', `${lifecycleId}.json`), resourceJsonBytes({ id: lifecycleId, ...doorLifecycle() }))
+			await writeFeature(workTree, '原本')
+		} })
+		const pm = await h.member('pm')
+		const opened = await h.service.open(h.projectId, { title: '我方才有錨點' }, pm)
+		// 我方版本加上錨定這份 Lifecycle 的 Rule；目標分支只改標題，沒有錨點。
+		const base = await h.semantic.node(h.projectId, opened.id, featureId, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: ruleId, data: { statement: '關著的門', anchors: [{ lifecycleId, state: 'closed', kind: 'invariant' }] } }], expectedRevisions: { [featureId]: base.resource.revision } }, pm)
+		await pushToRemote(h.remote, workTree => writeFeature(workTree, '目標分支'))
+		await h.fetcher.fetchNow(h.projectId)
+		const conflicted = await h.service.get(h.projectId, opened.id, pm)
+		expect(conflicted.conflicts).toEqual([{ path: `semantic/features/${featureId}.json`, kind: 'feature', key: featureId }])
+		expect((await h.semantic.node(h.projectId, opened.id, featureId, pm)).node.data).not.toHaveProperty(['rules', 0, 'anchors'])
+		const refused = await refusal(h.semantic.rename(h.projectId, opened.id, { lifecycleId, renames: [{ kind: 'state', from: 'closed', to: 'shut' }], expectedRevisions: { [lifecycleId]: (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision } }, pm))
+		expect(refused).toMatchObject({ code: 'semantic.rename_conflicted', diagnostics: [expect.objectContaining({ message: expect.stringContaining('this change set\'s version') })] })
+		expect(await h.service.get(h.projectId, opened.id, pm)).toMatchObject({ writeSequence: conflicted.writeSequence })
+	}, 60_000)
 })

@@ -179,7 +179,13 @@ export type ChangeSetRecord = Readonly<{
 }>
 
 /** 進行中的寫入：寫入者和這次新記下的作者分類（放棄這次寫入時刪掉它們）。 */
-export type PendingWriter = Readonly<{ accountId: string; via: Via; displayName: string; inserted: readonly string[] }>
+/**
+ * 進行中的寫入（崩潰後照它判斷，23 §5 第 5 點）。`lifecycleRenames`：這次寫入是 Lifecycle 改名（D287）。`awaiting` 是改名還在算、
+ * 紀錄還不知道；算完、commit 之前換成紀錄本身。復原時有紀錄才把寫入補進變更集（連同紀錄），還是 `awaiting` 就丟掉，不留下
+ * 沒有紀錄的改名。
+ */
+export type PendingWriter = Readonly<{ accountId: string; via: Via; displayName: string; inserted: readonly string[]; lifecycleRenames?: PendingLifecycleRenames }>
+export type PendingLifecycleRenames = 'awaiting' | readonly LifecycleRenameRecord[]
 
 /** JSON 陣列的 commit（`merge_claims_dismissed`）；格式不對時當成空的。 */
 function parseCommitList(raw: string | null): readonly string[] {
@@ -197,11 +203,21 @@ function parsePending(raw: string | null): PendingWriter | null {
 	if (raw === null) return null
 	try {
 		const value = JSON.parse(raw) as PendingWriter
-		return typeof value.accountId === 'string' && typeof value.via === 'string' && Array.isArray(value.inserted) ? Object.freeze({ ...value, inserted: Object.freeze([...value.inserted]) }) : null
+		if (typeof value.accountId !== 'string' || typeof value.via !== 'string' || !Array.isArray(value.inserted)) return null
+		// 改名紀錄的格式不對時當成還不知道（`awaiting`）：復原時寧可丟掉那次寫入，也不補進一個沒有紀錄的改名。
+		const renames = value.lifecycleRenames
+		const lifecycleRenames: PendingLifecycleRenames | undefined = renames === undefined ? undefined : Array.isArray(renames) && renames.every(isLifecycleRenameRecord) ? Object.freeze(renames.map(record => Object.freeze({ ...record }))) : 'awaiting'
+		return Object.freeze({ ...value, inserted: Object.freeze([...value.inserted]), ...(lifecycleRenames === undefined ? {} : { lifecycleRenames }) })
 	}
 	catch {
 		return null
 	}
+}
+
+function isLifecycleRenameRecord(value: unknown): value is LifecycleRenameRecord {
+	if (typeof value !== 'object' || value === null) return false
+	const record = value as Record<string, unknown>
+	return typeof record.lifecycleId === 'string' && Array.isArray(record.renames) && typeof record.digestBefore === 'string' && typeof record.digestAfter === 'string'
 }
 
 export type ChangeSetAuthor = Readonly<{ accountId: string; via: Via; category: string; displayName: string; firstWrittenAt: number }>
@@ -277,7 +293,7 @@ export type NewChangeSet = Readonly<{
 	 * 還原（D184）：一律是草稿，寫入者來自備份 trailer；還沒解的衝突照備份重建（23 §3 第 7 點），`syncCount` 是重建的
 	 * 衝突 ref 用掉的編號；`ignoredPaths` 是備份改到、但不在 Workspace 資料夾裡而沒有採用的路徑（記進操作紀錄）。
 	 */
-	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null; sequence?: number | null }>
+	restored?: Readonly<{ authors: readonly TrailerIdentity[]; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; syncCount: number; ignoredPaths: readonly string[]; droppedConflicts: readonly string[]; creatorFallback: boolean; backupCommit: string; kept?: KeptGitData | null; sequence?: number | null; lifecycleRenames?: readonly (LifecycleRenameRecord & Readonly<{ writeSequence: number }>)[] }>
 	/**
 	 * 合併變更集（P0-14、23 §5.1）：來源分支、固定的來源 commit 和找到的外部 commit。不是還原時，`conflicts` 是以資源為單位合併
 	 * 時的衝突（`syncCount` 是用掉的衝突 ref 編號），`ready` 是 D222：沒有衝突、只因為外部 commit 而開的一開始就是「可以審查」。
@@ -437,6 +453,8 @@ export class ChangeSetStore {
 				if (!existing) await trx.insertInto('change_set_authors').values({ change_set_id: input.id, account_id: author.accountId, via: author.via, category: UNKNOWN_CATEGORY, display_name: author.displayName, first_written_at: now }).execute()
 			}
 			for (const conflict of input.restored?.conflicts ?? []) await this.#putConflict(trx, input.id, conflict, now)
+			// 備份裡的 Lifecycle 改名紀錄（D287）照原本的寫入序號還原。
+			await this.#insertLifecycleRenames(trx, input.id, input.restored?.lifecycleRenames ?? [], now)
 			const record = recordOf((await trx.selectFrom('change_sets').selectAll().where('id', '=', input.id).executeTakeFirst())!)
 			await this.#audit(trx, record, actor, input.restored ? 'change_set.restored' : 'change_set.opened', {
 				title: record.title,
@@ -467,11 +485,41 @@ export class ChangeSetStore {
 			}
 			// 進行中的寫入：記下寫入者和這次新加的列，崩潰後照它判斷、放棄時刪掉。
 			if (pending) {
-				const merged: PendingWriter = { accountId: author.accountId, via: author.via, displayName: author.displayName, inserted: [...new Set([...(current?.accountId === author.accountId && current.via === author.via ? current.inserted : []), ...inserted])] }
+				const same = current?.accountId === author.accountId && current.via === author.via
+				const merged: PendingWriter = { accountId: author.accountId, via: author.via, displayName: author.displayName, inserted: [...new Set([...(same ? current.inserted : []), ...inserted])], ...(same && current.lifecycleRenames !== undefined ? { lifecycleRenames: current.lifecycleRenames } : {}) }
 				await trx.updateTable('change_sets').set({ pending_writer: JSON.stringify(merged) }).where('id', '=', id).execute()
 			}
 			return inserted
 		})
+	}
+
+	/**
+	 * 進行中的寫入是 Lifecycle 改名（D287）：先記 `awaiting`，改名算完、commit 之前記下紀錄本身，崩潰後的復原照它決定（見
+	 * {@link PendingWriter}）。沒有進行中的寫入時丟出錯誤（呼叫端一定先用 {@link recordAuthors} 記下寫入者）。
+	 */
+	async setPendingLifecycleRenames(id: string, value: PendingLifecycleRenames): Promise<void> {
+		await this.#transaction(async (trx) => {
+			const pending = parsePending((await trx.selectFrom('change_sets').select('pending_writer').where('id', '=', id).executeTakeFirst())?.pending_writer ?? null)
+			if (!pending) throw new Error(`Change set ${id} has no pending write to record Lifecycle renames on.`)
+			await trx.updateTable('change_sets').set({ pending_writer: JSON.stringify({ ...pending, lifecycleRenames: value }) }).where('id', '=', id).execute()
+		})
+	}
+
+	/** 依序加上 Lifecycle 改名紀錄（D287），`writeSequence` 是記下它們的那次寫入之後的寫入序號。 */
+	async #insertLifecycleRenames(trx: Executor, id: string, records: readonly (LifecycleRenameRecord & Readonly<{ writeSequence: number }>)[], now: number): Promise<void> {
+		if (records.length === 0) return
+		const last = await trx.selectFrom('change_set_lifecycle_renames').select(eb => eb.fn.max('position').as('position')).where('change_set_id', '=', id).executeTakeFirst()
+		const start = last?.position === null || last?.position === undefined ? 0 : Number(last.position) + 1
+		await trx.insertInto('change_set_lifecycle_renames').values(records.map((record, index) => ({
+			change_set_id: id,
+			position: start + index,
+			write_sequence: record.writeSequence,
+			lifecycle_id: record.lifecycleId,
+			renames: JSON.stringify(record.renames),
+			digest_before: record.digestBefore,
+			digest_after: record.digestAfter,
+			recorded_at: now,
+		}))).execute()
 	}
 
 	/** 進行中的寫入結束（沒有改到東西、或整個放棄）：刪掉這次新加的作者，清掉進行中的紀錄。 */
@@ -500,20 +548,7 @@ export class ChangeSetStore {
 			if (input.resolved.length > 0) await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).where('path', 'in', [...input.resolved]).execute()
 			const after = await this.#locked(trx, projectId, id)
 			// Lifecycle 改名的紀錄（P1-23，D287）和寫入序號在同一個交易裡：回報成功的改名一定有紀錄，失敗的寫入不留紀錄。
-			if (input.lifecycleRenames && input.lifecycleRenames.length > 0) {
-				const last = await trx.selectFrom('change_set_lifecycle_renames').select(eb => eb.fn.max('position').as('position')).where('change_set_id', '=', id).executeTakeFirst()
-				const start = last?.position === null || last?.position === undefined ? 0 : Number(last.position) + 1
-				await trx.insertInto('change_set_lifecycle_renames').values(input.lifecycleRenames.map((record, index) => ({
-					change_set_id: id,
-					position: start + index,
-					write_sequence: after.writeSequence,
-					lifecycle_id: record.lifecycleId,
-					renames: JSON.stringify(record.renames),
-					digest_before: record.digestBefore,
-					digest_after: record.digestAfter,
-					recorded_at: now,
-				}))).execute()
-			}
+			await this.#insertLifecycleRenames(trx, id, (input.lifecycleRenames ?? []).map(record => ({ ...record, writeSequence: after.writeSequence })), now)
 			await this.#audit(trx, before, actor, 'change_set.written', { sequence: after.writeSequence, categories: [...input.categories], resolvedConflicts: [...input.resolved], headCommit: input.headCommit, ...(input.acceptedTarget ? { acceptedTarget: true } : {}) }, now)
 			await invalidateApprovals(trx, { projectId, changeSetId: id, actor, reason: 'written', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
@@ -525,7 +560,7 @@ export class ChangeSetStore {
 	 * base 和同步的編號，補上崩潰前已經存進 Git ref、資料庫還沒記到的衝突（D176），並當成一次沒有記到的寫入，寫入序號
 	 * 加一，讓之前的核准作廢（D182；寧可多作廢）。`expectedHead` 不是目前記的 head 時不改（別人已經改正過）。
 	 */
-	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; reason: string }>): Promise<ChangeSetRecord> {
+	async recordRecovered(projectId: string, id: string, input: Readonly<{ expectedHead: string; headCommit: string; baseCommit: string; syncCount: number; conflicts: readonly Omit<ChangeSetConflict, 'detectedAt'>[]; reason: string; lifecycleRenames?: readonly LifecycleRenameRecord[] }>): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
@@ -541,6 +576,8 @@ export class ChangeSetStore {
 			if (input.baseCommit !== before.baseCommit) await trx.updateTable('change_set_conflicts').set({ theirs_commit: input.baseCommit }).where('change_set_id', '=', id).execute()
 			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
 			const after = await this.#locked(trx, projectId, id)
+			// 補進來的寫入是 Lifecycle 改名時，連同它的紀錄（D287）。
+			await this.#insertLifecycleRenames(trx, id, (input.lifecycleRenames ?? []).map(record => ({ ...record, writeSequence: after.writeSequence })), now)
 			await this.#audit(trx, before, { kind: 'system' }, 'change_set.recovered', { sequence: after.writeSequence, headCommit: input.headCommit, baseCommit: input.baseCommit, conflicts: input.conflicts.map(conflict => conflict.path), reason: input.reason }, now)
 			await invalidateApprovals(trx, { projectId, changeSetId: id, actor: { kind: 'system' }, reason: 'recovered', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
@@ -678,6 +715,8 @@ export class ChangeSetStore {
 		/** 重建前搬到旁邊保留的 ref（留下來的 base、備份鏈）。 */
 		keptRefs?: readonly string[]
 		foreignBackup: string | null
+		/** 保留的舊 worktree 裡採用的那次中斷寫入是 Lifecycle 改名時，它的紀錄（D287）。 */
+		lifecycleRenames?: readonly LifecycleRenameRecord[]
 		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */
 		salvageDiscarded?: Readonly<{ reason: string; paths: readonly string[] }> | null
 	}>): Promise<ChangeSetRecord> {
@@ -708,6 +747,7 @@ export class ChangeSetStore {
 			await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).execute()
 			for (const conflict of input.conflicts) await this.#putConflict(trx, id, conflict, now)
 			const after = await this.#locked(trx, projectId, id)
+			await this.#insertLifecycleRenames(trx, id, (input.lifecycleRenames ?? []).map(record => ({ ...record, writeSequence: after.writeSequence })), now)
 			const details = {
 				sequence: after.writeSequence,
 				headCommit: input.headCommit,

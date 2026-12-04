@@ -6,7 +6,8 @@ import { engineSnapshot } from '../../platform/derived-index/snapshot'
 import type { ProjectActor } from '../../platform/projects/service'
 import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semantic/collections'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
-import { applyLifecycleRename, applySemanticBatch, type LifecycleRenameInput, type LifecycleRenameResult, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
+import { applyLifecycleRename, applySemanticBatch, type ConflictedOursReference, type LifecycleRenameInput, type LifecycleRenameResult, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
+import { referencesLifecycle } from '../../platform/semantic/lifecycle-rename'
 import {
 	readSemanticNodeById,
 	searchSemanticNodes,
@@ -20,7 +21,7 @@ import {
 } from '../../platform/semantic/reads'
 import { isSemanticStoredKind } from '../../platform/semantic/schema'
 import type { ChangeSetOverlap } from './change-set-overlaps'
-import type { ChangeSetService, ChangeSetView } from './change-sets'
+import type { ChangeSetService, ChangeSetView, WriteContext } from './change-sets'
 import { createImpactService, type ImpactService } from './impact'
 import { createWorkspaceValidationService, type WorkspaceValidationReport } from './workspace-validation'
 
@@ -111,9 +112,11 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 	async function rename(projectId: string, changeSetId: string, input: LifecycleRenameInput, actor: ProjectActor): Promise<SemanticRenameOutcome> {
 		const outcome = await options.changeSets().write(projectId, changeSetId, actor, {
 			categories: ['semantic'],
-			run: async (engine, { conflicts }) => {
+			run: async (engine, context) => {
+				const semanticConflicts = context.conflicts.filter(conflict => isSemanticStoredKind(conflict.kind))
 				const result = await applyLifecycleRename(engine, input, {
-					conflicted: new Set(conflicts.filter(conflict => isSemanticStoredKind(conflict.kind)).map(conflict => conflict.key)),
+					conflicted: new Set(semanticConflicts.map(conflict => conflict.key)),
+					conflictedOurs: await conflictedOursReferences(context, semanticConflicts, input.lifecycleId),
 				})
 				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
 				return { ...result, validation }
@@ -122,6 +125,27 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 			lifecycleRenames: result => [{ lifecycleId: result.lifecycleId, renames: input.renames, digestBefore: result.digestBefore, digestAfter: result.digestAfter }],
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
+	}
+
+	/**
+	 * 衝突中的語意資源在這個變更集那一邊的版本有沒有引用要改名的 Lifecycle（D286〔推得〕）：那一邊沒有這個檔案算沒有引用；不是一般
+	 * 檔案、太大或不是 JSON 算讀不出來。Lifecycle 本身不用讀（衝突中就拒絕）。
+	 */
+	async function conflictedOursReferences(context: WriteContext, conflicts: WriteContext['conflicts'], lifecycleId: string): Promise<ReadonlyMap<string, ConflictedOursReference>> {
+		const result = new Map<string, ConflictedOursReference>()
+		for (const conflict of conflicts) {
+			if (conflict.kind === 'lifecycle') continue
+			const content = await context.readConflictOurs(conflict.path)
+			if (content === null) {
+				result.set(conflict.key, 'none')
+				continue
+			}
+			let data: unknown
+			try { data = content === undefined ? undefined : JSON.parse(content) }
+			catch { data = undefined }
+			result.set(conflict.key, data === undefined ? 'unreadable' : referencesLifecycle(data, lifecycleId) ? 'references' : 'none')
+		}
+		return result
 	}
 
 	async function writtenDiagnostics(engine: FileNativePersistence, files: readonly string[]): Promise<readonly ValidationDiagnostic[]> {
