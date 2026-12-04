@@ -362,7 +362,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		] }, pm)
 		const id = written.aliases['tmp:cs']!
 		expect(written).toMatchObject({ written: true, changeSet: { writeSequence: 1 } })
-		expect(written.diagnostics.map(item => [item.code, item.resource.id])).toEqual([['lifecycle.define_warning', id], ['lifecycle.assertion_failed', id]])
+		expect(written.diagnostics.map(item => [item.code, item.resource.id])).toEqual([['lifecycle.define_warning', id], ['lifecycle.assertion_failed', id], ['lifecycle.user_cannot_finish', id]])
 		const detail = await h.service.get(h.projectId, opened.id, pm)
 		expect(detail.changedPaths).toContain(`semantic/lifecycles/${id}.json`)
 		expect(detail.authors).toEqual([expect.objectContaining({ accountId: pm.accountId, categories: ['semantic'] })])

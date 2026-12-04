@@ -1,4 +1,5 @@
 import { validateAssetMetadata } from '../../domain/assets'
+import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { isUuidV7 } from '../../domain/uuid-v7'
 import { isJsonObject, jsonNestingExceeds, MAX_JSON_DEPTH, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { ASSET_CONTENT_FILENAME, ASSET_DIRECTORY, ASSET_METADATA_FILENAME, ASSET_RESOURCE_KIND } from '../../persistence/assets'
@@ -33,9 +34,10 @@ export type ValidationLevel = 'error' | 'warning' | 'advisory'
 
 /**
  * 一筆驗證診斷：`path` 是在 `file`（Workspace 裡的相對路徑）裡的 JSON pointer；`node` 是相關的節點 ID（引用的來源、重複的 ID），
- * `target` 是引用的目標。
+ * `target` 是引用的目標。`kind` 是建議性診斷的種類（11 §7.4，D265、D276，`src/domain/diagnostic-kinds.ts`），目前只有 Lifecycle 的
+ * 整合層檢查標上（P1-19）。
  */
-export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string }>
+export type ValidationDiagnostic = Diagnostic & Readonly<{ level: ValidationLevel; file?: string; node?: string; target?: string; kind?: DiagnosticKind }>
 
 export type IndexedNode = Readonly<{
 	id: string

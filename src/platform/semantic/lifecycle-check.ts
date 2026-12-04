@@ -13,7 +13,9 @@ import type { ResourceRevision } from '../../application/dto/revisions'
 import { isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { PersistenceError } from '../../persistence/errors'
 import type { LifecycleConditionRef, LifecycleDomainResolution, LifecycleDomainResolver } from './decision-table-check'
+import type { DiagnosticKind } from '../../domain/diagnostic-kinds'
 import { lifecycleDigest, lifecycleNames, validateLifecycleData, type LifecycleData } from './lifecycle'
+import { lintLifecycle } from './lifecycle-lint'
 import type { SemanticSource } from './nodes'
 import { LIFECYCLE_RESOURCE_KIND } from './schema'
 
@@ -35,10 +37,14 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * - `lifecycle.model_invalid`（`level: 'invalid'`）：`define()` 的 error。寫入時拒絕（{@link lifecycleModelRefusals}）；讀取時只會出現
  *   在繞過服務修改的檔案。
  * - `lifecycle.model_unverified`（`invalid`）：上限在編譯完成之前用完，寫入時拒絕。
- * - `lifecycle.define_warning`（`advisory`）：`define()` 的 warning，例如 dead end（11 §7.4）。
- * - `lifecycle.assertion_failed`（`advisory`）：`verifyAssertions` 的 FAIL，附上見證的事件序列。
- * - `lifecycle.check_incomplete`（`advisory`）：`define()` 或 `verifyAssertions` 超過預算。`define()` 沒有完成時沒有 genuine 的
- *   definition，assertion 也不會檢查。
+ * - `lifecycle.define_warning`（`advisory`）：`define()` 的 warning，例如 dead end（11 §7.4）。dead end（`DEAD_END_STATE`）的種類是
+ *   未完成（D276）；其他 warning（到不了的狀態、不會發生的事件、沒有用到的宣告等）RFC 還沒有歸類，不帶 `kind`。
+ * - `lifecycle.assertion_failed`（`advisory`）：`verifyAssertions` 的 FAIL，附上見證的事件序列。只有必要 assertion 的 FAIL 算已知矛盾
+ *   （D265），必要的標示放在外殼（D277，還沒有實作），所以目前全部是探索性的；探索性 assertion 的 FAIL 屬於哪一種 RFC 還沒有寫，
+ *   不帶 `kind`。
+ * - `lifecycle.check_incomplete`（`advisory`，檢查沒有完成）：`define()` 或 `verifyAssertions` 超過預算。`define()` 沒有完成時沒有
+ *   genuine 的 definition，assertion 也不會檢查。
+ * - 整合層的檢查（P1-19，`lifecycle-lint.ts`）接在後面，每一筆都帶 `kind`。
  *
  * 結果只取決於模型和上限，依 digest 和上限快取最近的幾份（{@link CACHE_SIZE}），寫入時的檢查、批次寫入的回應和讀取共用；同一批
  * 寫入裡的同一個內容物件另外用 WeakMap 沿用，不受淘汰影響。
@@ -54,7 +60,11 @@ export type LifecycleLimits = Readonly<{ define?: Readonly<Partial<ValidationLim
 
 /** 檢查結果的等級：模型無效（只會出現在繞過服務的檔案），或 D241 的建議性診斷。 */
 export type LifecycleFindingLevel = 'invalid' | 'advisory'
-export type LifecycleFinding = Diagnostic & Readonly<{ level: LifecycleFindingLevel }>
+/**
+ * 一筆檢查結果。`kind` 是建議性診斷的種類（11 §7.4，D265、D276，`diagnostic-kinds.ts`）：`invalid` 的沒有；建議性的沒有 `kind` 表示
+ * RFC 還沒有歸類（`define()` 除了 dead end 以外的 warning、探索性 assertion 的 FAIL）。
+ */
+export type LifecycleFinding = Diagnostic & Readonly<{ level: LifecycleFindingLevel; kind?: DiagnosticKind }>
 
 export type LifecycleCheck = Readonly<{
 	/** `model` 的 digest（18 §2.1）。 */
@@ -131,10 +141,11 @@ function defineFindings(model: unknown, definition: Definition): LifecycleFindin
 		if (definition.statistics.compiledModels < declarations)
 			findings.push({ code: 'lifecycle.model_unverified', path: '/model', message: `merifold could not compile the model within its limits (${limit}; ${definition.statistics.compiledModels} of ${declarations} declarations compiled), so whether it is valid was never checked; make it shallower or smaller (11 §7.2).`, level: 'invalid' })
 		else
-			findings.push({ code: 'lifecycle.check_incomplete', path: '/model', message: `The model compiled without errors, but exploring its reachable states did not finish within the check budget (${limit}); its behavior and assertions were not verified (11 §7.2, D241).`, level: 'advisory' })
+			findings.push({ code: 'lifecycle.check_incomplete', path: '/model', message: `The model compiled without errors, but exploring its reachable states did not finish within the check budget (${limit}); its behavior and assertions were not verified (11 §7.2, D241).`, level: 'advisory', kind: 'checkIncomplete' })
 	}
 	for (const item of definition.diagnostics) {
-		if (item.severity === 'warning') findings.push({ code: 'lifecycle.define_warning', path: modelPath(item.path), message: describe(item), level: 'advisory' })
+		// dead end 是未完成（D276）；其他 warning 還沒有歸類，不帶 `kind`。
+		if (item.severity === 'warning') findings.push({ code: 'lifecycle.define_warning', path: modelPath(item.path), message: describe(item), level: 'advisory', ...(item.code === 'DEAD_END_STATE' ? { kind: 'unfinished' as const } : {}) })
 	}
 	return findings
 }
@@ -154,7 +165,8 @@ export function lifecycleModelRefusals(model: unknown, limits?: LifecycleLimits)
 
 /**
  * 一份 Lifecycle 內容的檢查結果（寫入之後的回應、讀取）：外殼本身的檢查（繞過服務的檔案才會不通過）、`define()` 的 error 和
- * warning、`verifyAssertions` 的 FAIL、「檢查沒有完成」。
+ * warning、`verifyAssertions` 的 FAIL、「檢查沒有完成」，以及整合層的檢查（P1-19，`lifecycle-lint.ts`；`define()` 沒有完成時只做
+ * 不需要可達狀態的那幾項）。整合層的檢查超過上限時也算 `incomplete`。
  */
 export function checkLifecycle(data: unknown, limits?: LifecycleLimits): LifecycleCheck {
 	const model = isRecord(data) ? data.model : undefined
@@ -164,7 +176,8 @@ export function checkLifecycle(data: unknown, limits?: LifecycleLimits): Lifecyc
 	const entry = cached(model, limits)
 	const findings = defineFindings(model, entry.definition)
 	if (findings.some(item => item.level === 'invalid')) return { digest, status: 'invalid', findings }
-	if (!entry.definition.valid) return { digest, status: 'incomplete', findings }
+	const lifecycle = data as LifecycleData
+	if (!entry.definition.valid) return { digest, status: 'incomplete', findings: [...findings, ...lintLifecycle(lifecycle, entry.definition).findings] }
 	entry.assertions ??= verifyAssertions(entry.definition, { analysis: limits?.assertions ?? LIFECYCLE_ASSERTION_LIMITS })
 	const assertions = entry.assertions
 	const incomplete: AssertionResult[] = []
@@ -173,8 +186,9 @@ export function checkLifecycle(data: unknown, limits?: LifecycleLimits): Lifecyc
 		if (result.status === 'incomplete') incomplete.push(result)
 	}
 	if (incomplete.length > 0)
-		findings.push({ code: 'lifecycle.check_incomplete', path: '/model/assertions', message: `verifyAssertions did not finish within the check budget: ${incomplete.length} assertion(s) not verified (${incomplete.slice(0, 5).map(result => `${result.path.join('/')}: ${result.status === 'incomplete' ? result.reason : ''}`).join('; ')}${incomplete.length > 5 ? '; …' : ''}) (11 §7.2, D241).`, level: 'advisory' })
-	return { digest, status: incomplete.length > 0 ? 'incomplete' : 'complete', findings, assertions }
+		findings.push({ code: 'lifecycle.check_incomplete', path: '/model/assertions', message: `verifyAssertions did not finish within the check budget: ${incomplete.length} assertion(s) not verified (${incomplete.slice(0, 5).map(result => `${result.path.join('/')}: ${result.status === 'incomplete' ? result.reason : ''}`).join('; ')}${incomplete.length > 5 ? '; …' : ''}) (11 §7.2, D241).`, level: 'advisory', kind: 'checkIncomplete' })
+	findings.push(...lintLifecycle(lifecycle, entry.definition).findings)
+	return { digest, status: findings.some(item => item.code === 'lifecycle.check_incomplete') ? 'incomplete' : 'complete', findings, assertions }
 }
 
 function modelPath(path: readonly string[]): string {

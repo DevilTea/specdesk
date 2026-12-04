@@ -50,8 +50,8 @@ import { DERIVED_FROM_FIELD, SemanticValidationError, validateDerivedFromField }
  * **接下來的工作項目接上的地方**：
  * - P1-18 錨點：{@link lifecycleNames} 給出公開事件和每個 member 路徑的狀態（`<member 路徑>=<state>`，D256），外殼的 `events[e].condition`
  *   是條件事件的標示。
- * - P1-19 整合層的檢查和檢視：{@link checkLifecycle} 的 `findings` 是加上 lint 診斷的地方；`fold` 這裡只檢查名稱存在，折疊、非決定性
- *   和細狀態的鏈（a 併進 b、b 又併進 c）在 P1-19 決定；`defineLifecycleModel` 給出快取的 merifold definition。
+ * - P1-19 整合層的檢查和檢視（`lifecycle-lint.ts`）：`fold` 這裡檢查名稱存在，細狀態的鏈（a 併進 b、b 又併進 c）寫入時拒絕；折疊、
+ *   非決定性和其他 lint 在 `lifecycle-lint.ts`，member 的列舉用 {@link lifecycleMemberDeclarations}。
  * - P1-21 `eventPath`：在 `defineLifecycleModel` 的 definition 上用 merifold 的 `transition()` 重放。
  * - P1-22 衍生 Gherkin：`generateTestPlan(definition, { coverage: { kind: 'effects' } })` 加上外殼的 title 和敘述。
  * - P1-23 改名：`renameConfig` 回傳的 `changes` 對應到外殼的 `events` key、`states` key（`<member>=<state>`）和 `fold` 的名稱。
@@ -147,6 +147,69 @@ function resolveMemberPath(model: Record<string, unknown>, path: string): Readon
 		scopes = inner.slice(inner.indexOf(scope!))
 	}
 	return undefined
+}
+
+/**
+ * 模型裡的一個 FSM（P1-19 的狀態圖、缺用語和過渡步驟的檢查）：`member` 是 member 路徑（D256；單一 FSM 是 `undefined`），
+ * `declaration` 是它的 FSM 宣告，`pointer` 是宣告在 Lifecycle 內容裡的 JSON pointer（例如 `/model/defs/mergeAttempt`）。
+ */
+export type LifecycleMemberDeclaration = Readonly<{ member: string | undefined; declaration: Record<string, unknown>; pointer: string }>
+
+/**
+ * 列出模型裡的每個 FSM member 路徑（依 Config 裡 `members` 的順序，深度優先）和它的宣告，照 {@link resolveMemberPath} 的 lexical
+ * lookup。路徑數是各層 member 數的乘積，所以最多列 `limit` 個，超過時 `truncated`。解析不到的 member 略過（`define()` 會拒絕）。
+ */
+export function lifecycleMemberDeclarations(model: unknown, limit: number): Readonly<{ members: readonly LifecycleMemberDeclaration[]; truncated: boolean }> {
+	if (!isRecord(model)) return { members: [], truncated: false }
+	if (model.kind === 'fsm') return { members: [{ member: undefined, declaration: model, pointer: '/model' }], truncated: false }
+	if (model.kind !== 'composition') return { members: [], truncated: false }
+	type Scope = Readonly<{ defs: Record<string, unknown>; pointer: string }>
+	const members: LifecycleMemberDeclaration[] = []
+	let truncated = false
+	const walk = (composition: Record<string, unknown>, pointer: string, prefix: string, scopes: readonly Scope[], depth: number) => {
+		const inner: Scope[] = [{ defs: isRecord(composition.defs) ? composition.defs : {}, pointer: jsonPointer(pointer, 'defs') }, ...scopes]
+		for (const [name, reference] of Object.entries(isRecord(composition.members) ? composition.members : {})) {
+			if (truncated) return
+			if (typeof reference !== 'string') continue
+			const scope = inner.find(item => Object.hasOwn(item.defs, reference))
+			const declaration = scope?.defs[reference]
+			if (!scope || !isRecord(declaration)) continue
+			const path = prefix === '' ? name : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${name}`
+			const at = jsonPointer(scope.pointer, reference)
+			if (declaration.kind === 'fsm') {
+				if (members.length >= limit) {
+					truncated = true
+					return
+				}
+				members.push({ member: path, declaration, pointer: at })
+			}
+			else if (declaration.kind === 'composition' && depth < MAX_LIFECYCLE_MEMBER_PATH_DEPTH) {
+				walk(declaration, at, path, inner.slice(inner.indexOf(scope)), depth + 1)
+			}
+		}
+	}
+	walk(model, '/model', '', [], 1)
+	return { members, truncated }
+}
+
+/**
+ * merifold 的 snapshot 換成狀態 key，依 snapshot 的 member 順序（P1-19 的可用事件表和折疊）：單一 FSM 的 snapshot 是
+ * `{ <根的 id>: <state> }`，key 是狀態名稱；合成以 `.` 連接各層 member，key 是 `<member 路徑>=<state>`（D256）。和
+ * `derived-paths.ts`、`event-path.ts` 的寫法相同。
+ */
+export function snapshotStateKeys(snapshot: unknown, fsm: boolean): readonly string[] {
+	if (!isRecord(snapshot)) return []
+	if (fsm) return Object.values(snapshot).filter((value): value is string => typeof value === 'string')
+	const keys: string[] = []
+	const walk = (node: Record<string, unknown>, prefix: string) => {
+		for (const [member, value] of Object.entries(node)) {
+			const path = prefix === '' ? member : `${prefix}${LIFECYCLE_MEMBER_PATH_SEPARATOR}${member}`
+			if (typeof value === 'string') keys.push(`${path}${LIFECYCLE_STATE_KEY_SEPARATOR}${value}`)
+			else if (isRecord(value)) walk(value, path)
+		}
+	}
+	walk(snapshot, '')
+	return keys
 }
 
 /** 一個 Lifecycle 的狀態 key（`states` 外殼、錨點的 `state`）指到哪裡；不存在時說明是 member 還是狀態不存在。 */
@@ -375,6 +438,9 @@ function fold(issues: Issues, value: unknown, names: LifecycleNames): void {
 		if (states && !states.has(fine)) issues.add('lifecycle.unknown_state', at, `${fine} is not a state of ${typeof value.member === 'string' ? `the member ${value.member}` : 'the model'} (11 §7.2).`)
 		if (typeof coarse !== 'string') issues.add('semantic.invalid_value', at, 'A fold maps a fine state to the name of a coarse state.')
 		else if (coarse === fine) issues.add('semantic.invalid_value', at, `${fine} cannot fold into itself; leave it out.`)
+		// 粗狀態本身又被併進別的狀態（a 併進 b、b 又併進 c）：同一份 fold 裡 b 同時是留下的粗狀態和被併掉的細狀態，是資源本身的
+		// 不一致，寫入時拒絕（P1-19；11 §2〔推得：11 §2〕）。直接寫 a 併進 c。
+		else if (Object.hasOwn(value.merge, coarse)) issues.add('semantic.invalid_value', at, `${coarse} is itself folded into ${String(value.merge[coarse])}; fold ${fine} straight into the coarse state that stays (11 §7.2).`)
 		else if (states && !states.has(coarse)) issues.add('lifecycle.unknown_state', at, `${coarse} is not a state of ${typeof value.member === 'string' ? `the member ${value.member}` : 'the model'} (11 §7.2).`)
 	}
 }

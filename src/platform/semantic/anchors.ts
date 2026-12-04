@@ -419,6 +419,8 @@ export function conditionEventFindings(resource: IndexedResource, index: Derived
 		if (!names.events.has(event) || !isConditionEvent(resource.data, event) || anchored.has(event)) continue
 		found.push({
 			level: 'advisory',
+			// 未完成（D276）。
+			kind: 'unfinished',
 			code: 'lifecycle.condition_event_unanchored',
 			path: jsonPointer(jsonPointer('/events', event), 'condition'),
 			file: resource.file,

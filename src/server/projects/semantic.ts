@@ -15,6 +15,7 @@ import {
 	SemanticReadError,
 	type OutlineOptions,
 	type SearchOptions,
+	type SemanticNodeReadOptions,
 	type SemanticNodeView,
 	type SemanticOutline,
 	type SemanticSearch,
@@ -71,7 +72,7 @@ function withAliases(diagnostics: readonly ValidationDiagnostic[], aliases: Read
 
 export type SemanticService = Readonly<{
 	write(projectId: string, changeSetId: string, input: SemanticBatchInput, actor: ProjectActor): Promise<SemanticWriteOutcome>
-	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: Readonly<{ includeDeletedNodes?: boolean }>): Promise<SemanticNodeView>
+	node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, options?: SemanticNodeReadOptions): Promise<SemanticNodeView>
 	outline(idOrSlug: string, changeSetId: string, actor: ProjectActor, options?: OutlineOptions): Promise<SemanticOutline>
 	search(idOrSlug: string, changeSetId: string, actor: ProjectActor, options: SearchOptions): Promise<SemanticSearch>
 	validate(idOrSlug: string, changeSetId: string, actor: ProjectActor): Promise<WorkspaceValidationReport>
@@ -114,7 +115,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		}
 	}
 
-	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: Readonly<{ includeDeletedNodes?: boolean }> = {}): Promise<SemanticNodeView> {
+	async function node(idOrSlug: string, changeSetId: string, id: string, actor: ProjectActor, readOptions: SemanticNodeReadOptions = {}): Promise<SemanticNodeView> {
 		const found = await options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => readSemanticNodeById(source, id, readOptions)))
 		if (!found.view) {
 			const skipped = found.diagnostics.length > 0 ? ` ${found.diagnostics.length} semantic file(s) could not be read and were skipped: ${found.diagnostics.map(item => item.path).join(', ')}.` : ''

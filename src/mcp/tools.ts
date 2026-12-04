@@ -14,7 +14,7 @@ import type { TopicService } from '../server/projects/topics'
 import type { ReviewService } from '../server/projects/reviews'
 import { listReviewThreadsSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
-import { changesQuerySchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -411,13 +411,16 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_semantic_node',
 		title: 'Read one semantic node',
-		description: 'Returns one node by internal ID: a Story, Feature, Contract, Scenario or Lifecycle with its whole content, or a single Rule or Clause. A Lifecycle also carries lifecycle: the model digest and the merifold checks (define() warnings, assertion results, check incomplete), which never block writing (D241). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when a name is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes. When a Rule or Clause statement contains {{ref:<id>}}, statements carries its display text (each reference replaced by the first line of the target statement, marked (deleted) or shown as the ID marked (missing); \\{{ref: shown as literal text) and its references (id, kind, label, deleted, missing); data.statement stays as written, so write that back.',
+		description: 'Returns one node by internal ID: a Story, Feature, Contract, Scenario or Lifecycle with its whole content, or a single Rule or Clause. A Lifecycle also carries lifecycle: the model digest, the merifold checks (define() warnings, assertion results, check incomplete) and the integration checks (missing event titles, initiators or state narratives, a transient step with one outcome, an empty state machine, states a user alone cannot finish from, nondeterminism in the folded view), none of which block writing (D241); each finding has a kind (unfinished, checkIncomplete, knownContradiction, coverageGap or information; 11 §7.4, D265, D276), left out where the RFC has not classified it yet. lifecycleViews [diagrams, folded, enabled] adds lifecycleViews: one state diagram per FSM member, the folded abstract view and the available events table (11 §7.5). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when a name is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes. When a Rule or Clause statement contains {{ref:<id>}}, statements carries its display text (each reference replaced by the first line of the target statement, marked (deleted) or shown as the ID marked (missing); \\{{ref: shown as literal text) and its references (id, kind, label, deleted, missing); data.statement stays as written, so write that back.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
 		input: z.object({ changeSetId, ...nodeQuerySchema.shape }).strict(),
-		run: async (input, context, services) => services.semantic().node(context.projectId, input.changeSetId, input.id, context.actor, input.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...query } = input
+			return services.semantic().node(context.projectId, id, query.id, context.actor, nodeReadOptions(query))
+		},
 	}),
 	tool({
 		name: 'search_semantic_nodes',

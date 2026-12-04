@@ -407,7 +407,8 @@ describe('condition events without a condition Rule (11 §7.3, §7.4, D232, D241
 			['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/denied/condition'],
 			['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/granted/condition'],
 		])
-		expect(found[0]).toMatchObject({ node: doorId, message: expect.stringContaining('denied') })
+		// 種類是未完成（D276，P1-19）。
+		expect(found[0]).toMatchObject({ node: doorId, kind: 'unfinished', message: expect.stringContaining('denied') })
 		expect(blocksMerge(found)).toEqual([])
 		// data 錨點不算 condition Rule。
 		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡成功', anchors: [anchor(doorId, 'condition', { event: 'granted' }), anchor(doorId, 'data', { event: 'denied' })] }, { statement: '刷卡失敗' }] })

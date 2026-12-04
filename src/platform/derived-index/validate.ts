@@ -22,7 +22,7 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `anchor.lifecycle_missing`、`anchor.event_missing`、`anchor.state_missing` | error | Rule、Clause 的錨點引用的 Lifecycle、公開事件或狀態不存在 | 11 §7.3、§7.4、21 §2、D110 |
  * | `anchor.not_condition_event` | error | condition 錨點的事件存在、但不是條件事件（結構性引用的目標種類不對） | 11 §7.3、21 §4〔推得：D110、D250〕 |
  * | `anchor.lifecycle_deleted` | warning | 錨點引用的 Lifecycle 已軟刪除（裡面的名稱不存在也只算這個） | 11 §7.4、D110 |
- * | `lifecycle.condition_event_unanchored` | advisory | 條件事件沒有 condition Rule | 11 §7.3、§7.4、D232、D241 |
+ * | `lifecycle.condition_event_unanchored` | advisory | 條件事件沒有 condition Rule（種類是未完成，`kind: 'unfinished'`，D276） | 11 §7.3、§7.4、D232、D241 |
  *
  * merge 前的驗證另外比對目標分支（{@link vanishedNodes}）：
  *
