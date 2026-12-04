@@ -109,7 +109,7 @@ export interface ReviewThreadsTable {
 	anchor_node_kind: string
 	/** `open`、`ready`、`resolved`、`dismissed`（27 §2、D165）。 */
 	state: string
-	/** 1：阻擋性（D126）。只有人開的留言串可以是 1。 */
+	/** 1：阻擋性（D126）。只由人設定：人開的預設是 1；Agent 開的開的時候是 0，之後只有定案權限能改（D288）。 */
 	blocking: number
 	/**
 	 * 屬於哪個變更集（D126）：錨定在 `{changeSetId}` 上的是那個變更集；在變更集的版本上開的是那個變更集；在長期分支的內容上開的是
@@ -122,7 +122,7 @@ export interface ReviewThreadsTable {
 	opened_by: string
 	/** `''`、`agent-token:<id>` 或 `personal-token:<id>`（D129）。 */
 	opened_via: string
-	/** 1：Agent token 開的（D125：發起人自己 resolve 不適用；D126：不是阻擋性）。 */
+	/** 1：Agent token 開的（D125：發起人自己 resolve 不適用；D126：開的時候不是阻擋性）。 */
 	opened_by_agent: number
 	/** 訊息的數量（下一則訊息的位置）。 */
 	message_count: number

@@ -61,7 +61,7 @@ describe('server route table', () => {
 		expect(await hit('POST', '/api/projects/p/review-threads')).toBe('api/projects/[slug]/review-threads.post.ts')
 		expect(await hit('GET', `/api/projects/p/review-threads/${id}`)).toBe('api/projects/[slug]/review-threads/[threadId].get.ts')
 		expect(await hit('PATCH', `/api/projects/p/review-threads/${id}`)).toBe('api/projects/[slug]/review-threads/[threadId].patch.ts')
-		for (const action of ['messages', 'ready', 'resolve', 'dismiss']) expect(await hit('POST', `/api/projects/p/review-threads/${id}/${action}`)).toBe(`api/projects/[slug]/review-threads/[threadId]/${action}.post.ts`)
+		for (const action of ['messages', 'ready', 'resolve', 'dismiss', 'reopen']) expect(await hit('POST', `/api/projects/p/review-threads/${id}/${action}`)).toBe(`api/projects/[slug]/review-threads/[threadId]/${action}.post.ts`)
 		// 修改、撤回和標記刪除（P1-11，D75）。
 		for (const method of ['PATCH', 'DELETE'] as const) {
 			expect(await hit(method, `/api/projects/p/review-threads/${id}/messages/3`)).toBe(`api/projects/[slug]/review-threads/[threadId]/messages/[position].${method.toLowerCase()}.ts`)

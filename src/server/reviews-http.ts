@@ -9,7 +9,7 @@ import { getServerRuntime } from './runtime'
 /**
  * Review 留言串的 HTTP 介面（P1-10；27 §2–§4、24 §1；規則見 `projects/reviews.ts`）。和其他 `/api/projects/:slug/*` 一樣接受
  * Workbench 的 session cookie 或那個專案的 Bearer token；所有成員都能讀和留言（D122），不是成員的人得到 404。MCP 的
- * `open_review_thread`、`reply_review_thread`、`mark_review_thread_ready`、`list_review_threads`、`get_review_thread` 呼叫同一個服務、
+ * `open_review_thread`、`reply_review_thread`、`mark_review_thread_ready`、`reopen_review_thread`、`list_review_threads`、`get_review_thread` 呼叫同一個服務、
  * 用這裡同一份 schema。resolve、dismiss 和改阻擋性只在這裡（人在 Workbench，或用個人 token），MCP 不提供（24 §1、22 §2）。
  *
  * - `GET /api/projects/:slug/review-threads[?states=open,ready&changeSetId=…&anchorKind=node&anchorId=…&blocking=true&archiveHeld=true&cursor=…&limit=…]`：
@@ -21,9 +21,11 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/review-threads/:threadId[?cursor=…&limit=…]`：`{ thread, messages, nextCursor? }`；訊息依位置分頁，每則訊息帶
  *   `seen`（看到的版本，27 §4 第 2 點）。
  * - `POST /api/projects/:slug/review-threads/:threadId/messages`：`{ body, at? }` 回覆，201 `{ thread, message }`。
- * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`。
- *   resolve 另外可以帶 `decision`（P1-11：記錄 Decision，D76、D125、D265）。
- * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人，D126），`{ thread, message }`。
+ * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`；
+ *   resolve 另外可以帶 `decision`（P1-11：記錄 Decision，D76、D125、D265）；
+ *   `/reopen`：`ready → open`，`body` 必填（D288）。
+ * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人或有定案權限的人，D126、D288），
+ *   `{ thread, message }`。
  *
  * P1-11（27 §4 第 6 點，D75）：
  * - `PATCH /api/projects/:slug/review-threads/:threadId/messages/:position`：`{ body }` 歸檔前修改自己的訊息，`{ thread, message }`。
@@ -54,7 +56,7 @@ export const openReviewThreadSchema = z.object({
 	anchor: reviewAnchorSchema,
 	at: reviewAtSchema.optional(),
 	body: body.describe('The first message.'),
-	blocking: z.boolean().optional().describe('People only: false makes it only a suggestion (default true, D126). Threads opened by an Agent are never blocking.'),
+	blocking: z.boolean().optional().describe('People only: false makes it only a suggestion (default true, D126). An Agent token cannot ask for blocking: its threads start as suggestions, and only someone who may finalize them can make them blocking later (D288).'),
 }).strict()
 
 export const replyReviewThreadSchema = z.object({ body: body.describe('The reply.'), at: reviewAtSchema.optional() }).strict()
@@ -150,13 +152,13 @@ export async function replyReviewThreadForHttp(event: H3Event, services: HttpRev
 	return runProjectRoute(event, actor => services.reviews().reply(routeParam(event, 'slug'), routeParam(event, 'threadId'), parsed.data, actor), 201)
 }
 
-export function transitionReviewThreadForHttp(target: 'ready' | 'resolve' | 'dismiss') {
+export function transitionReviewThreadForHttp(target: 'ready' | 'resolve' | 'dismiss' | 'reopen') {
 	return async (event: H3Event, services: HttpReviewServices = defaults) => {
 		const parsed = await projectPayload(event, target === 'resolve' ? resolveSchema : reviewTransitionSchema)
 		if (!parsed.ok) return parsed.response
 		return runProjectRoute(event, (actor) => {
 			const reviews = services.reviews()
-			const run = target === 'ready' ? reviews.markReady : target === 'resolve' ? reviews.resolve : reviews.dismiss
+			const run = target === 'ready' ? reviews.markReady : target === 'resolve' ? reviews.resolve : target === 'reopen' ? reviews.reopen : reviews.dismiss
 			return run(routeParam(event, 'slug'), routeParam(event, 'threadId'), parsed.data, actor)
 		})
 	}

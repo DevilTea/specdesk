@@ -118,7 +118,7 @@ export class ChangeSetError extends Error {
 }
 
 /**
- * 變更集關閉時改到的分類（P1-10、D167）：和開啟中用的 `changedCategories` 同一個判斷（合併變更集照它的核准範圍），`assets` 是有沒有改到 Asset。
+ * 變更集關閉時改到的分類（P1-10、D167）：和開啟中用的 `changedCategories` 同一個判斷（合併變更集照它的核准範圍），`assets` 是有沒有改到 Asset（只是紀錄：Asset 不算定案用的分類，D289）。
  * 關閉之後 base 到 head 的 commit 可能不在（例如重新 clone），錨定在這個變更集上的 Review 留言串照它判斷誰能定案。
  */
 export type ClosedCategories = Readonly<{ categories: readonly ContentCategory[]; assets: boolean }>

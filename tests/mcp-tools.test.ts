@@ -54,7 +54,7 @@ describe('the MCP tool catalog (P0-17)', () => {
 
 	it('takes a changeSetId on every tool that acts on a change set; there is no default change set (D223)', () => {
 		// Review 留言串（P1-10）不綁分支和變更集（27 §1）：看的版本寫在 `at`，不是 `changeSetId` 參數。
-		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready'])
+		const projectWide = new Set(['get_identity', 'list_change_sets', 'open_change_set', 'list_change_set_backups', 'get_workspace_settings', 'list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread'])
 		for (const definition of MCP_TOOLS) {
 			const shape = definition.input.shape as Record<string, z.ZodType>
 			if (projectWide.has(definition.name)) expect(Object.hasOwn(shape, 'changeSetId') && definition.name !== 'list_review_threads', definition.name).toBe(false)
@@ -99,8 +99,10 @@ describe('the MCP tool catalog (P0-17)', () => {
 		for (const name of ['list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready']) expect(toolListed(byName(name), context({ permissions: ['semantic.write'] })), name).toBe(true)
 		expect(MCP_TOOLS.filter(item => /resolve|dismiss/u.test(item.name)).map(item => item.name)).toEqual([])
 		// 權限是空的 token 只能讀（22 §1.2〔推得：D198〕）：留言的工具不列，讀取的照列。
-		for (const name of ['open_review_thread', 'reply_review_thread', 'mark_review_thread_ready']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(false)
+		for (const name of ['open_review_thread', 'reply_review_thread', 'mark_review_thread_ready', 'reopen_review_thread']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(false)
 		for (const name of ['list_review_threads', 'get_review_thread']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
+		// 衍生的 Scenario（P1-22，24 §1）：只讀、不寫入，所有成員都能用。
+		for (const name of ['get_derived_scenarios', 'replay_event_path']) expect(toolListed(byName(name), context({ permissions: [] })), name).toBe(true)
 		// 權限只影響列出：呼叫時交給服務判斷，這裡不先拒絕。
 		expect(toolCallRefusal(byName('update_workspace_settings'), context({ permissions: [] }))).toBeUndefined()
 	})

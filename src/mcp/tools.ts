@@ -14,7 +14,7 @@ import type { TopicService } from '../server/projects/topics'
 import type { ReviewService } from '../server/projects/reviews'
 import { listReviewThreadsSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
-import { changesQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -472,6 +472,35 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 			return services.semantic().impact(context.projectId, id, context.actor, options)
 		},
 	}),
+	// 衍生的 Scenario（P1-22；24 §1 第 1 階段補充的工具：依 Lifecycle 和覆蓋方式回傳衍生的 Scenario 和測試路徑；重放一條 eventPath）。
+	tool({
+		name: 'get_derived_scenarios',
+		title: 'Derive Scenarios and test paths from a Lifecycle',
+		description: 'Computes the Scenarios and test paths derived from a Lifecycle model in a change set (11 §7.5); nothing is written or stored. coverage effects (default) gives one shortest case per distinct event effect (merifold generateTestPlan effects coverage); global one per reachable edge; compact drops a case whose path is a strict prefix of another. Each scenario has its stable path id (the event names joined by "."), tags @spec:lifecycle:<id> and @spec:path:<path id>, events, given (state keys reached before the last event) and then (state keys the last event changes; for a self-loop, the receiving members\' states). file is the derived .feature (Given: state narratives, When: the last event\'s title, Then: narratives of the changed states), in language (default en); includeFile: false leaves it out. scenarios is paged: limit (default 100) and cursor (nextCursor of the previous page); cases counts them all. status truncated means the case limit (counted before compaction) or the check budget was reached and only part is listed; unavailable means define() did not finish, so there are no paths. claim says what the paths are: planned from the model, not executed tests. A deleted Lifecycle is still read, with lifecycle.deleted: true.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...derivedScenariosQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().derivedScenarios(context.projectId, id, context.actor, options)
+		},
+	}),
+	tool({
+		name: 'replay_event_path',
+		title: 'Replay events on a Lifecycle model',
+		description: 'Replays public events in order from the initial state of a Lifecycle model in a change set, the same way a Scenario eventPath is replayed (11 §7.5); nothing is written. status walked returns reached (the state keys at the end); blocked returns the step (from 0), the event, the state keys there and the events that could happen; unknown means the check or the replay did not finish within its budget or the model is not valid; unresolved means an event is not a public event of the Lifecycle (findings name each one).',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...replayEventsQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().replayEvents(context.projectId, id, context.actor, options)
+		},
+	}),
 	tool({
 		name: 'write_semantic_nodes',
 		title: 'Write semantic nodes in one batch',
@@ -666,7 +695,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		description: [
 			'Opens a review thread with its first message (27 §2, §3). anchor is what it is about: { node } a semantic node (a Rule or Clause by its own ID, not its Feature or Contract, D247), { topicId } a topic (open questions, D65), { changeSetId } a whole open change set, or { resourceId } any other resource such as an example dataset or an Asset.',
 			'at is the version you read: { changeSetId } of the open change set you work in, or { branch } of a long-lived branch; the anchor must exist there (a deleted one counts, D58). Leave at out for a { changeSetId } anchor.',
-			'With an Agent token the thread is never blocking (D126) and blocking: true is refused; with a personal token it blocks by default and blocking: false makes it only a suggestion. People resolve or dismiss threads in the Workbench or over the API; an Agent may only mark them ready (mark_review_thread_ready).',
+			'With an Agent token the thread starts as a suggestion and blocking: true is refused (D126); later only someone who may finalize it can make it blocking (D288). With a personal token it blocks by default and blocking: false makes it only a suggestion. People resolve or dismiss threads in the Workbench or over the API; an Agent may mark them ready (mark_review_thread_ready) and take back a ready that an Agent marked (reopen_review_thread).',
 		].join(' '),
 		module: CORE_MODULE,
 		operation: 'content.comment',
@@ -689,13 +718,24 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'mark_review_thread_ready',
 		title: 'Mark a review thread ready',
-		description: 'Marks an open review thread ready: you think it is addressed, for example after writing the fix into a change set; say where in body and pass at (the change set you wrote it in). A person accepts it (resolve) or not; a ready blocking thread still keeps its change set from merging until then (27 §3). This is the only state change an Agent may make (27 §2).',
+		description: 'Marks an open review thread ready: you think it is addressed, for example after writing the fix into a change set; say where in body and pass at (the change set you wrote it in). A person accepts it (resolve) or not; a ready blocking thread still keeps its change set from merging until then (27 §3). Besides this, an Agent may only take back a ready that an Agent marked (reopen_review_thread, D288); resolving and dismissing are for people (27 §2).',
 		module: CORE_MODULE,
 		operation: 'content.comment',
 		listing: 'any-permission',
 		readOnly: false,
 		input: reviewTransitionSchema.extend({ threadId }),
 		run: async (input, context, services) => services.reviews().markReady(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+	}),
+	tool({
+		name: 'reopen_review_thread',
+		title: 'Take a review thread back from ready to open',
+		description: 'Moves a ready review thread back to open, with a note in body saying why (required): it is not addressed after all. An Agent may only take back a ready that an Agent marked; a ready a person marked stays until a person decides (D288). A blocking thread blocks its change set in both states.',
+		module: CORE_MODULE,
+		operation: 'content.comment',
+		listing: 'any-permission',
+		readOnly: false,
+		input: replyReviewThreadSchema.extend({ threadId }),
+		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
 	}),
 ])
 

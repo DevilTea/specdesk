@@ -146,6 +146,11 @@ export type ReviewThreadChange = Readonly<{
 	blocking?: boolean
 	/** 定案（resolve、dismiss）的人。 */
 	closedBy?: string
+	/**
+	 * 最後一則標成 `ready` 的訊息的位置必須還是這一則（Agent 退回 Agent 標的 ready 時，D288）：檢查之後有人退回再標成 ready 時不寫，
+	 * 不會因此退回人標的 ready。
+	 */
+	lastReady?: number
 }>
 
 export type ReviewThreadFilter = Readonly<{
@@ -328,6 +333,12 @@ export class ReviewThreadStore {
 		return row ? threadOf(row) : undefined
 	}
 
+	/** 最後一次把狀態改成 `state` 的訊息（沒有時是 undefined）：退回 `ready` 時看是誰標的（D288）。 */
+	async lastStateChange(projectId: string, threadId: string, state: ReviewThreadState): Promise<ReviewMessageRecord | undefined> {
+		const row = await this.#db.selectFrom('review_messages').selectAll().where('project_id', '=', projectId).where('thread_id', '=', threadId).where('kind', '=', 'state').where('state', '=', state).orderBy('position', 'desc').limit(1).executeTakeFirst()
+		return row ? messageOf(row) : undefined
+	}
+
 	/** 訊息依位置排列；`after` 是上一頁最後一則的位置，`limit` 是這一頁最多幾則（沒給時全部）。 */
 	async messages(projectId: string, threadId: string, page: Readonly<{ after?: number; limit?: number }> = {}): Promise<readonly ReviewMessageRecord[]> {
 		let query = this.#db.selectFrom('review_messages').selectAll().where('project_id', '=', projectId).where('thread_id', '=', threadId)
@@ -356,8 +367,8 @@ export class ReviewThreadStore {
 	}
 
 	/**
-	 * 擋這個變更集 merge 的留言串（27 §3、D126、22 §3）：屬於這個變更集、阻擋性、人開的、狀態是 `open` 或 `ready`。只有一般的
-	 * 留言串；P1-14 的影響確認串另外檢查。
+	 * 擋這個變更集 merge 的留言串（27 §3、D126、22 §3）：屬於這個變更集、阻擋性、狀態是 `open` 或 `ready`。阻擋性只由人設定（人開的預設
+	 * 阻擋，Agent 開的只有定案的人能改成阻擋，D288），所以不另外看發起人。只有一般的留言串；P1-14 的影響確認串另外檢查。
 	 */
 	async mergeBlockers(projectId: string, changeSetId: string): Promise<readonly ReviewThreadRecord[]> {
 		return (await this.#db.selectFrom('review_threads').selectAll()
@@ -365,7 +376,6 @@ export class ReviewThreadStore {
 			.where('change_set_id', '=', changeSetId)
 			.where('kind', '=', REVIEW_THREAD_KIND)
 			.where('blocking', '=', 1)
-			.where('opened_by_agent', '=', 0)
 			.where('state', 'in', [...ACTIVE_REVIEW_STATES])
 			.orderBy('id')
 			.execute()).map(threadOf)
@@ -387,7 +397,11 @@ export class ReviewThreadStore {
 			if (Number(touched.numUpdatedRows) === 0) return { ok: false as const }
 			const current = threadOf((await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()))
 			if (change) {
-				const allowed = change.from.includes(current.state) && (change.blocking === undefined || change.blocking !== current.blocking)
+				let allowed = change.from.includes(current.state) && (change.blocking === undefined || change.blocking !== current.blocking)
+				if (allowed && change.lastReady !== undefined) {
+					const last = await trx.selectFrom('review_messages').select('position').where('thread_id', '=', threadId).where('kind', '=', 'state').where('state', '=', 'ready').orderBy('position', 'desc').limit(1).executeTakeFirst()
+					allowed = last !== undefined && Number(last.position) === change.lastReady
+				}
 				if (!allowed) throw new UnchangedThread(current)
 			}
 			const cap = change?.closedBy !== undefined ? ARCHIVE_THREAD_MAX_MESSAGES : ARCHIVE_THREAD_MAX_MESSAGES - 1

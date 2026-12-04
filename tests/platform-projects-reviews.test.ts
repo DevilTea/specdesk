@@ -310,7 +310,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect((await h.reviews.get(h.projectId, onMain.thread.id, pm)).thread.state).toBe('open')
 	})
 
-	it('lets an Agent open, reply and mark ready only: never blocking, never resolve, dismiss or change blocking (acceptance; 27 §2, D122, D126)', async () => {
+	it('lets an Agent open, reply and mark ready only: it cannot ask for blocking, resolve, dismiss or change blocking (acceptance; 27 §2, D122, D126)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
 		const changeSet = await h.topicChangeSet(pm)
@@ -382,27 +382,104 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect(await refusal(h.reviews.list(h.projectId, await account()))).toMatchObject({ code: 'project.not_found' })
 	})
 
-	it('lets only the person who opened it change whether it blocks, and counts the change for the merge (D126)', async () => {
+	it('lets the opener or someone who may finalize the thread change whether it blocks, records each change in its history, and counts it for the merge (D126, D288)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
 		const qa = await h.member('qa')
+		const ux = await h.member('ux')
 		const changeSet = await h.topicChangeSet(pm)
 		const opened = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '先看一下', blocking: false }, qa)
 		expect(await h.reviews.mergeBlockers(h.projectId, changeSet.id)).toEqual([])
-		// 別人（即使有定案權限）不能改阻擋性。
-		expect(await refusal(h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: true }, pm))).toMatchObject({ code: 'review.blocking_not_allowed' })
+		// 不是發起人、也沒有這個留言串的定案權限（topic.finalize）：不能改。
+		expect(await refusal(h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: true }, ux))).toMatchObject({ code: 'review.blocking_not_allowed' })
+		// 發起人本人。
 		const changed = await h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: true, body: '其實要擋' }, qa)
 		expect(changed.thread.blocking).toBe(true)
-		expect(changed.message).toMatchObject({ kind: 'blocking', blocking: true, body: '其實要擋', seen: null })
+		expect(changed.message).toMatchObject({ kind: 'blocking', blocking: true, body: '其實要擋', seen: null, author: { accountId: qa.accountId } })
 		expect((await h.reviews.mergeBlockers(h.projectId, changeSet.id)).map(thread => thread.id)).toEqual([opened.thread.id])
 		expect(await refusal(h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: true }, qa))).toMatchObject({ code: 'review.invalid_transition' })
 		expect(await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))).toMatchObject({ code: 'merge.restrictions' })
-		await h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: false }, qa)
-		expect(await h.merges.merge(h.projectId, changeSet.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
-		// Agent 開的留言串不能變成阻擋性。
+		// 有定案權限的人（PM 有 topic.finalize）可以在不關掉討論的情況下解除阻擋。
+		const lifted = await h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: false, body: '先不擋，之後再談' }, pm)
+		expect(lifted.message).toMatchObject({ kind: 'blocking', blocking: false, author: { accountId: pm.accountId } })
+		// Agent 開的留言串開的時候不是阻擋性；有定案權限的人可以改成阻擋性，之後照樣擋 merge。
 		const agent = await h.agentOf(pm, ['topic.write'])
-		const byAgent = await h.reviews.open(h.projectId, { anchor: { topicId: TOPIC }, at: { branch: 'main' }, body: 'Agent 的' }, agent)
-		expect(await refusal(h.reviews.setBlocking(h.projectId, byAgent.thread.id, { blocking: true }, pm))).toMatchObject({ code: 'review.blocking_not_allowed' })
+		const byAgent = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '我注意到標題重複' }, agent)
+		expect(byAgent.thread.blocking).toBe(false)
+		expect(await refusal(h.reviews.setBlocking(h.projectId, byAgent.thread.id, { blocking: true }, ux))).toMatchObject({ code: 'review.blocking_not_allowed' })
+		await h.reviews.setBlocking(h.projectId, byAgent.thread.id, { blocking: true }, pm)
+		expect((await h.reviews.mergeBlockers(h.projectId, changeSet.id)).map(thread => thread.id)).toEqual([byAgent.thread.id])
+		await h.reviews.setBlocking(h.projectId, byAgent.thread.id, { blocking: false }, pm)
+		expect(await h.merges.merge(h.projectId, changeSet.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
+		// 每次改變都留在留言串的歷程裡。
+		expect((await h.reviews.get(h.projectId, opened.thread.id, pm)).messages.map(message => [message.kind, message.blocking ?? null, message.author.accountId])).toEqual([['comment', null, qa.accountId], ['blocking', true, qa.accountId], ['blocking', false, pm.accountId]])
+	})
+
+	it('lets a member take a ready thread back to open with a note; an Agent cannot take back a ready a person marked (D288)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const ux = await h.member('ux')
+		const changeSet = await h.topicChangeSet(pm)
+		const agent = await h.agentOf(pm, ['topic.write'])
+		const opened = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '標題要改' }, pm)
+		// 只有 ready 能退回；說明必填。
+		expect(await refusal(h.reviews.reopen(h.projectId, opened.thread.id, { body: '還沒好' }, ux))).toMatchObject({ code: 'review.invalid_transition' })
+		await h.reviews.markReady(h.projectId, opened.thread.id, { body: '改好了' }, agent)
+		expect(await refusal(h.reviews.reopen(h.projectId, opened.thread.id, {}, ux))).toMatchObject({ code: 'review.invalid_input' })
+		// Agent 標的 ready：成員（沒有定案權限也可以）退回；Agent 也可以退回 Agent 標的。
+		const back = await h.reviews.reopen(h.projectId, opened.thread.id, { body: '標題還是重複' }, ux)
+		expect(back.thread.state).toBe('open')
+		expect(back.message).toMatchObject({ kind: 'state', state: 'open', body: '標題還是重複', author: { accountId: ux.accountId } })
+		await h.reviews.markReady(h.projectId, opened.thread.id, {}, agent)
+		expect((await h.reviews.reopen(h.projectId, opened.thread.id, { body: '我再改一次' }, agent)).thread.state).toBe('open')
+		// 人標的 ready：Agent 不能退回。
+		await h.reviews.markReady(h.projectId, opened.thread.id, {}, ux)
+		expect(await refusal(h.reviews.reopen(h.projectId, opened.thread.id, { body: '不同意' }, agent))).toMatchObject({ code: 'review.agent_not_allowed' })
+		// ready 時照樣擋 merge。
+		expect((await h.reviews.mergeBlockers(h.projectId, changeSet.id)).map(thread => [thread.id, thread.state])).toEqual([[opened.thread.id, 'ready']])
+
+		// Agent 檢查完「誰標的 ready」之後、寫入之前，人退回再由人標成 ready：Agent 的退回不能落地（review）。
+		const raced = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '另一個' }, pm)
+		await h.reviews.markReady(h.projectId, raced.thread.id, {}, agent)
+		const lastStateChange = reviewStore.lastStateChange.bind(reviewStore)
+		const spy = vi.spyOn(reviewStore, 'lastStateChange').mockImplementationOnce(async (...args) => {
+			const found = await lastStateChange(...args)
+			await h.reviews.reopen(h.projectId, raced.thread.id, { body: '還沒好' }, ux)
+			await h.reviews.markReady(h.projectId, raced.thread.id, { body: '我看過了' }, ux)
+			return found
+		})
+		try {
+			expect(await refusal(h.reviews.reopen(h.projectId, raced.thread.id, { body: '我再改一次' }, agent))).toMatchObject({ code: 'review.invalid_transition' })
+		}
+		finally {
+			spy.mockRestore()
+		}
+		const after = await h.reviews.get(h.projectId, raced.thread.id, pm)
+		expect(after.thread.state).toBe('ready')
+		expect(after.messages.map(message => [message.state ?? null, message.author.agent])).toEqual([[null, false], ['ready', true], ['open', false], ['ready', false]])
+	})
+
+	it('does not count an Asset as a category for a change set thread: adding one to a Rule-only change set does not let QA dismiss the PM\'s blocking thread (D167, D289)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const qa = await h.member('qa')
+		const opened = await h.service.open(h.projectId, { title: '改 Rule 加一張圖' }, pm)
+		const feature = await h.semantic.node(h.projectId, opened.id, FEATURE, pm)
+		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: R0, data: { statement: '收藏最多 100 個' } }], expectedRevisions: { [FEATURE]: feature.resource.revision } }, pm)
+		const thread = await h.reviews.open(h.projectId, { anchor: { changeSetId: opened.id }, body: '上限的理由？' }, pm)
+		await h.assets.upload(h.projectId, opened.id, { name: 'sketch.png', mediaType: 'image/png', contentBase64: PNG.toString('base64') }, pm)
+		// QA 有 test.finalize、fixture.finalize，沒有 semantic.finalize：加了 Asset 也不能 dismiss。
+		expect(await refusal(h.reviews.dismiss(h.projectId, thread.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['semantic.finalize'] })
+		await h.service.abandon(h.projectId, opened.id, pm)
+		expect(await refusal(h.reviews.dismiss(h.projectId, thread.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['semantic.finalize'] })
+		// 只改 Asset 的變更集：看 merge 變更集權限，開啟中和關閉之後都一樣。
+		const assetOnly = await h.service.open(h.projectId, { title: '只有一張圖' }, pm)
+		await h.assets.upload(h.projectId, assetOnly.id, { name: 'only.png', mediaType: 'image/png', contentBase64: PNG.toString('base64') }, pm)
+		const onAssetOnly = await h.reviews.open(h.projectId, { anchor: { changeSetId: assetOnly.id }, body: '這張圖要嗎？' }, pm)
+		expect(await refusal(h.reviews.dismiss(h.projectId, onAssetOnly.thread.id, {}, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
+		await h.service.abandon(h.projectId, assetOnly.id, pm)
+		expect(await refusal(h.reviews.dismiss(h.projectId, onAssetOnly.thread.id, {}, pm))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['changeset.merge'] })
+		expect((await h.reviews.dismiss(h.projectId, onAssetOnly.thread.id, {}, h.admin)).thread.state).toBe('dismissed')
 	})
 
 	it('validates anchors in the version read: nodes by their own ID (Rules too), topics, change sets and other resources; deleted ones still resolve (27 §3, D247, D58)', async () => {
