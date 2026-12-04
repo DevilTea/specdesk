@@ -8,6 +8,7 @@ import { LIFECYCLE_DIRECTORY, SEMANTIC_DIRECTORIES } from '../../platform/semant
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import { applyLifecycleRename, applySemanticBatch, type ConflictedOursReference, type LifecycleRenameInput, type LifecycleRenameResult, type SemanticBatchInput, type SemanticBatchResult } from '../../platform/semantic/batch'
 import { referencesLifecycle } from '../../platform/semantic/lifecycle-rename'
+import { readDerivedScenarios, replayLifecycleEvents, type DerivedScenariosInput, type DerivedScenariosView, type EventReplayInput, type EventReplayView } from '../../platform/semantic/derived-scenarios'
 import {
 	readSemanticNodeById,
 	searchSemanticNodes,
@@ -43,6 +44,8 @@ import { createWorkspaceValidationService, type WorkspaceValidationReport } from
  *   `applyLifecycleRename`），回應同樣帶寫到的資源的驗證。每次改名的紀錄（Lifecycle ID、`renames`、改名前後的模型 digest）和
  *   那次寫入一起記進變更集的資料庫紀錄（`ChangeSetStore.lifecycleRenames`，D287）。
  * - **語意 diff 和 Impact**（P1-13；24 §1 的 `get_changes`、`get_impact`）：`impact.ts`，變更集的 head 和 base 從 Git 物件讀。
+ * - **衍生的 Scenario**（P1-22；24 §1）：一個 Lifecycle 衍生的 Scenario 和測試路徑、在模型上重放一串事件，都不寫入任何資源
+ *   （`derived-scenarios.ts`）；所有成員都能讀。
  */
 
 export type SemanticWriteOutcome = SemanticBatchResult & Readonly<{
@@ -91,6 +94,10 @@ export type SemanticService = Readonly<{
 	changes: ImpactService['changes']
 	/** Impact（P1-13，24 §1 的 `get_impact(refs | base)`）。 */
 	impact: ImpactService['impact']
+	/** 一個 Lifecycle 衍生的 Scenario 和測試路徑（P1-22，24 §1「衍生的 Scenario」）。 */
+	derivedScenarios(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput): Promise<DerivedScenariosView>
+	/** 在 Lifecycle 的模型上重放一串事件（P1-22，24 §1「衍生的 Scenario」）。 */
+	replayEvents(idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput): Promise<EventReplayView>
 }>
 
 export function createSemanticService(options: Readonly<{ changeSets: () => ChangeSetService }>): SemanticService {
@@ -180,5 +187,7 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 		search: (idOrSlug: string, changeSetId: string, actor: ProjectActor, readOptions: SearchOptions) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => reader.snapshot(source => searchSemanticNodes(source, readOptions))),
 		validate: createWorkspaceValidationService({ changeSets: options.changeSets }).validate,
 		...createImpactService({ changeSets: options.changeSets }),
+		derivedScenarios: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: DerivedScenariosInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => readDerivedScenarios(reader, input)),
+		replayEvents: (idOrSlug: string, changeSetId: string, actor: ProjectActor, input: EventReplayInput) => options.changeSets().read(idOrSlug, changeSetId, actor, reader => replayLifecycleEvents(reader, input)),
 	})
 }

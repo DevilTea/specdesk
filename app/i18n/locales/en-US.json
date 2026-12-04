@@ -539,7 +539,16 @@
       "node_deleted": "The Feature or Contract to export is deleted; deleted nodes are not exported.",
       "invalid_source": "Some semantic spec content in the export scope is not valid, so the export would be incomplete. Run validate.",
       "ambiguous_step": "In this keyword language, a step would read back as a different keyword. Reword the start of the step or export in another language.",
-      "unreadable_source": "A semantic spec file cannot be read, so it was left out of the export."
+      "unreadable_source": "A semantic spec file cannot be read, so it was left out of the export.",
+      "invalid_option": "The options for model-derived Scenarios are not valid. Coverage and compact need derived=true.",
+      "derived_skipped": "A Lifecycle in the export scope does not exist or is deleted, so it has no derived Scenarios.",
+      "derived_unavailable": "A Lifecycle model was not fully checked, so no Scenarios were derived from it.",
+      "derived_truncated": "There are more derived Scenarios than the limit, or deriving ran out of its check budget, so only part of them is listed.",
+      "derived_text_missing": "Some derived steps show an identifier because the Lifecycle has no event title or state description for it."
+    },
+    "derived": {
+      "truncated": "There are more derived test paths than the limit, or deriving ran out of its check budget, so only part of them is listed.",
+      "unavailable": "The Lifecycle model was not fully checked, so no test paths were derived from it."
     },
     "decision_table": {
       "gap": "No rule in the decision table answers this combination.",
@@ -667,6 +676,7 @@
     "decision_table": "There is a problem with a decision table.",
     "lifecycle": "There is a problem with a Lifecycle.",
     "event_path": "There is a problem with a Scenario's event path.",
+    "derived": "There is a problem with the test paths derived from a Lifecycle.",
     "anchor": "There is a problem with an anchor.",
     "validation": "Validation found a problem.",
     "fixture": "The example data could not be changed.",
