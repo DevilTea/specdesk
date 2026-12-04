@@ -4,7 +4,7 @@ import { diagnostics as log } from '../../logging/diagnostics'
 import { MERGE_PUSH_ATTEMPTS } from '../../platform/change-sets/merge'
 import { signMergeMessage } from '../../platform/change-sets/signature'
 import { formatArchiveMessage } from '../../platform/change-sets/trailers'
-import { isSymbolicRef, listRefs, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { pushToBranch, remoteBranchCommit } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -12,7 +12,7 @@ import type { ProjectService } from '../../platform/projects/service'
 import { projectRefusal } from '../../platform/projects/state'
 import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecord } from '../../platform/repositories/store'
 import { ARCHIVE_DIRECTORY, messageFile, threadFile, threadFilePath, tombstoneFile, validateArchiveFile, type ArchivedAuthor, type ArchivedSeen, type ArchiveFile } from '../../platform/reviews/archive-format'
-import { archiveCommitViolations, createArchiveCommit, listTreeEntries, removeLooseObjects, writeArchiveBlobs } from '../../platform/reviews/archive-git'
+import { archiveCommitViolations, createArchiveCommit, listTreeEntries, remoteHistoryBlobs, removeLooseObjects, writeArchiveBlobs } from '../../platform/reviews/archive-git'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
 import { DEFAULT_REVIEW_ARCHIVE_HOUR } from '../../platform/reviews/threads'
 import type { BackupSigner } from '../../platform/secret-key'
@@ -457,10 +457,13 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				}
 				return entries.length === 0 ? { kind: 'landed' } : { kind: 'add', entries }
 			}
-			// 等著清掉內容的留言串：前一次已經落地（遠端的檔案和清掉之前的內容一樣）就是歸檔後的刪除（D292，只是不顯示）；沒有落地時先清掉內容，
-			// 照清掉之後的狀態重新產生（D297）。之前沒落地的那一次已經把內容寫進 clone 的話，這一次結束後清掉 clone 裡沒有被引用的物件。
+			// 等著清掉內容的留言串：前一次已經落地就是歸檔後的刪除（D292，只是不顯示）；沒有落地時先清掉內容，照清掉之後的狀態重新產生（D297）。
+			// 落地與否看遠端歷史：清掉之前的每個檔案都在歷史裡出現過就是落地了（落地之後檔案可能又被別人改掉，這時候分支上的檔案不同，但內容
+			// 已經在 Git 裡，不清、也不刪 clone 裡的 blob）。
+			const history = pendingFiles.length === 0 ? new Map<string, ReadonlySet<string>>() : await local(projectId, s => remoteHistoryBlobs(s, clone, pendingFiles.map(repoPath)))
+			const landedBefore = (files: readonly ArchiveFile[]) => compare(files).kind === 'landed' || files.every(file => history.get(repoPath(file))?.has(oidOf.get(repoPath(file))!) === true)
 			for (const threadId of pendingThreads) {
-				if (compare(threadFiles.get(threadId)!).kind === 'landed') continue
+				if (landedBefore(threadFiles.get(threadId)!)) continue
 				await store.applyRedactions(projectId, threadId)
 				const content = await store.archiveContent(projectId, threadId)
 				if (!content) {
@@ -493,6 +496,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 					heldTombstones.set(tombstone.id, ['review_archive.invalid_schema'])
 					continue
 				}
+				// 留言串這一次被退回（還在資料庫）：標記留在資料庫等它一起處理，資料庫裡的內容才照舊隱藏（D292）。
+				if (held.has(tombstone.threadId)) continue
 				// 刪除標記的留言串要已經在歸檔分支上，或這一次一起歸檔。
 				const threadOnBranch = existing.has(`${workspacePath}/${threadFilePath(tombstone.threadId)}`)
 				if (!threadOnBranch && !archivedThreadIds.has(tombstone.threadId)) {
@@ -607,13 +612,34 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	async function runQueued(projectId: string, branch: string, immediate: boolean): Promise<ArchiveRunResult> {
 		// 歸檔和刪 blob 依序執行（同一個專案）：歸檔要用到的 blob 不會在中途被刪（D297）。
 		archiving.set(projectId, (archiving.get(projectId) ?? 0) + 1)
+		let settled = false
 		try {
-			return await exclusiveObjects(projectId, () => runQueuedLocked(projectId, branch, immediate))
+			const outcome = await exclusiveObjects(projectId, () => runQueuedLocked(projectId, branch, immediate))
+			settled = !(outcome.kind === 'failed' && (outcome.reason === 'result_unknown' || outcome.reason === 'fetch_failed'))
+			return outcome
 		}
 		finally {
 			const left = (archiving.get(projectId) ?? 1) - 1
 			if (left > 0) archiving.set(projectId, left)
 			else archiving.delete(projectId)
+			// 歸檔期間跳過（busy）的刪除：放開之後再刪，直到沒有能處理的紀錄。fetch 失敗、push 結果不明或中途丟出錯誤時不刪（遠端的狀態
+			// 不確定），留給之後的歸檔（有要刪的紀錄就算有工作，`projectsWithArchiveWork`）。
+			if (settled && left <= 0) await drainCleanup(projectId)
+		}
+	}
+
+	/** 反覆刪到沒有能處理的紀錄（剩下的是被打包的，或又開始歸檔了）。 */
+	async function drainCleanup(projectId: string): Promise<void> {
+		try {
+			const store = await options.reviews()
+			for (let pass = 0; pass < 5; pass++) {
+				const before = (await store.doomedArchiveObjects(projectId)).length
+				if (before === 0 || await cleanupObjects(projectId) === 'busy') return
+				if ((await store.doomedArchiveObjects(projectId)).length >= before) return
+			}
+		}
+		catch (error) {
+			log.warn(`specdesk: removing review archive objects from the clone of project ${projectId} failed; it is retried at the next archive run: ${error instanceof Error ? error.message : String(error)}`)
 		}
 	}
 
@@ -642,8 +668,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	}
 
 	/**
-	 * 刪 blob 的對外入口（請求的路徑、啟動時）：這個專案正在歸檔時不等鎖、跳過（回傳 `busy`），那一次歸檔結束時會刪（push 結果不明時留到
-	 * 下一次歸檔）；只有別的刪除在跑時排在後面。
+	 * 刪 blob 的對外入口（請求的路徑、啟動時）：這個專案正在歸檔時不等鎖、跳過（回傳 `busy`），那一次歸檔放開之後會再刪（fetch 失敗、push
+	 * 結果不明或丟出錯誤時留到下一次歸檔）；只有別的刪除在跑時排在後面。
 	 */
 	async function cleanupObjects(projectId: string): Promise<'done' | 'busy'> {
 		if (archiving.has(projectId)) return 'busy'
@@ -665,8 +691,8 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	}
 
 	/**
-	 * 刪掉標成要刪的 blob（D297）：只刪 loose 物件、只在 git 鎖的共用區段，不做整個 clone 的 prune。在任何一條遠端追蹤分支上的（已經落地，
-	 * D292 只是不顯示）不刪。被打包的刪不掉：記 log、留著紀錄，之後的歸檔和啟動時再試。呼叫端要拿著這個專案的鎖。
+	 * 刪掉標成要刪的 blob（D297）：只刪 loose 物件、只在 git 鎖的共用區段，不做整個 clone 的 prune。在遠端追蹤分支的歷史裡出現過的（已經
+	 * 落地，D292 只是不顯示）不刪。被打包的刪不掉：記 log、留著紀錄，之後的歸檔和啟動時再試。呼叫端要拿著這個專案的鎖。
 	 */
 	async function cleanupLocked(projectId: string): Promise<void> {
 		const store = await options.reviews()
@@ -676,13 +702,10 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		if (!repository) return
 		const clone = layoutOf(projectId).clone
 		const { onBranch, outcome } = await local(projectId, async (s) => {
-			// 落地的不刪：看每一條遠端追蹤分支（專案用過的歸檔分支都在裡面），不只現在設定的歸檔分支。
-			const paths = [...new Set(doomed.map(item => `${repository.workspacePath}/${item.path}`))]
-			const onBranch = new Set<string>()
-			for (const ref of await listRefs(s, clone, 'refs/remotes/origin/')) {
-				if (ref.ref.endsWith('/HEAD') || await isSymbolicRef(s, clone, ref.ref)) continue
-				for (const entry of (await listTreeEntries(s, clone, ref.commit, paths)).values()) onBranch.add(entry.oid)
-			}
+			// 落地的不刪：看所有遠端追蹤分支的歷史（專案用過的歸檔分支都在裡面；落地之後又被改掉的檔案，舊的 blob 仍然被歷史引用）。
+			const pathOf = (item: (typeof doomed)[number]) => `${repository.workspacePath}/${item.path}`
+			const history = await remoteHistoryBlobs(s, clone, [...new Set(doomed.map(pathOf))])
+			const onBranch = new Set(doomed.filter(item => history.get(pathOf(item))?.has(item.oid) === true).map(item => item.oid))
 			return { onBranch, outcome: await removeLooseObjects(s, clone, doomed.map(item => item.oid).filter(oid => !onBranch.has(oid))) }
 		})
 		const packed = [...outcome].filter(([, state]) => state === 'packed').map(([oid]) => oid)

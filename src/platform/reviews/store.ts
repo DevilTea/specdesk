@@ -506,11 +506,10 @@ export class ReviewThreadStore {
 		return (await query.orderBy('id').execute()).map(tombstoneOf)
 	}
 
-	/** 新增刪除標記；同一個對象已經有（還沒寫進 Git 的）標記時回傳 `duplicate`，專案正在刪除時回傳 undefined。 */
 	/**
 	 * 新增刪除標記。留言串還在資料庫（還沒歸檔）時，同一個交易把那則訊息的內容或 Decision 的說明清掉（D297、D298：歸檔時不寫進 Git，
 	 * specdesk 裡也找不回來）；已經歸檔的只是新增標記（D292：Git 裡的內容照舊在）。留言串正在歸檔（有歸檔的標記）時不新增，回傳 `claimed`：
-	 * 那一次歸檔已經讀了內容。
+	 * 那一次歸檔已經讀了內容。同一個對象已經有（還沒寫進 Git 的）標記時回傳 `duplicate`，專案正在刪除時回傳 undefined。
 	 */
 	async addTombstone(projectId: string, input: Readonly<{ threadId: string; targetPosition: number; author: ReviewAuthor; audit?: Readonly<{ action: 'review.message_deleted' | 'review.decision_deleted'; actor: AuditActor; details: AuditEventInput['details'] }>; claimActive?: (claim: string) => boolean }>): Promise<Readonly<{ tombstone: ReviewTombstoneRecord; cleanup: boolean }> | 'duplicate' | 'claimed' | undefined> {
 		const now = this.#now()
@@ -614,7 +613,9 @@ export class ReviewThreadStore {
 	async projectsWithArchiveWork(closedBefore: number): Promise<readonly string[]> {
 		const threads = await this.#db.selectFrom('review_threads').select('project_id').distinct().where('state', 'in', [...FINALIZED_REVIEW_STATES]).where('closed_at', '<=', closedBefore).execute()
 		const tombstones = await this.#db.selectFrom('review_tombstones').select('project_id').distinct().execute()
-		return [...new Set([...threads, ...tombstones].map(row => row.project_id))].sort()
+		// 還有要從 clone 刪的 blob（D297）：之前沒刪成的，下一次歸檔 fetch 之後刪。
+		const doomed = await this.#db.selectFrom('review_archive_objects').select('project_id').distinct().where('doomed', '=', 1).execute()
+		return [...new Set([...threads, ...tombstones, ...doomed].map(row => row.project_id))].sort()
 	}
 
 	/** 歸檔的操作紀錄（22 §4、27 §4 第 5 點：系統歸檔記進操作紀錄），服務自己執行（`system`）。專案正在刪除時不記。 */

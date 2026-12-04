@@ -219,7 +219,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		})
 		holder.merges = merges
 		/** 和這個專案共用資料庫、clone 和佇列的歸檔服務（`makeArchiver` 模擬重新啟動）。 */
-		const makeArchiver = () => createReviewArchiver({
+		const makeArchiver = (overrides: Partial<ReviewArchiverOptions> = {}) => createReviewArchiver({
 			projects: async () => projects,
 			repositories: async () => repositories,
 			reviews: async () => reviewStore,
@@ -235,6 +235,7 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 			// 共用資料庫：排程只看這個專案。
 			listProjects: async () => [g0.projectId],
 			...options.archiver,
+			...overrides,
 		})
 		const archiver = makeArchiver()
 		holder.archiver = archiver
@@ -263,6 +264,37 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		const remoteTip = () => git(remote.path, 'rev-parse', 'refs/heads/main').trim()
 		const auditOf = async () => [...await listAudit(database.db, { scope: 'project', projectId: g0.projectId, limit: 1000 })].reverse()
 		return { ...g0, remote, home, admin, clock, reviewStore, service, fetcher, merges, reviews, archiver, makeArchiver, roleId, member, agentOf, resolvedThread, remoteTip, auditOf }
+	}
+
+	type Harness = Awaited<ReturnType<typeof harness>>
+
+	/** 立刻歸檔（封存專案那一次）因為遠端已經有內容不同的檔案被退回：這些留言串的內容寫進了 clone、記了紀錄。 */
+	async function heldWithBlobs(h: Harness, threadIds: readonly string[]): Promise<void> {
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		for (const id of threadIds) {
+			await mkdir(join(work, '.specdesk', 'reviews', id, 'messages'), { recursive: true })
+			await writeFile(join(work, '.specdesk', 'reviews', id, 'messages', '1.json'), '{"not":"ours"}\n')
+		}
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'external')
+		git(work, 'push', '-q', 'origin', 'main')
+		await h.archiver.archiveFinalizedThreads(h.projectId)
+	}
+
+	/**
+	 * 等待時間一小時的專案：B 可以歸檔；A 還在等待時間內，但內容（`body`）已經寫進 clone（之前被退回的立刻歸檔），作者還能修改。
+	 */
+	async function busyThreads(h: Harness, writer: Parameters<Harness["resolvedThread"]>[0], pm: Parameters<Harness["resolvedThread"]>[1], body: string) {
+		const b = await h.resolvedThread(writer, pm, { node: R0, body: '可以歸檔的 B' })
+		h.clock.now += 2 * HOUR
+		const a = await h.resolvedThread(writer, pm, { node: R1, body })
+		await heldWithBlobs(h, [b.id, a.id])
+		const work = h.remote.workTree
+		git(work, 'rm', '-q', '-r', `.specdesk/reviews/${b.id}`)
+		git(work, 'commit', '-q', '-m', 'drop the conflict of B')
+		git(work, 'push', '-q', 'origin', 'main')
+		return { b, a }
 	}
 
 	it('records a Decision on resolve with the digest of the version decided on; it needs the finalize permission and is not taken by dismiss (D76, D125, D265)', async () => {
@@ -1207,6 +1239,228 @@ describe.each(TEST_DATABASE_KINDS)('review archive and Decisions on %s (P1-11)',
 		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.id] })
 		expect(git(h.clone, 'cat-file', '-t', oid).trim()).toBe('blob')
 		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
+	})
+
+	it('keeps content that landed under an unknown push result after someone edits the archived file: hides it, never redacts it or removes its blob (D297, D292)', async () => {
+		// push 其實落地了，但回報失敗、遠端追蹤分支沒有更新，也查不到遠端：結果不明。
+		const bin = join(base, `git-${randomBytes(4).toString('hex')}`)
+		const flag = join(bin, 'break-push')
+		const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+		await mkdir(bin, { recursive: true })
+		await writeFile(join(bin, 'git'), `#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = ls-remote ] && [ -f '${flag}' ]; then echo 'fatal: unable to access the remote' >&2; exit 128; fi; if [ "$arg" = push ] && [ -f '${flag}' ]; then old=$('${real}' rev-parse refs/remotes/origin/main); '${real}' "$@" >/dev/null 2>&1; '${real}' update-ref refs/remotes/origin/main "$old"; echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128; fi; done\nexec '${real}' "$@"\n`)
+		await chmod(join(bin, 'git'), 0o755)
+		const path = process.env.PATH
+		process.env.PATH = `${bin}:${path ?? ''}`
+		cleanups.push(async () => { process.env.PATH = path })
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const projectAdmin = await h.member('project-admin')
+		const thread = await h.resolvedThread(writer, pm, { body: 'LANDED-THEN-EDITED' })
+		h.clock.now += 25 * HOUR
+		await writeFile(flag, '')
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'failed', reason: 'result_unknown' })
+		await rm(flag)
+		const landed = git(h.remote.path, 'rev-parse', 'refs/heads/main').trim()
+		const oldOid = git(h.remote.path, 'rev-parse', `${landed}:.specdesk/reviews/${thread.id}/messages/0.json`).trim()
+		expect((await h.reviews.removeMessage(h.projectId, thread.id, 0, projectAdmin)).removal).toBe('tombstone')
+		// 落地之後，有人在歸檔分支上改了這個檔案。
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		await writeFile(join(work, '.specdesk', 'reviews', thread.id, 'messages', '0.json'), '{"touched":"by a person"}\n')
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'someone edits the archived file')
+		git(work, 'push', '-q', 'origin', 'main')
+		// 內容已經在 Git 的歷史裡：不清內容（D292 只是不顯示），留言串照分支上的檔案不同退回，刪除標記跟著留在資料庫。
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'held', held: [{ threadId: thread.id, codes: ['review_archive.existing_differs'] }] })
+		expect(await database.db.selectFrom('review_messages').select(['body', 'redacted_at']).where('thread_id', '=', thread.id).where('position', '=', 0).executeTakeFirstOrThrow()).toEqual({ body: 'LANDED-THEN-EDITED', redacted_at: null })
+		expect(await h.reviewStore.tombstones(h.projectId, thread.id)).toHaveLength(1)
+		expect(git(h.clone, 'cat-file', '-t', oldOid).trim()).toBe('blob')
+		execFileSync('git', ['rev-list', '--objects', 'refs/remotes/origin/main'], { cwd: h.clone, stdio: 'ignore' })
+	})
+
+	it('keeps a blob that only an older commit of a remote branch still refers to (D297)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		// 歸檔分支的一個舊 commit 有這個檔案，之後被改掉了。
+		const work = h.remote.workTree
+		git(work, 'pull', '-q', 'origin', 'main')
+		const relative = `reviews/${thread.id}/thread.json`
+		await mkdir(join(work, '.specdesk', 'reviews', thread.id), { recursive: true })
+		await writeFile(join(work, '.specdesk', relative), '{"landed":"once"}\n')
+		git(work, 'add', '-A')
+		git(work, 'commit', '-q', '-m', 'archive')
+		const oid = git(work, 'rev-parse', `HEAD:.specdesk/${relative}`).trim()
+		// 改了兩次：最新的 commit 自己的差異也不會提到這個 blob。
+		await writeFile(join(work, '.specdesk', relative), '{"changed":"later"}\n')
+		git(work, 'commit', '-q', '-am', 'changed later')
+		await writeFile(join(work, '.specdesk', relative), '{"changed":"again"}\n')
+		git(work, 'commit', '-q', '-am', 'changed again')
+		git(work, 'push', '-q', 'origin', 'main')
+		expect((await h.fetcher.fetchNow(h.projectId)).fetched).toBe(true)
+		await h.reviewStore.recordArchiveObjects(h.projectId, [{ threadId: thread.id, path: relative, oid }])
+		await database.db.updateTable('review_archive_objects').set({ doomed: 1 }).where('oid', '=', oid).execute()
+		expect(await h.archiver.cleanupObjects(h.projectId)).toBe('done')
+		expect(git(h.clone, 'cat-file', '-t', oid).trim()).toBe('blob')
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
+	})
+
+	it('removes the blobs of a superseded version that a deletion during an archive run skipped as busy, by the end of that run (D297)', async () => {
+		const holder: { during?: () => Promise<void> } = {}
+		const h = await harness({ archiver: { waitMs: HOUR, beforePush: async () => { await holder.during?.() } } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: h.clone, maxBuffer: 256 * 1024 * 1024 }).toString('latin1')
+		const { b, a } = await busyThreads(h, writer, pm, 'BUSY-OLD-A')
+		let during: unknown
+		holder.during = async () => {
+			holder.during = undefined
+			// A 還在等待時間內（這一次不歸檔）：作者修改，舊版本寫進過 clone。
+			await h.reviews.editMessage(h.projectId, a.id, 0, { body: '新的版本' }, writer)
+			during = await h.archiver.cleanupObjects(h.projectId)
+		}
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [b.id] })
+		expect(during).toBe('busy')
+		expect(objects()).not.toContain('BUSY-OLD-A')
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
+	})
+
+	it('removes the blobs a deletion marked after the run\'s last cleanup read its list, once the run lets go (D297)', async () => {
+		const flag = { on: false }
+		const h = await harness({ archiver: { waitMs: HOUR, afterPush: async () => { flag.on = true } } })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: h.clone, maxBuffer: 256 * 1024 * 1024 }).toString('latin1')
+		const { b, a } = await busyThreads(h, writer, pm, 'LATE-OLD-A')
+		const original = h.reviewStore.doomedArchiveObjects.bind(h.reviewStore)
+		let during: unknown
+		h.reviewStore.doomedArchiveObjects = async (projectId?: string) => {
+			const listed = await original(projectId)
+			// 歸檔最後一次刪除剛讀完清單：這時候才修改，刪除被當成 busy 跳過。
+			if (flag.on && projectId !== undefined) {
+				flag.on = false
+				await h.reviews.editMessage(h.projectId, a.id, 0, { body: '新的版本' }, writer)
+				during = 'edited'
+			}
+			return listed
+		}
+		cleanups.push(async () => { h.reviewStore.doomedArchiveObjects = original })
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [b.id] })
+		expect(during).toBe('edited')
+		expect(objects()).not.toContain('LATE-OLD-A')
+		expect(await original(h.projectId)).toEqual([])
+	})
+
+	it('counts blobs left to remove as archive work, so the next scheduled run removes them (D297)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		expect(await h.reviewStore.projectsWithArchiveWork(0)).not.toContain(h.projectId)
+		await h.reviewStore.recordArchiveObjects(h.projectId, [{ threadId: thread.id, path: `reviews/${thread.id}/thread.json`, oid: 'b'.repeat(40) }])
+		expect(await h.reviewStore.projectsWithArchiveWork(0)).not.toContain(h.projectId)
+		await database.db.updateTable('review_archive_objects').set({ doomed: 1 }).where('oid', '=', 'b'.repeat(40)).execute()
+		expect(await h.reviewStore.projectsWithArchiveWork(0)).toContain(h.projectId)
+	})
+
+	it('removes the blobs of a withdrawn message and a withdrawn Decision that an archive wrote into the clone (D75, D297)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm, { body: 'WITHDRAWN-MSG-v1', decision: 'WITHDRAWN-DEC-v1' })
+		await heldWithBlobs(h, [thread.id])
+		const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: h.clone, maxBuffer: 256 * 1024 * 1024 }).toString('latin1')
+		expect(objects()).toContain('WITHDRAWN-MSG-v1')
+		expect(objects()).toContain('WITHDRAWN-DEC-v1')
+		expect(await h.reviews.removeMessage(h.projectId, thread.id, 0, writer)).toMatchObject({ removal: 'withdrawn' })
+		expect(objects()).not.toContain('WITHDRAWN-MSG-v1')
+		expect(await h.reviews.removeDecision(h.projectId, thread.id, pm)).toMatchObject({ removal: 'withdrawn' })
+		expect(objects()).not.toContain('WITHDRAWN-DEC-v1')
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
+	})
+
+	it('does not remove blobs at startup when the fetch fails, and removes them at a later archive run (D297)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const projectAdmin = await h.member('project-admin')
+		const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: h.clone, maxBuffer: 256 * 1024 * 1024 }).toString('latin1')
+		const thread = await h.resolvedThread(writer, pm, { body: 'STARTUP-FETCH-FAILS' })
+		await heldWithBlobs(h, [thread.id])
+		// 請求的路徑刪不掉（資料夾唯讀），紀錄留著。
+		const store = resolve(h.clone, git(h.clone, 'rev-parse', '--git-path', 'objects').trim())
+		const oids = (await database.db.selectFrom('review_archive_objects').select('oid').where('thread_id', '=', thread.id).execute()).map(row => row.oid)
+		const folders = [...new Set(oids.map(oid => join(store, oid.slice(0, 2))))]
+		for (const folder of folders) await chmod(folder, 0o555)
+		await h.reviews.removeMessage(h.projectId, thread.id, 0, projectAdmin)
+		for (const folder of folders) await chmod(folder, 0o755)
+		expect(objects()).toContain('STARTUP-FETCH-FAILS')
+		// 重新啟動時 fetch 失敗：不刪（遠端的狀態不確定）。
+		let fetched: () => void = () => {}
+		const attempted = new Promise<void>((done) => { fetched = done })
+		const restarted = h.makeArchiver({ fetchNow: async () => { fetched(); return { fetched: false, reason: 'closed' } } })
+		restarted.start()
+		await attempted
+		await new Promise(r => setTimeout(r, 1000))
+		await restarted.close()
+		expect(objects()).toContain('STARTUP-FETCH-FAILS')
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toHaveLength(1)
+		// 之後的歸檔 fetch 成功：刪掉。
+		await h.archiver.runProject(h.projectId)
+		expect(objects()).not.toContain('STARTUP-FETCH-FAILS')
+		expect(await h.reviewStore.doomedArchiveObjects(h.projectId)).toEqual([])
+	})
+
+	it('does not remove blobs before retrying when the archive branch moved during the push, since the push may have landed (D297, D183)', async () => {
+		// push 其實落地了，接著別人又在上面加了 commit；push 回報失敗、遠端追蹤分支沒有更新：重試。
+		const bin = join(base, `git-${randomBytes(4).toString('hex')}`)
+		const flag = join(bin, 'land-then-move')
+		const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+		await mkdir(bin, { recursive: true })
+		const holder: { threadId?: string; fetch?: (id: string) => ReturnType<ReviewArchiverOptions['fetchNow']>; fetches: number; presentAtRefetch?: boolean } = { fetches: 0 }
+		const h = await harness({ archiver: {
+			beforePush: async (_projectId, attempt) => {
+				// 防線：第一次 push 前把要 push 的 thread.json 標成要刪（模擬 push 中的 blob 被標記）。
+				if (attempt === 1 && holder.threadId !== undefined) await database.db.updateTable('review_archive_objects').set({ doomed: 1 }).where('thread_id', '=', holder.threadId).where('path', '=', `reviews/${holder.threadId}/thread.json`).execute()
+			},
+			// 重試的 fetch 之前：可能已經落地的 blob 要還在 clone 裡（之後的 fetch 不一定會把它補回來）。
+			fetchNow: async (id) => {
+				holder.fetches++
+				if (holder.fetches === 2 && holder.threadId !== undefined) {
+					const landed = git(h.remote.path, 'rev-parse', `refs/heads/main:.specdesk/reviews/${holder.threadId}/thread.json`).trim()
+					try {
+						execFileSync('git', ['cat-file', '-e', landed], { cwd: h.clone, stdio: 'ignore' })
+						holder.presentAtRefetch = true
+					}
+					catch {
+						holder.presentAtRefetch = false
+					}
+				}
+				return holder.fetch!(id)
+			},
+		} })
+		holder.fetch = id => h.fetcher.fetchNow(id)
+		const remote = h.remote.path
+		await writeFile(join(bin, 'git'), `#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = push ] && [ -f '${flag}' ]; then rm -f '${flag}'; old=$('${real}' rev-parse refs/remotes/origin/main); '${real}' "$@" >/dev/null 2>&1; top=$('${real}' --git-dir='${remote}' rev-parse refs/heads/main); tree=$('${real}' --git-dir='${remote}' rev-parse "$top^{tree}"); next=$(echo meanwhile | GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@example.com GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@example.com '${real}' --git-dir='${remote}' commit-tree "$tree" -p "$top"); '${real}' --git-dir='${remote}' update-ref refs/heads/main "$next"; '${real}' update-ref refs/remotes/origin/main "$old"; echo ' ! [rejected] main -> main (stale info)' >&2; exit 1; fi; done\nexec '${real}' "$@"\n`)
+		await chmod(join(bin, 'git'), 0o755)
+		const path = process.env.PATH
+		process.env.PATH = `${bin}:${path ?? ''}`
+		cleanups.push(async () => { process.env.PATH = path })
+		const pm = await h.member('pm')
+		const writer = await h.member('qa')
+		const thread = await h.resolvedThread(writer, pm)
+		holder.threadId = thread.id
+		h.clock.now += 25 * HOUR
+		await writeFile(flag, '')
+		// 第二次照遠端確定：已經落地，不再 commit。
+		expect(await h.archiver.runProject(h.projectId)).toMatchObject({ kind: 'archived', archivedThreads: [thread.id], commits: [] })
+		expect(holder.fetches).toBe(2)
+		expect(holder.presentAtRefetch).toBe(true)
+		const oid = git(h.remote.path, 'rev-parse', `refs/heads/main:.specdesk/reviews/${thread.id}/thread.json`).trim()
+		expect(git(h.clone, 'cat-file', '-t', oid).trim()).toBe('blob')
+		execFileSync('git', ['rev-list', '--objects', 'refs/remotes/origin/main'], { cwd: h.clone, stdio: 'ignore' })
 	})
 
 	it('records a blob again as needed when the same content comes back (D297)', async () => {

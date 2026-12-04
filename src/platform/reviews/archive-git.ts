@@ -60,6 +60,32 @@ export async function listTreeEntries(session: GitSession, cwd: string, commit: 
 }
 
 /**
+ * 遠端歷史（`--remotes=origin` 走得到的每個 commit，包括合併）裡曾經出現在這些路徑上的 blob（D297）。判斷內容有沒有落地要看歷史，不只看
+ * 分支最新的 commit：落地之後檔案可能又被改掉，舊的 blob 仍然被歷史引用。路徑是 repo 裡的相對路徑。
+ */
+export async function remoteHistoryBlobs(session: GitSession, cwd: string, paths: readonly string[]): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+	const found = new Map<string, Set<string>>()
+	for (let start = 0; start < paths.length; start += 200) {
+		const listed = check('read the archive history', await session.run(['log', '--remotes=origin', '-m', '--no-renames', '--format=', '--raw', '--no-abbrev', '-z', '--', ...paths.slice(start, start + 200)], { cwd }))
+		const tokens = listed.split('\0')
+		for (let index = 0; index < tokens.length; index++) {
+			const meta = tokens[index]!.replace(/^\n+/u, '')
+			if (!meta.startsWith(':')) continue
+			const path = tokens[++index]
+			if (!path) continue
+			const [, , before, after] = meta.slice(1).split(' ')
+			for (const oid of [before, after]) {
+				if (!oid || /^0+$/u.test(oid)) continue
+				const set = found.get(path) ?? new Set<string>()
+				set.add(oid)
+				found.set(path, set)
+			}
+		}
+	}
+	return found
+}
+
+/**
  * 一個歸檔 commit：tree 是 `parent` 的 tree 加上 `entries`（repo 裡的相對路徑和 blob ID，一般檔案），唯一的 parent 是 `parent`，author
  * 和 committer 是 `identity`。`message` 拿到 tree 和 parents，回傳完整的訊息（加上簽章，D216）。不移動任何 ref。
  */

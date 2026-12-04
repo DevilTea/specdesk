@@ -282,7 +282,8 @@ export type ReviewServiceOptions = Readonly<{
 	archive?: ArchiveReader
 	/**
 	 * 歸檔的標記和 clone 的清理（D297，伺服器接到 `review-archive.ts`）：`isActive` 判斷留言串上的標記是不是正在進行的歸檔（只有那時拒絕
-	 * 新增刪除標記）；`cleanup` 刪掉清掉內容的留言串之前寫進 clone 的 blob（只刪那些 loose 物件）。沒給時有標記一律當成正在進行，也不清。
+	 * 新增刪除標記）；`cleanup` 在清掉內容、修改或撤回訊息和 Decision 之後，刪掉舊內容之前寫進 clone 的 blob（只刪那些 loose 物件）。沒給時
+	 * 有標記一律當成正在進行，也不清。
 	 */
 	archiveClaims?: Readonly<{ isActive: (claim: string) => boolean; cleanup: (projectId: string) => Promise<unknown> }>
 	/**
