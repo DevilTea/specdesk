@@ -228,7 +228,7 @@ Specdesk-Merged-By: 林小美 <account:0192…>
   - `merge-change-set`：另外帶 `Change-Set` 和 `Approved-By`；
   - `change-set` 和 `merge-change-set` 的最後一行是 `Specdesk-Signature`，服務對這個 merge commit 的 HMAC 簽章（D216）；
   - `archive`：系統歸檔（D74），沒有人的欄位；最後一行也是 `Specdesk-Signature`，分支合併時才認得出是服務產生的〔推得：D180、D216，見 [23](23-git-team-server.md) §5.1〕；
-  - `change-set-backup`：變更集的遠端備份（D87），帶 `Change-Set`、`Target`、`Created-By`，以及 `Title`、`Author`（每位寫入者一行）、`Base`（D184）。還沒解的衝突每個一行 `Specdesk-Conflict: <我方版本的 commit> <Workspace 內的路徑>`，那個 commit 也是備份 commit 的 parent 之一〔推得：D87、D176，見 [23](23-git-team-server.md) §3〕。`Specdesk-Sequence` 記備份當時的寫入序號（D182）。變更集裡的 Lifecycle 改名紀錄每次一行 `Specdesk-Lifecycle-Rename: <JSON>`，依改名順序排列，還原時一起復原；沒有這行的備份照樣讀得到〔共識：D299〕。合併變更集的備份另外帶 `Source` 和 `Source-Commit`，來源 commit 也是備份 commit 的 parent 之一〔推得：D128、D184〕。最後一行是 `Specdesk-Signature`，服務對這個備份的 HMAC 簽章（D210）。
+  - `change-set-backup`：變更集的遠端備份（D87），帶 `Change-Set`、`Target`、`Created-By`，以及 `Title`、`Author`（每位寫入者一行）、`Base`（D184）。還沒解的衝突每個一行 `Specdesk-Conflict: <我方版本的 commit> <Workspace 內的路徑>`，那個 commit 也是備份 commit 的 parent 之一〔推得：D87、D176，見 [23](23-git-team-server.md) §3〕。`Specdesk-Sequence` 記備份當時的寫入序號（D182）。變更集裡的 Lifecycle 改名紀錄每次一行 `Specdesk-Lifecycle-Rename: <JSON>`（Lifecycle ID、`renames`、改名前後的 `model` digest，以及那次寫入的序號 `writeSequence`；序號遞增而且不超過 `Specdesk-Sequence`〔推得：D182、D299〕），依改名順序排列，還原時一起復原；沒有這行的備份照樣讀得到〔共識：D299〕。合併變更集的備份另外帶 `Source` 和 `Source-Commit`，來源 commit 也是備份 commit 的 parent 之一〔推得：D128、D184〕。最後一行是 `Specdesk-Signature`，服務對這個備份的 HMAC 簽章（D210）。
 - **身分**（D129）：寫成「顯示名稱 `<account:內部 ID>`」。透過 token 時加上 `via agent-token:ID` 或 `via personal-token:ID`；在 Workbench 登入操作時不加（D85）。
   - 寫顯示名稱，查 Git 歷史時看得懂，離開平台也看得懂。代價是名稱會永久留在歷史裡，和 D75 一樣無法抹除。
   - 不寫 email；不寫 token 名稱，因為名稱可以改，也可能透露用途。

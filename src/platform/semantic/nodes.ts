@@ -30,16 +30,16 @@ import {
  *   - 省略一個已刪除的節點：照原樣保留（讀取預設不列出已刪除的節點，拿讀到的內容改寫時本來就不會有它們）；
  *   - 已刪除的節點一律放在列表最後、依 ID 排序，所以讀到的內容原樣寫回時 revision 不變。
  * - **正規化**：關係目標依 ID 排序（目標是集合，順序沒有意義；spec-tool 也排序），所以同樣的內容寫出同樣的位元組；
- *   `uiNotNeeded: false` 等於沒有寫。重複的目標不合併，照 D250 拒絕。診斷的 `path` 一律對應呼叫端寫的位置：內容本身的檢查在
+ *   `uiNotNeeded: false`、`definition: false`（D280）等於沒有寫。重複的目標不合併，照 D250 拒絕。診斷的 `path` 一律對應呼叫端寫的位置：內容本身的檢查在
  *   排序之前做，儲存引擎回報的關係種類錯誤換回排序前的位置。
  */
 
 type EmbeddedInput = Readonly<{ id?: string; statement: string; anchors?: readonly Anchor[]; decisionTable?: DecisionTable; notes?: string }> | Readonly<{ id: string; deleted: true }>
 
-/** 寫入的內容：和儲存的格式相同，只是內嵌節點的 `id` 可以省略（新的節點）、可以寫成 `{ id, deleted: true }`（刪除），`uiNotNeeded` 可以是 `false`。 */
+/** 寫入的內容：和儲存的格式相同，只是內嵌節點的 `id` 可以省略（新的節點）、可以寫成 `{ id, deleted: true }`（刪除），`uiNotNeeded`、`definition` 可以是 `false`。 */
 export type SemanticInput = Readonly<{
 	story: SemanticData['story']
-	feature: Omit<SemanticData['feature'], 'rules'> & Readonly<{ rules: readonly (EmbeddedInput & Readonly<{ uiNotNeeded?: boolean }>)[] }>
+	feature: Omit<SemanticData['feature'], 'rules'> & Readonly<{ rules: readonly (EmbeddedInput & Readonly<{ uiNotNeeded?: boolean; definition?: boolean }>)[] }>
 	contract: Omit<SemanticData['contract'], 'clauses'> & Readonly<{ clauses: readonly (EmbeddedInput & Readonly<{ constrains?: readonly string[] }>)[] }>
 	scenario: SemanticData['scenario']
 }>
@@ -290,6 +290,8 @@ function embeddedFor(generateId: () => string, kind: SemanticResourceKind, field
 			}
 		}
 		if (node.uiNotNeeded === false) delete node.uiNotNeeded
+		// Clause 沒有 `definition`（D280），寫了 `false` 也照樣是不認得的欄位。
+		if (kind === 'feature' && node.definition === false) delete node.definition
 		return node
 	})
 	// 省略的節點：已刪除的照原樣保留在最後；沒有刪除的拒絕（刪除要明確，D252）。

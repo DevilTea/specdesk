@@ -9,7 +9,7 @@ import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, NO_LIFECYCLES, type DecisionTableFindingLevel, type LifecycleDomainResolver } from './decision-table-check'
 import { eventPathOf, replayEventPath, type EventPathLifecycle, type EventPathReplay } from './event-path'
 import { validateLifecycleData } from './lifecycle'
-import { lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
+import { checkLifecycle, lifecycleDomainResolver, lifecycleModelRefusals } from './lifecycle-check'
 import type { SemanticSource } from './nodes'
 import { DERIVED_FROM_FIELD, DERIVED_FROM_TARGET_KINDS, derivedFromRefs, EMBEDDED_FIELDS, LIFECYCLE_RESOURCE_KIND, relationFields, SCENARIO_FIXTURES_FIELD, scenarioFixtureRefs, SEMANTIC_RESOURCE_KINDS, validateSemanticData, type SemanticResourceKind } from './schema'
 import { TEXT_REF_RELATION, TEXT_REF_TARGET_KINDS, textRefIds } from './text-refs'
@@ -187,7 +187,9 @@ export function checkedScenarioCells(index: DerivedIndex): readonly CheckedScena
 /**
  * Lifecycle 的集合（P1-17，`semantic/lifecycles/<id>.json`）：資源本身是節點，目前沒有往外的引用。schema 是寫入時的同一份檢查
  * （`validateLifecycleData` 和 merifold `define()` 的 error，`lifecycle-check.ts`），只有繞過服務的檔案才會有；超過檢查預算的
- * `define()` 和 assertion 是建議性的結果，不在這裡（D241）。檢查列出沒有 condition Rule 的條件事件（P1-18，`anchors.ts`）。
+ * `define()` 和 assertion 是建議性的結果，不在 schema 裡（D241）。檢查列出沒有 condition Rule 的條件事件（P1-18，`anchors.ts`），
+ * 以及 `checkLifecycle` 的建議性診斷：`define()` 的 warning、assertion 的 FAIL、「檢查沒有完成」和整合層的 lint（P1-19；24 §1：
+ * `validate` 包含 Lifecycle 的全部檢查），每一筆帶 `kind`（D265、D276）。已軟刪除的 Lifecycle 不列建議性診斷（和決策表一致，D252）。
  */
 export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	kind: LIFECYCLE_RESOURCE_KIND,
@@ -200,8 +202,16 @@ export const LIFECYCLE_INDEX_CONTRIBUTOR: IndexContributor = Object.freeze({
 	},
 	// 條件事件沒有 condition Rule（P1-18，11 §7.3、§7.4，D232、D241）：要看錨定它的 Rule、Clause。
 	checksReferrers: true,
-	check: async (resource: IndexedResource, index: DerivedIndex) => conditionEventFindings(resource, index),
+	check: async (resource: IndexedResource, index: DerivedIndex) => [...conditionEventFindings(resource, index), ...lifecycleCheckFindings(resource)],
 })
+
+/** 一份 Lifecycle 的建議性檢查結果，換成 `validate` 的診斷（外殼或模型本身不合法的已經在 schema 診斷裡）。 */
+function lifecycleCheckFindings(resource: IndexedResource): readonly ValidationDiagnostic[] {
+	if (resource.deleted) return []
+	return checkLifecycle(resource.data).findings
+		.filter(finding => finding.level === 'advisory')
+		.map(finding => ({ ...finding, level: 'advisory' as const, file: resource.file, node: resource.id }))
+}
 
 /** 衍生索引裡的資源當成讀取的來源（只讀得到讀得懂的資源；`revision` 不需要，留空）。 */
 function indexSource(index: DerivedIndex): SemanticSource {

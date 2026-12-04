@@ -515,6 +515,105 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 	},
 	{
 		version: 15,
+		name: 'review-archive',
+		// 歸檔和 Decision（P1-11、27 §4；D73–D76、D99、D265）：resolve 時記錄的 Decision（一個留言串最多一筆）；訊息在等待時間內的修改和
+		// 撤回（D75）；歸檔進行中的標記和沒有自動歸檔的原因；歸檔之後的刪除標記（D75，還沒寫進 Git 的那些）。歸檔落地之後，留言串、訊息、
+		// Decision 和刪除標記從資料庫刪掉（D72），之後從歸檔分支讀。欄位的意思見 `schema.ts`。刪除標記不設留言串的外鍵：它指向的留言串已經
+		// 歸檔、不在資料庫裡。外鍵不設 ON DELETE，刪除專案時由 `deleteProjectReviewRows` 先刪。
+		up: async (db) => {
+			await db.schema.alterTable('review_threads').addColumn('archive_claim', 'text').execute()
+			await db.schema.alterTable('review_threads').addColumn('archive_held', 'text').execute()
+			await db.schema.alterTable('review_threads').addColumn('archive_landed', 'bigint').execute()
+			await db.schema.alterTable('review_messages').addColumn('edited_at', 'bigint').execute()
+			await db.schema.alterTable('review_messages').addColumn('withdrawn_at', 'bigint').execute()
+			await db.schema.alterTable('review_messages').addColumn('redacted_at', 'bigint').execute()
+			await db.schema.createTable('review_decisions')
+				.addColumn('thread_id', 'text', column => column.primaryKey().references('review_threads.id'))
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('body', 'text', column => column.notNull())
+				.addColumn('author_account_id', 'text', column => column.notNull())
+				.addColumn('author_via', 'text', column => column.notNull())
+				.addColumn('author_name', 'text', column => column.notNull())
+				.addColumn('author_token_name', 'text')
+				.addColumn('author_agent', 'integer', column => column.notNull())
+				.addColumn('seen_change_set_id', 'text')
+				.addColumn('seen_branch', 'text')
+				.addColumn('seen_commit', 'text')
+				.addColumn('seen_write_sequence', 'integer')
+				.addColumn('seen_anchor', 'text')
+				.addColumn('seen_digest', 'text')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('edited_at', 'bigint')
+				.addColumn('redacted_at', 'bigint')
+				.execute()
+			await db.schema.createTable('review_tombstones')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('thread_id', 'text', column => column.notNull())
+				.addColumn('target_position', 'integer', column => column.notNull())
+				.addColumn('author_account_id', 'text', column => column.notNull())
+				.addColumn('author_via', 'text', column => column.notNull())
+				.addColumn('author_name', 'text', column => column.notNull())
+				.addColumn('author_token_name', 'text')
+				.addColumn('author_agent', 'integer', column => column.notNull())
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addColumn('archive_claim', 'text')
+				.addColumn('archive_held', 'text')
+				.addColumn('redact_pending', 'integer', column => column.notNull().defaultTo(0))
+				.addUniqueConstraint('review_tombstones_target', ['project_id', 'thread_id', 'target_position'])
+				.execute()
+			await db.schema.createTable('review_archive_objects')
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('oid', 'text', column => column.notNull())
+				.addColumn('thread_id', 'text', column => column.notNull())
+				.addColumn('path', 'text', column => column.notNull())
+				.addColumn('doomed', 'integer', column => column.notNull().defaultTo(0))
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addPrimaryKeyConstraint('review_archive_objects_pk', ['project_id', 'oid'])
+				.execute()
+			await db.schema.createTable('review_archive_slots')
+				.addColumn('project_id', 'text', column => column.primaryKey().references('projects.id'))
+				.addColumn('last_slot', 'bigint', column => column.notNull())
+				.execute()
+		},
+	},
+	{
+		version: 16,
+		name: 'review-mentions-inbox',
+		// mention 和收件匣（P1-12、27 §5、D150）：訊息 mention 的對象，和每個收到通知的帳號在收件匣裡的一列（mention 職責時在送出的當下
+		// 展開成擁有它的成員）。欄位的意思見 `schema.ts`。兩個表格都用「留言串 ID + 訊息位置」指向訊息，不設留言串和訊息的外鍵：留言串
+		// 歸檔之後從資料庫刪掉（P1-11、D72），通知要留著。收件匣的帳號設外鍵（帳號不會被刪掉）；mention 的對象（帳號或職責）不設，紀錄要比
+		// 成員關係和職責活得久（職責可以刪）。刪除專案時由 `deleteProjectInboxRows` 刪掉。
+		up: async (db) => {
+			await db.schema.createTable('review_mentions')
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('thread_id', 'text', column => column.notNull())
+				.addColumn('message_position', 'integer', column => column.notNull())
+				.addColumn('position', 'integer', column => column.notNull())
+				.addColumn('target_kind', 'text', column => column.notNull())
+				.addColumn('target_id', 'text', column => column.notNull())
+				.addColumn('target_name', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('review_mentions_pk', ['thread_id', 'message_position', 'position'])
+				.execute()
+			await db.schema.createIndex('review_mentions_project').on('review_mentions').columns(['project_id']).execute()
+			await db.schema.createTable('inbox_items')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('account_id', 'text', column => column.notNull().references('accounts.id'))
+				.addColumn('thread_id', 'text', column => column.notNull())
+				.addColumn('message_position', 'integer', column => column.notNull())
+				.addColumn('direct', 'integer', column => column.notNull())
+				.addColumn('via_roles', 'text', column => column.notNull())
+				.addColumn('read_at', 'bigint')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addUniqueConstraint('inbox_items_account_message', ['account_id', 'thread_id', 'message_position'])
+				.execute()
+			await db.schema.createIndex('inbox_items_recipient').on('inbox_items').columns(['project_id', 'account_id', 'id']).execute()
+			await db.schema.createIndex('inbox_items_message').on('inbox_items').columns(['project_id', 'thread_id', 'message_position']).execute()
+		},
+	},
+	{
+		version: 17,
 		name: 'change-set-lifecycle-renames',
 		// Lifecycle 原子改名的紀錄（P1-23，D287）：變更集裡每一次改名依序一列，記 Lifecycle ID、`renames`（JSON）、改名前後的
 		// 模型 digest，以及那次寫入之後的寫入序號；P1-24 依序對舊模型套用同樣的改名再比較（11 §7.6、21 §5）。紀錄跟著變更集的紀錄

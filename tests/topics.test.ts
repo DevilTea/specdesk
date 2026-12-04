@@ -19,6 +19,7 @@ import { MAX_TOPIC_FILE_BYTES, MAX_TOPIC_LINK_LENGTH, TOPIC_DIRECTORY, TOPIC_RES
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
 import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
+import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { makeStorageProject } from './support/storage-project'
 
 // 驗收依據（P1-09，docs/plan/phase-1.md）：「主題：標題、想法簡述、user story 草稿、參考資料（Asset）；進行中、已封存；語意節點用
@@ -62,7 +63,7 @@ function indexOf(engine: FileNativePersistence): Promise<DerivedIndex> {
 }
 
 async function validate(engine: FileNativePersistence): Promise<readonly ValidationDiagnostic[]> {
-	return validateDerivedIndex(await indexOf(engine))
+	return withoutLifecycleChecks(await validateDerivedIndex(await indexOf(engine)))
 }
 
 const pick = (list: readonly ValidationDiagnostic[]) => list.map(item => [item.level, item.code, item.file, item.path])

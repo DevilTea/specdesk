@@ -6,6 +6,7 @@ import type { PlatformDatabase } from '../platform/database/connection'
 import { getPlatformDatabase } from '../platform/database/runtime'
 import { ProjectService } from '../platform/projects/service'
 import { ProjectRepositoryStore } from '../platform/repositories/store'
+import { InboxStore } from '../platform/reviews/mentions'
 import { ReviewThreadStore } from '../platform/reviews/store'
 import { LastValidSettingsStore } from '../platform/workspace/last-valid-settings'
 
@@ -14,7 +15,7 @@ import { LastValidSettingsStore } from '../platform/workspace/last-valid-setting
  * `SPECDESK_SECRET_KEY` 的 Git 認證子金鑰和平台資料庫建立。資料庫還在 migration 時會等它完成（`getPlatformDatabase`）。
  * 同一個資料庫連線共用同一份；測試關掉再重新開啟資料庫時，會換成新連線的那一份（它們沒有自己的狀態，只有變更的監聽者）。
  */
-let cached: Readonly<{ database: PlatformDatabase; service: ProjectService; repositories: ProjectRepositoryStore; changeSets: ChangeSetStore; approvals: ApprovalStore; branchMerges: BranchMergeStore; lastValidSettings: LastValidSettingsStore; reviews: ReviewThreadStore }> | undefined
+let cached: Readonly<{ database: PlatformDatabase; service: ProjectService; repositories: ProjectRepositoryStore; changeSets: ChangeSetStore; approvals: ApprovalStore; branchMerges: BranchMergeStore; lastValidSettings: LastValidSettingsStore; reviews: ReviewThreadStore; inbox: InboxStore }> | undefined
 
 async function current() {
 	const database = await getPlatformDatabase()
@@ -29,6 +30,7 @@ async function current() {
 			branchMerges: new BranchMergeStore({ db: database.db }),
 			lastValidSettings: new LastValidSettingsStore({ db: database.db }),
 			reviews: new ReviewThreadStore({ db: database.db }),
+			inbox: new InboxStore({ db: database.db }),
 		}
 	}
 	return cached
@@ -63,6 +65,11 @@ export async function getLastValidSettingsStore(): Promise<LastValidSettingsStor
 /** 進行中的 Review 留言串（P1-10）。 */
 export async function getReviewThreadStore(): Promise<ReviewThreadStore> {
 	return (await current()).reviews
+}
+
+/** 收件匣（P1-12）。 */
+export async function getInboxStore(): Promise<InboxStore> {
+	return (await current()).inbox
 }
 
 /** 測試用：丟掉共用的實例（換了平台設定之後）。 */

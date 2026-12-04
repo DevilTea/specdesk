@@ -31,6 +31,7 @@ import { createProjectWriteGate } from '../src/server/projects/write-gate'
 import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
 import { createBareRepository, createG0Project, type BareRepository } from './support/g0'
 import { git, makeDirectoryOutsideGit } from './support/git'
+import { LIFECYCLE_CHECK_CODES, withoutLifecycleChecks } from './support/lifecycle-checks'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 import { writeCurrentWorkspace } from './support/workspace-layout'
 
@@ -363,7 +364,9 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		] }, pm)
 		const id = written.aliases['tmp:cs']!
 		expect(written).toMatchObject({ written: true, changeSet: { writeSequence: 1 } })
-		expect(written.diagnostics.map(item => [item.code, item.resource.id])).toEqual([['lifecycle.define_warning', id], ['lifecycle.assertion_failed', id]])
+		expect(written.diagnostics.map(item => [item.code, item.resource.id])).toEqual([['lifecycle.define_warning', id], ['lifecycle.assertion_failed', id], ['lifecycle.single_outcome_step', id], ['lifecycle.single_outcome_step', id], ['lifecycle.user_cannot_finish', id]])
+		// 每一筆 Lifecycle 的檢查結果只在 diagnostics 出現一次（24 §1），validation 不重複列出。
+		expect(written.validation.filter(item => item.node === id && LIFECYCLE_CHECK_CODES.has(item.code))).toEqual([])
 		const detail = await h.service.get(h.projectId, opened.id, pm)
 		expect(detail.changedPaths).toContain(`semantic/lifecycles/${id}.json`)
 		expect(detail.authors).toEqual([expect.objectContaining({ accountId: pm.accountId, categories: ['semantic'] })])
@@ -441,7 +444,7 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 		const lifecycleRevision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door('opened') }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
 		const report = await h.semantic.validate(h.projectId, opened.id, pm)
-		expect(report.diagnostics.map(item => [item.level, item.code, item.file, item.path])).toEqual([['advisory', 'event_path.blocked', `semantic/scenarios/${scenarioId}.json`, '/eventPath/events/0']])
+		expect(withoutLifecycleChecks(report.diagnostics).map(item => [item.level, item.code, item.file, item.path])).toEqual([['advisory', 'event_path.blocked', `semantic/scenarios/${scenarioId}.json`, '/eventPath/events/0']])
 		expect(report.mergeBlocked).toBe(false)
 		expect(await h.semantic.node(h.projectId, opened.id, scenarioId, pm)).toMatchObject({ replay: { status: 'blocked', checked: false, blocked: { step: 0, event: 'open' } } })
 
@@ -483,13 +486,15 @@ describe.each(TEST_DATABASE_KINDS)('semantic nodes in change sets on %s', { time
 			{ op: 'create', kind: 'rule', owner: featureId, data: { statement: '刷卡失敗不開門', anchors: [{ lifecycleId, event: 'denied', kind: 'condition' }] } },
 		], expectedRevisions: { [featureId]: feature.resource.revision } }, pm)
 		expect(fixed.validation).toEqual([])
-		expect(await h.semantic.validate(h.projectId, opened.id, pm)).toMatchObject({ diagnostics: [], mergeBlocked: false })
+		const clean = await h.semantic.validate(h.projectId, opened.id, pm)
+		expect(withoutLifecycleChecks(clean.diagnostics)).toEqual([])
+		expect(clean.mergeBlocked).toBe(false)
 
 		// 改模型拿掉 close（外殼不用改）：寫入成功，validate 在錨定它的 Rule 上報「目標不存在」，擋 merge。
 		const lifecycleRevision = (await h.semantic.node(h.projectId, opened.id, lifecycleId, pm)).resource.revision
 		await h.semantic.write(h.projectId, opened.id, { operations: [{ op: 'update', id: lifecycleId, data: door({ closed: { on: { open: 'checking' } }, checking: { on: { granted: 'opened', denied: 'closed' } }, opened: { type: 'final' } }, { granted: { condition: true }, denied: { condition: true } }) }], expectedRevisions: { [lifecycleId]: lifecycleRevision } }, pm)
 		const report = await h.semantic.validate(h.projectId, opened.id, pm)
-		expect(report.diagnostics.map(item => [item.level, item.code, item.file, item.path])).toEqual([['error', 'anchor.event_missing', `semantic/features/${featureId}.json`, '/rules/1/anchors/0/event']])
+		expect(withoutLifecycleChecks(report.diagnostics).map(item => [item.level, item.code, item.file, item.path])).toEqual([['error', 'anchor.event_missing', `semantic/features/${featureId}.json`, '/rules/1/anchors/0/event']])
 		expect(report.mergeBlocked).toBe(true)
 	})
 

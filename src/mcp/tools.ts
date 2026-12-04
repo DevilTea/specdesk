@@ -11,10 +11,12 @@ import type { AssetService } from '../server/projects/assets'
 import type { ChangeSetService } from '../server/projects/change-sets'
 import type { FixtureService } from '../server/projects/fixtures'
 import type { TopicService } from '../server/projects/topics'
+import type { InboxService } from '../server/projects/inbox'
+import { inboxQuerySchema } from '../server/inbox-http'
 import type { ReviewService } from '../server/projects/reviews'
 import { listReviewThreadsSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
-import { changesQuerySchema, contractRenameSchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, contractRenameSchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, nodeReadOptions, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -32,7 +34,8 @@ import { configureSchema } from '../server/workspace-settings-http'
  * resolve、dismiss、接受 `ready` 和改阻擋性（24 §1：定案權限不能給 Agent token，D122、D126）。
  *
  * **Review 留言串**（P1-10）的工具不帶 `changeSetId` 參數：留言串不綁分支和變更集（27 §1），看的版本寫在 `at`，錨定在變更集上時寫在
- * `anchor`。
+ * `anchor`。開留言串、回覆和標成 `ready` 可以帶 `mentions`（P1-12）；`list_inbox` 讀擁有者的收件匣，標成已讀只由人在 Workbench
+ * 做（`projects/inbox.ts`）。
  *
  * **列出的條件**（每個請求重新判斷）：
  * - 專案狀態開放 `operation`（29 §8；封存和認證失效時只剩讀取工具）；
@@ -67,6 +70,7 @@ export type McpServices = Readonly<{
 	fixtures: () => FixtureService
 	topics: () => TopicService
 	reviews: () => ReviewService
+	inbox: () => InboxService
 }>
 
 type Listing = 'everyone' | 'any-permission' | 'any-write' | 'any-write-or-merge' | `${string}.write`
@@ -301,7 +305,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'update_workspace_settings',
 		title: 'Change the Workspace configuration in a change set',
-		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules? }; enable_module / disable_module { module: ui | i18n | api | test }; add_partition { name }; rename_partition { partitionId, name }; remove_partition { partitionId }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write; while the settings are conflicted in the change set it is required and must be that revision of the target version (D230). Like every change, it takes effect only after people approve and merge the change set.',
+		description: 'Changes the Workspace configuration inside a change set (config.write). change.op is one of: initialize (create the Workspace in an uninitialized project); replace { settings }; update { branches?, approvals?, personalTokenElevatedPermissions?, modules?, review? } (review.archive: waitHours 1–168, offPeakHour 0–23 in UTC, maxCommitBytes 262144–8388608); enable_module / disable_module { module: ui | i18n | api | test }; add_partition { name }; rename_partition { partitionId, name }; remove_partition { partitionId }. Pass expectedRevision from get_change_set_workspace_settings to refuse a stale write; while the settings are conflicted in the change set it is required and must be that revision of the target version (D230). Like every change, it takes effect only after people approve and merge the change set.',
 		module: CORE_MODULE,
 		operation: 'config.write',
 		listing: 'config.write',
@@ -411,13 +415,16 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'get_semantic_node',
 		title: 'Read one semantic node',
-		description: 'Returns one node by internal ID: a Story, Feature, Contract, Scenario or Lifecycle with its whole content, or a single Rule or Clause. A Lifecycle also carries lifecycle: the model digest and the merifold checks (define() warnings, assertion results, check incomplete), which never block writing (D241). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when a name is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes. When a Rule or Clause statement contains {{ref:<id>}}, statements carries its display text (each reference replaced by the first line of the target statement, marked (deleted) or shown as the ID marked (missing); \\{{ref: shown as literal text) and its references (id, kind, label, deleted, missing); data.statement stays as written, so write that back.',
+		description: 'Returns one node by internal ID: a Story, Feature, Contract, Scenario or Lifecycle with its whole content, or a single Rule or Clause. A Lifecycle also carries lifecycle: the model digest, the merifold checks (define() warnings, assertion results, check incomplete) and the integration checks (missing event titles, initiators or state narratives, a transient step with one outcome, an empty state machine, states a user alone cannot finish from, nondeterminism in the folded view), none of which block writing (D241); each finding has a kind (unfinished, checkIncomplete, knownContradiction, coverageGap or information; 11 §7.4, D265, D276), left out where the RFC has not classified it yet. lifecycleViews [diagrams, folded, enabled] adds lifecycleViews: one state diagram per FSM member, the folded abstract view and the available events table (11 §7.5). A Scenario with an eventPath also carries replay: the events replayed on the Lifecycle from its initial state (walked with the reached states, blocked at a step with the events that could happen there, unknown when the Lifecycle check did not finish, or unresolved when a name is missing), its diagnostics and whether it marks the demonstrated Rules as checked (11 §6, §7.5). resource is the file it lives in (a Rule\'s Feature, a Clause\'s Contract) with the revision to pass in expectedRevisions. A deleted node is returned with deleted: true; a Feature\'s or Contract\'s deleted Rules or Clauses only with includeDeletedNodes. When a Rule or Clause statement contains {{ref:<id>}}, statements carries its display text (each reference replaced by the first line of the target statement, marked (deleted) or shown as the ID marked (missing); \\{{ref: shown as literal text) and its references (id, kind, label, deleted, missing); data.statement stays as written, so write that back.',
 		module: CORE_MODULE,
 		operation: 'changeset.read',
 		listing: 'everyone',
 		readOnly: true,
 		input: z.object({ changeSetId, ...nodeQuerySchema.shape }).strict(),
-		run: async (input, context, services) => services.semantic().node(context.projectId, input.changeSetId, input.id, context.actor, input.includeDeletedNodes === true ? { includeDeletedNodes: true } : {}),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...query } = input
+			return services.semantic().node(context.projectId, id, query.id, context.actor, nodeReadOptions(query))
+		},
 	}),
 	tool({
 		name: 'search_semantic_nodes',
@@ -734,7 +741,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		listing: 'any-permission',
 		readOnly: false,
 		input: replyReviewThreadSchema.extend({ threadId }),
-		run: async (input, context, services) => services.reviews().reply(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+		run: async (input, context, services) => services.reviews().reply(context.projectId, input.threadId, { body: input.body, at: input.at, mentions: input.mentions }, context.actor),
 	}),
 	tool({
 		name: 'mark_review_thread_ready',
@@ -745,7 +752,29 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		listing: 'any-permission',
 		readOnly: false,
 		input: reviewTransitionSchema.extend({ threadId }),
-		run: async (input, context, services) => services.reviews().markReady(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+		run: async (input, context, services) => services.reviews().markReady(context.projectId, input.threadId, { body: input.body, at: input.at, mentions: input.mentions }, context.actor),
+	}),
+	tool({
+		name: 'list_mention_targets',
+		title: 'List members and roles to mention',
+		description: 'Lists who a review message can mention (27 §5, D150): the project\'s current members (accountId, username, displayName) and its roles (roleId, name). Put them in mentions as { accountId } or { roleId } when you open, reply to, mark ready or reopen a thread; a role notifies every member holding it when the message is sent. Agents are not on the roster: mention the person who owns the Agent.',
+		module: CORE_MODULE,
+		operation: 'content.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({}).strict(),
+		run: async (_input, context, services) => services.inbox().mentionTargets(context.projectId, context.actor),
+	}),
+	tool({
+		name: 'list_inbox',
+		title: 'Read the inbox',
+		description: 'Lists the inbox of the person who owns this token in this project (27 §5, D150): every message that mentioned them, directly or through a role they held when it was sent, newest first, with its thread, whether it is read, and the unread count. Paged by cursor; unread: true lists only unread items. Reading does not mark anything read: the person marks items read in the Workbench.',
+		module: CORE_MODULE,
+		operation: 'content.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: inboxQuerySchema,
+		run: async (input, context, services) => services.inbox().list(context.projectId, context.actor, input),
 	}),
 	tool({
 		name: 'reopen_review_thread',
@@ -756,7 +785,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		listing: 'any-permission',
 		readOnly: false,
 		input: replyReviewThreadSchema.extend({ threadId }),
-		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at, mentions: input.mentions }, context.actor),
 	}),
 ])
 

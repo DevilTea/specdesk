@@ -49,7 +49,8 @@ import { replaceTextRefAliases, textRefCount } from './text-refs'
  *     寫入（11 §2〔推得：D110、D250〕；儲存引擎只拒絕這次新加的關係，見 `schema.ts` 的 `checkRelationKinds`）。這一點和
  *     spec-tool 的 promote（拒絕）不同。
  *   - Clause → Rule：Clause 有自己的 `constrains` 時要帶 `dropConstrains: true` 才拿掉（spec-tool 的 demote 要明確的空關係）。
- *   - Rule 的 `uiNotNeeded`（D84）在 Clause 沒有對應的欄位，帶著它的 Rule 不能轉成 Clause（RFC 沒有規定，先拒絕，見回報）；
+ *   - Rule 的 `uiNotNeeded`（D84）、`definition`（D280）在 Clause 沒有對應的欄位，帶著它們的 Rule 不能轉成 Clause（RFC 沒有規定，
+ *     先拒絕，見回報）；
  *     兩種節點都有的欄位（`statement`、`notes`，以及之後加上的共同欄位）原樣帶過去，只處理單邊才有的欄位。已刪除的節點要先
  *     復原才能搬（同上，先拒絕）。
  * - `relate`：在 `motivates`（Story）、`demonstrates`（Scenario）、`constrains`（Contract、Clause）、`derivedFrom`（四種資源和 Lifecycle，P1-09；拿掉最後一個目標時
@@ -754,12 +755,15 @@ class Batch {
 		const node = found.node
 		if (toClause && Object.hasOwn(node, 'uiNotNeeded'))
 			throw invalid('A Rule marked uiNotNeeded cannot become a Clause.', [{ code: 'semantic.conversion_drops_field', path: `${at}/id`, message: `The Rule ${operation.id} is marked uiNotNeeded (D84), which a Clause has no field for. Clear it with an update of the Rule earlier in the batch if it should become a Clause.` }])
+		// 領域定義的標示（D280）和 `uiNotNeeded` 一樣只在 Rule 上，照同一個做法先拒絕（RFC 沒有規定互轉時怎麼處理，見回報）。
+		if (toClause && Object.hasOwn(node, 'definition'))
+			throw invalid('A Rule marked definition cannot become a Clause.', [{ code: 'semantic.conversion_drops_field', path: `${at}/id`, message: `The Rule ${operation.id} is marked definition (D280), which a Clause has no field for. Clear it with an update of the Rule earlier in the batch if it should become a Clause.` }])
 		if (toRule && Object.hasOwn(node, 'constrains') && operation.dropConstrains !== true)
 			throw invalid('The Clause has its own constrains, which a Rule cannot keep.', [{ code: 'semantic.conversion_drops_relation', path: `${at}/dropConstrains`, message: `The Clause ${operation.id} has its own constrains, and a Rule has none; pass dropConstrains: true to remove them when it becomes a Rule (spec-tool demote).` }])
 		const result: SemanticOperationResult = { index, op: 'move', kind: becomes, id: operation.id, owner: { kind: destination.kind, id: destination.id } }
 		if (source === destination) return result
-		// 兩種節點都有的欄位（statement、notes，以及之後加上的共同欄位）原樣帶過去；只處理單邊才有的欄位：Rule 的 `uiNotNeeded`
-		// 上面已經拒絕，Clause 的 `constrains` 照 `dropConstrains` 拿掉，轉成的 Clause 照 `constrains` 寫自己的範圍。
+		// 兩種節點都有的欄位（statement、notes，以及之後加上的共同欄位）原樣帶過去；只處理單邊才有的欄位：Rule 的 `uiNotNeeded`、
+		// `definition` 上面已經拒絕，Clause 的 `constrains` 照 `dropConstrains` 拿掉，轉成的 Clause 照 `constrains` 寫自己的範圍。
 		const { constrains: _ownConstrains, ...shared } = node
 		void _ownConstrains
 		const moved: Record<string, unknown> = toRule ? shared
