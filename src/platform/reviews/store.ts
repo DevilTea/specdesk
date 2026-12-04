@@ -5,7 +5,7 @@ import { recordProjectOperation, type AuditActor, type AuditEventInput } from '.
 import { isUniqueViolation } from '../accounts/service'
 import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewThreadsTable, ReviewTombstonesTable } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
-import { ARCHIVE_THREAD_MAX_MESSAGES } from './archive-format'
+import { ARCHIVE_THREAD_MAX_MESSAGES, messageFilePath, threadFilePath } from './archive-format'
 import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
 /**
@@ -462,6 +462,8 @@ export class ReviewThreadStore {
 			const edit = decide(thread, messageOf(row), now)
 			const change = 'withdraw' in edit ? { body: '', withdrawn_at: now, edited_at: null } : { body: edit.body, edited_at: now }
 			await trx.updateTable('review_messages').set(change).where('id', '=', row.id).execute()
+			// 舊版本不保留（D75）：舊內容寫進過 clone 的話，那個檔案標成要刪。
+			await doomFile(trx, projectId, threadId, messageFilePath(threadId, position))
 			await trx.updateTable('review_threads').set({ updated_at: now }).where('id', '=', threadId).execute()
 			const message = messageOf(await trx.selectFrom('review_messages').selectAll().where('id', '=', row.id).executeTakeFirstOrThrow())
 			return { thread: threadOf(await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()), message }
@@ -483,6 +485,8 @@ export class ReviewThreadStore {
 			if (!row) return undefined
 			const edit = decide(thread, decisionOf(row), now)
 			await trx.updateTable('review_threads').set({ updated_at: now }).where('id', '=', threadId).execute()
+			// Decision 的說明在 thread.json：舊版本不保留（D75）。
+			await doomFile(trx, projectId, threadId, threadFilePath(threadId))
 			let decision: ReviewDecisionRecord | null = null
 			if ('withdraw' in edit) await trx.deleteFrom('review_decisions').where('thread_id', '=', threadId).execute()
 			else {
@@ -625,19 +629,20 @@ export class ReviewThreadStore {
 	/**
 	 * 歸檔要把這些帶留言內容的 blob 寫進本機 clone（D297）：寫之前記下，崩潰或失敗也不會留下沒有紀錄的內容。已經有的不重複記。
 	 */
-	async recordArchiveObjects(projectId: string, objects: readonly Readonly<{ threadId: string; oid: string }>[]): Promise<void> {
+	async recordArchiveObjects(projectId: string, objects: readonly Readonly<{ threadId: string; path: string; oid: string }>[]): Promise<void> {
 		const now = this.#now()
 		for (let start = 0; start < objects.length; start += 200) {
-			const chunk = objects.slice(start, start + 200).map(item => ({ project_id: projectId, oid: item.oid, thread_id: item.threadId, doomed: 0, created_at: now }))
-			await this.#db.insertInto('review_archive_objects').values(chunk).onConflict(oc => oc.columns(['project_id', 'oid']).doNothing()).execute()
+			const chunk = objects.slice(start, start + 200).map(item => ({ project_id: projectId, oid: item.oid, thread_id: item.threadId, path: item.path, doomed: 0, created_at: now }))
+			// 同一個 blob 又要寫進來（內容又一樣了）：取消要刪的標記，不刪還用得到的物件（歸檔和刪除在 archiver 裡依序執行）。
+			await this.#db.insertInto('review_archive_objects').values(chunk).onConflict(oc => oc.columns(['project_id', 'oid']).doUpdateSet({ doomed: 0 })).execute()
 		}
 	}
 
 	/** 要從 clone 刪掉的 blob（D297）；給了 `projectId` 時只看那個專案。 */
-	async doomedArchiveObjects(projectId?: string): Promise<readonly Readonly<{ projectId: string; threadId: string; oid: string }>[]> {
-		let query = this.#db.selectFrom('review_archive_objects').select(['project_id', 'thread_id', 'oid']).where('doomed', '=', 1)
+	async doomedArchiveObjects(projectId?: string): Promise<readonly Readonly<{ projectId: string; threadId: string; path: string; oid: string }>[]> {
+		let query = this.#db.selectFrom('review_archive_objects').select(['project_id', 'thread_id', 'path', 'oid']).where('doomed', '=', 1)
 		if (projectId !== undefined) query = query.where('project_id', '=', projectId)
-		return (await query.orderBy('project_id').orderBy('oid').execute()).map(row => ({ projectId: row.project_id, threadId: row.thread_id, oid: row.oid }))
+		return (await query.orderBy('project_id').orderBy('oid').execute()).map(row => ({ projectId: row.project_id, threadId: row.thread_id, path: row.path, oid: row.oid }))
 	}
 
 	/** 這些 blob 已經從 clone 刪掉（或確定不用刪）：刪掉紀錄。 */
@@ -702,11 +707,17 @@ async function lockThread(trx: Kysely<PlatformSchema>, projectId: string, thread
 	return Number(locked.numUpdatedRows) > 0
 }
 
+/** 這個檔案之前寫進 clone 的 blob 標成要刪（只有內容被清掉、修改或撤回的那個檔案，D297、D75）。 */
+async function doomFile(trx: Kysely<PlatformSchema>, projectId: string, threadId: string, path: string): Promise<void> {
+	await trx.updateTable('review_archive_objects').set({ doomed: 1 }).where('project_id', '=', projectId).where('thread_id', '=', threadId).where('path', '=', path).execute()
+}
+
 /**
- * 清掉一則訊息的內容或 Decision 的說明（D297、D298），同一個交易把這個留言串之前寫進 clone 的 blob 標成要刪（之後只刪這些 loose 物件）。
+ * 清掉一則訊息的內容或 Decision 的說明（D297、D298），同一個交易把那個檔案之前寫進 clone 的 blob 標成要刪（訊息是它自己的檔案，Decision 的
+ * 說明是 thread.json；其他檔案的內容沒變，不碰）。
  */
 async function redact(trx: Kysely<PlatformSchema>, projectId: string, threadId: string, targetPosition: number, now: number): Promise<void> {
-	await trx.updateTable('review_archive_objects').set({ doomed: 1 }).where('project_id', '=', projectId).where('thread_id', '=', threadId).execute()
+	await doomFile(trx, projectId, threadId, targetPosition === DECISION_TOMBSTONE_POSITION ? threadFilePath(threadId) : messageFilePath(threadId, targetPosition))
 	if (targetPosition === DECISION_TOMBSTONE_POSITION)
 		await trx.updateTable('review_decisions').set({ body: '', redacted_at: now }).where('thread_id', '=', threadId).execute()
 	else await trx.updateTable('review_messages').set({ body: '', redacted_at: now }).where('thread_id', '=', threadId).where('position', '=', targetPosition).execute()

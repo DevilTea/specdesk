@@ -4,7 +4,7 @@ import { diagnostics as log } from '../../logging/diagnostics'
 import { MERGE_PUSH_ATTEMPTS } from '../../platform/change-sets/merge'
 import { signMergeMessage } from '../../platform/change-sets/signature'
 import { formatArchiveMessage } from '../../platform/change-sets/trailers'
-import { isSymbolicRef, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
+import { isSymbolicRef, listRefs, resolveCommit, SERVICE_COMMIT_IDENTITY, updateRefs } from '../../platform/git/change-sets'
 import { gitTemporaryDirectory, withGitSession, type GitCredentialMaterial, type GitSession, type GitSessionOptions } from '../../platform/git/isolated-git'
 import { pushToBranch, remoteBranchCommit } from '../../platform/git/merge'
 import type { GitFailure } from '../../platform/git/operations'
@@ -100,8 +100,11 @@ export type ReviewArchiver = Readonly<{
 	runDue(): Promise<void>
 	/** 這個標記是不是一次正在進行的歸檔（D297：只有正在進行時才拒絕新增刪除標記，結果不明留下的標記不算）。 */
 	isActiveClaim(claim: string): boolean
-	/** 從這個專案的 clone 刪掉內容被清掉的留言串寫進去過的 blob（D297，只刪那些 loose 物件）；刪不掉的之後再試。 */
-	cleanupObjects(projectId: string): Promise<void>
+	/**
+	 * 從這個專案的 clone 刪掉內容被清掉、修改或撤回的檔案寫進去過的 blob（D297，只刪那些 loose 物件）；刪不掉的之後再試。這個專案的歸檔正在
+	 * 進行時跳過（`busy`），那一次歸檔結束時會刪。
+	 */
+	cleanupObjects(projectId: string): Promise<'done' | 'busy'>
 	/** 實例守衛完成後開始排程。 */
 	start(ready?: Promise<void>): void
 	close(): Promise<void>
@@ -269,6 +272,10 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	let timer: ReturnType<typeof setTimeout> | undefined
 	/** 正在進行的歸檔的標記（D297）。 */
 	const activeClaims = new Set<string>()
+	/** 每個專案的歸檔和刪 blob 的鎖（D297）。 */
+	const objectLocks = new Map<string, Promise<unknown>>()
+	/** 正在歸檔（含排隊等鎖）的專案：這時候請求的路徑不等鎖，由歸檔自己刪。 */
+	const archiving = new Map<string, number>()
 	/** 設定讀不到而跳過、已經記過 log 的那一天（UTC 的日序）。 */
 	const skipLogged = new Map<string, number>()
 	let closed = false
@@ -429,7 +436,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 			const contentOf = (ids: Iterable<string>) => [...ids].flatMap(id => (threadFiles.get(id) ?? []).map(file => ({ threadId: id, file })))
 			const recordThenWrite = async (entries: readonly Readonly<{ threadId: string; file: ArchiveFile }>[]): Promise<readonly string[]> => {
 				const hashed = await local(projectId, s => writeArchiveBlobs(s, clone, entries.map(entry => entry.file), { write: false }))
-				await store.recordArchiveObjects(projectId, entries.map((entry, index) => ({ threadId: entry.threadId, oid: hashed[index]! })))
+				await store.recordArchiveObjects(projectId, entries.map((entry, index) => ({ threadId: entry.threadId, path: entry.file.path, oid: hashed[index]! })))
 				return local(projectId, s => writeArchiveBlobs(s, clone, entries.map(entry => entry.file)))
 			}
 			await recordThenWrite(contentOf([...threadFiles.keys()].filter(id => !pendingThreads.has(id))))
@@ -598,8 +605,19 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 	}
 
 	async function runQueued(projectId: string, branch: string, immediate: boolean): Promise<ArchiveRunResult> {
-		// 之前刪不掉的（例如中途失敗）先再試一次。
-		await cleanupQuietly(projectId)
+		// 歸檔和刪 blob 依序執行（同一個專案）：歸檔要用到的 blob 不會在中途被刪（D297）。
+		archiving.set(projectId, (archiving.get(projectId) ?? 0) + 1)
+		try {
+			return await exclusiveObjects(projectId, () => runQueuedLocked(projectId, branch, immediate))
+		}
+		finally {
+			const left = (archiving.get(projectId) ?? 1) - 1
+			if (left > 0) archiving.set(projectId, left)
+			else archiving.delete(projectId)
+		}
+	}
+
+	async function runQueuedLocked(projectId: string, branch: string, immediate: boolean): Promise<ArchiveRunResult> {
 		for (let attempt = 1; ; attempt++) {
 			const fetched = await options.fetchNow(projectId)
 			if (!fetched.fetched) {
@@ -607,41 +625,64 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				await audit(projectId, 'review.archive_failed', branch, { reason: 'fetch_failed', failure })
 				return result('failed', branch, { reason: 'fetch_failed', failure })
 			}
+			// 之前刪不掉的（例如中途失敗、結果不明）先再試一次：fetch 之後，遠端的狀態（落地的不刪）是最新的。
+			await cleanupQuietly(projectId, true)
 			// fetch 之後重新讀設定（D291）：等待時間和 commit 上限照剛 fetch 的專案預設分支；讀不到、或歸檔分支換了時這一次不歸檔。
 			const limits = await archiveSettings(projectId)
 			if ('reason' in limits) return result('skipped', branch, { reason: limits.reason })
 			if (limits.branch !== branch) return result('skipped', branch, { reason: 'archive_branch_changed' })
 			const outcome = await options.writeGate.shared(projectId, () => attemptOnce(projectId, branch, immediate, attempt, limits))
-			// 這一次清掉了內容（結果不明之後新增的刪除標記）：刪掉之前寫進 clone 的那些 blob（D297）。
-			await cleanupQuietly(projectId)
-			if (outcome.kind === 'done') return outcome.result
+			// 這一次清掉了內容（結果不明之後新增的刪除標記）：刪掉之前寫進 clone 的那些 blob（D297）。push 的結果不明時先不刪：遠端追蹤分支
+			// 還沒反映可能已經落地的 commit，留到下一次歸檔 fetch 之後再判斷。
+			// 歸檔分支在 push 時換了 commit（重試）也一樣，重試 fetch 之後再刪。
+			if (outcome.kind !== 'done') continue
+			if (!(outcome.result.kind === 'failed' && outcome.result.reason === 'result_unknown')) await cleanupQuietly(projectId, true)
+			return outcome.result
 		}
 	}
 
 	/**
-	 * 刪掉標成要刪的 blob（D297）：只刪 loose 物件、只在 git 鎖的共用區段，不做整個 clone 的 prune。還在歸檔分支上的（已經落地，D292 只是不
-	 * 顯示）不刪。被打包的刪不掉：記 log、留著紀錄，之後的歸檔和啟動時再試。
+	 * 刪 blob 的對外入口（請求的路徑、啟動時）：這個專案正在歸檔時不等鎖、跳過（回傳 `busy`），那一次歸檔結束時會刪（push 結果不明時留到
+	 * 下一次歸檔）；只有別的刪除在跑時排在後面。
 	 */
-	async function cleanupObjects(projectId: string): Promise<void> {
+	async function cleanupObjects(projectId: string): Promise<'done' | 'busy'> {
+		if (archiving.has(projectId)) return 'busy'
+		await exclusiveObjects(projectId, () => cleanupLocked(projectId))
+		return 'done'
+	}
+
+	/** 同一個專案的歸檔和刪 blob 依序執行（程序內的鎖）。 */
+	async function exclusiveObjects<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+		const previous = objectLocks.get(projectId) ?? Promise.resolve()
+		const current = previous.catch(() => undefined).then(work)
+		objectLocks.set(projectId, current)
+		try {
+			return await current
+		}
+		finally {
+			if (objectLocks.get(projectId) === current) objectLocks.delete(projectId)
+		}
+	}
+
+	/**
+	 * 刪掉標成要刪的 blob（D297）：只刪 loose 物件、只在 git 鎖的共用區段，不做整個 clone 的 prune。在任何一條遠端追蹤分支上的（已經落地，
+	 * D292 只是不顯示）不刪。被打包的刪不掉：記 log、留著紀錄，之後的歸檔和啟動時再試。呼叫端要拿著這個專案的鎖。
+	 */
+	async function cleanupLocked(projectId: string): Promise<void> {
 		const store = await options.reviews()
 		const doomed = await store.doomedArchiveObjects(projectId)
 		if (doomed.length === 0) return
 		const repository = await (await options.repositories()).repository(projectId)
 		if (!repository) return
-		let branch: string | null = repository.defaultBranchOverride ?? repository.defaultBranch
-		try {
-			const read = await options.workspaceSettings().projectSettings(projectId)
-			if (read.state === 'valid') branch = read.settings.branches.archive
-		}
-		catch {
-			// 讀不到設定：照專案預設分支判斷有沒有落地。
-		}
 		const clone = layoutOf(projectId).clone
 		const { onBranch, outcome } = await local(projectId, async (s) => {
-			const ref = `refs/remotes/origin/${branch ?? ''}`
-			const tip = branch === null || await isSymbolicRef(s, clone, ref) ? undefined : await resolveCommit(s, clone, ref)
-			const listed = tip === undefined ? new Map() : await listTreeEntries(s, clone, tip, [...new Set(doomed.map(item => item.threadId))].map(id => `${repository.workspacePath}/${ARCHIVE_DIRECTORY}/${id}`))
-			const onBranch = new Set([...listed.values()].map(entry => entry.oid))
+			// 落地的不刪：看每一條遠端追蹤分支（專案用過的歸檔分支都在裡面），不只現在設定的歸檔分支。
+			const paths = [...new Set(doomed.map(item => `${repository.workspacePath}/${item.path}`))]
+			const onBranch = new Set<string>()
+			for (const ref of await listRefs(s, clone, 'refs/remotes/origin/')) {
+				if (ref.ref.endsWith('/HEAD') || await isSymbolicRef(s, clone, ref.ref)) continue
+				for (const entry of (await listTreeEntries(s, clone, ref.commit, paths)).values()) onBranch.add(entry.oid)
+			}
 			return { onBranch, outcome: await removeLooseObjects(s, clone, doomed.map(item => item.oid).filter(oid => !onBranch.has(oid))) }
 		})
 		const packed = [...outcome].filter(([, state]) => state === 'packed').map(([oid]) => oid)
@@ -649,8 +690,9 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		await store.forgetArchiveObjects(projectId, doomed.map(item => item.oid).filter(oid => onBranch.has(oid) || (outcome.get(oid) !== undefined && outcome.get(oid) !== 'packed')))
 	}
 
-	async function cleanupQuietly(projectId: string): Promise<void> {
-		await cleanupObjects(projectId).catch((error: unknown) => log.warn(`specdesk: removing review archive objects from the clone of project ${projectId} failed; it is retried at the next archive run: ${error instanceof Error ? error.message : String(error)}`))
+	/** `locked`：呼叫端已經在這個專案的鎖裡（歸檔進行中）。 */
+	async function cleanupQuietly(projectId: string, locked = false): Promise<void> {
+		await (locked ? cleanupLocked(projectId) : cleanupObjects(projectId)).catch((error: unknown) => log.warn(`specdesk: removing review archive objects from the clone of project ${projectId} failed; it is retried at the next archive run: ${error instanceof Error ? error.message : String(error)}`))
 	}
 
 	async function runProject(projectId: string, runOptions: Readonly<{ immediate?: boolean }> = {}): Promise<ArchiveRunResult> {
@@ -750,9 +792,11 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 		start(ready?: Promise<void>) {
 			if (timer !== undefined || closed) return
 			void (ready ?? Promise.resolve()).then(async () => {
-				// 啟動時把之前沒刪完的 blob 再刪一次（D297）。
+				// 啟動時把之前沒刪完的 blob 再刪一次（D297）：先 fetch，遠端的狀態（落地的不刪）是最新的；fetch 失敗時留給之後的歸檔。
 				try {
-					for (const projectId of new Set((await (await options.reviews()).doomedArchiveObjects()).map(item => item.projectId))) await cleanupQuietly(projectId)
+					for (const projectId of new Set((await (await options.reviews()).doomedArchiveObjects()).map(item => item.projectId))) {
+						if ((await options.fetchNow(projectId).catch(() => ({ fetched: false }))).fetched) await cleanupQuietly(projectId)
+					}
 				}
 				catch (error) {
 					log.warn(`specdesk: listing the review archive objects to remove at startup failed: ${error instanceof Error ? error.message : String(error)}`)

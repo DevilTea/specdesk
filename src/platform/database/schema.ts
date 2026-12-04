@@ -99,23 +99,26 @@ export interface ReviewTombstonesTable {
 }
 
 /**
- * 每個專案上一次處理過的離峰時段（D99、D291）：那個 UTC 整點的時間。離峰時段過了就算處理過，不論有沒有東西要歸檔；重新啟動之後照這裡判斷，
- * 同一個時段不會跑兩次。
- */
-/**
- * 歸檔寫進本機 clone 的、帶留言內容的 blob（D297）：寫之前先記下 ID（崩潰也不會留下沒有紀錄的內容）。清掉那個留言串的內容時同一個交易
- * 標成 `doomed`，之後只刪這些 loose 物件（不做整個 clone 的 prune，也不碰其他東西）；刪不掉的（例如被打包了）紀錄留著，之後再試。歸檔落地
- * 之後沒有標成 `doomed` 的紀錄刪掉（內容已經在 Git 裡，D292）。
+ * 歸檔寫進本機 clone 的、帶留言內容的 blob（D297）：寫之前先記下 ID 和檔案（崩潰也不會留下沒有紀錄的內容）。那個檔案的內容被清掉、修改或
+ * 撤回時，同一個交易只把那個檔案的紀錄標成 `doomed`（訊息是 `messages/<位置>.json`，Decision 的說明是 `thread.json`），之後只刪這些
+ * loose 物件（不做整個 clone 的 prune，也不碰其他東西）；刪不掉的（例如被打包了）紀錄留著，之後再試。同一個 blob 又被寫進來時取消標記。
+ * 歸檔落地之後沒有標成 `doomed` 的紀錄刪掉（內容已經在 Git 裡，D292）。
  */
 export interface ReviewArchiveObjectsTable {
 	project_id: string
 	oid: string
 	thread_id: string
+	/** 檔案在 Workspace 裡的路徑（`reviews/<留言串>/messages/<位置>.json` 或 `reviews/<留言串>/thread.json`）。 */
+	path: string
 	/** 1：要從 clone 刪掉。 */
 	doomed: number
 	created_at: number
 }
 
+/**
+ * 每個專案上一次處理過的離峰時段（D99、D291）：那個 UTC 整點的時間。離峰時段過了就算處理過，不論有沒有東西要歸檔；重新啟動之後照這裡判斷，
+ * 同一個時段不會跑兩次。
+ */
 export interface ReviewArchiveSlotsTable {
 	project_id: string
 	last_slot: number

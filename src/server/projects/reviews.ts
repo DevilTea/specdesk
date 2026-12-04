@@ -284,7 +284,7 @@ export type ReviewServiceOptions = Readonly<{
 	 * 歸檔的標記和 clone 的清理（D297，伺服器接到 `review-archive.ts`）：`isActive` 判斷留言串上的標記是不是正在進行的歸檔（只有那時拒絕
 	 * 新增刪除標記）；`cleanup` 刪掉清掉內容的留言串之前寫進 clone 的 blob（只刪那些 loose 物件）。沒給時有標記一律當成正在進行，也不清。
 	 */
-	archiveClaims?: Readonly<{ isActive: (claim: string) => boolean; cleanup: (projectId: string) => Promise<void> }>
+	archiveClaims?: Readonly<{ isActive: (claim: string) => boolean; cleanup: (projectId: string) => Promise<unknown> }>
 	/**
 	 * 測試用：蓋過 Workspace 設定的等待時間。沒給時照專案預設分支上的 `review.archive.waitHours`（D99、D291，和歸檔用同一個值），設定讀不到時
 	 * 用預設的 24 小時。
@@ -748,11 +748,16 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		return new ReviewError('review.not_editable', `The thread is being archived right now, so ${what} cannot be marked deleted at this moment; try again in a moment. If that archive run succeeds, the content is already in the Git history, so rotate any secret it contained (D297).`)
 	}
 
-	/** 新增刪除標記；清掉了內容時，刪掉那個留言串之前寫進 clone 的 blob（D297）。 */
+	/** 修改、撤回或清掉內容之後：刪掉舊內容寫進 clone 的 blob（D297、D75：舊版本不保留）。 */
+	async function cleanupClone(projectId: string): Promise<void> {
+		if (!options.archiveClaims) return
+		await options.archiveClaims.cleanup(projectId).catch((error: unknown) => log.warn(`specdesk: removing review archive objects from the clone of project ${projectId} failed; it is retried at the next archive run: ${error instanceof Error ? error.message : String(error)}`))
+	}
+
+	/** 新增刪除標記；清掉了內容時，刪掉那個檔案之前寫進 clone 的 blob（D297）。 */
 	async function addTombstone(projectId: string, input: Omit<Parameters<ReviewThreadStore['addTombstone']>[1], 'claimActive'>): ReturnType<ReviewThreadStore['addTombstone']> {
 		const added = await (await options.reviews()).addTombstone(projectId, { ...input, ...(options.archiveClaims ? { claimActive: options.archiveClaims.isActive } : {}) })
-		if (typeof added === 'object' && added.cleanup && options.archiveClaims)
-			await options.archiveClaims.cleanup(projectId).catch((error: unknown) => log.warn(`specdesk: removing review archive objects from the clone of project ${projectId} failed; it is retried at the next archive run: ${error instanceof Error ? error.message : String(error)}`))
+		if (typeof added === 'object' && added.cleanup) await cleanupClone(projectId)
 		return added
 	}
 
@@ -969,6 +974,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				return { body }
 			})
 			if (!changed) throw messageNotFound(threadId, position)
+			await cleanupClone(projectId)
 			// 標記刪除的訊息不能修改（上面的 redactedAt），所以回應的訊息不會有刪除標記。
 			return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message) }
 		},
@@ -994,7 +1000,10 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 					throw error
 				})
 				if (changed === undefined) throw messageNotFound(threadId, position)
-				if (changed !== 'tombstone') return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message), removal: 'withdrawn' as const }
+				if (changed !== 'tombstone') {
+					await cleanupClone(projectId)
+					return { thread: await dbThreadView(projectId, changed.thread), message: messageView(changed.message), removal: 'withdrawn' as const }
+				}
 			}
 			// 期限過了或已經歸檔：標記刪除（D75）。
 			const target = await tombstoneTarget(projectId, threadId)
@@ -1035,6 +1044,7 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				return { body }
 			})
 			if (!changed) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to edit.')
+			await cleanupClone(projectId)
 			return { thread: reviewThreadView(changed.thread, { decision: changed.decision, waitMs: waitOf(projectId) }) }
 		},
 
@@ -1060,7 +1070,10 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 					throw error
 				})
 				if (changed === undefined) throw new ReviewError('review.invalid_transition', 'The thread has no Decision to withdraw.')
-				if (changed !== 'tombstone') return { thread: reviewThreadView(changed.thread, { decision: null, waitMs: waitOf(projectId) }), removal: 'withdrawn' as const }
+				if (changed !== 'tombstone') {
+					await cleanupClone(projectId)
+					return { thread: reviewThreadView(changed.thread, { decision: null, waitMs: waitOf(projectId) }), removal: 'withdrawn' as const }
+				}
 			}
 			const target = await tombstoneTarget(projectId, threadId)
 			const decision = target.kind === 'db' ? await store.decision(projectId, threadId) : target.thread.decision

@@ -565,6 +565,7 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
 				.addColumn('oid', 'text', column => column.notNull())
 				.addColumn('thread_id', 'text', column => column.notNull())
+				.addColumn('path', 'text', column => column.notNull())
 				.addColumn('doomed', 'integer', column => column.notNull().defaultTo(0))
 				.addColumn('created_at', 'bigint', column => column.notNull())
 				.addPrimaryKeyConstraint('review_archive_objects_pk', ['project_id', 'oid'])
