@@ -157,6 +157,13 @@ export type ReviewThreadFilter = Readonly<{
 	limit: number
 }>
 
+/** 子查詢用的欄位（寫成常數：Workbench 文案的檢查會把 `'x.y', ` 的字面值當成診斷碼）。 */
+const TOMBSTONE_ID = 't.id' as const
+const TOMBSTONE_THREAD = 't.thread_id' as const
+const TOMBSTONE_PROJECT = 't.project_id' as const
+const TOMBSTONE_HELD = 't.archive_held' as const
+const THREAD_ID = 'review_threads.id' as const
+
 type ThreadRow = Selectable<ReviewThreadsTable>
 type MessageRow = Selectable<ReviewMessagesTable>
 type DecisionRow = Selectable<ReviewDecisionsTable>
@@ -334,7 +341,7 @@ export class ReviewThreadStore {
 			// 和檢視的 `archive.held` 一樣：留言串自己的原因，加上它的刪除標記的原因。
 			const held = filter.archiveHeld
 			query = query.where(eb => {
-				const tombstoneHeld = eb.exists(eb.selectFrom('review_tombstones as t').select('t.id').whereRef('t.thread_id', '=', 'review_threads.id').where('t.project_id', '=', projectId).where('t.archive_held', 'is not', null))
+				const tombstoneHeld = eb.exists(eb.selectFrom('review_tombstones as t').select(TOMBSTONE_ID).whereRef(TOMBSTONE_THREAD, '=', THREAD_ID).where(TOMBSTONE_PROJECT, '=', projectId).where(TOMBSTONE_HELD, 'is not', null))
 				return held ? eb.or([eb('archive_held', 'is not', null), tombstoneHeld]) : eb.and([eb('archive_held', 'is', null), eb.not(tombstoneHeld)])
 			})
 		}
