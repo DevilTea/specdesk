@@ -51,6 +51,7 @@ function handlerFor(runtime: ServerRuntime): McpHttpHandler {
 			fixtures: () => fixtures,
 			topics: () => topics,
 			reviews: () => runtime.reviews,
+			inbox: () => runtime.inbox,
 		}
 		const created = createSpecdeskMcpHttpHandler(services)
 		handler = created

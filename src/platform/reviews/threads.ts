@@ -66,7 +66,7 @@ export const REVIEW_MESSAGE_MAX_LENGTH = 20_000
  * commit，一次 push。
  *
  * - 1 MiB 大約是兩千則一般長度的訊息；Git 主機處理這個大小的 commit 沒有負擔，出問題時在 Git 歷史裡也看得完。
- * - 至少放得下八則最大的訊息（見 {@link REVIEW_MESSAGE_MAX_LENGTH}），所以一個檔案永遠放得進一個 commit。
+ * - 至少放得下八則最大的訊息（見 {@link REVIEW_MESSAGE_MAX_LENGTH}；帶滿 mention 時至少四則，P1-12），所以一個檔案永遠放得進一個 commit。
  */
 export const REVIEW_ARCHIVE_COMMIT_MAX_BYTES = 1024 * 1024
 
@@ -96,6 +96,10 @@ export type ReviewErrorCode
 		| 'review.agent_not_allowed'
 	/** 只有人開的留言串可以是阻擋性（D126）；阻擋性只能由發起人改。 */
 		| 'review.blocking_not_allowed'
+	/** mention 的對象不是這個專案目前的成員，或不是這個專案的職責（P1-12，D150）。 */
+		| 'review.mention_not_found'
+	/** Agent token 不能把收件匣的通知標成已讀或未讀：通知是給擁有者本人的（P1-12）。 */
+		| 'review.inbox_agent_not_allowed'
 	/** 已經不能修改或撤回（D75）：等待時間已過、正在歸檔，或已經歸檔（歸檔之後只能標記刪除）。 */
 		| 'review.not_editable'
 	/** 只有寫的人能修改、撤回自己的訊息和 Decision；標記刪除另外開放給管理者（D292）。 */
@@ -112,6 +116,8 @@ export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>>
 	'review.invalid_transition': 409,
 	'review.agent_not_allowed': 403,
 	'review.blocking_not_allowed': 403,
+	'review.mention_not_found': 404,
+	'review.inbox_agent_not_allowed': 403,
 	'review.not_editable': 409,
 	'review.not_author': 403,
 	'review.too_many_messages': 409,

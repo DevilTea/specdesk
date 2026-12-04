@@ -5,6 +5,7 @@ import { recordProjectOperation, type AuditActor, type AuditEventInput } from '.
 import { isUniqueViolation } from '../accounts/service'
 import type { PlatformSchema, ReviewDecisionsTable, ReviewMessagesTable, ReviewThreadsTable, ReviewTombstonesTable } from '../database/schema'
 import { lockLiveProject } from '../projects/operation-log'
+import { chunkedByThread, deleteThreadMentions, forgetMessageMentions, loadMentions, mentionKey, recordMentions, redactMessageMentions, type MentionRecord, type MentionTarget, type MessageRef, type RecordedMentions } from './mentions'
 import { ARCHIVE_THREAD_MAX_MESSAGES, messageFilePath, threadFilePath } from './archive-format'
 import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, REVIEW_THREAD_KIND, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
@@ -20,6 +21,7 @@ import { ACTIVE_REVIEW_STATES, FINALIZED_REVIEW_STATES, REVIEW_THREAD_KIND, type
  *   先寫上留言串那一列（{@link ReviewThreadStore.claimArchive}），所以兩者依序執行，歸檔讀到的內容之後不會再被修改。
  * - 歸檔落地之後，留言串、訊息、Decision 和刪除標記整個刪掉（{@link ReviewThreadStore.finishArchive}，D72）；之後從歸檔分支讀。
  * - 專案不存在或正在刪除時不寫（和刪除專案的交易依序執行，`lockLiveProject`）。
+ * - 訊息帶 mention 時，同一個交易記下 mention、展開成收件匣的通知（P1-12，`mentions.ts`）；對象不對時整個交易回復。
  */
 
 export type ReviewAuthor = Readonly<{
@@ -125,6 +127,8 @@ export type NewReviewMessage = Readonly<{
 	seen: ReviewSeen | null
 	state?: ReviewThreadState
 	blocking?: boolean
+	/** mention 的對象（P1-12，`mentions.ts`）：和訊息在同一個交易記下、展開成收件匣的通知。 */
+	mentions?: readonly MentionTarget[]
 }>
 
 export type NewReviewThread = Readonly<{
@@ -139,6 +143,8 @@ export type NewReviewThread = Readonly<{
 	/** 第一則留言。 */
 	body: string
 	seen: ReviewSeen
+	/** 第一則留言 mention 的對象（P1-12）。 */
+	mentions?: readonly MentionTarget[]
 }>
 
 /** 狀態或阻擋性的改變：目前的狀態必須是 `from` 之一（阻擋性另外必須和 `blocking` 不同），否則不寫。 */
@@ -297,7 +303,7 @@ export class ReviewThreadStore {
 	}
 
 	/** 開一個留言串和它的第一則留言。專案不存在或正在刪除時回傳 undefined。 */
-	async open(input: NewReviewThread): Promise<Readonly<{ thread: ReviewThreadRecord; message: ReviewMessageRecord }> | undefined> {
+	async open(input: NewReviewThread): Promise<Readonly<{ thread: ReviewThreadRecord; message: ReviewMessageRecord } & RecordedMentions> | undefined> {
 		const now = this.#now()
 		const id = generateUuidV7()
 		const row: ThreadRow = {
@@ -328,7 +334,8 @@ export class ReviewThreadStore {
 			if (!await lockLiveProject(trx, input.projectId)) return undefined
 			await trx.insertInto('review_threads').values(row).execute()
 			await trx.insertInto('review_messages').values(message).execute()
-			return { thread: threadOf(row), message: messageOf(message) }
+			const recorded = await recordMentions(trx, { projectId: input.projectId, threadId: id, position: 0, author: input.opener, targets: input.mentions ?? [], now })
+			return { thread: threadOf(row), message: messageOf(message), ...recorded }
 		})
 	}
 
@@ -350,6 +357,40 @@ export class ReviewThreadStore {
 		query = query.orderBy('position')
 		if (page.limit !== undefined) query = query.limit(page.limit)
 		return (await query.execute()).map(messageOf)
+	}
+
+	/** 這些留言串（找不到的不列）。 */
+	async threadsByIds(projectId: string, ids: readonly string[]): Promise<readonly ReviewThreadRecord[]> {
+		if (ids.length === 0) return []
+		return (await this.#db.selectFrom('review_threads').selectAll().where('project_id', '=', projectId).where('id', 'in', [...ids]).execute()).map(threadOf)
+	}
+
+	/** 這些訊息（還在資料庫的；找不到的不列），鍵是 `mentionKey`。 */
+	async messagesAt(projectId: string, refs: readonly MessageRef[]): Promise<ReadonlyMap<string, ReviewMessageRecord>> {
+		const found = new Map<string, ReviewMessageRecord>()
+		for (const groups of chunkedByThread(refs)) {
+			const rows = await this.#db.selectFrom('review_messages').selectAll()
+				.where('project_id', '=', projectId)
+				.where(eb => eb.or(groups.map(([threadId, positions]) => eb.and([eb('thread_id', '=', threadId), eb('position', 'in', positions)]))))
+				.execute()
+			for (const row of rows) found.set(mentionKey(row.thread_id, Number(row.position)), messageOf(row))
+		}
+		return found
+	}
+
+	/** 這些留言串還沒寫進 Git 的刪除標記（一次查完），留言串 ID → 標記。 */
+	async tombstonesOf(projectId: string, threadIds: readonly string[]): Promise<ReadonlyMap<string, readonly ReviewTombstoneRecord[]>> {
+		const found = new Map<string, ReviewTombstoneRecord[]>()
+		for (let start = 0; start < threadIds.length; start += 200) {
+			const rows = await this.#db.selectFrom('review_tombstones').selectAll().where('project_id', '=', projectId).where('thread_id', 'in', [...threadIds.slice(start, start + 200)]).orderBy('id').execute()
+			for (const row of rows) found.set(row.thread_id, [...(found.get(row.thread_id) ?? []), tombstoneOf(row)])
+		}
+		return found
+	}
+
+	/** 這些訊息 mention 的對象（P1-12；還在資料庫的），鍵是 `mentionKey`。 */
+	mentionsOf(projectId: string, refs: readonly MessageRef[]): Promise<ReadonlyMap<string, readonly MentionRecord[]>> {
+		return loadMentions(this.#db, projectId, refs)
 	}
 
 	async list(projectId: string, filter: ReviewThreadFilter): Promise<readonly ReviewThreadRecord[]> {
@@ -392,7 +433,7 @@ export class ReviewThreadStore {
 	 * 訊息數有上限（{@link ARCHIVE_THREAD_MAX_MESSAGES}，和歸檔的 schema 同一個，D74：超過的留言串歸檔不了）：最後一個位置留給定案
 	 * （resolve、dismiss），所以留言串一定能定案、歸檔。到上限時什麼都不寫，回傳 `full: true`。
 	 */
-	async append(projectId: string, threadId: string, message: NewReviewMessage, change?: ReviewThreadChange, decision?: NewReviewDecision): Promise<Readonly<{ ok: true; thread: ReviewThreadRecord; message: ReviewMessageRecord; decision?: ReviewDecisionRecord }> | Readonly<{ ok: false; thread?: ReviewThreadRecord; full?: true }>> {
+	async append(projectId: string, threadId: string, message: NewReviewMessage, change?: ReviewThreadChange, decision?: NewReviewDecision): Promise<Readonly<{ ok: true; thread: ReviewThreadRecord; message: ReviewMessageRecord; decision?: ReviewDecisionRecord } & RecordedMentions> | Readonly<{ ok: false; thread?: ReviewThreadRecord; full?: true }>> {
 		const now = this.#now()
 		return this.#db.transaction().execute(async (trx) => {
 			if (!await lockLiveProject(trx, projectId)) return { ok: false as const }
@@ -412,6 +453,7 @@ export class ReviewThreadStore {
 			if (current.messageCount >= cap) throw new UnchangedThread(current, true)
 			const row = messageRow(projectId, threadId, current.messageCount, message, now)
 			await trx.insertInto('review_messages').values(row).execute()
+			const mentioned = await recordMentions(trx, { projectId, threadId, position: row.position, author: message.author, targets: message.mentions ?? [], now })
 			await trx.updateTable('review_threads').set({
 				message_count: current.messageCount + 1,
 				...(change?.state !== undefined ? { state: change.state } : {}),
@@ -425,7 +467,7 @@ export class ReviewThreadStore {
 				await trx.insertInto('review_decisions').values(recorded).execute()
 			}
 			const thread = threadOf((await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()))
-			return { ok: true as const, thread, message: messageOf(row), ...(recorded ? { decision: decisionOf(recorded) } : {}) }
+			return { ok: true as const, thread, message: messageOf(row), ...mentioned, ...(recorded ? { decision: decisionOf(recorded) } : {}) }
 		}).catch((error: unknown) => {
 			// 條件不成立：交易已經回復（連同更新的 `updated_at`）。
 			if (error instanceof UnchangedThread) return { ok: false as const, thread: error.thread, ...(error.full ? { full: true as const } : {}) }
@@ -466,6 +508,8 @@ export class ReviewThreadStore {
 			const edit = decide(thread, messageOf(row), now)
 			const change = 'withdraw' in edit ? { body: '', withdrawn_at: now, edited_at: null } : { body: edit.body, edited_at: now }
 			await trx.updateTable('review_messages').set(change).where('id', '=', row.id).execute()
+			// 撤回的訊息沒有內容，mention 和因為它收到的通知一起刪掉（P1-12）；修改不改 mention。
+			if ('withdraw' in edit) await forgetMessageMentions(trx, projectId, { threadId, position })
 			// 舊版本不保留（D75）：舊內容寫進過 clone 的話，那個檔案標成要刪。
 			await doomFile(trx, projectId, threadId, messageFilePath(threadId, position))
 			await trx.updateTable('review_threads').set({ updated_at: now }).where('id', '=', threadId).execute()
@@ -577,11 +621,14 @@ export class ReviewThreadStore {
 		})
 	}
 
-	/** 要歸檔的一個留言串：留言串、全部訊息和 Decision。 */
-	async archiveContent(projectId: string, threadId: string): Promise<Readonly<{ thread: ReviewThreadRecord; messages: readonly ReviewMessageRecord[]; decision: ReviewDecisionRecord | null }> | undefined> {
+	/** 要歸檔的一個留言串：留言串、全部訊息、它們的 mention（P1-12，位置 → mention）和 Decision。 */
+	async archiveContent(projectId: string, threadId: string): Promise<Readonly<{ thread: ReviewThreadRecord; messages: readonly ReviewMessageRecord[]; mentions: ReadonlyMap<number, readonly MentionRecord[]>; decision: ReviewDecisionRecord | null }> | undefined> {
 		const thread = await this.get(projectId, threadId)
 		if (!thread) return undefined
-		return { thread, messages: await this.messages(projectId, threadId), decision: await this.decision(projectId, threadId) ?? null }
+		const messages = await this.messages(projectId, threadId)
+		const loaded = await loadMentions(this.#db, projectId, messages.map(message => ({ threadId, position: message.position })))
+		const mentions = new Map(messages.flatMap(message => { const found = loaded.get(mentionKey(threadId, message.position)); return found ? [[message.position, found] as const] : [] }))
+		return { thread, messages, mentions, decision: await this.decision(projectId, threadId) ?? null }
 	}
 
 	/**
@@ -600,6 +647,8 @@ export class ReviewThreadStore {
 				const claimed = (await trx.selectFrom('review_threads').select('id').where('project_id', '=', projectId).where('archive_claim', '=', input.claim).where('id', 'in', chunk).execute()).map(row => row.id)
 				if (claimed.length === 0) continue
 				await trx.deleteFrom('review_messages').where('project_id', '=', projectId).where('thread_id', 'in', claimed).execute()
+				// mention 已經寫進歸檔檔案（P1-12）；收件匣的通知留著，之後從歸檔分支讀訊息。
+				await deleteThreadMentions(trx, projectId, claimed)
 				await trx.deleteFrom('review_decisions').where('project_id', '=', projectId).where('thread_id', 'in', claimed).execute()
 				await trx.deleteFrom('review_threads').where('project_id', '=', projectId).where('id', 'in', claimed).execute()
 				// 落地了：內容在 Git 裡（D292），寫進 clone 的 blob 不用再追；要刪的（doomed）照舊留著等刪。
@@ -741,7 +790,11 @@ async function redact(trx: Kysely<PlatformSchema>, projectId: string, threadId: 
 	await doomFile(trx, projectId, threadId, targetPosition === DECISION_TOMBSTONE_POSITION ? threadFilePath(threadId) : messageFilePath(threadId, targetPosition))
 	if (targetPosition === DECISION_TOMBSTONE_POSITION)
 		await trx.updateTable('review_decisions').set({ body: '', redacted_at: now }).where('thread_id', '=', threadId).execute()
-	else await trx.updateTable('review_messages').set({ body: '', redacted_at: now }).where('thread_id', '=', threadId).where('position', '=', targetPosition).execute()
+	else {
+		await trx.updateTable('review_messages').set({ body: '', redacted_at: now }).where('thread_id', '=', threadId).where('position', '=', targetPosition).execute()
+		// mention 也是內容（P1-12）：一起清掉，不寫進 Git（D297）。收件匣的通知留著，指向已刪除的訊息。
+		await redactMessageMentions(trx, projectId, { threadId, position: targetPosition })
+	}
 }
 
 /** `append` 的條件不成立時用來回復交易。 */

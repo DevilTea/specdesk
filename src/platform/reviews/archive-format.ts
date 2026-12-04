@@ -2,6 +2,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isRecord, isSha256Digest, type Diagnostic } from '../../domain/validation'
 import { resourceJsonBytes } from '../../persistence/file-native'
 import { isVia } from '../change-sets/trailers'
+import { REVIEW_MENTION_MAX, type MentionRecord } from './mentions'
 import { REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES, type ReviewAnchorKind, type ReviewMessageKind, type ReviewThreadState, type SeenAnchor } from './threads'
 
 /**
@@ -21,9 +22,12 @@ import { REVIEW_ANCHOR_KINDS, REVIEW_MESSAGE_MAX_LENGTH, REVIEW_THREAD_STATES, t
  * - **內容只由資料庫的狀態決定**（不含歸檔的時間）：歸檔中途失敗或結果不明時，下一次照遠端的檔案判斷已經歸檔的部分（內容一樣就是
  *   已經歸檔），不會重複或寫出不同的版本。
  * - **格式**：`resourceJsonBytes`（key 排序、兩格縮排、最後一個換行），讀取和驗證時要求位元組完全一樣，同一份內容只有一種寫法。
- * - **撤回的訊息**（D75）：歸檔前撤回的訊息只留位置、作者和時間，不留內容（`withdrawn: true`）。
- * - **歸檔前標記刪除的訊息**（D297）：只留位置、作者和時間，不留內容（`redacted: true`）；誰、什麼時候刪的在刪除標記的檔案。Decision 也一樣
+ * - **撤回的訊息**（D75）：歸檔前撤回的訊息只留位置、作者和時間，不留內容（`withdrawn: true`），也沒有 mention。
+ * - **歸檔前標記刪除的訊息**（D297）：只留位置、作者和時間，不留內容（`redacted: true`），也沒有 mention；誰、什麼時候刪的在刪除標記的檔案。Decision 也一樣
  *   （D298）：只拿掉說明（`redacted: true`），記錄的人、版本和 digest 照舊。歸檔之後才標記刪除的照舊只在讀取時不顯示（D292）。
+ * - **mention**（P1-12、27 §5）：訊息內容的一部分，寫成 `mentions: [{ accountId, name } | { roleId, name }]`（送出當時的名稱，依
+ *   mention 的順序）；沒有 mention 時不寫這個欄位（同一份內容只有一種寫法）。撤回和歸檔前標記刪除的訊息不寫（D297：只留已刪除、誰刪的
+ *   和時間）。收件匣的通知不歸檔，是每個人自己的狀態。
  * - **Decision**（D76、D265）：resolve 時記錄，帶記錄當下看到的版本和錨點的 digest（和交接的 pin 相同，D247），之後的豁免照 digest
  *   判斷是否還有效。
  * - **刪除標記**（D75）：指向一則訊息（`{ message: <位置> }`）或 Decision（`{ decision: true }`）；讀取時那則訊息或 Decision 標成已刪除、
@@ -101,6 +105,8 @@ export type ArchivedMessage = Readonly<{
 	withdrawnAt: string | null
 	/** 歸檔前標記刪除、內容清掉的時間（D297）。 */
 	redactedAt: string | null
+	/** mention 的對象和送出當時的名稱（P1-12）；撤回和歸檔前標記刪除的訊息是空的。 */
+	mentions: readonly MentionRecord[]
 }>
 
 export type TombstoneTarget = Readonly<{ message: number }> | Readonly<{ decision: true }>
@@ -135,6 +141,8 @@ const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
 const POSITION = /^(?:0|[1-9]\d{0,4})$/u
 const SHORT_TEXT_MAX = 255
+/** mention 的名稱最多幾個 code point：和帳號的顯示名稱相同（`DISPLAY_NAME_MAX_LENGTH`；職責名稱更短）。 */
+const MENTION_NAME_MAX_CODE_POINTS = 100
 
 /** 檔案的內容（{@link validateArchiveFile} 要求一模一樣的位元組）。 */
 export function archiveBytes(value: unknown): Buffer {
@@ -208,6 +216,7 @@ export function messageFile(message: ArchivedMessage): ArchiveFile {
 			seen: seenJson(message.seen),
 			createdAt: message.createdAt,
 			...(message.editedAt !== null && !withdrawn && !redacted ? { editedAt: message.editedAt } : {}),
+			...(message.mentions.length > 0 && !withdrawn && !redacted ? { mentions: message.mentions.map(mention => mention.kind === 'account' ? { accountId: mention.id, name: mention.name } : { name: mention.name, roleId: mention.id }) } : {}),
 		}),
 	}
 }
@@ -342,6 +351,41 @@ class Checker {
 		return { changeSetId, branch, commit: record.commit, writeSequence, anchor, digest }
 	}
 
+	/** mention 的名稱：1 到 {@link MENTION_NAME_MAX_CODE_POINTS} 個 code point，沒有控制字元。 */
+	mentionName(value: unknown, path: string): string | undefined {
+		if (typeof value !== 'string' || value === '' || [...value].length > MENTION_NAME_MAX_CODE_POINTS || /\p{Cc}/u.test(value)) {
+			this.issue(path, `must be a name of 1 to ${MENTION_NAME_MAX_CODE_POINTS} characters without control characters.`)
+			return undefined
+		}
+		return value
+	}
+
+	/** mention（P1-12）：寫了就不能是空的、最多 {@link REVIEW_MENTION_MAX} 個；每一項是 `{ accountId, name }` 或 `{ roleId, name }`，不重複。 */
+	mentions(value: unknown, path: string): MentionRecord[] | undefined {
+		if (!Array.isArray(value) || value.length === 0 || value.length > REVIEW_MENTION_MAX) {
+			this.issue(path, `must be a list of 1 to ${REVIEW_MENTION_MAX} mentions when present.`)
+			return undefined
+		}
+		const found: MentionRecord[] = []
+		const seen = new Set<string>()
+		for (const [index, item] of (value as unknown[]).entries()) {
+			const at = `${path}/${index}`
+			const account = isRecord(item) && Object.hasOwn(item, 'accountId')
+			const record = this.keys(item, at, [account ? 'accountId' : 'roleId', 'name'])
+			if (!record) continue
+			const id = this.text(account ? record.accountId : record.roleId, `${at}/${account ? 'accountId' : 'roleId'}`, 100)
+			// 和來源一樣照 code point 算：顯示名稱最多 100 個、職責名稱最多 50 個，都沒有控制字元（`DISPLAY_NAME_MAX_LENGTH`、
+			// `ROLE_NAME_MAX_LENGTH`）。照 UTF-16 算的話，emoji 多的名稱會讓整個留言串永遠無法歸檔（名稱是送出當時的快照，之後改不了）。
+			const name = this.mentionName(record.name, `${at}/name`)
+			if (id === undefined || name === undefined) continue
+			const kind = account ? 'account' as const : 'role' as const
+			if (seen.has(`${kind}:${id}`)) this.issue(at, 'repeats a mention.')
+			seen.add(`${kind}:${id}`)
+			found.push({ kind, id, name })
+		}
+		return found.length === value.length ? found : undefined
+	}
+
 	body(value: unknown, path: string, allowEmpty: boolean): string | undefined {
 		return this.text(value, path, REVIEW_MESSAGE_MAX_LENGTH, allowEmpty)
 	}
@@ -415,7 +459,7 @@ function parseThread(value: unknown, expectedId: string, check: Checker): Archiv
 function parseMessage(value: unknown, thread: string, position: number, check: Checker): ArchivedMessage | undefined {
 	const withdrawn = isRecord(value) && Object.hasOwn(value, 'withdrawn')
 	const redacted = !withdrawn && isRecord(value) && Object.hasOwn(value, 'redacted')
-	const record = check.keys(value, '', ['format', 'thread', 'position', 'id', 'kind', 'author', 'seen', 'createdAt', ...(withdrawn ? ['withdrawn', 'withdrawnAt'] : redacted ? ['redacted', 'redactedAt'] : ['body'])], ['state', 'blocking', ...(withdrawn || redacted ? [] : ['editedAt'])])
+	const record = check.keys(value, '', ['format', 'thread', 'position', 'id', 'kind', 'author', 'seen', 'createdAt', ...(withdrawn ? ['withdrawn', 'withdrawnAt'] : redacted ? ['redacted', 'redactedAt'] : ['body'])], ['state', 'blocking', ...(withdrawn || redacted ? [] : ['editedAt', 'mentions'])])
 	if (!record) return undefined
 	if (record.format !== ARCHIVE_FORMAT) check.issue('/format', `must be ${ARCHIVE_FORMAT}.`)
 	if (record.thread !== thread) check.issue('/thread', 'must be the thread ID in the path.')
@@ -437,8 +481,9 @@ function parseMessage(value: unknown, thread: string, position: number, check: C
 	const seen = check.seen(record.seen, '/seen')
 	const createdAt = check.instant(record.createdAt, '/createdAt')
 	const editedAt = record.editedAt === undefined ? null : check.instant(record.editedAt, '/editedAt')
-	if (check.found.length > 0 || !id || !kind || body === undefined || withdrawnAt === undefined || redactedAt === undefined || state === undefined || blocking === undefined || !author || seen === undefined || !createdAt || editedAt === undefined) return undefined
-	return { format: ARCHIVE_FORMAT, thread, position, id, kind, body, state, blocking, author, seen, createdAt, editedAt, withdrawnAt, redactedAt }
+	const mentions = record.mentions === undefined ? [] : check.mentions(record.mentions, '/mentions')
+	if (check.found.length > 0 || !id || !kind || body === undefined || withdrawnAt === undefined || redactedAt === undefined || state === undefined || blocking === undefined || !author || seen === undefined || !createdAt || editedAt === undefined || mentions === undefined) return undefined
+	return { format: ARCHIVE_FORMAT, thread, position, id, kind, body, state, blocking, author, seen, createdAt, editedAt, withdrawnAt, redactedAt, mentions }
 }
 
 function parseTombstone(value: unknown, thread: string, id: string, check: Checker): ArchivedTombstone | undefined {

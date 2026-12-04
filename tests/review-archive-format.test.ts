@@ -8,6 +8,7 @@ import { diagnostics } from '../src/logging/diagnostics'
 import { withGitSession } from '../src/platform/git/isolated-git'
 import { ARCHIVE_THREAD_MAX_MESSAGES, archiveBytes, messageFile, threadFile, tombstoneFile, validateArchiveFile, type ArchivedMessage, type ArchivedThread } from '../src/platform/reviews/archive-format'
 import { archiveCommitViolations, createArchiveCommit, writeArchiveBlobs } from '../src/platform/reviews/archive-git'
+import { REVIEW_MENTION_MAX } from '../src/platform/reviews/mentions'
 import { REVIEW_ARCHIVE_COMMIT_MAX_BYTES, REVIEW_MESSAGE_MAX_LENGTH } from '../src/platform/reviews/threads'
 import { applySettingsChange, REVIEW_ARCHIVE_SETTING_LIMITS, reviewArchiveSettingsOf, validateWorkspaceSettings } from '../src/platform/workspace/settings'
 import { archiveDue, createReviewArchiver, latestArchiveSlot, packArchiveCommits } from '../src/server/projects/review-archive'
@@ -24,7 +25,7 @@ const AUTHOR = { accountId: 'acc-1', displayName: '王小明', via: '', tokenNam
 const AT = '2026-12-04T03:00:00.000Z'
 
 function message(overrides: Partial<ArchivedMessage> = {}): ArchivedMessage {
-	return { format: 1, thread: THREAD, position: 0, id: MESSAGE, kind: 'comment', body: '上限要再確認', state: null, blocking: null, author: AUTHOR, seen: { changeSetId: null, branch: 'main', commit: 'a'.repeat(40), writeSequence: null, anchor: 'present', digest: `sha256:${'b'.repeat(64)}` }, createdAt: AT, editedAt: null, withdrawnAt: null, redactedAt: null, ...overrides }
+	return { format: 1, thread: THREAD, position: 0, id: MESSAGE, kind: 'comment', body: '上限要再確認', state: null, blocking: null, author: AUTHOR, seen: { changeSetId: null, branch: 'main', commit: 'a'.repeat(40), writeSequence: null, anchor: 'present', digest: `sha256:${'b'.repeat(64)}` }, createdAt: AT, editedAt: null, withdrawnAt: null, redactedAt: null, mentions: [], ...overrides }
 }
 
 function thread(overrides: Partial<ArchivedThread> = {}): ArchivedThread {
@@ -40,6 +41,45 @@ describe('review archive files (P1-11)', () => {
 		// 比上限多一個字元就驗不過。
 		const over = archiveBytes({ ...JSON.parse(worst.bytes.toString('utf8')), body: 'x'.repeat(REVIEW_MESSAGE_MAX_LENGTH + 1) })
 		expect(validateArchiveFile(worst.path, over).ok).toBe(false)
+	})
+
+	// P1-12：mention 是訊息內容，跟著訊息歸檔（送出當時的名稱、依 mention 的順序）；沒有 mention 時不寫這個欄位。
+	it('archives mentions with their sent-time names, only when there are any, never on withdrawn messages (P1-12)', () => {
+		const mentions = [{ kind: 'account' as const, id: 'acc-2', name: '林小美' }, { kind: 'role' as const, id: 'role-1', name: 'QA' }]
+		const file = messageFile(message({ mentions }))
+		expect(JSON.parse(file.bytes.toString('utf8')).mentions).toEqual([{ accountId: 'acc-2', name: '林小美' }, { name: 'QA', roleId: 'role-1' }])
+		const parsed = validateArchiveFile(file.path, file.bytes)
+		expect(parsed.ok && parsed.file.kind === 'message' ? parsed.file.message.mentions : undefined).toEqual(mentions)
+		expect(JSON.parse(messageFile(message()).bytes.toString('utf8'))).not.toHaveProperty('mentions')
+		expect(JSON.parse(messageFile(message({ mentions, body: null, withdrawnAt: AT })).bytes.toString('utf8'))).not.toHaveProperty('mentions')
+		// 歸檔前標記刪除的訊息（D297）：只留已刪除、誰刪的和時間，mention 也不寫。
+		expect(JSON.parse(messageFile(message({ mentions, body: null, redactedAt: AT })).bytes.toString('utf8'))).not.toHaveProperty('mentions')
+		const redacted = JSON.parse(messageFile(message({ body: null, redactedAt: AT })).bytes.toString('utf8')) as Record<string, unknown>
+		expect(redacted).toMatchObject({ redacted: true })
+		const good = JSON.parse(file.bytes.toString('utf8')) as Record<string, unknown>
+		const withdrawn = JSON.parse(messageFile(message({ body: null, withdrawnAt: AT })).bytes.toString('utf8')) as Record<string, unknown>
+		const bad = (value: unknown) => validateArchiveFile(file.path, archiveBytes(value)).ok
+		// 空的、撤回的訊息帶 mention、重複、兩種都寫、名稱太長、超過上限、不認得的欄位。
+		for (const value of [
+			{ ...good, mentions: [] },
+			{ ...withdrawn, mentions: good.mentions },
+			{ ...redacted, mentions: good.mentions },
+			{ ...good, mentions: [{ accountId: 'acc-2', name: 'a' }, { accountId: 'acc-2', name: 'b' }] },
+			{ ...good, mentions: [{ accountId: 'acc-2', roleId: 'role-1', name: 'a' }] },
+			{ ...good, mentions: [{ roleId: 'role-1', name: 'x'.repeat(101) }] },
+			{ ...good, mentions: [{ roleId: 'role-1', name: '😀'.repeat(101) }] },
+			{ ...good, mentions: [{ roleId: 'role-1', name: 'a\u0007b' }] },
+			{ ...good, mentions: Array.from({ length: REVIEW_MENTION_MAX + 1 }, (_, index) => ({ roleId: `r${index}`, name: 'r' })) },
+			{ ...good, mentions: [{ roleId: 'role-1' }] },
+		]) expect(bad(value), JSON.stringify(value.mentions).slice(0, 80)).toBe(false)
+		// 名稱照 code point 算，和顯示名稱的上限相同：100 個 emoji（UTF-16 是 200 個單位）照樣驗得過（審查發現：照 UTF-16 算會讓留言串
+		// 永遠無法歸檔）。
+		const astral = messageFile(message({ mentions: [{ kind: 'account', id: 'acc-2', name: '😀'.repeat(100) }] }))
+		expect(validateArchiveFile(astral.path, astral.bytes).ok).toBe(true)
+		// 帶滿 mention 的最大訊息（內文最壞的跳脫寫法、名稱每個字元 4 個位元組）仍然放得進一個 commit 至少四次。
+		const worst = messageFile(message({ body: '\u0001'.repeat(REVIEW_MESSAGE_MAX_LENGTH), mentions: Array.from({ length: REVIEW_MENTION_MAX }, (_, index) => ({ kind: 'role' as const, id: `${index}`.padStart(100, '\u0001'), name: '😀'.repeat(100) })) }))
+		expect(validateArchiveFile(worst.path, worst.bytes).ok).toBe(true)
+		expect(worst.bytes.length).toBeLessThan(REVIEW_ARCHIVE_COMMIT_MAX_BYTES / 4)
 	})
 
 	it('round-trips threads, messages and tombstones and validates them strictly', () => {

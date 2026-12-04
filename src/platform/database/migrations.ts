@@ -577,4 +577,39 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 16,
+		name: 'review-mentions-inbox',
+		// mention 和收件匣（P1-12、27 §5、D150）：訊息 mention 的對象，和每個收到通知的帳號在收件匣裡的一列（mention 職責時在送出的當下
+		// 展開成擁有它的成員）。欄位的意思見 `schema.ts`。兩個表格都用「留言串 ID + 訊息位置」指向訊息，不設留言串和訊息的外鍵：留言串
+		// 歸檔之後從資料庫刪掉（P1-11、D72），通知要留著。收件匣的帳號設外鍵（帳號不會被刪掉）；mention 的對象（帳號或職責）不設，紀錄要比
+		// 成員關係和職責活得久（職責可以刪）。刪除專案時由 `deleteProjectInboxRows` 刪掉。
+		up: async (db) => {
+			await db.schema.createTable('review_mentions')
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('thread_id', 'text', column => column.notNull())
+				.addColumn('message_position', 'integer', column => column.notNull())
+				.addColumn('position', 'integer', column => column.notNull())
+				.addColumn('target_kind', 'text', column => column.notNull())
+				.addColumn('target_id', 'text', column => column.notNull())
+				.addColumn('target_name', 'text', column => column.notNull())
+				.addPrimaryKeyConstraint('review_mentions_pk', ['thread_id', 'message_position', 'position'])
+				.execute()
+			await db.schema.createIndex('review_mentions_project').on('review_mentions').columns(['project_id']).execute()
+			await db.schema.createTable('inbox_items')
+				.addColumn('id', 'text', column => column.primaryKey())
+				.addColumn('project_id', 'text', column => column.notNull().references('projects.id'))
+				.addColumn('account_id', 'text', column => column.notNull().references('accounts.id'))
+				.addColumn('thread_id', 'text', column => column.notNull())
+				.addColumn('message_position', 'integer', column => column.notNull())
+				.addColumn('direct', 'integer', column => column.notNull())
+				.addColumn('via_roles', 'text', column => column.notNull())
+				.addColumn('read_at', 'bigint')
+				.addColumn('created_at', 'bigint', column => column.notNull())
+				.addUniqueConstraint('inbox_items_account_message', ['account_id', 'thread_id', 'message_position'])
+				.execute()
+			await db.schema.createIndex('inbox_items_recipient').on('inbox_items').columns(['project_id', 'account_id', 'id']).execute()
+			await db.schema.createIndex('inbox_items_message').on('inbox_items').columns(['project_id', 'thread_id', 'message_position']).execute()
+		},
+	},
 ])

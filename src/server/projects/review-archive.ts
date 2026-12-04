@@ -14,6 +14,7 @@ import { holdsConnectionStamp, type ProjectRepositoryStore, type RepositoryRecor
 import { ARCHIVE_DIRECTORY, messageFile, threadFile, threadFilePath, tombstoneFile, validateArchiveFile, type ArchivedAuthor, type ArchivedSeen, type ArchiveFile } from '../../platform/reviews/archive-format'
 import { archiveCommitViolations, createArchiveCommit, listTreeEntries, remoteHistoryBlobs, removeLooseObjects, writeArchiveBlobs } from '../../platform/reviews/archive-git'
 import { DECISION_TOMBSTONE_POSITION, type ReviewAuthor, type ReviewDecisionRecord, type ReviewMessageRecord, type ReviewSeen, type ReviewThreadRecord, type ReviewThreadStore, type ReviewTombstoneRecord } from '../../platform/reviews/store'
+import type { MentionRecord } from '../../platform/reviews/mentions'
 import { DEFAULT_REVIEW_ARCHIVE_HOUR } from '../../platform/reviews/threads'
 import type { BackupSigner } from '../../platform/secret-key'
 import { matchesAnyBranchPattern } from '../../platform/workspace/branch-patterns'
@@ -174,8 +175,11 @@ function seenOf(seen: ReviewSeen | null): ArchivedSeen | null {
 	return seen === null ? null : { ...seen }
 }
 
-/** 一個定案的留言串要寫的檔案：訊息照位置，`thread.json` 最後。 */
-export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonly ReviewMessageRecord[], decision: ReviewDecisionRecord | null): readonly ArchiveFile[] {
+/**
+ * 一個定案的留言串要寫的檔案：訊息照位置（帶 mention，P1-12），`thread.json` 最後。`mentions` 必填（位置 → mention，`archiveContent` 給的）：
+ * 歸檔落地之後資料庫裡的 mention 就刪掉了（`deleteThreadMentions`），漏傳等於永遠遺失。
+ */
+export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonly ReviewMessageRecord[], decision: ReviewDecisionRecord | null, mentions: ReadonlyMap<number, readonly MentionRecord[]>): readonly ArchiveFile[] {
 	const files = messages.map(message => messageFile({
 		format: 1,
 		thread: thread.id,
@@ -191,6 +195,7 @@ export function threadArchiveFiles(thread: ReviewThreadRecord, messages: readonl
 		editedAt: message.editedAt === null ? null : iso(message.editedAt),
 		withdrawnAt: message.withdrawnAt === null ? null : iso(message.withdrawnAt),
 		redactedAt: message.redactedAt === null ? null : iso(message.redactedAt),
+		mentions: mentions.get(message.position) ?? [],
 	}))
 	files.push(threadFile({
 		format: 1,
@@ -420,7 +425,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 				const content = await store.archiveContent(projectId, threadId)
 				if (!content) continue
 				previousHeld.set(threadId, content.thread.archiveHeld)
-				const files = threadArchiveFiles(content.thread, content.messages, content.decision)
+				const files = threadArchiveFiles(content.thread, content.messages, content.decision, content.mentions)
 				const invalid = files.flatMap(file => { const checked = validateArchiveFile(file.path, file.bytes); return checked.ok ? [] : checked.diagnostics })
 				const oversize = files.some(file => file.bytes.length > maxBytes)
 				if (invalid.length > 0 || oversize) {
@@ -479,7 +484,7 @@ export function createReviewArchiver(options: ReviewArchiverOptions): ReviewArch
 					threadFiles.delete(threadId)
 					continue
 				}
-				const files = threadArchiveFiles(content.thread, content.messages, content.decision)
+				const files = threadArchiveFiles(content.thread, content.messages, content.decision, content.mentions)
 				if (files.some(file => !validateArchiveFile(file.path, file.bytes).ok)) {
 					threadFiles.delete(threadId)
 					held.set(threadId, ['review_archive.invalid_schema'])

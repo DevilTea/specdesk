@@ -10,8 +10,9 @@ import { deleteProjectTokens, type TokenService } from '../platform/projects/tok
 import { deleteProjectRepositoryRows, type ProjectRepositoryStore } from '../platform/repositories/store'
 import { diagnostics } from '../logging/diagnostics'
 import { deleteProjectLastValidSettingsRows, type LastValidSettingsStore } from '../platform/workspace/last-valid-settings'
+import { deleteProjectInboxRows, type InboxStore } from '../platform/reviews/mentions'
 import { deleteProjectReviewRows, type ReviewThreadStore } from '../platform/reviews/store'
-import { getApprovalStore, getBranchMergeStore, getChangeSetStore, getLastValidSettingsStore, getProjectRepositoryStore, getProjectService, getReviewThreadStore } from './platform-projects'
+import { getApprovalStore, getBranchMergeStore, getChangeSetStore, getInboxStore, getLastValidSettingsStore, getProjectRepositoryStore, getProjectService, getReviewThreadStore } from './platform-projects'
 import { createBranchMergeService, type BranchMergeService } from './projects/branch-merges'
 import { deleteProjectBranchMergeRows, type BranchMergeStore } from '../platform/change-sets/branch-merges'
 import { getTokenService, setWorkspacePersonalTokenPolicy } from './platform-tokens'
@@ -28,6 +29,7 @@ import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHoo
 import { createMergeService, type MergeService } from './projects/merge'
 import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
+import { createInboxService, type InboxService } from './projects/inbox'
 import { createReviewArchiver, type ReviewArchiver } from './projects/review-archive'
 import { createArchiveReader } from './projects/review-archive-reader'
 import { createReviewService, type ReviewService } from './projects/reviews'
@@ -81,6 +83,8 @@ export type ServerRuntime = Readonly<{
 	assets: AssetService
 	/** Review 留言串（P1-10，`projects/reviews.ts`）。 */
 	reviews: ReviewService
+	/** 收件匣（P1-12，`projects/inbox.ts`）。 */
+	inbox: InboxService
 	/** Review 的定期自動歸檔（P1-11，`projects/review-archive.ts`）：伺服器在實例守衛完成後呼叫 `start`。 */
 	reviewArchiver: ReviewArchiver
 }>
@@ -124,6 +128,8 @@ export type ServerRuntimeOptions = Readonly<{
 	lastValidSettingsStore?: () => Promise<LastValidSettingsStore>
 	/** 進行中的 Review 留言串（P1-10）；預設是伺服器共用的那一份。 */
 	reviewThreadStore?: () => Promise<ReviewThreadStore>
+	/** 收件匣（P1-12）；預設是伺服器共用的那一份。 */
+	inboxStore?: () => Promise<InboxStore>
 	/**
 	 * 核准規則的來源（測試用）；沒有給時讀目標分支上的 Workspace 設定（`workspaceSettings.rulesAt`，D124、D166、D225）。
 	 */
@@ -211,6 +217,13 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		dataDirectory,
 		gitLock,
 		...(options.git ? { git: options.git } : {}),
+	})
+	// 收件匣（P1-12）：mention 在留言時寫進資料庫，這裡只讀和標成已讀。
+	const inbox: InboxService = createInboxService({
+		projects: projectService,
+		reviews: () => reviews,
+		inbox: options.inboxStore ?? getInboxStore,
+		tokens: options.tokens ?? getTokenService,
 	})
 	// merge（P0-13）：和變更集共用變更集的鎖、寫入閘門和 git 鎖；merge 前的 fetch 和定期的排隊。
 	const merges: MergeService = createMergeService({
@@ -338,9 +351,9 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			const theirs = await extra.deleteRemoteBackups?.(projectId)
 			return { remaining: [...ours.remaining, ...(theirs?.remaining ?? [])] }
 		},
-		// 刪除專案時刪掉它的 token（P0-07）、進行中的留言串（P1-10）、變更集（P0-11）、最後一份有效設定（D225），以及 repo 設定和 Git 認證（P0-09，之後
+		// 刪除專案時刪掉它的 token（P0-07）、mention 和收件匣（P1-12，只有專案的外鍵）、留言串、訊息、Decision 和刪除標記（P1-10、P1-11）、變更集（P0-11）、最後一份有效設定（D225），以及 repo 設定和 Git 認證（P0-09，之後
 		// 同一個 repo 可以重新綁定，D136），29 §7。
-		deleteTables: [deleteProjectTokens, deleteProjectReviewRows, deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectLastValidSettingsRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
+		deleteTables: [deleteProjectTokens, deleteProjectInboxRows, deleteProjectReviewRows, deleteProjectChangeSetRows, deleteProjectBranchMergeRows, deleteProjectLastValidSettingsRows, deleteProjectRepositoryRows, ...(extra.deleteTables ?? [])],
 		// 刪除專案先等進行中的 G0 步驟（驗證、clone）結束。
 		holdSetup: (projectId, run) => setup.lock(projectId, run),
 	}
@@ -380,6 +393,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// Asset（P1-07）：寫入都經過變更集服務；單檔大小上限是平台設定（D249），每次寫入讀一次。
 		assets: createAssetService({ changeSets: () => changeSets, maxBytes: () => getPlatformConfig().policy.assetMaxBytes }),
 		reviews,
+		inbox,
 		reviewArchiver,
 	})
 	return current
