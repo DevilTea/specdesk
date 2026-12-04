@@ -110,7 +110,7 @@ describe('review archive files (P1-11)', () => {
 			affected: [{ id: 'scenario-1', kind: 'scenario', file: 'semantic/scenarios/scenario-1.json', deleted: false, via: [{ changed: 'rule-1', relation: 'demonstrates', direction: 'referrer' as const }] }],
 			upstream: [{ id: 'rule-1', kind: 'rule', category: 'semantic' }],
 			reopened: { previous: [{ thread: MESSAGE, base: commit, head: commit }], modified: [{ id: 'rule-1', kind: 'rule', status: 'modified', before: `sha256:${'d'.repeat(64)}`, after: `sha256:${'e'.repeat(64)}` }] },
-			confirmation: { base: commit, head: commit, writeSequence: 3, adjusted: [], unaffected: ['scenario-1'] },
+			confirmation: { base: commit, head: commit, writeSequence: 3, adjusted: [], unaffected: ['scenario-1'], causes: [{ node: 'scenario-1', upstream: ['rule-1'] }] },
 		}
 		const impactThread = thread({ kind: 'impact', anchorKind: 'change_set', anchorId: TOMBSTONE, anchorNodeKind: 'change-set', changeSetId: TOMBSTONE, openedBranch: null, decision: null, impact })
 		const file = threadFile(impactThread)
@@ -128,6 +128,8 @@ describe('review archive files (P1-11)', () => {
 			{ ...good, impact: { ...good.impact, extra: 1 } },
 			{ ...good, impact: { ...good.impact, affected: [{ ...good.impact.affected[0], file: 'semantic/scenarios/z.json' }, good.impact.affected[0]] } },
 			{ ...good, impact: { ...good.impact, confirmation: { ...good.impact.confirmation, head: 'abc' } } },
+			// 確認沒有記下當時的上游原因（D302）。
+			{ ...good, impact: { ...good.impact, confirmation: Object.fromEntries(Object.entries(good.impact.confirmation).filter(([key]) => key !== 'causes')) } },
 		]) expect(bad(value), JSON.stringify(value).slice(0, 120)).toBe(false)
 	})
 

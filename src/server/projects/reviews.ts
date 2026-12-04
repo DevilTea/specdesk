@@ -41,7 +41,7 @@ import { reviewArchiveSettingsOf } from '../../platform/workspace/settings'
 import { PRODUCT_IMPACT_POLICY } from '../../product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../../product/workspace-index'
 import type { Diagnostic } from '../../domain/validation'
-import { computeImpact, type AffectedNode } from '../../platform/impact/impact'
+import type { AffectedNode } from '../../platform/impact/impact'
 import { ApprovalRulesError } from '../../platform/change-sets/approvals'
 import { approvalRulesFromWorkspace } from './approvals'
 import type { ChangeSetComparison, ChangeSetService } from './change-sets'
@@ -144,12 +144,14 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  *   （`review.impact_self_confirm`）〔推得：D23、D178；RFC 沒寫「改動者」怎麼對應到分類作者，見 P1-14 的回報〕。
  * - **涵蓋和取代**：一個節點以清單裡有它的最新影響確認串為準（27 §3.1：merge 前只看最新的確認）。之前的留言串對它的確認就是「已被之後的
  *   修改取代」，{@link ReviewService.get} 和 {@link ReviewService.impactConfirmations} 的 `superseded` 標出來；舊留言串的紀錄不變。
- * - **再寫入**（D152、D275，{@link ReviewService.reconcileImpact}）：每次寫入之後（變更集服務的 `afterWrite`），涵蓋某個仍然受影響的節點的
- *   最新確認，它記下的上游節點自確認以來被這個變更集自己修改過（`comparisonDiff` 的 `since`：同步帶進來的不算，只改 notes、順序、
- *   `derivedFrom` 不算）時，系統自動開一串新的：同一個分類、只列受這次修改影響的節點（每一筆照現在的 Impact 記下全部造成影響的引用），
- *   `reopened` 記下舊確認串和自上次確認以來的差異，第一則訊息寫明哪個上游在上次確認之後又被修改；mention 這個分類的定案職責和上次確認的人
- *   （還是成員的）。開的人記成那次寫入的人。改到其他節點時，已做的確認維持有效。自動開沒有成功時（例如寫入之後服務中斷），merge 前的檢查
- *   照樣擋下（`stale`），手動開的影響確認串會把這些節點列進去。
+ * - **再寫入**（D152、D275、D302，{@link ReviewService.reconcileImpact}）：確認綁定「下游節點 × 確認當時的上游原因」（resolve 時記下
+ *   `confirmation.causes`，D302）。每次寫入之後（變更集服務的 `afterWrite`），涵蓋某個仍然受影響的節點的最新確認，它確認當時的上游原因、
+ *   或現在影響它的另一個上游，自確認以來被這個變更集自己修改過（`comparisonDiff` 的 `since`：同步帶進來的不算，只改 notes、順序、
+ *   `derivedFrom` 不算）時，系統為這些已確認的節點自動開一串新的：同一個分類、只列這些節點，`via` 只留這次被修改的上游（只列出這次的
+ *   修改造成的影響），`reopened` 記下舊確認串和自上次確認以來的差異，第一則訊息寫明哪個上游在上次確認之後又被修改；mention 這個分類的
+ *   定案職責和上次確認的人（還是成員的）。開的人記成那次寫入的人。改到不影響已確認節點的資源時，已做的確認維持有效；還沒被確認過的新
+ *   受影響節點不放進自動開的串，由人補開。自動開沒有成功時（例如寫入之後服務中斷），merge 前的檢查照樣擋下（`stale`），手動開的影響確認串
+ *   會把這些節點列進去。
  * - **merge 前**（{@link ReviewService.impactMergeDiagnostics}，22 §3「影響確認」那一列）：開著的影響確認串一律擋（阻擋性，D148）；Impact 裡
  *   每個受影響節點，這個變更集也改到它，或涵蓋它的最新確認還有效；受影響的每個分類都要有啟用中的成員擁有定案權限（D149）。資料庫裡的和
  *   已經歸檔的影響確認串都算（27 §4 第 8 點）。
@@ -1144,7 +1146,10 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				continue
 			}
 			const since = await modifiedSince(latest.impact.confirmation)
-			const causes = [...new Set(latest.impact.affected.find(item => item.id === node.id)!.via.map(via => via.changed))]
+			// 確認綁定「這個節點 × 確認當時的上游原因」（D302）：確認當時的原因又被修改（D152），或現在影響它的另一個上游在確認之後被修改
+			// （D302），舊確認都不涵蓋。改到不影響它的資源不算。
+			const confirmed = latest.impact.confirmation.causes.find(cause => cause.node === node.id)?.upstream ?? []
+			const causes = [...new Set([...confirmed, ...node.via.map(via => via.changed)])].sort()
 			const modified = since.readable ? causes.filter(id => since.nodes.some(changed => changed.id === id)) : causes
 			result.push({ node, status: modified.length > 0 ? 'stale' : 'confirmed', thread: latest, modified, unreadable: !since.readable })
 		}
@@ -1254,6 +1259,8 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				writeSequence: record.writeSequence,
 				adjusted: data.affected.filter(node => now.impact.changed.has(node.id)).map(node => node.id),
 				unaffected: data.affected.filter(node => !now.impact.changed.has(node.id)).map(node => node.id),
+				// D302：確認當時每個節點的上游原因（照現在的 Impact；已經不受影響的是空的）。
+				causes: data.affected.map(node => ({ node: node.id, upstream: [...new Set(now.impact.affected.find(item => item.id === node.id)?.via.map(via => via.changed) ?? [])] })),
 			}
 			const seen: ReviewSeen = { changeSetId, branch: null, commit: now.comparison.head.commit, writeSequence: record.writeSequence, anchor: null, digest: null }
 			return appendTo(projectId, thread, { kind: 'state', body: message.body, author: authorOf(who), seen, state: 'resolved', mentions: message.mentions }, {
@@ -1769,10 +1776,9 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 				const opened: ReviewThreadView[] = []
 				for (const [category, items] of byCategory) {
 					const sources = [...new Set(items.flatMap(item => item.modified))].sort()
-					// 只列受這次修改影響的節點（D152），每一筆照現在的 Impact 記下全部造成影響的引用。
-					const hit = new Set(computeImpact(now.comparison.head.index, sources, policy, now.impact.changed, now.comparison.base.index).filter(node => node.category === category).map(node => node.id))
-					for (const item of items) hit.add(item.node.id)
-					const listed = now.impact.affected.filter(node => hit.has(node.id)).slice(0, IMPACT_THREAD_MAX_NODES)
+					// 為這些已確認的節點開（D152、D302），只列這次被修改的上游造成的影響：`via` 只留那些上游。其他受影響、但還沒被確認過的
+					// 節點不放進來，照「新出現的受影響資源要補確認」由人開（27 §3.1）。
+					const listed: AffectedNode[] = items.slice(0, IMPACT_THREAD_MAX_NODES).map(item => ({ ...item.node, via: item.node.via.filter(via => item.modified.includes(via.changed)) }))
 					const earlier = [...new Map(items.map(item => [item.thread!.id, item.thread!])).values()]
 					const previous: ImpactPrevious[] = earlier.map(thread => ({ thread: thread.id, base: thread.impact.confirmation!.base, head: thread.impact.confirmation!.head }))
 					const modified = new Map<string, ImpactModified>()

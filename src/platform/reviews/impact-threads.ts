@@ -9,10 +9,11 @@ import { CONTENT_CATEGORIES } from '../projects/permissions'
  *   受影響節點清單（以節點為單位，D247），每一筆記下造成影響的引用（`via`：被改的上游節點、關係、方向），`upstream` 是這些上游節點
  *   和它們的分類（D23 判斷誰是改動者時用）。清單在開的時候固定，之後出現的受影響資源要另外確認（27 §3.1「新出現、還沒被任何確認串
  *   涵蓋的受影響資源，要補確認」）。
- * - **確認**（D151）：resolve 時記下確認的時間點（變更集的 base、head 兩個 commit 和寫入序號），結果由系統判斷：清單裡這個變更集
- *   改過的記為 `adjusted`（已知道，已調整完畢），其餘記為 `unaffected`（已知道，沒有影響）。
- * - **再寫入**（D152）：確認之後，造成影響的上游節點又被修改時，系統開的新留言串帶 `reopened`：被取代的舊確認（留言串和它的確認
- *   時間點）和自上次確認以來被修改的上游節點（狀態和前後的 digest）。舊留言串本身不變（27 §3.1：紀錄不變），取代的關係由
+ * - **確認**（D151、D302）：resolve 時記下確認的時間點（變更集的 base、head 兩個 commit 和寫入序號），以及每個節點在確認當時的上游
+ *   原因（`causes`，D302：確認綁定「下游資源 × 確認當時造成影響的上游」）。結果由系統判斷：清單裡這個變更集改過的記為 `adjusted`
+ *   （已知道，已調整完畢），其餘記為 `unaffected`（已知道，沒有影響）。
+ * - **再寫入**（D152、D302）：確認之後，確認當時的上游原因又被修改，或另一個上游被修改、而且它影響這個已確認的節點時，系統開的新
+ *   留言串帶 `reopened`：被取代的舊確認（留言串和它的確認時間點）和自上次確認以來被修改的上游節點（狀態和前後的 digest）。舊留言串本身不變（27 §3.1：紀錄不變），取代的關係由
  *   {@link latestImpactThread} 從之後的留言串推出來。
  *
  * 同一份內容只有一種寫法（歸檔的格式要求，`archive-format.ts`）：清單依檔案、ID 排序，`via` 依上游、關係、方向排序，`adjusted`、
@@ -44,8 +45,11 @@ export type ImpactModified = Readonly<{ id: string; kind: string; status: string
 
 export type ImpactReopened = Readonly<{ previous: readonly ImpactPrevious[]; modified: readonly ImpactModified[] }>
 
-/** resolve 時記下的確認（D151、D152）。 */
-export type ImpactConfirmation = Readonly<{ base: string; head: string; writeSequence: number; adjusted: readonly string[]; unaffected: readonly string[] }>
+/** 確認當時一個節點的上游原因（D302：確認綁定「下游資源 × 確認當時造成影響的上游」）；確認時已經不受影響的節點是空的。 */
+export type ImpactCause = Readonly<{ node: string; upstream: readonly string[] }>
+
+/** resolve 時記下的確認（D151、D152、D302）。 */
+export type ImpactConfirmation = Readonly<{ base: string; head: string; writeSequence: number; adjusted: readonly string[]; unaffected: readonly string[]; causes: readonly ImpactCause[] }>
 
 export type ImpactThreadData = Readonly<{
 	category: string
@@ -84,7 +88,9 @@ export function normalizeImpactThreadData(data: ImpactThreadData): ImpactThreadD
 		...(data.reopened
 			? { reopened: { previous: [...data.reopened.previous].sort((a, b) => compareCodeUnits(a.thread, b.thread)), modified: [...data.reopened.modified].sort((a, b) => compareCodeUnits(a.id, b.id)) } }
 			: {}),
-		...(data.confirmation ? { confirmation: { ...data.confirmation, adjusted: [...data.confirmation.adjusted].sort(), unaffected: [...data.confirmation.unaffected].sort() } } : {}),
+		...(data.confirmation
+			? { confirmation: { ...data.confirmation, adjusted: [...data.confirmation.adjusted].sort(), unaffected: [...data.confirmation.unaffected].sort(), causes: [...data.confirmation.causes].map(cause => ({ node: cause.node, upstream: [...cause.upstream].sort() })).sort((a, b) => compareCodeUnits(a.node, b.node)) } }
+			: {}),
 	}
 }
 
@@ -102,7 +108,7 @@ function jsonAsIs(normalized: ImpactThreadData): Record<string, unknown> {
 			? { reopened: { previous: normalized.reopened.previous.map(item => ({ thread: item.thread, base: item.base, head: item.head })), modified: normalized.reopened.modified.map(item => ({ id: item.id, kind: item.kind, status: item.status, before: item.before, after: item.after })) } }
 			: {}),
 		...(normalized.confirmation
-			? { confirmation: { base: normalized.confirmation.base, head: normalized.confirmation.head, writeSequence: normalized.confirmation.writeSequence, adjusted: [...normalized.confirmation.adjusted], unaffected: [...normalized.confirmation.unaffected] } }
+			? { confirmation: { base: normalized.confirmation.base, head: normalized.confirmation.head, writeSequence: normalized.confirmation.writeSequence, adjusted: [...normalized.confirmation.adjusted], unaffected: [...normalized.confirmation.unaffected], causes: normalized.confirmation.causes.map(cause => ({ node: cause.node, upstream: [...cause.upstream] })) } }
 			: {}),
 	}
 }
@@ -213,10 +219,15 @@ export function parseImpactThreadData(value: unknown, path: string, issue: (path
 	}
 	let confirmation: ImpactConfirmation | undefined
 	if (record.confirmation !== undefined) {
-		const raw = keys(record.confirmation, `${path}/confirmation`, ['base', 'head', 'writeSequence', 'adjusted', 'unaffected'])
+		const raw = keys(record.confirmation, `${path}/confirmation`, ['base', 'head', 'writeSequence', 'adjusted', 'unaffected', 'causes'])
 		if (raw) {
 			if (typeof raw.writeSequence !== 'number' || !Number.isSafeInteger(raw.writeSequence) || raw.writeSequence < 0) fail(`${path}/confirmation/writeSequence`, 'must be a non-negative integer.')
-			confirmation = { base: commit(raw.base, `${path}/confirmation/base`), head: commit(raw.head, `${path}/confirmation/head`), writeSequence: Number(raw.writeSequence), adjusted: ids(raw.adjusted, `${path}/confirmation/adjusted`), unaffected: ids(raw.unaffected, `${path}/confirmation/unaffected`) }
+			const causes = list(raw.causes, `${path}/confirmation/causes`, IMPACT_THREAD_MAX_NODES).map((item, index) => {
+				const at = `${path}/confirmation/causes/${index}`
+				const entry = keys(item, at, ['node', 'upstream'])
+				return entry ? { node: text(entry.node, `${at}/node`, 100), upstream: list(entry.upstream, `${at}/upstream`, IMPACT_VIA_MAX).map((id, position) => text(id, `${at}/upstream/${position}`, 100)) } : { node: '', upstream: [] }
+			})
+			confirmation = { base: commit(raw.base, `${path}/confirmation/base`), head: commit(raw.head, `${path}/confirmation/head`), writeSequence: Number(raw.writeSequence), adjusted: ids(raw.adjusted, `${path}/confirmation/adjusted`), unaffected: ids(raw.unaffected, `${path}/confirmation/unaffected`), causes }
 		}
 	}
 	if (!ok) return undefined
