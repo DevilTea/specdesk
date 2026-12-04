@@ -666,7 +666,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		description: [
 			'Opens a review thread with its first message (27 §2, §3). anchor is what it is about: { node } a semantic node (a Rule or Clause by its own ID, not its Feature or Contract, D247), { topicId } a topic (open questions, D65), { changeSetId } a whole open change set, or { resourceId } any other resource such as an example dataset or an Asset.',
 			'at is the version you read: { changeSetId } of the open change set you work in, or { branch } of a long-lived branch; the anchor must exist there (a deleted one counts, D58). Leave at out for a { changeSetId } anchor.',
-			'With an Agent token the thread is never blocking (D126) and blocking: true is refused; with a personal token it blocks by default and blocking: false makes it only a suggestion. People resolve or dismiss threads in the Workbench or over the API; an Agent may only mark them ready (mark_review_thread_ready).',
+			'With an Agent token the thread starts as a suggestion and blocking: true is refused (D126); later only someone who may finalize it can make it blocking (D288). With a personal token it blocks by default and blocking: false makes it only a suggestion. People resolve or dismiss threads in the Workbench or over the API; an Agent may mark them ready (mark_review_thread_ready) and take back a ready that an Agent marked (reopen_review_thread).',
 		].join(' '),
 		module: CORE_MODULE,
 		operation: 'content.comment',
@@ -689,7 +689,7 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 	tool({
 		name: 'mark_review_thread_ready',
 		title: 'Mark a review thread ready',
-		description: 'Marks an open review thread ready: you think it is addressed, for example after writing the fix into a change set; say where in body and pass at (the change set you wrote it in). A person accepts it (resolve) or not; a ready blocking thread still keeps its change set from merging until then (27 §3). This is the only state change an Agent may make (27 §2).',
+		description: 'Marks an open review thread ready: you think it is addressed, for example after writing the fix into a change set; say where in body and pass at (the change set you wrote it in). A person accepts it (resolve) or not; a ready blocking thread still keeps its change set from merging until then (27 §3). Besides this, an Agent may only take back a ready that an Agent marked (reopen_review_thread, D288); resolving and dismissing are for people (27 §2).',
 		module: CORE_MODULE,
 		operation: 'content.comment',
 		listing: 'any-permission',

@@ -310,7 +310,7 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect((await h.reviews.get(h.projectId, onMain.thread.id, pm)).thread.state).toBe('open')
 	})
 
-	it('lets an Agent open, reply and mark ready only: never blocking, never resolve, dismiss or change blocking (acceptance; 27 §2, D122, D126)', async () => {
+	it('lets an Agent open, reply and mark ready only: it cannot ask for blocking, resolve, dismiss or change blocking (acceptance; 27 §2, D122, D126)', async () => {
 		const h = await harness()
 		const pm = await h.member('pm')
 		const changeSet = await h.topicChangeSet(pm)
@@ -437,6 +437,26 @@ describe.each(TEST_DATABASE_KINDS)('review threads on %s (P1-10)', { timeout: HE
 		expect(await refusal(h.reviews.reopen(h.projectId, opened.thread.id, { body: '不同意' }, agent))).toMatchObject({ code: 'review.agent_not_allowed' })
 		// ready 時照樣擋 merge。
 		expect((await h.reviews.mergeBlockers(h.projectId, changeSet.id)).map(thread => [thread.id, thread.state])).toEqual([[opened.thread.id, 'ready']])
+
+		// Agent 檢查完「誰標的 ready」之後、寫入之前，人退回再由人標成 ready：Agent 的退回不能落地（review）。
+		const raced = await h.reviews.open(h.projectId, { anchor: { changeSetId: changeSet.id }, body: '另一個' }, pm)
+		await h.reviews.markReady(h.projectId, raced.thread.id, {}, agent)
+		const lastStateChange = reviewStore.lastStateChange.bind(reviewStore)
+		const spy = vi.spyOn(reviewStore, 'lastStateChange').mockImplementationOnce(async (...args) => {
+			const found = await lastStateChange(...args)
+			await h.reviews.reopen(h.projectId, raced.thread.id, { body: '還沒好' }, ux)
+			await h.reviews.markReady(h.projectId, raced.thread.id, { body: '我看過了' }, ux)
+			return found
+		})
+		try {
+			expect(await refusal(h.reviews.reopen(h.projectId, raced.thread.id, { body: '我再改一次' }, agent))).toMatchObject({ code: 'review.invalid_transition' })
+		}
+		finally {
+			spy.mockRestore()
+		}
+		const after = await h.reviews.get(h.projectId, raced.thread.id, pm)
+		expect(after.thread.state).toBe('ready')
+		expect(after.messages.map(message => [message.state ?? null, message.author.agent])).toEqual([[null, false], ['ready', true], ['open', false], ['ready', false]])
 	})
 
 	it('does not count an Asset as a category for a change set thread: adding one to a Rule-only change set does not let QA dismiss the PM\'s blocking thread (D167, D289)', async () => {

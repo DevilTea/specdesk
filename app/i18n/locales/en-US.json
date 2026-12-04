@@ -253,7 +253,7 @@
       "version_unavailable": "That version cannot be read right now. Try again.",
       "invalid_transition": "The thread cannot change that way in its current state.",
       "agent_not_allowed": "Agents can only mark a thread ready. A person resolves or dismisses it.",
-      "blocking_not_allowed": "Only the person who opened the thread decides whether it blocks; threads opened by an Agent never block."
+      "blocking_not_allowed": "Only the person who opened the thread, or someone who may finalize it, can change whether it blocks; an Agent cannot ask for a blocking thread."
     },
     "reference": {
       "invalid_absolute_uri": "Use a full address, such as https://example.com/spec."

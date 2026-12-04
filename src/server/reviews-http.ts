@@ -9,7 +9,7 @@ import { getServerRuntime } from './runtime'
 /**
  * Review 留言串的 HTTP 介面（P1-10；27 §2–§4、24 §1；規則見 `projects/reviews.ts`）。和其他 `/api/projects/:slug/*` 一樣接受
  * Workbench 的 session cookie 或那個專案的 Bearer token；所有成員都能讀和留言（D122），不是成員的人得到 404。MCP 的
- * `open_review_thread`、`reply_review_thread`、`mark_review_thread_ready`、`list_review_threads`、`get_review_thread` 呼叫同一個服務、
+ * `open_review_thread`、`reply_review_thread`、`mark_review_thread_ready`、`reopen_review_thread`、`list_review_threads`、`get_review_thread` 呼叫同一個服務、
  * 用這裡同一份 schema。resolve、dismiss 和改阻擋性只在這裡（人在 Workbench，或用個人 token），MCP 不提供（24 §1、22 §2）。
  *
  * - `GET /api/projects/:slug/review-threads[?states=open,ready&changeSetId=…&anchorKind=node&anchorId=…&blocking=true&cursor=…&limit=…]`：
@@ -47,7 +47,7 @@ export const openReviewThreadSchema = z.object({
 	anchor: reviewAnchorSchema,
 	at: reviewAtSchema.optional(),
 	body: body.describe('The first message.'),
-	blocking: z.boolean().optional().describe('People only: false makes it only a suggestion (default true, D126). Threads opened by an Agent are never blocking.'),
+	blocking: z.boolean().optional().describe('People only: false makes it only a suggestion (default true, D126). An Agent token cannot ask for blocking: its threads start as suggestions, and only someone who may finalize them can make them blocking later (D288).'),
 }).strict()
 
 export const replyReviewThreadSchema = z.object({ body: body.describe('The reply.'), at: reviewAtSchema.optional() }).strict()

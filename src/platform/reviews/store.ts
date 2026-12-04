@@ -99,6 +99,11 @@ export type ReviewThreadChange = Readonly<{
 	blocking?: boolean
 	/** 定案（resolve、dismiss）的人。 */
 	closedBy?: string
+	/**
+	 * 最後一則標成 `ready` 的訊息的位置必須還是這一則（Agent 退回 Agent 標的 ready 時，D288）：檢查之後有人退回再標成 ready 時不寫，
+	 * 不會因此退回人標的 ready。
+	 */
+	lastReady?: number
 }>
 
 export type ReviewThreadFilter = Readonly<{
@@ -280,7 +285,11 @@ export class ReviewThreadStore {
 			if (Number(touched.numUpdatedRows) === 0) return { ok: false as const }
 			const current = threadOf((await trx.selectFrom('review_threads').selectAll().where('id', '=', threadId).executeTakeFirstOrThrow()))
 			if (change) {
-				const allowed = change.from.includes(current.state) && (change.blocking === undefined || change.blocking !== current.blocking)
+				let allowed = change.from.includes(current.state) && (change.blocking === undefined || change.blocking !== current.blocking)
+				if (allowed && change.lastReady !== undefined) {
+					const last = await trx.selectFrom('review_messages').select('position').where('thread_id', '=', threadId).where('kind', '=', 'state').where('state', '=', 'ready').orderBy('position', 'desc').limit(1).executeTakeFirst()
+					allowed = last !== undefined && Number(last.position) === change.lastReady
+				}
 				if (!allowed) throw new UnchangedThread(current)
 			}
 			const row = messageRow(projectId, threadId, current.messageCount, message, now)

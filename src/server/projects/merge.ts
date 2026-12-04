@@ -681,7 +681,7 @@ export function createMergeService(options: MergeServiceOptions): MergeService {
 		// 沒有開著的阻擋性留言串（22 §3、27 §3、D126）：屬於這個變更集（錨定在它上面，或在它的版本上開的）的阻擋性留言串（阻擋性只由人設定，D126），
 		// `open` 和 `ready` 都擋（`ready` 要等人接受）。在長期分支的內容上開的不擋。
 		const threads = options.reviewBlockers ? await options.reviewBlockers(projectId, record.id) : []
-		for (const thread of threads) found.push(diagnostic('merge.review_threads', `Review thread ${thread.id} (on ${JSON.stringify(thread.anchor)}) is a blocking thread of this change set and still ${thread.state}; someone who may finalize it resolves or dismisses it${thread.state === 'ready' ? ' (accepting ready)' : ''}, or its author resolves it, or its author or someone who may finalize it makes it a suggestion, first (27 §3, D126).`, `/reviewThreads/${thread.id}`))
+		for (const thread of threads) found.push(diagnostic('merge.review_threads', `Review thread ${thread.id} (on ${JSON.stringify(thread.anchor)}) is a blocking thread of this change set and still ${thread.state}; someone who may finalize it resolves or dismisses it${thread.state === 'ready' ? ' (accepting ready)' : ''}, or the person who opened it (when a person did) resolves it, or that person or someone who may finalize it makes it only a suggestion, first (27 §3, D125, D126, D288).`, `/reviewThreads/${thread.id}`))
 		return { diagnostics: found, warnings: validation.warnings, evaluation, ...(outerTree !== undefined ? { outerTree } : {}) }
 	}
 

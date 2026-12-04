@@ -57,7 +57,7 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * 狀態和阻擋性的改變可以附說明和 `at`；沒寫 `at` 時不記版本（錨定在開啟中的變更集上時記那個變更集）。
  *
  * **狀態**（27 §2，D165）：
- * - `open → ready`：所有成員，包括 Agent token；Agent 只能做這個改變，和退回自己標的 ready（D122、D288）。
+ * - `open → ready`：所有成員，包括 Agent token；Agent 只能做這個改變，和退回 Agent 標的 ready（D122、D288）。
  * - `open | ready → resolved`：有錨點所屬分類定案權限的人（`<分類>.finalize`；「接受 `ready`」就是 resolve 一個 `ready` 的留言串，
  *   22 §1.1）；人開的留言串，發起人本人也可以（D125）。Agent 開的不適用。
  * - `open | ready → dismissed`：只有定案權限（D125）。
@@ -650,12 +650,19 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const body = normalizeBody(input.body, true)
 			const thread = await requireThread(projectId, threadId)
 			if (thread.state !== 'ready') throw new ReviewError('review.invalid_transition', `The thread is ${thread.state}; only a ready thread goes back to open.`)
+			let lastReady: number | undefined
 			if (who.agent) {
 				const marked = await (await options.reviews()).lastStateChange(projectId, thread.id, 'ready')
-				if (marked === undefined || !marked.author.agent) throw new ReviewError('review.agent_not_allowed', 'A person marked this thread ready; an Agent cannot take that back. Reply instead, and a person decides (27 §2).')
+				if (marked === undefined || !marked.author.agent) throw new ReviewError('review.agent_not_allowed', 'A person marked this thread ready; an Agent cannot take that back. Reply instead, and a person decides (27 §2, D288).')
+				// 寫入時在交易裡再確認最後一次標成 ready 的還是這一則：檢查之後有人退回再標成 ready 時拒絕（D288）。
+				lastReady = marked.position
 			}
 			const seen = await optionalSeen(projectId, thread, input.at)
-			return appendTo(projectId, thread, { kind: 'state', body, author: authorOf(who), seen, state: 'open' }, { from: ['ready'], state: 'open' })
+			const result = await (await options.reviews()).append(projectId, thread.id, { kind: 'state', body, author: authorOf(who), seen, state: 'open' }, { from: ['ready'], state: 'open', ...(lastReady !== undefined ? { lastReady } : {}) })
+			if (result.ok) return { thread: reviewThreadView(result.thread), message: messageView(result.message) }
+			if (!result.thread) throw threadNotFound(thread.id)
+			if (result.thread.state === 'ready') throw new ReviewError('review.invalid_transition', 'The thread was marked ready again after you read it; read it again before taking it back (D288).')
+			throw transitionRefused(result.thread, 'open')
 		},
 
 		async setBlocking(idOrSlug: string, threadId: string, input: BlockingInput, actor: ProjectActor) {
