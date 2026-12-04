@@ -1,0 +1,413 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+
+import { resourceJsonBytes } from '../src/persistence/file-native'
+import { AccountService } from '../src/platform/accounts/service'
+import { ApprovalStore } from '../src/platform/change-sets/approvals'
+import { ChangeSetStore } from '../src/platform/change-sets/store'
+import type { PlatformDatabase } from '../src/platform/database/connection'
+import { PLATFORM_MIGRATIONS } from '../src/platform/database/migrations'
+import { migrateToLatest } from '../src/platform/database/migrator'
+import { ProjectService, type ProjectActor } from '../src/platform/projects/service'
+import { DAY_MS, TokenService } from '../src/platform/projects/tokens'
+import { ProjectRepositoryStore } from '../src/platform/repositories/store'
+import { InboxStore } from '../src/platform/reviews/mentions'
+import { ReviewThreadStore } from '../src/platform/reviews/store'
+import { SecretKeyring } from '../src/platform/secret-key'
+import { LastValidSettingsStore } from '../src/platform/workspace/last-valid-settings'
+import { createApprovalService, workspaceApprovalRules } from '../src/server/projects/approvals'
+import { createChangeSetService, type ChangeSetService } from '../src/server/projects/change-sets'
+import { createDatabaseProjectLookup } from '../src/server/projects/database-lookup'
+import { createProjectFetcher } from '../src/server/projects/fetcher'
+import { createProjectGitLock } from '../src/server/projects/git-lock'
+import { createInboxService } from '../src/server/projects/inbox'
+import { createMergeService, type MergeService } from '../src/server/projects/merge'
+import { createProjectRuntimeRegistry } from '../src/server/projects/registry'
+import { createReviewService, type ReviewService } from '../src/server/projects/reviews'
+import { createSemanticService } from '../src/server/projects/semantic'
+import { createWorkspaceSettingsService, type WorkspaceSettingsService } from '../src/server/projects/workspace-settings'
+import { createProjectWriteGate } from '../src/server/projects/write-gate'
+import { createTestDatabase, TEST_DATABASE_KINDS, type TestDatabaseTarget } from './support/database'
+import { createBareRepository, createG0Project } from './support/g0'
+import { makeDirectoryOutsideGit } from './support/git'
+import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
+import { writeCurrentWorkspace } from './support/workspace-layout'
+
+// 驗收依據（P1-14，docs/plan/phase-1.md）：「結束條件 2 的第 4 步」（第二個變更集修改被 Scenario 引用的 Rule：Impact 列出那個
+// Scenario；開影響確認串之前 merge 被擋，確認之後可以 merge）；「確認後上游再被修改，自動開新的一串，舊確認標示『已被之後的修改
+// 取代』」；「某個受影響分類沒有人有定案權限時擋 merge」。照 RFC：
+// - 27 §3.1（D148、D151）：每個受影響的分類一串，系統帶入受影響資源清單；自動 mention 有該分類定案權限的職責，改動者可以再加；
+//   人和 Agent 都能開，一律是阻擋性；有分類定案權限的一位 resolve 就算確認，發起人自己 resolve 不適用；不能 dismiss；結果只有兩種、
+//   由系統依這個變更集改過什麼判斷（改過的是「已調整」，其餘是「沒有影響」），確認的人看過清單後送出。
+// - 27 §3.1（D152、D275）：確認之後造成影響的上游又被修改（只改 notes 不算）時自動開新的一串，只列受這次修改影響的資源，附上舊確認串
+//   的連結和差異，通知上次確認的人和該分類的職責；舊確認串維持已 resolve，對這些資源的確認標示已被取代，merge 前只看最新的確認；
+//   改到其他資源時已做的確認維持有效，新出現的受影響資源要補確認。
+// - 22 §3（D149）：每個受影響資源，要嘛這個變更集也改到它，要嘛列在已 resolve 的影響確認串裡；受影響的分類都有成員擁有定案權限。
+// SQLite 和 PostgreSQL 跑同一份。
+
+const CLI: ProjectActor = { kind: 'cli', label: 'test' }
+type Account = Extract<ProjectActor, { kind: 'account' }>
+
+/** 遠端一開始就有的 Feature（Rule R0、R1），Scenario S0 demonstrates R0、S1 demonstrates R1。 */
+const FEATURE = '01936b3e-7d2a-7c4e-8f00-0000000000c1'
+const R0 = '01936b3e-7d2a-7c4e-8f00-0000000000c2'
+const R1 = '01936b3e-7d2a-7c4e-8f00-0000000000c3'
+const S0 = '01936b3e-7d2a-7c4e-8f00-0000000000c4'
+const S1 = '01936b3e-7d2a-7c4e-8f00-0000000000c5'
+
+async function seed(workspace: string): Promise<void> {
+	await mkdir(join(workspace, 'semantic', 'features'), { recursive: true })
+	await mkdir(join(workspace, 'semantic', 'scenarios'), { recursive: true })
+	await writeFile(join(workspace, 'semantic', 'features', `${FEATURE}.json`), resourceJsonBytes({ id: FEATURE, title: '收藏專案', summary: '收藏常用的專案', rules: [{ id: R0, statement: '收藏最多 50 個' }, { id: R1, statement: '收藏的順序可以調整' }] }))
+	for (const [id, rule] of [[S0, R0], [S1, R1]] as const)
+		await writeFile(join(workspace, 'semantic', 'scenarios', `${id}.json`), resourceJsonBytes({ id, title: `示範 ${rule.slice(-2)}`, steps: [{ keyword: 'when', text: '收藏' }, { keyword: 'then', text: '看到' }], demonstrates: [rule] }))
+}
+
+describe.each(TEST_DATABASE_KINDS)('impact confirmation threads on %s (P1-14)', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS }, (kind) => {
+	let target: TestDatabaseTarget
+	let database: PlatformDatabase
+	let accounts: AccountService
+	let projects: ProjectService
+	let repositories: ProjectRepositoryStore
+	let store: ChangeSetStore
+	let approvalStore: ApprovalStore
+	let lastValidStore: LastValidSettingsStore
+	let reviewStore: ReviewThreadStore
+	let inboxStore: InboxStore
+	let tokens: TokenService
+	let keyring: SecretKeyring
+	let base: string
+	const cleanups: (() => Promise<void>)[] = []
+
+	beforeAll(async () => {
+		target = await createTestDatabase(kind)
+		database = await target.open()
+		await migrateToLatest(database, PLATFORM_MIGRATIONS)
+		keyring = SecretKeyring.fromKeys(randomBytes(32))
+		accounts = new AccountService({ db: database.db, signer: keyring.sessions, policy: { passwordMinLength: 12, signInRateLimit: { maxAttempts: 10, windowSeconds: 60 } } })
+		projects = new ProjectService({ db: database.db, policy: { projectCreators: 'admins' } })
+		repositories = new ProjectRepositoryStore({ db: database.db, cipher: keyring.gitCredentials })
+		store = new ChangeSetStore({ db: database.db })
+		approvalStore = new ApprovalStore({ db: database.db })
+		lastValidStore = new LastValidSettingsStore({ db: database.db })
+		reviewStore = new ReviewThreadStore({ db: database.db })
+		inboxStore = new InboxStore({ db: database.db })
+		tokens = new TokenService({ db: database.db, projects, policy: () => ({ tokenMaxLifetimeDays: 365, personalTokenElevatedPermissions: 'allow' }) })
+		base = await makeDirectoryOutsideGit('specdesk-impact-threads-')
+	})
+
+	afterEach(async () => {
+		for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+	})
+
+	afterAll(async () => {
+		await target.dispose()
+		await rm(base, { recursive: true, force: true })
+	})
+
+	async function account(): Promise<Account> {
+		const name = `u-${randomBytes(4).toString('hex')}`
+		const created = await accounts.createAccount({ username: name, displayName: `Person ${name}` }, { kind: 'system' })
+		return { kind: 'account', accountId: created.account.id }
+	}
+
+	async function refusal(promise: Promise<unknown>): Promise<Error & { code?: string; diagnostics?: readonly { code: string; path: string; message: string }[] }> {
+		try {
+			await promise
+		}
+		catch (error) {
+			if (error instanceof Error) return error
+			throw error
+		}
+		throw new Error('expected a refusal')
+	}
+
+	/** 走完 G0 的專案（遠端有 Feature 和兩個 Scenario），加上和伺服器 runtime 一樣接起來的變更集、核准、merge、留言串和收件匣。 */
+	async function harness() {
+		const home = join(base, `home-${randomBytes(4).toString('hex')}`)
+		await mkdir(home, { recursive: true })
+		const admin = await account()
+		const remote = await createBareRepository({ prepare: async (workTree) => {
+			await writeCurrentWorkspace(join(workTree, '.specdesk'))
+			await seed(join(workTree, '.specdesk'))
+		} })
+		cleanups.push(remote.dispose)
+		const g0 = await createG0Project({ projects, repositories }, { dataDirectory: home, adminAccountId: admin.accountId, remote })
+		const writeGate = createProjectWriteGate()
+		const gitLock = createProjectGitLock()
+		const holder: { service?: ChangeSetService; merges?: MergeService; settings?: WorkspaceSettingsService; reviews?: ReviewService } = {}
+		const registry = createProjectRuntimeRegistry({
+			dataDirectory: home,
+			lookup: createDatabaseProjectLookup({ projects: async () => projects, repositories: async () => repositories, dataDirectory: home }),
+			extensions: [{ name: 'change-sets', open: context => holder.service!.extension.open(context) }],
+		})
+		const fetcher = createProjectFetcher({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			dataDirectory: home,
+			allowLocalRemotes: true,
+			gitLock,
+			onFetched: async (id) => {
+				await holder.merges!.afterFetch(id)
+				await holder.settings!.afterFetch(id)
+				await holder.service!.afterFetch(id)
+			},
+			onRecloned: async (id) => {
+				await registry.unload(id)
+				await holder.service!.afterReclone(id)
+			},
+		})
+		const settings = createWorkspaceSettingsService({ projects: async () => projects, repositories: async () => repositories, changeSets: () => holder.service!, lastValidSettings: async () => lastValidStore, dataDirectory: home, gitLock })
+		holder.settings = settings
+		const service = createChangeSetService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			tokens: async () => tokens,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			backupDelayMs: 20,
+			backupRetryMs: 50,
+			backupSigner: () => keyring.changeSetBackups,
+			fetchNow: id => fetcher.fetchNow(id),
+			defaultTargetBranch: id => settings.defaultTargetBranch(id),
+			// 和伺服器 runtime 一樣：寫入之後看要不要自動開新的影響確認串（D152）。
+			afterWrite: async (projectId, changeSetId, actor) => { await holder.reviews!.reconcileImpact(projectId, changeSetId, actor) },
+		})
+		holder.service = service
+		const approvals = createApprovalService({
+			projects: async () => projects,
+			changeSets: async () => store,
+			approvals: async () => approvalStore,
+			tokens: async () => tokens,
+			changeSetService: () => service,
+			writeGate,
+			rules: workspaceApprovalRules(settings),
+		})
+		const reviews = createReviewService({
+			projects: async () => projects,
+			changeSets: async () => store,
+			changeSetService: () => service,
+			reviews: async () => reviewStore,
+			tokens: async () => tokens,
+			repositories: async () => repositories,
+			workspaceSettings: () => settings,
+			dataDirectory: home,
+			gitLock,
+		})
+		holder.reviews = reviews
+		const inbox = createInboxService({ projects: async () => projects, reviews: () => reviews, inbox: async () => inboxStore, tokens: async () => tokens })
+		const merges = createMergeService({
+			projects: async () => projects,
+			repositories: async () => repositories,
+			changeSets: async () => store,
+			tokens: async () => tokens,
+			changeSetService: () => service,
+			approvals: () => approvals,
+			workspaceSettings: () => settings,
+			registry: () => registry,
+			dataDirectory: home,
+			writeGate,
+			gitLock,
+			allowLocalRemotes: true,
+			mergeSigner: () => keyring.changeSetMerges,
+			fetchNow: id => fetcher.fetchNow(id),
+			reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
+			impactBlockers: (projectId, changeSetId) => reviews.impactMergeDiagnostics(projectId, changeSetId),
+		})
+		holder.merges = merges
+		cleanups.push(async () => {
+			await fetcher.close()
+			await service.close()
+			await registry.close()
+		})
+		const roleId = async (template: string) => (await projects.listRoles(g0.projectId, CLI)).find(role => role.template === template)!.id
+		const member = async (template: string): Promise<Account> => {
+			const actor = await account()
+			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [await roleId(template)] }, CLI)
+			return actor
+		}
+		const memberWith = async (permissions: readonly string[]): Promise<Account & { roleId: string }> => {
+			const role = await projects.createRole(g0.projectId, { name: `r-${randomBytes(3).toString('hex')}`, permissions }, CLI)
+			const actor = await account()
+			await projects.addMember(g0.projectId, { accountId: actor.accountId, roleIds: [role.id] }, CLI)
+			return { ...actor, roleId: role.id }
+		}
+		const agentOf = async (owner: Account, permissions: readonly string[]): Promise<ProjectActor> => {
+			const created = await tokens.create(g0.projectId, { name: 'Agent', type: 'agent', expiresAt: Date.now() + 30 * DAY_MS, permissions: [...permissions] }, owner)
+			return { kind: 'account', accountId: owner.accountId, via: { tokenId: created.token.id, projectId: g0.projectId, permissions } }
+		}
+		const semantic = createSemanticService({ changeSets: () => service })
+		/** 改一條 Rule（`extra` 蓋在新的內容上，例如只改 notes）。 */
+		const editRule = async (changeSetId: string, ruleId: string, statement: string, actor: ProjectActor, extra: Readonly<Record<string, unknown>> = {}) => {
+			const feature = await semantic.node(g0.projectId, changeSetId, FEATURE, actor)
+			return semantic.write(g0.projectId, changeSetId, { operations: [{ op: 'update', id: ruleId, data: { statement, ...extra } }], expectedRevisions: { [FEATURE]: feature.resource.revision } }, actor)
+		}
+		/** 改一個 Scenario 的標題（下游在同一個變更集裡調整，D151）。 */
+		const editScenario = async (changeSetId: string, id: string, title: string, actor: ProjectActor) => {
+			const scenario = await semantic.node(g0.projectId, changeSetId, id, actor)
+			return semantic.write(g0.projectId, changeSetId, { operations: [{ op: 'update', id, data: { ...scenario.node.data, title } }], expectedRevisions: { [id]: scenario.resource.revision } }, actor)
+		}
+		/** 核准（`approver` 用 `roleId` 的職責）之後 merge。 */
+		const approveAndMerge = async (changeSetId: string, approver: Account, approverRole: string) => {
+			const current = await service.get(g0.projectId, changeSetId, approver)
+			await approvals.approve(g0.projectId, changeSetId, { writeSequence: current.writeSequence, targetGeneration: current.targetGeneration, roleIds: [approverRole] }, approver)
+			return merges.merge(g0.projectId, changeSetId, admin)
+		}
+		const writeSequenceOf = async (changeSetId: string) => (await service.get(g0.projectId, changeSetId, admin)).writeSequence
+		return { ...g0, admin, service, approvals, merges, reviews, inbox, semantic, roleId, member, memberWith, agentOf, editRule, editScenario, approveAndMerge, writeSequenceOf }
+	}
+
+	it('blocks the merge of a change set to a Rule a Scenario demonstrates until its impact thread is confirmed (acceptance: exit criterion 2, step 4; D148, D149, D151, 22 §3)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const reviewer = await h.member('pm')
+		const pmRole = await h.roleId('pm')
+		const changeSet = await h.service.open(h.projectId, { title: '收藏上限改成 100' }, pm)
+		await h.editRule(changeSet.id, R0, '收藏最多 100 個', pm)
+		await h.service.markReady(h.projectId, changeSet.id, pm)
+		// Impact 列出 demonstrates R0 的 S0（P1-13）。
+		const confirmations = await h.reviews.impactConfirmations(h.projectId, changeSet.id, pm)
+		expect(confirmations.resources).toEqual([expect.objectContaining({ id: S0, kind: 'scenario', category: 'semantic', changed: false, status: 'unlisted', thread: null })])
+		expect(confirmations.categories).toEqual([{ category: 'semantic', finalizers: true, roles: [pmRole] }])
+		// 開影響確認串之前 merge 被擋：S0 沒有被這個變更集改到，也沒有列在已確認的影響確認串裡。
+		const current = await h.service.get(h.projectId, changeSet.id, reviewer)
+		await h.approvals.approve(h.projectId, changeSet.id, { writeSequence: current.writeSequence, targetGeneration: current.targetGeneration, roleIds: [pmRole] }, reviewer)
+		const before = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))
+		expect(before).toMatchObject({ code: 'merge.restrictions' })
+		expect(before.diagnostics).toEqual([expect.objectContaining({ code: 'merge.impact_confirmations', path: `/impact/${S0}` })])
+		// 改動者的 Agent 開影響確認串：一律是阻擋性（D148，不受 D126 限制），清單是 S0，自動 mention 點亮 semantic.finalize 的職責。
+		const agent = await h.agentOf(pm, ['semantic.write'])
+		const opened = await h.reviews.openImpact(h.projectId, changeSet.id, { category: 'semantic', body: '收藏上限從 50 改成 100，示範的情境要看一下' }, agent)
+		expect(opened.thread).toMatchObject({ kind: 'impact', anchor: { changeSetId: changeSet.id }, state: 'open', blocking: true, changeSetId: changeSet.id, openedBy: { accountId: pm.accountId, agent: true } })
+		expect(opened.thread.impact).toMatchObject({ category: 'semantic', affected: [{ id: S0, kind: 'scenario', deleted: false, via: [{ changed: R0, relation: 'demonstrates', direction: 'referrer' }] }], upstream: [{ id: R0, kind: 'rule', category: 'semantic' }] })
+		expect(opened.message.mentions).toEqual([expect.objectContaining({ roleId: pmRole })])
+		// 擁有那個職責的人都收到通知（Agent 寫的訊息也通知它的擁有者，D295）。
+		expect(opened.notified).toEqual([pm.accountId, reviewer.accountId].sort())
+		expect((await h.inbox.list(h.projectId, reviewer)).items.map(item => item.threadId)).toContain(opened.thread.id)
+		// 開著的影響確認串擋 merge（阻擋性）。
+		const pending = await refusal(h.merges.merge(h.projectId, changeSet.id, h.admin))
+		expect(pending.diagnostics?.map(item => item.path)).toEqual([`/reviewThreads/${opened.thread.id}`])
+		// 有 semantic.finalize 的人看過清單後確認：結果由系統判斷，S0 沒有被這個變更集改過，記為「沒有影響」。
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, { writeSequence: await h.writeSequenceOf(changeSet.id) }, reviewer)
+		expect(resolved.thread).toMatchObject({ state: 'resolved', closedBy: reviewer.accountId })
+		expect(resolved.thread.impact?.confirmation).toMatchObject({ adjusted: [], unaffected: [S0], writeSequence: 1 })
+		expect((await h.reviews.impactConfirmations(h.projectId, changeSet.id, pm)).resources).toEqual([expect.objectContaining({ id: S0, status: 'confirmed', thread: opened.thread.id })])
+		expect(await h.merges.merge(h.projectId, changeSet.id, h.admin)).toMatchObject({ changeSet: { state: 'merged' } })
+	})
+
+	it('records the adjusted resources from what the change set changes, refuses dismiss, opener resolve, Agents, stale reads and changing blocking (D148, D151, D125, D126)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const reviewer = await h.member('pm')
+		const qa = await h.member('qa')
+		const changeSet = await h.service.open(h.projectId, { title: '兩條 Rule 都改' }, pm)
+		await h.editRule(changeSet.id, R0, '收藏最多 100 個', pm)
+		await h.editRule(changeSet.id, R1, '收藏的順序可以拖曳調整', pm)
+		// 沒有定案權限的 QA 也能開（權限和留言相同），開的人另外 mention 的對象和自動 mention 的職責一起記下。
+		const opened = await h.reviews.openImpact(h.projectId, changeSet.id, { category: 'semantic', body: '兩條 Rule 都改了', mentions: [{ accountId: qa.accountId }] }, qa)
+		expect(opened.thread.impact?.affected.map(node => node.id)).toEqual([S0, S1].sort())
+		expect(opened.message.mentions.map(mention => 'roleId' in mention ? 'role' : mention.accountId)).toEqual(['role', qa.accountId])
+		// 已經被開著的留言串涵蓋：再開一串沒有可以列的（27 §3.1）。
+		expect(await refusal(h.reviews.openImpact(h.projectId, changeSet.id, { category: 'semantic', body: '再開一次' }, pm))).toMatchObject({ code: 'review.impact_nothing_to_confirm' })
+		// 沒有受影響資源的分類也沒有可以列的。
+		expect(await refusal(h.reviews.openImpact(h.projectId, changeSet.id, { category: 'fixture', body: '範例資料' }, pm))).toMatchObject({ code: 'review.impact_nothing_to_confirm' })
+		// 下游的人讓自己的 Agent 在同一個變更集調整 S1（D151）。
+		const qaAgent = await h.agentOf(qa, ['semantic.write'])
+		await h.editScenario(changeSet.id, S1, '示範拖曳調整順序', qaAgent)
+		// 不能 dismiss（D151）；開的人沒有定案權限時不能自己 resolve（D125 不適用）；Agent 不能確認；不能改阻擋性（D148）。
+		expect(await refusal(h.reviews.dismiss(h.projectId, opened.thread.id, {}, reviewer))).toMatchObject({ code: 'review.invalid_transition' })
+		expect(await refusal(h.reviews.resolve(h.projectId, opened.thread.id, { writeSequence: await h.writeSequenceOf(changeSet.id) }, qa))).toMatchObject({ code: 'auth.scope_denied', requiredKeys: ['semantic.finalize'] })
+		expect(await refusal(h.reviews.resolve(h.projectId, opened.thread.id, { writeSequence: await h.writeSequenceOf(changeSet.id) }, await h.agentOf(reviewer, ['semantic.write'])))).toMatchObject({ code: 'review.agent_not_allowed' })
+		expect(await refusal(h.reviews.setBlocking(h.projectId, opened.thread.id, { blocking: false }, reviewer))).toMatchObject({ code: 'review.blocking_not_allowed' })
+		// 確認的人看過清單後送出：看過之後又有寫入時拒絕；沒帶寫入序號也拒絕。
+		expect(await refusal(h.reviews.resolve(h.projectId, opened.thread.id, {}, reviewer))).toMatchObject({ code: 'review.invalid_input' })
+		expect(await refusal(h.reviews.resolve(h.projectId, opened.thread.id, { writeSequence: 2 }, reviewer))).toMatchObject({ code: 'review.impact_stale' })
+		// 現在 resolve 會記下的兩組結果（Workbench 給確認的人看的清單）。
+		expect((await h.reviews.impactConfirmations(h.projectId, changeSet.id, reviewer)).threads).toEqual([expect.objectContaining({ id: opened.thread.id, state: 'open', outcome: { adjusted: [S1], unaffected: [S0] } })])
+		const resolved = await h.reviews.resolve(h.projectId, opened.thread.id, { writeSequence: await h.writeSequenceOf(changeSet.id), body: '看過了' }, reviewer)
+		expect(resolved.thread.impact?.confirmation).toMatchObject({ adjusted: [S1], unaffected: [S0], writeSequence: 3 })
+		expect(await refusal(h.reviews.resolve(h.projectId, opened.thread.id, { writeSequence: 3 }, reviewer))).toMatchObject({ code: 'review.invalid_transition' })
+	})
+
+	it('opens a new thread by itself when the confirmed upstream changes again, marks the old confirmation superseded, and keeps confirmations of other changes (acceptance; D152, D275)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const reviewer = await h.member('pm')
+		const pmRole = await h.roleId('pm')
+		const changeSet = await h.service.open(h.projectId, { title: '收藏上限' }, pm)
+		await h.editRule(changeSet.id, R0, '收藏最多 100 個', pm)
+		const first = await h.reviews.openImpact(h.projectId, changeSet.id, { category: 'semantic', body: '上限改了' }, pm)
+		const confirmedAt = await h.writeSequenceOf(changeSet.id)
+		await h.reviews.resolve(h.projectId, first.thread.id, { writeSequence: confirmedAt }, reviewer)
+		const confirmed = (await h.reviews.get(h.projectId, first.thread.id, pm)).thread.impact!.confirmation!
+		// 只改 R0 的 notes：不算修改（D152、D275），不開新的一串。
+		await h.editRule(changeSet.id, R0, '收藏最多 100 個', pm, { notes: '只是備註' })
+		expect((await h.reviews.list(h.projectId, pm, { changeSetId: changeSet.id })).threads.map(thread => thread.id)).toEqual([first.thread.id])
+		// 確認之後又改了 R0：系統自動開新的一串，只列受這次修改影響的 S0，附上舊確認串和差異，通知上次確認的人和職責。
+		await h.editRule(changeSet.id, R0, '收藏最多 200 個', pm)
+		const threads = (await h.reviews.list(h.projectId, pm, { changeSetId: changeSet.id })).threads
+		expect(threads.map(thread => [thread.id === first.thread.id ? 'first' : 'new', thread.state, thread.blocking])).toEqual([['first', 'resolved', true], ['new', 'open', true]])
+		const reopened = threads[1]!
+		expect(reopened.impact).toMatchObject({ category: 'semantic', affected: [{ id: S0 }], reopened: { previous: [{ thread: first.thread.id, base: confirmed.base, head: confirmed.head }], modified: [{ id: R0, kind: 'rule', status: 'modified' }] } })
+		const detail = await h.reviews.get(h.projectId, reopened.id, pm)
+		expect(detail.messages[0]).toMatchObject({ author: { accountId: pm.accountId }, mentions: [expect.objectContaining({ roleId: pmRole }), expect.objectContaining({ accountId: reviewer.accountId })] })
+		expect(detail.messages[0]!.body).toContain(R0)
+		expect(detail.messages[0]!.body).toContain(first.thread.id)
+		expect((await h.inbox.list(h.projectId, reviewer)).items.map(item => item.threadId)).toContain(reopened.id)
+		// 舊確認串維持已 resolve、紀錄不變，但對 S0 的確認已被之後的修改取代；merge 前只看最新的確認。
+		const old = await h.reviews.get(h.projectId, first.thread.id, pm)
+		expect(old.thread).toMatchObject({ state: 'resolved', impact: { confirmation: { unaffected: [S0] }, superseded: [{ id: S0, by: reopened.id }] } })
+		const status = await h.reviews.impactConfirmations(h.projectId, changeSet.id, pm)
+		expect(status.resources).toEqual([expect.objectContaining({ id: S0, status: 'pending', thread: reopened.id })])
+		expect(status.threads.find(thread => thread.id === first.thread.id)?.superseded).toEqual([{ id: S0, by: reopened.id }])
+		await h.service.markReady(h.projectId, changeSet.id, pm)
+		const blocked = await refusal(h.approveAndMerge(changeSet.id, reviewer, pmRole))
+		expect(blocked.diagnostics?.map(item => [item.code, item.path])).toEqual([['merge.impact_confirmations', `/reviewThreads/${reopened.id}`]])
+		await h.reviews.resolve(h.projectId, reopened.id, { writeSequence: await h.writeSequenceOf(changeSet.id) }, reviewer)
+		// 改到其他資源（R1）：對 S0 的確認維持有效，不開新的一串；新出現的 S1 要補確認，補開的一串只列 S1。
+		await h.editRule(changeSet.id, R1, '收藏的順序可以拖曳調整', pm)
+		expect((await h.reviews.list(h.projectId, pm, { changeSetId: changeSet.id })).threads).toHaveLength(2)
+		const unlisted = await refusal(h.approveAndMerge(changeSet.id, reviewer, pmRole))
+		expect(unlisted.diagnostics?.map(item => [item.code, item.path])).toEqual([['merge.impact_confirmations', `/impact/${S1}`]])
+		const more = await h.reviews.openImpact(h.projectId, changeSet.id, { category: 'semantic', body: '順序的 Rule 也改了' }, pm)
+		expect(more.thread.impact?.affected.map(node => node.id)).toEqual([S1])
+		await h.reviews.resolve(h.projectId, more.thread.id, { writeSequence: await h.writeSequenceOf(changeSet.id) }, reviewer)
+		expect(await h.approveAndMerge(changeSet.id, reviewer, pmRole)).toMatchObject({ changeSet: { state: 'merged' } })
+	})
+
+	it('blocks the merge while no member may finalize an affected category, and lets it merge once a member holds the role (acceptance; D149)', async () => {
+		const h = await harness()
+		// 只有撰寫和核准權限：這個專案沒有任何成員擁有 semantic.finalize（PM 職責存在但沒有人擁有）。
+		const writer = await h.memberWith(['semantic.write', 'semantic.approve'])
+		const changeSet = await h.service.open(h.projectId, { title: '收藏上限' }, writer)
+		await h.editRule(changeSet.id, R0, '收藏最多 100 個', writer)
+		await h.service.markReady(h.projectId, changeSet.id, writer)
+		expect((await h.reviews.impactConfirmations(h.projectId, changeSet.id, writer)).categories).toEqual([expect.objectContaining({ category: 'semantic', finalizers: false })])
+		const opened = await h.reviews.openImpact(h.projectId, changeSet.id, { category: 'semantic', body: '上限改了' }, writer)
+		const blocked = await refusal(h.approveAndMerge(changeSet.id, writer, writer.roleId))
+		expect(blocked.diagnostics?.map(item => [item.code, item.path])).toEqual([['merge.impact_confirmations', `/reviewThreads/${opened.thread.id}`], ['merge.impact_finalizers', '/impact/categories/semantic']])
+		// 專案管理者補上職責：有人能確認之後，確認了就能 merge。
+		const finalizer = await h.member('pm')
+		await h.reviews.resolve(h.projectId, opened.thread.id, { writeSequence: await h.writeSequenceOf(changeSet.id) }, finalizer)
+		expect(await h.approveAndMerge(changeSet.id, writer, writer.roleId)).toMatchObject({ changeSet: { state: 'merged' } })
+	})
+
+	it('needs no confirmation for affected resources the change set changes itself (D149)', async () => {
+		const h = await harness()
+		const pm = await h.member('pm')
+		const pmRole = await h.roleId('pm')
+		const changeSet = await h.service.open(h.projectId, { title: 'Rule 和情境一起改' }, pm)
+		await h.editRule(changeSet.id, R0, '收藏最多 100 個', pm)
+		await h.editScenario(changeSet.id, S0, '示範收藏 100 個', pm)
+		await h.service.markReady(h.projectId, changeSet.id, pm)
+		expect((await h.reviews.impactConfirmations(h.projectId, changeSet.id, pm)).resources).toEqual([expect.objectContaining({ id: S0, changed: true, status: 'unlisted' })])
+		expect(await h.approveAndMerge(changeSet.id, pm, pmRole)).toMatchObject({ changeSet: { state: 'merged' } })
+	})
+})

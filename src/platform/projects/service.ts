@@ -441,6 +441,32 @@ export class ProjectService {
 		return new Set(rows.map(item => item.account_id))
 	}
 
+	/**
+	 * 點亮這個權限的職責（ID，依建立的順序）；給伺服器內部用（P1-14 自動 mention 有定案權限的職責，27 §3.1）。專案不存在時是空的。
+	 */
+	async rolesWithPermission(projectId: string, key: string): Promise<readonly string[]> {
+		return (await this.#roles(this.#db, projectId)).filter(role => (role.permissions as readonly string[]).includes(key)).map(role => role.id)
+	}
+
+	/**
+	 * `keys` 裡有啟用中的成員擁有的那些權限（經由職責；token 不算，它不是成員）。給伺服器內部用（P1-14：受影響的分類要有成員擁有
+	 * 定案權限，D149）。
+	 */
+	async keysHeldByMembers(projectId: string, keys: readonly string[]): Promise<ReadonlySet<string>> {
+		if (keys.length === 0) return new Set()
+		const rows = await this.#db.selectFrom('project_members as m')
+			.innerJoin('accounts as a', 'a.id', 'm.account_id')
+			.innerJoin('project_member_roles as mr', join => join.onRef(ROLE_HOLDER_PROJECT, '=', 'm.project_id').onRef(ROLE_HOLDER_ACCOUNT, '=', 'm.account_id'))
+			.innerJoin('project_role_permissions as rp', 'rp.role_id', 'mr.role_id')
+			.select(ROLE_PERMISSION)
+			.distinct()
+			.where(MEMBER_PROJECT, '=', projectId)
+			.where(ACCOUNT_DEACTIVATED, 'is', null)
+			.where(ROLE_PERMISSION, 'in', [...keys])
+			.execute()
+		return new Set(rows.map(row => row.permission))
+	}
+
 	/** 這個帳號是成員的專案（帳號停用時是空的）。 */
 	async listProjectsForAccount(accountId: string): Promise<readonly ProjectView[]> {
 		const rows = await this.#db.selectFrom('projects as p')

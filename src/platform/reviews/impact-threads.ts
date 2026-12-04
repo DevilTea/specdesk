@@ -1,0 +1,253 @@
+import { isRecord, isSha256Digest } from '../../domain/validation'
+import { CONTENT_CATEGORIES } from '../projects/permissions'
+
+/**
+ * 影響確認串的資料（P1-14；27 §3.1，D148、D149、D151、D152、D247、D275）。規則在 `src/server/projects/reviews.ts`；這裡是資料的
+ * 形狀、驗證（資料庫的 `review_threads.impact` 和歸檔的 `thread.json` 共用），以及「哪個留言串涵蓋哪個資源」的判斷。
+ *
+ * - **一個留言串一個分類**（D148）：`category` 是受影響的內容分類（D130）。`affected` 是開的時候系統依 Impact（21 §5，D147）帶入的
+ *   受影響節點清單（以節點為單位，D247），每一筆記下造成影響的引用（`via`：被改的上游節點、關係、方向），`upstream` 是這些上游節點
+ *   和它們的分類（D23 判斷誰是改動者時用）。清單在開的時候固定，之後出現的受影響資源要另外確認（27 §3.1「新出現、還沒被任何確認串
+ *   涵蓋的受影響資源，要補確認」）。
+ * - **確認**（D151）：resolve 時記下確認的時間點（變更集的 base、head 兩個 commit 和寫入序號），結果由系統判斷：清單裡這個變更集
+ *   改過的記為 `adjusted`（已知道，已調整完畢），其餘記為 `unaffected`（已知道，沒有影響）。
+ * - **再寫入**（D152）：確認之後，造成影響的上游節點又被修改時，系統開的新留言串帶 `reopened`：被取代的舊確認（留言串和它的確認
+ *   時間點）和自上次確認以來被修改的上游節點（狀態和前後的 digest）。舊留言串本身不變（27 §3.1：紀錄不變），取代的關係由
+ *   {@link latestImpactThread} 從之後的留言串推出來。
+ *
+ * 同一份內容只有一種寫法（歸檔的格式要求，`archive-format.ts`）：清單依檔案、ID 排序，`via` 依上游、關係、方向排序，`adjusted`、
+ * `unaffected` 依 ID 排序。
+ */
+
+export type ImpactVia = Readonly<{ changed: string; relation: string; direction: 'referrer' | 'target' }>
+
+/** 清單上的一個受影響節點（開的時候的狀態）。 */
+export type ImpactListedNode = Readonly<{
+	id: string
+	kind: string
+	file: string
+	/** 內嵌節點所在的資源。 */
+	owner?: string
+	/** 開的時候已經軟刪除（21 §5：已軟刪除的引用方照樣列出並標明）。 */
+	deleted: boolean
+	via: readonly ImpactVia[]
+}>
+
+/** 造成清單上的影響的上游節點。 */
+export type ImpactUpstream = Readonly<{ id: string; kind: string; category: string | null }>
+
+/** 再寫入時被取代的舊確認（D152：舊確認串的連結）。 */
+export type ImpactPrevious = Readonly<{ thread: string; base: string; head: string }>
+
+/** 自上次確認以來被修改的上游節點（D152：附上差異）。 */
+export type ImpactModified = Readonly<{ id: string; kind: string; status: string; before: string | null; after: string | null }>
+
+export type ImpactReopened = Readonly<{ previous: readonly ImpactPrevious[]; modified: readonly ImpactModified[] }>
+
+/** resolve 時記下的確認（D151、D152）。 */
+export type ImpactConfirmation = Readonly<{ base: string; head: string; writeSequence: number; adjusted: readonly string[]; unaffected: readonly string[] }>
+
+export type ImpactThreadData = Readonly<{
+	category: string
+	affected: readonly ImpactListedNode[]
+	upstream: readonly ImpactUpstream[]
+	reopened?: ImpactReopened
+	confirmation?: ImpactConfirmation
+}>
+
+/**
+ * 一個影響確認串最多列幾個節點。RFC 沒有規定（D74 把大小上限留給實作）；這個數字讓 `thread.json` 維持在幾百 KB 以內，放得進
+ * 預設 1 MiB 的歸檔 commit（`review.archive.maxCommitBytes`）。一個分類受影響的節點超過這個數字時，拆成好幾串開（每一串列出還沒被
+ * 涵蓋的前 {@link IMPACT_THREAD_MAX_NODES} 個）。
+ */
+export const IMPACT_THREAD_MAX_NODES = 2000
+/** 一個節點最多記幾個造成影響的引用（超過的部分照樣算受影響，只是不全部記下）。 */
+export const IMPACT_VIA_MAX = 200
+
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
+const NODE_STATUSES = ['added', 'removed', 'deleted', 'restored', 'modified', 'unchanged']
+
+function compareCodeUnits(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** 依固定的順序排好（同一份內容只有一種寫法）。 */
+export function normalizeImpactThreadData(data: ImpactThreadData): ImpactThreadData {
+	const affected = [...data.affected]
+		.map(node => ({ ...node, via: [...node.via].sort((a, b) => compareCodeUnits(a.changed, b.changed) || compareCodeUnits(a.relation, b.relation) || compareCodeUnits(a.direction, b.direction)) }))
+		.sort((a, b) => compareCodeUnits(a.file, b.file) || compareCodeUnits(a.id, b.id))
+	const upstream = [...data.upstream].sort((a, b) => compareCodeUnits(a.id, b.id))
+	return {
+		category: data.category,
+		affected,
+		upstream,
+		...(data.reopened
+			? { reopened: { previous: [...data.reopened.previous].sort((a, b) => compareCodeUnits(a.thread, b.thread)), modified: [...data.reopened.modified].sort((a, b) => compareCodeUnits(a.id, b.id)) } }
+			: {}),
+		...(data.confirmation ? { confirmation: { ...data.confirmation, adjusted: [...data.confirmation.adjusted].sort(), unaffected: [...data.confirmation.unaffected].sort() } } : {}),
+	}
+}
+
+/** 寫進資料庫和歸檔檔案的 JSON（欄位依字母排序由寫入端處理；`owner`、`reopened`、`confirmation` 沒有時不寫）。 */
+export function impactThreadJson(data: ImpactThreadData): Record<string, unknown> {
+	return jsonAsIs(normalizeImpactThreadData(data))
+}
+
+function jsonAsIs(normalized: ImpactThreadData): Record<string, unknown> {
+	return {
+		category: normalized.category,
+		affected: normalized.affected.map(node => ({ id: node.id, kind: node.kind, file: node.file, ...(node.owner === undefined ? {} : { owner: node.owner }), deleted: node.deleted, via: node.via.map(item => ({ changed: item.changed, relation: item.relation, direction: item.direction })) })),
+		upstream: normalized.upstream.map(item => ({ id: item.id, kind: item.kind, category: item.category })),
+		...(normalized.reopened
+			? { reopened: { previous: normalized.reopened.previous.map(item => ({ thread: item.thread, base: item.base, head: item.head })), modified: normalized.reopened.modified.map(item => ({ id: item.id, kind: item.kind, status: item.status, before: item.before, after: item.after })) } }
+			: {}),
+		...(normalized.confirmation
+			? { confirmation: { base: normalized.confirmation.base, head: normalized.confirmation.head, writeSequence: normalized.confirmation.writeSequence, adjusted: [...normalized.confirmation.adjusted], unaffected: [...normalized.confirmation.unaffected] } }
+			: {}),
+	}
+}
+
+/**
+ * 驗證並讀出影響確認串的資料（歸檔檔案的 schema 驗證，`archive-format.ts`；也用來讀資料庫的欄位）。`issue` 收到每一個問題（JSON
+ * Pointer 相對於 `path`）；有問題時回傳 undefined。
+ */
+export function parseImpactThreadData(value: unknown, path: string, issue: (path: string, message: string) => void): ImpactThreadData | undefined {
+	let ok = true
+	const fail = (at: string, message: string) => {
+		ok = false
+		issue(at, message)
+	}
+	const keys = (raw: unknown, at: string, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | undefined => {
+		if (!isRecord(raw)) {
+			fail(at, 'must be an object.')
+			return undefined
+		}
+		for (const key of required) if (!Object.hasOwn(raw, key)) fail(`${at}/${key}`, 'is required.')
+		for (const key of Object.keys(raw)) if (!required.includes(key) && !optional.includes(key)) fail(`${at}/${key}`, 'is not a known field.')
+		return raw
+	}
+	const text = (raw: unknown, at: string, max: number): string => {
+		if (typeof raw !== 'string' || raw === '' || raw.length > max || raw.includes('\u0000')) {
+			fail(at, `must be a non-empty string of at most ${max} characters without NUL.`)
+			return ''
+		}
+		return raw
+	}
+	const commit = (raw: unknown, at: string): string => {
+		if (typeof raw !== 'string' || !COMMIT_ID.test(raw)) {
+			fail(at, 'must be a full commit ID.')
+			return ''
+		}
+		return raw
+	}
+	const digest = (raw: unknown, at: string): string | null => {
+		if (raw === null) return null
+		if (!isSha256Digest(raw)) {
+			fail(at, 'must be a sha256:<hex> digest or null.')
+			return null
+		}
+		return raw
+	}
+	const list = (raw: unknown, at: string, max: number): unknown[] => {
+		if (!Array.isArray(raw) || raw.length > max) {
+			fail(at, `must be a list of at most ${max} entries.`)
+			return []
+		}
+		return raw as unknown[]
+	}
+	const ids = (raw: unknown, at: string): string[] => list(raw, at, IMPACT_THREAD_MAX_NODES).map((item, index) => text(item, `${at}/${index}`, 100))
+
+	const record = keys(value, path, ['category', 'affected', 'upstream'], ['reopened', 'confirmation'])
+	if (!record) return undefined
+	const category = text(record.category, `${path}/category`, 64)
+	if (category !== '' && !(CONTENT_CATEGORIES as readonly string[]).includes(category)) fail(`${path}/category`, `must be a content category (${CONTENT_CATEGORIES.join(', ')}).`)
+	const affectedRaw = list(record.affected, `${path}/affected`, IMPACT_THREAD_MAX_NODES)
+	if (affectedRaw.length === 0) fail(`${path}/affected`, 'lists at least one affected node.')
+	const affected: ImpactListedNode[] = affectedRaw.map((item, index) => {
+		const at = `${path}/affected/${index}`
+		const node = keys(item, at, ['id', 'kind', 'file', 'deleted', 'via'], ['owner'])
+		if (!node) return { id: '', kind: '', file: '', deleted: false, via: [] }
+		if (typeof node.deleted !== 'boolean') fail(`${at}/deleted`, 'must be true or false.')
+		const via = list(node.via, `${at}/via`, IMPACT_VIA_MAX).map((entry, position) => {
+			const where = `${at}/via/${position}`
+			const raw = keys(entry, where, ['changed', 'relation', 'direction'])
+			if (!raw) return { changed: '', relation: '', direction: 'referrer' as const }
+			if (raw.direction !== 'referrer' && raw.direction !== 'target') fail(`${where}/direction`, 'must be referrer or target.')
+			return { changed: text(raw.changed, `${where}/changed`, 100), relation: text(raw.relation, `${where}/relation`, 64), direction: raw.direction === 'target' ? 'target' as const : 'referrer' as const }
+		})
+		return {
+			id: text(node.id, `${at}/id`, 100),
+			kind: text(node.kind, `${at}/kind`, 64),
+			file: text(node.file, `${at}/file`, 1024),
+			...(node.owner === undefined ? {} : { owner: text(node.owner, `${at}/owner`, 100) }),
+			deleted: node.deleted === true,
+			via,
+		}
+	})
+	const upstream: ImpactUpstream[] = list(record.upstream, `${path}/upstream`, IMPACT_THREAD_MAX_NODES).map((item, index) => {
+		const at = `${path}/upstream/${index}`
+		const raw = keys(item, at, ['id', 'kind', 'category'])
+		if (!raw) return { id: '', kind: '', category: null }
+		const itemCategory = raw.category === null ? null : text(raw.category, `${at}/category`, 64)
+		return { id: text(raw.id, `${at}/id`, 100), kind: text(raw.kind, `${at}/kind`, 64), category: itemCategory }
+	})
+	let reopened: ImpactReopened | undefined
+	if (record.reopened !== undefined) {
+		const raw = keys(record.reopened, `${path}/reopened`, ['previous', 'modified'])
+		if (raw) {
+			const previous = list(raw.previous, `${path}/reopened/previous`, IMPACT_THREAD_MAX_NODES).map((item, index) => {
+				const at = `${path}/reopened/previous/${index}`
+				const entry = keys(item, at, ['thread', 'base', 'head'])
+				return entry ? { thread: text(entry.thread, `${at}/thread`, 100), base: commit(entry.base, `${at}/base`), head: commit(entry.head, `${at}/head`) } : { thread: '', base: '', head: '' }
+			})
+			const modified = list(raw.modified, `${path}/reopened/modified`, IMPACT_THREAD_MAX_NODES).map((item, index) => {
+				const at = `${path}/reopened/modified/${index}`
+				const entry = keys(item, at, ['id', 'kind', 'status', 'before', 'after'])
+				if (!entry) return { id: '', kind: '', status: '', before: null, after: null }
+				if (!NODE_STATUSES.includes(entry.status as string)) fail(`${at}/status`, `must be one of ${NODE_STATUSES.join(', ')}.`)
+				return { id: text(entry.id, `${at}/id`, 100), kind: text(entry.kind, `${at}/kind`, 64), status: String(entry.status), before: digest(entry.before, `${at}/before`), after: digest(entry.after, `${at}/after`) }
+			})
+			if (previous.length === 0) fail(`${path}/reopened/previous`, 'lists at least one earlier confirmation.')
+			reopened = { previous, modified }
+		}
+	}
+	let confirmation: ImpactConfirmation | undefined
+	if (record.confirmation !== undefined) {
+		const raw = keys(record.confirmation, `${path}/confirmation`, ['base', 'head', 'writeSequence', 'adjusted', 'unaffected'])
+		if (raw) {
+			if (typeof raw.writeSequence !== 'number' || !Number.isSafeInteger(raw.writeSequence) || raw.writeSequence < 0) fail(`${path}/confirmation/writeSequence`, 'must be a non-negative integer.')
+			confirmation = { base: commit(raw.base, `${path}/confirmation/base`), head: commit(raw.head, `${path}/confirmation/head`), writeSequence: Number(raw.writeSequence), adjusted: ids(raw.adjusted, `${path}/confirmation/adjusted`), unaffected: ids(raw.unaffected, `${path}/confirmation/unaffected`) }
+		}
+	}
+	if (!ok) return undefined
+	const data: ImpactThreadData = { category, affected, upstream, ...(reopened ? { reopened } : {}), ...(confirmation ? { confirmation } : {}) }
+	// 同一份內容只有一種寫法：順序要和 {@link normalizeImpactThreadData} 相同。
+	if (JSON.stringify(jsonAsIs(data)) !== JSON.stringify(impactThreadJson(data))) {
+		issue(path, 'lists its entries out of order (affected by file and ID, via by upstream, relation and direction, the rest by ID).')
+		return undefined
+	}
+	return data
+}
+
+/** 影響確認串（資料庫或歸檔裡的）在判斷涵蓋關係時要的欄位。 */
+export type ImpactThreadEntry = Readonly<{ id: string; state: string; closedBy: string | null; impact: ImpactThreadData }>
+
+/**
+ * 涵蓋這個節點的最新的影響確認串（27 §3.1：merge 前只看最新的確認）：`threads` 依建立的順序（UUIDv7 的 ID 順序）排好，回傳最後一個
+ * 清單裡有這個節點的留言串。之前的留言串對這個節點的確認就是「已被之後的修改取代」（D152）。
+ */
+export function latestImpactThread<T extends ImpactThreadEntry>(threads: readonly T[], nodeId: string): T | undefined {
+	for (let index = threads.length - 1; index >= 0; index--) if (threads[index]!.impact.affected.some(node => node.id === nodeId)) return threads[index]
+	return undefined
+}
+
+/** 清單上的節點在 `thread` 之後被哪個留言串取代（D152）：之後第一個清單裡也有它的留言串。 */
+export function supersededImpactNodes<T extends ImpactThreadEntry>(threads: readonly T[], thread: T): readonly Readonly<{ id: string; by: string }>[] {
+	const position = threads.findIndex(item => item.id === thread.id)
+	if (position < 0) return []
+	const later = threads.slice(position + 1)
+	return thread.impact.affected.flatMap((node) => {
+		const by = later.find(item => item.impact.affected.some(entry => entry.id === node.id))
+		return by ? [{ id: node.id, by: by.id }] : []
+	})
+}

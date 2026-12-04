@@ -436,6 +436,11 @@ export type ChangeSetServiceOptions = Readonly<{
 	beforeWriteCommit?: (changeSetId: string) => Promise<void>
 	/** 測試用：備份訊息的大小上限（預設 {@link BACKUP_MESSAGE_MAX_BYTES}）。 */
 	backupMessageMaxBytes?: number
+	/**
+	 * 寫入成功（產生新的 commit）、放開變更集的鎖之後（P1-14：確認之後上游又被修改時自動開新的影響確認串，D152）。`actor` 是寫入的人。
+	 * 丟出的錯誤只記 log，不影響寫入的結果（寫入已經完成）。
+	 */
+	afterWrite?: (projectId: string, changeSetId: string, actor: ProjectActor) => Promise<void>
 }>
 
 export type ChangeSetService = Readonly<{
@@ -462,6 +467,10 @@ export type ChangeSetService = Readonly<{
 	 * 的索引快取起來。只給開啟中的變更集；讀的權限和讀變更集相同（D122）。
 	 */
 	compareIndexes(idOrSlug: string, id: string, actor: ProjectActor, config: WorkspaceIndexConfig, options?: CompareOptions): Promise<ChangeSetComparison>
+	/** {@link compareIndexes} 不檢查身分和專案狀態的版本：給服務內部已經檢查過的呼叫端（P1-14 的影響確認串、merge 前的檢查）。 */
+	compareIndexesHeld(projectId: string, id: string, config: WorkspaceIndexConfig, options?: CompareOptions): Promise<ChangeSetComparison>
+	/** 合併變更集重新撰寫的資源（Workspace 裡的相對路徑，22 §3、23 §5.1）；一般的變更集是 undefined。 */
+	reviewedPaths(projectId: string, record: ChangeSetRecord): Promise<readonly string[] | undefined>
 	abandon(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	sync(idOrSlug: string, id: string, actor: ProjectActor): Promise<ChangeSetView>
 	/**
@@ -1252,6 +1261,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		await assertState(project.id, 'changeset.read')
+		return compareIndexesHeld(project.id, id, config, compare)
+	}
+
+	/** {@link compareIndexes} 不檢查身分和專案狀態的版本（P1-14 的影響確認串在服務內部用，呼叫端已經檢查過）。 */
+	async function compareIndexesHeld(projectId: string, id: string, config: WorkspaceIndexConfig, compare: CompareOptions = {}): Promise<ChangeSetComparison> {
+		const project = { id: projectId }
 		const record = await requireChangeSet(project.id, id)
 		const repository = await requireRepository(project.id)
 		const clone = layoutOf(project.id).clone
@@ -1307,6 +1322,17 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const written = (path: string) => fromSource.has(path) ? !asMerged.has(path) : differs.has(path)
 			return candidates.filter(path => written(path) || (external.has(path) && differs.has(path)))
 		})
+	}
+
+	/**
+	 * 合併變更集的核准範圍（{@link reviewPaths}），寫成 Workspace 裡的相對路徑（P1-14：22 §3「合併變更集只看重新撰寫的資源」）；一般的
+	 * 變更集是 undefined（整個 base 到 head 都算）。
+	 */
+	async function reviewedPaths(projectId: string, record: ChangeSetRecord): Promise<readonly string[] | undefined> {
+		if (record.kind !== 'merge-change-set') return undefined
+		const repository = await requireRepository(projectId)
+		const prefix = `${repository.workspacePath}/`
+		return (await reviewPaths(record, repository.workspacePath, layoutOf(projectId).clone)).flatMap(path => path.startsWith(prefix) ? [path.slice(prefix.length)] : [])
 	}
 
 	async function changedCategories(projectId: string, record: ChangeSetRecord): Promise<Readonly<{ categories: readonly ContentCategory[]; unclassified: readonly string[]; assets?: boolean }>> {
@@ -1664,13 +1690,32 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				scheduleBackup(project.id, id)
 				return { result, written: true, changeSet: await viewFor(updated) }
 			})
+		}).then(async (outcome) => {
+			if (outcome.written) await runAfterWrite(project.id, id, actor)
+			return outcome
 		})
+	}
+
+	/** 寫入之後（放開變更集的鎖之後）的 {@link ChangeSetServiceOptions.afterWrite}：錯誤只記 log。 */
+	async function runAfterWrite(projectId: string, id: string, actor: ProjectActor): Promise<void> {
+		if (!options.afterWrite) return
+		try { await options.afterWrite(projectId, id, actor) }
+		catch (error) {
+			diagnostics.warn(`specdesk: the follow-up after a write to change set ${id} failed: ${error instanceof Error ? error.message : String(error)}`)
+		}
 	}
 
 	async function acceptTarget(idOrSlug: string, id: string, input: Readonly<{ path: unknown }>, actor: ProjectActor): Promise<ChangeSetView> {
 		const project = await requireProject(idOrSlug)
 		await resolveActor(project.id, actor)
 		const path = typeof input.path === 'string' ? input.path : ''
+		const view = await acceptTargetLocked(project.id, id, path, actor)
+		await runAfterWrite(project.id, id, actor)
+		return view
+	}
+
+	function acceptTargetLocked(projectId: string, id: string, path: string, actor: ProjectActor): Promise<ChangeSetView> {
+		const project = { id: projectId }
 		return guarded(project.id, id, 'changeset.manage', async () => {
 			const who = await resolveActor(project.id, actor)
 			await requireChangeSet(project.id, id)
@@ -3012,6 +3057,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		acceptTarget,
 		read,
 		compareIndexes,
+		compareIndexesHeld,
+		reviewedPaths,
 		abandon,
 		sync,
 		syncHeld,

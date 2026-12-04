@@ -170,6 +170,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		// 備份的簽章（D210）用平台設定的 `SPECDESK_SECRET_KEY` 導出的子金鑰；推或驗證備份時才讀。
 		backupSigner: () => getPlatformConfig().secretKey.changeSetBackups,
+		// 確認之後上游又被修改時自動開新的影響確認串（P1-14，D152）。
+		afterWrite: async (projectId, changeSetId, actor) => { await reviews.reconcileImpact(projectId, changeSetId, actor) },
 		...(options.git ? { git: options.git } : {}),
 		...(options.changeSetBackupDelayMs !== undefined ? { backupDelayMs: options.changeSetBackupDelayMs } : {}),
 	})
@@ -244,6 +246,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
 		// 合併前的限制「沒有開著的阻擋性留言串」（P1-10，22 §3、D126）。
 		reviewBlockers: (projectId, changeSetId) => reviews.mergeBlockers(projectId, changeSetId),
+		// 合併前的限制「影響確認」（P1-14，22 §3、D149）。
+		impactBlockers: (projectId, changeSetId) => reviews.impactMergeDiagnostics(projectId, changeSetId),
 		...(options.git ? { git: options.git } : {}),
 	})
 	// 分支合併（P0-14）：排進 merge 的目的分支佇列（23 §5 第 6 點），合併變更集交給變更集服務。

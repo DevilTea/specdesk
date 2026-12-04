@@ -101,6 +101,36 @@ describe('review archive files (P1-11)', () => {
 		expect(bad(`reviews/${THREAD}/messages/0.json`, { ...JSON.parse(messageFile(message()).bytes.toString('utf8')), position: 3 }).ok).toBe(false)
 	})
 
+	// P1-14：影響確認串的資料（分類、清單、確認的時間點和兩組結果、被取代的舊確認）跟著歸檔，merge 前的檢查之後從歸檔分支讀
+	// （27 §3.1、§4 第 8 點）。同一份內容只有一種寫法。
+	it('archives the data of an impact confirmation thread and validates it strictly (P1-14)', () => {
+		const commit = 'c'.repeat(40)
+		const impact = {
+			category: 'semantic',
+			affected: [{ id: 'scenario-1', kind: 'scenario', file: 'semantic/scenarios/scenario-1.json', deleted: false, via: [{ changed: 'rule-1', relation: 'demonstrates', direction: 'referrer' as const }] }],
+			upstream: [{ id: 'rule-1', kind: 'rule', category: 'semantic' }],
+			reopened: { previous: [{ thread: MESSAGE, base: commit, head: commit }], modified: [{ id: 'rule-1', kind: 'rule', status: 'modified', before: `sha256:${'d'.repeat(64)}`, after: `sha256:${'e'.repeat(64)}` }] },
+			confirmation: { base: commit, head: commit, writeSequence: 3, adjusted: [], unaffected: ['scenario-1'] },
+		}
+		const impactThread = thread({ kind: 'impact', anchorKind: 'change_set', anchorId: TOMBSTONE, anchorNodeKind: 'change-set', changeSetId: TOMBSTONE, openedBranch: null, decision: null, impact })
+		const file = threadFile(impactThread)
+		const parsed = validateArchiveFile(file.path, file.bytes)
+		expect(parsed.ok && parsed.file.kind === 'thread' ? parsed.file.thread.impact : undefined).toEqual(impact)
+		const good = JSON.parse(file.bytes.toString('utf8')) as Record<string, unknown> & { impact: typeof impact }
+		const bad = (value: unknown) => validateArchiveFile(file.path, archiveBytes(value)).ok
+		for (const value of [
+			// 影響確認串沒有資料；一般的留言串帶資料。
+			Object.fromEntries(Object.entries(good).filter(([key]) => key !== 'impact')),
+			{ ...JSON.parse(threadFile(thread()).bytes.toString('utf8')), impact: good.impact },
+			// 不是內容分類、清單是空的、不認得的欄位、順序不是規範的順序、確認的 commit 不完整。
+			{ ...good, impact: { ...good.impact, category: 'nope' } },
+			{ ...good, impact: { ...good.impact, affected: [] } },
+			{ ...good, impact: { ...good.impact, extra: 1 } },
+			{ ...good, impact: { ...good.impact, affected: [{ ...good.impact.affected[0], file: 'semantic/scenarios/z.json' }, good.impact.affected[0]] } },
+			{ ...good, impact: { ...good.impact, confirmation: { ...good.impact.confirmation, head: 'abc' } } },
+		]) expect(bad(value), JSON.stringify(value).slice(0, 120)).toBe(false)
+	})
+
 	it('packs files into commits under the limit in order (D99)', () => {
 		const entry = (path: string, size: number) => ({ path, oid: path, size })
 		const groups = packArchiveCommits([

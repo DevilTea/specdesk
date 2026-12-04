@@ -20,6 +20,8 @@ import type { Diagnostic } from '../../domain/validation'
  * | `merge.target_unreadable` | 讀不到目標分支上的 Workspace 設定（開不了、不合法），也沒有那個分支最後一份有效設定可以用（D225），無法判斷方向和規則 |
  * | `merge.not_long_lived` | 目標分支是長期分支（23 §5.1〔推得：D83〕，長期分支清單以專案預設分支上的版本為準，D166） |
  * | `merge.review_threads` | 沒有開著的阻擋性留言串（P1-10，27 §3、D126）：屬於這個變更集（錨定在 `{changeSetId}`，或在它的版本上開的）的阻擋性留言串（阻擋性只由人設定，D126），`open`、`ready` 都擋；每個留言串一筆，`path` 是 `/reviewThreads/<ID>` |
+ * | `merge.impact_confirmations` | 影響確認（P1-14，27 §3.1、D148、D149、D151、D152）：開著的影響確認串一律擋（`path` 是 `/reviewThreads/<ID>`）；Impact 裡每個受影響的節點，要嘛這個變更集也改到它，要嘛列在涵蓋它的最新影響確認串裡、已經確認、確認之後上游沒有再被修改（`path` 是 `/impact/<節點 ID>`）。合併變更集只看重新撰寫的資源 |
+ * | `merge.impact_finalizers` | 受影響的分類都有啟用中的成員擁有定案權限（D149，`path` 是 `/impact/categories/<分類>`；沒有分類的受影響節點是 `/impact/<節點 ID>`） |
  *
  * 目標分支上的設定讀不到或不合法時，方向、核准規則和長期分支清單用服務記下的最後一份有效設定判斷（D225），所以修正設定的變更集
  * 照常核准後可以 merge；`merge.invalid_result` 照樣檢查 merge 之後的結果本身。
@@ -34,7 +36,7 @@ import type { Diagnostic } from '../../domain/validation'
  * | `merge.content_lost` | 內容沒有在資料目錄遺失時整個回到目的分支的版本（D208，沒有任何備份：head 已經沒有來源的 Workspace 變更；從比較舊的備份還原的照常可以 merge，23 §5.1） |
  *
  * 權限（`changeset.merge`）、專案狀態（G0 完成、認證沒有失效、沒有封存）各自丟出原本的錯誤（`auth.scope_denied`、
- * `project.*`）。影響確認（P1-14）、G1（第 2 階段）還沒有（D187），這兩項目前視為通過；指向已軟刪除資源的
+ * `project.*`）。G1（第 2 階段）還沒有（D187），目前視為通過；指向已軟刪除資源的
  * 引用只警告（P1-04：不擋 merge，merge 成功時放在回應的 `warnings`）。
  */
 
@@ -87,6 +89,8 @@ export type MergeRestrictionCode
 		| 'merge.outside_conflict'
 		| 'merge.content_lost'
 		| 'merge.review_threads'
+		| 'merge.impact_confirmations'
+		| 'merge.impact_finalizers'
 
 export class MergeError extends Error {
 	readonly code: MergeErrorCode

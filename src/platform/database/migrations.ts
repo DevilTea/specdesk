@@ -633,4 +633,14 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 				.execute()
 		},
 	},
+	{
+		version: 18,
+		name: 'review-impact-threads',
+		// 影響確認串（P1-14、27 §3.1；D148、D149、D151、D152）：`review_threads` 加一欄 `impact`，放影響確認串的資料（JSON，欄位的意思見
+		// `schema.ts`）。影響確認串本身就是 `kind = 'impact'` 的留言串，狀態、訊息、mention 和歸檔都沿用留言串的表格；一般的留言串是 null。
+		// 只加一個可以是 null 的欄位，既有的資料不用轉換。
+		up: async (db) => {
+			await db.schema.alterTable('review_threads').addColumn('impact', 'text').execute()
+		},
+	},
 ])
