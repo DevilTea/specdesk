@@ -46,6 +46,7 @@
 - Lifecycle 放在 `semantic/lifecycles/<id>.json`，每個 Lifecycle 一個檔案；決策表是 Rule、Clause 的內容，跟著 Feature、Contract 的檔案存放〔共識：D250〕（D231、D235，見 [11](../domains/11-semantic-spec.md) §7、§8）。
 - 渲染證據是衍生資料，不進 Git（D61）；快取放在服務的資料目錄，每個專案一個子目錄（D134）。
 - `workspace.json` 的 Workspace 設定也包括分支政策（D83）、能否核准自己的變更（D23）和核准規則（D124）。
+- Review 歸檔的設定〔共識：D291〕：`review.archive.waitHours`（1–168，預設 24）、`review.archive.offPeakHour`（0–23，UTC 的整點，預設 3）、`review.archive.maxCommitBytes`（256 KiB–8 MiB，預設 1 MiB），意思見 [27](27-review.md) §4 第 9 點。
 
 ### 2.1 兩層儲存〔共識：D72〕
 
@@ -80,6 +81,7 @@
 - 指向已刪除資源的引用產生警告，不擋 merge；在交接範圍內則列為 G2 的阻擋條件（D110）。
 - 已刪除的資源預設不出現在列表和交接裡；錨定在它上面的 Review 留言仍然看得到。
 - 可以在變更集裡復原。
+- Lifecycle 的原子改名會一起改寫已軟刪除的引用方，是「刪除時內容不變」的例外（見 [11](../domains/11-semantic-spec.md) §7.6）〔共識：D286〕。
 - 這也解決了變更集之間的問題：變更集 A 刪掉資源 X、變更集 B 同時新增指向 X 的引用，A 先 merge 之後，B 的引用指向的是「已刪除」的 X，驗證能清楚報出來，不會變成無法解析的懸空引用。
 - **永久清除**〔共識：D97〕：第一版不做，列入 [backlog](../backlog.md)。已刪除的資源不出現在列表和交接裡，留著幾乎不造成干擾；清除要確認所有開著的變更集都沒有引用它，已歸檔的留言串也會失去錨定對象；Git 歷史仍然保留檔案，省不了多少空間。之後要做時，由人在變更集裡明確執行，並保留只有 ID 和「已清除」標記的墓碑，讓引用仍然解析得到。
 

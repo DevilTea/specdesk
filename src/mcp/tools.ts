@@ -14,7 +14,7 @@ import type { TopicService } from '../server/projects/topics'
 import type { ReviewService } from '../server/projects/reviews'
 import { listReviewThreadsSchema, openReviewThreadSchema, replyReviewThreadSchema, reviewListQuery, reviewMessagePageSchema, reviewTransitionSchema } from '../server/reviews-http'
 import type { SemanticService } from '../server/projects/semantic'
-import { changesQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
+import { changesQuerySchema, derivedScenariosQuerySchema, impactQuerySchema, nodeQuerySchema, outlineQuerySchema, replayEventsQuerySchema, searchQuerySchema, semanticBatchSchema } from '../server/semantic-http'
 import type { WorkspaceSettingsService } from '../server/projects/workspace-settings'
 import { configureSchema } from '../server/workspace-settings-http'
 
@@ -470,6 +470,35 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		run: async (input, context, services) => {
 			const { changeSetId: id, ...options } = input
 			return services.semantic().impact(context.projectId, id, context.actor, options)
+		},
+	}),
+	// 衍生的 Scenario（P1-22；24 §1 第 1 階段補充的工具：依 Lifecycle 和覆蓋方式回傳衍生的 Scenario 和測試路徑；重放一條 eventPath）。
+	tool({
+		name: 'get_derived_scenarios',
+		title: 'Derive Scenarios and test paths from a Lifecycle',
+		description: 'Computes the Scenarios and test paths derived from a Lifecycle model in a change set (11 §7.5); nothing is written or stored. coverage effects (default) gives one shortest case per distinct event effect (merifold generateTestPlan effects coverage); global one per reachable edge; compact drops a case whose path is a strict prefix of another. Each scenario has its stable path id (the event names joined by "."), tags @spec:lifecycle:<id> and @spec:path:<path id>, events, given (state keys reached before the last event) and then (state keys the last event changes; for a self-loop, the receiving members\' states). file is the derived .feature (Given: state narratives, When: the last event\'s title, Then: narratives of the changed states), in language (default en); includeFile: false leaves it out. scenarios is paged: limit (default 100) and cursor (nextCursor of the previous page); cases counts them all. status truncated means the case limit (counted before compaction) or the check budget was reached and only part is listed; unavailable means define() did not finish, so there are no paths. claim says what the paths are: planned from the model, not executed tests. A deleted Lifecycle is still read, with lifecycle.deleted: true.',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...derivedScenariosQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().derivedScenarios(context.projectId, id, context.actor, options)
+		},
+	}),
+	tool({
+		name: 'replay_event_path',
+		title: 'Replay events on a Lifecycle model',
+		description: 'Replays public events in order from the initial state of a Lifecycle model in a change set, the same way a Scenario eventPath is replayed (11 §7.5); nothing is written. status walked returns reached (the state keys at the end); blocked returns the step (from 0), the event, the state keys there and the events that could happen; unknown means the check or the replay did not finish within its budget or the model is not valid; unresolved means an event is not a public event of the Lifecycle (findings name each one).',
+		module: CORE_MODULE,
+		operation: 'changeset.read',
+		listing: 'everyone',
+		readOnly: true,
+		input: z.object({ changeSetId, ...replayEventsQuerySchema.shape }).strict(),
+		run: async (input, context, services) => {
+			const { changeSetId: id, ...options } = input
+			return services.semantic().replayEvents(context.projectId, id, context.actor, options)
 		},
 	}),
 	tool({
