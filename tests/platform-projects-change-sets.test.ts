@@ -1003,6 +1003,28 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		])
 	}, 60_000)
 
+	it('aligns the rename records to the kept worktree\'s content when a rebuild restores committed writes the backup lacks (D287, D208, P1-23 review)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '保留的 worktree' }, h.admin)
+		await renameWrite(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		// 第 2 次寫入沒有推上去（備份停了），之後 clone 壞掉、重建：備份是第 1 次之後的，保留的 worktree 有第 2 次寫入。
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const second = { ...RENAME_RECORD, digestBefore: 'sha256:after', digestAfter: 'sha256:later' }
+		await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: engine => setMarker(engine, 'ja-JP'), lifecycleRenames: () => [second] })
+		// 資料庫缺了第 1 筆紀錄（例如比較舊的資料庫）：採用的內容（第 2 次寫入之後）需要它，從備份補回來。
+		await database.db.deleteFrom('change_set_lifecycle_renames').where('change_set_id', '=', opened.id).where('write_sequence', '=', 1).execute()
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		await quietly(async () => expect(await h.fetcher.fetchNow(h.projectId)).toMatchObject({ recloned: true }))
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('ja-JP'))
+		expect(after.contentLostAt).toBeNull()
+		expect(await store.lifecycleRenames(opened.id)).toEqual([
+			{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) },
+			{ ...second, position: 1, writeSequence: 2, recordedAt: expect.any(Number) },
+		])
+	}, 60_000)
+
 	it('reconciles a change set whose ref is ahead of the database at the next fetch, so its backup catches up (review L2)', async () => {
 		const crash = { on: false }
 		const h = await harness({ service: { afterWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })

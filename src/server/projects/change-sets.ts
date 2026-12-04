@@ -2837,9 +2837,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			}
 			// 寫入序號從採用的備份簽進的序號接下去，資料庫記下那個序號（23 §3 第 7 點〔推得：D182、D210〕）。
 			const signedSequence = backup?.metadata.sequence ?? null
-			// 改名紀錄和採用的備份對齊（D287、D208、D210〔推得〕）：內容回到備份的版本，紀錄也一樣；保留的 worktree 把 commit 過、沒推上去
-			// 的寫入採用回來時，那些寫入的紀錄照樣有效，不動。
-			const alignRenames = backup && backup.metadata.sequence !== undefined && !restoredCommitted ? { sequence: backup.metadata.sequence, records: backup.metadata.lifecycleRenames ?? [] } : null
+			// 改名紀錄永遠和實際採用的內容一致（D287、D208、D210〔推得〕）：對齊到採用的內容的寫入序號。只採用備份時是備份的寫入序號；
+			// 保留的 worktree 把 commit 過、沒推上去的寫入也採用回來時，是那份 worktree 的內容：它是變更集原本的 worktree，裡面就是資料庫
+			// 記到的最後一次寫入（commit 在資料庫加寫入序號之前，中斷的寫入另外照進行中的紀錄處理），所以是資料庫的寫入序號。worktree 沒有
+			// Git 的紀錄（clone 已經重建），內容採用是整份快照，分不出只採用了其中幾次寫入。
+			const adoptedSequence = backup?.metadata.sequence === undefined ? undefined : restoredCommitted ? Math.max(record.writeSequence, backup.metadata.sequence) : backup.metadata.sequence
+			const alignRenames = backup && adoptedSequence !== undefined ? { sequence: adoptedSequence, records: backup.metadata.lifecycleRenames ?? [] } : null
 			return { ...result, alignRenames, salvagedPath: moved?.relative ?? null, salvaged, discarded, author, foreign, keptRefs: leftover.keptRefs, sequenceFloor: signedSequence, backupCommit: backup?.commit ?? null, backupSequence: signedSequence ?? (backup && !salvaged ? record.writeSequence + 1 : backup ? record.writeSequence : null) }
 		}))
 		if (!rebuilt) return

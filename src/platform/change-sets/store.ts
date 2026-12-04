@@ -769,8 +769,9 @@ export class ChangeSetStore {
 		/** 保留的舊 worktree 裡採用的那次中斷寫入是 Lifecycle 改名時，它的紀錄（D287）。 */
 		lifecycleRenames?: readonly LifecycleRenameRecord[]
 		/**
-		 * 採用了備份時，改名紀錄和它對齊（D287、D208、D210〔推得〕）：寫入序號比備份大的紀錄刪掉（那些寫入的內容沒有回來），備份裡有、
-		 * 資料庫沒有的紀錄加回來（資料庫比備份舊）。保留的 worktree 把 commit 過、沒推上去的寫入也採用回來時不給，紀錄維持原樣。
+		 * 採用了備份時，改名紀錄和實際採用的內容對齊（D287、D208、D210〔推得〕）：`sequence` 是採用的內容的寫入序號（只採用備份時是備份
+		 * 的，保留的 worktree 把 commit 過的寫入也採用回來時是那份內容的）。比它大的紀錄刪掉（那些寫入的內容沒有回來），備份裡有、資料庫
+		 * 沒有、不比它大的紀錄加回來（資料庫比備份舊）。
 		 */
 		alignLifecycleRenames?: Readonly<{ sequence: number; records: readonly (LifecycleRenameRecord & Readonly<{ writeSequence: number }>)[] }>
 		/** 保留的舊 worktree 裡沒有 commit 的變更被丟掉（寫入者不明或沒有權限，23 §5 第 5 點）。 */
