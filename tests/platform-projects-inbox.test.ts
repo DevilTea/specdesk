@@ -352,6 +352,12 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		// 重複的只算一次：數量照去掉重複之後算。
 		const repeated = Array.from({ length: REVIEW_MENTION_MAX + 5 }, () => ({ accountId: pm.accountId }))
 		expect((await h.reviews.reply(h.projectId, opened.thread.id, { body: 'x', at: AT, mentions: repeated }, author)).message.mentions).toHaveLength(1)
+		// owner 決定（2026-12-04，細節 22）：mention 只看結構化的 `mentions` 欄位，不解析內文；內文裡長得像 mention 的文字照原樣留著，
+		// 不通知任何人。
+		const inBody = `@${pm.accountId} {{member:${pm.accountId}}} {{role:${await h.roleId('pm')}}}`
+		const textOnly = await h.reviews.reply(h.projectId, opened.thread.id, { body: inBody, at: AT }, author)
+		expect(textOnly).toMatchObject({ notified: [], message: { body: inBody, mentions: [] } })
+		expect(await h.unread(pm)).toBe(1)
 		// 改狀態也可以帶 mention。
 		expect((await h.reviews.markReady(h.projectId, opened.thread.id, { body: '好了', mentions: [{ accountId: pm.accountId }] }, author)).notified).toEqual([pm.accountId])
 		expect(await h.unread(pm)).toBe(2)
@@ -435,17 +441,32 @@ describe.each(TEST_DATABASE_KINDS)('mentions and the inbox on %s (P1-12)', { tim
 		const author = await h.member('ux')
 		const pm = await h.member('pm')
 		const opened = await h.thread(author, [{ accountId: pm.accountId }])
+		// owner 決定（2026-12-04，細節 23）：收件匣的讀取和標成已讀照 29 §8 的讀取規則，封存和認證失效時都可以。
 		await projects.setCredentialsFailed(h.projectId, true, CLI)
 		expect(await h.unread(pm)).toBe(1)
+		expect((await h.inbox.list(h.projectId, pm)).items).toHaveLength(1)
+		expect(await h.inbox.mark(h.projectId, pm, { all: true })).toEqual({ updated: 1, unreadCount: 0 })
+		expect(await h.inbox.mark(h.projectId, pm, { all: true, read: false })).toEqual({ updated: 1, unreadCount: 1 })
 		expect(await refusal(h.reviews.reply(h.projectId, opened.thread.id, { body: 'x', at: AT, mentions: [{ accountId: pm.accountId }] }, author))).toMatchObject({ code: 'project.credentials_invalid' })
 		await projects.setCredentialsFailed(h.projectId, false, CLI)
 		await projects.archive(h.projectId, h.admin)
+		expect(await h.unread(pm)).toBe(1)
 		expect((await h.inbox.list(h.projectId, pm)).items).toHaveLength(1)
 		expect(await h.inbox.mark(h.projectId, pm, { all: true })).toEqual({ updated: 1, unreadCount: 0 })
+		expect(await refusal(h.reviews.reply(h.projectId, opened.thread.id, { body: 'x', at: AT, mentions: [{ accountId: pm.accountId }] }, author))).toMatchObject({ code: 'project.archived' })
 
+		// 未初始化和設定中：讀取和標成已讀都關閉。
 		const fresh = await harness({ empty: true })
 		expect(await refusal(fresh.inbox.list(fresh.projectId, fresh.admin))).toMatchObject({ code: 'project.uninitialized' })
+		expect(await refusal(fresh.inbox.unreadCount(fresh.projectId, fresh.admin))).toMatchObject({ code: 'project.uninitialized' })
 		expect(await refusal(fresh.inbox.mark(fresh.projectId, fresh.admin, { all: true }))).toMatchObject({ code: 'project.uninitialized' })
+		const owner = await account()
+		const slug = `setup-${randomBytes(3).toString('hex')}`
+		const configuring = (await projects.createProject({ name: slug, slug, assignments: [{ accountId: owner.accountId, templates: ['project-admin', 'pm'] }] }, CLI)).project
+		expect(configuring.phase).toBe('setup')
+		expect(await refusal(h.inbox.list(configuring.id, owner))).toMatchObject({ code: 'project.not_configured' })
+		expect(await refusal(h.inbox.unreadCount(configuring.id, owner))).toMatchObject({ code: 'project.not_configured' })
+		expect(await refusal(h.inbox.mark(configuring.id, owner, { all: true }))).toMatchObject({ code: 'project.not_configured' })
 	})
 
 	// P1-11（27 §4、D72–D75）：mention 是訊息內容，跟著訊息歸檔；通知是每個人自己的狀態，歸檔之後照樣留著、從歸檔分支讀訊息。
