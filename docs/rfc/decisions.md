@@ -309,6 +309,31 @@
 | D274 | 一條 Rule 在兩份 Lifecycle 上有同名事件的 condition 錨點時，寫那個事件名稱的 `guards[].event` 在寫入時拒絕，作者要改名或拆開這條 Rule；guard 的格式維持 11 §8 的寫法（2026-12-03） | [11](domains/11-semantic-spec.md) |
 | D275 | D152 的「上游又被修改」和 Impact 用同一個「修改」的判斷：只改順序（D254）、只改 `derivedFrom`（D271）都不會重開影響確認串（2026-12-03） | [27](cross-cutting/27-review.md) |
 
+## 2026-12-04（owner 在決定頁面確認第二輪細節）
+
+| # | 決定 | 章節 |
+| --- | --- | --- |
+| D276 | D265 四種診斷的歸屬：未完成＝作者還沒寫完的地方（決策表缺口、條件事件沒有 condition Rule、「狀態 × 操作」沒答案的格子、空的狀態機、dead end、過渡步驟只有一種結果、到不了的規則）；檢查沒有完成＝預算用完（Lifecycle 和決策表的 check_incomplete、`eventPath` 的 replay_incomplete）；已知矛盾＝規格自己打架（unique 下的決策表矛盾、必要 assertion FAIL、手寫 Scenario 的 `eventPath` 在模型上走不通（兩份權威不一致，D261）、可達快照上 guard 永遠成立或永遠不成立（D263））；覆蓋缺口＝D264 的驗證依據不足。輸出一致的重疊、first 下不會生效的規則以外的提示、折疊的非決定性只列成資訊，不屬於四種 | [11](domains/11-semantic-spec.md)、[18](domains/18-handoff.md) |
+| D277 | assertion 的必要標示放在 Lifecycle 外殼（和事件的發動者、狀態的過渡步驟同一層），作者明確標成必要（`necessary: true`）才算必要；沒標示算探索性，不擋交付（D265、D250） | [11](domains/11-semantic-spec.md)、[18](domains/18-handoff.md) |
+| D278 | 豁免已知矛盾（D265）和「人在 review 接受的其他依據」（D264）用同一套機制：在節點上開留言串，resolve 時記錄 Decision（D76），Decision 帶種類「豁免」或「接受為驗證依據」，綁定節點當時的 digest（D247），內容改變就失效，需要定案權限（D125）。Lifecycle 的矛盾綁 `model` 的 digest（[18](domains/18-handoff.md) §2.1 交接用的那份），只改外殼的說明不會讓豁免失效 | [11](domains/11-semantic-spec.md)、[27](cross-cutting/27-review.md) |
+| D279 | D264 的 invariant 錨點要同時滿足三個條件才算驗證依據：錨定的狀態或事件出現在衍生路徑上；那份 Lifecycle 的檢查有完成（不是檢查沒有完成）；沒有未豁免的必要 assertion FAIL。和 assertion 的直接連結仍照 D261 延到 dogfood 之後，現在不要求有對應的 assertion；顯示時照 D265 寫明檢查了什麼 | [11](domains/11-semantic-spec.md)、[18](domains/18-handoff.md) |
+| D280 | D267 的定義類 Rule 用 Rule 上的選填欄位 `definition: true` 標示（Clause 沒有這個欄位）；測試依據覆蓋和 UI 需求覆蓋（D84）都排除它；照常可以被 `{{ref}}` 引用，也照常進 Impact | [11](domains/11-semantic-spec.md)、[01](01-lifecycle.md) |
+| D281 | 交接的「過期」以 `pinned` 鎖定的 digest 判斷，不看檔案 revision；只改 `derivedFrom`、`notes` 或順序都不會讓交接過期（和 D254、D271、D275 一致）。revision 可以用來快速判斷「有沒有可能變了」，再用 digest 確認 | [18](domains/18-handoff.md) |
+| D282 | 決策表的條件引用兩份不同的 Lifecycle 時，跨模型檢查（D263）的「可達組合」是各自可達狀態的直積，不推論兩者的關聯；交接的假設說明寫明這一點。這是保守的做法：不會漏報，可能多報 | [11](domains/11-semantic-spec.md)、[18](domains/18-handoff.md) |
+| D283 | D270 的 dogfood 統計：服務在資料庫記一張計數表，只記「寫入被拒的原因代碼 × 日期 × 專案」，不記內容；只給平台管理者看，dogfood 結束後可以清掉。其他三項（各種資源建立的數量、Rule 和 Clause 互轉的次數、被改掉的錨點種類）事後從 Git 歷史和 Review 紀錄分析，不另外記 | [26](cross-cutting/26-packaging-migration.md) |
+| D284 | 衍生 Scenario 的寫法：最後一個事件沒有改變任何狀態（自我迴圈）時，Then 列收到這個事件的 member 的（沒變的）狀態敘述，也就是 merifold 的「事件效果」，保住 `Given* → When+ → Then+`；title 用最後一個事件的 title，同一個事件有多個案例時加「(k/n)」，識別仍然靠 `@spec:path:` | [11](domains/11-semantic-spec.md) |
+| D285 | Feature、Contract 匯出時另外要求的衍生 Scenario，範圍照 [18](domains/18-handoff.md) §2.1 交接的展開規則：範圍內沒刪除的 Rule、Clause 錨定的 Lifecycle、決策表條件引用的 Lifecycle，加上匯出的手寫 Scenario 的 `eventPath` 用到的 Lifecycle；每份 Lifecycle 一個 `.derived.feature` 檔 | [11](domains/11-semantic-spec.md) |
+| D286 | Lifecycle 原子改名的引用方：(1) 已軟刪除的 Rule、Clause、Scenario 也一起改寫，復原後仍然有效；這是 D252「刪除時內容不變」和 D58「作者要先復原才能修改」的例外，因為改名是不改變意思的機械重構；(2) 引用方的數量不設上限（不能拆批，否則不原子），在工具說明和回應裡寫出改到的檔案數量；(3) 有任何引用方在衝突中時整批拒絕，要人先解決衝突，不套用 D230 的「帶目標版本 revision 就以目標版本改寫」 | [11](domains/11-semantic-spec.md)、[20](cross-cutting/20-storage-identity.md) |
+| D287 | Lifecycle 改名的紀錄存在變更集的資料庫紀錄裡：每次改名記 Lifecycle ID、`renames`、改名前後的 `model` digest；Impact 和行為差異（11 §7.6、21 §5）依序套用；變更集 merge 或放棄後隨變更集的紀錄保留。改名紀錄是撰寫過程，不是規格內容，不進 Git | [11](domains/11-semantic-spec.md)、[21](cross-cutting/21-relations.md) |
+| D288 | Review 留言串的狀態和阻擋性（補充 D126、D165）：(1) 人可以把 `ready` 退回 `open`，要附一則說明，權限和留言相同；Agent 不能退回人標的 `ready`；(2) 留言串開了之後，發起人或有那個錨點所屬分類定案權限的人可以改阻擋性，改動記在留言串的歷程裡 | [27](cross-cutting/27-review.md) |
+| D289 | 修訂 D167：Asset 不算進定案用的分類（和 D249「Asset 不需要核准」一致）。錨定在變更集上的留言串，變更集還改到其他分類時只看那些分類；只改了 Asset 時，照「還沒改到任何分類」的規則看 merge 變更集權限 | [27](cross-cutting/27-review.md) |
+| D290 | 修訂 D99、27 §4 的「退回一般流程」：違反系統歸檔條件的留言串不 merge，留在資料庫、標出原因、記進操作紀錄並在 Workbench 提示；每次歸檔重新判斷，原因排除後自動歸檔 | [27](cross-cutting/27-review.md) |
+| D291 | D99 的三個歸檔設定現在就放進 Workspace 設定：`review.archive.waitHours`（1–168，預設 24）、`review.archive.offPeakHour`（0–23，UTC 的整點，預設 3）、`review.archive.maxCommitBytes`（256 KiB–8 MiB，預設 1 MiB） | [27](cross-cutting/27-review.md)、[20](cross-cutting/20-storage-identity.md) |
+| D292 | 補充 D75：專案管理者和平台管理員可以對任何訊息標記刪除，記進操作紀錄、標出是誰刪的；修改和撤回仍然只限寫的人（人可以處理自己的 Agent 寫的），修改不保留舊版。刪除標記只讓 specdesk 不再顯示，已經寫進 Git 的內容仍在歷史裡 | [27](cross-cutting/27-review.md) |
+| D293 | D150 的 mention 寫成訊息旁的結構化欄位 `mentions: [{accountId} \| {roleId}]`，不解析內文；對象不是目前的成員或職責時整則拒絕。訊息會歸檔進 Git，這是永久格式 | [27](cross-cutting/27-review.md) |
+| D294 | 29 §8 的專案狀態規則加上「收件匣：讀取、標成已讀」，規則和讀取相同：封存和認證失效時開放，設定中和未初始化時關閉；標成已讀只改個人狀態，不動規格內容。列進狀態規則之後，它不再是 D236 所說「沒有列出的介面」 | [29](cross-cutting/29-platform-accounts.md) |
+| D295 | 收件匣的四條規則：(1) 職責在訊息送出當下展開，之後才拿到職責的人收不到舊通知，被拿掉職責的人已收到的照樣留著；(2) 人自己寫的訊息不通知自己，Agent 寫的訊息會通知它的擁有者；(3) Agent token 可以讀擁有者的收件匣，但不能標成已讀；(4) 被移出專案又重新加入的人，看不到加入前的通知 | [27](cross-cutting/27-review.md) |
+
 ## 既有、可以重用的決策
 
 | 來源 | 內容 |

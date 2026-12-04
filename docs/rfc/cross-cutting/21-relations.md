@@ -108,7 +108,7 @@ Review 的錨點（[27](27-review.md) §3）兩者都不算，由審查機制自
 - **內嵌節點的粒度**〔共識：D247〕：Rule 內嵌在 Feature、Clause 內嵌在 Contract（[11](../domains/11-semantic-spec.md) §2），revision 是整個檔案一個。Impact、D149 的「這個變更集也改到它」、D152 的「上游又被修改」、Review 的錨點和交接的 pin 都以節點（Rule、Clause）為單位：比對檔案裡每個節點的內容，只有引用到改過的那個節點（或引用 Feature、Contract 本身，而它自己的欄位改了）的一方受影響；`pinned.resources` 除了檔案的 revision，另外記每個節點的 digest。
 - **有模型時的行為差異**〔共識：D250〕：
   - 被改的資源是 Lifecycle 時，Impact 和影響確認串另外附上 merifold `compareBehavior` 的結果：可用事件和轉換的增減、一條走得到差異的見證路徑，以及哪些錨點落在有變化的事件或狀態上。新增 member、狀態或事件時，用 merifold 0.2.0 `compareBehavior` 的 `alignment: 'project'` 對齊比較（D234）：根的 id 和種類要相同，舊的形狀要包含在新的裡面；新版的觀察投影到舊版上，新增的名稱不顯示，刪掉的名稱算差異，只走舊版有的事件。它檢查的是保守擴充（舊的行為有沒有被改變），不是細化。試作的 C3（新增一個排序條件）這樣比較的結果是「相同」，68 個案例都沒變。
-  - 改名時先對舊的 Config 套用同樣的 `renameConfig`，再比較（[11](../domains/11-semantic-spec.md) §7.6）。測試路徑的影響用 `analyzeTestPlanImpact`，同樣接受 `alignment: 'project'` 和依事件效果的測試計畫。
+  - 改名時先對舊的 Config 套用同樣的 `renameConfig`，再比較（[11](../domains/11-semantic-spec.md) §7.6）。套用的依據是變更集資料庫裡的改名紀錄（Lifecycle ID、`renames`、改名前後的 `model` digest），依序套用；只看 git diff 分不出改名和「刪掉舊名稱、加上新名稱」〔共識：D287〕。測試路徑的影響用 `analyzeTestPlanImpact`，同樣接受 `alignment: 'project'` 和依事件效果的測試計畫。
   - 目的是讓確認的人分得出改字和改行為：試作時觀察到，只看資源層級的 Impact，確認串可能變成例行公事。
   - 這只是附加資訊，不縮小受影響的範圍〔共識：D243〕：錨定到這個 Lifecycle 的 Rule、Clause 都算受影響，不只是錨點落在有變化元素上的那些。
   - 只改 title、敘述這類用語欄位也算影響，因為排除的只有 `notes`、順序和 `derivedFrom`（D147、D254、D271）〔推得：D147、D243〕。
