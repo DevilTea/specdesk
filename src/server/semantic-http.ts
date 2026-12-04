@@ -2,7 +2,11 @@ import { getQuery, type H3Event } from 'h3'
 import { z } from 'zod'
 
 import { MAX_SEMANTIC_BATCH_OPERATIONS, SEMANTIC_ALIAS_PATTERN } from '../platform/semantic/batch'
+import { DERIVED_COVERAGES } from '../platform/semantic/derived-paths'
+import { DEFAULT_DERIVED_SCENARIOS_LIMIT, MAX_DERIVED_SCENARIOS_LIMIT } from '../platform/semantic/derived-scenarios'
+import { MAX_EVENT_PATH_EVENTS } from '../platform/semantic/event-path'
 import { exportGherkin, type GherkinScopeKind } from '../platform/semantic/gherkin'
+import { LIFECYCLE_NAME_PATTERN } from '../platform/semantic/lifecycle'
 import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT } from '../platform/semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../platform/semantic/schema'
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
@@ -57,6 +61,11 @@ import { getServerRuntime } from './runtime'
  * 檢查之後，不能拿參數探測專案或變更集。節點不存在回 404 `gherkin.node_not_found`，已軟刪除回 404 `gherkin.node_deleted`；
  * 範圍本身讀不懂或不合法、範圍內的 Scenario 不合法（包括繞過服務改成多行的 title）回 422 `gherkin.invalid_source`；步驟寫出來會被
  * 讀成另一個關鍵字時回 422 `gherkin.ambiguous_step`。
+ *
+ * 模型衍生的 Scenario（P1-22；11 §2、§7.5）：`?derived=true[&coverage=effects|global][&compact=true]` 時，`files` 在手寫 Scenario
+ * 的檔案之後，範圍牽涉的每個 Lifecycle 加一個 `<Lifecycle ID>.derived.feature`（帶 `derived`：Lifecycle、digest、覆蓋方式、案例數、
+ * 是否截斷），規則在 `src/platform/semantic/gherkin.ts`。參數不對（包括沒有 `derived=true` 卻給了 `coverage`、`compact`）回 400
+ * `gherkin.invalid_option`，同樣在權限檢查之後。
  */
 
 export type HttpSemanticServices = Readonly<{ changeSets: () => ChangeSetService }>
@@ -210,7 +219,28 @@ export async function getChangeSetImpactForHttp(event: H3Event, services: HttpSe
 }
 
 export function exportGherkinForHttp(event: H3Event, kind: GherkinScopeKind, services: HttpSemanticServices = defaults) {
-	const language = getQuery(event).language
+	const { language, derived, coverage, compact } = getQuery(event)
 	return runProjectRoute(event, async actor => services.changeSets().read(routeParam(event, 'slug'), routeParam(event, 'changeSetId'), actor, reader =>
-		exportGherkin(reader, { kind, id: routeParam(event, 'nodeId'), language })))
+		exportGherkin(reader, { kind, id: routeParam(event, 'nodeId'), language, derived, coverage, compact })))
 }
+
+// ---- 衍生的 Scenario（P1-22；24 §1 第 1 階段補充的工具，只有 MCP：`get_derived_scenarios`、`replay_event_path`） ----
+
+const lifecycleRef = z.string().min(1).max(100).describe('The internal ID of a Lifecycle.')
+
+/** 衍生的 Scenario（MCP `get_derived_scenarios`）。 */
+export const derivedScenariosQuerySchema = z.object({
+	lifecycleId: lifecycleRef,
+	coverage: z.enum(DERIVED_COVERAGES).optional().describe('effects (default): one shortest case per distinct event effect (merifold effects coverage, 11 §7.5); global: one case per reachable edge, for comparison.'),
+	compact: z.boolean().optional().describe('Drop a case whose path is a strict prefix of another kept case.'),
+	language: z.string().max(20).optional().describe('Gherkin keyword language of the file, such as en (default) or zh-TW.'),
+	includeFile: z.boolean().optional().describe('Include the whole derived .feature file (default true); pass false for a large model and read the scenarios page by page.'),
+	cursor: z.string().max(100).optional().describe('nextCursor of the previous page of scenarios.'),
+	limit: z.number().int().min(1).max(MAX_DERIVED_SCENARIOS_LIMIT).optional().describe(`Scenarios per page (default ${DEFAULT_DERIVED_SCENARIOS_LIMIT}).`),
+}).strict()
+
+/** 在模型上重放一串事件（MCP `replay_event_path`）。 */
+export const replayEventsQuerySchema = z.object({
+	lifecycleId: lifecycleRef,
+	events: z.array(z.string().regex(LIFECYCLE_NAME_PATTERN)).min(1).max(MAX_EVENT_PATH_EVENTS).describe('Public event names (camelCase) replayed in order from the initial state.'),
+}).strict()

@@ -18,6 +18,7 @@ import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { resourceJsonBytes } from '../src/persistence/file-native'
 import { loadPlatformConfig, setPlatformConfig } from '../src/platform/config'
 import { closePlatformDatabase, startPlatformDatabase } from '../src/platform/database/runtime'
+import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { createSemanticNode } from '../src/platform/semantic/nodes'
 import { createAccessGuardHandler } from '../src/server/access/http'
 import { createLoopbackGuardHandler } from '../src/server/loopback-guard'
@@ -153,6 +154,55 @@ describe('Gherkin export over HTTP', { timeout: HEAVY_SERVER_SUITE_TIMEOUT_MS },
 		const document = parse(contract.body.files[0].content)
 		expect(document.feature?.name).toBe('CLI')
 		expect(document.feature?.children.map(child => child.scenario?.tags.map(tag => tag.name))).toEqual([[`@spec:id:${spec.onClause}`, expect.stringMatching(/^@spec:demonstrates:/u)]])
+	})
+
+	// P1-22（11 §2、§7.5）：模型衍生的 Scenario 由參數另外要求，輸出成另一個檔案；參數不對時在權限檢查之後回 400。規則在 derived-paths.test.ts。
+	it('adds the derived Scenarios of the anchored Lifecycle as another file when derived=true (P1-22, 11 §2, §7.5)', async () => {
+		const opened = await call('POST', `/api/projects/${g0.slug}/change-sets`, adminHeaders, { title: '衍生' })
+		const changeSetId = opened.body.changeSet.id as string
+		const door = {
+			subject: { title: '門', summary: '開、關' },
+			model: { kind: 'fsm', id: 'door', initial: 'closed', states: { closed: { on: { open: 'opened' } }, opened: { on: { close: 'closed' } } } },
+			events: { open: { title: '開門' }, close: { title: '關門' } },
+			states: { closed: { narrative: '門是關的' }, opened: { narrative: '門是開的' } },
+		}
+		const written = await getServerRuntime().changeSets.write(g0.projectId, changeSetId, { kind: 'account', accountId: adminId }, {
+			categories: ['semantic'],
+			run: async engine => (await applySemanticBatch(engine, { operations: [
+				{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data: door },
+				{ op: 'create', kind: 'feature', alias: 'tmp:f', data: { title: '門', summary: 'S', rules: [{ statement: '關著的門可以開', anchors: [{ lifecycleId: 'tmp:l', event: 'open', kind: 'invariant' }] }] } },
+			] })).aliases,
+		})
+		const lifecycleId = written.result['tmp:l']!
+		const path = `/api/projects/${g0.slug}/change-sets/${changeSetId}/semantic/features/${written.result['tmp:f']!}/gherkin`
+		const exported = await call('GET', `${path}?derived=true&language=zh-TW`, adminHeaders)
+		expect(exported).toMatchObject({ status: 200, body: { language: 'zh-TW', diagnostics: [], files: [{ name: `${written.result['tmp:f']}.feature` }, { name: `${lifecycleId}.derived.feature`, derived: { lifecycleId, coverage: 'effects', compact: false, status: 'complete', cases: 2 } }] } })
+		expect(exported.body.files[1].content).toBe([
+			'# language: zh-TW',
+			'功能: 門',
+			`  @spec:lifecycle:${lifecycleId}`,
+			'  @spec:path:open.close',
+			'  劇本: 關門',
+			'    假如門是開的',
+			'    當關門',
+			'    那麼門是關的',
+			'',
+			`  @spec:lifecycle:${lifecycleId}`,
+			'  @spec:path:open',
+			'  劇本: 開門',
+			'    假如門是關的',
+			'    當開門',
+			'    那麼門是開的',
+			'',
+		].join('\n'))
+		expect(parse(exported.body.files[1].content).feature?.children.map(child => child.scenario?.tags.map(tag => tag.name))).toEqual([[`@spec:lifecycle:${lifecycleId}`, '@spec:path:open.close'], [`@spec:lifecycle:${lifecycleId}`, '@spec:path:open']])
+		expect((await call('GET', `${path}?derived=true&compact=true`, adminHeaders)).body.files[1].derived).toMatchObject({ compact: true, cases: 1 })
+		expect((await call('GET', path, adminHeaders)).body.files).toHaveLength(1)
+		for (const query of ['derived=maybe', 'coverage=effects', 'derived=true&coverage=edges', 'derived=true&derived=true'])
+			expect(await call('GET', `${path}?${query}`, adminHeaders), query).toMatchObject({ status: 400, body: { code: 'gherkin.invalid_option' } })
+		// 參數的檢查在權限之後：不是成員的人照樣得到 404。
+		const outsider = await cookieOf(await createPasswordAccount({ accounts: await getAccountService() }))
+		expect(await call('GET', `${path}?derived=maybe`, outsider)).toMatchObject({ status: 404, body: { code: 'project.not_found' } })
 	})
 
 	it('refuses an unofficial language code and reports missing or mistyped nodes as not found', async () => {
