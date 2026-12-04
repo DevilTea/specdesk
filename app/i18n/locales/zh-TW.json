@@ -245,7 +245,15 @@
       "invalid_at": "變更集的設定只能讀現在的版本，或它開始時的起點版本。"
     },
     "review": {
-      "message_body_empty": "請先輸入訊息。"
+      "message_body_empty": "請先輸入訊息。",
+      "invalid_input": "留言串的請求不正確，請檢查錨點、版本和內容。",
+      "not_found": "這個專案沒有這個留言串。",
+      "anchor_not_found": "留言的對象在那個版本裡不存在。",
+      "version_not_found": "不能在這個版本上留言，請用開啟中的變更集或長期分支。",
+      "version_unavailable": "現在讀不到那個版本，請再試一次。",
+      "invalid_transition": "留言串目前的狀態不能這樣改。",
+      "agent_not_allowed": "Agent 只能把留言串標成可以確認，解決或駁回要由人執行。",
+      "blocking_not_allowed": "只有開留言串的人，或有這個留言串定案權限的人，能改它是否阻擋；Agent 開的留言串不能要求阻擋。"
     },
     "reference": {
       "invalid_absolute_uri": "請使用完整網址，例如 https://example.com/spec。"
@@ -411,7 +419,8 @@
       "not_long_lived": "目標分支不是長期分支，變更集不能 merge 進去。",
       "source_merged": "目標分支已經包含這個合併變更集的來源，請放棄它。",
       "outside_conflict": "兩條分支在 Workspace 以外的檔案有衝突。請先照平常的方式用 Git 解決。",
-      "content_lost": "這個合併變更集的內容在資料目錄遺失時丟失了。請放棄它，再執行一次分支合併。"
+      "content_lost": "這個合併變更集的內容在資料目錄遺失時丟失了。請放棄它，再執行一次分支合併。",
+      "review_threads": "這個變更集還有開著或等待確認的阻擋性留言串，請先解決或駁回。"
     },
     "branch_merge": {
       "agent_token": "Agent token 不能執行分支合併。請在 Workbench 執行，或用個人 token 透過 API 執行。",

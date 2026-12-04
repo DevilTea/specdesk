@@ -24,6 +24,11 @@ import validationRoute from '../server/api/projects/[slug]/change-sets/[changeSe
 import changesRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/changes.get'
 import impactRoute from '../server/api/projects/[slug]/change-sets/[changeSetId]/impact.get'
 import projectMcpRoute from '../server/routes/projects/[slug]/mcp'
+import reviewThreadsGetRoute from '../server/api/projects/[slug]/review-threads.get'
+import reviewThreadsPostRoute from '../server/api/projects/[slug]/review-threads.post'
+import reviewThreadGetRoute from '../server/api/projects/[slug]/review-threads/[threadId].get'
+import reviewThreadPatchRoute from '../server/api/projects/[slug]/review-threads/[threadId].patch'
+import reviewThreadResolveRoute from '../server/api/projects/[slug]/review-threads/[threadId]/resolve.post'
 import { MCP_TOOLS } from '../src/mcp/tools'
 import { generateUuidV7 } from '../src/domain/uuid-v7'
 import { resourceJsonBytes } from '../src/persistence/file-native'
@@ -152,6 +157,11 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		router.get('/api/projects/:slug/change-sets/:changeSetId/validation', validationRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/changes', changesRoute)
 		router.get('/api/projects/:slug/change-sets/:changeSetId/impact', impactRoute)
+		router.get('/api/projects/:slug/review-threads', reviewThreadsGetRoute)
+		router.post('/api/projects/:slug/review-threads', reviewThreadsPostRoute)
+		router.get('/api/projects/:slug/review-threads/:threadId', reviewThreadGetRoute)
+		router.patch('/api/projects/:slug/review-threads/:threadId', reviewThreadPatchRoute)
+		router.post('/api/projects/:slug/review-threads/:threadId/resolve', reviewThreadResolveRoute)
 		router.use('/projects/:slug/mcp', projectMcpRoute)
 		app.use(router)
 		server = createServer(toNodeListener(app))
@@ -875,6 +885,92 @@ describe.each(TEST_DATABASE_KINDS)('the project MCP endpoint on %s (P0-17)', { t
 		finally {
 			await client.close()
 			await semanticClient.close()
+		}
+	})
+
+	// P1-10（24 §1 的 Review 工具、27 §2–§3、D122、D126）：Agent 透過 MCP 開留言串、回覆、標成 ready；resolve、dismiss 和改阻擋性不在
+	// MCP，Agent token 透過 HTTP 也不行；人在 Workbench（HTTP）resolve。兩個介面回傳同樣的 body。
+	it('lets an Agent open, reply to and mark review threads ready through MCP; people resolve them over HTTP (P1-10)', async () => {
+		const pm = await member(ready, ['pm'])
+		const agentToken = await createToken(ready.slug, pm.headers, { permissions: ['topic.write', 'semantic.write'] })
+		const client = await connect(ready.slug, agentToken.secret)
+		const bearer = { 'authorization': `Bearer ${agentToken.secret}`, 'content-type': 'application/json' }
+		try {
+			const names = await toolNames(client)
+			expect(names).toEqual(expect.arrayContaining(['list_review_threads', 'get_review_thread', 'open_review_thread', 'reply_review_thread', 'mark_review_thread_ready']))
+			expect(names.filter(name => /resolve|dismiss|blocking/u.test(name))).toEqual([])
+			const changeSetId = (await tool(client, 'open_change_set', { title: '留言串' })).body.changeSet.id as string
+			// 人在 Workbench 對整個變更集留言：預設是阻擋性。
+			const opened = await call('POST', `/api/projects/${ready.slug}/review-threads`, pm.headers, { anchor: { changeSetId }, body: '方向要再討論' })
+			expect(opened.status, JSON.stringify(opened.body)).toBe(201)
+			expect(opened.body.thread).toMatchObject({ anchor: { changeSetId }, state: 'open', blocking: true, changeSetId })
+			const threadId = opened.body.thread.id as string
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads`, pm.headers, { anchor: { view: 'x' }, body: 'x' })).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			// Agent 開的不是阻擋性，要求阻擋性時拒絕。
+			const byAgent = await tool(client, 'open_review_thread', { anchor: { changeSetId }, body: '我注意到還沒有 Scenario' })
+			expect(byAgent, JSON.stringify(byAgent.body)).toMatchObject({ isError: false, body: { thread: { blocking: false, openedBy: { agent: true } }, message: { author: { agent: true, tokenName: 'Agent' } } } })
+			expect(await tool(client, 'open_review_thread', { anchor: { changeSetId }, body: 'x', blocking: true })).toMatchObject({ isError: true, body: { code: 'review.blocking_not_allowed' } })
+			const replied = await tool(client, 'reply_review_thread', { threadId, body: '已經拆成兩個 Feature' })
+			expect(replied, JSON.stringify(replied.body)).toMatchObject({ isError: false, body: { message: { kind: 'comment', seen: { changeSetId } } } })
+			expect((await tool(client, 'mark_review_thread_ready', { threadId, body: '請確認' })).body.thread.state).toBe('ready')
+			// Agent token 透過 HTTP 也不能定案、改阻擋性。
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/resolve`, bearer, {})).toMatchObject({ status: 403, body: { code: 'review.agent_not_allowed' } })
+			expect(await call('PATCH', `/api/projects/${ready.slug}/review-threads/${threadId}`, bearer, { blocking: false })).toMatchObject({ status: 403, body: { code: 'review.agent_not_allowed' } })
+			// 發起人以外的人不能改阻擋性；PM（變更集還沒改到資源，D167 要 changeset.merge）不能定案，管理者可以。
+			expect(await call('PATCH', `/api/projects/${ready.slug}/review-threads/${byAgent.body.thread.id}`, pm.headers, { blocking: true })).toMatchObject({ status: 403, body: { code: 'review.blocking_not_allowed' } })
+			expect(await call('POST', `/api/projects/${ready.slug}/review-threads/${threadId}/resolve`, adminHeaders, { body: '接受' })).toMatchObject({ status: 200, body: { thread: { state: 'resolved' } } })
+			const listed = await call('GET', `/api/projects/${ready.slug}/review-threads?changeSetId=${changeSetId}&states=resolved`, pm.headers)
+			expect(listed.body.threads.map((thread: Json) => thread.id)).toEqual([threadId])
+			expect((await call('GET', `/api/projects/${ready.slug}/review-threads?states=open,nope`, pm.headers)).status).toBe(400)
+			const viaHttp = await call('GET', `/api/projects/${ready.slug}/review-threads/${threadId}`, pm.headers)
+			expect(viaHttp.body.messages.map((message: Json) => [message.kind, message.state ?? null])).toEqual([['comment', null], ['comment', null], ['state', 'ready'], ['state', 'resolved']])
+			expect((await tool(client, 'get_review_thread', { threadId })).body).toEqual(viaHttp.body)
+			// 分頁的查詢參數：訊息依位置、列表依 ID；不合法的值回 400。
+			const threadPath = `/api/projects/${ready.slug}/review-threads/${threadId}`
+			const firstPage = await call('GET', `${threadPath}?limit=2`, pm.headers)
+			expect([firstPage.body.messages.map((message: Json) => message.position), firstPage.body.nextCursor]).toEqual([[0, 1], '1'])
+			const secondPage = await call('GET', `${threadPath}?cursor=1&limit=5`, pm.headers)
+			expect([secondPage.body.messages.map((message: Json) => message.position), secondPage.body.nextCursor]).toEqual([[2, 3], undefined])
+			expect((await tool(client, 'get_review_thread', { threadId, cursor: '1', limit: 5 })).body).toEqual(secondPage.body)
+			expect(await call('GET', `${threadPath}?limit=0`, pm.headers)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect(await call('GET', `${threadPath}?limit=abc`, pm.headers)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect(await call('GET', `${threadPath}?cursor=x`, pm.headers)).toMatchObject({ status: 400, body: { code: 'review.invalid_input' } })
+			const listPage = await call('GET', `/api/projects/${ready.slug}/review-threads?changeSetId=${changeSetId}&limit=1`, pm.headers)
+			expect(listPage.body.threads).toHaveLength(1)
+			const listRest = await call('GET', `/api/projects/${ready.slug}/review-threads?changeSetId=${changeSetId}&cursor=${listPage.body.nextCursor as string}`, pm.headers)
+			expect([...listPage.body.threads, ...listRest.body.threads].map((thread: Json) => thread.id).sort()).toEqual([threadId, byAgent.body.thread.id].sort())
+			expect(await call('GET', `/api/projects/${ready.slug}/review-threads?limit=-1`, pm.headers)).toMatchObject({ status: 400, body: { code: 'malformed_payload' } })
+			expect((await tool(client, 'list_review_threads', { changeSetId, blocking: false })).body.threads.map((thread: Json) => thread.id)).toEqual([byAgent.body.thread.id])
+			await tool(client, 'abandon_change_set', { changeSetId })
+		}
+		finally {
+			await client.close()
+		}
+	})
+	// P1-10、29 §7：刪除專案時，資料庫裡進行中的留言串和訊息跟著刪掉（runtime 的 `deleteTables`）。
+	it('deletes the review threads and their messages with the project through the runtime lifecycle (29 §7, P1-10)', async () => {
+		const platformAdmin = await createPasswordAccount({ admin: true, accounts: await getAccountService() })
+		const services = { projects: await getProjectService(), repositories: await getProjectRepositoryStore(), accounts: await getAccountService() }
+		const doomed = await createG0Project(services, { adminAccountId: admin.id, prepare: workTree => writeCurrentWorkspace(join(workTree, '.specdesk')) })
+		try {
+			const runtime = getServerRuntime()
+			await runtime.fetcher.fetchNow(doomed.projectId)
+			const owner = { kind: 'account' as const, accountId: admin.id }
+			const changeSet = await runtime.changeSets.open(doomed.projectId, { title: '留言串' }, owner)
+			const opened = await runtime.reviews.open(doomed.projectId, { anchor: { changeSetId: changeSet.id }, body: '整體' }, owner)
+			await runtime.reviews.reply(doomed.projectId, opened.thread.id, { body: '補充' }, owner)
+			const db = (await getPlatformDatabase()).db
+			expect(await db.selectFrom('review_messages').select('id').where('project_id', '=', doomed.projectId).execute()).toHaveLength(2)
+			const project = (await (await getProjectService()).findProject(doomed.projectId))!
+			const operator = { kind: 'account' as const, accountId: platformAdmin.id }
+			await runtime.lifecycle.archive(doomed.projectId, operator)
+			await runtime.lifecycle.delete(doomed.projectId, { confirmName: project.name }, operator)
+			expect(await db.selectFrom('review_threads').select('id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
+			expect(await db.selectFrom('review_messages').select('id').where('project_id', '=', doomed.projectId).execute()).toEqual([])
+			expect(await (await getProjectService()).findProject(doomed.projectId)).toBeUndefined()
+		}
+		finally {
+			await doomed.remote.dispose()
 		}
 	})
 })

@@ -56,6 +56,12 @@ describe('server route table', () => {
 		// merge（P0-13）。
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/merge`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/merge.post.ts')
 		expect(await hit('POST', `/api/projects/p/change-sets/${id}/merge-claim/dismiss`)).toBe('api/projects/[slug]/change-sets/[changeSetId]/merge-claim/dismiss.post.ts')
+		// Review 留言串（P1-10）。
+		expect(await hit('GET', '/api/projects/p/review-threads')).toBe('api/projects/[slug]/review-threads.get.ts')
+		expect(await hit('POST', '/api/projects/p/review-threads')).toBe('api/projects/[slug]/review-threads.post.ts')
+		expect(await hit('GET', `/api/projects/p/review-threads/${id}`)).toBe('api/projects/[slug]/review-threads/[threadId].get.ts')
+		expect(await hit('PATCH', `/api/projects/p/review-threads/${id}`)).toBe('api/projects/[slug]/review-threads/[threadId].patch.ts')
+		for (const action of ['messages', 'ready', 'resolve', 'dismiss', 'reopen']) expect(await hit('POST', `/api/projects/p/review-threads/${id}/${action}`)).toBe(`api/projects/[slug]/review-threads/[threadId]/${action}.post.ts`)
 	})
 
 	it('serves the Workspace settings of the project and of a change set (P0-15)', async () => {
