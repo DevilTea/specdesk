@@ -856,6 +856,175 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect((await listAudit(database.db, { scope: 'project', projectId: h.projectId })).map(item => item.action)).toContain('change_set.recovered')
 	})
 
+	// P1-23 review M1（D287）：Lifecycle 改名的寫入在崩潰之後復原時，連同改名紀錄補進來；紀錄還不知道的中斷寫入丟掉，不補進一個沒有
+	// 紀錄的改名。服務只是照 `lifecycleRenames` 處理，所以這裡用 Workspace 設定的寫入代表改名的內容。
+	const RENAME_RECORD = { lifecycleId: '019a0000-0000-7000-8000-0000000000dd', renames: [{ kind: 'state', from: 'closed', to: 'shut' }], digestBefore: 'sha256:before', digestAfter: 'sha256:after' }
+
+	function renameWrite(h: Harness, id: string, locale: string, run: (engine: FileNativePersistence) => Promise<void> = engine => setMarker(engine, locale)) {
+		return h.service.write(h.projectId, id, h.admin, { categories: ['config'], run, lifecycleRenames: () => [RENAME_RECORD] })
+	}
+
+	it('recovers a rename write that crashed after its commit together with its rename record (D287, review M1)', async () => {
+		const crash = { on: false }
+		const h = await harness({ service: { afterWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })
+		const opened = await h.service.open(h.projectId, { title: 'rename crash after commit' }, h.admin)
+		crash.on = true
+		void renameWrite(h, opened.id, 'zh-TW').catch(() => {})
+		await eventually(() => git(h.clone, 'rev-parse', `refs/specdesk/change-sets/${opened.id}`).trim() !== opened.headCommit, 'the commit')
+		await h.close()
+		expect(await store.lifecycleRenames(opened.id)).toEqual([])
+		const h2 = await reopen(h)
+		expect((await writeMarker(h2, opened.id, 'ja-JP')).changeSet.writeSequence).toBe(2)
+		expect(await store.lifecycleRenames(opened.id)).toEqual([{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) }])
+	})
+
+	it('recovers an uncommitted rename write found in the worktree together with its rename record (D287, review M1)', async () => {
+		const crash = { on: false }
+		const h = await harness({ service: { beforeWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })
+		const opened = await h.service.open(h.projectId, { title: 'rename crash before commit' }, h.admin)
+		crash.on = true
+		void renameWrite(h, opened.id, 'zh-TW').catch(() => {})
+		await eventually(async () => Array.isArray((await store.get(h.projectId, opened.id))?.pendingWriter?.lifecycleRenames), 'the pending rename record')
+		await h.close()
+		const h2 = await reopen(h)
+		const read = await h2.service.read(h2.projectId, opened.id, h2.admin, async reader => partitionNameOf((await reader.workspace.read('workspace'))!.resource))
+		expect(read).toBe('zh-TW')
+		expect((await store.get(h.projectId, opened.id))?.writeSequence).toBe(1)
+		expect(await store.lifecycleRenames(opened.id)).toEqual([{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) }])
+	})
+
+	it('discards an interrupted rename write whose rename record is not known yet, rather than folding it in without one (D287, review M1)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: 'rename crash in run' }, h.admin)
+		const started: string[] = []
+		void renameWrite(h, opened.id, 'zh-TW', async (engine) => {
+			await setMarker(engine, 'zh-TW')
+			started.push('written')
+			await new Promise(() => {})
+		}).catch(() => {})
+		await eventually(() => started.length === 1, 'the engine write')
+		expect((await store.get(h.projectId, opened.id))?.pendingWriter?.lifecycleRenames).toBe('awaiting')
+		await h.close()
+		const h2 = await reopen(h)
+		const read = await h2.service.read(h2.projectId, opened.id, h2.admin, async reader => partitionNameOf((await reader.workspace.read('workspace'))!.resource))
+		expect(read).toBe('en-US')
+		expect(await h2.service.get(h2.projectId, opened.id, h2.admin)).toMatchObject({ writeSequence: 0, authors: [] })
+		expect(await store.lifecycleRenames(opened.id)).toEqual([])
+		const discarded = (await listAudit(database.db, { scope: 'project', projectId: h.projectId })).find(item => item.action === 'change_set.recovered' && item.target?.id === opened.id)
+		expect(discarded?.details).toMatchObject({ discarded: true, reason: 'lifecycle_rename_unrecorded', paths: ['workspace.json'] })
+	})
+
+	it('carries the rename records in the signed backup and restores them with the change set; deleting the project rows removes them (D287, D184, review M1)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '帶改名紀錄的備份' }, h.admin)
+		await renameWrite(h, opened.id, 'zh-TW')
+		const ref = `refs/specdesk/change-sets/${opened.id}`
+		const head = git(h.clone, 'rev-parse', ref).trim()
+		await eventually(() => remoteRefs(h.remote)[ref] !== undefined && git(h.remote.path, 'rev-parse', `${remoteRefs(h.remote)[ref]}^`).trim() === head, 'the latest backup')
+		const message = git(h.remote.path, 'show', '-s', '--format=%B', remoteRefs(h.remote)[ref]!)
+		expect(parseBackupMessage(message)?.lifecycleRenames).toEqual([{ ...RENAME_RECORD, writeSequence: 1 }])
+		await h.close()
+		// 資料庫也遺失：刪掉這個專案的變更集資料列（連同改名紀錄）。
+		await database.db.transaction().execute(async (trx) => {
+			await deleteProjectChangeSetRows(trx, h.projectId)
+			await deleteProjectRepositoryRows(trx, h.projectId)
+		})
+		expect(await store.lifecycleRenames(opened.id)).toEqual([])
+		const fresh = await harness({ remote: h.remote })
+		await fresh.service.restoreBackup(fresh.projectId, opened.id, fresh.admin)
+		expect(await store.lifecycleRenames(opened.id)).toEqual([{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) }])
+	}, 60_000)
+
+	it('does not sign or push a backup whose message is over the size limit, and says so (D287, D208, P1-23 review)', async () => {
+		const h = await harness({ service: { backupMessageMaxBytes: 2000 } })
+		const opened = await h.service.open(h.projectId, { title: '太大的備份' }, h.admin)
+		const first = await backedUp(h, opened.id)
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			// 服務本身不檢查改名紀錄的大小（那在改名的工具裡）：這裡直接記一筆很大的紀錄，備份必須擋下，不能推出讀不回來的備份。
+			const big = { ...RENAME_RECORD, renames: Array.from({ length: 40 }, (_, index) => ({ kind: 'state', from: `state${index}`, to: `renamed${index}` })) }
+			await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: engine => setMarker(engine, 'zh-TW'), lifecycleRenames: () => [big] })
+			await eventually(() => warn.mock.calls.some(call => String(call[0]).includes('is not backed up')), 'the refused backup')
+		}
+		finally {
+			warn.mockRestore()
+		}
+		// 遠端的備份還是寫入之前的那一份（讀得回來），沒有換成讀不回來的。
+		expect(remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`]).toBe(first)
+		expect((await store.get(h.projectId, opened.id))?.backupCommit).toBe(first)
+	})
+
+	it('drops the rename records of writes newer than the backup a rebuild adopts after the data directory is lost (D287, D208, P1-23 review)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '比較舊的備份' }, h.admin)
+		await renameWrite(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: engine => setMarker(engine, 'ja-JP'), lifecycleRenames: () => [{ ...RENAME_RECORD, digestBefore: 'sha256:after', digestAfter: 'sha256:later' }] })
+		expect((await store.lifecycleRenames(opened.id)).map(item => item.writeSequence)).toEqual([1, 2])
+		await rm(h.layout.root, { recursive: true, force: true })
+		await quietly(async () => { await h.fetcher.fetchNow(h.projectId) })
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('zh-TW'))
+		expect(after.contentLostAt).not.toBeNull()
+		// 第 2 次寫入的內容沒有回來，它的改名紀錄也不留。
+		expect(await store.lifecycleRenames(opened.id)).toEqual([{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) }])
+	})
+
+	it('imports the rename records of a newer own backup a rebuild adopts over an older snapshot of the database (D287, D210, P1-23 review)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '比較新的備份' }, h.admin)
+		await renameWrite(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		await h.close()
+		const snapshot = join(base, `snap-${randomBytes(4).toString('hex')}`)
+		await cp(h.home, snapshot, { recursive: true, verbatimSymlinks: true })
+		const old = (await database.db.selectFrom('change_sets').selectAll().where('id', '=', opened.id).executeTakeFirst())!
+		const h2 = await reopen(h)
+		const second = { ...RENAME_RECORD, digestBefore: 'sha256:after', digestAfter: 'sha256:later' }
+		await h2.service.write(h2.projectId, opened.id, h2.admin, { categories: ['config'], run: engine => setMarker(engine, 'ja-JP'), lifecycleRenames: () => [second] })
+		const newer = await backedUp(h2, opened.id)
+		expect(parseBackupMessage(git(h.remote.path, 'show', '-s', '--format=%B', newer))?.lifecycleRenames?.map(item => item.writeSequence)).toEqual([1, 2])
+		await h2.close()
+		// 資料目錄和資料庫（包括改名紀錄）都回到比較舊的時間點。
+		await rm(h.home, { recursive: true, force: true })
+		await cp(snapshot, h.home, { recursive: true, verbatimSymlinks: true })
+		await database.db.updateTable('change_sets').set({ head_commit: old.head_commit, base_commit: old.base_commit, write_sequence: old.write_sequence, backup_commit: old.backup_commit, backup_sequence: old.backup_sequence, backup_pending_commit: old.backup_pending_commit, backup_pending_sequence: old.backup_pending_sequence, backup_digest: old.backup_digest, backed_up_at: old.backed_up_at }).where('id', '=', opened.id).execute()
+		await database.db.deleteFrom('change_set_lifecycle_renames').where('change_set_id', '=', opened.id).where('write_sequence', '>', old.write_sequence).execute()
+		expect((await store.lifecycleRenames(opened.id)).map(item => item.writeSequence)).toEqual([1])
+		const h3 = await reopen(h)
+		await quietly(() => writeMarker(h3, opened.id, 'ko-KR'))
+		await quietly(() => eventually(async () => (await auditOf(h.projectId, 'change_set.local_stale')).length > 0 && (await auditOf(h.projectId, 'change_set.content_lost')).length > 0, 'the rebuild from the newer backup', 15_000))
+		expect(manifestAt(h.layout.clone, (await h3.service.get(h3.projectId, opened.id, h3.admin)).headCommit)).toMatchObject(partitionNamed('ja-JP'))
+		// 採用的備份是第 2 次寫入之後的：資料庫沒有的那一筆從備份補回來。
+		expect(await store.lifecycleRenames(opened.id)).toEqual([
+			{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) },
+			{ ...second, position: 1, writeSequence: 2, recordedAt: expect.any(Number) },
+		])
+	}, 60_000)
+
+	it('aligns the rename records to the kept worktree\'s content when a rebuild restores committed writes the backup lacks (D287, D208, P1-23 review)', async () => {
+		const h = await harness()
+		const opened = await h.service.open(h.projectId, { title: '保留的 worktree' }, h.admin)
+		await renameWrite(h, opened.id, 'zh-TW')
+		await backedUp(h, opened.id)
+		// 第 2 次寫入沒有推上去（備份停了），之後 clone 壞掉、重建：備份是第 1 次之後的，保留的 worktree 有第 2 次寫入。
+		await database.db.updateTable('project_repositories').set({ change_set_backups: 0 }).where('project_id', '=', h.projectId).execute()
+		const second = { ...RENAME_RECORD, digestBefore: 'sha256:after', digestAfter: 'sha256:later' }
+		await h.service.write(h.projectId, opened.id, h.admin, { categories: ['config'], run: engine => setMarker(engine, 'ja-JP'), lifecycleRenames: () => [second] })
+		// 資料庫缺了第 1 筆紀錄（例如比較舊的資料庫）：採用的內容（第 2 次寫入之後）需要它，從備份補回來。
+		await database.db.deleteFrom('change_set_lifecycle_renames').where('change_set_id', '=', opened.id).where('write_sequence', '=', 1).execute()
+		git(h.clone, 'config', '--unset', 'remote.origin.url')
+		await quietly(async () => expect(await h.fetcher.fetchNow(h.projectId)).toMatchObject({ recloned: true }))
+		const after = await h.service.get(h.projectId, opened.id, h.admin)
+		expect(manifestAt(h.layout.clone, after.headCommit)).toMatchObject(partitionNamed('ja-JP'))
+		expect(after.contentLostAt).toBeNull()
+		expect(await store.lifecycleRenames(opened.id)).toEqual([
+			{ ...RENAME_RECORD, position: 0, writeSequence: 1, recordedAt: expect.any(Number) },
+			{ ...second, position: 1, writeSequence: 2, recordedAt: expect.any(Number) },
+		])
+	}, 60_000)
+
 	it('reconciles a change set whose ref is ahead of the database at the next fetch, so its backup catches up (review L2)', async () => {
 		const crash = { on: false }
 		const h = await harness({ service: { afterWriteCommit: async () => { if (crash.on) await new Promise(() => {}) } } })
@@ -969,7 +1138,9 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	it('deletes the remote backups and the change set rows when the project is deleted (29 §7, D87)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'deleted with project' }, h.admin)
-		await writeMarker(h, opened.id, 'zh-TW')
+		// 帶一筆 Lifecycle 改名紀錄（D287）：刪除專案時跟著變更集的資料列一起刪。
+		await renameWrite(h, opened.id, 'zh-TW')
+		expect(await store.lifecycleRenames(opened.id)).toHaveLength(1)
 		await eventually(() => remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`] !== undefined, 'the backup')
 		const platformAdmin = await accounts.createAccount({ username: `pa-${randomBytes(4).toString('hex')}`, admin: true }, { kind: 'system' })
 		const actor: ProjectActor = { kind: 'account', accountId: platformAdmin.account.id }
@@ -986,6 +1157,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(outcome.remainingBackupRefs).toEqual([])
 		expect(Object.keys(remoteRefs(h.remote)).filter(ref => ref.includes(opened.id))).toEqual([])
 		expect(await store.exists(opened.id)).toBeUndefined()
+		expect(await database.db.selectFrom('change_set_lifecycle_renames').select('position').where('change_set_id', '=', opened.id).execute()).toEqual([])
 	})
 
 	// ---- 第二輪：獨立審查找到的問題和 owner 補定的規則（23 §3 第 1、7 點，§4 第 2 點，D208） ----

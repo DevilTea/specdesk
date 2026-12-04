@@ -10,7 +10,7 @@ import type { FileNativePersistence, CommittedResourceChange } from '../../persi
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
-import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
+import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ClosedCategories, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData, type LifecycleRenameRecord } from '../../platform/change-sets/store'
 import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatBackupMessage, LINE_BREAKING, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import {
@@ -169,6 +169,11 @@ const CONFLICT_FILE_MAX_BYTES = 1024 * 1024
 const ENGINE_TEMPORARY_FILE = /\.specdesk-[0-9a-f-]{36}\.tmp$/u
 /** 讀遠端備份的 commit 最多幾個位元組（訊息裡的 trailer 用不到更多；更大的當成壞掉的備份，不讀）。 */
 const BACKUP_COMMIT_MAX_BYTES = 1024 * 1024
+/**
+ * 備份訊息（簽章之前）最多幾個位元組：commit 物件還有 tree、parents、作者這幾行和簽章那一行，留 16 KiB 的餘裕，簽好的 commit 一定
+ * 讀得回來（{@link BACKUP_COMMIT_MAX_BYTES}）。改名紀錄讓訊息變大（D287）：超過時改名拒絕、備份不推（P1-23 review）。
+ */
+export const BACKUP_MESSAGE_MAX_BYTES = BACKUP_COMMIT_MAX_BYTES - 16 * 1024
 /** 列出遠端備份時最多讀幾個（ID 新的優先）；更多的只列出 ID 和 commit（`skipped`），照 ID 還原時才讀。 */
 export const LIST_BACKUPS_MAX = 100
 
@@ -359,13 +364,33 @@ export type WriteRequest<T> = Readonly<{
 	categories: readonly string[]
 	/** 在變更集的 worktree 用儲存引擎寫入。丟出錯誤時整個寫入不算：worktree 還原、不 commit、不記寫入者。 */
 	run: (engine: FileNativePersistence, context: WriteContext) => Promise<T>
+	/**
+	 * 這次寫入要一起記下的 Lifecycle 改名紀錄（P1-23，D287）：和寫入序號在同一個資料庫交易裡記下；沒有產生 commit 的寫入
+	 * 不記。
+	 */
+	lifecycleRenames?: (result: T) => readonly LifecycleRenameRecord[]
 }>
 
 /**
  * 寫入當下變更集的狀態，在變更集的鎖裡讀，寫入期間不會改變。`conflicts` 是還沒解決的衝突資源：寫入衝突中的資源一律要帶
  * 目標分支版本的 `expectedRevision`（D230，23 §4 第 1 點），由各個寫入的入口照這份清單檢查。
  */
-export type WriteContext = Readonly<{ conflicts: readonly Readonly<{ path: string; kind: string; key: string }>[] }>
+export type WriteContext = Readonly<{
+	conflicts: readonly Readonly<{ path: string; kind: string; key: string; oursCommit: string }>[]
+	/**
+	 * 一個衝突中的資源在這個變更集自己那一邊（`oursCommit`）的內容（Workspace 裡的路徑）：那一邊沒有這個檔案時是 `null`，不是一般檔案
+	 * 或太大讀不了時是 `undefined`。Lifecycle 改名照它判斷我方的版本有沒有引用那份 Lifecycle（D286〔推得〕）。
+	 */
+	readConflictOurs(path: string): Promise<string | null | undefined>
+	/**
+	 * 這次寫入再加上這些 Lifecycle 改名紀錄之後，下一份備份的訊息有多大、上限多少（D287：改名紀錄跟著備份）。超過上限的備份讀不回來
+	 * （D208 的內容丟失），所以改名要先檢查，超過就拒絕。
+	 */
+	backupMessageSize(renames: readonly LifecycleRenameRecord[]): Promise<Readonly<{ bytes: number; limit: number }>>
+}>
+
+/** {@link WriteContext.readConflictOurs} 最多讀多大的檔案（和衝突檢視的上限同一個量級）。 */
+const MAX_CONFLICT_OURS_BYTES = 4 * 1024 * 1024
 
 export type WriteOutcome<T> = Readonly<{ result: T; written: boolean; changeSet: ChangeSetView }>
 
@@ -407,6 +432,10 @@ export type ChangeSetServiceOptions = Readonly<{
 	afterSyncRefs?: (changeSetId: string) => Promise<void>
 	/** 測試用：寫入 commit 之後、資料庫加寫入序號之前（模擬崩潰）。 */
 	afterWriteCommit?: (changeSetId: string) => Promise<void>
+	/** 測試用：引擎寫完、進行中的紀錄記好之後，commit 之前（模擬崩潰）。 */
+	beforeWriteCommit?: (changeSetId: string) => Promise<void>
+	/** 測試用：備份訊息的大小上限（預設 {@link BACKUP_MESSAGE_MAX_BYTES}）。 */
+	backupMessageMaxBytes?: number
 }>
 
 export type ChangeSetService = Readonly<{
@@ -1082,10 +1111,12 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const kinds = paths.map(path => conflictEntry(engine, workspacePath, path, { oursRef: '', oursCommit: '', theirsCommit: '' }).kind)
 				const categories = [...new Set(kinds.map(kind => scopeOfResource(kind)))]
 				const permissions = writer ? await permissionsOfWriter(projectId, writer) : undefined
-				const allowed = writer !== null && permissions !== undefined && permitsScopes(permissions, categories)
+				// Lifecycle 改名的紀錄還不知道（D287）：補進來就是沒有紀錄的改名，丟掉。
+				const renameUnrecorded = writer?.lifecycleRenames === 'awaiting'
+				const allowed = writer !== null && permissions !== undefined && permitsScopes(permissions, categories) && !renameUnrecorded
 				if (!allowed) {
 					await engine.withLock(() => discardWorktreeChanges(session, worktree, workspacePath))
-					discarded = { reason: writer === null ? 'unknown_writer' : 'permission', paths: paths.map(path => path.slice(workspacePath.length + 1)) }
+					discarded = { reason: writer === null ? 'unknown_writer' : renameUnrecorded ? 'lifecycle_rename_unrecorded' : 'permission', paths: paths.map(path => path.slice(workspacePath.length + 1)) }
 				}
 				else {
 					await store.recordAuthors(id, { accountId: writer.accountId, via: writer.via, displayName: writer.displayName }, categories as WriteScope[], true)
@@ -1122,7 +1153,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 		}
 		if (outcome.discarded) await store.recordDiscarded(projectId, id, { reason: outcome.discarded.reason, paths: [...outcome.discarded.paths] })
 		if (outcome.fixed) {
-			await store.recordRecovered(projectId, id, { expectedHead: record.headCommit, headCommit: outcome.fixed.head, baseCommit: outcome.fixed.base, syncCount: outcome.fixed.syncCount, conflicts: outcome.fixed.conflicts, reason: 'git and the database disagreed after an interruption' })
+			// 補進來的寫入是 Lifecycle 改名時連同紀錄（D287）；紀錄在 commit 之前就記在進行中的寫入上，所以 commit 過的改名一定有紀錄。
+			const pendingRenames = record.pendingWriter?.lifecycleRenames
+			await store.recordRecovered(projectId, id, { expectedHead: record.headCommit, headCommit: outcome.fixed.head, baseCommit: outcome.fixed.base, syncCount: outcome.fixed.syncCount, conflicts: outcome.fixed.conflicts, reason: 'git and the database disagreed after an interruption', ...(Array.isArray(pendingRenames) && !outcome.discarded ? { lifecycleRenames: pendingRenames as readonly LifecycleRenameRecord[] } : {}) })
 			scheduleBackup(projectId, id)
 		}
 		else if (!outcome.discarded && record.pendingWriter) {
@@ -1540,17 +1573,18 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 和資料庫的寫入序號是一個單位：任何一步失敗都照 {@link rollbackWrite} 還原，回報失敗的寫入不會之後才變成內容。
 	 * 沒有改到任何東西時回傳 undefined。
 	 */
-	async function commitWrite(projectId: string, id: string, engine: FileNativePersistence, record: ChangeSetRecord, input: Readonly<{ categories: readonly WriteScope[]; resolved: (changes: readonly CommittedResourceChange[]) => Promise<readonly string[]>; changes: readonly CommittedResourceChange[]; actor: AuditActor; acceptedTarget?: boolean }>): Promise<ChangeSetRecord | undefined> {
+	async function commitWrite(projectId: string, id: string, engine: FileNativePersistence, record: ChangeSetRecord, input: Readonly<{ categories: readonly WriteScope[]; resolved: (changes: readonly CommittedResourceChange[]) => Promise<readonly string[]>; changes: readonly CommittedResourceChange[]; actor: AuditActor; acceptedTarget?: boolean; lifecycleRenames?: readonly LifecycleRenameRecord[] }>): Promise<ChangeSetRecord | undefined> {
 		const repository = await requireRepository(projectId)
 		const clone = layoutOf(projectId).clone
 		let committed: string | undefined
 		try {
+			await options.beforeWriteCommit?.(id)
 			committed = await local(session => commitWorkspace(session, worktreeOf(projectId, id), repository.workspacePath, `specdesk: write to change set ${id} (sequence ${record.writeSequence + 1})`))
 			if (committed) await local(session => updateRefs(session, clone, [{ ref: changeSetRef(id), commit: committed!, expected: record.headCommit }]))
 			await options.afterWriteCommit?.(id)
 			const resolved = await input.resolved(input.changes)
 			if (committed === undefined && resolved.length === 0) return undefined
-			return await (await options.changeSets()).recordWrite(projectId, id, { headCommit: committed ?? record.headCommit, resolved, categories: input.categories, ...(input.acceptedTarget ? { acceptedTarget: true } : {}) }, input.actor)
+			return await (await options.changeSets()).recordWrite(projectId, id, { headCommit: committed ?? record.headCommit, resolved, categories: input.categories, ...(input.acceptedTarget ? { acceptedTarget: true } : {}), ...(input.lifecycleRenames && input.lifecycleRenames.length > 0 ? { lifecycleRenames: input.lifecycleRenames } : {}) }, input.actor)
 		}
 		catch (error) {
 			await rollbackWrite(projectId, id, engine, record.headCommit, committed)
@@ -1570,12 +1604,30 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			const store = await options.changeSets()
 			return options.gitLock.shared(project.id, async () => {
 				const record = await assertWritable(project.id, id, engine)
-				const context: WriteContext = { conflicts: (await store.conflicts(id)).map(conflict => ({ path: conflict.path, kind: conflict.kind, key: conflict.key })) }
+				const conflictRows = await store.conflicts(id)
+				const workspacePath = (await requireRepository(project.id)).workspacePath
+				const context: WriteContext = {
+					conflicts: conflictRows.map(conflict => ({ path: conflict.path, kind: conflict.kind, key: conflict.key, oursCommit: conflict.oursCommit })),
+					readConflictOurs: async (conflictPath) => {
+						const row = conflictRows.find(conflict => conflict.path === conflictPath)
+						if (!row) return undefined
+						const read = await local(session => readCommittedFile(session, layoutOf(project.id).clone, row.oursCommit, `${workspacePath}/${conflictPath}`, MAX_CONFLICT_OURS_BYTES))
+						return read === null ? null : read.content ?? undefined
+					},
+					backupMessageSize: async (renames) => {
+						const metadata = await metadataOf({ ...record, writeSequence: record.writeSequence + 1 }, conflictRows)
+						const next = [...(metadata.lifecycleRenames ?? []), ...renames.map(item => ({ ...item, writeSequence: record.writeSequence + 1 }))]
+						return { bytes: Buffer.byteLength(formatBackupMessage({ ...metadata, lifecycleRenames: next }), 'utf8'), limit: backupMessageLimit() }
+					},
+				}
 				const declaredInserted = await store.recordAuthors(id, who.identity, declared, true)
+				// Lifecycle 改名（D287）：先記下「改名紀錄還不知道」，崩潰時復原照它丟掉這次寫入，不補進一個沒有紀錄的改名。
+				if (request.lifecycleRenames) await store.setPendingLifecycleRenames(id, 'awaiting')
 				const changes: CommittedResourceChange[] = []
 				const stop = engine.onCanonicalCommit(committed => changes.push(...committed))
 				let result: T
 				let derived: readonly WriteScope[]
+				let lifecycleRenames: readonly LifecycleRenameRecord[] | undefined
 				try {
 					result = await request.run(engine, context)
 					stop()
@@ -1583,6 +1635,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					derived = categoriesOfChanges(changes)
 					requireCategories(who, derived)
 					if (derived.length > 0) await assertState(project.id, writeOperation(derived))
+					lifecycleRenames = request.lifecycleRenames?.(result)
+					// commit 之前把紀錄記在進行中的寫入上：commit 之後、資料庫加寫入序號之前崩潰時，復原連同紀錄補進來。
+					if (lifecycleRenames && changes.length > 0) await store.setPendingLifecycleRenames(id, lifecycleRenames)
 				}
 				catch (error) {
 					stop()
@@ -1598,6 +1653,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const updated = await commitWrite(project.id, id, engine, record, {
 					categories: derived,
 					changes,
+					...(lifecycleRenames ? { lifecycleRenames } : {}),
 					actor: who.audit,
 					resolved: async touched => (await store.conflicts(id)).filter(conflict => touched.some(change => change.kind === conflict.kind && change.key === conflict.key)).map(conflict => conflict.path),
 				})
@@ -1901,14 +1957,26 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 備份的訊息（trailer），簽之前確認讀回來和寫進去的一樣（ID、標題、建立者、寫入序號、每個衝突的路徑都解析得出來，
 	 * D210）：讀不回來的不簽、不推，否則重建時會一直讀不到自己的備份。
 	 */
+	function backupMessageLimit(): number {
+		return options.backupMessageMaxBytes ?? BACKUP_MESSAGE_MAX_BYTES
+	}
+
 	async function backupMessageOf(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]): Promise<string | undefined> {
 		const metadata = await metadataOf(record, conflicts)
 		const message = formatBackupMessage(metadata)
+		// 太大的訊息簽好推上去也讀不回來（{@link BACKUP_COMMIT_MAX_BYTES}，重建時當成壞掉的備份、內容丟失，D208）：不簽、不推，記下來。
+		// 改名在寫入前就照同一個上限拒絕（`WriteContext.backupMessageSize`），這裡是最後一道防線。
+		const bytes = Buffer.byteLength(message, 'utf8')
+		if (bytes > backupMessageLimit()) {
+			diagnostics.warn(`specdesk: the backup records of change set ${record.id} are ${bytes} bytes, more than the ${backupMessageLimit()} a backup can hold, so it is not backed up; merge or split the change set.`)
+			return undefined
+		}
 		const parsed = parseBackupMessage(message)
 		const same = parsed !== undefined && parsed.changeSetId === metadata.changeSetId && parsed.targetBranch === metadata.targetBranch && parsed.baseCommit === metadata.baseCommit
 			&& parsed.createdBy.accountId === metadata.createdBy.accountId && parsed.sequence === metadata.sequence
 			&& parsed.source?.branch === metadata.source?.branch && parsed.source?.commit === metadata.source?.commit
 			&& parsed.conflicts.length === metadata.conflicts.length && parsed.conflicts.every((conflict, index) => conflict.path === metadata.conflicts[index]!.path && conflict.oursCommit === metadata.conflicts[index]!.oursCommit)
+			&& JSON.stringify(parsed.lifecycleRenames ?? []) === JSON.stringify(metadata.lifecycleRenames ?? [])
 		if (!same) {
 			diagnostics.warn(`specdesk: the backup records of change set ${record.id} do not read back the same, so it is not backed up.`)
 			return undefined
@@ -1918,6 +1986,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 
 	async function metadataOf(record: ChangeSetRecord, conflicts: readonly ChangeSetConflict[]): Promise<BackupMetadata> {
 		const authors = await (await options.changeSets()).authors(record.id)
+		const renames = await (await options.changeSets()).lifecycleRenames(record.id)
 		return {
 			changeSetId: record.id,
 			targetBranch: record.targetBranch,
@@ -1928,6 +1997,8 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			conflicts: conflicts.map(conflict => ({ path: conflict.path, oursCommit: conflict.oursCommit })),
 			sequence: record.writeSequence,
 			...(record.source ? { source: record.source } : {}),
+			// Lifecycle 改名紀錄（D287、D299）：隨備份保存，照備份還原（D184、D208）時一起復原。
+			...(renames.length > 0 ? { lifecycleRenames: renames.map(item => ({ lifecycleId: item.lifecycleId, renames: item.renames, digestBefore: item.digestBefore, digestAfter: item.digestAfter, writeSequence: item.writeSequence })) } : {}),
 		}
 	}
 
@@ -2569,7 +2640,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					baseCommit: metadata.baseCommit,
 					headCommit: built.head,
 					createdBy,
-					restored: { authors: metadata.authors, conflicts: built.conflicts, syncCount: built.syncCount, ignoredPaths: built.ignoredPaths, droppedConflicts: built.droppedConflicts, creatorFallback, backupCommit: backup.commit, kept: built.kept, sequence: metadata.sequence ?? 0 },
+					restored: { authors: metadata.authors, conflicts: built.conflicts, syncCount: built.syncCount, ignoredPaths: built.ignoredPaths, droppedConflicts: built.droppedConflicts, creatorFallback, backupCommit: backup.commit, kept: built.kept, sequence: metadata.sequence ?? 0, ...(metadata.lifecycleRenames ? { lifecycleRenames: metadata.lifecycleRenames } : {}) },
 					// 還原之後仍然是合併變更集（22 §4.1、23 §5.1〔推得：D128、D184〕），merge 時照樣產生兩個 parent 的 merge commit。
 					...(metadata.source ? { merge: { sourceBranch: metadata.source.branch, sourceCommit: metadata.source.commit, externalCommits: built.externalCommits } } : {}),
 				}, who.audit)
@@ -2645,8 +2716,10 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const writer = record.pendingWriter
 				const categories = [...new Set(entries.filter(entry => entry.category !== undefined).map(entry => entry.category!))]
 				const permissions = writer ? await permissionsOfWriter(projectId, writer) : undefined
-				if (writer === null || permissions === undefined || !permitsScopes(permissions, categories)) {
-					discarded = { reason: writer === null ? 'unknown_writer' : 'permission', paths: relativeOf(changed) }
+				// Lifecycle 改名的紀錄還不知道（D287）：不採用，不留下沒有紀錄的改名。
+				const renameUnrecorded = writer?.lifecycleRenames === 'awaiting'
+				if (writer === null || permissions === undefined || !permitsScopes(permissions, categories) || renameUnrecorded) {
+					discarded = { reason: writer === null ? 'unknown_writer' : renameUnrecorded ? 'lifecycle_rename_unrecorded' : 'permission', paths: relativeOf(changed) }
 					apply = []
 				}
 				else author = { categories }
@@ -2746,6 +2819,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				result = { base, head, source: salvageable ? 'salvage' : 'none', lostReason: headKnown ? null : foreign ? 'foreign_backup' : malformedOwn ? 'malformed_backup' : 'no_backup', conflicts: [], syncCount: 0, ignoredPaths: [], droppedConflicts: [] }
 			}
 			let salvaged = false
+			let restoredCommitted = false
 			let discarded: Readonly<{ reason: string; paths: readonly string[] }> | null = null
 			let author: Readonly<{ categories: readonly WriteScope[] }> | null = null
 			if (recovered && moved !== null) {
@@ -2758,11 +2832,18 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 					result = { ...result, head: merged.head, lostReason: merged.restoresCommitted ? null : result.lostReason }
 					author = merged.author
 					salvaged = true
+					restoredCommitted = merged.restoresCommitted
 				}
 			}
 			// 寫入序號從採用的備份簽進的序號接下去，資料庫記下那個序號（23 §3 第 7 點〔推得：D182、D210〕）。
 			const signedSequence = backup?.metadata.sequence ?? null
-			return { ...result, salvagedPath: moved?.relative ?? null, salvaged, discarded, author, foreign, keptRefs: leftover.keptRefs, sequenceFloor: signedSequence, backupCommit: backup?.commit ?? null, backupSequence: signedSequence ?? (backup && !salvaged ? record.writeSequence + 1 : backup ? record.writeSequence : null) }
+			// 改名紀錄永遠和實際採用的內容一致（D287、D208、D210〔推得〕）：對齊到採用的內容的寫入序號。只採用備份時是備份的寫入序號；
+			// 保留的 worktree 把 commit 過、沒推上去的寫入也採用回來時，是那份 worktree 的內容：它是變更集原本的 worktree，裡面就是資料庫
+			// 記到的最後一次寫入（commit 在資料庫加寫入序號之前，中斷的寫入另外照進行中的紀錄處理），所以是資料庫的寫入序號。worktree 沒有
+			// Git 的紀錄（clone 已經重建），內容採用是整份快照，分不出只採用了其中幾次寫入。
+			const adoptedSequence = backup?.metadata.sequence === undefined ? undefined : restoredCommitted ? Math.max(record.writeSequence, backup.metadata.sequence) : backup.metadata.sequence
+			const alignRenames = backup && adoptedSequence !== undefined ? { sequence: adoptedSequence, records: backup.metadata.lifecycleRenames ?? [] } : null
+			return { ...result, alignRenames, salvagedPath: moved?.relative ?? null, salvaged, discarded, author, foreign, keptRefs: leftover.keptRefs, sequenceFloor: signedSequence, backupCommit: backup?.commit ?? null, backupSequence: signedSequence ?? (backup && !salvaged ? record.writeSequence + 1 : backup ? record.writeSequence : null) }
 		}))
 		if (!rebuilt) return
 		const writer = record.pendingWriter
@@ -2783,6 +2864,9 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			droppedConflicts: rebuilt.droppedConflicts,
 			salvagedPath: rebuilt.salvagedPath,
 			salvaged: rebuilt.salvaged,
+			...(rebuilt.alignRenames ? { alignLifecycleRenames: rebuilt.alignRenames } : {}),
+			// 採用的中斷寫入是 Lifecycle 改名時連同紀錄（D287）。
+			...(rebuilt.author && Array.isArray(writer?.lifecycleRenames) ? { lifecycleRenames: writer.lifecycleRenames as readonly LifecycleRenameRecord[] } : {}),
 			backupCommit: rebuilt.backupCommit,
 			backupSequence: rebuilt.backupSequence,
 			sequenceFloor: rebuilt.sequenceFloor,

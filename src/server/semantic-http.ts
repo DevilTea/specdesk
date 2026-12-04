@@ -8,6 +8,7 @@ import { MAX_EVENT_PATH_EVENTS } from '../platform/semantic/event-path'
 import { exportGherkin, type GherkinScopeKind } from '../platform/semantic/gherkin'
 import { LIFECYCLE_NAME_PATTERN } from '../platform/semantic/lifecycle'
 import { LIFECYCLE_VIEW_NAMES } from '../platform/semantic/lifecycle-lint'
+import { LIFECYCLE_RENAME_KINDS, MAX_LIFECYCLE_RENAMES } from '../platform/semantic/lifecycle-rename'
 import { MAX_OUTLINE_LIMIT, MAX_SEARCH_LIMIT } from '../platform/semantic/reads'
 import { LIFECYCLE_RESOURCE_KIND, SEMANTIC_RESOURCE_KINDS } from '../platform/semantic/schema'
 import { projectQuery, routeParam, runProjectRoute } from './projects-http'
@@ -166,6 +167,25 @@ export const semanticBatchSchema = z.object({
 		}).strict(),
 	])).min(1).max(MAX_SEMANTIC_BATCH_OPERATIONS),
 	expectedRevisions: z.record(z.string().max(100), z.string().max(200)).optional().describe('The revision you read of every existing resource this batch changes, keyed by resource ID (for a Rule or Clause, its Feature or Contract). Required; a conflicted resource needs the revision of the target version (D230).'),
+}).strict()
+
+/**
+ * 通用的原子改名（P1-23；24 §1、11 §7.6、20 §3）：只有 MCP 工具（`rename_contract_names`）用，和批次寫入一樣沒有 HTTP 路由。第 1 階段
+ * 的保留名稱只有 Lifecycle 的 member、狀態和事件名稱，所以 `target` 只有 `lifecycle` 一種；之後的保留名稱（i18n key、`operationId`）
+ * 加上自己的 `target.kind`。
+ */
+export const contractRenameSchema = z.object({
+	target: z.object({
+		kind: z.literal('lifecycle'),
+		id: z.string().min(1).max(100).describe('The internal ID of the Lifecycle.'),
+	}).strict(),
+	renames: z.array(z.object({
+		kind: z.enum(LIFECYCLE_RENAME_KINDS).describe('state, event or member (the contract names, 20 §3); signal and observable names in the model can be renamed too.'),
+		path: z.array(z.string().max(200)).max(256).optional().describe('Where the renamed name is declared in model, as a merifold declaration path such as ["defs", "mergeAttempt"]; leave out for the top level. Every member that uses that declaration sees the new name.'),
+		from: z.string().min(1).max(200),
+		to: z.string().min(1).max(200).describe('The new name: camelCase starting with a lowercase letter.'),
+	}).strict()).min(1).max(MAX_LIFECYCLE_RENAMES),
+	expectedRevisions: z.record(z.string().max(100), z.string().max(200)).optional().describe('The revision you read of the Lifecycle (required), keyed by its ID. Referrers are rewritten from their current content and need none; other revisions may be given as preconditions. A rename never resolves a conflict: if the Lifecycle or a conflicted resource that references it is involved, the rename is refused until the conflict is resolved (D286).'),
 }).strict()
 
 /** 讀一個節點的選項（HTTP 和 MCP 共用）。 */

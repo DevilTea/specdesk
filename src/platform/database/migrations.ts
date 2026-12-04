@@ -612,4 +612,25 @@ export const PLATFORM_MIGRATIONS: readonly DatabaseMigration[] = Object.freeze([
 			await db.schema.createIndex('inbox_items_message').on('inbox_items').columns(['project_id', 'thread_id', 'message_position']).execute()
 		},
 	},
+	{
+		version: 17,
+		name: 'change-set-lifecycle-renames',
+		// Lifecycle 原子改名的紀錄（P1-23，D287）：變更集裡每一次改名依序一列，記 Lifecycle ID、`renames`（JSON）、改名前後的
+		// 模型 digest，以及那次寫入之後的寫入序號；P1-24 依序對舊模型套用同樣的改名再比較（11 §7.6、21 §5）。紀錄跟著變更集的紀錄
+		// 保留（merge、放棄之後也留著，D73）。欄位的意思見 `schema.ts`。外鍵不設 ON DELETE，刪除專案時由 `deleteProjectChangeSetRows`
+		// 先刪。這個 migration 只建自己的表格，和其他 migration 沒有依賴，版本號可以直接改。
+		up: async (db) => {
+			await db.schema.createTable('change_set_lifecycle_renames')
+				.addColumn('change_set_id', 'text', column => column.notNull().references('change_sets.id'))
+				.addColumn('position', 'integer', column => column.notNull())
+				.addColumn('write_sequence', 'integer', column => column.notNull())
+				.addColumn('lifecycle_id', 'text', column => column.notNull())
+				.addColumn('renames', 'text', column => column.notNull())
+				.addColumn('digest_before', 'text', column => column.notNull())
+				.addColumn('digest_after', 'text', column => column.notNull())
+				.addColumn('recorded_at', 'bigint', column => column.notNull())
+				.addPrimaryKeyConstraint('change_set_lifecycle_renames_pk', ['change_set_id', 'position'])
+				.execute()
+		},
+	},
 ])

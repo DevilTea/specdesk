@@ -165,6 +165,11 @@ export type SemanticPrepareOptions = Readonly<{
 	 * 繼續存在。
 	 */
 	movedOut?: ReadonlySet<string>
+	/**
+	 * 內容可以改寫、保持刪除標記的已刪除內嵌節點（寫成帶 `deleted: true` 的完整內容）。只給 Lifecycle 的原子改名用（P1-23，D286：已刪除的引用方
+	 * 一起改寫名稱，復原後仍然有效，是 D252 的例外）；作者的編輯照 D252 不能改已刪除節點的內容。
+	 */
+	rewriteDeleted?: ReadonlySet<string>
 }>
 
 /** {@link prepareSemanticData} 的結果：正規化之後要寫的內容，以及把內容裡的位置換回呼叫端寫的位置的函式。 */
@@ -280,6 +285,7 @@ function embeddedFor(generateId: () => string, kind: SemanticResourceKind, field
 				// `{ id, deleted: true }`，或原樣帶回已存的完整內容（`includeDeletedNodes` 讀到的節點寫回去）：都是「刪除、內容不變」。
 				const onlyMarker = Object.keys(node).every(key => key === 'id' || key === 'deleted')
 				if (node.deleted === true && (onlyMarker || canonicalJsonStringify(node) === canonicalJsonStringify(kept))) return kept
+				if (node.deleted === true && previous.get(node.id)?.deleted === true && options.rewriteDeleted?.has(node.id) === true) return node
 				issues.push({ code: 'semantic.invalid_value', path: at('deleted'), message: `Delete a ${label} with exactly { id, deleted: true }, or write back its stored content unchanged; a deleted ${label}'s content cannot change (D252).` })
 			}
 		}
