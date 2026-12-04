@@ -511,16 +511,21 @@ describe('refusals: all of it or nothing (11 §7.6)', () => {
 		expect((await bytes(root)).size).toBe(before.size)
 	})
 
-	it('requires the target version\'s revision for a conflicted referrer and accepts it (D230)', async () => {
-		const { engine } = await setup()
+	it('refuses the whole rename while a resource it would rewrite is conflicted, even with the target version\'s revision (D286)', async () => {
+		const { engine, root } = await setup()
 		const g = await doorGraph(engine)
-		const conflicted = new Set([g.feature])
 		const swap = [{ kind: 'state' as const, from: 'closed', to: 'shut' }]
-		const refused = await refusal(rename(engine, g.lifecycle, swap, {}, conflicted))
-		expect(refused.code).toBe('semantic.revision_conflict')
-		expect(refused.diagnostics).toEqual([expect.objectContaining({ code: 'semantic.conflict_revision_required', message: expect.stringContaining('D230') })])
-		expect((await stored(engine, 'lifecycle', g.lifecycle)).model.initial).toBe('closed')
-		await rename(engine, g.lifecycle, swap, { [g.feature]: await revision(engine, 'feature', g.feature) }, conflicted)
+		const before = await bytes(root)
+		for (const extra of [{}, { [g.feature]: await revision(engine, 'feature', g.feature) }]) {
+			const refused = await refusal(rename(engine, g.lifecycle, swap, extra, new Set([g.feature])))
+			expect(refused.code, JSON.stringify(extra)).toBe('semantic.rename_conflicted')
+			expect(refused.diagnostics, JSON.stringify(extra)).toEqual([expect.objectContaining({ code: 'semantic.rename_conflicted', path: '/renames', message: expect.stringContaining(g.feature) })])
+		}
+		// Lifecycle 本身衝突中也一樣；衝突中、但這次不會改寫的資源不擋（Scenario 的事件沒有改名）。
+		const own = await refusal(rename(engine, g.lifecycle, swap, {}, new Set([g.lifecycle])))
+		expect(codes(own.diagnostics)).toEqual([['semantic.rename_conflicted', '/target/id']])
+		expect(await bytes(root)).toEqual(before)
+		await rename(engine, g.lifecycle, swap, {}, new Set([g.scenario]))
 		expect((await stored(engine, 'feature', g.feature)).rules[0].anchors[2]).toEqual({ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' })
 	})
 
@@ -569,8 +574,8 @@ describe('refusals: all of it or nothing (11 §7.6)', () => {
 	})
 })
 
-describe('soft-deleted referrers (D58, D252, D257)', () => {
-	it('leaves deleted Rules and Scenarios as they were, lists them in skipped, and they only warn until restored', async () => {
+describe('soft-deleted referrers (D286, D252, D257)', () => {
+	it('rewrites deleted Rules and Scenarios in the same write, keeps them deleted, and they are valid once restored (D286)', async () => {
 		const { engine } = await setup()
 		const g = await doorGraph(engine)
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: g.gone }], expectedRevisions: { [g.feature]: await revision(engine, 'feature', g.feature) } })
@@ -578,18 +583,28 @@ describe('soft-deleted referrers (D58, D252, D257)', () => {
 		const deletedRule = (await stored(engine, 'feature', g.feature)).rules.find((item: { id: string }) => item.id === g.gone)
 		const deletedScenario = await stored(engine, 'scenario', g.oldScenario)
 		const result = await rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }, { kind: 'event', from: 'denied', to: 'refused' }])
-		expect(result.skipped).toEqual(expect.arrayContaining([{ kind: 'rule', id: g.gone, owner: { kind: 'feature', id: g.feature }, reason: 'deleted' }, { kind: 'scenario', id: g.oldScenario, reason: 'deleted' }]))
-		expect(result.skipped).toHaveLength(2)
+		expect(result.references).toEqual(expect.arrayContaining([
+			{ kind: 'rule', id: g.gone, owner: { kind: 'feature', id: g.feature }, deleted: true },
+			{ kind: 'scenario', id: g.oldScenario, deleted: true },
+			{ kind: 'rule', id: g.rule, owner: { kind: 'feature', id: g.feature } },
+		]))
+		expect(result.skipped).toEqual([])
+		// Feature（兩條 Rule 在同一個檔案）和已刪除的 Scenario；另一個 Scenario 的事件沒有改名。
+		expect(result.referrerFiles).toBe(2)
+		// 刪除標記和其他內容不變，只有名稱改了。
 		const feature = await stored(engine, 'feature', g.feature)
-		expect(feature.rules.find((item: { id: string }) => item.id === g.gone)).toEqual(deletedRule)
+		expect(feature.rules.find((item: { id: string }) => item.id === g.gone)).toEqual({ ...deletedRule, anchors: [{ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' }] })
 		expect(feature.rules[0].anchors[2]).toEqual({ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' })
-		expect(await stored(engine, 'scenario', g.oldScenario)).toEqual(deletedScenario)
-		const diagnostics = await validate(engine)
-		expect(diagnostics.filter(item => item.level === 'error')).toEqual([])
-		expect(diagnostics.filter(item => item.level === 'warning').map(item => item.code).sort()).toEqual(['anchor.state_missing', 'event_path.event_missing'])
+		expect(await stored(engine, 'scenario', g.oldScenario)).toEqual({ ...deletedScenario, eventPath: { lifecycleId: g.lifecycle, events: ['open', 'refused'] } })
+		expect((await engine.collection('scenario').read(g.oldScenario))!.deleted).toBe(true)
+		expect((await validate(engine)).filter(item => item.level !== 'advisory')).toEqual([])
+		// 復原之後仍然有效：沒有解析不到的名稱。
+		await applySemanticBatch(engine, { operations: [{ op: 'restore', id: g.gone }], expectedRevisions: { [g.feature]: await revision(engine, 'feature', g.feature) } })
+		await applySemanticBatch(engine, { operations: [{ op: 'restore', id: g.oldScenario }], expectedRevisions: { [g.oldScenario]: await revision(engine, 'scenario', g.oldScenario) } })
+		expect((await validate(engine)).filter(item => item.level !== 'advisory')).toEqual([])
 	})
 
-	it('leaves the Clauses of a soft-deleted Contract as they were, live or not, and lists them in skipped', async () => {
+	it('rewrites the Clauses of a soft-deleted Contract and keeps the Contract deleted (D286)', async () => {
 		const { engine } = await setup()
 		const g = await doorGraph(engine)
 		const written = await applySemanticBatch(engine, { operations: [
@@ -599,10 +614,42 @@ describe('soft-deleted referrers (D58, D252, D257)', () => {
 		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: contractId }], expectedRevisions: { [contractId]: await revision(engine, 'contract', contractId) } })
 		const before = await stored(engine, 'contract', contractId)
 		const result = await rename(engine, g.lifecycle, [{ kind: 'state', from: 'closed', to: 'shut' }])
-		expect(result.skipped).toEqual([{ kind: 'clause', id: written.aliases['tmp:k']!, owner: { kind: 'contract', id: contractId }, reason: 'deleted' }])
-		expect(result.resources.map(item => item.id)).not.toContain(contractId)
-		expect(await stored(engine, 'contract', contractId)).toEqual(before)
+		expect(result.references).toContainEqual({ kind: 'clause', id: written.aliases['tmp:k']!, owner: { kind: 'contract', id: contractId }, deleted: true })
+		expect(result.resources.map(item => item.id)).toContain(contractId)
+		expect(await stored(engine, 'contract', contractId)).toEqual({ ...before, clauses: [{ ...before.clauses[0], anchors: [{ lifecycleId: g.lifecycle, state: 'shut', kind: 'invariant' }] }] })
+		expect((await engine.collection('contract').read(contractId))!.deleted).toBe(true)
+		// 作者的編輯照樣要先復原（D58）：改名的例外只在改名裡。
+		await expect(applySemanticBatch(engine, { operations: [{ op: 'update', id: contractId, data: { ...before, title: '改標題' } }], expectedRevisions: { [contractId]: await revision(engine, 'contract', contractId) } })).rejects.toMatchObject({ code: 'semantic.resource_deleted' })
 	})
+
+	it('lets the storage engine keep a resource deleted while rewriting it only when it is deleted (keepDeleted, D286)', async () => {
+		const { engine } = await setup()
+		const g = await doorGraph(engine)
+		const live = (await engine.collection('scenario').read(g.scenario))!
+		await expect(engine.writeBatch([{ action: 'update', kind: 'scenario', id: g.scenario, expectedRevision: live.revision, data: live.data, keepDeleted: true }])).rejects.toMatchObject({ code: 'persistence.resource_not_deleted' })
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id: g.scenario }], expectedRevisions: { [g.scenario]: live.revision } })
+		const deleted = (await engine.collection('scenario').read(g.scenario))!
+		await expect(engine.writeBatch([{ action: 'update', kind: 'scenario', id: g.scenario, expectedRevision: deleted.revision, data: { ...deleted.data, title: '改了' } }])).rejects.toMatchObject({ code: 'persistence.resource_deleted' })
+		const kept = await engine.writeBatch([{ action: 'update', kind: 'scenario', id: g.scenario, expectedRevision: deleted.revision, data: { ...deleted.data, title: '改了' }, keepDeleted: true }])
+		expect(kept.ok).toBe(true)
+		expect(await engine.collection('scenario').read(g.scenario)).toMatchObject({ deleted: true, data: { title: '改了' } })
+	})
+
+	it('has no limit on the number of referrer files a rename rewrites (D286)', async () => {
+		const { engine } = await setup()
+		const g = await doorGraph(engine)
+		for (let round = 0; round < 2; round++) {
+			await applySemanticBatch(engine, { operations: Array.from({ length: 110 }, (_, index) => ({
+				op: 'create' as const,
+				kind: 'scenario' as const,
+				data: { title: `情境 ${round}-${index}`, steps: STEPS, demonstrates: [g.rule], eventPath: { lifecycleId: g.lifecycle, events: ['open', 'denied'] } },
+			})) })
+		}
+		const result = await rename(engine, g.lifecycle, [{ kind: 'event', from: 'denied', to: 'refused' }])
+		// doorGraph 裡用到 denied 的 Feature 和一個 Scenario，加上這 220 個 Scenario（一般批次寫入一批最多 200 個操作）。
+		expect(result.referrerFiles).toBe(222)
+		expect(result.resources).toHaveLength(223)
+	}, 120_000)
 
 	it('lists referrer files it cannot read in skipped, since they may still hold old names', async () => {
 		const { engine, root } = await setup()

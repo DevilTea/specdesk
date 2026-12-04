@@ -35,6 +35,13 @@ export type ChangeSetKind = typeof CHANGE_SET_KINDS[number]
 
 /** 分支合併找到的外部 commit（D180）和它改到的 Workspace 路徑（和每一個 parent 都不同的，〔推得：D180〕）。 */
 export type ExternalCommit = Readonly<{ commit: string; paths: readonly string[] }>
+
+/**
+ * 一次 Lifecycle 原子改名的紀錄（P1-23，D287）：哪一份 Lifecycle、交給 merifold `renameConfig` 的 `renames`、改名前後的模型
+ * digest。和那次寫入在同一個資料庫交易裡記下（{@link ChangeSetStore.recordWrite}）。
+ */
+export type LifecycleRenameRecord = Readonly<{ lifecycleId: string; renames: readonly unknown[]; digestBefore: string; digestAfter: string }>
+export type StoredLifecycleRenameRecord = LifecycleRenameRecord & Readonly<{ position: number; writeSequence: number; recordedAt: number }>
 export type ChangeSetState = typeof CHANGE_SET_STATES[number]
 
 /** 從備份還原的寫入者不知道寫過哪些分類（備份 trailer 沒有，D184）。 */
@@ -357,6 +364,20 @@ export class ChangeSetStore {
 		return rows.map(row => Object.freeze({ commit: row.commit_id, paths: Object.freeze(parseCommitList(row.paths)) }))
 	}
 
+	/** 這個變更集的 Lifecycle 改名紀錄（P1-23，D287），依記下的順序；變更集 merge 或放棄之後照樣讀得到（D73）。 */
+	async lifecycleRenames(id: string): Promise<readonly StoredLifecycleRenameRecord[]> {
+		const rows = await this.#db.selectFrom('change_set_lifecycle_renames').selectAll().where('change_set_id', '=', id).orderBy('position').execute()
+		return rows.map(row => Object.freeze({
+			position: row.position,
+			writeSequence: row.write_sequence,
+			lifecycleId: row.lifecycle_id,
+			renames: Object.freeze(JSON.parse(row.renames) as unknown[]),
+			digestBefore: row.digest_before,
+			digestAfter: row.digest_after,
+			recordedAt: Number(row.recorded_at),
+		}))
+	}
+
 	async conflicts(id: string): Promise<readonly ChangeSetConflict[]> {
 		return (await this.#db.selectFrom('change_set_conflicts').selectAll().where('change_set_id', '=', id).orderBy('path').execute()).map(conflictOf)
 	}
@@ -470,7 +491,7 @@ export class ChangeSetStore {
 	/**
 	 * 一次寫入完成（D182：內容寫入和解衝突時寫入序號加一）：新的 head、解決的衝突刪掉、記進操作紀錄。
 	 */
-	async recordWrite(projectId: string, id: string, input: Readonly<{ headCommit: string; resolved: readonly string[]; categories: readonly string[]; acceptedTarget?: boolean }>, actor: AuditActor): Promise<ChangeSetRecord> {
+	async recordWrite(projectId: string, id: string, input: Readonly<{ headCommit: string; resolved: readonly string[]; categories: readonly string[]; acceptedTarget?: boolean; lifecycleRenames?: readonly LifecycleRenameRecord[] }>, actor: AuditActor): Promise<ChangeSetRecord> {
 		const now = this.#now()
 		return this.#transaction(async (trx) => {
 			const before = await this.#locked(trx, projectId, id)
@@ -478,6 +499,21 @@ export class ChangeSetStore {
 			await trx.updateTable('change_sets').set(eb => ({ write_sequence: eb('write_sequence', '+', 1), head_commit: input.headCommit, pending_writer: null, updated_at: now })).where('id', '=', id).execute()
 			if (input.resolved.length > 0) await trx.deleteFrom('change_set_conflicts').where('change_set_id', '=', id).where('path', 'in', [...input.resolved]).execute()
 			const after = await this.#locked(trx, projectId, id)
+			// Lifecycle 改名的紀錄（P1-23，D287）和寫入序號在同一個交易裡：回報成功的改名一定有紀錄，失敗的寫入不留紀錄。
+			if (input.lifecycleRenames && input.lifecycleRenames.length > 0) {
+				const last = await trx.selectFrom('change_set_lifecycle_renames').select(eb => eb.fn.max('position').as('position')).where('change_set_id', '=', id).executeTakeFirst()
+				const start = last?.position === null || last?.position === undefined ? 0 : Number(last.position) + 1
+				await trx.insertInto('change_set_lifecycle_renames').values(input.lifecycleRenames.map((record, index) => ({
+					change_set_id: id,
+					position: start + index,
+					write_sequence: after.writeSequence,
+					lifecycle_id: record.lifecycleId,
+					renames: JSON.stringify(record.renames),
+					digest_before: record.digestBefore,
+					digest_after: record.digestAfter,
+					recorded_at: now,
+				}))).execute()
+			}
 			await this.#audit(trx, before, actor, 'change_set.written', { sequence: after.writeSequence, categories: [...input.categories], resolvedConflicts: [...input.resolved], headCommit: input.headCommit, ...(input.acceptedTarget ? { acceptedTarget: true } : {}) }, now)
 			await invalidateApprovals(trx, { projectId, changeSetId: id, actor, reason: 'written', sequence: after.writeSequence, targetGeneration: after.targetGeneration }, now)
 			return after
@@ -942,6 +978,7 @@ export async function deleteProjectChangeSetRows(trx: Kysely<PlatformSchema>, pr
 		await trx.deleteFrom('change_set_conflicts').where('change_set_id', 'in', ids).execute()
 		await trx.deleteFrom('change_set_authors').where('change_set_id', 'in', ids).execute()
 		await trx.deleteFrom('change_set_external_commits').where('change_set_id', 'in', ids).execute()
+		await trx.deleteFrom('change_set_lifecycle_renames').where('change_set_id', 'in', ids).execute()
 	}
 	await trx.deleteFrom('change_sets').where('project_id', '=', projectId).execute()
 }

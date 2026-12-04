@@ -39,7 +39,8 @@ import { createWorkspaceValidationService, type WorkspaceValidationReport } from
  *   不存在的引用照樣寫得進去，回應裡就有 `validation.target_missing`。這個檢查失敗時只記 log，不讓已經成功的寫入失敗。
  * - **原子改名**（P1-23；24 §1「通用的原子改名」、11 §7.6）：{@link SemanticService.rename} 和批次寫入一樣只有 MCP 工具呼叫
  *   （`rename_contract_names`），落在變更集裡、分類 `semantic`；Lifecycle 和所有改寫到的引用方在同一個交易裡寫入（`batch.ts` 的
- *   `applyLifecycleRename`），回應同樣帶寫到的資源的驗證。
+ *   `applyLifecycleRename`），回應同樣帶寫到的資源的驗證。每次改名的紀錄（Lifecycle ID、`renames`、改名前後的模型 digest）和
+ *   那次寫入一起記進變更集的資料庫紀錄（`ChangeSetStore.lifecycleRenames`，D287）。
  * - **語意 diff 和 Impact**（P1-13；24 §1 的 `get_changes`、`get_impact`）：`impact.ts`，變更集的 head 和 base 從 Git 物件讀。
  */
 
@@ -117,6 +118,8 @@ export function createSemanticService(options: Readonly<{ changeSets: () => Chan
 				const validation = await writtenDiagnostics(engine, result.resources.map(resource => `${resource.kind === 'lifecycle' ? LIFECYCLE_DIRECTORY : SEMANTIC_DIRECTORIES[resource.kind]}/${resource.id}.json`))
 				return { ...result, validation }
 			},
+			// 改名紀錄（D287）：和寫入在同一個資料庫交易裡記下，P1-24 依序對舊模型套用。
+			lifecycleRenames: result => [{ lifecycleId: result.lifecycleId, renames: input.renames, digestBefore: result.digestBefore, digestAfter: result.digestAfter }],
 		})
 		return { ...outcome.result, written: outcome.written, changeSet: outcome.changeSet, overlaps: await options.changeSets().overlaps(projectId, changeSetId) }
 	}

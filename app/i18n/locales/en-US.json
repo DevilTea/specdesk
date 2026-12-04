@@ -491,6 +491,7 @@
       "node_not_deleted": "The embedded node is not deleted.",
       "invalid_move": "Only embedded nodes can be moved.",
       "invalid_target": "Only the names of a Lifecycle can be renamed here.",
+      "rename_conflicted": "The rename would change content that conflicts with the target branch. Resolve those conflicts first, then rename.",
       "invalid_owner": "The node cannot go into a node of this kind.",
       "conversion_drops_field": "The conversion would drop a field the new kind does not have.",
       "conversion_drops_relation": "The conversion would drop the node's own relations; confirm it explicitly.",

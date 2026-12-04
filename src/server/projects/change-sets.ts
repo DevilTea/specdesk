@@ -10,7 +10,7 @@ import type { FileNativePersistence, CommittedResourceChange } from '../../persi
 import { relocateStorageState, resolveStorageStatePlacement, type StorageStatePlacement } from '../../persistence/state-directory'
 import type { AuditActor } from '../../platform/accounts/audit'
 import { ASSET_WRITE_SCOPE, categoryOfResource, isAssetResource } from '../../platform/change-sets/categories'
-import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData } from '../../platform/change-sets/store'
+import { ChangeSetError, UNKNOWN_CATEGORY, type ChangeSetAuthor, type ChangeSetConflict, type ChangeSetKind, type ChangeSetRecord, type ChangeSetState, type ChangeSetStore, type ExternalCommit, type KeptGitData, type LifecycleRenameRecord } from '../../platform/change-sets/store'
 import { signBackupMessage, verifyBackupMessage, type ProjectSigner } from '../../platform/change-sets/signature'
 import { formatBackupMessage, LINE_BREAKING, parseBackupMessage, sanitizeName, type BackupMetadata, type TrailerIdentity, type Via } from '../../platform/change-sets/trailers'
 import {
@@ -359,6 +359,11 @@ export type WriteRequest<T> = Readonly<{
 	categories: readonly string[]
 	/** 在變更集的 worktree 用儲存引擎寫入。丟出錯誤時整個寫入不算：worktree 還原、不 commit、不記寫入者。 */
 	run: (engine: FileNativePersistence, context: WriteContext) => Promise<T>
+	/**
+	 * 這次寫入要一起記下的 Lifecycle 改名紀錄（P1-23，D287）：和寫入序號在同一個資料庫交易裡記下；沒有產生 commit 的寫入
+	 * 不記。
+	 */
+	lifecycleRenames?: (result: T) => readonly LifecycleRenameRecord[]
 }>
 
 /**
@@ -1523,7 +1528,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 	 * 和資料庫的寫入序號是一個單位：任何一步失敗都照 {@link rollbackWrite} 還原，回報失敗的寫入不會之後才變成內容。
 	 * 沒有改到任何東西時回傳 undefined。
 	 */
-	async function commitWrite(projectId: string, id: string, engine: FileNativePersistence, record: ChangeSetRecord, input: Readonly<{ categories: readonly WriteScope[]; resolved: (changes: readonly CommittedResourceChange[]) => Promise<readonly string[]>; changes: readonly CommittedResourceChange[]; actor: AuditActor; acceptedTarget?: boolean }>): Promise<ChangeSetRecord | undefined> {
+	async function commitWrite(projectId: string, id: string, engine: FileNativePersistence, record: ChangeSetRecord, input: Readonly<{ categories: readonly WriteScope[]; resolved: (changes: readonly CommittedResourceChange[]) => Promise<readonly string[]>; changes: readonly CommittedResourceChange[]; actor: AuditActor; acceptedTarget?: boolean; lifecycleRenames?: readonly LifecycleRenameRecord[] }>): Promise<ChangeSetRecord | undefined> {
 		const repository = await requireRepository(projectId)
 		const clone = layoutOf(projectId).clone
 		let committed: string | undefined
@@ -1533,7 +1538,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 			await options.afterWriteCommit?.(id)
 			const resolved = await input.resolved(input.changes)
 			if (committed === undefined && resolved.length === 0) return undefined
-			return await (await options.changeSets()).recordWrite(projectId, id, { headCommit: committed ?? record.headCommit, resolved, categories: input.categories, ...(input.acceptedTarget ? { acceptedTarget: true } : {}) }, input.actor)
+			return await (await options.changeSets()).recordWrite(projectId, id, { headCommit: committed ?? record.headCommit, resolved, categories: input.categories, ...(input.acceptedTarget ? { acceptedTarget: true } : {}), ...(input.lifecycleRenames && input.lifecycleRenames.length > 0 ? { lifecycleRenames: input.lifecycleRenames } : {}) }, input.actor)
 		}
 		catch (error) {
 			await rollbackWrite(projectId, id, engine, record.headCommit, committed)
@@ -1581,6 +1586,7 @@ export function createChangeSetService(options: ChangeSetServiceOptions): Change
 				const updated = await commitWrite(project.id, id, engine, record, {
 					categories: derived,
 					changes,
+					...(request.lifecycleRenames ? { lifecycleRenames: request.lifecycleRenames(result) } : {}),
 					actor: who.audit,
 					resolved: async touched => (await store.conflicts(id)).filter(conflict => touched.some(change => change.kind === conflict.kind && change.key === conflict.key)).map(conflict => conflict.path),
 				})

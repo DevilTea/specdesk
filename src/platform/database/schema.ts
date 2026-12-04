@@ -31,6 +31,7 @@ export interface PlatformSchema {
 	change_set_approvals: ChangeSetApprovalsTable
 	change_set_approval_roles: ChangeSetApprovalRolesTable
 	change_set_external_commits: ChangeSetExternalCommitsTable
+	change_set_lifecycle_renames: ChangeSetLifecycleRenamesTable
 	branch_merges: BranchMergesTable
 	workspace_last_valid_settings: WorkspaceLastValidSettingsTable
 }
@@ -56,6 +57,22 @@ export interface WorkspaceLastValidSettingsTable {
  * 又改到 Workspace 的 commit，照 `rev-list` 的順序。`paths` 是 JSON 陣列：和每一個 parent 都不同的 Workspace 路徑
  * （〔推得：D180〕），Workspace 裡的相對路徑。合併變更集的核准範圍包括這些路徑（〔推得：D127、D180〕）。
  */
+/**
+ * Lifecycle 原子改名的紀錄（P1-23，D287）：一個變更集裡的改名依 `position`（從 0 起）排列。`write_sequence` 是記下這次改名的
+ * 寫入之後的寫入序號；`renames` 是 JSON 陣列，就是交給 merifold `renameConfig` 的 `{ kind, path?, from, to }`；`digest_before`、
+ * `digest_after` 是改名前後的模型 digest（`sha256:<hex>`，18 §2.1）。`recorded_at` 是毫秒。
+ */
+export interface ChangeSetLifecycleRenamesTable {
+	change_set_id: string
+	position: number
+	write_sequence: number
+	lifecycle_id: string
+	renames: string
+	digest_before: string
+	digest_after: string
+	recorded_at: number
+}
+
 export interface ChangeSetExternalCommitsTable {
 	change_set_id: string
 	position: number
