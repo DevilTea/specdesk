@@ -4,9 +4,9 @@ import type { DerivedIndex, IndexedResource } from '../derived-index/index'
 import { anchorsOf, isDerivableAnchor, type Anchor, type AnchorKind } from './anchors'
 import { validateDecisionTable, type DecisionTable } from './decision-table'
 import { checkDecisionTable, type DecisionTableAnalysis, type LifecycleDomainResolver } from './decision-table-check'
-import { deriveLifecyclePaths, type DerivedPaths } from './derived-paths'
+import { deriveLifecyclePaths, type DerivedPathOptions, type DerivedPathsStatus } from './derived-paths'
 import { checkedScenarioCells, indexLifecycleResolver } from './index-contributors'
-import { lifecycleDigest } from './lifecycle'
+import { lifecycleDigest, validateLifecycleData } from './lifecycle'
 import { checkLifecycle, type LifecycleCheck } from './lifecycle-check'
 import { LIFECYCLE_RESOURCE_KIND } from './schema'
 
@@ -36,15 +36,18 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * **D279 的細節**〔推得〕：
  * - 錨點所在的 Lifecycle 已軟刪除時不算依據（和 11 §7.5「重放的檢查標示只在 Lifecycle 沒有軟刪除時標上」一致；錨點本身照 D110 只
  *   產生警告），Lifecycle 欄標 `lifecycle_deleted`。
- * - 衍生路徑被截斷（`truncated`）時，已經列出的路徑仍然是模型上合法的路徑，所以路徑上出現的事件、狀態照樣算；沒出現的不算。
+ * - 衍生路徑被截斷（`truncated`，預算或案例數上限）時，已經列出的路徑仍然是模型上合法的路徑，所以路徑上出現的事件、狀態照樣算；
+ *   沒出現的是預算用完、沒有查完，照 D276 標成檢查沒有完成（`check_incomplete`），不是 `not_on_derived_path`。permission 錨點相同。
  * - 必要 assertion 的標示在 Lifecycle 外殼的 `assertions`（11 §7.2〔共識：D277〕，P1-25 做寫入），以 assertion 名稱當 key，
  *   `necessary: true` 才算必要；對照的是 `verifyAssertions` 的最上層 assertion（結果的 `path` 是 `['assertions', <名稱>]`）。外殼還沒有
  *   這個欄位時，所有 assertion 都是探索性的（D277），這個條件一定成立。
- * - 豁免（D278）是 Lifecycle 上的 Decision，種類是「豁免」，綁定 `model` 的 digest（18 §2.1）：只改外殼的說明不會讓豁免失效。
+ * - 豁免（D278）是 Lifecycle 上的 Decision，種類是「豁免」，綁定 `model` 的 digest（18 §2.1）：只改外殼的說明不會讓豁免失效。一份
+ *   豁免涵蓋這個 digest 的全部必要 assertion FAIL；依據靠豁免成立時，主張寫出那個 Decision（D265）。
  *
  * **通過檢查器**（11 §6 的檢查標示：「決策表通過檢查器，沒有缺口和矛盾」）：表格本身合法；引用的 Lifecycle、member、狀態都解析得到，
  * 而且 Lifecycle 沒有軟刪除（`decision-table-check.ts` 沒有 `invalid`、`missing_target`、`deleted_target`）；組合數在檢查的上限內，有
- * 分析結果（不是檢查沒有完成）；分析沒有缺口，也沒有矛盾（依 hit policy）。重疊、到不了或不會生效的規則、guard 的檢查不影響（11 §6
+ * 分析結果（不是檢查沒有完成）；分析沒有缺口，也沒有矛盾（依 hit policy）；至少有一個可能的組合（0 個可能的組合、沒有任何規則決定結果的
+ * 表不算）。重疊、到不了或不會生效的規則、guard 的檢查不影響（11 §6
  * 只列缺口和矛盾）。第 1 階段的缺口是全部宣告的狀態的組合；只算可達的組合（D263）在 P1-33。
  *
  * **檢查標示**（11 §6〔共識：D250、D265〕；{@link CoverageCheckMark}）：和依據分開，標示本身不改變覆蓋算不算通過。每個標示的 `claim`
@@ -190,46 +193,99 @@ export type CoverageOptions = Readonly<{
 
 // ---- Lifecycle ----
 
+/**
+ * 一份 Lifecycle 的模型在覆蓋計算裡要看的結果（{@link lifecycleFacts}）：只留小的摘要，不留 merifold 的 definition 和全部路徑，所以可以
+ * 依 `model` 的 digest 快取很多份（{@link FACTS_CACHE_SIZE}），Lifecycle 超過 `lifecycle-check.ts`、`derived-paths.ts` 的 64 份快取時，
+ * 新的索引也不必重算每一份。
+ */
+export type LifecycleFacts = Readonly<{
+	/** `checkLifecycle` 的 `status`。 */
+	status: LifecycleCheck['status']
+	/** 衍生路徑的 `status`（`complete`、`truncated`、`unavailable`）。 */
+	derived: DerivedPathsStatus
+	/** 衍生路徑上出現的公開事件、狀態 key。 */
+	events: ReadonlySet<string>
+	states: ReadonlySet<string>
+	/** `verifyAssertions` FAIL 的 assertion 的 `path`。 */
+	failing: readonly (readonly string[])[]
+}>
+
 /** 一份 Lifecycle 在覆蓋計算裡要看的東西（{@link lifecycleView}）。 */
 export type LifecycleView = Readonly<{
 	deleted: boolean
-	check: LifecycleCheck
-	derived: DerivedPaths
+	facts: LifecycleFacts
 	/** 必要、而且 FAIL 的 assertion 名稱。 */
 	necessaryFailures: readonly string[]
-	/** 有綁定目前 `model` digest 的豁免 Decision（D278）。 */
-	waived: boolean
+	/** 綁定目前 `model` digest 的豁免 Decision 的 ID（D278）；沒有時是 `undefined`。一份豁免涵蓋這個 digest 的全部必要 assertion FAIL。 */
+	waiver?: string
 }>
 
+/** {@link lifecycleFacts} 依 digest 快取幾份（摘要很小，遠多於 Lifecycle 檢查本身的快取）。 */
+const FACTS_CACHE_SIZE = 4096
+const factsCache = new Map<string, LifecycleFacts>()
+
+/** 測試用：清掉 {@link lifecycleFacts} 的快取。 */
+export function clearCoverageCaches(): void {
+	factsCache.clear()
+}
+
 /**
- * 外殼標成必要（`assertions[<名稱>].necessary === true`，11 §7.2、D277）而且 `verifyAssertions` FAIL 的最上層 assertion 名稱（排序）。
- * 外殼沒有 `assertions` 時是空的。
+ * 一份 Lifecycle 內容（外殼加模型）的 {@link LifecycleFacts}。外殼不合法時是 `invalid`（只會出現在繞過服務的檔案），不快取；否則依
+ * `model` 的 digest 快取。`derivedOptions` 只給測試調整衍生路徑的上限（給了就不快取）。
  */
-export function necessaryAssertionFailures(data: unknown, check: LifecycleCheck): readonly string[] {
+export function lifecycleFacts(data: unknown, derivedOptions?: DerivedPathOptions): LifecycleFacts {
+	const model = isRecord(data) ? data.model : undefined
+	if (validateLifecycleData(data).length > 0 || !isRecord(model)) return { status: 'invalid', derived: 'unavailable', events: new Set(), states: new Set(), failing: [] }
+	const digest = lifecycleDigest(model)
+	const hit = derivedOptions === undefined ? factsCache.get(digest) : undefined
+	if (hit) {
+		factsCache.delete(digest)
+		factsCache.set(digest, hit)
+		return hit
+	}
+	const check = checkLifecycle(data)
+	const derived = deriveLifecyclePaths(model, derivedOptions)
+	const facts: LifecycleFacts = {
+		status: check.status,
+		derived: derived.status,
+		events: new Set(derived.visited.events),
+		states: new Set(derived.visited.states),
+		failing: (check.assertions?.results ?? []).filter(result => result.status === 'fail').map(result => [...result.path]),
+	}
+	if (derivedOptions === undefined) {
+		factsCache.set(digest, facts)
+		while (factsCache.size > FACTS_CACHE_SIZE) factsCache.delete(factsCache.keys().next().value!)
+	}
+	return facts
+}
+
+/**
+ * 外殼標成必要（`assertions[<key>].necessary === true`，11 §7.2、D277）而且 FAIL 的 assertion（排序）。11 §7.2 的 key 是 assertion 的
+ * 完整路徑（巢狀 `defs` 的路徑加上名稱）；巢狀的寫法由 P1-25 決定，這裡只對照最上層的 assertion（`path` 是 `['assertions', <名稱>]`，
+ * key 就是名稱）。外殼沒有 `assertions` 時是空的。
+ */
+export function necessaryAssertionFailures(data: unknown, facts: LifecycleFacts): readonly string[] {
 	const marks = isRecord(data) && isRecord(data.assertions) ? data.assertions : undefined
-	if (!marks || !check.assertions) return []
+	if (!marks) return []
 	const names = new Set<string>()
-	for (const result of check.assertions.results) {
-		if (result.status !== 'fail' || result.path.length !== 2 || result.path[0] !== 'assertions') continue
-		const name = result.path[1]!
+	for (const path of facts.failing) {
+		if (path.length !== 2 || path[0] !== 'assertions') continue
+		const name = path[1]!
 		const mark = Object.hasOwn(marks, name) ? marks[name] : undefined
 		if (isRecord(mark) && mark.necessary === true) names.add(name)
 	}
 	return [...names].sort()
 }
 
-/** 一份 Lifecycle 資源的 {@link LifecycleView}：檢查、衍生路徑都依 `model` 的 digest 快取（`lifecycle-check.ts`、`derived-paths.ts`）。 */
+/** 一份 Lifecycle 資源的 {@link LifecycleView}。 */
 export function lifecycleView(resource: IndexedResource, decisions: CoverageDecisionSource = NO_COVERAGE_DECISIONS): LifecycleView {
-	const check = checkLifecycle(resource.data)
-	const model = resource.data.model
-	const digest = lifecycleDigest(model ?? null)
-	return {
-		deleted: resource.deleted,
-		check,
-		derived: deriveLifecyclePaths(model),
-		necessaryFailures: necessaryAssertionFailures(resource.data, check),
-		waived: decisions(resource.id).some(decision => decision.kind === 'waive' && decision.digest === digest),
-	}
+	return viewWith(resource, lifecycleFacts(resource.data), decisions)
+}
+
+function viewWith(resource: IndexedResource, facts: LifecycleFacts, decisions: CoverageDecisionSource): LifecycleView {
+	const digest = lifecycleDigest(resource.data.model ?? null)
+	const waiver = decisions(resource.id).find(decision => decision.kind === 'waive' && decision.digest === digest)
+	return { deleted: resource.deleted, facts, necessaryFailures: necessaryAssertionFailures(resource.data, facts), ...(waiver ? { waiver: waiver.id } : {}) }
 }
 
 const INVARIANT_CLAIM = (target: string) => `The anchored ${target} is on a path derived from the Lifecycle model (11 §7.5), the Lifecycle check (define() and verifyAssertions) finished, and no necessary assertion fails unless waived (D279). This is derived-path evidence: no assertion is linked to this Rule (D261) and no product test has run.`
@@ -243,22 +299,24 @@ const REPLAY_MARK = 'The Scenario\'s eventPath replayed on the Lifecycle model f
 export function anchorCell(anchor: Anchor, view: LifecycleView | undefined): Readonly<{ cell: CoverageLifecycleCell; evidence?: CoverageEvidence }> {
 	const target = typeof anchor.event === 'string' ? { event: anchor.event } : { state: anchor.state! }
 	const base = { lifecycleId: anchor.lifecycleId, kind: anchor.kind, ...target }
-	const visited = view !== undefined && (typeof anchor.event === 'string' ? view.derived.visited.events.includes(anchor.event) : view.derived.visited.states.includes(anchor.state!))
+	const visited = view !== undefined && (typeof anchor.event === 'string' ? view.facts.events.has(anchor.event) : view.facts.states.has(anchor.state!))
 	// 檢查標示（只有 event 錨點）：錨定的事件在衍生路徑上，檢查完成，沒有任何 assertion FAIL；Lifecycle 已軟刪除時不標。
-	const marked = view !== undefined && !view.deleted && typeof anchor.event === 'string' && visited && view.check.status === 'complete'
-		&& !(view.check.assertions?.results.some(result => result.status === 'fail') ?? true)
+	const marked = view !== undefined && !view.deleted && typeof anchor.event === 'string' && visited && view.facts.status === 'complete' && view.facts.failing.length === 0
 	const cell = (status: CoverageAnchorStatus): CoverageLifecycleCell => ({ ...base, status, ...(marked ? { mark: { source: 'anchored_event_on_derived_path', claim: ANCHORED_EVENT_MARK } } : {}) })
 	if (!isDerivableAnchor(anchor)) return { cell: cell(view === undefined ? 'lifecycle_missing' : view.deleted ? 'lifecycle_deleted' : 'listed') }
 	if (view === undefined) return { cell: cell('lifecycle_missing') }
 	if (view.deleted) return { cell: cell('lifecycle_deleted') }
-	if (view.check.status === 'invalid') return { cell: cell('lifecycle_invalid') }
-	if (anchor.kind === 'permission') return { cell: cell(visited ? 'event_reachable' : view.derived.status === 'unavailable' ? 'check_incomplete' : 'not_on_derived_path') }
-	if (view.check.status !== 'complete') return { cell: cell('check_incomplete') }
-	if (!visited) return { cell: cell('not_on_derived_path') }
-	if (view.necessaryFailures.length > 0 && !view.waived) return { cell: cell('necessary_assertion_failed') }
+	if (view.facts.status === 'invalid') return { cell: cell('lifecycle_invalid') }
+	// 不在列出的路徑上：衍生路徑完整時是真的不在；被截斷（預算或案例數上限）或沒有衍生時，是預算用完、沒有查完，照 D276 算檢查沒有完成。
+	const missed: CoverageAnchorStatus = view.facts.derived === 'complete' ? 'not_on_derived_path' : 'check_incomplete'
+	if (anchor.kind === 'permission') return { cell: cell(visited ? 'event_reachable' : missed) }
+	if (view.facts.status !== 'complete') return { cell: cell('check_incomplete') }
+	if (!visited) return { cell: cell(missed) }
+	if (view.necessaryFailures.length > 0 && view.waiver === undefined) return { cell: cell('necessary_assertion_failed') }
+	const waived = view.necessaryFailures.length > 0 ? ` The failing necessary assertion(s) ${view.necessaryFailures.join(', ')} are waived by Decision ${view.waiver} (D278).` : ''
 	return {
 		cell: cell('derived_path_evidence'),
-		evidence: { kind: 'invariant_anchor', lifecycleId: anchor.lifecycleId, ...target, claim: INVARIANT_CLAIM(typeof anchor.event === 'string' ? `event ${anchor.event}` : `state ${anchor.state}`), assumptions: LIFECYCLE_ANALYSIS_ASSUMPTIONS },
+		evidence: { kind: 'invariant_anchor', lifecycleId: anchor.lifecycleId, ...target, claim: INVARIANT_CLAIM(typeof anchor.event === 'string' ? `event ${anchor.event}` : `state ${anchor.state}`) + waived, assumptions: LIFECYCLE_ANALYSIS_ASSUMPTIONS },
 	}
 }
 
@@ -275,8 +333,13 @@ export async function passingDecisionTableClaim(table: unknown, resolve: Lifecyc
 	return passes(check.analysis) ? decisionTableClaim(check.analysis) : undefined
 }
 
+/**
+ * 沒有缺口、沒有矛盾，而且至少有一個可能的組合由規則決定〔推得：D264，PR #111 review〕：可能的組合是 0 個（例如全部宣告成不可能）、
+ * 或沒有任何規則決定結果的表什麼都沒說，不算依據。沒有缺口時每個可能的組合都有規則回答，所以「至少一個組合由規則決定」等於「可能的
+ * 組合不是 0 個」。
+ */
 function passes(analysis: DecisionTableAnalysis): boolean {
-	return analysis.gaps.length === 0 && analysis.contradictions.length === 0
+	return analysis.combinations.feasible > 0 && analysis.gaps.length === 0 && analysis.contradictions.length === 0
 }
 
 function decisionTableClaim(analysis: DecisionTableAnalysis): string {
@@ -289,19 +352,53 @@ function decisionTableClaim(analysis: DecisionTableAnalysis): string {
 const SCENARIO_CLAIM = 'A Scenario demonstrates this node (a declared relation, D84); the Scenario has not been executed.'
 const ACCEPTED_CLAIM = (id: string) => `A person with the finalize permission accepted other verification evidence in review (Decision ${id}), bound to this node's current content (D278).`
 
+/**
+ * 一份索引上和 Decision、選項無關的結果（{@link indexCacheOf}）：Lifecycle 的摘要、每張決策表的檢查結果、重放成功的 Scenario 格。索引照
+ * Git tree 快取（P1-04），同一份索引反覆算覆蓋（矩陣和 `readiness`）時不重跑檢查器；索引不再被引用時一起回收（和 `nodeDigests` 相同）。
+ */
+type IndexCache = Readonly<{
+	lifecycles: ReadonlyMap<string, IndexedResource>
+	facts: Map<string, LifecycleFacts>
+	tables: Map<string, Promise<string | undefined>>
+	replayed: ReadonlySet<string>
+}>
+const indexCaches = new WeakMap<DerivedIndex, IndexCache>()
+
+function indexCacheOf(index: DerivedIndex): IndexCache {
+	let found = indexCaches.get(index)
+	if (!found) {
+		found = {
+			lifecycles: new Map(index.resources.filter(item => item.kind === LIFECYCLE_RESOURCE_KIND).map(item => [item.id, item])),
+			facts: new Map(),
+			tables: new Map(),
+			replayed: new Set(checkedScenarioCells(index).map(cell => `${cell.scenarioId}\0${cell.nodeId}`)),
+		}
+		indexCaches.set(index, found)
+	}
+	return found
+}
+
 /** 計算整份衍生索引的測試依據覆蓋和追溯矩陣（見檔頭）。 */
 export async function computeCoverage(index: DerivedIndex, options: CoverageOptions = {}): Promise<CoverageReport> {
 	const decisions = options.decisions ?? NO_COVERAGE_DECISIONS
 	const resolver = indexLifecycleResolver(index)
+	const cache = indexCacheOf(index)
 	const views = new Map<string, LifecycleView | undefined>()
 	const viewOf = (id: string): LifecycleView | undefined => {
 		if (!views.has(id)) {
-			const resource = index.resources.find(item => item.kind === LIFECYCLE_RESOURCE_KIND && item.id === id)
-			views.set(id, resource && lifecycleView(resource, decisions))
+			const resource = cache.lifecycles.get(id)
+			let facts = resource && cache.facts.get(id)
+			if (resource && !facts) cache.facts.set(id, facts = lifecycleFacts(resource.data))
+			views.set(id, resource && viewWith(resource, facts!, decisions))
 		}
 		return views.get(id)
 	}
-	const replayed = new Set(checkedScenarioCells(index).map(cell => `${cell.scenarioId}\0${cell.nodeId}`))
+	const tableClaim = (key: string, table: unknown): Promise<string | undefined> => {
+		let found = cache.tables.get(key)
+		if (!found) cache.tables.set(key, found = passingDecisionTableClaim(table, resolver))
+		return found
+	}
+	const replayed = cache.replayed
 	const rows: CoverageRow[] = []
 	const seen = new Set<string>()
 	for (const resource of index.resources) {
@@ -319,7 +416,7 @@ export async function computeCoverage(index: DerivedIndex, options: CoverageOpti
 			for (const cell of scenarios) evidence.push({ kind: 'scenario', scenarioId: cell.scenarioId, claim: SCENARIO_CLAIM, assumptions: [] })
 
 			if (Object.hasOwn(item, 'decisionTable')) {
-				const claim = await passingDecisionTableClaim(item.decisionTable, resolver)
+				const claim = await tableClaim(`${resource.file}\0${position}`, item.decisionTable)
 				if (claim !== undefined) {
 					evidence.push({ kind: 'decision_table', claim, assumptions: [] })
 					marks.push({ source: 'decision_table_checker', claim })

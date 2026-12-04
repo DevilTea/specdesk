@@ -558,7 +558,7 @@
       "unavailable": "The Lifecycle model was not fully checked, so no test paths were derived from it."
     },
     "coverage": {
-      "no_evidence": "This rule has no accepted verification evidence yet: no Scenario demonstrates it, no decision table passes the checker, no derived-path evidence, and no evidence accepted in review."
+      "no_evidence": "This rule or clause has no accepted verification basis yet: no Scenario demonstrates it, no decision table passes the checker, it has no derived-path basis, and nothing else was accepted in Review."
     },
     "decision_table": {
       "gap": "No rule in the decision table answers this combination.",
