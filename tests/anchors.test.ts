@@ -23,6 +23,7 @@ import { PRODUCT_IMPACT_POLICY } from '../src/product/workspace-impact'
 import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { semanticBatchSchema } from '../src/server/semantic-http'
 import { commitAll, git } from './support/git'
+import { withoutLifecycleChecks } from './support/lifecycle-checks'
 import { makeStorageProject } from './support/storage-project'
 import { HEAVY_SERVER_SUITE_TIMEOUT_MS } from './support/timeouts'
 
@@ -57,7 +58,7 @@ function indexOf(engine: FileNativePersistence): Promise<DerivedIndex> {
 }
 
 async function validate(engine: FileNativePersistence): Promise<readonly ValidationDiagnostic[]> {
-	return validateDerivedIndex(await indexOf(engine))
+	return withoutLifecycleChecks(await validateDerivedIndex(await indexOf(engine)))
 }
 
 const pick = (list: readonly ValidationDiagnostic[]) => list.map(item => [item.level, item.code, item.file, item.path])
@@ -449,7 +450,7 @@ describe('condition events without a condition Rule (11 §7.3, §7.4, D232, D241
 		const feature = await createSemanticNode(engine, 'feature', { title: '門', summary: '門的規則', rules: [{ statement: '刷卡成功', anchors: [anchor(doorId, 'condition', { event: 'granted' })] }] })
 		// 不相關的 Feature：不讀進索引的內容（只取節點）。
 		await createSemanticNode(engine, 'feature', { title: '窗', summary: '窗的規則', rules: [{ statement: '窗可以開' }] })
-		const focused = async (files: readonly string[]) => engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files))
+		const focused = async (files: readonly string[]) => withoutLifecycleChecks(await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, files)))
 		const full = await validate(engine)
 		const written = await focused([lifecycleFile])
 		expect(pick(written)).toEqual([['advisory', 'lifecycle.condition_event_unanchored', lifecycleFile, '/events/denied/condition']])

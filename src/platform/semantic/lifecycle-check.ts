@@ -37,11 +37,12 @@ import { LIFECYCLE_RESOURCE_KIND } from './schema'
  * - `lifecycle.model_invalid`（`level: 'invalid'`）：`define()` 的 error。寫入時拒絕（{@link lifecycleModelRefusals}）；讀取時只會出現
  *   在繞過服務修改的檔案。
  * - `lifecycle.model_unverified`（`invalid`）：上限在編譯完成之前用完，寫入時拒絕。
- * - `lifecycle.define_warning`（`advisory`）：`define()` 的 warning，例如 dead end（11 §7.4）。dead end（`DEAD_END_STATE`）的種類是
- *   未完成（D276）；其他 warning（到不了的狀態、不會發生的事件、沒有用到的宣告等）RFC 還沒有歸類，不帶 `kind`。
+ * - `lifecycle.define_warning`（`advisory`，未完成）：`define()` 的 warning，例如 dead end（11 §7.4）。dead end 是未完成（D276）；
+ *   其他 warning（到不了的狀態、不會發生的事件、沒有用到的宣告等）比照決策表「到不了的規則」也是未完成〔推得：D276〕。
  * - `lifecycle.assertion_failed`（`advisory`）：`verifyAssertions` 的 FAIL，附上見證的事件序列。只有必要 assertion 的 FAIL 算已知矛盾
- *   （D265），必要的標示放在外殼（D277，還沒有實作），所以目前全部是探索性的；探索性 assertion 的 FAIL 屬於哪一種 RFC 還沒有寫，
- *   不帶 `kind`。
+ *   （D265）；必要的標示放在外殼（D277，P1-25 實作），所以目前全部是探索性的，探索性 assertion 的 FAIL 是資訊〔推得：D265、D277〕。
+ *   assertion 以限定路徑識別（{@link assertionKey}，例如 `assertions/escapeHatch`、`defs/claim/assertions/canClear`），巢狀 `defs`
+ *   裡同名的 assertion 不會混在一起；結果帶在 `assertion` 欄位。
  * - `lifecycle.check_incomplete`（`advisory`，檢查沒有完成）：`define()` 或 `verifyAssertions` 超過預算。`define()` 沒有完成時沒有
  *   genuine 的 definition，assertion 也不會檢查。
  * - 整合層的檢查（P1-19，`lifecycle-lint.ts`）接在後面，每一筆都帶 `kind`。
@@ -61,10 +62,18 @@ export type LifecycleLimits = Readonly<{ define?: Readonly<Partial<ValidationLim
 /** 檢查結果的等級：模型無效（只會出現在繞過服務的檔案），或 D241 的建議性診斷。 */
 export type LifecycleFindingLevel = 'invalid' | 'advisory'
 /**
- * 一筆檢查結果。`kind` 是建議性診斷的種類（11 §7.4，D265、D276，`diagnostic-kinds.ts`）：`invalid` 的沒有；建議性的沒有 `kind` 表示
- * RFC 還沒有歸類（`define()` 除了 dead end 以外的 warning、探索性 assertion 的 FAIL）。
+ * 一筆檢查結果。`kind` 是建議性診斷的種類（11 §7.4，D265、D276，`src/domain/diagnostic-kinds.ts`）：建議性的每一筆都有，`invalid`
+ * 的沒有。`assertion` 是 assertion 結果的限定路徑（{@link assertionKey}）。
  */
-export type LifecycleFinding = Diagnostic & Readonly<{ level: LifecycleFindingLevel; kind?: DiagnosticKind }>
+export type LifecycleFinding = Diagnostic & Readonly<{ level: LifecycleFindingLevel; kind?: DiagnosticKind; assertion?: string }>
+
+/**
+ * assertion 的限定路徑：merifold 結果的 `path`（宣告的位置加上 `assertions/<名稱>`）以 `/` 連接，例如 `assertions/escapeHatch`、
+ * `defs/claim/assertions/canClear`。只用名稱會讓巢狀 `defs` 裡同名的 assertion 混在一起〔推得：D277〕。
+ */
+export function assertionKey(path: readonly string[]): string {
+	return path.join('/')
+}
 
 export type LifecycleCheck = Readonly<{
 	/** `model` 的 digest（18 §2.1）。 */
@@ -144,8 +153,8 @@ function defineFindings(model: unknown, definition: Definition): LifecycleFindin
 			findings.push({ code: 'lifecycle.check_incomplete', path: '/model', message: `The model compiled without errors, but exploring its reachable states did not finish within the check budget (${limit}); its behavior and assertions were not verified (11 §7.2, D241).`, level: 'advisory', kind: 'checkIncomplete' })
 	}
 	for (const item of definition.diagnostics) {
-		// dead end 是未完成（D276）；其他 warning 還沒有歸類，不帶 `kind`。
-		if (item.severity === 'warning') findings.push({ code: 'lifecycle.define_warning', path: modelPath(item.path), message: describe(item), level: 'advisory', ...(item.code === 'DEAD_END_STATE' ? { kind: 'unfinished' as const } : {}) })
+		// dead end 是未完成（D276）；其他 warning 比照決策表「到不了的規則」也是未完成〔推得：D276〕。
+		if (item.severity === 'warning') findings.push({ code: 'lifecycle.define_warning', path: modelPath(item.path), message: describe(item), level: 'advisory', kind: 'unfinished' })
 	}
 	return findings
 }
@@ -182,7 +191,8 @@ export function checkLifecycle(data: unknown, limits?: LifecycleLimits): Lifecyc
 	const assertions = entry.assertions
 	const incomplete: AssertionResult[] = []
 	for (const result of assertions.results) {
-		if (result.status === 'fail') findings.push({ code: 'lifecycle.assertion_failed', path: modelPath(result.path), message: assertionFailure(result), level: 'advisory' })
+		// 必要的標示還沒有（D277，P1-25），全部是探索性的：FAIL 是資訊〔推得：D265、D277〕。
+		if (result.status === 'fail') findings.push({ code: 'lifecycle.assertion_failed', path: modelPath(result.path), message: assertionFailure(result), level: 'advisory', kind: 'information', assertion: assertionKey(result.path) })
 		if (result.status === 'incomplete') incomplete.push(result)
 	}
 	if (incomplete.length > 0)
@@ -204,7 +214,7 @@ function describe(item: MerifoldDiagnostic): string {
 
 function assertionFailure(result: AssertionResult): string {
 	const witness = result.status === 'fail' ? result.witness : undefined
-	const path = result.path.at(-1) ?? result.path.join('/')
+	const path = assertionKey(result.path)
 	if (!witness) return `The ${result.kind} assertion ${path} fails (verifyAssertions; no witness, D241).`
 	const at = 'snapshot' in witness ? ` reaching ${JSON.stringify(witness.snapshot)}` : 'transition' in witness ? ` on ${JSON.stringify(witness.transition)}` : ''
 	return `The ${result.kind} assertion ${path} fails: witness events [${witness.events.join(', ')}]${at} (verifyAssertions, D241).`

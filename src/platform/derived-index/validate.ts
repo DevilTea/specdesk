@@ -23,6 +23,7 @@ import type { DerivedIndex, IndexedNode, ValidationDiagnostic, ValidationLevel }
  * | `anchor.not_condition_event` | error | condition 錨點的事件存在、但不是條件事件（結構性引用的目標種類不對） | 11 §7.3、21 §4〔推得：D110、D250〕 |
  * | `anchor.lifecycle_deleted` | warning | 錨點引用的 Lifecycle 已軟刪除（裡面的名稱不存在也只算這個） | 11 §7.4、D110 |
  * | `lifecycle.condition_event_unanchored` | advisory | 條件事件沒有 condition Rule（種類是未完成，`kind: 'unfinished'`，D276） | 11 §7.3、§7.4、D232、D241 |
+ * | `lifecycle.define_warning`、`assertion_failed`、`check_incomplete` 和整合層的 lint（`src/platform/semantic/lifecycle-lint.ts`） | advisory | 沒有軟刪除的 Lifecycle 的 merifold 檢查和整合層檢查，每一筆帶 `kind` | 11 §7.4、24 §1、D241、D265、D276 |
  *
  * merge 前的驗證另外比對目標分支（{@link vanishedNodes}）：
  *

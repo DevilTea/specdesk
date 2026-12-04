@@ -27,8 +27,9 @@ import { LIFECYCLE_STATE_KEY_SEPARATOR, lifecycleMemberDeclarations, lifecycleNa
  *   `<member 路徑>=<state>`，單一 FSM 是狀態名稱）要有敘述。看外殼和 Config 的結構，不需要 `define()` 完成。
  * - **過渡步驟只有一種結果**（11 §7.4「等於宣稱這一步不會失敗，要人確認」）：外殼標成過渡步驟（`transient: true`）的狀態，在宣告
  *   裡離開它的轉換（目標不是自己）只有一個事件時產生診斷。看宣告的轉換（和試作 `lib/lint.mjs` 相同），不需要 `define()` 完成。
- *   每個離開的事件都算一種結果；RFC 沒有規定哪些事件不算結果（試作的紀錄 `out/a-07-final.lint.txt` 是用 `--ignore=crashed` 排除
- *   崩潰事件產生的），這裡不排除任何事件，等 owner 決定（PR 的待決問題）。
+ *   離開的事件各算一種結果，但中斷不算（D300）：外殼的公開事件標成 `interrupt: true`（任何一步都可能發生的中斷，例如崩潰、
+ *   取消），送來那個 member 事件的公開事件全都是中斷時，那個事件不算結果。試作的紀錄 `out/a-07-final.lint.txt` 用
+ *   `--ignore=crashed` 排除崩潰事件，fixture 改成把 `serviceCrashed` 標成中斷。
  * - **空的狀態機**（11 §7.4，訊息照 D260）：可達的轉換裡沒有一個改變狀態（和試作 `lib/trivial.mjs` 相同）。
  * - **只用使用者無條件事件到不了 final**（D296：只是資訊）：只檢查有 final 的模型（單一 FSM 有 `type: 'final'` 的狀態；合成有
  *   `finalMembers`）。可以自由走的轉換是發動者為 `user`、而且不是條件事件的公開事件，並且改變狀態；從可達的 final 狀態反向找，
@@ -226,11 +227,20 @@ export function singleOutcomeSteps(data: LifecycleData, members: readonly Lifecy
 		for (const [state, value] of Object.entries(states)) {
 			const key = stateKey(member, state)
 			if (data.states?.[key]?.transient !== true || !isRecord(value) || value.type === 'final') continue
-			const exits = Object.entries(isRecord(value.on) ? value.on : {}).filter(([, target]) => target !== state)
+			const exits = Object.entries(isRecord(value.on) ? value.on : {}).filter(([event, target]) => target !== state && !interrupt(data, member, event))
 			if (exits.length === 1) steps.push({ key, path: jsonPointer(jsonPointer(member.pointer, 'states'), state), event: exits[0]![0], target: String(exits[0]![1]) })
 		}
 	}
 	return steps
+}
+
+/**
+ * member 的事件是不是中斷（D300）：送來它的公開事件至少一個，而且每一個在外殼都標成 `interrupt: true`。只由 signal 觸發的事件
+ * 沒有公開事件送來，算一種結果。
+ */
+function interrupt(data: LifecycleData, member: LifecycleMemberDeclaration, event: string): boolean {
+	const origins = member.origins.get(event)
+	return origins !== undefined && origins.size > 0 && [...origins].every(origin => data.events?.[origin]?.interrupt === true)
 }
 
 /** 有 final 的模型（11 §7.4「只檢查有 final 狀態的模型」）：單一 FSM 有 final 狀態；合成有 `finalMembers`。 */

@@ -1,5 +1,5 @@
 {
-	"$comment": "來源：slice-a/variants/pre-D218.model.json（D218 之前的變體，define() 有 dead end 的 warning）。試作的 slice A，轉成 11 §7.2 的格式：model 拿掉 title、transient（狀態的 title 搬到外殼的 narrative，transient 搬到外殼的 transient）；外殼取自 08-lifecycle.resource.json：events 的 phrase 改叫 title、actor 改叫 initiator，states 的字串改成 { narrative }，fold 的 hide 改叫 merge。模型裡沒有的事件、狀態（包括 fold 的 merge）不放進外殼。",
+	"$comment": "來源：slice-a/variants/pre-D218.model.json（D218 之前的變體，define() 有 dead end 的 warning）。試作的 slice A，轉成 11 §7.2 的格式：model 拿掉 title、transient（狀態的 title 搬到外殼的 narrative，transient 搬到外殼的 transient）；外殼取自 08-lifecycle.resource.json：events 的 phrase 改叫 title、actor 改叫 initiator，states 的字串改成 { narrative }，fold 的 hide 改叫 merge。serviceCrashed 標成中斷（interrupt，D300），對應試作 lib/lint.mjs 的 --ignore=crashed。模型裡沒有的事件、狀態（包括 fold 的 merge）不放進外殼。",
 	"data": {
 		"subject": {
 			"title": "變更集",
@@ -982,7 +982,8 @@
 			},
 			"serviceCrashed": {
 				"title": "服務在 merge 中途崩潰後重新啟動",
-				"initiator": "environment"
+				"initiator": "environment",
+				"interrupt": true
 			}
 		},
 		"states": {

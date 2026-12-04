@@ -6,12 +6,17 @@ import { define, getEnabledEvents, getReachableStates, transition, type ValidDef
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DIAGNOSTIC_KINDS } from '../src/domain/diagnostic-kinds'
+import { validateResources } from '../src/platform/derived-index/focused'
+import { buildDerivedIndex, clearDerivedIndexCache, type ValidationDiagnostic } from '../src/platform/derived-index/index'
+import { engineSnapshot } from '../src/platform/derived-index/snapshot'
+import { blocksMerge, validateDerivedIndex } from '../src/platform/derived-index/validate'
 import { applySemanticBatch } from '../src/platform/semantic/batch'
 import { lifecycleMemberDeclarations, validateLifecycleData, type LifecycleData } from '../src/platform/semantic/lifecycle'
 import { checkLifecycle, defineLifecycleModel } from '../src/platform/semantic/lifecycle-check'
 import { LIFECYCLE_FINDING_LIST_LIMIT, LIFECYCLE_GRAPH_MAX_STATES, lifecycleViews, lintLifecycle } from '../src/platform/semantic/lifecycle-lint'
 import { readSemanticNodeById } from '../src/platform/semantic/reads'
 import { PRODUCT_RESOURCE_COLLECTIONS } from '../src/product/workspace-collections'
+import { PRODUCT_WORKSPACE_INDEX } from '../src/product/workspace-index'
 import { nodeQuerySchema, nodeReadOptions } from '../src/server/semantic-http'
 import { makeStorageProject } from './support/storage-project'
 
@@ -95,15 +100,13 @@ describe('the spike records of slice A, line by line (exit condition 3)', () => 
 		})
 	}
 
-	it('reproduces out/a-07-final.lint.txt when the crash event is left out the way the spike ran it (--transient --ignore=crashed)', () => {
+	it('matches out/a-07-final.lint.txt line by line, with serviceCrashed marked as an interrupt in the envelope (D300)', () => {
 		const record = singleExitRecord('a-07-final.lint.txt')
 		expect(record).toHaveLength(2)
-		// 試作用 --ignore=crashed 不算崩潰事件；RFC 沒有規定哪些事件不算結果（待 owner 決定），所以這裡把崩潰的轉換從模型拿掉，
-		// 只驗證 lint 本身和名稱的對照。
+		// 試作用 --ignore=crashed 不算崩潰事件；D300 之後 fixture 把 serviceCrashed 標成中斷（interrupt），模型不變。
 		const data = fixture('slice-a-final')
-		const merge = (data.model.defs as Record<string, { states: Record<string, { on?: Record<string, string> }> }>).mergeAttempt!
-		for (const state of Object.values(merge.states)) delete state.on?.crashed
-		const result = lintLifecycle(asData(data), define(data.model))
+		expect(data.events!.serviceCrashed).toMatchObject({ interrupt: true })
+		const result = lint(data)
 		expect(result.singleOutcome.map(step => ({ path: step.path, event: step.event, target: step.target }))).toEqual(record)
 		expect(result.singleOutcome.map(step => step.key)).toEqual(['merge=fetching', 'merge=committing'])
 		expect(result.findings.filter(item => item.code === 'lifecycle.single_outcome_step')).toEqual([
@@ -112,9 +115,11 @@ describe('the spike records of slice A, line by line (exit condition 3)', () => 
 		])
 	})
 
-	it('counts the crash event as an outcome on the unchanged final model, so no step is flagged until the RFC says otherwise', () => {
-		// 11 §7.4 的字面：離開過渡步驟的每個事件都是一種結果。fetching 有 fetched、crashed 兩個，所以不算只有一種結果。
-		expect(lint(fixture('slice-a-final')).singleOutcome).toEqual([])
+	it('counts the crash event as an outcome again once its interrupt mark is removed', () => {
+		// 沒有標成中斷時，離開過渡步驟的每個事件都是一種結果：fetching 有 fetched、crashed 兩個，不算只有一種結果。
+		const data = fixture('slice-a-final')
+		data.events = { ...data.events, serviceCrashed: { title: '服務在 merge 中途崩潰後重新啟動', initiator: 'environment' } }
+		expect(lint(data).singleOutcome).toEqual([])
 	})
 
 	it('flags the empty state machines of slice C with the D260 message, and not the resource model next to them', () => {
@@ -396,7 +401,7 @@ describe('the views of a Lifecycle (11 §7.5)', () => {
 		expect(Object.keys(view.lifecycleViews!).sort()).toEqual(['enabled', 'folded'])
 		expect(view.lifecycleViews!.folded).toMatchObject({ status: 'complete', member: 'lifecycle' })
 		// 批次寫入的回應也帶整合層的診斷和種類。
-		expect(written.diagnostics).toEqual([expect.objectContaining({ code: 'lifecycle.user_cannot_finish', kind: 'information' })])
+		expect(written.diagnostics.map(item => [item.code, item.kind])).toEqual([['lifecycle.single_outcome_step', 'unfinished'], ['lifecycle.single_outcome_step', 'unfinished'], ['lifecycle.user_cannot_finish', 'information']])
 		expect(nodeQuerySchema.safeParse({ id, lifecycleViews: ['model'] }).success).toBe(false)
 		expect(nodeQuerySchema.safeParse({ id, lifecycleViews: [] }).success).toBe(false)
 	})
@@ -408,5 +413,98 @@ describe('diagnostic kinds (D265, D276)', () => {
 			for (const finding of lint(fixture(name)).findings) expect(DIAGNOSTIC_KINDS, `${name} ${finding.code}`).toContain(finding.kind)
 		}
 		expect(lifecycleMemberDeclarations(fixture('slice-a-final').model, 2)).toMatchObject({ truncated: true, members: [{ member: 'lifecycle' }, { member: 'review' }] })
+	})
+})
+
+describe('interrupts are not outcomes of a transient step (D300)', () => {
+	/** 一個過渡步驟 working：完成或崩潰；`wrap` 時多包一層合成（D256 的 member 路徑）。 */
+	function job(wrap: boolean, publicCrash: Record<string, unknown>): Data {
+		const step = { kind: 'fsm', id: 'step', initial: 'idle', states: { idle: { on: { start: 'working' } }, working: { on: { done: 'idle', crash: 'idle' } } } }
+		const crashRoutes = (member: string) => Object.fromEntries(Object.keys(publicCrash).map(name => [name, [{ member, event: 'crash' }]]))
+		const model = wrap
+			? { kind: 'composition', id: 'outer', defs: { step, wrap: { kind: 'composition', id: 'wrap', members: { job: 'step' }, events: { start: [{ member: 'job', event: 'start' }], done: [{ member: 'job', event: 'done' }], crash: [{ member: 'job', event: 'crash' }] } } }, members: { w: 'wrap' }, events: { begin: [{ member: 'w', event: 'start' }], finish: [{ member: 'w', event: 'done' }], ...crashRoutes('w') } }
+			: { kind: 'composition', id: 'jobs', defs: { step }, members: { job: 'step' }, events: { begin: [{ member: 'job', event: 'start' }], finish: [{ member: 'job', event: 'done' }], ...crashRoutes('job') } }
+		const prefix = wrap ? 'w.job' : 'job'
+		return {
+			subject: { title: '工作', summary: '測試用' },
+			model,
+			events: { begin: { title: '開始', initiator: 'user' }, finish: { title: '完成', initiator: 'service' }, ...publicCrash },
+			states: { [`${prefix}=idle`]: { narrative: '閒置' }, [`${prefix}=working`]: { narrative: '進行中', transient: true } },
+		} as Data
+	}
+
+	it('validates interrupt like the other event flags: stored only as true', () => {
+		const data = job(false, { crash: { title: '崩潰', initiator: 'environment', interrupt: true } })
+		expect(validateLifecycleData(data)).toEqual([])
+		data.events = { ...data.events, crash: { title: '崩潰', initiator: 'environment', interrupt: false as unknown as true } }
+		expect(codes(validateLifecycleData(data))).toEqual([['semantic.invalid_value', '/events/crash/interrupt']])
+	})
+
+	it('drops an exit only when every public event reaching it is an interrupt, through nested member paths', () => {
+		const marked = { title: '崩潰', initiator: 'environment', interrupt: true }
+		expect(lint(job(false, { crash: marked })).singleOutcome).toEqual([{ key: 'job=working', path: '/model/defs/step/states/working', event: 'done', target: 'idle' }])
+		// 沒標中斷：崩潰算一種結果。
+		expect(lint(job(false, { crash: { title: '崩潰', initiator: 'environment' } })).singleOutcome).toEqual([])
+		// 送來同一個 member 事件的公開事件有一個不是中斷（作者沒有把 abort 標成中斷）：仍然算一種結果。
+		expect(lint(job(false, { crash: marked, abort: { title: '取消', initiator: 'user' } })).singleOutcome).toEqual([])
+		expect(lint(job(false, { crash: marked, abort: { title: '取消', initiator: 'user', interrupt: true } })).singleOutcome).toHaveLength(1)
+		// 巢狀合成：公開事件 crash → w.crash → job.crash。
+		expect(lint(job(true, { crash: marked })).singleOutcome).toEqual([{ key: 'w.job=working', path: '/model/defs/step/states/working', event: 'done', target: 'idle' }])
+		expect(lint(job(true, { crash: { title: '崩潰', initiator: 'environment' } })).singleOutcome).toEqual([])
+	})
+})
+
+describe('kinds of the merifold findings (D276, D265, D277)', () => {
+	it('labels every define() warning as unfinished, not only dead ends', () => {
+		const data = fsm({ a: { on: { go: 'b' } }, b: { on: { back: 'a' } }, island: { on: { stay: 'island' } } }, 'a')
+		const warnings = checkLifecycle(data).findings.filter(item => item.code === 'lifecycle.define_warning')
+		expect(warnings.some(item => item.message.includes('UNREACHABLE_STATE'))).toBe(true)
+		expect(warnings.every(item => item.kind === 'unfinished')).toBe(true)
+	})
+
+	it('labels a failed exploratory assertion as information and keys it by its qualified path, so same-named assertions in nested defs stay apart', () => {
+		const toggle = (id: string) => ({ kind: 'fsm', id, initial: 'off', states: { off: { on: { flip: 'on' } }, on: { on: { flip: 'off' } } }, assertions: { stayOff: { kind: 'invariant', assert: { kind: 'state', is: 'off' } } } })
+		const data: Data = {
+			subject: { title: '兩個開關', summary: '測試用' },
+			model: { kind: 'composition', id: 'pair', defs: { left: toggle('left'), right: toggle('right') }, members: { a: 'left', b: 'right' }, events: { flipA: [{ member: 'a', event: 'flip' }], flipB: [{ member: 'b', event: 'flip' }] } },
+			events: { flipA: { title: '切 A', initiator: 'user' }, flipB: { title: '切 B', initiator: 'user' } },
+			states: { 'a=off': { narrative: 'A 關' }, 'a=on': { narrative: 'A 開' }, 'b=off': { narrative: 'B 關' }, 'b=on': { narrative: 'B 開' } },
+		}
+		const failed = checkLifecycle(data).findings.filter(item => item.code === 'lifecycle.assertion_failed')
+		expect(failed.map(item => [item.assertion, item.path, item.kind])).toEqual([
+			['defs/left/assertions/stayOff', '/model/defs/left/assertions/stayOff', 'information'],
+			['defs/right/assertions/stayOff', '/model/defs/right/assertions/stayOff', 'information'],
+		])
+		expect(failed[0]!.message).toContain('assertion defs/left/assertions/stayOff fails')
+	})
+})
+
+describe('validate covers the Lifecycle checks (24 §1)', () => {
+	it('lists the define() warnings, assertion results and integration lints of live Lifecycles with their kinds, in the whole Workspace and the focused check', async () => {
+		const project = await makeStorageProject(cleanup)
+		const engine = project.open(project.repo, { collections: PRODUCT_RESOURCE_COLLECTIONS })
+		const written = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:a', data: fixture('slice-a-pre-d218') }] })
+		const id = written.aliases['tmp:a']!
+		const file = `semantic/lifecycles/${id}.json`
+		const whole = async () => validateDerivedIndex(await engine.withReadLock(() => buildDerivedIndex(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX)))
+		const lifecycleChecks = (list: readonly ValidationDiagnostic[]) => list.filter(item => item.file === file && item.code !== 'lifecycle.condition_event_unanchored').map(item => [item.level, item.code, item.kind, item.path])
+		const found = await whole()
+		expect(lifecycleChecks(found)).toEqual(expect.arrayContaining([
+			['advisory', 'lifecycle.define_warning', 'unfinished', expect.stringMatching(/^\/model/u)],
+			['advisory', 'lifecycle.assertion_failed', 'information', '/model/assertions/claimCanBeLifted'],
+			['advisory', 'lifecycle.single_outcome_step', 'unfinished', '/model/defs/mergeAttempt/states/committing'],
+			['advisory', 'lifecycle.single_outcome_step', 'unfinished', '/model/defs/mergeAttempt/states/fetching'],
+			['advisory', 'lifecycle.user_cannot_finish', 'information', '/model'],
+		]))
+		expect(lifecycleChecks(found)).toHaveLength(5)
+		expect(found.filter(item => item.file === file).every(item => item.node === id)).toBe(true)
+		// 建議性診斷不擋 merge。
+		expect(blocksMerge(found)).toEqual([])
+		const focused = await engine.withReadLock(() => validateResources(engineSnapshot(engine), PRODUCT_WORKSPACE_INDEX, [file]))
+		expect(lifecycleChecks(focused)).toEqual(lifecycleChecks(found))
+		// 已軟刪除的 Lifecycle 不列建議性診斷（D252）。
+		await applySemanticBatch(engine, { operations: [{ op: 'delete', id }], expectedRevisions: { [id]: written.resources[0]!.revision } })
+		clearDerivedIndexCache()
+		expect(lifecycleChecks(await whole())).toEqual([])
 	})
 })
