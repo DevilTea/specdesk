@@ -697,6 +697,17 @@ export const MCP_TOOLS: readonly McpTool[] = Object.freeze([
 		input: reviewTransitionSchema.extend({ threadId }),
 		run: async (input, context, services) => services.reviews().markReady(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
 	}),
+	tool({
+		name: 'reopen_review_thread',
+		title: 'Take a review thread back from ready to open',
+		description: 'Moves a ready review thread back to open, with a note in body saying why (required): it is not addressed after all. An Agent may only take back a ready that an Agent marked; a ready a person marked stays until a person decides (D288). A blocking thread blocks its change set in both states.',
+		module: CORE_MODULE,
+		operation: 'content.comment',
+		listing: 'any-permission',
+		readOnly: false,
+		input: replyReviewThreadSchema.extend({ threadId }),
+		run: async (input, context, services) => services.reviews().reopen(context.projectId, input.threadId, { body: input.body, at: input.at }, context.actor),
+	}),
 ])
 
 export type ToolRefusal = Readonly<{ status: 'blocked'; code: string; message: string; diagnostics: readonly Readonly<{ code: string; path: string; message: string }>[] }>

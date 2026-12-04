@@ -57,18 +57,20 @@ import type { WorkspaceSettingsService } from './workspace-settings'
  * 狀態和阻擋性的改變可以附說明和 `at`；沒寫 `at` 時不記版本（錨定在開啟中的變更集上時記那個變更集）。
  *
  * **狀態**（27 §2，D165）：
- * - `open → ready`：所有成員，包括 Agent token；Agent 只能做這個改變（D122）。
+ * - `open → ready`：所有成員，包括 Agent token；Agent 只能做這個改變，和退回自己標的 ready（D122、D288）。
  * - `open | ready → resolved`：有錨點所屬分類定案權限的人（`<分類>.finalize`；「接受 `ready`」就是 resolve 一個 `ready` 的留言串，
  *   22 §1.1）；人開的留言串，發起人本人也可以（D125）。Agent 開的不適用。
  * - `open | ready → dismissed`：只有定案權限（D125）。
+ * - `ready → open`：所有成員，要附說明；Agent 只能退回 Agent 標的 ready（D288）。阻擋性的留言串在 `ready` 時照樣擋 merge。
  * - 定案之後不再改變，也不能再回覆（修改和撤回在等待時間內，P1-11，D75）。
  * 錨點所屬的分類（D167）：`{ node }` 是 `semantic`；`{ topicId }` 是 `topic`；`{ resourceId }` 是那種資源的分類，Asset 是任一內容
- * 分類（D154）；`{ changeSetId }` 是變更集改到的任一分類，改到 Asset 時任一內容分類也算（D167 的 Asset 規則〔推得〕），還沒改到
- * 任何資源時是 `changeset.merge`。已經 merge 或放棄的變更集用關閉時記下的分類（`ChangeSetRecord.closedCategories`，和開啟中同一個
+ * 分類（D154）；`{ changeSetId }` 是變更集改到的任一分類，Asset 不算（D289），只改了 Asset 或
+ * 還沒改到任何資源時是 `changeset.merge`（D167）。已經 merge 或放棄的變更集用關閉時記下的分類（`ChangeSetRecord.closedCategories`，和開啟中同一個
  * 判斷，`closingCategories`）：base 到 head 的 commit 可能已經不在（例如重新 clone 之後）；沒有這份紀錄時是 `changeset.merge`。
  *
- * **阻擋性**（27 §3、D126）：人開的留言串預設是阻擋性，開的時候可以選「只是建議」（`blocking: false`）；之後由發起人本人改
- * （{@link ReviewService.setBlocking}，只在 `open`、`ready`）。Agent token 開的一律不是阻擋性（要求阻擋性時拒絕），也不能改。
+ * **阻擋性**（27 §3、D126）：人開的留言串預設是阻擋性，開的時候可以選「只是建議」（`blocking: false`）；Agent token 開的不是阻擋性
+ * （要求阻擋性時拒絕）。之後由人改（{@link ReviewService.setBlocking}，只在 `open`、`ready`）：人開的留言串的發起人本人，或有這個留言串
+ * 分類定案權限的人（D288）；每次改變都是一則 `blocking` 訊息，留在留言串的歷程裡。Agent token 不能改。
  * 擋 merge 的是屬於這個變更集的阻擋性留言串（{@link ReviewService.mergeBlockers}）：錨定在 `{ changeSetId }` 上，或在這個變更集的
  * 版本上開的；`open`、`ready` 都擋。在長期分支的內容上開的不擋 merge（它們擋 G2，P1-16）。
  * 在變更集的版本上開留言串、把屬於變更集的留言串改成阻擋性，都在變更集的鎖裡（和 merge 同一把鎖，順序是變更集的鎖 → git 鎖），
@@ -173,9 +175,11 @@ export type ReviewService = Readonly<{
 	markReady(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
 	resolve(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
 	dismiss(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
+	/** `ready → open`，要附說明（D288）。 */
+	reopen(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
 	setBlocking(idOrSlug: string, threadId: string, input: BlockingInput, actor: ProjectActor): Promise<ReviewMessageOutcome>
 	/**
-	 * 擋這個變更集 merge 的留言串（22 §3「沒有開著的阻擋性留言串」、27 §3、D126）：屬於這個變更集、人開的阻擋性留言串，狀態是
+	 * 擋這個變更集 merge 的留言串（22 §3「沒有開著的阻擋性留言串」、27 §3、D126）：屬於這個變更集的阻擋性留言串（阻擋性只由人設定，D126），狀態是
 	 * `open` 或 `ready`。給 merge 服務在合併前的限制裡呼叫（呼叫端已經檢查過權限），只讀資料庫。
 	 */
 	mergeBlockers(projectId: string, changeSetId: string): Promise<readonly ReviewThreadView[]>
@@ -451,13 +455,12 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 
 	const anyContentFinalize = (): string[] => CONTENT_CATEGORIES.map(category => `${category}.finalize`)
 
-	/** `{changeSetId}` 錨點的定案權限（D167）：開啟中和關閉之後都用這一個判斷，差別只在改到的分類從哪裡來。 */
+	/** `{changeSetId}` 錨點的定案權限（D167，D289 修訂）：開啟中和關閉之後都用這一個判斷，差別只在改到的分類從哪裡來。 */
 	function changeSetFinalizeKeys(touched: ClosedCategories): readonly string[] {
-		const keys = new Set(touched.categories.map(category => `${category}.finalize`))
-		// 改到 Asset：比照錨定在 Asset 上的規則（D167〔推得〕）。
-		if (touched.assets) for (const key of anyContentFinalize()) keys.add(key)
-		// 還沒改到任何資源：有「merge 變更集」權限的人（D167）。
-		return keys.size > 0 ? [...keys] : ['changeset.merge']
+		// Asset 不算定案用的分類（D289，和 D249「Asset 不需要核准」一致）：`touched.assets` 不看，否則加一個 Asset 就放寬了能定案的人。
+		const keys = touched.categories.map(category => `${category}.finalize`)
+		// 沒有改到任何分類（只改了 Asset，或什麼都沒改）：有「merge 變更集」權限的人（D167）。
+		return keys.length > 0 ? keys : ['changeset.merge']
 	}
 
 	/** 能定案這個錨點的權限 key，有其中任何一個就可以（22 §1.1、27 §2、D167）；空的是沒有人能定案。 */
@@ -640,6 +643,21 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 		resolve: (idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor) => transition(idOrSlug, threadId, input, actor, 'resolved'),
 		dismiss: (idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor) => transition(idOrSlug, threadId, input, actor, 'dismissed'),
 
+		async reopen(idOrSlug: string, threadId: string, input: TransitionInput, actor: ProjectActor) {
+			// ready 退回 open（D288）：權限和留言相同（成員都可以），一定要附說明；Agent 不能退回人標的 ready。
+			const { projectId, who } = await begin(idOrSlug, actor, 'content.comment')
+			requireTokenCanAct(who)
+			const body = normalizeBody(input.body, true)
+			const thread = await requireThread(projectId, threadId)
+			if (thread.state !== 'ready') throw new ReviewError('review.invalid_transition', `The thread is ${thread.state}; only a ready thread goes back to open.`)
+			if (who.agent) {
+				const marked = await (await options.reviews()).lastStateChange(projectId, thread.id, 'ready')
+				if (marked === undefined || !marked.author.agent) throw new ReviewError('review.agent_not_allowed', 'A person marked this thread ready; an Agent cannot take that back. Reply instead, and a person decides (27 §2).')
+			}
+			const seen = await optionalSeen(projectId, thread, input.at)
+			return appendTo(projectId, thread, { kind: 'state', body, author: authorOf(who), seen, state: 'open' }, { from: ['ready'], state: 'open' })
+		},
+
 		async setBlocking(idOrSlug: string, threadId: string, input: BlockingInput, actor: ProjectActor) {
 			const { projectId, who } = await begin(idOrSlug, actor, 'content.comment')
 			requireTokenCanAct(who)
@@ -647,9 +665,14 @@ export function createReviewService(options: ReviewServiceOptions): ReviewServic
 			const body = normalizeBody(input.body, false)
 			refuseAgent(who, 'change whether it blocks')
 			const thread = await requireThread(projectId, threadId)
-			// 阻擋性由人設定（D126）：Agent 開的留言串不是阻擋性；人開的由發起人本人改。
-			if (thread.openedByAgent) throw new ReviewError('review.blocking_not_allowed', 'Threads opened by an Agent are never blocking (D126).')
-			if (thread.openedBy !== who.accountId) throw new ReviewError('review.blocking_not_allowed', 'Only the person who opened the thread changes whether it blocks (D126).')
+			// 阻擋性由人設定（D126）：人開的留言串的發起人本人，或有這個留言串分類定案權限的人（能 resolve、dismiss 它的人，D288）。
+			// Agent 開的留言串開的時候不是阻擋性，之後只有定案權限能改。每次改變都是一則 `blocking` 訊息，留在留言串的歷程裡。
+			const opener = !thread.openedByAgent && thread.openedBy === who.accountId
+			if (!opener) {
+				const keys = await finalizeKeys(projectId, thread)
+				if (!who.permissions.some(key => keys.includes(key)))
+					throw new ReviewError('review.blocking_not_allowed', `Only the person who opened the thread, or someone who may finalize it (${keys.join(', ') || 'nobody'}), changes whether it blocks (D126).`)
+			}
 			const blocking = input.blocking
 			const write = () => appendTo(projectId, thread, { kind: 'blocking', body, author: authorOf(who), seen: null, blocking }, { from: ACTIVE_REVIEW_STATES, blocking })
 			const changeSetId = thread.changeSetId

@@ -21,8 +21,10 @@ import { getServerRuntime } from './runtime'
  * - `GET /api/projects/:slug/review-threads/:threadId[?cursor=…&limit=…]`：`{ thread, messages, nextCursor? }`；訊息依位置分頁，每則訊息帶
  *   `seen`（看到的版本，27 §4 第 2 點）。
  * - `POST /api/projects/:slug/review-threads/:threadId/messages`：`{ body, at? }` 回覆，201 `{ thread, message }`。
- * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`。
- * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人，D126），`{ thread, message }`。
+ * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`；
+ *   `/reopen`：`ready → open`，`body` 必填（D288）。
+ * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人或有定案權限的人，D126、D288），
+ *   `{ thread, message }`。
  */
 
 const id = z.string().min(1).max(100)
@@ -130,13 +132,13 @@ export async function replyReviewThreadForHttp(event: H3Event, services: HttpRev
 	return runProjectRoute(event, actor => services.reviews().reply(routeParam(event, 'slug'), routeParam(event, 'threadId'), parsed.data, actor), 201)
 }
 
-export function transitionReviewThreadForHttp(target: 'ready' | 'resolve' | 'dismiss') {
+export function transitionReviewThreadForHttp(target: 'ready' | 'resolve' | 'dismiss' | 'reopen') {
 	return async (event: H3Event, services: HttpReviewServices = defaults) => {
 		const parsed = await projectPayload(event, reviewTransitionSchema)
 		if (!parsed.ok) return parsed.response
 		return runProjectRoute(event, (actor) => {
 			const reviews = services.reviews()
-			const run = target === 'ready' ? reviews.markReady : target === 'resolve' ? reviews.resolve : reviews.dismiss
+			const run = target === 'ready' ? reviews.markReady : target === 'resolve' ? reviews.resolve : target === 'reopen' ? reviews.reopen : reviews.dismiss
 			return run(routeParam(event, 'slug'), routeParam(event, 'threadId'), parsed.data, actor)
 		})
 	}
