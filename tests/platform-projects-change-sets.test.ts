@@ -1138,7 +1138,9 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 	it('deletes the remote backups and the change set rows when the project is deleted (29 §7, D87)', async () => {
 		const h = await harness()
 		const opened = await h.service.open(h.projectId, { title: 'deleted with project' }, h.admin)
-		await writeMarker(h, opened.id, 'zh-TW')
+		// 帶一筆 Lifecycle 改名紀錄（D287）：刪除專案時跟著變更集的資料列一起刪。
+		await renameWrite(h, opened.id, 'zh-TW')
+		expect(await store.lifecycleRenames(opened.id)).toHaveLength(1)
 		await eventually(() => remoteRefs(h.remote)[`refs/specdesk/change-sets/${opened.id}`] !== undefined, 'the backup')
 		const platformAdmin = await accounts.createAccount({ username: `pa-${randomBytes(4).toString('hex')}`, admin: true }, { kind: 'system' })
 		const actor: ProjectActor = { kind: 'account', accountId: platformAdmin.account.id }
@@ -1155,6 +1157,7 @@ describe.each(TEST_DATABASE_KINDS)('change sets on %s', (kind) => {
 		expect(outcome.remainingBackupRefs).toEqual([])
 		expect(Object.keys(remoteRefs(h.remote)).filter(ref => ref.includes(opened.id))).toEqual([])
 		expect(await store.exists(opened.id)).toBeUndefined()
+		expect(await database.db.selectFrom('change_set_lifecycle_renames').select('position').where('change_set_id', '=', opened.id).execute()).toEqual([])
 	})
 
 	// ---- 第二輪：獨立審查找到的問題和 owner 補定的規則（23 §3 第 1、7 點，§4 第 2 點，D208） ----

@@ -806,6 +806,28 @@ describe('rename records in the backup trailers (D287, D184)', () => {
 	})
 })
 
+describe('envelope flags and fold chains (D300, D301)', () => {
+	it('keeps interrupt: true on a renamed event (D300)', async () => {
+		const { engine } = await setup()
+		const data = { ...door(), events: { granted: { condition: true }, denied: { condition: true }, close: { title: '關門', interrupt: true } } }
+		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data }] })
+		const lifecycleId = created.aliases['tmp:l']!
+		await rename(engine, lifecycleId, [{ kind: 'event', from: 'close', to: 'slam' }])
+		const after = await stored(engine, 'lifecycle', lifecycleId)
+		expect(after.events).toEqual({ granted: { condition: true }, denied: { condition: true }, slam: { title: '關門', interrupt: true } })
+	})
+
+	it('renames the middle state of a fold.merge chain in both the key and the value, so the chain stays intact (D301)', async () => {
+		const { engine } = await setup()
+		// a → b、b → c：checking 併進 opened，opened 又併進 closed。
+		const data = { ...door(), fold: { merge: { checking: 'opened', opened: 'closed' } } }
+		const created = await applySemanticBatch(engine, { operations: [{ op: 'create', kind: 'lifecycle', alias: 'tmp:l', data }] })
+		const lifecycleId = created.aliases['tmp:l']!
+		await rename(engine, lifecycleId, [{ kind: 'state', from: 'opened', to: 'ajar' }])
+		expect((await stored(engine, 'lifecycle', lifecycleId)).fold).toEqual({ merge: { checking: 'ajar', ajar: 'closed' } })
+	})
+})
+
 describe('the rename map (pure)', () => {
 	it('maps the envelope, fold and state keys of a composition and leaves unresolved names as they are', () => {
 		const data = {
