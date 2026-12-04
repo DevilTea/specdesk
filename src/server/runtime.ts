@@ -28,6 +28,8 @@ import { createProjectLifecycle, type ProjectLifecycle, type ProjectLifecycleHoo
 import { createMergeService, type MergeService } from './projects/merge'
 import { NO_PROJECTS } from './projects/lookup'
 import { createProjectRuntimeRegistry, type ProjectRuntimeRegistry } from './projects/registry'
+import { createReviewArchiver, type ReviewArchiver } from './projects/review-archive'
+import { createArchiveReader } from './projects/review-archive-reader'
 import { createReviewService, type ReviewService } from './projects/reviews'
 import { createProjectSetup, type ProjectSetup } from './projects/setup'
 import { createProjectWriteGate, type ProjectWriteGate } from './projects/write-gate'
@@ -79,6 +81,8 @@ export type ServerRuntime = Readonly<{
 	assets: AssetService
 	/** Review 留言串（P1-10，`projects/reviews.ts`）。 */
 	reviews: ReviewService
+	/** Review 的定期自動歸檔（P1-11，`projects/review-archive.ts`）：伺服器在實例守衛完成後呼叫 `start`。 */
+	reviewArchiver: ReviewArchiver
 }>
 
 export type ServerRuntimeOptions = Readonly<{
@@ -190,8 +194,13 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// 核准的各個路徑都不在 git 鎖裡呼叫。
 		rules: options.approvalRules ?? workspaceApprovalRules(workspaceSettings),
 	})
+	// 已經歸檔的留言串從歸檔分支讀（P1-11，27 §4 第 8 點）。
+	const archiveReader = createArchiveReader({ repositories, workspaceSettings: () => workspaceSettings, dataDirectory, gitLock, ...(options.git ? { git: options.git } : {}) })
 	// Review 留言串（P1-10）：資料在平台資料庫；版本從變更集（`compareIndexes`）或長期分支的 Git 物件讀。
 	const reviews: ReviewService = createReviewService({
+		archive: archiveReader,
+		// 只有正在進行的歸檔才擋新增刪除標記；清掉內容之後刪掉那些內容寫進 clone 的 blob（D297）。
+		archiveClaims: { isActive: claim => reviewArchiver.isActiveClaim(claim), cleanup: projectId => reviewArchiver.cleanupObjects(projectId) },
 		projects: projectService,
 		changeSets: options.changeSetStore ?? getChangeSetStore,
 		changeSetService: () => changeSets,
@@ -232,6 +241,21 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		branchMerges: options.branchMergeStore ?? getBranchMergeStore,
 		tokens: options.tokens ?? getTokenService,
 		changeSetService: () => changeSets,
+		workspaceSettings: () => workspaceSettings,
+		merges: () => merges,
+		dataDirectory,
+		writeGate,
+		gitLock,
+		allowLocalRemotes,
+		fetchNow: projectId => fetcher.fetchNow(projectId),
+		mergeSigner: () => getPlatformConfig().secretKey.changeSetMerges,
+		...(options.git ? { git: options.git } : {}),
+	})
+	// Review 的定期自動歸檔（P1-11，D74、D99）：排進歸檔分支的 merge 佇列（23 §5 第 6 點），簽章和 merge 同一把子金鑰（D216）。
+	const reviewArchiver: ReviewArchiver = createReviewArchiver({
+		projects: projectService,
+		repositories,
+		reviews: options.reviewThreadStore ?? getReviewThreadStore,
 		workspaceSettings: () => workspaceSettings,
 		merges: () => merges,
 		dataDirectory,
@@ -288,6 +312,8 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 			await merges.drainMergeQueue(projectId)
 			await extra.drainMergeQueue?.(projectId)
 		},
+		// 封存的第 3 步（D185）：把已經定案的留言串立刻歸檔（P1-11，不等等待時間，29 §7）。
+		archiveFinalizedThreads: extra.archiveFinalizedThreads ?? (projectId => reviewArchiver.archiveFinalizedThreads(projectId)),
 		stopFetch: async (projectId: string) => {
 			await fetcher.stopFetch(projectId)
 			await extra.stopFetch?.(projectId)
@@ -299,8 +325,9 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// 以前的檔案名冊（`$SPECDESK_HOME/workspaces/<雜湊>/`，以 clone 裡 Workspace 的實際路徑為 key）也刪掉：裡面有舊憑證的
 		// 雜湊和成員的暱稱，不留在資料目錄（29 §7）。
 		removeProjectFiles: async (projectId: string) => {
-			// merge 服務記在記憶體裡的掃描結果（目標分支上的 merge）也丟掉。
+			// merge 服務記在記憶體裡的掃描結果（目標分支上的 merge）也丟掉，歸檔的快取也是。
 			merges.forgetProject(projectId)
+			archiveReader.forget(projectId)
 			const repository = await (await repositories()).repository(projectId)
 			if (repository) await removeLegacyRoster(dataDirectory, join(projectDataLayout(dataDirectory, projectId).clone, ...repository.workspacePath.split('/')))
 			await extra.removeProjectFiles?.(projectId)
@@ -353,6 +380,7 @@ export function startServerRuntime(options: ServerRuntimeOptions = {}): ServerRu
 		// Asset（P1-07）：寫入都經過變更集服務；單檔大小上限是平台設定（D249），每次寫入讀一次。
 		assets: createAssetService({ changeSets: () => changeSets, maxBytes: () => getPlatformConfig().policy.assetMaxBytes }),
 		reviews,
+		reviewArchiver,
 	})
 	return current
 }
@@ -389,6 +417,8 @@ export async function closeServerRuntime(): Promise<void> {
 	}
 	// 進行中的 merge 先結束（push 到一半不中斷，結果才確定），之後才停 fetch 和變更集。merge 檢查個人 token 的權限時要用
 	// Workspace 的個人 token 政策，所以政策在 merge 結束之後才拿掉。
+	// 定期歸檔先停（進行中的那一次結束），再等 merge（歸檔也排在 merge 的佇列裡）。
+	await runtime?.reviewArchiver.close()
 	await runtime?.merges.close()
 	if (runtime) setWorkspacePersonalTokenPolicy(undefined)
 	await runtime?.fetcher.close()

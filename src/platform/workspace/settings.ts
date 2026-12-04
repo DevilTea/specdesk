@@ -2,6 +2,7 @@ import { isUuidV7 } from '../../domain/uuid-v7'
 import { isFullUuid, isRecord, jsonPointer, type Diagnostic, type JsonObject } from '../../domain/validation'
 import { CONTENT_CATEGORIES, type ContentCategory } from '../projects/permissions'
 import { normalizeBranchName, RepositoryError } from '../repositories/store'
+import { DEFAULT_REVIEW_ARCHIVE_HOUR, DEFAULT_REVIEW_ARCHIVE_WAIT_MS, REVIEW_ARCHIVE_COMMIT_MAX_BYTES } from '../reviews/threads'
 import { matchesAnyBranchPattern } from './branch-patterns'
 
 /**
@@ -22,10 +23,11 @@ import { matchesAnyBranchPattern } from './branch-patterns'
  * | `personalTokenElevatedPermissions` 個人 token 能不能帶不能授予 Agent token 的權限，預設允許 | D85 | 專案預設分支 |
  * | `modules` 啟用的選配模組（`ui`、`i18n`、`api`、`test`）；核心一律啟用 | D46、D82，02 §2 的模組 ID〔推得〕 | 專案預設分支（23 §2〔推得：D166〕） |
  * | `partitions` Partition（內部 ID → 名稱），初始化時自動建立 `default`，至少一個、名稱不重複 | D51、D57、D213 | 專案預設分支（23 §2〔推得：D166〕） |
+ * | `review.archive` Review 的歸檔設定（可以省略，省略的欄位用預設）：`waitHours` 等待時間 1–168 小時（預設 24）、`offPeakHour` 每天歸檔的 UTC 整點 0–23（預設 3）、`maxCommitBytes` 每個歸檔 commit 的上限 256 KiB–8 MiB（預設 1 MiB） | D99、D291 | 專案預設分支（D166：歸檔設定） |
  *
  * - 分支模型的規則（merge 方向的判斷、建立長期分支）在 `branch-model.ts` 和 `src/server/projects/branch-merges.ts`（P0-14）；這裡
  *   只檢查欄位的結構。同一份設定裡的分支不一致只是提醒（{@link workspaceSettingsWarnings}），不算不合法。
- * - 歸檔設定（D99）、G2 的阻擋設定（D90、D160）、Partition 的 Design System 和字典指派（D51，第 2 階段）、寫入它的
+ * - G2 的阻擋設定（D90、D160）、Partition 的 Design System 和字典指派（D51，第 2 階段）、寫入它的
  *   specdesk 版本（D60）在之後的工作項目加上。
  * - 驗證是嚴格的：任何一層出現不認得的欄位都不通過。只有 specdesk 會寫這個檔案（D54），不認得的欄位只會來自繞過服務的
  *   修改（23 §4 第 4 點），那時照「標出無效內容」處理，不默默忽略（例如寫錯名稱的核准規則被當成預設）。
@@ -71,6 +73,9 @@ export type PersonalTokenPolicy = 'allow' | 'deny'
 
 export type PartitionEntry = Readonly<{ name: string }>
 
+/** Review 的歸檔設定（D99、D291）：每個欄位都可以省略，省略時用 {@link REVIEW_ARCHIVE_SETTING_LIMITS} 的預設。 */
+export type ReviewArchiveSettings = Readonly<{ waitHours?: number; offPeakHour?: number; maxCommitBytes?: number }>
+
 export type WorkspaceSettings = Readonly<{
 	schemaVersion: number
 	branches: BranchSettings
@@ -78,7 +83,29 @@ export type WorkspaceSettings = Readonly<{
 	personalTokenElevatedPermissions: PersonalTokenPolicy
 	modules: readonly OptionalModule[]
 	partitions: Readonly<Record<string, PartitionEntry>>
+	/** 可以省略（之前的 Workspace 沒有這一段）。 */
+	review?: Readonly<{ archive?: ReviewArchiveSettings }>
 }>
+
+/**
+ * 歸檔設定的範圍和預設（D99、D291）。`maxCommitBytes` 的下限 256 KiB 比最大的一則訊息的檔案（約 120 KB，見
+ * `REVIEW_MESSAGE_MAX_LENGTH`）大，所以任何設定值都至少放得下一則訊息，拆 commit 一定拆得開。
+ */
+export const REVIEW_ARCHIVE_SETTING_LIMITS = Object.freeze({
+	waitHours: Object.freeze({ min: 1, max: 168, default: DEFAULT_REVIEW_ARCHIVE_WAIT_MS / 3_600_000 }),
+	offPeakHour: Object.freeze({ min: 0, max: 23, default: DEFAULT_REVIEW_ARCHIVE_HOUR }),
+	maxCommitBytes: Object.freeze({ min: 256 * 1024, max: 8 * 1024 * 1024, default: REVIEW_ARCHIVE_COMMIT_MAX_BYTES }),
+})
+
+/** 實際適用的歸檔設定：設定裡寫的值，省略的用預設。 */
+export function reviewArchiveSettingsOf(settings: Pick<WorkspaceSettings, 'review'>): Readonly<{ waitHours: number; offPeakHour: number; maxCommitBytes: number }> {
+	const archive = settings.review?.archive ?? {}
+	return {
+		waitHours: archive.waitHours ?? REVIEW_ARCHIVE_SETTING_LIMITS.waitHours.default,
+		offPeakHour: archive.offPeakHour ?? REVIEW_ARCHIVE_SETTING_LIMITS.offPeakHour.default,
+		maxCommitBytes: archive.maxCommitBytes ?? REVIEW_ARCHIVE_SETTING_LIMITS.maxCommitBytes.default,
+	}
+}
 
 /** Partition 名稱最多幾個字元。 */
 export const PARTITION_NAME_MAX_LENGTH = 100
@@ -177,7 +204,7 @@ export function workspaceSettingsWarnings(settings: WorkspaceSettings): readonly
 export function validateWorkspaceSettings(input: unknown): SettingsValidation {
 	const issues: Diagnostic[] = []
 	const issue = (code: string, path: string, message: string) => { issues.push({ code, path, message }) }
-	const root = objectWithKeys(input, '', ['schemaVersion', 'branches', 'approvals', 'personalTokenElevatedPermissions', 'modules', 'partitions'], issue)
+	const root = objectWithKeys(input, '', ['schemaVersion', 'branches', 'approvals', 'personalTokenElevatedPermissions', 'modules', 'partitions'], issue, ['review'])
 	if (!root) return { ok: false, diagnostics: issues.length > 0 ? issues : [{ code: 'schema.expected_object', path: '/', message: 'Expected an object.' }] }
 
 	// 缺少的欄位已經報過 `workspace.missing_field`，下面不再對 undefined 報第二次（JSON 裡沒有 undefined，它只代表缺少）。
@@ -259,6 +286,18 @@ export function validateWorkspaceSettings(input: unknown): SettingsValidation {
 		}
 	}
 
+	// Review 的歸檔設定（D99、D291）：整段和每個欄位都可以省略；寫了就要是範圍內的整數。
+	const review = objectWithKeys(root.review, '/review', [], issue, ['archive'])
+	const archive = review ? objectWithKeys(review.archive, '/review/archive', [], issue, ['waitHours', 'offPeakHour', 'maxCommitBytes']) : undefined
+	if (archive) {
+		for (const field of ['waitHours', 'offPeakHour', 'maxCommitBytes'] as const) {
+			const value = archive[field]
+			const { min, max } = REVIEW_ARCHIVE_SETTING_LIMITS[field]
+			if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max))
+				issue('workspace.invalid_value', `/review/archive/${field}`, `${field} is an integer from ${min} to ${max}.`)
+		}
+	}
+
 	return issues.length === 0 ? { ok: true, settings: input as WorkspaceSettings } : { ok: false, diagnostics: issues }
 }
 
@@ -309,7 +348,7 @@ export const WORKSPACE_SETTINGS_ERROR_HTTP_STATUS: Readonly<Record<WorkspaceSett
  *   時（例如繞過服務寫的 manifest 沒有 `partitions`），替換內容裡的 Partition 一律改用工具配發的新 ID，回傳在
  *   `assignedPartitionIds`（給的 key → 配發的 ID）。
  * - `update`：以區塊為單位修改：`branches`、`approvals` 只換掉給的欄位（`approvals.rules` 整個換掉），
- *   `personalTokenElevatedPermissions`、`modules` 直接換掉。
+ *   `personalTokenElevatedPermissions`、`modules` 直接換掉；`review` 的 `archive` 只換掉給的欄位（D291）。
  * - `enable_module`、`disable_module`：啟用或停用一個選配模組（D82：停用時資料保留，這裡只改設定）。
  * - `add_partition`：新增 Partition，回傳工具配發的 ID；`rename_partition`：改名稱（D57：名稱可以隨時修改）。
  * - `remove_partition`：刪除 Partition（D213：沒有內容引用時可以刪除；第 0 階段還沒有會引用 Partition 的內容，所以只擋最後
@@ -319,7 +358,7 @@ export const WORKSPACE_SETTINGS_ERROR_HTTP_STATUS: Readonly<Record<WorkspaceSett
 export type WorkspaceSettingsChange =
 	| Readonly<{ op: 'initialize' }>
 	| Readonly<{ op: 'replace'; settings: unknown }>
-	| Readonly<{ op: 'update'; branches?: unknown; approvals?: unknown; personalTokenElevatedPermissions?: unknown; modules?: unknown }>
+	| Readonly<{ op: 'update'; branches?: unknown; approvals?: unknown; personalTokenElevatedPermissions?: unknown; modules?: unknown; review?: unknown }>
 	| Readonly<{ op: 'enable_module' | 'disable_module'; module: unknown }>
 	| Readonly<{ op: 'add_partition'; name: unknown }>
 	| Readonly<{ op: 'rename_partition'; partitionId: unknown; name: unknown }>
@@ -359,9 +398,15 @@ export function applySettingsChange(current: JsonObject, change: WorkspaceSettin
 			break
 		}
 		case 'update': {
-			const sections = ['branches', 'approvals', 'personalTokenElevatedPermissions', 'modules'] as const
+			const sections = ['branches', 'approvals', 'personalTokenElevatedPermissions', 'modules', 'review'] as const
 			const given = sections.filter(section => change[section] !== undefined)
-			if (given.length === 0) throw invalidChange('Name at least one of branches, approvals, personalTokenElevatedPermissions or modules.')
+			if (given.length === 0) throw invalidChange('Name at least one of branches, approvals, personalTokenElevatedPermissions, modules or review.')
+			if (change.review !== undefined) {
+				if (!isRecord(change.review)) throw invalidChange('`review` is an object of the fields to change, such as { archive: { waitHours } }.')
+				const currentReview = isRecord(next.review) ? next.review : {}
+				const archivePatch = change.review.archive
+				next.review = { ...currentReview, ...structuredClone(change.review), ...(isRecord(archivePatch) ? { archive: { ...(isRecord(currentReview.archive) ? currentReview.archive : {}), ...structuredClone(archivePatch) } } : {}) }
+			}
 			for (const section of ['branches', 'approvals'] as const) {
 				const patch = change[section]
 				if (patch === undefined) continue
@@ -451,11 +496,12 @@ function objectOf(value: unknown, path: string, issue: Issue): Record<string, un
 }
 
 /** 物件，而且只有 `keys` 這些欄位，每一個都要有。 */
-function objectWithKeys(value: unknown, path: string, keys: readonly string[], issue: Issue): Record<string, unknown> | undefined {
+/** `keys` 是必填的欄位，`optional` 是可以省略的欄位；其他欄位都不認得。 */
+function objectWithKeys(value: unknown, path: string, keys: readonly string[], issue: Issue, optional: readonly string[] = []): Record<string, unknown> | undefined {
 	const object = objectOf(value, path, issue)
 	if (!object) return undefined
 	for (const key of Object.keys(object)) {
-		if (!keys.includes(key)) issue('workspace.unknown_field', jsonPointer(path, key), `${JSON.stringify(key)} is not a Workspace setting here.`)
+		if (!keys.includes(key) && !optional.includes(key)) issue('workspace.unknown_field', jsonPointer(path, key), `${JSON.stringify(key)} is not a Workspace setting here.`)
 	}
 	for (const key of keys) {
 		if (!Object.hasOwn(object, key)) issue('workspace.missing_field', jsonPointer(path, key), `${JSON.stringify(key)} is required.`)

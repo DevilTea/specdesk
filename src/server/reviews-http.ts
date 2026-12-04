@@ -12,7 +12,7 @@ import { getServerRuntime } from './runtime'
  * `open_review_thread`、`reply_review_thread`、`mark_review_thread_ready`、`reopen_review_thread`、`list_review_threads`、`get_review_thread` 呼叫同一個服務、
  * 用這裡同一份 schema。resolve、dismiss 和改阻擋性只在這裡（人在 Workbench，或用個人 token），MCP 不提供（24 §1、22 §2）。
  *
- * - `GET /api/projects/:slug/review-threads[?states=open,ready&changeSetId=…&anchorKind=node&anchorId=…&blocking=true&cursor=…&limit=…]`：
+ * - `GET /api/projects/:slug/review-threads[?states=open,ready&changeSetId=…&anchorKind=node&anchorId=…&blocking=true&archiveHeld=true&cursor=…&limit=…]`：
  *   `{ threads, nextCursor? }`。`changeSetId` 是屬於這個變更集的留言串（D126）；`anchorKind`（`node`、`topicId`、`changeSetId`、
  *   `resourceId`）和 `anchorId` 一起給，列出錨定在它上面的。依 ID 排序，`cursor` 是上一頁的 `nextCursor`。
  * - `POST /api/projects/:slug/review-threads`：`{ anchor, at?, body, blocking? }` 開留言串，201 `{ thread, message }`。`anchor` 是
@@ -22,9 +22,18 @@ import { getServerRuntime } from './runtime'
  *   `seen`（看到的版本，27 §4 第 2 點）。
  * - `POST /api/projects/:slug/review-threads/:threadId/messages`：`{ body, at? }` 回覆，201 `{ thread, message }`。
  * - `POST /api/projects/:slug/review-threads/:threadId/ready`、`/resolve`、`/dismiss`：`{ body?, at? }` 改狀態（27 §2），`{ thread, message }`；
+ *   resolve 另外可以帶 `decision`（P1-11：記錄 Decision，D76、D125、D265）；
  *   `/reopen`：`ready → open`，`body` 必填（D288）。
  * - `PATCH /api/projects/:slug/review-threads/:threadId`：`{ blocking, body? }` 改阻擋性（發起人本人或有定案權限的人，D126、D288），
  *   `{ thread, message }`。
+ *
+ * P1-11（27 §4 第 6 點，D75）：
+ * - `PATCH /api/projects/:slug/review-threads/:threadId/messages/:position`：`{ body }` 歸檔前修改自己的訊息，`{ thread, message }`。
+ * - `DELETE /api/projects/:slug/review-threads/:threadId/messages/:position`：歸檔前撤回自己的訊息，之後標記刪除，
+ *   `{ thread, message, removal: 'withdrawn' | 'tombstone' }`。
+ * - `PATCH /api/projects/:slug/review-threads/:threadId/decision`：`{ body }` 歸檔前修改自己記錄的 Decision，`{ thread }`。
+ * - `DELETE /api/projects/:slug/review-threads/:threadId/decision`：歸檔前撤回自己記錄的 Decision，之後標記刪除，`{ thread, removal }`。
+ * 這幾個 MCP 都不提供（Agent 只留言、標成 ready，24 §1）。
  */
 
 const id = z.string().min(1).max(100)
@@ -54,6 +63,13 @@ export const replyReviewThreadSchema = z.object({ body: body.describe('The reply
 
 export const reviewTransitionSchema = z.object({ body: body.optional().describe('An optional note.'), at: reviewAtSchema.optional() }).strict()
 
+/** resolve 另外可以記錄 Decision（P1-11、D76）；MCP 不提供 resolve（24 §1）。 */
+const resolveSchema = reviewTransitionSchema.extend({
+	decision: body.optional().describe('A Decision recorded with the resolve (D76). Needs the finalize permission (D125); give at unless the thread is on a change set, so the Decision binds the anchor\'s digest (D265).'),
+}).strict()
+
+const editSchema = z.object({ body: body.describe('The new text.') }).strict()
+
 /** 一個留言串的訊息分頁（MCP `get_review_thread` 也用）。 */
 export const reviewMessagePageSchema = z.object({
 	cursor: z.string().max(20).optional().describe('nextCursor of the previous page of messages.'),
@@ -70,6 +86,7 @@ export const listReviewThreadsSchema = z.object({
 	anchorKind: z.enum(ANCHOR_KINDS).optional(),
 	anchorId: id.optional(),
 	blocking: z.boolean().optional(),
+	archiveHeld: z.boolean().optional().describe('true: only the threads the archive held back, with archive.held saying why (D290); false: only the others.'),
 	cursor: z.string().max(100).optional().describe('nextCursor of the previous page.'),
 	limit: z.number().int().min(1).max(MAX_REVIEW_LIST_LIMIT).optional(),
 }).strict().refine(value => (value.anchorKind === undefined) === (value.anchorId === undefined), { message: 'Give anchorKind and anchorId together.' })
@@ -81,6 +98,7 @@ export function reviewListQuery(query: z.infer<typeof listReviewThreadsSchema>) 
 		...(query.changeSetId !== undefined ? { changeSetId: query.changeSetId } : {}),
 		...(query.anchorKind !== undefined && query.anchorId !== undefined ? { anchor: { [query.anchorKind]: query.anchorId } } : {}),
 		...(query.blocking !== undefined ? { blocking: query.blocking } : {}),
+		...(query.archiveHeld !== undefined ? { archiveHeld: query.archiveHeld } : {}),
 		...(query.cursor !== undefined ? { cursor: query.cursor } : {}),
 		...(query.limit !== undefined ? { limit: query.limit } : {}),
 	}
@@ -98,6 +116,7 @@ export function listReviewThreadsForHttp(event: H3Event, services: HttpReviewSer
 	const raw = getQuery(event)
 	const states = single(raw.states)
 	const blocking = single(raw.blocking)
+	const archiveHeld = single(raw.archiveHeld)
 	const limit = single(raw.limit)
 	const parsed = projectQuery(event, listReviewThreadsSchema, {
 		states: states === undefined ? raw.states : states.split(','),
@@ -105,6 +124,7 @@ export function listReviewThreadsForHttp(event: H3Event, services: HttpReviewSer
 		anchorKind: raw.anchorKind,
 		anchorId: raw.anchorId,
 		blocking: blocking === 'true' ? true : blocking === 'false' ? false : raw.blocking,
+		archiveHeld: archiveHeld === 'true' ? true : archiveHeld === 'false' ? false : raw.archiveHeld,
 		cursor: raw.cursor,
 		limit: limit !== undefined && /^\d+$/u.test(limit) ? Number(limit) : raw.limit,
 	})
@@ -134,7 +154,7 @@ export async function replyReviewThreadForHttp(event: H3Event, services: HttpRev
 
 export function transitionReviewThreadForHttp(target: 'ready' | 'resolve' | 'dismiss' | 'reopen') {
 	return async (event: H3Event, services: HttpReviewServices = defaults) => {
-		const parsed = await projectPayload(event, reviewTransitionSchema)
+		const parsed = await projectPayload(event, target === 'resolve' ? resolveSchema : reviewTransitionSchema)
 		if (!parsed.ok) return parsed.response
 		return runProjectRoute(event, (actor) => {
 			const reviews = services.reviews()
@@ -148,4 +168,30 @@ export async function setReviewThreadBlockingForHttp(event: H3Event, services: H
 	const parsed = await projectPayload(event, blockingSchema)
 	if (!parsed.ok) return parsed.response
 	return runProjectRoute(event, actor => services.reviews().setBlocking(routeParam(event, 'slug'), routeParam(event, 'threadId'), parsed.data, actor))
+}
+
+/** 路徑上的訊息位置（十進位）；不合法時是 -1，由服務回應 `review.invalid_input`。 */
+function positionParam(event: H3Event): number {
+	const raw = routeParam(event, 'position')
+	return /^(?:0|[1-9]\d{0,8})$/u.test(raw) ? Number(raw) : -1
+}
+
+export async function editReviewMessageForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	const parsed = await projectPayload(event, editSchema)
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, actor => services.reviews().editMessage(routeParam(event, 'slug'), routeParam(event, 'threadId'), positionParam(event), parsed.data, actor))
+}
+
+export function removeReviewMessageForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	return runProjectRoute(event, actor => services.reviews().removeMessage(routeParam(event, 'slug'), routeParam(event, 'threadId'), positionParam(event), actor))
+}
+
+export async function editReviewDecisionForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	const parsed = await projectPayload(event, editSchema)
+	if (!parsed.ok) return parsed.response
+	return runProjectRoute(event, actor => services.reviews().editDecision(routeParam(event, 'slug'), routeParam(event, 'threadId'), parsed.data, actor))
+}
+
+export function removeReviewDecisionForHttp(event: H3Event, services: HttpReviewServices = defaults) {
+	return runProjectRoute(event, actor => services.reviews().removeDecision(routeParam(event, 'slug'), routeParam(event, 'threadId'), actor))
 }

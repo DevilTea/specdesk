@@ -3,7 +3,7 @@
  * `src/server/projects/reviews.ts`，存取在 `store.ts`。
  *
  * - **四種狀態**（27 §2，D165）：`open`、`ready`、`resolved`、`dismissed`。`resolved`、`dismissed` 是定案的狀態，之後不再改變
- *   （P1-11 歸檔；修改和撤回只在等待時間內，D75）。
+ *   （P1-11 歸檔，見 `archive-format.ts`；修改和撤回只在等待時間內，D75）。
  * - **錨點**（27 §3，D153）：第 1 階段有 `{ node }`（語意節點，內嵌的 Rule、Clause 以節點本身為單位，D247）、`{ topicId }`、
  *   `{ changeSetId }`（D77）、`{ resourceId }`（上面沒有專用寫法的資源，D76）。錨點一律用內部 ID（D57、D73）。
  *   `{viewId, widgetId}`、`{apiId, operationId}`、`{dictionaryId, key}`、`{scope: "workspace"}` 跟著各自的領域在之後的階段加。
@@ -53,10 +53,31 @@ export type ReviewMessageKind = 'comment' | 'state' | 'blocking'
 export type SeenAnchor = 'present' | 'deleted' | 'missing'
 
 /**
- * 一則訊息的內容上限（字元）。27 §4 第 5 點（D74）的「單則訊息的大小上限」由 P1-11 和歸檔一起定；這裡先擋掉明顯不合理的大小，
- * P1-11 定下的上限不會比它大。
+ * 單則訊息的大小上限（27 §4 第 5 點、D74，數值在 P1-11 決定）：內容最多 20,000 個字元（UTF-16 code unit），Decision 的內容也一樣。
+ *
+ * - 20,000 個字元大約是十頁的文字；比這更長的內容應該寫成主題或規格本身，不是留言。
+ * - 歸檔時一則訊息一個檔案（`archive-format.ts`）：最壞的情況（每個字元都要寫成 `\u00XX`）檔案也只有約 120 KB，遠小於每次歸檔
+ *   commit 的上限 {@link REVIEW_ARCHIVE_COMMIT_MAX_BYTES}，所以超過上限時一定拆得成多個 commit（D99），不會有單一檔案放不進 commit。
  */
 export const REVIEW_MESSAGE_MAX_LENGTH = 20_000
+
+/**
+ * 每次歸檔的大小上限（27 §4 第 5 點、D74、D99，數值在 P1-11 決定）：一個歸檔 commit 新增的檔案內容加起來最多 1 MiB，超過就拆成好幾個
+ * commit，一次 push。
+ *
+ * - 1 MiB 大約是兩千則一般長度的訊息；Git 主機處理這個大小的 commit 沒有負擔，出問題時在 Git 歷史裡也看得完。
+ * - 至少放得下八則最大的訊息（見 {@link REVIEW_MESSAGE_MAX_LENGTH}），所以一個檔案永遠放得進一個 commit。
+ */
+export const REVIEW_ARCHIVE_COMMIT_MAX_BYTES = 1024 * 1024
+
+/** resolve、dismiss 之後到歸檔前的等待時間（D75、D99 的預設值：24 小時）。這段時間內留言和 Decision 可以修改或撤回。 */
+export const DEFAULT_REVIEW_ARCHIVE_WAIT_MS = 24 * 60 * 60 * 1000
+
+/** 每天歸檔的鐘點（UTC 的整點，D99 的「離峰時段」，D291 的預設值）。 */
+export const DEFAULT_REVIEW_ARCHIVE_HOUR = 3
+
+/** 定案的狀態（歸檔的對象）。 */
+export const FINALIZED_REVIEW_STATES: readonly ReviewThreadState[] = Object.freeze(['resolved', 'dismissed'])
 
 export type ReviewErrorCode
 	/** 輸入不合法（內容是空的、太長，錨點或版本的寫法不對）。 */
@@ -75,6 +96,12 @@ export type ReviewErrorCode
 		| 'review.agent_not_allowed'
 	/** 只有人開的留言串可以是阻擋性（D126）；阻擋性只能由發起人改。 */
 		| 'review.blocking_not_allowed'
+	/** 已經不能修改或撤回（D75）：等待時間已過、正在歸檔，或已經歸檔（歸檔之後只能標記刪除）。 */
+		| 'review.not_editable'
+	/** 只有寫的人能修改、撤回自己的訊息和 Decision；標記刪除另外開放給管理者（D292）。 */
+		| 'review.not_author'
+	/** 留言串的訊息數到上限（和歸檔的上限相同，D74）；最後一個位置留給定案。 */
+		| 'review.too_many_messages'
 
 export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>> = Object.freeze({
 	'review.invalid_input': 400,
@@ -85,6 +112,9 @@ export const REVIEW_ERROR_HTTP_STATUS: Readonly<Record<ReviewErrorCode, number>>
 	'review.invalid_transition': 409,
 	'review.agent_not_allowed': 403,
 	'review.blocking_not_allowed': 403,
+	'review.not_editable': 409,
+	'review.not_author': 403,
+	'review.too_many_messages': 409,
 })
 
 export class ReviewError extends Error {

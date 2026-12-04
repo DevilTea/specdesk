@@ -35,11 +35,98 @@ export interface PlatformSchema {
 	workspace_last_valid_settings: WorkspaceLastValidSettingsTable
 	review_threads: ReviewThreadsTable
 	review_messages: ReviewMessagesTable
+	review_decisions: ReviewDecisionsTable
+	review_tombstones: ReviewTombstonesTable
+	review_archive_slots: ReviewArchiveSlotsTable
+	review_archive_objects: ReviewArchiveObjectsTable
+}
+
+/**
+ * resolve 時記錄的 Decision（P1-11、27 §4 第 4 點；D76、D265）：一個留言串最多一筆，跟著留言串歸檔。帶記錄當下看到的版本和錨點的
+ * digest（D247，和交接的 pin 相同）：P1-16 的豁免綁定這個 digest，內容改變時失效。等待時間內可以修改或撤回（D75，撤回就是刪掉這一列）。
+ */
+export interface ReviewDecisionsTable {
+	thread_id: string
+	project_id: string
+	body: string
+	/** 記錄的人（透過 token 的算擁有者，D85）和當時的顯示名稱、token 的名稱。 */
+	author_account_id: string
+	author_via: string
+	author_name: string
+	author_token_name: string | null
+	author_agent: number
+	/** 記錄當下看到的版本（欄位的意思同 `review_messages.seen_*`）；錨定在已經關閉的變更集上時全是 null。 */
+	seen_change_set_id: string | null
+	seen_branch: string | null
+	seen_commit: string | null
+	seen_write_sequence: number | null
+	seen_anchor: string | null
+	seen_digest: string | null
+	created_at: number
+	/** 最後一次修改的時間（D75）。 */
+	edited_at: number | null
+	/** 歸檔前被標記刪除、說明清掉的時間（D297、D298）：說明清成空字串，錨點的 digest 和效力不變。 */
+	redacted_at: number | null
+}
+
+/**
+ * 歸檔之後的刪除標記（P1-11、27 §4 第 6 點；D75），還沒寫進 Git 的那些：下一次歸檔寫成 `reviews/<留言串>/tombstones/<ID>.json`
+ * 之後刪掉這一列。同一個對象只有一筆。
+ */
+export interface ReviewTombstonesTable {
+	/** UUIDv7。 */
+	id: string
+	project_id: string
+	/** 已經歸檔的留言串。 */
+	thread_id: string
+	/** 標記刪除的訊息位置；`-1` 是 Decision。 */
+	target_position: number
+	author_account_id: string
+	author_via: string
+	author_name: string
+	author_token_name: string | null
+	author_agent: number
+	created_at: number
+	/** 正在進行的歸檔（同 `review_threads.archive_claim`）。 */
+	archive_claim: string | null
+	/** 上一次歸檔沒有寫進 Git 的原因（診斷碼的 JSON 陣列）。 */
+	archive_held: string | null
+	/**
+	 * 1：還沒清掉內容（D297）。留言串有前一次結果不明的歸檔留下的標記時，先不清：下一次歸檔照遠端確定，已經落地就是歸檔後的刪除（只是
+	 * 不顯示，D292），沒有落地時先清掉內容再重新產生。
+	 */
+	redact_pending: number
+}
+
+/**
+ * 歸檔寫進本機 clone 的、帶留言內容的 blob（D297）：寫之前先記下 ID 和檔案（崩潰也不會留下沒有紀錄的內容）。那個檔案的內容被清掉、修改或
+ * 撤回時，同一個交易只把那個檔案的紀錄標成 `doomed`（訊息是 `messages/<位置>.json`，Decision 的說明是 `thread.json`），之後只刪這些
+ * loose 物件（不做整個 clone 的 prune，也不碰其他東西）；刪不掉的（例如被打包了）紀錄留著，之後再試。同一個 blob 又被寫進來時取消標記。
+ * 歸檔落地之後沒有標成 `doomed` 的紀錄刪掉（內容已經在 Git 裡，D292）。
+ */
+export interface ReviewArchiveObjectsTable {
+	project_id: string
+	oid: string
+	thread_id: string
+	/** 檔案在 Workspace 裡的路徑（`reviews/<留言串>/messages/<位置>.json` 或 `reviews/<留言串>/thread.json`）。 */
+	path: string
+	/** 1：要從 clone 刪掉。2：被打包了、一個一個刪不掉（終止狀態，記過 log；之後不再處理，也不算歸檔的工作）。 */
+	doomed: number
+	created_at: number
+}
+
+/**
+ * 每個專案上一次處理過的離峰時段（D99、D291）：那個 UTC 整點的時間。離峰時段過了就算處理過，不論有沒有東西要歸檔；重新啟動之後照這裡判斷，
+ * 同一個時段不會跑兩次。
+ */
+export interface ReviewArchiveSlotsTable {
+	project_id: string
+	last_slot: number
 }
 
 /**
  * 進行中的 Review 留言串（P1-10、27 §2–§4；`src/platform/reviews/store.ts`）。留言串不綁分支（27 §1）；resolve、dismiss 之後也
- * 先留在這裡，等 P1-11 歸檔進 Git（D73、D74）。
+ * 先留在這裡，等待時間過後由 P1-11 的定期歸檔寫進 Git（D73、D74、D99），落地之後整列刪掉（D72）。
  */
 export interface ReviewThreadsTable {
 	/** UUIDv7。 */
@@ -77,6 +164,18 @@ export interface ReviewThreadsTable {
 	closed_by: string | null
 	created_at: number
 	updated_at: number
+	/**
+	 * 正在進行的歸檔（P1-11）：歸檔讀取內容之前寫上這次的 ID，結束時清掉（落地的留言串整列刪掉）。有值的時候不能修改、撤回（D75），
+	 * 歸檔讀到的內容就是寫進 Git 的內容。同一個專案的歸檔一次一個，所以下一次歸檔開始時還留著的都是中斷的那一次留下的。
+	 */
+	archive_claim: string | null
+	/** 上一次歸檔沒有自動歸檔它的原因（診斷碼的 JSON 陣列，27 §4 第 5 點：違反條件的退回，需要人處理）；歸檔成功或條件恢復時清掉。 */
+	archive_held: string | null
+	/**
+	 * 歸檔看到這個留言串的內容已經在遠端的 Git 歷史裡的時間（D292、D297）：結果不明的歸檔其實落地了，之後歸檔分支上的檔案又被改掉，所以
+	 * 留言串照「既有檔案不同」退回、還在資料庫。有值時算已經歸檔：不能修改、撤回，之後的刪除標記只是不顯示，不清內容。
+	 */
+	archive_landed: number | null
 }
 
 /**
@@ -113,6 +212,12 @@ export interface ReviewMessagesTable {
 	/** 錨點在那個版本的 digest（`sha256:…`，D247）；不存在或錨定在變更集上時是 null。 */
 	seen_digest: string | null
 	created_at: number
+	/** 歸檔前最後一次修改內容的時間（D75，P1-11）。 */
+	edited_at: number | null
+	/** 歸檔前撤回的時間（D75，P1-11）：內容清成空字串，歸檔時只留位置、作者和時間。 */
+	withdrawn_at: number | null
+	/** 歸檔前被標記刪除、內容清掉的時間（D297）：內容清成空字串，歸檔時不寫內容。 */
+	redacted_at: number | null
 }
 
 /**
